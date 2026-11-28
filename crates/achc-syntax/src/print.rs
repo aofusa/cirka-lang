@@ -233,7 +233,18 @@ impl P {
                 } else {
                     format!(" (context {})", context(&dd.context))
                 };
-                self.line(&format!("({kw}{ctx} {} ({})", dd.name.name, ps.join(" ")));
+                // The kind signature and `where` of GADT syntax are printed
+                // only when present, so H98 declarations print as before.
+                let ksig = match &dd.kind_sig {
+                    Some(k) => format!(" (kind {})", kind(k)),
+                    None => String::new(),
+                };
+                let gadt = if dd.gadt_syntax { " where" } else { "" };
+                self.line(&format!(
+                    "({kw}{ctx} {} ({}){ksig}{gadt}",
+                    dd.name.name,
+                    ps.join(" ")
+                ));
                 self.depth += 1;
                 for c in &dd.cons {
                     let fs = match &c.fields {
@@ -260,7 +271,31 @@ impl P {
                             format!("(record {})", v.join(" "))
                         }
                     };
-                    self.line(&format!("(con {} {fs})", c.name.name));
+                    if c.forall.is_none() && c.context.is_empty() && c.result.is_none() {
+                        self.line(&format!("(con {} {fs})", c.name.name));
+                        continue;
+                    }
+                    let mut parts = vec![c.name.name.clone()];
+                    if let Some(vs) = &c.forall {
+                        let v: Vec<String> = vs
+                            .iter()
+                            .map(|(v, k)| match k {
+                                Some(k) => format!(" (:: {} {})", v.name, kind(k)),
+                                None => format!(" {}", v.name),
+                            })
+                            .collect();
+                        parts.push(format!("(forall{})", v.concat()));
+                    }
+                    if !c.context.is_empty() {
+                        parts.push(format!("(context {})", context(&c.context)));
+                    }
+                    if !fs.is_empty() {
+                        parts.push(fs);
+                    }
+                    if let Some(r) = &c.result {
+                        parts.push(format!("(result {})", ty(r)));
+                    }
+                    self.line(&format!("(con {})", parts.join(" ")));
                 }
                 if !dd.deriving.is_empty() {
                     let v: Vec<String> = dd.deriving.iter().map(QName::text).collect();

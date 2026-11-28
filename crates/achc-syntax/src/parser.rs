@@ -926,6 +926,8 @@ impl Parser {
                     cons: Vec::new(),
                     deriving: Vec::new(),
                     span,
+                    kind_sig: None,
+                    gadt_syntax: false,
                 })),
                 ExternItem::Fun(names, ty, free_with, span) => {
                     for name in names {
@@ -1143,8 +1145,23 @@ impl Parser {
                 }
             }
         }
+        // `data T :: Type -> Type where` (a kind after the head).
+        let kind_sig = if self.eat(&Tok::DColon) {
+            Some(self.kind_sig()?)
+        } else {
+            None
+        };
         let mut cons = Vec::new();
-        if self.eat(&Tok::Equals) {
+        // GADT syntax: `where` and a block of constructor signatures. The
+        // block closes before `deriving` (it cannot start an item).
+        let gadt_syntax = self.eat_kw(Kw::Where);
+        if gadt_syntax {
+            cons = self
+                .block(|p| p.gadt_con_sig())
+                .into_iter()
+                .flatten()
+                .collect();
+        } else if self.eat(&Tok::Equals) {
             loop {
                 cons.push(self.con_decl()?);
                 if !self.eat(&Tok::Bar) {
@@ -1189,6 +1206,8 @@ impl Parser {
             cons,
             deriving,
             span: start.to(self.prev_span()),
+            kind_sig,
+            gadt_syntax,
         })
     }
 
@@ -1219,36 +1238,258 @@ impl Parser {
             || self.at(&Tok::Tilde)
     }
 
+    /// A constructor in H98 syntax, with an optional `forall vs.` and
+    /// context (ExistentialQuantification): `forall a. Show a => MkT a`.
     fn con_decl(&mut self) -> PResult<ConDecl> {
         let start = self.span();
+        let forall = self.forall_binders()?;
+        let context = self.con_context()?;
+        let (name, fields) = self.con_body()?;
+        Ok(ConDecl {
+            name,
+            forall,
+            context,
+            fields,
+            result: None,
+            span: start.to(self.prev_span()),
+        })
+    }
+
+    /// The fields of a record constructor, from `{` to `}`:
+    /// `{ f1, f2 :: T, g :: !U }`.
+    fn record_fields(&mut self) -> PResult<Vec<(Vec<Ident>, Type, bool)>> {
+        self.expect(&Tok::LBrace)?;
+        let mut fields = Vec::new();
+        while !self.eat(&Tok::RBrace) {
+            let mut names = vec![self.var_or_parens_op(false)?];
+            while self.eat(&Tok::Comma) {
+                names.push(self.var_or_parens_op(false)?);
+            }
+            self.expect(&Tok::DColon)?;
+            let (ty, strict) = match self.field_strictness() {
+                Some(s) => (self.atype()?, s),
+                None => (self.ty()?, self.strict_data),
+            };
+            fields.push((names, ty, strict));
+            if !self.eat(&Tok::Comma) {
+                self.expect(&Tok::RBrace)?;
+                break;
+            }
+        }
+        Ok(fields)
+    }
+
+    /// An optional `forall vs .` (of a signature or a constructor).
+    fn forall_binders(&mut self) -> PResult<Option<Vec<TyVarBinder>>> {
+        if !matches!(self.cur(), Tok::VarId(None, ref s) if s == "forall") {
+            return Ok(None);
+        }
+        self.bump();
+        let vs = self.tyvars_kinded();
+        if !self.at_varsym(".") {
+            return self.expected("`.`");
+        }
+        self.bump();
+        Ok(Some(vs))
+    }
+
+    /// An optional constructor context `ctx =>`. Without `=>` nothing is
+    /// consumed. An equality `a ~ b` is the constraint with the class `~`.
+    fn con_context(&mut self) -> PResult<Vec<Constraint>> {
+        let Some(t) = self.attempt(|p| {
+            let t = p.ctx_type()?;
+            if !p.eat(&Tok::FatArrow) {
+                return Err(());
+            }
+            Ok(t)
+        }) else {
+            return Ok(Vec::new());
+        };
+        self.constraints_of(&t)
+    }
+
+    /// A context before `=>`: `C t`, `a ~ b` or a parenthesized tuple of
+    /// them. Equalities become `~` applied to both sides.
+    fn ctx_type(&mut self) -> PResult<Type> {
+        let start = self.span();
+        if !self.at(&Tok::LParen) {
+            return self.ctx_item();
+        }
+        self.bump();
+        if self.eat(&Tok::RParen) {
+            return Ok(Type {
+                kind: TypeKind::Con(QName::unqual("()", start.to(self.prev_span()))),
+                span: start.to(self.prev_span()),
+            });
+        }
+        let mut ts = vec![self.ctx_item()?];
+        while self.eat(&Tok::Comma) {
+            ts.push(self.ctx_item()?);
+        }
+        self.expect(&Tok::RParen)?;
+        let span = start.to(self.prev_span());
+        if ts.len() == 1 {
+            let t = ts.pop().unwrap();
+            return Ok(Type { kind: t.kind, span });
+        }
+        Ok(Type {
+            kind: TypeKind::Tuple(ts),
+            span,
+        })
+    }
+
+    /// One constraint of a constructor context: `btype` or `btype ~ btype`.
+    fn ctx_item(&mut self) -> PResult<Type> {
+        let a = self.btype()?;
+        if !self.at(&Tok::Tilde) {
+            return Ok(a);
+        }
+        let op = self.span();
+        self.bump();
+        let b = self.btype()?;
+        let eq = Type {
+            kind: TypeKind::Con(QName::unqual("~", op)),
+            span: op,
+        };
+        let span = a.span.to(b.span);
+        Ok(Type {
+            kind: TypeKind::App(
+                Box::new(Type {
+                    kind: TypeKind::App(Box::new(eq), Box::new(a.clone())),
+                    span: a.span.to(op),
+                }),
+                Box::new(b),
+            ),
+            span,
+        })
+    }
+
+    /// A constructor name in a GADT signature: `C` or `(:+)`.
+    fn con_name(&mut self) -> PResult<Ident> {
+        match self.cur() {
+            Tok::ConId(None, _) => self.conid(),
+            Tok::LParen if matches!(self.peek_real(1), Tok::ConSym(None, _)) => {
+                self.var_or_parens_op(true)
+            }
+            _ => self.expected("a constructor"),
+        }
+    }
+
+    /// The arrow after a field of a GADT signature: `->`, `⊸` or `%1 ->`
+    /// (aCHC constructors are linear in all their fields). Returns false
+    /// when no arrow follows. Other multiplicities are reported (E0624)
+    /// and read as `->`.
+    fn field_arrow(&mut self) -> PResult<bool> {
+        if self.eat(&Tok::RArrow) {
+            return Ok(true);
+        }
+        if self.at_varsym("⊸") {
+            self.bump();
+            return Ok(true);
+        }
+        if !self.at_varsym("%") {
+            return Ok(false);
+        }
+        let start = self.span();
+        self.bump();
+        let one = match self.cur() {
+            Tok::Int(1) => true,
+            Tok::ConId(_, ref n) if n == "One" => true,
+            Tok::Int(0) | Tok::VarId(None, _) => false,
+            Tok::ConId(_, ref n) if n == "Many" => false,
+            _ => return self.expected("a multiplicity (`1`, `0`, `Many` or a variable)"),
+        };
+        self.bump();
+        let span = start.to(self.prev_span());
+        self.expect(&Tok::RArrow)?;
+        if !one {
+            self.error_code(
+                "E0624",
+                span,
+                "a constructor field must have the multiplicity 1".into(),
+                "write `->`, `⊸` or `%1 ->`".into(),
+            );
+        }
+        Ok(true)
+    }
+
+    /// A constructor signature of a GADT declaration, one `ConDecl` per
+    /// name: `C1, C2 :: [forall vs.] [ctx =>] t1 -> .. -> T ts` or
+    /// `C :: [forall vs.] [ctx =>] { fields } -> T ts`.
+    fn gadt_con_sig(&mut self) -> PResult<Vec<ConDecl>> {
+        let start = self.span();
+        let mut names = vec![self.con_name()?];
+        while self.eat(&Tok::Comma) {
+            names.push(self.con_name()?);
+        }
+        self.expect(&Tok::DColon)?;
+        let forall = self.forall_binders()?;
+        let context = self.con_context()?;
+        let (fields, result) = if self.at(&Tok::LBrace) {
+            let fs = self.record_fields()?;
+            if !self.field_arrow()? {
+                return self.expected("`->`");
+            }
+            (ConFields::Record(fs), self.btype()?)
+        } else {
+            let mut fs = Vec::new();
+            loop {
+                if matches!(self.cur(), Tok::VarId(None, ref s) if s == "forall") {
+                    let sp = self.span();
+                    self.error_at(
+                        sp,
+                        "a field of a constructor signature cannot start with `forall`".into(),
+                        "put the `forall` at the start of the signature, or parenthesize the field"
+                            .into(),
+                    );
+                    return Err(());
+                }
+                let mark_span = self.span();
+                let mark = self.field_strictness();
+                let t = if mark.is_some() {
+                    self.atype()?
+                } else {
+                    self.btype()?
+                };
+                if self.field_arrow()? {
+                    fs.push((t, mark.unwrap_or(self.strict_data)));
+                    continue;
+                }
+                if mark.is_some() {
+                    self.error_at(
+                        mark_span,
+                        "a strictness mark cannot be on the result type".into(),
+                        "only the fields of a constructor can be strict or lazy".into(),
+                    );
+                    return Err(());
+                }
+                break (ConFields::Plain(fs), t);
+            }
+        };
+        let span = start.to(self.prev_span());
+        Ok(names
+            .into_iter()
+            .map(|name| ConDecl {
+                name,
+                forall: forall.clone(),
+                context: context.clone(),
+                fields: fields.clone(),
+                result: Some(result.clone()),
+                span,
+            })
+            .collect())
+    }
+
+    /// A constructor after its `forall` and context: `C { .. }`, `C t ..`,
+    /// `(:+) t ..` or `t1 :+ t2`.
+    fn con_body(&mut self) -> PResult<(Ident, ConFields)> {
         // Record syntax: `C { f1, f2 :: T, ... }`.
         if let Tok::ConId(None, _) = self.cur()
             && self.peek_real(1) == &Tok::LBrace
         {
             let name = self.conid()?;
-            self.expect(&Tok::LBrace)?;
-            let mut fields = Vec::new();
-            while !self.eat(&Tok::RBrace) {
-                let mut names = vec![self.var_or_parens_op(false)?];
-                while self.eat(&Tok::Comma) {
-                    names.push(self.var_or_parens_op(false)?);
-                }
-                self.expect(&Tok::DColon)?;
-                let (ty, strict) = match self.field_strictness() {
-                    Some(s) => (self.atype()?, s),
-                    None => (self.ty()?, self.strict_data),
-                };
-                fields.push((names, ty, strict));
-                if !self.eat(&Tok::Comma) {
-                    self.expect(&Tok::RBrace)?;
-                    break;
-                }
-            }
-            return Ok(ConDecl {
-                name,
-                fields: ConFields::Record(fields),
-                span: start.to(self.prev_span()),
-            });
+            let fields = self.record_fields()?;
+            return Ok((name, ConFields::Record(fields)));
         }
         // `(:+) a b` or `C a b`.
         let prefix_name = match self.cur() {
@@ -1306,24 +1547,19 @@ impl Parser {
                 Some(s) => (self.atype()?, s),
                 None => (self.btype()?, self.strict_data),
             };
-            return Ok(ConDecl {
-                name: Ident {
+            return Ok((
+                Ident {
                     name: op.name,
                     span: op.span,
                 },
-                fields: ConFields::Plain(vec![left, right]),
-                span: start.to(self.prev_span()),
-            });
+                ConFields::Plain(vec![left, right]),
+            ));
         }
         let name = match (prefix_name, paren_op) {
             (Some(n), _) | (None, Some(n)) => n,
             _ => return self.expected("a constructor"),
         };
-        Ok(ConDecl {
-            name,
-            fields: ConFields::Plain(items),
-            span: start.to(self.prev_span()),
-        })
+        Ok((name, ConFields::Plain(items)))
     }
 
     /// `[context =>] head` for class, instance and data declarations.
@@ -1644,13 +1880,7 @@ impl Parser {
     /// A signature type: `[forall vs.] [context =>] type`.
     fn sig_type(&mut self) -> PResult<Type> {
         let start = self.span();
-        if matches!(self.cur(), Tok::VarId(None, ref s) if s == "forall") {
-            self.bump();
-            let vs = self.tyvars_kinded();
-            if !self.at_varsym(".") {
-                return self.expected("`.`");
-            }
-            self.bump();
+        if let Some(vs) = self.forall_binders()? {
             let t = self.sig_type()?;
             return Ok(Type {
                 kind: TypeKind::Forall(vs, Box::new(t)),

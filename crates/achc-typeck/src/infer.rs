@@ -1037,20 +1037,39 @@ impl Tc {
         }
         for c in &dd.cons {
             let cname = format!("{m}.{}", c.name.name);
+            // GADT and existential constructors (FEAT-0140) are rejected
+            // until the type checker implements them. Their field types are
+            // still converted; a type variable that is not a parameter
+            // becomes a meta variable, as an unbound one does after E0201.
+            let unsupported = c.forall.is_some() || !c.context.is_empty() || c.result.is_some();
+            if unsupported {
+                self.error(err(
+                    "E0624",
+                    c.span,
+                    "GADT and existential constructors are not supported yet",
+                ));
+            }
+            let mut con_tvs;
+            let tvs = if unsupported {
+                con_tvs = tvs.clone();
+                &mut con_tvs
+            } else {
+                &mut tvs
+            };
             let mut fields = Vec::new();
             let mut strict = Vec::new();
             let mut names = Vec::new();
             match &c.fields {
                 ConFields::Plain(fs) => {
                     for (t, s) in fs {
-                        fields.push(self.ast_ty(t, &mut tvs, false));
+                        fields.push(self.ast_ty(t, tvs, unsupported));
                         strict.push(*s);
                         names.push(None);
                     }
                 }
                 ConFields::Record(fs) => {
                     for (ns, t, s) in fs {
-                        let ty = self.ast_ty(t, &mut tvs, false);
+                        let ty = self.ast_ty(t, tvs, unsupported);
                         for n in ns {
                             fields.push(ty.clone());
                             strict.push(*s);
@@ -1063,6 +1082,17 @@ impl Tc {
                         }
                     }
                 }
+            }
+            if unsupported {
+                let sub: Vec<(String, Ty)> = tvs[dd.params.len()..]
+                    .iter()
+                    .filter_map(|(_, t)| match t {
+                        Ty::Var(v) => Some(v.clone()),
+                        _ => None,
+                    })
+                    .map(|v| (v, self.fresh()))
+                    .collect();
+                fields = fields.iter().map(|f| f.subst(&sub)).collect();
             }
             self.datas.get_mut(&name).unwrap().cons.push(cname.clone());
             self.cons.insert(

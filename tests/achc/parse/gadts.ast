@@ -1,0 +1,35 @@
+(module Gadts
+  (language GADTs)
+  (language KindSignatures)
+  (data Expr (a) where
+    (con IntE !Int (result (Expr Int)))
+    (con BoolE Bool (result (Expr Bool)))
+    (con Add (Expr Int) (Expr Int) (result (Expr Int)))
+    (con If (Expr Bool) (Expr a) (Expr a) (result (Expr a)))
+    (con Pair (forall b c) (context (Show b) (Show c)) (Expr b) (Expr c) (result (Expr (tuple b c))))
+    (con Pair2 (forall b c) (context (Show b) (Show c)) (Expr b) (Expr c) (result (Expr (tuple b c))))
+    (con :+: (Expr Int) (Expr Int) (result (Expr Int)))
+    (deriving Show)
+  )
+  (data Lit () where
+    (con Lit (record (litVal !Int) (litName litAlias String)) (result Lit))
+  )
+  (newtype N (a) where
+    (con MkN a (result (N a)))
+  )
+  (data Empty () where
+  )
+  (data K () (kind (-> * *)) where
+    (con MkK (-> Int Int) a (result (K a)))
+  )
+  (data T (a) where
+    (con TInt (context (~ a Int)) a (result (T a)))
+    (con TEq (context (Eq a) (~ a [b])) b (result (T a)))
+    (con TNone (result (T a)))
+    (deriving Eq)
+  )
+  (sig (eval) (-> (Expr a) a))
+  (fun eval (e)
+    (case e ((IntE n) -> n) ((BoolE b) -> b) ((Add x y) -> (ops (eval x) `+` (eval y))) ((If c t f) -> (if (eval c) (eval t) (eval f))) ((Pair x y) -> (tuple (eval x) (eval y))))
+  )
+)

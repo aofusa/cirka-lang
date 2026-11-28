@@ -24,8 +24,10 @@ fn builtin_value(n: &str) -> bool {
     matches!(n, "[]" | ":" | "()") || is_tuple_name(n)
 }
 
+/// Built-in syntax in the type namespace; `~` is the equality of
+/// constructor contexts (`(a ~ Int) =>`).
 fn builtin_type(n: &str) -> bool {
-    matches!(n, "[]" | "()" | "->") || is_tuple_name(n)
+    matches!(n, "[]" | "()" | "->" | "~") || is_tuple_name(n)
 }
 
 /// The base library module that defines the Prelude's entities.
@@ -643,6 +645,8 @@ impl Renamer {
                     .iter()
                     .map(|c| ConDecl {
                         name: c.name.clone(),
+                        forall: c.forall.clone(),
+                        context: c.context.iter().map(|x| self.constraint(x)).collect(),
                         fields: match &c.fields {
                             ConFields::Plain(fs) => {
                                 ConFields::Plain(fs.iter().map(|(t, s)| (self.ty(t), *s)).collect())
@@ -653,6 +657,7 @@ impl Renamer {
                                     .collect(),
                             ),
                         },
+                        result: c.result.as_ref().map(|t| self.ty(t)),
                         span: c.span,
                     })
                     .collect();
@@ -666,6 +671,8 @@ impl Renamer {
                     cons,
                     deriving,
                     span: dd.span,
+                    kind_sig: dd.kind_sig.clone(),
+                    gadt_syntax: dd.gadt_syntax,
                 })
             }
             Decl::TypeSyn(n, ps, t, sp) => Decl::TypeSyn(n.clone(), ps.clone(), self.ty(t), *sp),

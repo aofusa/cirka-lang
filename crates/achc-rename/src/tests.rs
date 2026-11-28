@@ -147,3 +147,57 @@ fn display_names() {
     assert_eq!(display_name("#"), "#");
     assert_eq!(display_name("a#b"), "a#b");
 }
+
+/// GADT and existential constructors (FEAT-0140): constructors and record
+/// fields of GADT signatures are entities of the type and travel through
+/// `T(..)`; the constructor context and the result type are renamed, `~`
+/// is built in; the new pragmas are accepted.
+#[test]
+fn gadt_and_existential_constructors() {
+    let a = "{-# LANGUAGE GADTs #-}
+module A (Expr(..), Showable(..), Pretty(..)) where
+class Pretty a where
+  pretty :: a -> Int
+data Expr a where
+  IntE, Neg :: Int -> Expr Int
+  Lit :: { litVal :: Int } -> Expr Int
+  Wrap :: (Pretty b, b ~ Int) => Maybe b -> Expr (Maybe b)
+data Showable = forall a. Pretty a => MkShowable a
+";
+    let p = rn(
+        "{-# LANGUAGE GADTSyntax, ExistentialQuantification, ExplicitForAll #-}
+import A
+f = (IntE 1, Neg 2, litVal (Lit 3), MkShowable Nothing)
+",
+        &[("A", a)],
+    )
+    .unwrap();
+    let out = main_of(&p);
+    assert!(
+        out.contains(
+            "(tuple (A.IntE 1) (A.Neg 2) (A.litVal (A.Lit 3)) (A.MkShowable Prelude.Nothing))"
+        ),
+        "{out}"
+    );
+    let ma = print_module(&p.modules[p.modules.len() - 2].ast);
+    assert!(
+        ma.contains("(con Wrap (context (A.Pretty b) (Cirka.Prim.~ b Cirka.Prim.Int)) (Prelude.Maybe b) (result (A.Expr (Prelude.Maybe b))))"),
+        "{ma}"
+    );
+    assert!(
+        ma.contains("(con IntE Cirka.Prim.Int (result (A.Expr Cirka.Prim.Int)))"),
+        "{ma}"
+    );
+    assert!(
+        ma.contains("(con MkShowable (forall a) (context (A.Pretty a)) a)"),
+        "{ma}"
+    );
+    // A multi-name signature that repeats a constructor.
+    let e = rn("data T where\n  C, C :: T\n", &[]).unwrap_err();
+    assert!(e[0].starts_with("E0203"), "{e:?}");
+    // The context and the result are resolved like other types.
+    let e = rn("data T a where\n  C :: Missing a => a -> T a\n", &[]).unwrap_err();
+    assert!(e[0].starts_with("E0201"), "{e:?}");
+    let e = rn("data T a where\n  C :: a -> Nope a\n", &[]).unwrap_err();
+    assert!(e[0].starts_with("E0201"), "{e:?}");
+}

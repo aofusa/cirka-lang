@@ -1,0 +1,5 @@
+error[E0102]: a field of a constructor signature cannot start with `forall`
+ --> gadt_nested_forall.hs:2:15
+  |
+2 |   C :: Int -> forall a. a -> T
+  |               ^^^^^^ put the `forall` at the start of the signature, or parenthesize the field

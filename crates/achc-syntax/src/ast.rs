@@ -144,12 +144,52 @@ pub struct DataDecl {
     pub cons: Vec<ConDecl>,
     pub deriving: Vec<QName>,
     pub span: Span,
+    /// The kind written after the head (`data T :: Type -> Type where`).
+    pub kind_sig: Option<KindSig>,
+    /// Declared with GADT syntax (`where`), also when the block is empty.
+    pub gadt_syntax: bool,
 }
+
+impl DataDecl {
+    /// The parameters with their kinds: `params`, then one synthesized
+    /// parameter `$k1`, `$k2`, .. per argument arrow of `kind_sig`
+    /// (`data T :: Type -> Type where` has the one parameter `$k1`).
+    pub fn all_params(&self) -> Vec<(String, Option<KindSig>)> {
+        let mut out: Vec<(String, Option<KindSig>)> = self
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.name.clone(), self.param_kinds.get(i).cloned().flatten()))
+            .collect();
+        let mut k = self.kind_sig.as_ref();
+        let mut n = 0;
+        while let Some(KindSig::Arrow(a, r)) = k {
+            n += 1;
+            out.push((format!("$k{n}"), Some((**a).clone())));
+            k = Some(&**r);
+        }
+        out
+    }
+}
+
+/// A type variable binder `v` or `(v :: k)`.
+pub type TyVarBinder = (Ident, Option<KindSig>);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConDecl {
     pub name: Ident,
+    /// An explicit `forall vs.`: in H98 syntax the existential variables;
+    /// in GADT syntax all the variables of the signature (`None` there
+    /// quantifies over the free variables implicitly).
+    pub forall: Option<Vec<TyVarBinder>>,
+    /// The constructor's own context (`Show a =>`), whose dictionaries the
+    /// value stores; unlike `DataDecl::context`. An equality `a ~ b` is the
+    /// constraint with the class `~`.
+    pub context: Vec<Constraint>,
     pub fields: ConFields,
+    /// GADT syntax: the result type of the signature (`T Int`). `None` in
+    /// H98 syntax, where the result is `T params`.
+    pub result: Option<Type>,
     pub span: Span,
 }
 

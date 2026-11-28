@@ -1,0 +1,10 @@
+error[E0624]: a constructor field must have the multiplicity 1
+ --> gadt_mult.hs:2:12
+  |
+2 |   C :: Int %Many -> T
+  |            ^^^^^ write `->`, `⊸` or `%1 ->`
+error[E0624]: a constructor field must have the multiplicity 1
+ --> gadt_mult.hs:3:23
+  |
+3 |   D :: Int %1 -> Bool %0 -> T
+  |                       ^^ write `->`, `⊸` or `%1 ->`

@@ -1,0 +1,5 @@
+error[E0102]: a strictness mark cannot be on the result type
+ --> gadt_result_bang.hs:2:15
+  |
+2 |   C :: Int -> !(T Int)
+  |               ^ only the fields of a constructor can be strict or lazy

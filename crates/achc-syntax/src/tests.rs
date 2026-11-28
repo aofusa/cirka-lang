@@ -346,9 +346,158 @@ fn syntax_errors_do_not_panic() {
         "f = \\case\n",
         "f = if | x -> 1\n",
         "x = 'a",
+        // GADT and existential syntax (FEAT-0140).
+        "data T where C ::",
+        "data T :: where",
+        "data T :: Type ->",
+        "data T where C, :: T",
+        "data T where (:+) ::",
+        "data T where { C :: { } -> }",
+        "data T a where { C :: { x :: } -> T }",
+        "data T where C :: Int %",
+        "data T where C :: Int % 2 -> T",
+        "data T where C :: !",
+        "data T where C :: forall",
+        "data T where C :: forall a.",
+        "data T where C :: (a ~) => T",
+        "data T where C :: Show a =>",
+        "data T = forall",
+        "data T = forall a.",
+        "data T = forall a. Show a =>",
+        "data T = forall a. Show a => ",
+        "data T = (Show a, => MkT",
+        "data T = a ~ => MkT",
     ] {
         let _ = parse(FileId(0), src);
     }
+}
+
+/// GADT syntax (FEAT-0140): `where` blocks with explicit braces or layout,
+/// closed by `deriving` at a smaller indent, at the constructors' column or
+/// after `}`; an empty block before the next declaration.
+#[test]
+fn gadt_layout() {
+    let out = ok("module M where
+data T a where { C :: T Int; D, E :: a -> T a } deriving Show
+data U a where C2 :: U Int
+data V where
+x = 1
+data W a where
+  W1 :: W Int
+  W2 :: { w :: !a } -> W a
+  deriving (Eq, Show)
+data X where
+    X1 :: X
+  deriving Show
+");
+    let expected = "(module M
+  (data T (a) where
+    (con C (result (T Int)))
+    (con D a (result (T a)))
+    (con E a (result (T a)))
+    (deriving Show)
+  )
+  (data U (a) where
+    (con C2 (result (U Int)))
+  )
+  (data V () where
+  )
+  (fun x ()
+    1
+  )
+  (data W (a) where
+    (con W1 (result (W Int)))
+    (con W2 (record (w !a)) (result (W a)))
+    (deriving Eq Show)
+  )
+  (data X () where
+    (con X1 (result X))
+    (deriving Show)
+  )
+)
+";
+    assert_eq!(out, expected);
+}
+
+/// Constructor contexts and `forall` (ExistentialQuantification): the
+/// context is tried with backtracking, so constructors without `=>` parse
+/// as before; `a ~ b` is the constraint with the class `~`.
+#[test]
+fn existential_constructors() {
+    let out = ok("module M where
+data T = forall a. (Show a, a ~ Int) => MkT a | N ~Int !Bool | Int :* Int
+data U = forall. U
+");
+    let expected = "(module M
+  (data T ()
+    (con MkT (forall a) (context (Show a) (~ a Int)) a)
+    (con N Int !Bool)
+    (con :* Int Int)
+  )
+  (data U ()
+    (con U (forall))
+  )
+)
+";
+    assert_eq!(out, expected);
+    let msgs = err("data T = forall a Show a => MkT a\n");
+    assert!(msgs.iter().any(|m| m.contains("expected `.`")), "{msgs:?}");
+    let msgs = err("data T = a => MkT a\n");
+    assert!(
+        msgs.iter().any(|m| m.contains("invalid class constraint")),
+        "{msgs:?}"
+    );
+}
+
+/// The forbidden forms of GADT signatures are diagnostics: a strictness
+/// mark on the result, a field starting with `forall`, and a multiplicity
+/// other than 1 (E0624).
+#[test]
+fn gadt_signature_errors() {
+    let msgs = err("data T where\n  C :: Int -> !T\n");
+    assert!(
+        msgs.iter()
+            .any(|m| m.contains("strictness mark cannot be on the result")),
+        "{msgs:?}"
+    );
+    let msgs = err("data T where\n  C :: Int -> forall a. a -> T\n");
+    assert!(msgs.iter().any(|m| m.contains("`forall`")), "{msgs:?}");
+    for arrow in ["%0 ->", "%Many ->", "%m ->"] {
+        let (_, errs) = parse(FileId(0), &format!("data T where\n  C :: Int {arrow} T\n"));
+        assert_eq!(errs.len(), 1, "{arrow}: {errs:?}");
+        assert_eq!(errs[0].code.as_deref(), Some("E0624"), "{arrow}");
+    }
+    for arrow in ["->", "⊸", "%1 ->", "%One ->"] {
+        ok(&format!("data T where\n  C :: Int {arrow} T\n"));
+    }
+}
+
+/// `data T :: K where` keeps no parameters; `all_params` synthesizes one
+/// per argument arrow of the kind.
+#[test]
+fn data_kind_signature() {
+    let (m, errs) = parse(
+        FileId(0),
+        "data T b :: (Type -> Type) -> Type -> Type where\n  C :: f a -> T b f a\n",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    let ast::Decl::Data(dd) = &m.decls[0] else {
+        panic!("not a data declaration")
+    };
+    assert!(dd.gadt_syntax);
+    let ps: Vec<(String, String)> = dd
+        .all_params()
+        .into_iter()
+        .map(|(n, k)| (n, k.map(|k| print::kind(&k)).unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        ps,
+        vec![
+            ("b".to_string(), String::new()),
+            ("$k1".to_string(), "(-> * *)".to_string()),
+            ("$k2".to_string(), "*".to_string()),
+        ]
+    );
 }
 
 /// `extern "C"` blocks (CirkaExtern, FEAT-0130): opaque types become empty
