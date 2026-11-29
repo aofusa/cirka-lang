@@ -5,7 +5,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 
 - トラック: **共通基盤** (両試作が共有するバックエンド・ランタイム) / **aCHC** (Haskell 拡張の試作) / **CirkaLang** (プロトタイプ v0.0.x) / **第二段階** (CirkaLang v0.1.0 以降)
 - 状態: `todo` / `in-progress` / `done` / `blocked` / `wontfix`
-- 優先度: `P0` (マイルストーン完了に必須) / `P1` (重要) / `P2` (後回し可)
+- 優先度: `P0` (マイルストーン完了に必須) / `P1` (重要) / `P2` (後回し可) / `P3` (互換性の小さな残り。余裕があれば)
 - チケットの状態を変えたら、この一覧も同じコミットで更新する。
 
 ## 進捗
@@ -21,7 +21,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | aCHC | H2 Haskell 実用化 (スコープ縮小版) | 10 / 10 |
 | aCHC | H3 所有権拡張 (.chs) | 9 / 9 |
 | aCHC | H4 FFI 拡張と評価 | 2 / 2 |
-| aCHC | H5 高度な型システム (CirkaLang v0.0.4 の後) | 1 / 7 |
+| aCHC | H5 高度な型システム (CirkaLang v0.0.4 の後) | 1 / 10 |
 | aCHC | H6 依存型と検証 (CirkaLang v0.0.4 の後) | 0 / 5 |
 | aCHC | H7 効果・能力・セッション型 (CirkaLang v0.0.7 の後) | 0 / 5 |
 | CirkaLang | CirkaLang v0.0.1 最小の正格言語・所有権・ネイティブ | 8 / 8 |
@@ -232,8 +232,11 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0142](features/FEAT-0142-hs-datakinds-polykinds.md) | DataKinds・PolyKinds・型演算子 | todo | P1 | 0140 |
 | [FEAT-0143](features/FEAT-0143-hs-fundeps.md) | FunctionalDependencies と制約ソルバの改良 | todo | P1 | 0110 |
 | [FEAT-0144](features/FEAT-0144-hs-typelits.md) | 型レベル Nat / Symbol (GHC.TypeLits 互換) | todo | P1 | 0142, 0141 |
-| [FEAT-0145](features/FEAT-0145-hs-exceptions.md) | Control.Exception と例外の経路の Release (aCHC) | todo | P1 | 0040, 0140 |
+| [FEAT-0145](features/FEAT-0145-hs-exceptions.md) | Control.Exception と例外の経路の Release (aCHC) | in-progress | P1 | 0040, 0140 |
 | [FEAT-0146](features/FEAT-0146-hs-gadt-limits.md) | GADT と存在型の制限の解消 | todo | P2 | 0140 |
+| [FEAT-0147](features/FEAT-0147-hs-arith-overflow.md) | `Int` の除算と負の量のシフトを `ArithException` の `Overflow` にする | todo | P3 | 0145 |
+| [FEAT-0148](features/FEAT-0148-hs-file-handles.md) | System.IO のハンドル (openFile・hClose・hGetLine・withFile) | todo | P2 | 0145 |
+| [FEAT-0149](features/FEAT-0149-hs-exception-limits.md) | 例外の制限の解消 (型引数を持つインスタンス・ErrorCall の位置・assert・パターンシノニム) | todo | P3 | 0145 |
 
 ### H6 依存型と検証 (CirkaLang v0.0.4 の後)
 

@@ -99,6 +99,112 @@ data Showable = forall a. Show a => MkShowable a
 `->`・`⊸`・`%1 ->` 以外の多重度のフィールド、構築子の文脈の外の `~`。vanilla でない構築子を持つ型の `deriving` は E0615。
 型族・DataKinds などとの組み合わせは FEAT-0141 以降。これらの制限と、含意制約を遅延しないことによる E0620 の解消は FEAT-0146。
 
+### 2.2 Control.Exception (FEAT-0145)
+
+GHC の `Control.Exception` を存在型 (§2.1) の上に置く。投げる・捕まえるのは共通 Core の `raise`・`raise_io`・`catch`
+([06-ir.md](06-ir.md) §1.8、FEAT-0040)、例外の経路の後始末は `cleanup`、捕まらなかった例外の表示はフック
+([05-runtime.md](05-runtime.md) §6.5) で行う。`catch` を使わないプログラムは中止の様式 (ADR-125) のままで、今ある失敗の Core・表示・
+終了コードは変わらない (下の「費用」)。
+
+**例外の値** (ADR-131): 投げられる値 (Core の `Any`) は 2 種類ある。
+
+- ランタイムのメッセージ (BYTES)。今あるすべての失敗 (`error`・`undefined`・パターンとレコードの失敗・0 での除算・範囲外・`<<loop>>`)
+  がこれで、投げる側は変えない。
+- Haskell の `SomeException` を `cast` で `Any` にしたもの (`throw`・`throwIO`)。
+
+ライブラリは両方を `Exn` (Core の `Any` の newtype。`IORef` と同じ宣言) として受け取り、純粋な外部関数 `cirka_exception_is_message`
+で見分ける。`cirkaSomeException :: Exn -> SomeException` は、メッセージを次の表で型付きの例外にする (上から順に試す)。
+
+| メッセージ | 例外 |
+|------|------|
+| `divide by zero` | `DivideByZero` |
+| `Ratio has zero denominator` | `RatioZeroDenominator` |
+| `<<loop>>` | `NonTermination` |
+| `m ++ "\nCallStack (from HasCallStack):\n" ++ s` (`error`・`undefined`) | 内部の `CirkaErrorCallAt m ("CallStack (from HasCallStack):\n" ++ s)` (`ErrorCall m` として捕まる) |
+| `non-exhaustive patterns`・`irrefutable pattern failed`・`irrefutable pattern`・`…: Non-exhaustive patterns in …` | `PatternMatchFail` |
+| `No match in record selector …` | `RecSelError` |
+| `…: Missing field in record construction …` | `RecConError` |
+| `No instance nor default method for class operation …` | `NoMethodError` |
+| ほか (`index out of bounds`・`Prelude.head: empty list` など) | `ErrorCall` (GHC の配列の範囲外も `ErrorCall`) |
+
+表は `show (cirkaSomeException m) == m` を保つ。そのため、捕まえたメッセージを表示しても投げ直しても (`catch` は選別に合わない例外を
+元の値のまま投げ直す)、今ランタイムが出すのと同じ文字列になる。捕まらなかったメッセージは今までどおりランタイムが表示するので、
+今ある失敗の表示は変わらない (変わるのは GHC 9.4 に合わせる `exitWith (ExitFailure 0)` と `do` の束縛の失敗の文言だけ:
+[09-libraries.md](09-libraries.md) §1.2)。文言で型を決めるので、利用者の `errorWithoutStackTrace "divide by zero"` は
+`DivideByZero` として捕まる (02 §10)。投げる所で `SomeException` を作る案 (すべての `error` とパターンの失敗に辞書と確保が要り、
+全プログラムのコードが変わる)、メッセージに種類の印を付ける案 (すべてのゴールデンが変わる)、ランタイムが分類して Haskell の値を作る案
+(Haskell の型の名前とデータの配置がランタイムに入る。不変の設計原則 6) は採らない。
+
+**型の選別** (ADR-133): `class Show e => Exception e` に隠れたメソッド `cirkaExceptionType :: CirkaProxy e -> [Char]` を足す。
+型検査器がすべてのインスタンスにインスタンスの頭部の型の修飾名 (`"Main.MyErr"`) を入れる (`Control.Exception` は公開しない)。
+既定の `fromException (SomeException x)` は、詰めた値の型の名前と求める型の名前が等しければ `cast` し、違えば `Nothing` を返す。
+型の修飾名は全体プログラム (ADR-010) の中で一意なので、名前が等しければ `cast` は健全である。頭部が型引数を持つインスタンス
+(`instance Exception (E a)`) は名前で `E Int` と `E Bool` を区別できないので E0625 (FEAT-0149)。`Typeable` (型の表現を導出する
+クラス全体が要る) とハッシュの鍵 (衝突すると `cast` が健全でない) は採らない。
+
+```haskell
+data SomeException = forall e. Exception e => SomeException e     -- `Exception Any` の辞書を詰める (§2.1)
+class Show e => Exception e where
+  toException :: e -> SomeException;  fromException :: SomeException -> Maybe e
+  displayException :: e -> String;    cirkaExceptionType :: CirkaProxy e -> [Char]   -- 型検査器が定義する
+  toException = SomeException;  displayException = show
+  fromException (SomeException x) = cirkaCast x CirkaProxy          -- 名前が等しいときだけ cast
+```
+
+**`ErrorCall`**: GHC 9.4 は `data ErrorCall = ErrorCallWithLocation String String` とパターンシノニム `ErrorCall` を持つ。aCHC には
+パターンシノニムがないので、`data ErrorCall = ErrorCall String` と、`error`・`undefined` のメッセージのための内部の
+`CirkaErrorCallAt msg stack` を置く (メッセージを `"\nCallStack (from HasCallStack):\n"` で分ける)。`ErrorCall` の `fromException` は
+両方を受け付けて `ErrorCall msg` を返すので、`\(ErrorCall m) -> …` は GHC と同じく照合し、`show (e :: SomeException)` は呼び出し履歴を
+出す。`ErrorCall` として捕まえた値の `show` と投げ直しだけが位置を失う (02 §10)。構築子を 2 つにする案 (`\(ErrorCall m)` が位置付きの
+値に合わない) と、名前解決で 1 つの名前を特別に扱う案は採らない。パターンシノニムは FEAT-0149。
+
+**IO の例外** (ADR-134): `throwIO`・`ioError`・`fail`・`exitWith` は Core の `raise_io` で投げる (正確な例外)。`throw` は `raise`
+(純粋なコードの不正確な例外。GHC と同じ)。正格性解析は効果の後の要求を前へ伝えないので (06-ir.md §1.8)、`throwIO` の前の出力と、
+`throwIO` が投げる例外は GHC と同じく保たれる。`IOException` は GHC と同じレコードで、ファイルの失敗は発生源で型付きにする
+([09-libraries.md](09-libraries.md) §1.2)。
+
+**ライブラリ**: `Cirka.Base` が例外の中心を持ち、`Control.Exception`・`System.IO.Error`・`System.Exit` が再エクスポートする
+(09-libraries.md §1.2)。主な定義は GHC と同じ:
+
+```haskell
+catch act h = primCatch act (\x -> case fromException (cirkaSomeException x) of
+                                     Just e  -> h e
+                                     Nothing -> primRaiseIO x)       -- 元の値のまま投げ直す
+onException io what = primCatch io (\x -> what >> primRaiseIO x)
+bracket before after thing = do { a <- before; r <- thing a `onException` after a; _ <- after a; return r }
+finally a sequel = do { r <- a `onException` sequel; _ <- sequel; return r }
+try a = catch (fmap Right a) (return . Left)
+evaluate = primEvaluate                                              -- let! x
+mask f = f id                                                        -- 非同期例外がない
+```
+
+`Handler` は存在型 (`data Handler a = forall e. Exception e => Handler (e -> IO a)`)、`mask` 系は `RankNTypes`。非同期例外はないので、
+`bracket` などは `mask` のない GHC の定義と同じ順に動く。`Release` が投げた例外は元の例外に代わる (GHC の `bracket` と同じ)。
+`assert` は置かない (GHC の挙動が `-O` で変わる)。例外の中心を `Cirka.Base` の下の別のモジュール (`Cirka.Exception`) に置く案は、
+`Show`・`Eq` を使えず循環するので採らない (Prelude が `ioError`・`userError` を出し、フックはすべてのプログラムに要る)。
+
+**捕まらなかった例外** (ADR-132): `Cirka.Base.cirkaUncaught :: Exn -> IO Int` は GHC 9.4 の `topHandler` と同じく、`ExitCode` なら
+何も表示せずにそのコードを返し、ほかは `showsPrec 0 e ""` を表示して 1 を返す。脱糖器が `main` の包みの隣で `$uncaught : Any -> Int#`
+に包み、Core の `Program.uncaught_hook` に登録する (05-runtime.md §6.5)。`Main.main` を `catch` で包まないので、`catch` のない
+プログラムは中止の様式を保つ。フックの `show` が投げた例外はランタイムの書式で表示する (GHC はもう一度最上位の処理に通す: 02 §10)。
+
+**`.chs` の後始末** (ADR-135): `Release` と利用者の `Drop` は例外の経路でも実行する ([03-type-system.md](03-type-system.md) §3.1)。
+`catch` のないプログラムでは例外がその場でプログラムを終えるので実行しない。
+
+**費用**:
+
+- `catch` が Core に入るのは `primCatch` を通してだけで、それを呼ぶのは `Control.Exception`・`System.IO.Error` の関数だけである。
+  使わなければ DCE が消すので `Module::catches` は偽のまま (中止の様式)。フックは `catch` ではなく、`cleanup` は `catch` のない
+  プログラムでは動作の実行になる。
+- 今ある失敗はどれも Core もメッセージも変わらず、`raise`・`raise_io` が生きていなければフックも登録もない。コードが変わるのは次の
+  3 つだけ: (a) 効果の境 (ADR-134) が正格性の注釈か `strictify` の判断を変えたとき、(b) `raise_io` を持つとき (`exitWith`・`ioError`・
+  `fail`・`throwIO`・ファイルの失敗・EOF): フックの登録と投げる冷たいコードが付く、(c) `readFile`・`writeFile`・`appendFile` を使う
+  とき (記述子の関数を呼ぶ。入出力が律速)。
+- `catch` を使うプログラムはアンワインドの様式の費用を払う (FEAT-0040 の計測: aCHC の `.hs` で大きさが 4.6〜6.1 %、時間が最大 5.8 %
+  増える。bench-report.md)。FEAT-0145 の前後の差 (ベンチの LLVM IR の差分と、変わったプログラムの時間) も bench-report.md に記録する。
+- ゼロコストの確認: `tests/achc/run/zerocost/io_after_effect.hs` (数歩ごとに出力する `IO` のループと `Int` の累積) が、bang パターンで
+  書いた同じループと同じ費用 (`same-cost-as`) であること。
+
 ## 3. H6: 依存型と検証
 
 ### 3.1 依存型 (Dependent Haskell の方向に沿う最小限)

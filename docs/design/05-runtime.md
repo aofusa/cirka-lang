@@ -100,6 +100,9 @@ int64_t cirka_net_listen(void* host, int64_t port, int64_t backlog); // ほか�
 // 実行時エラー
 _Noreturn void cirka_panic(const char* msg, size_t len);   // 内部エラー (捕まえられない。FEAT-0040 の後)
 void    cirka_panic_bytes(void* msg);            // メッセージの例外 (アンワインドの様式では保留の枠に置く。§6.2)
+int64_t cirka_exception_is_message(void* v);     // 例外の値が BYTES (ランタイムのメッセージ) なら 1 (純粋。FEAT-0145)
+void    cirka_exception_hook(int64_t (*hook)(void* v)); // 捕まらなかった例外のフックを登録 (cirka_main が呼ぶ。§6.5)
+void    cirka_report_error(void* msg);           // `<prog>: <msg>` を標準エラーへ (標準出力を先に書き出す。§6.5)
 
 // 起動
 int    main(int argc, char** argv);              // ランタイムが提供。cirka_main_closure を実行
@@ -148,9 +151,11 @@ int    main(int argc, char** argv);              // ランタイムが提供。c
 - `IO a` は Core では `Unit# -> a` の newtype (`Unit#` は GHC の `State# RealWorld` にあたる消去されるトークン。ADR-032)。
 - 標準出力はランタイムのバッファに書き、`hFlush`・標準入力の読み込み前・stderr への書き込み前・プロセス終了時にフラッシュする。
   標準入力もバッファ付きで、`cirka_read_byte` / `cirka_peek_byte` (`isEOF`) で読む。
-- ファイルは H2 では丸ごとの読み書きだけ (`cirka_file_read` / `cirka_file_write`: `readFile`・`writeFile`・`appendFile`)。
-  失敗すると GHC の未捕捉 `IOError` と同じ形式 (`prog: PATH: openFile: does not exist (No such file or directory)`) で終了コード 1。
-  任意のハンドル (`openFile`・`hGetLine` …) は aCHC の例外 (FEAT-0145) で扱う。
+- aCHC のファイルは丸ごとの読み書きだけ (`readFile`・`writeFile`・`appendFile`)。H2 ではランタイムの `cirka_file_read` / `cirka_file_write` が
+  失敗でプログラムを終えたが、FEAT-0145 からはライブラリ (Haskell) が下の終了しない記述子の関数を呼び、失敗を GHC と同じ `IOError` の
+  例外にする (捕まえて `isDoesNotExistError` などで調べられる。09-libraries.md)。捕まらなければ今と同じ形式
+  (`prog: PATH: openFile: does not exist (No such file or directory)`) で終了コード 1。任意のハンドル (`openFile`・`hGetLine`・`hClose`・
+  `withFile` …) は FEAT-0148。
 - CirkaLang の標準ライブラリ (FEAT-0213、`stdio.rs`) は終了しない関数を使う: `cirka_fs_open(path, mode)` / `cirka_fd_close` / `cirka_fs_remove` は
   記述子か 0、失敗は `-errno`。`cirka_fd_read(fd, max)` (`max < 0` で最後まで。記述子 0 は標準入力のバッファを通す。最後まで読むときは通常のファイルなら `fstat` の大きさの
   塊に BYTES の頭と長さの分を空けて直接読み、足りなければ `realloc` で伸ばし、読み終えた塊をそのまま BYTES にする: FEAT-0096) は文字列を返し、
@@ -173,8 +178,13 @@ int    main(int argc, char** argv);              // ランタイムが提供。c
   GHC の `CallStack (from HasCallStack):` の行を出す。`head []` などライブラリ内部の呼び出し履歴 (GHC の base の行番号) は出さない。
 - **段階2 (FEAT-0040、ADR-123〜127)**: Itanium C++ ABI のアンワインド (libgcc の `_Unwind_RaiseException`)。例外は `catch`
   (MIR の `catch apply`、Core の `catch#`) で捕まえられ、例外の経路では生成コードの landing pad が呼び出しの間に持っていた所有の参照を
-  drop する (Rust の panic=unwind と同じ)。型による選別・`bracket`/`finally` はフロントエンドのライブラリで、aCHC の
-  `Control.Exception` は FEAT-0145、CirkaLang の panic で `Drop`/`Release` を実行するのは v0.1.0 の FEAT-0302。
+  drop する (Rust の panic=unwind と同じ)。型による選別・`bracket`/`finally` はフロントエンドのライブラリで、aCHC は段階3、
+  CirkaLang の panic で `Drop`/`Release` を実行するのは v0.1.0 の FEAT-0302。
+- **段階3 (FEAT-0145、ADR-131〜135)**: aCHC の `Control.Exception` (14-achc-advanced.md §2.2)。型による選別は存在型の `SomeException` で
+  ライブラリが行い、ランタイムのメッセージ (BYTES) は捕まえたときに型付きの例外にする (投げる側は変わらない)。捕まらなかった
+  BYTES でない値の表示と終了コードはフロントエンドのフックが決める (§6.5)。IO の中で投げる `throwIO`・`ioError`・`exitWith` は
+  正確な例外 (Core の `raise_io`)、`.chs` の `Release` と利用者の `Drop` は Core の `cleanup` で例外の経路でも実行する (どちらも
+  06-ir.md §1.8)。`catch` のないプログラムは中止の様式のままで、後始末 (`Release`) は走らない (03-type-system.md §3.1)。
 
 ### 6.1 二つの様式 (ADR-125)
 
@@ -183,13 +193,14 @@ int    main(int argc, char** argv);              // ランタイムが提供。c
 landing pad も例外の検査も作らないので、`catch` を使わないプログラムの生成コードと性能は段階1と同じである (ゼロコスト)。
 `catch` があれば **アンワインドの様式** でコンパイルし、以下のとおりにアンワインドする。様式は MIR のモジュール (プログラム全体)
 で決まり (`Module::catches`)、生成した `cirka_main` が最初に `cirka_exception_enable()` でランタイムに知らせる。
-捕まらなかった例外の表示と終了コードは、二つの様式で同じである。
+捕まらなかった例外の表示と終了コードは、二つの様式で同じである (BYTES でない値はフロントエンドのフックが決める: §6.5)。
 
 ### 6.2 例外の値と投げ方 (アンワインドの様式)
 
 - **例外の値** (payload) は任意のオブジェクト (所有の参照 1 つ。Core の型は `Any`)。ランタイムと生成コードが投げる例外は
   BYTES のメッセージ (`panic "msg"` は静的な文字列のオブジェクト、`cirka_panic_bytes(s)` は `s` の dup、ランタイムの誤りは
-  確保したメッセージ) で、捕まらなければ `<prog>: <msg>` と表示する (BYTES でない値は `<prog>: uncaught exception`)。
+  確保したメッセージ) で、捕まらなければ `<prog>: <msg>` と表示する。フロントエンドが投げる BYTES でない値は、フロントエンドの
+  フックが表示と終了コードを決める (§6.5。フックがなければ `<prog>: uncaught exception` で 1)。
 - **例外の枠**: スレッドの状態 (TLS) に `_Unwind_Exception` (クラス `CIRKCIRK`) と値を 1 組置く。landing pad は drop だけを
   行い生成コードを呼ばないので、1 つのスレッドで伝わっている途中の例外は高々 1 つで、確保は要らない。
 - **投げるのは生成コードだけ** (ADR-123): 生成した `cirka.raise(p)` (`cold noinline noreturn`) が `cirka_exception_begin(p)`
@@ -217,9 +228,9 @@ landing pad も例外の検査も作らないので、`catch` を使わないプ
 
 | 入口 (生成コード) | 捕まえた例外 |
 |------|------|
-| `cirka_main` (ランタイムの `main_thread` が呼ぶ) | `cirka_uncaught(ue)` が `<prog>: <msg>` を表示し、値を drop し、終了コード 1 を返す。終了の処理 (フラッシュ・統計・リークの検査) は `main` が返ったときと同じで、後始末が済んでいるのでリークは 0 でなければならない |
+| `cirka_main` (ランタイムの `main_thread` が呼ぶ) | `cirka_uncaught(ue)` が `<prog>: <msg>` を表示し、値を drop し、終了コード 1 を返す (BYTES でない値はフックに渡し、その結果を返す: §6.5)。終了の処理 (フラッシュ・統計・リークの検査) は `main` が返ったときと同じで、後始末が済んでいるのでリークは 0 でなければならない |
 | サンクのスタブ `f$thk` (ランタイムの `evaluate` が呼ぶ。投げうる関数のものだけ) | 保留の枠に置き、null を返す (§6.4) |
-| `cirka_call_1` (スレッドの開始・イベントループのコールバック・スレッドプールの仕事) | `cirka_uncaught_exit(ue)` が表示してプロセスを終える (§9.1 のとおり、スレッドの中で捕まらなかった例外はプロセスを終える。ハンドルに結果が置かれず join が永久に待つことはない) |
+| `cirka_call_1` (スレッドの開始・イベントループのコールバック・スレッドプールの仕事) | `cirka_uncaught_exit(ue)` が表示してプロセスを終える (終了コードは `cirka_uncaught` と同じ規則。§9.1 のとおり、スレッドの中で捕まらなかった例外はプロセスを終える。ハンドルに結果が置かれず join が永久に待つことはない) |
 | `cb.<name>` (C からのコールバック) | C のフレームへは戻せないので、`cirka_uncaught_exit(ue)` で表示して終える |
 
 `cirka_uncaught_exit` は後始末をしていないスレッドが残りうるので、リークを検査しない (`exit` と同じ)。
@@ -235,6 +246,36 @@ null を返す。ふつうのサンクと同じ形なので、走査 (解放・�
 MT のときに覚えた例外は共有マークする。CAF (RC=0 の根) は共有マークの走査が辿らないので、単一スレッドのうちに例外を投げた CAF の例外は、
 評価済みの CAF の値と同じく、プロセスが MT になる時点で共有マークする (§9.1。マークしないと、ほかのスレッドが CAF を評価して例外を
 dup するのと、例外を捕まえたスレッドがその参照を drop するのとが、原子的でない参照カウントの更新で競合する)。
+
+### 6.5 捕まらなかった例外のフック (FEAT-0145、ADR-132)
+
+ランタイムが表示できるのは BYTES のメッセージだけである。フロントエンドの例外の値 (aCHC の `SomeException`) の表示と終了コードは、
+フロントエンドが Core のプログラムに登録するフック (`Program.uncaught_hook`、型 `Any -> Int#`、06-ir.md §1.8) が決める。
+`Main.main` をフロントエンドの `catch` で包まないのは、すべてのプログラムが `catch` を持ち、中止の様式 (§6.1) を失うからである。
+
+- **登録**: フックは `raise`・`raise_io` が生きているプログラムにだけ DCE の後も残る。残ったときだけ、コード生成は
+  `define i64 @cirka.uncaught_hook(ptr %v)` (フックを呼ぶ C の呼び出し規約の入口) を作り、`cirka_main` が `cirka_exception_enable()` の隣で
+  `cirka_exception_hook(@cirka.uncaught_hook)` を呼ぶ。ランタイムは関数のポインタを静的な変数 (`AtomicPtr`) に置く。投げる値が
+  メッセージだけのプログラムには、フックの記号も登録もない (生成コードは変わらない)。
+- **表示** (`report`。終了コードを返す): BYTES は今と同じく `<prog>: <msg>` を表示して 1。ほかの値は、フックがあれば値を渡して
+  (所有の参照ごと) その結果、なければ `<prog>: uncaught exception` を表示して 1。
+  - `cirka_uncaught` (`cirka_main`) はその終了コードを返す。終了の処理 (フラッシュ・統計・リークの検査) は `main` が返ったときと同じ。
+  - `cirka_uncaught_exit` (`cirka_call_1`・C からのコールバック) はそのコードでプロセスを終える (リークを検査しない)。
+  - 中止の様式の `cirka_raise_abort` は、投げた位置でフックを呼んで `exit_sequence(code)` で終える (これまでは常に 1)。
+    中止の様式は後始末をしないので、フックは投げた位置の深いスタックの上で走る。
+- **入れ子**: フックの中で投げられた例外は、フックにもう一度渡さず、ランタイムの書式 (BYTES はそのメッセージ、ほかは
+  `uncaught exception`) で表示して終了コード 1 で終える。中止の様式ではスレッドごとのフラグで再入を見分ける。アンワインドの様式では
+  `@cirka.uncaught_hook` がフックを `invoke` で呼び、landing pad が捕まえた例外を `cirka_uncaught_nested` に渡す。
+  GHC は入れ子の例外も最上位の処理に通して表示する (02-language-extensions.md §10)。
+- フックは `cirka_report_error(msg)` で表示する (`<prog>: <msg>` を標準エラーへ。`io::ewrite` が先に標準出力を書き出すので、
+  GHC の最上位の処理が標準ハンドルを書き出してから表示するのと同じ順になる)。
+- **インタプリタ** (06-ir.md §2.4) も同じ規則で動く。中止の様式の `raise` は、BYTES でない値でモジュールにフックがあれば
+  `Exit::Abort(値)` で止まり、`run_main` がフックを呼ぶ。アンワインドの様式で捕まらなかった BYTES でない値 (`Exit::Raise`) も同じ。
+- **aCHC のフック** (`Cirka.Base.cirkaUncaught :: Exn -> IO Int`、脱糖器が `$uncaught : Any -> Int#` で包む) は GHC 9.4 の最上位の処理
+  (`topHandler`) と同じ: 値を `SomeException` として、`ExitCode` なら何も表示せずにそのコード (`ExitSuccess` は 0) を返し、ほかは
+  `showsPrec 0 e ""` を表示して 1 を返す (`displayException` ではない。GHC 9.4.7 で確かめた)。`exitWith` は `ExitCode` を投げるので
+  (09-libraries.md)、`bracket`・`finally` の後始末は終了の前に走る (それらを使うプログラムは `catch` を持ち、アンワインドの様式になる)。
+- スレッド (§9.1) で捕まらなかった例外がプロセスを終えるのは今と同じ (ADR-127)。`ExitCode` ならそのコードで終える。
 
 ## 7. 起動と終了
 
@@ -277,7 +318,8 @@ OS のスレッド (pthread) を 1 対 1 で使う。グリーンスレッドは
   `cirka: leak check skipped: N threads still running` と知らせる。テストはこれを失敗にする)。
 - 各スレッドは自分の代替シグナルスタックを持ち、スタックの範囲を TLS に置く。スタックあふれはどのスレッドでも `stack overflow` と報告する。
 - スレッドの中で捕まらなかった例外 (`error`・パニック) は、プロセス全体を終了する (§6.3。アンワインドの様式ではスレッドの入口の
-  `cirka_call_1` で止まり、`<prog>: <msg>` を表示する)。ハンドルに結果を置かないまま終わって join が永久に待つことはない。
+  `cirka_call_1` で止まり、`<prog>: <msg>` を表示する。BYTES でない値の表示と終了コードはフック: §6.5)。ハンドルに結果を置かないまま
+  終わって join が永久に待つことはない。
 
 ### 9.2 スレッドごとの状態
 

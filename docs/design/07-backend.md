@@ -56,6 +56,11 @@
     クロージャのスタブは、呼び出しの間に持っている環境を後始末する。
   - 捕捉のないサンクと CAF の静的なサンクは 24 バイトにする (投げたサンクが例外の値を語 1 に置く。05-runtime.md §6.4)。
   - `--unwind` (`Options::unwind`) は `catch` がなくてもアンワインドの様式にする (費用の計測と試験のため)。
+- 捕まらなかった例外のフック (FEAT-0145、05-runtime.md §6.5、06-ir.md §1.8): MIR の `Module.uncaught_hook` があるときだけ (どちらの様式でも)、
+  フックを呼ぶ C の呼び出し規約の入口 `define i64 @cirka.uncaught_hook(ptr %v)` を作り、`cirka_main` が最初に
+  `cirka_exception_hook(@cirka.uncaught_hook)` で登録する。アンワインドの様式では入口がフックを `invoke` で呼び、landing pad は
+  フックの中で投げられた例外を `cirka_uncaught_nested` に渡す (ランタイムの Rust のフレームへ例外を伝えない)。フックがなければ
+  記号も登録も作らない。
 
 ## 3. 最適化レベル
 

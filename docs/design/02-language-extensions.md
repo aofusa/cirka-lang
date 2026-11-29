@@ -42,10 +42,13 @@ Cirka モードのモジュールは常に `strict`。
 |------|-------|--------|----------|
 | リークだけに関わるもの: E0302 (線形値を消費していない)、E0304 (`Release` のみの値を純粋な文脈で捨てた) | 報告しない | 同じコードの警告 | エラー |
 | メモリ安全性に関わるもの: E0301, E0303, E0310, E0320 | エラー | エラー | エラー |
+| 例外の経路のリーク: W0305 (`Drop`・`Release` のない資源の線形値が `do` の文をまたいで生きている。FEAT-0145) | 報告しない | 警告 | 警告 |
 
 - 消費されない線形値も Perceus の RC で解放されるので、リークだけの診断を緩めても安全性は損なわれない
   (`Release` の資源は解放されずに残る)。二重使用・線形専用値の無制限な束縛・借用の脱出は一意性と in-place 更新の
   前提なので、どのレベルでも緩めない (ADR-042)。
+- W0305 は `strict` でもエラーにしない。例外の経路を通るか (アンワインドの様式か) は DCE の後に `catch` が残るかで決まるので、
+  エラーにすると中止の様式の正しいプログラムを拒む ([03-type-system.md](03-type-system.md) §8)。
 - 診断はモジュールごとに決まる: 線形値を束縛した位置のファイルのモードによる。
 - 実装 (FEAT-0125): 型検査器 (`achc_typeck::Ownership`) が線形性検査の診断を振り分ける。`.chs` の既定の拡張は
   構文解析器に既定として渡し (`achc_syntax::CHS_EXTENSIONS`)、AST の pragma には加えない。共通のドライバは
@@ -178,14 +181,18 @@ class Release (a :: LType) where
 
 - 線形専用型の束縛 `x` が、ある制御経路で消費されずにスコープを抜ける場合:
   - `Drop` インスタンスがあれば、コンパイラがその経路の終点に `drop x` を挿入する(純粋・IOどちらの文脈でも)。
-  - `Release` インスタンスのみがある場合、`IO` の `do` ブロック内でのみ、ブロック末尾(および例外経路)に `release x` を挿入する。純粋な文脈ではエラー。
+  - `Release` インスタンスのみがある場合、`IO` の `do` ブロック内でのみ、ブロック末尾 (および、`catch` のあるプログラムでは例外の経路) に
+    `release x` を挿入する。純粋な文脈ではエラー。
   - どちらもなければエラー `E0302 linear value not consumed`(Linear Haskell と同じ「必ず使え」)。
 - 同一スコープ内の複数の値は **束縛の逆順** に解放する(Rust と同じ)。
 - `Unique a`(`a :: Type`)は常に暗黙の `Drop` を持つ(メモリ解放)。
 - `Drop` を持つ型は **アフィン型**(高々1回使用)として振る舞う。持たない型は **線形型**(ちょうど1回)。
 - 前期の実装 (FEAT-0122): クラスと補助関数は `Cirka.Ownership` にある (`drop` は Prelude のリストの `drop` と名前が
-  重なるので、両方を使うときは修飾する)。線形専用の値を `IO` から返すには `returnL` を使う。例外経路での解放は未対応。
+  重なるので、両方を使うときは修飾する)。線形専用の値を `IO` から返すには `returnL` を使う。
   方式は [03-type-system.md](03-type-system.md) §3.1。
+- 例外の経路 (FEAT-0145、ADR-135): `catch` のあるプログラムでは、`do` ブロックの文が投げた例外が伝わるときにも、ブロックの
+  `Release` と利用者の `Drop` を束縛の逆順に実行する (後で消費する値は、消費するまでの文の例外で解放する)。`catch` のないプログラムは
+  例外でその場で終えるので実行しない (Rust の panic=abort と同じ。§10)。`Release` が投げた例外は元の例外に代わる。
 
 ```haskell
 main :: IO ()
@@ -322,7 +329,10 @@ Haskell としてはコメントなので、`.hs` に書いても意味は変わ
 |------|-------------|
 | 循環データ (`let xs = 1 : xs`) | 動作するが参照カウントでは回収できないためリークする。コンパイル時に警告 `W0401`。`--cycles=collect` で回収器を有効化可能 |
 | `System.Mem.performGC`, `System.Mem.Weak` のファイナライザ | `performGC` は no-op。Weak は RC ベースで、最後の強参照消滅時にファイナライザを実行 |
-| 非同期例外 (`throwTo`, `timeout`) | 非対応 |
+| 非同期例外 (`throwTo`, `timeout`, `killThread`) | 非対応。`mask`・`uninterruptibleMask` は復元の関数を `id` として動作を走らせるだけで、`bracket`・`finally`・`onException` は `mask` のない GHC の定義 (FEAT-0145) |
+| `Control.Exception` | 対応 (FEAT-0145、[14-achc-advanced.md](14-achc-advanced.md) §2.2)。型の選別は `Typeable` でなく型の名前で行うので、型引数を持つ型の `Exception` のインスタンスは E0625、例外の階層 (`fromException` を上書きして親の型に入れるもの) は `cast` がないので作れない。`ErrorCall` は構築子 1 つ (パターンシノニムがない) で、`ErrorCall` として捕まえた値の `show` と投げ直しは位置 (`CallStack` の行) を持たない (`SomeException` のままなら持つ)。`assert` はない (GHC の挙動が `-O` で変わる)。これらは FEAT-0149。`Int` の `div`・`quot` の `minBound` と `-1` は `Overflow` を投げず、折り返した `minBound` を返す (FEAT-0147)。任意のハンドル (`openFile`・`hGetLine`・`withFile`) は FEAT-0148 |
+| 例外の表示 | 捕まらなかった例外の `show` が投げた例外は、最上位の処理に通さずランタイムの書式で表示して終了コード 1 (GHC はもう一度通す)。ランタイムのメッセージは文言で型を決めるので (ADR-131)、`errorWithoutStackTrace "divide by zero"` は `DivideByZero` として捕まる。照合の失敗の文言は GHC と違い (BUG-0005)、`PatternMatchFail`・`RecConError` の `show` の末尾に GHC の改行はない |
+| 例外と後始末 | `catch` のないプログラムは例外でその場で終える (中止の様式、ADR-125) ので、`.chs` の `Release` は走らない。スレッドで捕まらなかった例外 (`ExitCode` を含む) はプロセスを終える (ADR-127。GHC はそのスレッドだけを終える) |
 | Template Haskell / GHCi | 非対応 |
 | GADTs・存在型 | 対応 (FEAT-0140、[14-achc-advanced.md](14-achc-advanced.md) §2.1)。GADT の照合には型シグネチャが要る (含意制約を遅延しないので、GHC が受け付ける一部のプログラムが E0620 になる)。パターンガード・遅延パターン・パターン束縛の中では使えない。`~` は構築子の文脈だけ。高階の種の存在型の変数と、vanilla でない構築子のレコードは非対応。網羅性の検査は列をまたぐ精密化を使わない。パターンの型注釈が型変数を束縛するのは、存在型・GADT の構築子を照合する節だけ (ほかの節では従来どおり束縛しない)。これらの解消は FEAT-0146 |
 | 型族・DataKinds 等 | 後期 H5 で対応 (FEAT-0141〜0144、ADR-027) |

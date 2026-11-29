@@ -20,11 +20,12 @@ lib/cirka-base/
   Prelude.hs
   Data/{List,Char,Maybe,Either,Function,Ord,Tuple,Bits,Word,Int,IORef,Foldable,Traversable,...}.hs
   Control/{Monad,Applicative,Exception}.hs
-  System/{IO,Exit,Environment}.hs
+  System/{IO,IO/Error,Exit,Environment}.hs
   Text/{Read,Show,Printf}.hs
   Numeric.hs
   Foreign/{Ptr,C/Types,C/String,C/Error,Marshal}.hs
   Cirka/{Ownership,Array,Region,Foreign,Unsafe}.hs   -- aCHC 固有
+  Unsafe/{Linear,Borrow,Extern,Ownership}.hs         -- 線形性・一意性を検査しない実装 (aCHC 固有)
   Prelude/Linear.hs, Data/Unrestricted/Linear.hs     -- linear-base 互換の最小サブセット
 ```
 
@@ -66,9 +67,39 @@ lib/cirka-base/
 - FFI (FEAT-0116、関数ポインタと errno は FEAT-0047): `Foreign`、`Foreign.{Ptr,Storable,C,C.Types,C.String,C.Error,Marshal,Marshal.Alloc,Marshal.Array,Marshal.Utils}`、
   `Data.{Bits,Int,Word}`。実体は `Cirka.Foreign` (ポインタ・`Bits`・`Storable`)、`Cirka.Foreign.Types` (`Int8`〜`Word64` と C の型。
   インスタンスは機械的な委譲なので `scripts/gen-foreign-types.py` で生成する)、`Cirka.Foreign.Marshal` (割り当て・配列・C 文字列。UTF-8)。
-  `alloca` は `malloc`/`free` で実装し、aCHC の例外 (FEAT-0145) までは例外時に解放しない。`Integer` の `Bits` はまだない。
+  `alloca` は `malloc`/`free` で実装し、例外の経路でも `free` する (FEAT-0145 から)。`Integer` の `Bits` はまだない。
 - 自己参照する値 (`let x = f x in x`) は循環データになり GC なしでは扱えないので、`fix`・`forever` は再帰関数で書く (共有はしない)。
 - `show :: Double` は GHC と同じ形式 (`0.1`・`1.0e-2`・`1.23456789e7`) をランタイムの `cirka_f64_show_hs` で出す。
+
+#### H5 時点: 例外 (FEAT-0145)
+
+設計は [14-achc-advanced.md](14-achc-advanced.md) §2.2 (ADR-131〜135)。
+
+- `Cirka.Base` が例外の中心を持つ: `SomeException` (存在型)・`Exception`・例外の型 (`ErrorCall`・`ArithException`・`ArrayException`・
+  `PatternMatchFail`・`RecSelError`・`RecConError`・`RecUpdError`・`NoMethodError`・`AssertionFailed`・`NonTermination`・`IOException`・
+  `ExitCode`)・`throw`・`throwIO`・`ioError`・`userError`・ランタイムのメッセージの表・捕まらなかった例外のフック。Prelude が
+  `ioError`・`userError` を出し、フックはすべてのプログラムに要るため (`Cirka.Base` の下に別のモジュールを置くと `Show`・`Eq` を
+  使えず循環する)。`Control.Exception`・`System.IO.Error`・`System.Exit` はこれを再エクスポートして API を足す。
+- `Control.Exception`: `catch`・`catches` (`Handler`)・`catchJust`・`handle`・`handleJust`・`try`・`tryJust`・`evaluate`・
+  `mapException`・`bracket`・`bracket_`・`bracketOnError`・`finally`・`onException`・`mask`・`mask_`・`uninterruptibleMask`・
+  `uninterruptibleMask_` と上の型。非同期例外 (`throwTo`)・`assert` はない (02 §10)。
+- `System.IO.Error`: `is…Error` の判定と `…ErrorType` の値、`ioeGet…`・`ioeSet…`、`mkIOError`・`catchIOError`・`tryIOError`・
+  `modifyIOError`・`annotateIOError`。
+- `IOException` は GHC と同じレコード (`ioe_handle`・`ioe_type`・`ioe_location`・`ioe_description`・`ioe_errno`・`ioe_filename`)、
+  `IOErrorType` は GHC の 19 の構築子 (文言と errno の対応は `Foreign.C.Error` から移し、`errnoToIOError` はこのレコードを作る)。
+  `show` は GHC と同じく、ファイル名 (なければハンドル)・位置・種類・` (説明)` の順に並べる。`type IOError = IOException`。
+- ファイル: `readFile`・`writeFile`・`appendFile` は CirkaLang と同じ終了しない記述子の関数 (05-runtime.md §5) の上に Haskell で書き、
+  失敗を `IOError` で投げる。位置は GHC と同じ `openFile`・`hGetContents`・`withFile`、説明は `cirka_strerror` の文言 (ディレクトリを
+  読むと GHC と同じ `openFile: inappropriate type (is a directory)`)。ランタイムのメッセージを文字列で読み解かない (パスが `: ` を
+  含みうる)。標準入力の終わりは `IOError (Just stdin) EOF "hGetLine" "" Nothing (Just "<stdin>")` (`getChar` は `hGetChar`) で、
+  表示は今と同じ `<stdin>: hGetLine: end of file`。`Handle` は `System.IO` から `Cirka.Base` へ移る。任意のハンドルの操作は FEAT-0148。
+- `ioError`・`fail` (`IO` の `MonadFail`)・`exitWith` は `throwIO` で正確に投げる (06-ir.md §1.8 の `raise_io`)。`do` の束縛のパターンの
+  失敗は GHC 9.4 と同じ `user error (Pattern match failure in 'do' block at <位置>)`。`exitWith` は `ExitCode` を投げ、捕まらなければ
+  フックが何も表示せずにそのコードで終える (05-runtime.md §6.5)。`exitWith (ExitFailure 0)` は GHC 9.4 と同じく
+  `IOError Nothing InvalidArgument "exitWith" "ExitFailure 0" Nothing Nothing` を投げる (表示は `exitWith: invalid argument (ExitFailure 0)`)。
+- `Unsafe.Ownership`: 例外に対して安全な `releaseAfter`・`dropAfter`・`releaseOnUnwind`・`dropOnUnwind` (Core の `cleanup` の上。
+  03-type-system.md §3.1)。`Cirka.Ownership` が `releaseAfter`・`dropAfter` を再び公開する。
+- `alloca`・`allocaBytes`・`withC…` (`Cirka.Foreign.Marshal`) は例外の経路でも `free` する (`cleanup`)。
 
 ### 1.3 数値
 
