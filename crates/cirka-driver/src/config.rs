@@ -21,8 +21,12 @@ pub struct Config {
     pub runtime_dir: Option<PathBuf>,
     /// `CIRKA_Z3`: SMT solver; `None` disables verification.
     pub z3: Option<String>,
-    /// `CIRKA_VERIFY_TIMEOUT`: per-query timeout in milliseconds.
+    /// `CIRKA_VERIFY_TIMEOUT`: per-query wall-clock limit in milliseconds
+    /// (a safety net above the resource limit).
     pub verify_timeout_ms: u64,
+    /// `CIRKA_VERIFY_RLIMIT`: per-query resource limit of the solver (Z3's
+    /// `rlimit`; 0 = none), which decides when it gives up (BUG-0040).
+    pub verify_rlimit: u64,
     /// `CIRKA_LOG`: log level.
     pub log: String,
 }
@@ -36,7 +40,8 @@ impl Default for Config {
             target: "x86_64-unknown-linux-gnu".into(),
             runtime_dir: None,
             z3: None,
-            verify_timeout_ms: 10_000,
+            verify_timeout_ms: 60_000,
+            verify_rlimit: 500_000,
             log: "info".into(),
         }
     }
@@ -64,6 +69,9 @@ impl Config {
             verify_timeout_ms: get("CIRKA_VERIFY_TIMEOUT")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(d.verify_timeout_ms),
+            verify_rlimit: get("CIRKA_VERIFY_RLIMIT")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(d.verify_rlimit),
             log: s("CIRKA_LOG", d.log),
         }
     }
@@ -89,6 +97,7 @@ mod tests {
         assert_eq!(c.opt, "opt");
         assert_eq!(c.z3, None);
         assert_eq!(c.verify_timeout_ms, 500);
+        assert_eq!(c.verify_rlimit, 500_000);
         assert_eq!(c.runtime_dir, Some(PathBuf::from("/rt")));
         assert_eq!(c.target, "x86_64-unknown-linux-gnu");
     }

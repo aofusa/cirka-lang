@@ -259,7 +259,9 @@ fn obligation(
             Diagnostic::warning(format!("the refinement `{shown}` was not decided"))
                 .with_code("W0503")
                 .with_note(why)
-                .with_help("simplify the refinement, or raise `CIRKA_VERIFY_TIMEOUT`"),
+                .with_help(
+                    "simplify the refinement, or raise the solver's limit (`CIRKA_VERIFY_RLIMIT`)",
+                ),
         ),
     }
 }

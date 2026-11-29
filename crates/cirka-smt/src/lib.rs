@@ -4,11 +4,19 @@
 //! Formulas are built as [`Expr`] trees over integers and booleans and sent
 //! to an external `z3` process as SMT-LIB 2 text (no linking to libz3).
 //! The solver is found through `CIRKA_Z3` (a path or a command name; `z3`
-//! when unset, disabled when empty), with the per-query timeout
-//! `CIRKA_VERIFY_TIMEOUT` (milliseconds). A query asks whether hypotheses
+//! when unset, disabled when empty). A query asks whether hypotheses
 //! imply a goal: it is valid when `hyps ∧ ¬goal` is unsatisfiable;
 //! otherwise the model is a counterexample. Decided queries can be cached
 //! in a directory (`_build/<name>/verify/`), keyed by their script.
+//!
+//! Answers do not depend on the speed or the load of the machine
+//! (13-verification.md §6, BUG-0040): Z3's default strategy for a logic
+//! switches solvers on wall-clock timers, which changed counterexamples
+//! and even left queries undecided under load. Queries are put to Z3's SMT
+//! core in incremental mode instead, and the solver gives up at a resource
+//! limit (`CIRKA_VERIFY_RLIMIT`, Z3's `rlimit`), which is the same on any
+//! machine; the wall-clock timeout `CIRKA_VERIFY_TIMEOUT` (milliseconds)
+//! is only a safety net above it.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -263,6 +271,12 @@ impl Query {
         }
     }
 
+    /// It starts with `(push)`, which puts Z3 in incremental mode: the
+    /// SMT core decides the query, not the default strategy of the logic,
+    /// whose switches between solvers depend on the time (BUG-0040). It
+    /// ends by asking why an `unknown` answer is unknown and how much of
+    /// the resource limit was used (the only sure sign that it was
+    /// reached: Z3 may then say `unknown`, `canceled` or nothing).
     pub fn script(&self) -> String {
         let mut vars = BTreeSet::new();
         let mut funs = BTreeSet::new();
@@ -272,7 +286,7 @@ impl Query {
         if let Some(g) = &self.goal {
             g.vars(&mut vars, &mut funs);
         }
-        let mut s = String::new();
+        let mut s = String::from("(push)\n");
         for (f, args, res) in &funs {
             let args: Vec<&str> = args.iter().map(|a| sort_name(*a)).collect();
             let _ = writeln!(
@@ -308,6 +322,7 @@ impl Query {
             }
             s.push_str("))\n");
         }
+        s.push_str("(get-info :reason-unknown)\n(get-info :rlimit)\n");
         s
     }
 }
@@ -323,12 +338,29 @@ pub enum Outcome {
     Unknown(String),
 }
 
+/// The resource limit of a query when `CIRKA_VERIFY_RLIMIT` is unset: Z3
+/// spends it in about 10 seconds; the queries of the tests need less than
+/// 2 % of it.
+pub const DEFAULT_RLIMIT: u64 = 500_000;
+
+/// The wall-clock limit of a query when `CIRKA_VERIFY_TIMEOUT` is unset,
+/// in milliseconds: well above [`DEFAULT_RLIMIT`], so that a slow or busy
+/// machine reaches the resource limit first.
+pub const DEFAULT_TIMEOUT_MS: u64 = 60_000;
+
+/// Why an undecided query was not decided ([`Outcome::Unknown`]).
+pub const RESOURCE_LIMIT: &str = "resource limit `CIRKA_VERIFY_RLIMIT` reached";
+pub const TIME_LIMIT: &str = "time limit `CIRKA_VERIFY_TIMEOUT` reached";
+
 /// An external `z3` process.
 #[derive(Clone, Debug)]
 pub struct Solver {
     pub program: String,
-    /// Per query, in milliseconds.
+    /// Wall-clock limit per query, in milliseconds (a safety net).
     pub timeout_ms: u64,
+    /// Resource limit per query (Z3's `rlimit`; 0 = none): where the solver
+    /// gives up, the same on any machine and load.
+    pub rlimit: u64,
     /// Where decided queries are remembered.
     pub cache: Option<PathBuf>,
 }
@@ -342,10 +374,14 @@ impl Solver {
             Ok(s) => s,
             Err(_) => "z3".to_string(),
         };
-        let timeout_ms = std::env::var("CIRKA_VERIFY_TIMEOUT")
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(10_000);
+        let num = |k: &str, d: u64| {
+            std::env::var(k)
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(d)
+        };
+        let timeout_ms = num("CIRKA_VERIFY_TIMEOUT", DEFAULT_TIMEOUT_MS);
+        let rlimit = num("CIRKA_VERIFY_RLIMIT", DEFAULT_RLIMIT);
         let ok = Command::new(&program)
             .arg("-version")
             .stdout(Stdio::null())
@@ -355,6 +391,7 @@ impl Solver {
         ok.then_some(Solver {
             program,
             timeout_ms,
+            rlimit,
             cache: None,
         })
     }
@@ -394,10 +431,14 @@ impl Solver {
     }
 
     fn run(&self, script: &str) -> Result<Outcome, String> {
-        let mut child = Command::new(&self.program)
-            .arg("-in")
+        let mut cmd = Command::new(&self.program);
+        cmd.arg("-in")
             .arg("-smt2")
-            .arg(format!("-t:{}", self.timeout_ms))
+            .arg(format!("-t:{}", self.timeout_ms));
+        if self.rlimit > 0 {
+            cmd.arg(format!("rlimit={}", self.rlimit));
+        }
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -412,21 +453,82 @@ impl Solver {
             .wait_with_output()
             .map_err(|e| format!("`{}` failed: {e}", self.program))?;
         let text = String::from_utf8_lossy(&out.stdout);
-        let mut lines = text.lines();
-        match lines.next().map(str::trim) {
-            Some("unsat") => Ok(Outcome::Valid),
-            Some("sat") => Ok(Outcome::Invalid(parse_values(
-                &lines.collect::<Vec<_>>().join(" "),
-            ))),
-            Some("unknown") => Ok(Outcome::Unknown("the solver returned `unknown`".into())),
-            Some("timeout") => Ok(Outcome::Unknown("timeout".into())),
-            other => Err(format!(
+        parse_answer(&text, self.rlimit).ok_or_else(|| {
+            format!(
                 "unexpected answer from `{}`: {}{}",
                 self.program,
-                other.unwrap_or(""),
+                text.lines().next().unwrap_or("").trim(),
                 String::from_utf8_lossy(&out.stderr).trim()
-            )),
+            )
+        })
+    }
+}
+
+/// Z3's answer to a [`Query::script`] run with the resource limit
+/// `rlimit` (0 = none): `(error ..)` lines may come first (an assertion
+/// that reached the resource limit), then `sat` / `unsat` / `unknown`, the
+/// values of the variables, the reason of an `unknown` and the resources
+/// used. `None` when there is no answer.
+fn parse_answer(text: &str, rlimit: u64) -> Option<Outcome> {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let mut errors = Vec::new();
+    let status = loop {
+        let l = lines.next()?;
+        if l.starts_with("(error") {
+            errors.push(l);
+        } else {
+            break l;
         }
+    };
+    let rest: Vec<&str> = lines.filter(|l| !l.starts_with("(error")).collect();
+    let reason = rest
+        .iter()
+        .find_map(|l| l.strip_prefix("(:reason-unknown \""))
+        .map(|r| r.trim_end_matches(')').trim_end_matches('"'));
+    let used = rest.iter().find_map(|l| {
+        l.strip_prefix("(:rlimit ")?
+            .trim_end_matches(')')
+            .trim()
+            .parse::<u64>()
+            .ok()
+    });
+    let resource = errors
+        .iter()
+        .copied()
+        .chain(reason)
+        .any(|e| e.contains("resource limit"))
+        || (rlimit > 0 && used.is_some_and(|u| u >= rlimit));
+    let unknown = || {
+        Outcome::Unknown(if resource {
+            RESOURCE_LIMIT.to_string()
+        } else if status == "timeout" || matches!(reason, Some("timeout" | "canceled")) {
+            TIME_LIMIT.to_string()
+        } else {
+            match reason.filter(|r| !r.is_empty() && *r != "unknown") {
+                Some(r) => format!("the solver returned `unknown` ({r})"),
+                None => match errors.first() {
+                    Some(e) => format!("the solver reported {e}"),
+                    None => "the solver returned `unknown`".to_string(),
+                },
+            }
+        })
+    };
+    match status {
+        // Fewer hypotheses than asked can only make `unsat` harder: an
+        // error before it does not matter.
+        "unsat" => Some(Outcome::Valid),
+        // A model after an error may ignore an assertion that was not
+        // added: not a counterexample.
+        "sat" if errors.is_empty() => {
+            let values: Vec<&str> = rest
+                .iter()
+                .copied()
+                .take_while(|l| !l.starts_with("(:reason-unknown") && !l.starts_with("(:rlimit"))
+                .collect();
+            Some(Outcome::Invalid(parse_values(&values.join(" "))))
+        }
+        "sat" | "unknown" | "timeout" => Some(unknown()),
+        _ => None,
     }
 }
 
@@ -578,9 +680,219 @@ mod tests {
         };
         assert_eq!(
             q.script(),
-            "(declare-const x Int)\n(assert (< 0 x))\n(assert (not (<= (- 1) x)))\n\
-             (check-sat)\n(get-value (x))\n"
+            "(push)\n(declare-const x Int)\n(assert (< 0 x))\n(assert (not (<= (- 1) x)))\n\
+             (check-sat)\n(get-value (x))\n(get-info :reason-unknown)\n(get-info :rlimit)\n"
         );
+    }
+
+    /// The forms of Z3's answers (BUG-0040): an error before the answer
+    /// (the resource limit reached in an assertion), the model of `sat`
+    /// before the reason line, and the reasons of `unknown`.
+    #[test]
+    fn answers_are_parsed() {
+        let reason = |r: &str| format!("(:reason-unknown \"{r}\")");
+        let parse = |t: &str| parse_answer(t, 1000);
+        let sat = format!(
+            "sat\n((a 0)\n (b (- 9)))\n{}\n(:rlimit 300)\n",
+            reason("unknown")
+        );
+        assert_eq!(
+            parse(&sat),
+            Some(Outcome::Invalid(vec![
+                ("a".into(), "0".into()),
+                ("b".into(), "-9".into())
+            ]))
+        );
+        let unsat = format!(
+            "unsat\n(error \"line 6 column 14: model is not available\")\n{}\n",
+            reason("unknown")
+        );
+        assert_eq!(parse(&unsat), Some(Outcome::Valid));
+        // The resource limit reached in an assertion, in `check-sat` with
+        // the reason `canceled`, and in `check-sat` with no reason.
+        let rlimit = format!(
+            "(error \"line 5 column 9: max. resource limit exceeded\")\nunknown\n\
+             (error \"line 9 column 2: model is not available\")\n{}\n",
+            reason("unknown")
+        );
+        assert_eq!(
+            parse(&rlimit),
+            Some(Outcome::Unknown(RESOURCE_LIMIT.into()))
+        );
+        for r in ["canceled", "unknown"] {
+            let text = format!("unknown\n{}\n(:rlimit 1002)\n", reason(r));
+            assert_eq!(parse(&text), Some(Outcome::Unknown(RESOURCE_LIMIT.into())));
+        }
+        // A timeout prints a partial model.
+        let timeout = format!("unknown\n((x 0))\n{}\n(:rlimit 20)\n", reason("timeout"));
+        assert_eq!(parse(&timeout), Some(Outcome::Unknown(TIME_LIMIT.into())));
+        let canceled = format!("unknown\n{}\n(:rlimit 20)\n", reason("canceled"));
+        assert_eq!(parse(&canceled), Some(Outcome::Unknown(TIME_LIMIT.into())));
+        assert_eq!(
+            parse("timeout\n"),
+            Some(Outcome::Unknown(TIME_LIMIT.into()))
+        );
+        // Without a resource limit, the count is not a sign.
+        let unlimited = format!("unknown\n{}\n(:rlimit 1002)\n", reason("unknown"));
+        assert_eq!(
+            parse_answer(&unlimited, 0),
+            Some(Outcome::Unknown("the solver returned `unknown`".into()))
+        );
+        let incomplete = format!("unknown\n{}\n", reason("(incomplete (theory arithmetic))"));
+        assert_eq!(
+            parse(&incomplete),
+            Some(Outcome::Unknown(
+                "the solver returned `unknown` ((incomplete (theory arithmetic)))".into()
+            ))
+        );
+        // A model after an error may ignore an assertion.
+        let after_error = "(error \"line 3 column 1: unknown constant y\")\nsat\n((x 0))\n";
+        assert_eq!(
+            parse(after_error),
+            Some(Outcome::Unknown(
+                "the solver reported (error \"line 3 column 1: unknown constant y\")".into()
+            ))
+        );
+        assert_eq!(parse(""), None);
+        assert_eq!(parse("(error \"bad\")\n"), None);
+        assert_eq!(parse("segmentation fault\n"), None);
+    }
+
+    /// The termination measure of `gcd a b = gcd b (a % b) decreasing abs b`
+    /// at its recursive call (tests/cirkalang/verify/fail/overflow.cirka):
+    /// `abs` of the smallest `Int` is negative.
+    fn gcd_measure_query() -> Query {
+        let (a, b) = (Expr::int_var("a"), Expr::int_var("b"));
+        let abs = |x: Expr| {
+            Expr::ite(
+                Expr::lt(x.clone(), Expr::Int(0)),
+                Expr::wrap(Expr::app("-", vec![x.clone()]), 64),
+                x,
+            )
+        };
+        let mut q = Query {
+            hyps: vec![Expr::negation(Expr::eq(b.clone(), Expr::Int(0)))],
+            goal: Some(Expr::and(vec![
+                Expr::lt(abs(Expr::trem(a, b.clone())), abs(b.clone())),
+                Expr::le(Expr::Int(0), abs(b)),
+            ])),
+        };
+        q.bound_int_vars(i64::MIN.into(), i64::MAX.into(), &BTreeSet::new());
+        q
+    }
+
+    /// A process kept running for a test, killed at the end.
+    struct Busy(std::process::Child);
+
+    impl Drop for Busy {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// The first CPU this process may run on.
+    fn allowed_cpu() -> Option<String> {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let list = status
+            .lines()
+            .find_map(|l| l.strip_prefix("Cpus_allowed_list:"))?
+            .trim();
+        Some(list.split([',', '-']).next()?.to_string())
+    }
+
+    /// BUG-0040: the answer to a query does not depend on the load of the
+    /// machine. Z3's default strategy for this query switched to another
+    /// solver when its first one had not answered after 2 seconds, and
+    /// then reported another counterexample. Here Z3 runs again at the
+    /// lowest priority on a CPU kept busy (about 70 times slower than
+    /// alone) and must give the same answer.
+    #[test]
+    fn z3_answers_do_not_depend_on_load() {
+        let Some(s) = Solver::from_env() else {
+            eprintln!("z3 not found: skipped");
+            return;
+        };
+        let q = gcd_measure_query();
+        let alone = s.prove(&q);
+        assert_eq!(
+            alone,
+            Ok(Outcome::Invalid(vec![
+                ("a".into(), "0".into()),
+                ("b".into(), "-9223372036854775808".into())
+            ]))
+        );
+        let usable = |p: &str| {
+            Command::new(p)
+                .arg("--version")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let Some(cpu) = allowed_cpu().filter(|_| usable("taskset") && usable("nice")) else {
+            eprintln!("taskset or nice not found: skipped");
+            return;
+        };
+        // The loop ends by itself after 30 seconds should the test die.
+        let busy = Command::new("taskset")
+            .args([
+                "-c",
+                &cpu,
+                "bash",
+                "-c",
+                "while [ $SECONDS -lt 30 ]; do :; done",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(busy) = busy else {
+            eprintln!("cannot keep a CPU busy: skipped");
+            return;
+        };
+        let _busy = Busy(busy);
+        let dir = std::env::temp_dir().join(format!("cirka-smt-slow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wrapper = dir.join("z3");
+        std::fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nexec taskset -c {cpu} nice -n 19 '{}' \"$@\"\n",
+                s.program
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The resource limit stays; the wall-clock limit (a safety net)
+        // must not end the slowed-down run.
+        let slow = Solver {
+            program: wrapper.display().to_string(),
+            timeout_ms: 600_000,
+            cache: None,
+            ..s.clone()
+        };
+        let loaded = slow.prove(&q);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(loaded, alone);
+    }
+
+    /// The solver gives up at the resource limit, the same way every time.
+    #[test]
+    fn z3_gives_up_at_the_resource_limit() {
+        let Some(s) = Solver::from_env() else {
+            eprintln!("z3 not found: skipped");
+            return;
+        };
+        let tight = Solver {
+            rlimit: 200,
+            cache: None,
+            ..s
+        };
+        let q = gcd_measure_query();
+        for _ in 0..2 {
+            assert_eq!(tight.prove(&q), Ok(Outcome::Unknown(RESOURCE_LIMIT.into())));
+        }
     }
 
     #[test]
@@ -715,7 +1027,7 @@ mod tests {
         };
         assert!(
             q.script()
-                .starts_with("(declare-fun len (Int) Int)\n(declare-const xs Int)\n")
+                .starts_with("(push)\n(declare-fun len (Int) Int)\n(declare-const xs Int)\n")
         );
     }
 }
