@@ -20,13 +20,89 @@ pub struct DataInfo {
     pub newtype: bool,
 }
 
+/// A constructor in the normal form `K :: forall params ex_vars. ctx =>
+/// fields -> T params` with the local equalities `eqs` (FEAT-0140,
+/// 14-achc-advanced.md §2.1), whichever syntax declared it.
 #[derive(Clone, Debug)]
 pub struct ConInfo {
     pub data: String,
-    /// Field types over the data type's parameters (`Ty::Var`).
+    /// Source field types over the data type's parameters and `ex_vars`
+    /// (`Ty::Var`); the dictionaries of `ctx` are not among them.
     pub fields: Vec<Ty>,
     pub strict: Vec<bool>,
     pub field_names: Vec<Option<String>>,
+    /// Existential type variables (unique names).
+    pub ex_vars: Vec<String>,
+    /// The constructor's context, whose dictionaries the value stores.
+    pub ctx: Vec<Pred>,
+    /// Local equalities: parameter index ~ type (over params and ex_vars).
+    pub eqs: Vec<(usize, Ty)>,
+}
+
+impl ConInfo {
+    /// No existential variables, context or equalities: the constructor
+    /// is checked and desugared as in Haskell 98.
+    pub fn vanilla(&self) -> bool {
+        self.ex_vars.is_empty() && self.ctx.is_empty() && self.eqs.is_empty()
+    }
+}
+
+/// The non-Haskell-98 part of a constructor's normal form (see `ConInfo`).
+#[derive(Default)]
+struct ConNorm {
+    ex_vars: Vec<String>,
+    ctx: Vec<Pred>,
+    eqs: Vec<(usize, Ty)>,
+}
+
+impl ConNorm {
+    fn vanilla(&self) -> bool {
+        self.ex_vars.is_empty() && self.ctx.is_empty() && self.eqs.is_empty()
+    }
+}
+
+/// The free type variables of a source type, in order of appearance.
+fn ast_free_tyvars(t: &ast::Type, bound: &mut Vec<String>, out: &mut Vec<String>) {
+    fn var(v: &String, bound: &[String], out: &mut Vec<String>) {
+        if !bound.contains(v) && !out.contains(v) {
+            out.push(v.clone());
+        }
+    }
+    match &t.kind {
+        TypeKind::Var(v) => var(v, bound, out),
+        TypeKind::Con(_) => {}
+        TypeKind::App(a, b) | TypeKind::Fun(a, b) => {
+            ast_free_tyvars(a, bound, out);
+            ast_free_tyvars(b, bound, out);
+        }
+        TypeKind::MulFun(mu, a, b) => {
+            if let ast::Multiplicity::Var(v) = mu {
+                var(v, bound, out);
+            }
+            ast_free_tyvars(a, bound, out);
+            ast_free_tyvars(b, bound, out);
+        }
+        TypeKind::List(a) | TypeKind::Kinded(a, _) => ast_free_tyvars(a, bound, out),
+        TypeKind::Tuple(ts) => {
+            for a in ts {
+                ast_free_tyvars(a, bound, out);
+            }
+        }
+        TypeKind::Qual(ctx, b) => {
+            for c in ctx {
+                for a in &c.types {
+                    ast_free_tyvars(a, bound, out);
+                }
+            }
+            ast_free_tyvars(b, bound, out);
+        }
+        TypeKind::Forall(vs, b) => {
+            let n = bound.len();
+            bound.extend(vs.iter().map(|(v, _)| v.name.clone()));
+            ast_free_tyvars(b, bound, out);
+            bound.truncate(n);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -43,6 +119,15 @@ enum LocalKind {
     Let(Scheme),
 }
 
+/// The name of the type variable `v` in a message, after the renaming
+/// `ren` of [`Tc::existential_renaming`].
+fn renamed(v: &str, ren: &[(String, Ty)]) -> String {
+    match ren.iter().find(|r| r.0 == v) {
+        Some((_, Ty::Var(n))) => n.clone(),
+        _ => achc_rename::display_name(v).to_string(),
+    }
+}
+
 /// Marker for references to a binding of the group being inferred; replaced
 /// by the group's type variables after generalization.
 pub(crate) const REC: &str = "#rec";
@@ -53,6 +138,11 @@ pub(crate) struct Wanted {
     pub pred: Pred,
     pub hole: u32,
     pub span: Span,
+    /// The hole counter when the constraint arose: its own hole, or for a
+    /// constraint deferred while solving another, that one's age. A packed
+    /// dictionary only solves constraints younger than its pattern
+    /// (FEAT-0140).
+    pub age: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -169,9 +259,30 @@ pub struct Tc {
     /// Data types of `Unsafe.*` modules declared `... -> Type` although
     /// they hold linear-only fields (the borrows of Cirka.Borrow, FEAT-0124).
     pub(crate) type_datas: HashSet<String>,
-    /// Rigid variables of rank-N arguments (`check_poly`): their level, and
-    /// whether they are the region of a borrow (E0320).
+    /// Rigid variables of rank-N arguments (`check_poly`) and of
+    /// existential patterns: their level, and whether they are the region
+    /// of a borrow (E0320) or existential (E0621).
     skolems: HashMap<String, (u32, Option<ScopeKind>)>,
+    /// Where the patterns being checked are: GADT and existential
+    /// constructors match only in the patterns of a branch scope (FEAT-0140,
+    /// E0622).
+    pat_place: PatPlace,
+    /// The existential skolems bound by the patterns of the innermost
+    /// branch scope.
+    branch_skolems: Vec<String>,
+    /// Existential skolems: the constructor and the pattern that bound
+    /// them (for messages).
+    pub(crate) skolem_origin: HashMap<String, (String, Span)>,
+    /// The packed dictionaries `$edictN` given by existential patterns,
+    /// with the hole counter when they were given: a constraint that arose
+    /// before (e.g. from a column to the left) cannot use them.
+    pub(crate) packed_given_at: HashMap<String, u32>,
+    /// The age of the constraint being solved ([`Wanted::age`]), if any.
+    pub(crate) solving_age: Option<u32>,
+    /// Metas standing for the types of a refused GADT or existential
+    /// pattern or construction (E0622, E0624): an ambiguity on them is a
+    /// follow-up of that error and is not reported.
+    pub(crate) err_metas: Vec<u32>,
     /// Type variables (unique names) declared `:: LType`.
     pub(crate) ltype_vars: HashSet<String>,
     /// The type of each pattern and of each let-bound name (by span).
@@ -236,6 +347,12 @@ impl Tc {
             ltype_datas: HashMap::new(),
             type_datas: HashSet::new(),
             skolems: HashMap::new(),
+            pat_place: PatPlace::Other,
+            branch_skolems: Vec::new(),
+            skolem_origin: HashMap::new(),
+            packed_given_at: HashMap::new(),
+            solving_age: None,
+            err_metas: Vec::new(),
             ltype_vars: HashSet::new(),
             pat_tys: HashMap::new(),
             omega_args: Vec::new(),
@@ -294,6 +411,9 @@ impl Tc {
                 fields,
                 strict,
                 field_names: vec![None; n],
+                ex_vars: Vec::new(),
+                ctx: Vec::new(),
+                eqs: Vec::new(),
             },
         );
     }
@@ -354,6 +474,31 @@ impl Tc {
             level: self.level,
         });
         Ty::Meta(self.metas.len() as u32 - 1)
+    }
+
+    /// A fresh meta for a type that an error already made unknown (see
+    /// [`Tc::err_metas`]).
+    fn fresh_err(&mut self) -> Ty {
+        let t = self.fresh();
+        if let Ty::Meta(m) = t {
+            self.err_metas.push(m);
+        }
+        t
+    }
+
+    /// Whether `t` mentions a meta that stands for a type made unknown by
+    /// an earlier error.
+    pub(crate) fn mentions_err_meta(&self, t: &Ty) -> bool {
+        if self.err_metas.is_empty() {
+            return false;
+        }
+        let mut mm = Vec::new();
+        self.metas_of(t, &mut mm);
+        self.err_metas.iter().any(|&e| {
+            let mut em = Vec::new();
+            self.metas_of(&Ty::Meta(e), &mut em);
+            em.iter().any(|m| mm.contains(m))
+        })
     }
 
     pub(crate) fn shallow(&self, t: &Ty) -> Ty {
@@ -427,6 +572,7 @@ impl Tc {
             pred: p,
             hole: h,
             span,
+            age: self.solving_age.unwrap_or(h),
         });
         h
     }
@@ -514,9 +660,107 @@ impl Tc {
                 self.unify_raw(f, &arrow)?;
                 self.unify_raw(x, b1)
             }
+            // An existential skolem against another rigid variable is
+            // reported as the existential (E0621).
+            (Ty::Var(x), Ty::Var(y)) if self.is_existential(y) && !self.is_existential(x) => {
+                Err(UErr::Rigid(y.clone()))
+            }
             (Ty::Var(v), _) | (_, Ty::Var(v)) => Err(UErr::Rigid(v.clone())),
             _ => Err(UErr::Mismatch),
         }
+    }
+
+    /// Whether `v` is the skolem of an existential type variable bound by a
+    /// pattern (FEAT-0140).
+    pub(crate) fn is_existential(&self, v: &str) -> bool {
+        matches!(self.skolems.get(v), Some((_, Some(ScopeKind::Existential))))
+    }
+
+    /// E0621: the existential skolem `v` escapes its alternative or is
+    /// matched with another type; `msg` is the message.
+    /// `ren` tells apart existential skolems with the same source name
+    /// ([`Tc::existential_renaming`]); each of them gets its pattern.
+    fn existential_error(
+        &self,
+        span: Span,
+        v: &str,
+        msg: String,
+        note: String,
+        ren: &[(String, Ty)],
+    ) -> Diagnostic {
+        let mut d = err("E0621", span, msg).with_note(note);
+        let mut vs = vec![v.to_string()];
+        vs.extend(ren.iter().map(|r| r.0.clone()).filter(|x| x != v));
+        for x in &vs {
+            if let Some((k, psp)) = self.skolem_origin.get(x) {
+                d = d.with_secondary(
+                    *psp,
+                    format!(
+                        "`{}` is bound by this pattern of the constructor `{}`",
+                        renamed(x, ren),
+                        short(k)
+                    ),
+                );
+            }
+        }
+        if !ren.is_empty() {
+            d = d.with_note(format!(
+                "{} are different existential types",
+                vs.iter()
+                    .map(|x| format!("`{}`", renamed(x, ren)))
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            ));
+        }
+        d.with_note(
+            "an existential type is only known inside the alternative that matches its \
+             constructor",
+        )
+    }
+
+    /// Distinct existential skolems of `tys` with the same source name,
+    /// renamed apart for a message as GHC does (`a`, `a1`): the first keeps
+    /// its name. Empty when there are none (always for programs without
+    /// existential constructors).
+    fn existential_renaming(&self, tys: &[&Ty]) -> Vec<(String, Ty)> {
+        let mut vs = Vec::new();
+        for t in tys {
+            t.vars(&mut vs);
+        }
+        // The skolem bound first keeps the plain name, in every message.
+        vs.retain(|v| self.is_existential(v));
+        vs.sort_by_key(|v| {
+            v.rsplit_once('#')
+                .and_then(|(_, n)| n.parse::<u64>().ok())
+                .unwrap_or(0)
+        });
+        let mut seen: Vec<(String, usize)> = Vec::new();
+        let mut ren = Vec::new();
+        let mut done: Vec<&String> = Vec::new();
+        for v in &vs {
+            if !self.is_existential(v) || done.contains(&v) {
+                continue;
+            }
+            done.push(v);
+            let base = achc_rename::display_name(v);
+            match seen.iter_mut().find(|s| s.0 == base) {
+                Some(s) => {
+                    ren.push((v.clone(), Ty::Var(format!("{base}{}", s.1))));
+                    s.1 += 1;
+                }
+                None => seen.push((base.to_string(), 1)),
+            }
+        }
+        if ren.is_empty() {
+            return ren;
+        }
+        // The first of each name is listed too, so its pattern is shown.
+        for (base, _) in seen.iter().filter(|s| s.1 > 1) {
+            if let Some(v) = done.iter().find(|v| achc_rename::display_name(v) == base) {
+                ren.push(((*v).clone(), Ty::Var(base.clone())));
+            }
+        }
+        ren
     }
 
     /// Unifies `expected` with `actual`, reporting at `span`.
@@ -536,13 +780,26 @@ impl Tc {
         match self.unify_raw(expected, actual) {
             Ok(()) => true,
             Err(e) => {
-                let ex = show(&self.zonk(expected));
-                let ac = show(&self.zonk(actual));
+                let (ze, za) = (self.zonk(expected), self.zonk(actual));
+                let ren = self.existential_renaming(&[&ze, &za]);
+                let ex = show(&ze.subst(&ren));
+                let ac = show(&za.subst(&ren));
                 let d = match e {
                     UErr::Mismatch => err(
                         "E0601",
                         span,
                         format!("couldn't match expected type `{ex}` with actual type `{ac}`"),
+                    ),
+                    UErr::Rigid(v) if self.is_existential(&v) => self.existential_error(
+                        span,
+                        &v,
+                        format!("couldn't match expected type `{ex}` with actual type `{ac}`"),
+                        format!(
+                            "`{}` is an existential type variable: a type of a field that only \
+                             its constructor knows",
+                            renamed(&v, &ren)
+                        ),
+                        &ren,
                     ),
                     UErr::Rigid(v) => err(
                         "E0604",
@@ -586,6 +843,19 @@ impl Tc {
                                  is freed when it ends",
                             )
                             .with_help("return a value read from the region instead (e.g. with `readIn`)")
+                        } else if kind == Some(ScopeKind::Existential) {
+                            self.existential_error(
+                                span,
+                                &v,
+                                format!(
+                                    "the existential type variable `{}` would escape its scope",
+                                    renamed(&v, &ren)
+                                ),
+                                format!(
+                                    "couldn't match expected type `{ex}` with actual type `{ac}`"
+                                ),
+                                &ren,
+                            )
                         } else if kind == Some(ScopeKind::Pointer) {
                             err(
                                 "E0320",
@@ -921,8 +1191,21 @@ impl Tc {
                 match d {
                     Decl::Data(dd) => {
                         let name = format!("{m}.{}", dd.name.name);
-                        let ps: Vec<String> = dd.params.iter().map(|p| p.name.clone()).collect();
+                        // With `data T :: K where`, also the parameters of `K`.
+                        let ps: Vec<String> = dd.all_params().into_iter().map(|p| p.0).collect();
                         let n = ps.len();
+                        if let Some(k) = &dd.kind_sig {
+                            let mut r = k;
+                            while let ast::KindSig::Arrow(_, b) = r {
+                                r = b;
+                            }
+                            // `data T :: Type -> LType where` as with a
+                            // standalone kind signature.
+                            if *r == ast::KindSig::LType {
+                                self.ltype_datas.insert(name.clone(), n);
+                                self.has_ltype = true;
+                            }
+                        }
                         self.add_data(&name, ps, vec![Kind::Star; n], dd.newtype);
                     }
                     Decl::TypeSyn(n, ps, t, _) => {
@@ -1015,10 +1298,12 @@ impl Tc {
 
     fn data_cons(&mut self, m: &str, dd: &ast::DataDecl) {
         let name = format!("{m}.{}", dd.name.name);
-        let mut tvs: Vec<(String, Ty)> = dd
-            .params
+        // With `data T :: K where`, also the parameters of `K`.
+        let all_params = dd.all_params();
+        let params: Vec<String> = all_params.iter().map(|p| p.0.clone()).collect();
+        let mut tvs: Vec<(String, Ty)> = params
             .iter()
-            .map(|p| (p.name.clone(), Ty::Var(p.name.clone())))
+            .map(|p| (p.clone(), Ty::Var(p.clone())))
             .collect();
         let mut tcons = Vec::new();
         if dd.newtype {
@@ -1037,111 +1322,419 @@ impl Tc {
         }
         for c in &dd.cons {
             let cname = format!("{m}.{}", c.name.name);
-            // GADT and existential constructors (FEAT-0140) are rejected
-            // until the type checker implements them. Their field types are
-            // still converted; a type variable that is not a parameter
-            // becomes a meta variable, as an unbound one does after E0201.
-            let unsupported = c.forall.is_some() || !c.context.is_empty() || c.result.is_some();
-            if unsupported {
-                self.error(err(
-                    "E0624",
-                    c.span,
-                    "GADT and existential constructors are not supported yet",
-                ));
-            }
-            let mut con_tvs;
-            let tvs = if unsupported {
-                con_tvs = tvs.clone();
-                &mut con_tvs
+            let h98 = c.forall.is_none() && c.context.is_empty() && c.result.is_none();
+            let (fields, strict, names, norm) = if h98 {
+                let (f, s, n) = self.con_fields(m, c, &mut tvs);
+                (f, s, n, ConNorm::default())
             } else {
-                &mut tvs
+                self.con_normal_form(m, &name, &params, dd.newtype, c)
             };
-            let mut fields = Vec::new();
-            let mut strict = Vec::new();
-            let mut names = Vec::new();
-            match &c.fields {
-                ConFields::Plain(fs) => {
-                    for (t, s) in fs {
-                        fields.push(self.ast_ty(t, tvs, unsupported));
-                        strict.push(*s);
-                        names.push(None);
-                    }
-                }
-                ConFields::Record(fs) => {
-                    for (ns, t, s) in fs {
-                        let ty = self.ast_ty(t, tvs, unsupported);
-                        for n in ns {
-                            fields.push(ty.clone());
-                            strict.push(*s);
-                            let f = format!("{m}.{}", n.name);
-                            self.fields
-                                .entry(f.clone())
-                                .or_default()
-                                .push((cname.clone(), names.len()));
-                            names.push(Some(f));
-                        }
-                    }
+            // Record fields; a non-vanilla constructor has none (E0624).
+            let names = if norm.vanilla() {
+                names
+            } else {
+                vec![None; names.len()]
+            };
+            for (i, f) in names.iter().enumerate() {
+                if let Some(f) = f {
+                    self.fields
+                        .entry(f.clone())
+                        .or_default()
+                        .push((cname.clone(), i));
                 }
             }
-            if unsupported {
-                let sub: Vec<(String, Ty)> = tvs[dd.params.len()..]
-                    .iter()
-                    .filter_map(|(_, t)| match t {
-                        Ty::Var(v) => Some(v.clone()),
-                        _ => None,
-                    })
-                    .map(|v| (v, self.fresh()))
-                    .collect();
-                fields = fields.iter().map(|f| f.subst(&sub)).collect();
-            }
+            // The value stores the context's dictionaries (lazily) before
+            // the source fields.
+            let ndicts = norm.ctx.len();
+            let mut core_fields: Vec<Ty> = norm.ctx.iter().map(Pred::dict_ty).collect();
+            core_fields.extend(fields.iter().cloned());
+            let mut core_strict = vec![false; ndicts];
+            core_strict.extend(strict.iter().copied());
             self.datas.get_mut(&name).unwrap().cons.push(cname.clone());
             self.cons.insert(
                 cname.clone(),
                 ConInfo {
                     data: name.clone(),
-                    fields: fields.clone(),
-                    strict: strict.clone(),
+                    fields,
+                    strict,
                     field_names: names,
+                    ex_vars: norm.ex_vars.clone(),
+                    ctx: norm.ctx,
+                    eqs: norm.eqs.clone(),
                 },
             );
+            self.out.any_vars.extend(norm.ex_vars.iter().cloned());
             tcons.push(tast::ConDecl {
                 name: cname,
-                fields,
-                strict,
+                fields: core_fields,
+                strict: core_strict,
+                ndicts,
+                exists: norm.ex_vars.into_iter().map(|v| (v, Kind::Star)).collect(),
+                eqs: norm.eqs,
             });
         }
         // Kinds of the parameters from their signatures or their uses.
-        let kinds: Vec<Kind> = dd
-            .params
+        let kinds: Vec<Kind> = all_params
             .iter()
             .enumerate()
-            .map(|(i, p)| {
-                if let Some(Some(k)) = dd.param_kinds.get(i) {
+            .map(|(i, (p, sig))| {
+                if let Some(k) = sig {
                     return Kind::from_sig(k);
                 }
-                let mut k = Kind::Star;
+                let mut k = None;
                 for c in &tcons {
-                    for f in &c.fields {
-                        if let Some(n) = applied_arity(&p.name, f) {
-                            k = Kind::arity(n);
+                    for f in c.fields.iter().chain(c.eqs.iter().map(|e| &e.1)) {
+                        if let Some(n) = applied_arity(p, f) {
+                            k = Some(Kind::arity(n));
                         }
                     }
                 }
-                k
+                // A parameter used only in equalities (`MkT :: T Maybe`)
+                // has the kind of their types.
+                k.or_else(|| {
+                    tcons
+                        .iter()
+                        .flat_map(|c| &c.eqs)
+                        .filter(|e| e.0 == i)
+                        .find_map(|e| self.ty_kind(&e.1))
+                })
+                .unwrap_or(Kind::Star)
             })
             .collect();
         self.datas.get_mut(&name).unwrap().kinds = kinds.clone();
         self.out.datas.push(tast::DataDecl {
             name,
-            params: dd
-                .params
-                .iter()
-                .map(|p| p.name.clone())
-                .zip(kinds)
-                .collect(),
+            params: params.into_iter().zip(kinds).collect(),
             cons: tcons,
             newtype: dd.newtype,
         });
+    }
+
+    /// The source fields of a constructor (types, strictness and the
+    /// qualified record field names), with the type variables `tvs`.
+    fn con_fields(
+        &mut self,
+        m: &str,
+        c: &ast::ConDecl,
+        tvs: &mut Vec<(String, Ty)>,
+    ) -> (Vec<Ty>, Vec<bool>, Vec<Option<String>>) {
+        let mut fields = Vec::new();
+        let mut strict = Vec::new();
+        let mut names = Vec::new();
+        match &c.fields {
+            ConFields::Plain(fs) => {
+                for (t, s) in fs {
+                    fields.push(self.ast_ty(t, tvs, false));
+                    strict.push(*s);
+                    names.push(None);
+                }
+            }
+            ConFields::Record(fs) => {
+                for (ns, t, s) in fs {
+                    let ty = self.ast_ty(t, tvs, false);
+                    for n in ns {
+                        fields.push(ty.clone());
+                        strict.push(*s);
+                        names.push(Some(format!("{m}.{}", n.name)));
+                    }
+                }
+            }
+        }
+        (fields, strict, names)
+    }
+
+    /// The normal form of a constructor declared with a `forall`, a context
+    /// or a GADT signature (FEAT-0140, 14-achc-advanced.md §2.1): the
+    /// result `T ρ1 .. ρn` renames a variable ρi that is not used yet to
+    /// parameter i and makes every other ρi the equality `(i, ρi)`; an
+    /// equality `~` of the context joins them; the other variables are
+    /// existential. Returns the source fields (over the parameters and the
+    /// existential variables), their strictness, the record field names
+    /// and the normal form; the v1 restrictions are E0624.
+    fn con_normal_form(
+        &mut self,
+        m: &str,
+        data: &str,
+        params: &[String],
+        newtype: bool,
+        c: &ast::ConDecl,
+    ) -> (Vec<Ty>, Vec<bool>, Vec<Option<String>>, ConNorm) {
+        // The constructor's own type variables: (placeholder, binder kind,
+        // source name). Placeholders do not use the name counter, so a
+        // vanilla constructor in GADT syntax leaves no trace and checks
+        // exactly like its Haskell 98 form.
+        let mut own: Vec<(String, Option<ast::KindSig>, String)> = Vec::new();
+        let binders: Vec<(String, Option<ast::KindSig>)> = match &c.forall {
+            Some(bs) => {
+                let mut out: Vec<(String, Option<ast::KindSig>)> = Vec::new();
+                for (i, (v, k)) in bs.iter().enumerate() {
+                    if let Some((first, _)) = bs[..i].iter().find(|b| b.0.name == v.name) {
+                        self.error(
+                            err(
+                                "E0203",
+                                v.span,
+                                format!("conflicting definitions for `{}`", v.name),
+                            )
+                            .with_secondary(first.span, "first bound here")
+                            .with_note("a type variable can be bound only once by a `forall`"),
+                        );
+                        continue;
+                    }
+                    out.push((v.name.clone(), k.clone()));
+                }
+                out
+            }
+            // A GADT signature without `forall` quantifies over its free
+            // variables (an H98 constructor without `forall` has none).
+            None if c.result.is_some() => {
+                let mut vs = Vec::new();
+                for k in &c.context {
+                    for t in &k.types {
+                        ast_free_tyvars(t, &mut Vec::new(), &mut vs);
+                    }
+                }
+                match &c.fields {
+                    ConFields::Plain(fs) => {
+                        for (t, _) in fs {
+                            ast_free_tyvars(t, &mut Vec::new(), &mut vs);
+                        }
+                    }
+                    ConFields::Record(fs) => {
+                        for (_, t, _) in fs {
+                            ast_free_tyvars(t, &mut Vec::new(), &mut vs);
+                        }
+                    }
+                }
+                if let Some(r) = &c.result {
+                    ast_free_tyvars(r, &mut Vec::new(), &mut vs);
+                }
+                vs.into_iter().map(|v| (v, None)).collect()
+            }
+            None => Vec::new(),
+        };
+        // A GADT signature does not see the head's parameter names.
+        let mut tvs: Vec<(String, Ty)> = if c.result.is_some() {
+            Vec::new()
+        } else {
+            params
+                .iter()
+                .map(|p| (p.clone(), Ty::Var(p.clone())))
+                .collect()
+        };
+        for (i, (v, k)) in binders.into_iter().enumerate() {
+            let u = format!("{v}#?{i}");
+            tvs.push((v.clone(), Ty::Var(u.clone())));
+            own.push((u, k, v));
+        }
+        // The context: class constraints and equalities.
+        let mut ctx = Vec::new();
+        let mut raw_eqs: Vec<(Ty, Ty, Span)> = Vec::new();
+        for k in &c.context {
+            if k.class.text() == prim("~") && k.types.len() == 2 {
+                let l = self.ast_ty(&k.types[0], &mut tvs, false);
+                let r = self.ast_ty(&k.types[1], &mut tvs, false);
+                raw_eqs.push((l, r, k.types[0].span.to(k.types[1].span)));
+            } else if let Some(p) = self.constraint(k, &mut tvs, false) {
+                ctx.push(p);
+            }
+        }
+        let (fields, strict, names) = self.con_fields(m, c, &mut tvs);
+        // The result type: the declared type with the declared arity.
+        let mut sub: Vec<(String, Ty)> = Vec::new();
+        let mut eqs: Vec<(usize, Ty)> = Vec::new();
+        if let Some(rt) = &c.result {
+            let res = self.ast_ty(rt, &mut tvs, false);
+            let (h, args) = res.spine();
+            if matches!(h, Ty::Con(n) if n == data) && args.len() == params.len() {
+                for (i, a) in args.into_iter().enumerate() {
+                    match a {
+                        Ty::Var(u)
+                            if own.iter().any(|o| &o.0 == u) && !sub.iter().any(|s| &s.0 == u) =>
+                        {
+                            sub.push((u.clone(), Ty::Var(params[i].clone())))
+                        }
+                        _ => eqs.push((i, a.clone())),
+                    }
+                }
+            } else {
+                let n = params.len();
+                self.error(
+                    err(
+                        "E0624",
+                        rt.span,
+                        format!(
+                            "the constructor `{}` must return the type `{}`{}",
+                            c.name.name,
+                            short(data),
+                            match n {
+                                0 => String::new(),
+                                1 => " applied to 1 type argument".into(),
+                                _ => format!(" applied to {n} type arguments"),
+                            }
+                        ),
+                    )
+                    .with_note("a GADT constructor returns the declared type"),
+                );
+            }
+        }
+        let mut exs: Vec<String> = own
+            .iter()
+            .map(|o| o.0.clone())
+            .filter(|u| !sub.iter().any(|s| &s.0 == u))
+            .collect();
+        let mut fields: Vec<Ty> = fields.iter().map(|t| t.subst(&sub)).collect();
+        let mut ctx: Vec<Pred> = ctx.iter().map(|p| p.subst(&sub)).collect();
+        for e in eqs.iter_mut() {
+            e.1 = e.1.subst(&sub);
+        }
+        // Equalities of the context: `param ~ t` (a parameter without an
+        // equality yet) joins `eqs`; `b ~ t` for an existential variable
+        // `b` replaces `b` by `t`.
+        let mut elim: Vec<(String, Ty)> = Vec::new();
+        for (l, r, sp) in raw_eqs {
+            let l = l.subst(&sub).subst(&elim);
+            let r = r.subst(&sub).subst(&elim);
+            if l == r {
+                continue;
+            }
+            let free_param = |t: &Ty, eqs: &[(usize, Ty)]| match t {
+                Ty::Var(v) => params
+                    .iter()
+                    .position(|p| p == v)
+                    .filter(|i| !eqs.iter().any(|e| e.0 == *i)),
+                _ => None,
+            };
+            if let Some(i) = free_param(&l, &eqs) {
+                eqs.push((i, r));
+                continue;
+            }
+            if let Some(i) = free_param(&r, &eqs) {
+                eqs.push((i, l));
+                continue;
+            }
+            let existential = |t: &Ty, other: &Ty| match t {
+                Ty::Var(v) if exs.contains(v) => {
+                    let mut vs = Vec::new();
+                    other.vars(&mut vs);
+                    (!vs.contains(v)).then(|| (v.clone(), other.clone()))
+                }
+                _ => None,
+            };
+            if let Some((v, t)) = existential(&l, &r).or_else(|| existential(&r, &l)) {
+                let one = [(v.clone(), t.clone())];
+                for e in elim.iter_mut() {
+                    e.1 = e.1.subst(&one);
+                }
+                for e in eqs.iter_mut() {
+                    e.1 = e.1.subst(&one);
+                }
+                elim.push((v.clone(), t));
+                exs.retain(|x| *x != v);
+                continue;
+            }
+            self.error(
+                err("E0624", sp, "this type equality is not supported yet").with_note(
+                    "one side must be a type parameter without another equality, or a type \
+                     variable of the constructor",
+                ),
+            );
+        }
+        // The existential variables get unique names.
+        let mut ren: Vec<(String, Ty)> = elim;
+        let mut ex_vars = Vec::new();
+        for (u, k, v) in &own {
+            if !exs.contains(u) {
+                continue;
+            }
+            let n = self.fresh_name(&format!("{v}#"));
+            ren.push((u.clone(), Ty::Var(n.clone())));
+            ex_vars.push((n, k.clone(), v.clone()));
+        }
+        fields = fields.iter().map(|t| t.subst(&ren)).collect();
+        ctx = ctx.iter().map(|p| p.subst(&ren)).collect();
+        for e in eqs.iter_mut() {
+            e.1 = e.1.subst(&ren);
+        }
+        // Restrictions of this version (E0624).
+        for (n, k, v) in &ex_vars {
+            let higher = match k {
+                Some(ast::KindSig::Arrow(..)) => true,
+                Some(ast::KindSig::LType) => {
+                    self.error(err(
+                        "E0624",
+                        c.span,
+                        format!(
+                            "the existential type variable `{v}` has the kind `LType`, \
+                             which is not supported yet"
+                        ),
+                    ));
+                    continue;
+                }
+                _ => {
+                    let dicts: Vec<Ty> = ctx.iter().map(Pred::dict_ty).collect();
+                    fields
+                        .iter()
+                        .chain(&dicts)
+                        .chain(eqs.iter().map(|e| &e.1))
+                        .any(|t| applied_arity(n, t).is_some())
+                }
+            };
+            if higher {
+                self.error(err(
+                    "E0624",
+                    c.span,
+                    format!(
+                        "the existential type variable `{v}` has a higher kind, \
+                         which is not supported yet"
+                    ),
+                ));
+            }
+        }
+        let norm = ConNorm {
+            ex_vars: ex_vars.into_iter().map(|x| x.0).collect(),
+            ctx,
+            eqs,
+        };
+        if !norm.vanilla() {
+            if newtype {
+                self.error(
+                    err(
+                        "E0624",
+                        c.span,
+                        "a newtype cannot have a GADT or existential constructor",
+                    )
+                    .with_note("use `data` instead"),
+                );
+            }
+            if matches!(c.fields, ConFields::Record(_)) {
+                self.error(
+                    err(
+                        "E0624",
+                        c.span,
+                        "record syntax is not supported yet for GADT and existential constructors",
+                    )
+                    .with_note("use positional fields"),
+                );
+            }
+        }
+        (fields, strict, names, norm)
+    }
+
+    /// The kind of a type from the kinds of its head type constructor
+    /// (`Maybe` has `* -> *`); `None` when the head is a variable.
+    fn ty_kind(&self, t: &Ty) -> Option<Kind> {
+        if let Ty::Fun(..) = t {
+            return Some(Kind::Star);
+        }
+        let (h, args) = t.spine();
+        let Ty::Con(c) = h else {
+            return None;
+        };
+        let d = self.datas.get(c)?;
+        let rest = d.kinds.get(args.len()..)?;
+        Some(rest.iter().rev().fold(Kind::Star, |r, k| {
+            Kind::Arrow(Box::new(k.clone()), Box::new(r))
+        }))
     }
 
     /// Record field selectors as top-level bindings.
@@ -1585,7 +2178,9 @@ impl Tc {
             whole
         };
         let e = self.rhs_expr(rhs, t, sp);
+        let place = std::mem::replace(&mut self.pat_place, PatPlace::Binding);
         let tp = self.pat(p, t);
+        self.pat_place = place;
         if !top && matches!(strip_paren(p).kind, PatKind::Bang(_)) {
             self.strict_locals.insert(whole.clone());
         }
@@ -1818,8 +2413,12 @@ impl Tc {
                         self.lin_pats.insert(p.span, m.clone());
                     }
                 }
-                let pats = ps.iter().zip(&args).map(|(p, t)| self.pat(p, t)).collect();
-                let rhs = self.rhs(rhs, &res);
+                let refs: Vec<&ast::Pat> = ps.iter().collect();
+                let (pats, rhs) = self.branch(&refs, |tc| {
+                    let pats = ps.iter().zip(&args).map(|(p, t)| tc.pat(p, t)).collect();
+                    tc.begin_rhs();
+                    (pats, tc.rhs(rhs, &res))
+                });
                 tclauses.push(Clause {
                     pats,
                     rhs,
@@ -1889,7 +2488,9 @@ impl Tc {
             Stmt::Bind(p, e, _) => {
                 let t = self.fresh();
                 let te = self.expr(e, &t);
+                let place = std::mem::replace(&mut self.pat_place, PatPlace::Guard);
                 let tp = self.pat(p, &t);
+                self.pat_place = place;
                 Guard::Bind(tp, te)
             }
             Stmt::Let(ds, _) => Guard::Let(self.local_decls(ds)),
@@ -2027,19 +2628,53 @@ impl Tc {
         (tast::Expr::App(Box::new(f.0), Box::new(a)), r)
     }
 
-    fn con_expr(&mut self, name: &str) -> (tast::Expr, Ty) {
+    /// A constructor as a function of its source fields: the parameters
+    /// (and the existential variables) instantiated with fresh metas. The
+    /// context of a non-vanilla constructor becomes dictionary holes
+    /// applied first, solved at the enclosing generalization point
+    /// (FEAT-0140, 14-achc-advanced.md §2.1).
+    fn con_expr(&mut self, name: &str, span: Span) -> (tast::Expr, Ty) {
         let ci = self.cons[name].clone();
+        if !ci.eqs.is_empty() {
+            // FEAT-0140 step 8: the local equalities of GADT constructors.
+            self.error(err(
+                "E0624",
+                span,
+                format!(
+                    "constructing a value with the GADT constructor `{}` is not supported yet",
+                    short(name)
+                ),
+            ));
+            let t = self.fresh_err();
+            return (tast::Expr::Error(name.to_string(), t.clone()), t);
+        }
         let di = self.datas[&ci.data].clone();
         let inst: Vec<Ty> = di.params.iter().map(|_| self.fresh()).collect();
-        let sub: Vec<(String, Ty)> = di
+        let mut sub: Vec<(String, Ty)> = di
             .params
             .iter()
             .cloned()
             .zip(inst.iter().cloned())
             .collect();
         let res = Ty::con(&ci.data, inst.clone());
+        if ci.vanilla() {
+            let t = Ty::funs(ci.fields.iter().map(|f| f.subst(&sub)).collect(), res);
+            return (tast::Expr::Con(name.to_string(), inst), t);
+        }
+        // `inst` is the parameters, then the existential variables.
+        let mut full = inst;
+        for v in &ci.ex_vars {
+            let m = self.fresh();
+            sub.push((v.clone(), m.clone()));
+            full.push(m);
+        }
+        let mut e = tast::Expr::Con(name.to_string(), full);
+        for p in &ci.ctx {
+            let h = self.want(p.subst(&sub), span);
+            e = tast::Expr::App(Box::new(e), Box::new(tast::Expr::Hole(h)));
+        }
         let t = Ty::funs(ci.fields.iter().map(|f| f.subst(&sub)).collect(), res);
-        (tast::Expr::Con(name.to_string(), inst), t)
+        (e, t)
     }
 
     // ---- expressions ----
@@ -2124,7 +2759,7 @@ impl Tc {
                     let t = self.fresh();
                     return (tast::Expr::Error(name, t.clone()), t);
                 }
-                self.con_expr(&name)
+                self.con_expr(&name, sp)
             }
             ExprKind::Lit(l) => self.lit(l, sp),
             ExprKind::App(f, a) => {
@@ -2216,9 +2851,13 @@ impl Tc {
                     }
                     e
                 } else {
-                    let pats: Vec<tast::Pat> =
-                        ps.iter().zip(&tys).map(|(p, t)| self.pat(p, t)).collect();
-                    let b = self.marked(body, &res);
+                    let refs: Vec<&ast::Pat> = ps.iter().collect();
+                    let (pats, b) = self.branch(&refs, |tc| {
+                        let pats: Vec<tast::Pat> =
+                            ps.iter().zip(&tys).map(|(p, t)| tc.pat(p, t)).collect();
+                        tc.begin_rhs();
+                        (pats, tc.marked(body, &res))
+                    });
                     let vars: Vec<(String, Ty)> = tys
                         .iter()
                         .map(|t| (self.fresh_name("$l"), t.clone()))
@@ -2304,19 +2943,31 @@ impl Tc {
             ExprKind::LamCase(alts) => {
                 let st = self.fresh();
                 let mut mult = mult_many();
+                let mut arg = None;
                 let res = expected
                     .and_then(|t| {
                         let t = self.shallow(t);
-                        if let Some((m, _, r)) = as_mul_fun(&t) {
+                        if let Some((m, a, r)) = as_mul_fun(&t) {
                             mult = m.clone();
+                            arg = Some(a.clone());
                             return Some(r.clone());
                         }
                         match t {
-                            Ty::Fun(_, r) => Some(*r),
+                            Ty::Fun(a, r) => {
+                                arg = Some(*a);
+                                Some(*r)
+                            }
                             _ => None,
                         }
                     })
                     .unwrap_or_else(|| self.fresh());
+                // With a GADT or existential constructor, the scrutinee
+                // type is the expected argument type (FEAT-0140).
+                if let Some(a) = arg
+                    && alts.iter().any(|x| self.names_special_con(&x.pat))
+                {
+                    self.unify(sp, &st, &a);
+                }
                 if mult != mult_many() {
                     self.lin_pats.insert(sp, mult.clone());
                 }
@@ -2337,7 +2988,7 @@ impl Tc {
             }
             ExprKind::Tuple(es) => {
                 let tc = self.ensure_tuple(es.len());
-                let (mut f, mut ft) = self.con_expr(&tc);
+                let (mut f, mut ft) = self.con_expr(&tc, sp);
                 for x in es {
                     let a = self.fresh();
                     // Marked like constructor arguments: a linear-only
@@ -2350,7 +3001,7 @@ impl Tc {
             }
             ExprKind::TupleSection(parts) => {
                 let tc = self.ensure_tuple(parts.len());
-                let (mut f, mut ft) = self.con_expr(&tc);
+                let (mut f, mut ft) = self.con_expr(&tc, sp);
                 let mut lams = Vec::new();
                 for p in parts {
                     let a = self.fresh();
@@ -2461,7 +3112,7 @@ impl Tc {
         if q.is_con() {
             let n = q.text();
             if self.cons.contains_key(&n) {
-                return self.con_expr(&n);
+                return self.con_expr(&n, q.span);
             }
         }
         self.var(q)
@@ -2521,7 +3172,7 @@ impl Tc {
         }
         if q.is_con() {
             if self.cons.contains_key(&name) {
-                return self.con_expr(&name);
+                return self.con_expr(&name, q.span);
             }
             self.error(err(
                 "E0201",
@@ -2800,8 +3451,11 @@ impl Tc {
     fn alts(&mut self, alts: &[ast::Alt], st: &Ty, res: &Ty) -> Vec<Clause> {
         alts.iter()
             .map(|a| {
-                let p = self.pat(&a.pat, st);
-                let rhs = self.rhs(&a.rhs, res);
+                let (p, rhs) = self.branch(&[&a.pat], |tc| {
+                    let p = tc.pat(&a.pat, st);
+                    tc.begin_rhs();
+                    (p, tc.rhs(&a.rhs, res))
+                });
                 Clause {
                     pats: vec![p],
                     rhs,
@@ -2809,6 +3463,79 @@ impl Tc {
                 }
             })
             .collect()
+    }
+
+    /// Whether a pattern names a GADT or existential constructor.
+    fn names_special_con(&self, p: &ast::Pat) -> bool {
+        let special = |c: &ast::QName| self.cons.get(&c.text()).is_some_and(|k| !k.vanilla());
+        match &p.kind {
+            PatKind::Con(c, ps) => special(c) || ps.iter().any(|q| self.names_special_con(q)),
+            PatKind::Record(c, fs) => {
+                special(c)
+                    || fs
+                        .iter()
+                        .any(|(_, q)| q.as_ref().is_some_and(|q| self.names_special_con(q)))
+            }
+            PatKind::Tuple(ps) | PatKind::List(ps) => ps.iter().any(|q| self.names_special_con(q)),
+            PatKind::As(_, q)
+            | PatKind::Lazy(q)
+            | PatKind::Bang(q)
+            | PatKind::Paren(q)
+            | PatKind::Typed(q, _) => self.names_special_con(q),
+            PatKind::Var(_)
+            | PatKind::Wild
+            | PatKind::Lit(_)
+            | PatKind::NegLit(_)
+            | PatKind::OpSeq(_)
+            | PatKind::Error => false,
+        }
+    }
+
+    /// The branch scope of a clause (FEAT-0140, 14-achc-advanced.md §2.1):
+    /// `f` checks the clause's patterns `pats`, calls [`Self::begin_rhs`],
+    /// then checks its right-hand side. Only a clause whose patterns name a
+    /// GADT or existential constructor opens a scope: one level deeper, the
+    /// existential skolems and packed dictionaries of its patterns, and the
+    /// constraints of the clause solved at its end with those givens.
+    /// Other clauses are checked as before.
+    fn branch<R>(&mut self, pats: &[&ast::Pat], f: impl FnOnce(&mut Self) -> R) -> R {
+        if !pats.iter().any(|p| self.names_special_con(p)) {
+            return f(self);
+        }
+        let wstart = self.wanted.len();
+        let gstart = self.givens.len();
+        let skolems = std::mem::take(&mut self.branch_skolems);
+        let place = std::mem::replace(&mut self.pat_place, PatPlace::Branch);
+        let scoped_len = self.scoped.len();
+        self.level += 1;
+        let r = f(self);
+        self.level -= 1;
+        self.scoped.truncate(scoped_len);
+        self.pat_place = place;
+        let sks = std::mem::replace(&mut self.branch_skolems, skolems);
+        // A constraint on exactly a packed dictionary's type is solved by
+        // it, even when that type is not the branch's own (`Ctx a` with
+        // `Pretty a =>`): the dictionary is the one the value carries.
+        let mut rest = Vec::new();
+        for w in self.wanted.split_off(wstart) {
+            let age = self.solving_age.replace(w.age);
+            let found = self.given_dict(&w.pred, gstart);
+            self.solving_age = age;
+            match found {
+                Some(e) => {
+                    self.dict_sol.insert(w.hole, e);
+                }
+                None => rest.push(w),
+            }
+        }
+        self.solve_sig(rest, &sks);
+        self.givens.truncate(gstart);
+        r
+    }
+
+    /// The end of a clause's patterns in [`Self::branch`].
+    fn begin_rhs(&mut self) {
+        self.pat_place = PatPlace::Other;
     }
 
     fn do_stmts(&mut self, ss: &[Stmt], sp: Span) -> (tast::Expr, Ty) {
@@ -2846,9 +3573,30 @@ impl Tc {
                 // The bound value's type is the argument of the monad.
                 let x = self.fresh();
                 let m = self.fresh();
-                self.unify(e.span, &Ty::App(Box::new(m), Box::new(x.clone())), &a);
-                let tp = self.pat(p, &x);
-                let (r, rt) = self.do_stmts(rest, sp);
+                self.unify(
+                    e.span,
+                    &Ty::App(Box::new(m.clone()), Box::new(x.clone())),
+                    &a,
+                );
+                // In a branch scope (FEAT-0140), the statements after the
+                // bind are its right-hand side, in the monad of `e`, which
+                // is known before the scope ends.
+                let after = self.names_special_con(p).then(|| self.fresh());
+                let (tp, (r, rt)) = self.branch(&[p], |tc| {
+                    let tp = tc.pat(p, &x);
+                    tc.begin_rhs();
+                    let (r, rt) = tc.do_stmts(rest, sp);
+                    if let Some(b) = &after {
+                        tc.unify(sp, &Ty::App(Box::new(m.clone()), Box::new(b.clone())), &rt);
+                    }
+                    (tp, (r, rt))
+                });
+                // After an escape (E0621), the statements' type is not
+                // reported again.
+                let rt = match after {
+                    Some(b) => Ty::App(Box::new(m), Box::new(b)),
+                    None => rt,
+                };
                 let v = self.fresh_name("$d");
                 let body = if let tast::Pat::Var(n, t) = &tp {
                     tast::Expr::Lam(n.clone(), t.clone(), Box::new(r))
@@ -2935,8 +3683,11 @@ impl Tc {
                 // concatMap (\x -> case x of { p -> [h | rest]; _ -> [] }) l
                 let x = self.fresh();
                 let tl = self.expr(l, &Ty::list(x.clone()));
-                let tp = self.pat(p, &x);
-                let inner = self.list_comp(h, rest, a, sp);
+                let (tp, inner) = self.branch(&[p], |tc| {
+                    let tp = tc.pat(p, &x);
+                    tc.begin_rhs();
+                    (tp, tc.list_comp(h, rest, a, sp))
+                });
                 let la = Ty::list(a.clone());
                 let v = self.fresh_name("$q");
                 let m = tast::Expr::Match(
@@ -3021,7 +3772,7 @@ impl Tc {
             let t = self.fresh();
             return (tast::Expr::Error(name, t.clone()), t);
         };
-        let (mut f, mut ft) = self.con_expr(&name);
+        let (mut f, mut ft) = self.con_expr(&name, c.span);
         let mut given: Vec<Option<&ast::Expr>> = vec![None; ci.fields.len()];
         for (fname, v) in fs {
             let fq = fname.text();
@@ -3301,7 +4052,12 @@ impl Tc {
                 let tq = self.pat(q, t);
                 tast::Pat::As(v.name.clone(), t.clone(), Box::new(tq))
             }
-            PatKind::Lazy(q) => tast::Pat::Lazy(Box::new(self.pat(q, t))),
+            PatKind::Lazy(q) => {
+                let place = std::mem::replace(&mut self.pat_place, PatPlace::Lazy);
+                let tq = self.pat(q, t);
+                self.pat_place = place;
+                tast::Pat::Lazy(Box::new(tq))
+            }
             PatKind::Bang(q) => tast::Pat::Bang(Box::new(self.pat(q, t))),
             PatKind::Record(c, fs) => {
                 let name = c.text();
@@ -3344,6 +4100,21 @@ impl Tc {
                 self.con_pat(&name, args, t, sp, c.span)
             }
             PatKind::Typed(q, ty) => {
+                // In the patterns of a branch scope (FEAT-0140), a pattern
+                // signature binds its type variables that are not in scope
+                // (ScopedTypeVariables, as GHC): `MkS (y :: b)` names the
+                // existential type `b` over the clause. They stay in scope
+                // until the end of the branch.
+                if self.pat_place == PatPlace::Branch {
+                    let mut free = Vec::new();
+                    ast_free_tyvars(ty, &mut Vec::new(), &mut free);
+                    for v in free {
+                        if !self.scoped.iter().any(|s| s.0 == v) {
+                            let m = self.fresh();
+                            self.scoped.push((v, m));
+                        }
+                    }
+                }
                 let s = self.sig_scheme(ty);
                 let (at, _) = self.instantiate(&s);
                 self.unify(sp, t, &at);
@@ -3390,6 +4161,9 @@ impl Tc {
             }
             return tast::Pat::Wild(t.clone());
         }
+        if !ci.vanilla() {
+            return self.special_con_pat(name, &ci, ps, t, sp, csp);
+        }
         let di = self.datas[&ci.data].clone();
         let inst: Vec<Ty> = di.params.iter().map(|_| self.fresh()).collect();
         let sub: Vec<(String, Ty)> = di
@@ -3407,6 +4181,113 @@ impl Tc {
                 self.pat(p, &ft)
             })
             .collect();
+        tast::Pat::Con(name.to_string(), inst, args)
+    }
+
+    /// A pattern of a GADT or existential constructor (FEAT-0140,
+    /// 14-achc-advanced.md §2.1), in the patterns of a branch scope: each
+    /// existential variable becomes a fresh skolem of the branch, and each
+    /// dictionary of the context a hidden pattern variable `$edictN` given
+    /// to the branch. `inst` is the column's parameters, then the skolems;
+    /// the sub-patterns are the dictionaries, then the source fields.
+    fn special_con_pat(
+        &mut self,
+        name: &str,
+        ci: &ConInfo,
+        ps: Vec<&ast::Pat>,
+        t: &Ty,
+        sp: Span,
+        csp: Span,
+    ) -> tast::Pat {
+        let refuse = |tc: &mut Self, d: Diagnostic| {
+            tc.error(d);
+            for p in &ps {
+                let a = tc.fresh_err();
+                tc.pat(p, &a);
+            }
+            tast::Pat::Wild(t.clone())
+        };
+        if self.pat_place != PatPlace::Branch {
+            let k = short(name);
+            let d = match self.pat_place {
+                PatPlace::Lazy => err(
+                    "E0622",
+                    csp,
+                    format!("the existential or GADT constructor `{k}` cannot be matched lazily"),
+                )
+                .with_note("its types and dictionaries are only known once the value is matched"),
+                PatPlace::Binding => err(
+                    "E0622",
+                    csp,
+                    format!(
+                        "the existential or GADT constructor `{k}` cannot be matched in a \
+                         pattern binding"
+                    ),
+                )
+                .with_help("match it with `case` or in a function clause"),
+                PatPlace::Guard => err(
+                    "E0622",
+                    csp,
+                    format!(
+                        "the existential or GADT constructor `{k}` cannot be matched in a \
+                         pattern guard yet"
+                    ),
+                )
+                .with_help("match it with `case`"),
+                PatPlace::Branch | PatPlace::Other => err(
+                    "E0622",
+                    csp,
+                    format!("the existential or GADT constructor `{k}` cannot be matched here"),
+                ),
+            };
+            return refuse(self, d);
+        }
+        if !ci.eqs.is_empty() {
+            // FEAT-0140 step 8: the local equalities of GADT constructors.
+            let d = err(
+                "E0624",
+                csp,
+                format!(
+                    "matching on the GADT constructor `{}` is not supported yet",
+                    short(name)
+                ),
+            );
+            return refuse(self, d);
+        }
+        let di = self.datas[&ci.data].clone();
+        let mut inst: Vec<Ty> = di.params.iter().map(|_| self.fresh()).collect();
+        let mut sub: Vec<(String, Ty)> = di
+            .params
+            .iter()
+            .cloned()
+            .zip(inst.iter().cloned())
+            .collect();
+        self.unify(sp, t, &Ty::con(&ci.data, inst.clone()));
+        for v in &ci.ex_vars {
+            let base = achc_rename::display_name(v);
+            let n = self.fresh_name(&format!("{base}#"));
+            self.skolems
+                .insert(n.clone(), (self.level, Some(ScopeKind::Existential)));
+            self.skolem_origin.insert(n.clone(), (name.to_string(), sp));
+            self.branch_skolems.push(n.clone());
+            self.out.any_vars.insert(n.clone());
+            sub.push((v.clone(), Ty::Var(n.clone())));
+            inst.push(Ty::Var(n));
+        }
+        let mut args = Vec::new();
+        for p in &ci.ctx {
+            let p = p.subst(&sub);
+            let d = self.fresh_name("$edict");
+            let dt = p.dict_ty();
+            self.packed_given_at.insert(d.clone(), self.holes);
+            self.givens
+                .push((p, tast::Expr::Local(d.clone(), dt.clone())));
+            args.push(tast::Pat::Var(d, dt));
+        }
+        for (p, f) in ps.iter().zip(&ci.fields) {
+            let ft = f.subst(&sub);
+            args.push(self.pat(p, &ft));
+        }
         tast::Pat::Con(name.to_string(), inst, args)
     }
 
@@ -4022,6 +4903,23 @@ pub(crate) enum ScopeKind {
     Region,
     /// A C pointer lent by `withBorrowed` / `withBorrowedIO` (FEAT-0130).
     Pointer,
+    /// The type of an existential field, bound by a pattern (FEAT-0140).
+    Existential,
+}
+
+/// Where a pattern is checked (FEAT-0140): GADT and existential
+/// constructors match only in the patterns of a branch scope.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PatPlace {
+    /// The patterns of a clause that opened a branch scope.
+    Branch,
+    /// Under `~`.
+    Lazy,
+    /// A `let` / `where` / top-level pattern binding.
+    Binding,
+    /// A pattern guard.
+    Guard,
+    Other,
 }
 
 /// Whether `v` is the scope variable of a borrow or region type in `t`.

@@ -221,3 +221,29 @@ fn lazy_pattern_with_several_variables() {
     let src = "add ~(a, b) = a + b\nmain = print (add (3, 4))\n";
     assert_eq!(run(src), "7\n");
 }
+
+#[test]
+fn existential_fields_are_any() {
+    // FEAT-0140: existential types are `Any` in the fields, a packed
+    // dictionary is a lazy `C Any` field before them, and the values run
+    // (Core Lint passes inside `compile`).
+    let src = "{-# LANGUAGE ExistentialQuantification #-}\n\
+               class Pretty a where\n  pretty :: a -> [Char]\n\
+               instance Pretty Int where\n  pretty n = show n\n\
+               instance Pretty Bool where\n  pretty b = if b then \"yes\" else \"no\"\n\
+               data Showable = forall a. Pretty a => MkShowable a\n\
+               data Box b = forall a. MkBox !a (a -> b)\n\
+               open (MkBox x f) = f x\n\
+               main = do\n  \
+               let xs = [MkShowable (1 :: Int), MkShowable True]\n  \
+               putStr (concatMap (\\(MkShowable x) -> pretty x) xs)\n  \
+               print (open (MkBox True (\\b -> if b then 3 else 4)))\n";
+    let out = compile(src).unwrap_or_else(|e| panic!("{e:?}"));
+    let datas = c::print_program(&out.program);
+    assert!(
+        datas.contains("(data Main.Showable () (Main.MkShowable (Main.Pretty Any) Any))"),
+        "{datas}"
+    );
+    assert!(datas.contains("(Main.MkBox (! Any) (-> Any b))"), "{datas}");
+    assert_eq!(run(src), "1yes3\n");
+}

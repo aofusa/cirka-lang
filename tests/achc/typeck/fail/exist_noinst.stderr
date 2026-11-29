@@ -1,0 +1,12 @@
+error[E0608]: no instance for `Pretty a`
+  --> tests/achc/typeck/fail/exist_noinst.hs:13:13
+   |
+13 | s (MkT x) = pretty x
+   |             ^^^^^^
+   = help: add `Pretty a` to the context of the constructor `MkT`
+error[E0608]: no instance for `Pretty [b]`
+  --> tests/achc/typeck/fail/exist_noinst.hs:16:16
+   |
+16 | u (MkU _ ys) = pretty ys
+   |                ^^^^^^
+   = help: declare an instance, or derive it with a `deriving` clause

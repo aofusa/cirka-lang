@@ -1,0 +1,33 @@
+error[E0621]: the existential type variable `a` would escape its scope
+ --> tests/achc/typeck/fail/exist_escape.hs:8:14
+  |
+8 | un (MkT x) = x
+  |     ----- `a` is bound by this pattern of the constructor `MkT`
+  |              ^
+  = note: couldn't match expected type `t29` with actual type `a`
+  = note: an existential type is only known inside the alternative that matches its constructor
+error[E0621]: couldn't match expected type `Int` with actual type `a`
+  --> tests/achc/typeck/fail/exist_escape.hs:11:17
+   |
+11 | toInt (MkT x) = x
+   |        ----- `a` is bound by this pattern of the constructor `MkT`
+   |                 ^
+   = note: `a` is an existential type variable: a type of a field that only its constructor knows
+   = note: an existential type is only known inside the alternative that matches its constructor
+error[E0621]: the existential type variable `a` would escape its scope
+  --> tests/achc/typeck/fail/exist_escape.hs:14:12
+   |
+14 |   MkT x -> [x]
+   |   ----- `a` is bound by this pattern of the constructor `MkT`
+   |            ^^^
+   = note: couldn't match expected type `t32` with actual type `[a]`
+   = note: an existential type is only known inside the alternative that matches its constructor
+error[E0621]: the existential type variable `a` would escape its scope
+  --> tests/achc/typeck/fail/exist_escape.hs:16:8
+   |
+16 | main = do
+   |        ^^
+17 |   MkT y <- return (MkT 'c')
+   |   ----- `a` is bound by this pattern of the constructor `MkT`
+   = note: couldn't match expected type `IO t44` with actual type `IO a`
+   = note: an existential type is only known inside the alternative that matches its constructor

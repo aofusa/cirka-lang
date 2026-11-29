@@ -21,7 +21,7 @@ use achc_typeck::tast::{self, BindGroup, Clause, Guard, Pat};
 use achc_typeck::types::*;
 use cirka_core as c;
 use cirka_diagnostics::{Diagnostic, Span};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[cfg(test)]
 mod tests;
@@ -66,7 +66,12 @@ pub fn desugar(p: &tast::Program) -> Result<Output, Vec<Diagnostic>> {
 #[derive(Clone)]
 struct ConMeta {
     data: String,
+    /// All the fields (the context's dictionaries first).
     fields: Vec<Ty>,
+    /// The number of the data type's parameters.
+    nparams: usize,
+    /// The existential type variables (FEAT-0140): `Any` in the fields.
+    exists: Vec<String>,
 }
 
 struct DataMeta {
@@ -102,6 +107,9 @@ struct Ds {
     tuples: BTreeSet<usize>,
     cons: HashMap<String, ConMeta>,
     datas: HashMap<String, DataMeta>,
+    /// The existential type variables of constructors and their pattern
+    /// skolems (FEAT-0140): `Any` in Core.
+    any_vars: HashSet<String>,
     /// Clauses of the match being compiled that produced code.
     reached: Vec<bool>,
     errors: Vec<Diagnostic>,
@@ -189,6 +197,13 @@ impl Ds {
             tuples: BTreeSet::new(),
             cons: HashMap::new(),
             datas: HashMap::new(),
+            any_vars: p
+                .datas
+                .iter()
+                .flat_map(|d| &d.cons)
+                .flat_map(|k| k.exists.iter().map(|x| x.0.clone()))
+                .chain(p.any_vars.iter().cloned())
+                .collect(),
             reached: Vec::new(),
             errors: Vec::new(),
             warnings: Vec::new(),
@@ -211,6 +226,11 @@ impl Ds {
                     .collect(),
                 dd.newtype,
             );
+            for k in &dd.cons {
+                if let Some(m) = d.cons.get_mut(&k.name) {
+                    m.exists = k.exists.iter().map(|x| x.0.clone()).collect();
+                }
+            }
         }
         d
     }
@@ -228,6 +248,8 @@ impl Ds {
                 ConMeta {
                     data: name.to_string(),
                     fields: fs.clone(),
+                    nparams: params.len(),
+                    exists: Vec::new(),
                 },
             );
         }
@@ -260,6 +282,8 @@ impl Ds {
                 ConMeta {
                     data: String::new(),
                     fields: Vec::new(),
+                    nparams: 0,
+                    exists: Vec::new(),
                 }
             }
         }
@@ -296,6 +320,7 @@ impl Ds {
 
     fn ty(&mut self, t: &Ty) -> c::Type {
         match t {
+            Ty::Var(v) if self.any_vars.contains(v) => c::Type::Any,
             Ty::Var(v) => c::Type::Var(self.tv(v)),
             Ty::Meta(_) => c::Type::con("Unit"),
             Ty::Forall(vs, b) => {
@@ -637,6 +662,9 @@ impl Ds {
 
     fn con_app(&mut self, k: &str, inst: &[Ty], mut args: Vec<c::Expr>) -> c::Expr {
         let meta = self.con(k);
+        if !meta.exists.is_empty() {
+            return self.existential_con_app(k, &meta, inst, args);
+        }
         let n = meta.fields.len();
         let tys: Vec<c::Type> = inst.iter().map(|t| self.ty(t)).collect();
         if args.len() > n {
@@ -654,6 +682,56 @@ impl Ds {
             args.push(c::Expr::Var(i.clone()));
             lams.push(c::Binder::new(i, c::Mult::Many, ct));
         }
+        let body = c::Expr::Con(core_cname(k), tys, args);
+        lams.into_iter()
+            .rev()
+            .fold(body, |b, x| c::Expr::Lam(x, Box::new(b)))
+    }
+
+    /// A constructor with existential variables (FEAT-0140): `inst` is the
+    /// parameters, then the existential variables. Each argument whose
+    /// field mentions an existential variable (dictionaries included) is
+    /// cast to the Core field type, where those variables are `Any`.
+    fn existential_con_app(
+        &mut self,
+        k: &str,
+        meta: &ConMeta,
+        inst: &[Ty],
+        mut args: Vec<c::Expr>,
+    ) -> c::Expr {
+        let n = meta.fields.len();
+        if args.len() > n {
+            let rest = args.split_off(n);
+            let f = self.existential_con_app(k, meta, inst, args);
+            return c::Expr::app(f, rest);
+        }
+        let np = meta.nparams.min(inst.len());
+        let tys: Vec<c::Type> = inst[..np].iter().map(|t| self.ty(t)).collect();
+        let sub = self.data_subst(&meta.data, &inst[..np]);
+        // The source types of the fields, for eta-expanded binders.
+        let mut src_sub = sub.clone();
+        src_sub.extend(meta.exists.iter().cloned().zip(inst[np..].iter().cloned()));
+        let mut lams = Vec::new();
+        for f in &meta.fields[args.len()..] {
+            let ct = self.ty(&f.subst(&src_sub));
+            let i = self.id("x");
+            args.push(c::Expr::Var(i.clone()));
+            lams.push(c::Binder::new(i, c::Mult::Many, ct));
+        }
+        let args = args
+            .into_iter()
+            .zip(&meta.fields)
+            .map(|(a, f)| {
+                let mut vs = Vec::new();
+                f.vars(&mut vs);
+                if vs.iter().any(|v| meta.exists.contains(v)) {
+                    let ft = self.ty(&f.subst(&sub));
+                    c::Expr::Cast(Box::new(a), ft)
+                } else {
+                    a
+                }
+            })
+            .collect();
         let body = c::Expr::Con(core_cname(k), tys, args);
         lams.into_iter()
             .rev()
@@ -1217,8 +1295,14 @@ impl Ds {
             | Pat::As(_, t, _)
             | Pat::OverLit(_, _, t) => t.clone(),
             Pat::Con(k, inst, _) => {
-                let data = self.con(k).data;
-                Ty::con(&data, inst.clone())
+                let meta = self.con(k);
+                // Without the skolems of the existential variables.
+                let n = if meta.exists.is_empty() {
+                    inst.len()
+                } else {
+                    meta.nparams.min(inst.len())
+                };
+                Ty::con(&meta.data, inst[..n].to_vec())
             }
             Pat::Lazy(q) | Pat::Bang(q) => self.pat_ty(q),
         }

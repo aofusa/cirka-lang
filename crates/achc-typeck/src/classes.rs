@@ -274,6 +274,9 @@ impl Tc {
                     name: con.clone(),
                     fields: fields.clone(),
                     strict: vec![false; n],
+                    ndicts: 0,
+                    exists: Vec::new(),
+                    eqs: Vec::new(),
                 }],
                 newtype: false,
             });
@@ -912,21 +915,8 @@ impl Tc {
         local: &dyn Fn(&Tc, &Ty) -> bool,
     ) -> Result<tast::Expr, Pred> {
         let t = self.zonk(&p.ty);
-        for k in (0..self.givens.len()).rev() {
-            let (g, e) = self.givens[k].clone();
-            if self.zonk(&g.ty) != t {
-                continue;
-            }
-            if let Some(path) = self.super_path(&g.class, &p.class) {
-                let mut e = e;
-                for (c, i) in path {
-                    e = tast::Expr::App(
-                        Box::new(tast::Expr::Global(format!("{c}$super{i}"), vec![t.clone()])),
-                        Box::new(e),
-                    );
-                }
-                return Ok(e);
-            }
+        if let Some(e) = self.given_dict(p, 0) {
+            return Ok(e);
         }
         let found = if t.head_con().is_some() {
             self.instance_for(&p.class, &t)
@@ -959,6 +949,37 @@ impl Tc {
             return Ok(tast::Expr::Hole(h));
         }
         Err(Pred::new(&p.class, t))
+    }
+
+    /// The dictionary of `p` from the givens from index `from` on (newest
+    /// first), through superclasses.
+    pub(crate) fn given_dict(&mut self, p: &Pred, from: usize) -> Option<tast::Expr> {
+        let t = self.zonk(&p.ty);
+        for k in (from..self.givens.len()).rev() {
+            let (g, e) = self.givens[k].clone();
+            if self.zonk(&g.ty) != t {
+                continue;
+            }
+            // A packed dictionary of an existential pattern is not usable
+            // by a constraint that arose before the pattern was matched.
+            if let tast::Expr::Local(n, _) = &e
+                && let Some(&at) = self.packed_given_at.get(n)
+                && self.solving_age.is_some_and(|a| a <= at)
+            {
+                continue;
+            }
+            if let Some(path) = self.super_path(&g.class, &p.class) {
+                let mut e = e;
+                for (c, i) in path {
+                    e = tast::Expr::App(
+                        Box::new(tast::Expr::Global(format!("{c}$super{i}"), vec![t.clone()])),
+                        Box::new(e),
+                    );
+                }
+                return Some(e);
+            }
+        }
+        None
     }
 
     /// Head normal form of `p`: the constraints on `local` type variables
@@ -1003,6 +1024,13 @@ impl Tc {
     fn no_instance(&mut self, p: &Pred, span: Span) {
         let mut d = err("E0608", span, format!("no instance for `{}`", show_pred(p)));
         d = match &p.ty {
+            // A type of an existential field (FEAT-0140).
+            Ty::Var(v) if self.skolem_origin.contains_key(v) => d.with_help(format!(
+                "add `{} {}` to the context of the constructor `{}`",
+                short(&p.class),
+                achc_rename::display_name(v),
+                short(&self.skolem_origin[v].0)
+            )),
             Ty::Var(v) => d.with_help(format!(
                 "add `{} {}` to the context of the type signature",
                 short(&p.class),
@@ -1015,6 +1043,10 @@ impl Tc {
     }
 
     fn ambiguous(&mut self, p: &Pred, span: Span) {
+        // A follow-up of a refused GADT or existential pattern (FEAT-0140).
+        if self.mentions_err_meta(&p.ty) {
+            return;
+        }
         self.error(
             err(
                 "E0609",
@@ -1209,12 +1241,15 @@ impl Tc {
             }
         }
         for w in ws {
-            match self.solve(&w.pred, &|tc, t| {
+            let age = self.solving_age.replace(w.age);
+            let r = self.solve(&w.pred, &|tc, t| {
                 // Only generalized variables (now rigid) are local here.
                 let mut vs = Vec::new();
                 tc.zonk(t).vars(&mut vs);
                 !vs.is_empty()
-            }) {
+            });
+            self.solving_age = age;
+            match r {
                 Ok(e) => {
                     self.dict_sol.insert(w.hole, e);
                 }
@@ -1254,7 +1289,10 @@ impl Tc {
         let sk = skolems.to_vec();
         for w in must {
             let local = |tc: &Tc, t: &Ty| tc.is_local_sig(t, &sk, level);
-            match self.solve(&w.pred, &local) {
+            let age = self.solving_age.replace(w.age);
+            let r = self.solve(&w.pred, &local);
+            self.solving_age = age;
+            match r {
                 Ok(e) => {
                     self.dict_sol.insert(w.hole, e);
                 }

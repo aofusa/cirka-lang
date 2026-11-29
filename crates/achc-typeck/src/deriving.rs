@@ -151,9 +151,28 @@ impl Tc {
         for (m, decls) in modules {
             for d in decls {
                 let Decl::Data(dd) = d else { continue };
+                // GADT and existential constructors (FEAT-0140) have no
+                // derived instances.
+                let odd = dd.cons.iter().find(|c| {
+                    self.cons
+                        .get(&format!("{m}.{}", c.name.name))
+                        .is_some_and(|ci| !ci.vanilla())
+                });
                 for cls in &dd.deriving {
                     let class = cls.text();
                     let short_name = short(&class).to_string();
+                    if let Some(k) = odd {
+                        self.error(err(
+                            "E0615",
+                            cls.span,
+                            format!(
+                                "cannot derive `{short_name}` for `{}`: constructor `{}` is \
+                                 existential or a GADT constructor",
+                                dd.name.name, k.name.name
+                            ),
+                        ));
+                        continue;
+                    }
                     let stock = DERIVABLE.contains(&short_name.as_str());
                     if self.classes.contains_key(&class) && !stock && dd.newtype {
                         // GeneralizedNewtypeDeriving: the instance of the
@@ -215,8 +234,13 @@ impl Tc {
                         (names.len(), Some(names))
                     }
                 };
-                let infix = (is_op_name(&c.name.name) && arity == 2 && fields.is_none())
-                    .then(|| self.con_fixity.get(&full).map(|f| f.1).unwrap_or(9));
+                // As in GHC, an operator declared in GADT syntax is infix
+                // only with a fixity declaration.
+                let infix = (is_op_name(&c.name.name)
+                    && arity == 2
+                    && fields.is_none()
+                    && (!dd.gadt_syntax || self.con_fixity.contains_key(&full)))
+                .then(|| self.con_fixity.get(&full).map(|f| f.1).unwrap_or(9));
                 Con {
                     name: QName {
                         qual: Some(m.to_string()),
@@ -275,7 +299,9 @@ impl Tc {
             kind: TypeKind::Var(n.into()),
             span: sp,
         };
-        let head = dd.params.iter().fold(
+        // With `data T :: K where`, also the parameters of `K`.
+        let params: Vec<String> = dd.all_params().into_iter().map(|p| p.0).collect();
+        let head = params.iter().fold(
             Type {
                 kind: TypeKind::Con(QName {
                     qual: Some(m.to_string()),
@@ -285,7 +311,7 @@ impl Tc {
                 span: sp,
             },
             |f, p| Type {
-                kind: TypeKind::App(Box::new(f), Box::new(tvar(&p.name))),
+                kind: TypeKind::App(Box::new(f), Box::new(tvar(p))),
                 span: sp,
             },
         );
@@ -294,14 +320,13 @@ impl Tc {
             name: short(class).to_string(),
             span: sp,
         };
-        let context = dd
-            .params
+        let context = params
             .iter()
             .zip(kinds)
             .filter(|(_, k)| *k == Kind::Star)
             .map(|(p, _)| Constraint {
                 class: cq.clone(),
-                types: vec![tvar(&p.name)],
+                types: vec![tvar(p)],
             })
             .collect();
         Some(InstDecl {

@@ -1,0 +1,18 @@
+error[E0624]: the constructor `C` must return the type `T`
+  --> tests/achc/typeck/fail/gadt_badresult.hs:10:15
+   |
+10 |   C :: Int -> Maybe Int
+   |               ^^^^^^^^^
+   = note: a GADT constructor returns the declared type
+error[E0624]: the constructor `D` must return the type `T`
+  --> tests/achc/typeck/fail/gadt_badresult.hs:11:8
+   |
+11 |   D :: M
+   |        ^
+   = note: a GADT constructor returns the declared type
+error[E0624]: the constructor `F` must return the type `U` applied to 1 type argument
+  --> tests/achc/typeck/fail/gadt_badresult.hs:15:16
+   |
+15 |   F :: Bool -> U
+   |                ^
+   = note: a GADT constructor returns the declared type

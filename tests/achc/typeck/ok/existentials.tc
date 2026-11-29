@@ -1,0 +1,99 @@
+Main.pretty :: forall a. Pretty a -> a -> [Char]
+Main.pretty = (\($dict14 :: Pretty a) -> match $dict14 {
+    (Pretty$Dict $m13) -> $m13
+  })
+Main.Ranked$super0 :: forall a. Ranked a -> Pretty a
+Main.Ranked$super0 = (\($dict16 :: Ranked a) -> match $dict16 {
+    (Ranked$Dict $m15 _) -> $m15
+  })
+Main.rank :: forall a. Ranked a -> a -> Int
+Main.rank = (\($dict18 :: Ranked a) -> match $dict18 {
+    (Ranked$Dict _ $m17) -> $m17
+  })
+Main.convert :: forall a b. Convert a b -> a -> b
+Main.convert = (\($dict20 :: Convert a b) -> match $dict20 {
+    (Convert$Dict $m19) -> $m19
+  })
+Main.$cPretty0$pretty :: Int -> [Char]
+Main.$cPretty0$pretty = (\($a39 :: Int) -> match $a39 {
+    _ -> "int"
+  })
+Main.$cPretty1$pretty :: Bool -> [Char]
+Main.$cPretty1$pretty = (\($a40 :: Bool) -> match $a40 {
+    b#1 -> let
+        $c41 :: Bool
+        $c41 = b#1
+      in match $c41 {
+        True -> "yes"
+        False -> "no"
+      }
+  })
+Main.$cRanked2$rank :: Int -> Int
+Main.$cRanked2$rank = (\($a42 :: Int) -> match $a42 {
+    n#2 -> n#2
+  })
+Main.$cConvert3$convert :: Int -> Bool
+Main.$cConvert3$convert = (\($a43 :: Int) -> match $a43 {
+    n#3 -> ((Prelude.== n#3) 0)
+  })
+Main.pack :: forall a. Pretty a -> a -> Showable
+Main.pack = (\($dict67 :: Pretty a) -> (\($a65 :: a) -> match $a65 {
+    x#4 -> ((Main.MkShowable @a $dict67) x#4)
+  }))
+Main.unpack :: Showable -> [Char]
+Main.unpack = (\($a68 :: Showable) -> match $a68 {
+    (MkShowable $edict70 x#5) -> ((Main.pretty @a $edict70) x#5)
+  })
+Main.best :: Ranking -> [Char]
+Main.best = (\($a71 :: Ranking) -> match $a71 {
+    (MkRanking $edict73 x#6 y#7) -> let
+        $c74 :: Bool
+        $c74 = ((Prelude.== ((Main.rank @a $edict73) x#6)) ((Main.rank @a $edict73) y#7))
+      in match $c74 {
+        True -> ((Main.pretty @a (Main.Ranked$super0 @a $edict73)) x#6)
+        False -> ((Main.pretty @a (Main.Ranked$super0 @a $edict73)) y#7)
+      }
+  })
+Main.run :: forall b. Conv b -> b
+Main.run = (\($a75 :: Conv b) -> match $a75 {
+    (MkConv $edict77 a#8) -> ((Main.convert @a @b $edict77) a#8)
+  })
+Main.apply :: Pair -> Int
+Main.apply = (\($a78 :: Pair) -> match $a78 {
+    p#9 -> let
+        $c81 :: Pair
+        $c81 = p#9
+      in match $c81 {
+        (MkPair x#10 f#11 g#12) -> (g#12 (f#11 x#10))
+      }
+  })
+Main.ctxPretty :: forall a. Ctx a -> [Char]
+Main.ctxPretty = (\($a82 :: Ctx a) -> match $a82 {
+    (Ctx $edict83 x#13) -> ((Main.pretty @a $edict83) x#13)
+  })
+Main.pretties :: [Showable] -> [[Char]]
+Main.pretties = (\($a85 :: [Showable]) -> match $a85 {
+    xs#14 -> ((Prelude.map @Showable @[Char] (\($l88 :: Showable) -> match $l88 {
+        (MkShowable $edict87 x#15) -> ((Main.pretty @a $edict87) x#15)
+      })) xs#14)
+  })
+Main.items :: [Showable]
+Main.items = ((Cirka.Prim.: @Showable ((Main.pack @Int Main.$fPretty0) 1)) ((Cirka.Prim.: @Showable ((Main.MkShowable @Bool Main.$fPretty1) Cirka.Prim.True)) Cirka.Prim.[] @Showable))
+Main.lens :: [Int]
+Main.lens = ((Prelude.concatMap @Ranking @Int (\($q91 :: Ranking) -> match $q91 {
+    (MkRanking $edict90 x#16 _) -> ((Cirka.Prim.: @Int ((Main.rank @a $edict90) x#16)) Cirka.Prim.[] @Int)
+    _ -> Cirka.Prim.[] @Int
+  })) ((Cirka.Prim.: @Ranking (((Main.MkRanking @Int Main.$fRanked2) 3) 4)) Cirka.Prim.[] @Ranking))
+Main.main :: IO ()
+Main.main = ((Prelude.>>= @Showable @() (Prelude.return @Showable ((Main.pack @Bool Main.$fPretty1) Cirka.Prim.False))) (\($d94 :: Showable) -> match $d94 {
+    (MkShowable $edict93 s#17) -> (Cirka.Prim.putStr ((Main.pretty @a $edict93) s#17))
+    _ -> error "Pattern match failure in do expression"
+  }))
+Main.$fPretty0 :: Pretty Int
+Main.$fPretty0 = (Main.Pretty$Dict @Int Main.$cPretty0$pretty)
+Main.$fPretty1 :: Pretty Bool
+Main.$fPretty1 = (Main.Pretty$Dict @Bool Main.$cPretty1$pretty)
+Main.$fRanked2 :: Ranked Int
+Main.$fRanked2 = ((Main.Ranked$Dict @Int Main.$fPretty0) Main.$cRanked2$rank)
+Main.$fConvert3 :: Convert Int Bool
+Main.$fConvert3 = (Main.Convert$Dict @Int @Bool Main.$cConvert3$convert)

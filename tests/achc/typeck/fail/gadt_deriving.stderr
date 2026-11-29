@@ -1,0 +1,10 @@
+error[E0615]: cannot derive `Eq` for `T`: constructor `TInt` is existential or a GADT constructor
+  --> tests/achc/typeck/fail/gadt_deriving.hs:16:12
+   |
+16 |   deriving Eq
+   |            ^^
+error[E0615]: cannot derive `Eq` for `S`: constructor `MkS` is existential or a GADT constructor
+  --> tests/achc/typeck/fail/gadt_deriving.hs:19:13
+   |
+19 |   deriving (Eq)
+   |             ^^

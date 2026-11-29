@@ -199,3 +199,186 @@ fn type_errors() {
         errs("data T = T\nclass C a where\n  m :: a\ndata U = U deriving (C)\nmain = return ()\n");
     assert!(e[0].starts_with("E0615"), "{e:?}");
 }
+
+/// The data declaration of a program (FEAT-0140 tests).
+fn data_of<'p>(p: &'p tast::Program, name: &str) -> &'p tast::DataDecl {
+    let full = format!("Main.{name}");
+    p.datas
+        .iter()
+        .find(|d| d.name == full)
+        .unwrap_or_else(|| panic!("no data {name}\n{}", print_program(p)))
+}
+
+#[test]
+fn vanilla_gadt_syntax_is_haskell98() {
+    // Own variable names, an explicit forall, a record with a strict field
+    // and a newtype: the typed program equals that of the H98 form.
+    let gadt = tc("{-# LANGUAGE GADTs #-}\nmodule Main where\n\
+         data T a where\n  A :: T b\n  B :: forall c. { f :: !c, g :: Int } -> T c\n\
+         newtype N a where N :: x -> N x\n\
+         h (B x _) = N x\nmain = return ()\n")
+    .unwrap();
+    let h98 = tc("module Main where\n\
+         data T a = A | B { f :: !a, g :: Int }\n\
+         newtype N a = N a\n\
+         h (B x _) = N x\nmain = return ()\n")
+    .unwrap();
+    assert_eq!(print_program(&gadt), print_program(&h98));
+    assert!(data_of(&gadt, "T").cons.iter().all(|c| c.vanilla()));
+}
+
+#[test]
+fn gadt_and_existential_normal_form() {
+    let p = tc(
+        "{-# LANGUAGE GADTs, ExistentialQuantification #-}\nmodule Main where\n\
+         class Show a where\n  show :: a -> [Char]\n\
+         data E a where\n  IntE :: !Int -> E Int\n  If :: E Bool -> E b -> E b -> E b\n  \
+         Pair :: forall b c. Show b => E b -> E c -> E (b, c)\n  \
+         TInt :: (a ~ Int) => a -> E a\n  Elim :: (b ~ Int) => b -> E a\n\
+         data S = forall s. Show s => MkS s | NoS\n\
+         data P f where\n  MkP :: P Maybe\n\
+         data D a b where\n  Same :: x -> D x x\n\
+         main = return ()\n",
+    )
+    .unwrap();
+    let e = data_of(&p, "E");
+    let con = |n: &str| {
+        e.cons
+            .iter()
+            .find(|c| c.name == format!("Main.{n}"))
+            .unwrap()
+    };
+    let int_e = con("IntE");
+    assert_eq!((int_e.ndicts, int_e.exists.len()), (0, 0));
+    assert_eq!(int_e.eqs, vec![(0, Ty::Con(prim("Int")))]);
+    assert_eq!(int_e.strict, vec![true]);
+    assert!(con("If").vanilla());
+    assert_eq!(
+        con("If").fields[1],
+        Ty::con("Main.E", vec![Ty::Var("a".into())])
+    );
+    // `forall b c`: b and c are existential, the dictionary comes first.
+    let pair = con("Pair");
+    assert_eq!(
+        (pair.ndicts, pair.exists.len(), pair.fields.len()),
+        (1, 2, 3)
+    );
+    assert_eq!(pair.strict, vec![false, false, false]);
+    let b = Ty::Var(pair.exists[0].0.clone());
+    let c = Ty::Var(pair.exists[1].0.clone());
+    assert_eq!(
+        pair.fields[0],
+        Ty::App(Box::new(Ty::Con("Main.Show".into())), Box::new(b.clone()))
+    );
+    assert_eq!(pair.eqs, vec![(0, Ty::con(&tuple_tc(2), vec![b, c]))]);
+    // The second `x` of the result is an equality with the first.
+    let same = &data_of(&p, "D").cons[0];
+    assert!(same.exists.is_empty(), "{same:?}");
+    assert_eq!(same.eqs, vec![(1, Ty::Var("a".into()))]);
+    assert_eq!(same.fields, vec![Ty::Var("a".into())]);
+    // `a ~ Int` joins the equalities; `b ~ Int` replaces `b`.
+    let t_int = con("TInt");
+    assert_eq!(t_int.eqs, vec![(0, Ty::Con(prim("Int")))]);
+    assert_eq!(t_int.fields, vec![Ty::Var("a".into())]);
+    let elim = con("Elim");
+    assert!(elim.vanilla(), "{elim:?}");
+    assert_eq!(elim.fields, vec![Ty::Con(prim("Int"))]);
+    let s = data_of(&p, "S");
+    assert_eq!((s.cons[0].ndicts, s.cons[0].exists.len()), (1, 1));
+    assert!(s.cons[1].vanilla());
+    // A parameter used only in an equality has its type's kind.
+    assert_eq!(data_of(&p, "P").params[0].1, Kind::arity(1));
+}
+
+#[test]
+fn gadt_declaration_errors() {
+    let e = errs(
+        "{-# LANGUAGE GADTs #-}\nmodule Main where\ndata T where\n  C :: Int -> Maybe Int\nmain = return ()\n",
+    );
+    assert!(e[0].starts_with("E0624"), "{e:?}");
+    let e = errs(
+        "{-# LANGUAGE ExistentialQuantification #-}\nmodule Main where\nnewtype N = forall a. N a\nmain = return ()\n",
+    );
+    assert!(e[0].starts_with("E0624"), "{e:?}");
+    let e = errs(
+        "{-# LANGUAGE ExistentialQuantification #-}\nmodule Main where\ndata F = forall f. F (f Int)\nmain = return ()\n",
+    );
+    assert!(e[0].starts_with("E0624"), "{e:?}");
+    let e = errs(
+        "{-# LANGUAGE ExistentialQuantification #-}\nmodule Main where\ndata R = forall a. R { r :: a }\nmain = return ()\n",
+    );
+    assert!(e[0].starts_with("E0624"), "{e:?}");
+    let e = errs(
+        "{-# LANGUAGE ExistentialQuantification #-}\nmodule Main where\nclass Eq a where\n  eq :: a -> a -> Bool\ndata S = forall a. S a deriving Eq\nmain = return ()\n",
+    );
+    assert!(e[0].starts_with("E0615"), "{e:?}");
+    // Uses are not supported yet: a diagnostic, never a panic.
+    let e = errs(
+        "{-# LANGUAGE GADTs #-}\nmodule Main where\ndata E a where\n  IntE :: Int -> E Int\n\
+         f (IntE n) = n\ng = IntE 1\nh = case IntE 2 of { IntE _ -> 0 }\nk = [x | IntE x <- []]\n\
+         main = do\n  IntE y <- return (IntE 3)\n  return ()\n",
+    );
+    assert!(
+        e.len() >= 5 && e.iter().all(|x| x.starts_with("E0624")),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn existential_construction_and_matching() {
+    let p = tc(
+        "{-# LANGUAGE ExistentialQuantification #-}\nmodule Main where\n\
+         class Show a where\n  show :: a -> [Char]\n\
+         instance Show Int where\n  show _ = \"i\"\n\
+         data S = forall s. Show s => MkS s | NoS\n\
+         pack x = MkS x\n\
+         unpack (MkS x) = show x\nunpack NoS = \"\"\n\
+         lam = \\(MkS x) -> show x\n\
+         isS MkS {} = True\nisS _ = False\n\
+         main = putStr (unpack (pack (1 :: Int)))\n",
+    )
+    .unwrap();
+    // The context is inferred from the constructor's; the packed
+    // dictionary solves the constraints of the branch.
+    assert_eq!(ty_of(&p, "pack"), "Show a -> a -> S");
+    assert_eq!(ty_of(&p, "unpack"), "S -> [Char]");
+    assert_eq!(ty_of(&p, "lam"), "S -> [Char]");
+    assert_eq!(ty_of(&p, "isS"), "S -> Bool");
+    // Each pattern binds its own skolem, which is `Any` in Core.
+    let s = data_of(&p, "S");
+    assert!(s.cons[0].exists.iter().all(|x| p.any_vars.contains(&x.0)));
+    assert!(p.any_vars.len() >= 4, "{:?}", p.any_vars);
+}
+
+#[test]
+fn existential_errors() {
+    let pre = "{-# LANGUAGE ExistentialQuantification, LambdaCase #-}\nmodule Main where\n\
+               class Show a where\n  show :: a -> [Char]\n\
+               data T = forall a. MkT a | NoT\n\
+               data U = forall a. Show a => MkU a\n";
+    let case = |body: &str| errs(&format!("{pre}{body}\nmain = return ()\n"));
+    // Escapes (E0621), also through a signature's variable and `\case`.
+    for body in [
+        "f (MkT x) = x",
+        "f :: T -> a\nf (MkT x) = x",
+        "f = \\case { MkT x -> Just x; NoT -> Nothing }",
+        "f t = [y | MkT y <- [t]]",
+        "f u = case u of { MkU x -> (\\_ -> x) }",
+    ] {
+        let e = case(body);
+        assert!(e.iter().any(|x| x.starts_with("E0621")), "{body}: {e:?}");
+    }
+    // A missing instance names the constructor (E0608).
+    let e = case("f (MkT x) = show x");
+    assert!(e[0].starts_with("E0608"), "{e:?}");
+    // Lazy patterns, pattern bindings and pattern guards (E0622).
+    for body in [
+        "f ~(MkT _) = 0",
+        "f t = let { MkT _ = t } in 0",
+        "f t | MkT _ <- t = 0\nf _ = 1",
+        "f t = 0 where { (MkU _, _) = (t, t) }",
+    ] {
+        let e = case(body);
+        assert!(e.iter().any(|x| x.starts_with("E0622")), "{body}: {e:?}");
+    }
+}

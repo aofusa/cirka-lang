@@ -1,0 +1,12 @@
+error[E0622]: the existential or GADT constructor `MkT` cannot be matched lazily
+ --> tests/achc/typeck/fail/exist_lazy.hs:8:5
+  |
+8 | f ~(MkT _) = 0
+  |     ^^^
+  = note: its types and dictionaries are only known once the value is matched
+error[E0622]: the existential or GADT constructor `MkT` cannot be matched lazily
+  --> tests/achc/typeck/fail/exist_lazy.hs:11:11
+   |
+11 | g (Just ~(MkT _)) = 1
+   |           ^^^
+   = note: its types and dictionaries are only known once the value is matched

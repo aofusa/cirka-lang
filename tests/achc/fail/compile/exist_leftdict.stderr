@@ -1,0 +1,24 @@
+error[E0608]: no instance for `Num a`
+  --> tests/achc/fail/compile/exist_leftdict.hs:10:3
+   |
+10 | f 0 (Ctx _) = True
+   |   ^
+   = help: add `Num a` to the context of the type signature
+error[E0608]: no instance for `Eq a`
+  --> tests/achc/fail/compile/exist_leftdict.hs:10:3
+   |
+10 | f 0 (Ctx _) = True
+   |   ^
+   = help: add `Eq a` to the context of the type signature
+error[E0608]: no instance for `Num a`
+  --> tests/achc/fail/compile/exist_leftdict.hs:15:4
+   |
+15 |   (0, Ctx _) -> True
+   |    ^
+   = help: add `Num a` to the context of the type signature
+error[E0608]: no instance for `Eq a`
+  --> tests/achc/fail/compile/exist_leftdict.hs:15:4
+   |
+15 |   (0, Ctx _) -> True
+   |    ^
+   = help: add `Eq a` to the context of the type signature

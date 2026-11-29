@@ -1,0 +1,55 @@
+(def Main.pfst (forall (a b) (-> (Main.Pair a b) a))
+  (tlam (a b)
+    (lam ((r (Main.Pair a b)))
+      (case r (s (Main.Pair a b)) a
+        ((Main.MkPair f~613 f~614) f~613)))))
+
+(def Main.psnd (forall (a b) (-> (Main.Pair a b) b))
+  (tlam (a b)
+    (lam ((r (Main.Pair a b)))
+      (case r (s (Main.Pair a b)) b
+        ((Main.MkPair f~623 f~624) f~624)))))
+
+(def Main.unBox (forall (a) (-> (Main.Box a) a))
+  (tlam (a)
+    (lam ((r (Main.Box a)))
+      (let ((f a (cast r a)))
+        f))))
+
+(def Main.insert (-> Int (Main.Tree Int) (Main.Tree Int))
+  (lam ((a~761 Int) (a~762 (Main.Tree Int)))
+    (case a~762 (s (Main.Tree Int)) (Main.Tree Int)
+      ((Main.Leaf) (con Main.Node (Int) (con Main.Leaf (Int)) a~761 (con Main.Leaf (Int))))
+      ((Main.Node f~768 f~769 f~770) (case (Prelude.== a~761 f~769) (g Bool) (Main.Tree Int)
+          ((True) a~762)
+          (_ (con Main.Node (Int) (Main.insert a~761 f~768) f~769 f~770)))))))
+
+(def Main.toList (forall (a) (-> (Main.Tree a) (List a)))
+  (tlam (a)
+    (lam ((a (Main.Tree a)))
+      (case a (s (Main.Tree a)) (List a)
+        ((Main.Leaf) (con Nil (a)))
+        ((Main.Node f~785 f~786 f~787) ((@ Prelude.++ a) ((@ Main.toList a) f~785) ((@ Prelude.++ a) (con Cons (a) f~786 (con Nil (a))) ((@ Main.toList a) f~787))))))))
+
+(def Main.swap (forall (a b) (-> (Main.Pair a b) (Main.Pair b a)))
+  (tlam (a b)
+    (lam ((a (Main.Pair a b)))
+      (con Main.MkPair (b a) ((@ Main.psnd a b) a) ((@ Main.pfst a b) a)))))
+
+(def Main.rebox (-> (Main.Box Int) (Main.Box Int))
+  (lam ((a (Main.Box Int)))
+    (let ((c (Main.Box Int) a))
+      (let ((f Int (cast c Int)))
+        (con Main.Box (Int) (Prelude.+ ((@ Main.unBox Int) a) (con I# () 1)))))))
+
+(def Main.unwrap (forall (a) (-> (Main.Wrap a) (Prelude.Maybe (Tuple2 a Int))))
+  (tlam (a)
+    (lam ((a (Main.Wrap a)))
+      (case a (s~833 (Main.Wrap a)) (Prelude.Maybe (Tuple2 a Int))
+        ((Main.Wrap f~817 f~818) (let ((c (Prelude.Maybe a) f~817))
+            (case c (s~832 (Prelude.Maybe a)) (Prelude.Maybe (Tuple2 a Int))
+              ((Prelude.Just f~826) (con Prelude.Just ((Tuple2 a Int)) (con Tuple2 (a Int) f~826 f~818)))
+              ((Prelude.Nothing) (con Prelude.Nothing ((Tuple2 a Int)))))))))))
+
+(def Main.main (IO Unit)
+  ((@ Prelude.return Unit) (con Unit ())))

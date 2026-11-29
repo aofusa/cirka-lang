@@ -1,25 +1,10 @@
-error[E0624]: GADT and existential constructors are not supported yet
-  --> tests/achc/typeck/fail/gadt_unsupported.hs:10:3
+error[E0624]: matching on the GADT constructor `IntE` is not supported yet
+  --> tests/achc/typeck/fail/gadt_unsupported.hs:25:6
    |
-10 |   IntE :: Int -> Expr Int
-   |   ^^^^^^^^^^^^^^^^^^^^^^^
-error[E0624]: GADT and existential constructors are not supported yet
-  --> tests/achc/typeck/fail/gadt_unsupported.hs:11:3
+25 | use (IntE n) = n
+   |      ^^^^
+error[E0624]: constructing a value with the GADT constructor `IntE` is not supported yet
+  --> tests/achc/typeck/fail/gadt_unsupported.hs:28:9
    |
-11 |   Wrap :: a -> Expr a
-   |   ^^^^^^^^^^^^^^^^^^^
-error[E0624]: GADT and existential constructors are not supported yet
-  --> tests/achc/typeck/fail/gadt_unsupported.hs:13:17
-   |
-13 | data Showable = forall a. Pretty a => MkShowable a | Plain Int
-   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-error[E0624]: GADT and existential constructors are not supported yet
-  --> tests/achc/typeck/fail/gadt_unsupported.hs:15:14
-   |
-15 | data Ctx a = Pretty a => Ctx a
-   |              ^^^^^^^^^^^^^^^^^
-error[E0624]: GADT and existential constructors are not supported yet
-  --> tests/achc/typeck/fail/gadt_unsupported.hs:17:21
-   |
-17 | newtype N a where { MkN :: a -> N a }
-   |                     ^^^^^^^^^^^^^^^
+28 | three = IntE 3
+   |         ^^^^

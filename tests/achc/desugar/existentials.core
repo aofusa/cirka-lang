@@ -1,0 +1,47 @@
+(def Main.pretty (forall (a) (-> (Main.Pretty a) a (List Char)))
+  (tlam (a)
+    (lam ((dict (Main.Pretty a)))
+      (case dict (s (Main.Pretty a)) (-> a (List Char))
+        ((Main.Pretty$Dict f) f)))))
+
+(def Main.$cPretty0$pretty (-> Int (List Char))
+  (lam ((a Int))
+    (prim$unpack "int")))
+
+(def Main.pack (-> Int Main.Showable)
+  (lam ((a Int))
+    (con Main.MkShowable () (cast Main.$fPretty0 (Main.Pretty Any)) (cast a Any))))
+
+(def Main.packAny (forall (a) (-> (Main.Pretty a) a Main.Showable))
+  (tlam (a)
+    (lam ((dict (Main.Pretty a)) (a a))
+      (con Main.MkShowable () (cast dict (Main.Pretty Any)) (cast a Any)))))
+
+(def Main.mk (-> Int Main.Showable)
+  (lam ((x Int))
+    (con Main.MkShowable () (cast Main.$fPretty0 (Main.Pretty Any)) (cast x Any))))
+
+(def Main.unpack (-> Main.Showable (List Char))
+  (lam ((a Main.Showable))
+    (case a (s Main.Showable) (List Char)
+      ((Main.MkShowable f~762 f~763) ((@ Main.pretty Any) f~762 f~763)))))
+
+(def Main.repack (-> Main.Showable Main.Showable)
+  (lam ((a Main.Showable))
+    (case a (s Main.Showable) Main.Showable
+      ((Main.MkShowable f~772 f~773) (con Main.MkShowable () (cast f~772 (Main.Pretty Any)) (cast f~773 Any))))))
+
+(def Main.useBox (-> Main.Box Int)
+  (lam ((a Main.Box))
+    (case a (s Main.Box) Int
+      ((Main.MkBox f~782 f~783) (f~783 f~782)))))
+
+(def Main.box Main.Box
+  (con Main.MkBox () (cast (con I# () 1) Any) (cast (lam ((n Int))
+        (Prelude.+ n (con I# () 1))) (-> Any Int))))
+
+(def Main.main (IO Unit)
+  ((@ Prelude.return Unit) (con Unit ())))
+
+(def Main.$fPretty0 (Main.Pretty Int)
+  (con Main.Pretty$Dict (Int) Main.$cPretty0$pretty))

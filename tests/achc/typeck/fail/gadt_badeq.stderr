@@ -1,0 +1,12 @@
+error[E0624]: this type equality is not supported yet
+ --> tests/achc/typeck/fail/gadt_badeq.hs:7:22
+  |
+7 |   Twice :: (a ~ Int, a ~ Bool) => a -> T a
+  |                      ^^^^^^^^
+  = note: one side must be a type parameter without another equality, or a type variable of the constructor
+error[E0624]: this type equality is not supported yet
+ --> tests/achc/typeck/fail/gadt_badeq.hs:8:14
+  |
+8 |   Closed :: (Int ~ Bool) => T a
+  |              ^^^^^^^^^^
+  = note: one side must be a type parameter without another equality, or a type variable of the constructor

@@ -3,6 +3,7 @@
 
 use crate::types::*;
 use cirka_diagnostics::Span;
+use std::collections::HashSet;
 use std::fmt::Write;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -22,7 +23,9 @@ pub enum Expr {
     Local(String, Ty),
     /// A global with the instantiation of its scheme's variables.
     Global(String, Vec<Ty>),
-    /// A constructor with the instantiation of its data type's parameters.
+    /// A constructor with the instantiation of its data type's parameters,
+    /// then of its existential variables (FEAT-0140). The dictionaries of
+    /// its context are its first arguments.
     Con(String, Vec<Ty>),
     Lit(Lit),
     App(Box<Expr>, Box<Expr>),
@@ -73,6 +76,9 @@ pub enum Pat {
     Var(String, Ty),
     Wild(Ty),
     Lit(Lit, Ty),
+    /// The column type's parameters, then the skolems bound for the
+    /// existential variables (FEAT-0140); the sub-patterns of all the
+    /// fields, the context's dictionaries (`$edictN` variables) first.
     Con(String, Vec<Ty>, Vec<Pat>),
     As(String, Ty, Box<Pat>),
     Lazy(Box<Pat>),
@@ -120,8 +126,25 @@ pub struct DataDecl {
 #[derive(Clone, Debug)]
 pub struct ConDecl {
     pub name: String,
+    /// All the fields of the value: the `ndicts` dictionaries of the
+    /// constructor's context, then the source fields. They mention the
+    /// data type's parameters and the names of `exists`.
     pub fields: Vec<Ty>,
     pub strict: Vec<bool>,
+    /// The number of leading dictionary fields (FEAT-0140; lazy).
+    pub ndicts: usize,
+    /// The existential type variables (unique names) with their kinds.
+    pub exists: Vec<(String, Kind)>,
+    /// The local type equalities `param i ~ t` of a GADT constructor.
+    pub eqs: Vec<(usize, Ty)>,
+}
+
+impl ConDecl {
+    /// A constructor with no existential variables, context or
+    /// equalities: what Haskell 98 can declare.
+    pub fn vanilla(&self) -> bool {
+        self.ndicts == 0 && self.exists.is_empty() && self.eqs.is_empty()
+    }
 }
 
 /// `foreign import prim "name"` or `foreign import ccall "name"`.
@@ -149,6 +172,9 @@ pub struct Program {
     /// `Main.main`, if present.
     pub main: Option<String>,
     pub warnings: Vec<cirka_diagnostics::Diagnostic>,
+    /// The existential type variables of constructors and the skolems
+    /// bound for them by patterns (FEAT-0140): `Any` in Core.
+    pub any_vars: HashSet<String>,
 }
 
 // ---- printing (`--dump=tc`) ----
@@ -165,7 +191,17 @@ pub fn print_program(p: &Program) -> String {
                 .zip(&c.strict)
                 .map(|(t, st)| format!("{}{}", if *st { "!" } else { "" }, show_atom(t)))
                 .collect();
-            let _ = writeln!(s, "  {} {}", c.name, fs.join(" "));
+            let _ = write!(s, "  {} {}", c.name, fs.join(" "));
+            // GADT and existential constructors (FEAT-0140) only.
+            if !c.exists.is_empty() {
+                let vs: Vec<&str> = c.exists.iter().map(|x| x.0.as_str()).collect();
+                let _ = write!(s, " (exists {})", vs.join(" "));
+            }
+            for (i, t) in &c.eqs {
+                let p = d.params.get(*i).map(|x| x.0.as_str()).unwrap_or("?");
+                let _ = write!(s, " ({p} ~ {})", show(t));
+            }
+            let _ = writeln!(s);
         }
     }
     for f in &p.foreigns {

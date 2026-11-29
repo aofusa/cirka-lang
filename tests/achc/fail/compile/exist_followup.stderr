@@ -1,0 +1,56 @@
+error[E0203]: conflicting definitions for `a`
+  --> tests/achc/fail/compile/exist_followup.hs:12:19
+   |
+12 | data U = forall a a. MkU a
+   |                 - first bound here
+   |                   ^
+   = note: a type variable can be bound only once by a `forall`
+error[E0622]: the existential or GADT constructor `MkS` cannot be matched in a pattern guard yet
+  --> tests/achc/fail/compile/exist_followup.hs:17:7
+   |
+17 | f s | MkS x <- s = show x
+   |       ^^^
+   = help: match it with `case`
+error[E0622]: the existential or GADT constructor `MkS` cannot be matched in a pattern binding
+  --> tests/achc/fail/compile/exist_followup.hs:19:21
+   |
+19 | g s = [show x | let MkS x = s]
+   |                     ^^^
+   = help: match it with `case` or in a function clause
+error[E0624]: matching on the GADT constructor `I` is not supported yet
+  --> tests/achc/fail/compile/exist_followup.hs:22:4
+   |
+22 | h (I n) = show n
+   |    ^
+error[E0621]: couldn't match expected type `a` with actual type `a1`
+  --> tests/achc/fail/compile/exist_followup.hs:24:32
+   |
+24 | two (MkS x) (MkS y) = show [x, y]
+   |      ----- `a` is bound by this pattern of the constructor `MkS`
+   |              ----- `a1` is bound by this pattern of the constructor `MkS`
+   |                                ^
+   = note: `a` is an existential type variable: a type of a field that only its constructor knows
+   = note: `a` and `a1` are different existential types
+   = note: an existential type is only known inside the alternative that matches its constructor
+error[E0621]: couldn't match expected type `a` with actual type `a1`
+  --> tests/achc/fail/compile/exist_followup.hs:28:18
+   |
+27 |   MkT y g -> case u of
+   |   ------- `a` is bound by this pattern of the constructor `MkT`
+28 |     MkT z k -> g z + k y
+   |     ------- `a1` is bound by this pattern of the constructor `MkT`
+   |                  ^
+   = note: `a` is an existential type variable: a type of a field that only its constructor knows
+   = note: `a` and `a1` are different existential types
+   = note: an existential type is only known inside the alternative that matches its constructor
+error[E0621]: couldn't match expected type `a1` with actual type `a`
+  --> tests/achc/fail/compile/exist_followup.hs:28:24
+   |
+27 |   MkT y g -> case u of
+   |   ------- `a` is bound by this pattern of the constructor `MkT`
+28 |     MkT z k -> g z + k y
+   |     ------- `a1` is bound by this pattern of the constructor `MkT`
+   |                        ^
+   = note: `a1` is an existential type variable: a type of a field that only its constructor knows
+   = note: `a1` and `a` are different existential types
+   = note: an existential type is only known inside the alternative that matches its constructor

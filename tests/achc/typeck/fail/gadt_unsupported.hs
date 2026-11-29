@@ -1,10 +1,15 @@
 {-# LANGUAGE GADTs, ExistentialQuantification #-}
 module Main where
 
--- Until FEAT-0140 is complete, constructors with a `forall`, a context or
--- a GADT result type (even a vanilla one) are E0624; the others are fine.
+-- Until FEAT-0140 is complete, GADT constructors with local type
+-- equalities can be declared, but using one in an expression or a pattern
+-- is E0624. Existential constructors and vanilla constructors in GADT
+-- syntax work.
 class Pretty a where
   pretty :: a -> Int
+
+instance Pretty Int where
+  pretty n = n
 
 data Expr a where
   IntE :: Int -> Expr Int
@@ -20,7 +25,22 @@ use :: Expr Int -> Int
 use (IntE n) = n
 use (Wrap n) = n
 
+three = IntE 3
+
 pack :: Showable
 pack = MkShowable (1 :: Int)
+
+plain :: Showable -> Int
+plain s = case s of
+  Plain n -> n
+  MkShowable _ -> 0
+
+mkCtx :: Pretty a => a -> Ctx a
+mkCtx = Ctx
+
+unCtx = \(Ctx x) -> x
+
+unN :: N a -> a
+unN (MkN x) = x
 
 main = return ()

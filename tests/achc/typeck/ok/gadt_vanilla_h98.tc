@@ -1,0 +1,49 @@
+Main.pfst :: forall a b. Pair a b -> a
+Main.pfst = (\($r0 :: Pair a b) -> match $r0 {
+    (MkPair $v0 _) -> $v0
+  })
+Main.psnd :: forall a b. Pair a b -> b
+Main.psnd = (\($r1 :: Pair a b) -> match $r1 {
+    (MkPair _ $v1) -> $v1
+  })
+Main.unBox :: forall a. Box a -> a
+Main.unBox = (\($r2 :: Box a) -> match $r2 {
+    (Box $v2) -> $v2
+  })
+rec
+Main.insert :: Int -> Tree Int -> Tree Int
+Main.insert = (\($a44 :: Int) -> (\($a45 :: Tree Int) -> match $a44 $a45 {
+    x#1 Leaf -> (((Main.Node @Int Main.Leaf @Int) x#1) Main.Leaf @Int)
+    x#2 t#3@(Node l#4 y#5 r#6) | ((Prelude.== x#2) y#5) -> t#3 | Prelude.otherwise -> (((Main.Node @Int ((Main.insert x#2) l#4)) y#5) r#6)
+  }))
+rec
+Main.toList :: forall a. Tree a -> [a]
+Main.toList = (\($a46 :: Tree a) -> match $a46 {
+    Leaf -> Cirka.Prim.[] @a
+    (Node l#7 x#8 r#9) -> ((Prelude.++ @a (Main.toList @a l#7)) ((Prelude.++ @a ((Cirka.Prim.: @a x#8) Cirka.Prim.[] @a)) (Main.toList @a r#9)))
+  })
+Main.swap :: forall a b. Pair a b -> Pair b a
+Main.swap = (\($a48 :: Pair a b) -> match $a48 {
+    p#10 -> ((Main.MkPair @b @a (Main.psnd @a @b p#10)) (Main.pfst @a @b p#10))
+  })
+Main.rebox :: Box Int -> Box Int
+Main.rebox = (\($a49 :: Box Int) -> match $a49 {
+    b#11 -> let
+        $c51 :: Box Int
+        $c51 = b#11
+      in match $c51 {
+        (Box $u50) -> (Main.Box @Int ((Prelude.+ (Main.unBox @Int b#11)) 1))
+      }
+  })
+Main.unwrap :: forall a. Wrap a -> Maybe (a, Int)
+Main.unwrap = (\($a52 :: Wrap a) -> match $a52 {
+    (Wrap m#12 n#13) -> let
+        $c53 :: Maybe a
+        $c53 = m#12
+      in match $c53 {
+        (Just x#14) -> (Prelude.Just @(a, Int) ((Cirka.Prim.(,) @a @Int x#14) n#13))
+        Nothing -> Prelude.Nothing @(a, Int)
+      }
+  })
+Main.main :: IO ()
+Main.main = (Prelude.return @() Cirka.Prim.())
