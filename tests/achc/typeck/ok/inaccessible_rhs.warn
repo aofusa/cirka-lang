@@ -1,0 +1,21 @@
+warning[W0623]: this alternative can never match: `Eq2 (Int, x) (Bool, y)` is not `Eq2 (Int, x) (Int, x)`
+  --> tests/achc/typeck/ok/inaccessible_rhs.hs:16:7
+   |
+16 | pairs Refl v = v
+   |       ^^^^
+   = note: the constructor `Refl` only builds values of the type `Eq2 (Int, x) (Int, x)`
+   = note: the alternative is inaccessible code: its right-hand side never runs
+warning[W0623]: this alternative can never match: `Expr Int` is not `Expr Bool`
+  --> tests/achc/typeck/ok/inaccessible_rhs.hs:20:4
+   |
+20 | h (BoolE b) = if b then 1 else 0
+   |    ^^^^^^^
+   = note: the constructor `BoolE` only builds values of the type `Expr Bool`
+   = note: the alternative is inaccessible code: its right-hand side never runs
+warning[W0623]: this alternative can never match: `Expr Bool` is not `Expr Int`
+  --> tests/achc/typeck/ok/inaccessible_rhs.hs:25:3
+   |
+25 |   IntE n -> n
+   |   ^^^^^^
+   = note: the constructor `IntE` only builds values of the type `Expr Int`
+   = note: the alternative is inaccessible code: its right-hand side never runs

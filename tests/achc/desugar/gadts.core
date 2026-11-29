@@ -1,0 +1,94 @@
+(def Main.pretty (forall (a) (-> (Main.Pretty a) a Int))
+  (tlam (a)
+    (lam ((dict (Main.Pretty a)))
+      (case dict (s (Main.Pretty a)) (-> a Int)
+        ((Main.Pretty$Dict f) f)))))
+
+(def Main.$cPretty0$pretty (-> Int Int)
+  (lam ((a Int))
+    a))
+
+(def Main.$cPretty1$pretty (-> Bool Int)
+  (lam ((a Bool))
+    (let ((c Bool a))
+      (case c (s Bool) Int
+        ((True) (con I# () 1))
+        ((False) (con I# () 0))))))
+
+(def Main.$cPretty2$pretty (-> Main.Showable Int)
+  (lam ((a Main.Showable))
+    (case a (s Main.Showable) Int
+      ((Main.MkShowable f~638 f~639) ((@ Main.pretty Any) f~638 f~639)))))
+
+(def Main.eval (forall (a) (-> (Main.Expr a) a))
+  (tlam (a)
+    (lam ((a (Main.Expr a)))
+      (case a (s~809 (Main.Expr a)) a
+        ((Main.IntE f~773) (cast f~773 a))
+        ((Main.BoolE f~777) (cast f~777 a))
+        ((Main.Add f~781 f~782) (cast (Prelude.+ ((@ Main.eval Int) f~781) ((@ Main.eval Int) f~782)) a))
+        ((Main.If f~787 f~788 f~789) (let ((c Bool ((@ Main.eval Bool) f~787)))
+            (case c (s~802 Bool) a
+              ((True) ((@ Main.eval a) f~788))
+              ((False) ((@ Main.eval a) f~789)))))
+        ((Main.Pair f~803 f~804) (cast (con Tuple2 (Any Any) ((@ Main.eval Any) f~803) ((@ Main.eval Any) f~804)) a))))))
+
+(def Main.evalInt (-> (Main.Expr Int) Int)
+  (lam ((a (Main.Expr Int)))
+    (case a (s~839 (Main.Expr Int)) Int
+      ((Main.IntE f~813) f~813)
+      ((Main.Add f~817 f~818) (Prelude.+ (Main.evalInt f~817) (Main.evalInt f~818)))
+      ((Main.If f~823 f~824 f~825) (let ((c Bool ((@ Main.eval Bool) f~823)))
+          (case c (s~838 Bool) Int
+            ((True) (Main.evalInt f~824))
+            ((False) (Main.evalInt f~825))))))))
+
+(def Main.bump (forall (a) (-> (Main.Expr a) a a))
+  (tlam (a)
+    (lam ((a~841 (Main.Expr a)) (a~842 a))
+      (case a~841 (s (Main.Expr a)) a
+        ((Main.IntE f) (cast (Prelude.+ (cast a~842 Int) (con I# () 1)) a))
+        (_ a~842)))))
+
+(def Main.isOne (forall (a) (-> (Main.Expr a) a Bool))
+  (tlam (a)
+    (lam ((a~856 (Main.Expr a)) (a~857 a))
+      (case a~856 (s~878 (Main.Expr a)) Bool
+        ((Main.IntE f~860) (let ((c~863 Int (cast a~857 Int)))
+            (case c~863 (s~869 Int) Bool
+              ((I# u) (case u (k Int#) Bool
+                  (1 (con True ()))
+                  (_ (con False ())))))))
+        ((Main.BoolE f~870) (let ((c~873 Bool (cast a~857 Bool)))
+            (case c~873 (s~877 Bool) Bool
+              ((True) (con True ()))
+              (_ (con False ())))))
+        (_ (con False ()))))))
+
+(def Main.prettyInt (forall (a) (-> (Main.Pretty a) (Main.Expr a) Int Int))
+  (tlam (a)
+    (lam ((dict (Main.Pretty a)) (a~885 (Main.Expr a)) (a~886 Int))
+      (case a~885 (s (Main.Expr a)) Int
+        ((Main.IntE f) ((@ Main.pretty Int) (cast dict (Main.Pretty Int)) a~886))
+        (_ a~886)))))
+
+(def Main.expr (Main.Expr Int)
+  (con Main.If (Int) (con Main.BoolE (Bool) (con True ())) (con Main.IntE (Int) (con I# () 3)) (con Main.Add (Int) (con Main.IntE (Int) (con I# () 4)) (con Main.IntE (Int) (con I# () 5)))))
+
+(def Main.pair (Main.Expr (Tuple2 Int Bool))
+  (con Main.Pair ((Tuple2 Int Bool)) (cast (con Main.IntE (Int) (con I# () 1)) (Main.Expr Any)) (cast (con Main.BoolE (Bool) (con False ())) (Main.Expr Any))))
+
+(def Main.shown (List Main.Showable)
+  (con Cons (Main.Showable) (con Main.MkShowable () (cast Main.$fPretty0 (Main.Pretty Any)) (cast (con I# () 1) Any)) (con Cons (Main.Showable) (con Main.MkShowable () (cast Main.$fPretty1 (Main.Pretty Any)) (cast (con True ()) Any)) (con Nil (Main.Showable)))))
+
+(def Main.main (IO (Tuple3 Int (Tuple2 Int Bool) (List Int)))
+  ((@ Prelude.return (Tuple3 Int (Tuple2 Int Bool) (List Int))) (con Tuple3 (Int (Tuple2 Int Bool) (List Int)) ((@ Main.eval Int) Main.expr) ((@ Main.eval (Tuple2 Int Bool)) Main.pair) ((@ Prelude.map Main.Showable Int) ((@ Main.pretty Main.Showable) Main.$fPretty2) Main.shown))))
+
+(def Main.$fPretty0 (Main.Pretty Int)
+  (con Main.Pretty$Dict (Int) Main.$cPretty0$pretty))
+
+(def Main.$fPretty1 (Main.Pretty Bool)
+  (con Main.Pretty$Dict (Bool) Main.$cPretty1$pretty))
+
+(def Main.$fPretty2 (Main.Pretty Main.Showable)
+  (con Main.Pretty$Dict (Main.Showable) Main.$cPretty2$pretty))

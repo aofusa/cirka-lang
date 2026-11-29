@@ -3,9 +3,15 @@
 //! when the all-wildcard vector is useful with respect to the equations
 //! that cannot fall through. Guards other than `otherwise` / `True` may
 //! fail, so equations with them do not count.
+//!
+//! The columns carry their types: a GADT constructor whose local
+//! equalities clash with its column's type is not part of the signature
+//! there (FEAT-0140), so `evalInt :: Expr Int -> Int` needs no `BoolE`
+//! alternative. Without equalities the types change nothing.
 
 use crate::{Ds, is_true};
 use achc_typeck::tast::{self, Clause, Guard, Pat};
+use achc_typeck::types::Ty;
 
 /// A pattern reduced to what matters for coverage.
 #[derive(Clone, Debug)]
@@ -18,8 +24,9 @@ enum Sp {
 }
 
 impl Ds {
-    /// Whether some value is matched by no equation of `cls`.
-    pub(crate) fn non_exhaustive(&mut self, cls: &[Clause]) -> bool {
+    /// Whether some value is matched by no equation of `cls`, whose columns
+    /// have the types `tys`.
+    pub(crate) fn non_exhaustive(&mut self, cls: &[Clause], tys: &[Ty]) -> bool {
         let Some(n) = cls.first().map(|c| c.pats.len()) else {
             return true;
         };
@@ -28,13 +35,15 @@ impl Ds {
             .filter(|c| total_rhs(&c.rhs))
             .map(|c| c.pats.iter().map(|p| self.simplify(p)).collect())
             .collect();
-        self.useful(&rows, &vec![Sp::Wild; n])
+        let mut tys = tys.to_vec();
+        tys.resize(n, unknown());
+        self.useful(&rows, &vec![Sp::Wild; n], &tys)
     }
 
     fn simplify(&mut self, p: &Pat) -> Sp {
         match p {
             Pat::Var(..) | Pat::Wild(_) | Pat::Lazy(_) => Sp::Wild,
-            Pat::As(_, _, q) | Pat::Bang(q) => self.simplify(q),
+            Pat::As(_, _, q) | Pat::Bang(q) | Pat::Coerce(_, q, _) => self.simplify(q),
             Pat::Con(c, _, ps) => Sp::Con(c.clone(), ps.iter().map(|q| self.simplify(q)).collect()),
             Pat::Lit(tast::Lit::Str(s), _) => {
                 // A string literal is a list of characters.
@@ -63,7 +72,15 @@ impl Ds {
             .unwrap_or_default()
     }
 
-    fn useful(&mut self, rows: &[Vec<Sp>], q: &[Sp]) -> bool {
+    /// The column types after specializing the first column (of type
+    /// `tys[0]`) to the constructor `c`.
+    fn spec_tys(&mut self, c: &str, tys: &[Ty]) -> Vec<Ty> {
+        let mut t2 = self.field_tys(c, &tys[0]);
+        t2.extend(tys[1..].iter().cloned());
+        t2
+    }
+
+    fn useful(&mut self, rows: &[Vec<Sp>], q: &[Sp], tys: &[Ty]) -> bool {
         let Some((head, rest)) = q.split_first() else {
             return rows.is_empty();
         };
@@ -72,11 +89,12 @@ impl Ds {
                 let spec = self.specialize(rows, &Head::Con(c.clone()));
                 let mut q2 = args.clone();
                 q2.extend(rest.iter().cloned());
-                self.useful(&spec, &q2)
+                let t2 = self.spec_tys(c, tys);
+                self.useful(&spec, &q2, &t2)
             }
             Sp::Lit(l) => {
                 let spec = self.specialize(rows, &Head::Lit(l.clone()));
-                self.useful(&spec, rest)
+                self.useful(&spec, rest, &tys[1..])
             }
             Sp::Wild => {
                 let mut seen: Vec<String> = Vec::new();
@@ -87,20 +105,28 @@ impl Ds {
                         seen.push(c.clone());
                     }
                 }
+                // The constructors that cannot build a value of the
+                // column's type are left out (FEAT-0140).
+                let col = tys[0].clone();
+                seen.retain(|c| self.possible(c, &col));
                 let complete = match seen.first() {
                     Some(c) => {
                         let all = self.siblings(c);
-                        !all.is_empty() && all.iter().all(|k| seen.contains(k))
+                        !all.is_empty()
+                            && all
+                                .iter()
+                                .all(|k| seen.contains(k) || !self.possible(k, &col))
                     }
                     None => false,
                 };
                 if complete {
                     for c in seen {
                         let k = self.arity(&c);
+                        let t2 = self.spec_tys(&c, tys);
                         let spec = self.specialize(rows, &Head::Con(c));
                         let mut q2 = vec![Sp::Wild; k];
                         q2.extend(rest.iter().cloned());
-                        if self.useful(&spec, &q2) {
+                        if self.useful(&spec, &q2, &t2) {
                             return true;
                         }
                     }
@@ -111,7 +137,7 @@ impl Ds {
                         .filter(|r| matches!(r[0], Sp::Wild))
                         .map(|r| r[1..].to_vec())
                         .collect();
-                    self.useful(&def, rest)
+                    self.useful(&def, rest, &tys[1..])
                 }
             }
         }
@@ -137,6 +163,11 @@ impl Ds {
         }
         out
     }
+}
+
+/// A column type that says nothing.
+fn unknown() -> Ty {
+    Ty::Var(String::new())
 }
 
 enum Head {

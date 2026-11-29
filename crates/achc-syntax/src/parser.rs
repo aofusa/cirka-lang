@@ -1887,6 +1887,24 @@ impl Parser {
                 span: start.to(self.prev_span()),
             });
         }
+        // A context with an equality `a ~ b` (reported by the type checker;
+        // FEAT-0140): only tried when there is a `~` before the `=>`.
+        if self.sig_ctx_has_tilde()
+            && let Some(t) = self.attempt(|p| {
+                let t = p.ctx_type()?;
+                if !p.eat(&Tok::FatArrow) {
+                    return Err(());
+                }
+                Ok(t)
+            })
+        {
+            let ctx = self.constraints_of(&t)?;
+            let body = self.ty()?;
+            return Ok(Type {
+                kind: TypeKind::Qual(ctx, Box::new(body)),
+                span: start.to(self.prev_span()),
+            });
+        }
         let t = self.ty()?;
         if self.eat(&Tok::FatArrow) {
             let ctx = self.constraints_of(&t)?;
@@ -1897,6 +1915,31 @@ impl Parser {
             });
         }
         Ok(t)
+    }
+
+    /// Whether a `~` comes before a `=>` in the signature type starting
+    /// here (on this line or the indented lines after it).
+    fn sig_ctx_has_tilde(&self) -> bool {
+        let indent = match self.stack.last() {
+            Some(Ctx::Implicit(m)) => *m,
+            _ => 0,
+        };
+        let mut seen = false;
+        for i in self.pos..self.toks.len() {
+            let t = &self.toks[i];
+            if i > self.pos && self.first_on_line(i) && t.col <= indent {
+                return false;
+            }
+            match t.tok {
+                Tok::Tilde => seen = true,
+                Tok::FatArrow => return seen,
+                Tok::Eof | Tok::Equals | Tok::DColon | Tok::Semi | Tok::LBrace | Tok::RBrace => {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     pub fn ty(&mut self) -> PResult<Type> {

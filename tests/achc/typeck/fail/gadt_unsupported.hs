@@ -1,10 +1,9 @@
 {-# LANGUAGE GADTs, ExistentialQuantification #-}
 module Main where
 
--- Until FEAT-0140 is complete, GADT constructors with local type
--- equalities can be declared, but using one in an expression or a pattern
--- is E0624. Existential constructors and vanilla constructors in GADT
--- syntax work.
+-- GADT constructors with local type equalities, existential constructors
+-- and vanilla constructors in GADT syntax work. Not yet supported in this
+-- version: matching them in a pattern guard (E0622).
 class Pretty a where
   pretty :: a -> Int
 
@@ -42,5 +41,9 @@ unCtx = \(Ctx x) -> x
 
 unN :: N a -> a
 unN (MkN x) = x
+
+guarded :: Expr Int -> Int
+guarded e | IntE n <- e = n
+guarded _ = 0
 
 main = return ()

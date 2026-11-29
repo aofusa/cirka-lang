@@ -1,0 +1,6 @@
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/run/h5/gadt_cover.hs:26:1
+   |
+26 | partial (IntE n) = n
+   | ^^^^^^^^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error

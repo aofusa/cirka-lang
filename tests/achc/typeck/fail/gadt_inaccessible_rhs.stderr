@@ -1,0 +1,21 @@
+error[E0601]: couldn't match expected type `Int` with actual type `Bool`
+  --> tests/achc/typeck/fail/gadt_inaccessible_rhs.hs:16:11
+   |
+16 | h (B b) = b
+   |           ^
+error[E0601]: couldn't match expected type `Int` with actual type `Bool`
+  --> tests/achc/typeck/fail/gadt_inaccessible_rhs.hs:19:11
+   |
+19 | w (B b) = y
+   |           ^
+error[E0601]: couldn't match expected type `Bool` with actual type `Int`
+  --> tests/achc/typeck/fail/gadt_inaccessible_rhs.hs:24:12
+   |
+24 | r Refl x = x
+   |            ^
+error[E0604]: couldn't match expected type `y` with actual type `x`
+  --> tests/achc/typeck/fail/gadt_inaccessible_rhs.hs:28:12
+   |
+28 | m Refl v = v
+   |            ^
+   = note: `y` is a rigid type variable bound by a type signature

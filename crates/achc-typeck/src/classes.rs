@@ -914,7 +914,9 @@ impl Tc {
         p: &Pred,
         local: &dyn Fn(&Tc, &Ty) -> bool,
     ) -> Result<tast::Expr, Pred> {
-        let t = self.zonk(&p.ty);
+        // Under a GADT refinement, the constraint is solved at its normal
+        // form (FEAT-0140).
+        let t = self.solve_norm(&p.ty);
         if let Some(e) = self.given_dict(p, 0) {
             return Ok(e);
         }
@@ -944,7 +946,11 @@ impl Tc {
             }
             return Ok(app_all(tast::Expr::Global(inst.dfun.clone(), tys), args));
         }
-        if !local(self, &t) {
+        // A constraint that is local only before its normalization under a
+        // GADT refinement (`Pretty b` as `Pretty a` with `b ~ a`) is not
+        // deferred: no given outside the branch can solve it.
+        let refined_local = !self.refine_is_empty() && local(self, &self.zonk(&p.ty));
+        if !local(self, &t) && !refined_local {
             let h = self.want(Pred::new(&p.class, t), Span::DUMMY);
             return Ok(tast::Expr::Hole(h));
         }
@@ -954,10 +960,10 @@ impl Tc {
     /// The dictionary of `p` from the givens from index `from` on (newest
     /// first), through superclasses.
     pub(crate) fn given_dict(&mut self, p: &Pred, from: usize) -> Option<tast::Expr> {
-        let t = self.zonk(&p.ty);
+        let t = self.solve_norm(&p.ty);
         for k in (from..self.givens.len()).rev() {
             let (g, e) = self.givens[k].clone();
-            if self.zonk(&g.ty) != t {
+            if self.solve_norm(&g.ty) != t {
                 continue;
             }
             // A packed dictionary of an existential pattern is not usable
@@ -991,10 +997,10 @@ impl Tc {
         local: &dyn Fn(&Tc, &Ty) -> bool,
         out: &mut Vec<Pred>,
     ) -> Result<(), Pred> {
-        let t = self.zonk(&p.ty);
+        let t = self.solve_norm(&p.ty);
         // Already given (e.g. the context of an enclosing signature).
         for (g, _) in self.givens.clone() {
-            if self.zonk(&g.ty) == t && self.super_path(&g.class, &p.class).is_some() {
+            if self.solve_norm(&g.ty) == t && self.super_path(&g.class, &p.class).is_some() {
                 return Ok(());
             }
         }
@@ -1176,7 +1182,7 @@ impl Tc {
         let mut ctx = Vec::new();
         let mut ok = Vec::new();
         for w in mine {
-            match self.hnf(&w.pred, &local, &mut ctx) {
+            match self.solving(&w, |tc| tc.hnf(&w.pred, &local, &mut ctx)) {
                 Ok(()) => ok.push(w),
                 Err(p) => {
                     let ground = {
@@ -1241,14 +1247,14 @@ impl Tc {
             }
         }
         for w in ws {
-            let age = self.solving_age.replace(w.age);
-            let r = self.solve(&w.pred, &|tc, t| {
-                // Only generalized variables (now rigid) are local here.
-                let mut vs = Vec::new();
-                tc.zonk(t).vars(&mut vs);
-                !vs.is_empty()
+            let r = self.solving(&w, |tc| {
+                tc.solve(&w.pred, &|tc, t| {
+                    // Only generalized variables (now rigid) are local here.
+                    let mut vs = Vec::new();
+                    tc.zonk(t).vars(&mut vs);
+                    !vs.is_empty()
+                })
             });
-            self.solving_age = age;
             match r {
                 Ok(e) => {
                     self.dict_sol.insert(w.hole, e);
@@ -1289,9 +1295,7 @@ impl Tc {
         let sk = skolems.to_vec();
         for w in must {
             let local = |tc: &Tc, t: &Ty| tc.is_local_sig(t, &sk, level);
-            let age = self.solving_age.replace(w.age);
-            let r = self.solve(&w.pred, &local);
-            self.solving_age = age;
+            let r = self.solving(&w, |tc| tc.solve(&w.pred, &local));
             match r {
                 Ok(e) => {
                     self.dict_sol.insert(w.hole, e);

@@ -1,0 +1,31 @@
+error[E0601]: couldn't match expected type `Bool` with actual type `Int`
+  --> tests/achc/typeck/fail/gadt_rigid.hs:17:16
+   |
+17 | bad (IntE n) = n
+   |                ^
+error[E0604]: couldn't match expected type `Int` with actual type `a`
+  --> tests/achc/typeck/fail/gadt_rigid.hs:22:50
+   |
+22 | leak e x = (case e of { IntE n -> n; _ -> 0 }) + x
+   |                                                  ^
+   = note: `a` is a rigid type variable bound by a type signature
+error[E0604]: couldn't match expected type `Int` with actual type `a`
+  --> tests/achc/typeck/fail/gadt_rigid.hs:27:13
+   |
+27 | later _ x = x
+   |             ^
+   = note: `a` is a rigid type variable bound by a type signature
+error[E0621]: couldn't match expected type `Int` with actual type `b`
+  --> tests/achc/typeck/fail/gadt_rigid.hs:31:21
+   |
+31 | escape (Pair x _) = eval x
+   |         -------- `b` is bound by this pattern of the constructor `Pair`
+   |                     ^^^^^^
+   = note: `b` is an existential type variable: a type of a field that only its constructor knows
+   = note: an existential type is only known inside the alternative that matches its constructor
+error[E0601]: couldn't match expected type `Int` with actual type `a`
+  --> tests/achc/typeck/fail/gadt_rigid.hs:37:14
+   |
+37 |   BoolE _ -> x
+   |              ^
+   = note: here `a` is `Bool`, by the equality of the pattern of the GADT constructor `BoolE`

@@ -1,0 +1,48 @@
+error[E0608]: no instance for `Num a`
+  --> tests/achc/fail/compile/gadt_left_column.hs:16:9
+   |
+16 | f (Just 0) (I _) = 1
+   |         ^
+   = help: add `Num a` to the context of the type signature
+error[E0608]: no instance for `Eq a`
+  --> tests/achc/fail/compile/gadt_left_column.hs:16:9
+   |
+16 | f (Just 0) (I _) = 1
+   |         ^
+   = help: add `Eq a` to the context of the type signature
+error[E0608]: no instance for `Num a`
+  --> tests/achc/fail/compile/gadt_left_column.hs:20:4
+   |
+20 | g (0, I _) = 1
+   |    ^
+   = help: add `Num a` to the context of the type signature
+error[E0608]: no instance for `Eq a`
+  --> tests/achc/fail/compile/gadt_left_column.hs:20:4
+   |
+20 | g (0, I _) = 1
+   |    ^
+   = help: add `Eq a` to the context of the type signature
+error[E0608]: no instance for `Num a`
+  --> tests/achc/fail/compile/gadt_left_column.hs:25:4
+   |
+25 |   (7, I _) -> 1
+   |    ^
+   = help: add `Num a` to the context of the type signature
+error[E0608]: no instance for `Eq a`
+  --> tests/achc/fail/compile/gadt_left_column.hs:25:4
+   |
+25 |   (7, I _) -> 1
+   |    ^
+   = help: add `Eq a` to the context of the type signature
+error[E0608]: no instance for `Num b`
+  --> tests/achc/fail/compile/gadt_left_column.hs:29:14
+   |
+29 | k Refl (Just 0) (I _) = 1
+   |              ^
+   = help: add `Num b` to the context of the type signature
+error[E0608]: no instance for `Eq b`
+  --> tests/achc/fail/compile/gadt_left_column.hs:29:14
+   |
+29 | k Refl (Just 0) (I _) = 1
+   |              ^
+   = help: add `Eq b` to the context of the type signature

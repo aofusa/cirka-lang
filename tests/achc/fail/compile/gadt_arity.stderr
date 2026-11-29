@@ -1,0 +1,10 @@
+error[E0601]: the constructor `I` should have 1 arguments, but has been given 0
+  --> tests/achc/fail/compile/gadt_arity.hs:12:3
+   |
+12 | f I = 0
+   |   ^
+error[E0601]: the constructor `B` should have 1 arguments, but has been given 2
+  --> tests/achc/fail/compile/gadt_arity.hs:13:4
+   |
+13 | f (B x y) = x
+   |    ^^^^^

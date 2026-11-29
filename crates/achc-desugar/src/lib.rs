@@ -72,6 +72,8 @@ struct ConMeta {
     nparams: usize,
     /// The existential type variables (FEAT-0140): `Any` in the fields.
     exists: Vec<String>,
+    /// The local type equalities `param i ~ t` of a GADT constructor.
+    eqs: Vec<(usize, Ty)>,
 }
 
 struct DataMeta {
@@ -229,6 +231,7 @@ impl Ds {
             for k in &dd.cons {
                 if let Some(m) = d.cons.get_mut(&k.name) {
                     m.exists = k.exists.iter().map(|x| x.0.clone()).collect();
+                    m.eqs = k.eqs.clone();
                 }
             }
         }
@@ -250,6 +253,7 @@ impl Ds {
                     fields: fs.clone(),
                     nparams: params.len(),
                     exists: Vec::new(),
+                    eqs: Vec::new(),
                 },
             );
         }
@@ -284,6 +288,7 @@ impl Ds {
                     fields: Vec::new(),
                     nparams: 0,
                     exists: Vec::new(),
+                    eqs: Vec::new(),
                 }
             }
         }
@@ -855,7 +860,8 @@ impl Ds {
         let e = if count_var(&e, &fail) > 0 {
             // The decision tree may keep failure paths that are
             // impossible; warn only when some value is really unmatched.
-            if !span.is_dummy() && self.non_exhaustive(cls) {
+            let tys: Vec<Ty> = cols.iter().map(|c| c.1.clone()).collect();
+            if !span.is_dummy() && self.non_exhaustive(cls, &tys) {
                 self.warnings.push(
                     Diagnostic::warning("non-exhaustive patterns")
                         .with_code("W0610")
@@ -941,13 +947,20 @@ impl Ds {
             Pat::Wild(_) => 0,
             Pat::Con(..) => 1,
             Pat::Lit(tast::Lit::Int(_) | tast::Lit::Char(_), _) => 2,
+            Pat::Coerce(..) => 4,
             _ => 3,
         };
         let k = class(&rows[0].pats[0]);
-        let n = if k == 3 {
-            1
-        } else {
-            rows.iter().take_while(|r| class(&r.pats[0]) == k).count()
+        let n = match &rows[0].pats[0] {
+            _ if k == 3 => 1,
+            // Rows matching the column at the same refined type (FEAT-0140).
+            Pat::Coerce(t, ..) => {
+                let t = t.clone();
+                rows.iter()
+                    .take_while(|r| matches!(&r.pats[0], Pat::Coerce(u, ..) if *u == t))
+                    .count()
+            }
+            _ => rows.iter().take_while(|r| class(&r.pats[0]) == k).count(),
         };
         let rest: Vec<Row> = rows.split_off(n);
         let block = rows;
@@ -967,6 +980,7 @@ impl Ds {
                 }
                 1 => s.con_block(cols, block, f, res),
                 2 => s.lit_block(cols, block, f, res),
+                4 => s.coerce_block(cols, block, f, res),
                 _ => s.special(cols, block.into_iter().next().unwrap(), f, res),
             },
             |s, f| s.matcher(cols, rest, f, res),
@@ -1039,6 +1053,91 @@ impl Ds {
             }
             p => p,
         }
+    }
+
+    /// Rows that match the first column at a type equal to the column's
+    /// under GADT equalities (FEAT-0140, `Pat::Coerce`): the column is cast
+    /// to that type, as a newtype's field is, and matched there.
+    fn coerce_block(
+        &mut self,
+        cols: &[Col],
+        rows: Vec<Row<'_>>,
+        fail: &c::Expr,
+        res: &c::Type,
+    ) -> c::Expr {
+        let v = cols[0].0.clone();
+        let Pat::Coerce(t, ..) = &rows[0].pats[0] else {
+            self.ice("expected a coerced pattern".into());
+            return fail.clone();
+        };
+        let t = t.clone();
+        let ct = self.ty(&t);
+        let x = self.id("c");
+        let mut ncols = vec![(x.clone(), t)];
+        ncols.extend(cols[1..].iter().cloned());
+        let rows = rows
+            .into_iter()
+            .map(|mut r| {
+                if let Pat::Coerce(_, q, _) = r.pats.remove(0) {
+                    r.pats.insert(0, *q);
+                }
+                r
+            })
+            .collect();
+        let rhs = self.matcher(&ncols, rows, fail, res);
+        c::Expr::Let(
+            c::Bind::NonRec(
+                c::Binder::new(x, c::Mult::Many, ct.clone()),
+                Box::new(c::Expr::Cast(Box::new(c::Expr::Var(v)), ct)),
+            ),
+            Box::new(rhs),
+        )
+    }
+
+    /// Whether the constructor `k` can build a value of the column type
+    /// `col` (FEAT-0140): only a local equality of a GADT constructor that
+    /// clashes with the type's arguments rules it out. Type variables
+    /// (rigid or existential) match any type.
+    pub(crate) fn possible(&mut self, k: &str, col: &Ty) -> bool {
+        let meta = self.con(k);
+        if meta.eqs.is_empty() {
+            return true;
+        }
+        self.eq_bindings(&meta, col).is_some()
+    }
+
+    /// The arguments of the column type `col` of a constructor's data type
+    /// (`None` for another type).
+    fn con_args(meta: &ConMeta, col: &Ty) -> Option<Vec<Ty>> {
+        let (h, args) = col.spine();
+        (matches!(h, Ty::Con(c) if *c == meta.data) && args.len() == meta.nparams)
+            .then(|| args.into_iter().cloned().collect())
+    }
+
+    /// The parameters of a constructor's data type and the existential
+    /// variables its equalities determine at the column type `col`; `None`
+    /// when an equality clashes with `col`.
+    fn eq_bindings(&self, meta: &ConMeta, col: &Ty) -> Option<Vec<(String, Ty)>> {
+        let Some(args) = Ds::con_args(meta, col) else {
+            return Some(Vec::new());
+        };
+        let mut sub = self.data_subst(&meta.data, &args);
+        for (i, s) in &meta.eqs {
+            let Some(a) = args.get(*i) else { continue };
+            if !match_ty(&s.subst(&sub), a, &meta.exists, &mut sub) {
+                return None;
+            }
+        }
+        Some(sub)
+    }
+
+    /// The field types of the constructor `k` at the column type `col`,
+    /// with the existential variables its equalities determine (coverage
+    /// only: Core keeps them `Any`).
+    pub(crate) fn field_tys(&mut self, k: &str, col: &Ty) -> Vec<Ty> {
+        let meta = self.con(k);
+        let sub = self.eq_bindings(&meta, col).unwrap_or_default();
+        meta.fields.iter().map(|f| f.subst(&sub)).collect()
     }
 
     fn con_block(
@@ -1115,7 +1214,10 @@ impl Ds {
                 rhs,
             });
         }
-        if all.iter().any(|k| !order.contains(k)) {
+        // A constructor whose equalities rule out the column's type needs
+        // no alternative (FEAT-0140; always possible without equalities).
+        let missing: Vec<String> = all.into_iter().filter(|k| !order.contains(k)).collect();
+        if missing.iter().any(|k| self.possible(k, &vt)) {
             alts.push(c::Alt {
                 con: c::AltCon::Default,
                 rhs: fail.clone(),
@@ -1305,6 +1407,7 @@ impl Ds {
                 Ty::con(&meta.data, inst[..n].to_vec())
             }
             Pat::Lazy(q) | Pat::Bang(q) => self.pat_ty(q),
+            Pat::Coerce(t, ..) => t.clone(),
         }
     }
 
@@ -1422,8 +1525,43 @@ fn pat_vars(p: &Pat, out: &mut Vec<(String, Ty)>) {
             pat_vars(q, out);
         }
         Pat::Con(_, _, ps) => ps.iter().for_each(|q| pat_vars(q, out)),
-        Pat::Lazy(q) | Pat::Bang(q) => pat_vars(q, out),
+        Pat::Lazy(q) | Pat::Bang(q) | Pat::Coerce(_, q, _) => pat_vars(q, out),
         _ => {}
+    }
+}
+
+/// Matches the type `p` (a local equality's type, with the parameters
+/// substituted) against the column's type `t`, binding the existential
+/// variables `exists` in `sub`; `false` on a clash. Other type variables
+/// and unknown types match anything.
+fn match_ty(p: &Ty, t: &Ty, exists: &[String], sub: &mut Vec<(String, Ty)>) -> bool {
+    let fun = |a: &Ty, b: &Ty| {
+        Ty::App(
+            Box::new(Ty::App(Box::new(Ty::Con(prim("->"))), Box::new(a.clone()))),
+            Box::new(b.clone()),
+        )
+    };
+    match (p, t) {
+        (Ty::Var(v), _) if exists.contains(v) => {
+            if let Some((_, b)) = sub.iter().find(|(n, _)| n == v) {
+                let b = b.clone();
+                return match_ty(&b, t, &[], sub);
+            }
+            sub.push((v.clone(), t.clone()));
+            true
+        }
+        (Ty::Var(_) | Ty::Meta(_) | Ty::Forall(..), _)
+        | (_, Ty::Var(_) | Ty::Meta(_) | Ty::Forall(..)) => true,
+        (Ty::Con(a), Ty::Con(b)) => a == b,
+        (Ty::App(f, x), Ty::App(g, y)) => {
+            match_ty(f, g, exists, sub) && match_ty(x, y, exists, sub)
+        }
+        (Ty::Fun(a, b), Ty::Fun(c, d)) => {
+            match_ty(a, c, exists, sub) && match_ty(b, d, exists, sub)
+        }
+        (Ty::Fun(a, b), t) => match_ty(&fun(a, b), t, exists, sub),
+        (p, Ty::Fun(a, b)) => match_ty(p, &fun(a, b), exists, sub),
+        _ => false,
     }
 }
 

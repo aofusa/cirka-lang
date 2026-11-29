@@ -143,6 +143,11 @@ pub(crate) struct Wanted {
     /// dictionary only solves constraints younger than its pattern
     /// (FEAT-0140).
     pub age: u32,
+    /// The number of GADT equalities in force where the constraint arose
+    /// (the length of `Tc::refine` then, or for a deferred constraint, the
+    /// one it was deferred from): it is solved under those only, never
+    /// under the equalities of a pattern to its right (FEAT-0140).
+    pub depth: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -279,10 +284,38 @@ pub struct Tc {
     pub(crate) packed_given_at: HashMap<String, u32>,
     /// The age of the constraint being solved ([`Wanted::age`]), if any.
     pub(crate) solving_age: Option<u32>,
+    /// The depth of the constraint being solved ([`Wanted::depth`]), if
+    /// any.
+    pub(crate) solving_depth: Option<usize>,
     /// Metas standing for the types of a refused GADT or existential
     /// pattern or construction (E0622, E0624): an ambiguity on them is a
     /// follow-up of that error and is not reported.
     pub(crate) err_metas: Vec<u32>,
+    /// GADT refinement (FEAT-0140, 14-achc-advanced.md §2.1): the local
+    /// equalities of the enclosing branch scopes as a substitution of rigid
+    /// variables, in the order they were given. Each image is normal under
+    /// the entries before it, so applying the entries in order normalizes
+    /// a type ([`Tc::refine_norm`]). Empty for programs without GADT
+    /// equalities, and then nothing below applies.
+    refine: Vec<Refinement>,
+    /// While `refine` is non-empty, the metas of this level or below come
+    /// from outside the refining branch and are untouchable (E0620).
+    untouchable: Option<u32>,
+    /// The equalities of the clause being checked contradict the type of
+    /// its scrutinee: the clause is inaccessible (W0623).
+    clause_inaccessible: bool,
+    /// A GADT pattern of the clause being checked was refused (its arity
+    /// is wrong): the right-hand side is not checked, since its
+    /// equalities are unknown.
+    clause_skip_rhs: bool,
+    /// The equalities each refining clause added (by the span of its
+    /// `Clause`), zonked, in the order of `refine` (apply them in order
+    /// after those of the enclosing clauses). For the evidence of the
+    /// finish pass.
+    pub clause_refine: HashMap<Span, Vec<(String, Ty)>>,
+    /// The length of `refine` when the innermost branch scope opened: the
+    /// entries from there on are the clause's own equalities.
+    scope_base: usize,
     /// Type variables (unique names) declared `:: LType`.
     pub(crate) ltype_vars: HashSet<String>,
     /// The type of each pattern and of each let-bound name (by span).
@@ -352,7 +385,14 @@ impl Tc {
             skolem_origin: HashMap::new(),
             packed_given_at: HashMap::new(),
             solving_age: None,
+            solving_depth: None,
             err_metas: Vec::new(),
+            refine: Vec::new(),
+            untouchable: None,
+            clause_inaccessible: false,
+            clause_skip_rhs: false,
+            clause_refine: HashMap::new(),
+            scope_base: 0,
             ltype_vars: HashSet::new(),
             pat_tys: HashMap::new(),
             omega_args: Vec::new(),
@@ -573,8 +613,23 @@ impl Tc {
             hole: h,
             span,
             age: self.solving_age.unwrap_or(h),
+            depth: self
+                .solving_depth
+                .map_or(self.refine.len(), |d| d.min(self.refine.len())),
         });
         h
+    }
+
+    /// Runs `f` while solving the constraint `w`: a packed dictionary
+    /// given after it arose, or a GADT equality given after it arose, is
+    /// not used ([`Wanted::age`], [`Wanted::depth`]).
+    pub(crate) fn solving<R>(&mut self, w: &Wanted, f: impl FnOnce(&mut Self) -> R) -> R {
+        let age = self.solving_age.replace(w.age);
+        let depth = self.solving_depth.replace(w.depth);
+        let r = f(self);
+        self.solving_age = age;
+        self.solving_depth = depth;
+        r
     }
 
     /// The occurs check, and the escape of a rank-N rigid variable created
@@ -628,12 +683,16 @@ impl Tc {
         let b = self.shallow(b);
         match (&a, &b) {
             (Ty::Meta(x), Ty::Meta(y)) if x == y => Ok(()),
-            (Ty::Meta(m), t) | (t, Ty::Meta(m)) => {
-                let level = self.metas[*m as usize].level;
-                self.occurs_or_escapes(*m, level, t)?;
-                self.metas[*m as usize].sol = Some(t.clone());
-                Ok(())
+            // Under a GADT refinement, the meta of the inner scope is bound
+            // (the other one may be untouchable).
+            (Ty::Meta(x), Ty::Meta(y)) if !self.refine.is_empty() => {
+                if self.metas[*x as usize].level >= self.metas[*y as usize].level {
+                    self.bind_meta(*x, &b)
+                } else {
+                    self.bind_meta(*y, &a)
+                }
             }
+            (Ty::Meta(m), t) | (t, Ty::Meta(m)) => self.bind_meta(*m, t),
             (Ty::Var(x), Ty::Var(y)) if x == y => Ok(()),
             (Ty::Con(x), Ty::Con(y)) if x == y => Ok(()),
             (Ty::App(f, x), Ty::App(g, y)) => {
@@ -660,6 +719,16 @@ impl Tc {
                 self.unify_raw(f, &arrow)?;
                 self.unify_raw(x, b1)
             }
+            // A rigid variable refined by a GADT equality is its image
+            // there (only where unification would fail otherwise).
+            (Ty::Var(v), _) if self.refined(v).is_some() => {
+                let t = self.refined(v).unwrap();
+                self.unify_raw(&t, &b)
+            }
+            (_, Ty::Var(v)) if self.refined(v).is_some() => {
+                let t = self.refined(v).unwrap();
+                self.unify_raw(&a, &t)
+            }
             // An existential skolem against another rigid variable is
             // reported as the existential (E0621).
             (Ty::Var(x), Ty::Var(y)) if self.is_existential(y) && !self.is_existential(x) => {
@@ -668,6 +737,69 @@ impl Tc {
             (Ty::Var(v), _) | (_, Ty::Var(v)) => Err(UErr::Rigid(v.clone())),
             _ => Err(UErr::Mismatch),
         }
+    }
+
+    /// Binds the meta `m` to `t` after the occurs and escape checks. Under
+    /// a GADT refinement, a meta from outside the refining branch is
+    /// untouchable.
+    fn bind_meta(&mut self, m: u32, t: &Ty) -> Result<(), UErr> {
+        let level = self.metas[m as usize].level;
+        if !self.refine.is_empty()
+            && let Some(u) = self.untouchable
+            && level <= u
+        {
+            // An existential skolem in `t` is reported as its escape.
+            let mut vs = Vec::new();
+            self.zonk(t).vars(&mut vs);
+            if let Some(v) = vs.into_iter().find(|v| {
+                matches!(self.skolems.get(v), Some(&(l, Some(ScopeKind::Existential))) if l > level)
+            }) {
+                return Err(UErr::Escape(v));
+            }
+            return Err(UErr::Untouchable(m));
+        }
+        self.occurs_or_escapes(m, level, t)?;
+        self.metas[m as usize].sol = Some(t.clone());
+        Ok(())
+    }
+
+    /// The image of the rigid variable `v` under the GADT refinement, if
+    /// it is refined.
+    fn refined(&self, v: &str) -> Option<Ty> {
+        self.refine
+            .iter()
+            .find(|r| r.var == v)
+            .map(|r| r.ty.clone())
+    }
+
+    /// Whether no GADT refinement is active.
+    pub(crate) fn refine_is_empty(&self) -> bool {
+        self.refine.is_empty()
+    }
+
+    /// `t` zonked and normalized under the GADT refinement (just zonked
+    /// without one).
+    pub(crate) fn refine_norm(&self, t: &Ty) -> Ty {
+        self.refine_norm_upto(t, self.refine.len())
+    }
+
+    /// `t` zonked and normalized under the GADT equalities in force where
+    /// the constraint being solved arose (all of them outside solving).
+    pub(crate) fn solve_norm(&self, t: &Ty) -> Ty {
+        let n = self
+            .solving_depth
+            .map_or(self.refine.len(), |d| d.min(self.refine.len()));
+        self.refine_norm_upto(t, n)
+    }
+
+    /// `t` zonked and normalized under the first `n` entries of the GADT
+    /// refinement.
+    fn refine_norm_upto(&self, t: &Ty, n: usize) -> Ty {
+        let mut t = self.zonk(t);
+        for r in &self.refine[..n] {
+            t = t.subst(&[(r.var.clone(), r.ty.clone())]);
+        }
+        t
     }
 
     /// Whether `v` is the skolem of an existential type variable bound by a
@@ -784,6 +916,7 @@ impl Tc {
                 let ren = self.existential_renaming(&[&ze, &za]);
                 let ex = show(&ze.subst(&ren));
                 let ac = show(&za.subst(&ren));
+                let untouchable = matches!(e, UErr::Untouchable(_));
                 let d = match e {
                     UErr::Mismatch => err(
                         "E0601",
@@ -883,6 +1016,7 @@ impl Tc {
                             ))
                         }
                     }
+                    UErr::Untouchable(m) => self.untouchable_error(span, m, &ex, &ac),
                     UErr::Occurs => err(
                         "E0602",
                         span,
@@ -890,10 +1024,61 @@ impl Tc {
                     )
                     .with_help("a value is used both as a whole and as a part of itself"),
                 };
+                // The refinements the types depend on (none without GADT
+                // equalities).
+                let mut vs = Vec::new();
+                ze.vars(&mut vs);
+                za.vars(&mut vs);
+                let mut d = d;
+                for r in &self.refine {
+                    if !untouchable && vs.contains(&r.var) {
+                        d = d.with_note(format!(
+                            "here `{}` is `{}`, by the equality of the pattern of the GADT \
+                             constructor `{}`",
+                            achc_rename::display_name(&r.var),
+                            show(&self.refine_norm(&Ty::Var(r.var.clone()))),
+                            short(&r.con)
+                        ));
+                    }
+                }
                 self.error(d);
                 false
             }
         }
+    }
+
+    /// E0620: the meta `m` from outside a branch with GADT equalities would
+    /// have to be inferred inside it (`ex` / `ac` are the types unified).
+    fn untouchable_error(&self, span: Span, m: u32, ex: &str, ac: &str) -> Diagnostic {
+        let mut d = match self.refine.last() {
+            Some(r) => err(
+                "E0620",
+                span,
+                format!(
+                    "the type `{}` would have to be inferred from the equality `{} ~ {}` of \
+                     the pattern of the GADT constructor `{}`",
+                    show(&Ty::Meta(m)),
+                    achc_rename::display_name(&r.var),
+                    show(&r.ty),
+                    short(&r.con)
+                ),
+            )
+            .with_secondary(r.span, "the equality is given by this pattern"),
+            None => err(
+                "E0620",
+                span,
+                "a type would have to be inferred from a GADT equality",
+            ),
+        };
+        d = d
+            .with_note(format!(
+                "couldn't match expected type `{ex}` with actual type `{ac}`"
+            ))
+            .with_note(
+                "inside an alternative with type equalities, a type from outside the \
+                 alternative is not inferred",
+            );
+        d.with_help("add a type signature to the enclosing binding or annotate the expression")
     }
 
     pub fn instantiate(&mut self, s: &Scheme) -> (Ty, Vec<Ty>) {
@@ -1090,6 +1275,20 @@ impl Tc {
         bind_new: bool,
     ) -> Option<Pred> {
         let class = c.class.text();
+        if class == prim("~") {
+            // FEAT-0140: equalities only in constructor contexts (v1).
+            self.error(
+                err(
+                    "E0624",
+                    c.class.span,
+                    "a type equality `~` in this context is not supported yet",
+                )
+                .with_note(
+                    "a type equality is supported only in the context of a GADT constructor",
+                ),
+            );
+            return None;
+        }
         if !self.classes.contains_key(&class) {
             self.error(err(
                 "E0201",
@@ -1373,6 +1572,7 @@ impl Tc {
                 eqs: norm.eqs,
             });
         }
+        self.check_eq_kinds(&name, &all_params, &tcons, dd);
         // Kinds of the parameters from their signatures or their uses.
         let kinds: Vec<Kind> = all_params
             .iter()
@@ -1408,6 +1608,91 @@ impl Tc {
             cons: tcons,
             newtype: dd.newtype,
         });
+    }
+
+    /// E0603 when a parameter of the type `name` refined by GADT equalities
+    /// has different kinds in its equalities, its signature and its uses in
+    /// fields (`K1 :: K Maybe` and `K2 :: K Int`). Only the number of
+    /// arguments is compared; parameters without equalities are not
+    /// checked here.
+    fn check_eq_kinds(
+        &mut self,
+        name: &str,
+        params: &[(String, Option<ast::KindSig>)],
+        tcons: &[tast::ConDecl],
+        dd: &ast::DataDecl,
+    ) {
+        for (i, (p, sig)) in params.iter().enumerate() {
+            if !tcons.iter().any(|c| c.eqs.iter().any(|e| e.0 == i)) {
+                continue;
+            }
+            // (arguments, constructor index; None for the signature)
+            let mut seen: Vec<(usize, Option<usize>)> = Vec::new();
+            if let Some(k) = sig {
+                seen.push((Kind::from_sig(k).args(), None));
+            }
+            for (j, c) in tcons.iter().enumerate() {
+                for f in c.fields.iter().skip(c.ndicts) {
+                    let n = match f {
+                        Ty::Var(v) if v == p => Some(0),
+                        _ => applied_arity(p, f),
+                    };
+                    if let Some(n) = n {
+                        seen.push((n, Some(j)));
+                    }
+                }
+                for (_, t) in c.eqs.iter().filter(|e| e.0 == i) {
+                    if let Some(k) = self.ty_kind(t) {
+                        seen.push((k.args(), Some(j)));
+                    }
+                }
+            }
+            let Some(&(n0, at0)) = seen.first() else {
+                continue;
+            };
+            let Some(&(n1, at1)) = seen.iter().find(|s| s.0 != n0) else {
+                continue;
+            };
+            let kind = |n: usize| {
+                let mut s = String::from("Type");
+                for _ in 0..n {
+                    s = format!("Type -> {s}");
+                }
+                s
+            };
+            let place = |at: Option<usize>| match at {
+                Some(j) => format!("the constructor `{}`", dd.cons[j].name.name),
+                None => "the declaration".to_string(),
+            };
+            let span = at1.map_or(dd.span, |j| dd.cons[j].span);
+            // A parameter of `data T :: K where` has no source name.
+            let param = if p.starts_with('$') {
+                format!("type parameter {}", i + 1)
+            } else {
+                format!("type parameter `{}`", achc_rename::display_name(p))
+            };
+            let mut d = err(
+                "E0603",
+                span,
+                format!(
+                    "the {param} of `{}` has the kind `{}` in {}, but `{}` in {}",
+                    short(name),
+                    kind(n1),
+                    place(at1),
+                    kind(n0),
+                    place(at0)
+                ),
+            );
+            if let Some(j) = at0
+                && Some(j) != at1
+            {
+                d = d.with_secondary(
+                    dd.cons[j].span,
+                    format!("the {param} has the kind `{}` here", kind(n0)),
+                );
+            }
+            self.error(d);
+        }
     }
 
     /// The source fields of a constructor (types, strictness and the
@@ -2414,10 +2699,9 @@ impl Tc {
                     }
                 }
                 let refs: Vec<&ast::Pat> = ps.iter().collect();
-                let (pats, rhs) = self.branch(&refs, |tc| {
+                let (pats, rhs) = self.branch(&refs, *sp, |tc| {
                     let pats = ps.iter().zip(&args).map(|(p, t)| tc.pat(p, t)).collect();
-                    tc.begin_rhs();
-                    (pats, tc.rhs(rhs, &res))
+                    (pats, tc.clause_rhs(rhs, &res))
                 });
                 tclauses.push(Clause {
                     pats,
@@ -2587,7 +2871,9 @@ impl Tc {
     fn failable(&self, p: &tast::Pat) -> bool {
         match p {
             tast::Pat::Var(..) | tast::Pat::Wild(_) | tast::Pat::Lazy(_) => false,
-            tast::Pat::As(_, _, q) | tast::Pat::Bang(q) => self.failable(q),
+            tast::Pat::As(_, _, q) | tast::Pat::Bang(q) | tast::Pat::Coerce(_, q, _) => {
+                self.failable(q)
+            }
             tast::Pat::Con(c, _, ps) => {
                 let many = self
                     .cons
@@ -2635,19 +2921,6 @@ impl Tc {
     /// (FEAT-0140, 14-achc-advanced.md §2.1).
     fn con_expr(&mut self, name: &str, span: Span) -> (tast::Expr, Ty) {
         let ci = self.cons[name].clone();
-        if !ci.eqs.is_empty() {
-            // FEAT-0140 step 8: the local equalities of GADT constructors.
-            self.error(err(
-                "E0624",
-                span,
-                format!(
-                    "constructing a value with the GADT constructor `{}` is not supported yet",
-                    short(name)
-                ),
-            ));
-            let t = self.fresh_err();
-            return (tast::Expr::Error(name.to_string(), t.clone()), t);
-        }
         let di = self.datas[&ci.data].clone();
         let inst: Vec<Ty> = di.params.iter().map(|_| self.fresh()).collect();
         let mut sub: Vec<(String, Ty)> = di
@@ -2667,6 +2940,11 @@ impl Tc {
             let m = self.fresh();
             sub.push((v.clone(), m.clone()));
             full.push(m);
+        }
+        // A local equality is a wanted equality: plain unification.
+        for (i, s) in &ci.eqs {
+            let s = s.subst(&sub);
+            self.unify(span, &full[*i], &s);
         }
         let mut e = tast::Expr::Con(name.to_string(), full);
         for p in &ci.ctx {
@@ -2852,11 +3130,20 @@ impl Tc {
                     e
                 } else {
                     let refs: Vec<&ast::Pat> = ps.iter().collect();
-                    let (pats, b) = self.branch(&refs, |tc| {
+                    let (pats, b) = self.branch(&refs, sp, |tc| {
                         let pats: Vec<tast::Pat> =
                             ps.iter().zip(&tys).map(|(p, t)| tc.pat(p, t)).collect();
-                        tc.begin_rhs();
-                        (pats, tc.marked(body, &res))
+                        let b = if tc.begin_rhs() {
+                            tc.marked(body, &res)
+                        } else {
+                            tc.inaccessible(&res)
+                        };
+                        let b = if tc.clause_dead() {
+                            tc.inaccessible(&res)
+                        } else {
+                            b
+                        };
+                        (pats, b)
                     });
                     let vars: Vec<(String, Ty)> = tys
                         .iter()
@@ -2980,7 +3267,7 @@ impl Tc {
                 )
             }
             ExprKind::Do(ss) => {
-                let (e, t) = self.do_stmts(ss, sp);
+                let (e, t) = self.do_stmts(ss, sp, expected);
                 if self.has_ltype {
                     self.do_tys.insert(sp, t.clone());
                 }
@@ -3043,6 +3330,16 @@ impl Tc {
             }
             ExprKind::ListComp(h, qs) => {
                 let a = self.fresh();
+                // With GADT equalities in a generator, the element type
+                // comes from the expected type: it cannot be inferred
+                // inside the generator's scope (E0620).
+                if let Some(exp) = expected
+                    && qs
+                        .iter()
+                        .any(|q| matches!(q, Stmt::Bind(p, ..) if self.names_eq_con(p)))
+                {
+                    let _ = self.unify_raw(&Ty::list(a.clone()), exp);
+                }
                 let e = self.list_comp(h, qs, &a, sp);
                 (e, Ty::list(a))
             }
@@ -3451,10 +3748,9 @@ impl Tc {
     fn alts(&mut self, alts: &[ast::Alt], st: &Ty, res: &Ty) -> Vec<Clause> {
         alts.iter()
             .map(|a| {
-                let (p, rhs) = self.branch(&[&a.pat], |tc| {
+                let (p, rhs) = self.branch(&[&a.pat], a.span, |tc| {
                     let p = tc.pat(&a.pat, st);
-                    tc.begin_rhs();
-                    (p, tc.rhs(&a.rhs, res))
+                    (p, tc.clause_rhs(&a.rhs, res))
                 });
                 Clause {
                     pats: vec![p],
@@ -3467,21 +3763,27 @@ impl Tc {
 
     /// Whether a pattern names a GADT or existential constructor.
     fn names_special_con(&self, p: &ast::Pat) -> bool {
-        let special = |c: &ast::QName| self.cons.get(&c.text()).is_some_and(|k| !k.vanilla());
+        self.names_con_where(p, &|k| !k.vanilla())
+    }
+
+    /// Whether a pattern names a constructor with GADT equalities.
+    fn names_eq_con(&self, p: &ast::Pat) -> bool {
+        self.names_con_where(p, &|k| !k.eqs.is_empty())
+    }
+
+    /// Whether a pattern names a constructor that satisfies `special`.
+    fn names_con_where(&self, p: &ast::Pat, special: &dyn Fn(&ConInfo) -> bool) -> bool {
+        let is = |c: &ast::QName| self.cons.get(&c.text()).is_some_and(special);
+        let sub = |q: &ast::Pat| self.names_con_where(q, special);
         match &p.kind {
-            PatKind::Con(c, ps) => special(c) || ps.iter().any(|q| self.names_special_con(q)),
-            PatKind::Record(c, fs) => {
-                special(c)
-                    || fs
-                        .iter()
-                        .any(|(_, q)| q.as_ref().is_some_and(|q| self.names_special_con(q)))
-            }
-            PatKind::Tuple(ps) | PatKind::List(ps) => ps.iter().any(|q| self.names_special_con(q)),
+            PatKind::Con(c, ps) => is(c) || ps.iter().any(sub),
+            PatKind::Record(c, fs) => is(c) || fs.iter().any(|(_, q)| q.as_ref().is_some_and(sub)),
+            PatKind::Tuple(ps) | PatKind::List(ps) => ps.iter().any(sub),
             PatKind::As(_, q)
             | PatKind::Lazy(q)
             | PatKind::Bang(q)
             | PatKind::Paren(q)
-            | PatKind::Typed(q, _) => self.names_special_con(q),
+            | PatKind::Typed(q, _) => sub(q),
             PatKind::Var(_)
             | PatKind::Wild
             | PatKind::Lit(_)
@@ -3495,15 +3797,22 @@ impl Tc {
     /// `f` checks the clause's patterns `pats`, calls [`Self::begin_rhs`],
     /// then checks its right-hand side. Only a clause whose patterns name a
     /// GADT or existential constructor opens a scope: one level deeper, the
-    /// existential skolems and packed dictionaries of its patterns, and the
-    /// constraints of the clause solved at its end with those givens.
-    /// Other clauses are checked as before.
-    fn branch<R>(&mut self, pats: &[&ast::Pat], f: impl FnOnce(&mut Self) -> R) -> R {
+    /// existential skolems, packed dictionaries and local type equalities
+    /// of its patterns, and the constraints of the clause solved at its end
+    /// with those givens and equalities. `span` is the span of the clause's
+    /// `Clause` (the key of [`Tc::clause_refine`]). Other clauses are
+    /// checked as before.
+    fn branch<R>(&mut self, pats: &[&ast::Pat], span: Span, f: impl FnOnce(&mut Self) -> R) -> R {
         if !pats.iter().any(|p| self.names_special_con(p)) {
             return f(self);
         }
         let wstart = self.wanted.len();
         let gstart = self.givens.len();
+        let rstart = self.refine.len();
+        let scope_base = std::mem::replace(&mut self.scope_base, rstart);
+        let untouchable = self.untouchable;
+        let inaccessible = std::mem::replace(&mut self.clause_inaccessible, false);
+        let skip_rhs = std::mem::replace(&mut self.clause_skip_rhs, false);
         let skolems = std::mem::take(&mut self.branch_skolems);
         let place = std::mem::replace(&mut self.pat_place, PatPlace::Branch);
         let scoped_len = self.scoped.len();
@@ -3512,15 +3821,26 @@ impl Tc {
         self.level -= 1;
         self.scoped.truncate(scoped_len);
         self.pat_place = place;
-        let sks = std::mem::replace(&mut self.branch_skolems, skolems);
+        let mut sks = std::mem::replace(&mut self.branch_skolems, skolems);
+        // The constraints on refined variables are solved here, while the
+        // equalities hold.
+        sks.extend(self.refine[rstart..].iter().map(|r| r.var.clone()));
         // A constraint on exactly a packed dictionary's type is solved by
         // it, even when that type is not the branch's own (`Ctx a` with
         // `Pretty a =>`): the dictionary is the one the value carries.
+        // Under the clause's equalities, any given that matches only
+        // through them is used here too (`Pretty Int` by `Pretty a` with
+        // `a ~ Int`).
+        let refined = self.refine.len() > rstart;
         let mut rest = Vec::new();
         for w in self.wanted.split_off(wstart) {
-            let age = self.solving_age.replace(w.age);
-            let found = self.given_dict(&w.pred, gstart);
-            self.solving_age = age;
+            let found = self.solving(&w, |tc| {
+                let mut found = tc.given_dict(&w.pred, gstart);
+                if found.is_none() && refined {
+                    found = tc.given_dict(&w.pred, 0);
+                }
+                found
+            });
             match found {
                 Some(e) => {
                     self.dict_sol.insert(w.hole, e);
@@ -3530,15 +3850,65 @@ impl Tc {
         }
         self.solve_sig(rest, &sks);
         self.givens.truncate(gstart);
+        if self.refine.len() > rstart {
+            let own = self.refine[rstart..]
+                .iter()
+                .map(|r| (r.var.clone(), self.zonk(&r.ty)))
+                .collect();
+            self.clause_refine.insert(span, own);
+        }
+        self.refine.truncate(rstart);
+        // The constraints deferred out of the scope arose outside its
+        // equalities (or do not depend on them).
+        let from = wstart.min(self.wanted.len());
+        for w in &mut self.wanted[from..] {
+            w.depth = w.depth.min(rstart);
+        }
+        self.scope_base = scope_base;
+        self.untouchable = untouchable;
+        self.clause_inaccessible = inaccessible;
+        self.clause_skip_rhs = skip_rhs;
         r
     }
 
-    /// The end of a clause's patterns in [`Self::branch`].
-    fn begin_rhs(&mut self) {
+    /// The end of a clause's patterns in [`Self::branch`]. `false` when the
+    /// right-hand side is not checked: a GADT pattern of the clause was
+    /// refused, so its equalities are unknown (the error is reported).
+    fn begin_rhs(&mut self) -> bool {
         self.pat_place = PatPlace::Other;
+        !self.clause_skip_rhs
     }
 
-    fn do_stmts(&mut self, ss: &[Stmt], sp: Span) -> (tast::Expr, Ty) {
+    /// Whether the right-hand side of the clause being checked is replaced
+    /// by [`Self::inaccessible`]: the clause is inaccessible (W0623; its
+    /// right-hand side is still checked, as GHC does), or its right-hand
+    /// side was not checked.
+    fn clause_dead(&self) -> bool {
+        self.clause_inaccessible || self.clause_skip_rhs
+    }
+
+    /// The right-hand side of an inaccessible clause, of type `t`.
+    fn inaccessible(&self, t: &Ty) -> tast::Expr {
+        tast::Expr::Error("inaccessible alternative".into(), t.clone())
+    }
+
+    /// The right-hand side `r` of a clause with result type `res`, unless
+    /// the clause is inaccessible.
+    fn clause_rhs(&mut self, r: &ast::Rhs, res: &Ty) -> Rhs {
+        let checked = self.begin_rhs().then(|| self.rhs(r, res));
+        match checked {
+            Some(rhs) if !self.clause_dead() => rhs,
+            _ => Rhs {
+                wheres: Vec::new(),
+                body: vec![(Vec::new(), self.inaccessible(res))],
+            },
+        }
+    }
+
+    /// The statements `ss` of a `do` block; `expected` is the type of the
+    /// block when it is checked against one (it is used only to type the
+    /// statements after a bind with GADT equalities, FEAT-0140).
+    fn do_stmts(&mut self, ss: &[Stmt], sp: Span, expected: Option<&Ty>) -> (tast::Expr, Ty) {
         let Some((s, rest)) = ss.split_first() else {
             self.error(err("E0102", sp, "empty `do` block"));
             let t = self.fresh();
@@ -3562,7 +3932,7 @@ impl Tc {
                 let a = self.fresh();
                 let te = self.expr(e, &a);
                 let f = self.app(e.span, then, te, &a);
-                let (r, rt) = self.do_stmts(rest, sp);
+                let (r, rt) = self.do_stmts(rest, sp, expected);
                 self.app(sp, f, r, &rt)
             }
             Stmt::Bind(p, e, bsp) => {
@@ -3582,10 +3952,28 @@ impl Tc {
                 // bind are its right-hand side, in the monad of `e`, which
                 // is known before the scope ends.
                 let after = self.names_special_con(p).then(|| self.fresh());
-                let (tp, (r, rt)) = self.branch(&[p], |tc| {
+                // With GADT equalities, the type of the statements comes
+                // from the block's expected type: it cannot be inferred
+                // inside the scope (E0620).
+                if let (Some(b), Some(exp)) = (&after, expected)
+                    && self.names_eq_con(p)
+                {
+                    let mb = Ty::App(Box::new(m.clone()), Box::new(b.clone()));
+                    let _ = self.unify_raw(&mb, exp);
+                }
+                let (tp, (r, rt)) = self.branch(&[p], *bsp, |tc| {
                     let tp = tc.pat(p, &x);
-                    tc.begin_rhs();
-                    let (r, rt) = tc.do_stmts(rest, sp);
+                    let (r, rt) = if tc.begin_rhs() {
+                        tc.do_stmts(rest, sp, expected)
+                    } else {
+                        let t = tc.fresh();
+                        (tc.inaccessible(&t), t)
+                    };
+                    let r = if tc.clause_dead() {
+                        tc.inaccessible(&rt)
+                    } else {
+                        r
+                    };
                     if let Some(b) = &after {
                         tc.unify(sp, &Ty::App(Box::new(m.clone()), Box::new(b.clone())), &rt);
                     }
@@ -3644,7 +4032,7 @@ impl Tc {
             }
             Stmt::Let(ds, _) => {
                 let gs = self.local_decls(ds);
-                let (r, rt) = self.do_stmts(rest, sp);
+                let (r, rt) = self.do_stmts(rest, sp, expected);
                 (tast::Expr::Let(gs, Box::new(r)), rt)
             }
         }
@@ -3683,10 +4071,19 @@ impl Tc {
                 // concatMap (\x -> case x of { p -> [h | rest]; _ -> [] }) l
                 let x = self.fresh();
                 let tl = self.expr(l, &Ty::list(x.clone()));
-                let (tp, inner) = self.branch(&[p], |tc| {
+                let (tp, inner) = self.branch(&[p], *bsp, |tc| {
                     let tp = tc.pat(p, &x);
-                    tc.begin_rhs();
-                    (tp, tc.list_comp(h, rest, a, sp))
+                    let inner = if tc.begin_rhs() {
+                        tc.list_comp(h, rest, a, sp)
+                    } else {
+                        tc.inaccessible(&Ty::list(a.clone()))
+                    };
+                    let inner = if tc.clause_dead() {
+                        tc.inaccessible(&Ty::list(a.clone()))
+                    } else {
+                        inner
+                    };
+                    (tp, inner)
                 });
                 let la = Ty::list(a.clone());
                 let v = self.fresh_name("$q");
@@ -3989,6 +4386,45 @@ impl Tc {
     }
 
     pub fn pat(&mut self, p: &ast::Pat, t: &Ty) -> tast::Pat {
+        // In the patterns of a clause with GADT equalities (FEAT-0140), a
+        // pattern that inspects a column whose type is known only through
+        // the clause's earlier equalities is checked at the refined type
+        // and matches the column after a cast (`g (BoolE _) True` with
+        // `g :: Expr a -> a -> Int`). Without equalities, nothing changes.
+        if self.pat_place == PatPlace::Branch
+            && self.refine.len() > self.scope_base
+            && let Some(rt) = self.refined_column(p, t)
+        {
+            // Only the equalities given so far apply to the pattern.
+            let k = self.refine.len() - self.scope_base;
+            let tp = self.pat_at(p, &rt);
+            return tast::Pat::Coerce(rt, Box::new(tp), k);
+        }
+        self.pat_at(p, t)
+    }
+
+    /// The type a pattern `p` of the column type `t` is checked at when the
+    /// equalities of the clause's earlier patterns change `t` where `p`
+    /// inspects it: a literal at a refined type, or a constructor pattern
+    /// on a refined type variable. `None` otherwise.
+    fn refined_column(&self, p: &ast::Pat, t: &Ty) -> Option<Ty> {
+        let lit = matches!(p.kind, PatKind::Lit(_) | PatKind::NegLit(_));
+        let con = matches!(
+            p.kind,
+            PatKind::Con(..) | PatKind::Tuple(_) | PatKind::List(_) | PatKind::Record(..)
+        );
+        if !lit && !con {
+            return None;
+        }
+        let outer = self.refine_norm_upto(t, self.scope_base);
+        let full = self.refine_norm(t);
+        if outer == full || (con && matches!(outer.spine().0, Ty::Con(_))) {
+            return None;
+        }
+        Some(full)
+    }
+
+    fn pat_at(&mut self, p: &ast::Pat, t: &Ty) -> tast::Pat {
         let sp = p.span;
         if self.has_ltype {
             self.pat_tys.insert(sp, t.clone());
@@ -4155,8 +4591,14 @@ impl Tc {
                     ps.len()
                 ),
             ));
+            // A GADT constructor: the clause's equalities are unknown, so
+            // its right-hand side is not checked (no follow-up errors).
+            let gadt = !ci.eqs.is_empty() && self.pat_place == PatPlace::Branch;
+            if gadt {
+                self.clause_skip_rhs = true;
+            }
             for p in ps {
-                let a = self.fresh();
+                let a = if gadt { self.fresh_err() } else { self.fresh() };
                 self.pat(p, &a);
             }
             return tast::Pat::Wild(t.clone());
@@ -4199,8 +4641,10 @@ impl Tc {
         sp: Span,
         csp: Span,
     ) -> tast::Pat {
-        let refuse = |tc: &mut Self, d: Diagnostic| {
-            tc.error(d);
+        let refuse = |tc: &mut Self, d: Option<Diagnostic>| {
+            if let Some(d) = d {
+                tc.error(d);
+            }
             for p in &ps {
                 let a = tc.fresh_err();
                 tc.pat(p, &a);
@@ -4240,29 +4684,89 @@ impl Tc {
                     format!("the existential or GADT constructor `{k}` cannot be matched here"),
                 ),
             };
-            return refuse(self, d);
-        }
-        if !ci.eqs.is_empty() {
-            // FEAT-0140 step 8: the local equalities of GADT constructors.
-            let d = err(
-                "E0624",
-                csp,
-                format!(
-                    "matching on the GADT constructor `{}` is not supported yet",
-                    short(name)
-                ),
-            );
-            return refuse(self, d);
+            return refuse(self, Some(d));
         }
         let di = self.datas[&ci.data].clone();
-        let mut inst: Vec<Ty> = di.params.iter().map(|_| self.fresh()).collect();
+        let mut inst: Vec<Ty> = if ci.eqs.is_empty() {
+            let inst: Vec<Ty> = di.params.iter().map(|_| self.fresh()).collect();
+            self.unify(sp, t, &Ty::con(&ci.data, inst.clone()));
+            inst
+        } else {
+            // The equalities refine the scrutinee's type, which must be
+            // known where they apply (no equality is inferred).
+            let n = di.params.len();
+            let headed = |ty: &Ty| {
+                let (h, args) = ty.spine();
+                matches!(h, Ty::Con(c) if *c == ci.data) && args.len() == n
+            };
+            let mut zt = self.zonk(t);
+            if !headed(&zt) && !self.refine.is_empty() {
+                zt = self.refine_norm(&zt);
+            }
+            if !headed(&zt) && !matches!(zt.spine().0, Ty::Meta(_)) {
+                // Another type: the usual mismatch.
+                let fresh: Vec<Ty> = di.params.iter().map(|_| self.fresh()).collect();
+                if self.unify(sp, t, &Ty::con(&ci.data, fresh)) {
+                    self.error(err(
+                        "E0620",
+                        csp,
+                        format!(
+                            "the GADT constructor `{}` needs a known type for the scrutinee",
+                            short(name)
+                        ),
+                    ));
+                }
+                return refuse(self, None);
+            }
+            let args: Vec<Ty> = if headed(&zt) {
+                zt.spine().1.into_iter().cloned().collect()
+            } else {
+                Vec::new()
+            };
+            let known = !args.is_empty()
+                && ci.eqs.iter().all(|(i, s)| {
+                    let mut vs = Vec::new();
+                    s.vars(&mut vs);
+                    !crate::classes::has_meta(&args[*i])
+                        && di
+                            .params
+                            .iter()
+                            .zip(&args)
+                            .all(|(p, a)| !vs.contains(p) || !crate::classes::has_meta(a))
+                });
+            if !known {
+                let tparams = Ty::con(
+                    &ci.data,
+                    di.params.iter().map(|p| Ty::Var(p.clone())).collect(),
+                );
+                let d = err(
+                    "E0620",
+                    csp,
+                    format!(
+                        "the GADT constructor `{}` needs a known type for the scrutinee",
+                        short(name)
+                    ),
+                )
+                .with_note(format!(
+                    "matching `{}` refines the type of the scrutinee, so its type `{}` must be \
+                     known before the match",
+                    short(name),
+                    show(&tparams)
+                ))
+                .with_help(format!(
+                    "add a type signature that gives the scrutinee a type `{}`",
+                    show(&tparams)
+                ));
+                return refuse(self, Some(d));
+            }
+            args
+        };
         let mut sub: Vec<(String, Ty)> = di
             .params
             .iter()
             .cloned()
             .zip(inst.iter().cloned())
             .collect();
-        self.unify(sp, t, &Ty::con(&ci.data, inst.clone()));
         for v in &ci.ex_vars {
             let base = achc_rename::display_name(v);
             let n = self.fresh_name(&format!("{base}#"));
@@ -4284,6 +4788,43 @@ impl Tc {
                 .push((p, tast::Expr::Local(d.clone(), dt.clone())));
             args.push(tast::Pat::Var(d, dt));
         }
+        // The local equalities become given (W0623 when they contradict
+        // the scrutinee's type). After a contradiction the other
+        // equalities are still given (as in GHC): the right-hand side is
+        // checked under them.
+        let given_from = self.refine.len();
+        for (i, s) in &ci.eqs {
+            let s = s.subst(&sub);
+            if !self.given_eq(&inst[*i], &s, name, sp) && !self.clause_inaccessible {
+                self.clause_inaccessible = true;
+                // The types as they were before this pattern.
+                let n = di.params.len();
+                let col = Ty::con(&ci.data, inst[..n].to_vec());
+                let col = self.refine_norm_upto(&col, given_from);
+                let mut built = inst[..n].to_vec();
+                for (j, s) in &ci.eqs {
+                    built[*j] = s.subst(&sub);
+                }
+                let built = self.refine_norm_upto(&Ty::con(&ci.data, built), given_from);
+                self.out.warnings.push(
+                    Diagnostic::warning(format!(
+                        "this alternative can never match: `{}` is not `{}`",
+                        show(&col),
+                        show(&built)
+                    ))
+                    .with_code("W0623")
+                    .with_label(sp, "")
+                    .with_note(format!(
+                        "the constructor `{}` only builds values of the type `{}`",
+                        short(name),
+                        show(&built)
+                    ))
+                    .with_note(
+                        "the alternative is inaccessible code: its right-hand side never runs",
+                    ),
+                );
+            }
+        }
         for (p, f) in ps.iter().zip(&ci.fields) {
             let ft = f.subst(&sub);
             args.push(self.pat(p, &ft));
@@ -4291,13 +4832,155 @@ impl Tc {
         tast::Pat::Con(name.to_string(), inst, args)
     }
 
+    /// Gives the local equality `a ~ b` of the GADT pattern `sp` of the
+    /// constructor `con` to the branch (14-achc-advanced.md §2.1): both
+    /// sides normalized, an unrefined rigid variable is refined to the
+    /// other side (the clause's own existential skolems first), and
+    /// applications are decomposed. `false` when the sides clash: the
+    /// alternative is inaccessible.
+    fn given_eq(&mut self, a: &Ty, b: &Ty, con: &str, sp: Span) -> bool {
+        let a = self.refine_norm(a);
+        let b = self.refine_norm(b);
+        if a == b {
+            return true;
+        }
+        match (&a, &b) {
+            // Not reached: the scrutinee's type is known at the equalities.
+            (Ty::Meta(_), _) | (_, Ty::Meta(_)) => self.unify_raw(&a, &b).is_ok(),
+            (Ty::Var(x), Ty::Var(y)) => {
+                let (v, t) = if self.branch_skolems.contains(y) && !self.branch_skolems.contains(x)
+                {
+                    (y, &a)
+                } else {
+                    (x, &b)
+                };
+                self.push_refine(v, t, con, sp);
+                true
+            }
+            (Ty::Var(v), t) | (t, Ty::Var(v)) => {
+                let mut vs = Vec::new();
+                t.vars(&mut vs);
+                if vs.contains(v) {
+                    return false;
+                }
+                self.push_refine(v, t, con, sp);
+                true
+            }
+            // Different type constructors clash without decomposing
+            // (`Maybe x ~ [y]` gives no `x ~ y`, as in GHC).
+            (Ty::App(..), Ty::App(..))
+                if matches!(
+                    (a.spine().0, b.spine().0),
+                    (Ty::Con(c), Ty::Con(d)) if c != d
+                ) =>
+            {
+                false
+            }
+            // Both parts are given even when one clashes (`(Int, x) ~
+            // (Bool, y)` still gives `x ~ y` to the inaccessible
+            // right-hand side, as in GHC).
+            (Ty::App(f, x), Ty::App(g, y)) | (Ty::Fun(f, x), Ty::Fun(g, y)) => {
+                let (f, x, g, y) = (f.clone(), x.clone(), g.clone(), y.clone());
+                let l = self.given_eq(&f, &g, con, sp);
+                let r = self.given_eq(&x, &y, con, sp);
+                l && r
+            }
+            // `m a ~ (r -> b)` is `m ~ (->) r` and `a ~ b`.
+            (Ty::App(f, x), Ty::Fun(r, y)) | (Ty::Fun(r, y), Ty::App(f, x)) => {
+                let arrow = Ty::App(Box::new(Ty::Con(prim("->"))), r.clone());
+                let (f, x, y) = (f.clone(), x.clone(), y.clone());
+                let l = self.given_eq(&f, &arrow, con, sp);
+                let r = self.given_eq(&x, &y, con, sp);
+                l && r
+            }
+            _ => false,
+        }
+    }
+
+    /// Adds the refinement `v ~ t` (`t` normal); the metas from outside the
+    /// branch become untouchable.
+    fn push_refine(&mut self, v: &str, t: &Ty, con: &str, sp: Span) {
+        let outer = self.level.saturating_sub(1);
+        self.untouchable = Some(self.untouchable.map_or(outer, |u| u.max(outer)));
+        self.refine.push(Refinement {
+            var: v.to_string(),
+            ty: t.clone(),
+            con: con.to_string(),
+            span: sp,
+        });
+    }
+
     // ---- final pass ----
 
     /// Replaces metas by their solutions (unsolved ones default to `()`)
     /// and fills in recursive instantiations.
-    pub fn finish_expr(&self, e: &mut tast::Expr) {
+    pub fn finish_group(&self, g: &mut BindGroup) {
+        let mut f = Fin {
+            on: !self.clause_refine.is_empty(),
+            ..Fin::default()
+        };
+        self.finish_group_in(g, &mut f);
+    }
+
+    /// `t` final under the GADT refinement `sigma` (FEAT-0140).
+    fn fin_ty(&self, t: &Ty, sigma: &[(String, Ty)]) -> Ty {
+        let mut t = self.final_ty(t);
+        for (v, img) in sigma {
+            t = t.subst(&[(v.clone(), img.clone())]);
+        }
+        t
+    }
+
+    /// Records a binder of the final pass (only in programs with GADT
+    /// equalities): the refinement depth it is bound at, and the scheme of
+    /// a polymorphic one, referenced as a `Global`.
+    fn fin_bind(&self, name: &str, t: &Ty, f: &mut Fin) {
+        if !f.on {
+            return;
+        }
+        let d = f.sigma.len();
+        f.depth.insert(name.to_string(), d);
+        if let Ty::Forall(vs, b) = self.final_ty(t) {
+            f.lets.insert(name.to_string(), (d, vs, *b));
+        }
+    }
+
+    /// A reference `name @inst` (`inst` final) to a polymorphic local
+    /// bound under fewer GADT equalities than are in force: its type there
+    /// when it differs from its type at the binding (boundary (b) of
+    /// 14-achc-advanced.md §2.1).
+    fn fin_let_ref(&self, name: &str, inst: &[Ty], f: &Fin) -> Option<Ty> {
+        let (d, vs, ty) = f.lets.get(name)?;
+        if *d >= f.sigma.len() {
+            return None;
+        }
+        // The quantified variables are instantiated first: they may be the
+        // rigid variables the equalities refine inside the binding.
+        let sub: Vec<(String, Ty)> = vs.iter().cloned().zip(inst.iter().cloned()).collect();
+        let t = ty.subst(&sub);
+        let src = self.fin_ty(&t, &f.sigma[..*d]);
+        let tgt = self.fin_ty(&t, &f.sigma);
+        (src != tgt).then_some(tgt)
+    }
+
+    fn finish_expr(&self, e: &mut tast::Expr, f: &mut Fin) {
         match e {
-            tast::Expr::Local(_, t) | tast::Expr::Error(_, t) => *t = self.final_ty(t),
+            tast::Expr::Local(x, t) => {
+                // A local bound under fewer GADT equalities than are in
+                // force is cast to its type here (boundaries (b) and (c)).
+                let d = f.depth.get(x.as_str()).copied().unwrap_or(0);
+                let tgt = self.fin_ty(t, &f.sigma);
+                if d < f.sigma.len() {
+                    let src = self.fin_ty(t, &f.sigma[..d]);
+                    if src != tgt {
+                        let x = tast::Expr::Local(x.clone(), src);
+                        *e = tast::Expr::Coerce(Box::new(x), tgt);
+                        return;
+                    }
+                }
+                *t = tgt;
+            }
+            tast::Expr::Error(_, t) => *t = self.fin_ty(t, &f.sigma),
             tast::Expr::Hole(h) => {
                 let mut d = match self.dict_sol.get(h) {
                     Some(d) => d.clone(),
@@ -4305,11 +4988,11 @@ impl Tc {
                         tast::Expr::Error("unsolved class constraint".into(), Ty::Con(unit_tc()))
                     }
                 };
-                self.finish_expr(&mut d);
+                self.finish_expr(&mut d, f);
                 *e = d;
             }
             tast::Expr::OverLit(l, t, h) => {
-                let t = self.final_ty(t);
+                let t = self.fin_ty(t, &f.sigma);
                 let int = Ty::Con(prim("Int"));
                 let dbl = Ty::Con(prim("Double"));
                 let lit = |l: tast::Lit| tast::Expr::Lit(l);
@@ -4326,18 +5009,18 @@ impl Tc {
                             _ => unreachable!(),
                         };
                         let mut d = tast::Expr::Hole(*h);
-                        self.finish_expr(&mut d);
-                        let f =
+                        self.finish_expr(&mut d, f);
+                        let fi =
                             tast::Expr::Global(self.wired("Prelude.fromInteger"), vec![t.clone()]);
                         let arg = self.integer_lit(n);
                         tast::Expr::App(
-                            Box::new(tast::Expr::App(Box::new(f), Box::new(d))),
+                            Box::new(tast::Expr::App(Box::new(fi), Box::new(d))),
                             Box::new(arg),
                         )
                     }
                     (tast::Lit::Double(x), _) => {
                         let mut d = tast::Expr::Hole(*h);
-                        self.finish_expr(&mut d);
+                        self.finish_expr(&mut d, f);
                         let (n, q) = rational_digits(*x);
                         let it = self.integer_ty();
                         let (n, q) = (self.integer_lit_str(&n), self.integer_lit_str(&q));
@@ -4348,10 +5031,10 @@ impl Tc {
                             )),
                             Box::new(q),
                         );
-                        let f =
+                        let fr =
                             tast::Expr::Global(self.wired("Prelude.fromRational"), vec![t.clone()]);
                         tast::Expr::App(
-                            Box::new(tast::Expr::App(Box::new(f), Box::new(d))),
+                            Box::new(tast::Expr::App(Box::new(fr), Box::new(d))),
                             Box::new(ratio),
                         )
                     }
@@ -4365,117 +5048,177 @@ impl Tc {
                         .get(n.as_str())
                         .map(|vs| vs.iter().map(|v| Ty::Var(v.clone())).collect())
                         .unwrap_or_default();
+                    let n = n.clone();
+                    let mut x = e.clone();
+                    if let tast::Expr::Global(n, inst) = &x
+                        && let Some(t) = self.fin_let_ref(n, inst, f)
+                    {
+                        x = tast::Expr::Coerce(Box::new(x), t);
+                    }
                     if let Some(ds) = self.rec_dicts.get(n.as_str())
                         && !ds.is_empty()
                     {
-                        let mut x = e.clone();
                         for (d, t) in ds {
-                            x = tast::Expr::App(
-                                Box::new(x),
-                                Box::new(tast::Expr::Local(d.clone(), t.clone())),
-                            );
+                            let mut a = tast::Expr::Local(d.clone(), t.clone());
+                            if !f.sigma.is_empty() {
+                                self.finish_expr(&mut a, f);
+                            }
+                            x = tast::Expr::App(Box::new(x), Box::new(a));
                         }
-                        *e = x;
                     }
+                    *e = x;
                 } else {
                     for t in inst.iter_mut() {
-                        *t = self.final_ty(t);
+                        *t = self.fin_ty(t, &f.sigma);
+                    }
+                    if let Some(t) = self.fin_let_ref(n, inst, f) {
+                        *e = tast::Expr::Coerce(Box::new(e.clone()), t);
                     }
                 }
             }
             tast::Expr::Con(_, inst) => {
                 for t in inst.iter_mut() {
-                    *t = self.final_ty(t);
+                    *t = self.fin_ty(t, &f.sigma);
                 }
             }
             tast::Expr::Lit(_) => {}
-            tast::Expr::App(f, a) => {
-                self.finish_expr(f);
-                self.finish_expr(a);
+            tast::Expr::App(a, b) => {
+                self.finish_expr(a, f);
+                self.finish_expr(b, f);
             }
             tast::Expr::Coerce(x, t) | tast::Expr::Mark(_, x, t) => {
-                *t = self.final_ty(t);
-                self.finish_expr(x);
+                *t = self.fin_ty(t, &f.sigma);
+                self.finish_expr(x, f);
             }
-            tast::Expr::Lam(_, t, b) => {
-                *t = self.final_ty(t);
-                self.finish_expr(b);
+            tast::Expr::Lam(x, t, b) => {
+                self.fin_bind(x, t, f);
+                *t = self.fin_ty(t, &f.sigma);
+                self.finish_expr(b, f);
             }
             tast::Expr::Let(gs, b) => {
                 for g in gs.iter_mut() {
-                    self.finish_group(g);
+                    self.finish_group_in(g, f);
                 }
-                self.finish_expr(b);
+                self.finish_expr(b, f);
             }
             tast::Expr::Match(vs, cls, t) => {
                 for (_, vt) in vs.iter_mut() {
-                    *vt = self.final_ty(vt);
+                    *vt = self.fin_ty(vt, &f.sigma);
                 }
+                let res = self.fin_ty(t, &f.sigma);
                 for c in cls.iter_mut() {
+                    // A clause with GADT equalities: its patterns are
+                    // final under the enclosing equalities, the rest of it
+                    // also under its own, and its bodies are cast to the
+                    // match's type (boundary (a)).
+                    let own: Vec<(String, Ty)> = match self.clause_refine.get(&c.span) {
+                        Some(r) if f.on => r
+                            .iter()
+                            .map(|(v, t)| (v.clone(), self.final_ty(t)))
+                            .collect(),
+                        _ => Vec::new(),
+                    };
                     for p in c.pats.iter_mut() {
-                        self.finish_pat(p);
+                        self.finish_pat(p, f, &own, 0);
                     }
-                    self.finish_rhs(&mut c.rhs);
+                    if own.is_empty() {
+                        self.finish_rhs(&mut c.rhs, f);
+                        continue;
+                    }
+                    let n = f.sigma.len();
+                    f.sigma.extend(own);
+                    self.finish_rhs(&mut c.rhs, f);
+                    let inner = self.fin_ty(t, &f.sigma);
+                    f.sigma.truncate(n);
+                    if inner != res {
+                        for (_, b) in c.rhs.body.iter_mut() {
+                            let x = std::mem::replace(b, tast::Expr::Lit(tast::Lit::Int(0)));
+                            *b = tast::Expr::Coerce(Box::new(x), res.clone());
+                        }
+                    }
                 }
-                *t = self.final_ty(t);
+                *t = res;
             }
         }
     }
 
-    fn finish_rhs(&self, r: &mut Rhs) {
+    fn finish_rhs(&self, r: &mut Rhs, f: &mut Fin) {
         for g in r.wheres.iter_mut() {
-            self.finish_group(g);
+            self.finish_group_in(g, f);
         }
         for (gs, e) in r.body.iter_mut() {
             for g in gs.iter_mut() {
                 match g {
-                    Guard::Bool(e) => self.finish_expr(e),
+                    Guard::Bool(e) => self.finish_expr(e, f),
                     Guard::Bind(p, e) => {
-                        self.finish_pat(p);
-                        self.finish_expr(e);
+                        self.finish_expr(e, f);
+                        self.finish_pat(p, f, &[], 0);
                     }
                     Guard::Let(bs) => {
                         for b in bs.iter_mut() {
-                            self.finish_group(b);
+                            self.finish_group_in(b, f);
                         }
                     }
                 }
             }
-            self.finish_expr(e);
+            self.finish_expr(e, f);
         }
     }
 
-    pub fn finish_group(&self, g: &mut BindGroup) {
+    fn finish_group_in(&self, g: &mut BindGroup, f: &mut Fin) {
         let bs: &mut [tast::Bind] = match g {
             BindGroup::NonRec(b) => std::slice::from_mut(b),
             BindGroup::Rec(bs) => bs,
         };
+        if f.on {
+            let d = f.sigma.len();
+            for b in bs.iter() {
+                f.depth.insert(b.name.clone(), d);
+                let vs = b.tvs.iter().map(|x| x.0.clone()).collect();
+                f.lets.insert(b.name.clone(), (d, vs, b.ty.clone()));
+            }
+        }
         for b in bs {
-            b.ty = self.final_ty(&b.ty);
-            self.finish_expr(&mut b.rhs);
+            b.ty = self.fin_ty(&b.ty, &f.sigma);
+            self.finish_expr(&mut b.rhs, f);
         }
     }
 
-    fn finish_pat(&self, p: &mut tast::Pat) {
+    /// A pattern, final under the equalities in force (`f.sigma`, which
+    /// holds the first `base` of the clause's own equalities `own`); a
+    /// `Pat::Coerce` and the pattern inside it also under the clause's own
+    /// equalities given before it was checked.
+    fn finish_pat(&self, p: &mut tast::Pat, f: &mut Fin, own: &[(String, Ty)], base: usize) {
         match p {
-            tast::Pat::Var(_, t) | tast::Pat::Wild(t) | tast::Pat::Lit(_, t) => {
-                *t = self.final_ty(t)
+            tast::Pat::Var(x, t) => {
+                self.fin_bind(x, t, f);
+                *t = self.fin_ty(t, &f.sigma)
             }
+            tast::Pat::Wild(t) | tast::Pat::Lit(_, t) => *t = self.fin_ty(t, &f.sigma),
             tast::Pat::Con(_, inst, ps) => {
                 for t in inst.iter_mut() {
-                    *t = self.final_ty(t);
+                    *t = self.fin_ty(t, &f.sigma);
                 }
                 for q in ps.iter_mut() {
-                    self.finish_pat(q);
+                    self.finish_pat(q, f, own, base);
                 }
             }
-            tast::Pat::As(_, t, q) => {
-                *t = self.final_ty(t);
-                self.finish_pat(q);
+            tast::Pat::As(x, t, q) => {
+                self.fin_bind(x, t, f);
+                *t = self.fin_ty(t, &f.sigma);
+                self.finish_pat(q, f, own, base);
             }
-            tast::Pat::Lazy(q) | tast::Pat::Bang(q) => self.finish_pat(q),
+            tast::Pat::Lazy(q) | tast::Pat::Bang(q) => self.finish_pat(q, f, own, base),
+            tast::Pat::Coerce(t, q, k) => {
+                let k = (*k).min(own.len()).max(base);
+                let n = f.sigma.len();
+                f.sigma.extend(own[base..k].iter().cloned());
+                *t = self.fin_ty(t, &f.sigma);
+                self.finish_pat(q, f, own, k);
+                f.sigma.truncate(n);
+            }
             tast::Pat::OverLit(l, test, t) => {
-                let ft = self.final_ty(t);
+                let ft = self.fin_ty(t, &f.sigma);
                 let lit = match (&*l, &ft) {
                     (tast::Lit::Int(n), Ty::Con(c)) if *c == prim("Int") => {
                         Some(tast::Lit::Int(*n))
@@ -4495,7 +5238,7 @@ impl Tc {
                     Some(l) => *p = tast::Pat::Lit(l, ft),
                     None => {
                         *t = ft;
-                        self.finish_expr(test);
+                        self.finish_expr(test, f);
                     }
                 }
             }
@@ -4593,6 +5336,35 @@ pub(crate) enum UErr {
     Occurs,
     /// A rigid variable of a rank-N argument would escape its scope.
     Escape(String),
+    /// The meta comes from outside a branch with GADT equalities and
+    /// would have to be bound inside it (E0620).
+    Untouchable(u32),
+}
+
+/// The context of the final pass (FEAT-0140, 14-achc-advanced.md §2.1):
+/// the GADT equalities in force and where the locals were bound. Only
+/// programs with GADT equalities (`on`) record binders.
+#[derive(Default)]
+struct Fin {
+    on: bool,
+    /// The equalities of the enclosing refining clauses, in order (final
+    /// images; apply them in order).
+    sigma: Vec<(String, Ty)>,
+    /// The length of `sigma` where each local was bound (absent: 0).
+    depth: HashMap<String, usize>,
+    /// The polymorphic locals, referenced as a `Global`: the length of
+    /// `sigma` at the binding, the quantified variables and the type.
+    lets: HashMap<String, (usize, Vec<String>, Ty)>,
+}
+
+/// A local equality `var ~ ty` given by a GADT pattern (FEAT-0140): the
+/// constructor and the pattern, for messages.
+#[derive(Clone, Debug)]
+struct Refinement {
+    var: String,
+    ty: Ty,
+    con: String,
+    span: Span,
 }
 
 /// The kind of type variable `v` in `t`, from how many arguments it is
@@ -4629,7 +5401,7 @@ fn tpat_vars(p: &tast::Pat, out: &mut Vec<(String, Ty)>) {
                 tpat_vars(q, out);
             }
         }
-        tast::Pat::Lazy(q) | tast::Pat::Bang(q) => tpat_vars(q, out),
+        tast::Pat::Lazy(q) | tast::Pat::Bang(q) | tast::Pat::Coerce(_, q, _) => tpat_vars(q, out),
         _ => {}
     }
 }

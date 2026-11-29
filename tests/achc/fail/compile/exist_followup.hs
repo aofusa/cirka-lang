@@ -1,10 +1,10 @@
 {-# LANGUAGE ExistentialQuantification, GADTs #-}
 module Main where
 
--- Follow-up errors of refused patterns are not reported: only the E0622 /
--- E0624, not an ambiguity on the fields' types. Two existential types
--- with the same name are told apart (`a`, `a1`). A `forall` binds a name
--- once (E0203).
+-- Follow-up errors of refused patterns are not reported: only the E0622,
+-- not an ambiguity on the fields' types (`h`, a GADT match, is accepted).
+-- Two existential types with the same name are told apart (`a`, `a1`).
+-- A `forall` binds a name once (E0203).
 data S = forall a. Show a => MkS a
 
 data T = forall a. MkT a (a -> Int)

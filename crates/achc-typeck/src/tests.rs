@@ -312,16 +312,86 @@ fn gadt_declaration_errors() {
         "{-# LANGUAGE ExistentialQuantification #-}\nmodule Main where\nclass Eq a where\n  eq :: a -> a -> Bool\ndata S = forall a. S a deriving Eq\nmain = return ()\n",
     );
     assert!(e[0].starts_with("E0615"), "{e:?}");
-    // Uses are not supported yet: a diagnostic, never a panic.
+    // A match on a scrutinee of unknown type is a diagnostic (E0620),
+    // never a panic; at a known type it is accepted.
     let e = errs(
         "{-# LANGUAGE GADTs #-}\nmodule Main where\ndata E a where\n  IntE :: Int -> E Int\n\
          f (IntE n) = n\ng = IntE 1\nh = case IntE 2 of { IntE _ -> 0 }\nk = [x | IntE x <- []]\n\
          main = do\n  IntE y <- return (IntE 3)\n  return ()\n",
     );
     assert!(
-        e.len() >= 5 && e.iter().all(|x| x.starts_with("E0624")),
+        e.len() == 2 && e.iter().all(|x| x.starts_with("E0620")),
         "{e:?}"
     );
+}
+
+#[test]
+fn gadt_equalities() {
+    let p = tc("{-# LANGUAGE GADTs #-}\nmodule Main where\n\
+         data E a where\n  IntE :: Int -> E Int\n  BoolE :: Bool -> E Bool\n\
+         data Eql a b where\n  Refl :: Eql a a\n\
+         mk n = IntE n\n\
+         eval :: E a -> a\neval (IntE n) = n\neval (BoolE b) = b\n\
+         cast :: Eql a b -> a -> b\ncast Refl x = x\n\
+         refl = Refl\n\
+         main = return (eval (mk 1))\n")
+    .unwrap();
+    // Construction unifies the equalities.
+    assert_eq!(ty_of(&p, "mk"), "Int -> E Int");
+    assert_eq!(ty_of(&p, "refl"), "Eql a a");
+    assert_eq!(ty_of(&p, "eval"), "E a -> a");
+    assert_eq!(ty_of(&p, "cast"), "Eql a b -> a -> b");
+    // Refinements are local to their alternative.
+    for body in [
+        "f :: E a -> a -> Bool\nf (IntE _) x = x",
+        "f :: E a -> a -> Int\nf e x = (case e of { IntE n -> n }) + x",
+        "f :: Eql a b -> b -> a\nf _ x = x",
+    ] {
+        let e = errs(&format!(
+            "{{-# LANGUAGE GADTs #-}}\nmodule Main where\n\
+             data E a where\n  IntE :: Int -> E Int\n\
+             data Eql a b where\n  Refl :: Eql a a\n{body}\nmain = return ()\n"
+        ));
+        assert!(
+            e.iter()
+                .any(|x| x.starts_with("E0601") || x.starts_with("E0604")),
+            "{body}: {e:?}"
+        );
+    }
+}
+
+#[test]
+fn gadt_evidence() {
+    // The boundaries of a refined alternative are explicit coercions in
+    // the typed program (14-achc-advanced.md §2.1).
+    let p = tc("{-# LANGUAGE GADTs #-}\nmodule Main where\n\
+         data E a where\n  IntE :: Int -> E Int\n  BoolE :: Bool -> E Bool\n\
+         bump :: E a -> a -> a\nbump (IntE _) x = x + 1\nbump _ x = x\n\
+         col :: E a -> a -> Int\ncol (BoolE _) True = 1\ncol (IntE _) 0 = 2\ncol _ _ = 0\n\
+         outer :: E a -> a -> Int\nouter e x = let y = x in case e of { IntE _ -> y; _ -> 0 }\n\
+         main = return ()\n")
+    .unwrap();
+    let out = print_program(&p);
+    // (a) the alternative's value; (b) a variable bound outside it.
+    assert!(
+        out.contains("(coerce ((Prelude.+ (coerce x#") && out.contains(":: Int)) 1) :: a)"),
+        "{out}"
+    );
+    // (b) a let-bound local from outside the alternative.
+    assert!(
+        out.contains("(coerce y#") && out.contains(" :: Int)"),
+        "{out}"
+    );
+    // (d) a later column matched at the refined type.
+    assert!(
+        out.contains("(BoolE _) (coerce True :: Bool) -> 1")
+            && out.contains("(IntE _) (coerce 0 :: Int) -> 2"),
+        "{out}"
+    );
+    // Without GADT equalities, nothing is coerced.
+    let p = tc("module Main where\nf :: Maybe a -> a -> a\nf (Just y) _ = y\nf _ x = x\nmain = return ()\n")
+        .unwrap();
+    assert!(!print_program(&p).contains("coerce"));
 }
 
 #[test]

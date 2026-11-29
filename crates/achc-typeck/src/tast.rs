@@ -86,6 +86,12 @@ pub enum Pat {
     /// An overloaded numeric literal: matches when the `Bool`-valued test
     /// (`(== lit)`) applied to the scrutinee is `True`.
     OverLit(Lit, Box<Expr>, Ty),
+    /// Matches the column at the type, equal to the column's type under
+    /// the GADT equalities of the clause's earlier patterns (FEAT-0140):
+    /// the column is cast to the type, then matched by the pattern. The
+    /// number is how many of the clause's own equalities were in force at
+    /// the pattern (the type checker's final pass applies only those).
+    Coerce(Ty, Box<Pat>, usize),
 }
 
 #[derive(Clone, Debug)]
@@ -300,6 +306,7 @@ pub fn pat(p: &Pat) -> String {
         Pat::Lazy(p) => format!("~{}", pat(p)),
         Pat::Bang(p) => format!("!{}", pat(p)),
         Pat::OverLit(l, _, _) => format!("{}?", lit(l)),
+        Pat::Coerce(t, p, _) => format!("(coerce {} :: {})", pat(p), show(t)),
     }
 }
 

@@ -1,0 +1,32 @@
+rec
+Main.h :: Expr Int -> Int
+Main.h = (\($a44 :: Expr Int) -> match $a44 {
+    (IntE n#1) -> n#1
+    (BoolE _) -> error "inaccessible alternative"
+    (Add x#2 y#3) -> ((Prelude.+ (Main.h x#2)) (Main.h y#3))
+  })
+Main.k :: Expr Bool -> Int
+Main.k = (\($a45 :: Expr Bool) -> match $a45 {
+    e#4 -> let
+        $c47 :: Expr Bool
+        $c47 = e#4
+      in match $c47 {
+        (BoolE b#5) -> let
+            $c46 :: Bool
+            $c46 = b#5
+          in match $c46 {
+            True -> 1
+            False -> 0
+          }
+        (IntE n#6) -> error "inaccessible alternative"
+        _ -> 2
+      }
+  })
+Main.p :: Expr (Int, Int) -> Int
+Main.p = (\($a48 :: Expr (Int, Int)) -> match $a48 {
+    (Pair (BoolE _) _) -> error "inaccessible alternative"
+    (Pair (IntE n#7) (IntE m#8)) -> ((Prelude.+ n#7) m#8)
+    _ -> 1
+  })
+Main.main :: IO ()
+Main.main = (Prelude.return @() Cirka.Prim.())

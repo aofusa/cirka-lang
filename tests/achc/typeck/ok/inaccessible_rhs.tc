@@ -1,0 +1,21 @@
+Main.pairs :: forall x y. Eq2 (Int, x) (Bool, y) -> x -> y
+Main.pairs = (\($a44 :: Eq2 (Int, x) (Bool, y)) -> (\($a45 :: x) -> match $a44 $a45 {
+    Refl v#1 -> (coerce error "inaccessible alternative" :: y)
+  }))
+Main.h :: Expr Int -> Int
+Main.h = (\($a46 :: Expr Int) -> match $a46 {
+    (IntE n#2) -> n#2
+    (BoolE b#3) -> error "inaccessible alternative"
+  })
+Main.k :: Expr Bool -> Int
+Main.k = (\($a48 :: Expr Bool) -> match $a48 {
+    e#4 -> let
+        $c49 :: Expr Bool
+        $c49 = e#4
+      in match $c49 {
+        (BoolE _) -> 1
+        (IntE n#5) -> error "inaccessible alternative"
+      }
+  })
+Main.main :: IO ()
+Main.main = (Prelude.return @() Cirka.Prim.())

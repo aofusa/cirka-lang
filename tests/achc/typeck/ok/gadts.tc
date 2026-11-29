@@ -1,0 +1,191 @@
+Main.add :: forall a. Add a -> a -> a -> a
+Main.add = (\($dict11 :: Add a) -> match $dict11 {
+    (Add$Dict $m10) -> $m10
+  })
+Main.same :: forall a. Same a -> a -> a -> Bool
+Main.same = (\($dict13 :: Same a) -> match $dict13 {
+    (Same$Dict $m12) -> $m12
+  })
+Main.pretty :: forall a. Pretty a -> a -> Int
+Main.pretty = (\($dict15 :: Pretty a) -> match $dict15 {
+    (Pretty$Dict $m14) -> $m14
+  })
+Main.$cAdd0$add :: Int -> Int -> Int
+Main.$cAdd0$add = Prelude.+
+Main.$cSame1$same :: Int -> Int -> Bool
+Main.$cSame1$same = Prelude.==
+Main.$cSame2$same :: Bool -> Bool -> Bool
+Main.$cSame2$same = (\($a51 :: Bool) -> (\($a52 :: Bool) -> match $a51 $a52 {
+    x#1 y#2 -> let
+        $c54 :: Bool
+        $c54 = x#1
+      in match $c54 {
+        True -> y#2
+        False -> let
+            $c53 :: Bool
+            $c53 = y#2
+          in match $c53 {
+            True -> Cirka.Prim.False
+            False -> Cirka.Prim.True
+          }
+      }
+  }))
+rec
+Main.eval :: forall a. Expr a -> a
+Main.eval = (\($a76 :: Expr a) -> match $a76 {
+    (IntE n#3) -> (coerce n#3 :: a)
+    (BoolE b#4) -> (coerce b#4 :: a)
+    (Add x#5 y#6) -> (coerce (((Main.add @Int Main.$fAdd0) (Main.eval @Int x#5)) (Main.eval @Int y#6)) :: a)
+    (If c#7 t#8 e#9) -> let
+        $c77 :: Bool
+        $c77 = (Main.eval @Bool c#7)
+      in match $c77 {
+        True -> (Main.eval @a t#8)
+        False -> (Main.eval @a e#9)
+      }
+    (Eq x#10 y#11) -> (coerce (((Main.same @Int Main.$fSame1) (Main.eval @Int x#10)) (Main.eval @Int y#11)) :: a)
+    (Pair x#12 y#13) -> (coerce ((Cirka.Prim.(,) @b @c (Main.eval @b x#12)) (Main.eval @c y#13)) :: a)
+    (Fst p#14) -> let
+        $c81 :: (a, c)
+        $c81 = (Main.eval @(a, c) p#14)
+      in match $c81 {
+        ((,) x#15 _) -> x#15
+      }
+  })
+rec
+Main.evalInt :: Expr Int -> Int
+Main.evalInt = (\($a82 :: Expr Int) -> match $a82 {
+    (IntE n#16) -> n#16
+    (Add x#17 y#18) -> ((Prelude.+ (Main.evalInt x#17)) (Main.evalInt y#18))
+    (If c#19 t#20 e#21) -> let
+        $c83 :: Bool
+        $c83 = (Main.eval @Bool c#19)
+      in match $c83 {
+        True -> (Main.evalInt t#20)
+        False -> (Main.evalInt e#21)
+      }
+    (Fst p#22) -> let
+        $c85 :: (Int, c)
+        $c85 = (Main.eval @(Int, c) p#22)
+      in match $c85 {
+        ((,) x#23 _) -> x#23
+      }
+  })
+Main.bump :: forall a. Expr a -> a -> a
+Main.bump = (\($a86 :: Expr a) -> (\($a87 :: a) -> match $a86 $a87 {
+    (IntE _) x#24 -> (coerce ((Prelude.+ (coerce x#24 :: Int)) 1) :: a)
+    (BoolE _) x#25 -> (coerce let
+        $c88 :: Bool
+        $c88 = (coerce x#25 :: Bool)
+      in match $c88 {
+        True -> Cirka.Prim.False
+        False -> Cirka.Prim.True
+      } :: a)
+    _ x#26 -> x#26
+  }))
+Main.double :: forall a. Expr a -> a -> a
+Main.double = (\($a89 :: Expr a) -> (\($a90 :: a) -> match $a89 $a90 {
+    (IntE _) x#27 -> (coerce (((Main.add @Int Main.$fAdd0) (coerce x#27 :: Int)) (coerce x#27 :: Int)) :: a)
+    _ x#28 -> x#28
+  }))
+Main.prettyInt :: forall a. Pretty a -> Expr a -> Int -> Int
+Main.prettyInt = (\($dict91 :: Pretty a) -> (\($a92 :: Expr a) -> (\($a93 :: Int) -> match $a92 $a93 {
+    (IntE _) n#29 -> ((Main.pretty @Int (coerce $dict91 :: Pretty Int)) n#29)
+    _ n#30 -> n#30
+  })))
+Main.g :: forall a. Expr a -> a -> Int
+Main.g = (\($a94 :: Expr a) -> (\($a95 :: a) -> match $a94 $a95 {
+    (BoolE _) (coerce True :: Bool) -> 1
+    (IntE _) (coerce 0 :: Int) -> 2
+    _ _ -> 0
+  }))
+rec
+Main.size :: forall a. Expr a -> Int
+Main.size = (\($a96 :: Expr a) -> match $a96 {
+    (Add x#38 y#39) -> ((Prelude.+ (Main.size @Int x#38)) (Main.size @Int y#39))
+    (If c#40 t#41 e#42) -> ((Prelude.+ ((Prelude.+ (Main.size @Bool c#40)) (Main.size @a t#41))) (Main.size @a e#42))
+    (Eq x#43 y#44) -> ((Prelude.+ (Main.size @Int x#43)) (Main.size @Int y#44))
+    (Pair x#45 y#46) -> ((Prelude.+ (Main.size @b x#45)) (Main.size @c y#46))
+    (Fst p#47) -> (Main.size @(a, c) p#47)
+    _ -> 1
+  })
+Main.left :: forall a. Expr a -> Int
+Main.left = (\($a100 :: Expr a) -> match $a100 {
+    (Pair (IntE n#31) y#32) -> ((Prelude.+ n#31) (Main.size @c y#32))
+    _ -> 0
+  })
+Main.first :: forall a b. Expr (a, b) -> a
+Main.first = (\($a103 :: Expr (a, b)) -> match $a103 {
+    (Pair x#33 _) -> (Main.eval @a (coerce x#33 :: Expr a))
+    (Fst p#34) -> let
+        $c110 :: ((a, b), c)
+        $c110 = (Main.eval @((a, b), c) p#34)
+      in match $c110 {
+        ((,) x#37 _) -> (fst'#35 @a @b x#37)
+      }
+      where
+        fst'#35 :: forall a b. (a, b) -> a
+        fst'#35 = (\($a107 :: (a, b)) -> match $a107 {
+            ((,) u#36 _) -> u#36
+          })
+
+  })
+Main.describe :: forall a. Expr a -> Int
+Main.describe = (\($a111 :: Expr a) -> match $a111 {
+    e#48 -> let
+        $c113 :: Expr a
+        $c113 = e#48
+      in match $c113 {
+        (IntE n#49) -> n#49
+        (BoolE b#50) -> let
+            $c112 :: Bool
+            $c112 = b#50
+          in match $c112 {
+            True -> 1
+            False -> 0
+          }
+        _ -> 2
+      }
+  })
+Main.isTrue :: Expr Bool -> Bool
+Main.isTrue = (\($c114 :: Expr Bool) -> match $c114 {
+    (BoolE b#51) -> b#51
+    _ -> Cirka.Prim.False
+  })
+Main.unInt :: Expr Int -> Int
+Main.unInt = (\($l115 :: Expr Int) -> match $l115 {
+    (IntE n#52) -> n#52
+  })
+Main.castWith :: forall a b. Equal a b -> a -> b
+Main.castWith = (\($a116 :: Equal a b) -> (\($a117 :: a) -> match $a116 $a117 {
+    Refl x#53 -> (coerce x#53 :: b)
+  }))
+Main.sym :: forall a b. Equal a b -> Equal b a
+Main.sym = (\($a118 :: Equal a b) -> match $a118 {
+    Refl -> (coerce Main.Refl @a @a :: Equal b a)
+  })
+Main.trans :: forall a b c. Equal a b -> Equal b c -> Equal a c
+Main.trans = (\($a119 :: Equal a b) -> (\($a120 :: Equal b c) -> match $a119 $a120 {
+    Refl Refl -> (coerce Main.Refl @a @a :: Equal a c)
+  }))
+Main.eqT :: forall a. Ty a -> a -> a -> Bool
+Main.eqT = (\($a121 :: Ty a) -> (\($a122 :: a) -> (\($a123 :: a) -> match $a121 $a122 $a123 {
+    TInt x#54 y#55 -> ((Prelude.== (coerce x#54 :: Int)) (coerce y#55 :: Int))
+    TBool x#56 y#57 -> (((Main.same @Bool Main.$fSame2) (coerce x#56 :: Bool)) (coerce y#57 :: Bool))
+  })))
+Main.intRefl :: Equal Int Int
+Main.intRefl = Main.Refl @Int @Int
+Main.three :: Expr Int
+Main.three = (Main.IntE @Int 3)
+Main.expr1 :: Expr Int
+Main.expr1 = (((Main.If @Int ((Main.Eq @Bool (Main.IntE @Int 1)) (Main.IntE @Int 2))) (Main.IntE @Int 3)) ((Main.Add @Int (Main.IntE @Int 4)) (Main.IntE @Int 5)))
+Main.pair :: Expr (Int, Bool)
+Main.pair = ((Main.Pair @(Int, Bool) @Int @Bool (Main.IntE @Int 1)) (Main.BoolE @Bool Cirka.Prim.True))
+Main.main :: IO (Int, Int, Int)
+Main.main = (Prelude.return @(Int, Int, Int) (((Cirka.Prim.(,,) @Int @Int @Int (Main.eval @Int Main.expr1)) (Main.eval @Int (Main.Fst @Int @Bool Main.pair))) ((Main.castWith @Int @Int Main.intRefl) 1)))
+Main.$fAdd0 :: Add Int
+Main.$fAdd0 = (Main.Add$Dict @Int Main.$cAdd0$add)
+Main.$fSame1 :: Same Int
+Main.$fSame1 = (Main.Same$Dict @Int Main.$cSame1$same)
+Main.$fSame2 :: Same Bool
+Main.$fSame2 = (Main.Same$Dict @Bool Main.$cSame2$same)

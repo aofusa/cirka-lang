@@ -1,0 +1,21 @@
+error[E0620]: the GADT constructor `IntE` needs a known type for the scrutinee
+  --> tests/achc/typeck/fail/gadt_no_sig.hs:11:3
+   |
+11 |   IntE n -> n
+   |   ^^^^
+   = note: matching `IntE` refines the type of the scrutinee, so its type `Expr a` must be known before the match
+   = help: add a type signature that gives the scrutinee a type `Expr a`
+error[E0620]: the GADT constructor `IntE` needs a known type for the scrutinee
+  --> tests/achc/typeck/fail/gadt_no_sig.hs:13:12
+   |
+13 | unwrap = \(IntE n) -> n
+   |            ^^^^
+   = note: matching `IntE` refines the type of the scrutinee, so its type `Expr a` must be known before the match
+   = help: add a type signature that gives the scrutinee a type `Expr a`
+error[E0620]: the GADT constructor `Same` needs a known type for the scrutinee
+  --> tests/achc/typeck/fail/gadt_no_sig.hs:23:3
+   |
+23 |   Same -> True
+   |   ^^^^
+   = note: matching `Same` refines the type of the scrutinee, so its type `Two a b` must be known before the match
+   = help: add a type signature that gives the scrutinee a type `Two a b`

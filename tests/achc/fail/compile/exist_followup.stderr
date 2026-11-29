@@ -17,11 +17,6 @@ error[E0622]: the existential or GADT constructor `MkS` cannot be matched in a p
 19 | g s = [show x | let MkS x = s]
    |                     ^^^
    = help: match it with `case` or in a function clause
-error[E0624]: matching on the GADT constructor `I` is not supported yet
-  --> tests/achc/fail/compile/exist_followup.hs:22:4
-   |
-22 | h (I n) = show n
-   |    ^
 error[E0621]: couldn't match expected type `a` with actual type `a1`
   --> tests/achc/fail/compile/exist_followup.hs:24:32
    |
