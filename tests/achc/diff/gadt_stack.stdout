@@ -1,0 +1,8 @@
+(42,42)
+push 2; push 3; add; push 2; push 3; mul; less; cond {push 7; push 6; mul} {push 0}
+12
+[1,1,2,6,24,120,720,5040,40320,362880,3628800]
+[0,15,5050]
+False
+(1,2)
+5
