@@ -21,7 +21,7 @@
 use crate::expr::*;
 use crate::opt::{free_vars, freshen, map_children, replace_var, walk};
 use crate::ty::*;
-use crate::ww::{Analysis, split_fun, strictness};
+use crate::ww::{Analysis, analysis, split_fun};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The type of every binder in `e` (binders are unique).
@@ -562,11 +562,7 @@ fn saturated(e: &Expr, arity: &HashMap<u32, usize>) -> bool {
 /// parameter positions of top-level functions. Returns the number of
 /// thunks avoided.
 pub fn strictify(p: &mut Program, next: &mut u32) -> usize {
-    let a = Analysis {
-        p,
-        strict: strictness(p),
-        catching: crate::ww::Catching::of(p),
-    };
+    let a = analysis(p);
     let mut out = Vec::new();
     let mut n = 0;
     for b in &p.binds {
@@ -620,11 +616,15 @@ impl Strictifier<'_, '_> {
         while let Expr::TyApp(x, _) = g {
             g = x;
         }
+        // An argument evaluated at the call (of an unboxed type) may have
+        // an effect, which the callee's demands follow (06-ir.md §1.8).
         let strict = match g {
-            Expr::Global(name) => match self.a.strict.get(name) {
-                Some((n, st)) if args.len() >= *n => st.clone(),
-                _ => Vec::new(),
-            },
+            Expr::Global(name) if !args.iter().any(|a| self.a.barrier(a)) => {
+                match self.a.strict.get(name) {
+                    Some((n, st)) if args.len() >= *n => st.clone(),
+                    _ => Vec::new(),
+                }
+            }
             _ => Vec::new(),
         };
         let params = if strict.iter().any(|s| *s) {

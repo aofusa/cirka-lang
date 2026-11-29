@@ -21,7 +21,7 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
 - [x] 1. 設計: ADR-131〜135 と 14 §2.2・06 §1.8・05 §6.5・03 §3.1/§8・02・09・11 の更新、残りのチケット FEAT-0147〜0149
 - [x] 2. Core の `raise_io`・`cleanup` と `opt::resolve_cleanups` (06 §1.8)。テスト: `tests/core/run` の raise_io・cleanup_abort・
       cleanup_unwind・cleanup_uncaught、`tests/core/fail` の cleanup_linear・exception_prim_types、Lint と opt の単体テスト
-- [ ] 3. 効果の境 (`ww::Effects`、ADR-134)。テスト: effect_order.core と ww の単体テスト。ベンチの LLVM IR の前後の差分は
+- [x] 3. 効果の境 (`ww::Effects`、ADR-134)。テスト: effect_order.core と ww の単体テスト。ベンチの LLVM IR の前後の差分は
       docs/artifacts/feat0145/ (git 管理外)
 - [ ] 4. 捕まらなかった例外のフック (Core と MIR の欄・DCE・コード生成・ランタイム・インタプリタ・`cirka_report_error`・
       `cirka_exception_is_message`。05 §6.5)。テスト: `.core` にフックを立てて両方で走らせる Rust のテスト、コード生成の assert、
@@ -84,10 +84,39 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
   - `raise_io.core` は、`raise_io` を解析で底にすると最適化した出力が変わる (`x` の 5 が 7 より先に出る) ことを確かめた。
     worker/wrapper が引数の箱を外すのは正格なフィールドの箱 (`I# !Int#`、`ww::box_of`) だけなので、正格性の誤りを出力で
     確かめるテスト (手順 3 の effect_order.core など) はそう宣言する。
+- 手順 3 で確かめたこと:
+  - 計画 (効果をすべて境にし、本体の正格性が発散の「失敗するだけの大域」を除く) ではなく、06 §1.8 のとおり既知の関数 (トップレベル・
+    局所。`cast` の下の λ も数えるので `IO` のアクションも) の呼び出しは、その関数が効果を持ちうるとき (最小不動点) だけ境にした。
+    呼び出しの要求は呼ばれた関数の正格性 (それ自体が最初の効果の前までの要求) なので、R1 の改良 (呼ぶ関数の効果の前の正格性) は
+    この手順に含まれる。状態トークンを取る純粋な補助関数や `return` のアクションも境にならない。
+  - `ww::Catching` は `Effects` に含まれる (`catch` は効果の一つ) ので消した。`Catching::runs` は式の中のすべての言及を見ていた
+    (作るだけのクロージャも境) が、`Effects::eff` は評価が効果を持ちうるかを見る (λ と部分適用は値)。
+  - 計画になかった境: 呼び出しで評価する引数 (unboxed の型) に効果があれば、呼び出しは何も要求しない。`need (tell 6) b` で `b` の
+    要求が `tell` の出力の前へ動いていた (effect_order.core の 6)。`strictify` が正格な引数を先に評価するのも同じ条件で止める。
+  - 効果にしない実行時の関数に、計画の一覧のほかバイト列 (`cirka_bytes_*`)・C の文字列 (`cirka_cstring_*`)・リージョンの作成と
+    解放・`cirka_panic_bytes` を入れた。記号のアドレスとコールバックの関数ポインタは呼び出しでない。一覧と照らすのは C の型の注釈の
+    ない宣言だけ (利用者が同じ名前の C の関数を宣言しても効果のまま)。
+  - effect_order.core の失敗する要求はトップレベルのサンク (`boom`) にした。中止の様式で失敗すると、インタプリタは評価中だった
+    局所のサンクを生きているオブジェクトに数えるが、tests/core.rs はいつもリーク 0 を求める (tests/achc.rs と tests/cirkalang.rs は
+    失敗で終わるときリークを見ない)。
+  - `catch` の型引数は boxed に限る (Core Lint はプリミティブの型引数をすべて boxed とする)。06 §1.8 の MIR への変換の
+    「`T` が unboxed なら」は Lint を通った Core からは届かないので、06 を直した。
+  - 変異で確かめた: `barrier` をいつも偽にすると新しい単体テスト 3 つ・`strictify_does_not_move_evaluation_before_a_catch`
+    (FEAT-0040)・`tests/core/run` の catch_strict・effect_order・effect_order_catch が失敗する。呼び出しの引数の境だけを外すと
+    単体テスト 2 つと effect_order が失敗する。局所の関数と `cast` の下の λ を未知の関数として扱うと、効果のないアクションを
+    トークンで実行する形 (`ret`) が失敗する。
+  - 費用 (docs/artifacts/feat0145/barrier/、git 管理外): ベンチの 25 個 (`main.cirka`・`direct.cirka`・`server.cirka`・`own.chs`・
+    `plain.hs`) を前後のコンパイラで -O2 で作り、最適化した Core と LLVM IR を比べた。変わったのは binary-trees の `own.chs` と
+    `plain.hs` の `Main.main` だけで、`getArgs` の後の `read` の結果と `maxd` が 2 つのサンクになり、最初の `putStrLn` の出力の
+    途中で評価される (-O0・GHC と同じ順番)。時間は 0.997 倍と 0.999 倍 (10 回)、命令数は +414 と +328 (1 度だけの評価)。
+    cli-grep を含むほかの 22 個は一致 (array-sort の `plain.hs` は前後ともコンパイルできない)。R1 (2 % を超えて遅くなるベンチ) は
+    起こらなかった。aCHC のコンパイル時間は約 1 % 増える (`Effects::of` がすべてのプログラムで正格性解析ごとに走る)。
 - 危険と未確定の点:
   - R1: 効果の境で IO の多いプログラム (cli-grep など) が遅くなりうる。`evaluated_params` と投機的な評価が抑えるはず。2 % を超えて遅く
     なったベンチは原因とともに記録し、呼ぶ関数の効果の前の正格性を使う改良を別のチケットにする。CirkaLang のベンチも測る。
     `IO` なしで宣言した C の関数も効果として扱うので、純粋な FFI の呼び出しを回すループの正格性を失いうる (今のベンチにはない)。
+    手順 3: ベンチでは起こらず、改良は境の作り方に含めた (上のメモ)。効果の後で累積引数を更新する `IO` のループは、更新を
+    投機的に評価できなければ GHC と同じくサンクを作る (手順 11 のゼロコストの組で確かめる)。
   - R2: E0625 は GHC が受け付ける型引数付きの例外を拒む (まれ。FEAT-0149)。
   - R3: 中止の様式ではフックが投げた位置の深いスタックで走るので、スタックの限界の近くで投げるとフックの中であふれうる。
   - R4: 中止の様式で深い所から投げた `ExitSuccess` は、今の `cirka_exit` と同じ生存集合を残さなければならない (diff/exit_success_when の

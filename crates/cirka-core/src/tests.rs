@@ -3264,3 +3264,162 @@ fn strictness_takes_raise_io_for_an_effect_that_returns() {
         "(prim raise_io (Int) (cast (con I# () 7) Any) w)"
     ));
 }
+
+/// The functions of the effect tests below: `say` prints, `put` prints
+/// through a call, `pure` takes the token and has no effect, `div_zero`
+/// only fails (as `prim$div_zero`), `need` needs its `Int` after evaluating
+/// its `Int#`, `ret` and `tick` are actions (a newtype of a function of
+/// the token, as aCHC's `IO`) of which `tick` prints, and `f` evaluates
+/// `shape` with `x`, an action `act` and the token `w`.
+fn effect_shape(shape: &str) -> Program {
+    let src = format!(
+        "(data Int () (I# (! Int#)))
+         (data Act () :newtype (MkAct (-> Unit# Int)))
+         (extern say (Int#) Unit#)
+         (extern clock () Int#)
+         (extern sqrt (Double#) Double#)
+         (extern cirka_argc () Int#)
+         (extern cirka_mutvar_read (Any) Any)
+         (extern cirka_panic_bytes (Bytes) Unit#)
+         (def put (-> Int# Unit# Unit#) (lam ((n Int#) (w Unit#)) (extern say n)))
+         (def pure (-> Unit# Int) (lam ((w Unit#)) (con I# () 1)))
+         (def div_zero (-> Unit# Int)
+           (lam ((u Unit#))
+             (let! (v Unit# (extern cirka_panic_bytes \"divide by zero\")) (panic \"unreachable\" Int))))
+         (def need (-> Int# Int Int#) (lam ((n Int#) (y Int)) (case y (s Int) Int# ((I# v) v))))
+         (def ret Act (cast (lam ((w Unit#)) (con I# () 1)) Act))
+         (def tick Act
+           (cast (lam ((w Unit#)) (let! (u Unit# (extern say 1)) (con I# () 1))) Act))
+         (def f (-> Int (-> Unit# Unit#) Int# Unit# Int#)
+           (lam ((x Int) (act (-> Unit# Unit#)) (m Int#) (w Unit#)) {shape}))
+         (def main Int# 0)"
+    );
+    let p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    p
+}
+
+/// What is evaluated after an effect is not evaluated before it (FEAT-0145,
+/// 06-ir.md §1.8: GHC's IO hack): `f`, which needs `x` after each of these
+/// effects, is not strict in `x`, so neither strictify nor worker/wrapper
+/// evaluates `x` before the effect. Without an effect before it, the
+/// demand counts: memory, libm and failures are no effects, and neither is
+/// a call that takes the token but has no effect or only fails, a partial
+/// application or a closure that is not run.
+#[test]
+fn strictness_keeps_demands_after_effects() {
+    let after = "(case x (s2 Int) Int# ((I# v2) v2))";
+    let strict_in_x = |shape: &str| ww::strictness(&effect_shape(shape))["f"].1[0];
+    let effects = [
+        format!("(let! (u Unit# (extern say 1)) {after})"),
+        format!("(let! (u Unit# (put 1 w)) {after})"),
+        format!("(let! (u Unit# (act w)) {after})"),
+        format!("(let! (u Unit# (act unit)) {after})"),
+        format!("(let! (u Int (prim raise_io (Int) (cast (con I# () 7) Any) w)) {after})"),
+        format!(
+            "(let! (u Int (prim catch (Int) (lam ((w1 Unit#)) (con I# () 1)) \
+             (lam ((e Any) (w2 Unit#)) (con I# () 0)) w)) {after})"
+        ),
+        // The scrutinee of a `case`, an operand, a branch of the value of
+        // a `let!`, a thunk forced and a local function called.
+        format!("(case (extern say 1) (u Unit#) Int# (_ {after}))"),
+        format!("(prim add (extern clock) {after})"),
+        format!("(let! (u Unit# (case m (k Int#) Unit# (0 (extern say 1)) (_ unit))) {after})"),
+        format!(
+            "(let ((t Int (let! (u Unit# (extern say 1)) (con I# () 1)))) \
+             (case t (s1 Int) Int# ((I# v1) {after})))"
+        ),
+        format!(
+            "(let ((k (-> Int# Unit#) (lam ((n Int#)) (extern say n)))) \
+             (let! (u Unit# (k 1)) {after}))"
+        ),
+        // A top-level action that prints, run with the token.
+        format!("(let! (r Int ((cast tick (-> Unit# Int)) w)) {after})"),
+        // A local function that returns an action, run with the token.
+        format!(
+            "(let ((k (-> Int# (-> Unit# Unit#)) (lam ((n Int#)) (put n)))) \
+             (let! (u Unit# (k 1 w)) {after}))"
+        ),
+        // An argument evaluated at the call, before `need` needs `x`.
+        "(need (extern clock) x)".to_string(),
+    ];
+    for shape in &effects {
+        assert!(!strict_in_x(shape), "strict in x after an effect: {shape}");
+    }
+    let quiet = [
+        after.to_string(),
+        format!("(let! (d Double# (extern sqrt 2.0)) {after})"),
+        format!("(let! (r Any (extern cirka_mutvar_read (cast (con I# () 1) Any))) {after})"),
+        format!("(let! (r Int (pure w)) {after})"),
+        format!("(let! (r Int (div_zero unit)) {after})"),
+        format!(
+            "(let! (q Int (case m (k Int#) Int (0 (div_zero unit)) (_ (con I# () m)))) {after})"
+        ),
+        format!("(let! (k (-> Unit# Unit#) (put 1)) {after})"),
+        format!("(let! (k (-> Unit# Unit#) (lam ((w1 Unit#)) (extern say 1))) {after})"),
+        format!(
+            "(let ((k (-> Int# Unit#) (lam ((n Int#)) (extern say n)))) \
+             (let! (r Int (pure w)) {after}))"
+        ),
+        // A top-level action and a local function without an effect, run
+        // or called with the token.
+        format!("(let! (r Int ((cast ret (-> Unit# Int)) w)) {after})"),
+        format!(
+            "(let ((k (-> Unit# Int) (lam ((w1 Unit#)) (con I# () 1)))) \
+             (let! (r Int (k w)) {after}))"
+        ),
+        "(need (extern cirka_argc) x)".to_string(),
+    ];
+    for shape in &quiet {
+        assert!(strict_in_x(shape), "not strict in x: {shape}");
+    }
+}
+
+/// A failure is no effect (FEAT-0145, 06-ir.md §1.8): the branch that
+/// prints its message with `cirka_panic_bytes` and panics stays bottom, so
+/// `f` is strict in what the other branch needs, as before; a function
+/// that only fails (`div_zero`, as `prim$div_zero` called with `unit`)
+/// is no barrier.
+#[test]
+fn strictness_keeps_failures_bottom() {
+    let strict_in_x = |shape: &str| ww::strictness(&effect_shape(shape))["f"].1[0];
+    let fail = "(let! (v Unit# (extern cirka_panic_bytes \"boom\")) (panic \"unreachable\" Int#))";
+    assert!(strict_in_x(&format!(
+        "(case m (k Int#) Int# (0 {fail}) (_ (case x (s Int) Int# ((I# v) v))))"
+    )));
+    // A branch that prints first does not fail at once: `x` is lazy.
+    let print_then_fail = format!("(let! (u Unit# (extern say 1)) {fail})");
+    assert!(!strict_in_x(&format!(
+        "(case m (k Int#) Int# (0 {print_then_fail}) (_ (case x (s Int) Int# ((I# v) v))))"
+    )));
+}
+
+/// strictify keeps a lazy binding needed after an effect lazy (FEAT-0145):
+/// evaluated first, its failure would come before the output. Needed
+/// before the effect, it is evaluated strictly. An argument of a known
+/// strict function is not evaluated before the call when another argument
+/// is evaluated at the call with an effect.
+#[test]
+fn strictify_keeps_demands_after_effects() {
+    let strictified = |shape: &str| {
+        let mut p = effect_shape(&format!("(let ((y Int (pure unit))) {shape})"));
+        let mut next = p.max_id() + 1;
+        strict::strictify(&mut p, &mut next);
+        assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+        print::print_expr(&p.bind("f").unwrap().expr)
+    };
+    let need_y = "(case y (s Int) Int# ((I# v) v))";
+    let f = strictified(&format!("(let! (u Unit# (extern say 1)) {need_y})"));
+    assert!(!f.contains("(let! (y"), "{f}");
+    let f = strictified("(case y (s Int) Int# ((I# v) (let! (u Unit# (extern say v)) v)))");
+    assert!(f.contains("(let! (y"), "{f}");
+    let f = strictified("(need (extern clock) y)");
+    assert!(!f.contains("(let! (y"), "{f}");
+    // Without the effect, `pure unit` is evaluated before `need`.
+    let mut p = effect_shape("(need 1 (pure unit))");
+    let mut next = p.max_id() + 1;
+    assert_eq!(strict::strictify(&mut p, &mut next), 1);
+    let mut p = effect_shape("(need (extern clock) (pure unit))");
+    let mut next = p.max_id() + 1;
+    assert_eq!(strict::strictify(&mut p, &mut next), 0);
+}

@@ -1,0 +1,65 @@
+; What is evaluated after an effect is not evaluated before it (FEAT-0145,
+; 06-ir.md §1.8), in a program with `catch`. In each case `x`, a division
+; by zero, is needed after an effect inside the action of a `catch` whose
+; handler prints 9: the case prints its number, then 9. Evaluated before
+; the effect because it is needed after it, `x` would raise first, and
+; the number would be missing. The optimized program must print the same.
+; `Int` is a box (a strict unboxed field), as in aCHC, so that
+; worker/wrapper would unbox a strict `x`. The counts come from
+; `cirka_argc` (0), which the optimizer does not know.
+(data Int () (I# (! Int#)))
+(data Unit () (U))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+(extern cirka_argc () Int#)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#))
+    (let! (u Unit# (extern cirka_write_i64 n))
+      (extern cirka_write_char 10))))
+
+(def show (-> Int Unit)
+  (lam ((x Int)) (case x (s Int) Unit ((I# v) (let! (u Unit# (say v)) (con U ()))))))
+
+(def div (-> Int# Int# Int)
+  (lam ((a Int#) (b Int#)) (con I# () (prim quot a b))))
+
+; Runs a case: on an exception, prints 9.
+(def guard (-> (-> Unit# Unit) Unit# Unit)
+  (lam ((act (-> Unit# Unit)) (w Unit#))
+    (prim catch (Unit) act
+      (lam ((e Any) (w1 Unit#)) (let! (u Unit# (say 9)) (con U ())))
+      w)))
+
+; 1: prints n, then x (after k rounds).
+(def report (-> Int# Int Int# Unit# Unit)
+  (lam ((n Int#) (x Int) (k Int#) (w Unit#))
+    (case k (j Int#) Unit
+      (0 (let! (u Unit# (say n)) (show x)))
+      (_ (report n x (prim sub k 1) w)))))
+
+; 2: runs an unknown action with the state token, then prints x (after k
+; rounds).
+(def run (-> (-> Unit# Unit#) Int Int# Unit# Unit)
+  (lam ((act (-> Unit# Unit#)) (x Int) (k Int#) (w Unit#))
+    (case k (j Int#) Unit
+      (0 (let! (u Unit# (act w)) (show x)))
+      (_ (run act x (prim sub k 1) w)))))
+
+; 3: an argument evaluated at the call (`tell`, which prints), before
+; `need` needs x (after k rounds).
+(def tell (-> Int# Int#) (lam ((n Int#)) (let! (u Unit# (say n)) n)))
+(def need (-> Int# Int Int# Unit)
+  (lam ((n Int#) (x Int) (k Int#))
+    (case k (j Int#) Unit
+      (0 (case x (s Int) Unit ((I# v) (let! (u Unit# (say (prim add v n))) (con U ())))))
+      (_ (need n x (prim sub k 1))))))
+
+(def main Int#
+  (let! (z Int# (extern cirka_argc))
+  (let! (a Unit (guard (lam ((w Unit#)) (report 1 (div 7 z) z w)) unit))
+  (let! (b Unit (guard (lam ((w Unit#)) (run (lam ((w1 Unit#)) (say 2)) (div 7 z) z w)) unit))
+  (let! (c Unit (guard (lam ((w Unit#)) (need (tell 3) (div 7 z) z)) unit))
+  ; Nothing escaped the `catch`es.
+  (let! (d Unit# (say 4))
+    0))))))

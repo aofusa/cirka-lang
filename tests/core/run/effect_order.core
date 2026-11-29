@@ -1,0 +1,106 @@
+; What is evaluated after an effect is not evaluated before it (FEAT-0145,
+; 06-ir.md §1.8: GHC's IO hack), in a program without `catch`. Cases 1 to
+; 7 print their number through an effect of some kind and then need `x`,
+; a thunk that prints 0 when it is evaluated and is 100 (case 6: `b`,
+; which prints 0 and is `T`). The last case prints 8 and then needs a
+; division by zero: the program fails after printing 8 (exit code 1).
+; Evaluated before the effect because it is needed after it, `x` would
+; print 0 (or fail) first: the optimized program must print the same.
+; `Int` is a box (a strict unboxed field), as in aCHC, so that
+; worker/wrapper would unbox a strict `x`. The counts come from
+; `cirka_argc` (0), which the optimizer does not know.
+(data Int () (I# (! Int#)))
+(data B () (F) (T))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+(extern cirka_argc () Int#)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#))
+    (let! (u Unit# (extern cirka_write_i64 n))
+      (extern cirka_write_char 10))))
+
+(def show (-> Int Unit#)
+  (lam ((x Int)) (case x (s Int) Unit# ((I# v) (say v)))))
+
+; x: prints 0, then is k + 100.
+(def mark (-> Int# Int)
+  (lam ((k Int#)) (let! (u Unit# (say 0)) (con I# () (prim add k 100)))))
+
+(def div (-> Int# Int# Int)
+  (lam ((a Int#) (b Int#)) (con I# () (prim quot a b))))
+
+; The division by zero the last case needs: a top-level thunk, which is
+; not left over when its failure ends the program.
+(def boom Int (div 7 (extern cirka_argc)))
+
+; 1: C functions.
+(def case1 (-> Int Unit# Unit#)
+  (lam ((x Int) (w Unit#))
+    (let! (u Unit# (extern cirka_write_i64 1))
+    (let! (c Unit# (extern cirka_write_char 10))
+      (show x)))))
+
+; 2: a function that prints.
+(def case2 (-> Int Unit# Unit#)
+  (lam ((x Int) (w Unit#))
+    (let! (u Unit# (say 2)) (show x))))
+
+; 3: an unknown action, run with the state token (after k rounds).
+(def case3 (-> (-> Unit# Unit#) Int Int# Unit# Unit#)
+  (lam ((act (-> Unit# Unit#)) (x Int) (k Int#) (w Unit#))
+    (case k (j Int#) Unit#
+      (0 (let! (u Unit# (act w)) (show x)))
+      (_ (case3 act x (prim sub k 1) w)))))
+
+; 4: an unknown action run with `unit`, as a frontend runs `main`.
+(def case4 (-> (-> Unit# Unit#) Int Int# Unit#)
+  (lam ((act (-> Unit# Unit#)) (x Int) (k Int#))
+    (case k (j Int#) Unit#
+      (0 (let! (u Unit# (act unit)) (show x)))
+      (_ (case4 act x (prim sub k 1))))))
+
+; 5: the scrutinee of a `case`.
+(def case5 (-> Int Unit# Unit#)
+  (lam ((x Int) (w Unit#))
+    (case (say 5) (u Unit#) Unit# (_ (show x)))))
+
+; 6: an argument evaluated at the call (`tell`, which prints), before
+; `need` needs `b` (after k rounds) and prints 7 for `T`.
+(def tell (-> Int# Int#) (lam ((n Int#)) (let! (u Unit# (say n)) n)))
+(def flag (-> Int# B)
+  (lam ((k Int#))
+    (let! (u Unit# (say 0)) (case k (j Int#) B (0 (con T ())) (_ (con F ()))))))
+(def need (-> Int# B Int# Unit#)
+  (lam ((n Int#) (b B) (k Int#))
+    (case k (j Int#) Unit#
+      (0 (case b (s B) Unit# ((F) (say n)) ((T) (say (prim add n 1)))))
+      (_ (need n b (prim sub k 1))))))
+
+; 7: a thunk that prints when it is forced.
+(def case7 (-> Int Unit# Unit#)
+  (lam ((x Int) (w Unit#))
+    (let ((t Int (let! (u Unit# (say 7)) (con I# () 7))))
+      (case t (s Int) Unit# ((I# v) (show x))))))
+
+; 8: prints 8, then needs x (after k rounds).
+(def case8 (-> Int Int# Unit# Unit#)
+  (lam ((x Int) (k Int#) (w Unit#))
+    (case k (j Int#) Unit#
+      (0 (let! (u Unit# (say 8)) (show x)))
+      (_ (case8 x (prim sub k 1) w)))))
+
+(def main Int#
+  (let! (z Int# (extern cirka_argc))
+  ; 1, 0, 100 and so on: the number of the case before x.
+  (let! (a Unit# (case1 (mark z) unit))
+  (let! (b Unit# (case2 (mark z) unit))
+  (let! (c Unit# (case3 (lam ((w Unit#)) (say 3)) (mark z) z unit))
+  (let! (d Unit# (case4 (lam ((w Unit#)) (say 4)) (mark z) z))
+  (let! (e Unit# (case5 (mark z) unit))
+  ; 6, 0, 7.
+  (let! (f Unit# (need (tell 6) (flag z) z))
+  (let! (g Unit# (case7 (mark z) unit))
+  ; 8, then the division by zero.
+  (let! (h Unit# (case8 boom z unit))
+    0))))))))))

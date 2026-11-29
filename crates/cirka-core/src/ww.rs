@@ -98,106 +98,246 @@ pub(crate) struct Analysis<'a> {
     pub(crate) p: &'a Program,
     /// Strict parameter positions of the top-level functions.
     pub(crate) strict: HashMap<String, (usize, Vec<bool>)>,
-    /// What may run a `catch`, when the program has one.
-    pub(crate) catching: Option<Catching>,
+    /// What may have an effect.
+    effects: Effects,
 }
 
-/// What may run a `catch` (06-ir.md §1.8). What is evaluated after it must
-/// not move before it, where an exception it raises would escape the
-/// `catch`: the strictness analysis does not take the demands that follow
-/// such an evaluation (the value of a `let!`, the scrutinee of a `case`, an
-/// operand) across it. A thunk or a closure that runs a `catch` when the
-/// code that forces or calls it was built elsewhere (an argument, a field)
-/// is not seen; an action is run with the state token, so a call of an
-/// unknown function with the token counts.
-pub(crate) struct Catching {
-    /// Top-level bindings whose evaluation or call may run a `catch`.
+/// What may have an effect (06-ir.md §1.8, ADR-134): what is evaluated
+/// after an effect must not move before it (GHC's IO hack, precise
+/// exceptions). The strictness analysis does not take the demands that
+/// follow such an evaluation (the value of a `let!`, the scrutinee of a
+/// `case`, an operand, an argument evaluated at a call) across it: moved
+/// before it, a failing demand would prevent output already made, or
+/// raise another exception than the one `raise_io` throws, or escape the
+/// `catch` that would have caught it (FEAT-0040's barrier, of which this
+/// is the general case).
+///
+/// Effects are the calls of C functions not listed as quiet
+/// ([`QUIET_EXTERNS`], [`pure_extern`]), `raise_io` and `catch`, a call of
+/// an unknown function with the state token (an action run), and what
+/// calls a top-level or local function or forces a local thunk with one
+/// (a least fixed point). A failure is no effect: `raise`, `panic` and the
+/// `cirka_panic_bytes` before them stay bottom, so a function that only
+/// fails (`prim$div_zero`, called with the token) is no barrier. A thunk
+/// or a function with an effect that was built elsewhere (an argument, a
+/// field) and is forced or called without the token is not seen, as in
+/// GHC (`unsafePerformIO`).
+struct Effects {
+    /// The number of leading `λ`s of the top-level functions (behind `Λ`s
+    /// and `cast`s: an `IO` action is a function of the token).
+    arity: HashMap<String, usize>,
+    /// Top-level functions whose call (with that many arguments) may have
+    /// an effect, and other top-level bindings whose evaluation may.
     globals: HashSet<String>,
-    /// Local lazy bindings, likewise (a thunk forced, a function called).
-    locals: HashSet<u32>,
+    /// Local lazy bindings of a thunk whose evaluation may have one.
+    thunks: HashSet<u32>,
+    /// The number of leading `λ`s of the local functions.
+    local_arity: HashMap<u32, usize>,
+    /// Local functions whose call (with that many arguments) may have one.
+    funs: HashSet<u32>,
     /// Binders of type `Unit#` (the state token).
     tokens: HashSet<u32>,
+    /// The C functions of the program without effects.
+    quiet: HashSet<String>,
 }
 
-impl Catching {
-    /// `None` when the program has no `catch`: nothing changes.
-    pub(crate) fn of(p: &Program) -> Option<Catching> {
-        let mut any = false;
-        for b in &p.binds {
-            crate::opt::walk(&b.expr, &mut |e| {
-                any |= matches!(e, Expr::Prim(PrimOp::Catch, ..));
-            });
-        }
-        if !any {
-            return None;
-        }
+/// The runtime's C functions without effects (06-ir.md §1.8), besides
+/// [`PURE_EXTERNS`]: some may fail, which is no effect, and the memory
+/// they read or write is the program's own (GHC's primitive operations
+/// on `MutVar#` and addresses are no barrier either). Any other C function
+/// is an effect: input and output, clocks, random numbers, the end of the
+/// process, `cirka_errno` and the results the last call left, threads,
+/// and the functions of the user.
+const QUIET_EXTERNS: &[&str] = &[
+    // Failures.
+    "cirka_panic_bytes",
+    // Numbers: shown, read and converted.
+    "cirka_f64_show_hs",
+    "cirka_f32_show_hs",
+    "cirka_f64_to_bytes",
+    "cirka_parse_f64",
+    "cirka_f32_round",
+    "cirka_f64_bits",
+    "cirka_f64_from_bits",
+    // Integer.
+    "cirka_big_from_int",
+    "cirka_big_fits_int",
+    "cirka_big_to_int",
+    "cirka_big_to_double",
+    "cirka_big_from_double",
+    "cirka_big_op",
+    "cirka_big_cmp",
+    "cirka_big_show",
+    "cirka_big_read",
+    // The program's name and arguments, the text of an error number, the
+    // kind of a raised value.
+    "cirka_prog_name",
+    "cirka_argc",
+    "cirka_arg",
+    "cirka_strerror",
+    "cirka_exception_is_message",
+    // The program's memory: mutable variables (`IORef`, the cells of
+    // handlers), raw memory, regions, byte arrays and C strings.
+    "cirka_mutvar_new",
+    "cirka_mutvar_read",
+    "cirka_mutvar_write",
+    "cirka_mem_read",
+    "cirka_mem_write",
+    "cirka_mem_read_f",
+    "cirka_mem_write_f",
+    "cirka_region_new",
+    "cirka_region_free",
+    "cirka_region_cell",
+    "cirka_region_get",
+    "cirka_region_set",
+    "cirka_bytes_copy",
+    "cirka_bytes_index",
+    "cirka_bytes_eq",
+    "cirka_bytes_fill",
+    "cirka_bytes_touch",
+    "cirka_bytes_addr",
+    "cirka_bytes_store",
+    "cirka_bytes_load",
+    "cirka_cstring_new",
+    "cirka_cstring_peek",
+];
+
+impl Effects {
+    fn of(p: &Program) -> Effects {
         let unit = Type::unit();
-        let mut c = Catching {
+        let mut fx = Effects {
+            arity: HashMap::new(),
             globals: HashSet::new(),
-            locals: HashSet::new(),
+            thunks: HashSet::new(),
+            local_arity: HashMap::new(),
+            funs: HashSet::new(),
             tokens: HashSet::new(),
+            quiet: p
+                .externs
+                .iter()
+                .filter(|d| match d.kind {
+                    // An address or a fresh function pointer: no call.
+                    ExternKind::Addr | ExternKind::Callback(_) => true,
+                    ExternKind::Dynamic => false,
+                    ExternKind::Call => {
+                        pure_extern(p, &d.name)
+                            || (d.c_sig.is_none() && QUIET_EXTERNS.contains(&d.symbol()))
+                    }
+                })
+                .map(|d| d.name.clone())
+                .collect(),
         };
+        let mut locals = Vec::new();
         for b in &p.binds {
+            let (n, _) = lambdas(&b.expr);
+            if n > 0 {
+                fx.arity.insert(b.name.clone(), n);
+            }
             for (id, x) in crate::strict::binder_types(&b.expr) {
                 if x.ty.alpha_eq(&unit) {
-                    c.tokens.insert(id);
+                    fx.tokens.insert(id);
                 }
             }
+            local_binds(&b.expr, &mut locals);
         }
-        // Least fixed point: a binding may run a `catch` when its value
-        // mentions what may.
+        for &(x, r, _) in &locals {
+            let (n, _) = lambdas(r);
+            if n > 0 {
+                fx.local_arity.insert(x, n);
+            }
+        }
+        // Least fixed point: what calls or forces what may have an effect
+        // may have one.
         loop {
-            let mut globals = Vec::new();
-            let mut locals = Vec::new();
+            let mut changed = false;
             for b in &p.binds {
-                if !c.globals.contains(&b.name) && c.runs(&b.expr) {
-                    globals.push(b.name.clone());
+                if fx.globals.contains(&b.name) {
+                    continue;
                 }
-                crate::opt::walk(&b.expr, &mut |e| {
-                    let bs: Vec<(&Binder, &Expr)> = match e {
-                        Expr::Let(Bind::NonRec(x, r), _) => vec![(x, &**r)],
-                        Expr::Let(Bind::Rec(bs), _) => bs.iter().map(|(x, r)| (x, r)).collect(),
-                        _ => Vec::new(),
-                    };
-                    for (x, r) in bs {
-                        if !c.locals.contains(&x.id.id) && c.runs(r) {
-                            locals.push(x.id.id);
-                        }
+                let (n, body) = lambdas(&b.expr);
+                if fx.eff(if n == 0 { &b.expr } else { body }) {
+                    fx.globals.insert(b.name.clone());
+                    changed = true;
+                }
+            }
+            for &(x, r, lazy) in &locals {
+                let (n, body) = lambdas(r);
+                if n > 0 {
+                    if !fx.funs.contains(&x) && fx.eff(body) {
+                        fx.funs.insert(x);
+                        changed = true;
                     }
-                });
+                } else if lazy && !fx.thunks.contains(&x) && fx.eff(r) {
+                    fx.thunks.insert(x);
+                    changed = true;
+                }
             }
-            if globals.is_empty() && locals.is_empty() {
-                return Some(c);
+            if !changed {
+                return fx;
             }
-            c.globals.extend(globals);
-            c.locals.extend(locals);
         }
     }
 
-    /// Whether evaluating `e`, or calling the functions and forcing the
-    /// thunks it builds, may run a `catch`.
-    pub(crate) fn runs(&self, e: &Expr) -> bool {
-        let mut hit = false;
-        crate::opt::walk(e, &mut |s| {
-            hit |= match s {
-                Expr::Prim(PrimOp::Catch, ..) => true,
-                Expr::Global(g) => self.globals.contains(g),
-                Expr::Var(v) => self.locals.contains(&v.id),
-                // An unknown function run with the state token.
-                Expr::App(..) => {
-                    let (mut h, args) = s.collect_args();
-                    while let Expr::TyApp(x, _) | Expr::Cast(x, _) = h {
-                        h = x;
-                    }
-                    !matches!(h, Expr::Global(_) | Expr::Lam(..))
-                        && args.iter().any(|a| self.token(a))
-                }
-                _ => false,
-            };
-        });
-        hit
+    /// Whether evaluating `e` (to WHNF) may have an effect. The thunks and
+    /// closures it builds count when they are forced or called.
+    fn eff(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Var(x) => self.thunks.contains(&x.id),
+            // A top-level function is a value; another binding is
+            // evaluated (once).
+            Expr::Global(g) => !self.arity.contains_key(g) && self.globals.contains(g),
+            Expr::Lit(_) | Expr::Lam(..) | Expr::Panic(..) => false,
+            Expr::TyLam(_, _, x) | Expr::TyApp(x, _) | Expr::Cast(x, _) => self.eff(x),
+            Expr::Con(_, _, args) => args.iter().any(|a| self.eff(a)),
+            // `raise` is a failure; `raise_io` and `catch` (and `cleanup`,
+            // replaced before any analysis) are effects, which do not
+            // evaluate their arguments first.
+            Expr::Prim(PrimOp::Raise, ..) => false,
+            Expr::Prim(op, ..) if !op.evaluates_args() => true,
+            Expr::Prim(_, _, args) => args.iter().any(|a| self.eff(a)),
+            Expr::Extern(f, args) => !self.quiet.contains(f) || args.iter().any(|a| self.eff(a)),
+            Expr::App(..) => self.call(e),
+            Expr::Let(_, body) => self.eff(body),
+            Expr::LetStrict(_, r, body) => self.eff(r) || self.eff(body),
+            Expr::Case(s, _, _, alts) => self.eff(s) || alts.iter().any(|a| self.eff(&a.rhs)),
+        }
     }
 
+    /// [`Effects::eff`] of a call.
+    fn call(&self, e: &Expr) -> bool {
+        let (h, args) = e.collect_args();
+        let mut h = h;
+        while let Expr::TyApp(x, _) | Expr::Cast(x, _) = h {
+            h = x;
+        }
+        // An argument of an unboxed type is evaluated at the call.
+        if args.iter().any(|a| self.eff(a)) {
+            return true;
+        }
+        // What the arguments from `i` on are passed to is unknown: it may
+        // be an action, run with the state token.
+        let token = |i: usize| args.iter().skip(i).any(|a| self.token(a));
+        match h {
+            Expr::Global(g) => match self.arity.get(g) {
+                Some(&n) if args.len() >= n => self.globals.contains(g) || token(n),
+                // A partial application is a value.
+                Some(_) => false,
+                None => self.globals.contains(g) || token(0),
+            },
+            Expr::Var(x) => match self.local_arity.get(&x.id) {
+                Some(&n) if args.len() >= n => self.funs.contains(&x.id) || token(n),
+                Some(_) => false,
+                None => self.thunks.contains(&x.id) || token(0),
+            },
+            Expr::Lam(..) => {
+                let (n, body) = lambdas(h);
+                args.len() >= n && (self.eff(body) || token(n))
+            }
+            _ => self.eff(h) || token(0),
+        }
+    }
+
+    /// Whether `a` is the state token: a binder of type `Unit#` or `unit`.
     fn token(&self, a: &Expr) -> bool {
         match a {
             Expr::Lit(Lit::Unit) => true,
@@ -208,11 +348,65 @@ impl Catching {
     }
 }
 
+/// The local bindings in `e` with their values, lazy (`let`) or not
+/// (`let!`, which binds an evaluated value: only a function matters).
+fn local_binds<'e>(e: &'e Expr, out: &mut Vec<(u32, &'e Expr, bool)>) {
+    match e {
+        Expr::Var(_) | Expr::Global(_) | Expr::Lit(_) | Expr::Panic(..) => {}
+        Expr::Con(_, _, a) | Expr::Prim(_, _, a) | Expr::Extern(_, a) => {
+            a.iter().for_each(|x| local_binds(x, out))
+        }
+        Expr::App(f, a) => {
+            local_binds(f, out);
+            local_binds(a, out);
+        }
+        Expr::TyApp(x, _) | Expr::TyLam(_, _, x) | Expr::Cast(x, _) | Expr::Lam(_, x) => {
+            local_binds(x, out)
+        }
+        Expr::Let(Bind::NonRec(b, r), body) => {
+            out.push((b.id.id, r, true));
+            local_binds(r, out);
+            local_binds(body, out);
+        }
+        Expr::Let(Bind::Rec(bs), body) => {
+            for (b, r) in bs {
+                out.push((b.id.id, r, true));
+                local_binds(r, out);
+            }
+            local_binds(body, out);
+        }
+        Expr::LetStrict(b, r, body) => {
+            out.push((b.id.id, r, false));
+            local_binds(r, out);
+            local_binds(body, out);
+        }
+        Expr::Case(s, _, _, alts) => {
+            local_binds(s, out);
+            alts.iter().for_each(|a| local_binds(&a.rhs, out));
+        }
+    }
+}
+
+/// The number of leading `λ`s of a function value (behind `Λ`s and
+/// `cast`s) and its body.
+fn lambdas(e: &Expr) -> (usize, &Expr) {
+    let mut e = e;
+    while let Expr::TyLam(_, _, x) | Expr::Cast(x, _) = e {
+        e = x;
+    }
+    let mut n = 0;
+    while let Expr::Lam(_, body) = e {
+        n += 1;
+        e = body;
+    }
+    (n, e)
+}
+
 impl Analysis<'_> {
     /// Whether what follows the evaluation of `e` must not move before it
-    /// ([`Catching`]).
-    fn barrier(&self, e: &Expr) -> bool {
-        self.catching.as_ref().is_some_and(|c| c.runs(e))
+    /// ([`Effects`]).
+    pub(crate) fn barrier(&self, e: &Expr) -> bool {
+        self.effects.eff(e)
     }
 
     /// The operands `args`, evaluated in order (strict where `strict`).
@@ -239,6 +433,11 @@ impl Analysis<'_> {
             Expr::TyApp(x, _) | Expr::Cast(x, _) => self.expr(x),
             Expr::App(..) => {
                 let (h, args) = e.collect_args();
+                // What the callee evaluates comes after the effect of an
+                // argument evaluated at the call (of an unboxed type).
+                if args.iter().any(|a| self.barrier(a)) {
+                    return Some(HashSet::new());
+                }
                 let mut h = h;
                 while let Expr::TyApp(x, _) = h {
                     h = x;
@@ -328,10 +527,16 @@ impl Analysis<'_> {
 
 /// Strict parameters of every top-level function (greatest fixed point).
 pub(crate) fn strictness(p: &Program) -> HashMap<String, (usize, Vec<bool>)> {
+    analysis(p).strict
+}
+
+/// The analysis of `p`: its [`Effects`] and the strict parameters of its
+/// functions ([`strictness`]).
+pub(crate) fn analysis(p: &Program) -> Analysis<'_> {
     let mut a = Analysis {
         p,
         strict: HashMap::new(),
-        catching: Catching::of(p),
+        effects: Effects::of(p),
     };
     for b in &p.binds {
         let (_, xs, _) = split_fun(&b.expr);
@@ -361,7 +566,7 @@ pub(crate) fn strictness(p: &Program) -> HashMap<String, (usize, Vec<bool>)> {
             }
         }
         if !changed {
-            return a.strict;
+            return a;
         }
     }
 }
