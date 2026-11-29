@@ -658,6 +658,7 @@ impl Renamer {
                             ),
                         },
                         result: c.result.as_ref().map(|t| self.ty(t)),
+                        infix: c.infix,
                         span: c.span,
                     })
                     .collect();

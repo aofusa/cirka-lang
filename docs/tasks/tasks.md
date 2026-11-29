@@ -363,7 +363,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0004](bugs/BUG-0004-exhaustiveness-var-column.md) | 変数を含む列の網羅性検査が誤って W0610 を出す | done | minor | FEAT-0110 |
 | [BUG-0005](bugs/BUG-0005-pattern-failure-message.md) | パターン照合の失敗の実行時エラーが GHC の文言・位置と異なる | todo | minor | FEAT-0104 |
 | [BUG-0006](bugs/BUG-0006-lint-recursive-kind.md) | 関数型を介して自身を含むデータ型で Core Lint がスタックオーバーフローする | done | major | FEAT-0119 |
-| [BUG-0007](bugs/BUG-0007-derived-read-gaps.md) | 導出した Read が演算子のフィールド名と逆引用符の中置構築子を読めない | todo | minor | FEAT-0119 |
+| [BUG-0007](bugs/BUG-0007-derived-read-gaps.md) | 導出した Read が演算子のフィールド名と逆引用符の中置構築子を読めない | done | minor | FEAT-0119 |
 | [BUG-0008](bugs/BUG-0008-newtype-pattern-forces.md) | newtype の構築子パターンが値を評価してしまう | done | major | FEAT-0119 |
 | [BUG-0009](bugs/BUG-0009-strict-linear-tuple.md) | タプルの成分の線形専用値が正格に評価されない | done | major | FEAT-0123 |
 | [BUG-0010](bugs/BUG-0010-test-header-after-pragma.md) | テストのヘッダが `{-# LANGUAGE #-}` の後にあると読まれない | done | major | FEAT-0125 |

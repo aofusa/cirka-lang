@@ -190,6 +190,9 @@ pub struct ConDecl {
     /// GADT syntax: the result type of the signature (`T Int`). `None` in
     /// H98 syntax, where the result is `T params`.
     pub result: Option<Type>,
+    /// Declared in infix form (`Int :+ Int`, ``Int `MkFoo` Int``): derived
+    /// `Show` and `Read` use the infix form (Haskell 2010 §11.4).
+    pub infix: bool,
     pub span: Span,
 }
 

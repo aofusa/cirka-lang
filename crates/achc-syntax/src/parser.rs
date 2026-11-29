@@ -1244,13 +1244,14 @@ impl Parser {
         let start = self.span();
         let forall = self.forall_binders()?;
         let context = self.con_context()?;
-        let (name, fields) = self.con_body()?;
+        let (name, fields, infix) = self.con_body()?;
         Ok(ConDecl {
             name,
             forall,
             context,
             fields,
             result: None,
+            infix,
             span: start.to(self.prev_span()),
         })
     }
@@ -1475,21 +1476,22 @@ impl Parser {
                 context: context.clone(),
                 fields: fields.clone(),
                 result: Some(result.clone()),
+                infix: false,
                 span,
             })
             .collect())
     }
 
     /// A constructor after its `forall` and context: `C { .. }`, `C t ..`,
-    /// `(:+) t ..` or `t1 :+ t2`.
-    fn con_body(&mut self) -> PResult<(Ident, ConFields)> {
+    /// `(:+) t ..` or `t1 :+ t2`, and whether it is in infix form.
+    fn con_body(&mut self) -> PResult<(Ident, ConFields, bool)> {
         // Record syntax: `C { f1, f2 :: T, ... }`.
         if let Tok::ConId(None, _) = self.cur()
             && self.peek_real(1) == &Tok::LBrace
         {
             let name = self.conid()?;
             let fields = self.record_fields()?;
-            return Ok((name, ConFields::Record(fields)));
+            return Ok((name, ConFields::Record(fields), false));
         }
         // `(:+) a b` or `C a b`.
         let prefix_name = match self.cur() {
@@ -1553,13 +1555,14 @@ impl Parser {
                     span: op.span,
                 },
                 ConFields::Plain(vec![left, right]),
+                true,
             ));
         }
         let name = match (prefix_name, paren_op) {
             (Some(n), _) | (None, Some(n)) => n,
             _ => return self.expected("a constructor"),
         };
-        Ok((name, ConFields::Plain(items)))
+        Ok((name, ConFields::Plain(items), false))
     }
 
     /// `[context =>] head` for class, instance and data declarations.

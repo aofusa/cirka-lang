@@ -234,13 +234,16 @@ impl Tc {
                         (names.len(), Some(names))
                     }
                 };
-                // As in GHC, an operator declared in GADT syntax is infix
-                // only with a fixity declaration.
-                let infix = (is_op_name(&c.name.name)
-                    && arity == 2
-                    && fields.is_none()
-                    && (!dd.gadt_syntax || self.con_fixity.contains_key(&full)))
-                .then(|| self.con_fixity.get(&full).map(|f| f.1).unwrap_or(9));
+                // As in GHC, a constructor is shown and read infix when it is
+                // declared infix (`Int :+ Int`, ``Int `MkFoo` Int``, BUG-0007);
+                // in GADT syntax, an operator with a fixity declaration.
+                let declared_infix = if dd.gadt_syntax {
+                    is_op_name(&c.name.name) && self.con_fixity.contains_key(&full)
+                } else {
+                    c.infix
+                };
+                let infix = (declared_infix && arity == 2 && fields.is_none())
+                    .then(|| self.con_fixity.get(&full).map(|f| f.1).unwrap_or(9));
                 Con {
                     name: QName {
                         qual: Some(m.to_string()),
@@ -461,14 +464,12 @@ impl Tc {
             let body = if let Some(p) = c.infix {
                 let prec =
                     |g: &Gen, x: &str| g.app(g.var(sp_m), vec![g.int(p as u128 + 1), g.lvar(x)]);
-                let inner = seq(
-                    g,
-                    vec![
-                        prec(g, &xs[0]),
-                        sstr(g, &format!(" {name} ")),
-                        prec(g, &xs[1]),
-                    ],
-                );
+                let op = if is_op_name(name) {
+                    format!(" {name} ")
+                } else {
+                    format!(" `{name}` ")
+                };
+                let inner = seq(g, vec![prec(g, &xs[0]), sstr(g, &op), prec(g, &xs[1])]);
                 let cond = g.app(g.var(&gtq), vec![g.lvar(&d), g.int(p as u128)]);
                 g.app(g.var(&show_paren), vec![cond, inner])
             } else if c.arity == 0 {
@@ -547,9 +548,17 @@ impl Tc {
             };
             let mut xs = Vec::new();
             let paren_cond;
+            // An operator is one token; a name in backquotes is three, and
+            // an operator field name is read in parentheses (BUG-0007).
             if let Some(p) = c.infix {
                 xs.push(read_arg(g, &mut quals, &mut cur, p as u128 + 1));
-                lex_tok(g, &mut quals, &mut cur, &c.name.name);
+                if is_op_name(&c.name.name) {
+                    lex_tok(g, &mut quals, &mut cur, &c.name.name);
+                } else {
+                    lex_tok(g, &mut quals, &mut cur, "`");
+                    lex_tok(g, &mut quals, &mut cur, &c.name.name);
+                    lex_tok(g, &mut quals, &mut cur, "`");
+                }
                 xs.push(read_arg(g, &mut quals, &mut cur, p as u128 + 1));
                 paren_cond = g.app(g.var(&gtq), vec![g.lvar(&d), g.int(p as u128)]);
             } else {
@@ -566,7 +575,13 @@ impl Tc {
                         if i > 0 {
                             lex_tok(g, &mut quals, &mut cur, ",");
                         }
-                        lex_tok(g, &mut quals, &mut cur, f);
+                        if is_op_name(f) {
+                            lex_tok(g, &mut quals, &mut cur, "(");
+                            lex_tok(g, &mut quals, &mut cur, f);
+                            lex_tok(g, &mut quals, &mut cur, ")");
+                        } else {
+                            lex_tok(g, &mut quals, &mut cur, f);
+                        }
                         lex_tok(g, &mut quals, &mut cur, "=");
                         xs.push(read_arg(g, &mut quals, &mut cur, 0));
                     }

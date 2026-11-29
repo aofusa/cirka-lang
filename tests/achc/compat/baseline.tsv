@@ -97,7 +97,7 @@ ghc/deriving/drvrun-functor1	extension
 ghc/deriving/drvrun001	pass
 ghc/deriving/drvrun002	pass
 ghc/deriving/drvrun003	pass
-ghc/deriving/drvrun004	crash
+ghc/deriving/drvrun004	pass
 ghc/deriving/drvrun005	pass
 ghc/deriving/drvrun006	pass
 ghc/deriving/drvrun007	pass
@@ -109,7 +109,7 @@ ghc/deriving/drvrun013	pass
 ghc/deriving/drvrun014	pass
 ghc/deriving/drvrun015	pass
 ghc/deriving/drvrun017	extension
-ghc/deriving/drvrun018	crash
+ghc/deriving/drvrun018	pass
 ghc/deriving/drvrun019	type
 ghc/deriving/drvrun020	pass
 ghc/deriving/drvrun021	pass

@@ -1,0 +1,14 @@
+Hash {(#) = 3}
+Hash {(#) = 3}
+True
+3 `MkFoo` 5
+3 `MkFoo` 5
+3 `MkFoo` 5
+(Lit 1 `Plus` Lit 2) `Plus` Lit 3
+(Lit 1 `Plus` Lit 2) `Plus` Lit 3
+Lit 1 `Plus` (Lit 2 `Plus` Lit 3)
+((:+:) 1 2,3 :*: 4)
+((:+:) 1 2,3 :*: 4)
+Just (1 `MkFoo` 2)
+Just (1 `MkFoo` 2)
+(R {(<+>) = 1, name = "r"},R {(<+>) = 2, name = "s"})
