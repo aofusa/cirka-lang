@@ -77,6 +77,9 @@ fn run(src: &str) -> String {
     let mut results = Vec::new();
     for opt in [false, true] {
         let mut p = out.program.clone();
+        // What every build does before Core → MIR, at every level: no
+        // `cleanup` reaches MIR (06-ir.md §1.8).
+        c::opt::resolve_cleanups(&mut p).unwrap_or_else(|e| panic!("{}", e.message));
         if opt {
             c::opt::optimize(&mut p).unwrap_or_else(|e| panic!("{}", e.message));
         }

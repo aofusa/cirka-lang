@@ -1,0 +1,4 @@
+error[C0100]: Core Lint: in `no_token`: `raise_io` takes 2 arguments, got 1
+error[C0100]: Core Lint: in `bad_token`: argument 1 of `raise_io` has type Int#, expected Unit#
+error[C0100]: Core Lint: in `bad_handler`: argument 1 of `cleanup` has type (-> Any (-> Unit# Int)), expected (-> Any (-> Unit# Unit#))
+error[C0100]: Core Lint: in `unboxed`: `cleanup` needs a boxed type argument

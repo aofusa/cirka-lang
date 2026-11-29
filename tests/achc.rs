@@ -273,7 +273,11 @@ fn achc_mir() {
                 continue;
             }
         };
-        cirka_core::opt::dce_globals(&mut core);
+        // What every build does before Core → MIR (06-ir.md §1.8).
+        if let Err(e) = cirka_core::opt::resolve_cleanups(&mut core) {
+            failed.push(format!("{}: {}", c.name, e.message));
+            continue;
+        }
         let mut m = match cirka_mir::lower::lower_program(&core) {
             Ok(m) => m,
             Err(e) => {

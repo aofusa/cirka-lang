@@ -3600,3 +3600,50 @@ entry:
     let statics = p.static_vars(|c| m.fieldless(c));
     assert!(statics[0] && statics[1] && !statics[2], "{statics:?}");
 }
+
+// ---- FEAT-0145: `raise_io` and `cleanup` ----
+
+/// The MIR of `thrower`, whose body is `throw`.
+fn thrower_mir(throw: &str) -> String {
+    let src = format!(
+        "(data Int () (I# Int#))
+         (def thrower (-> Unit# Int) (lam ((w Unit#)) {throw}))
+         (def main Int# (case (thrower unit) (r Int) Int# ((I# v) v)))"
+    );
+    let core = cirka_core::parse_program(FileId(0), &src).unwrap();
+    assert!(cirka_core::lint::lint_program(&core).is_empty());
+    let m = lower::lower_program(&core).unwrap();
+    crate::print::print_function(&m, m.func("thrower").unwrap())
+}
+
+/// `raise_io` (06-ir.md §1.8) is the MIR `raise` that `raise` is: the
+/// state token is not passed on.
+#[test]
+fn raise_io_lowers_like_raise() {
+    let raise = thrower_mir("(prim raise (Int) (cast \"boom\" Any))");
+    assert!(raise.contains("raise "), "{raise}");
+    assert_eq!(
+        thrower_mir("(prim raise_io (Int) (cast \"boom\" Any) w)"),
+        raise
+    );
+}
+
+/// A `cleanup` that reaches Core → MIR is an internal error, reported
+/// without a panic: `opt::resolve_cleanups` replaces it first.
+#[test]
+fn cleanup_in_core_to_mir_is_an_internal_error() {
+    let src = "(data Int () (I# Int#))
+         (def main Int#
+           (case (prim cleanup (Int) (lam ((w Unit#)) (con I# () 1))
+                   (lam ((e Any) (w1 Unit#)) unit) unit)
+             (r Int) Int# ((I# v) v)))";
+    let mut core = cirka_core::parse_program(FileId(0), src).unwrap();
+    assert!(cirka_core::lint::lint_program(&core).is_empty());
+    let errs = lower::lower_program(&core).unwrap_err();
+    assert!(
+        errs.iter().any(|d| d.message.starts_with("ICE: `cleanup`")),
+        "{errs:?}"
+    );
+    assert_eq!(cirka_core::opt::resolve_cleanups(&mut core).unwrap(), 1);
+    assert!(lower::lower_program(&core).is_ok());
+}

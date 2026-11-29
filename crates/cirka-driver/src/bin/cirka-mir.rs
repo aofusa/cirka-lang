@@ -64,15 +64,17 @@ fn main() -> ExitCode {
     let mut sm = SourceMap::new();
     let fid = sm.add(file.clone(), text.clone());
     let parsed = if file.ends_with(".core") {
-        // Common Core input: Lint, lower to MIR, then always run Perceus.
+        // Common Core input: Lint, replace the `cleanup`s as every build
+        // does (06-ir.md §1.8), lower to MIR, then always run Perceus.
         perceus = true;
         cirka_core::parse_program(fid, &text)
             .map_err(|d| vec![d])
-            .and_then(|p| {
+            .and_then(|mut p| {
                 let errs = cirka_core::lint::lint_program(&p);
                 if !errs.is_empty() {
                     return Err(errs);
                 }
+                cirka_core::opt::resolve_cleanups(&mut p).map_err(|e| vec![e])?;
                 cirka_mir::lower::lower_program(&p)
             })
     } else {

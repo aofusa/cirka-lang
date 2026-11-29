@@ -1,8 +1,10 @@
 //! Core optimization passes (FEAT-0033, 06-ir.md §1.3).
 //!
-//! Pipeline: `uniquify` (every binder gets a program-wide unique id, which
-//! makes substitution capture-free) → `simplify` iterated to a fixed point
-//! (at most [`MAX_ITERS`] rounds) → `dce` (unreachable top-level bindings).
+//! Pipeline: `dce` (unreachable top-level bindings) → `resolve_cleanups`
+//! (which every build runs, also unoptimized) → `uniquify` (every binder
+//! gets a program-wide unique id, which makes substitution capture-free) →
+//! `simplify` iterated to a fixed point (at most [`MAX_ITERS`] rounds) → …
+//! → `dce`.
 //!
 //! The simplifier performs β-reduction (term and type), inlining of small
 //! non-recursive top-level functions at call sites, inlining of
@@ -94,6 +96,9 @@ pub fn optimize_with_stats(p: &mut Program) -> Result<Stats, Diagnostic> {
         removed_globals: dce_globals(p),
         ..Stats::default()
     };
+    // The analyses below must see the `catch` a `cleanup` becomes. (The
+    // pipeline has replaced them already, at every level.)
+    resolve_cleanups(p)?;
     let mut next = p.max_id() + 1;
     for b in &mut p.binds {
         b.expr = freshen(&b.expr, &mut next);
@@ -1213,6 +1218,76 @@ fn live_globals(p: &Program) -> Option<HashSet<String>> {
         live.insert(g);
     }
     Some(live)
+}
+
+/// Replaces every `cleanup (T) act h w` (06-ir.md §1.8, ADR-135) once the
+/// bindings `main` does not reach are gone ([`dce_globals`]):
+///
+/// ```text
+/// catch (T) act (λ(x : Any) (w' : Unit#). let! _ = h x w' in raise_io (T) x w') w
+/// ```
+///
+/// when the program still has a `catch`, and `let! w' = w in act w'`
+/// otherwise. A program without `catch` ends where an exception is raised
+/// (abort mode, 05-runtime.md §6.1): nothing would see what a cleanup did,
+/// and a `catch` made for it would make the whole program unwind. Every
+/// build runs this before the optimizations, whatever their level: no
+/// `cleanup` reaches MIR. Returns the number of `cleanup`s replaced.
+pub fn resolve_cleanups(p: &mut Program) -> Result<usize, Diagnostic> {
+    dce_globals(p);
+    let (mut catches, mut cleanups) = (false, false);
+    for b in &p.binds {
+        walk(&b.expr, &mut |e| match e {
+            Expr::Prim(PrimOp::Catch, ..) => catches = true,
+            Expr::Prim(PrimOp::Cleanup, ..) => cleanups = true,
+            _ => {}
+        });
+    }
+    if !cleanups {
+        return Ok(0);
+    }
+    let mut next = p.max_id() + 1;
+    let mut n = 0;
+    for b in &mut p.binds {
+        let e = std::mem::replace(&mut b.expr, Expr::Lit(Lit::Unit));
+        b.expr = resolve_cleanup(e, catches, &mut next, &mut n);
+    }
+    lint_all(p, "resolve-cleanups")?;
+    Ok(n)
+}
+
+/// [`resolve_cleanups`] in `e` (the inner `cleanup`s first). Each rewrite
+/// passes Lint when the `cleanup` did: `act` and `h` stay ω (in `catch`, or
+/// gone), and the token keeps a single use (a linear `w` stays valid).
+fn resolve_cleanup(e: Expr, catches: bool, next: &mut u32, n: &mut usize) -> Expr {
+    let e = map_children(e, &mut |c| resolve_cleanup(c, catches, next, n));
+    let Expr::Prim(PrimOp::Cleanup, ts, args) = e else {
+        return e;
+    };
+    // Lint rejects other shapes: lowering them to MIR reports the ICE.
+    let [act, h, w] = match <[Expr; 3]>::try_from(args) {
+        Ok(a) if ts.len() == 1 => a,
+        Ok(a) => return Expr::Prim(PrimOp::Cleanup, ts, a.into()),
+        Err(a) => return Expr::Prim(PrimOp::Cleanup, ts, a),
+    };
+    *n += 1;
+    let mut fresh = |name: &str, ty: Type| {
+        *next += 1;
+        Binder::new(Id::new(name, *next), Mult::Many, ty)
+    };
+    let w1 = fresh("w", Type::unit());
+    if !catches {
+        let run = Expr::app(act, [Expr::var(&w1.id)]);
+        return Expr::LetStrict(w1, Box::new(w), Box::new(run));
+    }
+    let x = fresh("exn", Type::Any);
+    let u = fresh("u", Type::unit());
+    let (xv, wv) = (Expr::var(&x.id), Expr::var(&w1.id));
+    let release = Expr::app(h, [xv.clone(), wv.clone()]);
+    let again = Expr::Prim(PrimOp::RaiseIO, ts.clone(), vec![xv, wv]);
+    let body = Expr::LetStrict(u, Box::new(release), Box::new(again));
+    let handler = Expr::Lam(x, Box::new(Expr::Lam(w1, Box::new(body))));
+    Expr::Prim(PrimOp::Catch, ts, vec![act, handler, w])
 }
 
 // ---------------------------------------------------------------------

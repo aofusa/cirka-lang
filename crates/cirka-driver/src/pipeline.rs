@@ -1,6 +1,7 @@
 //! The shared pipeline from common Core to an executable (01-architecture.md
-//! §1): Core Lint → Core optimizations → Core→MIR → Perceus → MIR verifier
-//! → LLVM IR → clang + runtime. Intermediate results go to `_build/`.
+//! §1): Core Lint → dead code and cleanups → Core optimizations → Core→MIR
+//! → Perceus → MIR verifier → LLVM IR → clang + runtime. Intermediate
+//! results go to `_build/`.
 
 use crate::Config;
 use crate::native::{NativeOptions, RuntimeKind, link_ir};
@@ -194,16 +195,18 @@ pub fn compile_core(
             return Err(errs);
         }
     }
+    // Every build, unoptimized ones too, drops the library code `main`
+    // never uses, then replaces each `cleanup` (MIR has none) by what the
+    // rest of the program needs (06-ir.md §1.8).
+    timed(opts, "Core cleanups", || {
+        cirka_core::opt::resolve_cleanups(&mut p)
+    })
+    .map_err(|e| vec![to_ice(e)])?;
     if opts.opt_level > 0 {
         timed(opts, "Core optimizations", || {
             cirka_core::opt::optimize(&mut p)
         })
         .map_err(|e| vec![to_ice(e)])?;
-    } else {
-        // Even unoptimized builds drop the library code `main` never uses.
-        timed(opts, "Core dead code", || {
-            cirka_core::opt::dce_globals(&mut p)
-        });
     }
     dump(opts, Stage::CoreOpt, name, || cirka_core::print_program(&p))?;
     let mut m = timed(opts, "Core to MIR", || cirka_mir::lower::lower_program(&p))?;

@@ -1,0 +1,100 @@
+; `cleanup` in a program with `catch` (FEAT-0145, 06-ir.md §1.8):
+; `resolve_cleanups` makes each one a `catch` that runs its release and
+; throws the exception again. A release runs only when its action throws,
+; gets the exception (it prints its own number, then the exception's), and
+; nested ones run innermost first; an exception thrown by a release
+; replaces the one in flight. The frames an exception leaves release what
+; they hold (the rest of the list in `total`): nothing leaks.
+(data Int () (I# Int#))
+(data List (a) (Nil) (Cons a (List a)))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#))
+    (let! (u Unit# (extern cirka_write_i64 n))
+      (extern cirka_write_char 10))))
+
+; check n = I# n, or raises I# n when n is negative.
+(def check (-> Int# Int)
+  (lam ((n Int#))
+    (case (prim lt n 0) (s Int#) Int
+      (0 (con I# () n))
+      (_ (prim raise (Int) (cast (con I# () n) Any))))))
+
+; The sum of `check` of the elements.
+(def total (-> (List Int) Int# Int#)
+  (lam ((xs (List Int)) (acc Int#))
+    (case xs (s (List Int)) Int#
+      ((Nil) acc)
+      ((Cons y ys)
+        (case y (t Int) Int#
+          ((I# v)
+            (case (check v) (c Int) Int#
+              ((I# w) (total ys (prim add acc w))))))))))
+
+; n, n-1, .., 1, with -bad for bad.
+(def list (-> Int# Int# (List Int))
+  (lam ((n Int#) (bad Int#))
+    (case n (s Int#) (List Int)
+      (0 (con Nil (Int)))
+      (_ (let ((x Int (case (prim eq n bad) (t Int#) Int
+                        (0 (con I# () n))
+                        (_ (con I# () (prim neg n))))))
+           (con Cons (Int) x (list (prim sub n 1) bad)))))))
+
+; act, released by `say k` and the number of the exception when it throws.
+(def guarded (-> Int# (-> Unit# Int) Unit# Int)
+  (lam ((k Int#) (act (-> Unit# Int)) (w Unit#))
+    (prim cleanup (Int) act
+      (lam ((e Any) (w1 Unit#))
+        (let! (u Unit# (say k))
+          (case (cast e Int) (s Int) Unit# ((I# v) (say v)))))
+      w)))
+
+; Runs the action: its number, or 1 and the number it threw.
+(def show (-> (-> Unit# Int) Unit# Unit#)
+  (lam ((act (-> Unit# Int)) (w Unit#))
+    (let! (r Int
+            (prim catch (Int) act
+              (lam ((e Any) (w2 Unit#))
+                (let! (u Unit# (say 1))
+                  (cast e Int)))
+              w))
+      (case r (s Int) Unit#
+        ((I# v) (say v))))))
+
+(def main Int#
+  ; The action returns 10: no release.
+  (let! (a Unit#
+          (show (lam ((w Unit#)) (guarded 90 (lam ((w1 Unit#)) (con I# () 10)) w)) unit))
+  ; It throws -2 (`raise_io`): the release (91 -2), then the catch (1 -2).
+  (let! (b Unit#
+          (show (lam ((w Unit#))
+                  (guarded 91
+                    (lam ((w1 Unit#)) (prim raise_io (Int) (cast (con I# () (prim neg 2)) Any) w1))
+                    w))
+                unit))
+  ; Nested: the inner release (93 -3), the outer (92 -3), then the catch.
+  (let! (c Unit#
+          (show (lam ((w Unit#))
+                  (guarded 92
+                    (lam ((w1 Unit#)) (guarded 93 (lam ((w2 Unit#)) (check (prim neg 3))) w1))
+                    w))
+                unit))
+  ; `check` raises while `total` holds the rest of the list (94 -3, 1 -3).
+  (let! (d Unit#
+          (show (lam ((w Unit#))
+                  (guarded 94 (lam ((w1 Unit#)) (con I# () (total (list 5 3) 0))) w))
+                unit))
+  ; The release prints 95 and throws 8: the catch gets 8 (1 8).
+  (let! (e Unit#
+          (show (lam ((w Unit#))
+                  (prim cleanup (Int) (lam ((w1 Unit#)) (check (prim neg 4)))
+                    (lam ((x Any) (w2 Unit#))
+                      (let! (u Unit# (say 95))
+                        (case (prim raise_io (Int) (cast (con I# () 8) Any) w2) (s Int) Unit#
+                          ((I# v) unit))))
+                    w))
+                unit))
+    0))))))

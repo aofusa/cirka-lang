@@ -1,0 +1,2 @@
+error[C0100]: Core Lint: in `act`: linear variable `h` is used more than once
+error[C0100]: Core Lint: in `release`: linear variable `h` is used more than once

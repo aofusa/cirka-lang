@@ -1,0 +1,30 @@
+; `cleanup` in a program without `catch` (FEAT-0145, 06-ir.md §1.8):
+; `resolve_cleanups` keeps only the action, since nothing could catch the
+; exception. The release (99) runs neither when the action returns (a
+; cleanup is not a `finally`) nor when it raises: the program ends where
+; the exception is raised (abort mode), printing it, with exit code 1.
+(data Int () (I# Int#))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#))
+    (let! (u Unit# (extern cirka_write_i64 n))
+      (extern cirka_write_char 10))))
+
+(def main Int#
+  (let! (a Unit# (say 1))
+  ; The action returns 2: no release.
+  (let! (r Int
+          (prim cleanup (Int) (lam ((w Unit#)) (con I# () 2))
+            (lam ((e Any) (w1 Unit#)) (say 99))
+            unit))
+  (let! (b Unit# (case r (s Int) Unit# ((I# v) (say v))))
+  ; The action throws: the program ends here, without the release.
+  (let! (r2 Int
+          (prim cleanup (Int)
+            (lam ((w Unit#)) (prim raise_io (Int) (cast "boom" Any) w))
+            (lam ((e Any) (w1 Unit#)) (say 99))
+            unit))
+  (let! (c Unit# (say 3))
+    0))))))

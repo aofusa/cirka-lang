@@ -140,6 +140,16 @@ pub enum PrimOp {
     /// raises `x`, applies `h : Any → Unit# → T` to `x` and `w`.
     Raise,
     Catch,
+    /// `raise_io (T) e w` (FEAT-0145): `raise` in IO, after the state token
+    /// `w` (GHC's `raiseIO#`, a precise exception). Lint takes it for a
+    /// divergence, as `raise`; the strictness analysis for an effect that
+    /// returns (GHC's `exnDiv`). MIR `raise` (the token is not passed).
+    RaiseIO,
+    /// `cleanup (T) act h w` (FEAT-0145): applies `act : Unit# → T` to `w`
+    /// and, when it raises `x`, applies `h : Any → Unit# → Unit#` to `x`
+    /// and `w`, then raises `x` again. `opt::resolve_cleanups` replaces it
+    /// before the optimizations: it never reaches MIR.
+    Cleanup,
 }
 
 /// The message of a `panic` that cannot happen (a branch proved
@@ -205,6 +215,8 @@ impl PrimOp {
         PrimOp::BytesSetFUnchecked,
         PrimOp::Raise,
         PrimOp::Catch,
+        PrimOp::RaiseIO,
+        PrimOp::Cleanup,
     ];
 
     pub fn name(self) -> &'static str {
@@ -267,6 +279,8 @@ impl PrimOp {
             BytesSetFUnchecked => "bytes_setf_unchecked",
             Raise => "raise",
             Catch => "catch",
+            RaiseIO => "raise_io",
+            Cleanup => "cleanup",
         }
     }
 
@@ -279,7 +293,7 @@ impl PrimOp {
         use PrimOp::*;
         match self {
             ArrayNew | ArrayLen | ArrayGet | ArraySet | ArrayUnique | ArraySetShared | PtrEq
-            | ArrayGetUnchecked | ArraySetUnchecked | Raise | Catch => 1,
+            | ArrayGetUnchecked | ArraySetUnchecked | Raise | Catch | RaiseIO | Cleanup => 1,
             _ => 0,
         }
     }
@@ -321,20 +335,31 @@ impl PrimOp {
             BytesResize => (vec![Type::bytes(), i()], Type::bytes()),
             PtrEq => (vec![elem.clone(), elem], i()),
             Raise => (vec![Type::Any], elem),
+            RaiseIO => (vec![Type::Any, Type::unit()], elem),
             Catch => {
                 let act = Type::fun(Mult::Many, Type::unit(), elem.clone());
                 let h = Type::fun(Mult::Many, Type::Any, act.clone());
+                (vec![act, h, Type::unit()], elem)
+            }
+            Cleanup => {
+                let act = Type::fun(Mult::Many, Type::unit(), elem.clone());
+                let release = Type::fun(Mult::Many, Type::unit(), Type::unit());
+                let h = Type::fun(Mult::Many, Type::Any, release);
                 (vec![act, h, Type::unit()], elem)
             }
         }
     }
 
     /// Whether the operation evaluates its arguments before it runs: all
-    /// but those of exceptions. `raise` throws its argument unevaluated,
-    /// and `catch` applies its closures inside, where what they raise
-    /// (also while being evaluated) is caught (06-ir.md §1.8).
+    /// but those of exceptions. `raise` and `raise_io` throw their
+    /// argument unevaluated, and `catch` and `cleanup` apply their closures
+    /// inside, where what they raise (also while being evaluated) is
+    /// caught (06-ir.md §1.8).
     pub fn evaluates_args(self) -> bool {
-        !matches!(self, PrimOp::Raise | PrimOp::Catch)
+        !matches!(
+            self,
+            PrimOp::Raise | PrimOp::RaiseIO | PrimOp::Catch | PrimOp::Cleanup
+        )
     }
 
     /// Operations with side effects or that may fail; never removed or
@@ -371,6 +396,8 @@ impl PrimOp {
                 | BytesSetFUnchecked
                 | Raise
                 | Catch
+                | RaiseIO
+                | Cleanup
         )
     }
 }

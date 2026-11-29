@@ -276,8 +276,12 @@ impl Analysis<'_> {
                     .unwrap_or_else(|| (Vec::new(), false));
                 self.operands(args.iter().zip(computes).map(|(a, st)| (a, st || newtype)))
             }
-            // `raise` diverges; `catch` evaluates its closures inside,
-            // where their exceptions are caught (06-ir.md §1.8).
+            // `raise` diverges. `raise_io` is an effect that returns
+            // (GHC's `exnDiv`): as a divergence, it would make strict what
+            // the other branches need, which would then be evaluated before
+            // the exception is thrown. `catch` (and `cleanup`, replaced
+            // before any analysis) evaluates its closures inside, where
+            // their exceptions are caught (06-ir.md §1.8).
             Expr::Prim(PrimOp::Raise, ..) => None,
             Expr::Prim(op, ..) if !op.evaluates_args() => Some(HashSet::new()),
             Expr::Prim(op, _, args) => self.operands(args.iter().enumerate().map(|(i, a)| {

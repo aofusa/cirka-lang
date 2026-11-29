@@ -71,6 +71,14 @@ fn core_lint_failures() {
     });
 }
 
+/// `p` as every build has it before Core → MIR, whatever the optimization
+/// level: without what `main` does not reach and with its `cleanup`s
+/// replaced (06-ir.md §1.8).
+fn resolved(mut p: cirka_core::Program) -> Result<cirka_core::Program, String> {
+    cirka_core::opt::resolve_cleanups(&mut p).map_err(|e| e.message)?;
+    Ok(p)
+}
+
 /// The exit code of a run test (`.exitcode`, 0 without one).
 fn expected_exit(c: &cirka_testkit::Case) -> i32 {
     std::fs::read_to_string(c.sibling("exitcode"))
@@ -79,9 +87,10 @@ fn expected_exit(c: &cirka_testkit::Case) -> i32 {
         .unwrap_or(0)
 }
 
-/// Core → MIR → Perceus for every program in tests/core/run: the MIR
-/// verifies, the interpreter prints `.stdout` without leaks, and native code
-/// (debug and release runtimes) agrees with the interpreter (FEAT-0031).
+/// Core → MIR → Perceus for every program in tests/core/run, unoptimized
+/// ([`resolved`] only): the MIR verifies, the interpreter prints `.stdout`
+/// without leaks, and native code (debug and release runtimes) agrees with
+/// the interpreter (FEAT-0031).
 /// A test with a `<name>.c` is linked with it (FEAT-0047); one the
 /// interpreter cannot run (`; skip-backend: interp`, C callbacks) is
 /// checked against `.stdout` natively only.
@@ -92,7 +101,7 @@ fn core_run() {
     let cfg = cirka_driver::Config::from_env();
     let cases = discover(&repo_root().join("tests/core/run"), &["core"]);
     run_suite("core-run", &cases, |c| {
-        let p = match parse(c) {
+        let p = match parse(c).and_then(resolved) {
             Ok(p) => p,
             Err(e) => return Outcome::Fail(e),
         };
@@ -170,7 +179,7 @@ fn core_run() {
 fn core_mir_roundtrip() {
     let cases = discover(&repo_root().join("tests/core/run"), &["core"]);
     run_suite("core-mir-roundtrip", &cases, |c| {
-        let p = match parse(c) {
+        let p = match parse(c).and_then(resolved) {
             Ok(p) => p,
             Err(e) => return Outcome::Fail(e),
         };
@@ -210,8 +219,9 @@ fn interp_core(
 
 /// The verified MIR of `p` after Core→MIR and Perceus.
 fn mir_of(p: &cirka_core::Program) -> Result<cirka_mir::Module, String> {
+    let p = resolved(p.clone())?;
     let mut m =
-        cirka_mir::lower::lower_program(p).map_err(|e| cirka_core::lint::render_errors(&e))?;
+        cirka_mir::lower::lower_program(&p).map_err(|e| cirka_core::lint::render_errors(&e))?;
     cirka_mir::perceus::run(&mut m);
     let errs = cirka_mir::verify::verify_module(&m);
     if !errs.is_empty() {

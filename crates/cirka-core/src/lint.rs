@@ -888,11 +888,13 @@ impl<'p> Linter<'p> {
                     self.expect(&format!("argument {i} of `{}`", op.name()), &t, p)?;
                     // The action and the handler of `catch` may run any
                     // number of times (the handler maybe never): they
-                    // cannot capture linear values (06-ir.md §1.8). That
-                    // they diverge (a handler that raises again) does not
-                    // make the `catch` diverge: it returns when the action
-                    // does.
-                    let ua = if *op == PrimOp::Catch && i < 2 {
+                    // cannot capture linear values (06-ir.md §1.8), nor
+                    // can those of `cleanup`, which become the closures of
+                    // a `catch` or are dropped (`opt::resolve_cleanups`).
+                    // That they diverge (a handler that raises again) does
+                    // not make the `catch` diverge: it returns when the
+                    // action does.
+                    let ua = if matches!(op, PrimOp::Catch | PrimOp::Cleanup) && i < 2 {
                         let mut ua = ua.scale(Mult::Many);
                         ua.bottom = false;
                         ua
@@ -901,8 +903,8 @@ impl<'p> Linter<'p> {
                     };
                     u = u.add(ua);
                 }
-                // `raise` diverges, as `panic` does.
-                if *op == PrimOp::Raise {
+                // `raise` and `raise_io` diverge, as `panic` does.
+                if matches!(op, PrimOp::Raise | PrimOp::RaiseIO) {
                     u = u.add(Usage::bottom());
                 }
                 Ok((r, u))

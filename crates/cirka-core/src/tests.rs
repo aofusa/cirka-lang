@@ -3116,3 +3116,151 @@ fn unrolls_loops_with_literal_bounds() {
     assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
     assert_eq!(st.unrolled, 10, "{st:?}");
 }
+
+// ---- FEAT-0145: `raise_io` and `cleanup` ----
+
+/// A linear handle and the function that consumes it, for the tests below.
+const HANDLE: &str = "(data Int () (I# Int#))
+     (data Handle () :linear (MkHandle Int#))
+     (def close (-> 1 Handle Int#) (lam ((h 1 Handle)) (case h (s 1 Handle) Int# ((MkHandle fd) fd))))\n";
+
+fn lint_text(src: &str) -> String {
+    lint::render_errors(&lint::lint_program(&parse_program(FileId(0), src).unwrap()))
+}
+
+/// `raise_io` diverges for Lint, as `raise` does (06-ir.md §1.2): a branch
+/// that throws need not consume a linear value, one that returns must.
+#[test]
+fn lint_takes_raise_io_for_a_divergence() {
+    let prog = |other: &str| {
+        format!(
+            "{HANDLE}(def f (-> Int# (-> 1 Handle (-> Unit# Int#)))
+               (lam ((k Int#) (h 1 Handle) (w Unit#))
+                 (case k (s Int#) Int#
+                   (0 (close h))
+                   (_ {other}))))
+             (def main Int# 0)"
+        )
+    };
+    let throw = "(case (prim raise_io (Int) (cast (con I# () 1) Any) w) (r Int) Int# ((I# v) v))";
+    assert_eq!(lint_text(&prog(throw)), "");
+    assert!(
+        lint_text(&prog("0")).contains("used differently"),
+        "{}",
+        lint_text(&prog("0"))
+    );
+}
+
+/// The program `guarded`/`main` around `act`: `guarded` runs `act` with a
+/// `cleanup` that says 99; `catcher` has a `catch`, which `main` reaches
+/// only when `act` names it.
+fn cleanup_program(act: &str) -> Program {
+    let src = format!(
+        "(data Int () (I# Int#))
+         (extern say (Int#) Unit#)
+         (def guarded (-> (-> Unit# Int) Unit# Int)
+           (lam ((act (-> Unit# Int)) (w Unit#))
+             (prim cleanup (Int) act (lam ((e Any) (w1 Unit#)) (extern say 99)) w)))
+         (def catcher (-> Unit# Int)
+           (lam ((w Unit#))
+             (prim catch (Int) (lam ((w1 Unit#)) (con I# () 1))
+               (lam ((e Any) (w2 Unit#)) (con I# () 0)) w)))
+         (def main Int# (case (guarded {act} unit) (r Int) Int# ((I# v) v)))"
+    );
+    let p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    p
+}
+
+/// `resolve_cleanups` (FEAT-0145, 06-ir.md §1.8) decides on what `main`
+/// reaches: with the `catch` of `catcher` live, the `cleanup` becomes a
+/// `catch` that releases and throws again; with `catcher` dead, which DCE
+/// removes first, it becomes the action alone and the release goes.
+#[test]
+fn resolve_cleanups_follows_the_catches_main_reaches() {
+    let mut p = cleanup_program("catcher");
+    assert_eq!(opt::resolve_cleanups(&mut p).unwrap(), 1);
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    let g = print::print_expr(&p.bind("guarded").unwrap().expr);
+    assert!(!g.contains("cleanup"), "{g}");
+    assert!(g.contains("(prim catch (Int) act"), "{g}");
+    assert!(g.contains("(extern say 99)"), "{g}");
+    assert!(g.contains("(prim raise_io (Int) exn"), "{g}");
+
+    let mut p = cleanup_program("(lam ((w Unit#)) (con I# () 2))");
+    assert_eq!(opt::resolve_cleanups(&mut p).unwrap(), 1);
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    assert!(p.bind("catcher").is_none(), "{}", print_program(&p));
+    let g = print::print_expr(&p.bind("guarded").unwrap().expr);
+    for gone in ["cleanup", "catch", "raise_io", "say"] {
+        assert!(!g.contains(gone), "{g}");
+    }
+    assert!(g.contains("(act w"), "{g}");
+}
+
+/// Nested `cleanup`s are all replaced, a linear token included (the
+/// action alone uses it once, through a strict binding), and `optimize`
+/// replaces them as well.
+#[test]
+fn resolve_cleanups_replaces_nested_ones_and_keeps_lint() {
+    let src = |token: &str| {
+        format!(
+            "(data Int () (I# Int#))
+             (extern say (Int#) Unit#)
+             (def twice (-> {token} Unit# Int)
+               (lam ((w {token} Unit#))
+                 (prim cleanup (Int)
+                   (lam ((w1 Unit#))
+                     (prim cleanup (Int) (lam ((w2 Unit#)) (con I# () 3))
+                       (lam ((e Any) (w3 Unit#)) (extern say 98)) w1))
+                   (lam ((e Any) (w4 Unit#)) (extern say 99)) w)))
+             (def main Int# (case (twice unit) (r Int) Int# ((I# v) v)))"
+        )
+    };
+    for token in ["", "1"] {
+        let mut p = parse_program(FileId(0), &src(token)).unwrap();
+        assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+        assert_eq!(opt::resolve_cleanups(&mut p).unwrap(), 2);
+        assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+        assert!(
+            !print_program(&p).contains("cleanup"),
+            "{}",
+            print_program(&p)
+        );
+        // Nothing is left to replace.
+        assert_eq!(opt::resolve_cleanups(&mut p).unwrap(), 0);
+    }
+    let mut p = parse_program(FileId(0), &src("")).unwrap();
+    opt::optimize(&mut p).unwrap();
+    assert!(
+        !print_program(&p).contains("cleanup"),
+        "{}",
+        print_program(&p)
+    );
+}
+
+/// `raise_io` returns for the strictness analysis (FEAT-0145, GHC's
+/// `exnDiv`): a function that throws with it on one path before it needs
+/// `x` on another is not strict in `x`, so `x` is not evaluated before the
+/// call; with `raise`, which diverges, it is.
+#[test]
+fn strictness_takes_raise_io_for_an_effect_that_returns() {
+    let strict_in_x = |throw: &str| {
+        let src = format!(
+            "(data Int () (I# Int#))
+             (def check (-> Int Int# Unit# Int)
+               (lam ((x Int) (m Int#) (w Unit#))
+                 (case m (k Int#) Int
+                   (0 {throw})
+                   (_ (case x (s Int) Int ((I# v) (con I# () (prim add v 1))))))))
+             (def main Int# 0)"
+        );
+        let p = parse_program(FileId(0), &src).unwrap();
+        assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+        ww::strictness(&p)["check"].1[0]
+    };
+    assert!(strict_in_x("(prim raise (Int) (cast (con I# () 7) Any))"));
+    assert!(!strict_in_x(
+        "(prim raise_io (Int) (cast (con I# () 7) Any) w)"
+    ));
+}

@@ -1119,7 +1119,9 @@ impl<'p> Lowerer<'p> {
                 self.whnf(fb, env, body)
             }
             Expr::Case(s, b, res, alts) => self.case(fb, env, s, b, res, alts, Mode::Value),
-            Expr::Prim(PrimOp::Raise, _, args) => self.raise(fb, env, args),
+            Expr::Prim(op @ (PrimOp::Raise | PrimOp::RaiseIO), _, args) => {
+                self.raise(fb, env, *op, args)
+            }
             Expr::Prim(PrimOp::Catch, ts, args) => self.catch(fb, env, ts, args),
             Expr::Prim(op, _, args) => self.prim(fb, env, *op, args),
             Expr::Extern(f, args) => {
@@ -1160,11 +1162,20 @@ impl<'p> Lowerer<'p> {
         }
     }
 
-    /// `raise (T) e` (06-ir.md §1.8): throws `e` unevaluated (MIR `raise`).
-    fn raise(&mut self, fb: &mut Fb, env: &mut Env, args: &[Expr]) -> Option<Operand> {
-        let [e] = args else {
-            self.error("ICE: `raise` takes one argument");
-            return None;
+    /// `raise (T) e` and `raise_io (T) e w` (06-ir.md §1.8): throws `e`
+    /// unevaluated (MIR `raise`). The token of `raise_io` is evaluated, as
+    /// every unboxed value, and then not used: both are the same in MIR.
+    fn raise(&mut self, fb: &mut Fb, env: &mut Env, op: PrimOp, args: &[Expr]) -> Option<Operand> {
+        let e = match (op, args) {
+            (PrimOp::Raise, [e]) => e,
+            (PrimOp::RaiseIO, [e, w]) => {
+                self.whnf(fb, env, w)?;
+                e
+            }
+            _ => {
+                self.error(format!("ICE: wrong arguments of `{}`", op.name()));
+                return None;
+            }
         };
         let x = self.lazy(fb, env, e)?;
         let x = self.as_var(fb, x);
@@ -1238,9 +1249,14 @@ impl<'p> Lowerer<'p> {
     fn prim(&mut self, fb: &mut Fb, env: &mut Env, op: PrimOp, args: &[Expr]) -> Option<Operand> {
         use ir::Prim as P;
         let mp = match op {
-            PrimOp::Raise => return self.raise(fb, env, args),
+            PrimOp::Raise | PrimOp::RaiseIO => return self.raise(fb, env, op, args),
             PrimOp::Catch => {
                 self.error("ICE: `catch` without its type argument");
+                return None;
+            }
+            PrimOp::Cleanup => {
+                // `opt::resolve_cleanups` replaces it first (06-ir.md §1.8).
+                self.error("ICE: `cleanup` reached Core → MIR (`resolve_cleanups` did not run)");
                 return None;
             }
             PrimOp::Add => P::Add,

@@ -1,0 +1,16 @@
+; The types of `raise_io` and `cleanup` (FEAT-0145, 06-ir.md §1.8):
+; `raise_io` takes the state token after the exception; the handler of
+; `cleanup` gives `Unit#` (it releases, and the exception is raised again),
+; not the type of the action as the handler of a `catch` does; the type
+; argument is boxed.
+(data Int () (I# Int#))
+(def no_token (-> Unit# Int) (lam ((w Unit#))
+  (prim raise_io (Int) (cast (con I# () 1) Any))))
+(def bad_token (-> Unit# Int) (lam ((w Unit#))
+  (prim raise_io (Int) (cast (con I# () 1) Any) 0)))
+(def bad_handler (-> Unit# Int) (lam ((w Unit#))
+  (prim cleanup (Int) (lam ((u Unit#)) (con I# () 1))
+    (lam ((e Any) (u2 Unit#)) (con I# () 0)) w)))
+(def unboxed (-> Unit# Int#) (lam ((w Unit#))
+  (prim cleanup (Int#) (lam ((u Unit#)) 1) (lam ((e Any) (u2 Unit#)) unit) w)))
+(def main Int# 0)

@@ -19,8 +19,8 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
 手順ごとに 1 コミット (テスト付き、`scripts/ci.sh` が通る)。
 
 - [x] 1. 設計: ADR-131〜135 と 14 §2.2・06 §1.8・05 §6.5・03 §3.1/§8・02・09・11 の更新、残りのチケット FEAT-0147〜0149
-- [ ] 2. Core の `raise_io`・`cleanup` と `opt::resolve_cleanups` (06 §1.8)。テスト: `tests/core/run` の raise_io・cleanup_abort・
-      cleanup_unwind、Lint と opt の単体テスト
+- [x] 2. Core の `raise_io`・`cleanup` と `opt::resolve_cleanups` (06 §1.8)。テスト: `tests/core/run` の raise_io・cleanup_abort・
+      cleanup_unwind・cleanup_uncaught、`tests/core/fail` の cleanup_linear・exception_prim_types、Lint と opt の単体テスト
 - [ ] 3. 効果の境 (`ww::Effects`、ADR-134)。テスト: effect_order.core と ww の単体テスト。ベンチの LLVM IR の前後の差分は
       docs/artifacts/feat0145/ (git 管理外)
 - [ ] 4. 捕まらなかった例外のフック (Core と MIR の欄・DCE・コード生成・ランタイム・インタプリタ・`cirka_report_error`・
@@ -76,6 +76,14 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
     表の文言そのものになる。
   - aCHC と CirkaLang はまだ `raise`・`catch` を使っていない (今フックが付くプログラムはない)。
   - `Int` の `div minBound (-1)` はコード生成が折り返した `minBound` を返す (GHC は `Overflow`。FEAT-0147)。
+- 手順 2 で確かめたこと:
+  - `resolve_cleanups` はパイプラインのほか `opt::optimize` も最初に呼ぶ (正格性解析が `cleanup` からできた `catch` を見るため。
+    パイプラインの後では何もしない)。Core を最適化せずに MIR にするテストの道 (tests/core.rs、tests/achc.rs の `achc_mir`、
+    achc-desugar の単体テストの `run`、`cirka-mir` コマンドの `.core`) も呼ぶ。
+  - 中止の様式の書き換えは `let! w' = w in act w'` (`act` の引数は ω なので、線形のトークンでも Lint を通る)。
+  - `raise_io.core` は、`raise_io` を解析で底にすると最適化した出力が変わる (`x` の 5 が 7 より先に出る) ことを確かめた。
+    worker/wrapper が引数の箱を外すのは正格なフィールドの箱 (`I# !Int#`、`ww::box_of`) だけなので、正格性の誤りを出力で
+    確かめるテスト (手順 3 の effect_order.core など) はそう宣言する。
 - 危険と未確定の点:
   - R1: 効果の境で IO の多いプログラム (cli-grep など) が遅くなりうる。`evaluated_params` と投機的な評価が抑えるはず。2 % を超えて遅く
     なったベンチは原因とともに記録し、呼ぶ関数の効果の前の正格性を使う改良を別のチケットにする。CirkaLang のベンチも測る。

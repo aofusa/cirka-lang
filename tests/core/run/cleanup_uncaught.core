@@ -1,0 +1,41 @@
+; A program with a `catch` unwinds (FEAT-0145, 06-ir.md §1.8): an
+; exception that nothing catches still runs the cleanups it leaves,
+; innermost first (98, then 99), and the list `main` holds is released;
+; then the runtime reports it. Exit code 1, and nothing leaks.
+(data Int () (I# Int#))
+(data List (a) (Nil) (Cons a (List a)))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#))
+    (let! (u Unit# (extern cirka_write_i64 n))
+      (extern cirka_write_char 10))))
+
+; The length of the list, raising at its end.
+(def len (-> (List Int) Int# Int)
+  (lam ((xs (List Int)) (n Int#))
+    (case xs (s (List Int)) Int
+      ((Nil) (panic "the end" Int))
+      ((Cons y ys) (case (len ys (prim add n 1)) (r Int) Int ((I# k) (con I# () (prim add k 1))))))))
+
+(def main Int#
+  (let! (a Unit# (say 1))
+  ; The `catch` that makes the program unwind: its action returns 2.
+  (let! (r Int
+          (prim catch (Int) (lam ((w Unit#)) (con I# () 2))
+            (lam ((e Any) (w1 Unit#)) (con I# () 0))
+            unit))
+  (let! (b Unit# (case r (s Int) Unit# ((I# v) (say v))))
+  (let! (xs (List Int) (con Cons (Int) (con I# () 1) (con Cons (Int) (con I# () 2) (con Nil (Int)))))
+  (let! (n Int
+          (prim cleanup (Int)
+            (lam ((w Unit#))
+              (prim cleanup (Int) (lam ((w1 Unit#)) (len xs 0))
+                (lam ((e Any) (w2 Unit#)) (say 98))
+                w))
+            (lam ((e Any) (w1 Unit#)) (say 99))
+            unit))
+    (case xs (s (List Int)) Int#
+      ((Nil) 0)
+      ((Cons y ys) (case n (t Int) Int# ((I# k) k))))))))))

@@ -1,0 +1,46 @@
+; `raise_io` (FEAT-0145, 06-ir.md §1.8) throws in IO. For the strictness
+; analysis it is an effect that returns, not a divergence: `check`, which
+; throws on one path before it needs `x` on another, is not strict in `x`.
+; Were it strict, worker/wrapper would evaluate `x` (which prints 5) where
+; `check` is called, before it throws 7. The optimized program must print
+; the same. `Int` is a box (a strict unboxed field), as in aCHC, so that
+; worker/wrapper would unbox a strict `x`. The counts come from
+; `cirka_argc` (0), which the optimizer does not know: the loop is not
+; unrolled away.
+(data Int () (I# (! Int#)))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+(extern cirka_argc () Int#)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#))
+    (let! (u Unit# (extern cirka_write_i64 n))
+      (extern cirka_write_char 10))))
+
+; After n rounds: throws 7 when m is 0, gives x + 1 otherwise.
+(def check (-> Int Int# Int# Unit# Int)
+  (lam ((x Int) (m Int#) (n Int#) (w Unit#))
+    (case n (k Int#) Int
+      (0 (case m (j Int#) Int
+           (0 (prim raise_io (Int) (cast (con I# () 7) Any) w))
+           (_ (case x (s Int) Int ((I# v) (con I# () (prim add v 1)))))))
+      (_ (check x m (prim sub n 1) w)))))
+
+; Runs `check`: prints its number, or the number it threw.
+(def run (-> Int Int# Int# Unit# Unit#)
+  (lam ((x Int) (m Int#) (n Int#) (w Unit#))
+    (let! (r Int
+            (prim catch (Int) (lam ((w1 Unit#)) (check x m n w1))
+              (lam ((e Any) (w2 Unit#)) (cast e Int))
+              w))
+      (case r (s Int) Unit# ((I# v) (say v))))))
+
+(def main Int#
+  (let! (z Int# (extern cirka_argc))
+  ; x prints 5 when it is evaluated.
+  (let ((x Int (let! (u Unit# (say 5)) (con I# () 5))))
+  ; 7, and x is not evaluated.
+  (let! (a Unit# (run x z (prim add z 3) unit))
+  ; 5 (x is evaluated), then 6.
+  (let! (b Unit# (run x (prim add z 1) (prim add z 3) unit))
+    0)))))
