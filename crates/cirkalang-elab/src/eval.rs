@@ -915,7 +915,9 @@ impl<'a> Ev<'a> {
                         Elim::App(a, i) => {
                             Term::App(Rc::new(t), Rc::new(self.rename(m, dom, cod, ren, a)?), *i)
                         }
-                        Elim::Case(..) => return Err(UnifyError::Meta),
+                        Elim::Case(env, c) => {
+                            Term::Case(Rc::new(self.rename_case(m, dom, cod, ren, t, env, c)?))
+                        }
                     };
                 }
                 t
@@ -977,6 +979,65 @@ impl<'a> Ev<'a> {
             Val::LType => Term::LType,
             Val::Lit(l) => Term::Lit(l.clone()),
             Val::Error => Term::Error,
+        })
+    }
+
+    /// [`Self::rename`] of a case stuck on the neutral `scrut` (a method
+    /// selected from a dictionary that is still a meta, `2 + 5` before the
+    /// `Add Int` instance is found, BUG-0026), as [`Self::quote_case`]
+    /// quotes it: each field of an alternative binds the next variable.
+    #[allow(clippy::too_many_arguments)]
+    fn rename_case(
+        &self,
+        m: MetaId,
+        dom: u32,
+        cod: u32,
+        ren: &HashMap<u32, u32>,
+        scrut: Term,
+        env: &Env,
+        c: &Case,
+    ) -> Result<Case, UnifyError> {
+        let ret = self.rename(m, dom, cod, ren, &self.eval(env, &c.ret))?;
+        let mut alts = Vec::new();
+        for a in &c.alts {
+            alts.push(match a {
+                Alt::Con {
+                    con, fields, body, ..
+                } => {
+                    let mut e = env.clone();
+                    let mut r = ren.clone();
+                    let mut fs = Vec::new();
+                    for (k, (x, mm, ty)) in fields.iter().enumerate() {
+                        let k = k as u32;
+                        let tv = self.eval(&e, ty);
+                        fs.push((x.clone(), *mm, self.rename(m, dom + k, cod + k, &r, &tv)?));
+                        e.push(Val::var(cod + k));
+                        r.insert(cod + k, dom + k);
+                    }
+                    let n = fields.len() as u32;
+                    let b = self.eval(&e, body);
+                    Alt::Con {
+                        con: *con,
+                        fields: fs,
+                        refine: Vec::new(),
+                        body: self.rename(m, dom + n, cod + n, &r, &b)?,
+                    }
+                }
+                Alt::Lit { lit, body } => Alt::Lit {
+                    lit: lit.clone(),
+                    body: self.rename(m, dom, cod, ren, &self.eval(env, body))?,
+                },
+            });
+        }
+        let default = match &c.default {
+            Some(d) => Some(self.rename(m, dom, cod, ren, &self.eval(env, d))?),
+            None => None,
+        };
+        Ok(Case {
+            scrut,
+            ret,
+            alts,
+            default,
         })
     }
 }

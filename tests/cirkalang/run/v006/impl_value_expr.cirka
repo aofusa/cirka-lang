@@ -1,0 +1,23 @@
+-- A type argument computed with an overloaded operation (`2 + 5`) is not
+-- evaluated yet when the instance is chosen, because the instance of `+`
+-- is found later: the instance's variable takes the stuck computation as
+-- it is, and the value is computed at run time (BUG-0026).
+data Tagged (n : Int) (a : Type) = MkTagged a
+
+trait Width a where
+  width : a -> Int
+
+impl {n : Int} -> Width (Tagged n a) where
+  width _ = n
+
+trait Name a where
+  name : a -> String
+
+impl Name (Tagged n a) where
+  name _ = "tagged"
+
+main : IO ()
+main = do
+  print (width (MkTagged True : Tagged (2 + 5) Bool))
+  print (width (MkTagged 'c' : Tagged (3 * 4 - 2) Char))
+  putStrLn (name (MkTagged True : Tagged (2 + 5) Bool))
