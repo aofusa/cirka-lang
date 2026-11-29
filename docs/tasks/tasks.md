@@ -21,7 +21,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | aCHC | H2 Haskell 実用化 (スコープ縮小版) | 10 / 10 |
 | aCHC | H3 所有権拡張 (.chs) | 9 / 9 |
 | aCHC | H4 FFI 拡張と評価 | 2 / 2 |
-| aCHC | H5 高度な型システム (CirkaLang v0.0.4 の後) | 0 / 6 |
+| aCHC | H5 高度な型システム (CirkaLang v0.0.4 の後) | 1 / 7 |
 | aCHC | H6 依存型と検証 (CirkaLang v0.0.4 の後) | 0 / 5 |
 | aCHC | H7 効果・能力・セッション型 (CirkaLang v0.0.7 の後) | 0 / 5 |
 | CirkaLang | CirkaLang v0.0.1 最小の正格言語・所有権・ネイティブ | 8 / 8 |
@@ -227,12 +227,13 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 
 | ID | タイトル | 状態 | 優先度 | 依存 |
 |---|---|---|---|---|
-| [FEAT-0140](features/FEAT-0140-hs-gadts.md) | GADTs と存在型 | in-progress | P1 | 0132, 0235 |
+| [FEAT-0140](features/FEAT-0140-hs-gadts.md) | GADTs と存在型 | done | P1 | 0132, 0235 |
 | [FEAT-0141](features/FEAT-0141-hs-type-families.md) | 型族 (TypeFamilies) | todo | P1 | 0140 |
 | [FEAT-0142](features/FEAT-0142-hs-datakinds-polykinds.md) | DataKinds・PolyKinds・型演算子 | todo | P1 | 0140 |
 | [FEAT-0143](features/FEAT-0143-hs-fundeps.md) | FunctionalDependencies と制約ソルバの改良 | todo | P1 | 0110 |
 | [FEAT-0144](features/FEAT-0144-hs-typelits.md) | 型レベル Nat / Symbol (GHC.TypeLits 互換) | todo | P1 | 0142, 0141 |
 | [FEAT-0145](features/FEAT-0145-hs-exceptions.md) | Control.Exception と例外の経路の Release (aCHC) | todo | P1 | 0040, 0140 |
+| [FEAT-0146](features/FEAT-0146-hs-gadt-limits.md) | GADT と存在型の制限の解消 | todo | P2 | 0140 |
 
 ### H6 依存型と検証 (CirkaLang v0.0.4 の後)
 

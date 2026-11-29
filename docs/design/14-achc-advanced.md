@@ -97,7 +97,7 @@ data Showable = forall a. Show a => MkShowable a
 
 **この版の制限 (E0624)**: vanilla でない newtype、vanilla でない構築子のレコード構文、高階の種や LType の存在型の変数、
 `->`・`⊸`・`%1 ->` 以外の多重度のフィールド、構築子の文脈の外の `~`。vanilla でない構築子を持つ型の `deriving` は E0615。
-型族・DataKinds などとの組み合わせは FEAT-0141 以降。
+型族・DataKinds などとの組み合わせは FEAT-0141 以降。これらの制限と、含意制約を遅延しないことによる E0620 の解消は FEAT-0146。
 
 ## 3. H6: 依存型と検証
 
