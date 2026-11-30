@@ -1,0 +1,21 @@
+; uncaught-hook: hook
+; A message of the runtime (a byte string) never reaches the hook
+; (FEAT-0145, 05-runtime.md §6.5): raised in a program that does not
+; unwind exceptions, it is printed as in a program without a hook, and the
+; exit code is 1. The program keeps its hook (it raises with `raise`),
+; which would print 99.
+(data Int () (I# Int#))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#))
+    (let! (u Unit# (extern cirka_write_i64 n))
+      (extern cirka_write_char 10))))
+
+(def hook (-> Any Int#)
+  (lam ((e Any)) (let! (u Unit# (say 99)) 0)))
+
+(def main Int#
+  (let! (u Unit# (say 1))
+    (case (prim raise (Int) (cast "a message" Any)) (r Int) Int# ((I# v) v))))

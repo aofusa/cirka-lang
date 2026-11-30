@@ -427,7 +427,10 @@ pub(crate) fn caf_roots() -> &'static [Obj] {
     &[]
 }
 
-fn exit_sequence(code: i32) -> ! {
+/// The end of the program with exit code `code`, as when `main` returns:
+/// with the leak check (`exit`, an exception that `cirka_raise_abort`
+/// reported).
+pub(crate) fn exit_sequence(code: i32) -> ! {
     finish(code, true)
 }
 

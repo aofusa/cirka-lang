@@ -25,9 +25,14 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
       docs/artifacts/feat0145/ (git 管理外)
   - [x] 手順 1〜3 の見直しの修正: `catch` のあるプログラムでは、プログラムの中のメモリへの書き込みを効果にする。テスト:
         effect_order_write.core と ww の単体テスト (外部関数の種類の形を含む)
-- [ ] 4. 捕まらなかった例外のフック (Core と MIR の欄・DCE・コード生成・ランタイム・インタプリタ・`cirka_report_error`・
+- [x] 4. 捕まらなかった例外のフック (Core と MIR の欄・DCE・コード生成・ランタイム・インタプリタ・`cirka_report_error`・
       `cirka_exception_is_message`。05 §6.5)。テスト: `.core` にフックを立てて両方で走らせる Rust のテスト、コード生成の assert、
       ランタイムの単体テスト (フックの有無・再入)
+  - テスト: `tests/core/hook` の 6 つ (中止とアンワインドの様式・メッセージ・入れ子・終了コード 0) を最適化の前後でインタプリタと
+    ネイティブで走らせる `core_uncaught_hook` と R4 の `uncaught_hook_leaves_what_exit_leaves` (tests/core.rs)、コード生成の
+    `uncaught_hook_entry_and_registration`、ランタイムの `report_with_and_without_a_hook` と R3 の
+    `the_hook_gets_a_new_stack_deep_in_one`、Core の DCE と Lint の単体テスト、MIR の検証器 (M0103) とインタプリタの
+    `uncaught_hook_is_verified_and_called`
 - [ ] 5. 例外の型の鍵 (`cirkaExceptionType`、E0625) と `Cirka.Base` の例外の中心、脱糖器の `$uncaught`。テスト: exc_throw・
       exc_uncaught_custom・exception_param (E0625)
 - [ ] 6. `Control.Exception` (ランタイムのメッセージの表、`alloca` などの後始末)。テスト: exc_catch・exc_bracket・exc_evaluate・
@@ -148,6 +153,33 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
   - exc_evaluate には見直しの g1 (`writeIORef r 1; print x`) と g3 (`writeIORef r 1; _ <- evaluate x`) の形を入れる (`catch` の中で
     `x` が失敗し、ハンドラの後の `readIORef r` が 1。GHC の `-O2` と同じ)。g2 (書き込みの後の裸の `seq`) は GHC の `-O2` が
     書き込みを失う (`-O0` とも違う) ので、GHC との差分テストにしない。
+- 手順 4 で確かめたこと (探査は docs/artifacts/feat0145/hook/、git 管理外):
+  - Core Lint にフックの規則 (型 `(-> Any Int#)` の λ のトップレベルの束縛) を足した (計画になかった)。各パスの後の Lint が、最適化で
+    フックの束縛の型や形が変わることを捕まえる。MIR の検証器は M0103 (引数が `ptr` 1 つ、結果が `i64`)。MIR の欄は計画の `FuncId`
+    ではなく関数の名前 (コールバックの `ExternKind::Callback` と同じ)。
+  - `cirka_exception_is_message` は、計画では `pure_extern` に入れるが入れない。`ww::PURE_EXTERNS` は `Int#`・`Double#` だけを取る
+    関数を投機的に評価するための一覧で、この関数は手順 3 で効果にしない一覧 (`QUIET_EXTERNS`) に入れた (06 §1.8 の「純粋」は
+    これで足りる)。外部関数の引数は MIR への変換で WHNF に評価されるので、値は評価済みで届く。ランタイムの `report` は投げた値
+    そのもので見分ける (サンクはフックに渡り、フックが評価して見分ける。インタプリタも同じ)。
+  - Perceus の借用の推論は、テストのフックの引数をすべて借用にした (入口が呼んだ後に drop する)。所有する場合の入口はコード生成の
+    単体テストで確かめた。
+  - R3 (確かめた。r3-probe.log): `CIRKA_STACK_SIZE=1M` で、`deep n` (1 段 約 32 バイト) が投げられる深さは約 32,000 段。投げた深さと
+    同じ深さだけフックが再帰するプログラムは、深さが限界の 10・40・60・75・90 % のどれでもフックが最後まで走った (60 % からは
+    合わせて 120〜180 % で、投げた位置のスタックではあふれる)。フックが限界の 120 % まで再帰すると、新しいスタックの上で
+    `stack overflow` (終了コード 2) と報告された (スタックの境界が新しいスタックを指す)。直し方は、残りが半分より少なければ新しい
+    スタックで呼ぶこと (05 §6.5、ADR-132)。いつも新しいスタックにしないのは、普通の場合の動きを変えないため。
+  - valgrind (確かめた。vgprobe2.log): スタックの 75 % を使う深さ (`deep 100000`) で投げ、フックが新しいスタックの上で 2,000 個を
+    確保して解放するプログラムは、memcheck (`CIRKA_ALLOC=system`) でエラー 0 (フックは自分の確保と例外をすべて解放した)。
+    valgrind は切り替えと戻りで `client switching stacks?` と警告するが、エラーには数えず、テストの `-q` では表示しない。
+    `scripts/memcheck.sh core_uncaught_hook` (tests/core/hook の 6 つ) も通る。
+  - R4 (確かめた): 中止の様式でフックが 0 を返すプログラム (abort_exit0.core、リークの検査あり) はリーク 0。100 段の各フレームが
+    リストのセルを持つ所で終わるプログラムは、フックで終わっても `cirka_exit 0` で終わっても、インタプリタの生存オブジェクト (200) と
+    debug ランタイムの `allocs - frees`・リークの報告が同じ。`report` は確保しない。
+  - 中止の様式でフックの中の `raise` で終わると、入口が借用していた最初の例外が残る (nested_abort。終了コード 1 なので数えない。
+    `exit` と同じ)。アンワインドの様式では入口の landing pad が drop するので、入れ子でもリーク 0 (nested_unwind)。
+  - フックのないプログラムの生成コードは変わらない: ベンチの 24 個を -O2 で作り、最適化した Core と LLVM IR が手順 1〜3 の見直しの
+    修正の出力とすべて一致した (compare.log。array-sort の `plain.hs` は前と同じく `Control.Monad.ST` がなくてコンパイルできない)。
+    aCHC と CirkaLang はまだフックを立てないので、フックの付くプログラムはまだない。
 - 危険と未確定の点:
   - R1: 効果の境で IO の多いプログラム (cli-grep など) が遅くなりうる。`evaluated_params` と投機的な評価が抑えるはず。2 % を超えて遅く
     なったベンチは原因とともに記録し、呼ぶ関数の効果の前の正格性を使う改良を別のチケットにする。CirkaLang のベンチも測る。
@@ -159,8 +191,10 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
     費用の計測で、`catch` のあるプログラムの形も確かめる。
   - R2: E0625 は GHC が受け付ける型引数付きの例外を拒む (まれ。FEAT-0149)。
   - R3: 中止の様式ではフックが投げた位置の深いスタックで走るので、スタックの限界の近くで投げるとフックの中であふれうる。
+    手順 4: 確かめて、新しいスタックで直した (上のメモ)。
   - R4: 中止の様式で深い所から投げた `ExitSuccess` は、今の `cirka_exit` と同じ生存集合を残さなければならない (diff/exit_success_when の
-    リークの検査)。フックの確保は返る前に解放されていること。
+    リークの検査)。フックの確保は返る前に解放されていること。手順 4: Core のプログラムで確かめた (上のメモ)。手順 8 で
+    exit_success_when の形を確かめる。
   - R5: 守りの `catch` の `h` は例外の経路でだけ作るので、正常な経路の参照の数は変わらないはず。可変の借用のループの形で確かめる。
   - R6: メッセージの表は文言で型を決める (利用者の `errorWithoutStackTrace "divide by zero"` は `DivideByZero`。02 §10)。
   - R7: `cirkaCast` の型推論が、スコープ付きの型変数なしで代理の型を `Maybe e` に結び付けられるか (型検査を通して確かめる)。

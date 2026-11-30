@@ -1190,34 +1190,69 @@ fn components(succ: &[Vec<usize>], set: &[usize]) -> Vec<Vec<usize>> {
 }
 
 /// Removes top-level bindings unreachable from `main` (when there is one)
-/// and from the handlers of callbacks.
+/// and from the handlers of callbacks. The uncaught-exception hook goes
+/// too, with its field, when nothing they reach raises a value
+/// ([`live_globals`]).
 pub fn dce_globals(p: &mut Program) -> usize {
     let Some(live) = live_globals(p) else {
         return 0;
     };
+    // Every exception the program may raise is a message of the runtime,
+    // which the runtime reports itself: no hook is registered, and the
+    // code is that of a program without one (05-runtime.md §6.5).
+    if p.uncaught_hook.as_ref().is_some_and(|h| !live.contains(h)) {
+        p.uncaught_hook = None;
+    }
     let before = p.binds.len();
     p.binds.retain(|b| live.contains(&b.name));
     before - p.binds.len()
 }
 
 /// The top-level bindings that `main` and the callback handlers reach;
-/// `None` without `main`.
+/// `None` without `main`. When one of them raises a value (`raise`,
+/// `raise_io`, which may be one of the frontend's), the uncaught-exception
+/// hook (`Program::uncaught_hook`, 06-ir.md §1.8) and what it reaches are
+/// live as well: the runtime calls it, and no binding names it. A program
+/// whose failures are all messages of the runtime (`panic`, `error` through
+/// `cirka_panic_bytes`, runtime errors) keeps no hook.
 fn live_globals(p: &Program) -> Option<HashSet<String>> {
     p.bind("main")?;
     let index: HashMap<&str, &TopBind> = p.binds.iter().map(|b| (b.name.as_str(), b)).collect();
     let mut live: HashSet<String> = HashSet::new();
-    let mut stack = vec!["main".to_string()];
-    stack.extend(p.callback_handlers().map(str::to_string));
-    while let Some(g) = stack.pop() {
+    let mut roots = vec!["main".to_string()];
+    roots.extend(p.callback_handlers().map(str::to_string));
+    reach(&index, roots, &mut live);
+    if let Some(h) = &p.uncaught_hook
+        && !live.contains(h)
+        && live
+            .iter()
+            .any(|g| index.get(g.as_str()).is_some_and(|b| raises(&b.expr)))
+    {
+        reach(&index, vec![h.clone()], &mut live);
+    }
+    Some(live)
+}
+
+/// Adds to `live` the bindings that `roots` name and those they reach.
+fn reach(index: &HashMap<&str, &TopBind>, mut roots: Vec<String>, live: &mut HashSet<String>) {
+    while let Some(g) = roots.pop() {
         if live.contains(&g) {
             continue;
         }
         if let Some(b) = index.get(g.as_str()) {
-            globals_in(&b.expr, &mut stack);
+            globals_in(&b.expr, &mut roots);
         }
         live.insert(g);
     }
-    Some(live)
+}
+
+/// Whether `e` raises a value (`raise`, `raise_io`).
+fn raises(e: &Expr) -> bool {
+    let mut found = false;
+    walk(e, &mut |x| {
+        found |= matches!(x, Expr::Prim(PrimOp::Raise | PrimOp::RaiseIO, ..));
+    });
+    found
 }
 
 /// Replaces every `cleanup (T) act h w` (06-ir.md §1.8, ADR-135) once the

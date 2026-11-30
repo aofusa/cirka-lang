@@ -697,6 +697,13 @@ pub struct Program {
     /// by the interpreter, 08-ffi.md §7.3). Set by the frontend; not part
     /// of the text form.
     pub libs: Vec<String>,
+    /// The top-level function `(-> Any Int#)` that reports an exception
+    /// no handler caught, when it is not a message of the runtime, and
+    /// returns the exit code (05-runtime.md §6.5, ADR-132). The runtime
+    /// calls it, so no Core call shows its argument. Dead code elimination
+    /// keeps it only while what `main` reaches can raise. Set by the
+    /// frontend; not part of the text form.
+    pub uncaught_hook: Option<String>,
 }
 
 impl Program {

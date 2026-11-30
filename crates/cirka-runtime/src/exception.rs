@@ -13,11 +13,15 @@
 //!
 //! A program without `catch` does not unwind (it is not told to,
 //! `cirka_exception_enable`): an error ends it where it happens.
+//!
+//! An exception nothing caught that is not a message of the runtime goes
+//! to the program's uncaught-exception hook, which reports it and gives
+//! the exit code (`cirka_exception_hook`, 05-runtime.md §6.5).
 
 use crate::object::*;
-use crate::{io, tls};
+use crate::{io, sys, tls};
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 /// The exception header of the unwinder (`struct _Unwind_Exception`).
 #[repr(C, align(16))]
@@ -41,6 +45,10 @@ pub struct ExcState {
     /// The exception a runtime function reports to the generated code that
     /// called it (owned; null when none): §6.2 of 05-runtime.md.
     pub pending: Obj,
+    /// Whether the uncaught-exception hook runs on this thread: what it
+    /// raises and does not catch is reported as in a program without a
+    /// hook (05-runtime.md §6.5).
+    pub in_hook: bool,
 }
 
 /// The class of this runtime's exceptions.
@@ -63,6 +71,67 @@ pub fn unwinding() -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn cirka_exception_enable() {
     UNWINDING.store(true, Ordering::Relaxed);
+}
+
+/// The uncaught-exception hook: the generated `@cirka.uncaught_hook`,
+/// which calls the program's hook with an exception (owned) and returns
+/// the exit code.
+pub type Hook = unsafe extern "C" fn(Obj) -> i64;
+
+/// The program's [`Hook`] (null without one): set by the generated
+/// `cirka_main` first, before any other thread exists.
+static HOOK: AtomicPtr<()> = AtomicPtr::new(core::ptr::null_mut());
+
+/// Registers the uncaught-exception hook (05-runtime.md §6.5). The
+/// generated `cirka_main` of a program that has one calls it first; a
+/// program whose exceptions are all messages of the runtime has none.
+#[unsafe(no_mangle)]
+pub extern "C" fn cirka_exception_hook(hook: Hook) {
+    HOOK.store(hook as *mut (), Ordering::Release);
+}
+
+/// The registered hook.
+fn hook() -> Option<Hook> {
+    let h = HOOK.load(Ordering::Acquire);
+    // SAFETY: a non-null value is a `Hook` that `cirka_exception_hook`
+    // stored.
+    (!h.is_null()).then(|| unsafe { core::mem::transmute::<*mut (), Hook>(h) })
+}
+
+/// Whether the exception `v` is a message of the runtime: a byte string
+/// (05-runtime.md §6.5).
+///
+/// # Safety
+/// `v` must be a live object or null.
+unsafe fn is_message(v: Obj) -> bool {
+    // SAFETY: guaranteed by the caller.
+    !v.is_null() && unsafe { (*v).kind } == BYTES
+}
+
+/// `(extern cirka_exception_is_message (Any) Int#)`: 1 when the exception
+/// `v` (borrowed, evaluated) is a message of the runtime, else 0. Pure
+/// (06-ir.md §1.8): a frontend tells its own exceptions from the
+/// runtime's with it.
+///
+/// # Safety
+/// `v` must be a live object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cirka_exception_is_message(v: Obj) -> i64 {
+    // SAFETY: guaranteed by the caller.
+    unsafe { is_message(v) as i64 }
+}
+
+/// `(extern cirka_report_error (Bytes) Unit#)`: prints `<prog>: <msg>`
+/// (`msg` borrowed) to stderr, after what was written to stdout, as the
+/// runtime reports its own errors. The hook of a frontend reports with it
+/// (05-runtime.md §6.5).
+///
+/// # Safety
+/// `msg` must be a live BYTES object.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cirka_report_error(msg: Obj) {
+    // SAFETY: guaranteed by the caller.
+    crate::start::report_error(unsafe { io::bytes_of(msg) });
 }
 
 /// This thread's exception state.
@@ -210,15 +279,15 @@ pub extern "C" fn cirka_exception_take_pending() -> Obj {
     }
 }
 
-/// Prints the message of an exception nothing caught: `<prog>: <bytes>`
-/// for a byte string, else `<prog>: uncaught exception`.
+/// Prints the message of an exception as the runtime reports it:
+/// `<prog>: <bytes>` for a byte string, else `<prog>: uncaught exception`.
 ///
 /// # Safety
-/// `v` must be a live object.
-unsafe fn report(v: Obj) {
+/// `v` must be a live object or null.
+unsafe fn print_message(v: Obj) {
     // SAFETY: guaranteed by the caller.
     unsafe {
-        if !v.is_null() && (*v).kind == BYTES {
+        if is_message(v) {
             crate::start::report_error(io::bytes_of(v));
         } else {
             crate::start::report_error(b"uncaught exception");
@@ -226,50 +295,187 @@ unsafe fn report(v: Obj) {
     }
 }
 
+/// Reports the exception `v` (owned) that nothing caught and returns the
+/// exit code (05-runtime.md §6.5). A value that is not a message of the
+/// runtime goes to the uncaught-exception hook, which consumes it, and
+/// the code is its result. Otherwise (a message, no hook, or a value
+/// raised by the hook itself) the message is printed (`print_message`),
+/// `v` is dropped and the code is 1. Allocates nothing: an exception
+/// raised deep in a program that does not unwind exceptions leaves the
+/// objects `exit` would leave there (risk R4 of FEAT-0145).
+///
+/// # Safety
+/// `v` must be a live object owned by the caller, or null.
+unsafe fn report(v: Obj) -> i32 {
+    let e = state();
+    // SAFETY: guaranteed by the caller; this thread's state.
+    unsafe {
+        if let Some(h) = hook()
+            && !is_message(v)
+            && !(*e).in_hook
+        {
+            (*e).in_hook = true;
+            let code = call_hook(h, v);
+            (*e).in_hook = false;
+            return code as i32;
+        }
+        print_message(v);
+        if !v.is_null() {
+            cirka_drop(v);
+        }
+    }
+    1
+}
+
+/// The size of the guard below a stack of [`call_hook`] (as below the
+/// stacks of the runtime's threads).
+const HOOK_GUARD: usize = 1 << 16;
+
+/// Calls the hook `h` with `v` (owned) and returns its result. In a
+/// program that does not unwind exceptions, the hook runs where the
+/// exception was raised, maybe deep in a recursion (05-runtime.md §6.5):
+/// when less than half of the thread's stack is left, the hook runs on a
+/// new stack of the thread's size (reserved, not committed), with a guard
+/// below it, so that it has at least what it would have on a thread of
+/// its own, and a raise near the end of the stack still reports its
+/// exception instead of a stack overflow (risk R3 of FEAT-0145). If the
+/// memory cannot be mapped, it runs where it is.
+///
+/// # Safety
+/// `h` must be a [`Hook`] of the program; `v` as for [`report`].
+unsafe fn call_hook(h: Hook, v: Obj) -> i64 {
+    let here = 0u8;
+    let sp = core::ptr::addr_of!(here) as usize;
+    let t = tls::tls();
+    // SAFETY: this thread's block.
+    let (lo, hi) = unsafe { ((*t).stack_lo, (*t).stack_hi) };
+    let size = hi.saturating_sub(lo);
+    // Unknown bounds (a thread the runtime did not start), or at least
+    // half of the stack left. Anywhere else (deeper, or on a stack that is
+    // not the thread's), a new stack.
+    if lo == 0 || (lo < sp && sp <= hi && sp - lo >= size / 2) {
+        // SAFETY: guaranteed by the caller.
+        return unsafe { h(v) };
+    }
+    // SAFETY: a new private mapping, owned here until it is unmapped; the
+    // thread's stack bounds name it while the hook runs on it (for the
+    // report of a stack overflow, `start::on_segv`).
+    unsafe {
+        let len = HOOK_GUARD + size;
+        let mem = sys::mmap(
+            core::ptr::null_mut(),
+            len,
+            sys::PROT_READ | sys::PROT_WRITE,
+            sys::MAP_PRIVATE | sys::MAP_ANONYMOUS | sys::MAP_NORESERVE,
+            -1,
+            0,
+        );
+        if mem == sys::MAP_FAILED {
+            return h(v);
+        }
+        if sys::mprotect(mem, HOOK_GUARD, sys::PROT_NONE) != 0 {
+            sys::munmap(mem, len);
+            return h(v);
+        }
+        let base = mem as usize + HOOK_GUARD;
+        (*t).stack_lo = base;
+        (*t).stack_hi = base + size;
+        let r = call_on_stack(h, v, (base + size) & !15);
+        (*t).stack_lo = lo;
+        (*t).stack_hi = hi;
+        sys::munmap(mem, len);
+        r
+    }
+}
+
+/// Calls `f(arg)` with the stack pointer at `top`, and returns its
+/// result.
+///
+/// # Safety
+/// `top` must be 16-byte aligned, the end of writable memory with room for
+/// what `f` uses; `f` must return normally (it does not unwind: the frames
+/// of the new stack end with it).
+unsafe fn call_on_stack(f: Hook, arg: Obj, top: usize) -> i64 {
+    let r: i64;
+    // SAFETY: guaranteed by the caller. The old stack pointer stays in r12,
+    // which `f` preserves (the C calling convention, as every register
+    // the block does not declare clobbered), and is restored before the
+    // block ends; the call is aligned as the convention wants (`top`).
+    unsafe {
+        core::arch::asm!(
+            "mov r12, rsp",
+            "mov rsp, {top}",
+            "call {f}",
+            "mov rsp, r12",
+            top = in(reg) top,
+            f = in(reg) f,
+            in("rdi") arg,
+            out("r12") _,
+            lateout("rax") r,
+            clobber_abi("C"),
+        );
+    }
+    r
+}
+
 /// An exception nothing caught reached `cirka_main` (every frame dropped
-/// what it held): prints its message and drops it. `cirka_main` returns
-/// the result, 1, as the exit code (05-runtime.md §6.3).
+/// what it held): reports it (`report`). `cirka_main` returns the result,
+/// 1 for a message, as the exit code (05-runtime.md §6.3).
 ///
 /// # Safety
 /// As for `cirka_exception_take`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cirka_uncaught(ue: *mut UnwindException) -> i64 {
     // SAFETY: guaranteed by the caller.
-    unsafe {
-        let v = cirka_exception_take(ue);
-        report(v);
-        cirka_drop(v);
-    }
-    1
+    unsafe { report(cirka_exception_take(ue)) as i64 }
 }
 
 /// An exception nothing caught reached the entry of a thread, a callback
 /// of the event loop or a job of the pool (`cirka_call_1`), or a callback
-/// from C: prints its message and ends the process with exit code 1. Other
-/// threads may still hold objects, so there is no leak check.
+/// from C: reports it (`report`) and ends the process with the exit code.
+/// Other threads may still hold objects, so there is no leak check.
 ///
 /// # Safety
 /// As for `cirka_exception_take`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cirka_uncaught_exit(ue: *mut UnwindException) -> ! {
     // SAFETY: guaranteed by the caller.
-    unsafe { report(cirka_exception_take(ue)) };
-    crate::start::exit_unchecked(1)
+    let code = unsafe { report(cirka_exception_take(ue)) };
+    crate::start::exit_unchecked(code)
 }
 
-/// `raise x` in a program that does not unwind exceptions: prints the
-/// message and ends the program, after dropping `x` (05-runtime.md §6.1).
+/// An exception the uncaught-exception hook raised and did not catch, in
+/// a program that unwinds exceptions (the landing pad of the generated
+/// `@cirka.uncaught_hook`): printed as in a program without a hook
+/// (`print_message`) and dropped; the hook's result is 1 (05-runtime.md
+/// §6.5).
+///
+/// # Safety
+/// As for `cirka_exception_take`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cirka_uncaught_nested(ue: *mut UnwindException) -> i64 {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let v = cirka_exception_take(ue);
+        print_message(v);
+        if !v.is_null() {
+            cirka_drop(v);
+        }
+    }
+    1
+}
+
+/// `raise x` in a program that does not unwind exceptions: reports `x`
+/// (`report`, which consumes it) where it was raised, and ends the program
+/// with the exit code, as `exit` (05-runtime.md §6.1, 6.5).
 ///
 /// # Safety
 /// `v` must be a live object owned by the caller.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cirka_raise_abort(v: Obj) -> ! {
     // SAFETY: guaranteed by the caller.
-    unsafe {
-        report(v);
-        cirka_drop(v);
-    }
-    crate::start::exit_after_error()
+    let code = unsafe { report(v) };
+    crate::start::exit_sequence(code)
 }
 
 /// `_Unwind_RaiseException` returned: no frame catches the exception, or
@@ -537,6 +743,7 @@ pub unsafe extern "C" fn cirka_personality(
 mod tests {
     use super::*;
     use crate::start::cirka_force;
+    use core::sync::atomic::AtomicUsize;
 
     unsafe fn con(v: usize) -> Obj {
         // SAFETY: a fresh object of one unboxed field.
@@ -722,6 +929,180 @@ mod tests {
             assert!(cirka_exception_pending().is_null());
             cirka_drop(v);
         }
+    }
+
+    /// The calls of [`counting_hook`] and what it saw.
+    static HOOK_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static HOOK_FLAG: AtomicUsize = AtomicUsize::new(0);
+    static HOOK_NESTED: AtomicUsize = AtomicUsize::new(0);
+
+    /// A hook that reports a value of its own while it runs (as an
+    /// exception it raised and did not catch), consumes its argument and
+    /// returns the number in it. It records what it saw (a panic could not
+    /// leave a C function).
+    unsafe extern "C" fn counting_hook(v: Obj) -> i64 {
+        HOOK_CALLS.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: this thread's state; objects of the test.
+        unsafe {
+            HOOK_FLAG.store((*state()).in_hook as usize, Ordering::Relaxed);
+            HOOK_NESTED.store(report(con(9)) as usize, Ordering::Relaxed);
+            let n = *word(v, 0) as i64;
+            cirka_drop(v);
+            n
+        }
+    }
+
+    /// Without a hook, `report` prints the message of every exception, and
+    /// the code is 1; with one, a value that is not a message goes to the
+    /// hook, whose result is the code, and a message does not. What the
+    /// hook raises is reported without it (the re-entrancy flag). The
+    /// value is consumed either way (05-runtime.md §6.5).
+    #[test]
+    fn report_with_and_without_a_hook() {
+        let _g = crate::test_lock();
+        let before = live();
+        // SAFETY: objects of this test, each reference consumed once; the
+        // hook is removed before the lock is released.
+        unsafe {
+            let msg = crate::cirka_bytes_from(b"boom".as_ptr(), 4);
+            assert_eq!(cirka_exception_is_message(msg), 1);
+            let v = con(5);
+            assert_eq!(cirka_exception_is_message(v), 0);
+            assert_eq!(report(msg), 1);
+            assert_eq!(report(v), 1);
+            assert_eq!(report(core::ptr::null_mut()), 1);
+            assert_eq!(live(), before);
+
+            HOOK_CALLS.store(0, Ordering::Relaxed);
+            cirka_exception_hook(counting_hook);
+            assert_eq!(report(con(42)), 42);
+            assert_eq!(HOOK_CALLS.load(Ordering::Relaxed), 1);
+            assert_eq!(HOOK_FLAG.load(Ordering::Relaxed), 1, "in the hook");
+            assert_eq!(HOOK_NESTED.load(Ordering::Relaxed), 1, "not to the hook");
+            assert!(!(*state()).in_hook);
+            assert_eq!(live(), before);
+            // A message does not go to the hook.
+            let msg = crate::cirka_bytes_from(b"boom".as_ptr(), 4);
+            assert_eq!(report(msg), 1);
+            assert_eq!(HOOK_CALLS.load(Ordering::Relaxed), 1);
+            // `cirka_main` reports through the hook; the landing pad of the
+            // hook's entry reports without it.
+            assert_eq!(cirka_uncaught(cirka_exception_begin(con(3))), 3);
+            assert_eq!(HOOK_CALLS.load(Ordering::Relaxed), 2);
+            assert_eq!(cirka_uncaught_nested(cirka_exception_begin(con(4))), 1);
+            assert_eq!(HOOK_CALLS.load(Ordering::Relaxed), 2);
+            HOOK.store(core::ptr::null_mut(), Ordering::Release);
+        }
+        assert_eq!(live(), before);
+    }
+
+    /// The stack the hook of [`stack_hook`] found: its own address and the
+    /// thread's bounds.
+    static SEEN_SP: AtomicUsize = AtomicUsize::new(0);
+    static SEEN_LO: AtomicUsize = AtomicUsize::new(0);
+    static SEEN_HI: AtomicUsize = AtomicUsize::new(0);
+
+    /// Calls `f` once the stack reaches down to `target`.
+    #[inline(never)]
+    fn below(target: usize, f: &mut dyn FnMut()) -> u8 {
+        let buf = core::hint::black_box([0u8; 1000]);
+        if (core::ptr::addr_of!(buf) as usize) <= target {
+            f();
+            buf[1]
+        } else {
+            below(target, f).wrapping_add(buf[2])
+        }
+    }
+
+    /// A hook that records where it runs and, on a stack whose bounds
+    /// leave room, uses 1 MiB of it.
+    unsafe extern "C" fn stack_hook(v: Obj) -> i64 {
+        let here = 0u8;
+        let sp = core::ptr::addr_of!(here) as usize;
+        // SAFETY: this thread's block; the object of the test.
+        unsafe {
+            let t = tls::tls();
+            let (lo, hi) = ((*t).stack_lo, (*t).stack_hi);
+            SEEN_SP.store(sp, Ordering::Relaxed);
+            SEEN_LO.store(lo, Ordering::Relaxed);
+            SEEN_HI.store(hi, Ordering::Relaxed);
+            if lo + (5 << 18) < sp && sp <= hi {
+                below(sp - (1 << 20), &mut || {});
+            }
+            cirka_drop(v);
+        }
+        6
+    }
+
+    /// The hook runs on the stack where the exception was raised while at
+    /// least half of the thread's stack is left, else on a new stack of the
+    /// thread's size, which the thread's bounds name meanwhile (for the
+    /// report of a stack overflow); the bounds come back after (risk R3 of
+    /// FEAT-0145, 05-runtime.md §6.5). The thread's bounds are set by hand
+    /// (a thread of the tests is not one of the runtime's) to the upper
+    /// 3 MiB of a stack of 8 MiB.
+    #[test]
+    fn the_hook_gets_a_new_stack_deep_in_one() {
+        const STACK: usize = 8 << 20;
+        const BOUNDS: usize = 3 << 20;
+        let _g = crate::test_lock();
+        let t = std::thread::Builder::new()
+            .stack_size(STACK)
+            .spawn(|| {
+                let top = 0u8;
+                let hi = core::ptr::addr_of!(top) as usize;
+                let lo = hi - BOUNDS;
+                let t = tls::tls();
+                let before = live();
+                let mut seen = Vec::new();
+                // SAFETY: this thread's block; the objects of the test,
+                // each consumed once; the hook is removed before the
+                // thread ends.
+                unsafe {
+                    (*t).stack_hi = hi;
+                    (*t).stack_lo = lo;
+                    cirka_exception_hook(stack_hook);
+                    // 64 KiB down, then 2.25 MiB down (0.75 MiB left).
+                    for target in [hi - (64 << 10), lo + BOUNDS / 4] {
+                        below(target, &mut || {
+                            let here = 0u8;
+                            let sp = core::ptr::addr_of!(here) as usize;
+                            let code = report(con(1));
+                            seen.push((
+                                sp,
+                                code,
+                                SEEN_SP.load(Ordering::Relaxed),
+                                SEEN_LO.load(Ordering::Relaxed),
+                                SEEN_HI.load(Ordering::Relaxed),
+                                ((*t).stack_lo, (*t).stack_hi),
+                            ));
+                        });
+                    }
+                    HOOK.store(core::ptr::null_mut(), Ordering::Release);
+                    (*t).stack_hi = 0;
+                    (*t).stack_lo = 0;
+                }
+                (hi, lo, before, live(), seen)
+            })
+            .unwrap();
+        let (hi, lo, before, after, seen) = t.join().unwrap();
+        assert_eq!(after, before);
+        let on_thread = |sp: usize| hi - STACK < sp && sp <= hi;
+        // Near the top: on the thread's stack, with its bounds.
+        let (sp, code, hook_sp, hook_lo, hook_hi, bounds) = seen[0];
+        assert!(sp - lo > BOUNDS / 2, "{seen:x?}");
+        assert_eq!(code, 6);
+        assert!(on_thread(hook_sp) && hook_sp < sp, "{seen:x?}");
+        assert_eq!((hook_lo, hook_hi), (lo, hi));
+        assert_eq!(bounds, (lo, hi));
+        // Deep: on a new stack of 3 MiB, named by the bounds.
+        let (sp, code, hook_sp, hook_lo, hook_hi, bounds) = seen[1];
+        assert!(sp > lo && sp - lo < BOUNDS / 2, "{seen:x?}");
+        assert_eq!(code, 6);
+        assert!(!on_thread(hook_sp), "{seen:x?}");
+        assert_eq!(hook_hi - hook_lo, BOUNDS);
+        assert!(hook_lo < hook_sp && hook_sp <= hook_hi, "{seen:x?}");
+        assert_eq!(bounds, (lo, hi), "restored");
     }
 
     /// The thread block keeps the offsets the generated code uses, with

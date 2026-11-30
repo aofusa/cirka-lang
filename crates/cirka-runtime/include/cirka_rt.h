@@ -56,7 +56,16 @@ void   *cirka_exception_pending(void);
 void   *cirka_exception_take_pending(void);
 int64_t cirka_uncaught(void *ue);
 _Noreturn void cirka_uncaught_exit(void *ue);
+int64_t cirka_uncaught_nested(void *ue);
 _Noreturn void cirka_raise_abort(void *value);
+/* The uncaught-exception hook (05-runtime.md §6.5): registered by
+   cirka_main when the program has one; it gets an exception that is not a
+   message of the runtime (owned) and returns the exit code. */
+void    cirka_exception_hook(int64_t (*hook)(void *value));
+/* 1 when an exception is a message of the runtime (a byte string). */
+int64_t cirka_exception_is_message(void *value);
+/* Prints "<prog>: <msg>" to stderr, after stdout is flushed. */
+void    cirka_report_error(void *msg);
 _Noreturn void cirka_exception_fatal(int32_t code);
 void   *cirka_thunk_reraise(void *thunk);
 int32_t cirka_personality(int32_t version, int32_t actions, uint64_t cls,

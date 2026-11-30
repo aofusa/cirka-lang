@@ -549,6 +549,11 @@ pub struct Module {
     pub collect_cycles: bool,
     /// The C libraries of the program (`-l<lib>`; `Program::libs`).
     pub libs: Vec<String>,
+    /// The function `(ptr) -> i64` the runtime calls with an exception no
+    /// handler caught that is not a message of the runtime; it reports it
+    /// and returns the exit code (`Program::uncaught_hook`, 05-runtime.md
+    /// §6.5, ADR-132). Not part of the text form.
+    pub uncaught_hook: Option<String>,
 }
 
 impl Module {

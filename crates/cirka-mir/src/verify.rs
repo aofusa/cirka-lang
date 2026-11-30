@@ -61,6 +61,19 @@ pub fn verify_module(m: &Module) -> Vec<Diagnostic> {
     for (what, msg) in cirka_core::ctype::check_links(&uses) {
         errs.push(Diagnostic::error(format!("{what}: {msg}")).with_code("M0102"));
     }
+    if let Some(h) = &m.uncaught_hook {
+        // The runtime calls it with an exception and ends the program
+        // with its result (05-runtime.md §6.5).
+        match sigs.get(h.as_str()) {
+            Some(f) if f.param_tys() == [Ty::Ptr] && f.results() == [Ty::I64] => {}
+            _ => errs.push(
+                Diagnostic::error(format!(
+                    "uncaught-exception hook `{h}` must be a function taking ptr and returning i64"
+                ))
+                .with_code("M0103"),
+            ),
+        }
+    }
     let unwinding = m.catches();
     for f in &m.funcs {
         let mut v = FnVerifier::new(m, f, &sigs);

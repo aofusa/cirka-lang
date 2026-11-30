@@ -1,0 +1,46 @@
+; uncaught-hook: hook
+; The hook of a program that does not unwind exceptions returns 0, as
+; aCHC's does for `ExitSuccess` (FEAT-0145, risk R4): the program ends
+; where the exception was raised, 1000 frames deep, with exit code 0, and
+; the leak check passes there as after `exit 0`: the frames hold nothing,
+; and the hook consumes the exception and frees what it allocates (a list
+; of the numbers up to the one in the exception, whose sum it prints).
+(data Int () (I# Int#))
+(data List (a) (Nil) (Cons a (List a)))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#))
+    (let! (u Unit# (extern cirka_write_i64 n))
+      (extern cirka_write_char 10))))
+
+; Raises I# k, n frames deep.
+(def deep (-> Int# Int# Int)
+  (lam ((n Int#) (k Int#))
+    (case n (s Int#) Int
+      (0 (prim raise (Int) (cast (con I# () k) Any)))
+      (_ (case (deep (prim sub n 1) k) (r Int) Int
+           ((I# v) (con I# () (prim add v 1))))))))
+
+; n, n-1, .., 1.
+(def list (-> Int# (List Int))
+  (lam ((n Int#))
+    (case n (s Int#) (List Int)
+      (0 (con Nil (Int)))
+      (_ (con Cons (Int) (con I# () n) (list (prim sub n 1)))))))
+
+(def total (-> (List Int) Int# Int#)
+  (lam ((xs (List Int)) (acc Int#))
+    (case xs (s (List Int)) Int#
+      ((Nil) acc)
+      ((Cons y ys) (case y (t Int) Int# ((I# v) (total ys (prim add acc v))))))))
+
+(def hook (-> Any Int#)
+  (lam ((e Any))
+    (case (cast e Int) (s Int) Int#
+      ((I# v) (let! (u Unit# (say (total (list v) 0))) 0)))))
+
+(def main Int#
+  (let! (u Unit# (say 1))
+    (case (deep 1000 10) (r Int) Int# ((I# v) v))))

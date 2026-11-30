@@ -1,0 +1,38 @@
+; uncaught-hook: hook
+; The uncaught-exception hook (FEAT-0145, 05-runtime.md §6.5) of a program
+; that does not unwind exceptions (it has no `catch`): `raise` of a value
+; that is not a message of the runtime calls the hook where it is raised,
+; 1000 frames deep, and the program ends with the hook's result as its
+; exit code (3). The hook gets the exception: it prints a line of its own
+; as the runtime prints its messages (`cirka_report_error`), then the
+; number the exception holds.
+(data Int () (I# Int#))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+(extern cirka_report_error (Bytes) Unit#)
+(extern cirka_exception_is_message (Any) Int#)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#))
+    (let! (u Unit# (extern cirka_write_i64 n))
+      (extern cirka_write_char 10))))
+
+; Raises I# k, n frames deep.
+(def deep (-> Int# Int# Int)
+  (lam ((n Int#) (k Int#))
+    (case n (s Int#) Int
+      (0 (prim raise (Int) (cast (con I# () k) Any)))
+      (_ (case (deep (prim sub n 1) k) (r Int) Int
+           ((I# v) (con I# () (prim add v 1))))))))
+
+(def hook (-> Any Int#)
+  (lam ((e Any))
+    (case (extern cirka_exception_is_message e) (m Int#) Int#
+      (0 (let! (u Unit# (extern cirka_report_error "an exception of the program"))
+           (case (cast e Int) (s Int) Int#
+             ((I# v) (let! (u2 Unit# (say v)) v)))))
+      (_ 99))))
+
+(def main Int#
+  (let! (u Unit# (say 1))
+    (case (deep 1000 3) (r Int) Int# ((I# v) v))))

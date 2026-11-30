@@ -1,0 +1,33 @@
+; uncaught-hook: hook
+; What the hook raises is reported without it (FEAT-0145, 05-runtime.md
+; §6.5): in a program that does not unwind exceptions, the hook prints the
+; number of the exception, then raises one of its own, which the runtime
+; reports as an exception that is not a message, with exit code 1.
+(data Int () (I# Int#))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#))
+    (let! (u Unit# (extern cirka_write_i64 n))
+      (extern cirka_write_char 10))))
+
+; Raises I# k, n frames deep.
+(def deep (-> Int# Int# Int)
+  (lam ((n Int#) (k Int#))
+    (case n (s Int#) Int
+      (0 (prim raise (Int) (cast (con I# () k) Any)))
+      (_ (case (deep (prim sub n 1) k) (r Int) Int
+           ((I# v) (con I# () (prim add v 1))))))))
+
+(def hook (-> Any Int#)
+  (lam ((e Any))
+    (case (cast e Int) (s Int) Int#
+      ((I# v)
+        (let! (u Unit# (say v))
+          (case (prim raise (Int) (cast (con I# () (prim add v 1)) Any)) (r Int) Int#
+            ((I# w) w)))))))
+
+(def main Int#
+  (let! (u Unit# (say 1))
+    (case (deep 10 5) (r Int) Int# ((I# v) v))))

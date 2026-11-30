@@ -1,0 +1,67 @@
+; uncaught-hook: hook
+; The hook of a program that unwinds exceptions (it has a `catch`;
+; FEAT-0145, 05-runtime.md §6.5): an exception nothing catches unwinds to
+; `cirka_main`, every frame releasing what it holds (the rest of the list
+; in `total`), and the hook reports it there. Its result is the exit code
+; (4), and nothing leaks. The `catch` of `show` gets the first exception
+; (1 -3); the second is not caught.
+(data Int () (I# Int#))
+(data List (a) (Nil) (Cons a (List a)))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+(extern cirka_report_error (Bytes) Unit#)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#))
+    (let! (u Unit# (extern cirka_write_i64 n))
+      (extern cirka_write_char 10))))
+
+; check n = I# n, or raises I# n when n is negative.
+(def check (-> Int# Int)
+  (lam ((n Int#))
+    (case (prim lt n 0) (s Int#) Int
+      (0 (con I# () n))
+      (_ (prim raise (Int) (cast (con I# () n) Any))))))
+
+; The sum of `check` of the elements.
+(def total (-> (List Int) Int# Int#)
+  (lam ((xs (List Int)) (acc Int#))
+    (case xs (s (List Int)) Int#
+      ((Nil) acc)
+      ((Cons y ys)
+        (case y (t Int) Int#
+          ((I# v)
+            (case (check v) (c Int) Int#
+              ((I# w) (total ys (prim add acc w))))))))))
+
+; n, n-1, .., 1, with -bad for bad.
+(def list (-> Int# Int# (List Int))
+  (lam ((n Int#) (bad Int#))
+    (case n (s Int#) (List Int)
+      (0 (con Nil (Int)))
+      (_ (let ((x Int (case (prim eq n bad) (t Int#) Int
+                        (0 (con I# () n))
+                        (_ (con I# () (prim neg n))))))
+           (con Cons (Int) x (list (prim sub n 1) bad)))))))
+
+; Runs the action: its number, or 1 and the number it raised.
+(def show (-> (-> Unit# Int) Unit# Unit#)
+  (lam ((act (-> Unit# Int)) (w Unit#))
+    (let! (r Int
+            (prim catch (Int) act
+              (lam ((e Any) (w2 Unit#))
+                (let! (u Unit# (say 1))
+                  (cast e Int)))
+              w))
+      (case r (s Int) Unit#
+        ((I# v) (say v))))))
+
+(def hook (-> Any Int#)
+  (lam ((e Any))
+    (let! (u Unit# (extern cirka_report_error "an exception of the program"))
+      (case (cast e Int) (s Int) Int#
+        ((I# v) (let! (u2 Unit# (say v)) (prim neg v)))))))
+
+(def main Int#
+  (let! (a Unit# (show (lam ((w Unit#)) (con I# () (total (list 5 3) 0))) unit))
+    (total (list 6 4) 0)))

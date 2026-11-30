@@ -2904,6 +2904,16 @@ impl<'m> Gen<'m> {
                 "define i64 @cirka_main(){} {{\nentry:",
                 personality(catches)
             );
+            // The uncaught-exception hook, first (05-runtime.md §6.5): only
+            // in a program that has one.
+            let hook = m
+                .uncaught_hook
+                .as_deref()
+                .and_then(|h| self.funcs.get(h).copied());
+            if hook.is_some() {
+                self.out
+                    .push_str("  call void @cirka_exception_hook(ptr @cirka.uncaught_hook)\n");
+            }
             if self.unwinding {
                 self.out.push_str("  call void @cirka_exception_enable()\n");
             }
@@ -2935,6 +2945,9 @@ impl<'m> Gen<'m> {
                     );
                 }
                 _ => self.out.push_str("  ret i64 0\n}\n"),
+            }
+            if let Some(h) = hook {
+                self.uncaught_hook_entry(h);
             }
         }
         self.out.push_str(concat!(
@@ -3009,6 +3022,40 @@ impl<'m> Gen<'m> {
             let _ = writeln!(
                 self.out,
                 "attributes #7 = {{ cold noinline uwtable \"disable-tail-calls\"=\"true\"{ts} }}"
+            );
+        }
+    }
+
+    /// `@cirka.uncaught_hook`, the C ABI entry through which the runtime
+    /// calls the uncaught-exception hook `h` (`Module::uncaught_hook`,
+    /// 05-runtime.md §6.5, 07-backend.md §2) with an exception (owned) and
+    /// gets the exit code. The entry drops the exception after a hook that
+    /// borrows it. In a program that unwinds exceptions, what the hook
+    /// raises and does not catch stops here (the runtime's Rust frames are
+    /// not unwound) and is reported without the hook
+    /// (`cirka_uncaught_nested`), with exit code 1.
+    fn uncaught_hook_entry(&mut self, h: &Function) {
+        let call = format!("tailcc i64 {}(ptr %v)", mangle(&h.name));
+        let drop = if h.params.first().is_some_and(|p| p.own == Own::Borrowed) {
+            "  call void @cirka_drop(ptr %v)\n"
+        } else {
+            ""
+        };
+        self.externs
+            .entry("cirka_exception_hook".into())
+            .or_insert_with(|| "declare void @cirka_exception_hook(ptr) nounwind".into());
+        if self.unwinding && self.raising.contains(h.name.as_str()) {
+            self.externs
+                .entry("cirka_uncaught_nested".into())
+                .or_insert_with(|| "declare i64 @cirka_uncaught_nested(ptr) nounwind".into());
+            let _ = writeln!(
+                self.out,
+                "define internal i64 @cirka.uncaught_hook(ptr %v) #2 personality ptr @cirka_personality {{\nentry:\n  %r = invoke {call} to label %ok unwind label %nested\nok:\n{drop}  ret i64 %r\nnested:\n  %lp = landingpad {{ ptr, i32 }} catch ptr null\n  %ue = extractvalue {{ ptr, i32 }} %lp, 0\n{drop}  %c = call i64 @cirka_uncaught_nested(ptr %ue)\n  ret i64 %c\n}}"
+            );
+        } else {
+            let _ = writeln!(
+                self.out,
+                "define internal i64 @cirka.uncaught_hook(ptr %v) #2 {{\nentry:\n  %r = call {call}\n{drop}  ret i64 %r\n}}"
             );
         }
     }
@@ -4382,6 +4429,141 @@ entry:
             def(&debug, "lazy").contains("@cirka_alloc(i64 24)"),
             "{debug}"
         );
+    }
+
+    /// A program around `main` with the uncaught-exception hook `hook`,
+    /// whose parameter is `own`ed or borrowed and which may raise.
+    fn hook_module(main: &str, own: &str, raises: bool) -> Module {
+        let drop = if own == "owned" { "  drop e\n" } else { "" };
+        let body = if raises {
+            "  let x = alloc Int.I(1)\n  raise x"
+        } else {
+            "  ret 3"
+        };
+        let src = format!(
+            "{EXC_SRC}
+fn hook(e: ptr @{own}) -> i64 {{
+entry:
+{drop}{body}
+}}
+
+fn main() -> i64 {{
+entry:
+{main}
+}}
+"
+        );
+        let mut m = cirka_mir::parse::parse(cirka_diagnostics::FileId(0), &src).unwrap();
+        m.uncaught_hook = Some("hook".into());
+        m
+    }
+
+    /// The uncaught-exception hook (FEAT-0145, 07-backend.md §2): its entry
+    /// `@cirka.uncaught_hook` and its registration, first in `cirka_main`,
+    /// exist only in a program that has one, in either mode. The entry
+    /// drops the exception after a hook that borrows it; in a program that
+    /// unwinds, it catches what a hook that may raise raises, for
+    /// `cirka_uncaught_nested`.
+    #[test]
+    fn uncaught_hook_entry_and_registration() {
+        let abort_main = "  let u = alloc Int.I(0)\n  let r = call quot(5, u)\n  let x = proj r Int.I.v\n  drop r\n  ret x";
+        let catch_main = "  let u = alloc Int.I(0)\n  let f = mkclosure quot(5)\n  let (st, v) = catch apply f(u)\n  drop v\n  ret st";
+        let entry = |ir: &str| -> String {
+            let at = ir
+                .find("define internal i64 @cirka.uncaught_hook(ptr %v)")
+                .unwrap_or_else(|| panic!("{ir}"));
+            ir[at..at + ir[at..].find("\n}").unwrap()].to_string()
+        };
+        let call = "%r = call tailcc i64 @\"_C4hook\"(ptr %v)\n";
+        let registration = "entry:\n  call void @cirka_exception_hook(ptr @cirka.uncaught_hook)\n";
+        // Without catch: a plain call, registered first.
+        let m = hook_module(abort_main, "owned", true);
+        assert!(!m.catches());
+        let ir = emit(&m, Options::default());
+        let e = entry(&ir);
+        assert!(
+            e.starts_with("define internal i64 @cirka.uncaught_hook(ptr %v) #2 {"),
+            "{e}"
+        );
+        assert!(e.contains(&format!("{call}  ret i64 %r")), "{e}");
+        assert!(
+            ir.contains(&format!("define i64 @cirka_main() {{\n{registration}")),
+            "{ir}"
+        );
+        assert!(
+            ir.contains("declare void @cirka_exception_hook(ptr) nounwind"),
+            "{ir}"
+        );
+        for bad in [
+            "invoke ",
+            "cirka_uncaught_nested",
+            "@cirka_exception_enable",
+        ] {
+            assert!(!ir.contains(bad), "{bad}: {ir}");
+        }
+        // A borrowed exception is dropped after the call.
+        let ir = emit(
+            &hook_module(abort_main, "borrowed", false),
+            Options::default(),
+        );
+        let e = entry(&ir);
+        assert!(
+            e.contains(&format!(
+                "{call}  call void @cirka_drop(ptr %v)\n  ret i64 %r"
+            )),
+            "{e}"
+        );
+        // With catch: the entry catches what the hook raises.
+        let m = hook_module(catch_main, "borrowed", true);
+        assert!(m.catches());
+        let ir = emit(&m, Options::default());
+        let e = entry(&ir);
+        assert!(
+            e.starts_with(
+                "define internal i64 @cirka.uncaught_hook(ptr %v) #2 personality ptr @cirka_personality {"
+            ),
+            "{e}"
+        );
+        assert!(
+            e.contains(
+                "%r = invoke tailcc i64 @\"_C4hook\"(ptr %v) to label %ok unwind label %nested\nok:\n  call void @cirka_drop(ptr %v)\n  ret i64 %r"
+            ),
+            "{e}"
+        );
+        assert!(
+            e.contains(
+                "landingpad { ptr, i32 } catch ptr null\n  %ue = extractvalue { ptr, i32 } %lp, 0\n  call void @cirka_drop(ptr %v)\n  %c = call i64 @cirka_uncaught_nested(ptr %ue)\n  ret i64 %c"
+            ),
+            "{e}"
+        );
+        assert!(
+            ir.contains("declare i64 @cirka_uncaught_nested(ptr) nounwind"),
+            "{ir}"
+        );
+        assert!(
+            ir.contains(&format!(
+                "{registration}  call void @cirka_exception_enable()\n"
+            )),
+            "{ir}"
+        );
+        // A hook that cannot raise is called.
+        let ir = emit(&hook_module(catch_main, "owned", false), Options::default());
+        assert!(entry(&ir).contains(&format!("{call}  ret i64 %r")), "{ir}");
+        assert!(!ir.contains("cirka_uncaught_nested"), "{ir}");
+        // Without a hook, in either mode: neither the entry nor the
+        // registration.
+        for main in [abort_main, catch_main] {
+            let mut m = hook_module(main, "owned", false);
+            m.uncaught_hook = None;
+            let ir = emit(&m, Options::default());
+            for bad in [
+                "cirka.uncaught_hook",
+                "cirka_exception_hook",
+                "cirka_uncaught_nested",
+            ] {
+                assert!(!ir.contains(bad), "{bad}: {ir}");
+            }
+        }
     }
 
     /// `--unwind` generates the unwinding mode's code without a `catch`.

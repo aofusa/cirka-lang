@@ -1,0 +1,42 @@
+; uncaught-hook: hook
+; What the hook raises is reported without it in a program that unwinds
+; exceptions too (FEAT-0145, 05-runtime.md §6.5): the hook's entry catches
+; it (`cirka_uncaught_nested`). Here the hook prints the number of the
+; exception and fails with a message (`panic`), which is printed as the
+; runtime prints its messages; the exit code is 1, and nothing leaks.
+(data Int () (I# Int#))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#))
+    (let! (u Unit# (extern cirka_write_i64 n))
+      (extern cirka_write_char 10))))
+
+; check n = I# n, or raises I# n when n is negative.
+(def check (-> Int# Int)
+  (lam ((n Int#))
+    (case (prim lt n 0) (s Int#) Int
+      (0 (con I# () n))
+      (_ (prim raise (Int) (cast (con I# () n) Any))))))
+
+; Runs the action: its number, or 1 and the number it raised.
+(def show (-> (-> Unit# Int) Unit# Unit#)
+  (lam ((act (-> Unit# Int)) (w Unit#))
+    (let! (r Int
+            (prim catch (Int) act
+              (lam ((e Any) (w2 Unit#))
+                (let! (u Unit# (say 1))
+                  (cast e Int)))
+              w))
+      (case r (s Int) Unit#
+        ((I# v) (say v))))))
+
+(def hook (-> Any Int#)
+  (lam ((e Any))
+    (case (cast e Int) (s Int) Int#
+      ((I# v) (let! (u Unit# (say v)) (panic "the hook failed" Int#))))))
+
+(def main Int#
+  (let! (a Unit# (show (lam ((w Unit#)) (check 2)) unit))
+    (case (check (prim neg 6)) (c Int) Int# ((I# v) v))))

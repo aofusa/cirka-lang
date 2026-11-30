@@ -325,3 +325,206 @@ fn core_opt_reduces_allocations() {
     std::fs::create_dir_all(out.parent().unwrap()).unwrap();
     std::fs::write(out, t.join("\n") + "\n").unwrap();
 }
+
+/// `stderr` with `prefix` (the interpreter's `panic: `, a native program's
+/// name) shown as `<prog>: `.
+fn normalize_prog(stderr: &str, prefix: &str) -> String {
+    stderr
+        .lines()
+        .map(|l| match l.strip_prefix(prefix) {
+            Some(rest) => format!("<prog>: {rest}\n"),
+            None => format!("{l}\n"),
+        })
+        .collect()
+}
+
+/// The uncaught-exception hook (FEAT-0145, 05-runtime.md §6.5) of every
+/// program in tests/core/hook, named by its `; uncaught-hook:` header (the
+/// text form has no field for it). Unoptimized and optimized, the hook
+/// stays, and the interpreter prints `.stdout` and `.stderr` (its
+/// `panic: ` shown as `<prog>: `) and exits with `.exitcode`, leaving
+/// objects only where the program ended without unwinding with a code
+/// other than 0 (the rule of the aCHC tests). Native code (debug and
+/// release runtimes) agrees, its stderr included.
+#[test]
+fn core_uncaught_hook() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let cfg = cirka_driver::Config::from_env();
+    let cases = discover(&repo_root().join("tests/core/hook"), &["core"]);
+    assert!(!cases.is_empty());
+    run_suite("core-hook", &cases, |c| {
+        let mut p = match parse(c) {
+            Ok(p) => p,
+            Err(e) => return Outcome::Fail(e),
+        };
+        let Some(hook) = c.header.get("uncaught-hook") else {
+            return Outcome::Fail("no `uncaught-hook` header".into());
+        };
+        p.uncaught_hook = Some(hook.to_string());
+        let errs = cirka_core::lint::lint_program(&p);
+        if !errs.is_empty() {
+            return Outcome::Fail(cirka_core::lint::render_errors(&errs));
+        }
+        for (suite, optimize) in [("core-hook-native", false), ("core-hook-opt-native", true)] {
+            let mut q = match resolved(p.clone()) {
+                Ok(q) => q,
+                Err(e) => return Outcome::Fail(e),
+            };
+            if optimize && let Err(e) = cirka_core::opt::optimize(&mut q) {
+                return Outcome::Fail(e.message);
+            }
+            if q.uncaught_hook.as_deref() != Some(hook) {
+                return Outcome::Fail(format!(
+                    "[{suite}] the hook is gone\n{}",
+                    cirka_core::print_program(&q)
+                ));
+            }
+            let m = match mir_of(&q) {
+                Ok(m) => m,
+                Err(e) => return Outcome::Fail(format!("[{suite}] {e}")),
+            };
+            let r = match cirka_mir::interp::run(&m, &[], u64::MAX) {
+                Ok(r) => r,
+                Err(e) => return Outcome::Fail(format!("[{suite}] {e}")),
+            };
+            if let Err(e) = check_expect(&c.sibling("stdout"), &r.stdout) {
+                return Outcome::Fail(format!("[{suite}] stdout: {e}"));
+            }
+            let err = normalize_prog(&r.stderr, "panic: ");
+            if let Err(e) = check_expect(&c.sibling("stderr"), &err) {
+                return Outcome::Fail(format!("[{suite}] stderr: {e}"));
+            }
+            if r.exit_code != expected_exit(c) {
+                return Outcome::Fail(format!(
+                    "[{suite}] exit code {} (expected {})",
+                    r.exit_code,
+                    expected_exit(c)
+                ));
+            }
+            let leak_check = r.exit_code == 0 || r.orderly;
+            if leak_check && r.leaked != 0 {
+                return Outcome::Fail(format!("[{suite}] {} objects leaked", r.leaked));
+            }
+            match cirka_integration::check_native_linked(
+                &cfg,
+                c,
+                suite,
+                &m,
+                &[],
+                &r,
+                true,
+                leak_check,
+                &[],
+            ) {
+                Outcome::Pass => {}
+                o => return o,
+            }
+            // The release program, built there, prints what the
+            // interpreter does (the check above leaves stderr out).
+            let exe = cirka_testkit::work_dir(suite, &c.name).join("prog-release");
+            let out = match cirka_testkit::run_with_stdin(std::process::Command::new(&exe), None) {
+                Ok(o) => o,
+                Err(e) => return Outcome::Fail(format!("[{suite}] {e}")),
+            };
+            let err = normalize_prog(&out.stderr, "prog-release: ");
+            if let Err(e) = check_expect(&c.sibling("stderr"), &err) {
+                return Outcome::Fail(format!("[{suite}] native stderr: {e}"));
+            }
+        }
+        Outcome::Pass
+    });
+}
+
+/// Risk R4 of FEAT-0145: in a program that does not unwind exceptions, an
+/// exception whose hook returns 0 (as aCHC's does for `ExitSuccess`) ends
+/// the program where it was raised with the objects that `exit 0` leaves
+/// there. 100 frames deep, each holding a list cell across its call, the
+/// interpreter and native code (the debug runtime, with its leak check)
+/// leave as many objects after the hook, which allocates and frees a list
+/// of its own and consumes the exception, as after `cirka_exit 0`.
+#[test]
+fn uncaught_hook_leaves_what_exit_leaves() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let cfg = cirka_driver::Config::from_env();
+    let src = |end: &str| {
+        format!(
+            "(data Int () (I# Int#))
+             (data List (a) (Nil) (Cons a (List a)))
+             (extern cirka_write_i64 (Int#) Unit#)
+             (extern cirka_write_char (Int#) Unit#)
+             (extern cirka_exit (Int#) Unit#)
+             (def say (-> Int# Unit#)
+               (lam ((n Int#))
+                 (let! (u Unit# (extern cirka_write_i64 n)) (extern cirka_write_char 10))))
+             (def list (-> Int# (List Int))
+               (lam ((n Int#))
+                 (case n (s Int#) (List Int)
+                   (0 (con Nil (Int)))
+                   (_ (con Cons (Int) (con I# () n) (list (prim sub n 1)))))))
+             (def total (-> (List Int) Int# Int#)
+               (lam ((xs (List Int)) (acc Int#))
+                 (case xs (s (List Int)) Int#
+                   ((Nil) acc)
+                   ((Cons y ys) (case y (t Int) Int# ((I# v) (total ys (prim add acc v))))))))
+             (def deep (-> Int# Int)
+               (lam ((n Int#))
+                 (case n (s Int#) Int
+                   (0 {end})
+                   (_ (let! (c (List Int) (con Cons (Int) (con I# () n) (con Nil (Int))))
+                        (case (deep (prim sub n 1)) (r Int) Int
+                          ((I# v) (con I# () (prim add v (total c 0))))))))))
+             (def hook (-> Any Int#)
+               (lam ((e Any))
+                 (case (cast e Int) (s Int) Int#
+                   ((I# v) (let! (u Unit# (say (total (list v) 0))) 0)))))
+             (def main Int# (case (deep 100) (r Int) Int# ((I# v) v)))"
+        )
+    };
+    let mut left = Vec::new();
+    for (name, end, stdout) in [
+        (
+            "exit",
+            "(let! (u Unit# (extern cirka_exit 0)) (panic \"unreachable\" Int))",
+            "",
+        ),
+        (
+            "hook",
+            "(prim raise (Int) (cast (con I# () 10) Any))",
+            "55\n",
+        ),
+    ] {
+        let mut p = cirka_core::parse_program(FileId(0), &src(end)).unwrap();
+        p.uncaught_hook = Some("hook".into());
+        let m = mir_of(&p).unwrap();
+        assert_eq!(m.uncaught_hook.is_some(), name == "hook");
+        let r = cirka_mir::interp::run(&m, &[], u64::MAX).unwrap();
+        assert_eq!((r.exit_code, r.stdout.as_str()), (0, stdout), "{name}");
+        let work = cirka_testkit::work_dir("core-hook-r4", name);
+        let exe = work.join("prog");
+        let opts = cirka_driver::native::NativeOptions {
+            runtime: cirka_driver::native::RuntimeKind::Debug,
+            ..Default::default()
+        };
+        cirka_driver::native::build_mir(&cfg, &m, &work, &exe, &opts).unwrap();
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.env("CIRKA_STATS", "1").env("CIRKA_LEAK_CHECK", "1");
+        let out = cirka_testkit::run_with_stdin(cmd, None).unwrap();
+        assert_eq!(
+            (out.code, out.stdout.as_str()),
+            (0, stdout),
+            "{name}: {}",
+            out.stderr
+        );
+        let (allocs, frees) = cirka_integration::parse_stats(&out.stderr).unwrap();
+        let report = out
+            .stderr
+            .lines()
+            .find(|l| l.ends_with("objects leaked"))
+            .map(str::to_string);
+        left.push((r.leaked, allocs - frees, report));
+    }
+    assert!(left[0].0 >= 200, "{left:?}");
+    assert_eq!(left[0], left[1]);
+}

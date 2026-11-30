@@ -401,6 +401,7 @@ impl Ds {
             collect_cycles: false,
             strict_arrays: false,
             libs: prims.libs.clone(),
+            uncaught_hook: None,
         };
         let builtin = |n: &str| {
             matches!(

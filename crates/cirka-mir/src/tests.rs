@@ -3647,3 +3647,53 @@ fn cleanup_in_core_to_mir_is_an_internal_error() {
     assert_eq!(cirka_core::opt::resolve_cleanups(&mut core).unwrap(), 1);
     assert!(lower::lower_program(&core).is_ok());
 }
+
+/// The uncaught-exception hook (FEAT-0145, 06-ir.md §1.8) must be a
+/// function `(ptr) -> i64` of the module (M0103). The interpreter calls it
+/// with an exception that is not a message of the runtime, where a program
+/// that does not unwind raises it, and its result is the exit code;
+/// without a hook the exception is reported as one that is not a message.
+#[test]
+fn uncaught_hook_is_verified_and_called() {
+    let src = "type Int { I = 0 { v: i64 } }
+fn hook(e: ptr @owned) -> i64 {
+entry:
+  let v = proj e Int.I.v
+  drop e
+  ret v
+}
+
+fn wrong(n: i64) -> i64 {
+entry:
+  ret n
+}
+
+fn main() -> i64 {
+entry:
+  let x = alloc Int.I(7)
+  raise x
+}
+";
+    let mut m = parse(FileId(0), src).unwrap();
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!(
+        (r.exit_code, r.stderr.as_str()),
+        (1, "panic: uncaught exception\n")
+    );
+    m.uncaught_hook = Some("hook".into());
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!((r.exit_code, r.stderr.as_str(), r.leaked), (7, "", 0));
+    for bad in ["wrong", "nothing"] {
+        m.uncaught_hook = Some(bad.into());
+        let errs = crate::verify::verify_module(&m);
+        assert!(
+            errs.iter().any(|e| e.code.as_deref() == Some("M0103")),
+            "{bad}: {}",
+            crate::verify::render_errors(&errs)
+        );
+    }
+}

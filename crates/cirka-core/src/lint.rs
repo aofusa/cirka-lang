@@ -281,6 +281,24 @@ impl<'p> Linter<'p> {
             }
             None => {}
         }
+        // The runtime calls the uncaught-exception hook with an exception
+        // and ends the program with its result (06-ir.md §1.8).
+        if let Some(h) = &p.uncaught_hook {
+            let want = Type::fun(Mult::Many, Type::Any, Type::int());
+            let msg = match p.bind(h) {
+                Some(b) if !b.ty.alpha_eq(&want) => {
+                    Some(format!("`{h}` must have type {want}, not {}", b.ty))
+                }
+                Some(b) if !matches!(b.expr, Expr::Lam(..)) => Some(format!(
+                    "`{h}` must be a lambda (a function of the program)"
+                )),
+                Some(_) => None,
+                None => Some(format!("`{h}` is not a top-level binding")),
+            };
+            if let Some(m) = msg {
+                self.error("the uncaught-exception hook", m);
+            }
+        }
     }
 
     fn top(&mut self, b: &TopBind) {

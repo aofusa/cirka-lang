@@ -203,6 +203,7 @@ fn header_matches() {
 fn header_declares_the_library_functions() {
     let h = include_str!("../include/cirka_rt.h");
     for (file, src) in [
+        ("exception.rs", include_str!("exception.rs")),
         ("evloop.rs", include_str!("evloop.rs")),
         ("net.rs", include_str!("net.rs")),
         ("os.rs", include_str!("os.rs")),

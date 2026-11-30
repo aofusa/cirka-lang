@@ -95,6 +95,7 @@ fn dsl_builds_linted_programs() {
         collect_cycles: false,
         strict_arrays: false,
         libs: vec![],
+        uncaught_hook: None,
         binds: vec![
             TopBind {
                 name: "close".into(),
@@ -3237,6 +3238,86 @@ fn resolve_cleanups_replaces_nested_ones_and_keeps_lint() {
         "{}",
         print_program(&p)
     );
+}
+
+/// A program whose `main` is `body`, with `hook` (which calls `helper`)
+/// as its uncaught-exception hook; `thrower` raises an `Int`.
+fn hook_program(body: &str) -> Program {
+    let src = format!(
+        "(data Int () (I# Int#))
+         (extern say (Int#) Unit#)
+         (def helper (-> Int# Int#)
+           (lam ((n Int#)) (let! (u Unit# (extern say n)) n)))
+         (def hook (-> Any Int#)
+           (lam ((e Any)) (case (cast e Int) (s Int) Int# ((I# v) (helper v)))))
+         (def thrower (-> Int# Unit# Int)
+           (lam ((n Int#) (w Unit#)) (prim raise_io (Int) (cast (con I# () n) Any) w)))
+         (def main Int# {body})"
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    p.uncaught_hook = Some("hook".into());
+    let errs = lint::lint_program(&p);
+    assert!(errs.is_empty(), "{}", lint::render_errors(&errs));
+    p
+}
+
+/// The uncaught-exception hook (FEAT-0145, 06-ir.md §1.8) is a root of the
+/// dead code elimination while what `main` reaches raises a value
+/// (`raise`, `raise_io`): it stays with what it calls, through the
+/// optimizations too. Without such a raise (nothing, or only messages of
+/// the runtime) it goes with its field, as in a program without a hook.
+#[test]
+fn dce_keeps_the_uncaught_hook_while_main_can_raise() {
+    for body in [
+        "(case (thrower 3 unit) (r Int) Int# ((I# v) v))",
+        "(case (prim raise (Int) (cast (con I# () 4) Any)) (r Int) Int# ((I# v) v))",
+    ] {
+        let mut p = hook_program(body);
+        opt::dce_globals(&mut p);
+        assert_eq!(p.uncaught_hook.as_deref(), Some("hook"), "{body}");
+        assert!(p.bind("hook").is_some() && p.bind("helper").is_some());
+        let mut q = hook_program(body);
+        opt::optimize(&mut q).unwrap();
+        assert_eq!(q.uncaught_hook.as_deref(), Some("hook"));
+        assert!(q.bind("hook").is_some(), "{}", print_program(&q));
+        assert!(lint::lint_program(&q).is_empty(), "{}", print_program(&q));
+    }
+    for body in ["0", "(case (panic \"boom\" Int) (r Int) Int# ((I# v) v))"] {
+        let mut p = hook_program(body);
+        assert_eq!(opt::dce_globals(&mut p), 3, "{body}");
+        assert_eq!(p.uncaught_hook, None);
+        let mut q = hook_program(body);
+        opt::optimize(&mut q).unwrap();
+        assert_eq!(q.uncaught_hook, None, "{}", print_program(&q));
+        assert!(q.bind("hook").is_none() && q.bind("helper").is_none());
+    }
+}
+
+/// Lint checks the hook: a top-level function of type `(-> Any Int#)`.
+#[test]
+fn lint_checks_the_uncaught_hook() {
+    let lint_hook = |hook: &str| {
+        let mut p = hook_program("0");
+        p.uncaught_hook = Some(hook.into());
+        lint::render_errors(&lint::lint_program(&p))
+    };
+    assert_eq!(lint_hook("hook"), "");
+    assert!(
+        lint_hook("helper").contains("must have type (-> Any Int#)"),
+        "{}",
+        lint_hook("helper")
+    );
+    assert!(lint_hook("nothing").contains("is not a top-level binding"));
+    let mut p = parse_program(
+        FileId(0),
+        "(def hook (-> Any Int#) other)
+         (def other (-> Any Int#) (lam ((e Any)) 1))
+         (def main Int# 0)",
+    )
+    .unwrap();
+    p.uncaught_hook = Some("hook".into());
+    let errs = lint::render_errors(&lint::lint_program(&p));
+    assert!(errs.contains("must be a lambda"), "{errs}");
 }
 
 /// `raise_io` returns for the strictness analysis (FEAT-0145, GHC's

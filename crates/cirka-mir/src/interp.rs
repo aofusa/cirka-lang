@@ -114,6 +114,13 @@ enum Exit {
     Panic(String),
     /// An exception being raised (FEAT-0040): its value, owned.
     Raise(Val),
+    /// An exception raised in a program that does not unwind them, when
+    /// the program has an uncaught-exception hook and the value (owned) is
+    /// not a message of the runtime: the program ends there, as for
+    /// `Panic`, once `run_main` has called the hook with it (natively the
+    /// hook runs where the exception is raised, `cirka_raise_abort`,
+    /// 05-runtime.md §6.5).
+    Abort(Val),
     Code(i32),
 }
 
@@ -124,6 +131,14 @@ impl From<Fault> for Exit {
 }
 
 type R<T> = Result<T, Exit>;
+
+/// The fault of an operation whose only failure is one (`drop_val`, `obj`).
+fn faulted(e: Exit) -> Fault {
+    match e {
+        Exit::Fault(f) => f,
+        _ => Fault("an unexpected exit".into()),
+    }
+}
 
 pub struct Interp<'m> {
     m: &'m Module,
@@ -164,6 +179,9 @@ pub struct Interp<'m> {
     raises: Vec<bool>,
     /// Per function: its cleanup sets, computed on first need.
     cleanups: Vec<Option<std::rc::Rc<crate::unwind::Cleanups>>>,
+    /// Whether the uncaught-exception hook runs: an exception it raises
+    /// is reported as in a program without a hook (05-runtime.md §6.5).
+    in_hook: bool,
 }
 
 const STATIC: i64 = 0;
@@ -200,6 +218,7 @@ impl<'m> Interp<'m> {
             unwinding: m.catches(),
             raises: crate::unwind::may_raise(m),
             cleanups: vec![None; m.funcs.len()],
+            in_hook: false,
         }
     }
 
@@ -214,6 +233,15 @@ impl<'m> Interp<'m> {
             self.new_bytes(msg.as_bytes().to_vec())
         } else {
             Val::P(self.string(msg.as_bytes()))
+        })
+    }
+
+    /// Whether the exception `v` is a message of the runtime (a byte
+    /// string, `cirka_exception_is_message`).
+    fn is_message(&self, v: Val) -> R<bool> {
+        Ok(match v {
+            Val::P(p) => self.obj(p)?.kind == kind::BYTES,
+            _ => false,
         })
     }
 
@@ -459,32 +487,9 @@ impl<'m> Interp<'m> {
             Some(&i) => self.call(i, vec![]),
         };
         let mut orderly = true;
-        let code = match r {
-            Ok(v) => v.int() as i32,
-            Err(Exit::Code(c)) => {
-                orderly = false;
-                c
-            }
-            Err(Exit::Panic(msg)) => {
-                orderly = false;
-                self.err
-                    .extend_from_slice(format!("panic: {msg}\n").as_bytes());
-                1
-            }
-            Err(Exit::Raise(e)) => {
-                // Uncaught: everything was cleaned up on the way here
-                // (`cirka_uncaught`).
-                let Ok(msg) = self.exception_message(e) else {
-                    return Err("memory fault: use of a freed exception".into());
-                };
-                self.err
-                    .extend_from_slice(format!("panic: {msg}\n").as_bytes());
-                if self.drop_val(e).is_err() {
-                    return Err("memory fault: double free of an exception".into());
-                }
-                1
-            }
-            Err(Exit::Fault(Fault(f))) => {
+        let code = match self.exit_code(r, &mut orderly) {
+            Ok(c) => c,
+            Err(Fault(f)) => {
                 return Err(format!(
                     "memory fault: {f}\nstdout so far:\n{}",
                     String::from_utf8_lossy(&self.out)
@@ -508,6 +513,71 @@ impl<'m> Interp<'m> {
             leaked,
             orderly,
         })
+    }
+
+    /// The exit code of a run of `main`, or of the uncaught-exception
+    /// hook, that ended with `r`, once the way it ended is reported as the
+    /// runtime reports it. `orderly` becomes false when the program ended
+    /// where it was, its frames still holding what they held.
+    fn exit_code(&mut self, r: R<Val>, orderly: &mut bool) -> Result<i32, Fault> {
+        match r {
+            Ok(v) => Ok(v.int() as i32),
+            Err(Exit::Code(c)) => {
+                *orderly = false;
+                Ok(c)
+            }
+            Err(Exit::Panic(msg)) => {
+                *orderly = false;
+                self.err
+                    .extend_from_slice(format!("panic: {msg}\n").as_bytes());
+                Ok(1)
+            }
+            Err(Exit::Abort(e)) => {
+                // Nothing was cleaned up: the hook runs where the exception
+                // was raised (`cirka_raise_abort`).
+                *orderly = false;
+                self.uncaught(e, orderly)
+            }
+            // Everything was cleaned up on the way here (`cirka_uncaught`).
+            Err(Exit::Raise(e)) => self.uncaught(e, orderly),
+            Err(Exit::Fault(f)) => Err(f),
+        }
+    }
+
+    /// Reports the exception `e` (owned) that nothing caught and returns
+    /// the exit code, as the runtime's `report` (05-runtime.md §6.5): the
+    /// result of the uncaught-exception hook for a value that is not a
+    /// message of the runtime, else 1 after `<prog>: <message>`. What the
+    /// hook raises is reported as in a program without a hook, with exit
+    /// code 1 (its entry's `cirka_uncaught_nested`).
+    fn uncaught(&mut self, e: Val, orderly: &mut bool) -> Result<i32, Fault> {
+        let hook = match &self.m.uncaught_hook {
+            Some(h) if !self.in_hook && !self.is_message(e).map_err(faulted)? => {
+                self.funcs.get(h.as_str()).copied()
+            }
+            _ => None,
+        };
+        let Some(hi) = hook else {
+            let msg = self.exception_message(e).map_err(faulted)?;
+            self.err
+                .extend_from_slice(format!("panic: {msg}\n").as_bytes());
+            self.drop_val(e).map_err(faulted)?;
+            return Ok(1);
+        };
+        // The runtime passes the exception to the hook's entry, which drops
+        // it after a hook that borrows it, unless the program ends inside.
+        let borrowed = self.m.funcs[hi]
+            .params
+            .first()
+            .is_some_and(|x| x.own == Own::Borrowed);
+        self.in_hook = true;
+        let r = self.call(hi, vec![e]);
+        if borrowed && matches!(r, Ok(_) | Err(Exit::Raise(_))) {
+            self.drop_val(e).map_err(faulted)?;
+        }
+        let code = self.exit_code(r, orderly);
+        self.in_hook = false;
+        code
     }
 
     /// Records a root of the cycle collector (`cycle_candidate`).
@@ -822,7 +892,11 @@ impl<'m> Interp<'m> {
                     let v = frame[x.0 as usize];
                     if !self.unwinding {
                         // Nothing catches it: the program ends here, after
-                        // the value is consumed (`cirka_raise_abort`).
+                        // the value is consumed (`cirka_raise_abort`), by
+                        // the hook when it reports it (05-runtime.md §6.5).
+                        if self.m.uncaught_hook.is_some() && !self.in_hook && !self.is_message(v)? {
+                            return Err(Exit::Abort(v));
+                        }
                         let msg = self.exception_message(v)?;
                         self.drop_val(v)?;
                         return Err(Exit::Panic(msg));
@@ -1647,6 +1721,16 @@ impl<'m> Interp<'m> {
                 self.err.extend_from_slice(&b);
                 Ok(unit)
             }
+            // `<prog>: <msg>`, which the interpreter writes as its own
+            // errors (05-runtime.md §6.5).
+            "cirka_report_error" => {
+                let b = self.bytes(a[0])?.clone();
+                self.err.extend_from_slice(b"panic: ");
+                self.err.extend_from_slice(&b);
+                self.err.push(b'\n');
+                Ok(unit)
+            }
+            "cirka_exception_is_message" => Ok(Val::I(self.is_message(a[0])? as i64)),
             "cirka_f64_to_bytes" => {
                 let b = crate::interp::format_f64(a[0].float()).into_bytes();
                 let size = 16 + b.len().div_ceil(8) * 8;

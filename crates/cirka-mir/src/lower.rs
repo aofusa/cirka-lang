@@ -31,6 +31,7 @@ pub fn lower_program(p: &Program) -> Result<Module, Vec<Diagnostic>> {
     l.run();
     l.m.collect_cycles = p.collect_cycles;
     l.m.libs = p.libs.clone();
+    l.m.uncaught_hook = p.uncaught_hook.clone();
     if l.errors.is_empty() {
         Ok(l.m)
     } else {
