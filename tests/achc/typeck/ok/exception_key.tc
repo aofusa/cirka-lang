@@ -1,0 +1,8 @@
+Main.keys :: [[Char]]
+Main.keys = ((Cirka.Prim.: @[Char] ((Cirka.Base.cirkaExceptionType @Mine Main.$fException0) Cirka.Base.CirkaProxy @Mine)) ((Cirka.Prim.: @[Char] ((Cirka.Base.cirkaExceptionType @Wrapped Main.$fException1) Cirka.Base.CirkaProxy @Wrapped)) Cirka.Prim.[] @[Char]))
+Main.main :: IO ()
+Main.main = (Prelude.return @() Cirka.Prim.())
+Main.$fException0 :: Exception Mine
+Main.$fException0 = (Cirka.Base.Exception$Dict @Mine (\($proxy7 :: CirkaProxy Mine) -> "Main.Mine"))
+Main.$fException1 :: Exception Wrapped
+Main.$fException1 = (Cirka.Base.Exception$Dict @Wrapped (\($proxy8 :: CirkaProxy Wrapped) -> "Main.Wrapped"))

@@ -21,6 +21,9 @@
 (data BytesPair (b) (BytesPair Bytes b))
 ; A big integer (runtime BYTES in cirka-bigint's encoding), FEAT-0114.
 (data BigNat () :newtype (BigNat# Bytes))
+; An exception (FEAT-0145, 06-ir.md §1.8): a message of the runtime
+; (BYTES) or a `SomeException` of Cirka.Base cast to `Any`.
+(data Exn () :newtype (Exn# Any))
 
 (extern cirka_write_char (Int#) Unit#)
 (extern cirka_write_bytes (Bytes) Unit#)
@@ -80,6 +83,12 @@
 (extern cirka_f32_show_hs (Double#) Bytes)
 (extern cirka_f64_bits (Double#) Int#)
 (extern cirka_f64_from_bits (Int#) Double#)
+(extern cirka_exception_is_message (Any) Int#)
+(extern cirka_report_error (Bytes) Unit#)
+(extern cirka_fs_open (Bytes Int#) Int#)
+(extern cirka_fd_read (Int# Int#) Bytes)
+(extern cirka_fd_write (Int# Bytes) Int#)
+(extern cirka_fd_close (Int#) Int#)
 
 ; ---- Int ----
 
@@ -652,3 +661,69 @@
   (lam ((w Unit#)) (let! (r Int# (extern cirka_errno)) (con I# () r))))
 (def prim$strerror (-> Int (List Char))
   (lam ((a Int)) (case a (a1 Int) (List Char) ((I# x) (prim$unpack (extern cirka_strerror x))))))
+;; Files through descriptors (FEAT-0145, 05-runtime.md §5): they do not
+;; raise, so the base library builds the `IOError`. `fs_open` (mode 0 reads,
+;; 1 truncates, 2 appends), `fd_write` and `fd_close` give the descriptor
+;; or 0, or `-errno`; `fd_read` (all of it when the size is negative) gives
+;; "" and sets `errno` after a failure.
+(def prim$fs_open (-> (List Char) Int Unit# Int)
+  (lam ((p (List Char)) (m Int) (w Unit#))
+    (let! (b Bytes (prim$pack p))
+      (case m (m1 Int) Int ((I# k)
+        (let! (r Int# (extern cirka_fs_open b k)) (con I# () r)))))))
+(def prim$fd_read (-> Int Int Unit# (List Char))
+  (lam ((d Int) (n Int) (w Unit#))
+    (case d (d1 Int) (List Char) ((I# f) (case n (n1 Int) (List Char) ((I# k)
+      (let! (b Bytes (extern cirka_fd_read f k)) (prim$unpack b))))))))
+(def prim$fd_write (-> Int (List Char) Unit# Int)
+  (lam ((d Int) (s (List Char)) (w Unit#))
+    (case d (d1 Int) Int ((I# f)
+      (let! (b Bytes (prim$pack s))
+        (let! (r Int# (extern cirka_fd_write f b)) (con I# () r)))))))
+(def prim$fd_close (-> Int Unit# Int)
+  (lam ((d Int) (w Unit#))
+    (case d (d1 Int) Int ((I# f) (let! (r Int# (extern cirka_fd_close f)) (con I# () r))))))
+
+; ---- exceptions (Control.Exception, FEAT-0145, 14-achc-advanced.md §2.2) ----
+; The primitives take and give an `Exn` by casts: an exception may be an
+; unevaluated value, which only `exn_is_message` evaluates.
+
+(def prim$raise (forall (a) (-> Exn a))
+  (tlam (a) (lam ((e Exn)) (prim raise (a) (cast e Any)))))
+
+(def prim$raise_io (forall (a) (-> Exn Unit# a))
+  (tlam (a) (lam ((e Exn) (w Unit#)) (prim raise_io (a) (cast e Any) w))))
+
+(def prim$catch (forall (a) (-> (-> Unit# a) (-> Exn Unit# a) Unit# a))
+  (tlam (a)
+    (lam ((act (-> Unit# a)) (h (-> Exn Unit# a)) (w Unit#))
+      (prim catch (a) act (cast h (-> Any Unit# a)) w))))
+
+; The handler is an `IO ()`; that of the primitive gives the token.
+(def prim$cleanup (forall (a) (-> (-> Unit# a) (-> Exn Unit# Unit) Unit# a))
+  (tlam (a)
+    (lam ((act (-> Unit# a)) (h (-> Exn Unit# Unit)) (w Unit#))
+      (prim cleanup (a) act
+        (lam ((x Any) (v Unit#)) (let! (u Unit (h (cast x Exn) v)) unit))
+        w))))
+
+(def prim$exn (forall (a) (-> a Exn))
+  (tlam (a) (lam ((x a)) (cast x Exn))))
+
+(def prim$exn_value (forall (a) (-> Exn a))
+  (tlam (a) (lam ((e Exn)) (cast e a))))
+
+(def prim$exn_is_message (-> Exn Bool)
+  (lam ((e Exn)) (prim$bool (extern cirka_exception_is_message (cast e Any)))))
+
+; Only for a message (`exn_is_message`).
+(def prim$exn_message (-> Exn (List Char))
+  (lam ((e Exn)) (prim$unpack (cast e Bytes))))
+
+(def prim$evaluate (forall (a) (-> a Unit# a))
+  (tlam (a) (lam ((x a) (w Unit#)) (let! (y a x) y))))
+
+; `<prog>: <msg>` on stderr, after what was written to stdout.
+(def prim$report_error (-> (List Char) Unit# Unit)
+  (lam ((s (List Char)) (w Unit#))
+    (let! (u Unit# (extern cirka_report_error (prim$pack s))) (con Unit ()))))

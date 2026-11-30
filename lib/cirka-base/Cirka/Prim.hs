@@ -145,3 +145,30 @@ foreign import prim "mem_write_f" primMemWriteF :: Int -> Int -> Double -> IO ()
 foreign import prim "callback_free" primCallbackFree :: Int -> IO ()
 foreign import prim "errno" primErrno :: IO Int
 foreign import prim "strerror" primStrerror :: Int -> [Char]
+-- Files through descriptors (FEAT-0145): a descriptor or 0, or `-errno`;
+-- `primFdRead` (all of it for a negative size) gives "" and sets errno
+-- after a failure.
+foreign import prim "fs_open" primFsOpen :: [Char] -> Int -> IO Int
+foreign import prim "fd_read" primFdRead :: Int -> Int -> IO [Char]
+foreign import prim "fd_write" primFdWrite :: Int -> [Char] -> IO Int
+foreign import prim "fd_close" primFdClose :: Int -> IO Int
+
+-- Exceptions (Control.Exception, FEAT-0145): an exception is a message of
+-- the runtime or a `SomeException` (Cirka.Base); in Core, a newtype of
+-- `Any` (prims.core).
+data Exn
+
+foreign import prim "raise" primRaise :: Exn -> a
+foreign import prim "raise_io" primRaiseIO :: Exn -> IO a
+foreign import prim "catch" primCatch :: IO a -> (Exn -> IO a) -> IO a
+-- | Runs the handler when an exception leaves the action, then raises it
+-- again (only in a program that catches: 06-ir.md §1.8).
+foreign import prim "cleanup" primCleanup :: IO a -> (Exn -> IO ()) -> IO a
+foreign import prim "exn" primToExn :: a -> Exn
+foreign import prim "exn_value" primExnValue :: Exn -> a
+-- | Whether the exception is a message of the runtime (evaluates it).
+foreign import prim "exn_is_message" primExnIsMessage :: Exn -> Bool
+foreign import prim "exn_message" primExnMessage :: Exn -> [Char]
+foreign import prim "evaluate" primEvaluate :: a -> IO a
+-- | Prints `<prog>: <msg>` to stderr, as the runtime reports its errors.
+foreign import prim "report_error" primReportError :: [Char] -> IO ()

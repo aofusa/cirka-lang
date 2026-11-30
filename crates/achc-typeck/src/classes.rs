@@ -369,10 +369,36 @@ impl Tc {
             let csub = ci.csub(&inst.head);
             let nv = ci.vars.len();
             let mut impls: HashMap<String, String> = HashMap::new();
+            let key = self.exception_key(&inst.class);
+            let mut key_defined = false;
             for d in decls {
                 let Decl::Fun(f, args, rhs, sp) = d else {
                     continue;
                 };
+                // The type key of an `Exception` instance is the
+                // compiler's (ADR-133); `Control.Exception` hides it.
+                if key.as_deref() == Some(f.name.as_str()) {
+                    // Once for all the clauses.
+                    if std::mem::replace(&mut key_defined, true) {
+                        continue;
+                    }
+                    self.error(
+                        err(
+                            "E0201",
+                            f.span,
+                            format!(
+                                "`{}` is not a (visible) method of class `{}`",
+                                short(&f.name),
+                                short(&inst.class)
+                            ),
+                        )
+                        .with_note(
+                            "the compiler defines it in every instance: it tells the exception \
+                             types apart",
+                        ),
+                    );
+                    continue;
+                }
                 let Some((_, s)) = ci.methods.iter().find(|(n, _)| *n == f.name) else {
                     self.error(err(
                         "E0201",
@@ -480,6 +506,28 @@ impl Tc {
             );
             return None;
         }
+        // Exception types are told apart by their names (ADR-133), which
+        // cannot tell `E Int` from `E Bool`: `fromException` would cast
+        // one to the other.
+        if self.exception_key(&class).is_some() && !matches!(head, Ty::Con(_)) {
+            self.error(
+                err(
+                    "E0625",
+                    i.types[0].span,
+                    format!(
+                        "an `Exception` instance for `{}`, a type with arguments, is not supported",
+                        show(&head)
+                    ),
+                )
+                .with_note(
+                    "exception types are told apart by the name of their type constructor \
+                     (there is no `Typeable`), which does not tell its instances apart",
+                )
+                .with_help(
+                    "wrap the type in a newtype without parameters and declare the instance for it",
+                ),
+            );
+        }
         let vars: Vec<String> = tvs
             .into_iter()
             .filter_map(|(_, t)| match t {
@@ -532,6 +580,41 @@ impl Tc {
         Some(idx)
     }
 
+    /// The hidden method `cirkaExceptionType` when `class` is the class
+    /// `Exception` wired into the compiler (`Cirka.Base`'s, or a small
+    /// test library's). Its type key (14-achc-advanced.md §2.2, ADR-133):
+    /// the compiler defines it in every instance as the qualified name of
+    /// the instance's type, and `fromException` casts when two keys are
+    /// equal.
+    fn exception_key(&self, class: &str) -> Option<String> {
+        if class != self.wired("Prelude.Exception") {
+            return None;
+        }
+        let ci = self.classes.get(class)?;
+        let key = format!("{}.cirkaExceptionType", ci.module);
+        ci.methods.iter().any(|(n, _)| *n == key).then_some(key)
+    }
+
+    /// `\_ -> "M.T"`, the type key of the `Exception` instance for `M.T`
+    /// (`ty` is the method's type there, `CirkaProxy M.T -> [Char]`). The
+    /// name is unique in the whole program, so equal keys are equal types;
+    /// heads with arguments are E0625.
+    fn exception_type_key(&mut self, head: &Ty, ty: &Ty) -> tast::Expr {
+        let (Some(name), Ty::Fun(proxy, _)) = (head.head_con(), ty) else {
+            self.error(cirka_diagnostics::Diagnostic::ice(format!(
+                "the type key of `Exception` has type `{}`",
+                show(ty)
+            )));
+            return tast::Expr::Error("exception type key".into(), ty.clone());
+        };
+        let p = self.fresh_name("$proxy");
+        tast::Expr::Lam(
+            p,
+            (**proxy).clone(),
+            Box::new(tast::Expr::Lit(tast::Lit::Str(name))),
+        )
+    }
+
     /// `$fC.. = Λvs. λctx. C$Dict supers.. methods..`
     fn dfun_bind(
         &mut self,
@@ -579,11 +662,14 @@ impl Tc {
             }
         }
         let mut missing = Vec::new();
+        let key = self.exception_key(&inst.class);
         for (mname, s) in &ci.methods {
             let extra_vars = &s.vars[nv..];
             let extra_preds: Vec<Pred> = s.preds[1..].iter().map(|p| p.subst(&csub)).collect();
             let ty = s.ty.subst(&csub);
-            let impl_expr = if let Some(g) = impls.get(mname) {
+            let impl_expr = if key.as_ref() == Some(mname) {
+                Some(self.exception_type_key(&inst.head, &ty))
+            } else if let Some(g) = impls.get(mname) {
                 let mut inst_tys = vars_ty.clone();
                 inst_tys.extend(extra_vars.iter().map(|v| Ty::Var(v.clone())));
                 Some(app_all(

@@ -418,6 +418,7 @@ impl Ds {
                     | "Cirka.Prim.BytesPair"
                     | "Cirka.Prim.BigNat"
                     | "Cirka.Prim.Bool"
+                    | "Cirka.Prim.Exn"
             )
         };
         for dd in &p.datas {
@@ -548,6 +549,7 @@ impl Ds {
                     ),
                     span: Span::DUMMY,
                 });
+                self.uncaught_hook(&mut out);
             }
         }
         for k in std::mem::take(&mut self.tuples) {
@@ -558,6 +560,67 @@ impl Ds {
             out.datas.push(decl);
         }
         out
+    }
+
+    /// The uncaught-exception hook (05-runtime.md §6.5, ADR-132): when the
+    /// program has the base library's handler `cirkaUncaught :: Exn -> IO
+    /// Int`, `$uncaught x = case cirkaUncaught (cast x Exn) unit of I# n ->
+    /// n`, named in the program. Dead code elimination keeps it only while
+    /// the program can raise a value (06-ir.md §1.8).
+    fn uncaught_hook(&mut self, out: &mut c::Program) {
+        let handler = format!("{}.cirkaUncaught", achc_rename::BASE_MODULE);
+        let Some(ty) = out
+            .binds
+            .iter()
+            .find(|b| b.name == handler)
+            .map(|b| io_rep(&b.ty))
+        else {
+            return;
+        };
+        let exn = c::Type::con("Exn");
+        let int = c::Type::con("Int");
+        let want = c::Type::fun(
+            c::Mult::Many,
+            exn.clone(),
+            c::Type::fun(c::Mult::Many, c::Type::unit(), int.clone()),
+        );
+        if !ty.alpha_eq(&want) {
+            self.ice(format!("`{handler}` has type {ty}, not {want}"));
+            return;
+        }
+        let x = self.id("x");
+        let r = self.id("r");
+        let n = self.id("n");
+        let call = c::Expr::app(
+            c::Expr::Cast(Box::new(c::Expr::Global(handler)), ty),
+            [
+                c::Expr::Cast(Box::new(c::Expr::Var(x.clone())), exn),
+                c::Expr::Lit(c::Lit::Unit),
+            ],
+        );
+        let body = c::Expr::Case(
+            Box::new(call),
+            c::Binder::new(r, c::Mult::Many, int),
+            c::Type::int(),
+            vec![c::Alt {
+                con: c::AltCon::Con(
+                    "I#".into(),
+                    vec![c::Binder::new(n.clone(), c::Mult::Many, c::Type::int())],
+                ),
+                rhs: c::Expr::Var(n),
+            }],
+        );
+        let name = "$uncaught".to_string();
+        out.binds.push(c::TopBind {
+            name: name.clone(),
+            ty: c::Type::fun(c::Mult::Many, c::Type::Any, c::Type::int()),
+            expr: c::Expr::Lam(
+                c::Binder::new(x, c::Mult::Many, c::Type::Any),
+                Box::new(body),
+            ),
+            span: Span::DUMMY,
+        });
+        out.uncaught_hook = Some(name);
     }
 
     fn data_decl(

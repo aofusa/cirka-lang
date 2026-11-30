@@ -58,8 +58,31 @@ print :: Int -> IO ()
 print n = putStr (show n ++ \"\\n\")
 ";
 
+/// The primitives of the exception core and of files (FEAT-0145), declared
+/// as in the base library's Cirka.Prim.
+const EXN_PRIMS: &str = "data Exn
+foreign import prim \"raise\" primRaise :: Exn -> a
+foreign import prim \"raise_io\" primRaiseIO :: Exn -> IO a
+foreign import prim \"catch\" primCatch :: IO a -> (Exn -> IO a) -> IO a
+foreign import prim \"cleanup\" primCleanup :: IO a -> (Exn -> IO ()) -> IO a
+foreign import prim \"exn\" primToExn :: a -> Exn
+foreign import prim \"exn_value\" primExnValue :: Exn -> a
+foreign import prim \"exn_is_message\" primExnIsMessage :: Exn -> Bool
+foreign import prim \"exn_message\" primExnMessage :: Exn -> [Char]
+foreign import prim \"evaluate\" primEvaluate :: a -> IO a
+foreign import prim \"errno\" primErrno :: IO Int
+foreign import prim \"fs_open\" primFsOpen :: [Char] -> Int -> IO Int
+foreign import prim \"fd_read\" primFdRead :: Int -> Int -> IO [Char]
+foreign import prim \"fd_write\" primFdWrite :: Int -> [Char] -> IO Int
+foreign import prim \"fd_close\" primFdClose :: Int -> IO Int
+";
+
 fn compile(src: &str) -> Result<Output, Vec<String>> {
-    let mods = [("Cirka.Prim", PRIM_SRC), ("Prelude", PRELUDE)];
+    compile_with(PRIM_SRC, src)
+}
+
+fn compile_with(prim_src: &str, src: &str) -> Result<Output, Vec<String>> {
+    let mods = [("Cirka.Prim", prim_src), ("Prelude", PRELUDE)];
     let mut sm = SourceMap::new();
     let fmt = |es: Vec<Diagnostic>| -> Vec<String> {
         es.iter()
@@ -73,7 +96,11 @@ fn compile(src: &str) -> Result<Output, Vec<String>> {
 
 /// Runs the program in the MIR interpreter (optimized and not).
 fn run(src: &str) -> String {
-    let out = compile(src).unwrap_or_else(|e| panic!("{e:?}"));
+    run_with(PRIM_SRC, src)
+}
+
+fn run_with(prim_src: &str, src: &str) -> String {
+    let out = compile_with(prim_src, src).unwrap_or_else(|e| panic!("{e:?}"));
     let mut results = Vec::new();
     for opt in [false, true] {
         let mut p = out.program.clone();
@@ -249,4 +276,77 @@ fn existential_fields_are_any() {
     );
     assert!(datas.contains("(Main.MkBox (! Any) (-> Any b))"), "{datas}");
     assert_eq!(run(src), "1yes3\n");
+}
+
+/// The primitives of the exception core (FEAT-0145, 14-achc-advanced.md
+/// §2.2), unoptimized and optimized, freeing everything: `catch` gets a
+/// raised value (`raise_io`, `raise`) or a message of the runtime
+/// (`error`), told apart by `exn_is_message`; `cleanup` runs its handler
+/// when an exception leaves the action and raises it again, and does not
+/// run it otherwise; `evaluate` evaluates inside the action.
+#[test]
+fn exception_primitives() {
+    let prims = format!("{PRIM_SRC}{EXN_PRIMS}");
+    let src = "data Boom = Boom Int\n\
+        handler :: Exn -> IO Int\n\
+        handler x = if primExnIsMessage x\n  \
+        then putStr (primExnMessage x) >> return 0\n  \
+        else case primExnValue x of Boom n -> return n\n\
+        boom :: Int -> Exn\n\
+        boom n = primToExn (Boom n)\n\
+        main = do\n  \
+        a <- primCatch (primRaiseIO (boom 1)) handler\n  \
+        print a\n  \
+        b <- primCatch (error \"message\\n\") handler\n  \
+        print b\n  \
+        c <- primCatch (primCleanup (primRaiseIO (boom 2)) (\\_ -> putStr \"cleanup\\n\")) handler\n  \
+        print c\n  \
+        d <- primCatch (primEvaluate (primRaise (boom 3) + 1)) handler\n  \
+        print d\n  \
+        e <- primCleanup (return 4) (\\_ -> putStr \"not run\\n\")\n  \
+        print e\n";
+    assert_eq!(run_with(&prims, src), "1\nmessage\n0\ncleanup\n2\n3\n4\n");
+}
+
+/// The descriptor primitives that the files of the base library use
+/// (FEAT-0145): writing, appending and reading back a file, errors as
+/// `-errno` (a missing file, a closed descriptor), and a directory, which
+/// opens but cannot be read (`errno` 21, EISDIR).
+#[test]
+fn file_descriptor_primitives() {
+    let dir = std::env::temp_dir().join(format!("achc-desugar-fd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let prims = format!("{PRIM_SRC}{EXN_PRIMS}");
+    let src = format!(
+        "main = do\n  \
+        w <- primFsOpen \"{f}\" 1\n  \
+        r1 <- primFdWrite w \"one\\n\"\n  \
+        c1 <- primFdClose w\n  \
+        a <- primFsOpen \"{f}\" 2\n  \
+        r2 <- primFdWrite a \"two\\n\"\n  \
+        c2 <- primFdClose a\n  \
+        print (r1 + r2 + c1 + c2)\n  \
+        fd <- primFsOpen \"{f}\" 0\n  \
+        s <- primFdRead fd (0 - 1)\n  \
+        e <- primErrno\n  \
+        c3 <- primFdClose fd\n  \
+        putStr s\n  \
+        print (e + c3)\n  \
+        m <- primFsOpen \"{d}/missing\" 0\n  \
+        print m\n  \
+        dfd <- primFsOpen \"{d}\" 0\n  \
+        t <- primFdRead dfd (0 - 1)\n  \
+        e2 <- primErrno\n  \
+        c4 <- primFdClose dfd\n  \
+        putStr t\n  \
+        print e2\n  \
+        print c4\n  \
+        c5 <- primFdClose dfd\n  \
+        print c5\n",
+        f = dir.join("f.txt").display(),
+        d = dir.display()
+    );
+    let out = run_with(&prims, &src);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(out, "0\none\ntwo\n0\n-2\n21\n0\n-9\n");
 }

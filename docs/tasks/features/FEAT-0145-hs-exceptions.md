@@ -33,8 +33,16 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
     `uncaught_hook_entry_and_registration`、ランタイムの `report_with_and_without_a_hook` と R3 の
     `the_hook_gets_a_new_stack_deep_in_one`、Core の DCE と Lint の単体テスト、MIR の検証器 (M0103) とインタプリタの
     `uncaught_hook_is_verified_and_called`
-- [ ] 5. 例外の型の鍵 (`cirkaExceptionType`、E0625) と `Cirka.Base` の例外の中心、脱糖器の `$uncaught`。テスト: exc_throw・
+- [x] 5. 例外の型の鍵 (`cirkaExceptionType`、E0625) と `Cirka.Base` の例外の中心、脱糖器の `$uncaught`。テスト: exc_throw・
       exc_uncaught_custom・exception_param (E0625)
+  - テスト: GHC 9.4.7 との差分テスト `tests/achc/diff` の exc_throw (純粋なコードの `throw` は値が要るところで投げる) と
+    exc_uncaught_custom (`show` と `displayException` の違う型を `throwIO`。表示は `showsPrec 0`)、`tests/achc/typeck` の
+    fail/exception_param (E0625 を 2 つと、鍵を定義した E0201) と ok/exception_key (型検査器が入れた鍵の中身)、
+    `tests/achc/fail/compile` の exception_key (本物の基本ライブラリで、`Control.Exception` が出さない鍵の定義も E0201、E0625)、
+    tests/achc.rs の `achc_uncaught_hook_only_when_raising` (フックは値を投げるプログラムにだけ残る)、achc-desugar の単体テスト
+    `exception_primitives` (`catch`・`cleanup`・`evaluate`・メッセージの見分けを最適化の前後でリーク 0) と
+    `file_descriptor_primitives` (記述子の関数)。tests/achc.rs の実行テストは、`.stderr` があればネイティブ (release) の
+    標準エラーも比べる (フックの表示をネイティブでも確かめる)
 - [ ] 6. `Control.Exception` (ランタイムのメッセージの表、`alloca` などの後始末)。テスト: exc_catch・exc_bracket・exc_evaluate・
       exc_runtime_texts
 - [ ] 7. `IOException` と `System.IO.Error` (記述子の関数の上のファイル・`Foreign.C.Error`・`ioError`/`fail` の `throwIO`・`do` の束縛の
@@ -180,6 +188,52 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
   - フックのないプログラムの生成コードは変わらない: ベンチの 24 個を -O2 で作り、最適化した Core と LLVM IR が手順 1〜3 の見直しの
     修正の出力とすべて一致した (compare.log。array-sort の `plain.hs` は前と同じく `Control.Monad.ST` がなくてコンパイルできない)。
     aCHC と CirkaLang はまだフックを立てないので、フックの付くプログラムはまだない。
+- 手順 5 で確かめたこと (探査と比較は docs/artifacts/feat0145/keys/ と keys2/、git 管理外):
+  - `Exn` は 14 §2.2 のとおり Core の `Any` の newtype (`(data Exn () :newtype (Exn# Any))`)。プリミティブは値を `cast` だけで
+    受け渡す (newtype の `case` は値を評価するが、投げられた値はサンクでありうる。評価するのは `exn_is_message` の外部関数の引数
+    だけ)。`catch` のハンドラは関数の `cast` で `Any` を取る形にし、`cleanup` のハンドラ (`IO ()`) は結果の `Unit` を捨てて
+    トークンを返す λ で包む (Core の `cleanup` のハンドラは `Unit#` を返す)。
+  - 型の鍵: 型検査器の辞書関数が `cirkaExceptionType` に `\_ -> "<頭部の型の修飾名>"` を入れる (NoMethodError の代わりの隣)。
+    `Exception` は `wired("Prelude.Exception")` (`Cirka.Base` か小さなライブラリ) で見分ける。インスタンスで鍵を定義すると E0201
+    (計画になかった。ほかの型の名前を名乗れて `cast` が健全でなくなる。名前解決はインスタンスの束縛をクラスのメソッドすべてと照らす
+    ので、`Control.Exception` が隠しても届く。14 §2.2 と 03 の表に書いた)。E0625 は頭部が型構築子だけでないとき。
+  - R8: 小さなライブラリの `Prelude` にクラスを置くと、型検査器の新しい名前の番号 (`$a42` など) がずれて
+    `tests/achc/typeck/ok` の .tc がほとんど変わる。そこでクラスは小さなライブラリの `Cirka/Base.hs` に置き、鍵のテストだけが
+    import する (`wired` が `Cirka.Base.Exception` を見つける。名前解決が `Cirka.Base` に結ぶのは負の数の `negate` だけで、
+    このテストは使わない)。
+  - `Control.Exception` は計画では手順 6 だが、手順 5 の GHC との差分テストが `Exception`・`throw`・`throwIO` を import するので、
+    今ある型・クラス (鍵を除く)・`throw`・`throwIO` だけを再エクスポートする最小のモジュールをこの手順で作った (`catch` などは手順 6)。
+    `cirkaSomeException` のメッセージの枝は、表 (手順 6) までは `ErrorCall` にする (フックにはメッセージが届かないので、表示は
+    変わらない)。`ExitCode` の移動とフックの `ExitCode` の枝は手順 8。
+  - 脱糖器は `Cirka.Base.cirkaUncaught` があるとき (小さなライブラリにはない) だけ `$uncaught x = case cirkaUncaught (cast x Exn)
+    unit of I# n -> n` を足して `Program.uncaught_hook` にする。DCE が `raise`・`raise_io` の生きていないプログラムから消す。
+    exc_throw のネイティブの IR は `@cirka.uncaught_hook` を登録し、中止の様式のまま (landing pad も `cirka_exception_enable` もない)。
+    インタプリタ・ネイティブ (debug・release)・GHC 9.4.7 の出力・標準エラー・終了コードが一致する。
+  - 計画 §3.1 の記述子の関数 (`primFsOpen`・`primFdRead`・`primFdWrite`・`primFdClose`。外部関数 `cirka_fs_open`・`cirka_fd_read`・
+    `cirka_fd_write`・`cirka_fd_close`) もこの手順で `Cirka.Prim` に足した (使うのは手順 7 のファイル)。どれも投げずに記述子か 0、
+    失敗は `-errno` を返し、`primFdRead` は失敗で空の文字列を返して `errno` を残す (CirkaLang の Std.Fs と同じ使い方)。外部関数の
+    結果は `let!` で受けるので、読み込みはアクションを実行したときに起こり、続く `primErrno` がその `errno` を読む。単体テストで
+    インタプリタの書き込み・追記・読み戻し・ないファイル (-2)・ディレクトリ (開けるが、読むと `errno` 21)・閉じた記述子 (-9) を確かめた。
+  - 基本ライブラリの宣言が増えるので (`prims.core` の定義・`Cirka.Prim`・`Cirka.Base` の型とインスタンス)、脱糖器の Core の番号
+    (`a~757`) とインスタンスの番号 (`$fDrop174`) がずれる。tests/achc/desugar の 7 つと tests/achc/mir/drop.mir の期待出力を
+    更新した。番号を出てきた順に付け直すと前の期待出力と一致する (番号の付け替えだけ) ことをスクリプトで確かめた (FEAT-0127 と同じ)。
+    実行テストと差分テストの標準出力・標準エラー・終了コード・警告の期待はどれも変わらない (`cargo test --test achc` の 12 個が通る)。
+  - 値を投げないプログラムの生成コードは変わらない: ベンチの 25 個を -O2 で作り、手順 4 (ee3f435) の出力 (hook/dumps) と比べた
+    (keys2/compare.log・compare_exe.log)。CirkaLang の 14 個は最適化した Core と LLVM IR がバイトごとに一致。aCHC の 10 個は、
+    基本ライブラリの宣言が増えて番号 (インスタンス・Core・文字列の定数) が付け替わるので、名前の付け替えを除いて比べた
+    (compare_ir.py: 定義ごとに、参照する定義のラベルで細分を繰り返したラベルの多重集合を比べる。同一と一貫した付け替えは「同じ」、
+    呼び出し先・定数・文字列・Core の定義の変更と `declare` の追加は「違う」と判定することを変異で確かめた)。Core と LLVM の定義は
+    すべて一致し、違いは使われない宣言だけ (Core の新しいデータ型と外部関数の宣言、LLVM IR の `declare` 6 つ。LLVM IR は前から、
+    使わない外部関数も `cirka_errno` などを含めて宣言している)。LLVM IR の行の違いは、この `declare` 6 行と、binary-trees の 2 つの
+    定数の名前 (`@con.14.0` が `@con.21.0`。データ型の番号) だけ。実行ファイルは 24 個すべてで、読み込まれる節 (コードとデータ) が
+    同じ番地と大きさでバイトごとに一致した (違うのはビルド ID だけ。ビルドの場所がデバッグ情報に入るので、IR の一致する CirkaLang
+    でも違う)。array-sort の `plain.hs` は前と同じく `Control.Monad.ST` などがなくてコンパイルできない。
+  - CI の最適化したランタイムの単体テストで、手順 4 の `the_hook_gets_a_new_stack_deep_in_one` がときどき落ちた (単体テスト全体を
+    15 回走らせて 1 回)。ランタイムではなくテストの誤り: スレッドのスタックを `hi` (クロージャの局所変数の番地) から下の 8 MiB と
+    見ていたが、`hi` はスタックの割り当ての上端より数 KiB 下にあるので、その範囲はスレッドのガードページを越えて下に届く。フックの
+    新しいスタックがスレッドのスタックのすぐ下 (ガードページ 1 枚の下) に割り当てられると、その上端の近くで動くフックが
+    「スレッドのスタックの上」と判定された。テストはスレッドの本当のスタック (`pthread_getattr_np`) で判定するように直した
+    (別のコミット)。keys2/flaky2.log: 70 回のうち 12 回で新しいスタックがすぐ下に置かれ、前の判定なら落ち、新しい判定ではどれも通った。
 - 危険と未確定の点:
   - R1: 効果の境で IO の多いプログラム (cli-grep など) が遅くなりうる。`evaluated_params` と投機的な評価が抑えるはず。2 % を超えて遅く
     なったベンチは原因とともに記録し、呼ぶ関数の効果の前の正格性を使う改良を別のチケットにする。CirkaLang のベンチも測る。
@@ -198,6 +252,8 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
   - R5: 守りの `catch` の `h` は例外の経路でだけ作るので、正常な経路の参照の数は変わらないはず。可変の借用のループの形で確かめる。
   - R6: メッセージの表は文言で型を決める (利用者の `errorWithoutStackTrace "divide by zero"` は `DivideByZero`。02 §10)。
   - R7: `cirkaCast` の型推論が、スコープ付きの型変数なしで代理の型を `Maybe e` に結び付けられるか (型検査を通して確かめる)。
+    手順 5: 確かめた。`cirkaCast :: (Exception x, Exception e) => x -> CirkaProxy e -> Maybe e` の型の注釈が代理の型を結果に結ぶ。
   - R8: E0625 の失敗テストは `tests/achc/typeck/lib` の小さなライブラリに隠れたメソッドを持つ `Exception` を置けなければ、実行の失敗テストにする。
+    手順 5: 置けた (小さなライブラリの `Cirka/Base.hs`。上の手順 5 のメモ)。
   - 互換の見込み (手順 11 で確かめる): `jules_xref2` が pass になる。T20291・StrictPats は `TypeApplications` (`try @…`)、T10284 は遅延した
     型エラーが要る。arith011・numrun013・T18499 は分類が変わる (Overflow は FEAT-0147)。

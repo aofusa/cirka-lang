@@ -1,0 +1,20 @@
+error[E0625]: an `Exception` instance for `Wrap a`, a type with arguments, is not supported
+ --> tests/achc/typeck/fail/exception_param.hs:9:20
+  |
+9 | instance Exception (Wrap a)
+  |                    ^^^^^^^^
+  = note: exception types are told apart by the name of their type constructor (there is no `Typeable`), which does not tell its instances apart
+  = help: wrap the type in a newtype without parameters and declare the instance for it
+error[E0625]: an `Exception` instance for `Pair Int b`, a type with arguments, is not supported
+  --> tests/achc/typeck/fail/exception_param.hs:13:20
+   |
+13 | instance Exception (Pair Int b)
+   |                    ^^^^^^^^^^^^
+   = note: exception types are told apart by the name of their type constructor (there is no `Typeable`), which does not tell its instances apart
+   = help: wrap the type in a newtype without parameters and declare the instance for it
+error[E0201]: `cirkaExceptionType` is not a (visible) method of class `Exception`
+  --> tests/achc/typeck/fail/exception_param.hs:18:3
+   |
+18 |   cirkaExceptionType CirkaProxy = "Main.Wrap"
+   |   ^^^^^^^^^^^^^^^^^^
+   = note: the compiler defines it in every instance: it tells the exception types apart

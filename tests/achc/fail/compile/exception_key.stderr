@@ -1,0 +1,13 @@
+error[E0201]: `cirkaExceptionType` is not a (visible) method of class `Exception`
+  --> tests/achc/fail/compile/exception_key.hs:11:3
+   |
+11 |   cirkaExceptionType _ = "Cirka.Base.ErrorCall"
+   |   ^^^^^^^^^^^^^^^^^^
+   = note: the compiler defines it in every instance: it tells the exception types apart
+error[E0625]: an `Exception` instance for `Box a`, a type with arguments, is not supported
+  --> tests/achc/fail/compile/exception_key.hs:18:20
+   |
+18 | instance Exception (Box a)
+   |                    ^^^^^^^
+   = note: exception types are told apart by the name of their type constructor (there is no `Typeable`), which does not tell its instances apart
+   = help: wrap the type in a newtype without parameters and declare the instance for it

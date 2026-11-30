@@ -563,7 +563,7 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
                 return Outcome::Fail(e);
             }
         }
-        cirka_integration::check_native_linked(
+        match cirka_integration::check_native_linked(
             &cfg,
             c,
             "achc-native",
@@ -573,8 +573,58 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
             true,
             (want_code == 0 || r.orderly) && !expect_leak,
             &link,
-        )
+        ) {
+            Outcome::Pass => {}
+            o => return o,
+        }
+        // The release program built there prints on stderr what the
+        // interpreter does (the check above leaves stderr out): the
+        // runtime's messages and the uncaught-exception hook's (FEAT-0145).
+        if want_err.is_some() {
+            let exe = cirka_testkit::work_dir("achc-native", &c.name).join("prog-release");
+            let mut cmd = std::process::Command::new(&exe);
+            for (k, v) in c.header.runtime_env() {
+                cmd.env(k, v);
+            }
+            let out = match cirka_testkit::run_with_stdin(cmd, Some(&stdin)) {
+                Ok(o) => o,
+                Err(e) => return Outcome::Fail(format!("native: {e}")),
+            };
+            let e = normalize_stderr(&out.stderr, "prog-release: ", &root);
+            if let Err(e) = check_expect(&c.sibling("stderr"), &e) {
+                return Outcome::Fail(format!("native stderr: {e}"));
+            }
+        }
+        Outcome::Pass
     });
+}
+
+/// The uncaught-exception hook (FEAT-0145, 05-runtime.md §6.5): the
+/// desugarer gives every program `$uncaught`, and dead code elimination
+/// keeps it only in a program that raises a value (`throw`, `throwIO`). A
+/// program whose failures are all messages of the runtime (`error`) keeps
+/// no hook, and its code is that of a program without one.
+#[test]
+fn achc_uncaught_hook_only_when_raising() {
+    let dir = repo_root().join("tests/achc/diff");
+    for (file, kept) in [
+        ("exc_throw.hs", true),
+        ("exc_uncaught_custom.hs", true),
+        ("error_bang.hs", false),
+        ("hof_folds.hs", false),
+    ] {
+        let mut sm = SourceMap::new();
+        let opts = cirka_driver::pipeline::Options::new("hook");
+        let roots = vec![dir.clone(), achc::lib_dir()];
+        let mut core = match achc::compile(&mut sm, &dir.join(file), &roots, &opts, "hook") {
+            Ok(x) => x.core,
+            Err(_) => panic!("{file} is rejected"),
+        };
+        assert_eq!(core.uncaught_hook.as_deref(), Some("$uncaught"), "{file}");
+        cirka_core::opt::resolve_cleanups(&mut core).unwrap();
+        assert_eq!(core.uncaught_hook.is_some(), kept, "{file}");
+        assert_eq!(core.bind("$uncaught").is_some(), kept, "{file}");
+    }
 }
 
 /// `--cycles=error` (FEAT-0126) rejects a recursive value binding (W0401

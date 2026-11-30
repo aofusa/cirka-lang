@@ -1850,3 +1850,173 @@ readIO s = case [x | (x, t) <- reads s, ("", "") <- lex t] of
   [x] -> return x
   [] -> ioError (userError "Prelude.readIO: no parse")
   _ -> ioError (userError "Prelude.readIO: ambiguous parse")
+
+-- ---- exceptions (FEAT-0145) ----
+-- docs/design/14-achc-advanced.md §2.2; Control.Exception re-exports them.
+-- An exception value is a message of the runtime (`error`, pattern and
+-- runtime failures) or a `SomeException`. Exception types are told apart
+-- by name (no `Typeable`, ADR-133): the compiler defines
+-- `cirkaExceptionType` in every instance of `Exception` as the qualified
+-- name of its type.
+
+-- | Any exception, with the dictionary of its type.
+data SomeException = forall e. Exception e => SomeException e
+
+-- | The type `e`, for its type key.
+data CirkaProxy e = CirkaProxy
+
+class Show e => Exception e where
+  toException :: e -> SomeException
+  fromException :: SomeException -> Maybe e
+  displayException :: e -> String
+  -- | The qualified name of the instance's type (defined by the compiler).
+  cirkaExceptionType :: CirkaProxy e -> [Char]
+  toException = SomeException
+  fromException (SomeException x) = cirkaCast x CirkaProxy
+  displayException = show
+
+cirkaProxyOf :: a -> CirkaProxy a
+cirkaProxyOf _ = CirkaProxy
+
+-- | `x` as an `e` when its type is `e`: the type keys are the names of the
+-- types, unique in the program.
+cirkaCast :: (Exception x, Exception e) => x -> CirkaProxy e -> Maybe e
+cirkaCast x p
+  | cirkaExceptionType (cirkaProxyOf x) == cirkaExceptionType p = Just (primExnValue (primToExn x))
+  | otherwise = Nothing
+
+instance Show SomeException where
+  showsPrec p (SomeException e) = showsPrec p e
+
+instance Exception SomeException where
+  toException se = se
+  fromException = Just
+  displayException (SomeException e) = displayException e
+
+-- | Raises an exception in pure code (imprecise, as GHC's `throw`).
+throw :: Exception e => e -> a
+throw e = primRaise (primToExn (toException e))
+
+-- | Raises an exception when the action runs (precise: 06-ir.md §1.8).
+throwIO :: Exception e => e -> IO a
+throwIO e = primRaiseIO (primToExn (toException e))
+
+-- | The exceptions of `error` and `errorWithoutStackTrace`. GHC's
+-- `ErrorCall` is a pattern synonym of `ErrorCallWithLocation`; here it is
+-- the constructor, and caught messages of `error` keep their call stack
+-- in `CirkaErrorCallAt` (02-language-extensions.md §10).
+data ErrorCall = ErrorCall String
+  deriving (Eq, Ord)
+
+instance Show ErrorCall where
+  showsPrec _ (ErrorCall err) = showString err
+
+instance Exception ErrorCall where
+  fromException (SomeException x) = case cirkaCast x CirkaProxy of
+    Just (CirkaErrorCallAt err _) -> Just (ErrorCall err)
+    Nothing -> cirkaCast x CirkaProxy
+
+-- | The message of `error` with its call stack, which `show` prints as
+-- the runtime does. It is caught as an `ErrorCall` as well.
+data CirkaErrorCallAt = CirkaErrorCallAt String String
+
+instance Show CirkaErrorCallAt where
+  showsPrec _ (CirkaErrorCallAt err loc) = showString err . showString "\n" . showString loc
+
+instance Exception CirkaErrorCallAt
+
+data ArithException
+  = Overflow
+  | Underflow
+  | LossOfPrecision
+  | DivideByZero
+  | Denormal
+  | RatioZeroDenominator
+  deriving (Eq, Ord)
+
+instance Show ArithException where
+  showsPrec _ Overflow = showString "arithmetic overflow"
+  showsPrec _ Underflow = showString "arithmetic underflow"
+  showsPrec _ LossOfPrecision = showString "loss of precision"
+  showsPrec _ DivideByZero = showString "divide by zero"
+  showsPrec _ Denormal = showString "denormal"
+  showsPrec _ RatioZeroDenominator = showString "Ratio has zero denominator"
+
+instance Exception ArithException
+
+data ArrayException
+  = IndexOutOfBounds String
+  | UndefinedElement String
+  deriving (Eq, Ord)
+
+instance Show ArrayException where
+  showsPrec _ (IndexOutOfBounds s) = showString "array index out of range" . cirkaShowDetail s
+  showsPrec _ (UndefinedElement s) = showString "undefined array element" . cirkaShowDetail s
+
+cirkaShowDetail :: String -> ShowS
+cirkaShowDetail s = if null s then id else showString ": " . showString s
+
+instance Exception ArrayException
+
+newtype AssertionFailed = AssertionFailed String
+
+instance Show AssertionFailed where
+  showsPrec _ (AssertionFailed err) = showString err
+
+instance Exception AssertionFailed
+
+newtype PatternMatchFail = PatternMatchFail String
+
+instance Show PatternMatchFail where
+  showsPrec _ (PatternMatchFail err) = showString err
+
+instance Exception PatternMatchFail
+
+newtype RecSelError = RecSelError String
+
+instance Show RecSelError where
+  showsPrec _ (RecSelError err) = showString err
+
+instance Exception RecSelError
+
+newtype RecConError = RecConError String
+
+instance Show RecConError where
+  showsPrec _ (RecConError err) = showString err
+
+instance Exception RecConError
+
+newtype RecUpdError = RecUpdError String
+
+instance Show RecUpdError where
+  showsPrec _ (RecUpdError err) = showString err
+
+instance Exception RecUpdError
+
+newtype NoMethodError = NoMethodError String
+
+instance Show NoMethodError where
+  showsPrec _ (NoMethodError err) = showString err
+
+instance Exception NoMethodError
+
+data NonTermination = NonTermination
+
+instance Show NonTermination where
+  showsPrec _ NonTermination = showString "<<loop>>"
+
+instance Exception NonTermination
+
+-- | The exception `x` as a `SomeException`. A message of the runtime is
+-- an `ErrorCall` with the message.
+cirkaSomeException :: Exn -> SomeException
+cirkaSomeException x
+  | primExnIsMessage x = toException (ErrorCall (primExnMessage x))
+  | otherwise = primExnValue x
+
+-- | GHC's top-level handler for an exception nothing caught: prints
+-- `<prog>: ` and `showsPrec 0 e ""` and returns the exit code. The
+-- desugarer makes it the program's uncaught-exception hook (`$uncaught`,
+-- 05-runtime.md §6.5); the runtime reports its messages itself.
+cirkaUncaught :: Exn -> IO Int
+cirkaUncaught x = primReportError (showsPrec 0 (cirkaSomeException x) "") >> return 1

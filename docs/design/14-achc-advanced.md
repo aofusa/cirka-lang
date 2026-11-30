@@ -137,7 +137,8 @@ GHC の `Control.Exception` を存在型 (§2.1) の上に置く。投げる・�
 
 **型の選別** (ADR-133): `class Show e => Exception e` に隠れたメソッド `cirkaExceptionType :: CirkaProxy e -> [Char]` を足す。
 型検査器がすべてのインスタンスにインスタンスの頭部の型の修飾名 (`"Main.MyErr"`) を入れる (`Control.Exception` は公開しない)。
-既定の `fromException (SomeException x)` は、詰めた値の型の名前と求める型の名前が等しければ `cast` し、違えば `Nothing` を返す。
+インスタンスで定義すると、ほかの名前を名乗れて `cast` が健全でなくなるので、GHC の公開されないメソッドと同じく E0201
+(「見えるメソッドでない」。`Cirka.Base` を直接 import しても同じ)。既定の `fromException (SomeException x)` は、詰めた値の型の名前と求める型の名前が等しければ `cast` し、違えば `Nothing` を返す。
 型の修飾名は全体プログラム (ADR-010) の中で一意なので、名前が等しければ `cast` は健全である。頭部が型引数を持つインスタンス
 (`instance Exception (E a)`) は名前で `E Int` と `E Bool` を区別できないので E0625 (FEAT-0149)。`Typeable` (型の表現を導出する
 クラス全体が要る) とハッシュの鍵 (衝突すると `cast` が健全でない) は採らない。
