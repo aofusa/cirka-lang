@@ -1235,17 +1235,10 @@ fn live_globals(p: &Program) -> Option<HashSet<String>> {
 /// `cleanup` reaches MIR. Returns the number of `cleanup`s replaced.
 pub fn resolve_cleanups(p: &mut Program) -> Result<usize, Diagnostic> {
     dce_globals(p);
-    let (mut catches, mut cleanups) = (false, false);
-    for b in &p.binds {
-        walk(&b.expr, &mut |e| match e {
-            Expr::Prim(PrimOp::Catch, ..) => catches = true,
-            Expr::Prim(PrimOp::Cleanup, ..) => cleanups = true,
-            _ => {}
-        });
-    }
-    if !cleanups {
+    if !has_prim(p, PrimOp::Cleanup) {
         return Ok(0);
     }
+    let catches = has_catch(p);
     let mut next = p.max_id() + 1;
     let mut n = 0;
     for b in &mut p.binds {
@@ -1254,6 +1247,27 @@ pub fn resolve_cleanups(p: &mut Program) -> Result<usize, Diagnostic> {
     }
     lint_all(p, "resolve-cleanups")?;
     Ok(n)
+}
+
+/// Whether `p` has a `catch` (06-ir.md §1.8): once the bindings `main` does
+/// not reach are gone, whether the program unwinds (05-runtime.md §6.1).
+/// [`resolve_cleanups`] makes a `catch` of a `cleanup` only in such a
+/// program, so the answer is the same before and after it; the strictness
+/// analysis counts the writes to the program's memory as effects only there
+/// (`ww::Effects`). No optimization adds a `catch`.
+pub(crate) fn has_catch(p: &Program) -> bool {
+    has_prim(p, PrimOp::Catch)
+}
+
+/// Whether some binding of `p` uses the primitive `op`.
+fn has_prim(p: &Program, op: PrimOp) -> bool {
+    p.binds.iter().any(|b| {
+        let mut found = false;
+        walk(&b.expr, &mut |e| {
+            found |= matches!(e, Expr::Prim(o, ..) if *o == op);
+        });
+        found
+    })
 }
 
 /// [`resolve_cleanups`] in `e` (the inner `cleanup`s first). Each rewrite

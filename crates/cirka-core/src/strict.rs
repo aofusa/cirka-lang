@@ -616,8 +616,9 @@ impl Strictifier<'_, '_> {
         while let Expr::TyApp(x, _) = g {
             g = x;
         }
-        // An argument evaluated at the call (of an unboxed type) may have
-        // an effect, which the callee's demands follow (06-ir.md §1.8).
+        // The callee's demands follow the effect of any argument (06-ir.md
+        // §1.8): an unboxed one is evaluated at the call; a boxed one is
+        // counted too, to stay safe.
         let strict = match g {
             Expr::Global(name) if !args.iter().any(|a| self.a.barrier(a)) => {
                 match self.a.strict.get(name) {

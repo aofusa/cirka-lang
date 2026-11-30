@@ -3270,17 +3270,47 @@ fn strictness_takes_raise_io_for_an_effect_that_returns() {
 /// only fails (as `prim$div_zero`), `need` needs its `Int` after evaluating
 /// its `Int#`, `ret` and `tick` are actions (a newtype of a function of
 /// the token, as aCHC's `IO`) of which `tick` prints, and `f` evaluates
-/// `shape` with `x`, an action `act` and the token `w`.
+/// `shape` with `x`, an action `act`, an `Int#` `m` and the token `w`.
+/// `main` has no `catch`.
 fn effect_shape(shape: &str) -> Program {
+    effect_program(shape, false)
+}
+
+/// [`effect_shape`], with a `catch` in `main` when `catch` is set.
+fn effect_program(shape: &str, catch: bool) -> Program {
+    let main = if catch {
+        "(let! (r Int (prim catch (Int) (lam ((w1 Unit#)) (con I# () 1)) \
+           (lam ((e Any) (w2 Unit#)) (con I# () 0)) unit)) 0)"
+    } else {
+        "0"
+    };
     let src = format!(
         "(data Int () (I# (! Int#)))
+         (data Env () (Env Int#))
          (data Act () :newtype (MkAct (-> Unit# Int)))
          (extern say (Int#) Unit#)
          (extern clock () Int#)
          (extern sqrt (Double#) Double#)
          (extern cirka_argc () Int#)
+         (extern cirka_mutvar_new (Any) Any)
          (extern cirka_mutvar_read (Any) Any)
+         (extern cirka_mutvar_write (Any Any) Unit#)
+         (extern cirka_mem_read (Int# Int#) Int#)
+         (extern cirka_mem_write (Int# Int# Int#) Unit#)
+         (extern cirka_mem_write_f (Int# Int# Double#) Unit#)
+         (extern cirka_region_get (Int#) Any)
+         (extern cirka_region_set (Int# Any) Int#)
+         (extern cirka_bytes_copy (Bytes Int# Bytes Int# Int#) Int#)
+         (extern cirka_bytes_fill (Bytes Int#) Int#)
+         (extern cirka_bytes_store (Bytes Int#) Int#)
+         (extern cirka_bytes_load (Int# Int#) Bytes)
+         (extern cirka_bytes_eq (Bytes Int# Bytes Int# Int#) Int#)
          (extern cirka_panic_bytes (Bytes) Unit#)
+         (extern argc_c () Int# (c () i64) :link cirka_argc)
+         (extern call_at (Int# Int#) Int# (c (i64) i64) :dynamic)
+         (extern labs_at () Int# (c (i64) i64) :addr :link labs)
+         (extern env_fn (Env) Int# (c (i64) i64) :callback env_h)
+         (def env_h (-> Env Int# Int#) (lam ((e Env) (n Int#)) n))
          (def put (-> Int# Unit# Unit#) (lam ((n Int#) (w Unit#)) (extern say n)))
          (def pure (-> Unit# Int) (lam ((w Unit#)) (con I# () 1)))
          (def div_zero (-> Unit# Int)
@@ -3292,7 +3322,7 @@ fn effect_shape(shape: &str) -> Program {
            (cast (lam ((w Unit#)) (let! (u Unit# (extern say 1)) (con I# () 1))) Act))
          (def f (-> Int (-> Unit# Unit#) Int# Unit# Int#)
            (lam ((x Int) (act (-> Unit# Unit#)) (m Int#) (w Unit#)) {shape}))
-         (def main Int# 0)"
+         (def main Int# {main})"
     );
     let p = parse_program(FileId(0), &src).unwrap();
     assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
@@ -3302,10 +3332,14 @@ fn effect_shape(shape: &str) -> Program {
 /// What is evaluated after an effect is not evaluated before it (FEAT-0145,
 /// 06-ir.md §1.8: GHC's IO hack): `f`, which needs `x` after each of these
 /// effects, is not strict in `x`, so neither strictify nor worker/wrapper
-/// evaluates `x` before the effect. Without an effect before it, the
-/// demand counts: memory, libm and failures are no effects, and neither is
-/// a call that takes the token but has no effect or only fails, a partial
-/// application or a closure that is not run.
+/// evaluates `x` before the effect. A C function called through a pointer
+/// (`:dynamic`) is an effect, and so is a C function declared with a C
+/// signature, even under the name of a quiet runtime function. Without an
+/// effect before it, the demand counts: reading memory, libm and failures
+/// are no effects, the address of a symbol (`:addr`) and a fresh callback
+/// pointer (`:callback`) are no calls, and neither is a call that takes
+/// the token but has no effect or only fails, a partial application or a
+/// closure that is not run.
 #[test]
 fn strictness_keeps_demands_after_effects() {
     let after = "(case x (s2 Int) Int# ((I# v2) v2))";
@@ -3342,6 +3376,10 @@ fn strictness_keeps_demands_after_effects() {
         ),
         // An argument evaluated at the call, before `need` needs `x`.
         "(need (extern clock) x)".to_string(),
+        // A function pointer called, and `cirka_argc` declared as a C
+        // function.
+        format!("(let! (r Int# (extern call_at m 1)) {after})"),
+        format!("(let! (n Int# (extern argc_c)) {after})"),
     ];
     for shape in &effects {
         assert!(!strict_in_x(shape), "strict in x after an effect: {shape}");
@@ -3369,10 +3407,96 @@ fn strictness_keeps_demands_after_effects() {
              (let! (r Int (k w)) {after}))"
         ),
         "(need (extern cirka_argc) x)".to_string(),
+        // The address of a symbol and a fresh callback pointer.
+        format!("(let! (a Int# (extern labs_at)) {after})"),
+        format!("(let! (c Int# (extern env_fn (con Env () m))) {after})"),
     ];
     for shape in &quiet {
         assert!(strict_in_x(shape), "not strict in x: {shape}");
     }
+}
+
+/// A write to the program's memory is an effect only in a program with a
+/// `catch` (FEAT-0145, 06-ir.md §1.8): there, a failing demand moved before
+/// the write would lose it, and the handler or what follows the `catch`
+/// would read the old contents. Without a `catch`, the exception ends the
+/// program, and the demand counts as before. Reading memory and making new
+/// cells are no effects either way.
+#[test]
+fn strictness_counts_writes_only_with_a_catch() {
+    let after = "(case x (s2 Int) Int# ((I# v2) v2))";
+    let strict_in_x =
+        |shape: &str, catch: bool| ww::strictness(&effect_program(shape, catch))["f"].1[0];
+    let one = "(cast (con I# () 1) Any)";
+    let array = "(prim array_new (Int) 1 (con I# () 0))";
+    let writes = [
+        format!("(let! (u Unit# (extern cirka_mutvar_write {one} {one})) {after})"),
+        format!("(let! (u Unit# (extern cirka_mem_write m 0 1)) {after})"),
+        format!("(let! (u Unit# (extern cirka_mem_write_f m 0 1.0)) {after})"),
+        format!("(let! (u Int# (extern cirka_region_set m {one})) {after})"),
+        format!("(let! (u Int# (extern cirka_bytes_copy \"ab\" 0 \"cd\" 0 2)) {after})"),
+        format!("(let! (u Int# (extern cirka_bytes_fill \"ab\" m)) {after})"),
+        format!("(let! (u Int# (extern cirka_bytes_store \"ab\" m)) {after})"),
+        // The stores through a mutable borrow.
+        format!("(let! (u Unit# (prim array_set_shared (Int) {array} 0 (con I# () 1))) {after})"),
+        format!("(let! (u Unit# (prim bytes_set64_shared \"abcdefgh\" 0 1)) {after})"),
+        format!("(let! (u Unit# (prim bytes_setf_shared \"abcdefgh\" 0 1.0)) {after})"),
+        // A local function that writes, called.
+        format!(
+            "(let ((k (-> Int# Unit#) (lam ((n Int#)) (extern cirka_mem_write n 0 1)))) \
+             (let! (u Unit# (k m)) {after}))"
+        ),
+    ];
+    for shape in &writes {
+        assert!(
+            strict_in_x(shape, false),
+            "not strict in x without a catch: {shape}"
+        );
+        assert!(
+            !strict_in_x(shape, true),
+            "strict in x after a write: {shape}"
+        );
+    }
+    let reads = [
+        format!("(let! (r Any (extern cirka_mutvar_new {one})) {after})"),
+        format!("(let! (r Any (extern cirka_mutvar_read {one})) {after})"),
+        format!("(let! (r Int# (extern cirka_mem_read m 0)) {after})"),
+        format!("(let! (r Any (extern cirka_region_get m)) {after})"),
+        format!("(let! (r Bytes (extern cirka_bytes_load 2 m)) {after})"),
+        format!("(let! (r Int# (extern cirka_bytes_eq \"ab\" 0 \"cd\" 0 2)) {after})"),
+        format!("(let! (r Int (prim array_get (Int) {array} 0)) {after})"),
+    ];
+    for shape in &reads {
+        assert!(strict_in_x(shape, false), "not strict in x: {shape}");
+        assert!(
+            strict_in_x(shape, true),
+            "not strict in x with a catch: {shape}"
+        );
+    }
+}
+
+/// strictify keeps a lazy binding needed after a write to memory lazy in a
+/// program with a `catch`, and evaluates it first in one without
+/// (FEAT-0145).
+#[test]
+fn strictify_counts_writes_only_with_a_catch() {
+    let strictified = |catch: bool| {
+        let one = "(cast (con I# () 1) Any)";
+        let shape = format!(
+            "(let ((y Int (pure unit))) \
+             (let! (u Unit# (extern cirka_mutvar_write {one} {one})) \
+             (case y (s Int) Int# ((I# v) v))))"
+        );
+        let mut p = effect_program(&shape, catch);
+        let mut next = p.max_id() + 1;
+        strict::strictify(&mut p, &mut next);
+        assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+        print::print_expr(&p.bind("f").unwrap().expr)
+    };
+    let f = strictified(false);
+    assert!(f.contains("(let! (y"), "{f}");
+    let f = strictified(true);
+    assert!(!f.contains("(let! (y"), "{f}");
 }
 
 /// A failure is no effect (FEAT-0145, 06-ir.md §1.8): the branch that

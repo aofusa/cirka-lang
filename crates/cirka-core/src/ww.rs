@@ -116,12 +116,14 @@ pub(crate) struct Analysis<'a> {
 /// ([`QUIET_EXTERNS`], [`pure_extern`]), `raise_io` and `catch`, a call of
 /// an unknown function with the state token (an action run), and what
 /// calls a top-level or local function or forces a local thunk with one
-/// (a least fixed point). A failure is no effect: `raise`, `panic` and the
-/// `cirka_panic_bytes` before them stay bottom, so a function that only
-/// fails (`prim$div_zero`, called with the token) is no barrier. A thunk
-/// or a function with an effect that was built elsewhere (an argument, a
-/// field) and is forced or called without the token is not seen, as in
-/// GHC (`unsafePerformIO`).
+/// (a least fixed point). In a program with a `catch`, the writes to the
+/// program's memory are effects too ([`WRITE_EXTERNS`], [`shared_store`]).
+/// A failure is no effect: `raise`, `panic` and the `cirka_panic_bytes`
+/// before them stay bottom, so a function that only fails
+/// (`prim$div_zero`, called with the token) is no barrier. A thunk or a
+/// function with an effect that was built elsewhere (an argument, a field)
+/// and is forced or called without the token is not seen, as in GHC
+/// (`unsafePerformIO`).
 struct Effects {
     /// The number of leading `λ`s of the top-level functions (behind `Λ`s
     /// and `cast`s: an `IO` action is a function of the token).
@@ -139,15 +141,17 @@ struct Effects {
     tokens: HashSet<u32>,
     /// The C functions of the program without effects.
     quiet: HashSet<String>,
+    /// Whether the program has a `catch` ([`crate::opt::has_catch`]): its
+    /// writes to memory are effects.
+    catches: bool,
 }
 
 /// The runtime's C functions without effects (06-ir.md §1.8), besides
 /// [`PURE_EXTERNS`]: some may fail, which is no effect, and the memory
-/// they read or write is the program's own (GHC's primitive operations
-/// on `MutVar#` and addresses are no barrier either). Any other C function
-/// is an effect: input and output, clocks, random numbers, the end of the
-/// process, `cirka_errno` and the results the last call left, threads,
-/// and the functions of the user.
+/// they read or make is the program's own. Those that write to it are
+/// [`WRITE_EXTERNS`]. Any other C function is an effect: input and output,
+/// clocks, random numbers, the end of the process, `cirka_errno` and the
+/// results the last call left, threads, and the functions of the user.
 const QUIET_EXTERNS: &[&str] = &[
     // Failures.
     "cirka_panic_bytes",
@@ -176,35 +180,62 @@ const QUIET_EXTERNS: &[&str] = &[
     "cirka_arg",
     "cirka_strerror",
     "cirka_exception_is_message",
-    // The program's memory: mutable variables (`IORef`, the cells of
-    // handlers), raw memory, regions, byte arrays and C strings.
+    // The program's memory, read or made: mutable variables (`IORef`, the
+    // cells of handlers), raw memory, regions, byte arrays and C strings.
     "cirka_mutvar_new",
     "cirka_mutvar_read",
-    "cirka_mutvar_write",
     "cirka_mem_read",
-    "cirka_mem_write",
     "cirka_mem_read_f",
-    "cirka_mem_write_f",
     "cirka_region_new",
     "cirka_region_free",
     "cirka_region_cell",
     "cirka_region_get",
-    "cirka_region_set",
-    "cirka_bytes_copy",
     "cirka_bytes_index",
     "cirka_bytes_eq",
-    "cirka_bytes_fill",
     "cirka_bytes_touch",
     "cirka_bytes_addr",
-    "cirka_bytes_store",
     "cirka_bytes_load",
     "cirka_cstring_new",
     "cirka_cstring_peek",
 ];
 
+/// The runtime's C functions that write to the program's memory (06-ir.md
+/// §1.8): mutable variables, raw memory, the cells of regions and byte
+/// arrays. They are effects only in a program with a `catch`. There, a
+/// failing demand moved before the write would lose it, and the handler or
+/// what follows the `catch` would read the old contents (GHC keeps such a
+/// write before `print` and `evaluate`; only a bare `seq` loses it).
+/// Without a `catch`, the exception ends the program (abort mode,
+/// 05-runtime.md §6.1): nothing sees the lost write, and a loop that writes
+/// keeps the strictness of its accumulators. `cirka_bytes_copy` and
+/// `cirka_bytes_fill` write a unique byte array, which only its own later
+/// uses read (as the unique stores of [`shared_store`]); they are counted
+/// too, to stay safe.
+const WRITE_EXTERNS: &[&str] = &[
+    "cirka_mutvar_write",
+    "cirka_mem_write",
+    "cirka_mem_write_f",
+    "cirka_region_set",
+    "cirka_bytes_copy",
+    "cirka_bytes_fill",
+    "cirka_bytes_store",
+];
+
+/// The primitive operations that write to memory another value shares: the
+/// stores through a mutable borrow (FEAT-0124), which update the owner. As
+/// [`WRITE_EXTERNS`], effects in a program with a `catch`. The other stores
+/// need a unique object, whose writes only its own later uses see.
+fn shared_store(op: PrimOp) -> bool {
+    matches!(
+        op,
+        PrimOp::ArraySetShared | PrimOp::BytesSet64Shared | PrimOp::BytesSetFShared
+    )
+}
+
 impl Effects {
     fn of(p: &Program) -> Effects {
         let unit = Type::unit();
+        let catches = crate::opt::has_catch(p);
         let mut fx = Effects {
             arity: HashMap::new(),
             globals: HashSet::new(),
@@ -219,13 +250,19 @@ impl Effects {
                     // An address or a fresh function pointer: no call.
                     ExternKind::Addr | ExternKind::Callback(_) => true,
                     ExternKind::Dynamic => false,
+                    // The runtime's functions are declared without a C
+                    // signature; a user's C function of the same name is
+                    // an effect.
                     ExternKind::Call => {
                         pure_extern(p, &d.name)
-                            || (d.c_sig.is_none() && QUIET_EXTERNS.contains(&d.symbol()))
+                            || (d.c_sig.is_none()
+                                && (QUIET_EXTERNS.contains(&d.symbol())
+                                    || (!catches && WRITE_EXTERNS.contains(&d.symbol()))))
                     }
                 })
                 .map(|d| d.name.clone())
                 .collect(),
+            catches,
         };
         let mut locals = Vec::new();
         for b in &p.binds {
@@ -294,7 +331,9 @@ impl Effects {
             // evaluate their arguments first.
             Expr::Prim(PrimOp::Raise, ..) => false,
             Expr::Prim(op, ..) if !op.evaluates_args() => true,
-            Expr::Prim(_, _, args) => args.iter().any(|a| self.eff(a)),
+            Expr::Prim(op, _, args) => {
+                (self.catches && shared_store(*op)) || args.iter().any(|a| self.eff(a))
+            }
             Expr::Extern(f, args) => !self.quiet.contains(f) || args.iter().any(|a| self.eff(a)),
             Expr::App(..) => self.call(e),
             Expr::Let(_, body) => self.eff(body),
@@ -310,7 +349,9 @@ impl Effects {
         while let Expr::TyApp(x, _) | Expr::Cast(x, _) = h {
             h = x;
         }
-        // An argument of an unboxed type is evaluated at the call.
+        // Any argument with an effect makes the call one: an unboxed
+        // argument is evaluated at the call; a boxed one (a thunk the callee
+        // may force) is counted too, to stay safe.
         if args.iter().any(|a| self.eff(a)) {
             return true;
         }
@@ -433,8 +474,10 @@ impl Analysis<'_> {
             Expr::TyApp(x, _) | Expr::Cast(x, _) => self.expr(x),
             Expr::App(..) => {
                 let (h, args) = e.collect_args();
-                // What the callee evaluates comes after the effect of an
-                // argument evaluated at the call (of an unboxed type).
+                // What the callee evaluates comes after the effect of any
+                // argument: an unboxed one is evaluated at the call; a boxed
+                // one (a thunk the callee may force first) is counted too,
+                // to stay safe.
                 if args.iter().any(|a| self.barrier(a)) {
                     return Some(HashSet::new());
                 }

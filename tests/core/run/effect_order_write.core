@@ -1,0 +1,115 @@
+; What is evaluated after a write to the program's memory is not evaluated
+; before it in a program with `catch`, where such a write is an effect
+; (FEAT-0145, 06-ir.md §1.8). In each case, inside the action of a `catch`
+; whose handler prints 9, the case writes its number to memory and then
+; needs `x`, a division by zero; after the `catch`, `main` prints what the
+; memory holds. Evaluated before the write because it is needed after it,
+; `x` would raise first, and `main` would print 0 instead of the number.
+; The optimized program must print the same.
+; 1: a mutable variable, then `x` printed (worker/wrapper would unbox it).
+; 2: a mutable variable, then `x` evaluated by `let!` (the shape of aCHC's
+;    `evaluate`).
+; 3: a mutable variable, then a lazy local binding evaluated by `let!`
+;    (strictify would evaluate it first).
+; 4: a store through a mutable borrow (`array_set_shared`), then `x`
+;    evaluated.
+; 5: a top-level function that writes with the state token (as aCHC's
+;    `writeIORef`), then `x` evaluated.
+; `Int` is a box (a strict unboxed field), as in aCHC, so that
+; worker/wrapper would unbox a strict `x`. The counts come from
+; `cirka_argc` (0), which the optimizer does not know.
+(data Int () (I# (! Int#)))
+(data Unit () (U))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+(extern cirka_argc () Int#)
+(extern cirka_mutvar_new (Any) Any)
+(extern cirka_mutvar_read (Any) Any)
+(extern cirka_mutvar_write (Any Any) Unit#)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#))
+    (let! (u Unit# (extern cirka_write_i64 n))
+      (extern cirka_write_char 10))))
+
+(def show (-> Int Unit#)
+  (lam ((x Int)) (case x (s Int) Unit# ((I# v) (say v)))))
+
+(def div (-> Int# Int# Int)
+  (lam ((a Int#) (b Int#)) (con I# () (prim quot a b))))
+
+; Runs a case: on an exception, prints 9.
+(def guard (-> (-> Unit# Unit) Unit# Unit)
+  (lam ((act (-> Unit# Unit)) (w Unit#))
+    (prim catch (Unit) act
+      (lam ((e Any) (w1 Unit#)) (let! (u Unit# (say 9)) (con U ())))
+      w)))
+
+; A new mutable variable holding 0, and what one holds.
+(def var (-> Unit# Any)
+  (lam ((w Unit#)) (extern cirka_mutvar_new (cast (con I# () 0) Any))))
+(def report (-> Any Unit#)
+  (lam ((r Any)) (show (cast (extern cirka_mutvar_read r) Int))))
+
+; 1: writes 1 to r, then prints x (after k rounds).
+(def print_after (-> Any Int Int# Unit# Unit)
+  (lam ((r Any) (x Int) (k Int#) (w Unit#))
+    (case k (j Int#) Unit
+      (0 (let! (u Unit# (extern cirka_mutvar_write r (cast (con I# () 1) Any)))
+           (let! (v Unit# (show x)) (con U ()))))
+      (_ (print_after r x (prim sub k 1) w)))))
+
+; 2: writes 2 to r, then evaluates x (after k rounds).
+(def eval_after (-> Any Int Int# Unit# Unit)
+  (lam ((r Any) (x Int) (k Int#) (w Unit#))
+    (case k (j Int#) Unit
+      (0 (let! (u Unit# (extern cirka_mutvar_write r (cast (con I# () 2) Any)))
+           (let! (y Int x) (con U ()))))
+      (_ (eval_after r x (prim sub k 1) w)))))
+
+; 3: t = 7 / z (lazy), writes 3 to r, then evaluates t.
+(def local_after (-> Any Int# Unit# Unit)
+  (lam ((r Any) (z Int#) (w Unit#))
+    (let ((t Int (div 7 z)))
+      (let! (u Unit# (extern cirka_mutvar_write r (cast (con I# () 3) Any)))
+        (let! (y Int t) (con U ()))))))
+
+; 4: stores 4 in a (through a mutable borrow), then evaluates x (after k
+; rounds).
+(def store_after (-> (Array Int) Int Int# Unit# Unit)
+  (lam ((a (Array Int)) (x Int) (k Int#) (w Unit#))
+    (case k (j Int#) Unit
+      (0 (let! (u Unit# (prim array_set_shared (Int) a 0 (con I# () 4)))
+           (let! (y Int x) (con U ()))))
+      (_ (store_after a x (prim sub k 1) w)))))
+
+; 5: writes 5 to r through `set` (an action of the token), then evaluates x
+; (after k rounds).
+(def set (-> Any Int Unit# Unit)
+  (lam ((r Any) (v Int) (w Unit#))
+    (let! (u Unit# (extern cirka_mutvar_write r (cast v Any))) (con U ()))))
+(def set_after (-> Any Int Int# Unit# Unit)
+  (lam ((r Any) (x Int) (k Int#) (w Unit#))
+    (case k (j Int#) Unit
+      (0 (let! (u Unit (set r (con I# () 5) w))
+           (let! (y Int x) (con U ()))))
+      (_ (set_after r x (prim sub k 1) w)))))
+
+(def main Int#
+  (let! (z Int# (extern cirka_argc))
+  (let! (r1 Any (var unit))
+  (let! (a1 Unit (guard (lam ((w Unit#)) (print_after r1 (div 7 z) z w)) unit))
+  (let! (b1 Unit# (report r1))
+  (let! (r2 Any (var unit))
+  (let! (a2 Unit (guard (lam ((w Unit#)) (eval_after r2 (div 7 z) z w)) unit))
+  (let! (b2 Unit# (report r2))
+  (let! (r3 Any (var unit))
+  (let! (a3 Unit (guard (lam ((w Unit#)) (local_after r3 z w)) unit))
+  (let! (b3 Unit# (report r3))
+  (let! (arr (Array Int) (prim array_new (Int) 1 (con I# () 0)))
+  (let! (a4 Unit (guard (lam ((w Unit#)) (store_after arr (div 7 z) z w)) unit))
+  (let! (b4 Unit# (show (prim array_get (Int) arr 0)))
+  (let! (r5 Any (var unit))
+  (let! (a5 Unit (guard (lam ((w Unit#)) (set_after r5 (div 7 z) z w)) unit))
+  (let! (b5 Unit# (report r5))
+    0)))))))))))))))))
