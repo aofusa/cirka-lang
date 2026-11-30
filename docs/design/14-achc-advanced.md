@@ -143,6 +143,13 @@ GHC の `Control.Exception` を存在型 (§2.1) の上に置く。投げる・�
 (`instance Exception (E a)`) は名前で `E Int` と `E Bool` を区別できないので E0625 (FEAT-0149)。`Typeable` (型の表現を導出する
 クラス全体が要る) とハッシュの鍵 (衝突すると `cast` が健全でない) は採らない。
 
+newtype が導出 (GND、03-type-system.md §7.2) した `Exception` のインスタンスは、GHC の GND と同じくメソッドが表現型のものの
+キャストで、鍵もメソッドなので **表現型の鍵を共有する** (ADR-136)。`toException` は値を表現型の辞書で詰め (捕まらなければ表現型の
+`show` で表示する)、`fromException` は表現型でも newtype でも合う。どれも表現が同じ型なので `cast` は健全で、E0625 は書いた
+インスタンスにだけ適用する (`newtype Tagged t = Tagged Inner deriving Exception` は受け付け、`Tagged Bool` の値は `Tagged Int` として
+捕まる。GHC と同じ)。スーパークラスの `Show` は newtype 自身のものなので、`Exception e` の文脈の `show` は newtype の `show` になる
+(BUG-0049)。
+
 ```haskell
 data SomeException = forall e. Exception e => SomeException e     -- `Exception Any` の辞書を詰める (§2.1)
 class Show e => Exception e where

@@ -1,0 +1,12 @@
+error[E0608]: no instance for `Show Plain` arising from the superclasses of the derived instance `Pretty Plain`
+  --> tests/achc/fail/compile/gnd_superclass.hs:13:36
+   |
+13 | newtype Plain = Plain Int deriving Pretty
+   |                                    ^^^^^^
+   = help: the superclasses are the newtype's own instances: declare or derive them as well
+error[E0608]: no instance for `Show Outer` arising from the superclasses of the derived instance `Exception Outer`
+  --> tests/achc/fail/compile/gnd_superclass.hs:19:38
+   |
+19 | newtype Outer = Outer Inner deriving Exception
+   |                                      ^^^^^^^^^
+   = help: the superclasses are the newtype's own instances: declare or derive them as well

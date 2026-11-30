@@ -283,10 +283,16 @@ HM の単一化・汎化・具体化はそのまま多重度変数も扱う。
   インスタンスの頭部は 1 引数クラスでは型構築子の適用でなければならない (FlexibleInstances として `[Char]`・`Maybe Int` は可)。
   文脈には任意の型の制約を書ける (`Show (f Int)`)。
 - **GeneralizedNewtypeDeriving**: newtype の `deriving` に標準の導出対象 (`Eq` など) 以外の 1 引数クラスを書くと、
-  表現型のインスタンスの辞書を **表現を変えないキャスト** (`tast::Expr::Coerce` → Core の `cast`) で newtype の辞書にする。
-  クラス引数が高階の種 (`Functor`) なら newtype の末尾の型引数を両辺から落とす (η 簡約。落とせなければ E0615)。
-  文脈は表現型の制約の頭部正規形 (`newtype C a = C a deriving Num` は `Num a =>`)。表現型にインスタンスがなければ E0608。
-  newtype は Core で消去されるので、辞書のフィールド (`Int -> Int` と `Age -> Age`) は同じ表現になる。
+  GHC と同じく、各メソッドを表現型のインスタンスのメソッドの **表現を変えないキャスト** (`tast::Expr::Coerce` → Core の `cast`)、
+  各スーパークラスを newtype 自身のインスタンス (書いたもの・標準の導出・GND) にした辞書を作る (ADR-136、BUG-0049)。
+  表現型の辞書は 1 度だけ束縛する。クラス引数が高階の種 (`Functor`) なら newtype の末尾の型引数を両辺から落とす
+  (η 簡約。落とせなければ E0615)。文脈は GHC の推論と同じく、表現型の制約とスーパークラスの newtype での制約の頭部正規形から、
+  文脈がスーパークラスを通して導くものを除いたもの (`newtype C a = C a deriving Num` は `Num a =>`。`class Show a => Pretty a` の
+  `newtype W a = W Int deriving (Show, Pretty)` は、導出した `Show (W a)` の文脈 `Show a` を持つ)。導出したインスタンスの文脈は
+  互いに依存しうるので、変わらなくなるまで繰り返す。表現型にインスタンスがなければ E0608、newtype にスーパークラスのインスタンスが
+  なければ `deriving` の句で E0608。インスタンスはすべて (書いたもの・標準の導出・GND) 登録してから辞書を作るので、書いた
+  インスタンスのスーパークラスに GND のインスタンスを使える (`deriving Num` と `instance Real N`)。newtype は Core で消去されるので、
+  メソッド (`Int -> Int` と `Age -> Age`) は同じ表現になる。
 - **ScopedTypeVariables**: 型シグネチャの **明示的な `forall`** が束縛した型変数は、その定義の本体
   (`where`・内側のシグネチャ・式とパターンの型注釈) で有効。内側のシグネチャはそれらを汎化せず、それらへの制約は外側の
   文脈から解く。`forall` のないシグネチャの型変数は GHC と同じくスコープを持たない。

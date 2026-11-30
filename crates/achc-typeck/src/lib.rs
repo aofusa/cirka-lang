@@ -96,8 +96,13 @@ pub fn typecheck_in(
             x.1.push(d);
         }
     }
-    let (inst_values, mut dfuns) = tc.declare_instances(&with_derived);
-    dfuns.extend(tc.declare_newtype_instances());
+    // Every instance is registered before any dictionary is built: the
+    // superclass of an instance may be one derived for a newtype, and
+    // their contexts need the others (BUG-0049).
+    let pending = tc.register_instances(&with_derived);
+    let derived = tc.register_newtype_instances();
+    let (inst_values, mut dfuns) = tc.instance_dicts(pending);
+    dfuns.extend(tc.newtype_dicts(derived));
     values.extend(inst_values);
     for (m, ds) in &modules {
         for d in ds {

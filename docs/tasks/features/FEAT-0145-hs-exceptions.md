@@ -47,6 +47,9 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
     - [x] フックの引数はサンクでありうる (評価済みとしない)。テスト: `tests/core/hook` の thunk (中止の様式)・thunk_unwind
           (アンワインドの様式)、差分テストの exc_uncaught_lazy・exc_uncaught_newtype (-O0 と -O2)、Core の単体テスト
           `the_hook_parameter_is_never_taken_as_evaluated`
+    - [x] newtype が導出 (GND) した `Exception` のスーパークラスの `Show` が表現型のものだった (BUG-0049): GND の辞書を GHC と同じく
+          メソッドごとのキャストにし、スーパークラスは newtype 自身のインスタンスにした。テスト: 差分テストの exc_newtype_show
+          (見直しの h6x・h6p の形)・newtype_deriving_super (`Exception` でないクラス)、fail/compile の gnd_superclass (E0608)
 - [ ] 6. `Control.Exception` (ランタイムのメッセージの表、`alloca` などの後始末)。テスト: exc_catch・exc_bracket・exc_evaluate・
       exc_runtime_texts
 - [ ] 7. `IOException` と `System.IO.Error` (記述子の関数の上のファイル・`Foreign.C.Error`・`ioError`/`fail` の `throwIO`・`do` の束縛の
@@ -247,6 +250,14 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
     印をすべて偽にした (06 §1.6・§1.8)。変異で確かめた: 直さないと、単体テストと、Core の thunk・thunk_unwind (最適化の前の
     インタプリタで `switch on a non-constructor object`)、差分テストの exc_uncaught_lazy・exc_uncaught_newtype (-O2 で同じ。-O0 は
     通る) が落ちる。
+  - 指摘 2 (前からの誤り、BUG-0049): GND は表現型の辞書全体を `cast` していたので、スーパークラスも表現型のものだった。`Exception` が
+    `Show` をスーパークラスに持つ最初のクラスなので、`newtype Outer = Outer Inner deriving (Show, Exception)` の `Exception e` の文脈の
+    `show` が `Inner` の `show` になった (GHC は `Outer` のもの)。GND の辞書を GHC と同じく作るように直し (メソッドは表現型のものの
+    `cast`、スーパークラスは newtype の頭部で解く。文脈はスーパークラスの要るものも推論する)、インスタンスをすべて登録してから辞書を
+    作るようにした (書いたインスタンスのスーパークラスに GND のものを使えなかった: fix2/gnd/order.hs)。鍵もメソッドなので、導出した
+    `Exception` は表現型の鍵を共有し、`toException` は表現型の辞書で詰める (捕まらなければ表現型の `show`。GHC と同じ)。差分テストは
+    GHC 9.4.7 と一致 (fix3/log/gnd.txt)。GND を使う既存のテスト (h2/ext_newtype_deriving・diff/exc_uncaught_newtype・
+    typeck の fail/extensions) は変わらない。
 - 危険と未確定の点:
   - R1: 効果の境で IO の多いプログラム (cli-grep など) が遅くなりうる。`evaluated_params` と投機的な評価が抑えるはず。2 % を超えて遅く
     なったベンチは原因とともに記録し、呼ぶ関数の効果の前の正格性を使う改良を別のチケットにする。CirkaLang のベンチも測る。

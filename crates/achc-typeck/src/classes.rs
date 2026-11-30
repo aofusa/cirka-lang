@@ -55,6 +55,24 @@ pub(crate) fn app_all(f: tast::Expr, args: impl IntoIterator<Item = tast::Expr>)
         .fold(f, |f, a| tast::Expr::App(Box::new(f), Box::new(a)))
 }
 
+/// An instance derived for a newtype (GeneralizedNewtypeDeriving) whose
+/// dictionary is still to be built.
+pub struct NewtypeInstance {
+    idx: usize,
+    /// The representation type (eta-reduced for a class of a higher kind).
+    rep: Ty,
+    /// The superclasses already reported without instance (E0608).
+    failed: Vec<String>,
+}
+
+/// Whether `t` has type variables: the constraints that the inferred
+/// context of a derived instance keeps.
+fn has_vars(_: &Tc, t: &Ty) -> bool {
+    let mut vs = Vec::new();
+    t.vars(&mut vs);
+    !vs.is_empty()
+}
+
 /// One-way matching of an instance head (variables `vars`) against `t`.
 fn match_ty(pat: &Ty, t: &Ty, vars: &[String], sub: &mut Vec<(String, Ty)>) -> bool {
     match (pat, t) {
@@ -345,13 +363,14 @@ impl Tc {
         (values, binds)
     }
 
-    /// Instance declarations (including derived ones): the instance
-    /// methods as value declarations with schemes, and the dictionary
-    /// functions.
-    pub fn declare_instances(
+    /// Instance declarations (including derived ones), first half: the
+    /// instances are registered, so that the contexts of the instances
+    /// derived for newtypes and every dictionary can use them. The result
+    /// is for [`Tc::instance_dicts`].
+    pub fn register_instances(
         &mut self,
         modules: &[(String, Vec<Decl>)],
-    ) -> (Vec<(String, Decl)>, Vec<BindGroup>) {
+    ) -> Vec<(String, usize, Vec<Decl>)> {
         let mut pending = Vec::new();
         for (m, decls) in modules {
             for d in decls {
@@ -361,6 +380,17 @@ impl Tc {
                 }
             }
         }
+        pending
+    }
+
+    /// Second half, once every instance is registered (BUG-0049: the
+    /// superclass of an instance may be derived for a newtype): the
+    /// instance methods as value declarations with schemes, and the
+    /// dictionary functions.
+    pub fn instance_dicts(
+        &mut self,
+        pending: Vec<(String, usize, Vec<Decl>)>,
+    ) -> (Vec<(String, Decl)>, Vec<BindGroup>) {
         let mut values = Vec::new();
         let mut binds = Vec::new();
         for (m, idx, decls) in pending {
@@ -763,12 +793,13 @@ impl Tc {
         }
     }
 
-    /// Instances derived for newtypes (GeneralizedNewtypeDeriving): the
-    /// dictionary of the representation type, coerced. The class's last
-    /// parameter may have a higher kind: the newtype's last parameters
-    /// are then dropped from both sides (`newtype P a = P (Maybe a)
-    /// deriving Functor` uses `Functor Maybe`).
-    pub fn declare_newtype_instances(&mut self) -> Vec<BindGroup> {
+    /// Instances derived for newtypes (GeneralizedNewtypeDeriving), first
+    /// half: the instances are registered with their contexts. The class's
+    /// last parameter may have a higher kind: the newtype's last
+    /// parameters are then dropped from both sides (`newtype P a = P
+    /// (Maybe a) deriving Functor` uses `Functor Maybe`). The result is
+    /// for [`Tc::newtype_dicts`].
+    pub fn register_newtype_instances(&mut self) -> Vec<NewtypeInstance> {
         let pending = std::mem::take(&mut self.gnd_pending);
         let mut todo = Vec::new();
         for (m, data, class, span) in pending {
@@ -816,11 +847,6 @@ impl Tc {
             let rep = rep.subst(&sub);
             let head = Ty::con(&data, vars.iter().map(|v| Ty::Var(v.clone())).collect());
             let mut ctx = Vec::new();
-            let has_vars = |_: &Tc, t: &Ty| {
-                let mut vs = Vec::new();
-                t.vars(&mut vs);
-                !vs.is_empty()
-            };
             if let Err(p) = self.hnf(&Pred::new(&class, rep.clone()), &has_vars, &mut ctx) {
                 self.error(
                     err(
@@ -867,28 +893,200 @@ impl Tc {
                 dfun,
                 span,
             });
-            todo.push((idx, rep));
+            todo.push(NewtypeInstance {
+                idx,
+                rep,
+                failed: Vec::new(),
+            });
         }
+        self.newtype_contexts(&mut todo);
+        todo
+    }
+
+    /// The contexts of the instances derived for newtypes, as GHC infers
+    /// them: what the representation's instance needs and what the
+    /// superclasses need at the newtype (its own instances, which may
+    /// need more than the representation's: `newtype W a = W Int
+    /// deriving (Show, Pretty)` with `class Show a => Pretty a` needs the
+    /// `Show a` of the derived `Show (W a)`), in head normal form, less
+    /// what the context entails through superclasses. Repeated until
+    /// nothing changes: a superclass or the representation may have
+    /// another derived instance, whose context grows. A superclass
+    /// without instance is E0608 at the `deriving` clause.
+    fn newtype_contexts(&mut self, todo: &mut [NewtypeInstance]) {
+        // Every round that does not end adds a constraint; the bound only
+        // guards against instances whose head normal forms keep growing
+        // (a superclass left unsolved is reported when the dictionary is
+        // built).
+        for _ in 0..=todo.len() * 16 {
+            let mut changed = false;
+            for d in todo.iter_mut() {
+                let inst = self.instances[d.idx].clone();
+                let mut needs = Vec::new();
+                // It had an instance when the instance was registered,
+                // and instances are not removed.
+                let _ = self.hnf(
+                    &Pred::new(&inst.class, d.rep.clone()),
+                    &has_vars,
+                    &mut needs,
+                );
+                for s in self.classes[&inst.class].supers.clone() {
+                    let p = Pred::new(&s, inst.head.clone());
+                    if let Err(q) = self.hnf(&p, &has_vars, &mut needs)
+                        && !d.failed.contains(&s)
+                    {
+                        d.failed.push(s.clone());
+                        self.derived_super_missing(&q, &inst);
+                    }
+                }
+                let mut ctx = inst.ctx.clone();
+                for q in needs {
+                    if !self.entailed(&ctx, &q) {
+                        ctx.push(q);
+                    }
+                }
+                if ctx.len() > inst.ctx.len() {
+                    changed = true;
+                    if let Some(s) = self.globals.get_mut(&inst.dfun) {
+                        s.preds = ctx.clone();
+                    }
+                    self.instances[d.idx].ctx = ctx;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// Whether `q` follows from `ctx` through superclasses.
+    fn entailed(&self, ctx: &[Pred], q: &Pred) -> bool {
+        ctx.iter()
+            .any(|g| g.ty == q.ty && self.super_path(&g.class, &q.class).is_some())
+    }
+
+    /// E0608 for the superclass `p` of an instance derived for a newtype.
+    fn derived_super_missing(&mut self, p: &Pred, inst: &InstInfo) {
+        self.error(
+            err(
+                "E0608",
+                inst.span,
+                format!(
+                    "no instance for `{}` arising from the superclasses of the derived instance `{} {}`",
+                    show_pred(p),
+                    short(&inst.class),
+                    show(&inst.head)
+                ),
+            )
+            .with_help(
+                "the superclasses are the newtype's own instances: declare or derive them as well",
+            ),
+        );
+    }
+
+    /// Second half, once every instance is registered: the dictionaries,
+    /// as GHC builds them (BUG-0049). Each method is the representation's,
+    /// cast without changing the representation (the newtype is erased in
+    /// Core), and each superclass is the newtype's own instance (the
+    /// representation's would show an `Exception` newtype with the
+    /// representation's `Show`). The `Exception` type key is a method: the
+    /// derived instance shares the representation's (ADR-133, 136).
+    pub fn newtype_dicts(&mut self, todo: Vec<NewtypeInstance>) -> Vec<BindGroup> {
         let mut binds = Vec::new();
-        for (idx, rep) in todo {
-            let inst = self.instances[idx].clone();
+        for d in todo {
+            let inst = self.instances[d.idx].clone();
+            let ci = self.classes[&inst.class].clone();
             let dicts = self.dict_params(&inst.ctx);
             let gstart = self.givens.len();
-            for (p, (d, t)) in inst.ctx.iter().zip(&dicts) {
+            for (p, (x, t)) in inst.ctx.iter().zip(&dicts) {
                 self.givens
-                    .push((p.clone(), tast::Expr::Local(d.clone(), t.clone())));
+                    .push((p.clone(), tast::Expr::Local(x.clone(), t.clone())));
             }
-            let rp = Pred::new(&inst.class, rep);
-            let e = match self.solve(&rp, &|_, _| true) {
+            let rp = Pred::new(&inst.class, d.rep.clone());
+            let rep_dict = match self.solve(&rp, &|_, _| true) {
                 Ok(e) => e,
                 Err(p) => {
                     self.no_instance(&p, inst.span);
                     tast::Expr::Error("newtype instance".into(), p.dict_ty())
                 }
             };
+            // The representation's dictionary, bound once unless it is a
+            // variable.
+            let (rep_ref, rep_bind) = match rep_dict {
+                e @ (tast::Expr::Global(..) | tast::Expr::Local(..)) => (e, None),
+                e => {
+                    let x = self.fresh_name("$rep");
+                    let t = rp.dict_ty();
+                    let bind = tast::Bind {
+                        name: x.clone(),
+                        tvs: Vec::new(),
+                        ty: t.clone(),
+                        rhs: e,
+                        span: Span::DUMMY,
+                        strict: false,
+                    };
+                    (tast::Expr::Local(x, t), Some(bind))
+                }
+            };
+            let mut fields = Vec::new();
+            for s in &ci.supers {
+                let p = Pred::new(s, inst.head.clone());
+                match self.solve(&p, &|_, _| true) {
+                    Ok(e) => fields.push(e),
+                    Err(q) => {
+                        if !d.failed.contains(s) {
+                            self.derived_super_missing(&q, &inst);
+                        }
+                        fields.push(tast::Expr::Error("superclass".into(), p.dict_ty()));
+                    }
+                }
+            }
+            let csub = ci.csub(&inst.head);
+            let nv = ci.vars.len();
+            for (mname, s) in &ci.methods {
+                let extra_vars = &s.vars[nv..];
+                // The field's type at the newtype, its own variables free.
+                let ty = s.preds[1..].iter().rev().fold(s.ty.subst(&csub), |t, p| {
+                    Ty::fun(p.subst(&csub).dict_ty(), t)
+                });
+                let mut tys = vec![d.rep.clone()];
+                tys.extend(extra_vars.iter().map(|v| Ty::Var(v.clone())));
+                let method = tast::Expr::Coerce(
+                    Box::new(tast::Expr::App(
+                        Box::new(tast::Expr::Global(mname.clone(), tys)),
+                        Box::new(rep_ref.clone()),
+                    )),
+                    ty.clone(),
+                );
+                if extra_vars.is_empty() {
+                    fields.push(method);
+                } else {
+                    let m = self.fresh_name("$meth");
+                    let tvs = extra_vars
+                        .iter()
+                        .map(|v| (v.clone(), self.kind_in(v, &ty)))
+                        .collect();
+                    let fty = Ty::Forall(extra_vars.to_vec(), Box::new(ty.clone()));
+                    fields.push(tast::Expr::Let(
+                        vec![BindGroup::NonRec(tast::Bind {
+                            name: m.clone(),
+                            tvs,
+                            ty,
+                            rhs: method,
+                            span: Span::DUMMY,
+                            strict: false,
+                        })],
+                        Box::new(tast::Expr::Local(m, fty)),
+                    ));
+                }
+            }
             self.givens.truncate(gstart);
+            let con = format!("{}$Dict", inst.class);
+            let mut body = app_all(tast::Expr::Con(con, ci.head_args(&inst.head)), fields);
+            if let Some(b) = rep_bind {
+                body = tast::Expr::Let(vec![BindGroup::NonRec(b)], Box::new(body));
+            }
             let dty = Pred::new(&inst.class, inst.head.clone()).dict_ty();
-            let body = tast::Expr::Coerce(Box::new(e), dty.clone());
             let (rhs, ty) = wrap_dicts(&dicts, body, dty);
             let tvs = inst
                 .vars

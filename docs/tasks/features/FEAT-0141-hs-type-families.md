@@ -25,3 +25,6 @@ open / closed / 関連型族とデータ族。制約ソルバでの簡約。
 
 ## メモ
 
+- GeneralizedNewtypeDeriving には GHC の役割 (role) の検査がない (03-type-system.md §7.2、BUG-0049)。メソッドは表現型のものを
+  `cast` するので、メソッドの型がクラス変数を型族に渡すと (`F Int` と `F N` が違う表現になりうる) 健全でなくなる。型族を入れるときに、
+  そういうクラスの GND を GHC と同じく拒む (クラス変数の役割が nominal)。今は newtype が Core で消去され、GADT の添字でも表現は同じ。
