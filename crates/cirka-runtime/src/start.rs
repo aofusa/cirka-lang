@@ -369,9 +369,45 @@ pub unsafe extern "C" fn cirka_panic_bytes(o: Obj) {
     }
 }
 
+/// Ends the program with the exit code `code` (05-runtime.md §7: a code
+/// outside 0..=255 is 255).
 #[unsafe(no_mangle)]
 pub extern "C" fn cirka_exit(code: i64) -> ! {
-    exit_sequence(code as i32)
+    exit_sequence(code)
+}
+
+/// Ends the program by the signal `sig`, as GHC's RTS does for `exitWith
+/// (ExitFailure (-sig))` (aCHC's `exitWith`, 05-runtime.md §7): after the
+/// exit sequence, the signal's default action is restored, and the signal
+/// is unblocked in this thread and sent to it. A signal whose default
+/// action does not end the process (it is ignored, or stops or continues
+/// the process; glibc's own 32 and 33), or a number that is no signal,
+/// ends the program with 255 instead.
+#[unsafe(no_mangle)]
+pub extern "C" fn cirka_exit_signal(sig: i64) -> ! {
+    finish(Ending::Signal(sig), true)
+}
+
+/// The exit status of the exit code `code` (`main`'s result, `cirka_exit`'s
+/// argument, the uncaught-exception hook's result): the code when it is in
+/// 0..=255, else 255 (05-runtime.md §7, BUG-0050). `_exit` passes only the
+/// low 8 bits, so 256 would be success.
+pub fn exit_status(code: i64) -> i32 {
+    if (0..=255).contains(&code) {
+        code as i32
+    } else {
+        255
+    }
+}
+
+/// Whether the default action of the signal `sig` ends the process (it
+/// terminates it, with or without a core dump): the signals that
+/// [`cirka_exit_signal`] sends (05-runtime.md §7). Not the ignored ones
+/// (`SIGCHLD`, `SIGURG`, `SIGWINCH`), those that stop or continue the
+/// process (18..=22), glibc's own (32, 33), nor numbers that are no
+/// signals.
+pub fn ends_process(sig: i64) -> bool {
+    matches!(sig, 1..=16 | 24..=27 | 29..=31 | 34..=64)
 }
 
 /// The program name (basename of `argv[0]`) as a fresh BYTES object.
@@ -430,20 +466,30 @@ pub(crate) fn caf_roots() -> &'static [Obj] {
 /// The end of the program with exit code `code`, as when `main` returns:
 /// with the leak check (`exit`, an exception that `cirka_raise_abort`
 /// reported).
-pub(crate) fn exit_sequence(code: i32) -> ! {
-    finish(code, true)
+pub(crate) fn exit_sequence(code: i64) -> ! {
+    finish(Ending::Code(code), true)
 }
 
 /// Ends the process like `exit`, without the leak check: an exception
 /// nothing caught ended a thread or a callback, and other threads may hold
 /// any object (05-runtime.md §6.3).
-pub fn exit_unchecked(code: i32) -> ! {
-    finish(code, false)
+pub fn exit_unchecked(code: i64) -> ! {
+    finish(Ending::Code(code), false)
+}
+
+/// How the process ends (05-runtime.md §7).
+#[derive(Clone, Copy)]
+enum Ending {
+    /// With the exit status of the code ([`exit_status`]).
+    Code(i64),
+    /// By the signal, when it ends the process ([`ends_process`]), else
+    /// with 255 (`cirka_exit_signal`).
+    Signal(i64),
 }
 
 /// The exit of the process: flushes the output, reports the statistics
 /// and (with `leak_check`) the leaks, as asked.
-fn finish(code: i32, leak_check: bool) -> ! {
+fn finish(end: Ending, leak_check: bool) -> ! {
     // Threads whose result is out (joined, perhaps) finish their exit first:
     // their statistics count, and `running` is exact for the checks below.
     crate::thread::wait_finishing();
@@ -485,7 +531,39 @@ fn finish(code: i32, leak_check: bool) -> ! {
                 io::ewrite(b" threads still running\n");
             }
         }
-        sys::_exit(code)
+        match end {
+            Ending::Code(code) => sys::_exit(exit_status(code)),
+            Ending::Signal(sig) => exit_by_signal(sig),
+        }
+    }
+}
+
+/// Ends the process by the signal `sig` when its default action does
+/// ([`ends_process`]), else with 255 (`cirka_exit_signal`): the action is
+/// restored (the runtime may handle the signal, or the program ignore
+/// it), the signal is unblocked in this thread and sent to it. A signal
+/// of a core dump dumps core as the limits allow (as with GHC).
+///
+/// # Safety
+/// The end of the exit sequence: nothing runs afterwards.
+unsafe fn exit_by_signal(sig: i64) -> ! {
+    // SAFETY: plain system calls on a signal number in range.
+    unsafe {
+        if ends_process(sig) {
+            let s = sig as c_int;
+            let dfl = sys::sigaction_t {
+                sa_sigaction: 0,
+                sa_mask: [0; 16],
+                sa_flags: 0,
+                sa_restorer: 0,
+            };
+            sys::sigaction(s, &dfl, core::ptr::null_mut());
+            let mut set = sys::sigset_t { bits: [0; 16] };
+            set.bits[0] = 1 << (s - 1);
+            sys::pthread_sigmask(sys::SIG_UNBLOCK, &set, core::ptr::null_mut());
+            sys::raise(s);
+        }
+        sys::_exit(255)
     }
 }
 
@@ -575,7 +653,7 @@ extern "C" fn main_thread(_arg: *mut c_void) -> *mut c_void {
     install_segv_handler();
     // SAFETY: calling the generated entry point.
     let code = unsafe { cirka_main() };
-    exit_sequence(code as i32)
+    exit_sequence(code)
 }
 
 /// Process entry point: runs `main` on a thread with a large stack

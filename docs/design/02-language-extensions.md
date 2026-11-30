@@ -334,6 +334,7 @@ Haskell としてはコメントなので、`.hs` に書いても意味は変わ
 | 例外の表示 | 捕まらなかった例外の `show` が投げた例外は、最上位の処理に通さずランタイムの書式で表示して終了コード 1 (GHC はもう一度通す)。ランタイムのメッセージは文言で型を決めるので (ADR-131)、`errorWithoutStackTrace "divide by zero"` は `DivideByZero` として捕まる。照合の失敗の文言は GHC と違い (BUG-0005)、`PatternMatchFail`・`RecConError` の `show` の末尾に GHC の改行はない |
 | 例外と後始末 | `catch` のないプログラムは例外でその場で終える (中止の様式、ADR-125) ので、`.chs` の `Release` は走らない。スレッドで捕まらなかった例外 (`ExitCode` を含む) はプロセスを終える (ADR-127。GHC はそのスレッドだけを終える) |
 | IO の結果と `IORef` の中身 | アクションの結果は、アクションを実行したときに WHNF まで評価する (`return x` は `return $! x` と同じ)。そのため `return ⊥ >>= k` は失敗し (GHC は `k` に進む)、`fmap f m`・`mapM`・`sequence` の結果の失敗も、使われる前の束縛の時点で起こる (`catch` がなくても、出力の順序と終わり方が GHC と違いうる)。`try (return ⊥)` は `Left` になり (GHC は `Right ⊥`)、`evaluate x` と `return x` は同じ動作になる。`newIORef`・`writeIORef`・`modifyIORef` も格納する値を WHNF に評価する。フィールドの中は遅延のまま (BUG-0048) |
+| `exitWith` のシグナルによる終了 | `ExitFailure n` の -127〜-1 は GHC と同じくシグナル -n で終わるが、glibc が使うシグナル 32 は終わらずに 255 (GHC は 32 で終わる)。どのシグナルで終わるかは 05-runtime.md §7 の表で決める (BUG-0050) |
 | Template Haskell / GHCi | 非対応 |
 | GADTs・存在型 | 対応 (FEAT-0140、[14-achc-advanced.md](14-achc-advanced.md) §2.1)。GADT の照合には型シグネチャが要る (含意制約を遅延しないので、GHC が受け付ける一部のプログラムが E0620 になる)。パターンガード・遅延パターン・パターン束縛の中では使えない。`~` は構築子の文脈だけ。高階の種の存在型の変数と、vanilla でない構築子のレコードは非対応。網羅性の検査は列をまたぐ精密化を使わない。パターンの型注釈が型変数を束縛するのは、存在型・GADT の構築子を照合する節だけ (ほかの節では従来どおり束縛しない)。これらの解消は FEAT-0146 |
 | 型族・DataKinds 等 | 後期 H5 で対応 (FEAT-0141〜0144、ADR-027) |

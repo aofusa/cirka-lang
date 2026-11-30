@@ -306,7 +306,7 @@ unsafe fn print_message(v: Obj) {
 ///
 /// # Safety
 /// `v` must be a live object owned by the caller, or null.
-unsafe fn report(v: Obj) -> i32 {
+unsafe fn report(v: Obj) -> i64 {
     let e = state();
     // SAFETY: guaranteed by the caller; this thread's state.
     unsafe {
@@ -317,7 +317,7 @@ unsafe fn report(v: Obj) -> i32 {
             (*e).in_hook = true;
             let code = call_hook(h, v);
             (*e).in_hook = false;
-            return code as i32;
+            return code;
         }
         print_message(v);
         if !v.is_null() {
@@ -427,7 +427,7 @@ unsafe fn call_on_stack(f: Hook, arg: Obj, top: usize) -> i64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cirka_uncaught(ue: *mut UnwindException) -> i64 {
     // SAFETY: guaranteed by the caller.
-    unsafe { report(cirka_exception_take(ue)) as i64 }
+    unsafe { report(cirka_exception_take(ue)) }
 }
 
 /// An exception nothing caught reached the entry of a thread, a callback
@@ -989,8 +989,12 @@ mod tests {
             // hook's entry reports without it.
             assert_eq!(cirka_uncaught(cirka_exception_begin(con(3))), 3);
             assert_eq!(HOOK_CALLS.load(Ordering::Relaxed), 2);
+            // The hook's result is the code as it is, not cut to 32 bits
+            // (BUG-0050): the exit sequence makes it 255.
+            assert_eq!(report(con(1 << 32)), 1 << 32);
+            assert_eq!(HOOK_CALLS.load(Ordering::Relaxed), 3);
             assert_eq!(cirka_uncaught_nested(cirka_exception_begin(con(4))), 1);
-            assert_eq!(HOOK_CALLS.load(Ordering::Relaxed), 2);
+            assert_eq!(HOOK_CALLS.load(Ordering::Relaxed), 3);
             HOOK.store(core::ptr::null_mut(), Ordering::Release);
         }
         assert_eq!(live(), before);

@@ -1,0 +1,4 @@
+; `main`'s result is the exit code: 256, outside 0..255, ends the
+; program with 255 (05-runtime.md §7, BUG-0050), not 0. -1 would be 255
+; too.
+(def main Int# 256)

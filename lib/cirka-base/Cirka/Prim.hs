@@ -105,6 +105,7 @@ foreign import prim "read_file" primReadFile :: [Char] -> IO [Char]
 foreign import prim "write_file" primWriteFile :: [Char] -> [Char] -> Int -> IO ()
 foreign import prim "get_char" primGetByte :: IO Int
 foreign import prim "exit" primExit :: Int -> IO a
+foreign import prim "exit_signal" primExitSignal :: Int -> IO a
 foreign import prim "arg_count" primArgCount :: IO Int
 foreign import prim "get_arg" primGetArg :: Int -> IO [Char]
 

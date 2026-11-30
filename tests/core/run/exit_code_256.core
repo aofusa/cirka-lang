@@ -1,0 +1,13 @@
+; `cirka_exit 256`: an exit code outside 0..255 ends the program with
+; 255 (05-runtime.md §7, BUG-0050), natively (where `_exit` would keep
+; the low 8 bits: 0, success) and in the interpreter. The output is
+; flushed first.
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+(extern cirka_exit (Int#) Unit#)
+
+(def main Int#
+  (let! (u Unit# (extern cirka_write_i64 1))
+  (let! (v Unit# (extern cirka_write_char 10))
+  (let! (w Unit# (extern cirka_exit 256))
+    0))))

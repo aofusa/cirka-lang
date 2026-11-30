@@ -1,0 +1,13 @@
+; `cirka_exit_signal 20`: the default action of the signal 20 (SIGTSTP)
+; stops the process instead of ending it, so the program ends with 255
+; without sending it (05-runtime.md §7, BUG-0050; GHC 9.4 does the same
+; for `exitWith (ExitFailure (-20))`). The output is flushed first.
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+(extern cirka_exit_signal (Int#) Unit#)
+
+(def main Int#
+  (let! (u Unit# (extern cirka_write_i64 1))
+  (let! (v Unit# (extern cirka_write_char 10))
+  (let! (w Unit# (extern cirka_exit_signal 20))
+    0))))

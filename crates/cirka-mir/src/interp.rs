@@ -83,6 +83,9 @@ pub struct Stats {
 pub struct RunResult {
     pub stdout: String,
     pub stderr: String,
+    /// The exit status, by the runtime's rule (05-runtime.md §7): an exit
+    /// code outside 0..=255 is 255, and a signal that ended the program
+    /// (`cirka_exit_signal`) is 128 + its number.
     pub exit_code: i32,
     pub stats: Stats,
     /// Objects still alive at exit (excluding statics and CAF results).
@@ -121,7 +124,33 @@ enum Exit {
     /// hook runs where the exception is raised, `cirka_raise_abort`,
     /// 05-runtime.md §6.5).
     Abort(Val),
-    Code(i32),
+    /// `cirka_exit` with its code, as it was given (05-runtime.md §7).
+    Code(i64),
+    /// `cirka_exit_signal` with its signal number.
+    Signal(i64),
+}
+
+/// The exit status of the exit code `code`, as the runtime's: the code in
+/// 0..=255, else 255 (05-runtime.md §7, BUG-0050).
+fn exit_status(code: i64) -> i32 {
+    if (0..=255).contains(&code) {
+        code as i32
+    } else {
+        255
+    }
+}
+
+/// The exit code of a program that `cirka_exit_signal(sig)` ended, as the
+/// runtime ends it: by the signal when its default action ends the process
+/// (the runtime's table, `cirka_runtime::start::ends_process`), shown as a
+/// shell and the test harness show it (128 + the signal), else 255
+/// (05-runtime.md §7).
+pub(crate) fn signal_status(sig: i64) -> i32 {
+    if matches!(sig, 1..=16 | 24..=27 | 29..=31 | 34..=64) {
+        128 + sig as i32
+    } else {
+        255
+    }
 }
 
 impl From<Fault> for Exit {
@@ -517,14 +546,19 @@ impl<'m> Interp<'m> {
 
     /// The exit code of a run of `main`, or of the uncaught-exception
     /// hook, that ended with `r`, once the way it ended is reported as the
-    /// runtime reports it. `orderly` becomes false when the program ended
-    /// where it was, its frames still holding what they held.
+    /// runtime reports it, with the runtime's rule for codes outside
+    /// 0..=255 (05-runtime.md §7). `orderly` becomes false when the program
+    /// ended where it was, its frames still holding what they held.
     fn exit_code(&mut self, r: R<Val>, orderly: &mut bool) -> Result<i32, Fault> {
         match r {
-            Ok(v) => Ok(v.int() as i32),
+            Ok(v) => Ok(exit_status(v.int())),
             Err(Exit::Code(c)) => {
                 *orderly = false;
-                Ok(c)
+                Ok(exit_status(c))
+            }
+            Err(Exit::Signal(sig)) => {
+                *orderly = false;
+                Ok(signal_status(sig))
             }
             Err(Exit::Panic(msg)) => {
                 *orderly = false;
@@ -1804,7 +1838,8 @@ impl<'m> Interp<'m> {
                 ))
             }
             "cirka_flush" => Ok(unit),
-            "cirka_exit" => Err(Exit::Code(a[0].int() as i32)),
+            "cirka_exit" => Err(Exit::Code(a[0].int())),
+            "cirka_exit_signal" => Err(Exit::Signal(a[0].int())),
             "cirka_peek_byte" => Ok(Val::I(
                 self.stdin.get(self.stdin_pos).map_or(-1, |b| *b as i64),
             )),

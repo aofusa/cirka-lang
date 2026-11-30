@@ -169,6 +169,33 @@ fn parse_sizes() {
     assert_eq!(crate::sys::parse_size(b"x"), None);
 }
 
+/// One rule for every exit code (05-runtime.md §7, BUG-0050): 0..=255 as
+/// it is, anything else 255 (not its low 8 bits: 256 would be success).
+/// `cirka_exit_signal` sends the signals whose default action ends the
+/// process (terminate, dump core), and no others.
+#[test]
+fn exit_codes_and_signals() {
+    use crate::start::{ends_process, exit_status};
+    for (code, status) in [
+        (0, 0),
+        (1, 1),
+        (255, 255),
+        (256, 255),
+        (257, 255),
+        (-1, 255),
+        (-256, 255),
+        (1 << 32, 255),
+        (i64::MIN, 255),
+    ] {
+        assert_eq!(exit_status(code), status, "{code}");
+    }
+    let ending: Vec<i64> = (-1..=70).filter(|&s| ends_process(s)).collect();
+    let mut want: Vec<i64> = (1..=16).collect();
+    want.extend([24, 25, 26, 27, 29, 30, 31]);
+    want.extend(34..=64);
+    assert_eq!(ending, want);
+}
+
 /// The C header agrees with the Rust definitions.
 #[test]
 fn header_matches() {

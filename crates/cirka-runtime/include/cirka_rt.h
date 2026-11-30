@@ -45,7 +45,11 @@ void *cirka_mk_pap(void *fun, size_t n, void *const *args);
 _Noreturn void cirka_panic(const char *msg, size_t len);
 /* Returns, with the message pending, in a program that unwinds exceptions. */
 void cirka_panic_bytes(void *bytes);
+/* Exit codes outside 0..255 end the program with 255 (05-runtime.md §7). */
 _Noreturn void cirka_exit(int64_t code);
+/* Ends the program by the signal's default action, or with 255 when that
+   does not end the process (05-runtime.md §7). */
+_Noreturn void cirka_exit_signal(int64_t sig);
 
 /* exceptions (05-runtime.md §6; called by the generated code) */
 void    cirka_exception_enable(void);

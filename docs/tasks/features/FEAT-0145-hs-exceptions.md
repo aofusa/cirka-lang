@@ -50,6 +50,11 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
     - [x] newtype が導出 (GND) した `Exception` のスーパークラスの `Show` が表現型のものだった (BUG-0049): GND の辞書を GHC と同じく
           メソッドごとのキャストにし、スーパークラスは newtype 自身のインスタンスにした。テスト: 差分テストの exc_newtype_show
           (見直しの h6x・h6p の形)・newtype_deriving_super (`Exception` でないクラス)、fail/compile の gnd_superclass (E0608)
+    - [x] 0〜255 の外の終了コード (BUG-0050): ランタイムとインタプリタが一つの規則 (0〜255 はそのまま、ほかは 255。05 §7) で終わり、
+          aCHC の `exitWith` は GHC 9.4 と同じく -127〜-1 でシグナルで終わる (`cirka_exit_signal`)。CLI の `run` はシグナルによる終了を
+          128 + シグナル番号で返す。テスト: `tests/core/run` の exit_code_256・exit_code_wide・main_code_256・exit_signal・
+          exit_signal_stop (両 CLI の `run` でも)、`tests/core/hook` の hook_code_256・hook_code_negative、差分テストの exit_code_256・
+          exit_signal・exit_signal_stop、ランタイム・インタプリタ・ハーネス・`cirka-driver` の単体テスト
 - [ ] 6. `Control.Exception` (ランタイムのメッセージの表、`alloca` などの後始末)。テスト: exc_catch・exc_bracket・exc_evaluate・
       exc_runtime_texts
 - [ ] 7. `IOException` と `System.IO.Error` (記述子の関数の上のファイル・`Foreign.C.Error`・`ioError`/`fail` の `throwIO`・`do` の束縛の
@@ -241,8 +246,8 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
     新しいスタックがスレッドのスタックのすぐ下 (ガードページ 1 枚の下) に割り当てられると、その上端の近くで動くフックが
     「スレッドのスタックの上」と判定された。テストはスレッドの本当のスタック (`pthread_getattr_np`) で判定するように直した
     (別のコミット)。keys2/flaky2.log: 70 回のうち 12 回で新しいスタックがすぐ下に置かれ、前の判定なら落ち、新しい判定ではどれも通った。
-- 手順 4〜5 の見直しの修正で確かめたこと (見直しの探査は docs/artifacts/feat0145/review2/、修正の探査は docs/artifacts/feat0145/fix2/、
-  git 管理外):
+- 手順 4〜5 の見直しの修正で確かめたこと (見直しの探査は docs/artifacts/feat0145/review2/、修正の探査は docs/artifacts/feat0145/fix2/・
+  fix3/、git 管理外):
   - 指摘 0 (この手順の誤り): フックを呼ぶ Core の呼び出しはないので、`ww::params_at_calls` (すべての呼び出しが評価済みを渡す引数の
     最大不動点) はフックの引数を「評価済み」としていた。ランタイムは投げた値をサンクのまま渡すので、MIR への変換がフックの中の
     `force` を省き (`whnf_params`)、worker/wrapper が箱を外した (`evaluated_params`)。見直しの h10 (`throwIO (errs !! i)`) と h6n
@@ -258,6 +263,25 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
     `Exception` は表現型の鍵を共有し、`toException` は表現型の辞書で詰める (捕まらなければ表現型の `show`。GHC と同じ)。差分テストは
     GHC 9.4.7 と一致 (fix3/log/gnd.txt)。GND を使う既存のテスト (h2/ext_newtype_deriving・diff/exc_uncaught_newtype・
     typeck の fail/extensions) は変わらない。
+  - 指摘 1 (前からの誤り、BUG-0050): 0〜255 の外の終了コードは、ネイティブでは下位 8 ビット (256 は成功)、インタプリタでは値のまま
+    だった。ランタイムとインタプリタを一つの規則 (0〜255 はそのまま、ほかは 255。05 §7) にし、シグナルによる終了の入口
+    `cirka_exit_signal` を足した。aCHC の `exitWith` は GHC 9.4 の `exitHelper` と同じく -127〜-1 でシグナル -n で終わる。GHC 9.4.7 で
+    確かめた (fix3/ghc/run.log): `ExitFailure (-n)` は、試した n = 1〜6・9・11・13〜16・31・32・34・62・64 でシグナル n で終わり、
+    n = 17〜23・28・33・65・100・127・128・200 で 255。`ExitFailure` の 256・300・513・2^32・2^32 + 1・最大値・最小値も 255。
+    aCHC は glibc が使うシグナル 32 では終わらずに 255 (02 §10)。両 CLI の `run` と `cirka-mir run` も、シグナルで終わったプログラムの
+    終了コードを 128 + シグナル番号にした (前は 134 と 1。tests/driver.rs が tests/core/run の exit_signal を両 CLI で走らせるので、
+    そのままでは落ちた)。
+  - 手順 8 (例外としての `ExitCode`) への申し送り: フックの結果は終了コードだけを表す (05 §6.5)。`cirkaUncaught` は `ExitSuccess` で 0、
+    `ExitFailure n` で n を返し (0〜255 の外はランタイムが 255 にする)、n が -127〜-1 のときは返らずに `primExitSignal (negate n)` で
+    終える (今の `System.Exit.exitWith` の枝をフックに移す)。`exitWith (ExitFailure 0)` は今と同じく `IOError` (文言は手順 8 で GHC 9.4 の
+    `exitWith: invalid argument (ExitFailure 0)` に合わせる)。差分テストの exit_code_256・exit_signal・exit_signal_stop と
+    exit_failure・exit_success_when は変わらないこと。`primExitSignal` (`cirka_exit_signal`) はリークの検査をする終了の処理を通る
+    (`cirka_exit` と同じ)。
+  - 指摘 1・2 の後のベンチのコード (fix3/build_dumps.sh・summarize.py、手順 5 の keys2/dumps と比べる): CirkaLang の 14 本は最適化した
+    Core と LLVM IR がバイトごとに一致する。aCHC の 10 本の違いは、LLVM IR では使われない宣言 `declare void @cirka_exit_signal(i64)`
+    の 1 行 (`cirka_exit` などと同じく、prims.core の外部関数の宣言は使われなくても残る)、Core ではその外部関数の宣言と番号の付け替え
+    だけ。array-sort の plain.hs は基準と同じく `Control.Monad.ST` がなくてビルドできない。GND を使うベンチはない。実行ファイルは
+    ランタイムが変わったので比べない。
 - 危険と未確定の点:
   - R1: 効果の境で IO の多いプログラム (cli-grep など) が遅くなりうる。`evaluated_params` と投機的な評価が抑えるはず。2 % を超えて遅く
     なったベンチは原因とともに記録し、呼ぶ関数の効果の前の正格性を使う改良を別のチケットにする。CirkaLang のベンチも測る。

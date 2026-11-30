@@ -24,17 +24,17 @@
 (def Main.unpack (-> Main.Showable (List Char))
   (lam ((a Main.Showable))
     (case a (s Main.Showable) (List Char)
-      ((Main.MkShowable f~825 f~826) ((@ Main.pretty Any) f~825 f~826)))))
+      ((Main.MkShowable f~832 f~833) ((@ Main.pretty Any) f~832 f~833)))))
 
 (def Main.repack (-> Main.Showable Main.Showable)
   (lam ((a Main.Showable))
     (case a (s Main.Showable) Main.Showable
-      ((Main.MkShowable f~835 f~836) (con Main.MkShowable () (cast f~835 (Main.Pretty Any)) (cast f~836 Any))))))
+      ((Main.MkShowable f~842 f~843) (con Main.MkShowable () (cast f~842 (Main.Pretty Any)) (cast f~843 Any))))))
 
 (def Main.useBox (-> Main.Box Int)
   (lam ((a Main.Box))
     (case a (s Main.Box) Int
-      ((Main.MkBox f~845 f~846) (f~846 f~845)))))
+      ((Main.MkBox f~852 f~853) (f~853 f~852)))))
 
 (def Main.box Main.Box
   (con Main.MkBox () (cast (con I# () 1) Any) (cast (lam ((n Int))

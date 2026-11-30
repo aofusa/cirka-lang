@@ -151,7 +151,7 @@ fn main() -> ExitCode {
             let st = std::process::Command::new(&exe).args(&prog_args).status();
             let _ = std::fs::remove_dir_all(&work);
             match st {
-                Ok(s) => ExitCode::from(s.code().unwrap_or(1) as u8),
+                Ok(s) => ExitCode::from(cirka_driver::cli::program_status(s)),
                 Err(e) => {
                     eprintln!("cirka-mir: {e}");
                     ExitCode::from(1)

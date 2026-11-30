@@ -1,0 +1,14 @@
+; `cirka_exit_signal 1`: the program ends by the signal 1 (SIGHUP), whose
+; default action ends the process, after the exit sequence (the output
+; is flushed first). The interpreter's code, and the harness's for the
+; native program, is 128 + 1 (05-runtime.md §7, BUG-0050; aCHC's
+; `exitWith (ExitFailure (-1))`).
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+(extern cirka_exit_signal (Int#) Unit#)
+
+(def main Int#
+  (let! (u Unit# (extern cirka_write_i64 1))
+  (let! (v Unit# (extern cirka_write_char 10))
+  (let! (w Unit# (extern cirka_exit_signal 1))
+    0))))

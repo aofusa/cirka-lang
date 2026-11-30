@@ -3648,6 +3648,70 @@ fn cleanup_in_core_to_mir_is_an_internal_error() {
     assert!(lower::lower_program(&core).is_ok());
 }
 
+/// The interpreter ends a program with the runtime's exit status
+/// (05-runtime.md §7, BUG-0050): an exit code outside 0..=255 (`main`'s
+/// result, `cirka_exit`'s argument, the uncaught-exception hook's result)
+/// is 255, and `cirka_exit_signal` is 128 + the signal when its default
+/// action ends the process, else 255.
+#[test]
+fn exit_codes_follow_the_runtime_rule() {
+    let run = |body: &str, hook: bool| {
+        let src = format!(
+            "type Int {{ I = 0 {{ v: i64 }} }}
+extern fn cirka_exit(i64) -> void
+extern fn cirka_exit_signal(i64) -> void
+fn hook(e: ptr @owned) -> i64 {{
+entry:
+  let v = proj e Int.I.v
+  drop e
+  ret v
+}}
+
+fn main() -> i64 {{
+entry:
+{body}
+}}
+"
+        );
+        let mut m = parse(FileId(0), &src).unwrap();
+        if hook {
+            m.uncaught_hook = Some("hook".into());
+        }
+        let errs = crate::verify::verify_module(&m);
+        assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+        crate::interp::run(&m, b"", 1_000_000).unwrap().exit_code
+    };
+    for (code, status) in [(7i64, 7), (255, 255), (256, 255), (-1, 255), (1 << 32, 255)] {
+        assert_eq!(run(&format!("  ret {code}"), false), status, "main {code}");
+        let exit = format!("  let _ = extern cirka_exit({code})\n  ret 0");
+        assert_eq!(run(&exit, false), status, "exit {code}");
+        let raise = format!("  let x = alloc Int.I({code})\n  raise x");
+        assert_eq!(run(&raise, true), status, "hook {code}");
+    }
+    for (sig, status) in [
+        (1, 129),
+        (15, 143),
+        (20, 255),
+        (17, 255),
+        (32, 255),
+        (64, 192),
+        (0, 255),
+        (65, 255),
+    ] {
+        let body = format!("  let _ = extern cirka_exit_signal({sig})\n  ret 0");
+        assert_eq!(run(&body, false), status, "signal {sig}");
+    }
+    // The signals that end the process: the runtime's table (its unit test
+    // `exit_codes_and_signals` lists the same).
+    let ending: Vec<i64> = (-1..=70)
+        .filter(|&s| crate::interp::signal_status(s) != 255)
+        .collect();
+    let mut want: Vec<i64> = (1..=16).collect();
+    want.extend([24, 25, 26, 27, 29, 30, 31]);
+    want.extend(34..=64);
+    assert_eq!(ending, want);
+}
+
 /// The uncaught-exception hook (FEAT-0145, 06-ir.md §1.8) must be a
 /// function `(ptr) -> i64` of the module (M0103). The interpreter calls it
 /// with an exception that is not a message of the runtime, where a program

@@ -198,7 +198,8 @@ mask f = f id                                                        -- 非同�
 `Show`・`Eq` を使えず循環するので採らない (Prelude が `ioError`・`userError` を出し、フックはすべてのプログラムに要る)。
 
 **捕まらなかった例外** (ADR-132): `Cirka.Base.cirkaUncaught :: Exn -> IO Int` は GHC 9.4 の `topHandler` と同じく、`ExitCode` なら
-何も表示せずにそのコードを返し、ほかは `showsPrec 0 e ""` を表示して 1 を返す。脱糖器が `main` の包みの隣で `$uncaught : Any -> Int#`
+何も表示せずにそのコードを返し (`ExitFailure` の -127〜-1 は返らずにシグナルで終える。GHC 9.4 の `exitHelper`、05-runtime.md §7、
+BUG-0050)、ほかは `showsPrec 0 e ""` を表示して 1 を返す。脱糖器が `main` の包みの隣で `$uncaught : Any -> Int#`
 に包み、Core の `Program.uncaught_hook` に登録する (05-runtime.md §6.5)。`Main.main` を `catch` で包まないので、`catch` のない
 プログラムは中止の様式を保つ。フックの `show` が投げた例外はランタイムの書式で表示する (GHC はもう一度最上位の処理に通す: 02 §10)。
 

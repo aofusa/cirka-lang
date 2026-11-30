@@ -25,7 +25,7 @@ private extern "cirka" where
   cirka_os_kill : Int -> Int -> IO Int
   cirka_os_communicate : Int -> Int -> Int -> String -> IO String
 
--- Ends the program with an exit code (objects alive are not released).
+-- Ends the program with an exit code, 255 outside 0..255 (objects alive are not released).
 exitWith : Int -> IO a
 exitWith code = exit code
 

@@ -104,6 +104,10 @@ int64_t cirka_exception_is_message(void* v);     // 例外の値が BYTES (ラ�
 void    cirka_exception_hook(int64_t (*hook)(void* v)); // 捕まらなかった例外のフックを登録 (cirka_main が呼ぶ。§6.5)
 void    cirka_report_error(void* msg);           // `<prog>: <msg>` を標準エラーへ (標準出力を先に書き出す。§6.5)
 
+// 終了 (§7)
+_Noreturn void cirka_exit(int64_t code);         // 終了コードで終える (0〜255 の外は 255)
+_Noreturn void cirka_exit_signal(int64_t sig);   // 終了の後始末の後、シグナル sig の既定の動作で終える (終わらないシグナルは 255。FEAT-0145、BUG-0050)
+
 // 起動
 int    main(int argc, char** argv);              // ランタイムが提供。cirka_main_closure を実行
 ```
@@ -258,9 +262,9 @@ dup するのと、例外を捕まえたスレッドがその参照を drop す�
   `cirka_exception_enable()` の前で `cirka_exception_hook(@cirka.uncaught_hook)` を呼ぶ。ランタイムは関数のポインタを静的な変数
   (`AtomicPtr`) に置く。投げる値がメッセージだけのプログラムには、フックの記号も登録もない (生成コードは変わらない)。
 - **表示** (`report`。終了コードを返す): BYTES は今と同じく `<prog>: <msg>` を表示して 1。ほかの値は、フックがあれば値を渡して
-  (所有の参照ごと) その結果、なければ `<prog>: uncaught exception` を表示して 1。値はどの場合も消費する (フックの入口は、値を借用する
-  フックなら呼んだ後に drop する)。BYTES かどうかは投げた値そのもので見る (サンクや間接のオブジェクトはフックに渡り、フックが評価して
-  見分ける)。`report` は確保をしない。
+  (所有の参照ごと) その結果 (`int64_t` のまま。終了状態は §7 の規則で 0〜255 の外は 255)、なければ `<prog>: uncaught exception` を
+  表示して 1。値はどの場合も消費する (フックの入口は、値を借用するフックなら呼んだ後に drop する)。BYTES かどうかは投げた値そのもので
+  見る (サンクや間接のオブジェクトはフックに渡り、フックが評価して見分ける)。`report` は確保をしない。
   - `cirka_uncaught` (`cirka_main`) はその終了コードを返す。終了の処理 (フラッシュ・統計・リークの検査) は `main` が返ったときと同じ。
   - `cirka_uncaught_exit` (`cirka_call_1`・C からのコールバック) はそのコードでプロセスを終える (リークを検査しない)。
   - 中止の様式の `cirka_raise_abort` は、投げた位置でフックを呼んで `exit_sequence(code)` で終える (これまでは常に 1)。
@@ -282,8 +286,10 @@ dup するのと、例外を捕まえたスレッドがその参照を drop す�
   `Exit::Abort(値)` で止まり、`run_main` がフックを呼ぶ。アンワインドの様式で捕まらなかった BYTES でない値 (`Exit::Raise`) も同じ。
 - **aCHC のフック** (`Cirka.Base.cirkaUncaught :: Exn -> IO Int`、脱糖器が `$uncaught : Any -> Int#` で包む) は GHC 9.4 の最上位の処理
   (`topHandler`) と同じ: 値を `SomeException` として、`ExitCode` なら何も表示せずにそのコード (`ExitSuccess` は 0) を返し、ほかは
-  `showsPrec 0 e ""` を表示して 1 を返す (`displayException` ではない。GHC 9.4.7 で確かめた)。`exitWith` は `ExitCode` を投げるので
-  (09-libraries.md)、`bracket`・`finally` の後始末は終了の前に走る (それらを使うプログラムは `catch` を持ち、アンワインドの様式になる)。
+  `showsPrec 0 e ""` を表示して 1 を返す (`displayException` ではない。GHC 9.4.7 で確かめた)。フックの結果は終了コードだけを表すので、
+  `ExitFailure n` の n が -127〜-1 なら、フックは返らずに `cirka_exit_signal(-n)` で終える (GHC 9.4 の `exitHelper`。§7、BUG-0050)。
+  `exitWith` は `ExitCode` を投げるので (09-libraries.md)、`bracket`・`finally` の後始末は終了の前に走る (それらを使うプログラムは
+  `catch` を持ち、アンワインドの様式になる)。
 - スレッド (§9.1) で捕まらなかった例外がプロセスを終えるのは今と同じ (ADR-127)。`ExitCode` ならそのコードで終える。
 
 ## 7. 起動と終了
@@ -294,7 +300,22 @@ dup するのと、例外を捕まえたスレッドがその参照を drop す�
 3. トップレベルの CAF(定数式)は初回参照時に評価する静的サンクとして配置(RC=0 不死)。リテラルの定数は CAF にせず、Core の簡約が使う箇所で値に置き換える (リテラルの構築子は分解する箇所で。FEAT-1004、06-ir.md §1.3)。定数だけを受け取る構築子の定義はその構築子の静的なオブジェクト (RC=0 不死) にし、`force` も確保もしない (FEAT-1006、06-ir.md §2.2)。
 4. `Main.main` の IO アクションを実行。
 5. ハンドルをフラッシュし、debug ランタイムなら `CIRKA_LEAK_CHECK=1` で生存オブジェクトを報告(CAF から到達可能なものは除外)。
-6. 終了コードを返す。
+6. 終了コードで終わる。
+
+**終了コード** (BUG-0050、ADR-137): `main` の結果、`cirka_exit` の引数、捕まらなかった例外のフックの結果 (§6.5) は `int64_t` のまま
+終了まで運び、どれも同じ規則で終了状態にする: **0〜255 はそのまま、それ以外は 255**。`_exit` は下位 8 ビットだけを親に渡すので、
+規則がなければ 256 は成功 (0) になる。MIR インタプリタの終了コード (`RunResult::exit_code`) も同じ規則。CirkaLang の `exit` もこれに
+従う (v0.0.7 までは下位 8 ビットだった)。
+
+**シグナルによる終了**: `cirka_exit_signal(sig)` は 5. の後始末 (フラッシュ・統計・リークの検査) の後、`sig` が既定の動作でプロセスを
+終えるシグナルなら、その動作を既定に戻し (`sigaction`)、呼んだスレッドのブロックを外して自分に送る (`raise`)。GHC 9.4 の
+`exitWith (ExitFailure (-sig))` (RTS の `exitBySignal`) と同じで、aCHC の `exitWith` が使う (09-libraries.md §1.2)。終えるシグナルは
+終了・コアダンプが既定の動作のもの (1〜16・24〜27・29〜31 と実時間シグナル 34〜64)。それ以外 (無視されるもの: 17・23・28、
+停止・再開: 18〜22、glibc が使う 32・33、範囲外) は送らずに 255 で終わる (GHC も停止・再開のシグナルと終わらなかった場合は 255。
+32 は GHC では終わる)。コアダンプのシグナルはコアダンプを抑えない (GHC と同じ)。MIR インタプリタは同じ表を使い、シグナルで
+終わる場合の終了コードをシェルの慣例の 128 + シグナル番号にする。テストのハーネスもネイティブのプログラムのシグナルによる終了を
+そう表す (`cirka_testkit::run_with_stdin`)。CLI の `run` (`achc`・`cirka`・`cirka-mir`) も、シグナルで終わったプログラムの終了コードを
+128 + シグナル番号にする (01-architecture.md §5)。
 
 ## 8. debug ランタイムの検査
 

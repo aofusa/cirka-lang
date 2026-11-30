@@ -1,0 +1,19 @@
+; uncaught-hook: hook
+; The hook's result is the exit code (05-runtime.md §6.5): 256, outside
+; 0..255, ends the program with 255 (§7, BUG-0050), natively (not 0, the
+; low 8 bits) and in the interpreter. A program that does not unwind
+; exceptions: the hook runs where the value is raised.
+(data Int () (I# Int#))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+
+(def hook (-> Any Int#)
+  (lam ((e Any))
+    (case (cast e Int) (s Int) Int#
+      ((I# v)
+        (let! (u Unit# (extern cirka_write_i64 v))
+        (let! (w Unit# (extern cirka_write_char 10))
+          256))))))
+
+(def main Int#
+  (case (prim raise (Int) (cast (con I# () 1) Any)) (r Int) Int# ((I# v) v)))

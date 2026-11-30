@@ -588,8 +588,18 @@ pub fn run_with_stdin(mut cmd: Command, stdin: Option<&[u8]>) -> std::io::Result
     Ok(RunOutput {
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-        code: out.status.code().unwrap_or(128 + 9),
+        code: exit_code(out.status),
     })
+}
+
+/// The exit code of a process, a signal that ended it shown as a shell
+/// shows it: 128 + the signal (the MIR interpreter's code for
+/// `cirka_exit_signal`, 05-runtime.md §7).
+pub fn exit_code(status: std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(9))
 }
 
 /// Runs a Haskell program with GHC (`CIRKA_GHC`) and caches the result under

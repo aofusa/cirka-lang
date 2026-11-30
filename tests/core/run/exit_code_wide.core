@@ -1,0 +1,9 @@
+; `cirka_exit 4294967296` (2^32): the runtime keeps the exit code as a
+; 64-bit integer up to the end, where a code outside 0..255 is 255
+; (05-runtime.md §7, BUG-0050). Cut to 32 bits on the way, it was 0
+; (success).
+(extern cirka_exit (Int#) Unit#)
+
+(def main Int#
+  (let! (w Unit# (extern cirka_exit 4294967296))
+    0))

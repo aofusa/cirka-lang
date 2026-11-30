@@ -22,6 +22,23 @@ fn selftest_suite() {
     });
 }
 
+/// A process that a signal ended has the exit code 128 + the signal, as a
+/// shell shows it: the code of the MIR interpreter for `cirka_exit_signal`
+/// (05-runtime.md §7, BUG-0050), so that the two agree.
+#[test]
+fn signal_deaths_are_128_plus_the_signal() {
+    for (sig, want) in [("HUP", 129), ("TERM", 143), ("KILL", 137)] {
+        let script = format!("kill -{sig} $$");
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", script.as_str()]);
+        let out = cirka_testkit::run_with_stdin(cmd, None).unwrap();
+        assert_eq!(out.code, want, "SIG{sig}");
+    }
+    let mut cmd = std::process::Command::new("sh");
+    cmd.args(["-c", "exit 3"]);
+    assert_eq!(cirka_testkit::run_with_stdin(cmd, None).unwrap().code, 3);
+}
+
 /// The limits of a run (BUG-0041), in a child process (this test binary
 /// running only `limits_child`): a case that never ends, and one that
 /// takes memory without end, stop the process with their names.

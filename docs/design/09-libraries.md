@@ -97,6 +97,8 @@ lib/cirka-base/
   失敗は GHC 9.4 と同じ `user error (Pattern match failure in 'do' block at <位置>)`。`exitWith` は `ExitCode` を投げ、捕まらなければ
   フックが何も表示せずにそのコードで終える (05-runtime.md §6.5)。`exitWith (ExitFailure 0)` は GHC 9.4 と同じく
   `IOError Nothing InvalidArgument "exitWith" "ExitFailure 0" Nothing Nothing` を投げる (表示は `exitWith: invalid argument (ExitFailure 0)`)。
+  終了コードは GHC 9.4 の `exitHelper` と同じく、1〜255 はそのまま、-127〜-1 はシグナル -n による終了 (`Cirka.Prim.primExitSignal`、
+  05-runtime.md §7 の `cirka_exit_signal`)、ほかは 255 (BUG-0050)。
 - `Unsafe.Ownership`: 例外に対して安全な `releaseAfter`・`dropAfter`・`releaseOnUnwind`・`dropOnUnwind` (Core の `cleanup` の上。
   03-type-system.md §3.1)。`Cirka.Ownership` が `releaseAfter`・`dropAfter` を再び公開する。
 - `alloca`・`allocaBytes`・`withC…` (`Cirka.Foreign.Marshal`) は例外の経路でも `free` する (`cleanup`)。

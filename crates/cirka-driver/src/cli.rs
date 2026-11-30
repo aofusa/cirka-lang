@@ -273,14 +273,24 @@ fn main_inner(tool: &'static str, usage: &str, frontend: Frontend) -> ExitCode {
         .args(&args.prog_args)
         .status()
     {
-        Ok(st) => match st.code() {
-            Some(c) => ExitCode::from(c as u8),
-            None => ExitCode::from(134),
-        },
+        Ok(st) => ExitCode::from(program_status(st)),
         Err(e) => {
             eprintln!("{tool}: cannot run {}: {e}", exe.display());
             ExitCode::from(1)
         }
+    }
+}
+
+/// The exit status that `run` passes on for a program that ended with
+/// `st`, as a shell shows it: its exit code, or 128 + the signal that
+/// ended it (`cirka_exit_signal`, aCHC's `exitWith (ExitFailure (-n))`;
+/// the MIR interpreter's code, 05-runtime.md §7, BUG-0050).
+pub fn program_status(st: std::process::ExitStatus) -> u8 {
+    use std::os::unix::process::ExitStatusExt;
+    match (st.code(), st.signal()) {
+        (Some(c), _) => c as u8,
+        (None, Some(s)) => (128 + s) as u8,
+        (None, None) => 1,
     }
 }
 
@@ -447,6 +457,20 @@ mod tests {
             test_failure(None, "out\n", "").unwrap(),
             "out\nterminated by a signal\n"
         );
+    }
+
+    #[test]
+    fn run_passes_signals_on_as_a_shell_shows_them() {
+        // Raw wait statuses: an exit code in bits 8..16, a signal in the low
+        // 7 bits (0x80: it dumped core). BUG-0050, 05-runtime.md §7.
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+        assert_eq!(program_status(ExitStatus::from_raw(0)), 0);
+        assert_eq!(program_status(ExitStatus::from_raw(3 << 8)), 3);
+        assert_eq!(program_status(ExitStatus::from_raw(255 << 8)), 255);
+        assert_eq!(program_status(ExitStatus::from_raw(1)), 129);
+        assert_eq!(program_status(ExitStatus::from_raw(15)), 143);
+        assert_eq!(program_status(ExitStatus::from_raw(6 | 0x80)), 134);
     }
 
     #[test]

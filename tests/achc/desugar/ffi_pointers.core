@@ -7,15 +7,15 @@
     (cast (con I# () r) (Cirka.Foreign.Ptr (Cirka.Foreign.Ptr Char)))))
 
 (def Main.callInt (-> (Cirka.Foreign.FunPtr (-> Int Int)) Int Int)
-  (lam ((a~673 (Cirka.Foreign.FunPtr (-> Int Int))) (a~674 Int))
-    (case (cast a~673 Int) (s~679 Int) Int
-      ((I# x~675) (case (cast a~674 Int) (s~678 Int) Int
-          ((I# x~676) (let! (r Int# (extern Main.callInt$dynamic x~675 x~676))
+  (lam ((a~680 (Cirka.Foreign.FunPtr (-> Int Int))) (a~681 Int))
+    (case (cast a~680 Int) (s~686 Int) Int
+      ((I# x~682) (case (cast a~681 Int) (s~685 Int) Int
+          ((I# x~683) (let! (r Int# (extern Main.callInt$dynamic x~682 x~683))
               (cast (con I# () r) Int))))))))
 
 (def Main.mkStep$handler (-> Any Int# Double# Double#)
-  (lam ((e Any) (x~681 Int#) (x~682 Double#))
-    (case (cast ((cast ((cast e (-> Int Double (IO Double))) (cast (con I# () x~681) Int) (cast (con D# () x~682) Double)) (-> Unit# Double)) unit) Double) (s Double) Double#
+  (lam ((e Any) (x~688 Int#) (x~689 Double#))
+    (case (cast ((cast ((cast e (-> Int Double (IO Double))) (cast (con I# () x~688) Int) (cast (con D# () x~689) Double)) (-> Unit# Double)) unit) Double) (s Double) Double#
       ((D# r) r))))
 
 (def Main.mkStep (-> (-> Int Double (IO Double)) (IO (Cirka.Foreign.FunPtr (-> Int Double (IO Double)))))

@@ -1,0 +1,31 @@
+; uncaught-hook: hook
+; The hook's result is the exit code (05-runtime.md §6.5): -1, outside
+; 0..255, ends the program with 255 (§7, BUG-0050), in the interpreter
+; too (not -1). A program that unwinds exceptions (it has a `catch`): the
+; exception unwinds to `cirka_main`, where the hook runs, and nothing
+; leaks.
+(data Int () (I# Int#))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#)) (let! (u Unit# (extern cirka_write_i64 n)) (extern cirka_write_char 10))))
+
+(def hook (-> Any Int#)
+  (lam ((e Any))
+    (case (cast e Int) (s Int) Int#
+      ((I# v) (let! (u Unit# (say v)) -1)))))
+
+; Runs the action, catching what it raises (it prints 0).
+(def guarded (-> (-> Unit# Int) Unit# Int)
+  (lam ((act (-> Unit# Int)) (w Unit#))
+    (prim catch (Int) act
+      (lam ((e Any) (w2 Unit#)) (let! (u Unit# (say 0)) (con I# () 0)))
+      w)))
+
+(def main Int#
+  (let! (r Int (guarded (lam ((w Unit#)) (con I# () 2)) unit))
+    (case r (s Int) Int#
+      ((I# v)
+        (let! (u Unit# (say v))
+          (case (prim raise (Int) (cast (con I# () 3) Any)) (t Int) Int# ((I# x) x)))))))

@@ -89,8 +89,8 @@ fn expected_exit(c: &cirka_testkit::Case) -> i32 {
 
 /// Core → MIR → Perceus for every program in tests/core/run, unoptimized
 /// ([`resolved`] only): the MIR verifies, the interpreter prints `.stdout`
-/// without leaks, and native code (debug and release runtimes) agrees with
-/// the interpreter (FEAT-0031).
+/// without leaks and exits with `.exitcode`, and native code (debug and
+/// release runtimes) agrees with the interpreter (FEAT-0031).
 /// A test with a `<name>.c` is linked with it (FEAT-0047); one the
 /// interpreter cannot run (`; skip-backend: interp`, C callbacks) is
 /// checked against `.stdout` natively only.
@@ -150,6 +150,14 @@ fn core_run() {
         };
         if let Err(e) = check_expect(&c.sibling("stdout"), &r.stdout) {
             return Outcome::Fail(e);
+        }
+        if r.exit_code != expected_exit(c) {
+            return Outcome::Fail(format!(
+                "exit code {} (expected {})\n{}",
+                r.exit_code,
+                expected_exit(c),
+                r.stderr
+            ));
         }
         if r.leaked != 0 {
             return Outcome::Fail(format!(
