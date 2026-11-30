@@ -1034,13 +1034,40 @@ mod tests {
         6
     }
 
+    /// The memory of the calling thread's stack, `[lo, hi)`: its whole
+    /// mapping but the guard (`pthread_getattr_np`).
+    fn thread_stack() -> (usize, usize) {
+        unsafe extern "C" {
+            fn pthread_self() -> sys::pthread_t;
+            fn pthread_getattr_np(t: sys::pthread_t, a: *mut sys::pthread_attr_t) -> i32;
+            fn pthread_attr_getstack(
+                a: *const sys::pthread_attr_t,
+                addr: *mut *mut core::ffi::c_void,
+                size: *mut usize,
+            ) -> i32;
+        }
+        let mut a = core::mem::MaybeUninit::<sys::pthread_attr_t>::uninit();
+        let mut addr = core::ptr::null_mut();
+        let mut size = 0;
+        // SAFETY: the attributes are initialized by `pthread_getattr_np`
+        // before they are read, and destroyed once.
+        unsafe {
+            assert_eq!(pthread_getattr_np(pthread_self(), a.as_mut_ptr()), 0);
+            assert_eq!(pthread_attr_getstack(a.as_ptr(), &mut addr, &mut size), 0);
+            sys::pthread_attr_destroy(a.as_mut_ptr());
+        }
+        (addr as usize, addr as usize + size)
+    }
+
     /// The hook runs on the stack where the exception was raised while at
     /// least half of the thread's stack is left, else on a new stack of the
     /// thread's size, which the thread's bounds name meanwhile (for the
     /// report of a stack overflow); the bounds come back after (risk R3 of
     /// FEAT-0145, 05-runtime.md §6.5). The thread's bounds are set by hand
     /// (a thread of the tests is not one of the runtime's) to the upper
-    /// 3 MiB of a stack of 8 MiB.
+    /// 3 MiB of a stack of 8 MiB. Where the hook ran is judged by the
+    /// thread's real stack: the 8 MiB below `hi` reach past its guard, and
+    /// the new stack can be mapped right there.
     #[test]
     fn the_hook_gets_a_new_stack_deep_in_one() {
         const STACK: usize = 8 << 20;
@@ -1052,6 +1079,7 @@ mod tests {
                 let top = 0u8;
                 let hi = core::ptr::addr_of!(top) as usize;
                 let lo = hi - BOUNDS;
+                let stack = thread_stack();
                 let t = tls::tls();
                 let before = live();
                 let mut seen = Vec::new();
@@ -1082,12 +1110,14 @@ mod tests {
                     (*t).stack_hi = 0;
                     (*t).stack_lo = 0;
                 }
-                (hi, lo, before, live(), seen)
+                (hi, lo, stack, before, live(), seen)
             })
             .unwrap();
-        let (hi, lo, before, after, seen) = t.join().unwrap();
+        let (hi, lo, stack, before, after, seen) = t.join().unwrap();
         assert_eq!(after, before);
-        let on_thread = |sp: usize| hi - STACK < sp && sp <= hi;
+        assert!(stack.1 - stack.0 >= STACK, "{stack:x?}");
+        assert!(stack.0 < lo && hi < stack.1, "{stack:x?} {lo:x} {hi:x}");
+        let on_thread = |sp: usize| stack.0 <= sp && sp < stack.1;
         // Near the top: on the thread's stack, with its bounds.
         let (sp, code, hook_sp, hook_lo, hook_hi, bounds) = seen[0];
         assert!(sp - lo > BOUNDS / 2, "{seen:x?}");
