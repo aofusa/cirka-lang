@@ -1,0 +1,50 @@
+; uncaught-hook: hook
+; The thunk of thunk.core raised in a program that unwinds exceptions (it
+; has a `catch`; FEAT-0145, 05-runtime.md §6.5): the exception reaches
+; `cirka_main` unevaluated, and the hook forces it there. `try` catches a
+; first thunk and prints 1, then the number it computes (41); the second
+; one reaches the hook, which prints its number (42) and returns 3.
+; Nothing leaks.
+(data Int () (I# Int#))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+(extern cirka_argc () Int#)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#))
+    (let! (u Unit# (extern cirka_write_i64 n))
+      (extern cirka_write_char 10))))
+
+; I# (n + acc), through a recursion the optimizer does not inline.
+(def mk (-> Int# Int# Int)
+  (lam ((n Int#) (acc Int#))
+    (case n (s Int#) Int
+      (0 (con I# () acc))
+      (_ (mk (prim sub n 1) (prim add acc 1))))))
+
+; Raises the thunk of `mk n acc`.
+(def boom (-> Int# Int# Int)
+  (lam ((n Int#) (acc Int#))
+    (let ((t Int (mk n acc)))
+      (prim raise (Int) (cast t Any)))))
+
+; Runs the action: 1 and the number it raised.
+(def try (-> (-> Unit# Int) Unit# Unit#)
+  (lam ((act (-> Unit# Int)) (w Unit#))
+    (let! (r Int
+            (prim catch (Int) act
+              (lam ((e Any) (w2 Unit#))
+                (let! (u Unit# (say 1))
+                  (cast e Int)))
+              w))
+      (case r (s Int) Unit#
+        ((I# v) (say v))))))
+
+(def hook (-> Any Int#)
+  (lam ((e Any))
+    (case (cast e Int) (s Int) Int#
+      ((I# v) (let! (u Unit# (say v)) 3)))))
+
+(def main Int#
+  (let! (a Unit# (try (lam ((w Unit#)) (boom (prim add (extern cirka_argc) 1) 40)) unit))
+    (case (boom (prim add (extern cirka_argc) 2) 40) (r Int) Int# ((I# v) v))))

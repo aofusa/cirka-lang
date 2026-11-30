@@ -909,9 +909,11 @@ fn params_at_calls(p: &Program, values: bool) -> HashMap<String, Vec<bool>> {
         .iter()
         .map(|(n, k)| (n.to_string(), vec![true; *k]))
         .collect();
-    // C calls the handlers of callbacks (08-ffi.md §7.2): no Core call
-    // shows what they are passed.
-    for h in p.callback_handlers() {
+    // C calls the handlers of callbacks (08-ffi.md §7.2), and the runtime
+    // the uncaught-exception hook, with the raised value as it is: maybe a
+    // thunk or an indirection (05-runtime.md §6.5). No Core call shows
+    // what they are passed.
+    for h in p.callback_handlers().chain(p.uncaught_hook.as_deref()) {
         if let Some(e) = ev.get_mut(h) {
             e.fill(false);
         }

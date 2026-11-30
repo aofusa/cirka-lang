@@ -43,6 +43,10 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
     `exception_primitives` (`catch`・`cleanup`・`evaluate`・メッセージの見分けを最適化の前後でリーク 0) と
     `file_descriptor_primitives` (記述子の関数)。tests/achc.rs の実行テストは、`.stderr` があればネイティブ (release) の
     標準エラーも比べる (フックの表示をネイティブでも確かめる)
+  - [ ] 手順 4〜5 の見直しの修正
+    - [x] フックの引数はサンクでありうる (評価済みとしない)。テスト: `tests/core/hook` の thunk (中止の様式)・thunk_unwind
+          (アンワインドの様式)、差分テストの exc_uncaught_lazy・exc_uncaught_newtype (-O0 と -O2)、Core の単体テスト
+          `the_hook_parameter_is_never_taken_as_evaluated`
 - [ ] 6. `Control.Exception` (ランタイムのメッセージの表、`alloca` などの後始末)。テスト: exc_catch・exc_bracket・exc_evaluate・
       exc_runtime_texts
 - [ ] 7. `IOException` と `System.IO.Error` (記述子の関数の上のファイル・`Foreign.C.Error`・`ioError`/`fail` の `throwIO`・`do` の束縛の
@@ -234,6 +238,15 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
     新しいスタックがスレッドのスタックのすぐ下 (ガードページ 1 枚の下) に割り当てられると、その上端の近くで動くフックが
     「スレッドのスタックの上」と判定された。テストはスレッドの本当のスタック (`pthread_getattr_np`) で判定するように直した
     (別のコミット)。keys2/flaky2.log: 70 回のうち 12 回で新しいスタックがすぐ下に置かれ、前の判定なら落ち、新しい判定ではどれも通った。
+- 手順 4〜5 の見直しの修正で確かめたこと (見直しの探査は docs/artifacts/feat0145/review2/、修正の探査は docs/artifacts/feat0145/fix2/、
+  git 管理外):
+  - 指摘 0 (この手順の誤り): フックを呼ぶ Core の呼び出しはないので、`ww::params_at_calls` (すべての呼び出しが評価済みを渡す引数の
+    最大不動点) はフックの引数を「評価済み」としていた。ランタイムは投げた値をサンクのまま渡すので、MIR への変換がフックの中の
+    `force` を省き (`whnf_params`)、worker/wrapper が箱を外した (`evaluated_params`)。見直しの h10 (`throwIO (errs !! i)`) と h6n
+    (`Exception` を導出した newtype) は、最適化した aCHC のプログラムで落ちていた。コールバックのハンドラと同じく、フックの引数の
+    印をすべて偽にした (06 §1.6・§1.8)。変異で確かめた: 直さないと、単体テストと、Core の thunk・thunk_unwind (最適化の前の
+    インタプリタで `switch on a non-constructor object`)、差分テストの exc_uncaught_lazy・exc_uncaught_newtype (-O2 で同じ。-O0 は
+    通る) が落ちる。
 - 危険と未確定の点:
   - R1: 効果の境で IO の多いプログラム (cli-grep など) が遅くなりうる。`evaluated_params` と投機的な評価が抑えるはず。2 % を超えて遅く
     なったベンチは原因とともに記録し、呼ぶ関数の効果の前の正格性を使う改良を別のチケットにする。CirkaLang のベンチも測る。

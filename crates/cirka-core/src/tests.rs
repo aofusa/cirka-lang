@@ -2487,6 +2487,29 @@ fn whnf_params_need_values_at_every_call() {
 }
 
 #[test]
+fn the_hook_parameter_is_never_taken_as_evaluated() {
+    // No Core call passes `hook` anything, so every call passes a value
+    // (vacuously). As the uncaught-exception hook, the runtime calls it
+    // with the raised value as it is, maybe a thunk (05-runtime.md §6.5):
+    // neither code generation nor worker/wrapper may take it as evaluated
+    // (FEAT-0145). `h` is no hook.
+    let src = format!(
+        "{STRICT_INT}(def hook (-> Any Int#)
+           (lam ((e Any)) (case (cast e Int) (s Int) Int# ((I# v) v))))
+         (def h (-> Any Int#)
+           (lam ((e Any)) (case (cast e Int) (s Int) Int# ((I# v) v))))
+         (def main Int#
+           (case (prim raise (Int) (cast (con I# () 1) Any)) (r Int) Int# ((I# v) v)))"
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert_eq!(crate::ww::whnf_params(&p)["hook"], vec![true]);
+    p.uncaught_hook = Some("hook".into());
+    assert_eq!(crate::ww::whnf_params(&p)["hook"], vec![false]);
+    assert_eq!(crate::ww::evaluated_params(&p)["hook"], vec![false]);
+    assert_eq!(crate::ww::whnf_params(&p)["h"], vec![true]);
+}
+
+#[test]
 fn evaluated_params_count_unboxed_binders() {
     // An argument of `go` uses an unboxed field, one of `h` an unboxed
     // parameter that is not safe to evaluate at the call: both are values.

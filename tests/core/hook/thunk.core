@@ -1,0 +1,31 @@
+; uncaught-hook: hook
+; The raised value is a thunk, a lazy binding of a call (FEAT-0145): the
+; runtime passes it to the hook as it is (05-runtime.md §6.5), so the hook
+; must not take its parameter as evaluated (no Core call shows what it is
+; passed) and forces it. The program does not unwind exceptions; the hook
+; prints the number the thunk computes (42) and returns 3.
+(data Int () (I# Int#))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+(extern cirka_argc () Int#)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#))
+    (let! (u Unit# (extern cirka_write_i64 n))
+      (extern cirka_write_char 10))))
+
+; I# (n + acc), through a recursion the optimizer does not inline.
+(def mk (-> Int# Int# Int)
+  (lam ((n Int#) (acc Int#))
+    (case n (s Int#) Int
+      (0 (con I# () acc))
+      (_ (mk (prim sub n 1) (prim add acc 1))))))
+
+(def hook (-> Any Int#)
+  (lam ((e Any))
+    (case (cast e Int) (s Int) Int#
+      ((I# v) (let! (u Unit# (say v)) 3)))))
+
+(def main Int#
+  (let ((t Int (mk (prim add (extern cirka_argc) 2) 40)))
+    (case (prim raise (Int) (cast t Any)) (r Int) Int# ((I# v) v))))
