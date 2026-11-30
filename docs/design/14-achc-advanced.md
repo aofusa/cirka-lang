@@ -173,10 +173,16 @@ catch act h = primCatch act (\x -> case fromException (cirkaSomeException x) of
 onException io what = primCatch io (\x -> what >> primRaiseIO x)
 bracket before after thing = do { a <- before; r <- thing a `onException` after a; _ <- after a; return r }
 finally a sequel = do { r <- a `onException` sequel; _ <- sequel; return r }
-try a = catch (fmap Right a) (return . Left)
+try a = catch (fmap Right a) (return . Left)                         -- try (return ⊥) は Left (下)
 evaluate = primEvaluate                                              -- let! x
 mask f = f id                                                        -- 非同期例外がない
 ```
+
+**`try` と `evaluate`**: aCHC の IO のアクションの結果は、アクションを実行したときに WHNF まで評価される (BUG-0048、02 §10)。
+そのため `return x` も `x` を評価し、`evaluate x` と同じ動作になる。`try (return ⊥)` は GHC では `Right ⊥` だが、aCHC では
+`fmap Right` の中の束縛で `⊥` が評価されて捕まり、`Left` になる。`evaluate` は `let!` のままでよい。効果の境 (06-ir.md §1.8) が
+`evaluate` の評価を前の出力とアクションの後に (`catch` のあるプログラムでは `IORef` などへの書き込みの後にも) 保つので、GHC の
+`seq#` に当たる別のプリミティブは要らない。GHC との差分テストは、`return ⊥` が評価されないことに頼らない。
 
 `Handler` は存在型 (`data Handler a = forall e. Exception e => Handler (e -> IO a)`)、`mask` 系は `RankNTypes`。非同期例外はないので、
 `bracket` などは `mask` のない GHC の定義と同じ順に動く。`Release` が投げた例外は元の例外に代わる (GHC の `bracket` と同じ)。

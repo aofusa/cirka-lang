@@ -140,6 +140,14 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
   - 変異で確かめた: `catch` があっても書き込みを効果にしないと単体テスト 2 つと effect_order_write (最適化の前後の出力) が、
     可変の借用の格納を効果にしないと単体テスト 1 つと effect_order_write が失敗する。C の型の注釈を見ない・`:dynamic` の呼び出しを
     効果にしない・`:addr` と `:callback` を効果にする、のどれでも単体テストが 1 つ失敗する。
+- 手順 6 への申し送り (見直しの指摘 1。FEAT-0145 より前からの動作で、BUG-0048 に起票し、02 §10 に GHC との違いとして書いた):
+  - aCHC の IO のアクションの結果と `IORef` に格納する値は、アクションを実行した時点で WHNF に評価される (`return x` は
+    `return $! x`)。exc_evaluate・exc_catch の GHC との差分テストは、`return ⊥`・`try (return ⊥)`・`writeIORef r ⊥` が評価されない
+    ことに頼らない (`try (return ⊥)` は aCHC では `Left`、GHC では `Right ⊥`)。この形を確かめるなら、期待出力を aCHC の動作で書く
+    `tests/achc/run` のテストにし、`tests/achc/diff` には置かない。
+  - exc_evaluate には見直しの g1 (`writeIORef r 1; print x`) と g3 (`writeIORef r 1; _ <- evaluate x`) の形を入れる (`catch` の中で
+    `x` が失敗し、ハンドラの後の `readIORef r` が 1。GHC の `-O2` と同じ)。g2 (書き込みの後の裸の `seq`) は GHC の `-O2` が
+    書き込みを失う (`-O0` とも違う) ので、GHC との差分テストにしない。
 - 危険と未確定の点:
   - R1: 効果の境で IO の多いプログラム (cli-grep など) が遅くなりうる。`evaluated_params` と投機的な評価が抑えるはず。2 % を超えて遅く
     なったベンチは原因とともに記録し、呼ぶ関数の効果の前の正格性を使う改良を別のチケットにする。CirkaLang のベンチも測る。
