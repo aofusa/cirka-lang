@@ -1,0 +1,35 @@
+; uncaught-hook: hook
+; skip-backend: interp
+; A value raised on a thread that the program started
+; (`cirka_thread_spawn`) of a program that does not unwind exceptions
+; (FEAT-0145, 05-runtime.md §6.5, ADR-127): the runtime calls the hook on
+; that thread, where the value is raised; the hook prints the number, and
+; its result (3) ends the process. `main`, waiting in the join, does not
+; go on (2 is not printed). Native only: the interpreter does not run
+; threads.
+(data Int () (I# Int#))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+(extern cirka_thread_spawn (Any) Any)
+(extern cirka_thread_join (Any) Any)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#)) (let! (u Unit# (extern cirka_write_i64 n)) (extern cirka_write_char 10))))
+
+; The thread's action: prints 5 and raises I# 9.
+(def work (-> Unit# Int)
+  (lam ((w Unit#))
+    (let! (u Unit# (say 5))
+      (prim raise (Int) (cast (con I# () 9) Any)))))
+
+(def hook (-> Any Int#)
+  (lam ((e Any))
+    (case (cast e Int) (s Int) Int#
+      ((I# v) (let! (u Unit# (say v)) 3)))))
+
+(def main Int#
+  (let! (u Unit# (say 1))
+  (let! (h Any (extern cirka_thread_spawn (cast work Any)))
+  (let! (r Any (extern cirka_thread_join h))
+  (let! (u2 Unit# (say 2))
+    0)))))

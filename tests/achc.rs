@@ -500,10 +500,16 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
                     want_code == 0 && !expect_leak,
                     &link,
                 ) {
-                    Outcome::Pass => continue,
+                    Outcome::Pass => {}
                     Outcome::Fail(e) => return Outcome::Fail(format!("-O{level}: {e}")),
                     o => return o,
                 }
+                if want_err.is_some()
+                    && let Err(e) = check_native_stderr(c, &stdin, &root)
+                {
+                    return Outcome::Fail(format!("-O{level}: {e}"));
+                }
+                continue;
             }
             let r = match cirka_mir::interp::run(&out.mir, &stdin, u64::MAX) {
                 Ok(r) => r,
@@ -577,26 +583,29 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
             Outcome::Pass => {}
             o => return o,
         }
-        // The release program built there prints on stderr what the
-        // interpreter does (the check above leaves stderr out): the
-        // runtime's messages and the uncaught-exception hook's (FEAT-0145).
-        if want_err.is_some() {
-            let exe = cirka_testkit::work_dir("achc-native", &c.name).join("prog-release");
-            let mut cmd = std::process::Command::new(&exe);
-            for (k, v) in c.header.runtime_env() {
-                cmd.env(k, v);
-            }
-            let out = match cirka_testkit::run_with_stdin(cmd, Some(&stdin)) {
-                Ok(o) => o,
-                Err(e) => return Outcome::Fail(format!("native: {e}")),
-            };
-            let e = normalize_stderr(&out.stderr, "prog-release: ", &root);
-            if let Err(e) = check_expect(&c.sibling("stderr"), &e) {
-                return Outcome::Fail(format!("native stderr: {e}"));
-            }
+        if want_err.is_some()
+            && let Err(e) = check_native_stderr(c, &stdin, &root)
+        {
+            return Outcome::Fail(e);
         }
         Outcome::Pass
     });
+}
+
+/// The release program that [`cirka_integration::check_native_linked`]
+/// built for `c` prints `.stderr` (that check leaves stderr out): the
+/// runtime's messages and the uncaught-exception hook's (FEAT-0145), also
+/// in the tests the interpreter cannot run (`skip-backend: interp`).
+fn check_native_stderr(c: &cirka_testkit::Case, stdin: &[u8], root: &str) -> Result<(), String> {
+    let exe = cirka_testkit::work_dir("achc-native", &c.name).join("prog-release");
+    let mut cmd = std::process::Command::new(&exe);
+    for (k, v) in c.header.runtime_env() {
+        cmd.env(k, v);
+    }
+    let out =
+        cirka_testkit::run_with_stdin(cmd, Some(stdin)).map_err(|e| format!("native: {e}"))?;
+    let e = normalize_stderr(&out.stderr, "prog-release: ", root);
+    check_expect(&c.sibling("stderr"), &e).map_err(|e| format!("native stderr: {e}"))
 }
 
 /// The uncaught-exception hook (FEAT-0145, 05-runtime.md §6.5): the

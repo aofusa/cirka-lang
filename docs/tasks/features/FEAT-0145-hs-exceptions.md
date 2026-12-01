@@ -43,7 +43,7 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
     `exception_primitives` (`catch`・`cleanup`・`evaluate`・メッセージの見分けを最適化の前後でリーク 0) と
     `file_descriptor_primitives` (記述子の関数)。tests/achc.rs の実行テストは、`.stderr` があればネイティブ (release) の
     標準エラーも比べる (フックの表示をネイティブでも確かめる)
-  - [ ] 手順 4〜5 の見直しの修正
+  - [x] 手順 4〜5 の見直しの修正
     - [x] フックの引数はサンクでありうる (評価済みとしない)。テスト: `tests/core/hook` の thunk (中止の様式)・thunk_unwind
           (アンワインドの様式)、差分テストの exc_uncaught_lazy・exc_uncaught_newtype (-O0 と -O2)、Core の単体テスト
           `the_hook_parameter_is_never_taken_as_evaluated`
@@ -55,6 +55,11 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
           128 + シグナル番号で返す。テスト: `tests/core/run` の exit_code_256・exit_code_wide・main_code_256・exit_signal・
           exit_signal_stop (両 CLI の `run` でも)、`tests/core/hook` の hook_code_256・hook_code_negative、差分テストの exit_code_256・
           exit_signal・exit_signal_stop、ランタイム・インタプリタ・ハーネス・`cirka-driver` の単体テスト
+    - [x] フックにスレッドと C からのコールバックの中から届く経路のテスト: `tests/core/hook` の callback_abort・callback_unwind
+          (qsort の比較のコールバックで投げる。中止の様式と、`cirka_uncaught_exit` を通るアンワインドの様式)・thread_abort・
+          thread_unwind (`cirka_thread_spawn` のスレッドで投げる。`cirka_call_1` の入口)、差分テストの exc_callback (qsort の比較から
+          利用者の例外を `throwIO`。-O0 と -O2)。`core_uncaught_hook` は `; skip-backend: interp` のテストをネイティブだけで確かめ、
+          aCHC の実行テストは `skip-backend: interp` のテストでも `.stderr` をネイティブの出力と比べる
 - [ ] 6. `Control.Exception` (ランタイムのメッセージの表、`alloca` などの後始末)。テスト: exc_catch・exc_bracket・exc_evaluate・
       exc_runtime_texts
 - [ ] 7. `IOException` と `System.IO.Error` (記述子の関数の上のファイル・`Foreign.C.Error`・`ioError`/`fail` の `throwIO`・`do` の束縛の
@@ -247,7 +252,7 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
     「スレッドのスタックの上」と判定された。テストはスレッドの本当のスタック (`pthread_getattr_np`) で判定するように直した
     (別のコミット)。keys2/flaky2.log: 70 回のうち 12 回で新しいスタックがすぐ下に置かれ、前の判定なら落ち、新しい判定ではどれも通った。
 - 手順 4〜5 の見直しの修正で確かめたこと (見直しの探査は docs/artifacts/feat0145/review2/、修正の探査は docs/artifacts/feat0145/fix2/・
-  fix3/、git 管理外):
+  fix3/・fix4/、git 管理外):
   - 指摘 0 (この手順の誤り): フックを呼ぶ Core の呼び出しはないので、`ww::params_at_calls` (すべての呼び出しが評価済みを渡す引数の
     最大不動点) はフックの引数を「評価済み」としていた。ランタイムは投げた値をサンクのまま渡すので、MIR への変換がフックの中の
     `force` を省き (`whnf_params`)、worker/wrapper が箱を外した (`evaluated_params`)。見直しの h10 (`throwIO (errs !! i)`) と h6n
@@ -277,6 +282,18 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
     `exitWith: invalid argument (ExitFailure 0)` に合わせる)。差分テストの exit_code_256・exit_signal・exit_signal_stop と
     exit_failure・exit_success_when は変わらないこと。`primExitSignal` (`cirka_exit_signal`) はリークの検査をする終了の処理を通る
     (`cirka_exit` と同じ)。
+  - 指摘 3 (テストの不足): フックはスレッドと C からのコールバックの中からも正しく呼ばれていた (見直しの探査 c2・c3・h3・h3q)。
+    それをテストにした。中止の様式では投げた位置 (qsort の中・スレッドの上) でフックが走り、その結果でプロセスが終わる (qsort の後の
+    文も、`join` を待つ `main` の続きも走らない)。アンワインドの様式では例外がコールバック・スレッドの入口まで戻り、
+    `cirka_uncaught_exit` がフックを呼んでその結果で終える。コールバックの例外は qsort の C のフレームを越えて戻らず、スレッドの例外は
+    `join` が投げ直さないので、qsort・`join` を囲む `catch` には届かない (ADR-127、05 §6.3・§9.1)。インタプリタは C からの
+    コールバックとスレッドを実行しないので、`core_uncaught_hook` は `; skip-backend: interp` のテストを、標準出力・標準エラー・
+    終了コードの期待とネイティブ (debug と release のランタイム、最適化の前後) だけで比べるようにした (終了コードが 0 でなければ
+    リークは数えない)。
+    aCHC の実行テストも `skip-backend: interp` のテストの `.stderr` を見ていなかったので、ネイティブ (release) と比べるようにした。
+    exc_callback は見直しの h3q と違い、負の要素そのもの (`Negative (-1)`) を投げる (h3q の `CmpError 4 (-1)` は qsort が最初に
+    比べる組で決まり、glibc の qsort の実装に依存する)。GHC 9.4.7 と一致する (fix4/ghc/exc_callback.txt)。イベントループの
+    コールバックとスレッドプールの仕事も同じ `cirka_call_1` の入口を通る (別のテストは足していない)。
   - 指摘 1・2 の後のベンチのコード (fix3/build_dumps.sh・summarize.py、手順 5 の keys2/dumps と比べる): CirkaLang の 14 本は最適化した
     Core と LLVM IR がバイトごとに一致する。aCHC の 10 本の違いは、LLVM IR では使われない宣言 `declare void @cirka_exit_signal(i64)`
     の 1 行 (`cirka_exit` などと同じく、prims.core の外部関数の宣言は使われなくても残る)、Core ではその外部関数の宣言と番号の付け替え

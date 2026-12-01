@@ -353,7 +353,9 @@ fn normalize_prog(stderr: &str, prefix: &str) -> String {
 /// `panic: ` shown as `<prog>: `) and exits with `.exitcode`, leaving
 /// objects only where the program ended without unwinding with a code
 /// other than 0 (the rule of the aCHC tests). Native code (debug and
-/// release runtimes) agrees, its stderr included.
+/// release runtimes) agrees, its stderr included. `; skip-backend:
+/// interp` (C callbacks, threads): native code alone is checked against
+/// the files, its leaks only when it exits with 0.
 #[test]
 fn core_uncaught_hook() {
     cirka_testkit::init();
@@ -392,23 +394,37 @@ fn core_uncaught_hook() {
                 Ok(m) => m,
                 Err(e) => return Outcome::Fail(format!("[{suite}] {e}")),
             };
-            let r = match cirka_mir::interp::run(&m, &[], u64::MAX) {
-                Ok(r) => r,
-                Err(e) => return Outcome::Fail(format!("[{suite}] {e}")),
+            let interp_ok = c.header.get("skip-backend") != Some("interp");
+            let r = if interp_ok {
+                match cirka_mir::interp::run(&m, &[], u64::MAX) {
+                    Ok(r) => r,
+                    Err(e) => return Outcome::Fail(format!("[{suite}] {e}")),
+                }
+            } else {
+                cirka_mir::interp::RunResult {
+                    stdout: std::fs::read_to_string(c.sibling("stdout")).unwrap_or_default(),
+                    stderr: String::new(),
+                    exit_code: expected_exit(c),
+                    stats: Default::default(),
+                    leaked: 0,
+                    orderly: false,
+                }
             };
-            if let Err(e) = check_expect(&c.sibling("stdout"), &r.stdout) {
-                return Outcome::Fail(format!("[{suite}] stdout: {e}"));
-            }
-            let err = normalize_prog(&r.stderr, "panic: ");
-            if let Err(e) = check_expect(&c.sibling("stderr"), &err) {
-                return Outcome::Fail(format!("[{suite}] stderr: {e}"));
-            }
-            if r.exit_code != expected_exit(c) {
-                return Outcome::Fail(format!(
-                    "[{suite}] exit code {} (expected {})",
-                    r.exit_code,
-                    expected_exit(c)
-                ));
+            if interp_ok {
+                if let Err(e) = check_expect(&c.sibling("stdout"), &r.stdout) {
+                    return Outcome::Fail(format!("[{suite}] stdout: {e}"));
+                }
+                let err = normalize_prog(&r.stderr, "panic: ");
+                if let Err(e) = check_expect(&c.sibling("stderr"), &err) {
+                    return Outcome::Fail(format!("[{suite}] stderr: {e}"));
+                }
+                if r.exit_code != expected_exit(c) {
+                    return Outcome::Fail(format!(
+                        "[{suite}] exit code {} (expected {})",
+                        r.exit_code,
+                        expected_exit(c)
+                    ));
+                }
             }
             let leak_check = r.exit_code == 0 || r.orderly;
             if leak_check && r.leaked != 0 {
@@ -421,7 +437,7 @@ fn core_uncaught_hook() {
                 &m,
                 &[],
                 &r,
-                true,
+                interp_ok,
                 leak_check,
                 &[],
             ) {

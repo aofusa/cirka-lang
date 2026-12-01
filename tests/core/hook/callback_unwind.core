@@ -1,0 +1,65 @@
+; uncaught-hook: hook
+; skip-backend: interp
+; A value raised in a callback from C (qsort's comparison, 08-ffi.md
+; §7.2) of a program that unwinds exceptions (it has a `catch`;
+; FEAT-0145, 05-runtime.md §6.5): the exception unwinds to the entry of
+; the callback, where the runtime calls the hook, and the process ends
+; with the hook's result (7). It does not unwind through qsort's C
+; frames (ADR-127): the `catch` around qsort does not get it (3 is not
+; printed), and 2 is not printed. Native only: the interpreter does not
+; run C callbacks.
+(data Env () (Env Int#))
+(data Int () (I# Int#))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+(extern cirka_mem_read (Int# Int#) Int#)
+(extern cirka_mem_write (Int# Int# Int#) Unit#)
+(extern cirka_callback_free (Int#) Unit#)
+(extern malloc (Int#) Int# (c (u64) ptr))
+(extern free (Int#) Unit# (c (ptr) void))
+(extern qsort (Int# Int# Int# Int#) Unit# (c (ptr u64 u64 ptr) void))
+(extern cmp_cb (Env) Int# (c (ptr ptr) i32) :callback h_cmp)
+
+(def say (-> Int# Unit#)
+  (lam ((n Int#)) (let! (u Unit# (extern cirka_write_i64 n)) (extern cirka_write_char 10))))
+
+; Compares two longs; raises I# 42 when their signs differ.
+(def h_cmp (-> Env Int# Int# Int#)
+  (lam ((e Env) (pa Int#) (pb Int#))
+    (let! (a Int# (extern cirka_mem_read pa 6))
+    (let! (b Int# (extern cirka_mem_read pb 6))
+      (case (prim lt (prim mul a b) 0) (s Int#) Int#
+        (0 (prim sub (prim gt a b) (prim lt a b)))
+        (_ (case (prim raise (Int) (cast (con I# () 42) Any)) (r Int) Int# ((I# v) v))))))))
+
+(def hook (-> Any Int#)
+  (lam ((e Any))
+    (case (cast e Int) (s Int) Int#
+      ((I# v) (let! (u Unit# (say v)) 7)))))
+
+; Sorts the 4 longs at arr, catching what qsort raises (it prints 3).
+(def sort (-> Int# Int# Unit# Unit#)
+  (lam ((arr Int#) (up Int#) (w Unit#))
+    (let! (r Int
+            (prim catch (Int)
+              (lam ((w1 Unit#))
+                (let! (s Unit# (extern qsort arr 4 8 up)) (con I# () 0)))
+              (lam ((e Any) (w2 Unit#))
+                (let! (u Unit# (say 3)) (con I# () 1)))
+              w))
+      (case r (s Int) Unit#
+        ((I# v) unit)))))
+
+(def main Int#
+  (let! (arr Int# (extern malloc 32))
+  (let! (s0 Unit# (extern cirka_mem_write arr 6 3))
+  (let! (s1 Unit# (extern cirka_mem_write (prim add arr 8) 6 1))
+  (let! (s2 Unit# (extern cirka_mem_write (prim add arr 16) 6 -1))
+  (let! (s3 Unit# (extern cirka_mem_write (prim add arr 24) 6 2))
+  (let! (up Int# (extern cmp_cb (con Env () 1)))
+  (let! (s4 Unit# (say 1))
+  (let! (s5 Unit# (sort arr up unit))
+  (let! (s6 Unit# (say 2))
+  (let! (s7 Unit# (extern cirka_callback_free up))
+  (let! (s8 Unit# (extern free arr))
+    0))))))))))))
