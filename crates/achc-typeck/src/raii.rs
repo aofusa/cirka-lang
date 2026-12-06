@@ -6,8 +6,12 @@
 //! with their spans (`tast::Expr::Mark`). This pass removes every mark and
 //!
 //! * puts `dropThen x e` before a marked expression `e` (Weaken-Drop),
-//! * wraps the last statement `e` of an `IO` block in `dropAfter e x` /
-//!   `releaseAfter e x` (Weaken-Release), innermost binding first,
+//! * wraps the statements `e` after the binding of `x` in an `IO` block in
+//!   `dropAfter e x` / `releaseAfter e x` (Weaken-Release), which also give
+//!   `x` up when `e` raises (FEAT-0145, 03-type-system.md §3.1), innermost
+//!   binding first; a `Unique` value's `drop` gives back memory only, which
+//!   the unwinding frees as well, so it gets `dropAfterUnique e x`, which
+//!   does nothing on the exception path,
 //! * makes `let` bindings strict when their type is linear-only or their
 //!   right-hand side uses a linear variable, and binds a linear-only
 //!   argument that is not a variable strictly before the call.
@@ -150,6 +154,8 @@ impl Pass<'_> {
                     for i in ins.iter().filter(|i| i.after) {
                         let (name, class) = if i.release {
                             ("Cirka.Ownership.releaseAfter", RELEASE)
+                        } else if is_unique(&self.tc.zonk(&i.ty)) {
+                            ("Cirka.Ownership.dropAfterUnique", DROP)
                         } else {
                             ("Cirka.Ownership.dropAfter", DROP)
                         };
@@ -192,6 +198,12 @@ impl Pass<'_> {
         }
         e
     }
+}
+
+/// Whether `t` is `Unique a` (Cirka.Ownership), whose `drop` only gives
+/// memory back.
+fn is_unique(t: &Ty) -> bool {
+    matches!(t.spine().0, Ty::Con(c) if c == "Cirka.Ownership.Unique")
 }
 
 /// `r` of `IO r`.

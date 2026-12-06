@@ -8,7 +8,8 @@
 -- uniqueness. The representation is that of `a` (the newtype is erased).
 -- `Drop` / `Release` give linear-only types RAII (FEAT-0122,
 -- 02-language-extensions.md §4): the compiler inserts `drop x` where `x` is
--- left unused and `release x` at the end of the `IO` block that bound it.
+-- left unused and `release x` at the end of the `IO` block that bound it,
+-- which also runs when the rest of the block raises (FEAT-0145).
 module Cirka.Ownership
   ( Unique
   , unique
@@ -18,6 +19,7 @@ module Cirka.Ownership
   , returnL
   , dropThen
   , dropAfter
+  , dropAfterUnique
   , releaseAfter
   , Consumable (..)
   , Dupable (..)
@@ -28,6 +30,7 @@ module Cirka.Ownership
 import Cirka.Base hiding (drop)
 import Prelude.Linear (Consumable (..), Dupable (..), Movable (..), Ur (..))
 import Unsafe.Linear (toLinear, unsafeReturnIO)
+import Unsafe.Ownership (finalizeAfter, finalizeAfterIO)
 
 type Unique :: Type -> LType
 newtype Unique a = Unique a
@@ -68,16 +71,20 @@ dropThen :: forall (a :: LType) b. Drop a => a %1 -> b -> b
 dropThen x b = case drop x of
   () -> b
 
--- | Runs the action, then drops `x` (inserted at the end of `IO` blocks).
+-- | Runs the action, then drops `x`; drops it also when the action raises
+-- (inserted around the rest of an `IO` block, FEAT-0145).
 dropAfter :: forall (a :: LType) r. Drop a => IO r -> a %1 -> IO r
-dropAfter act x = do
+dropAfter act x = finalizeAfter drop act x
+
+-- | Runs the action, then releases `x`; releases it also when the action
+-- raises (inserted around the rest of an `IO` block, FEAT-0145).
+releaseAfter :: forall (a :: LType) r. Release a => IO r -> a %1 -> IO r
+releaseAfter act x = finalizeAfterIO release act x
+
+-- | Runs the action, then drops `x`, and nothing when the action raises:
+-- inserted for `Unique` values, whose `drop` only gives memory back,
+-- which the unwinding frees as well (03-type-system.md §3.1).
+dropAfterUnique :: forall (a :: LType) r. Drop a => IO r -> a %1 -> IO r
+dropAfterUnique act x = do
   r <- act
   dropThen x (return r)
-
--- | Runs the action, then releases `x` (inserted at the end of `IO`
--- blocks).
-releaseAfter :: forall (a :: LType) r. Release a => IO r -> a %1 -> IO r
-releaseAfter act x = do
-  r <- act
-  release x
-  return r

@@ -3974,6 +3974,9 @@ impl Tc {
                     } else {
                         r
                     };
+                    // The statements after the binding: what it binds and
+                    // they leave unused is given up after them (FEAT-0145).
+                    let r = tc.mark_rest(rest, r, &rt);
                     if let Some(b) = &after {
                         tc.unify(sp, &Ty::App(Box::new(m.clone()), Box::new(b.clone())), &rt);
                     }
@@ -4037,8 +4040,22 @@ impl Tc {
             Stmt::Let(ds, _) => {
                 let gs = self.local_decls(ds);
                 let (r, rt) = self.do_stmts(rest, sp, expected);
+                let r = self.mark_rest(rest, r, &rt);
                 (tast::Expr::Let(gs, Box::new(r)), rt)
             }
+        }
+    }
+
+    /// Marks the statements `rest` after a binding of a `do` block (their
+    /// expression `r`) with their span (`linear::stmts_span`): the linearity
+    /// checker gives up there what the binding binds and they leave unused
+    /// (FEAT-0145). A single statement is the block's result, which is
+    /// marked already.
+    fn mark_rest(&self, rest: &[Stmt], r: tast::Expr, t: &Ty) -> tast::Expr {
+        if rest.len() > 1 {
+            self.mark(crate::linear::stmts_span(rest), r, t)
+        } else {
+            r
         }
     }
 

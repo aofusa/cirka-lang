@@ -181,14 +181,17 @@ HM の単一化・汎化・具体化はそのまま多重度変数も扱う。
 - **例外の経路 (FEAT-0145、ADR-135)**: `IO` の `do` ブロックの資源の値は、ブロックの文が投げた例外が呼び出し元へ伝わるときにも
   解放する。資源の値とは、`Release` を持つ値と利用者の `Drop` を持つ値である (`Cirka.Ownership` の `Unique a` の `Drop` はメモリを
   返すだけなので含めない。メモリは例外の経路でも landing pad の drop が返す: 05-runtime.md §6.2)。どれも Core の `cleanup`
-  (06-ir.md §1.8) で書き、包みと守りの関数は `Unsafe.Ownership` に置く (`Cirka.Ownership` が名前を再び公開する)。
+  (06-ir.md §1.8) で書く。包みと守りの本体は解放する関数を引数に取って `Unsafe.Ownership` に置き (`finalizeAfter`・
+  `finalizeAfterIO`)、`Cirka.Ownership` の `releaseAfter`・`dropAfter` がインスタンスのメソッドを渡す (`Unsafe.Ownership` は
+  `Drop`・`Release` を読み込めない。それらを定義する `Cirka.Ownership` が `Unsafe.Ownership` を読み込むので循環する)。
   - **包み** (使わない値): `do` で束縛した値のスコープは、ブロックの最後の文ではなく、束縛から後の文の全体 (`Scope::DoRest`) にする。
-    推論は `do` の続き (`>>=` のラムダの本体と、`do` の `let` の後の本体) を印で包み、raii.rs はその続き `rest` を
+    推論は `do` の続き (`>>=` のラムダの本体と、`do` の `let` の後の本体) を印で包み (印の範囲は続きの最初の文から最後の文まで。
+    続きが 1 文なら、ブロックの結果としてのその文の印を使う: `linear::stmts_span`)、raii.rs はその続き `rest` を
     `releaseAfter rest x` / `dropAfter rest x` で包む。`releaseAfter act x` は `act` を `cleanup` の中で走らせ、例外なら `release x` して
     から投げ直し、正常なら `act` の後に `release x` する。続きは元の最後の文で終わるので、正常な経路で解放する時点は今と同じ。
     内側 (後に束縛した値) から包むので、どちらの経路でも解放は束縛の逆順になる。`case` の右辺の `do` ブロック (上の FEAT-0130 の形) も
-    同じく包む。`Unique` の値は、例外の経路で何もしない今の形 (`cleanup` を使わない包み) のままにする (`catch` のあるプログラムで、
-    続きをクロージャにして `catch` に渡す費用を払わない)。
+    同じく包む (右辺のブロック全体を包む)。`Unique` の値は、例外の経路で何もしない今の形 (`cleanup` を使わない包み
+    `dropAfterUnique`) のままにする (`catch` のあるプログラムで、続きをクロージャにして `catch` に渡す費用を払わない)。
   - **守り** (後の文で消費する値): 束縛から消費までの間の文 `s` (`x` を使わない文。`do` の `let` は何も実行しないので除く) を
     `releaseOnUnwind x s` / `dropOnUnwind x s` で包む。`s` が投げれば `x` を解放して投げ直し、正常なら何もしない (`x` は後の文が消費する)。
     挿入の種類は `Before`・`After`・`Guard` の 3 つになる (使用量の検査器が決め、raii.rs が作る)。`do` の外で束縛した変数と線形の引数も

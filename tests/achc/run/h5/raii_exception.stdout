@@ -1,0 +1,29 @@
+acquire a
+acquire b
+working
+release b
+release a
+caught in block
+acquire outer
+acquire inner
+release inner
+release outer
+caught inner
+acquire alt
+in alternative
+release alt
+caught alt
+nothing
+acquire e
+release e
+Left divide by zero
+caught dropped
+acquire n1
+acquire n2
+body
+release n2
+release n1
+acquire main
+handled handled
+exiting
+release main

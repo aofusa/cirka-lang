@@ -181,16 +181,18 @@ struct Checker<'a> {
 enum Scope {
     /// At the start of these (marked) expressions.
     Exprs(Vec<Span>),
-    /// After the last statement (this expression) of an `IO` `do` block.
-    DoEnd(Span),
+    /// After the statements that follow the binding in an `IO` `do` block
+    /// (this marked expression, [`stmts_span`]), and when they raise
+    /// (FEAT-0145, 03-type-system.md §3.1).
+    DoRest(Span),
     /// A `case` alternative whose right-hand side is an `IO` `do` block
     /// (FEAT-0130): a value with `Drop` is dropped at the start of the
     /// right-hand side (these expressions), one with only `Release` is
-    /// released after the block's last statement (this expression). The
+    /// released after the block (this expression), and when it raises. The
     /// block may be an action that runs more than once, while the pattern
     /// is matched once; but `Release` instances are of resources, which are
     /// made in `IO` (03-type-system.md §3).
-    AltDoEnd(Vec<Span>, Span),
+    AltDo(Vec<Span>, Span),
 }
 
 pub(crate) const DROP: &str = "Cirka.Ownership.Drop";
@@ -270,6 +272,21 @@ pub(crate) fn trial(tc: &mut Tc, clauses: &[&Decl]) -> usize {
         c.top_decl(d);
     }
     c.errors.len()
+}
+
+/// The span of the statements `ss` of a `do` block, from the first to the
+/// last: inference marks the statements after a binding with it
+/// (FEAT-0145). It is the last statement's own span when that is the only
+/// one (inference marks the last statement as the block's result).
+pub(crate) fn stmts_span(ss: &[Stmt]) -> Span {
+    let span = |s: &Stmt| match s {
+        Stmt::Bind(_, _, sp) | Stmt::Let(_, sp) => *sp,
+        Stmt::Expr(e) => e.span,
+    };
+    match (ss.first(), ss.last()) {
+        (Some(a), Some(b)) => span(a).to(span(b)),
+        _ => Span::DUMMY,
+    }
 }
 
 /// The spans of the bodies of a right-hand side (marked by inference).
@@ -372,7 +389,7 @@ impl Checker<'_> {
         let t = self.tc.zonk(&t);
         if self.instance(DROP, &t) {
             match scope {
-                Scope::Exprs(spans) | Scope::AltDoEnd(spans, _) if !spans.is_empty() => {
+                Scope::Exprs(spans) | Scope::AltDo(spans, _) if !spans.is_empty() => {
                     for s in spans {
                         self.plan.insertions.push(Insertion {
                             span: *s,
@@ -384,7 +401,7 @@ impl Checker<'_> {
                     }
                     true
                 }
-                Scope::DoEnd(s) => {
+                Scope::DoRest(s) => {
                     self.plan.insertions.push(Insertion {
                         span: *s,
                         after: true,
@@ -394,11 +411,11 @@ impl Checker<'_> {
                     });
                     true
                 }
-                Scope::Exprs(_) | Scope::AltDoEnd(..) => false,
+                Scope::Exprs(_) | Scope::AltDo(..) => false,
             }
         } else if self.instance(RELEASE, &t) {
             match scope {
-                Scope::DoEnd(s) | Scope::AltDoEnd(_, s) => {
+                Scope::DoRest(s) | Scope::AltDo(_, s) => {
                     self.plan.insertions.push(Insertion {
                         span: *s,
                         after: true,
@@ -1014,11 +1031,7 @@ impl Checker<'_> {
                     |t| matches!(self.tc.zonk(t).spine().0, Ty::Con(c) if *c == prim("IO")),
                 );
                 if io {
-                    let last = match ss.last() {
-                        Some(Stmt::Expr(l)) => l.span,
-                        _ => e.span,
-                    };
-                    return self.io_stmts(ss, last);
+                    return self.io_stmts(ss);
                 }
                 let mut u = Usage::new();
                 for s in ss {
@@ -1110,18 +1123,19 @@ impl Checker<'_> {
         self.pat_vars(&a.pat, Mult::One, linear, &mut bound);
         self.enter(&bound);
         let u = self.rhs(&a.rhs);
-        let scope = match self.io_do_end(&a.rhs) {
-            Some(last) => Scope::AltDoEnd(rhs_spans(&a.rhs), last),
+        let scope = match self.io_do(&a.rhs) {
+            Some(block) => Scope::AltDo(rhs_spans(&a.rhs), block),
             None => Scope::Exprs(rhs_spans(&a.rhs)),
         };
         self.close(u, &bound, &scope)
     }
 
-    /// The last statement of a right-hand side that is an `IO` `do` block
-    /// (without guards or `where`): the resources a `case` alternative's
-    /// pattern binds are released after it, like those bound in the block
-    /// (FEAT-0130: `Just f -> do ...` for `Maybe` of a resource).
-    fn io_do_end(&self, r: &Rhs) -> Option<Span> {
+    /// A right-hand side that is an `IO` `do` block (without guards or
+    /// `where`; inference marks it): the resources a `case` alternative's
+    /// pattern binds are released after it and when it raises, like those
+    /// bound in the block (FEAT-0130: `Just f -> do ...` for `Maybe` of a
+    /// resource; FEAT-0145).
+    fn io_do(&self, r: &Rhs) -> Option<Span> {
         let RhsBody::Plain(e) = &r.body else {
             return None;
         };
@@ -1133,7 +1147,7 @@ impl Checker<'_> {
                 |t| matches!(self.tc.zonk(t).spine().0, Ty::Con(c) if *c == prim("IO")),
             );
         match ss.last() {
-            Some(Stmt::Expr(l)) if io && r.wheres.is_empty() => Some(l.span),
+            Some(Stmt::Expr(_)) if io && r.wheres.is_empty() => Some(e.span),
             _ => None,
         }
     }
@@ -1145,15 +1159,17 @@ impl Checker<'_> {
             .any(|(x, n)| n.count == Count::One && self.linear.contains(x))
     }
 
-    /// The statements of an `IO` `do` block, each run once.
-    fn io_stmts(&mut self, ss: &[Stmt], last: Span) -> Usage {
+    /// The statements of an `IO` `do` block, each run once. What a
+    /// statement binds and the statements after it leave unused is given up
+    /// after them, and when they raise (`Scope::DoRest`).
+    fn io_stmts(&mut self, ss: &[Stmt]) -> Usage {
         let Some((s, rest)) = ss.split_first() else {
             return Usage::new();
         };
         match s {
             Stmt::Expr(e) => {
                 let u = self.expr(e);
-                let r = self.io_stmts(rest, last);
+                let r = self.io_stmts(rest);
                 add(u, r)
             }
             Stmt::Bind(p, e, _) => {
@@ -1161,14 +1177,14 @@ impl Checker<'_> {
                 let mut bound = Vec::new();
                 self.pat_vars(p, Mult::One, false, &mut bound);
                 self.enter(&bound);
-                let r = self.io_stmts(rest, last);
-                let r = self.close(r, &bound, &Scope::DoEnd(last));
+                let r = self.io_stmts(rest);
+                let r = self.close(r, &bound, &Scope::DoRest(stmts_span(rest)));
                 add(u, r)
             }
             Stmt::Let(ds, _) => {
                 self.enter_let(ds);
-                let r = self.io_stmts(rest, last);
-                self.decls(ds, r, &Scope::DoEnd(last))
+                let r = self.io_stmts(rest);
+                self.decls(ds, r, &Scope::DoRest(stmts_span(rest)))
             }
         }
     }

@@ -67,7 +67,7 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
       h2/file_error は変わらない
 - [x] 8. 例外としての `ExitCode` (`exitWith (ExitFailure 0)` は GHC 9.4 の文言) とフックの `ExitCode`。テスト: exc_exit、h2/exit・
       diff/exit_failure・diff/exit_success_when は変わらない
-- [ ] 9. `do` の残りの全体を包む例外に対して安全な `Release` (`Unsafe.Ownership`、`Scope::DoRest`)。テスト: raii_exception (範囲)・
+- [x] 9. `do` の残りの全体を包む例外に対して安全な `Release` (`Unsafe.Ownership`、`Scope::DoRest`)。テスト: raii_exception (範囲)・
       raii_abort、h3/raii は変わらない
 - [ ] 10. 後で消費する値の守りと W0305。テスト: raii_exception (守り)・raii_exception_uncaught・w0305・水準ごとのテスト
 - [ ] 11. IO の正確な例外・ゼロコストの確認・互換の計測。テスト: exc_precise_io、zerocost/io_after_effect の組、baseline.tsv
@@ -368,6 +368,18 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
     `achc_uncaught_hook_only_when_raising` に exit_failure を足した (`exitWith` を使うプログラムはフックを持ち、メッセージの表は
     持たない)。
   - 期待出力の変化: tests/achc/desugar の 7 つと tests/achc/mir/drop.mir は番号の付け替えだけ (keys2/renumbered_only.py)。
+- 手順 9 で確かめたこと (探査は docs/artifacts/feat0145/step9/、git 管理外):
+  - 包みの本体 (`finalizeAfter`・`finalizeAfterIO`。解放する関数を引数に取る) を `Unsafe.Ownership` に置き、`Cirka.Ownership` の
+    `dropAfter`・`releaseAfter` がインスタンスのメソッドを渡す。設計の「関数を `Unsafe.Ownership` に置き `Cirka.Ownership` が
+    再び公開する」は、`Unsafe.Ownership` が `Drop`・`Release` を読み込むと循環する (それらを定義する `Cirka.Ownership` が
+    `Unsafe.Ownership` を読み込む) ので、この形にした (03 §3.1・09 を直した)。`Unique` の値は `dropAfterUnique` (前の `dropAfter`
+    と同じく、例外の経路では何もしない)。
+  - 推論は `do` の束縛と `let` の後の文が 2 つ以上なら、その全体を印で包む (`linear::stmts_span`。1 つならブロックの結果としての
+    その文の印を使う)。使用量の検査器の範囲は `Scope::DoRest`、`case` の選択肢の右辺の `do` ブロックは右辺の全体 (`Scope::AltDo`)。
+    `tast` の表示は印を出さないので、期待出力 (desugar・mir・typeck) は変わらない。
+  - 実行テスト raii_exception (使わない 2 つの資源の逆順の解放・入れ子のブロック・`case` の選択肢が束縛した資源・`div` の 0 による
+    除算・`Drop` の値・正常な経路・`exitWith` の前の解放。リーク 0) と raii_abort (`catch` のないプログラムは解放せず 1 で終わる) が
+    インタプリタとネイティブ、-O0・-O2 で通る。h3/raii・h4/extern_raii は変わらない。aCHC の実行テスト全体が通る。
 - 危険と未確定の点:
   - R1: 効果の境で IO の多いプログラム (cli-grep など) が遅くなりうる。`evaluated_params` と投機的な評価が抑えるはず。2 % を超えて遅く
     なったベンチは原因とともに記録し、呼ぶ関数の効果の前の正格性を使う改良を別のチケットにする。CirkaLang のベンチも測る。
