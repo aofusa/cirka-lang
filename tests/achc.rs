@@ -610,7 +610,8 @@ fn check_native_stderr(c: &cirka_testkit::Case, stdin: &[u8], root: &str) -> Res
 
 /// The uncaught-exception hook (FEAT-0145, 05-runtime.md §6.5): the
 /// desugarer gives every program `$uncaught`, and dead code elimination
-/// keeps it only in a program that raises a value (`throw`, `throwIO`). A
+/// keeps it only in a program that raises a value (`throw`, `throwIO`,
+/// `exitWith`). A
 /// program whose failures are all messages of the runtime (`error`) keeps
 /// no hook, and its code is that of a program without one. None of them
 /// catches, so none keeps the table of the runtime's messages.
@@ -620,6 +621,8 @@ fn achc_uncaught_hook_only_when_raising() {
     for (file, kept) in [
         ("exc_throw.hs", true),
         ("exc_uncaught_custom.hs", true),
+        // `exitWith` raises the exit code; the hook reads it.
+        ("exit_failure.hs", true),
         ("error_bang.hs", false),
         ("hof_folds.hs", false),
     ] {

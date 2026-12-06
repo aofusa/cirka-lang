@@ -18,59 +18,59 @@
 (def Main.$cPretty2$pretty (-> Main.Showable Int)
   (lam ((a Main.Showable))
     (case a (s Main.Showable) Int
-      ((Main.MkShowable f~696 f~697) ((@ Main.pretty Any) f~696 f~697)))))
+      ((Main.MkShowable f~689 f~690) ((@ Main.pretty Any) f~689 f~690)))))
 
 (def Main.eval (forall (a) (-> (Main.Expr a) a))
   (tlam (a)
     (lam ((a (Main.Expr a)))
-      (case a (s~867 (Main.Expr a)) a
-        ((Main.IntE f~831) (cast f~831 a))
-        ((Main.BoolE f~835) (cast f~835 a))
-        ((Main.Add f~839 f~840) (cast (Prelude.+ ((@ Main.eval Int) f~839) ((@ Main.eval Int) f~840)) a))
-        ((Main.If f~845 f~846 f~847) (let ((c Bool ((@ Main.eval Bool) f~845)))
-            (case c (s~860 Bool) a
-              ((True) ((@ Main.eval a) f~846))
-              ((False) ((@ Main.eval a) f~847)))))
-        ((Main.Pair f~861 f~862) (cast (con Tuple2 (Any Any) ((@ Main.eval Any) f~861) ((@ Main.eval Any) f~862)) a))))))
+      (case a (s~860 (Main.Expr a)) a
+        ((Main.IntE f~824) (cast f~824 a))
+        ((Main.BoolE f~828) (cast f~828 a))
+        ((Main.Add f~832 f~833) (cast (Prelude.+ ((@ Main.eval Int) f~832) ((@ Main.eval Int) f~833)) a))
+        ((Main.If f~838 f~839 f~840) (let ((c Bool ((@ Main.eval Bool) f~838)))
+            (case c (s~853 Bool) a
+              ((True) ((@ Main.eval a) f~839))
+              ((False) ((@ Main.eval a) f~840)))))
+        ((Main.Pair f~854 f~855) (cast (con Tuple2 (Any Any) ((@ Main.eval Any) f~854) ((@ Main.eval Any) f~855)) a))))))
 
 (def Main.evalInt (-> (Main.Expr Int) Int)
   (lam ((a (Main.Expr Int)))
-    (case a (s~897 (Main.Expr Int)) Int
-      ((Main.IntE f~871) f~871)
-      ((Main.Add f~875 f~876) (Prelude.+ (Main.evalInt f~875) (Main.evalInt f~876)))
-      ((Main.If f~881 f~882 f~883) (let ((c Bool ((@ Main.eval Bool) f~881)))
-          (case c (s~896 Bool) Int
-            ((True) (Main.evalInt f~882))
-            ((False) (Main.evalInt f~883))))))))
+    (case a (s~890 (Main.Expr Int)) Int
+      ((Main.IntE f~864) f~864)
+      ((Main.Add f~868 f~869) (Prelude.+ (Main.evalInt f~868) (Main.evalInt f~869)))
+      ((Main.If f~874 f~875 f~876) (let ((c Bool ((@ Main.eval Bool) f~874)))
+          (case c (s~889 Bool) Int
+            ((True) (Main.evalInt f~875))
+            ((False) (Main.evalInt f~876))))))))
 
 (def Main.bump (forall (a) (-> (Main.Expr a) a a))
   (tlam (a)
-    (lam ((a~899 (Main.Expr a)) (a~900 a))
-      (case a~899 (s (Main.Expr a)) a
-        ((Main.IntE f) (cast (Prelude.+ (cast a~900 Int) (con I# () 1)) a))
-        (_ a~900)))))
+    (lam ((a~892 (Main.Expr a)) (a~893 a))
+      (case a~892 (s (Main.Expr a)) a
+        ((Main.IntE f) (cast (Prelude.+ (cast a~893 Int) (con I# () 1)) a))
+        (_ a~893)))))
 
 (def Main.isOne (forall (a) (-> (Main.Expr a) a Bool))
   (tlam (a)
-    (lam ((a~914 (Main.Expr a)) (a~915 a))
-      (case a~914 (s~936 (Main.Expr a)) Bool
-        ((Main.IntE f~918) (let ((c~921 Int (cast a~915 Int)))
-            (case c~921 (s~927 Int) Bool
+    (lam ((a~907 (Main.Expr a)) (a~908 a))
+      (case a~907 (s~929 (Main.Expr a)) Bool
+        ((Main.IntE f~911) (let ((c~914 Int (cast a~908 Int)))
+            (case c~914 (s~920 Int) Bool
               ((I# u) (case u (k Int#) Bool
                   (1 (con True ()))
                   (_ (con False ())))))))
-        ((Main.BoolE f~928) (let ((c~931 Bool (cast a~915 Bool)))
-            (case c~931 (s~935 Bool) Bool
+        ((Main.BoolE f~921) (let ((c~924 Bool (cast a~908 Bool)))
+            (case c~924 (s~928 Bool) Bool
               ((True) (con True ()))
               (_ (con False ())))))
         (_ (con False ()))))))
 
 (def Main.prettyInt (forall (a) (-> (Main.Pretty a) (Main.Expr a) Int Int))
   (tlam (a)
-    (lam ((dict (Main.Pretty a)) (a~943 (Main.Expr a)) (a~944 Int))
-      (case a~943 (s (Main.Expr a)) Int
-        ((Main.IntE f) ((@ Main.pretty Int) (cast dict (Main.Pretty Int)) a~944))
-        (_ a~944)))))
+    (lam ((dict (Main.Pretty a)) (a~936 (Main.Expr a)) (a~937 Int))
+      (case a~936 (s (Main.Expr a)) Int
+        ((Main.IntE f) ((@ Main.pretty Int) (cast dict (Main.Pretty Int)) a~937))
+        (_ a~937)))))
 
 (def Main.expr (Main.Expr Int)
   (con Main.If (Int) (con Main.BoolE (Bool) (con True ())) (con Main.IntE (Int) (con I# () 3)) (con Main.Add (Int) (con Main.IntE (Int) (con I# () 4)) (con Main.IntE (Int) (con I# () 5)))))

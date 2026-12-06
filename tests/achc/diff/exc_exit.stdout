@@ -1,0 +1,12 @@
+Left (ExitFailure 3)
+Left ExitSuccess
+some: ExitFailure 2
+ioe: exitWith: invalid argument (ExitFailure 0) | False | exitWith
+Left (ExitFailure 1)
+Left (ExitFailure 1)
+Just (ExitFailure 9)
+[ExitSuccess,ExitFailure 1,ExitFailure (-2)]
+(ExitFailure 5,True,GT)
+ExitFailure 7
+in finally
+finalizer

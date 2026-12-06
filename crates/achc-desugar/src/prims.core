@@ -47,7 +47,6 @@
 (extern cirka_region_get (Int#) Any)
 (extern cirka_region_set (Int# Any) Int#)
 (extern cirka_panic_bytes (Bytes) Unit#)
-(extern cirka_exit (Int#) Unit#)
 (extern cirka_exit_signal (Int#) Unit#)
 (extern cirka_read_byte () Int#)
 (extern cirka_argc () Int#)
@@ -354,12 +353,6 @@
 
 (def prim$get_char (-> Unit# Int)
   (lam ((w Unit#)) (con I# () (extern cirka_read_byte))))
-
-(def prim$exit (forall (a) (-> Int Unit# a))
-  (tlam (a)
-    (lam ((c Int) (w Unit#))
-      (case c (c1 Int) a
-        ((I# x) (let! (u Unit# (extern cirka_exit x)) (panic "unreachable" a)))))))
 
 ; Ends the program by the signal (`exitWith (ExitFailure (-sig))`,
 ; 05-runtime.md §7): 255 when it does not end the process.

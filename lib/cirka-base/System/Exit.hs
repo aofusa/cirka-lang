@@ -1,22 +1,23 @@
--- | Ending the program (base's System.Exit). Output is flushed first.
-module System.Exit (module System.Exit) where
+-- | Ending the program (base's System.Exit). `exitWith` raises the exit
+-- code as an exception (FEAT-0145, 14-achc-advanced.md §2.2): `bracket`'s
+-- releases and `finally`'s finalizers run first, a handler of
+-- `SomeException` catches it, and the top-level handler ends the program
+-- with the code (Cirka.Base's `cirkaUncaught`). Output is flushed first.
+module System.Exit
+  ( ExitCode(..)
+  , exitWith
+  , exitFailure
+  , exitSuccess
+  , die
+  ) where
 
 import Cirka.Base
-import Cirka.Prim
 
-data ExitCode = ExitSuccess | ExitFailure Int
-  deriving (Eq, Ord, Read, Show)
-
+-- | Raises the exit code; `ExitFailure 0` is GHC 9.4's invalid argument.
 exitWith :: ExitCode -> IO a
-exitWith ExitSuccess = primExit 0
 exitWith (ExitFailure 0) =
-  ioError (IOError Nothing InvalidArgument "Control.Exception.Base.exitWith" "ExitFailure 0" Nothing Nothing)
--- As GHC 9.4's exitHelper (05-runtime.md §7, BUG-0050): -127..-1 ends
--- the program by the signal -n (with 255 when the signal does not end
--- the process), and the runtime ends a code outside 0..255 with 255.
-exitWith (ExitFailure n)
-  | n < 0 && n >= (-127) = primExitSignal (negate n)
-  | otherwise = primExit n
+  ioError (IOError Nothing InvalidArgument "exitWith" "ExitFailure 0" Nothing Nothing)
+exitWith code = throwIO code
 
 exitFailure :: IO a
 exitFailure = exitWith (ExitFailure 1)
@@ -24,5 +25,6 @@ exitFailure = exitWith (ExitFailure 1)
 exitSuccess :: IO a
 exitSuccess = exitWith ExitSuccess
 
+-- | Writes the message and a newline to stderr, then `exitFailure`.
 die :: String -> IO a
 die err = cirkaPutErr (err ++ "\n") >> exitFailure

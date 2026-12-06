@@ -2262,12 +2262,31 @@ cirkaInfix p s = cirkaPrefix p s || case s of
   [] -> False
   (_ : cs) -> cirkaInfix p cs
 
--- | GHC's top-level handler for an exception nothing caught: prints
--- `<prog>: ` and `showsPrec 0 e ""` and returns the exit code. The
--- desugarer makes it the program's uncaught-exception hook (`$uncaught`,
--- 05-runtime.md §6.5). The runtime reports its messages itself and calls
--- the hook only with raised values, which are all `SomeException`s
--- (`throw`, `throwIO`): the hook reads the value without the table of
--- `cirkaSomeException`, so a program that catches nothing has no table.
+-- | The program's exit code (System.Exit re-exports it): `exitWith`
+-- raises it, so that releases and finalizers run first and a handler can
+-- catch it, as in GHC; the top-level handler ends the program with it.
+data ExitCode = ExitSuccess | ExitFailure Int
+  deriving (Eq, Ord, Read, Show)
+
+instance Exception ExitCode
+
+-- | GHC 9.4's top-level handler for an exception nothing caught: an
+-- `ExitCode` ends the program with its code, printing nothing (GHC's
+-- `exitHelper`: -127..-1 by the signal -n, which `primExitSignal` sends
+-- without returning, and the runtime ends a code outside 0..255 with
+-- 255: 05-runtime.md §7); any other exception prints `<prog>: ` and
+-- `showsPrec 0 e ""` and gives 1. The desugarer makes it the program's
+-- uncaught-exception hook (`$uncaught`, 05-runtime.md §6.5). The runtime
+-- reports its messages itself and calls the hook only with raised values,
+-- which are all `SomeException`s (`throw`, `throwIO`): the hook reads the
+-- value without the table of `cirkaSomeException`, so a program that
+-- catches nothing has no table.
 cirkaUncaught :: Exn -> IO Int
-cirkaUncaught x = primReportError (showsPrec 0 (primExnValue x :: SomeException) "") >> return 1
+cirkaUncaught x = case fromException se of
+    Just ExitSuccess -> return 0
+    Just (ExitFailure n)
+      | n < 0 && n >= (-127) -> primExitSignal (negate n)
+      | otherwise -> return n
+    Nothing -> primReportError (showsPrec 0 se "") >> return 1
+  where
+    se = primExnValue x :: SomeException

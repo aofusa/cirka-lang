@@ -65,7 +65,7 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
 - [x] 7. `IOException` と `System.IO.Error` (記述子の関数の上のファイル・`Foreign.C.Error`・`ioError`/`fail` の `throwIO`・`do` の束縛の
       失敗の文言と位置・`Handle` の移動)。テスト: exc_io_error・exc_uncaught_user・exc_precise_throw・exc_errno・exc_uncaught_eof、
       h2/file_error は変わらない
-- [ ] 8. 例外としての `ExitCode` (`exitWith (ExitFailure 0)` は GHC 9.4 の文言) とフックの `ExitCode`。テスト: exc_exit、h2/exit・
+- [x] 8. 例外としての `ExitCode` (`exitWith (ExitFailure 0)` は GHC 9.4 の文言) とフックの `ExitCode`。テスト: exc_exit、h2/exit・
       diff/exit_failure・diff/exit_success_when は変わらない
 - [ ] 9. `do` の残りの全体を包む例外に対して安全な `Release` (`Unsafe.Ownership`、`Scope::DoRest`)。テスト: raii_exception (範囲)・
       raii_abort、h3/raii は変わらない
@@ -354,6 +354,20 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
     `Handle` に変わったことだけ。array-sort の own.chs は `[s] <- getArgs` の照合の失敗が値を投げるようになり (前はメッセージ)、フックと
     `IOException` の表示のコードが付く (上の費用の (b)。冷たい経路)。ほかの関数の LLVM IR は基本ブロックの名前の番号だけが違う
     (step7/as_own.cmp と、`Main` の関数ごとの比較)。
+- 手順 8 で確かめたこと (探査は docs/artifacts/feat0145/step8/、git 管理外):
+  - GHC 9.4.7 で確かめた (step8/probe・ghcprobe.sh。-O0 と -O2 で同じ): `exitWith (ExitFailure 0)` の位置は `exitWith` (前の aCHC は
+    `Control.Exception.Base.exitWith`) で、表示は `exitWith: invalid argument (ExitFailure 0)`、`isUserError` は偽。捕まらなければ
+    `<prog>: ` を付けて表示し 1 で終わる。`SomeException` のハンドラは `exitWith` を捕まえ、`bracket` の解放と `finally` の後始末は
+    終了の前に走る。`ExitFailure 300` は 255 (既存の exit_code_256 と同じ)。
+  - `ExitCode` を `Cirka.Base` へ移した (`Exception` のインスタンスと、フックが読むため)。`System.Exit` は明示的な公開の一覧にした。
+    `exitWith` は `throwIO` で投げ、フックは `ExitSuccess` なら 0、`ExitFailure n` なら -127〜-1 は返らずにシグナルで終え
+    (`primExitSignal`)、ほかは n を返す (0〜255 の外はランタイムが 255 にする)。どれも何も表示しない。`prims.core` の `prim$exit` と
+    `cirka_exit` の宣言は使われなくなったので除いた (ランタイムの `cirka_exit` は CirkaLang が使う)。
+  - 差分テスト exc_exit・exc_exit_bracket・exc_exit_catch_all・exc_exit_failure0 は GHC 9.4.7 と aCHC の -O0・-O2 で一致する。
+    h2/exit・diff/exit_failure・exit_success_when (リークの検査も通る)・exit_code_256・exit_signal・exit_signal_stop は変わらない。
+    `achc_uncaught_hook_only_when_raising` に exit_failure を足した (`exitWith` を使うプログラムはフックを持ち、メッセージの表は
+    持たない)。
+  - 期待出力の変化: tests/achc/desugar の 7 つと tests/achc/mir/drop.mir は番号の付け替えだけ (keys2/renumbered_only.py)。
 - 危険と未確定の点:
   - R1: 効果の境で IO の多いプログラム (cli-grep など) が遅くなりうる。`evaluated_params` と投機的な評価が抑えるはず。2 % を超えて遅く
     なったベンチは原因とともに記録し、呼ぶ関数の効果の前の正格性を使う改良を別のチケットにする。CirkaLang のベンチも測る。
