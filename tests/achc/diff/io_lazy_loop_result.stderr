@@ -1,0 +1,3 @@
+<prog>: acc
+CallStack (from HasCallStack):
+  error, called at tests/achc/diff/io_lazy_loop_result.hs:9:17 in main:Main

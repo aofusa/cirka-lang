@@ -2,7 +2,8 @@
 //! into the common Core (06-ir.md §1).
 //!
 //! - Types: `Int` / `Char` / `Double` are boxed (`I#` / `C#` / `D#`),
-//!   `IO a` is a newtype of `Unit# -> a`, built-in syntax gets plain Core names
+//!   `IO a` is a newtype of `Unit# -> Lazy a` (the result in a box, not
+//!   evaluated: BUG-0048), built-in syntax gets plain Core names
 //!   (`List` with `Nil` / `Cons`, `Unit`, `TupleN`), and every other data
 //!   type keeps its qualified Haskell name.
 //! - Evaluation stays lazy: Core `let` and non-atomic arguments are thunks.
@@ -118,20 +119,34 @@ struct Ds {
     warnings: Vec<Diagnostic>,
 }
 
-/// `t` with `IO a` replaced by its representation `Unit# -> a`.
+/// `t` with `IO a` replaced by its representation `Unit# -> Lazy a`
+/// (BUG-0048, 06-ir.md §1.6).
 fn io_rep(t: &c::Type) -> c::Type {
+    io_rep_with(t, true)
+}
+
+/// `t` with `IO a` replaced by `Unit# -> Lazy a`, or by `Unit# -> a` (the
+/// type of the primitives that give evaluated results) when `lazy` is
+/// false.
+fn io_rep_with(t: &c::Type, lazy: bool) -> c::Type {
+    let rep = |t: &c::Type| io_rep_with(t, lazy);
     match t {
         c::Type::Con(n, args) if n == "IO" && args.len() == 1 => {
-            c::Type::fun(c::Mult::Many, c::Type::unit(), io_rep(&args[0]))
+            let a = rep(&args[0]);
+            let r = if lazy { lazy_ty(a) } else { a };
+            c::Type::fun(c::Mult::Many, c::Type::unit(), r)
         }
-        c::Type::Con(n, args) => c::Type::Con(n.clone(), args.iter().map(io_rep).collect()),
-        c::Type::App(h, args) => {
-            c::Type::App(Box::new(io_rep(h)), args.iter().map(io_rep).collect())
-        }
-        c::Type::Fun(m, a, b) => c::Type::Fun(*m, Box::new(io_rep(a)), Box::new(io_rep(b))),
-        c::Type::Forall(v, k, b) => c::Type::Forall(v.clone(), k.clone(), Box::new(io_rep(b))),
+        c::Type::Con(n, args) => c::Type::Con(n.clone(), args.iter().map(rep).collect()),
+        c::Type::App(h, args) => c::Type::App(Box::new(rep(h)), args.iter().map(rep).collect()),
+        c::Type::Fun(m, a, b) => c::Type::Fun(*m, Box::new(rep(a)), Box::new(rep(b))),
+        c::Type::Forall(v, k, b) => c::Type::Forall(v.clone(), k.clone(), Box::new(rep(b))),
         t => t.clone(),
     }
+}
+
+/// `Lazy a`, the box of the result of an IO action (BUG-0048).
+fn lazy_ty(a: c::Type) -> c::Type {
+    c::Type::Con("Lazy".into(), vec![a])
 }
 
 /// `e` (of a type with the same quantifiers as `ty`) cast to `ty`.
@@ -390,6 +405,67 @@ impl Ds {
         })
     }
 
+    /// The binding of a primitive written against `… -> Unit# -> b` (its
+    /// result evaluated) at the declared type `… -> IO b`:
+    /// `Λā. λx̄. cast (λw. let! r = p @ā x̄ w in Lazy r) (IO b)` (BUG-0048,
+    /// 06-ir.md §1.6). `None` when `IO` is also elsewhere in the type.
+    fn strict_io_adapter(&mut self, target: &str, ty: &c::Type) -> Option<c::Expr> {
+        let mut tvs = Vec::new();
+        let mut t = ty;
+        while let c::Type::Forall(v, k, b) = t {
+            tvs.push((v.clone(), k.clone()));
+            t = b;
+        }
+        let mut params = Vec::new();
+        while let c::Type::Fun(m, a, b) = t {
+            params.push((*m, (**a).clone()));
+            t = b;
+        }
+        let c::Type::Con(n, ra) = t else { return None };
+        if n != "IO" || ra.len() != 1 {
+            return None;
+        }
+        let res = ra[0].clone();
+        let plain = |x: &c::Type| io_rep(x).alpha_eq(x);
+        if !plain(&res) || params.iter().any(|(_, a)| !plain(a)) {
+            return None;
+        }
+        let mut call = c::Expr::Global(target.to_string());
+        for (v, _) in &tvs {
+            call = c::Expr::TyApp(Box::new(call), c::Type::Var(v.clone()));
+        }
+        let xs: Vec<c::Id> = params.iter().map(|_| self.id("x")).collect();
+        let (w, r) = (self.id("w"), self.id("r"));
+        let args = xs
+            .iter()
+            .chain([&w])
+            .map(|x| c::Expr::Var(x.clone()))
+            .collect::<Vec<_>>();
+        let body = c::Expr::LetStrict(
+            c::Binder::new(r.clone(), c::Mult::Many, res.clone()),
+            Box::new(c::Expr::app(call, args)),
+            Box::new(c::Expr::Con(
+                "Lazy".into(),
+                vec![res],
+                vec![c::Expr::Var(r)],
+            )),
+        );
+        let mut e = c::Expr::Cast(
+            Box::new(c::Expr::Lam(
+                c::Binder::new(w, c::Mult::Many, c::Type::unit()),
+                Box::new(body),
+            )),
+            t.clone(),
+        );
+        for (x, (m, a)) in xs.into_iter().zip(params).rev() {
+            e = c::Expr::Lam(c::Binder::new(x, m, a), Box::new(e));
+        }
+        for (v, k) in tvs.into_iter().rev() {
+            e = c::Expr::TyLam(v, k, Box::new(e));
+        }
+        Some(e)
+    }
+
     // ---- program ----
 
     fn program(&mut self, p: &tast::Program, prims: c::Program) -> c::Program {
@@ -471,6 +547,22 @@ impl Ds {
                 continue;
             }
             let target = format!("prim${}", f.entity);
+            // A primitive that gives an evaluated result (`… -> Unit# -> b`)
+            // at a declared type `… -> IO b`: boxed here (BUG-0048).
+            if let Some(t) = prim_tys.get(&target)
+                && !t.alpha_eq(&ty)
+                && !t.alpha_eq(&io_rep(&ty))
+                && t.alpha_eq(&io_rep_with(&ty, false))
+                && let Some(expr) = self.strict_io_adapter(&target, &ty)
+            {
+                out.binds.push(c::TopBind {
+                    name: f.name.clone(),
+                    ty,
+                    expr,
+                    span: f.span,
+                });
+                continue;
+            }
             match prim_tys.get(&target) {
                 Some(t) if t.alpha_eq(&ty) => out.binds.push(c::TopBind {
                     name: f.name.clone(),
@@ -534,6 +626,8 @@ impl Ds {
                 } else {
                     self.ty(&r)
                 };
+                // The result stays in its box, not evaluated (BUG-0048).
+                let rt = lazy_ty(rt);
                 let f = c::Expr::Cast(
                     Box::new(f),
                     c::Type::fun(c::Mult::Many, c::Type::unit(), rt.clone()),
@@ -564,8 +658,8 @@ impl Ds {
 
     /// The uncaught-exception hook (05-runtime.md §6.5, ADR-132): when the
     /// program has the base library's handler `cirkaUncaught :: Exn -> IO
-    /// Int`, `$uncaught x = case cirkaUncaught (cast x Exn) unit of I# n ->
-    /// n`, named in the program. Dead code elimination keeps it only while
+    /// Int`, `$uncaught x = case cirkaUncaught (cast x Exn) unit of Lazy v
+    /// -> case v of I# n -> n`, named in the program. Dead code elimination keeps it only while
     /// the program can raise a value (06-ir.md §1.8).
     fn uncaught_hook(&mut self, out: &mut c::Program) {
         let handler = format!("{}.cirkaUncaught", achc_rename::BASE_MODULE);
@@ -582,13 +676,14 @@ impl Ds {
         let want = c::Type::fun(
             c::Mult::Many,
             exn.clone(),
-            c::Type::fun(c::Mult::Many, c::Type::unit(), int.clone()),
+            c::Type::fun(c::Mult::Many, c::Type::unit(), lazy_ty(int.clone())),
         );
         if !ty.alpha_eq(&want) {
             self.ice(format!("`{handler}` has type {ty}, not {want}"));
             return;
         }
         let x = self.id("x");
+        let (b, v) = (self.id("b"), self.id("v"));
         let r = self.id("r");
         let n = self.id("n");
         let call = c::Expr::app(
@@ -598,9 +693,9 @@ impl Ds {
                 c::Expr::Lit(c::Lit::Unit),
             ],
         );
-        let body = c::Expr::Case(
-            Box::new(call),
-            c::Binder::new(r, c::Mult::Many, int),
+        let code = c::Expr::Case(
+            Box::new(c::Expr::Var(v.clone())),
+            c::Binder::new(r, c::Mult::Many, int.clone()),
             c::Type::int(),
             vec![c::Alt {
                 con: c::AltCon::Con(
@@ -608,6 +703,15 @@ impl Ds {
                     vec![c::Binder::new(n.clone(), c::Mult::Many, c::Type::int())],
                 ),
                 rhs: c::Expr::Var(n),
+            }],
+        );
+        let body = c::Expr::Case(
+            Box::new(call),
+            c::Binder::new(b, c::Mult::Many, lazy_ty(int.clone())),
+            c::Type::int(),
+            vec![c::Alt {
+                con: c::AltCon::Con("Lazy".into(), vec![c::Binder::new(v, c::Mult::Many, int)]),
+                rhs: code,
             }],
         );
         let name = "$uncaught".to_string();

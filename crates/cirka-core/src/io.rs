@@ -1,7 +1,9 @@
 //! State-token arity for IO (BUG-0011, 06-ir.md §1.6).
 //!
-//! `IO a` is a newtype over `Unit# -> a`, and so are the newtypes over it
-//! (`Borrow r a`). A function returning one, `f : τ̄ -> IO a`, builds the
+//! `IO a` is a newtype over `Unit# -> r` (`r` is `a` in CirkaLang, the box
+//! `Lazy a` of the unevaluated result in aCHC, BUG-0048), and so are the
+//! newtypes over it (`Borrow r a`). A function returning one,
+//! `f : τ̄ -> IO a`, builds the
 //! action as a closure that its caller then runs: a monadic loop allocates
 //! a tree of closures per iteration. This pass gives such functions a
 //! worker taking the state token,

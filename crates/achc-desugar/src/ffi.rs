@@ -502,8 +502,18 @@ impl Ds {
             );
         }
         if let Some(action) = action {
-            let w = self.id("w");
+            // The evaluated result in the box of IO results (BUG-0048).
+            let (w, v) = (self.id("w"), self.id("v"));
             let io_ty = c::Type::Con("IO".into(), vec![res_ty.clone()]);
+            body = c::Expr::LetStrict(
+                c::Binder::new(v.clone(), c::Mult::Many, res_ty.clone()),
+                Box::new(body),
+                Box::new(c::Expr::Con(
+                    "Lazy".into(),
+                    vec![res_ty.clone()],
+                    vec![c::Expr::var(&v)],
+                )),
+            );
             body = c::Expr::Cast(
                 Box::new(c::Expr::Lam(
                     c::Binder::new(w, c::Mult::Many, c::Type::unit()),
@@ -670,12 +680,26 @@ impl Ds {
         }
         let res_m = self.ty(&fres);
         if fio {
-            call = c::Expr::app(
-                c::Expr::Cast(
-                    Box::new(call),
-                    c::Type::fun(c::Mult::Many, c::Type::unit(), res_m.clone()),
-                ),
-                [c::Expr::Lit(c::Lit::Unit)],
+            // Run the action and take its result out of the box (BUG-0048).
+            let lazy = c::Type::Con("Lazy".into(), vec![res_m.clone()]);
+            let (b, v) = (self.id("b"), self.id("v"));
+            call = c::Expr::Case(
+                Box::new(c::Expr::app(
+                    c::Expr::Cast(
+                        Box::new(call),
+                        c::Type::fun(c::Mult::Many, c::Type::unit(), lazy.clone()),
+                    ),
+                    [c::Expr::Lit(c::Lit::Unit)],
+                )),
+                c::Binder::new(b, c::Mult::Many, lazy),
+                res_m.clone(),
+                vec![c::Alt {
+                    con: c::AltCon::Con(
+                        "Lazy".into(),
+                        vec![c::Binder::new(v.clone(), c::Mult::Many, res_m.clone())],
+                    ),
+                    rhs: c::Expr::var(&v),
+                }],
             );
         }
         let s = self.id("s");
@@ -728,8 +752,9 @@ impl Ds {
             ),
             span: f.span,
         });
-        // mk = \g -> IO (\w -> let! p = extern name (cast g Any) in cast (I# p) (FunPtr ft))
-        let (g, w, p) = (self.id("g"), self.id("w"), self.id("p"));
+        // mk = \g -> IO (\w -> let! p = extern name (cast g Any) in
+        //                 let! v = cast (I# p) (FunPtr ft) in Lazy v)
+        let (g, w, p, v) = (self.id("g"), self.id("w"), self.id("p"), self.id("v"));
         let res_ty = self.ty(res);
         let make = c::Expr::LetStrict(
             c::Binder::new(p.clone(), c::Mult::Many, c::Type::int()),
@@ -737,13 +762,21 @@ impl Ds {
                 name,
                 vec![c::Expr::Cast(Box::new(c::Expr::var(&g)), c::Type::Any)],
             )),
-            Box::new(c::Expr::Cast(
-                Box::new(c::Expr::Con(
-                    "I#".into(),
-                    Vec::new(),
-                    vec![c::Expr::var(&p)],
+            Box::new(c::Expr::LetStrict(
+                c::Binder::new(v.clone(), c::Mult::Many, res_ty.clone()),
+                Box::new(c::Expr::Cast(
+                    Box::new(c::Expr::Con(
+                        "I#".into(),
+                        Vec::new(),
+                        vec![c::Expr::var(&p)],
+                    )),
+                    res_ty.clone(),
                 )),
-                res_ty.clone(),
+                Box::new(c::Expr::Con(
+                    "Lazy".into(),
+                    vec![res_ty.clone()],
+                    vec![c::Expr::var(&v)],
+                )),
             )),
         );
         let body = c::Expr::Lam(
