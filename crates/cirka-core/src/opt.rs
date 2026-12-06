@@ -80,6 +80,9 @@ pub struct Stats {
     pub speculated: usize,
     /// Copies of loops specialized to literal arguments (`unroll`).
     pub unrolled: usize,
+    /// Constant constructor applications bound to globals, which become
+    /// static objects (`statics`).
+    pub static_cons: usize,
     /// Bindings restored because Lint rejected them (release builds only).
     pub reverted: usize,
 }
@@ -251,6 +254,12 @@ pub fn optimize_with_stats(p: &mut Program) -> Result<Stats, Diagnostic> {
     st.unique_checks = crate::uniq::redundant_unique(p);
     if st.unique_checks > 0 {
         lint_all(p, "uniq")?;
+    }
+    // Constant constructor applications become static objects (BUG-0048);
+    // last, since the simplifier would put their values back.
+    st.static_cons = crate::statics::static_cons(p);
+    if st.static_cons > 0 {
+        lint_all(p, "statics")?;
     }
     st.removed_globals += dce_globals(p);
     lint_all(p, "dce")?;

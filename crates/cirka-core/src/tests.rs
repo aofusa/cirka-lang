@@ -3651,3 +3651,52 @@ fn strictify_keeps_demands_after_effects() {
     let mut next = p.max_id() + 1;
     assert_eq!(strict::strictify(&mut p, &mut next), 0);
 }
+
+#[test]
+fn statics_bind_constant_constructors_to_globals() {
+    // A constant application in a function becomes a global (one for both
+    // copies), a nested one a global of its own; a top-level constant
+    // keeps its binding, with a global for its field; polymorphic, linear
+    // and non-constant applications stay where they are.
+    let src = format!(
+        "{PRELUDE}(data Unit () (Unit))
+         (data Box (a) (Box a))
+         (data List (a) (Nil) (Cons a (List a)))
+         (data Lin () :linear (MkLin Int#))
+         (def f (-> Int# (Box Unit))
+           (lam ((x Int#))
+             (case x (y Int#) (Box Unit)
+               (0 (con Box (Unit) (con Unit ())))
+               (_ (con Box (Unit) (con Unit ()))))))
+         (def g (-> Int# (Box (Box Int)))
+           (lam ((x Int#)) (con Box ((Box Int)) (con Box (Int) (con I# () 5)))))
+         (def h (forall (a) (-> Int# (Box (List a))))
+           (tlam (a) (lam ((x Int#)) (con Box ((List a)) (con Nil (a))))))
+         (def l (-> Int# Lin) (lam ((x Int#)) (con MkLin () 3)))
+         (def v (-> Int# (Box Int)) (lam ((x Int#)) (con Box (Int) (con I# () x))))
+         (def k (Box Int) (con Box (Int) (con I# () 7)))
+         (def main Int# 0)"
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    // `f` twice, `g` three times (its fields first), the field of `k`.
+    assert_eq!(statics::static_cons(&mut p), 6);
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    let body = |n: &str| print::print_expr(&p.bind(n).unwrap().expr);
+    assert!(!body("f").contains("con Box"), "{all}");
+    assert_eq!(body("f").matches("$static0").count(), 2, "{all}");
+    assert_eq!(body("$static0"), "(con Box (Unit) (con Unit ()))", "{all}");
+    assert_eq!(body("$static1"), "(con I# () 5)", "{all}");
+    assert_eq!(body("$static2"), "(con Box (Int) $static1)", "{all}");
+    assert_eq!(body("$static3"), "(con Box ((Box Int)) $static2)", "{all}");
+    assert!(body("g").ends_with(" $static3)"), "{all}");
+    assert!(
+        body("h").contains("(con Box ((List a)) (con Nil (a)))"),
+        "{all}"
+    );
+    assert!(body("l").contains("(con MkLin () 3)"), "{all}");
+    assert!(body("v").contains("(con I# () x)"), "{all}");
+    assert_eq!(body("k"), "(con Box (Int) $static4)", "{all}");
+    assert_eq!(body("$static4"), "(con I# () 7)", "{all}");
+}

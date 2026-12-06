@@ -15,6 +15,7 @@ pub mod print;
 pub mod sat;
 pub mod sexp;
 pub mod spec;
+pub mod statics;
 pub mod strict;
 pub mod ty;
 pub mod uniq;
