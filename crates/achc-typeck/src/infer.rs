@@ -261,6 +261,9 @@ pub struct Tc {
     pub(crate) has_ltype: bool,
     /// Data types declared `type T :: k1 -> .. -> LType` (with the arity).
     pub(crate) ltype_datas: HashMap<String, usize>,
+    /// The `ltype_datas` of `Unsafe.*` modules (`OwnedPtr`): values the
+    /// unwinding cannot free (W0305, 03-type-system.md §8).
+    pub(crate) resource_datas: HashMap<String, usize>,
     /// Data types of `Unsafe.*` modules declared `... -> Type` although
     /// they hold linear-only fields (the borrows of Cirka.Borrow, FEAT-0124).
     pub(crate) type_datas: HashSet<String>,
@@ -378,6 +381,7 @@ impl Tc {
             lin_pats: HashMap::new(),
             has_ltype: false,
             ltype_datas: HashMap::new(),
+            resource_datas: HashMap::new(),
             type_datas: HashSet::new(),
             skolems: HashMap::new(),
             pat_place: PatPlace::Other,
@@ -1402,6 +1406,9 @@ impl Tc {
                             // standalone kind signature.
                             if *r == ast::KindSig::LType {
                                 self.ltype_datas.insert(name.clone(), n);
+                                if m.starts_with("Unsafe.") {
+                                    self.resource_datas.insert(name.clone(), n);
+                                }
                                 self.has_ltype = true;
                             }
                         }
@@ -1442,6 +1449,9 @@ impl Tc {
                         r = b;
                     }
                     if *r == ast::KindSig::LType {
+                        if m.starts_with("Unsafe.") {
+                            self.resource_datas.insert(name.clone(), arity);
+                        }
                         self.ltype_datas.insert(name, arity);
                         self.has_ltype = true;
                     } else if m.starts_with("Unsafe.") {
@@ -3605,11 +3615,12 @@ impl Tc {
         }
     }
 
-    /// Whether a linear-only value of a type may hold a resource
-    /// (03-type-system.md §8, W0305): a linear-only type other than
-    /// `Unique` (`OwnedPtr`, `Callback`, the program's `LType`s) or an
-    /// `LType` variable, also inside other data types. `Unique` values give
-    /// back memory only.
+    /// Whether a linear-only value of a type may hold a resource that the
+    /// unwinding cannot free (03-type-system.md §8, W0305): a linear-only
+    /// type of an `Unsafe.*` module (`OwnedPtr`) or an `LType` variable,
+    /// also inside the fields of other data types. The program's `LType`s
+    /// and `Unique` are looked into: with memory only, the landing pads
+    /// give them back.
     pub fn may_hold_resource(&self, t: &Ty) -> bool {
         self.has_ltype && self.resource_in(&self.zonk(t), &mut Vec::new())
     }
@@ -3626,7 +3637,7 @@ impl Tc {
                 if n == "Cirka.Ownership.Unique" {
                     return false;
                 }
-                if let Some(&k) = self.ltype_datas.get(n) {
+                if let Some(&k) = self.resource_datas.get(n) {
                     return args.len() >= k;
                 }
                 if visiting.contains(n) || self.type_datas.contains(n) {

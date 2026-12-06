@@ -3,9 +3,14 @@ Main.connect :: Int -> IO Conn
 Main.connect = (\($a42 :: Int) -> match $a42 {
     n#1 -> (Main.connect ((Prelude.+ n#1) 1))
   })
+rec
+Main.closePtr :: OwnedPtr Int %1 -> IO ()
+Main.closePtr = (\($a43 :: OwnedPtr Int) -> match $a43 {
+    p#2 -> (Main.closePtr p#2)
+  })
 Main.close :: Conn %1 -> IO ()
-Main.close = (\($a43 :: Conn) -> match $a43 {
-    Conn -> (Prelude.return @() Cirka.Prim.())
+Main.close = (\($a44 :: Conn) -> match $a44 {
+    (Conn p#3) -> (Main.closePtr p#3)
   })
 Main.leaky :: IO ()
-Main.leaky = ((Prelude.>>= @Conn @() (Main.connect 1)) (\(c#2 :: Conn) -> ((Prelude.>> @() @() (Cirka.Prim.putStr "a")) (Main.close c#2))))
+Main.leaky = ((Prelude.>>= @Conn @() (Main.connect 1)) (\(c#4 :: Conn) -> ((Prelude.>> @() @() (Cirka.Prim.putStr "a")) (Main.close c#4))))

@@ -326,10 +326,13 @@ HM の単一化・汎化・具体化はそのまま多重度変数も扱う。
   生成コードを実行するので、landing pad (drop だけを行う) からは呼べない。`catch` のないプログラムは例外でその場で終えるので解放しない。
 - 純粋なコードで投げられた例外では、利用者の `Drop` は走らない (landing pad はメモリだけを返す)。`Drop` は使わない分岐の先頭に
   入るので (§3)、`error` の分岐ではふつう投げる前に済んでいる。
-- どちらのインスタンスも持たない資源の線形値はリークする (メモリ安全性は保たれる)。資源を持ちうる型とは、`Unique` 以外の線形専用の型
-  (`OwnedPtr`・`Callback`・利用者の LType など) か種 LType の型変数を含む型である。そのような値が `IO` の `do` の文 (`let` を除く) を
+- どちらのインスタンスも持たない資源の線形値はリークする (メモリ安全性は保たれる)。資源を持ちうる型とは、`Unsafe.*` のモジュールが
+  宣言した線形専用の型 (`OwnedPtr`。中身は実行時が返せないアドレス) か種 LType の型変数を、構築子の欄に (入れ子でも) 含む型である。
+  利用者の LType と `Unique` は欄を見る (欄がメモリだけなら landing pad が返すので資源ではない。`data Tree = Leaf | Node Tree Tree`
+  の値は警告しない)。そのような値が `IO` の `do` の文 (`let` を除く) を
   またいで生きていれば、警告 `W0305` を最初のその文に出す (変数ごとに 1 度)。純粋なコードには順序がないので出さない。
-  主の位置はその文、二つ目の位置は束縛 (`bound linearly here`) で、文言は次のとおり (`Conn` は `Drop`・`Release` のない利用者の LType)。
+  主の位置はその文、二つ目の位置は束縛 (`bound linearly here`) で、文言は次のとおり (`Conn` は `OwnedPtr` を欄に持ち、`Drop`・`Release`
+  のない利用者の LType)。
 
   ```
   warning[W0305]: linear value `c` is not freed if an exception is raised here
