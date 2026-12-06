@@ -553,8 +553,8 @@ fn multiple_results_round_trip_and_run() {
 
 #[test]
 fn multiple_results_parse_errors() {
-    let e = parse(FileId(0), "fn f() -> (i64) { entry: ret 1 }").unwrap_err();
-    assert!(e.message.contains("at least two"), "{}", e.message);
+    let e = parse(FileId(0), "fn f() -> () { entry: ret 1 }").unwrap_err();
+    assert!(e.message.contains("at least one type"), "{}", e.message);
     let e = parse(
         FileId(0),
         "fn f() -> i64 { entry: let (a, b) = call g() ret a }",
@@ -582,7 +582,7 @@ entry:
         "{pair}fn main() -> i64 {{ entry: let a = call pair(1) drop a ret 0 }}"
     ));
     assert!(
-        e.contains("returns 2 values; bind them with `let (..)"),
+        e.contains("`pair` returns (ptr, i64); bind it with `let (..) = call`"),
         "{e}"
     );
     let e = verify_errors(
@@ -606,7 +606,7 @@ fn main() -> i64 { entry: let (a, b) = call one() ret a }",
         "fn f(n: i64) -> (i64, i64) {{ entry: ret n }}\n{main0}"
     ));
     assert!(
-        e.contains("`ret` of one value in a function returning 2 values"),
+        e.contains("`ret` of one value in a function returning (i64, i64)"),
         "{e}"
     );
     let e = verify_errors(&format!(
@@ -642,6 +642,74 @@ fn main() -> i64 { entry: let (a, b) = call one() ret a }",
         "{pair}fn main() -> i64 {{ entry: let t = mkthunk pair(1) drop t ret 0 }}"
     ));
     assert!(e.contains("thunk function `pair` must return ptr"), "{e}");
+}
+
+#[test]
+fn one_result_tuples() {
+    // A tuple of one result (FEAT-0081): `-> (ptr)`, `let (x) = call`,
+    // `ret (x)`. It is not interchangeable with a single result: the
+    // element may be a thunk, and LLVM returns it in a struct.
+    let one = "type Int { I = 0 { v: i64 } }
+fn one(n: i64) -> (ptr) {
+entry:
+  let x = alloc Int.I(n)
+  ret (x)
+}
+";
+    let src = format!(
+        "{one}fn main() -> i64 {{
+entry:
+  let (a) = call one(7)
+  let v = proj a Int.I.v
+  drop a
+  ret v
+}}
+"
+    );
+    let m = parse(FileId(0), &src).unwrap();
+    let f = m.func("one").unwrap();
+    assert!(f.is_multi());
+    assert_eq!(f.results(), &[Ty::Ptr]);
+    let printed = print_module(&m);
+    assert!(printed.contains("fn one(n: i64) -> (ptr) {"), "{printed}");
+    assert!(printed.contains("let (a) = call one(7)"), "{printed}");
+    assert!(printed.contains("ret (x)"), "{printed}");
+    let again = parse(FileId(0), &printed).unwrap();
+    assert_eq!(strip_spans(m.clone()), strip_spans(again));
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!((r.exit_code, r.leaked), (7, 0));
+    let main0 = "fn main() -> i64 { entry: ret 0 }";
+    // Bound as a single result.
+    let e = verify_errors(&format!(
+        "{one}fn main() -> i64 {{ entry: let a = call one(1) drop a ret 0 }}"
+    ));
+    assert!(
+        e.contains("`one` returns (ptr); bind it with `let (..) = call`"),
+        "{e}"
+    );
+    // A tail call between a single result and a tuple of one.
+    let e = verify_errors(&format!(
+        "{one}fn g(n: i64) -> ptr {{ entry: tailcall one(n) }}\n{main0}"
+    ));
+    assert!(
+        e.contains("tail call to `one` returning (ptr) from a function returning ptr"),
+        "{e}"
+    );
+    // `ret x` in a function returning a tuple of one.
+    let e = verify_errors(&format!(
+        "{one}fn g(x: ptr @owned) -> (ptr) {{ entry: ret x }}\n{main0}"
+    ));
+    assert!(
+        e.contains("`ret` of one value in a function returning (ptr)"),
+        "{e}"
+    );
+    // Thunks return one value, not a tuple.
+    let e = verify_errors(&format!(
+        "{one}fn main() -> i64 {{ entry: let t = mkthunk one(1) drop t ret 0 }}"
+    ));
+    assert!(e.contains("thunk function `one` must return ptr"), "{e}");
 }
 
 const UNIQUE_LOOP: &str = r#"

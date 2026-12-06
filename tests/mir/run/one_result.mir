@@ -1,0 +1,70 @@
+// Functions returning a tuple of one result (FEAT-0081): the element may
+// be a thunk, returned and passed on without being evaluated; non-tail
+// calls and tail calls.
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn say(n: i64) -> i64 {
+entry:
+  let _ = extern cirka_write_i64(n)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+fn square(x: ptr @owned) -> ptr {
+entry:
+  let v = proj x Int.I.v
+  drop x
+  let _ = call say(999)
+  let w = prim mul(v, v)
+  let r = alloc Int.I(w)
+  ret r
+}
+
+// Counts k down and returns the square of n as a thunk (tail calls).
+fn lazy_square(n: i64, k: i64) -> (ptr) {
+entry:
+  let z = prim eq(k, 0)
+  switch z { 1 => done, default => more }
+done:
+  let x = alloc Int.I(n)
+  let t = mkthunk square(x)
+  ret (t)
+more:
+  let k1 = prim sub(k, 1)
+  tailcall lazy_square(n, k1)
+}
+
+// An evaluated element, from a non-tail call.
+fn squared(n: i64) -> (ptr) {
+entry:
+  let (t) = call lazy_square(n, 3)
+  let v = force t
+  ret (v)
+}
+
+// A call in tail position passes the thunk on.
+fn pass(n: i64) -> (ptr) {
+entry:
+  let (t) = call lazy_square(n, 2)
+  ret (t)
+}
+
+fn main() -> i64 {
+entry:
+  let (t) = call lazy_square(7, 5)
+  let _ = call say(1)
+  let a = force t
+  let av = proj a Int.I.v
+  drop a
+  let _ = call say(av)
+  let (u) = call pass(8)
+  drop u
+  let _ = call say(2)
+  let (b) = call squared(3)
+  let bv = proj b Int.I.v
+  drop b
+  let _ = call say(bv)
+  ret 0
+}

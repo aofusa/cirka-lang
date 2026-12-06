@@ -241,7 +241,8 @@ fn mir_of(p: &cirka_core::Program) -> Result<cirka_mir::Module, String> {
 /// The Core simplifier (FEAT-0033) keeps the results of every program in
 /// tests/core/run (stdout, exit code, no leaks, Lint after each pass) and
 /// never increases the number of allocations; `opt_inline` must get
-/// strictly fewer. The counts are written to `_build/core-opt-allocs.txt`.
+/// strictly fewer, and a program with `; opt-max-allocs: N` at most `N`
+/// (FEAT-0081). The counts are written to `_build/core-opt-allocs.txt`.
 /// A program the interpreter cannot run (C callbacks) is checked natively
 /// after optimization instead.
 #[test]
@@ -324,6 +325,17 @@ fn core_opt_reduces_allocations() {
         ));
         if a1 > a0 || (c.name == "opt_inline" && a1 >= a0) {
             return Outcome::Fail(format!("allocations {a0} -> {a1}"));
+        }
+        if let Some(m) = c.header.get("opt-max-allocs") {
+            match m.trim().parse::<u64>() {
+                Ok(m) if a1 > m => {
+                    return Outcome::Fail(format!(
+                        "{a1} allocations after optimization (opt-max-allocs: {m})"
+                    ));
+                }
+                Ok(_) => {}
+                Err(_) => return Outcome::Fail(format!("bad opt-max-allocs: {m}")),
+            }
         }
         Outcome::Pass
     });

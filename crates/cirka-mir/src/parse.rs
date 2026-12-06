@@ -279,8 +279,10 @@ struct RFunc {
     name: String,
     span: Span,
     params: Vec<(String, Ty, Own, Span)>,
-    /// One result type, or n >= 2 for `-> (t1, .., tn)`.
+    /// The result types: one, or those of `-> (t1, .., tn)` (n >= 1).
     ret: Vec<Ty>,
+    /// Whether the results are a tuple (`-> (t1, .., tn)`).
+    multi: bool,
     blocks: Vec<RBlock>,
 }
 
@@ -604,12 +606,13 @@ impl Parser {
             Ok((n, t, o, sp))
         })?;
         self.expect_sym("->")?;
-        let ret = if self.is_sym("(") {
+        let multi = self.is_sym("(");
+        let ret = if multi {
             let sp = self.span();
             let tys = self.comma_list("(", ")", |p| p.ty())?;
-            if tys.len() < 2 {
+            if tys.is_empty() {
                 return Err(
-                    Diagnostic::error("multiple results need at least two types")
+                    Diagnostic::error("a tuple of results needs at least one type")
                         .with_code("M0002")
                         .with_label(sp, ""),
                 );
@@ -635,6 +638,7 @@ impl Parser {
             span,
             params,
             ret,
+            multi,
             blocks,
         })
     }
@@ -998,10 +1002,10 @@ pub fn parse(file: FileId, src: &str) -> Result<Module, Diagnostic> {
 
 fn resolve_fn(rf: &RFunc, sigs: &Sigs<'_>) -> PResult<Function> {
     let mut r = FnResolver {
-        f: if rf.ret.len() == 1 {
-            Function::new(rf.name.clone(), rf.ret[0])
-        } else {
+        f: if rf.multi {
             Function::new_multi(rf.name.clone(), rf.ret.clone())
+        } else {
+            Function::new(rf.name.clone(), rf.ret[0])
         },
         names: HashMap::new(),
         labels: HashMap::new(),

@@ -1,0 +1,33 @@
+-- max-allocs: 100
+-- Insertion sort through a borrow whose steps return `()` (FEAT-0081):
+-- the result of `sink`, the array and `Ur ()`, has a single boxed leaf,
+-- which its worker returns as it is. The outer loop calls `sink` before
+-- going on and allocates nothing per step: 33 allocations in all (633
+-- before: the pair and the `Ur` of each call of `sink`).
+import Data.Array.Unboxed as U
+import Data.Borrow
+
+-- Sinks element `j`.
+sink : Ref (Unique (U.UArray Int)) r -> Int -> Borrow (Unique (U.UArray Int)) r ()
+sink a j = if j <= 0 then pure () else do
+  x <- U.readB a (j - 1)
+  y <- U.readB a j
+  if x <= y then pure () else do
+    U.swapB a (j - 1) j
+    sink a (j - 1)
+
+outer : Ref (Unique (U.UArray Int)) r -> Int -> Int -> Borrow (Unique (U.UArray Int)) r ()
+outer a i n = if i >= n then pure () else do
+  sink a i
+  outer a (i + 1) n
+
+fill : (1 u : Unique (U.UArray Int)) -> Int -> Int -> Unique (U.UArray Int)
+fill u i n = if i >= n then u else fill (U.write u i ((i * 7919) % 1009)) (i + 1) n
+
+main : IO ()
+main = do
+  let n = 300
+  case borrow (fill (U.zeros n) 0 n) as a in outer a 1 n of
+    (u, done) => do
+      let v = freeze u
+      print [U.get v 0, U.get v 1, U.get v 150, U.get v 299]

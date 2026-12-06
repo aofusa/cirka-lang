@@ -29,6 +29,18 @@
 //! f    = λx̄. case f$c x̄ of UTup2 t a -> case t of 0 -> Nothing; _ -> Just (I# a)
 //! ```
 //!
+//! A single leaf is returned as it is when it is unboxed or evaluated at
+//! every return (FEAT-0081), and otherwise in `UTup1`: a function must not
+//! return a thunk, but the fields of an unboxed tuple may be thunks (as
+//! the leaves of several are). A leaf is evaluated when it is a value (a
+//! literal, a constructor, a lambda) or a variable known to be evaluated
+//! (a strict `let`, a case binder, a strict or unboxed field, a parameter
+//! every call passes evaluated); returned as it is, the callers know it
+//! too. The box of an IO result (`Lazy x`, BUG-0048) is the common case:
+//! the worker returns `x` (from a strict primitive) or `UTup1 x` (`return
+//! (f y)`), and the box goes away where the inlined wrapper meets the bind
+//! that takes it apart.
+//!
 //! At a call site that takes the result apart, case-of-case meets the
 //! constructors of the inlined wrapper: `toInt` (a loop ending in `Just`
 //! or `Nothing`) allocates neither the `Just` nor the `I#`. The leaves of
@@ -269,8 +281,9 @@ fn place(e: &Expr, tail: bool, fs: &HashSet<String>) -> Result<(), String> {
 /// What every return of a function builds.
 #[derive(Clone, Debug)]
 enum Shape {
-    /// Returned as is.
-    Leaf(Type),
+    /// Returned as is; whether it is evaluated at every return (the result
+    /// of the function itself is; a lazy field may be a thunk).
+    Leaf(Type, bool),
     /// The constructor `k` (of type `ty`, type arguments `ts`) with these
     /// fields.
     Con {
@@ -294,13 +307,48 @@ enum Shape {
 impl Shape {
     fn ty(&self) -> &Type {
         match self {
-            Shape::Leaf(t) | Shape::Con { ty: t, .. } | Shape::Sum { ty: t, .. } => t,
+            Shape::Leaf(t, _) | Shape::Con { ty: t, .. } | Shape::Sum { ty: t, .. } => t,
+        }
+    }
+
+    /// Whether the value is evaluated at every return: a constructor is.
+    fn evaluated(&self) -> bool {
+        match self {
+            Shape::Leaf(_, e) => *e,
+            Shape::Con { .. } | Shape::Sum { .. } => true,
+        }
+    }
+
+    /// Whether the worker returns the leaves in an unboxed tuple: unless
+    /// there is a single one, unboxed or evaluated at every return.
+    fn tupled(&self) -> bool {
+        let mut ls = Vec::new();
+        self.leaves(&mut ls);
+        if ls.len() != 1 {
+            return true;
+        }
+        let mut vs = Vec::new();
+        self.leaf_values(&mut vs);
+        !(ls[0].is_unboxed() || vs[0])
+    }
+
+    /// Whether each leaf (in the order of [`Shape::leaves`]) is evaluated.
+    fn leaf_values(&self, out: &mut Vec<bool>) {
+        match self {
+            Shape::Leaf(_, e) => out.push(*e),
+            Shape::Con { fields, .. } => fields.iter().for_each(|f| f.leaf_values(out)),
+            Shape::Sum { alts, .. } => {
+                out.push(true);
+                for f in alts.iter().filter_map(|(_, fs)| fs.as_ref()).flatten() {
+                    f.leaf_values(out);
+                }
+            }
         }
     }
 
     fn leaves(&self, out: &mut Vec<Type>) {
         match self {
-            Shape::Leaf(t) => out.push(t.clone()),
+            Shape::Leaf(t, _) => out.push(t.clone()),
             Shape::Con { fields, .. } => fields.iter().for_each(|f| f.leaves(out)),
             Shape::Sum { alts, .. } => {
                 out.push(Type::int());
@@ -313,7 +361,7 @@ impl Shape {
 
     fn same(&self, o: &Shape) -> bool {
         match (self, o) {
-            (Shape::Leaf(a), Shape::Leaf(b)) => a.alpha_eq(b),
+            (Shape::Leaf(a, x), Shape::Leaf(b, y)) => a.alpha_eq(b) && x == y,
             (
                 Shape::Con {
                     k: k1, fields: f1, ..
@@ -376,7 +424,10 @@ impl Shape {
                         .collect(),
                 }
             }
-            (s, _) => Shape::Leaf(s.ty().clone()),
+            (s, o) => {
+                let ev = s.evaluated() && o.evaluated();
+                Shape::Leaf(s.ty().clone(), ev)
+            }
         }
     }
 }
@@ -489,7 +540,7 @@ fn cheap(e: &Expr) -> bool {
 /// evaluates nothing that a lazy field would have left unevaluated.
 fn cheap_leaves(s: &Shape, e: &Expr, env: &Env) -> bool {
     match s {
-        Shape::Leaf(_) => cheap(e),
+        Shape::Leaf(..) => cheap(e),
         Shape::Con { fields, .. } => match resolve(e, env) {
             Expr::Con(_, _, args) => fields
                 .iter()
@@ -501,8 +552,9 @@ fn cheap_leaves(s: &Shape, e: &Expr, env: &Env) -> bool {
     }
 }
 
-/// The shape of the value `e` of type `t`.
-fn shape_of(p: &Program, e: &Expr, env: &Env, t: &Type, depth: usize) -> Shape {
+/// The shape of the value `e` of type `t`; `ev` holds the variables known
+/// to be evaluated.
+fn shape_of(p: &Program, e: &Expr, env: &Env, ev: &HashSet<u32>, t: &Type, depth: usize) -> Shape {
     // A constructor of a sum type (FEAT-1008), at the top only, with
     // cheap leaves.
     if depth == 0
@@ -514,14 +566,14 @@ fn shape_of(p: &Program, e: &Expr, env: &Env, t: &Type, depth: usize) -> Shape {
         let fields: Vec<Shape> = args
             .iter()
             .zip(&ctors[i].1)
-            .map(|(a, ft)| shape_of(p, a, env, ft, depth + 1))
+            .map(|(a, ft)| shape_of(p, a, env, ev, ft, depth + 1))
             .collect();
         if !fields
             .iter()
             .zip(args)
             .all(|(f, a)| cheap_leaves(f, a, env))
         {
-            return Shape::Leaf(t.clone());
+            return Shape::Leaf(t.clone(), true);
         }
         let mut fields = Some(fields);
         return Shape::Sum {
@@ -547,11 +599,13 @@ fn shape_of(p: &Program, e: &Expr, env: &Env, t: &Type, depth: usize) -> Shape {
             fields: args
                 .iter()
                 .zip(&fts)
-                .map(|(a, ft)| shape_of(p, a, env, ft, depth + 1))
+                .map(|(a, ft)| shape_of(p, a, env, ev, ft, depth + 1))
                 .collect(),
         };
     }
-    Shape::Leaf(t.clone())
+    // A result of the function is evaluated; a field when it is a value.
+    let value = depth == 0 || t.is_unboxed() || crate::ww::value_through_casts(p, e, ev);
+    Shape::Leaf(t.clone(), value)
 }
 
 /// A function that may return a product.
@@ -591,57 +645,83 @@ fn same_result_call(x: &Expr, t: &Type, me: &str, cands: &HashMap<String, Cand>)
     cand_call(x, me, cands).is_some_and(|g| cands[g].tvs.is_empty() && cands[g].res.alpha_eq(t))
 }
 
-/// Meets the shapes of the returns of `e` into `acc`.
-#[allow(clippy::too_many_arguments)]
-fn returns(
-    p: &Program,
-    me: &str,
-    e: &Expr,
-    env: &mut Env,
-    res: &Type,
-    cands: &HashMap<String, Cand>,
-    shapes: &HashMap<String, Option<Shape>>,
-    acc: &mut Option<Shape>,
-) {
-    let meet = |s: Shape, acc: &mut Option<Shape>| {
-        *acc = Some(match acc.take() {
-            None => s,
-            Some(a) => a.meet(&s),
-        });
-    };
-    match e {
-        Expr::Let(Bind::NonRec(b, r), body) | Expr::LetStrict(b, r, body) => {
-            if b.mult == Mult::Many && matches!(&**r, Expr::Con(..)) {
-                env.insert(b.id.id, (**r).clone());
+/// The walk over the returns of a candidate `me` (result type `res`).
+struct Rets<'a> {
+    p: &'a Program,
+    spec: &'a crate::ww::Spec<'a>,
+    me: &'a str,
+    res: &'a Type,
+    cands: &'a HashMap<String, Cand>,
+    shapes: &'a HashMap<String, Option<Shape>>,
+}
+
+impl Rets<'_> {
+    /// Meets the shapes of the returns of `e` into `acc`; `ev` holds the
+    /// variables known to be evaluated (binders are unique: no scopes),
+    /// as [`crate::ww::whnf_results`] finds them.
+    fn returns(&self, e: &Expr, env: &mut Env, ev: &mut HashSet<u32>, acc: &mut Option<Shape>) {
+        let meet = |s: Shape, acc: &mut Option<Shape>| {
+            *acc = Some(match acc.take() {
+                None => s,
+                Some(a) => a.meet(&s),
+            });
+        };
+        match e {
+            Expr::Let(Bind::NonRec(b, r), body) => {
+                if b.mult == Mult::Many && matches!(&**r, Expr::Con(..)) {
+                    env.insert(b.id.id, (**r).clone());
+                }
+                // Lowered as a value in a lazy position, not a thunk.
+                if (crate::ww::is_value(self.p, r, ev) && !matches!(&**r, Expr::Lam(..)))
+                    || b.ty.is_unboxed()
+                {
+                    ev.insert(b.id.id);
+                }
+                self.returns(body, env, ev, acc);
             }
-            returns(p, me, body, env, res, cands, shapes, acc);
-        }
-        Expr::Let(Bind::Rec(_), body) => returns(p, me, body, env, res, cands, shapes, acc),
-        Expr::Case(_, _, _, alts) => {
-            for a in alts {
-                returns(p, me, &a.rhs, env, res, cands, shapes, acc);
+            Expr::LetStrict(b, r, body) => {
+                if b.mult == Mult::Many && matches!(&**r, Expr::Con(..)) {
+                    env.insert(b.id.id, (**r).clone());
+                }
+                ev.insert(b.id.id);
+                self.returns(body, env, ev, acc);
             }
-        }
-        Expr::Panic(..) => {}
-        // A call cast to its own result type (left by the state-token
-        // workers, `io.rs`) is the call.
-        Expr::Cast(x, t) if same_result_call(x, t, me, cands) => {
-            returns(p, me, x, env, res, cands, shapes, acc)
-        }
-        e => match cand_call(e, me, cands) {
-            Some(g) => {
-                if let Some(Some(s)) = shapes.get(g) {
-                    meet(s.clone(), acc);
+            Expr::Let(Bind::Rec(_), body) => self.returns(body, env, ev, acc),
+            Expr::Case(_, cb, _, alts) => {
+                ev.insert(cb.id.id);
+                for a in alts {
+                    if let AltCon::Con(c, fs) = &a.con {
+                        if is_utup(c) {
+                            ev.extend(fs.iter().filter(|f| f.ty.is_unboxed()).map(|f| f.id.id));
+                        } else {
+                            let values = self.spec.evaluated_binders(c, fs);
+                            ev.extend(values.into_iter().map(|f| f.id.id));
+                        }
+                    }
+                    self.returns(&a.rhs, env, ev, acc);
                 }
             }
-            None => meet(shape_of(p, e, env, res, 0), acc),
-        },
+            Expr::Panic(..) => {}
+            // A call cast to its own result type (left by the state-token
+            // workers, `io.rs`) is the call.
+            Expr::Cast(x, t) if same_result_call(x, t, self.me, self.cands) => {
+                self.returns(x, env, ev, acc)
+            }
+            e => match cand_call(e, self.me, self.cands) {
+                Some(g) => {
+                    if let Some(Some(s)) = self.shapes.get(g) {
+                        meet(s.clone(), acc);
+                    }
+                }
+                None => meet(shape_of(self.p, e, env, ev, self.res, 0), acc),
+            },
+        }
     }
 }
 
-/// Whether a shape is worth a worker: a constructor with a few results,
-/// and a single result only when it is unboxed (a lazy field may be a
-/// thunk, which a function must not return).
+/// Whether a shape is worth a worker: a constructor with a few results
+/// (a single boxed one in `UTup1` unless it is evaluated at every return,
+/// FEAT-0081).
 ///
 /// A sum (FEAT-1008): at least one leaf besides the index. Its boxed
 /// leaves (FEAT-1012) must not be linear: the returns of the other
@@ -650,10 +730,9 @@ fn acceptable(p: &Program, tvs: &[(TyVar, Kind)], s: &Shape) -> bool {
     let mut ls = Vec::new();
     s.leaves(&mut ls);
     match s {
-        Shape::Leaf(_) => false,
+        Shape::Leaf(..) => false,
         Shape::Con { .. } => match ls.len() {
             0 => false,
-            1 => ls[0].is_unboxed(),
             n => n <= MAX_LEAVES,
         },
         Shape::Sum { .. } => {
@@ -829,27 +908,36 @@ pub fn product_results(p: &mut Program, next: &mut u32) -> usize {
     // Greatest fixed point: start from "anything" (None) and weaken.
     let mut shapes: HashMap<String, Option<Shape>> =
         cands.keys().map(|k| (k.clone(), None)).collect();
+    let spec = crate::ww::Spec::new(p);
+    let params = crate::ww::whnf_params(p);
     loop {
         let mut changed = false;
         for b in &p.binds {
             let Some(c) = cands.get(&b.name) else {
                 continue;
             };
-            let (_, _, body) = split_fun(&b.expr);
+            let (_, xs, body) = split_fun(&b.expr);
+            // The parameters that every call passes evaluated.
+            let pv = params.get(&b.name).filter(|v| v.len() == xs.len());
+            let mut ev: HashSet<u32> = xs
+                .iter()
+                .enumerate()
+                .filter(|(i, x)| x.ty.is_unboxed() || pv.is_some_and(|v| v[*i]))
+                .map(|(_, x)| x.id.id)
+                .collect();
             let mut acc = None;
-            returns(
+            let walk = Rets {
                 p,
-                &b.name,
-                body,
-                &mut Env::new(),
-                &c.res,
-                &cands,
-                &shapes,
-                &mut acc,
-            );
+                spec: &spec,
+                me: &b.name,
+                res: &c.res,
+                cands: &cands,
+                shapes: &shapes,
+            };
+            walk.returns(body, &mut Env::new(), &mut ev, &mut acc);
             let new = match acc {
                 Some(s) if acceptable(p, &c.tvs, &s) => Some(s),
-                Some(_) => Some(Shape::Leaf(c.res.clone())),
+                Some(_) => Some(Shape::Leaf(c.res.clone(), true)),
                 // Only divergence and calls of functions not known yet.
                 None => None,
             };
@@ -902,7 +990,7 @@ pub fn product_results(p: &mut Program, next: &mut u32) -> usize {
         let c = &cands[&name];
         let mut lts = Vec::new();
         shape.leaves(&mut lts);
-        let wres = if lts.len() == 1 {
+        let wres = if !shape.tupled() {
             lts[0].clone()
         } else {
             let u = ensure_utup(p, lts.len());
@@ -958,7 +1046,7 @@ pub fn product_results(p: &mut Program, next: &mut u32) -> usize {
                 build_bound(p, &c.tvs, shape, &mut it, next)
             }
         };
-        let wrap = if lbs.len() == 1 {
+        let wrap = if !shape.tupled() {
             Expr::LetStrict(lbs[0].clone(), Box::new(call), Box::new(rebuilt))
         } else {
             let cb = Binder::new(Id::new("u", *next), Mult::Many, wres.clone());
@@ -1044,7 +1132,7 @@ fn atoms(
     top: bool,
 ) -> Expr {
     match s {
-        Shape::Leaf(_) => leaves.next().expect("one leaf per result"),
+        Shape::Leaf(..) => leaves.next().expect("one leaf per result"),
         Shape::Con { k, ts, ty, fields } => {
             let args = fields
                 .iter()
@@ -1117,7 +1205,7 @@ fn rebuild_sum(
 /// The value of shape `s` rebuilt from its leaves.
 fn build(s: &Shape, leaves: &mut impl Iterator<Item = Expr>) -> Expr {
     match s {
-        Shape::Leaf(_) => leaves.next().expect("one leaf per result"),
+        Shape::Leaf(..) => leaves.next().expect("one leaf per result"),
         Shape::Con { k, ts, fields, .. } => Expr::Con(
             k.clone(),
             ts.clone(),
@@ -1130,7 +1218,7 @@ fn build(s: &Shape, leaves: &mut impl Iterator<Item = Expr>) -> Expr {
 /// The leaves of the value `e` (of shape at least `s`).
 fn leaves_of(s: &Shape, e: Expr, env: &Env, out: &mut Vec<Expr>) {
     match s {
-        Shape::Leaf(_) => out.push(e),
+        Shape::Leaf(..) => out.push(e),
         Shape::Sum { alts, .. } => {
             let e = match e {
                 Expr::Var(v) if env.contains_key(&v.id) => env[&v.id].clone(),
@@ -1237,7 +1325,7 @@ impl Tr<'_> {
     }
 
     fn ret(&self, leaves: Vec<Expr>) -> Expr {
-        if leaves.len() == 1 {
+        if !self.shape.tupled() {
             return leaves.into_iter().next().unwrap();
         }
         let ts = match self.wres {
@@ -1314,7 +1402,7 @@ impl Tr<'_> {
                 let mut out = Vec::new();
                 leaves_of(self.shape, value, env, &mut out);
                 let rhs = self.ret(out);
-                if gbs.len() == 1 {
+                if !gs.tupled() {
                     Expr::LetStrict(gbs[0].clone(), Box::new(call), Box::new(rhs))
                 } else {
                     let gt = Type::Con(utup_name(gl.len()), gl);

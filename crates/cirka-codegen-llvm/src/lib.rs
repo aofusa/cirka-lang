@@ -1711,7 +1711,8 @@ impl<'m> Gen<'m> {
                 let Some(g) = self.funcs.get(func.as_str()).copied() else {
                     return false;
                 };
-                if g.results() != f.results() {
+                // The same LLVM result type: a tuple of one is a struct.
+                if g.is_multi() != f.is_multi() || g.results() != f.results() {
                     return false;
                 }
                 let tys = g.param_tys();

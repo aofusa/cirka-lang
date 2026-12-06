@@ -1,0 +1,61 @@
+; opt-max-allocs: 6
+; FEAT-0081: a function whose every return builds a box of one boxed
+; field returns the field as it is when it is evaluated at every return,
+; and in `UTup1` otherwise: a thunk (one that panics when evaluated) is
+; returned and never evaluated. Optimized, neither box is allocated:
+; 28 allocations before, 6 after (the fields of `lazy_box`).
+(data Int () (I# Int#))
+(data Box (a) (Box a))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+
+(def boom (-> Int# Int)
+  (lam ((n Int#)) (panic "forced" Int)))
+
+; The field is a thunk on one path; `k` counts up to `i` first.
+(def lazy_box (-> Int# Int# (Box Int))
+  (lam ((i Int#) (k Int#))
+    (case (prim lt k i) (c Int#) (Box Int)
+      (0 (case (prim rem i 2) (d Int#) (Box Int)
+           (0 (con Box (Int) (boom i)))
+           (_ (con Box (Int) (con I# () (prim mul i 10))))))
+      (_ (lazy_box i (prim add k 1))))))
+
+; The field is evaluated at every return.
+(def strict_box (-> Int# Int# (Box Int))
+  (lam ((i Int#) (k Int#))
+    (case (prim lt k i) (c Int#) (Box Int)
+      (0 (let! (v Int (con I# () (prim add i 1)))
+           (case (prim rem i 3) (d Int#) (Box Int)
+             (0 (con Box (Int) v))
+             (_ (con Box (Int) (con I# () i))))))
+      (_ (strict_box i (prim add k 1))))))
+
+(def use (-> Int# Int#)
+  (lam ((i Int#))
+    (case (lazy_box i 0) (b (Box Int)) Int#
+      ((Box x) (case (prim rem i 2) (m Int#) Int#
+                 (0 (prim sub 0 i))
+                 (_ (case x (s Int) Int# ((I# v) v))))))))
+
+(def use2 (-> Int# Int#)
+  (lam ((i Int#))
+    (case (strict_box i 0) (b (Box Int)) Int#
+      ((Box x) (case x (s Int) Int# ((I# v) v))))))
+
+(def go (-> Int# Int# Int#)
+  (lam ((i Int#) (acc Int#))
+    (case (prim lt i 6) (k Int#) Int#
+      (0 acc)
+      (_ (let! (v Int# (use i))
+           (let! (w Int# (use2 i))
+             (let! (u1 Unit# (extern cirka_write_i64 v))
+               (let! (u2 Unit# (extern cirka_write_char 32))
+                 (let! (u3 Unit# (extern cirka_write_i64 w))
+                   (let! (u4 Unit# (extern cirka_write_char 10))
+                     (go (prim add i 1) (prim add acc (prim add v w)))))))))))))
+
+(def main Int#
+  (let! (a Unit# (extern cirka_write_i64 (go 0 0)))
+    (let! (b Unit# (extern cirka_write_char 10))
+      0)))

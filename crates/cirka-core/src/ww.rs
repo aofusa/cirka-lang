@@ -954,7 +954,7 @@ fn params_at_calls(p: &Program, values: bool) -> HashMap<String, Vec<bool>> {
 /// A constructor is built in a lazy position only when its strict fields
 /// are safe to compute now (BUG-0014, the code generator's `builds_now`):
 /// values, or operations that cannot fail on values.
-fn is_value(p: &Program, e: &Expr, env: &HashSet<u32>) -> bool {
+pub(crate) fn is_value(p: &Program, e: &Expr, env: &HashSet<u32>) -> bool {
     match e {
         Expr::Lit(_) | Expr::Lam(..) => true,
         Expr::Var(x) => env.contains(&x.id),
@@ -1127,7 +1127,7 @@ impl RetWalk<'_> {
 
 /// [`is_value`] behind casts (the zeros of the other constructors of a
 /// sum are casts of a literal).
-fn value_through_casts(p: &Program, e: &Expr, env: &HashSet<u32>) -> bool {
+pub(crate) fn value_through_casts(p: &Program, e: &Expr, env: &HashSet<u32>) -> bool {
     match e {
         Expr::Cast(x, _) => value_through_casts(p, x, env),
         e => is_value(p, e, env),

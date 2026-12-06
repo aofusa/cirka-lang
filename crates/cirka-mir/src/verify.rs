@@ -176,14 +176,30 @@ fn extern_shape(m: &Module, e: &ExternDecl, sigs: &HashMap<&str, &Function>) -> 
 }
 
 /// `i64` or `(ptr, i64)`.
-fn show_tys(tys: &[Ty]) -> String {
-    match tys {
-        [t] => t.to_string(),
-        _ => {
-            let v: Vec<&str> = tys.iter().map(|t| t.name()).collect();
-            format!("({})", v.join(", "))
-        }
+/// `(t1, .., tn)`: the results of a function returning a tuple (n >= 1).
+fn show_tuple(tys: &[Ty]) -> String {
+    let v: Vec<&str> = tys.iter().map(|t| t.name()).collect();
+    format!("({})", v.join(", "))
+}
+
+/// The results of `f` as its signature writes them.
+fn show_results(f: &Function) -> String {
+    if f.is_multi() {
+        show_tuple(&f.rets)
+    } else {
+        f.ret.to_string()
     }
+}
+
+/// What a call needs to know of the callee.
+struct CallSig {
+    tys: Vec<Ty>,
+    owns: Vec<Own>,
+    /// The result types: one, or the elements of the tuple.
+    rets: Vec<Ty>,
+    /// Whether the results are a tuple (`-> (t1, .., tn)`, n >= 1).
+    multi: bool,
+    shown: String,
 }
 
 /// Renders verifier errors to a single string (for tests and ICE reports).
@@ -558,13 +574,15 @@ impl<'a> FnVerifier<'a> {
     }
 
     /// Parameter types, ownership and result types of a known function.
-    fn call_sig(&mut self, func: &str) -> Option<(Vec<Ty>, Vec<Own>, Vec<Ty>)> {
+    fn call_sig(&mut self, func: &str) -> Option<CallSig> {
         match self.sigs.get(func) {
-            Some(g) => Some((
-                g.param_tys(),
-                g.params.iter().map(|p| p.own).collect(),
-                g.results().to_vec(),
-            )),
+            Some(g) => Some(CallSig {
+                tys: g.param_tys(),
+                owns: g.params.iter().map(|p| p.own).collect(),
+                rets: g.results().to_vec(),
+                multi: g.is_multi(),
+                shown: show_results(g),
+            }),
             None => {
                 self.error(format!("call to unknown function `{func}`"));
                 None
@@ -612,7 +630,14 @@ impl<'a> FnVerifier<'a> {
                 }
             }
             Instr::LetMulti { vars, func, args } => {
-                if let Some((tys, owns, rets)) = self.call_sig(func) {
+                if let Some(CallSig {
+                    tys,
+                    owns,
+                    rets,
+                    multi,
+                    ..
+                }) = self.call_sig(func)
+                {
                     if args.len() != tys.len() {
                         self.error(format!(
                             "`{func}` expects {} arguments, got {}",
@@ -622,7 +647,7 @@ impl<'a> FnVerifier<'a> {
                     }
                     self.args(st, args, &tys, &owns);
                     self.record(st, crate::unwind::Point::After);
-                    if rets.len() < 2 {
+                    if !multi {
                         self.error(format!(
                             "`{func}` returns a single value; bind it with `let x = call`"
                         ));
@@ -643,8 +668,8 @@ impl<'a> FnVerifier<'a> {
                         }
                     }
                 }
-                if vars.len() < 2 {
-                    self.error("`let (..) = call` needs at least two variables");
+                if vars.is_empty() {
+                    self.error("`let (..) = call` needs at least one variable");
                 }
                 for v in vars {
                     self.define(st, *v);
@@ -779,7 +804,13 @@ impl<'a> FnVerifier<'a> {
                 Some(m.ctor(*ctor).fields[*field as usize].ty)
             }
             Rhs::Call { func, args } => {
-                let (tys, owns, rets) = self.call_sig(func)?;
+                let CallSig {
+                    tys,
+                    owns,
+                    rets,
+                    multi,
+                    shown,
+                } = self.call_sig(func)?;
                 if args.len() != tys.len() {
                     self.error(format!(
                         "`{func}` expects {} arguments, got {}",
@@ -788,10 +819,9 @@ impl<'a> FnVerifier<'a> {
                     ));
                 }
                 self.args(st, args, &tys, &owns);
-                if rets.len() != 1 {
+                if multi {
                     self.error(format!(
-                        "`{func}` returns {} values; bind them with `let (..) = call`",
-                        rets.len()
+                        "`{func}` returns {shown}; bind it with `let (..) = call`"
                     ));
                 }
                 Some(rets[0])
@@ -807,7 +837,14 @@ impl<'a> FnVerifier<'a> {
                 Some(Ty::Ptr)
             }
             Rhs::MkClosure { func, args } => {
-                if let Some((tys, owns, ret)) = self.call_sig(func) {
+                if let Some(CallSig {
+                    tys,
+                    owns,
+                    rets,
+                    multi,
+                    ..
+                }) = self.call_sig(func)
+                {
                     if args.len() >= tys.len() {
                         self.error(format!(
                             "`mkclosure {func}` captures {} values but `{func}` has only {} parameters",
@@ -828,7 +865,7 @@ impl<'a> FnVerifier<'a> {
                             self.error(format!("closure parameters of `{func}` must be owned ptr"));
                         }
                     }
-                    if ret != [Ty::Ptr] {
+                    if multi || rets != [Ty::Ptr] {
                         self.error(format!("closure function `{func}` must return ptr"));
                     }
                     let owns = vec![Own::Owned; args.len()];
@@ -837,14 +874,17 @@ impl<'a> FnVerifier<'a> {
                 Some(Ty::Ptr)
             }
             Rhs::MkThunk { func, args } => {
-                if let Some((tys, _, ret)) = self.call_sig(func) {
+                if let Some(CallSig {
+                    tys, rets, multi, ..
+                }) = self.call_sig(func)
+                {
                     if args.len() != tys.len() {
                         self.error(format!(
                             "`mkthunk {func}` must capture all {} parameters",
                             tys.len()
                         ));
                     }
-                    if ret != [Ty::Ptr] {
+                    if multi || rets != [Ty::Ptr] {
                         self.error(format!("thunk function `{func}` must return ptr"));
                     }
                     let owns = vec![Own::Owned; args.len()];
@@ -912,8 +952,8 @@ impl<'a> FnVerifier<'a> {
             Terminator::Ret(o) => {
                 if f.is_multi() {
                     self.error(format!(
-                        "`ret` of one value in a function returning {} values",
-                        f.rets.len()
+                        "`ret` of one value in a function returning {}",
+                        show_results(f)
                     ));
                 }
                 self.operand(st, o, Some(f.ret), true);
@@ -938,7 +978,14 @@ impl<'a> FnVerifier<'a> {
                 vec![]
             }
             Terminator::TailCall { func, args } => {
-                if let Some((tys, owns, ret)) = self.call_sig(func) {
+                if let Some(CallSig {
+                    tys,
+                    owns,
+                    rets,
+                    multi,
+                    shown,
+                }) = self.call_sig(func)
+                {
                     if args.len() != tys.len() {
                         self.error(format!(
                             "`{func}` expects {} arguments, got {}",
@@ -946,11 +993,10 @@ impl<'a> FnVerifier<'a> {
                             args.len()
                         ));
                     }
-                    if ret != f.results() {
+                    if multi != f.is_multi() || rets != f.results() {
                         self.error(format!(
-                            "tail call to `{func}` returning {} from a function returning {}",
-                            show_tys(&ret),
-                            show_tys(f.results())
+                            "tail call to `{func}` returning {shown} from a function returning {}",
+                            show_results(f)
                         ));
                     }
                     if owns.contains(&Own::Borrowed) {

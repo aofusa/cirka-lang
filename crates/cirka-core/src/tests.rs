@@ -1924,6 +1924,69 @@ fn opt_returns_products_as_unboxed_tuples() {
     assert!(!m.contains("con P") && !m.contains("con I#"), "{m}");
 }
 
+// ---- FEAT-0081: a single boxed leaf ----
+
+/// `mk` counts `k` up to `i` and returns a box built by `RET0` or `RET1`.
+fn single_leaf(ret0: &str, ret1: &str) -> Program {
+    let src = format!(
+        "{PRELUDE}(data Box (a) (Box a))
+         (def h (-> Int# Int) (lam ((x Int#)) (con I# () x)))
+         (def mk (-> Int# Int# (Box Int))
+           (lam ((i Int#) (k Int#))
+             (case (prim lt k i) (c Int#) (Box Int)
+               (0 (case (prim rem i 2) (d Int#) (Box Int) (0 {ret0}) (_ {ret1})))
+               (_ (mk i (prim add k 1))))))
+         (def main Int# (case (mk 3 0) (b (Box Int)) Int# ((Box x) (case x (s Int) Int# ((I# n) n)))))"
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    let mut next = p.max_id() + 1;
+    // `h` (an unboxed leaf in `I#`) and `mk`.
+    assert_eq!(
+        cpr::product_results(&mut p, &mut next),
+        2,
+        "{}",
+        print_program(&p)
+    );
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    p
+}
+
+#[test]
+fn cpr_returns_an_evaluated_single_leaf() {
+    // The field is a `let!` binder on one path and a constructor on the
+    // other: the worker returns it as it is, and the wrapper boxes it.
+    let p = single_leaf(
+        "(let! (v Int (h i)) (con Box (Int) v))",
+        "(con Box (Int) (con I# () 7))",
+    );
+    let all = print_program(&p);
+    let w = p.bind("mk$c").unwrap_or_else(|| panic!("{all}"));
+    assert_eq!(w.ty.to_string(), "(-> Int# (-> Int# Int))", "{all}");
+    let we = print::print_expr(&w.expr);
+    assert!(!we.contains("con Box") && !we.contains("UTup"), "{we}");
+    assert!(we.contains("(mk$c i (prim add k 1))"), "{we}");
+    let m = print::print_expr(&p.bind("mk").unwrap().expr);
+    assert!(m.contains("(let! (r"), "{m}");
+    assert!(m.contains("(con Box (Int) r"), "{m}");
+}
+
+#[test]
+fn cpr_returns_a_lazy_single_leaf_in_a_tuple() {
+    // A thunk in the field on one path: the worker returns `UTup1` (its
+    // field may be one), never the thunk itself.
+    let p = single_leaf("(con Box (Int) (h i))", "(con Box (Int) (con I# () 7))");
+    let all = print_program(&p);
+    let w = p.bind("mk$c").unwrap_or_else(|| panic!("{all}"));
+    assert_eq!(w.ty.to_string(), "(-> Int# (-> Int# (UTup1 Int)))", "{all}");
+    let we = print::print_expr(&w.expr);
+    assert!(we.contains("(con UTup1 (Int) (h i))"), "{we}");
+    assert!(!we.contains("con Box"), "{we}");
+    let m = print::print_expr(&p.bind("mk").unwrap().expr);
+    assert!(m.contains("((UTup1 r"), "{m}");
+    assert!(p.data("UTup1").is_some(), "{all}");
+}
+
 // ---- FEAT-1008: constructed sum results ----
 
 /// `go` searches [i, n) for an `i` with `i * i == k`: `Nothing` or

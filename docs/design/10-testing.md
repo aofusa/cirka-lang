@@ -48,6 +48,7 @@
   -- opt-levels: 2           (aCHC の run テスト: 指定した最適化レベルだけで実行。既定は 0 と 2)
   -- max-allocs: 3001000     (ネイティブ実行の確保回数の上限。CIRKA_STATS の allocs)
   -- max-forced: 1001000     (ネイティブ実行で評価されたサンクの数の上限。CIRKA_STATS の forced)
+  ; opt-max-allocs: 20       (Core の run テスト: 最適化した後のインタプリタの確保回数の上限。FEAT-0081)
   -- max-array-copies: 0     (in-place 更新で共有配列をコピーした回数の上限。CIRKA_STATS の array_copies)
   -- tsan: 1                 (ネイティブ実行を ThreadSanitizer 版でも行う。既定のアロケータと CIRKA_ALLOC=system の 2 通り)
   -- memcheck: skip          (scripts/memcheck.sh でも valgrind を通さない。理由を続く注釈に書く: 時間に依存する順序、
