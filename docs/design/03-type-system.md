@@ -194,8 +194,12 @@ HM の単一化・汎化・具体化はそのまま多重度変数も扱う。
     `dropAfterUnique`) のままにする (`catch` のあるプログラムで、続きをクロージャにして `catch` に渡す費用を払わない)。
   - **守り** (後の文で消費する値): 束縛から消費までの間の文 `s` (`x` を使わない文。`do` の `let` は何も実行しないので除く) を
     `releaseOnUnwind x s` / `dropOnUnwind x s` で包む。`s` が投げれば `x` を解放して投げ直し、正常なら何もしない (`x` は後の文が消費する)。
-    挿入の種類は `Before`・`After`・`Guard` の 3 つになる (使用量の検査器が決め、raii.rs が作る)。`do` の外で束縛した変数と線形の引数も
-    同じ規則。守りのクロージャは例外の経路でだけ作られる (06-ir.md §1.8 の `catch` の `h`) ので、正常な経路の `x` の参照の数は変わらない。
+    挿入の種類は `Before`・`After`・`Guard` の 3 つになる (使用量の検査器が決め、raii.rs が作る。`linear::Place`)。`do` の外で束縛した
+    変数と線形の引数も同じ規則。後で束縛した値の守りが内側になる (例外の経路の解放も束縛の逆順)。守りのクロージャは例外の経路でだけ
+    作られる (06-ir.md §1.8 の `catch` の `h`。MIR への変換は `h` を例外の分岐の中で作る) ので、正常な経路の `x` の参照の数は変わらない。
+    `releaseOnUnwind`・`dropOnUnwind` (`Cirka.Ownership`) は `x` を `%1` で取る型だが、正常な経路では消費しない (挿入は線形性の検査の
+    後なので、検査は二度目の使用を見ない)。本体は `Unsafe.Ownership` の `onUnwindIO`・`onUnwind` で、メソッドを受け取る。
+    `Unique` の値は守らない (メモリだけ)。
   - `Release` が投げた例外は元の例外に代わる (GHC の `bracket` と同じ)。
   - `catch` のないプログラムは中止の様式で、例外はその場でプログラムを終える (05-runtime.md §6.1)。Core のパス `resolve_cleanups` が
     包みと守りを動作の実行だけにするので、生成コードは今と同じで、`Release` は走らない (Rust の panic=abort と同じ。02 §10)。
@@ -329,9 +333,16 @@ HM の単一化・汎化・具体化はそのまま多重度変数も扱う。
 
   ```
   warning[W0305]: linear value `c` is not freed if an exception is raised here
+    (主の位置: this statement may raise an exception / 二つ目: bound linearly here)
     = note: `Conn` has neither a `Drop` nor a `Release` instance; unwinding past this statement leaks it
     = help: consume it before this statement, or give `Conn` a `Drop` or `Release` instance
   ```
+
+  インスタンスは閉じた型についてだけ探すので (§3)、種 LType の型変数の型では note を
+  ``a` is polymorphic, and finalization is inserted only for types whose `Drop` or `Release` instance is known; unwinding past this statement leaks it``、
+  help を ``consume it before this statement`` にする。標準の型 (`Maybe`・`Either`・組) のインスタンスは中身から導かないので、
+  `Nullable (OwnedPtr T)` の値もこの警告の対象になる (構造的な `Drop`・`Release` は FEAT-0129)。
+  検査器は `do` の後ろの文から先に見るので、文ごとの候補を束縛ごとに集め、検査の終わりにソースで最初の文に出す。
 
   水準 (02 §1.3): `off` では出さず、`warn` と `strict` では警告 (`strict` でもエラーにしない。アンワインドするかは DCE の後に
   `catch` が残るかで決まるので、エラーにすると中止の様式の正しいプログラムを拒む)。

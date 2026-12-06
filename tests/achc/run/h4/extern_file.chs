@@ -2,7 +2,9 @@
 -- extern "C" blocks (FEAT-0130): a C `FILE*` is an owned pointer that
 -- `free with fclose` closes at the end of the IO block that holds it
 -- (RAII), and that C functions borrow inside `withBorrowedIO`. NULL comes
--- back as `Nothing`.
+-- back as `Nothing`. `open` keeps the result of `fopen` across the two
+-- `free` statements, and `Maybe (OwnedPtr CFile)` has no `Release`
+-- instance yet (FEAT-0129): W0305 warns that an exception there leaks it.
 module Main where
 
 import Cirka.Extern

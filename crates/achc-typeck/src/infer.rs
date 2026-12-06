@@ -3605,6 +3605,59 @@ impl Tc {
         }
     }
 
+    /// Whether a linear-only value of a type may hold a resource
+    /// (03-type-system.md §8, W0305): a linear-only type other than
+    /// `Unique` (`OwnedPtr`, `Callback`, the program's `LType`s) or an
+    /// `LType` variable, also inside other data types. `Unique` values give
+    /// back memory only.
+    pub fn may_hold_resource(&self, t: &Ty) -> bool {
+        self.has_ltype && self.resource_in(&self.zonk(t), &mut Vec::new())
+    }
+
+    fn resource_in(&self, t: &Ty, visiting: &mut Vec<String>) -> bool {
+        match t {
+            Ty::Var(v) => self.ltype_vars.contains(v),
+            Ty::Fun(..) | Ty::Forall(..) | Ty::Meta(_) => false,
+            Ty::Con(_) | Ty::App(..) => {
+                let (h, args) = t.spine();
+                let Ty::Con(n) = h else {
+                    return false;
+                };
+                if n == "Cirka.Ownership.Unique" {
+                    return false;
+                }
+                if let Some(&k) = self.ltype_datas.get(n) {
+                    return args.len() >= k;
+                }
+                if visiting.contains(n) || self.type_datas.contains(n) {
+                    return false;
+                }
+                let Some(d) = self.datas.get(n) else {
+                    return false;
+                };
+                if args.len() != d.params.len() {
+                    return false;
+                }
+                let sub: Vec<(String, Ty)> = d
+                    .params
+                    .iter()
+                    .cloned()
+                    .zip(args.iter().map(|a| (*a).clone()))
+                    .collect();
+                visiting.push(n.clone());
+                let r = d.cons.iter().any(|c| {
+                    self.cons.get(c).is_some_and(|ci| {
+                        ci.fields
+                            .iter()
+                            .any(|f| self.resource_in(&f.subst(&sub), visiting))
+                    })
+                });
+                visiting.pop();
+                r
+            }
+        }
+    }
+
     fn is_ltype_in(&self, t: &Ty, visiting: &mut Vec<String>) -> bool {
         match t {
             Ty::Var(v) => self.ltype_vars.contains(v),
@@ -3930,7 +3983,8 @@ impl Tc {
             Stmt::Expr(e) => {
                 let then = self.sugar("Prelude.>>", e.span);
                 let a = self.fresh();
-                let te = self.expr(e, &a);
+                // Marked: a guard may wrap the statement (FEAT-0145).
+                let te = self.marked(e, &a);
                 let f = self.app(e.span, then, te, &a);
                 let (r, rt) = self.do_stmts(rest, sp, expected);
                 self.app(sp, f, r, &rt)
@@ -3938,7 +3992,7 @@ impl Tc {
             Stmt::Bind(p, e, bsp) => {
                 let bind = self.sugar("Prelude.>>=", *bsp);
                 let a = self.fresh();
-                let te = self.expr(e, &a);
+                let te = self.marked(e, &a);
                 let f = self.app(e.span, bind, te, &a);
                 // The bound value's type is the argument of the monad.
                 let x = self.fresh();

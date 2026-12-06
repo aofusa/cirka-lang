@@ -101,9 +101,9 @@ lib/cirka-base/
   `IOError Nothing InvalidArgument "exitWith" "ExitFailure 0" Nothing Nothing` を投げる (表示は `exitWith: invalid argument (ExitFailure 0)`)。
   終了コードは GHC 9.4 の `exitHelper` と同じく、1〜255 はそのまま、-127〜-1 はシグナル -n による終了 (`Cirka.Prim.primExitSignal`、
   05-runtime.md §7 の `cirka_exit_signal`)、ほかは 255 (BUG-0050)。
-- `Unsafe.Ownership`: 例外に対して安全な包みと守りの本体 (`finalizeAfter`・`finalizeAfterIO` と守りのもの。Core の `cleanup` の上。
-  03-type-system.md §3.1)。解放する関数を引数に取り、`Cirka.Ownership` の `releaseAfter`・`dropAfter` などがインスタンスの
-  メソッドを渡す。
+- `Unsafe.Ownership`: 例外に対して安全な包みと守りの本体 (包みの `finalizeAfter`・`finalizeAfterIO`、守りの `onUnwind`・
+  `onUnwindIO`。Core の `cleanup` の上。03-type-system.md §3.1)。解放する関数を引数に取り、`Cirka.Ownership` の `releaseAfter`・
+  `dropAfter`・`releaseOnUnwind`・`dropOnUnwind` がインスタンスのメソッドを渡す。
 - `alloca`・`allocaBytes`・`withC…` (`Cirka.Foreign.Marshal`) は例外の経路でも `free` する (`cleanup`)。
 
 ### 1.3 数値

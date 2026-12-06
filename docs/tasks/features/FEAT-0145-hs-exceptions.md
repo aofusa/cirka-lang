@@ -69,7 +69,7 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
       diff/exit_failure・diff/exit_success_when は変わらない
 - [x] 9. `do` の残りの全体を包む例外に対して安全な `Release` (`Unsafe.Ownership`、`Scope::DoRest`)。テスト: raii_exception (範囲)・
       raii_abort、h3/raii は変わらない
-- [ ] 10. 後で消費する値の守りと W0305。テスト: raii_exception (守り)・raii_exception_uncaught・w0305・水準ごとのテスト
+- [x] 10. 後で消費する値の守りと W0305。テスト: raii_exception (守り)・raii_exception_uncaught・w0305・水準ごとのテスト
 - [ ] 11. IO の正確な例外・ゼロコストの確認・互換の計測。テスト: exc_precise_io、zerocost/io_after_effect の組、baseline.tsv
 - [ ] 12. 費用の計測 (bench-report.md とこのチケットの数値)、完了の処理
 
@@ -380,6 +380,20 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
   - 実行テスト raii_exception (使わない 2 つの資源の逆順の解放・入れ子のブロック・`case` の選択肢が束縛した資源・`div` の 0 による
     除算・`Drop` の値・正常な経路・`exitWith` の前の解放。リーク 0) と raii_abort (`catch` のないプログラムは解放せず 1 で終わる) が
     インタプリタとネイティブ、-O0・-O2 で通る。h3/raii・h4/extern_raii は変わらない。aCHC の実行テスト全体が通る。
+- 手順 10 で確かめたこと (探査は docs/artifacts/feat0145/step10/、git 管理外):
+  - 後で消費する値は、束縛と消費する文の間の各文 (`let` を除く) を `releaseOnUnwind x s`・`dropOnUnwind x s` で包む (挿入の種類
+    `linear::Place::Guard`。本体は `Unsafe.Ownership` の `onUnwindIO`・`onUnwind`)。推論は `IO` の `do` の式の文と束縛の文に印を付ける。
+  - W0305 は、検査器が `do` の後ろの文から先に見るので、その場で出すと最後の文になった。文ごとの候補を束縛ごとに集め、検査の終わりに
+    ソースで最初の文に出す (`report_w0305`)。線形性の推論の試し (`trial`) には入らない。種 LType の型変数の型では、インスタンスを
+    閉じた型についてだけ探すので、note と help を変えた (03 §8)。
+  - ライブラリの `dropAfterUnique` は `do` の中で `x` を後の文で消費するので W0305 を出した (型が型変数 `a`)。本体を
+    `Unsafe.Ownership.finalizeOnReturn` に移した。
+  - 既存のテストで W0305 が出たのは h4/extern_file だけ (`open` が `fopen` の結果 `Maybe (OwnedPtr CFile)` を `free` の 2 文の後で
+    返す)。設計どおりの警告なので `.warn` を加え、標準の型の構造的な `Drop`・`Release` を FEAT-0129 に起票した。
+  - 実行テスト raii_exception に守りの場合 (後で消費する値・線形の引数・2 つの値の守りの順・正常な経路) を足し、
+    raii_exception_uncaught (`catch` のあるプログラムで捕まらない例外。守りと包みが逆順に解放してから 1 で終わる) を加えた。
+    型検査のテスト w0305 (束縛の後の最初の文・すぐ消費・`let`・線形の引数・型変数)・w0305_warn (`warn` でも警告)・
+    w0305_off (`off` の `.hs` では出さない)。期待出力 (desugar・mir・typeck) は変わらない。aCHC の実行テスト全体が通る。
 - 危険と未確定の点:
   - R1: 効果の境で IO の多いプログラム (cli-grep など) が遅くなりうる。`evaluated_params` と投機的な評価が抑えるはず。2 % を超えて遅く
     なったベンチは原因とともに記録し、呼ぶ関数の効果の前の正格性を使う改良を別のチケットにする。CirkaLang のベンチも測る。
@@ -396,6 +410,8 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
     リークの検査)。フックの確保は返る前に解放されていること。手順 4: Core のプログラムで確かめた (上のメモ)。手順 8 で
     exit_success_when の形を確かめる。
   - R5: 守りの `catch` の `h` は例外の経路でだけ作るので、正常な経路の参照の数は変わらないはず。可変の借用のループの形で確かめる。
+    手順 10: 守りは `Unique` 以外の資源の値にだけ入り、一意配列の可変の借用のループには入らない。`h` は例外の分岐で作る (06 §1.8 の
+    MIR への変換) ので、正常な経路の参照の数は変わらない。費用は手順 12 で測る。
   - R6: メッセージの表は文言で型を決める (利用者の `errorWithoutStackTrace "divide by zero"` は `DivideByZero`。02 §10)。
   - R7: `cirkaCast` の型推論が、スコープ付きの型変数なしで代理の型を `Maybe e` に結び付けられるか (型検査を通して確かめる)。
     手順 5: 確かめた。`cirkaCast :: (Exception x, Exception e) => x -> CirkaProxy e -> Maybe e` の型の注釈が代理の型を結果に結ぶ。

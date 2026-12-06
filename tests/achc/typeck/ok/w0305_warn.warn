@@ -1,0 +1,9 @@
+warning[W0305]: linear value `c` is not freed if an exception is raised here
+  --> tests/achc/typeck/ok/w0305_warn.hs:20:3
+   |
+19 |   c <- connect 1
+   |   - bound linearly here
+20 |   putStr "a"
+   |   ^^^^^^^^^^ this statement may raise an exception
+   = note: `Conn` has neither a `Drop` nor a `Release` instance; unwinding past this statement leaks it
+   = help: consume it before this statement, or give `Conn` a `Drop` or `Release` instance

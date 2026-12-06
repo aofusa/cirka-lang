@@ -1,0 +1,11 @@
+rec
+Main.connect :: Int -> IO Conn
+Main.connect = (\($a42 :: Int) -> match $a42 {
+    n#1 -> (Main.connect ((Prelude.+ n#1) 1))
+  })
+Main.close :: Conn %1 -> IO ()
+Main.close = (\($a43 :: Conn) -> match $a43 {
+    Conn -> (Prelude.return @() Cirka.Prim.())
+  })
+Main.leaky :: IO ()
+Main.leaky = ((Prelude.>>= @Conn @() (Main.connect 1)) (\(c#2 :: Conn) -> ((Prelude.>> @() @() (Cirka.Prim.putStr "a")) (Main.close c#2))))

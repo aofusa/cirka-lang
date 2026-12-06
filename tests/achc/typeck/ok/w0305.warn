@@ -1,0 +1,27 @@
+warning[W0305]: linear value `c` is not freed if an exception is raised here
+  --> tests/achc/typeck/ok/w0305.hs:25:3
+   |
+24 |   c <- connect 1
+   |   - bound linearly here
+25 |   putStr "a"
+   |   ^^^^^^^^^^ this statement may raise an exception
+   = note: `Conn` has neither a `Drop` nor a `Release` instance; unwinding past this statement leaks it
+   = help: consume it before this statement, or give `Conn` a `Drop` or `Release` instance
+warning[W0305]: linear value `c` is not freed if an exception is raised here
+  --> tests/achc/typeck/ok/w0305.hs:46:3
+   |
+45 | param c = do
+   |       - bound linearly here
+46 |   putStr "p"
+   |   ^^^^^^^^^^ this statement may raise an exception
+   = note: `Conn` has neither a `Drop` nor a `Release` instance; unwinding past this statement leaks it
+   = help: consume it before this statement, or give `Conn` a `Drop` or `Release` instance
+warning[W0305]: linear value `x` is not freed if an exception is raised here
+  --> tests/achc/typeck/ok/w0305.hs:53:3
+   |
+52 | poly fin x = do
+   |          - bound linearly here
+53 |   putStr "poly"
+   |   ^^^^^^^^^^^^^ this statement may raise an exception
+   = note: `a` is polymorphic, and finalization is inserted only for types whose `Drop` or `Release` instance is known; unwinding past this statement leaks it
+   = help: consume it before this statement

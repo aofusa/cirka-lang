@@ -135,6 +135,17 @@ pub fn typecheck_in(
             .map(|m| m.file)
             .collect();
         for mut d in errs {
+            // W0305 is a warning at every level that reports it (`off`
+            // does not, in `.hs` files): 02-language-extensions.md §1.3.
+            if d.code.as_deref() == Some("W0305") {
+                let off = ownership == Ownership::Off
+                    && d.primary_span()
+                        .is_some_and(|s| haskell_mode.contains(&s.file));
+                if !off {
+                    tc.out.warnings.push(d);
+                }
+                continue;
+            }
             let relaxed = ownership != Ownership::Strict
                 && d.code.as_deref().is_some_and(|c| LEAK_CODES.contains(&c))
                 && d.primary_span()

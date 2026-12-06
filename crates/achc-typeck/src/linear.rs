@@ -173,6 +173,9 @@ struct Checker<'a> {
     plan: Plan,
     /// Instances of `Drop` / `Release` found for types (by their text).
     has_instance: HashMap<(&'static str, String), bool>,
+    /// W0305 (§8): for the binder of each value, the first statement in
+    /// the source across which it is live, the variable and its type.
+    w0305: HashMap<Span, (Span, String, Ty)>,
 }
 
 /// Where a linear-only value left unused is given up (FEAT-0122,
@@ -198,13 +201,27 @@ enum Scope {
 pub(crate) const DROP: &str = "Cirka.Ownership.Drop";
 pub(crate) const RELEASE: &str = "Cirka.Ownership.Release";
 
+/// Where an inserted `drop x` / `release x` goes, relative to the marked
+/// expression `e`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Place {
+    /// Before it: `dropThen x e`.
+    Before,
+    /// After it (an `IO` action), and when it raises: `dropAfter e x` /
+    /// `releaseAfter e x`.
+    After,
+    /// Only when it raises (a statement of an `IO` block before the one
+    /// that consumes `x`): `dropOnUnwind x e` / `releaseOnUnwind x e`
+    /// (FEAT-0145, 03-type-system.md §3.1).
+    Guard,
+}
+
 /// An inserted `drop x` / `release x`.
 #[derive(Clone, Debug)]
 pub(crate) struct Insertion {
     /// The marked expression.
     pub span: Span,
-    /// After the expression (an `IO` action) instead of before it.
-    pub after: bool,
+    pub place: Place,
     pub release: bool,
     pub var: String,
     pub ty: Ty,
@@ -234,6 +251,7 @@ pub(crate) fn check(
         unique: HashMap::new(),
         plan: Plan::default(),
         has_instance: HashMap::new(),
+        w0305: HashMap::new(),
     };
     // `Unsafe.*` modules implement the escape hatches: not checked.
     let unchecked: HashSet<cirka_diagnostics::FileId> = files
@@ -250,6 +268,7 @@ pub(crate) fn check(
         }
     }
     c.uniqueness();
+    c.report_w0305();
     c.errors.retain(|d| {
         d.primary_span()
             .is_none_or(|s| !unchecked.contains(&s.file))
@@ -267,11 +286,19 @@ pub(crate) fn trial(tc: &mut Tc, clauses: &[&Decl]) -> usize {
         unique: HashMap::new(),
         plan: Plan::default(),
         has_instance: HashMap::new(),
+        w0305: HashMap::new(),
     };
     for d in clauses {
         c.top_decl(d);
     }
+    // W0305 is reported by `check` only (`report_w0305`).
     c.errors.len()
+}
+
+/// Whether `t` is `Unique a` (Cirka.Ownership), whose `drop` only gives
+/// memory back.
+pub(crate) fn is_unique(t: &Ty) -> bool {
+    matches!(t.spine().0, Ty::Con(c) if c == "Cirka.Ownership.Unique")
 }
 
 /// The span of the statements `ss` of a `do` block, from the first to the
@@ -393,7 +420,7 @@ impl Checker<'_> {
                     for s in spans {
                         self.plan.insertions.push(Insertion {
                             span: *s,
-                            after: false,
+                            place: Place::Before,
                             release: false,
                             var: x.to_string(),
                             ty: t.clone(),
@@ -404,7 +431,7 @@ impl Checker<'_> {
                 Scope::DoRest(s) => {
                     self.plan.insertions.push(Insertion {
                         span: *s,
-                        after: true,
+                        place: Place::After,
                         release: false,
                         var: x.to_string(),
                         ty: t,
@@ -418,7 +445,7 @@ impl Checker<'_> {
                 Scope::DoRest(s) | Scope::AltDo(_, s) => {
                     self.plan.insertions.push(Insertion {
                         span: *s,
-                        after: true,
+                        place: Place::After,
                         release: true,
                         var: x.to_string(),
                         ty: t,
@@ -474,7 +501,7 @@ impl Checker<'_> {
                 for s in spans.iter() {
                     self.plan.insertions.push(Insertion {
                         span: *s,
-                        after: false,
+                        place: Place::Before,
                         release: false,
                         var: x.clone(),
                         ty: t.clone(),
@@ -1170,6 +1197,7 @@ impl Checker<'_> {
             Stmt::Expr(e) => {
                 let u = self.expr(e);
                 let r = self.io_stmts(rest);
+                self.guard(e, &u, &r);
                 add(u, r)
             }
             Stmt::Bind(p, e, _) => {
@@ -1179,6 +1207,7 @@ impl Checker<'_> {
                 self.enter(&bound);
                 let r = self.io_stmts(rest);
                 let r = self.close(r, &bound, &Scope::DoRest(stmts_span(rest)));
+                self.guard(e, &u, &r);
                 add(u, r)
             }
             Stmt::Let(ds, _) => {
@@ -1186,6 +1215,95 @@ impl Checker<'_> {
                 let r = self.io_stmts(rest);
                 self.decls(ds, r, &Scope::DoRest(stmts_span(rest)))
             }
+        }
+    }
+
+    /// Guards the statement `e` of an `IO` `do` block (FEAT-0145,
+    /// 03-type-system.md §3.1): a linear-only variable in scope that `e`
+    /// does not use (`used`) and a later statement uses (`later`) is given
+    /// up when `e` raises, the one bound last innermost (reverse binding
+    /// order, as at the end of the block). A `Unique` value gives back
+    /// memory only, which the unwinding frees as well: it gets no guard.
+    /// A value that may hold a resource and has neither instance leaks
+    /// then: W0305 at the first such statement (§8).
+    fn guard(&mut self, e: &ast::Expr, used: &Usage, later: &Usage) {
+        let mut live: Vec<(String, Span)> = self
+            .unique
+            .iter()
+            .filter(|(x, _)| {
+                !used.contains_key(*x) && later.get(*x).is_some_and(|u| u.count != Count::Zero)
+            })
+            .map(|(x, s)| (x.clone(), *s))
+            .collect();
+        live.sort_by(|(x, a), (y, b)| (b.file.0, b.start, y).cmp(&(a.file.0, a.start, x)));
+        for (x, sp) in live {
+            let Some(t) = self.tc.pat_tys.get(&sp).cloned() else {
+                continue;
+            };
+            let t = self.tc.zonk(&t);
+            let release = if self.instance(DROP, &t) {
+                if is_unique(&t) {
+                    continue;
+                }
+                false
+            } else if self.instance(RELEASE, &t) {
+                true
+            } else {
+                // The checker visits the statements after this one first:
+                // keep the first in the source.
+                if self.tc.may_hold_resource(&t)
+                    && self
+                        .w0305
+                        .get(&sp)
+                        .is_none_or(|(s, ..)| (e.span.file.0, e.span.start) < (s.file.0, s.start))
+                {
+                    self.w0305.insert(sp, (e.span, x.clone(), t.clone()));
+                }
+                continue;
+            };
+            self.plan.insertions.push(Insertion {
+                span: e.span,
+                place: Place::Guard,
+                release,
+                var: x,
+                ty: t,
+            });
+        }
+    }
+
+    /// Reports W0305 (§8) at the first statement of each value that may
+    /// hold a resource, has neither instance and is live across a
+    /// statement, in the order of the binders.
+    fn report_w0305(&mut self) {
+        let mut ws: Vec<(Span, (Span, String, Ty))> = self.w0305.drain().collect();
+        ws.sort_by_key(|(b, _)| (b.file.0, b.start, b.end));
+        for (sp, (at, x, t)) in ws {
+            let ty = show(&t);
+            let mut vars = Vec::new();
+            t.vars(&mut vars);
+            let d = Diagnostic::warning(format!(
+                "linear value `{}` is not freed if an exception is raised here",
+                display(&x)
+            ))
+            .with_code("W0305")
+            .with_label(at, "this statement may raise an exception")
+            .with_secondary(sp, "bound linearly here");
+            // Instances are looked up for closed types only (§3): a
+            // `Drop a` of the context inserts nothing.
+            let d = if vars.is_empty() {
+                d.with_note(format!(
+                    "`{ty}` has neither a `Drop` nor a `Release` instance; unwinding past this statement leaks it"
+                ))
+                .with_help(format!(
+                    "consume it before this statement, or give `{ty}` a `Drop` or `Release` instance"
+                ))
+            } else {
+                d.with_note(format!(
+                    "`{ty}` is polymorphic, and finalization is inserted only for types whose `Drop` or `Release` instance is known; unwinding past this statement leaks it"
+                ))
+                .with_help("consume it before this statement")
+            };
+            self.errors.push(d);
         }
     }
 

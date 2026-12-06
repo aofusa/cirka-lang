@@ -18,6 +18,22 @@ acquire e
 release e
 Left divide by zero
 caught dropped
+acquire g
+before
+release g
+caught guarded
+acquire p
+param body
+release p
+caught param
+acquire c1
+acquire c2
+close c1
+release c2
+caught after c1
+acquire gn
+step
+close gn
 acquire n1
 acquire n2
 body

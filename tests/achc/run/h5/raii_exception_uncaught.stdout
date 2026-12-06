@@ -1,0 +1,6 @@
+Left divide by zero
+acquire a
+acquire b
+working
+release b
+release a

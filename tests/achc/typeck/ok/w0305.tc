@@ -1,0 +1,26 @@
+rec
+Main.connect :: Int -> IO Conn
+Main.connect = (\($a43 :: Int) -> match $a43 {
+    n#1 -> (Main.connect ((Prelude.+ n#1) 1))
+  })
+Main.close :: Conn %1 -> IO ()
+Main.close = (\($a44 :: Conn) -> match $a44 {
+    Conn -> (Prelude.return @() Cirka.Prim.())
+  })
+Main.leaky :: IO ()
+Main.leaky = ((Prelude.>>= @Conn @() (Main.connect 1)) (\(c#2 :: Conn) -> ((Prelude.>> @() @() (Cirka.Prim.putStr "a")) ((Prelude.>> @() @() (Cirka.Prim.putStr "b")) (Main.close c#2)))))
+Main.tight :: IO ()
+Main.tight = ((Prelude.>>= @Conn @() (Main.connect 2)) (\(c#3 :: Conn) -> ((Prelude.>> @() @() (Main.close c#3)) (Cirka.Prim.putStr "after"))))
+Main.withLet :: IO ()
+Main.withLet = ((Prelude.>>= @Conn @() (Main.connect 3)) (\(c#4 :: Conn) -> let
+    n#5 :: Int
+    n#5 = 4
+  in (Main.close c#4)))
+Main.param :: Conn %1 -> IO ()
+Main.param = (\($a48 :: Conn) -> match $a48 {
+    c#6 -> ((Prelude.>> @() @() (Cirka.Prim.putStr "p")) (Main.close c#6))
+  })
+Main.poly :: forall a. (a %1 -> IO ()) -> a %1 -> IO ()
+Main.poly = (\($a49 :: a %1 -> IO ()) -> (\($a50 :: a) -> match $a49 $a50 {
+    fin#7 x#8 -> ((Prelude.>> @() @() (Cirka.Prim.putStr "poly")) (fin#7 x#8))
+  }))

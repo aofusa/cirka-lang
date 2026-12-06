@@ -12,6 +12,9 @@
 //!   binding first; a `Unique` value's `drop` gives back memory only, which
 //!   the unwinding frees as well, so it gets `dropAfterUnique e x`, which
 //!   does nothing on the exception path,
+//! * wraps a statement `e` between the binding of `x` and the statement
+//!   that consumes it in `dropOnUnwind x e` / `releaseOnUnwind x e`, which
+//!   give `x` up only when `e` raises (the guards of FEAT-0145),
 //! * makes `let` bindings strict when their type is linear-only or their
 //!   right-hand side uses a linear variable, and binds a linear-only
 //!   argument that is not a variable strictly before the call.
@@ -21,7 +24,7 @@ use std::collections::HashMap;
 use cirka_diagnostics::Span;
 
 use crate::infer::Tc;
-use crate::linear::{DROP, Insertion, Plan, RELEASE};
+use crate::linear::{DROP, Insertion, Place, Plan, RELEASE, is_unique};
 use crate::tast::{self, BindGroup, Expr};
 use crate::types::*;
 
@@ -140,9 +143,10 @@ impl Pass<'_> {
                 let (sp, t) = (*sp, t.clone());
                 let mut body = std::mem::replace(&mut **x, Expr::Lit(tast::Lit::Char(' ')));
                 if let Some(ins) = self.at.get(&sp).cloned() {
-                    // Before: in binding order, the outermost first. After:
-                    // recorded innermost first (reverse binding order).
-                    for i in ins.iter().filter(|i| !i.after) {
+                    // Before: in binding order, the outermost first. Guards
+                    // and after: recorded innermost first (reverse binding
+                    // order).
+                    for i in ins.iter().filter(|i| i.place == Place::Before) {
                         body = self.call(
                             "Cirka.Ownership.dropThen",
                             DROP,
@@ -151,7 +155,21 @@ impl Pass<'_> {
                             &t,
                         );
                     }
-                    for i in ins.iter().filter(|i| i.after) {
+                    for i in ins.iter().filter(|i| i.place == Place::Guard) {
+                        let (name, class) = if i.release {
+                            ("Cirka.Ownership.releaseOnUnwind", RELEASE)
+                        } else {
+                            ("Cirka.Ownership.dropOnUnwind", DROP)
+                        };
+                        body = self.call(
+                            name,
+                            class,
+                            &i.ty,
+                            vec![Expr::Local(i.var.clone(), i.ty.clone()), body],
+                            &t,
+                        );
+                    }
+                    for i in ins.iter().filter(|i| i.place == Place::After) {
                         let (name, class) = if i.release {
                             ("Cirka.Ownership.releaseAfter", RELEASE)
                         } else if is_unique(&self.tc.zonk(&i.ty)) {
@@ -198,12 +216,6 @@ impl Pass<'_> {
         }
         e
     }
-}
-
-/// Whether `t` is `Unique a` (Cirka.Ownership), whose `drop` only gives
-/// memory back.
-fn is_unique(t: &Ty) -> bool {
-    matches!(t.spine().0, Ty::Con(c) if c == "Cirka.Ownership.Unique")
 }
 
 /// `r` of `IO r`.
