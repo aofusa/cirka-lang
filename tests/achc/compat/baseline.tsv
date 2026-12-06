@@ -155,7 +155,7 @@ ghc/numeric/numrun009	pass
 ghc/numeric/numrun010	pass
 ghc/numeric/numrun011	pass
 ghc/numeric/numrun012	module
-ghc/numeric/numrun013	module
+ghc/numeric/numrun013	output
 ghc/numeric/numrun014	pass
 ghc/numeric/numrun015	pass
 ghc/numeric/numrun016	module
@@ -170,7 +170,7 @@ ghc/programs/jl_defaults	parse
 ghc/programs/jq_readsPrec	pass
 ghc/programs/jtod_circint	cyclic
 ghc/programs/jules_xref	pass
-ghc/programs/jules_xref2	module
+ghc/programs/jules_xref2	pass
 ghc/programs/launchbury	parse
 ghc/programs/lennart_range	pass
 ghc/programs/lex	pass
@@ -230,7 +230,7 @@ ghc/typecheck/IPLocation	extension
 ghc/typecheck/IPRun	extension
 ghc/typecheck/LevPolyResultInst	extension
 ghc/typecheck/StrictPats	extension
-ghc/typecheck/T10284	module
+ghc/typecheck/T10284	name
 ghc/typecheck/T10845	extension
 ghc/typecheck/T10846	extension
 ghc/typecheck/T11049	extension

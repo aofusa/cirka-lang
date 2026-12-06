@@ -70,7 +70,8 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
 - [x] 9. `do` の残りの全体を包む例外に対して安全な `Release` (`Unsafe.Ownership`、`Scope::DoRest`)。テスト: raii_exception (範囲)・
       raii_abort、h3/raii は変わらない
 - [x] 10. 後で消費する値の守りと W0305。テスト: raii_exception (守り)・raii_exception_uncaught・w0305・水準ごとのテスト
-- [ ] 11. IO の正確な例外・ゼロコストの確認・互換の計測。テスト: exc_precise_io、zerocost/io_after_effect の組、baseline.tsv
+- [x] 11. IO の正確な例外・ゼロコストの確認・互換の計測。テスト: exc_precise_io、zerocost/io_after_effect と io_after_effect_catch の組、
+      baseline.tsv
 - [ ] 12. 費用の計測 (bench-report.md とこのチケットの数値)、完了の処理
 
 ## 受け入れ条件
@@ -400,6 +401,14 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
   - 手順 8〜10 の全体の CI (`scripts/ci.sh`) が通る。ベンチの最適化後の Core と LLVM IR は手順 7 と比べて名前の付け替えを除き同じ。
     違いは `ExitCode` の宣言、`cirka_exit` の宣言の削除、array-sort/own.chs の捕まらない例外のフック (`$uncaught`。冷たい経路) だけ。
     ベンチのプログラムは `catch` を持たないので、包みと守りは動作の実行だけになる。
+- 手順 11 で確かめたこと (探査は docs/artifacts/feat0145/step11/、git 管理外):
+  - 差分テスト exc_precise_io: 後の文だけが要求する値の失敗より前に、前の動作の出力が出る (-O0・-O2。GHC と同じ)。
+  - ゼロコストの組 io_after_effect (効果の後で累積引数を更新する `IO` のループ。`catch` のないプログラム) と io_after_effect_catch
+    (`catch` のあるプログラムで、`IORef` への書き込みも境になる形) が、どちらも感嘆符のパターンで書いた版と -O2 で同じ費用になる
+    (累積引数の更新を投機的に評価する)。R1 の `catch` のあるプログラムの形はこれで確かめた。
+  - 互換の計測 (baseline.tsv を更新): jules_xref2 が module → pass。numrun013 は module → output (`minBound` の除算の `Overflow`。
+    FEAT-0147)、T10284 は module → name (`TypeError`。遅延した型エラーが要る)。arith011 (`Data.Ix`)・T18499 (`Numeric.Natural`) は
+    module のまま、T20291 (`CPP`)・StrictPats (`TypeApplications`) は extension のまま。GHC の testsuite の合格は 114。
 - 危険と未確定の点:
   - R1: 効果の境で IO の多いプログラム (cli-grep など) が遅くなりうる。`evaluated_params` と投機的な評価が抑えるはず。2 % を超えて遅く
     なったベンチは原因とともに記録し、呼ぶ関数の効果の前の正格性を使う改良を別のチケットにする。CirkaLang のベンチも測る。
