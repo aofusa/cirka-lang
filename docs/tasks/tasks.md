@@ -172,6 +172,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1030](features/FEAT-1030-static-object-alignment.md) | 静的なオブジェクトを、大きさを収める 2 の冪 (8〜64 バイト) に揃える | done | P1 | 1020, 0091 |
 | [FEAT-1031](features/FEAT-1031-unweighted-static-object-test.md) | `dup` / `drop` の静的なオブジェクトの検査 (RC 0) に分岐の重みを付けない | done | P1 | 1017, 0091 |
 | [FEAT-1032](features/FEAT-1032-unwinding-mode-cost.md) | アンワインドの様式の費用 (サンクの入口のフレーム、`invoke` と landing pad) を減らす | todo | P2 | 0040 |
+| [FEAT-1033](features/FEAT-1033-exception-code-size.md) | 例外を使うプログラムのコードを小さくする (ハンドラの中へのインライン化、例外の型ごとのコード) | todo | P2 | 0145, 1032 |
 
 
 ## aCHC
