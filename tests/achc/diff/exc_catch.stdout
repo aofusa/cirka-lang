@@ -1,0 +1,23 @@
+caught 1
+outer x
+some MyErr 3
+rethrown 5
+Left (MyErr 5)
+Right 6
+handled h
+other c
+myerr 7
+plain
+80
+passed on 0
+10
+Left "y"
+10
+Just (MyErr 11)
+Nothing
+Other "display"
+boom
+11
+mask_
+mapped 14
+went on: outer type

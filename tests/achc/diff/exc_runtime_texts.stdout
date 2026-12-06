@@ -1,0 +1,16 @@
+ArithException: divide by zero
+ArithException: divide by zero
+ArithException: Ratio has zero denominator
+RecSelError: No match in record selector fa
+RecConError: "Missing field in record construction fa\n"
+NoMethodError: "No instance nor default method for class operation op\n"
+PatternMatchFail
+PatternMatchFail (case)
+PatternMatchFail: "Non-exhaustive patterns in record update\n"
+ErrorCall: Prelude.head: empty list
+ErrorCall: plain
+ErrorCall: no stack
+ErrorCall: Prelude.undefined
+SomeException: divide by zero
+SomeException: shown whole
+not an ErrorCall: divide by zero

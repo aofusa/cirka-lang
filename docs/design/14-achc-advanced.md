@@ -127,8 +127,10 @@ GHC の `Control.Exception` を存在型 (§2.1) の上に置く。投げる・�
 | `No instance nor default method for class operation …` | `NoMethodError` |
 | ほか (`index out of bounds`・`Prelude.head: empty list` など) | `ErrorCall` (GHC の配列の範囲外も `ErrorCall`) |
 
-表は `show (cirkaSomeException m) == m` を保つ。そのため、捕まえたメッセージを表示しても投げ直しても (`catch` は選別に合わない例外を
-元の値のまま投げ直す)、今ランタイムが出すのと同じ文字列になる。捕まらなかったメッセージは今までどおりランタイムが表示するので、
+表の型の `show` は GHC 9.4 の文言になる: `PatternMatchFail`・`RecConError`・`NoMethodError` は GHC と同じく末尾に改行を持ち
+(ランタイムのメッセージは持たない。GHC はこれらの文言を `untangle` で作る)、ほかはメッセージそのもの (`tests/achc/diff/exc_runtime_texts.hs`
+で GHC と比べる)。`catch` は選別に合わない例外を元の値のまま投げ直すので、捕まらずに抜けたメッセージは今ランタイムが出すのと同じ
+文字列になる。捕まらなかったメッセージは今までどおりランタイムが表示するので、
 今ある失敗の表示は変わらない (変わるのは GHC 9.4 に合わせる `exitWith (ExitFailure 0)` と `do` の束縛の失敗の文言だけ:
 [09-libraries.md](09-libraries.md) §1.2)。文言で型を決めるので、利用者の `errorWithoutStackTrace "divide by zero"` は
 `DivideByZero` として捕まる (02 §10)。投げる所で `SomeException` を作る案 (すべての `error` とパターンの失敗に辞書と確保が要り、
@@ -192,14 +194,18 @@ mask f = f id                                                        -- 非同�
 `evaluate` の評価を前の出力とアクションの後に (`catch` のあるプログラムでは `IORef` などへの書き込みの後にも) 保つので、GHC の
 `seq#` に当たる別のプリミティブは要らない。GHC との差分テストは、`return ⊥` が評価されないことに頼らない。
 
-`Handler` は存在型 (`data Handler a = forall e. Exception e => Handler (e -> IO a)`)、`mask` 系は `RankNTypes`。非同期例外はないので、
+`Handler` は存在型 (`data Handler a = forall e. Exception e => Handler (e -> IO a)`)、`mask` 系は `RankNTypes`。今の型検査器は
+`forall` を持つ引数型に対して λ や多相の関数を検査できないので、`mask (\restore -> …)` は型エラー (E0601) になり、`mask_` と
+復元の関数を使わない形だけが使える (FEAT-0143 の `RankNTypes` で解消する)。非同期例外はないので、
 `bracket` などは `mask` のない GHC の定義と同じ順に動く。`Release` が投げた例外は元の例外に代わる (GHC の `bracket` と同じ)。
 `assert` は置かない (GHC の挙動が `-O` で変わる)。例外の中心を `Cirka.Base` の下の別のモジュール (`Cirka.Exception`) に置く案は、
 `Show`・`Eq` を使えず循環するので採らない (Prelude が `ioError`・`userError` を出し、フックはすべてのプログラムに要る)。
 
 **捕まらなかった例外** (ADR-132): `Cirka.Base.cirkaUncaught :: Exn -> IO Int` は GHC 9.4 の `topHandler` と同じく、`ExitCode` なら
 何も表示せずにそのコードを返し (`ExitFailure` の -127〜-1 は返らずにシグナルで終える。GHC 9.4 の `exitHelper`、05-runtime.md §7、
-BUG-0050)、ほかは `showsPrec 0 e ""` を表示して 1 を返す。脱糖器が `main` の包みの隣で `$uncaught : Any -> Int#`
+BUG-0050)、ほかは `showsPrec 0 e ""` を表示して 1 を返す。ランタイムはメッセージをフックに渡さないので (05-runtime.md §6.5)、
+フックは値をそのまま `SomeException` として読み、`cirkaSomeException` の表を通さない (表のコードは `catch` を使うプログラムにだけ
+入る)。脱糖器が `main` の包みの隣で `$uncaught : Any -> Int#`
 に包み、Core の `Program.uncaught_hook` に登録する (05-runtime.md §6.5)。`Main.main` を `catch` で包まないので、`catch` のない
 プログラムは中止の様式を保つ。フックの `show` が投げた例外はランタイムの書式で表示する (GHC はもう一度最上位の処理に通す: 02 §10)。
 

@@ -6,6 +6,7 @@
 module Cirka.Foreign.Marshal (module Cirka.Foreign.Marshal) where
 
 import Cirka.Base
+import Cirka.Prim (primCleanup)
 import Cirka.Foreign
 import Cirka.Foreign.Types
 import Data.Char (chr, ord)
@@ -59,12 +60,13 @@ cirkaFunElem _ = errorWithoutStackTrace "Foreign.Marshal: the element was evalua
 cirkaAllocaFor :: Storable a => a -> (Ptr a -> IO b) -> IO b
 cirkaAllocaFor x = allocaBytes (sizeOf x)
 
--- | The memory is freed when the action returns (exceptions are not
--- caught: an uncaught exception ends the program).
+-- | The memory is freed when the action returns, and when an exception
+-- leaves it (FEAT-0145; in a program that catches no exception, an
+-- uncaught one ends the program and the cleanup is left out).
 allocaBytes :: Int -> (Ptr a -> IO b) -> IO b
 allocaBytes n f = do
   p <- mallocBytes n
-  r <- f p
+  r <- primCleanup (f p) (\_ -> free p)
   free p
   return r
 

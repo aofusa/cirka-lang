@@ -920,7 +920,7 @@ x % y = reduce (x * signum y) (abs y)
 
 reduce :: Integral a => a -> a -> Ratio a
 reduce x y
-  | y == 0 = error "Ratio has zero denominator"
+  | y == 0 = errorWithoutStackTrace "Ratio has zero denominator"
   | otherwise = let d = gcd x y in (x `quot` d) :% (y `quot` d)
 
 numerator :: Ratio a -> a
@@ -2007,16 +2007,66 @@ instance Show NonTermination where
 
 instance Exception NonTermination
 
--- | The exception `x` as a `SomeException`. A message of the runtime is
--- an `ErrorCall` with the message.
+-- | The exception `x` as a `SomeException`. A message of the runtime
+-- becomes the exception GHC raises for the same failure
+-- (`cirkaRuntimeException`).
 cirkaSomeException :: Exn -> SomeException
 cirkaSomeException x
-  | primExnIsMessage x = toException (ErrorCall (primExnMessage x))
+  | primExnIsMessage x = cirkaRuntimeException (primExnMessage x)
   | otherwise = primExnValue x
+
+-- | The table of the runtime's messages (FEAT-0145, 14-achc-advanced.md
+-- §2.2): the message of a failure as the exception GHC raises for it,
+-- with GHC's text. GHC ends the texts of the pattern, record construction
+-- and missing method failures with a newline.
+cirkaRuntimeException :: [Char] -> SomeException
+cirkaRuntimeException m
+  | m == "divide by zero" = toException DivideByZero
+  | m == "Ratio has zero denominator" = toException RatioZeroDenominator
+  | m == "<<loop>>" = toException NonTermination
+  | cirkaPrefix "No match in record selector " m = toException (RecSelError m)
+  | cirkaInfix ": Missing field in record construction " m = toException (RecConError (m ++ "\n"))
+  | cirkaPrefix "No instance nor default method for class operation " m =
+      toException (NoMethodError (m ++ "\n"))
+  | cirkaPatternFailure m = toException (PatternMatchFail (m ++ "\n"))
+  | otherwise = case cirkaCallStack m of
+      Just (err, loc) -> toException (CirkaErrorCallAt err loc)
+      Nothing -> toException (ErrorCall m)
+
+-- | The messages of failed pattern matches: the desugarer's, and the
+-- located ones of record updates.
+cirkaPatternFailure :: [Char] -> Bool
+cirkaPatternFailure m =
+  m == "non-exhaustive patterns" || m == "irrefutable pattern failed"
+    || m == "irrefutable pattern" || cirkaInfix ": Non-exhaustive patterns in " m
+
+-- | A message with GHC's call stack lines (`cirkaErrorCalledAt`), split
+-- into the message and the lines.
+cirkaCallStack :: [Char] -> Maybe ([Char], [Char])
+cirkaCallStack = go []
+  where
+    marker = "\nCallStack (from HasCallStack):\n"
+    go _ [] = Nothing
+    go acc s@(c : cs)
+      | cirkaPrefix marker s = Just (reverse acc, drop 1 s)
+      | otherwise = go (c : acc) cs
+
+cirkaPrefix :: [Char] -> [Char] -> Bool
+cirkaPrefix [] _ = True
+cirkaPrefix _ [] = False
+cirkaPrefix (p : ps) (c : cs) = p == c && cirkaPrefix ps cs
+
+cirkaInfix :: [Char] -> [Char] -> Bool
+cirkaInfix p s = cirkaPrefix p s || case s of
+  [] -> False
+  (_ : cs) -> cirkaInfix p cs
 
 -- | GHC's top-level handler for an exception nothing caught: prints
 -- `<prog>: ` and `showsPrec 0 e ""` and returns the exit code. The
 -- desugarer makes it the program's uncaught-exception hook (`$uncaught`,
--- 05-runtime.md §6.5); the runtime reports its messages itself.
+-- 05-runtime.md §6.5). The runtime reports its messages itself and calls
+-- the hook only with raised values, which are all `SomeException`s
+-- (`throw`, `throwIO`): the hook reads the value without the table of
+-- `cirkaSomeException`, so a program that catches nothing has no table.
 cirkaUncaught :: Exn -> IO Int
-cirkaUncaught x = primReportError (showsPrec 0 (cirkaSomeException x) "") >> return 1
+cirkaUncaught x = primReportError (showsPrec 0 (primExnValue x :: SomeException) "") >> return 1

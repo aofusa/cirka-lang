@@ -1,0 +1,24 @@
+warning[W0613]: no explicit implementation for `op` in the instance `C Bool`
+  --> tests/achc/diff/exc_runtime_texts.hs:14:1
+   |
+14 | instance C Bool
+   | ^^^^^^^^^^^^^^^
+   = note: calling a missing method is a runtime error
+warning[W0617]: fields of `R` not initialised: `fa`
+  --> tests/achc/diff/exc_runtime_texts.hs:32:28
+   |
+32 |   r5 <- try (evaluate (fa (R {})))
+   |                            ^^^^
+   = note: using a missing field is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/exc_runtime_texts.hs:17:1
+   |
+17 | partial 0 = 1
+   | ^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/exc_runtime_texts.hs:38:55
+   |
+38 |   r8 <- try (evaluate (case (Nothing :: Maybe Int) of Just y -> y))
+   |                                                       ^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error

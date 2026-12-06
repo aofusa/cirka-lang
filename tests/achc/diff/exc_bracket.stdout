@@ -1,0 +1,32 @@
+acquire 1
+use 1
+release 1
+2
+acquire 2
+use 2
+release 2
+caught in use
+caught in release
+caught release wins
+in
+middle
+out
+body
+finalizer
+caught finally body
+fine
+finalizer 2
+quiet
+onException ran
+caught oe
+8
+error release 8
+caught boe
+release inner
+release outer
+caught nested
+1
+released after div
+arith: divide by zero
+released after error
+error: inside

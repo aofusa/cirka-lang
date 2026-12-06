@@ -60,8 +60,8 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
           thread_unwind (`cirka_thread_spawn` のスレッドで投げる。`cirka_call_1` の入口)、差分テストの exc_callback (qsort の比較から
           利用者の例外を `throwIO`。-O0 と -O2)。`core_uncaught_hook` は `; skip-backend: interp` のテストをネイティブだけで確かめ、
           aCHC の実行テストは `skip-backend: interp` のテストでも `.stderr` をネイティブの出力と比べる
-- [ ] 6. `Control.Exception` (ランタイムのメッセージの表、`alloca` などの後始末)。テスト: exc_catch・exc_bracket・exc_evaluate・
-      exc_runtime_texts
+- [x] 6. `Control.Exception` (ランタイムのメッセージの表、`alloca` などの後始末)。テスト: exc_catch・exc_bracket・exc_evaluate・
+      exc_runtime_texts・h5/exc_alloca
 - [ ] 7. `IOException` と `System.IO.Error` (記述子の関数の上のファイル・`Foreign.C.Error`・`ioError`/`fail` の `throwIO`・`do` の束縛の
       失敗の文言と位置・`Handle` の移動)。テスト: exc_io_error・exc_uncaught_user・exc_precise_throw、h2/file_error は変わらない
 - [ ] 8. 例外としての `ExitCode` (`exitWith (ExitFailure 0)` は GHC 9.4 の文言) とフックの `ExitCode`。テスト: exc_exit、h2/exit・
@@ -299,6 +299,35 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
     の 1 行 (`cirka_exit` などと同じく、prims.core の外部関数の宣言は使われなくても残る)、Core ではその外部関数の宣言と番号の付け替え
     だけ。array-sort の plain.hs は基準と同じく `Control.Monad.ST` がなくてビルドできない。GND を使うベンチはない。実行ファイルは
     ランタイムが変わったので比べない。
+- 手順 6 で確かめたこと (探査は docs/artifacts/feat0145/step6/、git 管理外):
+  - `Control.Exception` に `catch`・`catches`/`Handler`・`catchJust`・`handle`・`handleJust`・`try`・`tryJust`・`evaluate`・
+    `mapException`・`bracket`・`bracket_`・`bracketOnError`・`finally`・`onException`・`mask` 系・`interruptible`・`allowInterrupt`
+    を足した (14 §2.2 の定義)。`catch` は選別に合わない例外を元の値 (メッセージならメッセージのまま) で投げ直す。
+  - メッセージの表 (`cirkaRuntimeException`) の文言は GHC 9.4.7 と比べて決めた。`PatternMatchFail`・`RecConError`・`NoMethodError`
+    の `show` は GHC と同じく末尾に改行を持つので、計画の「表の `show` は元のメッセージに戻る」はこの 3 つでは成り立たない
+    (ADR-131 と 14 §2.2 を直した。`catch` が投げ直すのは元のメッセージなので、抜けたメッセージの表示は変わらない)。`Ratio` の
+    0 の分母は `errorWithoutStackTrace` にした (GHC の `RatioZeroDenominator` と同じく呼び出しの履歴を持たない)。
+  - フックは計画では `cirkaSomeException` を通すが、ランタイムとインタプリタはメッセージをフックに渡さないので、値をそのまま
+    `SomeException` として読むようにした (計画になかった)。表を通すと、`throwIO` などで値を投げて `catch` を使わないプログラムにも
+    表 (型ごとの `Show`・`toException` と文字列の比較) が入る。`achc_uncaught_hook_only_when_raising` が、フックの残るプログラムに
+    表の束縛がないことを確かめる (表を通すフックに戻すと失敗する)。
+  - `allocaBytes` (`alloca`・`with`・`withCString` などはこれを通る) は `primCleanup` で例外の経路でも `free` する。
+    tests/achc/run/h5/exc_alloca (ネイティブだけ。C の側が glibc の `mallinfo2` で mmap された量を読む) で、例外の後に 4 MiB の
+    確保が残らないことを確かめた。後始末を外すと `mapped after: 4198400` で失敗する。
+  - GHC との差分テスト exc_catch・exc_bracket・exc_evaluate・exc_runtime_texts は、GHC 9.4.7 の出力 (終了コード 0、標準エラーなし)
+    と aCHC の -O0・-O2 が一致する。exc_runtime_texts は、位置で始まる文言 (`RecConError`・`NoMethodError`・レコードの更新の
+    `PatternMatchFail`) を位置の後だけで比べる (位置の形は BUG-0005)。exc_catch に `mask (\restore -> …)` は入れていない:
+    `forall` を持つ引数型の位置に λ やランク 2 の注釈を持つ関数を渡すと E0601 になる (今の `RankNTypes` の制限。FEAT-0143 の
+    受け入れ条件に足し、02 §10 と 14 §2.2 に書いた)。
+  - tests/achc/desugar と tests/achc/mir の期待出力は変わらない。`cargo test --test achc` の 12 個が通る。
+  - ベンチのコード (step6/build_dumps.sh・compare_all.sh。手順 4〜5 の見直しの修正の後の fix3/dumps と比べる): CirkaLang の 14 本は
+    最適化した Core と LLVM IR がバイトごとに一致し、aCHC の 10 本は名前の付け替えを除いて一致する (どのベンチも値を投げず、
+    `catch` を使わない)。array-sort の plain.hs は基準と同じくビルドできない。
+  - `catch` の費用 (step6/cost/): binary-trees・n-body・fannkuch-redux の `plain.hs` の `main` を `catch` で包むと (アンワインドの
+    様式になる)、命令数 (callgrind、小さな入力) が +1.2%・+0.9%・+2.0%、`.text` が約 2 倍 (118→235 KB など)、アンワインドの表が
+    約 10 倍になる。時間はホストが混んでいて測れなかった (同じ実行ファイルの σ が平均の 16 % に達した)。大きさの原因は
+    アンワインドの様式ではなく、ハンドラの中への表示の経路のインライン化と例外の型ごとのコードなので、FEAT-1033 に起票した。
+    時間の費用は手順 12 で測り、bench-report.md に記録する。
 - 危険と未確定の点:
   - R1: 効果の境で IO の多いプログラム (cli-grep など) が遅くなりうる。`evaluated_params` と投機的な評価が抑えるはず。2 % を超えて遅く
     なったベンチは原因とともに記録し、呼ぶ関数の効果の前の正格性を使う改良を別のチケットにする。CirkaLang のベンチも測る。
