@@ -23,8 +23,18 @@
 //! for a constructor of the same size (Perceus), would be freed instead.
 //! A strict boxed field is evaluated where the constructor would have
 //! evaluated it (a `let!` before the tuple).
+//!
+//! A product of one field (the box `Lazy a` of the result of an IO action,
+//! BUG-0048) needs no tuple when every return gives the field a value: the
+//! branches give the field itself to a strict `let`
+//! (`let! x = case c of … -> a … in e`), which then evaluates nothing the
+//! lazy field left alone. A value is a literal, a constructor, a lambda,
+//! or a variable that a `let!`, a case binder or a strict or unboxed field
+//! binds on the way to the return (or the field is strict or unboxed
+//! itself). Otherwise the field travels in `UTup1`, which MIR passes to
+//! the join block as it is (a thunk stays one).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crate::cpr::{ensure_utup, is_utup, utup_name};
 use crate::expr::*;
@@ -112,9 +122,9 @@ impl Joiner<'_> {
 
     /// Whether `case r as cb of alts` (with `r` bound to `s` first, if
     /// given) takes apart a product that every return of `r` builds: `ty`
-    /// is a data type with one constructor of at least two fields, `alts`
-    /// that constructor alone, the value itself is not used, and `r` has
-    /// at least two returns, each building the constructor (or diverging).
+    /// is a data type with one constructor, `alts` that constructor alone,
+    /// the value itself is not used, and `r` has at least two returns, each
+    /// building the constructor (or diverging).
     fn joinable(&self, ty: &Type, r: &Expr, cb: &Binder, alts: &[Alt], s: Option<u32>) -> bool {
         let [
             Alt {
@@ -134,7 +144,7 @@ impl Joiner<'_> {
             || dd.ctors.len() != 1
             || dd.ctors[0].name != *k
             || dd.params.len() != ts.len()
-            || xs.len() < 2
+            || xs.is_empty()
         {
             return false;
         }
@@ -143,6 +153,50 @@ impl Joiner<'_> {
         }
         let mut n = 0;
         returns(r, k, &mut n) && n >= 2
+    }
+
+    /// Whether every return of `r` (each a constructor of one field, or a
+    /// panic) gives the field a value: a literal, constructor or lambda,
+    /// or a variable in `ev` (bound by a `let!`, a case binder, or a strict
+    /// or unboxed field on the way; binders are unique).
+    fn evaluated_returns(&self, r: &Expr, ev: &mut HashSet<u32>) -> bool {
+        fn value(a: &Expr, ev: &HashSet<u32>) -> bool {
+            match a {
+                Expr::Lit(_) | Expr::Con(..) | Expr::Lam(..) => true,
+                Expr::Var(x) => ev.contains(&x.id),
+                Expr::Cast(x, _) => value(x, ev),
+                _ => false,
+            }
+        }
+        match r {
+            Expr::Con(_, _, args) => args.len() == 1 && value(&args[0], ev),
+            Expr::Panic(..) => true,
+            Expr::Let(_, b) => self.evaluated_returns(b, ev),
+            Expr::LetStrict(x, _, b) => {
+                ev.insert(x.id.id);
+                self.evaluated_returns(b, ev)
+            }
+            Expr::Case(_, cb, _, alts) => {
+                ev.insert(cb.id.id);
+                alts.iter().all(|a| {
+                    if let AltCon::Con(c, fs) = &a.con
+                        && let Some((d, i)) = self.p.ctor(c)
+                    {
+                        let k = &d.ctors[i];
+                        for (j, f) in fs.iter().enumerate() {
+                            if d.newtype
+                                || f.ty.is_unboxed()
+                                || k.strict.get(j).copied().unwrap_or(false)
+                            {
+                                ev.insert(f.id.id);
+                            }
+                        }
+                    }
+                    self.evaluated_returns(&a.rhs, ev)
+                })
+            }
+            _ => false,
+        }
     }
 
     /// `case r' of UTup<n> xs -> body` for `case r as cb of K xs -> body`,
@@ -157,12 +211,24 @@ impl Joiner<'_> {
             unreachable!("checked by `joinable`")
         };
         let n = xs.len();
-        let ut = Type::Con(utup_name(n), xs.iter().map(|x| x.ty.clone()).collect());
         let strict = self
             .p
             .ctor(&k)
             .map(|(d, i)| d.ctors[i].strict.clone())
             .unwrap_or_default();
+        if n == 1
+            && (strict.first().copied().unwrap_or(false)
+                || xs[0].ty.is_unboxed()
+                || self.evaluated_returns(&r, &mut HashSet::new()))
+        {
+            // let! x = r' in rhs, the returns of r' giving the field.
+            let mut xs = xs;
+            let x = xs.pop().expect("one field");
+            let r2 = field(r, &x.ty);
+            self.count += 1;
+            return Expr::LetStrict(x, Box::new(r2), Box::new(rhs));
+        }
+        let ut = Type::Con(utup_name(n), xs.iter().map(|x| x.ty.clone()).collect());
         let f = Fields {
             xs: &xs,
             strict: &strict,
@@ -228,6 +294,29 @@ impl Joiner<'_> {
             }
             _ => unreachable!("a return that does not build the constructor (`joinable`)"),
         }
+    }
+}
+
+/// `e` (whose returns build a constructor of one field or diverge) with
+/// each return replaced by the field, of type `t`.
+fn field(e: Expr, t: &Type) -> Expr {
+    match e {
+        Expr::Con(_, _, args) => args.into_iter().next().expect("one field"),
+        Expr::Panic(m, _) => Expr::Panic(m, t.clone()),
+        Expr::Let(b, body) => Expr::Let(b, Box::new(field(*body, t))),
+        Expr::LetStrict(x, r, body) => Expr::LetStrict(x, r, Box::new(field(*body, t))),
+        Expr::Case(s, b, _, alts) => Expr::Case(
+            s,
+            b,
+            t.clone(),
+            alts.into_iter()
+                .map(|a| Alt {
+                    con: a.con,
+                    rhs: field(a.rhs, t),
+                })
+                .collect(),
+        ),
+        _ => unreachable!("a return that does not build the constructor (`joinable`)"),
     }
 }
 

@@ -3700,3 +3700,101 @@ fn statics_bind_constant_constructors_to_globals() {
     assert_eq!(body("k"), "(con Box (Int) $static4)", "{all}");
     assert_eq!(body("$static4"), "(con I# () 7)", "{all}");
 }
+
+fn nested_boxes(n: usize) -> String {
+    let mut body = String::new();
+    for i in 0..n {
+        body.push_str(&format!("(case x{i} (y{i} Int) Int# ((I# m{i}) "));
+    }
+    let mut sum = "0".to_string();
+    for i in 0..n {
+        sum = format!("(prim add m{i} {sum})");
+    }
+    body.push_str(&sum);
+    body.push_str(&")".repeat(2 * n));
+    for i in (0..n).rev() {
+        body = format!(
+            "(case (case c{i} (d{i} Int#) (Box Int)
+                     (0 (con Box (Int) (g c{i})))
+                     (_ (con Box (Int) (g 7))))
+               (s{i} (Box Int)) Int#
+               ((Box x{i}) {body}))"
+        );
+    }
+    let params: String = (0..n).map(|i| format!("(c{i} Int#) ")).collect();
+    let tys = "Int# ".repeat(n);
+    let args = "1 ".repeat(n);
+    format!(
+        "{PRELUDE}(data Box (a) (Box a))
+         (def g (-> Int# Int)
+           (lam ((x Int#))
+             (case x (d Int#) Int (0 (con I# () 0)) (_ (g (prim sub x 1))))))
+         (def f (-> {tys}Int#) (lam ({params}) {body}))
+         (def main Int# (f {args}))"
+    )
+}
+
+#[test]
+fn case_of_case_copies_of_known_returns_are_bounded() {
+    // Fourteen nested `case (case c of 0 -> Box t; _ -> Box u) of Box x ->
+    // …` whose fields are thunks (no join): every inner return builds the
+    // box, so case-of-case may push the outer alternative into both, but
+    // copying the rest at every level makes 2^14 copies, and so does
+    // copying small rests that are copied again inside (BUG-0048). `f`,
+    // called twice, stays a function of its own.
+    let src = nested_boxes(14).replace(
+        "(def main Int# (f 1 1 1 1 1 1 1 1 1 1 1 1 1 1 ))",
+        "(def main Int# (prim add (f 1 1 1 1 1 1 1 1 1 1 1 1 1 1 ) (f 0 0 0 0 0 0 0 0 0 0 0 0 0 0 )))",
+    );
+    assert!(src.contains("(prim add (f 1"), "{src}");
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    let st = opt::optimize_with_stats(&mut p).unwrap();
+    // Each round may copy within its budget; unbounded, 2^14 copies of
+    // the innermost hundred nodes.
+    let total: usize = p.binds.iter().map(|b| opt::size(&b.expr)).sum();
+    assert!(total < 20_000, "{total} nodes");
+    // About 2^14 cases taken apart without the bounds.
+    assert!(st.known_case < 5_000, "{st:?}");
+}
+
+#[test]
+fn join_passes_one_field() {
+    // A product of one lazy field that both branches build from a value
+    // (a strict `let` and a constructor) reaches the case as the field
+    // itself (BUG-0048: the box of an IO result); with a thunk in a field
+    // it travels in `UTup1`, not evaluated.
+    let src = format!(
+        "{PRELUDE}(data Box (a) (Box a))
+         (def h (-> Int# Int) (lam ((x Int#)) (con I# () x)))
+         (def f (-> Int# Int# Int)
+           (lam ((c Int#) (y Int#))
+             (case (case c (d Int#) (Box Int)
+                     (0 (let! (r Int (h y)) (con Box (Int) r)))
+                     (_ (con Box (Int) (con I# () 3))))
+               (s (Box Int)) Int
+               ((Box v) v))))
+         (def k (-> Int# Int# Int)
+           (lam ((c Int#) (y Int#))
+             (case (case c (d Int#) (Box Int)
+                     (0 (con Box (Int) (h y)))
+                     (_ (con Box (Int) (con I# () 3))))
+               (s (Box Int)) Int
+               ((Box v) v))))
+         (def main Int# (case (f 0 1) (z Int) Int# ((I# n) (case (k 0 n) (w Int) Int# ((I# m) m)))))"
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    let mut next = p.max_id() + 1;
+    assert_eq!(join::product_joins(&mut p, &mut next), 2);
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    let f = print::print_expr(&p.bind("f").unwrap().expr);
+    assert!(!f.contains("con Box"), "{f}");
+    assert!(f.contains("(let! (v"), "{f}");
+    let k = print::print_expr(&p.bind("k").unwrap().expr);
+    assert!(!k.contains("con Box"), "{k}");
+    assert!(k.contains("(con UTup1 (Int) (h y))"), "{k}");
+    assert!(k.contains("((UTup1 v) v)"), "{k}");
+    assert!(p.data("UTup1").is_some(), "{all}");
+}

@@ -37,6 +37,16 @@ const MAX_SPEC_ROUNDS: usize = 8;
 /// Top-level functions at most this big (in expression nodes) are inlined
 /// at every call site; bigger ones only when called exactly once.
 pub const INLINE_SIZE: usize = 60;
+/// Case-of-case on inner alternatives that build known constructors may
+/// copy the outer alternatives at most this much (in expression nodes)
+/// beyond one copy each.
+const KNOWN_COPIES: usize = 4 * INLINE_SIZE;
+/// What those copies may add up to in one binding in one simplifier
+/// round: a copy is made before the cases inside it are simplified, and
+/// each of them may be copied again (nested binds after an `either`
+/// would double the work at every level, BUG-0048). Every round may copy
+/// this much again.
+const CASE_COPY_BUDGET: usize = KNOWN_COPIES;
 
 /// Counts of the transformations performed (for tests and measurements).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -324,6 +334,7 @@ fn simplify_rounds(p: &mut Program, st: &mut Stats, next: &mut u32) -> Result<()
                 next: *next,
                 changed: false,
                 st: Stats::default(),
+                copies: 0,
             };
             let new = s.expr(old.clone());
             *next = s.next;
@@ -1373,6 +1384,9 @@ struct Simp<'a> {
     next: u32,
     changed: bool,
     st: Stats,
+    /// The size of the copies case-of-case made in this round
+    /// ([`CASE_COPY_BUDGET`]).
+    copies: usize,
 }
 
 /// The rest of a binding sequence being built by case-of-known-constructor.
@@ -2283,6 +2297,15 @@ impl Simp<'_> {
         // point with its fields (FEAT-1009), so a copy of `alts` in each of
         // them saves no allocation.
         let tuple = matches!(alts, [Alt { con: AltCon::Con(c, _), .. }] if crate::cpr::is_utup(c));
+        // Each copy reduces, but an outer alternative that several inner
+        // returns select is copied for each: the rest of a `do` block after
+        // an `either` whose branches both end in the box of an IO result
+        // (BUG-0048). Unbounded, nested binds copy the rest exponentially;
+        // a product join passes an evaluated field instead (`join.rs`).
+        let known = known && {
+            let c = known_copies(alts, alts2);
+            c <= KNOWN_COPIES && self.copies + c <= CASE_COPY_BUDGET
+        };
         (known && !tuple) || small || (!tuple && self.few_copies(alts, alts2))
     }
 
@@ -2462,6 +2485,7 @@ impl Simp<'_> {
                 // case (case s2 of p -> e) of alts  ⇒  case s2 of p -> case e of alts
                 self.hit();
                 self.st.known_case += 1;
+                self.copies += known_copies(&alts, &alts2);
                 let n = alts2.len();
                 let outer = Expr::Case(Box::new(Expr::Lit(Lit::Unit)), b, res.clone(), alts);
                 let alts2 = alts2
@@ -2729,6 +2753,43 @@ impl Simp<'_> {
 /// expression is returned.
 /// Whether `e` ends in one constructor application (after lets), so a
 /// strict binding of it becomes a known constructor once floated in.
+/// The size the copies of the outer alternatives `alts` add beyond one
+/// each when case-of-case pushes them into the inner alternatives `alts2`,
+/// whose returns are constructors (under lets), literals or panics: each
+/// return selects one alternative (a panic none, as does a return that no
+/// alternative matches: the copy fails).
+fn known_copies(alts: &[Alt], alts2: &[Alt]) -> usize {
+    fn tail(e: &Expr) -> &Expr {
+        match e {
+            Expr::Let(_, b) | Expr::LetStrict(_, _, b) => tail(b),
+            e => e,
+        }
+    }
+    let default = alts.iter().position(|a| a.con == AltCon::Default);
+    let mut copies = vec![0usize; alts.len()];
+    for a in alts2 {
+        let pick = match tail(&a.rhs) {
+            Expr::Con(c, _, _) => alts
+                .iter()
+                .position(|o| matches!(&o.con, AltCon::Con(k, _) if k == c))
+                .or(default),
+            Expr::Lit(Lit::Int(n)) => alts
+                .iter()
+                .position(|o| o.con == AltCon::Int(*n))
+                .or(default),
+            Expr::Panic(..) => None,
+            _ => default,
+        };
+        if let Some(i) = pick {
+            copies[i] += 1;
+        }
+    }
+    alts.iter()
+        .zip(copies)
+        .map(|(a, n)| n.saturating_sub(1) * size(&a.rhs))
+        .sum()
+}
+
 fn single_con_tail(e: &Expr) -> bool {
     match e {
         Expr::Con(..) => true,

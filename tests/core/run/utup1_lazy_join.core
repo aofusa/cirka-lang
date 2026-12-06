@@ -1,0 +1,52 @@
+; BUG-0048: a case takes apart a tuple or box of one lazy field that
+; branches build (the result of an IO action). MIR gives the field of
+; `UTup1` to the join block as it is, and the join pass turns the box into
+; `UTup1`: a thunk that panics when evaluated is passed along and never
+; evaluated.
+(data Int () (I# Int#))
+(data Box (a) (Box a))
+(data UTup1 (a) (UTup1 a))
+(extern cirka_write_i64 (Int#) Unit#)
+(extern cirka_write_char (Int#) Unit#)
+
+(def boom (-> Int# Int)
+  (lam ((n Int#)) (panic "forced" Int)))
+
+(def pick (-> Int# Int#)
+  (lam ((i Int#))
+    (case (case (prim rem i 3) (k Int#) (UTup1 Int)
+            (0 (con UTup1 (Int) (boom i)))
+            (1 (con UTup1 (Int) (con I# () (prim mul i 10))))
+            (_ (con UTup1 (Int) (boom (prim add i 1)))))
+          (j (UTup1 Int)) Int#
+      ((UTup1 x) (case (prim rem i 3) (m Int#) Int#
+                   (1 (case x (s Int) Int# ((I# v) v)))
+                   (_ (prim sub 0 i)))))))
+
+(def pick_box (-> Int# Int#)
+  (lam ((i Int#))
+    (case (case (prim rem i 3) (k Int#) (Box Int)
+            (0 (con Box (Int) (boom i)))
+            (1 (con Box (Int) (con I# () (prim mul i 10))))
+            (_ (con Box (Int) (boom (prim add i 1)))))
+          (j (Box Int)) Int#
+      ((Box x) (case (prim rem i 3) (m Int#) Int#
+                 (1 (case x (s Int) Int# ((I# v) v)))
+                 (_ (prim sub 0 i)))))))
+
+(def go (-> Int# Int# Int#)
+  (lam ((i Int#) (acc Int#))
+    (case (prim lt i 6) (k Int#) Int#
+      (0 acc)
+      (_ (let! (v Int# (pick i))
+           (let! (b Int# (pick_box i))
+             (let! (u Unit# (extern cirka_write_i64 v))
+               (let! (w Unit# (extern cirka_write_char 32))
+                 (let! (u2 Unit# (extern cirka_write_i64 b))
+                   (let! (w2 Unit# (extern cirka_write_char 10))
+                     (go (prim add i 1) (prim add acc (prim add v b)))))))))))))
+
+(def main Int#
+  (let! (a Unit# (extern cirka_write_i64 (go 0 0)))
+    (let! (b Unit# (extern cirka_write_char 10))
+      0)))
