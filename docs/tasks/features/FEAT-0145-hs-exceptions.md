@@ -1,6 +1,6 @@
 # FEAT-0145: Control.Exception と例外の経路の Release (aCHC)
 
-- 状態: in-progress
+- 状態: done
 - トラック: aCHC
 - マイルストーン: H5 高度な型システム (CirkaLang v0.0.4 の後)
 - 優先度: P1
@@ -72,16 +72,16 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
 - [x] 10. 後で消費する値の守りと W0305。テスト: raii_exception (守り)・raii_exception_uncaught・w0305・水準ごとのテスト
 - [x] 11. IO の正確な例外・ゼロコストの確認・互換の計測。テスト: exc_precise_io、zerocost/io_after_effect と io_after_effect_catch の組、
       baseline.tsv
-- [ ] 12. 費用の計測 (bench-report.md とこのチケットの数値)、完了の処理
+- [x] 12. 費用の計測 (bench-report.md とこのチケットの数値)、完了の処理
 
 ## 受け入れ条件
 
-- [ ] `catch`・`bracket`・`finally`・`try`・`evaluate`・`throwIO` の実行テストと GHC との差分テスト
-- [ ] `.chs` の `Release` が例外の経路で実行されることを出力で確認、例外の経路でもリーク 0
-- [ ] W0305 の診断テスト
-- [ ] 互換の計測を更新 (`Control.Exception` を使うプログラム)
-- [ ] `catch` を使わないプログラムは中止の様式のままで、今ある実行テストの標準エラー出力・終了コードが変わらない
-- [ ] テストを追加し `scripts/ci.sh` が通る
+- [x] `catch`・`bracket`・`finally`・`try`・`evaluate`・`throwIO` の実行テストと GHC との差分テスト
+- [x] `.chs` の `Release` が例外の経路で実行されることを出力で確認、例外の経路でもリーク 0
+- [x] W0305 の診断テスト
+- [x] 互換の計測を更新 (`Control.Exception` を使うプログラム)
+- [x] `catch` を使わないプログラムは中止の様式のままで、今ある実行テストの標準エラー出力・終了コードが変わらない
+- [x] テストを追加し `scripts/ci.sh` が通る
 
 ## メモ
 
@@ -409,6 +409,16 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
   - 互換の計測 (baseline.tsv を更新): jules_xref2 が module → pass。numrun013 は module → output (`minBound` の除算の `Overflow`。
     FEAT-0147)、T10284 は module → name (`TypeError`。遅延した型エラーが要る)。arith011 (`Data.Ix`)・T18499 (`Numeric.Natural`) は
     module のまま、T20291 (`CPP`)・StrictPats (`TypeApplications`) は extension のまま。GHC の testsuite の合格は 114。
+- 手順 12 で確かめたこと (探査は docs/artifacts/feat0145/step12/、git 管理外。数値は bench-report.md の FEAT-0145 の節):
+  - FEAT-0145 の前 (e8d2508) と今のコンパイラで作ったベンチの 24 本 (http-server を除く): 命令数の差は 22 本で ±0.004% 以内。
+    session の 2 本 (スレッド) は同じ実行ファイルでも実行ごとに数 % 揺れ (3 回ずつ測った)、前後の差はその中に収まる。aCHC の 9 本の
+    時間は 0.82〜1.04 倍 (ホストの書き込みの負荷で σ が平均の 1〜16%。命令数が同じなので揺れ)。R1 はベンチ全体でも起こらなかった。
+  - `catch` の費用 (手順 6 の 3 本を今のコンパイラで作り直した): 命令数 +1.2%・+0.9%・+2.0% (手順 6 と同じ)、時間は揺れの中
+    (中央値で 0.98・1.02・0.96 倍)、実行ファイルは +15〜16% (FEAT-1033)。
+  - 手順 11 で足したテスト (exc_precise_io・ゼロコストの組) は CI と同じ試験で通る。手順 8〜10 の全体の CI の後、コンパイラと
+    ライブラリは変わっていない。
+  - 後に残したもの: 構造的な `Drop`・`Release` (FEAT-0129)、`Int` の除算の `Overflow` (FEAT-0147)、`System.IO` のハンドル
+    (FEAT-0148)、例外の制限 (FEAT-0149)、`catch` のあるプログラムの大きさ (FEAT-1033)。
 - 危険と未確定の点:
   - R1: 効果の境で IO の多いプログラム (cli-grep など) が遅くなりうる。`evaluated_params` と投機的な評価が抑えるはず。2 % を超えて遅く
     なったベンチは原因とともに記録し、呼ぶ関数の効果の前の正格性を使う改良を別のチケットにする。CirkaLang のベンチも測る。
