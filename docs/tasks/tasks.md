@@ -409,7 +409,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0045](bugs/BUG-0045-mir-text-operator-names.md) | 演算子の名前を持つ関数・構築子の MIR のテキストが読み戻せない | done | minor | FEAT-0014 |
 | [BUG-0046](bugs/BUG-0046-lazy-con-unboxed-field.md) | 遅延束縛の構築子の unboxed フィールドが、`!` がないと束縛の時点で計算される | done | minor | BUG-0014 |
 | [BUG-0047](bugs/BUG-0047-lint-lambda-bottom.md) | Core Lint が、本体の発散するラムダを含む式を発散とみなし、その枝の線形性を検査しない | done | minor | FEAT-0030 |
-| [BUG-0048](bugs/BUG-0048-io-results-forced.md) | IO の結果と `IORef` の中身が、アクションを実行した時点で WHNF に評価される (`return ⊥ >>= k` が失敗する) | todo | major | FEAT-0145, FEAT-0057 |
+| [BUG-0048](bugs/BUG-0048-io-results-forced.md) | IO の結果と `IORef` の中身が、アクションを実行した時点で WHNF に評価される (`return ⊥ >>= k` が失敗する) | in-progress | major | FEAT-0145, FEAT-0057 |
 | [BUG-0049](bugs/BUG-0049-gnd-superclasses.md) | newtype の導出したインスタンス (GND) が表現型のスーパークラスの辞書を使う (`Exception` の文脈の `show` が表現型のもの) | done | major | FEAT-0118, FEAT-0145 |
 | [BUG-0050](bugs/BUG-0050-exit-code-range.md) | 0〜255 の外の終了コードが成功 (0) などになり、インタプリタとネイティブで違う (aCHC の `exitWith` の負のコードがシグナルで終わらない) | done | major | FEAT-0145, FEAT-0040 |
 

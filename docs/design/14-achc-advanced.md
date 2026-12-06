@@ -183,16 +183,15 @@ catch act h = primCatch act (\x -> case fromException (cirkaSomeException x) of
 onException io what = primCatch io (\x -> what >> primRaiseIO x)
 bracket before after thing = do { a <- before; r <- thing a `onException` after a; _ <- after a; return r }
 finally a sequel = do { r <- a `onException` sequel; _ <- sequel; return r }
-try a = catch (fmap Right a) (return . Left)                         -- try (return ⊥) は Left (下)
+try a = catch (fmap Right a) (return . Left)                         -- try (return ⊥) は Right ⊥ (下)
 evaluate = primEvaluate                                              -- let! x
 mask f = f id                                                        -- 非同期例外がない
 ```
 
-**`try` と `evaluate`**: aCHC の IO のアクションの結果は、アクションを実行したときに WHNF まで評価される (BUG-0048、02 §10)。
-そのため `return x` も `x` を評価し、`evaluate x` と同じ動作になる。`try (return ⊥)` は GHC では `Right ⊥` だが、aCHC では
-`fmap Right` の中の束縛で `⊥` が評価されて捕まり、`Left` になる。`evaluate` は `let!` のままでよい。効果の境 (06-ir.md §1.8) が
+**`try` と `evaluate`**: IO のアクションの結果は GHC と同じく遅延で、`return x` は `x` を評価しない (06-ir.md §1.6 の IO の結果の箱、
+BUG-0048)。`try (return ⊥)` は `Right ⊥` になる。`evaluate x` は `x` を `let!` で評価してから箱に入れる。効果の境 (06-ir.md §1.8) が
 `evaluate` の評価を前の出力とアクションの後に (`catch` のあるプログラムでは `IORef` などへの書き込みの後にも) 保つので、GHC の
-`seq#` に当たる別のプリミティブは要らない。GHC との差分テストは、`return ⊥` が評価されないことに頼らない。
+`seq#` に当たる別のプリミティブは要らない。
 
 `Handler` は存在型 (`data Handler a = forall e. Exception e => Handler (e -> IO a)`)、`mask` 系は `RankNTypes`。今の型検査器は
 `forall` を持つ引数型に対して λ や多相の関数を検査できないので、`mask (\restore -> …)` は型エラー (E0601) になり、`mask_` と
