@@ -2173,7 +2173,7 @@ impl Interp<'_> {
         Some(match name {
             "cirka_errno" => Ok(Val::I(self.errno)),
             "cirka_strerror" => {
-                let t = strerror(a[0].int()).as_bytes().to_vec();
+                let t = strerror(a[0].int()).into_bytes();
                 Ok(self.bytes_from(t))
             }
             "cirka_fs_open" => (|| {
@@ -2338,26 +2338,18 @@ impl Interp<'_> {
     }
 }
 
+/// The runtime's table of error texts (`cirka_strerror`): one file for both.
+#[path = "../../cirka-runtime/src/errno_text.rs"]
+mod errno_text;
+
 /// The runtime's text for an error number (`cirka_strerror`).
-fn strerror(e: i64) -> &'static str {
-    match e {
-        1 => "Operation not permitted",
-        2 => "No such file or directory",
-        5 => "Input/output error",
-        9 => "Bad file descriptor",
-        12 => "Cannot allocate memory",
-        13 => "Permission denied",
-        17 => "File exists",
-        20 => "Not a directory",
-        21 => "Is a directory",
-        22 => "Invalid argument",
-        24 => "Too many open files",
-        27 => "File too large",
-        28 => "No space left on device",
-        30 => "Read-only file system",
-        32 => "Broken pipe",
-        36 => "File name too long",
-        _ => "Unknown error",
+fn strerror(e: i64) -> String {
+    match usize::try_from(e)
+        .ok()
+        .and_then(|i| errno_text::ERRNO_TEXT.get(i))
+    {
+        Some(t) if !t.is_empty() => (*t).to_string(),
+        _ => format!("Unknown error {e}"),
     }
 }
 

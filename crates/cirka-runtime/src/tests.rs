@@ -825,3 +825,29 @@ fn copy_bytes_stays_inside_both_sides() {
         sys::munmap(d as *mut c_void, 2 * PAGE);
     }
 }
+
+/// `cirka_strerror` gives glibc's text in the C locale (the same as the C
+/// library's `strerror` in this process, which sets no locale) for every
+/// error number of Linux, and `Unknown error N` for the others (FEAT-0145:
+/// GHC prints these texts in `IOError`s).
+#[test]
+fn strerror_is_glibc_text() {
+    let _g = crate::test_lock();
+    let text = |e: i64| unsafe {
+        let o = crate::stdio::cirka_strerror(e);
+        let t = String::from_utf8(crate::io::bytes_of(o).to_vec()).unwrap();
+        cirka_drop(o);
+        t
+    };
+    for e in 0..=140i64 {
+        let libc = std::io::Error::from_raw_os_error(e as i32).to_string();
+        let libc = libc
+            .strip_suffix(&format!(" (os error {e})"))
+            .unwrap()
+            .to_string();
+        assert_eq!(text(e), libc, "errno {e}");
+    }
+    assert_eq!(text(-1), "Unknown error -1");
+    assert_eq!(text(i64::MIN), format!("Unknown error {}", i64::MIN));
+    assert_eq!(text(1_000_000), "Unknown error 1000000");
+}

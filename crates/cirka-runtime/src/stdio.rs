@@ -250,45 +250,46 @@ pub extern "C" fn cirka_fd_close(fd: i64) -> i64 {
     if r < 0 { -i64::from(errno()) } else { 0 }
 }
 
-/// A description of an error number (the same text everywhere, not the
-/// C library's localized one).
+/// A description of an error number: glibc's text in the C locale, from a
+/// fixed table (`errno_text`, shared with the MIR interpreter), so the
+/// same everywhere whatever the locale; `Unknown error N` without one.
 #[unsafe(no_mangle)]
 pub extern "C" fn cirka_strerror(e: i64) -> Obj {
-    let text: &[u8] = match e {
-        1 => b"Operation not permitted",
-        2 => b"No such file or directory",
-        4 => b"Interrupted system call",
-        5 => b"Input/output error",
-        9 => b"Bad file descriptor",
-        11 => b"Resource temporarily unavailable",
-        12 => b"Cannot allocate memory",
-        13 => b"Permission denied",
-        17 => b"File exists",
-        20 => b"Not a directory",
-        21 => b"Is a directory",
-        22 => b"Invalid argument",
-        24 => b"Too many open files",
-        27 => b"File too large",
-        28 => b"No space left on device",
-        30 => b"Read-only file system",
-        32 => b"Broken pipe",
-        36 => b"File name too long",
-        88 => b"Socket operation on non-socket",
-        97 => b"Address family not supported by protocol",
-        98 => b"Address already in use",
-        99 => b"Cannot assign requested address",
-        101 => b"Network is unreachable",
-        103 => b"Software caused connection abort",
-        104 => b"Connection reset by peer",
-        107 => b"Transport endpoint is not connected",
-        110 => b"Connection timed out",
-        111 => b"Connection refused",
-        113 => b"No route to host",
-        115 => b"Operation now in progress",
-        _ => b"Unknown error",
-    };
+    let known = usize::try_from(e)
+        .ok()
+        .and_then(|i| crate::errno_text::ERRNO_TEXT.get(i))
+        .filter(|t| !t.is_empty());
+    if let Some(t) = known {
+        // SAFETY: a valid slice.
+        return unsafe { crate::cirka_bytes_from(t.as_ptr(), t.len()) };
+    }
+    // `Unknown error N`, with N in decimal (glibc's text).
+    let mut buf = [0u8; 40];
+    let prefix = b"Unknown error ";
+    buf[..prefix.len()].copy_from_slice(prefix);
+    let mut n = prefix.len();
+    if e < 0 {
+        buf[n] = b'-';
+        n += 1;
+    }
+    let mut digits = [0u8; 20];
+    let mut k = 0;
+    let mut v = e.unsigned_abs();
+    loop {
+        digits[k] = b'0' + (v % 10) as u8;
+        k += 1;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    while k > 0 {
+        k -= 1;
+        buf[n] = digits[k];
+        n += 1;
+    }
     // SAFETY: a valid slice.
-    unsafe { crate::cirka_bytes_from(text.as_ptr(), text.len()) }
+    unsafe { crate::cirka_bytes_from(buf.as_ptr(), n) }
 }
 
 /// Whether stdin has no more bytes.

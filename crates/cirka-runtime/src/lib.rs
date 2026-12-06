@@ -22,6 +22,7 @@ pub mod bytes;
 pub mod callback;
 pub mod cycles;
 pub mod debug;
+pub mod errno_text;
 pub mod evloop;
 pub mod exception;
 pub mod fs;
