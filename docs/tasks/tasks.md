@@ -216,6 +216,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0126](features/FEAT-0126-hs-cycles.md) | 循環の検出と局所回収器 | done | P2 | 0112 |
 | [FEAT-0127](features/FEAT-0127-hs-regions.md) | リージョン (aCHC) | done | P2 | 0124, 0049 |
 | [FEAT-0128](features/FEAT-0128-hs-linearity-inference.md) | 線形性の推論 (LType 一般化) | done | P2 | 0121 |
+| [FEAT-0129](features/FEAT-0129-hs-structural-drop-release.md) | `Maybe`・`Either`・組の構造的な `Drop` / `Release` | todo | P2 | 0122, 0130, 0145 |
 
 ### H4 FFI 拡張と評価
 
