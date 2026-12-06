@@ -7,10 +7,10 @@
 
 (def Main.zipW (forall (a b c) (-> (-> a b c) (List a) (List b) (List c)))
   (tlam (a b c)
-    (lam ((a~815 (-> a b c)) (a~816 (List a)) (a~817 (List b)))
-      (case a~816 (s~833 (List a)) (List c)
-        ((Cons f~821 f~822) (case a~817 (s~832 (List b)) (List c)
-            ((Cons f~826 f~827) (con Cons (c) (a~815 f~821 f~826) ((@ Main.zipW a b c) a~815 f~822 f~827)))
+    (lam ((a~803 (-> a b c)) (a~804 (List a)) (a~805 (List b)))
+      (case a~804 (s~821 (List a)) (List c)
+        ((Cons f~809 f~810) (case a~805 (s~820 (List b)) (List c)
+            ((Cons f~814 f~815) (con Cons (c) (a~803 f~809 f~814) ((@ Main.zipW a b c) a~803 f~810 f~815)))
             (_ (con Nil (c)))))
         (_ (con Nil (c)))))))
 

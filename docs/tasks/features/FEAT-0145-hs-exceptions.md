@@ -62,8 +62,9 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
           aCHC の実行テストは `skip-backend: interp` のテストでも `.stderr` をネイティブの出力と比べる
 - [x] 6. `Control.Exception` (ランタイムのメッセージの表、`alloca` などの後始末)。テスト: exc_catch・exc_bracket・exc_evaluate・
       exc_runtime_texts・h5/exc_alloca
-- [ ] 7. `IOException` と `System.IO.Error` (記述子の関数の上のファイル・`Foreign.C.Error`・`ioError`/`fail` の `throwIO`・`do` の束縛の
-      失敗の文言と位置・`Handle` の移動)。テスト: exc_io_error・exc_uncaught_user・exc_precise_throw、h2/file_error は変わらない
+- [x] 7. `IOException` と `System.IO.Error` (記述子の関数の上のファイル・`Foreign.C.Error`・`ioError`/`fail` の `throwIO`・`do` の束縛の
+      失敗の文言と位置・`Handle` の移動)。テスト: exc_io_error・exc_uncaught_user・exc_precise_throw・exc_errno・exc_uncaught_eof、
+      h2/file_error は変わらない
 - [ ] 8. 例外としての `ExitCode` (`exitWith (ExitFailure 0)` は GHC 9.4 の文言) とフックの `ExitCode`。テスト: exc_exit、h2/exit・
       diff/exit_failure・diff/exit_success_when は変わらない
 - [ ] 9. `do` の残りの全体を包む例外に対して安全な `Release` (`Unsafe.Ownership`、`Scope::DoRest`)。テスト: raii_exception (範囲)・
@@ -328,6 +329,31 @@ W0305 (例外の経路で漏れうる線形の値) を実装する。`SomeExcept
     約 10 倍になる。時間はホストが混んでいて測れなかった (同じ実行ファイルの σ が平均の 16 % に達した)。大きさの原因は
     アンワインドの様式ではなく、ハンドラの中への表示の経路のインライン化と例外の型ごとのコードなので、FEAT-1033 に起票した。
     時間の費用は手順 12 で測り、bench-report.md に記録する。
+- 手順 7 で確かめたこと (探査は docs/artifacts/feat0145/step7/、git 管理外):
+  - GHC 9.4.7 で確かめた文言 (step7/ghc/。-O0 と -O2 で同じ): ハンドルの `show` は `{handle: <stdin>}` で、今までの aCHC の `<stdin>`
+    と違った (`Handle` を `Cirka.Base` へ移すときに合わせた)。`do` の束縛の失敗は `user error (Pattern match failure in 'do' block at
+    <ファイル>:<行>:<列>-<列>)` で、位置はパターンの範囲 (型検査器の `ghc_loc`。源の対応がなければ位置なし)。`writeFile` でディレクトリを
+    開けない説明は `strerror` の `Is a directory` (`readFile` は GHC 自身の `is a directory`)。書き込みの失敗の `ioeGetHandle` は GHC では
+    ファイルのハンドルで、aCHC にはない (02 §10。差分テストは比べない)。
+  - errno と種類の対応は、GHC の `errnoToIOError` の 0〜140 の答えから表を作った (`Cirka.Base.cirkaErrnoType`。`OtherError` でない
+    番号が 85)。前の `Foreign.C.Error` の対応は 19 (ENODEV) などで GHC と違っていた。説明の文言は、ランタイムの `cirka_strerror` が
+    32 の番号しか持たず (インタプリタの表はさらに少なかった) ほかを `Unknown error` にしていたので、glibc の C ロケールの文言の表
+    (`crates/cirka-runtime/src/errno_text.rs`。0〜133、41・58 とほかの番号は glibc と同じ `Unknown error N`) にし、インタプリタも
+    同じファイルを `#[path]` で使う。ランタイムの単体テスト `strerror_is_glibc_text` が表を C ライブラリの `strerror` と比べ、
+    exc_errno が 0〜133 の種類と表示を GHC と比べる。CirkaLang の `Std.IO` の文言も同じ表になる (表にあった番号は変わらない)。
+  - ランタイムの `cirka_file_read`・`cirka_file_write` (fs.rs と、それだけが使っていた `fail_msg`)、インタプリタのその実装、
+    `prims.core` の `read_file`・`write_file` は使われなくなったので除いた (`raising_extern` からも)。
+  - `writeFile`・`appendFile` は書き込み (文字列を強制する) を `primCleanup` で包み、例外でも記述子を閉じる (`catch` のあるプログラム
+    だけ。ないプログラムでは動作の実行になる)。`readFile` の読み込みは投げないので包まない。
+  - GHC との差分テスト exc_io_error・exc_errno・exc_precise_throw・exc_uncaught_user・exc_uncaught_eof は GHC 9.4.7 と aCHC の
+    -O0・-O2 で一致する。h2/file_error の期待出力は変わらない (フックが同じ文言を出す)。
+  - 期待出力の変化: tests/achc/typeck/ok/existentials.tc の `do` の束縛の失敗の文言 (このテストは源の対応を持たないので位置なし)。
+    tests/achc/desugar の 7 つと tests/achc/mir/drop.mir は番号の付け替えだけ (keys2/renumbered_only.py で確かめた)。
+  - `scripts/ci.sh` が通る。ベンチのコード (step7/build_dumps.sh・compare_all.sh。手順 6 の step6/dumps と比べる): CirkaLang の 14 本は
+    バイトごとに一致する。aCHC の 9 本の違いは、除いた外部関数 2 つの宣言と、`IOError` のデータの宣言が `IOException`・`IOErrorType`・
+    `Handle` に変わったことだけ。array-sort の own.chs は `[s] <- getArgs` の照合の失敗が値を投げるようになり (前はメッセージ)、フックと
+    `IOException` の表示のコードが付く (上の費用の (b)。冷たい経路)。ほかの関数の LLVM IR は基本ブロックの名前の番号だけが違う
+    (step7/as_own.cmp と、`Main` の関数ごとの比較)。
 - 危険と未確定の点:
   - R1: 効果の境で IO の多いプログラム (cli-grep など) が遅くなりうる。`evaluated_params` と投機的な評価が抑えるはず。2 % を超えて遅く
     なったベンチは原因とともに記録し、呼ぶ関数の効果の前の正格性を使う改良を別のチケットにする。CirkaLang のベンチも測る。

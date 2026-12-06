@@ -1,0 +1,30 @@
+readFile missing: /nonexistent/achc/file.txt: openFile: does not exist (No such file or directory) | does not exist | does not exist | openFile | Just "/nonexistent/achc/file.txt" | [False,True,False,False,False,False,False,False,False]
+readFile dir: /: openFile: inappropriate type (is a directory) | inappropriate type | inappropriate type | openFile | Just "/" | [False,False,False,False,False,False,False,False,False]
+writeFile missing dir: /nonexistent/achc/out.txt: withFile: does not exist (No such file or directory) | does not exist | does not exist | withFile | Just "/nonexistent/achc/out.txt" | [False,True,False,False,False,False,False,False,False]
+appendFile missing dir: /nonexistent/achc/out.txt: withFile: does not exist (No such file or directory) | does not exist | does not exist | withFile | Just "/nonexistent/achc/out.txt" | [False,True,False,False,False,False,False,False,False]
+writeFile dir: /: withFile: inappropriate type (Is a directory) | inappropriate type | inappropriate type | withFile | Just "/" | [False,False,False,False,False,False,False,False,False]
+writeFile full: /dev/full: withFile: resource exhausted (No space left on device) | resource exhausted | resource exhausted | withFile | Just "/dev/full" | [False,False,False,True,False,False,False,False,False]
+userError: user error (boom) | user error | boom |  | Nothing | [False,False,False,False,False,False,False,True,False]
+fail: user error (failed here) | user error | failed here |  | Nothing | [False,False,False,False,False,False,False,True,False]
+readIO: user error (Prelude.readIO: no parse) | user error | Prelude.readIO: no parse |  | Nothing | [False,False,False,False,False,False,False,True,False]
+readLn: <stdin>: hGetLine: end of file | end of file | end of file | hGetLine | Just "<stdin>" | [False,False,False,False,True,False,False,False,False] | Just {handle: <stdin>}
+getLine: <stdin>: hGetLine: end of file | end of file | end of file | hGetLine | Just "<stdin>" | [False,False,False,False,True,False,False,False,False] | Just {handle: <stdin>}
+getChar: <stdin>: hGetChar: end of file | end of file | end of file | hGetChar | Just "<stdin>" | [False,False,False,False,True,False,False,False,False] | Just {handle: <stdin>}
+
+getContents: ok
+mkIOError: my/file: myLoc: does not exist | does not exist | does not exist | myLoc | Just "my/file" | [False,True,False,False,False,False,False,False,False]
+mkIOError handle: {handle: <stdin>}: myLoc: end of file | end of file | end of file | myLoc | Nothing | [False,False,False,False,True,False,False,False,False] | Just {handle: <stdin>}
+mkIOError none: illegal operation | illegal operation | illegal operation |  | Nothing | [False,False,False,False,False,True,False,False,False]
+annotate: ann/file: annLoc: user error (u) | user error | u | annLoc | Just "ann/file" | [False,False,False,False,False,False,False,True,False]
+modify: newLoc: user error (new text) | user error | new text | newLoc | Nothing | [False,False,False,False,False,False,False,True,False]
+setType: resource exhausted (t) | resource exhausted | resource exhausted |  | Nothing | [False,False,False,True,False,False,False,False,False]
+setFile: set/file: user error (t) | user error | t |  | Just "set/file" | [False,False,False,False,False,False,False,True,False]
+setHandle: {handle: <stdout>}: user error (t) | user error | t |  | Nothing | [False,False,False,False,False,False,False,True,False] | Just {handle: <stdout>}
+("user error (Pattern match failure in 'do' block",True,"",Nothing)
+["already exists","does not exist","resource busy","resource exhausted","end of file","illegal operation","permission denied","user error","resource vanished"]
+(True,False,False)
+("{handle: <stdin>}","{handle: <stdout>}","{handle: <stderr>}")
+(True,False)
+user error (as SomeException)
+user error (caught by catchIOError)
+tryIOError passed on: divide by zero

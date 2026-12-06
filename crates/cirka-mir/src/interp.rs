@@ -2021,31 +2021,6 @@ impl<'m> Interp<'m> {
             )),
             "cirka_thread_id" | "cirka_cpu_count" => Ok(Val::I(1)),
             "cirka_thread_yield" => Ok(Val::I(0)),
-            "cirka_file_read" => {
-                let path = String::from_utf8_lossy(&self.bytes(a[0])?.clone()).into_owned();
-                match std::fs::read(&path) {
-                    Ok(b) => Ok(self.bytes_from(b)),
-                    Err(e) => Err(self.error(&file_error(&path, "openFile", &e), true)),
-                }
-            }
-            "cirka_file_write" => {
-                let path = String::from_utf8_lossy(&self.bytes(a[0])?.clone()).into_owned();
-                let data = self.bytes(a[1])?.clone();
-                let r = if a[2].int() != 0 {
-                    use std::io::Write;
-                    std::fs::OpenOptions::new()
-                        .append(true)
-                        .create(true)
-                        .open(&path)
-                        .and_then(|mut f| f.write_all(&data))
-                } else {
-                    std::fs::write(&path, &data)
-                };
-                match r {
-                    Ok(()) => Ok(unit),
-                    Err(e) => Err(self.error(&file_error(&path, "withFile", &e), true)),
-                }
-            }
             // Byte string operations of the support library (FEAT-0095).
             "cirka_bytes_copy" => {
                 let (off, i, n) = (a[1].int(), a[3].int(), a[4].int());
@@ -2468,18 +2443,4 @@ pub fn run_with_args(
             .join()
             .unwrap_or_else(|_| Err("interpreter panicked".into()))
     })
-}
-
-/// GHC's message for an uncaught `IOError` of a file operation (the same
-/// text as the native runtime's `fs.rs`).
-fn file_error(path: &str, op: &str, e: &std::io::Error) -> String {
-    let (kind, text) = match e.raw_os_error() {
-        Some(2) => ("does not exist", "No such file or directory"),
-        Some(13) => ("permission denied", "Permission denied"),
-        Some(21) => ("inappropriate type", "is a directory"),
-        Some(20) => ("does not exist", "Not a directory"),
-        Some(28) => ("resource exhausted", "No space left on device"),
-        _ => ("failed", "I/O error"),
-    };
-    format!("{path}: {op}: {kind} ({text})")
 }

@@ -59,8 +59,8 @@ const CLASS: u64 = u64::from_be_bytes(*b"CIRKCIRK");
 static UNWINDING: AtomicBool = AtomicBool::new(false);
 
 /// Whether the program unwinds exceptions (it has a `catch`): a runtime
-/// error is then reported to the generated code (`fail_static`,
-/// `fail_msg`); otherwise it ends the program.
+/// error is then reported to the generated code (`fail_static`);
+/// otherwise it ends the program.
 #[inline(always)]
 pub fn unwinding() -> bool {
     UNWINDING.load(Ordering::Relaxed)
@@ -190,16 +190,6 @@ pub(crate) fn fail_static<const N: usize>(msg: &'static StaticBytes<N>) {
     }
     // SAFETY: a static object.
     unsafe { pend(msg.obj()) }
-}
-
-/// A runtime error with the message `msg`, which becomes a new byte string
-/// (as `fail_static`).
-pub(crate) fn fail_msg(msg: &[u8]) {
-    if !unwinding() {
-        crate::start::panic_msg(msg);
-    }
-    // SAFETY: `msg` is valid for its length; the new object is owned.
-    unsafe { pend(crate::cirka_bytes_from(msg.as_ptr(), msg.len())) }
 }
 
 /// Does nothing: an exception's header lives in its thread's state.

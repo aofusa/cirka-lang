@@ -12,11 +12,10 @@ module Foreign.C.Error
   , eCONNRESET, eTIMEDOUT, eCONNREFUSED
   ) where
 
-import Cirka.Base (IOError(..))
-import Cirka.Prim (primErrno, primStrerror)
+import Cirka.Base (IOError, Handle, cirkaErrnoError)
+import Cirka.Prim (primErrno)
 import Foreign.C.Types
 import Foreign.Ptr
-import System.IO (Handle)
 
 -- | A C error number.
 newtype Errno = Errno CInt
@@ -32,31 +31,11 @@ isValidErrno (Errno e) = e /= -1
 getErrno :: IO Errno
 getErrno = fmap (Errno . fromIntegral) primErrno
 
--- | The error of a failed operation `loc` with `errno` `e`, shown as GHC
--- shows it: @loc: kind (description)@. The handle is not shown.
+-- | The error of a failed operation `loc` with `errno` `e`, on the
+-- handle or the file: GHC's `IOException` with the kind GHC gives the
+-- number and its `strerror` as the description.
 errnoToIOError :: String -> Errno -> Maybe Handle -> Maybe String -> IOError
-errnoToIOError loc (Errno e) _ file =
-  IOError (prefix ++ loc ++ ": " ++ kind n ++ " (" ++ primStrerror n ++ ")")
-  where
-    n = fromIntegral e
-    prefix = maybe "" (++ ": ") file
-
--- | The kind of error GHC reports for an errno.
-kind :: Int -> String
-kind n
-  | n `elem` [1, 13, 30] = "permission denied"
-  | n `elem` [2, 3, 6, 19, 111] = "does not exist"
-  | n == 17 = "already exists"
-  | n `elem` [16, 26, 35] = "resource busy"
-  | n `elem` [11, 12, 23, 24, 28, 31] = "resource exhausted"
-  | n == 4 = "interrupted"
-  | n `elem` [20, 21] = "inappropriate type"
-  | n `elem` [29, 38] = "unsupported operation"
-  | n `elem` [32, 104] = "resource vanished"
-  | n == 110 = "timeout"
-  | n == 5 = "hardware fault"
-  | n `elem` [7, 9, 14, 22, 25, 27, 34, 36, 39] = "invalid argument"
-  | otherwise = "failed"
+errnoToIOError loc (Errno e) h file = cirkaErrnoError loc (fromIntegral e) h file
 
 -- | Fails with the current errno.
 throwErrno :: String -> IO a

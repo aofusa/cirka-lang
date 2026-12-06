@@ -85,9 +85,11 @@ lib/cirka-base/
   `uninterruptibleMask_` と上の型。非同期例外 (`throwTo`)・`assert` はない (02 §10)。
 - `System.IO.Error`: `is…Error` の判定と `…ErrorType` の値、`ioeGet…`・`ioeSet…`、`mkIOError`・`catchIOError`・`tryIOError`・
   `modifyIOError`・`annotateIOError`。
-- `IOException` は GHC と同じレコード (`ioe_handle`・`ioe_type`・`ioe_location`・`ioe_description`・`ioe_errno`・`ioe_filename`)、
-  `IOErrorType` は GHC の 19 の構築子 (文言と errno の対応は `Foreign.C.Error` から移し、`errnoToIOError` はこのレコードを作る)。
-  `show` は GHC と同じく、ファイル名 (なければハンドル)・位置・種類・` (説明)` の順に並べる。`type IOError = IOException`。
+- `IOException` は GHC と同じレコード (`ioe_handle`・`ioe_type`・`ioe_location`・`ioe_description`・`ioe_errno`・`ioe_filename`。
+  `ioe_errno` は `Maybe Int`: `Cirka.Base` は `CInt` を名指せない。構築子とフィールドを出すモジュールはない)、`IOErrorType` は GHC の
+  19 の構築子 (`errnoToIOError` はこのレコードを作る。errno と種類の対応は GHC 9.4.7 の答え (0〜140) から作った表で、説明は
+  `strerror`)。`show` は GHC と同じく、ファイル名 (なければハンドル)・位置・種類・` (説明)` の順に並べる。`type IOError = IOException`。
+  ハンドルの `show` は GHC と同じ `{handle: <stdin>}`。
 - ファイル: `readFile`・`writeFile`・`appendFile` は CirkaLang と同じ終了しない記述子の関数 (05-runtime.md §5) の上に Haskell で書き、
   失敗を `IOError` で投げる。位置は GHC と同じ `openFile`・`hGetContents`・`withFile`、説明は `cirka_strerror` の文言 (ディレクトリを
   読むと GHC と同じ `openFile: inappropriate type (is a directory)`)。ランタイムのメッセージを文字列で読み解かない (パスが `: ` を

@@ -21,7 +21,7 @@ alt1:
   tailcall Cirka.Ownership.freeze(a%1)
 alt2:
   drop a
-  let caf%2 = global Cirka.Ownership.$fDrop204
+  let caf%2 = global Cirka.Ownership.$fDrop210
   let con%3 = alloc Int.I#(0)
   tailcall Cirka.Ownership.dropThen(caf%2, a%1, con%3)
 }

@@ -19,9 +19,11 @@ module Control.Exception
   , RecUpdError(..)
   , NoMethodError(..)
   , NonTermination(..)
+  , IOException
     -- * Throwing
   , throw
   , throwIO
+  , ioError
     -- * Catching
   , catch
   , catches

@@ -10,7 +10,7 @@ data ExitCode = ExitSuccess | ExitFailure Int
 exitWith :: ExitCode -> IO a
 exitWith ExitSuccess = primExit 0
 exitWith (ExitFailure 0) =
-  ioError (IOError "Control.Exception.Base.exitWith: invalid argument (ExitFailure 0)")
+  ioError (IOError Nothing InvalidArgument "Control.Exception.Base.exitWith" "ExitFailure 0" Nothing Nothing)
 -- As GHC 9.4's exitHelper (05-runtime.md §7, BUG-0050): -127..-1 ends
 -- the program by the signal -n (with 255 when the signal does not end
 -- the process), and the runtime ends a code outside 0..255 with 255.

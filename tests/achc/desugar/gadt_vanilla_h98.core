@@ -2,13 +2,13 @@
   (tlam (a b)
     (lam ((r (Main.Pair a b)))
       (case r (s (Main.Pair a b)) a
-        ((Main.MkPair f~683 f~684) f~683)))))
+        ((Main.MkPair f~671 f~672) f~671)))))
 
 (def Main.psnd (forall (a b) (-> (Main.Pair a b) b))
   (tlam (a b)
     (lam ((r (Main.Pair a b)))
       (case r (s (Main.Pair a b)) b
-        ((Main.MkPair f~693 f~694) f~694)))))
+        ((Main.MkPair f~681 f~682) f~682)))))
 
 (def Main.unBox (forall (a) (-> (Main.Box a) a))
   (tlam (a)
@@ -17,19 +17,19 @@
         f))))
 
 (def Main.insert (-> Int (Main.Tree Int) (Main.Tree Int))
-  (lam ((a~831 Int) (a~832 (Main.Tree Int)))
-    (case a~832 (s (Main.Tree Int)) (Main.Tree Int)
-      ((Main.Leaf) (con Main.Node (Int) (con Main.Leaf (Int)) a~831 (con Main.Leaf (Int))))
-      ((Main.Node f~838 f~839 f~840) (case (Prelude.== a~831 f~839) (g Bool) (Main.Tree Int)
-          ((True) a~832)
-          (_ (con Main.Node (Int) (Main.insert a~831 f~838) f~839 f~840)))))))
+  (lam ((a~819 Int) (a~820 (Main.Tree Int)))
+    (case a~820 (s (Main.Tree Int)) (Main.Tree Int)
+      ((Main.Leaf) (con Main.Node (Int) (con Main.Leaf (Int)) a~819 (con Main.Leaf (Int))))
+      ((Main.Node f~826 f~827 f~828) (case (Prelude.== a~819 f~827) (g Bool) (Main.Tree Int)
+          ((True) a~820)
+          (_ (con Main.Node (Int) (Main.insert a~819 f~826) f~827 f~828)))))))
 
 (def Main.toList (forall (a) (-> (Main.Tree a) (List a)))
   (tlam (a)
     (lam ((a (Main.Tree a)))
       (case a (s (Main.Tree a)) (List a)
         ((Main.Leaf) (con Nil (a)))
-        ((Main.Node f~855 f~856 f~857) ((@ Prelude.++ a) ((@ Main.toList a) f~855) ((@ Prelude.++ a) (con Cons (a) f~856 (con Nil (a))) ((@ Main.toList a) f~857))))))))
+        ((Main.Node f~843 f~844 f~845) ((@ Prelude.++ a) ((@ Main.toList a) f~843) ((@ Prelude.++ a) (con Cons (a) f~844 (con Nil (a))) ((@ Main.toList a) f~845))))))))
 
 (def Main.swap (forall (a b) (-> (Main.Pair a b) (Main.Pair b a)))
   (tlam (a b)
@@ -45,10 +45,10 @@
 (def Main.unwrap (forall (a) (-> (Main.Wrap a) (Prelude.Maybe (Tuple2 a Int))))
   (tlam (a)
     (lam ((a (Main.Wrap a)))
-      (case a (s~903 (Main.Wrap a)) (Prelude.Maybe (Tuple2 a Int))
-        ((Main.Wrap f~887 f~888) (let ((c (Prelude.Maybe a) f~887))
-            (case c (s~902 (Prelude.Maybe a)) (Prelude.Maybe (Tuple2 a Int))
-              ((Prelude.Just f~896) (con Prelude.Just ((Tuple2 a Int)) (con Tuple2 (a Int) f~896 f~888)))
+      (case a (s~891 (Main.Wrap a)) (Prelude.Maybe (Tuple2 a Int))
+        ((Main.Wrap f~875 f~876) (let ((c (Prelude.Maybe a) f~875))
+            (case c (s~890 (Prelude.Maybe a)) (Prelude.Maybe (Tuple2 a Int))
+              ((Prelude.Just f~884) (con Prelude.Just ((Tuple2 a Int)) (con Tuple2 (a Int) f~884 f~876)))
               ((Prelude.Nothing) (con Prelude.Nothing ((Tuple2 a Int)))))))))))
 
 (def Main.main (IO Unit)

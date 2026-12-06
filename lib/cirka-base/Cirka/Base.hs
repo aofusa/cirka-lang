@@ -1761,16 +1761,194 @@ instance (Read a, Read b, Read c) => Read (a, b, c) where
 
 -- ---- IO ----
 
-data IOError = IOError String
+-- | The standard handles, shown as GHC shows a handle (System.IO
+-- re-exports them; other handles are FEAT-0148).
+data Handle = Stdin | Stdout | Stderr
+  deriving (Eq)
 
-instance Show IOError where
-  showsPrec _ (IOError s) = showString s
+instance Show Handle where
+  showsPrec _ h = showString "{handle: " . showString (cirkaHandleName h) . showString "}"
 
+cirkaHandleName :: Handle -> String
+cirkaHandleName Stdin = "<stdin>"
+cirkaHandleName Stdout = "<stdout>"
+cirkaHandleName Stderr = "<stderr>"
+
+-- | The kinds of IO errors: GHC.IO.Exception's constructors, in its order
+-- and with its texts. System.IO.Error exports the type, not them.
+data IOErrorType
+  = AlreadyExists | NoSuchThing | ResourceBusy | ResourceExhausted | EOF
+  | IllegalOperation | PermissionDenied | UserError | UnsatisfiedConstraints
+  | SystemError | ProtocolError | OtherError | InvalidArgument | InappropriateType
+  | HardwareFault | UnsupportedOperation | TimeExpired | ResourceVanished | Interrupted
+  deriving (Eq)
+
+instance Show IOErrorType where
+  showsPrec _ t = showString (cirkaIOErrorText t)
+
+cirkaIOErrorText :: IOErrorType -> String
+cirkaIOErrorText t = case t of
+  AlreadyExists -> "already exists"
+  NoSuchThing -> "does not exist"
+  ResourceBusy -> "resource busy"
+  ResourceExhausted -> "resource exhausted"
+  EOF -> "end of file"
+  IllegalOperation -> "illegal operation"
+  PermissionDenied -> "permission denied"
+  UserError -> "user error"
+  UnsatisfiedConstraints -> "unsatisfied constraints"
+  SystemError -> "system error"
+  ProtocolError -> "protocol error"
+  OtherError -> "failed"
+  InvalidArgument -> "invalid argument"
+  InappropriateType -> "inappropriate type"
+  HardwareFault -> "hardware fault"
+  UnsupportedOperation -> "unsupported operation"
+  TimeExpired -> "timeout"
+  ResourceVanished -> "resource vanished"
+  Interrupted -> "interrupted"
+
+-- | GHC's `IOException` record (GHC.IO.Exception), raised by `ioError`,
+-- `fail`, the files and the end of the input. The errno is an `Int` (GHC:
+-- `CInt`, which Cirka.Base cannot name); no exported module gives the
+-- constructor or the fields (System.IO.Error has the accessors).
+data IOException = IOError
+  { ioe_handle :: Maybe Handle
+  , ioe_type :: IOErrorType
+  , ioe_location :: String
+  , ioe_description :: String
+  , ioe_errno :: Maybe Int
+  , ioe_filename :: Maybe FilePath
+  }
+
+type IOError = IOException
+
+instance Eq IOException where
+  IOError h1 t1 l1 d1 e1 f1 == IOError h2 t2 l2 d2 e2 f2 =
+    t1 == t2 && d1 == d2 && h1 == h2 && l1 == l2 && e1 == e2 && f1 == f2
+
+-- | As GHC: the file name (else the handle), the location, the kind and
+-- the description in parentheses, each when present.
+instance Show IOException where
+  showsPrec _ (IOError h t l d _ f) =
+    (case f of
+       Just name -> showString name . showString ": "
+       Nothing -> case h of
+         Just hd -> showsPrec 0 hd . showString ": "
+         Nothing -> id)
+    . (if null l then id else showString l . showString ": ")
+    . showsPrec 0 t
+    . (if null d then id else showString " (" . showString d . showString ")")
+
+instance Exception IOException
+
+-- | Raises the error, precisely (`throwIO`).
 ioError :: IOError -> IO a
-ioError (IOError s) = primError s
+ioError = throwIO
 
 userError :: String -> IOError
-userError s = IOError ("user error (" ++ s ++ ")")
+userError s = IOError Nothing UserError "" s Nothing Nothing
+
+-- | The error of the operation `loc` that failed with `errno` (`n`) on the
+-- handle or the file: the kind GHC's `errnoToIOError` gives the number
+-- and its `strerror` (Foreign.C.Error's `errnoToIOError` is this).
+cirkaErrnoError :: String -> Int -> Maybe Handle -> Maybe FilePath -> IOError
+cirkaErrnoError loc n h f = IOError h (cirkaErrnoType n) loc (primStrerror n) (Just n) f
+
+-- | The end of standard input in the operation `loc`, as GHC reports it.
+cirkaEOF :: String -> IO a
+cirkaEOF loc = ioError (IOError (Just Stdin) EOF loc "" Nothing (Just "<stdin>"))
+
+-- | The kind GHC 9.4's `errnoToIOError` gives an errno of Linux x86-64
+-- (generated from GHC's answers for 0..140; tests/achc/diff/exc_errno.hs).
+cirkaErrnoType :: Int -> IOErrorType
+cirkaErrnoType n = case n of
+  1 -> PermissionDenied
+  2 -> NoSuchThing
+  3 -> NoSuchThing
+  4 -> Interrupted
+  5 -> HardwareFault
+  6 -> NoSuchThing
+  7 -> ResourceExhausted
+  8 -> InvalidArgument
+  9 -> InvalidArgument
+  10 -> NoSuchThing
+  11 -> ResourceExhausted
+  12 -> ResourceExhausted
+  13 -> PermissionDenied
+  15 -> InvalidArgument
+  16 -> ResourceBusy
+  17 -> AlreadyExists
+  18 -> UnsupportedOperation
+  19 -> UnsupportedOperation
+  20 -> InappropriateType
+  21 -> InappropriateType
+  22 -> InvalidArgument
+  23 -> ResourceExhausted
+  24 -> ResourceExhausted
+  25 -> IllegalOperation
+  26 -> ResourceBusy
+  27 -> PermissionDenied
+  28 -> ResourceExhausted
+  29 -> UnsupportedOperation
+  30 -> PermissionDenied
+  31 -> ResourceExhausted
+  32 -> ResourceVanished
+  33 -> InvalidArgument
+  34 -> UnsupportedOperation
+  35 -> ResourceBusy
+  36 -> InvalidArgument
+  37 -> ResourceExhausted
+  38 -> UnsupportedOperation
+  39 -> UnsatisfiedConstraints
+  40 -> InvalidArgument
+  42 -> NoSuchThing
+  43 -> ResourceVanished
+  60 -> InvalidArgument
+  61 -> NoSuchThing
+  62 -> TimeExpired
+  63 -> ResourceExhausted
+  64 -> NoSuchThing
+  66 -> IllegalOperation
+  67 -> ResourceVanished
+  69 -> UnsatisfiedConstraints
+  70 -> ResourceVanished
+  71 -> ProtocolError
+  72 -> UnsupportedOperation
+  74 -> InappropriateType
+  78 -> ResourceVanished
+  84 -> InvalidArgument
+  87 -> ResourceExhausted
+  88 -> InvalidArgument
+  89 -> InvalidArgument
+  90 -> ResourceExhausted
+  91 -> ProtocolError
+  92 -> UnsupportedOperation
+  93 -> ProtocolError
+  94 -> UnsupportedOperation
+  95 -> UnsupportedOperation
+  96 -> UnsupportedOperation
+  97 -> UnsupportedOperation
+  98 -> ResourceBusy
+  99 -> UnsupportedOperation
+  100 -> ResourceVanished
+  101 -> NoSuchThing
+  102 -> ResourceVanished
+  104 -> ResourceVanished
+  105 -> ResourceExhausted
+  106 -> AlreadyExists
+  107 -> InvalidArgument
+  108 -> IllegalOperation
+  109 -> ResourceExhausted
+  110 -> TimeExpired
+  111 -> NoSuchThing
+  112 -> NoSuchThing
+  113 -> NoSuchThing
+  114 -> AlreadyExists
+  115 -> AlreadyExists
+  116 -> ResourceVanished
+  122 -> PermissionDenied
+  _ -> OtherError
 
 putChar :: Char -> IO ()
 putChar = primPutChar
@@ -1787,7 +1965,7 @@ putStrLn s = primBindIO (putStr s) (\_ -> putChar '\n')
 -- | Reads a UTF-8 encoded character; fails at the end of input.
 getChar :: IO Char
 getChar = primBindIO primGetByte (\b ->
-  if b < 0 then ioError (IOError "<stdin>: hGetChar: end of file")
+  if b < 0 then cirkaEOF "hGetChar"
   else if b < 128 then return (primCharChr b)
   else let n = if b >= 240 then 3 else if b >= 224 then 2 else 1
            lead = if b >= 240 then b - 240 else if b >= 224 then b - 224 else b - 192
@@ -1800,7 +1978,7 @@ cirkaUtf8Cont n acc = primBindIO primGetByte (\b -> cirkaUtf8Cont (n - 1) (acc *
 -- | One line of stdin without its newline; fails at the end of input.
 getLine :: IO String
 getLine = primBindIO primGetByte (\b ->
-  if b < 0 then ioError (IOError "<stdin>: hGetLine: end of file")
+  if b < 0 then cirkaEOF "hGetLine"
   else cirkaGetLine b)
 
 cirkaGetLine :: Int -> IO String
@@ -1829,15 +2007,38 @@ getContents = primBindIO primGetByte (\b ->
     cs <- getContents
     return (c : cs))
 
--- | Reads the whole file (strictly; GHC reads it lazily).
+-- | Reads the whole file (strictly; GHC reads it lazily). The failures
+-- are GHC's: `openFile` when the file cannot be opened or is a directory,
+-- `hGetContents` when reading fails.
 readFile :: FilePath -> IO String
-readFile = primReadFile
+readFile p = do
+  fd <- primFsOpen p 0
+  if fd < 0 then ioError (cirkaErrnoError "openFile" (negate fd) Nothing (Just p)) else do
+    s <- primFdRead fd (-1)
+    e <- primErrno
+    _ <- primFdClose fd
+    if e == 0 then return s
+      else if e == 21
+        then ioError (IOError Nothing InappropriateType "openFile" "is a directory" Nothing (Just p))
+        else ioError (cirkaErrnoError "hGetContents" e Nothing (Just p))
 
 writeFile :: FilePath -> String -> IO ()
-writeFile p s = primWriteFile p s 0
+writeFile p s = cirkaWriteFile p s 1
 
 appendFile :: FilePath -> String -> IO ()
-appendFile p s = primWriteFile p s 1
+appendFile p s = cirkaWriteFile p s 2
+
+-- | Opens the file (`mode` 1 truncates, 2 appends), writes the string and
+-- closes it; the failures are those of GHC 9.4's `withFile`. The
+-- descriptor is closed also when an exception leaves the writing (the
+-- string may fail when it is forced).
+cirkaWriteFile :: FilePath -> String -> Int -> IO ()
+cirkaWriteFile p s mode = do
+  fd <- primFsOpen p mode
+  if fd < 0 then ioError (cirkaErrnoError "withFile" (negate fd) Nothing (Just p)) else do
+    r <- primCleanup (primFdWrite fd s) (\_ -> primFdClose fd >> return ())
+    _ <- primFdClose fd
+    if r < 0 then ioError (cirkaErrnoError "withFile" (negate r) Nothing (Just p)) else return ()
 
 interact :: (String -> String) -> IO ()
 interact f = getContents >>= \s -> putStr (f s)

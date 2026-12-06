@@ -87,7 +87,7 @@ Main.lens = ((Prelude.concatMap @Ranking @Int (\($q91 :: Ranking) -> match $q91 
 Main.main :: IO ()
 Main.main = ((Prelude.>>= @Showable @() (Prelude.return @Showable ((Main.pack @Bool Main.$fPretty1) Cirka.Prim.False))) (\($d94 :: Showable) -> match $d94 {
     (MkShowable $edict93 s#17) -> (Cirka.Prim.putStr ((Main.pretty @a $edict93) s#17))
-    _ -> error "Pattern match failure in do expression"
+    _ -> error "Pattern match failure in 'do' block"
   }))
 Main.$fPretty0 :: Pretty Int
 Main.$fPretty0 = (Main.Pretty$Dict @Int Main.$cPretty0$pretty)

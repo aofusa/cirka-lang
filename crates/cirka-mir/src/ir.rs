@@ -1120,11 +1120,6 @@ pub const MAX_CLOSURE_ARITY: usize = 8;
 pub fn raising_extern(name: &str) -> bool {
     matches!(
         name,
-        "cirka_panic_bytes"
-            | "cirka_file_read"
-            | "cirka_file_write"
-            | "cirka_bytes_copy"
-            | "cirka_bytes_eq"
-            | "cirka_bytes_index"
+        "cirka_panic_bytes" | "cirka_bytes_copy" | "cirka_bytes_eq" | "cirka_bytes_index"
     )
 }

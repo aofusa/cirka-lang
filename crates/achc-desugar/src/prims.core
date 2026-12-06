@@ -46,8 +46,6 @@
 (extern cirka_region_cell (Any Any) Int#)
 (extern cirka_region_get (Int#) Any)
 (extern cirka_region_set (Int# Any) Int#)
-(extern cirka_file_read (Bytes) Bytes)
-(extern cirka_file_write (Bytes Bytes Int#) Unit#)
 (extern cirka_panic_bytes (Bytes) Unit#)
 (extern cirka_exit (Int#) Unit#)
 (extern cirka_exit_signal (Int#) Unit#)
@@ -556,18 +554,6 @@
     (lam ((c Int) (x a) (w Unit#))
       (case c (c1 Int) Unit
         ((I# k) (let! (u Int# (extern cirka_region_set k (cast x Any))) (con Unit ())))))))
-
-(def prim$read_file (-> (List Char) Unit# (List Char))
-  (lam ((p (List Char)) (w Unit#))
-    (let! (b Bytes (prim$pack p))
-      (prim$unpack (extern cirka_file_read b)))))
-
-(def prim$write_file (-> (List Char) (List Char) Int Unit# Unit)
-  (lam ((p (List Char)) (s (List Char)) (app Int) (w Unit#))
-    (let! (pb Bytes (prim$pack p))
-      (let! (sb Bytes (prim$pack s))
-        (case app (a1 Int) Unit
-          ((I# k) (let! (u Unit# (extern cirka_file_write pb sb k)) (con Unit ()))))))))
 
 (def prim$prog_name (-> Unit# (List Char))
   (lam ((w Unit#)) (prim$unpack (extern cirka_prog_name))))

@@ -1,0 +1,7 @@
+IOException: user error (ioError first)
+IOException: user error (throwIO first)
+IOException: user error (fail first)
+IOException: user error (loop 0)
+printing
+IOException: user error (before the print)
+ErrorCall: Prelude.undefined

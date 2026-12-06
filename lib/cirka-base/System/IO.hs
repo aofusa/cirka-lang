@@ -2,21 +2,14 @@
 -- handles and whole-file operations. Opening other handles is not
 -- supported yet.
 module System.IO
-  ( IO, FilePath, putChar, putStr, putStrLn, print, getChar, getLine, getContents
+  ( IO, FilePath, Handle, putChar, putStr, putStrLn, print, getChar, getLine, getContents
   , interact, readIO, readLn, readFile, writeFile, appendFile, module System.IO
   ) where
 
 import Cirka.Base
 import Cirka.Prim
 
-data Handle = Stdin | Stdout | Stderr
-  deriving (Eq)
-
-instance Show Handle where
-  show Stdin = "<stdin>"
-  show Stdout = "<stdout>"
-  show Stderr = "<stderr>"
-
+-- `Handle` is Cirka.Base's (the standard handles, which `IOError`s name).
 stdin, stdout, stderr :: Handle
 stdin = Stdin
 stdout = Stdout

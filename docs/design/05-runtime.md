@@ -156,7 +156,7 @@ int    main(int argc, char** argv);              // ランタイムが提供。c
 - 標準出力はランタイムのバッファに書き、`hFlush`・標準入力の読み込み前・stderr への書き込み前・プロセス終了時にフラッシュする。
   標準入力もバッファ付きで、`cirka_read_byte` / `cirka_peek_byte` (`isEOF`) で読む。
 - aCHC のファイルは丸ごとの読み書きだけ (`readFile`・`writeFile`・`appendFile`)。H2 ではランタイムの `cirka_file_read` / `cirka_file_write` が
-  失敗でプログラムを終えたが、FEAT-0145 からはライブラリ (Haskell) が下の終了しない記述子の関数を呼び、失敗を GHC と同じ `IOError` の
+  失敗でプログラムを終えたが、FEAT-0145 からはライブラリ (Haskell) が下の終了しない記述子の関数を呼び (この 2 つの関数は除いた)、失敗を GHC と同じ `IOError` の
   例外にする (捕まえて `isDoesNotExistError` などで調べられる。09-libraries.md)。捕まらなければ今と同じ形式
   (`prog: PATH: openFile: does not exist (No such file or directory)`) で終了コード 1。任意のハンドル (`openFile`・`hGetLine`・`hClose`・
   `withFile` …) は FEAT-0148。
@@ -222,7 +222,7 @@ landing pad も例外の検査も作らないので、`catch` を使わないプ
 |------|------|
 | `cirka_force` (サンク・CAF。結果は null) | 評価が投げた例外 (§6.4)、評価中のサンクを同じスレッドで評価した `<<loop>>` |
 | `cirka_panic_bytes(s)` | メッセージ `s` (dup) |
-| ファイルの読み書き (`cirka_file_read`・`cirka_file_write`)・バイト列の操作 (`cirka_bytes_copy` など、範囲外) | 今と同じメッセージ |
+| バイト列の操作 (`cirka_bytes_copy` など、範囲外) | 今と同じメッセージ |
 
   捕まえられないもの (中止の様式と同じくすぐに終える): `exit` (`cirka_exit`。例外ではない)、内部エラー (`no matching switch arm`・
   `bad partial application`・`internal error: …`)、メモリ不足、スタックあふれ、MVar の永久の待ち (1 スレッドで待つ `BLOCKED`)、

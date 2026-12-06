@@ -3989,7 +3989,11 @@ impl Tc {
                 let body = if let tast::Pat::Var(n, t) = &tp {
                     tast::Expr::Lam(n.clone(), t.clone(), Box::new(r))
                 } else {
-                    let msg = "Pattern match failure in do expression".to_string();
+                    // GHC 9.4's text, with the location of the pattern.
+                    let msg = match self.ghc_loc(p.span) {
+                        Some(l) => format!("Pattern match failure in 'do' block at {l}"),
+                        None => "Pattern match failure in 'do' block".to_string(),
+                    };
                     let fail_fn = self.wired("Prelude.fail");
                     let fail = if self.failable(&tp) && self.globals.contains_key(&fail_fn) {
                         // `fail "..."` of `MonadFail` (Haskell 2010 §3.14 with
