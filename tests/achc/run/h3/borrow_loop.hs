@@ -2,13 +2,14 @@
 {-# LANGUAGE RankNTypes #-}
 -- ghc: skip
 -- opt-levels: 2
--- max-allocs: 100000
+-- max-allocs: 200
 -- max-array-copies: 0
 -- A loop updating an unboxed array in place through `borrowMut` and the
 -- `Borrow` monad (BUG-0011). The monad's dictionary (`Λr. Monad$Dict …`)
 -- is resolved, IO's bind is inlined through its cast, and `go` takes the
--- state token (`go$io`): each step allocates only the boxes of the values
--- passed through bind (6 per step; 87 before the fix).
+-- state token (`go$io`). The steps allocate nothing (FEAT-0057: 75
+-- allocations in all, for the array and the output; after BUG-0011, 6 per
+-- step for the boxes of the values passed through bind; 87 before).
 module Main where
 
 import Cirka.Ownership

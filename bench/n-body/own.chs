@@ -2,8 +2,8 @@
 -- unboxed array of doubles (7 per body: position, velocity, mass) that each
 -- step updates in place by threading it linearly (`U.read` / `U.write`), as
 -- rust/main.rs does with `&mut [Body]`. Same output as rust/main.rs.
--- (The same loop through `borrowMut` and the `Borrow` monad is ~130 times
--- slower, BUG-0011.)
+-- (The same loop through `borrowMut` and the `Borrow` monad allocates as
+-- little and runs as fast, FEAT-0057; ~130 times slower before BUG-0011.)
 module Main where
 
 import Cirka.Ownership
