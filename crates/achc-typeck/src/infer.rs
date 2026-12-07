@@ -291,6 +291,11 @@ pub struct Tc {
     /// constructors match only in the patterns of a branch scope (FEAT-0140,
     /// E0622).
     pat_place: PatPlace,
+    /// In the patterns of a function clause, a lambda, a case alternative,
+    /// a `do` bind or a generator: their pattern signatures bind the type
+    /// variables that are not in scope, over the clause (ScopedTypeVariables,
+    /// BUG-0053).
+    pat_binds_tyvars: bool,
     /// The existential skolems bound by the patterns of the innermost
     /// branch scope.
     branch_skolems: Vec<String>,
@@ -423,6 +428,7 @@ impl Tc {
             type_datas: HashSet::new(),
             skolems: HashMap::new(),
             pat_place: PatPlace::Other,
+            pat_binds_tyvars: false,
             branch_skolems: Vec::new(),
             skolem_origin: HashMap::new(),
             packed_given_at: HashMap::new(),
@@ -3945,7 +3951,14 @@ impl Tc {
     /// checked as before.
     fn branch<R>(&mut self, pats: &[&ast::Pat], span: Span, f: impl FnOnce(&mut Self) -> R) -> R {
         if !pats.iter().any(|p| self.names_special_con(p)) {
-            return f(self);
+            // The type variables that pattern signatures bind are in scope
+            // over the clause (BUG-0053).
+            let scoped_len = self.scoped.len();
+            let binds = std::mem::replace(&mut self.pat_binds_tyvars, true);
+            let r = f(self);
+            self.pat_binds_tyvars = binds;
+            self.scoped.truncate(scoped_len);
+            return r;
         }
         let wstart = self.wanted.len();
         let gstart = self.givens.len();
@@ -4017,6 +4030,7 @@ impl Tc {
     /// refused, so its equalities are unknown (the error is reported).
     fn begin_rhs(&mut self) -> bool {
         self.pat_place = PatPlace::Other;
+        self.pat_binds_tyvars = false;
         !self.clause_skip_rhs
     }
 
@@ -4699,12 +4713,14 @@ impl Tc {
                 self.con_pat(&name, args, t, sp, c.span)
             }
             PatKind::Typed(q, ty) => {
-                // In the patterns of a branch scope (FEAT-0140), a pattern
-                // signature binds its type variables that are not in scope
-                // (ScopedTypeVariables, as GHC): `MkS (y :: b)` names the
-                // existential type `b` over the clause. They stay in scope
-                // until the end of the branch.
-                if self.pat_place == PatPlace::Branch {
+                // In the patterns of a clause, a lambda, an alternative or
+                // a bind, a pattern signature binds its type variables that
+                // are not in scope (ScopedTypeVariables, as GHC): `MkS (y ::
+                // b)` names the existential type `b` (FEAT-0140), and
+                // `\(x :: t) -> …` the type of `x` (BUG-0053). They stay in
+                // scope until the end of the clause. (A pattern binding
+                // binds none: its signatures mention variables in scope.)
+                if self.pat_place == PatPlace::Branch || self.pat_binds_tyvars {
                     let mut free = Vec::new();
                     ast_free_tyvars(ty, &mut Vec::new(), &mut free);
                     for v in free {

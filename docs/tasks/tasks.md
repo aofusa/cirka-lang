@@ -417,6 +417,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0050](bugs/BUG-0050-exit-code-range.md) | 0〜255 の外の終了コードが成功 (0) などになり、インタプリタとネイティブで違う (aCHC の `exitWith` の負のコードがシグナルで終わらない) | done | major | FEAT-0145, FEAT-0040 |
 | [BUG-0051](bugs/BUG-0051-instance-context-loop.md) | 文脈が頭部より大きいインスタンスの解決が止まらない (`instance C [[a]] => C [a]` で型検査が終わらない) | done | major | FEAT-0110, FEAT-0143 |
 | [BUG-0052](bugs/BUG-0052-instance-head-scoped-tyvars.md) | ScopedTypeVariables でインスタンスの頭部の型変数がメソッドの本体で有効にならない | done | minor | FEAT-0118, FEAT-0143 |
+| [BUG-0053](bugs/BUG-0053-pattern-sig-binding.md) | パターンの型注釈が、存在型・GADT の照合の外では型変数を束縛しない | done | minor | FEAT-0118, FEAT-0140, BUG-0052 |
 | [BUG-0054](bugs/BUG-0054-derived-instance-context.md) | 導出したインスタンスの文脈が、型のすべての引数に制約を付ける (使わない引数にも) | todo | minor | FEAT-0110, FEAT-0143 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
