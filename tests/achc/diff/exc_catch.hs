@@ -1,8 +1,8 @@
 -- Catching exceptions (FEAT-0145): the handler of the right type, the
 -- wrong type going on to an outer handler, SomeException, rethrowing from
 -- a handler, try, handle, catches, catchJust, tryJust, evaluate,
--- fromException, mask_ and mapException. `mask` with its restore
--- function needs RankNTypes with type inference inside (FEAT-0143).
+-- fromException, mask_ and mapException. (`mask` with its restore
+-- function: rank2_mask.hs.)
 import Control.Exception
 import Data.IORef
 

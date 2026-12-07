@@ -1,0 +1,9 @@
+error[E0627]: solving `Loop T` applies instances more than 200 levels deep
+  --> tests/achc/typeck/fail/instance_loop.hs:18:7
+   |
+ 9 | instance Loop [[a]] => Loop [a] where
+   | ------------------------------------- this instance is applied again and again
+...
+18 | use = loop T
+   |       ^^^^
+   = note: an instance whose context is not smaller than its head may be applied without end

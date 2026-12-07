@@ -1,0 +1,35 @@
+error[E0626]: the instance `Convert Int Char` is not consistent with another instance for the functional dependency `a -> b`
+  --> tests/achc/typeck/fail/fundeps.hs:13:1
+   |
+10 | instance Convert Int Bool where
+   | ------------------------------- the other instance is here
+...
+13 | instance Convert Int Char where
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: the instances agree on `a` but not on `b`
+error[E0626]: the instance `Convert [a] (Maybe b)` does not satisfy the coverage condition of the functional dependency `a -> b`
+  --> tests/achc/typeck/fail/fundeps.hs:16:1
+   |
+16 | instance Convert [a] (Maybe b) where
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: `b` is not determined by `[a]` (nor through the functional dependencies of the instance context)
+error[E0201]: type variable `b` is not in scope
+  --> tests/achc/typeck/fail/fundeps.hs:22:15
+   |
+22 | instance Size b => Convert (Maybe a) [a] where
+   |               ^
+   = note: a type variable of an instance context that is not in the instance head must be determined by functional dependencies
+error[E0001]: a superclass constraint must be on the class variables
+  --> tests/achc/typeck/fail/fundeps.hs:28:7
+   |
+28 | class Pair [a] b => Shown a b where
+   |       ^^^^
+error[E0601]: couldn't match type `Bool` with `Char`
+  --> tests/achc/typeck/fail/fundeps.hs:32:9
+   |
+10 | instance Convert Int Bool where
+   | ------------------------------- the instance is here
+...
+32 | wrong = convert (1 :: Int)
+   |         ^^^^^^^
+   = note: arising from the functional dependency `a -> b` of `Convert` between the constraint `Convert Int Char` and the instance `Convert Int Bool`

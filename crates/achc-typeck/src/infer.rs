@@ -157,7 +157,13 @@ pub struct ClassInfo {
     /// for a multi-parameter class.
     pub vars: Vec<String>,
     pub kinds: Vec<Kind>,
-    pub supers: Vec<String>,
+    /// The superclass constraints, on the class variables (`Monad m` of
+    /// `class Monad m => MonadState s m`): the first fields of the
+    /// dictionary.
+    pub supers: Vec<Pred>,
+    /// The functional dependencies (FEAT-0143) as positions of the class
+    /// variables: the `from` arguments determine the `to` ones.
+    pub fundeps: Vec<(Vec<usize>, Vec<usize>)>,
     /// Methods (global names) with their schemes: the class variable and
     /// the class constraint first, then the method's own.
     pub methods: Vec<(String, Scheme)>,
@@ -290,6 +296,25 @@ pub struct Tc {
     /// The depth of the constraint being solved ([`Wanted::depth`]), if
     /// any.
     pub(crate) solving_depth: Option<usize>,
+    /// Whether a class has functional dependencies: only then are the
+    /// constraints improved (FEAT-0143).
+    pub(crate) has_fundeps: bool,
+    /// The instances being applied while solving a constraint (E0627
+    /// beyond `classes::MAX_INSTANCE_DEPTH`).
+    pub(crate) instance_depth: usize,
+    /// Whether E0627 has been reported (once per program).
+    pub(crate) depth_reported: bool,
+    /// The constraint whose solving applied the first instance of the
+    /// current chain, for E0627.
+    pub(crate) depth_root: Option<Pred>,
+    /// Where the constraint being solved arose, if known.
+    pub(crate) solving_span: Option<Span>,
+    /// While the constraints are only reduced to choose defaults: E0627
+    /// waits for the constraint to be solved.
+    pub(crate) depth_quiet: bool,
+    /// The holes whose constraints a functional dependency contradicted
+    /// (E0601 once).
+    pub(crate) fd_failed: HashSet<u32>,
     /// Metas standing for the types of a refused GADT or existential
     /// pattern or construction (E0622, E0624): an ambiguity on them is a
     /// follow-up of that error and is not reported.
@@ -390,6 +415,13 @@ impl Tc {
             packed_given_at: HashMap::new(),
             solving_age: None,
             solving_depth: None,
+            has_fundeps: false,
+            instance_depth: 0,
+            depth_reported: false,
+            depth_root: None,
+            solving_span: None,
+            depth_quiet: false,
+            fd_failed: HashSet::new(),
             err_metas: Vec::new(),
             refine: Vec::new(),
             untouchable: None,
@@ -608,6 +640,11 @@ impl Tc {
         self.level
     }
 
+    /// Sets the level of new metas; returns the previous one.
+    pub(crate) fn set_level(&mut self, l: u32) -> u32 {
+        std::mem::replace(&mut self.level, l)
+    }
+
     /// A new dictionary hole for `p`.
     pub(crate) fn want(&mut self, p: Pred, span: Span) -> u32 {
         self.holes += 1;
@@ -630,9 +667,11 @@ impl Tc {
     pub(crate) fn solving<R>(&mut self, w: &Wanted, f: impl FnOnce(&mut Self) -> R) -> R {
         let age = self.solving_age.replace(w.age);
         let depth = self.solving_depth.replace(w.depth);
+        let span = self.solving_span.replace(w.span);
         let r = f(self);
         self.solving_age = age;
         self.solving_depth = depth;
+        self.solving_span = span;
         r
     }
 
@@ -722,6 +761,22 @@ impl Tc {
                 let arrow = Ty::App(Box::new(Ty::Con(prim("->"))), a1.clone());
                 self.unify_raw(f, &arrow)?;
                 self.unify_raw(x, b1)
+            }
+            // RankNTypes (FEAT-0143): polymorphic types are equal up to the
+            // names of their variables (in order), which become the same
+            // new rigid variables. They are deeper than every meta here,
+            // so none can take them out of the `forall` (an escape).
+            (Ty::Forall(vs1, b1), Ty::Forall(vs2, b2)) if vs1.len() == vs2.len() => {
+                let mut s1 = Vec::new();
+                let mut s2 = Vec::new();
+                for (v1, v2) in vs1.iter().zip(vs2) {
+                    let base = short(v1).trim_end_matches(|c: char| c == '#' || c.is_ascii_digit());
+                    let k = self.fresh_name(&format!("{base}#"));
+                    self.skolems.insert(k.clone(), (self.level + 1, None));
+                    s1.push((v1.clone(), Ty::Var(k.clone())));
+                    s2.push((v2.clone(), Ty::Var(k)));
+                }
+                self.unify_raw(&b1.subst(&s1), &b2.subst(&s2))
             }
             // A rigid variable refined by a GADT equality is its image
             // there (only where unification would fail otherwise).
@@ -2282,6 +2337,12 @@ impl Tc {
                             rhss.push(vec![(b.name.clone(), tys[k].clone(), e)]);
                         }
                     }
+                }
+                // Functional dependencies fix types before the group is
+                // generalized (FEAT-0143).
+                if self.has_fundeps {
+                    let ws: Vec<Wanted> = self.wanted[wstart..].to_vec();
+                    self.improve_at(&ws, self.level);
                 }
                 self.level -= 1;
                 let pending = self.pending_mults.split_off(pstart);
@@ -5453,10 +5514,47 @@ struct Refinement {
     span: Span,
 }
 
-/// The kind of type variable `v` in `t`, from how many arguments it is
-/// applied to.
+/// The kind of type variable `v` in `t`, from how it is applied (see
+/// [`applied_kind`]).
 pub fn kind_of(v: &str, t: &Ty) -> Kind {
-    applied_arity(v, t).map(Kind::arity).unwrap_or(Kind::Star)
+    applied_kind(v, t).unwrap_or(Kind::Star)
+}
+
+/// The kind of type variable `v` from its first application in `t`, if
+/// it is applied: an argument that is a variable applied in `t` in turn
+/// has that variable's kind, any other `*` (FEAT-0143: `t` of `m a -> t
+/// m a` is `(* -> *) -> * -> *`, not `* -> * -> *`).
+pub(crate) fn applied_kind(v: &str, t: &Ty) -> Option<Kind> {
+    applied_kind_at(v, t, 0)
+}
+
+fn applied_kind_at(v: &str, t: &Ty, depth: usize) -> Option<Kind> {
+    let args = applied_args(v, t)?;
+    Some(args.iter().rev().fold(Kind::Star, |k, a| {
+        let ak = match a {
+            Ty::Var(x) if x != v && depth < 8 => {
+                applied_kind_at(x, t, depth + 1).unwrap_or(Kind::Star)
+            }
+            _ => Kind::Star,
+        };
+        Kind::Arrow(Box::new(ak), Box::new(k))
+    }))
+}
+
+/// The arguments of the first application of type variable `v` in `t`.
+fn applied_args<'a>(v: &str, t: &'a Ty) -> Option<Vec<&'a Ty>> {
+    match t {
+        Ty::App(..) => {
+            let (h, args) = t.spine();
+            match h {
+                Ty::Var(x) if x == v => Some(args),
+                _ => args.iter().find_map(|a| applied_args(v, a)),
+            }
+        }
+        Ty::Fun(a, b) => applied_args(v, a).or_else(|| applied_args(v, b)),
+        Ty::Forall(_, b) => applied_args(v, b),
+        _ => None,
+    }
 }
 
 pub(crate) fn applied_arity(v: &str, t: &Ty) -> Option<usize> {

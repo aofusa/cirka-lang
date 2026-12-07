@@ -61,9 +61,26 @@ pub struct NewtypeInstance {
     idx: usize,
     /// The representation type (eta-reduced for a class of a higher kind).
     rep: Ty,
-    /// The superclasses already reported without instance (E0608).
-    failed: Vec<String>,
+    /// The superclasses (indices) already reported without instance
+    /// (E0608).
+    failed: Vec<usize>,
 }
+
+/// The deepest chain of instances applied to solve one constraint (GHC's
+/// default reduction depth): beyond it, E0627.
+pub(crate) const MAX_INSTANCE_DEPTH: usize = 200;
+
+/// Rounds of functional dependency improvement of a group of constraints
+/// (each round that does not end binds a meta).
+const IMPROVE_ROUNDS: usize = 100;
+
+/// Bound of a superclass closure (superclass cycles are refused).
+const MAX_SUPERS: usize = 1000;
+
+/// The superclass selectors from a dictionary to one of its superclasses'
+/// (see [`Tc::super_closure`]): the class, the field and the class
+/// arguments of each step.
+type SuperPath = Vec<(String, usize, Vec<Ty>)>;
 
 /// Whether `t` has type variables: the constraints that the inferred
 /// context of a derived instance keeps.
@@ -85,6 +102,8 @@ fn match_ty(pat: &Ty, t: &Ty, vars: &[String], sub: &mut Vec<(String, Ty)>) -> b
         },
         (Ty::Var(a), Ty::Var(b)) => a == b,
         (Ty::Con(a), Ty::Con(b)) => a == b,
+        // The same unknown (a given or a wanted against a wanted, FEAT-0143).
+        (Ty::Meta(a), Ty::Meta(b)) => a == b,
         (Ty::App(f, a), Ty::App(g, b)) => match_ty(f, g, vars, sub) && match_ty(a, b, vars, sub),
         (Ty::Fun(a, b), Ty::Fun(c, d)) => match_ty(a, c, vars, sub) && match_ty(b, d, vars, sub),
         // `(->) r` against a function type.
@@ -111,6 +130,18 @@ impl Tc {
             .collect();
         let kinds = vec![Kind::Star; vars.len()];
         self.add_data(&name, vars.clone(), kinds.clone(), false);
+        // The renamer reported a variable that is not a parameter.
+        let pos = |vs: &[ast::Ident]| -> Vec<usize> {
+            vs.iter()
+                .filter_map(|v| c.params.iter().position(|p| p.name == v.name))
+                .collect()
+        };
+        let fundeps: Vec<(Vec<usize>, Vec<usize>)> = c
+            .fundeps
+            .iter()
+            .map(|fd| (pos(&fd.from), pos(&fd.to)))
+            .collect();
+        self.has_fundeps |= !fundeps.is_empty();
         self.classes.insert(
             name,
             ClassInfo {
@@ -118,6 +149,7 @@ impl Tc {
                 vars,
                 kinds,
                 supers: Vec::new(),
+                fundeps,
                 methods: Vec::new(),
                 defaults: HashSet::new(),
             },
@@ -132,6 +164,10 @@ impl Tc {
     ) -> (Vec<(String, Decl)>, Vec<BindGroup>) {
         let mut values = Vec::new();
         let mut order = Vec::new();
+        let mut spans = HashMap::new();
+        // The class variables whose kinds neither a signature nor a method
+        // gives (class, index): from the superclasses below.
+        let mut unkinded: Vec<(String, usize)> = Vec::new();
         for (m, decls) in modules {
             for d in decls {
                 let Decl::Class(c) = d else { continue };
@@ -140,30 +176,38 @@ impl Tc {
                     continue;
                 };
                 let src_vars: Vec<String> = c.params.iter().map(|p| p.name.clone()).collect();
-                let src_var = src_vars.first().cloned().unwrap_or_default();
                 let nv = info.vars.len();
+                // A superclass is a constraint on types of the class
+                // variables (FEAT-0143: of every class, e.g. `Monad m` of
+                // `MonadState s m`).
                 let mut supers = Vec::new();
+                let mut cvs: Vec<(String, Ty)> = src_vars
+                    .iter()
+                    .cloned()
+                    .zip(info.vars.iter().map(|v| Ty::Var(v.clone())))
+                    .collect();
                 for k in &c.context {
-                    let sc = k.class.text();
-                    let ok = nv == 1
-                        && k.types.len() == 1
-                        && matches!(&k.types[0].kind, ast::TypeKind::Var(v) if *v == src_var);
-                    if !ok {
+                    let on_vars = k
+                        .types
+                        .iter()
+                        .all(|t| matches!(&t.kind, ast::TypeKind::Var(v) if src_vars.contains(v)));
+                    if !on_vars {
                         self.error(err(
                             "E0001",
                             k.class.span,
-                            "a superclass constraint must be on the class variable",
+                            if nv == 1 {
+                                "a superclass constraint must be on the class variable"
+                            } else {
+                                "a superclass constraint must be on the class variables"
+                            },
                         ));
-                    } else if !self.classes.contains_key(&sc) {
-                        self.error(err(
-                            "E0201",
-                            k.class.span,
-                            format!("class `{}` is not defined", short(&sc)),
-                        ));
-                    } else {
-                        supers.push(sc);
+                        continue;
+                    }
+                    if let Some(p) = self.constraint(k, &mut cvs, false) {
+                        supers.push(p);
                     }
                 }
+                spans.insert(name.clone(), c.name.span);
                 let mut methods = Vec::new();
                 let mut defaults = HashSet::new();
                 for d in &c.decls {
@@ -247,10 +291,15 @@ impl Tc {
                         }
                         continue;
                     }
+                    let mut found = false;
                     for (_, s) in &methods {
-                        if let Some(n) = crate::infer::applied_arity(v, &s.ty) {
-                            *kind = Kind::arity(n);
+                        if let Some(k) = crate::infer::applied_kind(v, &s.ty) {
+                            *kind = k;
+                            found = true;
                         }
+                    }
+                    if !found {
+                        unkinded.push((name.clone(), i));
                     }
                 }
                 let ci = self.classes.get_mut(&name).unwrap();
@@ -262,6 +311,8 @@ impl Tc {
                 order.push(name);
             }
         }
+        self.superclass_cycles(&order, &spans);
+        self.kinds_from_supers(unkinded);
         // Dictionary types and selectors.
         let mut binds = Vec::new();
         for name in order {
@@ -274,11 +325,7 @@ impl Tc {
                 .cloned()
                 .zip(ci.kinds.iter().cloned())
                 .collect();
-            let mut fields: Vec<Ty> = ci
-                .supers
-                .iter()
-                .map(|s| Pred::new(s, cv.clone()).dict_ty())
-                .collect();
+            let mut fields: Vec<Ty> = ci.supers.iter().map(Pred::dict_ty).collect();
             for (_, s) in &ci.methods {
                 fields.push(method_field(s, ci.vars.len()));
             }
@@ -515,10 +562,46 @@ impl Tc {
             .map(|t| self.ast_ty(t, &mut tvs, true))
             .collect();
         let head = crate::infer::pack_class_tys(head_tys);
+        // With functional dependencies, the context may have variables
+        // that are not in the head when they determine them (FEAT-0143).
+        let nhead = tvs.len();
         let mut ctx = Vec::new();
         for c in &i.context {
-            if let Some(p) = self.constraint(c, &mut tvs, false) {
+            if let Some(p) = self.constraint(c, &mut tvs, self.has_fundeps) {
                 ctx.push(p);
+            }
+        }
+        if tvs.len() > nhead {
+            let head_vars: Vec<String> = tvs[..nhead]
+                .iter()
+                .filter_map(|(_, t)| match t {
+                    Ty::Var(v) => Some(v.clone()),
+                    _ => None,
+                })
+                .collect();
+            let known = self.determined_vars(head_vars, &ctx);
+            for (src, t) in &tvs[nhead..] {
+                if let Ty::Var(v) = t
+                    && !known.contains(v)
+                {
+                    let span = i
+                        .context
+                        .iter()
+                        .flat_map(|c| &c.types)
+                        .find_map(|t| tyvar_span(t, src))
+                        .unwrap_or(i.span);
+                    self.error(
+                        err(
+                            "E0201",
+                            span,
+                            format!("type variable `{src}` is not in scope"),
+                        )
+                        .with_note(
+                            "a type variable of an instance context that is not in the instance \
+                             head must be determined by functional dependencies",
+                        ),
+                    );
+                }
             }
         }
         self.qual_preds = saved;
@@ -589,6 +672,7 @@ impl Tc {
                 return None;
             }
         }
+        self.check_fundeps(&class, &head, &ctx, i.span);
         let idx = self.instances.len();
         let dfun = format!("{m}.$f{}{idx}", short(&class));
         self.globals.insert(
@@ -672,7 +756,7 @@ impl Tc {
         );
         let mut fields = Vec::new();
         for s in &ci.supers {
-            let p = Pred::new(s, inst.head.clone());
+            let p = s.subst(&csub);
             match self.solve(&p, &|_, _| true) {
                 Ok(e) => fields.push(e),
                 Err(_) => {
@@ -930,12 +1014,14 @@ impl Tc {
                     &has_vars,
                     &mut needs,
                 );
-                for s in self.classes[&inst.class].supers.clone() {
-                    let p = Pred::new(&s, inst.head.clone());
+                let ci = self.classes[&inst.class].clone();
+                let csub = ci.csub(&inst.head);
+                for (k, s) in ci.supers.iter().enumerate() {
+                    let p = s.subst(&csub);
                     if let Err(q) = self.hnf(&p, &has_vars, &mut needs)
-                        && !d.failed.contains(&s)
+                        && !d.failed.contains(&k)
                     {
-                        d.failed.push(s.clone());
+                        d.failed.push(k);
                         self.derived_super_missing(&q, &inst);
                     }
                 }
@@ -962,7 +1048,7 @@ impl Tc {
     /// Whether `q` follows from `ctx` through superclasses.
     fn entailed(&self, ctx: &[Pred], q: &Pred) -> bool {
         ctx.iter()
-            .any(|g| g.ty == q.ty && self.super_path(&g.class, &q.class).is_some())
+            .any(|g| self.super_closure(g).iter().any(|(r, _)| r == q))
     }
 
     /// E0608 for the superclass `p` of an instance derived for a newtype.
@@ -1028,20 +1114,20 @@ impl Tc {
                     (tast::Expr::Local(x, t), Some(bind))
                 }
             };
+            let csub = ci.csub(&inst.head);
             let mut fields = Vec::new();
-            for s in &ci.supers {
-                let p = Pred::new(s, inst.head.clone());
+            for (k, s) in ci.supers.iter().enumerate() {
+                let p = s.subst(&csub);
                 match self.solve(&p, &|_, _| true) {
                     Ok(e) => fields.push(e),
                     Err(q) => {
-                        if !d.failed.contains(s) {
+                        if !d.failed.contains(&k) {
                             self.derived_super_missing(&q, &inst);
                         }
                         fields.push(tast::Expr::Error("superclass".into(), p.dict_ty()));
                     }
                 }
             }
-            let csub = ci.csub(&inst.head);
             let nv = ci.vars.len();
             for (mname, s) in &ci.methods {
                 let extra_vars = &s.vars[nv..];
@@ -1110,8 +1196,8 @@ impl Tc {
     /// The kind of type variable `v` in `t`: from an application of `v`,
     /// or from its position as the argument of a data type or class.
     pub(crate) fn kind_in(&self, v: &str, t: &Ty) -> Kind {
-        if let Some(n) = crate::infer::applied_arity(v, t) {
-            return Kind::arity(n);
+        if let Some(k) = crate::infer::applied_kind(v, t) {
+            return k;
         }
         self.positional_kind(v, t).unwrap_or(Kind::Star)
     }
@@ -1150,19 +1236,126 @@ impl Tc {
             .collect()
     }
 
-    /// The superclass path from class `from` to class `to`.
-    fn super_path(&self, from: &str, to: &str) -> Option<Vec<(String, usize)>> {
-        if from == to {
-            return Some(Vec::new());
+    /// The superclass closure of the constraint `g`, `g` first: each
+    /// constraint with the selectors that take `g`'s dictionary to its
+    /// own (the class, the field and the class arguments). Depth first in
+    /// the order of the superclasses, so that the first one of a class is
+    /// reached by the same selectors as always (diamonds: `Integral` to
+    /// `Eq` through `Real`).
+    pub(crate) fn super_closure(&self, g: &Pred) -> Vec<(Pred, SuperPath)> {
+        let mut out = Vec::new();
+        self.super_walk(g, Vec::new(), &mut out);
+        out
+    }
+
+    fn super_walk(&self, p: &Pred, path: SuperPath, out: &mut Vec<(Pred, SuperPath)>) {
+        if out.len() >= MAX_SUPERS {
+            return;
         }
-        let ci = self.classes.get(from)?;
-        for (i, s) in ci.supers.iter().enumerate() {
-            if let Some(mut p) = self.super_path(s, to) {
-                p.insert(0, (from.to_string(), i));
-                return Some(p);
+        out.push((p.clone(), path.clone()));
+        let Some(ci) = self.classes.get(&p.class) else {
+            return;
+        };
+        let csub = ci.csub(&p.ty);
+        let args = ci.head_args(&p.ty);
+        for (k, s) in ci.supers.iter().enumerate() {
+            let mut path = path.clone();
+            path.push((p.class.clone(), k, args.clone()));
+            self.super_walk(&s.subst(&csub), path, out);
+        }
+    }
+
+    /// The kinds of the class variables `unkinded` (class, index) that no
+    /// signature or method gives, from their places in the superclasses:
+    /// `m` of `class Monad m => C1 m x` is `* -> *` (FEAT-0143). Until no
+    /// more is found, since a superclass may take its kind from its own
+    /// superclasses; the rest stay `*`.
+    fn kinds_from_supers(&mut self, mut unkinded: Vec<(String, usize)>) {
+        loop {
+            let mut found = Vec::new();
+            for (k, (class, i)) in unkinded.iter().enumerate() {
+                let ci = &self.classes[class];
+                let v = &ci.vars[*i];
+                let kind = ci.supers.iter().find_map(|s| {
+                    let si = self.classes.get(&s.class)?;
+                    si.head_args(&s.ty).iter().enumerate().find_map(|(j, a)| {
+                        let open = unkinded.iter().any(|(c, x)| *c == s.class && *x == j);
+                        match a {
+                            Ty::Var(x) if x == v && !open => si.kinds.get(j).cloned(),
+                            _ => None,
+                        }
+                    })
+                });
+                if let Some(kind) = kind {
+                    found.push((k, kind));
+                }
+            }
+            if found.is_empty() {
+                return;
+            }
+            for (k, kind) in found.iter().rev() {
+                let (class, i) = unkinded.remove(*k);
+                self.classes.get_mut(&class).unwrap().kinds[i] = kind.clone();
+                if let Some(d) = self.datas.get_mut(&class) {
+                    d.kinds[i] = kind.clone();
+                }
             }
         }
-        None
+    }
+
+    /// E0001 for the classes that are their own superclasses
+    /// (UndecidableSuperClasses is not supported). The superclass that
+    /// closes each cycle is dropped, so that the superclass closures are
+    /// finite and the rest of the chain still serves the uses of the
+    /// classes (no further errors there).
+    fn superclass_cycles(&mut self, order: &[String], spans: &HashMap<String, Span>) {
+        for name in order {
+            let mut seen: Vec<String> = Vec::new();
+            let mut todo: Vec<(String, Vec<String>)> = self.classes[name]
+                .supers
+                .iter()
+                .map(|s| (s.class.clone(), vec![s.class.clone()]))
+                .collect();
+            let mut cycle = None;
+            while let Some((c, path)) = todo.pop() {
+                if c == *name {
+                    cycle = Some(path);
+                    break;
+                }
+                if seen.contains(&c) {
+                    continue;
+                }
+                seen.push(c.clone());
+                if let Some(ci) = self.classes.get(&c) {
+                    for s in &ci.supers {
+                        let mut p = path.clone();
+                        p.push(s.class.clone());
+                        todo.push((s.class.clone(), p));
+                    }
+                }
+            }
+            let Some(path) = cycle else { continue };
+            let chain: Vec<String> = std::iter::once(name.as_str())
+                .chain(path.iter().map(String::as_str))
+                .map(|c| format!("`{}`", short(c)))
+                .collect();
+            let span = spans.get(name).copied().unwrap_or(Span::DUMMY);
+            self.error(
+                err(
+                    "E0001",
+                    span,
+                    format!("superclass cycle: {}", chain.join(" -> ")),
+                )
+                .with_note("a class cannot be its own superclass (UndecidableSuperClasses is not supported)"),
+            );
+            let closing = match path.len() {
+                0 | 1 => name.clone(),
+                n => path[n - 2].clone(),
+            };
+            if let Some(ci) = self.classes.get_mut(&closing) {
+                ci.supers.retain(|s| s.class != *name);
+            }
+        }
     }
 
     fn instance_for(&self, class: &str, t: &Ty) -> Option<(usize, Vec<(String, Ty)>)> {
@@ -1198,6 +1391,11 @@ impl Tc {
         p: &Pred,
         local: &dyn Fn(&Tc, &Ty) -> bool,
     ) -> Result<tast::Expr, Pred> {
+        // Functional dependencies may fix types first (FEAT-0143); a
+        // mismatch leaves the constraint unsolved.
+        if self.has_fundeps {
+            let _ = self.improve_pred(p, &[]);
+        }
         // Under a GADT refinement, the constraint is solved at its normal
         // form (FEAT-0140).
         let t = self.solve_norm(&p.ty);
@@ -1212,8 +1410,9 @@ impl Tc {
         if found.is_none() && t.head_con().is_some() && !open_mp(&t) {
             return Err(Pred::new(&p.class, t));
         }
-        if let Some((i, sub)) = found {
+        if let Some((i, mut sub)) = found {
             let inst = self.instances[i].clone();
+            self.open_instance_vars(&inst, &mut sub);
             let tys: Vec<Ty> = inst
                 .vars
                 .iter()
@@ -1224,10 +1423,27 @@ impl Tc {
                         .unwrap_or_else(|| Ty::Con(unit_tc()))
                 })
                 .collect();
-            let mut args = Vec::new();
-            for c in &inst.ctx {
-                args.push(self.solve(&c.subst(&sub), local)?);
+            if self.instance_depth == 0 {
+                self.depth_root = Some(Pred::new(&p.class, t.clone()));
             }
+            if self.instance_depth >= MAX_INSTANCE_DEPTH {
+                self.too_deep(&inst);
+                return Ok(tast::Expr::Error("instance depth".into(), p.dict_ty()));
+            }
+            self.instance_depth += 1;
+            let mut args = Vec::new();
+            let mut r = Ok(());
+            for c in &inst.ctx {
+                match self.solve(&c.subst(&sub), local) {
+                    Ok(e) => args.push(e),
+                    Err(q) => {
+                        r = Err(q);
+                        break;
+                    }
+                }
+            }
+            self.instance_depth -= 1;
+            r?;
             return Ok(app_all(tast::Expr::Global(inst.dfun.clone(), tys), args));
         }
         // A constraint that is local only before its normalization under a
@@ -1247,9 +1463,6 @@ impl Tc {
         let t = self.solve_norm(&p.ty);
         for k in (from..self.givens.len()).rev() {
             let (g, e) = self.givens[k].clone();
-            if self.solve_norm(&g.ty) != t {
-                continue;
-            }
             // A packed dictionary of an existential pattern is not usable
             // by a constraint that arose before the pattern was matched.
             if let tast::Expr::Local(n, _) = &e
@@ -1258,11 +1471,15 @@ impl Tc {
             {
                 continue;
             }
-            if let Some(path) = self.super_path(&g.class, &p.class) {
+            let g = Pred::new(&g.class, self.solve_norm(&g.ty));
+            for (q, path) in self.super_closure(&g) {
+                if q.class != p.class || self.solve_norm(&q.ty) != t {
+                    continue;
+                }
                 let mut e = e;
-                for (c, i) in path {
+                for (c, i, args) in path {
                     e = tast::Expr::App(
-                        Box::new(tast::Expr::Global(format!("{c}$super{i}"), vec![t.clone()])),
+                        Box::new(tast::Expr::Global(format!("{c}$super{i}"), args)),
                         Box::new(e),
                     );
                 }
@@ -1281,10 +1498,19 @@ impl Tc {
         local: &dyn Fn(&Tc, &Ty) -> bool,
         out: &mut Vec<Pred>,
     ) -> Result<(), Pred> {
+        if self.has_fundeps {
+            let _ = self.improve_pred(p, &[]);
+        }
         let t = self.solve_norm(&p.ty);
-        // Already given (e.g. the context of an enclosing signature).
+        // Already given (e.g. the context of an enclosing signature),
+        // through superclasses.
         for (g, _) in self.givens.clone() {
-            if self.solve_norm(&g.ty) == t && self.super_path(&g.class, &p.class).is_some() {
+            let g = Pred::new(&g.class, self.solve_norm(&g.ty));
+            if self
+                .super_closure(&g)
+                .iter()
+                .any(|(q, _)| q.class == p.class && self.solve_norm(&q.ty) == t)
+            {
                 return Ok(());
             }
         }
@@ -1296,11 +1522,26 @@ impl Tc {
         if found.is_none() && t.head_con().is_some() && !open_mp(&t) {
             return Err(Pred::new(&p.class, t));
         }
-        if let Some((i, sub)) = found {
-            for c in self.instances[i].ctx.clone() {
-                self.hnf(&c.subst(&sub), local, out)?;
+        if let Some((i, mut sub)) = found {
+            let inst = self.instances[i].clone();
+            self.open_instance_vars(&inst, &mut sub);
+            if self.instance_depth == 0 {
+                self.depth_root = Some(Pred::new(&p.class, t.clone()));
             }
-            return Ok(());
+            if self.instance_depth >= MAX_INSTANCE_DEPTH {
+                self.too_deep(&inst);
+                return Ok(());
+            }
+            self.instance_depth += 1;
+            let mut r = Ok(());
+            for c in &inst.ctx {
+                r = self.hnf(&c.subst(&sub), local, out);
+                if r.is_err() {
+                    break;
+                }
+            }
+            self.instance_depth -= 1;
+            return r;
         }
         if local(self, &t) {
             let q = Pred::new(&p.class, t);
@@ -1356,6 +1597,7 @@ impl Tc {
         // Reduce through instances first: `Show [Maybe t]` constrains `t`
         // as `Show t`.
         let mut reduced = Vec::new();
+        let quiet = std::mem::replace(&mut self.depth_quiet, true);
         for p in preds {
             let mut out = Vec::new();
             match self.hnf(p, &|_, _| true, &mut out) {
@@ -1363,6 +1605,7 @@ impl Tc {
                 Err(q) => reduced.push(q),
             }
         }
+        self.depth_quiet = quiet;
         let preds = &reduced[..];
         for &m in cands {
             if self.shallow(&Ty::Meta(m)) != Ty::Meta(m) {
@@ -1411,6 +1654,20 @@ impl Tc {
         tys: &[Ty],
         restricted: bool,
     ) -> (Vec<Pred>, Vec<Wanted>) {
+        // The inner metas that functional dependencies determine from
+        // generalized ones are generalized too (FEAT-0143): `f x = do
+        // { _ <- get; return x }` has the type `MonadState s m => a -> m a`.
+        if self.has_fundeps && !ms.is_empty() {
+            let level = self.level();
+            let preds: Vec<Pred> = new.iter().map(|w| w.pred.clone()).collect();
+            let mut known = ms.clone();
+            self.close_by_fundeps(&preds, &mut known);
+            for m in known {
+                if !ms.contains(&m) && self.meta_level(m) > level {
+                    ms.push(m);
+                }
+            }
+        }
         let mut mine = Vec::new();
         for mut w in new {
             w.pred.ty = self.zonk(&w.pred.ty);
@@ -1437,10 +1694,15 @@ impl Tc {
             self.wanted.extend(mine);
             return (Vec::new(), Vec::new());
         }
-        // Ambiguous variables: constrained but not in the types.
+        // Ambiguous variables: constrained but not in the types, nor
+        // determined by functional dependencies from those in the types.
         let mut in_tys = Vec::new();
         for t in tys {
             self.metas_of(t, &mut in_tys);
+        }
+        if self.has_fundeps {
+            let preds: Vec<Pred> = mine.iter().map(|w| w.pred.clone()).collect();
+            self.close_by_fundeps(&preds, &mut in_tys);
         }
         let mut amb = Vec::new();
         for w in &mine {
@@ -1489,12 +1751,9 @@ impl Tc {
         let level = self.level();
         let mut kept: Vec<Pred> = Vec::new();
         for p in &ctx {
-            let implied = ctx.iter().any(|q| {
-                q != p
-                    && q.ty == p.ty
-                    && q.class != p.class
-                    && self.super_path(&q.class, &p.class).is_some()
-            });
+            let implied = ctx
+                .iter()
+                .any(|q| q != p && self.super_closure(q)[1..].iter().any(|(r, _)| r == p));
             if implied {
                 continue;
             }
@@ -1554,6 +1813,8 @@ impl Tc {
     /// from the givens; others are deferred.
     pub(crate) fn solve_sig(&mut self, new: Vec<Wanted>, skolems: &[String]) {
         let level = self.level();
+        // The new metas of improvement are the binding's own.
+        self.improve_at(&new, level + 1);
         let mut must = Vec::new();
         for mut w in new {
             w.pred.ty = self.zonk(&w.pred.ty);
@@ -1614,6 +1875,7 @@ impl Tc {
     /// The constraints left at the top level: defaulting, then instances.
     pub fn solve_top(&mut self) {
         let ws = std::mem::take(&mut self.wanted);
+        self.improve_at(&ws, self.level());
         let mut cands = Vec::new();
         let mut preds = Vec::new();
         for w in &ws {
@@ -1623,7 +1885,7 @@ impl Tc {
         }
         self.default_metas(&cands, &preds);
         for w in ws {
-            match self.solve(&w.pred, &|_, _| true) {
+            match self.solving(&w, |tc| tc.solve(&w.pred, &|_, _| true)) {
                 Ok(e) => {
                     self.dict_sol.insert(w.hole, e);
                 }
@@ -1691,4 +1953,518 @@ fn method_field(s: &Scheme, nv: usize) -> Ty {
     } else {
         body
     }
+}
+
+// ---- functional dependencies (FEAT-0143, 14-achc-advanced.md §2.3) ----
+
+impl Tc {
+    /// Improvement of the constraints `ws` by the functional dependencies,
+    /// with new metas at `level`: the determined arguments of each one are
+    /// unified with those of the instances, the givens (through
+    /// superclasses) and the other constraints whose determining arguments
+    /// match, until nothing changes. A mismatch is E0601 at the
+    /// constraint (once).
+    pub(crate) fn improve_at(&mut self, ws: &[Wanted], level: u32) {
+        if !self.has_fundeps || ws.is_empty() {
+            return;
+        }
+        let saved = self.set_level(level);
+        for _ in 0..IMPROVE_ROUNDS {
+            let mut changed = false;
+            for (i, w) in ws.iter().enumerate() {
+                if self.fd_failed.contains(&w.hole) {
+                    continue;
+                }
+                let others = &ws[i + 1..];
+                match self.solving(w, |tc| tc.improve_pred(&w.pred, others)) {
+                    Ok(c) => changed |= c,
+                    Err(clash) => {
+                        self.fd_failed.insert(w.hole);
+                        self.fd_clash(&w.pred, w.span, clash);
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.set_level(saved);
+    }
+
+    /// E0601 for a type that a functional dependency determines
+    /// otherwise.
+    fn fd_clash(&mut self, p: &Pred, span: Span, c: FdClash) {
+        let p = Pred::new(&p.class, self.zonk(&p.ty));
+        let mut d = err(
+            "E0601",
+            span,
+            format!(
+                "couldn't match type `{}` with `{}`",
+                show(&c.det),
+                show(&c.actual)
+            ),
+        )
+        .with_note(format!(
+            "arising from the functional dependency `{}` of `{}` between the constraint `{}` and {}",
+            c.fd,
+            short(&p.class),
+            show_pred(&p),
+            c.with
+        ));
+        if let Some(at) = c.at {
+            d = d.with_secondary(at, "the instance is here");
+        }
+        self.error(d);
+    }
+
+    /// One round of improvement of `p` (see [`Tc::improve_at`]) by the
+    /// instances, the givens and the constraints `others`: whether a type
+    /// changed.
+    pub(crate) fn improve_pred(&mut self, p: &Pred, others: &[Wanted]) -> Result<bool, FdClash> {
+        let Some(ci) = self.classes.get(&p.class) else {
+            return Ok(false);
+        };
+        if ci.fundeps.is_empty() {
+            return Ok(false);
+        }
+        let ci = ClassInfo {
+            methods: Vec::new(),
+            defaults: HashSet::new(),
+            ..ci.clone()
+        };
+        let mut changed = false;
+        let insts: Vec<InstInfo> = self
+            .instances
+            .iter()
+            .filter(|i| i.class == p.class)
+            .cloned()
+            .collect();
+        for inst in &insts {
+            let other = ci.head_args(&inst.head);
+            changed |=
+                self.improve_by(&ci, p, &other, &inst.vars)
+                    .map_err(|(det, actual, fd)| FdClash {
+                        det,
+                        actual,
+                        fd,
+                        with: format!(
+                            "the instance `{}`",
+                            show_pred(&Pred::new(&p.class, inst.head.clone()))
+                        ),
+                        at: Some(inst.span),
+                    })?;
+        }
+        for (g, e) in self.givens.clone() {
+            // As in `given_dict`: a packed dictionary only for the
+            // constraints that arose after its pattern.
+            if let tast::Expr::Local(n, _) = &e
+                && let Some(&at) = self.packed_given_at.get(n)
+                && self.solving_age.is_some_and(|a| a <= at)
+            {
+                continue;
+            }
+            let g = Pred::new(&g.class, self.solve_norm(&g.ty));
+            for (q, _) in self.super_closure(&g) {
+                if q.class == p.class {
+                    let other = ci.head_args(&self.solve_norm(&q.ty));
+                    changed |=
+                        self.improve_by(&ci, p, &other, &[])
+                            .map_err(|(det, actual, fd)| FdClash {
+                                det,
+                                actual,
+                                fd,
+                                with: format!("the constraint `{}` of the context", show_pred(&q)),
+                                at: None,
+                            })?;
+                }
+            }
+        }
+        for w in others {
+            if w.pred.class == p.class {
+                let q = Pred::new(&w.pred.class, self.solve_norm(&w.pred.ty));
+                let other = ci.head_args(&q.ty);
+                changed |= self
+                    .improve_by(&ci, p, &other, &[])
+                    .map_err(|(det, actual, fd)| FdClash {
+                        det,
+                        actual,
+                        fd,
+                        with: format!("the constraint `{}`", show_pred(&q)),
+                        at: None,
+                    })?;
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Improvement of `p` by a constraint with the arguments `other` (an
+    /// instance head with the variables `vars`, or a given or wanted
+    /// constraint) for each functional dependency whose determining
+    /// arguments match: the determined arguments are unified, the
+    /// instance's variables that the match leaves open as new metas.
+    /// `Err` is a mismatch: the determined type, `p`'s, and the
+    /// functional dependency.
+    fn improve_by(
+        &mut self,
+        ci: &ClassInfo,
+        p: &Pred,
+        other: &[Ty],
+        vars: &[String],
+    ) -> Result<bool, (Ty, Ty, String)> {
+        let mut changed = false;
+        for (from, to) in &ci.fundeps {
+            let args = ci.head_args(&self.solve_norm(&p.ty));
+            if args.len() != ci.vars.len() || other.len() != ci.vars.len() {
+                return Ok(changed);
+            }
+            let mut sub = Vec::new();
+            if !from
+                .iter()
+                .all(|&k| match_ty(&other[k], &args[k], vars, &mut sub))
+            {
+                continue;
+            }
+            // Already as determined (up to the variables left open, which
+            // would only make new metas: improvement ends).
+            let mut same = sub.clone();
+            if to
+                .iter()
+                .all(|&k| match_ty(&other[k], &args[k], vars, &mut same))
+            {
+                continue;
+            }
+            for v in vars {
+                if !sub.iter().any(|(n, _)| n == v) {
+                    let m = self.fresh();
+                    sub.push((v.clone(), m));
+                }
+            }
+            for &k in to {
+                let det = other[k].subst(&sub);
+                if self.unify_raw(&det, &args[k]).is_err() {
+                    let fd = format!("{} -> {}", fd_names(ci, from), fd_names(ci, to));
+                    return Err((self.zonk(&det), self.zonk(&args[k]), fd));
+                }
+            }
+            changed = true;
+        }
+        Ok(changed)
+    }
+
+    /// Adds to `known` the metas that the functional dependencies of
+    /// `preds` determine from those in `known` (and from fixed types).
+    pub(crate) fn close_by_fundeps(&self, preds: &[Pred], known: &mut Vec<u32>) {
+        loop {
+            let mut grew = false;
+            for p in preds {
+                let Some(ci) = self.classes.get(&p.class) else {
+                    continue;
+                };
+                let args = ci.head_args(&self.zonk(&p.ty));
+                if args.len() != ci.vars.len() {
+                    continue;
+                }
+                for (from, to) in &ci.fundeps {
+                    let mut fm = Vec::new();
+                    for &k in from {
+                        self.metas_of(&args[k], &mut fm);
+                    }
+                    if !fm.iter().all(|m| known.contains(m)) {
+                        continue;
+                    }
+                    for &k in to {
+                        let mut tm = Vec::new();
+                        self.metas_of(&args[k], &mut tm);
+                        for m in tm {
+                            if !known.contains(&m) {
+                                known.push(m);
+                                grew = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+    }
+
+    /// E0626 for a new instance of a class with functional dependencies:
+    /// it must agree with the earlier instances (two heads whose
+    /// determining arguments unify have equal determined arguments under
+    /// the unifier), and its determined arguments' variables must follow
+    /// from the determining ones' through the functional dependencies of
+    /// its context (the liberal coverage condition).
+    fn check_fundeps(&mut self, class: &str, head: &Ty, ctx: &[Pred], span: Span) {
+        let ci = self.classes[class].clone();
+        if ci.fundeps.is_empty() {
+            return;
+        }
+        let args = ci.head_args(head);
+        if args.len() != ci.vars.len() {
+            return;
+        }
+        let names = |ks: &[usize]| fd_names(&ci, ks);
+        let mut errors = Vec::new();
+        for other in self.instances.iter().filter(|i| i.class == class) {
+            let oargs = ci.head_args(&other.head);
+            if oargs.len() != args.len() {
+                continue;
+            }
+            let mut unknowns: Vec<String> = Vec::new();
+            head.vars(&mut unknowns);
+            other.head.vars(&mut unknowns);
+            for (from, to) in &ci.fundeps {
+                let mut sub = Vec::new();
+                if !from
+                    .iter()
+                    .all(|&k| unify_heads(&args[k], &oargs[k], &unknowns, &mut sub))
+                {
+                    continue;
+                }
+                if to
+                    .iter()
+                    .all(|&k| resolve_head(&args[k], &sub) == resolve_head(&oargs[k], &sub))
+                {
+                    continue;
+                }
+                errors.push(
+                    err(
+                        "E0626",
+                        span,
+                        format!(
+                            "the instance `{} {}` is not consistent with another instance for the functional dependency `{} -> {}`",
+                            short(class),
+                            show_args(&args),
+                            names(from),
+                            names(to)
+                        ),
+                    )
+                    .with_secondary(other.span, "the other instance is here")
+                    .with_note(format!(
+                        "the instances agree on `{}` but not on `{}`",
+                        names(from),
+                        names(to)
+                    )),
+                );
+            }
+        }
+        for (from, to) in &ci.fundeps {
+            let mut from_vars = Vec::new();
+            for &k in from {
+                args[k].vars(&mut from_vars);
+            }
+            let known = self.determined_vars(from_vars, ctx);
+            let mut need = Vec::new();
+            for &k in to {
+                args[k].vars(&mut need);
+            }
+            let missing: Vec<String> = need
+                .iter()
+                .filter(|v| !known.contains(v))
+                .map(|v| format!("`{}`", achc_rename::display_name(v)))
+                .collect();
+            if !missing.is_empty() {
+                let from_args: Vec<Ty> = from.iter().map(|&k| args[k].clone()).collect();
+                errors.push(
+                    err(
+                        "E0626",
+                        span,
+                        format!(
+                            "the instance `{} {}` does not satisfy the coverage condition of the functional dependency `{} -> {}`",
+                            short(class),
+                            show_args(&args),
+                            names(from),
+                            names(to)
+                        ),
+                    )
+                    .with_note(format!(
+                        "{} {} not determined by `{}` (nor through the functional dependencies of the instance context)",
+                        missing.join(", "),
+                        if missing.len() == 1 { "is" } else { "are" },
+                        show_args(&from_args)
+                    )),
+                );
+            }
+        }
+        for e in errors {
+            self.error(e);
+        }
+    }
+
+    /// The variables of an instance's context that its head does not bind
+    /// (functional dependencies determine them) as new metas.
+    fn open_instance_vars(&mut self, inst: &InstInfo, sub: &mut Vec<(String, Ty)>) {
+        for v in &inst.vars {
+            if !sub.iter().any(|(n, _)| n == v) {
+                let m = self.fresh();
+                sub.push((v.clone(), m));
+            }
+        }
+    }
+
+    /// The type variables `known` and those that the functional
+    /// dependencies of `ctx` (and its superclasses) determine from them.
+    fn determined_vars(&self, mut known: Vec<String>, ctx: &[Pred]) -> Vec<String> {
+        let preds: Vec<Pred> = ctx
+            .iter()
+            .flat_map(|c| self.super_closure(c).into_iter().map(|(p, _)| p))
+            .collect();
+        loop {
+            let mut grew = false;
+            for p in &preds {
+                let Some(pci) = self.classes.get(&p.class) else {
+                    continue;
+                };
+                let pargs = pci.head_args(&p.ty);
+                if pargs.len() != pci.vars.len() {
+                    continue;
+                }
+                for (from, to) in &pci.fundeps {
+                    let mut fv = Vec::new();
+                    for &k in from {
+                        pargs[k].vars(&mut fv);
+                    }
+                    if !fv.iter().all(|v| known.contains(v)) {
+                        continue;
+                    }
+                    for &k in to {
+                        let mut tv = Vec::new();
+                        pargs[k].vars(&mut tv);
+                        for v in tv {
+                            if !known.contains(&v) {
+                                known.push(v);
+                                grew = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if !grew {
+                return known;
+            }
+        }
+    }
+
+    /// E0627 (once in a program): the instances applied to solve a
+    /// constraint do not end; `inst` is the last one.
+    fn too_deep(&mut self, inst: &InstInfo) {
+        if self.depth_quiet || std::mem::replace(&mut self.depth_reported, true) {
+            return;
+        }
+        let root = self
+            .depth_root
+            .clone()
+            .unwrap_or_else(|| Pred::new(&inst.class, inst.head.clone()));
+        let span = self.solving_span.unwrap_or(inst.span);
+        let mut d = err(
+            "E0627",
+            span,
+            format!(
+                "solving `{}` applies instances more than {MAX_INSTANCE_DEPTH} levels deep",
+                show_pred(&root)
+            ),
+        )
+        .with_note(
+            "an instance whose context is not smaller than its head may be applied without end",
+        );
+        if span != inst.span {
+            d = d.with_secondary(inst.span, "this instance is applied again and again");
+        }
+        self.error(d);
+    }
+}
+
+/// A mismatch of a type that a functional dependency determines: the
+/// determined type and the constraint's, the dependency (`a -> b`), what
+/// determined it (an instance, a given or another constraint) and where
+/// the instance is.
+pub(crate) struct FdClash {
+    det: Ty,
+    actual: Ty,
+    fd: String,
+    with: String,
+    at: Option<Span>,
+}
+
+/// The span of the first occurrence of type variable `v` in `t`.
+fn tyvar_span(t: &ast::Type, v: &str) -> Option<Span> {
+    match &t.kind {
+        ast::TypeKind::Var(x) if x == v => Some(t.span),
+        ast::TypeKind::App(f, a) => tyvar_span(f, v).or_else(|| tyvar_span(a, v)),
+        ast::TypeKind::Fun(a, b) => tyvar_span(a, v).or_else(|| tyvar_span(b, v)),
+        ast::TypeKind::List(a) | ast::TypeKind::Kinded(a, _) => tyvar_span(a, v),
+        ast::TypeKind::Tuple(ts) => ts.iter().find_map(|t| tyvar_span(t, v)),
+        _ => None,
+    }
+}
+
+/// The class variables at `ks`, as written (`a b`).
+fn fd_names(ci: &ClassInfo, ks: &[usize]) -> String {
+    ks.iter()
+        .map(|&k| achc_rename::display_name(&ci.vars[k]).to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The class arguments of an instance head, as written.
+fn show_args(args: &[Ty]) -> String {
+    args.iter()
+        .map(|t| {
+            let s = show(t);
+            if s.contains(' ') && !s.starts_with('(') && !s.starts_with('[') {
+                format!("({s})")
+            } else {
+                s
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// First-order unification of instance head types; `vars` are the
+/// unknowns (the variables of two instances are distinct).
+fn unify_heads(a: &Ty, b: &Ty, vars: &[String], sub: &mut Vec<(String, Ty)>) -> bool {
+    let a = resolve_head(a, sub);
+    let b = resolve_head(b, sub);
+    match (&a, &b) {
+        (Ty::Var(x), Ty::Var(y)) if x == y => true,
+        (Ty::Var(x), t) | (t, Ty::Var(x)) if vars.contains(x) => {
+            let mut fv = Vec::new();
+            t.vars(&mut fv);
+            if fv.contains(x) {
+                return false;
+            }
+            sub.push((x.clone(), t.clone()));
+            true
+        }
+        (Ty::Con(x), Ty::Con(y)) => x == y,
+        (Ty::App(f, x), Ty::App(g, y)) => {
+            unify_heads(f, g, vars, sub) && unify_heads(x, y, vars, sub)
+        }
+        (Ty::Fun(a1, b1), Ty::Fun(a2, b2)) => {
+            unify_heads(a1, a2, vars, sub) && unify_heads(b1, b2, vars, sub)
+        }
+        (Ty::App(..), Ty::Fun(c, d)) | (Ty::Fun(c, d), Ty::App(..)) => {
+            let arrow = Ty::con(&prim("->"), vec![(**c).clone(), (**d).clone()]);
+            let app = if matches!(a, Ty::App(..)) { &a } else { &b };
+            unify_heads(app, &arrow, vars, sub)
+        }
+        _ => false,
+    }
+}
+
+/// `t` under the substitution of [`unify_heads`] (its images may mention
+/// variables it binds later).
+fn resolve_head(t: &Ty, sub: &[(String, Ty)]) -> Ty {
+    let mut t = t.clone();
+    for _ in 0..=sub.len() {
+        let n = t.subst(sub);
+        if n == t {
+            break;
+        }
+        t = n;
+    }
+    t
 }

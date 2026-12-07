@@ -1,0 +1,6 @@
+error[E0001]: superclass cycle: `A` -> `B` -> `C` -> `A`
+ --> tests/achc/typeck/fail/superclass_cycle.hs:6:14
+  |
+6 | class B a => A a where
+  |              ^
+  = note: a class cannot be its own superclass (UndecidableSuperClasses is not supported)
