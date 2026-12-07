@@ -1,0 +1,18 @@
+error[E0608]: no instance for `Show NoShow`
+ --> tests/achc/fail/compile/derive_context.hs:7:1
+  |
+7 | data T = T NoShow deriving Show
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: declare an instance, or derive it with a `deriving` clause
+error[E0608]: no instance for `Show (Succ a)`
+  --> tests/achc/fail/compile/derive_context.hs:11:1
+   |
+11 | data Seq a = Nil | Cons a (Seq (Succ a)) deriving Show
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: declare an instance, or derive it with a `deriving` clause
+error[E0608]: no instance for `Show (f Int)`
+  --> tests/achc/fail/compile/derive_context.hs:13:1
+   |
+13 | data Fixed f = Fixed (f Int) deriving Show
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: declare an instance, or derive it with a `deriving` clause

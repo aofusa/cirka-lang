@@ -2,9 +2,12 @@
 -- opt-levels: 0 2
 -- The superclasses of an instance derived for a newtype (GND, BUG-0049)
 -- are the newtype's own instances, as with GHC: derived (`Score`),
--- written (`Name`), or derived with a context (`Tagged t`: aCHC's
--- derived `Show (Tagged t)` has the Haskell 98 context `Show t`, which
--- the derived `Pretty (Tagged t)` then needs too). A superclass may be
+-- written (`Name`), or written with a context that the representation
+-- does not need (`Tagged t`: `Show t`, which the derived `Pretty (Tagged
+-- t)` then needs too; BUG-0054 gave the derived instances GHC's contexts,
+-- so a derived `Show (Tagged t)` needs nothing; the kind signature keeps
+-- GHC2021's PolyKinds from making `t` kind-polymorphic, which the
+-- written instance is not). A superclass may be
 -- derived later in the clause (`Fractional` before `Num`), and a written
 -- instance may have a derived superclass (`Real N` needs `Num N`). The
 -- methods are the representation's (`prettyList` is `Int`'s default).
@@ -28,7 +31,10 @@ newtype Name = Name Int deriving Pretty
 instance Show Name where
   show (Name n) = "Name " ++ show n
 
-newtype Tagged t = Tagged Int deriving (Show, Pretty)
+newtype Tagged (t :: *) = Tagged Int deriving Pretty
+
+instance Show t => Show (Tagged t) where
+  showsPrec d (Tagged n) = showParen (d > 10) (showString "Tagged " . showsPrec 11 n)
 
 both :: Pretty a => a -> String
 both x = show x ++ " " ++ pretty x

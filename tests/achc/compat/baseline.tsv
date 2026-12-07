@@ -85,7 +85,7 @@ ghc/deriving/T10598_run	extension
 ghc/deriving/T14918	extension
 ghc/deriving/T2529	parse
 ghc/deriving/T4136	pass
-ghc/deriving/T4528a	type
+ghc/deriving/T4528a	pass
 ghc/deriving/T5041	extension
 ghc/deriving/T5628	extension
 ghc/deriving/T5712	pass
@@ -110,7 +110,7 @@ ghc/deriving/drvrun014	pass
 ghc/deriving/drvrun015	pass
 ghc/deriving/drvrun017	extension
 ghc/deriving/drvrun018	pass
-ghc/deriving/drvrun019	type
+ghc/deriving/drvrun019	pass
 ghc/deriving/drvrun020	pass
 ghc/deriving/drvrun021	pass
 ghc/numeric/CarryOverflow	extension
@@ -300,7 +300,7 @@ ghc/typecheck/tcrun019	extension
 ghc/typecheck/tcrun020	pass
 ghc/typecheck/tcrun026	type
 ghc/typecheck/tcrun027	extension
-ghc/typecheck/tcrun028	type
+ghc/typecheck/tcrun028	pass
 ghc/typecheck/tcrun029	extension
 ghc/typecheck/tcrun030	type
 ghc/typecheck/tcrun031	parse

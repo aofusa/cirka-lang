@@ -106,6 +106,7 @@ pub fn typecheck_in(
     // superclass of an instance may be one derived for a newtype, and
     // their contexts need the others (BUG-0049).
     let pending = tc.register_instances(&with_derived);
+    tc.infer_derived_contexts();
     let derived = tc.register_newtype_instances();
     let (inst_values, mut dfuns) = tc.instance_dicts(pending);
     dfuns.extend(tc.newtype_dicts(derived));

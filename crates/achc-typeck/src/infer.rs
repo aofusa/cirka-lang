@@ -262,6 +262,10 @@ pub struct Tc {
     /// Newtype-derived instances to declare (module, data type, class,
     /// span of the `deriving` entry).
     pub(crate) gnd_pending: Vec<(String, String, String, Span)>,
+    /// Instances of `deriving` clauses (class, span of the data type,
+    /// data type), whose contexts are inferred once every instance is
+    /// registered (BUG-0054).
+    pub(crate) derived_insts: Vec<(String, Span, String)>,
     /// Type variables in scope (ScopedTypeVariables): those bound by an
     /// explicit `forall` of the signatures of the enclosing bindings, and
     /// those of the class or instance head over its methods.
@@ -419,6 +423,7 @@ impl Tc {
             inst_scoped: HashMap::new(),
             con_fixity: HashMap::new(),
             gnd_pending: Vec::new(),
+            derived_insts: Vec::new(),
             scoped: Vec::new(),
             lin_args: HashMap::new(),
             lin_pats: HashMap::new(),

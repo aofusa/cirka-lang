@@ -5,6 +5,7 @@
 //! functions (`showParen`, `lex`, …) come from the module of the class or
 //! the Prelude.
 
+use crate::classes::has_vars;
 use crate::infer::{Tc, err};
 use crate::types::*;
 use achc_syntax::ast::{self, *};
@@ -200,12 +201,120 @@ impl Tc {
                         continue;
                     }
                     if let Some(i) = self.derive_one(m, dd, &class, &short_name) {
+                        self.derived_insts.push((
+                            class.clone(),
+                            i.span,
+                            format!("{m}.{}", dd.name.name),
+                        ));
                         out.push((m.clone(), Decl::Instance(i)));
                     }
                 }
             }
         }
         out
+    }
+
+    /// The contexts of the instances derived by `derive_instances`, once
+    /// every instance is registered (BUG-0054). As GHC infers them
+    /// (Haskell 2010 §11): the class at each field type and the
+    /// superclasses at the instance type, in head normal form through
+    /// the instances, less what the rest entails through superclasses. A
+    /// parameter that no field needs is not constrained (`data P a = P
+    /// Int deriving Show` is `instance Show (P a)`). The instance of a
+    /// recursive type uses its own context, so the contexts start empty
+    /// and are recomputed until none changes. Only constraints on type
+    /// variables (`Show a`, `Show (f a)`, each variable once: GHC's rule)
+    /// enter a context; the others, and those without instance, are left
+    /// to the check of the methods, which reports them (E0608).
+    pub fn infer_derived_contexts(&mut self) {
+        let derived = std::mem::take(&mut self.derived_insts);
+        // The instance, its variables and the constraints to entail.
+        let mut items: Vec<(usize, Vec<String>, Vec<Pred>)> = Vec::new();
+        for (class, span, data) in derived {
+            let Some(idx) = self
+                .instances
+                .iter()
+                .position(|i| i.class == class && i.span == span)
+            else {
+                continue;
+            };
+            let (Some(di), Some(ci)) = (self.datas.get(&data), self.classes.get(&class)) else {
+                continue;
+            };
+            let inst = &self.instances[idx];
+            let args: Vec<Ty> = inst.head.spine().1.into_iter().cloned().collect();
+            if args.len() != di.params.len() {
+                continue;
+            }
+            let sub: Vec<(String, Ty)> = di.params.iter().cloned().zip(args).collect();
+            let mut wanted = Vec::new();
+            for con in &di.cons {
+                for f in self.cons.get(con).map_or(&[][..], |c| &c.fields[..]) {
+                    let p = Pred::new(&class, f.subst(&sub));
+                    if !wanted.contains(&p) {
+                        wanted.push(p);
+                    }
+                }
+            }
+            let csub = ci.csub(&inst.head);
+            wanted.extend(ci.supers.iter().map(|s| s.subst(&csub)));
+            items.push((idx, inst.vars.clone(), wanted));
+        }
+        for (idx, ..) in &items {
+            self.instances[*idx].ctx.clear();
+        }
+        // A round that does not end adds a constraint on the instances'
+        // variables, of which there are finitely many; the bound is a
+        // guard.
+        for _ in 0..=items.len() * 16 {
+            let mut changed = false;
+            for (idx, vars, wanted) in &items {
+                let mut ctx: Vec<Pred> = Vec::new();
+                for w in wanted {
+                    let mut part = Vec::new();
+                    let _ = self.hnf(w, &has_vars, &mut part);
+                    for q in part {
+                        if deriv_pred(&q.ty, vars) && !ctx.contains(&q) {
+                            ctx.push(q);
+                        }
+                    }
+                }
+                let ctx = self.simplest_context(ctx, vars);
+                if ctx != self.instances[*idx].ctx {
+                    self.instances[*idx].ctx = ctx;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for (idx, ..) in &items {
+            let inst = &self.instances[*idx];
+            if let Some(s) = self.globals.get_mut(&inst.dfun) {
+                s.preds = inst.ctx.clone();
+            }
+        }
+    }
+
+    /// `ctx` less what the rest entails through superclasses, in the
+    /// order of the instance's variables `vars` (then by class).
+    fn simplest_context(&self, ctx: Vec<Pred>, vars: &[String]) -> Vec<Pred> {
+        let mut keep: Vec<Pred> = ctx
+            .iter()
+            .filter(|p| {
+                !ctx.iter()
+                    .any(|q| q != *p && self.super_closure(q).iter().any(|(r, _)| r == *p))
+            })
+            .cloned()
+            .collect();
+        keep.sort_by_cached_key(|p| {
+            let mut vs = Vec::new();
+            p.ty.vars(&mut vs);
+            let at = vs.first().and_then(|v| vars.iter().position(|x| x == v));
+            (at, p.class.clone(), show(&p.ty))
+        });
+        keep
     }
 
     fn derive_one(
@@ -297,7 +406,9 @@ impl Tc {
             "Bounded" => self.derive_bounded(&mut g, &cm, &cons),
             _ => return None,
         };
-        // `instance (C a, ..) => C (T a ..)` for the parameters of kind *.
+        // `instance (C a, ..) => C (T a ..)` for the parameters of kind *,
+        // until `infer_derived_contexts` infers the context from the
+        // fields (BUG-0054).
         let tvar = |n: &str| Type {
             kind: TypeKind::Var(n.into()),
             span: sp,
@@ -698,4 +809,20 @@ impl Tc {
             g.clause(&maxb, Vec::new(), mk(&maxb)),
         ]
     }
+}
+
+/// GHC's rule for the inferred context of a derived instance: the class
+/// at type variables only (`a`, `f a`), each once.
+fn deriv_pred(t: &Ty, vars: &[String]) -> bool {
+    fn walk(t: &Ty, vars: &[String], seen: &mut Vec<String>) -> bool {
+        match t {
+            Ty::Var(v) if vars.contains(v) && !seen.contains(v) => {
+                seen.push(v.clone());
+                true
+            }
+            Ty::App(f, a) => walk(f, vars, seen) && walk(a, vars, seen),
+            _ => false,
+        }
+    }
+    walk(t, vars, &mut Vec::new())
 }

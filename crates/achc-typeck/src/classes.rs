@@ -84,7 +84,7 @@ type SuperPath = Vec<(String, usize, Vec<Ty>)>;
 
 /// Whether `t` has type variables: the constraints that the inferred
 /// context of a derived instance keeps.
-fn has_vars(_: &Tc, t: &Ty) -> bool {
+pub(crate) fn has_vars(_: &Tc, t: &Ty) -> bool {
     let mut vs = Vec::new();
     t.vars(&mut vs);
     !vs.is_empty()
@@ -1013,8 +1013,8 @@ impl Tc {
     /// them: what the representation's instance needs and what the
     /// superclasses need at the newtype (its own instances, which may
     /// need more than the representation's: `newtype W a = W Int
-    /// deriving (Show, Pretty)` with `class Show a => Pretty a` needs the
-    /// `Show a` of the derived `Show (W a)`), in head normal form, less
+    /// deriving Pretty` with `class Show a => Pretty a` and a written
+    /// `instance Show a => Show (W a)` needs `Show a`), in head normal form, less
     /// what the context entails through superclasses. Repeated until
     /// nothing changes: a superclass or the representation may have
     /// another derived instance, whose context grows. A superclass
@@ -1514,7 +1514,7 @@ impl Tc {
     /// Head normal form of `p`: the constraints on `local` type variables
     /// it needs (instances applied). `Err` is a constraint without
     /// instance.
-    fn hnf(
+    pub(crate) fn hnf(
         &mut self,
         p: &Pred,
         local: &dyn Fn(&Tc, &Ty) -> bool,

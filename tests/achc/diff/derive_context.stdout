@@ -1,0 +1,13 @@
+Phantom 1
+(True,LT)
+V ["x","y"]
+Wrap (Just 3)
+(True,False)
+Node (Node Leaf 1 Leaf) 2 (Node Leaf 3 Leaf)
+(True,GT)
+ConsN 1 (ConsN [2,3] (ConsN [[4]] NilN))
+ECons 'a' (OCons 'b' ENil)
+[Red,Green,Blue]
+(Green,True)
+Tag 5
+(LT,True)
