@@ -1,0 +1,16 @@
+error[E0612]: duplicate or overlapping instance `Convert T U`
+  --> tests/achc/typeck/fail/instance_heads.hs:18:1
+   |
+15 | instance Convert T U where
+   | -------------------------- the other instance is here
+...
+18 | instance Convert T U where
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+error[E0612]: duplicate or overlapping instance `Box (E T)`
+  --> tests/achc/typeck/fail/instance_heads.hs:27:1
+   |
+24 | instance Box (E e) where
+   | ------------------------ the other instance is here
+...
+27 | instance Box (E T) where
+   | ^^^^^^^^^^^^^^^^^^^^^^^^

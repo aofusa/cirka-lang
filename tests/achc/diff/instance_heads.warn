@@ -1,0 +1,12 @@
+warning[W0613]: no explicit implementation for `describe` in the instance `Convert Int Bool`
+  --> tests/achc/diff/instance_heads.hs:10:1
+   |
+10 | instance Convert Int Bool where
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: calling a missing method is a runtime error
+warning[W0613]: no explicit implementation for `name` in the instance `Box (Either e)`
+  --> tests/achc/diff/instance_heads.hs:21:1
+   |
+21 | instance Box (Either e) where
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: calling a missing method is a runtime error

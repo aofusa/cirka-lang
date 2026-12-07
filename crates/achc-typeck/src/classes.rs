@@ -681,9 +681,8 @@ impl Tc {
                         "E0612",
                         i.span,
                         format!(
-                            "duplicate or overlapping instance `{} {}`",
-                            short(&class),
-                            show(&head)
+                            "duplicate or overlapping instance `{}`",
+                            show_pred(&Pred::new(&class, head.clone()))
                         ),
                     )
                     .with_secondary(other.span, "the other instance is here"),
@@ -866,14 +865,13 @@ impl Tc {
         if !missing.is_empty() {
             self.out.warnings.push(
                 cirka_diagnostics::Diagnostic::warning(format!(
-                    "no explicit implementation for {} in the instance `{} {}`",
+                    "no explicit implementation for {} in the instance `{}`",
                     missing
                         .iter()
                         .map(|m| format!("`{m}`"))
                         .collect::<Vec<_>>()
                         .join(", "),
-                    short(&inst.class),
-                    show(&inst.head)
+                    show_pred(&Pred::new(&inst.class, inst.head.clone()))
                 ))
                 .with_code("W0613")
                 .with_label(inst.span, "")
@@ -973,9 +971,8 @@ impl Tc {
                     "E0612",
                     span,
                     format!(
-                        "duplicate or overlapping instance `{} {}`",
-                        short(&class),
-                        show(&head)
+                        "duplicate or overlapping instance `{}`",
+                        show_pred(&Pred::new(&class, head.clone()))
                     ),
                 ));
                 continue;
@@ -1080,10 +1077,9 @@ impl Tc {
                 "E0608",
                 inst.span,
                 format!(
-                    "no instance for `{}` arising from the superclasses of the derived instance `{} {}`",
+                    "no instance for `{}` arising from the superclasses of the derived instance `{}`",
                     show_pred(p),
-                    short(&inst.class),
-                    show(&inst.head)
+                    show_pred(&Pred::new(&inst.class, inst.head.clone()))
                 ),
             )
             .with_help(
