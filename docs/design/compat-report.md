@@ -51,13 +51,14 @@ nofib imaginary 6/14、spectral 13/33。
 `typecheck` の pass が低いのはほぼこれによる (97 本中 81 本が拡張)。
 
 - **H5 で入るもの** (14-achc-advanced.md): GADTs・型族・DataKinds・関数従属・存在型・TypeApplications 等。
-  前期との差を FEAT-0164 で記録する。
+  前期との差を FEAT-0164 で記録する。`UndecidableInstances` は関数従属 (FEAT-0143) とともに受け付けることにした (mtl の持ち上げの
+  インスタンスに緩い被覆条件が要る。停止性は解決の深さの上限で保つ: ADR-139)。
 - **前期で安く入るもの**: `StandaloneDeriving`・`DeriveFunctor/Foldable`・`EmptyDataDeriving`・`ExplicitForAll`・
-  `BlockArguments`・`NumDecimals`・`ParallelListComp`・多引数クラスのスーパークラス (`T6117` 等 3 本)・
+  `BlockArguments`・`NumDecimals`・`ParallelListComp`・多引数クラスのスーパークラス (`T6117` 等 3 本。FEAT-0143 で対応)・
   入れ子の `forall` の下の制約 (2 本)。
 - **入れない方針のもの**: `MagicHash` / `UnboxedTuples` (aCHC は `Cirka.Prim` の `foreign import prim` を使う。GHC の
-  プリミオプ名との互換層は作らない)、`CPP`、`ImplicitParams`、`OverlappingInstances` / `UndecidableInstances`
-  (インスタンス解決の停止性と一貫性を保つ。後期の検証機能とも相性が悪い)。
+  プリミオプ名との互換層は作らない)、`CPP`、`ImplicitParams`、`OverlappingInstances`
+  (インスタンス解決の一貫性を保つ。後期の検証機能とも相性が悪い)。
 
 ### 2.2 ライブラリ (46 本)
 

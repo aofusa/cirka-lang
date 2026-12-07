@@ -60,13 +60,15 @@ Cirka モードのモジュールは常に `strict`。
 `BangPatterns`, `ScopedTypeVariables`, `LambdaCase`, `TupleSections`, `MultiWayIf`,
 `RankNTypes` (注釈必須), `MultiParamTypeClasses`, `FlexibleInstances`, `FlexibleContexts`,
 `GeneralizedNewtypeDeriving`, `KindSignatures`, `LinearTypes`, `Strict`, `StrictData`。
-型検査での扱いと制限 (多引数クラスの関数従属は H5、入れ子の `forall` は注釈から決まる型だけ) は
+型検査での扱いと制限 (入れ子の `forall` は注釈から決まる型だけ) は
 [03-type-system.md](03-type-system.md) §7.2。
 
 **後期 (H5、CirkaLang v0.0.4 の後)** に追加する高度な型拡張 ([14-achc-advanced.md](14-achc-advanced.md) §2):
 `GADTs`, `ExistentialQuantification`, `TypeFamilies`, `DataKinds`, `PolyKinds`, `FunctionalDependencies`, `TypeOperators`,
 `ConstraintKinds`, `RankNTypes` (完全), `GHC.TypeLits` 互換の型レベル `Nat` / `Symbol` (FEAT-0140〜0144)。H6 以降の依存型・検証・効果の拡張は同書 §3, §4。
 このうち `GADTs`・`GADTSyntax`・`ExistentialQuantification`・`ExplicitForAll` は FEAT-0140 で対応した (同書 §2.1)。
+`FunctionalDependencies` と多引数クラスのスーパークラス、`forall` 型の α 同値は FEAT-0143 で対応した (同書 §2.3)。
+`UndecidableInstances` は受け付けるが、被覆条件はいつも緩い条件で、解決の深さを 200 段に限る。
 
 サポートしない拡張を使うと、エラー `E0001 unsupported extension` を出す(黙って無視しない)。
 
@@ -329,13 +331,14 @@ Haskell としてはコメントなので、`.hs` に書いても意味は変わ
 |------|-------------|
 | 循環データ (`let xs = 1 : xs`) | 動作するが参照カウントでは回収できないためリークする。コンパイル時に警告 `W0401`。`--cycles=collect` で回収器を有効化可能 |
 | `System.Mem.performGC`, `System.Mem.Weak` のファイナライザ | `performGC` は no-op。Weak は RC ベースで、最後の強参照消滅時にファイナライザを実行 |
-| 非同期例外 (`throwTo`, `timeout`, `killThread`) | 非対応。`mask`・`uninterruptibleMask` は復元の関数を `id` として動作を走らせるだけで、`bracket`・`finally`・`onException` は `mask` のない GHC の定義 (FEAT-0145)。復元の関数を受け取る λ (`mask (\restore -> …)`) は `RankNTypes` の制限で型エラーになる (FEAT-0143) |
+| 非同期例外 (`throwTo`, `timeout`, `killThread`) | 非対応。`mask`・`uninterruptibleMask` は復元の関数を `id` として動作を走らせるだけで、`bracket`・`finally`・`onException` は `mask` のない GHC の定義 (FEAT-0145)。復元の関数を受け取る λ (`mask (\restore -> …)`) も使える (FEAT-0143) |
 | `Control.Exception` | 対応 (FEAT-0145、[14-achc-advanced.md](14-achc-advanced.md) §2.2)。型の選別は `Typeable` でなく型の名前で行うので、型引数を持つ型の `Exception` のインスタンスは E0625、例外の階層 (`fromException` を上書きして親の型に入れるもの) は `cast` がないので作れない。`ErrorCall` は構築子 1 つ (パターンシノニムがない) で、`ErrorCall` として捕まえた値の `show` と投げ直しは位置 (`CallStack` の行) を持たない (`SomeException` のままなら持つ)。`assert` はない (GHC の挙動が `-O` で変わる)。これらは FEAT-0149。`Int` の `div`・`quot` の `minBound` と `-1` は `Overflow` を投げず、折り返した `minBound` を返す (FEAT-0147)。任意のハンドル (`openFile`・`hGetLine`・`withFile`) は FEAT-0148 (ファイルの書き込みの失敗の `ioeGetHandle` は、GHC ではファイルのハンドル、aCHC では `Nothing`) |
 | 例外の表示 | 捕まらなかった例外の `show` が投げた例外は、最上位の処理に通さずランタイムの書式で表示して終了コード 1 (GHC はもう一度通す)。ランタイムのメッセージは文言で型を決めるので (ADR-131)、`errorWithoutStackTrace "divide by zero"` は `DivideByZero` として捕まる。照合の失敗の文言は GHC と違い (BUG-0005)、`NoMethodError` の文言は GHC の位置を持たない |
 | 例外と後始末 | `catch` のないプログラムは例外でその場で終える (中止の様式、ADR-125) ので、`.chs` の `Release` は走らない。スレッドで捕まらなかった例外 (`ExitCode` を含む) はプロセスを終える (ADR-127。GHC はそのスレッドだけを終える) |
 | `exitWith` のシグナルによる終了 | `ExitFailure n` の -127〜-1 は GHC と同じくシグナル -n で終わるが、glibc が使うシグナル 32 は終わらずに 255 (GHC は 32 で終わる)。どのシグナルで終わるかは 05-runtime.md §7 の表で決める (BUG-0050) |
 | Template Haskell / GHCi | 非対応 |
 | GADTs・存在型 | 対応 (FEAT-0140、[14-achc-advanced.md](14-achc-advanced.md) §2.1)。GADT の照合には型シグネチャが要る (含意制約を遅延しないので、GHC が受け付ける一部のプログラムが E0620 になる)。パターンガード・遅延パターン・パターン束縛の中では使えない。`~` は構築子の文脈だけ。高階の種の存在型の変数と、vanilla でない構築子のレコードは非対応。網羅性の検査は列をまたぐ精密化を使わない。パターンの型注釈が型変数を束縛するのは、存在型・GADT の構築子を照合する節だけ (ほかの節では従来どおり束縛しない)。これらの解消は FEAT-0146 |
+| 関数従属 | 対応 (FEAT-0143、[14-achc-advanced.md](14-achc-advanced.md) §2.3)。被覆条件は `UndecidableInstances` がなくても緩い条件で、GHC が拒むインスタンスの一部を受け付ける。インスタンスによる解決は 200 段まで (GHC の `-freduction-depth` の既定と同じで、変えられない)。解決が同じ制約に戻るインスタンス (GHC の再帰的な辞書) は E0627 (FEAT-0157)。多引数クラスのスーパークラスの制約の引数はクラスの変数に限り (E0001。FEAT-0156)、スーパークラスの循環 (`UndecidableSuperClasses`) は E0001 |
 | 型族・DataKinds 等 | 後期 H5 で対応 (FEAT-0141〜0144、ADR-027) |
 | Hackage パッケージ | 対象外。`cirka-base` (縮小版) のみ |
 | `GHC.*` 内部モジュール・primop | 一部のみ (`GHC.Exts` の公開 API の一部) |

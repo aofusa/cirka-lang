@@ -29,8 +29,8 @@ GHC と同じ構文・意味で次の拡張を扱う (02 §1.2 の後期分)。
 | `GADTs`, `ExistentialQuantification` | 構築子ごとの型の精密化、存在型 | 局所的な型等式制約 (OutsideIn(X) の簡易版)。GADT のマッチには型注釈を要求する |
 | `TypeFamilies` | open / closed / 関連型族、データ族 | 制約ソルバでの型族の簡約。単射性は後回し |
 | `DataKinds`, `PolyKinds`, `KindSignatures` | 構築子の昇格、型レベルのリスト・タプル、種多相 | 種 `Type`/`LType` と昇格した種の共存 (LType は昇格しない) |
-| `MultiParamTypeClasses`, `FunctionalDependencies` | 関数従属による改良 | 制約ソルバの improvement |
-| `TypeOperators`, `ConstraintKinds`, `RankNTypes` (完全) | | |
+| `MultiParamTypeClasses`, `FunctionalDependencies` | 関数従属による改良、多引数クラスのスーパークラス | 制約ソルバの improvement (FEAT-0143、§2.3) |
+| `TypeOperators`, `ConstraintKinds`, `RankNTypes` (完全) | | `forall` 型の α 同値は FEAT-0143 (§2.3)、`RankNTypes` の残りは FEAT-0155 |
 | 型レベル `Nat` / `Symbol` (`GHC.TypeLits` 互換) | 型レベルの算術・文字列 | 組み込みの算術正規化ソルバ (Presburger の範囲)、`KnownNat` |
 
 **Core での表現**: GADT や型族による型等式は、共通 Core では CirkaLang の依存型と同じく `Any` / `cast` で表す (ADR-021)。
@@ -193,9 +193,9 @@ BUG-0048)。`try (return ⊥)` は `Right ⊥` になる。`evaluate x` は `x` 
 `evaluate` の評価を前の出力とアクションの後に (`catch` のあるプログラムでは `IORef` などへの書き込みの後にも) 保つので、GHC の
 `seq#` に当たる別のプリミティブは要らない。
 
-`Handler` は存在型 (`data Handler a = forall e. Exception e => Handler (e -> IO a)`)、`mask` 系は `RankNTypes`。今の型検査器は
-`forall` を持つ引数型に対して λ や多相の関数を検査できないので、`mask (\restore -> …)` は型エラー (E0601) になり、`mask_` と
-復元の関数を使わない形だけが使える (FEAT-0143 の `RankNTypes` で解消する)。非同期例外はないので、
+`Handler` は存在型 (`data Handler a = forall e. Exception e => Handler (e -> IO a)`)、`mask` 系は `RankNTypes`。
+`mask (\restore -> …)` と、ランク 2 の型注釈を持つ関数を `mask` に渡す形は、`forall` 型どうしの単一化 (α 同値、§2.3) で
+型検査を通る (FEAT-0145 の時点では E0601 だった)。非同期例外はないので、
 `bracket` などは `mask` のない GHC の定義と同じ順に動く。`Release` が投げた例外は元の例外に代わる (GHC の `bracket` と同じ)。
 `assert` は置かない (GHC の挙動が `-O` で変わる)。例外の中心を `Cirka.Base` の下の別のモジュール (`Cirka.Exception`) に置く案は、
 `Show`・`Eq` を使えず循環するので採らない (Prelude が `ioError`・`userError` を出し、フックはすべてのプログラムに要る)。
@@ -224,6 +224,60 @@ BUG-0050)、ほかは `showsPrec 0 e ""` を表示して 1 を返す。ランタ
   増える。bench-report.md)。FEAT-0145 の前後の差 (ベンチの LLVM IR の差分と、変わったプログラムの時間) も bench-report.md に記録する。
 - ゼロコストの確認: `tests/achc/run/zerocost/io_after_effect.hs` (数歩ごとに出力する `IO` のループと `Int` の累積) が、bang パターンで
   書いた同じループと同じ費用 (`same-cost-as`) であること。
+
+### 2.3 関数従属・多引数クラスのスーパークラス・RankNTypes (FEAT-0143)
+
+**関数従属** (`FunctionalDependencies`、ADR-139): クラス宣言の頭部の後に `| a -> b, a b -> c` と書く (左辺は空でもよい)。
+両辺はクラスの引数でなければならない (E0201)。型検査器はクラスごとに従属を引数の位置の組として持つ。関数従属を持つクラスが
+1 つもなければ、以下の改良と検査は何もしない (型検査の結果は前と同じ)。
+
+- **改良** (improvement): 要求された制約 `C t̄` について、従属 `ls -> rs` ごとに次を変わらなくなるまで繰り返し、`rs` の位置の
+  引数を単一化する。改良は、束縛のグループの汎化の前 (水準を下げる前)・型シグネチャの検査の終わり・トップレベルの解決の前と、
+  解決と頭部正規形への簡約の途中の各制約で行う。
+  - インスタンスとの一致: インスタンスの頭部の `ls` の位置が `t̄` の `ls` の位置に一方向に一致するなら、`rs` の位置の引数を
+    頭部の引数 (一致で決まらないインスタンスの変数は新しいメタ変数) と単一化する (`foo :: [a] -> b` を `instance Foo [a] (Maybe a)`
+    で `Maybe a` にする)。`rs` の位置がすでに一致するなら何もしない。
+  - 与えられた制約との一致: 型シグネチャの文脈 (とそのスーパークラスの閉包) の `C ū` と `ls` の位置が等しいなら `rs` の位置を
+    単一化する (`MonadState Int m =>` の下の `get` の結果は `Int`)。存在型のパターンが持ち込んだ辞書は、解決と同じく、その
+    パターンの後に生じた制約にだけ使う。
+  - 要求どうし: 同じクラスの 2 つの要求の `ls` の位置が等しいなら `rs` の位置を単一化する。
+
+  単一化に失敗すれば E0601 (制約ごとに 1 度。どの従属で何と食い違ったかを注記する)。解決と簡約の途中の改良は失敗を報告せず、
+  その制約は解けないまま残る (前後の改良か解決が報告する)。GHC と同じく、改良は型を決めるだけで辞書は作らない (解決は従来どおり
+  インスタンスと与えられた制約から)。
+- **インスタンスの検査** (E0626): 整合性 (同じクラスの 2 つのインスタンスの頭部の `ls` の位置が単一化できるなら、`rs` の位置は
+  その単一化のもとで等しい) と緩い被覆条件 (`rs` の位置の型変数は、`ls` の位置の型変数から、インスタンスの文脈の制約の従属と
+  そのスーパークラスを通して決まる。GHC の `UndecidableInstances` のもとの条件) を確かめる。`UndecidableInstances` の pragma は
+  受け付けるが、条件は変えない (いつも緩い条件。mtl の `instance MonadState s m => MonadState s (ReaderT r m)` に要る)。
+- **頭部にない文脈の変数**: インスタンスの文脈は、頭部の変数から従属で決まる型変数を使える (`instance (Times a b p, Plus b p c) =>
+  Times (S a) b c` の `p` は `Times a b p` の `a b -> p` で決まる)。決まらない変数は E0201。解決では、それらを新しいメタ変数にして文脈の制約を解く (改良が決める)。
+- **解決の深さ**: 緩い被覆条件のもとでは解決が止まることを保証できず、文脈が頭部より大きいインスタンスは関数従属がなくても
+  際限なく適用されうる (前は型検査が終わらなかった: BUG-0051)。インスタンスによる解決の深さを 200 段 (GHC の `-freduction-depth` の
+  既定と同じ) までにし、超えれば E0627 (1 度だけ。根の制約を述べ、繰り返し使われたインスタンスを示す)。解決が同じ制約に戻る
+  場合 (`instance Eq (r (D r)) => Eq (D r)` の `Eq (D [])` が `Eq [D []]` を経て `Eq (D [])` に戻る) は、GHC は解いている途中の
+  辞書を使う再帰的な辞書を作るが、aCHC はまだ作らず E0627 になる (FEAT-0157)。
+
+**多引数クラスのスーパークラス**: クラスの文脈には、クラスの変数を引数とする任意のクラスの制約を書ける (`class Monad m => MonadState s m`、
+`class (Monoid w, Monad m) => MonadWriter w m`)。制約の引数はクラスの変数でなければならない (E0001。`class Pair [a] b => Shown a b` は
+書けない。GHC は `FlexibleContexts` で許す: FEAT-0156)。スーパークラスは (クラス, クラスの変数で書いた制約の型) の組の列として
+持ち、辞書のフィールドとセレクタ `C$super<i>` (型引数はクラスの変数) を作る。与えられた制約からの解決と包含の判定は、
+スーパークラスの閉包を置換を通して深さ優先の前順で辿る (1 引数クラスでは前の選択子の連鎖と同じ順)。インスタンスの宣言は
+スーパークラスの制約を頭部で具体化して解く。スーパークラスの循環 (`class B a => A a`、`class A a => B a`) は E0001 にし、
+循環を閉じる辺を除いて続ける (GHC は `UndecidableSuperClasses` なしでは拒む。前の aCHC は黙って受け付けていた)。
+
+**クラスの変数の種**: クラスの変数の種は、メソッドの型の中での適用から構造的に求める (`class MonadTrans t where
+lift :: Monad m => m a -> t m a` の `t` は `(* -> *) -> * -> *`)。前は適用の引数の数だけを数えて `* -> * -> *` とし、
+Core Lint の ICE になった。メソッドが決めない変数は、スーパークラスの制約の引数の位置から求める (`class Monad m => C1 m x` の
+`m` は `* -> *`。スーパークラスがさらにスーパークラスから求めるものは、決まらなくなるまで繰り返す)。どこからも決まらなければ `*`。
+
+**RankNTypes**: `forall ā. τ` と `forall b̄. σ` (変数の数が同じ) の単一化は、両方の束縛変数を同じ新しい剛体変数に置き換えて本体を
+単一化する (α 同値。GHC 9 の単純な包摂と同じく、深い具体化はしない)。剛体変数は内側の水準に置くので、外側のメタ変数には入らない。
+これで `mask (\restore -> restore act)` (λ の引数の型が期待された型から決まり、本体を検査した後の λ の型が期待された型と
+単一化される) と、ランク 2 の型注釈を持つ関数を `mask` に渡す形が型検査を通る。残り (文脈を持つ多相型の引数・適用の連鎖に沿った
+具体化・多相型のパターンの列・文脈付きの型注釈の式) は FEAT-0155。
+
+**ライブラリ**: transformers / mtl の部分集合 (`StateT`・`ReaderT`・`WriterT`・`ExceptT` と `MonadState` などのクラス) を
+`cirka-base` に置くのは FEAT-0156。テスト (`tests/achc/diff/mtl_classes.hs`) はクラスと変換子をプログラムの中で定義する。
 
 ## 3. H6: 依存型と検証
 
