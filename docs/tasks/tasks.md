@@ -21,7 +21,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | aCHC | H2 Haskell 実用化 (スコープ縮小版) | 10 / 10 |
 | aCHC | H3 所有権拡張 (.chs) | 9 / 10 |
 | aCHC | H4 FFI 拡張と評価 | 2 / 2 |
-| aCHC | H5 高度な型システム (CirkaLang v0.0.4 の後) | 2 / 10 |
+| aCHC | H5 高度な型システム (CirkaLang v0.0.4 の後) | 3 / 13 |
 | aCHC | H6 依存型と検証 (CirkaLang v0.0.4 の後) | 0 / 5 |
 | aCHC | H7 効果・能力・セッション型 (CirkaLang v0.0.7 の後) | 0 / 5 |
 | CirkaLang | CirkaLang v0.0.1 最小の正格言語・所有権・ネイティブ | 8 / 8 |
@@ -232,13 +232,16 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0140](features/FEAT-0140-hs-gadts.md) | GADTs と存在型 | done | P1 | 0132, 0235 |
 | [FEAT-0141](features/FEAT-0141-hs-type-families.md) | 型族 (TypeFamilies) | todo | P1 | 0140 |
 | [FEAT-0142](features/FEAT-0142-hs-datakinds-polykinds.md) | DataKinds・PolyKinds・型演算子 | todo | P1 | 0140 |
-| [FEAT-0143](features/FEAT-0143-hs-fundeps.md) | FunctionalDependencies と制約ソルバの改良 | todo | P1 | 0110 |
+| [FEAT-0143](features/FEAT-0143-hs-fundeps.md) | FunctionalDependencies と制約ソルバの改良 | done | P1 | 0110 |
 | [FEAT-0144](features/FEAT-0144-hs-typelits.md) | 型レベル Nat / Symbol (GHC.TypeLits 互換) | todo | P1 | 0142, 0141 |
 | [FEAT-0145](features/FEAT-0145-hs-exceptions.md) | Control.Exception と例外の経路の Release (aCHC) | done | P1 | 0040, 0140 |
 | [FEAT-0146](features/FEAT-0146-hs-gadt-limits.md) | GADT と存在型の制限の解消 | todo | P2 | 0140 |
 | [FEAT-0147](features/FEAT-0147-hs-arith-overflow.md) | `Int` の除算と負の量のシフトを `ArithException` の `Overflow` にする | todo | P3 | 0145 |
 | [FEAT-0148](features/FEAT-0148-hs-file-handles.md) | System.IO のハンドル (openFile・hClose・hGetLine・withFile) | todo | P2 | 0145 |
 | [FEAT-0149](features/FEAT-0149-hs-exception-limits.md) | 例外の制限の解消 (型引数を持つインスタンス・ErrorCall の位置・assert・パターンシノニム) | todo | P3 | 0145 |
+| [FEAT-0155](features/FEAT-0155-hs-rankn-rest.md) | RankNTypes の残り (文脈を持つ多相型・具体化・多相型のパターン) | todo | P2 | 0143 |
+| [FEAT-0156](features/FEAT-0156-hs-mtl.md) | transformers / mtl の部分集合 (cirka-base) | todo | P2 | 0143 |
+| [FEAT-0157](features/FEAT-0157-hs-recursive-dicts.md) | 再帰的な辞書 (同じ制約に戻るインスタンスの解決) | todo | P3 | 0143 |
 
 ### H6 依存型と検証 (CirkaLang v0.0.4 の後)
 
@@ -412,5 +415,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0048](bugs/BUG-0048-io-results-forced.md) | IO の結果と `IORef` の中身が、アクションを実行した時点で WHNF に評価される (`return ⊥ >>= k` が失敗する) | done | major | FEAT-0145, FEAT-0057 |
 | [BUG-0049](bugs/BUG-0049-gnd-superclasses.md) | newtype の導出したインスタンス (GND) が表現型のスーパークラスの辞書を使う (`Exception` の文脈の `show` が表現型のもの) | done | major | FEAT-0118, FEAT-0145 |
 | [BUG-0050](bugs/BUG-0050-exit-code-range.md) | 0〜255 の外の終了コードが成功 (0) などになり、インタプリタとネイティブで違う (aCHC の `exitWith` の負のコードがシグナルで終わらない) | done | major | FEAT-0145, FEAT-0040 |
+| [BUG-0051](bugs/BUG-0051-instance-context-loop.md) | 文脈が頭部より大きいインスタンスの解決が止まらない (`instance C [[a]] => C [a]` で型検査が終わらない) | done | major | FEAT-0110, FEAT-0143 |
+| [BUG-0054](bugs/BUG-0054-derived-instance-context.md) | 導出したインスタンスの文脈が、型のすべての引数に制約を付ける (使わない引数にも) | todo | minor | FEAT-0110, FEAT-0143 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
