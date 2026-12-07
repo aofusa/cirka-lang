@@ -248,13 +248,23 @@ pub struct Tc {
     pub(crate) qual_preds: Vec<Pred>,
     /// Schemes of generated bindings (default and instance methods).
     pub(crate) extra_sigs: HashMap<String, Scheme>,
+    /// The type variables of the class or instance head (as written, and
+    /// as in the scheme), in scope over a generated method binding of
+    /// `extra_sigs` under ScopedTypeVariables (BUG-0052).
+    pub(crate) extra_scoped: HashMap<String, Vec<(String, Ty)>>,
+    /// The modules with ScopedTypeVariables.
+    pub(crate) scoped_modules: HashSet<String>,
+    /// The type variables of each instance's head and context (as written),
+    /// for its methods (BUG-0052; the modules with ScopedTypeVariables).
+    pub(crate) inst_scoped: HashMap<usize, Vec<(String, Ty)>>,
     /// Fixity of constructor operators (derived `Show` / `Read`).
     pub(crate) con_fixity: HashMap<String, (ast::Assoc, u8)>,
     /// Newtype-derived instances to declare (module, data type, class,
     /// span of the `deriving` entry).
     pub(crate) gnd_pending: Vec<(String, String, String, Span)>,
     /// Type variables in scope (ScopedTypeVariables): those bound by an
-    /// explicit `forall` of the signatures of the enclosing bindings.
+    /// explicit `forall` of the signatures of the enclosing bindings, and
+    /// those of the class or instance head over its methods.
     scoped: Vec<(String, Ty)>,
     /// LinearTypes: the multiplicity of the arrow each argument (by the
     /// span of the argument expression) is passed to, and of the arrow each
@@ -399,6 +409,9 @@ impl Tc {
             rec_dicts: HashMap::new(),
             qual_preds: Vec::new(),
             extra_sigs: HashMap::new(),
+            extra_scoped: HashMap::new(),
+            scoped_modules: HashSet::new(),
+            inst_scoped: HashMap::new(),
             con_fixity: HashMap::new(),
             gnd_pending: Vec::new(),
             scoped: Vec::new(),
@@ -2450,6 +2463,9 @@ impl Tc {
                 let scoped_len = self.scoped.len();
                 if let Some(bound) = sig_scoped.get(&b.name) {
                     self.scoped.extend(bound.iter().cloned());
+                } else if let Some(bound) = self.extra_scoped.get(&b.name) {
+                    let bound = bound.clone();
+                    self.scoped.extend(bound);
                 }
                 self.level += 1;
                 let e = self.fun_bind(&b.clauses, &s.ty, b.span);

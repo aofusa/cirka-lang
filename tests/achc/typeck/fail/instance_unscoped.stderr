@@ -1,0 +1,6 @@
+error[E0609]: ambiguous type variable in the constraint `Named t3`
+  --> tests/achc/typeck/fail/instance_unscoped.hs:17:12
+   |
+17 |   name _ = name (undef :: a)
+   |            ^^^^
+   = help: add a type annotation that fixes the type (e.g. `:: Int`)

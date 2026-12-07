@@ -70,6 +70,12 @@ pub fn typecheck_in(
     ownership: Ownership,
 ) -> Result<tast::Program, Vec<Diagnostic>> {
     let mut tc = Tc::new();
+    tc.scoped_modules = p
+        .modules
+        .iter()
+        .filter(|m| m.extensions.iter().any(|e| e == "ScopedTypeVariables"))
+        .map(|m| m.name.clone())
+        .collect();
     if let Some(sm) = sm {
         let mods = p
             .modules

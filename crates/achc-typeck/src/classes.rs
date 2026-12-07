@@ -264,6 +264,14 @@ impl Tc {
                 for (mname, s) in &methods {
                     if defaults.contains(mname) {
                         let dm = format!("{m}.$dm{}", short(mname));
+                        if self.scoped_modules.contains(m) {
+                            let cvs = src_vars
+                                .iter()
+                                .cloned()
+                                .zip(info.vars.iter().map(|v| Ty::Var(v.clone())))
+                                .collect();
+                            self.extra_scoped.insert(dm.clone(), cvs);
+                        }
                         self.extra_sigs.insert(dm, s.clone());
                     }
                 }
@@ -505,6 +513,9 @@ impl Tc {
                                 ty: s.ty.subst(&csub),
                             },
                         );
+                        if let Some(sc) = self.inst_scoped.get(&idx) {
+                            self.extra_scoped.insert(format!("{m}.{l}"), sc.clone());
+                        }
                         l
                     }
                 };
@@ -641,6 +652,14 @@ impl Tc {
                 ),
             );
         }
+        let scoped: Vec<(String, Ty)> = if self.scoped_modules.contains(m) {
+            tvs.iter()
+                .filter(|(_, t)| matches!(t, Ty::Var(_)))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         let vars: Vec<String> = tvs
             .into_iter()
             .filter_map(|(_, t)| match t {
@@ -691,6 +710,9 @@ impl Tc {
             dfun,
             span: i.span,
         });
+        if !scoped.is_empty() {
+            self.inst_scoped.insert(idx, scoped);
+        }
         Some(idx)
     }
 
