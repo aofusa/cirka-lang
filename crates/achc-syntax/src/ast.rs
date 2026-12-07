@@ -209,7 +209,17 @@ pub struct ClassDecl {
     pub name: Ident,
     pub params: Vec<Ident>,
     pub param_kinds: Vec<Option<KindSig>>,
+    /// FunctionalDependencies: `| a b -> c, c -> a`.
+    pub fundeps: Vec<FunDep>,
     pub decls: Vec<Decl>,
+    pub span: Span,
+}
+
+/// A functional dependency `from.. -> to..` of a class (its parameters).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FunDep {
+    pub from: Vec<Ident>,
+    pub to: Vec<Ident>,
     pub span: Span,
 }
 

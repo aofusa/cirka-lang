@@ -784,6 +784,24 @@ impl Parser {
                     }
                     _ => return self.expected("a class name"),
                 };
+                // FunctionalDependencies: `| a b -> c, c -> a`.
+                let mut fundeps = Vec::new();
+                if self.eat(&Tok::Bar) {
+                    loop {
+                        let fstart = self.span();
+                        let from = self.tyvars();
+                        self.expect(&Tok::RArrow)?;
+                        let to = self.tyvars();
+                        fundeps.push(FunDep {
+                            from,
+                            to,
+                            span: fstart.to(self.prev_span()),
+                        });
+                        if !self.eat(&Tok::Comma) {
+                            break;
+                        }
+                    }
+                }
                 let decls = if self.eat_kw(Kw::Where) {
                     self.decls_block()
                 } else {
@@ -794,6 +812,7 @@ impl Parser {
                     name,
                     params,
                     param_kinds,
+                    fundeps,
                     decls,
                     span: start.to(self.prev_span()),
                 })])

@@ -1,0 +1,5 @@
+error[E0201]: `c` in a functional dependency is not a parameter of class `Bad`
+ --> tests/achc/typeck/fail/fundep_param.hs:6:22
+  |
+6 | class Bad a b | a -> c where
+  |                      ^

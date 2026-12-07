@@ -313,8 +313,32 @@ impl P {
             }
             Decl::Class(c) => {
                 let ps: Vec<&str> = c.params.iter().map(|n| n.name.as_str()).collect();
+                let names = |vs: &[Ident]| {
+                    vs.iter()
+                        .map(|v| v.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                let fds: String = c
+                    .fundeps
+                    .iter()
+                    .map(|fd| {
+                        let sides = [names(&fd.from), "->".to_string(), names(&fd.to)];
+                        let parts: Vec<&str> = sides
+                            .iter()
+                            .map(String::as_str)
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        format!(" ({})", parts.join(" "))
+                    })
+                    .collect();
+                let fds = if fds.is_empty() {
+                    fds
+                } else {
+                    format!(" (fundeps{fds})")
+                };
                 self.line(&format!(
-                    "(class ({}) {} ({})",
+                    "(class ({}) {} ({}){fds}",
                     context(&c.context),
                     c.name.name,
                     ps.join(" ")

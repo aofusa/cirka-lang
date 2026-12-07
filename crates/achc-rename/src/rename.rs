@@ -681,11 +681,27 @@ impl Renamer {
             Decl::Class(c) => {
                 let context = c.context.iter().map(|x| self.constraint(x)).collect();
                 let decls = c.decls.iter().map(|d| self.top_decl(d)).collect();
+                // The variables of a functional dependency are the class's.
+                for fd in &c.fundeps {
+                    for v in fd.from.iter().chain(&fd.to) {
+                        if !c.params.iter().any(|p| p.name == v.name) {
+                            self.error(err(
+                                "E0201",
+                                v.span,
+                                format!(
+                                    "`{}` in a functional dependency is not a parameter of class `{}`",
+                                    v.name, c.name.name
+                                ),
+                            ));
+                        }
+                    }
+                }
                 Decl::Class(ClassDecl {
                     context,
                     name: c.name.clone(),
                     params: c.params.clone(),
                     param_kinds: c.param_kinds.clone(),
+                    fundeps: c.fundeps.clone(),
                     decls,
                     span: c.span,
                 })

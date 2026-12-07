@@ -122,6 +122,8 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "GADTSyntax",
     "ExistentialQuantification",
     "ExplicitForAll",
+    "FunctionalDependencies",
+    "UndecidableInstances",
     "CirkaOwnership",
     "CirkaUnique",
     "CirkaDrop",
