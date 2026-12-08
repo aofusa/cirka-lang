@@ -16,6 +16,7 @@
 //! §4.3.4: `Integer`, then `Double`).
 
 use crate::infer::{ClassInfo, InstInfo, Tc, Wanted, err};
+use crate::linear::{DROP, RELEASE};
 use crate::tast::{self, BindGroup, Clause, Rhs};
 use crate::types::*;
 use achc_syntax::ast::{self, Decl};
@@ -1426,6 +1427,9 @@ impl Tc {
             None
         };
         if found.is_none() && t.head_con().is_some() && !open_mp(&t) {
+            if let Some(e) = self.finalizer_rule(&p.class, &t, local) {
+                return Ok(e);
+            }
             return Err(Pred::new(&p.class, t));
         }
         if let Some((i, mut sub)) = found {
@@ -1538,6 +1542,9 @@ impl Tc {
             None
         };
         if found.is_none() && t.head_con().is_some() && !open_mp(&t) {
+            if self.finalizer_hnf(&p.class, &t, local, out) {
+                return Ok(());
+            }
             return Err(Pred::new(&p.class, t));
         }
         if let Some((i, mut sub)) = found {
@@ -1568,6 +1575,141 @@ impl Tc {
             }
         }
         Ok(())
+    }
+
+    /// The dictionary that the structural rules of finalization give
+    /// `class` at `t` when no instance matches (FEAT-0129, 03-type-system.md
+    /// §3.1): a type with `Drop` releases by dropping it (`releaseByDrop`),
+    /// and a closed shared type drops trivially (`dropShared`) as a
+    /// component of a linear-only container (`Int` of `(OwnedPtr T, Int)`),
+    /// i.e. in the context of an instance for a linear-only type: a linear
+    /// argument of a shared type (`Int`, `Maybe Int`) is still consumed
+    /// explicitly (Linear Haskell).
+    fn finalizer_rule(
+        &mut self,
+        class: &str,
+        t: &Ty,
+        local: &dyn Fn(&Tc, &Ty) -> bool,
+    ) -> Option<tast::Expr> {
+        if class == RELEASE && self.globals.contains_key(RELEASE_BY_DROP) {
+            let n = self.wanted.len();
+            return match self.solve(&Pred::new(DROP, t.clone()), local) {
+                Ok(d) => {
+                    let m = tast::Expr::App(
+                        Box::new(tast::Expr::Global(RELEASE_BY_DROP.into(), vec![t.clone()])),
+                        Box::new(d),
+                    );
+                    Some(finalizer_dict(RELEASE, t, m))
+                }
+                Err(_) => {
+                    self.wanted.truncate(n);
+                    None
+                }
+            };
+        }
+        if class == DROP && self.drops_shared(t) {
+            let m = tast::Expr::Global(DROP_SHARED.into(), vec![t.clone()]);
+            return Some(finalizer_dict(DROP, t, m));
+        }
+        None
+    }
+
+    /// [`Tc::finalizer_rule`] for the head normal form: the constraints
+    /// that `Release t` needs through `Drop t` go to `out`.
+    fn finalizer_hnf(
+        &mut self,
+        class: &str,
+        t: &Ty,
+        local: &dyn Fn(&Tc, &Ty) -> bool,
+        out: &mut Vec<Pred>,
+    ) -> bool {
+        if class == RELEASE && self.globals.contains_key(RELEASE_BY_DROP) {
+            let n = out.len();
+            if self.hnf(&Pred::new(DROP, t.clone()), local, out).is_ok() {
+                return true;
+            }
+            out.truncate(n);
+            return false;
+        }
+        class == DROP && self.drops_shared(t)
+    }
+
+    /// Whether `t` drops trivially (`dropShared`): a closed type that is
+    /// not linear-only, as a component in the context of an instance for a
+    /// linear-only type.
+    fn drops_shared(&self, t: &Ty) -> bool {
+        if self.instance_depth == 0 || !self.globals.contains_key(DROP_SHARED) {
+            return false;
+        }
+        if !self
+            .depth_root
+            .as_ref()
+            .is_some_and(|r| self.is_ltype(&r.ty))
+        {
+            return false;
+        }
+        let t = self.zonk(t);
+        let mut vs = Vec::new();
+        t.vars(&mut vs);
+        vs.is_empty() && !has_meta(&t) && !self.is_ltype(&t)
+    }
+
+    /// Whether dropping a value of the closed type `t` only gives memory
+    /// back: a shared type, or a type whose `Drop` comes from the
+    /// instances of Cirka.Ownership alone (`Unique a`, `Maybe (Unique
+    /// a)`, `(Unique a, Int)`). The unwinding gives that memory back as
+    /// well, so such values are not guarded on the exception path
+    /// (03-type-system.md §3.1, FEAT-0129).
+    pub(crate) fn drop_is_memory_only(&self, t: &Ty) -> bool {
+        self.memory_only_in(&self.zonk(t), 0)
+    }
+
+    fn memory_only_in(&self, t: &Ty, depth: usize) -> bool {
+        if !self.is_ltype(t) {
+            return true;
+        }
+        if depth > MAX_INSTANCE_DEPTH {
+            return false;
+        }
+        let Some((i, sub)) = self.instance_for(DROP, t) else {
+            return false;
+        };
+        let inst = &self.instances[i];
+        inst.dfun.starts_with("Cirka.Ownership.")
+            && inst
+                .ctx
+                .iter()
+                .all(|c| self.memory_only_in(&c.ty.subst(&sub), depth + 1))
+    }
+
+    /// The component of the closed type `t` (or `t` itself) whose lack of
+    /// both `Drop` and `Release` keeps `t` from having them, through the
+    /// instances of the containers (`Conn` of `Maybe Conn`, FEAT-0129).
+    pub(crate) fn unfinalizable_part(&mut self, t: &Ty) -> Ty {
+        let mut t = self.zonk(t);
+        for _ in 0..MAX_INSTANCE_DEPTH {
+            let Some((i, sub)) = self
+                .instance_for(RELEASE, &t)
+                .or_else(|| self.instance_for(DROP, &t))
+            else {
+                break;
+            };
+            let parts: Vec<Ty> = self.instances[i]
+                .ctx
+                .iter()
+                .map(|c| c.ty.subst(&sub))
+                .collect();
+            let next = parts.into_iter().find(|c| {
+                self.is_ltype(c)
+                    && self.closed_instance(DROP, c).is_none()
+                    && self.closed_instance(RELEASE, c).is_none()
+            });
+            match next {
+                Some(c) => t = c,
+                None => break,
+            }
+        }
+        t
     }
 
     fn no_instance(&mut self, p: &Pred, span: Span) {
@@ -1948,6 +2090,20 @@ fn open_mp(t: &Ty) -> bool {
         }),
         None => false,
     }
+}
+
+/// The library functions of the structural rules of finalization
+/// (FEAT-0129).
+const RELEASE_BY_DROP: &str = "Cirka.Ownership.releaseByDrop";
+const DROP_SHARED: &str = "Cirka.Ownership.dropShared";
+
+/// The dictionary of the single-method class `class` (`Drop`, `Release`)
+/// at `t`, with the method `m`.
+fn finalizer_dict(class: &str, t: &Ty, m: tast::Expr) -> tast::Expr {
+    tast::Expr::App(
+        Box::new(tast::Expr::Con(format!("{class}$Dict"), vec![t.clone()])),
+        Box::new(m),
+    )
 }
 
 pub(crate) fn has_meta(t: &Ty) -> bool {

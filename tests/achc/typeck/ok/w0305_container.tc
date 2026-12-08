@@ -1,0 +1,24 @@
+Main.$cRelease0$release :: forall a. Release a -> Box a %1 -> IO ()
+Main.$cRelease0$release = (\($dict29 :: Release a) -> (\($a30 :: Box a) -> match $a30 {
+    (Box x#1) -> ((Cirka.Ownership.release @a $dict29) x#1)
+  }))
+rec
+Main.closePtr :: OwnedPtr Int %1 -> IO ()
+Main.closePtr = (\($a52 :: OwnedPtr Int) -> match $a52 {
+    p#2 -> (Main.closePtr p#2)
+  })
+rec
+Main.connectBox :: Int -> IO (Box Conn)
+Main.connectBox = (\($a53 :: Int) -> match $a53 {
+    n#3 -> (Main.connectBox ((Prelude.+ n#3) 1))
+  })
+Main.unbox :: Box Conn %1 -> IO ()
+Main.unbox = (\($a54 :: Box Conn) -> match $a54 {
+    (Box (Conn p#4)) -> (Main.closePtr p#4)
+  })
+Main.boxed :: IO ()
+Main.boxed = ((Prelude.>>= @(Box Conn) @() (Main.connectBox 1)) (\(b#5 :: Box Conn) -> ((Prelude.>> @() @() (Cirka.Prim.putStr "a")) (Main.unbox b#5))))
+Main.main :: IO ()
+Main.main = Main.boxed
+Main.$fRelease0 :: forall a. Release a -> Release (Box a)
+Main.$fRelease0 = (\($dict11 :: Release a) -> (Cirka.Ownership.Release$Dict @(Box a) (Main.$cRelease0$release @a $dict11)))

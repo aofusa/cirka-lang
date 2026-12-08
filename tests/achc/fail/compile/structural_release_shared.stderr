@@ -1,0 +1,6 @@
+error[E0608]: no instance for `Release Int`
+  --> tests/achc/fail/compile/structural_release_shared.hs:10:8
+   |
+10 | main = release (Just (3 :: Int))
+   |        ^^^^^^^
+   = help: declare an instance, or derive it with a `deriving` clause

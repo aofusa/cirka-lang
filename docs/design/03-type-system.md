@@ -174,13 +174,31 @@ HM の単一化・汎化・具体化はそのまま多重度変数も扱う。
   動作を変数に束縛して二度実行するなど、捕捉した資源を二度使う形は使用量の検査 (§2.3) が E0303 にする。
 - `Release` だけの値を純粋な文脈で使わずに捨てると E0304。どちらのインスタンスもなければ E0302。
 - インスタンスは閉じた型についてだけ探す (型変数の `Drop a` を文脈から取ることはしない。その場合は明示的に消費する)。
+- **標準の容器 (FEAT-0129、ADR-140)**: `Cirka.Ownership` は `Maybe`・`Either`・2 つ組・3 つ組の `Drop`・`Release` を、成分の
+  インスタンスを文脈に持つふつうのインスタンスとして定義する (`instance Release a => Release (Maybe a)` など。Rust の `Option`・組が
+  中身を落とすのと同じ)。`Nothing` は何もせず、`Just x`・`Left x`・`Right y` は中身を、組は成分を前から順に解放する。組の `Release` は
+  前の成分の解放が投げても後の成分を解放する (`Unsafe.Ownership.finalizeBoth`。後の成分の解放も投げればその例外に代わる)。組の
+  `Drop` は純粋なので前から順に落とすだけ (§8)。インスタンスの解決そのものなので、RAII の挿入も明示的な `drop`・`release` も同じ
+  規則で解ける。インスタンスだけでは書けない二つの場合を、型検査器の解決 (`solve`・頭部正規形) が補う。
+  - **`Drop` からの `Release`**: `Release τ` に合うインスタンスがなく `Drop τ` が解ければ、辞書を `releaseByDrop` (`drop` してから
+    `return ()`) で作る。`Drop` と `Release` の値が混ざる組 (`(Unique a, OwnedPtr T)`) はこれで `Release` を持つ。RAII は `Drop` を
+    先に探すので、`Drop` を持つ型の扱いは変わらない。
+  - **共有の成分**: 線形専用の型のインスタンスの文脈で、型変数を含まない共有の型 (線形専用でない型) の `Drop` は、何もしない
+    `dropShared` で解ける (`(OwnedPtr T, Int)` の `Int`。メモリは参照カウントが返す)。それ以外 (インスタンスの文脈の外と、
+    `Maybe Int` のように共有の型だけの容器) では解けないので、共有の型の線形の引数は Linear Haskell と同じく明示的に消費する
+    (使わなければ E0302)。
+  - **メモリだけの値**: `Drop` の辞書が `Cirka.Ownership` のインスタンス (`Unique a` と上の容器) と共有の成分だけでできる値
+    (`Unique a`・`Maybe (Unique a)`・`(Unique a, Int)`) は、落としてもメモリを返すだけなので、`Unique a` と同じく例外の経路で守らず、
+    包みは `dropAfterUnique` にする (下の FEAT-0145 の項)。利用者の `Drop` を持つ成分があれば資源の値として守る (`Maybe Conn`)。
+    `Maybe (Unique a)` などを後の文で消費するプログラムの生成コードは変わらない。使わない値には `drop` を挿入する (以前は E0302)。
+  - 利用者の型のインスタンスは導かない。同じ形のインスタンスを書けば同じく使える (`instance Drop a => Drop (Box a)`)。
 - **Strict-Linear (§6)**: 線形専用の型の `let` 束縛と、右辺が線形変数を使う `let` を正格にする。線形専用の型の引数で
   変数でないもの (構築子の引数・タプルの成分を含む。BUG-0009) は、呼び出しの前に正格な `let` で評価する。線形専用の型のフィールドは正格。
 - `IO` から線形専用の値を返すには `returnL` (`Cirka.Ownership`) を使う (`return` の型変数は `Type`)。
 - `Unsafe.*` のモジュールは線形性・一意性を検査しない (`Unsafe.Linear` の `toLinear` / `unsafeReturnIO` の実装のため)。
 - **例外の経路 (FEAT-0145、ADR-135)**: `IO` の `do` ブロックの資源の値は、ブロックの文が投げた例外が呼び出し元へ伝わるときにも
-  解放する。資源の値とは、`Release` を持つ値と利用者の `Drop` を持つ値である (`Cirka.Ownership` の `Unique a` の `Drop` はメモリを
-  返すだけなので含めない。メモリは例外の経路でも landing pad の drop が返す: 05-runtime.md §6.2)。どれも Core の `cleanup`
+  解放する。資源の値とは、`Release` を持つ値と利用者の `Drop` を持つ値である (メモリだけの値 (`Unique a` や
+  `Maybe (Unique a)`。上の FEAT-0129 の項) の `Drop` はメモリを返すだけなので含めない。メモリは例外の経路でも landing pad の drop が返す: 05-runtime.md §6.2)。どれも Core の `cleanup`
   (06-ir.md §1.8) で書く。包みと守りの本体は解放する関数を引数に取って `Unsafe.Ownership` に置き (`finalizeAfter`・
   `finalizeAfterIO`)、`Cirka.Ownership` の `releaseAfter`・`dropAfter` がインスタンスのメソッドを渡す (`Unsafe.Ownership` は
   `Drop`・`Release` を読み込めない。それらを定義する `Cirka.Ownership` が `Unsafe.Ownership` を読み込むので循環する)。
@@ -190,8 +208,8 @@ HM の単一化・汎化・具体化はそのまま多重度変数も扱う。
     `releaseAfter rest x` / `dropAfter rest x` で包む。`releaseAfter act x` は `act` を `cleanup` の中で走らせ、例外なら `release x` して
     から投げ直し、正常なら `act` の後に `release x` する。続きは元の最後の文で終わるので、正常な経路で解放する時点は今と同じ。
     内側 (後に束縛した値) から包むので、どちらの経路でも解放は束縛の逆順になる。`case` の右辺の `do` ブロック (上の FEAT-0130 の形) も
-    同じく包む (右辺のブロック全体を包む)。`Unique` の値は、例外の経路で何もしない今の形 (`cleanup` を使わない包み
-    `dropAfterUnique`) のままにする (`catch` のあるプログラムで、続きをクロージャにして `catch` に渡す費用を払わない)。
+    同じく包む (右辺のブロック全体を包む)。メモリだけの値 (`Unique` の値など) は、例外の経路で何もしない今の形 (`cleanup` を
+    使わない包み `dropAfterUnique`) のままにする (`catch` のあるプログラムで、続きをクロージャにして `catch` に渡す費用を払わない)。
   - **守り** (後の文で消費する値): 束縛から消費までの間の文 `s` (`x` を使わない文。`do` の `let` は何も実行しないので除く) を
     `releaseOnUnwind x s` / `dropOnUnwind x s` で包む。`s` が投げれば `x` を解放して投げ直し、正常なら何もしない (`x` は後の文が消費する)。
     挿入の種類は `Before`・`After`・`Guard` の 3 つになる (使用量の検査器が決め、raii.rs が作る。`linear::Place`)。`do` の外で束縛した
@@ -199,7 +217,7 @@ HM の単一化・汎化・具体化はそのまま多重度変数も扱う。
     作られる (06-ir.md §1.8 の `catch` の `h`。MIR への変換は `h` を例外の分岐の中で作る) ので、正常な経路の `x` の参照の数は変わらない。
     `releaseOnUnwind`・`dropOnUnwind` (`Cirka.Ownership`) は `x` を `%1` で取る型だが、正常な経路では消費しない (挿入は線形性の検査の
     後なので、検査は二度目の使用を見ない)。本体は `Unsafe.Ownership` の `onUnwindIO`・`onUnwind` で、メソッドを受け取る。
-    `Unique` の値は守らない (メモリだけ)。
+    メモリだけの値 (`Unique` の値など) は守らない。
   - `Release` が投げた例外は元の例外に代わる (GHC の `bracket` と同じ)。
   - `catch` のないプログラムは中止の様式で、例外はその場でプログラムを終える (05-runtime.md §6.1)。Core のパス `resolve_cleanups` が
     包みと守りを動作の実行だけにするので、生成コードは今と同じで、`Release` は走らない (Rust の panic=abort と同じ。02 §10)。
@@ -356,8 +374,10 @@ HM の単一化・汎化・具体化はそのまま多重度変数も扱う。
 
   インスタンスは閉じた型についてだけ探すので (§3)、種 LType の型変数の型では note を
   ``a` is polymorphic, and finalization is inserted only for types whose `Drop` or `Release` instance is known; unwinding past this statement leaks it``、
-  help を ``consume it before this statement`` にする。標準の型 (`Maybe`・`Either`・組) のインスタンスは中身から導かないので、
-  `Nullable (OwnedPtr T)` の値もこの警告の対象になる (構造的な `Drop`・`Release` は FEAT-0129)。
+  help を ``consume it before this statement`` にする。標準の容器 (`Maybe`・`Either`・組) は成分のインスタンスから `Drop`・`Release`
+  を持つので (§3.1、FEAT-0129)、`Nullable (OwnedPtr T)` の値は守られ、警告しない。容器のインスタンスがないのが成分のせいなら、
+  help はその成分の型を挙げる (インスタンスの文脈をたどり、どちらのインスタンスもない線形専用の成分を探す):
+  ``consume it before this statement, or give `Conn` a `Drop` or `Release` instance (`Maybe Conn` then has one)``。
   検査器は `do` の後ろの文から先に見るので、文ごとの候補を束縛ごとに集め、検査の終わりにソースで最初の文に出す。
 
   水準 (02 §1.3): `off` では出さず、`warn` と `strict` では警告 (`strict` でもエラーにしない。アンワインドするかは DCE の後に

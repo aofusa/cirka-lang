@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use cirka_diagnostics::Span;
 
 use crate::infer::Tc;
-use crate::linear::{DROP, Insertion, Place, Plan, RELEASE, is_unique};
+use crate::linear::{DROP, Insertion, Place, Plan, RELEASE};
 use crate::tast::{self, BindGroup, Expr};
 use crate::types::*;
 
@@ -172,7 +172,7 @@ impl Pass<'_> {
                     for i in ins.iter().filter(|i| i.place == Place::After) {
                         let (name, class) = if i.release {
                             ("Cirka.Ownership.releaseAfter", RELEASE)
-                        } else if is_unique(&self.tc.zonk(&i.ty)) {
+                        } else if self.tc.drop_is_memory_only(&i.ty) {
                             ("Cirka.Ownership.dropAfterUnique", DROP)
                         } else {
                             ("Cirka.Ownership.dropAfter", DROP)

@@ -1,9 +1,0 @@
-warning[W0305]: linear value `r` is not freed if an exception is raised here
-  --> tests/achc/run/h4/extern_file.chs:31:3
-   |
-30 |   r <- fopen p m
-   |   - bound linearly here
-31 |   free p
-   |   ^^^^^^ this statement may raise an exception
-   = note: `Maybe (OwnedPtr CFile)` has neither a `Drop` nor a `Release` instance; unwinding past this statement leaks it
-   = help: consume it before this statement, or give `Maybe (OwnedPtr CFile)` a `Drop` or `Release` instance

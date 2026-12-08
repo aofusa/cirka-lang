@@ -23,6 +23,8 @@ module Cirka.Ownership
   , releaseAfter
   , dropOnUnwind
   , releaseOnUnwind
+  , releaseByDrop
+  , dropShared
   , Consumable (..)
   , Dupable (..)
   , Movable (..)
@@ -32,7 +34,7 @@ module Cirka.Ownership
 import Cirka.Base hiding (drop)
 import Prelude.Linear (Consumable (..), Dupable (..), Movable (..), Ur (..))
 import Unsafe.Linear (toLinear, unsafeReturnIO)
-import Unsafe.Ownership (finalizeAfter, finalizeAfterIO, finalizeOnReturn, onUnwind, onUnwindIO)
+import Unsafe.Ownership (finalizeAfter, finalizeAfterIO, finalizeBoth, finalizeOnReturn, onUnwind, onUnwindIO)
 
 type Unique :: Type -> LType
 newtype Unique a = Unique a
@@ -63,6 +65,63 @@ class Release (a :: LType) where
 
 instance Drop (Unique a) where
   drop (Unique a) = toLinear (\_ -> ()) a
+
+-- | `release` of a type that has `Drop` but no `Release` instance: the
+-- compiler builds that type's `Release` from it (FEAT-0129), so that a
+-- container of values of both kinds (`(Unique a, OwnedPtr T)`) has
+-- `Release`.
+releaseByDrop :: forall (a :: LType). Drop a => a %1 -> IO ()
+releaseByDrop x = case drop x of
+  () -> return ()
+
+-- | `drop` of a shared (not linear-only) type, which the reference counts
+-- give back: the compiler uses it for such a component of a linear-only
+-- container (`Int` of `Maybe (OwnedPtr T, Int)`, FEAT-0129). A linear
+-- argument of a shared type is still consumed explicitly (Linear Haskell).
+dropShared :: a %1 -> ()
+dropShared x = toLinear (\_ -> ()) x
+
+-- The standard containers give up what they hold, from the instances of
+-- their components (FEAT-0129, 03-type-system.md §3.1), as Rust's
+-- `Option` and tuples drop their contents: `Nullable (OwnedPtr T)` (=
+-- `Maybe (OwnedPtr T)`) is released at the end of the `IO` block that
+-- bound it, like the pointer. A tuple releases its components in order,
+-- each also when releasing an earlier one raises.
+
+instance Drop a => Drop (Maybe a) where
+  drop m = case m of
+    Nothing -> ()
+    Just x -> drop x
+
+instance (Drop a, Drop b) => Drop (Either a b) where
+  drop e = case e of
+    Left x -> drop x
+    Right y -> drop y
+
+instance (Drop a, Drop b) => Drop (a, b) where
+  drop (x, y) = case drop x of
+    () -> drop y
+
+instance (Drop a, Drop b, Drop c) => Drop (a, b, c) where
+  drop (x, y, z) = case drop x of
+    () -> case drop y of
+      () -> drop z
+
+instance Release a => Release (Maybe a) where
+  release m = case m of
+    Nothing -> return ()
+    Just x -> release x
+
+instance (Release a, Release b) => Release (Either a b) where
+  release e = case e of
+    Left x -> release x
+    Right y -> release y
+
+instance (Release a, Release b) => Release (a, b) where
+  release (x, y) = finalizeBoth release release x y
+
+instance (Release a, Release b, Release c) => Release (a, b, c) where
+  release (x, y, z) = finalizeBoth release release x (y, z)
 
 -- | `return` for linear-only values.
 returnL :: forall (a :: LType). a %1 -> IO a

@@ -333,7 +333,9 @@ aCHC は `Foreign.C.Error.getErrno` がこれを呼ぶ。
   共有・移動されると資源が複製される)。`BorrowedPtr` の領域はどれも結果の借用モナドの領域 (型の別名で領域を書くと、補完と持ち上げを
   すり抜けて借用の外に出せてしまう)。
 - 借用の脱出: `withBorrowed` / `withBorrowedIO` の外に `BorrowedPtr` や、それを使う関数・計算を返すと E0320 (`Ref` と同じ rank-2 の型の検査)。
-- RAII: `free with` を付けた `OwnedPtr` は、束縛した `IO` の `do` ブロックの終わりで解放する (02 §4)。`case` の選択肢の右辺が `IO` の
+- RAII: `free with` を付けた `OwnedPtr` は、束縛した `IO` の `do` ブロックの終わりで解放する (02 §4)。`Nullable (OwnedPtr T)` の値も
+  `Cirka.Ownership` の `Release (Maybe a)` で同じく解放し (`Nothing` なら何もしない)、後の文で消費する値は例外の経路で守る
+  (FEAT-0129、03 §3.1)。`case` の選択肢の右辺が `IO` の
   `do` ブロックなら、パターンが束縛した `Release` だけの値はそのブロックの終わりで解放する (`Just f -> do …`、03 §3.1)。
   `Release` を持たない `OwnedPtr` を使わずに捨てると E0302 で、解放する C の関数に渡すか `free with` を付けるよう示す。
 - 脱糖: `Maybe p` は C の境界で NULL ⇔ `Nothing` に変換する (引数は `Nothing` を 0 に、結果は 0 を `Nothing` に)。結果が `BorrowIO r t` /

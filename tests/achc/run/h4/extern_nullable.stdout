@@ -1,0 +1,6 @@
+before the end: ""
+after the block: "closed at the end of the block"
+caught user error (boom)
+after the exception: "closed by the exception"
+wrapped
+fclose: 0

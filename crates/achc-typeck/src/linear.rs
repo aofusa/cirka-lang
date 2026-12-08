@@ -295,12 +295,6 @@ pub(crate) fn trial(tc: &mut Tc, clauses: &[&Decl]) -> usize {
     c.errors.len()
 }
 
-/// Whether `t` is `Unique a` (Cirka.Ownership), whose `drop` only gives
-/// memory back.
-pub(crate) fn is_unique(t: &Ty) -> bool {
-    matches!(t.spine().0, Ty::Con(c) if c == "Cirka.Ownership.Unique")
-}
-
 /// The span of the statements `ss` of a `do` block, from the first to the
 /// last: inference marks the statements after a binding with it
 /// (FEAT-0145). It is the last statement's own span when that is the only
@@ -1242,7 +1236,7 @@ impl Checker<'_> {
             };
             let t = self.tc.zonk(&t);
             let release = if self.instance(DROP, &t) {
-                if is_unique(&t) {
+                if self.tc.drop_is_memory_only(&t) {
                     continue;
                 }
                 false
@@ -1291,12 +1285,22 @@ impl Checker<'_> {
             // Instances are looked up for closed types only (§3): a
             // `Drop a` of the context inserts nothing.
             let d = if vars.is_empty() {
+                // A container has the instances when its components do
+                // (FEAT-0129): name the component that lacks them.
+                let part = show(&self.tc.unfinalizable_part(&t));
+                let help = if part == ty {
+                    format!(
+                        "consume it before this statement, or give `{ty}` a `Drop` or `Release` instance"
+                    )
+                } else {
+                    format!(
+                        "consume it before this statement, or give `{part}` a `Drop` or `Release` instance (`{ty}` then has one)"
+                    )
+                };
                 d.with_note(format!(
                     "`{ty}` has neither a `Drop` nor a `Release` instance; unwinding past this statement leaks it"
                 ))
-                .with_help(format!(
-                    "consume it before this statement, or give `{ty}` a `Drop` or `Release` instance"
-                ))
+                .with_help(help)
             } else {
                 d.with_note(format!(
                     "`{ty}` is polymorphic, and finalization is inserted only for types whose `Drop` or `Release` instance is known; unwinding past this statement leaks it"

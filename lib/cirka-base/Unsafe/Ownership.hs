@@ -19,6 +19,7 @@ module Unsafe.Ownership
   , finalizeOnReturn
   , onUnwind
   , onUnwindIO
+  , finalizeBoth
   ) where
 
 import Cirka.Base
@@ -61,3 +62,10 @@ onUnwind fin x act = primCleanup act (\_ -> case fin x of () -> return ())
 -- | `onUnwind` with a finalizer in `IO` (`release`).
 onUnwindIO :: forall (a :: LType) r. (a %1 -> IO ()) -> a %1 -> IO r -> IO r
 onUnwindIO fin x act = primCleanup act (\_ -> fin x)
+
+-- | Gives `x` to `fx`, then `y` to `fy`; `y` also when `fx x` raises (an
+-- exception `fy` raises then replaces it). The components of a tuple, in
+-- order (FEAT-0129): Cirka.Ownership passes the `release` of each.
+finalizeBoth
+  :: forall (a :: LType) (b :: LType). (a %1 -> IO ()) -> (b %1 -> IO ()) -> a %1 -> b %1 -> IO ()
+finalizeBoth fx fy x y = finalizeAfterIO fy (fx x) y

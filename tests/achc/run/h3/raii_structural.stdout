@@ -1,0 +1,16 @@
+acquire m
+end of block
+release r
+release t1
+release t3
+release p1
+release p2
+release e
+release m
+end of raising
+release first raises
+release second
+caught user error (first)
+acquire g
+release g
+caught user error (boom)
