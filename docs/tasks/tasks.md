@@ -420,6 +420,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0053](bugs/BUG-0053-pattern-sig-binding.md) | パターンの型注釈が、存在型・GADT の照合の外では型変数を束縛しない | done | minor | FEAT-0118, FEAT-0140, BUG-0052 |
 | [BUG-0054](bugs/BUG-0054-derived-instance-context.md) | 導出したインスタンスの文脈が、型のすべての引数に制約を付ける (使わない引数にも) | done | minor | FEAT-0110, FEAT-0143 |
 | [BUG-0055](bugs/BUG-0055-instance-head-display.md) | 診断がインスタンスの頭部を内部の形で表示する (多引数クラスの `#MP3`、括弧のない型の適用) | done | minor | FEAT-0118, FEAT-0143 |
-| [BUG-0056](bugs/BUG-0056-duplicate-unsolved-reports.md) | 同じ解けない制約を、要求の数だけ E0608 で報告する | todo | minor | FEAT-0110, FEAT-0155 |
+| [BUG-0056](bugs/BUG-0056-duplicate-unsolved-reports.md) | 同じ解けない制約を、要求の数だけ E0608 で報告する | done | minor | FEAT-0110, FEAT-0155 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

@@ -1957,6 +1957,7 @@ impl Tc {
                 ));
             }
         }
+        let mut reported = Vec::new();
         for w in ws {
             let r = self.solving(&w, |tc| {
                 tc.solve(&w.pred, &|tc, t| {
@@ -1970,7 +1971,7 @@ impl Tc {
                 Ok(e) => {
                     self.dict_sol.insert(w.hole, e);
                 }
-                Err(p) => self.report_unsolved(&p, w.span),
+                Err(p) => self.report_unsolved_once(&p, w.span, &mut reported),
             }
         }
         self.givens.truncate(gstart);
@@ -2006,6 +2007,7 @@ impl Tc {
         let preds: Vec<Pred> = must.iter().map(|w| w.pred.clone()).collect();
         self.default_metas(&cands, &preds);
         let sk = skolems.to_vec();
+        let mut reported = Vec::new();
         for w in must {
             let local = |tc: &Tc, t: &Ty| tc.is_local_sig(t, &sk, level);
             let r = self.solving(&w, |tc| tc.solve(&w.pred, &local));
@@ -2013,7 +2015,7 @@ impl Tc {
                 Ok(e) => {
                     self.dict_sol.insert(w.hole, e);
                 }
-                Err(p) => self.report_unsolved(&p, w.span),
+                Err(p) => self.report_unsolved_once(&p, w.span, &mut reported),
             }
         }
     }
@@ -2028,6 +2030,19 @@ impl Tc {
         let mut mm = Vec::new();
         self.metas_of(&t, &mut mm);
         mm.iter().any(|m| self.meta_level(*m) > level)
+    }
+
+    /// [`Tc::report_unsolved`] unless the same constraint (zonked) is in
+    /// `reported`: as GHC, which solves a wanted constraint from an equal
+    /// one, an unsolvable constraint is reported once, at its first
+    /// occurrence (BUG-0056).
+    fn report_unsolved_once(&mut self, p: &Pred, span: Span, reported: &mut Vec<Pred>) {
+        let z = Pred::new(&p.class, self.zonk(&p.ty));
+        if reported.contains(&z) {
+            return;
+        }
+        reported.push(z);
+        self.report_unsolved(p, span);
     }
 
     fn report_unsolved(&mut self, p: &Pred, span: Span) {
@@ -2052,18 +2067,19 @@ impl Tc {
             preds.push(Pred::new(&w.pred.class, t));
         }
         self.default_metas(&cands, &preds);
+        let mut reported = Vec::new();
         for w in ws {
             match self.solving(&w, |tc| tc.solve(&w.pred, &|_, _| true)) {
                 Ok(e) => {
                     self.dict_sol.insert(w.hole, e);
                 }
-                Err(p) => self.report_unsolved(&p, w.span),
+                Err(p) => self.report_unsolved_once(&p, w.span, &mut reported),
             }
         }
         // Holes created while solving (none are deferred at the top).
         let rest = std::mem::take(&mut self.wanted);
         for w in rest {
-            self.report_unsolved(&w.pred, w.span);
+            self.report_unsolved_once(&w.pred, w.span, &mut reported);
         }
     }
 }

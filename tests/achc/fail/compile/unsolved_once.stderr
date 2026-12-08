@@ -1,0 +1,12 @@
+error[E0608]: no instance for `Num a`
+ --> tests/achc/fail/compile/unsolved_once.hs:7:15
+  |
+7 | f x = show (x + 1)
+  |               ^
+  = help: add `Num a` to the context of the type signature
+error[E0608]: no instance for `Num Bool`
+  --> tests/achc/fail/compile/unsolved_once.hs:10:10
+   |
+10 | g = True + False * True
+   |          ^
+   = help: declare an instance, or derive it with a `deriving` clause
