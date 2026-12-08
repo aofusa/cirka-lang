@@ -16,6 +16,12 @@ pub fn unit_tc() -> String {
     prim("()")
 }
 
+/// The context arrow `C a => τ`, only in types shown in messages
+/// (`Tc::for_display`, FEAT-0155).
+pub fn ctx_tc() -> String {
+    prim("=>")
+}
+
 pub fn tuple_tc(n: usize) -> String {
     prim(&format!("({})", ",".repeat(n - 1)))
 }
@@ -394,6 +400,18 @@ fn show_prec(t: &Ty, p: u8, s: &mut String) {
             }
             let (h, args) = t.spine();
             if let Ty::Con(c) = h {
+                if *c == ctx_tc() && args.len() == 2 {
+                    if p > 0 {
+                        s.push('(');
+                    }
+                    show_prec(args[0], 1, s);
+                    s.push_str(" => ");
+                    show_prec(args[1], 0, s);
+                    if p > 0 {
+                        s.push(')');
+                    }
+                    return;
+                }
                 if *c == list_tc() && args.len() == 1 {
                     s.push('[');
                     show_prec(args[0], 0, s);

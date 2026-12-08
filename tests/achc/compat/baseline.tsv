@@ -181,7 +181,7 @@ ghc/programs/rittri	pass
 ghc/programs/sanders_array	module
 ghc/programs/seward-space-leak	parse
 ghc/programs/strict_anns	pass
-ghc/programs/thurston-modular-arith	extension
+ghc/programs/thurston-modular-arith	pass
 ghc/simplCore/AmapCoerce	extension
 ghc/simplCore/NumConstantFolding	extension
 ghc/simplCore/NumConstantFolding16	extension
@@ -286,7 +286,7 @@ ghc/typecheck/tcrun003	pass
 ghc/typecheck/tcrun004	pass
 ghc/typecheck/tcrun005	pass
 ghc/typecheck/tcrun006	extension
-ghc/typecheck/tcrun008	extension
+ghc/typecheck/tcrun008	pass
 ghc/typecheck/tcrun009	pass
 ghc/typecheck/tcrun010	pass
 ghc/typecheck/tcrun011	pass
@@ -298,7 +298,7 @@ ghc/typecheck/tcrun017	extension
 ghc/typecheck/tcrun018	pass
 ghc/typecheck/tcrun019	extension
 ghc/typecheck/tcrun020	pass
-ghc/typecheck/tcrun026	type
+ghc/typecheck/tcrun026	pass
 ghc/typecheck/tcrun027	extension
 ghc/typecheck/tcrun028	pass
 ghc/typecheck/tcrun029	extension
@@ -307,7 +307,7 @@ ghc/typecheck/tcrun031	parse
 ghc/typecheck/tcrun032	type
 ghc/typecheck/tcrun033	extension
 ghc/typecheck/tcrun034	extension
-ghc/typecheck/tcrun036	extension
+ghc/typecheck/tcrun036	pass
 ghc/typecheck/tcrun037	extension
 ghc/typecheck/tcrun039	pass
 ghc/typecheck/tcrun040	pass

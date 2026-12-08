@@ -239,7 +239,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0147](features/FEAT-0147-hs-arith-overflow.md) | `Int` の除算と負の量のシフトを `ArithException` の `Overflow` にする | todo | P3 | 0145 |
 | [FEAT-0148](features/FEAT-0148-hs-file-handles.md) | System.IO のハンドル (openFile・hClose・hGetLine・withFile) | todo | P2 | 0145 |
 | [FEAT-0149](features/FEAT-0149-hs-exception-limits.md) | 例外の制限の解消 (型引数を持つインスタンス・ErrorCall の位置・assert・パターンシノニム) | todo | P3 | 0145 |
-| [FEAT-0155](features/FEAT-0155-hs-rankn-rest.md) | RankNTypes の残り (文脈を持つ多相型・具体化・多相型のパターン) | todo | P2 | 0143 |
+| [FEAT-0155](features/FEAT-0155-hs-rankn-rest.md) | RankNTypes の残り (文脈を持つ多相型・具体化・多相型のパターン) | done | P2 | 0143 |
 | [FEAT-0156](features/FEAT-0156-hs-mtl.md) | transformers / mtl の部分集合 (cirka-base) | todo | P2 | 0143 |
 | [FEAT-0157](features/FEAT-0157-hs-recursive-dicts.md) | 再帰的な辞書 (同じ制約に戻るインスタンスの解決) | todo | P3 | 0143 |
 

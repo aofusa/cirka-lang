@@ -1529,6 +1529,21 @@ impl Ds {
                     }],
                 )
             }
+            Pat::View(f, _, t, q) => {
+                // A pattern on a value of a polymorphic type (FEAT-0155):
+                // the column instantiated by `f`, then matched by `q`.
+                let ct = self.ty(&t);
+                let x = self.id("i");
+                row.pats[0] = *q;
+                let mut ncols = vec![(x.clone(), t)];
+                ncols.extend(cols[1..].iter().cloned());
+                let call = c::Expr::app(self.expr(&f), [c::Expr::Var(v)]);
+                let rest = self.matcher(&ncols, vec![row], fail, res);
+                c::Expr::Let(
+                    c::Bind::NonRec(c::Binder::new(x, c::Mult::Many, ct), Box::new(call)),
+                    Box::new(rest),
+                )
+            }
             Pat::OverLit(_, test, _) => {
                 row.pats.remove(0);
                 let rest = self.matcher(&cols[1..], vec![row], fail, res);
@@ -1576,6 +1591,7 @@ impl Ds {
             }
             Pat::Lazy(q) | Pat::Bang(q) => self.pat_ty(q),
             Pat::Coerce(t, ..) => t.clone(),
+            Pat::View(_, ct, ..) => ct.clone(),
         }
     }
 
@@ -1693,7 +1709,9 @@ fn pat_vars(p: &Pat, out: &mut Vec<(String, Ty)>) {
             pat_vars(q, out);
         }
         Pat::Con(_, _, ps) => ps.iter().for_each(|q| pat_vars(q, out)),
-        Pat::Lazy(q) | Pat::Bang(q) | Pat::Coerce(_, q, _) => pat_vars(q, out),
+        Pat::Lazy(q) | Pat::Bang(q) | Pat::Coerce(_, q, _) | Pat::View(_, _, _, q) => {
+            pat_vars(q, out)
+        }
         _ => {}
     }
 }

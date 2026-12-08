@@ -92,6 +92,11 @@ pub enum Pat {
     /// number is how many of the clause's own equalities were in force at
     /// the pattern (the type checker's final pass applies only those).
     Coerce(Ty, Box<Pat>, usize),
+    /// Matches a column of a polymorphic type (RankNTypes, FEAT-0155)
+    /// instantiated: the function that instantiates it (applying the
+    /// dictionaries of its context), the column's type, the instantiated
+    /// type, and the pattern that matches there.
+    View(Box<Expr>, Ty, Ty, Box<Pat>),
 }
 
 #[derive(Clone, Debug)]
@@ -307,6 +312,7 @@ pub fn pat(p: &Pat) -> String {
         Pat::Bang(p) => format!("!{}", pat(p)),
         Pat::OverLit(l, _, _) => format!("{}?", lit(l)),
         Pat::Coerce(t, p, _) => format!("(coerce {} :: {})", pat(p), show(t)),
+        Pat::View(_, _, t, p) => format!("(inst {} :: {})", pat(p), show(t)),
     }
 }
 

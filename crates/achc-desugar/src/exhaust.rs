@@ -43,7 +43,9 @@ impl Ds {
     fn simplify(&mut self, p: &Pat) -> Sp {
         match p {
             Pat::Var(..) | Pat::Wild(_) | Pat::Lazy(_) => Sp::Wild,
-            Pat::As(_, _, q) | Pat::Bang(q) | Pat::Coerce(_, q, _) => self.simplify(q),
+            Pat::As(_, _, q) | Pat::Bang(q) | Pat::Coerce(_, q, _) | Pat::View(_, _, _, q) => {
+                self.simplify(q)
+            }
             Pat::Con(c, _, ps) => Sp::Con(c.clone(), ps.iter().map(|q| self.simplify(q)).collect()),
             Pat::Lit(tast::Lit::Str(s), _) => {
                 // A string literal is a list of characters.

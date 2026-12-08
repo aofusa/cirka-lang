@@ -1,0 +1,24 @@
+error[E0608]: no instance for `Num a`
+  --> tests/achc/fail/compile/rankn_not_polymorphic.hs:12:15
+   |
+12 | addTo n x = x + n
+   |               ^
+   = note: `a` is bound by the polymorphic type `forall a. a -> a` in the type signature, whose context does not include `Num a`
+error[E0604]: couldn't match expected type `a` with actual type `Int`
+  --> tests/achc/fail/compile/rankn_not_polymorphic.hs:12:17
+   |
+12 | addTo n x = x + n
+   |                 ^
+   = note: `a` is a rigid type variable bound by the polymorphic type `forall a. a -> a` in the type signature
+error[E0608]: no instance for `Num a`
+  --> tests/achc/fail/compile/rankn_not_polymorphic.hs:16:35
+   |
+16 |   putStrLn (showOnly (\x -> show (negate x)))
+   |                                   ^^^^^^
+   = note: `a` is bound by the polymorphic type `forall a. Show a => a -> [Char]` expected here, whose context does not include `Num a`
+error[E0604]: couldn't match expected type `a -> [Char]` with actual type `Int -> [Char]`
+  --> tests/achc/fail/compile/rankn_not_polymorphic.hs:17:23
+   |
+17 |   putStrLn (showOnly (show :: Int -> String))
+   |                       ^^^^^^^^^^^^^^^^^^^^^
+   = note: `a` is a rigid type variable bound by the polymorphic type `forall a. Show a => a -> [Char]` expected here

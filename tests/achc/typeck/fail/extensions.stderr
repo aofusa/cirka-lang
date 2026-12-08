@@ -25,4 +25,4 @@ error[E0604]: couldn't match expected type `a -> a` with actual type `Bool -> Bo
    |
 30 | bad = useId notId
    |             ^^^^^
-   = note: `a` is a rigid type variable bound by a type signature
+   = note: `a` is a rigid type variable bound by the polymorphic type `forall a. a -> a` expected here

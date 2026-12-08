@@ -1722,6 +1722,14 @@ impl Tc {
                 achc_rename::display_name(v),
                 short(&self.skolem_origin[v].0)
             )),
+            // A rigid variable of a polymorphic type (FEAT-0155): only its
+            // own context is given.
+            Ty::Var(v) if self.poly_origin.contains_key(v) => d.with_note(format!(
+                "`{}` is bound by {}, whose context does not include `{}`",
+                achc_rename::display_name(v),
+                self.rigid_origin(v),
+                show_pred(p)
+            )),
             Ty::Var(v) => d.with_help(format!(
                 "add `{} {}` to the context of the type signature",
                 short(&p.class),

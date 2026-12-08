@@ -306,6 +306,11 @@ pub struct Tc {
     /// Existential skolems: the constructor and the pattern that bound
     /// them (for messages).
     pub(crate) skolem_origin: HashMap<String, (String, Span)>,
+    /// Rigid variables of polymorphic types (RankNTypes, FEAT-0155): the
+    /// type that bound them, and whether it was expected at an expression
+    /// (`check_poly`) rather than met between a signature's arguments (for
+    /// messages).
+    pub(crate) poly_origin: HashMap<String, (Ty, bool)>,
     /// The packed dictionaries `$edictN` given by existential patterns,
     /// with the hole counter when they were given: a constraint that arose
     /// before (e.g. from a column to the left) cannot use them.
@@ -436,6 +441,7 @@ impl Tc {
             pat_binds_tyvars: false,
             branch_skolems: Vec::new(),
             skolem_origin: HashMap::new(),
+            poly_origin: HashMap::new(),
             packed_given_at: HashMap::new(),
             solving_age: None,
             solving_depth: None,
@@ -997,8 +1003,8 @@ impl Tc {
             Err(e) => {
                 let (ze, za) = (self.zonk(expected), self.zonk(actual));
                 let ren = self.existential_renaming(&[&ze, &za]);
-                let ex = show(&ze.subst(&ren));
-                let ac = show(&za.subst(&ren));
+                let ex = show(&self.for_display(&ze.subst(&ren)));
+                let ac = show(&self.for_display(&za.subst(&ren)));
                 let untouchable = matches!(e, UErr::Untouchable(_));
                 let d = match e {
                     UErr::Mismatch => err(
@@ -1023,8 +1029,9 @@ impl Tc {
                         format!("couldn't match expected type `{ex}` with actual type `{ac}`"),
                     )
                     .with_note(format!(
-                        "`{}` is a rigid type variable bound by a type signature",
-                        achc_rename::display_name(&v)
+                        "`{}` is a rigid type variable bound by {}",
+                        achc_rename::display_name(&v),
+                        self.rigid_origin(&v)
                     )),
                     UErr::Escape(v) => {
                         let name = achc_rename::display_name(&v);
@@ -1332,16 +1339,15 @@ impl Tc {
                 let saved = std::mem::take(&mut self.qual_preds);
                 let body = self.ast_ty(b, tvs, bind_new);
                 let preds = std::mem::replace(&mut self.qual_preds, saved);
-                if !preds.is_empty() {
-                    self.error(err(
-                        "E0001",
-                        t.span,
-                        "a class constraint under a nested `forall` is not supported",
-                    ));
-                }
+                // The context becomes dictionary arrows in front of the
+                // body, as the methods of class dictionaries (FEAT-0155).
+                let body = preds
+                    .iter()
+                    .rev()
+                    .fold(body, |t, p| Ty::fun(p.dict_ty(), t));
                 // Variables first seen in the body stay in scope.
                 tvs.drain(n0..n0 + names.len());
-                if names.is_empty() {
+                if names.is_empty() && preds.is_empty() {
                     body
                 } else {
                     Ty::Forall(names, Box::new(body))
@@ -2742,8 +2748,27 @@ impl Tc {
         // U-Arg (03-type-system.md §2.2): an arrow of a binding without a
         // signature becomes linear when its argument is linear-only.
         let mut open_mults = Vec::new();
+        let mut polys: Vec<PolyArgs> = Vec::new();
         for i in 0..arity {
-            let r = self.shallow(&res);
+            let mut r = self.shallow(&res);
+            // A polymorphic type between the arguments (`f :: Int -> forall
+            // a. a -> a` with `f _ x = x`, FEAT-0155): rigid variables and
+            // the context given, for the rest of the clauses.
+            while let Ty::Forall(vs, b) = r.clone() {
+                let (sk, inner) = self.skolemize(&vs, &b, false);
+                let (preds, rest) = self.split_dict_arrows(&inner);
+                let (dicts, gstart) = self.give(&preds);
+                self.level += 1;
+                polys.push(PolyArgs {
+                    at: i,
+                    sk,
+                    inner,
+                    dicts,
+                    gstart,
+                    wstart: self.wanted.len(),
+                });
+                r = rest;
+            }
             if self.has_ltype && matches!(r, Ty::Meta(_)) {
                 let (m, a, b) = (self.fresh(), self.fresh(), self.fresh());
                 self.unify(span, &r, &mul_fun(m.clone(), a.clone(), b.clone()));
@@ -2821,7 +2846,36 @@ impl Tc {
             }
         }
         let mut e = tast::Expr::Match(vars.clone(), tclauses, res);
-        for (v, t) in vars.into_iter().rev() {
+        let mut k = vars.len();
+        for p in polys.into_iter().rev() {
+            while k > p.at {
+                k -= 1;
+                let (v, t) = vars[k].clone();
+                e = tast::Expr::Lam(v, t, Box::new(e));
+            }
+            self.level -= 1;
+            let new = self.wanted.split_off(p.wstart);
+            self.solve_sig(new, &p.sk);
+            self.givens.truncate(p.gstart);
+            let (rhs, _) = wrap_dicts(&p.dicts, e, Ty::Con(unit_tc()));
+            let name = self.fresh_name("$poly");
+            let tvs =
+                p.sk.iter()
+                    .map(|v| (v.clone(), self.kind_in(v, &p.inner)))
+                    .collect();
+            e = tast::Expr::Let(
+                vec![BindGroup::NonRec(tast::Bind {
+                    name: name.clone(),
+                    tvs,
+                    ty: p.inner.clone(),
+                    rhs,
+                    span,
+                    strict: false,
+                })],
+                Box::new(tast::Expr::Local(name, Ty::Forall(p.sk, Box::new(p.inner)))),
+            );
+        }
+        for (v, t) in vars.into_iter().take(k).rev() {
             e = tast::Expr::Lam(v, t, Box::new(e));
         }
         e
@@ -2969,9 +3023,10 @@ impl Tc {
     fn failable(&self, p: &tast::Pat) -> bool {
         match p {
             tast::Pat::Var(..) | tast::Pat::Wild(_) | tast::Pat::Lazy(_) => false,
-            tast::Pat::As(_, _, q) | tast::Pat::Bang(q) | tast::Pat::Coerce(_, q, _) => {
-                self.failable(q)
-            }
+            tast::Pat::As(_, _, q)
+            | tast::Pat::Bang(q)
+            | tast::Pat::Coerce(_, q, _)
+            | tast::Pat::View(_, _, _, q) => self.failable(q),
             tast::Pat::Con(c, _, ps) => {
                 let many = self
                     .cons
@@ -3072,33 +3127,21 @@ impl Tc {
     }
 
     /// Checks `e` against `forall vs. body` (RankNTypes): with the
-    /// variables rigid, as a local polymorphic binding.
+    /// variables rigid, as a local polymorphic binding. The constraints of
+    /// the body's context (its dictionary arrows) are given to `e` as
+    /// dictionary parameters (FEAT-0155).
     fn check_poly(&mut self, e: &ast::Expr, vs: &[String], body: &Ty) -> tast::Expr {
-        let sk: Vec<String> = vs
-            .iter()
-            .map(|v| {
-                self.fresh_name(&format!(
-                    "{}#",
-                    short(v).trim_end_matches(|c: char| c == '#' || c.is_ascii_digit())
-                ))
-            })
-            .collect();
-        let sub: Vec<(String, Ty)> = vs
-            .iter()
-            .cloned()
-            .zip(sk.iter().map(|v| Ty::Var(v.clone())))
-            .collect();
-        let inner = body.subst(&sub);
-        for (v, k) in vs.iter().zip(&sk) {
-            let region = mentions_region(body, v);
-            self.skolems.insert(k.clone(), (self.level + 1, region));
-        }
+        let (sk, inner) = self.skolemize(vs, body, true);
+        let (preds, rest) = self.split_dict_arrows(&inner);
+        let (dicts, gstart) = self.give(&preds);
         let wstart = self.wanted.len();
         self.level += 1;
-        let te = self.expr(e, &inner);
+        let te = self.expr(e, &rest);
         self.level -= 1;
         let new = self.wanted.split_off(wstart);
         self.solve_sig(new, &sk);
+        self.givens.truncate(gstart);
+        let (te, _) = wrap_dicts(&dicts, te, rest);
         let name = self.fresh_name("$poly");
         let tvs = sk
             .iter()
@@ -3117,7 +3160,179 @@ impl Tc {
         )
     }
 
+    /// The rigid variables of `forall vs. body` at the next level and the
+    /// body with them (RankNTypes).
+    fn skolemize(&mut self, vs: &[String], body: &Ty, expected: bool) -> (Vec<String>, Ty) {
+        let sk: Vec<String> = vs
+            .iter()
+            .map(|v| {
+                self.fresh_name(&format!(
+                    "{}#",
+                    short(v).trim_end_matches(|c: char| c == '#' || c.is_ascii_digit())
+                ))
+            })
+            .collect();
+        let sub: Vec<(String, Ty)> = vs
+            .iter()
+            .cloned()
+            .zip(sk.iter().map(|v| Ty::Var(v.clone())))
+            .collect();
+        let inner = body.subst(&sub);
+        let poly = Ty::Forall(vs.to_vec(), Box::new(body.clone()));
+        for (v, k) in vs.iter().zip(&sk) {
+            let region = mentions_region(body, v);
+            self.skolems.insert(k.clone(), (self.level + 1, region));
+            self.poly_origin.insert(k.clone(), (poly.clone(), expected));
+        }
+        (sk, inner)
+    }
+
+    /// What bound the rigid variable `v`, for messages: the polymorphic
+    /// type of a rank-N argument or result (FEAT-0155), or a signature.
+    pub(crate) fn rigid_origin(&self, v: &str) -> String {
+        match self.poly_origin.get(v) {
+            Some((t, expected)) => format!(
+                "the polymorphic type `{}` {}",
+                show(&self.for_display(&self.zonk(t))),
+                if *expected {
+                    "expected here"
+                } else {
+                    "in the type signature"
+                }
+            ),
+            None => "a type signature".into(),
+        }
+    }
+
+    /// Gives the constraints `preds` (a context) as dictionary parameters:
+    /// the parameters and the number of givens before them.
+    fn give(&mut self, preds: &[Pred]) -> (Vec<(String, Ty)>, usize) {
+        let dicts = self.dict_params(preds);
+        let gstart = self.givens.len();
+        for (p, (d, t)) in preds.iter().zip(&dicts) {
+            self.givens
+                .push((p.clone(), tast::Expr::Local(d.clone(), t.clone())));
+        }
+        (dicts, gstart)
+    }
+
+    /// The constraint whose dictionary has the type `d`, if `d` is the
+    /// type of a class dictionary (classes and types share a namespace).
+    pub(crate) fn dict_pred(&self, d: &Ty) -> Option<Pred> {
+        let (h, args) = d.spine();
+        let Ty::Con(c) = h else {
+            return None;
+        };
+        let ci = self.classes.get(c)?;
+        if args.len() != ci.vars.len() || args.is_empty() {
+            return None;
+        }
+        let ty = if args.len() == 1 {
+            args[0].clone()
+        } else {
+            Ty::con(&mp_tc(args.len()), args.into_iter().cloned().collect())
+        };
+        Some(Pred::new(c, ty))
+    }
+
+    /// The dictionary arrows at the front of `t` (the context of a
+    /// polymorphic type, FEAT-0155): their constraints and the rest.
+    pub(crate) fn split_dict_arrows(&self, t: &Ty) -> (Vec<Pred>, Ty) {
+        let mut preds = Vec::new();
+        let mut t = self.shallow(t);
+        loop {
+            let next = match &t {
+                Ty::Fun(d, r) => self.dict_pred(&self.shallow(d)).map(|p| (p, (**r).clone())),
+                _ => None,
+            };
+            match next {
+                Some((p, r)) => {
+                    preds.push(p);
+                    t = self.shallow(&r);
+                }
+                None => return (preds, t),
+            }
+        }
+    }
+
+    /// Instantiates the polymorphic type `t` of `e` (RankNTypes): fresh
+    /// metas for its variables and dictionary holes for its context
+    /// (FEAT-0155), again while the result is polymorphic. A polymorphic
+    /// local is applied to the types; another expression is bound first.
+    fn instantiate_poly(&mut self, e: tast::Expr, t: Ty, span: Span) -> (tast::Expr, Ty) {
+        let mut e = e;
+        let mut t = t;
+        loop {
+            let Ty::Forall(vs, b) = self.shallow(&t) else {
+                return (e, t);
+            };
+            let ms: Vec<Ty> = vs.iter().map(|_| self.fresh()).collect();
+            let sub: Vec<(String, Ty)> = vs.iter().cloned().zip(ms.iter().cloned()).collect();
+            e = match e {
+                tast::Expr::Local(n, _) => tast::Expr::Global(n, ms),
+                other => {
+                    let n = self.fresh_name("$inst");
+                    tast::Expr::Let(
+                        vec![BindGroup::NonRec(tast::Bind {
+                            name: n.clone(),
+                            tvs: Vec::new(),
+                            ty: Ty::Forall(vs.clone(), b.clone()),
+                            rhs: other,
+                            span,
+                            strict: false,
+                        })],
+                        Box::new(tast::Expr::Global(n, ms)),
+                    )
+                }
+            };
+            let (preds, rest) = self.split_dict_arrows(&b.subst(&sub));
+            for p in preds {
+                let h = self.want(p, span);
+                e = tast::Expr::App(Box::new(e), Box::new(tast::Expr::Hole(h)));
+            }
+            t = rest;
+        }
+    }
+
+    /// `t` for messages: the dictionary arrows of polymorphic types (their
+    /// contexts, FEAT-0155) shown as `C a => τ`.
+    pub(crate) fn for_display(&self, t: &Ty) -> Ty {
+        match t {
+            Ty::Forall(vs, b) => {
+                let (preds, rest) = self.split_dict_arrows(b);
+                let body = self.for_display(&rest);
+                let body = match preds.len() {
+                    0 => body,
+                    1 => Ty::con(&ctx_tc(), vec![preds[0].dict_ty(), body]),
+                    n => Ty::con(
+                        &ctx_tc(),
+                        vec![
+                            Ty::con(&tuple_tc(n), preds.iter().map(Pred::dict_ty).collect()),
+                            body,
+                        ],
+                    ),
+                };
+                Ty::Forall(vs.clone(), Box::new(body))
+            }
+            Ty::Fun(a, b) => Ty::fun(self.for_display(a), self.for_display(b)),
+            Ty::App(a, b) => Ty::App(Box::new(self.for_display(a)), Box::new(self.for_display(b))),
+            _ => t.clone(),
+        }
+    }
+
+    /// Infers the type of `e`. A polymorphic type (RankNTypes: a variable
+    /// bound to a polymorphic argument, the result of an application) is
+    /// instantiated, as GHC types an expression in inference mode
+    /// (FEAT-0155); checking against a polymorphic type is `check_poly`.
     fn infer(&mut self, e: &ast::Expr, expected: Option<&Ty>) -> (tast::Expr, Ty) {
+        let (te, t) = self.infer_poly(e, expected);
+        if matches!(self.shallow(&t), Ty::Forall(..)) {
+            return self.instantiate_poly(te, t, e.span);
+        }
+        (te, t)
+    }
+
+    fn infer_poly(&mut self, e: &ast::Expr, expected: Option<&Ty>) -> (tast::Expr, Ty) {
         let sp = e.span;
         match &e.kind {
             ExprKind::Var(q) => self.var(q),
@@ -3544,12 +3759,11 @@ impl Tc {
             match self.locals.get(&name).cloned() {
                 Some(LocalKind::Mono(t)) => {
                     // A polymorphic argument (RankNTypes) is instantiated
-                    // at each use.
-                    if let Ty::Forall(vs, b) = self.shallow(&t) {
-                        let ms: Vec<Ty> = vs.iter().map(|_| self.fresh()).collect();
-                        let sub: Vec<(String, Ty)> =
-                            vs.iter().cloned().zip(ms.iter().cloned()).collect();
-                        return (tast::Expr::Global(name, ms), b.subst(&sub));
+                    // at each use, with dictionary holes for its context
+                    // (FEAT-0155).
+                    if matches!(self.shallow(&t), Ty::Forall(..)) {
+                        let e = tast::Expr::Local(name, t.clone());
+                        return self.instantiate_poly(e, t, q.span);
                     }
                     return (tast::Expr::Local(name, t.clone()), t);
                 }
@@ -4309,9 +4523,41 @@ impl Tc {
     /// binding.
     fn typed(&mut self, x: &ast::Expr, t: &ast::Type, sp: Span) -> (tast::Expr, Ty) {
         let s = self.sig_scheme(t);
-        if s.vars.is_empty() {
+        if s.vars.is_empty() && s.preds.is_empty() {
             let te = self.expr(x, &s.ty);
             return (te, s.ty);
+        }
+        if !s.preds.is_empty() {
+            // `(e :: forall a. Show a => a -> String)` (FEAT-0155): checked
+            // as a local binding with that signature.
+            let name = self.fresh_name("$t");
+            let (dicts, gstart) = self.give(&s.preds);
+            let wstart = self.wanted.len();
+            self.level += 1;
+            let te = self.expr(x, &s.ty);
+            self.level -= 1;
+            let new = self.wanted.split_off(wstart);
+            self.solve_sig(new, &s.vars);
+            self.givens.truncate(gstart);
+            let (rhs, full) = wrap_dicts(&dicts, te, s.ty.clone());
+            let tvs = s
+                .vars
+                .iter()
+                .map(|v| (v.clone(), kind_of(v, &full)))
+                .collect();
+            let (e, ty) = self.global_ref(&name, &s, sp);
+            let e = tast::Expr::Let(
+                vec![BindGroup::NonRec(tast::Bind {
+                    name,
+                    tvs,
+                    ty: full,
+                    rhs,
+                    span: sp,
+                    strict: false,
+                })],
+                Box::new(e),
+            );
+            return (e, ty);
         }
         let name = self.fresh_name("$t");
         let te = self.expr(x, &s.ty);
@@ -4408,7 +4654,12 @@ impl Tc {
             );
         }
         for (i, g) in given.into_iter().enumerate() {
-            let a = self.fresh();
+            // The field's type from the constructor's: a polymorphic field
+            // (RankNTypes) is checked against its type (FEAT-0155).
+            let a = match self.shallow(&ft) {
+                Ty::Fun(a, _) => *a,
+                _ => self.fresh(),
+            };
             let ta = match g {
                 Some(x) => self.expr(x, &a),
                 None => tast::Expr::Error(
@@ -4581,6 +4832,27 @@ impl Tc {
             let k = self.refine.len() - self.scope_base;
             let tp = self.pat_at(p, &rt);
             return tast::Pat::Coerce(rt, Box::new(tp), k);
+        }
+        // A pattern that inspects a value of a polymorphic type (RankNTypes,
+        // FEAT-0155) matches the value instantiated: `FA (L x)` with
+        // `newtype FA c = FA (forall x. c x)`. A variable keeps the
+        // polymorphic value.
+        if matches!(
+            p.kind,
+            PatKind::Con(..)
+                | PatKind::Tuple(_)
+                | PatKind::List(_)
+                | PatKind::Record(..)
+                | PatKind::Lit(_)
+                | PatKind::NegLit(_)
+        ) && let t @ Ty::Forall(..) = self.shallow(t)
+        {
+            let pv = self.fresh_name("$p");
+            let col = tast::Expr::Local(pv.clone(), t.clone());
+            let (e, it) = self.instantiate_poly(col, t.clone(), p.span);
+            let f = tast::Expr::Lam(pv, t.clone(), Box::new(e));
+            let q = self.pat(p, &it);
+            return tast::Pat::View(Box::new(f), t, it, Box::new(q));
         }
         self.pat_at(p, t)
     }
@@ -5393,6 +5665,12 @@ impl Tc {
                 self.finish_pat(q, f, own, base);
             }
             tast::Pat::Lazy(q) | tast::Pat::Bang(q) => self.finish_pat(q, f, own, base),
+            tast::Pat::View(e, ct, t, q) => {
+                self.finish_expr(e, f);
+                *ct = self.fin_ty(ct, &f.sigma);
+                *t = self.fin_ty(t, &f.sigma);
+                self.finish_pat(q, f, own, base);
+            }
             tast::Pat::Coerce(t, q, k) => {
                 let k = (*k).min(own.len()).max(base);
                 let n = f.sigma.len();
@@ -5525,6 +5803,19 @@ pub(crate) enum UErr {
     Untouchable(u32),
 }
 
+/// A polymorphic type met between the arguments of a function's clauses
+/// (FEAT-0155): the argument it comes before, its rigid variables, its
+/// body with them, the dictionary parameters of its context, and where its
+/// givens and constraints start.
+struct PolyArgs {
+    at: usize,
+    sk: Vec<String>,
+    inner: Ty,
+    dicts: Vec<(String, Ty)>,
+    gstart: usize,
+    wstart: usize,
+}
+
 /// The context of the final pass (FEAT-0140, 14-achc-advanced.md §2.1):
 /// the GADT equalities in force and where the locals were bound. Only
 /// programs with GADT equalities (`on`) record binders.
@@ -5622,7 +5913,10 @@ fn tpat_vars(p: &tast::Pat, out: &mut Vec<(String, Ty)>) {
                 tpat_vars(q, out);
             }
         }
-        tast::Pat::Lazy(q) | tast::Pat::Bang(q) | tast::Pat::Coerce(_, q, _) => tpat_vars(q, out),
+        tast::Pat::Lazy(q)
+        | tast::Pat::Bang(q)
+        | tast::Pat::Coerce(_, q, _)
+        | tast::Pat::View(_, _, _, q) => tpat_vars(q, out),
         _ => {}
     }
 }

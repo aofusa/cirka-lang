@@ -1,0 +1,19 @@
+42 True
+<7> <False>
+1 False / "s"
+none
+5,True
+2 3.5
+([2,4],Just 6)
+3"x"
+[3]["x"]
+[True]'c'
+(7,"pear")
+(3,"apple")
+(True,'c')
+("yes",2)
+***True *Just 'q'
+p:1.5
+9! True!
+"zz"
+(1,1.0,0)
