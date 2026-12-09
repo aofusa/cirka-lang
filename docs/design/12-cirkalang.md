@@ -342,6 +342,26 @@ trait Monoid (a : Type) where
 - 分離コンパイルとビルドの高速化、診断の品質、ツール (フォーマッタ・LSP)。
 - v1.0.0: 仕様を固定し、以後は互換性を保つ。
 
+### 9.1 v0.1.0 の構文 (AI-First 構文、FEAT-0303、ADR-151)
+
+v0.1.0 は表層構文を刷新する。目的は、人と AI (コードの生成・修正) が字下げや記号の読み違いなく読み書きできること。移行は段階的に
+行い、既定の切り替えと仕様書 `docs/design/cirkalang/spec-v0.1.0.md` は Phase 1-4 で行う (以後の v0.1.0 の構文への改修は v0.1.X)。
+
+- **明示のブロック**: オフサイドルール (レイアウト) をやめ、ブロックは `{ … }`、並びは `;` で区切る。字下げは意味を持たない。
+- **意味ごとに分けた予約語と記号**: 関数は `fn`、場合分けは `match e { P => e; … }`、多重度は `erased` (0)・`lin` (1)・`many` (ω)、
+  暗黙引数と型の仮引数は角括弧 (`[implicit a : Type]`、`erased` も書ける)、洗練型は `refined(x : A | p)`、命題的等価は `x === y`
+  (`=` は定義と束縛だけ)。ほかの予約語: `effect`・`extern`・`struct`・`union`・`enum`・`borrow`・`borrowIO`。
+- **ASCII だけ**: タブは字句エラー (E1001)。`ω` は書けない (E1001。`many` を案内する)。
+- **単一のブロックの関数**: `fn name[implicit a : Type](x : A, lin y : B) -> R requires (p) ensures (q) { … }`。legacy の等式の並び
+  (`f p = e` を複数行) は `match` で書く。
+- **ブロックの形**: `do { … }`・`data T(…) -> Type { … }`・`trait C(…) { … }`・`impl C(…) { … }`・`effect E { … }`・
+  `extern "C" … { … }`・`borrow x as a { … }`・`borrowIO x as a { … }`・`if (c) { … } else if (d) { … } else { … }`・
+  `tests { … }` / `test "name" { … }`。
+- **構文のモード**: 移行の間は、フロントエンドのフラグ `--syntax=legacy|v2` と `cirka.toml` の `[package] syntax` で選ぶ (既定は
+  legacy = v0.0.7 の構文)。v2 のパーサはレイアウトを通さずに既存の AST (`ast::Module`) を作り、名前解決以降の段は構文のモードを
+  知らない。
+- 文法の詳細: Phase 1-1 で解析する範囲を下に書き (FEAT-0304)、v0.1.0 の確定版を `spec-v0.1.0.md` にまとめる。
+
 ## 10. aCHC からの移行
 
 - aCHC で書いた `.chs` から CirkaLang への機械的な変換ツールは、構文の差分が小さければ第二段階で検討する。
