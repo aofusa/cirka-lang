@@ -205,6 +205,13 @@ impl Renamer {
                         prec: 5,
                     };
                 }
+                // The equality of types (GHC 9.4's `infix 4 ~`).
+                if m == PRIM && name == "~" {
+                    return Fixity {
+                        assoc: Assoc::None,
+                        prec: 4,
+                    };
+                }
                 self.fixities
                     .get(&(m.clone(), name.to_string()))
                     .copied()
@@ -1609,6 +1616,10 @@ impl Renamer {
             TypeKind::PromotedTuple(ts) => {
                 self.need_data_kinds("a type-level tuple", t.span);
                 TypeKind::PromotedTuple(ts.iter().map(|t| self.ty(t)).collect())
+            }
+            TypeKind::Lit(l) => {
+                self.need_data_kinds("a type-level literal", t.span);
+                TypeKind::Lit(l.clone())
             }
             TypeKind::OpSeq(items) => {
                 let items: Vec<OpItem<Type>> = items

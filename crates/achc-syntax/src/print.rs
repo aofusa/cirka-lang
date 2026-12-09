@@ -124,6 +124,8 @@ pub fn ty(t: &Type) -> String {
             format!("'(tuple {})", v.join(" "))
         }
         TypeKind::OpSeq(items) => seq(items, ty),
+        TypeKind::Lit(TyLit::Nat(n)) => n.to_string(),
+        TypeKind::Lit(TyLit::Symbol(s)) => format!("{s:?}"),
     }
 }
 

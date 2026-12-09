@@ -70,7 +70,9 @@ Cirka モードのモジュールは常に `strict`。
 `FunctionalDependencies` と多引数クラスのスーパークラス、`forall` 型の α 同値は FEAT-0143 で対応した (同書 §2.3)。
 `TypeFamilies` (open / closed / 関連型族、データ族、型シグネチャ・インスタンスの文脈の `~`) は FEAT-0141 で対応した (同書 §2.7)。
 `DataKinds`・`PolyKinds`・`TypeOperators`・`ConstraintKinds`・`ExplicitNamespaces`・`StandaloneKindSignatures` と種の推論・検査は
-FEAT-0142 で対応した (同書 §2.8)。制約の種の族と制約の変数は FEAT-0158、型レベルのリテラルは FEAT-0144。
+FEAT-0142 で対応した (同書 §2.8)。制約の種の族と制約の変数は FEAT-0158。型レベルの自然数・文字列のリテラルと
+`GHC.TypeNats` / `GHC.TypeLits` (組み込みの族・`KnownNat`・`KnownSymbol`・多項式の正規化) と `NoStarIsType` は FEAT-0144 で
+対応した (同書 §2.9)。
 `UndecidableInstances` は受け付けるが、被覆条件はいつも緩い条件で、解決の深さを 200 段に限る。
 
 サポートしない拡張を使うと、エラー `E0001 unsupported extension` を出す(黙って無視しない)。

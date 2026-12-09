@@ -1,0 +1,6 @@
+error[E0001]: a type-level literal needs the extension `DataKinds`
+ --> tests/achc/fail/compile/typelits_no_datakinds.hs:6:16
+  |
+6 | three :: Proxy 3
+  |                ^
+  = help: add `{-# LANGUAGE DataKinds #-}`

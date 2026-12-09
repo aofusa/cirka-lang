@@ -84,7 +84,7 @@ fn tyvars(t: &Type, out: &mut HashSet<String>) {
         TypeKind::Var(v) => {
             out.insert(v.clone());
         }
-        TypeKind::Con(_) => {}
+        TypeKind::Con(_) | TypeKind::Lit(_) => {}
         TypeKind::App(a, b) | TypeKind::Fun(a, b) => {
             tyvars(a, out);
             tyvars(b, out);
@@ -169,6 +169,7 @@ fn add_scope(t: &Type, r: &str, found: &mut bool, errors: &mut Vec<Diagnostic>) 
         | TypeKind::Promoted(_)
         | TypeKind::PromotedList(_)
         | TypeKind::PromotedTuple(_)
+        | TypeKind::Lit(_)
         | TypeKind::OpSeq(_) => return t.clone(),
     };
     mk(kind, t.span)

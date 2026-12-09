@@ -1,0 +1,27 @@
+error[E0601]: couldn't match expected type `Proxy 4` with actual type `Proxy 3`
+  --> tests/achc/fail/compile/typelits_mismatch.hs:13:9
+   |
+13 | wrong = three
+   |         ^^^^^
+error[E0601]: couldn't match expected type `Proxy 3` with actual type `Proxy (n + 5)`
+  --> tests/achc/fail/compile/typelits_mismatch.hs:17:14
+   |
+17 | plusFive p = p
+   |              ^
+error[E0601]: couldn't match expected type `Proxy (m + n)` with actual type `Proxy ((n + 1) + m)`
+  --> tests/achc/fail/compile/typelits_mismatch.hs:21:10
+   |
+21 | swap p = p
+   |          ^
+   = note: `(n + 1) + m` is `(m + n) + 1` in normal form
+error[E0608]: no instance for `KnownNat (n - 1)`
+  --> tests/achc/fail/compile/typelits_mismatch.hs:25:13
+   |
+25 | predVal _ = natVal (Proxy :: Proxy (n - 1))
+   |             ^^^^^^
+   = note: `KnownNat` is solved for a literal, and for a sum or product (or power by a literal) of naturals whose `KnownNat` is known; not for `-`, `Div`, `Mod` or `Log2`
+error[E0601]: couldn't match expected type `Proxy "xyz"` with actual type `Proxy (AppendSymbol "ab" s)`
+  --> tests/achc/fail/compile/typelits_mismatch.hs:29:12
+   |
+29 | suffix p = p
+   |            ^

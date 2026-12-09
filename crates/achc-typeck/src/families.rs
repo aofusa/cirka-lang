@@ -35,6 +35,9 @@ pub(crate) struct Family {
     pub insts: Vec<Eqn>,
     /// The default of an associated type family.
     pub default: Option<Eqn>,
+    /// A family of `GHC.TypeNats` / `GHC.TypeLits`, reduced by the type
+    /// checker (FEAT-0144).
+    pub builtin: Option<crate::typelits::Builtin>,
 }
 
 /// An equation `F lhs = rhs` (a data instance's right-hand side is its
@@ -264,7 +267,7 @@ fn ast_vars(t: &ast::Type, out: &mut Vec<String>) {
             ts.iter().for_each(|a| ast_vars(a, out))
         }
         TypeKind::Qual(_, b) | TypeKind::Forall(_, b) => ast_vars(b, out),
-        TypeKind::Promoted(_) | TypeKind::OpSeq(_) => {}
+        TypeKind::Promoted(_) | TypeKind::Lit(_) | TypeKind::OpSeq(_) => {}
     }
 }
 
@@ -430,9 +433,11 @@ impl Tc {
             .iter()
             .map(|k| k.as_ref().map_or(Kind::Star, Kind::from_sig))
             .collect();
+        let builtin = crate::typelits::builtin_family(&name);
         self.fams.map.insert(
             name,
             Family {
+                builtin,
                 data: f.data,
                 arity: f.params.len(),
                 param_kinds,
@@ -623,6 +628,20 @@ impl Tc {
         let Some(fam) = self.eqn_family(&e.family, e.args.len(), false, e.span) else {
             return;
         };
+        if self.fams.map[&fam].builtin.is_some() {
+            self.error(
+                err(
+                    "E0631",
+                    e.span,
+                    format!(
+                        "the type family `{}` has no instances written by hand",
+                        e.family.name
+                    ),
+                )
+                .with_note("the type checker reduces it (14-achc-advanced.md §2.9)"),
+            );
+            return;
+        }
         if self.fams.map[&fam].closed.is_some() {
             self.error(err(
                 "E0628",
@@ -1000,6 +1019,9 @@ impl Tc {
     /// One reduction step of the application of `f` to `args` (normal):
     /// `None` when it does not reduce (yet).
     fn reduce_step(&self, f: &Family, args: &[Ty]) -> Option<Ty> {
+        if let Some(b) = f.builtin {
+            return crate::typelits::reduce(b, args);
+        }
         let fams = &self.fams.map;
         if let Some(eqs) = &f.closed {
             for (i, e) in eqs.iter().enumerate() {
@@ -1198,6 +1220,11 @@ impl Tc {
                 return Some(Err(crate::infer::UErr::Mismatch));
             }
         }
+        // The built-in families (FEAT-0144): normalization as polynomials
+        // and improvement.
+        if let Some(r) = self.unify_builtin(&na, &nb) {
+            return Some(r);
+        }
         let meta = match (&na, &nb) {
             (Ty::Meta(m), t) | (t, Ty::Meta(m)) => Some((*m, t.clone())),
             _ => None,
@@ -1213,6 +1240,57 @@ impl Tc {
         }
         self.fams.eqs.push(FamEq { a: na, b: nb, span });
         Some(Ok(()))
+    }
+
+    /// [`Tc::unify_fam`] for the built-in families (14-achc-advanced.md
+    /// §2.9): `None` when nothing is known (the equality waits, or a meta
+    /// alone on a side is bound to the other).
+    fn unify_builtin(&mut self, a: &Ty, b: &Ty) -> Option<Result<(), crate::infer::UErr>> {
+        use crate::typelits::NatEq;
+        match crate::typelits::nat_eq(a, b)? {
+            NatEq::Holds => Some(Ok(())),
+            NatEq::Apart => Some(Err(crate::infer::UErr::Mismatch)),
+            NatEq::Implies(eqs) => {
+                for (x, y) in eqs {
+                    if let Err(e) = self.unify_raw(&x, &y) {
+                        return Some(Err(e));
+                    }
+                }
+                // The equality again, with what the parts have become: it
+                // holds, it cannot, or it waits.
+                let (na, nb) = (self.norm_fams_or_keep(a), self.norm_fams_or_keep(b));
+                if na == nb {
+                    return Some(Ok(()));
+                }
+                match crate::typelits::nat_eq(&na, &nb) {
+                    Some(NatEq::Holds) => Some(Ok(())),
+                    Some(NatEq::Apart) => Some(Err(crate::infer::UErr::Mismatch)),
+                    _ => None,
+                }
+            }
+            NatEq::Bind(binds) => {
+                let mut bound = false;
+                for (m, t) in binds {
+                    let r = match self.shallow(&Ty::Meta(m)) {
+                        Ty::Meta(x) if x == m => {
+                            bound = true;
+                            self.bind_meta(m, &t)
+                        }
+                        sol => self.unify_raw(&sol, &t),
+                    };
+                    if let Err(e) = r {
+                        return Some(Err(e));
+                    }
+                }
+                // Again with the metas bound (each round binds one).
+                if bound {
+                    Some(self.unify_raw(a, b))
+                } else {
+                    None
+                }
+            }
+            NatEq::Stuck => None,
+        }
     }
 
     /// Retries the deferred equalities until a round makes no progress
@@ -1297,6 +1375,15 @@ impl Tc {
     pub(crate) fn stuck_note(&self, t: &Ty) -> Option<String> {
         let app = self.find_fam_app(t)?;
         let (f, _) = self.fam_app(&app)?;
+        // Arithmetic (FEAT-0144): its normal form, when it is another.
+        if self.fams.map.get(&f).is_some_and(|x| x.builtin.is_some()) {
+            if !crate::typelits::is_nat_arith(&app) {
+                return None;
+            }
+            let n = crate::typelits::from_poly(&crate::typelits::to_poly(&app));
+            return (n != app)
+                .then(|| format!("`{}` is `{}` in normal form", show(&app), show(&n)));
+        }
         if self.is_data_fam(&f) {
             return Some(format!(
                 "no data instance of `{}` matches `{}`",

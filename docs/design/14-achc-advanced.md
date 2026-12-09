@@ -31,7 +31,7 @@ GHC と同じ構文・意味で次の拡張を扱う (02 §1.2 の後期分)。
 | `DataKinds`, `PolyKinds`, `KindSignatures` | 構築子の昇格、型レベルのリスト・タプル、種多相 | 種の推論と検査 (§2.8)。種 `Type`/`LType` と昇格した種の共存 (LType は昇格しない) |
 | `MultiParamTypeClasses`, `FunctionalDependencies` | 関数従属による改良、多引数クラスのスーパークラス | 制約ソルバの improvement (FEAT-0143、§2.3) |
 | `TypeOperators`, `ConstraintKinds`, `RankNTypes` (完全) | | 型演算子・制約のシノニムは §2.8。`forall` 型の α 同値は FEAT-0143 (§2.3)、`RankNTypes` の残りは FEAT-0155 |
-| 型レベル `Nat` / `Symbol` (`GHC.TypeLits` 互換) | 型レベルの算術・文字列 | 組み込みの算術正規化ソルバ (Presburger の範囲)、`KnownNat` |
+| 型レベル `Nat` / `Symbol` (`GHC.TypeLits` 互換) | 型レベルの算術・文字列 | 組み込みの族の評価・改善と多項式の正規化、`KnownNat` / `KnownSymbol` (§2.9) |
 
 **Core での表現**: GADT や型族による型等式は、共通 Core では CirkaLang の依存型と同じく `Any` / `cast` で表す (ADR-021)。
 型等式の正しさはフロントエンドの型検査器が保証し、Core Lint は `cast` の制約 (boxed 型間のみ) だけを検査する。
@@ -306,6 +306,11 @@ GHC 9 の単純な包摂 (simplified subsumption) の範囲で RankNTypes の残
   具体化した値を `let` に束縛して照合を続ける。変数のパターンは多相型の値をそのまま束縛する。
 - **型注釈の式**: `(e :: forall a. Show a => a -> String)` は、そのシグネチャを持つ局所的な束縛として検査し (文脈は与えられた
   制約)、使う所で具体化する。前は文脈を無視して E0608 になっていた。
+- **`forall` のない文脈の引数** (FEAT-0144): 引数の型の文脈 `(KnownNat n => r) -> r` は、変数のない `forall` の下の文脈として
+  読む (GHC の rank-2 の型と同じ)。前は関数自身の文脈になっていた (`withKnownNat` が書けなかった)。
+- **内側の与えられた制約から解く** (FEAT-0144): 与えられた制約の下で検査した式・束縛の要求は、剛体変数に関わらなくても、
+  その与えられた制約 (とそのスーパークラス) にそのまま一致するものはそこで解く (GHC と同じく内側の与えられた制約を先に使う)。
+  前は外へ出してから解こうとして、変数のない文脈 (`(Show a => a -> String)`) の引数の中の `Show a` が E0608 になった。
 - **メッセージ**: 多相型の剛体変数に関わる E0604 は、それを束縛した多相型を注記する (`` `a` is a rigid type variable bound by
   the polymorphic type `forall a. Show a => a -> String` expected here``、等式の途中の多相型なら `in the type signature`)。
   多相型の文脈にない制約を使う E0608 は、その文脈に含まれないことを注記する。
@@ -516,6 +521,74 @@ infixr 5)。昇格した構築子の種は構築子の型を種にしたもの: 
 
 **この版の制限**: 種の等式、種の中の型族、可視の種の適用 (`@k`)、種どうしの依存 (`TypeInType`: `Type :: Type` を越える使い方)、
 種として使うデータ型の引数の数と種の検査、上の E0624、型レベルのリテラル (FEAT-0144)、制約の種の族と制約の変数 (FEAT-0158)。
+
+### 2.9 型レベルの自然数と文字列 (GHC.TypeLits / GHC.TypeNats、FEAT-0144)
+
+**構文と種**: 型の中の自然数のリテラル `0`・`42` (種 `Nat`。`Nat` は `Natural` のシノニム) と文字列のリテラル `"abc"` (種
+`Symbol`)。GHC と同じく `DataKinds` が要る (ないと E0001)。型レベルの文字 (`'c'`、種 `Char`) は扱わない (制限)。
+`NoStarIsType` (GHC と同じ) では型の中の修飾のない `*` が型演算子 (掛け算) になる (既定の `StarIsType` では種 `Type`)。
+`TypeOperators` (か `DataKinds`) があるとき、型の等式 `~` も GHC 9.4 と同じく `infix 4` の型演算子で、`(x <=? y) ~ 'True` の
+ように型の中に書ける。文脈の `n + 1 ~ m` は `~` で分けて `(n + 1) ~ m` と読む (`~` は型の演算子のどれよりも結合が弱い)。
+
+**表現**: 型検査器はリテラルを、名前が数字 (自然数。先頭のゼロのない 10 進) か `"` (文字列。エスケープを正規化した
+Haskell の文字列リテラル) で始まる型構築子で表す。同じ値は同じ名前になるので、単一化・族の照合・インスタンスの照合は
+構造的にそのまま働く。値は任意の大きさ (`cirka-bigint`)。Core では昇格した構築子と同じく `Any`。
+
+**モジュール** (cirka-base): `Numeric.Natural` (`Natural`: `Integer` の上の newtype。負になる演算は `Underflow` の
+`ArithException`)、`GHC.TypeNats` (`Nat`・`KnownNat`・`natVal :: proxy n -> Natural`・`+ * ^ -`・`Div`・`Mod`・`Log2`・
+`CmpNat`・`<=?`・`<=`・`SomeNat`・`someNatVal`・`sameNat`)、`GHC.TypeLits` (`GHC.TypeNats` の再輸出。ただし `natVal` は
+`Integer` を返す。`Symbol`・`KnownSymbol`・`symbolVal`・`AppendSymbol`・`CmpSymbol`・`SomeSymbol`・`someSymbolVal`・
+`sameSymbol`)、`Data.Type.Equality` (`:~:`)。
+
+**組み込みの族**: 上の族はライブラリで等式のない closed 型族として宣言し (インスタンスは E0631)、型検査器が名前で見分けて
+次の規則で簡約する。
+
+1. 評価: 引数がすべてリテラルなら結果のリテラル (`a - b` は `a >= b`、`Div`・`Mod` は割る数が 0 でない、`Log2` は 0 でない
+   ときだけ)。`CmpNat`・`CmpSymbol` は `'LT`・`'EQ`・`'GT`、`<=?` は `'True`・`'False`。
+2. 単位元と零: `0 + x = x`、`x + 0 = x`、`1 * x = x`、`x * 1 = x`、`0 * x = 0`、`x * 0 = 0`、`x ^ 0 = 1`、`x ^ 1 = x`、
+   `1 ^ x = 1`、`x - 0 = x`、`x - x = 0`、`CmpNat x x = 'EQ`、`x <=? x = 'True`、`0 <=? x = 'True`、
+   `AppendSymbol "" x = x`、`AppendSymbol x "" = x`、`CmpSymbol x x = 'EQ` (GHC と同じ)。
+3. 改善 (GHC と同じ): 結果がリテラルの等式から変数を決める。`x + 3 ~ 5` で `x ~ 2`、`x + y ~ 0` で両方 0、`x * 2 ~ 8` で
+   `x ~ 4`、`x * y ~ 1` で両方 1、`x ^ 2 ~ 9` で `x ~ 3`、`2 ^ y ~ 8` で `y ~ 3`、`x - 2 ~ 3` で `x ~ 5`、
+   `AppendSymbol "ab" y ~ "abc"` で `y ~ "c"`、`AppendSymbol x y ~ ""` で両方 `""`、`CmpNat x y ~ 'EQ` と `CmpSymbol x y ~ 'EQ`
+   で `x ~ y`、`(x <=? 0) ~ 'True` で `x ~ 0`。解がないもの (`x + 5 ~ 3`) は型の誤り。
+4. 正規化 (GHC にはない。ghc-typelits-natnormalise に当たる): `+`・`*`・リテラルの指数の `^` とリテラルからなる種 `Nat` の
+   型は、自然数の係数の単項式の和の標準形で比べる。`(k + m) + 1` と `(k + 1) + m` は等しい。両辺から共通の項を消したあと、
+   - 両辺とも空なら成り立つ。
+   - 一方がメタ変数 1 つ (係数 1) で他方に現れなければ、それを解く。GADT の精密化の中の剛な変数も同じく精密化する。
+   - 定数どうしが違う、または一方が 0 で他方に正の定数があるなら成り立たない (型の誤り。網羅性の検査ではその構築子が
+     入らない)。
+   - ほかは保留し、メタ変数が解けるたびに試し直す。最後まで決まらなければ型の誤り。
+   `-`・`Div`・`Mod`・`Log2`・`^` (指数がリテラルでない) の簡約できない適用は標準形の中で 1 つの原子として扱う (原子の引数も
+   標準形にするので、`Div (1 + n) 2` と `Div (n + 1) 2` は同じ原子)。`a - b` は、`b` の項がすべて `a` に (係数が以下で)
+   あるとき項ごとの差に簡約する (`(n + 3) - 1 = n + 2`)。
+   ℕ で成り立つ等式だけを足すので健全で、GHC が受け付けるプログラムの意味は変わらない (GHC が拒む `Vect` の `append` も通る)。
+   - **与えられた等式** (GADT のパターン): 共通の項を消したあと、一方が剛な変数 1 つなら精密化する (`VCons` の `n + 1 ~ k + 1`
+     で `k := n`、`n + 2 ~ k + 1` で `k := n + 1`)。成り立たないもの (`0 ~ n + 1`) は、その選択肢が決して照合しないことを示す
+     (W0623、到達できない選択肢)。ほかの算術の等式からは何も得ない。
+   - **網羅性の検査**: 構築子の添字と列の型の照合でも同じ判定を使い、成り立たない構築子を除く (`Vect (n + 1) a` の `VNil`)。
+     構築子の存在型の変数 1 つと列の型の一部の等式 (`k + 1` と `n + 2`) は、その変数を決める (`k := n + 1`)。
+   - 解く順は、メタ変数 1 つの側の束縛、改善 (`-`・積・冪・零・`AppendSymbol`・比較)、保留。改善で部分の等式を足したあとは、元の
+     等式が成り立つか成り立たないかだけを見て、決まらなければ保留する。
+   - メッセージ: 成り立たない算術の等式には、その標準形を注記する (`` `(n + 1) + m` is `(m + n) + 1` in normal form ``)。
+
+**KnownNat / KnownSymbol**: 組み込みのインスタンスで解く。`KnownNat L` (`L` はリテラル) の辞書は値 `L` を持つ
+(`SNat L` は `Natural` の newtype。値は `i64` に収まれば整数のリテラル、越えれば 10 進の数字の列から作る)。`KnownNat p`
+(`p` は `+`・`*`・リテラルの指数の `^` からなる多項式で、原子がすべて `KnownNat` の解ける型) は原子の辞書の値から実行時に
+計算する (GHC では ghc-typelits-knownnat に当たる。`GHC.TypeNats` の非公開の `natPlus`・`natTimes`・`natPower` を使う)。
+`-`・`Div`・`Mod`・`Log2` の適用の `KnownNat` は解かない (E0608 で、解ける形を注記する)。利用者のインスタンスは E0631
+(GHC と同じく書けない)。値から辞書を作る `withKnownNat :: SNat n -> (KnownNat n => r) -> r`・`withKnownSymbol` と、
+`sameNat`・`sameSymbol` が値を比べて示した等式 `unsafeNatEq`・`unsafeSymbolEq :: a :~: b` (モジュールの外に出さない) は、
+ライブラリの型シグネチャに型検査器が本体を与える組み込みの定義 (`\s k -> k (KnownNat$Dict s)` と、`Refl` を `a :~: b` に
+`cast` したもの)。`someNatVal`・`someSymbolVal` はそれらの上にライブラリで書く。`SNat` と `SSymbol` の構築子は出さないので、
+利用者が値と合わない辞書や等式を作ることはできない。
+
+**導出**: `deriving` は、種が `Type` でない型の引数 (`newtype Zn (n :: Nat) = Zn Integer` の `n`) に文脈の制約を付けない
+(フィールドから推論する文脈だけになる。前は `Eq n` を付けて種の誤り E0630 になった)。
+
+**この版の制限**: 型レベルの文字 (`KnownChar`・`ConsSymbol`・`UnconsSymbol`・`CharToNat`・`NatToChar`)、`TypeError` と
+`ErrorMessage`、`Data.Type.Ord` の `OrdCond`・`Compare`、多項式でない `KnownNat` (`n - 1` など)、与えられた等式のうち
+変数と型の形でない算術の等式 (`n + m ~ 5`) を使った推論。
 
 ## 3. H6: 依存型と検証
 

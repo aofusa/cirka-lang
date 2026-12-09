@@ -233,7 +233,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0141](features/FEAT-0141-hs-type-families.md) | 型族 (TypeFamilies) | done | P1 | 0140 |
 | [FEAT-0142](features/FEAT-0142-hs-datakinds-polykinds.md) | DataKinds・PolyKinds・型演算子 | done | P1 | 0140 |
 | [FEAT-0143](features/FEAT-0143-hs-fundeps.md) | FunctionalDependencies と制約ソルバの改良 | done | P1 | 0110 |
-| [FEAT-0144](features/FEAT-0144-hs-typelits.md) | 型レベル Nat / Symbol (GHC.TypeLits 互換) | todo | P1 | 0142, 0141 |
+| [FEAT-0144](features/FEAT-0144-hs-typelits.md) | 型レベル Nat / Symbol (GHC.TypeLits 互換) | done | P1 | 0142, 0141 |
 | [FEAT-0145](features/FEAT-0145-hs-exceptions.md) | Control.Exception と例外の経路の Release (aCHC) | done | P1 | 0040, 0140 |
 | [FEAT-0146](features/FEAT-0146-hs-gadt-limits.md) | GADT と存在型の制限の解消 | todo | P2 | 0140 |
 | [FEAT-0147](features/FEAT-0147-hs-arith-overflow.md) | `Int` の除算と負の量のシフトを `ArithException` の `Overflow` にする | todo | P3 | 0145 |

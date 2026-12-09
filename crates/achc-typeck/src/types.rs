@@ -341,7 +341,19 @@ pub fn short(n: &str) -> &str {
 
 /// A type constructor in a message: a promoted one with its tick, an
 /// operator in parentheses.
+/// Whether a type constructor stands for a value: a promoted constructor
+/// (FEAT-0142) or a type-level literal (FEAT-0144). Such types are `Any` in
+/// Core.
+pub fn is_type_level_value(c: &str) -> bool {
+    c.starts_with('\'') || crate::typelits::is_lit_name(c)
+}
+
 fn show_con(c: &str, s: &mut String) {
+    // A type-level literal (FEAT-0144).
+    if crate::typelits::is_lit_name(c) {
+        s.push_str(&crate::typelits::show_lit(c));
+        return;
+    }
     match c.strip_prefix('\'') {
         Some(n) => {
             s.push('\'');

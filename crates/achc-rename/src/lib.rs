@@ -131,6 +131,8 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "ConstraintKinds",
     "ExplicitNamespaces",
     "StandaloneKindSignatures",
+    "StarIsType",
+    "NoStarIsType",
     "CirkaOwnership",
     "CirkaUnique",
     "CirkaDrop",

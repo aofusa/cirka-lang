@@ -102,7 +102,7 @@ fn ast_free_tyvars(t: &ast::Type, bound: &mut Vec<String>, out: &mut Vec<String>
             ast_free_tyvars(b, bound, out);
             bound.truncate(n);
         }
-        TypeKind::Promoted(_) => {}
+        TypeKind::Promoted(_) | TypeKind::Lit(_) => {}
         TypeKind::PromotedList(ts) | TypeKind::PromotedTuple(ts) => {
             for a in ts {
                 ast_free_tyvars(a, bound, out);
@@ -1410,7 +1410,18 @@ impl Tc {
                 Ty::con(&name, args)
             }
             TypeKind::Fun(a, b) => {
-                let a = self.ast_ty(a, tvs, bind_new);
+                // A context in an argument (`(KnownNat n => r) -> r`) is a
+                // nested one, as under an implicit `forall` without
+                // variables (GHC's rank-2 type): dictionary arrows.
+                let a = if matches!(a.kind, TypeKind::Qual(..)) {
+                    let nested = ast::Type {
+                        kind: TypeKind::Forall(Vec::new(), a.clone()),
+                        span: a.span,
+                    };
+                    self.ast_ty(&nested, tvs, bind_new)
+                } else {
+                    self.ast_ty(a, tvs, bind_new)
+                };
                 let b = self.ast_ty(b, tvs, bind_new);
                 Ty::fun(a, b)
             }
@@ -1435,6 +1446,10 @@ impl Tc {
             // A promoted data constructor (DataKinds, FEAT-0142): a type
             // constructor of its own name with a tick.
             TypeKind::Promoted(q) => Ty::Con(format!("'{}", q.text())),
+            TypeKind::Lit(ast::TyLit::Nat(n)) => {
+                crate::typelits::nat_ty(&crate::typelits::Nat::from_u128(*n))
+            }
+            TypeKind::Lit(ast::TyLit::Symbol(s)) => crate::typelits::symbol_ty(s),
             TypeKind::PromotedList(ts) => {
                 let ts: Vec<Ty> = ts.iter().map(|a| self.ast_ty(a, tvs, bind_new)).collect();
                 ts.into_iter()
@@ -2619,13 +2634,16 @@ impl Tc {
                 if self.fams.on {
                     self.retry_fam_eqs();
                 }
-                self.solve_sig(new, &s.vars);
+                self.solve_implication(new, &s.vars, gstart);
                 // Equalities on the signature's rigid variables cannot be
                 // decided later (FEAT-0141).
                 if self.fams.on {
                     self.report_fam_eqs(Some(&s.vars));
                 }
                 self.givens.truncate(gstart);
+                // A built-in definition (FEAT-0144): the body is the type
+                // checker's.
+                let e = self.builtin_body(&b.name, &s.ty).unwrap_or(e);
                 let (e, full) = wrap_dicts(&dicts, e, s.ty.clone());
                 let tvs = s
                     .vars
@@ -2990,7 +3008,7 @@ impl Tc {
             }
             self.level -= 1;
             let new = self.wanted.split_off(p.wstart);
-            self.solve_sig(new, &p.sk);
+            self.solve_implication(new, &p.sk, p.gstart);
             self.givens.truncate(p.gstart);
             let (rhs, _) = wrap_dicts(&p.dicts, e, Ty::Con(unit_tc()));
             let name = self.fresh_name("$poly");
@@ -3274,7 +3292,7 @@ impl Tc {
         let te = self.expr(e, &rest);
         self.level -= 1;
         let new = self.wanted.split_off(wstart);
-        self.solve_sig(new, &sk);
+        self.solve_implication(new, &sk, gstart);
         self.givens.truncate(gstart);
         let (te, _) = wrap_dicts(&dicts, te, rest);
         let name = self.fresh_name("$poly");
@@ -4680,7 +4698,7 @@ impl Tc {
             let te = self.expr(x, &s.ty);
             self.level -= 1;
             let new = self.wanted.split_off(wstart);
-            self.solve_sig(new, &s.vars);
+            self.solve_implication(new, &s.vars, gstart);
             self.givens.truncate(gstart);
             let (rhs, full) = wrap_dicts(&dicts, te, s.ty.clone());
             let tvs = s
@@ -5485,6 +5503,15 @@ impl Tc {
                         ok &= self.given_eq(x, y, con, sp);
                     }
                     return ok;
+                }
+                // Naturals (FEAT-0144): `n + 1 ~ k + 1` gives `n ~ k`,
+                // `0 ~ n + 1` cannot hold.
+                if crate::typelits::is_nat_arith(&a) || crate::typelits::is_nat_arith(&b) {
+                    return match crate::typelits::given_nat(&a, &b) {
+                        None => false,
+                        Some(Some((v, t))) => self.given_eq(&Ty::Var(v), &t, con, sp),
+                        Some(None) => true,
+                    };
                 }
                 true
             }

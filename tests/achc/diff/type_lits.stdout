@@ -1,0 +1,16 @@
+(0,12345678901234567890123)
+(23,1267650600228229401496703205376)
+(7,3,2,10)
+less equal greater
+(True,False)
+hello, type level
+"quote \" and \\ and \1234 and \n"
+(Zn 2,Zn 1,Zn 6)
+width=3
+42
+Nothing
+runtime
+(Just Refl,Nothing)
+Just Refl
+(True,LT)
+("x",Just 10,3)

@@ -63,6 +63,9 @@ pub struct Parser {
     extern_count: usize,
     /// TypeOperators (or DataKinds): infix operators in types.
     type_ops: bool,
+    /// NoStarIsType (FEAT-0144): unqualified `*` is a type operator (GHC's
+    /// type-level multiplication), not `Type`.
+    star_op: bool,
 }
 
 /// An item of an `extern "C"` block.
@@ -94,6 +97,7 @@ impl Parser {
             extern_sig: false,
             extern_count: 0,
             type_ops: false,
+            star_op: false,
         }
     }
 
@@ -524,6 +528,7 @@ impl Parser {
         self.region_sugar = on("CirkaRegions") || on("CirkaOwnership");
         self.extern_on = on("CirkaExtern") || on("CirkaOwnership");
         self.type_ops = on("TypeOperators") || on("DataKinds");
+        self.star_op = on("NoStarIsType");
         let start = self.span();
         let mut name = None;
         let mut exports = None;
@@ -1948,6 +1953,51 @@ impl Parser {
         };
         let mut out = Vec::new();
         for p in parts {
+            // An equality among other operators (`n + 1 ~ m`): `~` is
+            // `infix 4`, looser than the operators of types.
+            if let TypeKind::OpSeq(items) = &p.kind
+                && let Some((at, op)) = items.iter().enumerate().find_map(|(i, x)| match x {
+                    OpItem::Op(q) if q.qual.is_none() && q.name == "~" => Some((i, q.clone())),
+                    _ => None,
+                })
+                && items.len() > 3
+            {
+                let side = |xs: &[OpItem<Type>]| -> Option<Type> {
+                    match xs {
+                        [OpItem::Operand(t)] => Some(t.clone()),
+                        [] => None,
+                        _ => {
+                            let span = match (xs.first(), xs.last()) {
+                                (Some(OpItem::Operand(a)), Some(OpItem::Operand(b))) => {
+                                    a.span.to(b.span)
+                                }
+                                _ => p.span,
+                            };
+                            Some(Type {
+                                kind: TypeKind::OpSeq(xs.to_vec()),
+                                span,
+                            })
+                        }
+                    }
+                };
+                match (side(&items[..at]), side(&items[at + 1..])) {
+                    (Some(l), Some(r)) => {
+                        out.push(Constraint {
+                            class: op,
+                            types: vec![l, r],
+                        });
+                        continue;
+                    }
+                    _ => {
+                        self.error_at(
+                            p.span,
+                            "invalid equality constraint".into(),
+                            "expected `type ~ type`".into(),
+                        );
+                        return Err(());
+                    }
+                }
+            }
             if let Some((c, args)) = decl_head(p)
                 && matches!(p.kind, TypeKind::OpSeq(_))
             {
@@ -2384,7 +2434,8 @@ impl Parser {
 
     /// An infix type operator here, with its number of tokens: a symbol
     /// (but not `.`, `!`, `%`, `⊸` and `*`, which mean something else in
-    /// types), a promoted constructor symbol `':` (its name keeps the
+    /// types; `*` is one with NoStarIsType), the equality `~` (infix 4, as
+    /// GHC 9.4's), a promoted constructor symbol `':` (its name keeps the
     /// tick), or a back-quoted name.
     fn type_op(&self) -> Option<(QName, usize)> {
         if !self.type_ops {
@@ -2392,7 +2443,9 @@ impl Parser {
         }
         match self.cur() {
             // Unqualified `*` is `Type` in kinds; `.`, `!`, `%` and `⊸` are syntax.
+            Tok::VarSym(None, ref s) if s == "*" && self.star_op => self.qop(),
             Tok::VarSym(None, ref s) if matches!(s.as_str(), "." | "!" | "%" | "⊸" | "*") => None,
+            Tok::Tilde => Some((QName::unqual("~", self.span()), 1)),
             Tok::Tick => {
                 let t = self.real();
                 let n = &self.toks[(self.pos + 1).min(self.toks.len() - 1)];
@@ -2425,7 +2478,12 @@ impl Parser {
         let mut t = self.atype()?;
         while (matches!(
             self.cur(),
-            Tok::VarId(None, _) | Tok::ConId(..) | Tok::LParen | Tok::LBracket
+            Tok::VarId(None, _)
+                | Tok::ConId(..)
+                | Tok::LParen
+                | Tok::LBracket
+                | Tok::Int(_)
+                | Tok::Str(_)
         ) || self.at_promoted())
             && !matches!(self.cur(), Tok::VarId(None, ref s) if s == "forall")
             && !(self.extern_sig && self.at_free_with())
@@ -2550,6 +2608,15 @@ impl Parser {
             Tok::Tick => {
                 self.bump();
                 self.promoted(start)?
+            }
+            // Type-level literals (DataKinds, FEAT-0144).
+            Tok::Int(n) => {
+                self.bump();
+                TypeKind::Lit(TyLit::Nat(n))
+            }
+            Tok::Str(s) => {
+                self.bump();
+                TypeKind::Lit(TyLit::Symbol(s))
             }
             Tok::LParen
                 if self.type_ops

@@ -12,3 +12,4 @@ cirka-diagnostics.workspace = true
 achc-rename.workspace = true
 achc-syntax.workspace = true
 cirka-core.workspace = true
+cirka-bigint.workspace = true

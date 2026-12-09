@@ -347,10 +347,20 @@ pub enum TypeKind {
     PromotedList(Vec<Type>),
     /// A type-level tuple `'(t1, .., tn)`.
     PromotedTuple(Vec<Type>),
+    /// A type-level literal (DataKinds, FEAT-0144): a natural number of
+    /// kind `Nat` or a string of kind `Symbol`.
+    Lit(TyLit),
     /// Types and infix type operators before fixity resolution
     /// (TypeOperators): `a :+: b`, `x ': xs`, ``a `Either` b``. The renamer
     /// turns it into applications of the operators.
     OpSeq(Vec<OpItem<Type>>),
+}
+
+/// A type-level literal (FEAT-0144).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TyLit {
+    Nat(u128),
+    Symbol(String),
 }
 
 /// The multiplicity of an arrow (LinearTypes).

@@ -48,6 +48,7 @@ version = "0.0.7"
 dependencies = [
  "achc-rename",
  "achc-syntax",
+ "cirka-bigint",
  "cirka-core",
  "cirka-diagnostics",
 ]

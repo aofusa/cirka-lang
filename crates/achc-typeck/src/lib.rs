@@ -18,6 +18,7 @@ mod kinds;
 mod linear;
 mod raii;
 pub mod tast;
+pub mod typelits;
 pub mod types;
 
 use achc_syntax::ast::Decl;

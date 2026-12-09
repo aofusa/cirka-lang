@@ -397,7 +397,7 @@ impl Ds {
                 // A promoted constructor and its applications (FEAT-0142,
                 // 14-achc-advanced.md §2.8).
                 if let Ty::Con(n) = h
-                    && n.starts_with('\'')
+                    && achc_typeck::types::is_type_level_value(n)
                 {
                     return c::Type::Any;
                 }
@@ -490,7 +490,7 @@ impl Ds {
             }))
         };
         match h {
-            Ty::Con(c) if c.starts_with('\'') => Some(Kind::Star),
+            Ty::Con(c) if achc_typeck::types::is_type_level_value(c) => Some(Kind::Star),
             Ty::Con(c) if self.families.get(c).is_some_and(|&a| n >= a) => Some(Kind::Star),
             Ty::Con(c) if *c == prim("->") => drop(vec![Kind::Star, Kind::Star]),
             Ty::Con(c) => match tuple_arity(c) {
@@ -518,7 +518,7 @@ impl Ds {
         let (h, args) = t.spine();
         let n = args.len();
         match h {
-            Ty::Con(c) if c.starts_with('\'') => false,
+            Ty::Con(c) if achc_typeck::types::is_type_level_value(c) => false,
             Ty::Con(c) if self.families.get(c).is_some_and(|&a| n >= a) => false,
             Ty::Con(c) if *c == prim("->") => n < 2,
             Ty::Con(c) => {
@@ -1938,6 +1938,8 @@ fn refine_ty(p: &Ty, t: &Ty, out: &mut Vec<(String, Ty)>) {
                 out.push((v.clone(), p.clone()));
             }
         }
+        // Arithmetic is not decomposed (`k + 1` and `n + 2`, FEAT-0144).
+        _ if achc_typeck::typelits::is_nat_arith(p) || achc_typeck::typelits::is_nat_arith(t) => {}
         (Ty::App(f, x), Ty::App(g, y)) | (Ty::Fun(f, x), Ty::Fun(g, y)) => {
             refine_ty(f, g, out);
             refine_ty(x, y, out);
@@ -1964,6 +1966,16 @@ fn match_ty(p: &Ty, t: &Ty, exists: &[String], sub: &mut Vec<(String, Ty)>) -> b
         }
         (Ty::Var(_) | Ty::Meta(_) | Ty::Forall(..), _)
         | (_, Ty::Var(_) | Ty::Meta(_) | Ty::Forall(..)) => true,
+        // Naturals (FEAT-0144): `0` is not `n + 1`; `k + 1` at `n + 2`
+        // makes the existential `k` be `n + 1`.
+        _ if let Some((may, bind)) = achc_typeck::typelits::nat_match(&p.subst(sub), t, exists) => {
+            if let Some(b) = bind
+                && !sub.iter().any(|(n, _)| *n == b.0)
+            {
+                sub.push(b);
+            }
+            may
+        }
         (Ty::Con(a), Ty::Con(b)) => a == b,
         (Ty::App(f, x), Ty::App(g, y)) => {
             match_ty(f, g, exists, sub) && match_ty(x, y, exists, sub)

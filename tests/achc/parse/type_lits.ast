@@ -1,0 +1,20 @@
+(module Main
+  (language DataKinds)
+  (language TypeOperators)
+  (language TypeFamilies)
+  (language NoStarIsType)
+  (type Five () (ops 2 `+` 3))
+  (type Big () (ops 2 `^` 70 `*` 12345678901234567890))
+  (type Greeting () ((AppendSymbol "hello, ") "world\n"))
+  (data Vec ((n Nat) a)
+    (con Vec [a])
+  )
+  (sig (f) (-> ((Vec (ops n `+` 1)) a) (-> (Proxy (ops n `*` 2)) (Proxy "x"))))
+  (fun f ()
+    undefined
+  )
+  (sig (g) (=> ((~ (ops n `+` 1) m) (KnownNat m)) (-> (Proxy n) Integer)))
+  (fun g ()
+    undefined
+  )
+)

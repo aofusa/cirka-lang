@@ -434,11 +434,13 @@ impl Tc {
             name: short(class).to_string(),
             span: sp,
         };
+        // Not a parameter of another kind (`n :: Nat`, FEAT-0144).
         let context = params
             .iter()
             .zip(kinds)
-            .filter(|(_, k)| *k == Kind::Star)
-            .map(|(p, _)| Constraint {
+            .enumerate()
+            .filter(|(i, (_, k))| *k == Kind::Star && self.param_is_type(&data, *i).unwrap_or(true))
+            .map(|(_, (p, _))| Constraint {
                 class: cq.clone(),
                 types: vec![tvar(p)],
             })

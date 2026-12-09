@@ -584,6 +584,20 @@ impl Tc {
             ));
             return None;
         }
+        if class == crate::typelits::KNOWN_NAT || class == crate::typelits::KNOWN_SYMBOL {
+            self.error(
+                err(
+                    "E0631",
+                    i.class.span,
+                    format!(
+                        "the class `{}` has no instances written by hand",
+                        short(&class)
+                    ),
+                )
+                .with_note("the type checker solves it (14-achc-advanced.md §2.9)"),
+            );
+            return None;
+        }
         let nv = self.classes[&class].vars.len();
         if i.types.len() != nv {
             self.error(err(
@@ -1571,6 +1585,9 @@ impl Tc {
             if let Some(e) = self.finalizer_rule(&p.class, &t, local) {
                 return Ok(e);
             }
+            if let Some(e) = self.typelit_dict(&p.class, &t, local) {
+                return Ok(e);
+            }
             return Err(Pred::new(&p.class, t));
         }
         if let Some((i, mut sub)) = found {
@@ -1917,6 +1934,9 @@ impl Tc {
             if self.finalizer_hnf(&p.class, &t, local, out) {
                 return Ok(());
             }
+            if self.typelit_hnf(&p.class, &t, local, out) {
+                return Ok(());
+            }
             return Err(Pred::new(&p.class, t));
         }
         if let Some((i, mut sub)) = found {
@@ -2003,6 +2023,132 @@ impl Tc {
             return Some(finalizer_dict(DROP, t, m));
         }
         None
+    }
+
+    /// The dictionary of the built-in class `KnownNat` / `KnownSymbol` at a
+    /// type-level literal (FEAT-0144, 14-achc-advanced.md §2.9): the
+    /// class's single method is the value (`SNat n` is a newtype of
+    /// `Natural`, `SSymbol s` of `String`). `KnownNat p` of a polynomial
+    /// `p` whose atoms are known naturals computes its value from theirs
+    /// at run time (`KnownNat (n + 1)` from `KnownNat n`).
+    fn typelit_dict(
+        &mut self,
+        class: &str,
+        t: &Ty,
+        local: &dyn Fn(&Tc, &Ty) -> bool,
+    ) -> Option<tast::Expr> {
+        use crate::typelits::{KNOWN_NAT, KNOWN_SYMBOL, nat_of, symbol_of};
+        let app = |f: tast::Expr, a: tast::Expr| tast::Expr::App(Box::new(f), Box::new(a));
+        let value = if class == KNOWN_NAT {
+            let v = match nat_of(t) {
+                Some(n) => nat_value(&n),
+                None => self.poly_value(t, local)?,
+            };
+            app(
+                tast::Expr::Con("GHC.TypeNats.UnsafeSNat".into(), vec![t.clone()]),
+                v,
+            )
+        } else if class == KNOWN_SYMBOL {
+            let s = symbol_of(t)?;
+            app(
+                tast::Expr::Con("GHC.TypeLits.UnsafeSSymbol".into(), vec![t.clone()]),
+                tast::Expr::Lit(tast::Lit::Str(s.to_string())),
+            )
+        } else {
+            return None;
+        };
+        Some(app(
+            tast::Expr::Con(format!("{class}$Dict"), vec![t.clone()]),
+            value,
+        ))
+    }
+
+    /// The value of the natural `t`, a sum of products of atoms that are
+    /// known naturals (their `KnownNat` solved), as an expression of type
+    /// `Natural`.
+    fn poly_value(&mut self, t: &Ty, local: &dyn Fn(&Tc, &Ty) -> bool) -> Option<tast::Expr> {
+        use crate::typelits::{KNOWN_NAT, is_nat_arith, to_poly};
+        if !is_nat_arith(t) {
+            return None;
+        }
+        let terms = to_poly(t).term_list();
+        // A stuck application (`n - 1`) is not a polynomial.
+        if let [(m, c)] = terms.as_slice()
+            && c.is_one()
+            && matches!(m.as_slice(), [(a, 1)] if is_nat_arith(a))
+        {
+            return None;
+        }
+        let g = |f: &str| tast::Expr::Global(format!("GHC.TypeNats.{f}"), vec![]);
+        let app = |f: tast::Expr, a: tast::Expr| tast::Expr::App(Box::new(f), Box::new(a));
+        let app2 = |f: &str, a, b| app(app(g(f), a), b);
+        let mut sum: Option<tast::Expr> = None;
+        for (m, c) in terms {
+            let mut term = (!c.is_one() || m.is_empty()).then(|| nat_value(&c));
+            for (a, e) in m {
+                if matches!(a, Ty::Meta(_)) {
+                    return None;
+                }
+                let d = self.solve(&Pred::new(KNOWN_NAT, a.clone()), local).ok()?;
+                let sing = app(
+                    tast::Expr::Global("GHC.TypeNats.natSing".into(), vec![a.clone()]),
+                    d,
+                );
+                let mut f = app(
+                    tast::Expr::Global("GHC.TypeNats.fromSNat".into(), vec![a]),
+                    sing,
+                );
+                if e != 1 {
+                    let k = tast::Expr::Lit(tast::Lit::Int(i64::from(e)));
+                    f = app2("natPower", f, k);
+                }
+                term = Some(match term {
+                    Some(x) => app2("natTimes", x, f),
+                    None => f,
+                });
+            }
+            let term = term?;
+            sum = Some(match sum {
+                Some(s) => app2("natPlus", s, term),
+                None => term,
+            });
+        }
+        sum
+    }
+
+    /// [`Tc::typelit_dict`] for the head normal form: a literal needs
+    /// nothing; a polynomial needs `KnownNat` of its atoms.
+    fn typelit_hnf(
+        &mut self,
+        class: &str,
+        t: &Ty,
+        local: &dyn Fn(&Tc, &Ty) -> bool,
+        out: &mut Vec<Pred>,
+    ) -> bool {
+        use crate::typelits::{KNOWN_NAT, KNOWN_SYMBOL, is_nat_arith, nat_of, symbol_of, to_poly};
+        if (class == KNOWN_NAT && nat_of(t).is_some())
+            || (class == KNOWN_SYMBOL && symbol_of(t).is_some())
+        {
+            return true;
+        }
+        if class != KNOWN_NAT || !is_nat_arith(t) {
+            return false;
+        }
+        let terms = to_poly(t).term_list();
+        if let [(m, c)] = terms.as_slice()
+            && c.is_one()
+            && matches!(m.as_slice(), [(a, 1)] if is_nat_arith(a))
+        {
+            return false;
+        }
+        for (m, _) in terms {
+            for (a, _) in m {
+                if self.hnf(&Pred::new(KNOWN_NAT, a), local, out).is_err() {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// [`Tc::finalizer_rule`] for the head normal form: the constraints
@@ -2127,6 +2273,14 @@ impl Tc {
                 achc_rename::display_name(v)
             )),
             Ty::Fun(..) => d.with_note("functions have no instances of this class"),
+            // The built-in classes (FEAT-0144).
+            _ if p.class == crate::typelits::KNOWN_NAT => d.with_note(
+                "`KnownNat` is solved for a literal, and for a sum or product (or power by a \
+                 literal) of naturals whose `KnownNat` is known; not for `-`, `Div`, `Mod` or `Log2`",
+            ),
+            _ if p.class == crate::typelits::KNOWN_SYMBOL => {
+                d.with_note("`KnownSymbol` is solved for a literal string")
+            }
             _ => d.with_help("declare an instance, or derive it with a `deriving` clause"),
         };
         self.error(d);
@@ -2409,6 +2563,31 @@ impl Tc {
                 Err(p) => self.report_unsolved_once(&p, w.span, &mut reported),
             }
         }
+    }
+
+    /// [`Tc::solve_sig`] for a binding or expression checked with the
+    /// givens from `gstart`: a new constraint that one of them is (or has
+    /// as a superclass) is solved by it first, even when it does not
+    /// mention the rigid variables `skolems`, as GHC tries the innermost
+    /// givens first (`withKnownNat s (SomeNat p)` with `(KnownNat n => r)`
+    /// for `withKnownNat`'s argument, FEAT-0144; a local signature's
+    /// context on a scoped type variable).
+    pub(crate) fn solve_implication(
+        &mut self,
+        new: Vec<Wanted>,
+        skolems: &[String],
+        gstart: usize,
+    ) {
+        let mut rest = Vec::new();
+        for w in new {
+            match self.solving(&w, |tc| tc.given_dict(&w.pred, gstart)) {
+                Some(e) => {
+                    self.dict_sol.insert(w.hole, e);
+                }
+                None => rest.push(w),
+            }
+        }
+        self.solve_sig(rest, skolems);
     }
 
     fn is_local_sig(&self, t: &Ty, skolems: &[String], level: u32) -> bool {
@@ -3263,4 +3442,16 @@ fn resolve_head(t: &Ty, sub: &[(String, Ty)]) -> Ty {
         t = n;
     }
     t
+}
+
+/// A natural's value as an expression of type `Natural` (FEAT-0144).
+fn nat_value(n: &crate::typelits::Nat) -> tast::Expr {
+    let (f, lit) = match n.to_i64() {
+        Some(v) => ("GHC.TypeNats.natFromInt", tast::Lit::Int(v)),
+        None => ("GHC.TypeNats.natFromDigits", tast::Lit::Str(n.to_decimal())),
+    };
+    tast::Expr::App(
+        Box::new(tast::Expr::Global(f.into(), vec![])),
+        Box::new(tast::Expr::Lit(lit)),
+    )
 }

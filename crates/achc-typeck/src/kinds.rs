@@ -10,6 +10,7 @@
 //! `Type` and arrows.
 
 use crate::infer::{Tc, err};
+use crate::typelits;
 use crate::types::*;
 use achc_syntax::ast::{self, Decl, KindSig, TypeKind};
 use cirka_diagnostics::Span;
@@ -326,6 +327,10 @@ impl Tc {
         if name == prim("->") {
             return Some(KScheme::mono(k(2)));
         }
+        // A type-level literal (FEAT-0144).
+        if let Some(lk) = typelits::lit_kind(name) {
+            return Some(KScheme::mono(Ki::Con(lk.into(), vec![])));
+        }
         if let Some(n) = tuple_arity(name) {
             return Some(KScheme::mono(k(n)));
         }
@@ -554,6 +559,8 @@ impl Tc {
                     None => self.kmeta(),
                 }
             }
+            TypeKind::Lit(ast::TyLit::Nat(_)) => Ki::Con(typelits::NATURAL.into(), vec![]),
+            TypeKind::Lit(ast::TyLit::Symbol(_)) => Ki::Con(typelits::SYMBOL.into(), vec![]),
             TypeKind::Promoted(q) => {
                 let name = promoted(&q.text());
                 match self.kind_scheme(&name) {
@@ -1484,6 +1491,14 @@ impl Tc {
 
     /// The representation kinds of a declaration's parameters, when kind
     /// inference gave them.
+    /// Whether the `i`th parameter of the data type `name` has the kind
+    /// `Type` (not `Nat`, a promoted kind or a kind variable), when its
+    /// kind is known.
+    pub(crate) fn param_is_type(&self, name: &str, i: usize) -> Option<bool> {
+        let k = self.kinds.params.get(name)?.get(i)?;
+        Some(matches!(self.kzonk(k), Ki::Type | Ki::Meta(_)))
+    }
+
     pub(crate) fn rep_param_kinds(&self, name: &str) -> Option<Vec<Kind>> {
         self.kinds
             .params
@@ -1554,7 +1569,9 @@ pub(crate) fn subst_ast(t: &ast::Type, sub: &[(String, ast::Type)]) -> ast::Type
                 .collect();
             TypeKind::Forall(vs.clone(), Box::new(subst_ast(b, &inner)))
         }
-        TypeKind::Con(_) | TypeKind::Promoted(_) | TypeKind::OpSeq(_) => t.kind.clone(),
+        TypeKind::Con(_) | TypeKind::Promoted(_) | TypeKind::Lit(_) | TypeKind::OpSeq(_) => {
+            t.kind.clone()
+        }
     };
     ast::Type { kind, span: t.span }
 }
@@ -1658,7 +1675,7 @@ fn kind_refs(k: &KindSig, out: &mut Vec<String>) {
 
 fn type_refs(t: &ast::Type, out: &mut Vec<String>) {
     match &t.kind {
-        TypeKind::Var(_) => {}
+        TypeKind::Var(_) | TypeKind::Lit(_) => {}
         TypeKind::Con(q) => out.push(q.text()),
         TypeKind::Promoted(q) => out.push(promoted(&q.text())),
         TypeKind::App(a, b) | TypeKind::Fun(a, b) | TypeKind::MulFun(_, a, b) => {
@@ -1726,7 +1743,11 @@ pub(crate) fn ast_kind_vars(t: &ast::Type) -> Vec<String> {
                 }
                 go(b, out);
             }
-            TypeKind::Var(_) | TypeKind::Con(_) | TypeKind::Promoted(_) | TypeKind::OpSeq(_) => {}
+            TypeKind::Var(_)
+            | TypeKind::Con(_)
+            | TypeKind::Promoted(_)
+            | TypeKind::Lit(_)
+            | TypeKind::OpSeq(_) => {}
         }
     }
     let mut out = Vec::new();
@@ -1831,6 +1852,8 @@ pub(crate) fn show_ast(t: &ast::Type) -> String {
                 if is_op(&n) { format!("({n})") } else { n }
             }
             TypeKind::Promoted(q) => format!("'{}", short(&q.text())),
+            TypeKind::Lit(ast::TyLit::Nat(n)) => n.to_string(),
+            TypeKind::Lit(ast::TyLit::Symbol(s)) => typelits::show_string(s),
             TypeKind::App(..) => {
                 let (h, args) = achc_syntax::parser::flatten_tyapp(t);
                 if let TypeKind::Con(q) = &h.kind

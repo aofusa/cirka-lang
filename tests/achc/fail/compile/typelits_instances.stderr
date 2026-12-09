@@ -1,0 +1,12 @@
+error[E0631]: the class `KnownNat` has no instances written by hand
+ --> tests/achc/fail/compile/typelits_instances.hs:9:10
+  |
+9 | instance KnownNat 5
+  |          ^^^^^^^^
+  = note: the type checker solves it (14-achc-advanced.md §2.9)
+error[E0631]: the type family `+` has no instances written by hand
+  --> tests/achc/fail/compile/typelits_instances.hs:11:15
+   |
+11 | type instance 2 + 2 = 5
+   |               ^^^^^^^^^
+   = note: the type checker reduces it (14-achc-advanced.md §2.9)

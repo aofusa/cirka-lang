@@ -1,0 +1,6 @@
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/run/h5/type_lits_arith.hs:63:1
+   |
+63 | first (VCons x _) = x
+   | ^^^^^^^^^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
