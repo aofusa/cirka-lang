@@ -38,5 +38,7 @@
   「含意制約の一部の遅延」の項目)。テストは型シグネチャのある関数に分けた。
 - 型変数のない局所シグネチャの文脈 (`go :: Show a => String`) で Core Lint の内部エラーになるのを見つけた (この版より前から。
   BUG-0058)。
+- 互換性の計測 (`scripts/compat.sh`): pass 155 → 158。GHC の typecheck/TcTypeNatSimpleRun・TcTypeSymbolSimpleRun
+  (以前は parse) と numeric/T18509 (以前は module) が通るようになった。
 - 制限 (同書 §2.9): 型レベルの文字、`TypeError`、`Data.Type.Ord`、`-` などの `KnownNat`、変数と型の形でない与えられた算術の等式
   (`n + m ~ 5`) からの推論。曖昧さの検査はないので、`Proxy (n + 5) -> …` のような型も受け付ける (使う所で改善が決める)。

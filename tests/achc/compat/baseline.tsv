@@ -123,7 +123,7 @@ ghc/numeric/T12136	extension
 ghc/numeric/T1603	pass
 ghc/numeric/T18359	extension
 ghc/numeric/T18499	module
-ghc/numeric/T18509	module
+ghc/numeric/T18509	pass
 ghc/numeric/T18515	extension
 ghc/numeric/T18604	parse
 ghc/numeric/T20291	extension
@@ -267,8 +267,8 @@ ghc/typecheck/T9858c	module
 ghc/typecheck/T9858d	module
 ghc/typecheck/TcCoercible	extension
 ghc/typecheck/TcNullaryTC	pass
-ghc/typecheck/TcTypeNatSimpleRun	parse
-ghc/typecheck/TcTypeSymbolSimpleRun	parse
+ghc/typecheck/TcTypeNatSimpleRun	pass
+ghc/typecheck/TcTypeSymbolSimpleRun	pass
 ghc/typecheck/TestTypeableBinary	extension
 ghc/typecheck/TypeOf	extension
 ghc/typecheck/TypeRep	extension
