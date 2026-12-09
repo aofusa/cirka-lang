@@ -69,7 +69,8 @@ lib/cirka-base/
 - FFI (FEAT-0116、関数ポインタと errno は FEAT-0047): `Foreign`、`Foreign.{Ptr,Storable,C,C.Types,C.String,C.Error,Marshal,Marshal.Alloc,Marshal.Array,Marshal.Utils}`、
   `Data.{Bits,Int,Word}`。実体は `Cirka.Foreign` (ポインタ・`Bits`・`Storable`)、`Cirka.Foreign.Types` (`Int8`〜`Word64` と C の型。
   インスタンスは機械的な委譲なので `scripts/gen-foreign-types.py` で生成する)、`Cirka.Foreign.Marshal` (割り当て・配列・C 文字列。UTF-8)。
-  `alloca` は `malloc`/`free` で実装し、例外の経路でも `free` する (FEAT-0145 から)。`Integer` の `Bits` はまだない。
+  `alloca` は `malloc`/`free` で実装し、例外の経路でも `free` する (FEAT-0145 から)。`Integer` の `Bits` は掛け算と `div` で計算する
+  (FEAT-0117)。負の量のシフトは GHC 9 と同じく `Overflow` (FEAT-0147)。
 - 自己参照する値 (`let x = f x in x`) は循環データになり GC なしでは扱えないので、`fix`・`forever` は再帰関数で書く (共有はしない)。
 - `show :: Double` は GHC と同じ形式 (`0.1`・`1.0e-2`・`1.23456789e7`) をランタイムの `cirka_f64_show_hs` で出す。
 
@@ -112,7 +113,7 @@ lib/cirka-base/
 
 | 型 | 実装 |
 |----|------|
-| `Int`, `Word`, `IntN`, `WordN` | LLVM の整数命令 (オーバーフローは GHC と同じくラップ) |
+| `Int`, `Word`, `IntN`, `WordN` | LLVM の整数命令 (オーバーフローは GHC と同じくラップ。符号付きの `minBound` を `-1` で `div`・`quot` するのと負の量のシフトは GHC と同じく `Overflow`。FEAT-0147) |
 | `Double`, `Float` | LLVM の浮動小数命令。`sqrt` 等は LLVM 組み込み (`llvm.sqrt.f64`) |
 | `sin`, `exp`, `log`, … | **glibc の libm** を FFI で呼ぶ |
 | `Integer`, `Natural` | ランタイムの多倍長整数 (Rust で自前実装の `cirka-bigint`、小さい値は `IS !Int` の fast path)。`Natural` は未実装 |

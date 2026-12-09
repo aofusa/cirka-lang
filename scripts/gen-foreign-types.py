@@ -87,12 +87,32 @@ def sized(t, c, bits, signed, kind):
             f"    k -> let u = primIntAnd a {mask} in {mk} (primIntOr (primIntShl u k) (primIntShr u ({bits} - k)))\n"
         )
         pop = f"  popCount ({c} a) = popCount (primIntAnd a {mask})\n"
-        test = f"  testBit ({c} a) i = i >= 0 && i < {bits} && testBit a i\n"
+        # A negative index is `Overflow` (FEAT-0147), from `Int`'s `testBit`.
+        test = f"  testBit ({c} a) i = i < {bits} && testBit a i\n"
     if t == "Word64":
         peek = f"  peek p = fmap ({c} . CirkaWord) (cirkaPeekInt {kind} p)\n  poke p ({c} (CirkaWord x)) = cirkaPokeInt {kind} p x\n"
     else:
         peek = f"  peek p = fmap {c} (cirkaPeekInt {kind} p)\n  poke p ({c} x) = cirkaPokeInt {kind} p x\n"
-    s += integral_instances(t, c, mk, bounds)
+    # Division below 64 bits: the results fit, so they are not truncated.
+    # A signed type's least value divided by -1 is `Overflow` (FEAT-0147);
+    # an unsigned type's operands are non-negative, so `div` is `quot`.
+    if bits == 64:
+        division = None
+    elif signed:
+        division = (
+            f"  quot ({c} a) ({c} b) = {c} (cirkaQuotIn ({lo}) a b)\n"
+            f"  rem ({c} a) ({c} b) = {c} (primIntRem a b)\n"
+            f"  div ({c} a) ({c} b) = {c} (cirkaDivIn ({lo}) a b)\n"
+            f"  mod ({c} a) ({c} b) = {c} (mod a b)\n"
+        )
+    else:
+        division = (
+            f"  quot ({c} a) ({c} b) = {c} (primIntQuot a b)\n"
+            f"  rem ({c} a) ({c} b) = {c} (primIntRem a b)\n"
+            f"  div ({c} a) ({c} b) = {c} (primIntQuot a b)\n"
+            f"  mod ({c} a) ({c} b) = {c} (primIntRem a b)\n"
+        )
+    s += integral_instances(t, c, mk, bounds, division)
     s += (
         f"instance Bits {t} where\n"
         f"  {c} a .&. {c} b = {c} (a .&. b)\n"
@@ -120,8 +140,14 @@ def sized(t, c, bits, signed, kind):
     return s
 
 
-def integral_instances(t, c, mk, bounds):
-    """Eq .. Integral of a newtype `t = c rep` whose results go through `mk`."""
+def integral_instances(t, c, mk, bounds, division=None):
+    """Eq .. Integral of a newtype `t = c rep` whose results go through `mk`
+    (`division`: the definitions of quot, rem, div and mod instead)."""
+    if division is None:
+        division = (
+            f"  quot ({c} a) ({c} b) = {mk} (quot a b)\n  rem ({c} a) ({c} b) = {mk} (rem a b)\n"
+            f"  div ({c} a) ({c} b) = {mk} (div a b)\n  mod ({c} a) ({c} b) = {mk} (mod a b)\n"
+        )
     return (
         f"instance Eq {t} where\n  {c} a == {c} b = a == b\n  {c} a /= {c} b = a /= b\n\n"
         f"instance Ord {t} where\n"
@@ -145,8 +171,7 @@ def integral_instances(t, c, mk, bounds):
         f"  enumFromTo ({c} a) ({c} b) = map {c} (enumFromTo a b)\n"
         f"  enumFromThenTo ({c} a) ({c} b) ({c} e) = map {c} (enumFromThenTo a b e)\n\n"
         f"instance Integral {t} where\n"
-        f"  quot ({c} a) ({c} b) = {mk} (quot a b)\n  rem ({c} a) ({c} b) = {mk} (rem a b)\n"
-        f"  div ({c} a) ({c} b) = {mk} (div a b)\n  mod ({c} a) ({c} b) = {mk} (mod a b)\n"
+        f"{division}"
         f"  quotRem x y = (quot x y, rem x y)\n  divMod x y = (div x y, mod x y)\n"
         f"  toInteger ({c} a) = toInteger a\n\n"
     )

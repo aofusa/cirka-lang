@@ -478,19 +478,36 @@ instance Num Int where
 instance Real Int where
   toRational x = IS x :% 1
 
+-- `minBound` divided by -1 is GHC's `Overflow` (FEAT-0147); the remainder
+-- is 0. A constant divisor folds the test.
 instance Integral Int where
-  quot = primIntQuot
+  quot x y = cirkaQuotIn cirkaMinInt x y
   rem = primIntRem
-  div x y =
-    let q = primIntQuot x y
-        r = primIntRem x y
-    in if (r < 0 && y > 0) || (r > 0 && y < 0) then q - 1 else q
+  div x y = cirkaDivIn cirkaMinInt x y
   mod x y =
     let r = primIntRem x y
     in if (r < 0 && y > 0) || (r > 0 && y < 0) then r + y else r
-  quotRem x y = (primIntQuot x y, primIntRem x y)
+  quotRem x y = (quot x y, primIntRem x y)
   divMod x y = (div x y, mod x y)
   toInteger = IS
+
+-- | `quot` and `div` of a signed integer type whose least value is `lo`
+-- (`Int`, and `Int8` .. `Int32` in an `Int`): `lo` divided by -1 is GHC's
+-- `Overflow` (FEAT-0147).
+cirkaQuotIn, cirkaDivIn :: Int -> Int -> Int -> Int
+cirkaQuotIn lo x y = if primIntEq y (primIntNeg 1) then cirkaNegateIn lo x else primIntQuot x y
+cirkaDivIn lo x y = if primIntEq y (primIntNeg 1) then cirkaNegateIn lo x else cirkaDivInt x y
+
+-- | `x` divided by -1 in a type whose least value is `lo`.
+cirkaNegateIn :: Int -> Int -> Int
+cirkaNegateIn lo x = if primIntEq x lo then cirkaOverflow else primIntNeg x
+
+-- | Division rounding toward negative infinity, by a divisor other than -1.
+cirkaDivInt :: Int -> Int -> Int
+cirkaDivInt x y =
+  let q = primIntQuot x y
+      r = primIntRem x y
+  in if (r < 0 && y > 0) || (r > 0 && y < 0) then q - 1 else q
 
 instance Num Double where
   (+) = primDoubleAdd
@@ -586,6 +603,11 @@ cirkaIntegerToDouble (IP b) = primBigToDouble b
 
 cirkaDivZero :: a
 cirkaDivZero = errorWithoutStackTrace "divide by zero"
+
+-- | GHC's `overflowError` (FEAT-0147): a runtime message, caught as
+-- `Overflow` (`cirkaRuntimeException`).
+cirkaOverflow :: a
+cirkaOverflow = errorWithoutStackTrace "arithmetic overflow"
 
 instance Eq Integer where
   IS a == IS b = primIntEq a b
@@ -2235,6 +2257,7 @@ cirkaSomeException x
 cirkaRuntimeException :: [Char] -> SomeException
 cirkaRuntimeException m
   | m == "divide by zero" = toException DivideByZero
+  | m == "arithmetic overflow" = toException Overflow
   | m == "Ratio has zero denominator" = toException RatioZeroDenominator
   | m == "<<loop>>" = toException NonTermination
   | cirkaPrefix "No match in record selector " m = toException (RecSelError m)

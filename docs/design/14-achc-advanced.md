@@ -140,7 +140,7 @@ GHC の `Control.Exception` を存在型 (§2.1) の上に置く。投げる・�
 **例外の値** (ADR-131): 投げられる値 (Core の `Any`) は 2 種類ある。
 
 - ランタイムのメッセージ (BYTES)。今あるすべての失敗 (`error`・`undefined`・パターンとレコードの失敗・0 での除算・範囲外・`<<loop>>`)
-  がこれで、投げる側は変えない。
+  がこれで、投げる側は変えない。`Int` の除算と負の量のシフトの溢れ (FEAT-0147) も、GHC の `overflowError` と同じ文言のメッセージで投げる。
 - Haskell の `SomeException` を `cast` で `Any` にしたもの (`throw`・`throwIO`)。
 
 ライブラリは両方を `Exn` (Core の `Any` の newtype。`IORef` と同じ宣言) として受け取り、純粋な外部関数 `cirka_exception_is_message`
@@ -149,6 +149,7 @@ GHC の `Control.Exception` を存在型 (§2.1) の上に置く。投げる・�
 | メッセージ | 例外 |
 |------|------|
 | `divide by zero` | `DivideByZero` |
+| `arithmetic overflow` | `Overflow` (FEAT-0147) |
 | `Ratio has zero denominator` | `RatioZeroDenominator` |
 | `<<loop>>` | `NonTermination` |
 | `m ++ "\nCallStack (from HasCallStack):\n" ++ s` (`error`・`undefined`) | 内部の `CirkaErrorCallAt m ("CallStack (from HasCallStack):\n" ++ s)` (`ErrorCall m` として捕まる) |

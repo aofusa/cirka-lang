@@ -58,10 +58,10 @@ instance Enum Int8 where
   enumFromThenTo (CirkaI8 a) (CirkaI8 b) (CirkaI8 e) = map CirkaI8 (enumFromThenTo a b e)
 
 instance Integral Int8 where
-  quot (CirkaI8 a) (CirkaI8 b) = cirkaToInt8 (quot a b)
-  rem (CirkaI8 a) (CirkaI8 b) = cirkaToInt8 (rem a b)
-  div (CirkaI8 a) (CirkaI8 b) = cirkaToInt8 (div a b)
-  mod (CirkaI8 a) (CirkaI8 b) = cirkaToInt8 (mod a b)
+  quot (CirkaI8 a) (CirkaI8 b) = CirkaI8 (cirkaQuotIn (-128) a b)
+  rem (CirkaI8 a) (CirkaI8 b) = CirkaI8 (primIntRem a b)
+  div (CirkaI8 a) (CirkaI8 b) = CirkaI8 (cirkaDivIn (-128) a b)
+  mod (CirkaI8 a) (CirkaI8 b) = CirkaI8 (mod a b)
   quotRem x y = (quot x y, rem x y)
   divMod x y = (div x y, mod x y)
   toInteger (CirkaI8 a) = toInteger a
@@ -80,7 +80,7 @@ instance Bits Int8 where
   rotateR x n = rotate x (negate n)
   zeroBits = CirkaI8 0
   bit i = cirkaToInt8 (bit i)
-  testBit (CirkaI8 a) i = i >= 0 && i < 8 && testBit a i
+  testBit (CirkaI8 a) i = i < 8 && testBit a i
   bitSizeMaybe _ = Just 8
   bitSize _ = 8
   isSigned _ = True
@@ -145,10 +145,10 @@ instance Enum Int16 where
   enumFromThenTo (CirkaI16 a) (CirkaI16 b) (CirkaI16 e) = map CirkaI16 (enumFromThenTo a b e)
 
 instance Integral Int16 where
-  quot (CirkaI16 a) (CirkaI16 b) = cirkaToInt16 (quot a b)
-  rem (CirkaI16 a) (CirkaI16 b) = cirkaToInt16 (rem a b)
-  div (CirkaI16 a) (CirkaI16 b) = cirkaToInt16 (div a b)
-  mod (CirkaI16 a) (CirkaI16 b) = cirkaToInt16 (mod a b)
+  quot (CirkaI16 a) (CirkaI16 b) = CirkaI16 (cirkaQuotIn (-32768) a b)
+  rem (CirkaI16 a) (CirkaI16 b) = CirkaI16 (primIntRem a b)
+  div (CirkaI16 a) (CirkaI16 b) = CirkaI16 (cirkaDivIn (-32768) a b)
+  mod (CirkaI16 a) (CirkaI16 b) = CirkaI16 (mod a b)
   quotRem x y = (quot x y, rem x y)
   divMod x y = (div x y, mod x y)
   toInteger (CirkaI16 a) = toInteger a
@@ -167,7 +167,7 @@ instance Bits Int16 where
   rotateR x n = rotate x (negate n)
   zeroBits = CirkaI16 0
   bit i = cirkaToInt16 (bit i)
-  testBit (CirkaI16 a) i = i >= 0 && i < 16 && testBit a i
+  testBit (CirkaI16 a) i = i < 16 && testBit a i
   bitSizeMaybe _ = Just 16
   bitSize _ = 16
   isSigned _ = True
@@ -232,10 +232,10 @@ instance Enum Int32 where
   enumFromThenTo (CirkaI32 a) (CirkaI32 b) (CirkaI32 e) = map CirkaI32 (enumFromThenTo a b e)
 
 instance Integral Int32 where
-  quot (CirkaI32 a) (CirkaI32 b) = cirkaToInt32 (quot a b)
-  rem (CirkaI32 a) (CirkaI32 b) = cirkaToInt32 (rem a b)
-  div (CirkaI32 a) (CirkaI32 b) = cirkaToInt32 (div a b)
-  mod (CirkaI32 a) (CirkaI32 b) = cirkaToInt32 (mod a b)
+  quot (CirkaI32 a) (CirkaI32 b) = CirkaI32 (cirkaQuotIn (-2147483648) a b)
+  rem (CirkaI32 a) (CirkaI32 b) = CirkaI32 (primIntRem a b)
+  div (CirkaI32 a) (CirkaI32 b) = CirkaI32 (cirkaDivIn (-2147483648) a b)
+  mod (CirkaI32 a) (CirkaI32 b) = CirkaI32 (mod a b)
   quotRem x y = (quot x y, rem x y)
   divMod x y = (div x y, mod x y)
   toInteger (CirkaI32 a) = toInteger a
@@ -254,7 +254,7 @@ instance Bits Int32 where
   rotateR x n = rotate x (negate n)
   zeroBits = CirkaI32 0
   bit i = cirkaToInt32 (bit i)
-  testBit (CirkaI32 a) i = i >= 0 && i < 32 && testBit a i
+  testBit (CirkaI32 a) i = i < 32 && testBit a i
   bitSizeMaybe _ = Just 32
   bitSize _ = 32
   isSigned _ = True
@@ -401,10 +401,10 @@ instance Enum Word8 where
   enumFromThenTo (CirkaW8 a) (CirkaW8 b) (CirkaW8 e) = map CirkaW8 (enumFromThenTo a b e)
 
 instance Integral Word8 where
-  quot (CirkaW8 a) (CirkaW8 b) = cirkaToWord8 (quot a b)
-  rem (CirkaW8 a) (CirkaW8 b) = cirkaToWord8 (rem a b)
-  div (CirkaW8 a) (CirkaW8 b) = cirkaToWord8 (div a b)
-  mod (CirkaW8 a) (CirkaW8 b) = cirkaToWord8 (mod a b)
+  quot (CirkaW8 a) (CirkaW8 b) = CirkaW8 (primIntQuot a b)
+  rem (CirkaW8 a) (CirkaW8 b) = CirkaW8 (primIntRem a b)
+  div (CirkaW8 a) (CirkaW8 b) = CirkaW8 (primIntQuot a b)
+  mod (CirkaW8 a) (CirkaW8 b) = CirkaW8 (primIntRem a b)
   quotRem x y = (quot x y, rem x y)
   divMod x y = (div x y, mod x y)
   toInteger (CirkaW8 a) = toInteger a
@@ -423,7 +423,7 @@ instance Bits Word8 where
   rotateR x n = rotate x (negate n)
   zeroBits = CirkaW8 0
   bit i = cirkaToWord8 (bit i)
-  testBit (CirkaW8 a) i = i >= 0 && i < 8 && testBit a i
+  testBit (CirkaW8 a) i = i < 8 && testBit a i
   bitSizeMaybe _ = Just 8
   bitSize _ = 8
   isSigned _ = False
@@ -488,10 +488,10 @@ instance Enum Word16 where
   enumFromThenTo (CirkaW16 a) (CirkaW16 b) (CirkaW16 e) = map CirkaW16 (enumFromThenTo a b e)
 
 instance Integral Word16 where
-  quot (CirkaW16 a) (CirkaW16 b) = cirkaToWord16 (quot a b)
-  rem (CirkaW16 a) (CirkaW16 b) = cirkaToWord16 (rem a b)
-  div (CirkaW16 a) (CirkaW16 b) = cirkaToWord16 (div a b)
-  mod (CirkaW16 a) (CirkaW16 b) = cirkaToWord16 (mod a b)
+  quot (CirkaW16 a) (CirkaW16 b) = CirkaW16 (primIntQuot a b)
+  rem (CirkaW16 a) (CirkaW16 b) = CirkaW16 (primIntRem a b)
+  div (CirkaW16 a) (CirkaW16 b) = CirkaW16 (primIntQuot a b)
+  mod (CirkaW16 a) (CirkaW16 b) = CirkaW16 (primIntRem a b)
   quotRem x y = (quot x y, rem x y)
   divMod x y = (div x y, mod x y)
   toInteger (CirkaW16 a) = toInteger a
@@ -510,7 +510,7 @@ instance Bits Word16 where
   rotateR x n = rotate x (negate n)
   zeroBits = CirkaW16 0
   bit i = cirkaToWord16 (bit i)
-  testBit (CirkaW16 a) i = i >= 0 && i < 16 && testBit a i
+  testBit (CirkaW16 a) i = i < 16 && testBit a i
   bitSizeMaybe _ = Just 16
   bitSize _ = 16
   isSigned _ = False
@@ -575,10 +575,10 @@ instance Enum Word32 where
   enumFromThenTo (CirkaW32 a) (CirkaW32 b) (CirkaW32 e) = map CirkaW32 (enumFromThenTo a b e)
 
 instance Integral Word32 where
-  quot (CirkaW32 a) (CirkaW32 b) = cirkaToWord32 (quot a b)
-  rem (CirkaW32 a) (CirkaW32 b) = cirkaToWord32 (rem a b)
-  div (CirkaW32 a) (CirkaW32 b) = cirkaToWord32 (div a b)
-  mod (CirkaW32 a) (CirkaW32 b) = cirkaToWord32 (mod a b)
+  quot (CirkaW32 a) (CirkaW32 b) = CirkaW32 (primIntQuot a b)
+  rem (CirkaW32 a) (CirkaW32 b) = CirkaW32 (primIntRem a b)
+  div (CirkaW32 a) (CirkaW32 b) = CirkaW32 (primIntQuot a b)
+  mod (CirkaW32 a) (CirkaW32 b) = CirkaW32 (primIntRem a b)
   quotRem x y = (quot x y, rem x y)
   divMod x y = (div x y, mod x y)
   toInteger (CirkaW32 a) = toInteger a
@@ -597,7 +597,7 @@ instance Bits Word32 where
   rotateR x n = rotate x (negate n)
   zeroBits = CirkaW32 0
   bit i = cirkaToWord32 (bit i)
-  testBit (CirkaW32 a) i = i >= 0 && i < 32 && testBit a i
+  testBit (CirkaW32 a) i = i < 32 && testBit a i
   bitSizeMaybe _ = Just 32
   bitSize _ = 32
   isSigned _ = False

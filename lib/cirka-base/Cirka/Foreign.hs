@@ -157,27 +157,35 @@ cirkaShr x n
   | n >= 64 = if x < 0 then negate 1 else 0
   | otherwise = primIntShr x n
 
+-- | Logical shift right of a 64-bit word by any non-negative amount.
+cirkaWordShr :: Int -> Int -> Int
+cirkaWordShr a n = if n >= 64 then 0 else cirkaLShr a n
+
 cirkaPopCount :: Int -> Int
 cirkaPopCount x = go x 0 0
   where
     go _ 64 n = n
     go y i n = go (cirkaLShr y 1) (i + 1) (n + primIntAnd y 1)
 
+-- A negative shift is GHC 9's `Overflow` (FEAT-0147), also through `bit`
+-- and `testBit`; the unsafe shifts do not test it.
 instance Bits Int where
   (.&.) = primIntAnd
   (.|.) = primIntOr
   xor = primIntXor
   complement x = primIntXor x (negate 1)
-  shiftL = cirkaShl
-  shiftR = cirkaShr
+  shiftL x n = if n < 0 then cirkaOverflow else cirkaShl x n
+  shiftR x n = if n < 0 then cirkaOverflow else cirkaShr x n
+  unsafeShiftL = cirkaShl
+  unsafeShiftR = cirkaShr
   rotate x n = case n `mod` 64 of
     0 -> x
     k -> primIntOr (primIntShl x k) (cirkaLShr x (64 - k))
   rotateL x n = rotate x n
   rotateR x n = rotate x (negate n)
   zeroBits = 0
-  bit i = cirkaShl 1 i
-  testBit x i = i >= 0 && i < 64 && primIntAnd (cirkaShr x i) 1 /= 0
+  bit i = shiftL 1 i
+  testBit x i = if i < 0 then cirkaOverflow else i < 64 && primIntAnd (cirkaShr x i) 1 /= 0
   bitSizeMaybe _ = Just 64
   bitSize _ = 64
   isSigned _ = True
@@ -191,8 +199,10 @@ instance Bits Word where
   CirkaWord a .|. CirkaWord b = CirkaWord (primIntOr a b)
   xor (CirkaWord a) (CirkaWord b) = CirkaWord (primIntXor a b)
   complement (CirkaWord a) = CirkaWord (complement a)
-  shiftL (CirkaWord a) n = CirkaWord (cirkaShl a n)
-  shiftR (CirkaWord a) n = CirkaWord (if n >= 64 then 0 else cirkaLShr a n)
+  shiftL (CirkaWord a) n = if n < 0 then cirkaOverflow else CirkaWord (cirkaShl a n)
+  shiftR (CirkaWord a) n = if n < 0 then cirkaOverflow else CirkaWord (cirkaWordShr a n)
+  unsafeShiftL (CirkaWord a) n = CirkaWord (cirkaShl a n)
+  unsafeShiftR (CirkaWord a) n = CirkaWord (cirkaWordShr a n)
   rotate (CirkaWord a) n = CirkaWord (rotate a n)
   rotateL x n = rotate x n
   rotateR x n = rotate x (negate n)
@@ -246,13 +256,13 @@ instance Bits Integer where
   (.|.) = cirkaIntegerBits primIntOr
   xor = cirkaIntegerBits primIntXor
   complement x = negate x - 1
-  shiftL x n = x * 2 ^ n
-  shiftR x n = x `div` 2 ^ n
+  shiftL x n = if n < 0 then cirkaOverflow else x * 2 ^ n
+  shiftR x n = if n < 0 then cirkaOverflow else x `div` 2 ^ n
   shift x n = if n >= 0 then shiftL x n else shiftR x (negate n)
   rotate = shift
   zeroBits = 0
   bit i = 2 ^ i
-  testBit x i = odd (shiftR x i)
+  testBit x i = if i < 0 then x < 0 else odd (shiftR x i)
   bitSizeMaybe _ = Nothing
   bitSize _ = errorWithoutStackTrace "Data.Bits.bitSize(Integer)"
   isSigned _ = True

@@ -1,6 +1,6 @@
 # FEAT-0147: `Int` の除算と負の量のシフトを `ArithException` の `Overflow` にする
 
-- 状態: todo
+- 状態: in-progress
 - トラック: aCHC
 - マイルストーン: H5 高度な型システム (CirkaLang v0.0.4 の後)
 - 優先度: P3
@@ -17,18 +17,18 @@ GHC と同じ例外にする。
 
 ## 作業内容
 
-- [ ] `div`・`quot` (と `divMod`・`quotRem` の第 1 成分。GHC と同じく組の第 2 成分は 0 のまま評価できる) の `minBound` と `-1` を
+- [x] `div`・`quot` (と `divMod`・`quotRem` の第 1 成分。GHC と同じく組の第 2 成分は 0 のまま評価できる) の `minBound` と `-1` を
       `Overflow` にする。0 での除算と同じくランタイムのメッセージ (`arithmetic overflow`) で投げ、メッセージの表 (14 §2.2、ADR-131) に
       `Overflow` の行を足す。メッセージにするので、`raise` が生きずフックも付かない (`catch` のないプログラムの費用は比較 1 組だけ)
-- [ ] 検査を置く所を決める (`prims.core` の `prim$int_quot` などの 0 の検査の隣か、`Cirka.Base`・`Data.Int` のインスタンス)。
+- [x] 検査を置く所を決める (`prims.core` の `prim$int_quot` などの 0 の検査の隣か、`Cirka.Base`・`Data.Int` のインスタンス)。
       除数が定数なら畳まれることを確かめる
-- [ ] `Int`・`Word` (と `Int8`〜`Word64`) の負の量のシフトを `Overflow` にする (GHC 9 の `shiftL`/`shiftR`。`shift` は負なら逆向き)。
+- [x] `Int`・`Word` (と `Int8`〜`Word64`) の負の量のシフトを `Overflow` にする (GHC 9 の `shiftL`/`shiftR`。`shift` は負なら逆向き)。
       `Integer` の `Bits` はまだない (09-libraries.md)
 - [ ] 互換の計測: numrun013 が pass になる。T18499 は `Numeric.Natural`・`GHC.Exception.Type` がなければ module のまま (分類を記録する)
 
 ## 受け入れ条件
 
-- [ ] GHC との差分テスト (除算・シフトの `Overflow` を捕まえる・捕まらなければ `arithmetic overflow` で終了コード 1)
+- [x] GHC との差分テスト (除算・シフトの `Overflow` を捕まえる・捕まらなければ `arithmetic overflow` で終了コード 1)
 - [ ] 除算を回すベンチの命令数が変わらない (または差を記録する)
 - [ ] テストを追加し `scripts/ci.sh` が通る
 
@@ -36,3 +36,17 @@ GHC と同じ例外にする。
 
 - FEAT-0145 の設計の中で切り出した。今のコード生成は MIR の `quot`・`rem` で `-1` を特別に扱い (`sdiv` の前の `select`)、CirkaLang の
   意味 (折り返し) を保つ。aCHC の検査はその前の Core に置く。
+- 検査はインスタンスに置いた (`prims.core` の `prim$int_quot` は `Integer`・`Word` の実装と `cirkaMulOverflows` も使い、そこでは
+  -1 が溢れないので)。`Cirka.Base` の `cirkaQuotIn lo`・`cirkaDivIn lo` が、除数が -1 なら被除数が最小値 `lo` かを見て
+  `cirkaOverflow` (`errorWithoutStackTrace "arithmetic overflow"`) を、そうでなければ符号を反転した値を返す。`Int` は
+  `lo = minBound`、`Int8`〜`Int32` (`Int` に符号拡張して持つ) は型の最小値で同じ関数を使い (`scripts/gen-foreign-types.py`)、
+  `Int64` と C の型は委譲で `Int` の検査を受ける。`rem`・`mod` は MIR の -1 の扱いで 0 のまま。
+- 64 ビット未満の型の除算の結果は型の範囲に収まるので、`cirkaToInt8` などで切り詰めない (最小値と -1 は上の検査で除く)。
+  符号なしの型は被演算子が非負なので、`div`・`mod` は `primIntQuot`・`primIntRem` そのもの (-1 の検査も符号の調整も要らない)。
+- シフト: `Int`・`Word`・`Integer` の `shiftL`・`shiftR` が負の量で `Overflow`。`bit` は `shiftL 1 i` (GHC の `bitDefault`)、
+  `testBit` は負の添字で `Overflow` (GHC の `testBitDefault` は `bit` を通る)。大きさのある型は `Int`・`Word` に委譲するので同じ。
+  `unsafeShiftL`・`unsafeShiftR` は `Int`・`Word` で検査しない。`Integer` の `testBit` は負の添字なら符号 (GHC の
+  `integerTestBit` は添字を `Word` にするので、範囲の外の符号の桁を見る)。`shift` は負なら逆向き (溢れない)。
+- 定数の除数は Core の最適化で -1 の検査が畳まれる (``x `quot` 7`` の LLVM IR には MIR の `sdiv` の前の検査だけが残る)。
+- ベンチ: aCHC の 10 本 (`plain.hs` 5 本・`own.chs` 5 本。array-sort の `plain.hs` は `Data.Array.Unboxed` がなく作れない) を
+  前後のライブラリで作った -O2 の LLVM IR はバイト単位で同じ (除数がどれも定数か、使わない)。命令数は変わらない。
