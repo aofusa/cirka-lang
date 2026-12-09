@@ -1,0 +1,30 @@
+ok
+bad 
+readFile: achc/diff/utf8_file_errors.bin: hGetContents: invalid argument (cannot decode byte sequence starting from 227)
+readFile of the end: achc/diff/utf8_file_errors_end.bin: hGetContents: invalid argument (cannot decode byte sequence starting from 240)
+readFile': achc/diff/utf8_file_errors.bin: withFile: invalid argument (cannot decode byte sequence starting from 227)
+withFile: achc/diff/utf8_file_errors.bin: withFile: invalid argument (cannot decode byte sequence starting from 227)
+hGetLine of a line: achc/diff/utf8_file_errors.bin: hGetLine: invalid argument (cannot decode byte sequence starting from 227)
+'b'
+hGetContents': achc/diff/utf8_file_errors.bin: hGetContents': invalid argument (cannot decode byte sequence starting from 227)
+False
+hGetChar after hGetContents': "a"
+ok
+'b'
+'a'
+'d'
+' '
+hGetChar: achc/diff/utf8_file_errors.bin: hGetChar: invalid argument (cannot decode byte sequence starting from 227)
+hGetLine: achc/diff/utf8_file_errors.bin: hGetLine: invalid argument (cannot decode byte sequence starting from 227)
+hGetLine again: achc/diff/utf8_file_errors.bin: hGetLine: invalid argument (cannot decode byte sequence starting from 227)
+False
+hGetContents: achc/diff/utf8_file_errors.bin: hGetContents: invalid argument (cannot decode byte sequence starting from 227)
+True
+([97,65],True)
+([98,99],True)
+([100],True)
+([101],True)
+([102],True)
+([65],True)
+([103],True)
+([12354,128512,233],True)

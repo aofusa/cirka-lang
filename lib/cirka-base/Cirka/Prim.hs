@@ -101,7 +101,12 @@ foreign import prim "io_run" primRunIO :: IO a -> a
 foreign import prim "array_write_shared" primArrayWriteShared :: Array e -> Int -> e -> IO ()
 foreign import prim "uarr_write_int_shared" primUArrWriteIntShared :: Bytes -> Int -> Int -> IO ()
 foreign import prim "uarr_write_dbl_shared" primUArrWriteDblShared :: Bytes -> Int -> Double -> IO ()
-foreign import prim "get_char" primGetByte :: IO Int
+-- Standard input (BUG-0061): the next character, -1 at the end, or -1 - b
+-- at a malformed sequence that starts with the byte b; the next line, or a
+-- character past U+10FFFF: 0x110000 at the end, 0x110000 + b at a malformed
+-- sequence (then nothing of the line is read).
+foreign import prim "read_char" primReadChar :: IO Int
+foreign import prim "read_text_line" primReadTextLine :: IO [Char]
 foreign import prim "exit_signal" primExitSignal :: Int -> IO a
 foreign import prim "arg_count" primArgCount :: IO Int
 foreign import prim "get_arg" primGetArg :: Int -> IO [Char]
@@ -144,16 +149,19 @@ foreign import prim "callback_free" primCallbackFree :: Int -> IO ()
 foreign import prim "errno" primErrno :: IO Int
 foreign import prim "strerror" primStrerror :: Int -> [Char]
 -- Files through descriptors (FEAT-0145): a descriptor or 0, or `-errno`;
--- `primFdRead` (all of it for a negative size) gives "" and sets errno
--- after a failure.
+-- `primFdRead` (all of it for a negative size) gives the bytes, none and
+-- errno set after a failure. `primUnpackText` decodes UTF-8 lazily; a
+-- malformed sequence ends the string with the function's string for its
+-- first byte (BUG-0061).
 foreign import prim "fs_open" primFsOpen :: [Char] -> Int -> IO Int
-foreign import prim "fd_read" primFdRead :: Int -> Int -> IO [Char]
+foreign import prim "fd_read" primFdRead :: Int -> Int -> IO Bytes
+foreign import prim "unpack_text" primUnpackText :: Bytes -> (Int -> [Char]) -> [Char]
 foreign import prim "fd_write" primFdWrite :: Int -> [Char] -> IO Int
 foreign import prim "fd_close" primFdClose :: Int -> IO Int
--- The handles of System.IO (FEAT-0148): a chunk of text that ends with a
--- whole character, and the kind of an open file (1 regular, 2 directory,
--- 0 other, or `-errno`).
-foreign import prim "fd_read_text" primFdReadText :: Int -> Int -> IO [Char]
+-- The handles of System.IO (FEAT-0148): the bytes of a chunk of text that
+-- ends with a whole character (unless the input ends inside one), and the
+-- kind of an open file (1 regular, 2 directory, 0 other, or `-errno`).
+foreign import prim "fd_read_text" primFdReadText :: Int -> Int -> IO Bytes
 foreign import prim "fd_kind" primFdKind :: Int -> IO Int
 -- The environment (System.Environment): the value ("" when unset) and
 -- whether the variable is set (1 or 0).

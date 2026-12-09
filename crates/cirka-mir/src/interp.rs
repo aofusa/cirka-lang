@@ -329,9 +329,10 @@ impl<'m> Interp<'m> {
         r
     }
 
-    /// Program arguments returned by `cirka_argc` / `cirka_arg`.
-    pub fn with_args(mut self, args: &[&str]) -> Self {
-        self.args = args.iter().map(|a| a.as_bytes().to_vec()).collect();
+    /// Program arguments returned by `cirka_argc` / `cirka_arg` (any bytes,
+    /// as those of a process).
+    pub fn with_args<A: AsRef<[u8]>>(mut self, args: &[A]) -> Self {
+        self.args = args.iter().map(|a| a.as_ref().to_vec()).collect();
         self
     }
 
@@ -1851,6 +1852,56 @@ impl<'m> Interp<'m> {
                 };
                 Ok(Val::I(r))
             }
+            // The text of stdin for the Haskell handles (BUG-0061), as the
+            // runtime's: a malformed sequence stays unread.
+            "cirka_read_char" => {
+                let rest = &self.stdin[self.stdin_pos..];
+                Ok(Val::I(match rest.first() {
+                    None => -1,
+                    Some(&c) => match utf8::first(rest) {
+                        utf8::Seq::Char(ch, k) => {
+                            self.stdin_pos += k;
+                            i64::from(ch)
+                        }
+                        _ => -1 - i64::from(c),
+                    },
+                }))
+            }
+            "cirka_read_text_line" => {
+                let rest = &self.stdin[self.stdin_pos..];
+                let mut i = 0;
+                let line = loop {
+                    let Some(&c) = rest.get(i) else {
+                        break Ok(i);
+                    };
+                    if c == b'\n' {
+                        break Ok(i + 1);
+                    }
+                    match utf8::first(&rest[i..]) {
+                        utf8::Seq::Char(_, k) => i += k,
+                        _ => break Err(c),
+                    }
+                };
+                let b = match line {
+                    Ok(n) => {
+                        let b = rest[..n].to_vec();
+                        self.stdin_pos += n;
+                        b
+                    }
+                    Err(c) => vec![c],
+                };
+                Ok(self.bytes_from(b))
+            }
+            "cirka_utf8_decode" => {
+                let s = self.bytes(a[0])?;
+                let n = (a[2].int().max(0) as usize).min(s.len());
+                let i = a[1].int().max(0) as usize;
+                let r = match s.get(i..n).filter(|r| !r.is_empty()).map(utf8::first) {
+                    Some(utf8::Seq::Char(c, k)) => (i64::from(c) << 3) | k as i64,
+                    _ => -1,
+                };
+                Ok(Val::I(r))
+            }
             "cirka_argc" => Ok(Val::I(self.args.len() as i64)),
             "cirka_arg" => {
                 let k = a[0].int();
@@ -2341,9 +2392,8 @@ impl Interp<'_> {
 #[path = "../../cirka-runtime/src/errno_text.rs"]
 mod errno_text;
 
-/// The runtime's test for a cut UTF-8 sequence (`cirka_fd_read_text`); the
-/// interpreter uses only a part of the file.
-#[allow(dead_code)]
+/// The runtime's UTF-8 sequences: the text of the Haskell handles (cut
+/// sequences of `cirka_fd_read_text`, the decoders of BUG-0061).
 #[path = "../../cirka-runtime/src/utf8.rs"]
 mod utf8;
 
@@ -2480,13 +2530,13 @@ fn token_vars(f: &Function) -> Vec<bool> {
 
 /// Runs `main` on a thread with a large stack (deep non-tail recursion).
 pub fn run(m: &Module, stdin: &[u8], fuel: u64) -> Result<RunResult, String> {
-    run_with_args(m, &[], stdin, fuel)
+    run_with_args::<&str>(m, &[], stdin, fuel)
 }
 
 /// Like [`run`], with program arguments.
-pub fn run_with_args(
+pub fn run_with_args<A: AsRef<[u8]> + Sync>(
     m: &Module,
-    args: &[&str],
+    args: &[A],
     stdin: &[u8],
     fuel: u64,
 ) -> Result<RunResult, String> {

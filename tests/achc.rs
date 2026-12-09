@@ -697,6 +697,60 @@ fn achc_package() {
     assert!(achc::frontend(&mut sm, &dir.join("achc.toml.bak"), &opts).is_none());
 }
 
+/// The program's arguments and environment decode as GHC's file system
+/// encoding (BUG-0061): each byte of a malformed UTF-8 sequence becomes
+/// U+DC00 + the byte. The harness passes no such bytes; GHC's answers for
+/// these are in the ticket. The interpreter reads the environment of the
+/// test, where the variable is unset.
+#[test]
+fn achc_args_roundtrip() {
+    use std::os::unix::ffi::OsStrExt;
+    cirka_testkit::init();
+    let path = repo_root().join("tests/achc/args/utf8_args.hs");
+    let roots = vec![path.parent().unwrap().to_path_buf(), achc::lib_dir()];
+    let mut sm = SourceMap::new();
+    let opts = cirka_driver::pipeline::Options::new("utf8_args");
+    let core = match achc::compile(&mut sm, &path, &roots, &opts, "args") {
+        Ok(c) => c.core,
+        Err(ds) => panic!(
+            "{}",
+            ds.iter()
+                .map(|d| render(d, &sm, Style::Plain))
+                .collect::<String>()
+        ),
+    };
+    let out = cirka_driver::pipeline::compile_core(core, "utf8_args", &opts, false).unwrap();
+    let args: [&[u8]; 2] = [b"x\xffy\xe3\x81z", "\u{e9}".as_bytes()];
+    let want = "[[120,56575,121,56547,56449,122],[233]]\n";
+    let r = cirka_mir::interp::run_with_args(&out.mir, &args, b"", u64::MAX).unwrap();
+    assert_eq!(r.stdout, format!("{want}Nothing\n"));
+    assert_eq!((r.exit_code, r.leaked), (0, 0));
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let cfg = cirka_driver::Config::from_env();
+    let work = cirka_testkit::work_dir("achc-args", "utf8_args");
+    let exe = work.join("prog");
+    let nopts = cirka_driver::native::NativeOptions {
+        runtime: cirka_driver::native::RuntimeKind::Debug,
+        ..Default::default()
+    };
+    cirka_driver::native::build_mir(&cfg, &out.mir, &work, &exe, &nopts).unwrap();
+    let o = std::process::Command::new(&exe)
+        .args(args.iter().map(|a| std::ffi::OsStr::from_bytes(a)))
+        .env(
+            "CIRKA_TEST_BYTES",
+            std::ffi::OsStr::from_bytes(b"a\xc0\x80b"),
+        )
+        .env("CIRKA_LEAK_CHECK", "1")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        format!("{want}Just [97,56512,56448,98]\n")
+    );
+    assert!(o.status.success() && err.is_empty(), "{err}");
+}
+
 /// Stderr of a run with the program name prefix (`prog: ` of GHC's
 /// binaries, `panic: ` of the interpreter) shown as `<prog>: ` and the
 /// repository root removed from paths. GHC results are cached and may come

@@ -1,0 +1,9 @@
+first line é
+'A'
+getLine: <stdin>: hGetLine: invalid argument (cannot decode byte sequence starting from 227)
+getLine again: <stdin>: hGetLine: invalid argument (cannot decode byte sequence starting from 227)
+False
+getChar: "b"
+hGetLine stdin: <stdin>: hGetLine: invalid argument (cannot decode byte sequence starting from 227)
+""
+the rest: <stdin>: hGetContents: invalid argument (cannot decode byte sequence starting from 227)

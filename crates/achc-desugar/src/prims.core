@@ -50,7 +50,9 @@
 (extern cirka_region_set (Int# Any) Int#)
 (extern cirka_panic_bytes (Bytes) Unit#)
 (extern cirka_exit_signal (Int#) Unit#)
-(extern cirka_read_byte () Int#)
+(extern cirka_read_char () Int#)
+(extern cirka_read_text_line () Bytes)
+(extern cirka_utf8_decode (Bytes Int# Int#) Int#)
 (extern cirka_argc () Int#)
 (extern cirka_arg (Int#) Bytes)
 (extern cirka_f64_to_bytes (Double#) Bytes)
@@ -220,8 +222,11 @@
 
 ; ---- strings ----
 
-; Decodes the UTF-8 code point at `i` (well-formed input) into a lazy
-; list of characters.
+; Decodes the UTF-8 at `i` into a lazy list of characters. A malformed
+; sequence (Unicode's table 3-7: `cirka_utf8_decode` gives -1) gives a
+; character for each of its bytes, U+DC00 + the byte, as GHC's file system
+; encoding (`//ROUNDTRIP`) decodes the program's arguments and environment
+; (BUG-0061).
 (def prim$unpack_from (-> Bytes Int# Int# (List Char))
   (lam ((s Bytes) (i Int#) (n Int#))
     (case (prim lt i n) (k Int#) (List Char)
@@ -229,26 +234,35 @@
       (_ (let! (b0 Int# (prim bytes_get s i))
           (case (prim lt b0 128) (k1 Int#) (List Char)
             (1 (con Cons (Char) (con C# () b0) (prim$unpack_from s (prim add i 1) n)))
-            (_ (case (prim lt b0 224) (k2 Int#) (List Char)
-              (1 (con Cons (Char)
-                   (con C# () (prim or (prim shl (prim and b0 31) 6)
-                                       (prim and (prim bytes_get s (prim add i 1)) 63)))
-                   (prim$unpack_from s (prim add i 2) n)))
-              (_ (case (prim lt b0 240) (k3 Int#) (List Char)
-                (1 (con Cons (Char)
-                     (con C# () (prim or (prim shl (prim and b0 15) 12)
-                                 (prim or (prim shl (prim and (prim bytes_get s (prim add i 1)) 63) 6)
-                                          (prim and (prim bytes_get s (prim add i 2)) 63))))
-                     (prim$unpack_from s (prim add i 3) n)))
-                (_ (con Cons (Char)
-                     (con C# () (prim or (prim shl (prim and b0 7) 18)
-                                 (prim or (prim shl (prim and (prim bytes_get s (prim add i 1)) 63) 12)
-                                 (prim or (prim shl (prim and (prim bytes_get s (prim add i 2)) 63) 6)
-                                          (prim and (prim bytes_get s (prim add i 3)) 63)))))
-                     (prim$unpack_from s (prim add i 4) n)))))))))))))
+            (_ (let! (r Int# (extern cirka_utf8_decode s i n))
+              (case (prim lt r 0) (k2 Int#) (List Char)
+                (1 (con Cons (Char) (con C# () (prim add b0 56320))
+                     (prim$unpack_from s (prim add i 1) n)))
+                (_ (con Cons (Char) (con C# () (prim shr r 3))
+                     (prim$unpack_from s (prim add i (prim and r 7)) n))))))))))))
 
 (def prim$unpack (-> Bytes (List Char))
   (lam ((s Bytes)) (prim$unpack_from s 0 (prim bytes_len s))))
+
+; As `prim$unpack_from`, for the text of a handle (GHC's locale encoding,
+; which fails): a malformed sequence ends the list with `bad b`, where `b`
+; is its first byte (BUG-0061).
+(def prim$unpack_text_from (-> Bytes Int# Int# (-> Int (List Char)) (List Char))
+  (lam ((s Bytes) (i Int#) (n Int#) (bad (-> Int (List Char))))
+    (case (prim lt i n) (k Int#) (List Char)
+      (0 (con Nil (Char)))
+      (_ (let! (b0 Int# (prim bytes_get s i))
+          (case (prim lt b0 128) (k1 Int#) (List Char)
+            (1 (con Cons (Char) (con C# () b0) (prim$unpack_text_from s (prim add i 1) n bad)))
+            (_ (let! (r Int# (extern cirka_utf8_decode s i n))
+              (case (prim lt r 0) (k2 Int#) (List Char)
+                (1 (bad (con I# () b0)))
+                (_ (con Cons (Char) (con C# () (prim shr r 3))
+                     (prim$unpack_text_from s (prim add i (prim and r 7)) n bad))))))))))))
+
+(def prim$unpack_text (-> Bytes (-> Int (List Char)) (List Char))
+  (lam ((s Bytes) (bad (-> Int (List Char))))
+    (prim$unpack_text_from s 0 (prim bytes_len s) bad)))
 
 ; UTF-8 length of a code point.
 (def prim$utf8_len (-> Int# Int#)
@@ -361,8 +375,28 @@
   (lam ((s (List Char)) (w Unit#))
     (let! (u Unit# (extern cirka_ewrite_bytes (prim$pack s))) (con Unit ()))))
 
-(def prim$get_char (-> Unit# Int)
-  (lam ((w Unit#)) (con I# () (extern cirka_read_byte))))
+;; Standard input for Cirka.Base (BUG-0061). `read_char` gives the next
+;; character, -1 at the end, or -1 - b before a malformed sequence that
+;; starts with the byte b (it stays unread). `read_text_line` gives the next
+;; line without its newline; the end of the input is [U+110000] and a
+;; malformed sequence (nothing is read) is [U+110000 + its first byte]:
+;; characters past U+10FFFF, which no line has.
+(def prim$read_char (-> Unit# Int)
+  (lam ((w Unit#)) (con I# () (extern cirka_read_char))))
+(def prim$read_text_line (-> Unit# (List Char))
+  (lam ((w Unit#))
+    (let! (b Bytes (extern cirka_read_text_line))
+      (let! (n Int# (prim bytes_len b))
+        (case n (n1 Int#) (List Char)
+          (0 (con Cons (Char) (con C# () 1114112) (con Nil (Char))))
+          (_ (let! (c Int# (prim bytes_get b (prim sub n 1)))
+               (case (prim eq c 10) (k Int#) (List Char)
+                 (1 (prim$unpack_from b 0 (prim sub n 1)))
+                 (_ (case (prim lt c 128) (k1 Int#) (List Char)
+                      (1 (prim$unpack_from b 0 n))
+                      (_ (case n (n2 Int#) (List Char)
+                           (1 (con Cons (Char) (con C# () (prim add c 1114112)) (con Nil (Char))))
+                           (_ (prim$unpack_from b 0 n))))))))))))))
 
 ; Ends the program by the signal (`exitWith (ExitFailure (-sig))`,
 ; 05-runtime.md §7): 255 when it does not end the process.
@@ -671,16 +705,17 @@
 ;; raise, so the base library builds the `IOError`. `fs_open` (mode 0 reads,
 ;; 1 truncates, 2 appends), `fd_write` and `fd_close` give the descriptor
 ;; or 0, or `-errno`; `fd_read` (all of it when the size is negative) gives
-;; "" and sets `errno` after a failure.
+;; the bytes, none and `errno` set after a failure (the base library decodes
+;; them with `unpack_text`, BUG-0061).
 (def prim$fs_open (-> (List Char) Int Unit# Int)
   (lam ((p (List Char)) (m Int) (w Unit#))
     (let! (b Bytes (prim$pack p))
       (case m (m1 Int) Int ((I# k)
         (let! (r Int# (extern cirka_fs_open b k)) (con I# () r)))))))
-(def prim$fd_read (-> Int Int Unit# (List Char))
+(def prim$fd_read (-> Int Int Unit# Bytes)
   (lam ((d Int) (n Int) (w Unit#))
-    (case d (d1 Int) (List Char) ((I# f) (case n (n1 Int) (List Char) ((I# k)
-      (let! (b Bytes (extern cirka_fd_read f k)) (prim$unpack b))))))))
+    (case d (d1 Int) Bytes ((I# f) (case n (n1 Int) Bytes ((I# k)
+      (extern cirka_fd_read f k)))))))
 (def prim$fd_write (-> Int (List Char) Unit# Int)
   (lam ((d Int) (s (List Char)) (w Unit#))
     (case d (d1 Int) Int ((I# f)
@@ -693,10 +728,10 @@
 ;; size and then the rest of a cut UTF-8 sequence (else as `fd_read`);
 ;; `fd_kind` is 1 for a regular file, 2 for a directory, 0 for another
 ;; kind, or `-errno`.
-(def prim$fd_read_text (-> Int Int Unit# (List Char))
+(def prim$fd_read_text (-> Int Int Unit# Bytes)
   (lam ((d Int) (n Int) (w Unit#))
-    (case d (d1 Int) (List Char) ((I# f) (case n (n1 Int) (List Char) ((I# k)
-      (let! (b Bytes (extern cirka_fd_read_text f k)) (prim$unpack b))))))))
+    (case d (d1 Int) Bytes ((I# f) (case n (n1 Int) Bytes ((I# k)
+      (extern cirka_fd_read_text f k)))))))
 (def prim$fd_kind (-> Int Unit# Int)
   (lam ((d Int) (w Unit#))
     (case d (d1 Int) Int ((I# f) (let! (r Int# (extern cirka_fd_kind f)) (con I# () r))))))

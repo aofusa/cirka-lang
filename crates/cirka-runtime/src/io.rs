@@ -4,6 +4,7 @@ use crate::Global;
 use crate::object::{Obj, word};
 use crate::sync::Mutex;
 use crate::sys;
+use crate::utf8::{self, Seq};
 use core::ffi::c_void;
 
 /// The buffers are locked only in a multithreaded process (05-runtime.md
@@ -12,6 +13,7 @@ static STDOUT_LOCK: Mutex = Mutex::new();
 static STDIN_LOCK: Mutex = Mutex::new();
 
 const BUF: usize = 1 << 16;
+const EINTR: i32 = 4;
 
 struct OutBuf {
     len: usize,
@@ -23,19 +25,36 @@ static STDOUT: Global<OutBuf> = Global::new(OutBuf {
     data: [0; BUF],
 });
 
+/// The bytes of stdin read ahead: `pos..len` of them are unread.
 struct InBuf {
     pos: usize,
     len: usize,
     eof: bool,
-    data: [u8; BUF],
+    /// `cap` bytes from malloc, null before the first read. It grows when
+    /// the unread bytes fill it: `cirka_read_text_line` keeps a line unread
+    /// until it has checked all of it (BUG-0061).
+    data: *mut u8,
+    cap: usize,
 }
 
 static STDIN: Global<InBuf> = Global::new(InBuf {
     pos: 0,
     len: 0,
     eof: false,
-    data: [0; BUF],
+    data: core::ptr::null_mut(),
+    cap: 0,
 });
+
+impl InBuf {
+    /// The unread bytes.
+    fn rest(&self) -> &[u8] {
+        if self.pos == self.len {
+            return &[];
+        }
+        // SAFETY: `pos..len` of the buffer were read.
+        unsafe { core::slice::from_raw_parts(self.data.add(self.pos), self.len - self.pos) }
+    }
+}
 
 fn write_all(fd: i32, mut bytes: &[u8]) {
     while !bytes.is_empty() {
@@ -366,9 +385,10 @@ pub fn stdin_read(out: &mut [u8]) -> isize {
     let _g = STDIN_LOCK.lock_if_mt();
     // SAFETY: one thread, or the lock is held.
     let b = unsafe { STDIN.get() };
-    if b.pos < b.len {
-        let n = (b.len - b.pos).min(out.len());
-        out[..n].copy_from_slice(&b.data[b.pos..b.pos + n]);
+    let rest = b.rest();
+    if !rest.is_empty() {
+        let n = rest.len().min(out.len());
+        out[..n].copy_from_slice(&rest[..n]);
         b.pos += n;
         return n as isize;
     }
@@ -390,12 +410,10 @@ pub extern "C" fn cirka_peek_byte() -> i64 {
     let _g = STDIN_LOCK.lock_if_mt();
     // SAFETY: one thread, or the lock is held.
     let b = unsafe { STDIN.get() };
-    let c = read_byte(b);
-    if c >= 0 {
-        // The byte just read is still in the buffer.
-        b.pos -= 1;
+    if b.pos == b.len && !more(b) {
+        return -1;
     }
-    c
+    i64::from(b.rest()[0])
 }
 
 /// Reads one byte from stdin; -1 at end of input.
@@ -403,25 +421,309 @@ pub extern "C" fn cirka_peek_byte() -> i64 {
 pub extern "C" fn cirka_read_byte() -> i64 {
     let _g = STDIN_LOCK.lock_if_mt();
     // SAFETY: one thread, or the lock is held.
-    read_byte(unsafe { STDIN.get() })
+    let b = unsafe { STDIN.get() };
+    if b.pos == b.len && !more(b) {
+        return -1;
+    }
+    // SAFETY: `pos < len`, a byte that was read.
+    let c = unsafe { *b.data.add(b.pos) };
+    b.pos += 1;
+    i64::from(c)
 }
 
-fn read_byte(b: &mut InBuf) -> i64 {
-    if b.pos == b.len {
-        if b.eof {
-            return -1;
+/// Reads more of stdin after the unread bytes, which move to the front of
+/// the buffer; it grows when they fill it. False at the end of the input,
+/// which a failure ends as well.
+fn more(b: &mut InBuf) -> bool {
+    if b.eof {
+        return false;
+    }
+    // SAFETY: the buffer has `cap` bytes (it is null when `cap` is 0), and
+    // `pos..len` of them are unread; realloc keeps them.
+    unsafe {
+        if b.pos > 0 {
+            core::ptr::copy(b.data.add(b.pos), b.data, b.len - b.pos);
+            b.len -= b.pos;
+            b.pos = 0;
+        }
+        if b.len == b.cap {
+            let cap = if b.cap == 0 { BUF } else { b.cap * 2 };
+            let p = sys::realloc(b.data as *mut c_void, cap) as *mut u8;
+            if p.is_null() {
+                fatal(b"out of memory", 251);
+            }
+            b.data = p;
+            b.cap = cap;
         }
         flush();
-        // SAFETY: valid buffer.
-        let n = unsafe { sys::read(0, b.data.as_mut_ptr() as *mut c_void, BUF) };
-        if n <= 0 {
+        loop {
+            let n = sys::read(0, b.data.add(b.len) as *mut c_void, b.cap - b.len);
+            if n > 0 {
+                b.len += n as usize;
+                return true;
+            }
+            if n < 0 && crate::tls::errno() == EINTR {
+                continue;
+            }
             b.eof = true;
-            return -1;
+            return false;
         }
-        b.pos = 0;
-        b.len = n as usize;
     }
-    let c = b.data[b.pos];
-    b.pos += 1;
-    c as i64
+}
+
+/// The next character of stdin for the Haskell handles (BUG-0061): its
+/// code point, -1 at the end of the input, or `-1 - b` before a malformed
+/// UTF-8 sequence (Unicode's table 3-7, also one that the end of the input
+/// cuts) whose first byte is `b`. The sequence stays unread, as GHC's
+/// handles leave it, so that the next read fails too.
+#[unsafe(no_mangle)]
+pub extern "C" fn cirka_read_char() -> i64 {
+    let _g = STDIN_LOCK.lock_if_mt();
+    // SAFETY: one thread, or the lock is held.
+    let b = unsafe { STDIN.get() };
+    loop {
+        let rest = b.rest();
+        let Some(&c) = rest.first() else {
+            if more(b) {
+                continue;
+            }
+            return -1;
+        };
+        match utf8::first(rest) {
+            Seq::Char(ch, k) => {
+                b.pos += k;
+                return i64::from(ch);
+            }
+            Seq::Short(_) if more(b) => {}
+            _ => return -1 - i64::from(c),
+        }
+    }
+}
+
+/// The next line of stdin for the Haskell handles (BUG-0061): its bytes
+/// with the newline (the last line may lack it), which are well-formed
+/// UTF-8; empty at the end of the input. Before a malformed sequence it is
+/// one byte, the first of the sequence (which no line is), and nothing is
+/// read: GHC's `hGetLine` leaves the characters it decoded before the
+/// sequence in its buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn cirka_read_text_line() -> Obj {
+    let _g = STDIN_LOCK.lock_if_mt();
+    // SAFETY: one thread, or the lock is held.
+    let b = unsafe { STDIN.get() };
+    // The bytes of the line checked so far.
+    let mut i = 0;
+    loop {
+        let rest = b.rest();
+        while i < rest.len() {
+            let c = rest[i];
+            if c < 0x80 {
+                i += 1;
+                if c == b'\n' {
+                    return take(b, i);
+                }
+                continue;
+            }
+            match utf8::first(&rest[i..]) {
+                Seq::Char(_, k) => i += k,
+                Seq::Short(_) => break,
+                Seq::Bad(_) => return bytes(&rest[i..=i]),
+            }
+        }
+        // The line goes on, or a sequence at `i` lacks bytes.
+        let cut = i < rest.len();
+        if !more(b) {
+            let rest = b.rest();
+            if cut {
+                return bytes(&rest[i..=i]);
+            }
+            let n = rest.len();
+            return take(b, n);
+        }
+    }
+}
+
+/// The next `n` unread bytes of stdin, read.
+fn take(b: &mut InBuf, n: usize) -> Obj {
+    let o = bytes(&b.rest()[..n]);
+    b.pos += n;
+    o
+}
+
+/// A BYTES object of a copy of `s`.
+fn bytes(s: &[u8]) -> Obj {
+    // SAFETY: a valid slice.
+    unsafe { crate::cirka_bytes_from(s.as_ptr(), s.len()) }
+}
+
+/// The UTF-8 sequence at `i` of the first `n` bytes of `s`, for the
+/// decoders of prims.core (BUG-0061): `code point << 3 | length` when it
+/// is well-formed (Unicode's table 3-7), else -1.
+///
+/// # Safety
+/// `s` must be a live BYTES object (borrowed).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cirka_utf8_decode(s: Obj, i: i64, n: i64) -> i64 {
+    // SAFETY: guaranteed by the caller.
+    let b = unsafe { bytes_of(s) };
+    let n = (n.max(0) as usize).min(b.len());
+    let i = i.max(0) as usize;
+    if i >= n {
+        return -1;
+    }
+    match utf8::first(&b[i..n]) {
+        Seq::Char(c, k) => (i64::from(c) << 3) | k as i64,
+        _ => -1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        STDIN, bytes_of, cirka_peek_byte, cirka_read_char, cirka_read_text_line, cirka_utf8_decode,
+        stdin_read,
+    };
+    use crate::object::cirka_drop;
+
+    unsafe extern "C" {
+        fn dup(fd: i32) -> i32;
+        fn dup2(old: i32, new: i32) -> i32;
+    }
+
+    /// Runs `f` with stdin from a pipe that a thread fills with `chunks`
+    /// one at a time (so a read can end inside a character) and closes,
+    /// starting from an empty buffer as a program does. `f` reads all of it.
+    fn with_stdin(chunks: &[&[u8]], f: impl FnOnce()) {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        let _g = crate::test_lock();
+        let (r, mut w) = std::io::pipe().unwrap();
+        let chunks: Vec<Vec<u8>> = chunks.iter().map(|c| c.to_vec()).collect();
+        let writer = std::thread::spawn(move || {
+            for c in chunks {
+                w.write_all(&c).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        });
+        let reset = || {
+            // SAFETY: the test lock is held, and no other thread reads.
+            let b = unsafe { STDIN.get() };
+            (b.pos, b.len, b.eof) = (0, 0, false);
+        };
+        // SAFETY: descriptors of this process; stdin is put back after.
+        let saved = unsafe { dup(0) };
+        assert!(saved >= 0 && unsafe { dup2(r.as_raw_fd(), 0) } == 0);
+        drop(r);
+        reset();
+        f();
+        writer.join().unwrap();
+        // SAFETY: as above.
+        unsafe {
+            dup2(saved, 0);
+            crate::sys::close(saved);
+        }
+        reset();
+    }
+
+    fn line() -> Vec<u8> {
+        let o = cirka_read_text_line();
+        // SAFETY: a bytes object that the runtime made.
+        unsafe {
+            let v = bytes_of(o).to_vec();
+            cirka_drop(o);
+            v
+        }
+    }
+
+    fn chars(n: usize) -> Vec<i64> {
+        (0..n).map(|_| cirka_read_char()).collect()
+    }
+
+    /// Characters that the reads cut, and a malformed sequence, which
+    /// stays unread: the bytes are still there (BUG-0061).
+    #[test]
+    fn stdin_characters() {
+        with_stdin(&[b"a\xC3", b"\xA9\xE3\x81", b"\x82\n"], || {
+            assert_eq!(chars(5), [0x61, 0xE9, 0x3042, 10, -1]);
+        });
+        with_stdin(&[b"x\xFFy\xF0\x9F"], || {
+            assert_eq!(chars(3), [0x78, -1 - 0xFF, -1 - 0xFF]);
+            assert_eq!(cirka_peek_byte(), 0xFF);
+            let mut b = [0u8; 1];
+            assert_eq!(stdin_read(&mut b), 1);
+            // A sequence that the end of the input cuts is malformed.
+            assert_eq!(chars(3), [0x79, -1 - 0xF0, -1 - 0xF0]);
+            let mut b = [0u8; 8];
+            assert_eq!(stdin_read(&mut b), 2);
+            assert_eq!(chars(1), [-1]);
+        });
+    }
+
+    /// Lines, also ones that the reads cut, end with their newline or the
+    /// end of the input. At a malformed sequence nothing of the line is
+    /// read, also after a prefix longer than the buffer, which grows to
+    /// keep the line (BUG-0061).
+    #[test]
+    fn stdin_lines() {
+        with_stdin(&[b"ab", b"c\nd\xE3", b"\x81\x82\n", b"e\xC3"], || {
+            assert_eq!(line(), b"abc\n");
+            assert_eq!(line(), "d\u{3042}\n".as_bytes());
+            assert_eq!(line(), b"\xC3");
+            assert_eq!(chars(2), [0x65, -1 - 0xC3]);
+            let mut b = [0u8; 8];
+            assert_eq!(stdin_read(&mut b), 1);
+            assert_eq!(line(), b"");
+        });
+        with_stdin(&[b"ok\nbad \xE3A line\n"], || {
+            assert_eq!(line(), b"ok\n");
+            assert_eq!(line(), b"\xE3");
+            assert_eq!(line(), b"\xE3");
+            assert_eq!(chars(1), [0x62]);
+            let mut b = [0u8; 64];
+            assert_eq!(stdin_read(&mut b), 11);
+        });
+        let long = vec![b'a'; 200_000];
+        let bad = [vec![b'b'; 100_000], b"\xFF\n".to_vec()].concat();
+        let pieces: Vec<&[u8]> = long.chunks(30_000).chain([&b"\nz"[..]]).collect();
+        with_stdin(&pieces, || {
+            assert_eq!(line(), [&long[..], b"\n"].concat());
+            assert_eq!(line(), b"z");
+            assert_eq!(line(), b"");
+        });
+        with_stdin(&bad.chunks(30_000).collect::<Vec<_>>(), || {
+            assert_eq!(line(), b"\xFF");
+            let mut all = Vec::new();
+            let mut b = [0u8; 4096];
+            loop {
+                let n = stdin_read(&mut b);
+                if n <= 0 {
+                    break;
+                }
+                all.extend_from_slice(&b[..n as usize]);
+            }
+            assert_eq!(all, bad);
+        });
+    }
+
+    /// The decoders' test of a sequence (Unicode's table 3-7).
+    #[test]
+    fn utf8_decode() {
+        let s = "a\u{E9}\u{1F600}".as_bytes();
+        // SAFETY: a valid slice; the object is dropped.
+        unsafe {
+            let o = crate::cirka_bytes_from(s.as_ptr(), s.len());
+            assert_eq!(cirka_utf8_decode(o, 0, 7), (0x61 << 3) | 1);
+            assert_eq!(cirka_utf8_decode(o, 1, 7), (0xE9 << 3) | 2);
+            assert_eq!(cirka_utf8_decode(o, 3, 7), (0x1F600 << 3) | 4);
+            assert_eq!(cirka_utf8_decode(o, 2, 7), -1);
+            assert_eq!(cirka_utf8_decode(o, 3, 6), -1);
+            assert_eq!(cirka_utf8_decode(o, 7, 99), -1);
+            cirka_drop(o);
+            let b = b"\xC0\x80\xED\xA0\x80";
+            let o = crate::cirka_bytes_from(b.as_ptr(), b.len());
+            assert_eq!(cirka_utf8_decode(o, 0, 5), -1);
+            assert_eq!(cirka_utf8_decode(o, 2, 5), -1);
+            cirka_drop(o);
+        }
+    }
 }

@@ -228,21 +228,29 @@ cirkaEncodeUtf8 (c : cs)
     rest = cirkaEncodeUtf8 cs
     cont x s = 0x80 + (shiftR x s .&. 0x3F)
 
--- | Decodes UTF-8 (an invalid byte becomes U+FFFD).
+-- | Decodes UTF-8 as GHC's foreign encoding (`//IGNORE`, BUG-0061): a
+-- malformed sequence (Unicode's table 3-7) is dropped.
 cirkaDecodeUtf8 :: [Int] -> [Char]
 cirkaDecodeUtf8 [] = []
 cirkaDecodeUtf8 (b : bs)
   | b < 0x80 = chr b : cirkaDecodeUtf8 bs
-  | b >= 0xC0 && b < 0xE0 = multi 1 (b .&. 0x1F)
-  | b >= 0xE0 && b < 0xF0 = multi 2 (b .&. 0x0F)
-  | b >= 0xF0 && b < 0xF8 = multi 3 (b .&. 0x07)
-  | otherwise = '\xFFFD' : cirkaDecodeUtf8 bs
+  | b >= 0xC2 && b <= 0xDF = start 1 0x80 0xBF
+  | b == 0xE0 = start 2 0xA0 0xBF
+  | b == 0xED = start 2 0x80 0x9F
+  | b >= 0xE1 && b <= 0xEF = start 2 0x80 0xBF
+  | b == 0xF0 = start 3 0x90 0xBF
+  | b >= 0xF1 && b <= 0xF3 = start 3 0x80 0xBF
+  | b == 0xF4 = start 3 0x80 0x8F
+  | otherwise = cirkaDecodeUtf8 bs
   where
-    multi k acc =
-      let (cs, rest) = splitAt k bs
-      in if length cs == k && all (\x -> x .&. 0xC0 == 0x80) cs
-           then chr (foldl (\a x -> shiftL a 6 + (x .&. 0x3F)) acc cs) : cirkaDecodeUtf8 rest
-           else '\xFFFD' : cirkaDecodeUtf8 bs
+    lead = b .&. (if b >= 0xF0 then 0x07 else if b >= 0xE0 then 0x0F else 0x1F)
+    -- The first continuation byte has its own range.
+    start k lo hi = case bs of
+      (x : rest) | x >= lo && x <= hi -> cont (k - 1) (shiftL lead 6 + (x .&. 0x3F)) rest
+      _ -> cirkaDecodeUtf8 bs
+    cont 0 acc rest = chr acc : cirkaDecodeUtf8 rest
+    cont k acc (x : rest) | x >= 0x80 && x <= 0xBF = cont (k - 1) (shiftL acc 6 + (x .&. 0x3F)) rest
+    cont _ _ rest = cirkaDecodeUtf8 rest
 
 newCString :: [Char] -> IO CString
 newCString s = newArray0 0 (map fromIntegral (cirkaEncodeUtf8 s))

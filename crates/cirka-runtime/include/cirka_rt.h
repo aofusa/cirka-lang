@@ -83,6 +83,16 @@ void    cirka_write_bytes(void *bytes);
 void    cirka_ewrite_bytes(void *bytes);
 void    cirka_flush(void);
 int64_t cirka_read_byte(void);
+/* The text of stdin for aCHC (BUG-0061): the next character, -1 at the end,
+ * or -1 - b before a malformed UTF-8 sequence that starts with the byte b
+ * (it stays unread); the next line with its newline, or the first byte of
+ * a malformed sequence in it (nothing read). `cirka_utf8_decode` gives
+ * `code point << 3 | length` of the sequence at `i` of the first `n` bytes
+ * of `s`, or -1. */
+int64_t cirka_peek_byte(void);
+int64_t cirka_read_char(void);
+void   *cirka_read_text_line(void);
+int64_t cirka_utf8_decode(void *s, int64_t i, int64_t n);
 int64_t cirka_argc(void);
 void   *cirka_arg(int64_t i);
 void   *cirka_bytes_from(const uint8_t *p, size_t len);

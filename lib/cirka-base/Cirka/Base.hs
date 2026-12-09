@@ -2026,62 +2026,57 @@ cirkaPutErr = primPutErrStr
 putStrLn :: String -> IO ()
 putStrLn s = primBindIO (putStr s) (\_ -> putChar '\n')
 
--- | Reads a UTF-8 encoded character; fails at the end of input.
+-- | Reads a character of stdin; fails at the end of the input and at a
+-- malformed UTF-8 sequence, which stays unread (BUG-0061).
 getChar :: IO Char
-getChar = primBindIO primGetByte (\b ->
-  if b < 0 then cirkaEOF "hGetChar"
-  else if b < 128 then return (primCharChr b)
-  else let n = if b >= 240 then 3 else if b >= 224 then 2 else 1
-           lead = if b >= 240 then b - 240 else if b >= 224 then b - 224 else b - 192
-       in fmap primCharChr (cirkaUtf8Cont n lead))
+getChar = primBindIO primReadChar (\c ->
+  if c >= 0 then return (primCharChr c) else cirkaStdinFailure "hGetChar" (negate c - 1))
 
-cirkaUtf8Cont :: Int -> Int -> IO Int
-cirkaUtf8Cont 0 acc = return acc
-cirkaUtf8Cont n acc = primBindIO primGetByte (\b -> cirkaUtf8Cont (n - 1) (acc * 64 + (b - 128)))
-
--- | One line of stdin without its newline; fails at the end of input.
+-- | One line of stdin without its newline; fails at the end of the input
+-- and at a malformed UTF-8 sequence, and then reads nothing of the line
+-- (BUG-0061).
 getLine :: IO String
-getLine = primBindIO primGetByte (\b ->
-  if b < 0 then cirkaEOF "hGetLine"
-  else cirkaGetLine b)
+getLine = primBindIO primReadTextLine (\s -> case s of
+  [c] | primCharOrd c > 0x10FFFF -> cirkaStdinFailure "hGetLine" (primCharOrd c - 0x110000)
+  _ -> return s)
 
-cirkaGetLine :: Int -> IO String
-cirkaGetLine b
-  | b < 0 || b == 10 = return []
-  | otherwise = do
-      c <- cirkaDecode b
-      n <- primGetByte
-      cs <- cirkaGetLine n
-      return (c : cs)
+-- | The failure of a read of stdin in the operation `loc`: the end of the
+-- input (0) or a malformed UTF-8 sequence that starts with the byte `b`.
+cirkaStdinFailure :: String -> Int -> IO a
+cirkaStdinFailure loc b =
+  if b == 0 then cirkaEOF loc else ioError (cirkaDecodeError loc (Just Stdin) "<stdin>" b)
 
-cirkaDecode :: Int -> IO Char
-cirkaDecode b
-  | b < 128 = return (primCharChr b)
-  | otherwise =
-      let n = if b >= 240 then 3 else if b >= 224 then 2 else 1
-          lead = if b >= 240 then b - 240 else if b >= 224 then b - 224 else b - 192
-      in fmap primCharChr (cirkaUtf8Cont n lead)
+-- | GHC's error at a malformed UTF-8 sequence of input that starts with the
+-- byte `b` (its locale encoding fails on it).
+cirkaDecodeError :: String -> Maybe Handle -> FilePath -> Int -> IOError
+cirkaDecodeError loc h p b =
+  IOError h InvalidArgument loc ("cannot decode byte sequence starting from " ++ show b) Nothing (Just p)
 
--- | The rest of the input (read eagerly).
+-- | The rest of stdin: the bytes are read now and decoded as the string is
+-- used, which fails at a malformed sequence (GHC reads them lazily too).
 getContents :: IO String
-getContents = primBindIO primGetByte (\b ->
-  if b < 0 then return []
-  else do
-    c <- cirkaDecode b
-    cs <- getContents
-    return (c : cs))
+getContents = cirkaStdinContents "hGetContents"
 
--- | Reads the whole file (strictly; GHC reads it lazily). The failures
--- are GHC's: `openFile` when the file cannot be opened or is a directory,
--- `hGetContents` when reading fails.
+-- | `getContents` for the operation `loc`.
+cirkaStdinContents :: String -> IO String
+cirkaStdinContents loc = do
+  b <- primFdRead 0 (negate 1)
+  e <- primErrno
+  if e /= 0 then ioError (cirkaErrnoError loc e (Just Stdin) (Just "<stdin>")) else
+    return (primUnpackText b (\c -> throw (cirkaDecodeError loc (Just Stdin) "<stdin>" c)))
+
+-- | Reads the whole file and decodes it as the string is used (GHC reads
+-- it lazily). The failures are GHC's: `openFile` when the file cannot be
+-- opened or is a directory, `hGetContents` when reading fails, and in the
+-- string at a malformed UTF-8 sequence.
 readFile :: FilePath -> IO String
 readFile p = do
   fd <- primFsOpen p 0
   if fd < 0 then ioError (cirkaErrnoError "openFile" (negate fd) Nothing (Just p)) else do
-    s <- primFdRead fd (-1)
+    b <- primFdRead fd (-1)
     e <- primErrno
     _ <- primFdClose fd
-    if e == 0 then return s
+    if e == 0 then return (primUnpackText b (\c -> throw (cirkaDecodeError "hGetContents" Nothing p c)))
       else if e == 21
         then ioError (IOError Nothing InappropriateType "openFile" "is a directory" Nothing (Just p))
         else ioError (cirkaErrnoError "hGetContents" e Nothing (Just p))

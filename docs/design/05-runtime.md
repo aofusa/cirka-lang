@@ -154,7 +154,14 @@ int    main(int argc, char** argv);              // ランタイムが提供。c
 
 - `IO a` は Core では `Unit# -> a` の newtype (`Unit#` は GHC の `State# RealWorld` にあたる消去されるトークン。ADR-032)。
 - 標準出力はランタイムのバッファに書き、`hFlush`・標準入力の読み込み前・stderr への書き込み前・プロセス終了時にフラッシュする。
-  標準入力もバッファ付きで、`cirka_read_byte` / `cirka_peek_byte` (`isEOF`) で読む。
+  標準入力もバッファ付き (`malloc` の領域。64 KiB から始め、確かめ終えていない行が収まらなければ倍に伸ばす) で、aCHC は文字の単位で
+  読む (BUG-0061): `cirka_read_char()` は次の文字のコードポイント、終わりは -1、不正な UTF-8 の列は読まずに `-1 - b` (`b` は列の
+  先頭のバイト。GHC と同じく、次の読み込みも同じ列で同じ失敗になる)。`cirka_read_text_line()` は改行まで (改行を含む) のバイト列
+  (最後の行は改行がなくてよい。終わりは空) で、行の途中に不正な列があれば何も読まずにその先頭の 1 バイトだけの列を返す (行の全体を
+  確かめてから読んだことにする。GHC の失敗した `hGetLine` も行を消費しない)。`cirka_peek_byte` (`isEOF`) は不正なバイトが
+  残っていれば偽 (GHC と同じ)。判定は `utf8.rs` (Unicode の表 3-7 の最大の部分列) で、インタプリタと共有する。バイト列からの
+  復号 (Core の `prim$unpack_from`) は ASCII 以外で `cirka_utf8_decode(s, i, n)` (`i` からの列が正しければ `文字 << 3 | 長さ`、
+  不正なら -1) を呼ぶ。
 - aCHC のファイルは丸ごとの読み書きだけ (`readFile`・`writeFile`・`appendFile`)。H2 ではランタイムの `cirka_file_read` / `cirka_file_write` が
   失敗でプログラムを終えたが、FEAT-0145 からはライブラリ (Haskell) が下の終了しない記述子の関数を呼び (この 2 つの関数は除いた)、失敗を GHC と同じ `IOError` の
   例外にする (捕まえて `isDoesNotExistError` などで調べられる。09-libraries.md)。捕まらなければ今と同じ形式
@@ -162,7 +169,9 @@ int    main(int argc, char** argv);              // ランタイムが提供。c
 - ファイルのハンドル (FEAT-0148、`openFile`・`hGetLine`・`hClose`・`withFile` …) も同じ関数の上のライブラリ (`System.IO`) で、ハンドルは記述子・パス・モード・
   先読みした文字列 (`IORef`)・開いているかの印を持つ値。読み込みは `cirka_fd_read_text(fd, max)` で `max` バイトまでを 1 回の `read` で読み、
   終わりで UTF-8 の文字が切れていれば足りないバイトだけ読み足す (正しい列の途中で切れたときだけ。読み足したバイトで不正な列が終わり、次の列がまた切れれば、64 バイトまで続けて読み足す。それでも欠ければそのまま返し、復号が不正な列として扱う。判定は `utf8.rs` (Unicode の表 3-7) でインタプリタと共有)。
-  先読みは文字の列で持つので、行や文字が 64 KiB の塊の境目をまたいでもよい。書き込みはバッファを持たず `cirka_fd_write` を 1 回呼ぶ。
+  先読みは文字の列で持つので、行や文字が 64 KiB の塊の境目をまたいでもよい。不正な列は先頭のバイト `b` を U+10FFFF を超える
+  印の文字 (0x110000 + `b`) にして先読みを終え、読み込みがそこに来たら `IOError` を投げる (BUG-0061、09-libraries.md)。記述子の
+  関数 (`cirka_fd_read_text`・`cirka_fd_read`) はバイト列を返し、ライブラリが復号する。書き込みはバッファを持たず `cirka_fd_write` を 1 回呼ぶ。
   `openFile` は `cirka_fd_kind(fd)` (`fstat`: 1 通常のファイル、2 ディレクトリ、0 そのほか、失敗は `-errno`) でディレクトリを断る
   (GHC と同じ `inappropriate type (is a directory)`)。
 - CirkaLang の標準ライブラリ (FEAT-0213、`stdio.rs`) は終了しない関数を使う: `cirka_fs_open(path, mode)` / `cirka_fd_close` / `cirka_fs_remove` は

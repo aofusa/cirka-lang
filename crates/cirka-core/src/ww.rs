@@ -192,6 +192,7 @@ const QUIET_EXTERNS: &[&str] = &[
     "cirka_region_get",
     "cirka_bytes_index",
     "cirka_bytes_eq",
+    "cirka_utf8_decode",
     "cirka_bytes_touch",
     "cirka_bytes_addr",
     "cirka_bytes_load",

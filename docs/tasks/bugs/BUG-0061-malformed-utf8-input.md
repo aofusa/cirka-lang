@@ -1,9 +1,9 @@
 # BUG-0061: 不正な UTF-8 の入力で aCHC のプログラムが落ちるか不正な文字を作る
 
-- 状態: todo
+- 状態: done
 - 重大度: major
 - 発見箇所: FEAT-0148 (ファイルのハンドルの読み込みで UTF-8 の文字が塊の境目で切れる場合を調べていて)
-- 関連: FEAT-0113, FEAT-0145, FEAT-0148
+- 関連: FEAT-0113, FEAT-0145, FEAT-0148, BUG-0062, BUG-0063, BUG-0065
 
 ## 現象
 
@@ -48,20 +48,36 @@ GHC 9.4 (Docker の `ghc`、2026-12-09 に確かめた) と同じにする。GHC
 
 ## 修正
 
-- [ ] 回帰テストを追加
-- [ ] 修正
+- [x] 回帰テストを追加 (`tests/achc/diff/utf8_stdin_errors`・`utf8_stdin_uncaught`・`utf8_file_errors` (GHC と比べる)、
+      `tests/achc.rs` の `achc_args_roundtrip`、ランタイムの `io.rs` の単体テスト `stdin_characters`・`stdin_lines`・`utf8_decode`)
+- [x] 修正
 
-方針:
+判定は表 3-7 の一つの実装 (ランタイムの `utf8.rs`、インタプリタと共有) に寄せた。
 
-- 判定は表 3-7 の一つの実装 (ランタイムの `utf8.rs`、インタプリタと共有) に寄せる。`cirka_utf8_decode(s, i, n)` は `i` からの列が
-  正しければ `文字 << 3 | 長さ`、不正 (終わりで切れたものを含む) なら -1。
-- `prims.core` の復号は不正なバイトごとに、ライブラリが渡す関数 `bad b rest` を呼ぶ (`rest` はその次のバイトからの復号)。既定の
-  `prim$unpack` (引数・環境変数・プログラム名) は U+DC00+`b`、ハンドルの読み込みは `IOError` を投げる関数を渡す。
-- 標準入力は 1 文字ずつのランタイムの関数 (`cirka_read_char`: 文字、終わりは -1、不正な列は読まずに -(2+`b`)) にする。GHC と
-  同じく、不正な列は読んだことにせず、次の読み込みも同じ失敗になる。
-- `peekCString` の復号 (`Cirka.Foreign.Marshal`) は表 3-7 で判定し、不正な部分を落とす。
+- ランタイム: `cirka_utf8_decode(s, i, n)` は `i` からの列が正しければ `文字 << 3 | 長さ`、不正 (終わりで切れたものを含む) なら
+  -1。標準入力は `cirka_read_char` (次の文字、終わりは -1、不正な列は読まずに `-1 - b`) と `cirka_read_text_line` (改行までの
+  バイト列。行の途中に不正な列があれば何も読まずにその先頭の 1 バイトを返す) で読む。行を確かめ終えるまで読んだことにしない
+  ので、標準入力のバッファは `malloc` の領域にし、行が収まらなければ倍に伸ばす (64 KiB から)。`read` の `EINTR` はやり直す。
+- Core: `prim$unpack_from` (引数・環境変数・プログラム名) は ASCII 以外を `cirka_utf8_decode` で復号し、不正なバイト `b` を
+  U+DC00 + `b` にする。`prim$unpack_text` は不正な列でライブラリの関数 `bad b` を呼んで文字列をそこで終える。記述子の
+  関数 (`prim$fd_read`・`prim$fd_read_text`) はバイト列を返し、`getContents`・`readFile`・`hGetContents` は `primUnpackText` で
+  遅延で復号する (文字列が不正な列に達したとき `IOError` を投げる)。
+- ハンドルの先読み (`System.IO`) は不正な列の先頭のバイトを印の文字 (0x110000 + `b`) にし、`hGetLine`・`hGetChar`・
+  `hGetContents'` は印に達したら何も読まずに投げる。`hGetContents` の文字列は印のところで投げる。
+- `peekCString` の復号 (`Cirka.Foreign.Marshal`) は表 3-7 で判定し、不正な部分を落とす (`//IGNORE`)。
 
 ## メモ
 
 - 出力の符号化 (サロゲートの文字を書くと GHC は `commitBuffer: invalid argument (cannot encode character '\55296')`、ファイル名などは
   U+DC80〜DCFF をバイトに戻す) は別のバグ (BUG-0062) にする。
+- `prim$unpack` は一般化した UTF-8 のサロゲート (`\xED\xA0\x80` など) も不正な列として U+DC00 + バイトにするので、`prim$pack` と
+  往復させる文字列 (例外のメッセージ `prim$exn_message` など) の孤立したサロゲートは変わる。BUG-0062 の `pack` で U+DC80〜DCFF を
+  バイトに戻せば往復する。
+- GHC の `hPutStr` は文字列の途中で例外が起きると書き込みを確定していない文字を捨てる (BUG-0063) ので、テストは `mapM_ putChar` で書く。
+- `utf8_file_errors` の入力ファイルは `tests/` (結合テストの作業ディレクトリ。GHC・インタプリタ・ネイティブのどれもそこで動く) からの
+  相対パスで開く。
+- この修正で `io_handles` の閉じたハンドルへの `hGetContents` の例外が 8 引数の関数への末尾呼び出しを通るようになり、`-O1`/`-O2` の
+  ネイティブ実行がアンワインダの中で落ちた。コード生成の潜在的な不具合で、BUG-0065 で直した (アンワインドの様式で `tailcc` の引数を
+  スタックに渡さない)。
+- ホストでの確認 (BUG-0065 と合わせて): `achc_run`・`achc_diff` (GHC なし、期待出力との比較) のすべて、`achc_args_roundtrip`、
+  ランタイムの単体テスト、`tests/core`、`tests/mir` (TSan のランタイムのないものを除く)。

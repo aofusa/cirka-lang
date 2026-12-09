@@ -1,9 +1,12 @@
 -- | Standard input and output and files (base's System.IO): the three
 -- standard handles, whole-file operations, and file handles (FEAT-0148,
 -- 09-libraries.md §1.2). A file handle reads ahead in chunks of whole
--- characters and writes without a buffer; `hGetContents` reads eagerly
--- and closes the handle (GHC closes it when the lazy string reaches the
--- end, and before that it is semi-closed).
+-- characters and writes without a buffer; `hGetContents` reads the bytes
+-- eagerly and closes the handle (GHC closes it when the lazy string reaches
+-- the end, and before that it is semi-closed). Malformed UTF-8 fails as in
+-- GHC (BUG-0061): the read that reaches it raises an `InvalidArgument`
+-- error and takes nothing, so the sequence stays unread (a failed
+-- `hGetLine` or `hGetContents'` leaves the characters before it too).
 -- `ReadWriteMode`, seeking, binary mode and GHC's file locks are not
 -- supported (02 §10).
 module System.IO
@@ -118,7 +121,7 @@ hGetLine h = case h of
   CirkaFileHandle f -> do
     cirkaReading "hGetLine" h f
     more <- cirkaFill "hGetLine" h f
-    if more then cirkaFileLine h f else cirkaFileEOF "hGetLine" h f
+    if more then cirkaFileLine h f "" else cirkaFileEOF "hGetLine" h f
   Stdin -> getLine
   _ -> cirkaIllegal "hGetLine" h "handle is not open for reading"
 
@@ -129,7 +132,9 @@ hGetChar h = case h of
     more <- cirkaFill "hGetChar" h f
     buf <- primReadIORef (cirkaFileBuf f)
     case buf of
-      (c : rest) | more -> primWriteIORef (cirkaFileBuf f) rest >> return c
+      (c : rest) | more ->
+        if cirkaIsMark c then ioError (cirkaFileDecodeError "hGetChar" h f c)
+          else primWriteIORef (cirkaFileBuf f) rest >> return c
       _ -> cirkaFileEOF "hGetChar" h f
   Stdin -> getChar
   _ -> cirkaIllegal "hGetChar" h "handle is not open for reading"
@@ -144,8 +149,10 @@ hIsEOF h = case h of
   Stdin -> isEOF
   _ -> cirkaIllegal "hIsEOF" h "handle is not open for reading"
 
--- | The rest of the input, read eagerly (GHC reads it lazily); the handle
--- is then closed, as GHC closes it at the end of the string.
+-- | The rest of the input, whose bytes are read now and decoded as the
+-- string is used (GHC reads them lazily); the handle is then closed, as GHC
+-- closes it at the end of the string or at a malformed sequence, where the
+-- string fails.
 hGetContents :: Handle -> IO String
 hGetContents h = case h of
   CirkaFileHandle f -> do
@@ -154,18 +161,37 @@ hGetContents h = case h of
   Stdin -> getContents
   _ -> cirkaIllegal "hGetContents" h "handle is not open for reading"
 
--- | The rest of the input, read eagerly; the handle is then closed.
+-- | The rest of the input, read and decoded now; the handle is then
+-- closed. At a malformed sequence it fails and reads nothing (GHC 9.4).
 hGetContents' :: Handle -> IO String
 hGetContents' h = case h of
   CirkaFileHandle f -> do
     cirkaReading "hGetContents'" h f
-    cirkaFileRest "hGetContents'" h f
-  Stdin -> getContents
+    buf <- primReadIORef (cirkaFileBuf f)
+    s <- if any cirkaIsMark buf then return buf else do
+      b <- primFdRead (cirkaFileFd f) (negate 1)
+      e <- primErrno
+      if e /= 0 then ioError (cirkaHandleError "hGetContents'" e h f)
+        else return (buf ++ primUnpackText b cirkaMark)
+    if not (any cirkaIsMark s)
+      then do
+        cirkaSetClosed f
+        _ <- primFdClose (cirkaFileFd f)
+        return s
+      else case break cirkaIsMark s of
+        (pre, m : _) -> do
+          primWriteIORef (cirkaFileBuf f) (pre ++ [m])
+          ioError (cirkaFileDecodeError "hGetContents'" h f m)
+        (pre, []) -> return pre
+  Stdin -> do
+    s <- cirkaStdinContents "hGetContents'"
+    length s `seq` return s
   _ -> cirkaIllegal "hGetContents'" h "handle is not open for reading"
 
--- | `readFile`, which already reads eagerly.
+-- | The whole file, read and decoded now (GHC 9.4: `withFile` and
+-- `hGetContents'`, whose failures `withFile` names).
 readFile' :: FilePath -> IO String
-readFile' = readFile
+readFile' p = withFile p ReadMode hGetContents'
 
 hIsOpen :: Handle -> IO Bool
 hIsOpen h = case h of
@@ -201,6 +227,21 @@ cirkaHandleError loc e h f = cirkaErrnoError loc e (Just h) (Just (cirkaFilePath
 cirkaFileEOF :: String -> Handle -> CirkaFile -> IO a
 cirkaFileEOF loc h f = ioError (IOError (Just h) EOF loc "" Nothing (Just (cirkaFilePath f)))
 
+-- | A malformed sequence in the text read ahead (BUG-0061): a character
+-- past U+10FFFF, 0x110000 + the sequence's first byte, which ends the text
+-- (the reads fail there and do not take it).
+cirkaMark :: Int -> String
+cirkaMark b = [primCharChr (0x110000 + b)]
+
+cirkaIsMark :: Char -> Bool
+cirkaIsMark c = primCharOrd c > 0x10FFFF
+
+-- | GHC's error of the operation `loc` at the malformed sequence `m` (its
+-- mark) of the file.
+cirkaFileDecodeError :: String -> Handle -> CirkaFile -> Char -> IOError
+cirkaFileDecodeError loc h f m =
+  cirkaDecodeError loc (Just h) (cirkaFilePath f) (primCharOrd m - 0x110000)
+
 cirkaIsOpen :: CirkaFile -> IO Bool
 cirkaIsOpen f = primReadIORef (cirkaFileOpen f)
 
@@ -225,37 +266,55 @@ cirkaWriting loc h f = do
     else return ()
 
 -- | Whether text is read ahead: the buffer, refilled from the descriptor
--- (64 KiB of whole characters) when it is empty; `False` at the end.
+-- (64 KiB of whole characters, decoded as they are used) when it is empty;
+-- `False` at the end.
 cirkaFill :: String -> Handle -> CirkaFile -> IO Bool
 cirkaFill loc h f = do
   buf <- primReadIORef (cirkaFileBuf f)
   case buf of
     (_ : _) -> return True
     [] -> do
-      s <- primFdReadText (cirkaFileFd f) 65536
-      case s of
-        (_ : _) -> primWriteIORef (cirkaFileBuf f) s >> return True
-        [] -> do
-          e <- primErrno
-          if e == 0 then return False else ioError (cirkaHandleError loc e h f)
+      b <- primFdReadText (cirkaFileFd f) 65536
+      e <- primErrno
+      case primUnpackText b cirkaMark of
+        s@(_ : _) -> primWriteIORef (cirkaFileBuf f) s >> return True
+        [] -> if e == 0 then return False else ioError (cirkaHandleError loc e h f)
 
--- | The rest of a line, from a buffer that is not empty.
-cirkaFileLine :: Handle -> CirkaFile -> IO String
-cirkaFileLine h f = do
+-- | The rest of a line after `pre`, from a buffer that is not empty. At a
+-- malformed sequence it fails and reads nothing of the line (GHC's
+-- `hGetLine` leaves the characters it decoded before it in its buffer).
+cirkaFileLine :: Handle -> CirkaFile -> String -> IO String
+cirkaFileLine h f pre = do
   buf <- primReadIORef (cirkaFileBuf f)
-  case break (== '\n') buf of
-    (l, _ : rest) -> primWriteIORef (cirkaFileBuf f) rest >> return l
+  case break (\c -> c == '\n' || cirkaIsMark c) buf of
+    (l, '\n' : rest) -> primWriteIORef (cirkaFileBuf f) rest >> return (pre ++ l)
+    (_, m : _) -> do
+      primWriteIORef (cirkaFileBuf f) (pre ++ buf)
+      ioError (cirkaFileDecodeError "hGetLine" h f m)
     (l, []) -> do
       primWriteIORef (cirkaFileBuf f) []
       more <- cirkaFill "hGetLine" h f
-      if more then fmap (l ++) (cirkaFileLine h f) else return l
+      if more then cirkaFileLine h f (pre ++ l) else return (pre ++ l)
 
--- | The text read ahead and the rest of the file; the handle is closed.
+-- | The text read ahead and the rest of the file, whose bytes are read now
+-- and decoded as the string is used; the string fails at a malformed
+-- sequence (`loc`). The handle is closed.
 cirkaFileRest :: String -> Handle -> CirkaFile -> IO String
 cirkaFileRest loc h f = do
   buf <- primReadIORef (cirkaFileBuf f)
-  rest <- primFdRead (cirkaFileFd f) (negate 1)
-  e <- primErrno
+  let bad m = throw (cirkaFileDecodeError loc h f m)
+  (rest, e) <- if any cirkaIsMark buf then return ([], 0) else do
+    b <- primFdRead (cirkaFileFd f) (negate 1)
+    e <- primErrno
+    return (primUnpackText b (\c -> bad (primCharChr (0x110000 + c))), e)
   cirkaSetClosed f
   _ <- primFdClose (cirkaFileFd f)
-  if e /= 0 then ioError (cirkaHandleError loc e h f) else return (buf ++ rest)
+  if e /= 0 then ioError (cirkaHandleError loc e h f) else return (cirkaUnmark bad buf rest)
+
+-- | The text read ahead, where a malformed sequence's mark fails (`bad`),
+-- and then `rest`.
+cirkaUnmark :: (Char -> String) -> String -> String -> String
+cirkaUnmark bad (c : cs) rest
+  | cirkaIsMark c = bad c
+  | otherwise = c : cirkaUnmark bad cs rest
+cirkaUnmark _ [] rest = rest
