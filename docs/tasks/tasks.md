@@ -424,5 +424,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0056](bugs/BUG-0056-duplicate-unsolved-reports.md) | 同じ解けない制約を、要求の数だけ E0608 で報告する | done | minor | FEAT-0110, FEAT-0155 |
 | [BUG-0057](bugs/BUG-0057-kind-errors-ice.md) | 種の誤りを診断せず、Core Lint の内部エラーになる | done | major | FEAT-0103, FEAT-0118, FEAT-0143 |
 | [BUG-0058](bugs/BUG-0058-local-sig-context-no-vars.md) | 型変数のない局所シグネチャの文脈で Core Lint の内部エラーになる | done | major | FEAT-0110, FEAT-0155 |
+| [BUG-0059](bugs/BUG-0059-existential-namesake-display.md) | E0621 の型の表示で、存在型の変数が同じ名前の剛体変数と区別されない | todo | minor | FEAT-0140, FEAT-0146 |
+| [BUG-0060](bugs/BUG-0060-h98-record-field-types.md) | 共有フィールドの型が構築子ごとに違う Haskell 98 のレコードで Core Lint の内部エラーになる | todo | major | FEAT-0146 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
