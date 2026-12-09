@@ -1,3 +1,4 @@
+-- requires: z3
 -- max-allocs: 20
 -- Arrays of several MiB (FEAT-1011): the runtime advises the kernel to
 -- put the whole 2 MiB blocks of objects of 2 MiB or more on transparent
