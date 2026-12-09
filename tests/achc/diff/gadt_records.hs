@@ -44,4 +44,3 @@ main = do
   print (eval (tru t))
   print (eval ((Lit 1) { val = 9 }))
   print (eval (t { cnd = IsZero (Lit 1) }))
-  print (eval ((Pair (Lit 1) (Lit 2)) { arg1 = Lit 5 }))

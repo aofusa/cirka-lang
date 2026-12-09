@@ -5416,7 +5416,8 @@ impl Tc {
     /// (FEAT-0146): the record has the type the constructors with the
     /// fields build (as their selectors take), the dictionaries the value
     /// stores are kept, and a field whose type mentions an existential
-    /// variable cannot be updated (E0621, as GHC).
+    /// variable (also one in the constructor's result type) cannot be
+    /// updated (E0621, as GHC).
     fn special_record_upd(
         &mut self,
         x: &ast::Expr,
@@ -5482,20 +5483,35 @@ impl Tc {
                 .iter()
                 .position(|n| n.as_deref() == Some(&fq))
                 .expect("a field of every constructor in `with`");
-            if let Some(ev) = ci0.escaped_var(i, &params) {
+            // As GHC ("insufficiently polymorphic field"): the field's type
+            // mentions only the data type's parameters, so a variable that
+            // the constructor's result type fixes stops an update too.
+            let mut fv = Vec::new();
+            ci0.fields[i].vars(&mut fv);
+            if let Some(ev) = fv.into_iter().find(|v| ci0.ex_vars.contains(v)) {
+                let shown = achc_rename::display_name(&ev);
+                let note = if rv.contains(&ev) {
+                    format!(
+                        "the type `{}` builds fixes `{shown}`, which is not a parameter of \
+                         `{}`: an update keeps the constructor's type equalities",
+                        short(&c0),
+                        short(data)
+                    )
+                } else {
+                    "an update keeps the existential types of the value".to_string()
+                };
                 self.error(
                     err(
                         "E0621",
                         f.span,
                         format!(
                             "the record field `{}` cannot be updated: its type mentions the \
-                             existential type variable `{}` of the constructor `{}`",
+                             existential type variable `{shown}` of the constructor `{}`",
                             short(&fq),
-                            achc_rename::display_name(&ev),
                             short(&c0)
                         ),
                     )
-                    .with_note("an update keeps the existential types of the value"),
+                    .with_note(note),
                 );
                 let t = self.fresh_err();
                 self.expr(v, &t);
