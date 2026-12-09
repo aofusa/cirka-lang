@@ -66,6 +66,129 @@ fn ret_llty(f: &Function) -> String {
     }
 }
 
+/// Integer and floating-point registers of the x86-64 `tailcc` convention
+/// for arguments: RDI, RSI, RDX, RCX, R8, R9 and XMM0–7.
+const ARG_GPRS: usize = 6;
+const ARG_XMMS: usize = 8;
+
+/// Whether LLVM returns a value of the LLVM type `ret` in memory, at an
+/// address it passes as a hidden first argument (in RDI): a struct of more
+/// results than its return registers hold. Counted conservatively (two
+/// integer and two floating-point registers): a parameter that needlessly
+/// goes to the overflow area is only slower.
+fn returns_in_memory(ret: &str) -> bool {
+    let Some(fields) = ret.strip_prefix('{').and_then(|r| r.strip_suffix('}')) else {
+        return false;
+    };
+    let fps = fields.split(',').filter(|t| t.trim() == "double").count();
+    let ints = fields.split(',').count() - fps;
+    ints > 2 || fps > 2
+}
+
+/// Where the arguments of the LLVM types `tys` of a `tailcc` function
+/// returning `ret` are passed in the unwinding mode (BUG-0065): `None` in a
+/// register, `Some(k)` in word `k` of the thread's overflow area
+/// (`@cirka.xargs`) instead of the stack. With arguments on the stack, a
+/// tail call to a function with more or fewer of them moves the return
+/// address (`tailcc` callees pop their arguments), and the unwinder,
+/// which finds the caller's frame from it, reads a wrong one.
+fn arg_places(tys: &[&str], ret: &str) -> Vec<Option<usize>> {
+    let mut gprs = ARG_GPRS - returns_in_memory(ret) as usize;
+    let mut xmms = ARG_XMMS;
+    let mut next = 0;
+    tys.iter()
+        .map(|t| {
+            let free = if *t == "double" { &mut xmms } else { &mut gprs };
+            if *free > 0 {
+                *free -= 1;
+                None
+            } else {
+                next += 1;
+                Some(next - 1)
+            }
+        })
+        .collect()
+}
+
+/// The type of a typed argument or parameter (`"ty x"`).
+fn ty_of(a: &str) -> &str {
+    a.split_once(' ').map_or(a, |(t, _)| t)
+}
+
+/// Whether a `tailcc` function returning `ret` takes some of the arguments
+/// `args` (`"ty x"`) in the overflow area.
+fn overflows(args: &[String], ret: &str) -> bool {
+    let tys: Vec<&str> = args.iter().map(|a| ty_of(a)).collect();
+    arg_places(&tys, ret).iter().any(Option::is_some)
+}
+
+/// The arguments (`"ty value"`) of a `tailcc` call of a function returning
+/// `ret` in the unwinding mode (BUG-0065): the stores of those passed in
+/// the overflow area, with temporaries named after `tmp` (lines, without
+/// the indentation), the list of those passed in registers, and the number
+/// of words of the area used. The stores immediately precede the call.
+pub(crate) fn split_args(args: &[String], ret: &str, tmp: &str) -> (Vec<String>, String, usize) {
+    let tys: Vec<&str> = args.iter().map(|a| ty_of(a)).collect();
+    let mut stores = Vec::new();
+    let mut regs = Vec::new();
+    let mut words = 0;
+    for (a, place) in args.iter().zip(arg_places(&tys, ret)) {
+        let Some(k) = place else {
+            regs.push(a.as_str());
+            continue;
+        };
+        if words == 0 {
+            stores.push(format!(
+                "{tmp}.xa = call ptr @llvm.threadlocal.address.p0(ptr @cirka.xargs)"
+            ));
+        }
+        words = k + 1;
+        let v = a.split_once(' ').map_or("", |(_, v)| v);
+        stores.push(format!(
+            "{tmp}.x{k} = getelementptr inbounds i8, ptr {tmp}.xa, i64 {}",
+            8 * k
+        ));
+        stores.push(format!("store {} {v}, ptr {tmp}.x{k}, align 8", ty_of(a)));
+    }
+    (stores, regs.join(", "), words)
+}
+
+/// The parameters (`"ty name"`) of a `tailcc` function returning `ret` in
+/// the unwinding mode (BUG-0065): the list of those passed in registers,
+/// the loads of the others from the overflow area (lines, without the
+/// indentation: the first instructions of the function, before a call can
+/// reuse the area), and the number of words of the area used.
+fn split_params(params: &[String], ret: &str) -> (String, Vec<String>, usize) {
+    let tys: Vec<&str> = params.iter().map(|p| ty_of(p)).collect();
+    let mut loads = Vec::new();
+    let mut regs = Vec::new();
+    let mut words = 0;
+    for (p, place) in params.iter().zip(arg_places(&tys, ret)) {
+        let Some(k) = place else {
+            regs.push(p.as_str());
+            continue;
+        };
+        if words == 0 {
+            loads.push(
+                "%xin.xa = call ptr @llvm.threadlocal.address.p0(ptr @cirka.xargs)".to_string(),
+            );
+        }
+        words = k + 1;
+        let (ty, x) = p.split_once(' ').unwrap_or((p, ""));
+        loads.push(format!(
+            "%xin.x{k} = getelementptr inbounds i8, ptr %xin.xa, i64 {}",
+            8 * k
+        ));
+        loads.push(format!("{x} = load {ty}, ptr %xin.x{k}, align 8"));
+    }
+    (regs.join(", "), loads, words)
+}
+
+/// Lines with the indentation of instructions.
+fn indented(lines: &[String]) -> String {
+    lines.iter().map(|l| format!("  {l}\n")).collect()
+}
+
 fn header_word(rc: i32, tag: u32, nptr: usize, kind: u8) -> u64 {
     (rc as u32 as u64)
         | ((tag as u64 & 0xffff) << 32)
@@ -207,6 +330,9 @@ struct Gen<'m> {
     /// The functions that may raise (`unwind::may_raise`; none unless
     /// unwinding).
     raising: HashSet<&'m str>,
+    /// The words of the thread's overflow area of arguments that the
+    /// functions use (BUG-0065): the area is defined only when some do.
+    xargs: usize,
 }
 
 /// TBAA access tags (metadata emitted by `entry_and_cafs`).
@@ -234,6 +360,7 @@ pub fn emit(m: &Module, opts: Options) -> String {
         uses_tls: false,
         unwinding: m.catches() || opts.unwind,
         raising: HashSet::new(),
+        xargs: 0,
     };
     if g.unwinding {
         let r = cirka_mir::unwind::may_raise(m);
@@ -276,7 +403,7 @@ pub fn emit(m: &Module, opts: Options) -> String {
     for e in &m.externs {
         if let (ExternKind::Callback(h), Some(sig)) = (&e.kind, &e.c_sig) {
             let hf = g.funcs[h.as_str()];
-            let t = ffi::trampoline(
+            let (t, words) = ffi::trampoline(
                 m.ctypes(),
                 &e.name,
                 sig,
@@ -284,7 +411,9 @@ pub fn emit(m: &Module, opts: Options) -> String {
                 llty(hf.ret),
                 hf.params[0].own == Own::Owned,
                 g.raising.contains(h.as_str()),
+                g.unwinding,
             );
+            g.xargs = g.xargs.max(words);
             g.out.push_str(&t);
         }
     }
@@ -330,6 +459,14 @@ pub fn emit(m: &Module, opts: Options) -> String {
     if g.uses_tls {
         s.push_str(
             "@cirka_tls_block = external hidden thread_local(localexec) global [0 x i8], align 64\n",
+        );
+    }
+    // The arguments of `tailcc` calls past the registers (BUG-0065).
+    if g.xargs > 0 {
+        let _ = writeln!(
+            s,
+            "@cirka.xargs = internal thread_local(localexec) global [{} x i64] zeroinitializer, align 8",
+            g.xargs
         );
     }
     s.push('\n');
@@ -500,6 +637,15 @@ impl<'m> Gen<'m> {
     }
 
     fn typed_args(&mut self, f: &Function, args: &[Operand], tys: Option<&[Ty]>) -> String {
+        self.typed_arg_list(f, args, tys).join(", ")
+    }
+
+    fn typed_arg_list(
+        &mut self,
+        f: &Function,
+        args: &[Operand],
+        tys: Option<&[Ty]>,
+    ) -> Vec<String> {
         let mut parts = Vec::new();
         for (i, a) in args.iter().enumerate() {
             let t = tys
@@ -507,7 +653,48 @@ impl<'m> Gen<'m> {
                 .unwrap_or_else(|| Self::operand_ty(f, a));
             parts.push(format!("{} {}", llty(t), self.operand(a)));
         }
-        parts.join(", ")
+        parts
+    }
+
+    /// The arguments (`"ty value"`) of a `tailcc` call of a function
+    /// returning `ret`, emitted next: in the unwinding mode, the stores of
+    /// those past the registers into the overflow area (`split_args`,
+    /// BUG-0065). Returns the arguments of the call.
+    fn pass_args(&mut self, c: &mut FnCtx<'_>, args: &[String], ret: &str) -> String {
+        if !self.unwinding || !overflows(args, ret) {
+            return args.join(", ");
+        }
+        let tmp = c.t();
+        let (stores, regs, words) = split_args(args, ret, &tmp);
+        for l in &stores {
+            c.line(l);
+        }
+        self.xargs = self.xargs.max(words);
+        regs
+    }
+
+    /// The parameters (`"ty name"`) of a `tailcc` function returning `ret`:
+    /// the list of the definition's, and in the unwinding mode the loads of
+    /// those past the registers from the overflow area, which begin the
+    /// function (`split_params`, BUG-0065).
+    fn take_params(&mut self, params: &[String], ret: &str) -> (String, String) {
+        if !self.unwinding {
+            return (params.join(", "), String::new());
+        }
+        let (regs, loads, words) = split_params(params, ret);
+        self.xargs = self.xargs.max(words);
+        (regs, indented(&loads))
+    }
+
+    /// [`Self::pass_args`] for the stubs and helpers written as text: the
+    /// stores as indented lines, and the arguments of the call.
+    fn pass_args_text(&mut self, args: &[String], ret: &str, tmp: &str) -> (String, String) {
+        if !self.unwinding || !overflows(args, ret) {
+            return (String::new(), args.join(", "));
+        }
+        let (stores, regs, words) = split_args(args, ret, tmp);
+        self.xargs = self.xargs.max(words);
+        (indented(&stores), regs)
     }
 
     fn gep(c: &mut FnCtx<'_>, base: &str, off: usize) -> String {
@@ -1421,6 +1608,7 @@ impl<'m> Gen<'m> {
             .iter()
             .map(|p| format!("{} {}{in_suffix}", llty(f.ty(p.var)), var(p.var)))
             .collect();
+        let (params, loads) = self.take_params(&params, &ret_llty(f));
         // LLVM 18's tail recursion elimination turns `ret` into `ret acc +
         // x` in a function that adds to the result of a call of itself,
         // also after a `musttail` call of another function, which breaks
@@ -1442,10 +1630,9 @@ impl<'m> Gen<'m> {
             };
         let _ = writeln!(
             self.out,
-            "define internal tailcc {} {}({}) #{attrs}{} {{",
+            "define internal tailcc {} {}({params}) #{attrs}{} {{",
             ret_llty(f),
             mangle(&f.name),
-            params.join(", "),
             personality(c.has_pad)
         );
         // Several self tail calls meet in one latch block (FEAT-1005), as
@@ -1461,7 +1648,7 @@ impl<'m> Gen<'m> {
         }
         if looped {
             // entry → tailrec (the parameters as phis) → bb0.
-            self.out.push_str("entry:\n  br label %tailrec\ntailrec:\n");
+            let _ = write!(self.out, "entry:\n{loads}  br label %tailrec\ntailrec:\n");
             for (k, p) in f.params.iter().enumerate() {
                 let x = var(p.var);
                 let mut parts = vec![format!("[ {x}.in, %entry ]")];
@@ -1483,6 +1670,9 @@ impl<'m> Gen<'m> {
         }
         for (bi, body) in block_bodies.iter().enumerate() {
             let _ = writeln!(self.out, "{}:", bb_label(bi));
+            if bi == 0 && !looped {
+                self.out.push_str(&loads);
+            }
             // A join block no jump reaches (e.g. after a `panic`) has no
             // incoming values for its parameters: it is unreachable, and
             // its body (which may drop them) is not emitted (BUG-0012).
@@ -1716,9 +1906,10 @@ impl<'m> Gen<'m> {
                     return false;
                 }
                 let tys = g.param_tys();
-                let a = self.typed_args(f, args, Some(&tys));
-                let r = c.t();
                 let rt = ret_llty(g);
+                let a = self.typed_arg_list(f, args, Some(&tys));
+                let a = self.pass_args(c, &a, &rt);
+                let r = c.t();
                 c.line(&format!(
                     "{r} = musttail call tailcc {rt} {}({a})",
                     mangle(func)
@@ -1727,12 +1918,13 @@ impl<'m> Gen<'m> {
                 true
             }
             Rhs::Apply { clo, args } if f.ret == Ty::Ptr => {
-                let a = self.typed_args(f, args, None);
+                let mut a = vec![format!("ptr {}", var(*clo))];
+                a.extend(self.typed_arg_list(f, args, None));
+                let a = self.pass_args(c, &a, "ptr");
                 let r = c.t();
                 c.line(&format!(
-                    "{r} = musttail call tailcc ptr @cirka_apply_{}(ptr {}, {a})",
-                    args.len(),
-                    var(*clo)
+                    "{r} = musttail call tailcc ptr @cirka_apply_{}({a})",
+                    args.len()
                 ));
                 c.line(&format!("ret ptr {r}"));
                 true
@@ -1746,15 +1938,16 @@ impl<'m> Gen<'m> {
             Instr::Catch { vars, clo, args } => {
                 // `invoke` of the application, whose landing pad catches
                 // every exception of this runtime (05-runtime.md §6.2).
-                let a = self.typed_args(c.f, args, None);
+                let mut a = vec![format!("ptr {}", var(*clo))];
+                a.extend(self.typed_arg_list(c.f, args, None));
+                let a = self.pass_args(c, &a, "ptr");
                 let r = c.t();
                 let ok = self.fresh_label("catch.ok");
                 let lp = self.fresh_label("catch.lp");
                 let join = self.fresh_label("catch.join");
                 c.line(&format!(
-                    "{r} = invoke tailcc ptr @cirka_apply_{}(ptr {}, {a}) to label %{ok} unwind label %{lp}",
-                    args.len(),
-                    var(*clo)
+                    "{r} = invoke tailcc ptr @cirka_apply_{}({a}) to label %{ok} unwind label %{lp}",
+                    args.len()
                 ));
                 c.label(&ok);
                 c.line(&format!("br label %{join}"));
@@ -1801,8 +1994,9 @@ impl<'m> Gen<'m> {
                     panic!("ICE: call to unknown function {func}");
                 };
                 let tys = g.param_tys();
-                let a = self.typed_args(c.f, args, Some(&tys));
                 let rt = ret_llty(g);
+                let a = self.typed_arg_list(c.f, args, Some(&tys));
+                let a = self.pass_args(c, &a, &rt);
                 let r = c.t();
                 let raises = self.raising.contains(func.as_str());
                 self.emit_call(
@@ -1899,7 +2093,8 @@ impl<'m> Gen<'m> {
                     panic!("ICE: call to unknown function {func}");
                 };
                 let tys = g.param_tys();
-                let a = self.typed_args(f, args, Some(&tys));
+                let a = self.typed_arg_list(f, args, Some(&tys));
+                let a = self.pass_args(c, &a, &ret_llty(g));
                 let raises = self.raising.contains(func.as_str());
                 self.emit_call(
                     c,
@@ -1909,15 +2104,13 @@ impl<'m> Gen<'m> {
                 );
             }
             Rhs::Apply { clo, args } => {
-                let a = self.typed_args(f, args, None);
+                let mut a = vec![format!("ptr {}", var(*clo))];
+                a.extend(self.typed_arg_list(f, args, None));
+                let a = self.pass_args(c, &a, "ptr");
                 self.emit_call(
                     c,
                     &format!("{dst} = "),
-                    &format!(
-                        "tailcc ptr @cirka_apply_{}(ptr {}, {a})",
-                        args.len(),
-                        var(*clo)
-                    ),
+                    &format!("tailcc ptr @cirka_apply_{}({a})", args.len()),
                     true,
                 );
             }
@@ -2445,9 +2638,10 @@ impl<'m> Gen<'m> {
             Terminator::TailCall { func, args } => {
                 let g = self.funcs[func.as_str()];
                 let tys = g.param_tys();
-                let a = self.typed_args(f, args, Some(&tys));
-                let r = c.t();
                 let rt = ret_llty(g);
+                let a = self.typed_arg_list(f, args, Some(&tys));
+                let a = self.pass_args(c, &a, &rt);
+                let r = c.t();
                 c.line(&format!(
                     "{r} = musttail call tailcc {rt} {}({a})",
                     mangle(func)
@@ -2507,11 +2701,9 @@ impl<'m> Gen<'m> {
             self.emit_drop(&mut c, "%env");
             c.line("br label %go");
             c.label("go");
+            let ca = self.pass_args(&mut c, &call_args, &ret_llty(g));
             let r = c.t();
-            c.line(&format!(
-                "{r} = musttail call tailcc ptr {mn}({})",
-                call_args.join(", ")
-            ));
+            c.line(&format!("{r} = musttail call tailcc ptr {mn}({ca})"));
             c.line(&format!("ret ptr {r}"));
         } else {
             for (i, v) in caps.iter().enumerate() {
@@ -2522,19 +2714,16 @@ impl<'m> Gen<'m> {
             // The closure stays alive during the call (its borrowed
             // captured values are the callee's): the landing pad drops it
             // if the call raises.
+            let ca = self.pass_args(&mut c, &call_args, &ret_llty(g));
             let r = c.t();
             if raises {
                 c.line(&format!(
-                    "{r} = invoke tailcc ptr {mn}({}) to label %ok unwind label %unwind",
-                    call_args.join(", ")
+                    "{r} = invoke tailcc ptr {mn}({ca}) to label %ok unwind label %unwind"
                 ));
                 c.label("ok");
                 c.has_pad = true;
             } else {
-                c.line(&format!(
-                    "{r} = call tailcc ptr {mn}({})",
-                    call_args.join(", ")
-                ));
+                c.line(&format!("{r} = call tailcc ptr {mn}({ca})"));
             }
             self.emit_drop(&mut c, "%env");
             c.line(&format!("ret ptr {r}"));
@@ -2545,10 +2734,12 @@ impl<'m> Gen<'m> {
                 c.line("resume { ptr, i32 } %lp");
             }
         }
+        let mut params = vec!["ptr %env".to_string()];
+        params.extend(args.iter().cloned());
+        let (params, loads) = self.take_params(&params, "ptr");
         let _ = writeln!(
             self.out,
-            "define internal tailcc ptr {stub}(ptr %env{}) #{}{} {{\nentry:\n{}}}\n",
-            args.iter().map(|a| format!(", {a}")).collect::<String>(),
+            "define internal tailcc ptr {stub}({params}) #{}{} {{\nentry:\n{loads}{}}}\n",
             if raises { 4 } else { 0 },
             personality(c.has_pad),
             c.body
@@ -2576,14 +2767,14 @@ impl<'m> Gen<'m> {
             }
             call_args.push(format!("{} {v}", llty(tys[i])));
         }
+        let ca = self.pass_args(&mut c, &call_args, &ret_llty(g));
         let r = c.t();
         if raises {
             // The exception stops here (`cirka_force`'s Rust frames are
             // not unwound): it becomes pending and the result is null,
             // which `evaluate` takes for a raise (05-runtime.md §6.3, 6.4).
             c.line(&format!(
-                "{r} = invoke tailcc ptr {mn}({}) to label %ok unwind label %raised",
-                call_args.join(", ")
+                "{r} = invoke tailcc ptr {mn}({ca}) to label %ok unwind label %raised"
             ));
             c.label("ok");
             c.line(&format!("ret ptr {r}"));
@@ -2594,10 +2785,7 @@ impl<'m> Gen<'m> {
             c.line("ret ptr null");
             c.has_pad = true;
         } else {
-            c.line(&format!(
-                "{r} = call tailcc ptr {mn}({})",
-                call_args.join(", ")
-            ));
+            c.line(&format!("{r} = call tailcc ptr {mn}({ca})"));
             c.line(&format!("ret ptr {r}"));
         }
         let _ = writeln!(
@@ -2616,13 +2804,18 @@ impl<'m> Gen<'m> {
     fn apply_helper(&mut self, n: usize) {
         let mut s = String::new();
         let args: Vec<String> = (1..=n).map(|i| format!("%a{i}")).collect();
-        let targs = |xs: &[String]| {
-            xs.iter()
-                .map(|a| format!("ptr {a}"))
-                .collect::<Vec<_>>()
-                .join(", ")
+        let typed = |f: &str, xs: &[String]| {
+            let mut v = vec![format!("ptr {f}")];
+            v.extend(xs.iter().map(|a| format!("ptr {a}")));
+            v
         };
-        let all = targs(&args);
+        // A call of `f` with `xs`: the stores of the arguments past the
+        // registers (temporaries named after `tmp`), and the arguments of
+        // the call (`pass_args`, BUG-0065).
+        let call = |me: &mut Self, f: &str, xs: &[String], tmp: &str| {
+            me.pass_args_text(&typed(f, xs), "ptr", tmp)
+        };
+        let (params, loads) = self.take_params(&typed("%f", &args), "ptr");
         // With exceptions, the helpers propagate those of the code they
         // call: not `nounwind` (#4), and the slow one cleans up what it
         // holds across a call (an over-application's remaining arguments)
@@ -2636,10 +2829,11 @@ impl<'m> Gen<'m> {
         };
         let _ = writeln!(
             s,
-            "define internal tailcc ptr @cirka_apply_{n}(ptr %f, {all}) hot {attrs} {{"
+            "define internal tailcc ptr @cirka_apply_{n}({params}) hot {attrs} {{"
         );
-        s.push_str(
-            "entry:\n  %kp = getelementptr inbounds i8, ptr %f, i64 7\n  %k = load atomic i8, ptr %kp unordered, align 1\n",
+        let _ = write!(
+            s,
+            "entry:\n{loads}  %kp = getelementptr inbounds i8, ptr %f, i64 7\n  %k = load atomic i8, ptr %kp unordered, align 1\n",
         );
         let _ = writeln!(
             s,
@@ -2650,20 +2844,23 @@ impl<'m> Gen<'m> {
             s,
             "fun:\n  %arp = getelementptr inbounds i8, ptr %f, i64 4\n  %ar = load i16, ptr %arp, align 4\n  %ex = icmp eq i16 %ar, {n}\n  br i1 %ex, label %exact, label %slow"
         );
+        let (st, a) = call(self, "%f", &args, "%ex");
         let _ = writeln!(
             s,
-            "exact:\n  %cp = getelementptr inbounds i8, ptr %f, i64 8\n  %code = load ptr, ptr %cp, align 8\n  %re = musttail call tailcc ptr %code(ptr %f, {all})\n  ret ptr %re"
+            "exact:\n  %cp = getelementptr inbounds i8, ptr %f, i64 8\n  %code = load ptr, ptr %cp, align 8\n{st}  %re = musttail call tailcc ptr %code({a})\n  ret ptr %re"
+        );
+        let (st, a) = call(self, "%f", &args, "%sl");
+        let _ = writeln!(
+            s,
+            "slow:\n{st}  %rs = musttail call tailcc ptr @cirka_apply_{n}_slow({a})\n  ret ptr %rs\n}}\n"
         );
         let _ = writeln!(
             s,
-            "slow:\n  %rs = musttail call tailcc ptr @cirka_apply_{n}_slow(ptr %f, {all})\n  ret ptr %rs\n}}\n"
-        );
-        let _ = writeln!(
-            s,
-            "define internal tailcc ptr @cirka_apply_{n}_slow(ptr %f, {all}) noinline {attrs}{} {{",
+            "define internal tailcc ptr @cirka_apply_{n}_slow({params}) noinline {attrs}{} {{",
             personality(unw && n > 1)
         );
         s.push_str("entry:\n");
+        s.push_str(&loads);
         s.push_str(
             "  %kp = getelementptr inbounds i8, ptr %f, i64 7\n  %k = load atomic i8, ptr %kp unordered, align 1\n",
         );
@@ -2681,29 +2878,27 @@ impl<'m> Gen<'m> {
             cases.push(format!("i64 {k}, label %over{k}"));
         }
         let _ = writeln!(s, "  switch i64 %ar, label %under [ {} ]", cases.join(" "));
+        let (st, a) = call(self, "%f", &args, "%ex");
         let _ = writeln!(
             s,
-            "exact:\n  %re = musttail call tailcc ptr %code(ptr %f, {})\n  ret ptr %re",
-            targs(&args)
+            "exact:\n{st}  %re = musttail call tailcc ptr %code({a})\n  ret ptr %re"
         );
         for k in 1..n {
+            let (st1, a1) = call(self, "%f", &args[..k], &format!("%ov{k}"));
+            let (st2, a2) = call(self, &format!("%ro{k}"), &args[k..], &format!("%ow{k}"));
             if unw {
                 let _ = writeln!(
                     s,
-                    "over{k}:\n  %ro{k} = invoke tailcc ptr %code(ptr %f, {}) to label %over{k}.ok unwind label %over{k}.lp\nover{k}.ok:\n  %rr{k} = musttail call tailcc ptr @cirka_apply_{}(ptr %ro{k}, {})\n  ret ptr %rr{k}\nover{k}.lp:\n  %lo{k} = landingpad {{ ptr, i32 }} cleanup\n{}  resume {{ ptr, i32 }} %lo{k}",
-                    targs(&args[..k]),
+                    "over{k}:\n{st1}  %ro{k} = invoke tailcc ptr %code({a1}) to label %over{k}.ok unwind label %over{k}.lp\nover{k}.ok:\n{st2}  %rr{k} = musttail call tailcc ptr @cirka_apply_{}({a2})\n  ret ptr %rr{k}\nover{k}.lp:\n  %lo{k} = landingpad {{ ptr, i32 }} cleanup\n{}  resume {{ ptr, i32 }} %lo{k}",
                     n - k,
-                    targs(&args[k..]),
                     drops(&args[k..])
                 );
                 continue;
             }
             let _ = writeln!(
                 s,
-                "over{k}:\n  %ro{k} = call tailcc ptr %code(ptr %f, {})\n  %rr{k} = musttail call tailcc ptr @cirka_apply_{}(ptr %ro{k}, {})\n  ret ptr %rr{k}",
-                targs(&args[..k]),
-                n - k,
-                targs(&args[k..])
+                "over{k}:\n{st1}  %ro{k} = call tailcc ptr %code({a1})\n{st2}  %rr{k} = musttail call tailcc ptr @cirka_apply_{}({a2})\n  ret ptr %rr{k}",
+                n - k
             );
         }
         s.push_str("under:\n");
@@ -2735,23 +2930,21 @@ impl<'m> Gen<'m> {
             rcases.join(" ")
         );
         for k in 1..n {
+            let (st1, a1) = call(self, "%f", &args[..k], &format!("%po{k}"));
+            let (st2, a2) = call(self, &format!("%pr{k}"), &args[k..], &format!("%pw{k}"));
             if unw {
                 let _ = writeln!(
                     s,
-                    "pover{k}:\n  %pr{k} = invoke tailcc ptr @cirka_apply_{k}(ptr %f, {}) to label %pover{k}.ok unwind label %pover{k}.lp\npover{k}.ok:\n  %prr{k} = musttail call tailcc ptr @cirka_apply_{}(ptr %pr{k}, {})\n  ret ptr %prr{k}\npover{k}.lp:\n  %lq{k} = landingpad {{ ptr, i32 }} cleanup\n{}  resume {{ ptr, i32 }} %lq{k}",
-                    targs(&args[..k]),
+                    "pover{k}:\n{st1}  %pr{k} = invoke tailcc ptr @cirka_apply_{k}({a1}) to label %pover{k}.ok unwind label %pover{k}.lp\npover{k}.ok:\n{st2}  %prr{k} = musttail call tailcc ptr @cirka_apply_{}({a2})\n  ret ptr %prr{k}\npover{k}.lp:\n  %lq{k} = landingpad {{ ptr, i32 }} cleanup\n{}  resume {{ ptr, i32 }} %lq{k}",
                     n - k,
-                    targs(&args[k..]),
                     drops(&args[k..])
                 );
                 continue;
             }
             let _ = writeln!(
                 s,
-                "pover{k}:\n  %pr{k} = call tailcc ptr @cirka_apply_{k}(ptr %f, {})\n  %prr{k} = musttail call tailcc ptr @cirka_apply_{}(ptr %pr{k}, {})\n  ret ptr %prr{k}",
-                targs(&args[..k]),
-                n - k,
-                targs(&args[k..])
+                "pover{k}:\n{st1}  %pr{k} = call tailcc ptr @cirka_apply_{k}({a1})\n{st2}  %prr{k} = musttail call tailcc ptr @cirka_apply_{}({a2})\n  ret ptr %prr{k}",
+                n - k
             );
         }
         // rem >= n: unpack the PAP and apply the function to all arguments.
@@ -2794,27 +2987,26 @@ impl<'m> Gen<'m> {
             let _ = writeln!(s, "  call void @cirka_drop(ptr %f)\n  br label %go{j}");
             let mut all = ys.clone();
             all.extend(args.iter().cloned());
+            let (st, a) = call(self, "%g", &all, &format!("%gx{j}"));
             let _ = writeln!(
                 s,
-                "go{j}:\n  %ru{j} = musttail call tailcc ptr @cirka_apply_{}(ptr %g, {})\n  ret ptr %ru{j}",
-                j + n,
-                targs(&all)
+                "go{j}:\n{st}  %ru{j} = musttail call tailcc ptr @cirka_apply_{}({a})\n  ret ptr %ru{j}",
+                j + n
             );
         }
         // THUNK / IND: evaluate, then apply.
+        let (st, a) = call(self, "%v", &args, "%ot");
         if unw {
             // A thunk that raised: drop the arguments, raise.
             let _ = writeln!(
                 s,
-                "other:\n  %v = call ptr @cirka_force(ptr %f)\n  %raised = icmp eq ptr %v, null\n  br i1 %raised, label %other.exc, label %other.ok, !prof !1\nother.exc:\n{}  call void @cirka.raise_pending()\n  unreachable\nother.ok:\n  %rv = musttail call tailcc ptr @cirka_apply_{n}(ptr %v, {})\n  ret ptr %rv\n}}\n",
-                drops(&args),
-                targs(&args)
+                "other:\n  %v = call ptr @cirka_force(ptr %f)\n  %raised = icmp eq ptr %v, null\n  br i1 %raised, label %other.exc, label %other.ok, !prof !1\nother.exc:\n{}  call void @cirka.raise_pending()\n  unreachable\nother.ok:\n{st}  %rv = musttail call tailcc ptr @cirka_apply_{n}({a})\n  ret ptr %rv\n}}\n",
+                drops(&args)
             );
         } else {
             let _ = writeln!(
                 s,
-                "other:\n  %v = call ptr @cirka_force(ptr %f)\n  %rv = musttail call tailcc ptr @cirka_apply_{n}(ptr %v, {})\n  ret ptr %rv\n}}\n",
-                targs(&args)
+                "other:\n  %v = call ptr @cirka_force(ptr %f)\n{st}  %rv = musttail call tailcc ptr @cirka_apply_{n}({a})\n  ret ptr %rv\n}}\n"
             );
         }
         self.out.push_str(&s);
@@ -4601,5 +4793,126 @@ entry:
             "{ir}"
         );
         assert!(!ir.contains("@cirka_raise_abort"), "{ir}");
+    }
+
+    /// Where `tailcc` arguments go in the unwinding mode (BUG-0065): six
+    /// integer and eight floating-point ones in registers, one integer
+    /// register fewer when the result is returned in memory (counted
+    /// conservatively), the others in the overflow area in order.
+    #[test]
+    fn arguments_past_the_registers_go_to_the_overflow_area() {
+        let ptrs = ["ptr"; 8];
+        assert_eq!(
+            arg_places(&ptrs, "ptr"),
+            [None, None, None, None, None, None, Some(0), Some(1)]
+        );
+        let mixed = [
+            "double", "i64", "double", "double", "double", "double", "double", "double", "double",
+            "double", "i32", "i8",
+        ];
+        let places = arg_places(&mixed, "i64");
+        assert_eq!(places.iter().filter(|p| p.is_none()).count(), 11);
+        assert_eq!(places[9], Some(0));
+        assert!(returns_in_memory("{ ptr, i64, ptr }"));
+        assert!(returns_in_memory("{ double, double, double }"));
+        assert!(!returns_in_memory("{ ptr, double }"));
+        assert!(!returns_in_memory("ptr"));
+        assert_eq!(arg_places(&["i64"; 6], "{ i64, i64, i64 }")[5], Some(0));
+        assert_eq!(arg_places(&["i64"; 6], "{ i64, i64 }")[5], None);
+    }
+
+    /// In the unwinding mode no `tailcc` function takes arguments on the
+    /// stack: those past the registers are stored into the thread's
+    /// overflow area just before a call and loaded at the callee's entry
+    /// (BUG-0065). A program without `catch` passes them on the stack, as
+    /// before.
+    #[test]
+    fn unwinding_passes_no_arguments_on_the_stack() {
+        let src = |body: &str| {
+            format!(
+                "type Int {{ I = 0 {{ v: i64 }} }}
+
+fn eight(a: ptr @owned, b: ptr @owned, c: ptr @owned, d: ptr @owned, e: ptr @owned, f: ptr @owned, g: ptr @owned, h: ptr @owned) -> ptr {{
+entry:
+  drop a
+  drop b
+  drop c
+  drop d
+  drop e
+  drop f
+  drop g
+  raise h
+}}
+
+fn mid(k: ptr @owned, w: ptr @owned) -> ptr {{
+entry:
+  drop w
+  let u = alloc Int.I(8)
+  let r = apply k(u)
+  ret r
+}}
+
+fn main() -> i64 {{
+entry:
+  let a = alloc Int.I(1)
+  let b = alloc Int.I(2)
+  let c = alloc Int.I(3)
+  let d = alloc Int.I(4)
+  let e = alloc Int.I(5)
+  let f = alloc Int.I(6)
+  let g = alloc Int.I(7)
+  let k = mkclosure eight(a, b, c, d, e, f, g)
+  let m = mkclosure mid(k)
+  let u = alloc Int.I(0)
+{body}
+}}
+"
+            )
+        };
+        let unw = src("  let (st, v) = catch apply m(u)\n  drop v\n  ret st");
+        let m = cirka_mir::parse::parse(cirka_diagnostics::FileId(0), &unw).unwrap();
+        let ir = emit(&m, Options::default());
+        let params = |line: &str| line.split_once('(').unwrap().1.matches(", ").count() + 1;
+        for l in ir
+            .lines()
+            .filter(|l| l.starts_with("define internal tailcc"))
+        {
+            assert!(params(l) <= ARG_GPRS, "{l}");
+        }
+        let eight = def(&ir, "eight");
+        assert_eq!(params(eight.lines().next().unwrap()), 6, "{eight}");
+        assert!(
+            eight.contains("%v6 = load ptr, ptr %xin.x0, align 8"),
+            "{eight}"
+        );
+        assert!(
+            eight.contains("%v7 = load ptr, ptr %xin.x1, align 8"),
+            "{eight}"
+        );
+        // The closure's entry stores the last two before its tail call.
+        let stub = ir
+            .split("\n\n")
+            .find(|f| f.starts_with("define internal tailcc ptr @\"_C5eight$clo7\""))
+            .unwrap_or_else(|| panic!("{ir}"));
+        let call = stub
+            .find("musttail call tailcc ptr @\"_C5eight\"(")
+            .unwrap();
+        assert_eq!(
+            stub[..call].matches("store ptr %a0, ptr").count(),
+            1,
+            "{stub}"
+        );
+        assert!(
+            ir.contains(
+                "@cirka.xargs = internal thread_local(localexec) global [3 x i64] zeroinitializer"
+            ),
+            "{ir}"
+        );
+        // Without `catch`: the arguments on the stack, no area.
+        let abort = src("  let r = apply m(u)\n  drop r\n  ret 0");
+        let m = cirka_mir::parse::parse(cirka_diagnostics::FileId(0), &abort).unwrap();
+        let ir = emit(&m, Options::default());
+        assert_eq!(params(def(&ir, "eight").lines().next().unwrap()), 8, "{ir}");
+        assert!(!ir.contains("@cirka.xargs"), "{ir}");
     }
 }

@@ -1,0 +1,86 @@
+// An exception unwinds through a tail call to a function with more
+// arguments than the registers hold (BUG-0065): the entry of the closure
+// over `eight` (two arguments) tail-calls it with eight. With the last two
+// on the stack, the tail call moved the return address, and the unwinder
+// read a wrong frame for `mid`, which calls the closure not in a tail
+// position (a crash, or "an exception could not be unwound" at -O0). The
+// arguments past the registers go through the thread's overflow area.
+// `eight` is `cold` (not inlined), `mid` recursive (not inlined either).
+type Int { I = 0 { v: i64 } }
+type Unit { U = 0 {} }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn say(n: i64) -> i64 {
+entry:
+  let _ = extern cirka_write_i64(n)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+cold fn eight(a: ptr @owned, b: ptr @owned, c: ptr @owned, d: ptr @owned, e: ptr @owned, f: ptr @owned, g: ptr @owned, h: ptr @owned) -> ptr {
+entry:
+  drop a
+  drop b
+  drop c
+  drop d
+  drop e
+  drop f
+  drop g
+  raise h
+}
+
+fn mid(k: ptr @owned, n: i64) -> ptr {
+entry:
+  let z = prim eq(n, 0)
+  switch z { 1 => base, default => deeper }
+base:
+  let u = alloc Int.I(8)
+  let r = apply k(u)
+  let y = proj r Int.I.v
+  drop r
+  let s = prim add(y, 1)
+  let o = alloc Int.I(s)
+  ret o
+deeper:
+  let m = prim sub(n, 1)
+  let r2 = call mid(k, m)
+  let y2 = proj r2 Int.I.v
+  drop r2
+  let s2 = prim add(y2, n)
+  let o2 = alloc Int.I(s2)
+  ret o2
+}
+
+fn run(w: ptr @owned) -> ptr {
+entry:
+  drop w
+  let a = alloc Int.I(1)
+  let b = alloc Int.I(2)
+  let c = alloc Int.I(3)
+  let d = alloc Int.I(4)
+  let e = alloc Int.I(5)
+  let f = alloc Int.I(6)
+  let g = alloc Int.I(7)
+  let k = mkclosure eight(a, b, c, d, e, f, g)
+  let r = call mid(k, 3)
+  ret r
+}
+
+fn show(f: ptr @owned, u: ptr @owned) -> i64 {
+entry:
+  let (st, v) = catch apply f(u)
+  let _ = call say(st)
+  let x = proj v Int.I.v
+  drop v
+  let _ = call say(x)
+  ret 0
+}
+
+fn main() -> i64 {
+entry:
+  let u = alloc Unit.U()
+  let f1 = mkclosure run()
+  let _ = call show(f1, u)
+  ret 0
+}

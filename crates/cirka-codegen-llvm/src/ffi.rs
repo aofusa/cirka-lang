@@ -278,6 +278,10 @@ pub(crate) fn call(
 /// stub keeps its own reference. `catches`: the handler may raise, and an
 /// exception it raises cannot unwind into C: the trampoline catches it and
 /// ends the process (`cirka_uncaught_exit`, 05-runtime.md §6.3).
+/// `overflow`: the program unwinds exceptions, and the handler takes its
+/// arguments past the registers in the overflow area (`split_args`,
+/// BUG-0065). Returns the definition and the words of the area it uses.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn trampoline(
     ct: CTypes<'_>,
     name: &str,
@@ -286,7 +290,8 @@ pub(crate) fn trampoline(
     handler_ret: &str,
     dup_env: bool,
     catches: bool,
-) -> String {
+    overflow: bool,
+) -> (String, usize) {
     let low = lower(ct, sig);
     let (rt, rattr) = ret_ty(&low);
     let mut params = vec!["ptr nest %env".to_string()];
@@ -374,17 +379,21 @@ pub(crate) fn trampoline(
         e.line("call void @cirka_dup(ptr %env)".into());
     }
     let r = e.t();
+    let (stores, args, words) = if overflow {
+        crate::split_args(&args, handler_ret, &format!("{r}.a"))
+    } else {
+        (Vec::new(), args.join(", "), 0)
+    };
+    for l in stores {
+        e.line(l);
+    }
     if catches {
         e.line(format!(
-            "{r} = invoke tailcc {handler_ret} {handler}({}) to label %ok unwind label %uncaught",
-            args.join(", ")
+            "{r} = invoke tailcc {handler_ret} {handler}({args}) to label %ok unwind label %uncaught"
         ));
         e.line("ok:".into());
     } else {
-        e.line(format!(
-            "{r} = call tailcc {handler_ret} {handler}({})",
-            args.join(", ")
-        ));
+        e.line(format!("{r} = call tailcc {handler_ret} {handler}({args})"));
     }
     match &low.ret {
         Pass::Scalar(CTy::Void) | Pass::Memory => e.line("ret void".into()),
@@ -449,5 +458,5 @@ pub(crate) fn trampoline(
         s.push_str("uncaught:\n  %lp = landingpad { ptr, i32 } catch ptr null\n  %ue = extractvalue { ptr, i32 } %lp, 0\n  call void @cirka_uncaught_exit(ptr %ue)\n  unreachable\n");
     }
     s.push_str("}\n");
-    s
+    (s, words)
 }
