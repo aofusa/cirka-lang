@@ -228,13 +228,27 @@ impl Tc {
                                 .zip(info.vars.iter().map(|v| Ty::Var(v.clone())))
                                 .collect();
                             let saved = std::mem::take(&mut self.qual_preds);
-                            let (ty, _) = self.ast_sig_ty(t, &mut tvs);
-                            let extra = std::mem::replace(&mut self.qual_preds, saved);
+                            let saved_eqs = std::mem::take(&mut self.qual_eqs);
+                            let (mut ty, _) = self.ast_sig_ty(t, &mut tvs);
+                            let mut extra = std::mem::replace(&mut self.qual_preds, saved);
+                            let eqs = std::mem::replace(&mut self.qual_eqs, saved_eqs);
+                            let mut own: Vec<String> = tvs[nv..]
+                                .iter()
+                                .filter_map(|(_, t)| match t {
+                                    Ty::Var(v) => Some(v.clone()),
+                                    _ => None,
+                                })
+                                .collect();
+                            // The equalities of the method's context are
+                            // solved for its own variables (FEAT-0141).
+                            if !eqs.is_empty() {
+                                let sub = self.given_eqs_sub(&eqs, &own);
+                                ty = ty.subst(&sub);
+                                extra = extra.iter().map(|p| p.subst(&sub)).collect();
+                                own.retain(|v| !sub.iter().any(|(n, _)| n == v));
+                            }
                             let mut vars = info.vars.clone();
-                            vars.extend(tvs[nv..].iter().filter_map(|(_, t)| match t {
-                                Ty::Var(v) => Some(v.clone()),
-                                _ => None,
-                            }));
+                            vars.extend(own);
                             let mut preds = vec![Pred::new(&name, info.class_ty())];
                             preds.extend(extra);
                             for n in ns {
@@ -460,7 +474,7 @@ impl Tc {
         for (m, idx, decls) in pending {
             let inst = self.instances[idx].clone();
             let ci = self.classes[&inst.class].clone();
-            let csub = ci.csub(&inst.head);
+            let csub = ci.csub(&inst.dict_head());
             let nv = ci.vars.len();
             let mut impls: HashMap<String, String> = HashMap::new();
             let key = self.exception_key(&inst.class);
@@ -581,12 +595,30 @@ impl Tc {
             .iter()
             .map(|t| self.ast_ty(t, &mut tvs, true))
             .collect();
+        // A data family application is its representation type; a type
+        // family application cannot be in a head (FEAT-0141).
+        let head_tys = if self.fams.on {
+            self.inst_head_fams(head_tys, &i.types)?
+        } else {
+            head_tys
+        };
         let head = crate::infer::pack_class_tys(head_tys);
         // With functional dependencies, the context may have variables
         // that are not in the head when they determine them (FEAT-0143).
         let nhead = tvs.len();
         let mut ctx = Vec::new();
+        // The equalities first: they may name variables that are not in
+        // the head, which they determine (FEAT-0141).
+        let mut eqs = Vec::new();
         for c in &i.context {
+            if let Some(eq) = self.equality(c, &mut tvs, true) {
+                eqs.push(eq);
+            }
+        }
+        for c in &i.context {
+            if c.class.text() == crate::types::prim("~") && c.types.len() == 2 {
+                continue;
+            }
             if let Some(p) = self.constraint(c, &mut tvs, self.has_fundeps) {
                 ctx.push(p);
             }
@@ -599,7 +631,28 @@ impl Tc {
                     _ => None,
                 })
                 .collect();
-            let known = self.determined_vars(head_vars, &ctx);
+            let mut known = self.determined_vars(head_vars, &ctx);
+            loop {
+                let before = known.len();
+                for (l, r, _) in &eqs {
+                    let (mut lv, mut rv) = (Vec::new(), Vec::new());
+                    l.vars(&mut lv);
+                    r.vars(&mut rv);
+                    for (from, to) in [(&lv, &rv), (&rv, &lv)] {
+                        if from.iter().all(|v| known.contains(v)) {
+                            for v in to {
+                                if !known.contains(v) {
+                                    known.push(v.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                if known.len() == before {
+                    break;
+                }
+                known = self.determined_vars(known, &ctx);
+            }
             for (src, t) in &tvs[nhead..] {
                 if let Ty::Var(v) = t
                     && !known.contains(v)
@@ -676,6 +729,24 @@ impl Tc {
                 _ => None,
             })
             .collect();
+        // The given equalities are solved for the instance's variables:
+        // the methods and the dictionary are those of the head with the
+        // solution applied (FEAT-0141, 14-achc-advanced.md §2.7).
+        let given = if eqs.is_empty() {
+            Vec::new()
+        } else {
+            self.given_eqs_sub(&eqs, &vars)
+        };
+        let ctx: Vec<Pred> = if given.is_empty() {
+            ctx
+        } else {
+            ctx.iter().map(|p| p.subst(&given)).collect()
+        };
+        let scoped: Vec<(String, Ty)> = scoped
+            .into_iter()
+            .map(|(n, t)| (n, t.subst(&given)))
+            .collect();
+        let eqs: Vec<(Ty, Ty)> = eqs.into_iter().map(|(l, r, _)| (l, r)).collect();
         for other in &self.instances {
             if other.class != class {
                 continue;
@@ -707,7 +778,7 @@ impl Tc {
             Scheme {
                 vars: vars.clone(),
                 preds: ctx.clone(),
-                ty: Pred::new(&class, head.clone()).dict_ty(),
+                ty: Pred::new(&class, head.subst(&given)).dict_ty(),
             },
         );
         self.instances.push(InstInfo {
@@ -715,6 +786,8 @@ impl Tc {
             vars,
             head,
             ctx,
+            eqs,
+            given,
             dfun,
             span: i.span,
         });
@@ -766,9 +839,11 @@ impl Tc {
         ci: &ClassInfo,
         impls: &HashMap<String, String>,
     ) -> tast::Bind {
-        let csub = ci.csub(&inst.head);
+        // The head with the given equalities applied (FEAT-0141).
+        let dhead = inst.dict_head();
+        let csub = ci.csub(&dhead);
         let nv = ci.vars.len();
-        let head_args = ci.head_args(&inst.head);
+        let head_args = ci.head_args(&dhead);
         let dicts = self.dict_params(&inst.ctx);
         let gstart = self.givens.len();
         for (p, (d, t)) in inst.ctx.iter().zip(&dicts) {
@@ -824,7 +899,7 @@ impl Tc {
             let extra_preds: Vec<Pred> = s.preds[1..].iter().map(|p| p.subst(&csub)).collect();
             let ty = s.ty.subst(&csub);
             let impl_expr = if key.as_ref() == Some(mname) {
-                Some(self.exception_type_key(&inst.head, &ty))
+                Some(self.exception_type_key(&dhead, &ty))
             } else if let Some(g) = impls.get(mname) {
                 let mut inst_tys = vars_ty.clone();
                 inst_tys.extend(extra_vars.iter().map(|v| Ty::Var(v.clone())));
@@ -901,7 +976,7 @@ impl Tc {
         }
         let con = format!("{}$Dict", inst.class);
         let body = app_all(tast::Expr::Con(con, head_args), fields);
-        let dty = Pred::new(&inst.class, inst.head.clone()).dict_ty();
+        let dty = Pred::new(&inst.class, dhead).dict_ty();
         let (rhs, ty) = wrap_dicts(&dicts, body, dty);
         let tvs = inst
             .vars
@@ -942,6 +1017,30 @@ impl Tc {
             };
             if ci.vars.len() != 1 {
                 self.error(cannot("the class has several parameters".into()));
+                continue;
+            }
+            // A method that passes the class variable to a family (whose
+            // role is nominal in GHC) cannot be the representation type's
+            // cast; nor can the instance of an associated family be
+            // derived (FEAT-0141, 14-achc-advanced.md §2.7).
+            if self.fams.on
+                && let Some(why) = self.gnd_family_block(&class, &ci)
+            {
+                self.error(
+                    err(
+                        "E0628",
+                        span,
+                        format!(
+                            "cannot derive `{}` for the newtype `{}`: {why}",
+                            short(&class),
+                            short(&data)
+                        ),
+                    )
+                    .with_note(
+                        "the newtype and its representation type may be different types to a family",
+                    )
+                    .with_help("write the instance by hand"),
+                );
                 continue;
             }
             let k = ci.kinds[0].args();
@@ -1014,6 +1113,8 @@ impl Tc {
                 vars,
                 head,
                 ctx,
+                eqs: Vec::new(),
+                given: Vec::new(),
                 dfun,
                 span,
             });
@@ -1245,14 +1346,19 @@ impl Tc {
         match t {
             Ty::App(..) => {
                 let (h, args) = t.spine();
-                if let Ty::Con(c) = h
-                    && let Some(d) = self.datas.get(c)
-                {
+                if let Ty::Con(c) = h {
                     for (i, a) in args.iter().enumerate() {
-                        if matches!(a, Ty::Var(x) if x == v)
-                            && let Some(k) = d.kinds.get(i)
-                        {
-                            return Some(k.clone());
+                        if !matches!(a, Ty::Var(x) if x == v) {
+                            continue;
+                        }
+                        // A family's parameter has its declared kind
+                        // (FEAT-0141).
+                        let k = match self.datas.get(c) {
+                            Some(d) => d.kinds.get(i).cloned(),
+                            None => self.fam_param_kind(c, i),
+                        };
+                        if k.is_some() {
+                            return k;
                         }
                     }
                 }
@@ -1458,6 +1564,13 @@ impl Tc {
         if let Some((i, mut sub)) = found {
             let inst = self.instances[i].clone();
             self.open_instance_vars(&inst, &mut sub);
+            // The equalities of its context are required (FEAT-0141): `C
+            // [m]` by `instance (a ~ Char) => C [a]` decides `m := Char`.
+            for (l, r) in &inst.eqs {
+                if self.unify_raw(&l.subst(&sub), &r.subst(&sub)).is_err() {
+                    return Err(Pred::new(&p.class, t));
+                }
+            }
             // Met again while it is being solved: the dictionary being
             // built (a recursive dictionary, FEAT-0157). The frames are
             // zonked again: solving their contexts may have bound metas.
@@ -1797,6 +1910,13 @@ impl Tc {
         if let Some((i, mut sub)) = found {
             let inst = self.instances[i].clone();
             self.open_instance_vars(&inst, &mut sub);
+            // The equalities of its context are required (FEAT-0141): `C
+            // [m]` by `instance (a ~ Char) => C [a]` decides `m := Char`.
+            for (l, r) in &inst.eqs {
+                if self.unify_raw(&l.subst(&sub), &r.subst(&sub)).is_err() {
+                    return Err(Pred::new(&p.class, t));
+                }
+            }
             // Met again: a recursive dictionary, which needs nothing more
             // (FEAT-0157).
             let key = Pred::new(&p.class, self.zonk(&t));
@@ -2305,6 +2425,14 @@ impl Tc {
     }
 
     fn report_unsolved(&mut self, p: &Pred, span: Span) {
+        // A data instance is shown as its family's application (FEAT-0141).
+        let shown;
+        let p = if self.fams.reps.is_empty() {
+            p
+        } else {
+            shown = Pred::new(&p.class, self.fam_display(&p.ty));
+            &shown
+        };
         let mut mm = Vec::new();
         self.metas_of(&p.ty, &mut mm);
         if !mm.is_empty() && (p.ty.head_con().is_none() || open_mp(&p.ty)) {
@@ -2316,6 +2444,9 @@ impl Tc {
 
     /// The constraints left at the top level: defaulting, then instances.
     pub fn solve_top(&mut self) {
+        if self.fams.on {
+            self.retry_fam_eqs();
+        }
         let ws = std::mem::take(&mut self.wanted);
         self.improve_at(&ws, self.level());
         let mut cands = Vec::new();
@@ -2326,6 +2457,11 @@ impl Tc {
             preds.push(Pred::new(&w.pred.class, t));
         }
         self.default_metas(&cands, &preds);
+        // The family equalities still deferred cannot be decided any more
+        // (FEAT-0141).
+        if self.fams.on {
+            self.report_fam_eqs(None);
+        }
         let mut reported = Vec::new();
         for w in ws {
             match self.solving(&w, |tc| tc.solve(&w.pred, &|_, _| true)) {

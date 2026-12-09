@@ -3,7 +3,7 @@
 
 use crate::types::*;
 use cirka_diagnostics::Span;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -186,6 +186,9 @@ pub struct Program {
     /// The existential type variables of constructors and the skolems
     /// bound for them by patterns (FEAT-0140): `Any` in Core.
     pub any_vars: HashSet<String>,
+    /// The type and data families (FEAT-0141) and their arities: their
+    /// applications are `Any` in Core.
+    pub families: HashMap<String, usize>,
 }
 
 // ---- printing (`--dump=tc`) ----

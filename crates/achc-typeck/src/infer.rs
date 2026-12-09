@@ -210,10 +210,30 @@ pub struct InstInfo {
     pub class: String,
     pub vars: Vec<String>,
     pub head: Ty,
+    /// The class constraints of the context, with [`InstInfo::given`]
+    /// applied.
     pub ctx: Vec<Pred>,
+    /// The equalities of the context (FEAT-0141): unified when the
+    /// instance is chosen, after its head has matched.
+    pub eqs: Vec<(Ty, Ty)>,
+    /// Their solution for the instance's variables: the methods and the
+    /// dictionary are those of the head with it applied.
+    pub given: Vec<(String, Ty)>,
     /// The dictionary function.
     pub dfun: String,
     pub span: Span,
+}
+
+impl InstInfo {
+    /// The head with the given equalities applied: the type of the
+    /// dictionary and of the methods.
+    pub fn dict_head(&self) -> Ty {
+        if self.given.is_empty() {
+            self.head.clone()
+        } else {
+            self.head.subst(&self.given)
+        }
+    }
 }
 
 pub struct Tc {
@@ -246,6 +266,9 @@ pub struct Tc {
     rec_dicts: HashMap<String, Vec<(String, Ty)>>,
     /// Constraints of the contexts met by `ast_ty`.
     pub(crate) qual_preds: Vec<Pred>,
+    /// The equalities `t1 ~ t2` of the signature context being read
+    /// (FEAT-0141).
+    pub(crate) qual_eqs: Vec<(Ty, Ty, Span)>,
     /// Schemes of generated bindings (default and instance methods).
     pub(crate) extra_sigs: HashMap<String, Scheme>,
     /// The type variables of the class or instance head (as written, and
@@ -414,6 +437,8 @@ pub struct Tc {
     /// Source files and their modules, for the call stack of `error`
     /// (`file:line:col in main:Module`).
     pub(crate) sources: Option<(cirka_diagnostics::SourceMap, HashMap<u32, String>)>,
+    /// Type and data families (FEAT-0141): nothing applies without them.
+    pub(crate) fams: crate::families::Fams,
 }
 
 impl Tc {
@@ -441,6 +466,7 @@ impl Tc {
             holes: 0,
             rec_dicts: HashMap::new(),
             qual_preds: Vec::new(),
+            qual_eqs: Vec::new(),
             extra_sigs: HashMap::new(),
             extra_scoped: HashMap::new(),
             scoped_modules: HashSet::new(),
@@ -494,6 +520,7 @@ impl Tc {
             do_tys: HashMap::new(),
             top_names: HashSet::new(),
             sources: None,
+            fams: Default::default(),
         };
         // Built-in syntax: lists and unit.
         let a = || Ty::Var("a".into());
@@ -779,6 +806,12 @@ impl Tc {
     pub(crate) fn unify_raw(&mut self, a: &Ty, b: &Ty) -> Result<(), UErr> {
         let a = self.shallow(a);
         let b = self.shallow(b);
+        // Family applications are reduced first (FEAT-0141).
+        if self.fams.on
+            && let Some(r) = self.unify_fam(&a, &b)
+        {
+            return r;
+        }
         match (&a, &b) {
             (Ty::Meta(x), Ty::Meta(y)) if x == y => Ok(()),
             // Under a GADT refinement, the meta of the inner scope is bound
@@ -856,7 +889,7 @@ impl Tc {
     /// Binds the meta `m` to `t` after the occurs and escape checks. Under
     /// a GADT refinement, a meta from outside the refining branch is
     /// untouchable.
-    fn bind_meta(&mut self, m: u32, t: &Ty) -> Result<(), UErr> {
+    pub(crate) fn bind_meta(&mut self, m: u32, t: &Ty) -> Result<(), UErr> {
         let level = self.metas[m as usize].level;
         if !self.refine.is_empty()
             && let Some(u) = self.untouchable
@@ -874,6 +907,7 @@ impl Tc {
         }
         self.occurs_or_escapes(m, level, t)?;
         self.metas[m as usize].sol = Some(t.clone());
+        self.fams.binds += 1;
         Ok(())
     }
 
@@ -900,6 +934,14 @@ impl Tc {
     /// `t` zonked and normalized under the GADT equalities in force where
     /// the constraint being solved arose (all of them outside solving).
     pub(crate) fn solve_norm(&self, t: &Ty) -> Ty {
+        if self.fams.on {
+            return self.norm_fams_or_keep(t);
+        }
+        self.solve_norm_plain(t)
+    }
+
+    /// [`Tc::solve_norm`] without reducing family applications.
+    pub(crate) fn solve_norm_plain(&self, t: &Ty) -> Ty {
         let n = self
             .solving_depth
             .map_or(self.refine.len(), |d| d.min(self.refine.len()));
@@ -1011,6 +1053,26 @@ impl Tc {
 
     /// Unifies `expected` with `actual`, reporting at `span`.
     pub fn unify(&mut self, span: Span, expected: &Ty, actual: &Ty) -> bool {
+        if !self.fams.on {
+            return self.unify_in(span, expected, actual);
+        }
+        // An equality deferred on a family application reports here.
+        let saved = self.fams.span.replace(span);
+        let r = self.unify_in(span, expected, actual);
+        self.fams.span = saved;
+        r
+    }
+
+    /// Unification that only propagates a type (the result is ignored):
+    /// an application of a type family that does not reduce is a mismatch
+    /// here rather than a deferred equality.
+    pub(crate) fn unify_hint(&mut self, a: &Ty, b: &Ty) {
+        let saved = std::mem::replace(&mut self.fams.no_defer, true);
+        let _ = self.unify_raw(a, b);
+        self.fams.no_defer = saved;
+    }
+
+    fn unify_in(&mut self, span: Span, expected: &Ty, actual: &Ty) -> bool {
         // A linear (or `%0`) function can be used where an unrestricted one
         // is expected (not under other type constructors: variance).
         if let Ty::Fun(ea, eb) = self.shallow(expected)
@@ -1156,6 +1218,14 @@ impl Tc {
                         ));
                     }
                 }
+                // What the family applications are (FEAT-0141).
+                if self.fams.on {
+                    for t in [&ze, &za] {
+                        if let Some(n) = self.fam_note(t) {
+                            d = d.with_note(n);
+                        }
+                    }
+                }
                 self.error(d);
                 false
             }
@@ -1298,6 +1368,24 @@ impl Tc {
                 if name == prim("->") && args.len() == 2 {
                     return Ty::fun(args[0].clone(), args[1].clone());
                 }
+                // A family is applied to all its arguments (FEAT-0141).
+                if let Some(f) = self.fams.map.get(&name) {
+                    if args.len() < f.arity {
+                        let arity = f.arity;
+                        self.error(err(
+                            "E0628",
+                            t.span,
+                            format!(
+                                "the family `{}` should have {arity} argument{}, but has been given {}",
+                                short(&name),
+                                if arity == 1 { "" } else { "s" },
+                                args.len()
+                            ),
+                        ));
+                        return self.fresh();
+                    }
+                    return Ty::con(&name, args);
+                }
                 if let Some(n) = tuple_arity(&name) {
                     self.ensure_tuple(n);
                 }
@@ -1390,7 +1478,8 @@ impl Tc {
     ) -> Option<Pred> {
         let class = c.class.text();
         if class == prim("~") {
-            // FEAT-0140: equalities only in constructor contexts (v1).
+            // Equalities in signatures and instances (FEAT-0141) and in
+            // constructor contexts (FEAT-0140) are read elsewhere.
             self.error(
                 err(
                     "E0624",
@@ -1398,7 +1487,8 @@ impl Tc {
                     "a type equality `~` in this context is not supported yet",
                 )
                 .with_note(
-                    "a type equality is supported only in the context of a GADT constructor",
+                    "a type equality is supported in the context of a type signature, an \
+                     instance or a GADT constructor",
                 ),
             );
             return None;
@@ -1457,7 +1547,10 @@ impl Tc {
             }
             TypeKind::Qual(ctx, b) => {
                 for c in ctx {
-                    if let Some(p) = self.constraint(c, tvs, true) {
+                    // An equality (FEAT-0141): solved by the caller.
+                    if let Some(eq) = self.equality(c, tvs, true) {
+                        self.qual_eqs.push(eq);
+                    } else if let Some(p) = self.constraint(c, tvs, true) {
                         self.qual_preds.push(p);
                     }
                 }
@@ -1479,9 +1572,11 @@ impl Tc {
         let mut tvs = self.scoped.clone();
         let n0 = tvs.len();
         let saved = std::mem::take(&mut self.qual_preds);
+        let saved_eqs = std::mem::take(&mut self.qual_eqs);
         let (ty, bound) = self.ast_sig_ty(t, &mut tvs);
         let preds = std::mem::replace(&mut self.qual_preds, saved);
-        let s = Scheme {
+        let eqs = std::mem::replace(&mut self.qual_eqs, saved_eqs);
+        let mut s = Scheme {
             vars: tvs
                 .drain(n0..)
                 .filter_map(|(_, t)| match t {
@@ -1492,6 +1587,21 @@ impl Tc {
             preds,
             ty,
         };
+        let mut bound = bound;
+        // The equalities of the context are solved for the signature's
+        // variables (FEAT-0141, 14-achc-advanced.md §2.7): `(F a ~ b) =>
+        // a -> b` is `a -> F a`.
+        if !eqs.is_empty() {
+            let sub = self.given_eqs_sub(&eqs, &s.vars);
+            if !sub.is_empty() {
+                s.ty = s.ty.subst(&sub);
+                s.preds = s.preds.iter().map(|p| p.subst(&sub)).collect();
+                s.vars.retain(|v| !sub.iter().any(|(n, _)| n == v));
+                for (_, t) in bound.iter_mut() {
+                    *t = t.subst(&sub);
+                }
+            }
+        }
         (s, bound)
     }
 
@@ -1499,6 +1609,7 @@ impl Tc {
 
     /// Data types, synonyms and foreign imports of all modules.
     pub fn declare_types(&mut self, modules: &[(String, Vec<Decl>)]) {
+        self.declare_families(modules);
         for (m, decls) in modules {
             for d in decls {
                 match d {
@@ -1537,6 +1648,7 @@ impl Tc {
                 }
             }
         }
+        self.declare_family_eqns(modules);
         for (m, decls) in modules {
             for d in decls {
                 if let Decl::KindSig(n, k, sp) = d {
@@ -2399,6 +2511,10 @@ impl Tc {
                     let ws: Vec<Wanted> = self.wanted[wstart..].to_vec();
                     self.improve_at(&ws, self.level);
                 }
+                // Deferred family equalities may be decided now (FEAT-0141).
+                if self.fams.on {
+                    self.retry_fam_eqs();
+                }
                 self.level -= 1;
                 let pending = self.pending_mults.split_off(pstart);
                 // Generalize function bindings; pattern bindings stay
@@ -2423,6 +2539,16 @@ impl Tc {
                             .iter()
                             .any(|(pm, _)| matches!(self.shallow(pm), Ty::Meta(x) if x == *m))
                     });
+                    // The metas of deferred family equalities stay
+                    // monomorphic (FEAT-0141): a use may decide them.
+                    if self.fams.on && !self.fams.eqs.is_empty() {
+                        let blocked = self.fam_eq_metas();
+                        let level = self.level;
+                        for m in &blocked {
+                            self.set_meta_level(*m, level);
+                        }
+                        ms.retain(|m| !blocked.contains(m));
+                    }
                 } else {
                     for r in &rhss {
                         for (_, t, _) in r {
@@ -2514,7 +2640,15 @@ impl Tc {
                 self.level -= 1;
                 self.scoped.truncate(scoped_len);
                 let new = self.wanted.split_off(wstart);
+                if self.fams.on {
+                    self.retry_fam_eqs();
+                }
                 self.solve_sig(new, &s.vars);
+                // Equalities on the signature's rigid variables cannot be
+                // decided later (FEAT-0141).
+                if self.fams.on {
+                    self.report_fam_eqs(Some(&s.vars));
+                }
                 self.givens.truncate(gstart);
                 let (e, full) = wrap_dicts(&dicts, e, s.ty.clone());
                 let tvs = s
@@ -3146,7 +3280,7 @@ impl Tc {
         } else {
             // Do not report the same mistake again for the enclosing
             // expression.
-            let _ = self.unify_raw(expected, &t);
+            self.unify_hint(expected, &t);
         }
         te
     }
@@ -3322,6 +3456,14 @@ impl Tc {
     /// `t` for messages: the dictionary arrows of polymorphic types (their
     /// contexts, FEAT-0155) shown as `C a => τ`.
     pub(crate) fn for_display(&self, t: &Ty) -> Ty {
+        if !self.fams.reps.is_empty() {
+            let t = self.fam_display(t);
+            return self.for_display_in(&t);
+        }
+        self.for_display_in(t)
+    }
+
+    fn for_display_in(&self, t: &Ty) -> Ty {
         match t {
             Ty::Forall(vs, b) => {
                 let (preds, rest) = self.split_dict_arrows(b);
@@ -3676,7 +3818,7 @@ impl Tc {
                         .iter()
                         .any(|q| matches!(q, Stmt::Bind(p, ..) if self.names_eq_con(p)))
                 {
-                    let _ = self.unify_raw(&Ty::list(a.clone()), exp);
+                    self.unify_hint(&Ty::list(a.clone()), exp);
                 }
                 let e = self.list_comp(h, qs, &a, sp);
                 (e, Ty::list(a))
@@ -4359,7 +4501,7 @@ impl Tc {
                     && self.names_eq_con(p)
                 {
                     let mb = Ty::App(Box::new(m.clone()), Box::new(b.clone()));
-                    let _ = self.unify_raw(&mb, exp);
+                    self.unify_hint(&mb, exp);
                 }
                 let (tp, (r, rt)) = self.branch(&[p], *bsp, |tc| {
                     let tp = tc.pat(p, &x);
@@ -5319,9 +5461,17 @@ impl Tc {
     /// other side (the clause's own existential skolems first), and
     /// applications are decomposed. `false` when the sides clash: the
     /// alternative is inaccessible.
+    ///
+    /// A type family is not injective: an equality with an application
+    /// of one that does not reduce gives nothing (§2.7). Decomposing
+    /// `F c ~ F Int` into `c ~ Int` was unsound (a `Char` taken for an
+    /// `Int` when `F Char` and `F Int` are the same type).
     fn given_eq(&mut self, a: &Ty, b: &Ty, con: &str, sp: Span) -> bool {
-        let a = self.refine_norm(a);
-        let b = self.refine_norm(b);
+        let (a, b) = if self.fams.on {
+            (self.norm_fams_or_keep(a), self.norm_fams_or_keep(b))
+        } else {
+            (self.refine_norm(a), self.refine_norm(b))
+        };
         if a == b {
             return true;
         }
@@ -5342,17 +5492,35 @@ impl Tc {
                 let mut vs = Vec::new();
                 t.vars(&mut vs);
                 if vs.contains(v) {
-                    return false;
+                    // `v ~ F v` may hold.
+                    return self.mentions_fam(t);
                 }
                 self.push_refine(v, t, con, sp);
                 true
             }
+            _ if self.fam_app(&a).is_some() || self.fam_app(&b).is_some() => {
+                // A data family is injective.
+                if let (Some((f, xs)), Some((g, ys))) = (self.fam_app(&a), self.fam_app(&b))
+                    && f == g
+                    && self.is_data_fam(&f)
+                {
+                    let mut ok = true;
+                    for (x, y) in xs.iter().zip(&ys) {
+                        ok &= self.given_eq(x, y, con, sp);
+                    }
+                    return ok;
+                }
+                true
+            }
             // Different type constructors clash without decomposing
-            // (`Maybe x ~ [y]` gives no `x ~ y`, as in GHC).
+            // (`Maybe x ~ [y]` gives no `x ~ y`, as in GHC). A family at
+            // the head of an application with more arguments (`F a b`)
+            // is not a constructor.
             (Ty::App(..), Ty::App(..))
                 if matches!(
                     (a.spine().0, b.spine().0),
-                    (Ty::Con(c), Ty::Con(d)) if c != d
+                    (Ty::Con(c), Ty::Con(d))
+                        if c != d && !self.fams.map.contains_key(c) && !self.fams.map.contains_key(d)
                 ) =>
             {
                 false
@@ -5397,7 +5565,7 @@ impl Tc {
     /// and fills in recursive instantiations.
     pub fn finish_group(&self, g: &mut BindGroup) {
         let mut f = Fin {
-            on: !self.clause_refine.is_empty(),
+            on: !self.clause_refine.is_empty() || self.fams.on,
             ..Fin::default()
         };
         self.finish_group_in(g, &mut f);
@@ -5409,7 +5577,110 @@ impl Tc {
         for (v, img) in sigma {
             t = t.subst(&[(v.clone(), img.clone())]);
         }
+        // Family applications reduced (FEAT-0141).
+        if self.fams.on {
+            t = self.norm_fams_or_keep(&t);
+        }
         t
+    }
+
+    /// A reference `name @inst` (`inst` final) to a polymorphic binding
+    /// whose type mentions a family application: its type there when it
+    /// differs from the binding's type instantiated (the type of the
+    /// reference in Core, where the application is `Any`). FEAT-0141,
+    /// 14-achc-advanced.md §2.7.
+    fn fam_ref_ty(&self, name: &str, inst: &[Ty], f: &Fin) -> Option<Ty> {
+        let (d, vs, full) = match f.lets.get(name) {
+            Some((d, vs, ty)) => (*d, vs.clone(), ty.clone()),
+            None => {
+                let s = self.globals.get(name)?;
+                let full = s
+                    .preds
+                    .iter()
+                    .rev()
+                    .fold(s.ty.clone(), |t, p| Ty::fun(p.dict_ty(), t));
+                (0, s.vars.clone(), full)
+            }
+        };
+        if vs.is_empty() || !self.mentions_fam(&self.final_ty(&full)) {
+            return None;
+        }
+        let sub: Vec<(String, Ty)> = vs.into_iter().zip(inst.iter().cloned()).collect();
+        let src = self
+            .fin_ty(&full, &f.sigma[..d.min(f.sigma.len())])
+            .subst(&sub);
+        let tgt = self.fin_ty(&full.subst(&sub), &f.sigma);
+        (src != tgt).then_some(tgt)
+    }
+
+    /// A constructor applied to `nargs` of its fields, at `inst`: when a
+    /// remaining field mentions a family application that reduces there,
+    /// the type of the partial application (the constructor's wrapper has
+    /// the field's type in Core, FEAT-0141).
+    fn fam_con_partial(&self, k: &str, inst: &[Ty], nargs: usize) -> Option<Ty> {
+        let ci = self.cons.get(k)?;
+        if nargs >= ci.fields.len() || !ci.fields[nargs..].iter().any(|t| self.mentions_fam(t)) {
+            return None;
+        }
+        let di = self.datas.get(&ci.data)?;
+        let mut sub: Vec<(String, Ty)> = di
+            .params
+            .iter()
+            .cloned()
+            .zip(inst.iter().cloned())
+            .collect();
+        sub.extend(
+            ci.ex_vars
+                .iter()
+                .cloned()
+                .zip(inst.iter().skip(di.params.len()).cloned()),
+        );
+        let res = Ty::con(
+            &ci.data,
+            inst.iter().take(di.params.len()).cloned().collect(),
+        );
+        let src = Ty::funs(
+            ci.fields[nargs..].iter().map(|t| t.subst(&sub)).collect(),
+            res,
+        );
+        let tgt = self.norm_fams_or_keep(&src);
+        (src != tgt).then_some(tgt)
+    }
+
+    /// The sub-patterns of a constructor pattern `k @inst` whose field type
+    /// mentions a family application that reduces there: matched at the
+    /// reduced type (`Pat::Coerce`, FEAT-0141).
+    fn fam_con_pats(&self, k: &str, inst: &[Ty], ps: &mut [tast::Pat]) {
+        let Some(ci) = self.cons.get(k) else { return };
+        if !ci.fields.iter().any(|t| self.mentions_fam(t)) {
+            return;
+        }
+        let Some(di) = self.datas.get(&ci.data) else {
+            return;
+        };
+        let mut sub: Vec<(String, Ty)> = di
+            .params
+            .iter()
+            .cloned()
+            .zip(inst.iter().cloned())
+            .collect();
+        sub.extend(
+            ci.ex_vars
+                .iter()
+                .cloned()
+                .zip(inst.iter().skip(di.params.len()).cloned()),
+        );
+        for (fty, p) in ci.fields.iter().zip(ps.iter_mut()) {
+            if !self.mentions_fam(fty) {
+                continue;
+            }
+            let src = fty.subst(&sub);
+            let tgt = self.norm_fams_or_keep(&src);
+            if src != tgt {
+                let q = std::mem::replace(p, tast::Pat::Wild(Ty::Con(unit_tc())));
+                *p = tast::Pat::Coerce(tgt, Box::new(q), 0);
+            }
+        }
     }
 
     /// Records a binder of the final pass (only in programs with GADT
@@ -5442,6 +5713,26 @@ impl Tc {
         let src = self.fin_ty(&t, &f.sigma[..*d]);
         let tgt = self.fin_ty(&t, &f.sigma);
         (src != tgt).then_some(tgt)
+    }
+
+    /// A constructor applied to some of its fields (`e` is the
+    /// application, finished): cast to its type when a remaining field
+    /// reduces ([`Tc::fam_con_partial`]). A saturated application needs
+    /// nothing: the desugarer casts the arguments of such fields.
+    fn fam_con_app(&self, e: &mut tast::Expr) {
+        let mut head = &*e;
+        let mut nargs = 0;
+        while let tast::Expr::App(a, _) = head {
+            head = a;
+            nargs += 1;
+        }
+        let tast::Expr::Con(k, inst) = head else {
+            return;
+        };
+        if let Some(t) = self.fam_con_partial(k, inst, nargs) {
+            let x = std::mem::replace(e, tast::Expr::Lit(tast::Lit::Int(0)));
+            *e = tast::Expr::Coerce(Box::new(x), t);
+        }
     }
 
     fn finish_expr(&self, e: &mut tast::Expr, f: &mut Fin) {
@@ -5552,7 +5843,13 @@ impl Tc {
                     for t in inst.iter_mut() {
                         *t = self.fin_ty(t, &f.sigma);
                     }
-                    if let Some(t) = self.fin_let_ref(n, inst, f) {
+                    let t = if self.fams.on {
+                        self.fam_ref_ty(n, inst, f)
+                            .or_else(|| self.fin_let_ref(n, inst, f))
+                    } else {
+                        self.fin_let_ref(n, inst, f)
+                    };
+                    if let Some(t) = t {
                         *e = tast::Expr::Coerce(Box::new(e.clone()), t);
                     }
                 }
@@ -5561,11 +5858,17 @@ impl Tc {
                 for t in inst.iter_mut() {
                     *t = self.fin_ty(t, &f.sigma);
                 }
+                if self.fams.on {
+                    self.fam_con_app(e);
+                }
             }
             tast::Expr::Lit(_) => {}
             tast::Expr::App(a, b) => {
                 self.finish_expr(a, f);
                 self.finish_expr(b, f);
+                if self.fams.on {
+                    self.fam_con_app(e);
+                }
             }
             tast::Expr::Coerce(x, t) | tast::Expr::Mark(_, x, t) => {
                 *t = self.fin_ty(t, &f.sigma);
@@ -5676,12 +5979,15 @@ impl Tc {
                 *t = self.fin_ty(t, &f.sigma)
             }
             tast::Pat::Wild(t) | tast::Pat::Lit(_, t) => *t = self.fin_ty(t, &f.sigma),
-            tast::Pat::Con(_, inst, ps) => {
+            tast::Pat::Con(k, inst, ps) => {
                 for t in inst.iter_mut() {
                     *t = self.fin_ty(t, &f.sigma);
                 }
                 for q in ps.iter_mut() {
                     self.finish_pat(q, f, own, base);
+                }
+                if self.fams.on {
+                    self.fam_con_pats(k, inst, ps);
                 }
             }
             tast::Pat::As(x, t, q) => {

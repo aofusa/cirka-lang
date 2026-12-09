@@ -726,10 +726,26 @@ impl Parser {
             Tok::Kw(Kw::Data) | Tok::Kw(Kw::Newtype) => {
                 let newtype = self.at_kw(Kw::Newtype);
                 self.bump();
+                // TypeFamilies (FEAT-0141): `data family`, `data instance`.
+                if !newtype && self.at_family() {
+                    self.bump();
+                    return Ok(vec![Decl::Family(self.family_head(true, start)?)]);
+                }
+                if self.eat_kw(Kw::Instance) {
+                    return Ok(vec![Decl::DataInst(self.data_inst(newtype, start)?)]);
+                }
                 Ok(vec![Decl::Data(self.data_decl(newtype, start)?)])
             }
             Tok::Kw(Kw::Type) => {
                 self.bump();
+                // TypeFamilies (FEAT-0141): `type family`, `type instance`.
+                if self.at_family() {
+                    self.bump();
+                    return Ok(vec![Decl::Family(self.type_family(start)?)]);
+                }
+                if self.eat_kw(Kw::Instance) {
+                    return Ok(vec![Decl::TyInst(self.tyfam_eqn()?)]);
+                }
                 let name = self.conid()?;
                 if self.eat(&Tok::DColon) {
                     // StandaloneKindSignatures: `type T :: k`.
@@ -803,7 +819,10 @@ impl Parser {
                     }
                 }
                 let decls = if self.eat_kw(Kw::Where) {
-                    self.decls_block()
+                    self.block(|p| p.class_item())
+                        .into_iter()
+                        .flatten()
+                        .collect()
                 } else {
                     Vec::new()
                 };
@@ -825,7 +844,10 @@ impl Parser {
                     return self.expected("a class name");
                 };
                 let decls = if self.eat_kw(Kw::Where) {
-                    self.decls_block()
+                    self.block(|p| p.instance_item())
+                        .into_iter()
+                        .flatten()
+                        .collect()
                 } else {
                     Vec::new()
                 };
@@ -1164,6 +1186,20 @@ impl Parser {
                 }
             }
         }
+        self.data_body(newtype, context, name, params, param_kinds, start)
+    }
+
+    /// The part of a data declaration after its head: the kind, the
+    /// constructors and `deriving`.
+    fn data_body(
+        &mut self,
+        newtype: bool,
+        context: Vec<Constraint>,
+        name: Ident,
+        params: Vec<Ident>,
+        param_kinds: Vec<Option<KindSig>>,
+        start: Span,
+    ) -> PResult<DataDecl> {
         // `data T :: Type -> Type where` (a kind after the head).
         let kind_sig = if self.eat(&Tok::DColon) {
             Some(self.kind_sig()?)
@@ -1228,6 +1264,129 @@ impl Parser {
             kind_sig,
             gadt_syntax,
         })
+    }
+
+    /// At the contextual keyword `family` (after `type` or `data`).
+    fn at_family(&self) -> bool {
+        matches!(self.cur(), Tok::VarId(None, ref s) if s == "family")
+    }
+
+    /// The head of a family after `type family` / `data family` (or of an
+    /// associated family): `F a (b :: k) [:: k]`.
+    fn family_head(&mut self, data: bool, start: Span) -> PResult<FamilyDecl> {
+        let name = self.conid()?;
+        let (params, param_kinds) = self.tyvars_kinded().into_iter().unzip();
+        let kind_sig = if self.eat(&Tok::DColon) {
+            Some(self.kind_sig()?)
+        } else {
+            None
+        };
+        Ok(FamilyDecl {
+            data,
+            name,
+            params,
+            param_kinds,
+            kind_sig,
+            closed: None,
+            span: start.to(self.prev_span()),
+        })
+    }
+
+    /// A type family after `type family`: open, or closed with `where` and
+    /// its equations.
+    fn type_family(&mut self, start: Span) -> PResult<FamilyDecl> {
+        let mut f = self.family_head(false, start)?;
+        if self.eat_kw(Kw::Where) {
+            f.closed = Some(self.block(|p| p.tyfam_eqn()));
+            f.span = start.to(self.prev_span());
+        }
+        Ok(f)
+    }
+
+    /// An equation of a type family: `F t1 .. tn = s`.
+    fn tyfam_eqn(&mut self) -> PResult<TyFamEqn> {
+        let start = self.span();
+        let lhs = self.btype()?;
+        let (h, args) = flatten_tyapp(&lhs);
+        let TypeKind::Con(family) = &h.kind else {
+            return self.expected("a type family name");
+        };
+        let family = family.clone();
+        let args = args.into_iter().cloned().collect();
+        self.expect(&Tok::Equals)?;
+        let rhs = self.ty()?;
+        Ok(TyFamEqn {
+            family,
+            args,
+            rhs,
+            span: start.to(self.prev_span()),
+        })
+    }
+
+    /// A data instance after `data instance` / `newtype instance` (or
+    /// `data` / `newtype` in an instance body): `D t1 .. tn = cons`.
+    fn data_inst(&mut self, newtype: bool, start: Span) -> PResult<DataInstDecl> {
+        let (context, head) = self.context_and_head()?;
+        let (h, args) = flatten_tyapp(&head);
+        let TypeKind::Con(c) = &h.kind else {
+            return self.expected("a data family name");
+        };
+        let family = c.clone();
+        let args = args.into_iter().cloned().collect();
+        let name = Ident {
+            name: c.name.clone(),
+            span: c.span,
+        };
+        let data = self.data_body(newtype, context, name, Vec::new(), Vec::new(), start)?;
+        Ok(DataInstDecl { family, args, data })
+    }
+
+    /// An item of a class body: an associated family (`type F a :: k`,
+    /// `data D a`, also with `family`), an associated type default
+    /// (`type F a = s`, also `type instance`), or a declaration.
+    fn class_item(&mut self) -> PResult<Vec<Decl>> {
+        let start = self.span();
+        if self.eat_kw(Kw::Data) {
+            if self.at_family() {
+                self.bump();
+            }
+            return Ok(vec![Decl::Family(self.family_head(true, start)?)]);
+        }
+        if !self.at_kw(Kw::Type) {
+            return self.decl();
+        }
+        self.bump();
+        if self.eat_kw(Kw::Instance) {
+            return Ok(vec![Decl::TyInst(self.tyfam_eqn()?)]);
+        }
+        if self.at_family() {
+            self.bump();
+            return Ok(vec![Decl::Family(self.family_head(false, start)?)]);
+        }
+        // `type F a = s` is a default, `type F a [:: k]` a family.
+        if let Some(e) = self.attempt(|p| p.tyfam_eqn()) {
+            return Ok(vec![Decl::TyInst(e)]);
+        }
+        Ok(vec![Decl::Family(self.family_head(false, start)?)])
+    }
+
+    /// An item of an instance body: an associated type instance
+    /// (`type F t = s`, also `type instance`), an associated data instance
+    /// (`data D t = ..`, `newtype D t = ..`, also with `instance`), or a
+    /// declaration.
+    fn instance_item(&mut self) -> PResult<Vec<Decl>> {
+        let start = self.span();
+        if self.eat_kw(Kw::Type) {
+            self.eat_kw(Kw::Instance);
+            return Ok(vec![Decl::TyInst(self.tyfam_eqn()?)]);
+        }
+        if self.at_kw(Kw::Data) || self.at_kw(Kw::Newtype) {
+            let newtype = self.at_kw(Kw::Newtype);
+            self.bump();
+            self.eat_kw(Kw::Instance);
+            return Ok(vec![Decl::DataInst(self.data_inst(newtype, start)?)]);
+        }
+        self.decl()
     }
 
     /// A strictness annotation of a constructor field: `!` (strict), `~`
@@ -1586,6 +1745,20 @@ impl Parser {
 
     /// `[context =>] head` for class, instance and data declarations.
     fn context_and_head(&mut self) -> PResult<(Vec<Constraint>, Type)> {
+        // A context with an equality `a ~ b` (FEAT-0141).
+        if self.sig_ctx_has_tilde()
+            && let Some(t) = self.attempt(|p| {
+                let t = p.ctx_type()?;
+                if !p.eat(&Tok::FatArrow) {
+                    return Err(());
+                }
+                Ok(t)
+            })
+        {
+            let ctx = self.constraints_of(&t)?;
+            let head = self.btype()?;
+            return Ok((ctx, head));
+        }
         let t = self.btype()?;
         if self.eat(&Tok::FatArrow) {
             let ctx = self.constraints_of(&t)?;

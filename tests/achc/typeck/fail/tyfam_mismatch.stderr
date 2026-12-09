@@ -1,0 +1,18 @@
+error[E0601]: couldn't match expected type `Int` with actual type `F Int`
+  --> tests/achc/typeck/fail/tyfam_mismatch.hs:14:9
+   |
+14 | bad x = x
+   |         ^
+   = note: `F Int` is `Bool`
+error[E0601]: couldn't match type `F a` with `a`
+  --> tests/achc/typeck/fail/tyfam_mismatch.hs:17:11
+   |
+17 | stuck x = x
+   |           ^
+   = note: the type family application `F a` does not reduce
+error[E0601]: couldn't match type `G b` with `b`
+  --> tests/achc/typeck/fail/tyfam_mismatch.hs:21:12
+   |
+21 | closed x = x
+   |            ^
+   = note: the type family application `G b` does not reduce

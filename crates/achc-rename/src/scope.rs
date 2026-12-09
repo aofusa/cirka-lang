@@ -37,6 +37,18 @@ pub struct Ent {
     pub module: String,
     pub name: String,
     pub parent: Option<String>,
+    /// The module of the parent when it is not `module`: the family of a
+    /// data instance declared in another module (FEAT-0141).
+    pub parent_module: Option<String>,
+}
+
+impl Ent {
+    /// The parent's module and name.
+    pub fn parent_key(&self) -> Option<(String, String)> {
+        let p = self.parent.as_ref()?;
+        let m = self.parent_module.as_ref().unwrap_or(&self.module);
+        Some((m.clone(), p.clone()))
+    }
 }
 
 /// Names in scope: `(namespace, qualifier, name)` to entities.
@@ -53,6 +65,17 @@ impl Scope {
             .or_default();
         if !v.contains(&e) {
             v.push(e);
+        }
+    }
+
+    /// Replaces the entity `old` by `new` wherever it is in scope.
+    pub fn replace(&mut self, old: &Ent, new: &Ent) {
+        for v in self.map.values_mut() {
+            for e in v.iter_mut() {
+                if e == old {
+                    *e = new.clone();
+                }
+            }
         }
     }
 
@@ -92,7 +115,10 @@ impl Exports {
     pub fn children(&self, parent: &Ent) -> Vec<Ent> {
         self.ents
             .iter()
-            .filter(|e| e.parent.as_deref() == Some(&parent.name) && e.module == parent.module)
+            .filter(|e| {
+                e.parent_key()
+                    .is_some_and(|(m, p)| p == parent.name && m == parent.module)
+            })
             .cloned()
             .collect()
     }

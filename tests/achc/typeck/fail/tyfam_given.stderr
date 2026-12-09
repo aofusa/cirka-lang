@@ -1,0 +1,18 @@
+error[E0624]: the given equality `F a ~ Bool` is not supported yet
+ --> tests/achc/typeck/fail/tyfam_given.hs:9:14
+  |
+9 | needsVar :: (F a ~ Bool) => a -> F a
+  |              ^^^^^^^^^^
+  = note: a given equality must have a type variable of the signature (or of the instance) on one side
+  = help: write the type of the other side in place of the variable
+error[E0601]: couldn't match type `F a` with `Bool`
+  --> tests/achc/typeck/fail/tyfam_given.hs:10:14
+   |
+10 | needsVar _ = True
+   |              ^^^^
+   = note: the type family application `F a` does not reduce
+error[E0601]: couldn't match expected type `Bool` with actual type `Int`
+  --> tests/achc/typeck/fail/tyfam_given.hs:16:11
+   |
+16 | wrong x = x
+   |           ^

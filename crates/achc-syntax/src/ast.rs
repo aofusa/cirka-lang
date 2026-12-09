@@ -113,6 +113,15 @@ pub enum Decl {
     Instance(InstDecl),
     Default(Vec<Type>, Span),
     Foreign(ForeignDecl),
+    /// A type or data family (TypeFamilies, FEAT-0141), also an associated
+    /// one in a class body.
+    Family(FamilyDecl),
+    /// An equation of a type family: a `type instance`, an associated type
+    /// instance (an instance body) or default (a class body).
+    TyInst(TyFamEqn),
+    /// A `data instance` / `newtype instance`, also an associated one in
+    /// an instance body.
+    DataInst(DataInstDecl),
 }
 
 impl Decl {
@@ -129,6 +138,9 @@ impl Decl {
             Decl::Class(c) => c.span,
             Decl::Instance(i) => i.span,
             Decl::Foreign(f) => f.span,
+            Decl::Family(f) => f.span,
+            Decl::TyInst(e) => e.span,
+            Decl::DataInst(d) => d.data.span,
         }
     }
 }
@@ -170,6 +182,43 @@ impl DataDecl {
         }
         out
     }
+}
+
+/// A type or data family: `type family F a b :: k [where eqs]`,
+/// `data family D a :: k`, or an associated `type F a :: k` / `data D a`
+/// in a class body (FEAT-0141).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FamilyDecl {
+    /// A data family.
+    pub data: bool,
+    pub name: Ident,
+    pub params: Vec<Ident>,
+    pub param_kinds: Vec<Option<KindSig>>,
+    /// The result kind (`:: k`).
+    pub kind_sig: Option<KindSig>,
+    /// The equations of a closed type family, in order.
+    pub closed: Option<Vec<TyFamEqn>>,
+    pub span: Span,
+}
+
+/// An equation `F t1 .. tn = s` of a type family.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TyFamEqn {
+    pub family: QName,
+    pub args: Vec<Type>,
+    pub rhs: Type,
+    pub span: Span,
+}
+
+/// `data instance D t1 .. tn = cons` (or `newtype instance`): `data` is
+/// the declaration of the instance's representation type; its name is the
+/// family's, and its parameters are empty (the instance's type variables
+/// are those of `args`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DataInstDecl {
+    pub family: QName,
+    pub args: Vec<Type>,
+    pub data: DataDecl,
 }
 
 /// A type variable binder `v` or `(v :: k)`.

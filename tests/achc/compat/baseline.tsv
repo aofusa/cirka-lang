@@ -248,8 +248,8 @@ ghc/typecheck/T17104	extension
 ghc/typecheck/T20768	extension
 ghc/typecheck/T22510	extension
 ghc/typecheck/T2722	module
-ghc/typecheck/T3500a	extension
-ghc/typecheck/T3500b	extension
+ghc/typecheck/T3500a	pass
+ghc/typecheck/T3500b	pass
 ghc/typecheck/T3731-short	extension
 ghc/typecheck/T4809	module
 ghc/typecheck/T5573a	extension

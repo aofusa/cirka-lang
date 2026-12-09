@@ -1,0 +1,8 @@
+error[E0621]: couldn't match expected type `Int` with actual type `c`
+  --> tests/achc/typeck/fail/tyfam_gadt_index.hs:16:17
+   |
+16 | bad (MkG v _) = v + 1
+   |      ------- `c` is bound by this pattern of the constructor `MkG`
+   |                 ^
+   = note: `c` is an existential type variable: a type of a field that only its constructor knows
+   = note: an existential type is only known inside the alternative that matches its constructor

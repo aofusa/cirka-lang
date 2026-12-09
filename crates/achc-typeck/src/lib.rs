@@ -12,6 +12,7 @@
 mod classes;
 mod deriving;
 mod externs;
+mod families;
 pub mod infer;
 mod linear;
 mod raii;
@@ -85,11 +86,13 @@ pub fn typecheck_in(
             .collect();
         tc.sources = Some((sm.clone(), mods));
     }
-    let modules: Vec<(String, Vec<Decl>)> = p
+    let mut modules: Vec<(String, Vec<Decl>)> = p
         .modules
         .iter()
         .map(|m| (m.name.clone(), m.ast.decls.clone()))
         .collect();
+    // Data instances become their representation types (FEAT-0141).
+    tc.lower_data_instances(&mut modules);
     tc.has_ltype = modules.iter().any(|(_, ds)| ds.iter().any(mentions_ltype));
     tc.declare_types(&modules);
     let mut binds = tc.field_selectors();
@@ -132,6 +135,7 @@ pub fn typecheck_in(
         Some(name)
     });
     tc.solve_top();
+    tc.export_families();
     if tc.errors.is_empty() {
         let files = p.modules.iter().map(|m| (m.name.clone(), m.file)).collect();
         let (errs, plan) = linear::check(&mut tc, &modules, &files);

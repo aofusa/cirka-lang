@@ -107,6 +107,12 @@ pub fn ty(t: &Type) -> String {
     }
 }
 
+/// An equation of a type family: `(F (args) rhs)`.
+fn tyfam_eqn(e: &TyFamEqn) -> String {
+    let args: Vec<String> = e.args.iter().map(ty).collect();
+    format!("({} ({}) {})", e.family.text(), args.join(" "), ty(&e.rhs))
+}
+
 pub fn kind(k: &KindSig) -> String {
     match k {
         KindSig::Star => "*".into(),
@@ -394,6 +400,51 @@ impl P {
                     f.name.name,
                     ty(&f.ty)
                 ));
+            }
+            Decl::Family(f) => {
+                let ps: Vec<String> = f
+                    .params
+                    .iter()
+                    .zip(&f.param_kinds)
+                    .map(|(p, k)| match k {
+                        Some(k) => format!("({} {})", p.name, kind(k)),
+                        None => p.name.clone(),
+                    })
+                    .collect();
+                let ksig = match &f.kind_sig {
+                    Some(k) => format!(" (kind {})", kind(k)),
+                    None => String::new(),
+                };
+                let kw = if f.data { "data-family" } else { "type-family" };
+                match &f.closed {
+                    None => self.line(&format!("({kw} {} ({}){ksig})", f.name.name, ps.join(" "))),
+                    Some(eqs) => {
+                        self.line(&format!(
+                            "({kw} {} ({}){ksig} where",
+                            f.name.name,
+                            ps.join(" ")
+                        ));
+                        self.depth += 1;
+                        for e in eqs {
+                            self.line(&tyfam_eqn(e));
+                        }
+                        self.depth -= 1;
+                        self.line(")");
+                    }
+                }
+            }
+            Decl::TyInst(e) => self.line(&format!("(type-instance {})", tyfam_eqn(e))),
+            Decl::DataInst(d) => {
+                let args: Vec<String> = d.args.iter().map(ty).collect();
+                self.line(&format!(
+                    "(data-instance {} ({})",
+                    d.family.text(),
+                    args.join(" ")
+                ));
+                self.depth += 1;
+                self.decl(&Decl::Data(d.data.clone()));
+                self.depth -= 1;
+                self.line(")");
             }
         }
     }

@@ -124,6 +124,7 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "ExplicitForAll",
     "FunctionalDependencies",
     "UndecidableInstances",
+    "TypeFamilies",
     "CirkaOwnership",
     "CirkaUnique",
     "CirkaDrop",

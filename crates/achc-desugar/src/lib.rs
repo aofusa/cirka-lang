@@ -113,6 +113,9 @@ struct Ds {
     /// The existential type variables of constructors and their pattern
     /// skolems (FEAT-0140): `Any` in Core.
     any_vars: HashSet<String>,
+    /// The type and data families and their arities (FEAT-0141): their
+    /// applications are `Any`.
+    families: HashMap<String, usize>,
     /// Clauses of the match being compiled that produced code.
     reached: Vec<bool>,
     errors: Vec<Diagnostic>,
@@ -221,6 +224,7 @@ impl Ds {
                 .flat_map(|k| k.exists.iter().map(|x| x.0.clone()))
                 .chain(p.any_vars.iter().cloned())
                 .collect(),
+            families: p.families.clone(),
             reached: Vec::new(),
             errors: Vec::new(),
             warnings: Vec::new(),
@@ -357,6 +361,13 @@ impl Ds {
             }
             Ty::Con(_) | Ty::App(..) => {
                 let (h, args) = t.spine();
+                // A family application (FEAT-0141, 14-achc-advanced.md
+                // §2.7): one that reduces was reduced by the type checker.
+                if let Ty::Con(n) = h
+                    && self.families.get(n).is_some_and(|&a| args.len() >= a)
+                {
+                    return c::Type::Any;
+                }
                 let args: Vec<c::Type> = args.iter().map(|a| self.ty(a)).collect();
                 match h {
                     Ty::Con(n) if *n == prim("->") && args.len() == 2 => {
@@ -835,7 +846,7 @@ impl Ds {
 
     fn con_app(&mut self, k: &str, inst: &[Ty], mut args: Vec<c::Expr>) -> c::Expr {
         let meta = self.con(k);
-        if !meta.exists.is_empty() {
+        if !meta.exists.is_empty() || meta.fields.iter().any(|f| self.mentions_family(f)) {
             return self.existential_con_app(k, &meta, inst, args);
         }
         let n = meta.fields.len();
@@ -897,7 +908,8 @@ impl Ds {
             .map(|(a, f)| {
                 let mut vs = Vec::new();
                 f.vars(&mut vs);
-                if vs.iter().any(|v| meta.exists.contains(v)) {
+                // A field that mentions a family is `Any` (FEAT-0141).
+                if vs.iter().any(|v| meta.exists.contains(v)) || self.mentions_family(f) {
                     let ft = self.ty(&f.subst(&sub));
                     c::Expr::Cast(Box::new(a), ft)
                 } else {
@@ -909,6 +921,19 @@ impl Ds {
         lams.into_iter()
             .rev()
             .fold(body, |b, x| c::Expr::Lam(x, Box::new(b)))
+    }
+
+    /// Whether `t` mentions a family application (FEAT-0141).
+    fn mentions_family(&self, t: &Ty) -> bool {
+        if self.families.is_empty() {
+            return false;
+        }
+        match t {
+            Ty::Con(n) => self.families.contains_key(n),
+            Ty::App(a, b) | Ty::Fun(a, b) => self.mentions_family(a) || self.mentions_family(b),
+            Ty::Forall(_, b) => self.mentions_family(b),
+            Ty::Var(_) | Ty::Meta(_) => false,
+        }
     }
 
     fn data_subst(&self, data: &str, inst: &[Ty]) -> Vec<(String, Ty)> {

@@ -181,6 +181,7 @@ impl Renamer {
             module: self.module.clone(),
             name: name.to_string(),
             parent: parent.map(str::to_string),
+            parent_module: None,
         }
     }
 
@@ -248,15 +249,65 @@ impl Renamer {
                     let e = self.ent(Kind::Type, &n.name, None);
                     add(self, &mut out, e, n.span);
                 }
+                Decl::Family(f) => {
+                    let e = self.ent(Kind::Type, &f.name.name, None);
+                    add(self, &mut out, e, f.name.span);
+                }
+                Decl::DataInst(di) => {
+                    // The constructors of a data instance are children of
+                    // the family (`D(..)`).
+                    let parent = di.family.name.clone();
+                    for c in &di.data.cons {
+                        let e = self.ent(Kind::Con, &c.name.name, Some(&parent));
+                        add(self, &mut out, e, c.name.span);
+                        if let ConFields::Record(fs) = &c.fields {
+                            for (ns, _, _) in fs {
+                                for n in ns {
+                                    let e = self.ent(Kind::Field, &n.name, Some(&parent));
+                                    add(self, &mut out, e, n.span);
+                                }
+                            }
+                        }
+                    }
+                }
+                Decl::Instance(i) => {
+                    // Associated data instances declare constructors too.
+                    for d in &i.decls {
+                        if let Decl::DataInst(di) = d {
+                            let parent = di.family.name.clone();
+                            for c in &di.data.cons {
+                                let e = self.ent(Kind::Con, &c.name.name, Some(&parent));
+                                add(self, &mut out, e, c.name.span);
+                                if let ConFields::Record(fs) = &c.fields {
+                                    for (ns, _, _) in fs {
+                                        for n in ns {
+                                            let e = self.ent(Kind::Field, &n.name, Some(&parent));
+                                            add(self, &mut out, e, n.span);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 Decl::Class(c) => {
                     let e = self.ent(Kind::Class, &c.name.name, None);
                     add(self, &mut out, e, c.name.span);
                     for d in &c.decls {
-                        if let Decl::TypeSig(ns, _, _) = d {
-                            for n in ns {
-                                let e = self.ent(Kind::Method, &n.name, Some(&c.name.name));
-                                add(self, &mut out, e, n.span);
+                        match d {
+                            Decl::TypeSig(ns, _, _) => {
+                                for n in ns {
+                                    let e = self.ent(Kind::Method, &n.name, Some(&c.name.name));
+                                    add(self, &mut out, e, n.span);
+                                }
                             }
+                            // An associated family is a type of the module
+                            // and a part of the class (`C(..)`).
+                            Decl::Family(f) => {
+                                let e = self.ent(Kind::Type, &f.name.name, Some(&c.name.name));
+                                add(self, &mut out, e, f.name.span);
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -418,6 +469,71 @@ impl Renamer {
         Exports { ents: out }
     }
 
+    /// The constructors and fields of a data instance of a family of
+    /// another module are children of that family (`D(..)` exports and
+    /// imports them, FEAT-0141). Their family is known only once the
+    /// imports are in scope.
+    fn data_instance_parents(&mut self, decls: &[Decl], locals: &mut [Ent]) {
+        let mut insts: Vec<&DataInstDecl> = Vec::new();
+        for d in decls {
+            match d {
+                Decl::DataInst(di) => insts.push(di),
+                Decl::Instance(i) => {
+                    for x in &i.decls {
+                        if let Decl::DataInst(di) = x {
+                            insts.push(di);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for di in insts {
+            let q = &di.family;
+            let es = self
+                .scope
+                .lookup(Ns::Type, q.qual.as_deref(), &q.name)
+                .to_vec();
+            // An unknown or ambiguous family is reported with the instance.
+            let [fam] = es.as_slice() else { continue };
+            if fam.module == self.module {
+                continue;
+            }
+            let mut names: Vec<&str> = Vec::new();
+            for c in &di.data.cons {
+                names.push(&c.name.name);
+                if let ConFields::Record(fs) = &c.fields {
+                    for (ns, _, _) in fs {
+                        names.extend(ns.iter().map(|n| n.name.as_str()));
+                    }
+                }
+            }
+            for e in locals.iter_mut() {
+                if !matches!(e.kind, Kind::Con | Kind::Field)
+                    || e.parent.as_deref() != Some(q.name.as_str())
+                    || !names.contains(&e.name.as_str())
+                {
+                    continue;
+                }
+                let new = Ent {
+                    parent: Some(fam.name.clone()),
+                    parent_module: Some(fam.module.clone()),
+                    ..e.clone()
+                };
+                self.scope.replace(e, &new);
+                if let Some(k) = e.parent_key()
+                    && let Some(v) = self.children.get_mut(&k)
+                {
+                    v.retain(|x| x != &*e);
+                }
+                if let Some(k) = new.parent_key() {
+                    self.children.entry(k).or_default().push(new.clone());
+                }
+                *e = new;
+            }
+        }
+    }
+
     fn lookup_ent(&mut self, ns: Ns, q: &QName) -> Option<Ent> {
         let es = self.scope.lookup(ns, q.qual.as_deref(), &q.name).to_vec();
         match es.len() {
@@ -460,13 +576,10 @@ impl Renamer {
         // Locals never leave their module: numbering per module keeps the
         // dumps stable.
         self.counter = 0;
-        let locals = self.local_ents(&m.decls);
+        let mut locals = self.local_ents(&m.decls);
         for e in &locals {
-            if let Some(p) = &e.parent {
-                self.children
-                    .entry((e.module.clone(), p.clone()))
-                    .or_default()
-                    .push(e.clone());
+            if let Some(k) = e.parent_key() {
+                self.children.entry(k).or_default().push(e.clone());
             }
             self.scope.add(None, e.clone());
             self.scope.add(Some(name.to_string()), e.clone());
@@ -481,6 +594,7 @@ impl Renamer {
                 self.scope.add(Some(q.clone()), e);
             }
         }
+        self.data_instance_parents(&m.decls, &mut locals);
         // Top-level fixity declarations.
         for d in &m.decls {
             if let Decl::Fixity(assoc, prec, ops, _) = d {
@@ -678,6 +792,24 @@ impl Renamer {
             }
             Decl::TypeSyn(n, ps, t, sp) => Decl::TypeSyn(n.clone(), ps.clone(), self.ty(t), *sp),
             Decl::KindSig(..) => d.clone(),
+            Decl::Family(f) => {
+                let mut f = f.clone();
+                if let Some(eqs) = &mut f.closed {
+                    for e in eqs.iter_mut() {
+                        *e = self.tyfam_eqn(e);
+                    }
+                }
+                Decl::Family(f)
+            }
+            Decl::TyInst(e) => Decl::TyInst(self.tyfam_eqn(e)),
+            Decl::DataInst(di) => {
+                let family = self.resolve_type(&di.family);
+                let args = di.args.iter().map(|t| self.ty(t)).collect();
+                let Decl::Data(data) = self.top_decl(&Decl::Data(di.data.clone())) else {
+                    unreachable!("a data declaration renames to one")
+                };
+                Decl::DataInst(DataInstDecl { family, args, data })
+            }
             Decl::Class(c) => {
                 let context = c.context.iter().map(|x| self.constraint(x)).collect();
                 let decls = c.decls.iter().map(|d| self.top_decl(d)).collect();
@@ -742,6 +874,7 @@ impl Renamer {
                             d.span(),
                             "type signatures are not allowed in instance declarations",
                         )),
+                        Decl::TyInst(..) | Decl::DataInst(..) => decls.push(self.top_decl(d)),
                         other => decls.push(other.clone()),
                     }
                 }
@@ -1274,6 +1407,16 @@ impl Renamer {
     }
 
     // ---- types ----
+
+    /// An equation of a type family: its family and types resolved.
+    fn tyfam_eqn(&mut self, e: &TyFamEqn) -> TyFamEqn {
+        TyFamEqn {
+            family: self.resolve_type(&e.family),
+            args: e.args.iter().map(|t| self.ty(t)).collect(),
+            rhs: self.ty(&e.rhs),
+            span: e.span,
+        }
+    }
 
     fn constraint(&mut self, c: &Constraint) -> Constraint {
         Constraint {

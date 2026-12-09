@@ -68,6 +68,7 @@ Cirka モードのモジュールは常に `strict`。
 `ConstraintKinds`, `RankNTypes` (完全), `GHC.TypeLits` 互換の型レベル `Nat` / `Symbol` (FEAT-0140〜0144)。H6 以降の依存型・検証・効果の拡張は同書 §3, §4。
 このうち `GADTs`・`GADTSyntax`・`ExistentialQuantification`・`ExplicitForAll` は FEAT-0140 で対応した (同書 §2.1)。
 `FunctionalDependencies` と多引数クラスのスーパークラス、`forall` 型の α 同値は FEAT-0143 で対応した (同書 §2.3)。
+`TypeFamilies` (open / closed / 関連型族、データ族、型シグネチャ・インスタンスの文脈の `~`) は FEAT-0141 で対応した (同書 §2.7)。
 `UndecidableInstances` は受け付けるが、被覆条件はいつも緩い条件で、解決の深さを 200 段に限る。
 
 サポートしない拡張を使うと、エラー `E0001 unsupported extension` を出す(黙って無視しない)。
@@ -337,9 +338,10 @@ Haskell としてはコメントなので、`.hs` に書いても意味は変わ
 | 例外と後始末 | `catch` のないプログラムは例外でその場で終える (中止の様式、ADR-125) ので、`.chs` の `Release` は走らない。スレッドで捕まらなかった例外 (`ExitCode` を含む) はプロセスを終える (ADR-127。GHC はそのスレッドだけを終える) |
 | `exitWith` のシグナルによる終了 | `ExitFailure n` の -127〜-1 は GHC と同じくシグナル -n で終わるが、glibc が使うシグナル 32 は終わらずに 255 (GHC は 32 で終わる)。どのシグナルで終わるかは 05-runtime.md §7 の表で決める (BUG-0050) |
 | Template Haskell / GHCi | 非対応 |
-| GADTs・存在型 | 対応 (FEAT-0140、[14-achc-advanced.md](14-achc-advanced.md) §2.1)。GADT の照合には型シグネチャが要る (含意制約を遅延しないので、GHC が受け付ける一部のプログラムが E0620 になる)。パターンガード・遅延パターン・パターン束縛の中では使えない。`~` は構築子の文脈だけ。高階の種の存在型の変数と、vanilla でない構築子のレコードは非対応。網羅性の検査は列をまたぐ精密化を使わない。パターンの型注釈が型変数を束縛するのは、存在型・GADT の構築子を照合する節だけ (ほかの節では従来どおり束縛しない)。これらの解消は FEAT-0146 |
+| GADTs・存在型 | 対応 (FEAT-0140、[14-achc-advanced.md](14-achc-advanced.md) §2.1)。GADT の照合には型シグネチャが要る (含意制約を遅延しないので、GHC が受け付ける一部のプログラムが E0620 になる)。パターンガード・遅延パターン・パターン束縛の中では使えない。`~` は構築子・型シグネチャ・インスタンスの文脈 (後の 2 つは FEAT-0141)。高階の種の存在型の変数と、vanilla でない構築子のレコードは非対応。網羅性の検査は列をまたぐ精密化を使わない。パターンの型注釈が型変数を束縛するのは、存在型・GADT の構築子を照合する節だけ (ほかの節では従来どおり束縛しない)。これらの解消は FEAT-0146 |
 | 関数従属 | 対応 (FEAT-0143、[14-achc-advanced.md](14-achc-advanced.md) §2.3)。被覆条件は `UndecidableInstances` がなくても緩い条件で、GHC が拒むインスタンスの一部を受け付ける。インスタンスによる解決は 200 段まで (GHC の `-freduction-depth` の既定と同じで、変えられない)。解決が同じ制約に戻るインスタンス (GHC の再帰的な辞書) は E0627 (FEAT-0157)。多引数クラスのスーパークラスの制約の引数はクラスの変数に限り (E0001。FEAT-0156)、スーパークラスの循環 (`UndecidableSuperClasses`) は E0001 |
-| 型族・DataKinds 等 | 後期 H5 で対応 (FEAT-0141〜0144、ADR-027) |
+| 型族 | 対応 (FEAT-0141、[14-achc-advanced.md](14-achc-advanced.md) §2.7)。単射性の注釈 (`TypeFamilyDependencies`)、制約の種・演算子の名前の族 (FEAT-0142)、GADT 構文のデータインスタンス、クラスの文脈の `~`、片方が型変数でない与えられた等式 (`F a ~ Int`) は非対応 (E0624・E0628)。簡約できない族の適用を含む等式に現れる型は一般化しない (`MonoLocalBinds` と同じ) |
+| DataKinds 等 | 後期 H5 で対応 (FEAT-0142〜0144、ADR-027) |
 | Hackage パッケージ | 対象外。`cirka-base` (縮小版) のみ。GHC に同梱の transformers / mtl のよく使う部分は `cirka-base` に書き下ろした (FEAT-0156、[14-achc-advanced.md](14-achc-advanced.md) §2.5) |
 | `GHC.*` 内部モジュール・primop | 一部のみ (`GHC.Exts` の公開 API の一部) |
 | `unsafePerformIO` | 対応。ただし `NOINLINE` グローバル `IORef` パターンは静的初期化で実装 |

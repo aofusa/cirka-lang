@@ -1,0 +1,25 @@
+error[E0628]: the argument `Int` of the associated instance must be the instance's type `Bag`
+  --> tests/achc/typeck/fail/tyfam_assoc.hs:15:13
+   |
+15 |   type Item Int = Int
+   |             ^^^
+   = note: the arguments of an associated instance at the class's parameters are the types of the instance head
+error[E0628]: the associated type `Item` has its instances in the instances of class `Container`
+  --> tests/achc/typeck/fail/tyfam_assoc.hs:18:15
+   |
+18 | type instance Item [a] = a
+   |               ^^^^^^^^^^^^
+   = help: write `type Item ... = ...` in an instance of `Container`
+error[E0628]: cannot derive `Sized` for the newtype `Age`: the method `size` passes the class variable to a type family
+  --> tests/achc/typeck/fail/tyfam_assoc.hs:29:33
+   |
+29 | newtype Age = Age Int deriving (Sized)
+   |                                 ^^^^^
+   = note: the newtype and its representation type may be different types to a family
+   = help: write the instance by hand
+error[E0628]: a data instance in GADT syntax is not supported yet
+  --> tests/achc/typeck/fail/tyfam_assoc.hs:32:1
+   |
+32 | data instance V Int where
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: declare the constructors of the instance with `=`

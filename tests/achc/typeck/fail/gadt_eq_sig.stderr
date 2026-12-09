@@ -1,11 +1,16 @@
-error[E0624]: a type equality `~` in this context is not supported yet
- --> tests/achc/typeck/fail/gadt_eq_sig.hs:6:9
-  |
-6 | h :: (a ~ Int) => a -> a
-  |         ^
-  = note: a type equality is supported only in the context of a GADT constructor
 error[E0601]: couldn't match expected type `Int` with actual type `Bool`
-  --> tests/achc/typeck/fail/gadt_eq_sig.hs:10:5
+  --> tests/achc/typeck/fail/gadt_eq_sig.hs:11:10
    |
-10 | k = True
+11 | useH = h True
+   |          ^^^^
+error[E0624]: a type equality `~` in this context is not supported yet
+  --> tests/achc/typeck/fail/gadt_eq_sig.hs:13:10
+   |
+13 | class (a ~ Int) => C a where
+   |          ^
+   = note: a type equality is supported in the context of a type signature, an instance or a GADT constructor
+error[E0601]: couldn't match expected type `Int` with actual type `Bool`
+  --> tests/achc/typeck/fail/gadt_eq_sig.hs:17:5
+   |
+17 | k = True
    |     ^^^^

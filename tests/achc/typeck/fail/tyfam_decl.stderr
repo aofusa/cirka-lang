@@ -1,0 +1,39 @@
+error[E0628]: conflicting family instances for `F Int`
+ --> tests/achc/typeck/fail/tyfam_decl.hs:7:15
+  |
+6 | type instance F Int = Bool
+  |               ------------ `F Int` is declared here
+7 | type instance F Int = Char
+  |               ^^^^^^^^^^^^
+  = note: overlapping type family instances must have the same right-hand side
+error[E0628]: `G` is a closed type family: it has no instances
+  --> tests/achc/typeck/fail/tyfam_decl.hs:11:15
+   |
+11 | type instance G Char = Int
+   |               ^^^^^^^^^^^^
+error[E0628]: the family `H` takes 2 arguments, but the instance has 1
+  --> tests/achc/typeck/fail/tyfam_decl.hs:14:15
+   |
+14 | type instance H Int = Bool
+   |               ^^^^^^^^^^^^
+error[E0628]: the type family application `F a` cannot be an argument of an equation's left-hand side
+  --> tests/achc/typeck/fail/tyfam_decl.hs:17:17
+   |
+17 | type instance K (F a) = Int
+   |                 ^^^^^
+error[E0628]: `D` is a data family: its instances are `data instance`
+  --> tests/achc/typeck/fail/tyfam_decl.hs:20:15
+   |
+20 | type instance D Int = Bool
+   |               ^
+error[E0628]: the family application `F Int` cannot be in an instance head
+  --> tests/achc/typeck/fail/tyfam_decl.hs:25:12
+   |
+25 | instance C (F Int) where
+   |            ^^^^^^^
+   = note: an instance is for a type, and a type family application is not one
+error[E0628]: the family `F` should have 1 argument, but has been given 0
+  --> tests/achc/typeck/fail/tyfam_decl.hs:28:6
+   |
+28 | x :: F -> Int
+   |      ^

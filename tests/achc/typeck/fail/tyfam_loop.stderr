@@ -1,0 +1,6 @@
+error[E0629]: reducing the type family application `Loop Int` does not end
+  --> tests/achc/typeck/fail/tyfam_loop.hs:10:7
+   |
+10 | f x = x
+   |       ^
+   = note: the reductions exceeded 200 steps (GHC's `-freduction-depth`)
