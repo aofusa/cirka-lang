@@ -426,5 +426,8 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0058](bugs/BUG-0058-local-sig-context-no-vars.md) | 型変数のない局所シグネチャの文脈で Core Lint の内部エラーになる | done | major | FEAT-0110, FEAT-0155 |
 | [BUG-0059](bugs/BUG-0059-existential-namesake-display.md) | E0621 の型の表示で、存在型の変数が同じ名前の剛体変数と区別されない | done | minor | FEAT-0140, FEAT-0146 |
 | [BUG-0060](bugs/BUG-0060-h98-record-field-types.md) | 共有フィールドの型が構築子ごとに違う Haskell 98 のレコードで Core Lint の内部エラーになる | done | major | FEAT-0146 |
+| [BUG-0061](bugs/BUG-0061-malformed-utf8-input.md) | 不正な UTF-8 の入力で aCHC のプログラムが落ちるか不正な文字を作る | todo | major | FEAT-0148 |
+| [BUG-0062](bugs/BUG-0062-utf8-output-encoding.md) | 出力の符号化がサロゲートと U+DC80〜DCFF の文字を GHC と違って扱う | todo | minor | BUG-0061 |
+| [BUG-0063](bugs/BUG-0063-partial-output-on-exception.md) | 文字列の途中で例外が起きた `putStr` の出力が GHC と違う | todo | minor | BUG-0061 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
