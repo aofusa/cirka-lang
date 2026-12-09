@@ -1,0 +1,56 @@
+error[E0630]: expected a type, but `Maybe` has kind `Type -> Type`
+ --> tests/achc/typeck/fail/kind_errors.hs:6:12
+  |
+6 | f :: Maybe Maybe -> Int
+  |            ^^^^^
+  = note: `Maybe` needs 1 more type argument
+error[E0630]: `Int` is applied to too many type arguments
+ --> tests/achc/typeck/fail/kind_errors.hs:9:10
+  |
+9 | g :: Int Bool -> Int
+  |          ^^^^
+  = note: `Int` has kind `Type`
+error[E0630]: expected kind `Type -> Type`, but `Int` has kind `Type`
+  --> tests/achc/typeck/fail/kind_errors.hs:14:8
+   |
+14 | h :: P Int -> Int
+   |        ^^^
+error[E0630]: expected a type, but `Maybe` has kind `Type -> Type`
+  --> tests/achc/typeck/fail/kind_errors.hs:17:6
+   |
+17 | k :: Maybe -> Int
+   |      ^^^^^
+   = note: `Maybe` needs 1 more type argument
+error[E0630]: expected kind `Type -> Type`, but `Int` has kind `Type`
+  --> tests/achc/typeck/fail/kind_errors.hs:24:12
+   |
+24 | instance C Int where
+   |            ^^^
+error[E0630]: expected kind `Type -> Type`, but `Bool` has kind `Type`
+  --> tests/achc/typeck/fail/kind_errors.hs:27:8
+   |
+27 | l :: C Bool => Int
+   |        ^^^^
+error[E0630]: expected a type, but `Maybe` has kind `Type -> Type`
+  --> tests/achc/typeck/fail/kind_errors.hs:33:12
+   |
+33 | p :: Proxy Maybe
+   |            ^^^^^
+   = note: `Maybe` needs 1 more type argument
+error[E0630]: expected a type, but `Sh` has kind `Type -> Constraint`
+  --> tests/achc/typeck/fail/kind_errors.hs:40:6
+   |
+40 | m :: Sh -> Int
+   |      ^^
+   = note: `Sh` needs 1 more type argument
+error[E0630]: expected kind `Constraint`, but `Int` has kind `Type`
+  --> tests/achc/typeck/fail/kind_errors.hs:43:21
+   |
+43 | type Two a = (Sh a, Int)
+   |                     ^^^
+error[E0630]: expected a type, but `Maybe` has kind `Type -> Type`
+  --> tests/achc/typeck/fail/kind_errors.hs:50:28
+   |
+50 | q = case (Nothing :: Maybe Maybe) of
+   |                            ^^^^^
+   = note: `Maybe` needs 1 more type argument

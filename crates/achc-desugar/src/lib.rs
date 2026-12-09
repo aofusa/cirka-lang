@@ -116,6 +116,15 @@ struct Ds {
     /// The type and data families and their arities (FEAT-0141): their
     /// applications are `Any`.
     families: HashMap<String, usize>,
+    /// The representation kinds of the parameters of the type
+    /// constructors, of the type variables in scope and of the type
+    /// parameters of the bindings (FEAT-0142): a type argument of an arrow
+    /// kind where `Type` is expected is `Any`.
+    con_kinds: HashMap<String, Vec<Kind>>,
+    tv_kinds: HashMap<String, Kind>,
+    bind_kinds: HashMap<String, Vec<Kind>>,
+    /// The binding being desugared, for errors without a better place.
+    cur_span: Span,
     /// Clauses of the match being compiled that produced code.
     reached: Vec<bool>,
     errors: Vec<Diagnostic>,
@@ -225,6 +234,20 @@ impl Ds {
                 .chain(p.any_vars.iter().cloned())
                 .collect(),
             families: p.families.clone(),
+            con_kinds: p.con_kinds.clone(),
+            tv_kinds: HashMap::new(),
+            bind_kinds: p
+                .binds
+                .iter()
+                .flat_map(|g| g.binds())
+                .map(|b| (b.name.clone(), b.tvs.iter().map(|x| x.1.clone()).collect()))
+                .chain(
+                    p.foreigns
+                        .iter()
+                        .map(|f| (f.name.clone(), f.tvs.iter().map(|x| x.1.clone()).collect())),
+                )
+                .collect(),
+            cur_span: Span::DUMMY,
             reached: Vec::new(),
             errors: Vec::new(),
             warnings: Vec::new(),
@@ -348,6 +371,9 @@ impl Ds {
             Ty::Var(v) => c::Type::Var(self.tv(v)),
             Ty::Meta(_) => c::Type::con("Unit"),
             Ty::Forall(vs, b) => {
+                for v in vs {
+                    self.tv_kinds.insert(v.clone(), kind_of(v, b));
+                }
                 let body = self.ty(b);
                 vs.iter().rev().fold(body, |acc, v| {
                     let k = Ds::kind(&kind_of(v, b));
@@ -368,7 +394,22 @@ impl Ds {
                 {
                     return c::Type::Any;
                 }
-                let args: Vec<c::Type> = args.iter().map(|a| self.ty(a)).collect();
+                // A promoted constructor and its applications (FEAT-0142,
+                // 14-achc-advanced.md §2.8).
+                if let Ty::Con(n) = h
+                    && n.starts_with('\'')
+                {
+                    return c::Type::Any;
+                }
+                let kinds = match h {
+                    Ty::Con(n) => self.con_kinds.get(n).cloned(),
+                    _ => None,
+                };
+                let args: Vec<c::Type> = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| self.ty_arg(a, kinds.as_ref().and_then(|ks| ks.get(i))))
+                    .collect();
                 match h {
                     Ty::Con(n) if *n == prim("->") && args.len() == 2 => {
                         c::Type::fun(c::Mult::Many, args[0].clone(), args[1].clone())
@@ -401,7 +442,99 @@ impl Ds {
         }
     }
 
+    /// A type argument where kind `want` is expected: `Any` when that is
+    /// `Type` and the argument's kind is an arrow (FEAT-0142: a poly-kinded
+    /// parameter instantiated at a type constructor, `Proxy Maybe`).
+    fn ty_arg(&mut self, t: &Ty, want: Option<&Kind>) -> c::Type {
+        if matches!(want, Some(Kind::Star | Kind::Meta(_))) && self.arrow_kinded(t) {
+            return c::Type::Any;
+        }
+        // A kind variable in an arrow (`f :: k -> Type`) at a kind of type
+        // constructors (`k := Type -> Type`): the representation kinds
+        // differ, and Core has no type to stand for it (14-achc-advanced.md
+        // §2.8).
+        // One error is enough: the others are at the same cause.
+        if let Some(w @ Kind::Arrow(..)) = want
+            && let Some(k) = self.rep_kind(t)
+            && !same_rep_kind(&k, w)
+            && !self
+                .errors
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0624"))
+        {
+            let mut d = Diagnostic::error(format!(
+                "the type `{}` is used at a kind of a kind variable that Core cannot represent",
+                show(t)
+            ))
+            .with_code("E0624")
+            .with_note(
+                "a kind variable in a function kind (`k -> Type`) cannot be a kind of type \
+                 constructors (`Type -> Type`) yet",
+            );
+            if !self.cur_span.is_dummy() {
+                d = d.with_label(self.cur_span, "in this definition");
+            }
+            self.errors.push(d);
+        }
+        self.ty(t)
+    }
+
+    /// The representation kind of a type, when it is known.
+    fn rep_kind(&self, t: &Ty) -> Option<Kind> {
+        let (h, args) = t.spine();
+        let n = args.len();
+        let drop = |ks: Vec<Kind>| -> Option<Kind> {
+            let rest = ks.get(n..)?;
+            Some(rest.iter().rev().fold(Kind::Star, |r, k| {
+                Kind::Arrow(Box::new(k.clone()), Box::new(r))
+            }))
+        };
+        match h {
+            Ty::Con(c) if c.starts_with('\'') => Some(Kind::Star),
+            Ty::Con(c) if self.families.get(c).is_some_and(|&a| n >= a) => Some(Kind::Star),
+            Ty::Con(c) if *c == prim("->") => drop(vec![Kind::Star, Kind::Star]),
+            Ty::Con(c) => match tuple_arity(c) {
+                Some(a) => drop(vec![Kind::Star; a]),
+                None => drop(self.con_kinds.get(c)?.clone()),
+            },
+            Ty::Var(v) if self.any_vars.contains(v) => Some(Kind::Star),
+            Ty::Var(v) => {
+                let mut k = self.tv_kinds.get(v)?.clone();
+                for _ in 0..n {
+                    match k {
+                        Kind::Arrow(_, r) => k = *r,
+                        _ => return None,
+                    }
+                }
+                Some(k)
+            }
+            Ty::Fun(..) | Ty::Forall(..) => Some(Kind::Star),
+            _ => None,
+        }
+    }
+
+    /// Whether the representation kind of a type is an arrow.
+    fn arrow_kinded(&self, t: &Ty) -> bool {
+        let (h, args) = t.spine();
+        let n = args.len();
+        match h {
+            Ty::Con(c) if c.starts_with('\'') => false,
+            Ty::Con(c) if self.families.get(c).is_some_and(|&a| n >= a) => false,
+            Ty::Con(c) if *c == prim("->") => n < 2,
+            Ty::Con(c) => {
+                self.con_kinds.get(c).is_some_and(|ks| ks.len() > n)
+                    || tuple_arity(c).is_some_and(|a| a > n)
+            }
+            Ty::Var(v) if self.any_vars.contains(v) => false,
+            Ty::Var(v) => self.tv_kinds.get(v).is_some_and(|k| k.args() > n),
+            _ => false,
+        }
+    }
+
     fn scheme(&mut self, tvs: &[(String, Kind)], t: &Ty) -> c::Type {
+        for (v, k) in tvs {
+            self.tv_kinds.insert(v.clone(), k.clone());
+        }
         let body = self.ty(t);
         tvs.iter().rev().fold(body, |b, (v, k)| {
             let v = self.tv(v);
@@ -410,6 +543,9 @@ impl Ds {
     }
 
     fn tylams(&mut self, tvs: &[(String, Kind)], e: c::Expr) -> c::Expr {
+        for (v, k) in tvs {
+            self.tv_kinds.insert(v.clone(), k.clone());
+        }
         tvs.iter().rev().fold(e, |b, (v, k)| {
             let v = self.tv(v);
             c::Expr::TyLam(v, Ds::kind(k), Box::new(b))
@@ -608,6 +744,7 @@ impl Ds {
         }
         for g in &p.binds {
             for b in g.binds() {
+                self.cur_span = b.span;
                 let ty = self.scheme(&b.tvs, &b.ty);
                 let e = self.expr(&b.rhs);
                 let expr = self.tylams(&b.tvs, e);
@@ -745,6 +882,9 @@ impl Ds {
         cons: Vec<(String, Vec<Ty>, Vec<bool>)>,
         newtype: bool,
     ) -> c::DataDecl {
+        for (v, k) in params {
+            self.tv_kinds.insert(v.clone(), k.clone());
+        }
         c::DataDecl {
             name: name.to_string(),
             params: params
@@ -780,8 +920,9 @@ impl Ds {
                     Some(i) => c::Expr::Var(i.clone()),
                     None => c::Expr::Global(g.clone()),
                 };
-                inst.iter().fold(head, |f, t| {
-                    let t = self.ty(t);
+                let kinds = self.bind_kinds.get(g).cloned();
+                inst.iter().enumerate().fold(head, |f, (i, t)| {
+                    let t = self.ty_arg(t, kinds.as_ref().and_then(|ks| ks.get(i)));
                     c::Expr::TyApp(Box::new(f), t)
                 })
             }
@@ -850,7 +991,12 @@ impl Ds {
             return self.existential_con_app(k, &meta, inst, args);
         }
         let n = meta.fields.len();
-        let tys: Vec<c::Type> = inst.iter().map(|t| self.ty(t)).collect();
+        let kinds = self.con_kinds.get(&meta.data).cloned();
+        let tys: Vec<c::Type> = inst
+            .iter()
+            .enumerate()
+            .map(|(i, t)| self.ty_arg(t, kinds.as_ref().and_then(|ks| ks.get(i))))
+            .collect();
         if args.len() > n {
             let rest = args.split_off(n);
             let f = self.con_app(k, inst, args);
@@ -985,6 +1131,10 @@ impl Ds {
     }
 
     fn group(&mut self, g: &BindGroup) -> c::Bind {
+        for b in g.binds() {
+            self.bind_kinds
+                .insert(b.name.clone(), b.tvs.iter().map(|x| x.1.clone()).collect());
+        }
         // Bind the names first: a recursive group refers to itself.
         let ids: Vec<c::Id> = g.binds().iter().map(|b| self.bind_local(&b.name)).collect();
         let mut out = Vec::new();
@@ -1322,6 +1472,29 @@ impl Ds {
             }
         }
         Some(sub)
+    }
+
+    /// The bindings of the type variables of the column type `col` that the
+    /// equalities of the constructor `k` imply (`n := 'Z` for `VNil` at
+    /// `Vec n a`); coverage only.
+    pub(crate) fn refinement(&mut self, k: &str, col: &Ty) -> Vec<(String, Ty)> {
+        let meta = self.con(k);
+        let mut out = Vec::new();
+        if meta.eqs.is_empty() {
+            return out;
+        }
+        let Some(args) = Ds::con_args(&meta, col) else {
+            return out;
+        };
+        let Some(sub) = self.eq_bindings(&meta, col) else {
+            return out;
+        };
+        for (i, s) in &meta.eqs {
+            if let Some(a) = args.get(*i) {
+                refine_ty(&s.subst(&sub), a, &mut out);
+            }
+        }
+        out
     }
 
     /// The field types of the constructor `k` at the column type `col`,
@@ -1745,6 +1918,34 @@ fn pat_vars(p: &Pat, out: &mut Vec<(String, Ty)>) {
 /// substituted) against the column's type `t`, binding the existential
 /// variables `exists` in `sub`; `false` on a clash. Other type variables
 /// and unknown types match anything.
+/// Whether two representation kinds are the same (an unsolved one is
+/// `Type`).
+fn same_rep_kind(a: &Kind, b: &Kind) -> bool {
+    match (a, b) {
+        (Kind::Arrow(a1, b1), Kind::Arrow(a2, b2)) => {
+            same_rep_kind(a1, a2) && same_rep_kind(b1, b2)
+        }
+        (Kind::Arrow(..), _) | (_, Kind::Arrow(..)) => false,
+        _ => true,
+    }
+}
+
+/// Binds the type variables of `t` to the parts of `p` at their places.
+fn refine_ty(p: &Ty, t: &Ty, out: &mut Vec<(String, Ty)>) {
+    match (p, t) {
+        (_, Ty::Var(v)) => {
+            if !v.is_empty() && p != t && !out.iter().any(|(n, _)| n == v) {
+                out.push((v.clone(), p.clone()));
+            }
+        }
+        (Ty::App(f, x), Ty::App(g, y)) | (Ty::Fun(f, x), Ty::Fun(g, y)) => {
+            refine_ty(f, g, out);
+            refine_ty(x, y, out);
+        }
+        _ => {}
+    }
+}
+
 fn match_ty(p: &Ty, t: &Ty, exists: &[String], sub: &mut Vec<(String, Ty)>) -> bool {
     let fun = |a: &Ty, b: &Ty| {
         Ty::App(

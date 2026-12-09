@@ -14,6 +14,7 @@ mod deriving;
 mod externs;
 mod families;
 pub mod infer;
+mod kinds;
 mod linear;
 mod raii;
 pub mod tast;
@@ -75,6 +76,12 @@ pub fn typecheck_in(
         .modules
         .iter()
         .filter(|m| m.extensions.iter().any(|e| e == "ScopedTypeVariables"))
+        .map(|m| m.name.clone())
+        .collect();
+    tc.kinds.poly = p
+        .modules
+        .iter()
+        .filter(|m| m.extensions.iter().any(|e| e == "PolyKinds"))
         .map(|m| m.name.clone())
         .collect();
     if let Some(sm) = sm {
@@ -212,8 +219,10 @@ fn mentions_ltype(d: &Decl) -> bool {
     fn kind(k: &KindSig) -> bool {
         match k {
             KindSig::LType => true,
-            KindSig::Star => false,
-            KindSig::Arrow(a, b) => kind(a) || kind(b),
+            KindSig::Arrow(a, b) | KindSig::App(a, b) => kind(a) || kind(b),
+            KindSig::List(a) => kind(a),
+            KindSig::Tuple(ks) => ks.iter().any(kind),
+            KindSig::Star | KindSig::Constraint | KindSig::Var(_) | KindSig::Con(_) => false,
         }
     }
     fn ty(t: &Type) -> bool {

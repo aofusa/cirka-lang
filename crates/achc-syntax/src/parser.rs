@@ -61,6 +61,8 @@ pub struct Parser {
     extern_sig: bool,
     /// Extern blocks of the module so far.
     extern_count: usize,
+    /// TypeOperators (or DataKinds): infix operators in types.
+    type_ops: bool,
 }
 
 /// An item of an `extern "C"` block.
@@ -91,6 +93,7 @@ impl Parser {
             extern_on: false,
             extern_sig: false,
             extern_count: 0,
+            type_ops: false,
         }
     }
 
@@ -520,6 +523,7 @@ impl Parser {
         self.borrow_sugar = on("CirkaBorrow") || on("CirkaOwnership");
         self.region_sugar = on("CirkaRegions") || on("CirkaOwnership");
         self.extern_on = on("CirkaExtern") || on("CirkaOwnership");
+        self.type_ops = on("TypeOperators") || on("DataKinds");
         let start = self.span();
         let mut name = None;
         let mut exports = None;
@@ -581,6 +585,11 @@ impl Parser {
             }
             if self.eat_kw(Kw::Module) {
                 out.push(Export::Module(self.modid()?));
+            } else if self.eat_kw(Kw::Type) {
+                // ExplicitNamespaces: `type (++)`, `type T`.
+                let qn = self.type_item_name()?;
+                let items = self.item_list()?;
+                out.push(Export::Thing(qn, items));
             } else {
                 match self.cur() {
                     Tok::ConId(q, n) => {
@@ -638,6 +647,36 @@ impl Parser {
         Ok(out)
     }
 
+    /// The name after `type` in an export or import item: `T` or `(op)`.
+    fn type_item_name(&mut self) -> PResult<QName> {
+        let start = self.span();
+        match self.cur() {
+            Tok::ConId(q, n) => {
+                self.bump();
+                Ok(QName {
+                    qual: q,
+                    name: n,
+                    span: start,
+                })
+            }
+            Tok::LParen => {
+                self.bump();
+                let (q, n) = match self.cur() {
+                    Tok::VarSym(q, s) | Tok::ConSym(q, s) => (q, s),
+                    _ => return self.expected("an operator"),
+                };
+                self.bump();
+                self.expect(&Tok::RParen)?;
+                Ok(QName {
+                    qual: q,
+                    name: n,
+                    span: start.to(self.prev_span()),
+                })
+            }
+            _ => self.expected("a type name"),
+        }
+    }
+
     /// `(..)` or `(a, B, (+))` after a type or class name.
     fn item_list(&mut self) -> PResult<Option<ItemList>> {
         if !self.at(&Tok::LParen) {
@@ -689,6 +728,19 @@ impl Parser {
                     break;
                 }
                 match self.cur() {
+                    Tok::Kw(Kw::Type) => {
+                        // ExplicitNamespaces: `type (++)`, `type T`.
+                        self.bump();
+                        let q = self.type_item_name()?;
+                        let l = self.item_list()?;
+                        v.push(ImportItem::Thing(
+                            Ident {
+                                name: q.name,
+                                span: q.span,
+                            },
+                            l,
+                        ));
+                    }
                     Tok::ConId(None, _) => {
                         let n = self.conid()?;
                         let l = self.item_list()?;
@@ -746,13 +798,36 @@ impl Parser {
                 if self.eat_kw(Kw::Instance) {
                     return Ok(vec![Decl::TyInst(self.tyfam_eqn()?)]);
                 }
-                let name = self.conid()?;
-                if self.eat(&Tok::DColon) {
-                    // StandaloneKindSignatures: `type T :: k`.
-                    let k = self.kind_sig()?;
-                    return Ok(vec![Decl::KindSig(name, k, start.to(self.prev_span()))]);
-                }
-                let params = self.tyvars();
+                let (name, params) = if matches!(self.cur(), Tok::ConId(None, _)) {
+                    let name = self.conid()?;
+                    if self.eat(&Tok::DColon) {
+                        // StandaloneKindSignatures: `type T :: k`.
+                        let k = self.kind_sig()?;
+                        return Ok(vec![Decl::KindSig(name, k, start.to(self.prev_span()))]);
+                    }
+                    (name, self.tyvars())
+                } else {
+                    // An operator synonym `type a ~> b = ..` or `type (~>) a b
+                    // = ..` (TypeOperators).
+                    let head = self.optype()?;
+                    let Some((op, args)) = decl_head(&head) else {
+                        return self.expected("a type name");
+                    };
+                    let mut ps = Vec::new();
+                    for a in args {
+                        match tyvar_binder(a) {
+                            Some((v, _)) => ps.push(v),
+                            None => return self.expected("a type variable"),
+                        }
+                    }
+                    (
+                        Ident {
+                            name: op.name,
+                            span: op.span,
+                        },
+                        ps,
+                    )
+                };
                 self.expect(&Tok::Equals)?;
                 let ty = self.ty()?;
                 Ok(vec![Decl::TypeSyn(
@@ -766,9 +841,8 @@ impl Parser {
                 self.bump();
                 let (context, head) = self.context_and_head()?;
                 let (name, params, param_kinds) = match head.kind {
-                    TypeKind::App(..) | TypeKind::Con(_) => {
-                        let (h, args) = flatten_tyapp(&head);
-                        let TypeKind::Con(c) = &h.kind else {
+                    TypeKind::App(..) | TypeKind::Con(_) | TypeKind::OpSeq(_) => {
+                        let Some((c, args)) = decl_head(&head) else {
                             return self.expected("a class name");
                         };
                         let mut ps = Vec::new();
@@ -839,8 +913,7 @@ impl Parser {
             Tok::Kw(Kw::Instance) => {
                 self.bump();
                 let (context, head) = self.context_and_head()?;
-                let (h, args) = flatten_tyapp(&head);
-                let TypeKind::Con(class) = h.kind.clone() else {
+                let Some((class, args)) = decl_head(&head) else {
                     return self.expected("a class name");
                 };
                 let decls = if self.eat_kw(Kw::Where) {
@@ -1128,29 +1201,11 @@ impl Parser {
         v
     }
 
-    /// A kind (KindSignatures): `*`, `Type`, `k -> k`, `(k)`.
+    /// A kind (KindSignatures; with DataKinds and PolyKinds, FEAT-0142):
+    /// `*`, `Type`, `Constraint`, a kind variable `k`, a data type `Nat`
+    /// (applied: `Maybe k`), `[k]`, `(k1, k2)`, `k -> k`.
     fn kind_sig(&mut self) -> PResult<KindSig> {
-        let a = match self.cur() {
-            Tok::VarSym(None, ref s) if s == "*" => {
-                self.bump();
-                KindSig::Star
-            }
-            Tok::ConId(_, ref n) if n == "Type" => {
-                self.bump();
-                KindSig::Star
-            }
-            Tok::ConId(_, ref n) if n == "LType" => {
-                self.bump();
-                KindSig::LType
-            }
-            Tok::LParen => {
-                self.bump();
-                let k = self.kind_sig()?;
-                self.expect(&Tok::RParen)?;
-                k
-            }
-            _ => return self.expected("a kind (`*`, `Type` or `k -> k`)"),
-        };
+        let a = self.bkind()?;
         if self.eat(&Tok::RArrow) {
             let r = self.kind_sig()?;
             return Ok(KindSig::Arrow(Box::new(a), Box::new(r)));
@@ -1158,10 +1213,89 @@ impl Parser {
         Ok(a)
     }
 
+    fn bkind(&mut self) -> PResult<KindSig> {
+        let mut k = self.akind()?;
+        while matches!(
+            self.cur(),
+            Tok::VarId(None, _) | Tok::ConId(..) | Tok::LParen | Tok::LBracket
+        ) || self.at_varsym("*")
+        {
+            let a = self.akind()?;
+            k = KindSig::App(Box::new(k), Box::new(a));
+        }
+        Ok(k)
+    }
+
+    fn akind(&mut self) -> PResult<KindSig> {
+        let start = self.span();
+        match self.cur() {
+            Tok::VarSym(None, ref s) if s == "*" => {
+                self.bump();
+                Ok(KindSig::Star)
+            }
+            Tok::ConId(_, ref n) if n == "Type" => {
+                self.bump();
+                Ok(KindSig::Star)
+            }
+            Tok::ConId(_, ref n) if n == "LType" => {
+                self.bump();
+                Ok(KindSig::LType)
+            }
+            Tok::ConId(_, ref n) if n == "Constraint" => {
+                self.bump();
+                Ok(KindSig::Constraint)
+            }
+            Tok::ConId(q, n) => {
+                self.bump();
+                Ok(KindSig::Con(QName {
+                    qual: q,
+                    name: n,
+                    span: start,
+                }))
+            }
+            Tok::VarId(None, v) if v != "forall" => {
+                self.bump();
+                Ok(KindSig::Var(v))
+            }
+            Tok::LBracket => {
+                self.bump();
+                if self.eat(&Tok::RBracket) {
+                    return Ok(KindSig::Con(QName::unqual(
+                        "[]",
+                        start.to(self.prev_span()),
+                    )));
+                }
+                let k = self.kind_sig()?;
+                self.expect(&Tok::RBracket)?;
+                Ok(KindSig::List(Box::new(k)))
+            }
+            Tok::LParen => {
+                self.bump();
+                if self.eat(&Tok::RParen) {
+                    return Ok(KindSig::Con(QName::unqual(
+                        "()",
+                        start.to(self.prev_span()),
+                    )));
+                }
+                let k = self.kind_sig()?;
+                if !self.at(&Tok::Comma) {
+                    self.expect(&Tok::RParen)?;
+                    return Ok(k);
+                }
+                let mut ks = vec![k];
+                while self.eat(&Tok::Comma) {
+                    ks.push(self.kind_sig()?);
+                }
+                self.expect(&Tok::RParen)?;
+                Ok(KindSig::Tuple(ks))
+            }
+            _ => self.expected("a kind (`*`, `Type`, a kind variable or `k -> k`)"),
+        }
+    }
+
     fn data_decl(&mut self, newtype: bool, start: Span) -> PResult<DataDecl> {
         let (context, head) = self.context_and_head()?;
-        let (h, args) = flatten_tyapp(&head);
-        let TypeKind::Con(c) = &h.kind else {
+        let Some((c, args)) = decl_head(&head) else {
             return self.expected("a type name");
         };
         let name = Ident {
@@ -1274,8 +1408,47 @@ impl Parser {
     /// The head of a family after `type family` / `data family` (or of an
     /// associated family): `F a (b :: k) [:: k]`.
     fn family_head(&mut self, data: bool, start: Span) -> PResult<FamilyDecl> {
-        let name = self.conid()?;
-        let (params, param_kinds) = self.tyvars_kinded().into_iter().unzip();
+        let (name, params, param_kinds): (Ident, Vec<Ident>, Vec<Option<KindSig>>) =
+            if matches!(self.cur(), Tok::ConId(None, _)) {
+                let name = self.conid()?;
+                let (ps, ks) = self.tyvars_kinded().into_iter().unzip();
+                (name, ps, ks)
+            } else if self.at(&Tok::LParen)
+                && matches!(
+                    self.peek_real(1),
+                    Tok::ConSym(None, _) | Tok::VarSym(None, _)
+                )
+                && self.peek_real(2) == &Tok::RParen
+            {
+                // `type family (++) xs ys` (TypeOperators).
+                let name = self.var_or_parens_op(true)?;
+                let (ps, ks) = self.tyvars_kinded().into_iter().unzip();
+                (name, ps, ks)
+            } else {
+                // `type family xs ++ ys`, `type family (a :: k) + (b :: k)`.
+                let mut bs = self.tyvars_kinded();
+                let op = match self.type_op() {
+                    Some((op, n)) if bs.len() == 1 && !op.name.starts_with('\'') => {
+                        self.bump_n(n);
+                        op
+                    }
+                    _ => return self.expected("a type family name"),
+                };
+                let r = self.tyvars_kinded();
+                if r.len() != 1 {
+                    return self.expected("a type variable");
+                }
+                bs.extend(r);
+                let (ps, ks) = bs.into_iter().unzip();
+                (
+                    Ident {
+                        name: op.name,
+                        span: op.span,
+                    },
+                    ps,
+                    ks,
+                )
+            };
         let kind_sig = if self.eat(&Tok::DColon) {
             Some(self.kind_sig()?)
         } else {
@@ -1306,12 +1479,10 @@ impl Parser {
     /// An equation of a type family: `F t1 .. tn = s`.
     fn tyfam_eqn(&mut self) -> PResult<TyFamEqn> {
         let start = self.span();
-        let lhs = self.btype()?;
-        let (h, args) = flatten_tyapp(&lhs);
-        let TypeKind::Con(family) = &h.kind else {
+        let lhs = self.optype()?;
+        let Some((family, args)) = decl_head(&lhs) else {
             return self.expected("a type family name");
         };
-        let family = family.clone();
         let args = args.into_iter().cloned().collect();
         self.expect(&Tok::Equals)?;
         let rhs = self.ty()?;
@@ -1327,8 +1498,7 @@ impl Parser {
     /// `data` / `newtype` in an instance body): `D t1 .. tn = cons`.
     fn data_inst(&mut self, newtype: bool, start: Span) -> PResult<DataInstDecl> {
         let (context, head) = self.context_and_head()?;
-        let (h, args) = flatten_tyapp(&head);
-        let TypeKind::Con(c) = &h.kind else {
+        let Some((c, args)) = decl_head(&head) else {
             return self.expected("a data family name");
         };
         let family = c.clone();
@@ -1517,15 +1687,16 @@ impl Parser {
         })
     }
 
-    /// One constraint of a constructor context: `btype` or `btype ~ btype`.
+    /// One constraint of a constructor context: `btype` or `btype ~ btype`
+    /// (with type operators, `optype`s).
     fn ctx_item(&mut self) -> PResult<Type> {
-        let a = self.btype()?;
+        let a = self.optype()?;
         if !self.at(&Tok::Tilde) {
             return Ok(a);
         }
         let op = self.span();
         self.bump();
-        let b = self.btype()?;
+        let b = self.optype()?;
         let eq = Type {
             kind: TypeKind::Con(QName::unqual("~", op)),
             span: op,
@@ -1609,7 +1780,7 @@ impl Parser {
             if !self.field_arrow()? {
                 return self.expected("`->`");
             }
-            (ConFields::Record(fs), self.btype()?)
+            (ConFields::Record(fs), self.optype()?)
         } else {
             let mut fs = Vec::new();
             loop {
@@ -1628,7 +1799,7 @@ impl Parser {
                 let t = if mark.is_some() {
                     self.atype()?
                 } else {
-                    self.btype()?
+                    self.optype()?
                 };
                 if self.field_arrow()? {
                     fs.push((t, mark.unwrap_or(self.strict_data)));
@@ -1756,13 +1927,13 @@ impl Parser {
             })
         {
             let ctx = self.constraints_of(&t)?;
-            let head = self.btype()?;
+            let head = self.optype()?;
             return Ok((ctx, head));
         }
-        let t = self.btype()?;
+        let t = self.optype()?;
         if self.eat(&Tok::FatArrow) {
             let ctx = self.constraints_of(&t)?;
-            let head = self.btype()?;
+            let head = self.optype()?;
             Ok((ctx, head))
         } else {
             Ok((Vec::new(), t))
@@ -1777,6 +1948,16 @@ impl Parser {
         };
         let mut out = Vec::new();
         for p in parts {
+            if let Some((c, args)) = decl_head(p)
+                && matches!(p.kind, TypeKind::OpSeq(_))
+            {
+                // An operator class `a <: b` (TypeOperators).
+                out.push(Constraint {
+                    class: c,
+                    types: args.into_iter().cloned().collect(),
+                });
+                continue;
+            }
             let (h, args) = flatten_tyapp(p);
             match &h.kind {
                 TypeKind::Con(c) => out.push(Constraint {
@@ -2142,7 +2323,7 @@ impl Parser {
         if matches!(self.cur(), Tok::VarId(None, ref s) if s == "forall") {
             return self.sig_type();
         }
-        let t = self.btype()?;
+        let t = self.optype()?;
         if self.eat(&Tok::RArrow) {
             let r = self.ty()?;
             return Ok(Type {
@@ -2180,12 +2361,73 @@ impl Parser {
         Ok(t)
     }
 
+    /// A type with infix type operators (TypeOperators, FEAT-0142):
+    /// `btype (op btype)*`. The renamer resolves the operators by their
+    /// fixities.
+    fn optype(&mut self) -> PResult<Type> {
+        let first = self.btype()?;
+        if self.type_op().is_none() {
+            return Ok(first);
+        }
+        let start = first.span;
+        let mut items = vec![OpItem::Operand(first)];
+        while let Some((op, n)) = self.type_op() {
+            self.bump_n(n);
+            items.push(OpItem::Op(op));
+            items.push(OpItem::Operand(self.btype()?));
+        }
+        Ok(Type {
+            kind: TypeKind::OpSeq(items),
+            span: start.to(self.prev_span()),
+        })
+    }
+
+    /// An infix type operator here, with its number of tokens: a symbol
+    /// (but not `.`, `!`, `%`, `⊸` and `*`, which mean something else in
+    /// types), a promoted constructor symbol `':` (its name keeps the
+    /// tick), or a back-quoted name.
+    fn type_op(&self) -> Option<(QName, usize)> {
+        if !self.type_ops {
+            return None;
+        }
+        match self.cur() {
+            // Unqualified `*` is `Type` in kinds; `.`, `!`, `%` and `⊸` are syntax.
+            Tok::VarSym(None, ref s) if matches!(s.as_str(), "." | "!" | "%" | "⊸" | "*") => None,
+            Tok::Tick => {
+                let t = self.real();
+                let n = &self.toks[(self.pos + 1).min(self.toks.len() - 1)];
+                match &n.tok {
+                    Tok::ConSym(q, s) => Some((
+                        QName {
+                            qual: q.clone(),
+                            name: format!("'{s}"),
+                            span: t.span.to(n.span),
+                        },
+                        2,
+                    )),
+                    _ => None,
+                }
+            }
+            _ => self.qop(),
+        }
+    }
+
+    /// A promoted constructor, list or tuple starts here (`'Z`, `'[`, `'(`).
+    fn at_promoted(&self) -> bool {
+        self.at(&Tok::Tick)
+            && matches!(
+                self.peek_real(1),
+                Tok::ConId(..) | Tok::LBracket | Tok::LParen
+            )
+    }
+
     fn btype(&mut self) -> PResult<Type> {
         let mut t = self.atype()?;
-        while matches!(
+        while (matches!(
             self.cur(),
             Tok::VarId(None, _) | Tok::ConId(..) | Tok::LParen | Tok::LBracket
-        ) && !matches!(self.cur(), Tok::VarId(None, ref s) if s == "forall")
+        ) || self.at_promoted())
+            && !matches!(self.cur(), Tok::VarId(None, ref s) if s == "forall")
             && !(self.extern_sig && self.at_free_with())
         {
             let a = self.atype()?;
@@ -2196,6 +2438,78 @@ impl Parser {
             };
         }
         Ok(t)
+    }
+
+    /// A promoted constructor after its tick (DataKinds, FEAT-0142): `'C`,
+    /// `'[t1, .., tn]`, `'()`, `'(,)`, `'(:)` or `'(t1, .., tn)`.
+    fn promoted(&mut self, start: Span) -> PResult<TypeKind> {
+        match self.cur() {
+            Tok::ConId(q, n) => {
+                self.bump();
+                Ok(TypeKind::Promoted(QName {
+                    qual: q,
+                    name: n,
+                    span: start.to(self.prev_span()),
+                }))
+            }
+            Tok::LBracket => {
+                self.bump();
+                let mut ts = Vec::new();
+                if !self.eat(&Tok::RBracket) {
+                    loop {
+                        ts.push(self.ty()?);
+                        if !self.eat(&Tok::Comma) {
+                            self.expect(&Tok::RBracket)?;
+                            break;
+                        }
+                    }
+                }
+                Ok(TypeKind::PromotedList(ts))
+            }
+            Tok::LParen => {
+                self.bump();
+                let name = if self.eat(&Tok::RParen) {
+                    Some("()".to_string())
+                } else if self.at(&Tok::Comma) {
+                    let mut n = 1;
+                    while self.eat(&Tok::Comma) {
+                        n += 1;
+                    }
+                    self.expect(&Tok::RParen)?;
+                    Some(format!("({})", ",".repeat(n - 1)))
+                } else if let Tok::ConSym(None, op) = self.cur()
+                    && self.peek_real(1) == &Tok::RParen
+                {
+                    self.bump();
+                    self.bump();
+                    Some(op)
+                } else {
+                    None
+                };
+                if let Some(n) = name {
+                    return Ok(TypeKind::Promoted(QName::unqual(
+                        n,
+                        start.to(self.prev_span()),
+                    )));
+                }
+                let mut ts = vec![self.ty()?];
+                while self.eat(&Tok::Comma) {
+                    ts.push(self.ty()?);
+                }
+                self.expect(&Tok::RParen)?;
+                if ts.len() == 1 {
+                    let sp = start.to(self.prev_span());
+                    self.error_at(
+                        sp,
+                        "a promoted tuple has two or more types".into(),
+                        "remove the `'`".into(),
+                    );
+                    return Err(());
+                }
+                Ok(TypeKind::PromotedTuple(ts))
+            }
+            _ => self.expected("a constructor, `[` or `(` after `'`"),
+        }
     }
 
     fn atype(&mut self) -> PResult<Type> {
@@ -2219,9 +2533,43 @@ impl Parser {
                     TypeKind::Con(QName::unqual("[]", start.to(self.prev_span())))
                 } else {
                     let t = self.ty()?;
-                    self.expect(&Tok::RBracket)?;
-                    TypeKind::List(Box::new(t))
+                    if self.at(&Tok::Comma) {
+                        // A type-level list of two or more types (DataKinds).
+                        let mut ts = vec![t];
+                        while self.eat(&Tok::Comma) {
+                            ts.push(self.ty()?);
+                        }
+                        self.expect(&Tok::RBracket)?;
+                        TypeKind::PromotedList(ts)
+                    } else {
+                        self.expect(&Tok::RBracket)?;
+                        TypeKind::List(Box::new(t))
+                    }
                 }
+            }
+            Tok::Tick => {
+                self.bump();
+                self.promoted(start)?
+            }
+            Tok::LParen
+                if self.type_ops
+                    && matches!(self.peek_real(1), Tok::ConSym(..) | Tok::VarSym(..))
+                    && self.peek_real(2) == &Tok::RParen =>
+            {
+                // A type operator used as a prefix type constructor:
+                // `(:+:)`, `(++)` (TypeOperators).
+                self.bump();
+                let (q, n) = match self.cur() {
+                    Tok::ConSym(q, n) | Tok::VarSym(q, n) => (q, n),
+                    _ => unreachable!(),
+                };
+                self.bump();
+                self.bump();
+                TypeKind::Con(QName {
+                    qual: q,
+                    name: n,
+                    span: start.to(self.prev_span()),
+                })
             }
             Tok::LParen => {
                 self.bump();
@@ -3124,6 +3472,28 @@ fn tyvar_binder(t: &Type) -> Option<(Ident, Option<KindSig>)> {
             let (v, _) = tyvar_binder(inner)?;
             Some((v, Some(k.clone())))
         }
+        _ => None,
+    }
+}
+
+/// The name and the arguments of a declaration head, an instance head or
+/// the left side of a type family equation: `T a b`, `(:+:) a b`, or
+/// `a :+: b` with one infix operator (TypeOperators). Fixities are not
+/// known yet, so a head with more operators has no name.
+pub fn decl_head(t: &Type) -> Option<(QName, Vec<&Type>)> {
+    if let TypeKind::OpSeq(items) = &t.kind {
+        return match items.as_slice() {
+            [OpItem::Operand(l), OpItem::Op(op), OpItem::Operand(r)]
+                if !op.name.starts_with('\'') && (is_op_name(&op.name) || op.is_con()) =>
+            {
+                Some((op.clone(), vec![l, r]))
+            }
+            _ => None,
+        };
+    }
+    let (h, args) = flatten_tyapp(t);
+    match &h.kind {
+        TypeKind::Con(c) => Some((c.clone(), args)),
         _ => None,
     }
 }

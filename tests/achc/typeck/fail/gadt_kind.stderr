@@ -1,26 +1,21 @@
-error[E0603]: the type parameter `a` of `K` has the kind `Type` in the constructor `K2`, but `Type -> Type` in the constructor `K1`
- --> tests/achc/typeck/fail/gadt_kind.hs:8:3
+error[E0630]: expected kind `Type -> Type`, but `Int` has kind `Type`
+ --> tests/achc/typeck/fail/gadt_kind.hs:8:11
   |
-7 |   K1 :: K Maybe
-  |   ------------- the type parameter `a` has the kind `Type -> Type` here
 8 |   K2 :: K Int
-  |   ^^^^^^^^^^^
-error[E0603]: the type parameter `f` of `L` has the kind `Type` in the constructor `L2`, but `Type -> Type` in the constructor `L1`
-  --> tests/achc/typeck/fail/gadt_kind.hs:12:3
+  |           ^^^
+error[E0630]: expected kind `Type -> Type`, but `Int` has kind `Type`
+  --> tests/achc/typeck/fail/gadt_kind.hs:12:11
    |
-11 |   L1 :: f Int -> L f
-   |   ------------------ the type parameter `f` has the kind `Type -> Type` here
 12 |   L2 :: L Int
-   |   ^^^^^^^^^^^
-error[E0603]: the type parameter `a` of `M` has the kind `Type` in the constructor `M2`, but `Type -> Type` in the constructor `M1`
-  --> tests/achc/typeck/fail/gadt_kind.hs:16:3
+   |           ^^^
+error[E0630]: expected kind `Type -> Type`, but `a` has kind `Type`
+  --> tests/achc/typeck/fail/gadt_kind.hs:16:16
    |
-15 |   M1 :: (a ~ Maybe) => M a
-   |   ------------------------ the type parameter `a` has the kind `Type -> Type` here
 16 |   M2 :: a -> M a
-   |   ^^^^^^^^^^^^^^
-error[E0603]: the type parameter 1 of `N` has the kind `Type -> Type` in the constructor `N1`, but `Type` in the declaration
-  --> tests/achc/typeck/fail/gadt_kind.hs:19:3
+   |                ^
+error[E0630]: expected a type, but `Maybe` has kind `Type -> Type`
+  --> tests/achc/typeck/fail/gadt_kind.hs:19:11
    |
 19 |   N1 :: N Maybe
-   |   ^^^^^^^^^^^^^
+   |           ^^^^^
+   = note: `Maybe` needs 1 more type argument

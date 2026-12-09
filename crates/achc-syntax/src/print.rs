@@ -39,10 +39,20 @@ fn items(l: &Option<ItemList>) -> String {
     }
 }
 
+/// `type` before a type operator of an export or import list, which
+/// names another thing than the value of that name (ExplicitNamespaces).
+fn thing(name: &str) -> &'static str {
+    if name.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '(' || c == '[') {
+        ""
+    } else {
+        "type "
+    }
+}
+
 fn export(e: &Export) -> String {
     match e {
         Export::Var(q) => q.text(),
-        Export::Thing(q, l) => format!("{}{}", q.text(), items(l)),
+        Export::Thing(q, l) => format!("{}{}{}", thing(&q.name), q.text(), items(l)),
         Export::Module(m) => format!("(module {})", m.name),
     }
 }
@@ -63,7 +73,7 @@ fn import(i: &Import) -> String {
             .iter()
             .map(|it| match it {
                 ImportItem::Var(n) => n.name.clone(),
-                ImportItem::Thing(n, l) => format!("{}{}", n.name, items(l)),
+                ImportItem::Thing(n, l) => format!("{}{}{}", thing(&n.name), n.name, items(l)),
             })
             .collect();
         let _ = write!(s, " ({})", v.join(" "));
@@ -104,6 +114,16 @@ pub fn ty(t: &Type) -> String {
             };
             format!("(-> %{m} {} {})", ty(a), ty(b))
         }
+        TypeKind::Promoted(c) => format!("'{}", c.text()),
+        TypeKind::PromotedList(ts) => {
+            let v: Vec<String> = ts.iter().map(ty).collect();
+            format!("'[{}]", v.join(" "))
+        }
+        TypeKind::PromotedTuple(ts) => {
+            let v: Vec<String> = ts.iter().map(ty).collect();
+            format!("'(tuple {})", v.join(" "))
+        }
+        TypeKind::OpSeq(items) => seq(items, ty),
     }
 }
 
@@ -118,6 +138,15 @@ pub fn kind(k: &KindSig) -> String {
         KindSig::Star => "*".into(),
         KindSig::LType => "LType".into(),
         KindSig::Arrow(a, b) => format!("(-> {} {})", kind(a), kind(b)),
+        KindSig::Constraint => "Constraint".into(),
+        KindSig::Var(v) => v.clone(),
+        KindSig::Con(c) => c.text(),
+        KindSig::App(a, b) => format!("({} {})", kind(a), kind(b)),
+        KindSig::List(a) => format!("[{}]", kind(a)),
+        KindSig::Tuple(ks) => {
+            let v: Vec<String> = ks.iter().map(kind).collect();
+            format!("(tuple {})", v.join(" "))
+        }
     }
 }
 
@@ -232,7 +261,15 @@ impl P {
                 self.rhs(rhs);
             }
             Decl::Data(dd) => {
-                let ps: Vec<&str> = dd.params.iter().map(|n| n.name.as_str()).collect();
+                let ps: Vec<String> = dd
+                    .params
+                    .iter()
+                    .zip(dd.param_kinds.iter().chain(std::iter::repeat(&None)))
+                    .map(|(p, k)| match k {
+                        Some(k) => format!("({} {})", p.name, kind(k)),
+                        None => p.name.clone(),
+                    })
+                    .collect();
                 let kw = if dd.newtype { "newtype" } else { "data" };
                 let ctx = if dd.context.is_empty() {
                     String::new()

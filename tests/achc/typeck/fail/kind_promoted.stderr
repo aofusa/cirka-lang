@@ -1,0 +1,43 @@
+error[E0630]: expected kind `Nat`, but `Int` has kind `Type`
+  --> tests/achc/typeck/fail/kind_promoted.hs:12:13
+   |
+12 | bad1 :: Vec Int Bool -> Int
+   |             ^^^
+error[E0630]: expected kind `Type`, but `'Z` has kind `Nat`
+  --> tests/achc/typeck/fail/kind_promoted.hs:15:16
+   |
+15 | bad2 :: Vec 'Z 'Z -> Int
+   |                ^^
+error[E0630]: expected kind `Nat`, but `Int` has kind `Type`
+  --> tests/achc/typeck/fail/kind_promoted.hs:18:17
+   |
+18 | bad3 :: Vec ('S Int) Bool -> Int
+   |                 ^^^
+error[E0630]: expected kind `Nat`, but `Int` has kind `Type`
+  --> tests/achc/typeck/fail/kind_promoted.hs:24:16
+   |
+24 | bad4 :: Lens '[Int, Bool] -> Int
+   |                ^^^
+error[E0630]: expected kind `Nat`, but `Bool` has kind `Type`
+  --> tests/achc/typeck/fail/kind_promoted.hs:24:21
+   |
+24 | bad4 :: Lens '[Int, Bool] -> Int
+   |                     ^^^^
+error[E0630]: the constructor `Box` cannot be used as a type
+  --> tests/achc/typeck/fail/kind_promoted.hs:32:11
+   |
+32 | bad5 :: Q 'Box -> Int
+   |           ^^^^
+   = note: it is not promoted: it has a context or existential variables
+error[E0630]: the constructor `Wrap` cannot be used as a type
+  --> tests/achc/typeck/fail/kind_promoted.hs:40:12
+   |
+40 | bad6 :: K ('Wrap Maybe) -> Int
+   |            ^^^^^
+   = note: it is not promoted: a parameter of its type is not of kind `Type`
+error[E0630]: `Cl` cannot be used as a kind
+  --> tests/achc/typeck/fail/kind_promoted.hs:47:14
+   |
+47 | data R (x :: Cl) = R
+   |              ^^
+   = note: a kind is `Type`, `Constraint`, a data type or a kind variable

@@ -38,6 +38,9 @@ pub enum Tok {
     Semi,
     Backtick,
     Underscore,
+    /// The promotion tick of a data constructor used as a type
+    /// (DataKinds): `'Z`, `'[]`, `'(a, b)`, `':`.
+    Tick,
     // Inserted by the layout algorithm.
     VLBrace,
     VSemi,
@@ -148,6 +151,7 @@ impl Tok {
             Tok::Semi => "`;`".into(),
             Tok::Backtick => "`` ` ``".into(),
             Tok::Underscore => "`_`".into(),
+            Tok::Tick => "`'`".into(),
             Tok::VLBrace => "start of a layout block".into(),
             Tok::VSemi => "new line".into(),
             Tok::VRBrace => "end of a layout block".into(),
@@ -269,6 +273,9 @@ impl Lexer {
                 }
             } else if c.is_ascii_digit() {
                 self.number(start)
+            } else if c == '\'' && self.is_tick() {
+                self.bump();
+                Tok::Tick
             } else if c == '\'' {
                 self.char_lit(start)
             } else if c == '"' {
@@ -537,6 +544,13 @@ impl Lexer {
                 }
             }
         }
+    }
+
+    /// A `'` that is not a character literal: before a constructor, `[`,
+    /// `(` or `:` that no `'` closes (`'Z` and `'[]`, but `'Z'` and `'['`).
+    fn is_tick(&self) -> bool {
+        let starts = |c: char| c.is_uppercase() || matches!(c, '[' | '(' | ':');
+        matches!(self.peek(1), Some(c) if starts(c)) && self.peek(2) != Some('\'')
     }
 
     fn char_lit(&mut self, start: u32) -> Tok {

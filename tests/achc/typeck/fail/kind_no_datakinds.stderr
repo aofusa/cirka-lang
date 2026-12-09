@@ -1,0 +1,18 @@
+error[E0001]: the kind `Nat` needs the extension `DataKinds`
+ --> tests/achc/typeck/fail/kind_no_datakinds.hs:7:14
+  |
+7 | data P (n :: Nat) = P
+  |              ^^^
+  = help: add `{-# LANGUAGE DataKinds #-}`
+error[E0201]: type or class `Just` is not in scope
+ --> tests/achc/typeck/fail/kind_no_datakinds.hs:9:12
+  |
+9 | x :: Maybe Just -> Int
+  |            ^^^^
+  = help: `Just` is a data constructor: with `DataKinds` it can be used as a type
+error[E0001]: a promoted constructor needs the extension `DataKinds`
+  --> tests/achc/typeck/fail/kind_no_datakinds.hs:12:12
+   |
+12 | y :: Maybe 'Z -> Int
+   |            ^^
+   = help: add `{-# LANGUAGE DataKinds #-}`

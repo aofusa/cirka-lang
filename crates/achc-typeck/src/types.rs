@@ -291,13 +291,16 @@ impl Kind {
         }
     }
 
+    /// The representation kind of a written kind: every kind but an arrow
+    /// (`Type`, `Constraint`, a promoted data type, a kind variable) is
+    /// `Type` (FEAT-0142).
     pub fn from_sig(k: &achc_syntax::ast::KindSig) -> Kind {
         match k {
-            // `Type ⊑ LType`: linearity is tracked apart from kinds.
-            achc_syntax::ast::KindSig::Star | achc_syntax::ast::KindSig::LType => Kind::Star,
             achc_syntax::ast::KindSig::Arrow(a, b) => {
                 Kind::Arrow(Box::new(Kind::from_sig(a)), Box::new(Kind::from_sig(b)))
             }
+            // `Type ⊑ LType`: linearity is tracked apart from kinds.
+            _ => Kind::Star,
         }
     }
 
@@ -336,6 +339,54 @@ pub fn short(n: &str) -> &str {
     &n[last..]
 }
 
+/// A type constructor in a message: a promoted one with its tick, an
+/// operator in parentheses.
+fn show_con(c: &str, s: &mut String) {
+    match c.strip_prefix('\'') {
+        Some(n) => {
+            s.push('\'');
+            if is_op_con(n) {
+                s.push('(');
+                s.push_str(short(n));
+                s.push(')');
+            } else {
+                s.push_str(short(n));
+            }
+        }
+        None if is_op_con(c) && c != prim("->") => {
+            s.push('(');
+            s.push_str(short(c));
+            s.push(')');
+        }
+        None => s.push_str(short(c)),
+    }
+}
+
+/// Whether a type constructor's name is an operator (`:+:`, `':`).
+fn is_op_con(c: &str) -> bool {
+    let n = short(c.strip_prefix('\'').unwrap_or(c));
+    !n.is_empty() && n.chars().all(|ch| "!#$%&*+./<=>?@\\^|-~:".contains(ch))
+}
+
+/// The elements of a complete promoted list `x ': y ': '[]`.
+fn promoted_list(t: &Ty) -> Option<Vec<&Ty>> {
+    let mut out = Vec::new();
+    let mut t = t;
+    loop {
+        let (h, args) = t.spine();
+        let Ty::Con(c) = h else { return None };
+        let c = c.strip_prefix('\'')?;
+        if c == prim("[]") && args.is_empty() {
+            return Some(out);
+        }
+        if c != prim(":") || args.len() != 2 {
+            return None;
+        }
+        out.push(args[0]);
+        t = args[1];
+    }
+}
+
 /// Prints a type for diagnostics (`[a] -> Maybe Int`).
 pub fn show(t: &Ty) -> String {
     let mut s = String::new();
@@ -349,7 +400,7 @@ fn show_prec(t: &Ty, p: u8, s: &mut String) {
         Ty::Meta(m) => {
             let _ = write!(s, "t{m}");
         }
-        Ty::Con(c) => s.push_str(short(c)),
+        Ty::Con(c) => show_con(c, s),
         Ty::Forall(vs, b) => {
             if p > 0 {
                 s.push('(');
@@ -427,6 +478,56 @@ fn show_prec(t: &Ty, p: u8, s: &mut String) {
                         show_prec(a, 0, s);
                     }
                     s.push(')');
+                    return;
+                }
+                // Promoted lists and tuples (DataKinds, FEAT-0142).
+                if let Some(p) = c.strip_prefix('\'') {
+                    if tuple_arity(p) == Some(args.len()) {
+                        s.push_str("'(");
+                        for (i, a) in args.iter().enumerate() {
+                            if i > 0 {
+                                s.push_str(", ");
+                            }
+                            show_prec(a, 0, s);
+                        }
+                        s.push(')');
+                        return;
+                    }
+                    if p == prim(":")
+                        && args.len() == 2
+                        && let Some(items) = promoted_list(t)
+                    {
+                        s.push_str("'[");
+                        for (i, a) in items.iter().enumerate() {
+                            if i > 0 {
+                                s.push_str(", ");
+                            }
+                            show_prec(a, 0, s);
+                        }
+                        s.push(']');
+                        return;
+                    }
+                }
+                // An operator applied to two types is shown infix
+                // (TypeOperators, FEAT-0142).
+                if args.len() == 2 && is_op_con(c) {
+                    if p > 0 {
+                        s.push('(');
+                    }
+                    show_prec(args[0], 2, s);
+                    s.push(' ');
+                    match c.strip_prefix('\'') {
+                        Some(n) => {
+                            s.push('\'');
+                            s.push_str(short(n));
+                        }
+                        None => s.push_str(short(c)),
+                    }
+                    s.push(' ');
+                    show_prec(args[1], 1, s);
+                    if p > 0 {
+                        s.push(')');
+                    }
                     return;
                 }
             }

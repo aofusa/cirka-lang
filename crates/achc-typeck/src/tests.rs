@@ -452,3 +452,74 @@ fn existential_errors() {
         assert!(e.iter().any(|x| x.starts_with("E0622")), "{body}: {e:?}");
     }
 }
+
+/// The representation kinds of the parameters of data type `name`.
+fn data_kinds(p: &tast::Program, name: &str) -> Vec<Kind> {
+    let full = format!("Main.{name}");
+    p.datas
+        .iter()
+        .find(|d| d.name == full)
+        .unwrap_or_else(|| panic!("no data {name}"))
+        .params
+        .iter()
+        .map(|x| x.1.clone())
+        .collect()
+}
+
+#[test]
+fn kinds_are_inferred_from_uses() {
+    // FEAT-0142: `f` takes a type constructor (BUG-0057 had `Type -> Type`).
+    let p = tc("data T f = T (f Maybe)\ndata G m = G (m Int)\nx :: T G\nx = T (G Nothing)\nmain = return ()\n")
+        .unwrap();
+    let star = || Box::new(Kind::Star);
+    assert_eq!(
+        data_kinds(&p, "T"),
+        vec![Kind::Arrow(Box::new(Kind::Arrow(star(), star())), star())]
+    );
+    assert_eq!(data_kinds(&p, "G"), vec![Kind::Arrow(star(), star())]);
+    // Mutually recursive declarations get their kinds together.
+    let p = tc("data A f = A (f Int) (B f)\ndata B g = B (A g)\nmain = return ()\n").unwrap();
+    assert_eq!(data_kinds(&p, "B"), vec![Kind::Arrow(star(), star())]);
+}
+
+#[test]
+fn kinds_default_to_type_without_poly_kinds() {
+    let e = errs("data P a = P\nx :: P Maybe\nx = P\nmain = return ()\n");
+    assert!(
+        e.iter()
+            .any(|m| m.starts_with("E0630: expected a type, but `Maybe` has kind `Type -> Type`")),
+        "{e:?}"
+    );
+    let p = tc("{-# LANGUAGE PolyKinds #-}\nmodule Main where\ndata P a = P\nx :: P Maybe\nx = P\ny :: P Int\ny = P\nmain = return ()\n")
+        .unwrap();
+    assert_eq!(data_kinds(&p, "P"), vec![Kind::Star]);
+}
+
+#[test]
+fn promoted_constructors_in_messages() {
+    let e = errs(
+        "{-# LANGUAGE DataKinds, GADTs, KindSignatures #-}\nmodule Main where\n\
+         data Nat = Z | S Nat\n\
+         data V (n :: Nat) where\n  VN :: V 'Z\n  VC :: V n -> V ('S n)\n\
+         f :: V ('S 'Z) -> Int\nf _ = 1\n\
+         g = f VN\nmain = return ()\n",
+    );
+    assert!(
+        e.iter().any(|m| m.contains("'S 'Z") && m.contains("'Z")),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn ltype_constructors_are_not_promoted() {
+    let e = errs(
+        "{-# LANGUAGE DataKinds, KindSignatures #-}\nmodule Main where\n\
+         data H :: LType where\n  H :: Int -> H\n\
+         data P (h :: H) = P\nx :: P 'H\nx = P\nmain = return ()\n",
+    );
+    assert!(
+        e.iter()
+            .any(|m| m.contains("the linear-only type `H` cannot be used as a kind")),
+        "{e:?}"
+    );
+}

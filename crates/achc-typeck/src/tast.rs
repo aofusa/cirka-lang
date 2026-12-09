@@ -189,6 +189,11 @@ pub struct Program {
     /// The type and data families (FEAT-0141) and their arities: their
     /// applications are `Any` in Core.
     pub families: HashMap<String, usize>,
+    /// The representation kinds of the parameters of every type
+    /// constructor (FEAT-0142): a type argument of an arrow kind at a
+    /// parameter of kind `Type` (a poly-kinded or promoted-kind one) is
+    /// `Any` in Core.
+    pub con_kinds: HashMap<String, Vec<Kind>>,
 }
 
 // ---- printing (`--dump=tc`) ----

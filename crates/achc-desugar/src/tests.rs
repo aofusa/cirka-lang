@@ -350,3 +350,51 @@ fn file_descriptor_primitives() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(out, "0\none\ntwo\n0\n-2\n21\n0\n-9\n");
 }
+
+#[test]
+fn promoted_and_higher_kinded_arguments() {
+    // FEAT-0142 (14-achc-advanced.md §2.8): a promoted constructor is `Any`
+    // in Core and so is a type constructor given for a poly-kinded
+    // parameter; a parameter of a higher kind keeps its kind (BUG-0057:
+    // `T G` was an error of Core Lint). Core Lint passes inside `compile`.
+    let src = "{-# LANGUAGE DataKinds, PolyKinds, GADTs, KindSignatures #-}\n\
+               module Main where\n\
+               data Nat = Z | S Nat\n\
+               data V (n :: Nat) a where\n  VN :: V 'Z a\n  VC :: a -> V n a -> V ('S n) a\n\
+               vhead :: V ('S n) a -> a\nvhead (VC x _) = x\n\
+               data Opt a = None | Some a\n\
+               data Proxy a = Proxy\n\
+               data T f = T (f Opt)\n\
+               data G m = G (m Int)\n\
+               p :: Proxy Opt\np = Proxy\n\
+               t :: T G\nt = T (G (Some 3))\n\
+               main = case (t, p) of\n  (T (G (Some n)), Proxy) -> print (vhead (VC n VN))\n  _ -> return ()\n";
+    let out = compile(src).unwrap_or_else(|e| panic!("{e:?}"));
+    let core = c::print_program(&out.program);
+    for want in [
+        "(data Main.T ((f (-> (-> Type Type) Type))) (Main.T (f Main.Opt)))",
+        "(data Main.G ((m (-> Type Type))) (Main.G (m Int)))",
+        "(def Main.p (Main.Proxy Any)",
+        "(def Main.t (Main.T Main.G)",
+        "(forall (n a) (-> (Main.V Any a) a))",
+    ] {
+        assert!(core.contains(want), "{want}\n{core}");
+    }
+    assert_eq!(run(src), "3\n");
+}
+
+#[test]
+fn gadt_refinement_across_columns() {
+    // FEAT-0142: the equality of a GADT constructor in one column refines
+    // the types of the other columns, so `f (B _) (B _)` after
+    // `f (I _) (I _)` is exhaustive (an item of FEAT-0146).
+    let src = "{-# LANGUAGE GADTs #-}\n\
+               data T a where\n  I :: Int -> T Int\n  B :: Bool -> T Bool\n\
+               f :: T a -> T a -> Int\n\
+               f (I _) (I _) = 1\n\
+               f (B _) (B _) = 2\n\
+               main = print (f (I 3) (I 4) + f (B True) (B False))\n";
+    let w = warnings(src);
+    assert!(w.is_empty(), "{w:?}");
+    assert_eq!(run(src), "3\n");
+}

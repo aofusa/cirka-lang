@@ -339,6 +339,18 @@ pub enum TypeKind {
     Kinded(Box<Type>, KindSig),
     /// `a %m -> b` / `a ⊸ b` (LinearTypes).
     MulFun(Multiplicity, Box<Type>, Box<Type>),
+    /// A data constructor used as a type (DataKinds): `'Z`, or `Z` when no
+    /// type `Z` is in scope (the renamer decides), `'[]`, `'(,)`, `':`.
+    Promoted(QName),
+    /// A type-level list `'[t1, .., tn]` (or `[t1, .., tn]` with two or
+    /// more elements).
+    PromotedList(Vec<Type>),
+    /// A type-level tuple `'(t1, .., tn)`.
+    PromotedTuple(Vec<Type>),
+    /// Types and infix type operators before fixity resolution
+    /// (TypeOperators): `a :+: b`, `x ': xs`, ``a `Either` b``. The renamer
+    /// turns it into applications of the operators.
+    OpSeq(Vec<OpItem<Type>>),
 }
 
 /// The multiplicity of an arrow (LinearTypes).
@@ -354,13 +366,47 @@ pub enum Multiplicity {
     Var(String),
 }
 
-/// A kind written in the source (KindSignatures): `*` / `Type` and arrows.
+/// A kind written in the source (KindSignatures): `*` / `Type` and arrows;
+/// with DataKinds and PolyKinds also kind variables and data types used as
+/// kinds (14-achc-advanced.md §2.8).
 #[derive(Clone, Debug, PartialEq)]
 pub enum KindSig {
     Star,
     /// `LType`: linear-only value types (03-type-system.md §1).
     LType,
     Arrow(Box<KindSig>, Box<KindSig>),
+    /// `Constraint` (ConstraintKinds).
+    Constraint,
+    /// A kind variable (PolyKinds).
+    Var(String),
+    /// A data type used as a kind, or a type synonym of a kind (`Nat`,
+    /// `Bool`, `Effect`), applied with `App`.
+    Con(QName),
+    App(Box<KindSig>, Box<KindSig>),
+    /// `[k]`.
+    List(Box<KindSig>),
+    /// `(k1, .., kn)`.
+    Tuple(Vec<KindSig>),
+}
+
+impl KindSig {
+    /// The kind variables, in order of first occurrence.
+    pub fn vars(&self, out: &mut Vec<String>) {
+        match self {
+            KindSig::Var(v) => {
+                if !out.contains(v) {
+                    out.push(v.clone());
+                }
+            }
+            KindSig::Arrow(a, b) | KindSig::App(a, b) => {
+                a.vars(out);
+                b.vars(out);
+            }
+            KindSig::List(a) => a.vars(out),
+            KindSig::Tuple(ks) => ks.iter().for_each(|k| k.vars(out)),
+            KindSig::Star | KindSig::LType | KindSig::Constraint | KindSig::Con(_) => {}
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

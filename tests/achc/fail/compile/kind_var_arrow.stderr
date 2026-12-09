@@ -1,0 +1,6 @@
+error[E0624]: the type `App2` is used at a kind of a kind variable that Core cannot represent
+  --> tests/achc/fail/compile/kind_var_arrow.hs:14:1
+   |
+14 | z = T (App2 (Just 2))
+   | ^^^^^^^^^^^^^^^^^^^^^ in this definition
+   = note: a kind variable in a function kind (`k -> Type`) cannot be a kind of type constructors (`Type -> Type`) yet

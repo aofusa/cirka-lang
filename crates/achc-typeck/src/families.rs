@@ -260,8 +260,11 @@ fn ast_vars(t: &ast::Type, out: &mut Vec<String>) {
             ast_vars(b, out);
         }
         TypeKind::List(a) | TypeKind::Kinded(a, _) => ast_vars(a, out),
-        TypeKind::Tuple(ts) => ts.iter().for_each(|a| ast_vars(a, out)),
+        TypeKind::Tuple(ts) | TypeKind::PromotedList(ts) | TypeKind::PromotedTuple(ts) => {
+            ts.iter().for_each(|a| ast_vars(a, out))
+        }
         TypeKind::Qual(_, b) | TypeKind::Forall(_, b) => ast_vars(b, out),
+        TypeKind::Promoted(_) | TypeKind::OpSeq(_) => {}
     }
 }
 
@@ -1405,6 +1408,11 @@ impl Tc {
             .map
             .iter()
             .map(|(n, f)| (n.clone(), f.arity))
+            .collect();
+        self.out.con_kinds = self
+            .datas
+            .iter()
+            .map(|(n, d)| (n.clone(), d.kinds.clone()))
             .collect();
     }
 

@@ -102,6 +102,14 @@ fn ast_free_tyvars(t: &ast::Type, bound: &mut Vec<String>, out: &mut Vec<String>
             ast_free_tyvars(b, bound, out);
             bound.truncate(n);
         }
+        TypeKind::Promoted(_) => {}
+        TypeKind::PromotedList(ts) | TypeKind::PromotedTuple(ts) => {
+            for a in ts {
+                ast_free_tyvars(a, bound, out);
+            }
+        }
+        // Resolved by the renamer.
+        TypeKind::OpSeq(_) => {}
     }
 }
 
@@ -241,7 +249,7 @@ pub struct Tc {
     level: u32,
     pub datas: HashMap<String, DataInfo>,
     pub cons: HashMap<String, ConInfo>,
-    synonyms: HashMap<String, (Vec<String>, ast::Type)>,
+    pub(crate) synonyms: HashMap<String, (Vec<String>, ast::Type)>,
     syn_module: HashMap<String, String>,
     pub globals: HashMap<String, Scheme>,
     locals: HashMap<String, LocalKind>,
@@ -439,6 +447,8 @@ pub struct Tc {
     pub(crate) sources: Option<(cirka_diagnostics::SourceMap, HashMap<u32, String>)>,
     /// Type and data families (FEAT-0141): nothing applies without them.
     pub(crate) fams: crate::families::Fams,
+    /// The kinds of the type-level declarations (FEAT-0142).
+    pub(crate) kinds: crate::kinds::Kinds,
 }
 
 impl Tc {
@@ -521,6 +531,7 @@ impl Tc {
             top_names: HashSet::new(),
             sources: None,
             fams: Default::default(),
+            kinds: Default::default(),
         };
         // Built-in syntax: lists and unit.
         let a = || Ty::Var("a".into());
@@ -1413,7 +1424,7 @@ impl Tc {
                 Ty::con(&tc, args)
             }
             TypeKind::Qual(ctx, b) => {
-                for c in ctx {
+                for c in &self.expand_constraints(ctx) {
                     if let Some(p) = self.constraint(c, tvs, bind_new) {
                         self.qual_preds.push(p);
                     }
@@ -1421,6 +1432,23 @@ impl Tc {
                 self.ast_ty(b, tvs, bind_new)
             }
             TypeKind::Kinded(b, _) => self.ast_ty(b, tvs, bind_new),
+            // A promoted data constructor (DataKinds, FEAT-0142): a type
+            // constructor of its own name with a tick.
+            TypeKind::Promoted(q) => Ty::Con(format!("'{}", q.text())),
+            TypeKind::PromotedList(ts) => {
+                let ts: Vec<Ty> = ts.iter().map(|a| self.ast_ty(a, tvs, bind_new)).collect();
+                ts.into_iter()
+                    .rev()
+                    .fold(Ty::Con(format!("'{}", prim("[]"))), |r, x| {
+                        Ty::con(&format!("'{}", prim(":")), vec![x, r])
+                    })
+            }
+            TypeKind::PromotedTuple(ts) => {
+                let args: Vec<Ty> = ts.iter().map(|a| self.ast_ty(a, tvs, bind_new)).collect();
+                Ty::con(&format!("'{}", tuple_tc(args.len())), args)
+            }
+            // Resolved by the renamer.
+            TypeKind::OpSeq(_) => self.fresh(),
             TypeKind::MulFun(m, a, b) => {
                 let m = match m {
                     ast::Multiplicity::One => mult_one(),
@@ -1443,6 +1471,9 @@ impl Tc {
                 // or field.
                 let n0 = tvs.len();
                 let mut names = Vec::new();
+                // Variables only in kinds are kind variables (FEAT-0142).
+                let kvs = crate::kinds::ast_kind_vars(t);
+                let vs: Vec<_> = vs.iter().filter(|(v, _)| !kvs.contains(&v.name)).collect();
                 for (v, k) in vs {
                     let n = self.fresh_name(&format!("{}#", v.name));
                     self.note_tyvar_kind(&n, k.as_ref());
@@ -1534,7 +1565,12 @@ impl Tc {
         match &t.kind {
             TypeKind::Forall(vs, b) => {
                 let mut bound = Vec::new();
+                // Variables only in kinds are kind variables (FEAT-0142).
+                let kvs = crate::kinds::ast_kind_vars(t);
                 for (v, k) in vs {
+                    if kvs.contains(&v.name) {
+                        continue;
+                    }
                     let n = self.fresh_name(&format!("{}#", v.name));
                     self.note_tyvar_kind(&n, k.as_ref());
                     let ty = Ty::Var(n);
@@ -1546,7 +1582,7 @@ impl Tc {
                 (ty, bound)
             }
             TypeKind::Qual(ctx, b) => {
-                for c in ctx {
+                for c in &self.expand_constraints(ctx) {
                     // An equality (FEAT-0141): solved by the caller.
                     if let Some(eq) = self.equality(c, tvs, true) {
                         self.qual_eqs.push(eq);
@@ -1569,6 +1605,8 @@ impl Tc {
     /// `forall` brings into scope over the definition. Type variables
     /// already in scope are not generalized.
     pub(crate) fn sig_scheme_scoped(&mut self, t: &ast::Type) -> (Scheme, Vec<(String, Ty)>) {
+        let scoped = self.scoped.clone();
+        self.check_sig_kinds(t, &scoped);
         let mut tvs = self.scoped.clone();
         let n0 = tvs.len();
         let saved = std::mem::take(&mut self.qual_preds);
@@ -1653,12 +1691,16 @@ impl Tc {
             for d in decls {
                 if let Decl::KindSig(n, k, sp) = d {
                     let name = format!("{m}.{}", n.name);
-                    if !self.datas.contains_key(&name) {
+                    // A data type, class, synonym or family (FEAT-0142).
+                    if !self.datas.contains_key(&name)
+                        && !self.synonyms.contains_key(&name)
+                        && !self.fams.map.contains_key(&name)
+                    {
                         self.error(err(
                             "E0201",
                             *sp,
                             format!(
-                                "the kind signature is for `{}`, which is not a data type of this module",
+                                "the kind signature is for `{}`, which is not a type of this module",
                                 n.name
                             ),
                         ));
@@ -1684,6 +1726,10 @@ impl Tc {
                 }
             }
         }
+        // The kinds of the declarations, before the constructors' types
+        // (their representation kinds) are built (FEAT-0142).
+        self.infer_kinds(modules);
+        self.apply_inferred_kinds();
         for (m, decls) in modules {
             for d in decls {
                 match d {
@@ -1804,8 +1850,11 @@ impl Tc {
                 eqs: norm.eqs,
             });
         }
-        self.check_eq_kinds(&name, &all_params, &tcons, dd);
-        // Kinds of the parameters from their signatures or their uses.
+        // Kinds of the parameters: inferred (FEAT-0142), or else from
+        // their signatures or their uses.
+        let inferred = self
+            .rep_param_kinds(&name)
+            .filter(|ks| ks.len() == all_params.len());
         let kinds: Vec<Kind> = all_params
             .iter()
             .enumerate()
@@ -1833,6 +1882,7 @@ impl Tc {
                 .unwrap_or(Kind::Star)
             })
             .collect();
+        let kinds = inferred.unwrap_or(kinds);
         self.datas.get_mut(&name).unwrap().kinds = kinds.clone();
         self.out.datas.push(tast::DataDecl {
             name,
@@ -1840,91 +1890,6 @@ impl Tc {
             cons: tcons,
             newtype: dd.newtype,
         });
-    }
-
-    /// E0603 when a parameter of the type `name` refined by GADT equalities
-    /// has different kinds in its equalities, its signature and its uses in
-    /// fields (`K1 :: K Maybe` and `K2 :: K Int`). Only the number of
-    /// arguments is compared; parameters without equalities are not
-    /// checked here.
-    fn check_eq_kinds(
-        &mut self,
-        name: &str,
-        params: &[(String, Option<ast::KindSig>)],
-        tcons: &[tast::ConDecl],
-        dd: &ast::DataDecl,
-    ) {
-        for (i, (p, sig)) in params.iter().enumerate() {
-            if !tcons.iter().any(|c| c.eqs.iter().any(|e| e.0 == i)) {
-                continue;
-            }
-            // (arguments, constructor index; None for the signature)
-            let mut seen: Vec<(usize, Option<usize>)> = Vec::new();
-            if let Some(k) = sig {
-                seen.push((Kind::from_sig(k).args(), None));
-            }
-            for (j, c) in tcons.iter().enumerate() {
-                for f in c.fields.iter().skip(c.ndicts) {
-                    let n = match f {
-                        Ty::Var(v) if v == p => Some(0),
-                        _ => applied_arity(p, f),
-                    };
-                    if let Some(n) = n {
-                        seen.push((n, Some(j)));
-                    }
-                }
-                for (_, t) in c.eqs.iter().filter(|e| e.0 == i) {
-                    if let Some(k) = self.ty_kind(t) {
-                        seen.push((k.args(), Some(j)));
-                    }
-                }
-            }
-            let Some(&(n0, at0)) = seen.first() else {
-                continue;
-            };
-            let Some(&(n1, at1)) = seen.iter().find(|s| s.0 != n0) else {
-                continue;
-            };
-            let kind = |n: usize| {
-                let mut s = String::from("Type");
-                for _ in 0..n {
-                    s = format!("Type -> {s}");
-                }
-                s
-            };
-            let place = |at: Option<usize>| match at {
-                Some(j) => format!("the constructor `{}`", dd.cons[j].name.name),
-                None => "the declaration".to_string(),
-            };
-            let span = at1.map_or(dd.span, |j| dd.cons[j].span);
-            // A parameter of `data T :: K where` has no source name.
-            let param = if p.starts_with('$') {
-                format!("type parameter {}", i + 1)
-            } else {
-                format!("type parameter `{}`", achc_rename::display_name(p))
-            };
-            let mut d = err(
-                "E0603",
-                span,
-                format!(
-                    "the {param} of `{}` has the kind `{}` in {}, but `{}` in {}",
-                    short(name),
-                    kind(n1),
-                    place(at1),
-                    kind(n0),
-                    place(at0)
-                ),
-            );
-            if let Some(j) = at0
-                && Some(j) != at1
-            {
-                d = d.with_secondary(
-                    dd.cons[j].span,
-                    format!("the {param} has the kind `{}` here", kind(n0)),
-                );
-            }
-            self.error(d);
-        }
     }
 
     /// The source fields of a constructor (types, strictness and the
@@ -1984,7 +1949,18 @@ impl Tc {
         let binders: Vec<(String, Option<ast::KindSig>)> = match &c.forall {
             Some(bs) => {
                 let mut out: Vec<(String, Option<ast::KindSig>)> = Vec::new();
+                // Variables only in the binders' kinds are kind variables
+                // (FEAT-0142).
+                let mut kvs = Vec::new();
+                for (_, k) in bs {
+                    if let Some(k) = k {
+                        k.vars(&mut kvs);
+                    }
+                }
                 for (i, (v, k)) in bs.iter().enumerate() {
+                    if kvs.contains(&v.name) {
+                        continue;
+                    }
                     if let Some((first, _)) = bs[..i].iter().find(|b| b.0.name == v.name) {
                         self.error(
                             err(
@@ -2046,7 +2022,7 @@ impl Tc {
         // The context: class constraints and equalities.
         let mut ctx = Vec::new();
         let mut raw_eqs: Vec<(Ty, Ty, Span)> = Vec::new();
-        for k in &c.context {
+        for k in &self.expand_constraints(&c.context) {
             if k.class.text() == prim("~") && k.types.len() == 2 {
                 let l = self.ast_ty(&k.types[0], &mut tvs, false);
                 let r = self.ast_ty(&k.types[1], &mut tvs, false);

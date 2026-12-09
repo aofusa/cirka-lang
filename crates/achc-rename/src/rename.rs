@@ -39,6 +39,9 @@ pub struct Renamer {
     children: HashMap<(String, String), Vec<Ent>>,
     fixities: HashMap<(String, String), Fixity>,
     module: String,
+    /// The module being renamed has DataKinds: data constructors can be
+    /// types and data types kinds (FEAT-0142).
+    data_kinds: bool,
     scope: Scope,
     locals: Vec<HashMap<String, String>>,
     local_fix: HashMap<String, Fixity>,
@@ -92,6 +95,49 @@ impl Build<Expr> for ExprBuilder<'_> {
     }
 }
 
+/// Builds the applications of type operators (TypeOperators, FEAT-0142).
+/// A resolved operator is a type constructor, a promoted constructor (its
+/// name keeps the tick: `':`) or a type variable (unqualified, lower case).
+struct TypeBuilder<'a>(&'a Renamer);
+
+impl Build<Type> for TypeBuilder<'_> {
+    fn fixity(&self, op: &QName) -> Fixity {
+        self.0.fixity_of(op)
+    }
+    fn binary(&mut self, op: QName, l: Type, r: Type) -> Type {
+        let span = l.span.to(r.span);
+        let kind = if let Some(n) = op.name.strip_prefix('\'') {
+            TypeKind::Promoted(QName {
+                qual: op.qual.clone(),
+                name: n.to_string(),
+                span: op.span,
+            })
+        } else if op.qual.is_none() && !op.is_con() && !is_op_name(&op.name) {
+            TypeKind::Var(op.name.clone())
+        } else {
+            TypeKind::Con(op.clone())
+        };
+        let f = Type {
+            kind,
+            span: op.span,
+        };
+        let lspan = l.span.to(op.span);
+        Type {
+            kind: TypeKind::App(
+                Box::new(Type {
+                    kind: TypeKind::App(Box::new(f), Box::new(l)),
+                    span: lspan,
+                }),
+                Box::new(r),
+            ),
+            span,
+        }
+    }
+    fn negate(&mut self, _: Span, _: Type) -> Result<Type, ()> {
+        Err(())
+    }
+}
+
 struct PatBuilder<'a>(&'a Renamer);
 
 impl Build<Pat> for PatBuilder<'_> {
@@ -138,6 +184,7 @@ impl Renamer {
             locals: Vec::new(),
             local_fix: HashMap::new(),
             counter: 0,
+            data_kinds: false,
             top_pat: false,
         }
     }
@@ -147,21 +194,19 @@ impl Renamer {
     }
 
     fn fixity_of(&self, op: &QName) -> Fixity {
+        // A promoted operator (`':`) has its constructor's fixity.
+        let name = op.name.strip_prefix('\'').unwrap_or(&op.name);
         match &op.qual {
-            None => self
-                .local_fix
-                .get(&op.name)
-                .copied()
-                .unwrap_or(fixity::DEFAULT),
+            None => self.local_fix.get(name).copied().unwrap_or(fixity::DEFAULT),
             Some(m) => {
-                if m == PRIM && op.name == ":" {
+                if m == PRIM && name == ":" {
                     return Fixity {
                         assoc: Assoc::Right,
                         prec: 5,
                     };
                 }
                 self.fixities
-                    .get(&(m.clone(), op.name.clone()))
+                    .get(&(m.clone(), name.to_string()))
                     .copied()
                     .unwrap_or(fixity::DEFAULT)
             }
@@ -570,6 +615,7 @@ impl Renamer {
 
     pub fn module(&mut self, name: &str, m: Module) -> Module {
         self.module = name.to_string();
+        self.data_kinds = m.extensions.iter().any(|(e, _)| e == "DataKinds");
         self.scope = Scope::default();
         self.locals.clear();
         self.local_fix.clear();
@@ -709,6 +755,127 @@ impl Renamer {
         }
     }
 
+    /// A constructor name in a type: the type of that name, or else the
+    /// data constructor of that name promoted (DataKinds, FEAT-0142).
+    fn type_con(&mut self, q: &QName) -> TypeKind {
+        if !(q.qual.is_none() && builtin_type(&q.name))
+            && self
+                .scope
+                .lookup(Ns::Type, q.qual.as_deref(), &q.name)
+                .is_empty()
+            && self.is_data_con(q)
+        {
+            if !self.data_kinds {
+                self.error(
+                    err(
+                        "E0201",
+                        q.span,
+                        format!("type or class `{}` is not in scope", q.text()),
+                    )
+                    .with_help(format!(
+                        "`{}` is a data constructor: with `DataKinds` it can be used as a type",
+                        q.text()
+                    )),
+                );
+                return TypeKind::Con(q.clone());
+            }
+            return TypeKind::Promoted(self.resolve_promoted(q));
+        }
+        TypeKind::Con(self.resolve_type(q))
+    }
+
+    /// E0001 for a promoted constructor, list or tuple without DataKinds.
+    fn need_data_kinds(&mut self, what: &str, span: Span) {
+        if !self.data_kinds {
+            self.error(
+                err(
+                    "E0001",
+                    span,
+                    format!("{what} needs the extension `DataKinds`"),
+                )
+                .with_help("add `{-# LANGUAGE DataKinds #-}`"),
+            );
+        }
+    }
+
+    /// Whether `q` names a data constructor in scope (or a built-in one).
+    fn is_data_con(&self, q: &QName) -> bool {
+        if q.qual.is_none() && builtin_value(&q.name) {
+            return true;
+        }
+        self.scope
+            .lookup(Ns::Value, q.qual.as_deref(), &q.name)
+            .iter()
+            .any(|e| e.kind == Kind::Con)
+    }
+
+    /// A promoted data constructor (`'C`, `'[]`, `':`, `'(,)`).
+    fn resolve_promoted(&mut self, q: &QName) -> QName {
+        if !self.is_data_con(q) {
+            self.error(err(
+                "E0201",
+                q.span,
+                format!("data constructor `{}` is not in scope", q.text()),
+            ));
+            return q.clone();
+        }
+        self.resolve_value(q)
+    }
+
+    /// An infix type operator: a type constructor (or a promoted data
+    /// constructor when no type has the name), a promoted constructor
+    /// `':` (the result keeps the tick), or a type variable `` `m` ``.
+    fn type_op(&mut self, q: &QName) -> QName {
+        if let Some(n) = q.name.strip_prefix('\'') {
+            self.need_data_kinds("a promoted constructor", q.span);
+            let c = self.resolve_promoted(&QName {
+                qual: q.qual.clone(),
+                name: n.to_string(),
+                span: q.span,
+            });
+            return QName {
+                name: format!("'{}", c.name),
+                ..c
+            };
+        }
+        if q.qual.is_none() && !q.is_con() && !is_op_name(&q.name) {
+            return q.clone();
+        }
+        match self.type_con(q) {
+            TypeKind::Promoted(c) => QName {
+                name: format!("'{}", c.name),
+                ..c
+            },
+            TypeKind::Con(c) => c,
+            _ => unreachable!("type_con gives a constructor"),
+        }
+    }
+
+    /// A kind: the names of data types used as kinds resolved.
+    fn kind(&mut self, k: &KindSig) -> KindSig {
+        match k {
+            KindSig::Con(q) => {
+                self.need_data_kinds(&format!("the kind `{}`", q.text()), q.span);
+                KindSig::Con(self.resolve_type(q))
+            }
+            KindSig::Arrow(a, b) => KindSig::Arrow(Box::new(self.kind(a)), Box::new(self.kind(b))),
+            KindSig::App(a, b) => KindSig::App(Box::new(self.kind(a)), Box::new(self.kind(b))),
+            KindSig::List(a) => KindSig::List(Box::new(self.kind(a))),
+            KindSig::Tuple(ks) => KindSig::Tuple(ks.iter().map(|k| self.kind(k)).collect()),
+            KindSig::Star | KindSig::LType | KindSig::Constraint | KindSig::Var(_) => k.clone(),
+        }
+    }
+
+    fn opt_kind(&mut self, k: &Option<KindSig>) -> Option<KindSig> {
+        k.as_ref().map(|k| self.kind(k))
+    }
+
+    fn binders(&mut self, vs: &[TyVarBinder]) -> Vec<TyVarBinder> {
+        vs.iter()
+            .map(|(v, k)| (v.clone(), self.opt_kind(k)))
+            .collect()
+    }
+
     fn resolve_type(&mut self, q: &QName) -> QName {
         if q.qual.is_none() && builtin_type(&q.name) {
             return QName {
@@ -759,7 +926,7 @@ impl Renamer {
                     .iter()
                     .map(|c| ConDecl {
                         name: c.name.clone(),
-                        forall: c.forall.clone(),
+                        forall: c.forall.as_ref().map(|vs| self.binders(vs)),
                         context: c.context.iter().map(|x| self.constraint(x)).collect(),
                         fields: match &c.fields {
                             ConFields::Plain(fs) => {
@@ -782,18 +949,20 @@ impl Renamer {
                     context,
                     name: dd.name.clone(),
                     params: dd.params.clone(),
-                    param_kinds: dd.param_kinds.clone(),
+                    param_kinds: dd.param_kinds.iter().map(|k| self.opt_kind(k)).collect(),
                     cons,
                     deriving,
                     span: dd.span,
-                    kind_sig: dd.kind_sig.clone(),
+                    kind_sig: self.opt_kind(&dd.kind_sig),
                     gadt_syntax: dd.gadt_syntax,
                 })
             }
             Decl::TypeSyn(n, ps, t, sp) => Decl::TypeSyn(n.clone(), ps.clone(), self.ty(t), *sp),
-            Decl::KindSig(..) => d.clone(),
+            Decl::KindSig(n, k, sp) => Decl::KindSig(n.clone(), self.kind(k), *sp),
             Decl::Family(f) => {
                 let mut f = f.clone();
+                f.param_kinds = f.param_kinds.iter().map(|k| self.opt_kind(k)).collect();
+                f.kind_sig = self.opt_kind(&f.kind_sig);
                 if let Some(eqs) = &mut f.closed {
                     for e in eqs.iter_mut() {
                         *e = self.tyfam_eqn(e);
@@ -832,7 +1001,7 @@ impl Renamer {
                     context,
                     name: c.name.clone(),
                     params: c.params.clone(),
-                    param_kinds: c.param_kinds.clone(),
+                    param_kinds: c.param_kinds.iter().map(|k| self.opt_kind(k)).collect(),
                     fundeps: c.fundeps.clone(),
                     decls,
                     span: c.span,
@@ -1428,7 +1597,36 @@ impl Renamer {
     fn ty(&mut self, t: &Type) -> Type {
         let kind = match &t.kind {
             TypeKind::Var(v) => TypeKind::Var(v.clone()),
-            TypeKind::Con(q) => TypeKind::Con(self.resolve_type(q)),
+            TypeKind::Con(q) => self.type_con(q),
+            TypeKind::Promoted(q) => {
+                self.need_data_kinds("a promoted constructor", t.span);
+                TypeKind::Promoted(self.resolve_promoted(q))
+            }
+            TypeKind::PromotedList(ts) => {
+                self.need_data_kinds("a type-level list", t.span);
+                TypeKind::PromotedList(ts.iter().map(|t| self.ty(t)).collect())
+            }
+            TypeKind::PromotedTuple(ts) => {
+                self.need_data_kinds("a type-level tuple", t.span);
+                TypeKind::PromotedTuple(ts.iter().map(|t| self.ty(t)).collect())
+            }
+            TypeKind::OpSeq(items) => {
+                let items: Vec<OpItem<Type>> = items
+                    .iter()
+                    .map(|i| match i {
+                        OpItem::Operand(x) => OpItem::Operand(self.ty(x)),
+                        OpItem::Op(q) => OpItem::Op(self.type_op(q)),
+                        OpItem::Neg(s) => OpItem::Neg(*s),
+                    })
+                    .collect();
+                match fixity::resolve(items, &mut TypeBuilder(self)) {
+                    Ok(r) => return r,
+                    Err(c) => {
+                        self.conflict(c, t.span);
+                        TypeKind::Con(QName::unqual("()", t.span))
+                    }
+                }
+            }
             TypeKind::App(f, a) => TypeKind::App(Box::new(self.ty(f)), Box::new(self.ty(a))),
             TypeKind::Fun(a, b) => TypeKind::Fun(Box::new(self.ty(a)), Box::new(self.ty(b))),
             TypeKind::List(a) => TypeKind::List(Box::new(self.ty(a))),
@@ -1437,8 +1635,8 @@ impl Renamer {
                 ctx.iter().map(|c| self.constraint(c)).collect(),
                 Box::new(self.ty(b)),
             ),
-            TypeKind::Forall(vs, b) => TypeKind::Forall(vs.clone(), Box::new(self.ty(b))),
-            TypeKind::Kinded(b, k) => TypeKind::Kinded(Box::new(self.ty(b)), k.clone()),
+            TypeKind::Forall(vs, b) => TypeKind::Forall(self.binders(vs), Box::new(self.ty(b))),
+            TypeKind::Kinded(b, k) => TypeKind::Kinded(Box::new(self.ty(b)), self.kind(k)),
             TypeKind::MulFun(m, a, b) => {
                 TypeKind::MulFun(m.clone(), Box::new(self.ty(a)), Box::new(self.ty(b)))
             }

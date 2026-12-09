@@ -231,7 +231,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 |---|---|---|---|---|
 | [FEAT-0140](features/FEAT-0140-hs-gadts.md) | GADTs と存在型 | done | P1 | 0132, 0235 |
 | [FEAT-0141](features/FEAT-0141-hs-type-families.md) | 型族 (TypeFamilies) | done | P1 | 0140 |
-| [FEAT-0142](features/FEAT-0142-hs-datakinds-polykinds.md) | DataKinds・PolyKinds・型演算子 | todo | P1 | 0140 |
+| [FEAT-0142](features/FEAT-0142-hs-datakinds-polykinds.md) | DataKinds・PolyKinds・型演算子 | done | P1 | 0140 |
 | [FEAT-0143](features/FEAT-0143-hs-fundeps.md) | FunctionalDependencies と制約ソルバの改良 | done | P1 | 0110 |
 | [FEAT-0144](features/FEAT-0144-hs-typelits.md) | 型レベル Nat / Symbol (GHC.TypeLits 互換) | todo | P1 | 0142, 0141 |
 | [FEAT-0145](features/FEAT-0145-hs-exceptions.md) | Control.Exception と例外の経路の Release (aCHC) | done | P1 | 0040, 0140 |
@@ -242,6 +242,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0155](features/FEAT-0155-hs-rankn-rest.md) | RankNTypes の残り (文脈を持つ多相型・具体化・多相型のパターン) | done | P2 | 0143 |
 | [FEAT-0156](features/FEAT-0156-hs-mtl.md) | transformers / mtl の部分集合 (cirka-base) | done | P2 | 0143 |
 | [FEAT-0157](features/FEAT-0157-hs-recursive-dicts.md) | 再帰的な辞書 (同じ制約に戻るインスタンスの解決) | done | P3 | 0143 |
+| [FEAT-0158](features/FEAT-0158-hs-constraint-families.md) | 制約の種の族と制約の変数 | todo | P3 | 0141, 0142 |
 
 ### H6 依存型と検証 (CirkaLang v0.0.4 の後)
 
@@ -421,5 +422,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0054](bugs/BUG-0054-derived-instance-context.md) | 導出したインスタンスの文脈が、型のすべての引数に制約を付ける (使わない引数にも) | done | minor | FEAT-0110, FEAT-0143 |
 | [BUG-0055](bugs/BUG-0055-instance-head-display.md) | 診断がインスタンスの頭部を内部の形で表示する (多引数クラスの `#MP3`、括弧のない型の適用) | done | minor | FEAT-0118, FEAT-0143 |
 | [BUG-0056](bugs/BUG-0056-duplicate-unsolved-reports.md) | 同じ解けない制約を、要求の数だけ E0608 で報告する | done | minor | FEAT-0110, FEAT-0155 |
+| [BUG-0057](bugs/BUG-0057-kind-errors-ice.md) | 種の誤りを診断せず、Core Lint の内部エラーになる | done | major | FEAT-0103, FEAT-0118, FEAT-0143 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

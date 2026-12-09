@@ -211,7 +211,7 @@ impl Tc {
                     .cloned()
                     .zip(info.vars.iter().map(|v| Ty::Var(v.clone())))
                     .collect();
-                for k in &c.context {
+                for k in &self.expand_constraints(&c.context) {
                     if let Some(p) = self.constraint(k, &mut cvs, false) {
                         supers.push(p);
                     }
@@ -311,9 +311,19 @@ impl Tc {
                         ));
                     }
                 }
-                // The kinds of the class variables from the method types.
+                // The kinds of the class variables: inferred (FEAT-0142),
+                // or else from the method types.
+                let inferred = self.rep_param_kinds(&name).filter(|ks| ks.len() == nv);
                 let mut kinds = vec![Kind::Star; nv];
                 for (i, (v, kind)) in info.vars.iter().zip(kinds.iter_mut()).enumerate() {
+                    if let Some(ks) = &inferred {
+                        *kind = ks[i].clone();
+                        if let Some(Some(achc_syntax::ast::KindSig::LType)) = c.param_kinds.get(i) {
+                            self.ltype_vars.insert(v.clone());
+                            self.has_ltype = true;
+                        }
+                        continue;
+                    }
                     if let Some(Some(k)) = c.param_kinds.get(i) {
                         *kind = Kind::from_sig(k);
                         if *k == achc_syntax::ast::KindSig::LType {
@@ -588,6 +598,8 @@ impl Tc {
             ));
             return None;
         }
+        self.check_instance_kinds(&i.class, &i.types, &i.context);
+        let context = self.expand_constraints(&i.context);
         let mut tvs = Vec::new();
         let saved = std::mem::take(&mut self.qual_preds);
         let head_tys: Vec<Ty> = i
@@ -610,12 +622,12 @@ impl Tc {
         // The equalities first: they may name variables that are not in
         // the head, which they determine (FEAT-0141).
         let mut eqs = Vec::new();
-        for c in &i.context {
+        for c in &context {
             if let Some(eq) = self.equality(c, &mut tvs, true) {
                 eqs.push(eq);
             }
         }
-        for c in &i.context {
+        for c in &context {
             if c.class.text() == crate::types::prim("~") && c.types.len() == 2 {
                 continue;
             }

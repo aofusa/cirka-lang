@@ -76,9 +76,15 @@ impl Ds {
 
     /// The column types after specializing the first column (of type
     /// `tys[0]`) to the constructor `c`.
+    ///
+    /// The equalities of a GADT constructor refine the type variables of
+    /// the column type, and so the types of the other columns (FEAT-0142):
+    /// `VNil` at `Vec n a` makes the next column `Vec 'Z b`, where `VCons`
+    /// cannot be.
     fn spec_tys(&mut self, c: &str, tys: &[Ty]) -> Vec<Ty> {
         let mut t2 = self.field_tys(c, &tys[0]);
-        t2.extend(tys[1..].iter().cloned());
+        let refined = self.refinement(c, &tys[0]);
+        t2.extend(tys[1..].iter().map(|t| t.subst(&refined)));
         t2
     }
 

@@ -110,6 +110,17 @@ fn tyvars(t: &Type, out: &mut HashSet<String>) {
             });
             tyvars(b, out);
         }
+        TypeKind::Promoted(_) => {}
+        TypeKind::PromotedList(ts) | TypeKind::PromotedTuple(ts) => {
+            ts.iter().for_each(|t| tyvars(t, out))
+        }
+        TypeKind::OpSeq(items) => {
+            for i in items {
+                if let OpItem::Operand(t) = i {
+                    tyvars(t, out);
+                }
+            }
+        }
     }
 }
 
@@ -153,7 +164,12 @@ fn add_scope(t: &Type, r: &str, found: &mut bool, errors: &mut Vec<Diagnostic>) 
         }
         TypeKind::Qual(cs, b) => TypeKind::Qual(cs.clone(), go(b, found, errors)),
         TypeKind::Forall(vs, b) => TypeKind::Forall(vs.clone(), go(b, found, errors)),
-        TypeKind::Var(_) | TypeKind::Con(_) => return t.clone(),
+        TypeKind::Var(_)
+        | TypeKind::Con(_)
+        | TypeKind::Promoted(_)
+        | TypeKind::PromotedList(_)
+        | TypeKind::PromotedTuple(_)
+        | TypeKind::OpSeq(_) => return t.clone(),
     };
     mk(kind, t.span)
 }
