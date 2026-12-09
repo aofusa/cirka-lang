@@ -158,8 +158,13 @@ int    main(int argc, char** argv);              // ランタイムが提供。c
 - aCHC のファイルは丸ごとの読み書きだけ (`readFile`・`writeFile`・`appendFile`)。H2 ではランタイムの `cirka_file_read` / `cirka_file_write` が
   失敗でプログラムを終えたが、FEAT-0145 からはライブラリ (Haskell) が下の終了しない記述子の関数を呼び (この 2 つの関数は除いた)、失敗を GHC と同じ `IOError` の
   例外にする (捕まえて `isDoesNotExistError` などで調べられる。09-libraries.md)。捕まらなければ今と同じ形式
-  (`prog: PATH: openFile: does not exist (No such file or directory)`) で終了コード 1。任意のハンドル (`openFile`・`hGetLine`・`hClose`・
-  `withFile` …) は FEAT-0148。
+  (`prog: PATH: openFile: does not exist (No such file or directory)`) で終了コード 1。
+- ファイルのハンドル (FEAT-0148、`openFile`・`hGetLine`・`hClose`・`withFile` …) も同じ関数の上のライブラリ (`System.IO`) で、ハンドルは記述子・パス・モード・
+  先読みした文字列 (`IORef`)・開いているかの印を持つ値。読み込みは `cirka_fd_read_text(fd, max)` で `max` バイトまでを 1 回の `read` で読み、
+  終わりで UTF-8 の文字が切れていれば足りないバイトだけ読み足す (正しい列の途中で切れたときだけ。読み足したバイトで不正な列が終わり、次の列がまた切れれば、64 バイトまで続けて読み足す。それでも欠ければそのまま返し、復号が不正な列として扱う。判定は `utf8.rs` (Unicode の表 3-7) でインタプリタと共有)。
+  先読みは文字の列で持つので、行や文字が 64 KiB の塊の境目をまたいでもよい。書き込みはバッファを持たず `cirka_fd_write` を 1 回呼ぶ。
+  `openFile` は `cirka_fd_kind(fd)` (`fstat`: 1 通常のファイル、2 ディレクトリ、0 そのほか、失敗は `-errno`) でディレクトリを断る
+  (GHC と同じ `inappropriate type (is a directory)`)。
 - CirkaLang の標準ライブラリ (FEAT-0213、`stdio.rs`) は終了しない関数を使う: `cirka_fs_open(path, mode)` / `cirka_fd_close` / `cirka_fs_remove` は
   記述子か 0、失敗は `-errno`。`cirka_fd_read(fd, max)` (`max < 0` で最後まで。記述子 0 は標準入力のバッファを通す。最後まで読むときは通常のファイルなら `fstat` の大きさの
   塊に BYTES の頭と長さの分を空けて直接読み、足りなければ `realloc` で伸ばし、読み終えた塊をそのまま BYTES にする: FEAT-0096) は文字列を返し、
@@ -167,7 +172,7 @@ int    main(int argc, char** argv);              // ランタイムが提供。c
   ほかに `cirka_strerror` (glibc の C ロケールの文言を固定の表 `errno_text.rs` で持つ: 0〜133、ほかは `Unknown error N`。ロケールに依存せず、MIR インタプリタも同じ表を使う。GHC が `IOError` に出す文言と一致する)、`cirka_stdin_eof` / `cirka_read_line`、`cirka_getenv` / `cirka_env_has`、
   `cirka_clock_ns` (0 は実時間、1 は単調時計)、`cirka_random_u64` (`getrandom` の 64 ビット。CirkaLang v0.0.7 の `Std.Random`)、
   `cirka_cstring_new` / `cirka_cstring_peek` (`withCString` / `peekCString`)。
-  MIR インタプリタは同じ関数を自前で (ファイルは自身の記述子の表で) 実装する。
+  MIR インタプリタは同じ関数を自前で (ファイルは自身の記述子の表で。番号は open(2) と同じく空いている最小のもの) 実装する。
 - `IORef` は `MUTVAR` オブジェクト (1 ワードの RC 管理フィールド)。`cirka_mutvar_new` / `read` (dup して返す) / `write`
   (新しい値を dup し、古い値を drop)。外部関数のポインタ引数は借用なので、所有権の受け渡しはランタイム側で数える。
 - システムコールは libc 経由(`read`/`write`/`open` …)。

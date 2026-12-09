@@ -1,0 +1,14 @@
+open and close: True
+withFile and an IOError: True
+divide by zero
+withFile and an ArithException: True
+/achc-io-handle-fds.txt: withFile: end of file
+withFile and the end of the file: True
+user error (one)
+bracket: True
+one
+two
+hGetContents: True
+: openFile: inappropriate type (is a directory)
+a directory: True
+2000 failing withFiles: True

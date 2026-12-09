@@ -1795,10 +1795,36 @@ instance (Read a, Read b, Read c) => Read (a, b, c) where
 
 -- ---- IO ----
 
--- | The standard handles, shown as GHC shows a handle (System.IO
--- re-exports them; other handles are FEAT-0148).
-data Handle = Stdin | Stdout | Stderr
-  deriving (Eq)
+-- | The handles: the standard ones and the files of `openFile` (FEAT-0148;
+-- System.IO has the operations), shown as GHC shows a handle.
+data Handle = Stdin | Stdout | Stderr | CirkaFileHandle CirkaFile
+
+-- | A file opened by `openFile` (FEAT-0148): its path, mode and
+-- descriptor, the text read ahead of the program (whole characters), and
+-- whether it is open.
+data CirkaFile = CirkaFile
+  { cirkaFilePath :: FilePath
+  , cirkaFileMode :: IOMode
+  , cirkaFileFd :: Int
+  , cirkaFileBuf :: IORef [Char]
+  , cirkaFileOpen :: IORef Bool
+  }
+
+-- | GHC's modes of `openFile`. `ReadWriteMode` is not supported (an
+-- `UnsupportedOperation` error, 02 §10).
+data IOMode = ReadMode | WriteMode | AppendMode | ReadWriteMode
+  deriving (Eq, Ord, Enum, Read, Show)
+
+-- | The standard handles by name, a file by its descriptor and path (GHC
+-- compares the handles' identities: two openings of a path that reuse a
+-- descriptor are equal here).
+instance Eq Handle where
+  Stdin == Stdin = True
+  Stdout == Stdout = True
+  Stderr == Stderr = True
+  CirkaFileHandle a == CirkaFileHandle b =
+    primIntEq (cirkaFileFd a) (cirkaFileFd b) && cirkaFilePath a == cirkaFilePath b
+  _ == _ = False
 
 instance Show Handle where
   showsPrec _ h = showString "{handle: " . showString (cirkaHandleName h) . showString "}"
@@ -1807,6 +1833,7 @@ cirkaHandleName :: Handle -> String
 cirkaHandleName Stdin = "<stdin>"
 cirkaHandleName Stdout = "<stdout>"
 cirkaHandleName Stderr = "<stderr>"
+cirkaHandleName (CirkaFileHandle f) = cirkaFilePath f
 
 -- | The kinds of IO errors: GHC.IO.Exception's constructors, in its order
 -- and with its texts. System.IO.Error exports the type, not them.

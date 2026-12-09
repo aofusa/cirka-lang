@@ -1,0 +1,56 @@
+{handle: <tmp>/achc-io-handles-1.txt}
+[True,False,False,True]
+[False,True]
+[True,False]
+first line
+c
+Just 3
+ünïcødé 😀
+last line without newline
+True
+hGetLine at the end: <tmp>/achc-io-handles-1.txt: hGetLine: end of file
+hGetChar at the end: <tmp>/achc-io-handles-1.txt: hGetChar: end of file
+("fir","st line","c\nJust 3\n\252n\239c\248d\233 \128512\nlast line without newline")
+True
+hGetLine after hGetContents: <tmp>/achc-io-handles-1.txt: hGetLine: illegal operation (handle is closed)
+hPutStr to a read handle: <tmp>/achc-io-handles-1.txt: hPutStr: illegal operation (handle is not open for writing)
+hPutStrLn to a read handle: <tmp>/achc-io-handles-1.txt: hPutStr: illegal operation (handle is not open for writing)
+hPutChar to a read handle: <tmp>/achc-io-handles-1.txt: hPutChar: illegal operation (handle is not open for writing)
+hFlush of a read handle: <tmp>/achc-io-handles-1.txt: hFlush: illegal operation (handle is not open for writing)
+hGetLine of a closed handle: <tmp>/achc-io-handles-1.txt: hGetLine: illegal operation (handle is closed)
+hGetChar of a closed handle: <tmp>/achc-io-handles-1.txt: hGetChar: illegal operation (handle is closed)
+hIsEOF of a closed handle: <tmp>/achc-io-handles-1.txt: hIsEOF: illegal operation (handle is closed)
+hGetContents of a closed handle: <tmp>/achc-io-handles-1.txt: hGetContents: illegal operation (handle is closed)
+hIsReadable of a closed handle: <tmp>/achc-io-handles-1.txt: hIsReadable: illegal operation (handle is closed)
+hPutStr to a closed handle: <tmp>/achc-io-handles-1.txt: hPutStr: illegal operation (handle is closed)
+hFlush of a closed handle: <tmp>/achc-io-handles-1.txt: hFlush: illegal operation (handle is closed)
+hGetLine of a write handle: <tmp>/achc-io-handles-2.txt: hGetLine: illegal operation (handle is not open for reading)
+hGetContents of a write handle: <tmp>/achc-io-handles-2.txt: hGetContents: illegal operation (handle is not open for reading)
+hIsEOF of a write handle: <tmp>/achc-io-handles-2.txt: hIsEOF: illegal operation (handle is not open for reading)
+hGetLine of stdout: <stdout>: hGetLine: illegal operation (handle is not open for reading)
+hPutStr to stdin: <stdin>: hPutStr: illegal operation (handle is not open for writing)
+hFlush of stdin: <stdin>: hFlush: illegal operation (handle is not open for writing)
+[True,False,False,True]
+openFile missing: <tmp>/achc-none/x.txt: openFile: does not exist (No such file or directory)
+openFile directory: <tmp>: openFile: inappropriate type (is a directory)
+openFile directory for writing: <tmp>: openFile: inappropriate type (Is a directory)
+withFile missing: <tmp>/achc-none/x.txt: withFile: does not exist (No such file or directory)
+one
+two
+three
+one
+two
+three
+one
+two
+three
+withFile and the end: <tmp>/achc-io-handles-2.txt: withFile: end of file
+True
+withFile and userError: <tmp>/achc-io-handles-2.txt: withFile: user error (boom)
+divide by zero
+True
+user error (one)
+True
+(True,[40001,20002])
+(True,False,True,"{handle: <stdout>}")
+getEnv: ACHC_TEST_SURELY_UNSET: getEnv: does not exist (no environment variable)

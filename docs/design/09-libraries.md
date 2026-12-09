@@ -64,8 +64,8 @@ lib/cirka-base/
   `Control.{Monad,Applicative}`、`Text.Read`、`System.IO` (標準入出力とハンドル名のみ。ファイルとハンドル操作・`IORef` は FEAT-0113)。
   GHC と同じ名前を同じ実体として再エクスポートするため、複数のモジュールにある関数 (`foldl'`・`find`・`void`・`forM` など) は
   `Cirka.Base` に一つだけ定義する。GHC の base から移植した部分は `LICENSE-GHC-BASE` に許諾条件を置き、ファイル先頭に記す。
-- 入出力 (FEAT-0113): `Data.IORef`、`System.Exit`、`System.Environment` (`getArgs`・`getProgName`)、
-  `System.IO` の `readFile`・`writeFile`・`appendFile`・`isEOF`・`hFlush`・`hPutStr stderr`。
+- 入出力 (FEAT-0113): `Data.IORef`、`System.Exit`、`System.Environment` (`getArgs`・`getProgName`。`lookupEnv`・`getEnv` は FEAT-0148)、
+  `System.IO` の `readFile`・`writeFile`・`appendFile`・`isEOF`・`hFlush`・`hPutStr stderr` (ファイルのハンドルは FEAT-0148、下の H5 の節)。
 - FFI (FEAT-0116、関数ポインタと errno は FEAT-0047): `Foreign`、`Foreign.{Ptr,Storable,C,C.Types,C.String,C.Error,Marshal,Marshal.Alloc,Marshal.Array,Marshal.Utils}`、
   `Data.{Bits,Int,Word}`。実体は `Cirka.Foreign` (ポインタ・`Bits`・`Storable`)、`Cirka.Foreign.Types` (`Int8`〜`Word64` と C の型。
   インスタンスは機械的な委譲なので `scripts/gen-foreign-types.py` で生成する)、`Cirka.Foreign.Marshal` (割り当て・配列・C 文字列。UTF-8)。
@@ -97,7 +97,19 @@ lib/cirka-base/
   失敗を `IOError` で投げる。位置は GHC と同じ `openFile`・`hGetContents`・`withFile`、説明は `cirka_strerror` の文言 (ディレクトリを
   読むと GHC と同じ `openFile: inappropriate type (is a directory)`)。ランタイムのメッセージを文字列で読み解かない (パスが `: ` を
   含みうる)。標準入力の終わりは `IOError (Just stdin) EOF "hGetLine" "" Nothing (Just "<stdin>")` (`getChar` は `hGetChar`) で、
-  表示は今と同じ `<stdin>: hGetLine: end of file`。`Handle` は `System.IO` から `Cirka.Base` へ移る。任意のハンドルの操作は FEAT-0148。
+  表示は今と同じ `<stdin>: hGetLine: end of file`。`Handle` は `System.IO` から `Cirka.Base` へ移る。任意のハンドルの操作は FEAT-0148 (次項)。
+- ファイルのハンドル (FEAT-0148): `System.IO` の `IOMode`・`openFile`・`withFile`・`hClose`・`hGetLine`・`hGetChar`・`hIsEOF`・`hGetContents`・
+  `hGetContents'`・`readFile'`・`hPutStr`・`hPutStrLn`・`hPutChar`・`hPrint`・`hFlush`・`hSetBuffering`・`hIsOpen`・`hIsClosed`・`hIsReadable`・
+  `hIsWritable`。`Handle` は標準入出力の 3 つとファイル (`CirkaFile`: パス・モード・記述子・先読みの `IORef [Char]`・開いているかの
+  `IORef Bool`) の和で、`show` は GHC と同じ `{handle: <path>}`。読み込みは 64 KiB ずつ文字の単位で先読みし (05-runtime.md §5)、
+  書き込みはバッファを持たない (`hFlush` は状態を調べるだけ)。失敗は GHC 9.4 と同じ `IOError`: 閉じたハンドル・向きの違うハンドルは
+  `IllegalOperation` (`handle is closed`・`handle is not open for reading`・`… for writing`。位置は操作の名前、ファイル名はハンドルの
+  パスで、GHC の `augmentIOError` と同じ)、終わりは `EOF`、記述子の失敗は errno の種類。`withFile` は GHC 9.4 と同じく、開く・中の
+  動作・閉じるのどこで起きた `IOError` にも位置 `withFile` とパスを付けて投げ直し (9.6 からは開く失敗だけ)、ほかの例外はそのまま
+  通す。どの経路でも `bracket` で記述子を閉じる。`hGetContents` は正格に残りを読んでハンドルを閉じる (GHC は遅延で読み、文字列の
+  終わりに達したときに閉じる。それまでは semi-closed)。`Eq Handle` は記述子とパスを比べる (GHC はハンドルの同一性)。
+  `ReadWriteMode`・`hSeek`・`hTell`・`hFileSize`・バイナリモード・`hSetEncoding`・GHC のファイルのロックはない (02 §10)。
+  `System.Environment` の `lookupEnv`・`getEnv` (なければ GHC と同じ `getEnv: does not exist (no environment variable)`) も足した。
 - `ioError`・`fail` (`IO` の `MonadFail`)・`exitWith` は `throwIO` で正確に投げる (06-ir.md §1.8 の `raise_io`)。`do` の束縛のパターンの
   失敗は GHC 9.4 と同じ `user error (Pattern match failure in 'do' block at <位置>)`。`exitWith` は `ExitCode` を投げ、捕まらなければ
   フックが何も表示せずにそのコードで終える (05-runtime.md §6.5)。`exitWith (ExitFailure 0)` は GHC 9.4 と同じく

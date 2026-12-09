@@ -150,6 +150,15 @@ foreign import prim "fs_open" primFsOpen :: [Char] -> Int -> IO Int
 foreign import prim "fd_read" primFdRead :: Int -> Int -> IO [Char]
 foreign import prim "fd_write" primFdWrite :: Int -> [Char] -> IO Int
 foreign import prim "fd_close" primFdClose :: Int -> IO Int
+-- The handles of System.IO (FEAT-0148): a chunk of text that ends with a
+-- whole character, and the kind of an open file (1 regular, 2 directory,
+-- 0 other, or `-errno`).
+foreign import prim "fd_read_text" primFdReadText :: Int -> Int -> IO [Char]
+foreign import prim "fd_kind" primFdKind :: Int -> IO Int
+-- The environment (System.Environment): the value ("" when unset) and
+-- whether the variable is set (1 or 0).
+foreign import prim "getenv" primGetEnv :: [Char] -> IO [Char]
+foreign import prim "env_has" primEnvHas :: [Char] -> IO Int
 
 -- Exceptions (Control.Exception, FEAT-0145): an exception is a message of
 -- the runtime or a `SomeException` (Cirka.Base); in Core, a newtype of

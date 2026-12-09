@@ -1,6 +1,6 @@
 # FEAT-0148: System.IO のハンドル (openFile・hClose・hGetLine・withFile)
 
-- 状態: todo
+- 状態: in-progress
 - トラック: aCHC
 - マイルストーン: H5 高度な型システム (CirkaLang v0.0.4 の後)
 - 優先度: P2
@@ -16,18 +16,18 @@ CirkaLang と共有する終了しない記述子の関数 (`cirka_fs_open`・`c
 
 ## 作業内容
 
-- [ ] `Handle` を記述子・パス・モード・読み込みのバッファ (`IORef`)・閉じたかの印を持つ値にする (標準入出力の 3 つは既存の
+- [x] `Handle` を記述子・パス・モード・読み込みのバッファ (`IORef`)・閉じたかの印を持つ値にする (標準入出力の 3 つは既存の
       バッファ付きの関数を使う)。`IOMode` (`ReadMode`・`WriteMode`・`AppendMode`・`ReadWriteMode`)
-- [ ] `openFile`・`hClose`・`withFile`・`hGetLine`・`hGetContents` (正格に読む)・`hGetChar`・`hIsEOF`・`hPutStr`・`hPutStrLn`・`hPrint`・
+- [x] `openFile`・`hClose`・`withFile`・`hGetLine`・`hGetContents` (正格に読む)・`hGetChar`・`hIsEOF`・`hPutStr`・`hPutStrLn`・`hPrint`・
       `hFlush` (ファイルのハンドル)。閉じたハンドルの操作・EOF・開けない失敗は GHC と同じ `IOError` (位置と `ioe_handle`・
       `ioe_filename`)
-- [ ] `show` を GHC と同じ `{handle: <path>}` にする (今の `show stdin` は `<stdin>`)
-- [ ] 必要なら記述子の関数を足す (`ReadWriteMode`・`hSeek` は扱うかを決め、扱わなければ 02 §10 に書く)
+- [x] `show` を GHC と同じ `{handle: <path>}` にする (今の `show stdin` は `<stdin>`)
+- [x] 必要なら記述子の関数を足す (`ReadWriteMode`・`hSeek` は扱うかを決め、扱わなければ 02 §10 に書く)
 
 ## 受け入れ条件
 
 - [ ] GHC との差分テスト (行ごとの読み込み・`withFile`・`bracket` での後始末・閉じた後の操作の例外・存在しないファイル)
-- [ ] 例外の経路でも記述子を閉じ、リーク 0
+- [x] 例外の経路でも記述子を閉じ、リーク 0
 - [ ] 互換の計測を更新 (ハンドルを使うプログラム)
 - [ ] テストを追加し `scripts/ci.sh` が通る
 
@@ -35,3 +35,24 @@ CirkaLang と共有する終了しない記述子の関数 (`cirka_fs_open`・`c
 
 - FEAT-0145 の設計の中で切り出した。GHC の `withFile` は失敗の位置に `withFile` を付けて投げ直す (`writeFile` の失敗の文言の
   `withFile` はこれ)。
+- 実装 (2026-12-09):
+  - ランタイムに `cirka_fd_read_text(fd, max)` (`max` バイトまでを 1 回の `read` で読み、終わりで切れた UTF-8 の文字は足りない
+    バイトだけ読み足す。入力がその途中で終わればそのまま返し、復号に任せる (BUG-0061)。判定の `utf8.rs` はインタプリタと共有) と `cirka_fd_kind(fd)` (`fstat` で通常の
+    ファイル・ディレクトリ・そのほか) を足した。行や文字が塊の境目をまたぐ場合はテストの 4 万字の行 (2 バイトの文字) と 2 万字の行
+    (4 バイトの文字) で確かめる。
+  - 切れたかの判定は Unicode の表 3-7 の正しい列の途中かどうか (長さだけで決めると、`C0`・`F5` のような不正な先頭で読み足し、
+    塊ごとの復号が丸ごとの復号と変わる)。読み足したバイトで不正な列が終わって次の正しい列がまた切れることがあるので、64 バイト
+    (`ROOM`) まで繰り返す (それを超えるのは不正な入力だけで、GHC と同じ復号は最初の不正な列で止まるので、見える違いはない)。ランタイムとインタプリタの両方に、
+    4 バイトの塊で境目の場合を確かめる単体テストを置いた。
+  - 調べている中で、不正な UTF-8 の入力で復号が落ちる (または不正な `Char` を作る) ことに気づき、BUG-0061 に起票した (ハンドルに
+    限らず `readFile`・`getContents` の問題)。
+  - `Handle` は `Cirka.Base` で標準の 3 つと `CirkaFileHandle CirkaFile` の和。操作は `System.IO` に Haskell で書いた。`withFile` は
+    GHC 9.4 と同じく開く・動作・閉じるのどの `IOError` にも位置 `withFile` とパスを付ける (9.6 からは開く失敗だけ)。
+  - `hGetContents` は正格に読み、ハンドルを閉じる。GHC は遅延で読んで終わりで閉じるので、文字列を読み終えた後の振る舞い
+    (`hIsClosed` が `True`、`hGetLine` が `handle is closed`) は同じ。semi-closed の状態は作らない。
+  - `ReadWriteMode`・`hSeek` は扱わない (02 §10)。読み書きの両方に開いたハンドルは先読みと書き込みの位置を合わせる必要があり、
+    使うプログラムが少ない。
+  - MIR インタプリタの記述子の番号を open(2) と同じく空いている最小のものにした (それまでは増やすだけ)。記述子が閉じたことを
+    `tests/achc/run/h5/io_handle_fds.hs` で、閉じたハンドルと同じ番号の記述子が返ることで確かめる (`Eq Handle` は記述子とパス)。
+  - `System.Environment` の `lookupEnv`・`getEnv` も足した (テストが一時ディレクトリを `TMPDIR` から読むため。ランタイムの
+    `cirka_getenv` / `cirka_env_has` は CirkaLang 用に既にあった)。

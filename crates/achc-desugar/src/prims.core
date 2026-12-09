@@ -89,6 +89,10 @@
 (extern cirka_fd_read (Int# Int#) Bytes)
 (extern cirka_fd_write (Int# Bytes) Int#)
 (extern cirka_fd_close (Int#) Int#)
+(extern cirka_fd_read_text (Int# Int#) Bytes)
+(extern cirka_fd_kind (Int#) Int#)
+(extern cirka_getenv (Bytes) Bytes)
+(extern cirka_env_has (Bytes) Int#)
 
 ; ---- Int ----
 
@@ -685,6 +689,27 @@
 (def prim$fd_close (-> Int Unit# Int)
   (lam ((d Int) (w Unit#))
     (case d (d1 Int) Int ((I# f) (let! (r Int# (extern cirka_fd_close f)) (con I# () r))))))
+;; The handles of System.IO (FEAT-0148): `fd_read_text` reads up to the
+;; size and then the rest of a cut UTF-8 sequence (else as `fd_read`);
+;; `fd_kind` is 1 for a regular file, 2 for a directory, 0 for another
+;; kind, or `-errno`.
+(def prim$fd_read_text (-> Int Int Unit# (List Char))
+  (lam ((d Int) (n Int) (w Unit#))
+    (case d (d1 Int) (List Char) ((I# f) (case n (n1 Int) (List Char) ((I# k)
+      (let! (b Bytes (extern cirka_fd_read_text f k)) (prim$unpack b))))))))
+(def prim$fd_kind (-> Int Unit# Int)
+  (lam ((d Int) (w Unit#))
+    (case d (d1 Int) Int ((I# f) (let! (r Int# (extern cirka_fd_kind f)) (con I# () r))))))
+;; The environment (System.Environment, FEAT-0148): the value of a
+;; variable ("" when unset) and whether it is set.
+(def prim$getenv (-> (List Char) Unit# (List Char))
+  (lam ((n (List Char)) (w Unit#))
+    (let! (b Bytes (prim$pack n))
+      (let! (v Bytes (extern cirka_getenv b)) (prim$unpack v)))))
+(def prim$env_has (-> (List Char) Unit# Int)
+  (lam ((n (List Char)) (w Unit#))
+    (let! (b Bytes (prim$pack n))
+      (let! (r Int# (extern cirka_env_has b)) (con I# () r)))))
 
 ; ---- exceptions (Control.Exception, FEAT-0145, 14-achc-advanced.md §2.2) ----
 ; The primitives take and give an `Exn` by casts: an exception may be an
