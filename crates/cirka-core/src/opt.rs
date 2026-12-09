@@ -2582,6 +2582,16 @@ impl Simp<'_> {
                 self.case_default(Expr::Lit(Lit::Int(n)), b, res, alts)
             }
             Expr::Con(..) => self.known_con(s, b, res, alts),
+            // `case (panic m T) of …`: the scrutinee fails before a branch
+            // is chosen, so the alternatives are dead. Case-of-case leaves
+            // this in every failing branch of an inlined function (the
+            // division by zero of `div`), a copy of the whole `case` that
+            // would count against the inlining of the function.
+            Expr::Panic(m, _) => {
+                self.hit();
+                self.st.known_case += 1;
+                Expr::Panic(m, res)
+            }
             // `case (cast x N) of K g -> e` for a newtype `N` (represented
             // as its field): `e[g := cast x F]`.
             Expr::Cast(x, t)

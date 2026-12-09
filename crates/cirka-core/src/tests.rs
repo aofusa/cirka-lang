@@ -1324,6 +1324,27 @@ fn opt_let_strict_of_single_alternative_case() {
     assert!(st.floated >= 1 && st.known_case >= 1, "{st:?}");
 }
 
+#[test]
+fn opt_case_of_panic_drops_the_alternatives() {
+    // FEAT-0147: case-of-case copies the outer `case` into the failing
+    // branch of the inner one; the copy on the panic is dead:
+    //   case (case x of 0 -> panic; _ -> mk x) of I# v -> v + v + v
+    //   ⇒ case x of 0 -> panic; _ -> case mk x of I# v -> v + v + v
+    let src = format!(
+        "{PRELUDE}(extern arg () Int#)
+         (extern mk (Int#) Int)
+         (def main Int#
+           (let! (x Int# (extern arg))
+             (case (case x (z Int#) Int (0 (panic \"boom\" Int)) (_ (extern mk x))) (s Int) Int#
+               ((I# v) (prim add v (prim add v v))))))"
+    );
+    let (m, st) = opt_main(&src);
+    assert!(m.contains("(panic \"boom\" Int#)"), "{m}");
+    assert!(!m.contains("(case (panic"), "{m}");
+    assert_eq!(m.matches("prim add").count(), 2, "{m}");
+    assert!(st.known_case >= 1, "{st:?}");
+}
+
 // ---- FEAT-0061: specialization on static function arguments ----
 
 #[test]
