@@ -209,6 +209,11 @@ void   *cirka_strerror(int64_t e);
 int64_t cirka_fs_open(void *path, int64_t mode);
 int64_t cirka_fs_remove(void *path);
 void   *cirka_fd_read(int64_t fd, int64_t max);
+/* System.IO's handles (FEAT-0148): `max` bytes and the rest of a UTF-8
+ * sequence they cut; the kind of an open file (1 regular, 2 directory,
+ * 0 other, or -errno). */
+void   *cirka_fd_read_text(int64_t fd, int64_t max);
+int64_t cirka_fd_kind(int64_t fd);
 int64_t cirka_fd_write(int64_t fd, void *data);
 int64_t cirka_fd_close(int64_t fd);
 int64_t cirka_stdin_eof(void);
