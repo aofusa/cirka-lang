@@ -174,8 +174,8 @@ instance Bits Int where
   (.|.) = primIntOr
   xor = primIntXor
   complement x = primIntXor x (negate 1)
-  shiftL x n = if n < 0 then cirkaOverflow else cirkaShl x n
-  shiftR x n = if n < 0 then cirkaOverflow else cirkaShr x n
+  shiftL x n = if n < 0 then cirkaOverflow () else cirkaShl x n
+  shiftR x n = if n < 0 then cirkaOverflow () else cirkaShr x n
   unsafeShiftL = cirkaShl
   unsafeShiftR = cirkaShr
   rotate x n = case n `mod` 64 of
@@ -185,7 +185,7 @@ instance Bits Int where
   rotateR x n = rotate x (negate n)
   zeroBits = 0
   bit i = shiftL 1 i
-  testBit x i = if i < 0 then cirkaOverflow else i < 64 && primIntAnd (cirkaShr x i) 1 /= 0
+  testBit x i = if i < 0 then cirkaOverflow () else i < 64 && primIntAnd (cirkaShr x i) 1 /= 0
   bitSizeMaybe _ = Just 64
   bitSize _ = 64
   isSigned _ = True
@@ -199,8 +199,8 @@ instance Bits Word where
   CirkaWord a .|. CirkaWord b = CirkaWord (primIntOr a b)
   xor (CirkaWord a) (CirkaWord b) = CirkaWord (primIntXor a b)
   complement (CirkaWord a) = CirkaWord (complement a)
-  shiftL (CirkaWord a) n = if n < 0 then cirkaOverflow else CirkaWord (cirkaShl a n)
-  shiftR (CirkaWord a) n = if n < 0 then cirkaOverflow else CirkaWord (cirkaWordShr a n)
+  shiftL (CirkaWord a) n = if n < 0 then cirkaOverflow () else CirkaWord (cirkaShl a n)
+  shiftR (CirkaWord a) n = if n < 0 then cirkaOverflow () else CirkaWord (cirkaWordShr a n)
   unsafeShiftL (CirkaWord a) n = CirkaWord (cirkaShl a n)
   unsafeShiftR (CirkaWord a) n = CirkaWord (cirkaWordShr a n)
   rotate (CirkaWord a) n = CirkaWord (rotate a n)
@@ -256,8 +256,8 @@ instance Bits Integer where
   (.|.) = cirkaIntegerBits primIntOr
   xor = cirkaIntegerBits primIntXor
   complement x = negate x - 1
-  shiftL x n = if n < 0 then cirkaOverflow else x * 2 ^ n
-  shiftR x n = if n < 0 then cirkaOverflow else x `div` 2 ^ n
+  shiftL x n = if n < 0 then cirkaOverflow () else x * 2 ^ n
+  shiftR x n = if n < 0 then cirkaOverflow () else x `div` 2 ^ n
   shift x n = if n >= 0 then shiftL x n else shiftR x (negate n)
   rotate = shift
   zeroBits = 0

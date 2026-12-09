@@ -38,7 +38,7 @@ GHC と同じ例外にする。
   意味 (折り返し) を保つ。aCHC の検査はその前の Core に置く。
 - 検査はインスタンスに置いた (`prims.core` の `prim$int_quot` は `Integer`・`Word` の実装と `cirkaMulOverflows` も使い、そこでは
   -1 が溢れないので)。`Cirka.Base` の `cirkaQuotIn lo`・`cirkaDivIn lo` が、除数が -1 なら被除数が最小値 `lo` かを見て
-  `cirkaOverflow` (`errorWithoutStackTrace "arithmetic overflow"`) を、そうでなければ符号を反転した値を返す。`Int` は
+  `cirkaOverflow ()` (`errorWithoutStackTrace "arithmetic overflow"`) を、そうでなければ符号を反転した値を返す。`Int` は
   `lo = minBound`、`Int8`〜`Int32` (`Int` に符号拡張して持つ) は型の最小値で同じ関数を使い (`scripts/gen-foreign-types.py`)、
   `Int64` と C の型は委譲で `Int` の検査を受ける。`rem`・`mod` は MIR の -1 の扱いで 0 のまま。
 - 64 ビット未満の型の除算の結果は型の範囲に収まるので、`cirkaToInt8` などで切り詰めない (最小値と -1 は上の検査で除く)。
@@ -48,5 +48,12 @@ GHC と同じ例外にする。
   `unsafeShiftL`・`unsafeShiftR` は `Int`・`Word` で検査しない。`Integer` の `testBit` は負の添字なら符号 (GHC の
   `integerTestBit` は添字を `Word` にするので、範囲の外の符号の桁を見る)。`shift` は負なら逆向き (溢れない)。
 - 定数の除数は Core の最適化で -1 の検査が畳まれる (``x `quot` 7`` の LLVM IR には MIR の `sdiv` の前の検査だけが残る)。
+- 除数が実行時に決まる `div` が遅くなった (CI の段階 C、`docs/artifacts/feat0147/divloop.hs`: 命令数 88,348,739 → 144,838,617、
+  時間 9.46 s → 10.99 s)。`Int` の `div` の worker が大きくなり呼び出し元にインライン化されず、結果を箱で返した (除算ごとに確保)。
+  原因は 2 つ: (1) `cirkaDivInt` の `div` の 0 の検査 (`prim$int_rem`) の分岐に、case-of-case が外側の `case` の写しを
+  `case (panic …) of …` として残し、死んだ写しが関数の大きさに数えられた。Core の単純化に case-of-panic を加えた (06-ir.md §1.3)。
+  (2) `cirkaOverflow` (と `cirkaDivZero`) は CAF で、最適化から失敗することが見えず、検査の分岐が `Int` の値を返す形に
+  なった。`() -> a` の関数にして、使う所で panic にインライン化する。修正後、ホストで 3 千万回の `divloop` は FEAT-0147 の前
+  2.85〜2.98 s・FEAT-0147 4.56〜4.73 s・修正後 2.77〜2.87 s (3 回ずつ)。
 - ベンチ: aCHC の 10 本 (`plain.hs` 5 本・`own.chs` 5 本。array-sort の `plain.hs` は `Data.Array.Unboxed` がなく作れない) を
   前後のライブラリで作った -O2 の LLVM IR はバイト単位で同じ (除数がどれも定数か、使わない)。命令数は変わらない。

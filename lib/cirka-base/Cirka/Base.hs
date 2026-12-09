@@ -500,7 +500,7 @@ cirkaDivIn lo x y = if primIntEq y (primIntNeg 1) then cirkaNegateIn lo x else c
 
 -- | `x` divided by -1 in a type whose least value is `lo`.
 cirkaNegateIn :: Int -> Int -> Int
-cirkaNegateIn lo x = if primIntEq x lo then cirkaOverflow else primIntNeg x
+cirkaNegateIn lo x = if primIntEq x lo then cirkaOverflow () else primIntNeg x
 
 -- | Division rounding toward negative infinity, by a divisor other than -1.
 cirkaDivInt :: Int -> Int -> Int
@@ -601,13 +601,16 @@ cirkaIntegerToDouble :: Integer -> Double
 cirkaIntegerToDouble (IS i) = primIntToDouble i
 cirkaIntegerToDouble (IP b) = primBigToDouble b
 
-cirkaDivZero :: a
-cirkaDivZero = errorWithoutStackTrace "divide by zero"
-
--- | GHC's `overflowError` (FEAT-0147): a runtime message, caught as
--- `Overflow` (`cirkaRuntimeException`).
-cirkaOverflow :: a
-cirkaOverflow = errorWithoutStackTrace "arithmetic overflow"
+-- | GHC's `divZeroError` and `overflowError` (FEAT-0147): runtime
+-- messages, caught as `DivideByZero` and `Overflow`
+-- (`cirkaRuntimeException`). Functions, which the optimizer inlines: each
+-- use fails in place, and a function whose other branches return a number
+-- still returns it unboxed. A shared value (a CAF) would be a thunk that
+-- the optimizer cannot see fail: `div` of `Int` returned its result boxed,
+-- an allocation per division.
+cirkaDivZero, cirkaOverflow :: () -> a
+cirkaDivZero _ = errorWithoutStackTrace "divide by zero"
+cirkaOverflow _ = errorWithoutStackTrace "arithmetic overflow"
 
 instance Eq Integer where
   IS a == IS b = primIntEq a b
@@ -660,15 +663,15 @@ instance Enum Integer where
 
 instance Integral Integer where
   quot (IS a) (IS b)
-    | primIntEq b 0 = cirkaDivZero
+    | primIntEq b 0 = cirkaDivZero ()
     | primIntEq b (primIntNeg 1) = negate (IS a)
     | otherwise = IS (primIntQuot a b)
-  quot x y = if y == IS 0 then cirkaDivZero else cirkaBigOp 3 x y
+  quot x y = if y == IS 0 then cirkaDivZero () else cirkaBigOp 3 x y
   rem (IS a) (IS b)
-    | primIntEq b 0 = cirkaDivZero
+    | primIntEq b 0 = cirkaDivZero ()
     | primIntEq b (primIntNeg 1) = IS 0
     | otherwise = IS (primIntRem a b)
-  rem x y = if y == IS 0 then cirkaDivZero else cirkaBigOp 4 x y
+  rem x y = if y == IS 0 then cirkaDivZero () else cirkaBigOp 4 x y
   quotRem x y = (quot x y, rem x y)
   div x y = let q = quot x y
                 r = rem x y
@@ -882,11 +885,11 @@ instance Enum Word where
 instance Integral Word where
   quotRem x y = (quot x y, rem x y)
   quot (CirkaWord a) (CirkaWord b)
-    | primIntEq b 0 = cirkaDivZero
+    | primIntEq b 0 = cirkaDivZero ()
     | primIntGe a 0 && primIntGe b 0 = CirkaWord (primIntQuot a b)
     | otherwise = fromInteger (toInteger (CirkaWord a) `quot` toInteger (CirkaWord b))
   rem (CirkaWord a) (CirkaWord b)
-    | primIntEq b 0 = cirkaDivZero
+    | primIntEq b 0 = cirkaDivZero ()
     | primIntGe a 0 && primIntGe b 0 = CirkaWord (primIntRem a b)
     | otherwise = fromInteger (toInteger (CirkaWord a) `rem` toInteger (CirkaWord b))
   div = quot
