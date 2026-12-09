@@ -73,7 +73,7 @@ impl Pass<'_> {
         for (gs, e) in r.body.iter_mut() {
             for g in gs.iter_mut() {
                 match g {
-                    tast::Guard::Bool(e) | tast::Guard::Bind(_, e) => self.expr(e),
+                    tast::Guard::Bool(e) | tast::Guard::Bind(_, e, _) => self.expr(e),
                     tast::Guard::Let(bs) => {
                         for b in bs.iter_mut() {
                             self.group(b);

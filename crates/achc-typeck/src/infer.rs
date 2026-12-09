@@ -45,6 +45,48 @@ impl ConInfo {
     pub fn vanilla(&self) -> bool {
         self.ex_vars.is_empty() && self.ctx.is_empty() && self.eqs.is_empty()
     }
+
+    /// The type of the values the constructor builds: its data type at the
+    /// parameters, with the equalities' types in their places (`Term Int`
+    /// for `Lit :: Int -> Term Int`).
+    pub fn result_ty(&self, params: &[String]) -> Ty {
+        let args = params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| match self.eqs.iter().find(|e| e.0 == i) {
+                Some((_, t)) => t.clone(),
+                None => Ty::Var(p.clone()),
+            })
+            .collect();
+        Ty::con(&self.data, args)
+    }
+
+    /// `tys` with the existential variables renamed in their order of
+    /// appearance, to compare two constructors' types.
+    fn canonical(&self, tys: &[&Ty]) -> Vec<Ty> {
+        let mut vs = Vec::new();
+        for t in tys {
+            t.vars(&mut vs);
+        }
+        let ren: Vec<(String, Ty)> = vs
+            .into_iter()
+            .filter(|v| self.ex_vars.contains(v))
+            .enumerate()
+            .map(|(i, v)| (v, Ty::Var(format!("$e{i}"))))
+            .collect();
+        tys.iter().map(|t| t.subst(&ren)).collect()
+    }
+
+    /// The existential variable that the type of field `i` mentions and
+    /// its result type does not: the field has no selector function.
+    pub fn escaped_var(&self, i: usize, params: &[String]) -> Option<String> {
+        let mut rv = Vec::new();
+        self.result_ty(params).vars(&mut rv);
+        let mut fv = Vec::new();
+        self.fields[i].vars(&mut fv);
+        fv.into_iter()
+            .find(|v| self.ex_vars.contains(v) && !rv.contains(v))
+    }
 }
 
 /// The non-Haskell-98 part of a constructor's normal form (see `ConInfo`).
@@ -279,6 +321,10 @@ pub struct Tc {
     pub(crate) qual_eqs: Vec<(Ty, Ty, Span)>,
     /// Schemes of generated bindings (default and instance methods).
     pub(crate) extra_sigs: HashMap<String, Scheme>,
+    /// Record fields whose type mentions an existential type variable of
+    /// their constructor (FEAT-0146): no selector function, to the
+    /// constructor and that variable.
+    escaped_fields: HashMap<String, (String, String)>,
     /// The type variables of the class or instance head (as written, and
     /// as in the scheme), in scope over a generated method binding of
     /// `extra_sigs` under ScopedTypeVariables (BUG-0052).
@@ -403,6 +449,16 @@ pub struct Tc {
     /// While `refine` is non-empty, the metas of this level or below come
     /// from outside the refining branch and are untouchable (E0620).
     untouchable: Option<u32>,
+    /// Equalities that would bind an untouchable meta (FEAT-0146): they
+    /// wait for the code outside the branch, and are checked again under
+    /// the branch's equalities when the enclosing implication closes
+    /// ([`Tc::settle_untouched`]).
+    untouched: Vec<UntouchedEq>,
+    /// The reporting unification in progress may defer an equality on an
+    /// untouchable meta (set by [`Tc::unify`]); `defer_metas` records the
+    /// metas it did not bind.
+    defer_ok: bool,
+    defer_metas: Vec<u32>,
     /// The equalities of the clause being checked contradict the type of
     /// its scrutinee: the clause is inaccessible (W0623).
     clause_inaccessible: bool,
@@ -478,6 +534,7 @@ impl Tc {
             qual_preds: Vec::new(),
             qual_eqs: Vec::new(),
             extra_sigs: HashMap::new(),
+            escaped_fields: HashMap::new(),
             extra_scoped: HashMap::new(),
             scoped_modules: HashSet::new(),
             inst_scoped: HashMap::new(),
@@ -516,6 +573,9 @@ impl Tc {
             err_metas: Vec::new(),
             refine: Vec::new(),
             untouchable: None,
+            untouched: Vec::new(),
+            defer_ok: false,
+            defer_metas: Vec::new(),
             clause_inaccessible: false,
             clause_skip_rhs: false,
             clause_refine: HashMap::new(),
@@ -914,6 +974,14 @@ impl Tc {
             }) {
                 return Err(UErr::Escape(v));
             }
+            // The code outside the branch may decide the meta (FEAT-0146):
+            // the equality waits for it.
+            if self.defer_ok {
+                if !self.defer_metas.contains(&m) {
+                    self.defer_metas.push(m);
+                }
+                return Ok(());
+            }
             return Err(UErr::Untouchable(m));
         }
         self.occurs_or_escapes(m, level, t)?;
@@ -934,6 +1002,11 @@ impl Tc {
     /// Whether no GADT refinement is active.
     pub(crate) fn refine_is_empty(&self) -> bool {
         self.refine.is_empty()
+    }
+
+    /// Whether no equality waits for an untouchable meta (FEAT-0146).
+    pub(crate) fn untouched_is_empty(&self) -> bool {
+        self.untouched.is_empty()
     }
 
     /// `t` zonked and normalized under the GADT refinement (just zonked
@@ -1064,6 +1137,13 @@ impl Tc {
 
     /// Unifies `expected` with `actual`, reporting at `span`.
     pub fn unify(&mut self, span: Span, expected: &Ty, actual: &Ty) -> bool {
+        if !self.refine.is_empty() && self.untouchable.is_some() {
+            return self.unify_deferring(span, expected, actual);
+        }
+        self.unify_reporting(span, expected, actual)
+    }
+
+    fn unify_reporting(&mut self, span: Span, expected: &Ty, actual: &Ty) -> bool {
         if !self.fams.on {
             return self.unify_in(span, expected, actual);
         }
@@ -1072,6 +1152,116 @@ impl Tc {
         let r = self.unify_in(span, expected, actual);
         self.fams.span = saved;
         r
+    }
+
+    /// [`Tc::unify`] inside a branch with GADT equalities (FEAT-0146): an
+    /// equality that would bind a meta from outside the branch is kept,
+    /// with the branch's equalities, until the enclosing implication
+    /// closes. The code after the branch may decide the meta (`let y =
+    /// case e of { I _ -> x; _ -> 0 } in y` with the result `Int`, as in
+    /// GHC); one that nothing decides is bound there to the type of the
+    /// equality ([`Tc::settle_untouched`]).
+    fn unify_deferring(&mut self, span: Span, expected: &Ty, actual: &Ty) -> bool {
+        let ok = std::mem::replace(&mut self.defer_ok, true);
+        let saved = std::mem::take(&mut self.defer_metas);
+        let r = self.unify_reporting(span, expected, actual);
+        let metas = std::mem::replace(&mut self.defer_metas, saved);
+        self.defer_ok = ok;
+        if r && !metas.is_empty() {
+            self.defer_untouched(span, expected, actual, metas);
+        }
+        r
+    }
+
+    fn defer_untouched(&mut self, span: Span, expected: &Ty, actual: &Ty, metas: Vec<u32>) {
+        // The types as the branch sees them, for a message.
+        let (ze, za) = (self.zonk(expected), self.zonk(actual));
+        let shown = (show(&self.for_display(&ze)), show(&self.for_display(&za)));
+        self.untouched.push(UntouchedEq {
+            span,
+            expected: expected.clone(),
+            actual: actual.clone(),
+            refine: self.refine.clone(),
+            untouchable: self.untouchable.unwrap_or(0),
+            metas,
+            shown,
+        });
+    }
+
+    /// Checks again the equalities deferred on untouchable metas
+    /// (FEAT-0146), each under the equalities of its branch, when an
+    /// implication closes. As in GHC, a meta from outside a branch is not
+    /// inferred from the branch's equalities: only the code outside the
+    /// alternatives decides it. An equality whose metas are decided is
+    /// checked (a mismatch is an ordinary type error there); one that
+    /// still needs a meta of a level above `level` (any meta with `None`,
+    /// at the top), whose uses have all been seen, is E0620; one that
+    /// needs a meta from further out waits for the enclosing implication.
+    pub(crate) fn settle_untouched(&mut self, level: Option<u32>) {
+        if self.untouched.is_empty() {
+            return;
+        }
+        let eqs = std::mem::take(&mut self.untouched);
+        let refine = std::mem::take(&mut self.refine);
+        let untouchable = self.untouchable;
+        let mut reported: Vec<u32> = Vec::new();
+        for e in eqs {
+            // As in the branch: the metas born in it can be bound (an
+            // equality there may decide them), those from outside are
+            // deferred again while open.
+            self.refine = e.refine.clone();
+            self.untouchable = Some(e.untouchable);
+            let n = self.untouched.len();
+            self.unify(e.span, &e.expected, &e.actual);
+            if self.untouched.len() == n {
+                continue;
+            }
+            let d = self.untouched.pop().expect("a deferred equality");
+            let local = d
+                .metas
+                .iter()
+                .copied()
+                .find(|m| level.is_none_or(|l| self.meta_level(*m) > l));
+            let Some(m) = local else {
+                self.untouched.push(d);
+                continue;
+            };
+            if !reported.contains(&m) {
+                reported.push(m);
+                // The meta as the branch saw it (the message's types).
+                let seen = e
+                    .metas
+                    .iter()
+                    .copied()
+                    .find(|x| matches!(self.shallow(&Ty::Meta(*x)), Ty::Meta(y) if y == m))
+                    .unwrap_or(m);
+                let shown = (e.shown.0.as_str(), e.shown.1.as_str());
+                let diag = self.untouchable_error(e.span, seen, shown);
+                self.error(diag);
+                // Its type is unknown: no follow-up errors.
+                self.err_metas.push(m);
+            }
+        }
+        self.refine = refine;
+        self.untouchable = untouchable;
+    }
+
+    /// The metas of the equalities deferred on untouchable metas
+    /// (FEAT-0146): not generalized, nor defaulted. With `outer`, only
+    /// those from outside the equality's branch.
+    pub(crate) fn untouched_metas(&self, outer: bool) -> Vec<u32> {
+        let mut ms = Vec::new();
+        for e in &self.untouched {
+            let mut es = Vec::new();
+            self.metas_of(&e.expected, &mut es);
+            self.metas_of(&e.actual, &mut es);
+            for m in es {
+                if (!outer || self.meta_level(m) <= e.untouchable) && !ms.contains(&m) {
+                    ms.push(m);
+                }
+            }
+        }
+        ms
     }
 
     /// Unification that only propagates a type (the result is ignored):
@@ -1204,7 +1394,7 @@ impl Tc {
                             ))
                         }
                     }
-                    UErr::Untouchable(m) => self.untouchable_error(span, m, &ex, &ac),
+                    UErr::Untouchable(m) => self.untouchable_error(span, m, (&ex, &ac)),
                     UErr::Occurs => err(
                         "E0602",
                         span,
@@ -1245,7 +1435,7 @@ impl Tc {
 
     /// E0620: the meta `m` from outside a branch with GADT equalities would
     /// have to be inferred inside it (`ex` / `ac` are the types unified).
-    fn untouchable_error(&self, span: Span, m: u32, ex: &str, ac: &str) -> Diagnostic {
+    fn untouchable_error(&self, span: Span, m: u32, (ex, ac): (&str, &str)) -> Diagnostic {
         let mut d = match self.refine.last() {
             Some(r) => err(
                 "E0620",
@@ -1266,14 +1456,13 @@ impl Tc {
                 "a type would have to be inferred from a GADT equality",
             ),
         };
-        d = d
-            .with_note(format!(
-                "couldn't match expected type `{ex}` with actual type `{ac}`"
-            ))
-            .with_note(
-                "inside an alternative with type equalities, a type from outside the \
-                 alternative is not inferred",
-            );
+        d = d.with_note(format!(
+            "couldn't match expected type `{ex}` with actual type `{ac}`"
+        ));
+        d = d.with_note(
+            "a type from outside an alternative with type equalities is not inferred from \
+             them: only the code outside the alternatives decides it",
+        );
         d.with_help("add a type signature to the enclosing binding or annotate the expression")
     }
 
@@ -1821,12 +2010,6 @@ impl Tc {
             } else {
                 self.con_normal_form(m, &name, &params, dd.newtype, c)
             };
-            // Record fields; a non-vanilla constructor has none (E0624).
-            let names = if norm.vanilla() {
-                names
-            } else {
-                vec![None; names.len()]
-            };
             for (i, f) in names.iter().enumerate() {
                 if let Some(f) = f {
                     self.fields
@@ -1856,15 +2039,29 @@ impl Tc {
                 },
             );
             self.out.any_vars.extend(norm.ex_vars.iter().cloned());
+            // The kinds of the existential variables, from their uses in
+            // the fields and the dictionaries (a higher kind, FEAT-0146).
+            let uses = core_fields.iter().rev().fold(Ty::Con(unit_tc()), |r, f| {
+                Ty::Fun(Box::new(f.clone()), Box::new(r))
+            });
+            let exists = norm
+                .ex_vars
+                .into_iter()
+                .map(|v| {
+                    let k = self.kind_in(&v, &uses);
+                    (v, k)
+                })
+                .collect();
             tcons.push(tast::ConDecl {
                 name: cname,
                 fields: core_fields,
                 strict: core_strict,
                 ndicts,
-                exists: norm.ex_vars.into_iter().map(|v| (v, Kind::Star)).collect(),
+                exists,
                 eqs: norm.eqs,
             });
         }
+        self.check_shared_fields(m, dd, &params);
         // Kinds of the parameters: inferred (FEAT-0142), or else from
         // their signatures or their uses.
         let inferred = self
@@ -1948,6 +2145,54 @@ impl Tc {
     /// existential. Returns the source fields (over the parameters and the
     /// existential variables), their strictness, the record field names
     /// and the normal form; the v1 restrictions are E0624.
+    /// The constructors of `dd` that share a record field build the same
+    /// type and give the field the same type, up to the names of their
+    /// existential variables (as GHC requires: the field's selector has one
+    /// type). Always so for Haskell 98 constructors.
+    fn check_shared_fields(&mut self, m: &str, dd: &ast::DataDecl, params: &[String]) {
+        let mut seen: Vec<(String, usize, usize)> = Vec::new();
+        for (k, c) in dd.cons.iter().enumerate() {
+            let Some(ci) = self.cons.get(&format!("{m}.{}", c.name.name)).cloned() else {
+                continue;
+            };
+            for (i, f) in ci.field_names.iter().enumerate() {
+                let Some(f) = f else { continue };
+                let Some(&(_, k0, i0)) = seen.iter().find(|s| &s.0 == f) else {
+                    seen.push((f.clone(), k, i));
+                    continue;
+                };
+                let c0 = &dd.cons[k0];
+                let Some(ci0) = self.cons.get(&format!("{m}.{}", c0.name.name)).cloned() else {
+                    continue;
+                };
+                if ci0.vanilla() && ci.vanilla() {
+                    continue;
+                }
+                let (r0, r1) = (ci0.result_ty(params), ci.result_ty(params));
+                if ci0.canonical(&[&r0, &ci0.fields[i0]]) != ci.canonical(&[&r1, &ci.fields[i]]) {
+                    self.error(
+                        err(
+                            "E0603",
+                            c.span,
+                            format!(
+                                "the constructors `{}` and `{}` give different types for the \
+                                 field `{}`",
+                                c0.name.name,
+                                c.name.name,
+                                short(f)
+                            ),
+                        )
+                        .with_secondary(c0.span, "the field is also declared here")
+                        .with_note(
+                            "the constructors with a field must build the same type and give the \
+                             field the same type: its selector function has one type",
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
     fn con_normal_form(
         &mut self,
         m: &str,
@@ -2163,36 +2408,16 @@ impl Tc {
         for e in eqs.iter_mut() {
             e.1 = e.1.subst(&ren);
         }
-        // Restrictions of this version (E0624).
-        for (n, k, v) in &ex_vars {
-            let higher = match k {
-                Some(ast::KindSig::Arrow(..)) => true,
-                Some(ast::KindSig::LType) => {
-                    self.error(err(
-                        "E0624",
-                        c.span,
-                        format!(
-                            "the existential type variable `{v}` has the kind `LType`, \
-                             which is not supported yet"
-                        ),
-                    ));
-                    continue;
-                }
-                _ => {
-                    let dicts: Vec<Ty> = ctx.iter().map(Pred::dict_ty).collect();
-                    fields
-                        .iter()
-                        .chain(&dicts)
-                        .chain(eqs.iter().map(|e| &e.1))
-                        .any(|t| applied_arity(n, t).is_some())
-                }
-            };
-            if higher {
+        // Restrictions of this version (E0624). An existential type
+        // constructor (`forall f. MkF (f Int)`) is `Any` in Core, at any kind
+        // (FEAT-0146).
+        for (_, k, v) in &ex_vars {
+            if let Some(ast::KindSig::LType) = k {
                 self.error(err(
                     "E0624",
                     c.span,
                     format!(
-                        "the existential type variable `{v}` has a higher kind, \
+                        "the existential type variable `{v}` has the kind `LType`, \
                          which is not supported yet"
                     ),
                 ));
@@ -2203,27 +2428,15 @@ impl Tc {
             ctx,
             eqs,
         };
-        if !norm.vanilla() {
-            if newtype {
-                self.error(
-                    err(
-                        "E0624",
-                        c.span,
-                        "a newtype cannot have a GADT or existential constructor",
-                    )
-                    .with_note("use `data` instead"),
-                );
-            }
-            if matches!(c.fields, ConFields::Record(_)) {
-                self.error(
-                    err(
-                        "E0624",
-                        c.span,
-                        "record syntax is not supported yet for GADT and existential constructors",
-                    )
-                    .with_note("use positional fields"),
-                );
-            }
+        if !norm.vanilla() && newtype {
+            self.error(
+                err(
+                    "E0624",
+                    c.span,
+                    "a newtype cannot have a GADT or existential constructor",
+                )
+                .with_note("use `data` instead"),
+            );
         }
         (fields, strict, names, norm)
     }
@@ -2245,6 +2458,121 @@ impl Tc {
         }))
     }
 
+    /// The selector of a record field of GADT or existential constructors
+    /// (FEAT-0146): as GHC, it takes the type the constructors build
+    /// (`val :: Term Int -> Int`, `arg1 :: Term (b, c) -> Term b`). A field
+    /// whose type mentions an existential variable that this type does not
+    /// has no selector function (its uses are E0621).
+    fn special_selector(
+        &mut self,
+        f: &str,
+        cons: &[(String, usize)],
+        info: &DataInfo,
+        n: usize,
+    ) -> Option<BindGroup> {
+        let params = &info.params;
+        let (c0, i0) = &cons[0];
+        let ci0 = self.cons[c0].clone();
+        if let Some(v) = ci0.escaped_var(*i0, params) {
+            self.escaped_fields.insert(f.to_string(), (c0.clone(), v));
+            return None;
+        }
+        // The existential variables of the result type are universal for
+        // the selector: renamed apart from the constructor's own (which are
+        // `Any` in Core).
+        let r0 = ci0.result_ty(params);
+        let mut rv = Vec::new();
+        r0.vars(&mut rv);
+        let ren: Vec<(String, Ty)> = rv
+            .iter()
+            .filter(|v| ci0.ex_vars.contains(v))
+            .map(|v| {
+                let u = self.fresh_name(&format!("{}#", achc_rename::display_name(v)));
+                (v.clone(), Ty::Var(u))
+            })
+            .collect();
+        let pty = r0.subst(&ren);
+        let fty = ci0.fields[*i0].subst(&ren);
+        let x = format!("$r{n}");
+        let res = format!("$v{n}");
+        let (_, args) = pty.spine();
+        let column: Vec<Ty> = args.into_iter().cloned().collect();
+        let mut clauses = Vec::new();
+        for (c, i) in cons {
+            let ci = self.cons[c].clone();
+            // The column's parameters, then the existential variables by
+            // their own names.
+            let mut inst = column.clone();
+            inst.extend(ci.ex_vars.iter().map(|v| Ty::Var(v.clone())));
+            let mut pats: Vec<tast::Pat> = ci
+                .ctx
+                .iter()
+                .map(|p| tast::Pat::Wild(p.dict_ty()))
+                .collect();
+            for (k, t) in ci.fields.iter().enumerate() {
+                pats.push(if k == *i {
+                    tast::Pat::Var(res.clone(), t.clone())
+                } else {
+                    tast::Pat::Wild(t.clone())
+                });
+            }
+            let mut body = tast::Expr::Local(res.clone(), ci.fields[*i].clone());
+            if ci.fields[*i] != fty {
+                body = tast::Expr::Coerce(Box::new(body), fty.clone());
+            }
+            clauses.push(Clause {
+                pats: vec![tast::Pat::Con(c.clone(), inst, pats)],
+                rhs: Rhs {
+                    wheres: Vec::new(),
+                    body: vec![(Vec::new(), body)],
+                },
+                span: Span::DUMMY,
+            });
+        }
+        // A constructor without the field that can build the type.
+        let partial = info.cons.iter().any(|c| {
+            !cons.iter().any(|x| &x.0 == c) && may_match(&self.cons[c].result_ty(params), &pty)
+        });
+        if partial {
+            clauses.push(Clause {
+                pats: vec![tast::Pat::Wild(pty.clone())],
+                rhs: Rhs {
+                    wheres: Vec::new(),
+                    body: vec![(
+                        Vec::new(),
+                        tast::Expr::Error(
+                            format!("No match in record selector {}", short(f)),
+                            fty.clone(),
+                        ),
+                    )],
+                },
+                span: Span::DUMMY,
+            });
+        }
+        let ty = Ty::fun(pty.clone(), fty.clone());
+        let body = tast::Expr::Lam(
+            x.clone(),
+            pty.clone(),
+            Box::new(tast::Expr::Match(vec![(x, pty.clone())], clauses, fty)),
+        );
+        let mut vars = Vec::new();
+        pty.vars(&mut vars);
+        let tvs: Vec<(String, Kind)> = vars
+            .iter()
+            .map(|v| (v.clone(), self.kind_in(v, &ty)))
+            .collect();
+        self.globals
+            .insert(f.to_string(), Scheme::poly(vars, ty.clone()));
+        Some(BindGroup::NonRec(tast::Bind {
+            name: f.to_string(),
+            tvs,
+            ty,
+            rhs: body,
+            span: Span::DUMMY,
+            strict: false,
+        }))
+    }
+
     /// Record field selectors as top-level bindings.
     pub fn field_selectors(&mut self) -> Vec<BindGroup> {
         let mut out = Vec::new();
@@ -2257,6 +2585,12 @@ impl Tc {
         for (f, cons) in fields {
             let data = self.cons[&cons[0].0].data.clone();
             let info = self.datas[&data].clone();
+            if cons.iter().any(|(c, _)| !self.cons[c].vanilla()) {
+                if let Some(b) = self.special_selector(&f, &cons, &info, out.len()) {
+                    out.push(b);
+                }
+                continue;
+            }
             let pty = Ty::con(
                 &data,
                 info.params.iter().map(|p| Ty::Var(p.clone())).collect(),
@@ -2540,6 +2874,18 @@ impl Tc {
                         }
                         ms.retain(|m| !blocked.contains(m));
                     }
+                    // So do those of the equalities on untouchable metas
+                    // (FEAT-0146).
+                    if !self.untouched.is_empty() {
+                        // Those born in the equality's branch stay there:
+                        // the branch's equalities may decide them.
+                        let level = self.level;
+                        for m in self.untouched_metas(true) {
+                            self.set_meta_level(m, level);
+                        }
+                        let blocked = self.untouched_metas(false);
+                        ms.retain(|m| !blocked.contains(m));
+                    }
                 } else {
                     for r in &rhss {
                         for (_, t, _) in r {
@@ -2630,6 +2976,7 @@ impl Tc {
                 let e = self.fun_bind(&b.clauses, &s.ty, b.span);
                 self.level -= 1;
                 self.scoped.truncate(scoped_len);
+                self.settle_untouched(Some(self.level));
                 let new = self.wanted.split_off(wstart);
                 if self.fams.on {
                     self.retry_fam_eqs();
@@ -3007,6 +3354,7 @@ impl Tc {
                 e = tast::Expr::Lam(v, t, Box::new(e));
             }
             self.level -= 1;
+            self.settle_untouched(Some(self.level));
             let new = self.wanted.split_off(p.wstart);
             self.solve_implication(new, &p.sk, p.gstart);
             self.givens.truncate(p.gstart);
@@ -3040,13 +3388,46 @@ impl Tc {
             ast::RhsBody::Plain(e) => vec![(Vec::new(), self.marked(e, res))],
             ast::RhsBody::Guarded(gs) => gs
                 .iter()
-                .map(|g| {
-                    let guards = g.guards.iter().map(|s| self.guard(s)).collect();
-                    (guards, self.marked(&g.body, res))
-                })
+                .map(|g| self.guarded(&g.guards, &g.body, res))
                 .collect(),
         };
         Rhs { wheres, body }
+    }
+
+    /// The guards `gs` of an alternative and its body `body`. A pattern
+    /// guard that names a GADT or existential constructor opens a branch
+    /// scope (FEAT-0146) over the guards after it and the body, keyed by
+    /// the guard's span.
+    fn guarded(&mut self, gs: &[Stmt], body: &ast::Expr, res: &Ty) -> (Vec<Guard>, tast::Expr) {
+        let Some((g, rest)) = gs.split_first() else {
+            return (Vec::new(), self.marked(body, res));
+        };
+        if let Stmt::Bind(p, e, sp) = g
+            && self.names_special_con(p)
+        {
+            let t = self.fresh();
+            let te = self.expr(e, &t);
+            let (tp, (mut guards, b)) = self.branch(&[p], *sp, |tc| {
+                let tp = tc.pat(p, &t);
+                let r = if tc.begin_rhs() {
+                    tc.guarded(rest, body, res)
+                } else {
+                    (Vec::new(), tc.inaccessible(res))
+                };
+                let r = if tc.clause_dead() {
+                    (Vec::new(), tc.inaccessible(res))
+                } else {
+                    r
+                };
+                (tp, r)
+            });
+            guards.insert(0, Guard::Bind(tp, te, *sp));
+            return (guards, b);
+        }
+        let g = self.guard(g);
+        let (mut guards, b) = self.guarded(rest, body, res);
+        guards.insert(0, g);
+        (guards, b)
     }
 
     /// A right-hand side as an expression (pattern bindings).
@@ -3074,13 +3455,11 @@ impl Tc {
                 let b = self.bool_ty();
                 Guard::Bool(self.expr(e, &b))
             }
-            Stmt::Bind(p, e, _) => {
+            Stmt::Bind(p, e, sp) => {
                 let t = self.fresh();
                 let te = self.expr(e, &t);
-                let place = std::mem::replace(&mut self.pat_place, PatPlace::Guard);
                 let tp = self.pat(p, &t);
-                self.pat_place = place;
-                Guard::Bind(tp, te)
+                Guard::Bind(tp, te, *sp)
             }
             Stmt::Let(ds, _) => Guard::Let(self.local_decls(ds)),
         }
@@ -3291,6 +3670,7 @@ impl Tc {
         self.level += 1;
         let te = self.expr(e, &rest);
         self.level -= 1;
+        self.settle_untouched(Some(self.level));
         let new = self.wanted.split_off(wstart);
         self.solve_implication(new, &sk, gstart);
         self.givens.truncate(gstart);
@@ -3673,10 +4053,7 @@ impl Tc {
                 let res = expected.cloned().unwrap_or_else(|| self.fresh());
                 let body = gs
                     .iter()
-                    .map(|g| {
-                        let guards = g.guards.iter().map(|s| self.guard(s)).collect();
-                        (guards, self.marked(&g.body, &res))
-                    })
+                    .map(|g| self.guarded(&g.guards, &g.body, &res))
                     .collect();
                 let m = tast::Expr::Match(
                     Vec::new(),
@@ -3958,11 +4335,28 @@ impl Tc {
         match self.globals.get(&name).cloned() {
             Some(s) => self.let_ref(&name, &s, q.span),
             None => {
-                self.error(err(
-                    "E0201",
-                    q.span,
-                    format!("`{}` is not defined", short(&name)),
-                ));
+                let d = match self.escaped_fields.get(&name) {
+                    // A field of an existential type (FEAT-0146), as GHC.
+                    Some((c, v)) => err(
+                        "E0621",
+                        q.span,
+                        format!(
+                            "the record selector `{}` cannot be used as a function: the field's \
+                             type mentions the existential type variable `{}` of the constructor \
+                             `{}`",
+                            short(&name),
+                            achc_rename::display_name(v),
+                            short(c)
+                        ),
+                    )
+                    .with_help(format!("match the constructor `{}` instead", short(c))),
+                    None => err(
+                        "E0201",
+                        q.span,
+                        format!("`{}` is not defined", short(&name)),
+                    ),
+                };
+                self.error(d);
                 let t = self.fresh();
                 (tast::Expr::Error(name, t.clone()), t)
             }
@@ -4702,6 +5096,7 @@ impl Tc {
             self.level += 1;
             let te = self.expr(x, &s.ty);
             self.level -= 1;
+            self.settle_untouched(Some(self.level));
             let new = self.wanted.split_off(wstart);
             self.solve_implication(new, &s.vars, gstart);
             self.givens.truncate(gstart);
@@ -4855,6 +5250,9 @@ impl Tc {
         };
         let data = self.cons[&first[0].0].data.clone();
         let di = self.datas[&data].clone();
+        if di.cons.iter().any(|c| !self.cons[c].vanilla()) {
+            return self.special_record_upd(x, fs, sp, &data, &names);
+        }
         let inst: Vec<Ty> = di.params.iter().map(|_| self.fresh()).collect();
         let sub: Vec<(String, Ty)> = di
             .params
@@ -4941,6 +5339,180 @@ impl Tc {
             );
         }
         if !all {
+            clauses.push(Clause {
+                pats: vec![tast::Pat::Wild(rt.clone())],
+                rhs: Rhs {
+                    wheres: Vec::new(),
+                    body: vec![(
+                        Vec::new(),
+                        tast::Expr::Error(
+                            self.located(sp, "Non-exhaustive patterns in record update"),
+                            rt.clone(),
+                        ),
+                    )],
+                },
+                span: Span::DUMMY,
+            });
+        }
+        let v = self.fresh_name("$c");
+        let m = tast::Expr::Match(vec![(v.clone(), rt.clone())], clauses, rt.clone());
+        (self.let_mono(&v, rt.clone(), tx, m), rt)
+    }
+
+    /// A record update of a type with GADT or existential constructors
+    /// (FEAT-0146): the record has the type the constructors with the
+    /// fields build (as their selectors take), the dictionaries the value
+    /// stores are kept, and a field whose type mentions an existential
+    /// variable cannot be updated (E0621, as GHC).
+    fn special_record_upd(
+        &mut self,
+        x: &ast::Expr,
+        fs: &[(ast::QName, ast::Expr)],
+        sp: Span,
+        data: &str,
+        names: &[String],
+    ) -> (tast::Expr, Ty) {
+        let di = self.datas[data].clone();
+        let params = di.params.clone();
+        let with: Vec<String> = di
+            .cons
+            .iter()
+            .filter(|c| {
+                names.iter().all(|n| {
+                    self.cons[*c]
+                        .field_names
+                        .iter()
+                        .any(|f| f.as_deref() == Some(n))
+                })
+            })
+            .cloned()
+            .collect();
+        let Some(c0) = with.first().cloned() else {
+            for (f, v) in fs {
+                if !self.fields.contains_key(&f.text()) {
+                    self.error(err(
+                        "E0201",
+                        f.span,
+                        format!("`{}` is not a record field", short(&f.text())),
+                    ));
+                }
+                let t = self.fresh_err();
+                self.expr(v, &t);
+            }
+            let shown: Vec<String> = names.iter().map(|n| format!("`{}`", short(n))).collect();
+            self.error(
+                err(
+                    "E0601",
+                    sp,
+                    format!("no constructor has all these fields: {}", shown.join(", ")),
+                )
+                .with_note("the fields of one record update must belong to one constructor"),
+            );
+            let t = self.fresh();
+            let tx = self.expr(x, &t);
+            return (tx, t);
+        };
+        let ci0 = self.cons[&c0].clone();
+        // The record's type: the type the constructors build, its
+        // parameters and existential variables instantiated.
+        let r0 = ci0.result_ty(&params);
+        let mut rv = Vec::new();
+        r0.vars(&mut rv);
+        let sub0: Vec<(String, Ty)> = rv.iter().map(|v| (v.clone(), self.fresh())).collect();
+        let rt = r0.subst(&sub0);
+        let tx = self.expr(x, &rt);
+        let mut vals: Vec<(String, tast::Expr)> = Vec::new();
+        for (f, v) in fs {
+            let fq = f.text();
+            let i = ci0
+                .field_names
+                .iter()
+                .position(|n| n.as_deref() == Some(&fq))
+                .expect("a field of every constructor in `with`");
+            if let Some(ev) = ci0.escaped_var(i, &params) {
+                self.error(
+                    err(
+                        "E0621",
+                        f.span,
+                        format!(
+                            "the record field `{}` cannot be updated: its type mentions the \
+                             existential type variable `{}` of the constructor `{}`",
+                            short(&fq),
+                            achc_rename::display_name(&ev),
+                            short(&c0)
+                        ),
+                    )
+                    .with_note("an update keeps the existential types of the value"),
+                );
+                let t = self.fresh_err();
+                self.expr(v, &t);
+                continue;
+            }
+            let ft = ci0.fields[i].subst(&sub0);
+            vals.push((fq, self.expr(v, &ft)));
+        }
+        let (_, args) = rt.spine();
+        let column: Vec<Ty> = args.into_iter().cloned().collect();
+        let psub: Vec<(String, Ty)> = params.iter().cloned().zip(column.iter().cloned()).collect();
+        let mut clauses = Vec::new();
+        for c in &with {
+            let ci = self.cons[c].clone();
+            // The column's parameters, then the existential variables by
+            // their own names (`Any` in Core).
+            let mut inst = column.clone();
+            inst.extend(ci.ex_vars.iter().map(|v| Ty::Var(v.clone())));
+            let dicts: Vec<(String, Ty)> = ci
+                .ctx
+                .iter()
+                .map(|p| (self.fresh_name("$ud"), p.subst(&psub).dict_ty()))
+                .collect();
+            let own: Vec<(String, Ty)> = ci
+                .fields
+                .iter()
+                .map(|t| (self.fresh_name("$u"), t.subst(&psub)))
+                .collect();
+            let mut pats: Vec<tast::Pat> = Vec::new();
+            let mut e = tast::Expr::Con(c.clone(), inst.clone());
+            for (v, t) in &dicts {
+                pats.push(tast::Pat::Var(v.clone(), t.clone()));
+                e = tast::Expr::App(
+                    Box::new(e),
+                    Box::new(tast::Expr::Local(v.clone(), t.clone())),
+                );
+            }
+            for (k, (v, t)) in own.iter().enumerate() {
+                pats.push(tast::Pat::Var(v.clone(), t.clone()));
+                let field = ci.field_names[k].clone();
+                let val = match vals.iter().find(|(n, _)| Some(n) == field.as_ref()) {
+                    // A field over existential variables that the result
+                    // type determines (`arg1` of `Pair`): `Any` in Core.
+                    Some((_, te)) => {
+                        let mut fv = Vec::new();
+                        ci.fields[k].vars(&mut fv);
+                        if fv.iter().any(|w| ci.ex_vars.contains(w)) {
+                            tast::Expr::Coerce(Box::new(te.clone()), t.clone())
+                        } else {
+                            te.clone()
+                        }
+                    }
+                    None => tast::Expr::Local(v.clone(), t.clone()),
+                };
+                e = tast::Expr::App(Box::new(e), Box::new(val));
+            }
+            clauses.push(Clause {
+                pats: vec![tast::Pat::Con(c.clone(), inst, pats)],
+                rhs: Rhs {
+                    wheres: Vec::new(),
+                    body: vec![(Vec::new(), e)],
+                },
+                span: sp,
+            });
+        }
+        let partial = di
+            .cons
+            .iter()
+            .any(|c| !with.contains(c) && may_match(&self.cons[c].result_ty(&params), &rt));
+        if partial {
             clauses.push(Clause {
                 pats: vec![tast::Pat::Wild(rt.clone())],
                 rhs: Rhs {
@@ -5291,15 +5863,6 @@ impl Tc {
                     ),
                 )
                 .with_help("match it with `case` or in a function clause"),
-                PatPlace::Guard => err(
-                    "E0622",
-                    csp,
-                    format!(
-                        "the existential or GADT constructor `{k}` cannot be matched in a \
-                         pattern guard yet"
-                    ),
-                )
-                .with_help("match it with `case`"),
                 PatPlace::Branch | PatPlace::Other => err(
                     "E0622",
                     csp,
@@ -5914,12 +6477,12 @@ impl Tc {
                         self.finish_pat(p, f, &own, 0);
                     }
                     if own.is_empty() {
-                        self.finish_rhs(&mut c.rhs, f);
+                        self.finish_rhs(&mut c.rhs, f, t);
                         continue;
                     }
                     let n = f.sigma.len();
                     f.sigma.extend(own);
-                    self.finish_rhs(&mut c.rhs, f);
+                    self.finish_rhs(&mut c.rhs, f, t);
                     let inner = self.fin_ty(t, &f.sigma);
                     f.sigma.truncate(n);
                     if inner != res {
@@ -5934,17 +6497,29 @@ impl Tc {
         }
     }
 
-    fn finish_rhs(&self, r: &mut Rhs, f: &mut Fin) {
+    /// A right-hand side of type `t` (not final). A pattern guard with
+    /// GADT equalities (FEAT-0146) puts the guards after it and the body
+    /// under them, and the body is cast to the alternative's type.
+    fn finish_rhs(&self, r: &mut Rhs, f: &mut Fin, t: &Ty) {
         for g in r.wheres.iter_mut() {
             self.finish_group_in(g, f);
         }
         for (gs, e) in r.body.iter_mut() {
+            let n = f.sigma.len();
             for g in gs.iter_mut() {
                 match g {
                     Guard::Bool(e) => self.finish_expr(e, f),
-                    Guard::Bind(p, e) => {
+                    Guard::Bind(p, e, sp) => {
                         self.finish_expr(e, f);
-                        self.finish_pat(p, f, &[], 0);
+                        let own: Vec<(String, Ty)> = match self.clause_refine.get(sp) {
+                            Some(r) if f.on => r
+                                .iter()
+                                .map(|(v, t)| (v.clone(), self.final_ty(t)))
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                        self.finish_pat(p, f, &own, 0);
+                        f.sigma.extend(own);
                     }
                     Guard::Let(bs) => {
                         for b in bs.iter_mut() {
@@ -5954,6 +6529,15 @@ impl Tc {
                 }
             }
             self.finish_expr(e, f);
+            if f.sigma.len() > n {
+                let inner = self.fin_ty(t, &f.sigma);
+                f.sigma.truncate(n);
+                let res = self.fin_ty(t, &f.sigma);
+                if inner != res {
+                    let x = std::mem::replace(e, tast::Expr::Lit(tast::Lit::Int(0)));
+                    *e = tast::Expr::Coerce(Box::new(x), res);
+                }
+            }
         }
     }
 
@@ -6169,6 +6753,23 @@ struct Fin {
     /// The polymorphic locals, referenced as a `Global`: the length of
     /// `sigma` at the binding, the quantified variables and the type.
     lets: HashMap<String, (usize, Vec<String>, Ty)>,
+}
+
+/// An equality that would bind a meta from outside a branch with GADT
+/// equalities (FEAT-0146): the unification, and the branch's equalities
+/// it is checked under ([`Tc::settle_untouched`]).
+#[derive(Clone, Debug)]
+struct UntouchedEq {
+    span: Span,
+    expected: Ty,
+    actual: Ty,
+    refine: Vec<Refinement>,
+    /// The metas of this level or below are from outside the branch.
+    untouchable: u32,
+    /// The untouchable metas the equality needed.
+    metas: Vec<u32>,
+    /// The expected and actual types as the branch saw them (messages).
+    shown: (String, String),
 }
 
 /// A local equality `var ~ ty` given by a GADT pattern (FEAT-0140): the
@@ -6543,9 +7144,20 @@ enum PatPlace {
     Lazy,
     /// A `let` / `where` / top-level pattern binding.
     Binding,
-    /// A pattern guard.
-    Guard,
     Other,
+}
+
+/// Whether the types `a` and `b` may be the same type (a variable on
+/// either side matches anything): the constructors that can build a type.
+fn may_match(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::Var(_), _) | (_, Ty::Var(_)) | (Ty::Meta(_), _) | (_, Ty::Meta(_)) => true,
+        (Ty::Con(x), Ty::Con(y)) => x == y,
+        (Ty::App(f, x), Ty::App(g, y)) | (Ty::Fun(f, x), Ty::Fun(g, y)) => {
+            may_match(f, g) && may_match(x, y)
+        }
+        _ => false,
+    }
 }
 
 /// Whether `v` is the scope variable of a borrow or region type in `t`.

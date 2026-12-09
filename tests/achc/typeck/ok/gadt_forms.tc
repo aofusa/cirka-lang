@@ -1,0 +1,46 @@
+Main.pretty :: forall a. Pretty a -> a -> Int
+Main.pretty = (\($dict7 :: Pretty a) -> match $dict7 {
+    (Pretty$Dict $m6) -> $m6
+  })
+Main.$cPretty0$pretty :: Int -> Int
+Main.$cPretty0$pretty = (\($a27 :: Int) -> match $a27 {
+    n#1 -> n#1
+  })
+Main.use :: Expr Int -> Int
+Main.use = (\($a49 :: Expr Int) -> match $a49 {
+    (IntE n#2) -> n#2
+    (Wrap n#3) -> n#3
+  })
+Main.three :: Expr Int
+Main.three = (Main.IntE @Int 3)
+Main.pack :: Showable
+Main.pack = ((Main.MkShowable @Int Main.$fPretty0) 1)
+Main.plain :: Showable -> Int
+Main.plain = (\($a50 :: Showable) -> match $a50 {
+    s#4 -> let
+        $c53 :: Showable
+        $c53 = s#4
+      in match $c53 {
+        (Plain n#5) -> n#5
+        (MkShowable $edict52 _) -> 0
+      }
+  })
+Main.mkCtx :: forall a. Pretty a -> a -> Ctx a
+Main.mkCtx = (\($dict54 :: Pretty a) -> (Main.Ctx @a $dict54))
+Main.unCtx :: forall a. Ctx a -> a
+Main.unCtx = (\($l56 :: Ctx a) -> match $l56 {
+    (Ctx $edict55 x#6) -> x#6
+  })
+Main.unN :: forall a. N a -> a
+Main.unN = (\($a58 :: N a) -> match $a58 {
+    (MkN x#7) -> x#7
+  })
+Main.guarded :: Expr Int -> Int
+Main.guarded = (\($a59 :: Expr Int) -> match $a59 {
+    e#8 | (IntE n#9) <- e#8 -> n#9
+    _ -> 0
+  })
+Main.main :: IO ()
+Main.main = (Prelude.return @() Cirka.Prim.())
+Main.$fPretty0 :: Pretty Int
+Main.$fPretty0 = (Main.Pretty$Dict @Int Main.$cPretty0$pretty)

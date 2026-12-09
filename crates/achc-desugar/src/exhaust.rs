@@ -189,7 +189,7 @@ fn total_rhs(r: &tast::Rhs) -> bool {
         gs.iter().all(|g| match g {
             Guard::Bool(e) => is_true(e),
             Guard::Let(_) => true,
-            Guard::Bind(p, _) => matches!(p, Pat::Var(..) | Pat::Wild(_) | Pat::Lazy(_)),
+            Guard::Bind(p, _, _) => matches!(p, Pat::Var(..) | Pat::Wild(_) | Pat::Lazy(_)),
         })
     })
 }

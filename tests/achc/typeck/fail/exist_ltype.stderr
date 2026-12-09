@@ -1,0 +1,25 @@
+error[E0624]: the existential type variable `a` has the kind `LType`, which is not supported yet
+ --> tests/achc/typeck/fail/exist_ltype.hs:6:10
+  |
+6 | data L = forall (a :: LType). MkL a
+  |          ^^^^^^^^^^^^^^^^^^^^^^^^^^
+error[E0630]: expected a type, but `f` has kind `Type -> Type`
+  --> tests/achc/typeck/fail/exist_ltype.hs:11:32
+   |
+11 | data K = forall f. MkK (f Int) f
+   |                                ^
+   = note: `f` needs 1 more type argument
+error[E0608]: no instance for `Functor f`
+  --> tests/achc/typeck/fail/exist_ltype.hs:18:21
+   |
+18 | bump (MkF x) = MkF (fmap (+ 1) x)
+   |                     ^^^^
+   = help: add `Functor f` to the context of the constructor `MkF`
+error[E0621]: couldn't match expected type `Maybe Int` with actual type `f Int`
+  --> tests/achc/typeck/fail/exist_ltype.hs:22:16
+   |
+22 | open (MkF x) = x
+   |       ----- `f` is bound by this pattern of the constructor `MkF`
+   |                ^
+   = note: `f` is an existential type variable: a type of a field that only its constructor knows
+   = note: an existential type is only known inside the alternative that matches its constructor

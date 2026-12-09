@@ -300,12 +300,20 @@ fn gadt_declaration_errors() {
         "{-# LANGUAGE ExistentialQuantification #-}\nmodule Main where\nnewtype N = forall a. N a\nmain = return ()\n",
     );
     assert!(e[0].starts_with("E0624"), "{e:?}");
-    let e = errs(
+    // A higher-kinded existential (FEAT-0146): its kind from its uses.
+    let p = tc(
         "{-# LANGUAGE ExistentialQuantification #-}\nmodule Main where\ndata F = forall f. F (f Int)\nmain = return ()\n",
-    );
-    assert!(e[0].starts_with("E0624"), "{e:?}");
+    )
+    .unwrap();
+    assert_eq!(data_of(&p, "F").cons[0].exists[0].1, Kind::arity(1));
+    // A record with an existential field is accepted (FEAT-0146); its
+    // selector is not a function (E0621).
     let e = errs(
-        "{-# LANGUAGE ExistentialQuantification #-}\nmodule Main where\ndata R = forall a. R { r :: a }\nmain = return ()\n",
+        "{-# LANGUAGE ExistentialQuantification #-}\nmodule Main where\ndata R = forall a. R { r :: a }\ng x = r x\nmain = return ()\n",
+    );
+    assert!(e.len() == 1 && e[0].starts_with("E0621"), "{e:?}");
+    let e = errs(
+        "{-# LANGUAGE ExistentialQuantification, KindSignatures #-}\nmodule Main where\ndata L = forall (a :: LType). L a\nmain = return ()\n",
     );
     assert!(e[0].starts_with("E0624"), "{e:?}");
     let e = errs(
@@ -434,6 +442,7 @@ fn existential_errors() {
         "f = \\case { MkT x -> Just x; NoT -> Nothing }",
         "f t = [y | MkT y <- [t]]",
         "f u = case u of { MkU x -> (\\_ -> x) }",
+        "f t | MkT x <- t = Just x\nf _ = Nothing",
     ] {
         let e = case(body);
         assert!(e.iter().any(|x| x.starts_with("E0621")), "{body}: {e:?}");
@@ -441,15 +450,24 @@ fn existential_errors() {
     // A missing instance names the constructor (E0608).
     let e = case("f (MkT x) = show x");
     assert!(e[0].starts_with("E0608"), "{e:?}");
-    // Lazy patterns, pattern bindings and pattern guards (E0622).
+    // Lazy patterns and pattern bindings (E0622).
     for body in [
         "f ~(MkT _) = 0",
         "f t = let { MkT _ = t } in 0",
-        "f t | MkT _ <- t = 0\nf _ = 1",
         "f t = 0 where { (MkU _, _) = (t, t) }",
     ] {
         let e = case(body);
         assert!(e.iter().any(|x| x.starts_with("E0622")), "{body}: {e:?}");
+    }
+    // Pattern guards open a branch scope (FEAT-0146), also in the guards
+    // of `case` alternatives and after other guards.
+    for body in [
+        "f t | MkT _ <- t = 0\nf _ = 1",
+        "f :: U -> [Char]\nf u | MkU x <- u = show x",
+        "f :: Maybe U -> [Char]\nf m = case m of { Just u | MkU x <- u, True -> show x; _ -> [] }",
+    ] {
+        let r = tc(&format!("{pre}{body}\nmain = return ()\n"));
+        assert!(r.is_ok(), "{body}: {:?}", r.err());
     }
 }
 
@@ -522,4 +540,35 @@ fn ltype_constructors_are_not_promoted() {
             .any(|m| m.contains("the linear-only type `H` cannot be used as a kind")),
         "{e:?}"
     );
+}
+
+/// A type from outside a GADT alternative is decided by the code outside
+/// the alternatives, and the alternative's equality on it is checked under
+/// the alternative's equalities (FEAT-0146), as in GHC.
+#[test]
+fn gadt_outside_types_are_decided_outside() {
+    let head = "{-# LANGUAGE GADTs #-}\nmodule Main where\ndata E a where\n  I :: Int -> E Int\n  \
+                B :: Bool -> E Bool\nnot :: Bool -> Bool\nnot True = False\nnot False = True\n";
+    for b in [
+        "f :: E a -> a -> Int\nf e x = let r = case e of { I _ -> x } in r + 1\n",
+        "f :: E a -> Int\nf e = r\n  where\n    r = case e of { I n -> n; B b -> 0 }\n",
+        "f :: E a -> a -> Bool\nf e x = let r = case e of { B _ -> x; I _ -> True } in not r\n",
+    ] {
+        let src = format!("{head}{b}main = return ()\n");
+        assert!(tc(&src).is_ok(), "{b}: {:?}", tc(&src).err());
+    }
+    // Nothing outside decides it, or the alternatives disagree.
+    for b in [
+        "f :: E a -> a -> Int\nf e x = let r = case e of { I _ -> x } in 0\n",
+        "f :: E a -> Int\nf e = let r = case e of { I n -> n; B b -> b } in 0\n",
+    ] {
+        let e = errs(&format!("{head}{b}main = return ()\n"));
+        assert!(e.len() == 1 && e[0].starts_with("E0620"), "{b}: {e:?}");
+    }
+    // The code outside contradicts the alternative's equality.
+    let e = errs(&format!(
+        "{head}f :: E a -> a -> Int\nf e x = let r = case e of {{ I _ -> x }} in if not r then 1 else 2\n\
+         main = return ()\n"
+    ));
+    assert!(e.len() == 1 && e[0].starts_with("E0601"), "{e:?}");
 }

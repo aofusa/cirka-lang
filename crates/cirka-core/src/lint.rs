@@ -563,7 +563,7 @@ impl<'p> Linter<'p> {
                     ));
                 }
                 for (a, (_, pk)) in args.iter().zip(&d.params) {
-                    let ak = self.kind(a)?;
+                    let ak = self.arg_kind(a, pk)?;
                     if !ak.sub(pk) {
                         return Err(format!(
                             "type argument `{a}` of `{c}` has kind {ak}, expected {pk}"
@@ -583,11 +583,21 @@ impl<'p> Linter<'p> {
         }
     }
 
+    /// The kind of the type argument `a` where kind `want` is expected:
+    /// `Any` stands for a type of any kind (an erased existential type
+    /// constructor, FEAT-0146), as GHC's `Any :: k`.
+    fn arg_kind(&self, a: &Type, want: &Kind) -> R<Kind> {
+        match a {
+            Type::Any => Ok(want.clone()),
+            _ => self.kind(a),
+        }
+    }
+
     fn apply_kind(&self, mut k: Kind, args: &[Type], t: &Type) -> R<Kind> {
         for a in args {
             match k {
                 Kind::Arrow(pk, rk) => {
-                    let ak = self.kind(a)?;
+                    let ak = self.arg_kind(a, &pk)?;
                     if !ak.sub(&pk) {
                         return Err(format!(
                             "in `{t}`: argument `{a}` has kind {ak}, expected {pk}"
@@ -750,7 +760,7 @@ impl<'p> Linter<'p> {
                     ));
                 }
                 for (a, (_, pk)) in targs.iter().zip(&d.params) {
-                    let ak = self.kind(a)?;
+                    let ak = self.arg_kind(a, pk)?;
                     // Unboxed tuples take arguments of any kind.
                     if !ak.sub(pk) && !crate::cpr::is_utup(c) {
                         return Err(format!(
@@ -794,7 +804,7 @@ impl<'p> Linter<'p> {
                 let Type::Forall(v, k, b) = tf else {
                     return Err(format!("type application of a value of type {tf}"));
                 };
-                let tk = self.kind(t)?;
+                let tk = self.arg_kind(t, &k)?;
                 if !tk.sub(&k) {
                     return Err(format!("type argument `{t}` has kind {tk}, expected {k}"));
                 }

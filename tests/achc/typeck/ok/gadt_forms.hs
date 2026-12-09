@@ -2,8 +2,8 @@
 module Main where
 
 -- GADT constructors with local type equalities, existential constructors
--- and vanilla constructors in GADT syntax work. Not yet supported in this
--- version: matching them in a pattern guard (E0622).
+-- and vanilla constructors in GADT syntax, also matched in a pattern guard
+-- (FEAT-0146; E0622 before).
 class Pretty a where
   pretty :: a -> Int
 

@@ -67,7 +67,9 @@ pub struct Rhs {
 #[derive(Clone, Debug)]
 pub enum Guard {
     Bool(Expr),
-    Bind(Pat, Expr),
+    /// `p <- e`; the span of the guard is the key of its GADT equalities
+    /// in [`crate::infer::Tc::clause_refine`] (FEAT-0146).
+    Bind(Pat, Expr, Span),
     Let(Vec<BindGroup>),
 }
 
@@ -397,7 +399,7 @@ fn rhs(r: &Rhs, n: usize, s: &mut String) {
                 }
                 match g {
                     Guard::Bool(e) => expr(e, n, s),
-                    Guard::Bind(p, e) => {
+                    Guard::Bind(p, e, _) => {
                         let _ = write!(s, "{} <- ", pat(p));
                         expr(e, n, s);
                     }

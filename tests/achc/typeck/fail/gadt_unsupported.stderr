@@ -1,6 +1,0 @@
-error[E0622]: the existential or GADT constructor `IntE` cannot be matched in a pattern guard yet
-  --> tests/achc/typeck/fail/gadt_unsupported.hs:46:13
-   |
-46 | guarded e | IntE n <- e = n
-   |             ^^^^
-   = help: match it with `case`

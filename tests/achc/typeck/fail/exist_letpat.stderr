@@ -10,12 +10,6 @@ error[E0622]: the existential or GADT constructor `MkT` cannot be matched in a p
 13 |   where MkT _ n = t
    |         ^^^
    = help: match it with `case` or in a function clause
-error[E0622]: the existential or GADT constructor `MkT` cannot be matched in a pattern guard yet
-  --> tests/achc/typeck/fail/exist_letpat.hs:17:5
-   |
-17 |   | MkT _ n <- t = n
-   |     ^^^
-   = help: match it with `case`
 error[E0622]: the existential or GADT constructor `MkT` cannot be matched in a pattern binding
   --> tests/achc/typeck/fail/exist_letpat.hs:20:1
    |

@@ -2,7 +2,7 @@
 module Main where
 
 -- Follow-up errors of refused patterns are not reported: only the E0622,
--- not an ambiguity on the fields' types (`h`, a GADT match, is accepted).
+-- not an ambiguity on the fields' types (`f` and `h` are accepted).
 -- Two existential types with the same name are told apart (`a`, `a1`).
 -- A `forall` binds a name once (E0203).
 data S = forall a. Show a => MkS a

@@ -3900,3 +3900,30 @@ fn join_passes_one_field() {
     assert!(k.contains("((UTup1 v) v)"), "{k}");
     assert!(p.data("UTup1").is_some(), "{all}");
 }
+
+/// `Any` is a type of any kind (FEAT-0146): an existential type
+/// constructor erased to `Any` is the argument of a higher-kinded
+/// parameter (`Functor Any`), and applied it is still `Any`.
+#[test]
+fn any_stands_for_a_type_of_any_kind() {
+    assert_eq!(Type::mk_app(Type::Any, vec![Type::con("Int")]), Type::Any);
+    let f = TyVar::new("f", 0);
+    let fa = Type::App(Box::new(Type::Var(f.clone())), vec![Type::con("Int")]);
+    assert_eq!(fa.subst(&f, &Type::Any), Type::Any);
+    // `data Box = forall f. Functor f => Box (f Int)` with
+    // `bump (Box x) = Box (fmap id x)`.
+    let src = "(data Int () (I# Int#))
+         (data Functor ((f (-> Type Type)))
+           (MkFunctor (forall (a b) (-> (-> a b) (f a) (f b)))))
+         (data Box () (MkBox (Functor Any) Any))
+         (def fmap (forall ((f (-> Type Type)) a b) (-> (Functor f) (-> a b) (f a) (f b)))
+           (tlam ((f (-> Type Type)) a b) (lam ((d (Functor f)))
+             (case d (s (Functor f)) (-> (-> a b) (f a) (f b))
+               ((MkFunctor m) (@ m a b))))))
+         (def inc (-> Int Int) (lam ((x Int)) x))
+         (def bump (-> Box Box)
+           (lam ((b Box))
+             (case b (s Box) Box
+               ((MkBox d v) (con MkBox () d ((@ fmap Any Int Int) d inc v))))))";
+    assert_eq!(lint_text(src), "");
+}

@@ -131,7 +131,10 @@ pub enum Type {
     /// `a ->π b`.
     Fun(Mult, Box<Type>, Box<Type>),
     Forall(TyVar, Kind, Box<Type>),
-    /// Any boxed value (result of erasing dependent types).
+    /// Any boxed value (result of erasing dependent types). It stands for
+    /// a type of any kind, as GHC's `Any :: k`: an argument of a
+    /// higher-kinded parameter (an existential type constructor), and
+    /// applied it is still `Any` ([`Type::mk_app`]).
     Any,
 }
 
@@ -175,6 +178,7 @@ impl Type {
                 xs.extend(args);
                 Type::App(h, xs)
             }
+            Type::Any => Type::Any,
             h => Type::App(Box::new(h), args),
         }
     }

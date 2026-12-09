@@ -449,6 +449,12 @@ impl Ds {
         if matches!(want, Some(Kind::Star | Kind::Meta(_))) && self.arrow_kinded(t) {
             return c::Type::Any;
         }
+        // An existential type constructor (FEAT-0146): `Any`, at any kind.
+        if let Ty::Var(v) = t.spine().0
+            && self.any_vars.contains(v)
+        {
+            return c::Type::Any;
+        }
         // A kind variable in an arrow (`f :: k -> Type`) at a kind of type
         // constructors (`k := Type -> Type`): the representation kinds
         // differ, and Core has no type to stand for it (14-achc-advanced.md
@@ -1860,7 +1866,7 @@ impl Ds {
                 )
             }
             Guard::Let(bs) => self.lets(bs, |s| s.guards(rest, body, fail, res)),
-            Guard::Bind(p, e) => {
+            Guard::Bind(p, e, _) => {
                 let t = self.pat_ty(p);
                 let ct = self.ty(&t);
                 let x = self.id("pg");

@@ -2,7 +2,7 @@
 module Main where
 
 -- An existential constructor cannot be matched by a pattern binding
--- (E0622), nor yet by a pattern guard.
+-- (E0622). A pattern guard can match it (FEAT-0146).
 data T = forall a. MkT a Int
 
 f :: T -> Int

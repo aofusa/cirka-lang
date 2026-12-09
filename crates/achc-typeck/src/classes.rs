@@ -2530,9 +2530,19 @@ impl Tc {
         // The new metas of improvement are the binding's own.
         self.improve_at(&new, level + 1);
         let mut must = Vec::new();
+        // A meta of an equality deferred on an untouchable meta
+        // (FEAT-0146) may be decided when the equality is checked: its
+        // constraints wait (unless they mention this scope's variables).
+        let pending = if self.untouched_is_empty() {
+            Vec::new()
+        } else {
+            self.untouched_metas(false)
+        };
         for mut w in new {
             w.pred.ty = self.zonk(&w.pred.ty);
-            if self.is_local_sig(&w.pred.ty, skolems, level) {
+            if self.is_local_sig(&w.pred.ty, skolems, level)
+                && (pending.is_empty() || !self.waits_for_untouched(&w.pred.ty, skolems, &pending))
+            {
                 must.push(w);
             } else {
                 self.wanted.push(w);
@@ -2590,6 +2600,19 @@ impl Tc {
         self.solve_sig(rest, skolems);
     }
 
+    /// Whether the constraint on `t` mentions a meta of `pending` and none
+    /// of `skolems` (FEAT-0146).
+    fn waits_for_untouched(&self, t: &Ty, skolems: &[String], pending: &[u32]) -> bool {
+        let mut vs = Vec::new();
+        t.vars(&mut vs);
+        if vs.iter().any(|v| skolems.contains(v)) {
+            return false;
+        }
+        let mut mm = Vec::new();
+        self.metas_of(t, &mut mm);
+        mm.iter().any(|m| pending.contains(m))
+    }
+
     fn is_local_sig(&self, t: &Ty, skolems: &[String], level: u32) -> bool {
         let t = self.zonk(t);
         let mut vs = Vec::new();
@@ -2635,6 +2658,9 @@ impl Tc {
 
     /// The constraints left at the top level: defaulting, then instances.
     pub fn solve_top(&mut self) {
+        // The equalities on untouchable metas that nothing decided
+        // (FEAT-0146).
+        self.settle_untouched(None);
         if self.fams.on {
             self.retry_fam_eqs();
         }

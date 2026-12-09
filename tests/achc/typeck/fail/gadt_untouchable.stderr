@@ -1,18 +1,33 @@
 error[E0620]: the type `t27` would have to be inferred from the equality `a ~ Int` of the pattern of the GADT constructor `IntE`
-  --> tests/achc/typeck/fail/gadt_untouchable.hs:11:37
+  --> tests/achc/typeck/fail/gadt_untouchable.hs:21:44
    |
-11 | k e = let r = case e of { IntE n -> n } in r
-   |                           ------ the equality is given by this pattern
-   |                                     ^
-   = note: couldn't match expected type `t27` with actual type `Int`
-   = note: inside an alternative with type equalities, a type from outside the alternative is not inferred
+21 | unused e x = let r = case e of { IntE _ -> x; BoolE _ -> x } in 0
+   |                                  ------ the equality is given by this pattern
+   |                                            ^
+   = note: couldn't match expected type `t27` with actual type `a`
+   = note: a type from outside an alternative with type equalities is not inferred from them: only the code outside the alternatives decides it
    = help: add a type signature to the enclosing binding or annotate the expression
-error[E0620]: the type `t30` would have to be inferred from the equality `a ~ Int` of the pattern of the GADT constructor `IntE`
-  --> tests/achc/typeck/fail/gadt_untouchable.hs:17:17
+error[E0620]: the type `t29` would have to be inferred from the equality `a ~ Int` of the pattern of the GADT constructor `IntE`
+  --> tests/achc/typeck/fail/gadt_untouchable.hs:25:44
    |
-17 |       IntE n -> n + 1
-   |       ------ the equality is given by this pattern
-   |                 ^^^^^
-   = note: couldn't match expected type `t30` with actual type `Int`
-   = note: inside an alternative with type equalities, a type from outside the alternative is not inferred
+25 | disagree e = let r = case e of { IntE n -> n; BoolE b -> b } in 0
+   |                                  ------ the equality is given by this pattern
+   |                                            ^
+   = note: couldn't match expected type `t29` with actual type `Int`
+   = note: a type from outside an alternative with type equalities is not inferred from them: only the code outside the alternatives decides it
    = help: add a type signature to the enclosing binding or annotate the expression
+error[E0620]: the type `t31` would have to be inferred from the equality `a ~ Int` of the pattern of the GADT constructor `IntE`
+  --> tests/achc/typeck/fail/gadt_untouchable.hs:29:45
+   |
+29 | classes e x = let v = case e of { IntE _ -> x; BoolE _ -> def } in 0
+   |                                   ------ the equality is given by this pattern
+   |                                             ^
+   = note: couldn't match expected type `t31` with actual type `a`
+   = note: a type from outside an alternative with type equalities is not inferred from them: only the code outside the alternatives decides it
+   = help: add a type signature to the enclosing binding or annotate the expression
+error[E0601]: couldn't match expected type `Bool` with actual type `a`
+  --> tests/achc/typeck/fail/gadt_untouchable.hs:33:48
+   |
+33 | contradict e x = let y = case e of { IntE _ -> x; BoolE _ -> x } in if not y then 1 else 2
+   |                                                ^
+   = note: here `a` is `Int`, by the equality of the pattern of the GADT constructor `IntE`

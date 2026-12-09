@@ -1,0 +1,20 @@
+error[E0603]: the constructors `A` and `B` give different types for the field `fld`
+  --> tests/achc/typeck/fail/gadt_records.hs:12:3
+   |
+11 |   A :: { fld :: Int } -> T Int
+   |   ---------------------------- the field is also declared here
+12 |   B :: { fld :: Int } -> T Bool
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: the constructors with a field must build the same type and give the field the same type: its selector function has one type
+error[E0621]: the record selector `payload` cannot be used as a function: the field's type mentions the existential type variable `a` of the constructor `Shape`
+  --> tests/achc/typeck/fail/gadt_records.hs:14:9
+   |
+14 | get s = payload s
+   |         ^^^^^^^
+   = help: match the constructor `Shape` instead
+error[E0621]: the record field `payload` cannot be updated: its type mentions the existential type variable `a` of the constructor `Shape`
+  --> tests/achc/typeck/fail/gadt_records.hs:17:13
+   |
+17 | upd s = s { payload = label s }
+   |             ^^^^^^^
+   = note: an update keeps the existential types of the value

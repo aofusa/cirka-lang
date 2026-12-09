@@ -1,0 +1,23 @@
+error[E0620]: the GADT constructor `I` needs a known type for the scrutinee
+  --> tests/achc/typeck/fail/gadt_guards.hs:14:5
+   |
+14 |   | I n <- x = n
+   |     ^
+   = note: matching `I` refines the type of the scrutinee, so its type `E a` must be known before the match
+   = help: add a type signature that gives the scrutinee a type `E a`
+error[E0621]: couldn't match expected type `Maybe b` with actual type `Maybe a`
+  --> tests/achc/typeck/fail/gadt_guards.hs:19:18
+   |
+19 |   | MkT y <- t = Just y
+   |     ----- `a` is bound by this pattern of the constructor `MkT`
+   |                  ^^^^^^
+   = note: `a` is an existential type variable: a type of a field that only its constructor knows
+   = note: an existential type is only known inside the alternative that matches its constructor
+error[E0621]: the existential type variable `a` would escape its scope
+  --> tests/achc/typeck/fail/gadt_guards.hs:28:33
+   |
+28 |   | (t : _) <- ts, MkT y <- t = [y]
+   |                    ----- `a` is bound by this pattern of the constructor `MkT`
+   |                                 ^^^
+   = note: couldn't match expected type `t43` with actual type `[a]`
+   = note: an existential type is only known inside the alternative that matches its constructor

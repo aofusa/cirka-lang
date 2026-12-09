@@ -1,0 +1,7 @@
+warning[W0623]: this alternative can never match: `E Int` is not `E Bool`
+  --> tests/achc/diff/gadt_guards.hs:35:5
+   |
+35 |   | B _ <- e = 0
+   |     ^^^
+   = note: the constructor `B` only builds values of the type `E Bool`
+   = note: the alternative is inaccessible code: its right-hand side never runs

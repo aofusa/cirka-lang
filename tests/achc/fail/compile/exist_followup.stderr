@@ -5,12 +5,6 @@ error[E0203]: conflicting definitions for `a`
    |                 - first bound here
    |                   ^
    = note: a type variable can be bound only once by a `forall`
-error[E0622]: the existential or GADT constructor `MkS` cannot be matched in a pattern guard yet
-  --> tests/achc/fail/compile/exist_followup.hs:17:7
-   |
-17 | f s | MkS x <- s = show x
-   |       ^^^
-   = help: match it with `case`
 error[E0622]: the existential or GADT constructor `MkS` cannot be matched in a pattern binding
   --> tests/achc/fail/compile/exist_followup.hs:19:21
    |
