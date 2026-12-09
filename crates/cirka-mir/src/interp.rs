@@ -190,9 +190,8 @@ pub struct Interp<'m> {
     stdin_pos: usize,
     args: Vec<Vec<u8>>,
     /// Files opened by `cirka_fs_open` (the standard library, FEAT-0213),
-    /// by descriptor, and the next descriptor.
+    /// by descriptor.
     files: HashMap<i64, std::fs::File>,
-    next_fd: i64,
     /// `errno` as the runtime leaves it.
     errno: i64,
     /// Per function: variables that hold reuse tokens.
@@ -239,7 +238,6 @@ impl<'m> Interp<'m> {
             stdin_pos: 0,
             args: Vec::new(),
             files: HashMap::new(),
-            next_fd: 3,
             errno: 0,
             tokens: m.funcs.iter().map(token_vars).collect(),
             cycle_roots: Vec::new(),
@@ -2160,10 +2158,11 @@ impl Interp<'_> {
                     _ => o.append(true).create(true),
                 };
                 Ok(Val::I(match o.open(&path) {
-                    // A directory opens for reading (as with open(2)).
+                    // A directory opens for reading (as with open(2)), and
+                    // the descriptor is the lowest free one, as open(2)'s
+                    // (a closed file's number is used again, FEAT-0148).
                     Ok(f) => {
-                        let fd = self.next_fd;
-                        self.next_fd += 1;
+                        let fd = (3..).find(|n| !self.files.contains_key(n)).unwrap_or(3);
                         self.files.insert(fd, f);
                         fd
                     }
@@ -2216,6 +2215,31 @@ impl Interp<'_> {
                 };
                 Ok(self.bytes_from(buf))
             }
+            "cirka_fd_read_text" => {
+                let (fd, max) = (a[0].int(), a[1].int().clamp(4, 1 << 30) as usize);
+                let mut buf = Vec::new();
+                let r = match self.files.get_mut(&fd) {
+                    None => Err(9),
+                    Some(f) => read_text(f, max, &mut buf).map_err(|e| os(&e)),
+                };
+                self.errno = match r {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        buf.clear();
+                        e
+                    }
+                };
+                Ok(self.bytes_from(buf))
+            }
+            "cirka_fd_kind" => Ok(Val::I(match self.files.get(&a[0].int()) {
+                None => -9,
+                Some(f) => match f.metadata() {
+                    Ok(m) if m.is_file() => 1,
+                    Ok(m) if m.is_dir() => 2,
+                    Ok(_) => 0,
+                    Err(e) => -os(&e),
+                },
+            })),
             "cirka_fd_write" => (|| {
                 let fd = a[0].int();
                 let b = self.bytes(a[1])?.clone();
@@ -2316,6 +2340,49 @@ impl Interp<'_> {
 /// The runtime's table of error texts (`cirka_strerror`): one file for both.
 #[path = "../../cirka-runtime/src/errno_text.rs"]
 mod errno_text;
+
+/// The runtime's test for a cut UTF-8 sequence (`cirka_fd_read_text`); the
+/// interpreter uses only a part of the file.
+#[allow(dead_code)]
+#[path = "../../cirka-runtime/src/utf8.rs"]
+mod utf8;
+
+/// `cirka_fd_read_text` on a file of the interpreter: one read of up to
+/// `max` bytes and the rest of a UTF-8 sequence that it cut (within
+/// `utf8::ROOM`; FEAT-0148).
+fn read_text(f: &mut std::fs::File, max: usize, buf: &mut Vec<u8>) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Read};
+    use utf8::{ROOM, cut};
+    let mut read = |b: &mut [u8]| loop {
+        match f.read(b) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            r => break r,
+        }
+    };
+    buf.resize(max, 0);
+    let n = read(buf)?;
+    buf.truncate(n);
+    let mut end = n == 0;
+    while !end {
+        let Some((_, lack)) = cut(buf) else { break };
+        if buf.len() + lack > max + ROOM {
+            break;
+        }
+        let mut more = [0; 4];
+        let mut got = 0;
+        while got < lack {
+            match read(&mut more[got..lack])? {
+                0 => {
+                    end = true;
+                    break;
+                }
+                k => got += k,
+            }
+        }
+        buf.extend_from_slice(&more[..got]);
+    }
+    Ok(())
+}
 
 /// The runtime's text for an error number (`cirka_strerror`).
 fn strerror(e: i64) -> String {
@@ -2443,4 +2510,44 @@ pub fn run_with_args(
             .join()
             .unwrap_or_else(|_| Err("interpreter panicked".into()))
     })
+}
+
+#[cfg(test)]
+mod read_text_tests {
+    /// The chunks of `bytes` that `read_text` gives, 4 bytes at a time.
+    fn chunks(bytes: &[u8]) -> Vec<Vec<u8>> {
+        let path = std::env::temp_dir().join(format!("cirka-interp-text-{}", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let mut f = std::fs::File::open(&path).unwrap();
+        let mut out = Vec::new();
+        loop {
+            let mut buf = Vec::new();
+            super::read_text(&mut f, 4, &mut buf).unwrap();
+            if buf.is_empty() {
+                break;
+            }
+            out.push(buf);
+        }
+        std::fs::remove_file(&path).unwrap();
+        out
+    }
+
+    /// As the runtime's `cirka_fd_read_text` (its test in
+    /// cirka-runtime/src/tests.rs).
+    #[test]
+    fn text_chunks_end_with_whole_characters() {
+        assert_eq!(
+            chunks("aéあ😀".as_bytes()),
+            ["aéあ".as_bytes(), "😀".as_bytes()]
+        );
+        assert_eq!(
+            chunks(b"abc\xE3A\xE3\x81\x82xyz"),
+            [&b"abc\xE3A\xE3\x81\x82"[..], b"xyz"]
+        );
+        assert_eq!(chunks(b"ab\xF0\x9F"), [&b"ab\xF0\x9F"[..]]);
+        assert_eq!(chunks(b"abc\xC0\x80"), [&b"abc\xC0"[..], b"\x80"]);
+        let c = chunks(&b"\xF0AA".repeat(30));
+        assert_eq!(c[0].len(), 4 + 3 * 21);
+        assert!(c[0].ends_with(b"\xF0"));
+    }
 }

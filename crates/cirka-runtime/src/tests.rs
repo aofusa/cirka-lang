@@ -851,3 +851,51 @@ fn strerror_is_glibc_text() {
     assert_eq!(text(i64::MIN), format!("Unknown error {}", i64::MIN));
     assert_eq!(text(1_000_000), "Unknown error 1000000");
 }
+
+/// `cirka_fd_read_text` ends a chunk with a whole character (FEAT-0148): it
+/// reads the bytes that a cut sequence lacks, also when they end a
+/// malformed sequence and cut the next one (within `utf8::ROOM`). A
+/// sequence that the end of the input cuts stays as it is. Chunks of 4
+/// bytes here.
+#[test]
+fn text_chunks_end_with_whole_characters() {
+    let _g = crate::test_lock();
+    let path = format!("/tmp/cirka-rt-text-{}", std::process::id());
+    let chunks = |bytes: &[u8]| {
+        std::fs::write(&path, bytes).unwrap();
+        let f = std::fs::File::open(&path).unwrap();
+        let fd = i64::from(std::os::fd::AsRawFd::as_raw_fd(&f));
+        let mut out = Vec::new();
+        loop {
+            // SAFETY: a bytes object that the runtime made.
+            let c = unsafe {
+                let o = crate::stdio::cirka_fd_read_text(fd, 4);
+                let c = crate::io::bytes_of(o).to_vec();
+                cirka_drop(o);
+                c
+            };
+            if c.is_empty() {
+                assert_eq!(crate::stdio::cirka_errno(), 0);
+                return out;
+            }
+            out.push(c);
+        }
+    };
+    assert_eq!(
+        chunks("aéあ😀".as_bytes()),
+        ["aéあ".as_bytes(), "😀".as_bytes()]
+    );
+    assert_eq!(
+        chunks(b"abc\xE3A\xE3\x81\x82xyz"),
+        [&b"abc\xE3A\xE3\x81\x82"[..], b"xyz"]
+    );
+    assert_eq!(chunks(b"ab\xF0\x9F"), [&b"ab\xF0\x9F"[..]]);
+    // A malformed end is left to the decoder.
+    assert_eq!(chunks(b"abc\xC0\x80"), [&b"abc\xC0"[..], b"\x80"]);
+    // Malformed sequences that cut the next one again, beyond the room.
+    let long = b"\xF0AA".repeat(30);
+    let c = chunks(&long);
+    assert_eq!(c[0].len(), 4 + 3 * 21);
+    assert!(c[0].ends_with(b"\xF0"));
+    std::fs::remove_file(&path).unwrap();
+}

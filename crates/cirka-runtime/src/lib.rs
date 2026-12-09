@@ -38,6 +38,7 @@ pub mod sync;
 pub mod sys;
 pub mod thread;
 pub mod tls;
+pub mod utf8;
 
 use core::cell::UnsafeCell;
 

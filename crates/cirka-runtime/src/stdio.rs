@@ -158,6 +158,80 @@ pub extern "C" fn cirka_fd_read(fd: i64, max: i64) -> Obj {
     }
 }
 
+/// Text from `fd` for the Haskell handles (FEAT-0148): up to `max` bytes
+/// in one read, as `cirka_fd_read`, and then the rest of a UTF-8 sequence
+/// that the read cut (`utf8::cut`), so that the bytes end with a whole
+/// character unless the input ends inside one. At the end of the input
+/// the string is empty and `errno` is 0; after a failure it is empty and
+/// `errno` is set.
+#[unsafe(no_mangle)]
+pub extern "C" fn cirka_fd_read_text(fd: i64, max: i64) -> Obj {
+    use crate::utf8::{ROOM, cut};
+    let max = max.clamp(4, 1 << 30) as usize;
+    let limit = max + ROOM;
+    // SAFETY: a malloc'ed buffer of `limit` bytes, which the reads stay
+    // within. The bytes before `len` were written by `read`.
+    unsafe {
+        let buf = sys::malloc(limit) as *mut u8;
+        if buf.is_null() {
+            io::fatal(b"out of memory", 251);
+        }
+        let read = |at: usize, n: usize| loop {
+            let r = sys::read(fd as i32, buf.add(at) as *mut c_void, n);
+            if r >= 0 || errno() != EINTR {
+                break r;
+            }
+        };
+        let r = read(0, max);
+        let (mut len, mut err) = if r < 0 { (0, errno()) } else { (r as usize, 0) };
+        let mut end = r == 0;
+        while err == 0 && !end {
+            let Some((_, lack)) = cut(core::slice::from_raw_parts(buf, len)) else {
+                break;
+            };
+            if len + lack > limit {
+                break;
+            }
+            let mut got = 0;
+            while got < lack {
+                let r = read(len + got, lack - got);
+                if r <= 0 {
+                    (end, err) = (true, if r < 0 { errno() } else { 0 });
+                    break;
+                }
+                got += r as usize;
+            }
+            len += got;
+        }
+        if err != 0 {
+            len = 0;
+        }
+        let o = crate::cirka_bytes_from(buf, len);
+        sys::free(buf as *mut c_void);
+        set_errno(err);
+        o
+    }
+}
+
+/// The kind of the file open as `fd` (FEAT-0148: `openFile` refuses a
+/// directory, as GHC): 1 a regular file, 2 a directory, 0 another kind,
+/// or `-errno`.
+#[unsafe(no_mangle)]
+pub extern "C" fn cirka_fd_kind(fd: i64) -> i64 {
+    // SAFETY: `st` is written by `fstat`.
+    unsafe {
+        let mut st: sys::stat_t = core::mem::zeroed();
+        if sys::fstat(fd as i32, &mut st) < 0 {
+            return -i64::from(errno());
+        }
+        match st.st_mode & sys::S_IFMT {
+            sys::S_IFREG => 1,
+            sys::S_IFDIR => 2,
+            _ => 0,
+        }
+    }
+}
+
 /// Reads `fd` to the end (FEAT-0096): a regular file into a buffer of its
 /// size (`fstat`, plus one byte so that the read seeing the end needs no
 /// room), anything else into one of 4 KiB doubled with `realloc` as it
