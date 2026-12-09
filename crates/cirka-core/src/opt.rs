@@ -1395,6 +1395,29 @@ enum K {
     Fields(VecDeque<(Binder, Expr, bool)>, Option<(Binder, Expr)>, Expr),
 }
 
+/// The rest `k` has a `case` on the variable `x`.
+fn k_scrutinizes(k: &K, x: u32) -> bool {
+    let on_x = |e: &Expr| {
+        let mut found = false;
+        walk(e, &mut |s| {
+            if let Expr::Case(sc, ..) = s
+                && matches!(&**sc, Expr::Var(v) if v.id == x)
+            {
+                found = true;
+            }
+        });
+        found
+    };
+    match k {
+        K::Expr(e) => on_x(e),
+        K::Fields(items, cb, rhs) => {
+            items.iter().any(|(_, a, _)| on_x(a))
+                || cb.as_ref().is_some_and(|(_, c)| on_x(c))
+                || on_x(rhs)
+        }
+    }
+}
+
 const MANY: Occ = Occ {
     count: u32::MAX,
     in_lam: true,
@@ -1849,6 +1872,45 @@ impl Simp<'_> {
             let mut body = self.let_lazy(b, Expr::Con(c, ts, atoms), k);
             for (u, a) in binds.into_iter().rev() {
                 body = Expr::LetStrict(u, Box::new(a), Box::new(body));
+            }
+            return body;
+        }
+        if let Expr::Con(c, ts, args) = &r
+            && c.ends_with("$Dict")
+            && b.mult == Mult::Many
+            && args.iter().any(|a| !a.is_atom())
+            && !args.iter().any(|a| self.uses_linear(a))
+            && k_scrutinizes(&k, b.id.id)
+            && let Some(fts) = self.field_types(c, ts)
+        {
+            // let d = K e₁ … in … case d of K f₁ … → …  ⇒
+            // let v₁ = e₁; … in let d = K v₁ …: a dictionary built where it
+            // is used (an inlined instance with a context) becomes a known
+            // constructor, so its methods are selected statically
+            // (FEAT-0156). Its fields are lazy: binding them makes the same
+            // thunks and closures. Only when the rest takes `d` apart, or
+            // the single uses of the `vᵢ` in `K` would move back.
+            self.hit();
+            self.st.floated += 1;
+            let Expr::Con(c, ts, args) = r else {
+                unreachable!()
+            };
+            let mut binds = Vec::new();
+            let mut atoms = Vec::new();
+            for (a, ft) in args.into_iter().zip(fts) {
+                if a.is_atom() {
+                    atoms.push(a);
+                } else {
+                    let v = Binder::new(Id::new("v", self.next), Mult::Many, ft);
+                    self.next += 1;
+                    self.bind(&v);
+                    atoms.push(Expr::Var(v.id.clone()));
+                    binds.push((v, a));
+                }
+            }
+            let mut body = self.let_lazy(b, Expr::Con(c, ts, atoms), k);
+            for (v, a) in binds.into_iter().rev() {
+                body = Expr::Let(Bind::NonRec(v, Box::new(a)), Box::new(body));
             }
             return body;
         }

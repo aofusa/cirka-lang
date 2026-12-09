@@ -115,6 +115,10 @@ pub const UNIT: &str = "Unit#";
 /// Built-in boxed type constructors.
 pub const BYTES: &str = "Bytes";
 pub const ARRAY: &str = "Array";
+/// The function type constructor, only partially applied (`(->) r` given
+/// to a higher-kinded variable): applied to both arguments it is
+/// [`Type::Fun`] (see [`Type::mk_app`]).
+pub const ARROW: &str = "->";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Type {
@@ -160,6 +164,11 @@ impl Type {
         match head {
             Type::Con(c, mut xs) => {
                 xs.extend(args);
+                if c == ARROW && xs.len() == 2 {
+                    let b = xs.pop().expect("two arguments");
+                    let a = xs.pop().expect("two arguments");
+                    return Type::fun(Mult::Many, a, b);
+                }
                 Type::Con(c, xs)
             }
             Type::App(h, mut xs) => {

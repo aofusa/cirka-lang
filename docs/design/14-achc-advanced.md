@@ -258,8 +258,8 @@ BUG-0050)、ほかは `showsPrec 0 e ""` を表示して 1 を返す。ランタ
   辞書を使う再帰的な辞書を作るが、aCHC はまだ作らず E0627 になる (FEAT-0157)。
 
 **多引数クラスのスーパークラス**: クラスの文脈には、クラスの変数を引数とする任意のクラスの制約を書ける (`class Monad m => MonadState s m`、
-`class (Monoid w, Monad m) => MonadWriter w m`)。制約の引数はクラスの変数でなければならない (E0001。`class Pair [a] b => Shown a b` は
-書けない。GHC は `FlexibleContexts` で許す: FEAT-0156)。スーパークラスは (クラス, クラスの変数で書いた制約の型) の組の列として
+`class (Monoid w, Monad m) => MonadWriter w m`)。制約の引数はクラスの変数で作った任意の型でよい (`FlexibleContexts`、FEAT-0156 の
+§2.5。前は変数そのものに限り E0001 だった)。スーパークラスは (クラス, クラスの変数で書いた制約の型) の組の列として
 持ち、辞書のフィールドとセレクタ `C$super<i>` (型引数はクラスの変数) を作る。与えられた制約からの解決と包含の判定は、
 スーパークラスの閉包を置換を通して深さ優先の前順で辿る (1 引数クラスでは前の選択子の連鎖と同じ順)。インスタンスの宣言は
 スーパークラスの制約を頭部で具体化して解く。スーパークラスの循環 (`class B a => A a`、`class A a => B a`) は E0001 にし、
@@ -276,8 +276,8 @@ Core Lint の ICE になった。メソッドが決めない変数は、スー�
 単一化される) と、ランク 2 の型注釈を持つ関数を `mask` に渡す形が型検査を通る。残り (文脈を持つ多相型・具体化・多相型の
 パターン・文脈付きの型注釈の式) は §2.4 (FEAT-0155)。
 
-**ライブラリ**: transformers / mtl の部分集合 (`StateT`・`ReaderT`・`WriterT`・`ExceptT` と `MonadState` などのクラス) を
-`cirka-base` に置くのは FEAT-0156。テスト (`tests/achc/diff/mtl_classes.hs`) はクラスと変換子をプログラムの中で定義する。
+**ライブラリ**: transformers / mtl の部分集合は §2.5 (FEAT-0156)。`tests/achc/diff/mtl_classes.hs` はクラスと変換子を
+プログラムの中で定義する。
 
 ### 2.4 文脈を持つ多相型と具体化 (RankNTypes の残り、FEAT-0155)
 
@@ -313,6 +313,39 @@ GHC 9 の単純な包摂 (simplified subsumption) の範囲で RankNTypes の残
   しない。`DeepSubsumption` は GHC 9.2.4 以降、Haskell98 / Haskell2010 の言語では既定で有効だが、GHC 9.4 の既定の言語の
   GHC2021 では無効。互換性の計測 (`tests/achc/compat`) で、深い包摂を要するために通らないプログラムはなかった (結果は
   FEAT-0155 のチケット)。要するプログラムは、GHC2021 と同じく λ で η 展開すれば通る。
+
+### 2.5 transformers / mtl の部分集合 (FEAT-0156)
+
+GHC 9.4 に同梱の transformers 0.5.6 と mtl 2.2.2 のよく使う部分を `cirka-base` に書き下ろす (BSD-3 のソースは写さない。ADR-142)。
+
+- **transformers**: `Data.Functor.Identity`・`Control.Monad.Trans.Class` (`MonadTrans`)・`Control.Monad.IO.Class` (`MonadIO`。base)・
+  `Control.Monad.Trans.{State,Reader,Writer,Except,Maybe}`。`State`・`Writer` は GHC と同じく遅延の版 (組を遅延パターンで
+  照合する。`evalState` で無限の結果の頭だけを使える) を既定にし、`.Strict` の版も置く。変換子は `newtype` なので、表現は
+  中の関数そのもの (02-language-extensions.md の newtype と同じく、構築子の適用と照合は費用がない)。
+- **mtl**: `Control.Monad.{State,Reader,Writer,Error}.Class` (`MonadState`・`MonadReader`・`MonadWriter`・`MonadError`。関数従属つき)
+  と、各変換子を通す持ち上げのインスタンス、まとめのモジュール `Control.Monad.{State,Reader,Writer,Except,Identity,Trans}`
+  (`.Lazy`・`.Strict` も)。GHC 9.4 の mtl 2.2.2 と同じく、まとめのモジュールは `Control.Monad` と `Control.Monad.Trans` を
+  再エクスポートする (mtl 2.3 はやめた。`when` などを `Control.Monad.State` から得る古いプログラムが通る)。
+  `MonadError IOException IO` は `ioError` と `catch` (`Control.Exception`、§2.2) で書く。
+- **関数のインスタンス**: `Functor`・`Applicative`・`Monad` の `((->) r)` (`Cirka.Base`) と `MonadReader r ((->) r)`。型検査器は
+  前から `m a` と `r -> a` を `m := (->) r` で単一化する。Core では部分適用の `(->)` を型構築子 `->` (種 `Type -> Type -> Type`、
+  引数は箱入りの型) とし、2 つ目の引数を得たら `Type::mk_app` が関数型 `Fun(Many, a, b)` に正規化する (代入による適用も同じ所を
+  通る)。前は Core Lint の ICE (`unknown type constructor`) だった。
+- **クラスの機能**:
+  - スーパークラスの制約の引数に、クラスの変数で作った型を書ける (`class MonadState Int m => Counter m`)。辞書のフィールドと
+    選択子・与えられた制約の閉包・インスタンスの宣言での解決は、制約の型に代入するだけでそのまま扱える。クラスの変数でない
+    型変数は E0201。
+  - 要求のスーパークラスを通した改良: 改良 (§2.3) は、要求された制約のスーパークラスの閉包のうち関数従属を持つクラスの制約も
+    改良だけに使う (GHC が要求のスーパークラスを展開するのと同じ。辞書は作らない)。`class Convert a b => Twice a b` の
+    要求 `Twice Int b` が、インスタンス `Convert Int Bool` から `b` を `Bool` に決める。食い違いは E0601 で、どの要求の
+    スーパークラスかを注記する。
+- **費用**: 1 層の `StateT s IO` のループは、状態を手で受け渡すループと同じ費用 (`tests/achc/run/zerocost/statet.hs` の
+  `same-cost-as: statet_hand.hs`。-O2 で最適化した MIR の関数は名前を除いて一致する)。クラスの特殊化と newtype の消去で、
+  `get`・`put`・`lift` と `>>=` は状態を引数とする関数の呼び出しになり、インライン化で消える。文脈を持つインスタンスの辞書
+  (`MonadState s (StateT s m)` は `Monad m` を要する) は、特殊化の前の簡約で使う所にインライン化され、フィールドが λ のまま
+  遅延の `let` に束縛される。簡約器は引数がアトムの構築子しか既知としないので、そこから `put` を選ぶ `case` が残り、
+  ループが辞書を組み立てていた (最適化した MIR が 2.4 倍)。簡約器は、後で分解される遅延の辞書のフィールドを先に束縛して
+  既知の構築子にする (16-performance.md §4)。
 
 ## 3. H6: 依存型と検証
 

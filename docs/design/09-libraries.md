@@ -20,6 +20,8 @@ lib/cirka-base/
   Prelude.hs
   Data/{List,Char,Maybe,Either,Function,Ord,Tuple,Bits,Word,Int,IORef,Foldable,Traversable,...}.hs
   Control/{Monad,Applicative,Exception}.hs
+  Data/Functor/Identity.hs, Control/Monad/{Trans,IO}/…  -- transformers / mtl の部分集合 (FEAT-0156)
+  Control/Monad/{State,Reader,Writer,Error,Except,Identity}…
   System/{IO,IO/Error,Exit,Environment}.hs
   Text/{Read,Show,Printf}.hs
   Numeric.hs
@@ -123,6 +125,8 @@ GMP は使わない(静的リンク時の LGPL の扱いを避ける・依存を
 
 **対象外** (ADR-025)。aCHC の目的は GC なし実行の検証であり、`cirka-base` (縮小版) の範囲で書けるプログラムで十分。
 必要になった場合でも、`transformers` 程度の小さく純粋なパッケージをソースから取り込むにとどめる。
+GHC に同梱の transformers / mtl は、よく使う部分 (`StateT`・`ReaderT`・`WriterT`・`ExceptT`・`MaybeT` と mtl のクラス) を
+`cirka-base` に書き下ろした (FEAT-0156、14-achc-advanced.md §2.5、ADR-142)。`import` を変えずに使える。
 
 ## 1A. 第一段階: CirkaLang プロトタイプ (v0.0.x)
 

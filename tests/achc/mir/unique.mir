@@ -6,7 +6,7 @@ entry:
 
 fn Main.main$init() -> ptr {
 entry:
-  let caf%0 = global Cirka.Base.$fShow112
+  let caf%0 = global Cirka.Base.$fShow115
   let thk%1 = mkthunk Main.main$init$thk21()
   tailcall Cirka.Base.print(caf%0, thk%1)
 }
@@ -62,7 +62,7 @@ entry:
 
 fn Main.shared$thk24(a: ptr @owned) -> ptr {
 entry:
-  let caf%1 = global Cirka.Base.$fFoldable105
+  let caf%1 = global Cirka.Base.$fFoldable108
   let r%2 = call Cirka.Base.sum(caf%1)
   let caf%3 = global Cirka.Base.$fNum34
   let ap%4 = apply r%2(caf%3, a)
@@ -71,7 +71,7 @@ entry:
 
 fn Main.shared$thk25(a: ptr @owned) -> ptr {
 entry:
-  let caf%1 = global Cirka.Base.$fFoldable105
+  let caf%1 = global Cirka.Base.$fFoldable108
   let r%2 = call Cirka.Base.length(caf%1)
   let ap%3 = apply r%2(a)
   ret ap%3
@@ -79,7 +79,7 @@ entry:
 
 fn Main.total(a: ptr @owned) -> ptr {
 entry:
-  let caf%1 = global Cirka.Base.$fFoldable105
+  let caf%1 = global Cirka.Base.$fFoldable108
   let r%2 = call Cirka.Base.sum(caf%1)
   let caf%3 = global Cirka.Base.$fNum34
   let thk%4 = mkthunk Main.total$thk26(a)

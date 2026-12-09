@@ -524,6 +524,26 @@ impl<'p> Linter<'p> {
                     }
                     return Ok(k);
                 }
+                if c == ARROW {
+                    // The function type constructor partially applied
+                    // (`(->) r`): its arguments are boxed types.
+                    if args.len() > 2 {
+                        return Err(format!("`{c}` takes 2 type arguments"));
+                    }
+                    for a in args {
+                        let ak = self.kind(a)?;
+                        if !ak.sub(&Kind::Type) {
+                            return Err(format!(
+                                "type argument `{a}` of `{c}` has kind {ak}, expected Type"
+                            ));
+                        }
+                    }
+                    let mut k = Kind::Type;
+                    for _ in args.len()..2 {
+                        k = Kind::Arrow(Box::new(Kind::Type), Box::new(k));
+                    }
+                    return Ok(k);
+                }
                 if crate::cpr::is_utup(c) {
                     // Unboxed tuples (06-ir.md §1.7) hold values of any kind
                     // and are never bound: kind #.

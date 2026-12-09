@@ -19,17 +19,32 @@ error[E0201]: type variable `b` is not in scope
 22 | instance Size b => Convert (Maybe a) [a] where
    |               ^
    = note: a type variable of an instance context that is not in the instance head must be determined by functional dependencies
-error[E0001]: a superclass constraint must be on the class variables
-  --> tests/achc/typeck/fail/fundeps.hs:28:7
+error[E0201]: type variable `c` is not in scope
+  --> tests/achc/typeck/fail/fundeps.hs:30:13
    |
-28 | class Pair [a] b => Shown a b where
-   |       ^^^^
+30 | class Pair [c] b => Shown a b where
+   |             ^
 error[E0601]: couldn't match type `Bool` with `Char`
-  --> tests/achc/typeck/fail/fundeps.hs:32:9
+  --> tests/achc/typeck/fail/fundeps.hs:34:9
    |
 10 | instance Convert Int Bool where
    | ------------------------------- the instance is here
 ...
-32 | wrong = convert (1 :: Int)
+34 | wrong = convert (1 :: Int)
    |         ^^^^^^^
    = note: arising from the functional dependency `a -> b` of `Convert` between the constraint `Convert Int Char` and the instance `Convert Int Bool`
+error[E0601]: couldn't match type `Bool` with `Char`
+  --> tests/achc/typeck/fail/fundeps.hs:42:10
+   |
+10 | instance Convert Int Bool where
+   | ------------------------------- the instance is here
+...
+42 | wrong2 = twice (1 :: Int) 'c'
+   |          ^^^^^
+   = note: arising from the functional dependency `a -> b` of `Convert` between the constraint `Convert Int Char` (a superclass of `Twice Int Char`) and the instance `Convert Int Bool`
+error[E0608]: no instance for `Twice Int Char`
+  --> tests/achc/typeck/fail/fundeps.hs:42:10
+   |
+42 | wrong2 = twice (1 :: Int) 'c'
+   |          ^^^^^
+   = help: declare an instance, or derive it with a `deriving` clause

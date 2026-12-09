@@ -180,7 +180,10 @@ impl Tc {
                 let nv = info.vars.len();
                 // A superclass is a constraint on types of the class
                 // variables (FEAT-0143: of every class, e.g. `Monad m` of
-                // `MonadState s m`).
+                // `MonadState s m`), not only on the variables themselves
+                // (FlexibleContexts, FEAT-0156: `MonadState Int m` of
+                // `class MonadState Int m => Counter m`). Other type
+                // variables are not in scope (E0201).
                 let mut supers = Vec::new();
                 let mut cvs: Vec<(String, Ty)> = src_vars
                     .iter()
@@ -188,22 +191,6 @@ impl Tc {
                     .zip(info.vars.iter().map(|v| Ty::Var(v.clone())))
                     .collect();
                 for k in &c.context {
-                    let on_vars = k
-                        .types
-                        .iter()
-                        .all(|t| matches!(&t.kind, ast::TypeKind::Var(v) if src_vars.contains(v)));
-                    if !on_vars {
-                        self.error(err(
-                            "E0001",
-                            k.class.span,
-                            if nv == 1 {
-                                "a superclass constraint must be on the class variable"
-                            } else {
-                                "a superclass constraint must be on the class variables"
-                            },
-                        ));
-                        continue;
-                    }
                     if let Some(p) = self.constraint(k, &mut cvs, false) {
                         supers.push(p);
                     }
@@ -2157,11 +2144,11 @@ fn method_field(s: &Scheme, nv: usize) -> Ty {
 
 impl Tc {
     /// Improvement of the constraints `ws` by the functional dependencies,
-    /// with new metas at `level`: the determined arguments of each one are
-    /// unified with those of the instances, the givens (through
-    /// superclasses) and the other constraints whose determining arguments
-    /// match, until nothing changes. A mismatch is E0601 at the
-    /// constraint (once).
+    /// with new metas at `level`: the determined arguments of each one
+    /// (and of its superclasses) are unified with those of the instances,
+    /// the givens (through superclasses) and the other constraints whose
+    /// determining arguments match, until nothing changes. A mismatch is
+    /// E0601 at the constraint (once).
     pub(crate) fn improve_at(&mut self, ws: &[Wanted], level: u32) {
         if !self.has_fundeps || ws.is_empty() {
             return;
@@ -2169,16 +2156,17 @@ impl Tc {
         let saved = self.set_level(level);
         for _ in 0..IMPROVE_ROUNDS {
             let mut changed = false;
-            for (i, w) in ws.iter().enumerate() {
+            let (all, origins) = self.with_wanted_supers(ws);
+            for (i, w) in all.iter().enumerate() {
                 if self.fd_failed.contains(&w.hole) {
                     continue;
                 }
-                let others = &ws[i + 1..];
+                let others = &all[i + 1..];
                 match self.solving(w, |tc| tc.improve_pred(&w.pred, others)) {
                     Ok(c) => changed |= c,
                     Err(clash) => {
                         self.fd_failed.insert(w.hole);
-                        self.fd_clash(&w.pred, w.span, clash);
+                        self.fd_clash(&w.pred, origins[i].as_ref(), w.span, clash);
                     }
                 }
             }
@@ -2189,10 +2177,47 @@ impl Tc {
         self.set_level(saved);
     }
 
+    /// The constraints `ws` followed by those of their superclasses that
+    /// have functional dependencies, for improvement only (GHC's derived
+    /// superclass constraints, FEAT-0156): with `class MonadState Int m =>
+    /// Counter m`, a wanted `Counter m` determines the state of a wanted
+    /// `MonadState s m` as `Int`. A superclass keeps its constraint's
+    /// hole, age, depth and span (a mismatch is reported there); the
+    /// second list has the constraint of each superclass.
+    fn with_wanted_supers(&self, ws: &[Wanted]) -> (Vec<Wanted>, Vec<Option<Pred>>) {
+        let mut all = ws.to_vec();
+        let mut origins = vec![None; ws.len()];
+        for w in ws {
+            let p = Pred::new(&w.pred.class, self.zonk(&w.pred.ty));
+            for (q, _) in self.super_closure(&p).into_iter().skip(1) {
+                if self
+                    .classes
+                    .get(&q.class)
+                    .is_some_and(|ci| !ci.fundeps.is_empty())
+                {
+                    all.push(Wanted {
+                        pred: q,
+                        ..w.clone()
+                    });
+                    origins.push(Some(p.clone()));
+                }
+            }
+        }
+        (all, origins)
+    }
+
     /// E0601 for a type that a functional dependency determines
-    /// otherwise.
-    fn fd_clash(&mut self, p: &Pred, span: Span, c: FdClash) {
+    /// otherwise; `origin` is the constraint of which `p` is a
+    /// superclass.
+    fn fd_clash(&mut self, p: &Pred, origin: Option<&Pred>, span: Span, c: FdClash) {
         let p = Pred::new(&p.class, self.zonk(&p.ty));
+        let of = match origin {
+            Some(o) => format!(
+                " (a superclass of `{}`)",
+                show_pred(&Pred::new(&o.class, self.zonk(&o.ty)))
+            ),
+            None => String::new(),
+        };
         let mut d = err(
             "E0601",
             span,
@@ -2203,7 +2228,7 @@ impl Tc {
             ),
         )
         .with_note(format!(
-            "arising from the functional dependency `{}` of `{}` between the constraint `{}` and {}",
+            "arising from the functional dependency `{}` of `{}` between the constraint `{}`{of} and {}",
             c.fd,
             short(&p.class),
             show_pred(&p),

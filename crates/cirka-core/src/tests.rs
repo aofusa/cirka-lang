@@ -55,6 +55,20 @@ fn higher_kinded_application_normalizes() {
     assert_eq!(r, Type::Con("Maybe".into(), vec![Type::int()]));
 }
 
+#[test]
+fn partial_arrow_applied_is_a_function_type() {
+    // `m a` with `m := (->) r` is `r -> a` (FEAT-0156): the type
+    // constructor `->` is only ever partially applied.
+    let m = TyVar::new("m", 1);
+    let r = TyVar::new("r", 2);
+    let t = Type::mk_app(Type::Var(m.clone()), vec![Type::int()]);
+    let arrow_r = Type::Con(ARROW.into(), vec![Type::Var(r.clone())]);
+    assert_eq!(
+        t.subst(&m, &arrow_r),
+        Type::fun(Mult::Many, Type::Var(r), Type::int())
+    );
+}
+
 /// The building DSL produces programs that Lint accepts, and Lint rejects
 /// a U-Bind violation built the same way.
 #[test]
@@ -956,6 +970,31 @@ fn opt_dictionary_built_at_its_use_is_known() {
     );
     let (m, _) = opt_main(&src);
     assert_eq!(m.trim(), "5");
+}
+
+#[test]
+fn opt_lazy_dictionary_taken_apart_is_known() {
+    // A dictionary bound lazily and taken apart in two branches (an
+    // instance with a context inlined before the continuation of a `do`
+    // block was copied, FEAT-0156): its fields are bound, and both
+    // selections are static.
+    let src = format!(
+        "{PRELUDE}(data D (a) (D$Dict (-> a a) (-> a a)))
+         (extern arg () Int#)
+         (def main Int#
+           (let ((d (D Int) (con D$Dict (Int) (lam ((x Int)) x)
+                   (lam ((y Int)) (case y (t Int) Int ((I# n) (con I# () (prim add n 1))))))))
+             (let! (c Int# (extern arg))
+               (case c (k Int#) Int#
+                 (0 (case d (s (D Int)) Int#
+                      ((D$Dict f g) (case (f (con I# () 5)) (r Int) Int# ((I# v) v)))))
+                 (_ (case d (s2 (D Int)) Int#
+                      ((D$Dict f2 g2) (case (g2 (con I# () 7)) (r2 Int) Int# ((I# w) w)))))))))"
+    );
+    let (m, st) = opt_main(&src);
+    assert!(!m.contains("D$Dict"), "{m}");
+    assert!(m.contains(" 5)") && m.contains(" 8)"), "{m}");
+    assert!(st.known_case >= 2, "{st:?}");
 }
 
 #[test]

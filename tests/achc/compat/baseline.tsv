@@ -192,7 +192,7 @@ ghc/simplCore/T12689a	output
 ghc/simplCore/T13429	module
 ghc/simplCore/T13429_2	module
 ghc/simplCore/T13750	extension
-ghc/simplCore/T14178	module
+ghc/simplCore/T14178	pass
 ghc/simplCore/T14868	pass
 ghc/simplCore/T14894	pass
 ghc/simplCore/T14965	module
@@ -257,7 +257,7 @@ ghc/typecheck/T5573b	extension
 ghc/typecheck/T5751	extension
 ghc/typecheck/T5759	extension
 ghc/typecheck/T5913	type
-ghc/typecheck/T6117	extension
+ghc/typecheck/T6117	crash
 ghc/typecheck/T7023	type
 ghc/typecheck/T7126	extension
 ghc/typecheck/T7748	pass
@@ -280,7 +280,7 @@ ghc/typecheck/UnliftedNewtypesIdentityRun	extension
 ghc/typecheck/UnliftedNewtypesRun	extension
 ghc/typecheck/church	pass
 ghc/typecheck/mc17	extension
-ghc/typecheck/tcrun001	other-compile
+ghc/typecheck/tcrun001	pass
 ghc/typecheck/tcrun002	module
 ghc/typecheck/tcrun003	pass
 ghc/typecheck/tcrun004	pass

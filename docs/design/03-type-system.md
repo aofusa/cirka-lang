@@ -311,8 +311,9 @@ HM の単一化・汎化・具体化はそのまま多重度変数も扱う。
   `#MP2` で引数をまとめた 1 引数の制約 `C (#MP2 a b)` として扱い、解決器・汎化・defaulting をそのまま使う
   (ADR-036)。辞書の型は `C a b` (クラスのデータ型は引数を n 個取る)。インスタンスの頭部も同じ形で照合し、
   一致するインスタンスがなく引数に型変数・メタ変数が残る制約は、型変数の制約と同様に外側へ持ち越すか文脈にする。
-  関数従属 (`FunctionalDependencies`) による改良と、多引数クラスのスーパークラス (制約の引数はクラスの変数) は FEAT-0143
-  ([14-achc-advanced.md](14-achc-advanced.md) §2.3、ADR-139)。
+  関数従属 (`FunctionalDependencies`) による改良と、多引数クラスのスーパークラスは FEAT-0143
+  ([14-achc-advanced.md](14-achc-advanced.md) §2.3、ADR-139)。スーパークラスの制約の引数にクラスの変数で作った型を書く形
+  (`class MonadState Int m => Counter m`) と、要求のスーパークラスを通した改良は FEAT-0156 (同 §2.5)。
   インスタンスの頭部は 1 引数クラスでは型構築子の適用でなければならない (FlexibleInstances として `[Char]`・`Maybe Int` は可)。
   文脈には任意の型の制約を書ける (`Show (f Int)`)。
 - **GeneralizedNewtypeDeriving**: newtype の `deriving` に標準の導出対象 (`Eq` など) 以外の 1 引数クラスを書くと、

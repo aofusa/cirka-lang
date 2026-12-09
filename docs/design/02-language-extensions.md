@@ -340,7 +340,7 @@ Haskell としてはコメントなので、`.hs` に書いても意味は変わ
 | GADTs・存在型 | 対応 (FEAT-0140、[14-achc-advanced.md](14-achc-advanced.md) §2.1)。GADT の照合には型シグネチャが要る (含意制約を遅延しないので、GHC が受け付ける一部のプログラムが E0620 になる)。パターンガード・遅延パターン・パターン束縛の中では使えない。`~` は構築子の文脈だけ。高階の種の存在型の変数と、vanilla でない構築子のレコードは非対応。網羅性の検査は列をまたぐ精密化を使わない。パターンの型注釈が型変数を束縛するのは、存在型・GADT の構築子を照合する節だけ (ほかの節では従来どおり束縛しない)。これらの解消は FEAT-0146 |
 | 関数従属 | 対応 (FEAT-0143、[14-achc-advanced.md](14-achc-advanced.md) §2.3)。被覆条件は `UndecidableInstances` がなくても緩い条件で、GHC が拒むインスタンスの一部を受け付ける。インスタンスによる解決は 200 段まで (GHC の `-freduction-depth` の既定と同じで、変えられない)。解決が同じ制約に戻るインスタンス (GHC の再帰的な辞書) は E0627 (FEAT-0157)。多引数クラスのスーパークラスの制約の引数はクラスの変数に限り (E0001。FEAT-0156)、スーパークラスの循環 (`UndecidableSuperClasses`) は E0001 |
 | 型族・DataKinds 等 | 後期 H5 で対応 (FEAT-0141〜0144、ADR-027) |
-| Hackage パッケージ | 対象外。`cirka-base` (縮小版) のみ |
+| Hackage パッケージ | 対象外。`cirka-base` (縮小版) のみ。GHC に同梱の transformers / mtl のよく使う部分は `cirka-base` に書き下ろした (FEAT-0156、[14-achc-advanced.md](14-achc-advanced.md) §2.5) |
 | `GHC.*` 内部モジュール・primop | 一部のみ (`GHC.Exts` の公開 API の一部) |
 | `unsafePerformIO` | 対応。ただし `NOINLINE` グローバル `IORef` パターンは静的初期化で実装 |
 | `LinearTypes` 使用コードの `let` | 線形変数を含む `let` は正格 (§8) |

@@ -1,0 +1,22 @@
+(52,50)
+["7:a","8:b","9:c"]
+5000050000
+Hello, world / inner
+Hi, you / inner
+(42,["got 21","inner","inner wrote 1","bcd"])
+Right 36
+Left "division by zero"
+Right (((),65),["step 1","step 2","step 3"])
+Left "negative: -2"
+t-3
+t-2
+t-1
+liftoff
+0
+(Just (1,2),[3])
+(Nothing,[])
+(21,40,"20")
+[41,42,43]
+[0,1,2,3,4]
+(4,Identity 'x')
+(Sum {getSum = 15},[1,2,3,4,5])

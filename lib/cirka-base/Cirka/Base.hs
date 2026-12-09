@@ -1139,6 +1139,18 @@ instance MonadFail IO where
 instance Functor ((,) a) where
   fmap f (x, y) = (x, f y)
 
+-- Functions from a fixed argument (the reader monad, FEAT-0156).
+instance Functor ((->) r) where
+  fmap f g = \x -> f (g x)
+
+instance Applicative ((->) r) where
+  pure x = \_ -> x
+  f <*> g = \x -> f x (g x)
+  liftA2 q f g = \x -> q (f x) (g x)
+
+instance Monad ((->) r) where
+  f >>= k = \r -> k (f r) r
+
 mapM_ :: (Foldable t, Monad m) => (a -> m b) -> t a -> m ()
 mapM_ f = foldr (\x k -> f x >> k) (return ())
 
