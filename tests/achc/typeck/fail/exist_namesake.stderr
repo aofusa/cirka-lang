@@ -1,0 +1,29 @@
+error[E0621]: couldn't match expected type `Maybe a` with actual type `Maybe a1`
+  --> tests/achc/typeck/fail/exist_namesake.hs:10:18
+   |
+10 | escape (MkT y) = Just y
+   |         ----- `a1` is bound by this pattern of the constructor `MkT`
+   |                  ^^^^^^
+   = note: `a1` is an existential type variable: a type of a field that only its constructor knows
+   = note: `a` is a rigid type variable bound by a type signature
+   = note: an existential type is only known inside the alternative that matches its constructor
+error[E0621]: couldn't match expected type `(a, a)` with actual type `(a1, a2)`
+  --> tests/achc/typeck/fail/exist_namesake.hs:13:26
+   |
+13 | both (MkT x) (MkT y) z = (x, y)
+   |       ----- `a1` is bound by this pattern of the constructor `MkT`
+   |               ----- `a2` is bound by this pattern of the constructor `MkT`
+   |                          ^^^^^^
+   = note: `a1` is an existential type variable: a type of a field that only its constructor knows
+   = note: `a1` and `a2` are different existential types
+   = note: `a` is a rigid type variable bound by a type signature
+   = note: an existential type is only known inside the alternative that matches its constructor
+error[E0621]: couldn't match expected type `(a, a1)` with actual type `(a2, a1)`
+  --> tests/achc/typeck/fail/exist_namesake.hs:16:21
+   |
+16 | taken (MkT x) y z = (x, z)
+   |        ----- `a2` is bound by this pattern of the constructor `MkT`
+   |                     ^^^^^^
+   = note: `a2` is an existential type variable: a type of a field that only its constructor knows
+   = note: `a` is a rigid type variable bound by a type signature
+   = note: an existential type is only known inside the alternative that matches its constructor

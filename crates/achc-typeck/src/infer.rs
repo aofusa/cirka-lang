@@ -1058,11 +1058,15 @@ impl Tc {
         v: &str,
         msg: String,
         note: String,
-        ren: &[(String, Ty)],
+        (ren, namesakes): (&[(String, Ty)], &[String]),
     ) -> Diagnostic {
         let mut d = err("E0621", span, msg).with_note(note);
         let mut vs = vec![v.to_string()];
-        vs.extend(ren.iter().map(|r| r.0.clone()).filter(|x| x != v));
+        vs.extend(
+            ren.iter()
+                .map(|r| r.0.clone())
+                .filter(|x| x != v && self.is_existential(x)),
+        );
         for x in &vs {
             if let Some((k, psp)) = self.skolem_origin.get(x) {
                 d = d.with_secondary(
@@ -1075,13 +1079,21 @@ impl Tc {
                 );
             }
         }
-        if !ren.is_empty() {
+        if vs.len() > 1 {
             d = d.with_note(format!(
                 "{} are different existential types",
                 vs.iter()
                     .map(|x| format!("`{}`", renamed(x, ren)))
                     .collect::<Vec<_>>()
                     .join(" and ")
+            ));
+        }
+        // The other variable of the same name (BUG-0059).
+        for x in namesakes {
+            d = d.with_note(format!(
+                "`{}` is a rigid type variable bound by {}",
+                achc_rename::display_name(x),
+                self.rigid_origin(x)
             ));
         }
         d.with_note(
@@ -1099,6 +1111,18 @@ impl Tc {
         for t in tys {
             t.vars(&mut vs);
         }
+        if !vs.iter().any(|v| self.is_existential(v)) {
+            return Vec::new();
+        }
+        // The other type variables keep their names: an existential with
+        // the same name is renamed (`a` and `a1`, BUG-0059).
+        let mut used: Vec<String> = Vec::new();
+        for v in vs.iter().filter(|v| !self.is_existential(v)) {
+            let n = achc_rename::display_name(v).to_string();
+            if !used.contains(&n) {
+                used.push(n);
+            }
+        }
         // The skolem bound first keeps the plain name, in every message.
         vs.retain(|v| self.is_existential(v));
         vs.sort_by_key(|v| {
@@ -1106,33 +1130,60 @@ impl Tc {
                 .and_then(|(_, n)| n.parse::<u64>().ok())
                 .unwrap_or(0)
         });
-        let mut seen: Vec<(String, usize)> = Vec::new();
+        vs.dedup();
+        let mut plain: Vec<(String, &String)> = Vec::new();
+        let mut clashed: Vec<String> = Vec::new();
         let mut ren = Vec::new();
-        let mut done: Vec<&String> = Vec::new();
         for v in &vs {
-            if !self.is_existential(v) || done.contains(&v) {
+            let base = achc_rename::display_name(v).to_string();
+            if !used.contains(&base) {
+                used.push(base.clone());
+                plain.push((base, v));
                 continue;
             }
-            done.push(v);
-            let base = achc_rename::display_name(v);
-            match seen.iter_mut().find(|s| s.0 == base) {
-                Some(s) => {
-                    ren.push((v.clone(), Ty::Var(format!("{base}{}", s.1))));
-                    s.1 += 1;
-                }
-                None => seen.push((base.to_string(), 1)),
+            // A name no other variable has (`a1`, `a2`, …).
+            let name = (1..)
+                .map(|i| format!("{base}{i}"))
+                .find(|n| !used.contains(n))
+                .expect("an unused name");
+            used.push(name.clone());
+            ren.push((v.clone(), Ty::Var(name)));
+            if !clashed.contains(&base) {
+                clashed.push(base);
             }
         }
-        if ren.is_empty() {
-            return ren;
-        }
-        // The first of each name is listed too, so its pattern is shown.
-        for (base, _) in seen.iter().filter(|s| s.1 > 1) {
-            if let Some(v) = done.iter().find(|v| achc_rename::display_name(v) == base) {
-                ren.push(((*v).clone(), Ty::Var(base.clone())));
+        // The existential keeping a name that another one took too is
+        // listed, so its pattern is shown.
+        for (base, v) in plain {
+            if clashed.contains(&base) {
+                ren.push((v.clone(), Ty::Var(base)));
             }
         }
         ren
+    }
+
+    /// The rigid type variables of `tys` that are not existential but have
+    /// the name of an existential one (renamed apart in messages).
+    fn rigid_namesakes(&self, tys: &[&Ty]) -> Vec<String> {
+        let mut vs = Vec::new();
+        for t in tys {
+            t.vars(&mut vs);
+        }
+        let ex: Vec<&str> = vs
+            .iter()
+            .filter(|v| self.is_existential(v))
+            .map(|v| achc_rename::display_name(v))
+            .collect();
+        let mut out: Vec<String> = Vec::new();
+        for v in &vs {
+            if !self.is_existential(v)
+                && ex.contains(&achc_rename::display_name(v))
+                && !out.contains(v)
+            {
+                out.push(v.clone());
+            }
+        }
+        out
     }
 
     /// Unifies `expected` with `actual`, reporting at `span`.
@@ -1291,6 +1342,11 @@ impl Tc {
             Err(e) => {
                 let (ze, za) = (self.zonk(expected), self.zonk(actual));
                 let ren = self.existential_renaming(&[&ze, &za]);
+                let namesakes = if ren.is_empty() {
+                    Vec::new()
+                } else {
+                    self.rigid_namesakes(&[&ze, &za])
+                };
                 let ex = show(&self.for_display(&ze.subst(&ren)));
                 let ac = show(&self.for_display(&za.subst(&ren)));
                 let untouchable = matches!(e, UErr::Untouchable(_));
@@ -1309,7 +1365,7 @@ impl Tc {
                              its constructor knows",
                             renamed(&v, &ren)
                         ),
-                        &ren,
+                        (&ren, &namesakes),
                     ),
                     UErr::Rigid(v) => err(
                         "E0604",
@@ -1365,7 +1421,7 @@ impl Tc {
                                 format!(
                                     "couldn't match expected type `{ex}` with actual type `{ac}`"
                                 ),
-                                &ren,
+                                (&ren, &namesakes),
                             )
                         } else if kind == Some(ScopeKind::Pointer) {
                             err(
