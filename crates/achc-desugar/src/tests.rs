@@ -72,7 +72,9 @@ foreign import prim \"exn_message\" primExnMessage :: Exn -> [Char]
 foreign import prim \"evaluate\" primEvaluate :: a -> IO a
 foreign import prim \"errno\" primErrno :: IO Int
 foreign import prim \"fs_open\" primFsOpen :: [Char] -> Int -> IO Int
-foreign import prim \"fd_read\" primFdRead :: Int -> Int -> IO [Char]
+data Bytes
+foreign import prim \"fd_read\" primFdRead :: Int -> Int -> IO Bytes
+foreign import prim \"unpack_text\" primUnpackText :: Bytes -> (Int -> [Char]) -> [Char]
 foreign import prim \"fd_write\" primFdWrite :: Int -> [Char] -> IO Int
 foreign import prim \"fd_close\" primFdClose :: Int -> IO Int
 ";
@@ -330,7 +332,7 @@ fn file_descriptor_primitives() {
         s <- primFdRead fd (0 - 1)\n  \
         e <- primErrno\n  \
         c3 <- primFdClose fd\n  \
-        putStr s\n  \
+        putStr (primUnpackText s (\\_ -> \"\"))\n  \
         print (e + c3)\n  \
         m <- primFsOpen \"{d}/missing\" 0\n  \
         print m\n  \
@@ -338,7 +340,7 @@ fn file_descriptor_primitives() {
         t <- primFdRead dfd (0 - 1)\n  \
         e2 <- primErrno\n  \
         c4 <- primFdClose dfd\n  \
-        putStr t\n  \
+        putStr (primUnpackText t (\\_ -> \"\"))\n  \
         print e2\n  \
         print c4\n  \
         c5 <- primFdClose dfd\n  \
