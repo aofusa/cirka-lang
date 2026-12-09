@@ -423,6 +423,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0055](bugs/BUG-0055-instance-head-display.md) | 診断がインスタンスの頭部を内部の形で表示する (多引数クラスの `#MP3`、括弧のない型の適用) | done | minor | FEAT-0118, FEAT-0143 |
 | [BUG-0056](bugs/BUG-0056-duplicate-unsolved-reports.md) | 同じ解けない制約を、要求の数だけ E0608 で報告する | done | minor | FEAT-0110, FEAT-0155 |
 | [BUG-0057](bugs/BUG-0057-kind-errors-ice.md) | 種の誤りを診断せず、Core Lint の内部エラーになる | done | major | FEAT-0103, FEAT-0118, FEAT-0143 |
-| [BUG-0058](bugs/BUG-0058-local-sig-context-no-vars.md) | 型変数のない局所シグネチャの文脈で Core Lint の内部エラーになる | todo | major | FEAT-0110, FEAT-0155 |
+| [BUG-0058](bugs/BUG-0058-local-sig-context-no-vars.md) | 型変数のない局所シグネチャの文脈で Core Lint の内部エラーになる | done | major | FEAT-0110, FEAT-0155 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

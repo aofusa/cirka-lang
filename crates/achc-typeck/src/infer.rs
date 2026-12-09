@@ -3971,7 +3971,12 @@ impl Tc {
 
     /// A reference to a let-bound name (monomorphic inside its own group).
     fn let_ref(&mut self, name: &str, s: &Scheme, span: Span) -> (tast::Expr, Ty) {
+        // A reference within a group being inferred: the group's
+        // variables and dictionaries are filled in when it is generalized.
+        // A scheme with a context (a signature whose context mentions only
+        // outer type variables, BUG-0058) is instantiated as usual.
         if s.vars.is_empty()
+            && s.preds.is_empty()
             && let Some(tvs) = self.rec_tvs.get(name)
             && tvs.is_empty()
         {
