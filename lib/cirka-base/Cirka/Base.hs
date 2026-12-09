@@ -2278,7 +2278,9 @@ cirkaSomeException x
 -- | The table of the runtime's messages (FEAT-0145, 14-achc-advanced.md
 -- §2.2): the message of a failure as the exception GHC raises for it,
 -- with GHC's text. GHC ends the texts of the pattern, record construction
--- and missing method failures with a newline.
+-- and missing method failures with a newline; the compiler's texts of
+-- the first two already end with it (BUG-0005: printed uncaught, they
+-- leave GHC's empty line).
 cirkaRuntimeException :: [Char] -> SomeException
 cirkaRuntimeException m
   | m == "divide by zero" = toException DivideByZero
@@ -2286,20 +2288,29 @@ cirkaRuntimeException m
   | m == "Ratio has zero denominator" = toException RatioZeroDenominator
   | m == "<<loop>>" = toException NonTermination
   | cirkaPrefix "No match in record selector " m = toException (RecSelError m)
-  | cirkaInfix ": Missing field in record construction " m = toException (RecConError (m ++ "\n"))
+  | cirkaInfix ": Missing field in record construction " m = toException (RecConError (cirkaLine m))
   | cirkaPrefix "No instance nor default method for class operation " m =
       toException (NoMethodError (m ++ "\n"))
-  | cirkaPatternFailure m = toException (PatternMatchFail (m ++ "\n"))
+  | cirkaPatternFailure m = toException (PatternMatchFail (cirkaLine m))
   | otherwise = case cirkaCallStack m of
       Just (err, loc) -> toException (CirkaErrorCallAt err loc)
       Nothing -> toException (ErrorCall m)
 
--- | The messages of failed pattern matches: the desugarer's, and the
--- located ones of record updates.
+-- | The messages of failed pattern matches: GHC's (BUG-0005), with a
+-- location when the source is known, and the desugarer's own of the
+-- matches it generates.
 cirkaPatternFailure :: [Char] -> Bool
 cirkaPatternFailure m =
   m == "non-exhaustive patterns" || m == "irrefutable pattern failed"
     || m == "irrefutable pattern" || cirkaInfix ": Non-exhaustive patterns in " m
+    || cirkaInfix ": Non-exhaustive guards in " m
+    || cirkaPrefix "Non-exhaustive patterns in " m || cirkaPrefix "Non-exhaustive guards in " m
+
+-- | A text ending with a newline.
+cirkaLine :: [Char] -> [Char]
+cirkaLine m = case reverse m of
+  '\n' : _ -> m
+  _ -> m ++ "\n"
 
 -- | A message with GHC's call stack lines (`cirkaErrorCalledAt`), split
 -- into the message and the lines.

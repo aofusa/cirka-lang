@@ -32,8 +32,9 @@ pub enum Expr {
     Lam(String, Ty, Box<Expr>),
     Let(Vec<BindGroup>, Box<Expr>),
     /// Matches the variables against the clauses in order; falls through
-    /// on pattern or guard failure.
-    Match(Vec<(String, Ty)>, Vec<Clause>, Ty),
+    /// on pattern or guard failure. When no clause matches, the program
+    /// fails as [`Fail`] says.
+    Match(Vec<(String, Ty)>, Vec<Clause>, Ty, Fail),
     /// Runtime error (missing record field, failed match).
     Error(String, Ty),
     /// A class dictionary to be found by constraint solving (only during
@@ -49,6 +50,39 @@ pub enum Expr {
     /// `release` may be inserted and linear-only arguments made strict
     /// (FEAT-0122). Only during type checking.
     Mark(Span, Box<Expr>, Ty),
+}
+
+/// What a match reports when no clause matches (BUG-0005): GHC 9.4's
+/// text, `<loc>: Non-exhaustive patterns in function f` and the like. A
+/// lazy pattern of the match that does not match fails at the same
+/// location (`<loc>: Non-exhaustive patterns in Just x`).
+#[derive(Clone, Debug, Default)]
+pub struct Fail {
+    /// GHC's location of the binding or expression (`f.hs:3:1-7`), when
+    /// the source is known.
+    pub loc: Option<String>,
+    /// The text after the location (`Non-exhaustive patterns in case`);
+    /// empty for a match the type checker generated, which reports the
+    /// desugarer's own text.
+    pub what: String,
+}
+
+impl Fail {
+    pub fn new(loc: Option<String>, what: impl Into<String>) -> Fail {
+        Fail {
+            loc,
+            what: what.into(),
+        }
+    }
+
+    /// GHC's text of a failure at `loc`: `<loc>: <what>` and a newline
+    /// (GHC's `untangle` ends the texts of `PatternMatchFail` with one).
+    pub fn text(loc: Option<&str>, what: &str) -> String {
+        match loc {
+            Some(l) => format!("{l}: {what}\n"),
+            None => format!("{what}\n"),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -83,7 +117,8 @@ pub enum Pat {
     /// fields, the context's dictionaries (`$edictN` variables) first.
     Con(String, Vec<Ty>, Vec<Pat>),
     As(String, Ty, Box<Pat>),
-    Lazy(Box<Pat>),
+    /// `~p`, with GHC's text of `p` for its failure (`Just x`, [`Fail`]).
+    Lazy(Box<Pat>, String),
     Bang(Box<Pat>),
     /// An overloaded numeric literal: matches when the `Bool`-valued test
     /// (`(== lit)`) applied to the scrutinee is `True`.
@@ -318,7 +353,7 @@ pub fn pat(p: &Pat) -> String {
             format!("({} {})", short(c), v.join(" "))
         }
         Pat::As(v, _, p) => format!("{v}@{}", pat(p)),
-        Pat::Lazy(p) => format!("~{}", pat(p)),
+        Pat::Lazy(p, _) => format!("~{}", pat(p)),
         Pat::Bang(p) => format!("!{}", pat(p)),
         Pat::OverLit(l, _, _) => format!("{}?", lit(l)),
         Pat::Coerce(t, p, _) => format!("(coerce {} :: {})", pat(p), show(t)),
@@ -355,7 +390,7 @@ fn expr(e: &Expr, n: usize, s: &mut String) {
             s.push_str("in ");
             expr(b, n, s);
         }
-        Expr::Match(vs, cls, _) => {
+        Expr::Match(vs, cls, _, _) => {
             let v: Vec<&str> = vs.iter().map(|x| x.0.as_str()).collect();
             let _ = write!(s, "match {} {{", v.join(" "));
             for c in cls {

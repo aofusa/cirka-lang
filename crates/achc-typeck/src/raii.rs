@@ -133,7 +133,7 @@ impl Pass<'_> {
                 }
                 self.expr(b);
             }
-            Expr::Match(_, cs, _) => {
+            Expr::Match(_, cs, _, _) => {
                 for c in cs.iter_mut() {
                     self.rhs(&mut c.rhs);
                 }

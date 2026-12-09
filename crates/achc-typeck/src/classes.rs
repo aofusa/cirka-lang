@@ -431,6 +431,7 @@ impl Tc {
                         span: Span::DUMMY,
                     }],
                     res.clone(),
+                    tast::Fail::default(),
                 );
                 if i < nsup {
                     self.globals.insert(

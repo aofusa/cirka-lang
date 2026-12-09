@@ -25,7 +25,7 @@ Main.grow = (\($a43 :: Shape) -> match $a43 {
         $c45 = s#4
       in match $c45 {
         (Circle $u44) -> (Main.Circle 1)
-        _ -> error "Non-exhaustive patterns in record update"
+        _ -> error "Non-exhaustive patterns in record update\n"
       }
   })
 Main.pairs :: [(Int, Bool)]

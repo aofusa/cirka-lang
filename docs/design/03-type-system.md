@@ -299,7 +299,8 @@ HM の単一化・汎化・具体化はそのまま多重度変数も扱う。
   (`No match in record selector f`) の節を足す。構築で省いたフィールドは W0617 (正格フィールドなら E0616) で、
   値は `<位置>: Missing field in record construction f` の実行時エラー。更新はフィールドをすべて持つ構築子ごとの
   `case` で、持たない構築子は `<位置>: Non-exhaustive patterns in record update`。どの構築子もすべてを持たなければ E0601。
-  位置は GHC と同じ `file:行:列-列` の形式。
+  位置は GHC と同じ `file:行:列-列` の形式。構築と更新の文言は GHC と同じく改行で終わる (BUG-0005。ほかの照合の失敗の文言は
+  [14-achc-advanced.md](14-achc-advanced.md) §2.2)。
 - **`IO`**: `Functor IO` などのため、Core では `IO a` を `Unit# -> a` の newtype とする。`IO` プリミティブは表現の型で書き、
   `foreign import prim` の束縛でキャストする。
 - **構文に組み込まれた名前** (`negate`・`>>=`・`fromInteger`・`enumFromTo`・`==`…) は `Cirka.Base` に定義があればそれを、

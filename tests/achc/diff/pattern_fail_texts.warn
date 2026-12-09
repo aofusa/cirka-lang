@@ -1,0 +1,270 @@
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:17:3
+   |
+17 |   dm A = 1
+   |   ^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:20:1
+   |
+20 | f 0 = 1
+   | ^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:23:1
+   |
+23 | g x | x > 0 = 1
+   | ^^^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:26:1
+   |
+26 | two 0 y = y
+   | ^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:32:3
+   |
+32 |   Just y -> y
+   |   ^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:36:3
+   |
+36 |   Just y | y > 0 -> y
+   |   ^^^^^^^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:39:1
+   |
+39 | 0 |+| y = y
+   | ^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:42:1
+   |
+42 | 0 `inf` y = y
+   | ^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:48:1
+   |
+48 | withWhere 0 = y
+   | ^^^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:51:1
+   |
+51 | Just topv = (Nothing :: Maybe Int)
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:117:16
+    |
+117 |     wh x = let (p, Just q) = (x, Nothing :: Maybe Int) in p + q
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:117:16
+    |
+117 |     wh x = let (p, Just q) = (x, Nothing :: Maybe Int) in p + q
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:118:5
+    |
+118 |     wf 0 = 1 :: Int
+    |     ^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:119:5
+    |
+119 |     wm 0 = 1 :: Int
+    |     ^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:122:5
+    |
+122 |     sp "abc" = 1
+    |     ^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:74:29
+   |
+74 |   report "lambda" (return ((\(Just x) -> x) (Nothing :: Maybe Int)))
+   |                             ^^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:75:33
+   |
+75 |   report "lambda two" (return ((\0 y -> y) (1 :: Int) (2 :: Int)))
+   |                                 ^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:76:40
+   |
+76 |   report "lambda case" (return ((\case Just x -> x) (Nothing :: Maybe Int)))
+   |                                        ^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:77:47
+   |
+77 |   report "lambda case guards" (return ((\case Just x | x > 0 -> x) (Just (0 :: Int))))
+   |                                               ^^^^^^^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:78:54
+   |
+78 |   report "multi-way if" (return (let n = 3 :: Int in if | n < 0 -> 1 | n > 5 -> 2))
+   |                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:79:40
+   |
+79 |   report "multi-line lambda" (return ((\(Just x)
+   |                                        ^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:85:40
+   |
+85 |   report "local function" (return (let loc 0 = 1 :: Int in loc (1 :: Int)))
+   |                                        ^^^^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:89:41
+   |
+89 |   report "variable guards" (return (let v | False = 1 :: Int in v))
+   |                                         ^^^^^^^^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:94:37
+   |
+94 |   report "let pattern" (return (let (a : _) = ([] :: [Int]) in a))
+   |                                     ^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:95:34
+   |
+95 |   report "let Just" (return (let Just b = (Nothing :: Maybe Int) in b))
+   |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:97:49
+   |
+97 |   report "guarded pattern binding" (return (let (a, b) | False = (1 :: Int, 2 :: Int) in a))
+   |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:98:38
+   |
+98 |   report "nested infix" (return (let (a : b : _) = ([] :: [Int]) in a))
+   |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:98:38
+   |
+98 |   report "nested infix" (return (let (a : b : _) = ([] :: [Int]) in a))
+   |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:99:45
+   |
+99 |   report "nested infix parens" (return (let (a : (b : _)) = ([] :: [Int]) in b))
+   |                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+  --> tests/achc/diff/pattern_fail_texts.hs:99:45
+   |
+99 |   report "nested infix parens" (return (let (a : (b : _)) = ([] :: [Int]) in b))
+   |                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:100:41
+    |
+100 |   report "infix no spaces" (return (let (a:_) = ([] :: [Int]) in a))
+    |                                         ^^^^^^^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:101:32
+    |
+101 |   report "record" (return (let R { fa = c } = Q in c))
+    |                                ^^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:102:28
+    |
+102 |   report "as" (return (let w@(Just _) = (Nothing :: Maybe Int) in maybe 0 id w))
+    |                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:103:30
+    |
+103 |   report "bang" (return (let !(Just b) = (Nothing :: Maybe Int) in b))
+    |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:104:30
+    |
+104 |   report "list" (return (let [p, q] = [1 :: Int] in p))
+    |                              ^^^^^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:104:30
+    |
+104 |   report "list" (return (let [p, q] = [1 :: Int] in p))
+    |                              ^^^^^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:105:36
+    |
+105 |   report "nested con" (return (let Just (Just d) = Just (Nothing :: Maybe Int) in d))
+    |                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:106:42
+    |
+106 |   report "negative literal" (return (let (x, -1) = (1 :: Int, 2 :: Int) in x))
+    |                                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:107:38
+    |
+107 |   report "char literal" (return (let (y, 'a') = (1 :: Int, 'b') in y))
+    |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:108:40
+    |
+108 |   report "string literal" (return (let (z, "s") = (1 :: Int, "t") in z))
+    |                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:109:37
+    |
+109 |   report "hex literal" (return (let (e, 0x10) = (1 :: Int, 2 :: Int) in e))
+    |                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:110:32
+    |
+110 |   report "spaces" (return (let (  m  ,   Just   n  ) = (1 :: Int, Nothing :: Maybe Int) in m + n))
+    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:110:32
+    |
+110 |   report "spaces" (return (let (  m  ,   Just   n  ) = (1 :: Int, Nothing :: Maybe Int) in m + n))
+    |                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:111:42
+    |
+111 |   report "redundant parens" (return (let Just (o) = (Nothing :: Maybe Int) in o))
+    |                                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error
+warning[W0610]: non-exhaustive patterns
+   --> tests/achc/diff/pattern_fail_texts.hs:114:28
+    |
+114 |   r2 <- try (evaluate (let (a : _) = ([] :: [Int]) in a))
+    |                            ^^^^^^^^^^^^^^^^^^^^^^^
+    = note: a value not matched by any equation is a runtime error

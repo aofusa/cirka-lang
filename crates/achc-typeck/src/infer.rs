@@ -690,6 +690,195 @@ impl Tc {
         }
     }
 
+    /// The failure of a function binding (GHC's `FunRhs`, BUG-0005):
+    /// `Non-exhaustive patterns in function f` at all its equations.
+    fn fun_fail(&self, clauses: &[&Decl]) -> tast::Fail {
+        let (Some(first), Some(last)) = (clauses.first(), clauses.last()) else {
+            return tast::Fail::default();
+        };
+        let Decl::Fun(f, ..) = first else {
+            return tast::Fail::default();
+        };
+        // The name as written: an instance method's binder has an
+        // internal name.
+        let src = self.src_or(f.span, "");
+        let name =
+            src.trim_matches(|c: char| c == '(' || c == ')' || c == '`' || c.is_whitespace());
+        let name = if name.is_empty() {
+            short(&f.name)
+        } else {
+            name
+        };
+        tast::Fail::new(
+            self.ghc_loc(first.span().to(last.span())),
+            format!("Non-exhaustive patterns in function {name}"),
+        )
+    }
+
+    /// GHC's text of a pattern (its `ppr`, BUG-0005): the structure with
+    /// GHC's spacing (`a : _`, `(p, Just q)`, `R {f = x}`), the names and
+    /// literals as written, and the parentheses the source has around a
+    /// part (GHC keeps them; the renamer drops them).
+    pub(crate) fn pat_text(&self, p: &ast::Pat) -> String {
+        let mut out = String::new();
+        self.write_pat(p, &mut out);
+        out
+    }
+
+    fn write_pat(&self, p: &ast::Pat, out: &mut String) {
+        match &p.kind {
+            PatKind::Var(v) => {
+                out.push_str(&self.src_or(v.span, achc_rename::display_name(&v.name)))
+            }
+            PatKind::Wild | PatKind::Error => out.push('_'),
+            PatKind::Lit(l) => out.push_str(&self.src_or(p.span, &lit_text(l))),
+            PatKind::NegLit(l) => {
+                let t = self.src_or(p.span, &format!("-{}", lit_text(l)));
+                match t.strip_prefix('-') {
+                    Some(r) => {
+                        out.push('-');
+                        out.push_str(r.trim_start());
+                    }
+                    None => out.push_str(&t),
+                }
+            }
+            PatKind::Con(c, ps)
+                if ps.len() == 2 && !c.span.is_dummy() && ps[0].span.end <= c.span.start =>
+            {
+                // Written infix (`a : _`, ``x `C` y``).
+                self.write_sub(&ps[0], out);
+                out.push(' ');
+                if is_symbol(&c.name) {
+                    out.push_str(&c.name);
+                } else {
+                    out.push('`');
+                    out.push_str(&c.name);
+                    out.push('`');
+                }
+                out.push(' ');
+                self.write_sub(&ps[1], out);
+            }
+            PatKind::Con(c, ps) => {
+                write_prefix_name(&c.name, out);
+                for q in ps {
+                    out.push(' ');
+                    self.write_sub(q, out);
+                }
+            }
+            PatKind::OpSeq(items) => {
+                for (i, it) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(' ');
+                    }
+                    match it {
+                        ast::OpItem::Operand(q) => self.write_sub(q, out),
+                        ast::OpItem::Op(q) => out.push_str(&q.name),
+                        ast::OpItem::Neg(_) => out.push('-'),
+                    }
+                }
+            }
+            PatKind::Tuple(ps) | PatKind::List(ps) => {
+                let tuple = matches!(p.kind, PatKind::Tuple(_));
+                out.push(if tuple { '(' } else { '[' });
+                for (i, q) in ps.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    self.write_sub(q, out);
+                }
+                out.push(if tuple { ')' } else { ']' });
+            }
+            PatKind::As(x, q) => {
+                out.push_str(&self.src_or(x.span, achc_rename::display_name(&x.name)));
+                out.push('@');
+                self.write_sub(q, out);
+            }
+            PatKind::Lazy(q) => {
+                out.push('~');
+                self.write_sub(q, out);
+            }
+            PatKind::Bang(q) => {
+                out.push('!');
+                self.write_sub(q, out);
+            }
+            PatKind::Record(c, fs) => {
+                write_prefix_name(&c.name, out);
+                out.push_str(" {");
+                for (i, (f, q)) in fs.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(short(&f.name));
+                    if let Some(q) = q {
+                        out.push_str(" = ");
+                        self.write_sub(q, out);
+                    }
+                }
+                out.push('}');
+            }
+            PatKind::Paren(q) => {
+                out.push('(');
+                self.write_pat(q, out);
+                out.push(')');
+            }
+            PatKind::Typed(q, t) => {
+                self.write_sub(q, out);
+                out.push_str(" :: ");
+                let t = self.src_or(t.span, "_");
+                out.push_str(&t.split_whitespace().collect::<Vec<_>>().join(" "));
+            }
+        }
+    }
+
+    /// A part of a pattern with the parentheses the source has around it.
+    fn write_sub(&self, p: &ast::Pat, out: &mut String) {
+        let n = self.parens_around(p.span);
+        for _ in 0..n {
+            out.push('(');
+        }
+        self.write_pat(p, out);
+        for _ in 0..n {
+            out.push(')');
+        }
+    }
+
+    /// How many parentheses enclose `sp` in the source: `(`s just before
+    /// it and `)`s just after it (whitespace aside).
+    fn parens_around(&self, sp: Span) -> usize {
+        let Some((sm, _)) = &self.sources else {
+            return 0;
+        };
+        let Some(file) = sm.get(sp.file).filter(|_| !sp.is_dummy()) else {
+            return 0;
+        };
+        let text = file.text.as_bytes();
+        let (mut i, mut j) = (sp.start as usize, sp.end as usize);
+        let mut n = 0;
+        loop {
+            while i > 0 && text[i - 1].is_ascii_whitespace() {
+                i -= 1;
+            }
+            while j < text.len() && text[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if i > 0 && j < text.len() && text[i - 1] == b'(' && text[j] == b')' {
+                n += 1;
+                i -= 1;
+                j += 1;
+            } else {
+                return n;
+            }
+        }
+    }
+
+    /// The source text of `sp`, or `alt` without the source.
+    fn src_or(&self, sp: Span, alt: &str) -> String {
+        match &self.sources {
+            Some((sm, _)) if !sp.is_dummy() && sm.get(sp.file).is_some() => sm.text(sp).to_string(),
+            _ => alt.to_string(),
+        }
+    }
+
     pub(crate) fn fresh_name(&mut self, base: &str) -> String {
         self.counter += 1;
         format!("{base}{}", self.counter)
@@ -2606,7 +2795,12 @@ impl Tc {
         let body = tast::Expr::Lam(
             x.clone(),
             pty.clone(),
-            Box::new(tast::Expr::Match(vec![(x, pty.clone())], clauses, fty)),
+            Box::new(tast::Expr::Match(
+                vec![(x, pty.clone())],
+                clauses,
+                fty,
+                tast::Fail::default(),
+            )),
         );
         let mut vars = Vec::new();
         pty.vars(&mut vars);
@@ -2694,7 +2888,12 @@ impl Tc {
             let body = tast::Expr::Lam(
                 x.clone(),
                 pty.clone(),
-                Box::new(tast::Expr::Match(vec![(x, pty)], clauses, fty)),
+                Box::new(tast::Expr::Match(
+                    vec![(x, pty)],
+                    clauses,
+                    fty,
+                    tast::Fail::default(),
+                )),
             );
             let tvs: Vec<(String, Kind)> = info
                 .params
@@ -3126,6 +3325,15 @@ impl Tc {
         if !top && matches!(strip_paren(p).kind, PatKind::Bang(_)) {
             self.strict_locals.insert(whole.clone());
         }
+        // GHC's text: the pattern without its outer parentheses and bangs,
+        // at the whole binding (BUG-0005).
+        let fail = tast::Fail::new(
+            self.ghc_loc(sp),
+            format!(
+                "Non-exhaustive patterns in {}",
+                self.pat_text(strip_bangs(p))
+            ),
+        );
         let mut out = vec![(whole.clone(), t.clone(), e)];
         let mut vars = Vec::new();
         tpat_vars(&tp, &mut vars);
@@ -3147,6 +3355,7 @@ impl Tc {
                     span: sp,
                 }],
                 vt.clone(),
+                fail.clone(),
             );
             // `whole$` is bound to the shared right-hand side.
             let e = tast::Expr::Let(
@@ -3398,7 +3607,8 @@ impl Tc {
                 self.unify(span, &m, &if lin { mult_one() } else { mult_many() });
             }
         }
-        let mut e = tast::Expr::Match(vars.clone(), tclauses, res);
+        let fail = self.fun_fail(clauses);
+        let mut e = tast::Expr::Match(vars.clone(), tclauses, res, fail);
         let mut k = vars.len();
         for p in polys.into_iter().rev() {
             while k > p.at {
@@ -3499,6 +3709,7 @@ impl Tc {
                 span: sp,
             }],
             t.clone(),
+            tast::Fail::new(self.ghc_loc(sp), "Non-exhaustive guards in pattern binding"),
         )
     }
 
@@ -3607,7 +3818,7 @@ impl Tc {
     /// Whether matching `p` can fail (it needs `MonadFail` in `do`).
     fn failable(&self, p: &tast::Pat) -> bool {
         match p {
-            tast::Pat::Var(..) | tast::Pat::Wild(_) | tast::Pat::Lazy(_) => false,
+            tast::Pat::Var(..) | tast::Pat::Wild(_) | tast::Pat::Lazy(..) => false,
             tast::Pat::As(_, _, q)
             | tast::Pat::Bang(q)
             | tast::Pat::Coerce(_, q, _)
@@ -4067,6 +4278,7 @@ impl Tc {
                             span: sp,
                         }],
                         res.clone(),
+                        tast::Fail::new(self.ghc_loc(sp), "Non-exhaustive patterns in lambda"),
                     );
                     let mut e = m;
                     for (n, t) in vars.into_iter().rev() {
@@ -4119,6 +4331,7 @@ impl Tc {
                         span: sp,
                     }],
                     res.clone(),
+                    tast::Fail::new(self.ghc_loc(sp), "Non-exhaustive guards in multi-way if"),
                 );
                 (m, res)
             }
@@ -4128,7 +4341,9 @@ impl Tc {
                 let res = expected.cloned().unwrap_or_else(|| self.fresh());
                 let clauses = self.alts(alts, &st, &res);
                 let v = self.fresh_name("$c");
-                let m = tast::Expr::Match(vec![(v.clone(), st.clone())], clauses, res.clone());
+                let fail = tast::Fail::new(self.ghc_loc(sp), "Non-exhaustive patterns in case");
+                let m =
+                    tast::Expr::Match(vec![(v.clone(), st.clone())], clauses, res.clone(), fail);
                 (self.let_mono(&v, st, ts, m), res)
             }
             ExprKind::LamCase(alts) => {
@@ -4164,7 +4379,9 @@ impl Tc {
                 }
                 let clauses = self.alts(alts, &st, &res);
                 let v = self.fresh_name("$c");
-                let m = tast::Expr::Match(vec![(v.clone(), st.clone())], clauses, res.clone());
+                let fail = tast::Fail::new(self.ghc_loc(sp), "Non-exhaustive patterns in \\case");
+                let m =
+                    tast::Expr::Match(vec![(v.clone(), st.clone())], clauses, res.clone(), fail);
                 (
                     tast::Expr::Lam(v, st.clone(), Box::new(m)),
                     mul_fun(mult, st, res),
@@ -4720,7 +4937,12 @@ impl Tc {
                 span: sp,
             })
             .collect();
-        let m = tast::Expr::Match(vec![(v.clone(), st.clone())], clauses, res);
+        let m = tast::Expr::Match(
+            vec![(v.clone(), st.clone())],
+            clauses,
+            res,
+            tast::Fail::default(),
+        );
         self.let_mono(&v, st, scrut, m)
     }
 
@@ -5019,6 +5241,8 @@ impl Tc {
                             },
                         ],
                         rt.clone(),
+                        // Lazy patterns fail at the statement (GHC's `dsDo`).
+                        tast::Fail::new(self.ghc_loc(*bsp), ""),
                     );
                     tast::Expr::Lam(v, x.clone(), Box::new(m))
                 };
@@ -5121,6 +5345,7 @@ impl Tc {
                         },
                     ],
                     la.clone(),
+                    tast::Fail::new(self.ghc_loc(*bsp), ""),
                 );
                 let lam = tast::Expr::Lam(v, x.clone(), Box::new(m));
                 let cm = self.sugar("Prelude.concatMap", *bsp);
@@ -5279,7 +5504,7 @@ impl Tc {
                 None => tast::Expr::Error(
                     self.located(
                         sp,
-                        &format!("Missing field in record construction {}", named(i)),
+                        &format!("Missing field in record construction {}\n", named(i)),
                     ),
                     a.clone(),
                 ),
@@ -5399,7 +5624,7 @@ impl Tc {
                     body: vec![(
                         Vec::new(),
                         tast::Expr::Error(
-                            self.located(sp, "Non-exhaustive patterns in record update"),
+                            self.located(sp, "Non-exhaustive patterns in record update\n"),
                             rt.clone(),
                         ),
                     )],
@@ -5408,7 +5633,12 @@ impl Tc {
             });
         }
         let v = self.fresh_name("$c");
-        let m = tast::Expr::Match(vec![(v.clone(), rt.clone())], clauses, rt.clone());
+        let m = tast::Expr::Match(
+            vec![(v.clone(), rt.clone())],
+            clauses,
+            rt.clone(),
+            tast::Fail::default(),
+        );
         (self.let_mono(&v, rt.clone(), tx, m), rt)
     }
 
@@ -5589,7 +5819,7 @@ impl Tc {
                     body: vec![(
                         Vec::new(),
                         tast::Expr::Error(
-                            self.located(sp, "Non-exhaustive patterns in record update"),
+                            self.located(sp, "Non-exhaustive patterns in record update\n"),
                             rt.clone(),
                         ),
                     )],
@@ -5598,7 +5828,12 @@ impl Tc {
             });
         }
         let v = self.fresh_name("$c");
-        let m = tast::Expr::Match(vec![(v.clone(), rt.clone())], clauses, rt.clone());
+        let m = tast::Expr::Match(
+            vec![(v.clone(), rt.clone())],
+            clauses,
+            rt.clone(),
+            tast::Fail::default(),
+        );
         (self.let_mono(&v, rt.clone(), tx, m), rt)
     }
 
@@ -5753,7 +5988,7 @@ impl Tc {
                 let place = std::mem::replace(&mut self.pat_place, PatPlace::Lazy);
                 let tq = self.pat(q, t);
                 self.pat_place = place;
-                tast::Pat::Lazy(Box::new(tq))
+                tast::Pat::Lazy(Box::new(tq), self.pat_text(strip_bangs(q)))
             }
             PatKind::Bang(q) => tast::Pat::Bang(Box::new(self.pat(q, t))),
             PatKind::Record(c, fs) => {
@@ -6525,7 +6760,7 @@ impl Tc {
                 }
                 self.finish_expr(b, f);
             }
-            tast::Expr::Match(vs, cls, t) => {
+            tast::Expr::Match(vs, cls, t, _) => {
                 for (_, vt) in vs.iter_mut() {
                     *vt = self.fin_ty(vt, &f.sigma);
                 }
@@ -6656,7 +6891,7 @@ impl Tc {
                 *t = self.fin_ty(t, &f.sigma);
                 self.finish_pat(q, f, own, base);
             }
-            tast::Pat::Lazy(q) | tast::Pat::Bang(q) => self.finish_pat(q, f, own, base),
+            tast::Pat::Lazy(q, _) | tast::Pat::Bang(q) => self.finish_pat(q, f, own, base),
             tast::Pat::View(e, ct, t, q) => {
                 self.finish_expr(e, f);
                 *ct = self.fin_ty(ct, &f.sigma);
@@ -6922,7 +7157,7 @@ fn tpat_vars(p: &tast::Pat, out: &mut Vec<(String, Ty)>) {
                 tpat_vars(q, out);
             }
         }
-        tast::Pat::Lazy(q)
+        tast::Pat::Lazy(q, _)
         | tast::Pat::Bang(q)
         | tast::Pat::Coerce(_, q, _)
         | tast::Pat::View(_, _, _, q) => tpat_vars(q, out),
@@ -7187,6 +7422,44 @@ fn strip_paren(p: &ast::Pat) -> &ast::Pat {
     match &p.kind {
         PatKind::Paren(q) | PatKind::Typed(q, _) => strip_paren(q),
         _ => p,
+    }
+}
+
+/// A pattern without its outer parentheses and bangs (GHC's `strip_bangs`
+/// before it shows the pattern of a failed binding, BUG-0005).
+fn strip_bangs(p: &ast::Pat) -> &ast::Pat {
+    match &p.kind {
+        PatKind::Paren(q) | PatKind::Bang(q) => strip_bangs(q),
+        _ => p,
+    }
+}
+
+/// A name made of symbols (`:+`, `|+|`), shown in parentheses where a
+/// prefix name is expected.
+fn is_symbol(n: &str) -> bool {
+    n.chars()
+        .next()
+        .is_some_and(|c| !c.is_alphanumeric() && c != '_' && c != '(' && c != '[')
+}
+
+fn write_prefix_name(n: &str, out: &mut String) {
+    if is_symbol(n) {
+        out.push('(');
+        out.push_str(n);
+        out.push(')');
+    } else {
+        out.push_str(n);
+    }
+}
+
+/// A literal of a pattern as Haskell writes it (when the source is not
+/// known).
+fn lit_text(l: &ast::Lit) -> String {
+    match l {
+        ast::Lit::Int(n) => n.to_string(),
+        ast::Lit::Frac(x) => x.to_string(),
+        ast::Lit::Char(c) => format!("{c:?}"),
+        ast::Lit::Str(t) => format!("{t:?}"),
     }
 }
 

@@ -42,7 +42,7 @@ impl Ds {
 
     fn simplify(&mut self, p: &Pat) -> Sp {
         match p {
-            Pat::Var(..) | Pat::Wild(_) | Pat::Lazy(_) => Sp::Wild,
+            Pat::Var(..) | Pat::Wild(_) | Pat::Lazy(..) => Sp::Wild,
             Pat::As(_, _, q) | Pat::Bang(q) | Pat::Coerce(_, q, _) | Pat::View(_, _, _, q) => {
                 self.simplify(q)
             }
@@ -189,7 +189,7 @@ fn total_rhs(r: &tast::Rhs) -> bool {
         gs.iter().all(|g| match g {
             Guard::Bool(e) => is_true(e),
             Guard::Let(_) => true,
-            Guard::Bind(p, _, _) => matches!(p, Pat::Var(..) | Pat::Wild(_) | Pat::Lazy(_)),
+            Guard::Bind(p, _, _) => matches!(p, Pat::Var(..) | Pat::Wild(_) | Pat::Lazy(..)),
         })
     })
 }
