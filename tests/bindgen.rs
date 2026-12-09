@@ -404,10 +404,14 @@ fn bindgen_system_headers() {
         }
         // The whole CirkaLang output is checked in seconds for a program
         // using a part of it (spec-v0.0.6.md §1.10; 51 s before FEAT-0255),
-        // and compiles optimized.
+        // and compiles optimized. The limit is on the CPU time of this
+        // thread, where the compiler runs: the wall-clock time of the same
+        // work passed 30 s when the other tests loaded the machine
+        // (BUG-0064). The LLVM tools of `-O2` run in child processes.
         if header == "vulkan/vulkan_core.h" {
             for (what, opt_level) in [("checked", 0), ("compiled with -O2", 2)] {
                 let start = std::time::Instant::now();
+                let cpu = cirka_testkit::thread_cpu_time();
                 match cirka_compiles(
                     "bindgen-system",
                     "vulkan",
@@ -418,13 +422,19 @@ fn bindgen_system_headers() {
                 ) {
                     Ok(()) => {
                         let t = start.elapsed();
+                        let c = cpu
+                            .zip(cirka_testkit::thread_cpu_time())
+                            .map(|(a, b)| b.saturating_sub(a));
+                        let took = match c {
+                            Some(c) => format!("{t:.2?} ({c:.2?} of CPU time)"),
+                            None => format!("{t:.2?}"),
+                        };
                         eprintln!(
-                            "[bindgen-system] <{header}>: the CirkaLang output {what} in {t:.2?}"
+                            "[bindgen-system] <{header}>: the CirkaLang output {what} in {took}"
                         );
-                        if t > std::time::Duration::from_secs(30) {
-                            failures.push(format!(
-                                "<{header}>: the CirkaLang output {what} in {t:.2?}"
-                            ));
+                        if c.unwrap_or(t) > std::time::Duration::from_secs(30) {
+                            failures
+                                .push(format!("<{header}>: the CirkaLang output {what} in {took}"));
                         }
                     }
                     Err(e) => {

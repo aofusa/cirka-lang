@@ -503,6 +503,27 @@ pub fn work_dir(suite: &str, case: &str) -> PathBuf {
     dir
 }
 
+/// The CPU time this thread has used (user and system), from
+/// `/proc/thread-self/stat` (in units of `USER_HZ`, 1/100 s on Linux).
+/// Unlike the wall-clock time, it hardly grows when other tests or
+/// processes load the machine (BUG-0064); work done in other threads or
+/// in child processes is not counted.
+pub fn thread_cpu_time() -> Option<std::time::Duration> {
+    let stat = std::fs::read_to_string("/proc/thread-self/stat").ok()?;
+    stat_cpu_time(&stat)
+}
+
+/// `utime + stime` of a `stat` line: fields 14 and 15, counted after the
+/// command name in parentheses (which may hold spaces).
+fn stat_cpu_time(stat: &str) -> Option<std::time::Duration> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    let ticks = |i: usize| fields.get(i)?.parse::<u64>().ok();
+    // `rest` starts at field 3 (the state).
+    let total = ticks(14 - 3)? + ticks(15 - 3)?;
+    Some(std::time::Duration::from_millis(total * 10))
+}
+
 /// FNV-1a 64-bit hash (stable across runs; used for caches).
 pub fn fnv64(data: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -768,6 +789,25 @@ pub fn init() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_cpu_time_reads_the_stat_line() {
+        // pid (comm with spaces) state ppid pgrp session tty tpgid flags
+        // minflt cminflt majflt cmajflt utime stime ...
+        let stat = "123 (a) b (c) S 1 2 3 4 5 6 7 8 9 10 250 37 0 0 20 0 1 0";
+        assert_eq!(
+            stat_cpu_time(stat),
+            Some(std::time::Duration::from_millis(2870))
+        );
+        assert_eq!(stat_cpu_time("123 (x"), None);
+        // The time of this thread grows with work, and is there.
+        let t0 = thread_cpu_time().unwrap();
+        let mut x = 0u64;
+        while thread_cpu_time().unwrap() < t0 + std::time::Duration::from_millis(30) {
+            x = x.wrapping_add(fnv64(&x.to_le_bytes()));
+        }
+        assert!(x != 1);
+    }
 
     #[test]
     fn header_parsing() {

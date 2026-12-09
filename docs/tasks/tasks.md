@@ -429,5 +429,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0061](bugs/BUG-0061-malformed-utf8-input.md) | 不正な UTF-8 の入力で aCHC のプログラムが落ちるか不正な文字を作る | todo | major | FEAT-0148 |
 | [BUG-0062](bugs/BUG-0062-utf8-output-encoding.md) | 出力の符号化がサロゲートと U+DC80〜DCFF の文字を GHC と違って扱う | todo | minor | BUG-0061 |
 | [BUG-0063](bugs/BUG-0063-partial-output-on-exception.md) | 文字列の途中で例外が起きた `putStr` の出力が GHC と違う | todo | minor | BUG-0061 |
+| [BUG-0064](bugs/BUG-0064-bindgen-timing-under-load.md) | `bindgen_system_headers` の時間の検査がマシンの負荷で失敗する | done | minor | FEAT-0147 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
