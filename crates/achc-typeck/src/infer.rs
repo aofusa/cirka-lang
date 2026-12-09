@@ -2204,7 +2204,7 @@ impl Tc {
     /// The constructors of `dd` that share a record field build the same
     /// type and give the field the same type, up to the names of their
     /// existential variables (as GHC requires: the field's selector has one
-    /// type). Always so for Haskell 98 constructors.
+    /// type). Haskell 98 constructors are checked too (BUG-0060).
     fn check_shared_fields(&mut self, m: &str, dd: &ast::DataDecl, params: &[String]) {
         let mut seen: Vec<(String, usize, usize)> = Vec::new();
         for (k, c) in dd.cons.iter().enumerate() {
@@ -2221,9 +2221,6 @@ impl Tc {
                 let Some(ci0) = self.cons.get(&format!("{m}.{}", c0.name.name)).cloned() else {
                     continue;
                 };
-                if ci0.vanilla() && ci.vanilla() {
-                    continue;
-                }
                 let (r0, r1) = (ci0.result_ty(params), ci.result_ty(params));
                 if ci0.canonical(&[&r0, &ci0.fields[i0]]) != ci.canonical(&[&r1, &ci.fields[i]]) {
                     self.error(

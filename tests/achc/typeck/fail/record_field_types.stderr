@@ -1,0 +1,14 @@
+error[E0603]: the constructors `Q1` and `Q2` give different types for the field `b`
+ --> tests/achc/typeck/fail/record_field_types.hs:6:28
+  |
+6 | data Q = Q1 { b :: Int } | Q2 { b :: Bool }
+  |          --------------- the field is also declared here
+  |                            ^^^^^^^^^^^^^^^^
+  = note: the constructors with a field must build the same type and give the field the same type: its selector function has one type
+error[E0603]: the constructors `P1` and `P2` give different types for the field `v`
+  --> tests/achc/typeck/fail/record_field_types.hs:12:28
+   |
+12 | data P a = P1 { v :: a } | P2 { v :: Maybe a }
+   |            ------------- the field is also declared here
+   |                            ^^^^^^^^^^^^^^^^^^^
+   = note: the constructors with a field must build the same type and give the field the same type: its selector function has one type
