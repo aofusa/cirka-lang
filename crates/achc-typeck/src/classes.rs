@@ -71,6 +71,27 @@ pub struct NewtypeInstance {
 /// default reduction depth): beyond it, E0627.
 pub(crate) const MAX_INSTANCE_DEPTH: usize = 200;
 
+/// A constraint being solved through an instance (FEAT-0157). Solving it
+/// again above this frame refers to the dictionary being built: the
+/// frames from there up form a recursive group, bound when its lowest
+/// frame is done (14-achc-advanced.md §2.6).
+#[derive(Clone, Debug)]
+pub(crate) struct LoopFrame {
+    /// The constraint (zonked, at its normal form).
+    pred: Pred,
+    /// The name of its dictionary, once a constraint above refers to it.
+    name: Option<String>,
+    /// The lowest frame that this frame or one above it refers to.
+    low: usize,
+    /// The dictionaries of the frames above that belong to the same
+    /// group: name, constraint and expression.
+    members: Vec<(String, Pred, tast::Expr)>,
+    /// The module of the instance (that of the group's bindings) and the
+    /// instance's span.
+    module: String,
+    span: Span,
+}
+
 /// Rounds of functional dependency improvement of a group of constraints
 /// (each round that does not end binds a meta).
 const IMPROVE_ROUNDS: usize = 100;
@@ -764,22 +785,34 @@ impl Tc {
             ctx_args.clone(),
         );
         let mut fields = Vec::new();
+        let head_size = tys_size(&head_args);
         for s in &ci.supers {
             let p = s.subst(&csub);
-            match self.solve(&p, &|_, _| true) {
+            self.sc_limit = Some(head_size);
+            self.sc_blocked = None;
+            let r = self.solve(&p, &|_, _| true);
+            self.sc_limit = None;
+            match r {
                 Ok(e) => fields.push(e),
                 Err(_) => {
-                    self.error(
-                        err(
-                            "E0608",
-                            inst.span,
-                            format!(
-                                "no instance for `{}` arising from the superclasses of an instance declaration",
-                                show_pred(&p)
-                            ),
-                        )
-                        .with_help("declare the superclass instance as well"),
-                    );
+                    let mut d = err(
+                        "E0608",
+                        inst.span,
+                        format!(
+                            "no instance for `{}` arising from the superclasses of an instance declaration",
+                            show_pred(&p)
+                        ),
+                    )
+                    .with_help("declare the superclass instance as well");
+                    if let Some(g) = self.sc_blocked.take() {
+                        d = d.with_note(format!(
+                            "it is a superclass of `{}` in the instance context, which is not smaller \
+                             than the instance head: a superclass is taken from the context only \
+                             through smaller constraints (a recursive dictionary could loop)",
+                            show_pred(&g)
+                        ));
+                    }
+                    self.error(d);
                     fields.push(tast::Expr::Error("superclass".into(), p.dict_ty()));
                 }
             }
@@ -1405,7 +1438,10 @@ impl Tc {
         // Under a GADT refinement, the constraint is solved at its normal
         // form (FEAT-0140).
         let t = self.solve_norm(&p.ty);
-        if let Some(e) = self.given_dict(p, 0) {
+        // The superclass rule holds for this constraint only, not for the
+        // context of an instance applied to it (FEAT-0157).
+        let sc_limit = self.sc_limit.take();
+        if let Some(e) = self.given_dict_in(p, 0, sc_limit) {
             return Ok(e);
         }
         let found = if t.head_con().is_some() {
@@ -1422,6 +1458,21 @@ impl Tc {
         if let Some((i, mut sub)) = found {
             let inst = self.instances[i].clone();
             self.open_instance_vars(&inst, &mut sub);
+            // Met again while it is being solved: the dictionary being
+            // built (a recursive dictionary, FEAT-0157). The frames are
+            // zonked again: solving their contexts may have bound metas.
+            let key = Pred::new(&p.class, self.zonk(&t));
+            if let Some(k) = self
+                .loop_frames
+                .iter()
+                .position(|f| f.pred.class == key.class && self.zonk(&f.pred.ty) == key.ty)
+            {
+                return Ok(self.loop_ref(k));
+            }
+            // A closed recursive dictionary is a constant: shared.
+            if let Some((_, e)) = self.loop_closed.iter().find(|(q, _)| *q == key) {
+                return Ok(e.clone());
+            }
             let tys: Vec<Ty> = inst
                 .vars
                 .iter()
@@ -1440,6 +1491,19 @@ impl Tc {
                 return Ok(tast::Expr::Error("instance depth".into(), p.dict_ty()));
             }
             self.instance_depth += 1;
+            let at = self.loop_frames.len();
+            self.loop_frames.push(LoopFrame {
+                pred: key,
+                name: None,
+                low: at,
+                members: Vec::new(),
+                module: inst
+                    .dfun
+                    .rsplit_once(".$")
+                    .map_or("Main", |(m, _)| m)
+                    .to_string(),
+                span: inst.span,
+            });
             let mut args = Vec::new();
             let mut r = Ok(());
             for c in &inst.ctx {
@@ -1452,8 +1516,10 @@ impl Tc {
                 }
             }
             self.instance_depth -= 1;
+            let frame = self.loop_frames.pop().expect("loop frame");
             r?;
-            return Ok(app_all(tast::Expr::Global(inst.dfun.clone(), tys), args));
+            let e = app_all(tast::Expr::Global(inst.dfun.clone(), tys), args);
+            return Ok(self.close_loop_frame(frame, e));
         }
         // A constraint that is local only before its normalization under a
         // GADT refinement (`Pretty b` as `Pretty a` with `b ~ a`) is not
@@ -1469,6 +1535,15 @@ impl Tc {
     /// The dictionary of `p` from the givens from index `from` on (newest
     /// first), through superclasses.
     pub(crate) fn given_dict(&mut self, p: &Pred, from: usize) -> Option<tast::Expr> {
+        self.given_dict_in(p, from, None)
+    }
+
+    /// [`Tc::given_dict`]. With `limit`, the size of the head of an
+    /// instance whose superclass `p` is, a superclass of a given serves
+    /// only when every constraint it is taken from is smaller (GHC's rule:
+    /// the superclass of a recursive dictionary could otherwise be taken
+    /// from itself and loop, FEAT-0157). The given kept out is noted.
+    fn given_dict_in(&mut self, p: &Pred, from: usize, limit: Option<usize>) -> Option<tast::Expr> {
         let t = self.solve_norm(&p.ty);
         for k in (from..self.givens.len()).rev() {
             let (g, e) = self.givens[k].clone();
@@ -1485,6 +1560,12 @@ impl Tc {
                 if q.class != p.class || self.solve_norm(&q.ty) != t {
                     continue;
                 }
+                if let Some(n) = limit
+                    && path.iter().any(|(_, _, args)| tys_size(args) >= n)
+                {
+                    self.sc_blocked.get_or_insert_with(|| g.clone());
+                    continue;
+                }
                 let mut e = e;
                 for (c, i, args) in path {
                     e = tast::Expr::App(
@@ -1496,6 +1577,185 @@ impl Tc {
             }
         }
         None
+    }
+
+    /// The dictionary of the constraint of loop frame `k`, solved again
+    /// above it: a reference to the dictionary being built. The frames
+    /// above join `k`'s recursive group.
+    fn loop_ref(&mut self, k: usize) -> tast::Expr {
+        let name = match self.loop_frames[k].name.clone() {
+            Some(n) => n,
+            None => {
+                let n = self.fresh_name("$rdict");
+                self.loop_frames[k].name = Some(n.clone());
+                n
+            }
+        };
+        for f in &mut self.loop_frames[k + 1..] {
+            f.low = f.low.min(k);
+        }
+        tast::Expr::Local(name, self.loop_frames[k].pred.dict_ty())
+    }
+
+    /// The dictionary `e` of the loop `frame` just popped: a member of the
+    /// recursive group of a frame below (bound with it later), the
+    /// dictionary of a group it heads (bound now), or `e` itself.
+    fn close_loop_frame(&mut self, mut frame: LoopFrame, e: tast::Expr) -> tast::Expr {
+        let at = self.loop_frames.len();
+        if frame.low < at {
+            let parent = self.loop_frames.last_mut().expect("loop frame below");
+            parent.low = parent.low.min(frame.low);
+            parent.members.append(&mut frame.members);
+            return match frame.name {
+                Some(n) => {
+                    let ty = frame.pred.dict_ty();
+                    parent.members.push((n.clone(), frame.pred, e));
+                    tast::Expr::Local(n, ty)
+                }
+                None => e,
+            };
+        }
+        if frame.name.is_none() && frame.members.is_empty() {
+            return e;
+        }
+        let name = match frame.name.take() {
+            Some(n) => n,
+            None => self.fresh_name("$rdict"),
+        };
+        let mut members = std::mem::take(&mut frame.members);
+        members.push((name.clone(), frame.pred.clone(), e));
+        self.bind_loop_group(members, &name, &frame)
+    }
+
+    /// Binds the recursive group of dictionaries `members` at the top level
+    /// and returns the dictionary of `head` (FEAT-0157). The bindings take
+    /// what the group uses from its scope as parameters: type variables and
+    /// unsolved metas, given dictionaries and holes. A closed group is a
+    /// group of constants, each built once (immortal, like the other
+    /// constant dictionaries) and shared by the later uses of its
+    /// constraints; otherwise its functions build the dictionary one level
+    /// at a time, as far as it is used, without a reference cycle.
+    fn bind_loop_group(
+        &mut self,
+        members: Vec<(String, Pred, tast::Expr)>,
+        head: &str,
+        frame: &LoopFrame,
+    ) -> tast::Expr {
+        let names: Vec<String> = members.iter().map(|m| m.0.clone()).collect();
+        let preds: Vec<Pred> = members
+            .iter()
+            .map(|m| Pred::new(&m.1.class, self.zonk(&m.1.ty)))
+            .collect();
+        let members: Vec<(String, Ty, tast::Expr)> = members
+            .into_iter()
+            .map(|(n, p, e)| {
+                let t = self.zonk(&p.dict_ty());
+                (n, t, map_dict_tys(&e, &|t| self.zonk(t)))
+            })
+            .collect();
+        let mut fv = LoopFree::default();
+        for (_, t, e) in &members {
+            fv.ty(t);
+            fv.expr(e, &names);
+        }
+        let hole_tys: Option<Vec<Ty>> = fv
+            .holes
+            .iter()
+            .map(|h| {
+                let w = self.wanted.iter().find(|w| w.hole == *h)?;
+                Some(self.zonk(&w.pred.dict_ty()))
+            })
+            .collect();
+        let Some(hole_tys) = hole_tys.filter(|_| !fv.other) else {
+            self.error(err(
+                "E0627",
+                frame.span,
+                format!(
+                    "solving `{}` needs a recursive dictionary that cannot be built here",
+                    show_pred(&frame.pred)
+                ),
+            ));
+            return tast::Expr::Error("recursive dictionary".into(), frame.pred.dict_ty());
+        };
+        for t in &hole_tys {
+            fv.ty(t);
+        }
+        // The type parameters: fresh names for the variables (an
+        // existential skolem stays out of the binding) and the metas.
+        let mut vsub: Vec<(String, Ty)> = Vec::new();
+        let mut msub: Vec<(u32, Ty)> = Vec::new();
+        let mut use_tys = Vec::new();
+        let mut tparams = Vec::new();
+        for v in &fv.vars {
+            let x = self.fresh_name("$rt");
+            vsub.push((v.clone(), Ty::Var(x.clone())));
+            use_tys.push(Ty::Var(v.clone()));
+            tparams.push(x);
+        }
+        for m in &fv.metas {
+            let x = self.fresh_name("$rt");
+            msub.push((*m, Ty::Var(x.clone())));
+            use_tys.push(Ty::Meta(*m));
+            tparams.push(x);
+        }
+        let sub = |t: &Ty| subst_metas(&t.subst(&vsub), &msub);
+        // The value parameters: the given dictionaries, then the holes.
+        let mut params: Vec<(String, Ty)> = Vec::new();
+        let mut use_args = Vec::new();
+        for (x, t) in &fv.locals {
+            params.push((x.clone(), sub(t)));
+            use_args.push(tast::Expr::Local(x.clone(), t.clone()));
+        }
+        let mut holes = Vec::new();
+        for (h, t) in fv.holes.iter().zip(&hole_tys) {
+            let x = self.fresh_name("$rhole");
+            params.push((x.clone(), sub(t)));
+            holes.push((*h, tast::Expr::Local(x, sub(t))));
+            use_args.push(tast::Expr::Hole(*h));
+        }
+        let module = &frame.module;
+        let cx = LoopSubst {
+            members: names
+                .iter()
+                .map(|n| {
+                    let g = tast::Expr::Global(
+                        format!("{module}.{n}"),
+                        tparams.iter().map(|x| Ty::Var(x.clone())).collect(),
+                    );
+                    let args = params
+                        .iter()
+                        .map(|(x, t)| tast::Expr::Local(x.clone(), t.clone()));
+                    (n.clone(), app_all(g, args))
+                })
+                .collect(),
+            holes,
+        };
+        if tparams.is_empty() && params.is_empty() {
+            for (n, p) in names.iter().zip(preds) {
+                let g = tast::Expr::Global(format!("{module}.{n}"), Vec::new());
+                self.loop_closed.push((p, g));
+            }
+        }
+        for (n, t, e) in &members {
+            let body = loop_subst(e, &sub, &cx);
+            let (rhs, ty) = wrap_dicts(&params, body, sub(t));
+            let tvs = tparams
+                .iter()
+                .map(|x| (x.clone(), self.kind_in(x, &ty)))
+                .collect();
+            self.loop_dicts.push(tast::Bind {
+                name: format!("{module}.{n}"),
+                tvs,
+                ty,
+                rhs,
+                span: Span::DUMMY,
+                strict: false,
+            });
+        }
+        app_all(
+            tast::Expr::Global(format!("{module}.{head}"), use_tys),
+            use_args,
+        )
     }
 
     /// Head normal form of `p`: the constraints on `local` type variables
@@ -1537,6 +1797,16 @@ impl Tc {
         if let Some((i, mut sub)) = found {
             let inst = self.instances[i].clone();
             self.open_instance_vars(&inst, &mut sub);
+            // Met again: a recursive dictionary, which needs nothing more
+            // (FEAT-0157).
+            let key = Pred::new(&p.class, self.zonk(&t));
+            if self
+                .hnf_stack
+                .iter()
+                .any(|q| q.class == key.class && self.zonk(&q.ty) == key.ty)
+            {
+                return Ok(());
+            }
             if self.instance_depth == 0 {
                 self.depth_root = Some(Pred::new(&p.class, t.clone()));
             }
@@ -1545,6 +1815,7 @@ impl Tc {
                 return Ok(());
             }
             self.instance_depth += 1;
+            self.hnf_stack.push(key);
             let mut r = Ok(());
             for c in &inst.ctx {
                 r = self.hnf(&c.subst(&sub), local, out);
@@ -1552,6 +1823,7 @@ impl Tc {
                     break;
                 }
             }
+            self.hnf_stack.pop();
             self.instance_depth -= 1;
             return r;
         }
@@ -2115,6 +2387,159 @@ fn finalizer_dict(class: &str, t: &Ty, m: tast::Expr) -> tast::Expr {
         Box::new(tast::Expr::Con(format!("{class}$Dict"), vec![t.clone()])),
         Box::new(m),
     )
+}
+
+/// GHC's size of a type: the number of its constructors and variables
+/// (the superclass rule, FEAT-0157).
+fn ty_size(t: &Ty) -> usize {
+    match t {
+        Ty::Var(_) | Ty::Meta(_) | Ty::Con(_) => 1,
+        Ty::App(a, b) => ty_size(a) + ty_size(b),
+        Ty::Fun(a, b) => 1 + ty_size(a) + ty_size(b),
+        Ty::Forall(_, b) => ty_size(b),
+    }
+}
+
+/// The size of the arguments of a class constraint.
+fn tys_size(ts: &[Ty]) -> usize {
+    ts.iter().map(ty_size).sum()
+}
+
+/// `t` with the metas of `sub` replaced.
+fn subst_metas(t: &Ty, sub: &[(u32, Ty)]) -> Ty {
+    match t {
+        Ty::Meta(m) => sub
+            .iter()
+            .find(|(k, _)| k == m)
+            .map_or_else(|| t.clone(), |x| x.1.clone()),
+        Ty::Var(_) | Ty::Con(_) => t.clone(),
+        Ty::App(a, b) => Ty::App(Box::new(subst_metas(a, sub)), Box::new(subst_metas(b, sub))),
+        Ty::Fun(a, b) => Ty::fun(subst_metas(a, sub), subst_metas(b, sub)),
+        Ty::Forall(vs, b) => Ty::Forall(vs.clone(), Box::new(subst_metas(b, sub))),
+    }
+}
+
+/// A dictionary expression (made of locals, globals, constructors,
+/// applications, holes and errors) with its types mapped by `f`.
+fn map_dict_tys(e: &tast::Expr, f: &dyn Fn(&Ty) -> Ty) -> tast::Expr {
+    match e {
+        tast::Expr::Local(n, t) => tast::Expr::Local(n.clone(), f(t)),
+        tast::Expr::Global(n, ts) => tast::Expr::Global(n.clone(), ts.iter().map(f).collect()),
+        tast::Expr::Con(n, ts) => tast::Expr::Con(n.clone(), ts.iter().map(f).collect()),
+        tast::Expr::App(g, a) => {
+            tast::Expr::App(Box::new(map_dict_tys(g, f)), Box::new(map_dict_tys(a, f)))
+        }
+        tast::Expr::Error(m, t) => tast::Expr::Error(m.clone(), f(t)),
+        tast::Expr::Coerce(x, t) => tast::Expr::Coerce(Box::new(map_dict_tys(x, f)), f(t)),
+        _ => e.clone(),
+    }
+}
+
+/// What a recursive group of dictionaries uses from its scope, in the
+/// order of first use (FEAT-0157).
+#[derive(Default)]
+struct LoopFree {
+    vars: Vec<String>,
+    metas: Vec<u32>,
+    /// Given dictionaries.
+    locals: Vec<(String, Ty)>,
+    holes: Vec<u32>,
+    /// An expression that a dictionary is not made of.
+    other: bool,
+}
+
+impl LoopFree {
+    fn ty(&mut self, t: &Ty) {
+        self.ty_in(t, &[]);
+    }
+
+    fn ty_in(&mut self, t: &Ty, bound: &[String]) {
+        match t {
+            Ty::Var(v) => {
+                if !bound.contains(v) && !self.vars.contains(v) {
+                    self.vars.push(v.clone());
+                }
+            }
+            Ty::Meta(m) => {
+                if !self.metas.contains(m) {
+                    self.metas.push(*m);
+                }
+            }
+            Ty::Con(_) => {}
+            Ty::App(a, b) | Ty::Fun(a, b) => {
+                self.ty_in(a, bound);
+                self.ty_in(b, bound);
+            }
+            Ty::Forall(vs, b) => {
+                let mut bound = bound.to_vec();
+                bound.extend(vs.iter().cloned());
+                self.ty_in(b, &bound);
+            }
+        }
+    }
+
+    /// The uses of `e`, whose locals named in `members` are the group's
+    /// own dictionaries.
+    fn expr(&mut self, e: &tast::Expr, members: &[String]) {
+        match e {
+            tast::Expr::Local(n, t) => {
+                if !members.contains(n) && !self.locals.iter().any(|(x, _)| x == n) {
+                    self.locals.push((n.clone(), t.clone()));
+                }
+                self.ty(t);
+            }
+            tast::Expr::Global(_, ts) | tast::Expr::Con(_, ts) => {
+                for t in ts {
+                    self.ty(t);
+                }
+            }
+            tast::Expr::App(f, a) => {
+                self.expr(f, members);
+                self.expr(a, members);
+            }
+            tast::Expr::Hole(h) => {
+                if !self.holes.contains(h) {
+                    self.holes.push(*h);
+                }
+            }
+            tast::Expr::Error(_, t) => self.ty(t),
+            tast::Expr::Coerce(x, t) => {
+                self.expr(x, members);
+                self.ty(t);
+            }
+            tast::Expr::Lit(_) => {}
+            _ => self.other = true,
+        }
+    }
+}
+
+/// The replacements in the dictionaries of a recursive group: its own
+/// dictionaries (references to the bindings with the parameters passed
+/// on) and the holes (parameters).
+struct LoopSubst {
+    members: Vec<(String, tast::Expr)>,
+    holes: Vec<(u32, tast::Expr)>,
+}
+
+/// A dictionary of a recursive group as the body of its binding, its types
+/// mapped by `sub`.
+fn loop_subst(e: &tast::Expr, sub: &dyn Fn(&Ty) -> Ty, cx: &LoopSubst) -> tast::Expr {
+    match e {
+        tast::Expr::Local(n, t) => match cx.members.iter().find(|(m, _)| m == n) {
+            Some((_, r)) => r.clone(),
+            None => tast::Expr::Local(n.clone(), sub(t)),
+        },
+        tast::Expr::Hole(h) => match cx.holes.iter().find(|(k, _)| k == h) {
+            Some((_, r)) => r.clone(),
+            None => e.clone(),
+        },
+        tast::Expr::App(f, a) => tast::Expr::App(
+            Box::new(loop_subst(f, sub, cx)),
+            Box::new(loop_subst(a, sub, cx)),
+        ),
+        tast::Expr::Coerce(x, t) => tast::Expr::Coerce(Box::new(loop_subst(x, sub, cx)), sub(t)),
+        _ => map_dict_tys(e, sub),
+    }
 }
 
 pub(crate) fn has_meta(t: &Ty) -> bool {

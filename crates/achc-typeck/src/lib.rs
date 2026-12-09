@@ -183,6 +183,10 @@ pub fn typecheck_in(
             tc.out.datas = datas;
         }
     }
+    // The recursive dictionaries (FEAT-0157).
+    if !tc.loop_dicts.is_empty() {
+        binds.push(tast::BindGroup::Rec(std::mem::take(&mut tc.loop_dicts)));
+    }
     for g in binds.iter_mut() {
         tc.finish_group(g);
     }

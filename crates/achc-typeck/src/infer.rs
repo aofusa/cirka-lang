@@ -326,6 +326,25 @@ pub struct Tc {
     /// The instances being applied while solving a constraint (E0627
     /// beyond `classes::MAX_INSTANCE_DEPTH`).
     pub(crate) instance_depth: usize,
+    /// The constraints being solved through instances, outermost first: a
+    /// constraint met again refers to the dictionary being built
+    /// (recursive dictionaries, FEAT-0157).
+    pub(crate) loop_frames: Vec<crate::classes::LoopFrame>,
+    /// The top-level bindings of the recursive dictionaries (FEAT-0157).
+    pub(crate) loop_dicts: Vec<tast::Bind>,
+    /// The constraints of the closed recursive dictionaries and their
+    /// constants, shared by the later uses.
+    pub(crate) loop_closed: Vec<(Pred, tast::Expr)>,
+    /// The constraints whose head normal form is being computed through
+    /// instances: one met again needs nothing more (FEAT-0157).
+    pub(crate) hnf_stack: Vec<Pred>,
+    /// While a superclass of an instance declaration is solved, the size
+    /// of the instance head: a given's superclass serves it only from a
+    /// smaller constraint (GHC's rule, FEAT-0157). Taken by the next
+    /// `solve`.
+    pub(crate) sc_limit: Option<usize>,
+    /// The given whose superclass that rule kept from serving.
+    pub(crate) sc_blocked: Option<Pred>,
     /// Whether E0627 has been reported (once per program).
     pub(crate) depth_reported: bool,
     /// The constraint whose solving applied the first instance of the
@@ -447,6 +466,12 @@ impl Tc {
             solving_depth: None,
             has_fundeps: false,
             instance_depth: 0,
+            loop_frames: Vec::new(),
+            loop_dicts: Vec::new(),
+            loop_closed: Vec::new(),
+            hnf_stack: Vec::new(),
+            sc_limit: None,
+            sc_blocked: None,
             depth_reported: false,
             depth_root: None,
             solving_span: None,

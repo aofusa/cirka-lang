@@ -1,0 +1,7 @@
+error[E0608]: no instance for `Show (Box a)` arising from the superclasses of an instance declaration
+  --> tests/achc/fail/compile/superclass_not_smaller.hs:16:1
+   |
+16 | instance Named (Box a) => Pretty (Box a) where
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: it is a superclass of `Named (Box a)` in the instance context, which is not smaller than the instance head: a superclass is taken from the context only through smaller constraints (a recursive dictionary could loop)
+   = help: declare the superclass instance as well

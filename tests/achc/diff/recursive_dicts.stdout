@@ -1,0 +1,8 @@
+(True,False)
+In (ConsF 'a' (In NilF))
+In (ConsF 1 (In (ConsF 2 (In NilF))))
+In (ConsF True (In (ConsF False (In NilF))))
+(True,False)
+True
+(True,10000,16900)
+(Fine,Fine,Turn,Turn)
