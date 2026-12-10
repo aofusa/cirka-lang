@@ -2566,6 +2566,30 @@ impl Simp<'_> {
                     .collect();
                 Expr::Case(s2, b2, res, alts2)
             }
+            // case (case s2 of .. -> I# a | .. -> y) as b of alts  ⇒
+            // let! u = (case s2 of .. -> a | .. -> case y of I# v -> v) in
+            // case I# u as b of alts  for a box type, when the alternatives
+            // are too large to copy into each return: the strict binding of
+            // such a case (`let_strict`, FEAT-0079) in the form an inlined
+            // function returning a box leaves (`mod`, whose returns are a
+            // new box and its argument unchanged, BUG-0063). The returns no
+            // longer box their results, and the copy of nothing reduces.
+            sc @ Expr::Case(..)
+                if b.mult == Mult::Many
+                    && crate::ww::box_of(self.p, &b.ty)
+                        .is_some_and(|(kc, _)| box_tails(&sc, &kc) == Some(true)) =>
+            {
+                let (kc, ft) = crate::ww::box_of(self.p, &b.ty).unwrap();
+                self.hit();
+                self.st.floated += 1;
+                let r = self.unbox_tails(sc, &kc, &ft, &b.ty);
+                let u = Binder::new(Id::new("u", self.next), Mult::Many, ft);
+                self.next += 1;
+                self.bind(&u);
+                let con = Expr::Con(kc, Vec::new(), vec![Expr::Var(u.id.clone())]);
+                let rest = self.known_con(con, b, res, alts);
+                Expr::LetStrict(u, Box::new(r), Box::new(rest))
+            }
             Expr::Lit(Lit::Int(n)) => {
                 let pick = alts
                     .iter()
@@ -2749,7 +2773,34 @@ impl Simp<'_> {
                 }
                 Alt { con: a.con, rhs }
             })
-            .collect();
+            .collect::<Vec<_>>();
+        // Alternatives that are all the same expression, using neither the
+        // case binder nor fields, on an unboxed atom (evaluated, so the
+        // case has no effect of its own): the case only chooses between
+        // equal results. `mod` by a positive constant leaves `case (r > 0)
+        // of 0 -> r; _ -> r` (its other test folded), which hid that the
+        // result is the box `r` of a known constructor: case-of-case then
+        // copied the rest only when it was small, and the box was built
+        // in every iteration of a loop printing on some of them (BUG-0063).
+        if alts.len() > 1
+            && b.ty.is_unboxed()
+            && matches!(s, Expr::Var(_) | Expr::Lit(_))
+            && !self.uses_linear(&s)
+            && alts.iter().all(|a| match &a.con {
+                AltCon::Con(_, fs) => fs.is_empty(),
+                _ => true,
+            })
+            && alts[1..].iter().all(|a| a.rhs == alts[0].rhs)
+            && !free_vars(&alts[0].rhs).contains(&b.id.id)
+        {
+            self.hit();
+            self.st.known_case += 1;
+            return alts
+                .into_iter()
+                .next()
+                .map(|a| a.rhs)
+                .unwrap_or(Expr::Lit(Lit::Unit));
+        }
         Expr::Case(Box::new(s), b, res, alts)
     }
 
@@ -2820,11 +2871,6 @@ impl Simp<'_> {
     }
 }
 
-/// The returns of `e` are box constructors `kc`, variables or divergence:
-/// `Some(true)` when at least one builds the box, `None` when another
-/// expression is returned.
-/// Whether `e` ends in one constructor application (after lets), so a
-/// strict binding of it becomes a known constructor once floated in.
 /// The size the copies of the outer alternatives `alts` add beyond one
 /// each when case-of-case pushes them into the inner alternatives `alts2`,
 /// whose returns are constructors (under lets), literals or panics: each
@@ -2862,6 +2908,8 @@ fn known_copies(alts: &[Alt], alts2: &[Alt]) -> usize {
         .sum()
 }
 
+/// Whether `e` ends in one constructor application (after lets), so a
+/// strict binding of it becomes a known constructor once floated in.
 fn single_con_tail(e: &Expr) -> bool {
     match e {
         Expr::Con(..) => true,
@@ -2894,6 +2942,9 @@ fn known_tails(e: &Expr, out: &mut Vec<String>) -> bool {
     }
 }
 
+/// The returns of `e` are box constructors `kc`, variables or divergence:
+/// `Some(true)` when at least one builds the box, `None` when another
+/// expression is returned.
 fn box_tails(e: &Expr, kc: &str) -> Option<bool> {
     match e {
         Expr::Con(c, _, a) => (c == kc && a.len() == 1).then_some(true),

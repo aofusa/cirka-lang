@@ -1158,6 +1158,60 @@ fn opt_case_of_case_uses_variables_bound_to_constructors() {
 }
 
 #[test]
+fn opt_drops_a_case_of_equal_alternatives() {
+    // A case on an evaluated unboxed value whose alternatives are all the
+    // same expression only chooses between equal results (BUG-0063): it
+    // and the comparison it tests go.
+    let src = "(extern arg () Int#)
+ (def main Int#
+   (let! (k Int# (extern arg))
+     (let! (c Int# (prim gt k 0))
+       (case c (c1 Int#) Int#
+         (0 (prim mul k 3))
+         (_ (prim mul k 3))))))";
+    let (m, _) = opt_main(src);
+    assert!(!m.contains("(case"), "{m}");
+    assert!(!m.contains("prim gt"), "{m}");
+    // The case binder in the alternatives keeps the case.
+    let src = "(extern arg () Int#)
+ (def main Int#
+   (let! (k Int# (extern arg))
+     (case k (c1 Int#) Int#
+       (0 (prim mul c1 3))
+       (_ (prim mul c1 3)))))";
+    let (m, _) = opt_main(src);
+    assert!(m.contains("(case"), "{m}");
+}
+
+#[test]
+fn opt_unboxes_the_returns_of_a_case_with_large_branches() {
+    // `x mod 25000` inlined before a large rest (a loop printing on some
+    // iterations, BUG-0063): its inner test `r > 0` chooses between equal
+    // results (its other test folded) and goes, so the returns are the
+    // existing box `r` and a new one. The rest is too large to copy into
+    // each; the returns give the field instead: no box is built.
+    let mut big = String::from("u");
+    for i in 0..30 {
+        big = format!("(prim add (prim mul u {i}) {big})");
+    }
+    let src = format!(
+        "{STRICT_INT}(extern arg () Int#)
+ (def main Int#
+   (let! (k Int# (extern arg))
+     (let ((r Int (con I# () k)))
+       (let! (c Int# (prim lt k 0))
+         (case (case c (c1 Int#) Int
+                 (0 (let! (c2 Int# (prim gt k 0))
+                      (case c2 (c3 Int#) Int (0 r) (_ r))))
+                 (_ (con I# () (prim add k 7))))
+               (s Int) Int#
+           ((I# u) {big}))))))"
+    );
+    let (m, _) = opt_main(&src);
+    assert!(!m.contains("con I#"), "{m}");
+}
+
+#[test]
 fn opt_keeps_a_strict_let_used_by_a_branch() {
     // The value of `s` is also passed on, so the binding stays.
     let p = optimized(&STRICT_BOOL.replace("TAIL", "(pick s k)"));
