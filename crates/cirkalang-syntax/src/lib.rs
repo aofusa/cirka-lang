@@ -32,6 +32,11 @@ pub enum Syntax {
 impl Syntax {
     pub const ALL: [Syntax; 2] = [Syntax::Legacy, Syntax::V2];
 
+    /// The syntax of a program that does not choose one (`--syntax=`, the
+    /// `syntax` key of `cirka.toml`): legacy until v0.1.0 makes the v2
+    /// syntax the default (Phase 1-2 of 12-cirkalang.md §9.1).
+    pub const DEFAULT: Syntax = Syntax::Legacy;
+
     /// The name used by `--syntax=` and `cirka.toml`.
     pub fn name(self) -> &'static str {
         match self {
@@ -42,6 +47,12 @@ impl Syntax {
 
     pub fn from_name(s: &str) -> Option<Syntax> {
         Syntax::ALL.into_iter().find(|x| x.name() == s)
+    }
+}
+
+impl Default for Syntax {
+    fn default() -> Syntax {
+        Syntax::DEFAULT
     }
 }
 

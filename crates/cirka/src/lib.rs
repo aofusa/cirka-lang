@@ -19,11 +19,6 @@ use std::path::{Path, PathBuf};
 /// The version of the language implemented (`edition` in `cirka.toml`).
 pub const EDITION: &str = "0.0.7";
 
-/// The syntax of the programs that do not choose one (`--syntax=`,
-/// `syntax` in `cirka.toml`): the legacy syntax of v0.0.7 until Phase 1-4
-/// of 12-cirkalang.md §9.1 makes the v2 syntax the default (FEAT-0304).
-pub const DEFAULT_SYNTAX: Syntax = Syntax::Legacy;
-
 /// Frontend stages accepted by `--dump=`.
 pub const DUMPS: &[&str] = &["rn", "tt"];
 
@@ -88,7 +83,7 @@ pub fn compile(
     name: &str,
 ) -> Result<Compiled, Vec<Diagnostic>> {
     let flags = frontend_flags(opts).map_err(|d| vec![d])?;
-    let ropts = resolve_options(opts, flags.syntax.unwrap_or(DEFAULT_SYNTAX));
+    let ropts = resolve_options(opts, flags.syntax.unwrap_or_default());
     let rp = timed(opts, "parse and resolve", || {
         cirkalang_resolve::resolve_file(sm, main_file, roots, &ropts)
     })?;
@@ -161,10 +156,11 @@ pub fn compile_package(
 ) -> Result<Compiled, Vec<Diagnostic>> {
     let flags = frontend_flags(opts).map_err(|d| vec![d])?;
     let w = package::Workspace::load(path).map_err(|e| vec![e])?;
-    // The syntax a package declares wins over `--syntax=` (FEAT-0304).
-    let syntax = w.root.syntax.or(flags.syntax).unwrap_or(DEFAULT_SYNTAX);
+    // `--syntax=` overrides the syntax of this package, not that of its
+    // dependencies (FEAT-0304).
+    let syntax = w.root_syntax(flags.syntax);
     let ropts = resolve_options(opts, syntax);
-    let mut loader = w.loader(lib_roots(), flags.syntax);
+    let mut loader = w.loader(lib_roots(), syntax);
     let main = w.root.main_file();
     if !main.exists() && opts.tests == SourceTests::Strip {
         return Err(vec![
@@ -214,8 +210,10 @@ struct Flags {
     /// (`--extern-items=used`, the default: only those it uses).
     every_extern_item: bool,
     /// `--syntax=legacy|v2` (FEAT-0304): the surface syntax of the
-    /// program's modules (default: [`DEFAULT_SYNTAX`], or what `cirka.toml`
-    /// declares). The libraries keep theirs.
+    /// program's own modules: those of the file's directory, or of the
+    /// package being built, whatever its `cirka.toml` declares. Default:
+    /// that declaration, else [`Syntax::DEFAULT`]. The dependencies and the
+    /// libraries keep theirs.
     syntax: Option<Syntax>,
 }
 
@@ -425,7 +423,13 @@ mod tests {
             "{:?}",
             e.help
         );
-        assert_eq!(DEFAULT_SYNTAX, Syntax::Legacy);
+        // One default, for the flag, the packages and the resolver.
+        assert_eq!(Syntax::DEFAULT, Syntax::Legacy);
+        assert_eq!(Syntax::default(), Syntax::DEFAULT);
+        assert_eq!(
+            cirkalang_resolve::Options::default().syntax,
+            Syntax::DEFAULT
+        );
     }
 
     const V2_MAIN: &str = r#"module Main;

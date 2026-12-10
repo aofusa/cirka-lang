@@ -371,12 +371,12 @@ get t = case t of
 struct LibLoader(MemLoader);
 
 impl Loader for LibLoader {
-    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<(FileId, String)> {
-        self.0.load(sm, path)
-    }
-
-    fn syntax(&self, path: &[String]) -> Option<Syntax> {
-        (path == ["Prelude"]).then_some(LIBRARY_SYNTAX)
+    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<Source> {
+        let src = self.0.load(sm, path)?;
+        Some(Source {
+            syntax: (path == ["Prelude"]).then_some(LIBRARY_SYNTAX),
+            ..src
+        })
     }
 }
 
@@ -440,17 +440,35 @@ fn fs_loader_reads_libraries_in_their_syntax() {
     ] {
         std::fs::write(p, text).unwrap();
     }
-    let loader = FsLoader {
-        roots: vec![own, lib],
+    let mut loader = FsLoader {
+        roots: vec![own.clone(), lib],
         own_roots: 1,
     };
-    let path = |s: &str| -> Vec<String> { s.split('.').map(String::from).collect() };
+    let mut sm = SourceMap::new();
+    let mut load = |s: &str| -> Option<(String, Option<Syntax>)> {
+        let path: Vec<String> = s.split('.').map(String::from).collect();
+        loader
+            .load(&mut sm, &path)
+            .map(|src| (src.text, src.syntax))
+    };
     // The program's modules take the syntax of the program (`None`), also
     // when a library has a module of the same name; the libraries keep
     // theirs.
-    assert_eq!(loader.syntax(&path("A.B")), None);
-    assert_eq!(loader.syntax(&path("Own")), None);
-    assert_eq!(loader.syntax(&path("Prelude")), Some(LIBRARY_SYNTAX));
-    assert_eq!(loader.syntax(&path("Missing")), None);
+    let v2 = Some(("fn f() -> Int { 1 }".to_string(), None));
+    assert_eq!(load("A.B"), v2);
+    assert_eq!(load("Own"), v2);
+    assert_eq!(
+        load("Prelude"),
+        Some(("f : Int\nf = 1\n".to_string(), Some(LIBRARY_SYNTAX)))
+    );
+    assert_eq!(load("Missing"), None);
+    // A file of the program that cannot be read (not UTF-8) is skipped,
+    // and its syntax with it: the library's module is read in the syntax
+    // of the libraries, not in that of the program.
+    std::fs::write(own.join("Own.cirka"), b"\xff\xfe").unwrap();
+    assert_eq!(
+        load("Own"),
+        Some(("f : Int\nf = 1\n".to_string(), Some(LIBRARY_SYNTAX)))
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

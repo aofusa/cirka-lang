@@ -20,9 +20,9 @@
 //! used above is accepted (sections, `key = "string"`,
 //! `key = { path = "string" }`, comments).
 
-use crate::{DEFAULT_SYNTAX, EDITION};
-use cirka_diagnostics::{Diagnostic, FileId, SourceMap};
-use cirkalang_resolve::{LIBRARY_SYNTAX, Loader, Syntax};
+use crate::EDITION;
+use cirka_diagnostics::{Diagnostic, SourceMap};
+use cirkalang_resolve::{LIBRARY_SYNTAX, Loader, Source, Syntax};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -38,8 +38,9 @@ pub struct Package {
     pub root: PathBuf,
     pub name: String,
     pub edition: String,
-    /// The syntax of its sources, if it declares one (otherwise that of
-    /// `--syntax=`, else [`DEFAULT_SYNTAX`]).
+    /// The syntax of its sources, if it declares one (otherwise
+    /// [`Syntax::DEFAULT`]). `--syntax=` overrides it for the package being
+    /// built, not for its dependencies ([`Workspace::root_syntax`]).
     pub syntax: Option<Syntax>,
     pub dependencies: Vec<Dependency>,
 }
@@ -300,13 +301,22 @@ impl Workspace {
         self.members.get_key_value(first).map(|(k, _)| k.as_str())
     }
 
+    /// The syntax of the modules of the root package: `flag`
+    /// (`--syntax=`) overrides the `syntax` its `cirka.toml` declares, as
+    /// `--ownership=` overrides `achc.toml`. The dependencies keep theirs
+    /// (FEAT-0304).
+    pub fn root_syntax(&self, flag: Option<Syntax>) -> Syntax {
+        flag.or(self.root.syntax).unwrap_or_default()
+    }
+
     /// The loader of the modules of the workspace and of the libraries
-    /// `libs`; `syntax` is that of `--syntax=`.
-    pub fn loader(&self, libs: Vec<PathBuf>, syntax: Option<Syntax>) -> PackageLoader<'_> {
+    /// `libs`; `root_syntax` is that of the root package
+    /// ([`Self::root_syntax`]).
+    pub fn loader(&self, libs: Vec<PathBuf>, root_syntax: Syntax) -> PackageLoader<'_> {
         PackageLoader {
             w: self,
             libs,
-            syntax,
+            root_syntax,
         }
     }
 }
@@ -315,12 +325,14 @@ fn canonical(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
 }
 
-/// Finds the modules of a package and of the packages it depends on.
+/// Finds the modules of a package and of the packages it depends on, each
+/// in the syntax of its package; those of the libraries in
+/// [`LIBRARY_SYNTAX`].
 pub struct PackageLoader<'w> {
     w: &'w Workspace,
     libs: Vec<PathBuf>,
-    /// `--syntax=`: the syntax of the packages that do not declare one.
-    syntax: Option<Syntax>,
+    /// The syntax of the root package's modules.
+    root_syntax: Syntax,
 }
 
 impl PackageLoader<'_> {
@@ -336,43 +348,31 @@ impl PackageLoader<'_> {
         p
     }
 
-    fn read(sm: &mut SourceMap, root: &Path, path: &[String]) -> Option<(FileId, String)> {
+    /// Module `path` under `root`, in `syntax`.
+    fn read(sm: &mut SourceMap, root: &Path, path: &[String], syntax: Syntax) -> Option<Source> {
         let p = Self::file(root, path);
         let text = std::fs::read_to_string(&p).ok()?;
-        let id = sm.add(p.display().to_string(), text.clone());
-        Some((id, text))
-    }
-
-    /// The syntax of the modules of package `p`.
-    fn package_syntax(&self, p: &Package) -> Syntax {
-        p.syntax.or(self.syntax).unwrap_or(DEFAULT_SYNTAX)
+        let file = sm.add(p.display().to_string(), text.clone());
+        Some(Source {
+            file,
+            text,
+            syntax: Some(syntax),
+        })
     }
 }
 
 impl Loader for PackageLoader<'_> {
-    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<(FileId, String)> {
+    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<Source> {
         if let Some(m) = path.first().and_then(|f| self.w.members.get(f)) {
-            return Self::read(sm, &m.package.src_dir(), path);
+            let syntax = m.package.syntax.unwrap_or_default();
+            return Self::read(sm, &m.package.src_dir(), path, syntax);
         }
-        if let Some(found) = Self::read(sm, &self.w.root.src_dir(), path) {
+        if let Some(found) = Self::read(sm, &self.w.root.src_dir(), path, self.root_syntax) {
             return Some(found);
-        }
-        self.libs.iter().find_map(|r| Self::read(sm, r, path))
-    }
-
-    /// Where [`Self::load`] finds module `path`: a package (in its
-    /// syntax) or a library (in [`LIBRARY_SYNTAX`]).
-    fn syntax(&self, path: &[String]) -> Option<Syntax> {
-        if let Some(m) = path.first().and_then(|f| self.w.members.get(f)) {
-            return Some(self.package_syntax(&m.package));
-        }
-        if Self::file(&self.w.root.src_dir(), path).is_file() {
-            return Some(self.package_syntax(&self.w.root));
         }
         self.libs
             .iter()
-            .any(|r| Self::file(r, path).is_file())
-            .then_some(LIBRARY_SYNTAX)
+            .find_map(|r| Self::read(sm, r, path, LIBRARY_SYNTAX))
     }
 
     fn forbidden(&self, path: &[String], importer: &str) -> Option<String> {
@@ -524,17 +524,26 @@ mod tests {
         write("old/src/Old.cirka", "");
         write("lib/Prelude.cirka", "");
         let w = Workspace::load(&dir.join("app")).unwrap();
-        let path = |s: &str| -> Vec<String> { s.split('.').map(String::from).collect() };
-        let l = w.loader(vec![dir.join("lib")], None);
-        assert_eq!(l.syntax(&path("Main")), Some(Syntax::V2));
-        assert_eq!(l.syntax(&path("Util.A")), Some(DEFAULT_SYNTAX));
-        assert_eq!(l.syntax(&path("Old")), Some(Syntax::Legacy));
-        assert_eq!(l.syntax(&path("Prelude")), Some(LIBRARY_SYNTAX));
-        assert_eq!(l.syntax(&path("Missing")), None);
-        // `--syntax=` is the syntax of the packages that declare none.
-        let l = w.loader(vec![dir.join("lib")], Some(Syntax::V2));
-        assert_eq!(l.syntax(&path("Util.A")), Some(Syntax::V2));
-        assert_eq!(l.syntax(&path("Old")), Some(Syntax::Legacy));
+        let syntax_of = |flag: Option<Syntax>, module: &str| -> Option<Syntax> {
+            let path: Vec<String> = module.split('.').map(String::from).collect();
+            let mut l = w.loader(vec![dir.join("lib")], w.root_syntax(flag));
+            l.load(&mut SourceMap::new(), &path).map(|s| s.syntax)?
+        };
+        assert_eq!(w.root_syntax(None), Syntax::V2);
+        assert_eq!(syntax_of(None, "Main"), Some(Syntax::V2));
+        assert_eq!(syntax_of(None, "Util.A"), Some(Syntax::DEFAULT));
+        assert_eq!(syntax_of(None, "Old"), Some(Syntax::Legacy));
+        assert_eq!(syntax_of(None, "Prelude"), Some(LIBRARY_SYNTAX));
+        assert_eq!(syntax_of(None, "Missing"), None);
+        // `--syntax=` overrides the syntax of the root package, and only
+        // its: the dependencies keep theirs, or the default.
+        for flag in Syntax::ALL {
+            assert_eq!(w.root_syntax(Some(flag)), flag);
+            assert_eq!(syntax_of(Some(flag), "Main"), Some(flag));
+            assert_eq!(syntax_of(Some(flag), "Util.A"), Some(Syntax::DEFAULT));
+            assert_eq!(syntax_of(Some(flag), "Old"), Some(Syntax::Legacy));
+            assert_eq!(syntax_of(Some(flag), "Prelude"), Some(LIBRARY_SYNTAX));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

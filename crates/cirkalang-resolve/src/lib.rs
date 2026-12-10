@@ -16,10 +16,22 @@ use rast::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+/// The source of a module, found by a [`Loader`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub file: FileId,
+    pub text: String,
+    /// Its surface syntax, when the loader knows it: the libraries keep
+    /// theirs whatever the program uses. `None`: the syntax of the program
+    /// ([`Options::syntax`]).
+    pub syntax: Option<Syntax>,
+}
+
 /// Finds module sources.
 pub trait Loader {
-    /// Loads module `path` (e.g. `["Core", "List"]`), adding it to `sm`.
-    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<(FileId, String)>;
+    /// Loads module `path` (e.g. `["Core", "List"]`), adding it to `sm`:
+    /// its text and syntax come from the same file.
+    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<Source>;
 
     /// Why module `importer` may not import `path`, if it may not (a
     /// package that does not depend on the owner of `path`).
@@ -29,13 +41,6 @@ pub trait Loader {
 
     /// Why module `path` was not found, if something is known about it.
     fn not_found_hint(&self, _path: &[String]) -> Option<String> {
-        None
-    }
-
-    /// The surface syntax of module `path` (just loaded), when the loader
-    /// knows it: the libraries keep theirs whatever the program uses.
-    /// `None`: the syntax of the program ([`Options::syntax`]).
-    fn syntax(&self, _path: &[String]) -> Option<Syntax> {
         None
     }
 }
@@ -68,23 +73,19 @@ impl FsLoader {
 }
 
 impl Loader for FsLoader {
-    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<(FileId, String)> {
-        for r in &self.roots {
+    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<Source> {
+        for (i, r) in self.roots.iter().enumerate() {
             let p = Self::file(r, path);
             if let Ok(text) = std::fs::read_to_string(&p) {
-                let id = sm.add(p.display().to_string(), text.clone());
-                return Some((id, text));
+                let file = sm.add(p.display().to_string(), text.clone());
+                return Some(Source {
+                    file,
+                    text,
+                    syntax: (i >= self.own_roots).then_some(LIBRARY_SYNTAX),
+                });
             }
         }
         None
-    }
-
-    fn syntax(&self, path: &[String]) -> Option<Syntax> {
-        let i = self
-            .roots
-            .iter()
-            .position(|r| Self::file(r, path).is_file())?;
-        (i >= self.own_roots).then_some(LIBRARY_SYNTAX)
     }
 }
 
@@ -92,11 +93,15 @@ impl Loader for FsLoader {
 pub struct MemLoader(pub HashMap<String, String>);
 
 impl Loader for MemLoader {
-    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<(FileId, String)> {
+    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<Source> {
         let name = path.join(".");
         let text = self.0.get(&name)?.clone();
-        let id = sm.add(format!("{}.cirka", path.join("/")), text.clone());
-        Some((id, text))
+        let file = sm.add(format!("{}.cirka", path.join("/")), text.clone());
+        Some(Source {
+            file,
+            text,
+            syntax: None,
+        })
     }
 }
 
@@ -127,7 +132,7 @@ impl Default for Options {
         Options {
             prelude: true,
             tests: TestMode::Strip,
-            syntax: Syntax::Legacy,
+            syntax: Syntax::DEFAULT,
         }
     }
 }
@@ -404,11 +409,11 @@ impl State {
                 continue;
             }
             match loader.load(sm, &path) {
-                Some((fid, text)) => {
-                    let syntax = loader.syntax(&path).unwrap_or(self.syntax);
-                    let (sub, errs) = cirkalang_syntax::parse_with(syntax, fid, &text);
+                Some(src) => {
+                    let syntax = src.syntax.unwrap_or(self.syntax);
+                    let (sub, errs) = cirkalang_syntax::parse_with(syntax, src.file, &src.text);
                     self.errs.extend(errs);
-                    self.add_module(sm, loader, imp.clone(), fid, sub, prelude, Some(*sp));
+                    self.add_module(sm, loader, imp.clone(), src.file, sub, prelude, Some(*sp));
                 }
                 None => {
                     let mut d = Diagnostic::error(format!("module `{imp}` not found"))
