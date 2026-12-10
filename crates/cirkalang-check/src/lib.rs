@@ -64,14 +64,20 @@ impl Contracts {
     }
 }
 
+/// Where a refinement mark `primRefine {a} p site e` is: its site, after
+/// the sites of the marks whose predicates it is in, outermost first (a
+/// mark in a predicate, made where the predicate is written, is in every
+/// use of the predicate).
+pub type Place = Vec<usize>;
+
 /// The result of the checks.
 #[derive(Debug, Default)]
 pub struct Checked {
     /// Errors and warnings.
     pub diags: Vec<Diagnostic>,
-    /// Refinement sites that were not proved (`--contracts=check`), with the
-    /// message to panic with when they fail at run time.
-    pub unproved: Vec<(usize, String)>,
+    /// The refinement marks that were not proved (`--contracts=check`), by
+    /// place, with the message to panic with when they fail at run time.
+    pub unproved: Vec<(Place, String)>,
 }
 
 /// Checks totality and refinements (`--contracts=verify`). Returns
@@ -81,10 +87,10 @@ pub fn check(rp: &rast::Program, prog: &Program, cache: Option<PathBuf>) -> Vec<
     check_with(rp, prog, cache, Contracts::Verify, &HashSet::new()).diags
 }
 
-/// Replaces the refinement marks of `sites` by run-time checks:
-/// `primRefine {a} p site e` becomes `checkContract {a} p msg e`
+/// Replaces the refinement marks at the places of `sites` by run-time
+/// checks: `primRefine {a} p site e` becomes `checkContract {a} p msg e`
 /// (`--contracts=check`).
-pub fn insert_checks(prog: &mut Program, sites: &[(usize, String)]) {
+pub fn insert_checks(prog: &mut Program, sites: &[(Place, String)]) {
     let (Some(refine), Some(bool_ty), Some(t), Some(f), Some(chk)) = (
         prog.builtins.refine,
         prog.builtins.bool_,
@@ -97,7 +103,7 @@ pub fn insert_checks(prog: &mut Program, sites: &[(usize, String)]) {
     ) else {
         return;
     };
-    let msgs: HashMap<usize, String> = sites.iter().cloned().collect();
+    let msgs: HashMap<Place, String> = sites.iter().cloned().collect();
     for i in 0..prog.globals.len() {
         if let Global::Def { body: Some(b), .. } = &prog.globals[i] {
             let b2 = refine::insert(prog, b, refine, chk, bool_ty, [t, f], &msgs);
@@ -380,7 +386,7 @@ impl Totality_<'_> {
         mode: Contracts,
         skip: &dyn Fn(GName) -> bool,
         diags: &mut Vec<Diagnostic>,
-        unproved: &mut Vec<(usize, String)>,
+        unproved: &mut Vec<(Place, String)>,
     ) {
         let Some(refine) = self.prog.builtins.refine else {
             return;

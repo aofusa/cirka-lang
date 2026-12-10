@@ -61,6 +61,11 @@ pub struct SelfCall {
 #[derive(Clone, Debug)]
 pub struct Obligation {
     pub site: usize,
+    /// The sites of the marks whose predicates this mark is in, outermost
+    /// first (a precondition or a refinement that the predicate of another
+    /// uses): it is checked at run time only where the predicate is
+    /// (`refine::check`).
+    pub path: Vec<usize>,
     pub pred: Val,
     pub val: Val,
     pub conds: Vec<Cond>,
@@ -240,6 +245,9 @@ pub struct Walker<'a> {
     inlining: Vec<GName>,
     /// What the binders in scope tell.
     assumed: Vec<Assume>,
+    /// The sites of the marks whose predicates are walked, outermost
+    /// first ([`Obligation::path`]).
+    pred_of: Vec<usize>,
     pub facts: Facts,
 }
 
@@ -265,6 +273,7 @@ impl<'a> Walker<'a> {
             conds: Vec::new(),
             inlining: Vec::new(),
             assumed: Vec::new(),
+            pred_of: Vec::new(),
             facts: Facts::default(),
         }
     }
@@ -516,21 +525,38 @@ impl<'a> Walker<'a> {
 
     /// `g args`.
     fn app_global(&mut self, g: GName, args: &[&Term]) {
-        // A value checked against a refinement type.
+        // A value checked against a refinement type: `primRefine {a} p
+        // site v`. Its predicate `p` is walked under its site: the marks in
+        // it are checked at run time only with it.
         if Some(g) == self.prog.builtins.refine
-            && args.len() == 4
-            && self.inlining.is_empty()
+            && args.len() >= 4
             && let Term::Lit(Lit::Int(site)) = args[2]
         {
-            let ob = Obligation {
-                site: *site as usize,
-                pred: self.eval(args[1]),
-                val: self.eval(args[3]),
-                conds: self.conds.clone(),
-                assumed: self.assumed.clone(),
-                erased_use: self.erased_at_runtime(args[1]),
-            };
-            self.facts.obligations.push(ob);
+            let site = *site as usize;
+            if args.len() == 4 && self.inlining.is_empty() {
+                let ob = Obligation {
+                    site,
+                    path: self.pred_of.clone(),
+                    pred: self.eval(args[1]),
+                    val: self.eval(args[3]),
+                    conds: self.conds.clone(),
+                    assumed: self.assumed.clone(),
+                    erased_use: self.erased_at_runtime(args[1]),
+                };
+                self.facts.obligations.push(ob);
+            }
+            for (k, a) in args.iter().enumerate() {
+                if k == 1 {
+                    self.pred_of.push(site);
+                    self.walk(a);
+                    self.pred_of.pop();
+                } else {
+                    self.walk(a);
+                }
+            }
+            let vals = args.iter().map(|a| self.eval(a)).collect();
+            self.call(g, vals);
+            return;
         }
         // A trait method of a known instance: call the method.
         if let Some(sel) = self.sels.get(&g).copied()

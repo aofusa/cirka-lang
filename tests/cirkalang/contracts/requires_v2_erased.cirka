@@ -3,7 +3,8 @@
 -- of the caller at run time cannot be checked then (E0501, FEAT-0305):
 -- the variable does not exist then. Choosing a branch by an erased value
 -- uses it (lowering runs the first branch of a match on an erased
--- value); taking it apart with one branch does not.
+-- value); taking it apart with one branch does not. A precondition that
+-- the precondition of another uses is checked where that one is.
 module Main;
 
 data Box -> Type {
@@ -35,6 +36,14 @@ fn pickBox(erased b : Box, x : Int) -> Int requires (match b { MkBox _ => x > 0;
 
 fn useBox(erased c : Box, a : Int) -> Int { pickBox c a }
 
+-- The precondition of `g`, which that of `f` uses, is checked with it,
+-- in `useF`: on the erased `i`.
+fn g(erased k : Int, x : Int) -> Int requires (k > 0) { x }
+
+fn f(erased m : Int, x : Int) -> Int requires (g m x > 0) { x }
+
+fn useF(erased i : Int, a : Int) -> Int { f i a }
+
 fn main() -> IO () {
-  printInt (use 1 2 + useIf True 3 + useNat (S Z) 7 + useLit 1 2 + useBox (MkBox 0) 1)
+  printInt (use 1 2 + useIf True 3 + useNat (S Z) 7 + useLit 1 2 + useBox (MkBox 0) 1 + useF 1 2)
 }

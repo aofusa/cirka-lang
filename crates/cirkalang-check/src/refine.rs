@@ -11,14 +11,14 @@
 //! that reaches it proves `p` the same way, and the function's body
 //! assumes it.
 
-use crate::Contracts;
 use crate::measure::{Tr, smt_names};
 use crate::walk::{Assume, Facts, Obligation};
+use crate::{Contracts, Place};
 use cirka_diagnostics::Diagnostic;
 use cirka_smt::{Expr, Outcome, Query, Solver};
 use cirkalang_elab::eval::Ev;
 use cirkalang_elab::tt::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// Does the term mark a value checked against a refinement?
@@ -117,7 +117,8 @@ impl Subject<'_> {
 
 /// Checks the obligations of one definition. With `--contracts=check`,
 /// those that are not proved (but not known to be false) are checked at
-/// run time instead: they are added to `unproved` with a warning.
+/// run time instead: they are added to `unproved` with a warning, each
+/// with the place of its mark ([`Place`]).
 pub fn check(
     ev: &Ev,
     solver: Option<&Solver>,
@@ -125,12 +126,34 @@ pub fn check(
     facts: &Facts,
     mode: Contracts,
     diags: &mut Vec<Diagnostic>,
-    unproved: &mut Vec<(usize, String)>,
+    unproved: &mut Vec<(Place, String)>,
 ) {
     let names = smt_names(facts);
+    // The places of the checks that run. A mark in the predicate of another
+    // (`requires (g m x > 0)`, where `g` has a precondition) is checked
+    // at run time only where that predicate is: its site, made where the
+    // predicate is written, is shared by every use of the predicate, so
+    // where it runs is decided by its place, not by its site. (Its
+    // obligation follows its parent's: the walk records the parent first.)
+    let mut running: HashSet<Place> = HashSet::new();
     for ob in &facts.obligations {
         let Some(site) = prog.refine_sites.get(ob.site) else {
             continue;
+        };
+        let place: Place = ob.path.iter().copied().chain([ob.site]).collect();
+        // The outermost mark: its check holds this one, in its definition.
+        let outer = ob
+            .path
+            .first()
+            .and_then(|s| prog.refine_sites.get(*s))
+            .unwrap_or(site);
+        // A check runs when its mark is in code that runs: not in a type,
+        // an erased argument or an erased `let` (dropped with its check,
+        // BUG-0075), or in the predicate of a check that runs.
+        let runs = if ob.path.is_empty() {
+            !site.erased
+        } else {
+            running.contains(&ob.path)
         };
         let subject = Subject {
             callee: site.callee.as_deref(),
@@ -144,6 +167,14 @@ pub fn check(
             continue;
         };
         let at = |d: Diagnostic| d.with_label(site.span, format!("in `{}`", site.def));
+        // Where the check of a mark in a predicate runs.
+        let held = |d: Diagnostic, what: &str| {
+            if ob.path.is_empty() || !runs {
+                d
+            } else {
+                d.with_secondary(outer.span, format!("{what} here, in `{}`", outer.def))
+            }
+        };
         // Undecided (W0503): checked at run time even with `verify`, so that
         // what relies on the refinement stays safe.
         let undecided = verdict == Verdict::Undecided;
@@ -152,35 +183,37 @@ pub fn check(
             continue;
         }
         // A run-time check is code, which cannot use an erased variable
-        // (spec-v0.0.4.md §4.3). An erased value (or application) is
-        // dropped with its check (BUG-0075).
-        if !site.erased
-            && let Some(x) = &ob.erased_use
-        {
+        // (spec-v0.0.4.md §4.3).
+        if runs && let Some(x) = &ob.erased_use {
             // Why it is not proved.
             let mut e = at(subject.not_at_run_time(x));
             for n in &d.notes {
                 e = e.with_note(n.clone());
             }
-            diags.push(e.with_help(
+            diags.push(held(e, "it would be checked").with_help(
                 "prove it (with a condition `if` or `requires`), or compute what it uses at run time: an erased variable does not exist then",
             ));
             continue;
         }
-        unproved.push((ob.site, subject.violated(&site.def)));
+        unproved.push((place.clone(), subject.violated(&outer.def)));
+        if runs {
+            running.insert(place);
+        }
         if undecided {
-            diags.push(at(d));
+            diags.push(held(at(d), "checked at run time"));
         } else {
-            diags.push(at(Diagnostic::warning(format!(
-                "checked at run time: {}",
-                d.message
-            ))
-            .with_code("W0507")));
+            diags.push(held(
+                at(
+                    Diagnostic::warning(format!("checked at run time: {}", d.message))
+                        .with_code("W0507"),
+                ),
+                "checked",
+            ));
         }
     }
 }
 
-/// Replaces `primRefine {a} p site e` for the given sites by
+/// Replaces the marks `primRefine {a} p site e` at the given places by
 /// `checkContract {a} p msg e`. A precondition is an erased argument,
 /// which lowering drops: the application `h … {m} …` that proves it is
 /// checked before it runs, as `let pre$ = checkContract {()} p msg () in
@@ -192,93 +225,142 @@ pub fn insert(
     chk: GName,
     bool_ty: GName,
     bool_cons: [GName; 2],
-    msgs: &HashMap<usize, String>,
+    msgs: &HashMap<Place, String>,
 ) -> Term {
-    let go = |t: &Term| insert(prog, t, refine, chk, bool_ty, bool_cons, msgs);
-    let app = |f: Term, x: Term, i: Icit| Term::App(Rc::new(f), Rc::new(x), i);
-    // `primRefine {a} p site e` whose site is checked: `checkContract {a}
-    // p msg e`, and the message.
-    let marked = |args: &[(&Term, Icit)]| -> Option<(Term, usize)> {
-        let [(ty, ti), (p, pi), (site, _), (e, ei)] = args else {
-            return None;
-        };
-        let Term::Lit(Lit::Int(k)) = site else {
-            return None;
-        };
-        let m = msgs.get(&(*k as usize))?;
-        let h = app(Term::Global(chk), (*ty).clone(), *ti);
-        let h = app(h, bind_scruts(prog, &go(p), bool_ty, bool_cons), *pi);
-        let h = app(h, Term::Lit(Lit::Str(Rc::from(m.as_str()))), Icit::Expl);
-        Some((app(h, go(e), *ei), *k as usize))
+    let ins = Insert {
+        prog,
+        refine,
+        chk,
+        bool_ty,
+        bool_cons,
+        msgs,
     };
-    // The marker of a precondition: an implicit argument whose site names
-    // a function.
-    let precondition = |args: &[(&Term, Icit)]| {
-        matches!(args, [_, _, (Term::Lit(Lit::Int(k)), _), _]
-            if prog.refine_sites.get(*k as usize).is_some_and(|s| s.callee.is_some()))
-    };
-    match t {
-        Term::App(..) => {
-            let (h, args) = spine(t);
-            let is_refine = |h: &Term| matches!(h, Term::Global(g) if *g == refine);
-            if is_refine(h)
-                && args.len() >= 4
-                && let Some((checked, _)) = marked(&args[..4])
-            {
-                let mut out = checked;
-                for (a, i) in &args[4..] {
-                    out = app(out, go(a), *i);
-                }
-                return out;
+    ins.go(t, &[])
+}
+
+/// What [`insert`] works with.
+struct Insert<'a> {
+    prog: &'a Program,
+    refine: GName,
+    chk: GName,
+    bool_ty: GName,
+    bool_cons: [GName; 2],
+    msgs: &'a HashMap<Place, String>,
+}
+
+fn app(f: Term, x: Term, i: Icit) -> Term {
+    Term::App(Rc::new(f), Rc::new(x), i)
+}
+
+impl Insert<'_> {
+    /// `t`, in the predicates of the marks at `path`.
+    fn go(&self, t: &Term, path: &[usize]) -> Term {
+        let go = |t: &Term| self.go(t, path);
+        match t {
+            Term::App(..) => self.app(t, path),
+            Term::Lam(x, m, i, ty, b) => Term::Lam(x.clone(), *m, *i, ty.clone(), Rc::new(go(b))),
+            Term::Let(x, m, ty, v, b) => {
+                Term::Let(x.clone(), *m, ty.clone(), Rc::new(go(v)), Rc::new(go(b)))
             }
-            // The preconditions among the arguments, checked before.
-            let mut checks = Vec::new();
-            let mut out = go(h);
-            for (a, i) in args {
-                let (ah, aargs) = spine(a);
-                let pre = if is_refine(ah) && precondition(&aargs) {
-                    marked(&aargs)
-                } else {
-                    None
-                };
-                match pre {
-                    Some((checked, _)) => {
-                        checks.push((aargs[0].0.clone(), checked));
-                        out = app(out, go(aargs[3].0), i);
+            Term::Case(c) => {
+                let mut c2 = c.as_ref().clone();
+                c2.scrut = go(&c.scrut);
+                for a in &mut c2.alts {
+                    match a {
+                        Alt::Con { body, .. } | Alt::Lit { body, .. } => *body = go(body),
                     }
-                    None => out = app(out, go(a), i),
                 }
+                c2.default = c.default.as_ref().map(go);
+                Term::Case(Rc::new(c2))
             }
-            let n = checks.len() as u32;
-            let mut body = shift(&out, 0, n);
-            for (k, (ty, c)) in checks.into_iter().enumerate().rev() {
-                let k = k as u32;
-                body = Term::Let(
-                    Name::from("pre$"),
-                    Mult::Many,
-                    Rc::new(shift(&ty, 0, k)),
-                    Rc::new(shift(&c, 0, k)),
-                    Rc::new(body),
-                );
+            _ => t.clone(),
+        }
+    }
+
+    /// The site of the mark `primRefine {a} p site e …` with head `h`.
+    fn site(&self, h: &Term, args: &[(&Term, Icit)]) -> Option<usize> {
+        match (h, args) {
+            (Term::Global(g), [_, _, (Term::Lit(Lit::Int(k)), _), _, ..]) if *g == self.refine => {
+                Some(*k as usize)
             }
-            body
+            _ => None,
         }
-        Term::Lam(x, m, i, ty, b) => Term::Lam(x.clone(), *m, *i, ty.clone(), Rc::new(go(b))),
-        Term::Let(x, m, ty, v, b) => {
-            Term::Let(x.clone(), *m, ty.clone(), Rc::new(go(v)), Rc::new(go(b)))
+    }
+
+    /// The mark with arguments `args` (the first four) and site `k`, at
+    /// `path`, when it is checked: `checkContract {a} p msg e`.
+    fn checked(&self, args: &[(&Term, Icit)], k: usize, path: &[usize]) -> Option<Term> {
+        let place: Place = path.iter().copied().chain([k]).collect();
+        let m = self.msgs.get(&place)?;
+        let [(ty, ti), (p, pi), _, (e, ei), ..] = args else {
+            return None;
+        };
+        let p = bind_scruts(self.prog, &self.go(p, &place), self.bool_ty, self.bool_cons);
+        let h = app(Term::Global(self.chk), (*ty).clone(), *ti);
+        let h = app(h, p, *pi);
+        let h = app(h, Term::Lit(Lit::Str(Rc::from(m.as_str()))), Icit::Expl);
+        Some(app(h, self.go(e, path), *ei))
+    }
+
+    fn app(&self, t: &Term, path: &[usize]) -> Term {
+        let (h, args) = spine(t);
+        let site = self.site(h, &args);
+        if let Some(k) = site
+            && let Some(checked) = self.checked(&args, k, path)
+        {
+            let mut out = checked;
+            for (a, i) in &args[4..] {
+                out = app(out, self.go(a, path), *i);
+            }
+            return out;
         }
-        Term::Case(c) => {
-            let mut c2 = c.as_ref().clone();
-            c2.scrut = go(&c.scrut);
-            for a in &mut c2.alts {
-                match a {
-                    Alt::Con { body, .. } | Alt::Lit { body, .. } => *body = go(body),
+        // The preconditions among the arguments (an implicit argument whose
+        // site is a precondition's), checked before.
+        let mut checks = Vec::new();
+        let mut out = self.go(h, path);
+        for (n, (a, i)) in args.iter().enumerate() {
+            let (ah, aargs) = spine(a);
+            let pre = match self.site(ah, &aargs) {
+                Some(k)
+                    if aargs.len() == 4
+                        && self
+                            .prog
+                            .refine_sites
+                            .get(k)
+                            .is_some_and(|s| s.callee.is_some()) =>
+                {
+                    self.checked(&aargs, k, path)
                 }
-            }
-            c2.default = c.default.as_ref().map(go);
-            Term::Case(Rc::new(c2))
+                _ => None,
+            };
+            let a = match (pre, site) {
+                (Some(checked), _) => {
+                    checks.push((aargs[0].0.clone(), checked));
+                    self.go(aargs[3].0, path)
+                }
+                // The predicate of a mark that is not checked here: the
+                // marks in it are at its place.
+                (None, Some(k)) if n == 1 => {
+                    let place: Place = path.iter().copied().chain([k]).collect();
+                    self.go(a, &place)
+                }
+                (None, _) => self.go(a, path),
+            };
+            out = app(out, a, *i);
         }
-        _ => t.clone(),
+        let n = checks.len() as u32;
+        let mut body = shift(&out, 0, n);
+        for (k, (ty, c)) in checks.into_iter().enumerate().rev() {
+            let k = k as u32;
+            body = Term::Let(
+                Name::from("pre$"),
+                Mult::Many,
+                Rc::new(shift(&ty, 0, k)),
+                Rc::new(shift(&c, 0, k)),
+                Rc::new(body),
+            );
+        }
+        body
     }
 }
 

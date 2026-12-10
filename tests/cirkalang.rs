@@ -722,6 +722,9 @@ fn cirkalang_preconditions_cost_nothing() {
 /// checked before the application (FEAT-0305): a full call, a partial
 /// application, and a call whose last parameter is erased (where a
 /// refinement of that parameter would be dropped with it, BUG-0075).
+/// The precondition of `g`, which the precondition of `f` uses, is
+/// checked with it, where `f` is applied (the message names `main`, not
+/// `f`, whose signature has the mark).
 #[test]
 fn cirkalang_preconditions_checked_at_run_time() {
     let root = repo_root().join("tests/cirkalang/contracts");
@@ -747,12 +750,13 @@ fn cirkalang_preconditions_checked_at_run_time() {
         .mir;
     let run = |input: &str| cirka_mir::interp::run(&mir, input.as_bytes(), u64::MAX).unwrap();
     let ok = run("30\n");
-    assert_eq!((ok.exit_code, ok.stdout.as_str()), (0, "10\n80\n2\n"));
+    assert_eq!((ok.exit_code, ok.stdout.as_str()), (0, "10\n80\n2\n17\n"));
     // Each input breaks one precondition.
     for (input, broken) in [
         ("3\n", "precondition of `Main.clamp`: 10 <= n"),
         ("60\n", "precondition of `Main.clamp`: n <= 50"),
         ("14\n", "precondition of `Main.pick`: (n % 7) > 0"),
+        ("13\n", "precondition of `Main.g`: (n - 13) /= 0"),
     ] {
         let r = run(input);
         assert_ne!(r.exit_code, 0, "{input}");
@@ -772,7 +776,9 @@ fn cirkalang_preconditions_checked_at_run_time() {
 /// a match on an erased value, so the check tested that branch alone
 /// (it let a broken precondition through, and stopped a correct
 /// program). A match with one branch that does not use the fields is
-/// checked at run time.
+/// checked at run time. A precondition (or refinement) that the
+/// predicate of another uses is checked where that predicate is: in
+/// `useF`, on its erased variable (before, an internal error).
 #[test]
 fn cirkalang_checks_cannot_use_erased_variables() {
     let root = repo_root().join("tests/cirkalang/contracts");
@@ -785,6 +791,7 @@ fn cirkalang_checks_cannot_use_erased_variables() {
                 "the precondition of `Main.pickIf` cannot be checked at run time: it uses the erased `s`",
                 "the precondition of `Main.pickNat` cannot be checked at run time: it uses the erased `k`",
                 "the precondition of `Main.pickLit` cannot be checked at run time: it uses the erased `j`",
+                "the precondition of `Main.g` cannot be checked at run time: it uses the erased `i`",
             ][..],
         ),
         (
@@ -793,6 +800,7 @@ fn cirkalang_checks_cannot_use_erased_variables() {
             &[
                 "the refinement `if s then a /= 0 else True` cannot be checked at run time: it uses the erased `s`",
                 "the refinement `case k of { Z => True; S {s01} => a > 5 }` cannot be checked at run time: it uses the erased `k`",
+                "the refinement `i > 0` cannot be checked at run time: it uses the erased `i`",
             ][..],
         ),
     ] {
@@ -807,6 +815,10 @@ fn cirkalang_checks_cannot_use_erased_variables() {
             .filter_map(|l| l.strip_prefix("error[E0501]: "))
             .collect();
         assert_eq!(errors, want, "{file}: {err}");
+        assert!(
+            err.contains("- it would be checked here, in `Main.useF`"),
+            "{file}: {err}"
+        );
         if file == "requires_v2_erased.cirka" {
             assert!(
                 err.contains(

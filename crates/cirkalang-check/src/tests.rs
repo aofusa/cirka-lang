@@ -539,3 +539,94 @@ fn checks_cannot_choose_branches_by_erased_values() {
     assert_eq!(c.unproved.len(), 1, "{:?}", messages(&c));
     assert!(messages(&c)[0].starts_with("W0507"), "{:?}", messages(&c));
 }
+
+/// How many times `t` uses the global `name`.
+fn count_global(prog: &Program, t: &Term, name: &str) -> usize {
+    let go = |t: &Term| count_global(prog, t, name);
+    match t {
+        Term::Global(g) => usize::from(prog.name(*g) == name),
+        Term::App(f, a, _) => go(f) + go(a),
+        Term::Lam(_, _, _, _, b) => go(b),
+        Term::Let(_, _, _, v, b) => go(v) + go(b),
+        Term::Case(c) => {
+            go(&c.scrut)
+                + c.alts
+                    .iter()
+                    .map(|a| match a {
+                        cirkalang_elab::tt::Alt::Con { body, .. }
+                        | cirkalang_elab::tt::Alt::Lit { body, .. } => go(body),
+                    })
+                    .sum::<usize>()
+                + c.default.as_ref().map_or(0, go)
+        }
+        _ => 0,
+    }
+}
+
+/// A mark in the predicate of another (the precondition of `g`, which
+/// the precondition of `f` uses) is checked at run time only where that
+/// predicate is, and decided there: its site is made where the predicate
+/// is written and shared by its uses. Here the check of `f`'s
+/// precondition in `caller` would run `g`'s on the erased `j`: E0501
+/// (before, the site was taken as erased, and lowering failed with an
+/// internal error).
+#[test]
+fn checks_in_predicates_are_decided_where_they_run() {
+    let (_, c) = checked_in(
+        "module Main\n\
+         g : (0 k : Int) -> {0 r : {u : () | primLeInt 1 k}} -> (x : Int) -> Int\n\
+         g k x = x\n\
+         f : (0 m : Int) -> (x : Int) -> {0 r : {u : () | primLeInt 1 (g m x)}} -> Int\n\
+         f m x = x\n\
+         caller : (0 j : Int) -> Int -> Int\n\
+         caller j a = f j a\n",
+        Contracts::Check,
+    );
+    let ms = messages(&c);
+    assert_eq!(ms.len(), 2, "{ms:?}");
+    assert!(
+        ms[0].starts_with("W0507: checked at run time: cannot")
+            && ms[0].contains("the precondition of `Main.f`"),
+        "{ms:?}"
+    );
+    assert_eq!(
+        ms[1],
+        "E0501: the precondition of `Main.g` cannot be checked at run time: it uses the erased `j`"
+    );
+    // Shown where the check would run.
+    let labels: Vec<&str> = c.diags[1]
+        .labels
+        .iter()
+        .map(|l| l.message.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        ["in `Main.f`", "it would be checked here, in `Main.caller`"]
+    );
+    // The same predicate in two places: `g 5`'s precondition holds in
+    // `c1`, where only `f`'s is checked; `g a`'s is not proved in `c2`,
+    // where both are, with the message of `c2`.
+    let src = "module Main\n\
+               prim primDivInt : Int -> Int -> Int\n\
+               g : (x : Int) -> {0 r : {u : () | primLeInt 1 x}} -> Int\n\
+               g x = x\n\
+               f : (x : Int) -> {0 r : {u : () | primLeInt 1 (primDivInt (g x) 1)}} -> Int\n\
+               f x = x\n\
+               c1 : Int\n\
+               c1 = f 5\n\
+               c2 : Int -> Int\n\
+               c2 a = f a\n";
+    let (mut prog, c) = checked_in(src, Contracts::Check);
+    assert_eq!(c.unproved.len(), 3, "{:?}", messages(&c));
+    assert!(
+        c.unproved
+            .iter()
+            .any(|(_, m)| m == "contract violated in `Main.c2`: precondition of `Main.g`: 1 <= a"),
+        "{:?}",
+        c.unproved
+    );
+    insert_checks(&mut prog, &c.unproved);
+    let chk = "Prelude.checkContract";
+    assert_eq!(count_global(&prog, body_of(&prog, "Main.c1"), chk), 1);
+    assert_eq!(count_global(&prog, body_of(&prog, "Main.c2"), chk), 2);
+}

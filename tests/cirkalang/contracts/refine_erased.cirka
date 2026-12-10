@@ -19,5 +19,16 @@ pickNat n x = x
 useNat : (0 k : Nat) -> Int -> Int
 useNat k a = pickNat k a
 
+-- The refinement of `g`'s argument, which the refinement of `f`'s uses,
+-- is checked with it, in `useF`: on the erased `i`.
+g : (0 k : Int) -> {x : Int | k > 0} -> Int
+g k x = x
+
+f : (0 m : Int) -> {x : Int | g m x > 0} -> Int
+f m x = x
+
+useF : (0 i : Int) -> Int -> Int
+useF i a = f i a
+
 main : IO ()
-main = printInt (use True 1 + useNat (S Z) 7)
+main = printInt (use True 1 + useNat (S Z) 7 + useF 1 2)
