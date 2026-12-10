@@ -1,6 +1,9 @@
-//! Tests of the v2 syntax (FEAT-0304, 12-cirkalang.md §9.1): its lexer.
+//! Tests of the v2 syntax (FEAT-0304, 12-cirkalang.md §9.1): its lexer,
+//! its parser into the AST of the legacy syntax, its diagnostics and its
+//! robustness.
 
 use crate::lexer::{Kw, Tok, lex, lex_v2};
+use crate::*;
 use cirka_diagnostics::{Diagnostic, FileId};
 
 fn toks(src: &str) -> Vec<Tok> {
@@ -30,6 +33,46 @@ fn messages(errs: &[Diagnostic]) -> Vec<String> {
             )
         })
         .collect()
+}
+
+fn legacy(src: &str) -> String {
+    let (m, errs) = parse(FileId(0), src);
+    assert!(errs.is_empty(), "legacy: {:?}", messages(&errs));
+    print::print_module(&m)
+}
+
+fn v2(src: &str) -> String {
+    let (m, errs) = parse_v2(FileId(0), src);
+    assert!(errs.is_empty(), "v2: {:?}\n{src}", messages(&errs));
+    print::print_module(&m)
+}
+
+/// `src` in the v2 syntax has the AST of `old` in the legacy syntax.
+#[track_caller]
+fn same(src: &str, old: &str) {
+    assert_eq!(v2(src), legacy(old), "\n{src}");
+}
+
+fn v2_errors(src: &str) -> Vec<Diagnostic> {
+    parse_v2(FileId(0), src).1
+}
+
+/// An error of `src` has `code` and mentions `needle` in its message,
+/// labels or help.
+#[track_caller]
+fn has_error(src: &str, code: &str, needle: &str) {
+    let errs = v2_errors(src);
+    let found = errs.iter().any(|e| {
+        e.code.as_deref() == Some(code)
+            && (e.message.contains(needle)
+                || e.help.iter().any(|h| h.contains(needle))
+                || e.labels.iter().any(|l| l.message.contains(needle)))
+    });
+    assert!(
+        found,
+        "no {code} mentioning {needle:?} for {src:?}: {:?}",
+        messages(&errs)
+    );
 }
 
 // ---- lexer ----
@@ -129,6 +172,9 @@ fn v2_rejects_tabs() {
         .collect();
     assert_eq!(starts.len(), 3, "{:?}", messages(&errs));
     assert!(starts.windows(2).all(|w| w[0] <= w[1]), "{starts:?}");
+    // The parser reports the same error once.
+    has_error("fn f() -> Int {\n\t1\n}", "E1001", "tabs");
+    assert_eq!(v2_errors("fn f() -> Int {\n\t1\n}").len(), 1);
     // The legacy syntax accepts tabs.
     assert!(lex(FileId(0), "f\tx").1.is_empty());
 }
@@ -140,8 +186,11 @@ fn v2_rejects_omega() {
     assert_eq!(errs[0].code.as_deref(), Some("E1001"));
     assert!(errs[0].message.contains('ω'));
     assert!(errs[0].help.iter().any(|h| h.contains("`many`")));
-    // It is read as `many`.
+    // It is read as `many`, so the parser reports nothing else.
     assert_eq!(t[1].tok, Tok::Kw(Kw::Many));
+    let (m, errs) = parse_v2(FileId(0), "fn f(ω x : A) -> A { x }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(print::print_module(&m), v2("fn f(many x : A) -> A { x }"));
     // The legacy syntax writes it.
     assert_eq!(toks("(ω x : A)")[1], Tok::Omega);
 }
@@ -163,4 +212,535 @@ fn v2_has_no_block_comments() {
     assert_eq!(toks("{- a -} b"), vec![ident("b"), Tok::Eof]);
     // Line comments are the same in both syntaxes.
     assert_eq!(toks_v2("a -- b\nc"), vec![ident("a"), ident("c"), Tok::Eof]);
+}
+
+// ---- functions ----
+
+#[test]
+fn parses_functions_like_the_legacy_syntax() {
+    same(
+        "fn f[implicit a : Type](x : a, lin y : B) -> a requires (x > 0) ensures (\\r => r === x) { x }",
+        "f : {a : Type} -> (x : a) -> (1 y : B) -> a\n  requires x > 0\n  ensures \\r => r = x\nf x y = x\n",
+    );
+    same(
+        "fn g(erased n : Nat, lin v : Vect n Int, many k : Int) -> Int { k }",
+        "g : (0 n : Nat) -> (1 v : Vect n Int) -> (ω k : Int) -> Int\ng n v k = k\n",
+    );
+    // Constraints and erased implicit parameters in brackets.
+    same(
+        "fn elem[implicit a : Type, Eq a](x : a, xs : List a) -> Bool { any (\\y => y == x) xs }",
+        "elem : {a : Type} -> Eq a => (x : a) -> (xs : List a) -> Bool\nelem x xs = any (\\y => y == x) xs\n",
+    );
+    same(
+        "fn len[erased n : Nat](v : Vect n Int) -> Int { 0 }",
+        "len : {0 n : Nat} -> (v : Vect n Int) -> Int\nlen v = 0\n",
+    );
+    // Without parameters, without a body, with operators as names.
+    same(
+        "fn main() -> IO () { pure () }\nfn index(arr : Array a, refined(i : Int | 0 <= i && i < size arr)) -> a;\nfn map(a -> b, List a) -> List b;\nfn id(a) -> a;\nfn (++)(xs : List a, ys : List a) -> List a { append xs ys }",
+        "main : IO ()\nmain = pure ()\nindex : (arr : Array a) -> {i : Int | 0 <= i && i < size arr} -> a\nmap : (a -> b) -> List a -> List b\nid : a -> a\n(++) : (xs : List a) -> (ys : List a) -> List a\nxs ++ ys = append xs ys\n",
+    );
+    // Modifiers in any order, the measure of a recursive function.
+    same(
+        "trusted total private fn f(n : Int) -> Int decreasing (abs n) { n }\npartial fn g(_ : Int) -> Int { 0 }",
+        "trusted total\nprivate f : (n : Int) -> Int\nf n = n\n  decreasing abs n\npartial g : (_ : Int) -> Int\ng _ = 0\n",
+    );
+    // A refined parameter names its variable; so does a refined result.
+    same(
+        "fn safeDiv(n : Int, refined(d : Int | d /= 0)) -> Int { n / d }\nfn pos(n : Int) -> refined(r : Int | r > n);",
+        "safeDiv : (n : Int) -> {d : Int | d /= 0} -> Int\nsafeDiv n d = n / d\npos : (n : Int) -> {r : Int | r > n}\n",
+    );
+    // Contracts on unnamed parameters (spec-v0.0.4.md §4).
+    same(
+        "fn clamp(lo : Int, hi : Int, Int) -> Int requires (lo <= hi) ensures (\\r => r >= lo);",
+        "clamp : (lo : Int) -> (hi : Int) -> Int -> Int\n  requires lo <= hi\n  ensures \\r => r >= lo\n",
+    );
+}
+
+#[test]
+fn parses_blocks_and_control_flow() {
+    same(
+        "fn k(x : Int) -> Int { let y = x + 1; let lin z : Int = y; z }",
+        "k : (x : Int) -> Int\nk x = let { y = x + 1; 1 z : Int = y } in z\n",
+    );
+    same(
+        "fn sign(n : Int) -> Int { if (n > 0) { 1 } else if (n < 0) { -1 } else { 0 } }",
+        "sign : (n : Int) -> Int\nsign n = if n > 0 then 1 else if n < 0 then -1 else 0\n",
+    );
+    same(
+        "fn h(m : Maybe Int) -> Int { match m { Just x => x; Nothing => 0; } }",
+        "h : (m : Maybe Int) -> Int\nh m = case m of { Just x => x; Nothing => 0 }\n",
+    );
+    same(
+        "fn main() -> IO () {\n  do {\n    x <- readInt;\n    let y = x + 1;\n    let z = - y * 2;\n    if (y > 0) { printInt y } else { printInt (negate y) };\n    r <- act?;\n    act2?;\n    Just w <- k r | Nothing => pure 0 | Just _ => pure 1;\n    (a, _) <- h;\n    pure ()\n  }\n}",
+        "main : IO ()\nmain = do\n  x <- readInt\n  let y = x + 1\n      z = - y * 2\n  if y > 0 then printInt y else printInt (negate y)\n  r <- act?\n  act2?\n  Just w <- k r\n    | Nothing => pure 0\n    | Just _ => pure 1\n  (a, _) <- h\n  pure ()\n",
+    );
+    // Lambdas, annotations, sections, tuples, lists, holes, implicit Pi
+    // types.
+    same(
+        "fn f() -> T { \\x, (lin y : Int), _ => (x : Int) }\nfn g() -> T { map (+ 1) . filter (`elem` xs) $ ys }\nfn h() -> Type { [implicit a : Type] -> (x : a) -> a }\nfn k() -> T { (x, y, ?hole, _, [1, 2], (-) 1 2, (- 4), (x `mod`)) }",
+        "f : T\nf = \\x, (1 y : Int), _ => (x : Int)\ng : T\ng = map (+ 1) . filter (`elem` xs) $ ys\nh : Type\nh = {a : Type} -> (x : a) -> a\nk : T\nk = (x, y, ?hole, _, [1, 2], (-) 1 2, (- 4), (x `mod`))\n",
+    );
+    // Propositional equality, `with` and `rewrite`.
+    same(
+        "fn f(xs : List Int) -> Either (null xs === True) (null xs === False) { with null xs { True => Left Refl; False => Right Refl } }\nfn plusZero(n : Nat, p : plus n Z + 0 === n) -> n === n { rewrite p { Refl } }",
+        "f : (xs : List Int) -> Either (null xs = True) (null xs = False)\nf xs = with null xs of\n  True => Left Refl\n  False => Right Refl\nplusZero : (n : Nat) -> (p : plus n Z + 0 = n) -> n = n\nplusZero n p = rewrite p in Refl\n",
+    );
+    // The borrow sugar (spec-v0.0.3.md §2.2).
+    same(
+        "fn f(x : A) -> B { borrow x as a { g a } }\nfn h(x : A) -> IO B { borrowIO x as a { do { y <- g a; pure y } } }",
+        "f : (x : A) -> B\nf x = borrow x as a in g a\nh : (x : A) -> IO B\nh x = borrowIO x as a in do\n  y <- g a\n  pure y\n",
+    );
+}
+
+#[test]
+fn closed_constructs_are_operands() {
+    // `}` ends `if`, `match`, `do` and blocks, so operators may follow.
+    assert_eq!(
+        v2("fn f(c : Bool) -> Int { if (c) { 1 } else { 2 } + match c { _ => 3 } }"),
+        "(sig (f) (-> (c : Bool) Int))\n(def f (c) (ops (if c 1 2) + (case c (_ => 3))))\n"
+    );
+    assert_eq!(
+        v2("fn f() -> IO () { act >>= \\x => do { pure x } }"),
+        "(sig (f) (IO ()))\n(def f () (ops act >>= (\\ (x) (do (pure x)))))\n"
+    );
+    // A block is an expression: its `let`s, then its value.
+    assert_eq!(
+        v2("fn f() -> Int { 1 + { let x = 2; x } }"),
+        "(sig (f) Int)\n(def f () (ops 1 + (let ((x = 2)) x)))\n"
+    );
+}
+
+// ---- other declarations ----
+
+#[test]
+fn parses_declarations_like_the_legacy_syntax() {
+    same(
+        "module Main;\nimport Core.List;\nimport Data.List as L (sort, (++));\ninfixl 6 +, `div`;\nprim Int : Type;",
+        "module Main\nimport Core.List\nimport Data.List as L (sort, (++))\ninfixl 6 +, `div`\nprim Int : Type\n",
+    );
+    same(
+        "data List(a : Type) { Nil : List a; (::) : a -> List a -> List a; }\ndata Maybe(a) { Nothing; Just a; }\ndata Vect -> (erased n : Nat) -> (a : Type) -> Type { VNil : Vect 0 a; VCons : a -> Vect n a -> Vect (S n) a; }\ndata Color deriving (Eq, Show) { Red; Green; }",
+        "data List (a : Type) where\n  Nil : List a\n  (::) : a -> List a -> List a\ndata Maybe a = Nothing | Just a\ndata Vect : (0 n : Nat) -> (a : Type) -> Type where\n  VNil : Vect 0 a\n  VCons : a -> Vect n a -> Vect (S n) a\ndata Color = Red | Green deriving (Eq, Show)\n",
+    );
+    same(
+        "trait Show(a : Type) { fn show(a) -> String; fn shows(x : a) -> String { show x } }\ntrait Ord[Eq a](a : Type) { fn compare(a, a) -> Ordering; }",
+        "trait Show (a : Type) where\n  show : a -> String\n  shows : (x : a) -> String\n  shows x = show x\ntrait Eq a => Ord (a : Type) where\n  compare : a -> a -> Ordering\n",
+    );
+    same(
+        "impl[implicit a : Type, Show a] Show (List a) { fn show(xs) { showList xs } }\nimpl[implicit a : LType, implicit b : Type, implicit c : Type] Show (T a b c) { fn show(_) { \"T\" } }\nimpl Eq Int { }",
+        "impl {a : Type} -> Show a => Show (List a) where\n  show xs = showList xs\nimpl {a : LType} -> {b, c : Type} -> Show (T a b c) where\n  show _ = \"T\"\nimpl Eq Int\n",
+    );
+    same(
+        "effect Counter { fn tick(Int) -> (); }\nprivate effect State(s : Type) { fn get() -> s; fn put(s) -> (); }",
+        "effect Counter where\n  tick : Int -> ()\n\nprivate effect State (s : Type) where\n  get : s\n  put : s -> ()\n",
+    );
+    same(
+        "test \"no capabilities\" { pure () }\ntest \"two\"(erased clk : Cap Clock, _ : Cap Random) { pure () }\ntests { fn h() -> Int { 2 } test \"in a block\"(net : Cap Network) { check h } }",
+        "test \"no capabilities\" = pure ()\ntest \"two\" (0 clk : Cap Clock) (_ : Cap Random) = pure ()\ntests where\n  h : Int\n  h = 2\n  test \"in a block\" (net : Cap Network) = check h\n",
+    );
+}
+
+#[test]
+fn parses_extern_blocks_like_the_legacy_syntax() {
+    same(
+        "extern \"C\" link \"z\" {\n  type ZInternal;\n  type Bytef = CUChar;\n  const MAX : CInt = -15;\n  const NAME : String = \"z\";\n  const HALF : CDouble = 0.5;\n  enum Flush : CInt { Z_NO_FLUSH = 0; Z_BAD = -2; }\n  struct Point { x : CInt; y : CArray 2 CFloat; }\n  packed struct P { a : CChar; }\n  union U { i : CInt; }\n  fn deflate(strm : Ptr ZStream, CInt) -> IO CInt;\n  fn deflateInit(Ptr ZStream) -> IO CInt = \"deflateInit_\";\n  fn printf(Ptr CChar, ..., CInt) -> IO CInt;\n  fn call(FunPtr (CInt -> IO CInt), CInt) -> IO CInt = \"dynamic\";\n  fn type(CInt) -> CInt;\n}\nprivate extern \"cirka\" { fn cirka_errno() -> IO Int; }",
+        "extern \"C\" link \"z\" where\n  type ZInternal\n  type Bytef = CUChar\n  const MAX : CInt = -15\n  const NAME : String = \"z\"\n  const HALF : CDouble = 0.5\n  enum Flush : CInt where\n    Z_NO_FLUSH = 0\n    Z_BAD = -2\n  struct Point where\n    x : CInt\n    y : CArray 2 CFloat\n  packed struct P where\n    a : CChar\n  union U where\n    i : CInt\n  deflate : (strm : Ptr ZStream) -> CInt -> IO CInt\n  \"deflateInit_\" deflateInit : Ptr ZStream -> IO CInt\n  printf : Ptr CChar -> ... -> CInt -> IO CInt\n  \"dynamic\" call : FunPtr (CInt -> IO CInt) -> CInt -> IO CInt\n  type : CInt -> CInt\nprivate extern \"cirka\" where\n  cirka_errno : IO Int\n",
+    );
+    let errs = v2_errors(
+        "extern \"C\" { fn f(CInt, ..., ...) -> IO (); type foo; const X : CInt = y; fn g(Int) -> Int { 1 } }",
+    );
+    let msgs: Vec<String> = errs
+        .iter()
+        .map(|e| format!("{}: {}", e.code.as_deref().unwrap_or(""), e.message))
+        .collect();
+    assert_eq!(
+        msgs,
+        [
+            "E1273: a function has one `...`",
+            "E1002: expected a name starting with an upper-case letter, found `foo`",
+            "E1002: expected a literal, found `y`",
+            "E1007: an extern function has no body",
+        ]
+    );
+    has_error("extern \"Rust\" { }", "E1007", "unknown calling convention");
+    has_error(
+        "extern \"C\" link \"a b\" { }",
+        "E1007",
+        "not the name of a library",
+    );
+}
+
+// ---- diagnostics ----
+
+#[test]
+fn v2_errors_point_to_the_v2_forms() {
+    // Legacy forms.
+    has_error("f x = x", "E1002", "fn name(x : A) -> R");
+    has_error("f : Int -> Int", "E1002", "fn name(x : A) -> R");
+    has_error(
+        "fn f(x : Int) -> Int = x;",
+        "E1002",
+        "the body of a function is a block",
+    );
+    has_error(
+        "fn f(0 x : Int) -> Int { x }",
+        "E1002",
+        "multiplicities are words",
+    );
+    has_error(
+        "fn f(x : Int) -> Int { case x of { _ => 1 } }",
+        "E1002",
+        "match e",
+    );
+    has_error(
+        "fn f(x : Bool) -> Int { if x then 1 else 2 }",
+        "E1002",
+        "if (c)",
+    );
+    has_error("fn f(x : Bool) -> Int { if (x) { 1 } }", "E1002", "`else`");
+    has_error("fn f(x : Int) -> Bool { x = 1 }", "E1002", "`===`");
+    has_error(
+        "fn f(x : Int) -> Int { let y = x in y }",
+        "E1002",
+        "let … in",
+    );
+    has_error(
+        "fn f(x : Int) -> Int { let g y = y; g x }",
+        "E1002",
+        "let f = \\x => e;",
+    );
+    has_error(
+        "fn f(x : {n : Int | n > 0}) -> Int { 1 }",
+        "E1002",
+        "refined(x : A | p)",
+    );
+    has_error(
+        "fn f{a : Type}(x : a) -> a { x }",
+        "E1002",
+        "[implicit a : Type]",
+    );
+    has_error(
+        "fn f[a : Type](x : a) -> a { x }",
+        "E1002",
+        "starts with `implicit`",
+    );
+    has_error(
+        "fn f(x, y : Int) -> Int { x }",
+        "E1005",
+        "the parameter `x` needs a type",
+    );
+    has_error("fn f(Int) -> Int { 1 }", "E1005", "needs a name");
+    has_error("fn f(x : Int) { x }", "E1005", "`f` needs a type");
+    has_error(
+        "fn f() -> Type { (x, y : A) -> B }",
+        "E1002",
+        "one variable",
+    );
+    has_error(
+        "data T = A | B",
+        "E1002",
+        "data T(a : Type) { C : T a; D a; }",
+    );
+    has_error("data T : Type { A : T; }", "E1002", "`->`");
+    has_error("fn f(x : Int) -> Int { x } where", "E1002", "`where`");
+    // Modifiers.
+    has_error(
+        "total data T { A; }",
+        "E1005",
+        "must be followed by a function",
+    );
+    has_error(
+        "private private fn f() -> Int { 1 }",
+        "E1005",
+        "repeats a modifier",
+    );
+    has_error(
+        "fn f(n : Int) -> Int decreasing (n);",
+        "E1005",
+        "needs the body",
+    );
+    // Traits, impls, effects, tests.
+    has_error(
+        "impl Show Int { fn show(x : Int) -> String { \"\" } }",
+        "E1006",
+        "without types",
+    );
+    has_error(
+        "impl Show Int { fn show(x : Int) { \"\" } }",
+        "E1005",
+        "without types",
+    );
+    has_error(
+        "impl[a : Type] Show a { }",
+        "E1002",
+        "starts with `implicit`",
+    );
+    has_error("impl[lin a : Type] Show a { }", "E1006", "are `implicit`");
+    has_error("private impl Show Int { }", "E1006", "cannot be private");
+    has_error(
+        "trait C[implicit a : Type](a) { }",
+        "E1006",
+        "no implicit parameters",
+    );
+    has_error(
+        "trait[Eq a] Ord(a) { }",
+        "E1002",
+        "trait Ord[Eq a](a : Type)",
+    );
+    has_error("trait C(a) { fn m(x) { x } }", "E1005", "`m` needs a type");
+    has_error(
+        "effect E { fn op(x : Int) -> (); }",
+        "E1122",
+        "fn op(A, B) -> R;",
+    );
+    has_error(
+        "effect E { fn op(Int) -> () { () } }",
+        "E1122",
+        "only the signatures",
+    );
+    has_error("tests { tests { } }", "E1003", "nested");
+    has_error(
+        "fn f() -> Int { 1 }\nmodule M;",
+        "E1003",
+        "must be the first",
+    );
+    has_error(
+        "fn f() -> Int { 1 }\nimport M;",
+        "E1003",
+        "before the declarations",
+    );
+    has_error("mutual { fn f() -> Int { 1 } }", "E1004", "`mutual`");
+    assert_eq!(v2_errors("mutual { fn f() -> Int { 1 } }").len(), 1);
+    // Contracts.
+    has_error(
+        "fn f() -> Int requires (true) { 1 }",
+        "E1008",
+        "needs a parameter",
+    );
+    has_error(
+        "fn f(x : Int) -> Int requires x > 0 { x }",
+        "E1002",
+        "requires (…)",
+    );
+    has_error("data T { C Int invariant (true); }", "E1008", "`invariant`");
+    has_error(
+        "impl Show Int { fn show(x) requires (x > 0) { \"\" } }",
+        "E1008",
+        "contract",
+    );
+    // Expressions.
+    has_error("fn f() -> Int { }", "E1002", "a block ends with its value");
+    has_error(
+        "fn f() -> Int { 1; 2 }",
+        "E1002",
+        "the value of a block is its last item",
+    );
+    has_error("fn f() -> Int { 1, 2 }", "E1002", "separated by `;`");
+    has_error("fn f() -> Int { x <- g; x }", "E1002", "do {");
+}
+
+#[test]
+fn v2_errors_have_positions_and_recover() {
+    // Every error has a position.
+    let src = "fn f(x : Int) -> Int { x + }\nfn g() -> Int { 1 }\ndata T = A\nfn h() -> Int { if (c) { 1 } }\nfn k() -> Int { 2 }\n";
+    let (m, errs) = parse_v2(FileId(0), src);
+    assert!(errs.len() >= 3, "{:?}", messages(&errs));
+    assert!(errs.iter().all(|e| e.primary_span().is_some()));
+    // The declarations after each error are kept.
+    let out = print::print_module(&m);
+    assert!(
+        out.contains("(def g () 1)") && out.contains("(def k () 2)"),
+        "{out}"
+    );
+    // Recovery inside blocks: the other items are still checked.
+    let errs = v2_errors("fn f() -> IO () { do { a <- ; b <- g; c <- ; pure () } }");
+    assert_eq!(errs.len(), 2, "{:?}", messages(&errs));
+    let errs = v2_errors("trait C(a) { fn m(a) -> ; fn n(a) -> Int; fn o(a) -> ; }");
+    assert_eq!(errs.len(), 2, "{:?}", messages(&errs));
+    // A missing `;` before the next declaration is reported once and the
+    // declaration is kept.
+    let (m, errs) = parse_v2(FileId(0), "import A\nfn f() -> Int { 1 }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert!(print::print_module(&m).contains("(def f () 1)"));
+    // A stray `}`.
+    let (m, errs) = parse_v2(FileId(0), "}\nfn f() -> Int { 1 }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert!(print::print_module(&m).contains("(def f () 1)"));
+    // An unclosed block at the end of the file.
+    has_error("fn f() -> Int { 1", "E1002", "`}`");
+    has_error("data T { A;", "E1002", "`}`");
+}
+
+#[test]
+fn parses_standalone_expressions() {
+    let (e, errs) = parse_expr_v2(
+        FileId(0),
+        "\\x => match x { 0 => a === b; _ => { let y = x; y } }",
+    );
+    assert!(errs.is_empty(), "{:?}", messages(&errs));
+    assert_eq!(
+        e.map(|e| print::expr(&e)).as_deref(),
+        Some("(\\ (x) (case x (0 => (= a b)) (_ => (let ((y = x)) y))))")
+    );
+    // The whole input is the expression.
+    let (_, errs) = parse_expr_v2(FileId(0), "f x }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert!(errs[0].message.contains("the end of the expression"));
+    let (e, errs) = parse_expr_v2(FileId(0), "");
+    assert!(e.is_none() && errs.len() == 1, "{:?}", messages(&errs));
+}
+
+#[test]
+fn legacy_syntax_is_unchanged() {
+    // The new words stay names in the legacy syntax, also where the v2
+    // syntax reserves them.
+    let out = legacy(
+        "fn : Int -> Int\nfn match = match\nlin many = many\nrefined = 1\nl borrow = borrow 1\nf x = borrow x as a in g a\n",
+    );
+    assert!(out.contains("(def fn (match) match)"), "{out}");
+    assert!(out.contains("(def lin (many) many)"), "{out}");
+    assert!(out.contains("(def l (borrow) (borrow 1))"), "{out}");
+    assert!(
+        out.contains("(def f (x) (borrow x (\\ (_ a) (g a))))"),
+        "{out}"
+    );
+}
+
+#[test]
+fn parse_with_selects_the_syntax() {
+    assert_eq!(Syntax::from_name("legacy"), Some(Syntax::Legacy));
+    assert_eq!(Syntax::from_name("v2"), Some(Syntax::V2));
+    assert_eq!(Syntax::from_name("v3"), None);
+    for s in Syntax::ALL {
+        assert_eq!(Syntax::from_name(s.name()), Some(s));
+    }
+    let (_, errs) = parse_with(Syntax::Legacy, FileId(0), "f : Int\nf = 1\n");
+    assert!(errs.is_empty());
+    let (_, errs) = parse_with(Syntax::V2, FileId(0), "f : Int\nf = 1\n");
+    assert!(!errs.is_empty());
+    let (_, errs) = parse_with(Syntax::V2, FileId(0), "fn f() -> Int { 1 }");
+    assert!(errs.is_empty());
+}
+
+// ---- robustness ----
+
+/// Valid v2 programs that use most of the syntax.
+const SAMPLES: [&str; 3] = [
+    "module M;\nimport A.B as C (x, (+));\ninfixr 5 ++;\ndata T(a : Type) deriving (Eq) { A a; private B; }\ndata V -> (erased n : Nat) -> Type { N : V 0; C : (x : Int) -> V (S n) invariant (x > 0); }\ntrait Ord[Eq a](a : Type) { fn cmp(a, a) -> Int; fn le(x : a, y : a) -> Bool { cmp x y <= 0 } }\nimpl[implicit a : Type, Show a] Show (List a) { fn show(xs) { showList xs } }\n",
+    "total private fn f[implicit a : Type, erased n : Nat](lin x : V n, refined(y : Int | y > 0)) -> refined(r : Int | r === y) requires (y < 9) ensures (\\r => r > 0) decreasing (y) {\n  let z = match x { N => 1; C k => -k * 2; };\n  if (z > 0) { borrow x as b { g b z } } else if (z === 0) { (z, [1, 2], (+ 1), (`div` 2)) } else { rewrite p { Refl } }\n}\nfn main() -> IO () { do { a <- f 1?; Just b <- g a | Nothing => pure (); let c = \\u, (lin v : Int) => (u : Int); borrowIO a as r { h r }; pure () } }\n",
+    "effect E(s : Type) { fn get() -> s; fn put(s) -> (); }\nextern \"C\" link \"m\" { fn sin(CDouble) -> CDouble = \"sin\"; fn printf(Ptr CChar, ...) -> IO CInt; type F; const K : CInt = -1; enum M : CInt { A = 0; } packed struct P { x : CInt; } union U { y : CInt; } }\ntests { test \"a\"(fs : Cap FileSystem) { pure () } fn h() -> Int { with f 1 { _ => 2 } } }\nprim Int : Type;\n",
+];
+
+#[test]
+fn samples_are_valid() {
+    for s in SAMPLES {
+        let _ = v2(s);
+    }
+}
+
+/// Deterministic fuzzing: truncations, token insertions and deletions of
+/// valid input and random token soups never make the v2 lexer or parser
+/// panic, and every error has a position.
+#[test]
+fn v2_parser_never_panics() {
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let check = |s: &str| {
+        let (_, errs) = parse_v2(FileId(0), s);
+        assert!(errs.iter().all(|e| e.primary_span().is_some()), "{s:?}");
+        let _ = parse_expr_v2(FileId(0), s);
+    };
+    let pieces = [
+        "(", ")", "[", "]", "{", "}", "=>", "->", "\\", "let", "match", "do", "if", "else", ",",
+        ";", "::", "-", "\n", "fn", "data", "trait", "impl", "effect", "extern", "`", "_", "?",
+        ":", "=", "===", "|", "<-", "refined", "implicit", "lin", "erased", "many", "borrow", "as",
+        "test", "tests", "\"s\"", "...", "requires", "private", "total", "\t", "ω", "0", "x", "T",
+    ];
+    for src in SAMPLES {
+        let chars: Vec<char> = src.chars().collect();
+        for i in 0..=chars.len() {
+            let s: String = chars[..i].iter().collect();
+            check(&s);
+        }
+        for _ in 0..1500 {
+            let mut s = chars.clone();
+            for _ in 0..(next() % 4 + 1) {
+                let at = (next() as usize) % (s.len() + 1);
+                if next() % 2 == 0 && at < s.len() {
+                    s.remove(at);
+                } else {
+                    let p = pieces[(next() as usize) % pieces.len()];
+                    for (j, c) in p.chars().enumerate() {
+                        s.insert(at + j, c);
+                    }
+                }
+            }
+            let s: String = s.into_iter().collect();
+            check(&s);
+        }
+    }
+    // Token soups.
+    for _ in 0..3000 {
+        let n = (next() % 40) as usize;
+        let s: Vec<&str> = (0..n)
+            .map(|_| pieces[(next() as usize) % pieces.len()])
+            .collect();
+        check(&s.join(" "));
+    }
+}
+
+/// Deep nesting is an error (E1004), not a stack overflow.
+#[test]
+fn v2_limits_nesting() {
+    let run = || {
+        let deep = |open: &str, close: &str, n: usize| {
+            format!("fn f() -> Int {{ {}1{} }}", open.repeat(n), close.repeat(n))
+        };
+        let cases = [
+            deep("(", ")", 5000),
+            deep("[", "]", 5000),
+            deep("{ ", " }", 5000),
+            deep("\\x => ", "", 5000),
+            deep("if (c) { ", " } else { 0 }", 5000),
+            deep("match x { _ => ", " }", 5000),
+            deep("do { ", " }", 5000),
+            format!("fn f() -> {}Int {{ 1 }}", "Int -> ".repeat(5000)),
+            format!("fn f({}) -> Int {{ 1 }}", "(".repeat(5000)),
+            "tests { ".repeat(5000),
+            format!(
+                "fn f() -> Int {{ match x {{ {}_ => 1 }} }}",
+                "(".repeat(5000)
+            ),
+        ];
+        for src in &cases {
+            let (_, errs) = parse_v2(FileId(0), src);
+            let deep: Vec<&Diagnostic> = errs
+                .iter()
+                .filter(|e| e.message.contains("nested too deeply"))
+                .collect();
+            assert_eq!(deep.len(), 1, "{:?}", messages(&errs));
+            assert_eq!(deep[0].code.as_deref(), Some("E1004"));
+            let _ = parse_expr_v2(FileId(0), src);
+        }
+        // Nesting below the limit is fine.
+        let _ = v2(&format!(
+            "fn f() -> Int {{ {}1{} }}",
+            "(".repeat(200),
+            ")".repeat(200)
+        ));
+    };
+    // The compiler parses on a large stack (cirka-driver). At the limit,
+    // the parser uses about 1.5 MiB of stack (opt-level 1).
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(run)
+        .expect("spawn a thread")
+        .join()
+        .expect("no stack overflow");
 }

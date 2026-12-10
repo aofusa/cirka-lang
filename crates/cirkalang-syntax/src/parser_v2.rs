@@ -1,0 +1,3175 @@
+//! Recursive-descent parser of the v2 syntax (12-cirkalang.md §9.1,
+//! FEAT-0304).
+//!
+//! The v2 syntax has no layout rule: blocks are explicit `{ … }` and their
+//! items are separated by `;`. The parser builds the AST of the legacy
+//! syntax ([`crate::parser`]), so the later stages do not depend on the
+//! syntax of a module:
+//!
+//! - `fn f[implicit a : Type, C a](x : A, lin y : B) -> R requires (p)
+//!   ensures (q) { e }` is the signature `f : {a : Type} -> C a => (x : A)
+//!   -> (1 y : B) -> R` with the contracts of spec-v0.0.4.md §4, and the
+//!   clause `f x y = e`. A method of an `impl` has no types:
+//!   `fn f(x, y) { e }`.
+//! - `{ let x = a; b }` is `let x = a in b`, `match e { P => a; … }` is
+//!   `case`, `if (c) { a } else { b }` is `if`, `do { s; … }` is `do`.
+//! - `refined(x : A | p)` is `{x : A | p}`, `a === b` is `a = b`, and the
+//!   multiplicities `erased`, `lin`, `many` are `0`, `1`, `ω`.
+//!
+//! Errors carry their position; the parser recovers at `;` and `}` and
+//! never panics, also on truncated input and deep nesting (E1004).
+
+use crate::ast::*;
+use crate::lexer::{Kw, Tok, Token};
+use crate::parser::{
+    check_effect_ops, check_impl_items, check_link, check_tests_block, check_trait_items,
+    context_items, contract_error, extern_abi, refine_last_param, refine_result, strip_ellipsis,
+    wild,
+};
+use cirka_diagnostics::{Diagnostic, Span};
+
+type R<T> = Result<T, ()>;
+
+/// How deeply declarations, expressions and patterns may nest. Deeper
+/// input is reported (E1004) instead of exhausting the stack.
+pub const MAX_DEPTH: u32 = 256;
+
+/// Where a declaration is: what a `fn` may look like depends on it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ctx {
+    Top,
+    Tests,
+    Trait,
+    Impl,
+    Effect,
+}
+
+/// The modifiers before a declaration.
+#[derive(Default)]
+struct Mods {
+    private: bool,
+    totality: Option<(Totality, Span)>,
+    trusted: Option<Span>,
+    /// The last modifier that applies only to a function.
+    fn_only: Option<(Kw, Span)>,
+}
+
+/// An item between `[` and `]`.
+enum BItem {
+    /// `implicit x : A` (`implicit_kw`), or `erased` / `lin` / `many`
+    /// instead of `implicit`.
+    Binder {
+        implicit_kw: bool,
+        mult: Option<Mult>,
+        name: String,
+        span: Span,
+        ty: Expr,
+        start: Span,
+    },
+    /// A constraint such as `Eq a`: an instance argument.
+    Constraint(Expr),
+}
+
+/// A parameter between `(` and `)`.
+enum PItem {
+    /// `x : A` (also `refined(x : A | p)`, which names `x`).
+    Named {
+        mult: Option<Mult>,
+        name: String,
+        span: Span,
+        ty: Expr,
+        start: Span,
+    },
+    /// A name alone: an untyped parameter, or (in a declaration without a
+    /// body) a type variable.
+    Bare {
+        mult: Option<Mult>,
+        name: String,
+        span: Span,
+        start: Span,
+    },
+    /// A type without a name.
+    Type {
+        mult: Option<Mult>,
+        ty: Expr,
+        start: Span,
+    },
+    /// `...`: the variadic arguments of an extern function.
+    Dots(Span),
+}
+
+impl PItem {
+    fn start(&self) -> Span {
+        match self {
+            PItem::Named { start, .. } | PItem::Bare { start, .. } | PItem::Type { start, .. } => {
+                *start
+            }
+            PItem::Dots(sp) => *sp,
+        }
+    }
+}
+
+/// An item of a block expression.
+enum BlockItem {
+    Let(LetBind, Span),
+    Expr(Expr),
+}
+
+/// The parts of `fn name[…](…) -> R requires (…) … ` before the body.
+struct FnHeader {
+    name: String,
+    name_span: Span,
+    brackets: Vec<BItem>,
+    params: Vec<PItem>,
+    result: Option<Expr>,
+    requires: Vec<(Span, Expr)>,
+    ensures: Vec<(Span, Expr)>,
+    measure: Option<(Span, Expr)>,
+}
+
+struct Parser {
+    toks: Vec<Token>,
+    pos: usize,
+    errs: Vec<Diagnostic>,
+    depth: u32,
+    /// E1004 was reported (once).
+    too_deep: bool,
+}
+
+/// Parses a module from the tokens of [`crate::lexer::lex_v2`].
+pub fn parse_module(toks: Vec<Token>) -> (Module, Vec<Diagnostic>) {
+    let mut p = Parser::new(toks);
+    let m = p.module();
+    (m, p.errs)
+}
+
+/// Parses an expression that makes up all the tokens.
+pub fn parse_expr_tokens(toks: Vec<Token>) -> (Option<Expr>, Vec<Diagnostic>) {
+    let mut p = Parser::new(toks);
+    let e = p.expr().ok();
+    if e.is_some() && !p.at(&Tok::Eof) {
+        p.error_here("the end of the expression");
+    }
+    (e, p.errs)
+}
+
+fn var(name: String, span: Span) -> Expr {
+    Expr {
+        kind: ExprKind::Var(QName::simple(name)),
+        span,
+    }
+}
+
+fn var_or_wild_pat(name: &str, span: Span) -> Pat {
+    let kind = if name == "_" {
+        PatKind::Wild
+    } else {
+        PatKind::Var(name.to_string())
+    };
+    Pat { kind, span }
+}
+
+fn pi(
+    mult: Option<Mult>,
+    implicit: bool,
+    names: Vec<(String, Span)>,
+    dom: Expr,
+    cod: Expr,
+    span: Span,
+) -> Expr {
+    Expr {
+        kind: ExprKind::Pi {
+            mult,
+            implicit,
+            names,
+            dom: Box::new(dom),
+            cod: Box::new(cod),
+        },
+        span,
+    }
+}
+
+impl Parser {
+    fn new(mut toks: Vec<Token>) -> Parser {
+        if toks.is_empty() {
+            toks.push(Token {
+                tok: Tok::Eof,
+                span: Span::default(),
+                line: 1,
+                col: 0,
+            });
+        }
+        Parser {
+            toks,
+            pos: 0,
+            errs: Vec::new(),
+            depth: 0,
+            too_deep: false,
+        }
+    }
+
+    // ---- token helpers ----
+
+    fn peek(&self) -> &Tok {
+        &self.toks[self.pos.min(self.toks.len() - 1)].tok
+    }
+
+    fn peek_at(&self, k: usize) -> &Tok {
+        &self.toks[self.pos.saturating_add(k).min(self.toks.len() - 1)].tok
+    }
+
+    fn span(&self) -> Span {
+        self.toks[self.pos.min(self.toks.len() - 1)].span
+    }
+
+    fn prev_end(&self) -> Span {
+        if self.pos == 0 {
+            return self.span();
+        }
+        self.toks[(self.pos - 1).min(self.toks.len() - 1)].span
+    }
+
+    fn bump(&mut self) -> Token {
+        let t = self.toks[self.pos.min(self.toks.len() - 1)].clone();
+        if self.pos < self.toks.len() - 1 {
+            self.pos += 1;
+        }
+        t
+    }
+
+    fn at(&self, t: &Tok) -> bool {
+        self.peek() == t
+    }
+
+    fn at_kw(&self, k: Kw) -> bool {
+        *self.peek() == Tok::Kw(k)
+    }
+
+    /// A word that is a keyword only in some places (`as`, `link`).
+    fn at_word(&self, w: &str) -> bool {
+        matches!(self.peek(), Tok::LIdent(p, n) if p.is_empty() && n == w)
+    }
+
+    fn eat(&mut self, t: &Tok) -> bool {
+        if self.at(t) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expected(&self, what: &str) -> Diagnostic {
+        Diagnostic::error(format!("expected {what}, found {}", self.peek().describe()))
+            .with_code("E1002")
+            .with_label(self.span(), format!("expected {what}"))
+    }
+
+    fn error_here(&mut self, what: &str) {
+        let d = self.expected(what);
+        self.errs.push(d);
+    }
+
+    fn expect(&mut self, t: &Tok, what: &str) -> R<Span> {
+        if self.at(t) {
+            Ok(self.bump().span)
+        } else {
+            self.error_here(what);
+            Err(())
+        }
+    }
+
+    fn from(&self, start: Span) -> Span {
+        start.to(self.prev_end())
+    }
+
+    fn error(&mut self, code: &str, span: Span, msg: impl Into<String>, label: impl Into<String>) {
+        self.errs.push(
+            Diagnostic::error(msg)
+                .with_code(code)
+                .with_label(span, label),
+        );
+    }
+
+    /// The state to come back to when an attempt fails.
+    fn save(&self) -> (usize, usize, bool) {
+        (self.pos, self.errs.len(), self.too_deep)
+    }
+
+    fn restore(&mut self, s: (usize, usize, bool)) {
+        self.pos = s.0;
+        self.errs.truncate(s.1);
+        self.too_deep = s.2;
+    }
+
+    /// Counts a level of nesting; too many is an error (E1004).
+    fn enter(&mut self) -> R<()> {
+        if self.depth >= MAX_DEPTH {
+            if !self.too_deep {
+                self.too_deep = true;
+                let sp = self.span();
+                self.errs.push(
+                    Diagnostic::error("the program is nested too deeply")
+                        .with_code("E1004")
+                        .with_label(sp, format!("more than {MAX_DEPTH} levels of nesting"))
+                        .with_help("name the inner parts with `let` or with functions"),
+                );
+            }
+            return Err(());
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    // ---- blocks and recovery ----
+
+    /// Whether the current token starts a declaration, where recovery
+    /// stops.
+    fn at_decl_start(&self) -> bool {
+        match self.peek() {
+            Tok::Kw(
+                Kw::Fn
+                | Kw::Data
+                | Kw::Trait
+                | Kw::Impl
+                | Kw::Effect
+                | Kw::Extern
+                | Kw::Module
+                | Kw::Import
+                | Kw::Private
+                | Kw::Total
+                | Kw::Partial
+                | Kw::Covering
+                | Kw::Trusted
+                | Kw::Infix
+                | Kw::Infixl
+                | Kw::Infixr
+                | Kw::Prim
+                | Kw::Mutual,
+            ) => true,
+            Tok::LIdent(p, w) if p.is_empty() => {
+                (w == "test" && matches!(self.peek_at(1), Tok::Str(_)))
+                    || (w == "tests" && matches!(self.peek_at(1), Tok::LBrace))
+            }
+            _ => false,
+        }
+    }
+
+    /// Skips the rest of a declaration after an error: past its `;` or the
+    /// block that ends it, to the `}` of the enclosing block, or to the
+    /// start of the next declaration.
+    fn recover(&mut self) {
+        let mut depth = 0u32;
+        loop {
+            match self.peek() {
+                Tok::Eof => return,
+                Tok::LBrace => depth += 1,
+                Tok::RBrace => {
+                    if depth == 0 {
+                        return;
+                    }
+                    depth -= 1;
+                    self.bump();
+                    if depth == 0 {
+                        return;
+                    }
+                    continue;
+                }
+                Tok::Semi if depth == 0 => {
+                    self.bump();
+                    return;
+                }
+                _ if depth == 0 && self.at_decl_start() => return,
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+
+    /// Skips the rest of an item of a block after an error: past the next
+    /// `;`, or to the `}` that closes the block.
+    fn recover_item(&mut self) {
+        let mut depth = 0u32;
+        loop {
+            match self.peek() {
+                Tok::Eof => return,
+                Tok::LBrace => depth += 1,
+                Tok::RBrace => {
+                    if depth == 0 {
+                        return;
+                    }
+                    depth -= 1;
+                }
+                Tok::Semi if depth == 0 => {
+                    self.bump();
+                    return;
+                }
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+
+    /// Skips a block `{ … }` from its `{`.
+    fn skip_block(&mut self) {
+        let mut depth = 0u32;
+        loop {
+            match self.peek() {
+                Tok::Eof => return,
+                Tok::LBrace => depth += 1,
+                Tok::RBrace => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        self.bump();
+                        return;
+                    }
+                }
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+
+    /// The `{` of a block, with a hint for the legacy forms in its place.
+    fn open_block(&mut self) -> R<()> {
+        if self.eat(&Tok::LBrace) {
+            return Ok(());
+        }
+        let mut d = self.expected("`{`");
+        d = match self.peek() {
+            Tok::Kw(Kw::Where) => {
+                d.with_help("the v2 syntax writes a block `{ … }` instead of `where`")
+            }
+            Tok::Kw(Kw::Then) => d.with_help("the v2 syntax writes `if (c) { … } else { … }`"),
+            Tok::Kw(Kw::Of) => d.with_help("the v2 syntax writes `match e { P => e; … }`"),
+            Tok::Kw(Kw::In) => d.with_help("the v2 syntax writes a block `{ … }` instead of `in`"),
+            Tok::Equals => d.with_help("a body is a block: `{ … }`"),
+            _ => d,
+        };
+        self.errs.push(d);
+        Err(())
+    }
+
+    /// `expected `;` or `}``, with a hint for what was likely meant.
+    fn sep_error(&mut self) {
+        let mut d = self.expected("`;` or `}`");
+        d = match self.peek() {
+            Tok::Comma => d.with_help("the items of a block are separated by `;`"),
+            Tok::LArrow => d.with_help("bind the results of actions in a `do { … }` block"),
+            Tok::Equals => {
+                d.with_help("propositional equality is `===`; `=` only defines and binds")
+            }
+            Tok::Kw(Kw::In) => {
+                d.with_help("the v2 syntax writes `{ let x = e; body }` instead of `let … in`")
+            }
+            _ => d,
+        };
+        self.errs.push(d);
+    }
+
+    /// `{ item; item; … }`: items separated by `;` (allowed after the last
+    /// one too). After an error the following items are still parsed, to
+    /// report their errors, and the result is an error.
+    fn seq<T>(&mut self, mut item: impl FnMut(&mut Self) -> R<T>) -> R<Vec<T>> {
+        self.open_block()?;
+        let mut out = Vec::new();
+        let mut ok = true;
+        loop {
+            while self.eat(&Tok::Semi) {}
+            if self.eat(&Tok::RBrace) {
+                return if ok { Ok(out) } else { Err(()) };
+            }
+            if self.at(&Tok::Eof) {
+                if ok {
+                    self.error_here("`}`");
+                }
+                return Err(());
+            }
+            let start = self.pos;
+            match item(self) {
+                Ok(x) => {
+                    out.push(x);
+                    if !self.at(&Tok::Semi) && !self.at(&Tok::RBrace) {
+                        self.sep_error();
+                        ok = false;
+                        self.recover_item();
+                    }
+                }
+                Err(()) => {
+                    ok = false;
+                    self.recover_item();
+                    if self.pos == start && !self.at(&Tok::RBrace) && !self.at(&Tok::Eof) {
+                        self.bump();
+                    }
+                }
+            }
+        }
+    }
+
+    /// `{ decl … }`: declarations, each ending with `;` or with a block.
+    fn decl_block<T>(&mut self, mut item: impl FnMut(&mut Self) -> R<T>) -> R<Vec<T>> {
+        self.open_block()?;
+        let mut out = Vec::new();
+        let mut failed = false;
+        loop {
+            while self.eat(&Tok::Semi) {}
+            if self.eat(&Tok::RBrace) {
+                return Ok(out);
+            }
+            if self.at(&Tok::Eof) {
+                if !failed {
+                    self.error_here("`}`");
+                }
+                return Ok(out);
+            }
+            let start = self.pos;
+            match item(self) {
+                Ok(x) => {
+                    out.push(x);
+                    failed = false;
+                }
+                Err(()) => {
+                    failed = true;
+                    self.recover();
+                    if self.pos == start && !self.at(&Tok::RBrace) && !self.at(&Tok::Eof) {
+                        self.bump();
+                    }
+                }
+            }
+        }
+    }
+
+    /// The `;` that ends a declaration without a block. When it is
+    /// missing before something that can follow, the declaration is kept.
+    fn end_item(&mut self) -> R<()> {
+        if self.eat(&Tok::Semi) {
+            return Ok(());
+        }
+        let mut d = self.expected("`;`");
+        if self.at(&Tok::Equals) {
+            d = d.with_help("propositional equality is `===`; `=` only defines and binds");
+        }
+        self.errs.push(d);
+        if self.at(&Tok::RBrace) || self.at(&Tok::Eof) || self.at_decl_start() {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+
+    // ---- module ----
+
+    fn module(&mut self) -> Module {
+        let mut m = Module {
+            name: None,
+            imports: Vec::new(),
+            decls: Vec::new(),
+        };
+        loop {
+            while self.eat(&Tok::Semi) {}
+            if self.at(&Tok::Eof) {
+                break;
+            }
+            if self.at(&Tok::RBrace) {
+                self.error_here("a declaration");
+                self.bump();
+                continue;
+            }
+            let start = self.pos;
+            if self.top_item(&mut m).is_err() {
+                self.recover();
+                if self.pos == start && !self.at(&Tok::Eof) {
+                    self.bump();
+                }
+            }
+        }
+        m
+    }
+
+    fn top_item(&mut self, m: &mut Module) -> R<()> {
+        let start = self.span();
+        match self.peek() {
+            Tok::Kw(Kw::Module) => {
+                self.bump();
+                let path = self.modname()?;
+                let span = self.from(start);
+                if m.name.is_some() || !m.decls.is_empty() || !m.imports.is_empty() {
+                    self.error(
+                        "E1003",
+                        span,
+                        "`module` must be the first declaration",
+                        "move this to the top of the file",
+                    );
+                }
+                m.name = Some((path, span));
+                self.end_item()
+            }
+            Tok::Kw(Kw::Import) => {
+                self.bump();
+                let path = self.modname()?;
+                // `as` is a keyword only here.
+                let alias = if self.at_word("as") {
+                    self.bump();
+                    let s = self.span();
+                    let a = self.modname()?;
+                    Some((a, self.from(s)))
+                } else {
+                    None
+                };
+                let names = if self.at(&Tok::LParen) {
+                    Some(self.import_names()?)
+                } else {
+                    None
+                };
+                let span = self.from(start);
+                if !m.decls.is_empty() {
+                    self.error(
+                        "E1003",
+                        span,
+                        "`import` must come before the declarations",
+                        "move this import up",
+                    );
+                }
+                m.imports.push(Import {
+                    path,
+                    alias,
+                    names,
+                    span,
+                });
+                self.end_item()
+            }
+            _ => {
+                let ds = self.decl(Ctx::Top)?;
+                m.decls.extend(ds);
+                Ok(())
+            }
+        }
+    }
+
+    /// `(x, T, (+))`: the names of an import list.
+    fn import_names(&mut self) -> R<Vec<(String, Span)>> {
+        self.expect(&Tok::LParen, "`(`")?;
+        let mut names = Vec::new();
+        if self.eat(&Tok::RParen) {
+            return Ok(names);
+        }
+        loop {
+            let s = self.span();
+            match self.peek().clone() {
+                Tok::LIdent(q, n) | Tok::UIdent(q, n) if q.is_empty() => {
+                    self.bump();
+                    names.push((n, self.from(s)));
+                }
+                Tok::LParen => {
+                    self.bump();
+                    match self.peek().clone() {
+                        Tok::Op(q, o) if q.is_empty() => {
+                            self.bump();
+                            self.expect(&Tok::RParen, "`)`")?;
+                            names.push((o, self.from(s)));
+                        }
+                        _ => {
+                            self.error_here("an operator");
+                            return Err(());
+                        }
+                    }
+                }
+                _ => {
+                    self.error_here("a name to import");
+                    return Err(());
+                }
+            }
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tok::RParen, "`)` or `,`")?;
+        Ok(names)
+    }
+
+    fn modname(&mut self) -> R<Vec<String>> {
+        match self.peek().clone() {
+            Tok::UIdent(mut path, last) => {
+                self.bump();
+                path.push(last);
+                Ok(path)
+            }
+            _ => {
+                self.error_here("a module name");
+                Err(())
+            }
+        }
+    }
+
+    // ---- declarations ----
+
+    fn decl(&mut self, ctx: Ctx) -> R<Vec<Decl>> {
+        self.enter()?;
+        let r = self.decl_inner(ctx);
+        self.leave();
+        r
+    }
+
+    fn decl_inner(&mut self, ctx: Ctx) -> R<Vec<Decl>> {
+        let start = self.span();
+        let mods = self.modifiers();
+        if let Some((k, sp)) = mods.fn_only
+            && !self.at_kw(Kw::Fn)
+        {
+            self.error(
+                "E1005",
+                sp,
+                format!("`{}` must be followed by a function", k.name()),
+                "write `fn …` after it",
+            );
+            return Err(());
+        }
+        let private = mods.private;
+        let kind = match self.peek().clone() {
+            Tok::Kw(Kw::Fn) => return self.fn_decl(ctx, start, mods),
+            Tok::Kw(Kw::Data) => DeclKind::Data(self.data()?),
+            Tok::Kw(k @ (Kw::Infix | Kw::Infixl | Kw::Infixr)) => {
+                let d = self.fixity(k)?;
+                self.end_item()?;
+                d
+            }
+            Tok::Kw(Kw::Prim) => {
+                self.bump();
+                // Primitive types have upper-case names (`prim Int : Type;`).
+                let (name, name_span) = match self.peek().clone() {
+                    Tok::UIdent(p, n) if p.is_empty() => (n, self.bump().span),
+                    _ => self.def_name()?,
+                };
+                self.expect(&Tok::Colon, "`:`")?;
+                let ty = self.expr()?;
+                self.end_item()?;
+                DeclKind::Prim {
+                    name,
+                    name_span,
+                    ty,
+                }
+            }
+            Tok::Kw(Kw::Trait) => DeclKind::Trait(self.trait_decl()?),
+            Tok::Kw(Kw::Impl) => {
+                if private {
+                    let sp = self.span();
+                    self.error(
+                        "E1006",
+                        sp,
+                        "`impl` cannot be private",
+                        "instances are visible wherever their trait is",
+                    );
+                }
+                DeclKind::Impl(self.impl_decl()?)
+            }
+            Tok::Kw(Kw::Effect) => DeclKind::Effect(self.effect_decl()?),
+            Tok::Kw(Kw::Extern) => DeclKind::Extern(self.extern_block()?),
+            Tok::Kw(Kw::Mutual) => {
+                let sp = self.bump().span;
+                self.error(
+                    "E1004",
+                    sp,
+                    "`mutual` is not supported",
+                    "reserved for a later version",
+                );
+                if self.at(&Tok::LBrace) {
+                    self.skip_block();
+                }
+                return Ok(Vec::new());
+            }
+            Tok::LIdent(p, w)
+                if p.is_empty() && w == "test" && matches!(self.peek_at(1), Tok::Str(_)) =>
+            {
+                self.test_decl()?
+            }
+            Tok::LIdent(p, w)
+                if p.is_empty() && w == "tests" && matches!(self.peek_at(1), Tok::LBrace) =>
+            {
+                self.bump();
+                let ds = self.decl_items(Ctx::Tests)?;
+                check_tests_block(&mut self.errs, &ds);
+                DeclKind::Tests(ds)
+            }
+            _ => {
+                self.decl_error();
+                return Err(());
+            }
+        };
+        Ok(vec![Decl {
+            private,
+            origin: Origin::Source,
+            kind,
+            span: self.from(start),
+        }])
+    }
+
+    fn decl_error(&mut self) {
+        let mut d = self.expected("a declaration");
+        d = match self.peek() {
+            Tok::LIdent(..) | Tok::LParen => {
+                d.with_help("the v2 syntax declares a function with `fn name(x : A) -> R { … }`")
+            }
+            Tok::Kw(Kw::Module | Kw::Import) => {
+                d.with_help("`module` and `import` come first, at the top level")
+            }
+            Tok::Kw(Kw::Where) => {
+                d.with_help("the v2 syntax writes a block `{ … }` instead of `where`")
+            }
+            _ => d,
+        };
+        self.errs.push(d);
+    }
+
+    /// The declarations of a block `{ … }`.
+    fn decl_items(&mut self, ctx: Ctx) -> R<Vec<Decl>> {
+        Ok(self
+            .decl_block(|p| p.decl(ctx))?
+            .into_iter()
+            .flatten()
+            .collect())
+    }
+
+    /// `private`, `total` / `partial` / `covering` and `trusted`, in any
+    /// order (spec-v0.0.4.md §1, spec-v0.0.5.md §4.2).
+    fn modifiers(&mut self) -> Mods {
+        let mut m = Mods::default();
+        loop {
+            let sp = self.span();
+            let k = match self.peek() {
+                Tok::Kw(
+                    k @ (Kw::Private | Kw::Total | Kw::Partial | Kw::Covering | Kw::Trusted),
+                ) => *k,
+                _ => return m,
+            };
+            self.bump();
+            let twice = match k {
+                Kw::Private => std::mem::replace(&mut m.private, true),
+                Kw::Trusted => m.trusted.replace(sp).is_some(),
+                _ => {
+                    let t = match k {
+                        Kw::Total => Totality::Total,
+                        Kw::Partial => Totality::Partial,
+                        _ => Totality::Covering,
+                    };
+                    m.totality.replace((t, sp)).is_some()
+                }
+            };
+            if twice {
+                self.error(
+                    "E1005",
+                    sp,
+                    format!("`{}` repeats a modifier", k.name()),
+                    "a function has one totality and is private or trusted at most once",
+                );
+            }
+            if k != Kw::Private {
+                m.fn_only = Some((k, sp));
+            }
+        }
+    }
+
+    fn fixity(&mut self, k: Kw) -> R<DeclKind> {
+        self.bump();
+        let assoc = match k {
+            Kw::Infixl => Assoc::Left,
+            Kw::Infixr => Assoc::Right,
+            _ => Assoc::None,
+        };
+        let prec = match self.peek().clone() {
+            Tok::Int(n) if n <= 9 => {
+                self.bump();
+                n as u8
+            }
+            _ => {
+                self.error_here("a precedence between 0 and 9");
+                return Err(());
+            }
+        };
+        let mut ops = Vec::new();
+        loop {
+            let sp = self.span();
+            match self.peek().clone() {
+                Tok::Op(path, name) if path.is_empty() => {
+                    self.bump();
+                    ops.push((name, sp));
+                }
+                Tok::Backtick => {
+                    self.bump();
+                    let name = match self.peek().clone() {
+                        Tok::LIdent(p, n) | Tok::UIdent(p, n) if p.is_empty() => {
+                            self.bump();
+                            n
+                        }
+                        _ => {
+                            self.error_here("a name");
+                            return Err(());
+                        }
+                    };
+                    self.expect(&Tok::Backtick, "`` ` ``")?;
+                    ops.push((name, self.from(sp)));
+                }
+                _ => {
+                    self.error_here("an operator");
+                    return Err(());
+                }
+            }
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        Ok(DeclKind::Fixity { assoc, prec, ops })
+    }
+
+    /// A defined name: `x` or `(op)`.
+    fn def_name(&mut self) -> R<(String, Span)> {
+        let sp = self.span();
+        match self.peek().clone() {
+            Tok::LIdent(p, n) if p.is_empty() => {
+                self.bump();
+                Ok((n, sp))
+            }
+            Tok::LParen => {
+                self.bump();
+                let n = match self.peek().clone() {
+                    Tok::Op(p, n) if p.is_empty() => {
+                        self.bump();
+                        n
+                    }
+                    _ => {
+                        self.error_here("an operator");
+                        return Err(());
+                    }
+                };
+                self.expect(&Tok::RParen, "`)`")?;
+                Ok((n, self.from(sp)))
+            }
+            _ => {
+                self.error_here("the name of the function");
+                Err(())
+            }
+        }
+    }
+
+    fn type_name(&mut self) -> R<(String, Span)> {
+        let sp = self.span();
+        match self.peek().clone() {
+            Tok::UIdent(p, n) if p.is_empty() => {
+                self.bump();
+                Ok((n, sp))
+            }
+            _ => {
+                self.error_here("a type name");
+                Err(())
+            }
+        }
+    }
+
+    fn binder_name(&mut self) -> R<(String, Span)> {
+        let sp = self.span();
+        match self.peek().clone() {
+            Tok::LIdent(p, n) if p.is_empty() => {
+                self.bump();
+                Ok((n, sp))
+            }
+            Tok::Underscore => {
+                self.bump();
+                Ok(("_".into(), sp))
+            }
+            _ => {
+                self.error_here("a variable name");
+                Err(())
+            }
+        }
+    }
+
+    /// `erased`, `lin` or `many`.
+    fn mult_word(&mut self) -> Option<Mult> {
+        let m = match self.peek() {
+            Tok::Kw(Kw::Erased) => Mult::Zero,
+            Tok::Kw(Kw::Lin) => Mult::One,
+            Tok::Kw(Kw::Many) => Mult::Many,
+            _ => return None,
+        };
+        self.bump();
+        Some(m)
+    }
+
+    /// `0 x :` / `1 x :`: a multiplicity of the legacy syntax.
+    fn legacy_mult(&mut self) -> R<()> {
+        if matches!(self.peek(), Tok::Int(0 | 1))
+            && matches!(self.peek_at(1), Tok::LIdent(..) | Tok::Underscore)
+            && matches!(self.peek_at(2), Tok::Colon | Tok::Comma)
+        {
+            let sp = self.span();
+            self.error(
+                "E1002",
+                sp,
+                "multiplicities are words in the v2 syntax",
+                "write `erased`, `lin` or `many`",
+            );
+            return Err(());
+        }
+        Ok(())
+    }
+
+    /// `(e)` after `requires`, `ensures`, `decreasing` and `invariant`.
+    fn paren_arg(&mut self, kw: &str) -> R<Expr> {
+        if !self.at(&Tok::LParen) {
+            let d = self.expected("`(`").with_help(format!("write `{kw} (…)`"));
+            self.errs.push(d);
+            return Err(());
+        }
+        self.bump();
+        let e = self.expr()?;
+        self.expect(&Tok::RParen, "`)`")?;
+        Ok(e)
+    }
+
+    /// `[item, …]`: implicit parameters and constraints.
+    fn bracket_items(&mut self) -> R<Vec<BItem>> {
+        self.expect(&Tok::LBracket, "`[`")?;
+        let mut out = Vec::new();
+        if self.eat(&Tok::RBracket) {
+            return Ok(out);
+        }
+        loop {
+            out.push(self.bracket_item()?);
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tok::RBracket, "`]` or `,`")?;
+        Ok(out)
+    }
+
+    fn bracket_item(&mut self) -> R<BItem> {
+        let start = self.span();
+        let (implicit_kw, mult) = match self.peek() {
+            Tok::Kw(Kw::Implicit) => (true, None),
+            Tok::Kw(Kw::Erased) => (false, Some(Mult::Zero)),
+            Tok::Kw(Kw::Lin) => (false, Some(Mult::One)),
+            Tok::Kw(Kw::Many) => (false, Some(Mult::Many)),
+            _ => {
+                if matches!(self.peek(), Tok::LIdent(p, _) if p.is_empty())
+                    && matches!(self.peek_at(1), Tok::Colon)
+                {
+                    self.error(
+                        "E1002",
+                        start,
+                        "an implicit parameter starts with `implicit`",
+                        "write `implicit x : A` (or `erased x : A`)",
+                    );
+                    return Err(());
+                }
+                self.legacy_mult()?;
+                return Ok(BItem::Constraint(self.opseq()?));
+            }
+        };
+        self.bump();
+        let (name, span) = self.binder_name()?;
+        self.expect(&Tok::Colon, "`:`")?;
+        let ty = self.expr()?;
+        Ok(BItem::Binder {
+            implicit_kw,
+            mult,
+            name,
+            span,
+            ty,
+            start,
+        })
+    }
+
+    /// `(param, …)` of a function (`extern_`: `...` may be one).
+    fn params(&mut self, extern_: bool) -> R<Vec<PItem>> {
+        self.expect(&Tok::LParen, "`(`")?;
+        let mut out = Vec::new();
+        if self.eat(&Tok::RParen) {
+            return Ok(out);
+        }
+        loop {
+            out.push(self.param(extern_)?);
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tok::RParen, "`)` or `,`")?;
+        Ok(out)
+    }
+
+    fn param(&mut self, extern_: bool) -> R<PItem> {
+        let start = self.span();
+        if extern_ && matches!(self.peek(), Tok::Op(p, n) if p.is_empty() && n == "...") {
+            self.bump();
+            return Ok(PItem::Dots(start));
+        }
+        self.legacy_mult()?;
+        let mult = self.mult_word();
+        let name = match (self.peek(), self.peek_at(1)) {
+            (Tok::LIdent(p, n), next) if p.is_empty() => Some((n.clone(), next.clone())),
+            (Tok::Underscore, next) => Some(("_".to_string(), next.clone())),
+            _ => None,
+        };
+        match name {
+            Some((name, Tok::Colon)) => {
+                let span = self.bump().span;
+                self.bump();
+                let ty = self.expr()?;
+                Ok(PItem::Named {
+                    mult,
+                    name,
+                    span,
+                    ty,
+                    start,
+                })
+            }
+            Some((name, Tok::Comma | Tok::RParen)) => {
+                let span = self.bump().span;
+                Ok(PItem::Bare {
+                    mult,
+                    name,
+                    span,
+                    start,
+                })
+            }
+            _ => {
+                let refined = self.at_kw(Kw::Refined);
+                let ty = self.expr()?;
+                // `refined(x : A | p)` names the parameter `x`, like
+                // `{x : A | p} -> B` in the legacy syntax.
+                if refined && let ExprKind::Subset(x, xs, ..) = &ty.kind {
+                    let (name, span) = (x.clone(), *xs);
+                    return Ok(PItem::Named {
+                        mult,
+                        name,
+                        span,
+                        ty,
+                        start,
+                    });
+                }
+                Ok(PItem::Type { mult, ty, start })
+            }
+        }
+    }
+
+    /// `fn name[…](…) -> R requires (p) ensures (q) decreasing (m)`.
+    fn fn_header(&mut self) -> R<FnHeader> {
+        self.bump(); // fn
+        let (name, name_span) = self.def_name()?;
+        let brackets = if self.at(&Tok::LBracket) {
+            self.bracket_items()?
+        } else {
+            Vec::new()
+        };
+        if !self.at(&Tok::LParen) {
+            let help = if self.at(&Tok::LBrace) {
+                "implicit parameters are written in brackets: `fn name[implicit a : Type](x : a) -> R`"
+            } else {
+                "a function without parameters is `fn name() -> R { … }`"
+            };
+            let d = self.expected("`(`").with_help(help);
+            self.errs.push(d);
+            return Err(());
+        }
+        let params = self.params(false)?;
+        let result = if self.eat(&Tok::Arrow) {
+            Some(self.expr()?)
+        } else {
+            None
+        };
+        let mut h = FnHeader {
+            name,
+            name_span,
+            brackets,
+            params,
+            result,
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            measure: None,
+        };
+        loop {
+            let sp = self.span();
+            match self.peek() {
+                Tok::Kw(Kw::Requires) => {
+                    self.bump();
+                    let e = self.paren_arg("requires")?;
+                    h.requires.push((sp, e));
+                }
+                Tok::Kw(Kw::Ensures) => {
+                    self.bump();
+                    let e = self.paren_arg("ensures")?;
+                    h.ensures.push((sp, e));
+                }
+                Tok::Kw(Kw::Decreasing) => {
+                    self.bump();
+                    let e = self.paren_arg("decreasing")?;
+                    if h.measure.replace((sp, e)).is_some() {
+                        self.error(
+                            "E1005",
+                            sp,
+                            "a function has one `decreasing` measure",
+                            "second measure",
+                        );
+                    }
+                }
+                _ => return Ok(h),
+            }
+        }
+    }
+
+    /// A function: its signature and, with a body, its clause.
+    fn fn_decl(&mut self, ctx: Ctx, start: Span, mods: Mods) -> R<Vec<Decl>> {
+        let h = self.fn_header()?;
+        let header = self.from(start);
+        let body = match self.peek() {
+            Tok::LBrace => Some(self.block_expr()?),
+            Tok::Semi => {
+                self.bump();
+                None
+            }
+            _ => {
+                let mut d = self.expected("`{` or `;`");
+                if self.at(&Tok::Equals) {
+                    d = d.with_help("the body of a function is a block: `fn f(x : A) -> R { … }`");
+                }
+                self.errs.push(d);
+                return Err(());
+            }
+        };
+        let span = self.from(start);
+        let Some(result) = h.result else {
+            return Ok(self.untyped_fn(
+                ctx,
+                mods,
+                h.name,
+                h.name_span,
+                h.brackets,
+                h.params,
+                h.requires,
+                h.ensures,
+                h.measure,
+                body,
+                span,
+            ));
+        };
+        let (mut ty, pats) = self.fn_type(h.brackets, h.params, result, body.is_some());
+        for (sp, p) in h.requires {
+            if !refine_last_param(&mut ty, p) {
+                contract_error(&mut self.errs, sp, "`requires` needs a parameter");
+            }
+        }
+        for (_, q) in h.ensures {
+            refine_result(&mut ty, q);
+        }
+        let mut out = vec![Decl {
+            private: mods.private,
+            origin: Origin::Source,
+            kind: DeclKind::Sig {
+                names: vec![(h.name.clone(), h.name_span)],
+                ty,
+                totality: mods.totality,
+                trusted: mods.trusted,
+            },
+            span: header,
+        }];
+        match body {
+            Some(rhs) => out.push(Decl {
+                // The signature carries the visibility.
+                private: false,
+                origin: Origin::Source,
+                kind: DeclKind::Clause {
+                    name: h.name,
+                    name_span: h.name_span,
+                    pats,
+                    rhs,
+                    measure: h.measure.map(|(_, m)| m),
+                },
+                span,
+            }),
+            None => {
+                if let Some((sp, _)) = h.measure {
+                    self.error(
+                        "E1005",
+                        sp,
+                        "`decreasing` needs the body of the function",
+                        "the measure of a function without a body",
+                    );
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// A function without a result type: a method of an `impl`, whose
+    /// type comes from the trait (`fn name(x, y) { … }`).
+    #[allow(clippy::too_many_arguments)]
+    fn untyped_fn(
+        &mut self,
+        ctx: Ctx,
+        mods: Mods,
+        name: String,
+        name_span: Span,
+        brackets: Vec<BItem>,
+        params: Vec<PItem>,
+        requires: Vec<(Span, Expr)>,
+        ensures: Vec<(Span, Expr)>,
+        measure: Option<(Span, Expr)>,
+        body: Option<Expr>,
+        span: Span,
+    ) -> Vec<Decl> {
+        if ctx != Ctx::Impl {
+            self.errs.push(
+                Diagnostic::error(format!("`{name}` needs a type"))
+                    .with_code("E1005")
+                    .with_label(name_span, "write `fn name(x : A) -> R`")
+                    .with_help("only the methods of an `impl` are written without types"),
+            );
+            return Vec::new();
+        }
+        let untyped = |p: &mut Self, sp: Span| {
+            p.errs.push(
+                Diagnostic::error("a method of an `impl` is written without types")
+                    .with_code("E1005")
+                    .with_label(sp, "a type")
+                    .with_help("its type comes from the trait: `fn name(x, y) { … }`"),
+            );
+        };
+        let mut ok = true;
+        if let Some(BItem::Binder { start, .. }) = brackets.first() {
+            untyped(self, *start);
+            ok = false;
+        } else if let Some(BItem::Constraint(c)) = brackets.first() {
+            untyped(self, c.span);
+            ok = false;
+        }
+        let mut pats = Vec::new();
+        for p in &params {
+            match p {
+                PItem::Bare {
+                    mult: None,
+                    name,
+                    span,
+                    ..
+                } => pats.push(var_or_wild_pat(name, *span)),
+                other => {
+                    untyped(self, other.start());
+                    ok = false;
+                }
+            }
+        }
+        if let Some((sp, _)) = requires.first().or(ensures.first()) {
+            contract_error(
+                &mut self.errs,
+                *sp,
+                "a contract needs the type of the function",
+            );
+            ok = false;
+        }
+        if let Some((k, sp)) = mods.fn_only {
+            self.error(
+                "E1005",
+                sp,
+                format!("`{}` needs the type of the function", k.name()),
+                "a method of an `impl` has no modifiers",
+            );
+            ok = false;
+        }
+        let Some(rhs) = body else {
+            self.error(
+                "E1005",
+                name_span,
+                "a method of an `impl` needs a body",
+                "write `{ … }` after the parameters",
+            );
+            return Vec::new();
+        };
+        if !ok {
+            return Vec::new();
+        }
+        vec![Decl {
+            private: mods.private,
+            origin: Origin::Source,
+            kind: DeclKind::Clause {
+                name,
+                name_span,
+                pats,
+                rhs,
+                measure: measure.map(|(_, m)| m),
+            },
+            span,
+        }]
+    }
+
+    /// The type of a function from its implicit and explicit parameters,
+    /// and the patterns of its clause. A function with a `body` names its
+    /// parameters.
+    fn fn_type(
+        &mut self,
+        brackets: Vec<BItem>,
+        params: Vec<PItem>,
+        result: Expr,
+        body: bool,
+    ) -> (Expr, Vec<Pat>) {
+        let end = result.span;
+        let mut parts: Vec<(Option<Mult>, bool, Vec<(String, Span)>, Expr, Span)> = Vec::new();
+        let mut pats = Vec::new();
+        for b in brackets {
+            match b {
+                BItem::Binder {
+                    mult,
+                    name,
+                    span,
+                    ty,
+                    start,
+                    ..
+                } => parts.push((mult, true, vec![(name, span)], ty, start)),
+                BItem::Constraint(c) => {
+                    let s = c.span;
+                    parts.push((Some(Mult::Many), true, Vec::new(), c, s));
+                }
+            }
+        }
+        for p in params {
+            match p {
+                PItem::Named {
+                    mult,
+                    name,
+                    span,
+                    ty,
+                    start,
+                } => {
+                    pats.push(var_or_wild_pat(&name, span));
+                    parts.push((mult, false, vec![(name, span)], ty, start));
+                }
+                PItem::Bare {
+                    mult,
+                    name,
+                    span,
+                    start,
+                } => {
+                    if body {
+                        self.errs.push(
+                            Diagnostic::error(format!("the parameter `{name}` needs a type"))
+                                .with_code("E1005")
+                                .with_label(span, format!("write `{name} : A`"))
+                                .with_help("each parameter has its own type: `(x : A, y : B)`"),
+                        );
+                        pats.push(var_or_wild_pat(&name, span));
+                    }
+                    // In a declaration without a body, a type variable.
+                    let ty = if name == "_" {
+                        wild(span)
+                    } else {
+                        var(name, span)
+                    };
+                    let names = match mult {
+                        Some(_) => vec![("_".to_string(), span)],
+                        None => Vec::new(),
+                    };
+                    parts.push((mult, false, names, ty, start));
+                }
+                PItem::Type { mult, ty, start } => {
+                    if body {
+                        self.errs.push(
+                            Diagnostic::error("a parameter of a function with a body needs a name")
+                                .with_code("E1005")
+                                .with_label(ty.span, "a type without a name")
+                                .with_help("write `x : A`, or `_ : A` when it is not used"),
+                        );
+                        pats.push(Pat {
+                            kind: PatKind::Wild,
+                            span: ty.span,
+                        });
+                    }
+                    let names = match mult {
+                        Some(_) => vec![("_".to_string(), start)],
+                        None => Vec::new(),
+                    };
+                    parts.push((mult, false, names, ty, start));
+                }
+                PItem::Dots(sp) => {
+                    parts.push((None, false, Vec::new(), var("...".into(), sp), sp));
+                }
+            }
+        }
+        let ty = parts
+            .into_iter()
+            .rev()
+            .fold(result, |cod, (mult, implicit, names, dom, s)| {
+                pi(mult, implicit, names, dom, cod, s.to(end))
+            });
+        (ty, pats)
+    }
+
+    /// `test "name"(caps) { body }` (12-cirkalang.md §11).
+    fn test_decl(&mut self) -> R<DeclKind> {
+        self.bump(); // test
+        let name_span = self.span();
+        let Tok::Str(name) = self.peek().clone() else {
+            self.error_here("the name of the test");
+            return Err(());
+        };
+        self.bump();
+        // The capabilities it receives (spec-v0.0.7.md §1.2); what is not a
+        // capability is reported when tests are expanded.
+        let mut params = Vec::new();
+        if self.at(&Tok::LParen) {
+            for p in self.params(false)? {
+                match p {
+                    PItem::Named {
+                        mult,
+                        name,
+                        ty,
+                        start,
+                        ..
+                    } => params.push(LamBinder {
+                        name: if name == "_" { None } else { Some(name) },
+                        span: start.to(ty.span),
+                        mult,
+                        ty: Some(ty),
+                    }),
+                    PItem::Bare {
+                        mult, name, span, ..
+                    } => params.push(LamBinder {
+                        name: if name == "_" { None } else { Some(name) },
+                        span,
+                        mult,
+                        ty: None,
+                    }),
+                    PItem::Type { ty, .. } => self.error(
+                        "E1002",
+                        ty.span,
+                        "a parameter of a test has a name",
+                        "write `x : A`",
+                    ),
+                    PItem::Dots(_) => {}
+                }
+            }
+        }
+        let body = self.block_expr()?;
+        Ok(DeclKind::Test {
+            name,
+            name_span,
+            params,
+            body,
+        })
+    }
+
+    // ---- data, traits, effects ----
+
+    /// `(a : Type, b)`: the parameters of a data type, a trait or an
+    /// effect.
+    fn type_params(&mut self) -> R<Vec<Param>> {
+        self.expect(&Tok::LParen, "`(`")?;
+        let mut out = Vec::new();
+        if self.eat(&Tok::RParen) {
+            return Ok(out);
+        }
+        loop {
+            self.legacy_mult()?;
+            let mult = self.mult_word();
+            let sp = self.span();
+            let n = match self.peek().clone() {
+                Tok::LIdent(p, n) if p.is_empty() => {
+                    self.bump();
+                    n
+                }
+                _ => {
+                    self.error_here("the name of a parameter");
+                    return Err(());
+                }
+            };
+            let ty = if self.eat(&Tok::Colon) {
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            if mult.is_some() && ty.is_none() {
+                self.error_here("`:` and the type of the parameter");
+                return Err(());
+            }
+            out.push(Param {
+                mult,
+                names: vec![(n, sp)],
+                ty,
+            });
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tok::RParen, "`)` or `,`")?;
+        Ok(out)
+    }
+
+    /// `deriving (C, D)`.
+    fn deriving(&mut self) -> R<Vec<(QName, Span)>> {
+        self.bump(); // deriving
+        if !self.at(&Tok::LParen) {
+            let d = self
+                .expected("`(`")
+                .with_help("write `deriving (Eq, Show)`");
+            self.errs.push(d);
+            return Err(());
+        }
+        self.bump();
+        let mut out = Vec::new();
+        if self.eat(&Tok::RParen) {
+            return Ok(out);
+        }
+        loop {
+            let sp = self.span();
+            match self.peek().clone() {
+                Tok::UIdent(m, n) => {
+                    self.bump();
+                    out.push((QName { module: m, name: n }, sp));
+                }
+                _ => {
+                    self.error_here("a trait name");
+                    return Err(());
+                }
+            }
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tok::RParen, "`)` or `,`")?;
+        Ok(out)
+    }
+
+    /// `data T(params) -> Sort deriving (…) { constructors }`.
+    fn data(&mut self) -> R<DataDecl> {
+        self.bump(); // data
+        let (name, name_span) = self.type_name()?;
+        let params = if self.at(&Tok::LParen) {
+            self.type_params()?
+        } else {
+            Vec::new()
+        };
+        let sig = if self.eat(&Tok::Arrow) {
+            Some(self.expr()?)
+        } else {
+            None
+        };
+        let deriving = if self.at_kw(Kw::Deriving) {
+            self.deriving()?
+        } else {
+            Vec::new()
+        };
+        if !self.at(&Tok::LBrace) {
+            let mut d = self.expected("`{`");
+            d = match self.peek() {
+                Tok::Equals | Tok::Kw(Kw::Where) => d.with_help(
+                    "the v2 syntax lists the constructors in a block: `data T(a : Type) { C : T a; D a; }`",
+                ),
+                Tok::Colon => {
+                    d.with_help("the sort of a data type follows `->`: `data T(…) -> Type { … }`")
+                }
+                _ => d,
+            };
+            self.errs.push(d);
+            return Err(());
+        }
+        let cons: Vec<ConDecl> = self
+            .decl_block(|p| p.con_item())?
+            .into_iter()
+            .flatten()
+            .collect();
+        // Without a sort, constructors with fields only are the short form
+        // of the legacy syntax (`data T a = C a | D`): its universe is
+        // inferred.
+        let short = sig.is_none()
+            && !cons.is_empty()
+            && cons.iter().all(|c| matches!(c.body, ConBody::Fields(_)));
+        Ok(DataDecl {
+            name,
+            name_span,
+            params,
+            sig,
+            cons,
+            short,
+            deriving,
+        })
+    }
+
+    /// `C : type invariant (p);` (also `C, D : type;`) or `C field…;`,
+    /// possibly `private`.
+    fn con_item(&mut self) -> R<Vec<ConDecl>> {
+        let private = self.eat(&Tok::Kw(Kw::Private));
+        let first = self.con_name()?;
+        if self.at(&Tok::Colon) || self.at(&Tok::Comma) {
+            let mut names = vec![first];
+            while self.eat(&Tok::Comma) {
+                names.push(self.con_name()?);
+            }
+            self.expect(&Tok::Colon, "`:`")?;
+            let mut ty = self.expr()?;
+            // `invariant (p)` refines the last field (spec-v0.0.4.md §4).
+            while self.at_kw(Kw::Invariant) {
+                let sp = self.bump().span;
+                let p = self.paren_arg("invariant")?;
+                if !refine_last_param(&mut ty, p) {
+                    contract_error(&mut self.errs, sp, "`invariant` needs a field to refine");
+                }
+            }
+            self.end_item()?;
+            return Ok(names
+                .into_iter()
+                .map(|(n, sp)| ConDecl {
+                    name: n,
+                    span: sp,
+                    body: ConBody::Sig(ty.clone()),
+                    private,
+                })
+                .collect());
+        }
+        let (name, span) = first;
+        let mut fields = Vec::new();
+        while self.starts_atom() {
+            fields.push(self.atom()?);
+        }
+        if self.at_kw(Kw::Invariant) {
+            let sp = self.span();
+            contract_error(
+                &mut self.errs,
+                sp,
+                "`invariant` needs a constructor with a type: `C : (x : A) -> T invariant (p);`",
+            );
+            return Err(());
+        }
+        self.end_item()?;
+        Ok(vec![ConDecl {
+            name,
+            span,
+            body: ConBody::Fields(fields),
+            private,
+        }])
+    }
+
+    fn con_name(&mut self) -> R<(String, Span)> {
+        let sp = self.span();
+        match self.peek().clone() {
+            Tok::UIdent(p, n) if p.is_empty() => {
+                self.bump();
+                Ok((n, sp))
+            }
+            Tok::LParen => {
+                self.bump();
+                let n = match self.peek().clone() {
+                    Tok::Op(p, n) if p.is_empty() && n.starts_with(':') => {
+                        self.bump();
+                        n
+                    }
+                    _ => {
+                        self.error_here("a constructor operator (starting with `:`)");
+                        return Err(());
+                    }
+                };
+                self.expect(&Tok::RParen, "`)`")?;
+                Ok((n, self.from(sp)))
+            }
+            _ => {
+                self.error_here("a constructor name");
+                Err(())
+            }
+        }
+    }
+
+    /// `trait C[constraints](params) { fn … }`.
+    fn trait_decl(&mut self) -> R<TraitDecl> {
+        self.bump(); // trait
+        if self.at(&Tok::LBracket) {
+            let d = self.expected("a type name").with_help(
+                "the constraints of a trait follow its name: `trait Ord[Eq a](a : Type) { … }`",
+            );
+            self.errs.push(d);
+            return Err(());
+        }
+        let (name, name_span) = self.type_name()?;
+        let mut context = Vec::new();
+        if self.at(&Tok::LBracket) {
+            for it in self.bracket_items()? {
+                match it {
+                    BItem::Constraint(c) => context.push(c),
+                    BItem::Binder { start, .. } => self.error(
+                        "E1006",
+                        start,
+                        "a trait has no implicit parameters",
+                        "declare the parameters of the trait in `(…)`",
+                    ),
+                }
+            }
+        }
+        let params = if self.at(&Tok::LParen) {
+            self.type_params()?
+        } else {
+            Vec::new()
+        };
+        let items = self.decl_items(Ctx::Trait)?;
+        check_trait_items(&mut self.errs, &items);
+        Ok(TraitDecl {
+            context,
+            name,
+            name_span,
+            params,
+            items,
+        })
+    }
+
+    /// `impl[implicit a : K, constraints] C t { fn m(x) { … } }`.
+    fn impl_decl(&mut self) -> R<ImplDecl> {
+        self.bump(); // impl
+        let mut binders = Vec::new();
+        let mut context = Vec::new();
+        if self.at(&Tok::LBracket) {
+            for it in self.bracket_items()? {
+                match it {
+                    BItem::Binder {
+                        implicit_kw: true,
+                        name,
+                        span,
+                        ty,
+                        ..
+                    } => binders.push((name, span, ty)),
+                    BItem::Binder { start, .. } => self.error(
+                        "E1006",
+                        start,
+                        "the variables of an `impl` are `implicit`",
+                        "write `implicit a : K`",
+                    ),
+                    BItem::Constraint(c) => context.push(c),
+                }
+            }
+        }
+        let head = self.opseq()?;
+        let items = self.decl_items(Ctx::Impl)?;
+        check_impl_items(
+            &mut self.errs,
+            &items,
+            Some("write a method without types, which come from the trait: `fn name(x, y) { … }`"),
+        );
+        Ok(ImplDecl {
+            binders,
+            context,
+            head,
+            items,
+        })
+    }
+
+    /// `effect E(params) { fn op(A) -> R; … }` (spec-v0.0.7.md §2.2).
+    fn effect_decl(&mut self) -> R<EffectDecl> {
+        self.bump(); // effect
+        let (name, name_span) = self.type_name()?;
+        let params = if self.at(&Tok::LParen) {
+            self.type_params()?
+        } else {
+            Vec::new()
+        };
+        let ops = self.decl_items(Ctx::Effect)?;
+        check_effect_ops(
+            &mut self.errs,
+            &ops,
+            "write the types of the arguments without names or multiplicities: `fn op(A, B) -> R;`",
+        );
+        Ok(EffectDecl {
+            name,
+            name_span,
+            params,
+            ops,
+        })
+    }
+
+    // ---- extern blocks (spec-v0.0.6.md §1) ----
+
+    /// `extern "C" link "lib" … { declarations }`.
+    fn extern_block(&mut self) -> R<ExternBlock> {
+        self.bump(); // extern
+        let abi_span = self.span();
+        let Tok::Str(abi) = self.peek().clone() else {
+            self.error_here("a calling convention such as \"C\"");
+            return Err(());
+        };
+        self.bump();
+        let abi = extern_abi(&mut self.errs, &abi, abi_span);
+        let mut links = Vec::new();
+        while self.at_word("link") {
+            self.bump();
+            let sp = self.span();
+            let Tok::Str(l) = self.peek().clone() else {
+                self.error_here("a library name");
+                return Err(());
+            };
+            self.bump();
+            check_link(&mut self.errs, &l, sp);
+            links.push((l, sp));
+        }
+        let mut sigs = Vec::new();
+        let mut items = Vec::new();
+        for it in self.decl_block(|p| p.extern_item())? {
+            match it {
+                Ok(sig) => sigs.push(sig),
+                Err(item) => items.push(item),
+            }
+        }
+        Ok(ExternBlock {
+            abi,
+            abi_span,
+            links,
+            sigs,
+            items,
+        })
+    }
+
+    /// A function `fn name(A, …) -> R [= "symbol"];` or one of the
+    /// declarations `type`, `const`, `enum`, `[packed] struct`, `union`.
+    fn extern_item(&mut self) -> R<Result<ExternSig, ExternItem>> {
+        let start = self.span();
+        match self.peek().clone() {
+            Tok::Kw(Kw::Fn) => Ok(Ok(self.extern_fn()?)),
+            // `fn` starts every function, so these words start a declaration.
+            Tok::LIdent(p, w) if p.is_empty() && (w == "type" || w == "const") => {
+                self.bump();
+                Ok(Err(self.extern_decl(&w, false, start)?))
+            }
+            Tok::Kw(k @ (Kw::Enum | Kw::Struct | Kw::Union)) => {
+                self.bump();
+                Ok(Err(self.extern_decl(k.name(), false, start)?))
+            }
+            Tok::LIdent(p, w)
+                if p.is_empty() && w == "packed" && *self.peek_at(1) == Tok::Kw(Kw::Struct) =>
+            {
+                self.bump();
+                self.bump();
+                Ok(Err(self.extern_decl("struct", true, start)?))
+            }
+            _ => {
+                let mut d = self.expected("an extern declaration");
+                if matches!(self.peek(), Tok::LIdent(..) | Tok::Str(_)) {
+                    d = d.with_help(
+                        "declare a function as `fn name(A, B) -> R;` (and its symbol as `fn name(A) -> R = \"symbol\";`)",
+                    );
+                }
+                self.errs.push(d);
+                Err(())
+            }
+        }
+    }
+
+    fn extern_fn(&mut self) -> R<ExternSig> {
+        self.bump(); // fn
+        let (name, name_span) = match self.peek().clone() {
+            Tok::LIdent(p, n) if p.is_empty() => (n, self.bump().span),
+            _ => {
+                self.error_here("the name of a function");
+                return Err(());
+            }
+        };
+        let brackets = if self.at(&Tok::LBracket) {
+            self.bracket_items()?
+        } else {
+            Vec::new()
+        };
+        let params = self.params(true)?;
+        if !self.at(&Tok::Arrow) {
+            let d = self
+                .expected("`->`")
+                .with_help("an extern function declares its result type: `fn name(A) -> R;`");
+            self.errs.push(d);
+            return Err(());
+        }
+        self.bump();
+        let result = self.expr()?;
+        let symbol = if self.eat(&Tok::Equals) {
+            match self.peek().clone() {
+                Tok::Str(s) => Some((s, self.bump().span)),
+                _ => {
+                    self.error_here("the name of a symbol (a string)");
+                    return Err(());
+                }
+            }
+        } else {
+            None
+        };
+        if self.at(&Tok::LBrace) {
+            let sp = self.span();
+            self.error(
+                "E1007",
+                sp,
+                "an extern function has no body",
+                "it is defined in another language",
+            );
+            return Err(());
+        }
+        self.end_item()?;
+        let (ty, _) = self.fn_type(brackets, params, result, false);
+        let (ty, variadic) = strip_ellipsis(&mut self.errs, ty);
+        Ok(ExternSig {
+            name,
+            name_span,
+            symbol,
+            ty,
+            variadic,
+        })
+    }
+
+    /// The declaration after its first word (`type`, `const`, `enum`,
+    /// `struct`, `union`).
+    fn extern_decl(&mut self, word: &str, packed: bool, start: Span) -> R<ExternItem> {
+        let (name, name_span) = match self.peek().clone() {
+            Tok::UIdent(p, n) if p.is_empty() => (n, self.bump().span),
+            _ => {
+                self.error_here("a name starting with an upper-case letter");
+                return Err(());
+            }
+        };
+        let kind = match word {
+            "type" => {
+                let k = if self.eat(&Tok::Equals) {
+                    ExternItemKind::Alias(self.expr()?)
+                } else {
+                    ExternItemKind::Opaque
+                };
+                self.end_item()?;
+                k
+            }
+            "const" => {
+                self.expect(&Tok::Colon, "`:`")?;
+                let ty = self.expr()?;
+                self.expect(&Tok::Equals, "`=`")?;
+                let value = self.extern_literal(true)?;
+                self.end_item()?;
+                ExternItemKind::Const { ty, value }
+            }
+            "enum" => {
+                self.expect(&Tok::Colon, "`:`")?;
+                let repr = self.opseq()?;
+                let consts = self.decl_block(|p| {
+                    let (name, span) = match p.peek().clone() {
+                        Tok::UIdent(q, n) if q.is_empty() => (n, p.bump().span),
+                        _ => {
+                            p.error_here("the name of a constant");
+                            return Err(());
+                        }
+                    };
+                    p.expect(&Tok::Equals, "`=`")?;
+                    let value = p.extern_literal(false)?;
+                    p.end_item()?;
+                    Ok(ExternConst { name, span, value })
+                })?;
+                ExternItemKind::Enum { repr, consts }
+            }
+            _ => {
+                let fields = self.decl_block(|p| {
+                    let (name, span) = match p.peek().clone() {
+                        Tok::LIdent(q, n) if q.is_empty() => (n, p.bump().span),
+                        _ => {
+                            p.error_here("the name of a field");
+                            return Err(());
+                        }
+                    };
+                    p.expect(&Tok::Colon, "`:`")?;
+                    let ty = p.expr()?;
+                    p.end_item()?;
+                    Ok(ExternField { name, span, ty })
+                })?;
+                ExternItemKind::Record {
+                    union: word == "union",
+                    packed,
+                    fields,
+                }
+            }
+        };
+        Ok(ExternItem {
+            name,
+            name_span,
+            span: self.from(start),
+            kind,
+        })
+    }
+
+    /// An integer literal (or, for constants, a floating point number or a
+    /// string), possibly negated.
+    fn extern_literal(&mut self, any: bool) -> R<Expr> {
+        let start = self.span();
+        let neg = match self.peek() {
+            Tok::Op(p, n) if p.is_empty() && n == "-" => Some(self.bump().span),
+            _ => None,
+        };
+        let sp = self.span();
+        let lit = match self.peek().clone() {
+            Tok::Int(n) => Lit::Int(n),
+            Tok::Float(x) if any => Lit::Float(x),
+            Tok::Str(s) if any && neg.is_none() => Lit::Str(s),
+            _ => {
+                self.error_here(if any { "a literal" } else { "an integer" });
+                return Err(());
+            }
+        };
+        self.bump();
+        let e = Expr {
+            kind: ExprKind::Lit(lit),
+            span: sp,
+        };
+        Ok(match neg {
+            None => e,
+            Some(_) => Expr {
+                kind: ExprKind::OpSeq {
+                    neg,
+                    operands: vec![e],
+                    ops: Vec::new(),
+                },
+                span: self.from(start),
+            },
+        })
+    }
+
+    // ---- expressions ----
+
+    fn expr(&mut self) -> R<Expr> {
+        self.enter()?;
+        let r = self.expr_inner();
+        self.leave();
+        r
+    }
+
+    fn expr_inner(&mut self) -> R<Expr> {
+        let start = self.span();
+        match self.peek() {
+            Tok::Backslash => self.lambda(),
+            // `[implicit a : A, C a] -> B`.
+            Tok::LBracket
+                if matches!(
+                    self.peek_at(1),
+                    Tok::Kw(Kw::Implicit | Kw::Erased | Kw::Lin | Kw::Many)
+                ) =>
+            {
+                self.implicit_pi()
+            }
+            Tok::LParen => match self.binder_names() {
+                Some(1) => self.binder_or_annot(start),
+                Some(_) => {
+                    self.error(
+                        "E1002",
+                        start,
+                        "a binder names one variable in the v2 syntax",
+                        "write `(x : A) -> (y : A) -> B`",
+                    );
+                    Err(())
+                }
+                None => self.arrow_expr(start, None),
+            },
+            _ => self.arrow_expr(start, None),
+        }
+    }
+
+    /// `(` [erased|lin|many] x {`,` y} `:`: the number of names, when the
+    /// tokens have this shape (a binder or an annotation).
+    fn binder_names(&self) -> Option<usize> {
+        let mut k = 1;
+        if matches!(self.peek_at(k), Tok::Kw(Kw::Erased | Kw::Lin | Kw::Many)) {
+            k += 1;
+        }
+        let mut n = 0;
+        loop {
+            let name = matches!(self.peek_at(k), Tok::LIdent(p, _) if p.is_empty())
+                || matches!(self.peek_at(k), Tok::Underscore);
+            if !name {
+                return None;
+            }
+            n += 1;
+            k += 1;
+            match self.peek_at(k) {
+                Tok::Comma => k += 1,
+                Tok::Colon => return Some(n),
+                _ => return None,
+            }
+        }
+    }
+
+    /// `(x : A) -> B`, or the annotation `(x : A)` and the rest of the
+    /// expression (parsed once, without backtracking).
+    fn binder_or_annot(&mut self, start: Span) -> R<Expr> {
+        self.bump(); // (
+        let mult = self.mult_word();
+        let (name, nsp) = self.binder_name()?;
+        self.expect(&Tok::Colon, "`:`")?;
+        let dom = self.expr()?;
+        self.expect(&Tok::RParen, "`)`")?;
+        if self.eat(&Tok::Arrow) {
+            let cod = self.expr()?;
+            return Ok(pi(
+                mult,
+                false,
+                vec![(name, nsp)],
+                dom,
+                cod,
+                self.from(start),
+            ));
+        }
+        if mult.is_some() {
+            let d = self
+                .expected("`->`")
+                .with_help("a multiplicity belongs to a binder: `(lin x : A) -> B`");
+            self.errs.push(d);
+            return Err(());
+        }
+        let e = if name == "_" {
+            wild(nsp)
+        } else {
+            var(name, nsp)
+        };
+        let ann = Expr {
+            kind: ExprKind::Ann(Box::new(e), Box::new(dom)),
+            span: self.from(start),
+        };
+        self.arrow_expr(start, Some(ann))
+    }
+
+    /// `[implicit a : A, C a] -> B` in a type.
+    fn implicit_pi(&mut self) -> R<Expr> {
+        let items = self.bracket_items()?;
+        if !self.at(&Tok::Arrow) {
+            let d = self.expected("`->`").with_help(
+                "implicit parameters are followed by the rest of the type: `[implicit a : Type] -> a -> a`",
+            );
+            self.errs.push(d);
+            return Err(());
+        }
+        self.bump();
+        let cod = self.expr()?;
+        let end = cod.span;
+        Ok(items.into_iter().rev().fold(cod, |cod, it| match it {
+            BItem::Binder {
+                mult,
+                name,
+                span,
+                ty,
+                start,
+                ..
+            } => pi(mult, true, vec![(name, span)], ty, cod, start.to(end)),
+            BItem::Constraint(c) => {
+                let s = c.span.to(end);
+                pi(Some(Mult::Many), true, Vec::new(), c, cod, s)
+            }
+        }))
+    }
+
+    /// `\x, (y : A) => e`.
+    fn lambda(&mut self) -> R<Expr> {
+        let start = self.bump().span; // \
+        let mut bs = vec![self.lam_binder()?];
+        while self.eat(&Tok::Comma) {
+            bs.push(self.lam_binder()?);
+        }
+        self.expect(&Tok::FatArrow, "`=>`")?;
+        let body = self.expr()?;
+        Ok(Expr {
+            kind: ExprKind::Lam(bs, Box::new(body)),
+            span: self.from(start),
+        })
+    }
+
+    fn lam_binder(&mut self) -> R<LamBinder> {
+        let sp = self.span();
+        match self.peek().clone() {
+            Tok::LIdent(p, n) if p.is_empty() => {
+                self.bump();
+                Ok(LamBinder {
+                    name: Some(n),
+                    span: sp,
+                    mult: None,
+                    ty: None,
+                })
+            }
+            Tok::Underscore => {
+                self.bump();
+                Ok(LamBinder {
+                    name: None,
+                    span: sp,
+                    mult: None,
+                    ty: None,
+                })
+            }
+            Tok::LParen => {
+                self.bump();
+                self.legacy_mult()?;
+                let mult = self.mult_word();
+                let (name, _) = self.binder_name()?;
+                self.expect(&Tok::Colon, "`:`")?;
+                let ty = self.expr()?;
+                self.expect(&Tok::RParen, "`)`")?;
+                Ok(LamBinder {
+                    name: if name == "_" { None } else { Some(name) },
+                    span: self.from(sp),
+                    mult,
+                    ty: Some(ty),
+                })
+            }
+            _ => {
+                self.error_here("a lambda parameter");
+                Err(())
+            }
+        }
+    }
+
+    /// An operator sequence, then `=== e`, `-> B` or `C => B`. `first` is
+    /// an already parsed first operand.
+    fn arrow_expr(&mut self, start: Span, first: Option<Expr>) -> R<Expr> {
+        let refined = first.is_none() && self.at_kw(Kw::Refined);
+        let mut lhs = self.opseq_with(first)?;
+        if self.eat(&Tok::TripleEq) {
+            let rhs = self.opseq()?;
+            lhs = Expr {
+                kind: ExprKind::Equal(Box::new(lhs), Box::new(rhs)),
+                span: self.from(start),
+            };
+        }
+        if self.eat(&Tok::Arrow) {
+            // `refined(x : A | p) -> B` binds `x` in `B` too
+            // (`(x : refined(x : A | p)) -> B`).
+            let names = match &lhs.kind {
+                ExprKind::Subset(x, xs, ..) if refined => vec![(x.clone(), *xs)],
+                _ => Vec::new(),
+            };
+            let cod = self.expr()?;
+            return Ok(pi(None, false, names, lhs, cod, self.from(start)));
+        }
+        // `C a => T`, `(C a, D b) => T`: instance arguments.
+        if self.eat(&Tok::FatArrow) {
+            let cod = self.expr()?;
+            let span = self.from(start);
+            return Ok(context_items(lhs).into_iter().rev().fold(cod, |cod, c| {
+                pi(Some(Mult::Many), true, Vec::new(), c, cod, span)
+            }));
+        }
+        Ok(lhs)
+    }
+
+    fn backtick_op(&mut self) -> R<OpRef> {
+        let sp = self.span();
+        self.expect(&Tok::Backtick, "`` ` ``")?;
+        let name = match self.peek().clone() {
+            Tok::LIdent(m, n) | Tok::UIdent(m, n) => {
+                self.bump();
+                QName { module: m, name: n }
+            }
+            _ => {
+                self.error_here("a name");
+                return Err(());
+            }
+        };
+        self.expect(&Tok::Backtick, "`` ` ``")?;
+        Ok(OpRef {
+            name,
+            span: self.from(sp),
+            backtick: true,
+        })
+    }
+
+    /// An operator at the current position, unless it is followed by `)`
+    /// (a left section, handled by the caller).
+    fn at_binop(&self) -> bool {
+        match self.peek() {
+            Tok::Op(..) => !matches!(self.peek_at(1), Tok::RParen),
+            Tok::Backtick => !matches!(self.peek_at(3), Tok::RParen),
+            _ => false,
+        }
+    }
+
+    fn opseq(&mut self) -> R<Expr> {
+        self.opseq_with(None)
+    }
+
+    fn opseq_with(&mut self, first: Option<Expr>) -> R<Expr> {
+        let start = first.as_ref().map_or_else(|| self.span(), |e| e.span);
+        let mut neg = None;
+        let first = match first {
+            Some(e) => self.app_with(Some(e))?,
+            None => {
+                if matches!(self.peek(), Tok::Op(p, n) if p.is_empty() && n == "-") {
+                    neg = Some(self.bump().span);
+                }
+                self.operand()?
+            }
+        };
+        if neg.is_none() && !self.at_binop() {
+            return Ok(first);
+        }
+        let mut operands = vec![first];
+        let mut ops = Vec::new();
+        while self.at_binop() {
+            let o = match self.peek().clone() {
+                Tok::Op(m, n) => OpRef {
+                    name: QName { module: m, name: n },
+                    span: self.bump().span,
+                    backtick: false,
+                },
+                _ => self.backtick_op()?,
+            };
+            ops.push(o);
+            // A lambda extends to the right.
+            let last = self.at(&Tok::Backslash);
+            operands.push(self.operand()?);
+            if last {
+                break;
+            }
+        }
+        Ok(Expr {
+            kind: ExprKind::OpSeq { neg, operands, ops },
+            span: self.from(start),
+        })
+    }
+
+    /// An operand of an operator: an application, a lambda, or a construct
+    /// closed by `}` (`if`, `match`, `do`, a block, …).
+    fn operand(&mut self) -> R<Expr> {
+        match self.peek() {
+            Tok::Backslash => self.expr(),
+            Tok::LBrace
+            | Tok::Kw(
+                Kw::If | Kw::Match | Kw::With | Kw::Rewrite | Kw::Do | Kw::Borrow | Kw::BorrowIO,
+            ) => {
+                self.enter()?;
+                let r = self.closed_expr();
+                self.leave();
+                r
+            }
+            _ => self.app(),
+        }
+    }
+
+    fn closed_expr(&mut self) -> R<Expr> {
+        match self.peek() {
+            Tok::Kw(Kw::If) => self.if_expr(),
+            Tok::Kw(Kw::Match) => self.match_expr(false),
+            Tok::Kw(Kw::With) => self.match_expr(true),
+            Tok::Kw(Kw::Rewrite) => {
+                // `rewrite p { e }`.
+                let start = self.bump().span;
+                let p = self.opseq()?;
+                let e = self.block_expr()?;
+                Ok(Expr {
+                    kind: ExprKind::Rewrite(Box::new(p), Box::new(e)),
+                    span: self.from(start),
+                })
+            }
+            Tok::Kw(Kw::Do) => {
+                let start = self.bump().span;
+                // Consecutive `let`s are one group, as the bindings of one
+                // `let` in the legacy syntax (they are sequential anyway).
+                let mut stmts: Vec<Stmt> = Vec::new();
+                for st in self.seq(|p| p.stmt())? {
+                    match (stmts.last_mut(), st) {
+                        (Some(Stmt::Let(bs)), Stmt::Let(more)) => bs.extend(more),
+                        (_, st) => stmts.push(st),
+                    }
+                }
+                Ok(Expr {
+                    kind: ExprKind::Do(stmts),
+                    span: self.from(start),
+                })
+            }
+            Tok::Kw(Kw::Borrow | Kw::BorrowIO) => self.borrow_expr(),
+            _ => self.block_expr(),
+        }
+    }
+
+    /// `if (c) { a } else if (d) { b } else { c }`.
+    fn if_expr(&mut self) -> R<Expr> {
+        let mut arms: Vec<(Span, Expr, Expr)> = Vec::new();
+        loop {
+            let start = self.bump().span; // if
+            if !self.at(&Tok::LParen) {
+                let d = self
+                    .expected("`(`")
+                    .with_help("the v2 syntax writes `if (c) { … } else { … }`");
+                self.errs.push(d);
+                return Err(());
+            }
+            self.bump();
+            let c = self.expr()?;
+            self.expect(&Tok::RParen, "`)`")?;
+            let t = self.block_expr()?;
+            arms.push((start, c, t));
+            if !self.at_kw(Kw::Else) {
+                let d = self
+                    .expected("`else`")
+                    .with_help("an `if` has an `else` branch: `if (c) { … } else { … }`");
+                self.errs.push(d);
+                return Err(());
+            }
+            self.bump();
+            if !self.at_kw(Kw::If) {
+                break;
+            }
+        }
+        let mut acc = self.block_expr()?;
+        let end = self.prev_end();
+        for (start, c, t) in arms.into_iter().rev() {
+            acc = Expr {
+                kind: ExprKind::If(Box::new(c), Box::new(t), Box::new(acc)),
+                span: start.to(end),
+            };
+        }
+        Ok(acc)
+    }
+
+    /// `match e { P => a; … }` (`with`: the `with` of proofs).
+    fn match_expr(&mut self, with: bool) -> R<Expr> {
+        let start = self.bump().span;
+        let scrut = self.opseq()?;
+        let alts = self.seq(|p| {
+            let pat = p.pat()?;
+            p.expect(&Tok::FatArrow, "`=>`")?;
+            let rhs = p.expr()?;
+            Ok(Alt { pat, rhs })
+        })?;
+        let kind = if with {
+            ExprKind::With(Box::new(scrut), alts)
+        } else {
+            ExprKind::Case(Box::new(scrut), alts)
+        };
+        Ok(Expr {
+            kind,
+            span: self.from(start),
+        })
+    }
+
+    /// `borrow x as a { e }` is `borrow x (\_, a => e)`, and likewise for
+    /// `borrowIO` (spec-v0.0.3.md §2.2): the region is not named.
+    fn borrow_expr(&mut self) -> R<Expr> {
+        let start = self.span();
+        let f = if self.at_kw(Kw::Borrow) {
+            "borrow"
+        } else {
+            "borrowIO"
+        };
+        self.bump();
+        let x = self.atom()?;
+        if !self.at_word("as") {
+            let d = self
+                .expected("`as`")
+                .with_help(format!("write `{f} x as a {{ … }}`"));
+            self.errs.push(d);
+            return Err(());
+        }
+        self.bump();
+        let sp = self.span();
+        let name = match self.peek().clone() {
+            Tok::LIdent(q, n) if q.is_empty() => {
+                self.bump();
+                n
+            }
+            _ => {
+                self.error_here("a variable name");
+                return Err(());
+            }
+        };
+        let body = self.block_expr()?;
+        let span = self.from(start);
+        let bind = |name: Option<String>, span| LamBinder {
+            name,
+            span,
+            mult: None,
+            ty: None,
+        };
+        let lam = Expr {
+            kind: ExprKind::Lam(
+                vec![bind(None, start), bind(Some(name), sp)],
+                Box::new(body),
+            ),
+            span,
+        };
+        let head = Expr {
+            kind: ExprKind::Var(QName::simple(f)),
+            span: start,
+        };
+        let app = Expr {
+            kind: ExprKind::App(Box::new(head), Box::new(x)),
+            span,
+        };
+        Ok(Expr {
+            kind: ExprKind::App(Box::new(app), Box::new(lam)),
+            span,
+        })
+    }
+
+    /// `{ let x = a; let y = b; e }`: `let` bindings, then the value.
+    fn block_expr(&mut self) -> R<Expr> {
+        let start = self.span();
+        // `{x : A | p}` and `{a : Type} ->` of the legacy syntax.
+        if self.at(&Tok::LBrace)
+            && matches!(self.peek_at(1), Tok::LIdent(p, _) if p.is_empty())
+            && matches!(self.peek_at(2), Tok::Colon)
+        {
+            self.errs.push(
+                Diagnostic::error("`{x : A …}` is not part of the v2 syntax")
+                    .with_code("E1002")
+                    .with_label(start, "a block starts here")
+                    .with_help(
+                        "write a refinement type as `refined(x : A | p)` and an implicit parameter as `[implicit x : A]`",
+                    ),
+            );
+            self.skip_block();
+            return Err(());
+        }
+        let items = self.seq(|p| p.block_item())?;
+        let mut lets = Vec::new();
+        let mut value: Option<Expr> = None;
+        let mut ok = true;
+        for it in items {
+            let sp = match &it {
+                BlockItem::Let(_, sp) => *sp,
+                BlockItem::Expr(e) => e.span,
+            };
+            match it {
+                _ if value.is_some() => {
+                    self.errs.push(
+                        Diagnostic::error("the value of a block is its last item")
+                            .with_code("E1002")
+                            .with_label(sp, "after the value of the block")
+                            .with_help("the other items are `let` bindings; sequence actions in `do { … }`"),
+                    );
+                    ok = false;
+                }
+                BlockItem::Let(b, _) => lets.push(b),
+                BlockItem::Expr(e) => value = Some(e),
+            }
+        }
+        let Some(body) = value else {
+            let end = self.prev_end();
+            self.errs.push(
+                Diagnostic::error("a block ends with its value")
+                    .with_code("E1002")
+                    .with_label(end, "expected an expression before `}`"),
+            );
+            return Err(());
+        };
+        if !ok {
+            return Err(());
+        }
+        if lets.is_empty() {
+            return Ok(body);
+        }
+        Ok(Expr {
+            kind: ExprKind::Let(lets, Box::new(body)),
+            span: self.from(start),
+        })
+    }
+
+    fn block_item(&mut self) -> R<BlockItem> {
+        if self.at_kw(Kw::Let) {
+            let sp = self.bump().span;
+            let b = self.let_bind()?;
+            return Ok(BlockItem::Let(b, sp));
+        }
+        Ok(BlockItem::Expr(self.expr()?))
+    }
+
+    /// `[erased|lin|many] x [: A] = e` after `let`.
+    fn let_bind(&mut self) -> R<LetBind> {
+        self.legacy_mult()?;
+        let mult = self.mult_word();
+        let name_span = self.span();
+        let name = match self.peek().clone() {
+            Tok::LIdent(p, n) if p.is_empty() => {
+                self.bump();
+                n
+            }
+            _ => {
+                self.error_here("a variable name");
+                return Err(());
+            }
+        };
+        let ty = if self.eat(&Tok::Colon) {
+            Some(self.expr()?)
+        } else {
+            None
+        };
+        if !self.at(&Tok::Equals) {
+            let mut d = self.expected("`=`");
+            if ty.is_none() && self.starts_apat() {
+                d = d.with_help(
+                    "`let` binds a variable; write a local function as `let f = \\x => e;`",
+                );
+            }
+            self.errs.push(d);
+            return Err(());
+        }
+        self.bump();
+        let rhs = self.expr()?;
+        Ok(LetBind {
+            mult,
+            name,
+            name_span,
+            ty,
+            args: Vec::new(),
+            rhs,
+        })
+    }
+
+    /// A statement of `do { … }`.
+    fn stmt(&mut self) -> R<Stmt> {
+        if let (Tok::LIdent(p, n), Tok::LArrow) = (self.peek().clone(), self.peek_at(1))
+            && p.is_empty()
+        {
+            let sp = self.bump().span;
+            self.bump();
+            let e = self.expr()?;
+            if self.at(&Tok::Question) {
+                let q = self.bump().span;
+                return Ok(Stmt::Try(Some((n, sp)), e, q));
+            }
+            return Ok(Stmt::Bind(n, sp, e));
+        }
+        if self.at_kw(Kw::Let) {
+            self.bump();
+            let b = self.let_bind()?;
+            return Ok(Stmt::Let(vec![b]));
+        }
+        // `p <- e` with a pattern: tried, and undone when no `<-` follows.
+        if self.starts_apat() {
+            let save = self.save();
+            if let Ok(p) = self.pat()
+                && self.at(&Tok::LArrow)
+            {
+                self.bump();
+                let e = self.expr()?;
+                let mut alts = Vec::new();
+                while self.eat(&Tok::Bar) {
+                    let q = self.pat()?;
+                    self.expect(&Tok::FatArrow, "`=>`")?;
+                    let rhs = self.expr()?;
+                    alts.push(Alt { pat: q, rhs });
+                }
+                return Ok(Stmt::BindPat(p, e, alts));
+            }
+            self.restore(save);
+        }
+        let e = self.expr()?;
+        if self.at(&Tok::Question) {
+            let q = self.bump().span;
+            return Ok(Stmt::Try(None, e, q));
+        }
+        Ok(Stmt::Expr(e))
+    }
+
+    fn app(&mut self) -> R<Expr> {
+        self.app_with(None)
+    }
+
+    fn app_with(&mut self, first: Option<Expr>) -> R<Expr> {
+        let mut f = match first {
+            Some(e) => e,
+            None => self.atom()?,
+        };
+        let start = f.span;
+        while self.starts_atom() {
+            let a = self.atom()?;
+            f = Expr {
+                kind: ExprKind::App(Box::new(f), Box::new(a)),
+                span: self.from(start),
+            };
+        }
+        Ok(f)
+    }
+
+    fn starts_atom(&self) -> bool {
+        matches!(
+            self.peek(),
+            Tok::LIdent(..)
+                | Tok::UIdent(..)
+                | Tok::Int(_)
+                | Tok::Float(_)
+                | Tok::Char(_)
+                | Tok::Str(_)
+                | Tok::Hole(_)
+                | Tok::Underscore
+                | Tok::LParen
+                | Tok::LBracket
+                | Tok::Kw(Kw::Refined)
+        )
+    }
+
+    fn atom(&mut self) -> R<Expr> {
+        let start = self.span();
+        let kind = match self.peek().clone() {
+            Tok::LIdent(m, n) => {
+                self.bump();
+                ExprKind::Var(QName { module: m, name: n })
+            }
+            Tok::UIdent(m, n) => {
+                self.bump();
+                if m.is_empty() && n == "Type" {
+                    ExprKind::Type
+                } else if m.is_empty() && n == "LType" {
+                    ExprKind::LType
+                } else {
+                    ExprKind::Var(QName { module: m, name: n })
+                }
+            }
+            Tok::Int(n) => {
+                self.bump();
+                ExprKind::Lit(Lit::Int(n))
+            }
+            Tok::Float(x) => {
+                self.bump();
+                ExprKind::Lit(Lit::Float(x))
+            }
+            Tok::Char(c) => {
+                self.bump();
+                ExprKind::Lit(Lit::Char(c))
+            }
+            Tok::Str(s) => {
+                self.bump();
+                ExprKind::Lit(Lit::Str(s))
+            }
+            Tok::Hole(h) => {
+                self.bump();
+                ExprKind::Hole(h)
+            }
+            Tok::Underscore => {
+                self.bump();
+                ExprKind::Wildcard
+            }
+            Tok::LBracket => {
+                self.bump();
+                let mut items = Vec::new();
+                if !self.at(&Tok::RBracket) {
+                    items.push(self.expr()?);
+                    while self.eat(&Tok::Comma) {
+                        items.push(self.expr()?);
+                    }
+                }
+                self.expect(&Tok::RBracket, "`]` or `,`")?;
+                ExprKind::List(items)
+            }
+            Tok::Kw(Kw::Refined) => return self.refined(),
+            Tok::LParen => return self.paren(),
+            _ => {
+                self.expr_error();
+                return Err(());
+            }
+        };
+        Ok(Expr {
+            kind,
+            span: self.from(start),
+        })
+    }
+
+    /// `expected an expression`, with a hint for the legacy forms.
+    fn expr_error(&mut self) {
+        let mut d = self.expected("an expression");
+        d = match self.peek() {
+            Tok::Kw(Kw::Case) => d.with_help("the v2 syntax writes `match e { P => e; … }`"),
+            Tok::Kw(Kw::Let) => d.with_help("`let` binds in a block: `{ let x = e; body }`"),
+            Tok::Kw(Kw::Then | Kw::Of | Kw::In | Kw::Where) => d.with_help(
+                "the v2 syntax has blocks `{ … }` instead of `then`, `of`, `in` and `where`",
+            ),
+            Tok::Kw(Kw::Erased | Kw::Lin | Kw::Many) => {
+                d.with_help("a multiplicity comes before a parameter: `(lin x : A) -> B`")
+            }
+            Tok::Kw(Kw::Implicit) => d.with_help(
+                "implicit parameters are written in brackets: `[implicit a : Type] -> B`",
+            ),
+            Tok::Kw(Kw::Fn) => d.with_help("a local function is a lambda: `\\x => e`"),
+            Tok::Equals => {
+                d.with_help("propositional equality is `===`; `=` only defines and binds")
+            }
+            _ => d,
+        };
+        self.errs.push(d);
+    }
+
+    /// `refined(x : A | p)`: the values of `A` that satisfy `p`.
+    fn refined(&mut self) -> R<Expr> {
+        let start = self.bump().span; // refined
+        self.expect(&Tok::LParen, "`(`")?;
+        let (x, xs) = match self.peek().clone() {
+            Tok::LIdent(p, n) if p.is_empty() => (n, self.bump().span),
+            _ => {
+                self.error_here("a variable name");
+                return Err(());
+            }
+        };
+        self.expect(&Tok::Colon, "`:`")?;
+        let dom = self.expr()?;
+        self.expect(&Tok::Bar, "`|`")?;
+        let pred = self.expr()?;
+        self.expect(&Tok::RParen, "`)`")?;
+        Ok(Expr {
+            kind: ExprKind::Subset(x, xs, Box::new(dom), Box::new(pred)),
+            span: self.from(start),
+        })
+    }
+
+    fn paren(&mut self) -> R<Expr> {
+        let start = self.bump().span; // (
+        if self.eat(&Tok::RParen) {
+            return Ok(Expr {
+                kind: ExprKind::Unit,
+                span: self.from(start),
+            });
+        }
+        self.legacy_mult()?;
+        // `(op)` and right sections `(op e)`.
+        let is_neg = matches!(self.peek(), Tok::Op(p, n) if p.is_empty() && n == "-")
+            && !matches!(self.peek_at(1), Tok::RParen);
+        if !is_neg && let Tok::Op(m, n) = self.peek().clone() {
+            let sp = self.bump().span;
+            let o = OpRef {
+                name: QName { module: m, name: n },
+                span: sp,
+                backtick: false,
+            };
+            if self.eat(&Tok::RParen) {
+                return Ok(Expr {
+                    kind: ExprKind::Var(o.name),
+                    span: self.from(start),
+                });
+            }
+            let e = self.opseq()?;
+            self.expect(&Tok::RParen, "`)`")?;
+            return Ok(Expr {
+                kind: ExprKind::RightSection(o, Box::new(e)),
+                span: self.from(start),
+            });
+        }
+        if self.at(&Tok::Backtick) {
+            let o = self.backtick_op()?;
+            let e = self.opseq()?;
+            self.expect(&Tok::RParen, "`)`")?;
+            return Ok(Expr {
+                kind: ExprKind::RightSection(o, Box::new(e)),
+                span: self.from(start),
+            });
+        }
+        let e = self.expr()?;
+        match self.peek().clone() {
+            Tok::RParen => {
+                self.bump();
+                // Keep the parentheses' span.
+                Ok(Expr {
+                    kind: e.kind,
+                    span: self.from(start),
+                })
+            }
+            Tok::Comma => {
+                let mut items = vec![e];
+                while self.eat(&Tok::Comma) {
+                    items.push(self.expr()?);
+                }
+                self.expect(&Tok::RParen, "`)` or `,`")?;
+                Ok(Expr {
+                    kind: ExprKind::Tuple(items),
+                    span: self.from(start),
+                })
+            }
+            Tok::Colon => {
+                self.bump();
+                let ty = self.expr()?;
+                self.expect(&Tok::RParen, "`)`")?;
+                Ok(Expr {
+                    kind: ExprKind::Ann(Box::new(e), Box::new(ty)),
+                    span: self.from(start),
+                })
+            }
+            Tok::Op(m, n) => {
+                let sp = self.bump().span;
+                self.expect(&Tok::RParen, "`)`")?;
+                Ok(Expr {
+                    kind: ExprKind::LeftSection(
+                        Box::new(e),
+                        OpRef {
+                            name: QName { module: m, name: n },
+                            span: sp,
+                            backtick: false,
+                        },
+                    ),
+                    span: self.from(start),
+                })
+            }
+            Tok::Backtick => {
+                let o = self.backtick_op()?;
+                self.expect(&Tok::RParen, "`)`")?;
+                Ok(Expr {
+                    kind: ExprKind::LeftSection(Box::new(e), o),
+                    span: self.from(start),
+                })
+            }
+            _ => {
+                self.error_here("`)`");
+                Err(())
+            }
+        }
+    }
+
+    // ---- patterns ----
+
+    fn starts_apat(&self) -> bool {
+        match self.peek() {
+            Tok::LIdent(p, _) => p.is_empty(),
+            Tok::UIdent(..)
+            | Tok::Underscore
+            | Tok::Int(_)
+            | Tok::Float(_)
+            | Tok::Char(_)
+            | Tok::Str(_)
+            | Tok::LParen
+            | Tok::LBracket => true,
+            Tok::Op(p, n) => {
+                p.is_empty() && n == "-" && matches!(self.peek_at(1), Tok::Int(_) | Tok::Float(_))
+            }
+            _ => false,
+        }
+    }
+
+    fn pat(&mut self) -> R<Pat> {
+        self.enter()?;
+        let r = self.pat_inner();
+        self.leave();
+        r
+    }
+
+    /// A constructor operator in a pattern: `::`, `` `Cons` ``.
+    fn at_con_op(&self) -> bool {
+        match self.peek() {
+            Tok::Op(_, n) => n.starts_with(':'),
+            Tok::Backtick => matches!(self.peek_at(1), Tok::UIdent(..)),
+            _ => false,
+        }
+    }
+
+    fn pat_inner(&mut self) -> R<Pat> {
+        let start = self.span();
+        let first = self.con_app_pat()?;
+        if !self.at_con_op() {
+            return Ok(first);
+        }
+        let mut pats = vec![first];
+        let mut ops = Vec::new();
+        while self.at_con_op() {
+            ops.push(match self.peek().clone() {
+                Tok::Op(m, n) => OpRef {
+                    name: QName { module: m, name: n },
+                    span: self.bump().span,
+                    backtick: false,
+                },
+                _ => self.backtick_op()?,
+            });
+            pats.push(self.con_app_pat()?);
+        }
+        Ok(Pat {
+            kind: PatKind::OpSeq(pats, ops),
+            span: self.from(start),
+        })
+    }
+
+    fn con_app_pat(&mut self) -> R<Pat> {
+        let start = self.span();
+        if let Tok::UIdent(m, n) = self.peek().clone() {
+            self.bump();
+            let mut args = Vec::new();
+            while self.starts_apat() {
+                args.push(self.apat()?);
+            }
+            return Ok(Pat {
+                kind: PatKind::Con(QName { module: m, name: n }, args),
+                span: self.from(start),
+            });
+        }
+        self.apat()
+    }
+
+    fn apat(&mut self) -> R<Pat> {
+        let start = self.span();
+        let kind = match self.peek().clone() {
+            Tok::LIdent(p, n) if p.is_empty() => {
+                self.bump();
+                PatKind::Var(n)
+            }
+            Tok::Underscore => {
+                self.bump();
+                PatKind::Wild
+            }
+            Tok::UIdent(m, n) => {
+                self.bump();
+                PatKind::Con(QName { module: m, name: n }, Vec::new())
+            }
+            Tok::Int(n) => {
+                self.bump();
+                PatKind::Lit(Lit::Int(n), false)
+            }
+            Tok::Float(x) => {
+                self.bump();
+                PatKind::Lit(Lit::Float(x), false)
+            }
+            Tok::Char(c) => {
+                self.bump();
+                PatKind::Lit(Lit::Char(c), false)
+            }
+            Tok::Str(s) => {
+                self.bump();
+                PatKind::Lit(Lit::Str(s), false)
+            }
+            Tok::Op(p, n) if p.is_empty() && n == "-" => {
+                self.bump();
+                match self.peek().clone() {
+                    Tok::Int(k) => {
+                        self.bump();
+                        PatKind::Lit(Lit::Int(k), true)
+                    }
+                    Tok::Float(x) => {
+                        self.bump();
+                        PatKind::Lit(Lit::Float(-x), false)
+                    }
+                    _ => {
+                        self.error_here("a number");
+                        return Err(());
+                    }
+                }
+            }
+            Tok::LParen => {
+                self.bump();
+                if self.eat(&Tok::RParen) {
+                    PatKind::Unit
+                } else {
+                    let p = self.pat()?;
+                    if self.at(&Tok::Comma) {
+                        let mut items = vec![p];
+                        while self.eat(&Tok::Comma) {
+                            items.push(self.pat()?);
+                        }
+                        self.expect(&Tok::RParen, "`)` or `,`")?;
+                        PatKind::Tuple(items)
+                    } else {
+                        self.expect(&Tok::RParen, "`)`")?;
+                        p.kind
+                    }
+                }
+            }
+            Tok::LBracket => {
+                self.bump();
+                let mut items = Vec::new();
+                if !self.at(&Tok::RBracket) {
+                    items.push(self.pat()?);
+                    while self.eat(&Tok::Comma) {
+                        items.push(self.pat()?);
+                    }
+                }
+                self.expect(&Tok::RBracket, "`]` or `,`")?;
+                PatKind::List(items)
+            }
+            _ => {
+                self.error_here("a pattern");
+                return Err(());
+            }
+        };
+        Ok(Pat {
+            kind,
+            span: self.from(start),
+        })
+    }
+}
