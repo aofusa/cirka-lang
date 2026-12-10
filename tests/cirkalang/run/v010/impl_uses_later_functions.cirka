@@ -1,0 +1,40 @@
+module Main
+
+-- The functions that an implementation uses compute with the functions
+-- declared after them (FEAT-0305): an implementation is elaborated with
+-- the functions that it uses, first, as before, then the functions in the
+-- order of their dependencies. `vappend` computes with `plus` in its body
+-- (its result type) and `two` in the type of a `let`, both before `plus`.
+
+data Vect : (0 n : Nat) -> (a : Type) -> Type where
+  VNil : Vect Z a
+  VCons : a -> Vect n a -> Vect (S n) a
+
+vappend : Vect n a -> Vect m a -> Vect (plus n m) a
+vappend VNil ys = ys
+vappend (VCons x xs) ys = VCons x (vappend xs ys)
+
+vlen : Vect n a -> Int
+vlen VNil = 0
+vlen (VCons _ xs) = 1 + vlen xs
+
+two : Int
+two = let v : Vect (plus (S Z) (S Z)) Int = VCons 1 (VCons 2 VNil) in vlen v
+
+plus : Nat -> Nat -> Nat
+plus Z m = m
+plus (S k) m = S (plus k m)
+
+trait Size a where
+  size : a -> Int
+
+impl Size Int where
+  size x = helper x + vlen (vappend (VCons x VNil) VNil) + two
+
+helper : Int -> Int
+helper x = x + 1
+
+main : IO ()
+main = do
+  printInt (size 7)
+  printInt (vlen (vappend (VCons 1 VNil) (VCons 2 VNil)))

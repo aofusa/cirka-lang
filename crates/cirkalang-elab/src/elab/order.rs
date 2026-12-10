@@ -10,16 +10,23 @@
 //! name each other form a cycle (E1123, [`SigCycle`]). The bodies are
 //! elaborated in the order of the dependencies of what they name
 //! ([`body_graph`]), so that a body sees the definitions of the functions
-//! it uses. In both, the strongly connected components come dependencies
-//! first and the members of a component in the order of the source
-//! ([`sccs`]): a program whose definitions use only earlier ones is
-//! elaborated in the order of the source, as before. What elaboration
-//! produces (the program order, the diagnostics, the erased uses, the
-//! implementations that instance search demanded) is put back in the
-//! order of the source ([`in_item_order`]), so that the generated code and
-//! the diagnostics do not depend on the order of the declarations. The
-//! types of the functions do not compute with the definitions of
-//! functions, which are elaborated after all the types.
+//! it uses, except those of its own component: functions that use each
+//! other, and an implementation or the default methods of a trait with
+//! the functions that it uses ([`component_order`]). In both, the strongly
+//! connected components come dependencies first and the members of a
+//! component in the order of the items ([`sccs`]; in each module, the data
+//! types, traits and implementations in the order of the source, then the
+//! functions in the order of the source): a program whose definitions use
+//! only earlier ones is elaborated in the order of the items, as before.
+//! What elaboration produces (the program order, the diagnostics, the
+//! erased uses, the implementations that instance search demanded) is put
+//! back in the order of the items, phase by phase ([`in_item_order`]), so
+//! that the generated code and the diagnostics do not depend on the order
+//! of the declarations. The types of the functions do not compute with the
+//! definitions of functions, which are elaborated after all the types.
+//! Since a body sees more definitions than in the order of the items,
+//! unification unfolds the definition of greater height first
+//! (`Ev::unify`), not every definition at once.
 
 use super::used;
 use cirka_diagnostics::Span;
@@ -173,9 +180,9 @@ pub(super) enum Body<'a> {
     Trait(&'a rast::Trait),
     /// The methods and the dictionary of an implementation.
     Impl(&'a rast::Impl),
-    /// A data type, whose types are elaborated before the bodies: a node so
-    /// that a body that names a constructor depends on the functions that
-    /// the constructor's invariant uses.
+    /// A data type, whose types are elaborated before the bodies: a node
+    /// (that elaborates nothing) so that a body that names a constructor
+    /// depends on the functions that the constructor's invariant uses.
     Data(&'a rast::Data),
 }
 
@@ -223,15 +230,19 @@ impl Body<'_> {
     }
 }
 
-/// The graph of the bodies `bodies` (in the order of the source) for
+/// The graph of the bodies `bodies` (in the order of the items) for
 /// [`sccs`]: an edge from each node to the nodes that define the globals
-/// that it names (its type included), and to the last trait or
-/// implementation before it. Instance search does not name what it
-/// finds: a body may compute with the methods of any implementation
-/// declared before it (and with the default methods of the traits), as
-/// when the bodies were elaborated in the order of the source, so a body
-/// that moves earlier takes the traits and implementations before it
-/// along.
+/// that it names (its type included), and from each function, trait and
+/// implementation to the last trait or implementation before it in the
+/// order of the items. Instance search does not name what it finds: a
+/// body may compute with the methods of any implementation before it in
+/// the order of the items (and with the default methods of the traits),
+/// as when the bodies were elaborated in that order, so a body that moves
+/// earlier takes the traits and implementations before it along. In a
+/// module, the functions come after the traits and implementations, so a
+/// function that a trait or an implementation uses is in a component with
+/// them ([`component_order`]). A data type elaborates nothing and has no
+/// such edge.
 pub(super) fn body_graph(bodies: &[Body], nglobals: usize) -> Vec<Vec<u32>> {
     let mut node = vec![NONE; nglobals];
     for (k, b) in bodies.iter().enumerate() {
@@ -254,12 +265,53 @@ pub(super) fn body_graph(bodies: &[Body], nglobals: usize) -> Vec<Vec<u32>> {
             }
         };
         b.uses(&mut |g| add(node.get(g.0 as usize).copied().unwrap_or(NONE)));
-        add(instances);
+        if !matches!(b, Body::Data(_)) {
+            add(instances);
+        }
         if matches!(b, Body::Trait(_) | Body::Impl(_)) {
             instances = k;
         }
         out.push(succ);
     }
+    out
+}
+
+/// The order in which the members of `comp`, a component of the graph
+/// `succ` of the bodies `bodies` ([`body_graph`]), are elaborated. In a
+/// component with traits or implementations, they come first, in the
+/// order of the items, as when the bodies were elaborated in that order
+/// (the functions of the component come after them in the order of the
+/// items and depend on them), then the functions, in the order of their
+/// dependencies on each other ([`sccs`] of the functions alone): a
+/// function that an implementation uses still sees the definitions of the
+/// functions declared after it that it uses. An implementation does not
+/// see the definitions of the functions of its component, as before. What
+/// a function reaches only through an implementation of the component
+/// (found by instance search, whose method calls a function of the
+/// component) does not order the functions: it sees that definition only
+/// when the function comes earlier.
+pub(super) fn component_order(bodies: &[Body], succ: &[Vec<u32>], comp: Vec<u32>) -> Vec<u32> {
+    let (defs, mut out): (Vec<u32>, Vec<u32>) = comp
+        .iter()
+        .partition(|&&k| matches!(bodies[k as usize], Body::Def(_)));
+    if out.is_empty() || defs.len() < 2 {
+        return comp;
+    }
+    let local: HashMap<u32, u32> = defs
+        .iter()
+        .enumerate()
+        .map(|(i, &k)| (k, i as u32))
+        .collect();
+    let sub: Vec<Vec<u32>> = defs
+        .iter()
+        .map(|&k| {
+            succ[k as usize]
+                .iter()
+                .filter_map(|x| local.get(x).copied())
+                .collect()
+        })
+        .collect();
+    out.extend(sccs(&sub).into_iter().flatten().map(|i| defs[i as usize]));
     out
 }
 

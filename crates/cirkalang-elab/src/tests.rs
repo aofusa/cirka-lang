@@ -1462,27 +1462,67 @@ fn declarations_use_what_is_elaborated_before_them() {
     );
 }
 
-/// A body that moves before its user (here `f`, whose definition the
-/// type of `user` computes with) is still elaborated after the
-/// implementations declared before it: instance search does not name the
-/// implementation whose methods a body computes with (`order.rs`).
+/// A function that moves before the implementations of its module (`ok`,
+/// which an earlier implementation or a constructor's invariant uses) is
+/// still elaborated after them: instance search does not name the
+/// implementation whose method `ok` computes with in a type (`size
+/// MkUnit`). Without the edges to the last trait or implementation
+/// (`order.rs`), `ok` is elaborated first and its `let` is E1200.
 #[test]
 fn moved_bodies_see_the_implementations_before_them() {
-    let p = ok("module Main\n\
-                data Vect : (0 n : Nat) -> (a : Type) -> Type where\n  \
-                  VNil : Vect Z a\n  \
-                  VCons : a -> Vect n a -> Vect (S n) a\n\
-                trait Size a where\n  \
-                  size : a -> Nat\n\
-                user : Vect (f Z) Int\n\
-                user = VCons 1 VNil\n\
-                impl Size Unit where\n  \
-                  size _ = S Z\n\
-                f : Nat -> Nat\n\
-                f n = size MkUnit\n");
-    let out = tt::print_program(&p);
-    let at = |name: &str| out.find(&format!("\n{name} = ")).expect(name);
-    assert!(at("Main.user") < at("Main.f"), "{out}");
+    const OK: &str = "ok : Int -> Bool\n\
+                      ok n = let v : Vect (size MkUnit) Int = VCons 1 VNil in True\n";
+    let vect_and_size = "module Main\n\
+                         data Vect : (0 n : Nat) -> (a : Type) -> Type where\n  \
+                           VNil : Vect Z a\n  \
+                           VCons : a -> Vect n a -> Vect (S n) a\n\
+                         trait Size a where\n  \
+                           size : a -> Nat\n";
+    // An implementation of another trait, declared before that of `Size`,
+    // uses `ok`.
+    ok(&format!(
+        "{vect_and_size}\
+         trait Check a where\n  \
+           check : a -> Bool\n\
+         impl Check Int where\n  \
+           check n = ok n\n\
+         impl Size Unit where\n  \
+           size _ = S Z\n\
+         {OK}"
+    ));
+    // The invariant of a constructor, declared before the implementation.
+    let (e, _) = elab_with(
+        &refine_prelude(),
+        &format!(
+            "{vect_and_size}\
+             data Pos : Type where\n  \
+               MkPos : (n : Int) -> Pos\n  \
+               invariant ok n\n\
+             impl Size Unit where\n  \
+               size _ = S Z\n\
+             {OK}"
+        ),
+    );
+    assert!(e.diags.is_empty(), "{:?}", codes(&e));
+}
+
+/// A function that an implementation uses still computes with the
+/// definitions of the functions declared after it that it uses: the
+/// implementation and the functions that it uses form a component, whose
+/// functions are elaborated after the implementation and in the order of
+/// their dependencies (`order.rs`). Here `append`, which computes with
+/// `plus`, declared last.
+#[test]
+fn functions_that_implementations_use_compute_with_later_functions() {
+    let moved = VECT.replacen(PLUS, "", 1);
+    ok(&format!(
+        "{moved}\
+         trait Size a where\n  \
+           size : a -> Int\n\
+         impl Size Int where\n  \
+           size x = vlength (append (VCons x VNil) VNil)\n\
+         {PLUS}"
+    ));
 }
 
 /// The v2 syntax: a signature and a type in a body compute with a later

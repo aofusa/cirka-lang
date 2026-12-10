@@ -4505,8 +4505,9 @@ impl<'r> Elab<'r> {
         };
         let marks = lens(self);
         let mut added = vec![[0..0, 0..0, 0..0, 0..0]; bodies.len()];
-        for comp in order::sccs(&order::body_graph(&bodies, rp.globals.len())) {
-            for k in comp {
+        let succ = order::body_graph(&bodies, rp.globals.len());
+        for comp in order::sccs(&succ) {
+            for k in order::component_order(&bodies, &succ, comp) {
                 let k = k as usize;
                 let start = lens(self);
                 match &bodies[k] {
