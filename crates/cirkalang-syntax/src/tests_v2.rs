@@ -586,6 +586,27 @@ fn parses_the_forms_settled_in_phase_1_2() {
             "effect E { fn op(r : Int) -> Int ensures (r => r > 0) }",
             "effect E { fn op(Int) -> Int ensures (\\r => r > 0) }",
         ),
+        // So do the binders of a subset type, a `let`, a pattern and `<-`.
+        (
+            "effect E { fn op(n : Int) -> refined(n : Int | n > 0) }",
+            "effect E { fn op(Int) -> refined(n : Int | n > 0) }",
+        ),
+        (
+            "effect E { fn op(n : Int) -> () requires ({ let n = 1; n > 0 }) }",
+            "effect E { fn op(Int) -> () requires ({ let n = 1; n > 0 }) }",
+        ),
+        (
+            "effect E { fn op(n : Int) -> () requires (match 1 { n => n > 0 }) }",
+            "effect E { fn op(Int) -> () requires (match 1 { n => n > 0 }) }",
+        ),
+        (
+            "effect E { fn op(n : Int) -> () requires (do { n <- pure 1; pure (n > 0) }) }",
+            "effect E { fn op(Int) -> () requires (do { n <- pure 1; pure (n > 0) }) }",
+        ),
+        (
+            "effect E { fn op(n : Int) -> () requires (do { (n, m) <- pure (1, 2); pure (n > m) }) }",
+            "effect E { fn op(Int) -> () requires (do { (n, m) <- pure (1, 2); pure (n > m) }) }",
+        ),
         // Labels are not checked against each other: they are not in the
         // AST.
         (
@@ -738,6 +759,35 @@ fn misuses_of_the_settled_forms() {
         ("effect E { fn op(a : Type, a) -> (); }", "a) ->"),
         // A label hides a type parameter of the same name.
         ("effect S(s : Type) { fn swap(s : s) -> s; }", "s; }"),
+        // Uses in the type of a binder of a lambda or of a `let`, and an
+        // operator in backticks.
+        (
+            "effect E { fn op(n : Int) -> () requires ((\\(m : Vect n Int) => True) v); }",
+            "n Int) =>",
+        ),
+        (
+            "effect E { fn op(n : Int) -> () requires ({ let m : Vect n Int = v; True }); }",
+            "n Int = v",
+        ),
+        (
+            "effect E { fn op(n : Int) -> () requires (1 `n` 2); }",
+            "`n` 2",
+        ),
+        // A binder of the same name does not hide a label where it is not
+        // in scope: the scrutinee of its `match`, the right of its `<-`
+        // or `let`.
+        (
+            "effect E { fn op(n : Int) -> () requires (match n { n => n > 0 }); }",
+            "n { n =>",
+        ),
+        (
+            "effect E { fn op(n : Int) -> () requires (do { n <- pure n; pure (n > 0) }); }",
+            "n; pure",
+        ),
+        (
+            "effect E { fn op(n : Int) -> () requires ({ let n = n; n > 0 }); }",
+            "n; n > 0",
+        ),
     ] {
         let errs = v2_errors(src);
         assert_eq!(errs.len(), 1, "{src}: {:?}", messages(&errs));
