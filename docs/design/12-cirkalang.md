@@ -358,8 +358,9 @@ v0.1.0 は表層構文を刷新する。目的は、人と AI (コードの生�
   `extern "C" … { … }`・`borrow x as a { … }`・`borrowIO x as a { … }`・`if (c) { … } else if (d) { … } else { … }`・
   `tests { … }` / `test "name" { … }`。
 - **構文のモード**: 移行の間は、フロントエンドのフラグ `--syntax=legacy|v2` と `cirka.toml` の `[package] syntax` で選ぶ (既定は
-  legacy = v0.0.7 の構文)。v2 のパーサはレイアウトを通さずに既存の AST (`ast::Module`) を作り、名前解決以降の段は構文のモードを
-  知らない。
+  legacy = v0.0.7 の構文)。フラグはビルドするパッケージ (または単一のファイルのプログラム) の構文で、その `syntax` より優先する。
+  依存するパッケージはそれぞれの `syntax` で読む。v2 のパーサはレイアウトを通さずに既存の AST (`ast::Module`) を作り、名前解決
+  以降の段は構文のモードを知らない。
 - 文法の詳細: Phase 1-1 で解析する範囲を下に書き (FEAT-0304)、v0.1.0 の確定版を `spec-v0.1.0.md` にまとめる。
 
 #### v2 の文法 (Phase 1-1 の範囲、FEAT-0304)
@@ -373,7 +374,9 @@ v2 のパーサ (`crates/cirkalang-syntax/src/parser_v2.rs`) が読む範囲を�
 - 予約語 `fn` `match` `erased` `lin` `many` `implicit` `refined` `effect` `extern` `struct` `union` `enum` `borrow` `borrowIO` と、
   記号 `===` が加わる。legacy の予約語 (`data` `let` `case` `where` `total` `with` など) は v2 でも予約語。`as` `link` `type` `const`
   `packed` `test` `tests` は、その位置でだけ意味を持つ語で、名前にも使える。legacy では新しい予約語も名前のまま読む。
-- タブはコメントとリテラルの中でも E1001 (続くタブで 1 つ)。`ω` は E1001 (`many` を案内し、`many` として読み続ける)。
+- タブはコメントとリテラルの中でも E1001。報告はファイルに 1 つで、最初のタブの並びを示し、ほかの並びの数を注記する (タブで
+  字下げしたファイルが行ごとのエラーで埋まらないように)。`ω` は E1001 (`many` を案内し、`many` として読み続ける)。多重度を
+  書けない所の `ω` も E1001 だけを報告する (同じ位置の構文エラーは字句エラーの結果なので出さない)。
 - コメントは legacy と同じく `--` から行末まで (`-->` のように記号が続くものは演算子)。ブロックコメント `{- -}` はない (`{` は常に
   ブロックを開く。`{-1}` は `-1` のブロック)。
 - 字下げと改行は意味を持たない (レイアウトの段を通さない)。
@@ -389,11 +392,11 @@ item        = "module" ModName ";"
 decl        = { modifier } declBody ;
 modifier    = "private" | "total" | "partial" | "covering" | "trusted" ;   (* 順は自由。total などは fn だけ *)
 declBody    = fnDecl
-            | "data" UName [ "(" dparams ")" ] [ "->" expr ] [ "deriving" "(" [ QUName { "," QUName } ] ")" ]
+            | "data" UName [ "(" [ dparams ] ")" ] [ "->" expr ] [ "deriving" "(" [ QUName { "," QUName } ] ")" ]
               "{" { con } "}"
-            | "trait" UName [ "[" bitems "]" ] [ "(" dparams ")" ] "{" { decl } "}"
+            | "trait" UName [ "[" bitems "]" ] [ "(" [ dparams ] ")" ] "{" { decl } "}"
             | "impl" [ "[" bitems "]" ] opExpr "{" { decl } "}"
-            | "effect" UName [ "(" dparams ")" ] "{" { decl } "}"
+            | "effect" UName [ "(" [ dparams ] ")" ] "{" { decl } "}"
             | "extern" String { "link" String } "{" { externItem } "}"
             | "test" String [ "(" [ params ] ")" ] block
             | "tests" "{" { decl } "}"
@@ -417,7 +420,7 @@ binder      = LName | "_" ;
 dparams     = dparam { "," dparam } ;
 dparam      = mult LName ":" expr | LName [ ":" expr ] ;
 con         = [ "private" ] conName { "," conName } ":" expr { "invariant" "(" expr ")" } ";"
-            | [ "private" ] conName { atom } ";" ;
+            | [ "private" ] conName { atom } ";" ;                (* フィールドの形。-> の型が関数型 (添字) なら E1002 *)
 conName     = UName | "(" ConOp ")" ;                          (* ConOp は : で始まる演算子 *)
 
 externItem  = "fn" LName [ "[" bitems "]" ] "(" [ params ] ")" "->" expr [ "=" String ] ";"
@@ -431,17 +434,18 @@ block       = "{" { "let" letBind ";" } expr [ ";" ] "}" ;
 letBind     = [ mult ] LName [ ":" expr ] "=" expr ;
 
 expr        = "\" lamBinder { "," lamBinder } "=>" expr
-            | "[" ( "implicit" | mult ) … "]" "->" expr        (* bitems と同じ。リストと区別する *)
+            | "[" bitems "]" "->" expr                         (* "[" の直後が implicit か多重度、または対応する "]" の
+                                                                  直後が "->" のとき。リストは "->" の左にならない *)
             | "(" [ mult ] binder ":" expr ")" "->" expr       (* 名前は 1 つ *)
             | arrow ;
-arrow       = opExpr [ "===" opExpr ] [ "->" expr | "=>" expr ] ;   (* => の左は制約 (組で複数) *)
+arrow       = opExpr [ "===" opExpr ] [ "->" expr | "=>" expr ] ;   (* => の左は制約 (組で複数)。=== は連ねない *)
 opExpr      = [ "-" ] operand { BinOp operand } ;              (* ラムダのオペランドで終わる *)
 operand     = closed | "\" … | app ;
 closed      = block
             | "if" "(" expr ")" block { "else" "if" "(" expr ")" block } "else" block
             | ( "match" | "with" ) opExpr "{" { pat "=>" expr ";" } "}"
             | "rewrite" opExpr block
-            | "do" "{" { stmt ";" } "}"
+            | "do" "{" stmt { ";" stmt } [ ";" ] "}"              (* 文は 1 つ以上。do { } は E1002 *)
             | ( "borrow" | "borrowIO" ) atom "as" LName block ;
 stmt        = LName "<-" expr [ "?" ]
             | pat "<-" expr { "|" pat "=>" expr }
@@ -474,9 +478,11 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
 | `with e { … }` / `rewrite p { e }` | `with e of …` / `rewrite p in e` |
 | `borrow x as a { e }` / `borrowIO x as a { e }` | `borrow x (\_, a => e)` / `borrowIO x (\_, a => e)` |
 | `refined(x : A \| p)` | `{x : A \| p}` (仮引数と `->` の左では `x` を束縛する) |
+| `[implicit a : Type, C a] -> B`・`[C a] -> B` (型の中) | `{a : Type} -> C a => B`・`C a => B` |
 | `a === b` / `erased` `lin` `many` | `a = b` / `0` `1` `ω` |
 | `data T(a) { C a; D; }` | `data T a = C a \| D` (構築子がすべてフィールドの形で `->` の型がない: 宇宙を推論する短い形) |
 | `data T(a : Type) -> Type { C : T a; }` | `data T (a : Type) : Type where C : T a` |
+| `data P(a : LType, b : LType) -> LType { MkP a b; }`、`data T(a : Type) { A : T a; B a; }` | `data P (a : LType) (b : LType) : LType where MkP : a -> b -> P a b`、`data T (a : Type) where A : T a; B : a -> T a` (`->` の型があるか、型を持つ構築子と混ざると、フィールドの形の構築子は型の形になる) |
 | `trait Ord[Eq a](a : Type) { … }` / `impl[implicit a : K, C a] H { … }` | `trait Eq a => Ord (a : Type) where …` / `impl {a : K} -> C a => H where …` |
 | `effect E(s : Type) { fn op(A) -> R; }` | `effect E (s : Type) where op : A -> R` |
 | `extern "C" link "l" { fn f(A, ...) -> R = "sym"; }` | `extern "C" link "l" where "sym" f : A -> ... -> R` |
@@ -495,8 +501,9 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
    型だけを書ける。そこでは名前だけの仮引数は型変数 (`fn map(a -> b, List a) -> List b;`)。
 4. `-> R` のない `fn` は `impl` のメソッドだけ (`fn show(x) { … }`。型はトレイトから)。ほかの場所では E1005。
 5. 角括弧の項目は、`implicit x : A` (多重度なし)・`erased x : A` などの暗黙の仮引数か、制約 (それ以外の式)。`implicit` なしの
-   `x : A` は E1002。型の中でも `[implicit a : Type, Show a] -> B` と書ける (`[` の直後が `implicit` か多重度のときだけ。ほかは
-   リスト)。`trait` の角括弧は親トレイトの制約だけ、`impl` の角括弧は `implicit` の変数と制約。
+   `x : A` は E1002。型の中でも `[implicit a : Type, Show a] -> B` と書ける (`[` の直後が `implicit` か多重度のとき、または対応する
+   `]` の直後が `->` のとき。リストは `->` の左にならないので `[Show a] -> T` も制約。ほかはリスト)。`trait` の角括弧は親トレイトの
+   制約だけ、`impl` の角括弧は `implicit` の変数と制約。
 6. 束縛子は名前 1 つ (`(x : A) -> B`、`(lin x : A) -> B`)。`->` が続かない `(x : A)` は型注釈。
 7. ブロック `{ let …; e }` は純粋な式で、最後の項目が値。動作を並べるのは `do { … }`。このため本体が `do` の関数は
    `{ do { … } }` と二重になる (未決事項)。`let` は変数だけを束縛する (局所関数は `let f = \x => e;`)。
@@ -507,14 +514,44 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
 11. extern の関数のシンボル名は `= "symbol"`、可変長引数 `...` は仮引数の並びに書く。`type`・`const`・`struct` などの宣言は
     legacy と同じ内容を `;` とブロックで書く。
 12. `module`・`import`・固定性宣言・`prim` は legacy と同じ形で `;` で終える (位置の規則 E1003 も同じ)。
-13. 入れ子は 256 段まで (超えると E1004 を 1 回)。パーサはスタックを使い果たさない。
+13. 入れ子は 256 段まで (超えると E1010 を 1 回)。パーサはスタックを使い果たさない。E1010 は入れ子の上限のための新しいコードで、
+    将来用の構文 (`mutual` など) の E1004 とは分ける。
 14. エラーは位置を持ち、legacy の書き方には v2 の書き方を案内する (`case` → `match`、`=` → `===`、`0 x :` → `erased x :` など)。
-    回復は宣言の単位 (次の `;`・閉じた `}`・宣言の始まりまで読み飛ばす) と、ブロックの項目の単位 (次の `;` か `}` まで)。式の
-    ブロック (本体・`do`・`match`) に宣言の予約語 (`fn`・`data` など) が現れたら `}` の閉じ忘れとし、閉じていない最も内側の
-    ブロックの `{` を示して 1 回だけ報告する (続く宣言は読む)。エラーはソースの位置の順に並べる。
-15. 構文のモード: `--syntax=` より `cirka.toml` の `syntax` を優先し、ワークスペースの各パッケージはそれぞれの構文で読む。
-    ライブラリ (`lib/cirkalang`) はプログラムの構文によらず `LIBRARY_SYNTAX` (legacy) で読む。既定は `cirka::DEFAULT_SYNTAX` の
-    1 か所で切り替える。
+    回復は宣言の単位 (次の `;`・閉じた `}`・宣言の始まりまで読み飛ばす) と、ブロックの項目の単位 (次の `;` か `}` まで)。
+    - ブロックに、そこに書けない宣言の予約語が現れたら、その先の `{` と `}` の釣り合いを見る (字句の列から前もって計算する。
+      線形時間)。ブロックが後で閉じるなら、宣言はブロックの中に置かれている: 式のブロック (本体・`do`・`match`) では
+      「宣言はブロックの中に書けない」(E1003。局所関数は `let f = \(x : A) => e;` か、トップレベルの `fn` を案内する)、構築子と
+      extern の宣言のブロックでは同じ E1003 を報告し、宣言を括弧の釣り合う所まで読み飛ばして、ブロックを読み続ける。閉じない
+      なら `}` の閉じ忘れとし、閉じていない最も内側のブロックの `{` を示して 1 回だけ報告する (続く宣言はトップレベルで読む)。
+      式の位置に現れた宣言の予約語 (`let g = fn(…) …`) は、その項目のエラーとして読み飛ばす。
+    - 宣言のブロックの閉じ忘れ: `data` のブロックは宣言の予約語 (`private` を除く) で、`extern` のブロックは `fn` 以外の宣言の
+      予約語で、extern の `struct` などのブロックは extern の宣言で終わる (`trait`・`impl`・`effect`・`tests` は中の宣言を読んで
+      E1006 などを報告するので、釣り合わないときだけ)。ファイルの終わりでは、それまでのエラーの有無によらず閉じ忘れを報告する。
+      extern のブロックの関数の本体のエラー (E1007) はそのブロックの `{` も示す。
+    - 足りない `;` は、宣言では前の字句の終わりを示す (「add `;` here」)。式のブロックの項目では、次の項目が次の行にあれば同じく
+      前の字句の終わりを、同じ行なら現れた字句を示す。
+    - エラーはソースの位置の順に並べる。
+15. 構文のモード: `--syntax=` はビルドするパッケージ (単一のファイルのプログラムでは、そのファイルとそのディレクトリのモジュール)
+    の構文で、その `cirka.toml` の `syntax` より優先する (aCHC の `--ownership=` が `achc.toml` より優先するのと同じ。01-architecture.md)。
+    依存するパッケージはそれぞれの `syntax`、なければ既定で読み、フラグの影響を受けない。ライブラリ (`lib/cirkalang`) は
+    プログラムの構文によらず `LIBRARY_SYNTAX` (legacy) で読む。既定は `cirkalang_syntax::Syntax::DEFAULT` の 1 か所で切り替える
+    (`cirka` のフラグとパッケージ、`cirkalang-resolve` の `Options` の既定が使う)。ローダ (`Loader::load`) はモジュールの本文と
+    構文を一緒に返す (読んだファイルと構文が食い違わない。プログラムのファイルが読めずにライブラリの同名のモジュールを読んだときも
+    ライブラリの構文になる)。
+16. 構築子: フィールドの形の構築子 (`C a b;`) は、`->` の型のない `data` で全部がこの形なら legacy の短い形 (宇宙を推論する)。
+    それ以外 (`->` の型がある、または型を持つ構築子と混ざる) では、legacy の GADT の形の型 `C : a -> b -> T p1 … pn` にする
+    (`p1 … pn` は `data` の仮引数)。`->` の型が構文の上で関数型 (添字を持つ型。`-> (erased n : Nat) -> Type`) なら結果の型の
+    添字が決まらないので、構築子ごとに E1002 とし、型の形を案内する (``an indexed data type needs constructor types: `VNil : Vect a …;` ``)。
+    関数型の別名などを `->` の型に書いたときは、legacy の GADT の形と同じく推敲の診断になる (E1201 か E1200)。
+17. ほかの言語や legacy の書き方への案内 (文法は変えず、診断だけ): `if (x === 1)` (`===` は型。値は `==` で比べる)、
+    `a === b === c` (`===` は連ねない)、型の中の `=` (`-> n = n`・`(p : n = n)`。`===` を案内)、名前のない `fn (x : A) …`
+    (「関数の名前」を求め、ラムダ `\(x : A) => e` を案内)、`let mut x` (束縛は変えられない。`mut` は読み飛ばす)、
+    `private import M;` (E1005。`import` と `module` に修飾子はない)、`impl Show a => Show (List a)` (角括弧の制約を案内し、
+    `=>` の後を頭として読み続ける)、トップレベルの `struct`・`enum`・`union` (extern のブロックだけ。`data` を案内)、仮引数の
+    並びの最後の `,` (その `,` を示し、並びを読み続ける)。
+18. 診断コード: v2 のパーサは legacy と同じコードを使う (E1001 字句、E1002 構文、E1003 位置、E1004 将来用の構文、E1005 修飾子と
+    仮引数、E1006 `trait` / `impl` の中身、E1007 extern、E1008 契約、E1122 効果の操作)。新しいコードは E1010 (入れ子の上限) だけ。
+    v0.1.0 の仕様書 (`spec-v0.1.0.md`) の診断の表に載せる。
 
 **Phase 1-2 への未決事項**:
 
@@ -533,8 +570,17 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
 10. extern のシンボル名の書き方 (`= "sym"`) と、`type`・`const`・`packed`・`link`・`as` を予約語にするか。
 11. ブロックコメントの記法 (`/* */` など) と、構築子の演算子・フィールドの形の構築子 (`C a b;`) の書き方。
 12. 既定を v2 にする時期 (Phase 1-4) と、ライブラリを v2 に書き換えて `LIBRARY_SYNTAX` を変える時期。
-13. ほかの言語の書き方への案内をどこまで増やすか (`let mut`・`return`・`x: i32`・`&x`・`match` の選択肢を `,` で区切るなど)。
+13. ほかの言語の書き方への案内をどこまで増やすか。Phase 1-1 では設計判断 17 のもの (`let mut`・`private import`・
+    `impl C a => …`・トップレベルの `struct` など) を加えた。`return`・`x: i32`・`&x`・`match` の選択肢を `,` で区切るなどは未定。
 14. 最後の宣言・構築子の `;` を省略できるようにするか (今は式のブロックだけ省略できる。`data T { A; B }` は E1002)。
+15. `cirka bindgen` は legacy の形 (`where` のブロック) の宣言だけを出力する。v2 のパッケージから使うには、生成したモジュールを
+    `syntax = "legacy"` (または `syntax` のない) 別のパッケージに置いて依存する (回避策。構文はパッケージごとに選べる)。v2 の形で
+    出力するのは Phase 1-2 以降。
+16. legacy のモードで v2 のファイルを読んだときの案内はない (`fn` などが名前として読まれ、分かりにくい構文エラーになる)。この段では
+    legacy の診断を変えない (legacy のスナップショットは変わらない)。v2 の形を見つけたら `--syntax=v2` を案内することを Phase 1-2 で
+    検討する。
+17. タブを含む行の診断のキャレットの位置は `cirka-diagnostics` の `str_width` (タブを幅 4 と数える) による。端末のタブの幅と
+    違うとずれる (以前からの問題。v2 ではタブそのものがエラーで、診断は最初のタブの並びだけを示す)。この段では変えない。
 
 ## 10. aCHC からの移行
 

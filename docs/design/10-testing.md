@@ -18,7 +18,8 @@
 | aCHC 差分 | `tests/achc/diff/**/*.hs` + `.stdout` (`.exitcode`) | aCHC | 期待値は GHC 9.4 (`-O0`) の出力。実行テストと同じ検査 (リーク 0・ネイティブとの一致) を -O2 だけで行い、`CIRKA_GHC` があれば GHC とも比べる (FEAT-0117) |
 | aCHC 互換計測 | `tests/achc/compat/` (GHC testsuite / nofib の一部) | aCHC | 合格率は目標にせず、失敗理由の分類を記録 (ADR-025) |
 | aCHC 検証 (後期) | `tests/achc/verify/{pass,fail}/**/*.{hs,chs}` | aCHC (H6〜) | 洗練型・契約・全域性が通る / 反例付きで失敗する (`CIRKA_Z3` 未設定ならスキップ) |
-| CirkaLang 実行 | `tests/cirkalang/run/v0.0.N/**/*.cirka` + `.stdout` | CirkaLang | 出力一致、リーク 0。版ごとにディレクトリを分ける |
+| CirkaLang 実行 | `tests/cirkalang/run/v0.0.N/**/*.cirka` + `.stdout` | CirkaLang | 出力一致、リーク 0。版ごとにディレクトリを分ける (v0.1.0 の構文のものは `run/v010/`、`-- syntax: v2`) |
+| CirkaLang 構文 | `tests/cirkalang/parse/*.cirka` + `.ast`、`tests/cirkalang/fail/syntax/*.cirka` + `.stderr` (legacy)、`tests/cirkalang/parse-v2/` と `tests/cirkalang/fail/syntax-v2/` (v2、FEAT-0304) | CirkaLang | AST のダンプと構文エラーが一致。`-- same-ast-as:` を持つ v2 のものは legacy の AST とも一致する (下記) |
 | CirkaLang エラー | `tests/cirkalang/fail/**/*.cirka` + `.stderr` | CirkaLang | 型・所有権・全域性・証明の診断が一致 |
 | CirkaLang ソース内のテスト | `tests/cirkalang/test/**/*.cirka` + `.stdout` (`cirka test` の出力)・`.exitcode` | CirkaLang (v0.0.2〜) | `test` 宣言の成否と集計が期待どおり。本体のビルドにテストが残らない (12-cirkalang.md §11、FEAT-0216) |
 | ゼロコスト | 抽象版と手書き版の組 | 共通基盤 | 確保回数と最適化後の IR の大きさが一致 (16-performance.md §2、FEAT-0061) |
@@ -54,7 +55,15 @@
   -- memcheck: skip          (scripts/memcheck.sh でも valgrind を通さない。理由を続く注釈に書く: 時間に依存する順序、
                              valgrind が posix_spawn を通常の fork で動かすことなど。BUG-0038)
   -- same-cost-as: x_hand.hs (ゼロコストの組。下記)
+  -- same-ast-as: parse/x.cirka (CirkaLang の parse-v2 テスト: v2 の構文の AST が、tests/cirkalang/ からの相対パスの
+                             legacy のプログラムの AST と、ソースの位置を除いてすべて一致する。下記)
+  -- syntax: v2              (CirkaLang の run テスト: `--syntax=v2` でコンパイルする)
   ```
+- **v2 の構文と legacy の AST の一致** (`-- same-ast-as: parse/<名前>.cirka`、FEAT-0304): `tests/cirkalang/parse-v2/` のテストは、
+  v2 の構文の AST が指定した legacy のプログラムの AST と一致することを確かめる。比べるのは `--dump=ast` の表示 (`print_module`。
+  多重度の一部や暗黙の引数などを省く) ではなく、AST 全体の `Debug` の形からソースの位置 (`Span`) を除いたもの
+  (`cirkalang_syntax::print::structure`)。値が `parse/<名前>.cirka` の形でない・ファイルを読めない・先頭のコメントに `same-ast-as` が
+  あるのに `-- same-ast-as: 値` の形でない、のいずれもテストの失敗にする (比較が黙って行われなくなるのを防ぐ)。
 - **ゼロコストの組** (`-- same-cost-as: FILE [+N]`、FEAT-0061。aCHC と CirkaLang の run テスト): 抽象 (newtype・型クラス・高階関数・借用) を使うプログラムと、
   同じディレクトリに置いた手書き版 `FILE` を -O2 で比べ、抽象版が **確保回数・実行した MIR の命令数・RC 操作の数・最適化後の MIR の大きさ**
   のどれも手書き版を超えないことを確かめる (`+N` は入口の定数のコストなどの許容量)。命令数はインタプリタが数える

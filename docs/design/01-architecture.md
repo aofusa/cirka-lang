@@ -134,6 +134,8 @@ cirka --version                             # 例: CirkaLang v0.0.1
 
 フラグ: `-O0|-O1|-O2`、`--runtime=release|debug`、`--contracts=off|check|verify`、`--emit=llvm|obj|exe`、
 `--extern-items=used|all` (extern ブロックから展開した項目を使うものだけ検査するか、すべて検査するか。spec-v0.0.6.md §1.10)、
+`--syntax=legacy|v2` (プログラム自身のモジュールの表層構文。ビルドするパッケージの `cirka.toml` の `syntax` より優先し、依存する
+パッケージとライブラリには効かない。12-cirkalang.md §9.1、FEAT-0304)、
 `--time-passes` (段階ごとの時間を標準エラーに表示する)。
 
 両 CLI に共通: `--time-passes` は CLI の引数処理 (`cirka-driver`) が受け取り、フロントエンドと Core 以降の各段階の時間を表示する。
@@ -149,6 +151,7 @@ C のライブラリは `-l<名前>`・`-L<ディレクトリ>`・`-Wl,<引数>`
 name = "hello"
 version = "0.1.0"
 edition = "0.0.2"          # 対象とする CirkaLang の版 (プロトタイプ間の非互換を検出するため)
+syntax = "v2"              # 省略可: legacy | v2。このパッケージのソースの構文 (既定 legacy。12-cirkalang.md §9.1)
 
 [dependencies]
 util = { path = "../util" }  # パス依存。モジュールは名前空間 `Util` の下 (spec-v0.0.2.md §4)
