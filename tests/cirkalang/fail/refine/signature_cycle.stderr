@@ -1,0 +1,17 @@
+error[E1123]: signature cycle: `lo` -> `hi` -> `lo`
+  --> tests/cirkalang/fail/refine/signature_cycle.cirka:9:21
+   |
+ 9 |   ensures \r => r < hi x
+   |                     ^^ the type of `lo` uses `hi`
+...
+13 |   ensures \r => r > lo x
+   |                     -- the type of `hi` uses `lo`
+   = note: a function's type is checked after the types of the functions that it uses, wherever they are declared, so the types of functions cannot use each other
+   = help: remove one of the uses, e.g. state the property as a separate lemma
+error[E1123]: the type of `fact` uses `fact` itself
+  --> tests/cirkalang/fail/refine/signature_cycle.cirka:17:22
+   |
+17 |   ensures \r => r >= fact 0
+   |                      ^^^^ used in its own type
+   = note: a function's type is checked before the uses of the function, so it cannot use the function itself
+   = help: remove the use, e.g. state the property as a separate lemma

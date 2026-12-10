@@ -345,8 +345,14 @@ pub enum PatKind {
 /// Calls `f` with every global that `e` names, constructors in patterns
 /// included.
 pub fn globals_in_expr(e: &Expr, f: &mut dyn FnMut(GName)) {
+    global_uses_in_expr(e, &mut |g, _| f(g));
+}
+
+/// [`globals_in_expr`] with the place of each use, in the order of the
+/// source.
+pub fn global_uses_in_expr(e: &Expr, f: &mut dyn FnMut(GName, Span)) {
     match &e.kind {
-        ExprKind::Global(g) => f(*g),
+        ExprKind::Global(g) => f(*g, e.span),
         ExprKind::Local(_)
         | ExprKind::Lit(_)
         | ExprKind::Hole(_)
@@ -355,74 +361,79 @@ pub fn globals_in_expr(e: &Expr, f: &mut dyn FnMut(GName)) {
         | ExprKind::LType
         | ExprKind::Unit => {}
         ExprKind::App(a, b) | ExprKind::Ann(a, b) | ExprKind::Rewrite(a, b) => {
-            globals_in_expr(a, f);
-            globals_in_expr(b, f);
+            global_uses_in_expr(a, f);
+            global_uses_in_expr(b, f);
         }
         ExprKind::Lam(bs, b) => {
             for t in bs.iter().filter_map(|b| b.ty.as_ref()) {
-                globals_in_expr(t, f);
+                global_uses_in_expr(t, f);
             }
-            globals_in_expr(b, f);
+            global_uses_in_expr(b, f);
         }
         ExprKind::Let(bs, b) => {
-            globals_in_lets(bs, f);
-            globals_in_expr(b, f);
+            global_uses_in_lets(bs, f);
+            global_uses_in_expr(b, f);
         }
         ExprKind::Case(s, alts) | ExprKind::With(s, alts) => {
-            globals_in_expr(s, f);
+            global_uses_in_expr(s, f);
             for a in alts {
-                globals_in_pat(&a.pat, f);
-                globals_in_expr(&a.rhs, f);
+                global_uses_in_pat(&a.pat, f);
+                global_uses_in_expr(&a.rhs, f);
             }
         }
         ExprKind::If(c, t, e) => {
-            globals_in_expr(c, f);
-            globals_in_expr(t, f);
-            globals_in_expr(e, f);
+            global_uses_in_expr(c, f);
+            global_uses_in_expr(t, f);
+            global_uses_in_expr(e, f);
         }
         ExprKind::Do(ss) => {
             for s in ss {
                 match s {
                     Stmt::Bind(_, _, x) | Stmt::Expr(x) | Stmt::Try(_, x, _) => {
-                        globals_in_expr(x, f)
+                        global_uses_in_expr(x, f)
                     }
-                    Stmt::Let(bs) => globals_in_lets(bs, f),
+                    Stmt::Let(bs) => global_uses_in_lets(bs, f),
                 }
             }
         }
         ExprKind::Pi { dom, cod, .. } => {
-            globals_in_expr(dom, f);
-            globals_in_expr(cod, f);
+            global_uses_in_expr(dom, f);
+            global_uses_in_expr(cod, f);
         }
         ExprKind::Tuple(xs) | ExprKind::List(xs) => {
             for x in xs {
-                globals_in_expr(x, f);
+                global_uses_in_expr(x, f);
             }
         }
     }
 }
 
-fn globals_in_lets(bs: &[LetBind], f: &mut dyn FnMut(GName)) {
+fn global_uses_in_lets(bs: &[LetBind], f: &mut dyn FnMut(GName, Span)) {
     for b in bs {
         if let Some(t) = &b.ty {
-            globals_in_expr(t, f);
+            global_uses_in_expr(t, f);
         }
-        globals_in_expr(&b.rhs, f);
+        global_uses_in_expr(&b.rhs, f);
     }
 }
 
 /// Calls `f` with the constructors of `p`.
 pub fn globals_in_pat(p: &Pat, f: &mut dyn FnMut(GName)) {
+    global_uses_in_pat(p, &mut |g, _| f(g));
+}
+
+/// [`globals_in_pat`] with the place of each use (the pattern).
+fn global_uses_in_pat(p: &Pat, f: &mut dyn FnMut(GName, Span)) {
     match &p.kind {
         PatKind::Con(c, ps) => {
-            f(*c);
+            f(*c, p.span);
             for p in ps {
-                globals_in_pat(p, f);
+                global_uses_in_pat(p, f);
             }
         }
         PatKind::Tuple(ps) | PatKind::List(ps) => {
             for p in ps {
-                globals_in_pat(p, f);
+                global_uses_in_pat(p, f);
             }
         }
         PatKind::Var(_) | PatKind::Wild | PatKind::Lit(..) | PatKind::Unit => {}

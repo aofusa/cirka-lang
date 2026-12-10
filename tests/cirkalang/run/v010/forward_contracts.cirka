@@ -1,0 +1,37 @@
+-- syntax: v2
+-- requires: z3
+-- Contracts may use functions declared later in the module (FEAT-0305,
+-- 12-cirkalang.md §9.1, design decision 26): the `requires` and `ensures`
+-- of `next`, the `ensures` of `width`, and the invariant of `MkRange`
+-- (which could already).
+module Main;
+
+data Range -> Type {
+  MkRange : (lo : Int) -> (hi : Int) -> Range invariant (ordered lo hi);
+}
+
+fn next(x : Int) -> Int
+  requires (isSmall x)
+  ensures (\r => r == double x)
+{
+  x + x
+}
+
+total fn width(r : Range) -> Int ensures (\w => isNonNeg w) {
+  match r { MkRange lo hi => hi - lo; }
+}
+
+total fn double(x : Int) -> Int { 2 * x }
+
+total fn isSmall(x : Int) -> Bool { x < 1000 }
+
+total fn ordered(lo : Int, hi : Int) -> Bool { 0 <= lo && lo <= hi }
+
+total fn isNonNeg(n : Int) -> Bool { n >= 0 }
+
+fn main() -> IO () {
+  do {
+    printInt (next 21);
+    printInt (width (MkRange 3 10));
+  }
+}

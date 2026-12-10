@@ -185,12 +185,15 @@ impl<'a> Uses<'a> {
     }
 }
 
-fn def_uses(d: &rast::Def, f: &mut dyn FnMut(GName)) {
+/// Calls `f` with the globals that the type and the clauses of `d` name.
+pub(super) fn def_uses(d: &rast::Def, f: &mut dyn FnMut(GName)) {
     rast::globals_in_expr(&d.sig, f);
     rast::globals_in_clauses(&d.clauses, f);
 }
 
-fn data_uses(d: &rast::Data, f: &mut dyn FnMut(GName)) {
+/// Calls `f` with the globals that the types of `d` and of its
+/// constructors name.
+pub(super) fn data_uses(d: &rast::Data, f: &mut dyn FnMut(GName)) {
     for p in &d.params {
         if let Some(t) = &p.ty {
             rast::globals_in_expr(t, f);
@@ -211,7 +214,10 @@ fn data_uses(d: &rast::Data, f: &mut dyn FnMut(GName)) {
     }
 }
 
-fn impl_uses(i: &rast::Impl, f: &mut dyn FnMut(GName)) {
+/// Calls `f` with the globals that the sorts of the variables, the
+/// context, the head and the clauses of the methods of `i` name, and with
+/// the methods themselves.
+pub(super) fn impl_uses(i: &rast::Impl, f: &mut dyn FnMut(GName)) {
     for e in i
         .vars
         .iter()

@@ -1231,3 +1231,270 @@ fn preconditions_are_part_of_function_types() {
         assert_eq!(two, body.contains("strong"), "{body}: {d:?}");
     }
 }
+
+/// The definition of `plus` in [`VECT`].
+const PLUS: &str = "plus : Nat -> Nat -> Nat\nplus Z m = m\nplus (S k) m = S (plus k m)\n";
+
+/// The type of a function may use functions declared after it, and a body
+/// computes with them (FEAT-0305 Phase 1-2, 12-cirkalang.md §9.1, design
+/// decision 26): with `plus` declared last, after `append`, whose type
+/// uses it, and `three`, whose body needs its definition, the program is
+/// the one where `plus` comes first, printed in the order of the source.
+#[test]
+fn declaration_order_is_free() {
+    assert!(VECT.contains(PLUS));
+    let moved = format!("{}{PLUS}", VECT.replacen(PLUS, "", 1));
+    let before = tt::print_program(&ok(VECT));
+    let after = tt::print_program(&ok(&moved));
+    let sorted = |s: &str| {
+        let mut v: Vec<String> = s.lines().map(String::from).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(sorted(&before), sorted(&after));
+    let at = |name: &str| after.find(&format!("\n{name} = ")).expect(name);
+    assert!(at("Main.three") < at("Main.plus"), "{after}");
+    assert!(at("Main.append") < at("Main.plus"), "{after}");
+    // A refinement type that uses a later function.
+    let (e, _) = elab_with(
+        &refine_prelude(),
+        "module Main\n\
+         small : {n : Int | isSmall n} -> Int\n\
+         small n = n\n\
+         isSmall : Int -> Bool\n\
+         isSmall n = primLeInt n 9\n",
+    );
+    assert!(e.diags.is_empty(), "{:?}", codes(&e));
+}
+
+/// [`PRELUDE`] with refinement types.
+fn refine_prelude() -> String {
+    format!(
+        "{PRELUDE}\n\
+         prim primLeInt : Int -> Int -> Bool\n\
+         prim subsetOf : (a : Type) -> (a -> Bool) -> Type\n\
+         prim primRefine : {{a : Type}} -> (0 p : a -> Bool) -> (0 site : Int) -> a -> a\n"
+    )
+}
+
+/// E1123: function types that use each other, or a function type that
+/// uses the function, are reported once per cycle. Bodies that use each
+/// other are mutual recursion, and a type may use such functions.
+#[test]
+fn signature_cycles() {
+    let prelude = refine_prelude();
+    let only = |src: &str| -> Diagnostic {
+        let (e, _) = elab_with(&prelude, &format!("module Main\n{src}"));
+        assert!(e.program.is_none(), "{src}");
+        match &e.diags[..] {
+            [d] if d.code.as_deref() == Some("E1123") => d.clone(),
+            _ => panic!("{src}: {:?}", codes(&e)),
+        }
+    };
+    let labels = |d: &Diagnostic| -> Vec<(bool, String)> {
+        d.labels
+            .iter()
+            .map(|l| (l.primary, l.message.clone()))
+            .collect()
+    };
+    let d = only(
+        "lo : (x : Int) -> {r : Int | primLeInt r (hi x)}\n\
+         lo x = x\n\
+         hi : (x : Int) -> {r : Int | primLeInt (lo x) r}\n\
+         hi x = x\n",
+    );
+    assert_eq!(d.message, "signature cycle: `lo` -> `hi` -> `lo`");
+    assert_eq!(
+        labels(&d),
+        [
+            (true, "the type of `lo` uses `hi`".to_string()),
+            (false, "the type of `hi` uses `lo`".to_string())
+        ]
+    );
+    let d = only(
+        "fact : (n : Int) -> {r : Int | primLeInt (fact 0) r}\n\
+         fact n = n\n",
+    );
+    assert_eq!(d.message, "the type of `fact` uses `fact` itself");
+    // Three types, declared in the order of none of their uses.
+    let d = only(
+        "a : {r : Int | primLeInt r b}\n\
+         a = 1\n\
+         c : {r : Int | primLeInt r a}\n\
+         c = 1\n\
+         b : {r : Int | primLeInt r c}\n\
+         b = 1\n",
+    );
+    assert_eq!(d.message, "signature cycle: `a` -> `b` -> `c` -> `a`");
+    assert_eq!(labels(&d).len(), 3, "{d:?}");
+    let (e, _) = elab_with(
+        &prelude,
+        "module Main\n\
+         even : {n : Nat | isEven n} -> Nat\n\
+         even n = n\n\
+         isEven : Nat -> Bool\n\
+         isEven Z = True\n\
+         isEven (S n) = isOdd n\n\
+         isOdd : Nat -> Bool\n\
+         isOdd Z = False\n\
+         isOdd (S n) = isEven n\n",
+    );
+    assert!(e.diags.is_empty(), "{:?}", codes(&e));
+}
+
+/// The code and the line of the first label of each diagnostic.
+fn lines(e: &Elaborated, sm: &SourceMap) -> Vec<(String, usize)> {
+    e.diags
+        .iter()
+        .map(|d| {
+            let line = d
+                .labels
+                .first()
+                .map_or(0, |l| sm.file(l.span.file).line_col(l.span.start).0);
+            (d.code.clone().unwrap_or_default(), line)
+        })
+        .collect()
+}
+
+/// The diagnostics come in the order of the source, although `plus` is
+/// elaborated before `first`, whose type uses it.
+#[test]
+fn diagnostics_stay_in_item_order() {
+    const DATA: &str = "data Vect : (0 n : Nat) -> (a : Type) -> Type where\n  \
+                        VNil : Vect Z a\n  \
+                        VCons : a -> Vect n a -> Vect (S n) a\n";
+    // In the types, then in the bodies.
+    for (src, want) in [
+        (
+            "first : Vect (plus Z Z) List\n\
+             first = VNil\n\
+             plus : List -> Nat -> Nat\n\
+             plus x m = m\n",
+            [5, 7],
+        ),
+        (
+            "first : Vect (plus Z (S Z)) Int\n\
+             first = VCons True VNil\n\
+             plus : Nat -> Nat -> Nat\n\
+             plus Z m = m\n\
+             plus (S k) m = S (plus k True)\n",
+            [6, 9],
+        ),
+    ] {
+        let (e, sm) = elab(&format!("module Main\n{DATA}{src}"));
+        let got = lines(&e, &sm);
+        let errors: Vec<usize> = got.iter().take(2).map(|(_, l)| *l).collect();
+        assert_eq!(errors, want, "{got:?} {:?}", codes(&e));
+    }
+}
+
+/// E1121: the types of data types, constructors, trait methods,
+/// implementations and extern functions are elaborated before the types
+/// of the functions, those of data types first; data types and
+/// constructors in the order of the source.
+#[test]
+fn declarations_use_what_is_elaborated_before_them() {
+    let only = |src: &str| -> Diagnostic {
+        let (e, _) = elab(&format!("module Main\n{src}"));
+        assert!(e.program.is_none(), "{src}");
+        match &e.diags[..] {
+            [d] if d.code.as_deref() == Some("E1121") => d.clone(),
+            _ => panic!("{src}: {:?}", codes(&e)),
+        }
+    };
+    // A function in the type of a constructor (not in an invariant).
+    let d = only(
+        "double : Nat -> Nat\n\
+         double n = n\n\
+         data Box : Nat -> Type where\n  \
+           MkBox : (n : Nat) -> Box (double n)\n",
+    );
+    assert_eq!(d.message, "`double` cannot be used in this type");
+    assert!(d.help.iter().any(|h| h.contains("`invariant`")), "{d:?}");
+    // A data type in the type of an earlier data type.
+    let d = only(
+        "data A : (x : B) -> Type where\n  \
+           MkA : (x : B) -> A x\n\
+         data B = MkB\n",
+    );
+    assert_eq!(d.message, "`B` is used before its declaration");
+    assert_eq!(d.help, ["declare `B` before the data type that uses it"]);
+    // A constructor in the type of a constructor of an earlier data type.
+    let d = only(
+        "data A : Type where\n  \
+           MkA : Box MkB -> A\n\
+         data B = MkB\n\
+         data Box : B -> Type where\n  \
+           MkBox : (b : B) -> Box b\n",
+    );
+    assert_eq!(d.message, "`MkB` is used before its declaration");
+    assert_eq!(
+        d.help,
+        ["declare the data type of `MkB` before this declaration"]
+    );
+    // A constructor in the type of a data type.
+    let d = only(
+        "data Flag : Bool -> Type where\n  \
+           On : Flag True\n\
+         data Lit : Flag True -> Type where\n  \
+           MkLit : Lit On\n",
+    );
+    assert_eq!(
+        d.message,
+        "`True` cannot be used in the type of a data type or a type alias"
+    );
+}
+
+/// A body that moves before its user (here `f`, whose definition the
+/// type of `user` computes with) is still elaborated after the
+/// implementations declared before it: instance search does not name the
+/// implementation whose methods a body computes with (`order.rs`).
+#[test]
+fn moved_bodies_see_the_implementations_before_them() {
+    let p = ok("module Main\n\
+                data Vect : (0 n : Nat) -> (a : Type) -> Type where\n  \
+                  VNil : Vect Z a\n  \
+                  VCons : a -> Vect n a -> Vect (S n) a\n\
+                trait Size a where\n  \
+                  size : a -> Nat\n\
+                user : Vect (f Z) Int\n\
+                user = VCons 1 VNil\n\
+                impl Size Unit where\n  \
+                  size _ = S Z\n\
+                f : Nat -> Nat\n\
+                f n = size MkUnit\n");
+    let out = tt::print_program(&p);
+    let at = |name: &str| out.find(&format!("\n{name} = ")).expect(name);
+    assert!(at("Main.user") < at("Main.f"), "{out}");
+}
+
+/// The v2 syntax: a signature and a type in a body compute with a later
+/// function.
+#[test]
+fn v2_types_may_use_later_functions() {
+    let e = elab_v2(
+        "module Main;\n\
+         data Vect(a : Type) -> (erased n : Nat) -> Type {\n  \
+           VNil : Vect a Z;\n  \
+           VCons : [implicit n : Nat] -> a -> Vect a n -> Vect a (S n);\n\
+         }\n\
+         fn vappend[implicit a : Type, implicit n : Nat, implicit m : Nat](xs : Vect a n, ys : Vect a m) -> Vect a (plus n m) {\n  \
+           match xs {\n    \
+             VNil => ys;\n    \
+             VCons x rest => VCons x (vappend rest ys);\n  \
+           }\n\
+         }\n\
+         fn two() -> Vect Int (plus (S Z) (S Z)) {\n  \
+           let v : Vect Int (plus (S Z) (S Z)) = vappend (VCons 1 VNil) (VCons 2 VNil);\n  \
+           v\n\
+         }\n\
+         fn plus(n : Nat, m : Nat) -> Nat {\n  \
+           match n {\n    \
+             Z => m;\n    \
+             S k => S (plus k m);\n  \
+           }\n\
+         }\n",
+    );
+    assert!(e.diags.is_empty(), "{:?}", codes(&e));
+    assert!(e.program.is_some());
+}

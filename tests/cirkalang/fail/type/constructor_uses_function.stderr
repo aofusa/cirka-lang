@@ -1,0 +1,7 @@
+error[E1121]: `double` cannot be used in this type
+  --> tests/cirkalang/fail/type/constructor_uses_function.cirka:20:34
+   |
+20 |   MkTwice : (n : Nat) -> Vect a (double n) -> Twice a;
+   |                                  ^^^^^^ the type of `double` is not known here
+   = note: the types of constructors, trait methods, effect operations and the heads of implementations are checked before the types of functions
+   = help: only the refinements of the fields of a constructor (`invariant`) may use functions

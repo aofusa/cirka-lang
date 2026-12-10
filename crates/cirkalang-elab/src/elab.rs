@@ -10,6 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+mod order;
 mod raii;
 mod send;
 mod traits;
@@ -179,6 +180,25 @@ enum Fin {
     Release,
 }
 
+/// What the elaborator checks, in this order: a type can use the globals
+/// whose types an earlier phase checked, or, for data types and
+/// constructors, the same phase earlier in the source (E1121); the type of
+/// a function can use any function (`order.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// The types of data types and primitive types, and the type aliases.
+    DataTypes,
+    /// The types of the other primitives and of extern functions.
+    Externs,
+    /// The types of constructors, with the methods of traits (the fields
+    /// of their dictionaries) and the operations of effects.
+    Constructors,
+    /// The heads of implementations.
+    Declarations,
+    /// The types of the functions, then the bodies.
+    Functions,
+}
+
 pub struct Elab<'r> {
     rp: &'r rast::Program,
     pub prog: Program,
@@ -245,6 +265,13 @@ pub struct Elab<'r> {
     /// Implementations of extern blocks that instance search chose but
     /// that are not known to be used (elaborated after the others).
     demanded: RefCell<Vec<GName>>,
+    /// What is being elaborated (for `unknown_global`).
+    phase: Cell<Phase>,
+    /// The function whose signature is being elaborated.
+    sig_owner: Cell<Option<GName>>,
+    /// The signature cycle of each function whose type is in one (E1123,
+    /// `order.rs`).
+    sig_cycles: RefCell<HashMap<GName, Rc<order::SigCycle>>>,
 }
 
 fn sp(e: &rast::Expr) -> Span {
@@ -375,6 +402,9 @@ impl<'r> Elab<'r> {
             every_extern_item: false,
             used: RefCell::new(None),
             demanded: RefCell::new(Vec::new()),
+            phase: Cell::new(Phase::DataTypes),
+            sig_owner: Cell::new(None),
+            sig_cycles: RefCell::new(HashMap::new()),
         }
     }
 
@@ -1882,6 +1912,118 @@ impl<'r> Elab<'r> {
         self.prog.type_of(g).map(|t| self.ev().eval(&Vec::new(), t))
     }
 
+    /// The use at `span` of `g`, whose type is not known (yet): in the type
+    /// of a declaration elaborated before the type of `g` (E1121, see
+    /// [`Phase`]), in the type of a function whose type is in a signature
+    /// cycle with `g` (E1123, once per cycle), or after an error that left
+    /// `g` out. Anything else is a dependency that the order of the
+    /// signatures missed (`order.rs`, 12-cirkalang.md §9.1, design
+    /// decision 26).
+    fn unknown_global(&self, g: GName, span: Span) {
+        let name = self.prog.short_name(g).to_string();
+        let phase = self.phase.get();
+        if phase != Phase::Functions {
+            let used_before = |what: &str, help: String| {
+                Diagnostic::error(format!("`{name}` is used before its declaration"))
+                    .with_label(span, what.to_string())
+                    .with_help(help)
+            };
+            let not_known = || {
+                Diagnostic::error(format!("`{name}` cannot be used in this type"))
+                    .with_label(span, format!("the type of `{name}` is not known here"))
+            };
+            let d = match (phase, self.rp.info(g).kind) {
+                // The types of data types, then those of constructors, are
+                // elaborated in the order of the source.
+                (Phase::DataTypes, rast::GKind::Data) => used_before(
+                    "the types of data types can only use the data types declared before them",
+                    format!("declare `{name}` before the data type that uses it"),
+                ),
+                (Phase::Constructors, rast::GKind::Con) => used_before(
+                    "the types of constructors can only use the constructors declared before them",
+                    format!("declare the data type of `{name}` before this declaration"),
+                ),
+                (Phase::DataTypes, _) => Diagnostic::error(format!(
+                    "`{name}` cannot be used in the type of a data type or a type alias"
+                ))
+                .with_label(
+                    span,
+                    "data types and type aliases are checked before constructors and functions",
+                ),
+                (Phase::Externs, _) => not_known().with_note(
+                    "the types of primitives and extern functions are checked before the types \
+                     of constructors and functions",
+                ),
+                _ => not_known()
+                    .with_note(
+                        "the types of constructors, trait methods, effect operations and the \
+                         heads of implementations are checked before the types of functions",
+                    )
+                    .with_help(
+                        "only the refinements of the fields of a constructor (`invariant`) may use \
+                         functions",
+                    ),
+            };
+            self.report(d.with_code("E1121"));
+            return;
+        }
+        if let Some(owner) = self.sig_owner.get()
+            && let Some(c) = self.sig_cycles.borrow().get(&g).cloned()
+            && c.members.contains(&owner)
+        {
+            if !c.reported.replace(true) {
+                self.report(self.signature_cycle(&c, owner, g, span));
+            }
+            return;
+        }
+        if self.error_count() == 0 {
+            self.report(
+                Diagnostic::ice(format!(
+                    "`{}` has no type where it is used",
+                    self.prog.name(g)
+                ))
+                .with_label(span, ""),
+            );
+        }
+    }
+
+    /// E1123: the type of `owner` uses `g` at `at`, and their types are in
+    /// the signature cycle `c`.
+    fn signature_cycle(&self, c: &order::SigCycle, owner: GName, g: GName, at: Span) -> Diagnostic {
+        let n = |x: GName| format!("`{}`", self.prog.short_name(x));
+        if g == owner {
+            return Diagnostic::error(format!("the type of {} uses {} itself", n(g), n(g)))
+                .with_code("E1123")
+                .with_label(at, "used in its own type")
+                .with_note(
+                    "a function's type is checked before the uses of the function, so it cannot \
+                     use the function itself",
+                )
+                .with_help("remove the use, e.g. state the property as a separate lemma");
+        }
+        let path = c.path(g, owner).unwrap_or_else(|| vec![(owner, at)]);
+        let names: Vec<String> = [owner, g]
+            .into_iter()
+            .chain(path.iter().map(|p| p.0))
+            .map(n)
+            .collect();
+        let mut d = Diagnostic::error(format!("signature cycle: {}", names.join(" -> ")))
+            .with_code("E1123")
+            .with_label(at, format!("the type of {} uses {}", n(owner), n(g)));
+        let mut user = g;
+        for &(x, used_at) in &path {
+            if used_at != at {
+                d = d.with_secondary(used_at, format!("the type of {} uses {}", n(user), n(x)));
+            }
+            user = x;
+        }
+        d.with_note(
+            "a function's type is checked after the types of the functions that it uses, \
+             wherever they are declared, so the types of functions cannot use each other",
+        )
+        .with_help("remove one of the uses, e.g. state the property as a separate lemma")
+    }
+
     /// `a && b` is `if a then b else False` and `a || b` is
     /// `if a then True else b` (spec-v0.0.3.md §4.3): the right operand is
     /// evaluated only when needed.
@@ -2003,19 +2145,10 @@ impl<'r> Elab<'r> {
                     }
                     (Term::Global(*g), t)
                 }
-                // A type elaborated before the signature of `g` (the
-                // signatures are elaborated in order): until BUG-0030, an
-                // error term without a diagnostic.
+                // A global whose type is not known (yet): until BUG-0030,
+                // an error term without a diagnostic.
                 None => {
-                    self.report(
-                        Diagnostic::error(format!(
-                            "`{}` is used before its signature",
-                            self.prog.short_name(*g)
-                        ))
-                        .with_code("E1121")
-                        .with_label(span, "a type can only use what is declared before it")
-                        .with_help("move the definition before the signature that uses it"),
-                    );
+                    self.unknown_global(*g, span);
                     (Term::Error, Val::Error)
                 }
             },
@@ -4206,6 +4339,7 @@ impl<'r> Elab<'r> {
             self.def_body(d);
         }
         // 2. Other primitives; constructors, universes and Drop.
+        self.phase.set(Phase::Externs);
         for it in &items {
             if let rast::Item::Prim(g, t) = it
                 && !is_type_prim(*g)
@@ -4222,6 +4356,7 @@ impl<'r> Elab<'r> {
                 _ => {}
             }
         }
+        self.phase.set(Phase::Constructors);
         for it in &items {
             if let rast::Item::Data(d) = it {
                 self.data_cons(d);
@@ -4229,6 +4364,7 @@ impl<'r> Elab<'r> {
         }
         self.check_externs();
         // 3. Traits, the heads of implementations, signatures.
+        self.phase.set(Phase::Declarations);
         for t in &traits {
             self.trait_item(t);
         }
@@ -4237,13 +4373,53 @@ impl<'r> Elab<'r> {
             self.impl_sig(i);
         }
         self.check_coherence(&impls);
-        for it in &items {
-            if let rast::Item::Def(d) = it
-                && !self.is_type_alias(d)
-            {
-                self.def_sig(d);
+        // The signatures of the functions, each after the signatures of
+        // the functions that its type names (`order.rs`).
+        self.phase.set(Phase::Functions);
+        let defs: Vec<&rast::Def> = items
+            .iter()
+            .filter_map(|it| match it {
+                rast::Item::Def(d) if !self.is_type_alias(d) => Some(d),
+                _ => None,
+            })
+            .collect();
+        let graph = order::sig_graph(&defs, rp.globals.len());
+        let succ: Vec<Vec<u32>> = graph
+            .iter()
+            .map(|es| es.iter().map(|e| e.0).collect())
+            .collect();
+        let mark = self.diags.borrow().len();
+        let mut added = vec![0..0; defs.len()];
+        for comp in order::sccs(&succ) {
+            if comp.len() > 1 || succ[comp[0] as usize].contains(&comp[0]) {
+                let members: HashSet<u32> = comp.iter().copied().collect();
+                let c = Rc::new(order::SigCycle {
+                    members: comp.iter().map(|&k| defs[k as usize].name).collect(),
+                    uses: comp
+                        .iter()
+                        .map(|&k| {
+                            let uses = graph[k as usize]
+                                .iter()
+                                .filter(|(x, _)| members.contains(x))
+                                .map(|&(x, at)| (defs[x as usize].name, at))
+                                .collect();
+                            (defs[k as usize].name, uses)
+                        })
+                        .collect(),
+                    reported: Cell::new(false),
+                });
+                let mut cycles = self.sig_cycles.borrow_mut();
+                for m in &c.members {
+                    cycles.insert(*m, c.clone());
+                }
+            }
+            for k in comp {
+                let start = self.diags.borrow().len();
+                self.def_sig(defs[k as usize]);
+                added[k as usize] = start..self.diags.borrow().len();
             }
         }
+        order::in_item_order(&mut self.diags.borrow_mut(), mark, &added);
         // Constructors with invariants (refined fields, spec-v0.0.4.md §4):
         // their predicates use functions and traits, known only now.
         for it in &items {
@@ -4252,21 +4428,56 @@ impl<'r> Elab<'r> {
             }
         }
         // 4. Bodies: of the items of extern blocks, those the program uses
-        // (`used.rs`).
+        // (`used.rs`), each after the bodies of what it names (`order.rs`).
         let uses = used::Uses::new(&items);
         if !self.every_extern_item {
             *self.used.borrow_mut() = Some(uses.of_source(&items));
         }
-        for it in &items {
-            match it {
+        let bodies: Vec<order::Body> = items
+            .iter()
+            .filter_map(|it| match it {
                 rast::Item::Def(d) if !self.is_type_alias(d) && !self.skipped(d.origin, d.name) => {
-                    self.def_body(d)
+                    Some(order::Body::Def(d))
                 }
-                rast::Item::Trait(t) => self.default_bodies(t),
-                rast::Item::Impl(i) if !self.skipped(i.origin, i.name) => self.impl_body(i),
-                _ => {}
+                rast::Item::Trait(t) => Some(order::Body::Trait(t)),
+                rast::Item::Impl(i) if !self.skipped(i.origin, i.name) => {
+                    Some(order::Body::Impl(i))
+                }
+                rast::Item::Data(d) => Some(order::Body::Data(d)),
+                _ => None,
+            })
+            .collect();
+        // What the bodies add to these is put back in the order of the
+        // items, as if they were elaborated in that order.
+        let lens = |e: &Self| {
+            [
+                e.prog.order.len(),
+                e.diags.borrow().len(),
+                e.erased_uses.borrow().len(),
+                e.demanded.borrow().len(),
+            ]
+        };
+        let marks = lens(self);
+        let mut added = vec![[0..0, 0..0, 0..0, 0..0]; bodies.len()];
+        for comp in order::sccs(&order::body_graph(&bodies, rp.globals.len())) {
+            for k in comp {
+                let k = k as usize;
+                let start = lens(self);
+                match &bodies[k] {
+                    order::Body::Def(d) => self.def_body(d),
+                    order::Body::Trait(t) => self.default_bodies(t),
+                    order::Body::Impl(i) => self.impl_body(i),
+                    order::Body::Data(_) => {}
+                }
+                let end = lens(self);
+                added[k] = std::array::from_fn(|j| start[j]..end[j]);
             }
         }
+        let added = |j: usize| -> Vec<_> { added.iter().map(|a| a[j].clone()).collect() };
+        order::in_item_order(&mut self.prog.order, marks[0], &added(0));
+        order::in_item_order(&mut self.diags.borrow_mut(), marks[1], &added(1));
+        order::in_item_order(&mut self.erased_uses.borrow_mut(), marks[2], &added(2));
+        order::in_item_order(&mut self.demanded.borrow_mut(), marks[3], &added(3));
         // Implementations that instance search chose although the items
         // did not use their types, with what they use.
         loop {
@@ -4630,8 +4841,9 @@ impl<'r> Elab<'r> {
                     let sig = self.check_type(&mut cx, t);
                     // A refined constructor is elaborated again once the
                     // data type is complete (`refined_cons`): its predicate
-                    // is only checked for coverage there, and may use the
-                    // functions whose signatures come later (E1121).
+                    // is only checked for coverage there, and may use
+                    // functions, whose types are elaborated after the types
+                    // of constructors (E1121 here).
                     if let Some(sub) = self.prog.builtins.subset_of
                         && mentions_global(&sig, sub)
                     {
@@ -5468,9 +5680,12 @@ impl<'r> Elab<'r> {
 
     fn def_sig(&mut self, d: &rast::Def) {
         self.begin(self.prog.name(d.name).to_string());
+        // The owner of the uses of functions without a type (E1123).
+        self.sig_owner.set(Some(d.name));
         let mut cx = Cxt::default();
         let tt = self.check_type(&mut cx, &d.sig);
         self.solve_pending(true);
+        self.sig_owner.set(None);
         let ty = self.zonk(0, &tt);
         let short = self.prog.short_name(d.name).to_string();
         self.check_shared_type(

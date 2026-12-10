@@ -1,0 +1,21 @@
+module Main
+
+-- A type may use the functions declared after it, but the types of
+-- functions cannot use each other (FEAT-0305): the contracts of `lo` and
+-- `hi` use each other (E1123, once for the cycle), and the contract of
+-- `fact` uses `fact` itself.
+
+lo : (x : Int) -> Int
+  ensures \r => r < hi x
+lo x = x - 1
+
+hi : (x : Int) -> Int
+  ensures \r => r > lo x
+hi x = x + 1
+
+fact : (n : Int) -> Int
+  ensures \r => r >= fact 0
+fact n = if n <= 1 then 1 else n * fact (n - 1)
+
+main : IO ()
+main = printInt (lo 1)

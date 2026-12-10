@@ -1,0 +1,52 @@
+-- syntax: v2
+-- The types of functions (signatures and refinements) may use functions
+-- declared later in the module, and a body computes with them at the type
+-- level (FEAT-0305, 12-cirkalang.md §9.1, design decision 26).
+module Main;
+
+data Vect(a : Type) -> (erased n : Nat) -> Type {
+  VNil : Vect a Z;
+  VCons : [implicit n : Nat] -> a -> Vect a n -> Vect a (S n);
+}
+
+-- A refinement of a parameter uses `isPos`, declared below.
+fn useLater(x : refined(n : Int | isPos n)) -> Int { x + 1 }
+
+-- The result type computes with `plus`, declared below: the body needs its
+-- definition (`plus (S k) m` is `S (plus k m)`).
+total fn vappend[implicit a : Type, implicit n : Nat, implicit m : Nat](xs : Vect a n, ys : Vect a m) -> Vect a (plus n m) {
+  match xs {
+    VNil => ys;
+    VCons x rest => VCons x (vappend rest ys);
+  }
+}
+
+-- A type annotation in a body computes with `plus`.
+fn two() -> Int {
+  let v : Vect Int (plus (S Z) (S Z)) = VCons 1 (VCons 2 VNil);
+  vlen v
+}
+
+fn vlen[implicit a : Type, implicit n : Nat](xs : Vect a n) -> Int {
+  match xs {
+    VNil => 0;
+    VCons _ rest => 1 + vlen rest;
+  }
+}
+
+total fn isPos(n : Int) -> Bool { n > 0 }
+
+total fn plus(n : Nat, m : Nat) -> Nat {
+  match n {
+    Z => m;
+    S k => S (plus k m);
+  }
+}
+
+fn main() -> IO () {
+  do {
+    printInt (useLater 3);
+    printInt (vlen (vappend (VCons 1 VNil) (VCons 2 (VCons 3 VNil))));
+    printInt two;
+  }
+}

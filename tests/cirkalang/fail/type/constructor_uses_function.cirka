@@ -1,0 +1,25 @@
+-- syntax: v2
+-- The types of constructors are checked before the types of functions:
+-- only the refinements of their fields (`invariant`) may use functions
+-- (E1121). Wherever `double` is declared.
+module Main;
+
+total fn double(n : Nat) -> Nat {
+  match n {
+    Z => Z;
+    S k => S (S (double k));
+  }
+}
+
+data Vect(a : Type) -> (erased n : Nat) -> Type {
+  VNil : Vect a Z;
+  VCons : [implicit n : Nat] -> a -> Vect a n -> Vect a (S n);
+}
+
+data Twice(a : Type) -> Type {
+  MkTwice : (n : Nat) -> Vect a (double n) -> Twice a;
+}
+
+fn main() -> IO () {
+  printInt 1
+}

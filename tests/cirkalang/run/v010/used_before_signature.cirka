@@ -1,0 +1,26 @@
+-- requires: z3
+module Main
+
+-- A type may use the functions declared after it (FEAT-0305, 12-cirkalang.md
+-- §9.1, design decision 26): the contract of `next` calls `double`, whose
+-- signature comes later. Until v0.1.0, this was E1121 (BUG-0030; before,
+-- an error term without a diagnostic, so that the contract could not be
+-- proved). A constructor's invariant could already use later functions (its
+-- type is elaborated again once the signatures are known).
+
+data Pair : Type where
+  MkPair : (a : Int) -> (b : Int) -> Pair
+  invariant below a b
+
+next : (x : Int) -> Int
+  ensures \r => r == double x
+next x = x + x
+
+double : Int -> Int
+double x = 2 * x
+
+below : Int -> Int -> Bool
+below a b = a < b
+
+main : IO ()
+main = printInt (next 1)
