@@ -1434,8 +1434,8 @@ fn parse_with_selects_the_syntax() {
 /// Valid v2 programs that use most of the syntax.
 const SAMPLES: [&str; 3] = [
     "module M;\nimport A.B as C (x, (+));\ninfixr 5 ++;\ndata T(a : Type) deriving (Eq) { A a; private B; }\ndata V -> (erased n : Nat) -> Type { N : V 0; C : (x : Int) -> V (S n) invariant (x > 0); }\ntrait Ord[Eq a](a : Type) { fn cmp(a, a) -> Int; fn le(x : a, y : a) -> Bool { cmp x y <= 0 } }\nimpl[implicit a : Type, Show a] Show (List a) { fn show(xs) { showList xs } }\n",
-    "total private fn f[implicit a : Type, erased n : Nat](lin x : V n, refined(y : Int | y > 0)) -> refined(r : Int | r === y) requires (y < 9) ensures (\\r => r > 0) decreasing (y) {\n  let z = match x { N => 1; C k => -k * 2; };\n  if (z > 0) { borrow x as b { g b z } } else if (z == 0) { (z, [1, 2], (+ 1), (`div` 2)) } else { rewrite p { Refl } }\n}\nfn main() -> IO () { do { a <- f 1?; Just b <- g a | Nothing => pure (); let c = \\u, (lin v : Int) => (u : Int); borrowIO a as r { h r }; pure () } }\n",
-    "effect E(s : Type) { fn get() -> s; fn put(s) -> (); }\nextern \"C\" link \"m\" { fn sin(CDouble) -> CDouble = \"sin\"; fn printf(Ptr CChar, ...) -> IO CInt; type F; const K : CInt = -1; enum M : CInt { A = 0; } packed struct P { x : CInt; } union U { y : CInt; } }\ntests { test \"a\"(fs : Cap FileSystem) { pure () } fn h() -> Int { with f 1 { _ => 2 } } }\nprim Int : Type;\n",
+    "total private fn f[implicit a : Type, erased n : Nat](lin x : V n, refined(y : Int | y > 0)) -> refined(r : Int | r === y) requires (y < 9) ensures (\\r => r > 0) ensures (q => q < 9) decreasing (y) {\n  let z = match x { N => 1; C k => -k * 2; };\n  if (z > 0) { borrow x as b in q { g b z } } else if (z == 0) { (z, [1, 2], (+ 1), (`div` 2)) } else { rewrite p { Refl } }\n}\nfn main() -> IO () { do { a <- f 1?; Just b <- g a | Nothing => pure (); let c = \\u, (lin v : Int) => (u : Int); borrowIO a as r { h r }; pure () } }\nfn main2(c : Bool) -> IO () do { x <- readInt; if (c) do { printInt x } else do { pure () } }\n",
+    "effect E(s : Type) { fn get() -> s; fn put(new : s) -> () }\nextern \"C\" link \"m\" { fn sin(CDouble) -> CDouble = \"sin\"; fn printf(Ptr CChar, ...) -> IO CInt; type F; enum M : CInt { A = 0 } packed struct P { x : CInt } union U { y : CInt } const K : CInt = -1 }\ntests { test \"a\"(fs : Cap FileSystem) do { pure () } fn h() -> Int { with f 1 { _ => 2 } } }\nprim Int : Type;\n",
 ];
 
 #[test]
@@ -1467,6 +1467,7 @@ fn v2_parser_never_panics() {
         ";", "::", "-", "\n", "fn", "data", "trait", "impl", "effect", "extern", "`", "_", "?",
         ":", "=", "===", "|", "<-", "refined", "implicit", "lin", "erased", "many", "borrow", "as",
         "test", "tests", "\"s\"", "...", "requires", "private", "total", "\t", "ω", "0", "x", "T",
+        "in", "ensures",
     ];
     for src in SAMPLES {
         let chars: Vec<char> = src.chars().collect();
