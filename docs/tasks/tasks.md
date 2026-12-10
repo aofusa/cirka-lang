@@ -445,5 +445,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0073](bugs/BUG-0073-trait-method-contracts.md) | `trait` のメソッドと `effect` の操作の契約・部分集合型が内部エラーか誤った診断になる | todo | major | FEAT-0305, FEAT-0233, FEAT-0210, FEAT-0261 |
 | [BUG-0074](bugs/BUG-0074-refined-functions-as-values.md) | 洗練された仮引数を持つ関数を洗練のない関数の値として使うと、証明義務が生まれない | todo | critical | FEAT-0305, FEAT-0232, FEAT-0233, FEAT-0234 |
 | [BUG-0075](bugs/BUG-0075-erased-refinement-checks-dropped.md) | `--contracts=check` が消去される引数の洗練を W0507 で「実行時に検査する」と言いながら検査しない | todo | major | FEAT-0305, FEAT-0233, FEAT-0234 |
+| [BUG-0076](bugs/BUG-0076-types-passed-at-runtime.md) | 種が型の変数の仮引数を多重度 ω にして型で使うと、Core Lint の内部エラーになる | todo | major | FEAT-0305, BUG-0072 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

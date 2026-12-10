@@ -168,7 +168,7 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
       見出しのとおり) の `cirka check --dump=rn,tt` の診断・終了コード・rn・TT を比べ、違うのは新しい 4 つのテストだけ
       (`impl_kind_vars`・`impl_type_at_runtime`・`impl_many_wildcard` は以前は内部エラー、`generated_param_names` は以前は型
       エラー)。
-    - 見つけた既存の問題 (起票していない): 関数でも、種が型の変数の仮引数を多重度 ω にして型で使うと (v2 の
+    - 見つけた既存の問題 (BUG-0076 に起票した。直していない): 関数でも、種が型の変数の仮引数を多重度 ω にして型で使うと (v2 の
       `fn f[implicit k : Type, many a : k]` を `P Type Int` で、legacy の `h : (k : Type) -> (a : k) -> Int` を `h Type Int` で)、
       型を実行時に渡して同じ Core Lint の内部エラーになる (FEAT-0305 の前から。関数の適用には E1240 の検査がない)。
 - §9.1 の未決事項の確定 (12-cirkalang.md §9.1 の設計判断 2・3・7・22・23・24、未決事項 1–17・21、ADR-151 に 1 文を追記):
