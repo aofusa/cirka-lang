@@ -38,42 +38,79 @@ v2 のパーサの基盤を作る。v2 の構文は既存の AST (`ast::Module`�
 
 ### 実装 (Phase 1-1、ブランチ `feat/cl-v010-syntax`)
 
-- **構文のモード**: `cirkalang_syntax::Syntax { Legacy, V2 }` と `parse_with`。`cirkalang-resolve` は根のモジュールを
-  `Options.syntax` で、取り込むモジュールを `Loader::syntax` (既定は根と同じ) で読む。`FsLoader` はライブラリの根
-  (`own_roots` より後) を `LIBRARY_SYNTAX` (= legacy) で読む。`cirka` は `--syntax=legacy|v2` (不正な値は
-  `unknown syntax mode in …` の診断) と `cirka.toml` の `[package] syntax` (不正な値は `line N: unknown syntax …`)。
-  優先順位はパッケージの宣言 > `--syntax=` > `cirka::DEFAULT_SYNTAX` (legacy)。ワークスペースの各パッケージは
-  それぞれの構文で読む。Phase 1-4 では `DEFAULT_SYNTAX` を、ライブラリを書き換えたら `LIBRARY_SYNTAX` を変える。
+- **構文のモード**: `cirkalang_syntax::Syntax { Legacy, V2 }` と `parse_with`。既定は `Syntax::DEFAULT` (legacy) の 1 か所
+  (`Default` の実装も同じ。`cirkalang_resolve::Options` の既定と `cirka` が使う)。`cirkalang-resolve` は根のモジュールを
+  `Options.syntax` で、取り込むモジュールを `Loader::load` が本文と一緒に返す構文 (`Source.syntax`。`None` なら根と同じ) で
+  読む。`FsLoader` はライブラリの根 (`own_roots` より後) を `LIBRARY_SYNTAX` (= legacy) で読む。`cirka` は `--syntax=legacy|v2`
+  (不正な値は `unknown syntax mode in …` の診断) と `cirka.toml` の `[package] syntax` (不正な値は `line N: unknown syntax …`)。
+  `--syntax=` はビルドするパッケージ (単一のファイルではそのディレクトリのモジュール) の構文で、その `syntax` より優先する
+  (`Workspace::root_syntax`。aCHC の `--ownership=` と同じ)。依存するパッケージはそれぞれの `syntax`、なければ既定で読む。
+  Phase 1-4 では `Syntax::DEFAULT` を、ライブラリを書き換えたら `LIBRARY_SYNTAX` を変える。
 - **字句**: `lexer::lex_v2` (予約語・`===`・タブと `ω` の E1001・ブロックコメントなし)。legacy の字句は変えていない。
   あわせて列番号の計算を線形時間にした (1 行が長いと 2 乗になっていた。legacy の出力は同じ)。
 - **パーサ**: `parser_v2.rs` (レイアウトを通さない再帰下降。戻るのは `do` の `p <- e` の判定だけ)。legacy の宣言の
   検査 (`extern_abi`・`check_effect_ops`・`check_impl_items` など) を `pub(crate)` にして共有し、同じ規則・同じエラー
-  コードにした。入れ子は 256 段まで (E1004)。エラー回復は宣言の単位とブロックの項目の単位で、閉じていないブロックは
-  その `{` を示して 1 回だけ報告する。エラーはソースの位置の順に並べる。
+  コードにした。入れ子は 256 段まで (E1010。新しいコード)。エラー回復は宣言の単位とブロックの項目の単位で、閉じていない
+  ブロックはその `{` を示して 1 回だけ報告する。ブロックに書けない宣言は、`{` と `}` の釣り合い (前もって線形時間で計算する)
+  を見て、閉じ忘れか、ブロックの中に置かれた宣言 (E1003) かを分ける。エラーはソースの位置の順に並べる。
 - **文法・設計判断・未決事項**: 12-cirkalang.md §9.1「v2 の文法 (Phase 1-1 の範囲)」に書いた。
+
+### レビューの指摘への対応 (2026-12-10)
+
+- **添字のある型のフィールドの形の構築子** (`data Vect(a : Type) -> (erased n : Nat) -> Type { VNil; VCons a; }` が TT Lint の
+  ICE になっていた): `->` の型が構文の上で関数型なら構築子ごとに E1002 (型の形を案内する)。それ以外の `->` の型や、型を持つ
+  構築子と混ざるときは legacy の GADT の形の型 `C : f1 -> … -> T p1 … pn` にする (§9.1 設計判断 16)。関数型の別名を
+  `->` の型にすると legacy と同じく推敲の E1201 / E1200 になる。
+- **閉じていない `data` / `extern` のブロック**が報告されなかった: 書けない宣言の予約語の所 (先の括弧が釣り合わないとき) と
+  ファイルの終わり (それまでのエラーの有無によらない) で報告する。extern のブロックの関数の本体の E1007 はブロックの `{` も示す。
+- **式のブロックの中の宣言**がいつも `}` の閉じ忘れになっていた: 先の `{` と `}` の釣り合いで分け、閉じるなら E1003
+  「宣言はブロックの中に書けない」(局所関数を案内) として読み飛ばし、ブロックを読み続ける。式の位置の `fn` は項目のエラー。
+- **構文のモードの優先順位**: `--syntax=` はビルドするパッケージの `syntax` より優先し、依存するパッケージには効かない。
+  既定は `Syntax::DEFAULT` の 1 か所。`Loader::syntax` をやめ、`Loader::load` が本文と構文を一緒に返す (読めないプログラムの
+  ファイルの代わりにライブラリを読んだとき、ライブラリを v2 で読んでいた)。
+- **同じ AST の比較**: `same()` と `-- same-ast-as:` は `print_module` (多重度や暗黙の引数などを省く) ではなく、位置を除いた AST
+  全体 (`print::structure`) を比べる。ハーネスは不正なヘッダと読めないファイルで失敗する。比べ直しても違いはなかった。
+- **統合テスト**: `packages/mixed_syntax` (v2 のアプリ、`syntax` のない legacy の依存、v2 の依存。ビルドして実行)、
+  `cirkalang_packages_in_two_syntaxes` (`--syntax=v2` が legacy の依存に効かないこと、`--syntax=legacy` がアプリの `syntax` より
+  優先すること、v2 のライブラリの生成した根のモジュールでの検査と、`cirka test` と同じ `--list` と番号の引数でのテストの実行)、
+  run テスト `run/v010/syntax_v2.cirka` (`-- syntax: v2`。インタプリタとネイティブ)。
+- **診断**: `if (x === 1)`、`[Show a] -> T` (型の中の制約)、多重度でない所の `ω` の重複、足りない `;` の位置、名前のない `fn`、
+  ほかの言語の書き方 (`let mut`・`private import`・`impl Show a =>`・トップレベルの `struct`・末尾の `,`・`-> n = n`・
+  `a === b === c`)、入れ子の上限を E1010 に、タブはファイルに 1 つ (§9.1 設計判断 13・14・17)。
+- **文書**: §9.1 (EBNF の空の `dparams` と 1 つ以上の文の `do`、設計判断、未決事項 15〜17)、01-architecture.md、10-testing.md、
+  ADR-151、tasks.md の進捗の数。
 
 ### テスト
 
-- 単体: `crates/cirkalang-syntax/src/tests_v2.rs` (字句・各構文が legacy と同じ AST になること・エラーの位置と回復・
-  切り詰めと変異と記号の乱列でパニックしないこと・5000 段の入れ子)、`tests.rs` (列番号)、`cirkalang-resolve`
-  (モジュールごとの構文・ライブラリの構文)、`cirka` (`--syntax=`・`cirka.toml`・ローダ・v2 のプログラムを Prelude
-  付きで Core まで通す)。
+- 単体: `crates/cirkalang-syntax/src/tests_v2.rs` (字句・各構文が legacy と同じ AST (位置を除く全体) になること・エラーの
+  位置と回復・閉じ忘れと置き違えた宣言・添字のある型の構築子・ほかの言語の書き方の案内・切り詰めと変異と記号の乱列で
+  パニックしないこと・5000 段の入れ子)、`tests.rs` (列番号)、`cirkalang-resolve` (モジュールごとの構文・ライブラリの構文・
+  読めないファイルの代わりに読んだライブラリの構文)、`cirka` (`--syntax=`・`cirka.toml`・ローダ・フラグの範囲・v2 の
+  プログラムと `->` の型のある `data` を Prelude 付きで Core まで通す)。
 - スナップショット: `tests/cirkalang/parse-v2/` (`.ast`。`-- same-ast-as: parse/x.cirka` を持つものは legacy の AST と
   一致することも確かめる) と `tests/cirkalang/fail/syntax-v2/` (`.stderr`)。`tests/cirkalang.rs` の
   `cirkalang_parse_v2_snapshots` / `cirkalang_syntax_v2_errors`。
+- 統合: `tests/cirkalang/packages/mixed_syntax` (`cirkalang_packages` と `cirkalang_packages_in_two_syntaxes`)、
+  `tests/cirkalang/run/v010/syntax_v2.cirka` (`cirkalang_run`)。
 
-### 確認 (worktree、Docker の外、2026-12-10)
+### 確認 (worktree、Docker の外、2026-12-10、レビューの指摘への対応の後)
 
 | コマンド | 結果 |
 |----------|------|
-| `cargo test -p cirkalang-syntax` | 32 passed |
+| `cargo test -p cirkalang-syntax` | 36 passed |
 | `cargo test -p cirkalang-resolve` | 10 passed |
-| `cargo test -p cirka` | 7 passed |
-| `cargo test -p cirka-integration --test cirkalang -- cirkalang_parse_snapshots cirkalang_syntax_errors cirkalang_parse_v2_snapshots cirkalang_syntax_v2_errors` | 4 passed (legacy の `parse/` 14 件と `fail/syntax/` 8 件は変更なし。v2 は `parse-v2/` 13 件・`fail/syntax-v2/` 13 件) |
+| `cargo test -p cirka` | 8 passed |
+| `cargo test -p cirka-integration --test cirkalang` | 20 passed、2 failed (下記)。legacy の `parse/` 14 件と `fail/syntax/` 8 件は変更なし。v2 は `parse-v2/` 14 件 (うち `-- same-ast-as:` 5 件)・`fail/syntax-v2/` 20 件。`cirkalang_packages` (`mixed_syntax` を含む)・`cirkalang_packages_in_two_syntaxes`・`same_ast_as_rejects_malformed_headers` も通る |
 | `cargo clippy -p cirkalang-syntax -p cirkalang-resolve -p cirka -p cirka-integration --all-targets -- -D warnings` | 警告なし |
 | `cargo fmt --all -- --check` | 差分なし |
 
-Docker の中での確認 (`cargo clippy --workspace`・`scripts/ci.sh`) は未実施 (受け入れ条件の残り 2 つ)。
+失敗した 2 つ (`cirkalang_run`・`cirkalang_support_bytes_write_clamps`) は、ホストに `clang-23` がなく、ネイティブの段を実行できない
+ため。`cirkalang_run` の 108 件は 7 件が飛ばされ (Z3・OpenBLAS・glslc がない)、101 件がすべてこの理由で失敗した。そのうち C の
+補助がなく (3 件は補助のコンパイルで失敗)、インタプリタで実行する (12 件は `-- skip-backend: interp`) 86 件は、インタプリタの段
+(-O0 と -O2 の出力・終了コード・リーク) を通った。`run/v010/syntax_v2.cirka` はホストの LLVM 18
+(`CIRKA_CLANG=clang-18 CIRKA_OPT=opt-18 CIRKA_LLC=llc-18`) でネイティブの段まで通る。
+
+Docker の中での確認 (`cargo clippy --workspace`・`scripts/ci.sh`・LLVM 23 でのネイティブの実行) は未実施 (受け入れ条件の残り 2 つ)。
 
 ### 既知の制限・注意
 
@@ -83,4 +120,5 @@ Docker の中での確認 (`cargo clippy --workspace`・`scripts/ci.sh`) は未�
 - 等式の並びの代わりに `match` で書いた関数で、依存型のパターン照合と停止性の判定が弱くならないかは未確認 (Phase 1-2 で
   既存の題材を書き換えて確かめる)。
 - 範囲外で見つけた問題: legacy のパーサは入れ子の深さに上限がなく、10 万段の括弧 (約 200 KB の入力) で 256 MiB の
-  スタックを使い果たして異常終了する (v2 は 256 段で E1004)。バグチケットの起票が必要。
+  スタックを使い果たして異常終了する (v2 は 256 段で E1010)。長い式の推敲と Core への変換が超線形であることとあわせて
+  BUG-0069 に起票した。
