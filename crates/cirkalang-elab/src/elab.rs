@@ -3281,12 +3281,13 @@ impl<'r> Elab<'r> {
             self.solve_pending(false);
             xty = self.whnf(&self.ty_val(cx, x));
         }
-        // Nat literal patterns become constructor patterns.
+        // Nat literal patterns become constructor patterns (those of `x`
+        // only: another column may be an `Int`, `f 0 0`).
         if let Val::Data(d, _) = &xty
             && Some(*d) == self.prog.builtins.nat
         {
             for r in &mut rows {
-                for (_, q) in &mut r.pats {
+                for (_, q) in r.pats.iter_mut().filter(|(l, _)| *l == x) {
                     nat_pat(&self.prog.builtins, q);
                 }
             }

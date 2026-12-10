@@ -564,3 +564,31 @@ arraySize = primUArraySize (build 1000 (freeze (primUArrayNew 3)))
     assert!(matches!(v, tt::Val::Neutral(..)), "{v:?}");
     assert_eq!(fuel.get(), eval::FUEL, "the loop was evaluated");
 }
+
+/// The body of the definition `Main.<name>` in a printed program.
+fn body_of(out: &str, name: &str) -> String {
+    let prefix = format!("Main.{name} = ");
+    out.lines()
+        .find_map(|l| l.strip_prefix(prefix.as_str()))
+        .unwrap_or_else(|| panic!("no `{name}` in\n{out}"))
+        .to_string()
+}
+
+/// Nat literal patterns become constructor patterns in the columns of type
+/// `Nat` only (`f 0 0` with an `Int` second argument), with clauses and with
+/// a match on a tuple.
+#[test]
+fn nat_literals_stay_in_their_column() {
+    let out = tt::print_program(&ok("f : Nat -> Int -> Int\n\
+         f 0 0 = 1\n\
+         f _ _ = 2\n\
+         g : Nat -> Int -> Int\n\
+         g n i = case (n, i) of\n  \
+         (1, 0) => 1\n  \
+         _ => 2\n\
+         main : IO ()\nmain = pure ()\n"));
+    assert!(
+        body_of(&out, "f").contains("Z => case x1 of { 0 => 1"),
+        "{out}"
+    );
+}
