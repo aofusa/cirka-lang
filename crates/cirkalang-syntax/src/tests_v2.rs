@@ -35,22 +35,38 @@ fn messages(errs: &[Diagnostic]) -> Vec<String> {
         .collect()
 }
 
-fn legacy(src: &str) -> String {
+fn legacy_ast(src: &str) -> ast::Module {
     let (m, errs) = parse(FileId(0), src);
     assert!(errs.is_empty(), "legacy: {:?}", messages(&errs));
-    print::print_module(&m)
+    m
+}
+
+fn v2_ast(src: &str) -> ast::Module {
+    let (m, errs) = parse_v2(FileId(0), src);
+    assert!(errs.is_empty(), "v2: {:?}\n{src}", messages(&errs));
+    m
+}
+
+fn legacy(src: &str) -> String {
+    print::print_module(&legacy_ast(src))
 }
 
 fn v2(src: &str) -> String {
-    let (m, errs) = parse_v2(FileId(0), src);
-    assert!(errs.is_empty(), "v2: {:?}\n{src}", messages(&errs));
-    print::print_module(&m)
+    print::print_module(&v2_ast(src))
 }
 
-/// `src` in the v2 syntax has the AST of `old` in the legacy syntax.
+/// `src` in the v2 syntax has the AST of `old` in the legacy syntax: all
+/// of it, but the positions.
 #[track_caller]
 fn same(src: &str, old: &str) {
-    assert_eq!(v2(src), legacy(old), "\n{src}");
+    let (new, old_m) = (v2_ast(src), legacy_ast(old));
+    assert_eq!(
+        print::structure(&new),
+        print::structure(&old_m),
+        "\n{src}\nv2:     {}\nlegacy: {}",
+        print::print_module(&new),
+        print::print_module(&old_m)
+    );
 }
 
 fn v2_errors(src: &str) -> Vec<Diagnostic> {

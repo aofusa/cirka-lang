@@ -53,10 +53,95 @@ fn cirkalang_syntax_errors() {
     });
 }
 
+/// The program in the legacy syntax that a v2 test names with the header
+/// `-- same-ast-as: parse/<name>.cirka`, if it has one. A leading comment
+/// that mentions the header without its form (`-- same-ast-as parse/a`),
+/// or a value that is not one such file, is an error: the comparison
+/// would silently not happen.
+fn same_ast_as(c: &cirka_testkit::Case, src: &str) -> Result<Option<String>, String> {
+    const KEY: &str = "same-ast-as";
+    let Some(v) = c.header.get(KEY) else {
+        let leading = src
+            .lines()
+            .map(str::trim)
+            .take_while(|l| l.is_empty() || l.starts_with("--"));
+        if let Some(l) = leading.into_iter().find(|l| l.contains(KEY)) {
+            return Err(format!(
+                "malformed header `{l}`: write `-- {KEY}: parse/<name>.cirka`"
+            ));
+        }
+        return Ok(None);
+    };
+    let well_formed = v.starts_with("parse/")
+        && v.ends_with(".cirka")
+        && !v.contains(char::is_whitespace)
+        && !v.contains("..");
+    if !well_formed {
+        return Err(format!(
+            "malformed header `-- {KEY}: {v}`: write `-- {KEY}: parse/<name>.cirka`"
+        ));
+    }
+    let path = repo_root().join("tests/cirkalang").join(v);
+    std::fs::read_to_string(&path)
+        .map(Some)
+        .map_err(|e| format!("`-- {KEY}: {v}`: cannot read tests/cirkalang/{v}: {e}"))
+}
+
+/// The header `-- same-ast-as:` is read, or the test fails: a malformed
+/// one, a value that is not a legacy program and a file that cannot be
+/// read are errors, not a comparison silently skipped.
+#[test]
+fn same_ast_as_rejects_malformed_headers() {
+    let case = |src: &str| cirka_testkit::Case {
+        path: repo_root().join("tests/cirkalang/parse-v2/x.cirka"),
+        name: "x".into(),
+        header: cirka_testkit::Header::parse(src),
+    };
+    let check = |src: &str| same_ast_as(&case(src), src);
+    assert_eq!(check("module M;\n"), Ok(None));
+    let found = check("-- same-ast-as: parse/imports.cirka\nmodule M;\n");
+    assert!(found.is_ok_and(|s| s.is_some_and(|s| s.contains("module Imports"))));
+    for (src, why) in [
+        (
+            "-- same-ast-as parse/imports.cirka\nmodule M;\n",
+            "malformed header",
+        ),
+        ("-- same-ast-as:\nmodule M;\n", "malformed header"),
+        ("-- same-ast-as: imports.cirka\n", "malformed header"),
+        (
+            "-- same-ast-as: parse/../parse/imports.cirka\n",
+            "malformed header",
+        ),
+        ("-- same-ast-as: parse/missing.cirka\n", "cannot read"),
+    ] {
+        let e = check(src).expect_err(src);
+        assert!(e.contains(why), "{src:?}: {e}");
+    }
+}
+
+/// The first line where `a` and `b` differ, with a few lines around it.
+fn first_difference(a: &str, b: &str) -> String {
+    let (al, bl): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
+    let i = al
+        .iter()
+        .zip(&bl)
+        .position(|(x, y)| x != y)
+        .unwrap_or(al.len().min(bl.len()));
+    let around =
+        |ls: &[&str]| -> String { ls[i.saturating_sub(8)..(i + 4).min(ls.len())].join("\n") };
+    format!(
+        "at line {}:\n--- legacy\n{}\n--- v2\n{}",
+        i + 1,
+        around(&al),
+        around(&bl)
+    )
+}
+
 /// tests/cirkalang/parse-v2/*.cirka parse in the v2 syntax (FEAT-0304)
 /// without errors; the AST dump matches `.ast` and, with the header
 /// `-- same-ast-as: parse/<name>.cirka`, the AST of that program in the
-/// legacy syntax.
+/// legacy syntax: the whole AST but the source positions
+/// ([`cirkalang_syntax::print::structure`]), not only what the dump shows.
 #[test]
 fn cirkalang_parse_v2_snapshots() {
     let cases = discover(&repo_root().join("tests/cirkalang/parse-v2"), &["cirka"]);
@@ -67,25 +152,31 @@ fn cirkalang_parse_v2_snapshots() {
         if !errs.is_empty() {
             return Outcome::Fail(render_all(&c.name, &src, &errs));
         }
-        let ast = cirkalang_syntax::print::print_module(&m);
-        if let Some(old) = c.header.get("same-ast-as") {
-            let Ok(old_src) =
-                std::fs::read_to_string(repo_root().join("tests/cirkalang").join(old))
-            else {
-                return Outcome::Fail(format!("cannot read tests/cirkalang/{old}"));
-            };
+        let old = match same_ast_as(c, &src) {
+            Ok(old) => old,
+            Err(e) => return Outcome::Fail(e),
+        };
+        if let Some(old_src) = old {
+            let old = c.header.get("same-ast-as").unwrap_or_default();
             let (om, errs) = cirkalang_syntax::parse(cirka_diagnostics::FileId(0), &old_src);
             if !errs.is_empty() {
                 return Outcome::Fail(render_all(old, &old_src, &errs));
             }
-            let old_ast = cirkalang_syntax::print::print_module(&om);
-            if old_ast != ast {
+            let (want, got) = (
+                cirkalang_syntax::print::structure(&om),
+                cirkalang_syntax::print::structure(&m),
+            );
+            if want != got {
                 return Outcome::Fail(format!(
-                    "the AST differs from that of {old} (legacy):\n{old_ast}\nv2:\n{ast}"
+                    "the AST differs from that of {old} (legacy) {}",
+                    first_difference(&want, &got)
                 ));
             }
         }
-        match check_expect(&c.sibling("ast"), &ast) {
+        match check_expect(
+            &c.sibling("ast"),
+            &cirkalang_syntax::print::print_module(&m),
+        ) {
             Ok(()) => Outcome::Pass,
             Err(e) => Outcome::Fail(e),
         }

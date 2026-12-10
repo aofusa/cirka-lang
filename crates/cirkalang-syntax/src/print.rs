@@ -3,6 +3,40 @@
 use crate::ast::*;
 use std::fmt::Write;
 
+/// The whole AST of a module (its `Debug` form) without its source
+/// positions: two parses of a program have the same structure when they
+/// build the same AST wherever its parts are (the v2 syntax and the legacy
+/// one, FEAT-0304). Unlike [`print_module`], it shows every field.
+pub fn structure(m: &Module) -> String {
+    erase_spans(&format!("{m:#?}"))
+}
+
+/// Replaces each `Span { … }` of a `Debug` form by `Span`.
+fn erase_spans(s: &str) -> String {
+    const SPAN: &str = "Span {";
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find(SPAN) {
+        let after = &rest[i + SPAN.len()..];
+        // A span has no braces inside: its fields are numbers.
+        let is_span = after.trim_start().starts_with("file: FileId(");
+        let end = after.find('}').filter(|_| is_span);
+        out.push_str(&rest[..i]);
+        match end {
+            Some(j) => {
+                out.push_str("Span");
+                rest = &after[j + 1..];
+            }
+            None => {
+                out.push_str(SPAN);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn print_module(m: &Module) -> String {
     let mut s = String::new();
     if let Some((n, _)) = &m.name {
