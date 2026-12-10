@@ -4843,9 +4843,13 @@ impl<'r> Elab<'r> {
                     // data type is complete (`refined_cons`): its predicate
                     // is only checked for coverage there, and may use
                     // functions, whose types are elaborated after the types
-                    // of constructors (E1121 here).
+                    // of constructors (E1121 here). Not the dictionary of
+                    // a trait: the types of its methods are taken from this
+                    // one (BUG-0073; before, an error term without a
+                    // diagnostic).
                     if let Some(sub) = self.prog.builtins.subset_of
                         && mentions_global(&sig, sub)
+                        && !self.prog.traits.contains_key(&d.name)
                     {
                         let mut ds = self.diags.borrow_mut();
                         let mut k = 0;

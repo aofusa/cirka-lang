@@ -1,0 +1,17 @@
+-- syntax: v2
+-- BUG-0073: the types of trait methods are checked before the types of
+-- functions, so a refinement of a method cannot use one (E1121; before, an
+-- internal error of TT Lint).
+module Main;
+
+trait Sized(a : Type) {
+  fn sz(x : a, refined(k : Int | k > 0)) -> Int;
+}
+
+impl Sized Int {
+  fn sz(x, k) { x + k }
+}
+
+fn main() -> IO () {
+  printInt (sz 3 1)
+}

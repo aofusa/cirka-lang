@@ -1,0 +1,18 @@
+module Main
+
+-- BUG-0073: the types of trait methods are checked before the types of
+-- functions, so a refinement or a contract of a method cannot use one
+-- (E1121; before, an internal error of TT Lint).
+
+trait Sized (a : Type) where
+  sz : (x : a) -> (k : Int) -> Int
+    requires k > 0
+
+impl Sized Int where
+  sz x k = x + k
+
+useSz : Int -> Int
+useSz k = sz 3 k
+
+main : IO ()
+main = printInt (useSz 1)

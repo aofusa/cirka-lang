@@ -118,9 +118,21 @@ cirka check Main.cirka
 
 - [ ] 回帰テストを追加 (`trait` のメソッドの部分集合型の仮引数・結果・`ensures`・legacy の `requires`、legacy の `effect` の
       操作の `requires`。両方の構文)
+  - 一部済み (FEAT-0305 の前方参照の作業で): 関数を使う部分集合型の仮引数と legacy の `requires` は
+    `tests/cirkalang/fail/type/trait_method_refinement{,_v2}.cirka` と `cirkalang-elab` の
+    `trait_methods_cannot_refine_with_functions`。
 - [ ] 修正
+  - 一部済み: 関数を使うメソッドの部分集合型・legacy の `requires` は、内部エラーでなく位置付きの E1121
+    (`` `>` cannot be used in this type ``。メソッドの型は関数の型より前に検査するので、関数は使えない) になった。
 
 ## メモ
 
+- 一部修正 (2026-12-10、FEAT-0305 の前方参照と同時、ADR-155): 原因の一つは `data_cons` が、部分集合型を含む構築子の型の
+  E1121 を捨てること (構築子は関数の型の後に `refined_cons` でもう一度推敲するため)。`trait` の辞書の構築子も捨てていたが、
+  メソッドの選択子の型は `refined_cons` より前に `trait_item` が一回目の型 (誤りの項を含む) から作るので、診断のない誤りの項が
+  残り TT Lint の内部エラーになった。辞書の構築子では E1121 を捨てないようにした。残り: 関数を使わない (primitive だけの)
+  述語のメソッドの洗練を呼び出し側の義務・実装の仮定にするか (または位置付きで拒否するか) の決定と実装、`ensures` の E1200
+  (いまは E1121 と並んで出る)、`effect` の操作の `requires` を v2 と同じ「操作は事前条件を持たない」診断にすること
+  (E1121 の文は新しくなり、関数の型より前に検査する宣言であることを言うようになった)。
 - v2 の `requires` の E1008 のテストは `cirkalang-syntax` の `v2_errors_point_to_the_v2_forms` と
   `fail/syntax-v2/contracts.cirka`。

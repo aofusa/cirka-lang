@@ -1498,3 +1498,25 @@ fn v2_types_may_use_later_functions() {
     assert!(e.diags.is_empty(), "{:?}", codes(&e));
     assert!(e.program.is_some());
 }
+
+/// BUG-0073: a refinement in the type of a trait method that uses a
+/// function is E1121 (the types of trait methods are elaborated before
+/// those of functions), not an error term without a diagnostic (an
+/// internal error of TT Lint).
+#[test]
+fn trait_methods_cannot_refine_with_functions() {
+    let (e, _) = elab_with(
+        &refine_prelude(),
+        "module Main\n\
+         isPos : Int -> Bool\n\
+         isPos n = primLeInt 1 n\n\
+         trait Sized a where\n  \
+           sz : (x : a) -> {k : Int | isPos k} -> Int\n\
+         impl Sized Int where\n  \
+           sz x k = x + k\n\
+         use : Int\n\
+         use = sz 3 1\n",
+    );
+    assert!(e.program.is_none());
+    assert_eq!(codes(&e), ["E1121: `isPos` cannot be used in this type"]);
+}

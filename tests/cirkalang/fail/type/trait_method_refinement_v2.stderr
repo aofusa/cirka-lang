@@ -1,0 +1,7 @@
+error[E1121]: `>` cannot be used in this type
+ --> tests/cirkalang/fail/type/trait_method_refinement_v2.cirka:8:36
+  |
+8 |   fn sz(x : a, refined(k : Int | k > 0)) -> Int;
+  |                                    ^ the type of `>` is not known here
+  = note: the types of constructors, trait methods, effect operations and the heads of implementations are checked before the types of functions
+  = help: only the refinements of the fields of a constructor (`invariant`) may use functions
