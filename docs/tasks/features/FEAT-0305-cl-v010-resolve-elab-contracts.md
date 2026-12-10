@@ -380,7 +380,8 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
     `diagnostics_stay_in_item_order`・`declarations_use_what_is_elaborated_before_them`・
     `moved_bodies_see_the_implementations_before_them`・`v2_types_may_use_later_functions`・
     `types_of_functions_do_not_compute_with_definitions`・`trait_methods_cannot_refine_with_functions`、
-    `run/v010/forward_refs.cirka` (v2)・`forward_contracts.cirka` (v2、Z3)・`used_before_signature.cirka` (legacy、Z3)、
+    `run/v010/forward_refs.cirka` (v2。シグネチャ・洗練型・契約が後の関数を使い、義務は評価で決まるので Z3 なしで通る)・
+    `forward_contracts.cirka` (v2、Z3)・`used_before_signature.cirka` (legacy、Z3)、
     `fail/refine/signature_cycle.cirka`・`signature_cycle_v2.cirka`、`fail/type/constructor_uses_function.cirka`・
     `trait_method_refinement.cirka`・`trait_method_refinement_v2.cirka`。出力の順を戻さないと `declaration_order_is_free` と
     `diagnostics_stay_in_item_order` (シグネチャと本体の両方の場合) が、本体の鎖を外すと
