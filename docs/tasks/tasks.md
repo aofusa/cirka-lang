@@ -441,5 +441,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0069](bugs/BUG-0069-long-expressions-cirkalang.md) | 長い式の推敲と Core への変換が超線形で、深い式で CirkaLang のコンパイラが異常終了する | todo | major | FEAT-0304, BUG-0070 |
 | [BUG-0070](bugs/BUG-0070-long-expressions-achc.md) | aCHC で長い式の Core → MIR が超線形で、深い式でコンパイラが異常終了する | done | minor | BUG-0069 |
 | [BUG-0071](bugs/BUG-0071-long-expressions-core-analyses.md) | -O2 の正格性解析と効果の解析が長い式で二乗の時間になる | todo | minor | BUG-0070 |
+| [BUG-0072](bugs/BUG-0072-impl-wildcard-sort-ice.md) | `impl` の変数の種を `_` と宣言すると Core Lint の内部エラーになる | todo | major | FEAT-0305, FEAT-0250 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

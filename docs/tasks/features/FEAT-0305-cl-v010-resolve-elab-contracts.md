@@ -16,7 +16,7 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
 
 ## 作業内容
 
-- [ ] v2 のモジュールでは、型の中の束縛されていない小文字の名前を暗黙引数にせず E1101 にし、`[implicit a : Type]` を案内する
+- [x] v2 のモジュールでは、型の中の束縛されていない小文字の名前を暗黙引数にせず E1101 にし、`[implicit a : Type]` を案内する
       (`cirkalang-resolve`)。legacy は従来どおり自動で束縛する。v2 の既存のテスト・題材に `[implicit …]` を明示する
 - [ ] 型シグネチャ・洗練型・契約から、同じモジュールの後ろで定義した関数を参照できるようにする (E1121 の緩和、`cirkalang-elab`)。
       本当の循環はエラーにする
@@ -30,7 +30,7 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
 
 ## 受け入れ条件
 
-- [ ] `Nat` を `nat` と誤記した v2 のプログラムが暗黙引数にならず、E1101 と `implicit` の案内でエラーになる回帰テスト
+- [x] `Nat` を `nat` と誤記した v2 のプログラムが暗黙引数にならず、E1101 と `implicit` の案内でエラーになる回帰テスト
 - [ ] 型シグネチャ・洗練型・契約から同じモジュールの後ろの関数を参照する v2 のプログラムが E1121 にならず通る回帰テストと、
       本当の循環のエラーのテスト
 - [ ] 複数の仮引数にまたがる `requires (lo <= hi)` が `--contracts=verify` (Z3) と `--contracts=check` の両方で期待どおりに働き、
@@ -94,3 +94,44 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
     変数に依存する型・添字が後の列・ラムダ・`partial`)、`run/v010/match_tuple_infer.cirka` と `run/v010/match_tuple_order.cirka`
     (v2)、`fail/type/match_tuple_missing.cirka`、`verify/pass/measure_tuple.cirka` (Z3。ホストにはないので Docker で確かめる)、
     `cirkalang-elab` と `cirkalang-check` の単体テスト。
+- 型変数の宣言 (12-cirkalang.md §9.1 の設計判断 21 と 5、ADR-154): v2 のモジュールでは型の中の束縛されていない小文字の名前を
+  暗黙引数にせず E1101 にする。名前解決がモジュールの構文から受け取るのは 1 ビット (`Syntax::binds_free_names`) だけで、
+  AST に構文の印はない。`Resolver::free` が legacy では名前を集め (`Free::Bind`。従来どおり)、v2 では報告する (`Free::Report`)。
+  - 診断: 宣言 1 つにつき名前ごとに 1 回の E1101 (後の使用は副ラベル「also used here」)。大文字と小文字だけが違う 2 文字以上の型が
+    修飾なしでただ 1 つ見えていれば ``did you mean `Nat`?``、続いて宣言の場所の案内 (関数・メソッド・extern の関数は
+    角括弧を付けた頭 `fn f[implicit x : Type]` (仮引数の並びが続く)、構築子・`data` の型・`prim` は型の前の `[implicit x : Type] -> …`、`impl` は
+    `impl[implicit x : Type] …`)。取り込んだモジュールの private な名前は E1106。同じ位置の E1101 は 1 回だけ (`effect` の操作の
+    型とハンドラのフィールドの型)。
+  - `impl` の変数: AST に `ImplVar` (名前・位置・多重度・種) を置き、v2 は `implicit` (多重度は legacy と同じく種による)・
+    `erased`・`many` を受け付ける (`lin` は E1006)。v2 の `impl` は頭と制約を自動で束縛せず、宣言した変数は後の種・制約・頭で
+    見える (推敲器の文脈と同じ)。`many` を種の変数に付けると推敲器で E1240。rast の `Impl::vars` は変数ごとに種と多重度を持つ
+    (`rast::ImplVar`。以前の `kinds` を置き換えた)。
+  - 生成するコード: `effect` の操作は仮引数ごとの `{0 p : _}` と行の `{0 es : _}`、`deriving` のインスタンスは `data` の仮引数
+    (種は推論、多重度 0: AST の `ImplVar` の種が `None`) を宣言する。どちらも legacy の自動の束縛と同じ順序・位置・意味。
+  - 調査の設計からの変更: extern のブロックから展開した型 (定数・フィールドの関数) は型変数を持てないので、宣言の案内を出さない
+    (`Site::Extern`。設計では型の前の案内)。AST の印字は、種を推論する変数を `{a}`、多重度を `{0 n : K}`・`{w n : K}` と書く。
+    v2 のパーサの `BItem::Binder` の `implicit_kw` は `mult.is_none()` と同じなので取り除いた。
+  - 見つけた既存の振る舞い (変えていない): legacy の `impl` の宣言した変数は、同じ名前の大域の名前が見えていると頭ではその大域の
+    名前になる (自動の束縛と同じく、名前が見つからないときだけ変数になる。`impl {id : Type} -> Show (Box id)` は E1121 と
+    E1256)。v2 では宣言した変数が局所の名前として大域の名前を隠す (同じ v2 のプログラムは通る)。
+    種を `_` と宣言した `impl` の変数は Core Lint の内部エラーになる (両方の構文で以前から。BUG-0072 を起票。`erased a : _` は
+    多重度を明示するので起きない)。
+  - 計測: legacy の 10 のプログラム (効果 4 つ・`derive`・`zlib` (Foreign の `impl {n : Int} ->`・Data.Borrow の
+    `impl {a : LType} ->` と自動で束縛する `r`)・`trait_num`・`raii_release`・`io_after_case`・`result_try`) の rn と TT の
+    ダンプが、変更前と、シグネチャの変更の後・`impl` の変更の後でバイト単位で同一。v2 の `match_tuple*` は構築子の変数を自動の束縛と同じ順に宣言した
+    ので、TT が legacy の節の版と同一のまま。
+  - テスト: `cirkalang-resolve` (`v2_reports_undeclared_type_variables`・`v2_shows_where_to_declare_a_type_variable`・
+    `v2_suggests_a_type_that_differs_in_case`・`v2_declared_type_variables_resolve`・
+    `v2_programs_keep_the_implicit_arguments_of_legacy_modules`・`v2_private_names_in_types_are_private`・
+    `effect_operations_declare_their_variables`・`v2_impls_declare_their_variables`・`v2_impls_report_undeclared_variables`・
+    `legacy_impls_bind_the_names_of_their_heads`)、`cirkalang-syntax` (`effect_operations_declare_their_variables`・
+    `impl_variables_have_multiplicities`)、`cirkalang-elab` (`impl_variables_take_their_declared_multiplicities`・
+    `impl_variables_of_types_are_erased`: `erased`・`many`・E1240・`implicit n : Nat` の E0304)、`cirka`
+    (`reports_undeclared_type_variables_in_the_v2_syntax`・`compiles_generated_code_in_the_v2_syntax`)、
+    `fail/resolve-v2/lowercase_type.cirka` (受け入れ条件の `nat`) と `undeclared_vars.cirka`、`run/v010/type_vars_v2.cirka`、
+    `parse-v2/traits.cirka`。v2 の既存の題材 (`syntax_v2`・`match_tuple*`・`mixed_syntax` の `NewLib/Shapes`・`parse-v2` の
+    `functions`・`data`・`implicit_types`) は型変数を宣言するように直した。
+  - 未決事項として §9.1 に残したもの (18–20): スコープを持つ型変数、`[implicit a]` の略記と `impl` の `implicit` の既定、
+    `cirka fmt --to-v2` が自動の束縛を宣言に書き換える形。
+  - 互換性 (v0.1.0 の CHANGELOG に載せる): v2 のプログラムで型変数を宣言せずに書いていたもの (Phase 1-1 では通った) は E1101
+    になる。`impl` の角括弧に `erased`・`many` を書ける。`lin` の E1006 の文言が変わった。
