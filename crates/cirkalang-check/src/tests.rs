@@ -605,12 +605,14 @@ fn checks_in_predicates_are_decided_where_they_run() {
     );
     // The same predicate in two places: `g 5`'s precondition holds in
     // `c1`, where only `f`'s is checked; `g a`'s is not proved in `c2`,
-    // where both are, with the message of `c2`.
+    // where both are, with the message of `c2`. `f`'s is not proved in
+    // `c1` with or without Z3: neither evaluation nor Z3 knows
+    // `primAndInt` (Z3 proved `1 <= primDivInt (g 5) 1`, unfolding `g`).
     let src = "module Main\n\
-               prim primDivInt : Int -> Int -> Int\n\
+               prim primAndInt : Int -> Int -> Int\n\
                g : (x : Int) -> {0 r : {u : () | primLeInt 1 x}} -> Int\n\
                g x = x\n\
-               f : (x : Int) -> {0 r : {u : () | primLeInt 1 (primDivInt (g x) 1)}} -> Int\n\
+               f : (x : Int) -> {0 r : {u : () | primLeInt 1 (primAndInt (g x) 1)}} -> Int\n\
                f x = x\n\
                c1 : Int\n\
                c1 = f 5\n\
