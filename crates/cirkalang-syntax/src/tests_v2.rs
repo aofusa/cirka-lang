@@ -767,6 +767,39 @@ fn misuses_of_the_settled_forms() {
             "the arguments of an operation are plain values",
         );
     }
+    // An operation with a body: the body is the error, and its signature
+    // follows the rules of one without a body, so a label is not reported
+    // as an argument that is not plain.
+    for src in [
+        "effect E { fn op(n : Int) -> () { () } }",
+        "effect E { fn op(n : Int, _ : Bool) -> () do { pure () } }",
+    ] {
+        let errs = v2_errors(src);
+        assert_eq!(errs.len(), 1, "{src}: {:?}", messages(&errs));
+        has_error(src, "E1122", "only the signatures");
+    }
+    for (src, code, needle) in [
+        (
+            "effect E { fn op(n : Int) -> Vect n Int { v } }",
+            "E1122",
+            "cannot use its argument `n`",
+        ),
+        (
+            "effect E { fn op(lin x : Int) -> () { () } }",
+            "E1122",
+            "the arguments of an operation are plain values",
+        ),
+        (
+            "effect E { fn op(Int) -> () { () } }",
+            "E1005",
+            "needs a name",
+        ),
+    ] {
+        let errs = v2_errors(src);
+        assert_eq!(errs.len(), 2, "{src}: {:?}", messages(&errs));
+        has_error(src, "E1122", "only the signatures");
+        has_error(src, code, needle);
+    }
     // Elsewhere `x => e` is a constraint: no lambda is made.
     let m = v2_ast("fn f(x : Int) -> Int { let g = (y => y); g }");
     assert!(

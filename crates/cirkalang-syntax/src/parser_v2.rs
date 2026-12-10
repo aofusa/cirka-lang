@@ -329,6 +329,13 @@ fn surface_at(e: &Expr, min: u8) -> Option<String> {
     Some(if prec < min { format!("({s})") } else { s })
 }
 
+/// Is the name of an argument `x : A` of an operation of an `effect` a
+/// label ([`Parser::effect_labels`])? Not with a multiplicity or a
+/// refinement, which are left for the E1122 of [`check_effect_ops`].
+fn is_label(mult: Option<Mult>, ty: &Expr) -> bool {
+    mult.is_none() && !matches!(ty.kind, ExprKind::Subset(..))
+}
+
 /// The first use of `x`, the name of the argument `i` of an operation, by
 /// the rest of its signature: the types of the later arguments (a name
 /// alone is a type there), the result and the contracts. A later argument
@@ -1826,7 +1833,7 @@ impl Parser {
 
     /// A function: its signature and, with a body, its clause.
     fn fn_decl(&mut self, ctx: Ctx, start: Span, mods: Mods) -> R<Vec<Decl>> {
-        let mut h = self.fn_header()?;
+        let h = self.fn_header()?;
         let header = self.from(start);
         let body = match self.peek() {
             Tok::LBrace | Tok::Kw(Kw::Do) => Some(self.body_block()?),
@@ -1852,8 +1859,12 @@ impl Parser {
                 return Err(());
             }
         };
-        if ctx == Ctx::Effect && body.is_none() {
-            self.effect_labels(&mut h);
+        // Also with a body: the body is the error of an operation
+        // (`check_effect_ops`), and its signature follows the rules of
+        // one without a body.
+        let labels = ctx == Ctx::Effect;
+        if labels {
+            self.effect_labels(&h);
         }
         let span = self.from(start);
         let Some(result) = h.result else {
@@ -1871,7 +1882,7 @@ impl Parser {
                 span,
             ));
         };
-        let (mut ty, pats) = self.fn_type(h.brackets, h.params, result, body.is_some());
+        let (mut ty, pats) = self.fn_type(h.brackets, h.params, result, body.is_some(), labels);
         for (sp, p) in h.requires {
             if !refine_last_param(&mut ty, p) {
                 contract_error(&mut self.errs, sp, "`requires` needs a parameter");
@@ -1920,30 +1931,27 @@ impl Parser {
     }
 
     /// The names of the arguments of an operation of an `effect` are
-    /// labels: an operation takes plain values, so its type is that of
-    /// its arguments without names (`fn tick(n : Int) -> ()` is `tick :
-    /// Int -> ()`). The rest of the signature cannot use a label, which
-    /// would make the operation a dependent function (E1122). An argument
-    /// with a multiplicity or a refinement is left for the E1122 of
-    /// [`check_effect_ops`].
-    fn effect_labels(&mut self, h: &mut FnHeader) {
-        for i in 0..h.params.len() {
+    /// labels ([`is_label`]): an operation takes plain values, so its
+    /// type is that of its arguments without names (`fn tick(n : Int) ->
+    /// ()` is `tick : Int -> ()`; [`Parser::fn_type`] drops them). The
+    /// rest of the signature cannot use a label, which would make the
+    /// operation a dependent function (E1122).
+    fn effect_labels(&mut self, h: &FnHeader) {
+        for (i, p) in h.params.iter().enumerate() {
             let PItem::Named {
-                mult: None,
+                mult,
                 name,
                 span,
                 ty,
-                start,
-            } = &h.params[i]
+                ..
+            } = p
             else {
                 continue;
             };
-            if matches!(ty.kind, ExprKind::Subset(..)) {
+            if !is_label(*mult, ty) || name == "_" {
                 continue;
             }
-            if name != "_"
-                && let Some(used) = label_use(h, i, name)
-            {
+            if let Some(used) = label_use(h, i, name) {
                 self.errs.push(
                     Diagnostic::error(format!(
                         "the type of an operation cannot use its argument `{name}`"
@@ -1954,12 +1962,6 @@ impl Parser {
                     .with_help("rename the argument; its name is only a label"),
                 );
             }
-            let ty = ty.clone();
-            h.params[i] = PItem::Type {
-                mult: None,
-                ty,
-                start: *start,
-            };
         }
     }
 
@@ -2065,13 +2067,16 @@ impl Parser {
 
     /// The type of a function from its implicit and explicit parameters,
     /// and the patterns of its clause. A function with a `body` names its
-    /// parameters.
+    /// parameters. With `labels` (an operation of an `effect`), the names
+    /// of plain arguments are only in the patterns
+    /// ([`Parser::effect_labels`]).
     fn fn_type(
         &mut self,
         brackets: Vec<BItem>,
         params: Vec<PItem>,
         result: Expr,
         body: bool,
+        labels: bool,
     ) -> (Expr, Vec<Pat>) {
         let end = result.span;
         let mut parts: Vec<(Option<Mult>, bool, Vec<(String, Span)>, Expr, Span)> = Vec::new();
@@ -2102,7 +2107,12 @@ impl Parser {
                     start,
                 } => {
                     pats.push(var_or_wild_pat(&name, span));
-                    parts.push((mult, false, vec![(name, span)], ty, start));
+                    let names = if labels && is_label(mult, &ty) {
+                        Vec::new()
+                    } else {
+                        vec![(name, span)]
+                    };
+                    parts.push((mult, false, names, ty, start));
                 }
                 PItem::Bare {
                     mult,
@@ -2748,7 +2758,7 @@ impl Parser {
             return Err(());
         }
         self.end_item(true)?;
-        let (ty, _) = self.fn_type(brackets, params, result, false);
+        let (ty, _) = self.fn_type(brackets, params, result, false, false);
         let (ty, variadic) = strip_ellipsis(&mut self.errs, ty);
         Ok(ExternSig {
             name,

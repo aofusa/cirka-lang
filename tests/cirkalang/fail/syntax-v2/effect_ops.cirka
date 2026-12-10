@@ -1,9 +1,11 @@
 -- The operations of an effect are signatures with plain arguments. The
 -- names of the arguments are labels, which the rest of the signature
--- cannot use (FEAT-0305).
+-- cannot use (FEAT-0305). In an operation with a body, the body is the
+-- error, not its labels.
 effect E {
   fn op(lin x : Int) -> ();
   fn other(Int) -> () { () }
+  fn named(n : Int) -> () { () }
   fn op(Bool) -> ();
   fn sized(n : Int) -> Vect n Int;
   fn tick(n : Int) -> ()
