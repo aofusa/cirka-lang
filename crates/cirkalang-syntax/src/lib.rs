@@ -66,11 +66,12 @@ pub fn parse_expr(file: FileId, src: &str) -> (Option<ast::Expr>, Vec<Diagnostic
 
 /// Lexes and parses a module in the v2 syntax, without the layout
 /// algorithm. Always returns a (possibly partial) AST together with the
-/// syntax errors; never panics.
+/// syntax errors, in the order of the source; never panics.
 pub fn parse_v2(file: FileId, src: &str) -> (ast::Module, Vec<Diagnostic>) {
     let (toks, mut errs) = lexer::lex_v2(file, src);
     let (m, perrs) = parser_v2::parse_module(toks);
     errs.extend(perrs);
+    in_source_order(&mut errs);
     (m, errs)
 }
 
@@ -79,7 +80,15 @@ pub fn parse_expr_v2(file: FileId, src: &str) -> (Option<ast::Expr>, Vec<Diagnos
     let (toks, mut errs) = lexer::lex_v2(file, src);
     let (e, perrs) = parser_v2::parse_expr_tokens(toks);
     errs.extend(perrs);
+    in_source_order(&mut errs);
     (e, errs)
+}
+
+/// Sorts diagnostics by position (stable: those at one position keep their
+/// order). The checks that run after a block is parsed report its errors
+/// after those found inside it.
+fn in_source_order(errs: &mut [Diagnostic]) {
+    errs.sort_by_key(|d| d.primary_span().map(|s| s.start));
 }
 
 /// Parses a module in the given syntax.

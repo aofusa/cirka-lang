@@ -573,6 +573,81 @@ fn v2_errors_have_positions_and_recover() {
 }
 
 #[test]
+fn v2_reports_unclosed_blocks_once() {
+    // A declaration inside a block of expressions: the innermost block that
+    // is not closed is reported, once, and the declaration is kept.
+    let src =
+        "fn f(x : T) -> Int {\n  match x {\n    A => 1;\n    B => { 2;\n\nfn g() -> Int { 3 }\n";
+    let (m, errs) = parse_v2(FileId(0), src);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].message, "expected `}`, found keyword `fn`");
+    let open = src.find("{ 2").unwrap() as u32;
+    assert!(
+        errs[0]
+            .labels
+            .iter()
+            .any(|l| !l.primary && l.span.start == open && l.message.contains("not closed")),
+        "{:?}",
+        errs[0].labels
+    );
+    assert!(print::print_module(&m).contains("(def g () 3)"));
+    // After an error inside the block too.
+    let (m, errs) = parse_v2(
+        FileId(0),
+        "fn f() -> Int {\n  1 +\n\nprivate fn g() -> Int { 3 }",
+    );
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert!(print::print_module(&m).contains("(def g () 3)"));
+    // At the end of the file, the label points to the block.
+    let errs = v2_errors("fn f() -> IO () {\n  do {\n    pure ()");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert!(
+        errs[0].labels.iter().any(|l| !l.primary),
+        "{:?}",
+        errs[0].labels
+    );
+    let errs = v2_errors("trait C(a) {\n  fn m(a) -> a;");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert!(
+        errs[0].labels.iter().any(|l| !l.primary),
+        "{:?}",
+        errs[0].labels
+    );
+    // `test` and `tests` are names in expressions.
+    assert!(v2_errors("fn f() -> IO () { do { test \"a\"; tests } }").is_empty());
+}
+
+#[test]
+fn v2_errors_follow_the_source() {
+    // The implicit parameters of the legacy syntax are reported once, and
+    // the function is read on.
+    let (m, errs) = parse_v2(
+        FileId(0),
+        "fn p{a : Type}(x : a) -> a { x }\nfn q() -> Int { 1 }",
+    );
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert!(
+        errs[0]
+            .help
+            .iter()
+            .any(|h| h.contains("[implicit a : Type]"))
+    );
+    assert!(print::print_module(&m).contains("(def q () 1)"));
+    has_error("fn f { x }", "E1002", "a function without parameters");
+    // The checks of a block run after its items are parsed; the errors are
+    // still in the order of the source.
+    let errs = v2_errors(
+        "effect E {\n  fn op(x : Int) -> ();\n  fn other(Int) -> () { () }\n}\nfn g(x, y : Int) -> Int { x }",
+    );
+    assert!(errs.len() >= 3, "{:?}", messages(&errs));
+    let starts: Vec<u32> = errs
+        .iter()
+        .map(|e| e.primary_span().map_or(0, |s| s.start))
+        .collect();
+    assert!(starts.is_sorted(), "{starts:?}");
+}
+
+#[test]
 fn parses_standalone_expressions() {
     let (e, errs) = parse_expr_v2(
         FileId(0),

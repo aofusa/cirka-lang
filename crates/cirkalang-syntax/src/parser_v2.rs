@@ -359,6 +359,22 @@ impl Parser {
         }
     }
 
+    /// A keyword that only starts a declaration (`fn`, `data`, …, not the
+    /// contextual `test` and `tests`). No block of expressions contains
+    /// one: there, it means that a `}` is missing.
+    fn at_decl_keyword(&self) -> bool {
+        matches!(self.peek(), Tok::Kw(_)) && self.at_decl_start()
+    }
+
+    /// `expected `}``, pointing also to the `{` of the block that is not
+    /// closed.
+    fn unclosed(&mut self, open: Span) {
+        let d = self
+            .expected("`}`")
+            .with_secondary(open, "this block is not closed");
+        self.errs.push(d);
+    }
+
     /// Skips the rest of a declaration after an error: past its `;` or the
     /// block that ends it, to the `}` of the enclosing block, or to the
     /// start of the next declaration.
@@ -391,7 +407,8 @@ impl Parser {
     }
 
     /// Skips the rest of an item of a block after an error: past the next
-    /// `;`, or to the `}` that closes the block.
+    /// `;`, or to the `}` that closes the block or a declaration keyword
+    /// (the block is not closed).
     fn recover_item(&mut self) {
         let mut depth = 0u32;
         loop {
@@ -408,6 +425,7 @@ impl Parser {
                     self.bump();
                     return;
                 }
+                _ if depth == 0 && self.at_decl_keyword() => return,
                 _ => {}
             }
             self.bump();
@@ -475,6 +493,7 @@ impl Parser {
     /// one too). After an error the following items are still parsed, to
     /// report their errors, and the result is an error.
     fn seq<T>(&mut self, mut item: impl FnMut(&mut Self) -> R<T>) -> R<Vec<T>> {
+        let open = self.span();
         self.open_block()?;
         let mut out = Vec::new();
         let mut ok = true;
@@ -483,9 +502,12 @@ impl Parser {
             if self.eat(&Tok::RBrace) {
                 return if ok { Ok(out) } else { Err(()) };
             }
-            if self.at(&Tok::Eof) {
+            // The end of the file, or a declaration, which is never an
+            // item: the block is not closed (reported once, by the
+            // innermost block).
+            if self.at(&Tok::Eof) || self.at_decl_keyword() {
                 if ok {
-                    self.error_here("`}`");
+                    self.unclosed(open);
                 }
                 return Err(());
             }
@@ -493,7 +515,11 @@ impl Parser {
             match item(self) {
                 Ok(x) => {
                     out.push(x);
-                    if !self.at(&Tok::Semi) && !self.at(&Tok::RBrace) {
+                    let end = self.at(&Tok::Semi)
+                        || self.at(&Tok::RBrace)
+                        || self.at(&Tok::Eof)
+                        || self.at_decl_keyword();
+                    if !end {
                         self.sep_error();
                         ok = false;
                         self.recover_item();
@@ -502,7 +528,11 @@ impl Parser {
                 Err(()) => {
                     ok = false;
                     self.recover_item();
-                    if self.pos == start && !self.at(&Tok::RBrace) && !self.at(&Tok::Eof) {
+                    if self.pos == start
+                        && !self.at(&Tok::RBrace)
+                        && !self.at(&Tok::Eof)
+                        && !self.at_decl_keyword()
+                    {
                         self.bump();
                     }
                 }
@@ -512,6 +542,7 @@ impl Parser {
 
     /// `{ decl … }`: declarations, each ending with `;` or with a block.
     fn decl_block<T>(&mut self, mut item: impl FnMut(&mut Self) -> R<T>) -> R<Vec<T>> {
+        let open = self.span();
         self.open_block()?;
         let mut out = Vec::new();
         let mut failed = false;
@@ -522,7 +553,7 @@ impl Parser {
             }
             if self.at(&Tok::Eof) {
                 if !failed {
-                    self.error_here("`}`");
+                    self.unclosed(open);
                 }
                 return Ok(out);
             }
@@ -1165,14 +1196,25 @@ impl Parser {
             Vec::new()
         };
         if !self.at(&Tok::LParen) {
-            let help = if self.at(&Tok::LBrace) {
+            // `fn f{a : Type}(x : a)`: implicit parameters of the legacy syntax.
+            let legacy_implicit = self.at(&Tok::LBrace)
+                && matches!(self.peek_at(1), Tok::LIdent(p, _) if p.is_empty())
+                && matches!(self.peek_at(2), Tok::Colon | Tok::Comma);
+            let help = if legacy_implicit {
                 "implicit parameters are written in brackets: `fn name[implicit a : Type](x : a) -> R`"
             } else {
                 "a function without parameters is `fn name() -> R { … }`"
             };
             let d = self.expected("`(`").with_help(help);
             self.errs.push(d);
-            return Err(());
+            if !legacy_implicit {
+                return Err(());
+            }
+            // Read the rest of the declaration, which is not reported again.
+            self.skip_block();
+            if !self.at(&Tok::LParen) {
+                return Err(());
+            }
         }
         let params = self.params(false)?;
         let result = if self.eat(&Tok::Arrow) {
