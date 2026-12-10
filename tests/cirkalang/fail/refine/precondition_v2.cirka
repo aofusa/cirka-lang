@@ -1,0 +1,21 @@
+-- syntax: v2
+-- A precondition (`requires`, FEAT-0305) that evaluates to `False` where
+-- the function is applied (no Z3 needed): a full call, a partial
+-- application, and the use of a function without parameters.
+module Main;
+
+fn clamp(lo : Int, hi : Int, x : Int) -> Int requires (lo <= hi) {
+  if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+
+total fn zero() -> Int { 0 }
+
+fn limit() -> Int requires (zero > 0) { 1 }
+
+fn main() -> IO () {
+  do {
+    printInt (clamp 5 1 3);
+    printInt (sum (map (clamp 9 0) [1, 2]));
+    printInt limit
+  }
+}

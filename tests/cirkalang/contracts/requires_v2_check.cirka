@@ -1,0 +1,22 @@
+-- syntax: v2
+-- With `--contracts=check`, a precondition that is not proved is checked
+-- before the application (FEAT-0305): a full call, a partial application,
+-- and a call whose last parameter is erased (a refinement of that
+-- parameter would be dropped with it, BUG-0075). Each fails alone: with
+-- 3 the first, with 60 the second, with 14 the third.
+module Main;
+
+fn clamp(lo : Int, hi : Int, x : Int) -> Int requires (lo <= hi) {
+  if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+
+fn pick(x : Int, erased n : Nat) -> Int requires (x > 0) { x }
+
+fn main() -> IO () {
+  do {
+    n <- readInt;
+    printInt (clamp 10 n 5);
+    printInt (sum (map (clamp n 50) [1, 60]));
+    printInt (pick (n % 7) Z)
+  }
+}

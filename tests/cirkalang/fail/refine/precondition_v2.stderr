@@ -1,0 +1,18 @@
+error[E0501]: the precondition of `Main.clamp` does not hold: `5 <= 1`
+  --> tests/cirkalang/fail/refine/precondition_v2.cirka:17:15
+   |
+17 |     printInt (clamp 5 1 3);
+   |               ^^^^^^^^^ in `Main.main`
+   = note: it evaluates to `False`
+error[E0501]: the precondition of `Main.clamp` does not hold: `9 <= 0`
+  --> tests/cirkalang/fail/refine/precondition_v2.cirka:18:24
+   |
+18 |     printInt (sum (map (clamp 9 0) [1, 2]));
+   |                        ^^^^^^^^^^^ in `Main.main`
+   = note: it evaluates to `False`
+error[E0501]: the precondition of `Main.limit` does not hold: `zero > 0`
+  --> tests/cirkalang/fail/refine/precondition_v2.cirka:19:14
+   |
+19 |     printInt limit
+   |              ^^^^^ in `Main.main`
+   = note: it evaluates to `False`

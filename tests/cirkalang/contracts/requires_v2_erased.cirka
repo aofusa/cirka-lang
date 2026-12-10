@@ -1,0 +1,13 @@
+-- syntax: v2
+-- With `--contracts=check`, a precondition that uses an erased variable
+-- of the caller cannot be checked at run time (E0501, FEAT-0305): `m`
+-- does not exist then.
+module Main;
+
+fn pick(erased n : Int, x : Int) -> Int requires (n > 0) { x }
+
+fn use(erased m : Int, a : Int) -> Int { pick m a }
+
+fn main() -> IO () {
+  printInt (use 1 2)
+}

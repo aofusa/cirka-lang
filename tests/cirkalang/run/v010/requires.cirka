@@ -1,0 +1,43 @@
+-- syntax: v2
+-- `requires (p)` is a precondition of the whole function (FEAT-0305,
+-- 12-cirkalang.md §9.1): each application that supplies the parameters
+-- `p` names proves it (here all by evaluation), and the proof costs
+-- nothing at run time.
+module Main;
+
+-- After the parameters it names: the partial application `clamp 0 10`
+-- proves it.
+fn clamp(lo : Int, hi : Int, x : Int) -> Int requires (lo <= hi) {
+  if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+
+-- The parameters in any order.
+fn above(lo : Int, x : Int) -> Int requires (x > lo) { x - lo }
+
+-- Without parameters: each use proves it.
+total fn cap() -> Int { 4 }
+
+fn limit() -> Int requires (cap > 0) { 100 - cap }
+
+-- A precondition on an earlier parameter leaves the last ones as they
+-- are: an erased one, a linear one.
+fn pick(x : Int, erased n : Nat) -> Int requires (x > 0) { x }
+
+fn keep(n : Int, lin s : String) -> String requires (n >= 0) { s }
+
+-- A function-typed result.
+fn adder(x : Int) -> Int -> Int requires (x > 0) { \y => x + y }
+
+fn main() -> IO () {
+  do {
+    printInt (clamp 0 10 42);
+    printInt (sum (map (clamp 0 10) [-5, 5, 50]));
+    printInt (above 1 5);
+    printInt limit;
+    printInt (pick 3 Z);
+    putStrLn (keep 2 "kept");
+    printInt (adder 2 3);
+    let add5 = adder 5;
+    printInt (add5 1)
+  }
+}

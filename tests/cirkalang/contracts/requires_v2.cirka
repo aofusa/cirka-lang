@@ -1,0 +1,55 @@
+-- syntax: v2
+-- Preconditions cost nothing (FEAT-0305): this program compiles to the
+-- MIR and the LLVM IR of requires_v2_none.cirka, which is this program
+-- without its `requires` (line for line), with `--contracts=off` and,
+-- once they are proved, with `verify`.
+module Main;
+
+fn clamp(lo : Int, hi : Int, x : Int) -> Int
+  requires (lo <= hi)
+{
+  if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+
+total fn cap() -> Int { 4 }
+
+-- Without parameters.
+fn limit() -> Int
+  requires (cap > 0)
+{
+  100 - cap
+}
+
+-- The last parameter erased, or linear.
+fn pick(x : Int, erased n : Nat) -> Int
+  requires (x > 0)
+{
+  x
+}
+
+fn keep(n : Int, lin s : String) -> String
+  requires (n >= 0)
+{
+  s
+}
+
+-- Recursion passes the proof, which the termination check skips.
+total fn count(xs : List Int, k : Int) -> Int
+  requires (k >= 0)
+{
+  match xs { Nil => k; _ :: rest => count rest (k + 1); }
+}
+
+fn main() -> IO () {
+  do {
+    n <- readInt;
+    printInt (clamp 0 10 n);
+    printInt (sum (map (clamp 0 10) [n, 20]));
+    printInt limit;
+    printInt (pick 3 Z);
+    putStrLn (keep 1 "kept");
+    printInt (count [n, 2] 0);
+    -- Proved by Z3 under the condition.
+    if (n >= 10) { printInt (clamp 10 n 5) } else { printInt 0 }
+  }
+}

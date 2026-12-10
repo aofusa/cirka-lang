@@ -660,6 +660,126 @@ fn cirkalang_contracts_modes() {
     assert!(err.contains("unknown contracts mode"), "{err}");
 }
 
+/// Preconditions cost nothing (FEAT-0305, 12-cirkalang.md §9.1): a v2
+/// program with `requires` compiles to the MIR and the LLVM IR (at -O0
+/// and -O2) of the same program without them, with `--contracts=off`
+/// and, once Z3 proves them, with `verify`: the proof is an erased
+/// argument, which leaves nothing behind.
+#[test]
+fn cirkalang_preconditions_cost_nothing() {
+    let root = repo_root().join("tests/cirkalang/contracts");
+    let out = |name: &str, mode: &str, level: u8| {
+        let mut flags = vec!["--syntax=v2"];
+        if !mode.is_empty() {
+            flags.push(mode);
+        }
+        let (core, _) = compile_cirka_with(
+            &root.join(format!("{name}.cirka")),
+            cirka_driver::pipeline::SourceTests::Strip,
+            &flags,
+        )
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut opts = cirka_driver::pipeline::Options::new("same");
+        opts.opt_level = level;
+        opts.build_dir =
+            cirka_testkit::work_dir("cirkalang-preconditions", &format!("{name}{mode}{level}"));
+        cirka_driver::pipeline::compile_core(core, "same", &opts, false)
+            .unwrap_or_else(|_| panic!("{name} does not compile"))
+    };
+    let mut modes = vec!["--contracts=off"];
+    if cirka_smt::Solver::from_env().is_some() {
+        modes.push("");
+    } else {
+        eprintln!("z3 not found (CIRKA_Z3): `verify` skipped");
+    }
+    let print = cirka_mir::print::print_module;
+    for mode in modes {
+        for level in [0, 2] {
+            let (with, without) = (
+                out("requires_v2", mode, level),
+                out("requires_v2_none", mode, level),
+            );
+            let (a, b) = (print(&with.mir), print(&without.mir));
+            assert!(
+                a == b,
+                "{mode} -O{level}: the preconditions left code behind {}",
+                first_difference(&b, &a)
+            );
+            assert!(
+                with.llvm == without.llvm,
+                "{mode} -O{level}: the LLVM IR differs {}",
+                first_difference(&without.llvm, &with.llvm)
+            );
+            if level == 2 {
+                let r = cirka_mir::interp::run(&with.mir, b"30\n", u64::MAX).unwrap();
+                assert_eq!(r.stdout, "10\n20\n96\n3\nkept\n2\n10\n");
+            }
+        }
+    }
+}
+
+/// With `--contracts=check`, a precondition that is not proved is
+/// checked before the application (FEAT-0305): a full call, a partial
+/// application, and a call whose last parameter is erased (where a
+/// refinement of that parameter would be dropped with it, BUG-0075).
+/// A precondition that uses an erased variable of the caller cannot be
+/// checked at run time: E0501 (before, an internal error of lowering).
+#[test]
+fn cirkalang_preconditions_checked_at_run_time() {
+    let root = repo_root().join("tests/cirkalang/contracts");
+    let flags = ["--syntax=v2", "--contracts=check"];
+    let (core, warnings) = compile_cirka_with(
+        &root.join("requires_v2_check.cirka"),
+        cirka_driver::pipeline::SourceTests::Strip,
+        &flags,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    for f in ["Main.clamp", "Main.pick"] {
+        assert!(
+            warnings.contains("warning[W0507]: checked at run time")
+                && warnings.contains(&format!("precondition of `{f}`")),
+            "{warnings}"
+        );
+    }
+    let mut opts = cirka_driver::pipeline::Options::new("checked");
+    opts.opt_level = 2;
+    opts.build_dir = cirka_testkit::work_dir("cirkalang-preconditions", "checked");
+    let mir = cirka_driver::pipeline::compile_core(core, "checked", &opts, false)
+        .unwrap_or_else(|_| panic!("does not compile"))
+        .mir;
+    let run = |input: &str| cirka_mir::interp::run(&mir, input.as_bytes(), u64::MAX).unwrap();
+    let ok = run("30\n");
+    assert_eq!((ok.exit_code, ok.stdout.as_str()), (0, "10\n80\n2\n"));
+    // Each input breaks one precondition.
+    for (input, broken) in [
+        ("3\n", "precondition of `Main.clamp`: 10 <= n"),
+        ("60\n", "precondition of `Main.clamp`: n <= 50"),
+        ("14\n", "precondition of `Main.pick`: (n % 7) > 0"),
+    ] {
+        let r = run(input);
+        assert_ne!(r.exit_code, 0, "{input}");
+        assert!(
+            r.stderr
+                .contains(&format!("contract violated in `Main.main`: {broken}")),
+            "{input}: {}",
+            r.stderr
+        );
+    }
+    let err = compile_cirka_with(
+        &root.join("requires_v2_erased.cirka"),
+        cirka_driver::pipeline::SourceTests::Strip,
+        &flags,
+    )
+    .unwrap_err();
+    assert!(
+        err.contains(
+            "error[E0501]: the precondition of `Main.pick` cannot be checked at run time: \
+             it uses the erased `m`"
+        ),
+        "{err}"
+    );
+}
+
 /// Checks removed by proofs (FEAT-0234): with the refinements proved or
 /// checked at run time, `A.index`, `divNZ` and `unreachable` compile to
 /// the operations without checks; with `--contracts=off`, to the checked
