@@ -34,3 +34,6 @@ pub fn parse_expr(file: FileId, src: &str) -> (Option<ast::Expr>, Vec<Diagnostic
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tests_v2;

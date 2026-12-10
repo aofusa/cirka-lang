@@ -1,4 +1,9 @@
 //! Lexical analysis (spec-v0.0.1.md §2).
+//!
+//! [`lex`] reads the legacy syntax and [`lex_v2`] the v2 syntax
+//! (12-cirkalang.md §9.1, FEAT-0304), which differs only in that it
+//! reserves more words ([`Kw::from_str_v2`]) and `===`, rejects tabs and
+//! `ω` (E1001), and has no block comments `{- -}` (`{-1}` is a block).
 
 use cirka_diagnostics::{Diagnostic, FileId, Span};
 
@@ -40,6 +45,9 @@ pub enum Tok {
     /// `ω`: the unrestricted multiplicity of a constructor field
     /// (spec-v0.0.2.md §5.6).
     Omega,
+    /// `===`: propositional equality (v2 only; the legacy syntax writes
+    /// `=`).
+    TripleEq,
     // Inserted by the layout algorithm.
     VLBrace,
     VSemi,
@@ -80,9 +88,48 @@ pub enum Kw {
     Ensures,
     Invariant,
     With,
+    // Reserved in the v2 syntax only (in the legacy syntax they are
+    // names, some of them contextual keywords).
+    Fn,
+    Match,
+    Erased,
+    Lin,
+    Many,
+    Implicit,
+    Refined,
+    Effect,
+    Extern,
+    Struct,
+    Union,
+    Enum,
+    Borrow,
+    BorrowIO,
 }
 
 impl Kw {
+    /// The words that the v2 syntax reserves in addition to the keywords
+    /// of both syntaxes.
+    pub fn from_str_v2(s: &str) -> Option<Kw> {
+        use Kw::*;
+        Some(match s {
+            "fn" => Fn,
+            "match" => Match,
+            "erased" => Erased,
+            "lin" => Lin,
+            "many" => Many,
+            "implicit" => Implicit,
+            "refined" => Refined,
+            "effect" => Effect,
+            "extern" => Extern,
+            "struct" => Struct,
+            "union" => Union,
+            "enum" => Enum,
+            "borrow" => Borrow,
+            "borrowIO" => BorrowIO,
+            _ => return None,
+        })
+    }
+
     fn from_str(s: &str) -> Option<Kw> {
         use Kw::*;
         Some(match s {
@@ -155,6 +202,20 @@ impl Kw {
             Ensures => "ensures",
             Invariant => "invariant",
             With => "with",
+            Fn => "fn",
+            Match => "match",
+            Erased => "erased",
+            Lin => "lin",
+            Many => "many",
+            Implicit => "implicit",
+            Refined => "refined",
+            Effect => "effect",
+            Extern => "extern",
+            Struct => "struct",
+            Union => "union",
+            Enum => "enum",
+            Borrow => "borrow",
+            BorrowIO => "borrowIO",
         }
     }
 }
@@ -198,6 +259,7 @@ impl Tok {
             Tok::Underscore => "`_`".into(),
             Tok::Question => "`?`".into(),
             Tok::Omega => "`ω`".into(),
+            Tok::TripleEq => "`===`".into(),
             Tok::VLBrace => "start of a block".into(),
             Tok::VSemi => "new line".into(),
             Tok::VRBrace => "end of a block".into(),
@@ -236,11 +298,26 @@ struct Lexer<'s> {
     last_col: (usize, u32),
     toks: Vec<Token>,
     errs: Vec<Diagnostic>,
+    /// Lexing the v2 syntax.
+    v2: bool,
 }
 
 /// Splits `src` into tokens (without layout tokens). Lexical errors are
 /// reported and the offending characters skipped.
 pub fn lex(file: FileId, src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
+    lex_with(file, src, false)
+}
+
+/// Splits a source in the v2 syntax into tokens (FEAT-0304). Each run of
+/// tabs and each `ω` (read as `many`) is an error E1001.
+pub fn lex_v2(file: FileId, src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
+    let (toks, mut errs) = lex_with(file, src, true);
+    // The tabs are reported before the other errors: keep the source order.
+    errs.sort_by_key(|d| d.primary_span().map_or(0, |s| s.start));
+    (toks, errs)
+}
+
+fn lex_with(file: FileId, src: &str, v2: bool) -> (Vec<Token>, Vec<Diagnostic>) {
     let mut l = Lexer {
         src,
         chars: src.char_indices().collect(),
@@ -251,7 +328,11 @@ pub fn lex(file: FileId, src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
         last_col: (0, 1),
         toks: Vec::new(),
         errs: Vec::new(),
+        v2,
     };
+    if v2 {
+        l.tabs();
+    }
     l.run();
     let end = src.len() as u32;
     l.toks.push(Token {
@@ -312,6 +393,30 @@ impl Lexer<'_> {
         );
     }
 
+    /// The v2 syntax has no tabs, also in comments and literals (where a
+    /// tab is invisible): one error per run of tabs. The lexer then reads
+    /// them as the legacy one does.
+    fn tabs(&mut self) {
+        let b = self.src.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] != b'\t' {
+                i += 1;
+                continue;
+            }
+            let s = i;
+            while i < b.len() && b[i] == b'\t' {
+                i += 1;
+            }
+            self.errs.push(
+                Diagnostic::error("tabs are not allowed in the v2 syntax")
+                    .with_code("E1001")
+                    .with_label(Span::new(self.file, s as u32, i as u32), "tab")
+                    .with_help("indent with spaces; in a literal, write `\\t`"),
+            );
+        }
+    }
+
     fn push(&mut self, tok: Tok, start: usize, line: u32, col: u32) {
         let end = self.pos();
         self.toks.push(Token {
@@ -345,8 +450,21 @@ impl Lexer<'_> {
                     continue;
                 }
             }
-            if c == '{' && self.peek(1) == Some('-') {
+            if c == '{' && self.peek(1) == Some('-') && !self.v2 {
                 self.block_comment(start);
+                continue;
+            }
+            if c == 'ω' && self.v2 {
+                // Read as `many` so that parsing goes on as if it were
+                // written.
+                self.bump();
+                self.errs.push(
+                    Diagnostic::error("`ω` is not part of the v2 syntax")
+                        .with_code("E1001")
+                        .with_label(Span::new(self.file, start as u32, self.pos() as u32), "`ω`")
+                        .with_help("write `many` for the unrestricted multiplicity"),
+                );
+                self.push(Tok::Kw(Kw::Many), start, line, col);
                 continue;
             }
             if c.is_ascii_digit() {
@@ -458,6 +576,7 @@ impl Lexer<'_> {
                     "<-" => Tok::LArrow,
                     "@" => Tok::At,
                     "?" => Tok::Question,
+                    "===" if self.v2 => Tok::TripleEq,
                     _ => Tok::Op(Vec::new(), op.to_string()),
                 };
                 self.push(t, start, line, col);
@@ -639,6 +758,12 @@ impl Lexer<'_> {
             }
             if path.is_empty()
                 && let Some(k) = Kw::from_str(&part)
+            {
+                return Tok::Kw(k);
+            }
+            if self.v2
+                && path.is_empty()
+                && let Some(k) = Kw::from_str_v2(&part)
             {
                 return Tok::Kw(k);
             }
