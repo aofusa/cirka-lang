@@ -56,6 +56,8 @@ struct Mods {
     trusted: Option<Span>,
     /// The last modifier that applies only to a function.
     fn_only: Option<(Kw, Span)>,
+    /// The first modifier.
+    first: Option<(Kw, Span)>,
 }
 
 /// What a block of declarations contains: it decides which declarations
@@ -1028,6 +1030,20 @@ impl Parser {
     fn decl_inner(&mut self, ctx: Ctx) -> R<Vec<Decl>> {
         let start = self.span();
         let mods = self.modifiers();
+        if let (Some((m, sp)), Tok::Kw(k @ (Kw::Import | Kw::Module))) = (mods.first, self.peek()) {
+            let help = if *k == Kw::Import {
+                "write `import M;`: the names it imports are never visible outside the module"
+            } else {
+                "write `module M;`"
+            };
+            self.errs.push(
+                Diagnostic::error(format!("`{}` takes no modifiers", k.name()))
+                    .with_code("E1005")
+                    .with_label(sp, format!("remove `{}`", m.name()))
+                    .with_help(help),
+            );
+            return Err(());
+        }
         if let Some((k, sp)) = mods.fn_only
             && !self.at_kw(Kw::Fn)
         {
@@ -1079,6 +1095,30 @@ impl Parser {
             }
             Tok::Kw(Kw::Effect) => DeclKind::Effect(self.effect_decl()?),
             Tok::Kw(Kw::Extern) => DeclKind::Extern(self.extern_block()?),
+            // The C types of extern blocks, written as data types of other
+            // languages.
+            Tok::Kw(k @ (Kw::Struct | Kw::Enum | Kw::Union)) => {
+                let n = match self.peek_at(1) {
+                    Tok::UIdent(p, n) if p.is_empty() => n.clone(),
+                    _ => "T".to_string(),
+                };
+                let example = match k {
+                    Kw::Struct => format!("data {n} {{ Mk{n} A B; }}"),
+                    Kw::Enum => format!("data {n} {{ A; B; }}"),
+                    _ => format!("data {n} {{ A Int; B Bool; }}"),
+                };
+                let sp = self.span();
+                self.errs.push(
+                    Diagnostic::error(format!(
+                        "`{}` declares a C type, only in an `extern` block",
+                        k.name()
+                    ))
+                    .with_code("E1002")
+                    .with_label(sp, "not a declaration of the program")
+                    .with_help(format!("declare a data type with `data`: `{example}`")),
+                );
+                return Err(());
+            }
             Tok::Kw(Kw::Mutual) => {
                 let sp = self.bump().span;
                 self.error(
@@ -1161,6 +1201,7 @@ impl Parser {
                 _ => return m,
             };
             self.bump();
+            m.first.get_or_insert((k, sp));
             let twice = match k {
                 Kw::Private => std::mem::replace(&mut m.private, true),
                 Kw::Trusted => m.trusted.replace(sp).is_some(),
@@ -1242,28 +1283,26 @@ impl Parser {
     /// A defined name: `x` or `(op)`.
     fn def_name(&mut self) -> R<(String, Span)> {
         let sp = self.span();
-        match self.peek().clone() {
-            Tok::LIdent(p, n) if p.is_empty() => {
+        match (self.peek().clone(), self.peek_at(1).clone()) {
+            (Tok::LIdent(p, n), _) if p.is_empty() => {
                 self.bump();
                 Ok((n, sp))
             }
-            Tok::LParen => {
+            (Tok::LParen, Tok::Op(p, n)) if p.is_empty() => {
                 self.bump();
-                let n = match self.peek().clone() {
-                    Tok::Op(p, n) if p.is_empty() => {
-                        self.bump();
-                        n
-                    }
-                    _ => {
-                        self.error_here("an operator");
-                        return Err(());
-                    }
-                };
+                self.bump();
                 self.expect(&Tok::RParen, "`)`")?;
                 Ok((n, self.from(sp)))
             }
             _ => {
-                self.error_here("the name of the function");
+                // `fn (x : A) -> B { … }` has no name.
+                let mut d = self.expected("a function name");
+                if self.at(&Tok::LParen) {
+                    d = d.with_help(
+                        "declare a function as `fn name(x : A) -> R { … }`; a function without a name is a lambda: `\\(x : A) => e`",
+                    );
+                }
+                self.errs.push(d);
                 Err(())
             }
         }
@@ -1353,12 +1392,28 @@ impl Parser {
         }
         loop {
             out.push(self.bracket_item()?);
-            if !self.eat(&Tok::Comma) {
+            let comma = self.span();
+            if !self.eat(&Tok::Comma) || self.trailing_comma(comma, &Tok::RBracket) {
                 break;
             }
         }
         self.expect(&Tok::RBracket, "`]` or `,`")?;
         Ok(out)
+    }
+
+    /// After the `,` at `comma`, the end of the list (`close`): the `,` is
+    /// reported and the list read on.
+    fn trailing_comma(&mut self, comma: Span, close: &Tok) -> bool {
+        if !self.at(close) {
+            return false;
+        }
+        let found = self.peek().describe();
+        self.errs.push(
+            Diagnostic::error(format!("expected a parameter after `,`, found {found}"))
+                .with_code("E1002")
+                .with_label(comma, "remove the trailing `,`"),
+        );
+        true
     }
 
     fn bracket_item(&mut self) -> R<BItem> {
@@ -1407,9 +1462,17 @@ impl Parser {
         }
         loop {
             out.push(self.param(extern_)?);
-            if !self.eat(&Tok::Comma) {
+            let comma = self.span();
+            if !self.eat(&Tok::Comma) || self.trailing_comma(comma, &Tok::RParen) {
                 break;
             }
+        }
+        if self.at(&Tok::Equals) {
+            let d = self
+                .expected("`)` or `,`")
+                .with_help("propositional equality is `===`; `=` only defines and binds");
+            self.errs.push(d);
+            return Err(());
         }
         self.expect(&Tok::RParen, "`)` or `,`")?;
         Ok(out)
@@ -1546,6 +1609,36 @@ impl Parser {
         }
     }
 
+    /// At `=` after the result type of a function: the `=` is part of the
+    /// type (`-> n = n { … }`, meant as `===`) rather than the start of a
+    /// body (`-> R = e;`): it is followed by an operand without the
+    /// keywords of expressions, then by the block.
+    fn equality_before_block(&self) -> bool {
+        let mut k = 1;
+        let mut parens = 0u32;
+        loop {
+            match self.peek_at(k) {
+                Tok::LBrace if parens == 0 => return k > 1,
+                Tok::Semi | Tok::RBrace | Tok::Eof | Tok::Backslash => return false,
+                Tok::Kw(
+                    Kw::Requires
+                    | Kw::Ensures
+                    | Kw::Decreasing
+                    | Kw::Refined
+                    | Kw::Erased
+                    | Kw::Lin
+                    | Kw::Many
+                    | Kw::Implicit,
+                ) => {}
+                Tok::Kw(_) => return false,
+                Tok::LParen | Tok::LBracket => parens += 1,
+                Tok::RParen | Tok::RBracket => parens = parens.saturating_sub(1),
+                _ => {}
+            }
+            k += 1;
+        }
+    }
+
     /// A function: its signature and, with a body, its clause.
     fn fn_decl(&mut self, ctx: Ctx, start: Span, mods: Mods) -> R<Vec<Decl>> {
         let h = self.fn_header()?;
@@ -1559,7 +1652,11 @@ impl Parser {
             _ => {
                 let mut d = self.expected("`{` or `;`");
                 if self.at(&Tok::Equals) {
-                    d = d.with_help("the body of a function is a block: `fn f(x : A) -> R { … }`");
+                    d = d.with_help(if self.equality_before_block() {
+                        "propositional equality is `===`; `=` only defines and binds"
+                    } else {
+                        "the body of a function is a block: `fn f(x : A) -> R { … }`"
+                    });
                 }
                 self.errs.push(d);
                 return Err(());
@@ -1922,7 +2019,8 @@ impl Parser {
                 names: vec![(n, sp)],
                 ty,
             });
-            if !self.eat(&Tok::Comma) {
+            let comma = self.span();
+            if !self.eat(&Tok::Comma) || self.trailing_comma(comma, &Tok::RParen) {
                 break;
             }
         }
@@ -2224,7 +2322,17 @@ impl Parser {
                 }
             }
         }
-        let head = self.opseq()?;
+        let mut head = self.opseq()?;
+        // `impl Show a => Show (List a)` of the legacy syntax: reported,
+        // and the instance read on.
+        if self.at(&Tok::FatArrow) {
+            let d = self.expected("`{`").with_help(
+                "the constraints of an `impl` are written in brackets: `impl[implicit a : Type, Show a] Show (List a) { … }`",
+            );
+            self.errs.push(d);
+            self.bump();
+            head = self.opseq()?;
+        }
         let items = self.decl_items(Ctx::Impl)?;
         check_impl_items(
             &mut self.errs,
@@ -2721,6 +2829,17 @@ impl Parser {
                 kind: ExprKind::Equal(Box::new(lhs), Box::new(rhs)),
                 span: self.from(start),
             };
+            // `a === b === c`: reported, and the rest read.
+            while self.at(&Tok::TripleEq) {
+                let sp = self.bump().span;
+                self.errs.push(
+                    Diagnostic::error("`===` does not chain")
+                        .with_code("E1002")
+                        .with_label(sp, "a second `===`")
+                        .with_help("`a === b` is a type: state each equality on its own"),
+                );
+                self.opseq()?;
+            }
         }
         if self.eat(&Tok::Arrow) {
             // `refined(x : A | p) -> B` binds `x` in `B` too
@@ -2886,6 +3005,16 @@ impl Parser {
             }
             self.bump();
             let c = self.expr()?;
+            if let ExprKind::Equal(..) = c.kind {
+                self.errs.push(
+                    Diagnostic::error("the condition of `if` is a propositional equality")
+                        .with_code("E1002")
+                        .with_label(c.span, "a type, not a `Bool`")
+                        .with_help(
+                            "`===` is propositional equality (a type); compare values with `==`",
+                        ),
+                );
+            }
             self.expect(&Tok::RParen, "`)`")?;
             let t = self.block_expr()?;
             arms.push((start, c, t));
@@ -3068,6 +3197,16 @@ impl Parser {
     fn let_bind(&mut self) -> R<LetBind> {
         self.legacy_mult()?;
         let mult = self.mult_word();
+        // `let mut x = e` of other languages (`mut` alone is a name).
+        if self.at_word("mut") && matches!(self.peek_at(1), Tok::LIdent(..) | Tok::Underscore) {
+            let sp = self.bump().span;
+            self.errs.push(
+                Diagnostic::error("bindings are immutable in the v2 syntax")
+                    .with_code("E1002")
+                    .with_label(sp, "there is no `let mut`")
+                    .with_help("write `let x = e;`, and bind a new name for a new value"),
+            );
+        }
         let name_span = self.span();
         let name = match self.peek().clone() {
             Tok::LIdent(p, n) if p.is_empty() => {

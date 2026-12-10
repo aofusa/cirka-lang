@@ -1,0 +1,24 @@
+error[E1002]: the condition of `if` is a propositional equality
+ --> equality.cirka:3:28
+  |
+3 | fn f(x : Int) -> Int { if (x === 1) { 1 } else { 2 } }
+  |                            ^^^^^^^ a type, not a `Bool`
+  = help: `===` is propositional equality (a type); compare values with `==`
+error[E1002]: expected `{` or `;`, found `=`
+ --> equality.cirka:5:20
+  |
+5 | fn g(n : Nat) -> n = n { Refl }
+  |                    ^ expected `{` or `;`
+  = help: propositional equality is `===`; `=` only defines and binds
+error[E1002]: `===` does not chain
+ --> equality.cirka:7:51
+  |
+7 | fn h(a : Int, b : Int, c : Int) -> Type { a === b === c }
+  |                                                   ^^^ a second `===`
+  = help: `a === b` is a type: state each equality on its own
+error[E1002]: expected `)` or `,`, found `=`
+ --> equality.cirka:9:21
+  |
+9 | fn k(n : Nat, p : n = n) -> Int { 1 }
+  |                     ^ expected `)` or `,`
+  = help: propositional equality is `===`; `=` only defines and binds

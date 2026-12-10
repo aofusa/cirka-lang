@@ -616,6 +616,110 @@ fn v2_asks_indexed_data_types_for_constructor_types() {
 }
 
 #[test]
+fn v2_hints_at_the_forms_of_other_languages() {
+    // `===` where a value is compared.
+    let errs = v2_errors("fn f(x : Int) -> Int { if (x === 1) { 1 } else { 2 } }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(
+        errs[0].help,
+        ["`===` is propositional equality (a type); compare values with `==`"]
+    );
+    has_error(
+        "fn f(a : Int, b : Int, c : Int) -> Type { a === b === c }",
+        "E1002",
+        "`===` does not chain",
+    );
+    assert_eq!(
+        v2_errors("fn f(a : Int, b : Int, c : Int) -> Type { a === b === c }").len(),
+        1
+    );
+    // `=` for `===` in types.
+    for src in [
+        "fn f(n : Nat) -> n = n { Refl }",
+        "fn f(n : Nat, p : n = n) -> Int { 1 }",
+    ] {
+        has_error(src, "E1002", "propositional equality is `===`");
+    }
+    // A function without a name.
+    let errs = v2_errors("fn (x : Int) -> Int { x }\nfn g() -> Int { 1 }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].message, "expected a function name, found `(`");
+    assert!(
+        errs[0].help[0].contains("\\(x : A) => e"),
+        "{:?}",
+        errs[0].help
+    );
+    assert!(v2_errors("fn (+)(x : Int, y : Int) -> Int { x }").is_empty());
+    // `let mut`: reported, and the binding read on.
+    let (m, errs) = parse_v2(FileId(0), "fn f() -> Int { let mut x = 1; x }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].message, "bindings are immutable in the v2 syntax");
+    assert!(
+        print::print_module(&m).contains("(let ((x = 1)) x)"),
+        "{}",
+        print::print_module(&m)
+    );
+    assert!(v2_errors("fn f(mut : Int) -> Int { let y = mut; y }").is_empty());
+    // Modifiers of imports.
+    let (m, errs) = parse_v2(FileId(0), "private import Foo;\nfn f() -> Int { 1 }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].code.as_deref(), Some("E1005"));
+    assert_eq!(errs[0].message, "`import` takes no modifiers");
+    let out = print::print_module(&m);
+    assert!(
+        out.contains("(import Foo") && out.contains("(def f () 1)"),
+        "{out}"
+    );
+    has_error("total module M;", "E1005", "`module` takes no modifiers");
+    // The constraints of an instance in the legacy syntax.
+    let src = "impl Show a => Show (List a) { fn show(xs) { showList xs } }";
+    let (m, errs) = parse_v2(FileId(0), src);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert!(
+        errs[0].help[0].contains("impl[implicit a : Type, Show a] Show (List a) { … }"),
+        "{:?}",
+        errs[0].help
+    );
+    assert!(
+        print::print_module(&m).contains("Show (List a)"),
+        "{}",
+        print::print_module(&m)
+    );
+    // The types of extern blocks at the top level.
+    for (src, kw) in [
+        ("struct P { x : Int; }", "struct"),
+        ("enum Color { Red; }", "enum"),
+        ("union U { i : Int; }", "union"),
+    ] {
+        let (m, errs) = parse_v2(FileId(0), &format!("{src}\nfn f() -> Int {{ 1 }}"));
+        assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+        assert_eq!(
+            errs[0].message,
+            format!("`{kw}` declares a C type, only in an `extern` block")
+        );
+        assert!(errs[0].help[0].contains("`data "), "{:?}", errs[0].help);
+        assert!(print::print_module(&m).contains("(def f () 1)"));
+    }
+    // Trailing commas: reported at the comma, and the list read on.
+    for src in [
+        "fn f(x : Int,) -> Int { x }",
+        "fn f[implicit a : Type,](x : a) -> a { x }",
+        "data T(a : Type,) { C a; }",
+    ] {
+        let (m, errs) = parse_v2(FileId(0), src);
+        assert_eq!(errs.len(), 1, "{src}: {:?}", messages(&errs));
+        let comma = src.find(",)").or(src.find(",]")).unwrap() as u32;
+        assert_eq!(
+            errs[0].primary_span().map(|s| s.start),
+            Some(comma),
+            "{src}"
+        );
+        assert_eq!(errs[0].labels[0].message, "remove the trailing `,`");
+        assert!(!m.decls.is_empty(), "{src}");
+    }
+}
+
+#[test]
 fn v2_errors_have_positions_and_recover() {
     // Every error has a position.
     let src = "fn f(x : Int) -> Int { x + }\nfn g() -> Int { 1 }\ndata T = A\nfn h() -> Int { if (c) { 1 } }\nfn k() -> Int { 2 }\n";
@@ -958,7 +1062,7 @@ fn parse_with_selects_the_syntax() {
 /// Valid v2 programs that use most of the syntax.
 const SAMPLES: [&str; 3] = [
     "module M;\nimport A.B as C (x, (+));\ninfixr 5 ++;\ndata T(a : Type) deriving (Eq) { A a; private B; }\ndata V -> (erased n : Nat) -> Type { N : V 0; C : (x : Int) -> V (S n) invariant (x > 0); }\ntrait Ord[Eq a](a : Type) { fn cmp(a, a) -> Int; fn le(x : a, y : a) -> Bool { cmp x y <= 0 } }\nimpl[implicit a : Type, Show a] Show (List a) { fn show(xs) { showList xs } }\n",
-    "total private fn f[implicit a : Type, erased n : Nat](lin x : V n, refined(y : Int | y > 0)) -> refined(r : Int | r === y) requires (y < 9) ensures (\\r => r > 0) decreasing (y) {\n  let z = match x { N => 1; C k => -k * 2; };\n  if (z > 0) { borrow x as b { g b z } } else if (z === 0) { (z, [1, 2], (+ 1), (`div` 2)) } else { rewrite p { Refl } }\n}\nfn main() -> IO () { do { a <- f 1?; Just b <- g a | Nothing => pure (); let c = \\u, (lin v : Int) => (u : Int); borrowIO a as r { h r }; pure () } }\n",
+    "total private fn f[implicit a : Type, erased n : Nat](lin x : V n, refined(y : Int | y > 0)) -> refined(r : Int | r === y) requires (y < 9) ensures (\\r => r > 0) decreasing (y) {\n  let z = match x { N => 1; C k => -k * 2; };\n  if (z > 0) { borrow x as b { g b z } } else if (z == 0) { (z, [1, 2], (+ 1), (`div` 2)) } else { rewrite p { Refl } }\n}\nfn main() -> IO () { do { a <- f 1?; Just b <- g a | Nothing => pure (); let c = \\u, (lin v : Int) => (u : Int); borrowIO a as r { h r }; pure () } }\n",
     "effect E(s : Type) { fn get() -> s; fn put(s) -> (); }\nextern \"C\" link \"m\" { fn sin(CDouble) -> CDouble = \"sin\"; fn printf(Ptr CChar, ...) -> IO CInt; type F; const K : CInt = -1; enum M : CInt { A = 0; } packed struct P { x : CInt; } union U { y : CInt; } }\ntests { test \"a\"(fs : Cap FileSystem) { pure () } fn h() -> Int { with f 1 { _ => 2 } } }\nprim Int : Type;\n",
 ];
 

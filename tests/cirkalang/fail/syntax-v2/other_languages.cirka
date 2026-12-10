@@ -1,0 +1,24 @@
+-- Forms of other languages: each is reported with the form of the v2
+-- syntax, and the file is read on.
+private import Data.List;
+
+fn (x : Int) -> Int { x }
+
+fn f() -> Int {
+  let mut x = 1;
+  x
+}
+
+impl Show a => Show (List a) {
+  fn show(xs) { showList xs }
+}
+
+struct Point { x : Int; y : Int; }
+
+enum Color { Red; Green; }
+
+union U { i : Int; }
+
+fn g(x : Int, y : Int,) -> Int { x }
+
+data T(a : Type,) { C a; }
