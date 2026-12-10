@@ -1568,3 +1568,40 @@ fn types_of_functions_do_not_compute_with_definitions() {
     );
     assert!(e.diags.is_empty(), "{:?}", codes(&e));
 }
+
+/// Unification unfolds the higher of two definitions first (`Ev::unify`):
+/// with `double n = twice n`, `double ?n =? twice n` unfolds `double` and
+/// solves `?n := n`, wherever `twice` is declared. Unfolding both sides
+/// compared two matches stuck on `?n` and `n`, so the implicit argument
+/// was inferred only while `twice` had no definition yet: when bodies were
+/// elaborated in the order of the source, with `twice` declared after
+/// `useIt` (FEAT-0305).
+#[test]
+fn unification_unfolds_the_higher_definition_first() {
+    const TWICE: &str = "twice : Nat -> Nat\ntwice Z = Z\ntwice (S k) = S (S (twice k))\n";
+    for twice_first in [false, true] {
+        let p = ok(&format!(
+            "module Main\n\
+             data Vect : (0 n : Nat) -> (a : Type) -> Type where\n  \
+               VNil : Vect Z a\n  \
+               VCons : a -> Vect n a -> Vect (S n) a\n\
+             {}\
+             double : Nat -> Nat\n\
+             double n = twice n\n\
+             evenLen : Vect (double n) Int -> Int\n\
+             evenLen _ = 1\n\
+             useIt : Vect n Int -> Int\n\
+             useIt xs = evenLen (dup xs)\n\
+             {}\
+             dup : Vect n a -> Vect (twice n) a\n\
+             dup VNil = VNil\n\
+             dup (VCons x xs) = VCons x (VCons x (dup xs))\n",
+            if twice_first { TWICE } else { "" },
+            if twice_first { "" } else { TWICE },
+        ));
+        let g = |name: &str| tt::GName(p.names.iter().position(|n| n == name).expect(name) as u32);
+        // `twice` names only itself and constructors; `double` names it.
+        assert_eq!(p.height(g("Main.twice")), 1);
+        assert_eq!(p.height(g("Main.double")), 2);
+    }
+}

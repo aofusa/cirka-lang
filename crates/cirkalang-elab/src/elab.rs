@@ -307,6 +307,7 @@ impl<'r> Elab<'r> {
             erased_uses: Vec::new(),
             proofs_trusted: false,
             unused: HashSet::new(),
+            heights: vec![0; rp.globals.len()],
         };
         let f = |n: &str| rp.find("Prelude", n);
         prog.builtins = Builtins {
@@ -5784,11 +5785,28 @@ impl<'r> Elab<'r> {
             body
         };
         let after = self.error_count();
-        self.prog.globals[d.name.0 as usize] = Global::Def {
-            ty,
-            body: if after == before { Some(body) } else { None },
-        };
+        self.define(d.name, ty, (after == before).then_some(body));
         self.prog.order.push(d.name);
+    }
+
+    /// Sets the definition of `g` to `body` (`None`: opaque, after an
+    /// error), of type `ty`, with its height (`Program::heights`): one more
+    /// than the greatest height of the definitions that `body` names, of
+    /// those defined now.
+    pub(super) fn define(&mut self, g: GName, ty: Term, body: Option<Term>) {
+        let mut height = 0;
+        if let Some(b) = &body {
+            for_each_global(b, &mut |x| {
+                if x != g {
+                    height = height.max(self.prog.height(x));
+                }
+            });
+            height += 1;
+        }
+        if let Some(h) = self.prog.heights.get_mut(g.0 as usize) {
+            *h = height;
+        }
+        self.prog.globals[g.0 as usize] = Global::Def { ty, body };
     }
 }
 
@@ -6404,31 +6422,33 @@ fn nat_pat(b: &Builtins, q: &mut rast::Pat) {
     }
 }
 
-/// Calls `f` with each global that `t` names.
+/// Calls `f` with each global that `t` names, from left to right (with an
+/// explicit stack: bodies can be deep).
 fn for_each_global(t: &Term, f: &mut dyn FnMut(GName)) {
-    match t {
-        Term::Global(g) => f(*g),
-        Term::Pi(_, _, _, a, b) | Term::Lam(_, _, _, a, b) | Term::App(a, b, _) => {
-            for_each_global(a, f);
-            for_each_global(b, f);
-        }
-        Term::Let(_, _, a, v, b) => {
-            for_each_global(a, f);
-            for_each_global(v, f);
-            for_each_global(b, f);
-        }
-        Term::Case(c) => {
-            for_each_global(&c.scrut, f);
-            for a in &c.alts {
-                match a {
-                    Alt::Con { body, .. } | Alt::Lit { body, .. } => for_each_global(body, f),
+    let mut todo = vec![t];
+    while let Some(t) = todo.pop() {
+        match t {
+            Term::Global(g) => f(*g),
+            Term::Pi(_, _, _, a, b) | Term::Lam(_, _, _, a, b) | Term::App(a, b, _) => {
+                todo.push(b);
+                todo.push(a);
+            }
+            Term::Let(_, _, a, v, b) => {
+                todo.push(b);
+                todo.push(v);
+                todo.push(a);
+            }
+            Term::Case(c) => {
+                todo.extend(&c.default);
+                for a in c.alts.iter().rev() {
+                    match a {
+                        Alt::Con { body, .. } | Alt::Lit { body, .. } => todo.push(body),
+                    }
                 }
+                todo.push(&c.scrut);
             }
-            if let Some(d) = &c.default {
-                for_each_global(d, f);
-            }
+            _ => {}
         }
-        _ => {}
     }
 }
 

@@ -1,0 +1,59 @@
+module Main
+
+-- Unification unfolds the higher of two definitions first (FEAT-0305, the
+-- review of the forward references): bodies are elaborated after the
+-- definitions they use, wherever they are declared, so `twice` and `g`
+-- below are defined when `useIt` and `b` are elaborated. Unfolding both
+-- sides at once, `double ?n =? twice n` compared two matches stuck on `?n`
+-- and `n` and the implicit argument of `evenLen` was not inferred (E1200).
+-- Before v0.1.0, these programs passed only because `twice` and `g` were
+-- declared after their users (and failed with them declared first).
+
+data Vect : (0 n : Nat) -> (a : Type) -> Type where
+  VNil : Vect Z a
+  VCons : a -> Vect n a -> Vect (S n) a
+
+double : Nat -> Nat
+double n = twice n
+
+-- Takes a vector whose length is `double n`.
+evenLen : Vect (double n) Int -> Int
+evenLen _ = 1
+
+-- `dup xs : Vect (twice n) Int`: `double ?n =? twice n` unfolds `double`
+-- (whose height is greater) and solves `?n := n`.
+useIt : Vect n Int -> Int
+useIt xs = evenLen (dup xs)
+
+twice : Nat -> Nat
+twice Z = Z
+twice (S k) = S (S (twice k))
+
+dup : Vect n a -> Vect (twice n) a
+dup VNil = VNil
+dup (VCons x xs) = VCons x (VCons x (dup xs))
+
+data P : Nat -> Type where
+  MkP : (n : Nat) -> P n
+
+f : Nat -> Nat
+f x = g x
+
+use : (n : Nat) -> P (f n) -> Int
+use n p = 7
+
+-- An explicit `_`: `f ?x =? g n` unfolds `f` and solves `?x := n`.
+b : Nat -> Int
+b n = use _ (mkP n)
+
+g : Nat -> Nat
+g Z = Z
+g (S k) = k
+
+mkP : (n : Nat) -> P (g n)
+mkP n = MkP (g n)
+
+main : IO ()
+main = do
+  printInt (useIt (VCons 1 (VCons 2 VNil)))
+  printInt (b (S Z))

@@ -1,0 +1,58 @@
+-- syntax: v2
+-- Unification unfolds the higher of two definitions first (FEAT-0305, the
+-- review of the forward references; `unfold_order.cirka` in the legacy
+-- syntax): `dup`'s body is elaborated after `twice`, declared later, so
+-- `double ?n =? twice n` unfolds `double` alone and solves `?n := n`.
+module Main;
+
+data Vect(a : Type) -> (erased n : Nat) -> Type {
+  VNil : Vect a Z;
+  VCons : [implicit n : Nat] -> a -> Vect a n -> Vect a (S n);
+}
+
+fn double(n : Nat) -> Nat { twice n }
+
+fn evenLen[implicit n : Nat](xs : Vect Int (double n)) -> Int { 1 }
+
+fn useIt[implicit n : Nat](xs : Vect Int n) -> Int { evenLen (dup xs) }
+
+total fn twice(n : Nat) -> Nat {
+  match n {
+    Z => Z;
+    S k => S (S (twice k));
+  }
+}
+
+fn dup[implicit a : Type, implicit n : Nat](xs : Vect a n) -> Vect a (twice n) {
+  match xs {
+    VNil => VNil;
+    VCons x rest => VCons x (VCons x (dup rest));
+  }
+}
+
+data P -> (n : Nat) -> Type {
+  MkP : (n : Nat) -> P n;
+}
+
+fn f(x : Nat) -> Nat { g x }
+
+fn use(n : Nat, p : P (f n)) -> Int { 7 }
+
+-- An explicit `_`: `f ?x =? g n` unfolds `f` and solves `?x := n`.
+fn b(n : Nat) -> Int { use _ (mkP n) }
+
+fn g(n : Nat) -> Nat {
+  match n {
+    Z => Z;
+    S k => k;
+  }
+}
+
+fn mkP(n : Nat) -> P (g n) { MkP (g n) }
+
+fn main() -> IO () {
+  do {
+    printInt (useIt (VCons 1 (VCons 2 VNil)));
+    printInt (b (S Z));
+  }
+}

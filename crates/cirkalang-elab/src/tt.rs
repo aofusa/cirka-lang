@@ -753,6 +753,12 @@ pub struct Program {
     /// (definitions, data types, functions, implementations and their
     /// methods, FEAT-0255): not lowered.
     pub unused: HashSet<GName>,
+    /// The height of each definition with a body, indexed like `globals`:
+    /// one more than the greatest height of the definitions that its body
+    /// names (those defined before it), 0 for the other globals. Of two
+    /// definitions that do not match, unification unfolds the higher one
+    /// first (`Ev::unify`).
+    pub heights: Vec<u32>,
 }
 
 /// A place where a value must satisfy a refinement.
@@ -929,6 +935,11 @@ impl Program {
             Global::Prim { prim, .. } => Some(*prim),
             _ => None,
         }
+    }
+
+    /// The height of `g` (`heights`).
+    pub fn height(&self, g: GName) -> u32 {
+        self.heights.get(g.0 as usize).copied().unwrap_or(0)
     }
 }
 

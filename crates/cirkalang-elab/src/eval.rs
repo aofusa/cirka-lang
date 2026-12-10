@@ -628,9 +628,18 @@ impl<'a> Ev<'a> {
         match self.unify_shallow(lvl, &a, &b) {
             Ok(()) => Ok(()),
             Err(e) => {
-                // Unfold definitions and try again.
-                let ua = self.unfold(&a);
-                let ub = self.unfold(&b);
+                // Unfold definitions and try again: of two definitions, the
+                // higher one alone (lazy delta reduction, as in Lean and
+                // Coq). With `double n = twice n`, `double ?n =? twice n`
+                // becomes `twice ?n =? twice n`, which solves `?n := n`;
+                // unfolding both would compare two matches stuck on `?n`
+                // and `n` (FEAT-0305: whether `twice` was defined then
+                // depended on the order of the declarations).
+                let (ua, ub) = match (self.height(&a), self.height(&b)) {
+                    (Some(x), Some(y)) if x > y => (self.unfold(&a), None),
+                    (Some(x), Some(y)) if x < y => (None, self.unfold(&b)),
+                    _ => (self.unfold(&a), self.unfold(&b)),
+                };
                 match (ua, ub) {
                     (None, None) => Err(e),
                     (Some(x), None) => self.unify(lvl, &x, &b),
@@ -638,6 +647,18 @@ impl<'a> Ev<'a> {
                     (Some(x), Some(y)) => self.unify(lvl, &x, &y),
                 }
             }
+        }
+    }
+
+    /// The height of the definition at the head of `v`, when it has a body
+    /// (`Program::heights`).
+    fn height(&self, v: &Val) -> Option<u32> {
+        match v {
+            Val::Neutral(Head::Global(g), _) => match self.prog.get(*g) {
+                Global::Def { body: Some(_), .. } => Some(self.prog.height(*g)),
+                _ => None,
+            },
+            _ => None,
         }
     }
 

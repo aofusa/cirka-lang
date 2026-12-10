@@ -1237,10 +1237,7 @@ impl<'r> Elab<'r> {
                     Rc::new(ty),
                 );
             }
-            self.prog.globals[sel.0 as usize] = Global::Def {
-                ty: ty.clone(),
-                body: Some(body),
-            };
+            self.define(*sel, ty.clone(), Some(body));
             self.prog.order.push(*sel);
             if j >= nsup
                 && let Some((dm, _)) = &t.methods[j - nsup].default
@@ -1326,10 +1323,7 @@ impl<'r> Elab<'r> {
             } else {
                 body
             };
-            self.prog.globals[dm.0 as usize] = Global::Def {
-                ty,
-                body: ok.then_some(body),
-            };
+            self.define(*dm, ty, ok.then_some(body));
             self.prog.order.push(*dm);
         }
     }
@@ -1730,10 +1724,7 @@ impl<'r> Elab<'r> {
                 body
             };
             let ok = self.error_count() == m_before;
-            self.prog.globals[m.def.0 as usize] = Global::Def {
-                ty,
-                body: ok.then_some(body),
-            };
+            self.define(m.def, ty, ok.then_some(body));
             self.prog.order.push(m.def);
         }
         // The dictionary: supertraits, then methods.
@@ -1773,10 +1764,7 @@ impl<'r> Elab<'r> {
         }
         let ok = self.error_count() == before;
         let body = wrap_lams(binders, body);
-        self.prog.globals[i.name.0 as usize] = Global::Def {
-            ty: dty,
-            body: ok.then_some(body),
-        };
+        self.define(i.name, dty, ok.then_some(body));
         self.prog.order.push(i.name);
     }
 }
