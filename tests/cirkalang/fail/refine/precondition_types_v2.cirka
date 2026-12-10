@@ -1,0 +1,21 @@
+-- syntax: v2
+-- Functions with different preconditions have different types
+-- (FEAT-0305): `strong`, whose body may assume `lo < hi`, is not taken
+-- where `weak` is wanted (its precondition would not be proved where the
+-- value is applied), in the branches of an `if` and in a list.
+module Main;
+
+fn weak(lo : Int, hi : Int, x : Int) -> Int requires (lo <= hi) { x }
+
+fn strong(lo : Int, hi : Int, x : Int) -> Int requires (lo < hi) { x + 100 }
+
+fn main() -> IO () {
+  do {
+    n <- readInt;
+    printInt ((if (n > 100) { strong } else { weak }) 1 1 3);
+    match [weak, strong] {
+      _ :: f :: _ => printInt (f 1 1 3);
+      _ => printInt 0;
+    }
+  }
+}

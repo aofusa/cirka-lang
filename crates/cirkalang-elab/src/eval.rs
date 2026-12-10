@@ -519,7 +519,9 @@ impl<'a> Ev<'a> {
             ),
             Val::Pi(x, m, i, a, c) => {
                 // A precondition is read back as written: `subsetOf () p`
-                // would reduce to `()` (a mismatch shows it unfolded).
+                // would reduce to `()`, which unification does not take
+                // for it (a goal of `with` or `rewrite` keeps it, and a
+                // mismatch shows it unfolded).
                 let dom = if self.precondition(*m, *i, a).is_some() {
                     Unfold::No
                 } else {
@@ -604,7 +606,10 @@ impl<'a> Ev<'a> {
                 self.unify(lvl, &Val::Type, &a)
             }
             (Val::Pi(_, m1, i1, d1, c1), Val::Pi(_, m2, i2, d2, c2)) if m1 == m2 && i1 == i2 => {
-                self.sub(lvl, d2, d1, ltype_default)?;
+                match self.unify_preconditions(lvl, *m1, *i1, d1, d2) {
+                    Some(r) => r?,
+                    None => self.sub(lvl, d2, d1, ltype_default)?,
+                }
                 let x = Val::var(lvl);
                 self.sub(
                     lvl + 1,
@@ -658,7 +663,10 @@ impl<'a> Ev<'a> {
                 if m1 != m2 || i1 != i2 {
                     return Err(UnifyError::Mismatch);
                 }
-                self.unify(lvl, a1, a2)?;
+                match self.unify_preconditions(lvl, *m1, *i1, a1, a2) {
+                    Some(r) => r?,
+                    None => self.unify(lvl, a1, a2)?,
+                }
                 let x = Val::var(lvl);
                 self.unify(lvl + 1, &self.inst(c1, x.clone()), &self.inst(c2, x))
             }
@@ -696,6 +704,35 @@ impl<'a> Ev<'a> {
             (Neutral(h1, s1), Neutral(h2, s2)) if h1 == h2 => self.unify_spines(lvl, s1, s2),
             _ => Err(UnifyError::Mismatch),
         }
+    }
+
+    /// The types `d1` and `d2` of two parameters with multiplicity `m`
+    /// and plicity `i`, when one is a precondition ([`Ev::precondition`]):
+    /// the same precondition. `subsetOf () p` reduces to `()`, which would
+    /// make any two preconditions the same (and a precondition the same
+    /// as none): a function that assumes more would be used where one that
+    /// assumes less is wanted, unchecked (12-cirkalang.md §9.1). The
+    /// predicates are unified instead, and a precondition is the same only
+    /// as a precondition or a type not known yet. `None` when neither is a
+    /// precondition.
+    fn unify_preconditions(
+        &self,
+        lvl: u32,
+        m: Mult,
+        i: Icit,
+        d1: &Val,
+        d2: &Val,
+    ) -> Option<Result<(), UnifyError>> {
+        let other = match (self.precondition(m, i, d1), self.precondition(m, i, d2)) {
+            (None, None) => return None,
+            (Some(p), Some(q)) => return Some(self.unify(lvl, &p, &q)),
+            (Some(_), None) => d2,
+            (None, Some(_)) => d1,
+        };
+        Some(match self.force(other.clone()) {
+            Val::Neutral(Head::Meta(_), _) | Val::Error => self.unify(lvl, d1, d2),
+            _ => Err(UnifyError::Mismatch),
+        })
     }
 
     fn unify_spines(&self, lvl: u32, s1: &[Elim], s2: &[Elim]) -> Result<(), UnifyError> {

@@ -1292,7 +1292,7 @@ impl<'r> Elab<'r> {
                     .with_note(format!("   found `{fs}`"));
                 // A function with a precondition, as a value without the
                 // parameters it names (FEAT-0305).
-                let precondition = self.differs_in_precondition(cx, expected, actual);
+                let precondition = self.precondition_differs(cx, expected, actual);
                 // Types computed by functions (a protocol and its dual,
                 // spec-v0.0.7.md §3.3) are also shown computed (a
                 // precondition as written).
@@ -1318,7 +1318,12 @@ impl<'r> Elab<'r> {
                         );
                     // The result type is not reported again as unknown.
                     self.fail_metas(&self.quote(cx, expected));
-                } else if precondition {
+                } else if let Some(two) = precondition {
+                    if two {
+                        d = d.with_note(
+                            "functions with different preconditions have different types",
+                        );
+                    }
                     d = d.with_help(
                         "a function with a precondition (`requires`) is a value only once the \
                          parameters that the precondition names are given: take them with a \
@@ -5714,10 +5719,11 @@ impl Elab<'_> {
     /// Whether two function types differ first in a precondition
     /// ([`Elab::precondition`]): their parameters, in order, are the same
     /// (or not known yet) up to one that is a precondition on one side
-    /// only, or two different preconditions. Then the function is used as
-    /// a value without the parameters that its precondition names, and
-    /// the help is the lambda that gives them (FEAT-0305).
-    fn differs_in_precondition(&self, cx: &Cxt, expected: &Val, actual: &Val) -> bool {
+    /// only (`Some(false)`), or two different preconditions (`Some(true)`).
+    /// Then the function is used as a value without the parameters that
+    /// its precondition names, and the help is the lambda that gives them
+    /// (FEAT-0305).
+    fn precondition_differs(&self, cx: &Cxt, expected: &Val, actual: &Val) -> Option<bool> {
         let ev = self.ev();
         // Two types that may be the same: equal, or not known yet.
         let same = |lvl: u32, a: &Val, b: &Val| {
@@ -5730,13 +5736,13 @@ impl Elab<'_> {
         };
         let (mut e, mut a) = (self.whnf(expected), self.whnf(actual));
         if !matches!((&e, &a), (Val::Pi(..), Val::Pi(..))) {
-            return false;
+            return None;
         }
         let mut lvl = cx.lvl();
         loop {
             match (pre(&e), pre(&a)) {
-                (Some(p), Some(q)) if !same(lvl, &p, &q) => return true,
-                (Some(_), None) | (None, Some(_)) => return true,
+                (Some(p), Some(q)) if !same(lvl, &p, &q) => return Some(true),
+                (Some(_), None) | (None, Some(_)) => return Some(false),
                 _ => {}
             }
             match (&e, &a) {
@@ -5750,7 +5756,7 @@ impl Elab<'_> {
                     );
                     lvl += 1;
                 }
-                _ => return false,
+                _ => return None,
             }
         }
     }

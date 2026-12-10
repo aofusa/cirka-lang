@@ -1135,3 +1135,83 @@ fn preconditions_are_proved_where_functions_are_applied() {
         codes(&e)
     );
 }
+
+/// Functions with different preconditions (FEAT-0305) have different
+/// types: `subsetOf () p` reduces to `()`, but unification compares the
+/// predicates (before, a function that assumes more was taken where one
+/// that assumes less is wanted, and nothing checked its precondition).
+/// The same precondition (up to the names of the parameters) and a type
+/// not known yet still unify, and the goal of `with` keeps its
+/// preconditions (a goal read back with them reduced to `()` would not).
+#[test]
+fn preconditions_are_part_of_function_types() {
+    let prelude = format!(
+        "{PRELUDE}\n\
+         prim primLeInt : Int -> Int -> Bool\n\
+         prim primLtInt : Int -> Int -> Bool\n\
+         prim subsetOf : (a : Type) -> (a -> Bool) -> Type\n\
+         prim primRefine : {{a : Type}} -> (0 p : a -> Bool) -> (0 site : Int) -> a -> a\n"
+    );
+    let weak_ty =
+        "(lo : Int) -> (hi : Int) -> {0 r : {u : () | primLeInt lo hi}} -> (x : Int) -> Int";
+    let defs = format!(
+        "module Main\n\
+         weak : {weak_ty}\n\
+         weak lo hi x = x\n\
+         weak2 : (a : Int) -> (b : Int) -> {{0 r : {{u : () | primLeInt a b}}}} -> (x : Int) -> Int\n\
+         weak2 a b x = x\n\
+         strong : (lo : Int) -> (hi : Int) -> {{0 r : {{u : () | primLtInt lo hi}}}} -> (x : Int) -> Int\n\
+         strong lo hi x = x\n\
+         plain : (lo : Int) -> (hi : Int) -> {{0 r : ()}} -> (x : Int) -> Int\n\
+         plain lo hi x = x\n\
+         pick : a -> a -> a\n\
+         pick x y = x\n"
+    );
+    let (e, _) = elab_with(
+        &prelude,
+        &format!(
+            "{defs}\
+             same : List ({weak_ty})\n\
+             same = weak :: weak2 :: Nil\n\
+             either : {weak_ty}\n\
+             either = pick weak weak2\n\
+             chosen : (n : Int) -> {weak_ty}\n\
+             chosen n = with primEqInt n 0 of\n  \
+               True => weak\n  \
+               False => weak2\n"
+        ),
+    );
+    assert!(e.diags.is_empty(), "{:?}", codes(&e));
+    // Two different preconditions (where the type is known, and where a
+    // meta took the first), and a precondition against an erased `()`,
+    // either way.
+    for (ty, body) in [
+        (weak_ty, "strong :: Nil"),
+        (weak_ty, "pick weak strong :: Nil"),
+        (weak_ty, "plain :: Nil"),
+        (
+            "(lo : Int) -> (hi : Int) -> {0 r : ()} -> (x : Int) -> Int",
+            "weak :: Nil",
+        ),
+    ] {
+        let (e, _) = elab_with(
+            &prelude,
+            &format!("{defs}bad : List ({ty})\nbad = {body}\n"),
+        );
+        assert!(e.program.is_none(), "{body}");
+        let d = e
+            .diags
+            .iter()
+            .find(|d| d.code.as_deref() == Some("E1200"))
+            .unwrap_or_else(|| panic!("{body}: {:?}", codes(&e)));
+        assert!(
+            d.help.iter().any(|h| h.contains("take them with a lambda")),
+            "{body}: {d:?}"
+        );
+        let two = d
+            .notes
+            .iter()
+            .any(|n| n == "functions with different preconditions have different types");
+        assert_eq!(two, body.contains("strong"), "{body}: {d:?}");
+    }
+}
