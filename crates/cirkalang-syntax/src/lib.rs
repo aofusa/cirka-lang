@@ -56,7 +56,9 @@ impl Syntax {
     /// spec-v0.0.1.md §4.5): only in the legacy syntax. In the v2 syntax
     /// every type variable is declared (`fn f[implicit a : Type](x : a)
     /// -> a`), and such a name is an error (E1101, FEAT-0305). This is the
-    /// only thing that name resolution takes from the syntax of a module.
+    /// only thing that name resolution takes from the syntax of a module;
+    /// with it goes the scope of the variables of an `impl` (in the v2
+    /// syntax they are seen by the later sorts and hide globals).
     pub fn binds_free_names(self) -> bool {
         self == Syntax::Legacy
     }
