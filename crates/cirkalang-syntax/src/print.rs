@@ -186,7 +186,10 @@ fn decl(d: &Decl) -> String {
             let vars: String = i
                 .binders
                 .iter()
-                .map(|(n, _, k)| format!("{{{n} : {}}} ", expr(k)))
+                .map(|v| match &v.kind {
+                    Some(k) => format!("{{{}{} : {}}} ", mult(&v.mult), v.name, expr(k)),
+                    None => format!("{{{}{}}} ", mult(&v.mult), v.name),
+                })
                 .collect();
             format!(
                 "({p}impl {vars}({}) {} {})",

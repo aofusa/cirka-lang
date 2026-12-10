@@ -111,12 +111,26 @@ fn derive_all(dd: &DataDecl, errs: &mut Vec<Diagnostic>) -> Vec<Decl> {
             .iter()
             .map(|p| app(trait_.clone(), tvar(p), *sp))
             .collect();
+        // The instance declares its variables, the parameters of the type
+        // (their sorts inferred, multiplicity 0): what the legacy syntax
+        // binds implicitly, in the same order (FEAT-0305).
+        let mut binders: Vec<ImplVar> = Vec::new();
+        for p in &params {
+            if !binders.iter().any(|b| b.name == *p) {
+                binders.push(ImplVar {
+                    name: p.clone(),
+                    span: *sp,
+                    mult: None,
+                    kind: None,
+                });
+            }
+        }
         out.push(Decl {
             private: false,
             origin: Origin::Source,
             span: *sp,
             kind: DeclKind::Impl(ImplDecl {
-                binders: Vec::new(),
+                binders,
                 context,
                 head: app(trait_, self_ty, *sp),
                 items,

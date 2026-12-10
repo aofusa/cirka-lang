@@ -1,5 +1,5 @@
 -- The methods of an `impl` have no types (they come from the trait), and
--- the variables of an `impl` are `implicit`.
+-- the variables of an `impl` are `implicit`, `erased` or `many`.
 impl Show Int {
   fn show(x : Int) -> String { "" }
 }

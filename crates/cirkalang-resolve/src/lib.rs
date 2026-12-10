@@ -515,6 +515,9 @@ enum Site {
     /// A type expanded from an extern block (a constant, an accessor of a
     /// field), which has no type variables: no help.
     Extern,
+    /// The brackets, the constraints or the head of an `impl`: its
+    /// brackets.
+    Impl,
 }
 
 impl Site {
@@ -532,6 +535,7 @@ impl Site {
             Site::Type => {
                 format!("declare it in front of the type: `[implicit {x} : Type] -> …`")
             }
+            Site::Impl => format!("declare it: `impl[implicit {x} : Type] …`"),
             Site::Extern => return None,
         };
         Some(format!("if `{x}` is a type variable, {how}"))
@@ -1635,18 +1639,10 @@ impl<'s> Resolver<'s> {
     }
 
     fn impl_(&mut self, i: &ast::ImplDecl, k: usize, span: Span) -> Option<Impl> {
-        let kinds: Vec<Expr> = i.binders.iter().map(|(_, _, k)| self.expr(k)).collect();
-        let declared: Vec<(String, Span)> = i
-            .binders
-            .iter()
-            .map(|(n, sp, _)| (n.clone(), *sp))
-            .collect();
-        let saved = self.free.replace(Free::Bind(declared));
-        let head = self.expr(&i.head);
-        let context: Vec<Expr> = i.context.iter().map(|c| self.expr(c)).collect();
-        let vars = match std::mem::replace(&mut self.free, saved) {
-            Some(Free::Bind(vars)) => vars,
-            _ => Vec::new(),
+        let (vars, head, context) = if self.binds_free {
+            self.impl_head_legacy(i)
+        } else {
+            self.impl_head_v2(i)
         };
         let mut h = &head;
         while let ExprKind::App(f, _) = &h.kind {
@@ -1670,7 +1666,7 @@ impl<'s> Resolver<'s> {
         let name = self.declare(&cur, &format!("impl${tname}${k}"), GKind::Def, span, true);
         let trait_methods = self.traits[&tr].clone();
         let base = self.locals.len();
-        self.locals.extend(vars.iter().map(|v| v.0.clone()));
+        self.locals.extend(vars.iter().map(|v| v.name.clone()));
         let mut methods: Vec<ImplMethod> = trait_methods
             .iter()
             .map(|(n, m)| ImplMethod {
@@ -1713,7 +1709,6 @@ impl<'s> Resolver<'s> {
         Some(Impl {
             name,
             vars,
-            kinds,
             context,
             head,
             trait_: tr,
@@ -1721,6 +1716,65 @@ impl<'s> Resolver<'s> {
             span,
             origin: Origin::Source,
         })
+    }
+
+    /// The variables, head and context of an `impl` of a legacy module:
+    /// the sorts do not see the variables, and the other lower-case names
+    /// of the head and the context are variables too, after the declared
+    /// ones (spec-v0.0.3.md §2.4).
+    fn impl_head_legacy(&mut self, i: &ast::ImplDecl) -> (Vec<ImplVar>, Expr, Vec<Expr>) {
+        let kinds: Vec<Option<Expr>> = i
+            .binders
+            .iter()
+            .map(|b| b.kind.as_ref().map(|k| self.expr(k)))
+            .collect();
+        let declared: Vec<(String, Span)> =
+            i.binders.iter().map(|b| (b.name.clone(), b.span)).collect();
+        let saved = self.free.replace(Free::Bind(declared));
+        let head = self.expr(&i.head);
+        let context: Vec<Expr> = i.context.iter().map(|c| self.expr(c)).collect();
+        let names = match std::mem::replace(&mut self.free, saved) {
+            Some(Free::Bind(names)) => names,
+            _ => Vec::new(),
+        };
+        // The declared variables come first, in order.
+        let mut kinds = kinds.into_iter();
+        let mut mults = i.binders.iter().map(|b| b.mult);
+        let vars = names
+            .into_iter()
+            .map(|(name, span)| ImplVar {
+                name,
+                span,
+                kind: kinds.next().flatten(),
+                mult: mults.next().flatten(),
+            })
+            .collect();
+        (vars, head, context)
+    }
+
+    /// The variables, head and context of an `impl` of a v2 module
+    /// (FEAT-0305): each declared variable is in scope in the later sorts,
+    /// the constraints and the head, which use no other variables (E1101).
+    fn impl_head_v2(&mut self, i: &ast::ImplDecl) -> (Vec<ImplVar>, Expr, Vec<Expr>) {
+        let saved = self.free.replace(Free::Report(Site::Impl, Vec::new()));
+        let base = self.locals.len();
+        let mut vars = Vec::new();
+        for b in &i.binders {
+            let kind = b.kind.as_ref().map(|k| self.expr(k));
+            self.locals.push(b.name.clone());
+            vars.push(ImplVar {
+                name: b.name.clone(),
+                span: b.span,
+                kind,
+                mult: b.mult,
+            });
+        }
+        // In the order of the source: the brackets, then the head.
+        let context: Vec<Expr> = i.context.iter().map(|c| self.expr(c)).collect();
+        let head = self.expr(&i.head);
+        self.locals.truncate(base);
+        self.free = saved;
+        (vars, head, context)
     }
 
     fn clause(

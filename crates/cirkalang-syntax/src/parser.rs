@@ -1322,8 +1322,13 @@ impl Parser {
             let k = self.expr()?;
             self.expect(&Tok::RBrace, "`}`")?;
             self.expect(&Tok::Arrow, "`->`")?;
-            for (n, sp) in names {
-                binders.push((n, sp, k.clone()));
+            for (name, span) in names {
+                binders.push(ImplVar {
+                    name,
+                    span,
+                    mult: None,
+                    kind: Some(k.clone()),
+                });
             }
         }
         let context = self.opt_context()?;

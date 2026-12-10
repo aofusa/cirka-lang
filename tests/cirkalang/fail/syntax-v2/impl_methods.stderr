@@ -10,7 +10,7 @@ error[E1005]: a method of an `impl` is written without types
 8 |   fn eq(x : Int, y) { True }
   |         ^ a type
   = help: its type comes from the trait: `fn name(x, y) { … }`
-error[E1006]: the variables of an `impl` are `implicit`
+error[E1006]: the variables of an `impl` are `implicit`, `erased` or `many`
   --> impl_methods.cirka:11:6
    |
 11 | impl[lin a : Type] Show a { }

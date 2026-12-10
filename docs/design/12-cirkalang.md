@@ -499,7 +499,7 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
 **設計判断** (方針が決めていなかった所):
 
 1. 関数適用は legacy と同じ並置 (`f x y`)。`f(x, y)` は `f` を組 `(x, y)` に適用する。宣言の頭 (`fn f(…)`・`data T(…)`・
-   `trait C(…)`・`effect E(…)`・`test "n" (…)`) の括弧だけが仮引数の並び。`impl` の頭は型の式 (`impl Show (List a)`、
+   `trait C(…)`・`effect E(…)`・`test "n" (…)`) の括弧だけが仮引数の並び。`impl` の頭は型の式 (`impl[implicit a : Type] Show (List a)`、
    多引数のトレイトは `impl Convert Int String`)。
 2. 宣言 (トップレベル・`trait` などの中・構築子・extern の宣言) は `;` で終わり、ブロックで終わる宣言 (`fn … { … }`・
    `data … { … }` など) は `;` が要らない。最後の宣言の `;` も省略できない (E1002)。式の

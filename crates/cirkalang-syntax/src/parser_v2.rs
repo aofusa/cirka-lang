@@ -78,10 +78,9 @@ enum Contents {
 
 /// An item between `[` and `]`.
 enum BItem {
-    /// `implicit x : A` (`implicit_kw`), or `erased` / `lin` / `many`
+    /// `implicit x : A` (`mult` is `None`), or `erased` / `lin` / `many`
     /// instead of `implicit`.
     Binder {
-        implicit_kw: bool,
         mult: Option<Mult>,
         name: String,
         span: Span,
@@ -103,7 +102,7 @@ enum PItem {
         start: Span,
     },
     /// A name alone: an untyped parameter, or (in a declaration without a
-    /// body) a type variable.
+    /// body) a type, such as a type variable declared in brackets.
     Bare {
         mult: Option<Mult>,
         name: String,
@@ -1418,11 +1417,11 @@ impl Parser {
 
     fn bracket_item(&mut self) -> R<BItem> {
         let start = self.span();
-        let (implicit_kw, mult) = match self.peek() {
-            Tok::Kw(Kw::Implicit) => (true, None),
-            Tok::Kw(Kw::Erased) => (false, Some(Mult::Zero)),
-            Tok::Kw(Kw::Lin) => (false, Some(Mult::One)),
-            Tok::Kw(Kw::Many) => (false, Some(Mult::Many)),
+        let mult = match self.peek() {
+            Tok::Kw(Kw::Implicit) => None,
+            Tok::Kw(Kw::Erased) => Some(Mult::Zero),
+            Tok::Kw(Kw::Lin) => Some(Mult::One),
+            Tok::Kw(Kw::Many) => Some(Mult::Many),
             _ => {
                 if matches!(self.peek(), Tok::LIdent(p, _) if p.is_empty())
                     && matches!(self.peek_at(1), Tok::Colon)
@@ -1444,7 +1443,6 @@ impl Parser {
         self.expect(&Tok::Colon, "`:`")?;
         let ty = self.expr()?;
         Ok(BItem::Binder {
-            implicit_kw,
             mult,
             name,
             span,
@@ -1882,7 +1880,8 @@ impl Parser {
                         );
                         pats.push(var_or_wild_pat(&name, span));
                     }
-                    // In a declaration without a body, a type variable.
+                    // In a declaration without a body, a type (type
+                    // variables are declared in brackets: FEAT-0305).
                     let ty = if name == "_" {
                         wild(span)
                     } else {
@@ -2297,7 +2296,10 @@ impl Parser {
         })
     }
 
-    /// `impl[implicit a : K, constraints] C t { fn m(x) { … } }`.
+    /// `impl[implicit a : K, erased n : N, constraints] C t { fn m(x) { … } }`.
+    /// The variables are `implicit` (multiplicity by their sort, as in the
+    /// legacy syntax), `erased` or `many` (12-cirkalang.md §9.1, decision
+    /// 5); the head and the constraints use no other variables (FEAT-0305).
     fn impl_decl(&mut self) -> R<ImplDecl> {
         self.bump(); // impl
         let mut binders = Vec::new();
@@ -2306,18 +2308,27 @@ impl Parser {
             for it in self.bracket_items()? {
                 match it {
                     BItem::Binder {
-                        implicit_kw: true,
+                        mult: Some(Mult::One),
+                        start,
+                        ..
+                    } => self.error(
+                        "E1006",
+                        start,
+                        "the variables of an `impl` are `implicit`, `erased` or `many`",
+                        "write `implicit a : K`",
+                    ),
+                    BItem::Binder {
+                        mult,
                         name,
                         span,
                         ty,
                         ..
-                    } => binders.push((name, span, ty)),
-                    BItem::Binder { start, .. } => self.error(
-                        "E1006",
-                        start,
-                        "the variables of an `impl` are `implicit`",
-                        "write `implicit a : K`",
-                    ),
+                    } => binders.push(ImplVar {
+                        name,
+                        span,
+                        mult,
+                        kind: Some(ty),
+                    }),
                     BItem::Constraint(c) => context.push(c),
                 }
             }

@@ -212,7 +212,12 @@ fn data_uses(d: &rast::Data, f: &mut dyn FnMut(GName)) {
 }
 
 fn impl_uses(i: &rast::Impl, f: &mut dyn FnMut(GName)) {
-    for e in i.kinds.iter().chain(&i.context) {
+    for e in i
+        .vars
+        .iter()
+        .filter_map(|v| v.kind.as_ref())
+        .chain(&i.context)
+    {
         rast::globals_in_expr(e, f);
     }
     rast::globals_in_expr(&i.head, f);

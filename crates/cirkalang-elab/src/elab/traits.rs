@@ -1275,23 +1275,35 @@ impl<'r> Elab<'r> {
         self.ltype_vars.set(over_ltype);
         let mut cx = Cxt::default();
         let mut binders: Vec<(Name, Mult, Term)> = Vec::new();
-        for (j, (n, sp)) in i.vars.iter().enumerate() {
-            let k = match i.kinds.get(j) {
+        for v in &i.vars {
+            let k = match &v.kind {
                 Some(k) => self.check_type(&mut cx, k),
-                None => self.fresh_meta(&cx, *sp),
+                None => self.fresh_meta(&cx, v.span),
             };
             let kv = self.eval(&cx, &k);
-            // A variable declared with the type of a value (`{n : Int}`)
-            // is passed at run time: the methods may use it
-            // (`impl {n : Int} -> Storable a => Storable (CArray n a)`,
-            // spec-v0.0.6.md §1.2). Types are erased.
-            let m = if i.kinds.get(j).is_some() && !self.is_sort(cx.lvl(), &kv) {
-                Mult::Many
-            } else {
-                Mult::Zero
+            let sort = v.kind.is_some() && self.is_sort(cx.lvl(), &kv);
+            let m = match v.mult {
+                // `impl[erased n : Nat]`, `impl[many n : Int]` (FEAT-0305).
+                Some(m) => {
+                    let m = super::conv_mult(m);
+                    if m != Mult::Zero && sort {
+                        self.report(
+                            self.error("E1240", v.span, "a type is passed at runtime")
+                                .with_note("types do not exist at runtime")
+                                .with_help("declare the variable `implicit` or `erased`"),
+                        );
+                    }
+                    m
+                }
+                // A variable declared with the type of a value (`{n : Int}`)
+                // is passed at run time: the methods may use it
+                // (`impl {n : Int} -> Storable a => Storable (CArray n a)`,
+                // spec-v0.0.6.md §1.2). Types are erased.
+                None if v.kind.is_some() && !sort => Mult::Many,
+                None => Mult::Zero,
             };
-            binders.push((n.as_str().into(), m, k));
-            self.push(&mut cx, n, m, &kv, None, *sp, Some(n));
+            binders.push((v.name.as_str().into(), m, k));
+            self.push(&mut cx, &v.name, m, &kv, None, v.span, Some(&v.name));
         }
         for c in &i.context {
             let t = self.check_type(&mut cx, c);
@@ -1361,13 +1373,13 @@ impl<'r> Elab<'r> {
                 h = b;
             }
         }
-        for (k, (n, sp)) in i.vars.iter().enumerate() {
+        for (k, v) in i.vars.iter().enumerate() {
             if !term_mentions(h, (nvars + nctx - 1 - k) as u32) {
                 self.report(
                     self.error(
                         "E1256",
-                        *sp,
-                        format!("`{n}` does not occur in the head of the `impl`"),
+                        v.span,
+                        format!("`{}` does not occur in the head of the `impl`", v.name),
                     )
                     .with_note("instances are selected by matching their head"),
                 );
@@ -1547,7 +1559,7 @@ impl<'r> Elab<'r> {
             let Val::Pi(x, m, ic, a, c) = self.whnf(&v) else {
                 return;
             };
-            let src = i.vars.get(k).map(|s| s.0.as_str());
+            let src = i.vars.get(k).map(|v| v.name.as_str());
             let l = self.push(&mut cx, &x, m, &a, None, i.span, src);
             binders.push((x, m, ic, self.ev().quote(l, &a)));
             v = self.ev().inst(&c, Val::var(l));

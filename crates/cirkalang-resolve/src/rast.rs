@@ -153,15 +153,27 @@ pub struct TraitMethod {
     pub span: Span,
 }
 
+/// A variable of an `impl`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImplVar {
+    pub name: String,
+    pub span: Span,
+    /// The declared sort (`impl {a : LType} ->`). `None`: inferred.
+    pub kind: Option<Expr>,
+    /// The declared multiplicity (`impl[erased n : Nat]`). `None`: by the
+    /// sort, 0 for a type and ω for a declared value (spec-v0.0.6.md §1.2).
+    pub mult: Option<Mult>,
+}
+
 /// `impl [ctx =>] Trait args where ...`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Impl {
     /// The dictionary.
     pub name: GName,
-    /// Variables of the head, implicitly bound.
-    pub vars: Vec<(String, Span)>,
-    /// The declared sorts of the first variables (`impl {a : LType} ->`).
-    pub kinds: Vec<Expr>,
+    /// Variables of the head, implicit arguments of the dictionary: the
+    /// declared ones, then (in a legacy module) the other lower-case names
+    /// of the head and the context, in the order of their first use.
+    pub vars: Vec<ImplVar>,
     pub context: Vec<Expr>,
     /// The trait applied to its arguments.
     pub head: Expr,

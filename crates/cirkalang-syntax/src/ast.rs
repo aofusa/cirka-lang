@@ -276,13 +276,28 @@ pub struct EffectDecl {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImplDecl {
-    /// Declared variables `{a : LType} ->` (spec-v0.0.3.md §2.4).
-    pub binders: Vec<(String, Span, Expr)>,
+    /// Declared variables, in order: `{a : LType} ->` (spec-v0.0.3.md
+    /// §2.4), `impl[implicit a : Type, erased n : Nat]` (FEAT-0305).
+    pub binders: Vec<ImplVar>,
     pub context: Vec<Expr>,
     /// `Trait arg1 ... argn`.
     pub head: Expr,
     /// `Clause` declarations.
     pub items: Vec<Decl>,
+}
+
+/// A variable that an `impl` declares.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImplVar {
+    pub name: String,
+    pub span: Span,
+    /// `erased` (0) or `many` (ω), only in the v2 syntax. `None`: by its
+    /// sort, 0 for a type and ω for a value (spec-v0.0.6.md §1.2).
+    pub mult: Option<Mult>,
+    /// Its sort. `None`: inferred, with multiplicity 0 (the variables of a
+    /// derived instance, like those that the legacy syntax binds
+    /// implicitly).
+    pub kind: Option<Expr>,
 }
 
 /// `(π x y : A)` in a data declaration's parameter list.

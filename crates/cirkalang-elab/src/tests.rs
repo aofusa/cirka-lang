@@ -859,3 +859,110 @@ fn tuple_match_missing_case_is_a_tuple() {
         .unwrap_or_else(|| panic!("no E1230: {:?}", codes(&e)));
     assert_eq!(d.notes, vec!["missing case: `(False, _ :: _)`"]);
 }
+
+/// A loader whose modules (the Prelude) are libraries in the legacy
+/// syntax.
+struct LegacyLib(MemLoader);
+
+impl cirkalang_resolve::Loader for LegacyLib {
+    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<cirkalang_resolve::Source> {
+        let src = self.0.load(sm, path)?;
+        Some(cirkalang_resolve::Source {
+            syntax: Some(cirkalang_resolve::Syntax::Legacy),
+            ..src
+        })
+    }
+}
+
+/// `src` (the module `Main`) elaborated in the v2 syntax, with the
+/// [`PRELUDE`] in the legacy syntax.
+fn elab_v2(src: &str) -> Elaborated {
+    let mut files: HashMap<String, String> = HashMap::new();
+    files.insert("Prelude".into(), PRELUDE.into());
+    let mut sm = SourceMap::new();
+    let id = sm.add("Main.cirka", src.to_string());
+    let opts = Options {
+        syntax: cirkalang_resolve::Syntax::V2,
+        ..Default::default()
+    };
+    match resolve_program(&mut sm, id, src, &mut LegacyLib(MemLoader(files)), &opts) {
+        Ok(p) => elaborate(&p),
+        Err(e) => panic!(
+            "resolve errors: {:?}",
+            e.iter().map(|d| &d.message).collect::<Vec<_>>()
+        ),
+    }
+}
+
+const SH_V2: &str = "data V(a : Type, n : Nat) { MkV a; }\n\
+                     trait Sh(a : Type) { fn sh(a) -> Int; }\n";
+
+/// The variables of an `impl` of the v2 syntax take the multiplicity they
+/// declare (`erased`, `many`); `implicit` ones take it from their sort,
+/// as in the legacy syntax: 0 for a type, ω for a value (spec-v0.0.6.md
+/// §1.2, FEAT-0305).
+#[test]
+fn impl_variables_take_their_declared_multiplicities() {
+    // The multiplicities of the implicit arguments of the dictionary.
+    let mults = |vars: &str| {
+        let src = format!(
+            "{SH_V2}impl[{vars}] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n\
+             fn main() -> IO () {{ pure () }}\n"
+        );
+        let e = elab_v2(&src);
+        let Some(p) = &e.program else {
+            panic!("elaboration failed: {:?}", codes(&e))
+        };
+        let g = (0..p.names.len() as u32)
+            .map(tt::GName)
+            .find(|g| p.name(*g) == "Main.impl$Sh$0")
+            .expect("the dictionary");
+        let mut ty = p.type_of(g).expect("its type");
+        let mut out = Vec::new();
+        while let tt::Term::Pi(x, m, tt::Icit::Impl, _, b) = ty {
+            out.push((x.to_string(), *m));
+            ty = b;
+        }
+        out
+    };
+    let (a, n) = ("a".to_string(), "n".to_string());
+    assert_eq!(
+        mults("implicit a : Type, erased n : Nat"),
+        [(a.clone(), tt::Mult::Zero), (n.clone(), tt::Mult::Zero)]
+    );
+    let runtime = [(a, tt::Mult::Zero), (n, tt::Mult::Many)];
+    assert_eq!(mults("implicit a : Type, implicit n : Nat"), runtime);
+    assert_eq!(mults("erased a : Type, many n : Nat"), runtime);
+}
+
+#[test]
+fn impl_variables_of_types_are_erased() {
+    // `many` on a type: types do not exist at run time.
+    let e = elab_v2(&format!(
+        "{SH_V2}impl[many a : Type, erased n : Nat] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n\
+         fn main() -> IO () {{ pure () }}\n"
+    ));
+    assert!(e.program.is_none());
+    assert!(
+        codes(&e).iter().any(|c| c.starts_with("E1240")),
+        "{:?}",
+        codes(&e)
+    );
+    // An `implicit` index of the type of a value is passed at run time, so
+    // a function that erases it cannot use the instance; an `erased` one
+    // can (12-cirkalang.md §9.1, decision 5).
+    let user = "fn size[implicit a : Type, implicit n : Nat](v : V a n) -> Int { sh v }\n\
+                fn main() -> IO () { pure () }\n";
+    let e = elab_v2(&format!(
+        "{SH_V2}impl[implicit a : Type, implicit n : Nat] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n{user}"
+    ));
+    assert!(
+        codes(&e).iter().any(|c| c.starts_with("E0304")),
+        "{:?}",
+        codes(&e)
+    );
+    let e = elab_v2(&format!(
+        "{SH_V2}impl[implicit a : Type, erased n : Nat] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n{user}"
+    ));
+    assert!(e.program.is_some(), "{:?}", codes(&e));
+}

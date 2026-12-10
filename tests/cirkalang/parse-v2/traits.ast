@@ -4,3 +4,5 @@
 (impl () (Show Int) (def show (n) (showInt n)))
 (impl {a : Type} ((Show a)) (Show (List a)) (def show (xs) (showList xs)))
 (impl {a : LType} {b : Type} () (Show (T a b)) (def show (_) "T"))
+(impl {a : Type} {0 n : Nat} ((Show a)) (Show (Vect a n)) (def show (_) "V"))
+(impl {w n : Int} {a : Type} ((Storable a)) (Storable (CArray n a)) (def size (_) n))

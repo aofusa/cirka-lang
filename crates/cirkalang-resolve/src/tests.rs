@@ -528,6 +528,110 @@ fn v2_shows_where_to_declare_a_type_variable() {
     );
 }
 
+/// The variables of the first `impl` of `Main`: name, declared
+/// multiplicity, declared sort.
+fn impl_vars(p: &Program) -> Vec<(String, Option<Mult>, Option<String>)> {
+    let m = p.modules.iter().find(|m| m.name == "Main").unwrap();
+    let i = m
+        .items
+        .iter()
+        .find_map(|it| match it {
+            Item::Impl(i) => Some(i),
+            _ => None,
+        })
+        .expect("an impl");
+    i.vars
+        .iter()
+        .map(|v| {
+            let kind = v.kind.as_ref().map(|k| print::expr(p, k));
+            (v.name.clone(), v.mult, kind)
+        })
+        .collect()
+}
+
+const SH: &str = "data W(n : Int, a : Type) { MkW a; }\ntrait Sh(a : Type) { fn sh(a) -> Int; }\n";
+
+#[test]
+fn v2_impls_declare_their_variables() {
+    // FEAT-0305: the variables of an `impl` are declared, with their
+    // multiplicities, and each one is in scope in the sorts after it.
+    let src = format!(
+        "{SH}impl[erased n : Int, implicit a : Type, Sh a, many k : Type, implicit b : k] \
+         Sh (W n a) {{ fn sh(_) {{ 1 }} }}\n"
+    );
+    let p =
+        run_v2(&[("Prelude", PRELUDE), ("Main", &src)], true).unwrap_or_else(|e| panic!("{e:?}"));
+    let sort = |s: &str| Some(s.to_string());
+    assert_eq!(
+        impl_vars(&p),
+        [
+            ("n".to_string(), Some(Mult::Zero), sort("Prelude.Int")),
+            ("a".to_string(), None, sort("Type")),
+            ("k".to_string(), Some(Mult::Many), sort("Type")),
+            ("b".to_string(), None, sort("'k")),
+        ]
+    );
+}
+
+#[test]
+fn v2_impls_report_undeclared_variables() {
+    // FEAT-0305: the head and the constraints of an `impl` use no
+    // variable that the brackets do not declare (the brackets come
+    // first: `a` is reported where the constraint uses it).
+    let src = format!("{SH}impl[Sh a] Sh (W n a) {{ fn sh(_) {{ 1 }} }}\n");
+    let errs = v2_errors(&[("Main", &src)]);
+    let found: Vec<(&str, Vec<(bool, &str)>, Vec<String>)> = errs
+        .iter()
+        .map(|e| (e.message.as_str(), labels(e), e.help.clone()))
+        .collect();
+    let help = |x: &str| {
+        vec![format!(
+            "if `{x}` is a type variable, declare it: `impl[implicit {x} : Type] …`"
+        )]
+    };
+    assert_eq!(
+        found,
+        [
+            (
+                "`a` is not defined",
+                vec![(true, "not in scope"), (false, "also used here")],
+                help("a")
+            ),
+            (
+                "`n` is not defined",
+                vec![(true, "not in scope")],
+                help("n")
+            ),
+        ],
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn legacy_impls_bind_the_names_of_their_heads() {
+    // The legacy syntax is unchanged: the declared variables first, then
+    // the other names of the head and the context (spec-v0.0.3.md §2.4).
+    let (p, _) = run(
+        &[
+            ("Prelude", PRELUDE),
+            (
+                "Main",
+                "data W (n : Int) (a : Type) = MkW a\ntrait Sh (a : Type) where\n  sh : a -> Int\n\
+                 impl {a : Type} -> Sh a => Sh (W n a) where\n  sh _ = 1\n",
+            ),
+        ],
+        "Main",
+    )
+    .unwrap();
+    assert_eq!(
+        impl_vars(&p),
+        [
+            ("a".to_string(), None, Some("Type".to_string())),
+            ("n".to_string(), None, None),
+        ]
+    );
+}
+
 #[test]
 fn v2_suggests_a_type_that_differs_in_case() {
     let errs = v2_errors(&[

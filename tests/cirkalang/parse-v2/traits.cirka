@@ -16,3 +16,9 @@ impl[implicit a : Type, Show a] Show (List a) {
 }
 
 impl[implicit a : LType, implicit b : Type] Show (T a b) { fn show(_) { "T" } }
+
+-- The variables of an `impl` are `implicit` (multiplicity by the sort),
+-- `erased` or `many` (FEAT-0305).
+impl[implicit a : Type, erased n : Nat, Show a] Show (Vect a n) { fn show(_) { "V" } }
+
+impl[many n : Int, implicit a : Type, Storable a] Storable (CArray n a) { fn size(_) { n } }

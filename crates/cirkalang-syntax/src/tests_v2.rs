@@ -379,6 +379,36 @@ fn parses_declarations_like_the_legacy_syntax() {
 }
 
 #[test]
+fn impl_variables_have_multiplicities() {
+    // FEAT-0305: `implicit` (by the sort, as in the legacy syntax),
+    // `erased` and `many`, in the order of the brackets.
+    let src = "impl[implicit a : Type, erased n : Nat, Show a, many k : Int] C (T a n k) { }";
+    let m = v2_ast(src);
+    let ast::DeclKind::Impl(i) = &m.decls[0].kind else {
+        panic!("{:?}", m.decls[0].kind)
+    };
+    let vars: Vec<(&str, Option<ast::Mult>)> = i
+        .binders
+        .iter()
+        .map(|b| (b.name.as_str(), b.mult))
+        .collect();
+    assert_eq!(
+        vars,
+        [
+            ("a", None),
+            ("n", Some(ast::Mult::Zero)),
+            ("k", Some(ast::Mult::Many))
+        ]
+    );
+    assert!(i.binders.iter().all(|b| b.kind.is_some()));
+    assert_eq!(i.context.len(), 1);
+    assert_eq!(
+        v2(src),
+        "(impl {a : Type} {0 n : Nat} {w k : Int} ((Show a)) (C (T a n k)) )\n"
+    );
+}
+
+#[test]
 fn parses_extern_blocks_like_the_legacy_syntax() {
     same(
         "extern \"C\" link \"z\" {\n  type ZInternal;\n  type Bytef = CUChar;\n  const MAX : CInt = -15;\n  const NAME : String = \"z\";\n  const HALF : CDouble = 0.5;\n  enum Flush : CInt { Z_NO_FLUSH = 0; Z_BAD = -2; }\n  struct Point { x : CInt; y : CArray 2 CFloat; }\n  packed struct P { a : CChar; }\n  union U { i : CInt; }\n  fn deflate(strm : Ptr ZStream, CInt) -> IO CInt;\n  fn deflateInit(Ptr ZStream) -> IO CInt = \"deflateInit_\";\n  fn printf(Ptr CChar, ..., CInt) -> IO CInt;\n  fn call(FunPtr (CInt -> IO CInt), CInt) -> IO CInt = \"dynamic\";\n  fn type(CInt) -> CInt;\n}\nprivate extern \"cirka\" { fn cirka_errno() -> IO Int; }",
@@ -513,7 +543,11 @@ fn v2_errors_point_to_the_v2_forms() {
         "E1002",
         "starts with `implicit`",
     );
-    has_error("impl[lin a : Type] Show a { }", "E1006", "are `implicit`");
+    has_error(
+        "impl[lin a : Type] Show a { }",
+        "E1006",
+        "are `implicit`, `erased` or `many`",
+    );
     has_error("private impl Show Int { }", "E1006", "cannot be private");
     has_error(
         "trait C[implicit a : Type](a) { }",
