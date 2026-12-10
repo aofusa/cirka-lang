@@ -5,6 +5,8 @@
 -- nothing at run time.
 module Main;
 
+import Data.Vect as V;
+
 -- After the parameters it names: the partial application `clamp 0 10`
 -- proves it.
 fn clamp(lo : Int, hi : Int, x : Int) -> Int requires (lo <= hi) {
@@ -28,6 +30,12 @@ fn keep(n : Int, lin s : String) -> String requires (n >= 0) { s }
 -- A function-typed result.
 fn adder(x : Int) -> Int -> Int requires (x > 0) { \y => x + y }
 
+-- On parameters in brackets only: after them, before `v`, whose type
+-- decides `n` where the function is applied.
+fn vlen[implicit a : Type, erased n : Nat](v : V.Vect n a) -> Int requires (natToInt n > 0) {
+  V.length v
+}
+
 fn main() -> IO () {
   do {
     printInt (clamp 0 10 42);
@@ -38,6 +46,7 @@ fn main() -> IO () {
     putStrLn (keep 2 "kept");
     printInt (adder 2 3);
     let add5 = adder 5;
-    printInt (add5 1)
+    printInt (add5 1);
+    printInt (vlen (V.VCons 1 (V.VCons 2 V.VNil)))
   }
 }

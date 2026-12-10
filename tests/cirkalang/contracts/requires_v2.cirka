@@ -11,6 +11,13 @@ fn clamp(lo : Int, hi : Int, x : Int) -> Int
   if (x < lo) { lo } else if (x > hi) { hi } else { x }
 }
 
+-- The parameters named in another order.
+fn above(lo : Int, x : Int) -> Int
+  requires (x > lo)
+{
+  x - lo
+}
+
 total fn cap() -> Int { 4 }
 
 -- Without parameters.
@@ -49,6 +56,7 @@ fn main() -> IO () {
     printInt (pick 3 Z);
     putStrLn (keep 1 "kept");
     printInt (count [n, 2] 0);
+    printInt (above 1 5);
     -- Proved by Z3 under the condition.
     if (n >= 10) { printInt (clamp 10 n 5) } else { printInt 0 }
   }

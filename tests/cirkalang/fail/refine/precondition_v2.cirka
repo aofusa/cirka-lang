@@ -1,8 +1,12 @@
 -- syntax: v2
 -- A precondition (`requires`, FEAT-0305) that evaluates to `False` where
 -- the function is applied (no Z3 needed): a full call, a partial
--- application, and the use of a function without parameters.
+-- application, the use of a function without parameters, and a
+-- precondition on parameters in brackets only (proved where the
+-- function is applied, before its argument decides `n`).
 module Main;
+
+import Data.Vect as V;
 
 fn clamp(lo : Int, hi : Int, x : Int) -> Int requires (lo <= hi) {
   if (x < lo) { lo } else if (x > hi) { hi } else { x }
@@ -12,10 +16,15 @@ total fn zero() -> Int { 0 }
 
 fn limit() -> Int requires (zero > 0) { 1 }
 
+fn vlen[implicit a : Type, erased n : Nat](v : V.Vect n a) -> Int requires (natToInt n > 0) {
+  V.length v
+}
+
 fn main() -> IO () {
   do {
     printInt (clamp 5 1 3);
     printInt (sum (map (clamp 9 0) [1, 2]));
-    printInt limit
+    printInt limit;
+    printInt (vlen (V.VNil : V.Vect Z Int))
   }
 }

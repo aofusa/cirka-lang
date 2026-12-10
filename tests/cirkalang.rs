@@ -712,7 +712,7 @@ fn cirkalang_preconditions_cost_nothing() {
             );
             if level == 2 {
                 let r = cirka_mir::interp::run(&with.mir, b"30\n", u64::MAX).unwrap();
-                assert_eq!(r.stdout, "10\n20\n96\n3\nkept\n2\n10\n");
+                assert_eq!(r.stdout, "10\n20\n96\n3\nkept\n2\n4\n10\n");
             }
         }
     }
@@ -724,9 +724,13 @@ fn cirkalang_preconditions_cost_nothing() {
 /// refinement of that parameter would be dropped with it, BUG-0075).
 /// The precondition of `g`, which the precondition of `f` uses, is
 /// checked with it, where `f` is applied (the message names `main`, not
-/// `f`, whose signature has the mark).
+/// `f`, whose signature has the mark). A failed check stops the program
+/// with exit code 1, in the interpreter and in native code.
 #[test]
 fn cirkalang_preconditions_checked_at_run_time() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let cfg = cirka_driver::Config::from_env();
     let root = repo_root().join("tests/cirkalang/contracts");
     let flags = ["--syntax=v2", "--contracts=check"];
     let (core, warnings) = compile_cirka_with(
@@ -749,8 +753,33 @@ fn cirkalang_preconditions_checked_at_run_time() {
         .unwrap_or_else(|_| panic!("does not compile"))
         .mir;
     let run = |input: &str| cirka_mir::interp::run(&mir, input.as_bytes(), u64::MAX).unwrap();
+    // Native code behaves as the interpreter (output and exit code; a
+    // program stopped by a failed check does not free what it holds).
+    let native = |input: &str, r: &cirka_mir::interp::RunResult| {
+        let case = cirka_testkit::Case {
+            path: root.join("requires_v2_check.cirka"),
+            name: format!("checked-{}", input.trim()),
+            header: Default::default(),
+        };
+        let leak_check = r.exit_code == 0;
+        let stdin = input.as_bytes();
+        match cirka_integration::check_native_with(
+            &cfg,
+            &case,
+            "cirkalang-preconditions",
+            &mir,
+            stdin,
+            r,
+            true,
+            leak_check,
+        ) {
+            Outcome::Fail(e) => panic!("{input}: {e}"),
+            Outcome::Pass | Outcome::Skip(_) => {}
+        }
+    };
     let ok = run("30\n");
     assert_eq!((ok.exit_code, ok.stdout.as_str()), (0, "10\n80\n2\n17\n"));
+    native("30\n", &ok);
     // Each input breaks one precondition.
     for (input, broken) in [
         ("3\n", "precondition of `Main.clamp`: 10 <= n"),
@@ -759,13 +788,14 @@ fn cirkalang_preconditions_checked_at_run_time() {
         ("13\n", "precondition of `Main.g`: (n - 13) /= 0"),
     ] {
         let r = run(input);
-        assert_ne!(r.exit_code, 0, "{input}");
+        assert_eq!(r.exit_code, 1, "{input}: {}", r.stderr);
         assert!(
             r.stderr
                 .contains(&format!("contract violated in `Main.main`: {broken}")),
             "{input}: {}",
             r.stderr
         );
+        native(input, &r);
     }
 }
 

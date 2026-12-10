@@ -45,8 +45,11 @@ total fn sumTo(n : Int, acc : Int) -> Int requires (acc >= 0) decreasing (n) {
   if (n <= 0) { acc } else { sumTo (n - 1) (acc + n) }
 }
 
--- Without parameters: the body relies on it.
-total fn cap() -> Int { 4 }
+-- Without parameters: the body relies on it. Neither evaluation nor Z3
+-- knows the value of `cap` (`ord` of a character is not evaluated), so
+-- `cap /= 0` follows only from `cap > 0`, and the use needs the
+-- condition.
+total fn cap() -> Int { ord 'd' - 96 }
 
 fn share() -> Int requires (cap > 0) { divNZ 100 cap }
 
@@ -66,6 +69,6 @@ fn main() -> IO () {
     putStrLn (showMaybe (binarySearch arr 7));
     putStrLn (showMaybe (binarySearch arr 4));
     printInt (sumTo 4 0);
-    printInt share
+    if (cap > 0) { printInt share } else { printInt 0 }
   }
 }
