@@ -4,7 +4,9 @@
 //! - **Reuse (FBIP)**: `drop x`, where `x` is known to be a constructor of
 //!   size S, followed in the same block by an `alloc` of a (non-nullary)
 //!   constructor of size S becomes `let t = drop_reuse x` and the allocation
-//!   `reuse t`. When `x` is unique at run time its memory is recycled.
+//!   `reuse t`. When `x` is unique at run time its memory is recycled. The
+//!   token also goes to the arms of a `switch` that ends the block
+//!   (FEAT-0079) and on to the block where the arms join (FEAT-1034).
 //! - **Fusion**: `dup x` followed by `drop x` in the same block cancel out
 //!   when nothing in between consumes `x` (for projections only when they
 //!   are adjacent, since a projection relies on its source while borrowed).
@@ -117,19 +119,39 @@ fn reuse(m: &Module, f: &mut Function) {
     // A drop before a `switch` whose arms each allocate: the arms that
     // allocate a constructor of the same size reuse the token, the others
     // free it (`drop` of a token). Only arms entered from this block alone.
+    // When no arm allocates, the token goes on to the block where the arms
+    // join (`join_after`), up to a few times.
     let mut split: Vec<(usize, usize, Vec<(usize, Option<usize>)>)> = Vec::new();
     for (bi, i, size) in open {
-        let Some(uses) = arm_uses(m, f, &preds, &claimed, bi, size, 0) else {
+        let mut at = bi;
+        let mut leaving: Vec<(usize, Option<usize>)> = Vec::new();
+        let mut found = None;
+        for _ in 0..4 {
+            if let Some(uses) = arm_uses(m, f, &preds, &claimed, at, size, 0)
+                && uses.iter().any(|(_, j)| j.is_some())
+            {
+                found = Some(uses);
+                break;
+            }
+            let Some((j, left)) = join_after(f, &preds, at) else {
+                break;
+            };
+            leaving.extend(left.into_iter().map(|t| (t, None)));
+            if let Some(k) = find_alloc(m, &f.blocks[j].instrs, 0, size, &claimed[j]) {
+                found = Some(vec![(j, Some(k))]);
+                break;
+            }
+            at = j;
+        }
+        let Some(mut uses) = found else {
             continue;
         };
-        if uses.iter().all(|(_, j)| j.is_none()) {
-            continue;
-        }
         for (t, j) in &uses {
             if let Some(j) = j {
                 claimed[*t][*j] = true;
             }
         }
+        uses.extend(leaving);
         split.push((bi, i, uses));
     }
     // Rewrite.
@@ -208,6 +230,54 @@ fn arm_uses(
         }
     }
     Some(uses)
+}
+
+/// Where a reuse token at the end of block `b` goes when nothing there
+/// allocates: the block `J` that `b` jumps to, or that every arm of `b`'s
+/// `switch` (entered from `b` alone) jumps to, when `J` is entered from
+/// nowhere else. Arms that leave the function free the token: they are the
+/// second part. A diamond of a branch of an `IO` action that fails (the
+/// boxed world token is dropped before the branch and a box is allocated
+/// after it, FEAT-1034).
+fn join_after(f: &Function, preds: &[Vec<BlockId>], b: usize) -> Option<(usize, Vec<usize>)> {
+    match &f.blocks[b].term {
+        Terminator::Jump(j, _) => {
+            let j = j.0 as usize;
+            (preds[j].len() == 1 && j != b).then_some((j, Vec::new()))
+        }
+        Terminator::Switch { arms, default, .. } => {
+            let mut targets: Vec<usize> = arms.iter().map(|a| a.1.0 as usize).collect();
+            targets.extend(default.iter().map(|d| d.0 as usize));
+            let n = targets.len();
+            targets.sort();
+            targets.dedup();
+            if targets.len() != n || targets.iter().any(|t| preds[*t].len() != 1 || *t == b) {
+                return None;
+            }
+            let mut join = None;
+            let mut passing = Vec::new();
+            let mut leaving = Vec::new();
+            for t in targets {
+                match &f.blocks[t].term {
+                    Terminator::Jump(j, _) => {
+                        let j = j.0 as usize;
+                        if join.is_some_and(|x| x != j) {
+                            return None;
+                        }
+                        join = Some(j);
+                        passing.push(t);
+                    }
+                    term if term.successors().is_empty() => leaving.push(t),
+                    _ => return None,
+                }
+            }
+            let j = join?;
+            let mut from: Vec<usize> = preds[j].iter().map(|p| p.0 as usize).collect();
+            from.sort();
+            (from == passing && j != b).then_some((j, leaving))
+        }
+        _ => None,
+    }
 }
 
 /// The first unclaimed allocation of a non-nullary constructor of `size`

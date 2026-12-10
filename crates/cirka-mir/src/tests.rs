@@ -3532,6 +3532,67 @@ entry:
     assert_eq!(r.stats.allocs, 1, "{:?}", r.stats);
 }
 
+/// A drop before a `switch` whose arms allocate nothing passes its token on
+/// to the block where the arms join (FEAT-1034): the allocation there
+/// reuses it, and an arm that leaves the function frees it.
+#[test]
+fn reuse_passes_through_a_join() {
+    let src = r#"
+type P { P = 0 { a: i64, b: i64 } }
+fn step(p: ptr @owned, k: i64) -> i64 {
+entry:
+  switch p { P.P => body }
+body:
+  let a = proj p P.P.a
+  let b = proj p P.P.b
+  drop p
+  switch k { 0 => left, 1 => right, default => out }
+left:
+  let x = prim add(a, 1)
+  jump join(x)
+right:
+  let y = prim add(b, 2)
+  jump join(y)
+out:
+  ret k
+join(z: i64):
+  let c = prim lt(z, 10)
+  switch c { 0 => done, default => again }
+done:
+  ret z
+again:
+  let q = alloc P.P(z, a)
+  let r = call step(q, 0)
+  ret r
+}
+fn main() -> i64 {
+entry:
+  let p = alloc P.P(5, 2)
+  let r = call step(p, 1)
+  ret r
+}
+"#;
+    let mut m = parse(FileId(0), src).unwrap();
+    crate::reuse::optimize(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    let out = print_module(&m);
+    assert!(out.contains("drop_reuse p"), "{out}");
+    assert!(out.contains("alloc P.P(z, a) reuse"), "{out}");
+    // `out` and `done` free the token.
+    let f = m.func("step").unwrap();
+    let freed: Vec<&str> = f
+        .blocks
+        .iter()
+        .filter(|b| matches!(b.instrs.first(), Some(Instr::Drop(v)) if f.var_name(*v).starts_with("ru")))
+        .map(|b| b.label.as_str())
+        .collect();
+    assert_eq!(freed, ["out", "done"], "{out}");
+    let r = crate::interp::run(&m, b"", 1_000_000).unwrap();
+    assert_eq!((r.exit_code, r.leaked), (10, 0));
+    assert_eq!(r.stats.allocs, 1, "{:?}", r.stats);
+}
+
 // ---- FEAT-0092: strict arrays ----
 
 /// Lowers a program that stores computed elements in a boxed array and reads
