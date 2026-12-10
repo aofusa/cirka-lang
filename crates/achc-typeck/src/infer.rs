@@ -6,6 +6,7 @@ use crate::tast::{self, BindGroup, Clause, Guard, Rhs};
 use crate::types::*;
 use achc_syntax::ast::{self, ConFields, Decl, ExprKind, PatKind, Stmt, TypeKind};
 use cirka_diagnostics::{Diagnostic, Span};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) fn err(code: &str, span: Span, msg: impl Into<String>) -> Diagnostic {
@@ -159,6 +160,13 @@ fn ast_free_tyvars(t: &ast::Type, bound: &mut Vec<String>, out: &mut Vec<String>
 struct Meta {
     sol: Option<Ty>,
     level: u32,
+    /// A meta that following the solutions from this one reaches (itself
+    /// at first): `shallow` points every meta it passes to the last meta
+    /// of the chain, so a long chain of metas solved by metas is walked
+    /// once, not at every look (BUG-0070: `1 + 1 + … + 1`). Solutions
+    /// are only given to the last meta of a chain (and taken back from it
+    /// after a trial), so the shortcut stays on the chain.
+    next: Cell<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -887,11 +895,13 @@ impl Tc {
     // ---- metas and unification ----
 
     pub fn fresh(&mut self) -> Ty {
+        let m = self.metas.len() as u32;
         self.metas.push(Meta {
             sol: None,
             level: self.level,
+            next: Cell::new(m),
         });
-        Ty::Meta(self.metas.len() as u32 - 1)
+        Ty::Meta(m)
     }
 
     /// A fresh meta for a type that an error already made unknown (see
@@ -920,14 +930,32 @@ impl Tc {
     }
 
     pub(crate) fn shallow(&self, t: &Ty) -> Ty {
-        let mut t = t.clone();
-        while let Ty::Meta(m) = t {
-            match &self.metas[m as usize].sol {
-                Some(s) => t = s.clone(),
-                None => break,
+        let &Ty::Meta(start) = t else {
+            return t.clone();
+        };
+        // The last meta of the chain: unsolved or solved by a non-meta.
+        let step = |m: u32| -> Option<u32> {
+            let meta = &self.metas[m as usize];
+            match (meta.next.get(), &meta.sol) {
+                (n, _) if n != m => Some(n),
+                (_, Some(Ty::Meta(x))) => Some(*x),
+                _ => None,
             }
+        };
+        let mut last = start;
+        while let Some(n) = step(last) {
+            last = n;
         }
-        t
+        let mut m = start;
+        while m != last {
+            let n = step(m).expect("on the chain");
+            self.metas[m as usize].next.set(last);
+            m = n;
+        }
+        match &self.metas[last as usize].sol {
+            Some(s) => s.clone(),
+            None => Ty::Meta(last),
+        }
     }
 
     pub fn zonk(&self, t: &Ty) -> Ty {
