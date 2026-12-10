@@ -1721,7 +1721,11 @@ impl<'s> Resolver<'s> {
     /// The variables, head and context of an `impl` of a legacy module:
     /// the sorts do not see the variables, and the other lower-case names
     /// of the head and the context are variables too, after the declared
-    /// ones (spec-v0.0.3.md §2.4).
+    /// ones (spec-v0.0.3.md §2.4). A declared variable is only a name that
+    /// is not found otherwise, except those of a derived instance (with no
+    /// sort), which are the parameters of the type even if a global has
+    /// the same name (`data Box id = MkBox id deriving (Show)`), as in the
+    /// v2 syntax and in the operations of an `effect` (FEAT-0305).
     fn impl_head_legacy(&mut self, i: &ast::ImplDecl) -> (Vec<ImplVar>, Expr, Vec<Expr>) {
         let kinds: Vec<Option<Expr>> = i
             .binders
@@ -1731,8 +1735,16 @@ impl<'s> Resolver<'s> {
         let declared: Vec<(String, Span)> =
             i.binders.iter().map(|b| (b.name.clone(), b.span)).collect();
         let saved = self.free.replace(Free::Bind(declared));
+        let base = self.locals.len();
+        self.locals.extend(
+            i.binders
+                .iter()
+                .filter(|b| b.kind.is_none())
+                .map(|b| b.name.clone()),
+        );
         let head = self.expr(&i.head);
         let context: Vec<Expr> = i.context.iter().map(|c| self.expr(c)).collect();
+        self.locals.truncate(base);
         let names = match std::mem::replace(&mut self.free, saved) {
             Some(Free::Bind(names)) => names,
             _ => Vec::new(),

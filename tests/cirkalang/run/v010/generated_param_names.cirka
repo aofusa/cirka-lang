@@ -1,0 +1,23 @@
+-- The variables that `deriving` and `effect` declare are the parameters of
+-- the type and of the effect, also when a global has the same name (`id`
+-- of the Prelude). The legacy syntax used to resolve these names to the
+-- global and to reject the program (FEAT-0305, 12-cirkalang.md §9.1,
+-- decision 21).
+module Main
+
+import Std.Effect
+
+data Box id = MkBox id deriving (Eq, Show)
+
+effect Reader (id : Type) where
+  ask : id
+
+asked : Has (Reader Int) es => Eff es Int
+asked = ask
+
+main : IO ()
+main = do
+  putStrLn (show (MkBox 1))
+  print (MkBox 2 == MkBox 2)
+  r <- runEff (handle (MkReader (pure 5)) asked)
+  printInt r

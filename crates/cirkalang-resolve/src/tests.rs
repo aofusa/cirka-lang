@@ -632,6 +632,50 @@ fn legacy_impls_bind_the_names_of_their_heads() {
     );
 }
 
+/// The head of the `impl` of `Main` of `p`, printed.
+fn impl_head(p: &Program) -> String {
+    let m = p.modules.iter().find(|m| m.name == "Main").unwrap();
+    m.items
+        .iter()
+        .find_map(|it| match it {
+            Item::Impl(i) => Some(print::expr(p, &i.head)),
+            _ => None,
+        })
+        .expect("an impl")
+}
+
+#[test]
+fn derived_instances_declare_the_parameters_of_their_types() {
+    // FEAT-0305: a derived instance declares the parameters of the type;
+    // they are its variables even if a global has the same name (`id`),
+    // in both syntaxes (the legacy syntax used to resolve the head to the
+    // global, and to reject the program).
+    let prelude = "module Prelude\ninfix 4 ==\ndata Bool = False | True\n\
+                   trait Eq (a : Type) where\n  (==) : a -> a -> Bool\n\
+                   id : a -> a\nid x = x\n";
+    let var = [("id".to_string(), None, None)];
+    let (p, _) = run(
+        &[
+            ("Prelude", prelude),
+            ("Main", "data Box id = MkBox id deriving (Eq)\n"),
+        ],
+        "Main",
+    )
+    .unwrap();
+    assert_eq!(impl_vars(&p), var);
+    assert_eq!(impl_head(&p), "(Prelude.Eq (Main.Box 'id))");
+    let p = run_v2(
+        &[
+            ("Prelude", prelude),
+            ("Main", "data Box(id) deriving (Eq) { MkBox id; }\n"),
+        ],
+        true,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(impl_vars(&p), var);
+    assert_eq!(impl_head(&p), "(Prelude.Eq (Main.Box 'id))");
+}
+
 #[test]
 fn v2_suggests_a_type_that_differs_in_case() {
     let errs = v2_errors(&[
