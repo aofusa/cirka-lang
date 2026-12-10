@@ -308,8 +308,8 @@ pub fn lex(file: FileId, src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
     lex_with(file, src, false)
 }
 
-/// Splits a source in the v2 syntax into tokens (FEAT-0304). Each run of
-/// tabs and each `ω` (read as `many`) is an error E1001.
+/// Splits a source in the v2 syntax into tokens (FEAT-0304). Tabs (one
+/// error for the file) and each `ω` (read as `many`) are errors E1001.
 pub fn lex_v2(file: FileId, src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
     let (toks, mut errs) = lex_with(file, src, true);
     // The tabs are reported before the other errors: keep the source order.
@@ -394,10 +394,13 @@ impl Lexer<'_> {
     }
 
     /// The v2 syntax has no tabs, also in comments and literals (where a
-    /// tab is invisible): one error per run of tabs. The lexer then reads
-    /// them as the legacy one does.
+    /// tab is invisible): one error at the first run of tabs, which counts
+    /// the others (a file indented with tabs has one on every line). The
+    /// lexer then reads them as the legacy one does.
     fn tabs(&mut self) {
         let b = self.src.as_bytes();
+        let mut first = None;
+        let mut more = 0usize;
         let mut i = 0;
         while i < b.len() {
             if b[i] != b'\t' {
@@ -408,13 +411,24 @@ impl Lexer<'_> {
             while i < b.len() && b[i] == b'\t' {
                 i += 1;
             }
-            self.errs.push(
-                Diagnostic::error("tabs are not allowed in the v2 syntax")
-                    .with_code("E1001")
-                    .with_label(Span::new(self.file, s as u32, i as u32), "tab")
-                    .with_help("indent with spaces; in a literal, write `\\t`"),
-            );
+            if first.is_none() {
+                first = Some((s, i));
+            } else {
+                more += 1;
+            }
         }
+        let Some((s, e)) = first else {
+            return;
+        };
+        let mut d = Diagnostic::error("tabs are not allowed in the v2 syntax")
+            .with_code("E1001")
+            .with_label(Span::new(self.file, s as u32, e as u32), "tab")
+            .with_help("indent with spaces; in a literal, write `\\t`");
+        if more > 0 {
+            let runs = if more == 1 { "run" } else { "runs" };
+            d = d.with_note(format!("the file has {more} more {runs} of tabs"));
+        }
+        self.errs.push(d);
     }
 
     fn push(&mut self, tok: Tok, start: usize, line: u32, col: u32) {

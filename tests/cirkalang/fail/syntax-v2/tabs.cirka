@@ -1,5 +1,5 @@
--- Tabs are lexical errors (E1001), one per run, also in comments and
--- literals.
+-- Tabs are lexical errors (E1001): one for the file, at the first run of
+-- tabs, which counts the others; also in comments and literals.
 fn f() -> String {
 	"a	b"		-- c	d
 }

@@ -1,2 +1,5 @@
--- `ω` is not part of the v2 syntax (E1001): it is read as `many`.
+-- `ω` is not part of the v2 syntax (E1001): it is read as `many`. Where
+-- no multiplicity goes, the lexical error is the only one.
 fn f(ω x : Int) -> Int { x }
+
+fn g() -> Int { ω }

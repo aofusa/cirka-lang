@@ -17,7 +17,7 @@
 //!   multiplicities `erased`, `lin`, `many` are `0`, `1`, `ω`.
 //!
 //! Errors carry their position; the parser recovers at `;` and `}` and
-//! never panics, also on truncated input and deep nesting (E1004).
+//! never panics, also on truncated input and deep nesting (E1010).
 
 use crate::ast::*;
 use crate::lexer::{Kw, Tok, Token};
@@ -31,7 +31,7 @@ use cirka_diagnostics::{Diagnostic, Span};
 type R<T> = Result<T, ()>;
 
 /// How deeply declarations, expressions and patterns may nest. Deeper
-/// input is reported (E1004) instead of exhausting the stack.
+/// input is reported (E1010) instead of exhausting the stack.
 pub const MAX_DEPTH: u32 = 256;
 
 /// Where a declaration is: what a `fn` may look like depends on it.
@@ -132,7 +132,7 @@ struct Parser {
     pos: usize,
     errs: Vec<Diagnostic>,
     depth: u32,
-    /// E1004 was reported (once).
+    /// E1010 was reported (once).
     too_deep: bool,
 }
 
@@ -302,7 +302,7 @@ impl Parser {
         self.too_deep = s.2;
     }
 
-    /// Counts a level of nesting; too many is an error (E1004).
+    /// Counts a level of nesting; too many is an error (E1010).
     fn enter(&mut self) -> R<()> {
         if self.depth >= MAX_DEPTH {
             if !self.too_deep {
@@ -310,7 +310,7 @@ impl Parser {
                 let sp = self.span();
                 self.errs.push(
                     Diagnostic::error("the program is nested too deeply")
-                        .with_code("E1004")
+                        .with_code("E1010")
                         .with_label(sp, format!("more than {MAX_DEPTH} levels of nesting"))
                         .with_help("name the inner parts with `let` or with functions"),
                 );

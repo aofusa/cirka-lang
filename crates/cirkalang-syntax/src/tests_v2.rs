@@ -164,22 +164,23 @@ fn v2_lexes_propositional_equality() {
 
 #[test]
 fn v2_rejects_tabs() {
-    // One error per run of tabs, with its span.
-    let (_, errs) = lex_v2(FileId(0), "f\t\tx\n\ty");
-    assert_eq!(errs.len(), 2, "{:?}", messages(&errs));
-    for e in &errs {
-        assert_eq!(e.code.as_deref(), Some("E1001"));
-        assert!(e.message.contains("tabs"), "{}", e.message);
-        assert!(e.help.iter().any(|h| h.contains("`\\t`")), "{:?}", e.help);
-    }
-    let spans: Vec<(u32, u32)> = errs
-        .iter()
-        .filter_map(|e| e.primary_span().map(|s| (s.start, s.end)))
-        .collect();
-    assert_eq!(spans, [(1, 3), (5, 6)]);
+    // One error, at the first run of tabs, which counts the others.
+    let (_, errs) = lex_v2(FileId(0), "f\t\tx\n\ty\n\tz");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    let e = &errs[0];
+    assert_eq!(e.code.as_deref(), Some("E1001"));
+    assert!(e.message.contains("tabs"), "{}", e.message);
+    assert!(e.help.iter().any(|h| h.contains("`\\t`")), "{:?}", e.help);
+    assert_eq!(e.notes, ["the file has 2 more runs of tabs"]);
+    assert_eq!(e.primary_span().map(|s| (s.start, s.end)), Some((1, 3)));
+    // One run alone has no note; two say "run".
+    assert!(lex_v2(FileId(0), "f\tx").1[0].notes.is_empty());
+    let (_, errs) = lex_v2(FileId(0), "f\tx\n\ty");
+    assert_eq!(errs[0].notes, ["the file has 1 more run of tabs"]);
     // Also in literals and comments.
     let (_, errs) = lex_v2(FileId(0), "x \"a\tb\" -- c\td\n");
-    assert_eq!(errs.len(), 2, "{:?}", messages(&errs));
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].primary_span().map(|s| s.start), Some(4));
     // In source order with the other lexical errors.
     let (_, errs) = lex_v2(FileId(0), "'ab' \t €");
     let starts: Vec<u32> = errs
@@ -207,6 +208,14 @@ fn v2_rejects_omega() {
     let (m, errs) = parse_v2(FileId(0), "fn f(ω x : A) -> A { x }");
     assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
     assert_eq!(print::print_module(&m), v2("fn f(many x : A) -> A { x }"));
+    // Where no multiplicity goes, the parser's error at the same place is
+    // a consequence of the lexer's: dropped.
+    let errs = v2_errors("fn f() -> Int { ω }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].code.as_deref(), Some("E1001"));
+    let (e, errs) = parse_expr_v2(FileId(0), "ω");
+    assert!(e.is_none());
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
     // The legacy syntax writes it.
     assert_eq!(toks("(ω x : A)")[1], Tok::Omega);
 }
@@ -786,7 +795,7 @@ fn v2_parser_never_panics() {
     }
 }
 
-/// Deep nesting is an error (E1004), not a stack overflow.
+/// Deep nesting is an error (E1010), not a stack overflow.
 #[test]
 fn v2_limits_nesting() {
     let run = || {
@@ -816,7 +825,7 @@ fn v2_limits_nesting() {
                 .filter(|e| e.message.contains("nested too deeply"))
                 .collect();
             assert_eq!(deep.len(), 1, "{:?}", messages(&errs));
-            assert_eq!(deep[0].code.as_deref(), Some("E1004"));
+            assert_eq!(deep[0].code.as_deref(), Some("E1010"));
             let _ = parse_expr_v2(FileId(0), src);
         }
         // Nesting below the limit is fine.

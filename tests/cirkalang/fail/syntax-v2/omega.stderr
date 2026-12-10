@@ -1,6 +1,12 @@
 error[E1001]: `ω` is not part of the v2 syntax
- --> omega.cirka:2:6
+ --> omega.cirka:3:6
   |
-2 | fn f(ω x : Int) -> Int { x }
+3 | fn f(ω x : Int) -> Int { x }
   |      ^ `ω`
+  = help: write `many` for the unrestricted multiplicity
+error[E1001]: `ω` is not part of the v2 syntax
+ --> omega.cirka:5:17
+  |
+5 | fn g() -> Int { ω }
+  |                 ^ `ω`
   = help: write `many` for the unrestricted multiplicity

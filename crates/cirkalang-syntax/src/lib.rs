@@ -70,8 +70,7 @@ pub fn parse_expr(file: FileId, src: &str) -> (Option<ast::Expr>, Vec<Diagnostic
 pub fn parse_v2(file: FileId, src: &str) -> (ast::Module, Vec<Diagnostic>) {
     let (toks, mut errs) = lexer::lex_v2(file, src);
     let (m, perrs) = parser_v2::parse_module(toks);
-    errs.extend(perrs);
-    in_source_order(&mut errs);
+    add_parse_errors(&mut errs, perrs);
     (m, errs)
 }
 
@@ -79,9 +78,22 @@ pub fn parse_v2(file: FileId, src: &str) -> (ast::Module, Vec<Diagnostic>) {
 pub fn parse_expr_v2(file: FileId, src: &str) -> (Option<ast::Expr>, Vec<Diagnostic>) {
     let (toks, mut errs) = lexer::lex_v2(file, src);
     let (e, perrs) = parser_v2::parse_expr_tokens(toks);
-    errs.extend(perrs);
-    in_source_order(&mut errs);
+    add_parse_errors(&mut errs, perrs);
     (e, errs)
+}
+
+/// Adds the errors of the v2 parser to those of its lexer, in the order
+/// of the source. A parse error at the span of a lexical error (`ω` read as
+/// `many` where no multiplicity goes) is a consequence of it: dropped.
+fn add_parse_errors(errs: &mut Vec<Diagnostic>, perrs: Vec<Diagnostic>) {
+    let lexical: std::collections::HashSet<cirka_diagnostics::Span> =
+        errs.iter().filter_map(Diagnostic::primary_span).collect();
+    errs.extend(
+        perrs
+            .into_iter()
+            .filter(|d| d.primary_span().is_none_or(|s| !lexical.contains(&s))),
+    );
+    in_source_order(errs);
 }
 
 /// Sorts diagnostics by position (stable: those at one position keep their
