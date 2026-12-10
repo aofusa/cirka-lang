@@ -722,8 +722,6 @@ fn cirkalang_preconditions_cost_nothing() {
 /// checked before the application (FEAT-0305): a full call, a partial
 /// application, and a call whose last parameter is erased (where a
 /// refinement of that parameter would be dropped with it, BUG-0075).
-/// A precondition that uses an erased variable of the caller cannot be
-/// checked at run time: E0501 (before, an internal error of lowering).
 #[test]
 fn cirkalang_preconditions_checked_at_run_time() {
     let root = repo_root().join("tests/cirkalang/contracts");
@@ -765,19 +763,63 @@ fn cirkalang_preconditions_checked_at_run_time() {
             r.stderr
         );
     }
-    let err = compile_cirka_with(
-        &root.join("requires_v2_erased.cirka"),
-        cirka_driver::pipeline::SourceTests::Strip,
-        &flags,
-    )
-    .unwrap_err();
-    assert!(
-        err.contains(
-            "error[E0501]: the precondition of `Main.pick` cannot be checked at run time: \
-             it uses the erased `m`"
+}
+
+/// With `--contracts=check`, a precondition or a refinement that uses an
+/// erased variable of the caller at run time cannot be checked then:
+/// E0501 (FEAT-0305; before, an internal error of lowering). Choosing a
+/// branch by an erased value uses it: lowering runs the first branch of
+/// a match on an erased value, so the check tested that branch alone
+/// (it let a broken precondition through, and stopped a correct
+/// program). A match with one branch that does not use the fields is
+/// checked at run time.
+#[test]
+fn cirkalang_checks_cannot_use_erased_variables() {
+    let root = repo_root().join("tests/cirkalang/contracts");
+    for (file, syntax, want) in [
+        (
+            "requires_v2_erased.cirka",
+            "--syntax=v2",
+            &[
+                "the precondition of `Main.pick` cannot be checked at run time: it uses the erased `m`",
+                "the precondition of `Main.pickIf` cannot be checked at run time: it uses the erased `s`",
+                "the precondition of `Main.pickNat` cannot be checked at run time: it uses the erased `k`",
+                "the precondition of `Main.pickLit` cannot be checked at run time: it uses the erased `j`",
+            ][..],
         ),
-        "{err}"
-    );
+        (
+            "refine_erased.cirka",
+            "--syntax=legacy",
+            &[
+                "the refinement `if s then a /= 0 else True` cannot be checked at run time: it uses the erased `s`",
+                "the refinement `case k of { Z => True; S {s01} => a > 5 }` cannot be checked at run time: it uses the erased `k`",
+            ][..],
+        ),
+    ] {
+        let err = compile_cirka_with(
+            &root.join(file),
+            cirka_driver::pipeline::SourceTests::Strip,
+            &[syntax, "--contracts=check"],
+        )
+        .unwrap_err();
+        let errors: Vec<&str> = err
+            .lines()
+            .filter_map(|l| l.strip_prefix("error[E0501]: "))
+            .collect();
+        assert_eq!(errors, want, "{file}: {err}");
+        if file == "requires_v2_erased.cirka" {
+            assert!(
+                err.contains(
+                    "warning[W0507]: checked at run time: cannot verify the precondition of \
+                     `Main.pickBox`"
+                ) || err.contains(
+                    "warning[W0507]: checked at run time: cannot prove the precondition of \
+                     `Main.pickBox`"
+                ),
+                "{err}"
+            );
+        }
+    }
 }
 
 /// Checks removed by proofs (FEAT-0234): with the refinements proved or

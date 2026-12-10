@@ -1,13 +1,40 @@
 -- syntax: v2
 -- With `--contracts=check`, a precondition that uses an erased variable
--- of the caller cannot be checked at run time (E0501, FEAT-0305): `m`
--- does not exist then.
+-- of the caller at run time cannot be checked then (E0501, FEAT-0305):
+-- the variable does not exist then. Choosing a branch by an erased value
+-- uses it (lowering runs the first branch of a match on an erased
+-- value); taking it apart with one branch does not.
 module Main;
+
+data Box -> Type {
+  MkBox : Int -> Box;
+}
 
 fn pick(erased n : Int, x : Int) -> Int requires (n > 0) { x }
 
 fn use(erased m : Int, a : Int) -> Int { pick m a }
 
+-- The argument must be nonzero when `strict` holds.
+fn pickIf(erased strict : Bool, x : Int) -> Int requires (if (strict) { x /= 0 } else { True }) {
+  x
+}
+
+fn useIf(erased s : Bool, a : Int) -> Int { pickIf s a }
+
+fn pickNat(erased n : Nat, x : Int) -> Int requires (match n { Z => True; S _ => x > 5; }) { x }
+
+fn useNat(erased k : Nat, a : Int) -> Int { pickNat k a }
+
+-- A branch and a default are two branches.
+fn pickLit(erased n : Int, x : Int) -> Int requires (match n { 0 => True; _ => x > 0; }) { x }
+
+fn useLit(erased j : Int, a : Int) -> Int { pickLit j a }
+
+-- One branch, whose field is not used: checked at run time.
+fn pickBox(erased b : Box, x : Int) -> Int requires (match b { MkBox _ => x > 0; }) { x }
+
+fn useBox(erased c : Box, a : Int) -> Int { pickBox c a }
+
 fn main() -> IO () {
-  printInt (use 1 2)
+  printInt (use 1 2 + useIf True 3 + useNat (S Z) 7 + useLit 1 2 + useBox (MkBox 0) 1)
 }

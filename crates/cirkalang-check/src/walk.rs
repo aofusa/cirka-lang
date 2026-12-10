@@ -700,7 +700,8 @@ impl<'a> Walker<'a> {
     /// predicate into code: it cannot use one). Decided as lowering and the
     /// TT Lint decide it: types, the arguments that the type of the
     /// applied function erases, the values of erased `let`s and the fields
-    /// of erased values are not run.
+    /// of erased values are not run, nor is an erased value that a match
+    /// with one branch takes apart.
     pub(crate) fn erased_at_runtime(&self, t: &Term) -> Option<String> {
         // Most predicates use no erased variable at all.
         if !self.mentions_erased(t, 0) {
@@ -805,11 +806,16 @@ impl<'a> Walker<'a> {
                 r
             }
             Term::Case(c) => {
-                // A match on an erased value has one branch, whose fields
-                // are erased (lowering's `erased_case`).
+                // A match on an erased value runs its first branch, whose
+                // fields are erased (lowering's `erased_case`): only a match
+                // with one branch does not need the value. With more (or a
+                // branch and a default), the value chooses the branch.
                 let erased = matches!(&c.scrut, Term::Var(i)
                     if sc.local(*i).is_some_and(|x| x.mult == Mult::Zero));
-                if !erased && let Some(x) = self.runtime_erased(sc, &c.scrut) {
+                let branches = c.alts.len() + usize::from(c.default.is_some());
+                if (!erased || branches > 1)
+                    && let Some(x) = self.runtime_erased(sc, &c.scrut)
+                {
                     return Some(x);
                 }
                 for a in &c.alts {

@@ -494,3 +494,48 @@ fn checks_cannot_use_erased_variables() {
     assert_eq!(c.unproved.len(), 1, "{:?}", messages(&c));
     assert!(messages(&c)[0].starts_with("W0507"), "{:?}", messages(&c));
 }
+
+/// Lowering runs the first branch of a match on an erased value
+/// (`erased_case`): a check may take an erased value apart with one
+/// branch, but not choose a branch by it (E0501; before, the check tested
+/// the first branch alone, whatever the value). A branch and a default
+/// are two branches too.
+#[test]
+fn checks_cannot_choose_branches_by_erased_values() {
+    let (_, c) = checked_in(
+        "module Main\n\
+         pick : (0 s : Bool) -> (x : Int) -> {0 r : {u : () | if s then primLeInt 1 x else True}} -> Int\n\
+         pick s x = x\n\
+         use : (0 m : Bool) -> Int -> Int\n\
+         use m a = pick m a\n\
+         lit : (0 n : Int) -> (x : Int) -> {0 r : {u : () | case n of { 0 => True; _ => primLeInt 1 x }}} -> Int\n\
+         lit n x = x\n\
+         useLit : (0 k : Int) -> Int -> Int\n\
+         useLit k a = lit k a\n\
+         pickR : (0 s : Bool) -> {x : Int | if s then primLeInt 1 x else True} -> Int\n\
+         pickR s x = x\n\
+         useR : (0 m : Bool) -> Int -> Int\n\
+         useR m a = pickR m a\n",
+        Contracts::Check,
+    );
+    assert_eq!(
+        messages(&c),
+        vec![
+            "E0501: the precondition of `Main.pick` cannot be checked at run time: it uses the erased `m`",
+            "E0501: the precondition of `Main.lit` cannot be checked at run time: it uses the erased `k`",
+            "E0501: the refinement `if m then 1 <= a else True` cannot be checked at run time: it uses the erased `m`",
+        ]
+    );
+    assert!(c.unproved.is_empty());
+    // One branch, whose field is not used: checked at run time.
+    let (_, c) = checked_in(
+        "module Main\n\
+         one : (0 w : Unit) -> (x : Int) -> {0 r : {u : () | case w of { MkUnit => primLeInt 1 x }}} -> Int\n\
+         one w x = x\n\
+         use : (0 v : Unit) -> Int -> Int\n\
+         use v a = one v a\n",
+        Contracts::Check,
+    );
+    assert_eq!(c.unproved.len(), 1, "{:?}", messages(&c));
+    assert!(messages(&c)[0].starts_with("W0507"), "{:?}", messages(&c));
+}

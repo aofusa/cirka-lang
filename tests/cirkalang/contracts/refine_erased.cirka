@@ -1,0 +1,23 @@
+module Main
+
+-- With `--contracts=check`, a refinement that uses an erased variable of
+-- the caller at run time cannot be checked then (E0501, FEAT-0305).
+-- Choosing a branch by an erased value uses it: lowering runs the first
+-- branch of a match on an erased value, so the check would test that
+-- branch whatever the value.
+
+-- The argument must be nonzero when `strict` holds.
+pick : (0 strict : Bool) -> {x : Int | if strict then x /= 0 else True} -> Int
+pick strict x = x
+
+use : (0 s : Bool) -> Int -> Int
+use s a = pick s a
+
+pickNat : (0 n : Nat) -> {x : Int | case n of { Z => True; S _ => x > 5 }} -> Int
+pickNat n x = x
+
+useNat : (0 k : Nat) -> Int -> Int
+useNat k a = pickNat k a
+
+main : IO ()
+main = printInt (use True 1 + useNat (S Z) 7)
