@@ -1065,6 +1065,61 @@ fn opt_gives_io_functions_the_state_token() {
 }
 
 #[test]
+fn opt_gives_parameterless_actions_the_state_token() {
+    // A top-level action that is not a state λ (`act`, run twice) gets a
+    // worker taking the token instead of staying a CAF, which would keep
+    // the actions it evaluated to (BUG-0067): `act` becomes a state λ (the
+    // worker, called only by it, is inlined back). An action that is a λ
+    // already (`one`) is not split.
+    let src = format!(
+        "{PRELUDE}(data IO (a) :newtype (IO# (-> Unit# a)))
+         (extern arg () Int#)
+         (extern out (Int#) Unit#)
+         (def put (-> Int# (IO Int))
+           (lam ((x Int#)) (cast (lam ((w Unit#)) (let! (u Unit# (extern out x)) (con I# () x))) (IO Int))))
+         (def act (IO Int) (let! (a Int# (extern arg)) (put a)))
+         (def one (IO Int) (cast (lam ((w Unit#)) (con I# () 1)) (IO Int)))
+         (def run (-> (IO Int) Int#)
+           (lam ((m (IO Int))) (case ((cast m (-> Unit# Int)) unit) (r Int) Int# ((I# v) v))))
+         (def main Int# (prim add (prim add (run act) (run act)) (run one)))"
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty());
+    let st = opt::optimize_with_stats(&mut p).unwrap();
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    assert!(st.io_arity >= 1, "{st:?}");
+    assert!(io::is_state_lam(&p.bind("act").unwrap().expr), "{all}");
+    assert!(p.bind("one$io").is_none(), "{all}");
+}
+
+#[test]
+fn split_actions_without_optimizations() {
+    // Builds without the Core optimizations (`-O0`) split the top-level
+    // actions without parameters too (BUG-0067): `act` becomes a wrapper
+    // calling its worker. A function and an action that is a λ already
+    // stay as they are.
+    let src = format!(
+        "{PRELUDE}(data IO (a) :newtype (IO# (-> Unit# a)))
+         (extern arg () Int#)
+         (extern out (Int#) Unit#)
+         (def put (-> Int# (IO Int))
+           (lam ((x Int#)) (cast (lam ((w Unit#)) (let! (u Unit# (extern out x)) (con I# () x))) (IO Int))))
+         (def act (IO Int) (let! (a Int# (extern arg)) (put a)))
+         (def one (IO Int) (cast (lam ((w Unit#)) (con I# () 1)) (IO Int)))
+         (def main Int# 0)"
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert_eq!(io::split_actions(&mut p).unwrap(), 1);
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    assert!(p.bind("act$io").is_some(), "{all}");
+    assert!(io::is_state_lam(&p.bind("act").unwrap().expr), "{all}");
+    assert!(p.bind("put$io").is_none(), "{all}");
+    assert!(p.bind("one$io").is_none(), "{all}");
+}
+
+#[test]
 fn opt_gives_state_functions_the_state() {
     // `loop` returns a newtype over a state function `Int -> P Int Int`
     // (CirkaLang's `Borrow`, FEAT-0220): like an IO action, it gets a

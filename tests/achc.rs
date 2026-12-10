@@ -535,9 +535,12 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
             if expect_leak && r.leaked == 0 {
                 return Outcome::Fail(format!("-O{level}: no leak, but `expect-leak` is set"));
             }
-            // Objects alive when `error` or `exit` ended the program are
-            // not leaks, unless an uncaught exception unwound (FEAT-0040).
-            if r.leaked != 0 && (want_code == 0 || r.orderly) && !expect_leak {
+            // Objects alive when `error`, `exit` or an exception in abort
+            // mode ended the program where it was are not leaks: its frames
+            // still held them (an `exitSuccess` inside a loop of `main`,
+            // BUG-0067). Only an orderly end (`main` returned, or an
+            // uncaught exception unwound, FEAT-0040) must leave none.
+            if r.leaked != 0 && r.orderly && !expect_leak {
                 return Outcome::Fail(format!("-O{level}: {} objects leaked", r.leaked));
             }
             reference = Some((out.mir, r));
@@ -577,7 +580,7 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
             &stdin,
             &r,
             true,
-            (want_code == 0 || r.orderly) && !expect_leak,
+            r.orderly && !expect_leak,
             &link,
         ) {
             Outcome::Pass => {}

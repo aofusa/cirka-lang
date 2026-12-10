@@ -45,14 +45,16 @@ pub fn stat(stderr: &str, key: &str) -> Option<u64> {
         .and_then(|v| v.parse().ok())
 }
 
-/// The `-- max-allocs: N`, `-- max-forced: N` and `-- max-array-copies: N`
-/// headers (allocations, evaluated thunks and copies of shared arrays by
-/// in-place updates of a native run).
+/// The `-- max-allocs: N`, `-- max-forced: N`, `-- max-array-copies: N`
+/// and `-- max-live: N` headers (allocations, evaluated thunks, copies of
+/// shared arrays by in-place updates and the most objects live at once of a
+/// native run).
 fn check_limits(c: &Case, name: &str, stderr: &str) -> Result<(), String> {
     for (h, key) in [
         ("max-allocs", "allocs"),
         ("max-forced", "forced"),
         ("max-array-copies", "array_copies"),
+        ("max-live", "max_live"),
     ] {
         let Some(limit) = c.header.get(h) else {
             continue;

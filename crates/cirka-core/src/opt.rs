@@ -420,7 +420,7 @@ fn ice(pass: &str, name: &str, errs: &[Diagnostic], e: &Expr) -> Diagnostic {
 }
 
 /// Lint of the whole program after a pass (debug builds only).
-fn lint_all(p: &Program, pass: &str) -> Result<(), Diagnostic> {
+pub(crate) fn lint_all(p: &Program, pass: &str) -> Result<(), Diagnostic> {
     if !cfg!(debug_assertions) {
         return Ok(());
     }

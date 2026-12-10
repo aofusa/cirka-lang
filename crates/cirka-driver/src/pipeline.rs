@@ -207,6 +207,12 @@ pub fn compile_core(
             cirka_core::opt::optimize(&mut p)
         })
         .map_err(|e| vec![to_ice(e)])?;
+    } else {
+        // The optimizations give every top-level action the state token;
+        // without them, those without parameters still get it: as CAFs
+        // they would keep the actions they have run (BUG-0067).
+        timed(opts, "IO actions", || cirka_core::io::split_actions(&mut p))
+            .map_err(|e| vec![to_ice(e)])?;
     }
     dump(opts, Stage::CoreOpt, name, || cirka_core::print_program(&p))?;
     let mut m = timed(opts, "Core to MIR", || cirka_mir::lower::lower_program(&p))?;

@@ -433,7 +433,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0064](bugs/BUG-0064-bindgen-timing-under-load.md) | `bindgen_system_headers` の時間の検査がマシンの負荷で失敗する | done | minor | FEAT-0147 |
 | [BUG-0065](bugs/BUG-0065-unwind-through-stack-argument-tail-calls.md) | 引数がスタックに渡る関数への末尾呼び出しを通ると例外のアンワインドが壊れる | done | major | BUG-0061 |
 | [BUG-0066](bugs/BUG-0066-z3-tests-without-requires.md) | Z3 で証明する CirkaLang の実行テスト 2 つが Z3 のない環境で飛ばされずに失敗する | done | minor | BUG-0061 |
-| [BUG-0067](bugs/BUG-0067-io-caf-keeps-actions.md) | `IO` の CAF (`main` など) が実行した動作の連鎖を保持してメモリを使い切る | todo | major | BUG-0063 |
+| [BUG-0067](bugs/BUG-0067-io-caf-keeps-actions.md) | `IO` の CAF (`main` など) が実行した動作の連鎖を保持してメモリを使い切る | done | major | BUG-0063 |
 | [BUG-0068](bugs/BUG-0068-surrogate-literals.md) | 文字・文字列のリテラルにサロゲートを書けない | todo | minor | BUG-0062 |
 | [BUG-0070](bugs/BUG-0070-long-expressions-achc.md) | aCHC で長い式の Core → MIR が超線形で、深い式でコンパイラが異常終了する | todo | minor | BUG-0069 |
 

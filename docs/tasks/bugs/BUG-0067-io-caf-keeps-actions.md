@@ -1,6 +1,6 @@
 # BUG-0067: `IO` の CAF (`main` など) が実行した動作の連鎖を保持してメモリを使い切る
 
-- 状態: todo
+- 状態: done
 - 重大度: major
 - 発見箇所: BUG-0063 (出力の性能を測る小さなプログラム)
 - 関連: FEAT-1006, ADR-112, BUG-0063
@@ -43,8 +43,29 @@ GHC は state hack (状態の λ を 1 回しか呼ばれないとみなす) で
 
 ## 修正
 
-- [ ] 回帰テストを追加 (上のプログラムのメモリの上限。`max_live` か RSS)
-- [ ] 修正
+- [x] 回帰テストを追加 (`tests/achc/run/h1/io_caf_constant_memory.hs`: `mapM_` の `main` の同時に生きるオブジェクトの上限
+      `-- max-live: 400` (修正前は要素ごとに約 10 個増えた)。ヘッダ `max-live` を実行テストに加えた。Core の単体テスト
+      `opt_gives_parameterless_actions_the_state_token`・`split_actions_without_optimizations`)
+- [x] 修正
+
+`io::io_arity` が、引数のないトップレベルの定義も、本体が (`cast` の下で) 状態の λ でなければ worker `f$io = λw. run(e, w)` と
+wrapper `f = cast (λw. f$io w) R` に分ける (06-ir.md §1.6、ADR-150)。worker は wrapper からしか呼ばれないので、単純化が
+wrapper へインライン化し、定義そのものが状態の λ (静的なクロージャ) になる (`Main.main = cast (λw. …)`)。λ の外へ `let` を
+浮かせる単純化 (完全な遅延性) はないので、本体は状態の λ の中に残る。Core の最適化をしない `-O0` のビルドも、引数のない
+動作だけを同じく分ける (`io::split_actions`。回帰テストの `-O0` で同時に生きるオブジェクトが 500,153 個から 90 個になった)。
+
+`main` が CAF でなくなったので、`main` の中のループから中止の様式で投げた `exitSuccess` (`diff/exit_success_when`) は、その場で
+終わったときにフレームが持つオブジェクト (ループの残りのリストのサンクなど 4 つ) を残す。これまでは CAF から届いたのでリークに
+数えなかった。リークではない (`exit` で同じ位置で終わっても同じ) ので、aCHC の実行テストのリークの検査を、終わり方が整った実行
+(インタプリタの `orderly`: `main` が返ったか、捕まらなかった例外がアンワインドした) だけにした (それまでは終了コード 0 なら常に
+検査した。10-testing.md §1)。
+
+計測 (ホスト、`-O2`、n = 2000000、出力は `/dev/null`、3 回の最小):
+
+| プログラム | 修正前 | 修正後 |
+|------|------|------|
+| `main = mapM_ print [1 .. n]` | 3.13 秒・最大 RSS 1,153 MB | 2.17 秒・2 MB |
+| `main = putStr (unlines (map show [1 .. n]))` | 6.33 秒・1,024 MB | 5.52 秒・2 MB |
 
 案: 型が `IO a` のトップレベルの定義の本体が λ でなければ η 展開し (`cast (lam ((w Unit#)) ((cast E (-> Unit# (Lazy a))) w))`)、
 関数 (静的なクロージャ) にする。動作を実行するたびに `E` を評価し直すので、`E` の純粋な部分の共有を失う (GHC の state hack と同じ
