@@ -1,5 +1,5 @@
 //! CirkaLang front end tests: parse snapshots and syntax errors
-//! (FEAT-0201).
+//! (FEAT-0201; the v2 syntax: FEAT-0304).
 
 use cirka_diagnostics::{SourceMap, Style, render};
 use cirka_testkit::{Outcome, check_expect, discover, repo_root, run_suite};
@@ -40,6 +40,70 @@ fn cirkalang_syntax_errors() {
     run_suite("cirkalang-syntax-fail", &cases, |c| {
         let src = c.source();
         let (_, errs) = cirkalang_syntax::parse(cirka_diagnostics::FileId(0), &src);
+        if errs.is_empty() {
+            return Outcome::Fail("no syntax error reported".into());
+        }
+        match check_expect(
+            &c.sibling("stderr"),
+            &render_all(&format!("{}.cirka", c.name), &src, &errs),
+        ) {
+            Ok(()) => Outcome::Pass,
+            Err(e) => Outcome::Fail(e),
+        }
+    });
+}
+
+/// tests/cirkalang/parse-v2/*.cirka parse in the v2 syntax (FEAT-0304)
+/// without errors; the AST dump matches `.ast` and, with the header
+/// `-- same-ast-as: parse/<name>.cirka`, the AST of that program in the
+/// legacy syntax.
+#[test]
+fn cirkalang_parse_v2_snapshots() {
+    let cases = discover(&repo_root().join("tests/cirkalang/parse-v2"), &["cirka"]);
+    assert!(!cases.is_empty());
+    run_suite("cirkalang-parse-v2", &cases, |c| {
+        let src = c.source();
+        let (m, errs) = cirkalang_syntax::parse_v2(cirka_diagnostics::FileId(0), &src);
+        if !errs.is_empty() {
+            return Outcome::Fail(render_all(&c.name, &src, &errs));
+        }
+        let ast = cirkalang_syntax::print::print_module(&m);
+        if let Some(old) = c.header.get("same-ast-as") {
+            let Ok(old_src) =
+                std::fs::read_to_string(repo_root().join("tests/cirkalang").join(old))
+            else {
+                return Outcome::Fail(format!("cannot read tests/cirkalang/{old}"));
+            };
+            let (om, errs) = cirkalang_syntax::parse(cirka_diagnostics::FileId(0), &old_src);
+            if !errs.is_empty() {
+                return Outcome::Fail(render_all(old, &old_src, &errs));
+            }
+            let old_ast = cirkalang_syntax::print::print_module(&om);
+            if old_ast != ast {
+                return Outcome::Fail(format!(
+                    "the AST differs from that of {old} (legacy):\n{old_ast}\nv2:\n{ast}"
+                ));
+            }
+        }
+        match check_expect(&c.sibling("ast"), &ast) {
+            Ok(()) => Outcome::Pass,
+            Err(e) => Outcome::Fail(e),
+        }
+    });
+}
+
+/// tests/cirkalang/fail/syntax-v2/*.cirka report the errors in `.stderr`
+/// in the v2 syntax (FEAT-0304).
+#[test]
+fn cirkalang_syntax_v2_errors() {
+    let cases = discover(
+        &repo_root().join("tests/cirkalang/fail/syntax-v2"),
+        &["cirka"],
+    );
+    assert!(!cases.is_empty());
+    run_suite("cirkalang-syntax-v2-fail", &cases, |c| {
+        let src = c.source();
+        let (_, errs) = cirkalang_syntax::parse_v2(cirka_diagnostics::FileId(0), &src);
         if errs.is_empty() {
             return Outcome::Fail("no syntax error reported".into());
         }

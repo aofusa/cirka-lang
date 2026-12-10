@@ -1,0 +1,39 @@
+-- Functions (12-cirkalang.md §9.1): implicit parameters and constraints
+-- in brackets, multiplicities as words, contracts, modifiers, operators
+-- as names and declarations without a body.
+module Main;
+
+infixr 5 ++;
+prim Int : Type;
+
+fn id[implicit a : Type](x : a) -> a { x }
+
+fn swap[implicit a : Type, implicit b : Type](lin p : (a, b)) -> (b, a) {
+  match p { (x, y) => (y, x) }
+}
+
+fn replicate[erased n : Nat](many x : Int, v : Vect n Int) -> Vect n Int;
+
+fn elem[implicit a : Type, Eq a](x : a, xs : List a) -> Bool {
+  match xs {
+    Nil => False;
+    y :: ys => x == y || elem x ys;
+  }
+}
+
+fn (++)(xs : List Int, ys : List Int) -> List Int { append xs ys }
+
+-- Without a body, a name alone is a type variable.
+fn map(a -> b, List a) -> List b;
+
+fn safeDiv(n : Int, refined(d : Int | d /= 0)) -> Int { n / d }
+
+fn pos(n : Int) -> refined(r : Int | r > n);
+
+fn plusZero(n : Nat) -> plus n Z === n;
+
+total private fn len(xs : List Int) -> Int decreasing (length xs) {
+  match xs { Nil => 0; _ :: rest => 1 + len rest }
+}
+
+trusted total fn sized(n : Int) -> List Int ensures (\r => length r == n) { [] }

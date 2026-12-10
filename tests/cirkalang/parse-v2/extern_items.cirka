@@ -1,0 +1,17 @@
+-- The declarations of extern blocks (spec-v0.0.6.md §1): functions (with
+-- a symbol, variadic), types, constants, enumerations and records.
+extern "C" link "z" {
+  type ZInternal;
+  type Bytef = CUChar;
+  const MAX : CInt = -15;
+  const NAME : String = "z";
+  const HALF : CDouble = 0.5;
+  enum Flush : CInt { Z_NO_FLUSH = 0; Z_BAD = -2; }
+  struct Point { x : CInt; y : CArray 2 CFloat; }
+  packed struct P { a : CChar; }
+  union U { i : CInt; }
+  fn deflate(strm : Ptr ZStream, CInt) -> IO CInt;
+  fn deflateInit(Ptr ZStream) -> IO CInt = "deflateInit_";
+  fn printf(Ptr CChar, ..., CInt) -> IO CInt;
+  fn call(FunPtr (CInt -> IO CInt), CInt) -> IO CInt = "dynamic";
+}

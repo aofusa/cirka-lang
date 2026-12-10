@@ -1,0 +1,15 @@
+(module Main)
+(data Maybe a
+  (Nothing )
+  (Just a)
+  (deriving Eq Show))
+(data List (a : Type)
+  (Nil : (List a))
+  (:: : (-> a (-> (List a) (List a)))))
+(data Vect (a : Type) : (-> (0 n : Nat) Type)
+  (VNil : (Vect a 0))
+  (VCons : (-> a (-> (Vect a n) (Vect a (S n))))))
+(data Pair (1 a : LType) (w b : Type) : LType
+  (MkPair a b))
+(data Positive
+  (MkPositive : (-> (n : (subset n Int (ops n > 0))) Positive)))

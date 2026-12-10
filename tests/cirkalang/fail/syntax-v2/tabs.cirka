@@ -1,0 +1,5 @@
+-- Tabs are lexical errors (E1001), one per run, also in comments and
+-- literals.
+fn f() -> String {
+	"a	b"		-- c	d
+}

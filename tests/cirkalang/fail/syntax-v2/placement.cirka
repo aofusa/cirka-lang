@@ -1,0 +1,9 @@
+fn f() -> Int { 1 }
+
+module M;
+
+import A;
+
+tests { tests { } }
+
+mutual { fn g() -> Int { 2 } }

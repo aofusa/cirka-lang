@@ -1,0 +1,10 @@
+-- same-ast-as: parse/contracts.cirka
+module Main;
+
+data Range -> Type {
+  MkRange : (lo : Int) -> (hi : Int) -> Range invariant (lo <= hi);
+}
+
+fn clamp(lo : Int, hi : Int, Int) -> Int
+  requires (lo <= hi)
+  ensures (\r => r >= lo);

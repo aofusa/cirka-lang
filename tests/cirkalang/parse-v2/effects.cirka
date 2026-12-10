@@ -1,0 +1,11 @@
+-- Effects (spec-v0.0.7.md §2.2): the operations are declared with the
+-- types of their arguments.
+module Main;
+
+effect Counter { fn tick(Int) -> (); }
+
+private effect State(s : Type) {
+  fn get() -> s;
+  fn put(s) -> ();
+  fn replace(s) -> ();
+}

@@ -1,0 +1,6 @@
+(module Main)
+(trait () Show ((a : Type)) (sig (show) (-> a String)) (sig (showList) (-> (xs : (List a)) String)) (def showList (xs) (concatMap show xs)))
+(trait ((Eq a)) Ord ((a : Type)) (sig (compare) (-> a (-> a Ordering))))
+(impl () (Show Int) (def show (n) (showInt n)))
+(impl {a : Type} ((Show a)) (Show (List a)) (def show (xs) (showList xs)))
+(impl {a : LType} {b : Type} () (Show (T a b)) (def show (_) "T"))

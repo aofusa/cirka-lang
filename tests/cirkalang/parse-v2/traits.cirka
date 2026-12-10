@@ -1,0 +1,18 @@
+-- Traits and their implementations: the methods of an `impl` have no
+-- types, which come from the trait.
+module Main;
+
+trait Show(a : Type) {
+  fn show(a) -> String;
+  fn showList(xs : List a) -> String { concatMap show xs }
+}
+
+trait Ord[Eq a](a : Type) { fn compare(a, a) -> Ordering; }
+
+impl Show Int { fn show(n) { showInt n } }
+
+impl[implicit a : Type, Show a] Show (List a) {
+  fn show(xs) { showList xs }
+}
+
+impl[implicit a : LType, implicit b : Type] Show (T a b) { fn show(_) { "T" } }

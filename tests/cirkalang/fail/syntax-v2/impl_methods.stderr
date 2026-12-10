@@ -1,0 +1,34 @@
+error[E1006]: an `impl` may contain only method definitions
+ --> impl_methods.cirka:4:3
+  |
+4 |   fn show(x : Int) -> String { "" }
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^ not allowed in an `impl` block
+  = help: write a method without types, which come from the trait: `fn name(x, y) { … }`
+error[E1005]: a method of an `impl` is written without types
+ --> impl_methods.cirka:8:9
+  |
+8 |   fn eq(x : Int, y) { True }
+  |         ^ a type
+  = help: its type comes from the trait: `fn name(x, y) { … }`
+error[E1006]: the variables of an `impl` are `implicit`
+  --> impl_methods.cirka:11:6
+   |
+11 | impl[lin a : Type] Show a { }
+   |      ^^^ write `implicit a : K`
+error[E1006]: `impl` cannot be private
+  --> impl_methods.cirka:13:9
+   |
+13 | private impl Show Bool { }
+   |         ^^^^ instances are visible wherever their trait is
+error[E1005]: `m` needs a type
+  --> impl_methods.cirka:15:17
+   |
+15 | trait C(a) { fn m(x) { x } }
+   |                 ^ write `fn name(x : A) -> R`
+   = help: only the methods of an `impl` are written without types
+error[E1002]: expected a type name, found `[`
+  --> impl_methods.cirka:17:6
+   |
+17 | trait[Eq a] Ord(a) { }
+   |      ^ expected a type name
+   = help: the constraints of a trait follow its name: `trait Ord[Eq a](a : Type) { … }`

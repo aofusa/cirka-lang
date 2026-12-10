@@ -1,0 +1,2 @@
+-- `ω` is not part of the v2 syntax (E1001): it is read as `many`.
+fn f(ω x : Int) -> Int { x }

@@ -1,0 +1,65 @@
+error[E1002]: expected a declaration, found `f`
+ --> legacy_forms.cirka:2:1
+  |
+2 | f : Int -> Int
+  | ^ expected a declaration
+  = help: the v2 syntax declares a function with `fn name(x : A) -> R { … }`
+error[E1002]: expected `{` or `;`, found `=`
+ --> legacy_forms.cirka:5:22
+  |
+5 | fn g(x : Int) -> Int = x;
+  |                      ^ expected `{` or `;`
+  = help: the body of a function is a block: `fn f(x : A) -> R { … }`
+error[E1002]: multiplicities are words in the v2 syntax
+ --> legacy_forms.cirka:7:6
+  |
+7 | fn h(0 x : Int) -> Int { x }
+  |      ^ write `erased`, `lin` or `many`
+error[E1002]: expected an expression, found keyword `case`
+ --> legacy_forms.cirka:9:24
+  |
+9 | fn k(x : Int) -> Int { case x of { _ => 1 } }
+  |                        ^^^^ expected an expression
+  = help: the v2 syntax writes `match e { P => e; … }`
+error[E1002]: expected `(`, found `x`
+  --> legacy_forms.cirka:11:28
+   |
+11 | fn l(x : Bool) -> Int { if x then 1 else 2 }
+   |                            ^ expected `(`
+   = help: the v2 syntax writes `if (c) { … } else { … }`
+error[E1002]: expected `;` or `}`, found `=`
+  --> legacy_forms.cirka:13:27
+   |
+13 | fn m(x : Int) -> Bool { x = 1 }
+   |                           ^ expected `;` or `}`
+   = help: propositional equality is `===`; `=` only defines and binds
+error[E1002]: expected `;` or `}`, found keyword `in`
+  --> legacy_forms.cirka:15:34
+   |
+15 | fn n(x : Int) -> Int { let y = x in y }
+   |                                  ^^ expected `;` or `}`
+   = help: the v2 syntax writes `{ let x = e; body }` instead of `let … in`
+error[E1002]: `{x : A …}` is not part of the v2 syntax
+  --> legacy_forms.cirka:17:10
+   |
+17 | fn o(x : {n : Int | n > 0}) -> Int { 1 }
+   |          ^ a block starts here
+   = help: write a refinement type as `refined(x : A | p)` and an implicit parameter as `[implicit x : A]`
+error[E1002]: expected `(`, found `{`
+  --> legacy_forms.cirka:19:5
+   |
+19 | fn p{a : Type}(x : a) -> a { x }
+   |     ^ expected `(`
+   = help: implicit parameters are written in brackets: `fn name[implicit a : Type](x : a) -> R`
+error[E1002]: expected `{`, found `=`
+  --> legacy_forms.cirka:21:8
+   |
+21 | data T = A | B
+   |        ^ expected `{`
+   = help: the v2 syntax lists the constructors in a block: `data T(a : Type) { C : T a; D a; }`
+error[E1002]: expected a declaration, found keyword `where`
+  --> legacy_forms.cirka:23:28
+   |
+23 | fn q(x : Int) -> Int { x } where
+   |                            ^^^^^ expected a declaration
+   = help: the v2 syntax writes a block `{ … }` instead of `where`

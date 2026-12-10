@@ -1,0 +1,21 @@
+error[E1122]: the arguments of an operation are plain values
+ --> effect_ops.cirka:3:13
+  |
+3 |   fn op(x : Int) -> ();
+  |             ^^^ write the types of the arguments without names or multiplicities: `fn op(A, B) -> R;`
+error[E1122]: an effect may contain only the signatures of its operations
+ --> effect_ops.cirka:4:3
+  |
+4 |   fn other(Int) -> () { () }
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^ not allowed in an `effect` block
+error[E1005]: a parameter of a function with a body needs a name
+ --> effect_ops.cirka:4:12
+  |
+4 |   fn other(Int) -> () { () }
+  |            ^^^ a type without a name
+  = help: write `x : A`, or `_ : A` when it is not used
+error[E1122]: the operation `op` is declared twice
+ --> effect_ops.cirka:5:6
+  |
+5 |   fn op(Bool) -> ();
+  |      ^^ already an operation of this effect

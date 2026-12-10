@@ -1,0 +1,10 @@
+extern "Rust" link "a b" { }
+
+extern "C" {
+  fn f(CInt, ..., ...) -> IO ();
+  type foo;
+  const X : CInt = y;
+  fn g(Int) -> Int { 1 }
+  fn h(Int);
+  labs : Int -> Int;
+}

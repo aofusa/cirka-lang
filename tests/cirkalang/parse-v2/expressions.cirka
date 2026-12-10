@@ -1,0 +1,44 @@
+-- Expressions: blocks and `let`, `if`, `match`, `do`, lambdas, sections,
+-- and the constructs closed by `}` as operands.
+module Main;
+
+fn sign(n : Int) -> Int {
+  if (n > 0) { 1 } else if (n < 0) { -1 } else { 0 }
+}
+
+fn area(s : Shape) -> Int {
+  let pi = 3;
+  let lin t : Shape = s;
+  match t {
+    Circle r => pi * r * r;
+    Rect w h => w * h;
+  }
+}
+
+fn main() -> IO () {
+  do {
+    x <- readInt;
+    let y = x + 1;
+    let z = - y * 2;
+    Just w <- lookup y | Nothing => pure () | Just _ => pure ();
+    (a, _) <- pair;
+    r <- act?;
+    act2?;
+    if (y > 0) { printInt y } else { printInt (negate y) };
+    pure ()
+  }
+}
+
+fn sections() -> T {
+  (map (+ 1) . filter (`elem` xs) $ ys, (-) 1 2, (- 4), (x `mod`), [1, 2], ?hole, _)
+}
+
+fn lambda() -> T { \x, (lin y : Int), _ => (x : Int) }
+
+fn closed(c : Bool) -> Int {
+  if (c) { 1 } else { 2 } + match c { True => 3; False => 4 } + { let k = 5; k }
+}
+
+fn bind() -> IO Int { act >>= \x => do { pure (x + 1) } }
+
+fn types() -> Type { [implicit a : Type, Show a] -> (x : a) -> (lin y : a) -> List a }

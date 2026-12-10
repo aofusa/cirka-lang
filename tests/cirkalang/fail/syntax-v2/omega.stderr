@@ -1,0 +1,6 @@
+error[E1001]: `ω` is not part of the v2 syntax
+ --> omega.cirka:2:6
+  |
+2 | fn f(ω x : Int) -> Int { x }
+  |      ^ `ω`
+  = help: write `many` for the unrestricted multiplicity

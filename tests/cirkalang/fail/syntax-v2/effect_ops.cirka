@@ -1,0 +1,6 @@
+-- The operations of an effect are signatures with plain arguments.
+effect E {
+  fn op(x : Int) -> ();
+  fn other(Int) -> () { () }
+  fn op(Bool) -> ();
+}

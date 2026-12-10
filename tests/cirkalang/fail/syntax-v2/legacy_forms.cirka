@@ -1,0 +1,23 @@
+-- The forms of the legacy syntax are errors that tell the v2 form.
+f : Int -> Int
+f x = x
+
+fn g(x : Int) -> Int = x;
+
+fn h(0 x : Int) -> Int { x }
+
+fn k(x : Int) -> Int { case x of { _ => 1 } }
+
+fn l(x : Bool) -> Int { if x then 1 else 2 }
+
+fn m(x : Int) -> Bool { x = 1 }
+
+fn n(x : Int) -> Int { let y = x in y }
+
+fn o(x : {n : Int | n > 0}) -> Int { 1 }
+
+fn p{a : Type}(x : a) -> a { x }
+
+data T = A | B
+
+fn q(x : Int) -> Int { x } where

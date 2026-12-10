@@ -1,0 +1,42 @@
+error[E1007]: unknown calling convention `Rust`
+ --> extern_errors.cirka:1:8
+  |
+1 | extern "Rust" link "a b" { }
+  |        ^^^^^^ expected "C" or "cirka"
+error[E1007]: `a b` is not the name of a library
+ --> extern_errors.cirka:1:20
+  |
+1 | extern "Rust" link "a b" { }
+  |                    ^^^^^ linked as `-l<name>`
+error[E1273]: a function has one `...`
+ --> extern_errors.cirka:4:19
+  |
+4 |   fn f(CInt, ..., ...) -> IO ();
+  |                   ^^^ second `...`
+error[E1002]: expected a name starting with an upper-case letter, found `foo`
+ --> extern_errors.cirka:5:8
+  |
+5 |   type foo;
+  |        ^^^ expected a name starting with an upper-case letter
+error[E1002]: expected a literal, found `y`
+ --> extern_errors.cirka:6:20
+  |
+6 |   const X : CInt = y;
+  |                    ^ expected a literal
+error[E1007]: an extern function has no body
+ --> extern_errors.cirka:7:20
+  |
+7 |   fn g(Int) -> Int { 1 }
+  |                    ^ it is defined in another language
+error[E1002]: expected `->`, found `;`
+ --> extern_errors.cirka:8:12
+  |
+8 |   fn h(Int);
+  |            ^ expected `->`
+  = help: an extern function declares its result type: `fn name(A) -> R;`
+error[E1002]: expected an extern declaration, found `labs`
+ --> extern_errors.cirka:9:3
+  |
+9 |   labs : Int -> Int;
+  |   ^^^^ expected an extern declaration
+  = help: declare a function as `fn name(A, B) -> R;` (and its symbol as `fn name(A) -> R = "symbol";`)

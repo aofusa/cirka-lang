@@ -1,0 +1,17 @@
+-- The methods of an `impl` have no types (they come from the trait), and
+-- the variables of an `impl` are `implicit`.
+impl Show Int {
+  fn show(x : Int) -> String { "" }
+}
+
+impl Eq Int {
+  fn eq(x : Int, y) { True }
+}
+
+impl[lin a : Type] Show a { }
+
+private impl Show Bool { }
+
+trait C(a) { fn m(x) { x } }
+
+trait[Eq a] Ord(a) { }

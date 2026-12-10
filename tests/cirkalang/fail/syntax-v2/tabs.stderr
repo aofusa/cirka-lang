@@ -1,0 +1,24 @@
+error[E1001]: tabs are not allowed in the v2 syntax
+ --> tabs.cirka:4:1
+  |
+4 | 	"a	b"		-- c	d
+  | ^^^^ tab
+  = help: indent with spaces; in a literal, write `\t`
+error[E1001]: tabs are not allowed in the v2 syntax
+ --> tabs.cirka:4:4
+  |
+4 | 	"a	b"		-- c	d
+  |       ^^^^ tab
+  = help: indent with spaces; in a literal, write `\t`
+error[E1001]: tabs are not allowed in the v2 syntax
+ --> tabs.cirka:4:7
+  |
+4 | 	"a	b"		-- c	d
+  |             ^^^^^^^^ tab
+  = help: indent with spaces; in a literal, write `\t`
+error[E1001]: tabs are not allowed in the v2 syntax
+ --> tabs.cirka:4:13
+  |
+4 | 	"a	b"		-- c	d
+  |                         ^^^^ tab
+  = help: indent with spaces; in a literal, write `\t`

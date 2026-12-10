@@ -1,0 +1,5 @@
+fn f(c : Bool) -> Int {
+  if (c) { 1 }
+}
+
+fn g(c : Bool) -> Int { if (c) { 1 } else { 2 } }
