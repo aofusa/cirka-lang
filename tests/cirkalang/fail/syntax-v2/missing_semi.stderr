@@ -8,8 +8,8 @@ error[E1002]: expected `;` or `}`, found keyword `let`
   |
 4 |   let x = 1
   |            ^ add `;` here
-error[E1002]: expected `;`, found `}`
- --> missing_semi.cirka:9:14
-  |
-9 | data T { A; B }
-  |              ^ add `;` here
+error[E1002]: expected `;`, found keyword `fn`
+  --> missing_semi.cirka:11:19
+   |
+11 |   fn p(Int) -> Int
+   |                   ^ add `;` here

@@ -6,4 +6,10 @@ fn f() -> Int {
   x + y
 }
 
+-- The last item of a block of declarations needs no `;` (FEAT-0305).
+extern "C" {
+  fn p(Int) -> Int
+  fn q(Int) -> Int
+}
+
 data T { A; B }

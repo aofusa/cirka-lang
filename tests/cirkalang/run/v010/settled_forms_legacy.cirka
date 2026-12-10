@@ -1,0 +1,18 @@
+-- The program of settled_forms.cirka in the legacy syntax (FEAT-0305): the
+-- same declarations and output.
+module Main
+
+data Shape = Circle Int | Rect Int Int
+
+trait Describe (a : Type) where
+  describe : (x : a) -> String
+
+impl Describe Shape where
+  describe s = case s of
+    Circle _ => "circle"
+    Rect _ _ => "rectangle"
+
+main : IO ()
+main = do
+  putStrLn (describe (Rect 1 1))
+  putStrLn (describe (Circle 2))

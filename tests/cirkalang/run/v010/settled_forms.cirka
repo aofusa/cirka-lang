@@ -1,0 +1,29 @@
+-- syntax: v2
+-- same-cost-as: settled_forms_legacy.cirka
+-- The forms of the v2 syntax settled in Phase 1-2 (FEAT-0305,
+-- 12-cirkalang.md §9.1) run as the same program in the legacy syntax
+-- (settled_forms_legacy.cirka): the last item of a block of declarations
+-- without its `;`.
+module Main;
+
+data Shape { Circle Int; Rect Int Int }
+
+trait Describe(a : Type) {
+  fn describe(x : a) -> String
+}
+
+impl Describe Shape {
+  fn describe(s) {
+    match s {
+      Circle _ => "circle";
+      Rect _ _ => "rectangle"
+    }
+  }
+}
+
+fn main() -> IO () {
+  do {
+    putStrLn (describe (Rect 1 1));
+    putStrLn (describe (Circle 2))
+  }
+}

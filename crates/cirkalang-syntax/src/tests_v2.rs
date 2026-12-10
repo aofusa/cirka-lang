@@ -69,6 +69,20 @@ fn same(src: &str, old: &str) {
     );
 }
 
+/// Two texts in the v2 syntax have the same AST (but the positions): a
+/// short form and the longer one it stands for.
+#[track_caller]
+fn same_v2(short: &str, long: &str) {
+    let (s, l) = (v2_ast(short), v2_ast(long));
+    assert_eq!(
+        print::structure(&s),
+        print::structure(&l),
+        "\n{short}\nshort: {}\nlong:  {}",
+        print::print_module(&s),
+        print::print_module(&l)
+    );
+}
+
 fn v2_errors(src: &str) -> Vec<Diagnostic> {
     parse_v2(FileId(0), src).1
 }
@@ -436,6 +450,83 @@ fn parses_extern_blocks_like_the_legacy_syntax() {
         "E1007",
         "not the name of a library",
     );
+}
+
+// ---- the forms settled in Phase 1-2 (FEAT-0305) ----
+
+#[test]
+fn parses_the_forms_settled_in_phase_1_2() {
+    // The `;` after the last item of a block of declarations may be left
+    // out: the `}` ends it.
+    same("data T { A; B }", "data T = A | B");
+    for (short, long) in [
+        (
+            "trait C(a : Type) { fn m(a) -> a; fn n(a) -> a }",
+            "trait C(a : Type) { fn m(a) -> a; fn n(a) -> a; }",
+        ),
+        (
+            "effect E { fn op(Int) -> () }",
+            "effect E { fn op(Int) -> (); }",
+        ),
+        (
+            "extern \"C\" { type F; fn f(Int) -> Int; enum K : CInt { A = 0; B = 1 } struct P { x : CInt; y : CInt } union U { i : CInt } }",
+            "extern \"C\" { type F; fn f(Int) -> Int; enum K : CInt { A = 0; B = 1; } struct P { x : CInt; y : CInt; } union U { i : CInt; } }",
+        ),
+        (
+            "extern \"C\" { const K : CInt = 1 }\nextern \"C\" { type F = CInt }",
+            "extern \"C\" { const K : CInt = 1; }\nextern \"C\" { type F = CInt; }",
+        ),
+        (
+            "data V -> (erased n : Nat) -> Type { N : V 0; C : (x : Int) -> V (S n) invariant (x > 0) }",
+            "data V -> (erased n : Nat) -> Type { N : V 0; C : (x : Int) -> V (S n) invariant (x > 0); }",
+        ),
+        (
+            "data T(a : Type) { private A a; B }",
+            "data T(a : Type) { private A a; B; }",
+        ),
+        (
+            "tests { fn h() -> Int; prim X : Type; infixl 6 +++ }",
+            "tests { fn h() -> Int; prim X : Type; infixl 6 +++; }",
+        ),
+    ] {
+        same_v2(short, long);
+    }
+}
+
+#[test]
+fn misuses_of_the_settled_forms() {
+    // A `;` between two items is still required, where it goes.
+    has_error(
+        "extern \"C\" { fn f(Int) -> Int fn g(Int) -> Int }",
+        "E1002",
+        "add `;` here",
+    );
+    has_error(
+        "trait C(a : Type) { fn m(a) -> a fn n(a) -> a }",
+        "E1002",
+        "expected `{` or `;`",
+    );
+    has_error("data T { A : T B : T }", "E1002", "expected `;`");
+    // At the top level the `;` is required, also before a stray `}`.
+    for src in ["fn f() -> Int", "module M", "import A", "fn f() -> Int }"] {
+        let errs = v2_errors(src);
+        assert!(
+            errs.iter().any(|e| e.code.as_deref() == Some("E1002")
+                && e.message.starts_with("expected `")
+                && e.message.contains(";`")),
+            "{src}: {:?}",
+            messages(&errs)
+        );
+    }
+    for src in [
+        "data T { A; B }",
+        "effect E { fn tick(Int) -> () }",
+        "trait C(a : Type) { fn m(a) -> a }",
+    ] {
+        assert!(v2_errors(src).is_empty(), "{src}");
+    }
+    // A method of an `impl` needs its body.
+    has_error("impl C T { fn m(x) }", "E1005", "needs a body");
 }
 
 // ---- diagnostics ----

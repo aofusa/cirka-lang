@@ -806,9 +806,10 @@ impl Parser {
         }
     }
 
-    /// `{ decl … }`: declarations, each ending with `;` or with a block.
-    /// What the block cannot contain (`contents`) ends it where the braces
-    /// after it do not balance: there, the `}` is missing.
+    /// `{ decl … }`: declarations, each ending with `;` or with a block; the
+    /// `;` after the last one may be left out. What the block cannot
+    /// contain (`contents`) ends it where the braces after it do not
+    /// balance: there, the `}` is missing.
     fn decl_block<T>(
         &mut self,
         contents: Contents,
@@ -850,11 +851,13 @@ impl Parser {
         }
     }
 
-    /// The `;` that ends a declaration without a block. When it is
-    /// missing before something that can follow, the declaration is kept.
-    /// The error points to where the `;` goes, after the previous token.
-    fn end_item(&mut self) -> R<()> {
-        if self.eat(&Tok::Semi) {
+    /// The `;` that ends a declaration without a block. In a block of
+    /// declarations (`in_block`), the `}` of the block also ends its last
+    /// item. When the `;` is missing before something that can follow, the
+    /// declaration is kept. The error points to where the `;` goes, after
+    /// the previous token.
+    fn end_item(&mut self, in_block: bool) -> R<()> {
+        if self.eat(&Tok::Semi) || (in_block && self.at(&Tok::RBrace)) {
             return Ok(());
         }
         let d = if self.at(&Tok::Equals) {
@@ -918,7 +921,7 @@ impl Parser {
                     );
                 }
                 m.name = Some((path, span));
-                self.end_item()
+                self.end_item(false)
             }
             Tok::Kw(Kw::Import) => {
                 self.bump();
@@ -952,7 +955,7 @@ impl Parser {
                     names,
                     span,
                 });
-                self.end_item()
+                self.end_item(false)
             }
             _ => {
                 let ds = self.decl(Ctx::Top)?;
@@ -1060,7 +1063,7 @@ impl Parser {
             Tok::Kw(Kw::Data) => DeclKind::Data(self.data()?),
             Tok::Kw(k @ (Kw::Infix | Kw::Infixl | Kw::Infixr)) => {
                 let d = self.fixity(k)?;
-                self.end_item()?;
+                self.end_item(ctx != Ctx::Top)?;
                 d
             }
             Tok::Kw(Kw::Prim) => {
@@ -1072,7 +1075,7 @@ impl Parser {
                 };
                 self.expect(&Tok::Colon, "`:`")?;
                 let ty = self.expr()?;
-                self.end_item()?;
+                self.end_item(ctx != Ctx::Top)?;
                 DeclKind::Prim {
                     name,
                     name_span,
@@ -1647,6 +1650,9 @@ impl Parser {
                 self.bump();
                 None
             }
+            // The last item of a block of declarations: its `}` (read by
+            // the block) ends the signature.
+            Tok::RBrace if ctx != Ctx::Top => None,
             _ => {
                 let mut d = self.expected("`{` or `;`");
                 if self.at(&Tok::Equals) {
@@ -2192,7 +2198,7 @@ impl Parser {
                     contract_error(&mut self.errs, sp, "`invariant` needs a field to refine");
                 }
             }
-            self.end_item()?;
+            self.end_item(true)?;
             return Ok(names
                 .into_iter()
                 .map(|(n, sp)| ConDecl {
@@ -2217,7 +2223,7 @@ impl Parser {
             );
             return Err(());
         }
-        self.end_item()?;
+        self.end_item(true)?;
         Ok(vec![ConDecl {
             name,
             span,
@@ -2506,7 +2512,7 @@ impl Parser {
             );
             return Err(());
         }
-        self.end_item()?;
+        self.end_item(true)?;
         let (ty, _) = self.fn_type(brackets, params, result, false);
         let (ty, variadic) = strip_ellipsis(&mut self.errs, ty);
         Ok(ExternSig {
@@ -2535,7 +2541,7 @@ impl Parser {
                 } else {
                     ExternItemKind::Opaque
                 };
-                self.end_item()?;
+                self.end_item(true)?;
                 k
             }
             "const" => {
@@ -2543,7 +2549,7 @@ impl Parser {
                 let ty = self.expr()?;
                 self.expect(&Tok::Equals, "`=`")?;
                 let value = self.extern_literal(true)?;
-                self.end_item()?;
+                self.end_item(true)?;
                 ExternItemKind::Const { ty, value }
             }
             "enum" => {
@@ -2559,7 +2565,7 @@ impl Parser {
                     };
                     p.expect(&Tok::Equals, "`=`")?;
                     let value = p.extern_literal(false)?;
-                    p.end_item()?;
+                    p.end_item(true)?;
                     Ok(ExternConst { name, span, value })
                 })?;
                 ExternItemKind::Enum { repr, consts }
@@ -2575,7 +2581,7 @@ impl Parser {
                     };
                     p.expect(&Tok::Colon, "`:`")?;
                     let ty = p.expr()?;
-                    p.end_item()?;
+                    p.end_item(true)?;
                     Ok(ExternField { name, span, ty })
                 })?;
                 ExternItemKind::Record {

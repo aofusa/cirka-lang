@@ -1,0 +1,20 @@
+-- The legacy form of parse-v2/settled_forms.cirka (FEAT-0305).
+module Main
+
+data Shape = Circle Int | Rect Int Int
+
+trait Describe (a : Type) where
+  describe : a -> String
+
+effect Counter where
+  tick : Int -> ()
+  reset : ()
+
+extern "C" where
+  labs : Int -> Int
+  enum K : CInt where
+    A = 0
+    B = 1
+  struct P where
+    x : CInt
+    y : CInt

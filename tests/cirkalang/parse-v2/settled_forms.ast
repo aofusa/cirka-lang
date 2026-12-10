@@ -1,0 +1,7 @@
+(module Main)
+(data Shape
+  (Circle Int)
+  (Rect Int Int))
+(trait () Describe ((a : Type)) (sig (describe) (-> a String)))
+(effect Counter () (sig (tick) (-> Int ())) (sig (reset) ()))
+(extern "C" (labs (-> Int Int)) (enum K CInt (A 0) (B 1)) (struct P (x CInt) (y CInt)))
