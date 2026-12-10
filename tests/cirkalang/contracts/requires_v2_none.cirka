@@ -40,11 +40,13 @@ fn keep(n : Int, lin s : String) -> String
   s
 }
 
--- Recursion passes the proof, which the termination check skips.
+-- Recursion passes the proof, which the termination check skips. (`k`
+-- is passed as it is: `Int` wraps, so `k + 1 >= 0` does not follow from
+-- `k >= 0`, BUG-0018.)
 total fn count(xs : List Int, k : Int) -> Int
   -- (no precondition)
 {
-  match xs { Nil => k; _ :: rest => count rest (k + 1); }
+  match xs { Nil => k; _ :: rest => count rest k + 1; }
 }
 
 fn main() -> IO () {
