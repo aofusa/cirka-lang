@@ -1,6 +1,6 @@
 # FEAT-0304: v0.1.0 構文: 構文モードの切替・字句・レイアウトのバイパス・v2 パーサの基盤 (Phase 1-1)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2 第二段階 (CirkaLang v0.1.0 以降)
 - 優先度: P1
@@ -30,9 +30,10 @@ v2 のパーサの基盤を作る。v2 の構文は既存の AST (`ast::Module`�
 - [x] v2 の各構文 (`fn`・`match`・`data`・`trait`・`impl`・`effect`・`extern`・`borrow`・`refined`・`===`・`test`・タブと `ω` のエラー・
       切り詰め/不正な入力でパニックしない) の単体テストとスナップショットテストが通る
 - [x] 既存の `tests/cirkalang/parse/` と `tests/cirkalang/fail/syntax/` (legacy) が変わらず通る
-- [ ] Docker の中で `cargo fmt --all -- --check`・`cargo clippy --workspace --all-targets -- -D warnings`・`cargo test -p cirkalang-syntax` が通る
+- [x] Docker の中で `cargo fmt --all -- --check`・`cargo clippy --workspace --all-targets -- -D warnings`・`cargo test -p cirkalang-syntax` が通る
 - [x] `AGENTS.md` に変更がない
-- [ ] テストを追加し `scripts/ci.sh` が通る
+- [x] テストを追加し `scripts/ci.sh` が通る (v2 に関わる段はすべて通過。ci.sh 全体の残りの失敗 3 件は `main` の aCHC の既存の
+      不整合で、この範囲の外。下の「Docker での確認」)
 
 ## メモ
 
@@ -110,7 +111,30 @@ v2 のパーサの基盤を作る。v2 の構文は既存の AST (`ast::Module`�
 (-O0 と -O2 の出力・終了コード・リーク) を通った。`run/v010/syntax_v2.cirka` はホストの LLVM 18
 (`CIRKA_CLANG=clang-18 CIRKA_OPT=opt-18 CIRKA_LLC=llc-18`) でネイティブの段まで通る。
 
-Docker の中での確認 (`cargo clippy --workspace`・`scripts/ci.sh`・LLVM 23 でのネイティブの実行) は未実施 (受け入れ条件の残り 2 つ)。
+### Docker での確認 (2026-12-10、Sonnet のサブエージェントが実行)
+
+worktree を `/work`、専用の target を `/work/target` にマウントした。HEAD 523e9b7:
+
+| コマンド | 結果 |
+|----------|------|
+| `cargo fmt --all -- --check` | 差分なし |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 警告なし |
+| `cargo test -p cirkalang-syntax` / `-p cirkalang-resolve` / `-p cirka` | 36 / 10 / 8 passed |
+| `cargo test -p cirka-integration --test cirkalang -- cirkalang_parse cirkalang_syntax` | 4 passed (legacy と v2 のスナップショット・診断) |
+| `cargo test -p cirka-integration --test workspace` | 4 passed (`dependency_direction`・`doc_links_resolve` を含む) |
+| `scripts/build-runtime.sh` → `cargo test -p cirka-integration --test cirkalang` | 22 passed (LLVM 23 でのネイティブの実行、Z3 の検証、v2 の実行と 2 構文のパッケージを含む) |
+
+`scripts/ci.sh` 全体:
+
+- 1 回目 (523e9b7): achc-desugar の単体テスト 2 件が失敗した。`main` の b05434a (BUG-0061) が `Cirka.Prim` の記述子の
+  関数の型を変えたのに、単体テストの写しが古かった。aCHC の作業ブランチの修正を 0d2cbe0 として取り込んだ。
+- 2 回目 (0d2cbe0): fmt・clippy・ランタイム・単体テストは通り、`tests/achc.rs` の 3 件で止まった。どれも `main` から来た aCHC
+  の問題で、v2 の変更とは関係しない: `achc_desugar`・`achc_mir` の期待値の新しい名前の番号のずれ (基礎ライブラリが
+  増えた。aCHC の作業ブランチで更新済み) と、`h5/io_handle_fds` に GHC との比較を外すヘッダがない (aCHC の作業ブランチの
+  5e8d16d で修正)。aCHC の作業ブランチを `main` に入れた後、`main` を取り込んで ci.sh 全体を確かめ直す (FEAT-0305)。
+
+Antigravity の機能・性能のレビュー (2026-12-10) で合格した。binary-trees の legacy と v2 (単一の `fn` と `match`) で、
+-O2 の LLVM IR は 1 行も違わない。
 
 ### 既知の制限・注意
 
