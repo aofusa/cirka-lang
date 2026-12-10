@@ -583,11 +583,31 @@ fn v2_errors_have_positions_and_recover() {
     assert_eq!(errs.len(), 2, "{:?}", messages(&errs));
     let errs = v2_errors("trait C(a) { fn m(a) -> ; fn n(a) -> Int; fn o(a) -> ; }");
     assert_eq!(errs.len(), 2, "{:?}", messages(&errs));
-    // A missing `;` before the next declaration is reported once and the
-    // declaration is kept.
+    // A missing `;` before the next declaration is reported once, at the
+    // end of the previous token, and the declaration is kept.
     let (m, errs) = parse_v2(FileId(0), "import A\nfn f() -> Int { 1 }");
     assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].message, "expected `;`, found keyword `fn`");
+    assert_eq!(
+        errs[0].primary_span().map(|s| (s.start, s.end)),
+        Some((8, 8))
+    );
+    assert_eq!(errs[0].labels[0].message, "add `;` here");
     assert!(print::print_module(&m).contains("(def f () 1)"));
+    // In a block, an item on a new line: at the end of the item before.
+    let src = "fn f() -> Int {\n  let x = 1\n  let y = 2;\n  x + y\n}";
+    let errs = v2_errors(src);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].message, "expected `;` or `}`, found keyword `let`");
+    let at = src.find("1\n").unwrap() as u32 + 1;
+    assert_eq!(
+        errs[0].primary_span().map(|s| (s.start, s.end)),
+        Some((at, at))
+    );
+    assert_eq!(errs[0].labels[0].message, "add `;` here");
+    // On the same line, at the token.
+    let errs = v2_errors("fn f() -> Int { let x = 1 let y = 2; x }");
+    assert_eq!(errs[0].labels[0].message, "expected `;` or `}`");
     // A stray `}`.
     let (m, errs) = parse_v2(FileId(0), "}\nfn f() -> Int { 1 }");
     assert_eq!(errs.len(), 1, "{:?}", messages(&errs));

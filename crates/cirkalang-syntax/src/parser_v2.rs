@@ -280,6 +280,16 @@ impl Parser {
         self.toks[(self.pos - 1).min(self.toks.len() - 1)].span
     }
 
+    /// The empty span just after the previous token: where a missing `;`
+    /// goes.
+    fn after_prev(&self) -> Span {
+        if self.pos == 0 {
+            return self.span();
+        }
+        let sp = self.prev_end();
+        Span::new(sp.file, sp.end, sp.end)
+    }
+
     /// Whether the block around the current token is closed after it:
     /// the braces from the current token on do not balance, a `}` closes
     /// a block that is open before it.
@@ -630,8 +640,8 @@ impl Parser {
 
     /// `expected `;` or `}``, with a hint for what was likely meant.
     fn sep_error(&mut self) {
-        let mut d = self.expected("`;` or `}`");
-        d = match self.peek() {
+        let d = self.expected("`;` or `}`");
+        let d = match self.peek() {
             Tok::Comma => d.with_help("the items of a block are separated by `;`"),
             Tok::LArrow => d.with_help("bind the results of actions in a `do { … }` block"),
             Tok::Equals => {
@@ -640,9 +650,22 @@ impl Parser {
             Tok::Kw(Kw::In) => {
                 d.with_help("the v2 syntax writes `{ let x = e; body }` instead of `let … in`")
             }
+            // On a new line: the item before it lacks its `;`.
+            _ if self.on_new_line() => Diagnostic::error(format!(
+                "expected `;` or `}}`, found {}",
+                self.peek().describe()
+            ))
+            .with_code("E1002")
+            .with_label(self.after_prev(), "add `;` here"),
             _ => d,
         };
         self.errs.push(d);
+    }
+
+    /// The current token is on a later line than the previous one.
+    fn on_new_line(&self) -> bool {
+        let at = self.pos.min(self.toks.len() - 1);
+        at > 0 && self.toks[at].line > self.toks[at - 1].line
     }
 
     /// `{ item; item; … }`: items separated by `;` (allowed after the last
@@ -745,14 +768,19 @@ impl Parser {
 
     /// The `;` that ends a declaration without a block. When it is
     /// missing before something that can follow, the declaration is kept.
+    /// The error points to where the `;` goes, after the previous token.
     fn end_item(&mut self) -> R<()> {
         if self.eat(&Tok::Semi) {
             return Ok(());
         }
-        let mut d = self.expected("`;`");
-        if self.at(&Tok::Equals) {
-            d = d.with_help("propositional equality is `===`; `=` only defines and binds");
-        }
+        let d = if self.at(&Tok::Equals) {
+            self.expected("`;`")
+                .with_help("propositional equality is `===`; `=` only defines and binds")
+        } else {
+            Diagnostic::error(format!("expected `;`, found {}", self.peek().describe()))
+                .with_code("E1002")
+                .with_label(self.after_prev(), "add `;` here")
+        };
         self.errs.push(d);
         if self.at(&Tok::RBrace) || self.at(&Tok::Eof) || self.at_decl_start() {
             Ok(())
