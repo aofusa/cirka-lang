@@ -6,6 +6,7 @@ use crate::tast::{self, BindGroup, Clause, Guard, Rhs};
 use crate::types::*;
 use achc_syntax::ast::{self, ConFields, Decl, ExprKind, PatKind, Stmt, TypeKind};
 use cirka_diagnostics::{Diagnostic, Span};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) fn err(code: &str, span: Span, msg: impl Into<String>) -> Diagnostic {
@@ -159,6 +160,13 @@ fn ast_free_tyvars(t: &ast::Type, bound: &mut Vec<String>, out: &mut Vec<String>
 struct Meta {
     sol: Option<Ty>,
     level: u32,
+    /// A meta that following the solutions from this one reaches (itself
+    /// at first): `shallow` points every meta it passes to the last meta
+    /// of the chain, so a long chain of metas solved by metas is walked
+    /// once, not at every look (BUG-0070: `1 + 1 + … + 1`). Solutions
+    /// are only given to the last meta of a chain (and taken back from it
+    /// after a trial), so the shortcut stays on the chain.
+    next: Cell<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -663,6 +671,20 @@ impl Tc {
         self.errors.push(d);
     }
 
+    /// An expression nested deeper than the stack allows (BUG-0070):
+    /// E0003, once, and an error that the expressions around it accept.
+    fn nested_too_deeply(&mut self, sp: Span) -> (tast::Expr, Ty) {
+        if !self
+            .errors
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0003"))
+        {
+            self.error(achc_syntax::parser::nested_too_deeply(sp));
+        }
+        let t = self.fresh_err();
+        (tast::Expr::Error("nested too deeply".into(), t.clone()), t)
+    }
+
     /// A source span as GHC prints it in runtime errors: `f.hs:3:5-12`,
     /// or `f.hs:(3,5)-(4,2)` across lines.
     pub(crate) fn ghc_loc(&self, sp: Span) -> Option<String> {
@@ -690,6 +712,195 @@ impl Tc {
         }
     }
 
+    /// The failure of a function binding (GHC's `FunRhs`, BUG-0005):
+    /// `Non-exhaustive patterns in function f` at all its equations.
+    fn fun_fail(&self, clauses: &[&Decl]) -> tast::Fail {
+        let (Some(first), Some(last)) = (clauses.first(), clauses.last()) else {
+            return tast::Fail::default();
+        };
+        let Decl::Fun(f, ..) = first else {
+            return tast::Fail::default();
+        };
+        // The name as written: an instance method's binder has an
+        // internal name.
+        let src = self.src_or(f.span, "");
+        let name =
+            src.trim_matches(|c: char| c == '(' || c == ')' || c == '`' || c.is_whitespace());
+        let name = if name.is_empty() {
+            short(&f.name)
+        } else {
+            name
+        };
+        tast::Fail::new(
+            self.ghc_loc(first.span().to(last.span())),
+            format!("Non-exhaustive patterns in function {name}"),
+        )
+    }
+
+    /// GHC's text of a pattern (its `ppr`, BUG-0005): the structure with
+    /// GHC's spacing (`a : _`, `(p, Just q)`, `R {f = x}`), the names and
+    /// literals as written, and the parentheses the source has around a
+    /// part (GHC keeps them; the renamer drops them).
+    pub(crate) fn pat_text(&self, p: &ast::Pat) -> String {
+        let mut out = String::new();
+        self.write_pat(p, &mut out);
+        out
+    }
+
+    fn write_pat(&self, p: &ast::Pat, out: &mut String) {
+        match &p.kind {
+            PatKind::Var(v) => {
+                out.push_str(&self.src_or(v.span, achc_rename::display_name(&v.name)))
+            }
+            PatKind::Wild | PatKind::Error => out.push('_'),
+            PatKind::Lit(l) => out.push_str(&self.src_or(p.span, &lit_text(l))),
+            PatKind::NegLit(l) => {
+                let t = self.src_or(p.span, &format!("-{}", lit_text(l)));
+                match t.strip_prefix('-') {
+                    Some(r) => {
+                        out.push('-');
+                        out.push_str(r.trim_start());
+                    }
+                    None => out.push_str(&t),
+                }
+            }
+            PatKind::Con(c, ps)
+                if ps.len() == 2 && !c.span.is_dummy() && ps[0].span.end <= c.span.start =>
+            {
+                // Written infix (`a : _`, ``x `C` y``).
+                self.write_sub(&ps[0], out);
+                out.push(' ');
+                if is_symbol(&c.name) {
+                    out.push_str(&c.name);
+                } else {
+                    out.push('`');
+                    out.push_str(&c.name);
+                    out.push('`');
+                }
+                out.push(' ');
+                self.write_sub(&ps[1], out);
+            }
+            PatKind::Con(c, ps) => {
+                write_prefix_name(&c.name, out);
+                for q in ps {
+                    out.push(' ');
+                    self.write_sub(q, out);
+                }
+            }
+            PatKind::OpSeq(items) => {
+                for (i, it) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(' ');
+                    }
+                    match it {
+                        ast::OpItem::Operand(q) => self.write_sub(q, out),
+                        ast::OpItem::Op(q) => out.push_str(&q.name),
+                        ast::OpItem::Neg(_) => out.push('-'),
+                    }
+                }
+            }
+            PatKind::Tuple(ps) | PatKind::List(ps) => {
+                let tuple = matches!(p.kind, PatKind::Tuple(_));
+                out.push(if tuple { '(' } else { '[' });
+                for (i, q) in ps.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    self.write_sub(q, out);
+                }
+                out.push(if tuple { ')' } else { ']' });
+            }
+            PatKind::As(x, q) => {
+                out.push_str(&self.src_or(x.span, achc_rename::display_name(&x.name)));
+                out.push('@');
+                self.write_sub(q, out);
+            }
+            PatKind::Lazy(q) => {
+                out.push('~');
+                self.write_sub(q, out);
+            }
+            PatKind::Bang(q) => {
+                out.push('!');
+                self.write_sub(q, out);
+            }
+            PatKind::Record(c, fs) => {
+                write_prefix_name(&c.name, out);
+                out.push_str(" {");
+                for (i, (f, q)) in fs.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(short(&f.name));
+                    if let Some(q) = q {
+                        out.push_str(" = ");
+                        self.write_sub(q, out);
+                    }
+                }
+                out.push('}');
+            }
+            PatKind::Paren(q) => {
+                out.push('(');
+                self.write_pat(q, out);
+                out.push(')');
+            }
+            PatKind::Typed(q, t) => {
+                self.write_sub(q, out);
+                out.push_str(" :: ");
+                let t = self.src_or(t.span, "_");
+                out.push_str(&t.split_whitespace().collect::<Vec<_>>().join(" "));
+            }
+        }
+    }
+
+    /// A part of a pattern with the parentheses the source has around it.
+    fn write_sub(&self, p: &ast::Pat, out: &mut String) {
+        let n = self.parens_around(p.span);
+        for _ in 0..n {
+            out.push('(');
+        }
+        self.write_pat(p, out);
+        for _ in 0..n {
+            out.push(')');
+        }
+    }
+
+    /// How many parentheses enclose `sp` in the source: `(`s just before
+    /// it and `)`s just after it (whitespace aside).
+    fn parens_around(&self, sp: Span) -> usize {
+        let Some((sm, _)) = &self.sources else {
+            return 0;
+        };
+        let Some(file) = sm.get(sp.file).filter(|_| !sp.is_dummy()) else {
+            return 0;
+        };
+        let text = file.text.as_bytes();
+        let (mut i, mut j) = (sp.start as usize, sp.end as usize);
+        let mut n = 0;
+        loop {
+            while i > 0 && text[i - 1].is_ascii_whitespace() {
+                i -= 1;
+            }
+            while j < text.len() && text[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if i > 0 && j < text.len() && text[i - 1] == b'(' && text[j] == b')' {
+                n += 1;
+                i -= 1;
+                j += 1;
+            } else {
+                return n;
+            }
+        }
+    }
+
+    /// The source text of `sp`, or `alt` without the source.
+    fn src_or(&self, sp: Span, alt: &str) -> String {
+        match &self.sources {
+            Some((sm, _)) if !sp.is_dummy() && sm.get(sp.file).is_some() => sm.text(sp).to_string(),
+            _ => alt.to_string(),
+        }
+    }
+
     pub(crate) fn fresh_name(&mut self, base: &str) -> String {
         self.counter += 1;
         format!("{base}{}", self.counter)
@@ -698,11 +909,13 @@ impl Tc {
     // ---- metas and unification ----
 
     pub fn fresh(&mut self) -> Ty {
+        let m = self.metas.len() as u32;
         self.metas.push(Meta {
             sol: None,
             level: self.level,
+            next: Cell::new(m),
         });
-        Ty::Meta(self.metas.len() as u32 - 1)
+        Ty::Meta(m)
     }
 
     /// A fresh meta for a type that an error already made unknown (see
@@ -731,14 +944,32 @@ impl Tc {
     }
 
     pub(crate) fn shallow(&self, t: &Ty) -> Ty {
-        let mut t = t.clone();
-        while let Ty::Meta(m) = t {
-            match &self.metas[m as usize].sol {
-                Some(s) => t = s.clone(),
-                None => break,
+        let &Ty::Meta(start) = t else {
+            return t.clone();
+        };
+        // The last meta of the chain: unsolved or solved by a non-meta.
+        let step = |m: u32| -> Option<u32> {
+            let meta = &self.metas[m as usize];
+            match (meta.next.get(), &meta.sol) {
+                (n, _) if n != m => Some(n),
+                (_, Some(Ty::Meta(x))) => Some(*x),
+                _ => None,
             }
+        };
+        let mut last = start;
+        while let Some(n) = step(last) {
+            last = n;
         }
-        t
+        let mut m = start;
+        while m != last {
+            let n = step(m).expect("on the chain");
+            self.metas[m as usize].next.set(last);
+            m = n;
+        }
+        match &self.metas[last as usize].sol {
+            Some(s) => s.clone(),
+            None => Ty::Meta(last),
+        }
     }
 
     pub fn zonk(&self, t: &Ty) -> Ty {
@@ -2606,7 +2837,12 @@ impl Tc {
         let body = tast::Expr::Lam(
             x.clone(),
             pty.clone(),
-            Box::new(tast::Expr::Match(vec![(x, pty.clone())], clauses, fty)),
+            Box::new(tast::Expr::Match(
+                vec![(x, pty.clone())],
+                clauses,
+                fty,
+                tast::Fail::default(),
+            )),
         );
         let mut vars = Vec::new();
         pty.vars(&mut vars);
@@ -2694,7 +2930,12 @@ impl Tc {
             let body = tast::Expr::Lam(
                 x.clone(),
                 pty.clone(),
-                Box::new(tast::Expr::Match(vec![(x, pty)], clauses, fty)),
+                Box::new(tast::Expr::Match(
+                    vec![(x, pty)],
+                    clauses,
+                    fty,
+                    tast::Fail::default(),
+                )),
             );
             let tvs: Vec<(String, Kind)> = info
                 .params
@@ -3126,6 +3367,15 @@ impl Tc {
         if !top && matches!(strip_paren(p).kind, PatKind::Bang(_)) {
             self.strict_locals.insert(whole.clone());
         }
+        // GHC's text: the pattern without its outer parentheses and bangs,
+        // at the whole binding (BUG-0005).
+        let fail = tast::Fail::new(
+            self.ghc_loc(sp),
+            format!(
+                "Non-exhaustive patterns in {}",
+                self.pat_text(strip_bangs(p))
+            ),
+        );
         let mut out = vec![(whole.clone(), t.clone(), e)];
         let mut vars = Vec::new();
         tpat_vars(&tp, &mut vars);
@@ -3147,6 +3397,7 @@ impl Tc {
                     span: sp,
                 }],
                 vt.clone(),
+                fail.clone(),
             );
             // `whole$` is bound to the shared right-hand side.
             let e = tast::Expr::Let(
@@ -3398,7 +3649,8 @@ impl Tc {
                 self.unify(span, &m, &if lin { mult_one() } else { mult_many() });
             }
         }
-        let mut e = tast::Expr::Match(vars.clone(), tclauses, res);
+        let fail = self.fun_fail(clauses);
+        let mut e = tast::Expr::Match(vars.clone(), tclauses, res, fail);
         let mut k = vars.len();
         for p in polys.into_iter().rev() {
             while k > p.at {
@@ -3499,6 +3751,7 @@ impl Tc {
                 span: sp,
             }],
             t.clone(),
+            tast::Fail::new(self.ghc_loc(sp), "Non-exhaustive guards in pattern binding"),
         )
     }
 
@@ -3565,7 +3818,7 @@ impl Tc {
                     self.wired("Prelude.cirkaIntegerLitBig"),
                     Vec::new(),
                 )),
-                Box::new(tast::Expr::Lit(tast::Lit::Str(n.to_string()))),
+                Box::new(tast::Expr::Lit(tast::Lit::Str(n.to_string().into()))),
             ),
         }
     }
@@ -3586,7 +3839,7 @@ impl Tc {
                     self.wired("Prelude.cirkaIntegerLitBig"),
                     Vec::new(),
                 )),
-                Box::new(tast::Expr::Lit(tast::Lit::Str(s.to_string()))),
+                Box::new(tast::Expr::Lit(tast::Lit::Str(s.into()))),
             ),
         }
     }
@@ -3607,7 +3860,7 @@ impl Tc {
     /// Whether matching `p` can fail (it needs `MonadFail` in `do`).
     fn failable(&self, p: &tast::Pat) -> bool {
         match p {
-            tast::Pat::Var(..) | tast::Pat::Wild(_) | tast::Pat::Lazy(_) => false,
+            tast::Pat::Var(..) | tast::Pat::Wild(_) | tast::Pat::Lazy(..) => false,
             tast::Pat::As(_, _, q)
             | tast::Pat::Bang(q)
             | tast::Pat::Coerce(_, q, _)
@@ -3927,6 +4180,9 @@ impl Tc {
     }
 
     fn infer_poly(&mut self, e: &ast::Expr, expected: Option<&Ty>) -> (tast::Expr, Ty) {
+        if cirka_diagnostics::stack::exhausted() {
+            return self.nested_too_deeply(e.span);
+        }
         let sp = e.span;
         match &e.kind {
             ExprKind::Var(q) => self.var(q),
@@ -4067,6 +4323,7 @@ impl Tc {
                             span: sp,
                         }],
                         res.clone(),
+                        tast::Fail::new(self.ghc_loc(sp), "Non-exhaustive patterns in lambda"),
                     );
                     let mut e = m;
                     for (n, t) in vars.into_iter().rev() {
@@ -4119,6 +4376,7 @@ impl Tc {
                         span: sp,
                     }],
                     res.clone(),
+                    tast::Fail::new(self.ghc_loc(sp), "Non-exhaustive guards in multi-way if"),
                 );
                 (m, res)
             }
@@ -4128,7 +4386,9 @@ impl Tc {
                 let res = expected.cloned().unwrap_or_else(|| self.fresh());
                 let clauses = self.alts(alts, &st, &res);
                 let v = self.fresh_name("$c");
-                let m = tast::Expr::Match(vec![(v.clone(), st.clone())], clauses, res.clone());
+                let fail = tast::Fail::new(self.ghc_loc(sp), "Non-exhaustive patterns in case");
+                let m =
+                    tast::Expr::Match(vec![(v.clone(), st.clone())], clauses, res.clone(), fail);
                 (self.let_mono(&v, st, ts, m), res)
             }
             ExprKind::LamCase(alts) => {
@@ -4164,7 +4424,9 @@ impl Tc {
                 }
                 let clauses = self.alts(alts, &st, &res);
                 let v = self.fresh_name("$c");
-                let m = tast::Expr::Match(vec![(v.clone(), st.clone())], clauses, res.clone());
+                let fail = tast::Fail::new(self.ghc_loc(sp), "Non-exhaustive patterns in \\case");
+                let m =
+                    tast::Expr::Match(vec![(v.clone(), st.clone())], clauses, res.clone(), fail);
                 (
                     tast::Expr::Lam(v, st.clone(), Box::new(m)),
                     mul_fun(mult, st, res),
@@ -4341,7 +4603,7 @@ impl Tc {
         );
         let f = self.let_ref(&helper, &s, sp);
         let st = Ty::list(Ty::Con(prim("Char")));
-        Some(self.app(sp, f, tast::Expr::Lit(tast::Lit::Str(site)), &st))
+        Some(self.app(sp, f, tast::Expr::Lit(tast::Lit::Str(site.into())), &st))
     }
 
     fn var(&mut self, q: &ast::QName) -> (tast::Expr, Ty) {
@@ -4720,7 +4982,12 @@ impl Tc {
                 span: sp,
             })
             .collect();
-        let m = tast::Expr::Match(vec![(v.clone(), st.clone())], clauses, res);
+        let m = tast::Expr::Match(
+            vec![(v.clone(), st.clone())],
+            clauses,
+            res,
+            tast::Fail::default(),
+        );
         self.let_mono(&v, st, scrut, m)
     }
 
@@ -4990,7 +5257,7 @@ impl Tc {
                         // `fail "..."` of `MonadFail` (Haskell 2010 §3.14 with
                         // the MonadFail proposal).
                         let (f, ft) = self.sugar("Prelude.fail", *bsp);
-                        let s = tast::Expr::Lit(tast::Lit::Str(msg));
+                        let s = tast::Expr::Lit(tast::Lit::Str(msg.into()));
                         let st = Ty::list(Ty::Con(prim("Char")));
                         let (e, et) = self.app(*bsp, (f, ft), s, &st);
                         self.unify(*bsp, &et, &rt);
@@ -5019,6 +5286,8 @@ impl Tc {
                             },
                         ],
                         rt.clone(),
+                        // Lazy patterns fail at the statement (GHC's `dsDo`).
+                        tast::Fail::new(self.ghc_loc(*bsp), ""),
                     );
                     tast::Expr::Lam(v, x.clone(), Box::new(m))
                 };
@@ -5121,6 +5390,7 @@ impl Tc {
                         },
                     ],
                     la.clone(),
+                    tast::Fail::new(self.ghc_loc(*bsp), ""),
                 );
                 let lam = tast::Expr::Lam(v, x.clone(), Box::new(m));
                 let cm = self.sugar("Prelude.concatMap", *bsp);
@@ -5279,7 +5549,7 @@ impl Tc {
                 None => tast::Expr::Error(
                     self.located(
                         sp,
-                        &format!("Missing field in record construction {}", named(i)),
+                        &format!("Missing field in record construction {}\n", named(i)),
                     ),
                     a.clone(),
                 ),
@@ -5399,7 +5669,7 @@ impl Tc {
                     body: vec![(
                         Vec::new(),
                         tast::Expr::Error(
-                            self.located(sp, "Non-exhaustive patterns in record update"),
+                            self.located(sp, "Non-exhaustive patterns in record update\n"),
                             rt.clone(),
                         ),
                     )],
@@ -5408,7 +5678,12 @@ impl Tc {
             });
         }
         let v = self.fresh_name("$c");
-        let m = tast::Expr::Match(vec![(v.clone(), rt.clone())], clauses, rt.clone());
+        let m = tast::Expr::Match(
+            vec![(v.clone(), rt.clone())],
+            clauses,
+            rt.clone(),
+            tast::Fail::default(),
+        );
         (self.let_mono(&v, rt.clone(), tx, m), rt)
     }
 
@@ -5589,7 +5864,7 @@ impl Tc {
                     body: vec![(
                         Vec::new(),
                         tast::Expr::Error(
-                            self.located(sp, "Non-exhaustive patterns in record update"),
+                            self.located(sp, "Non-exhaustive patterns in record update\n"),
                             rt.clone(),
                         ),
                     )],
@@ -5598,7 +5873,12 @@ impl Tc {
             });
         }
         let v = self.fresh_name("$c");
-        let m = tast::Expr::Match(vec![(v.clone(), rt.clone())], clauses, rt.clone());
+        let m = tast::Expr::Match(
+            vec![(v.clone(), rt.clone())],
+            clauses,
+            rt.clone(),
+            tast::Fail::default(),
+        );
         (self.let_mono(&v, rt.clone(), tx, m), rt)
     }
 
@@ -5753,7 +6033,7 @@ impl Tc {
                 let place = std::mem::replace(&mut self.pat_place, PatPlace::Lazy);
                 let tq = self.pat(q, t);
                 self.pat_place = place;
-                tast::Pat::Lazy(Box::new(tq))
+                tast::Pat::Lazy(Box::new(tq), self.pat_text(strip_bangs(q)))
             }
             PatKind::Bang(q) => tast::Pat::Bang(Box::new(self.pat(q, t))),
             PatKind::Record(c, fs) => {
@@ -6202,13 +6482,16 @@ impl Tc {
     // ---- final pass ----
 
     /// Replaces metas by their solutions (unsolved ones default to `()`)
-    /// and fills in recursive instantiations.
-    pub fn finish_group(&self, g: &mut BindGroup) {
+    /// and fills in recursive instantiations. False if an expression was
+    /// nested deeper than the stack allows and was left unfinished
+    /// (BUG-0070): the caller reports E0003.
+    pub fn finish_group(&self, g: &mut BindGroup) -> bool {
         let mut f = Fin {
             on: !self.clause_refine.is_empty() || self.fams.on,
             ..Fin::default()
         };
         self.finish_group_in(g, &mut f);
+        !f.too_deep
     }
 
     /// `t` final under the GADT refinement `sigma` (FEAT-0140).
@@ -6376,6 +6659,10 @@ impl Tc {
     }
 
     fn finish_expr(&self, e: &mut tast::Expr, f: &mut Fin) {
+        if cirka_diagnostics::stack::exhausted() {
+            f.too_deep = true;
+            return;
+        }
         match e {
             tast::Expr::Local(x, t) => {
                 // A local bound under fewer GADT equalities than are in
@@ -6525,7 +6812,7 @@ impl Tc {
                 }
                 self.finish_expr(b, f);
             }
-            tast::Expr::Match(vs, cls, t) => {
+            tast::Expr::Match(vs, cls, t, _) => {
                 for (_, vt) in vs.iter_mut() {
                     *vt = self.fin_ty(vt, &f.sigma);
                 }
@@ -6656,7 +6943,7 @@ impl Tc {
                 *t = self.fin_ty(t, &f.sigma);
                 self.finish_pat(q, f, own, base);
             }
-            tast::Pat::Lazy(q) | tast::Pat::Bang(q) => self.finish_pat(q, f, own, base),
+            tast::Pat::Lazy(q, _) | tast::Pat::Bang(q) => self.finish_pat(q, f, own, base),
             tast::Pat::View(e, ct, t, q) => {
                 self.finish_expr(e, f);
                 *ct = self.fin_ty(ct, &f.sigma);
@@ -6822,6 +7109,9 @@ struct Fin {
     /// The polymorphic locals, referenced as a `Global`: the length of
     /// `sigma` at the binding, the quantified variables and the type.
     lets: HashMap<String, (usize, Vec<String>, Ty)>,
+    /// An expression was nested deeper than the stack allows and was left
+    /// unfinished (BUG-0070).
+    too_deep: bool,
 }
 
 /// An equality that would bind a meta from outside a branch with GADT
@@ -6922,7 +7212,7 @@ fn tpat_vars(p: &tast::Pat, out: &mut Vec<(String, Ty)>) {
                 tpat_vars(q, out);
             }
         }
-        tast::Pat::Lazy(q)
+        tast::Pat::Lazy(q, _)
         | tast::Pat::Bang(q)
         | tast::Pat::Coerce(_, q, _)
         | tast::Pat::View(_, _, _, q) => tpat_vars(q, out),
@@ -7187,6 +7477,44 @@ fn strip_paren(p: &ast::Pat) -> &ast::Pat {
     match &p.kind {
         PatKind::Paren(q) | PatKind::Typed(q, _) => strip_paren(q),
         _ => p,
+    }
+}
+
+/// A pattern without its outer parentheses and bangs (GHC's `strip_bangs`
+/// before it shows the pattern of a failed binding, BUG-0005).
+fn strip_bangs(p: &ast::Pat) -> &ast::Pat {
+    match &p.kind {
+        PatKind::Paren(q) | PatKind::Bang(q) => strip_bangs(q),
+        _ => p,
+    }
+}
+
+/// A name made of symbols (`:+`, `|+|`), shown in parentheses where a
+/// prefix name is expected.
+fn is_symbol(n: &str) -> bool {
+    n.chars()
+        .next()
+        .is_some_and(|c| !c.is_alphanumeric() && c != '_' && c != '(' && c != '[')
+}
+
+fn write_prefix_name(n: &str, out: &mut String) {
+    if is_symbol(n) {
+        out.push('(');
+        out.push_str(n);
+        out.push(')');
+    } else {
+        out.push_str(n);
+    }
+}
+
+/// A literal of a pattern as Haskell writes it (when the source is not
+/// known).
+fn lit_text(l: &ast::Lit) -> String {
+    match l {
+        ast::Lit::Int(n) => n.to_string(),
+        ast::Lit::Frac(x) => x.to_string(),
+        ast::Lit::Char(c) => ast::show_char(*c),
+        ast::Lit::Str(t) => format!("{t:?}"),
     }
 }
 

@@ -535,9 +535,12 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
             if expect_leak && r.leaked == 0 {
                 return Outcome::Fail(format!("-O{level}: no leak, but `expect-leak` is set"));
             }
-            // Objects alive when `error` or `exit` ended the program are
-            // not leaks, unless an uncaught exception unwound (FEAT-0040).
-            if r.leaked != 0 && (want_code == 0 || r.orderly) && !expect_leak {
+            // Objects alive when `error`, `exit` or an exception in abort
+            // mode ended the program where it was are not leaks: its frames
+            // still held them (an `exitSuccess` inside a loop of `main`,
+            // BUG-0067). Only an orderly end (`main` returned, or an
+            // uncaught exception unwound, FEAT-0040) must leave none.
+            if r.leaked != 0 && r.orderly && !expect_leak {
                 return Outcome::Fail(format!("-O{level}: {} objects leaked", r.leaked));
             }
             reference = Some((out.mir, r));
@@ -577,7 +580,7 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
             &stdin,
             &r,
             true,
-            (want_code == 0 || r.orderly) && !expect_leak,
+            r.orderly && !expect_leak,
             &link,
         ) {
             Outcome::Pass => {}
@@ -612,8 +615,9 @@ fn check_native_stderr(c: &cirka_testkit::Case, stdin: &[u8], root: &str) -> Res
 /// desugarer gives every program `$uncaught`, and dead code elimination
 /// keeps it only in a program that raises a value (`throw`, `throwIO`,
 /// `exitWith`). A
-/// program whose failures are all messages of the runtime (`error`) keeps
-/// no hook, and its code is that of a program without one. None of them
+/// program whose failures are all messages of the runtime (`error`, a
+/// failed output to a standard handle) keeps no hook, and its code is that
+/// of a program without one. None of them
 /// catches, so none keeps the table of the runtime's messages.
 #[test]
 fn achc_uncaught_hook_only_when_raising() {
@@ -625,6 +629,9 @@ fn achc_uncaught_hook_only_when_raising() {
         ("exit_failure.hs", true),
         ("error_bang.hs", false),
         ("hof_folds.hs", false),
+        // A failed output to a standard handle is a message of the runtime
+        // (BUG-0062).
+        ("output_encoding_stdout.hs", false),
     ] {
         let mut sm = SourceMap::new();
         let opts = cirka_driver::pipeline::Options::new("hook");

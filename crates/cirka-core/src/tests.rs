@@ -1065,6 +1065,61 @@ fn opt_gives_io_functions_the_state_token() {
 }
 
 #[test]
+fn opt_gives_parameterless_actions_the_state_token() {
+    // A top-level action that is not a state λ (`act`, run twice) gets a
+    // worker taking the token instead of staying a CAF, which would keep
+    // the actions it evaluated to (BUG-0067): `act` becomes a state λ (the
+    // worker, called only by it, is inlined back). An action that is a λ
+    // already (`one`) is not split.
+    let src = format!(
+        "{PRELUDE}(data IO (a) :newtype (IO# (-> Unit# a)))
+         (extern arg () Int#)
+         (extern out (Int#) Unit#)
+         (def put (-> Int# (IO Int))
+           (lam ((x Int#)) (cast (lam ((w Unit#)) (let! (u Unit# (extern out x)) (con I# () x))) (IO Int))))
+         (def act (IO Int) (let! (a Int# (extern arg)) (put a)))
+         (def one (IO Int) (cast (lam ((w Unit#)) (con I# () 1)) (IO Int)))
+         (def run (-> (IO Int) Int#)
+           (lam ((m (IO Int))) (case ((cast m (-> Unit# Int)) unit) (r Int) Int# ((I# v) v))))
+         (def main Int# (prim add (prim add (run act) (run act)) (run one)))"
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty());
+    let st = opt::optimize_with_stats(&mut p).unwrap();
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    assert!(st.io_arity >= 1, "{st:?}");
+    assert!(io::is_state_lam(&p.bind("act").unwrap().expr), "{all}");
+    assert!(p.bind("one$io").is_none(), "{all}");
+}
+
+#[test]
+fn split_actions_without_optimizations() {
+    // Builds without the Core optimizations (`-O0`) split the top-level
+    // actions without parameters too (BUG-0067): `act` becomes a wrapper
+    // calling its worker. A function and an action that is a λ already
+    // stay as they are.
+    let src = format!(
+        "{PRELUDE}(data IO (a) :newtype (IO# (-> Unit# a)))
+         (extern arg () Int#)
+         (extern out (Int#) Unit#)
+         (def put (-> Int# (IO Int))
+           (lam ((x Int#)) (cast (lam ((w Unit#)) (let! (u Unit# (extern out x)) (con I# () x))) (IO Int))))
+         (def act (IO Int) (let! (a Int# (extern arg)) (put a)))
+         (def one (IO Int) (cast (lam ((w Unit#)) (con I# () 1)) (IO Int)))
+         (def main Int# 0)"
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert_eq!(io::split_actions(&mut p).unwrap(), 1);
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    assert!(p.bind("act$io").is_some(), "{all}");
+    assert!(io::is_state_lam(&p.bind("act").unwrap().expr), "{all}");
+    assert!(p.bind("put$io").is_none(), "{all}");
+    assert!(p.bind("one$io").is_none(), "{all}");
+}
+
+#[test]
 fn opt_gives_state_functions_the_state() {
     // `loop` returns a newtype over a state function `Int -> P Int Int`
     // (CirkaLang's `Borrow`, FEAT-0220): like an IO action, it gets a
@@ -1154,6 +1209,60 @@ fn opt_case_of_case_uses_variables_bound_to_constructors() {
          (case t (s Int) Int#
            ((I# u) (prim mul u 2)))))))";
     let (m, _) = opt_main(src);
+    assert!(!m.contains("con I#"), "{m}");
+}
+
+#[test]
+fn opt_drops_a_case_of_equal_alternatives() {
+    // A case on an evaluated unboxed value whose alternatives are all the
+    // same expression only chooses between equal results (BUG-0063): it
+    // and the comparison it tests go.
+    let src = "(extern arg () Int#)
+ (def main Int#
+   (let! (k Int# (extern arg))
+     (let! (c Int# (prim gt k 0))
+       (case c (c1 Int#) Int#
+         (0 (prim mul k 3))
+         (_ (prim mul k 3))))))";
+    let (m, _) = opt_main(src);
+    assert!(!m.contains("(case"), "{m}");
+    assert!(!m.contains("prim gt"), "{m}");
+    // The case binder in the alternatives keeps the case.
+    let src = "(extern arg () Int#)
+ (def main Int#
+   (let! (k Int# (extern arg))
+     (case k (c1 Int#) Int#
+       (0 (prim mul c1 3))
+       (_ (prim mul c1 3)))))";
+    let (m, _) = opt_main(src);
+    assert!(m.contains("(case"), "{m}");
+}
+
+#[test]
+fn opt_unboxes_the_returns_of_a_case_with_large_branches() {
+    // `x mod 25000` inlined before a large rest (a loop printing on some
+    // iterations, BUG-0063): its inner test `r > 0` chooses between equal
+    // results (its other test folded) and goes, so the returns are the
+    // existing box `r` and a new one. The rest is too large to copy into
+    // each; the returns give the field instead: no box is built.
+    let mut big = String::from("u");
+    for i in 0..30 {
+        big = format!("(prim add (prim mul u {i}) {big})");
+    }
+    let src = format!(
+        "{STRICT_INT}(extern arg () Int#)
+ (def main Int#
+   (let! (k Int# (extern arg))
+     (let ((r Int (con I# () k)))
+       (let! (c Int# (prim lt k 0))
+         (case (case c (c1 Int#) Int
+                 (0 (let! (c2 Int# (prim gt k 0))
+                      (case c2 (c3 Int#) Int (0 r) (_ r))))
+                 (_ (con I# () (prim add k 7))))
+               (s Int) Int#
+           ((I# u) {big}))))))"
+    );
+    let (m, _) = opt_main(&src);
     assert!(!m.contains("con I#"), "{m}");
 }
 

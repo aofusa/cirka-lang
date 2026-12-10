@@ -6,6 +6,7 @@ use crate::sync::Mutex;
 use crate::sys;
 use crate::utf8::{self, Seq};
 use core::ffi::c_void;
+use core::sync::atomic::{AtomicI64, Ordering};
 
 /// The buffers are locked only in a multithreaded process (05-runtime.md
 /// §9.2). Lock order: stdin before stdout (reading flushes stdout).
@@ -81,6 +82,31 @@ pub fn out(bytes: &[u8]) {
     }
     b.data[b.len..b.len + bytes.len()].copy_from_slice(bytes);
     b.len += bytes.len();
+}
+
+/// Appends a character as UTF-8 to the stdout buffer, encoded in place.
+fn out_char(c: char) {
+    let _g = STDOUT_LOCK.lock_if_mt();
+    // SAFETY: one thread, or the lock is held.
+    let b = unsafe { STDOUT.get() };
+    if b.len + 4 > BUF {
+        flush_buf(b);
+    }
+    let n = c.encode_utf8(&mut b.data[b.len..b.len + 4]).len();
+    b.len += n;
+}
+
+/// Appends the `k` low bytes (at most 8) of the word `w` (little-endian) to
+/// the stdout buffer: one store of the whole word.
+fn out_word(w: i64, k: usize) {
+    let _g = STDOUT_LOCK.lock_if_mt();
+    // SAFETY: one thread, or the lock is held.
+    let b = unsafe { STDOUT.get() };
+    if b.len + 8 > BUF {
+        flush_buf(b);
+    }
+    b.data[b.len..b.len + 8].copy_from_slice(&w.to_le_bytes());
+    b.len += k.min(8);
 }
 
 fn flush_buf(b: &mut OutBuf) {
@@ -345,6 +371,229 @@ pub extern "C" fn cirka_write_char(c: i64) {
     out(c.encode_utf8(&mut buf).as_bytes());
 }
 
+// ---- the output of aCHC's handles (BUG-0062, BUG-0063) ----
+//
+// `hPutStr` (`prim$put_text` of prims.core) stages the characters of its
+// string in a byte string of its own and commits them as GHC does: when
+// 2047 are staged, after a newline in line mode, and at the end of the
+// string. An exception while the string is evaluated leaves the staged
+// characters unwritten. Committed bytes go to stdout's buffer, to stderr,
+// or to a file (without a buffer).
+
+/// The buffering modes of the standard descriptors, as aCHC's handles set
+/// them: 0 none, 1 line, 2 block, `-n` a block of `n`; `UNSET` before the
+/// first use.
+static STD_MODE: [AtomicI64; 3] = [const { AtomicI64::new(UNSET) }; 3];
+const UNSET: i64 = i64::MIN;
+
+/// The buffering mode of the standard descriptor `fd` (0, 1 or 2; block
+/// for another): as last set, else GHC's: line for a terminal and block
+/// otherwise (stdin and stdout), none (stderr).
+#[unsafe(no_mangle)]
+pub extern "C" fn cirka_std_mode(fd: i64) -> i64 {
+    let Some(m) = usize::try_from(fd).ok().and_then(|i| STD_MODE.get(i)) else {
+        return 2;
+    };
+    let v = m.load(Ordering::Relaxed);
+    if v != UNSET {
+        return v;
+    }
+    let d = if fd == 2 {
+        0
+    } else {
+        // `isatty` sets errno for another descriptor; the program's last
+        // error stays (`cirka_errno`).
+        let e = crate::tls::errno();
+        // SAFETY: no memory is passed.
+        let tty = unsafe { sys::isatty(fd as i32) } == 1;
+        crate::tls::set_errno(e);
+        if tty { 1 } else { 2 }
+    };
+    // Threads that ask first at the same time store the same mode.
+    let _ = m.compare_exchange(UNSET, d, Ordering::Relaxed, Ordering::Relaxed);
+    m.load(Ordering::Relaxed)
+}
+
+/// Sets the buffering mode of the standard descriptor `fd` (0, 1 or 2).
+#[unsafe(no_mangle)]
+pub extern "C" fn cirka_set_std_mode(fd: i64, mode: i64) {
+    if let Some(m) = usize::try_from(fd).ok().and_then(|i| STD_MODE.get(i)) {
+        m.store(mode, Ordering::Relaxed);
+    }
+}
+
+/// Commits the first `k` bytes of `b`, which `hPutStr` staged, to the
+/// descriptor `fd`: stdout's buffer (then flushed if `how & 1`, after a
+/// line in line mode), stderr, or a file. When a surrogate may be staged
+/// (`how & 4`), the bytes before the first one are written and its code + 1
+/// is the result, as GHC's `commitBuffer` fails. Otherwise 0, or `-errno`
+/// when a write to a file fails.
+///
+/// # Safety
+/// `b` must be a live BYTES object (borrowed).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cirka_put_commit(fd: i64, b: Obj, k: i64, how: i64) -> i64 {
+    // SAFETY: guaranteed by the caller.
+    let all = unsafe { bytes_of(b) };
+    let mut d = &all[..usize::try_from(k).unwrap_or(0).min(all.len())];
+    let mut bad = 0;
+    if how & 4 != 0
+        && let Some((i, c)) = utf8::first_surrogate(d)
+    {
+        d = &d[..i];
+        bad = i64::from(c) + 1;
+    }
+    match put_bytes(fd, d, how & 1 != 0) {
+        0 => bad,
+        e => e,
+    }
+}
+
+/// Commits the `k` bytes (at most 8, little-endian) of the word `w`, which
+/// `hPutStr` staged for the ASCII start of a string, as `cirka_put_commit`
+/// (flushed after them if `how & 1`): 0, or `-errno` when a write to a
+/// file fails. A short string needs no byte string of its own.
+#[unsafe(no_mangle)]
+pub extern "C" fn cirka_put_word(fd: i64, w: i64, k: i64, how: i64) -> i64 {
+    let k = usize::try_from(k).unwrap_or(0).min(8);
+    if fd == 1 {
+        out_word(w, k);
+        if how & 1 != 0 {
+            flush();
+        }
+        return 0;
+    }
+    put_bytes(fd, &w.to_le_bytes()[..k], how & 1 != 0)
+}
+
+/// A new byte string of `cap` bytes (at least 8) that starts with the 8
+/// bytes (little-endian) of the word `w`: `hPutStr`'s stage when its string
+/// outgrows the word of `cirka_put_word`.
+#[unsafe(no_mangle)]
+pub extern "C" fn cirka_bytes_of_word(w: i64, cap: i64) -> Obj {
+    let o = crate::cirka_bytes_new(cap.max(8));
+    // SAFETY: a fresh BYTES object with room for at least 8 bytes.
+    unsafe {
+        core::ptr::copy_nonoverlapping(w.to_le_bytes().as_ptr(), word(o, 1) as *mut u8, 8);
+    }
+    o
+}
+
+/// Writes the character `c` to the descriptor `fd` as GHC's `hPutChar`
+/// with the buffering mode `mode`: flushed without a buffer, or after a
+/// newline in line mode. A surrogate is not written: its code + 1 is the
+/// result. Otherwise 0, or `-errno` when a write to a file fails.
+#[unsafe(no_mangle)]
+pub extern "C" fn cirka_put_char(fd: i64, mode: i64, c: i64) -> i64 {
+    let Some(ch) = u32::try_from(c).ok().and_then(char::from_u32) else {
+        return c + 1;
+    };
+    let flush_after = mode == 0 || (mode == 1 && c == 10);
+    if fd == 1 {
+        out_char(ch);
+        if flush_after {
+            flush();
+        }
+        return 0;
+    }
+    let mut buf = [0u8; 4];
+    put_bytes(fd, ch.encode_utf8(&mut buf).as_bytes(), flush_after)
+}
+
+/// `cirka_put_char` to the standard descriptor `fd` with its buffering
+/// mode (`cirka_std_mode`).
+#[unsafe(no_mangle)]
+pub extern "C" fn cirka_std_put_char(fd: i64, c: i64) -> i64 {
+    cirka_put_char(fd, cirka_std_mode(fd), c)
+}
+
+/// The message of a failed output to the standard descriptor `fd` (1 or
+/// 2): the character of code `r - 1` cannot be encoded (UTF-8), which GHC
+/// reports in `hPutChar` without a buffer (`mode` 0) and in `commitBuffer`
+/// otherwise: `<stdout>: commitBuffer: invalid argument (cannot encode
+/// character '\57343')`. aCHC raises it as a message of the runtime
+/// (BUG-0062); built here, the failure stays two calls where the output is
+/// inlined.
+#[unsafe(no_mangle)]
+pub extern "C" fn cirka_std_put_message(fd: i64, mode: i64, r: i64) -> Obj {
+    fn put(b: &mut [u8; 96], n: &mut usize, s: &[u8]) {
+        b[*n..*n + s.len()].copy_from_slice(s);
+        *n += s.len();
+    }
+    let (mut b, mut n) = ([0u8; 96], 0);
+    put(
+        &mut b,
+        &mut n,
+        if fd == 2 { b"<stderr>" } else { b"<stdout>" },
+    );
+    put(&mut b, &mut n, b": ");
+    put(
+        &mut b,
+        &mut n,
+        if mode == 0 {
+            b"hPutChar"
+        } else {
+            b"commitBuffer"
+        },
+    );
+    put(
+        &mut b,
+        &mut n,
+        b": invalid argument (cannot encode character '\\",
+    );
+    let mut d = [0u8; 20];
+    let mut k = d.len();
+    let mut v = u64::try_from(r - 1).unwrap_or(0);
+    loop {
+        k -= 1;
+        d[k] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    put(&mut b, &mut n, &d[k..]);
+    put(&mut b, &mut n, b"')");
+    // SAFETY: the first `n` bytes of `b` are the message.
+    unsafe { crate::bytes_from(b.as_ptr(), n) }
+}
+
+/// Writes committed bytes: stdout's buffer (flushed after them if `flush`),
+/// stderr, or a file (`-errno` when that fails, else 0).
+fn put_bytes(fd: i64, d: &[u8], flush_after: bool) -> i64 {
+    match fd {
+        1 => {
+            out(d);
+            if flush_after {
+                flush();
+            }
+            0
+        }
+        2 => {
+            ewrite(d);
+            0
+        }
+        _ => write_fd(fd as i32, d),
+    }
+}
+
+/// Writes all of `d` to `fd`: 0, or `-errno`.
+fn write_fd(fd: i32, mut d: &[u8]) -> i64 {
+    while !d.is_empty() {
+        // SAFETY: valid buffer.
+        let n = unsafe { sys::write(fd, d.as_ptr() as *const c_void, d.len()) };
+        if n < 0 {
+            let e = crate::tls::errno();
+            if e == EINTR {
+                continue;
+            }
+            return -i64::from(e);
+        }
+        d = &d[n as usize..];
+    }
+    0
+}
+
 /// Bytes of a `BYTES` object (length in word 0, data from word 1).
 ///
 /// # Safety
@@ -580,8 +829,10 @@ pub unsafe extern "C" fn cirka_utf8_decode(s: Obj, i: i64, n: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        STDIN, bytes_of, cirka_peek_byte, cirka_read_char, cirka_read_text_line, cirka_utf8_decode,
-        stdin_read,
+        STD_MODE, STDIN, UNSET, bytes_of, cirka_bytes_of_word, cirka_peek_byte, cirka_put_char,
+        cirka_put_commit, cirka_put_word, cirka_read_char, cirka_read_text_line,
+        cirka_set_std_mode, cirka_std_mode, cirka_std_put_char, cirka_std_put_message,
+        cirka_utf8_decode, stdin_read,
     };
     use crate::object::cirka_drop;
 
@@ -725,5 +976,157 @@ mod tests {
             assert_eq!(cirka_utf8_decode(o, 2, 5), -1);
             cirka_drop(o);
         }
+    }
+
+    /// What a test wrote to the pipe `w`, after closing it.
+    fn drain(r: std::io::PipeReader, w: std::io::PipeWriter) -> Vec<u8> {
+        use std::io::Read;
+        drop(w);
+        let mut r = r;
+        let mut all = Vec::new();
+        r.read_to_end(&mut all).unwrap();
+        all
+    }
+
+    /// A commit writes the staged bytes to the descriptor; when a surrogate
+    /// may be staged, the bytes before the first one, and its code + 1 is
+    /// the result (BUG-0062). A failed write gives `-errno`.
+    #[test]
+    fn commits_stop_at_a_surrogate() {
+        use std::os::fd::AsRawFd;
+        let (r, w) = std::io::pipe().unwrap();
+        let fd = i64::from(w.as_raw_fd());
+        let staged = [&b"ab"[..], &[0xED, 0xA0, 0x80], b"cd\xED\xBF\xBFe"].concat();
+        // SAFETY: valid slices; the objects are dropped.
+        unsafe {
+            let o = crate::cirka_bytes_from(staged.as_ptr(), staged.len());
+            assert_eq!(cirka_put_commit(fd, o, staged.len() as i64, 4), 0xD800 + 1);
+            // Without the check, or of fewer bytes, all of them are written.
+            assert_eq!(cirka_put_commit(fd, o, 2, 4), 0);
+            assert_eq!(cirka_put_commit(fd, o, 5, 0), 0);
+            cirka_drop(o);
+            let t = "x\u{3042}\u{1F600}\n".as_bytes();
+            let o = crate::cirka_bytes_from(t.as_ptr(), t.len());
+            assert_eq!(cirka_put_commit(fd, o, t.len() as i64, 5), 0);
+            assert_eq!(cirka_put_commit(1 << 20, o, 1, 0), -9);
+            cirka_drop(o);
+        }
+        let want = [
+            &b"ab"[..],
+            b"ab",
+            b"ab\xED\xA0\x80",
+            "x\u{3042}\u{1F600}\n".as_bytes(),
+        ]
+        .concat();
+        assert_eq!(drain(r, w), want);
+    }
+
+    /// The ASCII start of a short string is staged in a word: its commit
+    /// writes the `k` low bytes, and a string that outgrows the word moves
+    /// them to the start of a byte string.
+    #[test]
+    fn words_of_short_strings() {
+        use std::os::fd::AsRawFd;
+        let (r, w) = std::io::pipe().unwrap();
+        let fd = i64::from(w.as_raw_fd());
+        let word = i64::from_le_bytes(*b"abcdefgh");
+        assert_eq!(cirka_put_word(fd, word, 3, 0), 0);
+        assert_eq!(cirka_put_word(fd, word, 0, 0), 0);
+        assert_eq!(cirka_put_word(fd, word, 8, 1), 0);
+        assert_eq!(cirka_put_word(1 << 20, word, 1, 0), -9);
+        assert_eq!(drain(r, w), b"abcabcdefgh");
+        let o = cirka_bytes_of_word(i64::from_le_bytes(*b"xy\0\0\0\0\0\0"), 3);
+        // SAFETY: a live BYTES object, dropped once.
+        unsafe {
+            assert_eq!(bytes_of(o), b"xy\0\0\0\0\0\0");
+            cirka_drop(o);
+        }
+        let o = cirka_bytes_of_word(word, 120);
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(bytes_of(o).len(), 120);
+            assert_eq!(&bytes_of(o)[..9], b"abcdefgh\0");
+            cirka_drop(o);
+        }
+    }
+
+    /// The message of a character that a standard handle cannot encode, as
+    /// GHC's error (BUG-0062).
+    #[test]
+    fn messages_of_failed_standard_output() {
+        for (fd, mode, r, want) in [
+            (
+                1,
+                2,
+                0xDFFF + 1,
+                &b"<stdout>: commitBuffer: invalid argument (cannot encode character '\\57343')"[..],
+            ),
+            (
+                2,
+                0,
+                0xD800 + 1,
+                b"<stderr>: hPutChar: invalid argument (cannot encode character '\\55296')",
+            ),
+            (
+                1,
+                1,
+                1,
+                b"<stdout>: commitBuffer: invalid argument (cannot encode character '\\0')",
+            ),
+        ] {
+            let o = cirka_std_put_message(fd, mode, r);
+            // SAFETY: a live BYTES object, dropped once.
+            unsafe {
+                assert_eq!(bytes_of(o), want);
+                cirka_drop(o);
+            }
+        }
+    }
+
+    /// `hPutChar` writes a character as UTF-8, and refuses a surrogate (and
+    /// what is not a character) with its code + 1 (BUG-0062).
+    #[test]
+    fn put_char_refuses_surrogates() {
+        use std::os::fd::AsRawFd;
+        let (r, w) = std::io::pipe().unwrap();
+        let fd = i64::from(w.as_raw_fd());
+        assert_eq!(cirka_put_char(fd, 2, 0x61), 0);
+        assert_eq!(cirka_put_char(fd, 0, 0xD800), 0xD801);
+        assert_eq!(cirka_put_char(fd, 1, 0xDFFF), 0xE000);
+        assert_eq!(cirka_put_char(fd, 0, 0x110000), 0x110001);
+        assert_eq!(cirka_put_char(fd, 1, 0x3042), 0);
+        assert_eq!(cirka_put_char(fd, 2, 10), 0);
+        assert_eq!(cirka_put_char(1 << 20, 2, 0x61), -9);
+        assert_eq!(drain(r, w), "a\u{3042}\n".as_bytes());
+    }
+
+    /// The buffering modes of the standard descriptors: GHC's defaults
+    /// until they are set (stderr none; stdin and stdout a line buffer for
+    /// a terminal, else a block buffer), without changing `errno`.
+    #[test]
+    fn standard_buffering_modes() {
+        let _g = crate::test_lock();
+        let reset = || {
+            for m in &STD_MODE {
+                m.store(UNSET, core::sync::atomic::Ordering::Relaxed);
+            }
+        };
+        reset();
+        crate::tls::set_errno(42);
+        assert!(matches!(cirka_std_mode(0), 1 | 2));
+        assert!(matches!(cirka_std_mode(1), 1 | 2));
+        assert_eq!(cirka_std_mode(2), 0);
+        assert_eq!(crate::tls::errno(), 42);
+        cirka_set_std_mode(1, -4);
+        cirka_set_std_mode(2, 1);
+        cirka_set_std_mode(7, 0);
+        assert_eq!(
+            (cirka_std_mode(1), cirka_std_mode(2), cirka_std_mode(7)),
+            (-4, 1, 2)
+        );
+        // `hPutChar` of a standard descriptor refuses a surrogate as
+        // `cirka_put_char` does.
+        assert_eq!(cirka_std_put_char(2, 0xD800), 0xD801);
+        reset();
     }
 }

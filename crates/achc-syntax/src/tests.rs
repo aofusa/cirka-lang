@@ -41,8 +41,8 @@ fn lexes_names_and_literals() {
             Kw(crate::lexer::Kw::Where),
             Int(31),
             Float(1500.0),
-            Char('a'),
-            Char('\n'),
+            Char('a' as u32),
+            Char('\n' as u32),
             Str("abA".into()),
             Eof
         ]
@@ -73,8 +73,43 @@ fn lexes_names_and_literals() {
     );
     assert_eq!(
         toks("'\\SOH' '\\SO' '\\^A' '\\DEL'")[..4],
-        [Char('\x01'), Char('\x0e'), Char('\x01'), Char('\x7f')]
+        [Char(0x01), Char(0x0e), Char(0x01), Char(0x7f)]
     );
+}
+
+#[test]
+fn lexes_surrogates_in_literals() {
+    // Haskell's `Char` includes the surrogates (U+D800–DFFF), which
+    // Rust's `char` does not (BUG-0068); a string keeps them in
+    // generalized UTF-8.
+    use Tok::*;
+    // `\&` ends the escape: `b` is a hex digit (`"a\xDC80b"` is U+DC80B).
+    let t = toks("'\\xD800' '\\56319' '\\o157777' \"a\\xDC80\\&b\" \"\\x10FFFF\"");
+    assert_eq!(t[..3], [Char(0xD800), Char(0xDBFF), Char(0xDFFF)]);
+    let Str(s) = &t[3] else {
+        panic!("{:?}", t[3]);
+    };
+    assert_eq!(s.codes().collect::<Vec<_>>(), [0x61, 0xDC80, 0x62]);
+    assert_eq!(s.as_bytes(), b"a\xED\xB2\x80b");
+    assert_eq!(s.as_str(), None);
+    assert_eq!(format!("{s:?}"), "\"a\\u{dc80}b\"");
+    assert_eq!(s.to_string_lossy(), "a\u{FFFD}b");
+    let Str(s) = &t[4] else {
+        panic!("{:?}", t[4]);
+    };
+    assert_eq!(s.as_str(), Some("\u{10FFFF}"));
+    assert_eq!(ast::show_char(0xD800), "'\\u{d800}'");
+    // Codes beyond U+10FFFF are still errors.
+    for src in ["'\\x110000'", "\"\\1114112\""] {
+        let l = lex(FileId(0), src);
+        assert!(
+            l.errors
+                .first()
+                .is_some_and(|e| e.message.contains("character code out of range")),
+            "{src}: {:?}",
+            l.errors
+        );
+    }
 }
 
 #[test]
@@ -537,4 +572,49 @@ extern "C" where { labs :: CLong -> CLong; type T }
     );
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert_eq!(errs[0].code.as_deref(), Some("E0619"));
+}
+
+/// Parses `src` on a thread with a large stack whose budget is `budget`
+/// bytes (as the compiler's thread declares it), returning the code,
+/// message and start of each error.
+fn parse_with_budget(src: String, budget: usize) -> Vec<(Option<String>, String, u32)> {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            cirka_diagnostics::stack::set_budget(budget);
+            let (_, errs) = parse(FileId(0), &src);
+            errs.iter()
+                .map(|d| {
+                    let start = d.primary_span().map_or(0, |s| s.start);
+                    (d.code.clone(), d.message.clone(), start)
+                })
+                .collect()
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// An expression nested more deeply than the stack budget allows is
+/// reported once (E0003), inside the nest, instead of overflowing the
+/// stack; the errors that its abandoned parse would cause are dropped. A
+/// shallower one parses with the same budget (BUG-0070).
+#[test]
+fn nesting_beyond_the_stack_budget() {
+    let deep = format!("main = {}1{}\n", "(".repeat(5000), ")".repeat(5000));
+    let errs = parse_with_budget(deep, 2 << 20);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].0.as_deref(), Some("E0003"), "{errs:?}");
+    assert_eq!(errs[0].1, "the program is nested too deeply");
+    assert!(errs[0].2 > 100, "not inside the nest: {errs:?}");
+    // Patterns and types nest too.
+    let pat = format!("f {}x{} = x\n", "(".repeat(5000), ")".repeat(5000));
+    let ty = format!("f :: {}Int{}\n", "(".repeat(5000), ")".repeat(5000));
+    for src in [pat, ty] {
+        let errs = parse_with_budget(src, 2 << 20);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].0.as_deref(), Some("E0003"), "{errs:?}");
+    }
+    let shallow = format!("main = {}1{}\n", "(".repeat(50), ")".repeat(50));
+    assert_eq!(parse_with_budget(shallow, 2 << 20), vec![]);
 }

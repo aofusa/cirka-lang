@@ -141,6 +141,8 @@ GHC の `Control.Exception` を存在型 (§2.1) の上に置く。投げる・�
 
 - ランタイムのメッセージ (BYTES)。今あるすべての失敗 (`error`・`undefined`・パターンとレコードの失敗・0 での除算・範囲外・`<<loop>>`)
   がこれで、投げる側は変えない。`Int` の除算と負の量のシフトの溢れ (FEAT-0147) も、GHC の `overflowError` と同じ文言のメッセージで投げる。
+  標準のハンドルへの出力の符号化の失敗 (BUG-0062) も、GHC の `IOError` を `show` した文言のメッセージで投げる (出力するプログラムが
+  捕まらなかった例外のフックと `IOError` の `show` を持たずに済む)。
 - Haskell の `SomeException` を `cast` で `Any` にしたもの (`throw`・`throwIO`)。
 
 ライブラリは両方を `Exn` (Core の `Any` の newtype。`IORef` と同じ宣言) として受け取り、純粋な外部関数 `cirka_exception_is_message`
@@ -153,18 +155,39 @@ GHC の `Control.Exception` を存在型 (§2.1) の上に置く。投げる・�
 | `Ratio has zero denominator` | `RatioZeroDenominator` |
 | `<<loop>>` | `NonTermination` |
 | `m ++ "\nCallStack (from HasCallStack):\n" ++ s` (`error`・`undefined`) | 内部の `CirkaErrorCallAt m ("CallStack (from HasCallStack):\n" ++ s)` (`ErrorCall m` として捕まる) |
-| `non-exhaustive patterns`・`irrefutable pattern failed`・`irrefutable pattern`・`…: Non-exhaustive patterns in …` | `PatternMatchFail` |
+| `…Non-exhaustive patterns in …`・`…Non-exhaustive guards in …` (位置の有無を問わない)・`non-exhaustive patterns`・`irrefutable pattern failed`・`irrefutable pattern` | `PatternMatchFail` |
 | `No match in record selector …` | `RecSelError` |
 | `…: Missing field in record construction …` | `RecConError` |
 | `No instance nor default method for class operation …` | `NoMethodError` |
+| `<stdout>: <位置>: invalid argument (cannot encode character '…')`・`<stderr>: …` (改行を含まない。BUG-0062) | `IOException` (`InvalidArgument`。ハンドル・位置・説明・ファイル名 (`<stdout>`) をメッセージから戻す) |
 | ほか (`index out of bounds`・`Prelude.head: empty list` など) | `ErrorCall` (GHC の配列の範囲外も `ErrorCall`) |
 
 表の型の `show` は GHC 9.4 の文言になる: `PatternMatchFail`・`RecConError`・`NoMethodError` は GHC と同じく末尾に改行を持ち
-(ランタイムのメッセージは持たない。GHC はこれらの文言を `untangle` で作る)、ほかはメッセージそのもの (`tests/achc/diff/exc_runtime_texts.hs`
-で GHC と比べる)。`catch` は選別に合わない例外を元の値のまま投げ直すので、捕まらずに抜けたメッセージは今ランタイムが出すのと同じ
+(GHC はこれらの文言を `untangle` で作る。コンパイラが作るパターンの失敗とレコードの構築の文言は改行で終わり、ほかのメッセージには
+`cirkaLine` が足す)、ほかはメッセージそのもの (`tests/achc/diff/exc_runtime_texts.hs` で GHC と比べる)。
+
+**パターンの失敗の文言** (BUG-0005): 型検査器が照合 (型付き AST の `Match`) ごとに GHC 9.4 の文言と位置 (`tast::Fail`) を付け、
+脱糖器が照合の失敗の `panic` にする。位置は `file:行:列-列` (複数行は `file:(行,列)-(行,列)`) で、GHC の脱糖器が位置にする範囲と同じ。
+
+| 照合 | 文言 | 位置 |
+|------|------|------|
+| 関数の束縛 (変数のガード付きの束縛 `v \| g = e`・インスタンスのメソッドを含む) | `Non-exhaustive patterns in function f` | すべての等式 (`where` を含む) |
+| `case` | `Non-exhaustive patterns in case` | `case` の式 |
+| ラムダ | `Non-exhaustive patterns in lambda` | ラムダの式 |
+| `\case` | `Non-exhaustive patterns in \case` | `\case` の式 |
+| 複数方向の `if` | `Non-exhaustive guards in multi-way if` | `if` の式 |
+| パターン束縛 | `Non-exhaustive patterns in <パターン>` | 束縛全体 |
+| ガード付きのパターン束縛 | `Non-exhaustive guards in pattern binding` | 束縛全体 |
+| 遅延パターン `~p` | `Non-exhaustive patterns in <p>` | それを含む照合の位置 |
+
+`<パターン>` は GHC の `ppr` と同じ形にする: 外側の括弧と `!` を除き、中置の構築子・タプル・リスト・レコードを GHC の空白で書き
+(`a : _`・`(p, Just q)`・`R {fa = c}`)、名前とリテラルは書いたとおり (`0x10`)、利用者が書いた括弧は残す (`Just (o)`・`a : (b : _)`。
+改名器は括弧を落とすので、ソースの範囲の前後の括弧から決める)。文言は改行で終わるので、捕まらなければ GHC と同じくプログラム名の
+行のあとに空行が出る。`do` の束縛の失敗は `fail` の文言 (`Pattern match failure in 'do' block at …`、FEAT-0145) のまま。
+型検査器が作る照合 (選択関数・`if` など。失敗しない) は脱糖器の文言 `non-exhaustive patterns` を持つ。`catch` は選別に合わない例外を元の値のまま投げ直すので、捕まらずに抜けたメッセージは今ランタイムが出すのと同じ
 文字列になる。捕まらなかったメッセージは今までどおりランタイムが表示するので、
 今ある失敗の表示は変わらない (変わるのは GHC 9.4 に合わせる `exitWith (ExitFailure 0)` と `do` の束縛の失敗の文言だけ:
-[09-libraries.md](09-libraries.md) §1.2)。文言で型を決めるので、利用者の `errorWithoutStackTrace "divide by zero"` は
+[09-libraries.md](09-libraries.md) §1.2。パターンの失敗の文言は BUG-0005 で GHC の文言に変えた)。文言で型を決めるので、利用者の `errorWithoutStackTrace "divide by zero"` は
 `DivideByZero` として捕まる (02 §10)。投げる所で `SomeException` を作る案 (すべての `error` とパターンの失敗に辞書と確保が要り、
 全プログラムのコードが変わる)、メッセージに種類の印を付ける案 (すべてのゴールデンが変わる)、ランタイムが分類して Haskell の値を作る案
 (Haskell の型の名前とデータの配置がランタイムに入る。不変の設計原則 6) は採らない。

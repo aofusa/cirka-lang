@@ -572,3 +572,31 @@ fn gadt_outside_types_are_decided_outside() {
     ));
     assert!(e.len() == 1 && e[0].starts_with("E0601"), "{e:?}");
 }
+
+/// A chain of operators is flat in the source but nested in the type
+/// checker: beyond the stack budget it is reported once (E0003) instead of
+/// overflowing the stack; with the compiler's budget it is checked
+/// (BUG-0070).
+#[test]
+fn chains_beyond_the_stack_budget() {
+    let chain = vec!["1"; 3000].join(" + ");
+    let src =
+        format!("module Main where\nx :: Int\nx = {chain}\nmain :: IO ()\nmain = return ()\n");
+    let check = |budget: usize| {
+        let src = src.clone();
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(move || {
+                cirka_diagnostics::stack::set_budget(budget);
+                tc(&src).map(|_| ())
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    assert_eq!(
+        check(2 << 20),
+        Err(vec!["E0003: the program is nested too deeply".to_string()])
+    );
+    assert_eq!(check(256 << 20), Ok(()));
+}

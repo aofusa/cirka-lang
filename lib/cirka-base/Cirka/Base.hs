@@ -1803,14 +1803,16 @@ instance (Read a, Read b, Read c) => Read (a, b, c) where
 data Handle = Stdin | Stdout | Stderr | CirkaFileHandle CirkaFile
 
 -- | A file opened by `openFile` (FEAT-0148): its path, mode and
--- descriptor, the text read ahead of the program (whole characters), and
--- whether it is open.
+-- descriptor, the text read ahead of the program (whole characters),
+-- whether it is open, and its buffering mode for writing (as
+-- `primPutText`'s; BUG-0063).
 data CirkaFile = CirkaFile
   { cirkaFilePath :: FilePath
   , cirkaFileMode :: IOMode
   , cirkaFileFd :: Int
   , cirkaFileBuf :: IORef [Char]
   , cirkaFileOpen :: IORef Bool
+  , cirkaFileBuffering :: IORef Int
   }
 
 -- | GHC's modes of `openFile`. `ReadWriteMode` is not supported (an
@@ -2014,17 +2016,92 @@ cirkaErrnoType n = case n of
   122 -> PermissionDenied
   _ -> OtherError
 
+-- Output (BUG-0062, BUG-0063): as GHC's handles, with the buffering mode
+-- of the handle. `hPutStr` commits its characters when 2047 are staged,
+-- after a newline in line mode, and at the end of the string (without a
+-- buffer, one at a time), so an exception in the string leaves the staged
+-- ones unwritten. A surrogate cannot be encoded (UTF-8): the characters
+-- before it are written and an `InvalidArgument` error is raised.
+
 putChar :: Char -> IO ()
-putChar = primPutChar
+putChar c = cirkaStdPutChar 1 c
 
 putStr :: String -> IO ()
-putStr = primPutStr
-
-cirkaPutErr :: String -> IO ()
-cirkaPutErr = primPutErrStr
+putStr s = cirkaStdPut 1 s 0
 
 putStrLn :: String -> IO ()
-putStrLn s = primBindIO (putStr s) (\_ -> putChar '\n')
+putStrLn s = cirkaStdPut 1 s 1
+
+-- | `hPutStr stderr`.
+cirkaPutErr :: String -> IO ()
+cirkaPutErr s = cirkaStdPut 2 s 0
+
+-- | `hPutStr` (and a newline when `nl` is 1) to the standard handle of the
+-- descriptor `d`. A failure (the code + 1 `r` of a character that UTF-8
+-- cannot encode; the runtime reports no failed write of the standard
+-- descriptors) is a message of the runtime with the text of GHC's error
+-- (`primStdPutFailed`), which `cirkaRuntimeException` makes the error when
+-- it is caught: a program that does not catch keeps no hook for it
+-- (FEAT-0145).
+cirkaStdPut :: Int -> String -> Int -> IO ()
+cirkaStdPut d s nl = primBindIO (primStdMode d) (\m ->
+  primBindIO (primPutText d m nl s) (\r ->
+    if r == 0 then return () else primStdPutFailed d m r))
+
+-- | `hPutChar` to the standard handle of the descriptor `d` (the runtime
+-- knows its buffering mode). Fails as `cirkaStdPut` without a buffer.
+cirkaStdPutChar :: Int -> Char -> IO ()
+cirkaStdPutChar d c = primBindIO (primStdPutChar d c) (\r ->
+  if r == 0 then return () else primStdPutFailed d 0 r)
+
+-- | The message of `primStdPutFailed` (`<name>: <loc>: invalid argument
+-- (<description>)`) for the handle `h`, as GHC's error.
+cirkaStdIOError :: Handle -> [Char] -> Maybe IOException
+cirkaStdIOError h m =
+  let p = cirkaHandleName h
+      rest = drop (length p + 2) m
+      loc = takeWhile (/= ':') rest
+      what = ": invalid argument (cannot encode character "
+      d = drop (length loc + length what) rest
+  in if cirkaPrefix (p ++ ": ") m && cirkaPrefix what (drop (length loc) rest)
+          && notElem '\n' m
+       then Just (IOError (Just h) InvalidArgument loc
+               ("cannot encode character " ++ take (length d - 1) d) Nothing (Just p))
+       else Nothing
+
+-- | Where GHC's `hPutStr` fails to encode with the buffering mode: in
+-- `hPutChar` without a buffer, else in `commitBuffer`.
+cirkaCommitLoc :: Int -> String
+cirkaCommitLoc m = if m == 0 then "hPutChar" else "commitBuffer"
+
+-- | The failure `r` of a write to the handle with the path `p`: the code +
+-- 1 of a character that cannot be encoded (located at `enc`), or `-errno`
+-- (at `loc`).
+cirkaPutError :: String -> String -> Handle -> FilePath -> Int -> IOError
+cirkaPutError loc enc h p r =
+  if r > 0 then cirkaEncodeError enc (Just h) p (primCharChr (r - 1))
+    else cirkaErrnoError loc (negate r) (Just h) (Just p)
+
+-- | GHC's error for a character that an encoding cannot encode.
+cirkaEncodeError :: String -> Maybe Handle -> FilePath -> Char -> IOError
+cirkaEncodeError loc h p c =
+  IOError h InvalidArgument loc ("cannot encode character " ++ show c) Nothing (Just p)
+
+-- | Whether a character is a surrogate (U+D800..U+DFFF), which UTF-8
+-- cannot encode.
+cirkaIsSurrogate :: Char -> Bool
+cirkaIsSurrogate c = let n = primCharOrd c in n >= 0xD800 && n <= 0xDFFF
+
+-- | Fails at the operation `loc` as GHC does when the file name has a
+-- character that its file system encoding (`//ROUNDTRIP`) cannot encode: a
+-- surrogate other than U+DC80..U+DCFF, which stand for the bytes
+-- 0x80..0xFF (BUG-0062).
+cirkaCheckPath :: String -> FilePath -> IO ()
+cirkaCheckPath loc p = case filter bad p of
+  [] -> return ()
+  c : _ -> ioError (cirkaEncodeError loc Nothing p c)
+  where
+    bad c = cirkaIsSurrogate c && (primCharOrd c < 0xDC80 || primCharOrd c > 0xDCFF)
 
 -- | Reads a character of stdin; fails at the end of the input and at a
 -- malformed UTF-8 sequence, which stays unread (BUG-0061).
@@ -2071,6 +2148,7 @@ cirkaStdinContents loc = do
 -- string at a malformed UTF-8 sequence.
 readFile :: FilePath -> IO String
 readFile p = do
+  cirkaCheckPath "openFile" p
   fd <- primFsOpen p 0
   if fd < 0 then ioError (cirkaErrnoError "openFile" (negate fd) Nothing (Just p)) else do
     b <- primFdRead fd (-1)
@@ -2087,17 +2165,20 @@ writeFile p s = cirkaWriteFile p s 1
 appendFile :: FilePath -> String -> IO ()
 appendFile p s = cirkaWriteFile p s 2
 
--- | Opens the file (`mode` 1 truncates, 2 appends), writes the string and
--- closes it; the failures are those of GHC 9.4's `withFile`. The
--- descriptor is closed also when an exception leaves the writing (the
--- string may fail when it is forced).
+-- | Opens the file (`mode` 1 truncates, 2 appends), writes the string as
+-- `hPutStr` with a block buffer (BUG-0063) and closes it; the failures are
+-- those of GHC 9.4's `withFile`. The descriptor is closed also when an
+-- exception leaves the writing (the string may fail when it is forced).
 cirkaWriteFile :: FilePath -> String -> Int -> IO ()
 cirkaWriteFile p s mode = do
+  cirkaCheckPath "withFile" p
   fd <- primFsOpen p mode
   if fd < 0 then ioError (cirkaErrnoError "withFile" (negate fd) Nothing (Just p)) else do
-    r <- primCleanup (primFdWrite fd s) (\_ -> primFdClose fd >> return ())
+    r <- primCleanup (primPutText fd 2 0 s) (\_ -> primFdClose fd >> return ())
     _ <- primFdClose fd
-    if r < 0 then ioError (cirkaErrnoError "withFile" (negate r) Nothing (Just p)) else return ()
+    if r == 0 then return ()
+      else if r > 0 then ioError (cirkaEncodeError "withFile" Nothing p (primCharChr (r - 1)))
+      else ioError (cirkaErrnoError "withFile" (negate r) Nothing (Just p))
 
 interact :: (String -> String) -> IO ()
 interact f = getContents >>= \s -> putStr (f s)
@@ -2278,7 +2359,9 @@ cirkaSomeException x
 -- | The table of the runtime's messages (FEAT-0145, 14-achc-advanced.md
 -- §2.2): the message of a failure as the exception GHC raises for it,
 -- with GHC's text. GHC ends the texts of the pattern, record construction
--- and missing method failures with a newline.
+-- and missing method failures with a newline; the compiler's texts of
+-- the first two already end with it (BUG-0005: printed uncaught, they
+-- leave GHC's empty line).
 cirkaRuntimeException :: [Char] -> SomeException
 cirkaRuntimeException m
   | m == "divide by zero" = toException DivideByZero
@@ -2286,20 +2369,31 @@ cirkaRuntimeException m
   | m == "Ratio has zero denominator" = toException RatioZeroDenominator
   | m == "<<loop>>" = toException NonTermination
   | cirkaPrefix "No match in record selector " m = toException (RecSelError m)
-  | cirkaInfix ": Missing field in record construction " m = toException (RecConError (m ++ "\n"))
+  | cirkaInfix ": Missing field in record construction " m = toException (RecConError (cirkaLine m))
   | cirkaPrefix "No instance nor default method for class operation " m =
       toException (NoMethodError (m ++ "\n"))
-  | cirkaPatternFailure m = toException (PatternMatchFail (m ++ "\n"))
+  | cirkaPatternFailure m = toException (PatternMatchFail (cirkaLine m))
+  | Just e <- cirkaStdIOError Stdout m = toException e
+  | Just e <- cirkaStdIOError Stderr m = toException e
   | otherwise = case cirkaCallStack m of
       Just (err, loc) -> toException (CirkaErrorCallAt err loc)
       Nothing -> toException (ErrorCall m)
 
--- | The messages of failed pattern matches: the desugarer's, and the
--- located ones of record updates.
+-- | The messages of failed pattern matches: GHC's (BUG-0005), with a
+-- location when the source is known, and the desugarer's own of the
+-- matches it generates.
 cirkaPatternFailure :: [Char] -> Bool
 cirkaPatternFailure m =
   m == "non-exhaustive patterns" || m == "irrefutable pattern failed"
     || m == "irrefutable pattern" || cirkaInfix ": Non-exhaustive patterns in " m
+    || cirkaInfix ": Non-exhaustive guards in " m
+    || cirkaPrefix "Non-exhaustive patterns in " m || cirkaPrefix "Non-exhaustive guards in " m
+
+-- | A text ending with a newline.
+cirkaLine :: [Char] -> [Char]
+cirkaLine m = case reverse m of
+  '\n' : _ -> m
+  _ -> m ++ "\n"
 
 -- | A message with GHC's call stack lines (`cirkaErrorCalledAt`), split
 -- into the message and the lines.

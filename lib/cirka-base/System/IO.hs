@@ -1,14 +1,15 @@
 -- | Standard input and output and files (base's System.IO): the three
 -- standard handles, whole-file operations, and file handles (FEAT-0148,
 -- 09-libraries.md §1.2). A file handle reads ahead in chunks of whole
--- characters and writes without a buffer; `hGetContents` reads the bytes
--- eagerly and closes the handle (GHC closes it when the lazy string reaches
--- the end, and before that it is semi-closed). Malformed UTF-8 fails as in
--- GHC (BUG-0061): the read that reaches it raises an `InvalidArgument`
--- error and takes nothing, so the sequence stays unread (a failed
--- `hGetLine` or `hGetContents'` leaves the characters before it too).
--- `ReadWriteMode`, seeking, binary mode and GHC's file locks are not
--- supported (02 §10).
+-- characters; `hGetContents` reads the bytes eagerly and closes the handle
+-- (GHC closes it when the lazy string reaches the end, and before that it
+-- is semi-closed). Malformed UTF-8 fails as in GHC (BUG-0061): the read
+-- that reaches it raises an `InvalidArgument` error and takes nothing, so
+-- the sequence stays unread (a failed `hGetLine` or `hGetContents'` leaves
+-- the characters before it too). Writing commits the characters with the
+-- handle's buffering mode as GHC does (BUG-0063; Cirka.Base's `putStr`);
+-- what is committed to a file is written at once. `ReadWriteMode`,
+-- seeking, binary mode and GHC's file locks are not supported (02 §10).
 module System.IO
   ( IO, FilePath, Handle, IOMode(..), putChar, putStr, putStrLn, print, getChar, getLine
   , getContents, interact, readIO, readLn, readFile, writeFile, appendFile, module System.IO
@@ -40,6 +41,7 @@ openFile p m = case m of
 
 cirkaOpen :: FilePath -> IOMode -> Int -> IO Handle
 cirkaOpen p m k = do
+  cirkaCheckPath "openFile" p
   fd <- primFsOpen p k
   if fd < 0 then ioError (cirkaErrnoError "openFile" (negate fd) Nothing (Just p)) else do
     kind <- primFdKind fd
@@ -50,7 +52,8 @@ cirkaOpen p m k = do
       else do
         buf <- primNewIORef []
         open <- primNewIORef True
-        return (CirkaFileHandle (CirkaFile p m fd buf open))
+        mode <- primNewIORef 2
+        return (CirkaFileHandle (CirkaFile p m fd buf open mode))
 
 -- | Runs the action with the file open and closes it afterwards, also when
 -- the action raises. As GHC 9.4, an `IOError` of the opening, the action
@@ -73,12 +76,46 @@ hClose h = case h of
   Stdout -> primFlush
   _ -> return ()
 
--- | Output is flushed at exit, before reading input and by `hFlush`;
--- buffering modes are accepted and ignored.
+-- | The buffering mode with which `hPutStr` and `hPutChar` commit their
+-- characters (BUG-0063). Standard output is flushed at exit, before
+-- reading input, by `hFlush`, and after each commit in line mode or
+-- without a buffer; a file has no buffer of its own. The modes of standard
+-- input are kept and do not change how it is read.
 hSetBuffering :: Handle -> BufferMode -> IO ()
-hSetBuffering h _ = case h of
-  CirkaFileHandle f -> cirkaOpenFile "hSetBuffering" h f
-  _ -> return ()
+hSetBuffering h mode = do
+  case h of
+    CirkaFileHandle f -> cirkaOpenFile "hSetBuffering" h f
+    _ -> return ()
+  m <- case mode of
+    NoBuffering -> return 0
+    LineBuffering -> return 1
+    BlockBuffering Nothing -> return 2
+    BlockBuffering (Just n) ->
+      if n <= 0
+        then ioError (IOError (Just h) InvalidArgument "hSetBuffering"
+                        ("illegal buffer size " ++ showsPrec 9 n "") Nothing (Just (cirkaHandleName h)))
+        else return (negate n)
+  case h of
+    CirkaFileHandle f -> primWriteIORef (cirkaFileBuffering f) m
+    Stdin -> primSetStdMode 0 m
+    Stdout -> primSetStdMode 1 m
+    Stderr -> primSetStdMode 2 m
+
+-- | The buffering mode: GHC's defaults are a line buffer for a terminal
+-- and a block buffer otherwise (standard input and output), none for
+-- standard error, and a block buffer for a file.
+hGetBuffering :: Handle -> IO BufferMode
+hGetBuffering h = do
+  m <- case h of
+    CirkaFileHandle f -> cirkaOpenFile "hGetBuffering" h f >> primReadIORef (cirkaFileBuffering f)
+    Stdin -> primStdMode 0
+    Stdout -> primStdMode 1
+    Stderr -> primStdMode 2
+  return (case m of
+    0 -> NoBuffering
+    1 -> LineBuffering
+    2 -> BlockBuffering Nothing
+    _ -> BlockBuffering (Just (negate m)))
 
 -- | Flushes standard output; a file handle has no buffer to flush.
 hFlush :: Handle -> IO ()
@@ -92,27 +129,38 @@ isEOF :: IO Bool
 isEOF = primPeekByte >>= \b -> return (b < 0)
 
 hPutStr :: Handle -> String -> IO ()
-hPutStr = cirkaPut "hPutStr"
+hPutStr h s = cirkaPut h s 0
 
+-- | `hPutStr` of the string and a newline, which GHC commits together.
 hPutStrLn :: Handle -> String -> IO ()
-hPutStrLn h s = hPutStr h (s ++ "\n")
+hPutStrLn h s = cirkaPut h s 1
 
 hPrint :: Show a => Handle -> a -> IO ()
 hPrint h x = hPutStrLn h (show x)
 
 hPutChar :: Handle -> Char -> IO ()
-hPutChar h c = cirkaPut "hPutChar" h [c]
-
--- | Writes the string for the operation `loc` (a file: in one write).
-cirkaPut :: String -> Handle -> String -> IO ()
-cirkaPut loc h s = case h of
-  Stdout -> putStr s
-  Stderr -> cirkaPutErr s
+hPutChar h c = c `seq` case h of
+  Stdout -> cirkaStdPutChar 1 c
+  Stderr -> cirkaStdPutChar 2 c
   CirkaFileHandle f -> do
-    cirkaWriting loc h f
-    r <- primFdWrite (cirkaFileFd f) s
-    if r < 0 then ioError (cirkaHandleError loc (negate r) h f) else return ()
-  Stdin -> cirkaIllegal loc h "handle is not open for writing"
+    cirkaWriting "hPutChar" h f
+    m <- primReadIORef (cirkaFileBuffering f)
+    r <- primPutCharTo (cirkaFileFd f) m c
+    if r == 0 then return () else ioError (cirkaPutError "hPutChar" "hPutChar" h (cirkaFilePath f) r)
+  Stdin -> cirkaIllegal "hPutChar" h "handle is not open for writing"
+
+-- | `hPutStr` (and a newline when `nl` is 1) with the handle's buffering.
+cirkaPut :: Handle -> String -> Int -> IO ()
+cirkaPut h s nl = case h of
+  Stdout -> cirkaStdPut 1 s nl
+  Stderr -> cirkaStdPut 2 s nl
+  CirkaFileHandle f -> do
+    cirkaWriting "hPutStr" h f
+    m <- primReadIORef (cirkaFileBuffering f)
+    r <- primPutText (cirkaFileFd f) m nl s
+    if r == 0 then return ()
+      else ioError (cirkaPutError "hPutStr" (cirkaCommitLoc m) h (cirkaFilePath f) r)
+  Stdin -> cirkaIllegal "hPutStr" h "handle is not open for writing"
 
 -- | One line without its newline; at the end of the file, `EOF` (the last
 -- line may lack a newline).

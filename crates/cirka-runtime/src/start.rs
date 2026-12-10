@@ -320,13 +320,15 @@ fn basename(s: &'static [u8]) -> &'static [u8] {
     }
 }
 
-/// Prints `<prog>: <msg>` to stderr.
+/// Prints `<prog>: <msg>` to stderr. Surrogates, which aCHC's messages
+/// keep in generalized UTF-8, are left out, as GHC's top handler writes
+/// with its foreign encoding (`//IGNORE`; BUG-0062).
 pub fn report_error(msg: &[u8]) {
     // SAFETY: read-only access to start-up data.
     let prog = unsafe { STARTUP.get().prog };
     io::ewrite(prog);
     io::ewrite(b": ");
-    io::ewrite(msg);
+    crate::utf8::without_surrogates(msg, io::ewrite);
     io::ewrite(b"\n");
 }
 

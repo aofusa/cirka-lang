@@ -167,7 +167,7 @@ fn lit(l: &Lit) -> String {
     match l {
         Lit::Int(n) => n.to_string(),
         Lit::Frac(x) => format!("{x:?}"),
-        Lit::Char(c) => format!("{c:?}"),
+        Lit::Char(c) => show_char(*c),
         Lit::Str(s) => format!("{s:?}"),
     }
 }

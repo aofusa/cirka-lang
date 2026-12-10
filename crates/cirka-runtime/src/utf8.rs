@@ -5,6 +5,11 @@
 //! (or is malformed there, which the decoder reports). Well-formed
 //! sequences are those of Unicode's table 3-7 (no overlong forms,
 //! surrogates or code points over U+10FFFF).
+//!
+//! The text that aCHC writes is UTF-8 but for surrogates (U+D800..U+DFFF),
+//! which UTF-8 cannot encode: its output stages them, and the messages of
+//! `error` keep them, in generalized UTF-8 (`ED A0..BF 80..BF`), which
+//! well-formed UTF-8 never has (BUG-0062).
 
 /// The bytes that completing cut sequences may add to a chunk. A malformed
 /// sequence can end in the start of another one, which the completion
@@ -64,9 +69,44 @@ pub fn cut(b: &[u8]) -> Option<(usize, usize)> {
     })
 }
 
+/// The surrogate that `b` starts with in generalized UTF-8.
+pub fn surrogate(b: &[u8]) -> Option<u32> {
+    match *b {
+        [0xED, b1 @ 0xA0..=0xBF, b2 @ 0x80..=0xBF, ..] => {
+            Some(0xD000 | u32::from(b1 & 0x3F) << 6 | u32::from(b2 & 0x3F))
+        }
+        _ => None,
+    }
+}
+
+/// The position and the code of the first surrogate in `b`.
+pub fn first_surrogate(b: &[u8]) -> Option<(usize, u32)> {
+    let mut i = 0;
+    while let Some(k) = b[i..].iter().position(|&c| c == 0xED) {
+        i += k;
+        if let Some(c) = surrogate(&b[i..]) {
+            return Some((i, c));
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Passes the pieces of `b` between its surrogates to `f`, in order: GHC
+/// writes the message of an uncaught exception with its foreign encoding
+/// (`//IGNORE`), which drops them.
+pub fn without_surrogates(b: &[u8], mut f: impl FnMut(&[u8])) {
+    let mut rest = b;
+    while let Some((i, _)) = first_surrogate(rest) {
+        f(&rest[..i]);
+        rest = &rest[i + 3..];
+    }
+    f(rest);
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Seq, cut, first};
+    use super::{Seq, cut, first, first_surrogate, surrogate, without_surrogates};
 
     #[test]
     fn well_formed_sequences() {
@@ -119,5 +159,38 @@ mod tests {
         assert_eq!(cut(&[0xC3]), Some((0, 1)));
         // A malformed sequence followed by the start of a well-formed one.
         assert_eq!(cut(&[0xE3, 0x41, 0xE3]), Some((2, 2)));
+    }
+
+    #[test]
+    fn surrogates_in_generalized_utf8() {
+        assert_eq!(surrogate(&[0xED, 0xA0, 0x80]), Some(0xD800));
+        assert_eq!(surrogate(&[0xED, 0xB2, 0x80, 0x41]), Some(0xDC80));
+        assert_eq!(surrogate(&[0xED, 0xBF, 0xBF]), Some(0xDFFF));
+        // Well-formed: U+D7FF; and cut or malformed sequences.
+        assert_eq!(surrogate("\u{D7FF}".as_bytes()), None);
+        assert_eq!(surrogate(&[0xED, 0xA0]), None);
+        assert_eq!(surrogate(&[0xED, 0xA0, 0x41]), None);
+        let b = [&b"a\xED\x9F\xBF"[..], &[0xED, 0xA0, 0x81], b"z"].concat();
+        assert_eq!(first_surrogate(&b), Some((4, 0xD801)));
+        assert_eq!(first_surrogate("abc\u{3042}".as_bytes()), None);
+        assert_eq!(first_surrogate(b"\xED"), None);
+    }
+
+    #[test]
+    fn pieces_without_surrogates() {
+        let b = [
+            &b"a"[..],
+            &[0xED, 0xA0, 0x80],
+            b"b",
+            &[0xED, 0xB2, 0x80, 0xED, 0xBF, 0xBF],
+            b"c",
+        ]
+        .concat();
+        let mut out = Vec::new();
+        without_surrogates(&b, |p| out.extend_from_slice(p));
+        assert_eq!(out, b"abc");
+        out.clear();
+        without_surrogates("x\u{3042}".as_bytes(), |p| out.extend_from_slice(p));
+        assert_eq!(out, "x\u{3042}".as_bytes());
     }
 }

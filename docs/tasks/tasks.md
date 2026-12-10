@@ -173,6 +173,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1031](features/FEAT-1031-unweighted-static-object-test.md) | `dup` / `drop` の静的なオブジェクトの検査 (RC 0) に分岐の重みを付けない | done | P1 | 1017, 0091 |
 | [FEAT-1032](features/FEAT-1032-unwinding-mode-cost.md) | アンワインドの様式の費用 (サンクの入口のフレーム、`invoke` と landing pad) を減らす | todo | P2 | 0040 |
 | [FEAT-1033](features/FEAT-1033-exception-code-size.md) | 例外を使うプログラムのコードを小さくする (ハンドラの中へのインライン化、例外の型ごとのコード) | todo | P2 | 0145, 1032 |
+| [FEAT-1034](features/FEAT-1034-reuse-through-joins.md) | 再利用のトークンを `switch` の選択肢の合流ブロックへ渡す | done | P1 | 0022, 0079 |
 
 
 ## aCHC
@@ -373,7 +374,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0002](bugs/BUG-0002-opt-known-case-field-occurrences.md) | Core 簡約器の case-of-known でフィールドの束縛が消える | done | major | FEAT-0033 |
 | [BUG-0003](bugs/BUG-0003-codegen-closure-stub-captures.md) | 捕捉数の異なる同一関数のクロージャが入口スタブを共有する | done | critical | FEAT-0110 |
 | [BUG-0004](bugs/BUG-0004-exhaustiveness-var-column.md) | 変数を含む列の網羅性検査が誤って W0610 を出す | done | minor | FEAT-0110 |
-| [BUG-0005](bugs/BUG-0005-pattern-failure-message.md) | パターン照合の失敗の実行時エラーが GHC の文言・位置と異なる | todo | minor | FEAT-0104 |
+| [BUG-0005](bugs/BUG-0005-pattern-failure-message.md) | パターン照合の失敗の実行時エラーが GHC の文言・位置と異なる | done | minor | FEAT-0104 |
 | [BUG-0006](bugs/BUG-0006-lint-recursive-kind.md) | 関数型を介して自身を含むデータ型で Core Lint がスタックオーバーフローする | done | major | FEAT-0119 |
 | [BUG-0007](bugs/BUG-0007-derived-read-gaps.md) | 導出した Read が演算子のフィールド名と逆引用符の中置構築子を読めない | done | minor | FEAT-0119 |
 | [BUG-0008](bugs/BUG-0008-newtype-pattern-forces.md) | newtype の構築子パターンが値を評価してしまう | done | major | FEAT-0119 |
@@ -430,11 +431,15 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0059](bugs/BUG-0059-existential-namesake-display.md) | E0621 の型の表示で、存在型の変数が同じ名前の剛体変数と区別されない | done | minor | FEAT-0140, FEAT-0146 |
 | [BUG-0060](bugs/BUG-0060-h98-record-field-types.md) | 共有フィールドの型が構築子ごとに違う Haskell 98 のレコードで Core Lint の内部エラーになる | done | major | FEAT-0146 |
 | [BUG-0061](bugs/BUG-0061-malformed-utf8-input.md) | 不正な UTF-8 の入力で aCHC のプログラムが落ちるか不正な文字を作る | done | major | FEAT-0148 |
-| [BUG-0062](bugs/BUG-0062-utf8-output-encoding.md) | 出力の符号化がサロゲートと U+DC80〜DCFF の文字を GHC と違って扱う | todo | minor | BUG-0061 |
-| [BUG-0063](bugs/BUG-0063-partial-output-on-exception.md) | 文字列の途中で例外が起きた `putStr` の出力が GHC と違う | todo | minor | BUG-0061 |
+| [BUG-0062](bugs/BUG-0062-utf8-output-encoding.md) | 出力の符号化がサロゲートと U+DC80〜DCFF の文字を GHC と違って扱う | done | minor | BUG-0061 |
+| [BUG-0063](bugs/BUG-0063-partial-output-on-exception.md) | 文字列の途中で例外が起きた `putStr` の出力が GHC と違う | done | minor | BUG-0061 |
 | [BUG-0064](bugs/BUG-0064-bindgen-timing-under-load.md) | `bindgen_system_headers` の時間の検査がマシンの負荷で失敗する | done | minor | FEAT-0147 |
 | [BUG-0065](bugs/BUG-0065-unwind-through-stack-argument-tail-calls.md) | 引数がスタックに渡る関数への末尾呼び出しを通ると例外のアンワインドが壊れる | done | major | BUG-0061 |
 | [BUG-0066](bugs/BUG-0066-z3-tests-without-requires.md) | Z3 で証明する CirkaLang の実行テスト 2 つが Z3 のない環境で飛ばされずに失敗する | done | minor | BUG-0061 |
+| [BUG-0067](bugs/BUG-0067-io-caf-keeps-actions.md) | `IO` の CAF (`main` など) が実行した動作の連鎖を保持してメモリを使い切る | done | major | BUG-0063 |
+| [BUG-0068](bugs/BUG-0068-surrogate-literals.md) | 文字・文字列のリテラルにサロゲートを書けない | done | minor | BUG-0062 |
 | [BUG-0069](bugs/BUG-0069-long-expressions-cirkalang.md) | 長い式の推敲と Core への変換が超線形で、深い式で CirkaLang のコンパイラが異常終了する | todo | major | FEAT-0304, BUG-0070 |
+| [BUG-0070](bugs/BUG-0070-long-expressions-achc.md) | aCHC で長い式の Core → MIR が超線形で、深い式でコンパイラが異常終了する | done | minor | BUG-0069 |
+| [BUG-0071](bugs/BUG-0071-long-expressions-core-analyses.md) | -O2 の正格性解析と効果の解析が長い式で二乗の時間になる | todo | minor | BUG-0070 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

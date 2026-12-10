@@ -1,0 +1,6 @@
+warning[W0610]: non-exhaustive patterns
+ --> tests/achc/diff/pattern_fail_uncaught.hs:4:1
+  |
+4 | f 0 = 1
+  | ^^^^^^^
+  = note: a value not matched by any equation is a runtime error

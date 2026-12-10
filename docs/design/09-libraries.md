@@ -99,10 +99,10 @@ lib/cirka-base/
   含みうる)。標準入力の終わりは `IOError (Just stdin) EOF "hGetLine" "" Nothing (Just "<stdin>")` (`getChar` は `hGetChar`) で、
   表示は今と同じ `<stdin>: hGetLine: end of file`。`Handle` は `System.IO` から `Cirka.Base` へ移る。任意のハンドルの操作は FEAT-0148 (次項)。
 - ファイルのハンドル (FEAT-0148): `System.IO` の `IOMode`・`openFile`・`withFile`・`hClose`・`hGetLine`・`hGetChar`・`hIsEOF`・`hGetContents`・
-  `hGetContents'`・`readFile'`・`hPutStr`・`hPutStrLn`・`hPutChar`・`hPrint`・`hFlush`・`hSetBuffering`・`hIsOpen`・`hIsClosed`・`hIsReadable`・
+  `hGetContents'`・`readFile'`・`hPutStr`・`hPutStrLn`・`hPutChar`・`hPrint`・`hFlush`・`hSetBuffering`・`hGetBuffering`・`hIsOpen`・`hIsClosed`・`hIsReadable`・
   `hIsWritable`。`Handle` は標準入出力の 3 つとファイル (`CirkaFile`: パス・モード・記述子・先読みの `IORef [Char]`・開いているかの
-  `IORef Bool`) の和で、`show` は GHC と同じ `{handle: <path>}`。読み込みは 64 KiB ずつ文字の単位で先読みし (05-runtime.md §5。不正な UTF-8 は次項)、
-  書き込みはバッファを持たない (`hFlush` は状態を調べるだけ)。失敗は GHC 9.4 と同じ `IOError`: 閉じたハンドル・向きの違うハンドルは
+  `IORef Bool`・書き込みのバッファリングの様式の `IORef Int`) の和で、`show` は GHC と同じ `{handle: <path>}`。読み込みは 64 KiB ずつ文字の単位で先読みし (05-runtime.md §5。不正な UTF-8 は次項)、
+  書き込みは後述の確定の単位ごとにすぐ書く (ファイルのバイトのバッファは持たない。`hFlush` は状態を調べるだけ)。失敗は GHC 9.4 と同じ `IOError`: 閉じたハンドル・向きの違うハンドルは
   `IllegalOperation` (`handle is closed`・`handle is not open for reading`・`… for writing`。位置は操作の名前、ファイル名はハンドルの
   パスで、GHC の `augmentIOError` と同じ)、終わりは `EOF`、記述子の失敗は errno の種類。`withFile` は GHC 9.4 と同じく、開く・中の
   動作・閉じるのどこで起きた `IOError` にも位置 `withFile` とパスを付けて投げ直し (9.6 からは開く失敗だけ)、ほかの例外はそのまま
@@ -122,7 +122,29 @@ lib/cirka-base/
   - `getArgs`・`getProgName`・`getEnv`・`lookupEnv`: GHC のファイルシステムの符号化 (`//ROUNDTRIP`) と同じく、不正な列の
     バイト `b` ごとに U+DC00 + `b` の文字にする。
   - `peekCString` (`Cirka.Foreign.Marshal`): GHC の外部の符号化 (`//IGNORE`) と同じく、不正な列を落とす。
-  出力の符号化 (サロゲートの文字・U+DC80〜DCFF) は BUG-0062。
+- 出力 (BUG-0063): `putStr`・`hPutStr`・`hPutStrLn`・`print`・`writeFile`・`appendFile` は GHC 9.4 の `hPutStr` と同じく、ハンドルの
+  バッファリングの様式で文字を確定する (05-runtime.md §5)。ブロック・行の様式では文字を積み、2047 文字 (GHC の文字のバッファ 2048 の
+  1 つ手前。リストのセルを評価した後、文字を評価する前に確定する)・行の様式の改行の後・文字列の終わりで確定し、文字列の評価が例外を
+  投げると積んだ分を書かない (`print [1, 2, error "x"]` はパイプへ何も書かない)。様式なしでは評価した文字をすぐ書く。`hPutStrLn` は
+  改行も同じ文字列として積む。`hPutChar` は文字をすぐ確定する。様式の既定は GHC と同じく、標準入出力は端末なら `LineBuffering`、
+  ほかは `BlockBuffering Nothing`、標準エラーは `NoBuffering`、ファイルは `BlockBuffering Nothing`。`hSetBuffering` は様式を変え
+  (`BlockBuffering (Just n)` の n が 0 以下なら GHC と同じ `hSetBuffering: invalid argument (illegal buffer size (-1))`)、
+  `hGetBuffering` は返す。大きさを指定したブロックも 2047 文字ずつ確定する (GHC と同じ)。標準入力の様式は覚えるだけで読み方を変えない
+  (GHC は端末の `NoBuffering` で端末を raw にする)。
+- 出力の符号化 (BUG-0062) も GHC 9.4 と同じく出力の先で違う。UTF-8 で表せないのはサロゲート (U+D800〜DFFF) だけ。
+  - ハンドル: その前の文字を書いてから `IOError` の `InvalidArgument` (`cannot encode character '\55296'`) を投げる (標準の
+    ハンドルでは同じ文言のランタイムのメッセージで投げ、捕まえると `IOError` になる: 14-achc-advanced.md §2.2)。位置は
+    様式なしと `hPutChar` で `hPutChar`、バッファがあれば確定の `commitBuffer` (確定する単位の中でサロゲートより後の文字は評価済みで、
+    その例外が先に投げられる。サロゲートの後は書かない)。`withFile` の中・`writeFile`・`appendFile` は `withFile`。ファイル名は
+    ハンドルのパス (`<stdout>`)。ハンドルはその後も使える。
+  - ファイル名 (`openFile`・`withFile`・`readFile`・`writeFile`・`appendFile`): ファイルシステムの符号化 (`//ROUNDTRIP`) と同じく
+    U+DC80〜DCFF をバイト 0x80〜0xFF に戻し (BUG-0061 で引数が作る文字が元の名前に戻る)、ほかのサロゲートは開く前に
+    `<path>: openFile: invalid argument (cannot encode character '\55296')` (`withFile` の中などは `withFile`)。
+  - 環境変数の名前 (`getEnv`・`lookupEnv`) と `withCString`・`withCStringLen`・`newCString`・`newCStringLen`: 外部の符号化
+    (`//IGNORE`) と同じくサロゲートを落とす (`PA`・U+D800・`TH` の名前の `lookupEnv` は `PATH` を引く)。
+  - `error` のメッセージはサロゲートを保つ (捕まえた `ErrorCall` の文字列は元のまま)。捕まらなかった例外の表示は GHC の
+    最上位の処理と同じくサロゲートを落とす。
+  - サロゲートは実行時に作るほか (`chr 0xD800`)、GHC と同じく文字・文字列のリテラルにも書ける (`'\xD800'`。BUG-0068)。
 - `ioError`・`fail` (`IO` の `MonadFail`)・`exitWith` は `throwIO` で正確に投げる (06-ir.md §1.8 の `raise_io`)。`do` の束縛のパターンの
   失敗は GHC 9.4 と同じ `user error (Pattern match failure in 'do' block at <位置>)`。`exitWith` は `ExitCode` を投げ、捕まらなければ
   フックが何も表示せずにそのコードで終える (05-runtime.md §6.5)。`exitWith (ExitFailure 0)` は GHC 9.4 と同じく

@@ -22,6 +22,7 @@ pub mod typelits;
 pub mod types;
 
 use achc_syntax::ast::Decl;
+pub use achc_syntax::parser::nested_too_deeply;
 use cirka_diagnostics::{Diagnostic, Span};
 use infer::Tc;
 use types::*;
@@ -200,7 +201,13 @@ pub fn typecheck_in(
         binds.push(tast::BindGroup::Rec(std::mem::take(&mut tc.loop_dicts)));
     }
     for g in binds.iter_mut() {
-        tc.finish_group(g);
+        if !tc.finish_group(g) && !tc.errors.iter().any(|d| d.code.as_deref() == Some("E0003")) {
+            let sp = g
+                .binds()
+                .first()
+                .map_or(cirka_diagnostics::Span::DUMMY, |b| b.span);
+            tc.errors.push(nested_too_deeply(sp));
+        }
     }
     if !tc.errors.is_empty() {
         let mut errs = std::mem::take(&mut tc.errors);

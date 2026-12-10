@@ -13,7 +13,7 @@
 | MIR 実行 | `tests/mir/*.mir` + `.stdout` | 共通基盤 | インタプリタとネイティブの出力・確保/解放回数が一致 |
 | Core 実行 | `tests/core/*.core` + `.stdout` (`.exitcode`) | 共通基盤 | 手書き Core が共通ドライバで動き、インタプリタとネイティブ (両 CLI の `run` を含む) の出力と終了コードが一致する。シグナルで終わったプログラムの終了コードは、シェルと同じく 128 + シグナル番号 (インタプリタの `cirka_exit_signal` と同じ。05-runtime.md §7) |
 | bindgen | `tests/bindgen/gen/*.h` + `.hs`・`.cirka` (`.stderr`)、`tests/bindgen/run/<ケース>/` (ヘッダ・C のライブラリ・`Main.hs`/`Main.cirka`・`Main.stdout`)、`math.h` と `vulkan_core.h` の全体 | 共通基盤 (FEAT-0048) | 生成した宣言が期待どおりで aCHC のフロントエンドを通る。生成したモジュールを使うプログラムが両 CLI の -O0/-O2 (と GHC) で期待どおりに動きリーク 0。システムのヘッダ全体を不透明型への後退なしに変換できる。`requires: <ヘッダ>` のケースはそのヘッダがなければスキップする (Vulkan のヘッダは Docker イメージにあり、`scripts/ci.sh` はそれを要求する) |
-| aCHC 実行 | `tests/achc/run/**/*.{hs,chs}` + `.stdout` (`.stdin`, `.args`, `.exitcode`, `.stderr`, `.warn`)。`Main.hs` のあるディレクトリは複数モジュールの一つのプログラム (他のモジュールはテストにしない) | aCHC | 出力一致、debug ランタイムでリーク 0 |
+| aCHC 実行 | `tests/achc/run/**/*.{hs,chs}` + `.stdout` (`.stdin`, `.args`, `.exitcode`, `.stderr`, `.warn`)。`Main.hs` のあるディレクトリは複数モジュールの一つのプログラム (他のモジュールはテストにしない) | aCHC | 出力一致、debug ランタイムでリーク 0 (終わり方が整ったもの: `main` が返ったか、捕まらなかった例外がアンワインドした。`exit`・`error`・中止の様式の例外 (`exitSuccess` を含む) でその場で終わったものはフレームが持つオブジェクトが残るので数えない。BUG-0067) |
 | aCHC エラー | `tests/achc/fail/**/*.{hs,chs}` + `.stderr` | aCHC | 診断コードとメッセージが一致 |
 | aCHC 差分 | `tests/achc/diff/**/*.hs` + `.stdout` (`.exitcode`) | aCHC | 期待値は GHC 9.4 (`-O0`) の出力。実行テストと同じ検査 (リーク 0・ネイティブとの一致) を -O2 だけで行い、`CIRKA_GHC` があれば GHC とも比べる (FEAT-0117) |
 | aCHC 互換計測 | `tests/achc/compat/` (GHC testsuite / nofib の一部) | aCHC | 合格率は目標にせず、失敗理由の分類を記録 (ADR-025) |
@@ -49,6 +49,7 @@
   -- opt-levels: 2           (aCHC の run テスト: 指定した最適化レベルだけで実行。既定は 0 と 2)
   -- max-allocs: 3001000     (ネイティブ実行の確保回数の上限。CIRKA_STATS の allocs)
   -- max-forced: 1001000     (ネイティブ実行で評価されたサンクの数の上限。CIRKA_STATS の forced)
+  -- max-live: 400           (ネイティブ実行で同時に生きていたオブジェクトの数の上限。CIRKA_STATS の max_live。BUG-0067)
   ; opt-max-allocs: 20       (Core の run テスト: 最適化した後のインタプリタの確保回数の上限。FEAT-0081)
   -- max-array-copies: 0     (in-place 更新で共有配列をコピーした回数の上限。CIRKA_STATS の array_copies)
   -- tsan: 1                 (ネイティブ実行を ThreadSanitizer 版でも行う。既定のアロケータと CIRKA_ALLOC=system の 2 通り)

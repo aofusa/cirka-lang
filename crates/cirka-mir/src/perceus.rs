@@ -563,13 +563,20 @@ pub fn insert_fn(sigs: &Sigs, f: &mut Function) {
             live.insert(v);
         }
         let before_term = live.clone();
+        // Of the variables an instruction uses or defines, those live
+        // after it: all that `plan` and `owned_dead` ask about. (A copy of
+        // the whole live set per instruction made a block of n
+        // instructions with n live variables cost n² time and memory, as
+        // a long list literal does; BUG-0070.)
         let mut after: Vec<Set> = vec![Set::new(); instrs.len()];
         for (i, ins) in instrs.iter().enumerate().rev() {
-            after[i] = live.clone();
+            let uses = ptr_uses(f, &info, instr_uses(sigs, ins));
+            let asked = uses.iter().map(|(v, _)| v).chain(ins.defs());
+            after[i] = asked.filter(|v| live.contains(v)).copied().collect();
             for d in ins.defs() {
                 live.remove(d);
             }
-            for (v, _) in ptr_uses(f, &info, instr_uses(sigs, ins)) {
+            for (v, _) in uses {
                 live.insert(v);
             }
         }

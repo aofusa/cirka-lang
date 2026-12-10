@@ -42,18 +42,20 @@ impl Ds {
 
     fn simplify(&mut self, p: &Pat) -> Sp {
         match p {
-            Pat::Var(..) | Pat::Wild(_) | Pat::Lazy(_) => Sp::Wild,
+            Pat::Var(..) | Pat::Wild(_) | Pat::Lazy(..) => Sp::Wild,
             Pat::As(_, _, q) | Pat::Bang(q) | Pat::Coerce(_, q, _) | Pat::View(_, _, _, q) => {
                 self.simplify(q)
             }
             Pat::Con(c, _, ps) => Sp::Con(c.clone(), ps.iter().map(|q| self.simplify(q)).collect()),
             Pat::Lit(tast::Lit::Str(s), _) => {
-                // A string literal is a list of characters.
+                // A string literal is a list of characters (the same
+                // literals as character patterns: `'a' : _` and `"ab"`).
                 let nil = Sp::Con(achc_typeck::types::list_tc(), Vec::new());
-                s.chars().rev().fold(nil, |acc, ch| {
+                let cs: Vec<u32> = s.codes().collect();
+                cs.into_iter().rev().fold(nil, |acc, ch| {
                     Sp::Con(
                         achc_typeck::types::prim(":"),
-                        vec![Sp::Lit(format!("{ch:?}")), acc],
+                        vec![Sp::Lit(format!("{:?}", tast::Lit::Char(ch))), acc],
                     )
                 })
             }
@@ -189,7 +191,7 @@ fn total_rhs(r: &tast::Rhs) -> bool {
         gs.iter().all(|g| match g {
             Guard::Bool(e) => is_true(e),
             Guard::Let(_) => true,
-            Guard::Bind(p, _, _) => matches!(p, Pat::Var(..) | Pat::Wild(_) | Pat::Lazy(_)),
+            Guard::Bind(p, _, _) => matches!(p, Pat::Var(..) | Pat::Wild(_) | Pat::Lazy(..)),
         })
     })
 }

@@ -127,6 +127,9 @@ struct Ds {
     cur_span: Span,
     /// Clauses of the match being compiled that produced code.
     reached: Vec<bool>,
+    /// GHC's location of the match being compiled, where its lazy patterns
+    /// fail (BUG-0005).
+    fail_loc: Option<String>,
     errors: Vec<Diagnostic>,
     warnings: Vec<Diagnostic>,
 }
@@ -249,6 +252,7 @@ impl Ds {
                 .collect(),
             cur_span: Span::DUMMY,
             reached: Vec::new(),
+            fail_loc: None,
             errors: Vec::new(),
             warnings: Vec::new(),
         };
@@ -913,6 +917,18 @@ impl Ds {
     // ---- expressions ----
 
     fn expr(&mut self, e: &tast::Expr) -> c::Expr {
+        if cirka_diagnostics::stack::exhausted() {
+            // Nested deeper than the stack allows (BUG-0070): E0003, once.
+            if !self
+                .errors
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0003"))
+            {
+                self.errors
+                    .push(achc_typeck::nested_too_deeply(self.cur_span));
+            }
+            return c::Expr::Panic("nested too deeply".into(), c::Type::Any);
+        }
         match e {
             tast::Expr::Local(x, _) => match self.locals.get(x) {
                 Some(i) => c::Expr::Var(i.clone()),
@@ -956,7 +972,7 @@ impl Ds {
                 c::Expr::Lam(c::Binder::new(i, c::Mult::Many, ty), Box::new(b))
             }
             tast::Expr::Let(gs, b) => self.lets(gs, |s| s.expr(b)),
-            tast::Expr::Match(vs, cls, t) => {
+            tast::Expr::Match(vs, cls, t, fail) => {
                 let cols: Vec<Col> = vs
                     .iter()
                     .map(|(v, t)| match self.locals.get(v) {
@@ -970,7 +986,7 @@ impl Ds {
                 // Pattern variables are scoped to the match (a pattern
                 // binding's selectors reuse the bound names).
                 let saved = self.locals.clone();
-                let e = self.top_match(cols, cls, t);
+                let e = self.top_match(cols, cls, t, fail);
                 self.locals = saved;
                 e
             }
@@ -1110,10 +1126,18 @@ impl Ds {
                 Vec::new(),
                 vec![c::Expr::Lit(c::Lit::Double(*x))],
             ),
-            tast::Lit::Str(s) => c::Expr::app(
-                c::Expr::Global("prim$unpack".into()),
-                [c::Expr::Lit(c::Lit::Str(s.as_bytes().to_vec()))],
-            ),
+            // The bytes are UTF-8 unless a character is a surrogate,
+            // which is in generalized UTF-8 then (BUG-0068).
+            tast::Lit::Str(s) => {
+                let unpack = match s.as_str() {
+                    Some(_) => "prim$unpack",
+                    None => "prim$unpack_lit",
+                };
+                c::Expr::app(
+                    c::Expr::Global(unpack.into()),
+                    [c::Expr::Lit(c::Lit::Str(s.as_bytes().to_vec()))],
+                )
+            }
         }
     }
 
@@ -1190,9 +1214,16 @@ impl Ds {
 
     // ---- pattern matching ----
 
-    fn top_match(&mut self, cols: Vec<Col>, cls: &[Clause], t: &Ty) -> c::Expr {
+    fn top_match(
+        &mut self,
+        cols: Vec<Col>,
+        cls: &[Clause],
+        t: &Ty,
+        fail_text: &tast::Fail,
+    ) -> c::Expr {
         let res = self.ty(t);
         let saved = std::mem::replace(&mut self.reached, vec![false; cls.len()]);
+        let saved_loc = std::mem::replace(&mut self.fail_loc, fail_text.loc.clone());
         let rows: Vec<Row> = cls
             .iter()
             .enumerate()
@@ -1218,7 +1249,13 @@ impl Ds {
                         .with_note("a value not matched by any equation is a runtime error"),
                 );
             }
-            let msg = "non-exhaustive patterns".to_string();
+            // GHC's text (BUG-0005); the desugarer's own for a generated
+            // match.
+            let msg = if fail_text.what.is_empty() {
+                "non-exhaustive patterns".to_string()
+            } else {
+                tast::Fail::text(fail_text.loc.as_deref(), &fail_text.what)
+            };
             subst_var(e, &fail, &c::Expr::Panic(msg, res.clone()))
         } else {
             e
@@ -1234,6 +1271,7 @@ impl Ds {
             }
         }
         self.reached = saved;
+        self.fail_loc = saved_loc;
         e
     }
 
@@ -1348,10 +1386,18 @@ impl Ds {
                 self.locals.insert(x, col.0.clone());
                 self.normalize(*q, col, lets)
             }
-            Pat::Lazy(q) => {
+            Pat::Lazy(q, text) => {
                 if let Pat::Wild(_) | Pat::Var(..) = *q {
                     return self.normalize(*q, col, lets);
                 }
+                // GHC's text: the pattern at the location of the match
+                // (BUG-0005).
+                let msg = match &self.fail_loc {
+                    Some(l) if !text.is_empty() => {
+                        tast::Fail::text(Some(l), &format!("Non-exhaustive patterns in {text}"))
+                    }
+                    _ => "irrefutable pattern failed".to_string(),
+                };
                 let mut vars = Vec::new();
                 pat_vars(&q, &mut vars);
                 let mut bound = Vec::new();
@@ -1367,7 +1413,7 @@ impl Ds {
                             lets: Vec::new(),
                             clause: None,
                         }],
-                        &c::Expr::Panic("irrefutable pattern failed".into(), cvt.clone()),
+                        &c::Expr::Panic(msg.clone(), cvt.clone()),
                         &cvt,
                     );
                     self.reached = saved;
@@ -1392,7 +1438,8 @@ impl Ds {
                 // A string pattern is a list of characters.
                 let ch = Ty::Con(prim("Char"));
                 let nil = Pat::Con(list_tc(), vec![ch.clone()], Vec::new());
-                s.chars().rev().fold(nil, |acc, x| {
+                let cs: Vec<u32> = s.codes().collect();
+                cs.into_iter().rev().fold(nil, |acc, x| {
                     Pat::Con(
                         prim(":"),
                         vec![ch.clone()],
@@ -1793,7 +1840,7 @@ impl Ds {
                 };
                 Ty::con(&meta.data, inst[..n].to_vec())
             }
-            Pat::Lazy(q) | Pat::Bang(q) => self.pat_ty(q),
+            Pat::Lazy(q, _) | Pat::Bang(q) => self.pat_ty(q),
             Pat::Coerce(t, ..) => t.clone(),
             Pat::View(_, ct, ..) => ct.clone(),
         }
@@ -1913,7 +1960,7 @@ fn pat_vars(p: &Pat, out: &mut Vec<(String, Ty)>) {
             pat_vars(q, out);
         }
         Pat::Con(_, _, ps) => ps.iter().for_each(|q| pat_vars(q, out)),
-        Pat::Lazy(q) | Pat::Bang(q) | Pat::Coerce(_, q, _) | Pat::View(_, _, _, q) => {
+        Pat::Lazy(q, _) | Pat::Bang(q) | Pat::Coerce(_, q, _) | Pat::View(_, _, _, q) => {
             pat_vars(q, out)
         }
         _ => {}

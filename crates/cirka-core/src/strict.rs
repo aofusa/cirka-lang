@@ -611,8 +611,8 @@ impl Strictifier<'_, '_> {
     /// A call: non-atomic arguments in strict positions of a known
     /// top-level function are evaluated before the call.
     fn app(&mut self, e: Expr) -> Expr {
-        let (h, args) = e.collect_args();
-        let mut g = h;
+        let (h, args) = e.into_args();
+        let mut g = &h;
         while let Expr::TyApp(x, _) = g {
             g = x;
         }
@@ -629,14 +629,12 @@ impl Strictifier<'_, '_> {
             _ => Vec::new(),
         };
         let params = if strict.iter().any(|s| *s) {
-            type_of(self.a.p, &self.tys, h)
+            type_of(self.a.p, &self.tys, &h)
                 .map(|t| t.split_fun().0)
                 .unwrap_or_default()
         } else {
             Vec::new()
         };
-        let h = h.clone();
-        let args: Vec<Expr> = args.into_iter().cloned().collect();
         let h = self.expr(h);
         let mut binds = Vec::new();
         let mut call = h;
@@ -825,9 +823,8 @@ impl Speculator<'_, '_> {
     /// A call: cheap arguments are evaluated before it, in the parameter
     /// positions that take an unrestricted value.
     fn app(&mut self, e: Expr) -> Expr {
-        let (h, args) = e.collect_args();
-        let h = self.expr(h.clone());
-        let args: Vec<Expr> = args.into_iter().cloned().collect();
+        let (h, args) = e.into_args();
+        let h = self.expr(h);
         let params = type_of(self.spec.p, &self.tys, &h)
             .map(|t| t.split_fun().0)
             .unwrap_or_default();

@@ -54,6 +54,10 @@ pub struct Parser {
     region_sugar: bool,
     /// Nesting of `let`/`where` blocks.
     local_depth: u32,
+    /// Where the program nested too deeply for the stack (BUG-0070): from
+    /// there on every expression, pattern and type fails, so that the
+    /// parse unwinds; `finish` reports it once (E0003).
+    too_deep: Option<Span>,
     /// `CirkaExtern` (or `CirkaOwnership`): `extern "C" where` blocks.
     extern_on: bool,
     /// Parsing the type of an extern block's function, which `free with`
@@ -93,6 +97,7 @@ impl Parser {
             region_sugar: false,
             strict: false,
             local_depth: 0,
+            too_deep: None,
             extern_on: false,
             extern_sig: false,
             extern_count: 0,
@@ -233,6 +238,15 @@ impl Parser {
                 .with_code(code)
                 .with_label(span, label),
         );
+    }
+
+    /// Whether the parser must not go deeper: the stack budget is used up
+    /// (`cirka_diagnostics::stack`), now or before.
+    fn too_deep(&mut self) -> bool {
+        if self.too_deep.is_none() && cirka_diagnostics::stack::exhausted() {
+            self.too_deep = Some(self.span());
+        }
+        self.too_deep.is_some()
     }
 
     fn expected<T>(&mut self, what: &str) -> PResult<T> {
@@ -965,7 +979,7 @@ impl Parser {
                 let entity = match self.cur() {
                     Tok::Str(s) => {
                         self.bump();
-                        Some(s)
+                        Some(s.to_string_lossy())
                     }
                     _ => None,
                 };
@@ -1003,7 +1017,7 @@ impl Parser {
             return self.expected("a calling convention (`\"C\"`)");
         };
         self.bump();
-        if conv != "C" {
+        if conv.as_str() != Some("C") {
             self.error_code(
                 "E0619",
                 conv_span,
@@ -1018,7 +1032,7 @@ impl Parser {
                 return self.expected("a library name (`link \"name\"`)");
             };
             self.bump();
-            link = Some(l);
+            link = Some(l.to_string_lossy());
         }
         if !self.eat_kw(Kw::Where) {
             return self.expected("`where`");
@@ -2571,6 +2585,9 @@ impl Parser {
     }
 
     fn atype(&mut self) -> PResult<Type> {
+        if self.too_deep() {
+            return Err(());
+        }
         let start = self.span();
         let kind = match self.cur() {
             Tok::VarId(None, v) => {
@@ -2616,7 +2633,7 @@ impl Parser {
             }
             Tok::Str(s) => {
                 self.bump();
-                TypeKind::Lit(TyLit::Symbol(s))
+                TypeKind::Lit(TyLit::Symbol(s.to_string_lossy()))
             }
             Tok::LParen
                 if self.type_ops
@@ -2735,6 +2752,9 @@ impl Parser {
     }
 
     fn apat(&mut self) -> PResult<Pat> {
+        if self.too_deep() {
+            return Err(());
+        }
         let start = self.span();
         let kind = match self.cur() {
             Tok::VarId(None, n) => {
@@ -3102,6 +3122,9 @@ impl Parser {
     }
 
     fn exp10(&mut self) -> PResult<Expr> {
+        if self.too_deep() {
+            return Err(());
+        }
         if let Some(e) = self.borrow_sugar()? {
             return Ok(e);
         }
@@ -3602,6 +3625,24 @@ fn paren_funlhs(p: &Pat) -> Option<(Ident, Vec<Pat>)> {
 
 impl Parser {
     pub fn finish(self) -> Vec<Diagnostic> {
-        self.errors
+        let mut errors = self.errors;
+        if let Some(sp) = self.too_deep {
+            // What failed while the parse unwound is not the user's.
+            errors.retain(|d| d.primary_span().is_some_and(|s| s.start < sp.start));
+            errors.push(nested_too_deeply(sp));
+        }
+        errors
     }
+}
+
+/// E0003: the program nests deeper than the compiler's stack allows
+/// (BUG-0070).
+pub fn nested_too_deeply(span: Span) -> Diagnostic {
+    Diagnostic::error("the program is nested too deeply")
+        .with_code("E0003")
+        .with_label(span, "nested too deeply here")
+        .with_note(
+            "expressions, patterns and types can nest only as deeply as the compiler's stack \
+             allows; split this one into smaller definitions",
+        )
 }

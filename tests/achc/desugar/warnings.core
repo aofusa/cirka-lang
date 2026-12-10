@@ -3,14 +3,14 @@
     (case a (s Main.Color) Bool
       ((Main.Red) (con True ()))
       ((Main.Green) (con False ()))
-      (_ (panic "non-exhaustive patterns" Bool)))))
+      (_ (panic "Non-exhaustive patterns in function isRed\n" Bool)))))
 
 (def Main.first (forall (a) (-> (List a) a))
   (tlam (a)
     (lam ((a (List a)))
       (case a (s (List a)) a
-        ((Cons f~807 f~808) f~807)
-        (_ (panic "non-exhaustive patterns" a))))))
+        ((Cons f~1011 f~1012) f~1011)
+        (_ (panic "Non-exhaustive patterns in function first\n" a))))))
 
 (def Main.dup (-> Bool Int)
   (lam ((a Bool))
@@ -18,16 +18,16 @@
 
 (def Main.both (forall (a) (-> (Prelude.Maybe a) (Prelude.Maybe a) Int))
   (tlam (a)
-    (lam ((a~820 (Prelude.Maybe a)) (a~821 (Prelude.Maybe a)))
-      (case a~820 (s~827 (Prelude.Maybe a)) Int
+    (lam ((a~1024 (Prelude.Maybe a)) (a~1025 (Prelude.Maybe a)))
+      (case a~1024 (s~1031 (Prelude.Maybe a)) Int
         ((Prelude.Nothing) (con I# () 0))
-        (_ (case a~821 (s~832 (Prelude.Maybe a)) Int
+        (_ (case a~1025 (s~1036 (Prelude.Maybe a)) Int
             ((Prelude.Nothing) (con I# () 1))
-            (_ (case a~820 (s~842 (Prelude.Maybe a)) Int
-                ((Prelude.Just f~834) (case a~821 (s~841 (Prelude.Maybe a)) Int
-                    ((Prelude.Just f~837) (con I# () 2))
-                    (_ (panic "non-exhaustive patterns" Int))))
-                (_ (panic "non-exhaustive patterns" Int))))))))))
+            (_ (case a~1024 (s~1046 (Prelude.Maybe a)) Int
+                ((Prelude.Just f~1038) (case a~1025 (s~1045 (Prelude.Maybe a)) Int
+                    ((Prelude.Just f~1041) (con I# () 2))
+                    (_ (panic "Non-exhaustive patterns in function both\n" Int))))
+                (_ (panic "Non-exhaustive patterns in function both\n" Int))))))))))
 
 (def Main.guarded (-> Bool Int)
   (lam ((a Bool))
@@ -35,7 +35,7 @@
       ((True) (con I# () 1))
       (_ (case a (s Bool) Int
           ((False) (con I# () 0))
-          (_ (panic "non-exhaustive patterns" Int)))))))
+          (_ (panic "Non-exhaustive patterns in function guarded\n" Int)))))))
 
 (def Main.main (IO Unit)
   ((@ Prelude.return Unit) (con Unit ())))

@@ -431,6 +431,7 @@ impl Tc {
                         span: Span::DUMMY,
                     }],
                     res.clone(),
+                    tast::Fail::default(),
                 );
                 if i < nsup {
                     self.globals.insert(
@@ -854,7 +855,7 @@ impl Tc {
         tast::Expr::Lam(
             p,
             (**proxy).clone(),
-            Box::new(tast::Expr::Lit(tast::Lit::Str(name))),
+            Box::new(tast::Expr::Lit(tast::Lit::Str(name.into()))),
         )
     }
 
@@ -2052,7 +2053,7 @@ impl Tc {
             let s = symbol_of(t)?;
             app(
                 tast::Expr::Con("GHC.TypeLits.UnsafeSSymbol".into(), vec![t.clone()]),
-                tast::Expr::Lit(tast::Lit::Str(s.to_string())),
+                tast::Expr::Lit(tast::Lit::Str(s.into())),
             )
         } else {
             return None;
@@ -3474,7 +3475,10 @@ fn resolve_head(t: &Ty, sub: &[(String, Ty)]) -> Ty {
 fn nat_value(n: &crate::typelits::Nat) -> tast::Expr {
     let (f, lit) = match n.to_i64() {
         Some(v) => ("GHC.TypeNats.natFromInt", tast::Lit::Int(v)),
-        None => ("GHC.TypeNats.natFromDigits", tast::Lit::Str(n.to_decimal())),
+        None => (
+            "GHC.TypeNats.natFromDigits",
+            tast::Lit::Str(n.to_decimal().into()),
+        ),
     };
     tast::Expr::App(
         Box::new(tast::Expr::Global(f.into(), vec![])),

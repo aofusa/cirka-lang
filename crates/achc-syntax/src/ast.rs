@@ -442,8 +442,110 @@ pub struct GuardedExpr {
 pub enum Lit {
     Int(u128),
     Frac(f64),
-    Char(char),
-    Str(String),
+    /// A character's code point; it may be a surrogate (U+D800–DFFF),
+    /// which Haskell's `Char` includes (BUG-0068).
+    Char(u32),
+    Str(LitStr),
+}
+
+/// A character literal for dumps and messages (`{:?}` of the `char`;
+/// a surrogate, which is no `char`, as `'\u{d800}'`).
+pub fn show_char(c: u32) -> String {
+    match char::from_u32(c) {
+        Some(ch) => format!("{ch:?}"),
+        None => format!("'\\u{{{c:x}}}'"),
+    }
+}
+
+/// The text of a string literal. Its characters may be surrogates
+/// (`"\xD800"`, BUG-0068), which Rust's `String` cannot hold, so it is
+/// kept in generalized UTF-8: a surrogate is the three bytes its code
+/// would encode to. Without surrogates the bytes are UTF-8.
+#[derive(Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LitStr(Vec<u8>);
+
+impl LitStr {
+    /// Appends a character (a code point up to U+10FFFF).
+    pub fn push(&mut self, c: u32) {
+        match char::from_u32(c) {
+            Some(ch) => {
+                let mut b = [0; 4];
+                self.0.extend_from_slice(ch.encode_utf8(&mut b).as_bytes());
+            }
+            None => self.0.extend_from_slice(&[
+                0xE0 | (c >> 12) as u8,
+                0x80 | ((c >> 6) & 0x3F) as u8,
+                0x80 | (c & 0x3F) as u8,
+            ]),
+        }
+    }
+
+    /// The text, unless it has a surrogate.
+    pub fn as_str(&self) -> Option<&str> {
+        std::str::from_utf8(&self.0).ok()
+    }
+
+    /// The text with each surrogate replaced by U+FFFD (for the strings
+    /// that name things: foreign entities, libraries, type-level
+    /// symbols).
+    pub fn to_string_lossy(&self) -> String {
+        self.codes()
+            .map(|c| char::from_u32(c).unwrap_or('\u{FFFD}'))
+            .collect()
+    }
+
+    /// The generalized UTF-8 bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The characters' code points.
+    pub fn codes(&self) -> impl Iterator<Item = u32> + '_ {
+        let b = &self.0;
+        let mut i = 0;
+        std::iter::from_fn(move || {
+            let b0 = u32::from(*b.get(i)?);
+            let (n, first) = match b0 {
+                0..=0x7F => (1, b0),
+                0xC0..=0xDF => (2, b0 & 0x1F),
+                0xE0..=0xEF => (3, b0 & 0x0F),
+                _ => (4, b0 & 0x07),
+            };
+            let c = b[i + 1..i + n]
+                .iter()
+                .fold(first, |c, &x| (c << 6) | (u32::from(x) & 0x3F));
+            i += n;
+            Some(c)
+        })
+    }
+}
+
+impl From<&str> for LitStr {
+    fn from(s: &str) -> Self {
+        LitStr(s.as_bytes().to_vec())
+    }
+}
+
+impl From<String> for LitStr {
+    fn from(s: String) -> Self {
+        LitStr(s.into_bytes())
+    }
+}
+
+impl std::fmt::Debug for LitStr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(s) = self.as_str() {
+            return write!(f, "{s:?}");
+        }
+        f.write_str("\"")?;
+        for c in self.codes() {
+            match char::from_u32(c) {
+                Some(ch) => write!(f, "{}", ch.escape_debug())?,
+                None => write!(f, "\\u{{{c:x}}}")?,
+            }
+        }
+        f.write_str("\"")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

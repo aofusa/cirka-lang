@@ -237,9 +237,44 @@ fn worker_type(
     t
 }
 
+/// Whether `e` is a state `λ` (under `cast`s): an action that is a
+/// function already.
+pub(crate) fn is_state_lam(e: &Expr) -> bool {
+    let mut e = e;
+    while let Expr::Cast(x, _) = e {
+        e = x;
+    }
+    matches!(e, Expr::Lam(..))
+}
+
 /// Splits the IO-returning functions (top-level and local `letrec`s).
 /// Returns the number split.
+///
+/// A top-level action without parameters (`main = mapM_ print xs`) is
+/// split too unless it is a state `λ` already: as a CAF it would keep the
+/// first action it evaluates to, which keeps each next action it has run
+/// (the evaluated lazy continuation) with what they built, so a program's
+/// memory grew with its output (BUG-0067). As a function, each run
+/// evaluates the body again (GHC's state hack does the same).
 pub fn io_arity(p: &mut Program, next: &mut u32) -> usize {
+    split_io(p, next, false)
+}
+
+/// Splits only the top-level actions without parameters that are not a
+/// state `λ`, in builds without the Core optimizations (`-O0`): as CAFs
+/// they would keep the actions they have run (BUG-0067). The wrapper
+/// stays, calling the worker. Returns the number split.
+pub fn split_actions(p: &mut Program) -> Result<usize, cirka_diagnostics::Diagnostic> {
+    let mut next = p.max_id() + 1;
+    let n = split_io(p, &mut next, true);
+    if n > 0 {
+        crate::opt::lint_all(p, "split-actions")?;
+    }
+    Ok(n)
+}
+
+/// [`io_arity`], or with `actions_only` [`split_actions`].
+fn split_io(p: &mut Program, next: &mut u32, actions_only: bool) -> usize {
     let mut n = 0;
     let mut new = Vec::new();
     for i in 0..p.binds.len() {
@@ -248,7 +283,10 @@ pub fn io_arity(p: &mut Program, next: &mut u32) -> usize {
             continue;
         }
         let (tvs, xs, body) = split_fun(&b.expr);
-        if xs.is_empty() || xs.iter().any(|x| x.mult != Mult::Many) {
+        if (xs.is_empty() && is_state_lam(body))
+            || (actions_only && !xs.is_empty())
+            || xs.iter().any(|x| x.mult != Mult::Many)
+        {
             continue;
         }
         // The signature's type variables are those of the `Λ`s.
@@ -297,6 +335,9 @@ pub fn io_arity(p: &mut Program, next: &mut u32) -> usize {
         n += 1;
     }
     p.binds.extend(new);
+    if actions_only {
+        return n;
+    }
     for i in 0..p.binds.len() {
         let e = std::mem::replace(&mut p.binds[i].expr, Expr::Lit(Lit::Unit));
         p.binds[i].expr = local(p, e, next, &mut n);
