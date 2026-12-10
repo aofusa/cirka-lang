@@ -1,5 +1,6 @@
 //! Lexical analysis of Haskell 2010 (Report §2).
 
+use crate::ast::LitStr;
 use cirka_diagnostics::{Diagnostic, FileId, Span};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -13,8 +14,8 @@ pub enum Tok {
     ConSym(Option<String>, String),
     Int(u128),
     Float(f64),
-    Char(char),
-    Str(String),
+    Char(u32),
+    Str(LitStr),
     Kw(Kw),
     // reservedop
     DotDot,
@@ -450,15 +451,15 @@ impl Lexer {
         }
     }
 
-    /// One character of a character or string literal; `None` for `\&`
-    /// and string gaps.
-    fn lit_char(&mut self, quote: char) -> Result<Option<char>, String> {
+    /// One character (its code point, a surrogate among them) of a
+    /// character or string literal; `None` for `\&` and string gaps.
+    fn lit_char(&mut self, quote: char) -> Result<Option<u32>, String> {
         let c = self.bump().ok_or("unterminated literal")?;
         if c == '\n' {
             return Err("new line in a literal".into());
         }
         if c != '\\' {
-            return Ok(Some(c));
+            return Ok(Some(c as u32));
         }
         let e = self.bump().ok_or("unterminated escape")?;
         let simple = match e {
@@ -475,7 +476,7 @@ impl Lexer {
             _ => None,
         };
         if let Some(s) = simple {
-            return Ok(Some(s));
+            return Ok(Some(s as u32));
         }
         if e == '&' && quote == '"' {
             return Ok(None);
@@ -492,12 +493,14 @@ impl Lexer {
             }
             return Err("unterminated string gap".into());
         }
-        let num = |l: &mut Lexer, radix: u32| -> Result<Option<char>, String> {
+        // Any code up to U+10FFFF, surrogates among them (BUG-0068).
+        let num = |l: &mut Lexer, radix: u32| -> Result<Option<u32>, String> {
             let d = l.digits(radix);
-            let n = u32::from_str_radix(&d, radix).map_err(|_| "invalid escape".to_string())?;
-            char::from_u32(n)
-                .map(Some)
-                .ok_or_else(|| "character code out of range".into())
+            match u32::from_str_radix(&d, radix) {
+                Ok(n) if n <= 0x10FFFF => Ok(Some(n)),
+                Ok(_) => Err("character code out of range".into()),
+                Err(_) => Err("invalid escape".into()),
+            }
         };
         match e {
             '0'..='9' => {
@@ -510,7 +513,7 @@ impl Lexer {
             '^' => {
                 let c = self.bump().ok_or("unterminated escape")?;
                 if ('@'..='_').contains(&c) {
-                    Ok(char::from_u32(c as u32 - 64))
+                    Ok(Some(c as u32 - 64))
                 } else {
                     Err("invalid control escape".into())
                 }
@@ -537,9 +540,9 @@ impl Lexer {
                     self.bump();
                 }
                 match NAMES.iter().position(|n| *n == name) {
-                    Some(32) => Ok(Some(' ')),
-                    Some(33) => Ok(Some('\x7f')),
-                    Some(k) => Ok(char::from_u32(k as u32)),
+                    Some(32) => Ok(Some(0x20)),
+                    Some(33) => Ok(Some(0x7f)),
+                    Some(k) => Ok(Some(k as u32)),
                     None => Err(format!("unknown escape `\\{name}`")),
                 }
             }
@@ -557,11 +560,11 @@ impl Lexer {
         self.bump();
         let c = match self.lit_char('\'') {
             Ok(Some(c)) => c,
-            Ok(None) => '\0',
+            Ok(None) => 0,
             Err(e) => {
                 let sp = self.span(start);
                 self.error(sp, format!("invalid character literal: {e}"), "here");
-                return Tok::Char('\0');
+                return Tok::Char(0);
             }
         };
         if self.peek(0) == Some('\'') {
@@ -575,7 +578,7 @@ impl Lexer {
 
     fn string_lit(&mut self, start: u32) -> Tok {
         self.bump();
-        let mut s = String::new();
+        let mut s = LitStr::default();
         loop {
             match self.peek(0) {
                 Some('"') => {

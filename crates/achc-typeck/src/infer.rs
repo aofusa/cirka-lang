@@ -3776,7 +3776,7 @@ impl Tc {
                     self.wired("Prelude.cirkaIntegerLitBig"),
                     Vec::new(),
                 )),
-                Box::new(tast::Expr::Lit(tast::Lit::Str(n.to_string()))),
+                Box::new(tast::Expr::Lit(tast::Lit::Str(n.to_string().into()))),
             ),
         }
     }
@@ -3797,7 +3797,7 @@ impl Tc {
                     self.wired("Prelude.cirkaIntegerLitBig"),
                     Vec::new(),
                 )),
-                Box::new(tast::Expr::Lit(tast::Lit::Str(s.to_string()))),
+                Box::new(tast::Expr::Lit(tast::Lit::Str(s.into()))),
             ),
         }
     }
@@ -4558,7 +4558,7 @@ impl Tc {
         );
         let f = self.let_ref(&helper, &s, sp);
         let st = Ty::list(Ty::Con(prim("Char")));
-        Some(self.app(sp, f, tast::Expr::Lit(tast::Lit::Str(site)), &st))
+        Some(self.app(sp, f, tast::Expr::Lit(tast::Lit::Str(site.into())), &st))
     }
 
     fn var(&mut self, q: &ast::QName) -> (tast::Expr, Ty) {
@@ -5212,7 +5212,7 @@ impl Tc {
                         // `fail "..."` of `MonadFail` (Haskell 2010 §3.14 with
                         // the MonadFail proposal).
                         let (f, ft) = self.sugar("Prelude.fail", *bsp);
-                        let s = tast::Expr::Lit(tast::Lit::Str(msg));
+                        let s = tast::Expr::Lit(tast::Lit::Str(msg.into()));
                         let st = Ty::list(Ty::Con(prim("Char")));
                         let (e, et) = self.app(*bsp, (f, ft), s, &st);
                         self.unify(*bsp, &et, &rt);
@@ -7458,7 +7458,7 @@ fn lit_text(l: &ast::Lit) -> String {
     match l {
         ast::Lit::Int(n) => n.to_string(),
         ast::Lit::Frac(x) => x.to_string(),
-        ast::Lit::Char(c) => format!("{c:?}"),
+        ast::Lit::Char(c) => ast::show_char(*c),
         ast::Lit::Str(t) => format!("{t:?}"),
     }
 }

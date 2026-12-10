@@ -41,8 +41,8 @@ fn lexes_names_and_literals() {
             Kw(crate::lexer::Kw::Where),
             Int(31),
             Float(1500.0),
-            Char('a'),
-            Char('\n'),
+            Char('a' as u32),
+            Char('\n' as u32),
             Str("abA".into()),
             Eof
         ]
@@ -73,8 +73,43 @@ fn lexes_names_and_literals() {
     );
     assert_eq!(
         toks("'\\SOH' '\\SO' '\\^A' '\\DEL'")[..4],
-        [Char('\x01'), Char('\x0e'), Char('\x01'), Char('\x7f')]
+        [Char(0x01), Char(0x0e), Char(0x01), Char(0x7f)]
     );
+}
+
+#[test]
+fn lexes_surrogates_in_literals() {
+    // Haskell's `Char` includes the surrogates (U+D800–DFFF), which
+    // Rust's `char` does not (BUG-0068); a string keeps them in
+    // generalized UTF-8.
+    use Tok::*;
+    // `\&` ends the escape: `b` is a hex digit (`"a\xDC80b"` is U+DC80B).
+    let t = toks("'\\xD800' '\\56319' '\\o157777' \"a\\xDC80\\&b\" \"\\x10FFFF\"");
+    assert_eq!(t[..3], [Char(0xD800), Char(0xDBFF), Char(0xDFFF)]);
+    let Str(s) = &t[3] else {
+        panic!("{:?}", t[3]);
+    };
+    assert_eq!(s.codes().collect::<Vec<_>>(), [0x61, 0xDC80, 0x62]);
+    assert_eq!(s.as_bytes(), b"a\xED\xB2\x80b");
+    assert_eq!(s.as_str(), None);
+    assert_eq!(format!("{s:?}"), "\"a\\u{dc80}b\"");
+    assert_eq!(s.to_string_lossy(), "a\u{FFFD}b");
+    let Str(s) = &t[4] else {
+        panic!("{:?}", t[4]);
+    };
+    assert_eq!(s.as_str(), Some("\u{10FFFF}"));
+    assert_eq!(ast::show_char(0xD800), "'\\u{d800}'");
+    // Codes beyond U+10FFFF are still errors.
+    for src in ["'\\x110000'", "\"\\1114112\""] {
+        let l = lex(FileId(0), src);
+        assert!(
+            l.errors
+                .first()
+                .is_some_and(|e| e.message.contains("character code out of range")),
+            "{src}: {:?}",
+            l.errors
+        );
+    }
 }
 
 #[test]

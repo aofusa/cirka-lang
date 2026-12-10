@@ -1114,10 +1114,18 @@ impl Ds {
                 Vec::new(),
                 vec![c::Expr::Lit(c::Lit::Double(*x))],
             ),
-            tast::Lit::Str(s) => c::Expr::app(
-                c::Expr::Global("prim$unpack".into()),
-                [c::Expr::Lit(c::Lit::Str(s.as_bytes().to_vec()))],
-            ),
+            // The bytes are UTF-8 unless a character is a surrogate,
+            // which is in generalized UTF-8 then (BUG-0068).
+            tast::Lit::Str(s) => {
+                let unpack = match s.as_str() {
+                    Some(_) => "prim$unpack",
+                    None => "prim$unpack_lit",
+                };
+                c::Expr::app(
+                    c::Expr::Global(unpack.into()),
+                    [c::Expr::Lit(c::Lit::Str(s.as_bytes().to_vec()))],
+                )
+            }
         }
     }
 
@@ -1418,7 +1426,8 @@ impl Ds {
                 // A string pattern is a list of characters.
                 let ch = Ty::Con(prim("Char"));
                 let nil = Pat::Con(list_tc(), vec![ch.clone()], Vec::new());
-                s.chars().rev().fold(nil, |acc, x| {
+                let cs: Vec<u32> = s.codes().collect();
+                cs.into_iter().rev().fold(nil, |acc, x| {
                     Pat::Con(
                         prim(":"),
                         vec![ch.clone()],

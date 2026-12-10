@@ -251,6 +251,11 @@
 (def prim$unpack (-> Bytes (List Char))
   (lam ((s Bytes)) (prim$unpack_from s 0 (prim bytes_len s))))
 
+; A string literal with a surrogate (`"a\xD800"`), which the desugarer
+; leaves in generalized UTF-8 (BUG-0068).
+(def prim$unpack_lit (-> Bytes (List Char))
+  (lam ((s Bytes)) (prim$unpack_msg_from s 0 (prim bytes_len s))))
+
 ; As `prim$unpack_from` for a message of an exception, where `prim$pack`
 ; left surrogates in generalized UTF-8: they are decoded, so that the
 ; message of `error` is its string (BUG-0062).

@@ -965,7 +965,7 @@ impl Parser {
                 let entity = match self.cur() {
                     Tok::Str(s) => {
                         self.bump();
-                        Some(s)
+                        Some(s.to_string_lossy())
                     }
                     _ => None,
                 };
@@ -1003,7 +1003,7 @@ impl Parser {
             return self.expected("a calling convention (`\"C\"`)");
         };
         self.bump();
-        if conv != "C" {
+        if conv.as_str() != Some("C") {
             self.error_code(
                 "E0619",
                 conv_span,
@@ -1018,7 +1018,7 @@ impl Parser {
                 return self.expected("a library name (`link \"name\"`)");
             };
             self.bump();
-            link = Some(l);
+            link = Some(l.to_string_lossy());
         }
         if !self.eat_kw(Kw::Where) {
             return self.expected("`where`");
@@ -2616,7 +2616,7 @@ impl Parser {
             }
             Tok::Str(s) => {
                 self.bump();
-                TypeKind::Lit(TyLit::Symbol(s))
+                TypeKind::Lit(TyLit::Symbol(s.to_string_lossy()))
             }
             Tok::LParen
                 if self.type_ops

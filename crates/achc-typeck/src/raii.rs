@@ -112,7 +112,7 @@ impl Pass<'_> {
                     self.fresh += 1;
                     let v = format!("$lin{}", self.fresh);
                     let rhs = std::mem::replace(&mut **a, Expr::Local(v.clone(), t.clone()));
-                    let call = std::mem::replace(e, Expr::Lit(tast::Lit::Char(' ')));
+                    let call = std::mem::replace(e, Expr::Lit(tast::Lit::Char(0)));
                     *e = Expr::Let(
                         vec![BindGroup::NonRec(tast::Bind {
                             name: v,
@@ -141,7 +141,7 @@ impl Pass<'_> {
             Expr::Mark(sp, x, t) => {
                 self.expr(x);
                 let (sp, t) = (*sp, t.clone());
-                let mut body = std::mem::replace(&mut **x, Expr::Lit(tast::Lit::Char(' ')));
+                let mut body = std::mem::replace(&mut **x, Expr::Lit(tast::Lit::Char(0)));
                 if let Some(ins) = self.at.get(&sp).cloned() {
                     // Before: in binding order, the outermost first. Guards
                     // and after: recorded innermost first (reverse binding

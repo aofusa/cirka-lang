@@ -2,6 +2,7 @@
 //! except pattern matching, which the desugarer compiles.
 
 use crate::types::*;
+pub use achc_syntax::ast::LitStr;
 use cirka_diagnostics::Span;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -13,9 +14,10 @@ pub enum Lit {
     /// resolved by the type checker).
     BigInt(u128),
     Double(f64),
-    Char(char),
+    /// A character's code point (a surrogate among them, BUG-0068).
+    Char(u32),
     /// A string literal of type `String` (`[Char]`).
-    Str(String),
+    Str(LitStr),
 }
 
 #[derive(Clone, Debug)]
@@ -333,7 +335,7 @@ fn lit(l: &Lit) -> String {
         Lit::Int(n) => n.to_string(),
         Lit::BigInt(n) => n.to_string(),
         Lit::Double(x) => format!("{x:?}"),
-        Lit::Char(c) => format!("{c:?}"),
+        Lit::Char(c) => achc_syntax::ast::show_char(*c),
         Lit::Str(t) => format!("{t:?}"),
     }
 }
