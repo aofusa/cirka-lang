@@ -363,6 +363,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0302](features/FEAT-0302-cl-panic-unwind.md) | panic のアンワインドと Drop / Release の実行 (CirkaLang v0.1.0) | todo | P1 | 0040, 0300 |
 | [FEAT-0303](features/FEAT-0303-cl-v010-syntax.md) | CirkaLang v0.1.0 の AI-First 構文 (表層構文の刷新) | in-progress | P1 | 0263 |
 | [FEAT-0304](features/FEAT-0304-cl-v010-parser-base.md) | v0.1.0 構文: 構文モードの切替・字句・レイアウトのバイパス・v2 パーサの基盤 (Phase 1-1) | done | P1 | 0303 |
+| [FEAT-0305](features/FEAT-0305-cl-v010-resolve-elab-contracts.md) | v0.1.0 構文: 名前解決・推敲・契約・文法の確定 (Phase 1-2) | in-progress | P1 | 0303, 0304 |
 
 ## バグチケット
 
