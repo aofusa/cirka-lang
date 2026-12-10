@@ -24,7 +24,6 @@
 use super::used;
 use cirka_diagnostics::Span;
 use cirkalang_resolve::rast::{self, GName};
-use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 
@@ -126,15 +125,13 @@ pub(super) fn sig_graph(defs: &[&rast::Def], nglobals: usize) -> Vec<Vec<(u32, S
 
 /// Function types that name each other: a component of the signature
 /// graph with more than one member, or one whose type names itself
-/// (E1123).
+/// (E1123, reported at the uses and kept once).
 pub(super) struct SigCycle {
     /// In the order of the source.
     pub(super) members: Vec<GName>,
     /// The members that the type of each member names, with the place of
     /// the first use.
     pub(super) uses: HashMap<GName, Vec<(GName, Span)>>,
-    /// Reported once.
-    pub(super) reported: Cell<bool>,
 }
 
 impl SigCycle {
@@ -368,7 +365,6 @@ mod tests {
                 (g(1), vec![(g(2), at), (g(0), at)]),
                 (g(2), vec![(g(0), at)]),
             ]),
-            reported: Cell::new(false),
         };
         let names = |p: Option<Vec<(GName, Span)>>| {
             p.map(|p| p.into_iter().map(|(x, _)| x.0).collect::<Vec<_>>())

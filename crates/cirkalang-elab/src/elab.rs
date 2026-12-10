@@ -1994,13 +1994,15 @@ impl<'r> Elab<'r> {
             self.report(d.with_code("E1121"));
             return;
         }
+        // Reported at each use, where the elaboration counts the error, and
+        // kept once per cycle by `run`: a use may be in an elaboration whose
+        // diagnostics are dropped (the probe of a tuple of types,
+        // `infer_refined`), so the first use is not always reported.
         if let Some(owner) = self.sig_owner.get()
             && let Some(c) = self.sig_cycles.borrow().get(&g).cloned()
             && c.members.contains(&owner)
         {
-            if !c.reported.replace(true) {
-                self.report(self.signature_cycle(&c, owner, g, span));
-            }
+            self.report(self.signature_cycle(&c, owner, g, span));
             return;
         }
         if self.error_count() == 0 {
@@ -4418,7 +4420,8 @@ impl<'r> Elab<'r> {
         let mark = self.diags.borrow().len();
         let mut added = vec![0..0; defs.len()];
         for comp in order::sccs(&succ) {
-            if comp.len() > 1 || succ[comp[0] as usize].contains(&comp[0]) {
+            let cycle = comp.len() > 1 || succ[comp[0] as usize].contains(&comp[0]);
+            if cycle {
                 let members: HashSet<u32> = comp.iter().copied().collect();
                 let c = Rc::new(order::SigCycle {
                     members: comp.iter().map(|&k| defs[k as usize].name).collect(),
@@ -4433,16 +4436,32 @@ impl<'r> Elab<'r> {
                             (defs[k as usize].name, uses)
                         })
                         .collect(),
-                    reported: Cell::new(false),
                 });
                 let mut cycles = self.sig_cycles.borrow_mut();
                 for m in &c.members {
                     cycles.insert(*m, c.clone());
                 }
             }
+            // E1123 is reported at each use of a member of the cycle whose
+            // type is not known yet (`unknown_global`): only the first that
+            // the elaboration of the types kept is kept.
+            let mut reported = false;
             for k in comp {
                 let start = self.diags.borrow().len();
                 self.def_sig(defs[k as usize]);
+                if cycle {
+                    let mut diags = self.diags.borrow_mut();
+                    let new: Vec<Diagnostic> = diags.drain(start..).collect();
+                    for d in new {
+                        if d.code.as_deref() == Some("E1123") {
+                            if reported {
+                                continue;
+                            }
+                            reported = true;
+                        }
+                        diags.push(d);
+                    }
+                }
                 added[k as usize] = start..self.diags.borrow().len();
             }
         }

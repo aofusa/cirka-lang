@@ -1327,6 +1327,23 @@ fn signature_cycles() {
     );
     assert_eq!(d.message, "signature cycle: `a` -> `b` -> `c` -> `a`");
     assert_eq!(labels(&d).len(), 3, "{d:?}");
+    // The first uses in inferred tuples, which are elaborated twice (as a
+    // tuple of types first, whose diagnostics are dropped).
+    const FIRST: &str = "first : Pair Int Int -> Int\nfirst (MkPair a _) = a\n";
+    let d = only(&format!(
+        "lo : (x : Int) -> {{r : Int | let p = (hi x, 0) in primLeInt r (first p)}}\n\
+         lo x = x\n\
+         hi : (x : Int) -> {{r : Int | primLeInt (lo x) r}}\n\
+         hi x = x\n\
+         {FIRST}"
+    ));
+    assert_eq!(d.message, "signature cycle: `lo` -> `hi` -> `lo`");
+    let d = only(&format!(
+        "fact : (n : Int) -> {{r : Int | let p = (fact 0, 1) in primLeInt r (first p)}}\n\
+         fact n = n\n\
+         {FIRST}"
+    ));
+    assert_eq!(d.message, "the type of `fact` uses `fact` itself");
     let (e, _) = elab_with(
         &prelude,
         "module Main\n\

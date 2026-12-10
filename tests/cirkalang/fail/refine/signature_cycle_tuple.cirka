@@ -1,0 +1,22 @@
+module Main
+
+-- Signature cycles whose first use is in a tuple that is inferred
+-- (FEAT-0305): the elaborator checks such a tuple twice, first as a tuple
+-- of types, and drops the diagnostics of that first check. The cycles are
+-- reported all the same (E1123). They were not, and the contracts kept an
+-- error term (an internal error).
+
+lo : (x : Int) -> Int
+  ensures \r => let p = (hi x, 0) in fst p > r
+lo x = x - 1
+
+hi : (x : Int) -> Int
+  ensures \r => r > lo x
+hi x = x + 1
+
+fact : (n : Int) -> Int
+  ensures \r => let p = (fact 0, 1) in r >= fst p
+fact n = if n <= 1 then 1 else n * fact (n - 1)
+
+main : IO ()
+main = printInt (lo 1)
