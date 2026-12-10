@@ -1,8 +1,9 @@
 -- same-ast-as: parse/settled_forms.cirka
 -- The forms of the v2 syntax settled in Phase 1-2 (FEAT-0305,
 -- 12-cirkalang.md §9.1): the last item of a block of declarations without
--- its `;`, a body that is one `do` without the block around it, a
--- borrow that names its region and `ensures (r => …)`.
+-- its `;`, the names of the arguments of an effect operation (labels), a
+-- body that is one `do` without the block around it, a borrow that names
+-- its region and `ensures (r => …)`.
 module Main;
 
 data Shape { Circle Int; Rect Int Int }
@@ -10,7 +11,7 @@ data Shape { Circle Int; Rect Int Int }
 trait Describe(a : Type) { fn describe(a) -> String }
 
 effect Counter {
-  fn tick(Int) -> ();
+  fn tick(n : Int) -> ();
   fn reset() -> ()
 }
 

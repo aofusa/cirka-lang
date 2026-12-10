@@ -18,6 +18,8 @@
 //!   do { … }` (also the bodies of tests, borrows and `if` branches).
 //! - `borrow x as a in r { e }` is `borrow x (\r, a => e)`; without `in r`
 //!   the region has no name (`\_`).
+//! - The names of the arguments of an `effect` operation are labels:
+//!   `fn tick(n : Int) -> ();` is `tick : Int -> ()`.
 //! - `refined(x : A | p)` is `{x : A | p}`, `a === b` is `a = b`, and the
 //!   multiplicities `erased`, `lin`, `many` are `0`, `1`, `ω`.
 //!
@@ -32,6 +34,7 @@ use crate::parser::{
     wild,
 };
 use cirka_diagnostics::{Diagnostic, Span};
+use std::ops::ControlFlow;
 
 type R<T> = Result<T, ()>;
 
@@ -324,6 +327,151 @@ fn surface(e: &Expr) -> Option<(String, u8)> {
 fn surface_at(e: &Expr, min: u8) -> Option<String> {
     let (s, prec) = surface(e)?;
     Some(if prec < min { format!("({s})") } else { s })
+}
+
+/// The first use of `x`, the name of the argument `i` of an operation, by
+/// the rest of its signature: the types of the later arguments (a name
+/// alone is a type there), the result and the contracts. A later argument
+/// of the same name hides it.
+fn label_use(h: &FnHeader, i: usize, x: &str) -> Option<Span> {
+    for p in &h.params[i + 1..] {
+        match p {
+            PItem::Named { name, ty, .. } => {
+                if let Some(sp) = mentions(ty, x) {
+                    return Some(sp);
+                }
+                if name == x {
+                    return None;
+                }
+            }
+            PItem::Bare { name, span, .. } if name == x => return Some(*span),
+            PItem::Type { ty, .. } => {
+                if let Some(sp) = mentions(ty, x) {
+                    return Some(sp);
+                }
+            }
+            PItem::Bare { .. } | PItem::Dots(_) => {}
+        }
+    }
+    let contracts = h.requires.iter().chain(&h.ensures).map(|(_, e)| e);
+    h.result
+        .iter()
+        .chain(contracts)
+        .find_map(|e| mentions(e, x))
+}
+
+/// The first use of the unqualified name `x` in `e`, outside the binders
+/// that hide it (of `Π`, lambdas, `let`, patterns, `<-` and subset types).
+fn mentions(e: &Expr, x: &str) -> Option<Span> {
+    let op = |o: &OpRef| (o.name.module.is_empty() && o.name.name == x).then_some(o.span);
+    let alts = |alts: &[Alt]| {
+        alts.iter()
+            .filter(|a| !binds(&a.pat, x))
+            .find_map(|a| mentions(&a.rhs, x))
+    };
+    match &e.kind {
+        ExprKind::Var(q) => (q.module.is_empty() && q.name == x).then_some(e.span),
+        ExprKind::Lit(_)
+        | ExprKind::Hole(_)
+        | ExprKind::Wildcard
+        | ExprKind::Type
+        | ExprKind::LType
+        | ExprKind::Unit => None,
+        ExprKind::App(a, b)
+        | ExprKind::Ann(a, b)
+        | ExprKind::Equal(a, b)
+        | ExprKind::Rewrite(a, b) => mentions(a, x).or_else(|| mentions(b, x)),
+        ExprKind::If(c, a, b) => mentions(c, x)
+            .or_else(|| mentions(a, x))
+            .or_else(|| mentions(b, x)),
+        ExprKind::Tuple(es) | ExprKind::List(es) => es.iter().find_map(|e| mentions(e, x)),
+        ExprKind::OpSeq { operands, ops, .. } => operands
+            .iter()
+            .find_map(|e| mentions(e, x))
+            .or_else(|| ops.iter().find_map(op)),
+        ExprKind::LeftSection(a, o) | ExprKind::RightSection(o, a) => {
+            mentions(a, x).or_else(|| op(o))
+        }
+        ExprKind::Pi {
+            names, dom, cod, ..
+        } => mentions(dom, x).or_else(|| {
+            if names.iter().any(|(n, _)| n == x) {
+                None
+            } else {
+                mentions(cod, x)
+            }
+        }),
+        ExprKind::Subset(n, _, dom, p) => {
+            mentions(dom, x).or_else(|| if n == x { None } else { mentions(p, x) })
+        }
+        ExprKind::Lam(bs, body) => {
+            for b in bs {
+                if let Some(sp) = b.ty.as_ref().and_then(|t| mentions(t, x)) {
+                    return Some(sp);
+                }
+                if b.name.as_deref() == Some(x) {
+                    return None;
+                }
+            }
+            mentions(body, x)
+        }
+        ExprKind::Let(bs, body) => match lets_mention(bs, x) {
+            ControlFlow::Break(found) => found,
+            ControlFlow::Continue(()) => mentions(body, x),
+        },
+        ExprKind::Case(s, al) | ExprKind::With(s, al) => mentions(s, x).or_else(|| alts(al)),
+        ExprKind::Do(stmts) => {
+            for st in stmts {
+                let (found, bound) = match st {
+                    Stmt::Bind(n, _, e) => (mentions(e, x), n == x),
+                    Stmt::Try(n, e, _) => (mentions(e, x), n.as_ref().is_some_and(|(n, _)| n == x)),
+                    Stmt::Expr(e) => (mentions(e, x), false),
+                    Stmt::BindPat(p, e, al) => (mentions(e, x).or_else(|| alts(al)), binds(p, x)),
+                    Stmt::Let(bs) => match lets_mention(bs, x) {
+                        ControlFlow::Break(found) => (found, true),
+                        ControlFlow::Continue(()) => (None, false),
+                    },
+                };
+                if found.is_some() || bound {
+                    return found;
+                }
+            }
+            None
+        }
+    }
+}
+
+/// The bindings of a `let`, in order ([`mentions`]): a use of `x`
+/// (`Break(Some)`), a binding that hides it (`Break(None)`), or neither.
+fn lets_mention(bs: &[LetBind], x: &str) -> ControlFlow<Option<Span>> {
+    for b in bs {
+        let ty = b.ty.as_ref().and_then(|t| mentions(t, x));
+        let rhs = || {
+            if b.args.iter().any(|p| binds(p, x)) {
+                None
+            } else {
+                mentions(&b.rhs, x)
+            }
+        };
+        if let Some(sp) = ty.or_else(rhs) {
+            return ControlFlow::Break(Some(sp));
+        }
+        if b.name == x {
+            return ControlFlow::Break(None);
+        }
+    }
+    ControlFlow::Continue(())
+}
+
+/// Does the pattern bind the variable `x`?
+fn binds(p: &Pat, x: &str) -> bool {
+    match &p.kind {
+        PatKind::Var(n) => n == x,
+        PatKind::Con(_, ps) | PatKind::Tuple(ps) | PatKind::List(ps) | PatKind::OpSeq(ps, _) => {
+            ps.iter().any(|p| binds(p, x))
+        }
+        PatKind::Wild | PatKind::Lit(..) | PatKind::Unit => false,
+    }
 }
 
 impl Parser {
@@ -1678,7 +1826,7 @@ impl Parser {
 
     /// A function: its signature and, with a body, its clause.
     fn fn_decl(&mut self, ctx: Ctx, start: Span, mods: Mods) -> R<Vec<Decl>> {
-        let h = self.fn_header()?;
+        let mut h = self.fn_header()?;
         let header = self.from(start);
         let body = match self.peek() {
             Tok::LBrace | Tok::Kw(Kw::Do) => Some(self.body_block()?),
@@ -1704,6 +1852,9 @@ impl Parser {
                 return Err(());
             }
         };
+        if ctx == Ctx::Effect && body.is_none() {
+            self.effect_labels(&mut h);
+        }
         let span = self.from(start);
         let Some(result) = h.result else {
             return Ok(self.untyped_fn(
@@ -1766,6 +1917,50 @@ impl Parser {
             }
         }
         Ok(out)
+    }
+
+    /// The names of the arguments of an operation of an `effect` are
+    /// labels: an operation takes plain values, so its type is that of
+    /// its arguments without names (`fn tick(n : Int) -> ()` is `tick :
+    /// Int -> ()`). The rest of the signature cannot use a label, which
+    /// would make the operation a dependent function (E1122). An argument
+    /// with a multiplicity or a refinement is left for the E1122 of
+    /// [`check_effect_ops`].
+    fn effect_labels(&mut self, h: &mut FnHeader) {
+        for i in 0..h.params.len() {
+            let PItem::Named {
+                mult: None,
+                name,
+                span,
+                ty,
+                start,
+            } = &h.params[i]
+            else {
+                continue;
+            };
+            if matches!(ty.kind, ExprKind::Subset(..)) {
+                continue;
+            }
+            if name != "_"
+                && let Some(used) = label_use(h, i, name)
+            {
+                self.errs.push(
+                    Diagnostic::error(format!(
+                        "the type of an operation cannot use its argument `{name}`"
+                    ))
+                    .with_code("E1122")
+                    .with_label(used, "uses the name of the argument")
+                    .with_secondary(*span, "a label: an operation takes plain values")
+                    .with_help("rename the argument; its name is only a label"),
+                );
+            }
+            let ty = ty.clone();
+            h.params[i] = PItem::Type {
+                mult: None,
+                ty,
+                start: *start,
+            };
+        }
     }
 
     /// A function without a result type: a method of an `impl`, whose
@@ -2413,10 +2608,11 @@ impl Parser {
             Vec::new()
         };
         let ops = self.decl_items(Ctx::Effect)?;
+        // The names of the arguments are labels (`effect_labels`).
         check_effect_ops(
             &mut self.errs,
             &ops,
-            "write the types of the arguments without names or multiplicities: `fn op(A, B) -> R;`",
+            "an argument of an operation has no multiplicity, refinement or implicit parameter: `fn op(x : A, y : B) -> R;`",
         );
         Ok(EffectDecl {
             name,

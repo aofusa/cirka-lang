@@ -4,6 +4,7 @@ module Main
 
 import Data.Array as A
 import Data.Borrow
+import Std.Effect
 
 data Shape = Circle Int | Rect Int Int
 
@@ -41,6 +42,18 @@ answer : Int
   ensures \r => r == 42
 answer = 6 * 7
 
+-- The name of the argument is a label: `tick : Int -> ()`.
+effect Counter where
+  tick : Int -> ()
+
+countdown : {es : List Type} -> Has Counter es => (n : Int) -> Eff es ()
+countdown n = if n == 0 then pure () else do
+  tick n
+  countdown (n - 1)
+
+counting : {es : List Type} -> {a : Type} -> Has (State Int) es => (m : Eff (Counter :: es) a) -> Eff es a
+counting m = handleWith (\cx => MkCounter (\n => runIn cx (modify (\s => s + n)))) m
+
 main : IO ()
 main = do
   putStrLn (describe (Rect 1 1))
@@ -48,3 +61,5 @@ main = do
   launch 3
   printInt (sumAndSize [10, 20, 30])
   printInt answer
+  r <- runEff (runState 0 (counting (countdown 10)))
+  printInt (snd r)

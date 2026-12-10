@@ -1,21 +1,28 @@
 error[E1122]: the arguments of an operation are plain values
- --> effect_ops.cirka:3:13
+ --> effect_ops.cirka:5:17
   |
-3 |   fn op(x : Int) -> ();
-  |             ^^^ write the types of the arguments without names or multiplicities: `fn op(A, B) -> R;`
+5 |   fn op(lin x : Int) -> ();
+  |                 ^^^ an argument of an operation has no multiplicity, refinement or implicit parameter: `fn op(x : A, y : B) -> R;`
 error[E1122]: an effect may contain only the signatures of its operations
- --> effect_ops.cirka:4:3
+ --> effect_ops.cirka:6:3
   |
-4 |   fn other(Int) -> () { () }
+6 |   fn other(Int) -> () { () }
   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^ not allowed in an `effect` block
 error[E1005]: a parameter of a function with a body needs a name
- --> effect_ops.cirka:4:12
+ --> effect_ops.cirka:6:12
   |
-4 |   fn other(Int) -> () { () }
+6 |   fn other(Int) -> () { () }
   |            ^^^ a type without a name
   = help: write `x : A`, or `_ : A` when it is not used
 error[E1122]: the operation `op` is declared twice
- --> effect_ops.cirka:5:6
+ --> effect_ops.cirka:7:6
   |
-5 |   fn op(Bool) -> ();
+7 |   fn op(Bool) -> ();
   |      ^^ already an operation of this effect
+error[E1122]: the type of an operation cannot use its argument `n`
+ --> effect_ops.cirka:8:29
+  |
+8 |   fn sized(n : Int) -> Vect n Int;
+  |            - a label: an operation takes plain values
+  |                             ^ uses the name of the argument
+  = help: rename the argument; its name is only a label

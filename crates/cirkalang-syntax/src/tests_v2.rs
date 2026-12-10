@@ -4,7 +4,7 @@
 
 use crate::lexer::{Kw, Tok, lex, lex_v2};
 use crate::*;
-use cirka_diagnostics::{Diagnostic, FileId};
+use cirka_diagnostics::{Diagnostic, FileId, Span};
 
 fn toks(src: &str) -> Vec<Tok> {
     let (t, e) = lex(FileId(0), src);
@@ -565,6 +565,36 @@ fn parses_the_forms_settled_in_phase_1_2() {
     ] {
         same_v2(short, long);
     }
+    // The names of the arguments of an effect operation are labels, which
+    // the type of the operation does not have.
+    same(
+        "effect State(s : Type) { fn get() -> s; fn put(new : s) -> (); fn both(x : Int, Bool) -> s; fn skip(_ : Int) -> () }",
+        "effect State (s : Type) where\n  get : s\n  put : s -> ()\n  both : Int -> Bool -> s\n  skip : Int -> ()\n",
+    );
+    for (short, long) in [
+        (
+            "effect E { fn tick(n : Int) -> () }",
+            "effect E { fn tick(Int) -> () }",
+        ),
+        // A name bound in the type of an argument is not a label, and a
+        // binder of the same name hides a label.
+        (
+            "effect E { fn op(n : Int, f : (n : Int) -> Vect n Int) -> () }",
+            "effect E { fn op(Int, (n : Int) -> Vect n Int) -> () }",
+        ),
+        (
+            "effect E { fn op(r : Int) -> Int ensures (r => r > 0) }",
+            "effect E { fn op(Int) -> Int ensures (\\r => r > 0) }",
+        ),
+        // Labels are not checked against each other: they are not in the
+        // AST.
+        (
+            "effect E { fn op(n : Int, n : Bool) -> () }",
+            "effect E { fn op(Int, Bool) -> () }",
+        ),
+    ] {
+        same_v2(short, long);
+    }
 }
 
 #[test]
@@ -688,6 +718,55 @@ fn misuses_of_the_settled_forms() {
         "E1002",
         "expected `)`",
     );
+    // A label cannot be used by the rest of the signature: the type of a
+    // later argument (a name alone is a type there), the result or a
+    // contract. The use is shown, and the label; one error each.
+    for (src, used) in [
+        ("effect E { fn op(n : Int) -> Vect n Int; }", "n Int;"),
+        (
+            "effect E { fn op(n : Int, v : Vect n Int) -> (); }",
+            "n Int)",
+        ),
+        (
+            "effect E { fn op(n : Int) -> () requires (n > 0); }",
+            "n > 0",
+        ),
+        (
+            "effect E { fn op(n : Int) -> Int ensures (r => r > n); }",
+            "n); }",
+        ),
+        ("effect E { fn op(a : Type, a) -> (); }", "a) ->"),
+        // A label hides a type parameter of the same name.
+        ("effect S(s : Type) { fn swap(s : s) -> s; }", "s; }"),
+    ] {
+        let errs = v2_errors(src);
+        assert_eq!(errs.len(), 1, "{src}: {:?}", messages(&errs));
+        has_error(
+            src,
+            "E1122",
+            "the type of an operation cannot use its argument",
+        );
+        has_error(
+            src,
+            "E1122",
+            "rename the argument; its name is only a label",
+        );
+        let at = |s: Option<Span>| s.map(|s| s.start as usize);
+        assert_eq!(at(errs[0].primary_span()), src.rfind(used), "{src}");
+    }
+    // Multiplicities, refinements and implicit parameters stay E1122.
+    for src in [
+        "effect E { fn op(lin x : Int) -> (); }",
+        "effect E { fn op(refined(n : Int | n > 0)) -> (); }",
+        "effect E { fn op(x : refined(n : Int | n > 0)) -> (); }",
+        "effect E { fn op[implicit a : Type](a) -> a; }",
+    ] {
+        has_error(
+            src,
+            "E1122",
+            "the arguments of an operation are plain values",
+        );
+    }
     // Elsewhere `x => e` is a constraint: no lambda is made.
     let m = v2_ast("fn f(x : Int) -> Int { let g = (y => y); g }");
     assert!(
@@ -820,9 +899,9 @@ fn v2_errors_point_to_the_v2_forms() {
     );
     has_error("trait C(a) { fn m(x) { x } }", "E1005", "`m` needs a type");
     has_error(
-        "effect E { fn op(x : Int) -> (); }",
+        "effect E { fn op(lin x : Int) -> (); }",
         "E1122",
-        "fn op(A, B) -> R;",
+        "has no multiplicity, refinement or implicit parameter: `fn op(x : A, y : B) -> R;`",
     );
     has_error(
         "effect E { fn op(Int) -> () { () } }",
@@ -1289,7 +1368,7 @@ fn v2_errors_follow_the_source() {
     // The checks of a block run after its items are parsed; the errors are
     // still in the order of the source.
     let errs = v2_errors(
-        "effect E {\n  fn op(x : Int) -> ();\n  fn other(Int) -> () { () }\n}\nfn g(x, y : Int) -> Int { x }",
+        "effect E {\n  fn op(lin x : Int) -> ();\n  fn other(Int) -> () { () }\n}\nfn g(x, y : Int) -> Int { x }",
     );
     assert!(errs.len() >= 3, "{:?}", messages(&errs));
     let starts: Vec<u32> = errs

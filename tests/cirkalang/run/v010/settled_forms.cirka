@@ -3,12 +3,14 @@
 -- The forms of the v2 syntax settled in Phase 1-2 (FEAT-0305,
 -- 12-cirkalang.md §9.1) run as the same program in the legacy syntax
 -- (settled_forms_legacy.cirka): the last item of a block of declarations
--- without its `;`, a body that is one `do` without the block around it,
--- a borrow that names its region and `ensures (r => …)`.
+-- without its `;`, the names of the arguments of an effect operation
+-- (labels), a body that is one `do` without the block around it, a
+-- borrow that names its region and `ensures (r => …)`.
 module Main;
 
 import Data.Array as A;
 import Data.Borrow;
+import Std.Effect;
 
 data Shape { Circle Int; Rect Int Int }
 
@@ -57,10 +59,28 @@ fn sumAndSize(xs : List Int) -> Int {
 -- `r` names the result; the contract holds by evaluation.
 fn answer() -> Int ensures (r => r == 42) { 6 * 7 }
 
+-- The name of the argument is a label: `tick : Int -> ()`.
+effect Counter {
+  fn tick(by : Int) -> ()
+}
+
+fn countdown[implicit es : List Type, Has Counter es](n : Int) -> Eff es () {
+  if (n == 0) { pure () } else do {
+    tick n;
+    countdown (n - 1)
+  }
+}
+
+fn counting[implicit es : List Type, implicit a : Type, Has (State Int) es](m : Eff (Counter :: es) a) -> Eff es a {
+  handleWith (\cx => MkCounter (\n => runIn cx (modify (\s => s + n)))) m
+}
+
 fn main() -> IO () do {
   putStrLn (describe (Rect 1 1));
   putStrLn (describe (Circle 2));
   launch 3;
   printInt (sumAndSize [10, 20, 30]);
-  printInt answer
+  printInt answer;
+  r <- runEff (runState 0 (counting (countdown 10)));
+  printInt (snd r)
 }
