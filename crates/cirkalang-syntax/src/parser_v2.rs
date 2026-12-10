@@ -157,6 +157,8 @@ struct Parser {
     /// For each token: whether a `}` after it closes the block it is in
     /// (the braces from it on do not balance), see [`Parser::closed_after`].
     closes: Vec<bool>,
+    /// For each `[`: the position of its `]`, if any.
+    rbracket: Vec<Option<usize>>,
     /// The position where a missing `}` was reported, so that the blocks
     /// around the innermost one do not report it again.
     unclosed_at: Option<usize>,
@@ -181,6 +183,24 @@ fn brace_closes(toks: &[Token]) -> Vec<bool> {
     for i in (0..toks.len()).rev() {
         min_after = min_after.min(depth[i + 1]);
         out[i] = min_after < depth[i];
+    }
+    out
+}
+
+/// For each `[`, the position of the `]` that closes it.
+fn bracket_pairs(toks: &[Token]) -> Vec<Option<usize>> {
+    let mut out = vec![None; toks.len()];
+    let mut open = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        match t.tok {
+            Tok::LBracket => open.push(i),
+            Tok::RBracket => {
+                if let Some(o) = open.pop() {
+                    out[o] = Some(i);
+                }
+            }
+            _ => {}
+        }
     }
     out
 }
@@ -312,6 +332,7 @@ impl Parser {
         }
         Parser {
             closes: brace_closes(&toks),
+            rbracket: bracket_pairs(&toks),
             toks,
             pos: 0,
             errs: Vec::new(),
@@ -2502,12 +2523,13 @@ impl Parser {
         let start = self.span();
         match self.peek() {
             Tok::Backslash => self.lambda(),
-            // `[implicit a : A, C a] -> B`.
+            // `[implicit a : A, C a] -> B` and `[C a] -> B`: a list is never
+            // the domain of `->`.
             Tok::LBracket
                 if matches!(
                     self.peek_at(1),
                     Tok::Kw(Kw::Implicit | Kw::Erased | Kw::Lin | Kw::Many)
-                ) =>
+                ) || self.brackets_before_arrow() =>
             {
                 self.implicit_pi()
             }
@@ -2526,6 +2548,16 @@ impl Parser {
             },
             _ => self.arrow_expr(start, None),
         }
+    }
+
+    /// At `[`: its `]` is followed by `->`.
+    fn brackets_before_arrow(&self) -> bool {
+        self.rbracket
+            .get(self.pos)
+            .copied()
+            .flatten()
+            .and_then(|close| self.toks.get(close + 1))
+            .is_some_and(|t| t.tok == Tok::Arrow)
     }
 
     /// `(` [erased|lin|many] x {`,` y} `:`: the number of names, when the

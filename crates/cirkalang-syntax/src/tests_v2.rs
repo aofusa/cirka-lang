@@ -243,6 +243,12 @@ fn v2_has_no_block_comments() {
 
 #[test]
 fn parses_functions_like_the_legacy_syntax() {
+    // A list is never the domain of `->`: `[…] ->` is an implicit
+    // function type, as in the head of a function.
+    same(
+        "fn f(g : [Show a] -> a -> String, h : [implicit b : Type, Eq b] -> b) -> Int { 1 }\nfn l() -> List Int { [1] }",
+        "f : (g : Show a => a -> String) -> (h : {b : Type} -> Eq b => b) -> Int\nf g h = 1\nl : List Int\nl = [1]\n",
+    );
     same(
         "fn f[implicit a : Type](x : a, lin y : B) -> a requires (x > 0) ensures (\\r => r === x) { x }",
         "f : {a : Type} -> (x : a) -> (1 y : B) -> a\n  requires x > 0\n  ensures \\r => r = x\nf x y = x\n",

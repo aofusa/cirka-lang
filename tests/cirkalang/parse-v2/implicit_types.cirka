@@ -1,0 +1,9 @@
+-- Implicit function types: `[…] ->` in a type, as in the head of a
+-- function. A list is never the domain of `->`.
+module Main;
+
+fn apply(show : [Show a] -> a -> String, x : Int) -> String { show x }
+
+fn same(eq : [implicit b : Type, Eq b] -> b -> b -> Bool) -> Bool { eq 1 2 }
+
+fn pairs() -> List (List Int) { [[1], [2, 3]] }
