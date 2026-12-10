@@ -728,19 +728,6 @@ fn tuple_match_keeps_linearity() {
     fails(&src("freeze a + freeze a"), "E0303");
 }
 
-/// An inferred match on a tuple of variables has a type that does not
-/// depend on them (BUG-0022): its branches refine them.
-#[test]
-fn inferred_tuple_matches() {
-    ok("both : Nat -> Nat -> Int\n\
-        both n m =\n  \
-        let k = case (n, m) of\n        \
-        (Z, Z) => 0\n        \
-        _ => 1\n  \
-        in k + 1\n\
-        main : IO ()\nmain = pure ()\n");
-}
-
 /// Vectors and their sum, whose implicit length is solved from the vector.
 const VSUM: &str = "data Vect : (0 n : Nat) -> (a : Type) -> Type where\n  \
                     VNil : Vect Z a\n  \
@@ -748,6 +735,47 @@ const VSUM: &str = "data Vect : (0 n : Nat) -> (a : Type) -> Type where\n  \
                     vsum : Vect k Int -> Int\n\
                     vsum VNil = 0\n\
                     vsum (VCons x r) = x + vsum r\n";
+
+/// An inferred match on a tuple of variables has a type that does not
+/// depend on the variables it takes apart (BUG-0022): its branches refine
+/// them, so `(S _, VCons x _)` is the only case with a `VCons`.
+#[test]
+fn inferred_tuple_matches() {
+    ok(&format!(
+        "{VSUM}\
+         vhd : (n : Nat) -> Vect n Int -> Int\n\
+         vhd n xs =\n  \
+         let k = case (n, xs) of\n            \
+         (Z, VNil) => 0\n            \
+         (S _, VCons x _) => x\n  \
+         in k + 1\n\
+         main : IO ()\nmain = pure ()\n"
+    ));
+}
+
+/// A variable that an alternative takes apart is refined as by a match on
+/// it alone, so the type of a match whose expected type is not known yet
+/// cannot depend on it (BUG-0022): the first alternative fixes it. An
+/// annotation gives the type.
+#[test]
+fn tuple_match_types_follow_single_matches() {
+    let src = |body: &str| {
+        format!(
+            "{VSUM}\
+             f : (n : Nat) -> (m : Nat) -> Vect n Int -> Int\n\
+             f n m v =\n  {body}\n\
+             main : IO ()\nmain = pure ()\n"
+        )
+    };
+    fails(
+        &src("vsum (case (n, m) of\n    (Z, _) => v\n    _ => v)"),
+        "E1200",
+    );
+    fails(&src("vsum (case n of\n    Z => v\n    _ => v)"), "E1200");
+    ok(&src(
+        "let w : Vect n Int = case (n, m) of\n        (Z, _) => v\n        _ => v\n  in vsum w",
+    ));
+}
 
 /// Only the variables of a tuple match that an alternative takes apart are
 /// refined: the type of a match whose expected type is not known yet (an
