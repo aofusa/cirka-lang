@@ -131,8 +131,9 @@ data Range : Type where
   (v0.0.6、spec-v0.0.6.md §5.3。文字列のビューの長さが負でないことなど)。
 - v0.1.0 の v2 構文 ([12-cirkalang.md](12-cirkalang.md) §9.1) では、契約を関数の頭と構築子に括弧で書く: `requires (p)`・
   `ensures (r => q)`・`invariant (p)`。`ensures (r => q)` の `r` は結果を名付け、legacy の `ensures \r => q` と同じ AST になる
-  (`ensures (\r => q)` や結果の関数 `ensures (isSorted)` もそのまま書ける。FEAT-0305、§9.1 の設計判断 23)。脱糖と検査は
-  legacy と共通。上の例は v2 では次のとおり (型変数 `r` は角括弧で宣言する。§9.1 の設計判断 21)。
+  (`ensures (\r => q)` や結果の関数 `ensures (isSorted)` もそのまま書ける。FEAT-0305、§9.1 の設計判断 23)。`ensures` と
+  `invariant` の脱糖と検査は legacy と共通で、`requires` は関数全体の事前条件になる (次の項目)。上の例は v2 では次のとおり
+  (型変数 `r` は角括弧で宣言する。§9.1 の設計判断 21)。
 
   ```
   fn binarySearch[implicit r : Region](arr : Ref r (Array Int), key : Int) -> Borrow r (Maybe Nat)
@@ -146,6 +147,23 @@ data Range : Type where
     MkRange : (lo : Int) -> (hi : Int) -> Range invariant (lo <= hi)
   }
   ```
+- **事前条件** (v2 の `requires`、FEAT-0305、ADR-156、§9.1 の設計判断 25): `requires (p)` は最後の引数を絞らず、関数の型に
+  消去される暗黙の仮引数 `{0 requires$ : {u$ : () | p}}` を加える。置き場所は `p` が名を挙げる最後の仮引数の後 (角括弧より前
+  には置かない。仮引数のない関数では唯一の仮引数)。
+  - 推敲器は、多重度 0 で型が `()` の洗練 (`{u : () | p}`) の暗黙の引数を推論せず、そこに達する適用ごとに `()` を印
+    `primRefine` 付きで渡す (印の場所は関数の名を持つ)。`p` はその適用で部分集合型の義務と同じく (評価または Z3 で、経路の条件と
+    仮定のもとで) 示され、本体は束縛子の洗練として `p` を仮定する。完全な呼び出し・名を挙げる仮引数までの部分適用
+    (`map (clamp lo hi) xs`)・仮引数のない関数の各使用が義務を持つ。名を挙げる仮引数を渡さない関数の値は型エラーで、ラムダに
+    書く。規則は型で決まり構文によらない (legacy で同じ型を書いても、legacy のモジュールから v2 の関数を呼んでも同じ)。
+  - 証明は消去されるので、`off` と、すべて示せた `verify` では `requires` のない同じプログラムと同じ MIR・LLVM IR になる。
+    `check` では示せなかった事前条件を呼び出しの前に検査する: 適用を正格な `let pre$ = checkContract {()} p msg () in …` で
+    包む (証明の引数は lowering で消えるので、その場の `checkContract` では検査されない)。違反すると「contract violated in
+    `caller`: precondition of `f`: p」で止まる。
+  - 診断はコードを変えずに事前条件を名で示す (E0501「the precondition of `Main.clamp` does not hold: `5 <= 1`」、W0507・W0503
+    も同じ)。
+  - 実行時の検査は呼び出し側の多重度 0 の変数を実行時に使えない: そうなる述語は E0501 (「… cannot be checked at run time: it
+    uses the erased `m`」。以前は lowering の内部エラー。洗練型の値の検査も同じ)。消去される位置の値は検査ごと落ちる (BUG-0075)。
+  - `trait` のメソッド・`effect` の操作・`main` の `requires` は E1008。legacy の `requires` は最後の明示的な引数を絞るまま。
 - `--contracts`:
 
 | モード | 動作 | 実行時コスト |
