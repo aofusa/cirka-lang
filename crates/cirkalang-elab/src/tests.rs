@@ -941,17 +941,23 @@ fn impl_variables_take_their_declared_multiplicities() {
 
 #[test]
 fn impl_variables_of_types_are_erased() {
-    // `many` on a type: types do not exist at run time.
-    let e = elab_v2(&format!(
-        "{SH_V2}impl[many a : Type, erased n : Nat] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n\
-         fn main() -> IO () {{ pure () }}\n"
-    ));
-    assert!(e.program.is_none());
-    assert!(
-        codes(&e).iter().any(|c| c.starts_with("E1240")),
-        "{:?}",
-        codes(&e)
-    );
+    // `many` on a type: types do not exist at run time. Also when the sort
+    // is written `_` and the head shows it is `Type`, once, at the
+    // variable (the use of the instance is not reported too).
+    for sort in ["Type", "_"] {
+        let e = elab_v2(&format!(
+            "{SH_V2}impl[many a : {sort}, erased n : Nat] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n\
+             fn main() -> IO () {{ printInt (sh (MkV 1 : V Int Z)) }}\n"
+        ));
+        assert!(e.program.is_none());
+        let errs: Vec<_> = e.diags.iter().filter(|d| d.is_error()).collect();
+        assert_eq!(errs.len(), 1, "{:?}", codes(&e));
+        assert_eq!(errs[0].code.as_deref(), Some("E1240"), "{:?}", codes(&e));
+        assert_eq!(
+            errs[0].help,
+            ["declare it `implicit a : Type` or `erased a : Type`"]
+        );
+    }
     // An `implicit` index of the type of a value is passed at run time, so
     // a function that erases it cannot use the instance; an `erased` one
     // can (12-cirkalang.md §9.1, decision 5).

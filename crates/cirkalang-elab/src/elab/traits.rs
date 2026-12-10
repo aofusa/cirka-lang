@@ -1275,6 +1275,10 @@ impl<'r> Elab<'r> {
         self.ltype_vars.set(over_ltype);
         let mut cx = Cxt::default();
         let mut binders: Vec<(Name, Mult, Term)> = Vec::new();
+        // The variables declared to be passed at run time, with their
+        // positions in `binders` and their sorts: checked once the head is
+        // known, which solves a sort written `_`.
+        let mut runtime: Vec<(usize, &rast::ImplVar, Val)> = Vec::new();
         for v in &i.vars {
             let k = match &v.kind {
                 Some(k) => self.check_type(&mut cx, k),
@@ -1285,12 +1289,8 @@ impl<'r> Elab<'r> {
                 // `impl[erased n : Nat]`, `impl[many n : Int]` (FEAT-0305).
                 Some(m) => {
                     let m = super::conv_mult(m);
-                    if m != Mult::Zero && v.kind.is_some() && self.is_sort(cx.lvl(), &kv) {
-                        self.report(
-                            self.error("E1240", v.span, "a type is passed at runtime")
-                                .with_note("types do not exist at runtime")
-                                .with_help("declare the variable `implicit` or `erased`"),
-                        );
+                    if m != Mult::Zero {
+                        runtime.push((binders.len(), v, kv.clone()));
                     }
                     m
                 }
@@ -1325,6 +1325,23 @@ impl<'r> Elab<'r> {
             self.push(&mut cx, "_", Mult::Many, &tv, None, c.span, None);
         }
         let head = self.check_type(&mut cx, &i.head);
+        // A type cannot be passed at run time (`many a : Type`, or
+        // `many a : _` with `a` a type in the head). The variable is erased
+        // then, so that the uses of the instance are not reported too.
+        for (j, v, kv) in runtime {
+            if self.is_sort(cx.lvl(), &kv) {
+                let s = self.show(&cx, &kv);
+                self.report(
+                    self.error("E1240", v.span, "a type is passed at runtime")
+                        .with_note("types do not exist at runtime")
+                        .with_help(format!(
+                            "declare it `implicit {x} : {s}` or `erased {x} : {s}`",
+                            x = v.name
+                        )),
+                );
+                binders[j].1 = Mult::Zero;
+            }
+        }
         self.ltype_vars.set(false);
         // A finalizer runs once per value, so only linear types can have
         // one (shared values are freed by reference counting).

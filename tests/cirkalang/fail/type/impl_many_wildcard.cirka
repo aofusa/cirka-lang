@@ -1,0 +1,14 @@
+-- syntax: v2
+-- `many` passes a variable of an `impl` at run time, so it cannot be a
+-- type, also when its sort is written `_` and the head shows that it is
+-- `Type`: E1240 at the variable, and not at the uses of the instance
+-- (FEAT-0305, 12-cirkalang.md §9.1, decision 5).
+module Main;
+
+data Box(a : Type) { MkBox a; }
+
+impl[many a : _, Show a] Show (Box a) {
+  fn show(b) { match b { MkBox x => "MkBox " ++ show x; } }
+}
+
+fn main() -> IO () { putStrLn (show (MkBox 1)) }
