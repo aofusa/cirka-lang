@@ -20,7 +20,7 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
       (`cirkalang-resolve`)。legacy は従来どおり自動で束縛する。v2 の既存のテスト・題材に `[implicit …]` を明示する
 - [ ] 型シグネチャ・洗練型・契約から、同じモジュールの後ろで定義した関数を参照できるようにする (E1121 の緩和、`cirkalang-elab`)。
       本当の循環はエラーにする
-- [ ] v2 の `requires (p)` を、すべての仮引数を参照できる関数全体の事前条件にする (仮引数の順序・最後の仮引数を含まない条件・
+- [x] v2 の `requires (p)` を、すべての仮引数を参照できる関数全体の事前条件にする (仮引数の順序・最後の仮引数を含まない条件・
       仮引数のない関数)。`--contracts=verify` と `--contracts=check` の両方で働き、`off` と証明済みでは実行時のコストがない
 - [x] 多引数の `match` (`match (xs, ys) { … }`) の関数が `total` の停止性の判定を通り、最適化後に一時的な組の確保が残らない
 - [x] §9.1 の未決事項を確定する: `fn … do { … }`、`borrow x as a in r { … }` / `borrowIO`、`effect` の操作の名前付きの仮引数、
@@ -224,3 +224,54 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
       AST) と、型を書いたラムダと `let` の束縛子の型・逆引用符の演算子・束縛子の有効範囲の外 (`match` の対象・`<-` と `let` の
       右辺) での使用 (使った所に E1122 が 1 つ) を加えた。探索の経路を 1 つずつ壊した 10 通りの変異は、どれも
       `cirkalang-syntax` のテストで失敗する。
+- v2 の `requires` (12-cirkalang.md §9.1 の設計判断 25・未決事項 22–25、13-verification.md §3.4、ADR-156):
+  `requires (p)` は最後の明示的な仮引数を洗練せず、消去される暗黙の仮引数 `{0 requires$ : {u$ : () | p}}` を `p` が名を挙げる
+  最後の仮引数の後 (角括弧より前には置かない。仮引数のない関数では唯一の仮引数) に加える。推敲器はこの型の暗黙の引数を推論せず、
+  適用ごとに印 `primRefine` 付きの `()` を渡すので、`p` は部分集合型の義務と同じく評価・Z3 で示され、本体は `p` を仮定する。
+  名前解決・TT の項・lowering は変えていない。legacy の `requires` は変えていない (legacy のテストの期待値はそのまま)。
+  - 実装: `cirkalang-syntax` (`preconditions`・`with_preconditions`・`requires_at`・`names_in`: 仮引数の位置の決定と E1008)、
+    `cirkalang-elab` (`insert_implicits` の事前条件の場合・`prove_precondition`、`RefineSite` に `callee` (関数の名) と
+    `erased` (印が消去される所にある)、型の表示 `{requires p} ->`、関数の値の型エラーにラムダの案内)、`cirkalang-check`
+    (診断の言い方「the precondition of `f`」、`check` での適用の前の正格な `let pre$ = checkContract {()} p msg () in …`、
+    実行時に消去される変数を使う検査の E0501 (`runtime_erased`))。
+  - 未決の問いへの答え (調査の案のとおり): 位置は A2 (名を挙げる最後の仮引数の後。結果の関数型の中には置かない)、`requires`
+    ごとに 1 つの仮引数、`check` は呼び出し側で検査 (関数の入口ではない)、仮引数のない関数は使う所ごとの義務 (CAF のまま)、
+    `main`・`trait` のメソッド・`effect` の操作の `requires` は E1008 (`ensures` と部分集合型はそのまま: BUG-0073)、消去される
+    変数の検査は E0501、名を挙げる仮引数を渡さない関数の値の型エラーに案内を付け、`requires$` の束縛子を読める形で表示する。
+  - 調査の設計からの変更: `RefineSite` に `callee` に加えて `erased` (印が消去される所 (型・消去される引数・`let 0` の値) に
+    あり、事前条件では適用がそこにある) を持たせた。消去される変数の E0501 は消去されない印だけに出す (消去される所の印は
+    検査ごと落ちる。BUG-0075 と同じく W0507 は出る)。E0501 は、述語が呼び出し側の多重度 0 の変数を実行時に使うときだけにした
+    (調査の案は述語に現れるか。型・消去される引数・`let 0` の値の中での使用と、消去される値の照合は検査のコードにできる)。
+    そのため検査器の Walker は多重度だけでなく局所の変数の型も持つ (`Local`。調査の案は `Facts.mults`)。
+  - 診断の例: E0501「the precondition of `Main.clamp` does not hold: `5 <= 1`」、「cannot prove the precondition of
+    `Main.clamp`: `n <= 0`」(案内「check the arguments, add a condition (`if`), or require it of the caller (`requires`)」)、
+    W0507「checked at run time: cannot prove the precondition of `Main.clamp`: …」、実行時「contract violated in
+    `Main.main`: precondition of `Main.clamp`: 10 <= n」、E0501「the precondition of `Main.pick` cannot be checked at run
+    time: it uses the erased `m`」(以前は lowering の内部エラー。洗練型の値の検査も同じ E0501 になった)。
+  - 計測: `contracts/requires_v2.cirka` (`clamp`・順序の違う仮引数・仮引数のない関数・部分適用・消去される最後の仮引数・線形の
+    最後の仮引数・構造的な再帰) と、`requires` の行だけをコメントにした `requires_v2_none.cirka` の MIR と LLVM IR が、
+    `--contracts=off` の -O0 と -O2 で同一 (`cirkalang_preconditions_cost_nothing`。ホストで確かめた)。`verify` の半分は Z3 が
+    要るのでホストでは飛ばされる。`check` では示せない事前条件だけが検査になる (`cirkalang_preconditions_checked_at_run_time`)。
+  - Z3 が要るテスト (`verify/pass/requires_v2.cirka`・`verify/fail/requires_v2.cirka`・上の `verify` の半分) はホストに Z3 が
+    ないので実行していない。`verify/pass` の出力は `--contracts=check` の実行で、`verify/fail` の期待する診断は Z3 のない
+    検査器の言い方から作った (反例の値は手で求めた)。Docker の中で確かめ、違えば `CIRKA_BLESS=1` で直す。受け入れ条件の
+    「複数の仮引数にまたがる `requires (lo <= hi)`」は、その確認の後にチェックする。
+  - 互換性 (v0.1.0 の CHANGELOG に載せる): v2 の `requires` の意味が変わった。後の仮引数を使う述語・仮引数のない関数・最後の
+    仮引数が消去されるか線形の関数に書け、部分適用が義務を持つ。名を挙げる仮引数を渡さない関数の値 (以前は義務のないまま
+    通った) は E1200 で、ラムダに書く。`trait` のメソッドの `requires` (以前は内部エラー)・`effect` の操作の `requires`
+    (以前は最後の仮引数の洗練の E1122 など)・`main` の `requires` (以前は「`requires` needs a parameter」) は新しい言い方の
+    E1008。v2 の型の表示に `{requires p}` が現れる。両方の構文で、多重度 0 の `()` の洗練の暗黙の引数は適用ごとの義務になる
+    (以前は推論できず E1210)。`check` で消去される変数を使う検査は E0501 (以前は内部エラー)。
+  - 見つけた既存の問題 (起票した。直していない): BUG-0073 (`trait` のメソッドの部分集合型・`ensures`・legacy の `requires` が
+    内部エラーか誤った E1200、legacy の `effect` の操作の `requires` が E1121)、BUG-0074 (洗練された仮引数の関数を洗練のない
+    関数の値として使うと義務が生まれない。`map (divNZ 10) xs` が 0 で除算し、`map (A.index arr) is` が範囲外を読む)、
+    BUG-0075 (`check` が消去される引数の洗練を W0507 で知らせて検査しない)。
+  - 見つけた既存の制限 (起票していない。12-cirkalang.md §9.1 の未決事項 25): 尺度の検査は事前条件を仮定しない。
+    `verify/pass/requires_v2.cirka` の `sumTo` は `if (n <= 0)` で止める。
+  - テスト: `cirkalang-syntax` の `requires_is_a_precondition_of_the_function` と既存のテストの更新、`parse-v2/requires.cirka`・
+    `parse-v2/contracts.cirka` (legacy と同じ AST ではなくなったので `same-ast-as` を外した)、`fail/syntax-v2/contracts.cirka`
+    (E1008)、`cirkalang-elab` の `preconditions_are_proved_where_functions_are_applied`、`cirkalang-check` の
+    `preconditions_are_proved_where_functions_are_applied`・`unproved_preconditions_are_checked_before_the_application`・
+    `checks_cannot_use_erased_variables`、`run/v010/requires.cirka`、`fail/refine/precondition_v2.cirka`・
+    `precondition_partial_v2.cirka`、`verify/pass/requires_v2.cirka`・`verify/fail/requires_v2.cirka` (Z3)、
+    `contracts/requires_v2*.cirka` と上の 2 つの統合テスト。
