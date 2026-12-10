@@ -1,0 +1,23 @@
+-- syntax: v2
+-- A variable that an instance takes at run time (`many a : k`) cannot be a
+-- type: the instance is fine at `P Nat Z`, but at `P Type Int` it would
+-- pass the type `Int` at run time. E1240 at the use (FEAT-0305,
+-- 12-cirkalang.md §9.1, decision 5).
+module Main;
+
+data P(k : Type, a : k) { MkP; }
+
+trait Sh(t : Type) {
+  fn sh(t) -> Int;
+}
+
+impl[implicit k : Type, many a : k] Sh (P k a) {
+  fn sh(_) { 1 }
+}
+
+fn main() -> IO () {
+  do {
+    printInt (sh (MkP : P Nat Z));
+    printInt (sh (MkP : P Type Int))
+  }
+}

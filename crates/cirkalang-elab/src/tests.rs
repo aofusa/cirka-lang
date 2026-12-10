@@ -1020,3 +1020,45 @@ fn impl_variables_of_variable_sorts_are_erased() {
         [(s("g"), Many)]
     );
 }
+
+/// A variable that an instance takes at run time cannot be a type: a use
+/// of the instance that would pass one is E1240, not a Core Lint ICE
+/// (FEAT-0305).
+#[test]
+fn instances_do_not_take_types_at_run_time() {
+    let helps = |src: &str| {
+        let e = elab_v2(src);
+        let errs: Vec<_> = e.diags.iter().filter(|d| d.is_error()).collect();
+        assert_eq!(e.program.is_some(), errs.is_empty(), "{:?}", codes(&e));
+        assert!(
+            errs.iter().all(|d| d.code.as_deref() == Some("E1240")),
+            "{:?}",
+            codes(&e)
+        );
+        errs.iter().map(|d| d.help.clone()).collect::<Vec<_>>()
+    };
+    // `many` on a variable whose sort is an earlier variable: a value at
+    // `P Nat Z`, a type at `P Type Int`.
+    let kinds = |at: &str| {
+        format!(
+            "data P(k : Type, a : k) {{ MkP; }}\n\
+             trait Sh(t : Type) {{ fn sh(t) -> Int; }}\n\
+             impl[implicit k : Type, many a : k] Sh (P k a) {{ fn sh(_) {{ 1 }} }}\n\
+             fn main() -> IO () {{ printInt (sh (MkP : P {at})) }}\n"
+        )
+    };
+    assert!(helps(&kinds("Nat Z")).is_empty());
+    assert_eq!(
+        helps(&kinds("Type Int")),
+        [["declare `a` with multiplicity 0 in the `impl` (`erased a : …`)"]]
+    );
+    // A sort written `_` that the head solves as `Type`: the variable is
+    // passed at run time (BUG-0072, which is to erase it instead).
+    assert_eq!(
+        helps(&format!(
+            "{SH_V2}impl[implicit a : _, erased n : Nat] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n\
+             fn main() -> IO () {{ printInt (sh (MkV 1 : V Int Z)) }}\n"
+        )),
+        [["write the sort of `a` in the `impl` instead of `_`"]]
+    );
+}

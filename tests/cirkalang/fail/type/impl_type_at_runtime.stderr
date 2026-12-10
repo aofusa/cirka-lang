@@ -1,0 +1,7 @@
+error[E1240]: a type is passed at runtime by the instance for `Sh (P Type Int)`
+  --> tests/cirkalang/fail/type/impl_type_at_runtime.cirka:21:15
+   |
+21 |     printInt (sh (MkP : P Type Int))
+   |               ^^
+   = note: the implementation takes `a` at run time, and here `a` is the type `Int`; types do not exist at runtime
+   = help: declare `a` with multiplicity 0 in the `impl` (`erased a : …`)

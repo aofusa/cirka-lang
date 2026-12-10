@@ -169,8 +169,36 @@ impl<'r> Elab<'r> {
             Goal::Instance(goal) => match self.search(&p.cx, goal, 0) {
                 Search::Found(t) => {
                     // An instance may take a value at run time (a variable
-                    // declared `{n : Int}`); it cannot come from an erased
-                    // variable.
+                    // declared `{n : Int}`); it cannot be a type (`many a :
+                    // k` with `k` = `Type`, FEAT-0305) nor come from an
+                    // erased variable.
+                    if let Some((x, ty, declared)) = self.runtime_type_arg(&p.cx, &t) {
+                        let help = if declared {
+                            format!("write the sort of `{x}` in the `impl` instead of `_`")
+                        } else {
+                            format!(
+                                "declare `{x}` with multiplicity 0 in the `impl` (`erased {x} : …`)"
+                            )
+                        };
+                        self.report(
+                            self.error(
+                                "E1240",
+                                p.span,
+                                format!(
+                                    "a type is passed at runtime by the instance for `{}`",
+                                    self.show(&p.cx, goal)
+                                ),
+                            )
+                            .with_note(format!(
+                                "the implementation takes `{x}` at run time, and here `{x}` is \
+                                 the type `{}`; types do not exist at runtime",
+                                self.show(&p.cx, &ty)
+                            ))
+                            .with_help(help),
+                        );
+                        self.assign(p, &Term::Error);
+                        return true;
+                    }
                     if let Some(x) = self.erased_runtime_var(&p.cx, &t) {
                         self.report(
                             self.error(
@@ -334,6 +362,49 @@ impl<'r> Elab<'r> {
             }
             _ => None,
         }
+    }
+
+    /// A variable of an implementation that the dictionary `t` passes at
+    /// run time (to a binder of multiplicity other than 0) although its
+    /// argument is a type (`impl[implicit k : Type, many a : k]` used at
+    /// `k` = `Type`): the variable, the type, and whether the variable is
+    /// declared with a sort (whatever the variables before it), which only
+    /// a sort written `_` gives (BUG-0072).
+    fn runtime_type_arg(&self, cx: &Cxt, t: &Term) -> Option<(Name, Val, bool)> {
+        let mut args = Vec::new();
+        let mut h = t;
+        while let Term::App(f, a, _) = h {
+            args.push(&**a);
+            h = f;
+        }
+        args.reverse();
+        let Term::Global(g) = h else {
+            return None;
+        };
+        let mut v = self.global_type(*g)?;
+        // The type with the variables as such, to see the declared sorts.
+        let mut decl = v.clone();
+        for (k, a) in args.into_iter().enumerate() {
+            let (Val::Pi(x, m, _, d, c), Val::Pi(_, _, _, d0, c0)) =
+                (self.whnf(&v), self.whnf(&decl))
+            else {
+                return None;
+            };
+            let av = self.eval(cx, a);
+            let var = PATTERN_BASE + k as u32;
+            if m != Mult::Zero {
+                if self.is_sort(cx.lvl(), &d) {
+                    return Some((x, av, self.is_sort(var + 1, &d0)));
+                }
+                // A dictionary passed to the context.
+                if let Some(r) = self.runtime_type_arg(cx, a) {
+                    return Some(r);
+                }
+            }
+            v = self.ev().inst(&c, av);
+            decl = self.ev().inst(&c0, Val::var(var));
+        }
+        None
     }
 
     fn assign(&self, p: &Pending, t: &Term) {
