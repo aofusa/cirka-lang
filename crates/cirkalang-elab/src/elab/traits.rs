@@ -1281,12 +1281,11 @@ impl<'r> Elab<'r> {
                 None => self.fresh_meta(&cx, v.span),
             };
             let kv = self.eval(&cx, &k);
-            let sort = v.kind.is_some() && self.is_sort(cx.lvl(), &kv);
             let m = match v.mult {
                 // `impl[erased n : Nat]`, `impl[many n : Int]` (FEAT-0305).
                 Some(m) => {
                     let m = super::conv_mult(m);
-                    if m != Mult::Zero && sort {
+                    if m != Mult::Zero && v.kind.is_some() && self.is_sort(cx.lvl(), &kv) {
                         self.report(
                             self.error("E1240", v.span, "a type is passed at runtime")
                                 .with_note("types do not exist at runtime")
@@ -1298,8 +1297,19 @@ impl<'r> Elab<'r> {
                 // A variable declared with the type of a value (`{n : Int}`)
                 // is passed at run time: the methods may use it
                 // (`impl {n : Int} -> Storable a => Storable (CArray n a)`,
-                // spec-v0.0.6.md §1.2). Types are erased.
-                None if v.kind.is_some() && !sort => Mult::Many,
+                // spec-v0.0.6.md §1.2). Types are erased, and so is a
+                // variable whose sort is an earlier variable
+                // (`impl[implicit k : Type, implicit a : k]`), which is a
+                // type when `k` is `Type`: like an implicit argument of a
+                // function, it is passed at run time only when declared
+                // `many` (FEAT-0305). A sort written `_` is not solved yet
+                // and counts as the type of a value (BUG-0072).
+                None if v.kind.is_some()
+                    && !self.is_sort(cx.lvl(), &kv)
+                    && !self.may_become_sort(cx.lvl(), cx.lvl(), &kv) =>
+                {
+                    Mult::Many
+                }
                 None => Mult::Zero,
             };
             binders.push((v.name.as_str().into(), m, k));

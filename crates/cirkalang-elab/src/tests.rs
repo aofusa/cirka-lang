@@ -897,33 +897,37 @@ fn elab_v2(src: &str) -> Elaborated {
 const SH_V2: &str = "data V(a : Type, n : Nat) { MkV a; }\n\
                      trait Sh(a : Type) { fn sh(a) -> Int; }\n";
 
+/// The variables of the dictionary `Main.impl$Sh$0` of `src` (in the v2
+/// syntax) and their multiplicities.
+fn dict_mults(src: &str) -> Vec<(String, tt::Mult)> {
+    let e = elab_v2(src);
+    let Some(p) = &e.program else {
+        panic!("elaboration failed: {:?}", codes(&e))
+    };
+    let g = (0..p.names.len() as u32)
+        .map(tt::GName)
+        .find(|g| p.name(*g) == "Main.impl$Sh$0")
+        .expect("the dictionary");
+    let mut ty = p.type_of(g).expect("its type");
+    let mut out = Vec::new();
+    while let tt::Term::Pi(x, m, tt::Icit::Impl, _, b) = ty {
+        out.push((x.to_string(), *m));
+        ty = b;
+    }
+    out
+}
+
 /// The variables of an `impl` of the v2 syntax take the multiplicity they
 /// declare (`erased`, `many`); `implicit` ones take it from their sort,
 /// as in the legacy syntax: 0 for a type, ω for a value (spec-v0.0.6.md
 /// §1.2, FEAT-0305).
 #[test]
 fn impl_variables_take_their_declared_multiplicities() {
-    // The multiplicities of the implicit arguments of the dictionary.
     let mults = |vars: &str| {
-        let src = format!(
+        dict_mults(&format!(
             "{SH_V2}impl[{vars}] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n\
              fn main() -> IO () {{ pure () }}\n"
-        );
-        let e = elab_v2(&src);
-        let Some(p) = &e.program else {
-            panic!("elaboration failed: {:?}", codes(&e))
-        };
-        let g = (0..p.names.len() as u32)
-            .map(tt::GName)
-            .find(|g| p.name(*g) == "Main.impl$Sh$0")
-            .expect("the dictionary");
-        let mut ty = p.type_of(g).expect("its type");
-        let mut out = Vec::new();
-        while let tt::Term::Pi(x, m, tt::Icit::Impl, _, b) = ty {
-            out.push((x.to_string(), *m));
-            ty = b;
-        }
-        out
+        ))
     };
     let (a, n) = ("a".to_string(), "n".to_string());
     assert_eq!(
@@ -965,4 +969,48 @@ fn impl_variables_of_types_are_erased() {
         "{SH_V2}impl[implicit a : Type, erased n : Nat] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n{user}"
     ));
     assert!(e.program.is_some(), "{:?}", codes(&e));
+}
+
+/// An `implicit` variable whose sort is an earlier variable (`a : k`) is a
+/// type when `k` is `Type`, so it is erased, as an implicit argument of a
+/// function is; `many` passes it at run time (FEAT-0305). A sort that is
+/// the type of a value whatever the variable (`List k`) still passes it.
+#[test]
+fn impl_variables_of_variable_sorts_are_erased() {
+    use tt::Mult::{Many, Zero};
+    let mults = |data: &str, vars: &str, head: &str| {
+        dict_mults(&format!(
+            "{data}\ntrait Sh(t : Type) {{ fn sh(t) -> Int; }}\n\
+             impl[{vars}] Sh ({head}) {{ fn sh(_) {{ 1 }} }}\n\
+             fn main() -> IO () {{ pure () }}\n"
+        ))
+    };
+    let s = |x: &str| x.to_string();
+    let p = "data P(k : Type, a : k) { MkP; }";
+    assert_eq!(
+        mults(p, "implicit k : Type, implicit a : k", "P k a"),
+        [(s("k"), Zero), (s("a"), Zero)]
+    );
+    assert_eq!(
+        mults(p, "implicit k : Type, many a : k", "P k a"),
+        [(s("k"), Zero), (s("a"), Many)]
+    );
+    // Under arrows: a family of types when `k` is `Type`.
+    let f = "data F(k : Type, f : Int -> k) { MkF; }";
+    assert_eq!(
+        mults(f, "implicit k : Type, implicit f : Int -> k", "F k f"),
+        [(s("k"), Zero), (s("f"), Zero)]
+    );
+    // Values whatever the variables are: a list, and a function whose
+    // result has the type it takes (not a variable of the `impl`).
+    let l = "data L(k : Type, xs : List k) { MkL; }";
+    assert_eq!(
+        mults(l, "implicit k : Type, implicit xs : List k", "L k xs"),
+        [(s("k"), Zero), (s("xs"), Many)]
+    );
+    let g = "data G(g : (t : Type) -> t -> t) { MkG; }";
+    assert_eq!(
+        mults(g, "implicit g : (t : Type) -> t -> t", "G g"),
+        [(s("g"), Many)]
+    );
 }

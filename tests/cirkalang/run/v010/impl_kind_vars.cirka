@@ -1,0 +1,33 @@
+-- syntax: v2
+-- The sort of a variable of an `impl` may be an earlier variable
+-- (`implicit a : k`). Such a variable is a type when `k` is `Type`, so
+-- `implicit` erases it, as for an implicit argument of a function, and the
+-- instance can be used at a type as well as at a value; `many` passes it at
+-- run time, for the methods that use it (FEAT-0305, 12-cirkalang.md §9.1,
+-- decision 5).
+module Main;
+
+data P(k : Type, a : k) { MkP; }
+
+trait Sh(t : Type) {
+  fn sh(t) -> String;
+}
+
+impl[implicit k : Type, implicit a : k] Sh (P k a) {
+  fn sh(_) { "P" }
+}
+
+data Q(k : Type, v : k) { MkQ; }
+
+impl[implicit k : Type, many v : k, Show k] Sh (Q k v) {
+  fn sh(_) { show v }
+}
+
+fn main() -> IO () {
+  do {
+    putStrLn (sh (MkP : P Type Int));
+    putStrLn (sh (MkP : P Nat (S Z)));
+    putStrLn (sh (MkQ : Q Int 5));
+    putStrLn (sh (MkQ : Q Nat (S Z)))
+  }
+}

@@ -659,6 +659,20 @@ impl<'r> Elab<'r> {
         }
     }
 
+    /// Whether `sort` may become a sort once the variables below `base`
+    /// are known: it is (or a function type ends in) such a variable, or a
+    /// computation stuck on one (`a : k` is a type when `k` is `Type`).
+    /// An unsolved meta does not count.
+    fn may_become_sort(&self, base: u32, lvl: u32, sort: &Val) -> bool {
+        match self.whnf(sort) {
+            Val::Neutral(Head::Var(l), _) => l < base,
+            Val::Pi(_, _, _, _, c) => {
+                self.may_become_sort(base, lvl + 1, &self.ev().inst(&c, Val::var(lvl)))
+            }
+            _ => false,
+        }
+    }
+
     /// `Type` or a function sort ending in `Type`.
     fn type_valued(&self, lvl: u32, sort: &Val) -> bool {
         match self.whnf(sort) {
