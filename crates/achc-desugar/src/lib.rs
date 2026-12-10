@@ -917,6 +917,18 @@ impl Ds {
     // ---- expressions ----
 
     fn expr(&mut self, e: &tast::Expr) -> c::Expr {
+        if cirka_diagnostics::stack::exhausted() {
+            // Nested deeper than the stack allows (BUG-0070): E0003, once.
+            if !self
+                .errors
+                .iter()
+                .any(|d| d.code.as_deref() == Some("E0003"))
+            {
+                self.errors
+                    .push(achc_typeck::nested_too_deeply(self.cur_span));
+            }
+            return c::Expr::Panic("nested too deeply".into(), c::Type::Any);
+        }
         match e {
             tast::Expr::Local(x, _) => match self.locals.get(x) {
                 Some(i) => c::Expr::Var(i.clone()),

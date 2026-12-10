@@ -156,6 +156,9 @@ dependencies = [
 [[package]]
 name = "cirka-testkit"
 version = "0.0.7"
+dependencies = [
+ "cirka-diagnostics",
+]
 
 [[package]]
 name = "cirkalang-check"

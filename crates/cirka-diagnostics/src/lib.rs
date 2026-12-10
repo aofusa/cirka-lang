@@ -3,6 +3,8 @@
 
 use std::fmt::Write as _;
 
+pub mod stack;
+
 /// Identifies a file registered in a [`SourceMap`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct FileId(pub u32);

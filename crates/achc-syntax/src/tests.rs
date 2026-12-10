@@ -573,3 +573,48 @@ extern "C" where { labs :: CLong -> CLong; type T }
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert_eq!(errs[0].code.as_deref(), Some("E0619"));
 }
+
+/// Parses `src` on a thread with a large stack whose budget is `budget`
+/// bytes (as the compiler's thread declares it), returning the code,
+/// message and start of each error.
+fn parse_with_budget(src: String, budget: usize) -> Vec<(Option<String>, String, u32)> {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            cirka_diagnostics::stack::set_budget(budget);
+            let (_, errs) = parse(FileId(0), &src);
+            errs.iter()
+                .map(|d| {
+                    let start = d.primary_span().map_or(0, |s| s.start);
+                    (d.code.clone(), d.message.clone(), start)
+                })
+                .collect()
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// An expression nested more deeply than the stack budget allows is
+/// reported once (E0003), inside the nest, instead of overflowing the
+/// stack; the errors that its abandoned parse would cause are dropped. A
+/// shallower one parses with the same budget (BUG-0070).
+#[test]
+fn nesting_beyond_the_stack_budget() {
+    let deep = format!("main = {}1{}\n", "(".repeat(5000), ")".repeat(5000));
+    let errs = parse_with_budget(deep, 2 << 20);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].0.as_deref(), Some("E0003"), "{errs:?}");
+    assert_eq!(errs[0].1, "the program is nested too deeply");
+    assert!(errs[0].2 > 100, "not inside the nest: {errs:?}");
+    // Patterns and types nest too.
+    let pat = format!("f {}x{} = x\n", "(".repeat(5000), ")".repeat(5000));
+    let ty = format!("f :: {}Int{}\n", "(".repeat(5000), ")".repeat(5000));
+    for src in [pat, ty] {
+        let errs = parse_with_budget(src, 2 << 20);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].0.as_deref(), Some("E0003"), "{errs:?}");
+    }
+    let shallow = format!("main = {}1{}\n", "(".repeat(50), ")".repeat(50));
+    assert_eq!(parse_with_budget(shallow, 2 << 20), vec![]);
+}

@@ -277,8 +277,9 @@ impl Report {
     }
 }
 
-/// Stack size of the threads that run compilers (tests and CLIs).
-pub const COMPILER_STACK: usize = 256 << 20;
+/// Stack size of the threads that run compilers (tests and CLIs; the same
+/// as `cirka_driver::cli::STACK_SIZE`, reserved lazily).
+pub const COMPILER_STACK: usize = 512 << 20;
 
 /// The limits of a run of cases (BUG-0041). The compilers and the MIR
 /// interpreter run in the test process: a case where one of them does not
@@ -417,6 +418,7 @@ where
                 .stack_size(COMPILER_STACK)
                 .spawn_scoped(s, move || {
                     let _alive = alive;
+                    cirka_diagnostics::stack::set_budget(COMPILER_STACK);
                     let set = |v: Option<(String, Instant)>| {
                         running.lock().unwrap_or_else(|e| e.into_inner())[w] = v;
                     };

@@ -437,6 +437,8 @@ fn compat_child() {
         return;
     };
     cirka_testkit::init();
+    // The CLI's stack (`RUST_MIN_STACK` above) and its budget (BUG-0070).
+    cirka_diagnostics::stack::set_budget(cirka_driver::cli::STACK_SIZE);
     let cfg = cirka_driver::Config::from_env();
     let p = Program {
         name: std::env::var("CIRKA_COMPAT_CHILD_NAME").unwrap_or_default(),

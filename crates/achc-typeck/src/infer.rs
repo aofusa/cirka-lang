@@ -671,6 +671,20 @@ impl Tc {
         self.errors.push(d);
     }
 
+    /// An expression nested deeper than the stack allows (BUG-0070):
+    /// E0003, once, and an error that the expressions around it accept.
+    fn nested_too_deeply(&mut self, sp: Span) -> (tast::Expr, Ty) {
+        if !self
+            .errors
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E0003"))
+        {
+            self.error(achc_syntax::parser::nested_too_deeply(sp));
+        }
+        let t = self.fresh_err();
+        (tast::Expr::Error("nested too deeply".into(), t.clone()), t)
+    }
+
     /// A source span as GHC prints it in runtime errors: `f.hs:3:5-12`,
     /// or `f.hs:(3,5)-(4,2)` across lines.
     pub(crate) fn ghc_loc(&self, sp: Span) -> Option<String> {
@@ -4166,6 +4180,9 @@ impl Tc {
     }
 
     fn infer_poly(&mut self, e: &ast::Expr, expected: Option<&Ty>) -> (tast::Expr, Ty) {
+        if cirka_diagnostics::stack::exhausted() {
+            return self.nested_too_deeply(e.span);
+        }
         let sp = e.span;
         match &e.kind {
             ExprKind::Var(q) => self.var(q),
@@ -6465,13 +6482,16 @@ impl Tc {
     // ---- final pass ----
 
     /// Replaces metas by their solutions (unsolved ones default to `()`)
-    /// and fills in recursive instantiations.
-    pub fn finish_group(&self, g: &mut BindGroup) {
+    /// and fills in recursive instantiations. False if an expression was
+    /// nested deeper than the stack allows and was left unfinished
+    /// (BUG-0070): the caller reports E0003.
+    pub fn finish_group(&self, g: &mut BindGroup) -> bool {
         let mut f = Fin {
             on: !self.clause_refine.is_empty() || self.fams.on,
             ..Fin::default()
         };
         self.finish_group_in(g, &mut f);
+        !f.too_deep
     }
 
     /// `t` final under the GADT refinement `sigma` (FEAT-0140).
@@ -6639,6 +6659,10 @@ impl Tc {
     }
 
     fn finish_expr(&self, e: &mut tast::Expr, f: &mut Fin) {
+        if cirka_diagnostics::stack::exhausted() {
+            f.too_deep = true;
+            return;
+        }
         match e {
             tast::Expr::Local(x, t) => {
                 // A local bound under fewer GADT equalities than are in
@@ -7085,6 +7109,9 @@ struct Fin {
     /// The polymorphic locals, referenced as a `Global`: the length of
     /// `sigma` at the binding, the quantified variables and the type.
     lets: HashMap<String, (usize, Vec<String>, Ty)>,
+    /// An expression was nested deeper than the stack allows and was left
+    /// unfinished (BUG-0070).
+    too_deep: bool,
 }
 
 /// An equality that would bind a meta from outside a branch with GADT

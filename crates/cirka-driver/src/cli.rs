@@ -162,15 +162,22 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
 }
 
 /// Stack of the compiling thread: the compilers recurse over deeply nested
-/// terms (reserved lazily, so this costs nothing when unused).
-pub const STACK_SIZE: usize = 256 << 20;
+/// terms (reserved lazily, so this costs nothing when unused). The front
+/// ends stop at half of it with E0003 (`cirka_diagnostics::stack`).
+pub const STACK_SIZE: usize = 512 << 20;
 
 /// Entry point of a CLI: `tool` is the program name used in messages.
 pub fn main(tool: &'static str, usage: &str, frontend: Frontend) -> ExitCode {
     std::thread::scope(|s| {
         std::thread::Builder::new()
             .stack_size(STACK_SIZE)
-            .spawn_scoped(s, || main_inner(tool, usage, frontend))
+            .spawn_scoped(s, || {
+                // Deeply nested programs get a diagnostic, not an
+                // overflow (BUG-0070). Without this thread nothing is
+                // checked.
+                cirka_diagnostics::stack::set_budget(STACK_SIZE);
+                main_inner(tool, usage, frontend)
+            })
             .map(|h| h.join().unwrap_or(ExitCode::from(101)))
             .unwrap_or_else(|_| main_inner(tool, usage, frontend))
     })
