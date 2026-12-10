@@ -309,3 +309,24 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
       の更新、`contracts/requires_v2_erased.cirka`・`refine_erased.cirka` (`cirkalang_checks_cannot_use_erased_variables`)・
       `requires_v2_check.cirka` の入れ子の検査、`fail/refine/precondition_value_v2.cirka`・`precondition_types_v2.cirka`・
       `precondition_callee_v2.cirka`。
+  - Docker での確認 (29ed411。受け入れ条件の手順) で 3 件が失敗した。どれもテストの誤りで、Z3 の答えは正しい (検査器・
+    推敲器は変えていない。テストだけを直した):
+    - `contracts/requires_v2.cirka` の `count` (`requires (k >= 0)` で `count rest (k + 1)`) と `verify/pass/requires_v2.cirka`
+      の `sumTo` (`requires (acc >= 0)` で `sumTo (n - 1) (acc + n)`) は、`Int` がラップするので (spec-v0.0.4.md §3.2、
+      BUG-0018、ADR-082) 再帰呼び出しの事前条件が成り立たず E0501 だった (反例 `k = 9223372036854775807`、`acc = 1,
+      n = 9223372036854775807`)。`count` は `k` をそのまま渡して結果に 1 を足す (`count rest k + 1`。`requires_v2_none.cirka`
+      も同じ行に直した)。`sumTo` は事前条件を `n >= 0` にし、再帰呼び出しで `if` の条件 (`n > 0`) の下で `n - 1 >= 0` を示す。
+      どちらも出力は変わらない。
+    - `cirkalang-check` の `checks_in_predicates_are_decided_where_they_run` は、Z3 があると `c1` の `f` の事前条件
+      `1 <= primDivInt (g 5) 1` が示される (Z3 への翻訳は `g 5` を 5 に評価し、除算を知っている。評価は除算を計算しない) ので、
+      示せない事前条件が 3 つでなく 2 つになった。述語を評価も Z3 も知らない `primAndInt` にして、Z3 の有無によらず、`c1` では
+      `f` の事前条件だけを、`c2` では中の `g` の事前条件も検査することを確かめる。
+    - `cirkalang_verify` の `verify/fail` の半分は `verify/pass` の失敗で実行されず、`workspace` のテストも `cirkalang` の失敗で
+      実行されなかった。
+    - ホストでの確認: Docker のイメージの `z3` (Ubuntu 24.04 の 4.8.12) と同じ版の libz3 がホストにあるので、台本
+      (`-in -smt2 -t:N rlimit=N`) を `Z3_eval_smtlib2_string` で評価する `z3` の代わりの小さなプログラムを作り (git 管理外)、
+      `CIRKA_Z3` に指定した。修正の前は Docker の 3 件を反例の値まで同じに再現した。修正の後は、それで `cirkalang-check` の
+      単体テスト・`cirkalang_verify` (pass 12・fail 8。`verify/fail/requires_v2.stderr` は書いたとおり)・
+      `cirkalang_verify_libraries`・`cirkalang_preconditions_cost_nothing` (`verify` の半分を含む)・
+      `cirkalang_preconditions_checked_at_run_time` が通り、Z3 なしでも通る。Docker での再確認はこの後で、受け入れ条件の
+      「複数の仮引数にまたがる `requires (lo <= hi)`」はその後にチェックする。
