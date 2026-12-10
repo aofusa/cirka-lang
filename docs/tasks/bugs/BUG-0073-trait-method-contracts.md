@@ -122,5 +122,5 @@ cirka check Main.cirka
 
 ## メモ
 
-- v2 の `requires` の E1008 のテストは `cirkalang-syntax` の `requires_is_a_precondition_of_the_function` と
+- v2 の `requires` の E1008 のテストは `cirkalang-syntax` の `v2_errors_point_to_the_v2_forms` と
   `fail/syntax-v2/contracts.cirka`。

@@ -230,10 +230,11 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
   適用ごとに印 `primRefine` 付きの `()` を渡すので、`p` は部分集合型の義務と同じく評価・Z3 で示され、本体は `p` を仮定する。
   名前解決・TT の項・lowering は変えていない。legacy の `requires` は変えていない (legacy のテストの期待値はそのまま)。
   - 実装: `cirkalang-syntax` (`preconditions`・`with_preconditions`・`requires_at`・`names_in`: 仮引数の位置の決定と E1008)、
-    `cirkalang-elab` (`insert_implicits` の事前条件の場合・`prove_precondition`、`RefineSite` に `callee` (関数の名) と
-    `erased` (印が消去される所にある)、型の表示 `{requires p} ->`、関数の値の型エラーにラムダの案内)、`cirkalang-check`
-    (診断の言い方「the precondition of `f`」、`check` での適用の前の正格な `let pre$ = checkContract {()} p msg () in …`、
-    実行時に消去される変数を使う検査の E0501 (`runtime_erased`))。
+    `cirkalang-elab` (`insert_implicits` の事前条件の場合・`prove_precondition`、`RefineSite` に `precondition` (事前条件の
+    印)・`callee` (分かれば関数の名)・`erased` (印が消去される所にある)、型の表示 `{requires p} ->`、関数の値の型エラーに
+    ラムダの案内、単一化で事前条件を述語で比べる `Ev::unify_preconditions`)、`cirkalang-check` (診断の言い方「the
+    precondition of `f`」・「the precondition `p`」、`check` での適用の前の正格な `let pre$ = checkContract {()} p msg () in
+    …`、実行時に消去される変数を使う検査の E0501 (`runtime_erased`)、述語の中の印を位置 (`Place`) で決める)。
   - 未決の問いへの答え (調査の案のとおり): 位置は A2 (名を挙げる最後の仮引数の後。結果の関数型の中には置かない)、`requires`
     ごとに 1 つの仮引数、`check` は呼び出し側で検査 (関数の入口ではない)、仮引数のない関数は使う所ごとの義務 (CAF のまま)、
     `main`・`trait` のメソッド・`effect` の操作の `requires` は E1008 (`ensures` と部分集合型はそのまま: BUG-0073)、消去される
@@ -241,17 +242,19 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
   - 調査の設計からの変更: `RefineSite` に `callee` に加えて `erased` (印が消去される所 (型・消去される引数・`let 0` の値) に
     あり、事前条件では適用がそこにある) を持たせた。消去される変数の E0501 は消去されない印だけに出す (消去される所の印は
     検査ごと落ちる。BUG-0075 と同じく W0507 は出る)。E0501 は、述語が呼び出し側の多重度 0 の変数を実行時に使うときだけにした
-    (調査の案は述語に現れるか。型・消去される引数・`let 0` の値の中での使用と、消去される値の照合は検査のコードにできる)。
+    (調査の案は述語に現れるか。型・消去される引数・`let 0` の値の中での使用と、消去される値の枝 1 つの分解は検査のコードに
+    できる。枝を選ぶ照合はできない: 下のレビューの指摘への対応)。
     そのため検査器の Walker は多重度だけでなく局所の変数の型も持つ (`Local`。調査の案は `Facts.mults`)。
   - 診断の例: E0501「the precondition of `Main.clamp` does not hold: `5 <= 1`」、「cannot prove the precondition of
     `Main.clamp`: `n <= 0`」(案内「check the arguments, add a condition (`if`), or require it of the caller (`requires`)」)、
     W0507「checked at run time: cannot prove the precondition of `Main.clamp`: …」、実行時「contract violated in
     `Main.main`: precondition of `Main.clamp`: 10 <= n」、E0501「the precondition of `Main.pick` cannot be checked at run
     time: it uses the erased `m`」(以前は lowering の内部エラー。洗練型の値の検査も同じ E0501 になった)。
-  - 計測: `contracts/requires_v2.cirka` (`clamp`・順序の違う仮引数・仮引数のない関数・部分適用・消去される最後の仮引数・線形の
-    最後の仮引数・構造的な再帰) と、`requires` の行だけをコメントにした `requires_v2_none.cirka` の MIR と LLVM IR が、
-    `--contracts=off` の -O0 と -O2 で同一 (`cirkalang_preconditions_cost_nothing`。ホストで確かめた)。`verify` の半分は Z3 が
-    要るのでホストでは飛ばされる。`check` では示せない事前条件だけが検査になる (`cirkalang_preconditions_checked_at_run_time`)。
+  - 計測: `contracts/requires_v2.cirka` (`clamp`・順序の違う仮引数 (`above`。レビューの指摘で加えた)・仮引数のない関数・
+    部分適用・消去される最後の仮引数・線形の最後の仮引数・構造的な再帰) と、`requires` の行だけをコメントにした
+    `requires_v2_none.cirka` の MIR と LLVM IR が、`--contracts=off` の -O0 と -O2 で同一
+    (`cirkalang_preconditions_cost_nothing`。ホストで確かめた)。`verify` の半分は Z3 が要るのでホストでは飛ばされる。`check`
+    では示せない事前条件だけが検査になる (`cirkalang_preconditions_checked_at_run_time`)。
   - Z3 が要るテスト (`verify/pass/requires_v2.cirka`・`verify/fail/requires_v2.cirka`・上の `verify` の半分) はホストに Z3 が
     ないので実行していない。`verify/pass` の出力は `--contracts=check` の実行で、`verify/fail` の期待する診断は Z3 のない
     検査器の言い方から作った (反例の値は手で求めた)。Docker の中で確かめ、違えば `CIRKA_BLESS=1` で直す。受け入れ条件の
@@ -275,3 +278,34 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
     `checks_cannot_use_erased_variables`、`run/v010/requires.cirka`、`fail/refine/precondition_v2.cirka`・
     `precondition_partial_v2.cirka`、`verify/pass/requires_v2.cirka`・`verify/fail/requires_v2.cirka` (Z3)、
     `contracts/requires_v2*.cirka` と上の 2 つの統合テスト。
+  - レビューの指摘への対応 (8 件。すべて再現してから直した):
+    - 消去される値で枝を選ぶ述語 (`if`、枝が 2 つ以上か既定の枝のある `match`) を、消去される変数を実行時に使うものとして
+      E0501 にした。lowering の `erased_case` は消去される値の照合の最初の枝だけを残すので、以前は `check` の検査が最初の枝
+      だけを試した (壊れた事前条件を通すか、正しいプログラムを止めた)。枝 1 つの分解は検査できるまま (`pickBox`)。
+      12-cirkalang.md の「消去される値を照合する (`match`) だけなら検査できる」とこの票の同じ記述を直した。
+    - 述語の中の印 (他の関数の事前条件・洗練の中の洗練) を、印の場所ではなく位置 (外側の印の場所の並び、`Place`) で決める。
+      場所は述語を書いた所 (型の中) で作られるので消去されるものとされ、E0501 を飛ばして外側の検査に入り、lowering の内部
+      エラーになっていた (v2 と legacy)。外側が実行時に検査される所でだけ検査し、消去される変数を使えば E0501 (外側の適用に
+      副ラベル)。メッセージは外側の印の定義を示す (以前は署名の定義)。`Checked::unproved` と `insert_checks` は位置で引く。
+    - 単一化は `subsetOf () p` を `()` に展開して事前条件の違う関数を同じ型にしていた (`if (c) { strong } else { weak }`・
+      `[weak, strong]` が通り、`strong` の事前条件を誰も示さなかった)。多重度 0 の暗黙の仮引数の事前条件は述語で比べ、事前条件
+      でない型とはメタ変数のときだけ単一化する (E1200、注「functions with different preconditions have different types」と
+      ラムダの案内)。定義を展開して読み戻す型は事前条件を書いたまま保つ (`with` の目標がこれに依る。保たないと `with` の枝の
+      事前条件の関数が目標と単一化しない)。
+    - 事前条件の印は、適用の頭が宣言した型にその仮引数を持つ名前の関数のときだけ関数の名を持つ (`id clamp 5 1 3` は
+      「the precondition of `Prelude.id`」、局所の関数は変数の名、ほかの頭は項の表示になっていた)。ほかは述語で示す
+      (「the precondition `5 <= 1` does not hold」、実行時「precondition: p」)。
+    - ラムダの案内を、両方が関数型で、仮引数を順に比べて最初に違うのが事前条件のときだけ付ける (`putStrLn clamp` や仮引数の
+      型の違いにも付き、展開した型の注を隠していた)。
+    - テスト: `verify/pass/requires_v2.cirka` の `share` は評価が `cap /= 0` を決めていたので事前条件に依っていなかった。
+      `cap` を評価も Z3 も値を知らない `ord 'd' - 96` にし、使用を条件の下に置いた (ホストの `--contracts=check` で、本体と
+      使用の義務が評価では決まらず Z3 に回ることを確かめた。Z3 での確認は Docker で)。角括弧の仮引数だけを挙げる事前条件
+      (`vlen[implicit a, erased n](v : Vect n a) requires (natToInt n > 0)`) の否定 (`fail/refine/precondition_v2.cirka`) と
+      証明 (`run/v010/requires.cirka`) を加え、`check` の検査の失敗は終了コード 1 で、ネイティブでも同じことを確かめる。
+    - 計測のプログラムに順序の違う仮引数 (`above`) を加えた。BUG-0073 の E1008 のテストの名を直した。
+    - テスト: `cirkalang-check` の `checks_cannot_choose_branches_by_erased_values`・
+      `checks_in_predicates_are_decided_where_they_run`・`preconditions_of_unnamed_functions_are_named_by_their_predicates`、
+      `cirkalang-elab` の `preconditions_are_part_of_function_types` と `preconditions_are_proved_where_functions_are_applied`
+      の更新、`contracts/requires_v2_erased.cirka`・`refine_erased.cirka` (`cirkalang_checks_cannot_use_erased_variables`)・
+      `requires_v2_check.cirka` の入れ子の検査、`fail/refine/precondition_value_v2.cirka`・`precondition_types_v2.cirka`・
+      `precondition_callee_v2.cirka`。
