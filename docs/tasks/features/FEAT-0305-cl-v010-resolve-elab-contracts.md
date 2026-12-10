@@ -345,8 +345,9 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
   - 調査の設計からの変更:
     - 本体のグラフに、その前の最後の `trait`・`impl` への辺 (`trait`・`impl` どうしは鎖) と、`data` の節点 (構築子の不変条件が
       使う関数への辺) を加えた。インスタンスの探索は見つけた実装を名で挙げないので、型で後ろの関数を計算するために前に動いた
-      本体が、ソースの順なら見えた実装の定義を見失う (`moved_bodies_see_the_implementations_before_them` は辺がないと
-      E1200)。構築子の不変条件が使う関数も、構築子を使う本体からは名で見えない。
+      本体が、ソースの順なら見えた実装の定義を見失う。構築子の不変条件が使う関数も、構築子を使う本体からは名で見えない。
+      (ここに書いた「`moved_bodies_see_the_implementations_before_them` は辺がないと E1200」は誤りで、そのテストは辺がなくても
+      通った。レビューで辺が要るテストに置き換えた: 下の「レビューの修正」。)
     - E1123 の主ラベルは使う側から「the type of `lo` uses `hi`」(設計の案の文は向きが逆だった) にし、経路のほかの使用を
       副ラベルにした (使う場所は `rast::global_uses_in_expr` で集める)。
     - E1121 は設計の案の 1 つの文 (関数の型より前の宣言) ではなく、段ごとに分けた: データ型の型と構築子の型はソースの順に
@@ -373,9 +374,10 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
     テストは 119 が通り、libopenblas と glslc のない 3 つを飛ばす)。
   - 互換性 (v0.1.0 の CHANGELOG に載せる): 両方の構文で、関数の型が後で宣言する関数を使えるようになった (以前は E1121)。
     型が互いの関数を使う関数・型が自身を使う関数は新しい E1123 (以前は E1121)。E1121 の文が変わった (「`g` is used before
-    its signature」から段ごとの文)。`trait` のメソッドの洗練が関数を使うと、内部エラーでなく E1121 (BUG-0073 の一部)。
-    v0.0.6 のテスト `fail/refine/used_before_signature` (後の関数を使う契約が E1121) は通るようになったので、実行のテストに
-    移した (古い版のテストを通し続ける規約の、意図した例外)。
+    its signature」から段ごとの文。レビューで、トレイトのメソッドも名指す文にした)。`trait` のメソッドの洗練が関数を使うと、
+    内部エラーでなく E1121 (BUG-0073 の一部)。本体を依存の順に推敲し、単一化は高さの高い定義から展開する (以前に通った
+    プログラムが通らなくなる例は、比較のプログラムとレビューの例にはない)。v0.0.6 のテスト `fail/refine/used_before_signature`
+    (後の関数を使う契約が E1121) は通るようになったので、実行のテストに移した (古い版のテストを通し続ける規約の、意図した例外)。
   - テスト: `cirkalang-elab` の `order.rs` の単体テスト 6 つと、`declaration_order_is_free`・`signature_cycles`・
     `diagnostics_stay_in_item_order`・`declarations_use_what_is_elaborated_before_them`・
     `moved_bodies_see_the_implementations_before_them`・`v2_types_may_use_later_functions`・
@@ -384,9 +386,61 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
     `forward_contracts.cirka` (v2、Z3)・`used_before_signature.cirka` (legacy、Z3)、
     `fail/refine/signature_cycle.cirka`・`signature_cycle_v2.cirka`、`fail/type/constructor_uses_function.cirka`・
     `trait_method_refinement.cirka`・`trait_method_refinement_v2.cirka`。出力の順を戻さないと `declaration_order_is_free` と
-    `diagnostics_stay_in_item_order` (シグネチャと本体の両方の場合) が、本体の鎖を外すと
-    `moved_bodies_see_the_implementations_before_them` が失敗することを確かめた。Z3 が要る 2 つは、ホストの libz3 の代わりの
-    プログラムで通ることを確かめた (Docker での確認はこの後)。
+    `diagnostics_stay_in_item_order` (シグネチャと本体の両方の場合) が失敗することを確かめた (本体の鎖を外すと
+    `moved_bodies_see_the_implementations_before_them` が失敗するとも書いたが、そのときのテストは鎖がなくても通った。レビューの
+    修正で置き換えたテストは失敗する)。Z3 が要る 2 つは、ホストの libz3 の代わりのプログラムで通ることを確かめた (Docker での
+    確認はこの後)。
   - 見つけた既存の問題: BUG-0073 の一部 (メソッドの洗練が関数を使うと TT Lint の内部エラー) を直した。`data_cons` が、構築子を
     `refined_cons` でもう一度推敲するために捨てる E1121 を、メソッドの型を一回目の型から作る `trait` の辞書の構築子でも捨てて
     いた (別のコミット)。
+  - レビューの修正 (2026-12-10、項目 2 のレビューの 8 件。設計判断 26・未決事項 26、ADR-155 を合わせて直した):
+    - 展開の順 (重大): 本体を依存の順に推敲すると、本体が後ろの関数を呼ぶだけの以前に通ったプログラムが E1200 になった。
+      `double n = twice n` のもとで `evenLen (dup xs)` の `double ?n =? twice n` を、単一化が両方の定義を一度に展開して `?n` と
+      `n` で止まった 2 つの `match` の比較にしたため (`twice` が定義済みのときだけ。変更前も `twice` を前に宣言すると同じ E1200
+      で、結果が宣言の順に依っていた)。定義に高さ (本体が名を挙げる定義の高さの最大 + 1。`tt::Program::heights`、
+      `Elab::define`) を持たせ、合わない 2 つの定義は高い方だけを先に展開する (Lean・Coq の lazy delta reduction。同じ高さなら
+      両方)。`run/v010/unfold_order{,_v2}.cirka` (`twice` が前と後の両方、もう 1 つの例 `f x = g x` も) と単体テスト
+      `unification_unfolds_the_higher_definition_first`。そのため「後の関数を使えるようになっただけ (緩和だけ)」という互換性の
+      説明は、本体が後ろの関数を使うプログラムでは成り立たなかった。直した後は、レビューの例と比較のすべてのプログラムで、
+      変更前に通ったものはすべて通る。
+    - 推論する組の中の循環 (重大): 型の循環の最初の使用が推論する組 (`let p = (hi x, 0)`) にあると、組をまず型の組として推敲
+      して診断を捨てる所で、1 度だけ出す E1123 が捨てられ、誤りの項が残った (TT Lint の内部エラー)。E1123 は型の分からない
+      使用のたびに出し (推敲がその誤りを数える)、`run` が循環の型を推敲した後に最初の 1 つだけを残す。
+      `fail/refine/signature_cycle_tuple{,_v2}.cirka` と `signature_cycles` の単体テストの組の場合。(循環を推敲の前に静的に報告
+      し、使用では何も出さない案は採らない: 推敲がその誤りを数えなくなり、誤りの項の後の扱いが以前の E1121 と変わる。)
+    - `impl` と関数の成分 (重大 1・軽微 2): 関数・`trait`・`impl` の本体は項目の順でその前の最後の `trait`・`impl` に依存する
+      ので、関数は同じモジュールの `impl` の後に来て、`impl` (や既定のメソッド) とそれが使う関数が 1 つの成分になり、成分の中は
+      項目の順だったため、`impl` が使う関数は後ろの関数の定義で計算できなかった (`vappend` が後ろの `plus` を使う E1200)。
+      成分の中で `trait`・`impl` を先に項目の順に (以前と同じ)、関数を互いの依存の順に推敲する (`order::component_order`)。
+      `data` は何も推敲しないので最後の `trait`・`impl` への辺をやめた。設計書の「ソースの順」は「項目の順」(各モジュールで
+      `data`・`trait`・`impl`、その後に関数) に直した。`run/v010/impl_uses_later_functions{,_v2}.cirka`、単体テスト
+      `functions_that_implementations_use_compute_with_later_functions` (成分の順がないと失敗) と、辺が要る例に置き換えた
+      `moved_bodies_see_the_implementations_before_them` (前の `impl` と構築子の不変条件が、後の `impl` のメソッドで型を
+      計算する関数を使う。辺がないと失敗)。採らなかった案: 名で挙げたトレイトの実装だけに辺を張る (`impl` も後ろの関数で計算
+      できるが、リテラルの `fromInt`・`do` の `>>=`・制約を持つ関数の呼び出し・シグネチャに焼き込まれた辞書のように名で挙げずに
+      探索する実装を見失い、以前に見えた実装の定義が見えなくなりうる)。残る制限: `impl` のメソッドと既定のメソッドは同じ
+      モジュールの関数の定義で計算しない (以前と同じ)。関数が成分の `impl` を通してだけ届く定義は関数の順を決めない。
+    - 診断の順 (軽微): 設計判断 26 の「どのプログラムでも診断はソースの順」を「診断の順は推敲の順によらず、段ごとに項目の順
+      (シグネチャの診断が本体の診断より前。以前と同じ)」に直した。
+    - E1121 の文 (軽微): 構築子・メソッド・操作の型でトレイトのメソッド (`>`・`==`・`+`) を使うのも E1121 なのに、注と案内が
+      関数だけを言っていた。「functions and trait methods」と言い、関数の型では使えることを案内する。`impl` の頭は別の注
+      (関数の型より前に検査する)。設計判断 25・26、13-verification.md §3.4、BUG-0073、テストの注釈を直した。
+      `fail/type/trait_method_uses_function.cirka` (メソッドの洗練で関数)・`impl_head_uses_function.cirka` を加え、
+      `trait_methods_cannot_refine_with_functions` にメソッドの場合を加えた。
+    - `mentions_global` の文書の注釈がずれていたのを戻した (軽微)。
+    - 計測 (レビューの修正の後。ホスト): 変更前のコミット (45dc5d8) を `git worktree add --detach` で作ってビルドした `cirka` と
+      修正後の `cirka` (329d9be) で、同じ 166 の構築 (`run/**` の両方の構文・`contracts/**` の 3 つのモード・`verify/pass/**`・
+      ライブラリのすべてのモジュールを取り込むプログラム) の `--dump=core,core-opt,mir-opt,tt` と `--emit=llvm` を比べた。両方で
+      構築できる 159 の Core・最適化後の Core・MIR・LLVM IR・診断・終了コードはすべて同一。TT は 67 のファイルが違い、洗練型の
+      印の場所の番号を伏せると 160 のファイルがすべて同一。変更前に失敗し修正後に通るのは、後ろの関数を型で使う
+      `run/v010/forward_refs`・`forward_contracts`・`used_before_signature` と、新しい `impl_uses_later_functions{,_v2}` の 5 つ
+      (`unfold_order{,_v2}` は変更前も通る。変更の後 (a6da1f3) だけが E1200 だった)。変更前に通って修正後に失敗するものはない
+      (契約の 7 つの構築は両方で意図どおり失敗)。`fail/**`・`verify/fail/**` の 113 のプログラムの `cirka check` の診断は、
+      循環の 4 つ (E1121 から E1123)・E1121 の文が変わった 2 つ・変更前は内部エラーだったメソッドの洗練の 3 つのほかは同一。
+      レビューの例の 54 のプログラムでも、変更前に通ったものはすべて通る。比べた後に、変更前の worktree とそのビルドは消した。
+    - 計測 (コンパイルの時間。`cirka check`、7 回の最短。変更前・変更の後 (a6da1f3)・修正後): ライブラリのすべてのモジュールを
+      取り込むプログラムが 9.14・9.25・9.33 秒 (変更前から +2.0%)、`run/v007/string_search_paths.cirka` が 0.450・0.456・
+      0.458 秒、`run/v010/settled_forms.cirka` が 0.409・0.411・0.414 秒。どれも 2% ほど (定義の高さを求める走査と成分の順)。
+    - 確認: `cargo test -p cirkalang-elab` (55)、`cargo clippy -p cirkalang-elab --all-targets -- -D warnings`、`cargo fmt
+      --all -- --check`、ホストで `cargo test -p cirka-integration --test cirkalang` (26 の関数。Z3 は libz3 の代わりのプログラム)
+      が通る。新しいテストは Z3 を使わない。
