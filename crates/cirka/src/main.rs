@@ -7,6 +7,7 @@ const USAGE: &str =
   --dump=rn,tt also writes the resolved program and the elaborated TT
   --time-passes prints how long each stage takes
   --extern-items=all also checks the items of extern blocks that the program does not use
+  --syntax=legacy|v2 chooses the syntax of the program (default: legacy, or `syntax` in cirka.toml)
   test [--filter=S] runs the `test` declarations, each in its own process
        cirka bindgen [options] HEADER.h [-o FILE.cirka] (extern declarations for a C header)";
 

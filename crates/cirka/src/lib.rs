@@ -11,13 +11,18 @@ pub mod package;
 use cirka_core::Program;
 use cirka_diagnostics::{Diagnostic, SourceMap, Style, render};
 use cirka_driver::pipeline::{Options, SourceTests, dump_frontend, timed};
-use cirkalang_resolve::TestMode;
 use cirkalang_resolve::rast;
+use cirkalang_resolve::{Syntax, TestMode};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// The version of the language implemented (`edition` in `cirka.toml`).
 pub const EDITION: &str = "0.0.7";
+
+/// The syntax of the programs that do not choose one (`--syntax=`,
+/// `syntax` in `cirka.toml`): the legacy syntax of v0.0.7 until Phase 1-4
+/// of 12-cirkalang.md §9.1 makes the v2 syntax the default (FEAT-0304).
+pub const DEFAULT_SYNTAX: Syntax = Syntax::Legacy;
 
 /// Frontend stages accepted by `--dump=`.
 pub const DUMPS: &[&str] = &["rn", "tt"];
@@ -61,13 +66,14 @@ pub struct Compiled {
     pub warnings: Vec<Diagnostic>,
 }
 
-fn resolve_options(opts: &Options) -> cirkalang_resolve::Options {
+fn resolve_options(opts: &Options, syntax: Syntax) -> cirkalang_resolve::Options {
     cirkalang_resolve::Options {
         tests: match opts.tests {
             SourceTests::Strip => TestMode::Strip,
             SourceTests::Check => TestMode::Check,
             SourceTests::Run => TestMode::Run,
         },
+        syntax,
         ..Default::default()
     }
 }
@@ -81,8 +87,10 @@ pub fn compile(
     opts: &Options,
     name: &str,
 ) -> Result<Compiled, Vec<Diagnostic>> {
+    let flags = frontend_flags(opts).map_err(|d| vec![d])?;
+    let ropts = resolve_options(opts, flags.syntax.unwrap_or(DEFAULT_SYNTAX));
     let rp = timed(opts, "parse and resolve", || {
-        cirkalang_resolve::resolve_file(sm, main_file, roots, &resolve_options(opts))
+        cirkalang_resolve::resolve_file(sm, main_file, roots, &ropts)
     })?;
     let libs = library_modules(sm, &rp);
     compile_resolved(rp, &libs, opts, name)
@@ -151,8 +159,12 @@ pub fn compile_package(
     path: &Path,
     opts: &Options,
 ) -> Result<Compiled, Vec<Diagnostic>> {
+    let flags = frontend_flags(opts).map_err(|d| vec![d])?;
     let w = package::Workspace::load(path).map_err(|e| vec![e])?;
-    let mut loader = w.loader(lib_roots());
+    // The syntax a package declares wins over `--syntax=` (FEAT-0304).
+    let syntax = w.root.syntax.or(flags.syntax).unwrap_or(DEFAULT_SYNTAX);
+    let ropts = resolve_options(opts, syntax);
+    let mut loader = w.loader(lib_roots(), flags.syntax);
     let main = w.root.main_file();
     if !main.exists() && opts.tests == SourceTests::Strip {
         return Err(vec![
@@ -166,19 +178,23 @@ pub fn compile_package(
     }
     let rp = if main.exists() {
         timed(opts, "parse and resolve", || {
-            cirkalang_resolve::resolve_main(sm, &main, &mut loader, &resolve_options(opts))
+            cirkalang_resolve::resolve_main(sm, &main, &mut loader, &ropts)
         })?
     } else {
         // A library: all its modules are checked and tested; there is
         // nothing to run (E1107 for `build` and `run`).
         let mods = w.root.modules();
-        let text: String = mods.iter().map(|m| format!("import {m}\n")).collect();
+        let end = match syntax {
+            Syntax::Legacy => "",
+            Syntax::V2 => ";",
+        };
+        let text: String = mods.iter().map(|m| format!("import {m}{end}\n")).collect();
         let id = sm.add(
             format!("{} (library)", w.root.src_dir().display()),
             text.clone(),
         );
         timed(opts, "parse and resolve", || {
-            cirkalang_resolve::resolve_program(sm, id, &text, &mut loader, &resolve_options(opts))
+            cirkalang_resolve::resolve_program(sm, id, &text, &mut loader, &ropts)
         })?
     };
     let libs = library_modules(sm, &rp);
@@ -197,6 +213,10 @@ struct Flags {
     /// blocks that the program does not use are checked too
     /// (`--extern-items=used`, the default: only those it uses).
     every_extern_item: bool,
+    /// `--syntax=legacy|v2` (FEAT-0304): the surface syntax of the
+    /// program's modules (default: [`DEFAULT_SYNTAX`], or what `cirka.toml`
+    /// declares). The libraries keep theirs.
+    syntax: Option<Syntax>,
 }
 
 /// Parses the frontend options; others are unknown.
@@ -205,8 +225,17 @@ fn frontend_flags(opts: &Options) -> Result<Flags, Diagnostic> {
         contracts: cirkalang_check::Contracts::default(),
         verify_libraries: false,
         every_extern_item: false,
+        syntax: None,
     };
     for f in &opts.frontend_flags {
+        if let Some(v) = f.strip_prefix("--syntax=") {
+            let Some(s) = Syntax::from_name(v) else {
+                return Err(Diagnostic::error(format!("unknown syntax mode in `{f}`"))
+                    .with_help("use `--syntax=legacy` or `--syntax=v2`"));
+            };
+            flags.syntax = Some(s);
+            continue;
+        }
         if let Some(v) = f.strip_prefix("--extern-items=") {
             flags.every_extern_item = match v {
                 "all" => true,
@@ -364,4 +393,101 @@ pub fn frontend(
         }
         c.core
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opts(flags: &[&str], dir: &Path) -> Options {
+        let mut o = Options::new("t");
+        o.frontend_flags = flags.iter().map(|f| f.to_string()).collect();
+        o.build_dir = dir.join("_build");
+        o
+    }
+
+    #[test]
+    fn parses_the_syntax_flag() {
+        let d = Path::new("unused");
+        let syntax = |flags: &[&str]| frontend_flags(&opts(flags, d)).map(|f| f.syntax);
+        assert_eq!(syntax(&[]), Ok(None));
+        assert_eq!(syntax(&["--syntax=v2"]), Ok(Some(Syntax::V2)));
+        assert_eq!(
+            syntax(&["--syntax=v2", "--syntax=legacy"]),
+            Ok(Some(Syntax::Legacy))
+        );
+        let Err(e) = syntax(&["--syntax=v3"]) else {
+            panic!("`--syntax=v3` was accepted");
+        };
+        assert_eq!(e.message, "unknown syntax mode in `--syntax=v3`");
+        assert!(
+            e.help.iter().any(|h| h.contains("`--syntax=v2`")),
+            "{:?}",
+            e.help
+        );
+        assert_eq!(DEFAULT_SYNTAX, Syntax::Legacy);
+    }
+
+    const V2_MAIN: &str = r#"module Main;
+
+data Shape { Circle Int; Rect Int Int; }
+
+fn area(s : Shape) -> Int {
+  match s {
+    Circle r => 3 * r * r;
+    Rect w h => w * h;
+  }
+}
+
+fn sumAreas(xs : List Shape) -> Int {
+  match xs {
+    Nil => 0;
+    x :: rest => area x + sumAreas rest;
+  }
+}
+
+fn main() -> IO () {
+  do {
+    let shapes = [Circle 1, Rect 2 3];
+    putStrLn (showInt (sumAreas shapes));
+    if (sumAreas shapes > 5) { putStrLn "big" } else { putStrLn "small" }
+  }
+}
+"#;
+
+    /// A program in the v2 syntax goes through the whole frontend with the
+    /// libraries, which keep the legacy syntax (FEAT-0304).
+    #[test]
+    fn compiles_a_program_in_the_v2_syntax() {
+        let run = || {
+            let dir = std::env::temp_dir().join(format!("cirka-v2-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("temporary directory");
+            let main = dir.join("Main.cirka");
+            std::fs::write(&main, V2_MAIN).expect("write Main.cirka");
+            let compile_with = |flags: &[&str]| {
+                let mut sm = SourceMap::new();
+                compile(&mut sm, &main, &lib_roots(), &opts(flags, &dir), "Main")
+                    .map(|_| ())
+                    .map_err(|errs| {
+                        errs.iter()
+                            .map(|e| render(e, &sm, Style::Plain))
+                            .collect::<String>()
+                    })
+            };
+            let v2 = compile_with(&["--syntax=v2"]);
+            let legacy = compile_with(&[]);
+            let _ = std::fs::remove_dir_all(&dir);
+            (v2, legacy)
+        };
+        // The compiler runs on a large stack (cirka-driver).
+        let (v2, legacy) = std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(run)
+            .expect("spawn a thread")
+            .join()
+            .expect("the frontend does not panic");
+        assert_eq!(v2, Ok(()));
+        // The default (legacy) syntax does not read it.
+        assert!(legacy.is_err_and(|e| e.contains("E1002")));
+    }
 }

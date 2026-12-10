@@ -6,6 +6,7 @@
 //! name = "app"
 //! version = "0.1.0"
 //! edition = "0.0.7"
+//! syntax = "v2"        # optional: "legacy" or "v2" (FEAT-0304)
 //!
 //! [dependencies]
 //! util = { path = "../util" }
@@ -19,9 +20,9 @@
 //! used above is accepted (sections, `key = "string"`,
 //! `key = { path = "string" }`, comments).
 
-use crate::EDITION;
+use crate::{DEFAULT_SYNTAX, EDITION};
 use cirka_diagnostics::{Diagnostic, FileId, SourceMap};
-use cirkalang_resolve::Loader;
+use cirkalang_resolve::{LIBRARY_SYNTAX, Loader, Syntax};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -37,6 +38,9 @@ pub struct Package {
     pub root: PathBuf,
     pub name: String,
     pub edition: String,
+    /// The syntax of its sources, if it declares one (otherwise that of
+    /// `--syntax=`, else [`DEFAULT_SYNTAX`]).
+    pub syntax: Option<Syntax>,
     pub dependencies: Vec<Dependency>,
 }
 
@@ -80,6 +84,7 @@ impl Package {
         let mut section = String::new();
         let mut name = None;
         let mut edition = None;
+        let mut syntax = None;
         let mut dependencies: Vec<Dependency> = Vec::new();
         for (i, line) in text.lines().enumerate() {
             let l = line.split('#').next().unwrap_or("").trim();
@@ -116,6 +121,12 @@ impl Package {
             match (section.as_str(), k) {
                 ("package", "name") => name = Some(v.to_string()),
                 ("package", "edition") => edition = Some(v.to_string()),
+                ("package", "syntax") => {
+                    syntax = Some(Syntax::from_name(v).ok_or(format!(
+                        "line {}: unknown syntax `{v}` (use `legacy` or `v2`)",
+                        i + 1
+                    ))?);
+                }
                 // Recorded for the package's users; not interpreted yet.
                 ("package", "version") => {}
                 ("package", k) => return Err(format!("line {}: unknown key `{k}`", i + 1)),
@@ -133,6 +144,7 @@ impl Package {
             root,
             name,
             edition,
+            syntax,
             dependencies,
         })
     }
@@ -288,8 +300,14 @@ impl Workspace {
         self.members.get_key_value(first).map(|(k, _)| k.as_str())
     }
 
-    pub fn loader(&self, libs: Vec<PathBuf>) -> PackageLoader<'_> {
-        PackageLoader { w: self, libs }
+    /// The loader of the modules of the workspace and of the libraries
+    /// `libs`; `syntax` is that of `--syntax=`.
+    pub fn loader(&self, libs: Vec<PathBuf>, syntax: Option<Syntax>) -> PackageLoader<'_> {
+        PackageLoader {
+            w: self,
+            libs,
+            syntax,
+        }
     }
 }
 
@@ -301,10 +319,12 @@ fn canonical(p: &Path) -> PathBuf {
 pub struct PackageLoader<'w> {
     w: &'w Workspace,
     libs: Vec<PathBuf>,
+    /// `--syntax=`: the syntax of the packages that do not declare one.
+    syntax: Option<Syntax>,
 }
 
 impl PackageLoader<'_> {
-    fn read(sm: &mut SourceMap, root: &Path, path: &[String]) -> Option<(FileId, String)> {
+    fn file(root: &Path, path: &[String]) -> PathBuf {
         let mut p = root.to_path_buf();
         for (i, seg) in path.iter().enumerate() {
             if i + 1 == path.len() {
@@ -313,9 +333,19 @@ impl PackageLoader<'_> {
                 p.push(seg);
             }
         }
+        p
+    }
+
+    fn read(sm: &mut SourceMap, root: &Path, path: &[String]) -> Option<(FileId, String)> {
+        let p = Self::file(root, path);
         let text = std::fs::read_to_string(&p).ok()?;
         let id = sm.add(p.display().to_string(), text.clone());
         Some((id, text))
+    }
+
+    /// The syntax of the modules of package `p`.
+    fn package_syntax(&self, p: &Package) -> Syntax {
+        p.syntax.or(self.syntax).unwrap_or(DEFAULT_SYNTAX)
     }
 }
 
@@ -328,6 +358,21 @@ impl Loader for PackageLoader<'_> {
             return Some(found);
         }
         self.libs.iter().find_map(|r| Self::read(sm, r, path))
+    }
+
+    /// Where [`Self::load`] finds module `path`: a package (in its
+    /// syntax) or a library (in [`LIBRARY_SYNTAX`]).
+    fn syntax(&self, path: &[String]) -> Option<Syntax> {
+        if let Some(m) = path.first().and_then(|f| self.w.members.get(f)) {
+            return Some(self.package_syntax(&m.package));
+        }
+        if Self::file(&self.w.root.src_dir(), path).is_file() {
+            return Some(self.package_syntax(&self.w.root));
+        }
+        self.libs
+            .iter()
+            .any(|r| Self::file(r, path).is_file())
+            .then_some(LIBRARY_SYNTAX)
     }
 
     fn forbidden(&self, path: &[String], importer: &str) -> Option<String> {
@@ -433,6 +478,64 @@ mod tests {
                 format!("[package]\nname = \"a\"\nedition = \"0.0.7\"\n[dependencies]\n{bad}\n");
             assert!(Package::parse(&text, PathBuf::new()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn parses_the_syntax() {
+        let parse = |extra: &str| {
+            Package::parse(
+                &format!("[package]\nname = \"a\"\nedition = \"0.0.7\"\n{extra}"),
+                PathBuf::new(),
+            )
+        };
+        assert_eq!(parse("").unwrap().syntax, None);
+        assert_eq!(parse("syntax = \"v2\"\n").unwrap().syntax, Some(Syntax::V2));
+        assert_eq!(
+            parse("syntax = \"legacy\"\n").unwrap().syntax,
+            Some(Syntax::Legacy)
+        );
+        let e = parse("syntax = \"v3\"\n").unwrap_err();
+        assert_eq!(e, "line 4: unknown syntax `v3` (use `legacy` or `v2`)");
+    }
+
+    #[test]
+    fn loader_tells_the_syntax_of_each_package() {
+        let dir = std::env::temp_dir().join(format!("cirka-pkg-syntax-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let write = |p: &str, text: &str| {
+            let p = dir.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let toml = |name: &str, more: &str| {
+            format!("[package]\nname = \"{name}\"\nedition = \"0.0.7\"\n{more}")
+        };
+        write(
+            "app/cirka.toml",
+            &toml(
+                "app",
+                "syntax = \"v2\"\n[dependencies]\nutil = { path = \"../util\" }\nold = { path = \"../old\" }\n",
+            ),
+        );
+        write("app/src/Main.cirka", "");
+        write("util/cirka.toml", &toml("util", ""));
+        write("util/src/Util/A.cirka", "");
+        write("old/cirka.toml", &toml("old", "syntax = \"legacy\"\n"));
+        write("old/src/Old.cirka", "");
+        write("lib/Prelude.cirka", "");
+        let w = Workspace::load(&dir.join("app")).unwrap();
+        let path = |s: &str| -> Vec<String> { s.split('.').map(String::from).collect() };
+        let l = w.loader(vec![dir.join("lib")], None);
+        assert_eq!(l.syntax(&path("Main")), Some(Syntax::V2));
+        assert_eq!(l.syntax(&path("Util.A")), Some(DEFAULT_SYNTAX));
+        assert_eq!(l.syntax(&path("Old")), Some(Syntax::Legacy));
+        assert_eq!(l.syntax(&path("Prelude")), Some(LIBRARY_SYNTAX));
+        assert_eq!(l.syntax(&path("Missing")), None);
+        // `--syntax=` is the syntax of the packages that declare none.
+        let l = w.loader(vec![dir.join("lib")], Some(Syntax::V2));
+        assert_eq!(l.syntax(&path("Util.A")), Some(Syntax::V2));
+        assert_eq!(l.syntax(&path("Old")), Some(Syntax::Legacy));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
