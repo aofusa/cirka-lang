@@ -193,7 +193,8 @@ enum Phase {
     /// The types of constructors, with the methods of traits (the fields
     /// of their dictionaries) and the operations of effects.
     Constructors,
-    /// The heads of implementations.
+    /// The traits (from the types of their dictionaries) and the heads of
+    /// implementations.
     Declarations,
     /// The types of the functions, then the bodies.
     Functions,
@@ -1281,6 +1282,19 @@ impl<'r> Elab<'r> {
         }
     }
 
+    /// A function that `t` names whose definition is not known yet: all of
+    /// them in the type of a function, since the types are elaborated
+    /// before the bodies.
+    fn function_not_defined_yet(&self, t: &Term) -> Option<GName> {
+        let mut found = None;
+        for_each_global(t, &mut |g| {
+            if found.is_none() && matches!(self.prog.get(g), Global::Def { body: None, .. }) {
+                found = Some(g);
+            }
+        });
+        found
+    }
+
     fn is_universe_valued(&self, lvl: u32, ty: &Val) -> bool {
         match self.whnf(ty) {
             Val::Type | Val::LType => true,
@@ -1370,6 +1384,18 @@ impl<'r> Elab<'r> {
                             "take it as a parameter, `(0 c : Cap {k}) ->`, and pass it here; \
                              `main` receives it as `main : Cap {k} -> IO ()` (spec-v0.0.7.md §1.2)"
                         ));
+                } else if self.sig_owner.get().is_some()
+                    && let Some(f) = [expected, actual]
+                        .into_iter()
+                        .find_map(|v| self.function_not_defined_yet(&self.quote(cx, v)))
+                {
+                    // The type of a function does not compute with the
+                    // definitions of functions (FEAT-0305).
+                    d = d.with_note(format!(
+                        "the types of functions are checked before the definitions of functions, \
+                         so `{}` is not computed here",
+                        self.prog.short_name(f)
+                    ));
                 }
                 // The unsolved parts of the two types are not reported again
                 // (as instances that cannot be determined, BUG-0037).
@@ -6379,6 +6405,34 @@ fn nat_pat(b: &Builtins, q: &mut rast::Pat) {
 }
 
 /// Does `t` mention the global `g`?
+/// Calls `f` with each global that `t` names.
+fn for_each_global(t: &Term, f: &mut dyn FnMut(GName)) {
+    match t {
+        Term::Global(g) => f(*g),
+        Term::Pi(_, _, _, a, b) | Term::Lam(_, _, _, a, b) | Term::App(a, b, _) => {
+            for_each_global(a, f);
+            for_each_global(b, f);
+        }
+        Term::Let(_, _, a, v, b) => {
+            for_each_global(a, f);
+            for_each_global(v, f);
+            for_each_global(b, f);
+        }
+        Term::Case(c) => {
+            for_each_global(&c.scrut, f);
+            for a in &c.alts {
+                match a {
+                    Alt::Con { body, .. } | Alt::Lit { body, .. } => for_each_global(body, f),
+                }
+            }
+            if let Some(d) = &c.default {
+                for_each_global(d, f);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn mentions_global(t: &Term, g: GName) -> bool {
     match t {
         Term::Global(h) => *h == g,

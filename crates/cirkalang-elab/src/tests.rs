@@ -1520,3 +1520,51 @@ fn trait_methods_cannot_refine_with_functions() {
     assert!(e.program.is_none());
     assert_eq!(codes(&e), ["E1121: `isPos` cannot be used in this type"]);
 }
+
+/// The type of a function does not compute with the definitions of
+/// functions, declared before it or not (they are elaborated after all the
+/// types): a mismatch that needs one says so (FEAT-0305).
+#[test]
+fn types_of_functions_do_not_compute_with_definitions() {
+    let (e, _) = elab_with(
+        &refine_prelude(),
+        "module Main\n\
+         data Vect : (0 n : Nat) -> (a : Type) -> Type where\n  \
+           VNil : Vect Z a\n  \
+           VCons : a -> Vect n a -> Vect (S n) a\n\
+         plus : Nat -> Nat -> Nat\n\
+         plus Z m = m\n\
+         plus (S k) m = S (plus k m)\n\
+         vhead : Vect (S n) a -> a\n\
+         vhead (VCons x _) = x\n\
+         g : (v : Vect (plus (S Z) Z) Int) -> {r : Int | primEqInt r (vhead v)}\n\
+         g v = vhead v\n",
+    );
+    let d = e
+        .diags
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E1200"))
+        .unwrap_or_else(|| panic!("{:?}", codes(&e)));
+    assert!(
+        d.notes.iter().any(|n| n
+            == "the types of functions are checked before the definitions of functions, so \
+                `plus` is not computed here"),
+        "{d:?}"
+    );
+    // In a body, it computes.
+    let (e, _) = elab_with(
+        &refine_prelude(),
+        "module Main\n\
+         data Vect : (0 n : Nat) -> (a : Type) -> Type where\n  \
+           VNil : Vect Z a\n  \
+           VCons : a -> Vect n a -> Vect (S n) a\n\
+         plus : Nat -> Nat -> Nat\n\
+         plus Z m = m\n\
+         plus (S k) m = S (plus k m)\n\
+         vhead : Vect (S n) a -> a\n\
+         vhead (VCons x _) = x\n\
+         g : Vect (plus (S Z) Z) Int -> Int\n\
+         g v = vhead v\n",
+    );
+    assert!(e.diags.is_empty(), "{:?}", codes(&e));
+}

@@ -14,10 +14,12 @@
 //! first and the members of a component in the order of the source
 //! ([`sccs`]): a program whose definitions use only earlier ones is
 //! elaborated in the order of the source, as before. What elaboration
-//! produces (the program order, the diagnostics, the erased uses) is put
-//! back in the order of the source ([`in_item_order`]), so that the
-//! generated code and the diagnostics do not depend on the order of the
-//! declarations.
+//! produces (the program order, the diagnostics, the erased uses, the
+//! implementations that instance search demanded) is put back in the
+//! order of the source ([`in_item_order`]), so that the generated code and
+//! the diagnostics do not depend on the order of the declarations. The
+//! types of the functions do not compute with the definitions of
+//! functions, which are elaborated after all the types.
 
 use super::used;
 use cirka_diagnostics::Span;
