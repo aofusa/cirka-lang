@@ -478,6 +478,20 @@ impl Expr {
         (e, args)
     }
 
+    /// [`Expr::collect_args`] by value: takes the spine apart without
+    /// copying the head or the arguments (a pass that rebuilds the call
+    /// from copies would copy a nest of calls once per level, BUG-0070).
+    pub fn into_args(self) -> (Expr, Vec<Expr>) {
+        let mut args = Vec::new();
+        let mut e = self;
+        while let Expr::App(f, a) = e {
+            args.push(*a);
+            e = *f;
+        }
+        args.reverse();
+        (e, args)
+    }
+
     /// True for expressions that are already values (WHNF) and need no
     /// thunk when bound lazily.
     pub fn is_value(&self) -> bool {

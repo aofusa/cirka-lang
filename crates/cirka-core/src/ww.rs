@@ -1760,15 +1760,13 @@ fn unbox_returns(e: Expr, ft: &Type, plan: &Plan, m: &HashMap<u32, Id>, next: &m
         e => {
             // A self-call `f @ts a₁..aₙ`: call the worker, unboxing the
             // arguments it takes unboxed.
-            let (h, args) = e.collect_args();
+            let (mut h, args) = e.into_args();
             let mut ty_args = Vec::new();
-            let mut h = h;
             while let Expr::TyApp(x, t) = h {
-                ty_args.push(t.clone());
-                h = x;
+                ty_args.push(t);
+                h = *x;
             }
             ty_args.reverse();
-            let args: Vec<Expr> = args.into_iter().cloned().collect();
             let mut call = Expr::Global(plan.worker.clone());
             for t in ty_args {
                 call = Expr::TyApp(Box::new(call), t);
