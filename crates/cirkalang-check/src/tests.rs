@@ -1,5 +1,6 @@
-use crate::{Contracts, check, check_with};
+use crate::{Checked, Contracts, check, check_with, insert_checks};
 use cirka_diagnostics::SourceMap;
+use cirkalang_elab::tt::{Global, Mult, Program, Term};
 use cirkalang_resolve::{MemLoader, Options, resolve_program};
 use std::collections::{HashMap, HashSet};
 
@@ -29,11 +30,42 @@ x + y = primAddInt x y
 
 (-) : Int -> Int -> Int
 x - y = primSubInt x y
+
+checkContract : (p : a -> Bool) -> String -> a -> a
+checkContract p msg x = if p x then x else panic msg
 "#;
 
 /// The codes of the totality errors of `src`.
 fn totality(src: &str) -> Vec<String> {
     checked(src, &[], &HashSet::new())
+}
+
+/// The elaborated program of `src` (with the test Prelude) and its checks
+/// with `--contracts=<mode>`.
+fn checked_in(src: &str, mode: Contracts) -> (Program, Checked) {
+    let mut files: HashMap<String, String> = HashMap::new();
+    files.insert("Prelude".into(), PRELUDE.into());
+    let mut sm = SourceMap::new();
+    let id = sm.add("Main.cirka", src.to_string());
+    let mut loader = MemLoader(files);
+    let rp = resolve_program(&mut sm, id, src, &mut loader, &Options::default())
+        .unwrap_or_else(|e| panic!("{:?}", e.iter().map(|d| &d.message).collect::<Vec<_>>()));
+    let el = cirkalang_elab::elaborate(&rp);
+    let Some(prog) = el.program else {
+        panic!(
+            "elaboration failed: {:?}",
+            el.diags.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+    };
+    let checked = check_with(&rp, &prog, None, mode, &HashSet::new());
+    (prog, checked)
+}
+
+fn messages(c: &Checked) -> Vec<String> {
+    c.diags
+        .iter()
+        .map(|d| format!("{}: {}", d.code.clone().unwrap_or_default(), d.message))
+        .collect()
 }
 
 /// The diagnostics of `src` whose imports `modules` are given, without
@@ -303,4 +335,122 @@ fn int_recursion_needs_z3() {
          up n = case primLeInt n 0 of\n  True => 0\n  False => up (n + 1)\n",
     );
     assert_eq!(e, vec!["E0502: cannot show that `up` terminates"]);
+}
+
+/// The body of the definition `name`, without its leading lambdas.
+fn body_of<'a>(prog: &'a Program, name: &str) -> &'a Term {
+    let i = prog
+        .names
+        .iter()
+        .position(|n| n == name)
+        .unwrap_or_else(|| panic!("no `{name}`"));
+    let Global::Def { body: Some(b), .. } = &prog.globals[i] else {
+        panic!("`{name}` has no body");
+    };
+    let mut t = b;
+    while let Term::Lam(_, _, _, _, b) = t {
+        t = b;
+    }
+    t
+}
+
+fn mentions_global(prog: &Program, t: &Term, name: &str) -> bool {
+    match t {
+        Term::Global(g) => prog.name(*g) == name,
+        Term::App(f, a, _) => mentions_global(prog, f, name) || mentions_global(prog, a, name),
+        Term::Lam(_, _, _, _, b) => mentions_global(prog, b, name),
+        Term::Let(_, _, _, v, b) => {
+            mentions_global(prog, v, name) || mentions_global(prog, b, name)
+        }
+        _ => false,
+    }
+}
+
+/// A precondition (FEAT-0305, `requires` in the v2 syntax): an erased
+/// implicit parameter of type `{u : () | p}` is not inferred. Each
+/// application that reaches it proves `p`, here by evaluation: a full
+/// call, a partial application and the use of a function without
+/// parameters. Before, such an argument could not be inferred (E1210).
+#[test]
+fn preconditions_are_proved_where_functions_are_applied() {
+    let src = "module Main\n\
+               clamp : (lo : Int) -> (hi : Int) -> {0 r : {u : () | primLeInt lo hi}} -> (x : Int) -> Int\n\
+               clamp lo hi x = x\n\
+               ok : Int\n\
+               ok = clamp 1 5 3\n\
+               bad : Int\n\
+               bad = clamp 5 1 3\n\
+               pbad : Int -> Int\n\
+               pbad = clamp 5 1\n\
+               limit : {0 r : {u : () | primLeInt 2 1}} -> Int\n\
+               limit = 3\n\
+               use : Int\n\
+               use = limit\n";
+    let (_, c) = checked_in(src, Contracts::Verify);
+    assert_eq!(
+        messages(&c),
+        vec![
+            "E0501: the precondition of `Main.clamp` does not hold: `5 <= 1`",
+            "E0501: the precondition of `Main.clamp` does not hold: `5 <= 1`",
+            "E0501: the precondition of `Main.limit` does not hold: `2 <= 1`",
+        ]
+    );
+    // Also with `check`: they evaluate to `False`.
+    let (_, c) = checked_in(src, Contracts::Check);
+    assert_eq!(c.diags.len(), 3, "{:?}", messages(&c));
+    assert!(c.unproved.is_empty());
+    // A function under the same precondition proves it from its own
+    // (with Z3: the body assumes its preconditions).
+    let (_, c) = checked_in(
+        "module Main\n\
+         clamp : (lo : Int) -> (hi : Int) -> {0 r : {u : () | primLeInt lo hi}} -> (x : Int) -> Int\n\
+         clamp lo hi x = x\n\
+         good : (a : Int) -> (b : Int) -> {0 r : {u : () | primLeInt a b}} -> Int\n\
+         good a b = clamp a b 0\n",
+        Contracts::Verify,
+    );
+    if cirka_smt::Solver::from_env().is_some() {
+        assert!(c.diags.is_empty(), "{:?}", messages(&c));
+    } else {
+        assert_eq!(
+            messages(&c),
+            ["E0501: cannot verify the precondition of `Main.clamp`: `a <= b`"]
+        );
+    }
+}
+
+/// With `--contracts=check`, a precondition that is not proved is
+/// checked before the application (FEAT-0305): the proof is an erased
+/// argument, which lowering drops, so the check is a strict `let` around
+/// the application, not in place.
+#[test]
+fn unproved_preconditions_are_checked_before_the_application() {
+    let src = "module Main\n\
+               clamp : (lo : Int) -> (hi : Int) -> {0 r : {u : () | primLeInt lo hi}} -> (x : Int) -> Int\n\
+               clamp lo hi x = x\n\
+               use : (a : Int) -> (b : Int) -> Int\n\
+               use a b = clamp a b 3\n";
+    let (mut prog, c) = checked_in(src, Contracts::Check);
+    assert_eq!(
+        messages(&c),
+        vec![if cirka_smt::Solver::from_env().is_some() {
+            "W0507: checked at run time: cannot prove the precondition of `Main.clamp`: `a <= b`"
+        } else {
+            "W0507: checked at run time: cannot verify the precondition of `Main.clamp`: `a <= b`"
+        }]
+    );
+    assert_eq!(c.unproved.len(), 1);
+    assert_eq!(
+        c.unproved[0].1,
+        "contract violated in `Main.use`: precondition of `Main.clamp`: a <= b"
+    );
+    insert_checks(&mut prog, &c.unproved);
+    let Term::Let(x, Mult::Many, _, v, b) = body_of(&prog, "Main.use") else {
+        panic!("not checked before the application")
+    };
+    assert_eq!(x.as_ref(), "pre$");
+    assert!(mentions_global(&prog, v, "Prelude.checkContract"));
+    assert!(mentions_global(&prog, b, "Main.clamp"));
+    assert!(!mentions_global(&prog, b, "Prelude.checkContract"));
+    assert!(!mentions_global(&prog, b, "Prelude.primRefine"));
 }

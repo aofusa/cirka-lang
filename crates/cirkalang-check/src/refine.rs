@@ -5,6 +5,11 @@
 //! matched constructors and literals, the conditions of `if`), the
 //! refinements of the binders in scope and of the results of the
 //! functions it calls.
+//!
+//! A precondition (`requires` in the v2 syntax, 12-cirkalang.md §9.1) is
+//! an erased implicit parameter of type `{u : () | p}`: each application
+//! that reaches it proves `p` the same way, and the function's body
+//! assumes it.
 
 use crate::Contracts;
 use crate::measure::{Tr, smt_names};
@@ -36,6 +41,64 @@ pub fn mentions_refine(t: &Term, refine: GName) -> bool {
     }
 }
 
+/// How an obligation that is not proved stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// It evaluates to `False` (whatever the path): an error also with
+    /// `--contracts=check`.
+    Refuted,
+    /// Z3 found a counterexample, or there is no Z3.
+    Unproved,
+    /// Z3 did not decide it (W0503).
+    Undecided,
+}
+
+/// What the diagnostics of an obligation say.
+#[derive(Clone, Copy)]
+enum Says {
+    DoesNotHold,
+    CannotVerify,
+    CannotProve,
+    NotDecided,
+}
+
+/// What an obligation is about: the refinement `p`, or the precondition
+/// `p` of the function `callee` (FEAT-0305).
+struct Subject<'a> {
+    callee: Option<&'a str>,
+    /// The predicate as source-like text.
+    shown: String,
+}
+
+impl Subject<'_> {
+    fn says(&self, what: Says) -> String {
+        let (subject, tail) = match self.callee {
+            None => (format!("the refinement `{}`", self.shown), String::new()),
+            Some(f) => (
+                format!("the precondition of `{f}`"),
+                format!(": `{}`", self.shown),
+            ),
+        };
+        match what {
+            Says::DoesNotHold => format!("{subject} does not hold{tail}"),
+            Says::CannotVerify => format!("cannot verify {subject}{tail}"),
+            Says::CannotProve => format!("cannot prove {subject}{tail}"),
+            Says::NotDecided => format!("{subject} was not decided{tail}"),
+        }
+    }
+
+    /// The message of its run-time check in the definition `def`.
+    fn violated(&self, def: &str) -> String {
+        match self.callee {
+            None => format!("contract violated in `{def}`: {}", self.shown),
+            Some(f) => format!(
+                "contract violated in `{def}`: precondition of `{f}`: {}",
+                self.shown
+            ),
+        }
+    }
+}
+
 /// Checks the obligations of one definition. With `--contracts=check`,
 /// those that are not proved (but not known to be false) are checked at
 /// run time instead: they are added to `unproved` with a warning.
@@ -53,50 +116,43 @@ pub fn check(
         let Some(site) = prog.refine_sites.get(ob.site) else {
             continue;
         };
-        let Some(d) = obligation(ev, solver, prog, facts, &names, ob) else {
-            continue;
-        };
-        let refuted = d.message.contains("does not hold");
-        // Undecided (W0503): checked at run time even with `verify`, so that
-        // what relies on the refinement stays safe.
-        let undecided = !d.is_error();
-        if (mode == Contracts::Check && !refuted) || undecided {
-            if undecided {
-                diags.push(d.with_label(site.span, format!("in `{}`", site.def)));
-                let shown = show(
-                    ev,
-                    facts,
-                    &ev.apply(ob.pred.clone(), ob.val.clone(), Icit::Expl),
-                );
-                unproved.push((
-                    ob.site,
-                    format!("contract violated in `{}`: {shown}", site.def),
-                ));
-                continue;
-            }
-            let what = d.message.clone();
-            let shown = show(
+        let subject = Subject {
+            callee: site.callee.as_deref(),
+            shown: show(
                 ev,
                 facts,
                 &ev.apply(ob.pred.clone(), ob.val.clone(), Icit::Expl),
-            );
-            unproved.push((
-                ob.site,
-                format!("contract violated in `{}`: {shown}", site.def),
-            ));
-            diags.push(
-                Diagnostic::warning(format!("checked at run time: {what}"))
-                    .with_code("W0507")
-                    .with_label(site.span, format!("in `{}`", site.def)),
-            );
+            ),
+        };
+        let Some((verdict, d)) = obligation(ev, solver, prog, facts, &names, ob, &subject) else {
+            continue;
+        };
+        let at = |d: Diagnostic| d.with_label(site.span, format!("in `{}`", site.def));
+        // Undecided (W0503): checked at run time even with `verify`, so that
+        // what relies on the refinement stays safe.
+        let undecided = verdict == Verdict::Undecided;
+        if !(undecided || mode == Contracts::Check && verdict != Verdict::Refuted) {
+            diags.push(at(d));
             continue;
         }
-        diags.push(d.with_label(site.span, format!("in `{}`", site.def)));
+        unproved.push((ob.site, subject.violated(&site.def)));
+        if undecided {
+            diags.push(at(d));
+        } else {
+            diags.push(at(Diagnostic::warning(format!(
+                "checked at run time: {}",
+                d.message
+            ))
+            .with_code("W0507")));
+        }
     }
 }
 
 /// Replaces `primRefine {a} p site e` for the given sites by
-/// `checkContract {a} p msg e`.
+/// `checkContract {a} p msg e`. A precondition is an erased argument,
+/// which lowering drops: the application `h … {m} …` that proves it is
+/// checked before it runs, as `let pre$ = checkContract {()} p msg () in
+/// h … {()} …` (a strict `let`).
 pub fn insert(
     prog: &Program,
     t: &Term,
@@ -107,29 +163,73 @@ pub fn insert(
     msgs: &HashMap<usize, String>,
 ) -> Term {
     let go = |t: &Term| insert(prog, t, refine, chk, bool_ty, bool_cons, msgs);
+    let app = |f: Term, x: Term, i: Icit| Term::App(Rc::new(f), Rc::new(x), i);
+    // `primRefine {a} p site e` whose site is checked: `checkContract {a}
+    // p msg e`, and the message.
+    let marked = |args: &[(&Term, Icit)]| -> Option<(Term, usize)> {
+        let [(ty, ti), (p, pi), (site, _), (e, ei)] = args else {
+            return None;
+        };
+        let Term::Lit(Lit::Int(k)) = site else {
+            return None;
+        };
+        let m = msgs.get(&(*k as usize))?;
+        let h = app(Term::Global(chk), (*ty).clone(), *ti);
+        let h = app(h, bind_scruts(prog, &go(p), bool_ty, bool_cons), *pi);
+        let h = app(h, Term::Lit(Lit::Str(Rc::from(m.as_str()))), Icit::Expl);
+        Some((app(h, go(e), *ei), *k as usize))
+    };
+    // The marker of a precondition: an implicit argument whose site names
+    // a function.
+    let precondition = |args: &[(&Term, Icit)]| {
+        matches!(args, [_, _, (Term::Lit(Lit::Int(k)), _), _]
+            if prog.refine_sites.get(*k as usize).is_some_and(|s| s.callee.is_some()))
+    };
     match t {
-        Term::App(f, a, i) => {
-            // `primRefine {a} p site e` (heads first).
-            if let Term::App(f2, site, _) = f.as_ref()
-                && let Term::App(f3, _, _) = f2.as_ref()
-                && let Term::App(h, _, _) = f3.as_ref()
-                && matches!(h.as_ref(), Term::Global(g) if *g == refine)
-                && let Term::Lit(Lit::Int(k)) = site.as_ref()
-                && let Some(m) = msgs.get(&(*k as usize))
+        Term::App(..) => {
+            let (h, args) = spine(t);
+            let is_refine = |h: &Term| matches!(h, Term::Global(g) if *g == refine);
+            if is_refine(h)
+                && args.len() >= 4
+                && let Some((checked, _)) = marked(&args[..4])
             {
-                let Term::App(f3, p, pi) = f2.as_ref() else {
-                    unreachable!()
-                };
-                let Term::App(_, ty, ti) = f3.as_ref() else {
-                    unreachable!()
-                };
-                let app = |f: Term, x: Term, i: Icit| Term::App(Rc::new(f), Rc::new(x), i);
-                let h = app(Term::Global(chk), ty.as_ref().clone(), *ti);
-                let h = app(h, bind_scruts(prog, &go(p), bool_ty, bool_cons), *pi);
-                let h = app(h, Term::Lit(Lit::Str(Rc::from(m.as_str()))), Icit::Expl);
-                return app(h, go(a), *i);
+                let mut out = checked;
+                for (a, i) in &args[4..] {
+                    out = app(out, go(a), *i);
+                }
+                return out;
             }
-            Term::App(Rc::new(go(f)), Rc::new(go(a)), *i)
+            // The preconditions among the arguments, checked before.
+            let mut checks = Vec::new();
+            let mut out = go(h);
+            for (a, i) in args {
+                let (ah, aargs) = spine(a);
+                let pre = if is_refine(ah) && precondition(&aargs) {
+                    marked(&aargs)
+                } else {
+                    None
+                };
+                match pre {
+                    Some((checked, _)) => {
+                        checks.push((aargs[0].0.clone(), checked));
+                        out = app(out, go(aargs[3].0), i);
+                    }
+                    None => out = app(out, go(a), i),
+                }
+            }
+            let n = checks.len() as u32;
+            let mut body = shift(&out, 0, n);
+            for (k, (ty, c)) in checks.into_iter().enumerate().rev() {
+                let k = k as u32;
+                body = Term::Let(
+                    Name::from("pre$"),
+                    Mult::Many,
+                    Rc::new(shift(&ty, 0, k)),
+                    Rc::new(shift(&c, 0, k)),
+                    Rc::new(body),
+                );
+            }
+            body
         }
         Term::Lam(x, m, i, ty, b) => Term::Lam(x.clone(), *m, *i, ty.clone(), Rc::new(go(b))),
         Term::Let(x, m, ty, v, b) => {
@@ -150,6 +250,18 @@ pub fn insert(
     }
 }
 
+/// The head of an application and its arguments.
+fn spine(t: &Term) -> (&Term, Vec<(&Term, Icit)>) {
+    let mut args = Vec::new();
+    let mut h = t;
+    while let Term::App(f, a, i) = h {
+        args.push((a.as_ref(), *i));
+        h = f;
+    }
+    args.reverse();
+    (h, args)
+}
+
 fn obligation(
     ev: &Ev,
     solver: Option<&Solver>,
@@ -157,28 +269,30 @@ fn obligation(
     facts: &Facts,
     names: &std::collections::HashMap<u32, String>,
     ob: &Obligation,
-) -> Option<Diagnostic> {
+    subject: &Subject,
+) -> Option<(Verdict, Diagnostic)> {
     let holds = ev.apply(ob.pred.clone(), ob.val.clone(), Icit::Expl);
-    let shown = show(ev, facts, &holds);
     // Decided by evaluation.
     ev.fuel.set(100_000);
     match ev.whnf(holds.clone()) {
         Val::Con(c, _) if Some(c) == prog.builtins.true_ => return None,
         Val::Con(c, _) if Some(c) == prog.builtins.false_ && ob.conds.is_empty() => {
-            return Some(
-                Diagnostic::error(format!("the refinement `{shown}` does not hold"))
+            return Some((
+                Verdict::Refuted,
+                Diagnostic::error(subject.says(Says::DoesNotHold))
                     .with_code("E0501")
                     .with_note("it evaluates to `False`"),
-            );
+            ));
         }
         _ => {}
     }
     let Some(solver) = solver else {
-        return Some(
-            Diagnostic::error(format!("cannot verify the refinement `{shown}`"))
+        return Some((
+            Verdict::Unproved,
+            Diagnostic::error(subject.says(Says::CannotVerify))
                 .with_code("E0501")
                 .with_note("it needs Z3, which was not found (set `CIRKA_Z3`)"),
-        );
+        ));
     };
     let mut tr = Tr::new(ev, &facts.sorts, names);
     // A call of a function with a refined result stands for itself: its
@@ -246,23 +360,29 @@ fn obligation(
                     Some(format!("{name} = {v}"))
                 })
                 .collect();
-            let mut d = Diagnostic::error(format!("cannot prove the refinement `{shown}`"))
-                .with_code("E0501");
+            let mut d = Diagnostic::error(subject.says(Says::CannotProve)).with_code("E0501");
             if !vs.is_empty() {
                 d = d.with_note(format!("counterexample: {}", vs.join(", ")));
             }
-            Some(d.with_help(
-                "check the value, add a condition (`if`), or refine the type of what it is computed from",
-            ))
+            let help = match subject.callee {
+                None => {
+                    "check the value, add a condition (`if`), or refine the type of what it is computed from"
+                }
+                Some(_) => {
+                    "check the arguments, add a condition (`if`), or require it of the caller (`requires`)"
+                }
+            };
+            Some((Verdict::Unproved, d.with_help(help)))
         }
-        Ok(Outcome::Unknown(why)) | Err(why) => Some(
-            Diagnostic::warning(format!("the refinement `{shown}` was not decided"))
+        Ok(Outcome::Unknown(why)) | Err(why) => Some((
+            Verdict::Undecided,
+            Diagnostic::warning(subject.says(Says::NotDecided))
                 .with_code("W0503")
                 .with_note(why)
                 .with_help(
                     "simplify the refinement, or raise the solver's limit (`CIRKA_VERIFY_RLIMIT`)",
                 ),
-        ),
+        )),
     }
 }
 
