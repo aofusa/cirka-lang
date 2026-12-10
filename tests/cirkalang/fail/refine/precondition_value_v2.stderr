@@ -1,0 +1,22 @@
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/precondition_value_v2.cirka:20:14
+   |
+20 |     putStrLn clamp;
+   |              ^^^^^
+   = note: expected `String`
+   = note:    found `(lo : Int) -> (hi : Int) -> {requires lo <= hi} -> Int -> Int`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/precondition_value_v2.cirka:21:22
+   |
+21 |     printInt (onBool (safeDiv 10));
+   |                      ^^^^^^^^^^^^
+   = note: expected `Bool -> Int`
+   = note:    found `(d : Int) -> {requires d /= 0} -> Int`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/precondition_value_v2.cirka:22:21
+   |
+22 |     printInt (onInt (safeDiv 10))
+   |                     ^^^^^^^^^^^^
+   = note: expected `Int -> Int`
+   = note:    found `(d : Int) -> {requires d /= 0} -> Int`
+   = help: a function with a precondition (`requires`) is a value only once the parameters that the precondition names are given: take them with a lambda, as `\x => f a x` (12-cirkalang.md §9.1)

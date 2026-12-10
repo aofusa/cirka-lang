@@ -400,6 +400,26 @@ impl<'a> Ev<'a> {
         Some((self.prog.builtins.true_?, self.prog.builtins.false_?))
     }
 
+    /// The predicate `p` of a precondition: the type `{u : () | p}`
+    /// (`subsetOf () p`, not reduced) of an erased implicit parameter,
+    /// which `requires` declares in the v2 syntax (12-cirkalang.md §9.1).
+    pub fn precondition(&self, m: Mult, i: Icit, dom: &Val) -> Option<Val> {
+        if m != Mult::Zero || i != Icit::Impl {
+            return None;
+        }
+        let b = &self.prog.builtins;
+        let (sub, unit) = (b.subset_of?, b.unit?);
+        let Val::Neutral(Head::Global(g), spine) = self.force(dom.clone()) else {
+            return None;
+        };
+        let [Elim::App(a, _), Elim::App(p, _)] = spine.as_slice() else {
+            return None;
+        };
+        let is_unit =
+            matches!(self.whnf(a.clone()), Val::Data(d, ref ps) if d == unit && ps.is_empty());
+        (g == sub && is_unit).then(|| p.clone())
+    }
+
     // ---- quoting ----
 
     /// Reads back a value as a term at level `lvl` (no unfolding).
@@ -497,13 +517,22 @@ impl<'a> Ev<'a> {
                 Rc::new(self.quote_with(lvl, a, unfold)),
                 Rc::new(self.quote_with(lvl + 1, &self.inst(c, Val::var(lvl)), unfold)),
             ),
-            Val::Pi(x, m, i, a, c) => Term::Pi(
-                x.clone(),
-                *m,
-                *i,
-                Rc::new(self.quote_with(lvl, a, unfold)),
-                Rc::new(self.quote_with(lvl + 1, &self.inst(c, Val::var(lvl)), unfold)),
-            ),
+            Val::Pi(x, m, i, a, c) => {
+                // A precondition is read back as written: `subsetOf () p`
+                // would reduce to `()` (a mismatch shows it unfolded).
+                let dom = if self.precondition(*m, *i, a).is_some() {
+                    Unfold::No
+                } else {
+                    unfold
+                };
+                Term::Pi(
+                    x.clone(),
+                    *m,
+                    *i,
+                    Rc::new(self.quote_with(lvl, a, dom)),
+                    Rc::new(self.quote_with(lvl + 1, &self.inst(c, Val::var(lvl)), unfold)),
+                )
+            }
             Val::Type => Term::Type,
             Val::LType => Term::LType,
             Val::Lit(l) => Term::Lit(l.clone()),

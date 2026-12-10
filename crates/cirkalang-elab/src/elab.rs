@@ -616,18 +616,7 @@ impl<'r> Elab<'r> {
     }
 
     fn has_metas(&self, cx: &Cxt, v: &Val) -> bool {
-        fn go(t: &Term) -> bool {
-            match t {
-                Term::Meta(_) | Term::InsertedMeta(..) => true,
-                Term::Pi(_, _, _, a, b) | Term::Lam(_, _, _, a, b) | Term::App(a, b, _) => {
-                    go(a) || go(b)
-                }
-                Term::Let(_, _, a, v, b) => go(a) || go(v) || go(b),
-                Term::Case(_) => true,
-                _ => false,
-            }
-        }
-        go(&self.quote(cx, v))
+        mentions_metas(&self.quote(cx, v))
     }
 
     /// A type argument `t` of sort `sort` (`Type` or `… -> Type`) must be
@@ -1303,16 +1292,15 @@ impl<'r> Elab<'r> {
                     .with_note(format!("   found `{fs}`"));
                 // A function with a precondition, as a value without the
                 // parameters it names (FEAT-0305).
-                let precondition =
-                    self.has_precondition(cx, expected) || self.has_precondition(cx, actual);
+                let precondition = self.differs_in_precondition(cx, expected, actual);
                 // Types computed by functions (a protocol and its dual,
-                // spec-v0.0.7.md §3.3) are also shown computed (not the type
-                // of a precondition, which is only `()`).
+                // spec-v0.0.7.md §3.3) are also shown computed (a
+                // precondition as written).
                 let (eu, fu) = (
                     self.show_unfolded(cx, expected),
                     self.show_unfolded(cx, actual),
                 );
-                if (eu != es || fu != fs) && eu != fu && !precondition {
+                if (eu != es || fu != fs) && eu != fu {
                     d = d
                         .with_note(format!("expected (unfolded) `{eu}`"))
                         .with_note(format!("   found (unfolded) `{fu}`"));
@@ -5718,32 +5706,53 @@ impl Elab<'_> {
     /// `requires` declares in the v2 syntax (12-cirkalang.md §9.1).
     fn precondition(&self, dom: &Val) -> Option<Val> {
         let b = &self.prog.builtins;
-        let (sub, unit) = (b.subset_of?, b.unit?);
         b.refine?;
         b.mk_unit?;
-        let Val::Neutral(Head::Global(g), spine) = self.ev().force(dom.clone()) else {
-            return None;
-        };
-        let [Elim::App(a, _), Elim::App(p, _)] = spine.as_slice() else {
-            return None;
-        };
-        let is_unit = matches!(self.whnf(a), Val::Data(d, ref ps) if d == unit && ps.is_empty());
-        (g == sub && is_unit).then(|| p.clone())
+        self.ev().precondition(Mult::Zero, Icit::Impl, dom)
     }
 
-    /// Whether the function type `ty` has a precondition among its
-    /// parameters ([`Elab::precondition`]).
-    fn has_precondition(&self, cx: &Cxt, ty: &Val) -> bool {
-        let mut ty = ty.clone();
-        let mut lvl = cx.lvl();
-        while let Val::Pi(_, m, i, dom, c) = self.whnf(&ty) {
-            if m == Mult::Zero && i == Icit::Impl && self.precondition(&dom).is_some() {
-                return true;
-            }
-            ty = self.ev().inst(&c, Val::var(lvl));
-            lvl += 1;
+    /// Whether two function types differ first in a precondition
+    /// ([`Elab::precondition`]): their parameters, in order, are the same
+    /// (or not known yet) up to one that is a precondition on one side
+    /// only, or two different preconditions. Then the function is used as
+    /// a value without the parameters that its precondition names, and
+    /// the help is the lambda that gives them (FEAT-0305).
+    fn differs_in_precondition(&self, cx: &Cxt, expected: &Val, actual: &Val) -> bool {
+        let ev = self.ev();
+        // Two types that may be the same: equal, or not known yet.
+        let same = |lvl: u32, a: &Val, b: &Val| {
+            let (a, b) = (ev.normalize(lvl, a), ev.normalize(lvl, b));
+            mentions_metas(&a) || mentions_metas(&b) || term_eq(&a, &b)
+        };
+        let pre = |v: &Val| match v {
+            Val::Pi(_, Mult::Zero, Icit::Impl, dom, _) => self.precondition(dom),
+            _ => None,
+        };
+        let (mut e, mut a) = (self.whnf(expected), self.whnf(actual));
+        if !matches!((&e, &a), (Val::Pi(..), Val::Pi(..))) {
+            return false;
         }
-        false
+        let mut lvl = cx.lvl();
+        loop {
+            match (pre(&e), pre(&a)) {
+                (Some(p), Some(q)) if !same(lvl, &p, &q) => return true,
+                (Some(_), None) | (None, Some(_)) => return true,
+                _ => {}
+            }
+            match (&e, &a) {
+                (Val::Pi(_, m1, i1, d1, c1), Val::Pi(_, m2, i2, d2, c2))
+                    if m1 == m2 && i1 == i2 && same(lvl, d1, d2) =>
+                {
+                    let x = Val::var(lvl);
+                    (e, a) = (
+                        self.whnf(&ev.inst(c1, x.clone())),
+                        self.whnf(&ev.inst(c2, x)),
+                    );
+                    lvl += 1;
+                }
+                _ => return false,
+            }
+        }
     }
 
     /// The proof of the precondition `p` of the function `t` applies,
@@ -5906,6 +5915,19 @@ impl Elab<'_> {
                 span: sp(m),
             },
         );
+    }
+}
+
+/// Whether `t` may mention a meta (a match is taken to).
+fn mentions_metas(t: &Term) -> bool {
+    match t {
+        Term::Meta(_) | Term::InsertedMeta(..) => true,
+        Term::Pi(_, _, _, a, b) | Term::Lam(_, _, _, a, b) | Term::App(a, b, _) => {
+            mentions_metas(a) || mentions_metas(b)
+        }
+        Term::Let(_, _, a, v, b) => mentions_metas(a) || mentions_metas(v) || mentions_metas(b),
+        Term::Case(_) => true,
+        _ => false,
     }
 }
 
