@@ -367,14 +367,16 @@ get t = case t of
     );
 }
 
-/// A loader whose `Prelude` is a library, in [`LIBRARY_SYNTAX`].
+/// A loader whose `Prelude` and `Std.*` modules are libraries, in
+/// [`LIBRARY_SYNTAX`].
 struct LibLoader(MemLoader);
 
 impl Loader for LibLoader {
     fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<Source> {
         let src = self.0.load(sm, path)?;
+        let library = path == ["Prelude"] || path.first().is_some_and(|m| m == "Std");
         Some(Source {
-            syntax: (path == ["Prelude"]).then_some(LIBRARY_SYNTAX),
+            syntax: library.then_some(LIBRARY_SYNTAX),
             ..src
         })
     }
@@ -425,6 +427,187 @@ fn parses_each_module_in_its_syntax() {
     );
 }
 
+/// The errors of resolving `files` (with `Main`) in the v2 syntax, with
+/// the [`PRELUDE`] as a library in the legacy syntax.
+fn v2_errors(files: &[(&str, &str)]) -> Vec<Diagnostic> {
+    let mut all = vec![("Prelude", PRELUDE)];
+    all.extend_from_slice(files);
+    run_v2(&all, true).err().unwrap_or_default()
+}
+
+/// The labels of `d`: whether each is primary, and its message.
+fn labels(d: &Diagnostic) -> Vec<(bool, &str)> {
+    d.labels
+        .iter()
+        .map(|l| (l.primary, l.message.as_str()))
+        .collect()
+}
+
+#[test]
+fn v2_reports_undeclared_type_variables() {
+    // FEAT-0305: in the v2 syntax a lower-case name that a type does not
+    // declare is not an implicit argument but E1101, once per name and
+    // declaration (the later uses are labels), with how to declare it.
+    let errs = v2_errors(&[(
+        "Main",
+        "fn double(n : int) -> int { n + n }\nfn first(xs : List a) -> a { first xs }\n",
+    )]);
+    let codes: Vec<_> = errs.iter().map(|e| e.code.as_deref()).collect();
+    assert_eq!(codes, [Some("E1101"), Some("E1101")], "{errs:?}");
+    assert_eq!(errs[0].message, "`int` is not defined");
+    assert_eq!(
+        labels(&errs[0]),
+        [(true, "not in scope"), (false, "also used here")]
+    );
+    assert_eq!(
+        errs[0].help,
+        [
+            "did you mean `Int`?",
+            "if `int` is a type variable, declare it: `fn double[implicit int : Type](…)`"
+        ]
+    );
+    assert_eq!(errs[1].message, "`a` is not defined");
+    assert_eq!(
+        labels(&errs[1]),
+        [(true, "not in scope"), (false, "also used here")]
+    );
+    // No suggestion for a name of one letter.
+    assert_eq!(
+        errs[1].help,
+        ["if `a` is a type variable, declare it: `fn first[implicit a : Type](…)`"]
+    );
+    // Bodies are as before: a name that is not defined is E1101 there,
+    // once per use and without help.
+    let errs = v2_errors(&[("Main", "fn f(x : Int) -> Int { y + y }\n")]);
+    assert_eq!(errs.len(), 2, "{errs:?}");
+    assert!(
+        errs.iter()
+            .all(|e| e.help.is_empty() && e.labels.len() == 1)
+    );
+}
+
+#[test]
+fn v2_shows_where_to_declare_a_type_variable() {
+    let errs = v2_errors(&[(
+        "Main",
+        "prim idP : t -> t;\n\
+         data Proxy -> k -> Type { MkProxy : Proxy e; }\n\
+         trait Sized(f : Type -> Type) { fn size(f e) -> Int; }\n\
+         fn (+++)(x : a, y : a) -> a { x }\n",
+    )]);
+    let help: Vec<(&str, String)> = errs
+        .iter()
+        .map(|e| (e.message.as_str(), e.help.join("; ")))
+        .collect();
+    let help: Vec<(&str, &str)> = help.iter().map(|(m, h)| (*m, h.as_str())).collect();
+    assert_eq!(
+        help,
+        [
+            (
+                "`t` is not defined",
+                "if `t` is a type variable, declare it in front of the type: `[implicit t : Type] -> …`"
+            ),
+            (
+                "`k` is not defined",
+                "if `k` is a type variable, declare it in front of the type: `[implicit k : Type] -> …`"
+            ),
+            (
+                "`e` is not defined",
+                "if `e` is a type variable, declare it in front of the type: `[implicit e : Type] -> …`"
+            ),
+            (
+                "`e` is not defined",
+                "if `e` is a type variable, declare it: `fn size[implicit e : Type](…)`"
+            ),
+            (
+                "`a` is not defined",
+                "if `a` is a type variable, declare it: `fn (+++)[implicit a : Type](…)`"
+            ),
+        ],
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn v2_suggests_a_type_that_differs_in_case() {
+    let errs = v2_errors(&[
+        (
+            "A",
+            "module A;\ndata Shape { Sq; }\nprivate data Hidden { H; }\n",
+        ),
+        (
+            "Main",
+            "import A (Shape);\nimport A;\ndata Color { Red; }\ndata Foo { F; }\ndata FOO { G; }\n\
+             fn f(c : color, s : shape, x : foo, h : hidden) -> Int { 1 }\n",
+        ),
+    ]);
+    let help: Vec<Vec<String>> = errs.iter().map(|e| e.help.clone()).collect();
+    let decl = |x: &str| {
+        format!("if `{x}` is a type variable, declare it: `fn f[implicit {x} : Type](…)`")
+    };
+    assert_eq!(
+        help,
+        [
+            vec!["did you mean `Color`?".to_string(), decl("color")],
+            vec!["did you mean `Shape`?".to_string(), decl("shape")],
+            // Two types differ from `foo` in case only, and `Hidden` is
+            // private: no suggestion.
+            vec![decl("foo")],
+            vec![decl("hidden")],
+        ],
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn v2_declared_type_variables_resolve() {
+    let main = "fn first[implicit a : Type](xs : List a) -> a { first xs }\n\
+                data V -> Type { C : [implicit t : Type] -> t -> V; }\n";
+    let p =
+        run_v2(&[("Prelude", PRELUDE), ("Main", main)], true).unwrap_or_else(|e| panic!("{e:?}"));
+    let out = print::print_module(&p, "Main");
+    assert!(
+        out.contains("(def Main.first : (-> {a : Type} (-> (xs : (Prelude.List 'a)) 'a))"),
+        "{out}"
+    );
+    assert!(
+        out.contains("(Main.C : (-> {t : Type} (-> 't Main.V)))"),
+        "{out}"
+    );
+}
+
+#[test]
+fn v2_programs_keep_the_implicit_arguments_of_legacy_modules() {
+    // The libraries are in the legacy syntax, where the names are bound.
+    let prelude = format!("{PRELUDE}idL : a -> a\nidL x = x\n");
+    let files = [
+        ("Prelude", prelude.as_str()),
+        ("Main", "fn main() -> Int { idL 1 }\n"),
+    ];
+    let p = run_v2(&files, true).unwrap_or_else(|e| panic!("{e:?}"));
+    let out = print::print_module(&p, "Prelude");
+    assert!(
+        out.contains("(def Prelude.idL : (-> {0 a : _} (-> 'a 'a))"),
+        "{out}"
+    );
+}
+
+#[test]
+fn v2_private_names_in_types_are_private() {
+    // A private name of an import is E1106 in a type too, not E1101 (the
+    // legacy syntax bound it as an implicit argument).
+    let errs = v2_errors(&[("Main", "fn f(x : secret) -> Int { 1 }\n")]);
+    let found: Vec<_> = errs
+        .iter()
+        .map(|e| (e.code.as_deref(), e.message.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [(Some("E1106"), "`Prelude.secret` is private")],
+        "{errs:?}"
+    );
+}
+
 #[test]
 fn fs_loader_reads_libraries_in_their_syntax() {
     let dir = std::env::temp_dir().join(format!("cirka-fs-loader-{}", std::process::id()));
@@ -471,4 +654,44 @@ fn fs_loader_reads_libraries_in_their_syntax() {
         Some(("f : Int\nf = 1\n".to_string(), Some(LIBRARY_SYNTAX)))
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `Std.Effect` with the names that the expansion of `effect` uses.
+const STD_EFFECT: &str = "module Std.Effect\ndata Eff es a = MkEff a\ndata Has e es = MkHas\nperform : Int\nperform = 1\n";
+
+#[test]
+fn effect_operations_declare_their_variables() {
+    // FEAT-0305: the operations of an effect declare its parameters and
+    // the row as the legacy syntax bound them (in the order of their first
+    // use), so they resolve the same in both syntaxes.
+    let prelude = format!("{PRELUDE}prim IO : Type -> Type\n");
+    let (p, _) = run(
+        &[
+            ("Prelude", &prelude),
+            ("Std.Effect", STD_EFFECT),
+            (
+                "Main",
+                "effect State (s : Type) where\n  get : s\n  put : s -> ()\n",
+            ),
+        ],
+        "Main",
+    )
+    .unwrap();
+    let legacy = print::print_module(&p, "Main");
+    assert!(
+        legacy.contains(
+            "(def Main.get : (-> {0 s : _} (-> {0 es : _} (-> {w _ : (Std.Effect.Has (Main.State 's) 'es)} (Std.Effect.Eff 'es 's))))"
+        ),
+        "{legacy}"
+    );
+    let files = [
+        ("Prelude", prelude.as_str()),
+        ("Std.Effect", STD_EFFECT),
+        (
+            "Main",
+            "effect State(s : Type) {\n  fn get() -> s;\n  fn put(s) -> ();\n}\n",
+        ),
+    ];
+    let p = run_v2(&files, true).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(print::print_module(&p, "Main"), legacy);
 }

@@ -1,0 +1,32 @@
+-- syntax: v2
+-- In the v2 syntax every type variable is declared (FEAT-0305): a
+-- lower-case name that a type uses without declaring it is E1101, once per
+-- name and declaration (the later uses are labels), with where to declare
+-- it: in the brackets of a function, of a method or of an extern function,
+-- or in front of the type of a constructor. In a refinement too, where the
+-- legacy syntax makes it an implicit argument that cannot be inferred
+-- (fail/type/refine_unbound.cirka).
+module Main;
+
+import Foreign;
+
+data Vect(a : Type) -> (erased n : Nat) -> Type {
+  VNil : Vect a Z;
+  VCons : a -> Vect a m -> Vect a (S m);
+}
+
+trait Sized(f : Type -> Type) {
+  fn size(f e) -> Int;
+}
+
+fn first(p : (a, b)) -> a {
+  match p { (x, _) => x; }
+}
+
+fn succPos(n : refined(k : Int | k < 1000)) -> refined(r : Int | r > m) { n + 1 }
+
+extern "C" {
+  fn release(Ptr b) -> IO ();
+}
+
+fn main() -> IO () { printInt (first (1, 2)) }

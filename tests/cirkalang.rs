@@ -423,15 +423,28 @@ fn cirkalang_run() {
     });
 }
 
-/// Ill-typed programs under tests/cirkalang/fail/{type,own,test,total,proof,refine,thread,net,vulkan,linalg,cap,effect}/ report
-/// the diagnostics in `.stderr` (`test/` is checked with its tests kept, as
-/// by `cirka check`). `-- syntax: v2` compiles a program in the v2 syntax.
+/// Ill-typed programs under tests/cirkalang/fail/{type,own,test,total,proof,refine,thread,net,vulkan,linalg,cap,effect,session,resolve-v2}/
+/// report the diagnostics in `.stderr` (`test/` is checked with its tests
+/// kept, as by `cirka check`). `-- syntax: v2` compiles a program in the v2
+/// syntax (`resolve-v2/` has the name errors of the v2 syntax, FEAT-0305).
 #[test]
 fn cirkalang_type_errors() {
     let mut cases = Vec::new();
     for d in [
-        "type", "own", "test", "total", "proof", "refine", "thread", "net", "vulkan", "linalg",
-        "cap", "effect", "session",
+        "type",
+        "own",
+        "test",
+        "total",
+        "proof",
+        "refine",
+        "thread",
+        "net",
+        "vulkan",
+        "linalg",
+        "cap",
+        "effect",
+        "session",
+        "resolve-v2",
     ] {
         cases.extend(discover(
             &repo_root().join("tests/cirkalang/fail").join(d),

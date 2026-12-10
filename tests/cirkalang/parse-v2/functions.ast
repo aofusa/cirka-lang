@@ -10,7 +10,7 @@
 (def elem (x xs) (case xs (Nil => False) ((ops y :: ys) => (ops x == y || (elem x ys)))))
 (sig (++) (-> (xs : (List Int)) (-> (ys : (List Int)) (List Int))))
 (def ++ (xs ys) (append xs ys))
-(sig (map) (-> (-> a b) (-> (List a) (List b))))
+(sig (map) (-> {a : Type} (-> {b : Type} (-> (-> a b) (-> (List a) (List b))))))
 (sig (safeDiv) (-> (n : Int) (-> (d : (subset d Int (ops d /= 0))) Int)))
 (def safeDiv (n d) (ops n / d))
 (sig (pos) (-> (n : Int) (subset r Int (ops r > n))))

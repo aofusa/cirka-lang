@@ -1,0 +1,74 @@
+-- syntax: v2
+-- In the v2 syntax every type variable is declared (FEAT-0305,
+-- 12-cirkalang.md §9.1): in the brackets of a function, of a method of a
+-- trait and of an `impl`, and in front of the type of a constructor or of
+-- a function argument (a rank-2 type). The code generated for `deriving`
+-- and `effect` declares its own variables.
+module Main;
+
+import Std.Effect;
+
+data Box(a) deriving (Eq, Show) { MkBox a; }
+
+data Vect(a : Type) -> (erased n : Nat) -> Type {
+  VNil : Vect a Z;
+  VCons : [implicit m : Nat] -> a -> Vect a m -> Vect a (S m);
+}
+
+trait Sized(f : Type -> Type) {
+  fn size[implicit e : Type](f e) -> Int;
+}
+
+impl Sized List {
+  fn size(xs) { length xs }
+}
+
+impl[implicit a : Type, Show a] Show (Vect a n) {
+  fn show(v) {
+    match v {
+      VNil => "[]";
+      VCons x _ => show x ++ "::";
+    }
+  }
+}
+
+fn vlength[implicit a : Type, erased n : Nat](v : Vect a n) -> Int {
+  match v {
+    VNil => 0;
+    VCons _ rest => 1 + vlength rest;
+  }
+}
+
+fn describe[implicit a : Type, erased n : Nat, Show a](v : Vect a n) -> String { show v }
+
+fn both(f : [implicit c : Type] -> c -> c, x : Int, s : String) -> (Int, String) { (f x, f s) }
+
+effect Store(s : Type) {
+  fn load() -> s;
+  fn save(s) -> ();
+}
+
+fn bump[implicit es : List Type, Has (Store Int) es](k : Int) -> Eff es Int {
+  do {
+    n <- load;
+    save (n + k);
+    load
+  }
+}
+
+fn storing[implicit es : List Type, implicit a : Type, Has (State Int) es](m : Eff (Store Int :: es) a) -> Eff es a {
+  handleWith (\cx => MkStore (runIn cx get) (\x => runIn cx (put x))) m
+}
+
+fn main() -> IO () {
+  do {
+    putStrLn (show (MkBox 1));
+    print (MkBox 2 == MkBox 2);
+    printInt (size [1, 2, 3]);
+    printInt (vlength (VCons 1 (VCons 2 VNil)));
+    putStrLn (describe (VCons 7 VNil));
+    print (both (\x => x) 7 "seven");
+    r <- runEff (runState 10 (storing (bump 5)));
+    print r
+  }
+}

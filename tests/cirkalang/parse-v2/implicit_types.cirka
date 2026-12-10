@@ -2,7 +2,7 @@
 -- function. A list is never the domain of `->`.
 module Main;
 
-fn apply(show : [Show a] -> a -> String, x : Int) -> String { show x }
+fn apply[implicit a : Type](show : [Show a] -> a -> String, x : a) -> String { show x }
 
 fn same(eq : [implicit b : Type, Eq b] -> b -> b -> Bool) -> Bool { eq 1 2 }
 

@@ -1,0 +1,38 @@
+error[E1101]: `m` is not defined
+  --> tests/cirkalang/fail/resolve-v2/undeclared_vars.cirka:15:23
+   |
+15 |   VCons : a -> Vect a m -> Vect a (S m);
+   |                       ^ not in scope
+   |                                      - also used here
+   = help: if `m` is a type variable, declare it in front of the type: `[implicit m : Type] -> …`
+error[E1101]: `e` is not defined
+  --> tests/cirkalang/fail/resolve-v2/undeclared_vars.cirka:19:13
+   |
+19 |   fn size(f e) -> Int;
+   |             ^ not in scope
+   = help: if `e` is a type variable, declare it: `fn size[implicit e : Type](…)`
+error[E1101]: `a` is not defined
+  --> tests/cirkalang/fail/resolve-v2/undeclared_vars.cirka:22:15
+   |
+22 | fn first(p : (a, b)) -> a {
+   |               ^ not in scope
+   |                         - also used here
+   = help: if `a` is a type variable, declare it: `fn first[implicit a : Type](…)`
+error[E1101]: `b` is not defined
+  --> tests/cirkalang/fail/resolve-v2/undeclared_vars.cirka:22:18
+   |
+22 | fn first(p : (a, b)) -> a {
+   |                  ^ not in scope
+   = help: if `b` is a type variable, declare it: `fn first[implicit b : Type](…)`
+error[E1101]: `m` is not defined
+  --> tests/cirkalang/fail/resolve-v2/undeclared_vars.cirka:26:70
+   |
+26 | fn succPos(n : refined(k : Int | k < 1000)) -> refined(r : Int | r > m) { n + 1 }
+   |                                                                      ^ not in scope
+   = help: if `m` is a type variable, declare it: `fn succPos[implicit m : Type](…)`
+error[E1101]: `b` is not defined
+  --> tests/cirkalang/fail/resolve-v2/undeclared_vars.cirka:29:18
+   |
+29 |   fn release(Ptr b) -> IO ();
+   |                  ^ not in scope
+   = help: if `b` is a type variable, declare it: `fn release[implicit b : Type](…)`

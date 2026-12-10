@@ -28,7 +28,7 @@ fn area(s : Shape) -> Int {
   }
 }
 
-fn first(p : Pair a b) -> a {
+fn first[implicit a : Type, implicit b : Type](p : Pair a b) -> a {
   match p { MkPair x _ => x; }
 }
 

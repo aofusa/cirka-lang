@@ -12,7 +12,7 @@ fn area(s : Shape) -> Int {
   }
 }
 
-fn first(p : Duo a b) -> a {
+fn first[implicit a : Type, implicit b : Type](p : Duo a b) -> a {
   match p { MkDuo x _ => x; }
 }
 

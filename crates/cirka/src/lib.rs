@@ -468,7 +468,7 @@ data Pair(a : Type, b : Type) -> Type { MkPair a b; }
 
 data LPair(a : LType, b : LType) -> LType { MkLPair a b; }
 
-fn first(p : Pair a b) -> a {
+fn first[implicit a : Type, implicit b : Type](p : Pair a b) -> a {
   match p { MkPair x _ => x; }
 }
 
@@ -531,5 +531,78 @@ fn main() -> IO () { putStrLn (showInt (first (MkPair 1 "one"))) }
             "{e}"
         );
         assert!(!e.contains("internal"), "{e}");
+    }
+
+    /// In the v2 syntax a lower-case name that a type does not declare is
+    /// an error that shows how to declare it, not an implicit argument
+    /// (FEAT-0305): `nat` written for `Nat`.
+    #[test]
+    fn reports_undeclared_type_variables_in_the_v2_syntax() {
+        let src = "fn addTwo(n : nat) -> nat { S (S n) }\n\
+                   fn main() -> IO () { printInt (natToInt (addTwo Z)) }\n";
+        let e = compile_source("v2-nat", src, &["--syntax=v2"]).unwrap_err();
+        assert!(e.contains("error[E1101]: `nat` is not defined"), "{e}");
+        assert!(e.contains("did you mean `Nat`?"), "{e}");
+        assert!(e.contains("`fn addTwo[implicit nat : Type](…)`"), "{e}");
+        assert_eq!(e.matches("error").count(), 1, "{e}");
+        let fixed = src.replace("(n : nat) -> nat", "(n : Nat) -> Nat");
+        assert_eq!(
+            compile_source("v2-nat-fixed", &fixed, &["--syntax=v2"]),
+            Ok(())
+        );
+        // The legacy syntax makes it an implicit argument, as before: the
+        // error is the type's.
+        let legacy = "module Main\naddTwo : nat -> nat\naddTwo n = S (S n)\n\
+                      main : IO ()\nmain = printInt (natToInt (addTwo Z))\n";
+        let e = compile_source("legacy-nat", legacy, &[]).unwrap_err();
+        assert!(!e.contains("E1101"), "{e}");
+    }
+
+    /// The code that `deriving` and `effect` generate declares its own
+    /// variables, so it compiles in the v2 syntax too (FEAT-0305).
+    #[test]
+    fn compiles_generated_code_in_the_v2_syntax() {
+        let src = r#"import Std.Effect;
+
+data Box(a) deriving (Eq, Show) { MkBox a; }
+
+effect Store(s : Type) {
+  fn load() -> s;
+  fn save(s) -> ();
+}
+
+fn bump[implicit es : List Type, Has (Store Int) es](k : Int) -> Eff es Int {
+  do { n <- load; save (n + k); load }
+}
+
+fn main() -> IO () {
+  do {
+    putStrLn (show (MkBox 1));
+    print (MkBox 2 == MkBox 2)
+  }
+}
+"#;
+        assert_eq!(
+            compile_source("v2-generated", src, &["--syntax=v2"]),
+            Ok(())
+        );
+        // A variable that an operation uses and the effect does not
+        // declare: reported once, at the field of the handlers that has
+        // the same type.
+        let poly = "effect E { fn op(a) -> a; }\nfn main() -> IO () { pure () }\n";
+        let e = compile_source("v2-effect-poly", poly, &["--syntax=v2"]).unwrap_err();
+        assert_eq!(
+            e.matches("error[E1101]: `a` is not defined").count(),
+            2,
+            "{e}"
+        );
+        assert_eq!(e.matches("error").count(), 2, "{e}");
+        // The type of a constant of an extern block has no type variables:
+        // no help to declare one.
+        let ext = "extern \"C\" {\n  const LIMIT : int = 3;\n}\nfn main() -> IO () { pure () }\n";
+        let e = compile_source("v2-extern-const", ext, &["--syntax=v2"]).unwrap_err();
+        assert!(e.contains("error[E1101]: `int` is not defined"), "{e}");
+        assert!(e.contains("did you mean `Int`?"), "{e}");
+        assert!(!e.contains("type variable"), "{e}");
     }
 }

@@ -1,5 +1,5 @@
 (module Main)
-(sig (apply) (-> (show : (-> (Show a) (-> a String))) (-> (x : Int) String)))
+(sig (apply) (-> {a : Type} (-> (show : (-> (Show a) (-> a String))) (-> (x : a) String))))
 (def apply (show x) (show x))
 (sig (same) (-> (eq : (-> {b : Type} (-> (Eq b) (-> b (-> b Bool))))) Bool))
 (def same (eq) (eq 1 2))

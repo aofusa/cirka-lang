@@ -3,12 +3,14 @@
 //!
 //! The result ([`rast::Program`]) has every name resolved to a local or a
 //! global, operator sequences associated by fixity, sections and
-//! `let f x = e` desugared, and auto-bound implicit arguments of
-//! signatures made explicit.
+//! `let f x = e` desugared, and the auto-bound implicit arguments of the
+//! signatures of legacy modules made explicit. In a module in the v2
+//! syntax, a lower-case name that a type uses without declaring it is an
+//! error ([`Syntax::binds_free_names`], FEAT-0305).
 
 pub mod rast;
 
-use cirka_diagnostics::{Diagnostic, FileId, SourceMap, Span};
+use cirka_diagnostics::{Diagnostic, FileId, Label, SourceMap, Span};
 pub use cirkalang_syntax::Syntax;
 use cirkalang_syntax::ast;
 use cirkalang_syntax::testing::CAPABILITIES;
@@ -166,7 +168,16 @@ pub fn resolve_program(
         let mut probe = SourceMap::new();
         loader.load(&mut probe, &["Prelude".to_string()]).is_some()
     };
-    st.add_module(sm, loader, root_name.clone(), root, m, has_prelude, None);
+    st.add_module(
+        sm,
+        loader,
+        root_name.clone(),
+        root,
+        m,
+        opts.syntax,
+        has_prelude,
+        None,
+    );
     if st.errs.iter().any(|e| e.is_error()) {
         return Err(st.errs);
     }
@@ -252,6 +263,9 @@ pub fn resolve_main(
 struct Loaded {
     file: FileId,
     ast: ast::Module,
+    /// Whether the unbound lower-case names of its types are implicit
+    /// arguments (legacy) or errors (v2): [`Syntax::binds_free_names`].
+    binds_free_names: bool,
     /// Modules whose names are visible unqualified (including the implicit
     /// Prelude).
     imports: Vec<String>,
@@ -285,6 +299,7 @@ impl State {
         name: String,
         file: FileId,
         mut m: ast::Module,
+        syntax: Syntax,
         prelude: bool,
         expected: Option<Span>,
     ) {
@@ -413,7 +428,16 @@ impl State {
                     let syntax = src.syntax.unwrap_or(self.syntax);
                     let (sub, errs) = cirkalang_syntax::parse_with(syntax, src.file, &src.text);
                     self.errs.extend(errs);
-                    self.add_module(sm, loader, imp.clone(), src.file, sub, prelude, Some(*sp));
+                    self.add_module(
+                        sm,
+                        loader,
+                        imp.clone(),
+                        src.file,
+                        sub,
+                        syntax,
+                        prelude,
+                        Some(*sp),
+                    );
                 }
                 None => {
                     let mut d = Diagnostic::error(format!("module `{imp}` not found"))
@@ -435,6 +459,7 @@ impl State {
             Loaded {
                 file,
                 ast: m,
+                binds_free_names: syntax.binds_free_names(),
                 imports: unqualified,
                 aliases,
                 qualified,
@@ -465,6 +490,54 @@ const DEFAULT_FIXITY: Fixity = Fixity {
     prec: 9,
 };
 
+/// What becomes of the unbound lower-case names of the type being
+/// resolved (a signature, the head of an `impl`).
+enum Free {
+    /// Legacy modules: they are implicit arguments, collected in the order
+    /// of their first use (spec-v0.0.1.md §4.5).
+    Bind(Vec<(String, Span)>),
+    /// v2 modules (FEAT-0305): they are not declared, an error (E1101)
+    /// once per name of the declaration: the names reported so far, with
+    /// the index of their diagnostic, which later uses add a label to.
+    Report(Site, Vec<(String, usize)>),
+}
+
+/// Where a type of a v2 module is: the help for a name that it does not
+/// declare shows how to declare it there.
+#[derive(Clone)]
+enum Site {
+    /// The type of a function (a `fn`, the method of a trait, an extern
+    /// function): its brackets.
+    Fn(String),
+    /// A type of its own (a constructor, the sort of `data`, a `prim`):
+    /// a binder in front of it.
+    Type,
+    /// A type expanded from an extern block (a constant, an accessor of a
+    /// field), which has no type variables: no help.
+    Extern,
+}
+
+impl Site {
+    /// How to declare type variable `x` here.
+    fn help(&self, x: &str) -> Option<String> {
+        let how = match self {
+            Site::Fn(f) => {
+                let f = if f.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+                    f.clone()
+                } else {
+                    format!("({f})")
+                };
+                format!("declare it: `fn {f}[implicit {x} : Type](…)`")
+            }
+            Site::Type => {
+                format!("declare it in front of the type: `[implicit {x} : Type] -> …`")
+            }
+            Site::Extern => return None,
+        };
+        Some(format!("if `{x}` is a type variable, {how}"))
+    }
+}
+
 struct Resolver<'s> {
     st: &'s State,
     globals: Vec<GlobalInfo>,
@@ -474,8 +547,11 @@ struct Resolver<'s> {
     // Per-module state.
     cur: String,
     locals: Vec<String>,
-    /// Collect unbound lower-case names instead of reporting them.
-    auto_bind: Option<Vec<(String, Span)>>,
+    /// Whether the current module binds the unbound lower-case names of
+    /// its types ([`Syntax::binds_free_names`]).
+    binds_free: bool,
+    /// While a type is resolved: its unbound lower-case names.
+    free: Option<Free>,
     fresh: u32,
     /// Per trait: its methods (name, selector).
     traits: HashMap<GName, Vec<(String, GName)>>,
@@ -682,7 +758,8 @@ impl<'s> Resolver<'s> {
             errs: Vec::new(),
             cur: String::new(),
             locals: Vec::new(),
-            auto_bind: None,
+            binds_free: true,
+            free: None,
             fresh: 0,
             traits: HashMap::new(),
         }
@@ -1005,42 +1082,147 @@ impl<'s> Resolver<'s> {
         )
     }
 
+    /// The module imported without qualification that has `q` as a private
+    /// name, such as a `private` constructor (spec-v0.0.6.md §2).
+    fn private_owner(&self, q: &ast::QName) -> Option<String> {
+        if !q.module.is_empty() {
+            return None;
+        }
+        let loaded = &self.st.loaded[&self.cur];
+        loaded
+            .imports
+            .iter()
+            .chain(
+                loaded
+                    .only
+                    .iter()
+                    .filter(|(_, ns)| ns.iter().any(|(n, _)| *n == q.name))
+                    .map(|(m, _)| m),
+            )
+            .find(|m| {
+                self.tables
+                    .get(*m)
+                    .and_then(|t| t.own.get(&q.name))
+                    .is_some_and(|g| self.globals[g.0 as usize].private)
+            })
+            .cloned()
+    }
+
+    /// E1106 for a private name of an unqualified import: whether `q` is
+    /// one.
+    fn private_name(&mut self, q: &ast::QName, span: Span) -> bool {
+        let Some(m) = self.private_owner(q) else {
+            return false;
+        };
+        self.errs.push(
+            Diagnostic::error(format!("`{m}.{}` is private", q.name))
+                .with_code("E1106")
+                .with_label(span, format!("declared `private` in `{m}`")),
+        );
+        true
+    }
+
     fn unknown(&mut self, q: &ast::QName, span: Span) {
-        // A private name of a module imported without qualification, such
-        // as a `private` constructor (spec-v0.0.6.md §2).
-        if q.module.is_empty() {
-            let loaded = &self.st.loaded[&self.cur];
-            let owner = loaded
-                .imports
-                .iter()
-                .chain(
-                    loaded
-                        .only
-                        .iter()
-                        .filter(|(_, ns)| ns.iter().any(|(n, _)| *n == q.name))
-                        .map(|(m, _)| m),
-                )
-                .find(|m| {
-                    self.tables
-                        .get(*m)
-                        .and_then(|t| t.own.get(&q.name))
-                        .is_some_and(|g| self.globals[g.0 as usize].private)
-                })
-                .cloned();
-            if let Some(m) = owner {
-                self.errs.push(
-                    Diagnostic::error(format!("`{m}.{}` is private", q.name))
-                        .with_code("E1106")
-                        .with_label(span, format!("declared `private` in `{m}`")),
-                );
-                return;
-            }
+        if self.private_name(q, span) {
+            return;
         }
         self.errs.push(
             Diagnostic::error(format!("`{q}` is not defined"))
                 .with_code("E1101")
                 .with_label(span, "not in scope"),
         );
+    }
+
+    /// A lower-case name that a type of a v2 module uses without declaring
+    /// it (FEAT-0305): E1101 once per name and declaration, the later uses
+    /// as labels, with how to declare it.
+    fn undeclared(&mut self, q: &ast::QName, span: Span) {
+        if self.private_name(q, span) {
+            return;
+        }
+        let Some(Free::Report(site, seen)) = &self.free else {
+            return self.unknown(q, span);
+        };
+        if let Some(&(_, i)) = seen.iter().find(|(n, _)| *n == q.name) {
+            let d = &mut self.errs[i];
+            if !d.labels.iter().any(|l| l.span == span) {
+                d.labels.push(Label {
+                    span,
+                    message: "also used here".into(),
+                    primary: false,
+                });
+            }
+            return;
+        }
+        // A type expanded twice from the same source (the operations of an
+        // effect and the fields of its handlers, the accessors of a field
+        // of an extern struct): reported once.
+        if self
+            .errs
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E1101") && d.primary_span() == Some(span))
+        {
+            return;
+        }
+        let site_help = site.help(&q.name);
+        let mut d = Diagnostic::error(format!("`{}` is not defined", q.name))
+            .with_code("E1101")
+            .with_label(span, "not in scope");
+        if let Some(t) = self.similar_type(&q.name) {
+            d = d.with_help(format!("did you mean `{t}`?"));
+        }
+        if let Some(h) = site_help {
+            d = d.with_help(h);
+        }
+        let i = self.errs.len();
+        self.errs.push(d);
+        if let Some(Free::Report(_, seen)) = &mut self.free {
+            seen.push((q.name.clone(), i));
+        }
+    }
+
+    /// The type in scope whose name is `n` but for case (`Nat` for `nat`),
+    /// if there is one and only one and `n` has two characters or more.
+    fn similar_type(&self, n: &str) -> Option<String> {
+        if n.chars().count() < 2 {
+            return None;
+        }
+        let is_type = |g: GName| {
+            let info = &self.globals[g.0 as usize];
+            matches!(info.kind, GKind::Data | GKind::Prim)
+                && info.name.starts_with(|c: char| c.is_uppercase())
+                && info.name.eq_ignore_ascii_case(n)
+        };
+        let loaded = &self.st.loaded[&self.cur];
+        let mut found: Vec<GName> = Vec::new();
+        let mut add = |g: Option<GName>| {
+            if let Some(g) = g.filter(|g| is_type(*g))
+                && !found.contains(&g)
+            {
+                found.push(g);
+            }
+        };
+        for m in std::iter::once(&self.cur).chain(&loaded.imports) {
+            let Some(t) = self.tables.get(m) else {
+                continue;
+            };
+            for name in t.own.keys() {
+                if name.eq_ignore_ascii_case(n) {
+                    add(self.visible(m, name));
+                }
+            }
+        }
+        for (m, ns) in &loaded.only {
+            for (name, _) in ns {
+                if name.eq_ignore_ascii_case(n) {
+                    add(self.visible(m, name));
+                }
+            }
+        }
+        match found[..] {
+            [g] => Some(self.globals[g.0 as usize].name.clone()),
+            _ => None,
+        }
     }
 
     fn resolve_name(&mut self, q: &ast::QName, span: Span) -> ExprKind {
@@ -1054,13 +1236,16 @@ impl<'s> Resolver<'s> {
                 if self.errs.len() == before {
                     let lower = q.module.is_empty()
                         && q.name.starts_with(|c: char| c.is_lowercase() || c == '_');
-                    if lower && let Some(ab) = &mut self.auto_bind {
-                        if !ab.iter().any(|(n, _)| *n == q.name) {
-                            ab.push((q.name.clone(), span));
+                    match &mut self.free {
+                        Some(Free::Bind(bound)) if lower => {
+                            if !bound.iter().any(|(n, _)| *n == q.name) {
+                                bound.push((q.name.clone(), span));
+                            }
+                            return ExprKind::Local(q.name.clone());
                         }
-                        return ExprKind::Local(q.name.clone());
+                        Some(Free::Report(..)) if lower => self.undeclared(q, span),
+                        _ => self.unknown(q, span),
                     }
-                    self.unknown(q, span);
                 }
                 ExprKind::Wildcard
             }
@@ -1076,6 +1261,7 @@ impl<'s> Resolver<'s> {
 
     fn module(&mut self, name: &str) -> Module {
         self.cur = name.to_string();
+        self.binds_free = self.st.loaded[name].binds_free_names;
         // The names of import lists exist and are public.
         for (m, ns) in self.st.loaded[name].only.clone() {
             if !self.tables.contains_key(&m) {
@@ -1111,7 +1297,11 @@ impl<'s> Resolver<'s> {
                     totality,
                     trusted,
                 } => {
-                    let sig = self.signature(ty);
+                    let site = match (d.origin, names.first()) {
+                        (ast::Origin::Source, Some((n, _))) => Site::Fn(n.clone()),
+                        _ => Site::Extern,
+                    };
+                    let sig = self.signature(ty, site);
                     for (n, sp) in names {
                         let g = self.tables[name].own[n];
                         if def_index.contains_key(n) {
@@ -1165,13 +1355,13 @@ impl<'s> Resolver<'s> {
                 }
                 ast::DeclKind::Prim { name: n, ty, .. } => {
                     let g = self.tables[name].own[n];
-                    let t = self.signature(ty);
+                    let t = self.signature(ty, Site::Type);
                     items.push(Item::Prim(g, t));
                 }
                 ast::DeclKind::Extern(b) => {
                     for sig in &b.sigs {
                         let g = self.tables[name].own[&sig.name];
-                        let t = self.signature(&sig.ty);
+                        let t = self.signature(&sig.ty, Site::Fn(sig.name.clone()));
                         items.push(Item::Extern(ExternFn {
                             name: g,
                             ty: t,
@@ -1225,12 +1415,22 @@ impl<'s> Resolver<'s> {
         }
     }
 
-    /// A type signature: unbound lower-case names become implicit
-    /// arguments `{x : _}` (multiplicity 0) in front.
-    fn signature(&mut self, ty: &ast::Expr) -> Expr {
-        let saved = self.auto_bind.replace(Vec::new());
+    /// A type signature, at `site`. In a legacy module, unbound lower-case
+    /// names become implicit arguments `{x : _}` (multiplicity 0) in
+    /// front; in a v2 module, they are reported (E1101).
+    fn signature(&mut self, ty: &ast::Expr, site: Site) -> Expr {
+        if !self.binds_free {
+            let saved = self.free.replace(Free::Report(site, Vec::new()));
+            let t = self.expr(ty);
+            self.free = saved;
+            return t;
+        }
+        let saved = self.free.replace(Free::Bind(Vec::new()));
         let t = self.expr(ty);
-        let bound = std::mem::replace(&mut self.auto_bind, saved).unwrap_or_default();
+        let bound = match std::mem::replace(&mut self.free, saved) {
+            Some(Free::Bind(bound)) => bound,
+            _ => Vec::new(),
+        };
         bound.into_iter().rev().fold(t, |acc, (n, sp)| Expr {
             span: acc.span,
             kind: ExprKind::Pi {
@@ -1263,12 +1463,12 @@ impl<'s> Resolver<'s> {
                 self.locals.push(n.clone());
             }
         }
-        let sig = dd.sig.as_ref().map(|t| self.signature(t));
+        let sig = dd.sig.as_ref().map(|t| self.signature(t, Site::Type));
         let mut cons = Vec::new();
         for c in &dd.cons {
             let g = self.tables[&self.cur].own[&c.name];
             let body = match &c.body {
-                ast::ConBody::Sig(t) => ConBody::Sig(self.signature(t)),
+                ast::ConBody::Sig(t) => ConBody::Sig(self.signature(t, Site::Type)),
                 ast::ConBody::Fields(fs) => {
                     ConBody::Fields(fs.iter().map(|f| self.expr(f)).collect())
                 }
@@ -1321,7 +1521,10 @@ impl<'s> Resolver<'s> {
         let mut methods: Vec<TraitMethod> = Vec::new();
         for it in &t.items {
             if let ast::DeclKind::Sig { names, ty, .. } = &it.kind {
-                let sig = self.signature(ty);
+                let site = names
+                    .first()
+                    .map_or(Site::Type, |(n, _)| Site::Fn(n.clone()));
+                let sig = self.signature(ty, site);
                 for (n, sp) in names {
                     fields.push(sig.clone());
                     methods.push(TraitMethod {
@@ -1438,10 +1641,13 @@ impl<'s> Resolver<'s> {
             .iter()
             .map(|(n, sp, _)| (n.clone(), *sp))
             .collect();
-        let saved = self.auto_bind.replace(declared);
+        let saved = self.free.replace(Free::Bind(declared));
         let head = self.expr(&i.head);
         let context: Vec<Expr> = i.context.iter().map(|c| self.expr(c)).collect();
-        let vars = std::mem::replace(&mut self.auto_bind, saved).unwrap_or_default();
+        let vars = match std::mem::replace(&mut self.free, saved) {
+            Some(Free::Bind(vars)) => vars,
+            _ => Vec::new(),
+        };
         let mut h = &head;
         while let ExprKind::App(f, _) = &h.kind {
             h = f;

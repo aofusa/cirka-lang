@@ -23,8 +23,8 @@ fn elem[implicit a : Type, Eq a](x : a, xs : List a) -> Bool {
 
 fn (++)(xs : List Int, ys : List Int) -> List Int { append xs ys }
 
--- Without a body, a name alone is a type variable.
-fn map(a -> b, List a) -> List b;
+-- Without a body, a name alone is a type; type variables are declared.
+fn map[implicit a : Type, implicit b : Type](a -> b, List a) -> List b;
 
 fn safeDiv(n : Int, refined(d : Int | d /= 0)) -> Int { n / d }
 

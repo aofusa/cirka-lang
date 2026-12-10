@@ -6,8 +6,8 @@
 module Main;
 
 data Vect -> (erased n : Nat) -> (a : Type) -> Type {
-  VNil : Vect Z a;
-  VCons : a -> Vect n a -> Vect (S n) a;
+  VNil : [implicit a : Type] -> Vect Z a;
+  VCons : [implicit a : Type, implicit n : Nat] -> a -> Vect n a -> Vect (S n) a;
 }
 
 -- `(VNil, S _)` and `(VCons _ _, Z)` are impossible.

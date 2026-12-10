@@ -4,7 +4,9 @@
 //! Two surface syntaxes build the same AST (FEAT-0304, 12-cirkalang.md
 //! §9.1): the legacy syntax of v0.0.7 ([`parse`]: layout and equations)
 //! and the v2 syntax of v0.1.0 ([`parse_v2`]: explicit blocks `{ … }` and
-//! `;`, no layout). The later stages do not know which one a module used.
+//! `;`, no layout). The later stages do not know which one a module used,
+//! except that name resolution binds the free lower-case names of types
+//! implicitly only in the legacy syntax ([`Syntax::binds_free_names`]).
 
 pub mod ast;
 pub mod cextern;
@@ -47,6 +49,16 @@ impl Syntax {
 
     pub fn from_name(s: &str) -> Option<Syntax> {
         Syntax::ALL.into_iter().find(|x| x.name() == s)
+    }
+
+    /// Whether name resolution makes the unbound lower-case names of a
+    /// type implicit arguments (`f : a -> a` is `f : {0 a : _} -> a -> a`,
+    /// spec-v0.0.1.md §4.5): only in the legacy syntax. In the v2 syntax
+    /// every type variable is declared (`fn f[implicit a : Type](x : a)
+    /// -> a`), and such a name is an error (E1101, FEAT-0305). This is the
+    /// only thing that name resolution takes from the syntax of a module.
+    pub fn binds_free_names(self) -> bool {
+        self == Syntax::Legacy
     }
 }
 
