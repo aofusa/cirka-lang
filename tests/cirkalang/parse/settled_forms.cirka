@@ -30,3 +30,11 @@ report x = if x > 0 then do { printInt x } else do { putStrLn "none" }
 test "reads" = do
   x <- readInt
   report x
+
+k : (1 x : A) -> (A, B)
+k x = borrow x (\r, a => g a r)
+
+kIO : (1 x : A) -> IO1 (A, B)
+kIO x = borrowIO x (\r, a => do
+  y <- g a r
+  pure y)

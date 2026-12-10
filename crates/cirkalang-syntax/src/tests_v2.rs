@@ -517,6 +517,21 @@ fn parses_the_forms_settled_in_phase_1_2() {
     ] {
         same_v2(short, long);
     }
+    // A borrow may name its region, which the body can then use.
+    same(
+        "fn k(lin x : A) -> (A, B) { borrow x as a in r { g a r } }\nfn h(lin x : A) -> IO1 (A, B) { borrowIO x as a in r do { y <- g a r; pure y } }",
+        "k : (1 x : A) -> (A, B)\nk x = borrow x (\\r, a => g a r)\nh : (1 x : A) -> IO1 (A, B)\nh x = borrowIO x (\\r, a => do\n  y <- g a r\n  pure y)\n",
+    );
+    same_v2(
+        "fn h(lin x : A) -> IO1 (A, B) { borrowIO x as a in r do { y <- g a r; pure y } }",
+        "fn h(lin x : A) -> IO1 (A, B) { borrowIO x as a in r { do { y <- g a r; pure y } } }",
+    );
+    // The functions are written qualified (qualified names are never
+    // keywords).
+    same(
+        "fn k(lin x : A) -> (A, B) { B.borrow x (\\r, a => g a r) }",
+        "k : (1 x : A) -> (A, B)\nk x = B.borrow x (\\r, a => g a r)\n",
+    );
 }
 
 #[test]
@@ -580,6 +595,38 @@ fn misuses_of_the_settled_forms() {
         "effect E { fn op(Int) -> () do { pure () } }",
         "E1122",
         "only the signatures",
+    );
+    // `in` is followed by the name of the region, then by the body. A
+    // borrow without a name is read on (one error).
+    for (src, needle) in [
+        (
+            "fn f(lin x : A) -> B { borrow x as a in { g a } }",
+            "`in` names the region of the borrow",
+        ),
+        (
+            "fn f(lin x : A) -> B { borrowIO x as a in _ do { g a } }",
+            "leave out `in _`: `borrowIO x as a { … }`",
+        ),
+    ] {
+        has_error(src, "E1002", needle);
+        assert_eq!(v2_errors(src).len(), 1, "{src}");
+    }
+    has_error(
+        "fn f(lin x : A) -> B { borrow x as a in 1 { g a } }",
+        "E1002",
+        "expected the name of a region",
+    );
+    // The legacy `in e`: `g` is the region, and the body is missing.
+    has_error(
+        "fn f(lin x : A) -> B { borrow x as a in g a }",
+        "E1002",
+        "the body of a borrow is a block",
+    );
+    // The function form needs the qualified name.
+    has_error(
+        "fn f(lin x : A) -> B { borrow x (\\r, a => g a) }",
+        "E1002",
+        "`borrow x as a in r { … }` also names the region",
     );
 }
 

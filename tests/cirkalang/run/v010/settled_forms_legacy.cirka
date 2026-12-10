@@ -2,6 +2,9 @@
 -- same declarations and output.
 module Main
 
+import Data.Array as A
+import Data.Borrow
+
 data Shape = Circle Int | Rect Int Int
 
 trait Describe (a : Type) where
@@ -17,8 +20,25 @@ launch n = if n == 0 then putStrLn "liftoff" else do
   printInt n
   launch (n - 1)
 
+sumFrom : {r : Region} -> (a : Ref (Unique (A.Array Int)) r) -> (i : Int) -> (n : Int) -> (acc : Int) -> Borrow (Unique (A.Array Int)) r Int
+sumFrom a i n acc = if i >= n then pure acc else do
+  x <- A.readB a i
+  sumFrom a (i + 1) n (acc + x)
+
+-- The region is named to give an operation its type.
+sumAll : (1 arr : Unique (A.Array Int)) -> (Unique (A.Array Int), Int)
+sumAll arr = borrow arr (\r, a => do
+  n <- (A.lengthB a : Borrow (Unique (A.Array Int)) r Int)
+  sumFrom a 0 n 0)
+
+-- The sum and the size of the array, which the borrow gives back.
+sumAndSize : (xs : List Int) -> Int
+sumAndSize xs = case sumAll (A.fromListU xs) of
+  (b, s) => s * 10 + A.size (freeze b)
+
 main : IO ()
 main = do
   putStrLn (describe (Rect 1 1))
   putStrLn (describe (Circle 2))
   launch 3
+  printInt (sumAndSize [10, 20, 30])

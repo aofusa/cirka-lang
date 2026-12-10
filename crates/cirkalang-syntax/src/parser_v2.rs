@@ -15,6 +15,8 @@
 //!   `case`, `if (c) { a } else { b }` is `if`, `do { s; … }` is `do`. A
 //!   body that is one `do` drops the block around it: `fn main() -> IO ()
 //!   do { … }` (also the bodies of tests, borrows and `if` branches).
+//! - `borrow x as a in r { e }` is `borrow x (\r, a => e)`; without `in r`
+//!   the region has no name (`\_`).
 //! - `refined(x : A | p)` is `{x : A | p}`, `a === b` is `a = b`, and the
 //!   multiplicities `erased`, `lin`, `many` are `0`, `1`, `ω`.
 //!
@@ -3101,6 +3103,7 @@ impl Parser {
 
     /// `borrow x as a { e }` is `borrow x (\_, a => e)`, and likewise for
     /// `borrowIO` (spec-v0.0.3.md §2.2): the region is not named.
+    /// `borrow x as a in r { e }` names it: `borrow x (\r, a => e)`.
     fn borrow_expr(&mut self) -> R<Expr> {
         let start = self.span();
         let f = if self.at_kw(Kw::Borrow) {
@@ -3111,9 +3114,9 @@ impl Parser {
         self.bump();
         let x = self.atom()?;
         if !self.at_word("as") {
-            let d = self
-                .expected("`as`")
-                .with_help(format!("write `{f} x as a {{ … }}`"));
+            let d = self.expected("`as`").with_help(format!(
+                "write `{f} x as a {{ … }}`; `{f} x as a in r {{ … }}` also names the region"
+            ));
             self.errs.push(d);
             return Err(());
         }
@@ -3129,6 +3132,18 @@ impl Parser {
                 return Err(());
             }
         };
+        let region = if self.at_kw(Kw::In) {
+            self.borrow_region(f)?
+        } else {
+            None
+        };
+        if !self.at(&Tok::LBrace) && !self.at_kw(Kw::Do) {
+            let d = self.expected("`{`").with_help(format!(
+                "the body of a borrow is a block: `{f} x as a {{ … }}` or `{f} x as a in r {{ … }}`"
+            ));
+            self.errs.push(d);
+            return Err(());
+        }
         let body = self.body_block()?;
         let span = self.from(start);
         let bind = |name: Option<String>, span| LamBinder {
@@ -3137,11 +3152,12 @@ impl Parser {
             mult: None,
             ty: None,
         };
+        let region = match region {
+            Some((r, rs)) => bind(Some(r), rs),
+            None => bind(None, start),
+        };
         let lam = Expr {
-            kind: ExprKind::Lam(
-                vec![bind(None, start), bind(Some(name), sp)],
-                Box::new(body),
-            ),
+            kind: ExprKind::Lam(vec![region, bind(Some(name), sp)], Box::new(body)),
             span,
         };
         let head = Expr {
@@ -3156,6 +3172,33 @@ impl Parser {
             kind: ExprKind::App(Box::new(app), Box::new(lam)),
             span,
         })
+    }
+
+    /// `in r` after `borrow x as a` (`f`): the name of the region. Without
+    /// a name (`in _`, `in {`), an error, and the borrow is read on as one
+    /// that does not name its region when its body follows.
+    fn borrow_region(&mut self, f: &str) -> R<Option<(String, Span)>> {
+        self.bump(); // in
+        if let Tok::LIdent(q, r) = self.peek().clone()
+            && q.is_empty()
+        {
+            return Ok(Some((r, self.bump().span)));
+        }
+        let help = if self.at(&Tok::Underscore) {
+            format!("leave out `in _`: `{f} x as a {{ … }}`")
+        } else {
+            format!(
+                "`in` names the region of the borrow: `{f} x as a in r {{ … }}`; without a name: `{f} x as a {{ … }}`"
+            )
+        };
+        let d = self.expected("the name of a region").with_help(help);
+        self.errs.push(d);
+        self.eat(&Tok::Underscore);
+        if self.at(&Tok::LBrace) || self.at_kw(Kw::Do) {
+            Ok(None)
+        } else {
+            Err(())
+        }
     }
 
     /// `{ let x = a; let y = b; e }`: `let` bindings, then the value.

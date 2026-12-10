@@ -9,7 +9,9 @@
 -- neither the token nor a computation that uses it can leave `f`.
 --
 -- `BorrowIO a r` is the same with actions (`File` reads and writes).
--- The sugar `borrow x as a in e` is `borrow x (\r, a => e)`.
+-- The sugar `borrow x as a in e` is `borrow x (\_, a => e)`: the region
+-- has no name. In the v2 syntax, `borrow x as a { e }` is the same, and
+-- `borrow x as a in r { e }` names it: `borrow x (\r, a => e)`.
 module Data.Borrow
 
 -- The region of a borrow (erased).

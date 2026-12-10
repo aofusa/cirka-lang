@@ -10,3 +10,7 @@
 (sig (report) (-> (x : Int) (IO ())))
 (def report (x) (if (ops x > 0) (do (printInt x)) (do (putStrLn "none"))))
 (test "reads" (do (x <- readInt) (report x)))
+(sig (k) (-> (1 x : A) (tuple A B)))
+(def k (x) (borrow x (\ (r a) (g a r))))
+(sig (kIO) (-> (1 x : A) (IO1 (tuple A B))))
+(def kIO (x) (borrowIO x (\ (r a) (do (y <- (g a r)) (pure y)))))

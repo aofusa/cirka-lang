@@ -3,9 +3,12 @@
 -- The forms of the v2 syntax settled in Phase 1-2 (FEAT-0305,
 -- 12-cirkalang.md §9.1) run as the same program in the legacy syntax
 -- (settled_forms_legacy.cirka): the last item of a block of declarations
--- without its `;`, and a body that is one `do` without the block around
--- it.
+-- without its `;`, a body that is one `do` without the block around it,
+-- and a borrow that names its region.
 module Main;
+
+import Data.Array as A;
+import Data.Borrow;
 
 data Shape { Circle Int; Rect Int Int }
 
@@ -29,8 +32,31 @@ fn launch(n : Int) -> IO () {
   }
 }
 
+fn sumFrom[implicit r : Region](a : Ref (Unique (A.Array Int)) r, i : Int, n : Int, acc : Int) -> Borrow (Unique (A.Array Int)) r Int {
+  if (i >= n) { pure acc } else do {
+    x <- A.readB a i;
+    sumFrom a (i + 1) n (acc + x)
+  }
+}
+
+-- The region is named to give an operation its type.
+fn sumAll(lin arr : Unique (A.Array Int)) -> (Unique (A.Array Int), Int) {
+  borrow arr as a in r do {
+    n <- (A.lengthB a : Borrow (Unique (A.Array Int)) r Int);
+    sumFrom a 0 n 0
+  }
+}
+
+-- The sum and the size of the array, which the borrow gives back.
+fn sumAndSize(xs : List Int) -> Int {
+  match sumAll (A.fromListU xs) {
+    (b, s) => s * 10 + A.size (freeze b)
+  }
+}
+
 fn main() -> IO () do {
   putStrLn (describe (Rect 1 1));
   putStrLn (describe (Circle 2));
-  launch 3
+  launch 3;
+  printInt (sumAndSize [10, 20, 30])
 }
