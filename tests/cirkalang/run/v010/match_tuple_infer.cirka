@@ -1,0 +1,48 @@
+-- syntax: v2
+-- A match on a tuple of variables refines only the variables that an
+-- alternative takes apart (FEAT-0305, 12-cirkalang.md §9.1): the type of a
+-- match whose expected type is not known yet (an implicit argument, an
+-- unannotated `let`, the argument of `pure`) may depend on a variable
+-- matched by `_` only. One that is taken apart is refined as by a match on
+-- it alone, so a type that depends on it is given by an annotation.
+module Main;
+
+data Vect -> (erased n : Nat) -> (a : Type) -> Type {
+  VNil : Vect Z a;
+  VCons : a -> Vect n a -> Vect (S n) a;
+}
+
+total fn vsum[erased k : Nat](xs : Vect k Int) -> Int {
+  match xs { VNil => 0; VCons x r => x + vsum r; }
+}
+
+-- The implicit argument of `vsum` is `n`.
+fn viaApp(n : Nat, b : Bool, v : Vect n Int) -> Int {
+  vsum (match (b, n) { (True, _) => v; _ => v; })
+}
+
+fn viaLet(n : Nat, b : Bool, v : Vect n Int) -> Int {
+  let w = match (b, n) { (True, _) => v; _ => v; };
+  vsum w
+}
+
+fn pick(n : Nat, b : Bool, xs : Vect n Int) -> IO (Vect n Int) {
+  pure (match (n, b) { (_, True) => xs; (_, False) => xs; })
+}
+
+-- `n` is taken apart: the annotation gives the type.
+fn annotated(n : Nat, m : Nat, v : Vect n Int) -> Int {
+  vsum (match (n, m) { (Z, _) => v; _ => v; } : Vect n Int)
+}
+
+fn main() -> IO () {
+  do {
+    let v = VCons 1 (VCons 2 (VCons 3 VNil));
+    let u = VCons 10 (VCons 20 VNil);
+    printInt (viaApp 3 True v);
+    printInt (viaLet 2 False u);
+    ys <- pick 3 True v;
+    printInt (vsum ys);
+    printInt (annotated 2 0 u);
+  }
+}

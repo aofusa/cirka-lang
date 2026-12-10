@@ -2046,13 +2046,16 @@ impl<'r> Elab<'r> {
             | ExprKind::Rewrite(..)
             | ExprKind::With(..) => {
                 // An inferred match has a non-dependent type: it does not
-                // depend on the matched variables, which the branches refine.
+                // depend on the matched variables, which the branches refine
+                // (those of a tuple that an alternative takes apart).
                 let mut mask = cx.bound.clone();
                 if let ExprKind::Case(s, alts) = &e.kind
-                    && let Some(ls) = tuple_scrutinee(cx, s, alts)
+                    && let Some(cols) = tuple_scrutinee(cx, s, alts)
                 {
-                    for l in ls {
-                        mask[l as usize] = false;
+                    for (l, split) in cols {
+                        if split {
+                            mask[l as usize] = false;
+                        }
                     }
                 } else if let ExprKind::Case(s, _) | ExprKind::If(s, _, _) = &e.kind
                     && let ExprKind::Local(x) = &s.kind
@@ -2985,10 +2988,15 @@ impl<'r> Elab<'r> {
         // clauses of a function of the variables do (12-cirkalang.md §9.1):
         // no pair is built, and each variable is refined in the branches
         // (termination checking sees them taken apart).
-        if let Some(ls) = tuple_scrutinee(cx, s, alts) {
-            for &l in &ls {
-                self.prune_refined(cx, ty, l);
+        if let Some(cols) = tuple_scrutinee(cx, s, alts) {
+            // Only the variables that an alternative takes apart are
+            // refined: the goal's metas may still depend on the others.
+            for &(l, split) in &cols {
+                if split {
+                    self.prune_refined(cx, ty, l);
+                }
             }
+            let ls: Vec<u32> = cols.iter().map(|c| c.0).collect();
             ci.top = ls.clone();
             let rows = alts
                 .iter()
@@ -5868,34 +5876,41 @@ fn conv_mult(m: rast::Mult) -> Mult {
     }
 }
 
-/// The levels of the variables of a match on a tuple of variables that is
-/// compiled like the clauses of a function of them (12-cirkalang.md §9.1):
-/// `(x1, …, xk)` of distinct variables bound by parameters, lambdas or
-/// patterns (not by `let`, and not already refined by an enclosing match),
-/// when every alternative is a tuple of k patterns or `_`. Other matches on
-/// tuples build the pair and match it.
-fn tuple_scrutinee(cx: &Cxt, s: &rast::Expr, alts: &[rast::Alt]) -> Option<Vec<u32>> {
+/// The variables of a match on a tuple of variables that is compiled like
+/// the clauses of a function of them (12-cirkalang.md §9.1): `(x1, …, xk)`
+/// of distinct variables bound by parameters, lambdas or patterns (not by
+/// `let`, and not already refined by an enclosing match), when every
+/// alternative is a tuple of k patterns or `_`. Each level comes with
+/// whether an alternative takes the variable apart (a pattern other than a
+/// variable or `_`): only those are refined in the branches. Other matches
+/// on tuples build the pair and match it.
+fn tuple_scrutinee(cx: &Cxt, s: &rast::Expr, alts: &[rast::Alt]) -> Option<Vec<(u32, bool)>> {
     let ExprKind::Tuple(es) = &s.kind else {
         return None;
     };
-    let mut ls: Vec<u32> = Vec::with_capacity(es.len());
+    let mut cols: Vec<(u32, bool)> = Vec::with_capacity(es.len());
     for e in es {
         let ExprKind::Local(x) = &e.kind else {
             return None;
         };
         let l = cx.lookup(x)?;
-        if !cx.bound[l as usize] || ls.contains(&l) {
+        if !cx.bound[l as usize] || cols.iter().any(|c| c.0 == l) {
             return None;
         }
-        ls.push(l);
+        cols.push((l, false));
     }
-    alts.iter()
-        .all(|a| match &a.pat.kind {
-            PatKind::Tuple(ps) => ps.len() == ls.len(),
-            PatKind::Wild => true,
-            _ => false,
-        })
-        .then_some(ls)
+    for a in alts {
+        match &a.pat.kind {
+            PatKind::Tuple(ps) if ps.len() == cols.len() => {
+                for (c, p) in cols.iter_mut().zip(ps) {
+                    c.1 |= !matches!(p.kind, PatKind::Var(_) | PatKind::Wild);
+                }
+            }
+            PatKind::Wild => {}
+            _ => return None,
+        }
+    }
+    Some(cols)
 }
 
 /// Rewrites integer literal patterns into `S (S … Z)`.

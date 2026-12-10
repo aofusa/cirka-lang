@@ -1,8 +1,9 @@
 -- A `case` on a tuple of variables in the legacy syntax is matched like
 -- clauses too (FEAT-0305, 12-cirkalang.md §9.1): `total` holds with `_`
--- alternatives and permuted calls, the variables are refined (a proof),
--- it works on the parameters of a lambda, and a `partial` function's match
--- only panics on its missing cases.
+-- alternatives and permuted calls, the variables are refined (a proof)
+-- but not those matched by `_` only (the type of the match may depend on
+-- them), it works on the parameters of a lambda, and a `partial`
+-- function's match only panics on its missing cases.
 module Main
 
 data Vect : (0 n : Nat) -> (a : Type) -> Type where
@@ -45,6 +46,24 @@ dot : Vect n (Int, Int) -> Int
 dot VNil = 0
 dot (VCons (a, b) rest) = a * b + dot rest
 
+vsum : Vect k Int -> Int
+vsum VNil = 0
+vsum (VCons x r) = x + vsum r
+
+-- `n` is matched by `_` only: the implicit argument of `vsum` and the type
+-- of the `let` are `Vect n Int`.
+viaApp : (n : Nat) -> (b : Bool) -> Vect n Int -> Int
+viaApp n b v = vsum (case (b, n) of
+  (True, _) => v
+  _ => v)
+
+viaLet : (n : Nat) -> (b : Bool) -> Vect n Int -> Int
+viaLet n b v =
+  let w = case (n, b) of
+            (_, True) => v
+            (_, False) => v
+  in vsum w
+
 data Color = Red | Green | Blue
 
 partial
@@ -65,6 +84,7 @@ main : IO ()
 main = do
   let v = VCons 1 (VCons 2 (VCons 3 VNil))
   printInt (dot (vzip v v))
+  printInt (viaApp 3 True v + viaLet 3 False v)
   printInt (sumList (zipSum [1, 2, 3] [10, 20]))
   printInt (sumList (interleave [1, 3, 5] [2, 4]))
   printInt (natToInt (plus 2 3))

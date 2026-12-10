@@ -741,6 +741,36 @@ fn inferred_tuple_matches() {
         main : IO ()\nmain = pure ()\n");
 }
 
+/// Vectors and their sum, whose implicit length is solved from the vector.
+const VSUM: &str = "data Vect : (0 n : Nat) -> (a : Type) -> Type where\n  \
+                    VNil : Vect Z a\n  \
+                    VCons : a -> Vect n a -> Vect (S n) a\n\
+                    vsum : Vect k Int -> Int\n\
+                    vsum VNil = 0\n\
+                    vsum (VCons x r) = x + vsum r\n";
+
+/// Only the variables of a tuple match that an alternative takes apart are
+/// refined: the type of a match whose expected type is not known yet (an
+/// implicit argument, an unannotated `let`) may depend on a variable
+/// matched by `_` only, as with the pair that the match used to build.
+#[test]
+fn tuple_match_keeps_unsplit_variables() {
+    ok(&format!(
+        "{VSUM}\
+         viaApp : (n : Nat) -> (b : Bool) -> Vect n Int -> Int\n\
+         viaApp n b v = vsum (case (b, n) of\n  \
+         (True, _) => v\n  \
+         _ => v)\n\
+         viaLet : (n : Nat) -> (b : Bool) -> Vect n Int -> Int\n\
+         viaLet n b v =\n  \
+         let w = case (b, n) of\n            \
+         (True, _) => v\n            \
+         _ => v\n  \
+         in vsum w\n\
+         main : IO ()\nmain = pure ()\n"
+    ));
+}
+
 /// The missing case of a tuple match is a tuple (operators between their
 /// fields), not the pair it used to build.
 #[test]
