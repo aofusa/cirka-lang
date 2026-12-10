@@ -1,0 +1,31 @@
+error[E1007]: an extern function has no body
+ --> unclosed_extern.cirka:2:15
+  |
+1 | extern "C" { fn puts(Ptr CChar) -> IO CInt;
+  |            - in this extern block
+2 | fn a() -> Int { 1 }
+  |               ^ it is defined in another language
+error[E1007]: an extern function has no body
+ --> unclosed_extern.cirka:3:15
+  |
+1 | extern "C" { fn puts(Ptr CChar) -> IO CInt;
+  |            - in this extern block
+...
+3 | fn b() -> Int { 2 }
+  |               ^ it is defined in another language
+error[E1007]: an extern function has no body
+ --> unclosed_extern.cirka:4:20
+  |
+1 | extern "C" { fn puts(Ptr CChar) -> IO CInt;
+  |            - in this extern block
+...
+4 | fn main() -> IO () { pure () }
+  |                    ^ it is defined in another language
+error[E1002]: expected `}`, found end of file
+ --> unclosed_extern.cirka:5:1
+  |
+1 | extern "C" { fn puts(Ptr CChar) -> IO CInt;
+  |            - this block is not closed
+...
+5 | 
+  | ^ expected `}`

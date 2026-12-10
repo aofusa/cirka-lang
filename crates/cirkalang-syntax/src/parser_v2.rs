@@ -34,6 +34,10 @@ type R<T> = Result<T, ()>;
 /// input is reported (E1010) instead of exhausting the stack.
 pub const MAX_DEPTH: u32 = 256;
 
+/// The help for a declaration in a block of expressions.
+const LOCAL_FN_HELP: &str =
+    "write a local function as `let f = \\(x : A) => e;`, or declare it with `fn` at the top level";
+
 /// Where a declaration is: what a `fn` may look like depends on it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ctx {
@@ -52,6 +56,22 @@ struct Mods {
     trusted: Option<Span>,
     /// The last modifier that applies only to a function.
     fn_only: Option<(Kw, Span)>,
+}
+
+/// What a block of declarations contains: it decides which declarations
+/// cannot be in it, where a `}` that is missing is found.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Contents {
+    /// The constructors of `data`.
+    Cons,
+    /// The declarations of `extern`.
+    Extern,
+    /// The constants of an extern `enum`, the fields of a `struct`.
+    Fields,
+    /// The functions of `trait`, `impl` and `effect`.
+    Methods,
+    /// The declarations of `tests`.
+    Decls,
 }
 
 /// An item between `[` and `]`.
@@ -134,6 +154,35 @@ struct Parser {
     depth: u32,
     /// E1010 was reported (once).
     too_deep: bool,
+    /// For each token: whether a `}` after it closes the block it is in
+    /// (the braces from it on do not balance), see [`Parser::closed_after`].
+    closes: Vec<bool>,
+    /// The position where a missing `}` was reported, so that the blocks
+    /// around the innermost one do not report it again.
+    unclosed_at: Option<usize>,
+}
+
+/// For each token, whether the braces from it on close a block that is
+/// open before it: some depth after it is below the depth before it.
+fn brace_closes(toks: &[Token]) -> Vec<bool> {
+    let mut depth = Vec::with_capacity(toks.len() + 1);
+    let mut d = 0i64;
+    depth.push(d);
+    for t in toks {
+        d += match t.tok {
+            Tok::LBrace => 1,
+            Tok::RBrace => -1,
+            _ => 0,
+        };
+        depth.push(d);
+    }
+    let mut out = vec![false; toks.len()];
+    let mut min_after = i64::MAX;
+    for i in (0..toks.len()).rev() {
+        min_after = min_after.min(depth[i + 1]);
+        out[i] = min_after < depth[i];
+    }
+    out
 }
 
 /// Parses a module from the tokens of [`crate::lexer::lex_v2`].
@@ -200,11 +249,13 @@ impl Parser {
             });
         }
         Parser {
+            closes: brace_closes(&toks),
             toks,
             pos: 0,
             errs: Vec::new(),
             depth: 0,
             too_deep: false,
+            unclosed_at: None,
         }
     }
 
@@ -227,6 +278,13 @@ impl Parser {
             return self.span();
         }
         self.toks[(self.pos - 1).min(self.toks.len() - 1)].span
+    }
+
+    /// Whether the block around the current token is closed after it:
+    /// the braces from the current token on do not balance, a `}` closes
+    /// a block that is open before it.
+    fn closed_after(&self) -> bool {
+        self.closes[self.pos.min(self.closes.len() - 1)]
     }
 
     fn bump(&mut self) -> Token {
@@ -361,24 +419,107 @@ impl Parser {
 
     /// A keyword that only starts a declaration (`fn`, `data`, …, not the
     /// contextual `test` and `tests`). No block of expressions contains
-    /// one: there, it means that a `}` is missing.
+    /// one: there, either a `}` is missing before it or it is misplaced.
     fn at_decl_keyword(&self) -> bool {
         matches!(self.peek(), Tok::Kw(_)) && self.at_decl_start()
     }
 
+    /// Whether the current token starts something that a block of
+    /// `contents` cannot contain: a declaration of the enclosing scope.
+    fn ends_block(&self, contents: Contents) -> bool {
+        match contents {
+            Contents::Cons => self.at_decl_start() && !self.at_kw(Kw::Private),
+            Contents::Extern => self.at_decl_start() && !self.at_kw(Kw::Fn),
+            Contents::Fields => {
+                self.at_decl_start()
+                    || self.at_kw(Kw::Enum)
+                    || self.at_kw(Kw::Struct)
+                    || self.at_kw(Kw::Union)
+                    || (self.at_word("packed") && *self.peek_at(1) == Tok::Kw(Kw::Struct))
+                    || ((self.at_word("type") || self.at_word("const"))
+                        && matches!(self.peek_at(1), Tok::UIdent(..)))
+            }
+            Contents::Methods => {
+                self.at_decl_start()
+                    && !matches!(
+                        self.peek(),
+                        Tok::Kw(
+                            Kw::Fn
+                                | Kw::Private
+                                | Kw::Total
+                                | Kw::Partial
+                                | Kw::Covering
+                                | Kw::Trusted
+                        )
+                    )
+            }
+            Contents::Decls => self.at_kw(Kw::Module) || self.at_kw(Kw::Import),
+        }
+    }
+
     /// `expected `}``, pointing also to the `{` of the block that is not
-    /// closed.
+    /// closed. Reported once at a position: by the innermost block.
     fn unclosed(&mut self, open: Span) {
+        if self.unclosed_at == Some(self.pos) {
+            return;
+        }
+        self.unclosed_at = Some(self.pos);
         let d = self
             .expected("`}`")
             .with_secondary(open, "this block is not closed");
         self.errs.push(d);
     }
 
+    /// A declaration in a block that is closed after it (so a `}` is not
+    /// missing before it): reported and skipped. `help`: how to write it
+    /// instead.
+    fn misplaced_decl(&mut self, open: Span, help: Option<&str>) {
+        let sp = self.span();
+        let mut d = Diagnostic::error("a declaration cannot appear inside a block")
+            .with_code("E1003")
+            .with_label(sp, "a declaration")
+            .with_secondary(open, "in this block");
+        if let Some(h) = help {
+            d = d.with_help(h);
+        }
+        self.errs.push(d);
+        self.skip_decl();
+    }
+
+    /// Skips a declaration from its first word: to its `;`, past the block
+    /// that ends it, or to the `}` of the enclosing block.
+    fn skip_decl(&mut self) {
+        self.bump();
+        let mut parens = 0u32;
+        loop {
+            match self.peek() {
+                Tok::Eof | Tok::RBrace => return,
+                Tok::LBrace => {
+                    self.skip_block();
+                    if parens == 0 {
+                        return;
+                    }
+                    continue;
+                }
+                Tok::LParen | Tok::LBracket => parens += 1,
+                Tok::RParen | Tok::RBracket => parens = parens.saturating_sub(1),
+                Tok::Semi if parens == 0 => {
+                    self.bump();
+                    return;
+                }
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+
     /// Skips the rest of a declaration after an error: past its `;` or the
     /// block that ends it, to the `}` of the enclosing block, or to the
-    /// start of the next declaration.
-    fn recover(&mut self) {
+    /// start of the next declaration. In a block (`in_block`), the
+    /// declaration keyword where the error is does not stop it when the
+    /// block goes on after it (`C : fn;`).
+    fn recover(&mut self, in_block: bool) {
+        let first = self.pos;
         let mut depth = 0u32;
         loop {
             match self.peek() {
@@ -399,7 +540,15 @@ impl Parser {
                     self.bump();
                     return;
                 }
-                _ if depth == 0 && self.at_decl_start() => return,
+                _ if depth == 0
+                    && self.at_decl_start()
+                    && !(in_block
+                        && self.pos == first
+                        && self.at_decl_keyword()
+                        && self.closed_after()) =>
+                {
+                    return;
+                }
                 _ => {}
             }
             self.bump();
@@ -407,9 +556,11 @@ impl Parser {
     }
 
     /// Skips the rest of an item of a block after an error: past the next
-    /// `;`, or to the `}` that closes the block or a declaration keyword
-    /// (the block is not closed).
+    /// `;`, or to the `}` that closes the block or a declaration keyword.
+    /// The keyword where the error is (`let g = fn(x : A) …`) is skipped
+    /// with the item when the block goes on after it.
     fn recover_item(&mut self) {
+        let first = self.pos;
         let mut depth = 0u32;
         loop {
             match self.peek() {
@@ -425,7 +576,12 @@ impl Parser {
                     self.bump();
                     return;
                 }
-                _ if depth == 0 && self.at_decl_keyword() => return,
+                _ if depth == 0
+                    && self.at_decl_keyword()
+                    && !(self.pos == first && self.closed_after()) =>
+                {
+                    return;
+                }
                 _ => {}
             }
             self.bump();
@@ -502,14 +658,17 @@ impl Parser {
             if self.eat(&Tok::RBrace) {
                 return if ok { Ok(out) } else { Err(()) };
             }
-            // The end of the file, or a declaration, which is never an
-            // item: the block is not closed (reported once, by the
-            // innermost block).
-            if self.at(&Tok::Eof) || self.at_decl_keyword() {
-                if ok {
-                    self.unclosed(open);
-                }
+            // The end of the file, or a declaration (never an item) after
+            // which the braces do not balance: the `}` is missing.
+            if self.at(&Tok::Eof) || (self.at_decl_keyword() && !self.closed_after()) {
+                self.unclosed(open);
                 return Err(());
+            }
+            // A declaration in a block that goes on after it.
+            if self.at_decl_keyword() {
+                self.misplaced_decl(open, Some(LOCAL_FN_HELP));
+                ok = false;
+                continue;
             }
             let start = self.pos;
             match item(self) {
@@ -541,31 +700,41 @@ impl Parser {
     }
 
     /// `{ decl … }`: declarations, each ending with `;` or with a block.
-    fn decl_block<T>(&mut self, mut item: impl FnMut(&mut Self) -> R<T>) -> R<Vec<T>> {
+    /// What the block cannot contain (`contents`) ends it where the braces
+    /// after it do not balance: there, the `}` is missing.
+    fn decl_block<T>(
+        &mut self,
+        contents: Contents,
+        mut item: impl FnMut(&mut Self) -> R<T>,
+    ) -> R<Vec<T>> {
         let open = self.span();
         self.open_block()?;
         let mut out = Vec::new();
-        let mut failed = false;
         loop {
             while self.eat(&Tok::Semi) {}
             if self.eat(&Tok::RBrace) {
                 return Ok(out);
             }
-            if self.at(&Tok::Eof) {
-                if !failed {
-                    self.unclosed(open);
-                }
+            if self.at(&Tok::Eof) || (self.ends_block(contents) && !self.closed_after()) {
+                self.unclosed(open);
                 return Ok(out);
+            }
+            // A declaration in a block of constructors or of extern
+            // declarations that goes on after it. (A `trait` or `tests`
+            // block reads it, to report what it may not contain.)
+            if matches!(
+                contents,
+                Contents::Cons | Contents::Extern | Contents::Fields
+            ) && self.ends_block(contents)
+            {
+                self.misplaced_decl(open, None);
+                continue;
             }
             let start = self.pos;
             match item(self) {
-                Ok(x) => {
-                    out.push(x);
-                    failed = false;
-                }
+                Ok(x) => out.push(x),
                 Err(()) => {
-                    failed = true;
-                    self.recover();
+                    self.recover(true);
                     if self.pos == start && !self.at(&Tok::RBrace) && !self.at(&Tok::Eof) {
                         self.bump();
                     }
@@ -612,7 +781,7 @@ impl Parser {
             }
             let start = self.pos;
             if self.top_item(&mut m).is_err() {
-                self.recover();
+                self.recover(false);
                 if self.pos == start && !self.at(&Tok::Eof) {
                     self.bump();
                 }
@@ -857,8 +1026,12 @@ impl Parser {
 
     /// The declarations of a block `{ … }`.
     fn decl_items(&mut self, ctx: Ctx) -> R<Vec<Decl>> {
+        let contents = match ctx {
+            Ctx::Tests | Ctx::Top => Contents::Decls,
+            Ctx::Trait | Ctx::Impl | Ctx::Effect => Contents::Methods,
+        };
         Ok(self
-            .decl_block(|p| p.decl(ctx))?
+            .decl_block(contents, |p| p.decl(ctx))?
             .into_iter()
             .flatten()
             .collect())
@@ -1715,7 +1888,7 @@ impl Parser {
             return Err(());
         }
         let cons: Vec<ConDecl> = self
-            .decl_block(|p| p.con_item())?
+            .decl_block(Contents::Cons, |p| p.con_item())?
             .into_iter()
             .flatten()
             .collect();
@@ -1949,7 +2122,8 @@ impl Parser {
         }
         let mut sigs = Vec::new();
         let mut items = Vec::new();
-        for it in self.decl_block(|p| p.extern_item())? {
+        let open = self.span();
+        for it in self.decl_block(Contents::Extern, |p| p.extern_item(open))? {
             match it {
                 Ok(sig) => sigs.push(sig),
                 Err(item) => items.push(item),
@@ -1965,11 +2139,12 @@ impl Parser {
     }
 
     /// A function `fn name(A, …) -> R [= "symbol"];` or one of the
-    /// declarations `type`, `const`, `enum`, `[packed] struct`, `union`.
-    fn extern_item(&mut self) -> R<Result<ExternSig, ExternItem>> {
+    /// declarations `type`, `const`, `enum`, `[packed] struct`, `union`,
+    /// in the block that starts at `open`.
+    fn extern_item(&mut self, open: Span) -> R<Result<ExternSig, ExternItem>> {
         let start = self.span();
         match self.peek().clone() {
-            Tok::Kw(Kw::Fn) => Ok(Ok(self.extern_fn()?)),
+            Tok::Kw(Kw::Fn) => Ok(Ok(self.extern_fn(open)?)),
             // `fn` starts every function, so these words start a declaration.
             Tok::LIdent(p, w) if p.is_empty() && (w == "type" || w == "const") => {
                 self.bump();
@@ -1999,7 +2174,7 @@ impl Parser {
         }
     }
 
-    fn extern_fn(&mut self) -> R<ExternSig> {
+    fn extern_fn(&mut self, open: Span) -> R<ExternSig> {
         self.bump(); // fn
         let (name, name_span) = match self.peek().clone() {
             Tok::LIdent(p, n) if p.is_empty() => (n, self.bump().span),
@@ -2035,12 +2210,14 @@ impl Parser {
             None
         };
         if self.at(&Tok::LBrace) {
+            // Also when the `}` of the block is missing before a function
+            // of the program: show the block.
             let sp = self.span();
-            self.error(
-                "E1007",
-                sp,
-                "an extern function has no body",
-                "it is defined in another language",
+            self.errs.push(
+                Diagnostic::error("an extern function has no body")
+                    .with_code("E1007")
+                    .with_label(sp, "it is defined in another language")
+                    .with_secondary(open, "in this extern block"),
             );
             return Err(());
         }
@@ -2087,7 +2264,7 @@ impl Parser {
             "enum" => {
                 self.expect(&Tok::Colon, "`:`")?;
                 let repr = self.opseq()?;
-                let consts = self.decl_block(|p| {
+                let consts = self.decl_block(Contents::Fields, |p| {
                     let (name, span) = match p.peek().clone() {
                         Tok::UIdent(q, n) if q.is_empty() => (n, p.bump().span),
                         _ => {
@@ -2103,7 +2280,7 @@ impl Parser {
                 ExternItemKind::Enum { repr, consts }
             }
             _ => {
-                let fields = self.decl_block(|p| {
+                let fields = self.decl_block(Contents::Fields, |p| {
                     let (name, span) = match p.peek().clone() {
                         Tok::LIdent(q, n) if q.is_empty() => (n, p.bump().span),
                         _ => {

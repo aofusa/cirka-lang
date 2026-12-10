@@ -26,6 +26,9 @@ error[E1002]: expected a literal, found `y`
 error[E1007]: an extern function has no body
  --> extern_errors.cirka:7:20
   |
+3 | extern "C" {
+  |            - in this extern block
+...
 7 |   fn g(Int) -> Int { 1 }
   |                    ^ it is defined in another language
 error[E1002]: expected `->`, found `;`

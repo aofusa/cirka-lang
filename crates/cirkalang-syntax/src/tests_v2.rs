@@ -616,12 +616,23 @@ fn v2_reports_unclosed_blocks_once() {
         errs[0].labels
     );
     assert!(print::print_module(&m).contains("(def g () 3)"));
-    // After an error inside the block too.
-    let (m, errs) = parse_v2(
-        FileId(0),
-        "fn f() -> Int {\n  1 +\n\nprivate fn g() -> Int { 3 }",
+    // After an error inside the block too: the error, then the block.
+    let src = "fn f() -> Int {\n  1 +\n\nprivate fn g() -> Int { 3 }";
+    let (m, errs) = parse_v2(FileId(0), src);
+    assert_eq!(errs.len(), 2, "{:?}", messages(&errs));
+    assert_eq!(
+        errs[0].message,
+        "expected an expression, found keyword `private`"
     );
-    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[1].message, "expected `}`, found keyword `private`");
+    assert!(
+        errs[1]
+            .labels
+            .iter()
+            .any(|l| !l.primary && l.span.start == 14 && l.message.contains("not closed")),
+        "{:?}",
+        errs[1].labels
+    );
     assert!(print::print_module(&m).contains("(def g () 3)"));
     // At the end of the file, the label points to the block.
     let errs = v2_errors("fn f() -> IO () {\n  do {\n    pure ()");
@@ -640,6 +651,155 @@ fn v2_reports_unclosed_blocks_once() {
     );
     // `test` and `tests` are names in expressions.
     assert!(v2_errors("fn f() -> IO () { do { test \"a\"; tests } }").is_empty());
+}
+
+/// The `{` of a block, in `src`, at its `n`-th occurrence (from 0).
+fn brace(src: &str, n: usize) -> u32 {
+    src.match_indices('{').nth(n).expect("a `{`").0 as u32
+}
+
+/// A label of `e` other than its primary one starts at `at`.
+#[track_caller]
+fn points_to(e: &Diagnostic, at: u32, text: &str) {
+    assert!(
+        e.labels
+            .iter()
+            .any(|l| !l.primary && l.span.start == at && l.message.contains(text)),
+        "{}: {:?}",
+        e.message,
+        e.labels
+    );
+}
+
+#[test]
+fn v2_reports_unclosed_declaration_blocks() {
+    // An extern block that is not closed: the functions of the program
+    // that it reads show the block, and the end of the file reports it.
+    let src = "extern \"C\" { fn puts(Ptr CChar) -> IO CInt;\nfn a() -> Int { 1 }\nfn b() -> Int { 2 }\nfn main() -> IO () { pure () }\n";
+    let errs = v2_errors(src);
+    assert_eq!(errs.len(), 4, "{:?}", messages(&errs));
+    for e in &errs[..3] {
+        assert_eq!(e.message, "an extern function has no body");
+        points_to(e, brace(src, 0), "extern block");
+    }
+    assert_eq!(errs[3].message, "expected `}`, found end of file");
+    points_to(&errs[3], brace(src, 0), "not closed");
+    // A data block is not closed where a declaration starts: reported
+    // once, and the declarations after it are read.
+    let src = "data Color { Red; Green;\nfn a() -> Int { 1 }\nfn b() -> Int { 2 }\n";
+    let (m, errs) = parse_v2(FileId(0), src);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].message, "expected `}`, found keyword `fn`");
+    points_to(&errs[0], brace(src, 0), "not closed");
+    let out = print::print_module(&m);
+    assert!(
+        out.contains("(Green )") && out.contains("(def a () 1)") && out.contains("(def b () 2)"),
+        "{out}"
+    );
+    // After an error in the block, at the end of the file.
+    let errs = v2_errors("data T { A; B : ;\n");
+    assert_eq!(errs.len(), 2, "{:?}", messages(&errs));
+    assert_eq!(errs[1].message, "expected `}`, found end of file");
+    // A struct of an extern block that is not closed ends at the next
+    // extern declaration (where the braces after it do not balance), and
+    // the extern block at the end of the file.
+    let src = "extern \"C\" {\n  struct P { x : CInt;\n  fn f(P) -> CInt;\n";
+    let (m, errs) = parse_v2(FileId(0), src);
+    assert_eq!(errs.len(), 2, "{:?}", messages(&errs));
+    assert_eq!(errs[0].message, "expected `}`, found keyword `fn`");
+    points_to(&errs[0], brace(src, 1), "not closed");
+    assert_eq!(errs[1].message, "expected `}`, found end of file");
+    points_to(&errs[1], brace(src, 0), "not closed");
+    let out = print::print_module(&m);
+    assert!(
+        out.contains("(struct P (x CInt))") && out.contains("(f (-> P CInt))"),
+        "{out}"
+    );
+    // A field named `type` is a field.
+    assert!(v2_errors("extern \"C\" { struct E { type : CInt; } }").is_empty());
+    // In a block that is closed after it, a declaration is misplaced: it
+    // is skipped, and the block read on.
+    let src = "data T { A; fn f() -> Int { 1 } B; }\nfn g() -> Int { 2 }";
+    let (m, errs) = parse_v2(FileId(0), src);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].code.as_deref(), Some("E1003"));
+    assert_eq!(
+        errs[0].message,
+        "a declaration cannot appear inside a block"
+    );
+    points_to(&errs[0], brace(src, 0), "in this block");
+    let out = print::print_module(&m);
+    assert!(
+        out.contains("(A )\n  (B )") && out.contains("(def g () 2)"),
+        "{out}"
+    );
+    // A trait reads the declarations it may not contain (to report them)
+    // unless its `}` is missing before them.
+    has_error(
+        "trait C(a) { data D { X; } }",
+        "E1006",
+        "only method signatures",
+    );
+    let src = "trait C(a) {\n  fn m(a) -> a;\n\ndata D { X; }\n";
+    let errs = v2_errors(src);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].message, "expected `}`, found keyword `data`");
+}
+
+#[test]
+fn v2_tells_misplaced_declarations_from_unclosed_blocks() {
+    // The block is closed after the declaration: the declaration is
+    // misplaced, skipped, and the block read on.
+    let src = "fn f() -> Int {\n  fn g(x : Int) -> Int { x }\n  g 1\n}\nfn h() -> Int { 2 }\n";
+    let (m, errs) = parse_v2(FileId(0), src);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].code.as_deref(), Some("E1003"));
+    assert_eq!(
+        errs[0].message,
+        "a declaration cannot appear inside a block"
+    );
+    assert!(
+        errs[0]
+            .help
+            .iter()
+            .any(|h| h.contains("let f = \\(x : A) => e;") && h.contains("top level")),
+        "{:?}",
+        errs[0].help
+    );
+    points_to(&errs[0], brace(src, 0), "in this block");
+    assert!(print::print_module(&m).contains("(def h () 2)"));
+    // In `do`, and with modifiers.
+    let errs = v2_errors(
+        "fn main() -> IO () {\n  do {\n    private fn helper(x : Int) -> Int { x };\n    printInt (helper 1)\n  }\n}\n",
+    );
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].code.as_deref(), Some("E1003"));
+    // A declaration keyword where an expression is expected: the item is
+    // skipped with it, and the block read on.
+    let src =
+        "fn f() -> Int {\n  let g = fn(x : Int) -> Int { x };\n  g 1\n}\nfn h() -> Int { 2 }\n";
+    let (m, errs) = parse_v2(FileId(0), src);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(
+        errs[0].message,
+        "expected an expression, found keyword `fn`"
+    );
+    assert!(print::print_module(&m).contains("(def h () 2)"));
+    // Where the braces do not balance, the `}` is missing: the block ends
+    // before the declaration, which is read at the top level (and so is
+    // what follows it).
+    let src = "fn f() -> Int {\n  fn g(x : Int) -> Int { x }\n  g 1\n\nfn h() -> Int { 2 }\n";
+    let (m, errs) = parse_v2(FileId(0), src);
+    assert_eq!(errs.len(), 2, "{:?}", messages(&errs));
+    assert_eq!(errs[0].message, "expected `}`, found keyword `fn`");
+    assert_eq!(errs[0].primary_span().map(|s| s.start), Some(18));
+    points_to(&errs[0], brace(src, 0), "not closed");
+    assert_eq!(errs[1].message, "expected a declaration, found `g`");
+    let out = print::print_module(&m);
+    assert!(
+        out.contains("(def g (x) x)") && out.contains("(def h () 2)"),
+        "{out}"
+    );
 }
 
 #[test]

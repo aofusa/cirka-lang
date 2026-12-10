@@ -1,0 +1,4 @@
+extern "C" { fn puts(Ptr CChar) -> IO CInt;
+fn a() -> Int { 1 }
+fn b() -> Int { 2 }
+fn main() -> IO () { pure () }
