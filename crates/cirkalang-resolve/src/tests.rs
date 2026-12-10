@@ -366,3 +366,91 @@ get t = case t of
         "E1106: `A.MkT` is private\nE1106: `A.MkT` is private\nE1106: `A.MkL` is private"
     );
 }
+
+/// A loader whose `Prelude` is a library, in [`LIBRARY_SYNTAX`].
+struct LibLoader(MemLoader);
+
+impl Loader for LibLoader {
+    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<(FileId, String)> {
+        self.0.load(sm, path)
+    }
+
+    fn syntax(&self, path: &[String]) -> Option<Syntax> {
+        (path == ["Prelude"]).then_some(LIBRARY_SYNTAX)
+    }
+}
+
+/// Resolves the program of `files` whose root is `Main`, in the v2 syntax.
+fn run_v2(files: &[(&str, &str)], lib_prelude: bool) -> Result<Program, Vec<Diagnostic>> {
+    let mut map: HashMap<String, String> = files
+        .iter()
+        .map(|(n, t)| (n.to_string(), t.to_string()))
+        .collect();
+    let text = map.remove("Main").unwrap();
+    let mut sm = SourceMap::new();
+    let id = sm.add("Main.cirka".to_string(), text.clone());
+    let opts = Options {
+        syntax: Syntax::V2,
+        ..Default::default()
+    };
+    if lib_prelude {
+        resolve_program(&mut sm, id, &text, &mut LibLoader(MemLoader(map)), &opts)
+    } else {
+        resolve_program(&mut sm, id, &text, &mut MemLoader(map), &opts)
+    }
+}
+
+#[test]
+fn parses_each_module_in_its_syntax() {
+    // FEAT-0304: the program in the v2 syntax imports a module of its own
+    // (in the same syntax) and the Prelude, a library in the legacy syntax.
+    let files = [
+        ("Prelude", PRELUDE),
+        ("Util", "module Util;\nfn twice(x : Int) -> Int { x + x }"),
+        (
+            "Main",
+            "import Util;\nfn main() -> List Int { twice (1 + 2) :: Nil }",
+        ),
+    ];
+    let p = run_v2(&files, true).unwrap_or_else(|e| panic!("{e:?}"));
+    let out = print::print_module(&p, "Main");
+    assert!(out.contains("Util.twice"), "{out}");
+    assert!(out.contains("Prelude.+"), "{out}");
+    // Without what the loader knows, the Prelude is read in the syntax of
+    // the program, where it is not valid.
+    let errs = run_v2(&files, false).unwrap_err();
+    assert!(
+        errs.iter().any(|e| e.code.as_deref() == Some("E1002")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn fs_loader_reads_libraries_in_their_syntax() {
+    let dir = std::env::temp_dir().join(format!("cirka-fs-loader-{}", std::process::id()));
+    let own = dir.join("own");
+    let lib = dir.join("lib");
+    std::fs::create_dir_all(own.join("A")).unwrap();
+    std::fs::create_dir_all(&lib).unwrap();
+    for (p, text) in [
+        (own.join("A").join("B.cirka"), "fn f() -> Int { 1 }"),
+        (lib.join("Prelude.cirka"), "f : Int\nf = 1\n"),
+        (lib.join("Own.cirka"), "f : Int\nf = 1\n"),
+        (own.join("Own.cirka"), "fn f() -> Int { 1 }"),
+    ] {
+        std::fs::write(p, text).unwrap();
+    }
+    let loader = FsLoader {
+        roots: vec![own, lib],
+        own_roots: 1,
+    };
+    let path = |s: &str| -> Vec<String> { s.split('.').map(String::from).collect() };
+    // The program's modules take the syntax of the program (`None`), also
+    // when a library has a module of the same name; the libraries keep
+    // theirs.
+    assert_eq!(loader.syntax(&path("A.B")), None);
+    assert_eq!(loader.syntax(&path("Own")), None);
+    assert_eq!(loader.syntax(&path("Prelude")), Some(LIBRARY_SYNTAX));
+    assert_eq!(loader.syntax(&path("Missing")), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -9,6 +9,7 @@
 pub mod rast;
 
 use cirka_diagnostics::{Diagnostic, FileId, SourceMap, Span};
+pub use cirkalang_syntax::Syntax;
 use cirkalang_syntax::ast;
 use cirkalang_syntax::testing::CAPABILITIES;
 use rast::*;
@@ -30,30 +31,60 @@ pub trait Loader {
     fn not_found_hint(&self, _path: &[String]) -> Option<String> {
         None
     }
+
+    /// The surface syntax of module `path` (just loaded), when the loader
+    /// knows it: the libraries keep theirs whatever the program uses.
+    /// `None`: the syntax of the program ([`Options::syntax`]).
+    fn syntax(&self, _path: &[String]) -> Option<Syntax> {
+        None
+    }
 }
 
-/// Loads `A/B.cirka` from the first root that has it.
+/// The syntax of the libraries in `lib/cirkalang` (FEAT-0304): legacy until
+/// they are rewritten in the v2 syntax (Phase 1-4 of 12-cirkalang.md §9.1).
+pub const LIBRARY_SYNTAX: Syntax = Syntax::Legacy;
+
+/// Loads `A/B.cirka` from the first root that has it. The first
+/// `own_roots` roots hold the program's modules, in the syntax of the
+/// program; the others are libraries, in [`LIBRARY_SYNTAX`].
 pub struct FsLoader {
     pub roots: Vec<PathBuf>,
+    pub own_roots: usize,
+}
+
+impl FsLoader {
+    /// The file of module `path` under `root`.
+    fn file(root: &Path, path: &[String]) -> PathBuf {
+        let mut p = root.to_path_buf();
+        for (i, seg) in path.iter().enumerate() {
+            if i + 1 == path.len() {
+                p.push(format!("{seg}.cirka"));
+            } else {
+                p.push(seg);
+            }
+        }
+        p
+    }
 }
 
 impl Loader for FsLoader {
     fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<(FileId, String)> {
         for r in &self.roots {
-            let mut p = r.clone();
-            for (i, seg) in path.iter().enumerate() {
-                if i + 1 == path.len() {
-                    p.push(format!("{seg}.cirka"));
-                } else {
-                    p.push(seg);
-                }
-            }
+            let p = Self::file(r, path);
             if let Ok(text) = std::fs::read_to_string(&p) {
                 let id = sm.add(p.display().to_string(), text.clone());
                 return Some((id, text));
             }
         }
         None
+    }
+
+    fn syntax(&self, path: &[String]) -> Option<Syntax> {
+        let i = self
+            .roots
+            .iter()
+            .position(|r| Self::file(r, path).is_file())?;
+        (i >= self.own_roots).then_some(LIBRARY_SYNTAX)
     }
 }
 
@@ -86,6 +117,9 @@ pub struct Options {
     /// Import `Prelude` implicitly (when it can be found).
     pub prelude: bool,
     pub tests: TestMode,
+    /// The surface syntax of the program's modules (FEAT-0304); a
+    /// [`Loader`] may say otherwise for the modules it loads.
+    pub syntax: Syntax,
 }
 
 impl Default for Options {
@@ -93,6 +127,7 @@ impl Default for Options {
         Options {
             prelude: true,
             tests: TestMode::Strip,
+            syntax: Syntax::Legacy,
         }
     }
 }
@@ -113,8 +148,9 @@ pub fn resolve_program(
         visiting: Vec::new(),
         tests: opts.tests,
         test_decls: HashMap::new(),
+        syntax: opts.syntax,
     };
-    let (m, errs) = cirkalang_syntax::parse(root, root_text);
+    let (m, errs) = cirkalang_syntax::parse_with(opts.syntax, root, root_text);
     st.errs.extend(errs);
     let root_name = m
         .name
@@ -166,7 +202,8 @@ pub fn resolve_program(
 }
 
 /// Convenience: reads `main_file`, uses its directory and `lib_roots` as
-/// source roots.
+/// source roots. The modules of its directory are in the syntax of
+/// `opts`; those of `lib_roots` in [`LIBRARY_SYNTAX`].
 pub fn resolve_file(
     sm: &mut SourceMap,
     main_file: &Path,
@@ -180,7 +217,11 @@ pub fn resolve_file(
             .unwrap_or_default(),
     ];
     roots.extend(lib_roots.iter().cloned());
-    resolve_main(sm, main_file, &mut FsLoader { roots }, opts)
+    let mut loader = FsLoader {
+        roots,
+        own_roots: 1,
+    };
+    resolve_main(sm, main_file, &mut loader, opts)
 }
 
 /// Reads `main_file` and resolves it with its imports from `loader`.
@@ -226,6 +267,8 @@ struct State {
     tests: TestMode,
     /// Per module: its tests and the names defined only for tests.
     test_decls: HashMap<String, cirkalang_syntax::testing::Expanded>,
+    /// The syntax of the modules whose loader does not tell theirs.
+    syntax: Syntax,
 }
 
 impl State {
@@ -362,7 +405,8 @@ impl State {
             }
             match loader.load(sm, &path) {
                 Some((fid, text)) => {
-                    let (sub, errs) = cirkalang_syntax::parse(fid, &text);
+                    let syntax = loader.syntax(&path).unwrap_or(self.syntax);
+                    let (sub, errs) = cirkalang_syntax::parse_with(syntax, fid, &text);
                     self.errs.extend(errs);
                     self.add_module(sm, loader, imp.clone(), fid, sub, prelude, Some(*sp));
                 }
