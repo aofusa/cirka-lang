@@ -630,3 +630,36 @@ fn checks_in_predicates_are_decided_where_they_run() {
     assert_eq!(count_global(&prog, body_of(&prog, "Main.c1"), chk), 1);
     assert_eq!(count_global(&prog, body_of(&prog, "Main.c2"), chk), 2);
 }
+
+/// A precondition of a function that is not applied by its name (the
+/// result of `ident`, a local) is named by its predicate (FEAT-0305;
+/// before, after the head of the application: `Main.ident`, or the
+/// printed term).
+#[test]
+fn preconditions_of_unnamed_functions_are_named_by_their_predicates() {
+    let (_, c) = checked_in(
+        "module Main\n\
+         clamp : (lo : Int) -> (hi : Int) -> {0 r : {u : () | primLeInt lo hi}} -> (x : Int) -> Int\n\
+         clamp lo hi x = x\n\
+         ident : a -> a\n\
+         ident x = x\n\
+         bad : Int\n\
+         bad = ident clamp 5 1 3\n\
+         open : Int -> Int\n\
+         open a = let f = clamp in f a 5 3\n",
+        Contracts::Check,
+    );
+    let ms = messages(&c);
+    assert_eq!(ms.len(), 2, "{ms:?}");
+    assert_eq!(ms[0], "E0501: the precondition `5 <= 1` does not hold");
+    assert!(
+        ms[1].starts_with("W0507: checked at run time: cannot")
+            && ms[1].ends_with(" the precondition `a <= 5`"),
+        "{ms:?}"
+    );
+    let msgs: Vec<&str> = c.unproved.iter().map(|(_, m)| m.as_str()).collect();
+    assert_eq!(
+        msgs,
+        ["contract violated in `Main.open`: precondition: a <= 5"]
+    );
+}

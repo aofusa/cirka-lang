@@ -62,23 +62,41 @@ enum Says {
     NotDecided,
 }
 
-/// What an obligation is about: the refinement `p`, or the precondition
-/// `p` of the function `callee` (FEAT-0305).
+/// What an obligation is about.
+#[derive(Clone, Copy)]
+enum About<'a> {
+    /// A value checked against a refinement.
+    Refinement,
+    /// The precondition of an application (FEAT-0305), with the name of
+    /// the function when it is known ([`RefineSite::callee`]).
+    Precondition(Option<&'a str>),
+}
+
+/// What an obligation is about, and its predicate.
 struct Subject<'a> {
-    callee: Option<&'a str>,
+    about: About<'a>,
     /// The predicate as source-like text.
     shown: String,
 }
 
 impl Subject<'_> {
-    fn says(&self, what: Says) -> String {
-        let (subject, tail) = match self.callee {
-            None => (format!("the refinement `{}`", self.shown), String::new()),
-            Some(f) => (
+    /// The refinement `p`, the precondition `p`, or the precondition of
+    /// `f` (then with `p` after the verb).
+    fn name(&self) -> (String, String) {
+        match self.about {
+            About::Refinement => (format!("the refinement `{}`", self.shown), String::new()),
+            About::Precondition(None) => {
+                (format!("the precondition `{}`", self.shown), String::new())
+            }
+            About::Precondition(Some(f)) => (
                 format!("the precondition of `{f}`"),
                 format!(": `{}`", self.shown),
             ),
-        };
+        }
+    }
+
+    fn says(&self, what: Says) -> String {
+        let (subject, tail) = self.name();
         match what {
             Says::DoesNotHold => format!("{subject} does not hold{tail}"),
             Says::CannotVerify => format!("cannot verify {subject}{tail}"),
@@ -89,25 +107,26 @@ impl Subject<'_> {
 
     /// E0501: its run-time check would use `x`, an erased variable.
     fn not_at_run_time(&self, x: &str) -> Diagnostic {
-        let what = match self.callee {
-            None => format!("the refinement `{}`", self.shown),
-            Some(f) => format!("the precondition of `{f}`"),
-        };
+        let (what, tail) = self.name();
         let d = Diagnostic::error(format!(
             "{what} cannot be checked at run time: it uses the erased `{x}`"
         ))
         .with_code("E0501");
-        match self.callee {
-            None => d,
-            Some(_) => d.with_note(format!("the precondition is `{}`", self.shown)),
+        if tail.is_empty() {
+            d
+        } else {
+            d.with_note(format!("the precondition is `{}`", self.shown))
         }
     }
 
     /// The message of its run-time check in the definition `def`.
     fn violated(&self, def: &str) -> String {
-        match self.callee {
-            None => format!("contract violated in `{def}`: {}", self.shown),
-            Some(f) => format!(
+        match self.about {
+            About::Refinement => format!("contract violated in `{def}`: {}", self.shown),
+            About::Precondition(None) => {
+                format!("contract violated in `{def}`: precondition: {}", self.shown)
+            }
+            About::Precondition(Some(f)) => format!(
                 "contract violated in `{def}`: precondition of `{f}`: {}",
                 self.shown
             ),
@@ -156,7 +175,11 @@ pub fn check(
             running.contains(&ob.path)
         };
         let subject = Subject {
-            callee: site.callee.as_deref(),
+            about: if site.precondition {
+                About::Precondition(site.callee.as_deref())
+            } else {
+                About::Refinement
+            },
             shown: show(
                 ev,
                 facts,
@@ -327,7 +350,7 @@ impl Insert<'_> {
                             .prog
                             .refine_sites
                             .get(k)
-                            .is_some_and(|s| s.callee.is_some()) =>
+                            .is_some_and(|s| s.precondition) =>
                 {
                     self.checked(&aargs, k, path)
                 }
@@ -478,11 +501,11 @@ fn obligation(
             if !vs.is_empty() {
                 d = d.with_note(format!("counterexample: {}", vs.join(", ")));
             }
-            let help = match subject.callee {
-                None => {
+            let help = match subject.about {
+                About::Refinement => {
                     "check the value, add a condition (`if`), or refine the type of what it is computed from"
                 }
-                Some(_) => {
+                About::Precondition(_) => {
                     "check the arguments, add a condition (`if`), or require it of the caller (`requires`)"
                 }
             };

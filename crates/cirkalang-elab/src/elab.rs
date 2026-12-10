@@ -5668,17 +5668,24 @@ impl Elab<'_> {
             return None;
         };
         let body = self.check(cx, e, a, rig);
-        let site = self.refine_site(sp(e), None, rig == Mult::Zero);
+        let site = self.refine_site(sp(e), false, None, rig == Mult::Zero);
         Some(self.refine_mark(cx, prim, a, p, site, body))
     }
 
     /// A new refinement site (`Program::refine_sites`) in the definition
     /// being elaborated.
-    fn refine_site(&self, span: Span, callee: Option<String>, erased: bool) -> usize {
+    fn refine_site(
+        &self,
+        span: Span,
+        precondition: bool,
+        callee: Option<String>,
+        erased: bool,
+    ) -> usize {
         let mut sites = self.sites.borrow_mut();
         sites.push(RefineSite {
             span,
             def: self.current.borrow().clone(),
+            precondition,
             callee,
             erased,
         });
@@ -5763,23 +5770,36 @@ impl Elab<'_> {
 
     /// The proof of the precondition `p` of the function `t` applies,
     /// at the application `span`: `primRefine {()} p site ()`, an
-    /// obligation like that of a refinement, which names the function.
-    /// (An erased application, in a type or an erased value, is not run.)
+    /// obligation like that of a refinement, which names the function
+    /// when it is known ([`RefineSite::callee`]). (An erased application,
+    /// in a type or an erased value, is not run.)
     fn prove_precondition(&self, cx: &Cxt, t: &Term, p: &Val, span: Span) -> Term {
         let b = &self.prog.builtins;
         let (Some(prim), Some(unit), Some(mk)) = (b.refine, b.unit, b.mk_unit) else {
             return Term::Error;
         };
-        let mut h = t;
+        // The head of the application and the number of its arguments:
+        // the parameter is the head's when its type, as declared, has more
+        // parameters (not when it comes from the result, `id clamp 5 1 3`).
+        let (mut h, mut n) = (t, 0);
         while let Term::App(f, _, _) = h {
             h = f;
+            n += 1;
         }
         let callee = match h {
-            Term::Global(g) => self.prog.name(*g).to_string(),
-            _ => print_term(&self.prog, &mut cx.names.clone(), h),
+            Term::Global(g) => {
+                let mut params = 0;
+                let mut ty = self.prog.type_of(*g);
+                while let Some(Term::Pi(_, _, _, _, c)) = ty {
+                    params += 1;
+                    ty = Some(c);
+                }
+                (n < params).then(|| self.prog.name(*g).to_string())
+            }
+            _ => None,
         };
         let erased = self.erased.get().is_some() || self.in_type.get();
-        let site = self.refine_site(span, Some(callee), erased);
+        let site = self.refine_site(span, true, callee, erased);
         let a = Val::Data(unit, Vec::new());
         self.refine_mark(cx, prim, &a, p, site, Term::Global(mk))
     }

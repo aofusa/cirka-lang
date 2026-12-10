@@ -1073,7 +1073,9 @@ fn instances_do_not_take_types_at_run_time() {
 /// could not be: E1210). Each application that reaches it proves it with
 /// `()` marked as a value checked against the refinement, at a site that
 /// names the function: a full call, a partial application, and the use of
-/// a function without parameters.
+/// a function without parameters. The function is named only when its
+/// own type has the parameter: not a local, nor `ident`, whose result
+/// has it (before, the site named the head, `Main.ident`).
 #[test]
 fn preconditions_are_proved_where_functions_are_applied() {
     let prelude = format!(
@@ -1100,23 +1102,37 @@ fn preconditions_are_proved_where_functions_are_applied() {
          ghost : (0 n : Int) -> Int\n\
          ghost n = 0\n\
          unrun : Int\n\
-         unrun = ghost (clamp 1 5 3)\n",
+         unrun = ghost (clamp 1 5 3)\n\
+         ident : a -> a\n\
+         ident x = x\n\
+         viaIdent : Int\n\
+         viaIdent = ident clamp 1 5 3\n\
+         viaLocal : Int\n\
+         viaLocal = let f = clamp in f 1 5 3\n\
+         nine : {u : Int | primLeInt u 9}\n\
+         nine = 3\n",
     );
     assert!(e.diags.is_empty(), "{:?}", codes(&e));
     let p = e.program.expect("elaborated");
-    let sites: Vec<(&str, Option<&str>, bool)> = p
+    let sites: Vec<(&str, bool, Option<&str>, bool)> = p
         .refine_sites
         .iter()
-        .map(|s| (s.def.as_str(), s.callee.as_deref(), s.erased))
+        .map(|s| {
+            let def = s.def.as_str();
+            (def, s.precondition, s.callee.as_deref(), s.erased)
+        })
         .collect();
     // An erased application (in `unrun`) is not run, nor its check.
     assert_eq!(
         sites,
         [
-            ("Main.full", Some("Main.clamp"), false),
-            ("Main.part", Some("Main.clamp"), false),
-            ("Main.use", Some("Main.limit"), false),
-            ("Main.unrun", Some("Main.clamp"), true),
+            ("Main.full", true, Some("Main.clamp"), false),
+            ("Main.part", true, Some("Main.clamp"), false),
+            ("Main.use", true, Some("Main.limit"), false),
+            ("Main.unrun", true, Some("Main.clamp"), true),
+            ("Main.viaIdent", true, None, false),
+            ("Main.viaLocal", true, None, false),
+            ("Main.nine", false, None, false),
         ]
     );
     // Only `()`: an erased implicit refined `Int` is still inferred.
