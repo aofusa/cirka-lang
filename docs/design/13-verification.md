@@ -129,6 +129,23 @@ data Range : Type where
   `check` は示せなかった義務の印 `primRefine` を `checkContract` (Prelude) に置き換えて実行時に検査する。
 - 構成子の `invariant` (フィールドの部分集合型) は、値を構成子で分解した所だけでなく、分解していない値の射影についても仮定する
   (v0.0.6、spec-v0.0.6.md §5.3。文字列のビューの長さが負でないことなど)。
+- v0.1.0 の v2 構文 ([12-cirkalang.md](12-cirkalang.md) §9.1) では、契約を関数の頭と構築子に括弧で書く: `requires (p)`・
+  `ensures (r => q)`・`invariant (p)`。`ensures (r => q)` の `r` は結果を名付け、legacy の `ensures \r => q` と同じ AST になる
+  (`ensures (\r => q)` や結果の関数 `ensures (isSorted)` もそのまま書ける。FEAT-0305、§9.1 の設計判断 23)。脱糖と検査は
+  legacy と共通。上の例は v2 では次のとおり (型変数 `r` は角括弧で宣言する。§9.1 の設計判断 21)。
+
+  ```
+  fn binarySearch[implicit r : Region](arr : Ref r (Array Int), key : Int) -> Borrow r (Maybe Nat)
+    requires (sorted arr)
+    ensures (res => match res {
+      Just i => i < length arr && arr ! i == key;
+      Nothing => not (elem key arr)
+    });
+
+  data Range -> Type {
+    MkRange : (lo : Int) -> (hi : Int) -> Range invariant (lo <= hi)
+  }
+  ```
 - `--contracts`:
 
 | モード | 動作 | 実行時コスト |
