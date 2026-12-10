@@ -141,6 +141,8 @@ GHC の `Control.Exception` を存在型 (§2.1) の上に置く。投げる・�
 
 - ランタイムのメッセージ (BYTES)。今あるすべての失敗 (`error`・`undefined`・パターンとレコードの失敗・0 での除算・範囲外・`<<loop>>`)
   がこれで、投げる側は変えない。`Int` の除算と負の量のシフトの溢れ (FEAT-0147) も、GHC の `overflowError` と同じ文言のメッセージで投げる。
+  標準のハンドルへの出力の符号化の失敗 (BUG-0062) も、GHC の `IOError` を `show` した文言のメッセージで投げる (出力するプログラムが
+  捕まらなかった例外のフックと `IOError` の `show` を持たずに済む)。
 - Haskell の `SomeException` を `cast` で `Any` にしたもの (`throw`・`throwIO`)。
 
 ライブラリは両方を `Exn` (Core の `Any` の newtype。`IORef` と同じ宣言) として受け取り、純粋な外部関数 `cirka_exception_is_message`
@@ -157,6 +159,7 @@ GHC の `Control.Exception` を存在型 (§2.1) の上に置く。投げる・�
 | `No match in record selector …` | `RecSelError` |
 | `…: Missing field in record construction …` | `RecConError` |
 | `No instance nor default method for class operation …` | `NoMethodError` |
+| `<stdout>: <位置>: invalid argument (cannot encode character '…')`・`<stderr>: …` (改行を含まない。BUG-0062) | `IOException` (`InvalidArgument`。ハンドル・位置・説明・ファイル名 (`<stdout>`) をメッセージから戻す) |
 | ほか (`index out of bounds`・`Prelude.head: empty list` など) | `ErrorCall` (GHC の配列の範囲外も `ErrorCall`) |
 
 表の型の `show` は GHC 9.4 の文言になる: `PatternMatchFail`・`RecConError`・`NoMethodError` は GHC と同じく末尾に改行を持ち

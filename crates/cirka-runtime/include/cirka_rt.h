@@ -82,6 +82,26 @@ void    cirka_write_char(int64_t c);
 void    cirka_write_bytes(void *bytes);
 void    cirka_ewrite_bytes(void *bytes);
 void    cirka_flush(void);
+/* The output of aCHC's handles (BUG-0062, BUG-0063): the buffering mode of
+ * a standard descriptor (0 none, 1 line, 2 block, -n a block of n); the
+ * commit of the first k bytes that hPutStr staged in `staged` (borrowed;
+ * how: 1 flushes stdout after, 4 checks for a surrogate) and hPutChar.
+ * The result is 0, the code + 1 of a surrogate that UTF-8 cannot encode
+ * (the bytes before it are written), or -errno of a failed write. The
+ * ASCII start of a short string is staged in the k low bytes of a word
+ * (cirka_put_word), moved to a byte string of cap bytes when it outgrows
+ * it (cirka_bytes_of_word, owned). cirka_std_put_char is hPutChar of a
+ * standard descriptor with its mode, and cirka_std_put_message the message
+ * (owned) of GHC's error when one of them cannot encode the character of
+ * code r - 1 (mode 0: in hPutChar, else in commitBuffer). */
+int64_t cirka_std_mode(int64_t fd);
+void    cirka_set_std_mode(int64_t fd, int64_t mode);
+int64_t cirka_put_commit(int64_t fd, void *staged, int64_t k, int64_t how);
+int64_t cirka_put_word(int64_t fd, int64_t w, int64_t k, int64_t how);
+void   *cirka_bytes_of_word(int64_t w, int64_t cap);
+int64_t cirka_put_char(int64_t fd, int64_t mode, int64_t c);
+int64_t cirka_std_put_char(int64_t fd, int64_t c);
+void   *cirka_std_put_message(int64_t fd, int64_t mode, int64_t r);
 int64_t cirka_read_byte(void);
 /* The text of stdin for aCHC (BUG-0061): the next character, -1 at the end,
  * or -1 - b before a malformed UTF-8 sequence that starts with the byte b

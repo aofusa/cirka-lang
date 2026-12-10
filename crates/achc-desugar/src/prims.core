@@ -29,8 +29,15 @@
 
 (extern cirka_write_char (Int#) Unit#)
 (extern cirka_write_bytes (Bytes) Unit#)
-(extern cirka_ewrite_bytes (Bytes) Unit#)
 (extern cirka_flush () Unit#)
+(extern cirka_std_mode (Int#) Int#)
+(extern cirka_set_std_mode (Int# Int#) Unit#)
+(extern cirka_put_commit (Int# Bytes Int# Int#) Int#)
+(extern cirka_put_word (Int# Int# Int# Int#) Int#)
+(extern cirka_bytes_of_word (Int# Int#) Bytes)
+(extern cirka_put_char (Int# Int# Int#) Int#)
+(extern cirka_std_put_char (Int# Int#) Int#)
+(extern cirka_std_put_message (Int# Int# Int#) Bytes)
 (extern cirka_peek_byte () Int#)
 (extern cirka_mem_read (Int# Int#) Int#)
 (extern cirka_mem_write (Int# Int# Int#) Unit#)
@@ -244,6 +251,42 @@
 (def prim$unpack (-> Bytes (List Char))
   (lam ((s Bytes)) (prim$unpack_from s 0 (prim bytes_len s))))
 
+; As `prim$unpack_from` for a message of an exception, where `prim$pack`
+; left surrogates in generalized UTF-8: they are decoded, so that the
+; message of `error` is its string (BUG-0062).
+(def prim$unpack_msg_from (-> Bytes Int# Int# (List Char))
+  (lam ((s Bytes) (i Int#) (n Int#))
+    (case (prim lt i n) (k Int#) (List Char)
+      (0 (con Nil (Char)))
+      (_ (let! (b0 Int# (prim bytes_get s i))
+          (case (prim lt b0 128) (k1 Int#) (List Char)
+            (1 (con Cons (Char) (con C# () b0) (prim$unpack_msg_from s (prim add i 1) n)))
+            (_ (let! (r Int# (extern cirka_utf8_decode s i n))
+              (case (prim lt r 0) (k2 Int#) (List Char)
+                (1 (let! (g Int# (prim$surrogate_at s i n))
+                     (case (prim lt g 0) (k3 Int#) (List Char)
+                       (1 (con Cons (Char) (con C# () (prim add b0 56320))
+                            (prim$unpack_msg_from s (prim add i 1) n)))
+                       (_ (con Cons (Char) (con C# () g)
+                            (prim$unpack_msg_from s (prim add i 3) n))))))
+                (_ (con Cons (Char) (con C# () (prim shr r 3))
+                     (prim$unpack_msg_from s (prim add i (prim and r 7)) n))))))))))))
+
+; The surrogate that the bytes at `i` (of `n`) are in generalized UTF-8
+; (ED A0..BF 80..BF), or -1.
+(def prim$surrogate_at (-> Bytes Int# Int# Int#)
+  (lam ((s Bytes) (i Int#) (n Int#))
+    (case (prim lt (prim add i 2) n) (k Int#) Int#
+      (0 -1)
+      (_ (let! (b0 Int# (prim bytes_get s i))
+           (let! (b1 Int# (prim bytes_get s (prim add i 1)))
+             (let! (b2 Int# (prim bytes_get s (prim add i 2)))
+               (case (prim and (prim eq b0 237)
+                       (prim and (prim eq (prim shr b1 5) 5) (prim eq (prim shr b2 6) 2)))
+                     (k2 Int#) Int#
+                 (0 -1)
+                 (_ (prim or 53248 (prim or (prim shl (prim and b1 63) 6) (prim and b2 63))))))))))))
+
 ; As `prim$unpack_from`, for the text of a handle (GHC's locale encoding,
 ; which fails): a malformed sequence ends the list with `bad b`, where `b`
 ; is its first byte (BUG-0061).
@@ -306,9 +349,38 @@
                         (let! (u4 Unit# (prim bytes_set r (prim add i 3) (prim or 128 (prim and x 63))))
                           (prim$fill_chars r (prim add i 4) rest)))))))))))))))))
 
+; The UTF-8 of a string; surrogates, which UTF-8 cannot encode, in
+; generalized UTF-8, so that the messages of `error` keep them (BUG-0062).
 (def prim$pack (-> (List Char) Bytes)
   (lam ((l (List Char)))
     (prim$fill_chars (prim bytes_new (prim$chars_len l 0)) 0 l)))
+
+; A file name as GHC's file system encoding (`//ROUNDTRIP`) encodes it:
+; U+DC80..U+DCFF, which the decoding of names gives for malformed bytes,
+; are those bytes 0x80..0xFF (BUG-0062). The base library fails before at
+; the other surrogates.
+(def prim$pack_fs (-> (List Char) Bytes)
+  (lam ((l (List Char)))
+    (prim$fill_fs (prim bytes_new (prim$fs_len l 0)) 0 l)))
+
+(def prim$fs_len (-> (List Char) Int# Int#)
+  (lam ((l (List Char)) (acc Int#))
+    (case l (l1 (List Char)) Int#
+      ((Nil) acc)
+      ((Cons c r) (case c (c1 Char) Int#
+        ((C# x) (prim$fs_len r (prim add acc
+          (case (prim eq (prim shr x 7) 441) (k Int#) Int# (1 1) (_ (prim$utf8_len x)))))))))))
+
+(def prim$fill_fs (-> Bytes Int# (List Char) Bytes)
+  (lam ((r Bytes) (i Int#) (l (List Char)))
+    (case l (l1 (List Char)) Bytes
+      ((Nil) r)
+      ((Cons c rest) (case c (c1 Char) Bytes
+        ((C# x) (case (prim eq (prim shr x 7) 441) (k Int#) Bytes
+          (1 (let! (u Unit# (prim bytes_set r i (prim sub x 56320)))
+               (prim$fill_fs r (prim add i 1) rest)))
+          (_ (let! (r2 Bytes (prim$utf8_set r i x))
+               (prim$fill_fs r2 (prim add i (prim$utf8_len x)) rest))))))))))
 
 (def prim$show_int (-> Int (List Char))
   (lam ((a Int)) (case a (a1 Int) (List Char) ((I# x) (prim$unpack (prim$int_to_bytes x))))))
@@ -356,13 +428,9 @@
     (lam ((m (-> Unit# (Lazy a))) (k (-> a Unit# (Lazy b))) (w Unit#))
       (case (m w) (s (Lazy a)) (Lazy b) ((Lazy x) (k x w))))))
 
-(def prim$put_char (-> Char Unit# Unit)
-  (lam ((c Char) (w Unit#))
-    (case c (c1 Char) Unit
-      ((C# x) (let! (u Unit# (extern cirka_write_char x)) (con Unit ()))))))
-
 ; Writes the characters one at a time, so a lazily produced string is
-; output as it is evaluated.
+; output as it is evaluated (the unit tests' `putStr`; Cirka.Base writes
+; with `put_text`).
 (def prim$put_str (-> (List Char) Unit# Unit)
   (lam ((s (List Char)) (w Unit#))
     (case s (s1 (List Char)) Unit
@@ -370,10 +438,166 @@
       ((Cons c r) (case c (c1 Char) Unit
         ((C# x) (let! (u Unit# (extern cirka_write_char x)) (prim$put_str r w))))))))
 
-; Writes a string to stderr (as one block of bytes).
-(def prim$put_err_str (-> (List Char) Unit# Unit)
-  (lam ((s (List Char)) (w Unit#))
-    (let! (u Unit# (extern cirka_ewrite_bytes (prim$pack s))) (con Unit ()))))
+;; ---- the output of the handles (BUG-0062, BUG-0063, 05-runtime.md §5) ----
+;; The descriptor `d` is stdout (its buffer), stderr or a file; the
+;; buffering mode `m` is 0 (none), 1 (line), 2 or negative (block).
+;; `put_text` is GHC's `hPutStr` (a newline follows when `nl` is 1): without
+;; a buffer each character is written as it is evaluated; otherwise the
+;; characters are staged and committed when 2047 are staged (before the
+;; next one is evaluated), after a newline in line mode, and at the end, so
+;; an exception while the string is evaluated drops the staged ones. The
+;; result is 0, the code + 1 of the first character that UTF-8 cannot
+;; encode (a surrogate: the characters before it are written, and those
+;; after it in the same commit are evaluated and dropped), or `-errno` of a
+;; failed write to a file.
+(def prim$put_text (-> Int Int Int (List Char) Unit# Int)
+  (lam ((d Int) (m Int) (nl Int) (s (List Char)) (w Unit#))
+    (case d (d1 Int) Int ((I# f)
+      (case m (m1 Int) Int ((I# k)
+        (case nl (nl1 Int) Int ((I# e)
+          (case k (k1 Int#) Int
+            (0 (con I# () (prim$put_each f e s)))
+            (_ (con I# () (prim$put_word
+                 (prim or (prim shl f 3) (prim or e (prim shl (prim eq k 1) 1)))
+                 0 0 s))))))))))))
+
+; Without a buffer: as GHC's `hPutChars`, then the newline if `e` is 1.
+(def prim$put_each (-> Int# Int# (List Char) Int#)
+  (lam ((f Int#) (e Int#) (s (List Char)))
+    (case s (s1 (List Char)) Int#
+      ((Nil) (case e (e1 Int#) Int# (0 0) (_ (extern cirka_put_char f 0 10))))
+      ((Cons c r) (case c (c1 Char) Int#
+        ((C# x) (let! (t Int# (extern cirka_put_char f 0 x))
+          (case t (t1 Int#) Int# (0 (prim$put_each f e r)) (_ t)))))))))
+
+;; With a buffer, the start of the string while it is ASCII: staged in the
+;; `k` low bytes of the word `w` (at most 8), so that a short string needs
+;; no byte string. `c` is as `put_staged`'s, which takes over when the
+;; string outgrows the word (`n` is `k`).
+(def prim$put_word (-> Int# Int# Int# (List Char) Int#)
+  (lam ((c Int#) (w Int#) (k Int#) (s (List Char)))
+    (case s (s1 (List Char)) Int#
+      ((Nil) (case (prim and c 1) (e Int#) Int#
+        (0 (extern cirka_put_word (prim shr c 3) w k 0))
+        (_ (case (prim lt k 8) (q Int#) Int#
+          (1 (extern cirka_put_word (prim shr c 3) (prim or w (prim shl 10 (prim shl k 3)))
+               (prim add k 1) (prim and (prim shr c 1) 1)))
+          (_ (prim$put_nl c (extern cirka_bytes_of_word w 120) k))))))
+      ((Cons h r) (case h (h1 Char) Int# ((C# x)
+        (case (prim and (prim lt x 128) (prim lt k 8)) (q Int#) Int#
+          (0 (prim$put_stage c (extern cirka_bytes_of_word w 120) k k h r))
+          (_ (let! (w2 Int# (prim or w (prim shl x (prim shl k 3))))
+               (case (prim and (prim eq x 10) (prim shr c 1)) (q2 Int#) Int#
+                 (0 (prim$put_word c w2 (prim add k 1) r))
+                 (_ (let! (t Int# (extern cirka_put_word (prim shr c 3) w2 (prim add k 1) 1))
+                      (case t (t1 Int#) Int#
+                        (0 (prim$put_word c 0 0 r))
+                        (_ t))))))))))))))
+
+;; With a buffer: as GHC's `writeBlocks`. `b` holds the `k` bytes of the `n`
+;; characters staged. `c` is the descriptor times 8, plus 4 when a
+;; surrogate may be staged (generalized UTF-8: the commit checks for it),
+;; 2 in line mode, and 1 while the newline is to follow the string. As in
+;; GHC, a cell is evaluated before a full chunk is committed, and its
+;; character after. (The cell dies here, next to the `dup`s of its fields,
+;; so the backend frees it without a walk: `put_stage` takes them.)
+(def prim$put_staged (-> Int# Bytes Int# Int# (List Char) Int#)
+  (lam ((c Int#) (b Bytes) (k Int#) (n Int#) (s (List Char)))
+    (case s (s1 (List Char)) Int#
+      ((Nil) (case (prim and c 1) (e Int#) Int#
+        (0 (extern cirka_put_commit (prim shr c 3) b k (prim and c 4)))
+        (_ (case (prim lt n 2047) (q Int#) Int#
+          (1 (prim$put_nl c b k))
+          (_ (let! (t Int# (extern cirka_put_commit (prim shr c 3) b k (prim and c 4)))
+               (case t (t1 Int#) Int#
+                 (0 (prim$put_nl (prim and c -5) b 0))
+                 (_ t))))))))
+      ((Cons h r) (case (prim lt n 2047) (q Int#) Int#
+        (1 (prim$put_stage c b k n h r))
+        (_ (let! (t Int# (extern cirka_put_commit (prim shr c 3) b k (prim and c 4)))
+             (case t (t1 Int#) Int#
+               (0 (prim$put_stage (prim and c -5) b 0 0 h r))
+               (_ t)))))))))
+
+; Stages the character `h` (evaluated here) and goes on with `r`.
+(def prim$put_stage (-> Int# Bytes Int# Int# Char (List Char) Int#)
+  (lam ((c Int#) (b Bytes) (k Int#) (n Int#) (h Char) (r (List Char)))
+    (case h (h1 Char) Int# ((C# x)
+      (let! (b2 Bytes (case (prim lt (prim add k 3) (prim bytes_len b)) (q Int#) Bytes
+                        (1 b)
+                        (_ (prim bytes_resize b (prim mul (prim bytes_len b) 2)))))
+        (case (prim lt x 128) (q1 Int#) Int#
+          (1 (let! (u Unit# (prim bytes_set b2 k x))
+               (case (prim and (prim eq x 10) (prim shr c 1)) (q2 Int#) Int#
+                 (0 (prim$put_staged c b2 (prim add k 1) (prim add n 1) r))
+                 (_ (let! (t Int# (extern cirka_put_commit (prim shr c 3) b2 (prim add k 1)
+                                    (prim or (prim and c 4) 1)))
+                      (case t (t1 Int#) Int#
+                        (0 (prim$put_staged (prim and c -5) b2 0 0 r))
+                        (_ t)))))))
+          (_ (let! (b3 Bytes (prim$utf8_set b2 k x))
+               (prim$put_staged (prim or c (prim shl (prim eq (prim shr x 11) 27) 2))
+                 b3 (prim add k (prim$utf8_len x)) (prim add n 1) r)))))))))
+
+; Stages the newline that ends `hPutStrLn`'s string and commits (flushed in
+; line mode).
+(def prim$put_nl (-> Int# Bytes Int# Int#)
+  (lam ((c Int#) (b Bytes) (k Int#))
+    (let! (b2 Bytes (case (prim lt k (prim bytes_len b)) (q Int#) Bytes
+                      (1 b)
+                      (_ (prim bytes_resize b (prim add k 8)))))
+      (let! (u Unit# (prim bytes_set b2 k 10))
+        (extern cirka_put_commit (prim shr c 3) b2 (prim add k 1)
+          (prim or (prim and c 4) (prim and (prim shr c 1) 1)))))))
+
+; Writes the UTF-8 of `x` (of a surrogate, generalized UTF-8) into `r` at
+; `i`, which has room for its `prim$utf8_len x` bytes, and gives `r` back
+; (it stays unique for `bytes_set`).
+(def prim$utf8_set (-> Bytes Int# Int# Bytes)
+  (lam ((r Bytes) (i Int#) (x Int#))
+    (case (prim lt x 128) (k1 Int#) Bytes
+      (1 (let! (u Unit# (prim bytes_set r i x)) r))
+      (_ (case (prim lt x 2048) (k2 Int#) Bytes
+        (1 (let! (u Unit# (prim bytes_set r i (prim or 192 (prim shr x 6))))
+            (let! (u2 Unit# (prim bytes_set r (prim add i 1) (prim or 128 (prim and x 63))))
+              r)))
+        (_ (case (prim lt x 65536) (k3 Int#) Bytes
+          (1 (let! (u Unit# (prim bytes_set r i (prim or 224 (prim shr x 12))))
+              (let! (u2 Unit# (prim bytes_set r (prim add i 1) (prim or 128 (prim and (prim shr x 6) 63))))
+                (let! (u3 Unit# (prim bytes_set r (prim add i 2) (prim or 128 (prim and x 63))))
+                  r))))
+          (_ (let! (u Unit# (prim bytes_set r i (prim or 240 (prim shr x 18))))
+              (let! (u2 Unit# (prim bytes_set r (prim add i 1) (prim or 128 (prim and (prim shr x 12) 63))))
+                (let! (u3 Unit# (prim bytes_set r (prim add i 2) (prim or 128 (prim and (prim shr x 6) 63))))
+                  (let! (u4 Unit# (prim bytes_set r (prim add i 3) (prim or 128 (prim and x 63))))
+                    r))))))))))))
+
+; GHC's `hPutChar`: the character is written at once (flushed without a
+; buffer, or after a newline in line mode). The result is as `put_text`'s.
+(def prim$put_char_to (-> Int Int Char Unit# Int)
+  (lam ((d Int) (m Int) (c Char) (w Unit#))
+    (case c (c1 Char) Int ((C# x)
+      (case d (d1 Int) Int ((I# f)
+        (case m (m1 Int) Int ((I# k)
+          (con I# () (extern cirka_put_char f k x))))))))))
+
+; `put_char_to` of the standard descriptor `d` with its buffering mode.
+(def prim$std_put_char (-> Int Char Unit# Int)
+  (lam ((d Int) (c Char) (w Unit#))
+    (case c (c1 Char) Int ((C# x)
+      (case d (d1 Int) Int ((I# f)
+        (con I# () (extern cirka_std_put_char f x))))))))
+
+; The buffering mode of the standard descriptor `d` (GHC's default until
+; it is set: line for a terminal, block otherwise, none for stderr).
+(def prim$std_mode (-> Int Unit# Int)
+  (lam ((d Int) (w Unit#))
+    (case d (d1 Int) Int ((I# f) (con I# () (extern cirka_std_mode f))))))
+(def prim$set_std_mode (-> Int Int Unit# Unit)
+  (lam ((d Int) (m Int) (w Unit#))
+    (case d (d1 Int) Unit ((I# f)
+      (case m (m1 Int) Unit ((I# k)
+        (let! (u Unit# (extern cirka_set_std_mode f k)) (con Unit ()))))))))
 
 ;; Standard input for Cirka.Base (BUG-0061). `read_char` gives the next
 ;; character, -1 at the end, or -1 - b before a malformed sequence that
@@ -397,6 +621,22 @@
                       (_ (case n (n2 Int#) (List Char)
                            (1 (con Cons (Char) (con C# () (prim add c 1114112)) (con Nil (Char))))
                            (_ (prim$unpack_from b 0 n))))))))))))))
+
+; Fails as an output to the standard descriptor `d` that could not encode
+; the character of code `r - 1` (BUG-0062): with the text of GHC's error
+; (`<stdout>: commitBuffer: invalid argument (cannot encode character
+; '\57343')`, in `hPutChar` when the buffering mode `m` is 0), which
+; `cirkaRuntimeException` makes the `IOException` when it is caught. The
+; runtime builds the message: the failure stays two calls where the
+; output is inlined, which case-of-case may copy (in a loop that prints).
+(def prim$std_put_failed (forall (a) (-> Int Int Int Unit# a))
+  (tlam (a)
+    (lam ((d Int) (m Int) (r Int) (w Unit#))
+      (case d (d1 Int) a ((I# fd)
+        (case m (m1 Int) a ((I# md)
+          (case r (r1 Int) a ((I# rc)
+            (let! (u Unit# (extern cirka_panic_bytes (extern cirka_std_put_message fd md rc)))
+              (panic "unreachable" a)))))))))))
 
 ; Ends the program by the signal (`exitWith (ExitFailure (-sig))`,
 ; 05-runtime.md §7): 255 when it does not end the process.
@@ -709,7 +949,7 @@
 ;; them with `unpack_text`, BUG-0061).
 (def prim$fs_open (-> (List Char) Int Unit# Int)
   (lam ((p (List Char)) (m Int) (w Unit#))
-    (let! (b Bytes (prim$pack p))
+    (let! (b Bytes (prim$pack_fs p))
       (case m (m1 Int) Int ((I# k)
         (let! (r Int# (extern cirka_fs_open b k)) (con I# () r)))))))
 (def prim$fd_read (-> Int Int Unit# Bytes)
@@ -781,7 +1021,8 @@
 
 ; Only for a message (`exn_is_message`).
 (def prim$exn_message (-> Exn (List Char))
-  (lam ((e Exn)) (prim$unpack (cast e Bytes))))
+  (lam ((e Exn))
+    (let! (b Bytes (cast e Bytes)) (prim$unpack_msg_from b 0 (prim bytes_len b)))))
 
 (def prim$evaluate (forall (a) (-> a Unit# a))
   (tlam (a) (lam ((x a) (w Unit#)) (let! (y a x) y))))

@@ -25,6 +25,7 @@ exitFailure = exitWith (ExitFailure 1)
 exitSuccess :: IO a
 exitSuccess = exitWith ExitSuccess
 
--- | Writes the message and a newline to stderr, then `exitFailure`.
+-- | Writes the message and a newline to stderr (`hPutStrLn stderr`), then
+-- `exitFailure`.
 die :: String -> IO a
-die err = cirkaPutErr (err ++ "\n") >> exitFailure
+die err = cirkaStdPut 2 err 1 >> exitFailure

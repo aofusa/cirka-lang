@@ -191,6 +191,7 @@ unsafe extern "C" {
     pub fn unlink(path: *const c_char) -> c_int;
     pub fn __errno_location() -> *mut c_int;
     pub fn getenv(name: *const c_char) -> *const c_char;
+    pub fn isatty(fd: c_int) -> c_int;
     pub fn clock_gettime(clock: c_int, ts: *mut timespec) -> c_int;
     pub fn getrandom(buf: *mut c_void, n: size_t, flags: c_uint) -> ssize_t;
     pub fn _exit(code: c_int) -> !;

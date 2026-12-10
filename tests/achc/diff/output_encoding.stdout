@@ -1,0 +1,34 @@
+ef|block: <stdout>: commitBuffer: invalid argument (cannot encode character '\57343')
+|block, then an error: boom
+|hPutChar: <stdout>: hPutChar: invalid argument (cannot encode character '\55996')
+"\55296"
+|print: ok
+ab|line: <stdout>: commitBuffer: invalid argument (cannot encode character '\55296')
+gh
+ij|second line: <stdout>: commitBuffer: invalid argument (cannot encode character '\55296')
+a|none: <stdout>: hPutChar: invalid argument (cannot encode character '\56448')
+|none putChar: <stdout>: hPutChar: invalid argument (cannot encode character '\55296')
+|withFile: <tmp>/achc-output-encoding.txt: withFile: invalid argument (cannot encode character '\55296')
+"12"
+|hPutStr: <tmp>/achc-output-encoding.txt: commitBuffer: invalid argument (cannot encode character '\55296')
+|file hPutChar: <tmp>/achc-output-encoding.txt: hPutChar: invalid argument (cannot encode character '\57343')
+"569"
+|appendFile: <tmp>/achc-output-encoding.txt: withFile: invalid argument (cannot encode character '\56319')
+"569"
+|writeFile dc80: ok
+named
+|readFile dc80: ok
+|openFile d800: <tmp>/x\55296: openFile: invalid argument (cannot encode character '\55296')
+|readFile d800: <tmp>/x\55296: openFile: invalid argument (cannot encode character '\55296')
+|writeFile dc7f: <tmp>/x\56447: withFile: invalid argument (cannot encode character '\56447')
+|appendFile dfff: <tmp>/y\57343: withFile: invalid argument (cannot encode character '\57343')
+|readFile missing dc80: <tmp>/achc-nonexistent\56448: openFile: does not exist (No such file or directory)
+set
+|lookupEnv: ok
+|getEnv: ACHC_UNSET\55296: getEnv: does not exist (no environment variable)
+abcd
+3
+"m\55296n\56448o"
+|stderr: <stderr>: hPutChar: invalid argument (cannot encode character '\55296')
+|die: <stderr>: hPutChar: invalid argument (cannot encode character '\55296')
+end

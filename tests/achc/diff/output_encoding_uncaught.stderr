@@ -1,0 +1,3 @@
+<prog>: abc
+CallStack (from HasCallStack):
+  error, called at tests/achc/diff/output_encoding_uncaught.hs:9:3 in main:Main

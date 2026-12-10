@@ -215,11 +215,14 @@ castCharToCUChar c = fromIntegral (ord c)
 castCUCharToChar :: CUChar -> Char
 castCUCharToChar c = chr (fromIntegral c)
 
--- | The UTF-8 bytes of a string.
+-- | The UTF-8 bytes of a string as GHC's foreign encoding (`//IGNORE`)
+-- gives them: surrogates, which UTF-8 cannot encode, are dropped
+-- (BUG-0062).
 cirkaEncodeUtf8 :: [Char] -> [Int]
 cirkaEncodeUtf8 [] = []
 cirkaEncodeUtf8 (c : cs)
   | n < 0x80 = n : rest
+  | n >= 0xD800 && n <= 0xDFFF = rest
   | n < 0x800 = (0xC0 + shiftR n 6) : cont n 0 : rest
   | n < 0x10000 = (0xE0 + shiftR n 12) : cont n 6 : cont n 0 : rest
   | otherwise = (0xF0 + shiftR n 18) : cont n 12 : cont n 6 : cont n 0 : rest

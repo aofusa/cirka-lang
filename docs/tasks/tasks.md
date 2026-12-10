@@ -428,8 +428,8 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0059](bugs/BUG-0059-existential-namesake-display.md) | E0621 の型の表示で、存在型の変数が同じ名前の剛体変数と区別されない | done | minor | FEAT-0140, FEAT-0146 |
 | [BUG-0060](bugs/BUG-0060-h98-record-field-types.md) | 共有フィールドの型が構築子ごとに違う Haskell 98 のレコードで Core Lint の内部エラーになる | done | major | FEAT-0146 |
 | [BUG-0061](bugs/BUG-0061-malformed-utf8-input.md) | 不正な UTF-8 の入力で aCHC のプログラムが落ちるか不正な文字を作る | done | major | FEAT-0148 |
-| [BUG-0062](bugs/BUG-0062-utf8-output-encoding.md) | 出力の符号化がサロゲートと U+DC80〜DCFF の文字を GHC と違って扱う | todo | minor | BUG-0061 |
-| [BUG-0063](bugs/BUG-0063-partial-output-on-exception.md) | 文字列の途中で例外が起きた `putStr` の出力が GHC と違う | todo | minor | BUG-0061 |
+| [BUG-0062](bugs/BUG-0062-utf8-output-encoding.md) | 出力の符号化がサロゲートと U+DC80〜DCFF の文字を GHC と違って扱う | done | minor | BUG-0061 |
+| [BUG-0063](bugs/BUG-0063-partial-output-on-exception.md) | 文字列の途中で例外が起きた `putStr` の出力が GHC と違う | done | minor | BUG-0061 |
 | [BUG-0064](bugs/BUG-0064-bindgen-timing-under-load.md) | `bindgen_system_headers` の時間の検査がマシンの負荷で失敗する | done | minor | FEAT-0147 |
 | [BUG-0065](bugs/BUG-0065-unwind-through-stack-argument-tail-calls.md) | 引数がスタックに渡る関数への末尾呼び出しを通ると例外のアンワインドが壊れる | done | major | BUG-0061 |
 | [BUG-0066](bugs/BUG-0066-z3-tests-without-requires.md) | Z3 で証明する CirkaLang の実行テスト 2 つが Z3 のない環境で飛ばされずに失敗する | done | minor | BUG-0061 |

@@ -194,6 +194,9 @@ pub struct Interp<'m> {
     files: HashMap<i64, std::fs::File>,
     /// `errno` as the runtime leaves it.
     errno: i64,
+    /// The buffering modes of the standard descriptors that aCHC's handles
+    /// keep (`cirka_std_mode`): the captured streams are not terminals.
+    std_mode: [i64; 3],
     /// Per function: variables that hold reuse tokens.
     tokens: Vec<Vec<bool>>,
     /// Roots of the cycle collector (each holds a reference), and the
@@ -239,6 +242,7 @@ impl<'m> Interp<'m> {
             args: Vec::new(),
             files: HashMap::new(),
             errno: 0,
+            std_mode: [2, 2, 0],
             tokens: m.funcs.iter().map(token_vars).collect(),
             cycle_roots: Vec::new(),
             cycle_limit: CYCLE_BUFFER,
@@ -277,7 +281,7 @@ impl<'m> Interp<'m> {
     fn exception_message(&self, v: Val) -> R<String> {
         Ok(match v {
             Val::P(p) => match &self.obj(p)?.payload {
-                Payload::Bytes(b) => String::from_utf8_lossy(b).into_owned(),
+                Payload::Bytes(b) => String::from_utf8_lossy(&message_text(b)).into_owned(),
                 _ => "uncaught exception".to_string(),
             },
             _ => "uncaught exception".to_string(),
@@ -1757,7 +1761,7 @@ impl<'m> Interp<'m> {
             // `<prog>: <msg>`, which the interpreter writes as its own
             // errors (05-runtime.md §6.5).
             "cirka_report_error" => {
-                let b = self.bytes(a[0])?.clone();
+                let b = message_text(self.bytes(a[0])?);
                 self.err.extend_from_slice(b"panic: ");
                 self.err.extend_from_slice(&b);
                 self.err.push(b'\n');
@@ -2177,7 +2181,8 @@ impl<'m> Interp<'m> {
                     self.dup(a[0])?;
                     return Err(Exit::Raise(a[0]));
                 }
-                let b = self.bytes(a[0])?.clone();
+                // Printed as the runtime's `report_error` (BUG-0062).
+                let b = message_text(self.bytes(a[0])?);
                 Err(Exit::Panic(String::from_utf8_lossy(&b).into_owned()))
             }
             _ => fault(format!(
@@ -2187,7 +2192,38 @@ impl<'m> Interp<'m> {
     }
 }
 
+/// The bytes of a message as the runtime prints it: without the
+/// surrogates that aCHC's messages keep in generalized UTF-8 (`report_error`
+/// in `start.rs`, BUG-0062).
+fn message_text(b: &[u8]) -> Vec<u8> {
+    let mut t = Vec::with_capacity(b.len());
+    utf8::without_surrogates(b, |p| t.extend_from_slice(p));
+    t
+}
+
 impl Interp<'_> {
+    /// Committed output of aCHC's handles (`put_bytes` in `io.rs`): the
+    /// captured stdout or stderr, or a file. 0, or `-errno`.
+    fn put_bytes(&mut self, fd: i64, d: &[u8]) -> i64 {
+        use std::io::Write;
+        match fd {
+            1 => {
+                self.out.extend_from_slice(d);
+                0
+            }
+            2 => {
+                self.err.extend_from_slice(d);
+                0
+            }
+            _ => match self.files.get_mut(&fd) {
+                None => -9,
+                Some(f) => f
+                    .write_all(d)
+                    .map_or_else(|e| -i64::from(e.raw_os_error().unwrap_or(5)), |_| 0),
+            },
+        }
+    }
+
     /// The runtime functions of the standard library (`stdio.rs` in
     /// `cirka-runtime`), with files of this process and the captured
     /// standard streams. `None` for other names.
@@ -2291,6 +2327,80 @@ impl Interp<'_> {
                     Err(e) => -os(&e),
                 },
             })),
+            // The output of aCHC's handles (`io.rs`, BUG-0062, BUG-0063).
+            "cirka_std_mode" => Ok(Val::I(match a[0].int() {
+                fd @ 0..=2 => self.std_mode[fd as usize],
+                _ => 2,
+            })),
+            "cirka_set_std_mode" => {
+                if let fd @ 0..=2 = a[0].int() {
+                    self.std_mode[fd as usize] = a[1].int();
+                }
+                Ok(Val::I(0))
+            }
+            "cirka_put_commit" => (|| {
+                let b = self.bytes(a[1])?;
+                let mut d = b[..usize::try_from(a[2].int()).unwrap_or(0).min(b.len())].to_vec();
+                let mut bad = 0;
+                if a[3].int() & 4 != 0
+                    && let Some((i, c)) = utf8::first_surrogate(&d)
+                {
+                    d.truncate(i);
+                    bad = i64::from(c) + 1;
+                }
+                Ok(Val::I(match self.put_bytes(a[0].int(), &d) {
+                    0 => bad,
+                    e => e,
+                }))
+            })(),
+            "cirka_put_word" => {
+                let b = a[1].int().to_le_bytes();
+                let k = usize::try_from(a[2].int()).unwrap_or(0).min(8);
+                Ok(Val::I(self.put_bytes(a[0].int(), &b[..k])))
+            }
+            "cirka_bytes_of_word" => {
+                let mut b = vec![0u8; usize::try_from(a[1].int()).unwrap_or(0).max(8)];
+                b[..8].copy_from_slice(&a[0].int().to_le_bytes());
+                Ok(self.new_bytes(b))
+            }
+            "cirka_std_put_char" => {
+                let fd = a[0].int();
+                let mode = match fd {
+                    0..=2 => self.std_mode[fd as usize],
+                    _ => 2,
+                };
+                self.std_extern("cirka_put_char", &[Val::I(fd), Val::I(mode), a[1]])
+                    .expect("cirka_put_char is a runtime function")
+            }
+            "cirka_std_put_message" => Ok(self.new_bytes(
+                format!(
+                    "{}: {}: invalid argument (cannot encode character '\\{}')",
+                    if a[0].int() == 2 {
+                        "<stderr>"
+                    } else {
+                        "<stdout>"
+                    },
+                    if a[1].int() == 0 {
+                        "hPutChar"
+                    } else {
+                        "commitBuffer"
+                    },
+                    a[2].int() - 1
+                )
+                .into_bytes(),
+            )),
+            "cirka_put_char" => {
+                let c = a[2].int();
+                Ok(Val::I(
+                    match u32::try_from(c).ok().and_then(char::from_u32) {
+                        None => c + 1,
+                        Some(ch) => {
+                            let mut buf = [0u8; 4];
+                            self.put_bytes(a[0].int(), ch.encode_utf8(&mut buf).as_bytes())
+                        }
+                    },
+                ))
+            }
             "cirka_fd_write" => (|| {
                 let fd = a[0].int();
                 let b = self.bytes(a[1])?.clone();

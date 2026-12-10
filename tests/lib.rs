@@ -33,9 +33,12 @@ pub fn parse_stats(stderr: &str) -> Option<(u64, u64)> {
 }
 
 /// One counter (`allocs`, `frees`, `max_live`, `forced`, `array_copies`) of the
-/// `cirka-stats:` line.
+/// `cirka-stats:` line. The line may follow the program's own output to
+/// stderr when that does not end with a newline.
 pub fn stat(stderr: &str, key: &str) -> Option<u64> {
-    let line = stderr.lines().find(|l| l.starts_with("cirka-stats:"))?;
+    let line = stderr
+        .lines()
+        .find_map(|l| l.find("cirka-stats:").map(|i| &l[i..]))?;
     let k = format!("{key}=");
     line.split_whitespace()
         .find_map(|w| w.strip_prefix(k.as_str()))

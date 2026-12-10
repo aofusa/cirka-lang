@@ -65,9 +65,18 @@ foreign import prim "char_chr" primCharChr :: Int -> Char
 
 foreign import prim "io_return" primReturnIO :: a -> IO a
 foreign import prim "io_bind" primBindIO :: IO a -> (a -> IO b) -> IO b
-foreign import prim "put_char" primPutChar :: Char -> IO ()
-foreign import prim "put_str" primPutStr :: [Char] -> IO ()
-foreign import prim "put_err_str" primPutErrStr :: [Char] -> IO ()
+-- The output of the handles (BUG-0062, BUG-0063): GHC's `hPutStr` (a
+-- newline follows when the third argument is 1) and `hPutChar` to a
+-- descriptor (1 stdout, 2 stderr, or a file's) with a buffering mode (0
+-- none, 1 line, 2 block, `-n` a block of n). The result is 0, the code + 1
+-- of a character that UTF-8 cannot encode, or `-errno`. The modes of the
+-- standard descriptors are kept by the runtime (GHC's defaults until set).
+foreign import prim "put_text" primPutText :: Int -> Int -> Int -> [Char] -> IO Int
+foreign import prim "put_char_to" primPutCharTo :: Int -> Int -> Char -> IO Int
+foreign import prim "std_put_char" primStdPutChar :: Int -> Char -> IO Int
+foreign import prim "std_put_failed" primStdPutFailed :: Int -> Int -> Int -> IO a
+foreign import prim "std_mode" primStdMode :: Int -> IO Int
+foreign import prim "set_std_mode" primSetStdMode :: Int -> Int -> IO ()
 foreign import prim "flush" primFlush :: IO ()
 foreign import prim "peek_byte" primPeekByte :: IO Int
 foreign import prim "prog_name" primProgName :: IO [Char]

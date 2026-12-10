@@ -9,7 +9,7 @@
   (tlam (a)
     (lam ((a (List a)))
       (case a (s (List a)) a
-        ((Cons f~845 f~846) f~845)
+        ((Cons f~1010 f~1011) f~1010)
         (_ (panic "Non-exhaustive patterns in function first\n" a))))))
 
 (def Main.dup (-> Bool Int)
@@ -18,14 +18,14 @@
 
 (def Main.both (forall (a) (-> (Prelude.Maybe a) (Prelude.Maybe a) Int))
   (tlam (a)
-    (lam ((a~858 (Prelude.Maybe a)) (a~859 (Prelude.Maybe a)))
-      (case a~858 (s~865 (Prelude.Maybe a)) Int
+    (lam ((a~1023 (Prelude.Maybe a)) (a~1024 (Prelude.Maybe a)))
+      (case a~1023 (s~1030 (Prelude.Maybe a)) Int
         ((Prelude.Nothing) (con I# () 0))
-        (_ (case a~859 (s~870 (Prelude.Maybe a)) Int
+        (_ (case a~1024 (s~1035 (Prelude.Maybe a)) Int
             ((Prelude.Nothing) (con I# () 1))
-            (_ (case a~858 (s~880 (Prelude.Maybe a)) Int
-                ((Prelude.Just f~872) (case a~859 (s~879 (Prelude.Maybe a)) Int
-                    ((Prelude.Just f~875) (con I# () 2))
+            (_ (case a~1023 (s~1045 (Prelude.Maybe a)) Int
+                ((Prelude.Just f~1037) (case a~1024 (s~1044 (Prelude.Maybe a)) Int
+                    ((Prelude.Just f~1040) (con I# () 2))
                     (_ (panic "Non-exhaustive patterns in function both\n" Int))))
                 (_ (panic "Non-exhaustive patterns in function both\n" Int))))))))))
 

@@ -153,8 +153,9 @@ struct Effects {
 /// clocks, random numbers, the end of the process, `cirka_errno` and the
 /// results the last call left, threads, and the functions of the user.
 const QUIET_EXTERNS: &[&str] = &[
-    // Failures.
+    // Failures, and the message of a failed output (BUG-0062).
     "cirka_panic_bytes",
+    "cirka_std_put_message",
     // Numbers: shown, read and converted.
     "cirka_f64_show_hs",
     "cirka_f32_show_hs",
