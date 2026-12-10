@@ -61,8 +61,13 @@ m >> k = primBind m (\_ => k)
 "#;
 
 fn elab(src: &str) -> (Elaborated, SourceMap) {
+    elab_with(PRELUDE, src)
+}
+
+/// Elaborates `src` with the given Prelude.
+fn elab_with(prelude: &str, src: &str) -> (Elaborated, SourceMap) {
     let mut files: HashMap<String, String> = HashMap::new();
-    files.insert("Prelude".into(), PRELUDE.into());
+    files.insert("Prelude".into(), prelude.into());
     let mut sm = SourceMap::new();
     let id = sm.add("Main.cirka", src.to_string());
     let mut loader = MemLoader(files);
@@ -1060,5 +1065,73 @@ fn instances_do_not_take_types_at_run_time() {
              fn main() -> IO () {{ printInt (sh (MkV 1 : V Int Z)) }}\n"
         )),
         [["write the sort of `a` in the `impl` instead of `_`"]]
+    );
+}
+
+/// A precondition (`requires` in the v2 syntax, FEAT-0305): an erased
+/// implicit parameter of type `{u : () | p}` is not inferred (before, it
+/// could not be: E1210). Each application that reaches it proves it with
+/// `()` marked as a value checked against the refinement, at a site that
+/// names the function: a full call, a partial application, and the use of
+/// a function without parameters.
+#[test]
+fn preconditions_are_proved_where_functions_are_applied() {
+    let prelude = format!(
+        "{PRELUDE}\n\
+         prim primLeInt : Int -> Int -> Bool\n\
+         prim subsetOf : (a : Type) -> (a -> Bool) -> Type\n\
+         prim primRefine : {{a : Type}} -> (0 p : a -> Bool) -> (0 site : Int) -> a -> a\n"
+    );
+    let (e, _) = elab_with(
+        &prelude,
+        "module Main\n\
+         clamp : (lo : Int) -> (hi : Int) -> {0 r : {u : () | primLeInt lo hi}} -> (x : Int) -> Int\n\
+         clamp lo hi x = x\n\
+         full : Int\n\
+         full = clamp 1 5 3\n\
+         part : Int -> Int\n\
+         part = clamp 1 5\n\
+         limit : {0 r : {u : () | primLeInt 1 2}} -> Int\n\
+         limit = 3\n\
+         use : Int\n\
+         use = limit\n\
+         small : {0 n : {k : Int | primLeInt k 9}} -> Int\n\
+         small = 0\n\
+         ghost : (0 n : Int) -> Int\n\
+         ghost n = 0\n\
+         unrun : Int\n\
+         unrun = ghost (clamp 1 5 3)\n",
+    );
+    assert!(e.diags.is_empty(), "{:?}", codes(&e));
+    let p = e.program.expect("elaborated");
+    let sites: Vec<(&str, Option<&str>, bool)> = p
+        .refine_sites
+        .iter()
+        .map(|s| (s.def.as_str(), s.callee.as_deref(), s.erased))
+        .collect();
+    // An erased application (in `unrun`) is not run, nor its check.
+    assert_eq!(
+        sites,
+        [
+            ("Main.full", Some("Main.clamp"), false),
+            ("Main.part", Some("Main.clamp"), false),
+            ("Main.use", Some("Main.limit"), false),
+            ("Main.unrun", Some("Main.clamp"), true),
+        ]
+    );
+    // Only `()`: an erased implicit refined `Int` is still inferred.
+    let (e, _) = elab_with(
+        &prelude,
+        "module Main\n\
+         small : {0 n : {k : Int | primLeInt k 9}} -> Int\n\
+         small = 0\n\
+         use : Int\n\
+         use = small\n",
+    );
+    assert!(e.program.is_none());
+    assert!(
+        codes(&e).iter().any(|c| c.starts_with("E1210")),
+        "{:?}",
+        codes(&e)
     );
 }

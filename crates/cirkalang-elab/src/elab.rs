@@ -1837,9 +1837,22 @@ impl<'r> Elab<'r> {
 
     // ---- inference ----
 
+    /// Applies `t` of type `a` to the implicit arguments its type starts
+    /// with: metas to infer, except a precondition (an erased `{u : () |
+    /// p}`, `requires` in the v2 syntax), which this application proves
+    /// like a refinement ([`Elab::prove_precondition`], 12-cirkalang.md
+    /// §9.1).
     fn insert_implicits(&self, cx: &Cxt, mut t: Term, mut a: Val, span: Span) -> (Term, Val) {
         loop {
             match self.whnf(&a) {
+                Val::Pi(_, Mult::Zero, Icit::Impl, dom, c)
+                    if let Some(p) = self.precondition(&dom) =>
+                {
+                    let proof = self.prove_precondition(cx, &t, &p, span);
+                    let pv = self.eval(cx, &proof);
+                    t = Term::App(Rc::new(t), Rc::new(proof), Icit::Impl);
+                    a = self.ev().inst(&c, pv);
+                }
                 Val::Pi(_, _, Icit::Impl, dom, c) => {
                     let m = self.fresh_meta(cx, span);
                     let mv = self.eval(cx, &m);
@@ -5651,14 +5664,34 @@ impl Elab<'_> {
             return None;
         };
         let body = self.check(cx, e, a, rig);
-        let site = {
-            let mut sites = self.sites.borrow_mut();
-            sites.push(RefineSite {
-                span: sp(e),
-                def: self.current.borrow().clone(),
-            });
-            sites.len() - 1
-        };
+        let site = self.refine_site(sp(e), None, rig == Mult::Zero);
+        Some(self.refine_mark(cx, prim, a, p, site, body))
+    }
+
+    /// A new refinement site (`Program::refine_sites`) in the definition
+    /// being elaborated.
+    fn refine_site(&self, span: Span, callee: Option<String>, erased: bool) -> usize {
+        let mut sites = self.sites.borrow_mut();
+        sites.push(RefineSite {
+            span,
+            def: self.current.borrow().clone(),
+            callee,
+            erased,
+        });
+        sites.len() - 1
+    }
+
+    /// `primRefine {a} p site body`: `body`, whose obligation `p body` the
+    /// verifier discharges at `site`.
+    fn refine_mark(
+        &self,
+        cx: &Cxt,
+        prim: GName,
+        a: &Val,
+        p: &Val,
+        site: usize,
+        body: Term,
+    ) -> Term {
         let at = self.quote(cx, a);
         let pt = self.quote(cx, p);
         let app = |f: Term, x: Term, i: Icit| Term::App(Rc::new(f), Rc::new(x), i);
@@ -5666,7 +5699,48 @@ impl Elab<'_> {
         for x in [pt, Term::Lit(Lit::Int(site as i64)), body] {
             t = app(t, x, Icit::Expl);
         }
-        Some(t)
+        t
+    }
+
+    /// The predicate `p` of a precondition: an erased implicit parameter
+    /// whose type is `{u : () | p}` (`subsetOf () p`, not reduced), which
+    /// `requires` declares in the v2 syntax (12-cirkalang.md §9.1).
+    fn precondition(&self, dom: &Val) -> Option<Val> {
+        let b = &self.prog.builtins;
+        let (sub, unit) = (b.subset_of?, b.unit?);
+        b.refine?;
+        b.mk_unit?;
+        let Val::Neutral(Head::Global(g), spine) = self.ev().force(dom.clone()) else {
+            return None;
+        };
+        let [Elim::App(a, _), Elim::App(p, _)] = spine.as_slice() else {
+            return None;
+        };
+        let is_unit = matches!(self.whnf(a), Val::Data(d, ref ps) if d == unit && ps.is_empty());
+        (g == sub && is_unit).then(|| p.clone())
+    }
+
+    /// The proof of the precondition `p` of the function `t` applies,
+    /// at the application `span`: `primRefine {()} p site ()`, an
+    /// obligation like that of a refinement, which names the function.
+    /// (An erased application, in a type or an erased value, is not run.)
+    fn prove_precondition(&self, cx: &Cxt, t: &Term, p: &Val, span: Span) -> Term {
+        let b = &self.prog.builtins;
+        let (Some(prim), Some(unit), Some(mk)) = (b.refine, b.unit, b.mk_unit) else {
+            return Term::Error;
+        };
+        let mut h = t;
+        while let Term::App(f, _, _) = h {
+            h = f;
+        }
+        let callee = match h {
+            Term::Global(g) => self.prog.name(*g).to_string(),
+            _ => print_term(&self.prog, &mut cx.names.clone(), h),
+        };
+        let erased = self.erased.get().is_some() || self.in_type.get();
+        let site = self.refine_site(span, Some(callee), erased);
+        let a = Val::Data(unit, Vec::new());
+        self.refine_mark(cx, prim, &a, p, site, Term::Global(mk))
     }
 
     /// `with e of alts` (spec-v0.0.4.md §2.3): a match on `e` whose

@@ -761,6 +761,15 @@ pub struct RefineSite {
     pub span: Span,
     /// The definition it is in.
     pub def: String,
+    /// The function whose precondition the site proves: an application
+    /// that reaches an erased implicit parameter of type `{u : () | p}`
+    /// (`requires` in the v2 syntax, 12-cirkalang.md §9.1). `None` for a
+    /// value checked against a refinement type.
+    pub callee: Option<String>,
+    /// The check is not run: the marked value (for a precondition, the
+    /// application) is erased, in a type, an erased argument or an erased
+    /// `let`. Lowering drops it, and with it a check.
+    pub erased: bool,
 }
 
 /// A termination measure (spec-v0.0.4.md §1.3): a term of type `Int` or
