@@ -144,7 +144,7 @@ lib/cirka-base/
     (`//IGNORE`) と同じくサロゲートを落とす (`PA`・U+D800・`TH` の名前の `lookupEnv` は `PATH` を引く)。
   - `error` のメッセージはサロゲートを保つ (捕まえた `ErrorCall` の文字列は元のまま)。捕まらなかった例外の表示は GHC の
     最上位の処理と同じくサロゲートを落とす。
-  - サロゲートは実行時に作る (`chr 0xD800`)。aCHC の文字・文字列のリテラルにはまだ書けない (BUG-0068)。
+  - サロゲートは実行時に作るほか (`chr 0xD800`)、GHC と同じく文字・文字列のリテラルにも書ける (`'\xD800'`。BUG-0068)。
 - `ioError`・`fail` (`IO` の `MonadFail`)・`exitWith` は `throwIO` で正確に投げる (06-ir.md §1.8 の `raise_io`)。`do` の束縛のパターンの
   失敗は GHC 9.4 と同じ `user error (Pattern match failure in 'do' block at <位置>)`。`exitWith` は `ExitCode` を投げ、捕まらなければ
   フックが何も表示せずにそのコードで終える (05-runtime.md §6.5)。`exitWith (ExitFailure 0)` は GHC 9.4 と同じく
