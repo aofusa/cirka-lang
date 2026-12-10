@@ -232,6 +232,8 @@ struct Lexer<'s> {
     file: FileId,
     line: u32,
     line_start: usize,
+    /// The last column computed (byte offset, column).
+    last_col: (usize, u32),
     toks: Vec<Token>,
     errs: Vec<Diagnostic>,
 }
@@ -246,6 +248,7 @@ pub fn lex(file: FileId, src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
         file,
         line: 1,
         line_start: 0,
+        last_col: (0, 1),
         toks: Vec::new(),
         errs: Vec::new(),
     };
@@ -282,16 +285,22 @@ impl Lexer<'_> {
         Some(c)
     }
 
-    fn col_of(&self, byte: usize) -> u32 {
+    fn col_of(&mut self, byte: usize) -> u32 {
         // Columns count characters; a tab advances to the next multiple of 8.
-        let mut col = 1u32;
-        for c in self.src[self.line_start..byte].chars() {
+        // The count goes on from the last column of the line computed, so
+        // that long lines take linear time.
+        let (from, mut col) = match self.last_col {
+            (at, col) if self.line_start <= at && at <= byte => (at, col),
+            _ => (self.line_start, 1),
+        };
+        for c in self.src[from..byte].chars() {
             if c == '\t' {
                 col = ((col - 1) / 8 + 1) * 8 + 1;
             } else {
                 col += 1;
             }
         }
+        self.last_col = (byte, col);
         col
     }
 

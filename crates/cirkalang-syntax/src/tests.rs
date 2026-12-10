@@ -85,6 +85,31 @@ fn lexical_errors_are_reported() {
 }
 
 #[test]
+fn columns_count_characters_and_tabs() {
+    let (t, _) = lex(FileId(0), "a\tb c\n  d\te ω f");
+    let cols: Vec<(u32, u32)> = t.iter().map(|t| (t.line, t.col)).collect();
+    assert_eq!(
+        cols,
+        [
+            (1, 1),
+            (1, 9),
+            (1, 11),
+            (2, 3),
+            (2, 9),
+            (2, 11),
+            (2, 13),
+            (3, 0)
+        ]
+    );
+    // A long line is lexed in linear time (the column of each token goes
+    // on from the previous one).
+    let long = "x + ".repeat(200_000);
+    let (t, e) = lex(FileId(0), &long);
+    assert!(e.is_empty());
+    assert_eq!(t[t.len() - 2].col, 799_999); // the last `+`
+}
+
+#[test]
 fn layout_inserts_braces() {
     assert_eq!(
         layout_str("f = do\n  a\n  b\ng = 1"),
