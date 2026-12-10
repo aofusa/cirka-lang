@@ -1,6 +1,6 @@
 # FEAT-0305: v0.1.0 構文: 名前解決・推敲・契約・文法の確定 (Phase 1-2)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2 第二段階 (CirkaLang v0.1.0 以降)
 - 優先度: P1
@@ -26,23 +26,23 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
 - [x] §9.1 の未決事項を確定する: `fn … do { … }`、`borrow x as a in r { … }` / `borrowIO`、`effect` の操作の名前付きの仮引数、
       宣言のブロックの最後の `;` の省略、`ensures` の書き方。導入しないもの (`f(x, y)` の呼び出し・単一の式の関数・複数の名前の
       束縛子・ブロックコメント) を仕様として書く
-- [ ] FEAT-0303 の本文を Phase 1-2 の変更 (名前解決・推敲・契約) に合わせる
+- [x] FEAT-0303 の本文を Phase 1-2 の変更 (名前解決・推敲・契約) に合わせる
 
 ## 受け入れ条件
 
 - [x] `Nat` を `nat` と誤記した v2 のプログラムが暗黙引数にならず、E1101 と `implicit` の案内でエラーになる回帰テスト
 - [x] 型シグネチャ・洗練型・契約から同じモジュールの後ろの関数を参照する v2 のプログラムが E1121 にならず通る回帰テストと、
       本当の循環のエラーのテスト
-- [ ] 複数の仮引数にまたがる `requires (lo <= hi)` が `--contracts=verify` (Z3) と `--contracts=check` の両方で期待どおりに働き、
+- [x] 複数の仮引数にまたがる `requires (lo <= hi)` が `--contracts=verify` (Z3) と `--contracts=check` の両方で期待どおりに働き、
       証明済み・`off` で実行時のコストがない (最適化後の MIR / LLVM IR が契約のない関数と同じ) ことを確かめるテスト
 - [x] `vzip` (`match (xs, ys)`) を含む多引数の依存型の関数が `total` を通り、一時的な組の確保が残らないことを確かめるテスト
 - [x] 新しく確定した構文 (`fn … do { … }`・`borrow x as a in r { … }`・名前付きの `effect` の操作の仮引数・宣言のブロックの最後の
       `;` の省略) の単体・スナップショット・実行のテスト
-- [ ] Docker の中で `cargo fmt --all -- --check`・`cargo clippy --workspace --all-targets -- -D warnings`・
+- [x] Docker の中で `cargo fmt --all -- --check`・`cargo clippy --workspace --all-targets -- -D warnings`・
       `cargo test -p cirkalang-syntax -p cirkalang-resolve -p cirkalang-elab -p cirkalang-check -p cirkalang-lower -p cirka`・
       `cargo test -p cirka-integration --test workspace --test cirkalang` が通る
-- [ ] `AGENTS.md` に変更がない
-- [ ] テストを追加し `scripts/ci.sh` が通る
+- [x] `AGENTS.md` に変更がない
+- [x] テストを追加し `scripts/ci.sh` が通る
 
 ## メモ
 
@@ -444,3 +444,21 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
     - 確認: `cargo test -p cirkalang-elab` (55)、`cargo clippy -p cirkalang-elab --all-targets -- -D warnings`、`cargo fmt
       --all -- --check`、ホストで `cargo test -p cirka-integration --test cirkalang` (26 の関数。Z3 は libz3 の代わりのプログラム)
       が通る。新しいテストは Z3 を使わない。
+- 完了の確認 (2026-12-10、9d9de37。Docker は別の checkout に対象のコミットを取り出し、専用の target で実行):
+  - 受け入れの 4 つのコマンド (`cargo fmt --all -- --check`・`cargo clippy --workspace --all-targets -- -D warnings`・6 つの
+    クレートの `cargo test`・`cargo test -p cirka-integration --test workspace --test cirkalang`) がすべて終了コード 0。
+    クレートの単体テストは cirka 10・cirkalang-check 19・elab 55・lower 3・resolve 21・syntax 41、結合テストは cirkalang 26・
+    workspace 4 (`dependency_direction`・`doc_links_resolve` を含む)。Z3 があり、Z3 を使うテストの飛ばしはない
+    (`cirkalang_verify` の `verify/pass/requires_v2`・`verify/fail/requires_v2`、`cirkalang_preconditions_cost_nothing` の
+    `verify` の半分 (-O0・-O2 の MIR と LLVM IR が契約のない版と同一)、`--contracts=check` の
+    `cirkalang_preconditions_checked_at_run_time`)。
+  - `scripts/ci.sh` 全体 (fmt・clippy・すべてのテスト・リークの検査。aCHC の結合テストを含む) が終了コード 0 (777 のテスト)。
+  - 項目ごとの Docker の受け入れ: 項目 1 (cd71c4d)・5 (5fab853)・2 (9d9de37) は通過。項目 4 (2295a04) と項目 3 の 2 回目
+    (45dc5d8) は、確認する側が先に戻ってログが途中で切れた (失敗ではない)。どちらのコミットも後の受け入れと全体の CI に含まれる。
+    項目 3 の 1 回目 (29ed411) は Z3 で 3 つ失敗し (Z3 が証明できる除算を「証明できない」と数えた単体テスト、`Int` の溢れの
+    反例がある再帰の事前条件の 2 つの題材)、テストの側を直した (83688ab・3c8fe27)。
+  - `AGENTS.md` は main・ba67c11 のどちらとも差分がない。
+- v0.1.0 の CHANGELOG (Phase 1-4) に載せる、legacy にも及ぶ変更: 後ろの関数を型・契約から参照できる (E1121 の一部が通り、循環は
+  E1123。v0.0.6 の `fail/refine/used_before_signature` は `run/v010/used_before_signature` に移した)、変数の組への `case` は
+  単一の変数への `case` と同じく変数を精密化する (ありえない選択肢は W1231、組の変数に依存する型を推論に頼っていた所は注釈が
+  要る)、`partial` な関数の `case` は足りない場合で panic する、Nat のリテラルのパターンを分ける列だけで書き換える (修正)。
