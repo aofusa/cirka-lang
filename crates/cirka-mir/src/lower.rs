@@ -24,6 +24,7 @@ use crate::ir::{
 use cirka_core::{self as core, AltCon, Bind, Expr, Id, Lit, PrimOp, Program, Type};
 use cirka_diagnostics::Diagnostic;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// Lowers a (linted) Core program to MIR without reference counting.
 pub fn lower_program(p: &Program) -> Result<Module, Vec<Diagnostic>> {
@@ -103,17 +104,25 @@ struct Lowerer<'p> {
     counter: u32,
     errors: Vec<Diagnostic>,
     /// Functions still to be lowered: (name, env, binders, body, closure convention).
-    pending: Vec<Pending>,
+    pending: Vec<Pending<'p>>,
+    /// Free variables of large subexpressions of the program, by address
+    /// (`raw_fv`). The program outlives the lowering and is not changed.
+    fv_memo: HashMap<*const Expr, Rc<[&'p Id]>>,
+    /// Lifted functions: the function they are lifted out of at the top
+    /// and their depth of nesting in its name (`fresh_name`).
+    lifted: HashMap<String, (Rc<str>, u32)>,
 }
 
-struct Pending {
+struct Pending<'p> {
     name: String,
     env: Env,
     /// Leading captured variables (Core ids) with their MIR types and
     /// whether they were evaluated where they were captured.
     fvs: Vec<(Id, Type, bool)>,
     params: Vec<core::Binder>,
-    body: Expr,
+    /// A subexpression of the program: never copied, so nested thunks
+    /// and closures cost time in proportion to their own size (BUG-0070).
+    body: &'p Expr,
     /// Closure convention: pointer parameters and result.
     closure: bool,
     /// Parameters every call passes evaluated (FEAT-0066): not forced.
@@ -191,6 +200,51 @@ fn lam_chain(e: &Expr) -> (Vec<core::Binder>, &Expr) {
     (bs, e)
 }
 
+/// What is left of a lambda chain after its first `n` value parameters
+/// (type abstractions are skipped): the lambda of the others, or the body.
+fn after_lams(e: &Expr, n: usize) -> &Expr {
+    let mut e = strip_tylams(e);
+    for _ in 0..n {
+        match e {
+            Expr::Lam(_, body) => e = strip_tylams(body),
+            _ => break,
+        }
+    }
+    e
+}
+
+/// Free variables of a node gathered from those of its children, in
+/// first-occurrence order (`Lowerer::raw_fv`).
+#[derive(Default)]
+struct FvAcc<'p> {
+    out: Vec<&'p Id>,
+    /// The ids of `out` once it is long (linear search before).
+    seen: Option<HashSet<u32>>,
+    size: usize,
+}
+
+impl<'p> FvAcc<'p> {
+    /// Adds the free variables of a child that `bound` does not bind.
+    fn add(&mut self, (fvs, size): (Rc<[&'p Id]>, usize), bound: &[u32]) {
+        self.size += size;
+        for &i in fvs.iter() {
+            if bound.contains(&i.id) {
+                continue;
+            }
+            let new = match &mut self.seen {
+                Some(seen) => seen.insert(i.id),
+                None => !self.out.iter().any(|x| x.id == i.id),
+            };
+            if new {
+                self.out.push(i);
+                if self.seen.is_none() && self.out.len() > 16 {
+                    self.seen = Some(self.out.iter().map(|x| x.id).collect());
+                }
+            }
+        }
+    }
+}
+
 /// Head and value arguments of an application (type applications and
 /// casts on the head are skipped).
 fn spine(e: &Expr) -> (&Expr, Vec<&Expr>) {
@@ -238,6 +292,8 @@ impl<'p> Lowerer<'p> {
             counter: 0,
             errors: Vec::new(),
             pending: Vec::new(),
+            fv_memo: HashMap::new(),
+            lifted: HashMap::new(),
         };
         for d in &p.datas {
             datas.insert(d.name.clone(), DataInfo { newtype: d.newtype });
@@ -368,9 +424,33 @@ impl<'p> Lowerer<'p> {
         Ty::Ptr
     }
 
+    /// Name of a function lifted out of `base` (a thunk, a lambda or a
+    /// local function `kind`): `base$kind<n>`, unique by the counter. For
+    /// a few levels of nesting the name shows where the function comes
+    /// from; deeper ones are named after the outermost function, so that
+    /// names do not grow with the nesting (BUG-0070: n nested thunks had
+    /// names of length O(n), and every later pass handles the names).
     fn fresh_name(&mut self, base: &str, kind: &str) -> String {
+        const SHOWN: u32 = 3;
         self.counter += 1;
-        format!("{base}${kind}{}", self.counter)
+        let (root, depth) = match self.lifted.get(base) {
+            Some((root, depth)) => (root.clone(), *depth),
+            None => (Rc::<str>::from(base), 0),
+        };
+        let (base, depth) = if depth < SHOWN {
+            (base, depth + 1)
+        } else {
+            (&*root, depth)
+        };
+        // `go1` and `go` must not both give `go12`.
+        let sep = if kind.ends_with(|c: char| c.is_ascii_digit()) {
+            "_"
+        } else {
+            ""
+        };
+        let name = format!("{base}${kind}{sep}{}", self.counter);
+        self.lifted.insert(name.clone(), (root, depth));
+        name
     }
 
     fn error(&mut self, msg: impl Into<String>) {
@@ -457,7 +537,7 @@ impl<'p> Lowerer<'p> {
                 env: Env::new(),
                 fvs: vec![],
                 params,
-                body: body.clone(),
+                body,
                 closure: false,
                 whnf,
             });
@@ -481,7 +561,7 @@ impl<'p> Lowerer<'p> {
         t
     }
 
-    fn function(&mut self, job: Pending) -> Function {
+    fn function(&mut self, job: Pending<'p>) -> Function {
         let sig = self.sigs.get(&job.name).cloned();
         let ret = match &sig {
             Some(s) => s.ret,
@@ -543,7 +623,7 @@ impl<'p> Lowerer<'p> {
                 },
             );
         }
-        self.tail(&mut fb, &mut env, &job.body, job.closure);
+        self.tail(&mut fb, &mut env, job.body, job.closure);
         fb.f
     }
 
@@ -659,85 +739,86 @@ impl<'p> Lowerer<'p> {
 
     /// Free local variables of `e` (Known functions expand to their own
     /// free variables), in first-occurrence order.
-    fn free_vars(&self, env: &Env, e: &Expr) -> Vec<Id> {
+    fn free_vars(&mut self, env: &Env, e: &'p Expr) -> Vec<Id> {
+        let raw = self.raw_fv(e).0;
         let mut out = Vec::new();
         let mut seen = HashSet::new();
-        let mut bound = HashSet::new();
-        self.fv(env, e, &mut bound, &mut seen, &mut out);
-        out
-    }
-
-    fn fv(
-        &self,
-        env: &Env,
-        e: &Expr,
-        bound: &mut HashSet<u32>,
-        seen: &mut HashSet<u32>,
-        out: &mut Vec<Id>,
-    ) {
-        let add = |i: &Id, out: &mut Vec<Id>, seen: &mut HashSet<u32>| {
-            if seen.insert(i.id) {
-                out.push(i.clone());
-            }
-        };
-        match e {
-            Expr::Var(i) => {
-                if bound.contains(&i.id) {
-                    return;
-                }
-                match env.get(&i.id) {
-                    Some(Bound::Known { fvs, .. }) => {
-                        for f in fvs.clone() {
-                            add(&f, out, seen);
+        for i in raw.iter() {
+            match env.get(&i.id) {
+                Some(Bound::Known { fvs, .. }) => {
+                    for f in fvs {
+                        if seen.insert(f.id) {
+                            out.push(f.clone());
                         }
                     }
-                    _ => add(i, out, seen),
                 }
-            }
-            Expr::Global(_) | Expr::Lit(_) | Expr::Panic(..) => {}
-            Expr::Con(_, _, a) | Expr::Prim(_, _, a) | Expr::Extern(_, a) => {
-                for x in a {
-                    self.fv(env, x, bound, seen, out);
-                }
-            }
-            Expr::App(f, a) => {
-                self.fv(env, f, bound, seen, out);
-                self.fv(env, a, bound, seen, out);
-            }
-            Expr::TyApp(e, _) | Expr::TyLam(_, _, e) | Expr::Cast(e, _) => {
-                self.fv(env, e, bound, seen, out)
-            }
-            Expr::Lam(b, body) => {
-                bound.insert(b.id.id);
-                self.fv(env, body, bound, seen, out);
-            }
-            Expr::Let(Bind::NonRec(b, r), body) | Expr::LetStrict(b, r, body) => {
-                self.fv(env, r, bound, seen, out);
-                bound.insert(b.id.id);
-                self.fv(env, body, bound, seen, out);
-            }
-            Expr::Let(Bind::Rec(bs), body) => {
-                for (b, _) in bs {
-                    bound.insert(b.id.id);
-                }
-                for (_, r) in bs {
-                    self.fv(env, r, bound, seen, out);
-                }
-                self.fv(env, body, bound, seen, out);
-            }
-            Expr::Case(s, b, _, alts) => {
-                self.fv(env, s, bound, seen, out);
-                bound.insert(b.id.id);
-                for a in alts {
-                    if let AltCon::Con(_, bs) = &a.con {
-                        for b in bs {
-                            bound.insert(b.id.id);
-                        }
+                _ => {
+                    if seen.insert(i.id) {
+                        out.push((*i).clone());
                     }
-                    self.fv(env, &a.rhs, bound, seen, out);
                 }
             }
         }
+        out
+    }
+
+    /// Free variables of `e` in first-occurrence order, before Known
+    /// functions are expanded, and the size of `e` (nodes not counting
+    /// those of remembered subexpressions). Computed bottom-up and
+    /// remembered for large subexpressions: the bodies of nested thunks
+    /// and closures are subexpressions of the bodies around them, which
+    /// were asked first, so asking again costs no new walk (BUG-0070).
+    fn raw_fv(&mut self, e: &'p Expr) -> (Rc<[&'p Id]>, usize) {
+        const REMEMBER: usize = 32;
+        if let Some(r) = self.fv_memo.get(&(e as *const Expr)) {
+            return (r.clone(), 1);
+        }
+        let mut acc = FvAcc::default();
+        match e {
+            Expr::Var(i) => acc.out.push(i),
+            Expr::Global(_) | Expr::Lit(_) | Expr::Panic(..) => {}
+            Expr::Con(_, _, a) | Expr::Prim(_, _, a) | Expr::Extern(_, a) => {
+                for x in a {
+                    acc.add(self.raw_fv(x), &[]);
+                }
+            }
+            Expr::App(f, a) => {
+                acc.add(self.raw_fv(f), &[]);
+                acc.add(self.raw_fv(a), &[]);
+            }
+            Expr::TyApp(x, _) | Expr::TyLam(_, _, x) | Expr::Cast(x, _) => {
+                acc.add(self.raw_fv(x), &[])
+            }
+            Expr::Lam(b, body) => acc.add(self.raw_fv(body), &[b.id.id]),
+            Expr::Let(Bind::NonRec(b, r), body) | Expr::LetStrict(b, r, body) => {
+                acc.add(self.raw_fv(r), &[]);
+                acc.add(self.raw_fv(body), &[b.id.id]);
+            }
+            Expr::Let(Bind::Rec(bs), body) => {
+                let group: Vec<u32> = bs.iter().map(|(b, _)| b.id.id).collect();
+                for (_, r) in bs {
+                    acc.add(self.raw_fv(r), &group);
+                }
+                acc.add(self.raw_fv(body), &group);
+            }
+            Expr::Case(s, b, _, alts) => {
+                acc.add(self.raw_fv(s), &[]);
+                for a in alts {
+                    let mut bound = vec![b.id.id];
+                    if let AltCon::Con(_, bs) = &a.con {
+                        bound.extend(bs.iter().map(|x| x.id.id));
+                    }
+                    acc.add(self.raw_fv(&a.rhs), &bound);
+                }
+            }
+        }
+        let size = acc.size + 1;
+        let fvs: Rc<[&'p Id]> = acc.out.into();
+        if size >= REMEMBER {
+            self.fv_memo.insert(e as *const Expr, fvs.clone());
+            return (fvs, 1);
+        }
+        (fvs, size)
     }
 
     /// Environment and captured variables for a function lifted out of
@@ -782,7 +863,7 @@ impl<'p> Lowerer<'p> {
     // ---- expressions ----
 
     /// Lowers `e` in tail position: emits `ret` / `tailcall`.
-    fn tail(&mut self, fb: &mut Fb, env: &mut Env, e: &Expr, boxed: bool) {
+    fn tail(&mut self, fb: &mut Fb, env: &mut Env, e: &'p Expr, boxed: bool) {
         match e {
             Expr::Let(..) | Expr::LetStrict(..) => {
                 if let Some(body) = self.let_(fb, env, e) {
@@ -841,7 +922,7 @@ impl<'p> Lowerer<'p> {
     }
 
     /// Saturated call of a known function in tail position.
-    fn try_tail_call(&mut self, fb: &mut Fb, env: &mut Env, e: &Expr) -> bool {
+    fn try_tail_call(&mut self, fb: &mut Fb, env: &mut Env, e: &'p Expr) -> bool {
         let (head, args) = spine(e);
         let Some((func, fvs, arity)) = self.known(env, head) else {
             return false;
@@ -893,7 +974,7 @@ impl<'p> Lowerer<'p> {
         env: &mut Env,
         func: &str,
         fvs: &[Operand],
-        args: &[&Expr],
+        args: &[&'p Expr],
     ) -> Option<Vec<Operand>> {
         let sig = self.sigs.get(func).cloned()?;
         let mut ops: Vec<Operand> = fvs.to_vec();
@@ -911,7 +992,7 @@ impl<'p> Lowerer<'p> {
 
     /// Lowers `e` for a lazy position: atoms and values directly, other
     /// boxed expressions as thunks, unboxed expressions eagerly.
-    fn lazy(&mut self, fb: &mut Fb, env: &mut Env, e: &Expr) -> Option<Operand> {
+    fn lazy(&mut self, fb: &mut Fb, env: &mut Env, e: &'p Expr) -> Option<Operand> {
         match e {
             Expr::Var(i) => match env.get(&i.id).cloned() {
                 Some(Bound::Val { op, .. }) => Some(op),
@@ -1003,7 +1084,7 @@ impl<'p> Lowerer<'p> {
         self.p.ctor(c).is_some_and(|(d, _)| d.newtype)
     }
 
-    fn thunk(&mut self, fb: &mut Fb, env: &Env, e: &Expr) -> Operand {
+    fn thunk(&mut self, fb: &mut Fb, env: &Env, e: &'p Expr) -> Operand {
         let fvs = self.free_vars(env, e);
         let (new_env, caps, ops) = self.lifted_env(env, &fvs);
         let name = self.fresh_name(&fb.f.name.clone(), "thk");
@@ -1020,7 +1101,7 @@ impl<'p> Lowerer<'p> {
             env: new_env,
             fvs: caps,
             params: vec![],
-            body: e.clone(),
+            body: e,
             closure: false,
             whnf: vec![],
         });
@@ -1035,7 +1116,7 @@ impl<'p> Lowerer<'p> {
     }
 
     /// Lowers `e` to a value in WHNF; `None` if it diverges.
-    fn whnf(&mut self, fb: &mut Fb, env: &mut Env, e: &Expr) -> Option<Operand> {
+    fn whnf(&mut self, fb: &mut Fb, env: &mut Env, e: &'p Expr) -> Option<Operand> {
         match e {
             Expr::Var(i) => match env.get(&i.id).cloned() {
                 Some(Bound::Val { op, whnf, .. }) => {
@@ -1166,7 +1247,13 @@ impl<'p> Lowerer<'p> {
     /// `raise (T) e` and `raise_io (T) e w` (06-ir.md §1.8): throws `e`
     /// unevaluated (MIR `raise`). The token of `raise_io` is evaluated, as
     /// every unboxed value, and then not used: both are the same in MIR.
-    fn raise(&mut self, fb: &mut Fb, env: &mut Env, op: PrimOp, args: &[Expr]) -> Option<Operand> {
+    fn raise(
+        &mut self,
+        fb: &mut Fb,
+        env: &mut Env,
+        op: PrimOp,
+        args: &'p [Expr],
+    ) -> Option<Operand> {
         let e = match (op, args) {
             (PrimOp::Raise, [e]) => e,
             (PrimOp::RaiseIO, [e, w]) => {
@@ -1188,7 +1275,13 @@ impl<'p> Lowerer<'p> {
     /// act(w)`, then `v` (status 0) or `apply h(v, w)` (status 1). The
     /// action is applied unevaluated: the application evaluates it inside
     /// the `catch`. The handler is built only when an exception came.
-    fn catch(&mut self, fb: &mut Fb, env: &mut Env, ts: &[Type], args: &[Expr]) -> Option<Operand> {
+    fn catch(
+        &mut self,
+        fb: &mut Fb,
+        env: &mut Env,
+        ts: &[Type],
+        args: &'p [Expr],
+    ) -> Option<Operand> {
         let ([t], [act, h, w]) = (ts, args) else {
             self.error("ICE: `catch` takes one type and three arguments");
             return None;
@@ -1247,7 +1340,13 @@ impl<'p> Lowerer<'p> {
         Some(Operand::Var(res))
     }
 
-    fn prim(&mut self, fb: &mut Fb, env: &mut Env, op: PrimOp, args: &[Expr]) -> Option<Operand> {
+    fn prim(
+        &mut self,
+        fb: &mut Fb,
+        env: &mut Env,
+        op: PrimOp,
+        args: &'p [Expr],
+    ) -> Option<Operand> {
         use ir::Prim as P;
         let mp = match op {
             PrimOp::Raise | PrimOp::RaiseIO => return self.raise(fb, env, op, args),
@@ -1346,7 +1445,7 @@ impl<'p> Lowerer<'p> {
 
     /// Processes the bindings of a `let` / `let!` / `letrec` and returns
     /// the body (`None` if a strict right-hand side diverges).
-    fn let_<'e>(&mut self, fb: &mut Fb, env: &mut Env, e: &'e Expr) -> Option<&'e Expr> {
+    fn let_(&mut self, fb: &mut Fb, env: &mut Env, e: &'p Expr) -> Option<&'p Expr> {
         match e {
             Expr::LetStrict(b, rhs, body) => {
                 let v = self.whnf(fb, env, rhs)?;
@@ -1401,7 +1500,7 @@ impl<'p> Lowerer<'p> {
         }
     }
 
-    fn letrec(&mut self, fb: &mut Fb, env: &mut Env, bs: &[(core::Binder, Expr)]) {
+    fn letrec(&mut self, fb: &mut Fb, env: &mut Env, bs: &'p [(core::Binder, Expr)]) {
         if bs.iter().any(|(_, rhs)| lam_chain(rhs).0.is_empty()) {
             self.letrec_values(fb, env, bs);
             return;
@@ -1456,7 +1555,7 @@ impl<'p> Lowerer<'p> {
                 env: new_env.clone(),
                 fvs: caps.clone(),
                 params,
-                body: body.clone(),
+                body,
                 closure: false,
                 whnf: vec![],
             });
@@ -1468,7 +1567,7 @@ impl<'p> Lowerer<'p> {
     /// becomes a thunk. The thunks are allocated with placeholders for the
     /// members they capture, which `thunk_init` then fills in, and are
     /// recorded as roots of the cycle collector.
-    fn letrec_values(&mut self, fb: &mut Fb, env: &mut Env, bs: &[(core::Binder, Expr)]) {
+    fn letrec_values(&mut self, fb: &mut Fb, env: &mut Env, bs: &'p [(core::Binder, Expr)]) {
         for (b, _) in bs {
             if self.rep(&b.ty) != Ty::Ptr {
                 self.error(format!(
@@ -1525,7 +1624,7 @@ impl<'p> Lowerer<'p> {
                 env: new_env,
                 fvs: caps,
                 params: vec![],
-                body: rhs.clone(),
+                body: rhs,
                 closure: false,
                 whnf: vec![],
             });
@@ -1570,17 +1669,12 @@ impl<'p> Lowerer<'p> {
     }
 
     /// A closure for a lambda expression (closure convention).
-    fn lambda_closure(&mut self, fb: &mut Fb, env: &Env, e: &Expr) -> Operand {
+    fn lambda_closure(&mut self, fb: &mut Fb, env: &Env, e: &'p Expr) -> Operand {
         let (mut params, mut body) = lam_chain(e);
-        let mut rest_body;
         if params.len() > ir::MAX_CLOSURE_ARITY {
             // Split: the first 8 parameters return a closure for the rest.
-            let rest = params.split_off(ir::MAX_CLOSURE_ARITY);
-            rest_body = body.clone();
-            for b in rest.into_iter().rev() {
-                rest_body = Expr::Lam(b, Box::new(rest_body));
-            }
-            body = &rest_body;
+            params.truncate(ir::MAX_CLOSURE_ARITY);
+            body = after_lams(e, ir::MAX_CLOSURE_ARITY);
         }
         let fvs = self.free_vars(env, e);
         let (new_env, caps, ops) = self.lifted_env(env, &fvs);
@@ -1599,7 +1693,7 @@ impl<'p> Lowerer<'p> {
             env: new_env,
             fvs: caps,
             params,
-            body: body.clone(),
+            body,
             closure: true,
             whnf: vec![],
         });
@@ -1614,7 +1708,7 @@ impl<'p> Lowerer<'p> {
     }
 
     /// A closure for a known function used as a value.
-    fn closure_of(&mut self, fb: &mut Fb, env: &mut Env, e: &Expr) -> Option<Operand> {
+    fn closure_of(&mut self, fb: &mut Fb, env: &mut Env, e: &'p Expr) -> Option<Operand> {
         let (func, fvs, arity) = self.known(env, e)?;
         Some(self.pap(fb, &func, fvs, arity, vec![]))
     }
@@ -1739,20 +1833,31 @@ impl<'p> Lowerer<'p> {
         name
     }
 
-    fn app(&mut self, fb: &mut Fb, env: &mut Env, e: &Expr) -> Option<Operand> {
+    fn app(&mut self, fb: &mut Fb, env: &mut Env, e: &'p Expr) -> Option<Operand> {
         let (head, args) = spine(e);
+        self.app_spine(fb, env, e, head, args)
+    }
+
+    /// `head args`, where `e` is an expression of the same type: the
+    /// application itself or one it beta-reduces to. Beta-redexes build
+    /// no new expressions, so the bodies of the functions they become are
+    /// subexpressions of the program (BUG-0070).
+    fn app_spine(
+        &mut self,
+        fb: &mut Fb,
+        env: &mut Env,
+        e: &'p Expr,
+        head: &'p Expr,
+        args: Vec<&'p Expr>,
+    ) -> Option<Operand> {
         if args.is_empty() {
             // Only type applications.
             return self.whnf(fb, env, head);
         }
         // Beta-redex: bind the parameters.
         if let Expr::Lam(..) = strip_tylams(head) {
-            let (params, body) = lam_chain(head);
+            let (params, _) = lam_chain(head);
             let n = params.len().min(args.len());
-            let mut inner = body.clone();
-            for b in params[n..].iter().rev() {
-                inner = Expr::Lam(b.clone(), Box::new(inner));
-            }
             for (b, a) in params.iter().zip(&args).take(n) {
                 let v = if self.rep(&b.ty) == Ty::Ptr {
                     self.lazy(fb, env, a)?
@@ -1769,9 +1874,15 @@ impl<'p> Lowerer<'p> {
                     },
                 );
             }
-            let rest: Vec<Expr> = args[n..].iter().map(|a| (*a).clone()).collect();
-            let call = Expr::app(inner, rest);
-            return self.whnf(fb, env, &call);
+            // The lambda of the other parameters, or the body.
+            let inner = after_lams(head, n);
+            if n == args.len() {
+                return self.whnf(fb, env, inner);
+            }
+            // More arguments than parameters: the body applied to the rest.
+            let (head, mut rest) = spine(inner);
+            rest.extend_from_slice(&args[n..]);
+            return self.app_spine(fb, env, e, head, rest);
         }
         let mut extra = HashMap::new();
         let result_ty = self.type_of(env, &mut extra, e);
@@ -1809,7 +1920,7 @@ impl<'p> Lowerer<'p> {
         fb: &mut Fb,
         env: &mut Env,
         f: Operand,
-        args: &[&Expr],
+        args: &[&'p Expr],
         result_ty: &Type,
     ) -> Option<Operand> {
         let mut ops = Vec::new();
@@ -1856,9 +1967,9 @@ impl<'p> Lowerer<'p> {
         &mut self,
         fb: &mut Fb,
         env: &mut Env,
-        scrut: &Expr,
+        scrut: &'p Expr,
         bs: &[core::Binder],
-        rhs: &Expr,
+        rhs: &'p Expr,
         mode: Mode,
     ) -> Option<Operand> {
         // Bindings evaluated before the call (Core Lint allows them).
@@ -1908,7 +2019,7 @@ impl<'p> Lowerer<'p> {
         &mut self,
         fb: &mut Fb,
         env: &mut Env,
-        rhs: &Expr,
+        rhs: &'p Expr,
         mode: Mode,
     ) -> Option<Operand> {
         match mode {
@@ -1927,7 +2038,13 @@ impl<'p> Lowerer<'p> {
     /// Lowers `scrut`, branches that return an unboxed tuple (FEAT-1009),
     /// as jumps to a new join block whose parameters are the fields, bound
     /// to `bs` there; false when no branch reaches it.
-    fn join_case(&mut self, fb: &mut Fb, env: &mut Env, scrut: &Expr, bs: &[core::Binder]) -> bool {
+    fn join_case(
+        &mut self,
+        fb: &mut Fb,
+        env: &mut Env,
+        scrut: &'p Expr,
+        bs: &[core::Binder],
+    ) -> bool {
         let j = fb.block("join");
         let params: Vec<Var> = bs
             .iter()
@@ -1963,7 +2080,7 @@ impl<'p> Lowerer<'p> {
 
     /// Lowers `e`, whose value is an unboxed tuple, as jumps to join block
     /// `j` with its fields (FEAT-1009).
-    fn join_into(&mut self, fb: &mut Fb, env: &mut Env, e: &Expr, j: BlockId) {
+    fn join_into(&mut self, fb: &mut Fb, env: &mut Env, e: &'p Expr, j: BlockId) {
         match e {
             Expr::Let(..) | Expr::LetStrict(..) => {
                 if let Some(body) = self.let_(fb, env, e) {
@@ -2043,10 +2160,10 @@ impl<'p> Lowerer<'p> {
         &mut self,
         fb: &mut Fb,
         env: &mut Env,
-        scrut: &Expr,
+        scrut: &'p Expr,
         b: &core::Binder,
         res: &Type,
-        alts: &[core::Alt],
+        alts: &'p [core::Alt],
         mode: Mode,
     ) -> Option<Operand> {
         if let [
@@ -2116,7 +2233,7 @@ impl<'p> Lowerer<'p> {
         let emit_alt = |this: &mut Self,
                         fb: &mut Fb,
                         env: &mut Env,
-                        a: &core::Alt,
+                        a: &'p core::Alt,
                         fields: &[(core::Binder, usize)],
                         cr: Option<CtorRef>| {
             for (fbnd, i) in fields {

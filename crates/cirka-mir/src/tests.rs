@@ -3890,3 +3890,43 @@ entry:
         );
     }
 }
+
+/// A long chain of lazy arguments nests thunks in thunks (`1 + (1 + …)`
+/// in aCHC). Lowering lifts them in about linear time (BUG-0070): the
+/// lifted names stop growing after three levels (they grew with the depth,
+/// and every later pass with them), and the program computes the same.
+#[test]
+fn nested_thunks_get_bounded_names() {
+    // The sum is the exit code, which stays below 256.
+    const N: i32 = 250;
+    let mut e = "(mk 1)".to_string();
+    for _ in 0..N {
+        e = format!("(add2 (mk 1) {e})");
+    }
+    let src = format!(
+        "(data Box () (B Int#))
+         (def mk (-> Int# Box) (lam ((i Int#)) (con B () i)))
+         (def get (-> Box Int#) (lam ((b Box)) (case b (s Box) Int# ((B v) v))))
+         (def add2 (-> Box (-> Box Box))
+           (lam ((a Box) (b Box)) (con B () (prim add (get a) (get b)))))
+         (def main Int# (get {e}))"
+    );
+    let core = cirka_core::parse_program(FileId(0), &src).unwrap();
+    let mut m = lower::lower_program(&core).unwrap();
+    let thunks = m.funcs.iter().filter(|f| f.name.contains("$thk")).count();
+    assert!(thunks >= N as usize, "{thunks} thunks");
+    let longest = m.funcs.iter().map(|f| f.name.len()).max().unwrap();
+    assert!(longest < 40, "a name of {longest} characters");
+    crate::perceus::run(&mut m);
+    let errs = crate::verify::verify_module(&m);
+    assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
+    // Forcing the nest recurses in the interpreter.
+    let r = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || crate::interp::run(&m, b"", 100_000_000).unwrap())
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(r.exit_code, N + 1);
+    assert_eq!(r.leaked, 0);
+}

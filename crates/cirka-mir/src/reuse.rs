@@ -317,21 +317,27 @@ fn set_reuse(ins: &mut Instr, tok: Var) {
     }
 }
 
-fn is_projection(f: &Function, v: Var) -> bool {
-    f.blocks.iter().any(|b| {
-        b.instrs.iter().any(|i| {
-            matches!(i, Instr::Let { var: Some(x), rhs: Rhs::Proj { .. } } if *x == v)
-                || matches!(i, Instr::Let { var: Some(x), rhs: Rhs::Prim(p, _) } if *x == v && p.result_borrowed())
-        })
-    })
+/// The variables defined by a projection (or a primitive whose result is
+/// borrowed from its argument), in one pass over the function (BUG-0070:
+/// asking per variable made it variables × instructions).
+fn projections(f: &Function) -> Vec<bool> {
+    let mut proj = vec![false; f.var_names.len()];
+    for i in f.blocks.iter().flat_map(|b| &b.instrs) {
+        if let Instr::Let { var: Some(x), rhs } = i
+            && match rhs {
+                Rhs::Proj { .. } => true,
+                Rhs::Prim(p, _) => p.result_borrowed(),
+                _ => false,
+            }
+        {
+            proj[x.0 as usize] = true;
+        }
+    }
+    proj
 }
 
 fn fuse(sigs: &Sigs, f: &mut Function) {
-    let nvars = f.var_names.len();
-    let mut proj = vec![false; nvars];
-    for (v, p) in proj.iter_mut().enumerate() {
-        *p = is_projection(f, Var(v as u32));
-    }
+    let proj = projections(f);
     for b in &mut f.blocks {
         let mut removed = vec![false; b.instrs.len()];
         for i in 0..b.instrs.len() {
