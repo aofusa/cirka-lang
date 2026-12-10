@@ -25,7 +25,8 @@ v2 の `requires` を関数全体の事前条件に)。v0.1.0 への版上げ (�
 - [x] Phase 1-1: 構文モードの切替・字句・レイアウトのバイパス・v2 パーサの基盤 (FEAT-0304)
 - [x] Phase 1-2: 暗黙の束縛の廃止 (v2)・前方参照 (E1121 の緩和、循環は E1123)・`requires` の関数全体化・多引数の `match`・
       §9.1 の未決事項の確定 (FEAT-0305)
-- [ ] Phase 1-3: AI 向けの診断の強化と `cirka fmt --to-v2` (既存の題材の v2 への書き換え)
+- [ ] Phase 1-3: 健全性の修正 (BUG-0074)・AI 向けの診断の強化と JSON の出力・`cirkalang-fmt` と `cirka fmt --to-v2`・
+      `cirka bindgen` の v2 の出力・`cirka test --syntax=v2` の結合テスト (FEAT-0306)。既存の題材の書き換えは Phase 1-4
 - [ ] Phase 1-4: v0.1.0 への版上げ (既定を v2 に、`spec-v0.1.0.md`、`tests/workspace.rs`、CHANGELOG)
 
 ## 受け入れ条件
