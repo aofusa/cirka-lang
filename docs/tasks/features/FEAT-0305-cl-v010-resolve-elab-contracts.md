@@ -104,18 +104,20 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
     型とハンドラのフィールドの型)。
   - `impl` の変数: AST に `ImplVar` (名前・位置・多重度・種) を置き、v2 は `implicit` (多重度は legacy と同じく種による)・
     `erased`・`many` を受け付ける (`lin` は E1006)。v2 の `impl` は頭と制約を自動で束縛せず、宣言した変数は後の種・制約・頭で
-    見える (推敲器の文脈と同じ)。`many` を種の変数に付けると推敲器で E1240。rast の `Impl::vars` は変数ごとに種と多重度を持つ
-    (`rast::ImplVar`。以前の `kinds` を置き換えた)。
+    見える (推敲器の文脈と同じ)。`many` を種の変数に付けると推敲器で E1240。種が前の変数の `implicit` は 0 (レビューの修正。
+    下記)。rast の `Impl::vars` は変数ごとに種と多重度を持つ (`rast::ImplVar`。以前の `kinds` を置き換えた)。
   - 生成するコード: `effect` の操作は仮引数ごとの `{0 p : _}` と行の `{0 es : _}`、`deriving` のインスタンスは `data` の仮引数
-    (種は推論、多重度 0: AST の `ImplVar` の種が `None`) を宣言する。どちらも legacy の自動の束縛と同じ順序・位置・意味。
+    (種は推論、多重度 0: AST の `ImplVar` の種が `None`) を宣言する。どちらも legacy の自動の束縛と同じ順序・位置・意味
+    (見えている大域の名前と同じ名前の仮引数を除く: レビューの修正。下記)。
   - 調査の設計からの変更: extern のブロックから展開した型 (定数・フィールドの関数) は型変数を持てないので、宣言の案内を出さない
     (`Site::Extern`。設計では型の前の案内)。AST の印字は、種を推論する変数を `{a}`、多重度を `{0 n : K}`・`{w n : K}` と書く。
     v2 のパーサの `BItem::Binder` の `implicit_kw` は `mult.is_none()` と同じなので取り除いた。
   - 見つけた既存の振る舞い (変えていない): legacy の `impl` の宣言した変数は、同じ名前の大域の名前が見えていると頭ではその大域の
     名前になる (自動の束縛と同じく、名前が見つからないときだけ変数になる。`impl {id : Type} -> Show (Box id)` は E1121 と
-    E1256)。v2 では宣言した変数が局所の名前として大域の名前を隠す (同じ v2 のプログラムは通る)。
-    種を `_` と宣言した `impl` の変数は Core Lint の内部エラーになる (両方の構文で以前から。BUG-0072 を起票。`erased a : _` は
-    多重度を明示するので起きない)。
+    E1256)。v2 では宣言した変数が局所の名前として大域の名前を隠す (同じ v2 のプログラムは通る)。`deriving` が宣言する変数は
+    レビューの修正で legacy でも隠すようにした (下記)。
+    種を `_` と宣言した `impl` の変数は、種が型なら多重度 ω になり、Core Lint の内部エラーになっていた (両方の構文で以前から。
+    BUG-0072 を起票。`erased a : _` は多重度を明示するので起きない)。レビューの修正の後は使う所の E1240 になる (下記)。
   - 計測: legacy の 10 のプログラム (効果 4 つ・`derive`・`zlib` (Foreign の `impl {n : Int} ->`・Data.Borrow の
     `impl {a : LType} ->` と自動で束縛する `r`)・`trait_num`・`raii_release`・`io_after_case`・`result_try`) の rn と TT の
     ダンプが、変更前と、シグネチャの変更の後・`impl` の変更の後でバイト単位で同一。v2 の `match_tuple*` は構築子の変数を自動の束縛と同じ順に宣言した
@@ -134,4 +136,38 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
   - 未決事項として §9.1 に残したもの (18–20): スコープを持つ型変数、`[implicit a]` の略記と `impl` の `implicit` の既定、
     `cirka fmt --to-v2` が自動の束縛を宣言に書き換える形。
   - 互換性 (v0.1.0 の CHANGELOG に載せる): v2 のプログラムで型変数を宣言せずに書いていたもの (Phase 1-1 では通った) は E1101
-    になる。`impl` の角括弧に `erased`・`many` を書ける。`lin` の E1006 の文言が変わった。
+    になる。`impl` の角括弧に `erased`・`many` を書ける。`lin` の E1006 の文言が変わった。legacy では、`deriving`・`effect` の
+    仮引数が見えている大域の名前と同じでも通るようになった (以前は型エラー)。`impl {a : _}` で `a` が型のもの (BUG-0072) は
+    内部エラーから使う所の E1240 になった。
+  - レビューの指摘で直したこと (12-cirkalang.md §9.1 の設計判断 3・5・21、未決事項 7・19 も直した):
+    - 種が前の変数の `implicit` (`impl[implicit k : Type, implicit a : k]`。v2 では種から前の変数が見える) は、種 `k` が
+      `Type` などの種でないので `a` が ω になり、`k` が `Type` の所で使うと型 `Int` を実行時に渡して Core Lint の内部エラーに
+      なった (legacy では書けない)。種が前の変数か、それで止まった計算 (矢印の先も見る) なら、関数の暗黙引数と同じく 0 にする
+      (`may_become_sort`。`List k` は値の型なので ω のまま。メソッドが実行時に使うなら `many`)。`run/v010/impl_kind_vars.cirka`・
+      `impl_variables_of_variable_sorts_are_erased`。
+    - インスタンスを使う所で、多重度が 0 でない変数に型を渡すことになれば E1240 にする (`runtime_type_arg`。E0304 の検査と
+      同じ所で、その前。E0304 の「ω で束縛する」案内は型には誤りなので)。`impl[implicit k : Type, many a : k]` は `P Nat Z` で
+      使えるが、`P Type Int` で使うと内部エラーだった。案内は `erased` にすること、種を `_` と書いた変数 (BUG-0072) なら種を
+      書くこと。`fail/type/impl_type_at_runtime.cirka`・`instances_do_not_take_types_at_run_time`。BUG-0072 の内部エラーも
+      この E1240 になる (BUG-0072 は開いたまま。現象・修正案・`many a : _` の経路をチケットに書き足し、題を直した)。
+    - `many a : _` は E1240 を見逃していた: 検査が `_` の解ける前だった (Stage B で開いた経路で、BUG-0072 と同じ内部エラー)。
+      頭を検査した後に、解けた種で検査する。E1240 の後は変数を消去して使う所で再び報告しない。案内に種を示す
+      (``declare it `implicit a : Type` or `erased a : Type` ``)。`fail/type/impl_many_wildcard.cirka`・
+      `impl_variables_of_types_are_erased`。
+    - legacy の導出したインスタンスで、`data` の仮引数が見えている大域の名前と同じ (`data Box id = MkBox id deriving (Show)`) とき、
+      頭は大域の名前 `Prelude.id` のままで、宣言した変数 (Stage B) が頭に現れないので E1210・E1256 が `deriving` の所に増えていた
+      (以前から拒否されるプログラム)。`impl_head_legacy` は `deriving` が宣言する変数 (種のないもの) を局所の名前にして大域の
+      名前を隠す (`effect` の Π の束縛子と v2 と同じ)。プログラムは両方の構文で通る。legacy で利用者が書いた `impl {a : K} ->`
+      は変えていない。`run/v010/generated_param_names.cirka` (legacy。`deriving` と `effect` の仮引数 `id`)・
+      `derived_instances_declare_the_parameters_of_their_types`。
+    - 文書: 設計判断 3 の本体のない `fn` から `effect` の操作を除いた (角括弧は E1122 なので、型変数は `effect` の仮引数だけ)。
+      設計判断 21 の「生成するコードで legacy の名前解決の結果と TT は変わらない」に大域の名前と同じ名前の仮引数の例外を、
+      `[implicit x : _]` に「関数と構築子では」(`impl` は `[erased x : _]`) を、1 ビットが `impl` の変数の見える範囲も決めること
+      を書いた。設計判断 5 に変数の見える範囲 (v2 と legacy の違い)・種が前の変数の `implicit`・E1240 を書いた。
+    - 計測: 修正の前 (0d55372) と後のバイナリで、`tests/cirkalang` のすべての `.cirka` (構文だけのテストを除く 269 本。v2 は
+      見出しのとおり) の `cirka check --dump=rn,tt` の診断・終了コード・rn・TT を比べ、違うのは新しい 4 つのテストだけ
+      (`impl_kind_vars`・`impl_type_at_runtime`・`impl_many_wildcard` は以前は内部エラー、`generated_param_names` は以前は型
+      エラー)。
+    - 見つけた既存の問題 (起票していない): 関数でも、種が型の変数の仮引数を多重度 ω にして型で使うと (v2 の
+      `fn f[implicit k : Type, many a : k]` を `P Type Int` で、legacy の `h : (k : Type) -> (a : k) -> Int` を `h Type Int` で)、
+      型を実行時に渡して同じ Core Lint の内部エラーになる (FEAT-0305 の前から。関数の適用には E1240 の検査がない)。
