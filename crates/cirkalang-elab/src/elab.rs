@@ -6404,7 +6404,6 @@ fn nat_pat(b: &Builtins, q: &mut rast::Pat) {
     }
 }
 
-/// Does `t` mention the global `g`?
 /// Calls `f` with each global that `t` names.
 fn for_each_global(t: &Term, f: &mut dyn FnMut(GName)) {
     match t {
@@ -6433,6 +6432,7 @@ fn for_each_global(t: &Term, f: &mut dyn FnMut(GName)) {
     }
 }
 
+/// Does `t` mention the global `g`?
 fn mentions_global(t: &Term, g: GName) -> bool {
     match t {
         Term::Global(h) => *h == g,
