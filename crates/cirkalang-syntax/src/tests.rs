@@ -343,3 +343,31 @@ fn parses_extern_declarations() {
         ]
     );
 }
+
+#[test]
+fn effect_operations_declare_their_variables() {
+    // FEAT-0305: the operations bind the parameters of the effect and the
+    // row themselves, in the order and at the positions where the legacy
+    // syntax bound them implicitly (the v2 syntax does not).
+    let src = "effect State (s : Type) where\n  get : s\n  put : s -> ()\n";
+    let (mut m, errs) = parse(FileId(0), src);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert!(effect::expand(&mut m));
+    let out = print::print_module(&m);
+    assert!(
+        out.contains("(sig (get) (-> {0 s : _} (-> {0 es : _} "),
+        "{out}"
+    );
+    assert!(
+        out.contains("(sig (put) (-> {0 s : _} (-> {0 es : _} "),
+        "{out}"
+    );
+    // The v2 syntax expands to the same declarations.
+    let (mut m2, errs) = parse_v2(
+        FileId(0),
+        "effect State(s : Type) {\n  fn get() -> s;\n  fn put(s) -> ();\n}\n",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert!(effect::expand(&mut m2));
+    assert_eq!(print::print_module(&m2), out);
+}

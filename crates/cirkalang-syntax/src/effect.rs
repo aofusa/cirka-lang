@@ -12,12 +12,16 @@
 //!
 //! ```text
 //! data E ps = MkE (A1 -> .. -> An -> IO R) ..
-//! op : Std.Effect.Has (E ps) es => A1 -> .. -> An -> Std.Effect.Eff es R
+//! op : {0 ps : _} -> {0 es : _} -> Std.Effect.Has (E ps) es =>
+//!        A1 -> .. -> An -> Std.Effect.Eff es R
 //! op x1 .. xn = Std.Effect.perform (\h => case h of MkE f1 .. fk => fi x1 .. xn)
 //! ```
 //!
-//! A handler of `E` is a value of `E ps`: the implementations of the
-//! operations, in the order of the declaration.
+//! The operations declare their variables (the parameters `ps` and the
+//! row `es`) as the legacy syntax would bind them implicitly, so that they
+//! are the same in the v2 syntax, which does not (FEAT-0305). A handler of
+//! `E` is a value of `E ps`: the implementations of the operations, in the
+//! order of the declaration.
 
 use crate::ast::*;
 use crate::cextern::{app, apps, arrow, clause, pcon, prelude, pvar, sig, var};
@@ -169,6 +173,27 @@ fn effect(e: &EffectDecl, private: bool, origin: Origin, span: Span) -> Vec<Decl
             },
             span: s,
         };
+        // `{0 p : _}` for each parameter, then `{0 es : _}`, outermost
+        // first: what the legacy syntax binds implicitly (the order of
+        // first use, at the same positions).
+        let row_var = (row.clone(), s);
+        let ty = pnames
+            .iter()
+            .chain(std::iter::once(&row_var))
+            .rev()
+            .fold(ty, |cod, (n, nsp)| Expr {
+                kind: ExprKind::Pi {
+                    mult: Some(Mult::Zero),
+                    implicit: true,
+                    names: vec![(n.clone(), *nsp)],
+                    dom: Box::new(Expr {
+                        kind: ExprKind::Wildcard,
+                        span: *nsp,
+                    }),
+                    cod: Box::new(cod),
+                },
+                span: s,
+            });
         out.push(decl(sig(name, s, ty)));
         let xs: Vec<String> = (1..=args.len()).map(|j| format!("x{j}")).collect();
         let fs: Vec<String> = (1..=k).map(|j| format!("f{j}")).collect();
