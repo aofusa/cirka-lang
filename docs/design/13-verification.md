@@ -63,6 +63,10 @@ gcd a b = gcd b (a `mod` b)  decreasing b
 - 確定した規則は [spec-v0.0.4.md](cirkalang/spec-v0.0.4.md) §1。全域性は推論され、`total` は検査の要求である。
   判定は型検査の後の TT に対して `cirkalang-check` が行い、必要な関数 (`total` と宣言した関数・型の中の関数) から辿れる関数だけを調べる。
   トレイトのメソッドは既知のインスタンスまで辿り、尺度の証明義務は Z3 で決める (`Int` / `Nat` の引数は尺度として自動で試す)。
+- 変数の組への `match` (`match (xs, ys) { … }`、legacy の `case (xs, ys) of`) は、その変数を引数とする節と同じ多列の照合になる
+  ([12-cirkalang.md](12-cirkalang.md) §9.1 の設計判断 19、FEAT-0305)。size-change 原理と尺度はその変数自身の分解と条件を見る
+  (`vzip` は `total` を通り、`(_, 0)` の後の選択肢では `b /= 0` が尺度の条件になる)。`partial` な関数では `match` の欠けた
+  場合も節と同じく `panic` する (型と消去される値の中を除く。設計判断 20)。
 
 ### 3.2 等式と証明
 
