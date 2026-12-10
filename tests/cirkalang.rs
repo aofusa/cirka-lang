@@ -296,7 +296,8 @@ fn compile_cirka_with(
 /// and linked with native code. A program with `-- requires:` is skipped
 /// without what it names (`vulkan`: glslc and a Vulkan device, spec-v0.0.6.md
 /// §3; `lib:<name>`: a C library, §4); the shaders `<name>.<shader>.comp`
-/// of a program are compiled for its C helper.
+/// of a program are compiled for its C helper. `-- syntax: v2` compiles a
+/// program in the v2 syntax (`--syntax=v2`, FEAT-0304).
 #[test]
 fn cirkalang_run() {
     cirka_testkit::init();
@@ -311,10 +312,13 @@ fn cirkalang_run() {
         if let Some(why) = cirka_integration::missing_requirement(c) {
             return Outcome::Skip(why);
         }
-        let (core, warnings) = match compile_cirka(&c.path) {
-            Ok(x) => x,
-            Err(e) => return Outcome::Fail(e),
-        };
+        let syntax = c.header.get("syntax").map(|s| format!("--syntax={s}"));
+        let flags: Vec<&str> = syntax.iter().map(String::as_str).collect();
+        let (core, warnings) =
+            match compile_cirka_with(&c.path, cirka_driver::pipeline::SourceTests::Strip, &flags) {
+                Ok(x) => x,
+                Err(e) => return Outcome::Fail(e),
+            };
         if !warnings.is_empty() {
             return Outcome::Fail(format!("unexpected warnings:\n{warnings}"));
         }
@@ -963,6 +967,86 @@ fn cirkalang_packages() {
                 assert_eq!(e[0].code.as_deref(), Some("E1107"));
             }
         }
+    }
+}
+
+/// A package in the v2 syntax with dependencies in both syntaxes
+/// (tests/cirkalang/packages/mixed_syntax, FEAT-0304), which
+/// `cirkalang_packages` builds and runs: `--syntax=` chooses the syntax of
+/// the package being built only, and a library in the v2 syntax (its root
+/// module made by the compiler) is checked and its tests run, as
+/// `cirka test` runs them.
+#[test]
+fn cirkalang_packages_in_two_syntaxes() {
+    use cirka_driver::pipeline::SourceTests;
+    let dir = repo_root().join("tests/cirkalang/packages/mixed_syntax");
+    let compile = |pkg: &str, tests: SourceTests, flags: &[&str]| {
+        let mut sm = SourceMap::new();
+        let mut opts = cirka_driver::pipeline::Options::new("test");
+        opts.tests = tests;
+        opts.frontend_flags = flags.iter().map(|f| f.to_string()).collect();
+        let r = cirka::compile_package(&mut sm, &dir.join(pkg), &opts);
+        (r, sm)
+    };
+    let rendered = |errs: &[cirka_diagnostics::Diagnostic], sm: &SourceMap| -> String {
+        errs.iter().map(|d| render(d, sm, Style::Plain)).collect()
+    };
+    // `--syntax=v2` does not reach the dependency in the legacy syntax.
+    let (r, sm) = compile("app", SourceTests::Strip, &["--syntax=v2"]);
+    if let Err(errs) = r {
+        panic!("--syntax=v2:\n{}", rendered(&errs, &sm));
+    }
+    // `--syntax=legacy` overrides the `syntax` of the app's `cirka.toml`,
+    // and only it: the errors are in the app's own modules.
+    let (r, sm) = compile("app", SourceTests::Strip, &["--syntax=legacy"]);
+    let Err(errs) = r else {
+        panic!("--syntax=legacy read the app in the v2 syntax");
+    };
+    assert!(
+        errs.iter().any(|e| e.code.as_deref() == Some("E1002")),
+        "{}",
+        rendered(&errs, &sm)
+    );
+    for e in &errs {
+        let file = e.primary_span().map(|s| sm.file(s.file).name.clone());
+        assert!(
+            file.as_deref().is_some_and(|f| f.contains("/app/src/")),
+            "an error outside the app: {}",
+            rendered(std::slice::from_ref(e), &sm)
+        );
+    }
+    // The library: its root module, made by the compiler, imports its
+    // modules in its syntax; it is checked, and its tests run one by one.
+    let (r, sm) = compile("new-lib", SourceTests::Check, &[]);
+    if let Err(errs) = r {
+        panic!("check new-lib:\n{}", rendered(&errs, &sm));
+    }
+    let (r, sm) = compile("new-lib", SourceTests::Run, &[]);
+    let c = r.unwrap_or_else(|errs| panic!("test new-lib:\n{}", rendered(&errs, &sm)));
+    let mut opts = cirka_driver::pipeline::Options::new("mixed_syntax_tests");
+    opts.build_dir = cirka_testkit::work_dir("cirkalang-packages", "mixed_syntax_tests");
+    let out = cirka_driver::pipeline::compile_core(c.core, "mixed_syntax_tests", &opts, false)
+        .unwrap_or_else(|ds| panic!("{}", ds[0].message));
+    let run = |arg: &str| {
+        cirka_mir::interp::run_with_args(&out.mir, &[arg], &[], u64::MAX)
+            .unwrap_or_else(|e| panic!("{arg}: {e}"))
+    };
+    let list = run("--list");
+    let mut names: Vec<&str> = list.stdout.lines().collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "NewLib\tsumSquares adds the squares",
+            "NewLib.Shapes\tthe area of a rectangle"
+        ],
+        "{}",
+        list.stderr
+    );
+    for i in 0..names.len() {
+        let r = run(&i.to_string());
+        assert_eq!(r.exit_code, 0, "test {i}: {}{}", r.stdout, r.stderr);
+        assert_eq!(r.leaked, 0, "test {i}");
     }
 }
 

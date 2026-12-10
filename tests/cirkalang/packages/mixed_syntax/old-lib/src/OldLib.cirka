@@ -1,0 +1,7 @@
+module OldLib
+
+shout : String -> String
+shout s = s ++ "!"
+
+twice : Int -> Int
+twice x = x + x

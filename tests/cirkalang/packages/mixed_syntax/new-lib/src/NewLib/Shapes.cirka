@@ -1,0 +1,21 @@
+module NewLib.Shapes;
+
+data Shape { Circle Int; Rect Int Int; }
+
+-- Constructors with fields under a sort: `MkDuo : a -> b -> Duo a b`.
+data Duo(a : Type, b : Type) -> Type { MkDuo a b; }
+
+fn area(s : Shape) -> Int {
+  match s {
+    Circle r => 3 * r * r;
+    Rect w h => w * h;
+  }
+}
+
+fn first(p : Duo a b) -> a {
+  match p { MkDuo x _ => x; }
+}
+
+tests {
+  test "the area of a rectangle" { assertEq (area (Rect 2 3)) 6 }
+}

@@ -1,0 +1,3 @@
+module Helpers;
+
+fn greeting() -> String { "from the app's own Helpers" }

@@ -1,0 +1,14 @@
+module NewLib;
+
+import OldLib;
+
+fn sumSquares(xs : List Int) -> Int {
+  match xs {
+    Nil => 0;
+    x :: rest => x * x + sumSquares rest;
+  }
+}
+
+fn doubled(x : Int) -> Int { twice x }
+
+test "sumSquares adds the squares" { assertEq (sumSquares [1, 2]) 5 }

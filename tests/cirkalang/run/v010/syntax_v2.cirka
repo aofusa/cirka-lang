@@ -1,0 +1,52 @@
+-- syntax: v2
+-- A program in the v2 syntax (FEAT-0304) runs as its legacy form does:
+-- data types (with fields, and with a sort), a trait and its instance,
+-- `match`, `if`, `do`, `let` and a lambda.
+module Main;
+
+data Shape { Circle Int; Rect Int Int; }
+
+data Pair(a : Type, b : Type) -> Type { MkPair a b; }
+
+trait Describe(a : Type) {
+  fn describe(a) -> String;
+}
+
+impl Describe Shape {
+  fn describe(s) {
+    match s {
+      Circle _ => "circle";
+      Rect _ _ => "rectangle";
+    }
+  }
+}
+
+fn area(s : Shape) -> Int {
+  match s {
+    Circle r => 3 * r * r;
+    Rect w h => w * h;
+  }
+}
+
+fn first(p : Pair a b) -> a {
+  match p { MkPair x _ => x; }
+}
+
+fn sumAreas(xs : List Shape) -> Int {
+  match xs {
+    Nil => 0;
+    x :: rest => area x + sumAreas rest;
+  }
+}
+
+fn main() -> IO () {
+  do {
+    let shapes = [Circle 1, Rect 2 3];
+    printInt (sumAreas shapes);
+    putStrLn (describe (Rect 1 1));
+    printInt (first (MkPair 7 "seven"));
+    let twice = \(x : Int) => x + x;
+    printInt (twice 21);
+    if (sumAreas shapes > 5) { putStrLn "big" } else { putStrLn "small" }
+  }
+}

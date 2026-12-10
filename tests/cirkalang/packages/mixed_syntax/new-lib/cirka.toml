@@ -1,0 +1,8 @@
+# A library in the v2 syntax that depends on one in the legacy syntax.
+[package]
+name = "new-lib"
+edition = "0.0.7"
+syntax = "v2"
+
+[dependencies]
+old-lib = { path = "../old-lib" }

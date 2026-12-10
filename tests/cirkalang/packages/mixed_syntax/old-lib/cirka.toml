@@ -1,0 +1,5 @@
+# No `syntax` key: the default (legacy), whatever `--syntax=` says for
+# the package being built.
+[package]
+name = "old-lib"
+edition = "0.0.7"
