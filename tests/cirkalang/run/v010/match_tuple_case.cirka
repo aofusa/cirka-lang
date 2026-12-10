@@ -2,7 +2,8 @@
 -- clauses too (FEAT-0305, 12-cirkalang.md §9.1): `total` holds with `_`
 -- alternatives and permuted calls, the variables are refined (a proof)
 -- but not those matched by `_` only (the type of the match may depend on
--- them), it works on the parameters of a lambda, and a `partial`
+-- them), an index may come after the vector it indexes (also in
+-- clauses), it works on the parameters of a lambda, and a `partial`
 -- function's match only panics on its missing cases.
 module Main
 
@@ -64,6 +65,19 @@ viaLet n b v =
             (_, False) => v
   in vsum w
 
+-- The vector refines `n` before `n` is matched: `(VNil, S _)` is
+-- impossible. The same with clauses whose first one binds `n` by name.
+total
+vlen : (n : Nat) -> Vect n a -> Int
+vlen n xs = case (xs, n) of
+  (VNil, Z) => 0
+  (VCons _ xt, S k) => 1 + vlen k xt
+
+total
+vlenC : (n : Nat) -> Vect n a -> Int
+vlenC n VNil = 0
+vlenC (S k) (VCons _ xt) = 1 + vlenC k xt
+
 data Color = Red | Green | Blue
 
 partial
@@ -85,6 +99,7 @@ main = do
   let v = VCons 1 (VCons 2 (VCons 3 VNil))
   printInt (dot (vzip v v))
   printInt (viaApp 3 True v + viaLet 3 False v)
+  printInt (vlen 3 v + vlenC 3 v)
   printInt (sumList (zipSum [1, 2, 3] [10, 20]))
   printInt (sumList (interleave [1, 3, 5] [2, 4]))
   printInt (natToInt (plus 2 3))

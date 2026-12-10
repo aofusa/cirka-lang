@@ -799,6 +799,48 @@ fn tuple_match_keeps_unsplit_variables() {
     ));
 }
 
+/// A variable that the indices of another column refined is matched
+/// knowing its value, so the index may come after the vector it indexes,
+/// in a tuple match and in clauses whose first clause binds the index by
+/// a variable: `(VNil, S _)` is impossible (an alternative for it is
+/// unreachable), and `k` is the length of `xt`. A literal index is known
+/// too, so `i` is not compared again.
+#[test]
+fn refined_columns_are_matched_knowing_their_value() {
+    let src = |extra: &str| {
+        format!(
+            "{VSUM}\
+             vlen : (n : Nat) -> Vect n a -> Int\n\
+             vlen n xs = case (xs, n) of\n  \
+             (VNil, Z) => 0\n  \
+             (VCons _ xt, S k) => 1 + vlen k xt\n{extra}\
+             vlenC : (n : Nat) -> Vect n a -> Int\n\
+             vlenC n VNil = 0\n\
+             vlenC (S k) (VCons _ xt) = 1 + vlenC k xt\n\
+             data T : Int -> Type where\n  \
+             A : T 0\n  \
+             B : T 1\n\
+             tag : (i : Int) -> T i -> Int\n\
+             tag i t = case (t, i) of\n  \
+             (A, 0) => 10\n  \
+             (B, 1) => 20\n\
+             main : IO ()\nmain = pure ()\n"
+        )
+    };
+    let out = tt::print_program(&ok(&src("")));
+    assert!(
+        body_of(&out, "vlen").ends_with("case n of { S k => 1 + vlen k xt } }"),
+        "{out}"
+    );
+    assert!(
+        body_of(&out, "tag").ends_with("case t of { A => 10; B => 20 }"),
+        "{out}"
+    );
+    let (e, _) = elab(&src("  (VNil, S _) => 0\n"));
+    assert!(e.program.is_some(), "{:?}", codes(&e));
+    assert_eq!(codes(&e), vec!["W1231: unreachable alternative"]);
+}
+
 /// The missing case of a tuple match is a tuple (operators between their
 /// fields), not the pair it used to build.
 #[test]

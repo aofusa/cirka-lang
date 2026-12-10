@@ -52,6 +52,10 @@ struct Cxt {
     holds: HashMap<u32, Span>,
     /// Shapes learnt by splitting (for "missing case" examples).
     shapes: HashMap<u32, Shape>,
+    /// Bound variables that dependent pattern matching has given a value
+    /// (the indices of a constructor): a column on one of them is split
+    /// knowing it (`match (xs, n)` with `xs : Vect n a`).
+    refined: HashSet<u32>,
 }
 
 /// The parameters and result of the type of an extern function.
@@ -847,6 +851,7 @@ impl<'r> Elab<'r> {
         cx.scope.retain(|(_, x)| *x < l);
         cx.shapes.remove(&l);
         cx.holds.remove(&l);
+        cx.refined.remove(&l);
         u
     }
 
@@ -3501,6 +3506,14 @@ impl<'r> Elab<'r> {
         let xm = cx.mults[x as usize];
         let base = cx.lvl() as usize;
         let before = cx.uses.clone();
+        // The constructor form that the indices of another column gave `x`
+        // (`match (xs, n)` with `xs : Vect n a` refines `n` to `Z` and to
+        // `S m` in the branches).
+        let known = cx
+            .refined
+            .contains(&x)
+            .then(|| self.whnf(&self.eval(cx, &self.quote(cx, &cx.env[x as usize]))))
+            .filter(|v| matches!(v, Val::Con(..)));
         let mut alts = Vec::new();
         let mut results = Vec::new();
         for &c in &cons {
@@ -3611,11 +3624,6 @@ impl<'r> Elab<'r> {
                 }
                 _ => continue,
             }
-            let blvl = bcx.lvl();
-            let refine: Vec<(u32, Term)> = refined
-                .iter()
-                .map(|l| (blvl - 1 - l, self.ev().quote(blvl, &bcx.env[*l as usize])))
-                .collect();
             // x := C params fields.
             let mut con_t = Term::Global(c);
             for p in &params {
@@ -3624,6 +3632,27 @@ impl<'r> Elab<'r> {
             for (l, fi) in field_lvls.iter().zip(&field_icits) {
                 con_t = Term::App(Rc::new(con_t), Rc::new(Term::Var(bcx.ix(*l))), *fi);
             }
+            // A known `x` is not split as if nothing were known: the other
+            // constructors are impossible (no alternative is needed), and
+            // the fields of its own are its arguments (refined to them).
+            if let Some(v) = &known {
+                let kt = self.quote(&bcx, v);
+                let (saved, n) = (bcx.clone(), refined.len());
+                match self.match_unify(&mut bcx, vec![(con_t.clone(), kt)], &mut refined) {
+                    Unif::Ok => {}
+                    Unif::Absurd => continue,
+                    // Parameters not known to be equal: split as if unknown.
+                    Unif::Stuck(_) => {
+                        bcx = saved;
+                        refined.truncate(n);
+                    }
+                }
+            }
+            let blvl = bcx.lvl();
+            let refine: Vec<(u32, Term)> = refined
+                .iter()
+                .map(|l| (blvl - 1 - l, self.ev().quote(blvl, &bcx.env[*l as usize])))
+                .collect();
             let con_v = self.eval(&bcx, &con_t);
             bcx.env[x as usize] = con_v;
             bcx.bound[x as usize] = false;
@@ -3814,6 +3843,33 @@ impl<'r> Elab<'r> {
             }
             rows2.push(r);
         }
+        // `x` refined to a literal by another column's indices: only the
+        // alternatives that agree with it are possible, and nothing is left
+        // to test.
+        if cx.refined.contains(&x)
+            && let Val::Lit(k) = self.whnf(&self.eval(cx, &self.quote(cx, &cx.env[x as usize])))
+        {
+            let k = format!("{k}");
+            let mut brows = Vec::new();
+            for mut r in rows2 {
+                match r.pats.iter().position(|(l, _)| *l == x) {
+                    None => brows.push(r),
+                    Some(i) => {
+                        let (_, q) = r.pats.remove(i);
+                        match q.kind {
+                            PatKind::Lit(SLit::Str(s), _) if s != k => {}
+                            PatKind::Var(v) => {
+                                r.binds.push((v, x));
+                                brows.push(r);
+                            }
+                            _ => brows.push(r),
+                        }
+                    }
+                }
+            }
+            cx.shapes.insert(x, Shape::Lit(k));
+            return self.compile(cx, brows, goal, rig, ci);
+        }
         let key = |q: &rast::Pat| match &q.kind {
             PatKind::Lit(SLit::Str(s), _) => Some(s.clone()),
             _ => None,
@@ -3911,6 +3967,7 @@ impl<'r> Elab<'r> {
                 }
                 cx.env[l as usize] = v;
                 cx.bound[l as usize] = false;
+                cx.refined.insert(l);
                 refined.push(l);
                 continue;
             }
