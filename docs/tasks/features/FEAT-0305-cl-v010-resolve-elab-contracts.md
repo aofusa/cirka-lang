@@ -23,7 +23,7 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
 - [ ] v2 の `requires (p)` を、すべての仮引数を参照できる関数全体の事前条件にする (仮引数の順序・最後の仮引数を含まない条件・
       仮引数のない関数)。`--contracts=verify` と `--contracts=check` の両方で働き、`off` と証明済みでは実行時のコストがない
 - [x] 多引数の `match` (`match (xs, ys) { … }`) の関数が `total` の停止性の判定を通り、最適化後に一時的な組の確保が残らない
-- [ ] §9.1 の未決事項を確定する: `fn … do { … }`、`borrow x as a in r { … }` / `borrowIO`、`effect` の操作の名前付きの仮引数、
+- [x] §9.1 の未決事項を確定する: `fn … do { … }`、`borrow x as a in r { … }` / `borrowIO`、`effect` の操作の名前付きの仮引数、
       宣言のブロックの最後の `;` の省略、`ensures` の書き方。導入しないもの (`f(x, y)` の呼び出し・単一の式の関数・複数の名前の
       束縛子・ブロックコメント) を仕様として書く
 - [ ] FEAT-0303 の本文を Phase 1-2 の変更 (名前解決・推敲・契約) に合わせる
@@ -36,7 +36,7 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
 - [ ] 複数の仮引数にまたがる `requires (lo <= hi)` が `--contracts=verify` (Z3) と `--contracts=check` の両方で期待どおりに働き、
       証明済み・`off` で実行時のコストがない (最適化後の MIR / LLVM IR が契約のない関数と同じ) ことを確かめるテスト
 - [x] `vzip` (`match (xs, ys)`) を含む多引数の依存型の関数が `total` を通り、一時的な組の確保が残らないことを確かめるテスト
-- [ ] 新しく確定した構文 (`fn … do { … }`・`borrow x as a in r { … }`・名前付きの `effect` の操作の仮引数・宣言のブロックの最後の
+- [x] 新しく確定した構文 (`fn … do { … }`・`borrow x as a in r { … }`・名前付きの `effect` の操作の仮引数・宣言のブロックの最後の
       `;` の省略) の単体・スナップショット・実行のテスト
 - [ ] Docker の中で `cargo fmt --all -- --check`・`cargo clippy --workspace --all-targets -- -D warnings`・
       `cargo test -p cirkalang-syntax -p cirkalang-resolve -p cirkalang-elab -p cirkalang-check -p cirkalang-lower -p cirka`・
@@ -171,3 +171,37 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
     - 見つけた既存の問題 (起票していない): 関数でも、種が型の変数の仮引数を多重度 ω にして型で使うと (v2 の
       `fn f[implicit k : Type, many a : k]` を `P Type Int` で、legacy の `h : (k : Type) -> (a : k) -> Int` を `h Type Int` で)、
       型を実行時に渡して同じ Core Lint の内部エラーになる (FEAT-0305 の前から。関数の適用には E1240 の検査がない)。
+- §9.1 の未決事項の確定 (12-cirkalang.md §9.1 の設計判断 2・3・7・22・23・24、未決事項 1–17・21、ADR-151 に 1 文を追記):
+  - 加えた構文 (いずれも v2 のパーサ `parser_v2.rs` だけの変更で、既存の AST を作る。legacy のパーサ・AST・共通の
+    `check_effect_ops` は変えていない):
+    - 宣言のブロック (`data`・`trait`・`impl`・`effect`・`tests`・`extern` とその `enum`・`struct`・`union`) の最後の項目の `;` を
+      省ける (`data T { A; B }`)。トップレベルは従来どおり必須 (回復の手がかり)。項目の間の `;` も必須で、診断は変えていない。
+    - `fn … do { … }`: 本体が 1 つの `do` なら外側のブロックを省く。関数・`trait` の既定・`impl` のメソッド・テスト・借用・`if` の
+      枝で書ける (`rewrite` の本体と `match`・`with` の選択肢は変えない)。`fn … = do { … }` は「expected `{` or `;`」のまま、`=` を
+      省く案内を加えた。extern の関数の `do` の本体は E1007。
+    - `borrow x as a in r { … }` / `borrowIO`: 領域に名前を付ける (`borrow x (\r, a => e)`)。`in _` は E1002 (`in _` を省く案内)、
+      `in {` は 1 つの E1002 で名前のない形として読み続ける、本体がブロックでなければ E1002 (legacy の `in e`)。
+    - `effect` の操作の仮引数の名前はラベル: 操作の型は名前のない引数の型 (`fn tick(n : Int) -> ()` は `tick : Int -> ()`)。
+      後の仮引数の型 (名前だけの仮引数を含む)・結果の型・`requires`・`ensures` でラベルを使うと E1122 (使った所とラベルを示す)。
+      探索は Π・ラムダ・`let`・パターン・`<-`・部分集合型の束縛子による隠蔽を考える (`mentions`)。多重度・`refined`・角括弧は
+      従来どおり `check_effect_ops` の E1122 で、その案内の文言を変えた。
+    - `ensures (r => p)`: `r` は結果を名付け、`ensures (\r => p)` と同じ AST。`ensures` の引数の中だけで、`(` の後が名前か `_` で
+      その後が `=>` のとき。ほかの所の `x => e` は制約の矢印のまま。`ensures` の後の `(` がなければ `ensures (r => p)` を案内する。
+  - 導入しないもの (設計判断 24): `f(x, y)` の多引数の呼び出し・単一の式の関数 `fn f(…) -> R = e;`・複数の名前の束縛子と
+    シグネチャ・ブロックコメント。未決事項は 1–7・11・14 を確定、8–10・12 を Phase 1-4、13・15・16 を Phase 1-3 に送り、17 は
+    変えない。Phase 1-3 の `cirka fmt` が出力する正規の形 (ラベルは AST に残らない) を未決事項 21 に加えた。
+  - 設計 (調査) からの変更: ラベルの使用は角括弧の項目を探さない (角括弧は仮引数より前で、ラベルを参照できない。操作では
+    E1122)。名前が `_` のラベルは探さない。設計判断の番号は 22–24 (調査の案の 19–21 は既に使われていた)。実行テストは調査の
+    案の 1 本ではなく、legacy の版と同じ出力・同じコストを確かめる組にした。
+  - 見つけて直した既存の問題: `lib/cirkalang/core/Data/Borrow.cirka` のコメントが legacy の糖衣 `borrow x as a in e` を
+    `borrow x (\r, a => e)` と書いていた (実際は `\_`)。
+  - 計測: 新しい形は対応する長い形・legacy の形と同じ AST になる (`parse-v2/settled_forms.cirka` と legacy の版の AST が同一、
+    `parse-v2/contracts.cirka` の AST は正規の形にしても変わらない)。実行テストの組は -O2 で同じコスト (`same-cost-as`)。
+  - 互換性 (v0.1.0 の CHANGELOG に載せる): v2 だけの緩和。以前は E1122 だった名前付きの操作の仮引数と、E1002 だった宣言の
+    ブロックの最後の `;` の省略・`fn … do`・`in r` を受け付ける。`ensures (r => p)` は以前は制約の矢印として読まれ、`r` が E1101
+    になっていた。v2 の診断の案内 (`ensures` の `(`・借用の `as`・操作の仮引数の E1122) の文言が変わった。
+  - テスト: `cirkalang-syntax` の `parses_the_forms_settled_in_phase_1_2`・`misuses_of_the_settled_forms` と既存のテストの更新、
+    `parse-v2/settled_forms.cirka` (同じ AST の `parse/settled_forms.cirka`)・`parse-v2/contracts.cirka`、
+    `fail/syntax-v2/settled_forms.cirka`・`missing_semi.cirka`・`effect_ops.cirka`、`run/v010/settled_forms.cirka` と
+    `settled_forms_legacy.cirka` (宣言のブロック・ラベル・`do` の本体・`in r` の注釈・`ensures (r => …)`・効果)、v2 のパーサの
+    題材 (`SAMPLES`) と fuzz の字句。
