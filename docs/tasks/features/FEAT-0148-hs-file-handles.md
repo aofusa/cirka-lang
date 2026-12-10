@@ -1,6 +1,6 @@
 # FEAT-0148: System.IO のハンドル (openFile・hClose・hGetLine・withFile)
 
-- 状態: in-progress
+- 状態: done
 - トラック: aCHC
 - マイルストーン: H5 高度な型システム (CirkaLang v0.0.4 の後)
 - 優先度: P2
@@ -26,10 +26,10 @@ CirkaLang と共有する終了しない記述子の関数 (`cirka_fs_open`・`c
 
 ## 受け入れ条件
 
-- [ ] GHC との差分テスト (行ごとの読み込み・`withFile`・`bracket` での後始末・閉じた後の操作の例外・存在しないファイル)
+- [x] GHC との差分テスト (行ごとの読み込み・`withFile`・`bracket` での後始末・閉じた後の操作の例外・存在しないファイル)
 - [x] 例外の経路でも記述子を閉じ、リーク 0
-- [ ] 互換の計測を更新 (ハンドルを使うプログラム)
-- [ ] テストを追加し `scripts/ci.sh` が通る
+- [x] 互換の計測を更新 (ハンドルを使うプログラム)
+- [x] テストを追加し `scripts/ci.sh` が通る
 
 ## メモ
 
@@ -56,3 +56,10 @@ CirkaLang と共有する終了しない記述子の関数 (`cirka_fs_open`・`c
     `tests/achc/run/h5/io_handle_fds.hs` で、閉じたハンドルと同じ番号の記述子が返ることで確かめる (`Eq Handle` は記述子とパス)。
   - `System.Environment` の `lookupEnv`・`getEnv` も足した (テストが一時ディレクトリを `TMPDIR` から読むため。ランタイムの
     `cirka_getenv` / `cirka_env_has` は CirkaLang 用に既にあった)。
+- 完了の確認 (2026-12-10):
+  - GHC との差分テストは `tests/achc/diff/io_handles.hs` (書き込み・追記・行と文字の読み込み・状態の問い合わせ・閉じたハンドルと
+    違うモードと存在しないファイルとディレクトリの `IOError`・`withFile`・`bracket` での後始末・64 KiB の塊の境目をまたぐ長い行) と
+    `io_handles_uncaught.hs` (捕まらない `withFile` の失敗で終了コード 1)。記述子が閉じることは `tests/achc/run/h5/io_handle_fds.hs`。
+  - 互換の計測 (2026-12-09、FEAT-0148 のコードを含む main の GHC の testsuite の 321 本): ハンドルの関数を使うのは simplrun002
+    (`System.IO.Unsafe` がない) と T4809 (付属のモジュール `T4809_IdentityT` がない) の 2 本で、どちらも module のまま変わらない。
+  - `scripts/ci.sh` は Docker で通過した (FEAT-0148 のコードを含む 450da00、BUG-0070 の完了時の全体の CI)。
