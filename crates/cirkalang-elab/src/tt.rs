@@ -1035,6 +1035,32 @@ fn pt(p: &Program, names: &mut Vec<Name>, t: &Term, prec: u8, s: &mut String) {
                 s.push(')');
             }
         }
+        // A precondition (`requires p` in the v2 syntax, 12-cirkalang.md
+        // §9.1): `{requires p} -> B`, and `{requires …} -> B` once its type
+        // is unfolded.
+        Term::Pi(x, Mult::Zero, Icit::Impl, a, b) if x.as_ref() == "requires$" => {
+            paren(s, prec > 0);
+            s.push_str("{requires ");
+            match a.as_ref() {
+                Term::App(f, pred, _)
+                    if matches!(f.as_ref(), Term::App(h, _, _)
+                        if matches!(h.as_ref(), Term::Global(g) if p.builtins.subset_of == Some(*g)))
+                        && let Term::Lam(u, _, _, _, body) = pred.as_ref() =>
+                {
+                    names.push(u.clone());
+                    pt(p, names, body, 0, s);
+                    names.pop();
+                }
+                _ => s.push('…'),
+            }
+            s.push_str("} -> ");
+            names.push(x.clone());
+            pt(p, names, b, 0, s);
+            names.pop();
+            if prec > 0 {
+                s.push(')');
+            }
+        }
         Term::Pi(x, m, i, a, b) => {
             paren(s, prec > 0);
             let dependent = term_mentions(b, 0);

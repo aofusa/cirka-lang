@@ -1301,13 +1301,18 @@ impl<'r> Elab<'r> {
                     .error("E1200", span, "type mismatch")
                     .with_note(format!("expected `{es}`"))
                     .with_note(format!("   found `{fs}`"));
+                // A function with a precondition, as a value without the
+                // parameters it names (FEAT-0305).
+                let precondition =
+                    self.has_precondition(cx, expected) || self.has_precondition(cx, actual);
                 // Types computed by functions (a protocol and its dual,
-                // spec-v0.0.7.md §3.3) are also shown computed.
+                // spec-v0.0.7.md §3.3) are also shown computed (not the type
+                // of a precondition, which is only `()`).
                 let (eu, fu) = (
                     self.show_unfolded(cx, expected),
                     self.show_unfolded(cx, actual),
                 );
-                if (eu != es || fu != fs) && eu != fu {
+                if (eu != es || fu != fs) && eu != fu && !precondition {
                     d = d
                         .with_note(format!("expected (unfolded) `{eu}`"))
                         .with_note(format!("   found (unfolded) `{fu}`"));
@@ -1325,6 +1330,12 @@ impl<'r> Elab<'r> {
                         );
                     // The result type is not reported again as unknown.
                     self.fail_metas(&self.quote(cx, expected));
+                } else if precondition {
+                    d = d.with_help(
+                        "a function with a precondition (`requires`) is a value only once the \
+                         parameters that the precondition names are given: take them with a \
+                         lambda, as `\\x => f a x` (12-cirkalang.md §9.1)",
+                    );
                 } else if let Some(k) = self.capability_of(expected) {
                     let k = self.prog.short_name(k);
                     d = d
@@ -5718,6 +5729,21 @@ impl Elab<'_> {
         };
         let is_unit = matches!(self.whnf(a), Val::Data(d, ref ps) if d == unit && ps.is_empty());
         (g == sub && is_unit).then(|| p.clone())
+    }
+
+    /// Whether the function type `ty` has a precondition among its
+    /// parameters ([`Elab::precondition`]).
+    fn has_precondition(&self, cx: &Cxt, ty: &Val) -> bool {
+        let mut ty = ty.clone();
+        let mut lvl = cx.lvl();
+        while let Val::Pi(_, m, i, dom, c) = self.whnf(&ty) {
+            if m == Mult::Zero && i == Icit::Impl && self.precondition(&dom).is_some() {
+                return true;
+            }
+            ty = self.ev().inst(&c, Val::var(lvl));
+            lvl += 1;
+        }
+        false
     }
 
     /// The proof of the precondition `p` of the function `t` applies,

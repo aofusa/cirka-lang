@@ -1,0 +1,8 @@
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/precondition_partial_v2.cirka:10:22
+   |
+10 |   printInt (sum (map (safeDiv 10) [1, 2]))
+   |                      ^^^^^^^^^^^^
+   = note: expected `Int -> _`
+   = note:    found `(d : Int) -> {requires d /= 0} -> Int`
+   = help: a function with a precondition (`requires`) is a value only once the parameters that the precondition names are given: take them with a lambda, as `\x => f a x` (12-cirkalang.md §9.1)
