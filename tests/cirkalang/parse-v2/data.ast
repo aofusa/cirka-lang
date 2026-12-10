@@ -10,6 +10,6 @@
   (VNil : (Vect a 0))
   (VCons : (-> a (-> (Vect a n) (Vect a (S n))))))
 (data Pair (1 a : LType) (w b : Type) : LType
-  (MkPair a b))
+  (MkPair : (-> a (-> b (Pair a b)))))
 (data Positive
   (MkPositive : (-> (n : (subset n Int (ops n > 0))) Positive)))

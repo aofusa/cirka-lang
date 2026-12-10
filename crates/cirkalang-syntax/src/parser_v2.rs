@@ -238,6 +238,68 @@ fn pi(
     }
 }
 
+/// `C : f1 -> … -> T p1 … pn …`: the type of a constructor with fields in
+/// the v2 syntax, for a hint. The final `…` stands for the indices, and a
+/// field that cannot be shown is `…` too.
+fn con_type_hint(con: &str, fields: &[Expr], data: &str, params: &[Param]) -> String {
+    let mut s = if con.starts_with(':') {
+        format!("({con}) : ")
+    } else {
+        format!("{con} : ")
+    };
+    for f in fields {
+        s.push_str(&surface_at(f, 1).unwrap_or_else(|| "…".into()));
+        s.push_str(" -> ");
+    }
+    s.push_str(data);
+    for (n, _) in params.iter().flat_map(|p| &p.names) {
+        s.push(' ');
+        s.push_str(n);
+    }
+    s.push_str(" …");
+    s
+}
+
+/// A simple type in the v2 syntax (names, applications, arrows, tuples,
+/// lists, literals) and its precedence: 0 an arrow, 1 an application, 2 an
+/// atom. `None`: another form.
+fn surface(e: &Expr) -> Option<(String, u8)> {
+    let list = |es: &[Expr]| -> Option<String> {
+        let items: Option<Vec<String>> = es.iter().map(|e| surface_at(e, 0)).collect();
+        Some(items?.join(", "))
+    };
+    Some(match &e.kind {
+        ExprKind::Var(q) if q.is_op() => (format!("({q})"), 2),
+        ExprKind::Var(q) => (q.to_string(), 2),
+        ExprKind::Type => ("Type".into(), 2),
+        ExprKind::LType => ("LType".into(), 2),
+        ExprKind::Unit => ("()".into(), 2),
+        ExprKind::Wildcard => ("_".into(), 2),
+        ExprKind::Lit(Lit::Int(n)) => (n.to_string(), 2),
+        ExprKind::Lit(Lit::Str(s)) => (format!("{s:?}"), 2),
+        ExprKind::Tuple(es) => (format!("({})", list(es)?), 2),
+        ExprKind::List(es) => (format!("[{}]", list(es)?), 2),
+        ExprKind::App(f, a) => (format!("{} {}", surface_at(f, 1)?, surface_at(a, 2)?), 1),
+        ExprKind::Pi {
+            mult: None,
+            implicit: false,
+            names,
+            dom,
+            cod,
+        } if names.is_empty() => (
+            format!("{} -> {}", surface_at(dom, 1)?, surface_at(cod, 0)?),
+            0,
+        ),
+        _ => return None,
+    })
+}
+
+/// [`surface`] in parentheses when its precedence is below `min`.
+fn surface_at(e: &Expr, min: u8) -> Option<String> {
+    let (s, prec) = surface(e)?;
+    Some(if prec < min { format!("({s})") } else { s })
+}
+
 impl Parser {
     fn new(mut toks: Vec<Token>) -> Parser {
         if toks.is_empty() {
@@ -1926,6 +1988,10 @@ impl Parser {
         let short = sig.is_none()
             && !cons.is_empty()
             && cons.iter().all(|c| matches!(c.body, ConBody::Fields(_)));
+        let mut cons = cons;
+        if !short {
+            self.con_types(&name, &params, sig.as_ref(), &mut cons);
+        }
         Ok(DataDecl {
             name,
             name_span,
@@ -1935,6 +2001,57 @@ impl Parser {
             short,
             deriving,
         })
+    }
+
+    /// The constructors with fields (`C a b;`) of a data type that is not
+    /// of the short form get their types, as the legacy syntax writes them
+    /// (`C : a -> b -> T p1 … pn`). Under a sort with indices (`-> (erased
+    /// n : Nat) -> Type`) their result is not known: an error.
+    fn con_types(
+        &mut self,
+        data: &str,
+        params: &[Param],
+        sig: Option<&Expr>,
+        cons: &mut [ConDecl],
+    ) {
+        let indexed = matches!(sig.map(|s| &s.kind), Some(ExprKind::Pi { .. }));
+        for c in cons {
+            let ConBody::Fields(fields) = &c.body else {
+                continue;
+            };
+            if indexed {
+                let hint = con_type_hint(&c.name, fields, data, params);
+                let name = if c.name.starts_with(':') {
+                    format!("({})", c.name)
+                } else {
+                    c.name.clone()
+                };
+                self.errs.push(
+                    Diagnostic::error(format!(
+                        "the constructor `{name}` of an indexed data type needs a type"
+                    ))
+                    .with_code("E1002")
+                    .with_label(c.span, "a constructor without a type")
+                    .with_help(format!(
+                        "an indexed data type needs constructor types: `{hint};`"
+                    )),
+                );
+                continue;
+            }
+            let at = c.span;
+            let mut res = var(data.to_string(), at);
+            for (n, _) in params.iter().flat_map(|p| &p.names) {
+                res = Expr {
+                    kind: ExprKind::App(Box::new(res), Box::new(var(n.clone(), at))),
+                    span: at,
+                };
+            }
+            let ty = fields.iter().rev().fold(res, |cod, f| {
+                let span = f.span.to(cod.span);
+                pi(None, false, Vec::new(), f.clone(), cod, span)
+            });
+            c.body = ConBody::Sig(ty);
+        }
     }
 
     /// `C : type invariant (p);` (also `C, D : type;`) or `C field…;`,

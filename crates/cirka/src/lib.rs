@@ -455,39 +455,77 @@ fn main() -> IO () {
 }
 "#;
 
-    /// A program in the v2 syntax goes through the whole frontend with the
-    /// libraries, which keep the legacy syntax (FEAT-0304).
-    #[test]
-    fn compiles_a_program_in_the_v2_syntax() {
-        let run = || {
-            let dir = std::env::temp_dir().join(format!("cirka-v2-{}", std::process::id()));
+    /// Data types with a sort whose constructors have fields: they get the
+    /// constructor types of the legacy syntax (`MkPair : a -> b -> Pair a
+    /// b`), which the elaborator checks against the sort.
+    const V2_SORTED_DATA: &str = r#"module Main;
+
+data Pair(a : Type, b : Type) -> Type { MkPair a b; }
+
+data LPair(a : LType, b : LType) -> LType { MkLPair a b; }
+
+fn first(p : Pair a b) -> a {
+  match p { MkPair x _ => x; }
+}
+
+fn main() -> IO () { putStrLn (showInt (first (MkPair 1 "one"))) }
+"#;
+
+    /// Compiles the program `src` with `flags` down to Core: the rendered
+    /// errors, if any.
+    fn compile_source(name: &str, src: &str, flags: &[&str]) -> Result<(), String> {
+        let name = name.to_string();
+        let src = src.to_string();
+        let flags: Vec<String> = flags.iter().map(|f| f.to_string()).collect();
+        let run = move || {
+            let dir = std::env::temp_dir().join(format!("cirka-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&dir).expect("temporary directory");
             let main = dir.join("Main.cirka");
-            std::fs::write(&main, V2_MAIN).expect("write Main.cirka");
-            let compile_with = |flags: &[&str]| {
-                let mut sm = SourceMap::new();
-                compile(&mut sm, &main, &lib_roots(), &opts(flags, &dir), "Main")
-                    .map(|_| ())
-                    .map_err(|errs| {
-                        errs.iter()
-                            .map(|e| render(e, &sm, Style::Plain))
-                            .collect::<String>()
-                    })
-            };
-            let v2 = compile_with(&["--syntax=v2"]);
-            let legacy = compile_with(&[]);
+            std::fs::write(&main, src).expect("write Main.cirka");
+            let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+            let mut sm = SourceMap::new();
+            let out = compile(&mut sm, &main, &lib_roots(), &opts(&flags, &dir), "Main")
+                .map(|_| ())
+                .map_err(|errs| {
+                    errs.iter()
+                        .map(|e| render(e, &sm, Style::Plain))
+                        .collect::<String>()
+                });
             let _ = std::fs::remove_dir_all(&dir);
-            (v2, legacy)
+            out
         };
         // The compiler runs on a large stack (cirka-driver).
-        let (v2, legacy) = std::thread::Builder::new()
+        std::thread::Builder::new()
             .stack_size(256 << 20)
             .spawn(run)
             .expect("spawn a thread")
             .join()
-            .expect("the frontend does not panic");
-        assert_eq!(v2, Ok(()));
+            .expect("the frontend does not panic")
+    }
+
+    /// A program in the v2 syntax goes through the whole frontend with the
+    /// libraries, which keep the legacy syntax (FEAT-0304).
+    #[test]
+    fn compiles_a_program_in_the_v2_syntax() {
+        assert_eq!(compile_source("v2", V2_MAIN, &["--syntax=v2"]), Ok(()));
         // The default (legacy) syntax does not read it.
-        assert!(legacy.is_err_and(|e| e.contains("E1002")));
+        assert!(compile_source("v2-legacy", V2_MAIN, &[]).is_err_and(|e| e.contains("E1002")));
+    }
+
+    #[test]
+    fn compiles_data_types_with_a_sort_in_the_v2_syntax() {
+        assert_eq!(
+            compile_source("v2-sorted", V2_SORTED_DATA, &["--syntax=v2"]),
+            Ok(())
+        );
+        // With indices, the constructors need their types: a syntax error,
+        // not an internal one.
+        let indexed = "data Vect(a : Type) -> (erased n : Nat) -> Type { VNil; VCons a; }\nfn main() -> IO () { pure () }\n";
+        let e = compile_source("v2-indexed", indexed, &["--syntax=v2"]).unwrap_err();
+        assert!(
+            e.contains("E1002") && e.contains("`VNil : Vect a …;`"),
+            "{e}"
+        );
+        assert!(!e.contains("internal"), "{e}");
     }
 }

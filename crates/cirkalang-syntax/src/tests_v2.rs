@@ -356,6 +356,12 @@ fn parses_declarations_like_the_legacy_syntax() {
         "impl[implicit a : Type, Show a] Show (List a) { fn show(xs) { showList xs } }\nimpl[implicit a : LType, implicit b : Type, implicit c : Type] Show (T a b c) { fn show(_) { \"T\" } }\nimpl Eq Int { }",
         "impl {a : Type} -> Show a => Show (List a) where\n  show xs = showList xs\nimpl {a : LType} -> {b, c : Type} -> Show (T a b c) where\n  show _ = \"T\"\nimpl Eq Int\n",
     );
+    // Constructors with fields under a sort, or beside constructors with
+    // types, get the types of the legacy syntax.
+    same(
+        "data Pair(a : LType, b : LType) -> LType { MkPair a b; }\ndata T(a : Type) { A : T a; private B a (List a); }\ndata U -> Type { C (Int -> Int); }",
+        "data Pair (a : LType) (b : LType) : LType where\n  MkPair : a -> b -> Pair a b\ndata T (a : Type) where\n  A : T a\n  private B : a -> List a -> T a\ndata U : Type where\n  C : (Int -> Int) -> U\n",
+    );
     same(
         "effect Counter { fn tick(Int) -> (); }\nprivate effect State(s : Type) { fn get() -> s; fn put(s) -> (); }",
         "effect Counter where\n  tick : Int -> ()\n\nprivate effect State (s : Type) where\n  get : s\n  put : s -> ()\n",
@@ -563,6 +569,44 @@ fn v2_errors_point_to_the_v2_forms() {
     );
     has_error("fn f() -> Int { 1, 2 }", "E1002", "separated by `;`");
     has_error("fn f() -> Int { x <- g; x }", "E1002", "do {");
+}
+
+#[test]
+fn v2_asks_indexed_data_types_for_constructor_types() {
+    // Under a sort with indices, a constructor with fields has no type:
+    // an error for each, which shows its signature.
+    let src = "data Vect(a : Type) -> (erased n : Nat) -> Type { VNil; VCons a (Vect a n); }\nfn f() -> Int { 1 }";
+    let (m, errs) = parse_v2(FileId(0), src);
+    assert_eq!(errs.len(), 2, "{:?}", messages(&errs));
+    for (e, (name, hint)) in errs.iter().zip([
+        ("VNil", "`VNil : Vect a …;`"),
+        ("VCons", "`VCons : a -> Vect a n -> Vect a …;`"),
+    ]) {
+        assert_eq!(e.code.as_deref(), Some("E1002"));
+        assert_eq!(
+            e.message,
+            format!("the constructor `{name}` of an indexed data type needs a type")
+        );
+        assert_eq!(
+            e.help,
+            [format!(
+                "an indexed data type needs constructor types: {hint}"
+            )]
+        );
+        let at = src.find(name).unwrap() as u32;
+        assert_eq!(e.primary_span().map(|s| s.start), Some(at));
+    }
+    assert!(print::print_module(&m).contains("(def f () 1)"));
+    // Operators and fields that are not simple types.
+    has_error(
+        "data V -> (n : Nat) -> Type { (:+) Int (\\x => x); }",
+        "E1002",
+        "`(:+) : Int -> … -> V …;`",
+    );
+    // A sort that is not syntactically a function type is left to the
+    // elaborator, and constructors with types are fine.
+    assert!(v2_errors("data V -> K { A; }").is_empty());
+    assert!(v2_errors("data V -> (n : Nat) -> Type { A : V 0; }").is_empty());
 }
 
 #[test]
