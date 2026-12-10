@@ -1975,20 +1975,31 @@ impl<'r> Elab<'r> {
                 ))
                 .with_label(
                     span,
-                    "data types and type aliases are checked before constructors and functions",
+                    "data types and type aliases are checked before constructors, functions and \
+                     trait methods",
                 ),
                 (Phase::Externs, _) => not_known().with_note(
                     "the types of primitives and extern functions are checked before the types \
-                     of constructors and functions",
+                     of constructors, functions and trait methods",
                 ),
-                _ => not_known()
+                // Implementations come after the traits, whose methods (`>`,
+                // `==`) are known in their heads.
+                (Phase::Declarations, _) => not_known()
                     .with_note(
-                        "the types of constructors, trait methods, effect operations and the \
-                         heads of implementations are checked before the types of functions",
+                        "the heads of implementations are checked before the types of functions",
                     )
                     .with_help(
-                        "only the refinements of the fields of a constructor (`invariant`) may use \
-                         functions",
+                        "only the types of functions and the refinements of the fields of a \
+                         constructor (`invariant`) may use functions",
+                    ),
+                _ => not_known()
+                    .with_note(
+                        "the types of constructors, trait methods and effect operations are \
+                         checked before functions and trait methods can be used in types",
+                    )
+                    .with_help(
+                        "only the types of functions and the refinements of the fields of a \
+                         constructor (`invariant`) may use functions and trait methods",
                     ),
             };
             self.report(d.with_code("E1121"));

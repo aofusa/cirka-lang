@@ -1,0 +1,18 @@
+module Main
+
+-- BUG-0073: a refinement or a contract of a trait method cannot use a
+-- function either, wherever it is declared: the types of trait methods
+-- are checked before the types of functions (E1121).
+
+isPos : Int -> Bool
+isPos k = k > 0
+
+trait Sized (a : Type) where
+  sz : (x : a) -> (k : Int) -> Int
+    requires isPos k
+
+impl Sized Int where
+  sz x k = x + k
+
+main : IO ()
+main = printInt (sz 3 1)

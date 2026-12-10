@@ -1,7 +1,7 @@
 -- syntax: v2
--- The types of constructors are checked before the types of functions:
--- only the refinements of their fields (`invariant`) may use functions
--- (E1121). Wherever `double` is declared.
+-- The types of constructors are checked before functions and trait
+-- methods can be used in types: only the refinements of their fields
+-- (`invariant`) may use them (E1121). Wherever `double` is declared.
 module Main;
 
 total fn double(n : Nat) -> Nat {

@@ -1,0 +1,7 @@
+error[E1121]: `isPos` cannot be used in this type
+  --> tests/cirkalang/fail/type/trait_method_uses_function.cirka:12:14
+   |
+12 |     requires isPos k
+   |              ^^^^^ the type of `isPos` is not known here
+   = note: the types of constructors, trait methods and effect operations are checked before functions and trait methods can be used in types
+   = help: only the types of functions and the refinements of the fields of a constructor (`invariant`) may use functions and trait methods

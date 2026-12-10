@@ -1,0 +1,21 @@
+module Main
+
+-- The heads of implementations are checked before the types of functions,
+-- so they cannot use a function, wherever it is declared (E1121).
+
+data Vect : (0 n : Nat) -> (a : Type) -> Type where
+  VNil : Vect Z a
+  VCons : a -> Vect n a -> Vect (S n) a
+
+trait Size a where
+  size : a -> Int
+
+impl Size (Vect (double Z) Int) where
+  size _ = 0
+
+double : Nat -> Nat
+double Z = Z
+double (S k) = S (S (double k))
+
+main : IO ()
+main = printInt 1

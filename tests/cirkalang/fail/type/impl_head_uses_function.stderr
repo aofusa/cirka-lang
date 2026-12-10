@@ -1,0 +1,7 @@
+error[E1121]: `double` cannot be used in this type
+  --> tests/cirkalang/fail/type/impl_head_uses_function.cirka:13:18
+   |
+13 | impl Size (Vect (double Z) Int) where
+   |                  ^^^^^^ the type of `double` is not known here
+   = note: the heads of implementations are checked before the types of functions
+   = help: only the types of functions and the refinements of the fields of a constructor (`invariant`) may use functions

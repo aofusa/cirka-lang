@@ -1557,25 +1557,47 @@ fn v2_types_may_use_later_functions() {
 }
 
 /// BUG-0073: a refinement in the type of a trait method that uses a
-/// function is E1121 (the types of trait methods are elaborated before
-/// those of functions), not an error term without a diagnostic (an
-/// internal error of TT Lint).
+/// function or a trait method is E1121 (the types of trait methods are
+/// elaborated before functions and trait methods can be used in types),
+/// not an error term without a diagnostic (an internal error of TT Lint).
 #[test]
 fn trait_methods_cannot_refine_with_functions() {
-    let (e, _) = elab_with(
-        &refine_prelude(),
-        "module Main\n\
-         isPos : Int -> Bool\n\
-         isPos n = primLeInt 1 n\n\
-         trait Sized a where\n  \
-           sz : (x : a) -> {k : Int | isPos k} -> Int\n\
-         impl Sized Int where\n  \
-           sz x k = x + k\n\
-         use : Int\n\
-         use = sz 3 1\n",
-    );
-    assert!(e.program.is_none());
-    assert_eq!(codes(&e), ["E1121: `isPos` cannot be used in this type"]);
+    for (decl, name) in [
+        ("isPos : Int -> Bool\nisPos n = primLeInt 1 n\n", "isPos"),
+        // A method of a trait declared before.
+        (
+            "trait Positive a where\n  isPos : a -> Bool\n\
+             impl Positive Int where\n  isPos n = primLeInt 1 n\n",
+            "isPos",
+        ),
+    ] {
+        let (e, _) = elab_with(
+            &refine_prelude(),
+            &format!(
+                "module Main\n\
+                 {decl}\
+                 trait Sized a where\n  \
+                   sz : (x : a) -> {{k : Int | isPos k}} -> Int\n\
+                 impl Sized Int where\n  \
+                   sz x k = x + k\n\
+                 use : Int\n\
+                 use = sz 3 1\n"
+            ),
+        );
+        assert!(e.program.is_none());
+        assert_eq!(
+            codes(&e),
+            [format!("E1121: `{name}` cannot be used in this type")]
+        );
+        assert!(
+            e.diags[0]
+                .notes
+                .iter()
+                .any(|n| n.contains("trait methods can be used")),
+            "{:?}",
+            e.diags[0]
+        );
+    }
 }
 
 /// The type of a function does not compute with the definitions of

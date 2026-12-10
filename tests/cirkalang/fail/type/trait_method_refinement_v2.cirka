@@ -1,7 +1,7 @@
 -- syntax: v2
--- BUG-0073: the types of trait methods are checked before the types of
--- functions, so a refinement of a method cannot use one (E1121; before, an
--- internal error of TT Lint).
+-- BUG-0073: the types of trait methods are checked before functions and
+-- trait methods can be used in types, so a refinement of a method cannot
+-- use `>` (E1121; before, an internal error of TT Lint).
 module Main;
 
 trait Sized(a : Type) {
