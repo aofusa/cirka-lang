@@ -1,0 +1,31 @@
+module Main;
+
+-- `requires (p)` (12-cirkalang.md §9.1): the erased implicit parameter
+-- `{0 requires$ : {u$ : () | p}}`, after the last parameter that `p`
+-- names and after the brackets.
+
+-- After the parameters it names: `map (clamp lo hi) xs` proves it.
+fn clamp(lo : Int, hi : Int, x : Int) -> Int requires (lo <= hi) {
+  if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+
+-- In any order.
+fn above(lo : Int, x : Int) -> Int requires (x > lo) { x - lo }
+
+-- Without parameters: its only parameter.
+fn limit() -> Int requires (cap > 0) { 100 - cap }
+
+-- After the brackets, also when it names only what is in them.
+fn first[implicit a : Type, erased n : Nat](v : Vect n a) -> a requires (n > 0) { head v }
+
+-- Never in a function-typed result.
+fn adder(x : Int) -> Int -> Int requires (x > 0) { \y => x + y }
+
+-- Several, each where it belongs, and `ensures`.
+fn pick(lo : Int, hi : Int, x : Int) -> Int
+  requires (x > 0)
+  requires (lo <= hi)
+  ensures (r => lo <= r) { lo }
+
+-- Without a body.
+fn at(arr : Array Int, i : Int) -> Int requires (0 <= i && i < size arr);

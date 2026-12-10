@@ -6,12 +6,15 @@
 //! syntax ([`crate::parser`]), so the later stages do not depend on the
 //! syntax of a module:
 //!
-//! - `fn f[implicit a : Type, C a](x : A, lin y : B) -> R requires (p)
-//!   ensures (r => q) { e }` is the signature `f : {a : Type} -> C a =>
-//!   (x : A) -> (1 y : B) -> R` with the contracts of spec-v0.0.4.md §4
-//!   (`ensures (r => q)` is `ensures \r => q`: `r` names the result), and
-//!   the clause `f x y = e`. A method of an `impl` has no types:
-//!   `fn f(x, y) { e }`.
+//! - `fn f[implicit a : Type, C a](x : A, lin y : B) -> R ensures (r =>
+//!   q) { e }` is the signature `f : {a : Type} -> C a => (x : A) -> (1 y
+//!   : B) -> R` with the contract of spec-v0.0.4.md §4 (`ensures (r => q)`
+//!   is `ensures \r => q`: `r` names the result), and the clause `f x y =
+//!   e`. A method of an `impl` has no types: `fn f(x, y) { e }`.
+//! - `requires (p)` is a precondition of the whole function, which its
+//!   callers prove: the erased implicit parameter `{0 requires$ : {u$ : ()
+//!   | p}}`, after the last parameter that `p` names ([`requires_at`]).
+//!   The legacy syntax refines the last explicit parameter instead.
 //! - `{ let x = a; b }` is `let x = a in b`, `match e { P => a; … }` is
 //!   `case`, `if (c) { a } else { b }` is `if`, `do { s; … }` is `do`. A
 //!   body that is one `do` drops the block around it: `fn main() -> IO ()
@@ -34,6 +37,7 @@ use crate::parser::{
     wild,
 };
 use cirka_diagnostics::{Diagnostic, Span};
+use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 type R<T> = Result<T, ()>;
@@ -338,8 +342,8 @@ fn is_label(mult: Option<Mult>, ty: &Expr) -> bool {
 
 /// The first use of `x`, the name of the argument `i` of an operation, by
 /// the rest of its signature: the types of the later arguments (a name
-/// alone is a type there), the result and the contracts. A later argument
-/// of the same name hides it.
+/// alone is a type there), the result and `ensures`. A later argument of
+/// the same name hides it.
 fn label_use(h: &FnHeader, i: usize, x: &str) -> Option<Span> {
     for p in &h.params[i + 1..] {
         match p {
@@ -360,7 +364,8 @@ fn label_use(h: &FnHeader, i: usize, x: &str) -> Option<Span> {
             PItem::Bare { .. } | PItem::Dots(_) => {}
         }
     }
-    let contracts = h.requires.iter().chain(&h.ensures).map(|(_, e)| e);
+    // `requires` is E1008 on an operation ([`Parser::preconditions`]).
+    let contracts = h.ensures.iter().map(|(_, e)| e);
     h.result
         .iter()
         .chain(contracts)
@@ -468,6 +473,165 @@ fn lets_mention(bs: &[LetBind], x: &str) -> ControlFlow<Option<Span>> {
         }
     }
     ControlFlow::Continue(())
+}
+
+/// A parameter of a function type: its multiplicity, whether it is
+/// implicit, its names, its type and where it starts.
+type Part = (Option<Mult>, bool, Vec<(String, Span)>, Expr, Span);
+
+/// The parameters of a function type with its preconditions (`requires
+/// (p)`, 12-cirkalang.md §9.1): each is the erased implicit parameter
+/// `{0 requires$ : {u$ : () | p}}` at [`requires_at`], in the order of
+/// the source. `end` is the span of the result.
+fn with_preconditions(
+    parts: Vec<Part>,
+    nbrackets: usize,
+    requires: Vec<(Span, Expr)>,
+    end: Span,
+) -> Vec<Part> {
+    if requires.is_empty() {
+        return parts;
+    }
+    let at: Vec<usize> = requires
+        .iter()
+        .map(|(_, p)| requires_at(&parts, nbrackets, p))
+        .collect();
+    // The span of a precondition's parameter is that of the type after it,
+    // so that the spans of the type nest.
+    let starts: Vec<Span> = parts.iter().map(|p| p.4).collect();
+    let mut pre: Vec<Option<Part>> = requires
+        .into_iter()
+        .zip(&at)
+        .map(|((sp, p), k)| {
+            let clause = sp.to(p.span);
+            let unit = Expr {
+                kind: ExprKind::Unit,
+                span: sp,
+            };
+            let ty = Expr {
+                kind: ExprKind::Subset("u$".into(), sp, Box::new(unit), Box::new(p)),
+                span: clause,
+            };
+            let start = starts.get(*k).copied().unwrap_or(end);
+            Some((
+                Some(Mult::Zero),
+                true,
+                vec![("requires$".to_string(), sp)],
+                ty,
+                start,
+            ))
+        })
+        .collect();
+    let n = parts.len();
+    let mut out = Vec::with_capacity(n + pre.len());
+    for (i, part) in parts.into_iter().map(Some).chain([None]).enumerate() {
+        for (j, k) in at.iter().enumerate() {
+            if *k == i
+                && let Some(p) = pre[j].take()
+            {
+                out.push(p);
+            }
+        }
+        out.extend(part);
+    }
+    out
+}
+
+/// Where the precondition `p` goes among the parameters `parts` of a
+/// function type, of which the first `nbrackets` are in brackets: after
+/// the last parameter that `p` names, and after the brackets (so with
+/// no parameter, it is the only one). The parameters before it are what
+/// an application must supply to prove it, so that a partial application
+/// such as `map (clamp lo hi) xs` proves it. A name is over-approximated
+/// ([`names_in`]), which can only put the precondition later.
+fn requires_at(parts: &[Part], nbrackets: usize, p: &Expr) -> usize {
+    let mut names = HashSet::new();
+    names_in(p, &mut names);
+    let last = parts
+        .iter()
+        .rposition(|part| part.2.iter().any(|(x, _)| names.contains(x.as_str())));
+    last.map_or(nbrackets, |i| (i + 1).max(nbrackets))
+}
+
+/// Every unqualified name that `e` uses, also where a binder of `e` hides
+/// it (an over-approximation of the free variables of `e`).
+fn names_in<'a>(e: &'a Expr, out: &mut HashSet<&'a str>) {
+    let op = |o: &'a OpRef, out: &mut HashSet<&'a str>| {
+        if o.name.module.is_empty() {
+            out.insert(o.name.name.as_str());
+        }
+    };
+    match &e.kind {
+        ExprKind::Var(q) => {
+            if q.module.is_empty() {
+                out.insert(q.name.as_str());
+            }
+        }
+        ExprKind::Lit(_)
+        | ExprKind::Hole(_)
+        | ExprKind::Wildcard
+        | ExprKind::Type
+        | ExprKind::LType
+        | ExprKind::Unit => {}
+        ExprKind::App(a, b)
+        | ExprKind::Ann(a, b)
+        | ExprKind::Equal(a, b)
+        | ExprKind::Rewrite(a, b)
+        | ExprKind::Pi { dom: a, cod: b, .. }
+        | ExprKind::Subset(_, _, a, b) => {
+            names_in(a, out);
+            names_in(b, out);
+        }
+        ExprKind::If(c, a, b) => {
+            names_in(c, out);
+            names_in(a, out);
+            names_in(b, out);
+        }
+        ExprKind::Tuple(es) | ExprKind::List(es) => es.iter().for_each(|e| names_in(e, out)),
+        ExprKind::OpSeq { operands, ops, .. } => {
+            operands.iter().for_each(|e| names_in(e, out));
+            ops.iter().for_each(|o| op(o, out));
+        }
+        ExprKind::LeftSection(a, o) | ExprKind::RightSection(o, a) => {
+            names_in(a, out);
+            op(o, out);
+        }
+        ExprKind::Lam(bs, body) => {
+            bs.iter()
+                .filter_map(|b| b.ty.as_ref())
+                .for_each(|t| names_in(t, out));
+            names_in(body, out);
+        }
+        ExprKind::Let(bs, body) => {
+            lets_names_in(bs, out);
+            names_in(body, out);
+        }
+        ExprKind::Case(s, al) | ExprKind::With(s, al) => {
+            names_in(s, out);
+            al.iter().for_each(|a| names_in(&a.rhs, out));
+        }
+        ExprKind::Do(stmts) => {
+            for st in stmts {
+                match st {
+                    Stmt::Bind(_, _, e) | Stmt::Try(_, e, _) | Stmt::Expr(e) => names_in(e, out),
+                    Stmt::BindPat(_, e, al) => {
+                        names_in(e, out);
+                        al.iter().for_each(|a| names_in(&a.rhs, out));
+                    }
+                    Stmt::Let(bs) => lets_names_in(bs, out),
+                }
+            }
+        }
+    }
+}
+
+fn lets_names_in<'a>(bs: &'a [LetBind], out: &mut HashSet<&'a str>) {
+    for b in bs {
+        if let Some(t) = &b.ty {
+            names_in(t, out);
+        }
+        names_in(&b.rhs, out);
+    }
 }
 
 /// Does the pattern bind the variable `x`?
@@ -1882,12 +2046,15 @@ impl Parser {
                 span,
             ));
         };
-        let (mut ty, pats) = self.fn_type(h.brackets, h.params, result, body.is_some(), labels);
-        for (sp, p) in h.requires {
-            if !refine_last_param(&mut ty, p) {
-                contract_error(&mut self.errs, sp, "`requires` needs a parameter");
-            }
-        }
+        let requires = self.preconditions(ctx, &h.name, h.requires);
+        let (mut ty, pats) = self.fn_type(
+            h.brackets,
+            h.params,
+            result,
+            requires,
+            body.is_some(),
+            labels,
+        );
         for (_, q) in h.ensures {
             refine_result(&mut ty, q);
         }
@@ -1928,6 +2095,42 @@ impl Parser {
             }
         }
         Ok(out)
+    }
+
+    /// The preconditions (`requires`) of a function in `ctx`: E1008 for
+    /// what is not called by name, so that nothing proves a precondition
+    /// of it: a method of a `trait`, an operation of an `effect` and
+    /// `main`.
+    fn preconditions(
+        &mut self,
+        ctx: Ctx,
+        name: &str,
+        requires: Vec<(Span, Expr)>,
+    ) -> Vec<(Span, Expr)> {
+        let (what, help) = match ctx {
+            Ctx::Trait => (
+                "a method of a `trait`",
+                "write a function with the precondition that calls the method",
+            ),
+            Ctx::Effect => (
+                "an operation of an `effect`",
+                "write a function with the precondition that performs the operation",
+            ),
+            Ctx::Top if name == "main" => (
+                "`main`",
+                "`main` is run, not called: test the condition in its body",
+            ),
+            _ => return requires,
+        };
+        if let Some((sp, _)) = requires.first() {
+            self.errs.push(
+                Diagnostic::error(format!("{what} has no precondition"))
+                    .with_code("E1008")
+                    .with_label(*sp, "a precondition, which the callers of a function prove")
+                    .with_help(help),
+            );
+        }
+        Vec::new()
     }
 
     /// The names of the arguments of an operation of an `effect` are
@@ -2065,22 +2268,24 @@ impl Parser {
         }]
     }
 
-    /// The type of a function from its implicit and explicit parameters,
-    /// and the patterns of its clause. A function with a `body` names its
-    /// parameters. With `labels` (an operation of an `effect`), the names
-    /// of plain arguments are only in the patterns
+    /// The type of a function from its implicit and explicit parameters
+    /// and its preconditions, and the patterns of its clause. A function
+    /// with a `body` names its parameters. With `labels` (an operation of
+    /// an `effect`), the names of plain arguments are only in the patterns
     /// ([`Parser::effect_labels`]).
     fn fn_type(
         &mut self,
         brackets: Vec<BItem>,
         params: Vec<PItem>,
         result: Expr,
+        requires: Vec<(Span, Expr)>,
         body: bool,
         labels: bool,
     ) -> (Expr, Vec<Pat>) {
         let end = result.span;
-        let mut parts: Vec<(Option<Mult>, bool, Vec<(String, Span)>, Expr, Span)> = Vec::new();
+        let mut parts: Vec<Part> = Vec::new();
         let mut pats = Vec::new();
+        let nbrackets = brackets.len();
         for b in brackets {
             match b {
                 BItem::Binder {
@@ -2166,6 +2371,7 @@ impl Parser {
                 }
             }
         }
+        let parts = with_preconditions(parts, nbrackets, requires, end);
         let ty = parts
             .into_iter()
             .rev()
@@ -2758,7 +2964,7 @@ impl Parser {
             return Err(());
         }
         self.end_item(true)?;
-        let (ty, _) = self.fn_type(brackets, params, result, false, false);
+        let (ty, _) = self.fn_type(brackets, params, result, Vec::new(), false, false);
         let (ty, variadic) = strip_ellipsis(&mut self.errs, ty);
         Ok(ExternSig {
             name,

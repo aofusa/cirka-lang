@@ -1,26 +1,39 @@
-error[E1008]: `requires` needs a parameter
- --> contracts.cirka:1:15
-  |
-1 | fn f() -> Int requires (true) { 1 }
-  |               ^^^^^^^^ see spec-v0.0.4.md §4
 error[E1002]: expected `(`, found `x`
- --> contracts.cirka:3:31
+ --> contracts.cirka:1:31
   |
-3 | fn g(x : Int) -> Int requires x > 0 { x }
+1 | fn g(x : Int) -> Int requires x > 0 { x }
   |                               ^ expected `(`
   = help: write `requires (…)`
 error[E1008]: `invariant` needs a constructor with a type: `C : (x : A) -> T invariant (p);`
- --> contracts.cirka:5:16
+ --> contracts.cirka:3:16
   |
-5 | data T { C Int invariant (true); }
+3 | data T { C Int invariant (true); }
   |                ^^^^^^^^^ see spec-v0.0.4.md §4
 error[E1008]: a contract needs the type of the function
- --> contracts.cirka:7:28
+ --> contracts.cirka:5:28
   |
-7 | impl Show Int { fn show(x) requires (x > 0) { "" } }
+5 | impl Show Int { fn show(x) requires (x > 0) { "" } }
   |                            ^^^^^^^^ see spec-v0.0.4.md §4
 error[E1005]: `decreasing` needs the body of the function
- --> contracts.cirka:9:22
+ --> contracts.cirka:7:22
   |
-9 | fn h(n : Int) -> Int decreasing (n);
+7 | fn h(n : Int) -> Int decreasing (n);
   |                      ^^^^^^^^^^ the measure of a function without a body
+error[E1008]: a method of a `trait` has no precondition
+ --> contracts.cirka:9:49
+  |
+9 | trait C(a : Type) { fn m(x : a, k : Int) -> Int requires (k > 0); }
+  |                                                 ^^^^^^^^ a precondition, which the callers of a function prove
+  = help: write a function with the precondition that calls the method
+error[E1008]: an operation of an `effect` has no precondition
+  --> contracts.cirka:11:29
+   |
+11 | effect E { fn op(Int) -> () requires (True); }
+   |                             ^^^^^^^^ a precondition, which the callers of a function prove
+   = help: write a function with the precondition that performs the operation
+error[E1008]: `main` has no precondition
+  --> contracts.cirka:13:20
+   |
+13 | fn main() -> IO () requires (True) { pure () }
+   |                    ^^^^^^^^ a precondition, which the callers of a function prove
+   = help: `main` is run, not called: test the condition in its body

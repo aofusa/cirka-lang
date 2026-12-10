@@ -1,5 +1,8 @@
--- same-ast-as: parse/contracts.cirka
 module Main;
+
+-- `requires` is a precondition of the whole function (12-cirkalang.md
+-- §9.1), not a refinement of the last parameter as in the legacy syntax
+-- (parse/contracts.cirka): see requires.cirka.
 
 data Range -> Type {
   MkRange : (lo : Int) -> (hi : Int) -> Range invariant (lo <= hi);

@@ -1,5 +1,3 @@
-fn f() -> Int requires (true) { 1 }
-
 fn g(x : Int) -> Int requires x > 0 { x }
 
 data T { C Int invariant (true); }
@@ -7,3 +5,9 @@ data T { C Int invariant (true); }
 impl Show Int { fn show(x) requires (x > 0) { "" } }
 
 fn h(n : Int) -> Int decreasing (n);
+
+trait C(a : Type) { fn m(x : a, k : Int) -> Int requires (k > 0); }
+
+effect E { fn op(Int) -> () requires (True); }
+
+fn main() -> IO () requires (True) { pure () }

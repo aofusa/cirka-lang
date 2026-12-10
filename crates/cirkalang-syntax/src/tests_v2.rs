@@ -263,9 +263,11 @@ fn parses_functions_like_the_legacy_syntax() {
         "fn f(g : [Show a] -> a -> String, h : [implicit b : Type, Eq b] -> b) -> Int { 1 }\nfn l() -> List Int { [1] }",
         "f : (g : Show a => a -> String) -> (h : {b : Type} -> Eq b => b) -> Int\nf g h = 1\nl : List Int\nl = [1]\n",
     );
+    // (`requires` is a precondition of the function, unlike the legacy
+    // syntax: `requires_is_a_precondition_of_the_function`.)
     same(
-        "fn f[implicit a : Type](x : a, lin y : B) -> a requires (x > 0) ensures (\\r => r === x) { x }",
-        "f : {a : Type} -> (x : a) -> (1 y : B) -> a\n  requires x > 0\n  ensures \\r => r = x\nf x y = x\n",
+        "fn f[implicit a : Type](x : a, lin y : B) -> a ensures (\\r => r === x) { x }",
+        "f : {a : Type} -> (x : a) -> (1 y : B) -> a\n  ensures \\r => r = x\nf x y = x\n",
     );
     same(
         "fn g(erased n : Nat, lin v : Vect n Int, many k : Int) -> Int { k }",
@@ -297,8 +299,110 @@ fn parses_functions_like_the_legacy_syntax() {
     );
     // Contracts on unnamed parameters (spec-v0.0.4.md §4).
     same(
-        "fn clamp(lo : Int, hi : Int, Int) -> Int requires (lo <= hi) ensures (\\r => r >= lo);",
-        "clamp : (lo : Int) -> (hi : Int) -> Int -> Int\n  requires lo <= hi\n  ensures \\r => r >= lo\n",
+        "fn clamp(lo : Int, hi : Int, Int) -> Int ensures (\\r => r >= lo);",
+        "clamp : (lo : Int) -> (hi : Int) -> Int -> Int\n  ensures \\r => r >= lo\n",
+    );
+}
+
+/// `requires (p)` is a precondition of the whole function (12-cirkalang.md
+/// §9.1, FEAT-0305): the erased implicit parameter `{0 requires$ : {u$ :
+/// () | p}}`, after the last parameter that `p` names (an
+/// over-approximation of its free variables) and after the brackets.
+#[test]
+fn requires_is_a_precondition_of_the_function() {
+    let pre = |p: &str| format!("{{0 requires$ : (subset u$ () {p})}}");
+    for (src, ty) in [
+        // After the parameters it names: a partial application such as
+        // `map (clamp lo hi) xs` proves it.
+        (
+            "fn clamp(lo : Int, hi : Int, x : Int) -> Int requires (lo <= hi) { x }",
+            format!(
+                "(-> (lo : Int) (-> (hi : Int) (-> {} (-> (x : Int) Int))))",
+                pre("(ops lo <= hi)")
+            ),
+        ),
+        // In any order.
+        (
+            "fn clamp(lo : Int, hi : Int, x : Int) -> Int requires (x > lo) { x }",
+            format!(
+                "(-> (lo : Int) (-> (hi : Int) (-> (x : Int) (-> {} Int))))",
+                pre("(ops x > lo)")
+            ),
+        ),
+        // Without parameters: its only parameter.
+        (
+            "fn limit() -> Int requires (cap > 0) { 1 }",
+            format!("(-> {} Int)", pre("(ops cap > 0)")),
+        ),
+        // After the brackets, also when it names only what is in them.
+        (
+            "fn f[erased n : Nat, Eq a](v : Vect n a) -> Int requires (n > 0) { 0 }",
+            format!(
+                "(-> {{0 n : Nat}} (-> (Eq a) (-> {} (-> (v : (Vect n a)) Int))))",
+                pre("(ops n > 0)")
+            ),
+        ),
+        // Never in a function-typed result.
+        (
+            "fn add(x : Int) -> Int -> Int requires (x > 0) { \\y => x + y }",
+            format!("(-> (x : Int) (-> {} (-> Int Int)))", pre("(ops x > 0)")),
+        ),
+        // Not on the last parameter: a linear one stays as it is.
+        (
+            "fn put(n : Int, lin a : Unique (Array Int)) -> Unique (Array Int) requires (n >= 0) { a }",
+            format!(
+                "(-> (n : Int) (-> {} (-> (1 a : (Unique (Array Int))) (Unique (Array Int)))))",
+                pre("(ops n >= 0)")
+            ),
+        ),
+        // One parameter each, in the order of the source where they meet.
+        (
+            "fn clamp(lo : Int, hi : Int, x : Int) -> Int requires (x > 0) requires (lo <= hi) requires (hi < 99) { x }",
+            format!(
+                "(-> (lo : Int) (-> (hi : Int) (-> {} (-> {} (-> (x : Int) (-> {} Int))))))",
+                pre("(ops lo <= hi)"),
+                pre("(ops hi < 99)"),
+                pre("(ops x > 0)")
+            ),
+        ),
+        // A name hidden by a binder of `p` still counts, and a qualified
+        // one does not.
+        (
+            "fn f(x : Int, y : Int) -> Int requires ((\\y => y > 0) x) requires (M.y > 0) { x }",
+            format!(
+                "(-> {} (-> (x : Int) (-> (y : Int) (-> {} Int))))",
+                pre("(ops M.y > 0)"),
+                pre("((\\ (y) (ops y > 0)) x)")
+            ),
+        ),
+        // With `ensures`, which refines the result.
+        (
+            "fn pos(x : Int) -> Int requires (x > 0) ensures (r => r > 0) { x }",
+            format!(
+                "(-> (x : Int) (-> {} (subset result$ Int ((\\ (r) (ops r > 0)) result$))))",
+                pre("(ops x > 0)")
+            ),
+        ),
+    ] {
+        let printed = v2(src);
+        let sig = printed
+            .lines()
+            .find(|l| l.starts_with("(sig "))
+            .unwrap_or_else(|| panic!("no signature: {printed}"));
+        let (_, got) = sig.split_once(") ").unwrap_or_default();
+        assert_eq!(got.strip_suffix(')'), Some(ty.as_str()), "{src}");
+    }
+    // The clause has the explicit parameters only.
+    let clauses = |src: &str| -> Vec<String> {
+        v2(src)
+            .lines()
+            .filter(|l| !l.starts_with("(sig "))
+            .map(String::from)
+            .collect()
+    };
+    assert_eq!(
+        clauses("fn clamp(lo : Int, hi : Int, x : Int) -> Int requires (lo <= hi) { x }"),
+        clauses("fn clamp(lo : Int, hi : Int, x : Int) -> Int { x }")
     );
 }
 
@@ -592,20 +696,20 @@ fn parses_the_forms_settled_in_phase_1_2() {
             "effect E { fn op(Int) -> refined(n : Int | n > 0) }",
         ),
         (
-            "effect E { fn op(n : Int) -> () requires ({ let n = 1; n > 0 }) }",
-            "effect E { fn op(Int) -> () requires ({ let n = 1; n > 0 }) }",
+            "effect E { fn op(n : Int) -> () ensures (_ => { let n = 1; n > 0 }) }",
+            "effect E { fn op(Int) -> () ensures (_ => { let n = 1; n > 0 }) }",
         ),
         (
-            "effect E { fn op(n : Int) -> () requires (match 1 { n => n > 0 }) }",
-            "effect E { fn op(Int) -> () requires (match 1 { n => n > 0 }) }",
+            "effect E { fn op(n : Int) -> () ensures (_ => match 1 { n => n > 0 }) }",
+            "effect E { fn op(Int) -> () ensures (_ => match 1 { n => n > 0 }) }",
         ),
         (
-            "effect E { fn op(n : Int) -> () requires (do { n <- pure 1; pure (n > 0) }) }",
-            "effect E { fn op(Int) -> () requires (do { n <- pure 1; pure (n > 0) }) }",
+            "effect E { fn op(n : Int) -> () ensures (_ => do { n <- pure 1; pure (n > 0) }) }",
+            "effect E { fn op(Int) -> () ensures (_ => do { n <- pure 1; pure (n > 0) }) }",
         ),
         (
-            "effect E { fn op(n : Int) -> () requires (do { (n, m) <- pure (1, 2); pure (n > m) }) }",
-            "effect E { fn op(Int) -> () requires (do { (n, m) <- pure (1, 2); pure (n > m) }) }",
+            "effect E { fn op(n : Int) -> () ensures (_ => do { (n, m) <- pure (1, 2); pure (n > m) }) }",
+            "effect E { fn op(Int) -> () ensures (_ => do { (n, m) <- pure (1, 2); pure (n > m) }) }",
         ),
         // Labels are not checked against each other: they are not in the
         // AST.
@@ -749,7 +853,7 @@ fn misuses_of_the_settled_forms() {
             "n Int)",
         ),
         (
-            "effect E { fn op(n : Int) -> () requires (n > 0); }",
+            "effect E { fn op(n : Int) -> () ensures (_ => n > 0); }",
             "n > 0",
         ),
         (
@@ -762,30 +866,30 @@ fn misuses_of_the_settled_forms() {
         // Uses in the type of a binder of a lambda or of a `let`, and an
         // operator in backticks.
         (
-            "effect E { fn op(n : Int) -> () requires ((\\(m : Vect n Int) => True) v); }",
+            "effect E { fn op(n : Int) -> () ensures (_ => (\\(m : Vect n Int) => True) v); }",
             "n Int) =>",
         ),
         (
-            "effect E { fn op(n : Int) -> () requires ({ let m : Vect n Int = v; True }); }",
+            "effect E { fn op(n : Int) -> () ensures (_ => { let m : Vect n Int = v; True }); }",
             "n Int = v",
         ),
         (
-            "effect E { fn op(n : Int) -> () requires (1 `n` 2); }",
+            "effect E { fn op(n : Int) -> () ensures (_ => 1 `n` 2); }",
             "`n` 2",
         ),
         // A binder of the same name does not hide a label where it is not
         // in scope: the scrutinee of its `match`, the right of its `<-`
         // or `let`.
         (
-            "effect E { fn op(n : Int) -> () requires (match n { n => n > 0 }); }",
+            "effect E { fn op(n : Int) -> () ensures (_ => match n { n => n > 0 }); }",
             "n { n =>",
         ),
         (
-            "effect E { fn op(n : Int) -> () requires (do { n <- pure n; pure (n > 0) }); }",
+            "effect E { fn op(n : Int) -> () ensures (_ => do { n <- pure n; pure (n > 0) }); }",
             "n; pure",
         ),
         (
-            "effect E { fn op(n : Int) -> () requires ({ let n = n; n > 0 }); }",
+            "effect E { fn op(n : Int) -> () ensures (_ => { let n = n; n > 0 }); }",
             "n; n > 0",
         ),
     ] {
@@ -1004,11 +1108,28 @@ fn v2_errors_point_to_the_v2_forms() {
     );
     has_error("mutual { fn f() -> Int { 1 } }", "E1004", "`mutual`");
     assert_eq!(v2_errors("mutual { fn f() -> Int { 1 } }").len(), 1);
-    // Contracts.
+    // Contracts. `requires` is a precondition, which the callers of a
+    // function prove: not of what is not called by name.
     has_error(
-        "fn f() -> Int requires (true) { 1 }",
+        "trait C(a : Type) { fn m(x : a, k : Int) -> Int requires (k > 0); }",
         "E1008",
-        "needs a parameter",
+        "a method of a `trait` has no precondition",
+    );
+    has_error(
+        "effect E { fn op(Int) -> () requires (True); }",
+        "E1008",
+        "an operation of an `effect` has no precondition",
+    );
+    has_error(
+        "fn main() -> IO () requires (True) { pure () }",
+        "E1008",
+        "`main` has no precondition",
+    );
+    // Only E1008 for an operation: its `requires` is not checked for
+    // labels (E1122).
+    assert_eq!(
+        v2_errors("effect E { fn op(n : Int) -> () requires (n > 0) requires (n > 1); }").len(),
+        1
     );
     has_error(
         "fn f(x : Int) -> Int requires x > 0 { x }",
