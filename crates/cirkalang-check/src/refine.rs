@@ -87,6 +87,22 @@ impl Subject<'_> {
         }
     }
 
+    /// E0501: its run-time check would use `x`, an erased variable.
+    fn not_at_run_time(&self, x: &str) -> Diagnostic {
+        let what = match self.callee {
+            None => format!("the refinement `{}`", self.shown),
+            Some(f) => format!("the precondition of `{f}`"),
+        };
+        let d = Diagnostic::error(format!(
+            "{what} cannot be checked at run time: it uses the erased `{x}`"
+        ))
+        .with_code("E0501");
+        match self.callee {
+            None => d,
+            Some(_) => d.with_note(format!("the precondition is `{}`", self.shown)),
+        }
+    }
+
     /// The message of its run-time check in the definition `def`.
     fn violated(&self, def: &str) -> String {
         match self.callee {
@@ -133,6 +149,22 @@ pub fn check(
         let undecided = verdict == Verdict::Undecided;
         if !(undecided || mode == Contracts::Check && verdict != Verdict::Refuted) {
             diags.push(at(d));
+            continue;
+        }
+        // A run-time check is code, which cannot use an erased variable
+        // (spec-v0.0.4.md §4.3). An erased value (or application) is
+        // dropped with its check (BUG-0075).
+        if !site.erased
+            && let Some(x) = &ob.erased_use
+        {
+            // Why it is not proved.
+            let mut e = at(subject.not_at_run_time(x));
+            for n in &d.notes {
+                e = e.with_note(n.clone());
+            }
+            diags.push(e.with_help(
+                "prove it (with a condition `if` or `requires`), or compute what it uses at run time: an erased variable does not exist then",
+            ));
             continue;
         }
         unproved.push((ob.site, subject.violated(&site.def)));

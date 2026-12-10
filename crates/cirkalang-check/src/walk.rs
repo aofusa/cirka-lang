@@ -66,6 +66,52 @@ pub struct Obligation {
     pub conds: Vec<Cond>,
     /// What the binders in scope tell.
     pub assumed: Vec<Assume>,
+    /// A variable of multiplicity 0 that the predicate uses at run time:
+    /// the obligation cannot become a run-time check
+    /// ([`Walker::erased_at_runtime`]).
+    pub erased_use: Option<String>,
+}
+
+/// A variable in scope of the walk, for the run-time uses of a predicate
+/// ([`Walker::erased_at_runtime`]).
+#[derive(Clone, Debug)]
+struct Local {
+    mult: Mult,
+    name: String,
+    ty: Val,
+}
+
+/// The variables in scope while a predicate is looked at: those of the
+/// walk, then the binders of the predicate.
+struct Scope {
+    env: Vec<Val>,
+    locals: Vec<Local>,
+    next: u32,
+}
+
+impl Scope {
+    fn local(&self, ix: u32) -> Option<&Local> {
+        let l = self.locals.len().checked_sub(ix as usize + 1)?;
+        self.locals.get(l)
+    }
+
+    fn push(&mut self, name: &str, mult: Mult, ty: Val, val: Option<Val>) {
+        let v = val.unwrap_or_else(|| {
+            self.next += 1;
+            Val::var(self.next - 1)
+        });
+        self.env.push(v);
+        self.locals.push(Local {
+            mult,
+            name: name.to_string(),
+            ty,
+        });
+    }
+
+    fn truncate(&mut self, n: usize) {
+        self.env.truncate(n);
+        self.locals.truncate(n);
+    }
 }
 
 /// What a binder in scope tells about the values.
@@ -185,6 +231,8 @@ pub struct Walker<'a> {
     dict_cons: &'a BTreeSet<GName>,
     me: GName,
     env: Vec<Val>,
+    /// The variable of each entry of `env`.
+    locals: Vec<Local>,
     next: u32,
     /// Relations of variables (by level) to the parameters.
     sizes: HashMap<u32, Vec<(usize, Rel)>>,
@@ -211,6 +259,7 @@ impl<'a> Walker<'a> {
             dict_cons,
             me,
             env: Vec::new(),
+            locals: Vec::new(),
             next: 0,
             sizes: HashMap::new(),
             conds: Vec::new(),
@@ -224,18 +273,19 @@ impl<'a> Walker<'a> {
     /// parameters (levels `0..nparams`).
     pub fn run(&mut self, body: &Term) {
         let mut t = body;
-        while let Term::Lam(x, _, _, ty, b) = t {
-            let l = self.fresh(x, ty);
+        while let Term::Lam(x, m, _, ty, b) = t {
+            let l = self.bind(x, *m, ty);
             let i = self.facts.nparams;
             self.sizes.insert(l, vec![(i, Rel::Eq)]);
             self.facts.nparams += 1;
-            self.env.push(Val::var(l));
             t = b;
         }
         self.walk(t);
     }
 
-    fn fresh(&mut self, name: &str, ty: &Term) -> u32 {
+    /// A new variable of type `ty`: what its type tells is assumed. Returns
+    /// its level and its type.
+    fn fresh(&mut self, name: &str, ty: &Term) -> (u32, Val) {
         let l = self.next;
         self.next += 1;
         self.facts.names.insert(l, name.to_string());
@@ -247,12 +297,30 @@ impl<'a> Walker<'a> {
             self.assumed.push(Assume::Holds(holds));
             t = a;
         }
-        let tv = self.whnf(tv);
-        self.fact(&tv);
-        if let Some(s) = self.sort_of(&tv) {
+        let wt = self.whnf(tv.clone());
+        self.fact(&wt);
+        if let Some(s) = self.sort_of(&wt) {
             self.facts.sorts.insert(l, s);
         }
+        (l, tv)
+    }
+
+    /// Brings a new variable into scope ([`Walker::fresh`]).
+    fn bind(&mut self, name: &str, mult: Mult, ty: &Term) -> u32 {
+        let (l, tv) = self.fresh(name, ty);
+        self.env.push(Val::var(l));
+        self.locals.push(Local {
+            mult,
+            name: name.to_string(),
+            ty: tv,
+        });
         l
+    }
+
+    /// Takes the variables from `n` on out of scope.
+    fn unbind_to(&mut self, n: usize) {
+        self.env.truncate(n);
+        self.locals.truncate(n);
     }
 
     /// A binder whose type is a proof of `So e` or `x = y`.
@@ -328,15 +396,15 @@ impl<'a> Walker<'a> {
                     }
                 }
             }
-            Term::Lam(x, _, _, ty, b) => {
+            Term::Lam(x, m, _, ty, b) => {
                 let n = self.assumed.len();
-                let l = self.fresh(x, ty);
-                self.env.push(Val::var(l));
+                let k = self.env.len();
+                self.bind(x, *m, ty);
                 self.walk(b);
-                self.env.pop();
+                self.unbind_to(k);
                 self.assumed.truncate(n);
             }
-            Term::Let(_, _, ty, v, b) => {
+            Term::Let(x, m, ty, v, b) => {
                 self.walk(v);
                 let vv = self.eval(v);
                 let n = self.assumed.len();
@@ -361,11 +429,17 @@ impl<'a> Walker<'a> {
                     let holds = self.ev.apply(p, vv.clone(), Icit::Expl);
                     self.assumed.push(Assume::Holds(holds));
                 }
-                let tv = self.whnf(tv);
-                self.fact(&tv);
+                let wt = self.whnf(tv.clone());
+                self.fact(&wt);
+                let k = self.env.len();
                 self.env.push(vv);
+                self.locals.push(Local {
+                    mult: *m,
+                    name: x.to_string(),
+                    ty: tv,
+                });
                 self.walk(b);
-                self.env.pop();
+                self.unbind_to(k);
                 self.assumed.truncate(n);
             }
             Term::Case(c) => self.case(c),
@@ -390,6 +464,10 @@ impl<'a> Walker<'a> {
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
+        // The fields of an erased value are erased (lowering's
+        // `erased_case`).
+        let erased = matches!(&c.scrut, Term::Var(i)
+            if self.local(*i).is_some_and(|x| x.mult == Mult::Zero));
         let mut cons = Vec::new();
         let mut lits = Vec::new();
         for a in &c.alts {
@@ -402,18 +480,18 @@ impl<'a> Walker<'a> {
                     let n = self.env.len();
                     let na = self.assumed.len();
                     let mut ls = Vec::new();
-                    for (x, _, ty) in fields {
-                        let l = self.fresh(x, ty);
+                    for (x, m, ty) in fields {
+                        let m = if erased { Mult::Zero } else { *m };
+                        let l = self.bind(x, m, ty);
                         if !smaller.is_empty() {
                             self.sizes.insert(l, smaller.clone());
                         }
                         ls.push(l);
-                        self.env.push(Val::var(l));
                     }
                     self.conds.push(Cond::Con(sv.clone(), *con, ls));
                     self.walk(body);
                     self.conds.pop();
-                    self.env.truncate(n);
+                    self.unbind_to(n);
                     self.assumed.truncate(na);
                 }
                 Alt::Lit { lit, body } => {
@@ -450,6 +528,7 @@ impl<'a> Walker<'a> {
                 val: self.eval(args[3]),
                 conds: self.conds.clone(),
                 assumed: self.assumed.clone(),
+                erased_use: self.erased_at_runtime(args[1]),
             };
             self.facts.obligations.push(ob);
         }
@@ -587,18 +666,175 @@ impl<'a> Walker<'a> {
 
     fn inline(&mut self, g: GName, body: &Term, vals: Vec<Val>) {
         let env = std::mem::take(&mut self.env);
+        let locals = std::mem::take(&mut self.locals);
         self.inlining.push(g);
         let mut t = body;
         let mut vals = vals.into_iter();
-        while let Term::Lam(_, _, _, _, b) = t
+        while let Term::Lam(x, m, _, _, b) = t
             && let Some(v) = vals.next()
         {
             self.env.push(v);
+            // No obligation is taken from an inlined body: its types are
+            // not needed.
+            self.locals.push(Local {
+                mult: *m,
+                name: x.to_string(),
+                ty: Val::Error,
+            });
             t = b;
         }
         self.walk(t);
         self.inlining.pop();
         self.env = env;
+        self.locals = locals;
+    }
+
+    /// The variable of index `ix` in scope.
+    fn local(&self, ix: u32) -> Option<&Local> {
+        let l = self.locals.len().checked_sub(ix as usize + 1)?;
+        self.locals.get(l)
+    }
+
+    /// The first variable of multiplicity 0 that `t`, a term in the scope
+    /// of the walk, uses at run time (`--contracts=check` turns a
+    /// predicate into code: it cannot use one). Decided as lowering and the
+    /// TT Lint decide it: types, the arguments that the type of the
+    /// applied function erases, the values of erased `let`s and the fields
+    /// of erased values are not run.
+    pub(crate) fn erased_at_runtime(&self, t: &Term) -> Option<String> {
+        // Most predicates use no erased variable at all.
+        if !self.mentions_erased(t, 0) {
+            return None;
+        }
+        let mut sc = Scope {
+            env: self.env.clone(),
+            locals: self.locals.clone(),
+            next: self.next,
+        };
+        self.runtime_erased(&mut sc, t)
+    }
+
+    /// Whether `t`, under `depth` binders of its own, mentions a variable
+    /// of the walk of multiplicity 0 (anywhere, also in types).
+    fn mentions_erased(&self, t: &Term, depth: u32) -> bool {
+        let go = |t: &Term, d: u32| self.mentions_erased(t, d);
+        match t {
+            Term::Var(i) => {
+                *i >= depth && self.local(i - depth).is_some_and(|x| x.mult == Mult::Zero)
+            }
+            Term::App(f, a, _) => go(f, depth) || go(a, depth),
+            Term::Pi(_, _, _, a, b) | Term::Lam(_, _, _, a, b) => go(a, depth) || go(b, depth + 1),
+            Term::Let(_, _, a, v, b) => go(a, depth) || go(v, depth) || go(b, depth + 1),
+            Term::Case(c) => {
+                go(&c.scrut, depth)
+                    || c.alts.iter().any(|a| match a {
+                        Alt::Con { fields, body, .. } => go(body, depth + fields.len() as u32),
+                        Alt::Lit { body, .. } => go(body, depth),
+                    })
+                    || c.default.as_ref().is_some_and(|d| go(d, depth))
+            }
+            _ => false,
+        }
+    }
+
+    fn runtime_erased(&self, sc: &mut Scope, t: &Term) -> Option<String> {
+        match t {
+            Term::Var(i) => sc
+                .local(*i)
+                .filter(|x| x.mult == Mult::Zero)
+                .map(|x| x.name.clone()),
+            Term::App(..) => {
+                let mut args = Vec::new();
+                let mut h = t;
+                while let Term::App(f, a, _) = h {
+                    args.push(a.as_ref());
+                    h = f;
+                }
+                args.reverse();
+                // The type of the function decides which arguments are
+                // erased; when it is not known, all are run.
+                let mut fty = match h {
+                    Term::Global(g) => self
+                        .prog
+                        .type_of(*g)
+                        .map(|ty| self.ev.eval(&Vec::new(), ty)),
+                    _ => {
+                        if let Some(x) = self.runtime_erased(sc, h) {
+                            return Some(x);
+                        }
+                        match h {
+                            Term::Var(i) => sc.local(*i).map(|x| x.ty.clone()),
+                            _ => None,
+                        }
+                    }
+                };
+                for a in args {
+                    let erased = match fty.take().map(|ty| self.whnf(ty)) {
+                        Some(Val::Pi(_, m, _, _, c)) => {
+                            fty = Some(self.ev.inst(&c, self.ev.eval(&sc.env, a)));
+                            m == Mult::Zero
+                        }
+                        _ => false,
+                    };
+                    if !erased && let Some(x) = self.runtime_erased(sc, a) {
+                        return Some(x);
+                    }
+                }
+                None
+            }
+            Term::Lam(x, m, _, ty, b) => {
+                let n = sc.locals.len();
+                let tv = self.ev.eval(&sc.env, ty);
+                sc.push(x, *m, tv, None);
+                let r = self.runtime_erased(sc, b);
+                sc.truncate(n);
+                r
+            }
+            Term::Let(x, m, ty, v, b) => {
+                if *m != Mult::Zero
+                    && let Some(r) = self.runtime_erased(sc, v)
+                {
+                    return Some(r);
+                }
+                let n = sc.locals.len();
+                let tv = self.ev.eval(&sc.env, ty);
+                let vv = self.ev.eval(&sc.env, v);
+                sc.push(x, *m, tv, Some(vv));
+                let r = self.runtime_erased(sc, b);
+                sc.truncate(n);
+                r
+            }
+            Term::Case(c) => {
+                // A match on an erased value has one branch, whose fields
+                // are erased (lowering's `erased_case`).
+                let erased = matches!(&c.scrut, Term::Var(i)
+                    if sc.local(*i).is_some_and(|x| x.mult == Mult::Zero));
+                if !erased && let Some(x) = self.runtime_erased(sc, &c.scrut) {
+                    return Some(x);
+                }
+                for a in &c.alts {
+                    let r = match a {
+                        Alt::Con { fields, body, .. } => {
+                            let n = sc.locals.len();
+                            for (x, m, fty) in fields {
+                                let tv = self.ev.eval(&sc.env, fty);
+                                let m = if erased { Mult::Zero } else { *m };
+                                sc.push(x, m, tv, None);
+                            }
+                            let r = self.runtime_erased(sc, body);
+                            sc.truncate(n);
+                            r
+                        }
+                        Alt::Lit { body, .. } => self.runtime_erased(sc, body),
+                    };
+                    if r.is_some() {
+                        return r;
+                    }
+                }
+                c.default.as_ref().and_then(|d| self.runtime_erased(sc, d))
+            }
+            _ => None,
+        }
     }
 
     /// The globals a value refers to (a variable bound by inlining).

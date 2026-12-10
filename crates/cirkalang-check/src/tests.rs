@@ -454,3 +454,43 @@ fn unproved_preconditions_are_checked_before_the_application() {
     assert!(!mentions_global(&prog, b, "Prelude.checkContract"));
     assert!(!mentions_global(&prog, b, "Prelude.primRefine"));
 }
+
+/// A run-time check is code: a predicate that uses an erased variable at
+/// run time cannot become one (E0501, before: an internal error of
+/// lowering). A variable used only where it is erased (an erased argument
+/// of a function in the predicate) can.
+#[test]
+fn checks_cannot_use_erased_variables() {
+    let (_, c) = checked_in(
+        "module Main\n\
+         pick : (0 n : Int) -> {0 r : {u : () | primLeInt 1 n}} -> (x : Int) -> Int\n\
+         pick n x = x\n\
+         use : (0 m : Int) -> Int -> Int\n\
+         use m a = pick m a\n\
+         pickR : (0 n : Int) -> {x : Int | primLeInt n x} -> Int\n\
+         pickR n x = x\n\
+         useR : (0 m : Int) -> Int -> Int\n\
+         useR m a = pickR m a\n",
+        Contracts::Check,
+    );
+    assert_eq!(
+        messages(&c),
+        vec![
+            "E0501: the precondition of `Main.pick` cannot be checked at run time: it uses the erased `m`",
+            "E0501: the refinement `m <= a` cannot be checked at run time: it uses the erased `m`",
+        ]
+    );
+    assert!(c.unproved.is_empty());
+    let (_, c) = checked_in(
+        "module Main\n\
+         first : (0 n : Int) -> Int -> Int\n\
+         first n x = x\n\
+         pick : (0 n : Int) -> (k : Int) -> {0 r : {u : () | primLeInt 1 (first n k)}} -> Int\n\
+         pick n k = k\n\
+         use : (0 m : Int) -> Int -> Int\n\
+         use m a = pick m a\n",
+        Contracts::Check,
+    );
+    assert_eq!(c.unproved.len(), 1, "{:?}", messages(&c));
+    assert!(messages(&c)[0].starts_with("W0507"), "{:?}", messages(&c));
+}
