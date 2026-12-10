@@ -205,3 +205,22 @@ Phase 1-1 のレビュー (Antigravity) の観察事項も扱う。
     `fail/syntax-v2/settled_forms.cirka`・`missing_semi.cirka`・`effect_ops.cirka`、`run/v010/settled_forms.cirka` と
     `settled_forms_legacy.cirka` (宣言のブロック・ラベル・`do` の本体・`in r` の注釈・`ensures (r => …)`・効果)、v2 のパーサの
     題材 (`SAMPLES`) と fuzz の字句。
+  - レビューの指摘で直したこと (12-cirkalang.md §9.1 の設計判断 3・24 と未決事項 13 も直した):
+    - 本体のある `effect` の操作に名前付きの仮引数があると、本体の E1122 (「an effect may contain only the signatures of its
+      operations」) に加えて、仮引数に「the arguments of an operation are plain values」の E1122 が出ていた。その案内
+      (`fn op(x : A, y : B) -> R;`) は書いた形そのもので、名前のない仮引数には本体のある `fn` の E1005 (名前を付ける案内) が
+      出るので、名前を付けると今度は付けるなと言われた。ラベルを変換するのが本体のない操作だけだったため (この項目で案内の
+      文言を変えて矛盾した)。操作のシグネチャは本体の有無によらず同じ規則で検査する: `effect_labels` はラベルの使用だけを探し、
+      `fn_type` (`labels`) が型から名前を除いて節のパターンには残す。名前付きの仮引数と本体だけの操作は本体の E1122 だけになり、
+      多重度・`refined`・ラベルの使用の E1122 は本体があっても出す。本体のない操作の AST は変わらない。
+      `misuses_of_the_settled_forms` (直す前のパーサでは失敗する)・`fail/syntax-v2/effect_ops.cirka`。
+    - 設計判断 24 の見出しが「いずれも今の診断が案内する」としていたが、`cirka check --syntax=v2` で正しい形を案内するのは
+      `fn f(…) -> R = e;` (E1002) と `(x, y : A)` (E1005) だけだった (`f(x, y)` は組が見つかる E1200、ブロックコメントは
+      「expected a declaration」、`(x y : A)` は「expected `)` or `,`」、`fn put, replace(…)` は引数のない関数の案内、`ensures`
+      の外の `x => e` は E1101)。見出しと各項目に今の診断を書き、`fn put, replace(…)` と `(x y : A)` を未決事項 13 の候補に
+      加えた。
+    - ラベルの探索 (`mentions`) の束縛子の経路の多くにテストがなかった (`binds` が常に偽でも、部分集合型の束縛子を無視しても
+      テストが通った)。部分集合型・`let`・`match` のパターン・`<-` (変数とパターン) が隠す場合 (エラーなし。型だけの形と同じ
+      AST) と、型を書いたラムダと `let` の束縛子の型・逆引用符の演算子・束縛子の有効範囲の外 (`match` の対象・`<-` と `let` の
+      右辺) での使用 (使った所に E1122 が 1 つ) を加えた。探索の経路を 1 つずつ壊した 10 通りの変異は、どれも
+      `cirkalang-syntax` のテストで失敗する。
