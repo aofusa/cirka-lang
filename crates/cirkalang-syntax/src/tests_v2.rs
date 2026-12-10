@@ -491,6 +491,32 @@ fn parses_the_forms_settled_in_phase_1_2() {
     ] {
         same_v2(short, long);
     }
+    // A body that is one `do` drops the block around it: that of a
+    // function, a method, a test, a borrow and a branch of `if`.
+    same(
+        "fn main() -> IO () do { x <- readInt; printInt x }",
+        "main : IO ()\nmain = do\n  x <- readInt\n  printInt x\n",
+    );
+    for (short, long) in [
+        (
+            "test \"t\" do { pure () }\ntest \"u\"(c : Cap Clock) do { pure () }",
+            "test \"t\" { do { pure () } }\ntest \"u\"(c : Cap Clock) { do { pure () } }",
+        ),
+        (
+            "impl Run T { fn run(x) do { a } }\ntrait D(a : Type) { fn d(x : a) -> IO () do { pure () } }",
+            "impl Run T { fn run(x) { do { a } } }\ntrait D(a : Type) { fn d(x : a) -> IO () { do { pure () } } }",
+        ),
+        (
+            "fn h(lin x : A) -> IO1 (A, B) { borrowIO x as a do { y <- g a; pure y } }",
+            "fn h(lin x : A) -> IO1 (A, B) { borrowIO x as a { do { y <- g a; pure y } } }",
+        ),
+        (
+            "fn f(c : Bool, d : Bool) -> IO () { if (c) do { a; b } else if (d) do { b } else do { a } }",
+            "fn f(c : Bool, d : Bool) -> IO () { if (c) { do { a; b } } else if (d) { do { b } } else { do { a } } }",
+        ),
+    ] {
+        same_v2(short, long);
+    }
 }
 
 #[test]
@@ -527,6 +553,34 @@ fn misuses_of_the_settled_forms() {
     }
     // A method of an `impl` needs its body.
     has_error("impl C T { fn m(x) }", "E1005", "needs a body");
+    // A body follows the header without `=`; `do` is followed by its
+    // block.
+    has_error(
+        "fn main() -> IO () = do { pure () }",
+        "E1002",
+        "the body follows the header without `=`",
+    );
+    has_error("fn f() -> IO () do pure ()", "E1002", "expected `{`");
+    has_error(
+        "fn f(n : Nat) -> n = n do { Refl }",
+        "E1002",
+        "propositional equality is `===`",
+    );
+    // A `do` body where no body goes is reported as a block is.
+    has_error(
+        "extern \"C\" { fn f(Int) -> Int do { 1 } }",
+        "E1007",
+        "no body",
+    );
+    assert_eq!(
+        v2_errors("extern \"C\" { fn f(Int) -> Int do { 1 } }\nfn g() -> Int { 2 }").len(),
+        1
+    );
+    has_error(
+        "effect E { fn op(Int) -> () do { pure () } }",
+        "E1122",
+        "only the signatures",
+    );
 }
 
 // ---- diagnostics ----

@@ -5,3 +5,8 @@
 (trait () Describe ((a : Type)) (sig (describe) (-> a String)))
 (effect Counter () (sig (tick) (-> Int ())) (sig (reset) ()))
 (extern "C" (labs (-> Int Int)) (enum K CInt (A 0) (B 1)) (struct P (x CInt) (y CInt)))
+(sig (main) (IO ()))
+(def main () (do (x <- readInt) (report x)))
+(sig (report) (-> (x : Int) (IO ())))
+(def report (x) (if (ops x > 0) (do (printInt x)) (do (putStrLn "none"))))
+(test "reads" (do (x <- readInt) (report x)))

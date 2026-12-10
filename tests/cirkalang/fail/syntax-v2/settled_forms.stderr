@@ -1,0 +1,12 @@
+error[E1002]: expected `{` or `;`, found `=`
+ --> settled_forms.cirka:3:20
+  |
+3 | fn main() -> IO () = do { pure () }
+  |                    ^ expected `{` or `;`
+  = help: the body follows the header without `=`: `fn f(x : A) -> R do { … }`
+error[E1007]: an extern function has no body
+ --> settled_forms.cirka:5:42
+  |
+5 | extern "C" { fn puts(Ptr CChar) -> IO () do { pure () } }
+  |            - in this extern block
+  |                                          ^^ it is defined in another language

@@ -18,3 +18,15 @@ extern "C" where
   struct P where
     x : CInt
     y : CInt
+
+main : IO ()
+main = do
+  x <- readInt
+  report x
+
+report : (x : Int) -> IO ()
+report x = if x > 0 then do { printInt x } else do { putStrLn "none" }
+
+test "reads" = do
+  x <- readInt
+  report x

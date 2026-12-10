@@ -3,7 +3,8 @@
 -- The forms of the v2 syntax settled in Phase 1-2 (FEAT-0305,
 -- 12-cirkalang.md §9.1) run as the same program in the legacy syntax
 -- (settled_forms_legacy.cirka): the last item of a block of declarations
--- without its `;`.
+-- without its `;`, and a body that is one `do` without the block around
+-- it.
 module Main;
 
 data Shape { Circle Int; Rect Int Int }
@@ -21,9 +22,15 @@ impl Describe Shape {
   }
 }
 
-fn main() -> IO () {
-  do {
-    putStrLn (describe (Rect 1 1));
-    putStrLn (describe (Circle 2))
+fn launch(n : Int) -> IO () {
+  if (n == 0) { putStrLn "liftoff" } else do {
+    printInt n;
+    launch (n - 1)
   }
+}
+
+fn main() -> IO () do {
+  putStrLn (describe (Rect 1 1));
+  putStrLn (describe (Circle 2));
+  launch 3
 }

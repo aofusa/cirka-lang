@@ -12,7 +12,9 @@
 //!   clause `f x y = e`. A method of an `impl` has no types:
 //!   `fn f(x, y) { e }`.
 //! - `{ let x = a; b }` is `let x = a in b`, `match e { P => a; … }` is
-//!   `case`, `if (c) { a } else { b }` is `if`, `do { s; … }` is `do`.
+//!   `case`, `if (c) { a } else { b }` is `if`, `do { s; … }` is `do`. A
+//!   body that is one `do` drops the block around it: `fn main() -> IO ()
+//!   do { … }` (also the bodies of tests, borrows and `if` branches).
 //! - `refined(x : A | p)` is `{x : A | p}`, `a === b` is `a = b`, and the
 //!   multiplicities `erased`, `lin`, `many` are `0`, `1`, `ω`.
 //!
@@ -1613,13 +1615,13 @@ impl Parser {
     /// At `=` after the result type of a function: the `=` is part of the
     /// type (`-> n = n { … }`, meant as `===`) rather than the start of a
     /// body (`-> R = e;`): it is followed by an operand without the
-    /// keywords of expressions, then by the block.
+    /// keywords of expressions, then by the body (a block or `do`).
     fn equality_before_block(&self) -> bool {
         let mut k = 1;
         let mut parens = 0u32;
         loop {
             match self.peek_at(k) {
-                Tok::LBrace if parens == 0 => return k > 1,
+                Tok::LBrace | Tok::Kw(Kw::Do) if parens == 0 => return k > 1,
                 Tok::Semi | Tok::RBrace | Tok::Eof | Tok::Backslash => return false,
                 Tok::Kw(
                     Kw::Requires
@@ -1645,7 +1647,7 @@ impl Parser {
         let h = self.fn_header()?;
         let header = self.from(start);
         let body = match self.peek() {
-            Tok::LBrace => Some(self.block_expr()?),
+            Tok::LBrace | Tok::Kw(Kw::Do) => Some(self.body_block()?),
             Tok::Semi => {
                 self.bump();
                 None
@@ -1656,7 +1658,9 @@ impl Parser {
             _ => {
                 let mut d = self.expected("`{` or `;`");
                 if self.at(&Tok::Equals) {
-                    d = d.with_help(if self.equality_before_block() {
+                    d = d.with_help(if *self.peek_at(1) == Tok::Kw(Kw::Do) {
+                        "the body follows the header without `=`: `fn f(x : A) -> R do { … }`"
+                    } else if self.equality_before_block() {
                         "propositional equality is `===`; `=` only defines and binds"
                     } else {
                         "the body of a function is a block: `fn f(x : A) -> R { … }`"
@@ -1932,7 +1936,8 @@ impl Parser {
         (ty, pats)
     }
 
-    /// `test "name"(caps) { body }` (12-cirkalang.md §11).
+    /// `test "name"(caps) { body }` (12-cirkalang.md §11), also `test
+    /// "name" do { … }`.
     fn test_decl(&mut self) -> R<DeclKind> {
         self.bump(); // test
         let name_span = self.span();
@@ -1977,7 +1982,7 @@ impl Parser {
                 }
             }
         }
-        let body = self.block_expr()?;
+        let body = self.body_block()?;
         Ok(DeclKind::Test {
             name,
             name_span,
@@ -2500,7 +2505,7 @@ impl Parser {
         } else {
             None
         };
-        if self.at(&Tok::LBrace) {
+        if self.at(&Tok::LBrace) || self.at_kw(Kw::Do) {
             // Also when the `}` of the block is missing before a function
             // of the program: show the block.
             let sp = self.span();
@@ -2987,28 +2992,43 @@ impl Parser {
                     span: self.from(start),
                 })
             }
-            Tok::Kw(Kw::Do) => {
-                let start = self.bump().span;
-                // Consecutive `let`s are one group, as the bindings of one
-                // `let` in the legacy syntax (they are sequential anyway).
-                let mut stmts: Vec<Stmt> = Vec::new();
-                for st in self.seq(|p| p.stmt())? {
-                    match (stmts.last_mut(), st) {
-                        (Some(Stmt::Let(bs)), Stmt::Let(more)) => bs.extend(more),
-                        (_, st) => stmts.push(st),
-                    }
-                }
-                Ok(Expr {
-                    kind: ExprKind::Do(stmts),
-                    span: self.from(start),
-                })
-            }
+            Tok::Kw(Kw::Do) => self.do_block(),
             Tok::Kw(Kw::Borrow | Kw::BorrowIO) => self.borrow_expr(),
             _ => self.block_expr(),
         }
     }
 
-    /// `if (c) { a } else if (d) { b } else { c }`.
+    /// `do { s; … }`: actions in sequence.
+    fn do_block(&mut self) -> R<Expr> {
+        let start = self.bump().span; // do
+        // Consecutive `let`s are one group, as the bindings of one `let` in
+        // the legacy syntax (they are sequential anyway).
+        let mut stmts: Vec<Stmt> = Vec::new();
+        for st in self.seq(|p| p.stmt())? {
+            match (stmts.last_mut(), st) {
+                (Some(Stmt::Let(bs)), Stmt::Let(more)) => bs.extend(more),
+                (_, st) => stmts.push(st),
+            }
+        }
+        Ok(Expr {
+            kind: ExprKind::Do(stmts),
+            span: self.from(start),
+        })
+    }
+
+    /// The body of a function, a test, a borrow or a branch of `if`: a
+    /// block, or a `do { … }` without the block around it (`fn main() ->
+    /// IO () do { … }` is `fn main() -> IO () { do { … } }`).
+    fn body_block(&mut self) -> R<Expr> {
+        if self.at_kw(Kw::Do) {
+            self.do_block()
+        } else {
+            self.block_expr()
+        }
+    }
+
+    /// `if (c) { a } else if (d) { b } else { c }`; a branch may be
+    /// `do { … }`.
     fn if_expr(&mut self) -> R<Expr> {
         let mut arms: Vec<(Span, Expr, Expr)> = Vec::new();
         loop {
@@ -3033,7 +3053,7 @@ impl Parser {
                 );
             }
             self.expect(&Tok::RParen, "`)`")?;
-            let t = self.block_expr()?;
+            let t = self.body_block()?;
             arms.push((start, c, t));
             if !self.at_kw(Kw::Else) {
                 let d = self
@@ -3047,7 +3067,7 @@ impl Parser {
                 break;
             }
         }
-        let mut acc = self.block_expr()?;
+        let mut acc = self.body_block()?;
         let end = self.prev_end();
         for (start, c, t) in arms.into_iter().rev() {
             acc = Expr {
@@ -3109,7 +3129,7 @@ impl Parser {
                 return Err(());
             }
         };
-        let body = self.block_expr()?;
+        let body = self.body_block()?;
         let span = self.from(start);
         let bind = |name: Option<String>, span| LamBinder {
             name,

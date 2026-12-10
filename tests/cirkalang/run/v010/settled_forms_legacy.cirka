@@ -12,7 +12,13 @@ impl Describe Shape where
     Circle _ => "circle"
     Rect _ _ => "rectangle"
 
+launch : (n : Int) -> IO ()
+launch n = if n == 0 then putStrLn "liftoff" else do
+  printInt n
+  launch (n - 1)
+
 main : IO ()
 main = do
   putStrLn (describe (Rect 1 1))
   putStrLn (describe (Circle 2))
+  launch 3

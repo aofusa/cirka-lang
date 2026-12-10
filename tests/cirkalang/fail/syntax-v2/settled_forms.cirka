@@ -1,0 +1,5 @@
+-- Misuses of the forms settled in Phase 1-2 (FEAT-0305): a body follows
+-- the header without `=`, and an extern function has none.
+fn main() -> IO () = do { pure () }
+
+extern "C" { fn puts(Ptr CChar) -> IO () do { pure () } }

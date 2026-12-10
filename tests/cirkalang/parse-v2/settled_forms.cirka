@@ -1,7 +1,7 @@
 -- same-ast-as: parse/settled_forms.cirka
 -- The forms of the v2 syntax settled in Phase 1-2 (FEAT-0305,
 -- 12-cirkalang.md §9.1): the last item of a block of declarations without
--- its `;`.
+-- its `;`, and a body that is one `do` without the block around it.
 module Main;
 
 data Shape { Circle Int; Rect Int Int }
@@ -17,4 +17,18 @@ extern "C" {
   fn labs(Int) -> Int;
   enum K : CInt { A = 0; B = 1 }
   struct P { x : CInt; y : CInt }
+}
+
+fn main() -> IO () do {
+  x <- readInt;
+  report x
+}
+
+fn report(x : Int) -> IO () {
+  if (x > 0) do { printInt x } else do { putStrLn "none" }
+}
+
+test "reads" do {
+  x <- readInt;
+  report x
 }
