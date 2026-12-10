@@ -48,12 +48,222 @@ pub fn parse_expr_tokens(toks: Vec<Token>) -> (Option<Expr>, Vec<Diagnostic>) {
 }
 
 /// The constraints written before `=>`.
-fn context_items(e: Expr) -> Vec<Expr> {
+pub(crate) fn context_items(e: Expr) -> Vec<Expr> {
     match e.kind {
         ExprKind::Tuple(items) => items,
         ExprKind::Unit => Vec::new(),
         _ => vec![e],
     }
+}
+
+// ---- checks shared with the v2 parser (crate::parser_v2) ----
+
+/// The calling convention named by the string after `extern`.
+pub(crate) fn extern_abi(errs: &mut Vec<Diagnostic>, abi: &str, abi_span: Span) -> Abi {
+    match abi {
+        "C" => Abi::C,
+        "cirka" => Abi::Cirka,
+        _ => {
+            errs.push(
+                Diagnostic::error(format!("unknown calling convention `{abi}`"))
+                    .with_code("E1007")
+                    .with_label(abi_span, "expected \"C\" or \"cirka\""),
+            );
+            Abi::C
+        }
+    }
+}
+
+/// A library of `link "name"`, linked as `-l<name>` (spec-v0.0.6.md §1.6).
+pub(crate) fn check_link(errs: &mut Vec<Diagnostic>, l: &str, sp: Span) {
+    let ok = !l.is_empty()
+        && l.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_.+-".contains(c));
+    if !ok {
+        errs.push(
+            Diagnostic::error(format!("`{l}` is not the name of a library"))
+                .with_code("E1007")
+                .with_label(sp, "linked as `-l<name>`"),
+        );
+    }
+}
+
+/// Removes the parameter `...` from the type of a function and counts
+/// the parameters before it.
+pub(crate) fn strip_ellipsis(
+    errs: &mut Vec<Diagnostic>,
+    ty: Expr,
+) -> (Expr, Option<(usize, Span)>) {
+    fn is_dots(e: &Expr) -> bool {
+        matches!(&e.kind, ExprKind::Var(q) if q.module.is_empty() && q.name == "...")
+    }
+    let mut params = Vec::new();
+    let mut t = ty;
+    let mut found: Option<(usize, Span)> = None;
+    let mut fixed = 0;
+    while let ExprKind::Pi {
+        mult,
+        implicit,
+        names,
+        dom,
+        cod,
+    } = t.kind
+    {
+        if is_dots(&dom) {
+            if found.is_some() {
+                errs.push(
+                    Diagnostic::error("a function has one `...`")
+                        .with_code("E1273")
+                        .with_label(dom.span, "second `...`"),
+                );
+            } else {
+                found = Some((fixed, dom.span));
+            }
+        } else {
+            if !implicit && found.is_none() {
+                fixed += names.len().max(1);
+            }
+            params.push((mult, implicit, names, *dom, t.span));
+        }
+        t = *cod;
+    }
+    let ty = params
+        .into_iter()
+        .rev()
+        .fold(t, |cod, (mult, implicit, names, dom, span)| Expr {
+            kind: ExprKind::Pi {
+                mult,
+                implicit,
+                names,
+                dom: Box::new(dom),
+                cod: Box::new(cod),
+            },
+            span,
+        });
+    (ty, found)
+}
+
+/// The contents of an `effect` block (spec-v0.0.7.md §2.2): signatures of
+/// distinct operations whose arguments are plain values. `plain` tells how
+/// to write such a type.
+pub(crate) fn check_effect_ops(errs: &mut Vec<Diagnostic>, ops: &[Decl], plain: &str) {
+    let mut seen: Vec<String> = Vec::new();
+    for d in ops {
+        let DeclKind::Sig {
+            names,
+            ty,
+            totality: None,
+            trusted: None,
+        } = &d.kind
+        else {
+            errs.push(
+                Diagnostic::error("an effect may contain only the signatures of its operations")
+                    .with_code("E1122")
+                    .with_label(d.span, "not allowed in an `effect` block"),
+            );
+            continue;
+        };
+        if d.private {
+            errs.push(
+                Diagnostic::error("an operation is as visible as its effect")
+                    .with_code("E1122")
+                    .with_label(d.span, "make the whole `effect` private instead"),
+            );
+        }
+        for (n, sp) in names {
+            if seen.contains(n) {
+                errs.push(
+                    Diagnostic::error(format!("the operation `{n}` is declared twice"))
+                        .with_code("E1122")
+                        .with_label(*sp, "already an operation of this effect"),
+                );
+            }
+            seen.push(n.clone());
+        }
+        let mut t = ty;
+        while let ExprKind::Pi {
+            mult,
+            implicit,
+            names,
+            dom,
+            cod,
+        } = &t.kind
+        {
+            if mult.is_some() || *implicit || !names.is_empty() {
+                errs.push(
+                    Diagnostic::error("the arguments of an operation are plain values")
+                        .with_code("E1122")
+                        .with_label(dom.span, plain),
+                );
+                break;
+            }
+            t = cod;
+        }
+    }
+}
+
+/// The contents of a `trait` block: method signatures and default
+/// definitions.
+pub(crate) fn check_trait_items(errs: &mut Vec<Diagnostic>, items: &[Decl]) {
+    for d in items {
+        if !matches!(d.kind, DeclKind::Sig { .. } | DeclKind::Clause { .. }) || d.private {
+            errs.push(
+                Diagnostic::error(
+                    "a trait may contain only method signatures and default definitions",
+                )
+                .with_code("E1006")
+                .with_label(d.span, "not allowed in a `trait` block"),
+            );
+        }
+        if let DeclKind::Sig {
+            trusted: Some(sp), ..
+        } = d.kind
+        {
+            errs.push(
+                Diagnostic::error("a trait method cannot be `trusted`")
+                    .with_code("E1006")
+                    .with_label(sp, "not allowed in a `trait` block"),
+            );
+        }
+    }
+}
+
+/// The contents of an `impl` block: method definitions. `help` tells how
+/// to write one.
+pub(crate) fn check_impl_items(errs: &mut Vec<Diagnostic>, items: &[Decl], help: Option<&str>) {
+    for d in items {
+        if !matches!(d.kind, DeclKind::Clause { .. }) || d.private {
+            let mut e = Diagnostic::error("an `impl` may contain only method definitions")
+                .with_code("E1006")
+                .with_label(d.span, "not allowed in an `impl` block");
+            if let Some(h) = help {
+                e = e.with_help(h);
+            }
+            errs.push(e);
+        }
+    }
+}
+
+/// `tests` blocks are not nested.
+pub(crate) fn check_tests_block(errs: &mut Vec<Diagnostic>, ds: &[Decl]) {
+    for d in ds {
+        if let DeclKind::Tests(_) = d.kind {
+            errs.push(
+                Diagnostic::error("`tests` blocks cannot be nested")
+                    .with_code("E1003")
+                    .with_label(d.span, "move this block to the top level"),
+            );
+        }
+    }
+}
+
+/// A malformed contract (spec-v0.0.4.md §4).
+pub(crate) fn contract_error(errs: &mut Vec<Diagnostic>, sp: Span, msg: &str) {
+    errs.push(
+        Diagnostic::error(msg.to_string())
+            .with_code("E1008")
+            .with_label(sp, "see spec-v0.0.4.md §4"),
+    );
 }
 
 impl Parser {
@@ -574,15 +784,7 @@ impl Parser {
                 self.bump();
                 self.bump();
                 let ds = self.block(|p| p.decl())?;
-                for d in &ds {
-                    if let DeclKind::Tests(_) = d.kind {
-                        self.errs.push(
-                            Diagnostic::error("`tests` blocks cannot be nested")
-                                .with_code("E1003")
-                                .with_label(d.span, "move this block to the top level"),
-                        );
-                    }
-                }
+                check_tests_block(&mut self.errs, &ds);
                 DeclKind::Tests(ds)
             }
             _ => {
@@ -620,18 +822,7 @@ impl Parser {
         let Tok::Str(abi) = self.bump().tok else {
             unreachable!()
         };
-        let abi = match abi.as_str() {
-            "C" => Abi::C,
-            "cirka" => Abi::Cirka,
-            _ => {
-                self.errs.push(
-                    Diagnostic::error(format!("unknown calling convention `{abi}`"))
-                        .with_code("E1007")
-                        .with_label(abi_span, "expected \"C\" or \"cirka\""),
-                );
-                Abi::C
-            }
-        };
+        let abi = extern_abi(&mut self.errs, &abi, abi_span);
         let mut links = Vec::new();
         while let Tok::LIdent(p, w) = self.peek().clone()
             && p.is_empty()
@@ -644,17 +835,7 @@ impl Parser {
                 return Err(());
             };
             self.bump();
-            // Linked as `-l<name>` (spec-v0.0.6.md §1.6).
-            let ok = !l.is_empty()
-                && l.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "_.+-".contains(c));
-            if !ok {
-                self.errs.push(
-                    Diagnostic::error(format!("`{l}` is not the name of a library"))
-                        .with_code("E1007")
-                        .with_label(sp, "linked as `-l<name>`"),
-                );
-            }
+            check_link(&mut self.errs, &l, sp);
             links.push((l, sp));
         }
         self.expect(&Tok::Kw(Kw::Where), "`where`")?;
@@ -730,53 +911,7 @@ impl Parser {
     /// Removes the parameter `...` from the type of a function and counts
     /// the parameters before it.
     fn strip_ellipsis(&mut self, ty: Expr) -> (Expr, Option<(usize, Span)>) {
-        fn is_dots(e: &Expr) -> bool {
-            matches!(&e.kind, ExprKind::Var(q) if q.module.is_empty() && q.name == "...")
-        }
-        let mut params = Vec::new();
-        let mut t = ty;
-        let mut found: Option<(usize, Span)> = None;
-        let mut fixed = 0;
-        while let ExprKind::Pi {
-            mult,
-            implicit,
-            names,
-            dom,
-            cod,
-        } = t.kind
-        {
-            if is_dots(&dom) {
-                if found.is_some() {
-                    self.errs.push(
-                        Diagnostic::error("a function has one `...`")
-                            .with_code("E1273")
-                            .with_label(dom.span, "second `...`"),
-                    );
-                } else {
-                    found = Some((fixed, dom.span));
-                }
-            } else {
-                if !implicit && found.is_none() {
-                    fixed += names.len().max(1);
-                }
-                params.push((mult, implicit, names, *dom, t.span));
-            }
-            t = *cod;
-        }
-        let ty = params
-            .into_iter()
-            .rev()
-            .fold(t, |cod, (mult, implicit, names, dom, span)| Expr {
-                kind: ExprKind::Pi {
-                    mult,
-                    implicit,
-                    names,
-                    dom: Box::new(dom),
-                    cod: Box::new(cod),
-                },
-                span,
-            });
-        (ty, found)
+        strip_ellipsis(&mut self.errs, ty)
     }
 
     /// The declaration after its first word (`type`, `const`, `enum`,
@@ -1143,64 +1278,11 @@ impl Parser {
         }
         self.bump();
         let ops = self.block(|p| p.decl())?;
-        let mut seen: Vec<String> = Vec::new();
-        for d in &ops {
-            let DeclKind::Sig {
-                names,
-                ty,
-                totality: None,
-                trusted: None,
-            } = &d.kind
-            else {
-                self.errs.push(
-                    Diagnostic::error(
-                        "an effect may contain only the signatures of its operations",
-                    )
-                    .with_code("E1122")
-                    .with_label(d.span, "not allowed in an `effect` block"),
-                );
-                continue;
-            };
-            if d.private {
-                self.errs.push(
-                    Diagnostic::error("an operation is as visible as its effect")
-                        .with_code("E1122")
-                        .with_label(d.span, "make the whole `effect` private instead"),
-                );
-            }
-            for (n, sp) in names {
-                if seen.contains(n) {
-                    self.errs.push(
-                        Diagnostic::error(format!("the operation `{n}` is declared twice"))
-                            .with_code("E1122")
-                            .with_label(*sp, "already an operation of this effect"),
-                    );
-                }
-                seen.push(n.clone());
-            }
-            let mut t = ty;
-            while let ExprKind::Pi {
-                mult,
-                implicit,
-                names,
-                dom,
-                cod,
-            } = &t.kind
-            {
-                if mult.is_some() || *implicit || !names.is_empty() {
-                    self.errs.push(
-                        Diagnostic::error("the arguments of an operation are plain values")
-                            .with_code("E1122")
-                            .with_label(
-                                dom.span,
-                                "write `A -> B`: no implicit, dependent or linear arguments",
-                            ),
-                    );
-                    break;
-                }
-                t = cod;
-            }
-        }
+        check_effect_ops(
+            &mut self.errs,
+            &ops,
+            "write `A -> B`: no implicit, dependent or linear arguments",
+        );
         Ok(EffectDecl {
             name,
             name_span,
@@ -1219,27 +1301,7 @@ impl Parser {
             self.bump();
             items = self.block(|p| p.decl())?;
         }
-        for d in &items {
-            if !matches!(d.kind, DeclKind::Sig { .. } | DeclKind::Clause { .. }) || d.private {
-                self.errs.push(
-                    Diagnostic::error(
-                        "a trait may contain only method signatures and default definitions",
-                    )
-                    .with_code("E1006")
-                    .with_label(d.span, "not allowed in a `trait` block"),
-                );
-            }
-            if let DeclKind::Sig {
-                trusted: Some(sp), ..
-            } = d.kind
-            {
-                self.errs.push(
-                    Diagnostic::error("a trait method cannot be `trusted`")
-                        .with_code("E1006")
-                        .with_label(sp, "not allowed in a `trait` block"),
-                );
-            }
-        }
+        check_trait_items(&mut self.errs, &items);
         Ok(TraitDecl {
             context,
             name,
@@ -1271,15 +1333,7 @@ impl Parser {
             self.bump();
             items = self.block(|p| p.decl())?;
         }
-        for d in &items {
-            if !matches!(d.kind, DeclKind::Clause { .. }) || d.private {
-                self.errs.push(
-                    Diagnostic::error("an `impl` may contain only method definitions")
-                        .with_code("E1006")
-                        .with_label(d.span, "not allowed in an `impl` block"),
-                );
-            }
-        }
+        check_impl_items(&mut self.errs, &items, None);
         Ok(ImplDecl {
             binders,
             context,
@@ -1457,11 +1511,7 @@ impl Parser {
     }
 
     fn contract_error(&mut self, sp: Span, msg: &str) {
-        self.errs.push(
-            Diagnostic::error(msg.to_string())
-                .with_code("E1008")
-                .with_label(sp, "see spec-v0.0.4.md §4"),
-        );
+        contract_error(&mut self.errs, sp, msg);
     }
 
     /// `requires p` / `ensures q` after a type signature (spec-v0.0.4.md
@@ -2597,7 +2647,7 @@ impl Parser {
 /// Wraps the domain of the last explicit parameter of the function type
 /// `ty` in `{x : A | p}` (`x` is the parameter's name). Returns `false`
 /// when there is no explicit parameter.
-fn refine_last_param(ty: &mut Expr, pred: Expr) -> bool {
+pub(crate) fn refine_last_param(ty: &mut Expr, pred: Expr) -> bool {
     let ExprKind::Pi {
         mult,
         implicit,
@@ -2650,7 +2700,7 @@ fn refine_last_param(ty: &mut Expr, pred: Expr) -> bool {
 }
 
 /// Wraps the result of the function type `ty` in `{r : R | q r}`.
-fn refine_result(ty: &mut Expr, q: Expr) {
+pub(crate) fn refine_result(ty: &mut Expr, q: Expr) {
     if let ExprKind::Pi { cod, .. } = &mut ty.kind {
         return refine_result(cod, q);
     }
@@ -2674,7 +2724,7 @@ fn refine_result(ty: &mut Expr, q: Expr) {
     };
 }
 
-fn wild(span: Span) -> Expr {
+pub(crate) fn wild(span: Span) -> Expr {
     Expr {
         kind: ExprKind::Wildcard,
         span,
