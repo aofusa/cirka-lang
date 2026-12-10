@@ -237,7 +237,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0144](features/FEAT-0144-hs-typelits.md) | 型レベル Nat / Symbol (GHC.TypeLits 互換) | done | P1 | 0142, 0141 |
 | [FEAT-0145](features/FEAT-0145-hs-exceptions.md) | Control.Exception と例外の経路の Release (aCHC) | done | P1 | 0040, 0140 |
 | [FEAT-0146](features/FEAT-0146-hs-gadt-limits.md) | GADT と存在型の制限の解消 | done | P2 | 0140 |
-| [FEAT-0147](features/FEAT-0147-hs-arith-overflow.md) | `Int` の除算と負の量のシフトを `ArithException` の `Overflow` にする | in-progress | P3 | 0145 |
+| [FEAT-0147](features/FEAT-0147-hs-arith-overflow.md) | `Int` の除算と負の量のシフトを `ArithException` の `Overflow` にする | done | P3 | 0145 |
 | [FEAT-0148](features/FEAT-0148-hs-file-handles.md) | System.IO のハンドル (openFile・hClose・hGetLine・withFile) | in-progress | P2 | 0145 |
 | [FEAT-0149](features/FEAT-0149-hs-exception-limits.md) | 例外の制限の解消 (型引数を持つインスタンス・ErrorCall の位置・assert・パターンシノニム) | todo | P3 | 0145 |
 | [FEAT-0155](features/FEAT-0155-hs-rankn-rest.md) | RankNTypes の残り (文脈を持つ多相型・具体化・多相型のパターン) | done | P2 | 0143 |
