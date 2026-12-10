@@ -3216,11 +3216,17 @@ impl<'r> Elab<'r> {
                 }
             }
             let ex = self.example(cx, ci);
+            // A `partial` function (spec-v0.0.4.md §1.1): its clauses and
+            // matches panic on the missing cases (12-cirkalang.md §9.1).
+            // Not in a type or an erased value (`let 0`): it is never
+            // computed, so the `panic` would not stop the program and would
+            // prove anything (E0507).
             if self.partial.get()
-                && ci.what != "case"
+                && rig != Mult::Zero
+                && self.erased.get().is_none()
+                && !self.in_type.get()
                 && let Some(p) = self.panic_prim()
             {
-                // A `partial` function (spec-v0.0.4.md §1.1).
                 let msg = format!("{}: missing case `{ex}`", self.current.borrow());
                 return Term::App(
                     Rc::new(Term::App(

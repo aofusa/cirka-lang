@@ -592,3 +592,28 @@ fn nat_literals_stay_in_their_column() {
         "{out}"
     );
 }
+
+/// In a `partial` function a match panics on its missing cases, as the
+/// clauses do (12-cirkalang.md §9.1), but not in an erased value: it is
+/// never computed.
+#[test]
+fn partial_matches_panic_on_missing_cases() {
+    let src = |modifier: &str, rhs: &str| {
+        format!(
+            "prim panic : {{a : LType}} -> String -> a\n\
+             {modifier}\n\
+             hd : List Int -> Int\n\
+             hd xs =\n  {rhs}\n\
+             main : IO ()\nmain = pure ()\n"
+        )
+    };
+    let case = "case xs of\n    x :: _ => x";
+    let out = tt::print_program(&ok(&src("partial", case)));
+    assert!(
+        body_of(&out, "hd").contains("panic \"Main.hd: missing case `Nil`\""),
+        "{out}"
+    );
+    fails(&src("", case), "E1230");
+    let erased = "let 0 k : Int = case xs of\n        x :: _ => x\n  in 0";
+    fails(&src("partial", erased), "E1230");
+}
