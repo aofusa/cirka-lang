@@ -1,0 +1,74 @@
+-- The functions of match_tuple.cirka written with clauses (FEAT-0305): the
+-- same names, binders and output. `merge` is a nested `case`, as there.
+module Main
+
+data Vect : (0 n : Nat) -> (a : Type) -> Type where
+  VNil : Vect Z a
+  VCons : a -> Vect n a -> Vect (S n) a
+
+total
+vzip : {0 n : Nat} -> {a : Type} -> {b : Type} -> (xs : Vect n a) -> (ys : Vect n b) -> Vect n (a, b)
+vzip VNil VNil = VNil
+vzip (VCons x xt) (VCons y yt) = VCons (x, y) (vzip xt yt)
+
+total
+vzipWith3 : {0 n : Nat} -> {a : Type} -> {b : Type} -> {c : Type} -> {d : Type} -> (f : a -> b -> c -> d) -> (xs : Vect n a) -> (ys : Vect n b) -> (zs : Vect n c) -> Vect n d
+vzipWith3 f VNil VNil VNil = VNil
+vzipWith3 f (VCons x xt) (VCons y yt) (VCons z zt) = VCons (f x y z) (vzipWith3 f xt yt zt)
+
+total
+vlen : {a : Type} -> (n : Nat) -> (xs : Vect n a) -> Int
+vlen Z VNil = 0
+vlen (S k) (VCons _ xt) = 1 + vlen k xt
+
+total
+merge : (xs : List Int) -> (ys : List Int) -> List Int
+merge xs ys = case xs of
+  Nil => ys
+  x :: xt => case ys of
+    Nil => xs
+    y :: yt => if x <= y then x :: merge xt ys else y :: merge xs yt
+
+total
+maxN : (n : Nat) -> (m : Nat) -> Nat
+maxN Z m = m
+maxN (S a) Z = S a
+maxN (S a) (S b) = S (maxN a b)
+
+total
+maxComm : (n : Nat) -> (m : Nat) -> maxN n m = maxN m n
+maxComm Z Z = Refl
+maxComm Z (S _) = Refl
+maxComm (S _) Z = Refl
+maxComm (S a) (S b) = cong S (maxComm a b)
+
+total
+vsum : {0 n : Nat} -> (xs : Vect n Int) -> Int
+vsum VNil = 0
+vsum (VCons x rest) = x + vsum rest
+
+add3 : (x : Int) -> (y : Int) -> (z : Int) -> Int
+add3 x y z = x + y + z
+
+mul : (p : (Int, Int)) -> Int
+mul p = case p of
+  (a, b) => a * b
+
+vmap : {0 n : Nat} -> {a : Type} -> {b : Type} -> (f : a -> b) -> (xs : Vect n a) -> Vect n b
+vmap f xs = case xs of
+  VNil => VNil
+  VCons x rest => VCons (f x) (vmap f rest)
+
+lsum : (xs : List Int) -> Int
+lsum xs = case xs of
+  Nil => 0
+  x :: r => x + lsum r
+
+main : IO ()
+main = do
+  let v = VCons 1 (VCons 2 (VCons 3 VNil))
+  printInt (vsum (vmap mul (vzip v v)))
+  printInt (vsum (vzipWith3 add3 v v v))
+  printInt (vlen 3 v)
+  printInt (lsum (merge [1, 4, 9] [2, 3, 10]))
+  printInt (natToInt (maxN 2 5))

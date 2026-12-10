@@ -1,0 +1,89 @@
+-- syntax: v2
+-- same-cost-as: match_tuple_clauses.cirka
+-- A match on a tuple of variables is matched like the clauses of a
+-- function of them (FEAT-0305, 12-cirkalang.md §9.1): `total` holds, each
+-- variable is refined in the alternatives, and no pair is built (the MIR
+-- and LLVM IR equal those of match_tuple_clauses.cirka at -O0 and -O2).
+module Main;
+
+data Vect -> (erased n : Nat) -> (a : Type) -> Type {
+  VNil : Vect Z a;
+  VCons : a -> Vect n a -> Vect (S n) a;
+}
+
+total fn vzip[erased n : Nat, implicit a : Type, implicit b : Type](xs : Vect n a, ys : Vect n b) -> Vect n (a, b) {
+  match (xs, ys) {
+    (VNil, VNil) => VNil;
+    (VCons x xt, VCons y yt) => VCons (x, y) (vzip xt yt);
+  }
+}
+
+-- Three variables.
+total fn vzipWith3[erased n : Nat, implicit a : Type, implicit b : Type, implicit c : Type, implicit d : Type](f : a -> b -> c -> d, xs : Vect n a, ys : Vect n b, zs : Vect n c) -> Vect n d {
+  match (xs, ys, zs) {
+    (VNil, VNil, VNil) => VNil;
+    (VCons x xt, VCons y yt, VCons z zt) => VCons (f x y z) (vzipWith3 f xt yt zt);
+  }
+}
+
+-- The type of `xs` depends on `n`: `(Z, VCons _ _)` is impossible.
+total fn vlen[implicit a : Type](n : Nat, xs : Vect n a) -> Int {
+  match (n, xs) {
+    (Z, VNil) => 0;
+    (S k, VCons _ xt) => 1 + vlen k xt;
+  }
+}
+
+-- A match nested in another one, on a field and a parameter.
+total fn merge(xs : List Int, ys : List Int) -> List Int {
+  match xs {
+    Nil => ys;
+    x :: xt => match (xt, ys) {
+      (_, Nil) => xs;
+      (_, y :: yt) => if (x <= y) { x :: merge xt ys } else { y :: merge xs yt };
+    };
+  }
+}
+
+total fn maxN(n : Nat, m : Nat) -> Nat {
+  match (n, m) {
+    (Z, m) => m;
+    (S a, Z) => S a;
+    (S a, S b) => S (maxN a b);
+  }
+}
+
+-- A proof by a match on both parameters.
+total fn maxComm(n : Nat, m : Nat) -> maxN n m === maxN m n {
+  match (n, m) {
+    (Z, Z) => Refl;
+    (Z, S _) => Refl;
+    (S _, Z) => Refl;
+    (S a, S b) => cong S (maxComm a b);
+  }
+}
+
+total fn vsum[erased n : Nat](xs : Vect n Int) -> Int {
+  match xs { VNil => 0; VCons x rest => x + vsum rest; }
+}
+
+fn add3(x : Int, y : Int, z : Int) -> Int { x + y + z }
+
+fn mul(p : (Int, Int)) -> Int { match p { (a, b) => a * b } }
+
+fn vmap[erased n : Nat, implicit a : Type, implicit b : Type](f : a -> b, xs : Vect n a) -> Vect n b {
+  match xs { VNil => VNil; VCons x rest => VCons (f x) (vmap f rest); }
+}
+
+fn lsum(xs : List Int) -> Int { match xs { Nil => 0; x :: r => x + lsum r; } }
+
+fn main() -> IO () {
+  do {
+    let v = VCons 1 (VCons 2 (VCons 3 VNil));
+    printInt (vsum (vmap mul (vzip v v)));
+    printInt (vsum (vzipWith3 add3 v v v));
+    printInt (vlen 3 v);
+    printInt (lsum (merge [1, 4, 9] [2, 3, 10]));
+    printInt (natToInt (maxN 2 5));
+  }
+}

@@ -2046,9 +2046,15 @@ impl<'r> Elab<'r> {
             | ExprKind::Rewrite(..)
             | ExprKind::With(..) => {
                 // An inferred match has a non-dependent type: it does not
-                // depend on the matched variable, which the branches refine.
+                // depend on the matched variables, which the branches refine.
                 let mut mask = cx.bound.clone();
-                if let ExprKind::Case(s, _) | ExprKind::If(s, _, _) = &e.kind
+                if let ExprKind::Case(s, alts) = &e.kind
+                    && let Some(ls) = tuple_scrutinee(cx, s, alts)
+                {
+                    for l in ls {
+                        mask[l as usize] = false;
+                    }
+                } else if let ExprKind::Case(s, _) | ExprKind::If(s, _, _) = &e.kind
                     && let ExprKind::Local(x) = &s.kind
                     && let Some(l) = cx.lookup(x)
                 {
@@ -2975,6 +2981,42 @@ impl<'r> Elab<'r> {
             self.warn_unused(&ci);
             return t;
         }
+        // Matching on a tuple of variables matches each of them, as the
+        // clauses of a function of the variables do (12-cirkalang.md §9.1):
+        // no pair is built, and each variable is refined in the branches
+        // (termination checking sees them taken apart).
+        if let Some(ls) = tuple_scrutinee(cx, s, alts) {
+            for &l in &ls {
+                self.prune_refined(cx, ty, l);
+            }
+            ci.top = ls.clone();
+            let rows = alts
+                .iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    let pats: Vec<rast::Pat> = match &a.pat.kind {
+                        PatKind::Tuple(ps) => ps.iter().map(|p| self.desugar_pat(p)).collect(),
+                        _ => vec![
+                            rast::Pat {
+                                kind: PatKind::Wild,
+                                span: a.pat.span,
+                            };
+                            ls.len()
+                        ],
+                    };
+                    Row {
+                        pats: ls.iter().copied().zip(pats).collect(),
+                        binds: Vec::new(),
+                        rhs: Rc::new(a.rhs.clone()),
+                        clause: i,
+                    }
+                })
+                .collect();
+            let goal = self.quote(cx, ty);
+            let t = self.compile(cx, rows, &goal, rig, &mut ci);
+            self.warn_unused(&ci);
+            return t;
+        }
         let saved = self.enter_scope(cx);
         let inner = if rig == Mult::Zero {
             Mult::Zero
@@ -3170,26 +3212,46 @@ impl<'r> Elab<'r> {
     }
 
     fn example(&self, cx: &Cxt, ci: &ClauseInfo) -> String {
-        fn show(cx: &Cxt, l: u32) -> String {
+        /// The shape learnt for `l`, in parentheses unless `bare`. With
+        /// `infix` (the components of a tuple), an operator constructor
+        /// is written between its fields (`_ :: _`).
+        fn show(cx: &Cxt, l: u32, bare: bool, infix: bool) -> String {
             match cx.shapes.get(&l) {
                 Some(Shape::Con(c, fs)) if fs.is_empty() => c.clone(),
                 Some(Shape::Con(c, fs)) => {
-                    let a: Vec<String> = fs.iter().map(|f| show(cx, *f)).collect();
-                    format!("({c} {})", a.join(" "))
+                    let op = !c.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_');
+                    let s = match fs.as_slice() {
+                        [a, b] if infix && op => format!(
+                            "{} {c} {}",
+                            show(cx, *a, false, infix),
+                            show(cx, *b, false, infix)
+                        ),
+                        _ => {
+                            let a: Vec<String> =
+                                fs.iter().map(|f| show(cx, *f, false, infix)).collect();
+                            format!("{c} {}", a.join(" "))
+                        }
+                    };
+                    if bare { s } else { format!("({s})") }
                 }
                 Some(Shape::Lit(s)) => s.clone(),
                 None => "_".into(),
             }
         }
-        let a: Vec<String> = ci.top.iter().map(|l| show(cx, *l)).collect();
-        if ci.what == "case" {
-            a.join(" ")
-        } else {
+        if ci.what != "case" {
+            let a: Vec<String> = ci.top.iter().map(|l| show(cx, *l, false, false)).collect();
             format!(
                 "{} {}",
                 ci.what.rsplit('.').next().unwrap_or(&ci.what),
                 a.join(" ")
             )
+        } else if ci.top.len() > 1 {
+            // A match on a tuple of variables: the missing tuple.
+            let a: Vec<String> = ci.top.iter().map(|l| show(cx, *l, true, true)).collect();
+            format!("({})", a.join(", "))
+        } else {
+            let a: Vec<String> = ci.top.iter().map(|l| show(cx, *l, false, false)).collect();
+            a.join(" ")
         }
     }
 
@@ -5804,6 +5866,36 @@ fn conv_mult(m: rast::Mult) -> Mult {
         rast::Mult::One => Mult::One,
         rast::Mult::Many => Mult::Many,
     }
+}
+
+/// The levels of the variables of a match on a tuple of variables that is
+/// compiled like the clauses of a function of them (12-cirkalang.md §9.1):
+/// `(x1, …, xk)` of distinct variables bound by parameters, lambdas or
+/// patterns (not by `let`, and not already refined by an enclosing match),
+/// when every alternative is a tuple of k patterns or `_`. Other matches on
+/// tuples build the pair and match it.
+fn tuple_scrutinee(cx: &Cxt, s: &rast::Expr, alts: &[rast::Alt]) -> Option<Vec<u32>> {
+    let ExprKind::Tuple(es) = &s.kind else {
+        return None;
+    };
+    let mut ls: Vec<u32> = Vec::with_capacity(es.len());
+    for e in es {
+        let ExprKind::Local(x) = &e.kind else {
+            return None;
+        };
+        let l = cx.lookup(x)?;
+        if !cx.bound[l as usize] || ls.contains(&l) {
+            return None;
+        }
+        ls.push(l);
+    }
+    alts.iter()
+        .all(|a| match &a.pat.kind {
+            PatKind::Tuple(ps) => ps.len() == ls.len(),
+            PatKind::Wild => true,
+            _ => false,
+        })
+        .then_some(ls)
 }
 
 /// Rewrites integer literal patterns into `S (S … Z)`.

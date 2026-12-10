@@ -146,6 +146,46 @@ fn permuted_arguments_terminate() {
     assert!(e.is_empty(), "{e:?}");
 }
 
+/// A match on a tuple of variables is compiled like clauses (FEAT-0305,
+/// 12-cirkalang.md §9.1): the size-change principle sees the variables
+/// taken apart, also when the recursive call permutes them.
+#[test]
+fn tuple_matches_terminate() {
+    let e = totality(
+        "module Main\n\
+         total\n\
+         zip2 : List Int -> List Int -> List Int\n\
+         zip2 xs ys = case (xs, ys) of\n  \
+         (x :: xt, y :: yt) => (x + y) :: zip2 xt yt\n  \
+         _ => Nil\n\
+         total\n\
+         down3 : Nat -> Nat -> Nat -> Nat\n\
+         down3 a b c = case (a, b, c) of\n  \
+         (S x, S y, S z) => down3 x y z\n  \
+         _ => Z\n\
+         total\n\
+         swapDown : Nat -> Nat -> Nat\n\
+         swapDown a b = case (a, b) of\n  \
+         (S x, y) => swapDown y x\n  \
+         (Z, _) => Z\n",
+    );
+    assert!(e.is_empty(), "{e:?}");
+}
+
+/// A tuple match whose recursive call takes nothing apart still loops.
+#[test]
+fn tuple_matches_that_loop_are_rejected() {
+    let e = totality(
+        "module Main\n\
+         total\n\
+         spin : List Int -> List Int -> Int\n\
+         spin xs ys = case (xs, ys) of\n  \
+         (Nil, _) => 0\n  \
+         _ => spin xs ys\n",
+    );
+    assert_eq!(e, vec!["E0502: cannot show that `spin` terminates"]);
+}
+
 #[test]
 fn mutual_recursion_terminates() {
     let e = totality(

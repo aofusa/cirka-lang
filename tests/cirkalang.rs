@@ -479,6 +479,44 @@ fn cirkalang_proofs_are_erased() {
     );
 }
 
+/// A match on a tuple of variables is matched like clauses (FEAT-0305,
+/// 12-cirkalang.md §9.1), so no pair is built, even at -O0 where the
+/// optimizer would not remove it: run/v010/match_tuple.cirka (v2,
+/// `match (xs, ys)`) compiles to the same MIR and LLVM IR as
+/// match_tuple_clauses.cirka (the same functions with clauses) at -O0 and
+/// -O2.
+#[test]
+fn cirkalang_tuple_matches_are_clauses() {
+    let root = repo_root().join("tests/cirkalang/run/v010");
+    let compile = |name: &str, flags: &[&str], level: u8| {
+        let (core, _) = compile_cirka_with(
+            &root.join(format!("{name}.cirka")),
+            cirka_driver::pipeline::SourceTests::Strip,
+            flags,
+        )
+        .unwrap_or_else(|e| panic!("{name}:\n{e}"));
+        let mut opts = cirka_driver::pipeline::Options::new("same");
+        opts.opt_level = level;
+        opts.build_dir =
+            cirka_testkit::work_dir("cirkalang-tuple-match", &format!("{name}-O{level}"));
+        let out = cirka_driver::pipeline::compile_core(core, "same", &opts, false)
+            .unwrap_or_else(|_| panic!("{name} does not compile at -O{level}"));
+        (cirka_mir::print::print_module(&out.mir), out.llvm)
+    };
+    for level in [0, 2] {
+        let (mir, llvm) = compile("match_tuple", &["--syntax=v2"], level);
+        let (clauses_mir, clauses_llvm) = compile("match_tuple_clauses", &[], level);
+        assert!(
+            mir == clauses_mir,
+            "-O{level}: the match on a tuple left code behind:\n{mir}\n----\n{clauses_mir}"
+        );
+        assert!(
+            llvm == clauses_llvm,
+            "-O{level}: the LLVM IR differs from that of the clauses"
+        );
+    }
+}
+
 /// Capabilities cost nothing (FEAT-0260, spec-v0.0.7.md §1.6): a program
 /// that passes an erased capability compiles to the same MIR at -O2 as the
 /// same program without it.

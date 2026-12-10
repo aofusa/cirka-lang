@@ -617,3 +617,145 @@ fn partial_matches_panic_on_missing_cases() {
     let erased = "let 0 k : Int = case xs of\n        x :: _ => x\n  in 0";
     fails(&src("partial", erased), "E1230");
 }
+
+const VZIP: &str = r#"
+data Vect : (0 n : Nat) -> (a : Type) -> Type where
+  VNil : Vect Z a
+  VCons : a -> Vect n a -> Vect (S n) a
+
+zip : (xs : Vect n a) -> (ys : Vect n b) -> Vect n (a, b)
+zip xs ys = case (xs, ys) of
+  (VNil, VNil) => VNil
+  (VCons x xt, VCons y yt) => VCons (x, y) (zip xt yt)
+
+zipC : (xs : Vect n a) -> (ys : Vect n b) -> Vect n (a, b)
+zipC VNil VNil = VNil
+zipC (VCons x xt) (VCons y yt) = VCons (x, y) (zipC xt yt)
+
+main : IO ()
+main = pure ()
+"#;
+
+/// A match on a tuple of variables is compiled like the clauses of a
+/// function of them (12-cirkalang.md §9.1, FEAT-0305): no pair is built.
+#[test]
+fn tuple_match_on_variables_is_clauses() {
+    let out = tt::print_program(&ok(VZIP));
+    let zip = body_of(&out, "zip");
+    assert!(!zip.contains("scrut$"), "{zip}");
+    assert_eq!(zip, body_of(&out, "zipC").replace("zipC", "zip"));
+}
+
+/// Each variable of a tuple match is refined in the alternatives: the type
+/// of `xs` follows `n`, and an impossible combination needs no
+/// alternative (one written for it is unreachable).
+#[test]
+fn tuple_match_refines_each_variable() {
+    let src = |extra: &str| {
+        format!(
+            "data Vect : (0 n : Nat) -> (a : Type) -> Type where\n  \
+             VNil : Vect Z a\n  \
+             VCons : a -> Vect n a -> Vect (S n) a\n\
+             vlen : (n : Nat) -> Vect n a -> Int\n\
+             vlen n xs = case (n, xs) of\n  \
+             (Z, VNil) => 0\n  \
+             (S k, VCons _ xt) => 1 + vlen k xt\n{extra}\
+             main : IO ()\nmain = pure ()\n"
+        )
+    };
+    ok(&src(""));
+    let (e, _) = elab(&src("  (Z, VCons _ _) => 0\n"));
+    assert!(e.program.is_some(), "{:?}", codes(&e));
+    assert_eq!(codes(&e), vec!["W1231: unreachable alternative"]);
+}
+
+/// Other matches on tuples build the pair and match it as before: a
+/// component that is not a variable, a variable written twice, a `let`
+/// variable, an alternative that names the whole tuple, and a tuple
+/// pattern of another length.
+#[test]
+fn tuple_match_fallbacks_build_the_pair() {
+    let out = tt::print_program(&ok(r#"
+first : (a, b) -> a
+first (x, _) = x
+
+plusOne : (x : Int) -> (ys : List Int) -> Int
+plusOne x ys = case (x + 1, ys) of
+  (n, _ :: _) => n
+  (_, Nil) => 1
+
+same : (x : Nat) -> Int
+same x = case (x, x) of
+  (Z, Z) => 0
+  _ => 1
+
+local : (x : Nat) -> (y : Nat) -> Int
+local x y =
+  let z = y
+  in case (x, z) of
+       (Z, Z) => 0
+       _ => 1
+
+whole : (x : Nat) -> (y : Nat) -> Nat
+whole x y = case (x, y) of
+  (Z, _) => y
+  p => first p
+
+rest : (x : Int) -> (y : Int) -> (z : Int) -> Int
+rest x y z = case (x, y, z) of
+  (a, r) => a + first r
+
+main : IO ()
+main = pure ()
+"#));
+    for f in ["plusOne", "same", "local", "whole", "rest"] {
+        assert!(body_of(&out, f).contains("scrut$"), "{f}: {out}");
+    }
+}
+
+/// The variables of a tuple match are consumed as by clauses: a linear
+/// variable bound by an alternative is used once.
+#[test]
+fn tuple_match_keeps_linearity() {
+    let src = |rhs: &str| {
+        format!(
+            "both : (1 x : Unique Int) -> (1 y : Unique Int) -> Int\n\
+             both x y = case (x, y) of\n  (a, b) => {rhs}\n\
+             main : IO ()\nmain = pure ()\n"
+        )
+    };
+    ok(&src("freeze a + freeze b"));
+    fails(&src("freeze a + freeze a"), "E0303");
+}
+
+/// An inferred match on a tuple of variables has a type that does not
+/// depend on them (BUG-0022): its branches refine them.
+#[test]
+fn inferred_tuple_matches() {
+    ok("both : Nat -> Nat -> Int\n\
+        both n m =\n  \
+        let k = case (n, m) of\n        \
+        (Z, Z) => 0\n        \
+        _ => 1\n  \
+        in k + 1\n\
+        main : IO ()\nmain = pure ()\n");
+}
+
+/// The missing case of a tuple match is a tuple (operators between their
+/// fields), not the pair it used to build.
+#[test]
+fn tuple_match_missing_case_is_a_tuple() {
+    let (e, _) = elab(
+        "mix : Bool -> List Int -> Int\n\
+         mix b xs = case (b, xs) of\n  \
+         (True, _) => 0\n  \
+         (False, Nil) => 1\n\
+         main : IO ()\nmain = pure ()\n",
+    );
+    let d = e
+        .diags
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E1230"))
+        .unwrap_or_else(|| panic!("no E1230: {:?}", codes(&e)));
+    assert_eq!(d.notes, vec!["missing case: `(False, _ :: _)`"]);
+}

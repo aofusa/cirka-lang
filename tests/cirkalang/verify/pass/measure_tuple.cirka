@@ -1,0 +1,19 @@
+-- syntax: v2
+-- A measure sees the conditions of a match on a tuple of parameters on the
+-- parameters themselves (FEAT-0305): after `(_, 0)`, the other alternative
+-- knows `b /= 0`, so `b` is positive where `gcdPos` calls itself.
+module Main;
+
+total fn gcdPos(a : Int, b : Int) -> Int decreasing (b) {
+  match (a, b) {
+    (_, 0) => a;
+    _ => if (b < 0) { a } else { gcdPos b (a % b) };
+  }
+}
+
+fn main() -> IO () {
+  do {
+    printInt (gcdPos 84 36);
+    printInt (gcdPos 7 0);
+  }
+}
