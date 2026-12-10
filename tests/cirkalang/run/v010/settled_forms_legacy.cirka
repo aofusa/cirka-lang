@@ -36,9 +36,15 @@ sumAndSize : (xs : List Int) -> Int
 sumAndSize xs = case sumAll (A.fromListU xs) of
   (b, s) => s * 10 + A.size (freeze b)
 
+-- `r` names the result; the contract holds by evaluation.
+answer : Int
+  ensures \r => r == 42
+answer = 6 * 7
+
 main : IO ()
 main = do
   putStrLn (describe (Rect 1 1))
   putStrLn (describe (Circle 2))
   launch 3
   printInt (sumAndSize [10, 20, 30])
+  printInt answer

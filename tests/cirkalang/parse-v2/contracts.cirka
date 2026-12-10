@@ -7,4 +7,4 @@ data Range -> Type {
 
 fn clamp(lo : Int, hi : Int, Int) -> Int
   requires (lo <= hi)
-  ensures (\r => r >= lo);
+  ensures (r => r >= lo);

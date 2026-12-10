@@ -1,30 +1,36 @@
 error[E1002]: expected the name of a region, found `{`
- --> settled_forms.cirka:4:46
+ --> settled_forms.cirka:5:46
   |
-4 | fn f(lin x : A) -> (A, B) { borrow x as a in { g a } }
+5 | fn f(lin x : A) -> (A, B) { borrow x as a in { g a } }
   |                                              ^ expected the name of a region
   = help: `in` names the region of the borrow: `borrow x as a in r { … }`; without a name: `borrow x as a { … }`
 error[E1002]: expected `{`, found `a`
- --> settled_forms.cirka:6:48
+ --> settled_forms.cirka:7:48
   |
-6 | fn g(lin x : A) -> (A, B) { borrow x as a in h a }
+7 | fn g(lin x : A) -> (A, B) { borrow x as a in h a }
   |                                                ^ expected `{`
   = help: the body of a borrow is a block: `borrow x as a { … }` or `borrow x as a in r { … }`
 error[E1002]: expected `as`, found `(`
- --> settled_forms.cirka:8:38
+ --> settled_forms.cirka:9:38
   |
-8 | fn h(lin x : A) -> (A, B) { borrow x (\r, a => g a) }
+9 | fn h(lin x : A) -> (A, B) { borrow x (\r, a => g a) }
   |                                      ^ expected `as`
   = help: write `borrow x as a { … }`; `borrow x as a in r { … }` also names the region
 error[E1002]: expected `{` or `;`, found `=`
-  --> settled_forms.cirka:10:20
+  --> settled_forms.cirka:11:20
    |
-10 | fn main() -> IO () = do { pure () }
+11 | fn main() -> IO () = do { pure () }
    |                    ^ expected `{` or `;`
    = help: the body follows the header without `=`: `fn f(x : A) -> R do { … }`
 error[E1007]: an extern function has no body
-  --> settled_forms.cirka:12:42
+  --> settled_forms.cirka:13:42
    |
-12 | extern "C" { fn puts(Ptr CChar) -> IO () do { pure () } }
+13 | extern "C" { fn puts(Ptr CChar) -> IO () do { pure () } }
    |            - in this extern block
    |                                          ^^ it is defined in another language
+error[E1002]: expected `(`, found `r`
+  --> settled_forms.cirka:15:34
+   |
+15 | fn clamp(x : Int) -> Int ensures r => r > 0 { x }
+   |                                  ^ expected `(`
+   = help: write `ensures (r => p)`: `r` names the result

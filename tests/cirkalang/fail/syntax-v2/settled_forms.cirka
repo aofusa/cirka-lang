@@ -1,6 +1,7 @@
 -- Misuses of the forms settled in Phase 1-2 (FEAT-0305): `in` names the
 -- region of a borrow, whose body is a block; a body follows the header
--- without `=`, and an extern function has none.
+-- without `=`, and an extern function has none; the argument of
+-- `ensures` is in parentheses.
 fn f(lin x : A) -> (A, B) { borrow x as a in { g a } }
 
 fn g(lin x : A) -> (A, B) { borrow x as a in h a }
@@ -10,3 +11,5 @@ fn h(lin x : A) -> (A, B) { borrow x (\r, a => g a) }
 fn main() -> IO () = do { pure () }
 
 extern "C" { fn puts(Ptr CChar) -> IO () do { pure () } }
+
+fn clamp(x : Int) -> Int ensures r => r > 0 { x }

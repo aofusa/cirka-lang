@@ -532,6 +532,39 @@ fn parses_the_forms_settled_in_phase_1_2() {
         "fn k(lin x : A) -> (A, B) { B.borrow x (\\r, a => g a r) }",
         "k : (1 x : A) -> (A, B)\nk x = B.borrow x (\\r, a => g a r)\n",
     );
+    // `ensures (r => p)`: `r` names the result. A lambda or another
+    // function of the result is still written as such.
+    same(
+        "fn f(x : Int) -> Int ensures (r => r >= x) ensures (\\r => r <= 9) { x }",
+        "f : (x : Int) -> Int\n  ensures \\r => r >= x\n  ensures \\r => r <= 9\nf x = x\n",
+    );
+    same(
+        "fn f(xs : List Int) -> List Int ensures (isSorted) { xs }",
+        "f : (xs : List Int) -> List Int\n  ensures isSorted\nf xs = xs\n",
+    );
+    for (short, long) in [
+        (
+            "fn f(x : Int) -> Int ensures (_ => true) { x }",
+            "fn f(x : Int) -> Int ensures (\\_ => true) { x }",
+        ),
+        // The binder may hide a parameter, as `\x` does.
+        (
+            "fn f(x : Int) -> Int ensures (x => x > 0) { x }",
+            "fn f(x : Int) -> Int ensures (\\x => x > 0) { x }",
+        ),
+        // The body of the binder reaches the `)`.
+        (
+            "fn f(x : Int) -> Int requires (x > 0) ensures (r => r > 0 && r <= x) ensures (r => r === r) { x }",
+            "fn f(x : Int) -> Int requires (x > 0) ensures (\\r => (r > 0 && r <= x)) ensures (\\r => (r === r)) { x }",
+        ),
+        // Also without a body, and in a trait.
+        (
+            "trait C(a : Type) { fn m(x : a) -> Int ensures (r => r >= 0) }",
+            "trait C(a : Type) { fn m(x : a) -> Int ensures (\\r => r >= 0); }",
+        ),
+    ] {
+        same_v2(short, long);
+    }
 }
 
 #[test]
@@ -627,6 +660,40 @@ fn misuses_of_the_settled_forms() {
         "fn f(lin x : A) -> B { borrow x (\\r, a => g a) }",
         "E1002",
         "`borrow x as a in r { … }` also names the region",
+    );
+    // The argument of `ensures` is in parentheses; a binder without `\`
+    // is only there.
+    for src in [
+        "fn f(x : Int) -> Int ensures r => r > 0 { x }",
+        "fn f(x : Int) -> Int ensures \\r => r > 0 { x }",
+    ] {
+        has_error(
+            src,
+            "E1002",
+            "write `ensures (r => p)`: `r` names the result",
+        );
+    }
+    has_error(
+        "fn f(x : Int) -> Int requires x > 0 { x }",
+        "E1002",
+        "write `requires (…)`",
+    );
+    has_error(
+        "fn f(x : Int) -> Int ensures (r => ) { x }",
+        "E1002",
+        "expected",
+    );
+    has_error(
+        "fn f(x : Int) -> Int ensures (r => r > 0 { x }",
+        "E1002",
+        "expected `)`",
+    );
+    // Elsewhere `x => e` is a constraint: no lambda is made.
+    let m = v2_ast("fn f(x : Int) -> Int { let g = (y => y); g }");
+    assert!(
+        !print::print_module(&m).contains("(\\ (y)"),
+        "{}",
+        print::print_module(&m)
     );
 }
 

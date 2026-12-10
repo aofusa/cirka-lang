@@ -4,7 +4,7 @@
 -- 12-cirkalang.md §9.1) run as the same program in the legacy syntax
 -- (settled_forms_legacy.cirka): the last item of a block of declarations
 -- without its `;`, a body that is one `do` without the block around it,
--- and a borrow that names its region.
+-- a borrow that names its region and `ensures (r => …)`.
 module Main;
 
 import Data.Array as A;
@@ -54,9 +54,13 @@ fn sumAndSize(xs : List Int) -> Int {
   }
 }
 
+-- `r` names the result; the contract holds by evaluation.
+fn answer() -> Int ensures (r => r == 42) { 6 * 7 }
+
 fn main() -> IO () do {
   putStrLn (describe (Rect 1 1));
   putStrLn (describe (Circle 2));
   launch 3;
-  printInt (sumAndSize [10, 20, 30])
+  printInt (sumAndSize [10, 20, 30]);
+  printInt answer
 }

@@ -7,9 +7,10 @@
 //! syntax of a module:
 //!
 //! - `fn f[implicit a : Type, C a](x : A, lin y : B) -> R requires (p)
-//!   ensures (q) { e }` is the signature `f : {a : Type} -> C a => (x : A)
-//!   -> (1 y : B) -> R` with the contracts of spec-v0.0.4.md §4, and the
-//!   clause `f x y = e`. A method of an `impl` has no types:
+//!   ensures (r => q) { e }` is the signature `f : {a : Type} -> C a =>
+//!   (x : A) -> (1 y : B) -> R` with the contracts of spec-v0.0.4.md §4
+//!   (`ensures (r => q)` is `ensures \r => q`: `r` names the result), and
+//!   the clause `f x y = e`. A method of an `impl` has no types:
 //!   `fn f(x, y) { e }`.
 //! - `{ let x = a; b }` is `let x = a in b`, `match e { P => a; … }` is
 //!   `case`, `if (c) { a } else { b }` is `if`, `do { s; … }` is `do`. A
@@ -1389,6 +1390,37 @@ impl Parser {
         Ok(e)
     }
 
+    /// `(r => p)` after `ensures`: `r` names the result, as in `(\r => p)`
+    /// (the binder needs no `\` here only). Any other function of the
+    /// result is written as such: `(\r => p)`, `(isSorted)`.
+    fn ensures_arg(&mut self) -> R<Expr> {
+        if !self.at(&Tok::LParen) {
+            let d = self
+                .expected("`(`")
+                .with_help("write `ensures (r => p)`: `r` names the result");
+            self.errs.push(d);
+            return Err(());
+        }
+        let binder = match self.peek_at(1) {
+            Tok::LIdent(q, _) => q.is_empty(),
+            t => *t == Tok::Underscore,
+        };
+        if !binder || *self.peek_at(2) != Tok::FatArrow {
+            return self.paren_arg("ensures");
+        }
+        self.bump(); // (
+        let b = self.lam_binder()?;
+        let start = b.span;
+        self.bump(); // =>
+        let body = self.expr()?;
+        let span = self.from(start);
+        self.expect(&Tok::RParen, "`)`")?;
+        Ok(Expr {
+            kind: ExprKind::Lam(vec![b], Box::new(body)),
+            span,
+        })
+    }
+
     /// `[item, …]`: implicit parameters and constraints.
     fn bracket_items(&mut self) -> R<Vec<BItem>> {
         self.expect(&Tok::LBracket, "`[`")?;
@@ -1594,7 +1626,7 @@ impl Parser {
                 }
                 Tok::Kw(Kw::Ensures) => {
                     self.bump();
-                    let e = self.paren_arg("ensures")?;
+                    let e = self.ensures_arg()?;
                     h.ensures.push((sp, e));
                 }
                 Tok::Kw(Kw::Decreasing) => {

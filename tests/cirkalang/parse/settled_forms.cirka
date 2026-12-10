@@ -38,3 +38,8 @@ kIO : (1 x : A) -> IO1 (A, B)
 kIO x = borrowIO x (\r, a => do
   y <- g a r
   pure y)
+
+clamp : (lo : Int) -> (x : Int) -> Int
+  ensures \r => r >= lo
+  ensures atLeast lo
+clamp lo x = if x < lo then lo else x

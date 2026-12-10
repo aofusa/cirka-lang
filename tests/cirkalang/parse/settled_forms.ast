@@ -14,3 +14,5 @@
 (def k (x) (borrow x (\ (r a) (g a r))))
 (sig (kIO) (-> (1 x : A) (IO1 (tuple A B))))
 (def kIO (x) (borrowIO x (\ (r a) (do (y <- (g a r)) (pure y)))))
+(sig (clamp) (-> (lo : Int) (-> (x : Int) (subset result$ (subset result$ Int ((\ (r) (ops r >= lo)) result$)) (atLeast lo result$)))))
+(def clamp (lo x) (if (ops x < lo) lo x))
