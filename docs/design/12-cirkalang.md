@@ -66,7 +66,8 @@ main = do
 ```
 
 - レイアウト規則は Haskell と同様 (`where` / `let` / `do` / `case`)。
-- 暗黙引数 `{a : Type}` は自動で束縛し、多重度 0 (消去) とする。
+- 暗黙引数 `{a : Type}` は自動で束縛し、多重度 0 (消去) とする (v0.0.x の構文。v0.1.0 の構文では型変数を宣言する: §9.1 の
+  設計判断 21)。
 - 詳細な文法は各版の仕様書で EBNF として確定する。
 
 ## 4. 型システム
@@ -351,6 +352,9 @@ v0.1.0 は表層構文を刷新する。目的は、人と AI (コードの生�
 - **意味ごとに分けた予約語と記号**: 関数は `fn`、場合分けは `match e { P => e; … }`、多重度は `erased` (0)・`lin` (1)・`many` (ω)、
   暗黙引数と型の仮引数は角括弧 (`[implicit a : Type]`、`erased` も書ける)、洗練型は `refined(x : A | p)`、命題的等価は `x === y`
   (`=` は定義と束縛だけ)。ほかの予約語: `effect`・`extern`・`struct`・`union`・`enum`・`borrow`・`borrowIO`。
+- **型変数はすべて宣言する** (FEAT-0305): v2 のモジュールでは、型の中の束縛されていない小文字の名前は暗黙引数にならず、E1101
+  (定義されていない名前) になる。`Nat` を `nat` と書き誤ると黙って暗黙引数になり、使う所の型エラーになっていた。legacy の
+  モジュール (ライブラリを含む) は spec-v0.0.1.md §4.5 のとおり自動で束縛する (設計判断 21)。
 - **ASCII だけ**: タブは字句エラー (E1001)。`ω` は書けない (E1001。`many` を案内する)。
 - **単一のブロックの関数**: `fn name[implicit a : Type](x : A, lin y : B) -> R requires (p) ensures (q) { … }`。legacy の等式の並び
   (`f p = e` を複数行) は `match` で書く。
@@ -359,8 +363,9 @@ v0.1.0 は表層構文を刷新する。目的は、人と AI (コードの生�
   `tests { … }` / `test "name" { … }`。
 - **構文のモード**: 移行の間は、フロントエンドのフラグ `--syntax=legacy|v2` と `cirka.toml` の `[package] syntax` で選ぶ (既定は
   legacy = v0.0.7 の構文)。フラグはビルドするパッケージ (または単一のファイルのプログラム) の構文で、その `syntax` より優先する。
-  依存するパッケージはそれぞれの `syntax` で読む。v2 のパーサはレイアウトを通さずに既存の AST (`ast::Module`) を作り、名前解決
-  以降の段は構文のモードを知らない。
+  依存するパッケージはそれぞれの `syntax` で読む。v2 のパーサはレイアウトを通さずに既存の AST (`ast::Module`) を作り、推敲
+  以降の段は構文のモードを知らない。名前解決が構文のモードから受け取るのはモジュールごとの 1 つのことだけ: 型の中の束縛されて
+  いない小文字の名前を暗黙に束縛するか (legacy)、報告するか (v2) (設計判断 21)。
 - 文法の詳細: Phase 1-1 で解析する範囲を下に書き (FEAT-0304)、v0.1.0 の確定版を `spec-v0.1.0.md` にまとめる。
 
 #### v2 の文法 (Phase 1-1 の範囲、FEAT-0304)
@@ -395,7 +400,7 @@ declBody    = fnDecl
             | "data" UName [ "(" [ dparams ] ")" ] [ "->" expr ] [ "deriving" "(" [ QUName { "," QUName } ] ")" ]
               "{" { con } "}"
             | "trait" UName [ "[" bitems "]" ] [ "(" [ dparams ] ")" ] "{" { decl } "}"
-            | "impl" [ "[" bitems "]" ] opExpr "{" { decl } "}"
+            | "impl" [ "[" bitems "]" ] opExpr "{" { decl } "}"   (* 変数は implicit・erased・many。設計判断 5 *)
             | "effect" UName [ "(" [ dparams ] ")" ] "{" { decl } "}"
             | "extern" String { "link" String } "{" { externItem } "}"
             | "test" String [ "(" [ params ] ")" ] block
@@ -411,7 +416,7 @@ bitem       = ( "implicit" | mult ) binder ":" expr            (* 暗黙の仮�
             | opExpr ;                                         (* 制約 (インスタンス引数) *)
 params      = param { "," param } ;
 param       = [ mult ] binder ":" expr                        (* 名前と型 *)
-            | [ mult ] binder                                 (* 名前だけ *)
+            | [ mult ] binder                                 (* 名前だけ (本体のない fn では型) *)
             | [ mult ] expr                                   (* 型だけ。refined(x : A | p) は x を名付ける *)
             | "..." ;                                         (* extern の関数だけ *)
 mult        = "erased" | "lin" | "many" ;
@@ -468,7 +473,7 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
 | v2 | AST (legacy の書き方) |
 |----|----|
 | `fn f[implicit a : T, C a](x : A, lin y : B) -> R { e }` | `f : {a : T} -> C a => (x : A) -> (1 y : B) -> R` と `f x y = e` |
-| `fn f(A, b) -> R;` (本体なし) | `f : A -> b -> R` (名前だけの仮引数は型変数) |
+| `fn f[implicit b : Type](A, b) -> R;` (本体なし) | `f : {b : Type} -> A -> b -> R` (名前だけの仮引数は型。型変数は角括弧で宣言する。設計判断 3・21) |
 | `requires (p)` / `ensures (q)` / `decreasing (m)` | spec-v0.0.4.md §4 の契約 / 尺度 (`requires` は最後の仮引数を洗練する) |
 | `impl … { fn m(x, y) { e } }` | `m x y = e` (型はトレイトから) |
 | `{ let x = a; let y = b; e }` | `let x = a; y = b in e` (続く `let` は 1 つの `let`) |
@@ -485,6 +490,8 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
 | `data T(a : Type) -> Type { C : T a; }` | `data T (a : Type) : Type where C : T a` |
 | `data P(a : LType, b : LType) -> LType { MkP a b; }`、`data T(a : Type) { A : T a; B a; }` | `data P (a : LType) (b : LType) : LType where MkP : a -> b -> P a b`、`data T (a : Type) where A : T a; B : a -> T a` (`->` の型があるか、型を持つ構築子と混ざると、フィールドの形の構築子は型の形になる) |
 | `trait Ord[Eq a](a : Type) { … }` / `impl[implicit a : K, C a] H { … }` | `trait Eq a => Ord (a : Type) where …` / `impl {a : K} -> C a => H where …` |
+| `impl[implicit a : Type, erased n : Nat, Show a] Show (V a n) { … }` | `impl {a : Type} -> {0 n : Nat} -> Show a => Show (V a n) where …` (多重度のある変数は legacy では書けない。legacy の `impl {a : Type} -> Show a => Show (V a n)` は頭の `n` を多重度 0 で自動で束縛するので同じ。設計判断 5・21) |
+| `C : [implicit m : Nat] -> a -> V a m -> V a (S m);` (構築子) | `C : {m : Nat} -> a -> V a m -> V a (S m)` (legacy では `m` を書かずに自動で束縛できる。設計判断 21) |
 | `effect E(s : Type) { fn op(A) -> R; }` | `effect E (s : Type) where op : A -> R` |
 | `extern "C" link "l" { fn f(A, ...) -> R = "sym"; }` | `extern "C" link "l" where "sym" f : A -> ... -> R` |
 | `test "n" (c : Cap X) { e }` / `tests { … }` | `test "n" (c : Cap X) = e` / `tests where …` |
@@ -499,12 +506,16 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
    ブロックの項目 (`do` の文・`match` の選択肢・ブロックの `let` と値) は `;` で区切り、最後の `;` は書いても書かなくてもよい。
 3. `fn` の仮引数はそれぞれ型を持つ (`(x : A, y : B)`。legacy の `(x, y : A)` は書けない)。本体のある `fn` は仮引数に名前を
    必須にする (使わないものは `_ : A`)。本体のない `fn` (シグネチャだけ・`trait` のメソッド・`effect` の操作・extern の関数) は
-   型だけを書ける。そこでは名前だけの仮引数は型変数 (`fn map(a -> b, List a) -> List b;`)。
+   型だけを書ける。そこでは名前だけの仮引数は型で、型変数は角括弧で宣言する
+   (`fn map[implicit a : Type, implicit b : Type](a -> b, List a) -> List b;`。設計判断 21)。
 4. `-> R` のない `fn` は `impl` のメソッドだけ (`fn show(x) { … }`。型はトレイトから)。ほかの場所では E1005。
 5. 角括弧の項目は、`implicit x : A` (多重度なし)・`erased x : A` などの暗黙の仮引数か、制約 (それ以外の式)。`implicit` なしの
    `x : A` は E1002。型の中でも `[implicit a : Type, Show a] -> B` と書ける (`[` の直後が `implicit` か多重度のとき、または対応する
    `]` の直後が `->` のとき。リストは `->` の左にならないので `[Show a] -> T` も制約。ほかはリスト)。`trait` の角括弧は親トレイトの
-   制約だけ、`impl` の角括弧は `implicit` の変数と制約。
+   制約だけ、`impl` の角括弧は変数と制約。`impl` の変数は `implicit` (多重度は legacy の `impl {a : K} ->` と同じく種で決まる:
+   種なら 0、値の型なら ω で、メソッドが実行時に使える。spec-v0.0.6.md §1.2)・`erased` (0)・`many` (ω) で書き、`lin` は E1006
+   (FEAT-0305)。`erased` は値の型の添字を消去する (`impl[implicit a : Type, erased n : Nat, Show a] Show (Vect a n)`。
+   `implicit n : Nat` だと `n` を実行時に渡すので、`n` を消去する関数からは使えない: E0304)。`many` を種の変数に付けると E1240。
 6. 束縛子は名前 1 つ (`(x : A) -> B`、`(lin x : A) -> B`)。`->` が続かない `(x : A)` は型注釈。
 7. ブロック `{ let …; e }` は純粋な式で、最後の項目が値。動作を並べるのは `do { … }`。このため本体が `do` の関数は
    `{ do { … } }` と二重になる (未決事項)。`let` は変数だけを束縛する (局所関数は `let f = \x => e;`)。
@@ -583,6 +594,28 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
     ``関数名: missing case `例` ``)。v2 には節の並びがないので、`partial` で場合を省くには `match` を使う。型と消去される値
     (`let 0` など) の中の `match` は計算されないので、欠けた場合は従来どおり E1230 (そこに `panic` を置くと何でも証明できる。
     spec-v0.0.4.md §2.4)。legacy の `case` も同じ (緩和)。
+21. 型変数の宣言 (FEAT-0305、ADR-154): v2 のモジュールでは、型の中の束縛されていない小文字の名前を暗黙引数にしない
+    (legacy の spec-v0.0.1.md §4.5 の自動の束縛をしない)。型変数はすべて角括弧 (`fn f[implicit a : Type](x : a) -> a`・
+    `impl[implicit a : Type] …`) か型の前 (`[implicit a : Type] -> …`) で宣言する。
+    - 対象: `fn` (`trait` のメソッド・`tests` の中・extern の関数を含む) の型、構築子の型、`data` の `->` の後の型、`prim` の型、
+      `impl` の角括弧と頭、およびその中の洗練型と契約 (`requires`・`ensures`) の述語。本体 (`let` の注釈・ラムダの束縛子の型・
+      `match` など) は従来どおり (legacy でも束縛しない。定義されていない名前は使うごとに E1101)。
+    - 診断: E1101 (`` `x` is not defined ``、主ラベル「not in scope」)。宣言 1 つにつき名前ごとに 1 回で、同じ宣言の後の使用は
+      副ラベル「also used here」にする (直す箇所と診断の数をそろえる)。案内 (help) は 2 つ: 大文字と小文字だけが違う 2 文字以上の
+      型 (`data`・`prim`・トレイト) が修飾なしでただ 1 つ見えていれば ``did you mean `Nat`?``、続いて宣言の仕方
+      (``if `x` is a type variable, declare it: …``): 関数は角括弧を付けた頭 (`fn f[implicit x : Type]` に仮引数の並びが続く。
+      演算子は `fn (+++)[…]`)、`impl` は `impl[implicit x : Type] …`、構築子・`data` の型・`prim` は型の前
+      (``… declare it in front of the type: `[implicit x : Type] -> …` ``)。extern のブロックから展開した型 (定数・フィールドの関数) は型変数を持てないので宣言の案内を出さない。
+      取り込んだモジュールの private な名前は従来どおり E1106。同じ位置の E1101 がすでにあれば報告しない (`effect` の操作の型は
+      ハンドラのフィールドの型と同じ位置で、フィールドの E1101 だけが出る)。
+    - `[implicit x : _]` は legacy の自動の束縛 (`{0 x : _}`: 種を推論し、多重度 0) をそのまま書いたもの。
+    - `deriving` と `effect` が生成するコードは自分の変数を宣言する (両方の構文で同じ): 導出したインスタンスの変数は `data` の
+      仮引数 (種は推論し、多重度 0)、`effect` の操作は仮引数ごとの `{0 p : _}` と行の `{0 es : _}`。legacy の自動の束縛と同じ
+      順序・位置なので、legacy のプログラムの名前解決の結果と TT は変わらない。
+    - 実装: 名前解決がモジュールの構文から受け取るのは 1 ビット (`Syntax::binds_free_names`) だけ。AST に構文の印を持たないので、
+      `same-ast-as` の比較と推敲以降の段は構文を知らないまま。
+    - 互換性: v2 のプログラムで型変数を宣言せずに書いていたもの (Phase 1-1 の `fn first(p : Pair a b) -> a`、構築子の
+      `VCons : a -> Vect n a -> …`、本体のない `fn map(a -> b, …)`) は E1101 になる (v0.1.0 の CHANGELOG に載せる)。
 
 **Phase 1-2 への未決事項**:
 
@@ -614,6 +647,14 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
     検討する。
 17. タブを含む行の診断のキャレットの位置は `cirka-diagnostics` の `str_width` (タブを幅 4 と数える) による。端末のタブの幅と
     違うとずれる (以前からの問題。v2 ではタブそのものがエラーで、診断は最初のタブの並びだけを示す)。この段では変えない。
+18. スコープを持つ型変数: 角括弧で宣言した型変数を本体 (`let y : a = x;`・ラムダの束縛子の型) で使えるようにするか。今は
+    両方の構文で本体からは見えず E1101 (FEAT-0305 の設計判断 21 では扱わない。Phase 1-3 以降)。
+19. 型変数の宣言の略記 (`[implicit a]` で種を推論する。今は E1002 で、`[implicit a : _]` と書く) と、`impl` の角括弧の `implicit`
+    の多重度を関数と同じく 0 にするか (今は legacy と同じく種による。値の型の変数を実行時に渡すには `many`、消去するには
+    `erased`。設計判断 5)。`spec-v0.1.0.md` で決める。
+20. `cirka fmt --to-v2` (Phase 1-3) は legacy が自動で束縛した変数をすべて宣言して書く: 関数と構築子は `[implicit x : _]`、
+    `impl` は `[erased x : _]` (どちらも legacy と同じ意味: 種を推論し、多重度 0)。種が分かれば `implicit x : Type` などと書く
+    (`impl` の `implicit` は種で多重度が決まるので、値の型の添字は `erased` のまま)。
 
 ## 10. aCHC からの移行
 
