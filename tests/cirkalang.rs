@@ -286,6 +286,18 @@ fn compile_cirka_with(
     }
 }
 
+/// Compiles the program of a test case in the syntax that its header
+/// names: `-- syntax: v2` is `--syntax=v2` (FEAT-0304), and the legacy
+/// syntax is the default.
+fn compile_case(
+    c: &cirka_testkit::Case,
+    tests: cirka_driver::pipeline::SourceTests,
+) -> Result<(cirka_core::Program, String), String> {
+    let syntax = c.header.get("syntax").map(|s| format!("--syntax={s}"));
+    let flags: Vec<&str> = syntax.iter().map(String::as_str).collect();
+    compile_cirka_with(&c.path, tests, &flags)
+}
+
 /// CirkaLang programs under tests/cirkalang/run/v<version>/ (FEAT-0205):
 /// Core → MIR → Perceus at -O0 and -O2, the interpreter prints `.stdout`
 /// (exit code `.exitcode`, default 0) without leaks, and native code with
@@ -312,13 +324,10 @@ fn cirkalang_run() {
         if let Some(why) = cirka_integration::missing_requirement(c) {
             return Outcome::Skip(why);
         }
-        let syntax = c.header.get("syntax").map(|s| format!("--syntax={s}"));
-        let flags: Vec<&str> = syntax.iter().map(String::as_str).collect();
-        let (core, warnings) =
-            match compile_cirka_with(&c.path, cirka_driver::pipeline::SourceTests::Strip, &flags) {
-                Ok(x) => x,
-                Err(e) => return Outcome::Fail(e),
-            };
+        let (core, warnings) = match compile_case(c, cirka_driver::pipeline::SourceTests::Strip) {
+            Ok(x) => x,
+            Err(e) => return Outcome::Fail(e),
+        };
         if !warnings.is_empty() {
             return Outcome::Fail(format!("unexpected warnings:\n{warnings}"));
         }
@@ -416,7 +425,7 @@ fn cirkalang_run() {
 
 /// Ill-typed programs under tests/cirkalang/fail/{type,own,test,total,proof,refine,thread,net,vulkan,linalg,cap,effect}/ report
 /// the diagnostics in `.stderr` (`test/` is checked with its tests kept, as
-/// by `cirka check`).
+/// by `cirka check`). `-- syntax: v2` compiles a program in the v2 syntax.
 #[test]
 fn cirkalang_type_errors() {
     let mut cases = Vec::new();
@@ -436,7 +445,7 @@ fn cirkalang_type_errors() {
         } else {
             cirka_driver::pipeline::SourceTests::Strip
         };
-        let out = match compile_cirka_with(&c.path, tests, &[]) {
+        let out = match compile_case(c, tests) {
             Ok(_) => return Outcome::Fail("the program was accepted".into()),
             Err(e) => e,
         };
@@ -798,7 +807,8 @@ fn cirkalang_verify_libraries() {
 /// Termination by measures, decided by Z3 (FEAT-0230): the programs under
 /// tests/cirkalang/verify/pass/ are accepted and print `.stdout`; those
 /// under verify/fail/ report the diagnostics in `.stderr`. Skipped when Z3
-/// is not installed (it is in the Docker image).
+/// is not installed (it is in the Docker image). `-- syntax: v2` compiles a
+/// program in the v2 syntax.
 #[test]
 fn cirkalang_verify() {
     if cirka_smt::Solver::from_env().is_none() {
@@ -809,7 +819,7 @@ fn cirkalang_verify() {
     let pass = discover(&root.join("pass"), &["cirka"]);
     assert!(!pass.is_empty());
     run_suite("cirkalang-verify-pass", &pass, |c| {
-        let (core, _) = match compile_cirka(&c.path) {
+        let (core, _) = match compile_case(c, cirka_driver::pipeline::SourceTests::Strip) {
             Ok(x) => x,
             Err(e) => return Outcome::Fail(e),
         };
@@ -835,7 +845,7 @@ fn cirkalang_verify() {
     let fail = discover(&root.join("fail"), &["cirka"]);
     assert!(!fail.is_empty());
     run_suite("cirkalang-verify-fail", &fail, |c| {
-        let out = match compile_cirka(&c.path) {
+        let out = match compile_case(c, cirka_driver::pipeline::SourceTests::Strip) {
             Ok(_) => return Outcome::Fail("the program was accepted".into()),
             Err(e) => e,
         };
