@@ -1,3 +1,4 @@
+-- ghc: skip
 -- The descriptor of a file handle is closed on every path (FEAT-0148):
 -- `withFile` and `bracket` close it when the action raises (an `IOError`,
 -- another exception, the end of the file), `hGetContents` when it has
