@@ -4,6 +4,8 @@
 //! declared; one whose type is a variable (`(a : k)`) is a type only where
 //! the variable is given a sort (`h Type Int`), which is checked here, at
 //! the application, or when the definition is done if it is not known yet.
+//! Nor can a type be bound by a `let` or matched by a `case` in code that
+//! runs (review of FEAT-0306).
 
 use super::*;
 
@@ -21,6 +23,15 @@ pub(super) struct TypeArg {
     /// parameters (from 1).
     pub param: Result<String, usize>,
     pub span: Span,
+}
+
+/// Where a type is a value in code that runs, other than an argument
+/// ([`Elab::check_type_value_at_runtime`]).
+pub(super) enum TypeValueUse<'a> {
+    /// The value of a `let` binding, with its name.
+    Let(&'a str),
+    /// The value that a `case` matches.
+    Case,
 }
 
 /// The global at the head of `t` (`f` in `f a b`).
@@ -89,6 +100,51 @@ impl<'r> Elab<'r> {
                 self.report_type_at_runtime(&a);
             }
         }
+    }
+
+    /// Reports E1240 if the value `v` of type `ty`, bound by a `let` or
+    /// matched by a `case` in code that runs (not erased), is a type: `ty`
+    /// is a sort, or a function type that returns one. Lowering would keep
+    /// it, and refer to types that do not exist at run time.
+    pub(super) fn check_type_value_at_runtime(
+        &self,
+        cx: &Cxt,
+        v: &Term,
+        ty: &Val,
+        what: TypeValueUse,
+        span: Span,
+    ) {
+        if !self.runtime_code() || !self.is_sort(cx.lvl(), ty) {
+            return;
+        }
+        let shown = self.show(cx, &self.eval(cx, v));
+        let value = if matches!(self.whnf(ty), Val::Type | Val::LType) {
+            format!("the type `{shown}`")
+        } else {
+            format!("`{shown}`, a function that returns a type")
+        };
+        let (title, note, help) = match what {
+            TypeValueUse::Let(x) => (
+                format!("a type is bound at runtime to `{x}`"),
+                format!(
+                    "in code that runs, `{x}` is bound to {value}; types do not exist at runtime"
+                ),
+                format!(
+                    "make the binding of `{x}` erased (multiplicity 0), or use the type only in \
+                     types"
+                ),
+            ),
+            TypeValueUse::Case => (
+                "a type is matched at runtime".to_string(),
+                format!("the value matched is {value}; types do not exist at runtime"),
+                "a type exists only at compile time: match on a value instead".to_string(),
+            ),
+        };
+        self.report(
+            self.error("E1240", span, title)
+                .with_note(note)
+                .with_help(help),
+        );
     }
 
     fn report_type_at_runtime(&self, a: &TypeArg) {

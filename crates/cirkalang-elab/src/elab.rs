@@ -2824,6 +2824,15 @@ impl<'r> Elab<'r> {
                 }
                 None => Mult::Many,
             };
+            if m != Mult::Zero && rig != Mult::Zero {
+                self.check_type_value_at_runtime(
+                    cx,
+                    &vt,
+                    &ty,
+                    runtime_types::TypeValueUse::Let(&b.name),
+                    b.span,
+                );
+            }
             let factor = if m == Mult::Many && rf { Mult::One } else { m };
             // A linear binder holds them (its uses are tracked), and a
             // resource-free value cannot.
@@ -3392,6 +3401,15 @@ impl<'r> Elab<'r> {
         };
         let (st, sty) = self.infer(cx, s, inner);
         let (st, sty) = self.insert_implicits(cx, st, sty, s.span);
+        if rig != Mult::Zero {
+            self.check_type_value_at_runtime(
+                cx,
+                &st,
+                &sty,
+                runtime_types::TypeValueUse::Case,
+                s.span,
+            );
+        }
         let rf = self.resource_free(cx, &sty);
         // A scrutinee that holds a linear value is linear (its fields too).
         let m = if self.univ_of(cx, &sty) == Univ::LType || (!cx.holders.is_empty() && !rf) {
