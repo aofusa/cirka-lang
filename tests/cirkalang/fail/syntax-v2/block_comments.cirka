@@ -24,3 +24,8 @@ fn five() -> Int {
   // inside a block
   5
 }
+
+-- A block whose `-}` only a later string shows stays a block.
+fn neg(x : Int) -> Int {-x}
+
+fn six() -> IO () { putStrLn "a -} b" }

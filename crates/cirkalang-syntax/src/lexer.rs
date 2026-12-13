@@ -276,9 +276,39 @@ fn lex_v2_ends(file: FileId, src: &str, in_text: bool) -> ((Vec<Token>, Vec<Diag
     } else {
         without_block_comments(file, src, &regions, errs)
     };
+    errs.extend(toks.iter().filter_map(reserved_operator));
     // The tabs are reported before the other errors: keep the source order.
     errs.sort_by_key(|d| d.primary_span().map_or(0, |s| s.start));
     ((toks, errs), more)
+}
+
+/// E1001 for an operator of a v2 source, outside the block comments,
+/// that holds `/*` or `*/` (ADR-164): the v2 syntax reserves them, so
+/// that no operator changes meaning when a block comment is written
+/// around it.
+fn reserved_operator(t: &Token) -> Option<Diagnostic> {
+    let Tok::Op(_, n) = &t.tok else {
+        return None;
+    };
+    let part = ["/*", "*/"].into_iter().find(|p| n.contains(p))?;
+    let message = if n == part {
+        format!("`{part}` is reserved in the v2 syntax")
+    } else {
+        format!("the operator `{n}` contains `{part}`, which the v2 syntax reserves")
+    };
+    let label = if part == "/*" {
+        "a block comment that does not end, or an operator"
+    } else {
+        "the end of a block comment that does not start, or an operator"
+    };
+    Some(
+        Diagnostic::error(message)
+            .with_code("E1001")
+            .with_label(t.span, label)
+            .with_help(
+                "a comment starts with `--` and runs to the end of the line; an operator cannot contain `/*` or `*/`",
+            ),
+    )
 }
 
 /// The block comments of a v2 source (FEAT-0306, ADR-164): `{- … -}`
@@ -288,8 +318,9 @@ fn lex_v2_ends(file: FileId, src: &str, in_text: bool) -> ((Vec<Token>, Vec<Diag
 /// `}`) that pairs with it, or at the first operator with `*/`. A valid
 /// program has neither end (`-` needs an operand, and `/*` is reserved),
 /// so `{-1}` stays a block. With `in_text`, an opening that no token ends
-/// ends at its end in the text, if any; the second result says whether
-/// that happened. An opening that does not end is not a comment.
+/// ends at its end in the text, if any (for `{-`, only when no `}` closes
+/// its `{` before that end); the second result says whether that
+/// happened. An opening that does not end is not a comment.
 fn block_comments(src: &str, toks: &[Token], in_text: bool) -> (Vec<(usize, usize)>, bool) {
     let at = |i: usize| toks[i].span.start as usize;
     let brace_opens = |i: usize| toks[i].tok == Tok::LBrace && src[at(i) + 1..].starts_with('-');
@@ -301,6 +332,20 @@ fn block_comments(src: &str, toks: &[Token], in_text: bool) -> (Vec<(usize, usiz
     // `{-` and `-}` pair like brackets: the ending `}` of each opening.
     let mut brace_end = std::collections::HashMap::new();
     let mut open = Vec::new();
+    // The `}` that closes each `{`, as brackets.
+    let mut brace_close = std::collections::HashMap::new();
+    let mut braces = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        match t.tok {
+            Tok::LBrace => braces.push(i),
+            Tok::RBrace => {
+                if let Some(o) = braces.pop() {
+                    brace_close.insert(o, i);
+                }
+            }
+            _ => {}
+        }
+    }
     for i in 0..toks.len() {
         if brace_opens(i) {
             open.push(i);
@@ -333,7 +378,13 @@ fn block_comments(src: &str, toks: &[Token], in_text: bool) -> (Vec<(usize, usiz
         let end = if brace_opens(i) {
             match brace_end.get(&i) {
                 Some(&j) => Some((toks[j].span.end as usize, false)),
-                None if in_text => brace_end_in_text(src, start).map(|e| (e, true)),
+                // Only when no `}` closes the `{` before that end: then the
+                // `-}` is hidden in a string or a line comment of the
+                // comment (`{- say "hi -}`), not in one after a block
+                // (`{-x}` and later `"a -} b"`).
+                None if in_text => brace_end_in_text(src, start)
+                    .filter(|&e| brace_close.get(&i).is_none_or(|&j| at(j) + 1 >= e))
+                    .map(|e| (e, true)),
                 None => None,
             }
         } else if slash_opens(i) {

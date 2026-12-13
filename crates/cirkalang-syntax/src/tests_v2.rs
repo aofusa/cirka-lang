@@ -382,6 +382,75 @@ fn nested_block_comments_pair_with_the_nearest() {
     }
 }
 
+/// An end that only the text shows (in a string or a line comment) ends
+/// a `{-` only when no `}` closes its `{` before: `{-x}` is a block even
+/// when a later string holds `-}` and the module has an error elsewhere.
+#[test]
+fn hidden_ends_do_not_end_a_block() {
+    let src = "fn neg(x : Int) -> Int {-x}
+fn main() -> IO () do {
+  putStrLn \"a -} b\";
+  printInt (neg 1;
+}";
+    let errs = v2_errors(src);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].message, "expected `)`, found `;`");
+    // The same with a line comment.
+    let src = "fn neg(x : Int) -> Int {-x}
+-- a -} b
+fn g() -> Int { (1 }";
+    let errs = v2_errors(src);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].code.as_deref(), Some("E1002"));
+    // A comment whose end a string hides is still one, in a block too.
+    let src = "fn f() -> Int {
+  {- say \"hi -}
+  1
+}
+fn g() -> Int { 2 }";
+    let (m, errs) = parse_v2(FileId(0), src);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].code.as_deref(), Some("E1001"));
+    assert_eq!(sig_names(&m), ["f", "g"]);
+}
+
+/// The v2 syntax reserves `/*` and `*/` (ADR-164): an operator that
+/// holds one, outside a block comment, is an error (E1001) at each use,
+/// in a fixity, a definition or an expression.
+#[test]
+fn comment_markers_are_reserved() {
+    let src = "infixl 7 */;\nfn (*/)(a : Int, b : Int) -> Int { a * b }\nfn main() -> IO () { printInt (3 */ 4) }";
+    let errs = v2_errors(src);
+    assert_eq!(errs.len(), 3, "{:?}", messages(&errs));
+    for d in &errs {
+        assert_eq!(d.code.as_deref(), Some("E1001"));
+        assert_eq!(d.message, "`*/` is reserved in the v2 syntax");
+    }
+    // An opening that does not end, and operators that hold them.
+    for (src, message) in [
+        (
+            "fn f(x : Int) -> Int { x /* 2 }",
+            "`/*` is reserved in the v2 syntax",
+        ),
+        (
+            "fn f(x : Int) -> Int { x **/ 2 }",
+            "the operator `**/` contains `*/`, which the v2 syntax reserves",
+        ),
+        (
+            "fn f(x : Int) -> Int { x +/* 2 }",
+            "the operator `+/*` contains `/*`, which the v2 syntax reserves",
+        ),
+    ] {
+        let errs = v2_errors(src);
+        assert_eq!(errs.len(), 1, "{src}: {:?}", messages(&errs));
+        assert_eq!(errs[0].message, message);
+    }
+    // In comments they are text; `/` and `*` stay operators.
+    assert!(v2_errors("-- a /* b */\nfn f(x : Int) -> Int { x / 2 * 3 }").is_empty());
+    // The legacy syntax keeps them as operators.
+    assert!(lex(FileId(0), "a */ b").1.is_empty());
+}
+
 #[test]
 fn comment_to_lines_keeps_the_relative_indentation() {
     assert_eq!(comment_to_lines(" a comment "), "-- a comment");

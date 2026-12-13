@@ -1,0 +1,11 @@
+-- The v2 syntax reserves `/*` and `*/` (FEAT-0306, ADR-164): outside a
+-- block comment, no operator holds them, so that none changes meaning
+-- when a block comment is written around it. Each use is an error.
+infixl 7 */;
+
+fn (*/)(a : Int, b : Int) -> Int { a * b + 1 }
+
+fn f(x : Int) -> Int { x */ 2 }
+
+-- An opening that does not end.
+fn g(x : Int) -> Int { x /* 2 }
