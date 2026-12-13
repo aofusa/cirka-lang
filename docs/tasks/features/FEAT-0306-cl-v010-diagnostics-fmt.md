@@ -25,10 +25,10 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
 - [x] 項目 1: BUG-0074 を直す。洗練された仮引数を持つ関数を、洗練のない仮引数の関数の値として使う所で、`verify` は証明義務
       (証明できなければ E0501) を、`check` は実行時の検査を作る。証明済み・洗練の一致する所には実行時の検査もクロージャも残さない。
       BUG-0076 は、修正が局所的で安全ならこの段で直す
-- [ ] 項目 2: 診断の強化
-  - [ ] `cirka-diagnostics` に構造化した JSON の出力を加える (外部クレートなし)。`cirka` と `achc` に
+- [x] 項目 2: 診断の強化
+  - [x] `cirka-diagnostics` に構造化した JSON の出力を加える (外部クレートなし)。`cirka` と `achc` に
         `--error-format=human|json` (既定 human) を加える
-  - [ ] AI やほかの言語からの誤記と、legacy のモードで v2 のファイルを読んだ場合に、書き換え例の付いた案内を出す。
+  - [x] AI やほかの言語からの誤記と、legacy のモードで v2 のファイルを読んだ場合に、書き換え例の付いた案内を出す。
         §9.1 の未決事項 13・16 と Phase 1-2 で後回しにした文言を含む
 - [ ] 項目 3: `crates/cirkalang-fmt` と `cirka fmt`
   - [ ] v2 → v2 の正規の整形 (冪等、コメントを保つ、§9.1 の正規の形、`effect` の操作の仮引数のラベルを保つ)
@@ -45,10 +45,10 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
 
 - [x] BUG-0074 の 4 つの再現 (legacy 3・v2 1) の回帰テストが `verify` と `check` の両方で通る。洗練の一致する所・証明済みの所で、
       最適化後の MIR / LLVM IR に検査が残らないことを確かめるテスト
-- [ ] JSON の診断がすべての項目 (`code`・`severity`・`message`・`labels` (`file`・`line`・`col`・`end_line`・`end_col`・
+- [x] JSON の診断がすべての項目 (`code`・`severity`・`message`・`labels` (`file`・`line`・`col`・`end_line`・`end_col`・
       `byte_start`・`byte_end`・`message`・`primary`)・`notes`・`help`) を持ち、JSON として正しいことを `cirka` と `achc` の両方で
       確かめるテスト
-- [ ] 誤記のパターンごとの回帰テスト (`tests/cirkalang/fail/`)
+- [x] 誤記のパターンごとの回帰テスト (`tests/cirkalang/fail/`)
 - [ ] `cirka fmt` の冪等性・コメントの保持・正規の形のテストと、`--to-v2` の変換の検証テスト
 - [x] `cirka bindgen --syntax=v2` の単体・結合テストと、`vulkan_core.h` の v2 の出力が `cirka check --syntax=v2` を通り、
       legacy と比べて遅くならないこと (Docker 内、リリースビルドで 3 回の計測)
@@ -381,3 +381,5 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
   - 試験: `cargo test -p` (cirkalang-syntax 63・cirkalang-resolve 27・cirkalang-elab 71・cirka 11・cirka-diagnostics 20)、
     ホストの `--test workspace --test cirkalang --test driver --test bindgen` (workspace 4・cirkalang 30 (557 s)・driver 8・
     bindgen 8) がすべて通った。clippy (`--all-targets -D warnings`) と `cargo fmt --check` も通る。
+- 項目 2 の Docker での受け入れ: レビューの修正の後の 11f3a05 で `scripts/ci.sh` が通った (`test result` の合計で 862 件が
+  成功、失敗 0、無視 4。リークの報告なし。所要 1 時間 36 分)。
