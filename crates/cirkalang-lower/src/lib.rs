@@ -708,12 +708,29 @@ impl<'a> Lower<'a> {
 
     fn spine(&self, cx: &mut Cx, t: &Term, want: Option<&c::Type>) -> (c::Expr, c::Type) {
         let mut args = Vec::new();
+        let mut icits = Vec::new();
         let mut h = t;
-        while let Term::App(f, a, _) = h {
+        while let Term::App(f, a, i) = h {
             args.push(&**a);
+            icits.push(*i);
             h = f;
         }
         args.reverse();
+        icits.reverse();
+        // A refinement mark `primRefine {a} p site x` is `x` at run time
+        // (spec-v0.0.4.md §3): no call to the identity `Prelude.primRefine`,
+        // so that unoptimized code is that of the program without the
+        // refinement too (FEAT-0306).
+        if let Term::Global(g) = h
+            && self.p.prim_of(*g) == Some(Prim::Refine)
+            && args.len() > 3
+        {
+            let mut v = args[3].clone();
+            for (a, i) in args[4..].iter().zip(&icits[4..]) {
+                v = Term::App(Rc::new(v), Rc::new((*a).clone()), *i);
+            }
+            return self.expr(cx, &v, want);
+        }
         if let Term::Global(g) = h
             && self.cons.borrow().contains_key(g)
         {

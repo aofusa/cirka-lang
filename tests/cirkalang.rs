@@ -718,6 +718,63 @@ fn cirkalang_preconditions_cost_nothing() {
     }
 }
 
+/// Refinements cost nothing (FEAT-0306): a program with refined
+/// parameters and results, and function values used at types with other
+/// refinements, compiles to the MIR and the LLVM IR (at -O0 and -O2) of
+/// the same program without them, with `--contracts=off` and, once Z3
+/// proves them, with `verify` and `check`: no call to the identity of the
+/// marks is left, even unoptimized, and no wrapper or check of a
+/// coercion.
+#[test]
+fn cirkalang_refined_values_cost_nothing() {
+    let root = repo_root().join("tests/cirkalang/contracts");
+    let out = |name: &str, mode: &str, level: u8| {
+        let flags: Vec<&str> = [mode].into_iter().filter(|m| !m.is_empty()).collect();
+        let (core, _) = compile_cirka_with(
+            &root.join(format!("{name}.cirka")),
+            cirka_driver::pipeline::SourceTests::Strip,
+            &flags,
+        )
+        .unwrap_or_else(|e| panic!("{name} {mode}: {e}"));
+        let mut opts = cirka_driver::pipeline::Options::new("same");
+        opts.opt_level = level;
+        opts.build_dir =
+            cirka_testkit::work_dir("cirkalang-refined-values", &format!("{name}{mode}{level}"));
+        cirka_driver::pipeline::compile_core(core, "same", &opts, false)
+            .unwrap_or_else(|_| panic!("{name} does not compile"))
+    };
+    let mut modes = vec!["--contracts=off"];
+    if cirka_smt::Solver::from_env().is_some() {
+        modes.extend(["", "--contracts=check"]);
+    } else {
+        eprintln!("z3 not found (CIRKA_Z3): `verify` and `check` skipped");
+    }
+    let print = cirka_mir::print::print_module;
+    for mode in modes {
+        for level in [0, 2] {
+            let (with, without) = (
+                out("refined_values", mode, level),
+                out("refined_values_none", mode, level),
+            );
+            let (a, b) = (print(&with.mir), print(&without.mir));
+            assert!(
+                a == b,
+                "{mode} -O{level}: the refinements left code behind {}",
+                first_difference(&b, &a)
+            );
+            assert!(
+                with.llvm == without.llvm,
+                "{mode} -O{level}: the LLVM IR differs {}",
+                first_difference(&without.llvm, &with.llvm)
+            );
+            if level == 2 {
+                let r = cirka_mir::interp::run(&with.mir, b"5\n", u64::MAX).unwrap();
+                assert_eq!(r.stdout, "15\n15\n5\n");
+            }
+        }
+    }
+}
+
 /// With `--contracts=check`, a precondition that is not proved is
 /// checked before the application (FEAT-0305): a full call, a partial
 /// application, and a call whose last parameter is erased (where a
