@@ -58,14 +58,14 @@ MIR には **インタプリタ** (`cirka-mir::interp`) を用意し、コード
 | クレート | 種別 | 役割 | 主な依存 |
 |----------|------|------|----------|
 | **共通基盤** | | | |
-| `cirka-diagnostics` | lib | ソース位置 (`Span`, `FileId`)、診断の構築と表示 | |
+| `cirka-diagnostics` | lib | ソース位置 (`Span`, `FileId`)、診断の構築と表示 (人向けと JSON Lines。`json`、FEAT-0306) | |
 | `cirka-core` | lib | 共通 Core・Core Lint・プリティプリンタ・最適化パス | diagnostics |
 | `cirka-mir` | lib | MIR・テキスト形式・Core→MIR・Perceus・検証器・インタプリタ | core |
 | `cirka-codegen-llvm` | lib | MIR → LLVM IR テキスト | mir |
 | `cirka-runtime` | staticlib (`#![no_std]`) | オブジェクト表現・RC・アロケータ・サンク・I/O・スレッド・起動 | `libc` のみ |
 | `cirka-bigint` | lib (`#![no_std]`) | 多倍長整数の演算 (加減乗除・10 進変換・`f64` との正確な変換)。確保をせず呼び出し側のバッファに書く。ランタイムと MIR インタプリタが共有 | なし |
 | `cirka-smt` | lib | SMT-LIB2 生成・Z3 呼び出し・キャッシュ・反例 | diagnostics |
-| `cirka-bindgen` | lib | libclang (実行時に読み込む) による C ヘッダ取り込みと、aCHC / CirkaLang のプリンタ (CirkaLang は legacy と v2 の構文。v2 の構文は自前の `Syntax` で選び、CirkaLang のクレートに依存しない。FEAT-0306)。`achc bindgen` / `cirka bindgen` の本体 | core (レイアウトの確認) |
+| `cirka-bindgen` | lib | libclang (実行時に読み込む) による C ヘッダ取り込みと、aCHC / CirkaLang のプリンタ (CirkaLang は legacy と v2 の構文。v2 の構文は自前の `Syntax` で選び、CirkaLang のクレートに依存しない。FEAT-0306)。`achc bindgen` / `cirka bindgen` の本体 | core (レイアウトの確認)、diagnostics (`--error-format`) |
 | `cirka-driver` | lib | Core 以降のパイプライン実行・外部ツール起動・`_build/`・`.env` 設定 | core, mir, codegen |
 | **aCHC** | | | |
 | `achc-syntax` | lib | Haskell のトークン・レイアウト・AST・パーサ | diagnostics |
@@ -147,6 +147,25 @@ cirka --version                             # 例: CirkaLang v0.0.1
 両 CLI に共通: `--time-passes` は CLI の引数処理 (`cirka-driver`) が受け取り、フロントエンドと Core 以降の各段階の時間を表示する。
 `--unwind` (`cirka-mir` にもある) は、`catch` のないプログラムにもアンワインドの様式のコードを作る (その費用の計測と試験のため。07-backend.md §2、FEAT-0040)。
 `check` はコード生成しないので、`-O` を明示しなければ Core を最適化しない (Core から LLVM IR までは作り、検証器を通す。FEAT-0255)。
+`--error-format=human|json` (FEAT-0306、ADR-161) は診断の形式を選ぶ。`json` では標準エラーに 1 行 1 レコードの JSON を書く:
+
+```
+{"type":"diagnostic","code":"E1101","severity":"error","message":"`nat` is not defined",
+ "labels":[{"file":"Main.cirka","line":6,"col":15,"end_line":6,"end_col":18,"byte_start":188,"byte_end":191,
+            "message":"not in scope","primary":true}],"notes":[],"help":["did you mean `Nat`?"],"suggestions":[]}
+{"type":"timing","stage":"frontend (total)","seconds":0.015310}
+{"type":"summary","errors":1,"warnings":0}
+```
+
+(1 つのレコードは 1 行。ここでは折り返した。) `severity` は `error`・`warning`・`note`・`ice` (内部エラー。パニックのフックが
+書き、`summary` は続かない)。`labels` の位置は人向けの表示の `-->` と同じ (行・列は 1 から、列は Unicode のスカラー値で数え、
+タブも 1。終わりは含まない) で、ファイルのない範囲のラベルは省く。`suggestions` は正確な編集 (`file` から `byte_end` までの
+範囲と `replacement`) だけで、同じ診断の編集を全部当てはめると 1 つの修正になる。ツール自身のエラー (使い方の誤り・書けない
+ファイル) はラベルのない診断で、使い方は `help` に入る。`summary` は報告の最後に 1 回書き、`run`・`test` ではプログラム・テストを
+動かす前に書く (その後の標準エラーはプログラムのもの)。形式は引数を解析する前に読む (`--` より前の最後の正しい値) ので、
+使い方の誤りとパニックもその形式になる。値が `human`・`json` でないときは人向けに報告する。`bindgen` では clang の
+`FILE:LINE:COL` を持つエラーにその位置のラベルを付ける。読む側は知らない項目とレコードの種類を無視する (項目は加えるだけ)。
+
 `run` は作った実行ファイルの終了コードで終わる。プログラムがシグナルで終わったときは、シェルと同じく 128 + シグナル番号で終わる
 (aCHC の `exitWith (ExitFailure (-n))` など。`cirka-mir run` も同じで、MIR インタプリタの終了コードと一致する。05-runtime.md §7、BUG-0050)。
 C のライブラリは `-l<名前>`・`-L<ディレクトリ>`・`-Wl,<引数>` (例: `-Wl,-rpath,<ディレクトリ>`) でリンクする。これらは順にリンカ (clang) へ渡る (FEAT-0047)。
