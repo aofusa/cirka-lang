@@ -2,6 +2,8 @@
 
 use crate::model::Globs;
 use crate::{Env, Lang, Options, Syntax, generate, print};
+use cirka_diagnostics::json::{Emitter, ErrorFormat, error_format_in, unknown_format};
+use cirka_diagnostics::{Diagnostic, Severity, SourceMap, Span};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -14,6 +16,7 @@ const USAGE: &str = "usage: TOOL bindgen [options] HEADER.h [-o FILE] [-- CLANG-
   --module=NAME         the module name
   --extern              aCHC: an `extern \"C\"` block instead of `foreign import`s
                         (CirkaLang always writes an extern block)
+  --error-format=FORMAT errors as text (`human`, the default) or as JSON lines (`json`)
 ";
 
 const CLANG_USAGE: &str = "  -I DIR  -D NAME[=V]  -U NAME   passed to clang";
@@ -39,6 +42,8 @@ pub struct Args {
     /// The value of `--syntax=`, which [`main_with_default`] checks: it
     /// knows whether the tool writes CirkaLang.
     pub syntax: Option<String>,
+    /// `--error-format=human|json` (FEAT-0306).
+    pub error_format: ErrorFormat,
 }
 
 /// Parses the arguments after `bindgen`.
@@ -47,6 +52,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut output = None;
     let mut header = None;
     let mut syntax = None;
+    let mut error_format = ErrorFormat::Human;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let value = |p: &str| a.strip_prefix(p).map(str::to_string);
@@ -74,6 +80,10 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             s if s.starts_with("--module=") => opts.module = value("--module="),
             "--extern" => opts.extern_block = true,
             s if s.starts_with("--syntax=") => syntax = value("--syntax="),
+            s if s.starts_with("--error-format=") => {
+                let v = &s["--error-format=".len()..];
+                error_format = ErrorFormat::from_name(v).ok_or_else(|| unknown_format(v))?;
+            }
             s if s.starts_with('-') => return Err(format!("unknown option `{s}`")),
             s => {
                 if header.is_some() {
@@ -88,6 +98,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         opts,
         output,
         syntax,
+        error_format,
     })
 }
 
@@ -126,9 +137,18 @@ pub fn main(tool: &str, args: &[String], lang: Lang) -> ExitCode {
 
 /// [`main`], writing CirkaLang in the syntax `default` without
 /// `--syntax=`: `cirka bindgen` passes the compiler's default syntax.
+/// The errors are written in the format of `--error-format=`.
 pub fn main_with_default(tool: &str, args: &[String], lang: Lang, default: Syntax) -> ExitCode {
-    let usage_error = |e: String| {
-        eprintln!("{tool} bindgen: {e}\n{}", usage(tool, lang, default));
+    let mut em = Emitter::new(error_format_in(args));
+    let code = run(tool, args, lang, default, &mut em);
+    em.finish();
+    code
+}
+
+fn run(tool: &str, args: &[String], lang: Lang, default: Syntax, em: &mut Emitter) -> ExitCode {
+    let who = format!("{tool} bindgen");
+    let mut usage_error = |e: String| {
+        em.tool_error(&who, &e, &[], &[&usage(tool, lang, default)]);
         ExitCode::from(2)
     };
     let mut a = match parse_args(args) {
@@ -145,10 +165,22 @@ pub fn main_with_default(tool: &str, args: &[String], lang: Lang, default: Synta
     let h = match generate(&Env::from_env(), &a.opts) {
         Ok(h) => h,
         Err(es) => {
-            for e in es {
-                eprintln!("{e}");
+            match em.format() {
+                ErrorFormat::Human => {
+                    for e in es {
+                        eprintln!("{e}");
+                    }
+                    em.tool_error(&who, "no declarations written", &[], &[]);
+                }
+                // The errors are the diagnostics; the summary counts them.
+                ErrorFormat::Json => {
+                    let mut sm = SourceMap::new();
+                    for e in &es {
+                        let d = clang_diagnostic(&mut sm, e);
+                        em.emit(&d, &sm);
+                    }
+                }
             }
-            eprintln!("{tool} bindgen: no declarations written");
             return ExitCode::from(1);
         }
     };
@@ -156,13 +188,64 @@ pub fn main_with_default(tool: &str, args: &[String], lang: Lang, default: Synta
     match &a.output {
         Some(p) => {
             if let Err(e) = std::fs::write(p, text) {
-                eprintln!("{tool} bindgen: cannot write {}: {e}", p.display());
+                em.tool_error(
+                    &who,
+                    &format!("cannot write {}: {e}", p.display()),
+                    &[],
+                    &[],
+                );
                 return ExitCode::from(1);
             }
         }
         None => print!("{text}"),
     }
     ExitCode::SUCCESS
+}
+
+/// An error of [`generate`] as a diagnostic: clang's `FILE:LINE:COL:
+/// SEVERITY: MESSAGE` gets a label at that place (the file is read into
+/// `sm`; clang's column counts bytes), anything else none (and loses its
+/// `error: `).
+fn clang_diagnostic(sm: &mut SourceMap, text: &str) -> Diagnostic {
+    let plain = |m: &str| Diagnostic::error(m.strip_prefix("error: ").unwrap_or(m));
+    let Some((pos, sev, msg)) = ["fatal error", "error", "warning", "note"]
+        .into_iter()
+        .filter_map(|sev| {
+            let p = text.find(&format!(": {sev}: "))?;
+            Some((p, sev, &text[p + sev.len() + 4..]))
+        })
+        .min_by_key(|(p, ..)| *p)
+    else {
+        return plain(text);
+    };
+    let severity = match sev {
+        "warning" => Severity::Warning,
+        "note" => Severity::Note,
+        _ => Severity::Error,
+    };
+    let mut parts = text[..pos].rsplitn(3, ':');
+    let (Some(col), Some(line), Some(file)) = (parts.next(), parts.next(), parts.next()) else {
+        return plain(text);
+    };
+    let (Ok(line), Ok(col)) = (line.parse::<usize>(), col.parse::<usize>()) else {
+        return plain(text);
+    };
+    let d = Diagnostic::new(severity, msg);
+    let Ok(src) = std::fs::read_to_string(file) else {
+        return d;
+    };
+    if line == 0 || col == 0 {
+        return d;
+    }
+    let id = sm.add(file, src);
+    let f = sm.file(id);
+    if line > f.line_count() {
+        return d;
+    }
+    let start = f.line_start(line - 1);
+    let len = f.line_text(line - 1).len() as u32;
+    let at = start + (col as u32 - 1).min(len);
+    d.with_label(Span::new(id, at, at), "")
 }
 
 #[cfg(test)]
@@ -198,6 +281,16 @@ mod tests {
             Some("bogus")
         );
         assert!(args("--syntax h.h").is_err());
+        // The format of the errors (FEAT-0306).
+        assert_eq!(args("h.h").unwrap().error_format, ErrorFormat::Human);
+        assert_eq!(
+            args("--error-format=json h.h").unwrap().error_format,
+            ErrorFormat::Json
+        );
+        assert_eq!(
+            args("--error-format=xml h.h").unwrap_err(),
+            "unknown error format `xml` (expected `human` or `json`)"
+        );
         assert_eq!(syntax_for(Lang::Cirka, None, Syntax::V2), Ok(Syntax::V2));
         assert_eq!(
             syntax_for(Lang::Cirka, None, Syntax::Legacy),
@@ -237,5 +330,37 @@ mod tests {
             module_of(Path::new("dir/vulkan-core.hs")).as_deref(),
             Some("Vulkan_core")
         );
+        assert!(usage("achc", Lang::Haskell, Syntax::Legacy).contains("--error-format="));
+    }
+
+    /// clang's messages get a label at their place (byte columns), others
+    /// none (FEAT-0306).
+    #[test]
+    fn clang_messages_become_labels() {
+        let dir = std::env::temp_dir().join(format!("bindgen-json-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let h = dir.join("h.h");
+        std::fs::write(&h, "int x;\n/* \u{3042} */ foo y;\n").unwrap();
+        let mut sm = SourceMap::new();
+        // `foo` is at byte 10 of line 2 (`あ` has 3 bytes), column 9.
+        let text = format!("{}:2:11: error: unknown type name 'foo'", h.display());
+        let d = clang_diagnostic(&mut sm, &text);
+        assert_eq!(d.message, "unknown type name 'foo'");
+        assert!(d.is_error());
+        let sp = d.primary_span().unwrap();
+        assert_eq!((sp.start, sp.end), (17, 17));
+        assert_eq!(sm.file(sp.file).line_col(sp.start), (2, 9));
+        // A column past the end of the line is clamped to it.
+        let d = clang_diagnostic(&mut sm, &format!("{}:1:99: fatal error: x", h.display()));
+        assert_eq!(d.primary_span().map(|s| s.start), Some(6));
+        let d = clang_diagnostic(&mut sm, &format!("{}:9:1: error: x", h.display()));
+        assert!(d.labels.is_empty());
+        let d = clang_diagnostic(&mut sm, "error: cannot read missing.h");
+        assert_eq!(d.message, "cannot read missing.h");
+        assert!(d.labels.is_empty() && d.is_error());
+        let d = clang_diagnostic(&mut sm, "nowhere.h:3:4: error: no file");
+        assert_eq!(d.message, "no file");
+        assert!(d.labels.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

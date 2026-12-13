@@ -266,6 +266,104 @@ fn bindgen_cli_syntax() {
     }
 }
 
+/// `bindgen --error-format=json` (FEAT-0306, ADR-161): clang's errors are
+/// records with a label at their place in the header, an error without a
+/// place (a file that cannot be read) has no label, and the summary
+/// counts them (no record says that nothing was written); usage errors,
+/// such as `--syntax=` given to `achc bindgen`, are records too. Without
+/// the flag, the output is as before.
+#[test]
+fn bindgen_json_errors() {
+    use cirka_integration::diag_json::{Value, check_positions, check_stream, read_in};
+    cirka_testkit::init();
+    let (achc, cirka) = cirka_integration::cli_bins();
+    let work = cirka_testkit::work_dir("bindgen-json", "bad");
+    std::fs::write(work.join("bad.h"), "int x;\n/* \u{3042} */ foo y;\n").unwrap();
+    let run = |bin: &Path, args: &[&str]| {
+        let mut cmd = Command::new(bin);
+        cmd.arg("bindgen").args(args).current_dir(&work);
+        cirka_testkit::run_with_stdin(cmd, None).unwrap()
+    };
+    let human = run(cirka, &["bad.h"]);
+    assert_eq!(human.code, 1, "{}", human.stderr);
+    assert!(
+        human.stderr.contains("bad.h:2:")
+            && human
+                .stderr
+                .ends_with("cirka bindgen: no declarations written\n"),
+        "{}",
+        human.stderr
+    );
+    let json = run(cirka, &["--error-format=json", "bad.h"]);
+    assert_eq!(json.code, 1, "{}", json.stderr);
+    let records = check_stream(&json.stderr, false).unwrap_or_else(|e| panic!("{e}"));
+    check_positions(&records, &read_in(&work)).unwrap_or_else(|e| panic!("{e}"));
+    let d = &records[0];
+    assert_eq!(
+        d.get("message").and_then(Value::str),
+        Some("unknown type name 'foo'"),
+        "{}",
+        json.stderr
+    );
+    let label = &d.get("labels").and_then(Value::arr).unwrap()[0];
+    // `foo` is at column 9: `あ` is one character (clang counts 3 bytes).
+    let at = |k: &str| label.get(k).and_then(Value::uint);
+    assert_eq!(
+        (at("line"), at("col"), at("byte_start")),
+        (Some(2), Some(9), Some(17)),
+        "{}",
+        json.stderr
+    );
+    assert!(!json.stderr.contains("no declarations written"));
+    let json = run(cirka, &["--error-format=json", "missing.h"]);
+    assert_eq!(json.code, 1, "{}", json.stderr);
+    let records = check_stream(&json.stderr, false).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(records.len(), 2, "{}", json.stderr);
+    assert!(
+        records[0]
+            .get("message")
+            .and_then(Value::str)
+            .is_some_and(|m| m.starts_with("cannot read")),
+        "{}",
+        json.stderr
+    );
+    // Usage errors.
+    for (bin, args, message) in [
+        (
+            achc,
+            &["--error-format=json", "--syntax=v2", "bad.h"][..],
+            "`--syntax` is an option of `cirka bindgen`",
+        ),
+        (
+            cirka,
+            &["--error-format=json", "--syntax=bogus", "bad.h"][..],
+            "unknown syntax mode in `--syntax=bogus`",
+        ),
+    ] {
+        let out = run(bin, args);
+        assert_eq!(out.code, 2, "{}", out.stderr);
+        let records = check_stream(&out.stderr, false).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(records.len(), 2, "{}", out.stderr);
+        assert!(
+            records[0]
+                .get("message")
+                .and_then(Value::str)
+                .is_some_and(|m| m.starts_with(message)),
+            "{}",
+            out.stderr
+        );
+    }
+    let out = run(cirka, &["--error-format=xml", "bad.h"]);
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(
+        out.stderr.starts_with(
+            "cirka bindgen: unknown error format `xml` (expected `human` or `json`)\n"
+        ),
+        "{}",
+        out.stderr
+    );
+}
+
 /// Without `CIRKA_LIBCLANG`, bindgen also tries the libclang of the LLVM
 /// of `CIRKA_CLANG` when `CIRKA_LLVM_VERSION` names an LLVM that is not
 /// installed (BUG-0086: on a host with LLVM 18 and `CIRKA_CLANG=clang`,
