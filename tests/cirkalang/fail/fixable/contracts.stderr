@@ -1,0 +1,13 @@
+error[E1002]: expected `=>`, found `->`
+ --> tests/cirkalang/fail/fixable/contracts.cirka:9:36
+  |
+9 | fn next(x : Int) -> Int ensures (r -> r == x + 1) { x + 1 }
+  |                                  - `ensures (r => p)` names the result `r`
+  |                                    ^^ expected `=>`
+  = help: write `ensures (r => r == x + 1)`
+error[E1002]: the result of `ensures` is named without a type
+  --> tests/cirkalang/fail/fixable/contracts.cirka:11:34
+   |
+11 | fn same(x : Int) -> Int ensures ((r : Int) => r == x) { x }
+   |                                  ^^^^^^^^^ write `r`
+   = help: the result has the result type of the function: `ensures (r => r == x)`

@@ -1,0 +1,28 @@
+-- syntax: v2
+-- Every error here has an exact edit (FEAT-0306): made all at once, the
+-- edits give a program that compiles (`cirkalang_suggestions_fix_the_errors`).
+-- Names of other languages, which name resolution reads.
+module Main;
+
+fn add(x : i32, y : i32) -> i32 { x + y }
+
+fn half(x : f64) -> Float { x / 2.0 }
+
+fn greet(s : str) -> String { s }
+
+fn differ(x : Int) -> Bool { x != 0 }
+
+fn both() -> Bool { true && not false }
+
+fn wrap(x : Int) -> Maybe Int { Some x }
+
+fn size(xs : List Int) -> Int { length &xs }
+
+fn incAll(xs : List Int) -> List Int { map (x => x + 1) xs }
+
+fn main() -> IO () do {
+  printInt (add 1 (length (incAll [size [1, 2]])));
+  putStrLn (greet "hi");
+  printInt (if (differ 1 && both) { 1 } else { 0 });
+  printInt (match (wrap 2) { Just n => n; Nothing => 0; });
+}

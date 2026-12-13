@@ -1,0 +1,56 @@
+error[E1101]: `i32` is not defined
+ --> tests/cirkalang/fail/fixable/names.cirka:7:12
+  |
+7 | fn add(x : i32, y : i32) -> i32 { x + y }
+  |            ^^^ not in scope
+  |                     --- also used here
+  |                             --- also used here
+  = help: did you mean `Int`? (`Int` is the 64-bit integer)
+error[E1101]: `f64` is not defined
+ --> tests/cirkalang/fail/fixable/names.cirka:9:13
+  |
+9 | fn half(x : f64) -> Float { x / 2.0 }
+  |             ^^^ not in scope
+  = help: did you mean `Float`?
+error[E1101]: `str` is not defined
+  --> tests/cirkalang/fail/fixable/names.cirka:11:14
+   |
+11 | fn greet(s : str) -> String { s }
+   |              ^^^ not in scope
+   = help: did you mean `String`?
+error[E1101]: `!=` is not defined
+  --> tests/cirkalang/fail/fixable/names.cirka:13:32
+   |
+13 | fn differ(x : Int) -> Bool { x != 0 }
+   |                                ^^ not in scope
+   = help: inequality is `/=`: `x /= 0`
+error[E1101]: `true` is not defined
+  --> tests/cirkalang/fail/fixable/names.cirka:15:21
+   |
+15 | fn both() -> Bool { true && not false }
+   |                     ^^^^ not in scope
+   = help: did you mean `True`?
+error[E1101]: `false` is not defined
+  --> tests/cirkalang/fail/fixable/names.cirka:15:33
+   |
+15 | fn both() -> Bool { true && not false }
+   |                                 ^^^^^ not in scope
+   = help: did you mean `False`?
+error[E1101]: `Some` is not defined
+  --> tests/cirkalang/fail/fixable/names.cirka:17:33
+   |
+17 | fn wrap(x : Int) -> Maybe Int { Some x }
+   |                                 ^^^^ not in scope
+   = help: did you mean `Just`?
+error[E1101]: `&` is not defined
+  --> tests/cirkalang/fail/fixable/names.cirka:19:40
+   |
+19 | fn size(xs : List Int) -> Int { length &xs }
+   |                                        ^ not in scope
+   = help: values are passed as they are (`length xs`); to lend a value, `borrow xs as b { … }`
+error[E1101]: `x` is not defined
+  --> tests/cirkalang/fail/fixable/names.cirka:21:45
+   |
+21 | fn incAll(xs : List Int) -> List Int { map (x => x + 1) xs }
+   |                                             ^ not in scope
+   = help: a lambda starts with `\`: `\x => …`

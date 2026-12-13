@@ -1,0 +1,27 @@
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/fixable/calls_legacy.cirka:14:23
+   |
+14 |   printInt (add(1, add(2, 3)))
+   |                       ^^^^^^ one argument: a tuple
+   = note: expected `Int`
+   = note:    found `Pair Int Int`
+   = note: `add(2, 3)` applies `add` to one tuple; a function takes its arguments one at a time
+   = help: apply it to each argument in turn: `add 2 3`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/fixable/calls_legacy.cirka:14:16
+   |
+14 |   printInt (add(1, add(2, 3)))
+   |                ^^^^^^^^^^^^^^ one argument: a tuple
+   = note: expected `Int`
+   = note:    found `Pair Int Int`
+   = note: `add(1, add(2, 3))` applies `add` to one tuple; a function takes its arguments one at a time
+   = help: apply it to each argument in turn: `add 1 (add 2 3)`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/fixable/calls_legacy.cirka:15:15
+   |
+15 |   printInt (h3(1, Type, Int))
+   |               ^^^^^^^^^^^^^^ one argument: a tuple
+   = note: expected `Int`
+   = note:    found `Pair Int (Pair Type Type)`
+   = note: `h3(1, Type, Int)` applies `h3` to one tuple; a function takes its arguments one at a time
+   = help: apply it to each argument in turn: `h3 1 Type Int`

@@ -436,30 +436,36 @@ fn cirkalang_run() {
     });
 }
 
-/// Ill-typed programs under tests/cirkalang/fail/{type,own,test,total,proof,refine,thread,net,vulkan,linalg,cap,effect,session,resolve-v2}/
+/// The directories of tests/cirkalang/fail whose programs are compiled
+/// and fail ([`cirkalang_type_errors`]).
+const COMPILED_FAIL_DIRS: [&str; 16] = [
+    "type",
+    "own",
+    "test",
+    "total",
+    "proof",
+    "refine",
+    "thread",
+    "net",
+    "vulkan",
+    "linalg",
+    "cap",
+    "effect",
+    "session",
+    "resolve-v2",
+    "syntax-mode",
+    "fixable",
+];
+
+/// Ill-typed programs under the [`COMPILED_FAIL_DIRS`] of tests/cirkalang/fail
 /// report the diagnostics in `.stderr` (`test/` is checked with its tests
 /// kept, as by `cirka check`). `-- syntax: v2` compiles a program in the v2
-/// syntax (`resolve-v2/` has the name errors of the v2 syntax, FEAT-0305).
+/// syntax (`resolve-v2/` has the name errors of the v2 syntax, FEAT-0305;
+/// `fixable/` the errors whose edits fix them, FEAT-0306).
 #[test]
 fn cirkalang_type_errors() {
     let mut cases = Vec::new();
-    for d in [
-        "type",
-        "own",
-        "test",
-        "total",
-        "proof",
-        "refine",
-        "thread",
-        "net",
-        "vulkan",
-        "linalg",
-        "cap",
-        "effect",
-        "session",
-        "resolve-v2",
-        "syntax-mode",
-    ] {
+    for d in COMPILED_FAIL_DIRS {
         cases.extend(discover(
             &repo_root().join("tests/cirkalang/fail").join(d),
             &["cirka"],
@@ -1676,6 +1682,266 @@ fn cirkalang_support_bytes_write_clamps() {
             Outcome::Pass | Outcome::Skip(_) => {}
         }
     }
+}
+
+/// The edits of `ds` in `file` (byte ranges and replacements, sorted) that
+/// can be made together, and the indexes of the diagnostics they come
+/// from: a diagnostic whose edits overlap those already taken waits for
+/// the next round (in `f(g(1, 2), 3)` the inner call is rewritten first).
+fn edits_of(
+    ds: &[cirka_diagnostics::Diagnostic],
+    file: cirka_diagnostics::FileId,
+) -> (Vec<(usize, usize, String)>, Vec<usize>) {
+    let overlap = |a: &(usize, usize, String), b: &(usize, usize, String)| {
+        a.0 < b.1.max(b.0 + 1) && b.0 < a.1.max(a.0 + 1)
+    };
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut taken = Vec::new();
+    for (i, d) in ds.iter().enumerate() {
+        let mine: Vec<_> = d
+            .suggestions
+            .iter()
+            .filter(|s| s.span.file == file)
+            .map(|s| {
+                (
+                    s.span.start as usize,
+                    s.span.end as usize,
+                    s.replacement.clone(),
+                )
+            })
+            .collect();
+        if mine.is_empty() || mine.iter().any(|a| edits.iter().any(|b| overlap(a, b))) {
+            continue;
+        }
+        edits.extend(mine);
+        taken.push(i);
+    }
+    edits.sort_by_key(|e| (e.0, e.1));
+    (edits, taken)
+}
+
+/// `src` with `edits` made, and the ranges that they fill in the result.
+fn with_edits(src: &str, edits: &[(usize, usize, String)]) -> (String, Vec<(usize, usize)>) {
+    let mut out = String::new();
+    let mut filled = Vec::new();
+    let mut at = 0;
+    for (s, e, by) in edits {
+        out.push_str(&src[at..*s]);
+        filled.push((out.len(), out.len() + by.len()));
+        out.push_str(by);
+        at = *e;
+    }
+    out.push_str(&src[at..]);
+    (out, filled)
+}
+
+/// Where offset `p` of a text is after `edits`: moved by those before it;
+/// inside one, at the start of what replaces it.
+fn moved(p: usize, edits: &[(usize, usize, String)]) -> usize {
+    let mut delta = 0isize;
+    for (s, e, by) in edits {
+        if *e <= p {
+            delta += by.len() as isize - (e - s) as isize;
+        } else if *s <= p {
+            return (*s as isize + delta) as usize;
+        } else {
+            break;
+        }
+    }
+    (p as isize + delta) as usize
+}
+
+/// The first of the diagnostics `taken` of `old` (in `old_file`) whose
+/// edits, made, give the diagnostics `new` (in `new_file`) and that is
+/// reported again: with the same code and message at one of its labels.
+fn reported_again(
+    old: &[cirka_diagnostics::Diagnostic],
+    taken: &[usize],
+    edits: &[(usize, usize, String)],
+    new: &[cirka_diagnostics::Diagnostic],
+    old_file: cirka_diagnostics::FileId,
+    new_file: cirka_diagnostics::FileId,
+) -> Option<String> {
+    taken.iter().map(|&i| &old[i]).find_map(|d| {
+        let at: Vec<usize> = d
+            .labels
+            .iter()
+            .filter(|l| l.span.file == old_file)
+            .map(|l| moved(l.span.start as usize, edits))
+            .collect();
+        new.iter()
+            .find(|e| {
+                e.code == d.code
+                    && e.message == d.message
+                    && e.primary_span()
+                        .is_some_and(|s| s.file == new_file && at.contains(&(s.start as usize)))
+            })
+            .map(|_| {
+                format!(
+                    "{}: `{}` is reported again",
+                    d.code.as_deref().unwrap_or("-"),
+                    d.message
+                )
+            })
+    })
+}
+
+/// The errors of the program of case `c` with the text `text` (written
+/// in a work directory, compiled with the libraries in the syntax of its
+/// header), and the id of its file.
+fn errors_of(
+    c: &cirka_testkit::Case,
+    text: &str,
+) -> (
+    SourceMap,
+    cirka_diagnostics::FileId,
+    Vec<cirka_diagnostics::Diagnostic>,
+) {
+    let key = c.path.strip_prefix(repo_root()).unwrap_or(&c.path);
+    let dir = cirka_testkit::work_dir(
+        "cirkalang-suggestions",
+        &key.with_extension("").display().to_string(),
+    );
+    let path = dir.join(c.path.file_name().unwrap());
+    std::fs::write(&path, text).unwrap();
+    let mut roots = vec![dir.clone()];
+    roots.extend(cirka::lib_roots());
+    let mut opts = cirka_driver::pipeline::Options::new("test");
+    opts.tests = if c.path.parent().is_some_and(|d| d.ends_with("test")) {
+        cirka_driver::pipeline::SourceTests::Check
+    } else {
+        cirka_driver::pipeline::SourceTests::Strip
+    };
+    opts.frontend_flags = c
+        .header
+        .get("syntax")
+        .map(|s| format!("--syntax={s}"))
+        .into_iter()
+        .collect();
+    opts.build_dir = dir.join("build");
+    let mut sm = SourceMap::new();
+    let errs = match cirka::compile(&mut sm, &path, &roots, &opts, "test") {
+        Ok(_) => Vec::new(),
+        Err(ds) => ds.into_iter().filter(|d| d.is_error()).collect(),
+    };
+    let name = path.display().to_string();
+    let file = (0..)
+        .map(cirka_diagnostics::FileId)
+        .take_while(|&id| sm.get(id).is_some())
+        .find(|&id| sm.file(id).name == name)
+        .unwrap_or_else(|| panic!("{name} is not in the source map"));
+    (sm, file, errs)
+}
+
+/// The suggestions of diagnostics are exact edits (FEAT-0306, ADR-161):
+/// - the programs of tests/cirkalang/fail/fixable, every error of which
+///   has edits, compile once the edits are made, round by round (the
+///   next stage of the compiler reports its errors then);
+/// - in every other failing case, a diagnostic whose edits are made is
+///   not reported again (at one of its labels), and in the cases of the
+///   v2 syntax, which are only parsed, no error is at an edit after it.
+#[test]
+fn cirkalang_suggestions_fix_the_errors() {
+    let fail = repo_root().join("tests/cirkalang/fail");
+    let fixable = discover(&fail.join("fixable"), &["cirka"]);
+    assert!(!fixable.is_empty());
+    run_suite("cirkalang-suggestions-fixable", &fixable, |c| {
+        if let Some(why) = cirka_integration::missing_requirement(c) {
+            return Outcome::Skip(why);
+        }
+        let mut text = c.source();
+        let mut last: Option<(Vec<_>, Vec<usize>, Vec<_>, _)> = None;
+        for round in 1..=5 {
+            let (sm, file, errs) = errors_of(c, &text);
+            if let Some((old, taken, edits, old_file)) = &last
+                && let Some(e) = reported_again(old, taken, edits, &errs, *old_file, file)
+            {
+                return Outcome::Fail(format!("round {round}: {e} after the edits:\n{text}"));
+            }
+            if errs.is_empty() {
+                return if round == 1 {
+                    Outcome::Fail("no errors".into())
+                } else {
+                    Outcome::Pass
+                };
+            }
+            if let Some(d) = errs
+                .iter()
+                .find(|d| !d.suggestions.iter().any(|s| s.span.file == file))
+            {
+                return Outcome::Fail(format!(
+                    "round {round}: an error without edits in\n{text}\n{}",
+                    render(d, &sm, Style::Plain)
+                ));
+            }
+            let (edits, taken) = edits_of(&errs, file);
+            text = with_edits(&text, &edits).0;
+            last = Some((errs, taken, edits, file));
+        }
+        Outcome::Fail(format!("errors remain after 5 rounds:\n{text}"))
+    });
+    let syntax_v2 = discover(&fail.join("syntax-v2"), &["cirka"]);
+    run_suite("cirkalang-suggestions-syntax-v2", &syntax_v2, |c| {
+        let src = c.source();
+        let f = cirka_diagnostics::FileId(0);
+        let (_, old) = cirkalang_syntax::parse_v2(f, &src);
+        let (edits, taken) = edits_of(&old, f);
+        if edits.is_empty() {
+            return Outcome::Pass;
+        }
+        let (text, filled) = with_edits(&src, &edits);
+        let (_, new) = cirkalang_syntax::parse_v2(f, &text);
+        if let Some(e) = reported_again(&old, &taken, &edits, &new, f, f) {
+            return Outcome::Fail(format!("{e} after the edits:\n{text}"));
+        }
+        // An error at an edit is one that the edits made, unless it was
+        // there before (a diagnostic whose edits wait for the next round).
+        let before = |e: &cirka_diagnostics::Diagnostic| {
+            old.iter().enumerate().any(|(i, o)| {
+                !taken.contains(&i)
+                    && o.code == e.code
+                    && o.message == e.message
+                    && o.primary_span().map(|s| moved(s.start as usize, &edits))
+                        == e.primary_span().map(|s| s.start as usize)
+            })
+        };
+        let at_edit = new.iter().find(|e| {
+            e.primary_span().is_some_and(|s| {
+                let (s, t) = (s.start as usize, s.end as usize);
+                filled
+                    .iter()
+                    .any(|&(a, b)| s < b.max(a + 1) && a < t.max(s + 1))
+            }) && !before(e)
+        });
+        match at_edit {
+            Some(e) => Outcome::Fail(format!(
+                "after the edits, `{}` at an edit:\n{}",
+                e.message,
+                render_all(&format!("{}.cirka", c.name), &text, std::slice::from_ref(e))
+            )),
+            None => Outcome::Pass,
+        }
+    });
+    let mut compiled = Vec::new();
+    for d in COMPILED_FAIL_DIRS {
+        if d != "fixable" {
+            compiled.extend(discover(&fail.join(d), &["cirka"]));
+        }
+    }
+    run_suite("cirkalang-suggestions-compiled", &compiled, |c| {
+        let src = c.source();
+        let (_, old_file, old) = errors_of(c, &src);
+        let (edits, taken) = edits_of(&old, old_file);
+        if edits.is_empty() {
+            return Outcome::Pass;
+        }
+        let text = with_edits(&src, &edits).0;
+        let (_, new_file, new) = errors_of(c, &text);
+        match reported_again(&old, &taken, &edits, &new, old_file, new_file) {
+            Some(e) => Outcome::Fail(format!("{e} after the edits:\n{text}")),
+            None => Outcome::Pass,
+        }
+    });
 }
 
 /// `cirka check --error-format=json` (FEAT-0306, ADR-161): with the exit
