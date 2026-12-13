@@ -30,5 +30,14 @@ f m x = x
 useF : (0 i : Int) -> Int -> Int
 useF i a = f i a
 
+-- A function value whose parameter's refinement uses an erased variable,
+-- used where any `Int` is given (review of FEAT-0306): its wrapper would
+-- check the refinement on the erased `m`.
+below : (0 m : Int) -> {i : Int | i < m} -> Int
+below m i = i
+
+useAll : (0 m : Int) -> List Int -> List Int
+useAll m xs = map (below m) xs
+
 main : IO ()
-main = printInt (use True 1 + useNat (S Z) 7 + useF 1 2)
+main = printInt (use True 1 + useNat (S Z) 7 + useF 1 2 + sum (useAll 5 [1, 2]))

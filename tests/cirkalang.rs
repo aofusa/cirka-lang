@@ -864,9 +864,9 @@ fn cirkalang_preconditions_checked_at_run_time() {
 /// and a v2 `refined(…)`), in the interpreter and in native code (with
 /// the leak check when the program ends normally). Also refinements that
 /// mention earlier parameters of the value, each checked on the parameter
-/// it names, and values checked against a parameter type that only a
-/// refinement solves (review of FEAT-0306). It needs no Z3: nothing here
-/// can be proved.
+/// it names, results and lambdas, and values checked against a parameter
+/// type that only a refinement solves (review of FEAT-0306). It needs no
+/// Z3: nothing here can be proved.
 #[test]
 fn cirkalang_refined_values_checked_at_run_time() {
     cirka_testkit::init();
@@ -874,7 +874,7 @@ fn cirkalang_refined_values_checked_at_run_time() {
     let cfg = cirka_driver::Config::from_env();
     let root = repo_root().join("tests/cirkalang/contracts");
     type Broken<'a> = &'a [(&'a str, &'a str)];
-    let cases: [(&str, &[&str], &[&str], (&str, &str), Broken); 4] = [
+    let cases: [(&str, &[&str], &[&str], (&str, &str), Broken); 5] = [
         (
             "refined_values_check",
             &["--contracts=check"],
@@ -931,6 +931,25 @@ fn cirkalang_refined_values_checked_at_run_time() {
                 (
                     "4\n",
                     "contract violated in `Main.main`: parameter `x` of `Main.clamp`: lo <= hi",
+                ),
+            ],
+        ),
+        (
+            "refined_values_check_results",
+            &["--contracts=check"],
+            &[
+                "of the result of `Main.neg`: `(neg x) > 0`",
+                "of the parameter `d` of this lambda: `d /= 0`",
+            ],
+            ("5\n", "5\n2\n"),
+            &[
+                (
+                    "0\n",
+                    "contract violated in `Main.pos`: result of `Main.neg`: (neg x) > 0",
+                ),
+                (
+                    "1\n",
+                    "contract violated in `Main.lambda`: parameter `d` of a lambda: d /= 0",
                 ),
             ],
         ),
@@ -1044,6 +1063,8 @@ fn cirkalang_checks_cannot_use_erased_variables() {
                 "the refinement `if s then a /= 0 else True` cannot be checked at run time: it uses the erased `s`",
                 "the refinement `case k of { Z => True; S {s01} => a > 5 }` cannot be checked at run time: it uses the erased `k`",
                 "the refinement `i > 0` cannot be checked at run time: it uses the erased `i`",
+                "the refinement of the parameter `i` of `Main.below` cannot be checked at run \
+                 time: it uses the erased `m`",
             ][..],
         ),
     ] {
@@ -1062,6 +1083,11 @@ fn cirkalang_checks_cannot_use_erased_variables() {
             err.contains("- it would be checked here, in `Main.useF`"),
             "{file}: {err}"
         );
+        // A coerced function value (review of FEAT-0306) names the
+        // refinement in a note.
+        if file == "refine_erased.cirka" {
+            assert!(err.contains("= note: the refinement is `i < m`"), "{err}");
+        }
         if file == "requires_v2_erased.cirka" {
             assert!(
                 err.contains(

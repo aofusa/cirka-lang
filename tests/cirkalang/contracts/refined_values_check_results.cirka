@@ -1,0 +1,21 @@
+module Main
+
+-- With `--contracts=check`, the result of a function value used at a type
+-- that promises more of it, and a lambda whose parameter is refined
+-- (review of FEAT-0306), checked in their wrappers. Input 5 passes them,
+-- 0 breaks the first and 1 the second.
+neg : Int -> Int
+neg x = 0 - x
+
+total
+pos : Int -> {r : Int | r > 0}
+pos = neg
+
+lambda : List Int -> List Int
+lambda xs = map (\(d : {d : Int | d /= 0}) => divNZ 10 d) xs
+
+main : IO ()
+main = do
+  n <- readInt
+  printInt (pos (0 - n))
+  printInt (sum (lambda [n - 1]))

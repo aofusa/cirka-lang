@@ -50,5 +50,17 @@ total
 pos : Int -> {r : Int | r > 0}
 pos = neg
 
+-- A refinement in the type of a parameter of the value's type, which the
+-- value does not know of: `app0` gives `0` to the function it is given.
+app0 : (Int -> Int) -> Int
+app0 f = f 0
+
+nested : ({d : Int | d /= 0} -> Int) -> Int
+nested = app0
+
+-- A function value that is a variable.
+useF : ({d : Int | d /= 0} -> Int) -> List Int -> List Int
+useF f xs = map f xs
+
 main : IO ()
 main = printInt 0
