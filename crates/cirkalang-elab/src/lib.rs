@@ -33,7 +33,8 @@ pub fn elaborate_with(rp: &rast::Program, every_extern_item: bool) -> Elaborated
     let mut e = elab::Elab::new(rp);
     e.every_extern_item = every_extern_item;
     e.run();
-    let mut diags = dedup(e.diags.take());
+    let mut diags = e.diags.take();
+    cirka_diagnostics::dedup(&mut diags);
     if diags.iter().any(|d| d.is_error()) {
         return Elaborated {
             program: None,
@@ -58,16 +59,4 @@ pub fn elaborate_with(rp: &rast::Program, every_extern_item: bool) -> Elaborated
         program: Some(prog),
         diags,
     }
-}
-
-fn dedup(ds: Vec<Diagnostic>) -> Vec<Diagnostic> {
-    let mut out: Vec<Diagnostic> = Vec::new();
-    for d in ds {
-        if !out.iter().any(|o| {
-            o.code == d.code && o.message == d.message && o.primary_span() == d.primary_span()
-        }) {
-            out.push(d);
-        }
-    }
-    out
 }

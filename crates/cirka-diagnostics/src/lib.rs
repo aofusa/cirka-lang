@@ -353,6 +353,14 @@ impl Style {
     }
 }
 
+/// Drops the diagnostics that repeat an earlier one: the same code,
+/// primary span and message (BUG-0085: a declaration that the compiler
+/// copies is checked in each copy). The first of each is kept, in order.
+pub fn dedup(ds: &mut Vec<Diagnostic>) {
+    let mut seen = std::collections::HashSet::new();
+    ds.retain(|d| seen.insert((d.code.clone(), d.primary_span(), d.message.clone())));
+}
+
 /// Display width of a character in a monospace terminal (East Asian wide
 /// characters take two columns).
 pub fn char_width(c: char) -> usize {
@@ -569,6 +577,29 @@ pub fn install_ice_hook_with(tool: &'static str, format: json::ErrorFormat) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dedup_keeps_the_first_of_identical_diagnostics() {
+        let f = FileId(0);
+        let e = |m: &str, s| {
+            Diagnostic::error(m)
+                .with_code("E1101")
+                .with_label(Span::new(f, s, s + 1), "")
+        };
+        let mut ds = vec![
+            e("a", 1),
+            e("a", 1).with_note("a copy"),
+            e("a", 2),
+            e("b", 1),
+            e("a", 1),
+        ];
+        dedup(&mut ds);
+        let got: Vec<(&str, u32, usize)> = ds
+            .iter()
+            .map(|d| (d.message.as_str(), d.labels[0].span.start, d.notes.len()))
+            .collect();
+        assert_eq!(got, [("a", 1, 0), ("a", 2, 0), ("b", 1, 0)]);
+    }
 
     #[test]
     fn line_col_ascii_and_utf8() {

@@ -96,6 +96,31 @@ pub fn compile(
     opts: &Options,
     name: &str,
 ) -> Result<Compiled, Vec<Diagnostic>> {
+    once_each(compile_file(sm, main_file, roots, opts, name))
+}
+
+/// The diagnostics of `r`, each once: a declaration that the compiler
+/// copies is checked in each copy (BUG-0085).
+fn once_each(r: Result<Compiled, Vec<Diagnostic>>) -> Result<Compiled, Vec<Diagnostic>> {
+    match r {
+        Ok(mut c) => {
+            cirka_diagnostics::dedup(&mut c.warnings);
+            Ok(c)
+        }
+        Err(mut ds) => {
+            cirka_diagnostics::dedup(&mut ds);
+            Err(ds)
+        }
+    }
+}
+
+fn compile_file(
+    sm: &mut SourceMap,
+    main_file: &Path,
+    roots: &[PathBuf],
+    opts: &Options,
+    name: &str,
+) -> Result<Compiled, Vec<Diagnostic>> {
     let flags = frontend_flags(opts).map_err(|d| vec![d])?;
     let ropts = resolve_options(opts, flags.syntax.unwrap_or_default());
     let rp = timed(opts, "parse and resolve", || {
@@ -164,6 +189,14 @@ fn library_only(rp: &rast::Program, libs: &HashSet<String>) -> Vec<Diagnostic> {
 /// Compiles the package at `path` (a directory or its `cirka.toml`) and its
 /// dependencies down to Core (FEAT-0214).
 pub fn compile_package(
+    sm: &mut SourceMap,
+    path: &Path,
+    opts: &Options,
+) -> Result<Compiled, Vec<Diagnostic>> {
+    once_each(compile_package_at(sm, path, opts))
+}
+
+fn compile_package_at(
     sm: &mut SourceMap,
     path: &Path,
     opts: &Options,

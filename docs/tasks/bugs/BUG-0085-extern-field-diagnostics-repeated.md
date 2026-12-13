@@ -1,6 +1,6 @@
 # BUG-0085: extern の構造体のフィールドの未定義の型が、同じ所に 5 回報告される
 
-- 状態: todo
+- 状態: done
 - 重大度: minor
 - 発見箇所: FEAT-0306 (項目 4 の設計の調査)
 - 関連: FEAT-0306, FEAT-0250
@@ -56,8 +56,11 @@ extern の構造体は AST の上で展開され (`cirkalang-syntax` の `cexter
 
 ## 修正
 
-- [ ] 回帰テストを追加
-- [ ] 修正 (FEAT-0306 の項目 2 で、同じコード・主な位置・文言の診断を 1 つにまとめる)
+- [x] 回帰テストを追加 (`tests/cirkalang/fail/type/extern_field_unknown.cirka` (legacy)、
+  `tests/cirkalang/fail/resolve-v2/extern_field_unknown.cirka` (v2)、`cirka-diagnostics` の
+  `dedup_keeps_the_first_of_identical_diagnostics`)
+- [x] 修正 (FEAT-0306 の項目 2): `cirka` の `compile` と `compile_package` が、結果の診断から同じコード・主な位置・文言の
+  ものを 1 つにまとめる (`cirka_diagnostics::dedup`。最初のものを順に残す)。推敲器が持っていた同じ処理もこの関数にした。
 
 ## メモ
 
