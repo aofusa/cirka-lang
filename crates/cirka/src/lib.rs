@@ -54,6 +54,19 @@ pub fn lib_roots() -> Vec<PathBuf> {
     ]
 }
 
+/// The syntax that `cirka bindgen` writes without `--syntax=`: the
+/// compiler's default ([`Syntax::DEFAULT`], 12-cirkalang.md §9.1 design
+/// decision 15), so that the two change together (FEAT-0306, ADR-160).
+/// The shared `cirka-bindgen` has its own type: it cannot depend on the
+/// CirkaLang front end.
+pub fn bindgen_syntax() -> cirka_bindgen::Syntax {
+    // No wildcard: a new syntax is mapped here.
+    match Syntax::DEFAULT {
+        Syntax::Legacy => cirka_bindgen::Syntax::Legacy,
+        Syntax::V2 => cirka_bindgen::Syntax::V2,
+    }
+}
+
 /// The result of compiling a CirkaLang program.
 pub struct Compiled {
     pub core: Program,
@@ -430,6 +443,18 @@ mod tests {
             cirkalang_resolve::Options::default().syntax,
             Syntax::DEFAULT
         );
+    }
+
+    /// `cirka bindgen` writes the compiler's default syntax (FEAT-0306).
+    #[test]
+    fn bindgen_follows_the_default_syntax() {
+        assert_eq!(bindgen_syntax().name(), Syntax::DEFAULT.name());
+        for s in [Syntax::Legacy, Syntax::V2] {
+            assert_eq!(
+                cirka_bindgen::Syntax::from_name(s.name()).map(|b| b.name()),
+                Some(s.name())
+            );
+        }
     }
 
     const V2_MAIN: &str = r#"module Main;

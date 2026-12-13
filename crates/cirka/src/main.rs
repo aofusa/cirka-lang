@@ -10,7 +10,8 @@ const USAGE: &str =
   --syntax=legacy|v2 chooses the syntax of the program's own modules, over `syntax` in its
        cirka.toml (default: that key, else legacy); dependencies keep theirs
   test [--filter=S] runs the `test` declarations, each in its own process
-       cirka bindgen [options] HEADER.h [-o FILE.cirka] (extern declarations for a C header)";
+       cirka bindgen [options] HEADER.h [-o FILE.cirka] (extern declarations for a C header,
+       in the syntax of --syntax=legacy|v2, default legacy as for programs)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -19,7 +20,13 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if args.first().is_some_and(|a| a == "bindgen") {
-        return cirka_bindgen::cli::main("cirka", &args[1..], cirka_bindgen::Lang::Cirka);
+        // Without `--syntax=`, the compiler's default syntax (FEAT-0306).
+        return cirka_bindgen::cli::main_with_default(
+            "cirka",
+            &args[1..],
+            cirka_bindgen::Lang::Cirka,
+            cirka::bindgen_syntax(),
+        );
     }
     cirka_driver::cli::main("cirka", USAGE, &cirka::frontend)
 }

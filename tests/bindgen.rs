@@ -168,6 +168,68 @@ fn same_declarations(legacy: &str, v2: &str) -> Result<(), String> {
     }
 }
 
+/// `cirka bindgen` writes the syntax of `--syntax=`, else the compiler's
+/// default; an unknown syntax, and `--syntax=` given to `achc bindgen`,
+/// are usage errors (FEAT-0306).
+#[test]
+fn bindgen_cli_syntax() {
+    cirka_testkit::init();
+    let (achc, cirka) = cirka_integration::cli_bins();
+    let dir = repo_root().join("tests/bindgen/gen");
+    let golden = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    // The arguments of the gen case extern.h, with the header relative to
+    // the directory (as the golden names it).
+    let header = cirka_testkit::Header::parse(&golden("extern.h"));
+    let bindgen = |bin: &Path, syntax: &[&str]| {
+        let mut args = vec!["bindgen".to_string()];
+        args.extend(syntax.iter().map(|s| s.to_string()));
+        args.extend(
+            header
+                .get("bindgen")
+                .unwrap()
+                .split_whitespace()
+                .map(String::from),
+        );
+        args.push("extern.h".into());
+        run(bin, &args, &dir)
+    };
+    let default = match cirkalang_syntax::Syntax::DEFAULT {
+        cirkalang_syntax::Syntax::Legacy => "extern.cirka",
+        cirkalang_syntax::Syntax::V2 => "extern.v2.cirka",
+    };
+    for (syntax, expected) in [
+        (&["--syntax=v2"][..], "extern.v2.cirka"),
+        (&["--syntax=legacy"][..], "extern.cirka"),
+        (&[][..], default),
+    ] {
+        let out = bindgen(cirka, syntax);
+        assert_eq!(out.code, 0, "{syntax:?}: {}", out.stderr);
+        assert!(
+            out.stdout == golden(expected),
+            "{syntax:?} does not write {expected}:\n{}",
+            cirka_testkit::line_diff(&golden(expected), &out.stdout)
+        );
+    }
+    let out = bindgen(cirka, &["--syntax=bogus"]);
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    for part in [
+        "cirka bindgen: unknown syntax mode in `--syntax=bogus`",
+        "usage: cirka bindgen",
+        "--syntax=legacy|v2",
+    ] {
+        assert!(out.stderr.contains(part), "{part} in\n{}", out.stderr);
+    }
+    assert!(out.stdout.is_empty(), "{}", out.stdout);
+    let out = bindgen(achc, &["--syntax=v2"]);
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    for part in [
+        "achc bindgen: `--syntax` is an option of `cirka bindgen`",
+        "usage: achc bindgen",
+    ] {
+        assert!(out.stderr.contains(part), "{part} in\n{}", out.stderr);
+    }
+}
+
 /// [`same_declarations`] tells a v2 module that declares the same as a
 /// legacy one from one that does not, and from one that does not parse.
 #[test]
