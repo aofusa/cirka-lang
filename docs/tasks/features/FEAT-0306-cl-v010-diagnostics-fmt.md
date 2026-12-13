@@ -170,5 +170,62 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
   - ホストでも、Docker のイメージから写したヘッダ (`CPATH`) と Vulkan のローダへのリンク (`LIBRARY_PATH`) を与えると、
     `bindgen_run` の 5 件はどれも飛ばされずに通った (Vulkan の v2 の題材も -O0・-O2 で `Main.cirka.stdout` と同じ出力)。
   - Docker のゲート (両構文で生成した `Vulkan.Sys` を使う 2 つのプログラム、none (import だけ) と use
-    (`VULKAN_MAIN`) の `cirka check` をリリースビルドで 3 回ずつ測る。v2 の中央値が legacy の 1.10 倍以下かつ 5.0 s 以下。
-    FEAT-0255 の基準は none 1.99 s・use 2.69 s) と、Docker での `--test driver` は後の段で走らせ、結果をここに記録する。
+    (`VULKAN_MAIN`) の `cirka check` をリリースビルドで 3 回ずつ交互に測る。v2 の中央値が legacy の 1.10 倍以下かつ 5.0 s 以下。
+    FEAT-0255 の基準は none 1.99 s・use 2.69 s) の結果は、下のレビューの修正の後に記録した。Docker での `--test driver` は
+    受け入れの段で走らせる。
+- 項目 4・5 のレビュー (独立した 2 本) と修正: 指摘 5 件 (うち 2 件は同じ、予約語の一覧の検査) はどれも再現でき、実在した。
+  それぞれ回帰テストを付けて直し、ホストの試験の失敗も直した。
+  - 予約語の一覧の漏れの検査 `all_keywords_are_listed` は `Kw::ALL` の長さを `BorrowIO` の位置と比べたので、`BorrowIO` の後に
+    足して位置を与えた予約語は `Kw::ALL` になくても通った (`bindgen_reserves_every_keyword` も `Kw::ALL` しか見ない)。型 `Kw`・
+    `Kw::ALL`・`Kw::name`・字句解析器の表を 1 つの表 `keywords!` から作り、`Kw::ALL` の外に予約語がありえないようにした
+    (7a7808b)。991334c のコミットメッセージと ADR-160 の「`Kw::ALL` と比べる試験で保つ」は 7a7808b の前は成り立っていなかった
+    (履歴は書き換えない)。08-ffi.md が `rewrite` (両構文の予約語) を将来の予約語と書いていた誤りも直した。
+  - `achc bindgen --syntax=bogus` が、aCHC が受け付けない `--syntax=legacy`・`--syntax=v2` を勧めた。`--syntax=` の値は道具の側で
+    確かめ、aCHC はどの値も同じ使い方の誤り (終了コード 2) にする (8e7c75f)。
+  - 閉じた BUG-0084 の期待される動作 (どの C の名前でもコンパイルできる) に反して、`$` (clang が許す GNU 拡張)・ASCII 以外の
+    文字の C の名前と、関数ポインタの型の `dyn_T`・`wrap_T` と同じ名前の C の関数で、両構文の出力がコンパイルできなかった
+    (項目 4 の前から)。期待される動作を狭めずに直した (0a9b4ba)。調べる中で見つけた、先頭の `_` の後が数字の型・定数の名前
+    (E1001) と、構造体・共用体・列挙の構成子 `MkT` と重なる型・定数・列挙定数 (E1103) も同じコミットで直した。aCHC の出力の
+    同じ名前の不具合は BUG-0087 に起票した (起票だけ)。
+  - ホストの試験の失敗 (`tests/bindgen.rs` の 4 件、「cannot load libclang」) は環境の問題として報告されたが、`CIRKA_LLVM_VERSION`
+    (`.env.sample` の 23) の LLVM がない所で、bindgen が組み込みヘッダに使う `CIRKA_CLANG` の LLVM の libclang を探さない不具合
+    だった。BUG-0086 として直した (59ca14d)。`CIRKA_LLVM_VERSION`・`CIRKA_LIBCLANG` を与えないホスト (LLVM 18) で
+    `--test bindgen` の 7 件が通る。
+  - 追加・変更したテスト: cirka-bindgen の単体テスト `names_outside_cirkalang`・`made_names_miss_the_c_names`・
+    `clang::tests::libclang_candidates`・`cli::tests::arguments` (変更)、cirkalang-syntax の `all_keywords_are_listed` (書き直し)、
+    `tests/bindgen.rs` の `bindgen_finds_the_libclang_of_cirka_clang`・`bindgen_cli_syntax` (aCHC の `--syntax=bogus` を加えた)、
+    gen のケース `names.h` (`.cirka`・`.v2.cirka`。`// achc: BUG-0087` のヘッダで `.hs` を作らない)。修正の前の `cirka` の
+    `names.h` の出力は、両構文で `cirka check --extern-items=all` が E1001・E1002・E1103・E1108 で失敗する。
+  - `vulkan_core.h` から両構文で生成し直したモジュールは修正の前とバイト単位で同じ (ヘッダのパスを書く 1 行目を除く。ホストの
+    libclang 18)。legacy は `lib/cirkalang/vulkan/Vulkan/Sys.cirka` と同じなので lib は変えていない。ほかの gen の期待出力も
+    変わらない。
+- 項目 4 の Docker のゲート (0a9b4ba、リリースビルド、Vulkan のヘッダは VK_HEADER_VERSION 275): 2 回とも、正しさの検査
+  (両構文の生成、legacy の出力 = `lib/cirkalang/vulkan/Vulkan/Sys.cirka` (1 行目を除く)、v2 の出力にブロックコメント・タブなし、
+  4 つのプログラムの検査、両構文の名前解決の結果 (`--dump=rn`) が同じバイト列 (none 9,525,365・use 9,526,480 バイト)、
+  `--extern-items=all` の検査 (legacy 44.7 s・v2 45.2 s、2 回目 41.5 s・46.9 s)) と v2 / legacy の比は通り、v2 の中央値が
+  5.0 s を超えて GATE FAIL。legacy も同じだけ遅い。最大 RSS はどれも 435〜436 MB。中央値 (最小〜最大、幅 = 最大 - 最小 と
+  中央値に対する割合) と v2 / legacy の比:
+  - 1 回目: none は legacy 7.406 s (7.178〜7.414、0.236 s・3.2%)・v2 7.779 s (6.824〜8.090、1.266 s・16.3%)、比 1.050。
+    use は legacy 10.811 s (9.428〜11.535、2.107 s・19.5%)・v2 9.312 s (8.453〜10.646、2.193 s・23.6%)、比 0.861。
+    FEAT-0255 の基準 (none 1.99 s・use 2.69 s) との差は、legacy +272.2%・+301.9%、v2 +290.9%・+246.2%。
+  - 2 回目 (1 回目が時間だけで落ち、幅が揺れを示したので、コードを変えずにもう 1 回): none は legacy 7.565 s
+    (7.405〜8.936、1.531 s・20.2%)・v2 8.258 s (6.374〜8.953、2.579 s・31.2%)、比 1.092。use は legacy 10.880 s
+    (10.092〜11.804、1.712 s・15.7%)・v2 10.582 s (10.008〜10.600、0.592 s・5.6%)、比 0.973。基準との差は、legacy
+    +280.2%・+304.5%、v2 +315.0%・+293.4%。
+  - 計測の直後とその後のホストの試験の間、ホスト (Intel Core i5-3320M、2 コア 4 スレッド) の 4 つの CPU はどれも最低の
+    1.2 GHz (最大 3.3 GHz、governor は schedutil。負荷をかけても上がらず、熱による抑制の回数は 0) で動き、別の VM (qemu) が
+    CPU 時間の 4〜5 割 (`vmstat` の guest) を使っていた (load average 3.7〜5.6)。
+    `--time-passes` の内訳は、FEAT-0255 の基準と同じ段の比で 3〜5 倍 (none の構文解析と名前解決 3.6〜4.5 s、基準 1.19 s)。
+    legacy の出力は lib と同じで、legacy も同じだけ遅いので、5.0 s の超過は v2 の出力によるものではない (同じ条件で交互に
+    測った v2 / legacy は 2 回とも 1.10 以下)。基準との 3〜5 倍の差の多くは CPU の周波数 (最大の 36%) とほかの VM の負荷に
+    よると見るが、FEAT-0255 の後のコンパイラの変更による遅れがないことは、この計測では確かめていない (同じ環境で前の版と
+    比べていない)。コードは変えていない。
+  - `docker-p13.sh` の `script` のモードでは、コンテナの `/scripts` が空 (Docker からスクラッチのディレクトリが見えない) で
+    スクリプトがなく終了コード 127 になった。同じスクリプトを変えずに `cmd` のモードで渡して (base64) 2 回走らせた。
+- 項目 4・5 のレビューの修正の後のホストの試験 (bd3551b、LLVM 18、`CIRKA_LLVM_VERSION`・`CIRKA_LIBCLANG` を与えない): 単体テスト
+  (cirkalang-syntax 42・cirka-bindgen 17・cirka 11 件) と `--test workspace --test bindgen --test driver --test cirkalang`
+  (4・7・7・28 件) が通った (Vulkan のヘッダ・libopenblas・glslc が要るケースはスキップ)。項目 5 のリークの検査:
+  `cirka_source_tests` の 12 件 (legacy 5・v2 7) はどれも `CIRKA_LEAK_CHECK=1` で、期待どおりの報告と終了コードになった。
+  リークの報告は `leak`・`v2/leak` の解放しないコールバックのテストの `cirka: leaked object #4 kind=1 tag=1 size=16`・
+  `cirka: 1 objects leaked` (意図どおりの失敗、終了コード 1) だけで、ほかの題材と v2 のパッケージ `new-lib` (2 件) には
+  リークの報告がない。
