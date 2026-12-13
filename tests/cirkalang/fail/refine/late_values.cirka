@@ -1,0 +1,44 @@
+module Main
+
+import Data.Array as A
+
+-- Values checked against the parameter type of a function that only a
+-- refinement solves, whose own type is not known then (review of
+-- FEAT-0306): each is checked against the refinement, as if the type had
+-- been known (before, the refined type reached the type variable of `-`,
+-- `zero` and `sum`, whose results were then trusted to have it, and the
+-- programs divided by zero or read out of bounds). None of it holds.
+
+zero : Num a => a
+zero = fromInt 0
+
+sub5 : Num a => a -> a
+sub5 x = x - 5
+
+apply : (a -> b) -> a -> b
+apply f x = f x
+
+ok : {d : Int | d /= 0}
+ok = 3
+
+difference : Int
+difference = sum (map (divNZ 10) [1 - 1])
+
+method : Int
+method = sum (map (divNZ 10) [zero])
+
+summed : Int
+summed = sum (map (divNZ 100) [sum [1, -1]])
+
+helper : Int
+helper = apply (divNZ 10) (sub5 5)
+
+-- With a refined value before or after it.
+mixed : Int
+mixed = sum (map (divNZ 10) [5 - 5, ok]) + sum (map (divNZ 10) [ok, 5 - 5])
+
+outside : Int
+outside = sum (map (A.index (A.fromList [10, 20, 30])) [1 - 2])
+
+main : IO ()
+main = printInt 0

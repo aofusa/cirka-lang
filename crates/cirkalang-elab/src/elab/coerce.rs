@@ -16,11 +16,24 @@
 //!
 //! Elsewhere (inside data types, `IO`, instance heads), the refinements of
 //! function types must be the same ([`Ev::strict_refinements`]).
+//!
+//! A meta in a parameter type that only a refinement would solve (the `a`
+//! of `map` in `map (divNZ 10) xs`) waits for the other constraints, and
+//! gets the refined type by default when nothing else solves it. What is
+//! checked against it while it waits, and whose own type is not known
+//! (`5 - 5` in `map (divNZ 10) [5 - 5]`), is a late value: its type is
+//! not unified with the meta, but with the base type of what the meta
+//! turns out to be, and the refinements of the meta become its marks, as
+//! if it had been checked against them at once (`check_refined`). A meta
+//! that a trait constraint is about when its default is given gets the
+//! base type instead: what was checked against it, the result of a method
+//! (`1 - 1`, `fromInt 0`), is not known to have the refinement, and a
+//! refined type would be trusted for it (BUG-0081).
 
 use super::*;
 
 /// The use of a value at a type whose function types have other
-/// refinements than its own.
+/// refinements than its own, or a late value.
 pub(super) struct Coercion {
     cx: Cxt,
     expected: Val,
@@ -30,6 +43,12 @@ pub(super) struct Coercion {
     /// run time ([`RefineSite::erased`], BUG-0075).
     erased: bool,
     function: CoercedFn,
+    /// A late value: one checked against a meta that waits for a refined
+    /// default, whose own type was not known then. Its type `actual` is
+    /// unified with the base type of `expected` once that is known
+    /// ([`Elab::link_late_values`]), and the refinements of `expected`
+    /// become its marks (no wrapper).
+    late: bool,
     state: State,
 }
 
@@ -46,6 +65,9 @@ enum State {
     /// another context (a meta solved from the type of a value that holds
     /// it), with its variables substituted.
     Wrap(Vec<usize>),
+    /// A late value with marks at these refinement sites: those of the
+    /// refinements of its type, outermost first.
+    Marks(Vec<usize>),
     /// The types do not agree (reported).
     Failed,
 }
@@ -95,11 +117,12 @@ enum Pos {
 }
 
 /// The first of the coercions not decided yet: those of the definition
-/// being elaborated, the last ones.
+/// being elaborated, the last ones (late values may be decided before the
+/// others).
 fn first_undecided(cs: &[Coercion]) -> usize {
     cs.iter()
-        .rposition(|c| !matches!(c.state, State::Undecided))
-        .map_or(0, |i| i + 1)
+        .position(|c| matches!(c.state, State::Undecided))
+        .unwrap_or(cs.len())
 }
 
 /// A name written in the source: not generated (`_`, `x$1`).
@@ -167,6 +190,119 @@ impl<'r> Elab<'r> {
         }
     }
 
+    /// Whether a pending trait constraint mentions the meta `meta`.
+    fn trait_goal_on(&self, meta: &Val) -> bool {
+        let Val::Neutral(Head::Meta(m), _) = self.ev().force(meta.clone()) else {
+            return false;
+        };
+        self.pending.borrow().iter().any(|p| match &p.goal {
+            Goal::Instance(goal) => mentions_meta(&self.quote(&p.cx, goal), m),
+            Goal::Int { .. } => false,
+        })
+    }
+
+    /// The refinements of `ty` as it stands (metas forced, nothing
+    /// unfolded), outermost first: `(base, predicate)` of each layer.
+    pub(super) fn refinement_layers(&self, ty: &Val) -> Vec<(Val, Val)> {
+        let ev = self.ev();
+        let mut layers = Vec::new();
+        let mut base = ev.force(ty.clone());
+        while let Some((b, pred)) = ev.refinement(&base) {
+            layers.push((b.clone(), pred));
+            base = ev.force(b);
+        }
+        layers
+    }
+
+    /// Whether a value of type `actual`, checked against `expected`, a meta
+    /// that waits for a refined default ([`Elab::awaits_refinement`]), is
+    /// a late value: its own type is another meta.
+    pub(super) fn is_late(&self, expected: &Val, actual: &Val) -> bool {
+        let ev = self.ev();
+        match (ev.force(expected.clone()), ev.force(actual.clone())) {
+            (Val::Neutral(Head::Meta(e), _), Val::Neutral(Head::Meta(a), _)) => e != a,
+            _ => false,
+        }
+    }
+
+    /// The late value `t` of type `actual`, checked against `expected`
+    /// ([`Elab::is_late`]): a placeholder, decided by
+    /// [`Elab::link_late_values`].
+    pub(super) fn late_value(
+        &self,
+        cx: &Cxt,
+        span: Span,
+        expected: &Val,
+        actual: &Val,
+        t: Term,
+        rig: Mult,
+    ) -> Term {
+        let erased = rig == Mult::Zero || self.at_zero_mult();
+        self.record(
+            Coercion {
+                cx: cx.clone(),
+                expected: expected.clone(),
+                actual: actual.clone(),
+                span,
+                erased,
+                function: CoercedFn::Value,
+                late: true,
+                state: State::Undecided,
+            },
+            t,
+        )
+    }
+
+    /// Decides the late values whose expected type is known now (with
+    /// `all`, every one): the type of the value is unified with the base
+    /// type of the expected one, whose refinements become its marks, at
+    /// sites like those of `check_refined`. Returns whether any was
+    /// decided.
+    pub(super) fn link_late_values(&self, all: bool) -> bool {
+        let mut any = false;
+        let (first, n) = {
+            let cs = self.coercions.borrow();
+            (first_undecided(&cs), cs.len())
+        };
+        for id in first..n {
+            let (cx, expected, actual, span, erased) = {
+                let cs = self.coercions.borrow();
+                let c = &cs[id];
+                if !c.late || !matches!(c.state, State::Undecided) {
+                    continue;
+                }
+                (
+                    c.cx.clone(),
+                    c.expected.clone(),
+                    c.actual.clone(),
+                    c.span,
+                    c.erased,
+                )
+            };
+            let e = self.ev().force(expected);
+            if !all && matches!(e, Val::Neutral(Head::Meta(_), _)) {
+                continue;
+            }
+            any = true;
+            let layers = self.refinement_layers(&e);
+            let base = layers.last().map_or(e, |(b, _)| b.clone());
+            let state = if !self.unify_or_err(&cx, span, &base, &actual) {
+                State::Failed
+            } else if layers.is_empty() {
+                State::Same
+            } else {
+                State::Marks(
+                    layers
+                        .iter()
+                        .map(|_| self.refine_site(span, false, None, erased))
+                        .collect(),
+                )
+            };
+            self.coercions.borrow_mut()[id].state = state;
+        }
+        any
+    }
+
     /// Records the coercion of `t` from `actual` to `expected`, and
     /// returns its placeholder `primCoerce {actual} {expected} id t`, whose
     /// erased argument (the wrapper) is the number of the coercion until
@@ -182,23 +318,33 @@ impl<'r> Elab<'r> {
         erased: bool,
         function: CoercedFn,
     ) -> Term {
+        self.record(
+            Coercion {
+                cx: cx.clone(),
+                expected: expected.clone(),
+                actual: actual.clone(),
+                span,
+                erased,
+                function,
+                late: false,
+                state: State::Undecided,
+            },
+            t,
+        )
+    }
+
+    /// Records `c`, the coercion of `t`, and returns its placeholder.
+    fn record(&self, c: Coercion, t: Term) -> Term {
         let Some(coerce) = self.prog.builtins.coerce else {
             return t;
         };
+        let (actual, expected) = (self.quote(&c.cx, &c.actual), self.quote(&c.cx, &c.expected));
         let mut cs = self.coercions.borrow_mut();
         let id = cs.len();
-        cs.push(Coercion {
-            cx: cx.clone(),
-            expected: expected.clone(),
-            actual: actual.clone(),
-            span,
-            erased,
-            function,
-            state: State::Undecided,
-        });
+        cs.push(c);
         let app = |f: Term, x: Term, i: Icit| Term::App(Rc::new(f), Rc::new(x), i);
-        let h = app(Term::Global(coerce), self.quote(cx, actual), Icit::Impl);
-        let h = app(h, self.quote(cx, expected), Icit::Impl);
+        let h = app(Term::Global(coerce), actual, Icit::Impl);
+        let h = app(h, expected, Icit::Impl);
         let h = app(h, Term::Lit(Lit::Int(id as i64)), Icit::Expl);
         app(h, t, Icit::Expl)
     }
@@ -335,12 +481,45 @@ impl<'r> Elab<'r> {
     /// against the refinement. Returns whether any was given.
     pub(super) fn default_refinements(&self) -> bool {
         let defaults = std::mem::take(&mut *self.refinement_defaults.borrow_mut());
+        self.give_defaults(defaults)
+    }
+
+    /// Gives the meta `ty` its refined default now, if it waits for one:
+    /// a pattern needs its type (`\d => case d of { 1 => ... }` where `d`
+    /// is passed to `divNZ 10` too). Returns whether it was given.
+    pub(super) fn default_refinement_of(&self, ty: &Val) -> bool {
+        let ev = self.ev();
+        let Val::Neutral(Head::Meta(m), _) = ev.force(ty.clone()) else {
+            return false;
+        };
+        let defaults = std::mem::take(&mut *self.refinement_defaults.borrow_mut());
+        let (mine, rest): (Vec<_>, Vec<_>) = defaults.into_iter().partition(|(_, meta, _)| {
+            matches!(ev.force(meta.clone()), Val::Neutral(Head::Meta(m2), _) if m2 == m)
+        });
+        *self.refinement_defaults.borrow_mut() = rest;
+        self.give_defaults(mine)
+    }
+
+    /// Gives the metas of `defaults` that are not solved their defaults. A
+    /// meta that a pending trait constraint is about gets the base type of
+    /// its default instead: what was checked against it may be the result
+    /// of a method (`1 - 1 : a` with `Num a`), which got no mark, and whose
+    /// refined type would be trusted (BUG-0081).
+    fn give_defaults(&self, defaults: Vec<(u32, Val, Val)>) -> bool {
         let ev = self.ev();
         let mut any = false;
         for (lvl, meta, refined) in defaults {
-            if matches!(ev.force(meta.clone()), Val::Neutral(Head::Meta(_), _))
-                && ev.unify(lvl, &meta, &refined).is_ok()
-            {
+            if !matches!(ev.force(meta.clone()), Val::Neutral(Head::Meta(_), _)) {
+                continue;
+            }
+            let default = if self.trait_goal_on(&meta) {
+                self.refinement_layers(&refined)
+                    .last()
+                    .map_or(refined, |(base, _)| base.clone())
+            } else {
+                refined
+            };
+            if ev.unify(lvl, &meta, &default).is_ok() {
                 any = true;
             }
         }
@@ -351,7 +530,8 @@ impl<'r> Elab<'r> {
     /// being elaborated, whose metas are solved). Returns whether there
     /// were any.
     pub(super) fn decide_coercions(&self) -> bool {
-        let mut any = false;
+        // The late values whose expected type is still not known.
+        let mut any = self.link_late_values(true);
         let (first, n) = {
             let cs = self.coercions.borrow();
             (first_undecided(&cs), cs.len())
@@ -657,13 +837,13 @@ impl<'r> Elab<'r> {
             None => None,
             Some(c) => match &c.state {
                 State::Undecided => return None,
-                state => Some((state.clone(), c.erased)),
+                state => Some((state.clone(), c.erased, c.span)),
             },
         };
         let z = |t: &Term| self.zonk(lvl, t);
         let mut out = match decided {
-            Some((State::Same, _)) => z(args[3].0),
-            Some((State::Wrap(sites), erased)) => {
+            Some((State::Same, ..)) => z(args[3].0),
+            Some((State::Wrap(sites), erased, _)) => {
                 // The wrapper of the value from the types of this
                 // placeholder, where it is (at `lvl`), with the decided
                 // sites.
@@ -690,7 +870,31 @@ impl<'r> Elab<'r> {
                     }
                 }
             }
-            Some((State::Failed | State::Undecided, _)) => Term::Error,
+            Some((State::Marks(sites), erased, span)) => {
+                // The marks of the refinements of the type here (a copy may
+                // have more: they get new sites), innermost first.
+                let env: Env = (0..lvl).map(Val::var).collect();
+                let e = self.ev().eval(&env, args[1].0);
+                let mut t = z(args[3].0);
+                if let Some(refine) = self.prog.builtins.refine {
+                    let mut sites = sites.into_iter();
+                    let marks: Vec<_> = self
+                        .refinement_layers(&e)
+                        .into_iter()
+                        .map(|layer| {
+                            let site = sites
+                                .next()
+                                .unwrap_or_else(|| self.refine_site(span, false, None, erased));
+                            (layer, site)
+                        })
+                        .collect();
+                    for ((base, pred), site) in marks.into_iter().rev() {
+                        t = self.refine_mark_at(lvl, refine, &base, &pred, site, t);
+                    }
+                }
+                t
+            }
+            Some((State::Failed | State::Undecided, ..)) => Term::Error,
             None => {
                 self.report(Diagnostic::ice(format!("coercion {id} unknown")));
                 Term::Error
@@ -731,5 +935,37 @@ fn strip_subsets(t: &Term, subset: GName) -> Term {
         Term::Lam(x, m, i, a, b) => Term::Lam(x.clone(), *m, *i, go(a), go(b)),
         Term::Let(x, m, a, v, b) => Term::Let(x.clone(), *m, go(a), go(v), go(b)),
         _ => t.clone(),
+    }
+}
+
+/// Whether `t` mentions the meta `m`.
+fn mentions_meta(t: &Term, m: u32) -> bool {
+    match t {
+        Term::Meta(x) | Term::InsertedMeta(x, _) => *x == m,
+        Term::Pi(_, _, _, a, b) | Term::Lam(_, _, _, a, b) | Term::App(a, b, _) => {
+            mentions_meta(a, m) || mentions_meta(b, m)
+        }
+        Term::Let(_, _, a, v, b) => {
+            mentions_meta(a, m) || mentions_meta(v, m) || mentions_meta(b, m)
+        }
+        Term::Case(c) => {
+            mentions_meta(&c.scrut, m)
+                || mentions_meta(&c.ret, m)
+                || c.default.as_ref().is_some_and(|d| mentions_meta(d, m))
+                || c.alts.iter().any(|a| match a {
+                    Alt::Con {
+                        fields,
+                        refine,
+                        body,
+                        ..
+                    } => {
+                        fields.iter().any(|(_, _, t)| mentions_meta(t, m))
+                            || refine.iter().any(|(_, t)| mentions_meta(t, m))
+                            || mentions_meta(body, m)
+                    }
+                    Alt::Lit { body, .. } => mentions_meta(body, m),
+                })
+        }
+        _ => false,
     }
 }

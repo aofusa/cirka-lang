@@ -1774,6 +1774,51 @@ fn literals_get_refinements_decided_later() {
     }
 }
 
+/// What is checked against a parameter type that only a refinement solves
+/// (the `a` of `mapL pos`), and whose own type is not known then (the
+/// result of a method), is checked against the refinement at the base
+/// type, like a value checked against the refined type at once (review of
+/// FEAT-0306): the type of `sub 5 5` is `Int`, not the refined type that
+/// `sub` would be trusted to return, and its literals are not marked.
+/// Checked before the function is, it makes the type variable a trait
+/// constraint is about, which takes the base type: the use of `pos` shows
+/// the refinement. The tests run TT Lint.
+#[test]
+fn late_values_are_checked_at_the_base_type() {
+    let p = ok_with(
+        &coerce_prelude(),
+        "module Main\n\
+         trait Sub a where\n\
+         \x20 sub : a -> a -> a\n\
+         impl Sub Int where\n\
+         \x20 sub x y = primSubInt x y\n\
+         pos : {d : Int | primLeInt 1 d} -> Int\n\
+         pos d = d\n\
+         flipMap : List a -> (a -> b) -> List b\n\
+         flipMap xs f = mapL f xs\n\
+         late : List Int\n\
+         late = mapL pos (sub 5 5 :: Nil)\n\
+         early : List Int\n\
+         early = flipMap (sub 5 5 :: Nil) pos\n",
+    );
+    let out = tt::print_program(&p);
+    let late = body_of(&out, "late");
+    assert!(
+        late.contains("mapL pos (primRefine (\\d => primLeInt 1 d) 0 (sub 5 5) :: Nil)"),
+        "{out}"
+    );
+    assert!(!body_of(&out, "early").contains("primRefine (\\d => primLeInt 1 d) 0 5"));
+    assert_eq!(
+        coerced_sites(&p),
+        [(
+            "Main.early".into(),
+            Some("d".into()),
+            false,
+            "Main.pos".into()
+        )]
+    );
+}
+
 /// [`PRELUDE`] with refinement types and coercions (`primCoerce`), which
 /// make the refinements of function types exact (FEAT-0306), and `mapL`.
 fn coerce_prelude() -> String {

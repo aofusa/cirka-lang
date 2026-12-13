@@ -1693,9 +1693,15 @@ impl<'r> Elab<'r> {
         // An expected type that a refinement is the default of keeps the
         // refinement of what is checked against it (`map (divNZ 10) [x,
         // y]` with `x` refined, `coerce.rs`).
-        let (t, a) = self.infer_with(cx, e, rig, self.awaits_refinement(ty));
+        let awaits = self.awaits_refinement(ty);
+        let (t, a) = self.infer_with(cx, e, rig, awaits);
         self.app_expect.borrow_mut().take();
         let (t, a) = self.insert_implicits(cx, t, a, sp(e));
+        // What has no known type of its own then (`5 - 5`) is checked
+        // against the type that the meta turns out to have later.
+        if awaits && self.is_late(ty, &a) {
+            return self.late_value(cx, sp(e), ty, &a, t, rig);
+        }
         // A function value is coerced where it is used at a type with other
         // refinements (12-cirkalang.md §9.1).
         match self.coerce_or_err(cx, sp(e), ty, &a, t, rig) {
@@ -3689,7 +3695,9 @@ impl<'r> Elab<'r> {
         };
         let mut xty = self.whnf(&self.ty_val(cx, x));
         if matches!(xty, Val::Neutral(Head::Meta(_), _))
-            && (self.solve_pending(false) || self.default_literals())
+            && (self.solve_pending(false)
+                || self.default_refinement_of(&xty)
+                || self.default_literals())
         {
             self.solve_pending(false);
             xty = self.whnf(&self.ty_val(cx, x));

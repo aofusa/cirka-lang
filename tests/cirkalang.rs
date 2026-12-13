@@ -864,8 +864,9 @@ fn cirkalang_preconditions_checked_at_run_time() {
 /// and a v2 `refined(…)`), in the interpreter and in native code (with
 /// the leak check when the program ends normally). Also refinements that
 /// mention earlier parameters of the value, each checked on the parameter
-/// it names (review of FEAT-0306). It needs no Z3: nothing here can be
-/// proved.
+/// it names, and values checked against a parameter type that only a
+/// refinement solves (review of FEAT-0306). It needs no Z3: nothing here
+/// can be proved.
 #[test]
 fn cirkalang_refined_values_checked_at_run_time() {
     cirka_testkit::init();
@@ -873,14 +874,14 @@ fn cirkalang_refined_values_checked_at_run_time() {
     let cfg = cirka_driver::Config::from_env();
     let root = repo_root().join("tests/cirkalang/contracts");
     type Broken<'a> = &'a [(&'a str, &'a str)];
-    let cases: [(&str, &[&str], &[&str], (&str, &str), Broken); 3] = [
+    let cases: [(&str, &[&str], &[&str], (&str, &str), Broken); 4] = [
         (
             "refined_values_check",
             &["--contracts=check"],
             &[
-                "the parameter `d` of `Prelude.divNZ`",
-                "the parameter `i` of `Data.Array.index`",
-                "the parameter `d` of `Main.safeDiv`",
+                "of the parameter `d` of `Prelude.divNZ`",
+                "of the parameter `i` of `Data.Array.index`",
+                "of the parameter `d` of `Main.safeDiv`",
             ],
             ("21\n", "109\n2\n9\n"),
             &[
@@ -901,7 +902,7 @@ fn cirkalang_refined_values_checked_at_run_time() {
         (
             "refined_values_check_v2",
             &["--syntax=v2", "--contracts=check"],
-            &["the parameter `d` of `Main.safeDiv`"],
+            &["of the parameter `d` of `Main.safeDiv`"],
             ("11\n", "22\n"),
             &[(
                 "10\n",
@@ -912,9 +913,9 @@ fn cirkalang_refined_values_checked_at_run_time() {
             "refined_values_check_dependent",
             &["--contracts=check"],
             &[
-                "the parameter `x` of `Main.g`",
-                "the parameter `i` of `Data.Array.index`",
-                "the parameter `x` of `Main.clamp`",
+                "of the parameter `x` of `Main.g`",
+                "of the parameter `i` of `Data.Array.index`",
+                "of the parameter `x` of `Main.clamp`",
             ],
             ("1\n", "25\n3\n5\n"),
             &[
@@ -933,6 +934,28 @@ fn cirkalang_refined_values_checked_at_run_time() {
                 ),
             ],
         ),
+        (
+            "late_values_check",
+            &["--contracts=check"],
+            &[
+                "`(0 <= (fromInt (n - 1)))",
+                "`(x - 1) /= 0`",
+                "of the parameter `d` of `Prelude.divNZ`",
+            ],
+            ("2\n", "20\n100\n-100\n"),
+            &[
+                (
+                    "0\n",
+                    "contract violated in `Main.main`: (0 <= (fromInt (n - 1))) && \
+                     ((fromInt (n - 1)) < (size (fromList (10 :: (20 :: (30 :: Nil))))))",
+                ),
+                ("1\n", "contract violated in `Main.main`: (x - 1) /= 0"),
+                (
+                    "3\n",
+                    "contract violated in `Main.main`: parameter `d` of `Prelude.divNZ`: d /= 0",
+                ),
+            ],
+        ),
     ];
     for (name, flags, warned, (input, output), broken) in cases {
         let path = root.join(format!("{name}.cirka"));
@@ -942,7 +965,7 @@ fn cirkalang_refined_values_checked_at_run_time() {
         for w in warned {
             assert!(
                 warnings.contains("warning[W0507]: checked at run time")
-                    && warnings.contains(&format!("the refinement of {w}")),
+                    && warnings.contains(&format!("the refinement {w}")),
                 "{name}: {warnings}"
             );
         }

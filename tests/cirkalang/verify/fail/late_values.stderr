@@ -1,0 +1,30 @@
+error[E0501]: cannot prove the refinement `(x - 1) /= 0`
+  --> tests/cirkalang/verify/fail/late_values.cirka:12:31
+   |
+12 | composed = (divNZ 10 . (\x => x - 1)) 1
+   |                               ^^^^^ in `Main.composed`
+   = note: counterexample: x = 1
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from
+error[E0501]: cannot prove the refinement `(x + 1) /= 0`
+  --> tests/cirkalang/verify/fail/late_values.cirka:15:41
+   |
+15 | composed2 n = compose (divNZ 10) (\x => x + 1) n
+   |                                         ^^^^^ in `Main.composed2`
+   = note: counterexample: x = -1
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from
+error[E0501]: cannot prove the refinement of the parameter `d` of `Prelude.divNZ`: `d /= 0`
+  --> tests/cirkalang/verify/fail/late_values.cirka:21:33
+   |
+21 | flipped = sum (flip map [1 - 1] (divNZ 10))
+   |                                 ^^^^^^^^^^ in `Main.flipped`
+   = note: counterexample: d = 0
+   = note: it is used as a value of type `Int -> Int`, whose parameter does not have this refinement
+   = help: pass a function that checks its argument and handles the values without this refinement, or give this refinement to the type of the values it is applied to
+error[E0501]: cannot prove the refinement of the parameter `d` of `Prelude.divNZ`: `d /= 0`
+  --> tests/cirkalang/verify/fail/late_values.cirka:24:18
+   |
+24 | inner = sum (map (divNZ 10) (map (\x => x - 1) [1, 2]))
+   |                  ^^^^^^^^^^ in `Main.inner`
+   = note: counterexample: d = 0
+   = note: it is used as a value of type `Int -> Int`, whose parameter does not have this refinement
+   = help: pass a function that checks its argument and handles the values without this refinement, or give this refinement to the type of the values it is applied to

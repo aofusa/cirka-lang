@@ -131,13 +131,15 @@ impl<'r> Elab<'r> {
             // Effects are improved before literals are defaulted: the
             // state of `n <- get; put (n + 1)` comes from the row. Refined
             // defaults come before the literals' (`map (divNZ 10) [1, 2]`
-            // checks its literals against the refinement), and coercions
-            // are decided last, when every meta that can be is solved
-            // (`coerce.rs`).
+            // checks its literals against the refinement), and so do the
+            // late values that they decide (`[1 - 1]` takes the base type,
+            // which may not be `Int`). Coercions are decided last, when
+            // every meta that can be is solved (`coerce.rs`).
             if !progress
                 && !(finish
                     && (self.improve_effects()
                         || self.default_refinements()
+                        || self.link_late_values(false)
                         || self.default_literals()
                         || self.decide_coercions()))
             {

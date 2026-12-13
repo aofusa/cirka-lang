@@ -1,0 +1,27 @@
+module Main
+
+-- Values checked against the parameter type of a function that only a
+-- refinement solves (review of FEAT-0306). None of it holds.
+
+compose : (b -> c) -> (a -> b) -> a -> c
+compose f g x = f (g x)
+
+-- The result of a lambda whose parameter type is not known: it is checked
+-- against the refinement, under what is known of the parameter.
+composed : Int
+composed = (divNZ 10 . (\x => x - 1)) 1
+
+composed2 : Int -> Int
+composed2 n = compose (divNZ 10) (\x => x + 1) n
+
+-- Checked before the function is: the type variable of `-` takes the
+-- type without the refinement (its result is not known to have it), and
+-- the use of `divNZ 10` must show the refinement.
+flipped : Int
+flipped = sum (flip map [1 - 1] (divNZ 10))
+
+inner : Int
+inner = sum (map (divNZ 10) (map (\x => x - 1) [1, 2]))
+
+main : IO ()
+main = printInt 0
