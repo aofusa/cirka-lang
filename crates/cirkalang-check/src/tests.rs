@@ -24,6 +24,7 @@ prim primLeInt : Int -> Int -> Bool
 prim panic : {a : LType} -> String -> a
 prim subsetOf : (a : Type) -> (a -> Bool) -> Type
 prim primRefine : {a : Type} -> (0 p : a -> Bool) -> (0 site : Int) -> a -> a
+prim primCoerce : {a : Type} -> {b : Type} -> (0 w : a -> b) -> a -> b
 
 (+) : Int -> Int -> Int
 x + y = primAddInt x y
@@ -664,4 +665,69 @@ fn preconditions_of_unnamed_functions_are_named_by_their_predicates() {
         msgs,
         ["contract violated in `Main.open`: precondition: a <= 5"]
     );
+}
+
+/// A function value used at a type whose parameter does not have its
+/// refinement (BUG-0074): `mapL (safeDiv 10) xs` with `xs : List Int`
+/// gives any `Int` to `safeDiv 10`. The refinement is an obligation of the
+/// use, about the parameter of `safeDiv`. With `--contracts=check`, it is
+/// checked in the wrapper of the value, which then runs (`let coerced$ =
+/// safeDiv 10 in \d => coerced$ (checkContract … d)`); a coercion whose
+/// refinement is proved leaves the value as it is.
+#[test]
+fn coerced_refinements_are_obligations() {
+    let src = "module Main\n\
+               mapL : (a -> b) -> List a -> List b\n\
+               mapL f Nil = Nil\n\
+               mapL f (x :: xs) = f x :: mapL f xs\n\
+               safeDiv : (n : Int) -> {d : Int | primLeInt 1 d} -> Int\n\
+               safeDiv n d = n + d\n\
+               divAll : List Int -> List Int\n\
+               divAll xs = mapL (safeDiv 10) xs\n\
+               always : (n : Int) -> {d : Int | primLeInt 1 2} -> Int\n\
+               always n d = n + d\n\
+               fine : List Int -> List Int\n\
+               fine xs = mapL (always 10) xs\n";
+    let (_, c) = checked_in(src, Contracts::Verify);
+    let verb = if cirka_smt::Solver::from_env().is_some() {
+        "prove"
+    } else {
+        "verify"
+    };
+    assert_eq!(
+        messages(&c),
+        [format!(
+            "E0501: cannot {verb} the refinement of the parameter `d` of `Main.safeDiv`: `1 <= d`"
+        )]
+    );
+    assert!(
+        c.diags[0].notes.iter().any(|n| n
+            == "it is used as a value of type `Int -> Int`, whose parameter does not have this \
+                refinement"),
+        "{:?}",
+        c.diags[0]
+    );
+    let (mut prog, c) = checked_in(src, Contracts::Check);
+    assert_eq!(
+        messages(&c),
+        [format!(
+            "W0507: checked at run time: cannot {verb} the refinement of the parameter `d` of \
+             `Main.safeDiv`: `1 <= d`"
+        )]
+    );
+    assert_eq!(
+        c.unproved
+            .iter()
+            .map(|(_, m)| m.as_str())
+            .collect::<Vec<_>>(),
+        ["contract violated in `Main.divAll`: parameter `d` of `Main.safeDiv`: 1 <= d"]
+    );
+    insert_checks(&mut prog, &c.unproved);
+    let div_all = body_of(&prog, "Main.divAll");
+    assert!(mentions_global(&prog, div_all, "Prelude.checkContract"));
+    assert!(!mentions_global(&prog, div_all, "Prelude.primCoerce"));
+    let fine = body_of(&prog, "Main.fine");
+    assert!(!mentions_global(&prog, fine, "Prelude.primCoerce"));
+    assert!(!mentions_global(&prog, fine, "Prelude.checkContract"));
+    assert!(mentions_global(&prog, fine, "Main.always"));
 }

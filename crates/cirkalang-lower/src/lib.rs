@@ -718,11 +718,13 @@ impl<'a> Lower<'a> {
         args.reverse();
         icits.reverse();
         // A refinement mark `primRefine {a} p site x` is `x` at run time
-        // (spec-v0.0.4.md §3): no call to the identity `Prelude.primRefine`,
-        // so that unoptimized code is that of the program without the
-        // refinement too (FEAT-0306).
+        // (spec-v0.0.4.md §3), and a coerced function value `primCoerce {a}
+        // {b} w f` is `f` (12-cirkalang.md §9.1): no call to the identities
+        // `Prelude.primRefine` and `Prelude.primCoerce`, so that unoptimized
+        // code is that of the program without the refinement too
+        // (FEAT-0306).
         if let Term::Global(g) = h
-            && self.p.prim_of(*g) == Some(Prim::Refine)
+            && matches!(self.p.prim_of(*g), Some(Prim::Refine | Prim::Coerce))
             && args.len() > 3
         {
             let mut v = args[3].clone();
@@ -1969,6 +1971,8 @@ impl<'a> Lower<'a> {
             Prim::MkUnique | Prim::Freeze => id1(),
             // Proofs are erased: rewriting is the identity (spec-v0.0.4.md §2.2).
             Prim::Rewrite | Prim::Refine => id1(),
+            // A coerced value is the value, at the other type.
+            Prim::Coerce => self.skeleton(ty, 1, |a, r| c::Expr::Cast(Box::new(a[0].clone()), r)),
             // ---- arrays (spec-v0.0.2.md §7) ----
             Prim::ArrayNew => self.skeleton(ty, 2, |a, r| {
                 let elem = array_elem(&r);

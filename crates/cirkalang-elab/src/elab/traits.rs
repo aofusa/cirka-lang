@@ -129,8 +129,18 @@ impl<'r> Elab<'r> {
             }
             any |= progress;
             // Effects are improved before literals are defaulted: the
-            // state of `n <- get; put (n + 1)` comes from the row.
-            if !progress && !(finish && (self.improve_effects() || self.default_literals())) {
+            // state of `n <- get; put (n + 1)` comes from the row. Refined
+            // defaults come before the literals' (`map (divNZ 10) [1, 2]`
+            // checks its literals against the refinement), and coercions
+            // are decided last, when every meta that can be is solved
+            // (`coerce.rs`).
+            if !progress
+                && !(finish
+                    && (self.improve_effects()
+                        || self.default_refinements()
+                        || self.default_literals()
+                        || self.decide_coercions()))
+            {
                 break;
             }
         }

@@ -1,0 +1,24 @@
+error[E0501]: cannot prove the refinement of the parameter `d` of `Main.safeDiv`: `d /= 0`
+ --> tests/cirkalang/verify/fail/refined_values_v2.cirka:9:44
+  |
+9 | fn divAll(ds : List Int) -> List Int { map (safeDiv 10) ds }
+  |                                            ^^^^^^^^^^^^ in `Main.divAll`
+  = note: counterexample: d = 0
+  = note: it is used as a value of type `Int -> Int`, whose parameter does not have this refinement
+  = help: pass a function that checks its argument and handles the values without this refinement, or give this refinement to the type of the values it is applied to
+error[E0501]: cannot prove the refinement of the parameter `d` of this lambda: `d /= 0`
+  --> tests/cirkalang/verify/fail/refined_values_v2.cirka:12:7
+   |
+12 |   map (\(d : refined(d : Int | d /= 0)) => divNZ 10 d) xs
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ in `Main.lambda`
+   = note: counterexample: d = 0
+   = note: it is used as a value of type `Int -> Int`, whose parameter does not have this refinement
+   = help: pass a function that checks its argument and handles the values without this refinement, or give this refinement to the type of the values it is applied to
+error[E0501]: cannot prove the refinement of the parameter `d` of `Main.safeDiv`: `d /= 0`
+  --> tests/cirkalang/verify/fail/refined_values_v2.cirka:16:24
+   |
+16 |   let k : Int -> Int = safeDiv 10;
+   |                        ^^^^^^^^^^ in `Main.annotated`
+   = note: counterexample: d = 0
+   = note: it is used as a value of type `Int -> Int`, whose parameter does not have this refinement
+   = help: pass a function that checks its argument and handles the values without this refinement, or give this refinement to the type of the values it is applied to

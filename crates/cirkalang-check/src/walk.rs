@@ -12,6 +12,7 @@
 use cirkalang_elab::eval::Ev;
 use cirkalang_elab::tt::*;
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 /// How an argument relates to a parameter of the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -525,6 +526,25 @@ impl<'a> Walker<'a> {
 
     /// `g args`.
     fn app_global(&mut self, g: GName, args: &[&Term]) {
+        // A coerced function value `primCoerce {a} {b} w f …` (12-cirkalang.md
+        // §9.1): the marks of the wrapper `w` are checked with its parameter
+        // bound to `f`, as in `let coerced$ = f in <body of w>`.
+        if Some(g) == self.prog.builtins.coerce
+            && args.len() >= 4
+            && let Term::Lam(x, m, _, ty, body) = args[2]
+        {
+            self.walk(&Term::Let(
+                x.clone(),
+                *m,
+                ty.clone(),
+                Rc::new(args[3].clone()),
+                body.clone(),
+            ));
+            for a in &args[4..] {
+                self.walk(a);
+            }
+            return;
+        }
         // A value checked against a refinement type: `primRefine {a} p
         // site v`. Its predicate `p` is walked under its site: the marks in
         // it are checked at run time only with it.

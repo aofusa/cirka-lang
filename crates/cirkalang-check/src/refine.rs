@@ -18,6 +18,7 @@ use cirka_diagnostics::Diagnostic;
 use cirka_smt::{Expr, Outcome, Query, Solver};
 use cirkalang_elab::eval::Ev;
 use cirkalang_elab::tt::*;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -70,6 +71,18 @@ enum About<'a> {
     /// The precondition of an application (FEAT-0305), with the name of
     /// the function when it is known ([`RefineSite::callee`]).
     Precondition(Option<&'a str>),
+    /// A refinement that a function value must meet where it is used at a
+    /// function type without it ([`RefineSite::coerced`]).
+    Coerced(&'a Coerced),
+}
+
+/// The function of a coerced refinement, in a diagnostic.
+fn coerced_fn(c: &Coerced) -> String {
+    match &c.function {
+        CoercedFn::Global(f) => format!("`{f}`"),
+        CoercedFn::Lambda => "this lambda".into(),
+        CoercedFn::Value => "this function".into(),
+    }
 }
 
 /// What an obligation is about, and its predicate.
@@ -92,6 +105,16 @@ impl Subject<'_> {
                 format!("the precondition of `{f}`"),
                 format!(": `{}`", self.shown),
             ),
+            About::Coerced(c) => {
+                let f = coerced_fn(c);
+                let what = match &c.param {
+                    _ if c.nested => format!("the refinement in the type of {f}"),
+                    _ if c.result => format!("the refinement of the result of {f}"),
+                    Some(x) => format!("the refinement of the parameter `{x}` of {f}"),
+                    None => format!("the refinement of a parameter of {f}"),
+                };
+                (what, format!(": `{}`", self.shown))
+            }
         }
     }
 
@@ -112,11 +135,39 @@ impl Subject<'_> {
             "{what} cannot be checked at run time: it uses the erased `{x}`"
         ))
         .with_code("E0501");
-        if tail.is_empty() {
-            d
-        } else {
-            d.with_note(format!("the precondition is `{}`", self.shown))
+        match self.about {
+            _ if tail.is_empty() => d,
+            About::Coerced(_) => d.with_note(format!("the refinement is `{}`", self.shown)),
+            _ => d.with_note(format!("the precondition is `{}`", self.shown)),
         }
+    }
+
+    /// What a diagnostic about a coerced refinement adds: how the value is
+    /// used, and the help.
+    fn coerced(&self, d: Diagnostic, help: bool) -> Diagnostic {
+        let About::Coerced(c) = self.about else {
+            return d;
+        };
+        let t = &c.used_as;
+        let d = d.with_note(if c.nested {
+            format!("it is used as a value of type `{t}`, where this refinement is not known")
+        } else if c.result {
+            format!("it is used as a value of type `{t}`, whose result must have this refinement")
+        } else {
+            format!(
+                "it is used as a value of type `{t}`, whose parameter does not have this refinement"
+            )
+        });
+        if !help {
+            return d;
+        }
+        d.with_help(if c.result {
+            "give the function a result type with this refinement, or pass a function that \
+             checks its result"
+        } else {
+            "pass a function that checks its argument and handles the values without this \
+             refinement, or give this refinement to the type of the values it is applied to"
+        })
     }
 
     /// The message of its run-time check in the definition `def`.
@@ -130,6 +181,20 @@ impl Subject<'_> {
                 "contract violated in `{def}`: precondition of `{f}`: {}",
                 self.shown
             ),
+            About::Coerced(c) => {
+                let f = match &c.function {
+                    CoercedFn::Global(f) => format!("`{f}`"),
+                    CoercedFn::Lambda => "a lambda".into(),
+                    CoercedFn::Value => "a function value".into(),
+                };
+                let what = match &c.param {
+                    _ if c.nested => format!("refinement in the type of {f}"),
+                    _ if c.result => format!("result of {f}"),
+                    Some(x) => format!("parameter `{x}` of {f}"),
+                    None => format!("a parameter of {f}"),
+                };
+                format!("contract violated in `{def}`: {what}: {}", self.shown)
+            }
         }
     }
 }
@@ -175,7 +240,9 @@ pub fn check(
             running.contains(&ob.path)
         };
         let subject = Subject {
-            about: if site.precondition {
+            about: if let Some(c) = &site.coerced {
+                About::Coerced(c)
+            } else if site.precondition {
                 About::Precondition(site.callee.as_deref())
             } else {
                 About::Refinement
@@ -240,7 +307,9 @@ pub fn check(
 /// `checkContract {a} p msg e`. A precondition is an erased argument,
 /// which lowering drops: the application `h … {m} …` that proves it is
 /// checked before it runs, as `let pre$ = checkContract {()} p msg () in
-/// h … {()} …` (a strict `let`).
+/// h … {()} …` (a strict `let`). So is the erased wrapper `w` of a coerced
+/// function value `primCoerce {a} {b} w f`: with a check in it, the value
+/// is `w f`, as `let coerced$ = f in <body of w>`.
 pub fn insert(
     prog: &Program,
     t: &Term,
@@ -253,10 +322,12 @@ pub fn insert(
     let ins = Insert {
         prog,
         refine,
+        coerce: prog.builtins.coerce,
         chk,
         bool_ty,
         bool_cons,
         msgs,
+        inserted: Cell::new(0),
     };
     ins.go(t, &[])
 }
@@ -265,10 +336,13 @@ pub fn insert(
 struct Insert<'a> {
     prog: &'a Program,
     refine: GName,
+    coerce: Option<GName>,
     chk: GName,
     bool_ty: GName,
     bool_cons: [GName; 2],
     msgs: &'a HashMap<Place, String>,
+    /// The number of checks inserted so far.
+    inserted: Cell<usize>,
 }
 
 fn app(f: Term, x: Term, i: Icit) -> Term {
@@ -319,6 +393,7 @@ impl Insert<'_> {
             return None;
         };
         let p = bind_scruts(self.prog, &self.go(p, &place), self.bool_ty, self.bool_cons);
+        self.inserted.set(self.inserted.get() + 1);
         let h = app(Term::Global(self.chk), (*ty).clone(), *ti);
         let h = app(h, p, *pi);
         let h = app(h, Term::Lit(Lit::Str(Rc::from(m.as_str()))), Icit::Expl);
@@ -327,6 +402,29 @@ impl Insert<'_> {
 
     fn app(&self, t: &Term, path: &[usize]) -> Term {
         let (h, args) = spine(t);
+        // A coerced function value `primCoerce {a} {b} w f …`: its checks
+        // are in the erased wrapper `w`, which then runs, as `let coerced$
+        // = f in <body of w>`. Without a check, the value is `f`, which
+        // costs nothing.
+        if let Term::Global(g) = h
+            && Some(*g) == self.coerce
+            && args.len() >= 4
+            && let Term::Lam(x, _, _, ty, body) = args[2].0
+        {
+            let before = self.inserted.get();
+            let body = self.go(body, path);
+            let checked = self.inserted.get() > before;
+            let f = self.go(args[3].0, path);
+            let mut out = if checked {
+                Term::Let(x.clone(), Mult::Many, ty.clone(), Rc::new(f), Rc::new(body))
+            } else {
+                f
+            };
+            for (a, i) in &args[4..] {
+                out = app(out, self.go(a, path), *i);
+            }
+            return out;
+        }
         let site = self.site(h, &args);
         if let Some(k) = site
             && let Some(checked) = self.checked(&args, k, path)
@@ -416,9 +514,12 @@ fn obligation(
         Val::Con(c, _) if Some(c) == prog.builtins.false_ && ob.conds.is_empty() => {
             return Some((
                 Verdict::Refuted,
-                Diagnostic::error(subject.says(Says::DoesNotHold))
-                    .with_code("E0501")
-                    .with_note("it evaluates to `False`"),
+                subject.coerced(
+                    Diagnostic::error(subject.says(Says::DoesNotHold))
+                        .with_code("E0501")
+                        .with_note("it evaluates to `False`"),
+                    false,
+                ),
             ));
         }
         _ => {}
@@ -426,9 +527,12 @@ fn obligation(
     let Some(solver) = solver else {
         return Some((
             Verdict::Unproved,
-            Diagnostic::error(subject.says(Says::CannotVerify))
-                .with_code("E0501")
-                .with_note("it needs Z3, which was not found (set `CIRKA_Z3`)"),
+            subject.coerced(
+                Diagnostic::error(subject.says(Says::CannotVerify))
+                    .with_code("E0501")
+                    .with_note("it needs Z3, which was not found (set `CIRKA_Z3`)"),
+                true,
+            ),
         ));
     };
     let mut tr = Tr::new(ev, &facts.sorts, names);
@@ -508,6 +612,7 @@ fn obligation(
                 About::Precondition(_) => {
                     "check the arguments, add a condition (`if`), or require it of the caller (`requires`)"
                 }
+                About::Coerced(_) => return Some((Verdict::Unproved, subject.coerced(d, true))),
             };
             Some((Verdict::Unproved, d.with_help(help)))
         }

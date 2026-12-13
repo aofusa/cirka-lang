@@ -74,6 +74,15 @@ prim subsetOf : (a : Type) -> (a -> Bool) -> Type
 
 prim primRefine : {a : Type} -> (0 p : a -> Bool) -> (0 site : Int) -> a -> a
 
+-- A function value used at a type whose function types have other
+-- refinements (12-cirkalang.md §9.1): `primCoerce {a} {b} w f` is `f` at
+-- run time. The erased `w` is `f` eta-expanded, with the marks
+-- (`primRefine`) of what the use must show: the refinements of the
+-- parameters `f` requires and of the results its new type promises.
+-- Elaboration inserts it; `cirkalang-check` checks the marks of `w`, and
+-- with `--contracts=check` runs `w f` where one is not proved.
+private prim primCoerce : {a : Type} -> {b : Type} -> (0 w : a -> b) -> a -> b
+
 -- Operations whose check a proof makes unnecessary (spec-v0.0.4.md §5),
 -- used only by `divNZ`, `modNZ` and `unreachable` below.
 private prim primDivProved : Int -> Int -> Int

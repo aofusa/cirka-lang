@@ -1773,3 +1773,147 @@ fn literals_get_refinements_decided_later() {
         );
     }
 }
+
+/// [`PRELUDE`] with refinement types and coercions (`primCoerce`), which
+/// make the refinements of function types exact (FEAT-0306), and `mapL`.
+fn coerce_prelude() -> String {
+    format!(
+        "{}\
+         prim primCoerce : {{a : Type}} -> {{b : Type}} -> (0 w : a -> b) -> a -> b\n\
+         mapL : (a -> b) -> List a -> List b\n\
+         mapL f Nil = Nil\n\
+         mapL f (x :: xs) = f x :: mapL f xs\n",
+        refine_prelude()
+    )
+}
+
+/// The refinement sites of coerced function values (`RefineSite::coerced`)
+/// in `p`: (definition, parameter, result, function).
+fn coerced_sites(p: &tt::Program) -> Vec<(String, Option<String>, bool, String)> {
+    p.refine_sites
+        .iter()
+        .filter_map(|s| {
+            let c = s.coerced.as_ref()?;
+            let f = match &c.function {
+                tt::CoercedFn::Global(f) => f.clone(),
+                tt::CoercedFn::Lambda => "lambda".into(),
+                tt::CoercedFn::Value => "value".into(),
+            };
+            Some((s.def.clone(), c.param.clone(), c.result, f))
+        })
+        .collect()
+}
+
+/// With coercions, the refinements in function types are exact
+/// (FEAT-0306): a list of functions with a refined parameter is not a list
+/// of functions that take any `Int` (before, `subsetOf` reduced away, and
+/// nothing checked the parameter). The same refinements, up to the names
+/// of the binders, still agree; without `primCoerce` nothing changes.
+#[test]
+fn function_types_compare_refinements_exactly() {
+    let defs = "module Main\n\
+                pos : {d : Int | primLeInt 1 d} -> Int\n\
+                pos d = d\n\
+                fs : List ({d : Int | primLeInt 1 d} -> Int)\n\
+                fs = pos :: Nil\n";
+    let (e, _) = elab_with(
+        &coerce_prelude(),
+        &format!("{defs}bad : List (Int -> Int)\nbad = fs\n"),
+    );
+    let d = e
+        .diags
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E1200"))
+        .unwrap_or_else(|| panic!("{:?}", codes(&e)));
+    assert!(
+        d.notes.iter().any(|n| n
+            == "the types differ only in the refinements of a function type inside them, \
+                which must be the same there"),
+        "{d:?}"
+    );
+    assert!(
+        d.notes
+            .iter()
+            .any(|n| n == "   found `List ({d : Int | primLeInt 1 d} -> Int)`"),
+        "{d:?}"
+    );
+    let (e, _) = elab_with(
+        &coerce_prelude(),
+        &format!("{defs}good : List ({{x : Int | primLeInt 1 x}} -> Int)\ngood = fs\n"),
+    );
+    assert!(e.diags.is_empty(), "{:?}", codes(&e));
+    let (e, _) = elab_with(
+        &refine_prelude(),
+        &format!("{defs}bad : List (Int -> Int)\nbad = fs\n"),
+    );
+    assert!(e.diags.is_empty(), "{:?}", codes(&e));
+}
+
+/// A function value used at a type with the same refinements is left as
+/// it is (FEAT-0306): the elements of `ys` are refined, and the literals
+/// of `lits` get the refinement of the parameter (their marks evaluate to
+/// `True`). No coercion is left, and no refinement site is made for one.
+#[test]
+fn agreeing_coercions_leave_nothing() {
+    let p = ok_with(
+        &coerce_prelude(),
+        "module Main\n\
+         pos : {d : Int | primLeInt 1 d} -> Int\n\
+         pos d = d\n\
+         refinedElems : List ({d : Int | primLeInt 1 d}) -> List Int\n\
+         refinedElems ys = mapL pos ys\n\
+         lits : List Int\n\
+         lits = mapL pos (1 :: 2 :: Nil)\n",
+    );
+    let out = tt::print_program(&p);
+    for def in ["refinedElems", "lits"] {
+        assert!(!body_of(&out, def).contains("primCoerce"), "{out}");
+    }
+    assert!(
+        body_of(&out, "lits").contains("primRefine (\\d => primLeInt 1 d)"),
+        "{out}"
+    );
+    assert_eq!(coerced_sites(&p), []);
+}
+
+/// A function value used at a type without the refinement of its
+/// parameter, or with a refinement of the result that its type does not
+/// have, is coerced (BUG-0074): `primCoerce {a} {b} w f`, whose erased
+/// wrapper `w` marks the refinement where the parameter is given (or the
+/// result is returned). The site says which, and of which function.
+#[test]
+fn refined_function_values_are_coerced() {
+    let p = ok_with(
+        &coerce_prelude(),
+        "module Main\n\
+         pos : {d : Int | primLeInt 1 d} -> Int\n\
+         pos d = d\n\
+         weak : List Int -> List Int\n\
+         weak xs = mapL pos xs\n\
+         lam : List Int -> List Int\n\
+         lam xs = mapL (\\(d : {d : Int | primLeInt 1 d}) => pos d) xs\n\
+         ident : Int -> Int\n\
+         ident x = x\n\
+         promise : Int -> {r : Int | primLeInt 1 r}\n\
+         promise = ident\n",
+    );
+    let out = tt::print_program(&p);
+    for def in ["weak", "lam", "promise"] {
+        let b = body_of(&out, def);
+        assert!(b.contains("primCoerce (\\coerced$ =>"), "{out}");
+        assert!(b.contains("primRefine"), "{out}");
+    }
+    assert_eq!(
+        coerced_sites(&p),
+        [
+            (
+                "Main.weak".into(),
+                Some("d".into()),
+                false,
+                "Main.pos".into()
+            ),
+            ("Main.lam".into(), Some("d".into()), false, "lambda".into()),
+            ("Main.promise".into(), None, true, "Main.ident".into()),
+        ]
+    );
+}

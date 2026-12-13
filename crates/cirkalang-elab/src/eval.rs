@@ -53,6 +53,13 @@ pub struct Ev<'a> {
     pub metas: &'a Metas,
     pub fuel: &'a Cell<u64>,
     pub out_of_fuel: &'a Cell<bool>,
+    /// The refinements in the parameter and result types of function types
+    /// are compared exactly: `{d : Int | d /= 0} -> Int` is not `Int ->
+    /// Int`. Set for the elaborator, which coerces a function value where
+    /// it is used at a type with other refinements (12-cirkalang.md §9.1);
+    /// not for Lint, lowering and the checker, which see elaborated
+    /// programs, where `subsetOf a p` is `a`.
+    pub strict_refinements: bool,
 }
 
 #[derive(Debug)]
@@ -74,7 +81,14 @@ impl<'a> Ev<'a> {
             metas,
             fuel,
             out_of_fuel,
+            strict_refinements: false,
         }
+    }
+
+    /// The same evaluator with [`Ev::strict_refinements`].
+    pub fn with_strict_refinements(mut self) -> Self {
+        self.strict_refinements = true;
+        self
     }
 
     fn tick(&self) -> bool {
@@ -342,6 +356,20 @@ impl<'a> Ev<'a> {
     }
 
     fn prim_reduce(&self, p: Prim, sp: &[Elim]) -> Option<Val> {
+        // A coerced function value is the value: `primCoerce {a} {b} w f x…`
+        // is `f x…` (its arguments are not evaluated).
+        if p == Prim::Coerce {
+            return match sp {
+                [
+                    Elim::App(..),
+                    Elim::App(..),
+                    Elim::App(..),
+                    Elim::App(f, _),
+                    rest @ ..,
+                ] => Some(self.apply_elims(f.clone(), rest.to_vec())),
+                _ => None,
+            };
+        }
         // Only these primitives reduce. The others stay stuck whatever
         // their arguments, which are then not evaluated: evaluating them
         // can be long (the loop that fills a unique array whose size a
@@ -625,10 +653,10 @@ impl<'a> Ev<'a> {
             (Val::Pi(_, m1, i1, d1, c1), Val::Pi(_, m2, i2, d2, c2)) if m1 == m2 && i1 == i2 => {
                 match self.unify_preconditions(lvl, *m1, *i1, d1, d2) {
                     Some(r) => r?,
-                    None => self.sub(lvl, d2, d1, ltype_default)?,
+                    None => self.sub_part(lvl, d2, d1, ltype_default)?,
                 }
                 let x = Val::var(lvl);
-                self.sub(
+                self.sub_part(
                     lvl + 1,
                     &self.inst(c1, x.clone()),
                     &self.inst(c2, x),
@@ -636,6 +664,84 @@ impl<'a> Ev<'a> {
                 )
             }
             _ => self.unify(lvl, &e, &a),
+        }
+    }
+
+    /// [`Ev::sub`] on the parameter or result types of two function types:
+    /// with [`Ev::strict_refinements`], their refinements must be the same
+    /// ([`Ev::unify_part`]).
+    fn sub_part(
+        &self,
+        lvl: u32,
+        expected: &Val,
+        actual: &Val,
+        ltype_default: bool,
+    ) -> Result<(), UnifyError> {
+        if !self.strict_refinements {
+            return self.sub(lvl, expected, actual, ltype_default);
+        }
+        let (e, a) = (self.force(expected.clone()), self.force(actual.clone()));
+        match (self.refinement(&e), self.refinement(&a)) {
+            (Some((eb, p)), Some((ab, q))) => {
+                self.sub_part(lvl, &eb, &ab, ltype_default)?;
+                self.unify(lvl, &p, &q)
+            }
+            (None, None) => self.sub(lvl, &e, &a, ltype_default),
+            _ => self.unify_part(lvl, &e, &a),
+        }
+    }
+
+    /// [`Ev::unify`] on the parameter or result types of two function
+    /// types: with [`Ev::strict_refinements`], their refinements must be
+    /// the same. A meta takes a refined type as it is, and a definition is
+    /// unfolded to find one (a type alias); a refinement on one side only
+    /// is a mismatch.
+    fn unify_part(&self, lvl: u32, x: &Val, y: &Val) -> Result<(), UnifyError> {
+        if !self.strict_refinements {
+            return self.unify(lvl, x, y);
+        }
+        let (x, y) = (self.force(x.clone()), self.force(y.clone()));
+        match (self.refinement(&x), self.refinement(&y)) {
+            (Some((a, p)), Some((b, q))) => {
+                self.unify_part(lvl, &a, &b)?;
+                self.unify(lvl, &p, &q)
+            }
+            (None, None) => self.unify(lvl, &x, &y),
+            (Some(_), None) => self.unify_refined(lvl, &x, &y, false),
+            (None, Some(_)) => self.unify_refined(lvl, &y, &x, true),
+        }
+    }
+
+    /// `refined =? other` ([`Ev::unify_part`]; `other =? refined` when
+    /// `flipped`), where only `refined` is a refinement type.
+    fn unify_refined(
+        &self,
+        lvl: u32,
+        refined: &Val,
+        other: &Val,
+        flipped: bool,
+    ) -> Result<(), UnifyError> {
+        let (x, y) = if flipped {
+            (other, refined)
+        } else {
+            (refined, other)
+        };
+        match other {
+            Val::Neutral(Head::Meta(_), _) | Val::Error => self.unify(lvl, x, y),
+            Val::Neutral(Head::Global(g), _)
+                if matches!(self.prog.get(*g), Global::Def { body: Some(_), .. }) =>
+            {
+                let Some(o) = self.unfold(other) else {
+                    return Err(UnifyError::Mismatch);
+                };
+                let o = self.force(o);
+                if flipped {
+                    self.unify_part(lvl, &o, refined)
+                } else {
+                    self.unify_part(lvl, refined, &o)
+                }
+            }
+            _ => Err(UnifyError::Mismatch),
         }
     }
 
@@ -703,10 +809,10 @@ impl<'a> Ev<'a> {
                 }
                 match self.unify_preconditions(lvl, *m1, *i1, a1, a2) {
                     Some(r) => r?,
-                    None => self.unify(lvl, a1, a2)?,
+                    None => self.unify_part(lvl, a1, a2)?,
                 }
                 let x = Val::var(lvl);
-                self.unify(lvl + 1, &self.inst(c1, x.clone()), &self.inst(c2, x))
+                self.unify_part(lvl + 1, &self.inst(c1, x.clone()), &self.inst(c2, x))
             }
             (Con(c1, a1), Con(c2, a2)) if c1 == c2 && a1.len() == a2.len() => {
                 for (x, y) in a1.iter().zip(a2) {

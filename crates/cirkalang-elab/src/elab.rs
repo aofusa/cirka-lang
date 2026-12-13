@@ -10,11 +10,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+mod coerce;
 mod order;
 mod raii;
 mod send;
 mod traits;
 mod used;
+use coerce::Coercion;
 use traits::{Goal, Pending, Search};
 
 type SLit = cirkalang_resolve::rast::Lit;
@@ -273,6 +275,12 @@ pub struct Elab<'r> {
     /// The signature cycle of each function whose type is in one (E1123,
     /// `order.rs`).
     sig_cycles: RefCell<HashMap<GName, Rc<order::SigCycle>>>,
+    /// The uses of function values at types with other refinements, of
+    /// the whole program, numbered (`coerce.rs`).
+    coercions: RefCell<Vec<Coercion>>,
+    /// The metas of the definition that get a refined type when nothing
+    /// else solves them (`coerce.rs`): (level, meta, refined type).
+    refinement_defaults: RefCell<Vec<(u32, Val, Val)>>,
 }
 
 fn sp(e: &rast::Expr) -> Span {
@@ -366,6 +374,7 @@ impl<'r> Elab<'r> {
             rewrite: f("primRewrite"),
             subset_of: f("subsetOf"),
             refine: f("primRefine"),
+            coerce: f("primCoerce"),
             send_trait: f("Send"),
             cap: f("Cap"),
             capability: f("Capability"),
@@ -407,11 +416,21 @@ impl<'r> Elab<'r> {
             phase: Cell::new(Phase::DataTypes),
             sig_owner: Cell::new(None),
             sig_cycles: RefCell::new(HashMap::new()),
+            coercions: RefCell::new(Vec::new()),
+            refinement_defaults: RefCell::new(Vec::new()),
         }
     }
 
+    /// The evaluator of the elaborator. With the Prelude's `primCoerce`,
+    /// the refinements in function types are compared exactly: function
+    /// values are coerced where they are used (`coerce.rs`).
     fn ev(&self) -> Ev<'_> {
-        Ev::new(&self.prog, &self.metas, &self.fuel, &self.out_of_fuel)
+        let ev = Ev::new(&self.prog, &self.metas, &self.fuel, &self.out_of_fuel);
+        if self.prog.builtins.coerce.is_some() {
+            ev.with_strict_refinements()
+        } else {
+            ev
+        }
     }
 
     fn report(&self, d: Diagnostic) {
@@ -1374,6 +1393,19 @@ impl<'r> Elab<'r> {
                          parameters that the precondition names are given: take them with a \
                          lambda, as `\\x => f a x` (12-cirkalang.md §9.1)",
                     );
+                } else if self.differ_in_refinements(cx, expected, actual) {
+                    // Function types inside other types (FEAT-0306).
+                    d = d
+                        .with_note(
+                            "the types differ only in the refinements of a function type inside \
+                             them, which must be the same there",
+                        )
+                        .with_help(
+                            "write the same refinements in both types; a function value is \
+                             converted to other refinements only where it is used directly (an \
+                             argument, a definition, an annotation), not inside a list or another \
+                             value",
+                        );
                 } else if let Some(k) = self.capability_of(expected) {
                     let k = self.prog.short_name(k);
                     d = d
@@ -1648,17 +1680,23 @@ impl<'r> Elab<'r> {
         if let ExprKind::App(..) = e.kind {
             *self.app_expect.borrow_mut() = Some(ty.clone());
         }
-        let (t, a) = self.infer(cx, e, rig);
+        // An expected type that a refinement is the default of keeps the
+        // refinement of what is checked against it (`map (divNZ 10) [x,
+        // y]` with `x` refined, `coerce.rs`).
+        let (t, a) = self.infer_with(cx, e, rig, self.awaits_refinement(ty));
         self.app_expect.borrow_mut().take();
         let (t, a) = self.insert_implicits(cx, t, a, sp(e));
-        if self.unify_or_err(cx, sp(e), ty, &a) {
-            if self.type_valued(cx.lvl(), ty) {
-                let tv = self.eval(cx, &t);
-                self.check_type_arg(cx, &tv, ty, sp(e));
+        // A function value is coerced where it is used at a type with other
+        // refinements (12-cirkalang.md §9.1).
+        match self.coerce_or_err(cx, sp(e), ty, &a, t, rig) {
+            Some(t) => {
+                if self.type_valued(cx.lvl(), ty) {
+                    let tv = self.eval(cx, &t);
+                    self.check_type_arg(cx, &tv, ty, sp(e));
+                }
+                t
             }
-            t
-        } else {
-            Term::Error
+            None => Term::Error,
         }
     }
 
@@ -1881,21 +1919,39 @@ impl<'r> Elab<'r> {
                 ));
             }
         }
+        let name: Name = b.name.clone().map(Into::into).unwrap_or(px.clone());
+        // The type of the parameter: the expected one, or the annotation
+        // where its refinements differ (then the lambda, a function value
+        // of its own type, is coerced to the expected one, `coerce.rs`).
+        let mut own = None;
         if let Some(t) = &b.ty {
             let tt = self.check_type(cx, t);
             let tv = self.eval(cx, &tt);
-            self.unify_or_err(cx, t.span, &a, &tv);
+            if self.coerces_param(cx, &a, &tv) {
+                own = Some(tv);
+            } else {
+                self.unify_or_err(cx, t.span, &a, &tv);
+            }
         }
-        let name: Name = b.name.clone().map(Into::into).unwrap_or(px.clone());
+        let pty = own.clone().unwrap_or_else(|| (*a).clone());
         if rig != Mult::Zero {
-            self.check_ubind(cx, m, &a, b.span, "parameter");
+            self.check_ubind(cx, m, &pty, b.span, "parameter");
         }
-        let l = self.push(cx, &name, m, &a, None, b.span, b.name.as_deref());
+        let l = self.push(cx, &name, m, &pty, None, b.span, b.name.as_deref());
         let cod = self.ev().inst(&c, Val::var(l));
         let bt = self.check_lam_go(cx, rest, body, &cod, rig, span);
         self.pop(cx, rig != Mult::Zero);
-        let at = self.quote(cx, &a);
-        Term::Lam(name, m, Icit::Expl, Rc::new(at), Rc::new(bt))
+        let at = self.quote(cx, &pty);
+        let lam = Term::Lam(name, m, Icit::Expl, Rc::new(at), Rc::new(bt));
+        match own {
+            None => lam,
+            Some(tv) => {
+                let actual = Val::Pi(px.clone(), m, Icit::Expl, Rc::new(tv), c.clone());
+                let expected = Val::Pi(px, m, Icit::Expl, a, c);
+                let erased = rig == Mult::Zero || self.at_zero_mult();
+                self.coercion(cx, span, &expected, &actual, lam, erased, CoercedFn::Lambda)
+            }
+        }
     }
 
     // ---- inference ----
@@ -2092,6 +2148,11 @@ impl<'r> Elab<'r> {
     }
 
     fn infer(&self, cx: &mut Cxt, e: &rast::Expr, rig: Mult) -> (Term, Val) {
+        self.infer_with(cx, e, rig, false)
+    }
+
+    /// [`Elab::infer`], keeping the refinement of the type (`refined`).
+    fn infer_with(&self, cx: &mut Cxt, e: &rast::Expr, rig: Mult, refined: bool) -> (Term, Val) {
         // An erased expression inferred at run time (`let 0 p = e`, the
         // proof of `rewrite`): an erased value unless its type is a type.
         let saved = (self.erased.get(), self.in_type.get());
@@ -2106,7 +2167,11 @@ impl<'r> Elab<'r> {
         }
         self.erased.set(saved.0);
         self.in_type.set(saved.1);
-        (t, self.unrefine(ty))
+        if refined {
+            (t, ty)
+        } else {
+            (t, self.unrefine(ty))
+        }
     }
 
     /// Whether what is elaborated now is an erased value of a definition
@@ -4251,6 +4316,10 @@ impl<'r> Elab<'r> {
             Term::Pi(x, m, i, a, b) => Term::Pi(x.clone(), *m, *i, z(lvl, a), z(lvl + 1, b)),
             Term::Lam(x, m, i, a, b) => Term::Lam(x.clone(), *m, *i, z(lvl, a), z(lvl + 1, b)),
             Term::App(f, a, i) => {
+                // A decided coercion (`coerce.rs`).
+                if let Some(t) = self.zonk_coercion(lvl, t) {
+                    return t;
+                }
                 // A solved meta applied to arguments: beta-reduce.
                 let mut h: &Term = f;
                 while let Term::App(g, _, _) = h {
@@ -4776,6 +4845,9 @@ impl<'r> Elab<'r> {
     }
 
     fn begin(&self, name: String) {
+        // What an elaboration that stopped before it was done left.
+        self.abandon_coercions();
+        self.refinement_defaults.borrow_mut().clear();
         self.shareable.borrow_mut().clear();
         self.fin_spans.borrow_mut().clear();
         self.fin_held.borrow_mut().clear();
@@ -5992,6 +6064,22 @@ impl Elab<'_> {
             precondition,
             callee,
             erased,
+            coerced: None,
+        });
+        sites.len() - 1
+    }
+
+    /// A new refinement site of a coerced function value (a mark of its
+    /// wrapper, `coerce.rs`).
+    fn coerced_site(&self, span: Span, erased: bool, coerced: Coerced) -> usize {
+        let mut sites = self.sites.borrow_mut();
+        sites.push(RefineSite {
+            span,
+            def: self.current.borrow().clone(),
+            precondition: false,
+            callee: None,
+            erased,
+            coerced: Some(coerced),
         });
         sites.len() - 1
     }
@@ -6007,8 +6095,21 @@ impl Elab<'_> {
         site: usize,
         body: Term,
     ) -> Term {
-        let at = self.quote(cx, a);
-        let pt = self.quote(cx, p);
+        self.refine_mark_at(cx.lvl(), prim, a, p, site, body)
+    }
+
+    /// [`Elab::refine_mark`] at level `lvl`.
+    fn refine_mark_at(
+        &self,
+        lvl: u32,
+        prim: GName,
+        a: &Val,
+        p: &Val,
+        site: usize,
+        body: Term,
+    ) -> Term {
+        let ev = self.ev();
+        let (at, pt) = (ev.quote(lvl, a), ev.quote(lvl, p));
         let app = |f: Term, x: Term, i: Icit| Term::App(Rc::new(f), Rc::new(x), i);
         let mut t = app(Term::Global(prim), at, Icit::Impl);
         for x in [pt, Term::Lit(Lit::Int(site as i64)), body] {

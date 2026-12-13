@@ -342,6 +342,11 @@ pub enum Prim {
     Refine,
     /// `subsetOf a p = a`: the refinement type `{x : a | p x}`.
     Subset,
+    /// `primCoerce {a} {b} w f = f`: the function value `f`, used at a
+    /// type `b` whose function types have other refinements than its type
+    /// `a` (12-cirkalang.md §9.1). The erased `w` is `f` eta-expanded, with
+    /// the marks (`primRefine`) of what the use must show.
+    Coerce,
     /// Operations whose check a proof makes unnecessary (spec-v0.0.4.md
     /// §5): used only by library functions whose arguments are refined.
     ArrayIndexProved,
@@ -553,6 +558,7 @@ impl Prim {
         ("primRewrite", Prim::Rewrite),
         ("primRefine", Prim::Refine),
         ("subsetOf", Prim::Subset),
+        ("primCoerce", Prim::Coerce),
         ("primArrayIndexProved", Prim::ArrayIndexProved),
         ("primArrayReadProved", Prim::ArrayReadProved),
         ("primArrayWriteProved", Prim::ArrayWriteProved),
@@ -781,6 +787,39 @@ pub struct RefineSite {
     /// application) is erased, in a type, an erased argument or an erased
     /// `let`. Lowering drops it, and with it a check.
     pub erased: bool,
+    /// The refinement is one that a function value must meet where it is
+    /// used at a function type without it (a mark in the wrapper of
+    /// `primCoerce`).
+    pub coerced: Option<Coerced>,
+}
+
+/// A refinement that a function value must meet where it is used at a
+/// function type without it (`map (divNZ 10) xs`, 12-cirkalang.md §9.1):
+/// where it is in the type of the value, for the diagnostics and the
+/// message of the run-time check.
+#[derive(Clone, Debug)]
+pub struct Coerced {
+    /// The parameter of the value's type that has the refinement: its
+    /// name, or `None` when it has none (or for the result).
+    pub param: Option<String>,
+    /// The refinement is that of the value's result (its type promises it).
+    pub result: bool,
+    /// Deeper than the parameters and the result of the value's type (in
+    /// the type of a parameter that is itself a function).
+    pub nested: bool,
+    pub function: CoercedFn,
+    /// The type the value is used at, printed.
+    pub used_as: String,
+}
+
+/// The function value of a [`Coerced`] refinement.
+#[derive(Clone, Debug)]
+pub enum CoercedFn {
+    /// A function named by a global (applied or not): its name.
+    Global(String),
+    Lambda,
+    /// A local or another value.
+    Value,
 }
 
 /// A termination measure (spec-v0.0.4.md §1.3): a term of type `Int` or
@@ -887,6 +926,9 @@ pub struct Builtins {
     pub subset_of: Option<GName>,
     /// `primRefine {a} p site x`: `x` checked against `{y : a | p y}`.
     pub refine: Option<GName>,
+    /// `primCoerce {a} {b} w f`: the function value `f` used at a type with
+    /// other refinements ([`Prim::Coerce`]).
+    pub coerce: Option<GName>,
     // Threads (spec-v0.0.5.md §1).
     pub send_trait: Option<GName>,
     /// `Cap` and `Capability` (spec-v0.0.7.md §1).

@@ -1,0 +1,15 @@
+module Main
+
+-- The function types inside other types must have the same refinements
+-- (FEAT-0306): a list of functions whose parameter is refined is not a
+-- list of functions that take any `Int`. A function value is converted to
+-- other refinements only where it is used directly (an argument, a
+-- definition, an annotation).
+fs : List ({d : Int | d /= 0} -> Int)
+fs = [divNZ 10, divNZ 20]
+
+gs : List (Int -> Int)
+gs = fs
+
+main : IO ()
+main = printInt (sum (map (\g => g 0) gs))

@@ -125,11 +125,10 @@ impl<'a> Tr<'a> {
 
     /// An opaque value, shown in counterexamples as `shown` when given.
     fn opaque_shown(&mut self, v: &Val, s: cirka_smt::Sort, shown: Option<&Val>) -> Expr {
-        let refine = self.prog.builtins.refine;
         let key = format!(
             "{:?}{:?}",
             s,
-            strip_refine(&self.ev.quote(100_000, v), refine)
+            strip_refine(&self.ev.quote(100_000, v), &self.prog.builtins)
         );
         let n = self.opaque.len();
         let name = self
@@ -173,11 +172,10 @@ impl<'a> Tr<'a> {
                     && sp.iter().all(|e| matches!(e, Elim::App(..)))
                     && matches!(self.prog.get(*g), Global::Def { body: Some(_), .. }) =>
             {
-                let refine = self.prog.builtins.refine;
                 let k = format!(
                     "{:?}{:?}",
                     want,
-                    strip_refine(&self.ev.quote(100_000, &v), refine)
+                    strip_refine(&self.ev.quote(100_000, &v), &self.prog.builtins)
                 );
                 match self.calls.get(&k) {
                     Some(Some(e)) => return e.clone(),
@@ -240,6 +238,19 @@ impl<'a> Tr<'a> {
                         && let Some(Elim::App(x, _)) = sp.last()
                     {
                         return self.tr(x, want, depth);
+                    }
+                    // A coerced function value is the value.
+                    if *prim == Prim::Coerce
+                        && sp.len() >= 4
+                        && let Elim::App(f, _) = &sp[3]
+                    {
+                        let mut v = f.clone();
+                        for e in &sp[4..] {
+                            if let Elim::App(x, i) = e {
+                                v = self.ev.apply(v, x.clone(), *i);
+                            }
+                        }
+                        return self.tr(&v, want, depth);
                     }
                     if let Some(e) = self.prim(*prim, sp, want, depth) {
                         return e;
@@ -472,7 +483,7 @@ impl<'a> Tr<'a> {
         }
         let key = format!(
             "{:?}",
-            strip_refine(&self.ev.quote(100_000, scrut), self.prog.builtins.refine)
+            strip_refine(&self.ev.quote(100_000, scrut), &self.prog.builtins)
         );
         if !self.records.insert(key) {
             return;
@@ -503,7 +514,7 @@ impl<'a> Tr<'a> {
         }
         let key = format!(
             "{:?}",
-            strip_refine(&self.ev.quote(100_000, v), self.prog.builtins.refine)
+            strip_refine(&self.ev.quote(100_000, v), &self.prog.builtins)
         );
         if let Some(x) = self.stand_ins.get(&key) {
             return Some(x.clone());
@@ -708,18 +719,19 @@ pub fn check(ev: &Ev, solver: &Solver, facts: &Facts, m: &Measure) -> Result<(),
 }
 
 /// The term without its refinement marks (`primRefine {a} p site e` is
-/// `e`), so that the same value checked at different places is the same
-/// SMT term.
-pub(crate) fn strip_refine(t: &Term, refine: Option<GName>) -> Term {
-    let go = |t: &Term| std::rc::Rc::new(strip_refine(t, refine));
+/// `e`) and coercions (`primCoerce {a} {b} w e` is `e`), so that the same
+/// value checked at different places is the same SMT term.
+pub(crate) fn strip_refine(t: &Term, b: &Builtins) -> Term {
+    let refine = b.refine;
+    let go = |t: &Term| std::rc::Rc::new(strip_refine(t, b));
     match t {
         Term::App(f, a, i) => {
             if let Term::App(f2, _, _) = f.as_ref()
                 && let Term::App(f3, _, _) = f2.as_ref()
                 && let Term::App(h, _, _) = f3.as_ref()
-                && matches!(h.as_ref(), Term::Global(g) if Some(*g) == refine)
+                && matches!(h.as_ref(), Term::Global(g) if Some(*g) == refine || Some(*g) == b.coerce)
             {
-                return strip_refine(a, refine);
+                return strip_refine(a, b);
             }
             Term::App(go(f), go(a), *i)
         }
@@ -727,15 +739,13 @@ pub(crate) fn strip_refine(t: &Term, refine: Option<GName>) -> Term {
         Term::Let(x, m, ty, v, b) => Term::Let(x.clone(), *m, ty.clone(), go(v), go(b)),
         Term::Case(c) => {
             let mut c2 = c.as_ref().clone();
-            c2.scrut = strip_refine(&c.scrut, refine);
+            c2.scrut = strip_refine(&c.scrut, b);
             for a in &mut c2.alts {
                 match a {
-                    Alt::Con { body, .. } | Alt::Lit { body, .. } => {
-                        *body = strip_refine(body, refine)
-                    }
+                    Alt::Con { body, .. } | Alt::Lit { body, .. } => *body = strip_refine(body, b),
                 }
             }
-            c2.default = c.default.as_ref().map(|d| strip_refine(d, refine));
+            c2.default = c.default.as_ref().map(|d| strip_refine(d, b));
             Term::Case(std::rc::Rc::new(c2))
         }
         _ => t.clone(),

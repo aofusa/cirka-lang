@@ -1,0 +1,20 @@
+-- syntax: v2
+-- Function values used at types whose parameters have fewer refinements
+-- (BUG-0074), in the v2 syntax: each use must show what the value
+-- requires of its arguments. None of it holds here.
+module Main;
+
+fn safeDiv(n : Int, refined(d : Int | d /= 0)) -> Int { n + d }
+
+fn divAll(ds : List Int) -> List Int { map (safeDiv 10) ds }
+
+fn lambda(xs : List Int) -> List Int {
+  map (\(d : refined(d : Int | d /= 0)) => divNZ 10 d) xs
+}
+
+fn annotated(d : Int) -> Int {
+  let k : Int -> Int = safeDiv 10;
+  k d
+}
+
+fn main() -> IO () { printInt 0 }
