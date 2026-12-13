@@ -65,7 +65,7 @@ MIR には **インタプリタ** (`cirka-mir::interp`) を用意し、コード
 | `cirka-runtime` | staticlib (`#![no_std]`) | オブジェクト表現・RC・アロケータ・サンク・I/O・スレッド・起動 | `libc` のみ |
 | `cirka-bigint` | lib (`#![no_std]`) | 多倍長整数の演算 (加減乗除・10 進変換・`f64` との正確な変換)。確保をせず呼び出し側のバッファに書く。ランタイムと MIR インタプリタが共有 | なし |
 | `cirka-smt` | lib | SMT-LIB2 生成・Z3 呼び出し・キャッシュ・反例 | diagnostics |
-| `cirka-bindgen` | lib | libclang (実行時に読み込む) による C ヘッダ取り込みと、aCHC / CirkaLang のプリンタ。`achc bindgen` / `cirka bindgen` の本体 | core (レイアウトの確認) |
+| `cirka-bindgen` | lib | libclang (実行時に読み込む) による C ヘッダ取り込みと、aCHC / CirkaLang のプリンタ (CirkaLang は legacy と v2 の構文。v2 の構文は自前の `Syntax` で選び、CirkaLang のクレートに依存しない。FEAT-0306)。`achc bindgen` / `cirka bindgen` の本体 | core (レイアウトの確認) |
 | `cirka-driver` | lib | Core 以降のパイプライン実行・外部ツール起動・`_build/`・`.env` 設定 | core, mir, codegen |
 | **aCHC** | | | |
 | `achc-syntax` | lib | Haskell のトークン・レイアウト・AST・パーサ | diagnostics |
@@ -134,7 +134,7 @@ cirka build [--release] [-o out]            # cirka.toml に従う
 cirka run [file.cirka] [-- args...]
 cirka check                                 # 型検査・所有権・全域性・証明 (コード生成しない。ソース内のテストも検査)
 cirka test [--filter=s] [path]              # ソース内のテストをテストごとに別プロセスで実行 (12-cirkalang.md §11)
-cirka bindgen header.h -o foo.cirka         # C ヘッダから extern 宣言を生成
+cirka bindgen header.h -o foo.cirka         # C ヘッダから extern 宣言を生成 (--syntax=legacy|v2 で構文を選ぶ。既定はコンパイラの既定の構文)
 cirka --version                             # 例: CirkaLang v0.0.1
 ```
 

@@ -114,6 +114,7 @@ cirka bindgen [options] header.h [-o math.cirka] [-- clang の引数...]
   --link=LIB             リンクするライブラリ (CirkaLang は `link "LIB"`、aCHC は注釈)
   --module=NAME          モジュール名 (aCHC の既定は出力ファイル名、CirkaLang は既定で書かない)
   --extern               aCHC: 関数と不透明型を extern "C" ブロックで書く (FEAT-0130。CirkaLang は常に extern ブロック)
+  --syntax=legacy|v2     CirkaLang: 出力の構文 (FEAT-0306。既定は `cirka` の既定の構文で、今は legacy。aCHC では使い方の誤り)
   -I DIR  -D NAME[=V]  -U NAME   clang へ渡す
 ```
 
@@ -169,6 +170,28 @@ Haskell の変数名にならない名前 (大文字で始まる・予約語) �
 
 **CirkaLang のプリンタ。** §8 の extern ブロックの宣言 (`type`・`enum`・`const`・`struct`・`union`) で書く。構文と意味は FEAT-0250 で実装する。
 型・定数の名前は大文字で始め、フィールドと引数の名前が予約語なら後ろに `_` を付ける。大文字で始まる C の関数は宣言できないので飛ばす (注釈)。
+- **構文** (FEAT-0306、ADR-160): `--syntax=legacy` は v0.0.x の構文で、`extern "C" link "l" where` のブロックと
+  `f : (x : A) -> B -> IO R`。`--syntax=v2` は v0.1.0 の構文 (12-cirkalang.md §9.1) で、`module M;`・`import Foreign;`・`extern "C" link "l" { … }` の中に
+  `type T;`・`type T = A;`・`const C : A = 1;`・`enum E : CInt { A = 1; }`・`[packed] struct S { f : A; }`・`union U { m : A; }`・
+  `fn f(x : A, B, ...) -> IO R;` を書く。関数ポインタの型の `dyn_T`・`wrap_T` は `fn dyn_T(T, A) -> IO R = "dynamic";` と
+  `fn wrap_T(A -> IO R) -> IO T = "wrapper";`。項目の後には最後のものにも `;` を書き (`}` で終わる宣言を除く)、字下げは 2 文字で、
+  行を折り返さない (§9.1 の未決事項 32)。ビットフィールドの注釈はフィールドの行末の `-- …`。既定の構文はコンパイラの既定
+  (`cirkalang_syntax::Syntax::DEFAULT`) に従い、`cirka` が渡す (`cirka::bindgen_syntax`)。共通の `cirka-bindgen` は自前の
+  `Syntax` を持ち、CirkaLang のクレートに依存しない。v2 の出力は legacy の出力と同じ AST になる (`bindgen_golden`・
+  `bindgen_system_headers` で確かめる)。
+- **予約語**: 両構文の予約語、extern のブロックの文脈の予約語 (`type`・`const`・`link`・`packed` など) と将来のもの (`forall`・
+  `rewrite` など) を避ける。v2 の出力はさらに v2 だけの予約語 (`fn`・`match`・`erased`・`lin`・`many`・`implicit`・`refined`・
+  `effect`・`borrow`・`borrowIO`) と、`test`・`tests` (v2 の文脈の予約語) と `property` (性質のテストのために取っておく) を避ける。
+  その名前のフィールド・引数は後ろに `_` を付け、その名前の関数は飛ばす (注釈。記号名で別の名前に宣言するのは §9.1 の未決事項 33)。
+  legacy の出力は v2 だけの予約語を避けない (生成済みのモジュールの名前を変えないため。v2 にするときは変換ではなく
+  `--syntax=v2` で生成し直す)。字句解析器のすべての予約語を避けることを試験で確かめる (`Kw::ALL` と `bindgen_reserves_every_keyword`)。
+- **フィールドの名前は重ならない** (BUG-0084): 構造体のフィールドは、ほかのフィールドともそのアクセサ (`S.f`・`S.set_f`・`S.ptr_f`)
+  とも違う名前にする。C の名前をそのまま使えるフィールドは、前のフィールドが使っていなければその名前を持ち、名前を変える
+  フィールドは空いている名前まで `_` を足す (`type`・`type_` は `type__`・`type_`、`x`・`set_x` は `x`・`set_x_`)。共用体のアクセサは
+  `U.m` だけなので、名前どうしだけを比べる。
+- **表せない型**: CirkaLang は可変長の関数型を書けないので、型の中の可変長の関数型 (関数ポインタのフィールド・引数・`typedef`) は
+  同じ ABI のコードのポインタ `FunPtr ()` にして注釈を付ける (BUG-0084。可変長の関数の宣言は `...` のまま)。表せない型の注釈は
+  legacy では `() {- 理由 -}`、ブロックコメントのない v2 では `()` と行末の `-- unsupported: 理由`。
 
 `import "C" "math.h" (sin, cos)` (ビルド時に bindgen を走らせて取り込む糖衣) は extern ブロックの実装 (FEAT-0130 / FEAT-0250) の後に加える。
 

@@ -451,5 +451,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0081](bugs/BUG-0081-refined-trait-polymorphic-results.md) | トレイトで多相な関数を洗練型で具体化すると、結果も洗練された値として扱われる | todo | critical | BUG-0074, BUG-0080, FEAT-0306, FEAT-0232, FEAT-0210 |
 | [BUG-0082](bugs/BUG-0082-refinement-aliases-ignored.md) | 型の別名で書いた洗練型が、値の検査にも仮定にも使われない | todo | critical | BUG-0074, BUG-0080, FEAT-0306, FEAT-0232 |
 | [BUG-0083](bugs/BUG-0083-applied-lambda-result-type.md) | 注釈のないラムダをその場で適用すると、結果の型が「expected `Int`, found `Int`」の不一致になる | todo | minor | FEAT-0306, BUG-0076 |
+| [BUG-0084](bugs/BUG-0084-bindgen-uncompilable-names.md) | `cirka bindgen` がコンパイルできない CirkaLang を出力する C の名前と型がある | todo | minor | FEAT-0306, FEAT-0048, FEAT-0250 |
+| [BUG-0085](bugs/BUG-0085-extern-field-diagnostics-repeated.md) | extern の構造体のフィールドの未定義の型が、同じ所に 5 回報告される | todo | minor | FEAT-0306, FEAT-0250 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

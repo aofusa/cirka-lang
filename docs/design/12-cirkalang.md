@@ -594,7 +594,8 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
     の構文で、その `cirka.toml` の `syntax` より優先する (aCHC の `--ownership=` が `achc.toml` より優先するのと同じ。01-architecture.md)。
     依存するパッケージはそれぞれの `syntax`、なければ既定で読み、フラグの影響を受けない。ライブラリ (`lib/cirkalang`) は
     プログラムの構文によらず `LIBRARY_SYNTAX` (legacy) で読む。既定は `cirkalang_syntax::Syntax::DEFAULT` の 1 か所で切り替える
-    (`cirka` のフラグとパッケージ、`cirkalang-resolve` の `Options` の既定が使う)。ローダ (`Loader::load`) はモジュールの本文と
+    (`cirka` のフラグとパッケージ、`cirkalang-resolve` の `Options` の既定、`cirka bindgen` の出力の既定 (`cirka::bindgen_syntax`。
+    FEAT-0306、ADR-160) が使う)。ローダ (`Loader::load`) はモジュールの本文と
     構文を一緒に返す (読んだファイルと構文が食い違わない。プログラムのファイルが読めずにライブラリの同名のモジュールを読んだときも
     ライブラリの構文になる)。
 16. 構築子: フィールドの形の構築子 (`C a b;`) は、`->` の型のない `data` で全部がこの形なら legacy の短い形 (宇宙を推論する)。
@@ -904,9 +905,12 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
     終わりに「add `;` here」と示す)。
 14. **確定** (設計判断 2、FEAT-0305): 最後の宣言・構築子の `;` は、宣言のブロックでは省略できる (`data T { A; B }`)。トップレベル
     では省略できない。
-15. **Phase 1-3** (`cirka fmt --to-v2` とあわせて): `cirka bindgen` は legacy の形 (`where` のブロック) の宣言だけを出力する。
-    v2 のパッケージから使うには、生成したモジュールを `syntax = "legacy"` (または `syntax` のない) 別のパッケージに置いて依存する
-    (回避策。構文はパッケージごとに選べる)。
+15. **確定** (FEAT-0306、ADR-160): `cirka bindgen --syntax=v2` は v2 の宣言 (`extern "C" { fn f(x : A) -> IO R; … }`。シンボル名は
+    未決事項 10 の `= "sym"` で、`fn dyn_T(T, A) -> IO R = "dynamic";` など) を出力する。既定はコンパイラの既定の構文に従うので
+    (設計判断 15)、既定を v2 にすると一緒に変わる。生成したモジュールを legacy の別のパッケージに置く回避策は要らない。v2 の
+    出力は v2 だけの予約語と `test`・`tests`・`property` の名前も避け、表せない型の注釈は行末の `-- unsupported: …` に書く
+    (08-ffi.md §6)。Phase 1-4 は `lib/cirkalang/vulkan/Vulkan/Sys.cirka` を `--to-v2` で変換せず `--syntax=v2` で生成し直す
+    (legacy の出力と同じ AST になることを試験で確かめている)。
 16. **Phase 1-3**: legacy のモードで v2 のファイルを読んだときの案内はない (`fn` などが名前として読まれ、分かりにくい構文エラーに
     なる)。legacy の診断を変えると legacy のスナップショットが変わるので、v2 の形を見つけたら `--syntax=v2` を案内することを
     診断の段 (Phase 1-3) で検討する。
@@ -967,6 +971,12 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
     引数を通すと検査されない値が洗練された値として通る (`xs : List nz; xs = [0]` を `List {d : Int | d /= 0}` の仮引数に渡すと、
     `check` でも 0 で割る。以前から)。洗練を探す所で型の別名を展開する案。その時に関数の型の中の片側だけの別名 (今は E1200)
     も展開して比べてよい。
+32. **Phase 1-4** (FEAT-0306、ADR-160): `cirka bindgen` は行を折り返さない (`vulkan_core.h` の v2 の出力には 100 桁を超える行が
+    約 2,500 ある)。`cirka bindgen` が出力を `cirkalang-fmt` で整形するか (共通の `cirka-bindgen` は fmt に依存できないので、`cirka`
+    の側で行う) は、fmt の 2 万行での時間を測って決める。
+33. **Phase 1-4 以降** (FEAT-0306): 名前が予約語 (v2 の `match`・`test` など、両構文の `data`・`type` など) か大文字で始まる C の
+    関数は、宣言できないので飛ばす (注釈)。シンボル名を付けて別の名前で宣言する案 (`fn match_(x : CInt) -> IO CInt = "match";`、
+    `Upper` は `_Upper`)。legacy の出力の名前も変わる (今は `Upper`・`data`・`type` を飛ばす試験がある)。
 
 ## 10. aCHC からの移行
 
