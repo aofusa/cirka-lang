@@ -2,10 +2,18 @@
 //! the declarations `type`, `enum`, `const`, `struct`, `union` and the
 //! functions. The syntax and meaning of the C aggregates in extern blocks
 //! are those of FEAT-0250.
+//!
+//! It writes the legacy or the v2 syntax ([`Syntax`], FEAT-0306, ADR-160).
+//! They differ only in the ends of the declarations (`;`), the blocks
+//! (`where` or `{ }`), the forms of the functions (`fn f(x : A) -> R;`,
+//! also `dyn_`/`wrap_`), the notes on types that CirkaLang cannot write
+//! (v2 has no block comments: they go after the line) and the words that
+//! cannot be names: both parse to the same declarations.
 
-use crate::Options;
 use crate::model::*;
 use crate::print_hs::capitalized;
+use crate::{Options, Syntax};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
@@ -57,6 +65,16 @@ const KEYWORDS: &[&str] = &[
     "decreasing",
 ];
 
+/// The words that only the v2 syntax reserves (`Kw::from_str_v2` of
+/// cirkalang-syntax, but for `extern`, `struct`, `union` and `enum`, which
+/// [`KEYWORDS`] has), its contextual words `test` and `tests`, and
+/// `property`, kept for property tests. The legacy output does not avoid
+/// them: it keeps the names of the modules it wrote (ADR-160).
+const KEYWORDS_V2: &[&str] = &[
+    "fn", "match", "erased", "lin", "many", "implicit", "refined", "effect", "borrow", "borrowIO",
+    "test", "tests", "property",
+];
+
 /// Names of the Prelude and `Foreign` in the name space of types and
 /// constructors.
 const TAKEN: &[&str] = &[
@@ -73,16 +91,17 @@ fn lower_ident(s: &str) -> bool {
     matches!(c.next(), Some('a'..='z' | '_')) && s != "_"
 }
 
-/// Whether `s` is a reserved word: a field or parameter of that name takes
-/// a `_` after it, and a function of that name is skipped.
-pub fn reserved_word(s: &str) -> bool {
-    KEYWORDS.contains(&s)
+/// Whether `s` is a reserved word in the output in `syntax`: a field or
+/// parameter of that name takes a `_` after it, and a function of that
+/// name is skipped.
+pub fn reserved_word(s: &str, syntax: Syntax) -> bool {
+    KEYWORDS.contains(&s) || (syntax == Syntax::V2 && KEYWORDS_V2.contains(&s))
 }
 
 /// A field or parameter name: C names that are reserved words get a `_`
 /// after them, names starting with an uppercase letter one before.
-fn field_name(s: &str) -> String {
-    if reserved_word(s) {
+fn field_name(s: &str, syntax: Syntax) -> String {
+    if reserved_word(s, syntax) {
         format!("{s}_")
     } else if lower_ident(s) {
         s.to_string()
@@ -98,7 +117,7 @@ fn field_name(s: &str) -> String {
 /// used as it is keeps it unless an earlier field took it, then each
 /// renamed field takes the first free name: `type, type_` are
 /// `type__, type_`, and `x, set_x` are `x, set_x_`.
-fn field_names(fields: &[Field], union: bool) -> Vec<String> {
+fn field_names(fields: &[Field], union: bool, syntax: Syntax) -> Vec<String> {
     let names = |n: &str| {
         let mut v = vec![n.to_string()];
         if !union {
@@ -109,7 +128,7 @@ fn field_names(fields: &[Field], union: bool) -> Vec<String> {
     let mut taken: HashSet<String> = HashSet::new();
     let mut out: Vec<Option<String>> = vec![None; fields.len()];
     for (f, o) in fields.iter().zip(&mut out) {
-        let n = field_name(&f.name);
+        let n = field_name(&f.name, syntax);
         if n == f.name && names(&n).iter().all(|m| !taken.contains(m)) {
             taken.extend(names(&n));
             *o = Some(n);
@@ -117,7 +136,7 @@ fn field_names(fields: &[Field], union: bool) -> Vec<String> {
     }
     for (f, o) in fields.iter().zip(&mut out) {
         if o.is_none() {
-            let mut n = field_name(&f.name);
+            let mut n = field_name(&f.name, syntax);
             while names(&n).iter().any(|m| taken.contains(m)) {
                 n.push('_');
             }
@@ -155,13 +174,17 @@ fn paren(atom: bool, s: String) -> String {
 
 struct Printer<'a> {
     h: &'a Header,
+    syntax: Syntax,
     /// Output names of types, constants and enum constants (one name
     /// space), by key.
     names: HashMap<String, String>,
+    /// v2: the notes on the types that CirkaLang cannot write, written
+    /// since the end of the last declaration ([`Printer::end`]).
+    notes: RefCell<Vec<String>>,
 }
 
 impl Printer<'_> {
-    fn new(h: &Header) -> Printer<'_> {
+    fn new(h: &Header, syntax: Syntax) -> Printer<'_> {
         let mut taken: HashSet<String> = TAKEN.iter().map(|s| s.to_string()).collect();
         let mut names = HashMap::new();
         let mut fresh = |base: String| {
@@ -190,7 +213,12 @@ impl Printer<'_> {
                 }
             }
         }
-        Printer { h, names }
+        Printer {
+            h,
+            syntax,
+            names,
+            notes: RefCell::new(Vec::new()),
+        }
     }
 
     fn name(&self, key: &str) -> &str {
@@ -214,17 +242,45 @@ impl Printer<'_> {
         }
     }
 
-    /// `()` for a type that CirkaLang cannot write, with the reason.
+    /// `()` for a type that CirkaLang cannot write, with the reason: in a
+    /// block comment in the legacy syntax, and in a note that
+    /// [`Printer::end`] writes after the declaration in the v2 syntax.
     fn unsupported(&self, why: &str) -> String {
-        format!("() {{- {why} -}}")
+        match self.syntax {
+            Syntax::Legacy => format!("() {{- {why} -}}"),
+            Syntax::V2 => {
+                let why = why.replace(['\n', '\r'], " ");
+                let mut notes = self.notes.borrow_mut();
+                if !notes.contains(&why) {
+                    notes.push(why);
+                }
+                "()".into()
+            }
+        }
     }
 
-    /// `(name : A) -> B -> ... -> IO R` (`R` alone when `pure`).
+    /// The result type of a function: `IO R` (`R` alone when `pure`).
+    fn result(&self, ret: &Ty, pure: bool) -> String {
+        if pure {
+            self.ty(ret, false)
+        } else {
+            format!("IO {}", self.ty(ret, true))
+        }
+    }
+
+    /// `(name : A) -> B -> ... -> IO R` (`R` alone when `pure`), the type of
+    /// a legacy declaration, and a function type in both syntaxes (without
+    /// `names`).
     fn sig(&self, s: &Sig, names: &[Option<String>], pure: bool) -> String {
         let mut out = String::new();
         for (i, p) in s.params.iter().enumerate() {
             match names.get(i).and_then(Option::as_ref) {
-                Some(n) => write!(out, "({} : {}) -> ", field_name(n), self.ty(p, false)),
+                Some(n) => write!(
+                    out,
+                    "({} : {}) -> ",
+                    field_name(n, self.syntax),
+                    self.ty(p, false)
+                ),
                 None => write!(out, "{} -> ", self.ty(p, false)),
             }
             .ok();
@@ -232,13 +288,72 @@ impl Printer<'_> {
         if s.variadic {
             out += "... -> ";
         }
-        if pure {
-            out += &self.ty(&s.ret, false);
-        } else {
-            out += "IO ";
-            out += &self.ty(&s.ret, true);
-        }
+        out += &self.result(&s.ret, pure);
         out
+    }
+
+    /// v2: `fn name(x : A, B, ...) -> IO R` (`R` alone when `pure`).
+    fn fn_decl(&self, name: &str, s: &Sig, names: &[Option<String>], pure: bool) -> String {
+        let mut params: Vec<String> = s
+            .params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let t = self.ty(p, false);
+                match names.get(i).and_then(Option::as_ref) {
+                    Some(n) => format!("{} : {t}", field_name(n, self.syntax)),
+                    None => t,
+                }
+            })
+            .collect();
+        if s.variadic {
+            params.push("...".into());
+        }
+        format!(
+            "fn {name}({}) -> {}",
+            params.join(", "),
+            self.result(&s.ret, pure)
+        )
+    }
+
+    /// Ends a declaration and its line. The v2 syntax writes `;`, then
+    /// after `--` the `comment` and the notes on the types written since
+    /// the last end (it has no comments inside a line); the legacy syntax
+    /// writes the `comment` (its notes are block comments in the types).
+    fn end(&self, o: &mut String, comment: Option<String>) {
+        let notes = std::mem::take(&mut *self.notes.borrow_mut());
+        match self.syntax {
+            Syntax::Legacy => {
+                if let Some(c) = comment {
+                    write!(o, "  -- {c}").ok();
+                }
+            }
+            Syntax::V2 => {
+                o.push(';');
+                let notes =
+                    (!notes.is_empty()).then(|| format!("unsupported: {}", notes.join(", ")));
+                let parts: Vec<String> = comment.into_iter().chain(notes).collect();
+                if !parts.is_empty() {
+                    write!(o, " -- {}", parts.join("; ")).ok();
+                }
+            }
+        }
+        o.push('\n');
+    }
+
+    /// Opens the block of a `struct`, `union` or `enum` after its head.
+    fn open(&self, o: &mut String) {
+        o.push_str(match self.syntax {
+            Syntax::Legacy => " where\n",
+            Syntax::V2 => " {\n",
+        });
+    }
+
+    /// Closes the block of a `struct`, `union` or `enum` (v2 only).
+    fn close(&self, o: &mut String) {
+        if self.syntax == Syntax::V2 {
+            o.push_str("  }\n");
+        }
     }
 
     /// Why a C value of type `t` cannot cross the boundary.
@@ -264,7 +379,8 @@ impl Printer<'_> {
                 if let Some(w) = why {
                     writeln!(o, "  -- {}: opaque, {w}", it.name).ok();
                 }
-                writeln!(o, "  type {}", self.name(&it.key)).ok();
+                write!(o, "  type {}", self.name(&it.key)).ok();
+                self.end(o, None);
             }
             Def::Record(r) => {
                 let kw = if r.union { "union" } else { "struct" };
@@ -272,10 +388,12 @@ impl Printer<'_> {
                 for n in &r.notes {
                     writeln!(o, "  -- {}: {n}", it.name).ok();
                 }
-                writeln!(o, "  {packed}{kw} {} where", self.name(&it.key)).ok();
-                for (f, name) in r.fields.iter().zip(field_names(&r.fields, r.union)) {
+                write!(o, "  {packed}{kw} {}", self.name(&it.key)).ok();
+                self.open(o);
+                let names = field_names(&r.fields, r.union, self.syntax);
+                for (f, name) in r.fields.iter().zip(names) {
                     write!(o, "    {name} : {}", self.ty(&f.ty, false)).ok();
-                    if !f.bits.is_empty() {
+                    let bits = (!f.bits.is_empty()).then(|| {
                         let bits: Vec<String> = f
                             .bits
                             .iter()
@@ -283,20 +401,25 @@ impl Printer<'_> {
                                 format!("{}: bits {}..{}", b.name, b.offset, b.offset + b.width)
                             })
                             .collect();
-                        write!(o, "  -- {}", bits.join(", ")).ok();
-                    }
-                    o.push('\n');
+                        bits.join(", ")
+                    });
+                    self.end(o, bits);
                 }
+                self.close(o);
             }
             Def::Enum(e) => {
-                writeln!(o, "  enum {} : {} where", self.name(&it.key), prim(e.int)).ok();
+                write!(o, "  enum {} : {}", self.name(&it.key), prim(e.int)).ok();
+                self.open(o);
                 for (c, v) in &e.consts {
-                    writeln!(o, "    {} = {v}", self.name(&format!("{}/{c}", it.key))).ok();
+                    write!(o, "    {} = {v}", self.name(&format!("{}/{c}", it.key))).ok();
+                    self.end(o, None);
                 }
+                self.close(o);
             }
             Def::Alias(t) => {
                 let name = self.name(&it.key);
-                writeln!(o, "  type {name} = {}", self.ty(t, false)).ok();
+                write!(o, "  type {name} = {}", self.ty(t, false)).ok();
+                self.end(o, None);
                 // Calling a function pointer of this type, and making one
                 // from a CirkaLang function (spec-v0.0.6.md §1.5).
                 if let Ty::FunPtr(f) = t
@@ -309,9 +432,30 @@ impl Printer<'_> {
                         .chain([&s.ret])
                         .any(|t| self.opaque_by_value(t))
                 {
-                    let sig = self.sig(s, &[], false);
-                    writeln!(o, "\n  \"dynamic\" dyn_{name} : {name} -> {sig}").ok();
-                    writeln!(o, "\n  \"wrapper\" wrap_{name} : ({sig}) -> IO {name}").ok();
+                    match self.syntax {
+                        Syntax::Legacy => {
+                            let sig = self.sig(s, &[], false);
+                            write!(o, "\n  \"dynamic\" dyn_{name} : {name} -> {sig}").ok();
+                            self.end(o, None);
+                            write!(o, "\n  \"wrapper\" wrap_{name} : ({sig}) -> IO {name}").ok();
+                        }
+                        Syntax::V2 => {
+                            let dynamic = Sig {
+                                params: [Ty::Named(it.key.clone())]
+                                    .into_iter()
+                                    .chain(s.params.iter().cloned())
+                                    .collect(),
+                                ret: s.ret.clone(),
+                                variadic: false,
+                            };
+                            let decl = self.fn_decl(&format!("dyn_{name}"), &dynamic, &[], false);
+                            write!(o, "\n  {decl} = \"dynamic\"").ok();
+                            self.end(o, None);
+                            let sig = self.sig(s, &[], false);
+                            write!(o, "\n  fn wrap_{name}({sig}) -> IO {name} = \"wrapper\"").ok();
+                        }
+                    }
+                    self.end(o, None);
                 }
             }
             Def::Const(c) => {
@@ -319,17 +463,18 @@ impl Printer<'_> {
                     Value::Str(_) => "String".to_string(),
                     _ => self.ty(&c.ty, false),
                 };
-                writeln!(
+                write!(
                     o,
                     "  const {} : {ty} = {}",
                     self.name(&it.key),
                     self.literal(&c.ty, &c.value)
                 )
                 .ok();
+                self.end(o, None);
             }
             Def::Function(f) => {
                 let s = &f.sig;
-                if !lower_ident(&it.name) || reserved_word(&it.name) {
+                if !lower_ident(&it.name) || reserved_word(&it.name, self.syntax) {
                     writeln!(o, "  -- skipped {}: not a CirkaLang value name", it.name).ok();
                 } else if s
                     .params
@@ -346,7 +491,15 @@ impl Printer<'_> {
                 } else {
                     let pure = s.ret != Ty::Void
                         && opts.pure.as_ref().is_some_and(|p| p.matches(&it.name));
-                    writeln!(o, "  {} : {}", it.name, self.sig(s, &f.names, pure)).ok();
+                    match self.syntax {
+                        Syntax::Legacy => {
+                            write!(o, "  {} : {}", it.name, self.sig(s, &f.names, pure)).ok()
+                        }
+                        Syntax::V2 => {
+                            write!(o, "  {}", self.fn_decl(&it.name, s, &f.names, pure)).ok()
+                        }
+                    };
+                    self.end(o, None);
                 }
             }
             Def::Skipped(why) => {
@@ -377,9 +530,13 @@ fn string(s: &str) -> String {
     out
 }
 
-/// The module for the declarations of `h`.
+/// The module for the declarations of `h`, in the syntax `opts.syntax`.
 pub fn print(h: &Header, opts: &Options, source: &str) -> String {
-    let p = Printer::new(h);
+    let p = Printer::new(h, opts.syntax);
+    let semi = match opts.syntax {
+        Syntax::Legacy => "",
+        Syntax::V2 => ";",
+    };
     let mut o = String::new();
     writeln!(o, "-- Generated by `cirka bindgen` from {source}.").ok();
     writeln!(
@@ -388,19 +545,22 @@ pub fn print(h: &Header, opts: &Options, source: &str) -> String {
     )
     .ok();
     if let Some(m) = &opts.module {
-        writeln!(o, "module {m}").ok();
+        writeln!(o, "module {m}{semi}").ok();
     }
-    writeln!(o, "\nimport Foreign\n").ok();
+    writeln!(o, "\nimport Foreign{semi}\n").ok();
     o.push_str("extern \"C\"");
     for l in &opts.links {
         write!(o, " link {}", string(l)).ok();
     }
-    o.push_str(" where\n");
+    p.open(&mut o);
     for (i, it) in h.items.iter().enumerate() {
         if i > 0 {
             o.push('\n');
         }
         p.item(&mut o, it, opts);
+    }
+    if opts.syntax == Syntax::V2 {
+        o.push_str("}\n");
     }
     o
 }
@@ -411,11 +571,22 @@ mod tests {
 
     #[test]
     fn names_and_types() {
-        assert_eq!(field_name("type"), "type_");
-        assert_eq!(field_name("deriving"), "deriving_");
-        assert_eq!(field_name("decreasing"), "decreasing_");
-        assert_eq!(field_name("X"), "_X");
-        assert_eq!(field_name("sType"), "sType");
+        use Syntax::*;
+        assert_eq!(field_name("type", Legacy), "type_");
+        assert_eq!(field_name("deriving", Legacy), "deriving_");
+        assert_eq!(field_name("decreasing", Legacy), "decreasing_");
+        assert_eq!(field_name("X", Legacy), "_X");
+        assert_eq!(field_name("sType", Legacy), "sType");
+        // The v2 syntax reserves more words; the legacy output keeps them.
+        assert_eq!(field_name("match", Legacy), "match");
+        assert_eq!(field_name("match", V2), "match_");
+        assert_eq!(field_name("borrowIO", V2), "borrowIO_");
+        assert_eq!(field_name("test", V2), "test_");
+        assert_eq!(field_name("property", V2), "property_");
+        assert_eq!(field_name("type", V2), "type_");
+        assert_eq!(field_name("deriving", V2), "deriving_");
+        assert_eq!(field_name("as", V2), "as");
+        assert_eq!(field_name("X", V2), "_X");
         assert_eq!(prim(Prim::U32), "CUInt");
         assert_eq!(prim(Prim::LongLong), "CLong");
         assert_eq!(prim(Prim::I8), "CChar");
@@ -461,7 +632,7 @@ mod tests {
     /// another (BUG-0084).
     #[test]
     fn field_names_are_unique() {
-        let names = |ns: &[&str], union: bool| field_names(&fields(ns), union);
+        let names = |ns: &[&str], union: bool| field_names(&fields(ns), union, Syntax::Legacy);
         assert_eq!(names(&["type", "type_"], false), ["type__", "type_"]);
         assert_eq!(names(&["x", "set_x"], false), ["x", "set_x_"]);
         assert_eq!(names(&["set_x", "x"], false), ["set_x", "x_"]);
@@ -477,6 +648,10 @@ mod tests {
             names(&["sType", "pNext", "Upper", "deriving"], false),
             ["sType", "pNext", "_Upper", "deriving_"]
         );
+        assert_eq!(names(&["match", "match_"], false), ["match", "match_"]);
+        let v2 = |ns: &[&str]| field_names(&fields(ns), false, Syntax::V2);
+        assert_eq!(v2(&["match", "match_"]), ["match__", "match_"]);
+        assert_eq!(v2(&["fn", "set_fn_"]), ["fn__", "set_fn_"]);
     }
 
     /// A variadic function type inside a type is a code pointer `FunPtr ()`
@@ -518,5 +693,422 @@ mod tests {
         }
         // No `dyn_`/`wrap_` for a variadic function pointer.
         assert!(!text.contains("dyn_"), "{text}");
+    }
+
+    fn ptr(t: Ty) -> Ty {
+        Ty::Ptr(Box::new(t))
+    }
+
+    fn char() -> Ty {
+        Ty::Prim(Prim::Char)
+    }
+
+    fn function(names: &[Option<&str>], params: Vec<Ty>, ret: Ty, variadic: bool) -> Def {
+        Def::Function(Function {
+            names: names.iter().map(|n| n.map(String::from)).collect(),
+            sig: Sig {
+                params,
+                ret,
+                variadic,
+            },
+        })
+    }
+
+    fn record(union: bool, packed: bool, fields: Vec<Field>, notes: &[&str]) -> Def {
+        Def::Record(Record {
+            union,
+            packed,
+            size: 8,
+            align: 4,
+            fields,
+            notes: notes.iter().map(|n| n.to_string()).collect(),
+        })
+    }
+
+    fn field(name: &str, ty: Ty, bits: &[(&str, u32, u32)]) -> Field {
+        Field {
+            name: name.into(),
+            ty,
+            offset: 0,
+            bits: bits
+                .iter()
+                .map(|&(name, offset, width)| BitField {
+                    name: name.into(),
+                    offset,
+                    width,
+                })
+                .collect(),
+        }
+    }
+
+    /// One declaration of each kind (08-ffi.md §6), and the options
+    /// `--module=Sys.Lib --link=m --link=pthread --pure=scale`. `handle`
+    /// meets `Handle` of the Prelude.
+    fn every_kind() -> (Header, Options) {
+        let callback = Sig {
+            params: vec![int(), ptr(char())],
+            ret: Ty::Void,
+            variadic: false,
+        };
+        let nothing = Sig {
+            params: vec![],
+            ret: Ty::Void,
+            variadic: false,
+        };
+        let h = Header::new(vec![
+            item("W", Def::Opaque(Some("an `alignas` field".into()))),
+            item("handle", Def::Opaque(None)),
+            item(
+                "rect",
+                record(
+                    false,
+                    false,
+                    vec![
+                        field("min", int(), &[]),
+                        field(
+                            "bitfield0",
+                            Ty::Prim(Prim::U32),
+                            &[("tag", 0, 24), ("flags", 24, 8)],
+                        ),
+                    ],
+                    &["omits the flexible array member `name`"],
+                ),
+            ),
+            item(
+                "packed_s",
+                record(
+                    false,
+                    true,
+                    vec![field("a", char(), &[]), field("match", int(), &[])],
+                    &[],
+                ),
+            ),
+            item(
+                "number",
+                record(
+                    true,
+                    false,
+                    vec![
+                        field("i", int(), &[]),
+                        field("f", Ty::Prim(Prim::Float), &[]),
+                    ],
+                    &[],
+                ),
+            ),
+            item(
+                "sign",
+                Def::Enum(Enum {
+                    int: Prim::Int,
+                    consts: vec![("MINUS".into(), -1), ("PLUS".into(), 1)],
+                }),
+            ),
+            item(
+                "GREETING",
+                Def::Const(Const {
+                    ty: ptr(char()),
+                    value: Value::Str("h\u{e9}\n".into()),
+                }),
+            ),
+            item(
+                "LIMIT",
+                Def::Const(Const {
+                    ty: Ty::Prim(Prim::UInt),
+                    value: Value::Int(3),
+                }),
+            ),
+            item(
+                "callback",
+                Def::Alias(Ty::FunPtr(Box::new(Ty::Fn(Box::new(callback))))),
+            ),
+            item(
+                "void_fn",
+                Def::Alias(Ty::FunPtr(Box::new(Ty::Fn(Box::new(nothing))))),
+            ),
+            item(
+                "scale",
+                function(
+                    &[Some("x"), Some("by")],
+                    vec![Ty::Prim(Prim::Double), Ty::Prim(Prim::Float)],
+                    Ty::Prim(Prim::Double),
+                    false,
+                ),
+            ),
+            item(
+                "frexp",
+                function(
+                    &[None, None],
+                    vec![Ty::Prim(Prim::Double), ptr(int())],
+                    Ty::Prim(Prim::Double),
+                    false,
+                ),
+            ),
+            item(
+                "mixed",
+                function(&[Some("a"), None], vec![int(), int()], int(), false),
+            ),
+            item("version", function(&[], vec![], ptr(char()), false)),
+            item(
+                "log_message",
+                function(&[Some("format")], vec![ptr(char())], int(), true),
+            ),
+            item(
+                "ok_fn",
+                function(
+                    &[Some("effect"), Some("type")],
+                    vec![int(), int()],
+                    int(),
+                    false,
+                ),
+            ),
+            item("match", function(&[Some("x")], vec![int()], int(), false)),
+            item("data", function(&[], vec![], Ty::Void, false)),
+            item("Upper", function(&[], vec![], Ty::Void, false)),
+            item("precise", Def::Skipped("uses `long double`".into())),
+        ]);
+        let opts = Options {
+            module: Some("Sys.Lib".into()),
+            links: vec!["m".into(), "pthread".into()],
+            pure: Some(Globs::parse("scale")),
+            ..Default::default()
+        };
+        (h, opts)
+    }
+
+    /// The legacy output of [`every_kind`], as before the v2 syntax.
+    #[test]
+    fn legacy_items() {
+        let (h, opts) = every_kind();
+        let expected = r#"-- Generated by `cirka bindgen` from t.h.
+-- Pointers are raw `Ptr`s: wrap the functions in safe types.
+module Sys.Lib
+
+import Foreign
+
+extern "C" link "m" link "pthread" where
+  -- W: opaque, an `alignas` field
+  type W
+
+  type Handle_
+
+  -- rect: omits the flexible array member `name`
+  struct Rect where
+    min : CInt
+    bitfield0 : CUInt  -- tag: bits 0..24, flags: bits 24..32
+
+  packed struct Packed_s where
+    a : CChar
+    match : CInt
+
+  union Number where
+    i : CInt
+    f : CFloat
+
+  enum Sign : CInt where
+    MINUS = -1
+    PLUS = 1
+
+  const GREETING : String = "h\u{e9}\n"
+
+  const LIMIT : CUInt = 3
+
+  type Callback = FunPtr (CInt -> Ptr CChar -> IO ())
+
+  "dynamic" dyn_Callback : Callback -> CInt -> Ptr CChar -> IO ()
+
+  "wrapper" wrap_Callback : (CInt -> Ptr CChar -> IO ()) -> IO Callback
+
+  type Void_fn = FunPtr (IO ())
+
+  "dynamic" dyn_Void_fn : Void_fn -> IO ()
+
+  "wrapper" wrap_Void_fn : (IO ()) -> IO Void_fn
+
+  scale : (x : CDouble) -> (by : CFloat) -> CDouble
+
+  frexp : CDouble -> Ptr CInt -> IO CDouble
+
+  mixed : (a : CInt) -> CInt -> IO CInt
+
+  version : IO (Ptr CChar)
+
+  log_message : (format : Ptr CChar) -> ... -> IO CInt
+
+  ok_fn : (effect : CInt) -> (type_ : CInt) -> IO CInt
+
+  match : (x : CInt) -> IO CInt
+
+  -- skipped data: not a CirkaLang value name
+
+  -- skipped Upper: not a CirkaLang value name
+
+  -- skipped precise: uses `long double`
+"#;
+        let text = print(&h, &opts, "t.h");
+        assert_eq!(text, expected, "\n{text}");
+    }
+
+    /// The v2 output of [`every_kind`] (FEAT-0306): the same declarations
+    /// with `;` and blocks `{ }`, the functions `fn f(x : A) -> R`, and the
+    /// v2-only words avoided.
+    #[test]
+    fn v2_items() {
+        let (h, opts) = every_kind();
+        let opts = Options {
+            syntax: Syntax::V2,
+            ..opts
+        };
+        let expected = r#"-- Generated by `cirka bindgen` from t.h.
+-- Pointers are raw `Ptr`s: wrap the functions in safe types.
+module Sys.Lib;
+
+import Foreign;
+
+extern "C" link "m" link "pthread" {
+  -- W: opaque, an `alignas` field
+  type W;
+
+  type Handle_;
+
+  -- rect: omits the flexible array member `name`
+  struct Rect {
+    min : CInt;
+    bitfield0 : CUInt; -- tag: bits 0..24, flags: bits 24..32
+  }
+
+  packed struct Packed_s {
+    a : CChar;
+    match_ : CInt;
+  }
+
+  union Number {
+    i : CInt;
+    f : CFloat;
+  }
+
+  enum Sign : CInt {
+    MINUS = -1;
+    PLUS = 1;
+  }
+
+  const GREETING : String = "h\u{e9}\n";
+
+  const LIMIT : CUInt = 3;
+
+  type Callback = FunPtr (CInt -> Ptr CChar -> IO ());
+
+  fn dyn_Callback(Callback, CInt, Ptr CChar) -> IO () = "dynamic";
+
+  fn wrap_Callback(CInt -> Ptr CChar -> IO ()) -> IO Callback = "wrapper";
+
+  type Void_fn = FunPtr (IO ());
+
+  fn dyn_Void_fn(Void_fn) -> IO () = "dynamic";
+
+  fn wrap_Void_fn(IO ()) -> IO Void_fn = "wrapper";
+
+  fn scale(x : CDouble, by : CFloat) -> CDouble;
+
+  fn frexp(CDouble, Ptr CInt) -> IO CDouble;
+
+  fn mixed(a : CInt, CInt) -> IO CInt;
+
+  fn version() -> IO (Ptr CChar);
+
+  fn log_message(format : Ptr CChar, ...) -> IO CInt;
+
+  fn ok_fn(effect_ : CInt, type_ : CInt) -> IO CInt;
+
+  -- skipped match: not a CirkaLang value name
+
+  -- skipped data: not a CirkaLang value name
+
+  -- skipped Upper: not a CirkaLang value name
+
+  -- skipped precise: uses `long double`
+}
+"#;
+        let text = print(&h, &opts, "t.h");
+        assert_eq!(text, expected, "\n{text}");
+    }
+
+    /// The v2 syntax has no block comments: a type that CirkaLang cannot
+    /// write is `()`, and why is in a note after the declaration, once per
+    /// reason, after the bit-fields of a unit (FEAT-0306).
+    #[test]
+    fn unsupported_types_are_line_comments() {
+        let va_list = || Ty::Unsupported("`va_list`".into());
+        let h = Header::new(vec![
+            item("vfn", Def::Alias(variadic_ptr())),
+            item(
+                "unit",
+                record(
+                    false,
+                    false,
+                    vec![
+                        field("bitfield0", va_list(), &[("tag", 0, 8)]),
+                        field("log", variadic_ptr(), &[]),
+                    ],
+                    &[],
+                ),
+            ),
+            item(
+                "call2",
+                function(
+                    &[Some("f"), Some("ap"), Some("g")],
+                    vec![variadic_ptr(), va_list(), variadic_ptr()],
+                    int(),
+                    false,
+                ),
+            ),
+            item("plain", function(&[Some("x")], vec![int()], int(), false)),
+        ]);
+        let print_in = |syntax| {
+            let opts = Options {
+                syntax,
+                ..Default::default()
+            };
+            print(&h, &opts, "u.h")
+        };
+        let v2 = print_in(Syntax::V2);
+        for line in [
+            "  type Vfn = FunPtr (); -- unsupported: a variadic function type\n",
+            "    bitfield0 : (); -- tag: bits 0..8; unsupported: `va_list`\n",
+            "    log : FunPtr (); -- unsupported: a variadic function type\n",
+            "  fn call2(f : FunPtr (), ap : (), g : FunPtr ()) -> IO CInt; -- unsupported: a \
+             variadic function type, `va_list`\n",
+            // The notes of a line do not reach the next one.
+            "  fn plain(x : CInt) -> IO CInt;\n",
+        ] {
+            assert!(v2.contains(line), "{line}in\n{v2}");
+        }
+        assert!(!v2.contains("{-") && !v2.contains("-}"), "{v2}");
+        let legacy = print_in(Syntax::Legacy);
+        for line in [
+            "  type Vfn = FunPtr () {- a variadic function type -}\n",
+            "    bitfield0 : () {- `va_list` -}  -- tag: bits 0..8\n",
+            "  call2 : (f : FunPtr () {- a variadic function type -}) -> (ap : () {- `va_list` -}) \
+             -> (g : FunPtr () {- a variadic function type -}) -> IO CInt\n",
+        ] {
+            assert!(legacy.contains(line), "{line}in\n{legacy}");
+        }
+    }
+
+    /// A header without declarations is an empty block in either syntax.
+    #[test]
+    fn empty_block() {
+        let opts = Options {
+            syntax: Syntax::V2,
+            ..Default::default()
+        };
+        let text = print(&Header::new(Vec::new()), &opts, "e.h");
+        assert!(
+            text.ends_with("import Foreign;\n\nextern \"C\" {\n}\n"),
+            "{text}"
+        );
+        let text = print(&Header::new(Vec::new()), &Options::default(), "e.h");
+        assert!(
+            text.ends_with("import Foreign\n\nextern \"C\" where\n"),
+            "{text}"
+        );
     }
 }

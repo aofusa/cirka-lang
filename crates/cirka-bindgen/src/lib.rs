@@ -1,8 +1,9 @@
 //! cirka-bindgen: C header import (FEAT-0048, 08-ffi.md §6). libclang
 //! reads the header into language-neutral declarations ([`model`]), which
 //! the printers write as aCHC (Haskell 2010 FFI and `Storable`) or
-//! CirkaLang (`extern` blocks). `achc bindgen` and `cirka bindgen` are
-//! [`cli::main`].
+//! CirkaLang (`extern` blocks, in the legacy or the v2 syntax: [`Syntax`]).
+//! `achc bindgen` and `cirka bindgen` are [`cli::main`] and
+//! [`cli::main_with_default`].
 
 #[allow(unsafe_code)] // libclang, the crate's FFI boundary (see the module comment).
 pub mod clang;
@@ -35,6 +36,42 @@ pub struct Options {
     /// aCHC: declare the functions and opaque types in an `extern "C"`
     /// block (FEAT-0130) instead of Haskell 2010 `foreign import`s.
     pub extern_block: bool,
+    /// CirkaLang: the syntax to write (`--syntax=`). The Haskell printer
+    /// ignores it.
+    pub syntax: Syntax,
+}
+
+/// The syntax of the CirkaLang output (12-cirkalang.md §9.1, FEAT-0306).
+/// The crate has its own type, as it cannot depend on the CirkaLang
+/// front end: `cirka` maps the compiler's default syntax to it
+/// (`cirka::bindgen_syntax`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Syntax {
+    /// The syntax of v0.0.x: layout blocks (`extern "C" where`),
+    /// `f : (x : A) -> IO R` and notes in block comments `{- -}`.
+    #[default]
+    Legacy,
+    /// The syntax of v0.1.0: braces and `;` (`extern "C" { fn f(x : A) ->
+    /// IO R; }`), and only line comments `--`.
+    V2,
+}
+
+impl Syntax {
+    /// The syntax of `--syntax=NAME`.
+    pub fn from_name(name: &str) -> Option<Syntax> {
+        match name {
+            "legacy" => Some(Syntax::Legacy),
+            "v2" => Some(Syntax::V2),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Syntax::Legacy => "legacy",
+            Syntax::V2 => "v2",
+        }
+    }
 }
 
 /// The external tools, from the environment (`.env`).

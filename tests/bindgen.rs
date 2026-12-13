@@ -1,8 +1,9 @@
 //! bindgen tests (FEAT-0048, 08-ffi.md §6).
 //!
 //! - tests/bindgen/gen/*.h: the declarations written for aCHC (`.hs`) and
-//!   CirkaLang (`.cirka`), or clang's diagnostics (`.stderr`), which the
-//!   front ends accept. The arguments of `bindgen` are in the
+//!   CirkaLang (`.cirka`, and `.v2.cirka` in the v2 syntax: the same
+//!   declarations, FEAT-0306), or clang's diagnostics (`.stderr`), which
+//!   the front ends accept. The arguments of `bindgen` are in the
 //!   `// bindgen:` comment.
 //! - tests/bindgen/run/<case>/<name>.h: `achc bindgen` / `cirka bindgen`
 //!   write the module `<Name>` from the header, which `Main.hs` /
@@ -19,7 +20,7 @@
 //! scripts/ci.sh requires them there.
 
 use cirka_bindgen::model::Def;
-use cirka_bindgen::{Env, Lang};
+use cirka_bindgen::{Env, Lang, Syntax};
 use cirka_testkit::{Case, Outcome, check_expect, discover, repo_root, run_suite};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -62,7 +63,20 @@ fn missing_requirement(cfg: &cirka_driver::Config, c: &Case) -> Option<String> {
     (!includable(cfg, h)).then(|| format!("<{h}> is not installed"))
 }
 
-/// tests/bindgen/gen/*.h: the output for both languages, or the errors.
+/// The gen cases whose CirkaLang names differ between the syntaxes: the
+/// v2 output avoids more words (08-ffi.md §6).
+const NAMES_DIFFER: &[&str] = &["keywords"];
+
+/// `opts` writing CirkaLang in `syntax`.
+fn in_syntax(opts: &cirka_bindgen::Options, syntax: Syntax) -> cirka_bindgen::Options {
+    cirka_bindgen::Options {
+        syntax,
+        ..opts.clone()
+    }
+}
+
+/// tests/bindgen/gen/*.h: the output for both languages (CirkaLang in both
+/// syntaxes), or the errors.
 #[test]
 fn bindgen_golden() {
     cirka_testkit::init();
@@ -76,13 +90,19 @@ fn bindgen_golden() {
             Err(e) => return Outcome::Fail(e),
         };
         let source = c.path.file_name().unwrap().to_string_lossy();
-        let (hs, cirka, stderr) = match cirka_bindgen::generate(&env, &a.opts) {
-            Ok(h) => (
-                cirka_bindgen::print(&h, &a.opts, Lang::Haskell, &source),
-                cirka_bindgen::print(&h, &a.opts, Lang::Cirka, &source),
-                String::new(),
-            ),
+        let (hs, cirka, cirka_v2, stderr) = match cirka_bindgen::generate(&env, &a.opts) {
+            Ok(h) => {
+                let cirka_in =
+                    |s| cirka_bindgen::print(&h, &in_syntax(&a.opts, s), Lang::Cirka, &source);
+                (
+                    cirka_bindgen::print(&h, &a.opts, Lang::Haskell, &source),
+                    cirka_in(Syntax::Legacy),
+                    cirka_in(Syntax::V2),
+                    String::new(),
+                )
+            }
             Err(es) => (
+                String::new(),
                 String::new(),
                 String::new(),
                 es.iter()
@@ -100,7 +120,22 @@ fn bindgen_golden() {
         {
             return Outcome::Fail(e);
         }
-        for (ext, text) in [("hs", hs), ("cirka", cirka), ("stderr", stderr)] {
+        if !cirka_v2.is_empty() {
+            if let Err(e) = cirka_accepts_v2(c, &cirka_v2) {
+                return Outcome::Fail(format!("the v2 output:\n{e}"));
+            }
+            if !NAMES_DIFFER.contains(&c.name.as_str())
+                && let Err(e) = same_declarations(&cirka, &cirka_v2)
+            {
+                return Outcome::Fail(e);
+            }
+        }
+        for (ext, text) in [
+            ("hs", hs),
+            ("cirka", cirka),
+            ("v2.cirka", cirka_v2),
+            ("stderr", stderr),
+        ] {
             if let Err(e) = check_expect(&c.sibling(ext), &text) {
                 return Outcome::Fail(e);
             }
@@ -109,20 +144,78 @@ fn bindgen_golden() {
     });
 }
 
+/// The legacy and the v2 outputs of bindgen parse, without errors, to the
+/// same AST (but for the source positions, `print::structure`): the v2
+/// output declares the same names with the same types (FEAT-0306).
+fn same_declarations(legacy: &str, v2: &str) -> Result<(), String> {
+    use cirka_diagnostics::FileId;
+    let parse = |what: &str, (m, errs): (cirkalang_syntax::ast::Module, Vec<_>)| {
+        if errs.is_empty() {
+            Ok(cirkalang_syntax::print::structure(&m))
+        } else {
+            Err(format!("the {what} output does not parse: {errs:?}"))
+        }
+    };
+    let old = parse("legacy", cirkalang_syntax::parse(FileId(0), legacy))?;
+    let new = parse("v2", cirkalang_syntax::parse_v2(FileId(0), v2))?;
+    if old == new {
+        Ok(())
+    } else {
+        Err(format!(
+            "the v2 output declares something else than the legacy one:\n{}",
+            cirka_testkit::line_diff(&old, &new)
+        ))
+    }
+}
+
+/// [`same_declarations`] tells a v2 module that declares the same as a
+/// legacy one from one that does not, and from one that does not parse.
+#[test]
+fn same_declarations_compares_the_asts() {
+    let legacy = "import Foreign\n\nextern \"C\" where\n  f : (x : CInt) -> IO CInt\n";
+    let v2 = |decl: &str| format!("import Foreign;\n\nextern \"C\" {{\n  {decl}\n}}\n");
+    assert_eq!(
+        same_declarations(legacy, &v2("fn f(x : CInt) -> IO CInt;")),
+        Ok(())
+    );
+    for other in [
+        "fn g(x : CInt) -> IO CInt;",
+        "fn f(y : CInt) -> IO CInt;",
+        "fn f(x : CInt) -> CInt;",
+        "fn f(x : CInt) -> IO CInt = \"g\";",
+    ] {
+        assert!(same_declarations(legacy, &v2(other)).is_err(), "{other}");
+    }
+    let e = same_declarations(legacy, &v2("fn f(x : CInt) -> IO CInt {- no -};")).unwrap_err();
+    assert!(e.contains("the v2 output does not parse"), "{e}");
+}
+
 /// The CirkaLang printer never writes a keyword of the lexer as a name
 /// (BUG-0084: `deriving` and `decreasing` were missing from its words):
 /// a field or parameter of that name takes a `_`, a function is skipped.
+/// The v2 output avoids every keyword of the v2 syntax (FEAT-0306), the
+/// legacy output those of both syntaxes.
 #[test]
 fn bindgen_reserves_every_keyword() {
+    use cirka_bindgen::print_cirka::reserved_word;
     use cirkalang_syntax::lexer::Kw;
     for &k in Kw::ALL {
         let w = k.name();
+        assert!(
+            reserved_word(w, Syntax::V2),
+            "`{w}` is a keyword of the v2 syntax"
+        );
         if Kw::from_str_v2(w).is_none() {
             assert!(
-                cirka_bindgen::print_cirka::reserved_word(w),
+                reserved_word(w, Syntax::Legacy),
                 "`{w}` is a keyword of both syntaxes"
             );
         }
+    }
+    // The contextual words of v2 that start a declaration, and `property`.
+    for w in ["test", "tests", "property"] {
+        assert!(reserved_word(w, Syntax::V2), "{w}");
+        assert!(!reserved_word(w, Syntax::Legacy), "{w}");
     }
 }
 
@@ -158,6 +251,18 @@ fn cirka_accepts(c: &Case, text: &str) -> Result<(), String> {
         text,
         "module Main\n\nimport Bindings as B\n\nmain : IO ()\nmain = pure ()\n",
         &["--extern-items=all"],
+        2,
+    )
+}
+
+/// [`cirka_accepts`] for the v2 output, with a `Main` in the v2 syntax.
+fn cirka_accepts_v2(c: &Case, text: &str) -> Result<(), String> {
+    cirka_compiles(
+        "bindgen-gen",
+        &format!("{}-v2", c.name),
+        text,
+        "module Main;\n\nimport Bindings as B;\n\nfn main() -> IO () { pure () }\n",
+        &["--extern-items=all", "--syntax=v2"],
         2,
     )
 }

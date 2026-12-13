@@ -1,7 +1,7 @@
 //! `achc bindgen` / `cirka bindgen` (08-ffi.md §6).
 
 use crate::model::Globs;
-use crate::{Env, Lang, Options, generate, print};
+use crate::{Env, Lang, Options, Syntax, generate, print};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -14,13 +14,30 @@ const USAGE: &str = "usage: TOOL bindgen [options] HEADER.h [-o FILE] [-- CLANG-
   --module=NAME         the module name
   --extern              aCHC: an `extern \"C\"` block instead of `foreign import`s
                         (CirkaLang always writes an extern block)
-  -I DIR  -D NAME[=V]  -U NAME   passed to clang";
+";
+
+const CLANG_USAGE: &str = "  -I DIR  -D NAME[=V]  -U NAME   passed to clang";
+
+/// The usage text of `TOOL bindgen`. `cirka bindgen` also has `--syntax=`,
+/// whose default is `default`.
+fn usage(tool: &str, lang: Lang, default: Syntax) -> String {
+    let mut u = USAGE.replace("TOOL", tool);
+    if lang == Lang::Cirka {
+        u += &format!(
+            "  --syntax=legacy|v2    the syntax of the module (default: {})\n",
+            default.name()
+        );
+    }
+    u + CLANG_USAGE
+}
 
 /// The arguments of `bindgen`.
 #[derive(Debug)]
 pub struct Args {
     pub opts: Options,
     pub output: Option<PathBuf>,
+    /// The syntax given with `--syntax=` (also in `opts`).
+    pub syntax: Option<Syntax>,
 }
 
 /// Parses the arguments after `bindgen`.
@@ -28,6 +45,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut opts = Options::default();
     let mut output = None;
     let mut header = None;
+    let mut syntax = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let value = |p: &str| a.strip_prefix(p).map(str::to_string);
@@ -54,6 +72,13 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             s if s.starts_with("--link=") => opts.links.extend(value("--link=")),
             s if s.starts_with("--module=") => opts.module = value("--module="),
             "--extern" => opts.extern_block = true,
+            s if s.starts_with("--syntax=") => {
+                let s = Syntax::from_name(&s["--syntax=".len()..]).ok_or_else(|| {
+                    format!("unknown syntax mode in `{s}`: use `--syntax=legacy` or `--syntax=v2`")
+                })?;
+                opts.syntax = s;
+                syntax = Some(s);
+            }
             s if s.starts_with('-') => return Err(format!("unknown option `{s}`")),
             s => {
                 if header.is_some() {
@@ -64,7 +89,23 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         }
     }
     opts.header = header.ok_or("no header file")?;
-    Ok(Args { opts, output })
+    Ok(Args {
+        opts,
+        output,
+        syntax,
+    })
+}
+
+/// The syntax that `TOOL bindgen` writes: the one `given` with
+/// `--syntax=`, else `default`. aCHC writes Haskell, which has one.
+fn syntax_for(lang: Lang, given: Option<Syntax>, default: Syntax) -> Result<Syntax, String> {
+    match (lang, given) {
+        (Lang::Haskell, Some(_)) => {
+            Err("`--syntax` is an option of `cirka bindgen`: aCHC writes Haskell".into())
+        }
+        (_, Some(s)) => Ok(s),
+        (_, None) => Ok(default),
+    }
 }
 
 /// The Haskell module name for the output file `p` (`math.hs` → `Math`).
@@ -79,14 +120,26 @@ fn module_of(p: &Path) -> Option<String> {
 }
 
 /// `TOOL bindgen ARGS`: writes the declarations of the header in the
-/// language of the tool.
+/// language of the tool (CirkaLang in the legacy syntax without
+/// `--syntax=`).
 pub fn main(tool: &str, args: &[String], lang: Lang) -> ExitCode {
+    main_with_default(tool, args, lang, Syntax::Legacy)
+}
+
+/// [`main`], writing CirkaLang in the syntax `default` without
+/// `--syntax=`: `cirka bindgen` passes the compiler's default syntax.
+pub fn main_with_default(tool: &str, args: &[String], lang: Lang, default: Syntax) -> ExitCode {
+    let usage_error = |e: String| {
+        eprintln!("{tool} bindgen: {e}\n{}", usage(tool, lang, default));
+        ExitCode::from(2)
+    };
     let mut a = match parse_args(args) {
         Ok(a) => a,
-        Err(e) => {
-            eprintln!("{tool} bindgen: {e}\n{}", USAGE.replace("TOOL", tool));
-            return ExitCode::from(2);
-        }
+        Err(e) => return usage_error(e),
+    };
+    a.opts.syntax = match syntax_for(lang, a.syntax, default) {
+        Ok(s) => s,
+        Err(e) => return usage_error(e),
     };
     if lang == Lang::Haskell && a.opts.module.is_none() {
         a.opts.module = a.output.as_deref().and_then(module_of);
@@ -136,6 +189,35 @@ mod tests {
         assert!(args("h.h g.h").is_err());
         assert!(args("--bogus h.h").is_err());
         assert!(args("").is_err());
+        // The syntax of the CirkaLang output.
+        let a = args("h.h").unwrap();
+        assert_eq!((a.syntax, a.opts.syntax), (None, Syntax::Legacy));
+        let a = args("--syntax=v2 h.h").unwrap();
+        assert_eq!((a.syntax, a.opts.syntax), (Some(Syntax::V2), Syntax::V2));
+        let a = args("--syntax=legacy h.h").unwrap();
+        assert_eq!(a.syntax, Some(Syntax::Legacy));
+        let e = args("--syntax=bogus h.h").unwrap_err();
+        assert!(e.contains("unknown syntax mode in `--syntax=bogus`"), "{e}");
+        assert!(args("--syntax h.h").is_err());
+        assert_eq!(syntax_for(Lang::Cirka, None, Syntax::V2), Ok(Syntax::V2));
+        assert_eq!(
+            syntax_for(Lang::Cirka, None, Syntax::Legacy),
+            Ok(Syntax::Legacy)
+        );
+        assert_eq!(
+            syntax_for(Lang::Cirka, Some(Syntax::Legacy), Syntax::V2),
+            Ok(Syntax::Legacy)
+        );
+        assert_eq!(
+            syntax_for(Lang::Haskell, None, Syntax::Legacy),
+            Ok(Syntax::Legacy)
+        );
+        assert!(syntax_for(Lang::Haskell, Some(Syntax::V2), Syntax::Legacy).is_err());
+        // Only `cirka bindgen` shows `--syntax=`, with its default.
+        assert!(usage("cirka", Lang::Cirka, Syntax::V2).contains("--syntax=legacy|v2"));
+        assert!(usage("cirka", Lang::Cirka, Syntax::V2).contains("(default: v2)"));
+        assert!(!usage("achc", Lang::Haskell, Syntax::Legacy).contains("--syntax"));
+        assert!(usage("achc", Lang::Haskell, Syntax::Legacy).ends_with("passed to clang"));
         assert_eq!(
             module_of(Path::new("dir/vulkan-core.hs")).as_deref(),
             Some("Vulkan_core")
