@@ -72,6 +72,37 @@ impl Default for Syntax {
     }
 }
 
+/// Who chooses the syntax that a module is read in (FEAT-0306): what E1011
+/// tells to change when the module is written in the other syntax.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Chooser {
+    /// The program being compiled: `--syntax=`, else the `syntax` key of
+    /// its `cirka.toml`.
+    Program,
+    /// The package of this name that the program depends on: the `syntax`
+    /// key of its `cirka.toml` (`--syntax=` does not reach it).
+    Package(String),
+    /// The compiler, for the libraries: they are read in the syntax they
+    /// are written in, which nothing changes.
+    Compiler,
+}
+
+impl Chooser {
+    /// How to read the module in `syntax`, when its user can choose.
+    fn how_to_choose(&self, syntax: Syntax) -> Option<String> {
+        let s = syntax.name();
+        match self {
+            Chooser::Program => Some(format!(
+                "compile it with `--syntax={s}`, or set `syntax = \"{s}\"` under `[package]` in its `cirka.toml`"
+            )),
+            Chooser::Package(p) => Some(format!(
+                "set `syntax = \"{s}\"` under `[package]` in the `cirka.toml` of package `{p}`"
+            )),
+            Chooser::Compiler => None,
+        }
+    }
+}
+
 /// Lexes, lays out and parses a module. Always returns a (possibly
 /// partial) AST together with the syntax errors.
 pub fn parse(file: FileId, src: &str) -> (ast::Module, Vec<Diagnostic>) {
@@ -151,20 +182,32 @@ fn in_source_order(errs: &mut [Diagnostic]) {
     errs.sort_by_key(|d| d.primary_span().map(|s| s.start));
 }
 
-/// Parses a module in the given syntax. A module that does not parse is
-/// checked against the other syntax (FEAT-0306, ADR-163): when it parses
-/// there, its errors become the one E1011 of [`wrong_syntax`]; otherwise
-/// the first error notes the lines that look like the other syntax
-/// ([`note_other_syntax`]). A module without errors costs nothing more.
+/// Parses a module of the program in the given syntax ([`parse_chosen`]
+/// with [`Chooser::Program`]).
 pub fn parse_with(syntax: Syntax, file: FileId, src: &str) -> (ast::Module, Vec<Diagnostic>) {
+    parse_chosen(syntax, &Chooser::Program, file, src)
+}
+
+/// Parses a module in `syntax`, which `chooser` chose. A module that does
+/// not parse is checked against the other syntax (FEAT-0306, ADR-163):
+/// when it parses there, its errors become the one E1011 of
+/// [`wrong_syntax`]; otherwise the first error notes the lines that look
+/// like the other syntax ([`note_other_syntax`]). A module without errors
+/// costs nothing more.
+pub fn parse_chosen(
+    syntax: Syntax,
+    chooser: &Chooser,
+    file: FileId,
+    src: &str,
+) -> (ast::Module, Vec<Diagnostic>) {
     let (m, mut errs) = match syntax {
         Syntax::Legacy => parse(file, src),
         Syntax::V2 => parse_v2(file, src),
     };
     if !errs.is_empty() {
-        match wrong_syntax(syntax, file, src, &errs) {
+        match wrong_syntax(syntax, chooser, file, src, &errs) {
             Some(d) => errs = vec![d],
-            None => note_other_syntax(syntax, file, src, &mut errs),
+            None => note_other_syntax(syntax, chooser, file, src, &mut errs),
         }
     }
     (m, errs)
@@ -177,14 +220,6 @@ impl Syntax {
             Syntax::Legacy => Syntax::V2,
             Syntax::V2 => Syntax::Legacy,
         }
-    }
-
-    /// How to read a package's modules in this syntax.
-    fn how_to_choose(self) -> String {
-        format!(
-            "compile it with `--syntax={0}`, or set `syntax = \"{0}\"` under `[package]` in its `cirka.toml`",
-            self.name()
-        )
     }
 }
 
@@ -219,10 +254,12 @@ fn parses_in(syntax: Syntax, file: FileId, src: &str) -> bool {
 
 /// E1011 (FEAT-0306, ADR-163): the module `src`, read in `read_as` with
 /// the errors `errs`, is in the other syntax: it parses there without
-/// errors. The label is at the first error. `None` when it does not parse
-/// in the other syntax either. `cirka fmt` reports the same diagnostic.
+/// errors. The label is at the first error, and the help tells what
+/// `chooser` changes. `None` when it does not parse in the other syntax
+/// either. `cirka fmt` reports the same diagnostic.
 pub fn wrong_syntax(
     read_as: Syntax,
+    chooser: &Chooser,
     file: FileId,
     src: &str,
     errs: &[Diagnostic],
@@ -246,16 +283,17 @@ pub fn wrong_syntax(
         d = d.with_label(sp, format!("the {} syntax stops here", read_as.name()));
     }
     let n = errs.len();
-    Some(
-        d.with_note(format!(
-            "the file parses in the {} syntax; the {} syntax finds {n} problem{} in it, the first: {}",
-            other.name(),
-            read_as.name(),
-            if n == 1 { "" } else { "s" },
-            first.message
-        ))
-        .with_help(other.how_to_choose()),
-    )
+    d = d.with_note(format!(
+        "the file parses in the {} syntax; the {} syntax finds {n} problem{} in it, the first: {}",
+        other.name(),
+        read_as.name(),
+        if n == 1 { "" } else { "s" },
+        first.message
+    ));
+    if let Some(how) = chooser.how_to_choose(other) {
+        d = d.with_help(how);
+    }
+    Some(d)
 }
 
 /// The first line of `src` that only the other syntax than `read_as`
@@ -332,8 +370,14 @@ fn other_syntax_line(read_as: Syntax, file: FileId, src: &str) -> Option<(u32, S
 
 /// Adds to the first of `errs` (a module read in `read_as` that does not
 /// parse in either syntax) a note on the first line that looks like the
-/// other syntax, and how to choose it (FEAT-0306).
-pub fn note_other_syntax(read_as: Syntax, file: FileId, src: &str, errs: &mut [Diagnostic]) {
+/// other syntax, and what `chooser` changes to choose it (FEAT-0306).
+pub fn note_other_syntax(
+    read_as: Syntax,
+    chooser: &Chooser,
+    file: FileId,
+    src: &str,
+    errs: &mut [Diagnostic],
+) {
     let Some((line, text)) = other_syntax_line(read_as, file, src) else {
         return;
     };
@@ -349,9 +393,9 @@ pub fn note_other_syntax(read_as: Syntax, file: FileId, src: &str, errs: &mut [D
         other.name(),
         read_as.name()
     ));
-    first
-        .help
-        .push(format!("if it is, {}", other.how_to_choose()));
+    if let Some(how) = chooser.how_to_choose(other) {
+        first.help.push(format!("if it is, {how}"));
+    }
 }
 
 #[cfg(test)]

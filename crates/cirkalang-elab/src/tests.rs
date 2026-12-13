@@ -999,7 +999,10 @@ impl cirkalang_resolve::Loader for LegacyLib {
     fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<cirkalang_resolve::Source> {
         let src = self.0.load(sm, path)?;
         Some(cirkalang_resolve::Source {
-            syntax: Some(cirkalang_resolve::Syntax::Legacy),
+            syntax: Some((
+                cirkalang_resolve::Syntax::Legacy,
+                cirkalang_resolve::Chooser::Compiler,
+            )),
             ..src
         })
     }

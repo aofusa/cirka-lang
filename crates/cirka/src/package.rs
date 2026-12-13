@@ -22,7 +22,7 @@
 
 use crate::EDITION;
 use cirka_diagnostics::{Diagnostic, SourceMap};
-use cirkalang_resolve::{LIBRARY_SYNTAX, Loader, Source, Syntax};
+use cirkalang_resolve::{Chooser, LIBRARY_SYNTAX, Loader, Source, Syntax};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -348,15 +348,21 @@ impl PackageLoader<'_> {
         p
     }
 
-    /// Module `path` under `root`, in `syntax`.
-    fn read(sm: &mut SourceMap, root: &Path, path: &[String], syntax: Syntax) -> Option<Source> {
+    /// Module `path` under `root`, in `syntax`, which `chooser` chose.
+    fn read(
+        sm: &mut SourceMap,
+        root: &Path,
+        path: &[String],
+        syntax: Syntax,
+        chooser: Chooser,
+    ) -> Option<Source> {
         let p = Self::file(root, path);
         let text = std::fs::read_to_string(&p).ok()?;
         let file = sm.add(p.display().to_string(), text.clone());
         Some(Source {
             file,
             text,
-            syntax: Some(syntax),
+            syntax: Some((syntax, chooser)),
         })
     }
 }
@@ -365,14 +371,16 @@ impl Loader for PackageLoader<'_> {
     fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<Source> {
         if let Some(m) = path.first().and_then(|f| self.w.members.get(f)) {
             let syntax = m.package.syntax.unwrap_or_default();
-            return Self::read(sm, &m.package.src_dir(), path, syntax);
+            let chooser = Chooser::Package(m.package.name.clone());
+            return Self::read(sm, &m.package.src_dir(), path, syntax, chooser);
         }
-        if let Some(found) = Self::read(sm, &self.w.root.src_dir(), path, self.root_syntax) {
+        let root = self.w.root.src_dir();
+        if let Some(found) = Self::read(sm, &root, path, self.root_syntax, Chooser::Program) {
             return Some(found);
         }
         self.libs
             .iter()
-            .find_map(|r| Self::read(sm, r, path, LIBRARY_SYNTAX))
+            .find_map(|r| Self::read(sm, r, path, LIBRARY_SYNTAX, Chooser::Compiler))
     }
 
     fn forbidden(&self, path: &[String], importer: &str) -> Option<String> {
@@ -527,7 +535,9 @@ mod tests {
         let syntax_of = |flag: Option<Syntax>, module: &str| -> Option<Syntax> {
             let path: Vec<String> = module.split('.').map(String::from).collect();
             let mut l = w.loader(vec![dir.join("lib")], w.root_syntax(flag));
-            l.load(&mut SourceMap::new(), &path).map(|s| s.syntax)?
+            l.load(&mut SourceMap::new(), &path)
+                .and_then(|s| s.syntax)
+                .map(|(s, _)| s)
         };
         assert_eq!(w.root_syntax(None), Syntax::V2);
         assert_eq!(syntax_of(None, "Main"), Some(Syntax::V2));
@@ -544,6 +554,19 @@ mod tests {
             assert_eq!(syntax_of(Some(flag), "Old"), Some(Syntax::Legacy));
             assert_eq!(syntax_of(Some(flag), "Prelude"), Some(LIBRARY_SYNTAX));
         }
+        // Who chose it, for E1011 (FEAT-0306): `--syntax=` or the root
+        // package's `cirka.toml`, a dependency's, or the compiler.
+        let chooser_of = |module: &str| -> Option<Chooser> {
+            let path: Vec<String> = module.split('.').map(String::from).collect();
+            let mut l = w.loader(vec![dir.join("lib")], w.root_syntax(None));
+            l.load(&mut SourceMap::new(), &path)
+                .and_then(|s| s.syntax)
+                .map(|(_, c)| c)
+        };
+        assert_eq!(chooser_of("Main"), Some(Chooser::Program));
+        assert_eq!(chooser_of("Util.A"), Some(Chooser::Package("util".into())));
+        assert_eq!(chooser_of("Old"), Some(Chooser::Package("old".into())));
+        assert_eq!(chooser_of("Prelude"), Some(Chooser::Compiler));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

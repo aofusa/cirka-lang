@@ -12,9 +12,9 @@ mod hints;
 pub mod rast;
 
 use cirka_diagnostics::{Diagnostic, FileId, Label, SourceMap, Span};
-pub use cirkalang_syntax::Syntax;
 use cirkalang_syntax::ast;
 use cirkalang_syntax::testing::CAPABILITIES;
+pub use cirkalang_syntax::{Chooser, Syntax};
 use rast::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -24,10 +24,11 @@ use std::path::{Path, PathBuf};
 pub struct Source {
     pub file: FileId,
     pub text: String,
-    /// Its surface syntax, when the loader knows it: the libraries keep
+    /// Its surface syntax and who chose it, when the loader knows them:
+    /// the libraries and the packages that the program depends on keep
     /// theirs whatever the program uses. `None`: the syntax of the program
     /// ([`Options::syntax`]).
-    pub syntax: Option<Syntax>,
+    pub syntax: Option<(Syntax, Chooser)>,
 }
 
 /// Finds module sources.
@@ -84,7 +85,7 @@ impl Loader for FsLoader {
                 return Some(Source {
                     file,
                     text,
-                    syntax: (i >= self.own_roots).then_some(LIBRARY_SYNTAX),
+                    syntax: (i >= self.own_roots).then_some((LIBRARY_SYNTAX, Chooser::Compiler)),
                 });
             }
         }
@@ -427,8 +428,9 @@ impl State {
             }
             match loader.load(sm, &path) {
                 Some(src) => {
-                    let syntax = src.syntax.unwrap_or(self.syntax);
-                    let (sub, errs) = cirkalang_syntax::parse_with(syntax, src.file, &src.text);
+                    let (syntax, chooser) = src.syntax.unwrap_or((self.syntax, Chooser::Program));
+                    let (sub, errs) =
+                        cirkalang_syntax::parse_chosen(syntax, &chooser, src.file, &src.text);
                     self.errs.extend(errs);
                     self.add_module(
                         sm,

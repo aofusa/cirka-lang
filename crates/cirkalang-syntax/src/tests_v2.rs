@@ -2209,6 +2209,48 @@ fn wrong_syntax_is_one_e1011() {
     assert!(!format!("{:?}{:?}", d.notes, d.help).contains("error"));
 }
 
+/// The help of E1011 tells what the one who chose the syntax changes
+/// (FEAT-0306): `--syntax=` reaches only the program; a dependency has its
+/// `cirka.toml`, and the libraries have nothing to change.
+#[test]
+fn wrong_syntax_names_who_chooses() {
+    let f = FileId(0);
+    let old_lib = Chooser::Package("old-lib".into());
+    let (_, errs) = parse_chosen(Syntax::Legacy, &old_lib, f, V2_FILE);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].code.as_deref(), Some("E1011"));
+    assert_eq!(
+        errs[0].help,
+        ["set `syntax = \"v2\"` under `[package]` in the `cirka.toml` of package `old-lib`"]
+    );
+    let (_, errs) = parse_chosen(Syntax::V2, &Chooser::Compiler, f, LEGACY_FILE);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].code.as_deref(), Some("E1011"));
+    assert!(errs[0].help.is_empty(), "{:?}", errs[0].help);
+    assert_eq!(errs[0].notes.len(), 1);
+    // The note on a file that parses in neither syntax, likewise.
+    let broken = V2_FILE.replace("x + x", "x + ");
+    let (_, errs) = parse_chosen(Syntax::Legacy, &old_lib, f, &broken);
+    let helps: Vec<&String> = errs.iter().flat_map(|d| &d.help).collect();
+    assert_eq!(
+        helps,
+        [
+            "if it is, set `syntax = \"v2\"` under `[package]` in the `cirka.toml` of package `old-lib`"
+        ]
+    );
+    let (_, errs) = parse_chosen(Syntax::Legacy, &Chooser::Compiler, f, &broken);
+    assert!(
+        errs.iter().all(|d| d.help.is_empty()),
+        "{:?}",
+        messages(&errs)
+    );
+    assert!(errs.iter().any(|d| {
+        d.notes
+            .iter()
+            .any(|n| n.contains("looks like the v2 syntax"))
+    }));
+}
+
 /// A file with errors in both syntaxes keeps its errors; the first notes
 /// the line that looks like the other syntax.
 #[test]

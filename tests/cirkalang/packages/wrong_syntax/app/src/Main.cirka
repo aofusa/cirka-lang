@@ -1,0 +1,5 @@
+module Main;
+
+import Shapes;
+
+fn main() -> IO () { printInt (Shapes.area 2 3) }

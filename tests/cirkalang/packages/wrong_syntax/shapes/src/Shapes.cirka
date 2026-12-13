@@ -1,0 +1,3 @@
+module Shapes;
+
+fn area(w : Int, h : Int) -> Int { w * h }

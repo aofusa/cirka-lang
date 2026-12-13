@@ -1,0 +1,4 @@
+# No `syntax` key: read in the default syntax (legacy).
+[package]
+name = "shapes"
+edition = "0.0.7"
