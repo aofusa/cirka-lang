@@ -1,0 +1,30 @@
+error[E1002]: expected an expression, found `&`
+ --> rust_forms.cirka:5:12
+  |
+5 |   let ys = &xs;
+  |            ^ expected an expression
+  = help: values are passed as they are: `xs`; to lend a value, `borrow xs as b { … }`
+error[E1002]: expected an expression, found `&`
+  --> rust_forms.cirka:10:12
+   |
+10 |   let ys = &mut xs;
+   |            ^ expected an expression
+   = help: values are passed as they are: `xs`; to lend a value, `borrow xs as b { … }`
+error[E1002]: expected an expression, found `!`
+  --> rust_forms.cirka:14:26
+   |
+14 | fn h(b : Bool) -> Bool { !b }
+   |                          ^ expected an expression
+   = help: negation is `not`: `not b`
+error[E1002]: expected `)` or `,`, found `>`
+  --> rust_forms.cirka:16:18
+   |
+16 | fn k(xs : Vec<i32>) -> Int { 0 }
+   |                  ^ expected `)` or `,`
+   = help: type arguments follow the type, without `<…>`: `Vec i32`
+error[E1002]: expected `)` or `,`, found `>`
+  --> rust_forms.cirka:18:25
+   |
+18 | fn m(p : Map<String, Int>) -> Int { 0 }
+   |                         ^ expected `)` or `,`
+   = help: type arguments follow the type, without `<…>`: `Map String Int`

@@ -419,10 +419,11 @@ fn parses_each_module_in_its_syntax() {
     assert!(out.contains("Util.twice"), "{out}");
     assert!(out.contains("Prelude.+"), "{out}");
     // Without what the loader knows, the Prelude is read in the syntax of
-    // the program, where it is not valid.
+    // the program, where it is not valid: one E1011 names its syntax
+    // (FEAT-0306).
     let errs = run_v2(&files, false).unwrap_err();
     assert!(
-        errs.iter().any(|e| e.code.as_deref() == Some("E1002")),
+        errs.iter().any(|e| e.code.as_deref() == Some("E1011")),
         "{errs:?}"
     );
 }

@@ -1,0 +1,13 @@
+-- A `;` missing after an item of a `trait` or an `effect` (FEAT-0306) is
+-- reported where it goes, as in an `extern` block.
+trait Shape(a : Type) {
+  fn area(a) -> Int
+  fn name(a) -> String;
+}
+
+effect Log {
+  fn log(String) -> ()
+  fn flush() -> ();
+}
+
+fn main() -> IO () { pure () }

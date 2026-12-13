@@ -1,0 +1,6 @@
+error[E1002]: the result of `ensures` is named without a type
+ --> ensures_forms.cirka:3:31
+  |
+3 | fn f(x : Int) -> Int ensures ((r : Int) => r > x) { x + 1 }
+  |                               ^^^^^^^^^ write `r`
+  = help: the result has the result type of the function: `ensures (r => r > x)`

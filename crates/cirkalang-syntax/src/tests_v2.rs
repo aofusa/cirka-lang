@@ -234,23 +234,213 @@ fn v2_rejects_omega() {
     assert_eq!(toks("(ω x : A)")[1], Tok::Omega);
 }
 
+/// The declarations that `src` names with a signature, in order.
+fn sig_names(m: &ast::Module) -> Vec<String> {
+    m.decls
+        .iter()
+        .filter_map(|d| match &d.kind {
+            ast::DeclKind::Sig { names, .. } => Some(names[0].0.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn v2_has_no_block_comments() {
-    // `{` always opens a block: `{-1}` is the block of `-1`.
+fn block_comments_are_one_error_each() {
+    // `{- -}` and `/* */` (FEAT-0306): one E1001 each, with the line
+    // comments that replace them, and the rest of the file is read.
+    let src = "{- a -}\nfn f() -> Int { /* b */ 1 }\n/* c\n   d */\nfn g() -> Int { 2 }";
+    let (m, errs) = parse_v2(FileId(0), src);
+    let codes: Vec<_> = errs.iter().map(|e| e.code.as_deref()).collect();
+    assert_eq!(codes, [Some("E1001"); 3], "{:?}", messages(&errs));
+    assert_eq!(sig_names(&m), ["f", "g"]);
     assert_eq!(
-        toks_v2("{- a -}"),
-        vec![
-            Tok::LBrace,
-            Tok::Op(vec![], "-".into()),
-            ident("a"),
-            Tok::Op(vec![], "-".into()),
-            Tok::RBrace,
-            Tok::Eof
-        ]
+        errs[0].help,
+        ["a comment starts with `--` and runs to the end of the line: `-- a`"]
     );
+    // The edit, where nothing follows the comment on its last line.
+    assert_eq!(errs[0].suggestions[0].replacement, "-- a");
+    assert!(errs[1].suggestions.is_empty());
+    assert_eq!(errs[2].suggestions[0].replacement, "-- c\n-- d");
+    // The legacy syntax has them; line comments are the same in both.
     assert_eq!(toks("{- a -} b"), vec![ident("b"), Tok::Eof]);
-    // Line comments are the same in both syntaxes.
     assert_eq!(toks_v2("a -- b\nc"), vec![ident("a"), ident("c"), Tok::Eof]);
+}
+
+#[test]
+fn brace_minus_without_its_end_is_a_block() {
+    // `{` opens a block: `{-1}` is the block of `-1`, as no `-}` closes it.
+    assert!(v2_errors("fn f() -> Int {-1}\nfn g() -> Int { 2 }").is_empty());
+    assert_eq!(
+        toks_v2("{-1}")[..2],
+        [Tok::LBrace, Tok::Op(vec![], "-".into())]
+    );
+    // `/` and `*` stay operators: `/*` only opens a comment.
+    assert!(v2_errors("fn f(x : Int) -> Int { x / 2 * 3 }").is_empty());
+}
+
+#[test]
+fn nested_block_comments_pair_with_the_nearest() {
+    // The `-}` closes the nearest `{-`: the block of `-1` stays a block.
+    let errs = v2_errors("fn f() -> Int {-1}\n{- c -}\nfn g() -> Int { 2 }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].code.as_deref(), Some("E1001"));
+    // Nested comments are one comment.
+    let errs = v2_errors("{- a {- b -} c -}\nfn g() -> Int { 2 }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    // What a comment hides is not read: an unbalanced quote, `--`.
+    for src in [
+        "{- say \"hi -}\nfn g() -> Int { 2 }",
+        "/* a -- b */\nfn g() -> Int { 2 }",
+    ] {
+        let (m, errs) = parse_v2(FileId(0), src);
+        assert_eq!(errs.len(), 1, "{src:?}: {:?}", messages(&errs));
+        assert_eq!(errs[0].code.as_deref(), Some("E1001"));
+        assert_eq!(sig_names(&m), ["g"]);
+    }
+}
+
+#[test]
+fn comment_to_lines_keeps_the_relative_indentation() {
+    assert_eq!(comment_to_lines(" a comment "), "-- a comment");
+    assert_eq!(comment_to_lines(""), "--");
+    assert_eq!(comment_to_lines("\n  \n"), "--");
+    // The first line follows the opening; the others lose the indentation
+    // they have in common.
+    assert_eq!(
+        comment_to_lines(" first\n    second\n      third\n  "),
+        "-- first\n-- second\n--   third"
+    );
+    // A blank first line: all the others are indented alike.
+    assert_eq!(
+        comment_to_lines("\n   * Over lines,\n   *   indented.\n   "),
+        "-- * Over lines,\n-- *   indented."
+    );
+    // Blank lines inside, and tabs expanded to 8 columns.
+    assert_eq!(comment_to_lines("a\n\n\tb"), "-- a\n--\n-- b");
+    // Other spaces are text, not indentation.
+    assert_eq!(
+        comment_to_lines("a\n  b\n\u{3000}c"),
+        "-- a\n--   b\n-- \u{3000}c"
+    );
+}
+
+#[test]
+fn arrows_in_a_match_are_one_error() {
+    let src = "fn f(b : Bool) -> Int {\n  match b {\n    True -> 1;\n    False -> 0;\n  }\n}";
+    let errs = v2_errors(src);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].message, "expected `=>`, found `->`");
+    assert_eq!(
+        errs[0].help,
+        ["an alternative is `pattern => expression;`: `True => 1;`"]
+    );
+    assert_eq!(errs[0].suggestions.len(), 2);
+    points_to(&errs[0], src.rfind("->").unwrap() as u32, "also here");
+    // A lambda: read with its body.
+    let (m, errs) = parse_v2(FileId(0), "fn f() -> Int -> Int { \\x -> x + 1 }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].help, ["a lambda is `\\x => e`: `\\x => x + 1`"]);
+    assert_eq!(
+        print::print_module(&m),
+        v2("fn f() -> Int -> Int { \\x => x + 1 }")
+    );
+}
+
+#[test]
+fn multi_name_fn_declares_each_name() {
+    let (m, errs) = parse_v2(FileId(0), "fn put, replace(x : Int) -> Int { x }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].message, "a `fn` declares one function");
+    assert_eq!(
+        errs[0].help,
+        ["declare each with its own `fn`: `fn put(x : Int) -> Int; fn replace(x : Int) -> Int;`"]
+    );
+    assert_eq!(sig_names(&m), ["put", "replace"]);
+}
+
+#[test]
+fn space_separated_params_recover() {
+    // `(x y : Int)`: one E1005, and both parameters are read.
+    let (m, errs) = parse_v2(FileId(0), "fn add(x y : Int) -> Int { x + y }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].code.as_deref(), Some("E1005"));
+    assert_eq!(errs[0].help, ["give each its type: `(x : Int, y : Int)`"]);
+    assert_eq!(
+        print::print_module(&m),
+        v2("fn add(x : Int, y : Int) -> Int { x + y }")
+    );
+    // In a type, before `->`; the annotation of an application is not a
+    // binder.
+    let errs = v2_errors("fn apply(f : (x y : Int) -> Int) -> Int { f 1 2 }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert!(v2_errors("fn g(f : Int -> Int, a : Int) -> Int { (f a : Int) }").is_empty());
+    // `[implicit a b : Type]`.
+    let errs = v2_errors("fn pair[implicit a b : Type](x : a, y : b) -> a { x }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+}
+
+#[test]
+fn missing_semi_in_trait_points_after_the_item() {
+    let src = "trait Shape(a : Type) {\n  fn area(a) -> Int\n  fn name(a) -> String;\n}";
+    let errs = v2_errors(src);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].message, "expected `;`, found keyword `fn`");
+    let at = src.find("Int\n").unwrap() as u32 + 3;
+    assert_eq!(errs[0].primary_span().map(|s| s.start), Some(at));
+}
+
+#[test]
+fn unclosed_extern_is_reported_once() {
+    let src =
+        "extern \"C\" { fn puts(Ptr CChar) -> IO CInt;\nfn a() -> Int { 1 }\nfn b() -> Int { 2 }";
+    let (m, errs) = parse_v2(FileId(0), src);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].message, "expected `}`, found keyword `fn`");
+    assert_eq!(
+        errs[0].help,
+        ["an `extern` block holds declarations without bodies: close it with `}` before `fn a`"]
+    );
+    assert_eq!(sig_names(&m), ["a", "b"]);
+    // A block closed after it keeps E1007.
+    has_error(
+        "extern \"C\" {\n  fn a() -> Int { 1 }\n}",
+        "E1007",
+        "has no body",
+    );
+}
+
+#[test]
+fn ensures_result_binder_without_type() {
+    let errs = v2_errors("fn f(x : Int) -> Int ensures ((r : Int) => r > x) { x + 1 }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(
+        errs[0].message,
+        "the result of `ensures` is named without a type"
+    );
+    assert_eq!(errs[0].suggestions[0].replacement, "r");
+    let errs = v2_errors("fn h(x : Int) -> Int ensures (r -> r > x) { x + 1 }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].help, ["write `ensures (r => r > x)`"]);
+    // `(\r => p)` and `(p)` are unchanged.
+    assert!(v2_errors("fn h(x : Int) -> Int ensures (\\r => r > x) { x + 1 }").is_empty());
+}
+
+#[test]
+fn rewrite_quotes_short_single_lines() {
+    // The helps quote the source when it is one line of at most 60
+    // characters, and give a template otherwise.
+    let errs = v2_errors("fn f(x : Int) -> Int requires (x = 0) { 1 }");
+    assert_eq!(errs[0].help, ["compare values with `==`: `x == 0`"]);
+    let long = "a".repeat(70);
+    let errs = v2_errors(&format!(
+        "fn f({long} : Int) -> Int requires ({long} = 0) {{ 1 }}"
+    ));
+    assert_eq!(errs[0].help, ["compare values with `==`"]);
+    let errs = v2_errors("fn f(x : Int) -> Int requires (x\n = 0) { 1 }");
+    assert_eq!(errs[0].help, ["compare values with `==`"]);
+    let errs = v2_errors("fn f(s : String) -> Int requires (\"あい\" = s) { 1 }");
+    assert_eq!(errs[0].help, ["compare values with `==`: `\"あい\" == s`"]);
 }
 
 // ---- functions ----
@@ -1423,17 +1613,15 @@ fn points_to(e: &Diagnostic, at: u32, text: &str) {
 
 #[test]
 fn v2_reports_unclosed_declaration_blocks() {
-    // An extern block that is not closed: the functions of the program
-    // that it reads show the block, and the end of the file reports it.
+    // An extern block that is not closed: the `}` is missing before the
+    // first function with a body (FEAT-0306), reported once, and the
+    // functions are read at the top level.
     let src = "extern \"C\" { fn puts(Ptr CChar) -> IO CInt;\nfn a() -> Int { 1 }\nfn b() -> Int { 2 }\nfn main() -> IO () { pure () }\n";
-    let errs = v2_errors(src);
-    assert_eq!(errs.len(), 4, "{:?}", messages(&errs));
-    for e in &errs[..3] {
-        assert_eq!(e.message, "an extern function has no body");
-        points_to(e, brace(src, 0), "extern block");
-    }
-    assert_eq!(errs[3].message, "expected `}`, found end of file");
-    points_to(&errs[3], brace(src, 0), "not closed");
+    let (m, errs) = parse_v2(FileId(0), src);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].message, "expected `}`, found keyword `fn`");
+    points_to(&errs[0], brace(src, 0), "not closed");
+    assert_eq!(sig_names(&m), ["a", "b", "main"]);
     // A data block is not closed where a declaration starts: reported
     // once, and the declarations after it are read.
     let src = "data Color { Red; Green;\nfn a() -> Int { 1 }\nfn b() -> Int { 2 }\n";
@@ -1671,7 +1859,7 @@ fn v2_parser_never_panics() {
         ";", "::", "-", "\n", "fn", "data", "trait", "impl", "effect", "extern", "`", "_", "?",
         ":", "=", "===", "|", "<-", "refined", "implicit", "lin", "erased", "many", "borrow", "as",
         "test", "tests", "\"s\"", "...", "requires", "private", "total", "\t", "ω", "0", "x", "T",
-        "in", "ensures",
+        "in", "ensures", "/*", "*/", "{-", "-}", "//", "&", "!", "<", ">", "where",
     ];
     for src in SAMPLES {
         let chars: Vec<char> = src.chars().collect();

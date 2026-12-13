@@ -1,0 +1,12 @@
+error[E1002]: expected a declaration, found keyword `where`
+ --> local_where.cirka:5:3
+  |
+5 | } where {
+  |   ^^^^^ expected a declaration
+  = help: the v2 syntax has no `where`: bind local values with `let` at the start of the body, `fn scale(…) -> R { let y = e; … }`
+error[E1002]: expected `;` or `}`, found keyword `where`
+  --> local_where.cirka:11:3
+   |
+11 |   where y = x + 1
+   |   ^^^^^ the v2 syntax has no `where`
+   = help: bind it with `let` before the expression that uses it: `{ let y = x + 1; y * 2 }`

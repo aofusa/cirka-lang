@@ -19,6 +19,8 @@ pub mod parser_v2;
 pub mod print;
 pub mod testing;
 
+pub use lexer::comment_to_lines;
+
 use cirka_diagnostics::{Diagnostic, FileId};
 
 /// The surface syntax of a source file (FEAT-0304).
@@ -94,15 +96,24 @@ pub fn parse_expr(file: FileId, src: &str) -> (Option<ast::Expr>, Vec<Diagnostic
 /// syntax errors, in the order of the source; never panics.
 pub fn parse_v2(file: FileId, src: &str) -> (ast::Module, Vec<Diagnostic>) {
     let (toks, mut errs) = lexer::lex_v2(file, src);
-    let (m, perrs) = parser_v2::parse_module(toks);
+    let (m, perrs) = parser_v2::parse_module(src, toks);
     add_parse_errors(&mut errs, perrs);
+    // A module with errors also ends block comments where only the text
+    // shows their end (inside a string or a line comment in them).
+    if !errs.is_empty()
+        && let Some((toks, mut errs)) = lexer::lex_v2_ending_in_text(file, src)
+    {
+        let (m, perrs) = parser_v2::parse_module(src, toks);
+        add_parse_errors(&mut errs, perrs);
+        return (m, errs);
+    }
     (m, errs)
 }
 
 /// Parses a standalone expression in the v2 syntax (all of `src`).
 pub fn parse_expr_v2(file: FileId, src: &str) -> (Option<ast::Expr>, Vec<Diagnostic>) {
     let (toks, mut errs) = lexer::lex_v2(file, src);
-    let (e, perrs) = parser_v2::parse_expr_tokens(toks);
+    let (e, perrs) = parser_v2::parse_expr_tokens(src, toks);
     add_parse_errors(&mut errs, perrs);
     (e, errs)
 }

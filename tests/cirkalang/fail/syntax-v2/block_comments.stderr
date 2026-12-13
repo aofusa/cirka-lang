@@ -1,0 +1,45 @@
+error[E1001]: block comments are not part of the v2 syntax
+ --> block_comments.cirka:4:1
+  |
+4 | {- a comment -}
+  | ^^^^^^^^^^^^^^^ a block comment
+  = help: a comment starts with `--` and runs to the end of the line: `-- a comment`
+error[E1001]: block comments are not part of the v2 syntax
+ --> block_comments.cirka:7:1
+  |
+7 | /* a C comment */
+  | ^^^^^^^^^^^^^^^^^ a block comment
+  = help: a comment starts with `--` and runs to the end of the line: `-- a C comment`
+error[E1001]: block comments are not part of the v2 syntax
+  --> block_comments.cirka:9:3
+   |
+ 9 |   /*
+   |   ^^ a block comment
+...
+12 |    */
+   |    -- it ends here
+   = help: a comment starts with `--` and runs to the end of the line: start each line of it with `--`
+error[E1001]: block comments are not part of the v2 syntax
+  --> block_comments.cirka:16:1
+   |
+16 | {- outer {- nested -} and an unbalanced " quote -}
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ a block comment
+   = help: a comment starts with `--` and runs to the end of the line: `-- outer {- nested -} and an unbalanced " quote`
+error[E1001]: block comments are not part of the v2 syntax
+  --> block_comments.cirka:19:1
+   |
+19 | /* it's "quoted */
+   | ^^^^^^^^^^^^^^^^^^ a block comment
+   = help: a comment starts with `--` and runs to the end of the line: `-- it's "quoted`
+error[E1002]: expected a declaration, found `//`
+  --> block_comments.cirka:22:1
+   |
+22 | // a line comment of C
+   | ^^ expected a declaration
+   = help: a comment starts with `--` and runs to the end of the line: `-- a line comment of C`
+error[E1002]: expected an expression, found `//`
+  --> block_comments.cirka:24:3
+   |
+24 |   // inside a block
+   |   ^^ expected an expression
+   = help: a comment starts with `--` and runs to the end of the line: `-- inside a block`

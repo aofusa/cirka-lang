@@ -1,0 +1,27 @@
+error[E1002]: expected `=>`, found `->`
+ --> arrows.cirka:4:43
+  |
+4 | fn f(xs : List Int) -> List Int { map (\x -> x + 1) xs }
+  |                                           ^^ expected `=>`
+  = help: a lambda is `\x => e`: `\x => x + 1`
+error[E1002]: expected `=>`, found `->`
+ --> arrows.cirka:8:10
+  |
+8 |     True -> 1;
+  |          ^^ expected `=>`
+9 |     False -> 0;
+  |           -- also here
+  = help: an alternative is `pattern => expression;`: `True => 1;`
+error[E1002]: expected `=>`, found `->`
+  --> arrows.cirka:13:33
+   |
+13 | fn h(x : Int) -> Int ensures (r -> r > x) { x + 1 }
+   |                               - `ensures (r => p)` names the result `r`
+   |                                 ^^ expected `=>`
+   = help: write `ensures (r => r > x)`
+error[E1002]: expected an expression, found `|`
+  --> arrows.cirka:15:40
+   |
+15 | fn k(xs : List Int) -> List Int { map (|x| x * 2) xs }
+   |                                        ^ expected an expression
+   = help: a lambda is `\x => e`: `\x => x * 2`

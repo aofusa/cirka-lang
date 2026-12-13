@@ -1,0 +1,3 @@
+-- The result of `ensures` is named without a type (FEAT-0306): it has
+-- the result type of the function.
+fn f(x : Int) -> Int ensures ((r : Int) => r > x) { x + 1 }

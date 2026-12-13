@@ -62,4 +62,4 @@ error[E1002]: expected a declaration, found keyword `where`
    |
 23 | fn q(x : Int) -> Int { x } where
    |                            ^^^^^ expected a declaration
-   = help: the v2 syntax writes a block `{ … }` instead of `where`
+   = help: the v2 syntax has no `where`: bind local values with `let` at the start of the body, `fn q(…) -> R { let y = e; … }`

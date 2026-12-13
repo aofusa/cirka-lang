@@ -1,0 +1,10 @@
+error[E1002]: expected `;`, found keyword `fn`
+ --> missing_semi_blocks.cirka:4:20
+  |
+4 |   fn area(a) -> Int
+  |                    ^ add `;` here
+error[E1002]: expected `;`, found keyword `fn`
+ --> missing_semi_blocks.cirka:9:23
+  |
+9 |   fn log(String) -> ()
+  |                       ^ add `;` here

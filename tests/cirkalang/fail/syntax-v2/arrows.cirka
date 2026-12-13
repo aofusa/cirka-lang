@@ -1,0 +1,15 @@
+-- `->` and `=>` (FEAT-0306): a lambda and an alternative use `=>`, and
+-- so does the result of `ensures`; `|x| e` is a lambda of other
+-- languages.
+fn f(xs : List Int) -> List Int { map (\x -> x + 1) xs }
+
+fn g(b : Bool) -> Int {
+  match b {
+    True -> 1;
+    False -> 0;
+  }
+}
+
+fn h(x : Int) -> Int ensures (r -> r > x) { x + 1 }
+
+fn k(xs : List Int) -> List Int { map (|x| x * 2) xs }

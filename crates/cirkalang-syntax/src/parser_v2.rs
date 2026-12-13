@@ -158,9 +158,17 @@ struct FnHeader {
     requires: Vec<(Span, Expr)>,
     ensures: Vec<(Span, Expr)>,
     measure: Option<(Span, Expr)>,
+    /// `fn put, replace(…)` (an error): the names after the first one,
+    /// declared alike.
+    others: Vec<(String, Span)>,
+    /// The `,` after the first name and the start of the rest of the
+    /// header, for the error.
+    others_at: (Span, Span),
 }
 
-struct Parser {
+struct Parser<'s> {
+    /// The source text, for helps that quote it (FEAT-0306).
+    src: &'s str,
     toks: Vec<Token>,
     pos: usize,
     errs: Vec<Diagnostic>,
@@ -175,6 +183,9 @@ struct Parser {
     /// The position where a missing `}` was reported, so that the blocks
     /// around the innermost one do not report it again.
     unclosed_at: Option<usize>,
+    /// The position after the body of the last function at the top level,
+    /// and its name: a `where` there is a local `where` (FEAT-0306).
+    after_fn_body: Option<(usize, String)>,
 }
 
 /// For each token, whether the braces from it on close a block that is
@@ -218,16 +229,16 @@ fn bracket_pairs(toks: &[Token]) -> Vec<Option<usize>> {
     out
 }
 
-/// Parses a module from the tokens of [`crate::lexer::lex_v2`].
-pub fn parse_module(toks: Vec<Token>) -> (Module, Vec<Diagnostic>) {
-    let mut p = Parser::new(toks);
+/// Parses a module from the tokens of [`crate::lexer::lex_v2`] of `src`.
+pub fn parse_module(src: &str, toks: Vec<Token>) -> (Module, Vec<Diagnostic>) {
+    let mut p = Parser::new(src, toks);
     let m = p.module();
     (m, p.errs)
 }
 
-/// Parses an expression that makes up all the tokens.
-pub fn parse_expr_tokens(toks: Vec<Token>) -> (Option<Expr>, Vec<Diagnostic>) {
-    let mut p = Parser::new(toks);
+/// Parses an expression that makes up all the tokens of `src`.
+pub fn parse_expr_tokens(src: &str, toks: Vec<Token>) -> (Option<Expr>, Vec<Diagnostic>) {
+    let mut p = Parser::new(src, toks);
     let e = p.expr().ok();
     if e.is_some() && !p.at(&Tok::Eof) {
         p.error_here("the end of the expression");
@@ -251,6 +262,28 @@ fn var_or_wild_pat(name: &str, span: Span) -> Pat {
     Pat { kind, span }
 }
 
+/// `fn put, replace(…)` (an error, FEAT-0306): the declarations `decls` of
+/// `put` again for each other name, as if each had its own `fn`.
+fn declare_alike(decls: Vec<Decl>, others: &[(String, Span)]) -> Vec<Decl> {
+    let mut all = decls.clone();
+    for (n, sp) in others {
+        for d in &decls {
+            let mut d = d.clone();
+            match &mut d.kind {
+                DeclKind::Sig { names, .. } => *names = vec![(n.clone(), *sp)],
+                DeclKind::Clause {
+                    name, name_span, ..
+                } => {
+                    *name = n.clone();
+                    *name_span = *sp;
+                }
+                _ => {}
+            }
+            all.push(d);
+        }
+    }
+    all
+}
 fn pi(
     mult: Option<Mult>,
     implicit: bool,
@@ -645,8 +678,12 @@ fn binds(p: &Pat, x: &str) -> bool {
     }
 }
 
-impl Parser {
-    fn new(mut toks: Vec<Token>) -> Parser {
+/// The longest quote of the source that a help shows (FEAT-0306): longer
+/// or multi-line parts are written with `…`.
+const QUOTE_MAX: usize = 60;
+
+impl<'s> Parser<'s> {
+    fn new(src: &'s str, mut toks: Vec<Token>) -> Parser<'s> {
         if toks.is_empty() {
             toks.push(Token {
                 tok: Tok::Eof,
@@ -656,6 +693,7 @@ impl Parser {
             });
         }
         Parser {
+            src,
             closes: brace_closes(&toks),
             rbracket: bracket_pairs(&toks),
             toks,
@@ -664,7 +702,134 @@ impl Parser {
             depth: 0,
             too_deep: false,
             unclosed_at: None,
+            after_fn_body: None,
         }
+    }
+
+    // ---- quoting the source (helps, FEAT-0306) ----
+
+    /// The source text of `sp` (empty if it is not in the source).
+    fn text(&self, sp: Span) -> &'s str {
+        self.src
+            .get(sp.start as usize..sp.end as usize)
+            .unwrap_or("")
+    }
+
+    /// The text of `sp` when a help can quote it: one line of at most
+    /// [`QUOTE_MAX`] characters.
+    fn quote(&self, sp: Span) -> Option<&'s str> {
+        let t = self.text(sp);
+        (!t.is_empty() && !t.contains('\n') && t.chars().count() <= QUOTE_MAX).then_some(t)
+    }
+
+    /// The text of `outer` with the `edits` (spans inside it, in order,
+    /// not overlapping) replaced, when the result can be quoted.
+    fn rewrite(&self, outer: Span, edits: &[(Span, &str)]) -> Option<String> {
+        let mut out = String::new();
+        let mut at = outer.start;
+        for (sp, by) in edits {
+            if sp.start < at || sp.end > outer.end {
+                return None;
+            }
+            out.push_str(self.src.get(at as usize..sp.start as usize)?);
+            out.push_str(by);
+            at = sp.end;
+        }
+        out.push_str(self.src.get(at as usize..outer.end as usize)?);
+        (!out.contains('\n') && out.chars().count() <= QUOTE_MAX).then_some(out)
+    }
+
+    /// The token `k` ahead starts an atom.
+    fn starts_atom_at(&self, k: usize) -> bool {
+        matches!(
+            self.peek_at(k),
+            Tok::LIdent(..)
+                | Tok::UIdent(..)
+                | Tok::Int(_)
+                | Tok::Float(_)
+                | Tok::Char(_)
+                | Tok::Str(_)
+                | Tok::Hole(_)
+                | Tok::Underscore
+                | Tok::LParen
+                | Tok::LBracket
+                | Tok::Kw(Kw::Refined)
+        )
+    }
+
+    /// At `//`, a line comment of C.
+    fn at_c_comment(&self) -> bool {
+        matches!(self.peek(), Tok::Op(q, n) if q.is_empty() && n == "//")
+    }
+
+    /// `// …` where a declaration or an item starts (FEAT-0306): the
+    /// error of `what` with the line comment of the v2 syntax, and the rest
+    /// of the line skipped.
+    fn c_comment(&mut self, what: &str) {
+        let start = self.span();
+        let line = self.toks[self.pos.min(self.toks.len() - 1)].line;
+        let d = self.expected(what);
+        let mut end = start;
+        while !self.at(&Tok::Eof) && self.toks[self.pos].line == line {
+            end = self.bump().span;
+        }
+        let shown = match self.quote(start.to(end)) {
+            Some(t) => format!(": `--{}`", &t[2..]),
+            None => String::new(),
+        };
+        self.errs.push(
+            d.with_help(format!(
+                "a comment starts with `--` and runs to the end of the line{shown}"
+            ))
+            .with_suggestion(start, "--"),
+        );
+    }
+
+    /// The position of the `)` that closes the `(` at `open`.
+    fn closing_paren(&self, open: usize) -> Option<usize> {
+        let mut depth = 0u32;
+        for (k, t) in self.toks.iter().enumerate().skip(open) {
+            match t.tok {
+                Tok::LParen => depth += 1,
+                Tok::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(k);
+                    }
+                }
+                Tok::LBrace | Tok::RBrace | Tok::Semi | Tok::Eof => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// `(e)` or `e == rhs` after `e` where `)` is expected: `=` compares
+    /// nothing, values are compared with `==` (FEAT-0306). Reported, and
+    /// read as `==`.
+    fn equals_for_eq(&mut self, e: Expr) -> R<Expr> {
+        if !self.at(&Tok::Equals) {
+            return Ok(e);
+        }
+        let eq = self.span();
+        let d = self.expected("`)`");
+        self.bump();
+        let rhs = self.opseq()?;
+        let help = match self.rewrite(e.span.to(rhs.span), &[(eq, "==")]) {
+            Some(t) => format!("compare values with `==`: `{t}`"),
+            None => "compare values with `==`".to_string(),
+        };
+        self.errs.push(d.with_help(help).with_suggestion(eq, "=="));
+        let op = var("==".into(), eq);
+        let span = e.span.to(rhs.span);
+        let lhs = Expr {
+            kind: ExprKind::App(Box::new(op), Box::new(e)),
+            span,
+        };
+        Ok(Expr {
+            kind: ExprKind::App(Box::new(lhs), Box::new(rhs)),
+            span,
+        })
     }
 
     // ---- token helpers ----
@@ -736,9 +901,49 @@ impl Parser {
     }
 
     fn expected(&self, what: &str) -> Diagnostic {
-        Diagnostic::error(format!("expected {what}, found {}", self.peek().describe()))
+        let d = Diagnostic::error(format!("expected {what}, found {}", self.peek().describe()))
             .with_code("E1002")
-            .with_label(self.span(), format!("expected {what}"))
+            .with_label(self.span(), format!("expected {what}"));
+        match self.angle_args() {
+            Some((ty, sp, args)) => {
+                let shown = self
+                    .rewrite(ty.to(sp), &[(sp, &args)])
+                    .unwrap_or_else(|| "List Int".to_string());
+                d.with_help(format!(
+                    "type arguments follow the type, without `<…>`: `{shown}`"
+                ))
+                .with_suggestion(sp, args)
+            }
+            None => d,
+        }
+    }
+
+    /// At the `>` of `T<a, b>` (FEAT-0306): the span of `T`, that of
+    /// `<a, b>` and the arguments as the v2 syntax writes them (` a b`).
+    fn angle_args(&self) -> Option<(Span, Span, String)> {
+        let close = self.toks.get(self.pos)?;
+        if !matches!(&close.tok, Tok::Op(q, n) if q.is_empty() && n == ">") {
+            return None;
+        }
+        let mut k = self.pos;
+        let mut args = Vec::new();
+        loop {
+            k = k.checked_sub(1)?;
+            match &self.toks[k].tok {
+                Tok::LIdent(q, n) | Tok::UIdent(q, n) if q.is_empty() => args.push(n.clone()),
+                Tok::Comma => {}
+                Tok::Op(q, n) if q.is_empty() && n == "<" => break,
+                _ => return None,
+            }
+        }
+        let open = self.toks[k].span;
+        let ty = self.toks.get(k.checked_sub(1)?)?;
+        if args.is_empty() || !matches!(ty.tok, Tok::UIdent(..)) || ty.span.end != open.start {
+            return None;
+        }
+        args.reverse();
+        let text: String = args.iter().map(|a| format!(" {a}")).collect();
+        Some((ty.span, open.to(close.span), text))
     }
 
     fn error_here(&mut self, what: &str) {
@@ -847,7 +1052,12 @@ impl Parser {
     fn ends_block(&self, contents: Contents) -> bool {
         match contents {
             Contents::Cons => self.at_decl_start() && !self.at_kw(Kw::Private),
-            Contents::Extern => self.at_decl_start() && !self.at_kw(Kw::Fn),
+            // A `fn` with a body where the block is not closed: the `}`
+            // is missing before it (FEAT-0306).
+            Contents::Extern => {
+                self.at_decl_start()
+                    && (!self.at_kw(Kw::Fn) || (!self.closed_after() && self.fn_with_body()))
+            }
             Contents::Fields => {
                 self.at_decl_start()
                     || self.at_kw(Kw::Enum)
@@ -875,16 +1085,38 @@ impl Parser {
         }
     }
 
+    /// At `fn`: the function has a body (`{` or `do` comes before `;`).
+    fn fn_with_body(&self) -> bool {
+        let mut depth = 0u32;
+        for t in &self.toks[self.pos..] {
+            match t.tok {
+                Tok::LParen | Tok::LBracket => depth += 1,
+                Tok::RParen | Tok::RBracket => depth = depth.saturating_sub(1),
+                Tok::LBrace | Tok::Kw(Kw::Do) if depth == 0 => return true,
+                Tok::Semi | Tok::RBrace | Tok::Eof if depth == 0 => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// `expected `}``, pointing also to the `{` of the block that is not
     /// closed. Reported once at a position: by the innermost block.
     fn unclosed(&mut self, open: Span) {
+        self.unclosed_with(open, None);
+    }
+
+    fn unclosed_with(&mut self, open: Span, help: Option<String>) {
         if self.unclosed_at == Some(self.pos) {
             return;
         }
         self.unclosed_at = Some(self.pos);
-        let d = self
+        let mut d = self
             .expected("`}`")
             .with_secondary(open, "this block is not closed");
+        if let Some(h) = help {
+            d = d.with_help(h);
+        }
         self.errs.push(d);
     }
 
@@ -1070,6 +1302,46 @@ impl Parser {
         self.errs.push(d);
     }
 
+    /// `e where y = d` in a block, `e` the item from the token `item`
+    /// (FEAT-0306): the v2 syntax binds with `let` before the value.
+    fn local_where(&mut self, item: usize) {
+        let w = self.span();
+        let value = self.toks[item].span.to(self.prev_end());
+        // The binding: to the `;` or the `}` of the block.
+        let mut k = self.pos + 1;
+        let mut depth = 0u32;
+        while k < self.toks.len() {
+            match self.toks[k].tok {
+                Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                Tok::RParen | Tok::RBracket => depth = depth.saturating_sub(1),
+                Tok::RBrace if depth == 0 => break,
+                Tok::RBrace => depth -= 1,
+                Tok::Semi | Tok::Eof if depth == 0 => break,
+                _ => {}
+            }
+            k += 1;
+        }
+        let binding =
+            (k > self.pos + 1).then(|| self.toks[self.pos + 1].span.to(self.toks[k - 1].span));
+        let shown = match (binding.and_then(|b| self.quote(b)), self.quote(value)) {
+            (Some(b), Some(v)) if b.chars().count() + v.chars().count() <= QUOTE_MAX => {
+                format!("{{ let {b}; {v} }}")
+            }
+            _ => "{ let y = e; … }".to_string(),
+        };
+        self.errs.push(
+            Diagnostic::error(format!(
+                "expected `;` or `}}`, found {}",
+                self.peek().describe()
+            ))
+            .with_code("E1002")
+            .with_label(w, "the v2 syntax has no `where`")
+            .with_help(format!(
+                "bind it with `let` before the expression that uses it: `{shown}`"
+            )),
+        );
+    }
+
     /// The current token is on a later line than the previous one.
     fn on_new_line(&self) -> bool {
         let at = self.pos.min(self.toks.len() - 1);
@@ -1101,6 +1373,12 @@ impl Parser {
                 ok = false;
                 continue;
             }
+            // `// …` of C (FEAT-0306).
+            if self.at_c_comment() {
+                self.c_comment("an expression");
+                ok = false;
+                continue;
+            }
             let start = self.pos;
             match item(self) {
                 Ok(x) => {
@@ -1110,7 +1388,11 @@ impl Parser {
                         || self.at(&Tok::Eof)
                         || self.at_decl_keyword();
                     if !end {
-                        self.sep_error();
+                        if self.at_kw(Kw::Where) {
+                            self.local_where(start);
+                        } else {
+                            self.sep_error();
+                        }
                         ok = false;
                         self.recover_item();
                     }
@@ -1148,7 +1430,16 @@ impl Parser {
                 return Ok(out);
             }
             if self.at(&Tok::Eof) || (self.ends_block(contents) && !self.closed_after()) {
-                self.unclosed(open);
+                let help = (contents == Contents::Extern && self.at_kw(Kw::Fn)).then(|| {
+                    let f = match self.peek_at(1) {
+                        Tok::LIdent(_, n) => format!("fn {n}"),
+                        _ => "fn".to_string(),
+                    };
+                    format!(
+                        "an `extern` block holds declarations without bodies: close it with `}}` before `{f}`"
+                    )
+                });
+                self.unclosed_with(open, help);
                 return Ok(out);
             }
             // A declaration in a block of constructors or of extern
@@ -1471,6 +1762,11 @@ impl Parser {
                 check_tests_block(&mut self.errs, &ds);
                 DeclKind::Tests(ds)
             }
+            // `// …` of C (FEAT-0306): reported, and its line skipped.
+            _ if self.at_c_comment() => {
+                self.c_comment("a declaration");
+                return Ok(Vec::new());
+            }
             _ => {
                 self.decl_error();
                 return Err(());
@@ -1492,6 +1788,18 @@ impl Parser {
             }
             Tok::Kw(Kw::Module | Kw::Import) => {
                 d.with_help("`module` and `import` come first, at the top level")
+            }
+            // `fn f(…) { … } where …` (FEAT-0306).
+            Tok::Kw(Kw::Where)
+                if self
+                    .after_fn_body
+                    .as_ref()
+                    .is_some_and(|(at, _)| *at == self.pos) =>
+            {
+                let f = self.after_fn_body.as_ref().map_or("f", |(_, f)| f.as_str());
+                d.with_help(format!(
+                    "the v2 syntax has no `where`: bind local values with `let` at the start of the body, `fn {f}(…) -> R {{ let y = e; … }}`"
+                ))
             }
             Tok::Kw(Kw::Where) => {
                 d.with_help("the v2 syntax writes a block `{ … }` instead of `where`")
@@ -1620,6 +1928,11 @@ impl Parser {
                 self.expect(&Tok::RParen, "`)`")?;
                 Ok((n, self.from(sp)))
             }
+            (Tok::Kw(k), Tok::LParen | Tok::LBracket)
+                if !matches!(k, Kw::Borrow | Kw::BorrowIO) =>
+            {
+                Ok((self.keyword_as_name(k, "a function name"), sp))
+            }
             _ => {
                 // `fn (x : A) -> B { … }` has no name.
                 let mut d = self.expected("a function name");
@@ -1632,6 +1945,18 @@ impl Parser {
                 Err(())
             }
         }
+    }
+
+    /// A keyword of the v2 syntax where a name is declared (`fn total(…)`,
+    /// `let match = …`, FEAT-0306): reported, and read as the name.
+    fn keyword_as_name(&mut self, k: Kw, what: &str) -> String {
+        let w = k.name();
+        let d = self.expected(what).with_help(format!(
+            "`{w}` is a keyword of the v2 syntax: choose another name (for example `{w}Of`)"
+        ));
+        self.errs.push(d);
+        self.bump();
+        w.to_string()
     }
 
     fn type_name(&mut self) -> R<(String, Span)> {
@@ -1705,6 +2030,7 @@ impl Parser {
         }
         self.bump();
         let e = self.expr()?;
+        let e = self.equals_for_eq(e)?;
         self.expect(&Tok::RParen, "`)`")?;
         Ok(e)
     }
@@ -1724,6 +2050,69 @@ impl Parser {
             Tok::LIdent(q, _) => q.is_empty(),
             t => *t == Tok::Underscore,
         };
+        // `ensures (r -> p)`: the arrow of a lambda (FEAT-0306).
+        if binder && *self.peek_at(2) == Tok::Arrow {
+            self.bump(); // (
+            let b = self.lam_binder()?;
+            let arrow = self.span();
+            let d = self.expected("`=>`");
+            self.bump();
+            let body = self.expr()?;
+            let span = b.span.to(body.span);
+            let x = b.name.clone().unwrap_or_else(|| "_".into());
+            let help = match self.rewrite(span, &[(arrow, "=>")]) {
+                Some(t) => format!("write `ensures ({t})`"),
+                None => format!("write `ensures ({x} => …)`"),
+            };
+            self.errs.push(
+                d.with_secondary(
+                    b.span,
+                    format!("`ensures ({x} => p)` names the result `{x}`"),
+                )
+                .with_help(help)
+                .with_suggestion(arrow, "=>"),
+            );
+            self.expect(&Tok::RParen, "`)`")?;
+            return Ok(Expr {
+                kind: ExprKind::Lam(vec![b], Box::new(body)),
+                span,
+            });
+        }
+        // `ensures ((r : R) => p)`: the result has the result type.
+        if *self.peek_at(1) == Tok::LParen
+            && matches!(self.peek_at(2), Tok::LIdent(q, _) if q.is_empty())
+            && *self.peek_at(3) == Tok::Colon
+            && self
+                .closing_paren(self.pos + 1)
+                .is_some_and(|k| self.toks.get(k + 1).is_some_and(|t| t.tok == Tok::FatArrow))
+        {
+            self.bump(); // (
+            let b = self.lam_binder()?;
+            let x = b.name.clone().unwrap_or_else(|| "_".into());
+            self.bump(); // =>
+            let body = self.expr()?;
+            let span = b.span.to(body.span);
+            let help = match self.rewrite(span, &[(b.span, &x)]) {
+                Some(t) => {
+                    format!("the result has the result type of the function: `ensures ({t})`")
+                }
+                None => {
+                    format!("the result has the result type of the function: `ensures ({x} => …)`")
+                }
+            };
+            self.errs.push(
+                Diagnostic::error("the result of `ensures` is named without a type")
+                    .with_code("E1002")
+                    .with_label(b.span, format!("write `{x}`"))
+                    .with_help(help)
+                    .with_suggestion(b.span, x.clone()),
+            );
+            self.expect(&Tok::RParen, "`)`")?;
+            return Ok(Expr {
+                kind: ExprKind::Lam(vec![b], Box::new(body)),
+                span,
+            });
+        }
         if !binder || *self.peek_at(2) != Tok::FatArrow {
             return self.paren_arg("ensures");
         }
@@ -1796,8 +2185,38 @@ impl Parser {
                 return Ok(BItem::Constraint(self.opseq()?));
             }
         };
-        self.bump();
+        let word = self.bump().span;
         let (name, span) = self.binder_name()?;
+        // `[implicit a b : Type]` (FEAT-0306): read as one binder per name.
+        if self.names_before_colon() > 0 {
+            let d = self.expected("`:`");
+            let mut more = Vec::new();
+            while !self.at(&Tok::Colon) {
+                more.push(self.binder_name()?.0);
+            }
+            self.bump(); // :
+            let ty = self.expr()?;
+            let w = self.text(word);
+            let each = std::iter::once(name.as_str())
+                .chain(more.iter().map(String::as_str))
+                .map(|n| format!("{w} {n} : {}", self.quote(ty.span).unwrap_or("A")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let help = if each.chars().count() <= QUOTE_MAX {
+                format!("each implicit parameter has its own binder: `[{each}]`")
+            } else {
+                "each implicit parameter has its own binder: `[implicit a : A, implicit b : A]`"
+                    .to_string()
+            };
+            self.errs.push(d.with_help(help));
+            return Ok(BItem::Binder {
+                mult,
+                name,
+                span,
+                ty,
+                start,
+            });
+        }
         self.expect(&Tok::Colon, "`:`")?;
         let ty = self.expr()?;
         Ok(BItem::Binder {
@@ -1817,7 +2236,11 @@ impl Parser {
             return Ok(out);
         }
         loop {
-            out.push(self.param(extern_)?);
+            if self.names_before_colon() > 1 {
+                out.extend(self.multi_param()?);
+            } else {
+                out.push(self.param(extern_)?);
+            }
             let comma = self.span();
             if !self.eat(&Tok::Comma) || self.trailing_comma(comma, &Tok::RParen) {
                 break;
@@ -1826,12 +2249,73 @@ impl Parser {
         if self.at(&Tok::Equals) {
             let d = self
                 .expected("`)` or `,`")
-                .with_help("propositional equality is `===`; `=` only defines and binds");
+                .with_help("propositional equality is `===`; `=` only defines and binds")
+                .with_suggestion(self.span(), "===");
             self.errs.push(d);
             return Err(());
         }
         self.expect(&Tok::RParen, "`)` or `,`")?;
         Ok(out)
+    }
+
+    /// `[erased|lin|many] x y … :`: the number of names (written without
+    /// `,`) before the `:`, or 0 for another shape.
+    fn names_before_colon(&self) -> usize {
+        let mut k = 0;
+        if matches!(self.peek(), Tok::Kw(Kw::Erased | Kw::Lin | Kw::Many)) {
+            k += 1;
+        }
+        let mut n = 0;
+        loop {
+            match self.peek_at(k) {
+                Tok::LIdent(q, _) if q.is_empty() => n += 1,
+                Tok::Underscore => n += 1,
+                Tok::Colon => return n,
+                _ => return 0,
+            }
+            k += 1;
+        }
+    }
+
+    /// `(x y : A)` (FEAT-0306): a parameter names one variable. Reported,
+    /// and read as `(x : A, y : A)`.
+    fn multi_param(&mut self) -> R<Vec<PItem>> {
+        let start = self.span();
+        let mult = self.mult_word();
+        let mut names = Vec::new();
+        while !self.at(&Tok::Colon) {
+            let (n, sp) = self.binder_name()?;
+            names.push((n, sp));
+        }
+        let names_span = names[0].1.to(names[names.len() - 1].1);
+        self.bump(); // :
+        let ty = self.expr()?;
+        let each = names
+            .iter()
+            .map(|(n, _)| format!("{n} : {}", self.quote(ty.span).unwrap_or("A")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let help = if each.chars().count() <= QUOTE_MAX {
+            format!("give each its type: `({each})`")
+        } else {
+            "give each its type: `(x : A, y : A)`".to_string()
+        };
+        self.errs.push(
+            Diagnostic::error("a parameter names one variable")
+                .with_code("E1005")
+                .with_label(names_span, "write one name per parameter")
+                .with_help(help),
+        );
+        Ok(names
+            .into_iter()
+            .map(|(name, span)| PItem::Named {
+                mult,
+                name,
+                span,
+                ty: ty.clone(),
+                start,
+            })
+            .collect())
     }
 
     fn param(&mut self, extern_: bool) -> R<PItem> {
@@ -1852,6 +2336,29 @@ impl Parser {
                 let span = self.bump().span;
                 self.bump();
                 let ty = self.expr()?;
+                Ok(PItem::Named {
+                    mult,
+                    name,
+                    span,
+                    ty,
+                    start,
+                })
+            }
+            // `x :: A` of Haskell (FEAT-0306): read as `x : A`.
+            Some((name, Tok::Op(q, op))) if q.is_empty() && op == "::" => {
+                let span = self.bump().span;
+                let colons = self.span();
+                let d = Diagnostic::error("expected `:`, found `::`")
+                    .with_code("E1002")
+                    .with_label(colons, "a type annotation has one `:`");
+                self.bump();
+                let ty = self.expr()?;
+                let help = match self.rewrite(span.to(ty.span), &[(colons, ":")]) {
+                    Some(t) => format!("write `{t}`"),
+                    None => "write `x : A`".to_string(),
+                };
+                self.errs
+                    .push(d.with_help(help).with_suggestion(colons, ":"));
                 Ok(PItem::Named {
                     mult,
                     name,
@@ -1893,6 +2400,18 @@ impl Parser {
     fn fn_header(&mut self) -> R<FnHeader> {
         self.bump(); // fn
         let (name, name_span) = self.def_name()?;
+        // `fn put, replace(…)` (FEAT-0306): the other names are reported
+        // once the header is read, and the header is read for `put`.
+        let mut others: Vec<(String, Span)> = Vec::new();
+        let comma = self.span();
+        while *self.peek() == Tok::Comma
+            && matches!(self.peek_at(1), Tok::LIdent(q, _) if q.is_empty())
+        {
+            self.bump();
+            let (n, sp) = self.def_name()?;
+            others.push((n, sp));
+        }
+        let rest_start = self.span();
         let brackets = if self.at(&Tok::LBracket) {
             self.bracket_items()?
         } else {
@@ -1934,6 +2453,8 @@ impl Parser {
             requires: Vec::new(),
             ensures: Vec::new(),
             measure: None,
+            others,
+            others_at: (comma, rest_start),
         };
         loop {
             let sp = self.span();
@@ -1960,9 +2481,41 @@ impl Parser {
                         );
                     }
                 }
-                _ => return Ok(h),
+                _ => {
+                    if !h.others.is_empty() {
+                        self.report_other_names(&h);
+                    }
+                    return Ok(h);
+                }
             }
         }
+    }
+
+    /// The error of `fn put, replace(…)`, once its header `h` is read.
+    fn report_other_names(&mut self, h: &FnHeader) {
+        let (comma, rest_start) = h.others_at;
+        let (first, others) = (&h.name, &h.others);
+        let rest = rest_start.to(self.prev_end());
+        let each = match self.quote(rest) {
+            Some(r) => std::iter::once(first.as_str())
+                .chain(others.iter().map(|(n, _)| n.as_str()))
+                .map(|n| format!("fn {n}{r};"))
+                .collect::<Vec<_>>()
+                .join(" "),
+            None => String::new(),
+        };
+        let help = if !each.is_empty() && each.chars().count() <= 2 * QUOTE_MAX {
+            format!("declare each with its own `fn`: `{each}`")
+        } else {
+            let o = &others[0].0;
+            format!("declare each with its own `fn`: `fn {first}(…) …; fn {o}(…) …;`")
+        };
+        self.errs.push(
+            Diagnostic::error("a `fn` declares one function")
+                .with_code("E1002")
+                .with_label(comma, "a second name")
+                .with_help(help),
+        );
     }
 
     /// At `=` after the result type of a function: the `=` is part of the
@@ -1997,10 +2550,23 @@ impl Parser {
 
     /// A function: its signature and, with a body, its clause.
     fn fn_decl(&mut self, ctx: Ctx, start: Span, mods: Mods) -> R<Vec<Decl>> {
-        let h = self.fn_header()?;
+        let mut h = self.fn_header()?;
+        let others = std::mem::take(&mut h.others);
+        let decls = self.fn_decl_of(ctx, start, mods, h)?;
+        Ok(declare_alike(decls, &others))
+    }
+
+    /// The declarations of the function whose header `h` is read.
+    fn fn_decl_of(&mut self, ctx: Ctx, start: Span, mods: Mods, h: FnHeader) -> R<Vec<Decl>> {
         let header = self.from(start);
         let body = match self.peek() {
-            Tok::LBrace | Tok::Kw(Kw::Do) => Some(self.body_block()?),
+            Tok::LBrace | Tok::Kw(Kw::Do) => {
+                let b = self.body_block()?;
+                if ctx == Ctx::Top {
+                    self.after_fn_body = Some((self.pos, h.name.clone()));
+                }
+                Some(b)
+            }
             Tok::Semi => {
                 self.bump();
                 None
@@ -2008,16 +2574,38 @@ impl Parser {
             // The last item of a block of declarations: its `}` (read by
             // the block) ends the signature.
             Tok::RBrace if ctx != Ctx::Top => None,
+            // The next method or operation on a new line: the `;` of this
+            // one is missing (FEAT-0306), reported where it goes, as in an
+            // `extern` block.
+            _ if matches!(ctx, Ctx::Trait | Ctx::Effect)
+                && self.at_decl_start()
+                && self.on_new_line() =>
+            {
+                self.errs.push(
+                    Diagnostic::error(format!("expected `;`, found {}", self.peek().describe()))
+                        .with_code("E1002")
+                        .with_label(self.after_prev(), "add `;` here"),
+                );
+                None
+            }
             _ => {
                 let mut d = self.expected("`{` or `;`");
                 if self.at(&Tok::Equals) {
-                    d = d.with_help(if *self.peek_at(1) == Tok::Kw(Kw::Do) {
-                        "the body follows the header without `=`: `fn f(x : A) -> R do { … }`"
+                    if *self.peek_at(1) == Tok::Kw(Kw::Do) {
+                        d = d.with_help(
+                            "the body follows the header without `=`: `fn f(x : A) -> R do { … }`",
+                        );
                     } else if self.equality_before_block() {
-                        "propositional equality is `===`; `=` only defines and binds"
+                        d = d
+                            .with_help(
+                                "propositional equality is `===`; `=` only defines and binds",
+                            )
+                            .with_suggestion(self.span(), "===");
                     } else {
-                        "the body of a function is a block: `fn f(x : A) -> R { … }`"
-                    });
+                        d = d.with_help(
+                            "the body of a function is a block: `fn f(x : A) -> R { … }`",
+                        );
+                    }
                 }
                 self.errs.push(d);
                 return Err(());
@@ -3111,15 +3699,7 @@ impl Parser {
             }
             Tok::LParen => match self.binder_names() {
                 Some(1) => self.binder_or_annot(start),
-                Some(_) => {
-                    self.error(
-                        "E1002",
-                        start,
-                        "a binder names one variable in the v2 syntax",
-                        "write `(x : A) -> (y : A) -> B`",
-                    );
-                    Err(())
-                }
+                Some(_) => self.multi_binder(start),
                 None => self.arrow_expr(start, None),
             },
             _ => self.arrow_expr(start, None),
@@ -3137,13 +3717,16 @@ impl Parser {
     }
 
     /// `(` [erased|lin|many] x {`,` y} `:`: the number of names, when the
-    /// tokens have this shape (a binder or an annotation).
+    /// tokens have this shape (a binder or an annotation). Names without
+    /// `,` (`(x y : A) -> B`, FEAT-0306) count when the `)` is followed by
+    /// `->`: the annotation `(f a : T) -> B` is written `f a -> B`.
     fn binder_names(&self) -> Option<usize> {
         let mut k = 1;
         if matches!(self.peek_at(k), Tok::Kw(Kw::Erased | Kw::Lin | Kw::Many)) {
             k += 1;
         }
         let mut n = 0;
+        let mut spaced = false;
         loop {
             let name = matches!(self.peek_at(k), Tok::LIdent(p, _) if p.is_empty())
                 || matches!(self.peek_at(k), Tok::Underscore);
@@ -3154,10 +3737,65 @@ impl Parser {
             k += 1;
             match self.peek_at(k) {
                 Tok::Comma => k += 1,
+                Tok::Colon if spaced => {
+                    let arrow = self
+                        .closing_paren(self.pos)
+                        .is_some_and(|c| self.toks.get(c + 1).is_some_and(|t| t.tok == Tok::Arrow));
+                    return arrow.then_some(n);
+                }
                 Tok::Colon => return Some(n),
+                Tok::LIdent(p, _) if p.is_empty() => spaced = true,
+                Tok::Underscore => spaced = true,
                 _ => return None,
             }
         }
+    }
+
+    /// `(x, y : A) -> B` and `(x y : A) -> B`: a binder names one variable.
+    /// Reported; with `->` read as `(x : A) -> (y : A) -> B`.
+    fn multi_binder(&mut self, start: Span) -> R<Expr> {
+        let d =
+            Diagnostic::error("a binder names one variable in the v2 syntax").with_code("E1002");
+        self.bump(); // (
+        let mult = self.mult_word();
+        let mut names = Vec::new();
+        while !self.at(&Tok::Colon) {
+            if !self.eat(&Tok::Comma) {
+                names.push(self.binder_name()?);
+            }
+        }
+        self.bump(); // :
+        let dom = self.expr()?;
+        self.expect(&Tok::RParen, "`)`")?;
+        let general = "write `(x : A) -> (y : A) -> B`";
+        if !self.eat(&Tok::Arrow) {
+            self.errs.push(d.with_label(start, general));
+            return Err(());
+        }
+        let cod = self.expr()?;
+        let label = match (self.quote(dom.span), self.quote(cod.span)) {
+            (Some(a), Some(b)) => {
+                let m = match mult {
+                    Some(Mult::Zero) => "erased ",
+                    Some(Mult::One) => "lin ",
+                    Some(Mult::Many) => "many ",
+                    None => "",
+                };
+                let mut t: String = names
+                    .iter()
+                    .map(|(n, _)| format!("({m}{n} : {a}) -> "))
+                    .collect();
+                t.push_str(b);
+                if t.chars().count() <= QUOTE_MAX {
+                    format!("write `{t}`")
+                } else {
+                    general.to_string()
+                }
+            }
+            _ => general.to_string(),
+        };
+        self.errs.push(d.with_label(start, label));
+        Ok(pi(mult, false, names, dom, cod, self.from(start)))
     }
 
     /// `(x : A) -> B`, or the annotation `(x : A)` and the rest of the
@@ -3168,6 +3806,9 @@ impl Parser {
         let (name, nsp) = self.binder_name()?;
         self.expect(&Tok::Colon, "`:`")?;
         let dom = self.expr()?;
+        if self.at(&Tok::Comma) {
+            return self.binders_with_commas(start, mult, (name, nsp), dom);
+        }
         self.expect(&Tok::RParen, "`)`")?;
         if self.eat(&Tok::Arrow) {
             let cod = self.expr()?;
@@ -3197,6 +3838,53 @@ impl Parser {
             span: self.from(start),
         };
         self.arrow_expr(start, Some(ann))
+    }
+
+    /// `(x : A, y : B) -> C` (FEAT-0306), at the first `,`: a function type
+    /// takes one parameter at a time. Reported; with `->` read as
+    /// `(x : A) -> (y : B) -> C`.
+    fn binders_with_commas(
+        &mut self,
+        start: Span,
+        mult: Option<Mult>,
+        first: (String, Span),
+        dom: Expr,
+    ) -> R<Expr> {
+        let d = self.expected("`)`");
+        let mut bs = vec![(first, dom)];
+        while self.eat(&Tok::Comma) {
+            let n = self.binder_name()?;
+            self.expect(&Tok::Colon, "`:`")?;
+            let ty = self.expr()?;
+            bs.push((n, ty));
+        }
+        self.expect(&Tok::RParen, "`)`")?;
+        if !self.eat(&Tok::Arrow) {
+            self.errs.push(d);
+            return Err(());
+        }
+        let cod = self.expr()?;
+        let mut t = String::new();
+        for ((n, _), ty) in &bs {
+            match self.quote(ty.span) {
+                Some(a) => t.push_str(&format!("({n} : {a}) -> ")),
+                None => t.push_str(&format!("({n} : …) -> ")),
+            }
+        }
+        t.push_str(self.quote(cod.span).unwrap_or("…"));
+        let shown = if t.chars().count() <= QUOTE_MAX && !t.contains('…') {
+            t
+        } else {
+            "(x : A) -> (y : B) -> C".to_string()
+        };
+        self.errs.push(d.with_help(format!(
+            "a function type takes one parameter at a time: `{shown}`"
+        )));
+        let end = self.prev_end();
+        Ok(bs.into_iter().rev().fold(cod, |cod, (n, ty)| {
+            let s = start.to(end);
+            pi(mult, false, vec![n], ty, cod, s)
+        }))
     }
 
     /// `[implicit a : A, C a] -> B` in a type.
@@ -3234,6 +3922,24 @@ impl Parser {
         let mut bs = vec![self.lam_binder()?];
         while self.eat(&Tok::Comma) {
             bs.push(self.lam_binder()?);
+        }
+        // `\x -> e` of Haskell: reported, and read as `\x => e` (FEAT-0306).
+        if self.at(&Tok::Arrow) {
+            let arrow = self.span();
+            let d = self.expected("`=>`");
+            self.bump();
+            let body = self.expr()?;
+            let span = self.from(start);
+            let help = match self.rewrite(span, &[(arrow, "=>")]) {
+                Some(t) => format!("a lambda is `\\x => e`: `{t}`"),
+                None => "a lambda is `\\x => e`".to_string(),
+            };
+            self.errs
+                .push(d.with_help(help).with_suggestion(arrow, "=>"));
+            return Ok(Expr {
+                kind: ExprKind::Lam(bs, Box::new(body)),
+                span,
+            });
         }
         self.expect(&Tok::FatArrow, "`=>`")?;
         let body = self.expr()?;
@@ -3488,6 +4194,7 @@ impl Parser {
             }
             self.bump();
             let c = self.expr()?;
+            let c = self.equals_for_eq(c)?;
             if let ExprKind::Equal(..) = c.kind {
                 self.errs.push(
                     Diagnostic::error("the condition of `if` is a propositional equality")
@@ -3528,12 +4235,60 @@ impl Parser {
     fn match_expr(&mut self, with: bool) -> R<Expr> {
         let start = self.bump().span;
         let scrut = self.opseq()?;
+        // The `->` written for `=>` (one error for the `match`).
+        let mut arrows: Vec<(Span, Span)> = Vec::new();
         let alts = self.seq(|p| {
-            let pat = p.pat()?;
+            let mut pat = p.pat()?;
+            // `y : ys => e`: the list constructor is `::` (FEAT-0306).
+            if p.at(&Tok::Colon) && p.starts_apat_at(1) {
+                let colon = p.span();
+                let d = p.expected("`=>`");
+                p.bump();
+                let rest = p.pat()?;
+                let span = pat.span.to(rest.span);
+                let help = match p.rewrite(span, &[(colon, "::")]) {
+                    Some(t) => format!("the list constructor is `::`: `{t} => …`"),
+                    None => "the list constructor is `::`: `x :: xs => …`".to_string(),
+                };
+                p.errs.push(d.with_help(help).with_suggestion(colon, "::"));
+                let op = OpRef {
+                    name: QName::simple("::"),
+                    span: colon,
+                    backtick: false,
+                };
+                pat = Pat {
+                    kind: PatKind::OpSeq(vec![pat, rest], vec![op]),
+                    span,
+                };
+            }
+            if p.at(&Tok::Arrow) {
+                let arrow = p.bump().span;
+                let rhs = p.expr()?;
+                arrows.push((arrow, pat.span.to(rhs.span)));
+                return Ok(Alt { pat, rhs });
+            }
             p.expect(&Tok::FatArrow, "`=>`")?;
             let rhs = p.expr()?;
             Ok(Alt { pat, rhs })
-        })?;
+        });
+        if let Some(&(first, alt)) = arrows.first() {
+            let help = match self.rewrite(alt, &[(first, "=>")]) {
+                Some(t) => format!("an alternative is `pattern => expression;`: `{t};`"),
+                None => "an alternative is `pattern => expression;`".to_string(),
+            };
+            let mut d = Diagnostic::error("expected `=>`, found `->`")
+                .with_code("E1002")
+                .with_label(first, "expected `=>`")
+                .with_help(help);
+            for &(a, _) in &arrows[1..] {
+                d = d.with_secondary(a, "also here");
+            }
+            for &(a, _) in &arrows {
+                d = d.with_suggestion(a, "=>");
+            }
+            self.errs.push(d);
+        }
+        let alts = alts?;
         let kind = if with {
             ExprKind::With(Box::new(scrut), alts)
         } else {
@@ -3737,6 +4492,9 @@ impl Parser {
                 self.bump();
                 n
             }
+            Tok::Kw(k) if !matches!(k, Kw::Borrow | Kw::BorrowIO) => {
+                self.keyword_as_name(k, "a variable name")
+            }
             _ => {
                 self.error_here("a variable name");
                 return Err(());
@@ -3744,6 +4502,19 @@ impl Parser {
         };
         let ty = if self.eat(&Tok::Colon) {
             Some(self.expr()?)
+        } else if matches!(self.peek(), Tok::Op(q, n) if q.is_empty() && n == "::") {
+            // `let y :: Int = x` of Haskell (FEAT-0306).
+            let colons = self.span();
+            let d = self.expected("`=`");
+            self.bump();
+            let ty = self.expr()?;
+            let help = match self.rewrite(name_span.to(ty.span), &[(colons, ":")]) {
+                Some(t) => format!("a type annotation has one `:`: `let {t} = …;`"),
+                None => "a type annotation has one `:`: `let x : A = …;`".to_string(),
+            };
+            self.errs
+                .push(d.with_help(help).with_suggestion(colons, ":"));
+            Some(ty)
         } else {
             None
         };
@@ -3907,6 +4678,72 @@ impl Parser {
             }
             Tok::Kw(Kw::Refined) => return self.refined(),
             Tok::LParen => return self.paren(),
+            // `&x` and `&mut x` of Rust (FEAT-0306): read as `x`.
+            Tok::Op(q, n)
+                if q.is_empty() && (n == "&" || n == "&&") && (self.starts_atom_at(1)) =>
+            {
+                let d = self.expected("an expression");
+                let amp = self.bump().span;
+                if self.at_word("mut") && self.starts_atom_at(1) {
+                    self.bump();
+                }
+                let drop = Span::new(amp.file, amp.start, self.span().start);
+                let a = self.atom()?;
+                let help = match self.quote(a.span) {
+                    Some(x) => format!(
+                        "values are passed as they are: `{x}`; to lend a value, `borrow {x} as b {{ … }}`"
+                    ),
+                    None => "values are passed as they are; to lend a value, `borrow x as b { … }`"
+                        .to_string(),
+                };
+                self.errs.push(d.with_help(help).with_suggestion(drop, ""));
+                return Ok(a);
+            }
+            // `!b` of other languages (FEAT-0306): read as `not b`.
+            Tok::Op(q, n) if q.is_empty() && n == "!" && self.starts_atom_at(1) => {
+                let d = self.expected("an expression");
+                self.bump();
+                let a = self.atom()?;
+                let help = match self.rewrite(start.to(a.span), &[(start, "not ")]) {
+                    Some(t) => format!("negation is `not`: `{t}`"),
+                    None => "negation is `not`: `not b`".to_string(),
+                };
+                self.errs
+                    .push(d.with_help(help).with_suggestion(start, "not "));
+                let span = self.from(start);
+                return Ok(Expr {
+                    kind: ExprKind::App(Box::new(var("not".into(), start)), Box::new(a)),
+                    span,
+                });
+            }
+            // `|x| e` of Rust (FEAT-0306): read as `\x => e`.
+            Tok::Bar if self.bar_lambda().is_some() => {
+                let d = self.expected("an expression");
+                let close = self.bar_lambda().unwrap_or(self.pos);
+                self.bump();
+                let mut bs = Vec::new();
+                while self.pos < close {
+                    if !self.eat(&Tok::Comma) {
+                        bs.push(self.lam_binder()?);
+                    }
+                }
+                let bar = self.bump().span;
+                let body = self.expr()?;
+                let span = self.from(start);
+                let help = match self.rewrite(span, &[(start, "\\"), (bar, " =>")]) {
+                    Some(t) => format!("a lambda is `\\x => e`: `{t}`"),
+                    None => "a lambda is `\\x => e`".to_string(),
+                };
+                self.errs.push(
+                    d.with_help(help)
+                        .with_suggestion(start, "\\")
+                        .with_suggestion(bar, " =>"),
+                );
+                return Ok(Expr {
+                    kind: ExprKind::Lam(bs, Box::new(body)),
+                    span,
+                });
+            }
             _ => {
                 self.expr_error();
                 return Err(());
@@ -3916,6 +4753,22 @@ impl Parser {
             kind,
             span: self.from(start),
         })
+    }
+
+    /// At `|` of `|x, y| e`: the position of the closing `|`.
+    fn bar_lambda(&self) -> Option<usize> {
+        let mut k = self.pos + 1;
+        let mut names = 0;
+        loop {
+            match &self.toks.get(k)?.tok {
+                Tok::LIdent(q, _) if q.is_empty() => names += 1,
+                Tok::Underscore => names += 1,
+                Tok::Comma => {}
+                Tok::Bar if names > 0 => return Some(k),
+                _ => return None,
+            }
+            k += 1;
+        }
     }
 
     /// `expected an expression`, with a hint for the legacy forms.
@@ -4081,6 +4934,22 @@ impl Parser {
             Tok::Op(p, n) => {
                 p.is_empty() && n == "-" && matches!(self.peek_at(1), Tok::Int(_) | Tok::Float(_))
             }
+            _ => false,
+        }
+    }
+
+    /// The token `k` ahead starts an atomic pattern.
+    fn starts_apat_at(&self, k: usize) -> bool {
+        match self.peek_at(k) {
+            Tok::LIdent(p, _) => p.is_empty(),
+            Tok::UIdent(..)
+            | Tok::Underscore
+            | Tok::Int(_)
+            | Tok::Float(_)
+            | Tok::Char(_)
+            | Tok::Str(_)
+            | Tok::LParen
+            | Tok::LBracket => true,
             _ => false,
         }
     }

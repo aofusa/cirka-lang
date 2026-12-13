@@ -1,0 +1,18 @@
+error[E1002]: expected `:`, found `::`
+ --> colons.cirka:3:8
+  |
+3 | fn f(x :: Int) -> Int { x }
+  |        ^^ a type annotation has one `:`
+  = help: write `x : Int`
+error[E1002]: expected `=`, found `::`
+ --> colons.cirka:6:9
+  |
+6 |   let y :: Int = x;
+  |         ^^ expected `=`
+  = help: a type annotation has one `:`: `let y : Int = …;`
+error[E1002]: expected `=>`, found `:`
+  --> colons.cirka:13:7
+   |
+13 |     y : ys => y;
+   |       ^ expected `=>`
+   = help: the list constructor is `::`: `y :: ys => …`
