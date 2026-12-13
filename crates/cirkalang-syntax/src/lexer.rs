@@ -55,223 +55,109 @@ pub enum Tok {
     Eof,
 }
 
-/// A keyword. A new one is also listed in [`Kw::ALL`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kw {
-    Module,
-    Import,
-    Data,
-    Where,
-    Let,
-    In,
-    Case,
-    Of,
-    If,
-    Then,
-    Else,
-    Do,
-    Private,
-    Infix,
-    Infixl,
-    Infixr,
-    Prim,
-    Total,
-    Partial,
-    Covering,
-    Trusted,
-    Trait,
-    Impl,
-    Mutual,
-    Deriving,
-    Decreasing,
-    Rewrite,
-    Requires,
-    Ensures,
-    Invariant,
-    With,
-    // Reserved in the v2 syntax only (in the legacy syntax they are
-    // names, some of them contextual keywords).
-    Fn,
-    Match,
-    Erased,
-    Lin,
-    Many,
-    Implicit,
-    Refined,
-    Effect,
-    Extern,
-    Struct,
-    Union,
-    Enum,
-    Borrow,
-    BorrowIO,
+/// Declares [`Kw`] from one table of the keywords and their words: the
+/// variants, [`Kw::ALL`], [`Kw::name`] and the lexer's tables
+/// ([`Kw::from_str_v2`] and `Kw::from_str`) all come from it, so a keyword
+/// cannot be added without being in each of them (FEAT-0306: `cirka
+/// bindgen` checks its reserved words against [`Kw::ALL`]).
+macro_rules! keywords {
+    (
+        both: [$($b:ident = $bw:literal,)*]
+        v2: [$($v:ident = $vw:literal,)*]
+    ) => {
+        /// A keyword. They are declared with their words in the table
+        /// `keywords!` below, which also lists them in [`Kw::ALL`].
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Kw {
+            $($b,)*
+            // Reserved in the v2 syntax only (in the legacy syntax they
+            // are names, some of them contextual keywords).
+            $($v,)*
+        }
+
+        impl Kw {
+            /// Every keyword: those of both syntaxes, then the words that
+            /// the v2 syntax reserves in addition ([`Kw::from_str_v2`]), in
+            /// the order of the declaration.
+            pub const ALL: &'static [Kw] = &[$(Kw::$b,)* $(Kw::$v,)*];
+
+            /// The words that the v2 syntax reserves in addition to the
+            /// keywords of both syntaxes.
+            pub fn from_str_v2(s: &str) -> Option<Kw> {
+                match s {
+                    $($vw => Some(Kw::$v),)*
+                    _ => None,
+                }
+            }
+
+            /// The keywords of both syntaxes.
+            fn from_str(s: &str) -> Option<Kw> {
+                match s {
+                    $($bw => Some(Kw::$b),)*
+                    _ => None,
+                }
+            }
+
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Kw::$b => $bw,)*
+                    $(Kw::$v => $vw,)*
+                }
+            }
+        }
+    };
 }
 
-impl Kw {
-    /// Every keyword: those of both syntaxes, then the words that the v2
-    /// syntax reserves in addition ([`Kw::from_str_v2`]), in the order of
-    /// the declaration. `cirka bindgen` checks against it that it never
-    /// writes a keyword as a name (FEAT-0306).
-    pub const ALL: &'static [Kw] = &[
-        Kw::Module,
-        Kw::Import,
-        Kw::Data,
-        Kw::Where,
-        Kw::Let,
-        Kw::In,
-        Kw::Case,
-        Kw::Of,
-        Kw::If,
-        Kw::Then,
-        Kw::Else,
-        Kw::Do,
-        Kw::Private,
-        Kw::Infix,
-        Kw::Infixl,
-        Kw::Infixr,
-        Kw::Prim,
-        Kw::Total,
-        Kw::Partial,
-        Kw::Covering,
-        Kw::Trusted,
-        Kw::Trait,
-        Kw::Impl,
-        Kw::Mutual,
-        Kw::Deriving,
-        Kw::Decreasing,
-        Kw::Rewrite,
-        Kw::Requires,
-        Kw::Ensures,
-        Kw::Invariant,
-        Kw::With,
-        // The v2 syntax only.
-        Kw::Fn,
-        Kw::Match,
-        Kw::Erased,
-        Kw::Lin,
-        Kw::Many,
-        Kw::Implicit,
-        Kw::Refined,
-        Kw::Effect,
-        Kw::Extern,
-        Kw::Struct,
-        Kw::Union,
-        Kw::Enum,
-        Kw::Borrow,
-        Kw::BorrowIO,
-    ];
-
-    /// The words that the v2 syntax reserves in addition to the keywords
-    /// of both syntaxes.
-    pub fn from_str_v2(s: &str) -> Option<Kw> {
-        use Kw::*;
-        Some(match s {
-            "fn" => Fn,
-            "match" => Match,
-            "erased" => Erased,
-            "lin" => Lin,
-            "many" => Many,
-            "implicit" => Implicit,
-            "refined" => Refined,
-            "effect" => Effect,
-            "extern" => Extern,
-            "struct" => Struct,
-            "union" => Union,
-            "enum" => Enum,
-            "borrow" => Borrow,
-            "borrowIO" => BorrowIO,
-            _ => return None,
-        })
-    }
-
-    fn from_str(s: &str) -> Option<Kw> {
-        use Kw::*;
-        Some(match s {
-            "module" => Module,
-            "import" => Import,
-            "data" => Data,
-            "where" => Where,
-            "let" => Let,
-            "in" => In,
-            "case" => Case,
-            "of" => Of,
-            "if" => If,
-            "then" => Then,
-            "else" => Else,
-            "do" => Do,
-            "private" => Private,
-            "infix" => Infix,
-            "infixl" => Infixl,
-            "infixr" => Infixr,
-            "prim" => Prim,
-            "total" => Total,
-            "partial" => Partial,
-            "covering" => Covering,
-            "trusted" => Trusted,
-            "trait" => Trait,
-            "impl" => Impl,
-            "mutual" => Mutual,
-            "deriving" => Deriving,
-            "decreasing" => Decreasing,
-            "rewrite" => Rewrite,
-            "requires" => Requires,
-            "ensures" => Ensures,
-            "invariant" => Invariant,
-            "with" => With,
-            _ => return None,
-        })
-    }
-
-    pub fn name(self) -> &'static str {
-        use Kw::*;
-        match self {
-            Module => "module",
-            Import => "import",
-            Data => "data",
-            Where => "where",
-            Let => "let",
-            In => "in",
-            Case => "case",
-            Of => "of",
-            If => "if",
-            Then => "then",
-            Else => "else",
-            Do => "do",
-            Private => "private",
-            Infix => "infix",
-            Infixl => "infixl",
-            Infixr => "infixr",
-            Prim => "prim",
-            Total => "total",
-            Partial => "partial",
-            Covering => "covering",
-            Trusted => "trusted",
-            Trait => "trait",
-            Impl => "impl",
-            Mutual => "mutual",
-            Deriving => "deriving",
-            Decreasing => "decreasing",
-            Rewrite => "rewrite",
-            Requires => "requires",
-            Ensures => "ensures",
-            Invariant => "invariant",
-            With => "with",
-            Fn => "fn",
-            Match => "match",
-            Erased => "erased",
-            Lin => "lin",
-            Many => "many",
-            Implicit => "implicit",
-            Refined => "refined",
-            Effect => "effect",
-            Extern => "extern",
-            Struct => "struct",
-            Union => "union",
-            Enum => "enum",
-            Borrow => "borrow",
-            BorrowIO => "borrowIO",
-        }
-    }
+keywords! {
+    both: [
+        Module = "module",
+        Import = "import",
+        Data = "data",
+        Where = "where",
+        Let = "let",
+        In = "in",
+        Case = "case",
+        Of = "of",
+        If = "if",
+        Then = "then",
+        Else = "else",
+        Do = "do",
+        Private = "private",
+        Infix = "infix",
+        Infixl = "infixl",
+        Infixr = "infixr",
+        Prim = "prim",
+        Total = "total",
+        Partial = "partial",
+        Covering = "covering",
+        Trusted = "trusted",
+        Trait = "trait",
+        Impl = "impl",
+        Mutual = "mutual",
+        Deriving = "deriving",
+        Decreasing = "decreasing",
+        Rewrite = "rewrite",
+        Requires = "requires",
+        Ensures = "ensures",
+        Invariant = "invariant",
+        With = "with",
+    ]
+    v2: [
+        Fn = "fn",
+        Match = "match",
+        Erased = "erased",
+        Lin = "lin",
+        Many = "many",
+        Implicit = "implicit",
+        Refined = "refined",
+        Effect = "effect",
+        Extern = "extern",
+        Struct = "struct",
+        Union = "union",
+        Enum = "enum",
+        Borrow = "borrow",
+        BorrowIO = "borrowIO",
+    ]
 }
 
 impl Tok {
@@ -957,79 +843,25 @@ impl Lexer<'_> {
 mod tests {
     use super::*;
 
-    /// The place of `k` in the declaration of [`Kw`]. The match has no
-    /// wildcard: a new keyword does not compile here until it has a place,
-    /// and [`all_keywords_are_listed`] then wants it in [`Kw::ALL`].
-    fn place(k: Kw) -> usize {
-        use Kw::*;
-        match k {
-            Module => 0,
-            Import => 1,
-            Data => 2,
-            Where => 3,
-            Let => 4,
-            In => 5,
-            Case => 6,
-            Of => 7,
-            If => 8,
-            Then => 9,
-            Else => 10,
-            Do => 11,
-            Private => 12,
-            Infix => 13,
-            Infixl => 14,
-            Infixr => 15,
-            Prim => 16,
-            Total => 17,
-            Partial => 18,
-            Covering => 19,
-            Trusted => 20,
-            Trait => 21,
-            Impl => 22,
-            Mutual => 23,
-            Deriving => 24,
-            Decreasing => 25,
-            Rewrite => 26,
-            Requires => 27,
-            Ensures => 28,
-            Invariant => 29,
-            With => 30,
-            Fn => 31,
-            Match => 32,
-            Erased => 33,
-            Lin => 34,
-            Many => 35,
-            Implicit => 36,
-            Refined => 37,
-            Effect => 38,
-            Extern => 39,
-            Struct => 40,
-            Union => 41,
-            Enum => 42,
-            Borrow => 43,
-            BorrowIO => 44,
-        }
-    }
-
-    /// [`Kw::ALL`] lists every keyword once, in order, and each one is a
-    /// keyword of the syntaxes it belongs to (FEAT-0306).
+    /// [`Kw::ALL`] lists the keywords of both syntaxes, then the v2-only
+    /// ones, each once; each one is a keyword of the syntaxes it belongs
+    /// to and a name in the others (FEAT-0306). `keywords!` makes the
+    /// variants, `Kw::ALL` and the lexer's tables from one table, so no
+    /// keyword is missing from `Kw::ALL`.
     #[test]
     fn all_keywords_are_listed() {
-        for (i, &k) in Kw::ALL.iter().enumerate() {
-            assert_eq!(place(k), i, "`{}` is out of place in Kw::ALL", k.name());
-        }
-        assert_eq!(
-            Kw::ALL.len(),
-            place(Kw::BorrowIO) + 1,
-            "a keyword is missing"
-        );
         let first = |(toks, errs): (Vec<Token>, Vec<Diagnostic>)| {
             assert!(errs.is_empty());
             toks[0].tok.clone()
         };
+        let mut words = std::collections::HashSet::new();
+        let mut v2_only_seen = false;
         for &k in Kw::ALL {
             let word = k.name();
+            assert!(words.insert(word), "`{word}` twice in Kw::ALL");
             let v2_only = Kw::from_str_v2(word) == Some(k);
+            assert!(!v2_only_seen || v2_only, "`{word}` after the v2-only words");
+            v2_only_seen |= v2_only;
             assert_eq!(Kw::from_str(word), (!v2_only).then_some(k), "{word}");
             assert_eq!(first(lex_v2(FileId(0), word)), Tok::Kw(k), "{word} (v2)");
             let legacy = first(lex(FileId(0), word));
@@ -1038,6 +870,18 @@ mod tests {
             } else {
                 assert_eq!(legacy, Tok::Kw(k), "{word}");
             }
+        }
+        assert!(v2_only_seen);
+        // Contextual words, and words kept for later, are names to the
+        // lexer in both syntaxes.
+        for word in [
+            "type", "const", "packed", "link", "as", "test", "tests", "property",
+        ] {
+            assert_eq!(Kw::from_str(word), None, "{word}");
+            assert_eq!(Kw::from_str_v2(word), None, "{word}");
+            let name = Tok::LIdent(Vec::new(), word.into());
+            assert_eq!(first(lex(FileId(0), word)), name, "{word}");
+            assert_eq!(first(lex_v2(FileId(0), word)), name, "{word} (v2)");
         }
     }
 }

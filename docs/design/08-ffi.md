@@ -179,12 +179,14 @@ Haskell の変数名にならない名前 (大文字で始まる・予約語) �
   (`cirkalang_syntax::Syntax::DEFAULT`) に従い、`cirka` が渡す (`cirka::bindgen_syntax`)。共通の `cirka-bindgen` は自前の
   `Syntax` を持ち、CirkaLang のクレートに依存しない。v2 の出力は legacy の出力と同じ宣言になる (`bindgen_golden` は
   AST 全体を、`bindgen_system_headers` は宣言の表示 `print::print_module` を比べる)。
-- **予約語**: 両構文の予約語、extern のブロックの文脈の予約語 (`type`・`const`・`link`・`packed` など) と将来のもの (`forall`・
-  `rewrite` など) を避ける。v2 の出力はさらに v2 だけの予約語 (`fn`・`match`・`erased`・`lin`・`many`・`implicit`・`refined`・
+- **予約語**: 両構文の予約語、extern のブロックの文脈の予約語 (`type`・`const`・`link`・`packed` など) と将来のもの (`forall`)
+  を避ける。v2 の出力はさらに v2 だけの予約語 (`fn`・`match`・`erased`・`lin`・`many`・`implicit`・`refined`・
   `effect`・`borrow`・`borrowIO`) と、`test`・`tests` (v2 の文脈の予約語) と `property` (性質のテストのために取っておく) を避ける。
   その名前のフィールド・引数は後ろに `_` を付け、その名前の関数は飛ばす (注釈。記号名で別の名前に宣言するのは §9.1 の未決事項 33)。
   legacy の出力は v2 だけの予約語を避けない (生成済みのモジュールの名前を変えないため。v2 にするときは変換ではなく
-  `--syntax=v2` で生成し直す)。字句解析器のすべての予約語を避けることを試験で確かめる (`Kw::ALL` と `bindgen_reserves_every_keyword`)。
+  `--syntax=v2` で生成し直す)。字句解析器のすべての予約語を避けることを試験で確かめる (`bindgen_reserves_every_keyword` が
+  予約語の一覧 `Kw::ALL` と比べる。予約語の型 `Kw`・`Kw::ALL`・字句解析器の予約語の表は cirkalang-syntax の 1 つの表
+  `keywords!` から作るので、新しい予約語が `Kw::ALL` から漏れない)。
 - **フィールドの名前は重ならない** (BUG-0084): 構造体のフィールドは、ほかのフィールドともそのアクセサ (`S.f`・`S.set_f`・`S.ptr_f`)
   とも違う名前にする。C の名前をそのまま使えるフィールドは、前のフィールドが使っていなければその名前を持ち、名前を変える
   フィールドは空いている名前まで `_` を足す (`type`・`type_` は `type__`・`type_`、`x`・`set_x` は `x`・`set_x_`)。共用体のアクセサは
