@@ -449,5 +449,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0076](bugs/BUG-0076-types-passed-at-runtime.md) | 種が型の変数の仮引数を多重度 ω にして型で使うと、Core Lint の内部エラーになる | done | major | FEAT-0305, FEAT-0306, BUG-0072 |
 | [BUG-0080](bugs/BUG-0080-refinements-in-data-arguments.md) | データ型と `IO` の引数の中の洗練型が比べられず、洗練のない値が洗練された値として通る | todo | critical | BUG-0074, BUG-0081, FEAT-0306, FEAT-0232 |
 | [BUG-0081](bugs/BUG-0081-refined-trait-polymorphic-results.md) | トレイトで多相な関数を洗練型で具体化すると、結果も洗練された値として扱われる | todo | critical | BUG-0074, BUG-0080, FEAT-0306, FEAT-0232, FEAT-0210 |
+| [BUG-0082](bugs/BUG-0082-refinement-aliases-ignored.md) | 型の別名で書いた洗練型が、値の検査にも仮定にも使われない | todo | major | BUG-0074, BUG-0080, FEAT-0306, FEAT-0232 |
+| [BUG-0083](bugs/BUG-0083-applied-lambda-result-type.md) | 注釈のないラムダをその場で適用すると、結果の型が「expected `Int`, found `Int`」の不一致になる | todo | minor | FEAT-0306, BUG-0076 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
