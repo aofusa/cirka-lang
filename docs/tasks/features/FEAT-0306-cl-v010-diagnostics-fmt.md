@@ -299,3 +299,50 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
   ゲートの目安として置いたもので、CPU が 1.2 GHz のままのこのマシンではどの版も超える (上の同じ環境での前の版との比較)。
   受け入れ (f5def4e、`docker-p13.sh accept`) はスキップなしで通った。ゲートは Phase 1-3 の最後のコミットでもう一度走らせ、
   同じ実行の中で前の版のリリースビルドとも比べる。
+- 項目 2 (構造化された診断と書き換えの案内) の実装 (ADR-161〜164、12-cirkalang.md §9.1 設計判断 29。未決事項 11・13・16 を確定、
+  34 を追加): 48e3ebc・971dcba・6a3464c・5061f1d (JSON)、5ce7b9c (E1011)、e7b8f77 (パーサ)、23bb628 (名前解決)、e9b5d03
+  (BUG-0085)、15cfeb3 (推敲・検査)、690c1da (BUG-0083)、8c6fbb9・b176c81 (推敲)、57253c3 (設計書)。
+  - 案内は指すファイルの構文で書き (`rast::Module::syntax`・`tt::Program::v2_files`)、受け付けるプログラムは変えない。引用は
+    1 行 60 文字以下のソース、それ以外は `…` の雛形。`(x y : A) -> B` の検出は `(f a : T) -> B` という注釈も拒む (`f a -> B`
+    と書ける。ADR-162)。洗練型の v2 の表示 `refined(x : A | p)` は表示の全体に構文を渡す必要があり、局所的でないので見送った
+    (未決事項 34)。
+  - 書き誤りと試験 (`tests/cirkalang/fail/` の下):
+
+    | 書き誤り | 段 | 試験 |
+    |---|---|---|
+    | `f(x, y)`・`zero()` | 推敲 (両構文) | `type/call_tuple_v2`・`type/call_tuple` |
+    | `::` / `:` | パーサ | `syntax-v2/colons` |
+    | `->` / `=>`、`\|x\| e` | パーサ | `syntax-v2/arrows` |
+    | 型・述語の中の `=` | パーサ | `syntax-v2/predicate_equals` |
+    | `ω` | 字句 | `syntax-v2/omega` (提案 `many` を加えた) |
+    | 局所の `where` | パーサ | `syntax-v2/local_where` |
+    | `/* */`・`{- -}` | 字句の後の段 | `syntax-v2/block_comments` |
+    | `let mut`・`return`・`x: i32`・`&x`・`!x`・`Vec<T>` | パーサ・名前解決 | `syntax-v2/rust_forms`・`resolve-v2/rust_names` |
+    | `ensures (result …)`・`ensures ((r : R) => p)`・`ensures` の外の `x => e` | パーサ・名前解決 | `syntax-v2/ensures_forms`・`resolve-v2/ensures_result` |
+    | `fn put, replace(…)`・`(x y : A)` | パーサ | `syntax-v2/multi_names` |
+    | `trait`・`effect` の足りない `;` | パーサ | `syntax-v2/missing_semi_blocks` |
+    | 閉じない `extern` | パーサ | `syntax-v2/unclosed_extern` |
+    | 予約語の名前 | パーサ | `syntax-v2/keyword_names` |
+    | 構文のモードの違うファイル (E1011) | パーサ | `syntax-mode/*`・`syntax-v2/legacy_forms` |
+    | E0502 の v2 の案内 | 検査 | `total/non_terminating_v2` |
+    | `match`・`do` のパターンの欠けた場合 (E1230) と `partial` | 推敲 | `type/match_partial_v2`・`type/match_tuple_missing`・`type/do_pattern_missing` |
+    | フィールドの形の構築子の型変数 (E1101) | 名前解決 | `resolve-v2/short_constructors` |
+    | 事前条件のある関数の値 (E1200) | 推敲 | `refine/precondition_{partial,value,types}_v2` |
+    | 同じ診断の繰り返し (BUG-0085) | `cirka` | `type/extern_field_unknown`・`resolve-v2/extern_field_unknown` |
+
+  - 項目 1 の案内を構文ごとの文言にした (C7): E1240 (`erased a : …` / `(0 a : …)`、`let erased t = …;` / `let 0 t = …`、
+    `impl` の `{0 x : …}`)、関数の値の洗練の E0501 (`\d => if (d /= 0) { … } else { … }` / `if d /= 0 then … else …`)。
+    `fail/type/type_at_runtime{,_v2}`・`type_bound_at_runtime` と `verify/fail/refined_values{,_v2,_dependent}`・`late_values`
+    の期待出力を 1 回で更新した。
+  - BUG-0083 は根本から直した (リテラルの既定の後に型をもう一度比べる)。項目 1 の別名の洗練の注が、既定で同じになった二つの型に
+    誤って付いていたのも直した。リテラルのない同じ形 (入れ子のラムダの仮引数) は BUG-0088 に起票した。
+  - 性能 (成功する経路、`cirka check`、デバッグビルド、5 回の最小。前 = 項目 2 の前のビルド、後 = 8c6fbb9):
+    `tests/cirkalang/run/v010` (新しい `applied_lambda_literal` を除く 23 ファイル) 前 7.784 s・後 7.735 s、全ライブラリを
+    読み込むプログラム 前 9.715 s・後 9.553 s。どちらも揺れ (回ごとに ±5%) の内で遅くなっていない。8c6fbb9 の前は推敲の
+    適用ごとに引数の列を写していた (同じ計測で 7.914 s・9.855 s)。
+  - 試験: `cargo test -p` (cirka-diagnostics・cirkalang-syntax・cirkalang-resolve・cirkalang-elab・cirkalang-check・cirka)、
+    ホストの `--test workspace --test cirkalang --test driver --test bindgen`、`--test achc achc_json`。b176c81 で
+    すべて通った (bindgen 8・cirkalang 29 (513 s)・driver 8・workspace 4・achc_json 1)。clippy (`--all-targets -D warnings`) と
+    `cargo fmt --check` も通る。CirkaLang の検査器の単体試験 `v2_termination_help_names_the_header` は加えず、E0502 の v2 の
+    案内は期待出力 `fail/total/non_terminating_v2` で確かめる (検査器の単体試験は v2 のモジュールを読まない)。
+
