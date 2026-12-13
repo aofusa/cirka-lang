@@ -36,8 +36,9 @@ fn usage(tool: &str, lang: Lang, default: Syntax) -> String {
 pub struct Args {
     pub opts: Options,
     pub output: Option<PathBuf>,
-    /// The syntax given with `--syntax=` (also in `opts`).
-    pub syntax: Option<Syntax>,
+    /// The value of `--syntax=`, which [`main_with_default`] checks: it
+    /// knows whether the tool writes CirkaLang.
+    pub syntax: Option<String>,
 }
 
 /// Parses the arguments after `bindgen`.
@@ -72,13 +73,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             s if s.starts_with("--link=") => opts.links.extend(value("--link=")),
             s if s.starts_with("--module=") => opts.module = value("--module="),
             "--extern" => opts.extern_block = true,
-            s if s.starts_with("--syntax=") => {
-                let s = Syntax::from_name(&s["--syntax=".len()..]).ok_or_else(|| {
-                    format!("unknown syntax mode in `{s}`: use `--syntax=legacy` or `--syntax=v2`")
-                })?;
-                opts.syntax = s;
-                syntax = Some(s);
-            }
+            s if s.starts_with("--syntax=") => syntax = value("--syntax="),
             s if s.starts_with('-') => return Err(format!("unknown option `{s}`")),
             s => {
                 if header.is_some() {
@@ -97,13 +92,16 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
 }
 
 /// The syntax that `TOOL bindgen` writes: the one `given` with
-/// `--syntax=`, else `default`. aCHC writes Haskell, which has one.
-fn syntax_for(lang: Lang, given: Option<Syntax>, default: Syntax) -> Result<Syntax, String> {
+/// `--syntax=`, else `default`. aCHC writes Haskell, which has one: any
+/// `--syntax=` is an error there, whatever its value.
+fn syntax_for(lang: Lang, given: Option<&str>, default: Syntax) -> Result<Syntax, String> {
     match (lang, given) {
         (Lang::Haskell, Some(_)) => {
             Err("`--syntax` is an option of `cirka bindgen`: aCHC writes Haskell".into())
         }
-        (_, Some(s)) => Ok(s),
+        (_, Some(v)) => Syntax::from_name(v).ok_or_else(|| {
+            format!("unknown syntax mode in `--syntax={v}`: use `--syntax=legacy` or `--syntax=v2`")
+        }),
         (_, None) => Ok(default),
     }
 }
@@ -137,7 +135,7 @@ pub fn main_with_default(tool: &str, args: &[String], lang: Lang, default: Synta
         Ok(a) => a,
         Err(e) => return usage_error(e),
     };
-    a.opts.syntax = match syntax_for(lang, a.syntax, default) {
+    a.opts.syntax = match syntax_for(lang, a.syntax.as_deref(), default) {
         Ok(s) => s,
         Err(e) => return usage_error(e),
     };
@@ -189,15 +187,16 @@ mod tests {
         assert!(args("h.h g.h").is_err());
         assert!(args("--bogus h.h").is_err());
         assert!(args("").is_err());
-        // The syntax of the CirkaLang output.
+        // The syntax of the CirkaLang output: `--syntax=` is kept as it is
+        // given, for the tool to check.
         let a = args("h.h").unwrap();
         assert_eq!((a.syntax, a.opts.syntax), (None, Syntax::Legacy));
         let a = args("--syntax=v2 h.h").unwrap();
-        assert_eq!((a.syntax, a.opts.syntax), (Some(Syntax::V2), Syntax::V2));
-        let a = args("--syntax=legacy h.h").unwrap();
-        assert_eq!(a.syntax, Some(Syntax::Legacy));
-        let e = args("--syntax=bogus h.h").unwrap_err();
-        assert!(e.contains("unknown syntax mode in `--syntax=bogus`"), "{e}");
+        assert_eq!(a.syntax.as_deref(), Some("v2"));
+        assert_eq!(
+            args("--syntax=bogus h.h").unwrap().syntax.as_deref(),
+            Some("bogus")
+        );
         assert!(args("--syntax h.h").is_err());
         assert_eq!(syntax_for(Lang::Cirka, None, Syntax::V2), Ok(Syntax::V2));
         assert_eq!(
@@ -205,14 +204,30 @@ mod tests {
             Ok(Syntax::Legacy)
         );
         assert_eq!(
-            syntax_for(Lang::Cirka, Some(Syntax::Legacy), Syntax::V2),
+            syntax_for(Lang::Cirka, Some("legacy"), Syntax::V2),
             Ok(Syntax::Legacy)
         );
+        assert_eq!(
+            syntax_for(Lang::Cirka, Some("v2"), Syntax::Legacy),
+            Ok(Syntax::V2)
+        );
+        for v in ["bogus", ""] {
+            let e = syntax_for(Lang::Cirka, Some(v), Syntax::Legacy).unwrap_err();
+            assert!(
+                e.contains(&format!("unknown syntax mode in `--syntax={v}`")),
+                "{e}"
+            );
+        }
         assert_eq!(
             syntax_for(Lang::Haskell, None, Syntax::Legacy),
             Ok(Syntax::Legacy)
         );
-        assert!(syntax_for(Lang::Haskell, Some(Syntax::V2), Syntax::Legacy).is_err());
+        // aCHC rejects every `--syntax=` alike: it never suggests one.
+        for v in ["v2", "legacy", "bogus"] {
+            let e = syntax_for(Lang::Haskell, Some(v), Syntax::Legacy).unwrap_err();
+            assert!(e.contains("is an option of `cirka bindgen`"), "{v}: {e}");
+            assert!(!e.contains("--syntax=legacy"), "{v}: {e}");
+        }
         // Only `cirka bindgen` shows `--syntax=`, with its default.
         assert!(usage("cirka", Lang::Cirka, Syntax::V2).contains("--syntax=legacy|v2"));
         assert!(usage("cirka", Lang::Cirka, Syntax::V2).contains("(default: v2)"));

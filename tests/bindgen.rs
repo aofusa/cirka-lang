@@ -184,31 +184,35 @@ fn same_declarations_by(
     }
 }
 
+/// A file of tests/bindgen/gen.
+fn gen_file(name: &str) -> String {
+    std::fs::read_to_string(repo_root().join("tests/bindgen/gen").join(name)).unwrap()
+}
+
+/// `BIN bindgen FLAGS ARGS extern.h` in tests/bindgen/gen, with the
+/// arguments `ARGS` of the gen case extern.h and the header relative to
+/// the directory (as its goldens name it), in this environment and `env`.
+fn bindgen_extern_h(bin: &Path, flags: &[&str], env: &[(&str, &str)]) -> cirka_testkit::RunOutput {
+    let header = cirka_testkit::Header::parse(&gen_file("extern.h"));
+    let mut cmd = Command::new(bin);
+    cmd.arg("bindgen")
+        .args(flags)
+        .args(header.get("bindgen").unwrap().split_whitespace())
+        .arg("extern.h")
+        .current_dir(repo_root().join("tests/bindgen/gen"))
+        .envs(env.iter().copied());
+    cirka_testkit::run_with_stdin(cmd, None).unwrap()
+}
+
 /// `cirka bindgen` writes the syntax of `--syntax=`, else the compiler's
-/// default; an unknown syntax, and `--syntax=` given to `achc bindgen`,
-/// are usage errors (FEAT-0306).
+/// default; an unknown syntax, and any `--syntax=` given to `achc
+/// bindgen`, are usage errors (FEAT-0306).
 #[test]
 fn bindgen_cli_syntax() {
     cirka_testkit::init();
     let (achc, cirka) = cirka_integration::cli_bins();
-    let dir = repo_root().join("tests/bindgen/gen");
-    let golden = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
-    // The arguments of the gen case extern.h, with the header relative to
-    // the directory (as the golden names it).
-    let header = cirka_testkit::Header::parse(&golden("extern.h"));
-    let bindgen = |bin: &Path, syntax: &[&str]| {
-        let mut args = vec!["bindgen".to_string()];
-        args.extend(syntax.iter().map(|s| s.to_string()));
-        args.extend(
-            header
-                .get("bindgen")
-                .unwrap()
-                .split_whitespace()
-                .map(String::from),
-        );
-        args.push("extern.h".into());
-        run(bin, &args, &dir)
-    };
+    let golden = gen_file;
+    let bindgen = |bin: &Path, syntax: &[&str]| bindgen_extern_h(bin, syntax, &[]);
     let default = match cirkalang_syntax::Syntax::DEFAULT {
         cirkalang_syntax::Syntax::Legacy => "extern.cirka",
         cirkalang_syntax::Syntax::V2 => "extern.v2.cirka",
@@ -236,13 +240,21 @@ fn bindgen_cli_syntax() {
         assert!(out.stderr.contains(part), "{part} in\n{}", out.stderr);
     }
     assert!(out.stdout.is_empty(), "{}", out.stdout);
-    let out = bindgen(achc, &["--syntax=v2"]);
-    assert_eq!(out.code, 2, "{}", out.stderr);
-    for part in [
-        "achc bindgen: `--syntax` is an option of `cirka bindgen`",
-        "usage: achc bindgen",
-    ] {
-        assert!(out.stderr.contains(part), "{part} in\n{}", out.stderr);
+    // aCHC rejects every `--syntax=` alike, without suggesting one.
+    for syntax in ["--syntax=v2", "--syntax=bogus"] {
+        let out = bindgen(achc, &[syntax]);
+        assert_eq!(out.code, 2, "{syntax}: {}", out.stderr);
+        for part in [
+            "achc bindgen: `--syntax` is an option of `cirka bindgen`",
+            "usage: achc bindgen",
+        ] {
+            assert!(out.stderr.contains(part), "{part} in\n{}", out.stderr);
+        }
+        assert!(
+            !out.stderr.contains("unknown syntax mode"),
+            "{syntax}: {}",
+            out.stderr
+        );
     }
 }
 
