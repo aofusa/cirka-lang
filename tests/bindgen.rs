@@ -4,7 +4,8 @@
 //!   CirkaLang (`.cirka`, and `.v2.cirka` in the v2 syntax: the same
 //!   declarations, FEAT-0306), or clang's diagnostics (`.stderr`), which
 //!   the front ends accept. The arguments of `bindgen` are in the
-//!   `// bindgen:` comment.
+//!   `// bindgen:` comment. A case with `// achc: <bug>` has no `.hs`:
+//!   aCHC cannot read its declarations yet (the bug says why).
 //! - tests/bindgen/run/<case>/<name>.h: `achc bindgen` / `cirka bindgen`
 //!   write the module `<Name>` from the header, which `Main.hs` /
 //!   `Main.cirka` uses; each program prints `Main.stdout` (or its own
@@ -93,12 +94,19 @@ fn bindgen_golden() {
             Err(e) => return Outcome::Fail(e),
         };
         let source = c.path.file_name().unwrap().to_string_lossy();
+        // The Haskell of a case that names a bug in `achc:` is neither
+        // written nor checked.
+        let with_hs = c.header.get("achc").is_none();
         let (hs, cirka, cirka_v2, stderr) = match cirka_bindgen::generate(&env, &a.opts) {
             Ok(h) => {
                 let cirka_in =
                     |s| cirka_bindgen::print(&h, &in_syntax(&a.opts, s), Lang::Cirka, &source);
                 (
-                    cirka_bindgen::print(&h, &a.opts, Lang::Haskell, &source),
+                    if with_hs {
+                        cirka_bindgen::print(&h, &a.opts, Lang::Haskell, &source)
+                    } else {
+                        String::new()
+                    },
                     cirka_in(Syntax::Legacy),
                     cirka_in(Syntax::V2),
                     String::new(),

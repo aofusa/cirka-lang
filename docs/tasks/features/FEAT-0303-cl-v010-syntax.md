@@ -68,3 +68,11 @@ v2 の `requires` を関数全体の事前条件に)。v0.1.0 への版上げ (�
     ポインタのフィールド・引数・`typedef`) は `FunPtr () {- a variadic function type -}`。名前を変えたフィールドがほかの
     フィールドかそのアクセサ (`S.set_f`・`S.ptr_f`) と重なる構造体は、`_` を足して重ならない名前にする (`type`・`type_` は
     `type__`・`type_`、`x`・`set_x` は `x`・`set_x_`)。`vulkan_core.h`・`math.h` の出力は変わらない。
+  - `cirka bindgen` の legacy の出力の名前 (BUG-0084、項目 4・5 のレビューの修正。以前はコンパイルできないモジュールを
+    出力した): C の名前の `$` (clang が許す GNU 拡張)・ASCII 以外の文字は `_` にし (`f$g` → `f_g`、`été` → `_t_`)、型・定数・
+    列挙定数の名前は先頭の `_` の後が数字なら `C_` を付ける (`_1abc` → `C_1abc`)。CirkaLang の名前にならない C の関数
+    (`a$b`・`café`) は飛ばす (注釈)。構造体・共用体・列挙 `T` の構成子 `MkT` と同じ名前の型・定数・列挙定数があれば、後の
+    宣言に `_` を足す (`typedef int MkPoint` の後の `struct point` は `Point_`)。関数ポインタの型の `dyn_T`・`wrap_T` は、同じ
+    名前の C の関数があれば `_` を足す。`vulkan_core.h`・`math.h` の出力は変わらない。
+  - `CIRKA_LIBCLANG` が空で `CIRKA_LLVM_VERSION` の libclang がなければ、`cirka bindgen`・`achc bindgen` は `CIRKA_CLANG` の
+    LLVM の libclang を読み込む (BUG-0086。以前は「cannot load libclang」で終わった)。

@@ -85,10 +85,41 @@ const TAKEN: &[&str] = &[
     "Cons", "MkUnit",
 ];
 
-/// A lowercase identifier (`[a-z_][A-Za-z0-9_']*`, not `_`).
+/// A lowercase identifier of CirkaLang (`[a-z_][A-Za-z0-9_]*`, not `_`).
 fn lower_ident(s: &str) -> bool {
     let mut c = s.chars();
-    matches!(c.next(), Some('a'..='z' | '_')) && s != "_"
+    matches!(c.next(), Some('a'..='z' | '_'))
+        && c.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && s != "_"
+}
+
+/// `s` in the characters of CirkaLang names: the others become `_`. C
+/// names may have `$` (a GNU extension that clang accepts) and letters
+/// outside ASCII (BUG-0084).
+fn ascii_name(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// The name of a type, a constant or an enum constant for the C name `s`:
+/// its [`ascii_name`] without leading `_`s and with an upper-case first
+/// letter (`timespec` is `Timespec`), `C_` before a leading digit (`_1x`
+/// is `C_1x`) and `Anon` when nothing is left.
+fn upper_name(s: &str) -> String {
+    let a = ascii_name(s);
+    let t = a.trim_start_matches('_');
+    if t.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("C_{t}")
+    } else {
+        capitalized(t)
+    }
 }
 
 /// Whether `s` is a reserved word in the output in `syntax`: a field or
@@ -99,14 +130,16 @@ pub fn reserved_word(s: &str, syntax: Syntax) -> bool {
 }
 
 /// A field or parameter name: C names that are reserved words get a `_`
-/// after them, names starting with an uppercase letter one before.
+/// after them, names starting with an uppercase letter one before, and
+/// characters that CirkaLang names do not have become `_` ([`ascii_name`]).
 fn field_name(s: &str, syntax: Syntax) -> String {
-    if reserved_word(s, syntax) {
-        format!("{s}_")
-    } else if lower_ident(s) {
-        s.to_string()
+    let a = ascii_name(s);
+    if reserved_word(&a, syntax) {
+        format!("{a}_")
+    } else if lower_ident(&a) {
+        a
     } else {
-        format!("_{s}")
+        format!("_{a}")
     }
 }
 
@@ -176,8 +209,12 @@ struct Printer<'a> {
     h: &'a Header,
     syntax: Syntax,
     /// Output names of types, constants and enum constants (one name
-    /// space), by key.
+    /// space, with the constructors `MkT` of structs, unions and enums), by
+    /// key.
     names: HashMap<String, String>,
+    /// The names of `dyn_T` and `wrap_T` of each function pointer type `T`
+    /// (by key): with more `_`s when a C function has the name.
+    helpers: HashMap<String, (String, String)>,
     /// v2: the notes on the types that CirkaLang cannot write, written
     /// since the end of the last declaration ([`Printer::end`]).
     notes: RefCell<Vec<String>>,
@@ -187,36 +224,65 @@ impl Printer<'_> {
     fn new(h: &Header, syntax: Syntax) -> Printer<'_> {
         let mut taken: HashSet<String> = TAKEN.iter().map(|s| s.to_string()).collect();
         let mut names = HashMap::new();
-        let mut fresh = |base: String| {
+        // The first of `base`, `base_`, ... that is free, and whose
+        // constructor `Mk<name>` is free too when `con` (a struct, union or
+        // enum: `struct point` and `typedef int MkPoint` met, BUG-0084).
+        let mut fresh = |base: String, con: bool| {
             let mut n = base;
-            while !taken.insert(n.clone()) {
+            while taken.contains(&n) || (con && taken.contains(&format!("Mk{n}"))) {
                 n.push('_');
             }
+            if con {
+                taken.insert(format!("Mk{n}"));
+            }
+            taken.insert(n.clone());
             n
         };
         // Functions keep their C names (the symbols).
+        let mut values: HashSet<String> = HashSet::new();
         for it in &h.items {
             if matches!(it.def, Def::Function(_)) {
-                fresh(it.name.clone());
+                fresh(it.name.clone(), false);
+                values.insert(it.name.clone());
             }
         }
         for it in &h.items {
             match &it.def {
                 Def::Function(_) | Def::Skipped(_) => {}
-                _ => {
-                    names.insert(it.key.clone(), fresh(capitalized(&it.name)));
+                d => {
+                    let con = matches!(d, Def::Record(_) | Def::Enum(_));
+                    names.insert(it.key.clone(), fresh(upper_name(&it.name), con));
                 }
             }
             if let Def::Enum(e) = &it.def {
                 for (c, _) in &e.consts {
-                    names.insert(format!("{}/{c}", it.key), fresh(capitalized(c)));
+                    names.insert(format!("{}/{c}", it.key), fresh(upper_name(c), false));
                 }
+            }
+        }
+        // `dyn_T` and `wrap_T` miss the C functions (`int dyn_Cb(int)`
+        // with `typedef int (*cb)(int)`, BUG-0084) and each other.
+        let mut helper = |base: String| {
+            let mut n = base;
+            while !values.insert(n.clone()) {
+                n.push('_');
+            }
+            n
+        };
+        let mut helpers = HashMap::new();
+        for it in &h.items {
+            if let Def::Alias(Ty::FunPtr(_)) = &it.def {
+                let t = &names[&it.key];
+                let dynamic = helper(format!("dyn_{t}"));
+                let wrapper = helper(format!("wrap_{t}"));
+                helpers.insert(it.key.clone(), (dynamic, wrapper));
             }
         }
         Printer {
             h,
             syntax,
             names,
+            helpers,
             notes: RefCell::new(Vec::new()),
         }
     }
@@ -431,16 +497,17 @@ impl Printer<'_> {
                         .iter()
                         .chain([&s.ret])
                         .any(|t| self.opaque_by_value(t))
+                    && let Some((dynamic, wrapper)) = self.helpers.get(&it.key)
                 {
                     match self.syntax {
                         Syntax::Legacy => {
                             let sig = self.sig(s, &[], false);
-                            write!(o, "\n  \"dynamic\" dyn_{name} : {name} -> {sig}").ok();
+                            write!(o, "\n  \"dynamic\" {dynamic} : {name} -> {sig}").ok();
                             self.end(o, None);
-                            write!(o, "\n  \"wrapper\" wrap_{name} : ({sig}) -> IO {name}").ok();
+                            write!(o, "\n  \"wrapper\" {wrapper} : ({sig}) -> IO {name}").ok();
                         }
                         Syntax::V2 => {
-                            let dynamic = Sig {
+                            let dynamic_sig = Sig {
                                 params: [Ty::Named(it.key.clone())]
                                     .into_iter()
                                     .chain(s.params.iter().cloned())
@@ -448,11 +515,11 @@ impl Printer<'_> {
                                 ret: s.ret.clone(),
                                 variadic: false,
                             };
-                            let decl = self.fn_decl(&format!("dyn_{name}"), &dynamic, &[], false);
+                            let decl = self.fn_decl(dynamic, &dynamic_sig, &[], false);
                             write!(o, "\n  {decl} = \"dynamic\"").ok();
                             self.end(o, None);
                             let sig = self.sig(s, &[], false);
-                            write!(o, "\n  fn wrap_{name}({sig}) -> IO {name} = \"wrapper\"").ok();
+                            write!(o, "\n  fn {wrapper}({sig}) -> IO {name} = \"wrapper\"").ok();
                         }
                     }
                     self.end(o, None);
@@ -1088,6 +1155,175 @@ extern "C" link "m" link "pthread" {
             "    bitfield0 : () {- `va_list` -}  -- tag: bits 0..8\n",
             "  call2 : (f : FunPtr () {- a variadic function type -}) -> (ap : () {- `va_list` -}) \
              -> (g : FunPtr () {- a variadic function type -}) -> IO CInt\n",
+        ] {
+            assert!(legacy.contains(line), "{line}in\n{legacy}");
+        }
+    }
+
+    /// C names with characters that CirkaLang names do not have (`$`,
+    /// letters outside ASCII) or with a digit after their leading `_`s are
+    /// written with names that it has; such functions are skipped
+    /// (BUG-0084).
+    #[test]
+    fn names_outside_cirkalang() {
+        assert!(lower_ident("_6f") && lower_ident("sType") && lower_ident("x1"));
+        for s in ["a$b", "caf\u{e9}", "_", "Upper", "1x", ""] {
+            assert!(!lower_ident(s), "{s}");
+        }
+        for syntax in [Syntax::Legacy, Syntax::V2] {
+            assert_eq!(field_name("f$g", syntax), "f_g");
+            assert_eq!(field_name("\u{e9}t\u{e9}", syntax), "_t_");
+            assert_eq!(field_name("\u{e9}", syntax), "__");
+            assert_eq!(field_name("$", syntax), "__");
+            assert_eq!(field_name("X$", syntax), "_X_");
+        }
+        for (c, name) in [
+            ("timespec", "Timespec"),
+            ("_foo", "Foo"),
+            ("t$u", "T_u"),
+            ("E$A", "E_A"),
+            ("caf\u{e9}", "Caf_"),
+            ("gr\u{f6}\u{df}e", "Gr__e"),
+            ("_1abc", "C_1abc"),
+            ("$1", "C_1"),
+            ("_", "Anon"),
+            ("\u{e9}", "Anon"),
+        ] {
+            assert_eq!(upper_name(c), name, "{c}");
+        }
+        let h = Header::new(vec![
+            item("a$b", function(&[Some("x$y")], vec![int()], int(), false)),
+            item(
+                "caf\u{e9}",
+                function(&[Some("\u{e9}t\u{e9}")], vec![int()], int(), false),
+            ),
+            item("_6f", function(&[Some("x$y")], vec![int()], int(), false)),
+            item(
+                "t$u",
+                record(
+                    false,
+                    false,
+                    vec![field("f$g", int(), &[]), field("f_g", int(), &[])],
+                    &[],
+                ),
+            ),
+            item(
+                "e$num",
+                Def::Enum(Enum {
+                    int: Prim::UInt,
+                    consts: vec![("E$A".into(), 1), ("_3c".into(), 2)],
+                }),
+            ),
+            item(
+                "K$1",
+                Def::Const(Const {
+                    ty: int(),
+                    value: Value::Int(3),
+                }),
+            ),
+            item("_1abc", Def::Alias(int())),
+        ]);
+        let print_in = |syntax| {
+            let opts = Options {
+                syntax,
+                ..Default::default()
+            };
+            print(&h, &opts, "n.h")
+        };
+        let v2 = print_in(Syntax::V2);
+        for line in [
+            "  -- skipped a$b: not a CirkaLang value name\n",
+            "  -- skipped caf\u{e9}: not a CirkaLang value name\n",
+            "  fn _6f(x_y : CInt) -> IO CInt;\n",
+            "  struct T_u {\n    f_g_ : CInt;\n    f_g : CInt;\n  }\n",
+            "  enum E_num : CUInt {\n    E_A = 1;\n    C_3c = 2;\n  }\n",
+            "  const K_1 : CInt = 3;\n",
+            "  type C_1abc = CInt;\n",
+        ] {
+            assert!(v2.contains(line), "{line}in\n{v2}");
+        }
+        let legacy = print_in(Syntax::Legacy);
+        for line in [
+            "  -- skipped a$b: not a CirkaLang value name\n",
+            "  _6f : (x_y : CInt) -> IO CInt\n",
+            "  struct T_u where\n    f_g_ : CInt\n    f_g : CInt\n",
+            "  const K_1 : CInt = 3\n",
+        ] {
+            assert!(legacy.contains(line), "{line}in\n{legacy}");
+        }
+    }
+
+    /// The names that the printer makes, the constructor `MkT` of a struct,
+    /// union or enum `T` and the functions `dyn_T` and `wrap_T` of a function
+    /// pointer type, miss the names of the C declarations: a C function
+    /// keeps its name, and a type, constant or enum constant the first that
+    /// is free (BUG-0084).
+    #[test]
+    fn made_names_miss_the_c_names() {
+        let cb = Ty::FunPtr(Box::new(Ty::Fn(Box::new(Sig {
+            params: vec![int()],
+            ret: int(),
+            variadic: false,
+        }))));
+        let three = || {
+            Def::Const(Const {
+                ty: int(),
+                value: Value::Int(3),
+            })
+        };
+        let h = Header::new(vec![
+            // A name taken before a struct moves the struct, one taken
+            // after it moves.
+            item("MkPoint", Def::Alias(int())),
+            item(
+                "point",
+                record(false, false, vec![field("x", int(), &[])], &[]),
+            ),
+            item(
+                "size",
+                record(true, false, vec![field("w", int(), &[])], &[]),
+            ),
+            item("MkSize", three()),
+            item(
+                "color",
+                Def::Enum(Enum {
+                    int: Prim::Int,
+                    consts: vec![("MkColor".into(), 1)],
+                }),
+            ),
+            item("cb", Def::Alias(cb)),
+            item("dyn_Cb", function(&[Some("x")], vec![int()], int(), false)),
+            item("wrap_Cb", function(&[Some("x")], vec![int()], int(), false)),
+            item("dyn_Cb_", function(&[Some("x")], vec![int()], int(), false)),
+        ]);
+        let print_in = |syntax| {
+            let opts = Options {
+                syntax,
+                ..Default::default()
+            };
+            print(&h, &opts, "m.h")
+        };
+        let v2 = print_in(Syntax::V2);
+        for line in [
+            "  type MkPoint = CInt;\n",
+            "  struct Point_ {\n",
+            "  union Size {\n",
+            "  const MkSize_ : CInt = 3;\n",
+            "  enum Color : CInt {\n    MkColor_ = 1;\n",
+            "  fn dyn_Cb__(Cb, CInt) -> IO CInt = \"dynamic\";\n",
+            "  fn wrap_Cb_(CInt -> IO CInt) -> IO Cb = \"wrapper\";\n",
+            "  fn dyn_Cb(x : CInt) -> IO CInt;\n",
+            "  fn wrap_Cb(x : CInt) -> IO CInt;\n",
+            "  fn dyn_Cb_(x : CInt) -> IO CInt;\n",
+        ] {
+            assert!(v2.contains(line), "{line}in\n{v2}");
+        }
+        let legacy = print_in(Syntax::Legacy);
+        for line in [
+            "  struct Point_ where\n",
+            "  \"dynamic\" dyn_Cb__ : Cb -> CInt -> IO CInt\n",
+            "  \"wrapper\" wrap_Cb_ : (CInt -> IO CInt) -> IO Cb\n",
+            "  dyn_Cb : (x : CInt) -> IO CInt\n",
         ] {
             assert!(legacy.contains(line), "{line}in\n{legacy}");
         }
