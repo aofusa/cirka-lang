@@ -27,8 +27,15 @@ pub(super) struct Pending {
     pub goal: Goal,
     pub span: Span,
     /// Created in an erased value of a definition body that starts at
-    /// this level (BUG-0033): the instance is used as evidence.
+    /// this level (BUG-0033): the instance is used as evidence. `None` at
+    /// run time and in types ([`Elab::in_erased_value`]), whose instances
+    /// are no evidence.
     pub erased: Option<u32>,
+    /// Created at multiplicity 0: in a type or in an erased value (also
+    /// outside definition bodies, unlike `erased`). The refinement marks
+    /// that the solution gets (a literal whose refined type is known
+    /// later) are then not checked at run time ([`RefineSite::erased`]).
+    pub zero_mult: bool,
 }
 
 pub(super) enum Search {
@@ -157,12 +164,30 @@ impl<'r> Elab<'r> {
     fn try_solve(&self, p: &Pending) -> bool {
         match &p.goal {
             Goal::Int { n, neg, ty } => {
-                let wty = self.whnf(ty);
+                // The refinements of the type that the literal turned out to
+                // have are checked like those of a literal checked against
+                // them at once (`check_refined`): `g (id [0])` with
+                // `g : List {d : Int | d /= 0} -> Int` (BUG-0074). Outermost
+                // first; `whnf` would drop them.
+                let ev = self.ev();
+                let mut refinements = Vec::new();
+                let mut base = ev.force(ty.clone());
+                while let Some((b, pred)) = ev.refinement(&base) {
+                    refinements.push((b.clone(), pred));
+                    base = ev.force(b);
+                }
+                let wty = self.whnf(&base);
                 if matches!(wty, Val::Neutral(Head::Meta(_), _)) {
                     return false;
                 }
                 let mut cx = p.cx.clone();
-                let t = self.check_int(&mut cx, *n, *neg, &wty, p.span);
+                let mut t = self.check_int(&mut cx, *n, *neg, &wty, p.span);
+                if let Some(refine) = self.prog.builtins.refine {
+                    for (b, pred) in refinements.into_iter().rev() {
+                        let site = self.refine_site(p.span, false, None, p.zero_mult);
+                        t = self.refine_mark(&cx, refine, &b, &pred, site, t);
+                    }
+                }
                 self.assign(p, &t);
                 true
             }

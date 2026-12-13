@@ -1714,6 +1714,7 @@ impl<'r> Elab<'r> {
                 },
                 span,
                 erased: self.in_erased_value(),
+                zero_mult: self.at_zero_mult(),
             });
             return meta;
         }
@@ -1784,6 +1785,7 @@ impl<'r> Elab<'r> {
                         goal: Goal::Instance(goal),
                         span,
                         erased: self.in_erased_value(),
+                        zero_mult: self.at_zero_mult(),
                     });
                     Some(meta)
                 }
@@ -1925,6 +1927,7 @@ impl<'r> Elab<'r> {
                             goal: Goal::Instance((*dom).clone()),
                             span,
                             erased: self.in_erased_value(),
+                            zero_mult: self.at_zero_mult(),
                         });
                     }
                     t = Term::App(Rc::new(t), Rc::new(m), Icit::Impl);
@@ -2114,6 +2117,13 @@ impl<'r> Elab<'r> {
         } else {
             None
         }
+    }
+
+    /// Whether what is elaborated now is erased (multiplicity 0): a type
+    /// or an erased value, in a definition body or not (unlike
+    /// [`Elab::in_erased_value`]).
+    fn at_zero_mult(&self) -> bool {
+        self.erased.get().is_some() || self.in_type.get()
     }
 
     /// E0507 (BUG-0033): `x`, a function bound at run time outside the

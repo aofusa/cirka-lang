@@ -400,6 +400,23 @@ impl<'a> Ev<'a> {
         Some((self.prog.builtins.true_?, self.prog.builtins.false_?))
     }
 
+    /// The base type `a` and the predicate `p` of the refinement type
+    /// `subsetOf a p` (`{x : a | p x}`, spec-v0.0.4.md §3), as it stands:
+    /// metas are forced, but nothing is unfolded (unfolding reduces it to
+    /// `a`).
+    pub fn refinement(&self, v: &Val) -> Option<(Val, Val)> {
+        let Val::Neutral(Head::Global(g), sp) = self.force(v.clone()) else {
+            return None;
+        };
+        if Some(g) != self.prog.builtins.subset_of {
+            return None;
+        }
+        match sp.as_slice() {
+            [Elim::App(a, _), Elim::App(p, _)] => Some((a.clone(), p.clone())),
+            _ => None,
+        }
+    }
+
     /// The predicate `p` of a precondition: the type `{u : () | p}`
     /// (`subsetOf () p`, not reduced) of an erased implicit parameter,
     /// which `requires` declares in the v2 syntax (12-cirkalang.md §9.1).

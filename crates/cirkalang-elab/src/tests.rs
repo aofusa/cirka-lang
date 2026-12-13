@@ -1733,3 +1733,43 @@ fn ok_with(prelude: &str, src: &str) -> tt::Program {
         None => panic!("elaboration failed:\n{}", errs.join("\n")),
     }
 }
+
+/// A literal whose type is known only later, to be refined (`g (ident
+/// [0])` with `g : List {d : Int | 1 <= d} -> Int`), is marked like a
+/// literal checked against the refinement at once (BUG-0074): before, the
+/// refinement was dropped. The mark is erased in an erased argument.
+#[test]
+fn literals_get_refinements_decided_later() {
+    let (e, _) = elab_with(
+        &refine_prelude(),
+        "module Main\n\
+         ident : a -> a\n\
+         ident x = x\n\
+         g : List ({d : Int | primLeInt 1 d}) -> Int\n\
+         g ds = 1\n\
+         use : Int\n\
+         use = g (ident (0 :: Nil))\n\
+         ghost : (0 n : List ({d : Int | primLeInt 1 d})) -> Int\n\
+         ghost n = 0\n\
+         unrun : Int\n\
+         unrun = ghost (ident (0 :: Nil))\n",
+    );
+    assert!(e.diags.is_empty(), "{:?}", codes(&e));
+    let p = e.program.expect("elaborated");
+    let sites: Vec<(&str, bool, bool)> = p
+        .refine_sites
+        .iter()
+        .map(|s| (s.def.as_str(), s.precondition, s.erased))
+        .collect();
+    assert_eq!(
+        sites,
+        [("Main.use", false, false), ("Main.unrun", false, true)]
+    );
+    let out = tt::print_program(&p);
+    for def in ["use", "unrun"] {
+        assert!(
+            body_of(&out, def).contains("primRefine (\\d => primLeInt 1 d)"),
+            "{out}"
+        );
+    }
+}
