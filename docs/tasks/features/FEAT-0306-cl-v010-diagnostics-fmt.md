@@ -135,3 +135,40 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
     `copied_coercions_get_their_own_wrappers`・`late_values_are_checked_at_the_base_type`。
 - 項目 1 の Docker での受け入れ: レビューの修正の後の 54966a2 で `scripts/ci.sh` が通った (Docker のイメージの Z3 4.8.12・
   LLVM 23。`test result` の合計で 790 件が成功、失敗 0、無視 4。リークの報告なし。所要 1 時間 24 分)。
+- 項目 4・5 (`cirka bindgen --syntax=legacy|v2`、ネイティブの `cirka test --syntax=v2`) の実装 (ADR-160、08-ffi.md §6、
+  12-cirkalang.md §9.1 の未決事項 15 を確定、32・33 を追加):
+  - 共通の `cirka-bindgen` は自前の `Syntax` (`Options.syntax`) と `cli::main_with_default` を持ち、`cirka` は既定の構文を
+    `cirka::bindgen_syntax` (`Syntax::DEFAULT`) で渡す。`achc bindgen --syntax=…` は使い方の誤り (終了コード 2)。1 つの
+    プリンタが両構文を書き、legacy の出力は BUG-0084 で直した場合のほかは変わらない (既存の gen の期待出力と、ホストで
+    生成し直した `vulkan_core.h`・`math.h` のモジュールがバイト単位で同じ)。字句解析器の予約語の一覧 `Kw::ALL`
+    (cirkalang-syntax) を加えた (項目 3 の `is_v2_keyword` は、これと `Kw::from_str_v2` から作れる)。
+  - BUG-0084 (legacy の出力がコンパイルできない名前と型) を直した (legacy にも及ぶ変更は FEAT-0303 のメモ)。BUG-0085
+    (extern の構造体のフィールドの E1101 が 5 回) は起票だけで、項目 2 で直す。
+  - テスト: cirka-bindgen の単体テスト `legacy_items`・`v2_items`・`unsupported_types_are_line_comments`・`empty_block`・
+    `field_names_are_unique`・`variadic_function_types_are_code_pointers`・`names_and_types`・`arguments`、cirkalang-syntax の
+    `all_keywords_are_listed`、cirka の `bindgen_follows_the_default_syntax`。`tests/bindgen.rs` の `bindgen_golden` (v2 の
+    出力を `cirka check --syntax=v2 --extern-items=all` で確かめ、`*.v2.cirka` と比べ、legacy の出力と同じ AST になる。
+    名前の違う `keywords.h` を除く)・`bindgen_cli_syntax`・`bindgen_reserves_every_keyword`・
+    `same_declarations_compares_the_asts`・`bindgen_run` (`run/{cmath,shapes,vulkan}/Main.v2.cirka`)・
+    `bindgen_system_headers` (v2 の出力の宣言が legacy と同じで、Vulkan は v2 でも検査する)。新しい gen のケース
+    `gen/keywords.h`。`tests/driver.rs` の `cirka_source_tests` は `-- syntax:`・`-- flags:` のヘッダを渡し、`v2/` の双子の
+    規則 (`twin_agrees`。双子のないものは `-- v2-only:`) と v2 のパッケージ `new-lib` のネイティブの実行を加えた
+    (`v2_test_twins_are_checked`)。新しい題材は `tests/cirkalang/test/leak.cirka` と
+    `v2/{digits,caps,effects,no_main,leak,memory,contracts}.cirka`。
+  - リークの検査 (項目 5): どのテストも `CIRKA_LEAK_CHECK=1` の個別のプロセスで動く。`leak`・`v2/leak` は解放しない
+    コールバックのテストだけが `cirka: 1 objects leaked` で失敗し (終了コード 1、意図どおり)、ほかの題材と `new-lib` には
+    リークの報告がない。v2 の双子は legacy と同じ出力・終了コード。`v2/contracts` (`--contracts=check`) は破った事前条件の
+    2 つのテストだけが失敗する。
+  - ホストでの計測 (dev ビルド、libclang 18、Docker のイメージから写した Vulkan のヘッダ): `--module=Vulkan.Sys
+    --link=vulkan` で生成した `vulkan_core.h` の v2 の出力は 21,649 行・988,873 バイト (legacy は 20,392 行・982,044 バイトで、
+    `Vulkan/Sys.cirka` と 1 行目のほかは同じ)。ブロックコメント・タブ・表せない型の注はなく、100 桁を超える行は 2,502
+    (legacy は 2,488。§9.1 の未決事項 32)。最後の `bindgen_system_headers` の時間 (かっこ内はコンパイラのスレッドの
+    CPU 時間で、上限は 30 s。ほかのプロセスが CPU を 2 つ近く使っていた): legacy の検査 11.82 s (11.65 s)・-O2 9.19 s
+    (8.89 s)・v2 の検査 10.23 s (10.17 s)。前の 2 回の legacy / v2 の検査は 12.61 s / 7.42 s と 13.92 s / 11.18 s で、揺れが
+    大きいので比は Docker のゲートで測る。AST 全体 (`print::structure`) の比較は Vulkan で 17 s かかったので、システムの
+    ヘッダは宣言の表示 (`print::print_module`、0.75〜0.83 s) で比べる (gen のケースは AST 全体)。
+  - ホストでも、Docker のイメージから写したヘッダ (`CPATH`) と Vulkan のローダへのリンク (`LIBRARY_PATH`) を与えると、
+    `bindgen_run` の 5 件はどれも飛ばされずに通った (Vulkan の v2 の題材も -O0・-O2 で `Main.cirka.stdout` と同じ出力)。
+  - Docker のゲート (両構文で生成した `Vulkan.Sys` を使う 2 つのプログラム、none (import だけ) と use
+    (`VULKAN_MAIN`) の `cirka check` をリリースビルドで 3 回ずつ測る。v2 の中央値が legacy の 1.10 倍以下かつ 5.0 s 以下。
+    FEAT-0255 の基準は none 1.99 s・use 2.69 s) と、Docker での `--test driver` は後の段で走らせ、結果をここに記録する。
