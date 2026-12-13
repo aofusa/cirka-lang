@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 
+pub mod json;
 pub mod stack;
 
 /// Identifies a file registered in a [`SourceMap`].
@@ -144,6 +145,20 @@ impl SourceMap {
             None => "",
         }
     }
+
+    /// The text of `span` when it is on one line and has at most `max`
+    /// characters: a part of the source that a help can quote. Spans that
+    /// do not fall on character boundaries are widened to them.
+    pub fn snippet(&self, span: Span, max: usize) -> Option<&str> {
+        let f = self.get(span.file)?;
+        let len = f.text.len();
+        let s = safe_slice(
+            &f.text,
+            (span.start as usize).min(len),
+            (span.end as usize).min(len),
+        );
+        (!s.contains('\n') && s.chars().count() <= max).then_some(s)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -172,6 +187,14 @@ pub struct Label {
     pub primary: bool,
 }
 
+/// An exact edit that fixes a diagnostic: replace `span` with
+/// `replacement`. All the edits of one diagnostic make one fix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Suggestion {
+    pub span: Span,
+    pub replacement: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub code: Option<String>,
@@ -180,6 +203,9 @@ pub struct Diagnostic {
     pub labels: Vec<Label>,
     pub notes: Vec<String>,
     pub help: Vec<String>,
+    /// Exact edits that fix it (shown only in JSON, [`json`]: the help
+    /// says the same for people). They do not overlap and are sorted.
+    pub suggestions: Vec<Suggestion>,
 }
 
 impl Diagnostic {
@@ -191,6 +217,7 @@ impl Diagnostic {
             labels: Vec::new(),
             notes: Vec::new(),
             help: Vec::new(),
+            suggestions: Vec::new(),
         }
     }
 
@@ -238,6 +265,26 @@ impl Diagnostic {
 
     pub fn with_help(mut self, help: impl Into<String>) -> Diagnostic {
         self.help.push(help.into());
+        self
+    }
+
+    /// Adds an edit of the fix: replace `span` with `replacement`. An edit
+    /// that overlaps one already given is left out (the fix would not be
+    /// exact).
+    pub fn with_suggestion(mut self, span: Span, replacement: impl Into<String>) -> Diagnostic {
+        let overlaps = self.suggestions.iter().any(|s| {
+            s.span.file == span.file
+                && s.span.start < span.end.max(span.start + 1)
+                && span.start < s.span.end.max(s.span.start + 1)
+        });
+        if !overlaps && !span.is_dummy() {
+            self.suggestions.push(Suggestion {
+                span,
+                replacement: replacement.into(),
+            });
+            self.suggestions
+                .sort_by_key(|s| (s.span.file, s.span.start, s.span.end));
+        }
         self
     }
 
@@ -480,6 +527,12 @@ fn safe_slice(s: &str, mut a: usize, mut b: usize) -> &str {
 
 /// Installs a panic hook that reports panics as internal compiler errors.
 pub fn install_ice_hook(tool: &'static str) {
+    install_ice_hook_with(tool, json::ErrorFormat::Human);
+}
+
+/// [`install_ice_hook`] in the format of the diagnostics (`--error-format`):
+/// in JSON, one record of severity `ice`.
+pub fn install_ice_hook_with(tool: &'static str, format: json::ErrorFormat) {
     std::panic::set_hook(Box::new(move |info| {
         let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
             s.to_string()
@@ -488,14 +541,27 @@ pub fn install_ice_hook(tool: &'static str) {
         } else {
             "unknown panic".to_string()
         };
-        let loc = info
+        let at = info
             .location()
-            .map(|l| format!(" at {}:{}", l.file(), l.line()))
-            .unwrap_or_default();
-        eprintln!("error: internal compiler error: {msg}{loc}");
-        eprintln!("note: this is a bug in {tool}; please report it with the input program");
-        if std::env::var("RUST_BACKTRACE").is_ok_and(|v| v != "0") {
-            eprintln!("{}", std::backtrace::Backtrace::force_capture());
+            .map(|l| format!("{}:{}", l.file(), l.line()));
+        let backtrace = std::env::var("RUST_BACKTRACE")
+            .is_ok_and(|v| v != "0")
+            .then(|| std::backtrace::Backtrace::force_capture().to_string());
+        match format {
+            json::ErrorFormat::Human => {
+                let loc = at.map(|l| format!(" at {l}")).unwrap_or_default();
+                eprintln!("error: internal compiler error: {msg}{loc}");
+                eprintln!("note: this is a bug in {tool}; please report it with the input program");
+                if let Some(b) = backtrace {
+                    eprintln!("{b}");
+                }
+            }
+            json::ErrorFormat::Json => {
+                eprintln!(
+                    "{}",
+                    json::ice_json(tool, &msg, at.as_deref(), backtrace.as_deref())
+                );
+            }
         }
     }));
 }
@@ -566,6 +632,43 @@ mod tests {
         );
         assert!(s.starts_with("internal compiler error: Core Lint failed after simplify\n"));
         assert!(s.contains("= note: this is a bug in the compiler"));
+    }
+
+    #[test]
+    fn snippet_is_one_short_line() {
+        let mut sm = SourceMap::new();
+        let f = sm.add("a", "add(1, 2)\nあい\n");
+        assert_eq!(sm.snippet(Span::new(f, 0, 9), 60), Some("add(1, 2)"));
+        assert_eq!(sm.snippet(Span::new(f, 0, 9), 8), None);
+        assert_eq!(sm.snippet(Span::new(f, 0, 12), 60), None);
+        // Inside `あ` (bytes 10..13): widened to the character.
+        assert_eq!(sm.snippet(Span::new(f, 11, 12), 60), Some("あ"));
+        assert_eq!(sm.snippet(Span::new(f, 90, 99), 60), Some(""));
+        assert_eq!(sm.snippet(Span::DUMMY, 60), None);
+    }
+
+    #[test]
+    fn suggestions_are_sorted_and_do_not_overlap() {
+        let f = FileId(0);
+        let d = Diagnostic::error("m")
+            .with_suggestion(Span::new(f, 5, 6), "b")
+            .with_suggestion(Span::new(f, 1, 2), "a")
+            .with_suggestion(Span::new(f, 5, 7), "overlaps")
+            .with_suggestion(Span::new(f, 3, 3), "insert")
+            .with_suggestion(Span::DUMMY, "dummy");
+        let got: Vec<(u32, &str)> = d
+            .suggestions
+            .iter()
+            .map(|s| (s.span.start, s.replacement.as_str()))
+            .collect();
+        assert_eq!(got, [(1, "a"), (3, "insert"), (5, "b")]);
+        // The human output does not show them.
+        let mut sm = SourceMap::new();
+        sm.add("a", "0123456789\n");
+        assert_eq!(
+            render(&d, &sm, Style::Plain),
+            render(&Diagnostic::error("m"), &sm, Style::Plain)
+        );
     }
 
     #[test]
