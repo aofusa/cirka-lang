@@ -8,7 +8,10 @@
 //! - tests/bindgen/run/<case>/<name>.h: `achc bindgen` / `cirka bindgen`
 //!   write the module `<Name>` from the header, which `Main.hs` /
 //!   `Main.cirka` uses; each program prints `Main.stdout` (or its own
-//!   `Main.hs.stdout` / `Main.cirka.stdout`). A `<name>.c`
+//!   `Main.hs.stdout` / `Main.cirka.stdout`). `Main.v2.cirka` is the
+//!   CirkaLang program in the v2 syntax, with the module that
+//!   `cirka bindgen --syntax=v2` writes: it prints what `Main.cirka`
+//!   prints (FEAT-0306). A `<name>.c`
 //!   next to the header is a C library linked with the program, as are
 //!   the `--link=` libraries. With `CIRKA_GHC`, GHC runs `Main.hs` too
 //!   (not with `--extern`, whose extern block is aCHC's, FEAT-0130).
@@ -404,21 +407,39 @@ fn module_name(header: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// A program of a run case: who runs it, the file, its extension and the
+/// flags of `bindgen` and `run` (the syntax).
+struct Program<'a> {
+    tool: &'a str,
+    bin: &'a Path,
+    file: &'a str,
+    ext: &'a str,
+    flags: &'a [&'a str],
+}
+
 /// Generates the module of a run case with `TOOL bindgen` into `work`
-/// next to a copy of the program, and runs the program at -O0 and -O2.
+/// next to a copy of the program (`Main.<ext>`), and runs the program at
+/// -O0 and -O2.
 fn run_with(
-    tool: &str,
-    bin: &Path,
-    ext: &str,
+    p: &Program,
     c: &Case,
     work: &Path,
     link: &[String],
     expected: &str,
 ) -> Result<(), String> {
+    let Program {
+        tool,
+        bin,
+        file,
+        ext,
+        flags,
+    } = *p;
+    let flags = flags.iter().map(|f| f.to_string());
     let dir = c.path.parent().unwrap();
-    let main = dir.join(format!("Main.{ext}"));
+    let main = dir.join(file);
     let module = work.join(format!("{}.{ext}", module_name(&c.path)));
     let mut args = vec!["bindgen".to_string()];
+    args.extend(flags.clone());
     args.extend(bindgen_args(c));
     args.extend(["-o".to_string(), module.display().to_string()]);
     let out = run(bin, &args, work);
@@ -434,6 +455,7 @@ fn run_with(
             rt.to_string(),
             format!("--build-dir={}", work.join(format!("build{o}")).display()),
         ];
+        args.extend(flags.clone());
         args.extend(link.iter().cloned());
         args.push(program.display().to_string());
         let out = run(bin, &args, work);
@@ -478,15 +500,40 @@ fn bindgen_run() {
         let dir = c.path.parent().unwrap();
         let expected = std::fs::read_to_string(dir.join("Main.stdout")).unwrap_or_default();
         let mut programs = 0;
-        for (tool, bin, ext) in [("achc", achc, "hs"), ("cirka", cirka, "cirka")] {
-            if !dir.join(format!("Main.{ext}")).exists() {
+        let v2 = ["--syntax=v2"];
+        for p in [
+            Program {
+                tool: "achc",
+                bin: achc,
+                file: "Main.hs",
+                ext: "hs",
+                flags: &[],
+            },
+            Program {
+                tool: "cirka",
+                bin: cirka,
+                file: "Main.cirka",
+                ext: "cirka",
+                flags: &[],
+            },
+            // The v2 program prints what the legacy one prints.
+            Program {
+                tool: "cirka-v2",
+                bin: cirka,
+                file: "Main.v2.cirka",
+                ext: "cirka",
+                flags: &v2,
+            },
+        ] {
+            let (tool, ext) = (p.tool, p.ext);
+            if !dir.join(p.file).exists() {
                 continue;
             }
             programs += 1;
             let work = cirka_testkit::work_dir("bindgen-run", &format!("{}-{tool}", c.name));
             let expected = std::fs::read_to_string(dir.join(format!("Main.{ext}.stdout")))
                 .unwrap_or_else(|_| expected.clone());
-            if let Err(e) = run_with(tool, bin, ext, c, &work, &link, &expected) {
+            if let Err(e) = run_with(&p, c, &work, &link, &expected) {
                 return Outcome::Fail(e);
             }
             // GHC runs the same program with the same generated module

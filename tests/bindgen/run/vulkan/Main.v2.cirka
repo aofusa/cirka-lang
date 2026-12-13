@@ -1,0 +1,40 @@
+-- syntax: v2
+-- Main.cirka in the v2 syntax (FEAT-0306), with the module Vulkan that
+-- `cirka bindgen --syntax=v2 vulkan.h` writes: it prints what Main.cirka
+-- prints with the legacy module.
+module Main;
+
+import Foreign;
+import Vulkan;
+
+-- At least version 1.0 (`v >> 22 >= 1`).
+fn atLeast1(v : CUInt) -> Bool {
+  match v {
+    MkCUInt n => n >= 4194304;
+  }
+}
+
+fn main() -> IO () do {
+  -- Constants from function-like macros and enums.
+  print (VK_API_VERSION_1_0, VK_API_VERSION_1_1);
+  print (VK_STRUCTURE_TYPE_APPLICATION_INFO, VK_SUCCESS);
+  print VK_MAX_PHYSICAL_DEVICE_NAME_SIZE;
+  -- Layouts as C computes them.
+  print (sizeOf (nullPtr : Ptr VkApplicationInfo), sizeOf (nullPtr : Ptr VkInstanceCreateInfo));
+  print (sizeOf (nullPtr : Ptr VkPhysicalDeviceProperties), sizeOf (nullPtr : Ptr VkPhysicalDeviceLimits));
+  -- The loader answers without a driver.
+  (r, v) <- alloca (\p => do {
+    r <- vkEnumerateInstanceVersion p;
+    v <- peek p;
+    pure (r, v)
+  });
+  print (r == VK_SUCCESS, atLeast1 v);
+  -- A struct written to C memory and read back.
+  withCString "bindgen" (\name => do {
+    let app = MkVkApplicationInfo VK_STRUCTURE_TYPE_APPLICATION_INFO nullPtr name 1 nullPtr 0 VK_API_VERSION_1_0;
+    withValue app (\p => do {
+      app2 <- peek p;
+      print (app2 == app, VkApplicationInfo.apiVersion app2)
+    })
+  })
+}
