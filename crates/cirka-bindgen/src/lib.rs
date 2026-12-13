@@ -77,11 +77,13 @@ impl Syntax {
 /// The external tools, from the environment (`.env`).
 #[derive(Clone, Debug)]
 pub struct Env {
-    /// `CIRKA_LIBCLANG` (empty: search).
+    /// `CIRKA_LIBCLANG` (empty: search the libclang of `llvm_version`,
+    /// then that of `clang`).
     pub libclang: String,
     /// `CIRKA_LLVM_VERSION`.
     pub llvm_version: String,
-    /// `CIRKA_CLANG`, asked for its resource directory.
+    /// `CIRKA_CLANG`, asked for its resource directory (its built-in
+    /// headers, and where its libclang is).
     pub clang: String,
 }
 
@@ -123,9 +125,13 @@ pub fn generate(env: &Env, opts: &Options) -> Result<Header, Vec<String>> {
             opts.header.display()
         )]);
     }
-    let clang = clang::load(Some(&env.libclang), &env.llvm_version)
-        .map_err(|e| vec![format!("error: {e}")])?;
     let resource_dir = env.resource_dir();
+    let clang = clang::load(
+        Some(&env.libclang),
+        &env.llvm_version,
+        resource_dir.as_deref(),
+    )
+    .map_err(|e| vec![format!("error: {e}")])?;
     let mut args: Vec<String> = vec![
         "-x".into(),
         "c".into(),

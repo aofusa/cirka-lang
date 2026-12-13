@@ -258,6 +258,25 @@ fn bindgen_cli_syntax() {
     }
 }
 
+/// Without `CIRKA_LIBCLANG`, bindgen also tries the libclang of the LLVM
+/// of `CIRKA_CLANG` when `CIRKA_LLVM_VERSION` names an LLVM that is not
+/// installed (BUG-0086: on a host with LLVM 18 and `CIRKA_CLANG=clang`,
+/// the version 23 of .env.sample made every bindgen test fail with
+/// "cannot load libclang").
+#[test]
+fn bindgen_finds_the_libclang_of_cirka_clang() {
+    cirka_testkit::init();
+    let (_, cirka) = cirka_integration::cli_bins();
+    let env = [("CIRKA_LLVM_VERSION", "0"), ("CIRKA_LIBCLANG", "")];
+    let out = bindgen_extern_h(cirka, &["--syntax=legacy"], &env);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(
+        out.stdout == gen_file("extern.cirka"),
+        "{}",
+        cirka_testkit::line_diff(&gen_file("extern.cirka"), &out.stdout)
+    );
+}
+
 /// [`same_declarations`] tells a v2 module that declares the same as a
 /// legacy one from one that does not, and from one that does not parse,
 /// with either dump of the AST.

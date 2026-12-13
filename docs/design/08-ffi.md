@@ -119,8 +119,10 @@ cirka bindgen [options] header.h [-o math.cirka] [-- clang の引数...]
 ```
 
 **libclang。** コンパイラの実行ファイルは libclang をリンクせず、`bindgen` が実行時に `dlopen` で読み込む
-(`CIRKA_LIBCLANG`。空なら `libclang-<CIRKA_LLVM_VERSION>.so.1` などを探す)。clang の組み込みヘッダ (`stddef.h` など) は
-`CIRKA_CLANG -print-resource-dir` の場所を使う。ヘッダのエラーは clang の診断 (ファイル:行:桁) で報告し、何も出力しない。
+(`CIRKA_LIBCLANG`。空なら `libclang-<CIRKA_LLVM_VERSION>.so.1` などを探し、なければ `CIRKA_CLANG` の LLVM の libclang
+(`-print-resource-dir` の `<prefix>/lib/clang/<major>` から `<prefix>/lib/libclang-<major>.so.1` など。BUG-0086))。
+clang の組み込みヘッダ (`stddef.h` など) は `CIRKA_CLANG -print-resource-dir` の場所を使う。ヘッダのエラーは clang の診断
+(ファイル:行:桁) で報告し、何も出力しない。
 
 **選ぶ宣言。** 既定ではヘッダが取り込むすべての宣言を出す (Rust の bindgen と同じ)。予約された名前 (`__x`、`_X`) と
 clang の組み込みヘッダの宣言は出さず、予約された名前の `typedef` は透過して元の型で書く。`--allowlist`・`--file` を与えると、
