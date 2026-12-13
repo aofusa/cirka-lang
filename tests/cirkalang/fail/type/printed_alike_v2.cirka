@@ -1,0 +1,13 @@
+-- syntax: v2
+-- Two types that print alike but are not the same (FEAT-0306, BUG-0083):
+-- the `Maybe` of this module and that of the Prelude. The mismatch says
+-- so, and how to find where the types part.
+module Main;
+
+data Maybe(a : Type) { Nothing; Just a; }
+
+fn isJust(m : Maybe Int) -> Bool {
+  match m { Nothing => False; Just _ => True; }
+}
+
+fn main() -> IO () { printInt (if (isJust (Prelude.Just 1)) { 1 } else { 0 }) }
