@@ -458,6 +458,7 @@ fn cirkalang_type_errors() {
         "effect",
         "session",
         "resolve-v2",
+        "syntax-mode",
     ] {
         cases.extend(discover(
             &repo_root().join("tests/cirkalang/fail").join(d),
@@ -1514,13 +1515,14 @@ fn cirkalang_packages_in_two_syntaxes() {
         panic!("--syntax=v2:\n{}", rendered(&errs, &sm));
     }
     // `--syntax=legacy` overrides the `syntax` of the app's `cirka.toml`,
-    // and only it: the errors are in the app's own modules.
+    // and only it: the errors are in the app's own modules, which are in
+    // the v2 syntax (E1011, FEAT-0306).
     let (r, sm) = compile("app", SourceTests::Strip, &["--syntax=legacy"]);
     let Err(errs) = r else {
         panic!("--syntax=legacy read the app in the v2 syntax");
     };
     assert!(
-        errs.iter().any(|e| e.code.as_deref() == Some("E1002")),
+        errs.iter().any(|e| e.code.as_deref() == Some("E1011")),
         "{}",
         rendered(&errs, &sm)
     );

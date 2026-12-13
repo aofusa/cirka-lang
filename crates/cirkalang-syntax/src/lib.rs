@@ -128,12 +128,214 @@ fn in_source_order(errs: &mut [Diagnostic]) {
     errs.sort_by_key(|d| d.primary_span().map(|s| s.start));
 }
 
-/// Parses a module in the given syntax.
+/// Parses a module in the given syntax. A module that does not parse is
+/// checked against the other syntax (FEAT-0306, ADR-163): when it parses
+/// there, its errors become the one E1011 of [`wrong_syntax`]; otherwise
+/// the first error notes the lines that look like the other syntax
+/// ([`note_other_syntax`]). A module without errors costs nothing more.
 pub fn parse_with(syntax: Syntax, file: FileId, src: &str) -> (ast::Module, Vec<Diagnostic>) {
-    match syntax {
+    let (m, mut errs) = match syntax {
         Syntax::Legacy => parse(file, src),
         Syntax::V2 => parse_v2(file, src),
+    };
+    if !errs.is_empty() {
+        match wrong_syntax(syntax, file, src, &errs) {
+            Some(d) => errs = vec![d],
+            None => note_other_syntax(syntax, file, src, &mut errs),
+        }
     }
+    (m, errs)
+}
+
+impl Syntax {
+    /// The other of the two syntaxes.
+    pub fn other(self) -> Syntax {
+        match self {
+            Syntax::Legacy => Syntax::V2,
+            Syntax::V2 => Syntax::Legacy,
+        }
+    }
+
+    /// How to read a package's modules in this syntax.
+    fn how_to_choose(self) -> String {
+        format!(
+            "compile it with `--syntax={0}`, or set `syntax = \"{0}\"` under `[package]` in its `cirka.toml`",
+            self.name()
+        )
+    }
+}
+
+/// The deepest nesting of brackets among `toks`.
+fn bracket_depth(toks: &[lexer::Token]) -> u32 {
+    use lexer::Tok;
+    let (mut depth, mut max) = (0u32, 0u32);
+    for t in toks {
+        match t.tok {
+            Tok::LParen | Tok::LBracket | Tok::LBrace | Tok::VLBrace => {
+                depth += 1;
+                max = max.max(depth);
+            }
+            Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::VRBrace => {
+                depth = depth.saturating_sub(1)
+            }
+            _ => {}
+        }
+    }
+    max
+}
+
+/// Whether `src` parses without errors in `syntax`. The legacy parser has
+/// no limit of nesting (BUG-0069), so a module nested more deeply than
+/// the v2 syntax allows ([`parser_v2::MAX_DEPTH`]) is not tried in it:
+/// it could not be in the v2 syntax either (FEAT-0306).
+fn parses_in(syntax: Syntax, file: FileId, src: &str) -> bool {
+    match syntax {
+        Syntax::V2 => parse_v2(file, src).1.is_empty(),
+        Syntax::Legacy => {
+            let (toks, errs) = lexer::lex(file, src);
+            if !errs.is_empty() || bracket_depth(&toks) > parser_v2::MAX_DEPTH {
+                return false;
+            }
+            parser::parse_module(layout::layout(toks)).1.is_empty()
+        }
+    }
+}
+
+/// E1011 (FEAT-0306, ADR-163): the module `src`, read in `read_as` with
+/// the errors `errs`, is in the other syntax: it parses there without
+/// errors. The label is at the first error. `None` when it does not parse
+/// in the other syntax either. `cirka fmt` reports the same diagnostic.
+pub fn wrong_syntax(
+    read_as: Syntax,
+    file: FileId,
+    src: &str,
+    errs: &[Diagnostic],
+) -> Option<Diagnostic> {
+    let other = read_as.other();
+    if errs.is_empty() || !parses_in(other, file, src) {
+        return None;
+    }
+    let first = errs
+        .iter()
+        .filter(|d| d.primary_span().is_some())
+        .min_by_key(|d| d.primary_span().map(|s| s.start))
+        .unwrap_or(&errs[0]);
+    let mut d = Diagnostic::error(format!(
+        "this file is in the {} syntax, but it is read in the {} syntax",
+        other.name(),
+        read_as.name()
+    ))
+    .with_code("E1011");
+    if let Some(sp) = first.primary_span() {
+        d = d.with_label(sp, format!("the {} syntax stops here", read_as.name()));
+    }
+    let n = errs.len();
+    Some(
+        d.with_note(format!(
+            "the file parses in the {} syntax; the {} syntax finds {n} problem{} in it, the first: {}",
+            other.name(),
+            read_as.name(),
+            if n == 1 { "" } else { "s" },
+            first.message
+        ))
+        .with_help(other.how_to_choose()),
+    )
+}
+
+/// The first line of `src` that only the other syntax than `read_as`
+/// writes, with its number: in the v2 syntax a `fn` (after modifiers),
+/// `module M;` or `match … {`; in the legacy syntax `module M` without
+/// `;`, or an equation or a signature at the start of a line (`f x = …`,
+/// `f : T`).
+fn other_syntax_line(read_as: Syntax, file: FileId, src: &str) -> Option<(u32, String)> {
+    use lexer::{Kw, Tok};
+    let (toks, _) = lexer::lex_v2(file, src);
+    let line_of = |i: usize| -> Option<(u32, String)> {
+        let line = toks[i].line;
+        let text = src.lines().nth(line as usize - 1)?.trim();
+        let text = if text.chars().count() <= 60 {
+            text.to_string()
+        } else {
+            let head: String = text.chars().take(59).collect();
+            format!("{head}…")
+        };
+        Some((line, text))
+    };
+    for (i, t) in toks.iter().enumerate() {
+        let starts_line = i == 0 || toks[i - 1].line < t.line;
+        let next = |k: usize| toks.get(i + k).map(|t| &t.tok);
+        let looks_other = match read_as {
+            // A v2 file read in the legacy syntax.
+            Syntax::Legacy => match &t.tok {
+                Tok::Kw(Kw::Fn) if starts_line => true,
+                Tok::Kw(Kw::Private | Kw::Total | Kw::Partial | Kw::Covering | Kw::Trusted)
+                    if starts_line =>
+                {
+                    let mut k = 1;
+                    while matches!(
+                        next(k),
+                        Some(Tok::Kw(
+                            Kw::Private | Kw::Total | Kw::Partial | Kw::Covering | Kw::Trusted
+                        ))
+                    ) {
+                        k += 1;
+                    }
+                    matches!(next(k), Some(Tok::Kw(Kw::Fn)))
+                }
+                Tok::Kw(Kw::Module) if starts_line => {
+                    matches!(next(1), Some(Tok::UIdent(..))) && matches!(next(2), Some(Tok::Semi))
+                }
+                Tok::Kw(Kw::Match) => toks[i + 1..]
+                    .iter()
+                    .take_while(|u| u.line == t.line)
+                    .any(|u| u.tok == Tok::LBrace),
+                _ => false,
+            },
+            // A legacy file read in the v2 syntax.
+            Syntax::V2 => match &t.tok {
+                Tok::Kw(Kw::Module) if starts_line => {
+                    matches!(next(1), Some(Tok::UIdent(..)))
+                        && toks
+                            .get(i + 2)
+                            .is_none_or(|u| u.tok == Tok::Eof || u.line > t.line)
+                }
+                Tok::LIdent(..) if starts_line && t.col == 1 => toks[i + 1..]
+                    .iter()
+                    .take_while(|u| u.line == t.line)
+                    .find(|u| !matches!(u.tok, Tok::LIdent(..) | Tok::Underscore))
+                    .is_some_and(|u| matches!(u.tok, Tok::Equals | Tok::Colon)),
+                _ => false,
+            },
+        };
+        if looks_other {
+            return line_of(i);
+        }
+    }
+    None
+}
+
+/// Adds to the first of `errs` (a module read in `read_as` that does not
+/// parse in either syntax) a note on the first line that looks like the
+/// other syntax, and how to choose it (FEAT-0306).
+pub fn note_other_syntax(read_as: Syntax, file: FileId, src: &str, errs: &mut [Diagnostic]) {
+    let Some((line, text)) = other_syntax_line(read_as, file, src) else {
+        return;
+    };
+    let Some(first) = errs
+        .iter_mut()
+        .min_by_key(|d| d.primary_span().map(|s| s.start))
+    else {
+        return;
+    };
+    let other = read_as.other();
+    first.notes.push(format!(
+        "this file looks like the {} syntax (`{text}` on line {line}), but it is read in the {} syntax",
+        other.name(),
+        read_as.name()
+    ));
+    first
+        .help
+        .push(format!("if it is, {}", other.how_to_choose()));
 }
 
 #[cfg(test)]

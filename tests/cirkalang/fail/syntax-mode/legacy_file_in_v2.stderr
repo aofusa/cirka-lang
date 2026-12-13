@@ -1,0 +1,7 @@
+error[E1011]: this file is in the legacy syntax, but it is read in the v2 syntax
+ --> tests/cirkalang/fail/syntax-mode/legacy_file_in_v2.cirka:4:12
+  |
+4 | module Main
+  |            ^ the v2 syntax stops here
+  = note: the file parses in the legacy syntax; the v2 syntax finds 1 problem in it, the first: expected `;`, found `twice`
+  = help: compile it with `--syntax=legacy`, or set `syntax = "legacy"` under `[package]` in its `cirka.toml`

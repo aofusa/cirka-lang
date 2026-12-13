@@ -1,0 +1,11 @@
+-- syntax: v2
+-- A file in the legacy syntax with a syntax error, read in the v2 syntax:
+-- the v2 errors stay, and the first notes the line that looks like the
+-- legacy syntax (FEAT-0306).
+module Main
+
+twice : Int -> Int
+twice x = x +
+
+main : IO ()
+main = printInt (twice 21)

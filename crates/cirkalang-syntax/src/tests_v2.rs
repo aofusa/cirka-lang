@@ -1755,3 +1755,118 @@ fn v2_limits_nesting() {
         .join()
         .expect("no stack overflow");
 }
+
+const V2_FILE: &str = "module Main;\nimport Data.List;\n\nfn twice(x : Int) -> Int {\n  x + x\n}\n\nfn main() -> IO () do {\n  printInt (twice 2);\n}\n";
+const LEGACY_FILE: &str = "module Main\n\ntwice : Int -> Int\ntwice x = x + x\n\nmain : IO ()\nmain = printInt (twice 2)\n";
+
+/// A file in the other syntax is one E1011 that names it and how to
+/// choose it, at the first error (FEAT-0306, ADR-163); `parse` and
+/// `parse_v2` themselves do not change.
+#[test]
+fn wrong_syntax_is_one_e1011() {
+    let f = FileId(0);
+    let (_, legacy_errs) = parse(f, V2_FILE);
+    assert!(legacy_errs.len() > 1, "{:?}", messages(&legacy_errs));
+    assert!(
+        legacy_errs
+            .iter()
+            .all(|d| d.code.as_deref() != Some("E1011"))
+    );
+    let (_, errs) = parse_with(Syntax::Legacy, f, V2_FILE);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    let d = &errs[0];
+    assert_eq!(d.code.as_deref(), Some("E1011"));
+    assert_eq!(
+        d.message,
+        "this file is in the v2 syntax, but it is read in the legacy syntax"
+    );
+    let first = legacy_errs
+        .iter()
+        .filter_map(Diagnostic::primary_span)
+        .min_by_key(|s| s.start);
+    assert_eq!(d.primary_span(), first);
+    assert!(d.notes[0].contains(&format!("finds {} problems", legacy_errs.len())));
+    assert_eq!(
+        d.help,
+        [
+            "compile it with `--syntax=v2`, or set `syntax = \"v2\"` under `[package]` in its `cirka.toml`"
+        ]
+    );
+    let (_, errs) = parse_with(Syntax::V2, f, LEGACY_FILE);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(
+        errs[0].message,
+        "this file is in the legacy syntax, but it is read in the v2 syntax"
+    );
+    assert!(errs[0].help[0].contains("`--syntax=legacy`"));
+    // Files in their own syntax are unchanged.
+    assert!(parse_with(Syntax::V2, f, V2_FILE).1.is_empty());
+    assert!(parse_with(Syntax::Legacy, f, LEGACY_FILE).1.is_empty());
+    // The help never says "error" (the CLI tests count the word).
+    assert!(!format!("{:?}{:?}", d.notes, d.help).contains("error"));
+}
+
+/// A file with errors in both syntaxes keeps its errors; the first notes
+/// the line that looks like the other syntax.
+#[test]
+fn wrong_syntax_note_when_neither_parses() {
+    let f = FileId(0);
+    let broken = V2_FILE.replace("x + x", "x + ");
+    let (_, plain) = parse(f, &broken);
+    let (_, errs) = parse_with(Syntax::Legacy, f, &broken);
+    assert_eq!(errs.len(), plain.len());
+    let first = errs
+        .iter()
+        .min_by_key(|d| d.primary_span().map(|s| s.start))
+        .unwrap();
+    assert!(
+        first
+            .notes
+            .iter()
+            .any(|n| n.contains("looks like the v2 syntax (`module Main;` on line 1)")),
+        "{:?}",
+        first.notes
+    );
+    assert!(first.help.iter().any(|h| h.contains("`--syntax=v2`")));
+    let broken = LEGACY_FILE.replace("x + x", "x + ");
+    let (_, errs) = parse_with(Syntax::V2, f, &broken);
+    assert!(
+        errs.iter().any(|d| d
+            .notes
+            .iter()
+            .any(|n| n.contains("looks like the legacy syntax (`module Main` on line 1)"))),
+        "{:?}",
+        messages(&errs)
+    );
+    // Without such a line, the errors are as `parse_v2` reports them.
+    let (_, plain) = parse_v2(f, "fn f() -> Int { 1 +  }\n");
+    let (_, errs) = parse_with(Syntax::V2, f, "fn f() -> Int { 1 +  }\n");
+    assert_eq!(errs, plain);
+}
+
+/// A legacy-shaped module nested more deeply than the v2 syntax allows,
+/// read in the v2 syntax, is not tried in the legacy syntax, whose parser
+/// has no limit of nesting (BUG-0069): it gets the errors of the v2
+/// syntax, without exhausting the stack (critic E1 of FEAT-0306).
+#[test]
+fn deep_legacy_module_is_not_tried() {
+    let n = 100_000;
+    let src = format!(
+        "module Main\n\nmain : IO ()\nmain = printInt {}1{}\n",
+        "(".repeat(n),
+        ")".repeat(n)
+    );
+    let (_, errs) = parse_with(Syntax::V2, FileId(0), &src);
+    assert!(!errs.is_empty());
+    assert!(errs.iter().all(|d| d.code.as_deref() != Some("E1011")));
+    // At the bound, the legacy syntax is tried.
+    let k = parser_v2::MAX_DEPTH as usize;
+    let src = format!(
+        "module Main\n\nmain : IO ()\nmain = printInt {}1{}\n",
+        "(".repeat(k - 1),
+        ")".repeat(k - 1)
+    );
+    let (_, errs) = parse_with(Syntax::V2, FileId(0), &src);
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(errs[0].code.as_deref(), Some("E1011"));
+}

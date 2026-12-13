@@ -538,8 +538,15 @@ fn main() -> IO () { putStrLn (showInt (first (MkPair 1 "one"))) }
     #[test]
     fn compiles_a_program_in_the_v2_syntax() {
         assert_eq!(compile_source("v2", V2_MAIN, &["--syntax=v2"]), Ok(()));
-        // The default (legacy) syntax does not read it.
-        assert!(compile_source("v2-legacy", V2_MAIN, &[]).is_err_and(|e| e.contains("E1002")));
+        // The default (legacy) syntax does not read it, and says which
+        // syntax the file is in (E1011, FEAT-0306).
+        let e = compile_source("v2-legacy", V2_MAIN, &[]).unwrap_err();
+        assert!(
+            e.contains("error[E1011]: this file is in the v2 syntax")
+                && e.contains("`--syntax=v2`"),
+            "{e}"
+        );
+        assert_eq!(e.matches("error").count(), 1, "{e}");
     }
 
     #[test]

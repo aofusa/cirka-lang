@@ -1,0 +1,7 @@
+error[E1002]: expected `;`, found `twice`
+ --> tests/cirkalang/fail/syntax-mode/legacy_file_with_error_in_v2.cirka:5:12
+  |
+5 | module Main
+  |            ^ add `;` here
+  = note: this file looks like the legacy syntax (`module Main` on line 5), but it is read in the v2 syntax
+  = help: if it is, compile it with `--syntax=legacy`, or set `syntax = "legacy"` under `[package]` in its `cirka.toml`
