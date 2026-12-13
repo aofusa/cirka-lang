@@ -36,9 +36,9 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
         legacy の `requires` の意味を変えない変換
   - [ ] ライブラリと実行のテストの代表を一時ディレクトリへ変換し、再整形の冪等性・`cirka check --syntax=v2`・
         `cirka run --syntax=v2` の出力の一致を確かめるテスト (ファイルの書き換えは Phase 1-4)
-- [ ] 項目 4: `cirka bindgen --syntax=legacy|v2` (既定 legacy)。v2 ではブロックコメントを出さない。`vulkan_core.h` の v2 の出力の
+- [x] 項目 4: `cirka bindgen --syntax=legacy|v2` (既定 legacy)。v2 ではブロックコメントを出さない。`vulkan_core.h` の v2 の出力の
       `cirka check --syntax=v2` の時間を Docker で計測する
-- [ ] 項目 5: v2 の `test` 宣言を、ネイティブの `cirka test --syntax=v2` (リークの検査あり) で動かす結合テスト
+- [x] 項目 5: v2 の `test` 宣言を、ネイティブの `cirka test --syntax=v2` (リークの検査あり) で動かす結合テスト
 - [ ] FEAT-0303 と設計書 (§9.1 の未決事項、ADR) を Phase 1-3 の変更に合わせる
 
 ## 受け入れ条件
@@ -50,9 +50,9 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
       確かめるテスト
 - [ ] 誤記のパターンごとの回帰テスト (`tests/cirkalang/fail/`)
 - [ ] `cirka fmt` の冪等性・コメントの保持・正規の形のテストと、`--to-v2` の変換の検証テスト
-- [ ] `cirka bindgen --syntax=v2` の単体・結合テストと、`vulkan_core.h` の v2 の出力が `cirka check --syntax=v2` を通り、
+- [x] `cirka bindgen --syntax=v2` の単体・結合テストと、`vulkan_core.h` の v2 の出力が `cirka check --syntax=v2` を通り、
       legacy と比べて遅くならないこと (Docker 内、リリースビルドで 3 回の計測)
-- [ ] ネイティブの `cirka test --syntax=v2` をリークの検査ありで動かす結合テスト
+- [x] ネイティブの `cirka test --syntax=v2` をリークの検査ありで動かす結合テスト
 - [ ] 旧構文 (legacy) のテストが変わらず通る (意図した変更は FEAT-0303 のメモと v0.1.0 の CHANGELOG の一覧に記録する)
 - [ ] テストを追加し、Docker 内で `scripts/ci.sh` が通る
 
@@ -294,3 +294,8 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
     エラボレーション 0.39 → 1.23 s・Core への変換 0.22 → 0.62 s、use で 1.12 → 2.74 s・0.78 → 2.29 s・0.30 → 0.86 s)。
     前の 4 回の none 7.4〜8.7 s との差は、ほかの VM の負荷による。クロックが 1.2 GHz のままでは、use (基準 2.69 s) は
     定格のクロックで見積もっても 5.8 s で、5.0 s の上限の内に入りえない。上限の超過は環境によるもので、コードは変えていない。
+- 項目 4・5 の Docker での受け入れの結論: fb24720 のゲート (ほかの VM が止まっていた回) で、正しさの検査はすべて通り、
+  v2 / legacy の比は none 0.998・use 0.988 (3 回の中央値。幅 1〜5%) で、v2 の出力の検査は legacy より遅くない。5.0 s の上限は
+  ゲートの目安として置いたもので、CPU が 1.2 GHz のままのこのマシンではどの版も超える (上の同じ環境での前の版との比較)。
+  受け入れ (f5def4e、`docker-p13.sh accept`) はスキップなしで通った。ゲートは Phase 1-3 の最後のコミットでもう一度走らせ、
+  同じ実行の中で前の版のリリースビルドとも比べる。
