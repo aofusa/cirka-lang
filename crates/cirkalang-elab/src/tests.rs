@@ -700,6 +700,31 @@ fn tuple_argument_to_a_pair_parameter_is_accepted() {
         main : IO ()\nmain = printInt (first(1, 2) + size (MkTwo (1, 2) 3))\n");
 }
 
+/// The function of a precondition help is the head of the lambda's body
+/// as it is only when nothing outside parentheses would bind looser.
+#[test]
+fn precondition_help_heads() {
+    use crate::elab::applies_as_head;
+    for s in [
+        "safeDiv 10",
+        "Data.List.map (f . g)",
+        "f \"a . b\" x",
+        "g (if c then f else h)",
+    ] {
+        assert!(applies_as_head(s), "{s}");
+    }
+    for s in [
+        "f . g",
+        "if c then f else g",
+        "\\x => x",
+        "f $ x",
+        "a + b",
+        "x `div` y",
+    ] {
+        assert!(!applies_as_head(s), "{s}");
+    }
+}
+
 /// `zero()` applies a value that takes no arguments (FEAT-0306).
 #[test]
 fn unit_argument_to_a_value() {

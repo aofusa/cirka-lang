@@ -197,7 +197,8 @@ fn lambda_names(binders: &[Name]) -> Vec<String> {
 
 /// `s` can be the head of an application as it is: an atom or an
 /// application, with no operator or keyword outside parentheses.
-fn applies_as_head(s: &str) -> bool {
+pub(crate) fn applies_as_head(s: &str) -> bool {
+    let cs: Vec<char> = s.chars().collect();
     let mut depth = 0usize;
     let mut in_string = false;
     let mut word = String::new();
@@ -216,7 +217,7 @@ fn applies_as_head(s: &str) -> bool {
                 | "with"
         )
     };
-    for ch in s.chars() {
+    for (i, &ch) in cs.iter().enumerate() {
         if in_string {
             in_string = ch != '"';
             continue;
@@ -233,7 +234,10 @@ fn applies_as_head(s: &str) -> bool {
             '"' => in_string = true,
             '(' | '[' => depth += 1,
             ')' | ']' => depth = depth.saturating_sub(1),
-            ' ' | '.' => {}
+            ' ' => {}
+            // `.` in a name qualifies it; between spaces it composes
+            // (`f . g`).
+            '.' if i > 0 && cs[i - 1] != ' ' && cs.get(i + 1).is_some_and(|c| *c != ' ') => {}
             _ if depth > 0 => {}
             _ => return false,
         }
@@ -3030,8 +3034,10 @@ impl<'r> Elab<'r> {
                             "too many arguments, or a value that is not a function is applied",
                         )
                         .with_secondary(span, format!("this has type `{}`", self.show(cx, &other)));
-                    // `zero()` of other languages (FEAT-0306).
+                    // `zero()` of other languages (FEAT-0306): `()` as the
+                    // first argument.
                     if matches!(a.kind, ExprKind::Unit)
+                        && span == sp(h)
                         && let Some(f) = self.snippet(span)
                     {
                         d = d
