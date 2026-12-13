@@ -693,9 +693,13 @@ impl<'a> Ev<'a> {
 
     /// [`Ev::unify`] on the parameter or result types of two function
     /// types: with [`Ev::strict_refinements`], their refinements must be
-    /// the same. A meta takes a refined type as it is, and a definition is
-    /// unfolded to find one (a type alias); a refinement on one side only
-    /// is a mismatch.
+    /// the same. A meta takes a refined type as it is; a refinement on one
+    /// side only is a mismatch, also where the other side is a type alias
+    /// of a refinement type: the refinements written through an alias are
+    /// not seen where values are checked against them (a literal checked
+    /// against `nz` gets no mark), so a function whose parameter is `{d :
+    /// Int | d /= 0}` must not pass as one whose parameter is `nz`
+    /// (review of FEAT-0306).
     fn unify_part(&self, lvl: u32, x: &Val, y: &Val) -> Result<(), UnifyError> {
         if !self.strict_refinements {
             return self.unify(lvl, x, y);
@@ -728,19 +732,6 @@ impl<'a> Ev<'a> {
         };
         match other {
             Val::Neutral(Head::Meta(_), _) | Val::Error => self.unify(lvl, x, y),
-            Val::Neutral(Head::Global(g), _)
-                if matches!(self.prog.get(*g), Global::Def { body: Some(_), .. }) =>
-            {
-                let Some(o) = self.unfold(other) else {
-                    return Err(UnifyError::Mismatch);
-                };
-                let o = self.force(o);
-                if flipped {
-                    self.unify_part(lvl, &o, refined)
-                } else {
-                    self.unify_part(lvl, refined, &o)
-                }
-            }
             _ => Err(UnifyError::Mismatch),
         }
     }

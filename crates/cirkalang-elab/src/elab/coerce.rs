@@ -116,6 +116,15 @@ enum Pos {
     Nested,
 }
 
+/// How two types that do not unify differ ([`Elab::refinement_difference`]).
+pub(super) enum RefinementDifference {
+    /// In the refinements of function types inside them.
+    Refinements,
+    /// In the refinements of function types inside them written through a
+    /// type alias on one side only: the same once aliases are unfolded.
+    Alias,
+}
+
 /// How a lambda's parameter annotated with a type whose refinements may
 /// differ from those of the expected type is typed
 /// ([`Elab::param_annotation`]).
@@ -921,16 +930,44 @@ impl<'r> Elab<'r> {
         Some(out)
     }
 
-    /// Whether two types that do not unify differ only in the refinements
-    /// of function types inside them (which must then be the same, outside
-    /// the places where a value is coerced).
-    pub(super) fn differ_in_refinements(&self, cx: &Cxt, expected: &Val, actual: &Val) -> bool {
-        let Some(subset) = self.prog.builtins.subset_of else {
-            return false;
-        };
+    /// How two types that do not unify differ, if they differ only in the
+    /// refinements of function types inside them (which must then be the
+    /// same, outside the places where a value is coerced), or only in how
+    /// those are written (through a type alias on one side only).
+    pub(super) fn refinement_difference(
+        &self,
+        cx: &Cxt,
+        expected: &Val,
+        actual: &Val,
+    ) -> Option<RefinementDifference> {
+        let subset = self.prog.builtins.subset_of?;
         let (e, a) = (self.quote(cx, expected), self.quote(cx, actual));
-        let (e2, a2) = (strip_subsets(&e, subset), strip_subsets(&a, subset));
-        !term_eq(&e, &a) && term_eq(&e2, &a2)
+        if !term_eq(&e, &a) && term_eq(&strip_subsets(&e, subset), &strip_subsets(&a, subset)) {
+            return Some(RefinementDifference::Refinements);
+        }
+        let (e, a) = (self.unfold_aliases(&e, 16), self.unfold_aliases(&a, 16));
+        term_eq(&e, &a).then_some(RefinementDifference::Alias)
+    }
+
+    /// `t` with its type aliases (definitions of a sort without parameters:
+    /// `nz : Type; nz = {d : Int | d /= 0}`) unfolded, `depth` deep (no
+    /// other definition is unfolded: that may not end).
+    fn unfold_aliases(&self, t: &Term, depth: u32) -> Term {
+        let go = |t: &Term| Rc::new(self.unfold_aliases(t, depth));
+        match t {
+            Term::Global(g) if depth > 0 => match self.prog.get(*g) {
+                Global::Def {
+                    ty: Term::Type | Term::LType,
+                    body: Some(b),
+                } => self.unfold_aliases(b, depth - 1),
+                _ => t.clone(),
+            },
+            Term::App(f, a, i) => Term::App(go(f), go(a), *i),
+            Term::Pi(x, m, i, a, b) => Term::Pi(x.clone(), *m, *i, go(a), go(b)),
+            Term::Lam(x, m, i, a, b) => Term::Lam(x.clone(), *m, *i, go(a), go(b)),
+            Term::Let(x, m, a, v, b) => Term::Let(x.clone(), *m, go(a), go(v), go(b)),
+            _ => t.clone(),
+        }
     }
 }
 

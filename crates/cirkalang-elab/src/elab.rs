@@ -1403,19 +1403,32 @@ impl<'r> Elab<'r> {
                          parameters that the precondition names are given: take them with a \
                          lambda, as `\\x => f a x` (12-cirkalang.md §9.1)",
                     );
-                } else if self.differ_in_refinements(cx, expected, actual) {
+                } else if let Some(diff) = self.refinement_difference(cx, expected, actual) {
                     // Function types inside other types (FEAT-0306).
-                    d = d
-                        .with_note(
-                            "the types differ only in the refinements of a function type inside \
-                             them, which must be the same there",
-                        )
-                        .with_help(
-                            "write the same refinements in both types: a function value takes \
-                             other refinements only where it is checked against a function type, \
-                             not inside another type (a list, `IO`, a data type) nor where a type \
-                             variable stands for its type",
-                        );
+                    d = match diff {
+                        coerce::RefinementDifference::Refinements => d
+                            .with_note(
+                                "the types differ only in the refinements of a function type \
+                                 inside them, which must be the same there",
+                            )
+                            .with_help(
+                                "write the same refinements in both types: a function value \
+                                 takes other refinements only where it is checked against a \
+                                 function type, not inside another type (a list, `IO`, a data \
+                                 type) nor where a type variable stands for its type",
+                            ),
+                        coerce::RefinementDifference::Alias => d
+                            .with_note(
+                                "the types are the same once their type aliases are unfolded, \
+                                 but a refinement of a function type inside them is written \
+                                 through a type alias on one side only, which is not unfolded \
+                                 there",
+                            )
+                            .with_help(
+                                "write the refinement the same way in both types: through the \
+                                 type alias in both, or written out in both",
+                            ),
+                    };
                 } else if let Some(k) = self.capability_of(expected) {
                     let k = self.prog.short_name(k);
                     d = d
