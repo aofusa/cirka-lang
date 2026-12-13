@@ -350,4 +350,34 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
     すべて通った (bindgen 8・cirkalang 29 (513 s)・driver 8・workspace 4・achc_json 1)。clippy (`--all-targets -D warnings`) と
     `cargo fmt --check` も通る。CirkaLang の検査器の単体試験 `v2_termination_help_names_the_header` は加えず、E0502 の v2 の
     案内は期待出力 `fail/total/non_terminating_v2` で確かめる (検査器の単体試験は v2 のモジュールを読まない)。
-
+- 項目 2 のレビューの修正 (1ebb043 の後。8cf4759〜25c2ce2):
+  - E1011 の legacy での読み直しは括弧の深さだけで制限していたので、括弧のない深い入れ子 (`\x =>` の連鎖・`if` の連鎖・
+    `let … in` など) の v2 のファイルでスタックを使い切った (深さ 30 万の `if` で異常終了)。読み直しは `parser::Budget` (深さ
+    `parser_v2::MAX_DEPTH`、字句 1 つに 16 歩) の内で行い、超えるものは読めないとみなす (aebc3d1、ADR-163)。ライブラリと試験の
+    legacy のファイル 330 個は字句 1 つに 1.5 歩以下・深さ 11 以下。入れ子の束縛子 `(x : (y : …))` で legacy のパーサの時間が
+    指数的に増える (n = 20 で 3.1 s) ことは BUG-0089 に起票した (8cf4759)。
+  - 複数の名前の束縛子の書き換えが多重度 (`erased`・`lin`) を落としていた (450d946)。
+  - 正確でなかった提案 (b5144c4・343e932): `Vec<Maybe Int>` は `Vec (Maybe Int)`、`Either String List<Int>` は
+    `Either String (List Int)`、`!isZero x` は `not (isZero x)` (回復も同じ読み方)。多重度の置けない所の `ω` は提案を外し、
+    `&` の案内と削除は被演算子の前の `&` (`length &xs`) だけにした (`x & 1` は消しても直らない)。3 回使った `i32` は使うたびに
+    編集を付ける。
+  - `ensures` の結果 (343e932): 適用された未定義の名前 (`all (…) xs`・`isSorted result` の `isSorted`) を結果としない。結果と
+    読んだ名前は述語全体で覚え、ほかの使用はラベルにする (以前はラムダの中で最初に使うと、後の使用が食い違う 2 つ目の E1101 に
+    なった)。
+  - E1011 の案内は構文を選ぶ者 (`cirkalang_syntax::Chooser`) に合わせる (f77e937): 依存するパッケージのモジュールには
+    `--syntax=` でなくそのパッケージの `cirka.toml` を示し、ライブラリには案内を付けない (`packages/wrong_syntax`)。
+  - `/*`・`*/` の予約を検査する (E1001。`syntax-v2/reserved_markers`)。エラーのあるモジュールで `{-x}` を後の文字列の中の
+    `-}` と組にしない (7673bc8、ADR-164)。
+  - 試験の追加: 表示が同じ二つの型の注 (a1ec46e)、組の成分が型・事前条件のある関数の `f(a, b)` (5fa04bb。案内の `(Type)` の
+    括弧も外した)、`cirkalang_suggestions_fix_the_errors` (00e6e83。`fail/fixable` の 5 つのプログラムは編集を段ごとに
+    すべて行うとコンパイルが通り、ほかの `fail` のケースは編集を行った診断が同じ所で再び出ない。レビューで直した不正確な提案の
+    どれを戻しても失敗することを確かめた)。
+  - 記述の修正 (25c2ce2): ADR-159 (E1240 の案内は ADR-162 で宣言の構文の書き方にした)、設計判断 24 (a)・(c)・(e)、JSON の
+    `ice` のレコード (`summary` が続かないのはパニックのフックのものだけ)、BUG-0088 の出力 (`4:39`・`_ True`)、上の表。
+  - 直さなかったもの: legacy の `impl` の案内 `{0 x : …}` (`traits.rs`) は legacy では通らない経路なのでそのまま。
+  - 性能 (成功する経路、`cirka check`、デバッグビルド、交互に 5 回の最小。前 = 1ebb043、後 = 25c2ce2): `tests/cirkalang/run/v010`
+    (`applied_lambda_literal` を除く) 前 7.775 s・後 7.782 s、全ライブラリを読み込むプログラム 前 9.616 s・後 9.519 s。揺れの内で
+    遅くなっていない (`/*`・`*/` の検査は字句の列を 1 回なめるだけ、`Budget` は読み直しの中だけ)。
+  - 試験: `cargo test -p` (cirkalang-syntax 63・cirkalang-resolve 27・cirkalang-elab 71・cirka 11・cirka-diagnostics 20)、
+    ホストの `--test workspace --test cirkalang --test driver --test bindgen` (workspace 4・cirkalang 30 (557 s)・driver 8・
+    bindgen 8) がすべて通った。clippy (`--all-targets -D warnings`) と `cargo fmt --check` も通る。
