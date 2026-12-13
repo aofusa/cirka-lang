@@ -1,9 +1,15 @@
 -- A call written as in other languages (FEAT-0306): `add(1, 2)` gives `add`
--- one tuple; the help writes the arguments one at a time.
+-- one tuple; the help writes the arguments one at a time. A component may
+-- be a type, checked as the argument it stands for.
 module Main
 
 add : Int -> Int -> Int
 add x y = x + y
 
+h3 : Int -> (0 k : Type) -> (0 a : k) -> Int
+h3 n _ _ = n
+
 main : IO ()
-main = printInt (add(1, 2))
+main = do
+  printInt (add(1, 2))
+  printInt (h3(1, Type, Int))

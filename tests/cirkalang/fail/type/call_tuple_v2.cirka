@@ -1,7 +1,8 @@
 -- syntax: v2
 -- Calls written as in other languages (FEAT-0306): `add(1, 2)` gives
 -- `add` one tuple, and `zero()` applies a value that takes no arguments.
--- The components are checked as the arguments they stand for.
+-- The components are checked as the arguments they stand for: a type, a
+-- function whose precondition is not given (its own error).
 module Main;
 
 fn add(x : Int, y : Int) -> Int { x + y }
@@ -11,6 +12,12 @@ fn add3(x : Int, y : Int, z : Int) -> Int { x + y + z }
 fn swap(p : (Int, Int)) -> (Int, Int) { match p { (a, b) => (b, a); } }
 
 fn zero() -> Int { 0 }
+
+fn h3(n : Int, erased k : Type, erased a : k) -> Int { n }
+
+fn safeDiv(n : Int, d : Int) -> Int requires (d /= 0) { n / d }
+
+fn applyF(f : Int -> Int, x : Int) -> Int { f x }
 
 -- A tuple of types is a type: `Either (Int, Bool) String` is not a call.
 fn pick(e : Either (Int, Bool) String) -> Int {
@@ -25,5 +32,7 @@ fn main() -> IO () {
     printInt (fst (swap(1, 2)));
     printInt (zero());
     printInt (pick (Left (1, True)));
+    printInt (h3(1, Type, Int));
+    printInt (applyF(safeDiv 10, 5));
   }
 }

@@ -281,6 +281,8 @@ fn is_atomic(e: &rast::Expr) -> bool {
             | ExprKind::Lit(_)
             | ExprKind::Hole(_)
             | ExprKind::Wildcard
+            | ExprKind::Type
+            | ExprKind::LType
             | ExprKind::Unit
             | ExprKind::Tuple(_)
             | ExprKind::List(_)
