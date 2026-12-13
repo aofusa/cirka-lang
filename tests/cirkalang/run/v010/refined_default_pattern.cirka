@@ -1,0 +1,11 @@
+module Main
+
+-- A parameter type that only a refinement solves, needed by a pattern
+-- before the end of the definition (review of FEAT-0306): the type of `d`
+-- is the refined type of the parameter of `divNZ`, as when that type is
+-- known at once, and `5` is checked against it.
+both : (a -> Int) -> (a -> Int) -> a -> Int
+both f g x = f x + g x
+
+main : IO ()
+main = printInt (both (divNZ 10) (\d => case d of { 1 => 100; _ => 200 }) 5)
