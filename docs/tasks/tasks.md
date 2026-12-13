@@ -456,5 +456,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0086](bugs/BUG-0086-bindgen-libclang-of-cirka-clang.md) | `CIRKA_LLVM_VERSION` の LLVM がないと、`CIRKA_CLANG` の LLVM の libclang があっても bindgen が libclang を読み込めない | done | minor | FEAT-0306, FEAT-0048, FEAT-1000 |
 | [BUG-0087](bugs/BUG-0087-achc-bindgen-names.md) | `achc bindgen` が `$`・ASCII 以外の文字・`_` の後の数字で始まる C の名前で、aCHC がコンパイルできない Haskell を出力する | todo | minor | FEAT-0306, FEAT-0048, FEAT-0130, BUG-0084 |
 | [BUG-0088](bugs/BUG-0088-nested-lambda-parameter-types.md) | 注釈のない入れ子のラムダをその場で適用すると、内側の仮引数の型が解けない | todo | minor | BUG-0083, FEAT-0306 |
+| [BUG-0089](bugs/BUG-0089-legacy-parser-binder-retries.md) | legacy の構文解析が、入れ子の `(x : (y : …))` に指数的な時間をかける | todo | minor | BUG-0069, FEAT-0306 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
