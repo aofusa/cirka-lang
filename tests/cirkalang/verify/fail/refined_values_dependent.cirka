@@ -1,0 +1,47 @@
+module Main
+
+import Data.Array as A
+
+-- Function values whose refinements mention their earlier parameters,
+-- used at types without them (review of FEAT-0306): each use must show
+-- the refinement about the parameter it names. None of it holds here.
+
+-- The refinement of the third parameter is about the second, `d` (the
+-- type it is used at refines the first).
+g : (n : Int) -> (d : Int) -> {x : Int | d /= 0} -> Int
+g n d x = divNZ n d
+
+app3 : ({n : Int | n /= 0} -> Int -> Int -> Int) -> Int -> Int
+app3 h k = h 5 k 7
+
+third : Int -> Int
+third k = app3 g k
+
+-- An index and its array, given unapplied.
+lookup2 : (A.Array Int -> Int -> Int) -> A.Array Int -> Int -> Int
+lookup2 get arr i = get arr i
+
+firstOf : A.Array Int -> Int
+firstOf arr = lookup2 A.index arr 0
+
+-- A precondition (`requires`) about the earlier parameters.
+clamp : (lo : Int) -> (hi : Int) -> (x : Int) -> Int
+  requires lo <= hi
+clamp lo hi x = if x < lo then lo else if x > hi then hi else x
+
+apply3 : (Int -> Int -> Int -> Int) -> Int
+apply3 h = h 0 10 5
+
+clamped : Int
+clamped = apply3 clamp
+
+-- A result about the parameter.
+neg : Int -> Int
+neg x = 0 - x
+
+total
+above : (x : Int) -> {r : Int | r > x}
+above = neg
+
+main : IO ()
+main = printInt 0

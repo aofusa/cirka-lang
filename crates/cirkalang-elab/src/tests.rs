@@ -1918,6 +1918,54 @@ fn refined_function_values_are_coerced() {
     );
 }
 
+/// The marks of a wrapper refer to the wrapper's own binders where a
+/// refinement mentions an earlier parameter of the value (review of
+/// FEAT-0306): the refinement of the third parameter of `g` is about its
+/// second one, `d` (before, the mark checked the first, `n`, or referred
+/// to the wrapper's own parameter, which TT Lint rejected). Also a
+/// refinement that mentions the previous parameter (`lt`, like the index
+/// of `Data.Array.index` and its array) and a result refinement that
+/// mentions the parameter (`above`). The tests run TT Lint.
+#[test]
+fn coercion_wrappers_refer_to_their_own_binders() {
+    let p = ok_with(
+        &coerce_prelude(),
+        "module Main\n\
+         g : (n : Int) -> (d : Int) -> {x : Int | primLeInt 1 d} -> Int\n\
+         g n d x = d\n\
+         app3 : ({n : Int | primLeInt 1 n} -> Int -> Int -> Int) -> Int\n\
+         app3 h = h 5 0 7\n\
+         use3 : Int\n\
+         use3 = app3 g\n\
+         lt : (n : Int) -> {i : Int | primLeInt i n} -> Int\n\
+         lt n i = i\n\
+         app2 : (Int -> Int -> Int) -> Int\n\
+         app2 f = f 3 5\n\
+         use2 : Int\n\
+         use2 = app2 lt\n\
+         ident : Int -> Int\n\
+         ident x = x\n\
+         above : (x : Int) -> {r : Int | primLeInt x r}\n\
+         above = ident\n",
+    );
+    let out = tt::print_program(&p);
+    let b = body_of(&out, "use3");
+    assert!(
+        b.contains("\\n => let r = coerced$ n in \\d => let r1 = r d in \\x => r1 (primRefine (\\x1 => primLeInt 1 d)"),
+        "{out}"
+    );
+    let b = body_of(&out, "use2");
+    assert!(
+        b.contains("\\n => let r = coerced$ n in \\i => r (primRefine (\\i1 => primLeInt i1 n)"),
+        "{out}"
+    );
+    let b = body_of(&out, "above");
+    assert!(
+        b.contains("\\x => let r = coerced$ x in primRefine (\\r1 => primLeInt x r1)"),
+        "{out}"
+    );
+}
+
 /// A type given at run time is E1240 where it is given, not a Core Lint
 /// ICE (BUG-0076): to a parameter of multiplicity other than 0 whose type
 /// is a variable that the application gives a sort (`h Type Int`), to a

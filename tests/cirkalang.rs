@@ -862,8 +862,10 @@ fn cirkalang_preconditions_checked_at_run_time() {
 /// checks each element of `xs`. The four reproductions of BUG-0074 (the
 /// parameters of `Prelude.divNZ`, `Data.Array.index`, a legacy `requires`
 /// and a v2 `refined(…)`), in the interpreter and in native code (with
-/// the leak check when the program ends normally). It needs no Z3:
-/// nothing here can be proved.
+/// the leak check when the program ends normally). Also refinements that
+/// mention earlier parameters of the value, each checked on the parameter
+/// it names (review of FEAT-0306). It needs no Z3: nothing here can be
+/// proved.
 #[test]
 fn cirkalang_refined_values_checked_at_run_time() {
     cirka_testkit::init();
@@ -871,7 +873,7 @@ fn cirkalang_refined_values_checked_at_run_time() {
     let cfg = cirka_driver::Config::from_env();
     let root = repo_root().join("tests/cirkalang/contracts");
     type Broken<'a> = &'a [(&'a str, &'a str)];
-    let cases: [(&str, &[&str], &[&str], (&str, &str), Broken); 2] = [
+    let cases: [(&str, &[&str], &[&str], (&str, &str), Broken); 3] = [
         (
             "refined_values_check",
             &["--contracts=check"],
@@ -905,6 +907,31 @@ fn cirkalang_refined_values_checked_at_run_time() {
                 "10\n",
                 "contract violated in `Main.divAll`: parameter `d` of `Main.safeDiv`: d /= 0",
             )],
+        ),
+        (
+            "refined_values_check_dependent",
+            &["--contracts=check"],
+            &[
+                "the parameter `x` of `Main.g`",
+                "the parameter `i` of `Data.Array.index`",
+                "the parameter `x` of `Main.clamp`",
+            ],
+            ("1\n", "25\n3\n5\n"),
+            &[
+                (
+                    "2\n",
+                    "contract violated in `Main.main`: parameter `x` of `Main.g`: d /= 0",
+                ),
+                (
+                    "3\n",
+                    "contract violated in `Main.main`: parameter `i` of `Data.Array.index`: \
+                     (0 <= i) && (i < (size arr))",
+                ),
+                (
+                    "4\n",
+                    "contract violated in `Main.main`: parameter `x` of `Main.clamp`: lo <= hi",
+                ),
+            ],
         ),
     ];
     for (name, flags, warned, (input, output), broken) in cases {

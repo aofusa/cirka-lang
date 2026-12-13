@@ -360,8 +360,17 @@ impl<'r> Elab<'r> {
             any = true;
             let lvl = cx.lvl();
             let used_as = self.show(&cx, &expected);
-            let state = match self.plan(id, &used_as, lvl, &expected, &actual, &Pos::Result, erased)
-            {
+            // The plan is made at the levels of the wrapper's binders: the
+            // wrapper's own parameter `coerced$` is at `lvl`.
+            let state = match self.plan(
+                id,
+                &used_as,
+                lvl + 1,
+                &expected,
+                &actual,
+                &Pos::Result,
+                erased,
+            ) {
                 Ok(Plan::Same) => State::Same,
                 Ok(plan) => State::Wrap(self.wrapper(lvl, &actual, &plan)),
                 Err(_) => {
@@ -391,6 +400,12 @@ impl<'r> Elab<'r> {
     /// `e` (with every meta that can be solved solved): `pre_coerce` with
     /// the refinements compared. A refinement of `e` that `a` does not
     /// have becomes a mark at a new refinement site, at `pos`.
+    ///
+    /// `lvl` is the level of the binder that the wrapper puts first here
+    /// ([`Elab::wrap`]), so that the types of the plan, which may mention
+    /// earlier parameters of the value (`(n : Int) -> {i : Int | i < n} ->
+    /// Int`), refer to the wrapper's binders: a function's parameter is at
+    /// `lvl`, the result of applying it (`let r`) at `lvl + 1`.
     #[allow(clippy::too_many_arguments)]
     fn plan(
         &self,
@@ -440,12 +455,14 @@ impl<'r> Elab<'r> {
                         Pos::Param(_) | Pos::Nested => (Pos::Nested, Pos::Nested),
                     };
                     let arg_erased = erased || m1 == Mult::Zero;
-                    let arg = self.plan(id, used_as, lvl, &d2, &d1, &arg_pos, arg_erased)?;
+                    // The argument is converted under the parameter `x`
+                    // (at `lvl`), the result under `x` and `let r`.
+                    let arg = self.plan(id, used_as, lvl + 1, &d2, &d1, &arg_pos, arg_erased)?;
                     let x = Val::var(lvl);
                     let cod = self.plan(
                         id,
                         used_as,
-                        lvl + 1,
+                        lvl + 2,
                         &ev.inst(&c1, x.clone()),
                         &ev.inst(&c2, x),
                         &cod_pos,
@@ -522,7 +539,10 @@ impl<'r> Elab<'r> {
         )
     }
 
-    /// `v` (a term at level `l`) converted by `plan`.
+    /// `v` (a term at level `l`) converted by `plan`, which was made at
+    /// level `l` ([`Elab::plan`]): a function becomes `\x => <cod> (v
+    /// (<arg> x))`, with `x` at `l`, the argument converted at `l + 1`, and
+    /// the result bound by `let r` at `l + 1` and converted at `l + 2`.
     fn wrap(&self, l: u32, plan: &Plan, v: Term) -> Term {
         match plan {
             Plan::Same => v,

@@ -1,0 +1,38 @@
+module Main
+
+import Data.Array as A
+
+-- With `--contracts=check`, the checks of function values whose
+-- refinements mention their earlier parameters (review of FEAT-0306):
+-- each checks the parameter it names. Input 1 passes them all, and each
+-- of 2, 3 and 4 breaks one.
+
+-- The refinement of the third parameter is about the second, `d`.
+g : (n : Int) -> (d : Int) -> {x : Int | d /= 0} -> Int
+g n d x = divNZ n d
+
+app3 : ({n : Int | n /= 0} -> Int -> Int -> Int) -> Int -> Int
+app3 h k = h 100 k 7
+
+-- An index and its array, given unapplied.
+lookup2 : (A.Array Int -> Int -> Int) -> A.Array Int -> Int -> Int
+lookup2 get arr i = get arr i
+
+-- A precondition (`requires`) about the earlier parameters.
+clamp : (lo : Int) -> (hi : Int) -> (x : Int) -> Int
+  requires lo <= hi
+clamp lo hi x = if x < lo then lo else if x > hi then hi else x
+
+apply3 : (Int -> Int -> Int -> Int) -> Int -> Int
+apply3 h hi = h 0 hi 5
+
+-- `bad` when the input is `k`, `good` otherwise.
+pick : Int -> Int -> Int -> Int -> Int
+pick n k bad good = if n == k then bad else good
+
+main : IO ()
+main = do
+  n <- readInt
+  printInt (app3 g (pick n 2 0 4))
+  printInt (lookup2 A.index (A.fromList [1, 2, 3]) (pick n 3 3 2))
+  printInt (apply3 clamp (pick n 4 (-1) 10))
