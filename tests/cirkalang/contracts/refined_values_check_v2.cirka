@@ -1,0 +1,16 @@
+-- syntax: v2
+-- refined_values_check.cirka in the v2 syntax (BUG-0074): with
+-- `--contracts=check`, the refinement of the parameter of `safeDiv 10` is
+-- checked where `map` gives it a value. It fails with 10.
+module Main;
+
+fn safeDiv(n : Int, refined(d : Int | d /= 0)) -> Int { n + d }
+
+fn divAll(ds : List Int) -> List Int { map (safeDiv 10) ds }
+
+fn main() -> IO () {
+  do {
+    n <- readInt;
+    printInt (sum (divAll [n - 10, 1]))
+  }
+}

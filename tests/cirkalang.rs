@@ -856,6 +856,112 @@ fn cirkalang_preconditions_checked_at_run_time() {
     }
 }
 
+/// With `--contracts=check`, what a function value must meet where it is
+/// used at a function type without its refinements (BUG-0074) is checked
+/// in the wrapper of the value, which then runs: `map (divNZ 100) xs`
+/// checks each element of `xs`. The four reproductions of BUG-0074 (the
+/// parameters of `Prelude.divNZ`, `Data.Array.index`, a legacy `requires`
+/// and a v2 `refined(…)`), in the interpreter and in native code (with
+/// the leak check when the program ends normally). It needs no Z3:
+/// nothing here can be proved.
+#[test]
+fn cirkalang_refined_values_checked_at_run_time() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let cfg = cirka_driver::Config::from_env();
+    let root = repo_root().join("tests/cirkalang/contracts");
+    type Broken<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(&str, &[&str], &[&str], (&str, &str), Broken); 2] = [
+        (
+            "refined_values_check",
+            &["--contracts=check"],
+            &[
+                "the parameter `d` of `Prelude.divNZ`",
+                "the parameter `i` of `Data.Array.index`",
+                "the parameter `d` of `Main.safeDiv`",
+            ],
+            ("21\n", "109\n2\n9\n"),
+            &[
+                (
+                    "10\n",
+                    "contract violated in `Main.divAll`: parameter `d` of `Prelude.divNZ`: d /= 0",
+                ),
+                (
+                    "25\n",
+                    "contract violated in `Main.indexAll`: parameter `i` of `Data.Array.index`: ",
+                ),
+                (
+                    "22\n",
+                    "contract violated in `Main.safeAll`: parameter `d` of `Main.safeDiv`: d /= 0",
+                ),
+            ],
+        ),
+        (
+            "refined_values_check_v2",
+            &["--syntax=v2", "--contracts=check"],
+            &["the parameter `d` of `Main.safeDiv`"],
+            ("11\n", "22\n"),
+            &[(
+                "10\n",
+                "contract violated in `Main.divAll`: parameter `d` of `Main.safeDiv`: d /= 0",
+            )],
+        ),
+    ];
+    for (name, flags, warned, (input, output), broken) in cases {
+        let path = root.join(format!("{name}.cirka"));
+        let (core, warnings) =
+            compile_cirka_with(&path, cirka_driver::pipeline::SourceTests::Strip, flags)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+        for w in warned {
+            assert!(
+                warnings.contains("warning[W0507]: checked at run time")
+                    && warnings.contains(&format!("the refinement of {w}")),
+                "{name}: {warnings}"
+            );
+        }
+        let mut opts = cirka_driver::pipeline::Options::new(name);
+        opts.opt_level = 2;
+        opts.build_dir = cirka_testkit::work_dir("cirkalang-refined-checked", name);
+        let mir = cirka_driver::pipeline::compile_core(core, name, &opts, false)
+            .unwrap_or_else(|_| panic!("{name} does not compile"))
+            .mir;
+        let run = |input: &str| cirka_mir::interp::run(&mir, input.as_bytes(), u64::MAX).unwrap();
+        // Native code behaves as the interpreter (output and exit code; a
+        // program stopped by a failed check does not free what it holds).
+        let native = |input: &str, r: &cirka_mir::interp::RunResult| {
+            let case = cirka_testkit::Case {
+                path: path.clone(),
+                name: format!("{name}-{}", input.trim()),
+                header: Default::default(),
+            };
+            let leak_check = r.exit_code == 0;
+            match cirka_integration::check_native_with(
+                &cfg,
+                &case,
+                "cirkalang-refined-checked",
+                &mir,
+                input.as_bytes(),
+                r,
+                true,
+                leak_check,
+            ) {
+                Outcome::Fail(e) => panic!("{name} {input}: {e}"),
+                Outcome::Pass | Outcome::Skip(_) => {}
+            }
+        };
+        let ok = run(input);
+        assert_eq!((ok.exit_code, ok.stdout.as_str()), (0, output), "{name}");
+        native(input, &ok);
+        // Each input breaks one refinement.
+        for (input, message) in broken {
+            let r = run(input);
+            assert_eq!(r.exit_code, 1, "{name} {input}: {}", r.stderr);
+            assert!(r.stderr.contains(message), "{name} {input}: {}", r.stderr);
+            native(input, &r);
+        }
+    }
+}
+
 /// With `--contracts=check`, a precondition or a refinement that uses an
 /// erased variable of the caller at run time cannot be checked then:
 /// E0501 (FEAT-0305; before, an internal error of lowering). Choosing a

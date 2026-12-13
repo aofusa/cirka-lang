@@ -1,0 +1,27 @@
+module Main
+
+import Data.Array as A
+
+-- With `--contracts=check`, what a function value must meet where it is
+-- used at a type without its refinements (BUG-0074) is checked at run
+-- time, in the wrapper of the value, which then runs. Each fails alone:
+-- with 10 the first, with 25 the second, with 22 the third.
+divAll : List Int -> List Int
+divAll xs = map (divNZ 100) xs
+
+indexAll : A.Array Int -> List Int -> List Int
+indexAll arr is = map (A.index arr) is
+
+safeDiv : (n : Int) -> (d : Int) -> Int
+  requires d /= 0
+safeDiv n d = n + d
+
+safeAll : List Int -> List Int
+safeAll ds = map (safeDiv 10) ds
+
+main : IO ()
+main = do
+  n <- readInt
+  printInt (sum (divAll [n - 10, 1]))
+  printInt (sum (indexAll (A.fromList [1, 2, 3]) [n - 20]))
+  printInt (sum (safeAll [n - 22]))
