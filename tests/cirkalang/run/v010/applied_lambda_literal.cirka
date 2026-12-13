@@ -1,0 +1,9 @@
+-- A lambda without a type applied where it is written, whose body is a
+-- literal: the type of the literal takes its default (`Int`) when the
+-- types are compared (BUG-0083: "expected `Int`, found `Int`").
+module Main
+
+main : IO ()
+main = do
+  printInt ((\x => 1) 5)
+  printInt ((\b => 2) True)

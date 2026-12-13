@@ -450,10 +450,11 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0080](bugs/BUG-0080-refinements-in-data-arguments.md) | データ型と `IO` の引数の中の洗練型が比べられず、洗練のない値が洗練された値として通る | todo | critical | BUG-0074, BUG-0081, FEAT-0306, FEAT-0232 |
 | [BUG-0081](bugs/BUG-0081-refined-trait-polymorphic-results.md) | トレイトで多相な関数を洗練型で具体化すると、結果も洗練された値として扱われる | todo | critical | BUG-0074, BUG-0080, FEAT-0306, FEAT-0232, FEAT-0210 |
 | [BUG-0082](bugs/BUG-0082-refinement-aliases-ignored.md) | 型の別名で書いた洗練型が、値の検査にも仮定にも使われない | todo | critical | BUG-0074, BUG-0080, FEAT-0306, FEAT-0232 |
-| [BUG-0083](bugs/BUG-0083-applied-lambda-result-type.md) | 注釈のないラムダをその場で適用すると、結果の型が「expected `Int`, found `Int`」の不一致になる | todo | minor | FEAT-0306, BUG-0076 |
+| [BUG-0083](bugs/BUG-0083-applied-lambda-result-type.md) | 注釈のないラムダをその場で適用すると、結果の型が「expected `Int`, found `Int`」の不一致になる | done | minor | FEAT-0306, BUG-0076, BUG-0088 |
 | [BUG-0084](bugs/BUG-0084-bindgen-uncompilable-names.md) | `cirka bindgen` がコンパイルできない CirkaLang を出力する C の名前と型がある | done | minor | FEAT-0306, FEAT-0048, FEAT-0250 |
 | [BUG-0085](bugs/BUG-0085-extern-field-diagnostics-repeated.md) | extern の構造体のフィールドの未定義の型が、同じ所に 5 回報告される | done | minor | FEAT-0306, FEAT-0250 |
 | [BUG-0086](bugs/BUG-0086-bindgen-libclang-of-cirka-clang.md) | `CIRKA_LLVM_VERSION` の LLVM がないと、`CIRKA_CLANG` の LLVM の libclang があっても bindgen が libclang を読み込めない | done | minor | FEAT-0306, FEAT-0048, FEAT-1000 |
 | [BUG-0087](bugs/BUG-0087-achc-bindgen-names.md) | `achc bindgen` が `$`・ASCII 以外の文字・`_` の後の数字で始まる C の名前で、aCHC がコンパイルできない Haskell を出力する | todo | minor | FEAT-0306, FEAT-0048, FEAT-0130, BUG-0084 |
+| [BUG-0088](bugs/BUG-0088-nested-lambda-parameter-types.md) | 注釈のない入れ子のラムダをその場で適用すると、内側の仮引数の型が解けない | todo | minor | BUG-0083, FEAT-0306 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

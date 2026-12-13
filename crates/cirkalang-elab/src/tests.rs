@@ -717,6 +717,13 @@ fn unit_argument_to_a_value() {
     assert_eq!(s.replacement, "");
 }
 
+/// A literal whose type was not known when it was compared takes its
+/// default: `(\x => 1) 5` is an `Int` (BUG-0083).
+#[test]
+fn applied_lambda_literal_takes_its_default() {
+    ok("main : IO ()\nmain = printInt ((\\x => 1) 5)\n");
+}
+
 const VZIP: &str = r#"
 data Vect : (0 n : Nat) -> (a : Type) -> Type where
   VNil : Vect Z a

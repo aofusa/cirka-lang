@@ -945,6 +945,11 @@ impl<'r> Elab<'r> {
         if !term_eq(&e, &a) && term_eq(&strip_subsets(&e, subset), &strip_subsets(&a, subset)) {
             return Some(RefinementDifference::Refinements);
         }
+        // Not two types that are the same as they are (`Int` and a type
+        // that a default made `Int` after they were compared, BUG-0083).
+        if term_eq(&e, &a) {
+            return None;
+        }
         let (e, a) = (self.unfold_aliases(&e, 16), self.unfold_aliases(&a, 16));
         term_eq(&e, &a).then_some(RefinementDifference::Alias)
     }

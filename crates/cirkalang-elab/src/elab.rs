@@ -1516,7 +1516,17 @@ impl<'r> Elab<'r> {
                     return true;
                 }
                 // The types are shown with the literals at their defaults.
-                self.default_literals();
+                // With them, the types may be the same: the result of
+                // `(\x => 1) 5`, whose type the literal gives where `x` is
+                // bound (BUG-0083).
+                if self.default_literals()
+                    && ev
+                        .sub(cx.lvl(), expected, actual, self.ltype_vars.get())
+                        .is_ok()
+                {
+                    self.check_fuel(span);
+                    return true;
+                }
                 let (es, fs) = (self.show(cx, expected), self.show(cx, actual));
                 let mut d = self
                     .error("E1200", span, "type mismatch")
@@ -1594,6 +1604,17 @@ impl<'r> Elab<'r> {
                             "take it as a parameter, `(0 c : Cap {k}) ->`, and pass it here; \
                              `main` receives it as `main : Cap {k} -> IO ()` (spec-v0.0.7.md §1.2)"
                         ));
+                } else if es == fs && self.show_unfolded(cx, expected) == fs {
+                    // Two types that print alike (FEAT-0306).
+                    d = d
+                        .with_note(
+                            "the types are printed alike but are not the same: types of the same \
+                             name from two modules, or a part of one that is not known here",
+                        )
+                        .with_help(
+                            "give the expression a type, `(e : T)`, or the parameters of its \
+                             lambdas, `\\(x : T) => …`, to find where the types part",
+                        );
                 } else if self.sig_owner.get().is_some()
                     && let Some(f) = [expected, actual]
                         .into_iter()
