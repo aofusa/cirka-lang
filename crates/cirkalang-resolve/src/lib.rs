@@ -552,6 +552,19 @@ impl Site {
     }
 }
 
+/// The predicate `p` of `ensures (p)` that is not a function of the result
+/// (`ensures (result > x)`, v2, FEAT-0306): its first undefined name that
+/// is not applied is the result, to name with a binder.
+struct EnsuresPred {
+    /// Where `p` starts, for the binder to insert.
+    at: Span,
+    /// The names of `p` that are applied (`isSorted` in `isSorted r`) or
+    /// are operators: functions, not the result.
+    applied: Vec<Span>,
+    /// The name read as the result and the index of its error, once found.
+    result: Option<(String, usize)>,
+}
+
 struct Resolver<'s> {
     st: &'s State,
     globals: Vec<GlobalInfo>,
@@ -570,9 +583,12 @@ struct Resolver<'s> {
     /// Per trait: its methods (name, selector).
     traits: HashMap<GName, Vec<(String, GName)>>,
     /// While the predicate of `ensures (p)` that is not a function of the
-    /// result is resolved (`ensures (result > x)`, v2): where `p` starts,
-    /// for the binder to insert (FEAT-0306).
-    ensures_pred: Option<Span>,
+    /// result is resolved (`ensures (result > x)`, v2, FEAT-0306).
+    ensures_pred: Option<EnsuresPred>,
+    /// The operators `&` written before their right operand, apart from
+    /// their left one (`length &xs`): the `&` of Rust, whose deletion is
+    /// exact (FEAT-0306).
+    prefix_amps: HashSet<Span>,
 }
 
 impl<'s> Resolver<'s> {
@@ -781,6 +797,7 @@ impl<'s> Resolver<'s> {
             fresh: 0,
             traits: HashMap::new(),
             ensures_pred: None,
+            prefix_amps: HashSet::new(),
         }
     }
 
@@ -1148,7 +1165,9 @@ impl<'s> Resolver<'s> {
         let mut d = Diagnostic::error(format!("`{q}` is not defined"))
             .with_code("E1101")
             .with_label(span, "not in scope");
-        if q.module.is_empty() {
+        // `&` is the borrow of Rust only before an operand (`length &xs`):
+        // `x & 1` is not, and deleting it there would not fix it.
+        if q.module.is_empty() && (q.name != "&" || self.prefix_amps.contains(&span)) {
             d = with_foreign_hint(d, &q.name, span);
         }
         self.errs.push(d);
@@ -1165,13 +1184,11 @@ impl<'s> Resolver<'s> {
             return self.unknown(q, span);
         };
         if let Some(&(_, i)) = seen.iter().find(|(n, _)| *n == q.name) {
-            let d = &mut self.errs[i];
-            if !d.labels.iter().any(|l| l.span == span) {
-                d.labels.push(Label {
-                    span,
-                    message: "also used here".into(),
-                    primary: false,
-                });
+            also_used_here(&mut self.errs[i], span);
+            // `i32` three times: the edit for each.
+            if let Some((_, Some(by))) = hints::foreign_name(&q.name) {
+                let d = std::mem::replace(&mut self.errs[i], Diagnostic::error(""));
+                self.errs[i] = d.with_suggestion(span, by);
             }
             return;
         }
@@ -1186,20 +1203,34 @@ impl<'s> Resolver<'s> {
             return;
         }
         // `ensures (result > x)`: the result is named by a binder. Reported
-        // once, and the name read as that binder.
-        if let Some(at) = self.ensures_pred.take() {
-            let n = &q.name;
-            self.errs.push(
-                Diagnostic::error(format!("`{n}` is not defined"))
-                    .with_code("E1101")
-                    .with_label(span, "not in scope")
-                    .with_help(format!(
-                        "`ensures` names the result with a binder: `ensures ({n} => …)`"
-                    ))
-                    .with_suggestion(Span::new(at.file, at.start, at.start), format!("{n} => ")),
-            );
-            self.locals.push(n.clone());
-            return;
+        // once, with the other uses of the name in the predicate as labels.
+        if let Some(e) = &mut self.ensures_pred
+            && !e.applied.contains(&span)
+        {
+            match &e.result {
+                Some((r, i)) if *r == q.name => {
+                    also_used_here(&mut self.errs[*i], span);
+                    return;
+                }
+                Some(_) => {}
+                None => {
+                    let n = &q.name;
+                    e.result = Some((n.clone(), self.errs.len()));
+                    self.errs.push(
+                        Diagnostic::error(format!("`{n}` is not defined"))
+                            .with_code("E1101")
+                            .with_label(span, "not in scope")
+                            .with_help(format!(
+                                "`ensures` names the result with a binder: `ensures ({n} => …)`"
+                            ))
+                            .with_suggestion(
+                                Span::new(e.at.file, e.at.start, e.at.start),
+                                format!("{n} => "),
+                            ),
+                    );
+                    return;
+                }
+            }
         }
         let site_help = site.help(&q.name);
         let mut d = Diagnostic::error(format!("`{}` is not defined", q.name))
@@ -2129,6 +2160,9 @@ impl<'s> Resolver<'s> {
             ast::ExprKind::LType => ExprKind::LType,
             ast::ExprKind::Unit => ExprKind::Unit,
             ast::ExprKind::App(f, a) => {
+                if let (Some(e), ast::ExprKind::Var(_)) = (&mut self.ensures_pred, &f.kind) {
+                    e.applied.push(f.span);
+                }
                 ExprKind::App(Box::new(self.expr(f)), Box::new(self.expr(a)))
             }
             ast::ExprKind::Lam(bs, body) => {
@@ -2222,16 +2256,25 @@ impl<'s> Resolver<'s> {
                 // `ensures (p)` with a `p` that is not a function of the
                 // result (`refine_result`): its first undefined name is the
                 // result (v2, FEAT-0306).
-                let saved = self.ensures_pred;
-                if x == "result$"
+                let ensures = if x == "result$"
                     && !self.binds_free
                     && let ast::ExprKind::App(q, _) = &pred.kind
                     && !matches!(q.kind, ast::ExprKind::Lam(..))
                 {
-                    self.ensures_pred = Some(q.span);
-                }
+                    Some(EnsuresPred {
+                        at: q.span,
+                        applied: Vec::new(),
+                        result: None,
+                    })
+                } else {
+                    None
+                };
+                let inner = ensures.is_some();
+                let outer = ensures.and_then(|e| self.ensures_pred.replace(e));
                 let body = self.expr(pred);
-                self.ensures_pred = saved;
+                if inner {
+                    self.ensures_pred = outer;
+                }
                 self.locals.truncate(base);
                 let lam = Expr {
                     kind: ExprKind::Lam(
@@ -2485,6 +2528,9 @@ impl<'s> Resolver<'s> {
     }
 
     fn op_expr(&mut self, o: &ast::OpRef) -> Expr {
+        if let Some(e) = &mut self.ensures_pred {
+            e.applied.push(o.span);
+        }
         Expr {
             kind: self.resolve_name(&o.name, o.span),
             span: o.span,
@@ -2502,6 +2548,13 @@ impl<'s> Resolver<'s> {
         for (i, e) in operands.iter().enumerate() {
             if i > 0 {
                 let o = ops[i - 1].clone();
+                if o.name.module.is_empty()
+                    && o.name.name == "&"
+                    && operands[i - 1].span.end < o.span.start
+                    && o.span.end == e.span.start
+                {
+                    self.prefix_amps.insert(o.span);
+                }
                 let f = self.fixity_of(&o.name.name);
                 items.push(Either::R((o, f)));
             }
@@ -2561,6 +2614,17 @@ fn err_expr(span: Span) -> Expr {
     Expr {
         kind: ExprKind::Wildcard,
         span,
+    }
+}
+
+/// `span` as a label "also used here" of `d`, once.
+fn also_used_here(d: &mut Diagnostic, span: Span) {
+    if !d.labels.iter().any(|l| l.span == span) {
+        d.labels.push(Label {
+            span,
+            message: "also used here".into(),
+            primary: false,
+        });
     }
 }
 

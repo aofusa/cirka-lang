@@ -448,14 +448,41 @@ fn labels(d: &Diagnostic) -> Vec<(bool, &str)> {
 fn v2_foreign_type_names_drop_the_type_variable_help() {
     // FEAT-0306: `i32` is not a type variable to declare but `Int`, with the
     // edit; names that only differ in case keep both helps (above).
-    let errs = v2_errors(&[("Main", "fn width(x : i32) -> i32 { x }\n")]);
+    let src = "fn add(x : i32, y : i32) -> i32 { x + y }\n";
+    let errs = v2_errors(&[("Main", src)]);
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert_eq!(
         errs[0].help,
         ["did you mean `Int`? (`Int` is the 64-bit integer)"]
     );
-    assert_eq!(errs[0].suggestions.len(), 1);
-    assert_eq!(errs[0].suggestions[0].replacement, "Int");
+    // One error for the three uses, with the edit for each.
+    let uses: Vec<_> = src.match_indices("i32").map(|(k, _)| k as u32).collect();
+    let edits: Vec<_> = errs[0]
+        .suggestions
+        .iter()
+        .map(|s| (s.span.start, s.replacement.as_str()))
+        .collect();
+    assert_eq!(edits, uses.iter().map(|&k| (k, "Int")).collect::<Vec<_>>());
+}
+
+#[test]
+fn ampersand_is_a_borrow_only_before_an_operand() {
+    // FEAT-0306: `f &x` is the `&` of Rust, whose deletion fixes it; in
+    // `x & 1` and `x&1` it is an operator, with no hint.
+    let errs = v2_errors(&[(
+        "Main",
+        "fn f(x : Int) -> Int { negate &x }\nfn g(x : Int) -> Int { x & 1 }\nfn h(x : Int) -> Int { x&1 }\n",
+    )]);
+    assert_eq!(errs.len(), 3, "{errs:?}");
+    assert!(errs.iter().all(|d| d.message == "`&` is not defined"));
+    assert_eq!(
+        errs[0].help,
+        ["values are passed as they are (`length xs`); to lend a value, `borrow xs as b { … }`"]
+    );
+    assert_eq!(errs[0].suggestions[0].replacement, "");
+    for d in &errs[1..] {
+        assert!(d.help.is_empty() && d.suggestions.is_empty(), "{d:?}");
+    }
 }
 
 #[test]
@@ -540,6 +567,34 @@ fn ensures_names_the_result() {
     assert_eq!(errs[0].suggestions[0].replacement, "result => ");
     let sp = errs[0].suggestions[0].span;
     assert_eq!(sp.start, sp.end);
+    let ensures = |src: &str| {
+        let files = [("Prelude", prelude.as_str()), ("Main", src)];
+        run_v2(&files, true).err().unwrap_or_default()
+    };
+    // The other uses of the name are labels of the error, also in a lambda
+    // and after it: the binder names them all.
+    let src = "fn f(x : Int) -> Int ensures (negate ((\\y => y + result) x) + result == x) { x }\n";
+    let errs = ensures(src);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(
+        labels(&errs[0]),
+        [(true, "not in scope"), (false, "also used here")]
+    );
+    assert_eq!(
+        errs[0].suggestions[0].span.start as usize,
+        src.find("negate").unwrap()
+    );
+    // An applied name is a function, not the result: `isSorted` and
+    // `positive` (applied to the result) are only undefined.
+    let errs = ensures("fn f(x : Int) -> Int ensures (isSorted result) { x }\n");
+    assert_eq!(errs.len(), 2, "{errs:?}");
+    assert_eq!(errs[0].message, "`isSorted` is not defined");
+    assert!(errs[0].suggestions.is_empty());
+    assert_eq!(errs[1].message, "`result` is not defined");
+    assert_eq!(errs[1].suggestions[0].replacement, "result => ");
+    let errs = ensures("fn f(x : Int) -> Int ensures (positive) { x }\n");
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].suggestions.is_empty(), "{errs:?}");
 }
 
 #[test]
