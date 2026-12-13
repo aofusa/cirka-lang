@@ -1917,3 +1917,80 @@ fn refined_function_values_are_coerced() {
         ]
     );
 }
+
+/// A type given at run time is E1240 where it is given, not a Core Lint
+/// ICE (BUG-0076): to a parameter of multiplicity other than 0 whose type
+/// is a variable that the application gives a sort (`h Type Int`), to a
+/// parameter whose type the argument solves (`konst 1 Int`), and to a
+/// constructor field (`Int :: Nil : List Type`). A value at such a
+/// parameter (`h Int 3`), and the body of a definition whose value is a
+/// type (which does not run), pass.
+#[test]
+fn types_passed_at_runtime_are_reported() {
+    let defs = "h : (k : Type) -> (a : k) -> Int\n\
+                h _ _ = 1\n\
+                konst : a -> b -> a\n\
+                konst x _ = x\n\
+                tk : (k : Type) -> (a : k) -> Type\n\
+                tk _ _ = Int\n";
+    let e1240 = |body: &str| {
+        let (e, _) = elab(&format!("{defs}{body}"));
+        let (types, other): (Vec<_>, Vec<_>) = e
+            .diags
+            .iter()
+            .filter(|d| d.is_error())
+            .partition(|d| d.code.as_deref() == Some("E1240"));
+        assert!(other.is_empty(), "{:?}", codes(&e));
+        types
+            .iter()
+            .map(|d| (d.message.clone(), d.notes.join("; "), d.help.join("; ")))
+            .collect::<Vec<_>>()
+    };
+    let s = |x: &str| x.to_string();
+    assert_eq!(
+        e1240("main : IO ()\nmain = printInt (h Type Int)\n"),
+        [(
+            s("a type is passed at runtime to `Main.h`"),
+            s(
+                "`Main.h` takes `a` at run time, and here `a` is the type `Int`; types do not \
+               exist at runtime"
+            ),
+            s(
+                "make the parameter `a` of `Main.h` erased (multiplicity 0), or do not pass a \
+               type here"
+            ),
+        )]
+    );
+    assert_eq!(
+        e1240("main : IO ()\nmain = printInt (konst 1 Int)\n"),
+        [(
+            s("a type is passed at runtime to `Main.konst`"),
+            s(
+                "`Main.konst` takes its 2nd argument at run time, and here it is the type `Int`; \
+               types do not exist at runtime"
+            ),
+            s(
+                "a type exists only at compile time: use it in a type, or pass it to a parameter \
+               of multiplicity 0"
+            ),
+        )]
+    );
+    assert_eq!(
+        e1240("ts : List Type\nts = Int :: Nil\nmain : IO ()\nmain = pure ()\n")
+            .into_iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        ["a type is passed at runtime to `Prelude.::`"]
+    );
+    assert_eq!(
+        e1240(
+            "t : Type\n\
+             t = tk Type Int\n\
+             g : t -> Int\n\
+             g x = x\n\
+             main : IO ()\n\
+             main = printInt (h Int 3)\n"
+        ),
+        []
+    );
+}

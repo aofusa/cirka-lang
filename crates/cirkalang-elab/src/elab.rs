@@ -13,10 +13,12 @@ use std::rc::Rc;
 mod coerce;
 mod order;
 mod raii;
+mod runtime_types;
 mod send;
 mod traits;
 mod used;
 use coerce::Coercion;
+use runtime_types::TypeArg;
 use traits::{Goal, Pending, Search};
 
 type SLit = cirkalang_resolve::rast::Lit;
@@ -281,6 +283,12 @@ pub struct Elab<'r> {
     /// The metas of the definition that get a refined type when nothing
     /// else solves them (`coerce.rs`): (level, meta, refined type).
     refinement_defaults: RefCell<Vec<(u32, Val, Val)>>,
+    /// The definition being elaborated is a type (its value is one, so
+    /// lowering leaves it out): it may pass types to any parameter.
+    type_def: Cell<bool>,
+    /// Arguments that may be types passed at run time, checked when the
+    /// metas of the definition are solved (`runtime_types.rs`, BUG-0076).
+    runtime_type_args: RefCell<Vec<TypeArg>>,
 }
 
 fn sp(e: &rast::Expr) -> Span {
@@ -418,6 +426,8 @@ impl<'r> Elab<'r> {
             sig_cycles: RefCell::new(HashMap::new()),
             coercions: RefCell::new(Vec::new()),
             refinement_defaults: RefCell::new(Vec::new()),
+            type_def: Cell::new(false),
+            runtime_type_args: RefCell::new(Vec::new()),
         }
     }
 
@@ -1972,10 +1982,26 @@ impl<'r> Elab<'r> {
                     t = Term::App(Rc::new(t), Rc::new(proof), Icit::Impl);
                     a = self.ev().inst(&c, pv);
                 }
-                Val::Pi(_, _, Icit::Impl, dom, c) => {
+                Val::Pi(x, pm, Icit::Impl, dom, c) => {
                     let m = self.fresh_meta(cx, span);
                     let mv = self.eval(cx, &m);
                     self.check_type_arg(cx, &mv, &dom, span);
+                    // A type given at run time (BUG-0076), known when the
+                    // meta is solved (`{many a : k}` with `k` = `Type`).
+                    if pm != Mult::Zero && self.runtime_code() && self.may_be_type(cx.lvl(), &dom) {
+                        self.check_type_arg_at_runtime(
+                            TypeArg {
+                                cx: cx.clone(),
+                                dom: (*dom).clone(),
+                                arg: m.clone(),
+                                callee: runtime_types::head_global(&t)
+                                    .map(|g| self.prog.name(g).to_string()),
+                                param: Ok(x.to_string()),
+                                span,
+                            },
+                            true,
+                        );
+                    }
                     if self.trait_of(&dom).is_some() {
                         self.pending.borrow_mut().push(Pending {
                             meta: m.clone(),
@@ -2497,6 +2523,11 @@ impl<'r> Elab<'r> {
         };
         let mut expl_k = 0;
         let mut span = sp(h);
+        // The function applied, for the messages about its arguments.
+        let callee = match h.kind {
+            ExprKind::Global(g) => Some(g),
+            _ => None,
+        };
         // A linear argument that is not a variable (whose usage is tracked).
         let mut lin_arg = None;
         for a in args {
@@ -2538,9 +2569,10 @@ impl<'r> Elab<'r> {
                 }
             }
             match self.whnf(&ty) {
-                Val::Pi(_, m, Icit::Expl, dom, c) => {
+                Val::Pi(px, m, Icit::Expl, dom, c) => {
                     let con_field = is_con && !con_shared.get(expl_k).copied().unwrap_or(false);
                     expl_k += 1;
+                    let arg_errors = self.error_count();
                     let known = if m == Mult::Many && !con_field && rig != Mult::Zero {
                         self.resource_free_known(cx, &dom)
                     } else {
@@ -2589,6 +2621,27 @@ impl<'r> Elab<'r> {
                     {
                         lin_arg = Some(sp(a));
                         self.note_held(cx, sp(a), &dom);
+                    }
+                    // A type given at run time (BUG-0076): known now, or when
+                    // the type of the parameter is (`(a : k)` with `k`
+                    // given `Type`). Not after an error in the argument.
+                    if m != Mult::Zero
+                        && rig != Mult::Zero
+                        && self.error_count() == arg_errors
+                        && self.runtime_code()
+                        && self.may_be_type(cx.lvl(), &dom)
+                    {
+                        self.check_type_arg_at_runtime(
+                            TypeArg {
+                                cx: cx.clone(),
+                                dom: (*dom).clone(),
+                                arg: at.clone(),
+                                callee: callee.map(|g| self.prog.name(g).to_string()),
+                                param: coerce::user_name(&px).ok_or(expl_k),
+                                span: sp(a),
+                            },
+                            false,
+                        );
                     }
                     // The argument is evaluated only for a dependent type:
                     // in `a ++ b ++ ..` it is everything applied before.
@@ -4848,6 +4901,8 @@ impl<'r> Elab<'r> {
         // What an elaboration that stopped before it was done left.
         self.abandon_coercions();
         self.refinement_defaults.borrow_mut().clear();
+        self.runtime_type_args.borrow_mut().clear();
+        self.type_def.set(false);
         self.shareable.borrow_mut().clear();
         self.fin_spans.borrow_mut().clear();
         self.fin_held.borrow_mut().clear();
@@ -5874,6 +5929,7 @@ impl<'r> Elab<'r> {
         }
         let before = self.error_count();
         let tv = self.ev().eval(&Vec::new(), &ty);
+        self.type_def.set(self.is_universe_valued(0, &tv));
         // A trusted definition (spec-v0.0.5.md §4.2): its body is checked
         // against the result without its refinements, which are assumed.
         let body_ty = if d.trusted.is_some() {

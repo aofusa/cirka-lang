@@ -1,0 +1,150 @@
+//! Types passed at run time (BUG-0076). Types do not exist at run time, so
+//! a parameter of multiplicity other than 0 cannot take one (E1240). The
+//! declaration of a parameter whose type is a sort is checked where it is
+//! declared; one whose type is a variable (`(a : k)`) is a type only where
+//! the variable is given a sort (`h Type Int`), which is checked here, at
+//! the application, or when the definition is done if it is not known yet.
+
+use super::*;
+
+/// An argument given to a parameter of multiplicity other than 0, in code
+/// that runs.
+pub(super) struct TypeArg {
+    pub cx: Cxt,
+    /// The type of the parameter.
+    pub dom: Val,
+    /// The argument, in `cx`.
+    pub arg: Term,
+    /// The function applied, when it is a global (its name).
+    pub callee: Option<String>,
+    /// The name of the parameter, or its position among the explicit
+    /// parameters (from 1).
+    pub param: Result<String, usize>,
+    pub span: Span,
+}
+
+/// The global at the head of `t` (`f` in `f a b`).
+pub(super) fn head_global(t: &Term) -> Option<GName> {
+    let mut h = t;
+    while let Term::App(f, _, _) = h {
+        h = f;
+    }
+    match h {
+        Term::Global(g) => Some(*g),
+        _ => None,
+    }
+}
+
+/// `1st`, `2nd`, `3rd`, `4th`…
+fn ordinal(n: usize) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
+impl<'r> Elab<'r> {
+    /// Whether what is elaborated now runs: not a type, an erased value,
+    /// nor the body of a definition whose value is a type (which lowering
+    /// leaves out).
+    pub(super) fn runtime_code(&self) -> bool {
+        self.erased.get().is_none() && !self.in_type.get() && !self.type_def.get()
+    }
+
+    /// Whether an argument of a parameter of type `dom` (at level `lvl`)
+    /// may be a type: `dom` is a sort, or not known yet (a meta).
+    pub(super) fn may_be_type(&self, lvl: u32, dom: &Val) -> bool {
+        match self.whnf(dom) {
+            Val::Neutral(Head::Meta(..), _) => true,
+            d => self.is_sort(lvl, &d),
+        }
+    }
+
+    /// Reports E1240 if the argument `a` is a type: its parameter's type is
+    /// a sort. Decided when the definition is done if that type is not
+    /// known yet, or if `later` (an implicit argument, not inferred yet).
+    pub(super) fn check_type_arg_at_runtime(&self, a: TypeArg, later: bool) {
+        match self.whnf(&a.dom) {
+            Val::Neutral(Head::Meta(..), _) => self.runtime_type_args.borrow_mut().push(a),
+            d if self.is_sort(a.cx.lvl(), &d) => {
+                if later {
+                    self.runtime_type_args.borrow_mut().push(a);
+                } else {
+                    self.report_type_at_runtime(&a);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The checks of [`Elab::check_type_arg_at_runtime`] that waited for
+    /// the metas of the definition.
+    pub(super) fn check_runtime_type_args(&self) {
+        for a in std::mem::take(&mut *self.runtime_type_args.borrow_mut()) {
+            if self.is_sort(a.cx.lvl(), &a.dom) {
+                self.report_type_at_runtime(&a);
+            }
+        }
+    }
+
+    fn report_type_at_runtime(&self, a: &TypeArg) {
+        let to = match &a.callee {
+            Some(f) => format!("`{f}`"),
+            None => "this function".to_string(),
+        };
+        let ty = self.show(&a.cx, &self.eval(&a.cx, &a.arg));
+        let note = match &a.param {
+            Ok(x) => format!(
+                "{to} takes `{x}` at run time, and here `{x}` is the type `{ty}`; types do not \
+                 exist at runtime"
+            ),
+            Err(k) => format!(
+                "{to} takes its {} argument at run time, and here it is the type `{ty}`; types \
+                 do not exist at runtime",
+                ordinal(*k)
+            ),
+        };
+        let help = match (&a.callee, &a.param) {
+            (Some(f), Ok(x)) => format!(
+                "make the parameter `{x}` of `{f}` erased (multiplicity 0), or do not pass a type \
+                 here"
+            ),
+            _ => "a type exists only at compile time: use it in a type, or pass it to a \
+                  parameter of multiplicity 0"
+                .to_string(),
+        };
+        self.report(
+            self.error(
+                "E1240",
+                a.span,
+                format!("a type is passed at runtime to {to}"),
+            )
+            .with_note(note)
+            .with_help(help),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ordinal;
+
+    #[test]
+    fn ordinals() {
+        let got: Vec<String> = [1, 2, 3, 4, 11, 12, 13, 21, 22, 101, 111]
+            .into_iter()
+            .map(ordinal)
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "101st",
+                "111th"
+            ]
+        );
+    }
+}

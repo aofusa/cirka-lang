@@ -1,0 +1,21 @@
+module Main
+
+-- A parameter whose type is a variable takes values at run time when the
+-- variable is not a sort, and a definition whose value is a type may give
+-- types to any parameter: it does not run (BUG-0076).
+h : (k : Type) -> (a : k) -> Int
+h _ _ = 1
+
+konst : (k : Type) -> (a : k) -> Type
+konst _ _ = Int
+
+t2 : Type
+t2 = konst Type Int
+
+g : t2 -> Int
+g x = x
+
+main : IO ()
+main = do
+  printInt (h Int 3)
+  printInt (g 3)

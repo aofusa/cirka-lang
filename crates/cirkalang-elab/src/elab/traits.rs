@@ -149,6 +149,7 @@ impl<'r> Elab<'r> {
                 self.report_stuck(&p);
             }
             self.check_shareable();
+            self.check_runtime_type_args();
         }
         any
     }

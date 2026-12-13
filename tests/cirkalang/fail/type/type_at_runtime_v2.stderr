@@ -1,0 +1,7 @@
+error[E1240]: a type is passed at runtime to `Main.f`
+  --> tests/cirkalang/fail/type/type_at_runtime_v2.cirka:10:32
+   |
+10 | fn main() -> IO () { printInt (f (MkP : P Type Int)) }
+   |                                ^
+   = note: `Main.f` takes `a` at run time, and here `a` is the type `Int`; types do not exist at runtime
+   = help: make the parameter `a` of `Main.f` erased (multiplicity 0), or do not pass a type here
