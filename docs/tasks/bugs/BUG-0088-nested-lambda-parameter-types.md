@@ -12,11 +12,11 @@
 
 ```text
 error[E1200]: type mismatch
- --> Main.cirka:4:41
+ --> Main.cirka:4:39
   |
 4 | main = printInt ((\x => \y => 2) True "a")
-  |                                         ^^^
-  = note: expected `_ _ True`
+  |                                       ^^^
+  = note: expected `_ True`
   = note:    found `String`
 ```
 
@@ -43,7 +43,7 @@ cirka check Main.cirka
 
 内側のラムダの仮引数の型のメタ変数が外側の仮引数 `x` の見える所で作られ (`?b x`)、適用で `?b True` になる。`String` との
 単一化はパターンでない (引数が変数でない) ので解けない (BUG-0083 と同じ形。あちらはリテラルの既定で解けるが、こちらは既定が
-ない)。表示 `_ _ True` は、解けないメタ変数の適用をそのまま表示したもの。
+ない)。表示 `_ True` は、解けないメタ変数の適用 `?b True` をそのまま表示したもの (メタ変数は `_`)。
 
 ## 修正
 

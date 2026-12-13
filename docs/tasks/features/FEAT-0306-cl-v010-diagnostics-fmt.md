@@ -310,25 +310,30 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
 
     | 書き誤り | 段 | 試験 |
     |---|---|---|
-    | `f(x, y)`・`zero()` | 推敲 (両構文) | `type/call_tuple_v2`・`type/call_tuple` |
+    | `f(x, y)`・`zero()` | 推敲 (両構文) | `type/call_tuple_v2`・`type/call_tuple` (成分が型のもの・事前条件のある関数のものを含む) |
     | `::` / `:` | パーサ | `syntax-v2/colons` |
     | `->` / `=>`、`\|x\| e` | パーサ | `syntax-v2/arrows` |
-    | 型・述語の中の `=` | パーサ | `syntax-v2/predicate_equals` |
-    | `ω` | 字句 | `syntax-v2/omega` (提案 `many` を加えた) |
+    | 型・述語の中の `=`、`===` の比較と連鎖 | パーサ | `syntax-v2/predicate_equals`・`syntax-v2/equality` |
+    | `ω` | 字句 | `syntax-v2/omega` (提案 `many` は多重度の置ける所だけ) |
+    | タブ | 字句 | `syntax-v2/tabs` (提案なし。`cirka fmt --to-v2` が展開する) |
     | 局所の `where` | パーサ | `syntax-v2/local_where` |
-    | `/* */`・`{- -}` | 字句の後の段 | `syntax-v2/block_comments` |
-    | `let mut`・`return`・`x: i32`・`&x`・`!x`・`Vec<T>` | パーサ・名前解決 | `syntax-v2/rust_forms`・`resolve-v2/rust_names` |
-    | `ensures (result …)`・`ensures ((r : R) => p)`・`ensures` の外の `x => e` | パーサ・名前解決 | `syntax-v2/ensures_forms`・`resolve-v2/ensures_result` |
-    | `fn put, replace(…)`・`(x y : A)` | パーサ | `syntax-v2/multi_names` |
+    | `/* */`・`{- -}`・`//`、`/*`・`*/` の予約 | 字句の後の段・パーサ | `syntax-v2/block_comments`・`syntax-v2/reserved_markers` |
+    | `&x`・`&mut x`・`!b`・`!f x`・`Vec<T>` | パーサ | `syntax-v2/rust_forms` |
+    | `let mut` | パーサ | `syntax-v2/other_languages` (FEAT-0304 の試験) |
+    | `return`・`x: i32` (何度使っても)・`len`・`!=`・`f &xs` (`x & 1` には案内なし) など | 名前解決 | `resolve-v2/rust_names` |
+    | `ensures (result …)` (ラムダの中の使用・適用された関数を含む)・`ensures ((r : R) => p)`・`ensures` の外の `x => e` | パーサ・名前解決 | `syntax-v2/ensures_forms`・`resolve-v2/ensures_result` |
+    | `fn put, replace(…)`・`(x y : A)` (多重度を保つ) | パーサ | `syntax-v2/multi_names` |
     | `trait`・`effect` の足りない `;` | パーサ | `syntax-v2/missing_semi_blocks` |
     | 閉じない `extern` | パーサ | `syntax-v2/unclosed_extern` |
     | 予約語の名前 | パーサ | `syntax-v2/keyword_names` |
-    | 構文のモードの違うファイル (E1011) | パーサ | `syntax-mode/*`・`syntax-v2/legacy_forms` |
+    | 構文のモードの違うファイル (E1011) | パーサ | `syntax-mode/*`・`syntax-v2/legacy_forms`・`packages/wrong_syntax` (依存するパッケージ) |
     | E0502 の v2 の案内 | 検査 | `total/non_terminating_v2` |
     | `match`・`do` のパターンの欠けた場合 (E1230) と `partial` | 推敲 | `type/match_partial_v2`・`type/match_tuple_missing`・`type/do_pattern_missing` |
     | フィールドの形の構築子の型変数 (E1101) | 名前解決 | `resolve-v2/short_constructors` |
     | 事前条件のある関数の値 (E1200) | 推敲 | `refine/precondition_{partial,value,types}_v2` |
+    | 表示が同じ二つの型の注 (BUG-0083) | 推敲 | `type/printed_alike`・`type/printed_alike_v2` |
     | 同じ診断の繰り返し (BUG-0085) | `cirka` | `type/extern_field_unknown`・`resolve-v2/extern_field_unknown` |
+    | 提案が正確な編集であること | すべて | `fixable/*` と `cirkalang_suggestions_fix_the_errors` (ほかの `fail` のケースも検査する) |
 
   - 項目 1 の案内を構文ごとの文言にした (C7): E1240 (`erased a : …` / `(0 a : …)`、`let erased t = …;` / `let 0 t = …`、
     `impl` の `{0 x : …}`)、関数の値の洗練の E0501 (`\d => if (d /= 0) { … } else { … }` / `if d /= 0 then … else …`)。
