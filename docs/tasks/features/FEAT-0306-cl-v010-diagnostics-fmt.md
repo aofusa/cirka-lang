@@ -22,7 +22,7 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
 
 ## 作業内容
 
-- [ ] 項目 1: BUG-0074 を直す。洗練された仮引数を持つ関数を、洗練のない仮引数の関数の値として使う所で、`verify` は証明義務
+- [x] 項目 1: BUG-0074 を直す。洗練された仮引数を持つ関数を、洗練のない仮引数の関数の値として使う所で、`verify` は証明義務
       (証明できなければ E0501) を、`check` は実行時の検査を作る。証明済み・洗練の一致する所には実行時の検査もクロージャも残さない。
       BUG-0076 は、修正が局所的で安全ならこの段で直す
 - [ ] 項目 2: 診断の強化
@@ -43,7 +43,7 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
 
 ## 受け入れ条件
 
-- [ ] BUG-0074 の 4 つの再現 (legacy 3・v2 1) の回帰テストが `verify` と `check` の両方で通る。洗練の一致する所・証明済みの所で、
+- [x] BUG-0074 の 4 つの再現 (legacy 3・v2 1) の回帰テストが `verify` と `check` の両方で通る。洗練の一致する所・証明済みの所で、
       最適化後の MIR / LLVM IR に検査が残らないことを確かめるテスト
 - [ ] JSON の診断がすべての項目 (`code`・`severity`・`message`・`labels` (`file`・`line`・`col`・`end_line`・`end_col`・
       `byte_start`・`byte_end`・`message`・`primary`)・`notes`・`help`) を持ち、JSON として正しいことを `cirka` と `achc` の両方で
@@ -133,3 +133,5 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
     `contracts/refined_values_check_dependent`・`late_values_check`・`refined_values_check_results` (`check` の結合テストで、
     インタプリタとネイティブ)、推敲器の単体テスト `coercion_wrappers_refer_to_their_own_binders`・
     `copied_coercions_get_their_own_wrappers`・`late_values_are_checked_at_the_base_type`。
+- 項目 1 の Docker での受け入れ: レビューの修正の後の 54966a2 で `scripts/ci.sh` が通った (Docker のイメージの Z3 4.8.12・
+  LLVM 23。`test result` の合計で 790 件が成功、失敗 0、無視 4。リークの報告なし。所要 1 時間 24 分)。
