@@ -1,6 +1,7 @@
 -- Forms of Rust and other languages (FEAT-0306): `&x` and `&mut x`
--- (values are passed as they are), `!b` (`not b`), `Vec<i32>` (type
--- arguments follow the type).
+-- (values are passed as they are), `!b` (`not b`, and `not (f x)` for
+-- `!f x`), `Vec<i32>` (type arguments follow the type, in parentheses
+-- when they are applications).
 fn f(xs : List Int) -> Int {
   let ys = &xs;
   length ys
@@ -16,3 +17,7 @@ fn h(b : Bool) -> Bool { !b }
 fn k(xs : Vec<i32>) -> Int { 0 }
 
 fn m(p : Map<String, Int>) -> Int { 0 }
+
+fn n(x : Int) -> Bool { !isZero x }
+
+fn v(xs : Vec<Maybe Int>) -> Int { 0 }

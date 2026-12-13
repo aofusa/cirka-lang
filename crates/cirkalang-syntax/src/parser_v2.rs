@@ -915,45 +915,82 @@ impl<'s> Parser<'s> {
             .with_code("E1002")
             .with_label(self.span(), format!("expected {what}"));
         match self.angle_args() {
-            Some((ty, sp, args)) => {
+            Some((ty, sp, by)) => {
                 let shown = self
-                    .rewrite(ty.to(sp), &[(sp, &args)])
+                    .rewrite(ty.to(sp), &[(sp, &by)])
                     .unwrap_or_else(|| "List Int".to_string());
                 d.with_help(format!(
                     "type arguments follow the type, without `<…>`: `{shown}`"
                 ))
-                .with_suggestion(sp, args)
+                .with_suggestion(sp, by)
             }
             None => d,
         }
     }
 
-    /// At the `>` of `T<a, b>` (FEAT-0306): the span of `T`, that of
-    /// `<a, b>` and the arguments as the v2 syntax writes them (` a b`).
+    /// At the `>` of `T<a, M b>` (FEAT-0306), whose arguments are names:
+    /// the span of `T`, the span to replace and its replacement, which
+    /// writes the type as the v2 syntax does: the arguments after the
+    /// type, one of several names in parentheses (` a (M b)`), and all of
+    /// it in parentheses when it is itself an argument (`Either a T<b>`:
+    /// `(T b)`).
     fn angle_args(&self) -> Option<(Span, Span, String)> {
         let close = self.toks.get(self.pos)?;
         if !matches!(&close.tok, Tok::Op(q, n) if q.is_empty() && n == ">") {
             return None;
         }
+        // The arguments, last first, each the names in it, last first.
+        let mut args: Vec<Vec<&str>> = vec![Vec::new()];
         let mut k = self.pos;
-        let mut args = Vec::new();
         loop {
             k = k.checked_sub(1)?;
             match &self.toks[k].tok {
-                Tok::LIdent(q, n) | Tok::UIdent(q, n) if q.is_empty() => args.push(n.clone()),
-                Tok::Comma => {}
+                Tok::LIdent(q, n) | Tok::UIdent(q, n) if q.is_empty() => args.last_mut()?.push(n),
+                Tok::Comma => args.push(Vec::new()),
                 Tok::Op(q, n) if q.is_empty() && n == "<" => break,
                 _ => return None,
             }
         }
         let open = self.toks[k].span;
         let ty = self.toks.get(k.checked_sub(1)?)?;
-        if args.is_empty() || !matches!(ty.tok, Tok::UIdent(..)) || ty.span.end != open.start {
+        if args.iter().any(Vec::is_empty)
+            || !matches!(ty.tok, Tok::UIdent(..))
+            || ty.span.end != open.start
+        {
             return None;
         }
-        args.reverse();
-        let text: String = args.iter().map(|a| format!(" {a}")).collect();
-        Some((ty.span, open.to(close.span), text))
+        let text: String = args
+            .iter()
+            .rev()
+            .map(|a| match a[..] {
+                [n] => format!(" {n}"),
+                _ => {
+                    let names: Vec<&str> = a.iter().rev().copied().collect();
+                    format!(" ({})", names.join(" "))
+                }
+            })
+            .collect();
+        let argument = k >= 2
+            && matches!(
+                self.toks[k - 2].tok,
+                Tok::LIdent(..)
+                    | Tok::UIdent(..)
+                    | Tok::Int(_)
+                    | Tok::Float(_)
+                    | Tok::Char(_)
+                    | Tok::Str(_)
+                    | Tok::Hole(_)
+                    | Tok::Underscore
+                    | Tok::RParen
+                    | Tok::RBracket
+            );
+        let all = open.to(close.span);
+        if argument {
+            let by = format!("({}{text})", self.text(ty.span));
+            Some((ty.span, ty.span.to(all), by))
+        } else {
+            Some((ty.span, all, text))
+        }
     }
 
     fn error_here(&mut self, what: &str) {
@@ -4713,17 +4750,28 @@ impl<'s> Parser<'s> {
                 self.errs.push(d.with_help(help).with_suggestion(drop, ""));
                 return Ok(a);
             }
-            // `!b` of other languages (FEAT-0306): read as `not b`.
+            // `!b` and `!f x` of other languages (FEAT-0306): read as
+            // `not b` and `not (f x)` (`!` applies to the call).
             Tok::Op(q, n) if q.is_empty() && n == "!" && self.starts_atom_at(1) => {
                 let d = self.expected("an expression");
                 self.bump();
-                let a = self.atom()?;
-                let help = match self.rewrite(start.to(a.span), &[(start, "not ")]) {
-                    Some(t) => format!("negation is `not`: `{t}`"),
-                    None => "negation is `not`: `not b`".to_string(),
+                let b = self.atom()?;
+                let alone = !self.starts_atom();
+                let a = self.app_with(Some(b))?;
+                let end = Span::new(a.span.file, a.span.end, a.span.end);
+                let (edits, template): (&[(Span, &str)], _) = if alone {
+                    (&[(start, "not ")], "not b")
+                } else {
+                    (&[(start, "not ("), (end, ")")], "not (f x)")
                 };
-                self.errs
-                    .push(d.with_help(help).with_suggestion(start, "not "));
+                let help = match self.rewrite(start.to(a.span), edits) {
+                    Some(t) => format!("negation is `not`: `{t}`"),
+                    None => format!("negation is `not`: `{template}`"),
+                };
+                let d = edits
+                    .iter()
+                    .fold(d.with_help(help), |d, (sp, by)| d.with_suggestion(*sp, *by));
+                self.errs.push(d);
                 let span = self.from(start);
                 return Ok(Expr {
                     kind: ExprKind::App(Box::new(var("not".into(), start)), Box::new(a)),

@@ -227,11 +227,93 @@ fn v2_rejects_omega() {
     let errs = v2_errors("fn f() -> Int { ω }");
     assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
     assert_eq!(errs[0].code.as_deref(), Some("E1001"));
+    // There, `many` would not fix it: no edit. Where it goes, the edit.
+    assert!(errs[0].suggestions.is_empty());
+    let errs = v2_errors("fn f(ω x : A) -> A { x }");
+    assert_eq!(errs[0].suggestions.len(), 1);
+    assert_eq!(errs[0].suggestions[0].replacement, "many");
     let (e, errs) = parse_expr_v2(FileId(0), "ω");
     assert!(e.is_none());
     assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
     // The legacy syntax writes it.
     assert_eq!(toks("(ω x : A)")[1], Tok::Omega);
+}
+
+/// `src` with the edits of `d` made.
+fn with_edits(src: &str, d: &Diagnostic) -> String {
+    let mut out = src.to_string();
+    for s in d.suggestions.iter().rev() {
+        out.replace_range(s.span.start as usize..s.span.end as usize, &s.replacement);
+    }
+    out
+}
+
+/// The edits of `T<a, b>` (FEAT-0306) write the type as the v2 syntax
+/// does, with parentheses where it needs them.
+#[test]
+fn angle_brackets_are_rewritten_exactly() {
+    for (src, help, fixed) in [
+        (
+            "fn k(xs : Vec<Maybe Int>) -> Int { 0 }",
+            "`Vec (Maybe Int)`",
+            "fn k(xs : Vec (Maybe Int)) -> Int { 0 }",
+        ),
+        (
+            "fn m(p : Map<String, List Int>) -> Int { 0 }",
+            "`Map String (List Int)`",
+            "fn m(p : Map String (List Int)) -> Int { 0 }",
+        ),
+        (
+            "fn e(x : Either String List<Int>) -> Int { 0 }",
+            "`(List Int)`",
+            "fn e(x : Either String (List Int)) -> Int { 0 }",
+        ),
+        (
+            "fn p(x : Pair<a, b>) -> Int { 0 }",
+            "`Pair a b`",
+            "fn p(x : Pair a b) -> Int { 0 }",
+        ),
+    ] {
+        let errs = v2_errors(src);
+        assert_eq!(errs.len(), 1, "{src}: {:?}", messages(&errs));
+        assert!(errs[0].help[0].ends_with(help), "{:?}", errs[0].help);
+        let out = with_edits(src, &errs[0]);
+        assert_eq!(out, fixed);
+        assert!(v2_errors(&out).is_empty(), "{out}");
+    }
+    // Arguments that are not names: the help alone.
+    let errs = v2_errors("fn k(xs : Vec<(Int, Int)>) -> Int { 0 }");
+    assert!(errs.iter().all(|d| d.suggestions.is_empty()));
+}
+
+/// `!b` is `not b`, and `!f x` is `not (f x)`: `!` applies to the call
+/// (FEAT-0306). The edit and the recovery agree.
+#[test]
+fn negation_takes_the_call() {
+    for (src, help, fixed) in [
+        (
+            "fn f(x : Int) -> Bool { !isZero x }",
+            "negation is `not`: `not (isZero x)`",
+            "fn f(x : Int) -> Bool { not (isZero x) }",
+        ),
+        (
+            "fn f(x : Int) -> Bool { !isZero(x) && b }",
+            "negation is `not`: `not (isZero(x))`",
+            "fn f(x : Int) -> Bool { not (isZero(x)) && b }",
+        ),
+        (
+            "fn f(b : Bool) -> Bool { !b || c }",
+            "negation is `not`: `not b`",
+            "fn f(b : Bool) -> Bool { not b || c }",
+        ),
+    ] {
+        let (m, errs) = parse_v2(FileId(0), src);
+        assert_eq!(errs.len(), 1, "{src}: {:?}", messages(&errs));
+        assert_eq!(errs[0].help, [help]);
+        let out = with_edits(src, &errs[0]);
+        assert_eq!(out, fixed);
+        assert_eq!(print::print_module(&m), v2(fixed));
+    }
 }
 
 /// The declarations that `src` names with a signature, in order.

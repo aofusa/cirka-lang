@@ -120,15 +120,27 @@ pub fn parse_expr_v2(file: FileId, src: &str) -> (Option<ast::Expr>, Vec<Diagnos
 
 /// Adds the errors of the v2 parser to those of its lexer, in the order
 /// of the source. A parse error at the span of a lexical error (`ω` read as
-/// `many` where no multiplicity goes) is a consequence of it: dropped.
+/// `many` where no multiplicity goes) is a consequence of it: dropped. The
+/// parser did not take the token that the lexical error made there, so
+/// the edit of that error (`ω` → `many`) would not fix it: dropped too.
 fn add_parse_errors(errs: &mut Vec<Diagnostic>, perrs: Vec<Diagnostic>) {
-    let lexical: std::collections::HashSet<cirka_diagnostics::Span> =
+    use std::collections::HashSet;
+    let lexical: HashSet<cirka_diagnostics::Span> =
         errs.iter().filter_map(Diagnostic::primary_span).collect();
-    errs.extend(
-        perrs
-            .into_iter()
-            .filter(|d| d.primary_span().is_none_or(|s| !lexical.contains(&s))),
-    );
+    let mut not_taken = HashSet::new();
+    for d in perrs {
+        match d.primary_span() {
+            Some(s) if lexical.contains(&s) => {
+                not_taken.insert(s);
+            }
+            _ => errs.push(d),
+        }
+    }
+    for d in errs.iter_mut() {
+        if d.primary_span().is_some_and(|s| not_taken.contains(&s)) {
+            d.suggestions.clear();
+        }
+    }
     in_source_order(errs);
 }
 
