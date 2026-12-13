@@ -76,7 +76,7 @@ MIR には **インタプリタ** (`cirka-mir::interp`) を用意し、コード
 | **CirkaLang** | | | |
 | `cirkalang-syntax` | lib | トークン・レイアウト・AST・パーサ | diagnostics |
 | `cirkalang-resolve` | lib | モジュール・名前解決 | cirkalang-syntax |
-| `cirkalang-elab` | lib | TT の定義・正規化・双方向型検査・単一化・TT Lint・関数の値の強制子 (`elab/coerce.rs`)・型を実行時に渡す適用の検査 (`elab/runtime_types.rs`) | cirkalang-resolve |
+| `cirkalang-elab` | lib | TT の定義・正規化・双方向型検査・単一化・TT Lint・関数の値の強制子 (`elab/coerce.rs`)・型を実行時に使う所 (適用・`let`・`case`) の検査 (`elab/runtime_types.rs`) | cirkalang-resolve |
 | `cirkalang-check` | lib | 全域性・終了性・部分集合型の証明義務 (SMT) | cirkalang-elab, smt |
 | `cirkalang-lower` | lib | 消去と TT → 共通 Core | cirkalang-elab, core |
 | `cirka` | bin | CLI (`cirka.toml`) | 上記 + driver |
