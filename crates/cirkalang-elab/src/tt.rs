@@ -1012,6 +1012,23 @@ fn pt(p: &Program, names: &mut Vec<Name>, t: &Term, prec: u8, s: &mut String) {
                 h = f;
             }
             args.reverse();
+            // A refinement type (spec-v0.0.4.md §3): `subsetOf A (\x => p)`
+            // is printed as written, `{x : A | p}`.
+            if let Term::Global(g) = h
+                && p.builtins.subset_of == Some(*g)
+                && let [(a, Icit::Expl), (pred, Icit::Expl)] = args.as_slice()
+                && let Term::Lam(x, _, _, _, body) = &***pred
+            {
+                let x2 = fresh_name(names, x);
+                let _ = write!(s, "{{{x2} : ");
+                pt(p, names, a, 0, s);
+                s.push_str(" | ");
+                names.push(x2);
+                pt(p, names, body, 0, s);
+                names.pop();
+                s.push('}');
+                return;
+            }
             if args.iter().all(|(_, i)| *i == Icit::Impl) {
                 pt(p, names, h, prec, s);
                 return;

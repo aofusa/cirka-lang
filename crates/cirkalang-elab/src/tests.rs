@@ -1684,3 +1684,52 @@ fn unification_unfolds_the_higher_definition_first() {
         assert_eq!(p.height(g("Main.double")), 2);
     }
 }
+
+/// Refinement types print as written (`{x : A | p}`), in dumps and in the
+/// types that diagnostics show: `subsetOf A (\x => p)` is how they are
+/// represented, not how they are written (FEAT-0306).
+#[test]
+fn refinement_types_print_as_written() {
+    let (e, _) = elab_with(
+        &refine_prelude(),
+        "module Main\n\
+         small : {n : Int | primLeInt n 9} -> {r : Int | primLeInt 0 r} -> Int\n\
+         small n r = n\n\
+         use : ({d : Int | primLeInt d 9} -> Int) -> Int\n\
+         use f = 1\n\
+         bad : Int\n\
+         bad = use 5\n",
+    );
+    let d = e
+        .diags
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E1200"))
+        .unwrap_or_else(|| panic!("{:?}", codes(&e)));
+    assert!(
+        d.notes
+            .iter()
+            .any(|n| n == "expected `{d : Int | primLeInt d 9} -> Int`"),
+        "{d:?}"
+    );
+    let p = ok_with(
+        &refine_prelude(),
+        "module Main\n\
+         small : {n : Int | primLeInt n 9} -> {r : Int | primLeInt 0 r} -> Int\n\
+         small n r = n\n",
+    );
+    let out = tt::print_program(&p);
+    assert!(
+        out.contains("Main.small : {n : Int | primLeInt n 9} -> {r : Int | primLeInt 0 r} -> Int"),
+        "{out}"
+    );
+}
+
+/// [`ok`] with the given Prelude.
+fn ok_with(prelude: &str, src: &str) -> tt::Program {
+    let (e, _) = elab_with(prelude, src);
+    let errs: Vec<String> = codes(&e);
+    match e.program {
+        Some(p) => p,
+        None => panic!("elaboration failed:\n{}", errs.join("\n")),
+    }
+}
