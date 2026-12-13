@@ -116,6 +116,22 @@ enum Pos {
     Nested,
 }
 
+/// How a lambda's parameter annotated with a type whose refinements may
+/// differ from those of the expected type is typed
+/// ([`Elab::param_annotation`]).
+pub(super) enum ParamAnnotation {
+    /// The annotation and the expected type are unified (no refinements
+    /// in either, or types that do not agree, which this reports).
+    Unify,
+    /// The expected type, which the annotation only forgets refinements of
+    /// (`(g : Int -> Int)` where `Int -> {r : Int | r > 0}` is expected):
+    /// a value of the expected type is a value of the annotated one.
+    Expected,
+    /// The annotated type: the lambda, a function value of its own type,
+    /// is coerced to the expected one.
+    Coerce,
+}
+
 /// The first of the coercions not decided yet: those of the definition
 /// being elaborated, the last ones (late values may be decided before the
 /// others).
@@ -368,28 +384,27 @@ impl<'r> Elab<'r> {
         }
     }
 
-    /// Whether a lambda's parameter, annotated with `tv` where its type is
-    /// expected to be `a`, makes the lambda a function value of its own
-    /// type coerced to the expected one (their refinements differ, as far
-    /// as is known now). Otherwise `a` and `tv` are to be unified.
-    pub(super) fn coerces_param(&self, cx: &Cxt, a: &Val, tv: &Val) -> bool {
+    /// How a lambda's parameter, annotated with `tv` where its type is
+    /// expected to be `a`, is typed (as far as is known now).
+    pub(super) fn param_annotation(&self, cx: &Cxt, a: &Val, tv: &Val) -> ParamAnnotation {
         if self.prog.builtins.coerce.is_none() {
-            return false;
+            return ParamAnnotation::Unify;
         }
         let lvl = cx.lvl();
         if self.ev().refinement(tv).is_none()
             && !self.has_refined_parts(lvl, tv)
             && !self.has_refined_parts(lvl, a)
         {
-            return false;
+            return ParamAnnotation::Unify;
         }
         let mut defaults = Vec::new();
         match self.pre_coerce(lvl, tv, a, &mut defaults) {
             Ok(true) => {
                 self.refinement_defaults.borrow_mut().extend(defaults);
-                true
+                ParamAnnotation::Coerce
             }
-            Ok(false) | Err(_) => false,
+            Ok(false) => ParamAnnotation::Expected,
+            Err(_) => ParamAnnotation::Unify,
         }
     }
 

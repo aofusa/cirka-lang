@@ -1411,10 +1411,10 @@ impl<'r> Elab<'r> {
                              them, which must be the same there",
                         )
                         .with_help(
-                            "write the same refinements in both types; a function value is \
-                             converted to other refinements only where it is used directly (an \
-                             argument, a definition, an annotation), not inside a list or another \
-                             value",
+                            "write the same refinements in both types: a function value takes \
+                             other refinements only where it is checked against a function type, \
+                             not inside another type (a list, `IO`, a data type) nor where a type \
+                             variable stands for its type",
                         );
                 } else if let Some(k) = self.capability_of(expected) {
                     let k = self.prog.short_name(k);
@@ -1937,16 +1937,19 @@ impl<'r> Elab<'r> {
         }
         let name: Name = b.name.clone().map(Into::into).unwrap_or(px.clone());
         // The type of the parameter: the expected one, or the annotation
-        // where its refinements differ (then the lambda, a function value
-        // of its own type, is coerced to the expected one, `coerce.rs`).
+        // where it has refinements that the expected one does not (then
+        // the lambda, a function value of its own type, is coerced to the
+        // expected one, `coerce.rs`).
         let mut own = None;
         if let Some(t) = &b.ty {
             let tt = self.check_type(cx, t);
             let tv = self.eval(cx, &tt);
-            if self.coerces_param(cx, &a, &tv) {
-                own = Some(tv);
-            } else {
-                self.unify_or_err(cx, t.span, &a, &tv);
+            match self.param_annotation(cx, &a, &tv) {
+                coerce::ParamAnnotation::Coerce => own = Some(tv),
+                coerce::ParamAnnotation::Expected => {}
+                coerce::ParamAnnotation::Unify => {
+                    self.unify_or_err(cx, t.span, &a, &tv);
+                }
             }
         }
         let pty = own.clone().unwrap_or_else(|| (*a).clone());

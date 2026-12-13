@@ -1,0 +1,16 @@
+module Main
+
+-- A lambda whose parameter is annotated with a function type that only
+-- forgets refinements of the expected one (review of FEAT-0306): the
+-- parameter has the expected type, and nothing is converted. Before, the
+-- annotation was compared exactly, and both were type mismatches (E1200).
+useInc : ((Int -> Int) -> Int) -> Int
+useInc h = h (\x => x + 1)
+
+usePos : ((Int -> {r : Int | r > 0}) -> Int) -> Int
+usePos h = h (\x => 1)
+
+main : IO ()
+main = do
+  printInt (useInc (\(g : {d : Int | d /= 0} -> Int) => g 5))
+  printInt (usePos (\(g : Int -> Int) => g 7))
