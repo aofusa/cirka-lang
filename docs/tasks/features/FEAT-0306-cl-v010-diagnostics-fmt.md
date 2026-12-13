@@ -98,7 +98,37 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
     `string_views`・`string_search_paths` は箱にした定数の CAF が減る (確保 45→40・71→68) 一方で `Data.String.slice` などの
     インライン展開が変わり、`dup` が増えた (9→15・9→19)。`string_bytes` は分岐の形だけ。`bench/` の -O2 の MIR・LLVM IR は
     すべて同一。追加したテスト (ビルド 30 件・検査 6 件) は比べる相手がない。
+  - レビューの修正の後 (2a603e0 のコード) に、同じ方法で c0e4928 と比べ直した: 検査 142 件はすべて同じ。ビルド 360 件のうち
+    182 件は同一、107 件は Core のダンプの `primRefine` だけ、54 件は -O0 の `primRefine` (意図した変更)、残る 17 件のうち
+    12 件は上と同じもの (-O2 の Core だけの 8 件と、MIR・LLVM IR の変わる 4 件)、5 件はレビューで入力を変えた
+    `contracts/refine_erased.cirka` (c0e4928 の入力を新しい `cirka` でビルドすると、4 件は同一、1 件は Core の `primRefine`
+    だけ、1 件は -O0 の `primRefine`)。レビューの修正は、既存のコーパスの結果を何も変えなかった。追加したテスト (ビルド 54 件・
+    検査 12 件) は比べる相手がない。
   - コンパイル時間: 全ライブラリを import するプログラムの `cirka check` (dev ビルド、ホスト、前後を交互に 5 回ずつの最小):
-    前 9.88 s、後 9.91 s (+0.3%。中央値は 10.03 s と 10.13 s)。
+    前 9.88 s、後 9.91 s (+0.3%。中央値は 10.03 s と 10.13 s)。レビューの修正の後: 前 9.98 s、後 9.80 s (-1.8%)。ほかの
+    プロセスが CPU を 1 つ使っていて揺れが大きく、もう 1 回の 5 回ずつでは前 10.77 s、後 11.14 s (+3.5%) で、差は揺れの中。
   - 直さずに起票したもの: BUG-0080 (データ型と `IO` の引数の中の洗練が比べられない)、BUG-0081 (トレイトで多相な関数を
     洗練型で具体化すると結果も洗練されたものとして扱われる)。§9.1 の未決事項 27〜29。
+- 項目 1 のレビュー (独立した 2 本) と修正: 指摘はすべて再現でき、どれも実在した。それぞれ回帰テストを付けて直した。
+  - 健全性の穴: 強制子の計画の深さが 1 つずれ、前の仮引数を名で挙げる洗練 (`Data.Array.index`・legacy の `requires`) が
+    別の変数を指した (946b1a6)。洗練された既定を待つ型の変数に照合した型の分からない値 (`map (divNZ 10) [5 - 5]` の `5 - 5`・
+    `sum [1, -1]`) が型の変数を洗練型に解き、`-`・`sum` の結果が洗練されたものとして信じられて (BUG-0081 の仕組み)、`check`
+    でも検査なしに 0 で割った (項目 1 の前は E0501)。遅れた値として基の型で照合して印にし、既定を与える時にトレイトの制約を
+    持つ型の変数には基の型を既定にした (7b1cd19)。厳密な単一化が片側だけの型の別名を展開して、`List (nz -> Int)` の所に
+    `List ({d : Int | d /= 0} -> Int)` を渡せた (69f1cc8)。これは決定 10 (別名は展開して比べる) から外れる: 別名で書いた洗練は
+    値の照合で見えないので (BUG-0082)、展開すると穴になる。片側だけの別名は保守的な E1200 にし、注と案内を付けた。
+  - 内部エラー: 評価が浅い所に写した強制子の仮の項 (「coercion N unknown here」。de3871c)、実行時の `let` の型・`case` で
+    照合する型 (Core Lint。項目 1 の前から。2a603e0、BUG-0076)。
+  - 誤った E1200: 期待する型の洗練を忘れるだけのラムダの注釈 (e24bc86)、洗練された既定を待つ型の変数へのリテラルの
+    パターン (7b1cd19)。型の変数の所 (`pure (divNZ 10)`) で変換を約束していた E1200 の案内を直した (e24bc86)。
+  - テストのなかった経路のテストを足した (6e39c8a)。Z3 に依存する期待出力 (`verify/fail/refined_values{,_dependent}`・
+    `late_values`) は Docker の Z3 で bless しても差分がなかった。
+  - 392994a のコミットメッセージの「-O2 code is unchanged」は誤り (コーパスの 4 件で -O2 の MIR・LLVM IR が変わった。上の
+    コーパスの確認)。履歴は書き換えない。
+  - 起票: BUG-0082 (型の別名で書いた洗練型は照合も仮定もされない。major)、BUG-0083 (`(\x => 1) 5` が「expected `Int`, found
+    `Int`」の E1200。minor、項目 1 の前から)。§9.1 の未決事項 30 (トレイトの制約のある型の変数の既定)・31 (型の別名)。
+  - テスト: `verify/fail/refined_values_dependent`・`late_values`、`fail/refine/late_values{,_v2}`・`refined_function_alias`、
+    `fail/type/type_bound_at_runtime`、`run/v010/coercion_copies`・`lambda_param_refinements`・`refined_default_pattern`、
+    `contracts/refined_values_check_dependent`・`late_values_check`・`refined_values_check_results` (`check` の結合テストで、
+    インタプリタとネイティブ)、推敲器の単体テスト `coercion_wrappers_refer_to_their_own_binders`・
+    `copied_coercions_get_their_own_wrappers`・`late_values_are_checked_at_the_base_type`。

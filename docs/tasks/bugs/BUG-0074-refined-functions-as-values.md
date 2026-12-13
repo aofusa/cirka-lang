@@ -133,6 +133,31 @@ fn main() -> IO () { do { printInt (sum (divAll [1, 0])); printInt (divOne 0) } 
   リテラルの `fail/refine/literal_later_refined.cirka`、費用 0 の `cirkalang_refined_values_cost_nothing` (`off`・`verify`・
   `check` で洗練のない同じプログラムと -O0・-O2 の MIR・LLVM IR が同一)、推敲器と検査器の単体テスト。
 
+レビュー (FEAT-0306 の項目 1) で見つかった穴と誤りを直した:
+
+- 計画をラッパーの束縛子 (`coerced$`・仮引数・結果の `let r`) の深さで作る (946b1a6)。前の仮引数を名で挙げる洗練
+  (`Data.Array.index` の添字、legacy の `requires`、仮引数についての結果の洗練) が別の変数を指し、`verify` で誤った義務を
+  示し (健全でない)、TT Lint の内部エラーにもなっていた。テスト: `verify/fail/refined_values_dependent.cirka`、
+  `contracts/refined_values_check_dependent.cirka`、単体テスト `coercion_wrappers_refer_to_their_own_binders`。
+- ラッパーを仮の項のある所で、その所の型から作る (de3871c)。評価が浅い所に写した仮の項で内部エラー「coercion N unknown
+  here」になっていた (`runAt ((\x => MkAt inc x) n)`。項目 1 の前は動いた)。テスト: `run/v010/coercion_copies.cirka`、単体テスト
+  `copied_coercions_get_their_own_wrappers`。
+- 洗練された既定を待つ型の変数に照合した、型の分からない値 (遅れた値) を基の型で照合し、洗練を印にする (7b1cd19)。値の型が
+  型の変数を洗練型に解き、`-`・`fromInt`・`sum` の結果が洗練されたものとして信じられて (BUG-0081 の仕組み)、
+  `map (divNZ 10) [5 - 5]`・`map (A.index arr) [1 - 2]` が `check` でも検査なしに通っていた (項目 1 の前は E0501)。既定を与える時に
+  トレイトの制約を持つ型の変数には基の型を既定にし、パターンの照合が要る型の変数にも既定を与える。テスト:
+  `fail/refine/late_values{,_v2}.cirka`、`verify/fail/late_values.cirka`、`contracts/late_values_check.cirka`、
+  `run/v010/refined_default_pattern.cirka`、単体テスト `late_values_are_checked_at_the_base_type`。
+- 束縛子の注釈が期待する型の洗練を忘れるだけのラムダを、強制子なしに期待する型で受け付ける (e24bc86。誤った E1200 だった)。
+  E1200 の案内を、型の変数の所 (`IO (Int -> Int)` の所の `pure (divNZ 10)`) でも正しい言い方にした。テスト:
+  `run/v010/lambda_param_refinements.cirka`、`fail/refine/refined_function_in_data.cirka`。
+- 片側だけ型の別名で書いた洗練を、厳密な単一化で別名を展開して同じ型としない (69f1cc8)。別名で書いた洗練は値の照合で
+  見えないので (BUG-0082)、`List (nz -> Int)` の所に `List ({d : Int | d /= 0} -> Int)` の値を渡すと、`check` でも検査なしに
+  0 で割った。E1200 に別名の注と案内を付ける。テスト: `fail/refine/refined_function_alias.cirka`。
+- 診断と実行時の検査の経路のテストを足した (6e39c8a): 値の型の仮引数の型の中の洗練 (`nested = app0`)・変数の関数の値
+  (`useF f xs = map f xs`) の E0501、結果とラムダの強制子の実行時の検査 (`contracts/refined_values_check_results.cirka`)、
+  消去される変数を使う強制子の E0501 (`contracts/refine_erased.cirka`)。
+
 ## メモ
 
 - FEAT-0305 の調査で、v2 の `requires` を最後の仮引数の洗練から関数全体の事前条件に変えた理由の一つ (ADR-156)。v2 の
@@ -142,4 +167,5 @@ fn main() -> IO () { do { printInt (sum (divAll [1, 0])); printInt (divOne 0) } 
   して渡せる。BUG-0080)。トレイトで多相な関数の洗練型での具体化 (`sum ys` の結果が洗練されたものとして扱われる。BUG-0081)。
   関数の型の仮引数の結果の洗練 (`g : Int -> {r : Int | r > 0}`) は、その適用 `g x` の結果について仮定しない (保守的な E0501。
   12-cirkalang.md §9.1 の未決事項 29。チケットにはしない)。v2 の `requires` (事前条件) は強制子の対象外で、事前条件の違う関数は
-  別の型のまま。
+  別の型のまま。型の別名で書いた洗練型が見えないこと (BUG-0082、未決事項 31)。関数の値の洗練だけが解く型の変数にトレイトの
+  制約がかかると基の型を既定にするので、`both (divNZ 10) (\d => d * 2) 5` は E0501 になる (未決事項 30)。

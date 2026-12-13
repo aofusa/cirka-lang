@@ -78,6 +78,14 @@ is the type `Int`; types do not exist at runtime」、案内は構文によら�
   `tests/cirkalang/run/v010/types_at_compile_time.cirka` (`h Int 3` と、型を値に持つ定義の本体の `konst Type Int`)、推敲器の
   単体テスト `types_passed_at_runtime_are_reported`。
 
+レビュー (FEAT-0306 の項目 1) で、実行時の `let` に型を束縛する所 (`let t = Int in 1`・`do` の `let`・型を返す関数の束縛) と
+`case` で型を照合する所 (`case Int of _ => 1`) が、同じ内部エラー (「Core Lint after lowering: unknown global `Prelude.Int`」。
+項目 1 の前から) のままだったので、書いた所で E1240 にした (2a603e0): 「a type is bound at runtime to `t`」(注「in code that
+runs, `t` is bound to the type `Int`; types do not exist at runtime」、案内「make the binding of `t` erased (multiplicity 0), or
+use the type only in types」) と「a type is matched at runtime」(案内「a type exists only at compile time: match on a value
+instead」)。多重度 0 の `let`・型・消去される値の中と、型を値に持つ定義の本体は対象外。回帰テストは
+`tests/cirkalang/fail/type/type_bound_at_runtime.cirka`。
+
 案: 適用の推敲 (`infer_app` の明示的な引数の検査の後) で、仮引数の多重度が ω で、実引数の型 (正規化した型) が種 (`Type` など)
 なら E1240 にする。インスタンスの使う所の検査 (`impl_sig` の後の E1240) と文言・案内をそろえる (「仮引数を `erased` にする」)。
 
