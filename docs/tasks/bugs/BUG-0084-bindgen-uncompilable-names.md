@@ -1,6 +1,6 @@
 # BUG-0084: `cirka bindgen` がコンパイルできない CirkaLang を出力する C の名前と型がある
 
-- 状態: todo
+- 状態: done
 - 重大度: minor
 - 発見箇所: FEAT-0306 (項目 4 の設計の調査。予約語の名前を集めたヘッダ `tests/bindgen/gen/keywords.h`)
 - 関連: FEAT-0306, FEAT-0048, FEAT-0250
@@ -65,10 +65,17 @@ cirka check --extern-items=all Main.cirka   # Main は import Bindings だけの
 
 ## 修正
 
-- [ ] 回帰テストを追加 (`tests/bindgen/gen/keywords.h` の生成と `cirka check --extern-items=all`、プリンタの単体テスト)
-- [ ] 修正
+- [x] 回帰テストを追加 (`tests/bindgen/gen/keywords.h` の生成と `cirka check --extern-items=all`、プリンタの単体テスト)
+- [x] 修正
 
 ## メモ
 
 - `vulkan_core.h`・`math.h` と既存の生成の試験 (`features.h`・`extern.h`) はどれにも当たらない。
 - 項目 4 (FEAT-0306) の v2 の出力は同じ仕組みで、v2 だけの予約語も避ける (ADR-160)。
+- 修正: 予約語の表に `deriving`・`decreasing` を加え、字句解析器の `Kw::ALL` (cirkalang-syntax) のすべての予約語を持つことを
+  `tests/bindgen.rs` の `bindgen_reserves_every_keyword` で確かめる。型の中の可変長の関数型は `FunPtr () {- a variadic function
+  type -}` (`dyn_`・`wrap_` は以前から出さない)。フィールドの名前は `field_names` で決める (C の名前をそのまま使えるものが先に
+  名前を取り、名前を変えるものは空いている名前まで `_` を足す: `type__`・`type_`、`x`・`set_x_`。共用体は名前どうしだけ)。
+- 試験: `bindgen_golden` の `keywords.h` (`.cirka`・`.hs`)、cirka-bindgen の単体テスト `field_names_are_unique`・
+  `variadic_function_types_are_code_pointers`・`names_and_types`。`vulkan_core.h` から生成し直した `Vulkan/Sys.cirka` は
+  バイト単位で同じ (ホストの libclang 18 で確かめた)。`features.h`・`extern.h` の生成結果も変わらない。

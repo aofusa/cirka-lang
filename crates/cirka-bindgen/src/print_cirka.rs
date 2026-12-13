@@ -10,7 +10,10 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 /// Reserved words of CirkaLang, the contextual keywords of extern blocks
-/// and the ones planned for later versions.
+/// and the ones planned for later versions. `bindgen_reserves_every_keyword`
+/// (tests/bindgen.rs) checks that it has every keyword of the lexer
+/// (`Kw::ALL` of cirkalang-syntax): `deriving` and `decreasing` were
+/// missing (BUG-0084).
 const KEYWORDS: &[&str] = &[
     "module",
     "import",
@@ -50,6 +53,8 @@ const KEYWORDS: &[&str] = &[
     "ensures",
     "invariant",
     "trusted",
+    "deriving",
+    "decreasing",
 ];
 
 /// Names of the Prelude and `Foreign` in the name space of types and
@@ -68,16 +73,59 @@ fn lower_ident(s: &str) -> bool {
     matches!(c.next(), Some('a'..='z' | '_')) && s != "_"
 }
 
+/// Whether `s` is a reserved word: a field or parameter of that name takes
+/// a `_` after it, and a function of that name is skipped.
+pub fn reserved_word(s: &str) -> bool {
+    KEYWORDS.contains(&s)
+}
+
 /// A field or parameter name: C names that are reserved words get a `_`
 /// after them, names starting with an uppercase letter one before.
 fn field_name(s: &str) -> String {
-    if KEYWORDS.contains(&s) {
+    if reserved_word(s) {
         format!("{s}_")
     } else if lower_ident(s) {
         s.to_string()
     } else {
         format!("_{s}")
     }
+}
+
+/// The names of the fields of a record, in their order: [`field_name`],
+/// with `_`s added where two fields would meet (BUG-0084). The fields of a
+/// struct must also miss the accessors of the others (`S.set_f` and
+/// `S.ptr_f`, besides `S.f`); a union only has `U.m`. A C name that can be
+/// used as it is keeps it unless an earlier field took it, then each
+/// renamed field takes the first free name: `type, type_` are
+/// `type__, type_`, and `x, set_x` are `x, set_x_`.
+fn field_names(fields: &[Field], union: bool) -> Vec<String> {
+    let names = |n: &str| {
+        let mut v = vec![n.to_string()];
+        if !union {
+            v.extend([format!("set_{n}"), format!("ptr_{n}")]);
+        }
+        v
+    };
+    let mut taken: HashSet<String> = HashSet::new();
+    let mut out: Vec<Option<String>> = vec![None; fields.len()];
+    for (f, o) in fields.iter().zip(&mut out) {
+        let n = field_name(&f.name);
+        if n == f.name && names(&n).iter().all(|m| !taken.contains(m)) {
+            taken.extend(names(&n));
+            *o = Some(n);
+        }
+    }
+    for (f, o) in fields.iter().zip(&mut out) {
+        if o.is_none() {
+            let mut n = field_name(&f.name);
+            while names(&n).iter().any(|m| taken.contains(m)) {
+                n.push('_');
+            }
+            taken.extend(names(&n));
+            *o = Some(n);
+        }
+    }
+    out.into_iter().flatten().collect()
 }
 
 fn prim(p: Prim) -> &'static str {
@@ -155,11 +203,20 @@ impl Printer<'_> {
             Ty::Prim(p) => prim(*p).into(),
             Ty::Ptr(t) => paren(atom, format!("Ptr {}", self.ty(t, true))),
             Ty::FunPtr(t) => paren(atom, format!("FunPtr {}", self.ty(t, true))),
+            // CirkaLang writes `...` only in the declaration of a variadic
+            // function: a pointer to one is a code pointer `FunPtr ()`, of
+            // the same ABI (BUG-0084).
+            Ty::Fn(s) if s.variadic => self.unsupported("a variadic function type"),
             Ty::Fn(s) => paren(atom, self.sig(s, &[], false)),
             Ty::Array(e, n) => paren(atom, format!("CArray {n} {}", self.ty(e, true))),
             Ty::Named(k) => self.name(k).to_string(),
-            Ty::Unsupported(s) => format!("() {{- {s} -}}"),
+            Ty::Unsupported(s) => self.unsupported(s),
         }
+    }
+
+    /// `()` for a type that CirkaLang cannot write, with the reason.
+    fn unsupported(&self, why: &str) -> String {
+        format!("() {{- {why} -}}")
     }
 
     /// `(name : A) -> B -> ... -> IO R` (`R` alone when `pure`).
@@ -216,8 +273,8 @@ impl Printer<'_> {
                     writeln!(o, "  -- {}: {n}", it.name).ok();
                 }
                 writeln!(o, "  {packed}{kw} {} where", self.name(&it.key)).ok();
-                for f in &r.fields {
-                    write!(o, "    {} : {}", field_name(&f.name), self.ty(&f.ty, false)).ok();
+                for (f, name) in r.fields.iter().zip(field_names(&r.fields, r.union)) {
+                    write!(o, "    {name} : {}", self.ty(&f.ty, false)).ok();
                     if !f.bits.is_empty() {
                         let bits: Vec<String> = f
                             .bits
@@ -272,7 +329,7 @@ impl Printer<'_> {
             }
             Def::Function(f) => {
                 let s = &f.sig;
-                if !lower_ident(&it.name) || KEYWORDS.contains(&it.name.as_str()) {
+                if !lower_ident(&it.name) || reserved_word(&it.name) {
                     writeln!(o, "  -- skipped {}: not a CirkaLang value name", it.name).ok();
                 } else if s
                     .params
@@ -355,11 +412,111 @@ mod tests {
     #[test]
     fn names_and_types() {
         assert_eq!(field_name("type"), "type_");
+        assert_eq!(field_name("deriving"), "deriving_");
+        assert_eq!(field_name("decreasing"), "decreasing_");
         assert_eq!(field_name("X"), "_X");
         assert_eq!(field_name("sType"), "sType");
         assert_eq!(prim(Prim::U32), "CUInt");
         assert_eq!(prim(Prim::LongLong), "CLong");
         assert_eq!(prim(Prim::I8), "CChar");
         assert_eq!(string("a\u{3042}\n"), "\"a\\u{3042}\\n\"");
+    }
+
+    fn fields(names: &[&str]) -> Vec<Field> {
+        names
+            .iter()
+            .map(|n| Field {
+                name: n.to_string(),
+                ty: Ty::Prim(Prim::Int),
+                offset: 0,
+                bits: Vec::new(),
+            })
+            .collect()
+    }
+
+    fn item(name: &str, def: Def) -> Item {
+        Item {
+            key: name.into(),
+            name: name.into(),
+            file: String::new(),
+            line: 0,
+            def,
+        }
+    }
+
+    fn int() -> Ty {
+        Ty::Prim(Prim::Int)
+    }
+
+    /// `int (*)(int, ...)`.
+    fn variadic_ptr() -> Ty {
+        Ty::FunPtr(Box::new(Ty::Fn(Box::new(Sig {
+            params: vec![int()],
+            ret: int(),
+            variadic: true,
+        }))))
+    }
+
+    /// No two fields of a record meet, nor a field the accessors of
+    /// another (BUG-0084).
+    #[test]
+    fn field_names_are_unique() {
+        let names = |ns: &[&str], union: bool| field_names(&fields(ns), union);
+        assert_eq!(names(&["type", "type_"], false), ["type__", "type_"]);
+        assert_eq!(names(&["x", "set_x"], false), ["x", "set_x_"]);
+        assert_eq!(names(&["set_x", "x"], false), ["set_x", "x_"]);
+        assert_eq!(names(&["ptr_a", "a"], false), ["ptr_a", "a_"]);
+        assert_eq!(
+            names(&["a", "bitfield0", "bitfield0"], false),
+            ["a", "bitfield0", "bitfield0_"]
+        );
+        // A union has no `set_`/`ptr_` accessors.
+        assert_eq!(names(&["x", "set_x"], true), ["x", "set_x"]);
+        assert_eq!(names(&["type", "type_"], true), ["type__", "type_"]);
+        assert_eq!(
+            names(&["sType", "pNext", "Upper", "deriving"], false),
+            ["sType", "pNext", "_Upper", "deriving_"]
+        );
+    }
+
+    /// A variadic function type inside a type is a code pointer `FunPtr ()`
+    /// with a note; a variadic function keeps its `...` (BUG-0084).
+    #[test]
+    fn variadic_function_types_are_code_pointers() {
+        let h = Header::new(vec![
+            item("vfn", Def::Alias(variadic_ptr())),
+            item(
+                "call_raw",
+                Def::Function(Function {
+                    names: vec![Some("f".into()), Some("x".into())],
+                    sig: Sig {
+                        params: vec![variadic_ptr(), int()],
+                        ret: int(),
+                        variadic: false,
+                    },
+                }),
+            ),
+            item(
+                "log_message",
+                Def::Function(Function {
+                    names: vec![Some("format".into())],
+                    sig: Sig {
+                        params: vec![Ty::Ptr(Box::new(Ty::Prim(Prim::Char)))],
+                        ret: int(),
+                        variadic: true,
+                    },
+                }),
+            ),
+        ]);
+        let text = print(&h, &Options::default(), "v.h");
+        for line in [
+            "  type Vfn = FunPtr () {- a variadic function type -}\n\n",
+            "  call_raw : (f : FunPtr () {- a variadic function type -}) -> (x : CInt) -> IO CInt\n",
+            "  log_message : (format : Ptr CChar) -> ... -> IO CInt\n",
+        ] {
+            assert!(text.contains(line), "{line}in\n{text}");
+        }
+        // No `dyn_`/`wrap_` for a variadic function pointer.
+        assert!(!text.contains("dyn_"), "{text}");
     }
 }

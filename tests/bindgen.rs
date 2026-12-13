@@ -109,6 +109,23 @@ fn bindgen_golden() {
     });
 }
 
+/// The CirkaLang printer never writes a keyword of the lexer as a name
+/// (BUG-0084: `deriving` and `decreasing` were missing from its words):
+/// a field or parameter of that name takes a `_`, a function is skipped.
+#[test]
+fn bindgen_reserves_every_keyword() {
+    use cirkalang_syntax::lexer::Kw;
+    for &k in Kw::ALL {
+        let w = k.name();
+        if Kw::from_str_v2(w).is_none() {
+            assert!(
+                cirka_bindgen::print_cirka::reserved_word(w),
+                "`{w}` is a keyword of both syntaxes"
+            );
+        }
+    }
+}
+
 /// The aCHC front end accepts the module `text` (imported by a `Main`).
 fn achc_accepts(c: &Case, module: &str, text: &str) -> Result<(), String> {
     let work = cirka_testkit::work_dir("bindgen-gen", &c.name);

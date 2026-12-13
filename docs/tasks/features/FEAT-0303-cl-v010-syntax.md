@@ -62,3 +62,9 @@ v2 の `requires` を関数全体の事前条件に)。v0.1.0 への版上げ (�
   - 洗練型を診断と `--dump=tt` で `{x : A | p}` と表示する (以前は `subsetOf A (\x => p)`)。
   - 洗練型を持つプログラムの -O0 の MIR・LLVM IR が `Prelude.primRefine` を呼ばない。-O2 はほとんど変わらない (コーパスの
     180 のうち 4 つで最適化の結果が変わった。FEAT-0306 のメモ)。
+- Phase 1-3 の項目 4 (FEAT-0306) で legacy にも及んだ変更 (v0.1.0 の CHANGELOG に載せる):
+  - `cirka bindgen` の legacy の出力 (BUG-0084。以前はコンパイルできないモジュールを出力した): `deriving`・`decreasing` という
+    名前のフィールド・引数は後ろに `_` を付け、その名前の C の関数は飛ばす (注釈)。型の中の可変長の関数型 (可変長の関数への
+    ポインタのフィールド・引数・`typedef`) は `FunPtr () {- a variadic function type -}`。名前を変えたフィールドがほかの
+    フィールドかそのアクセサ (`S.set_f`・`S.ptr_f`) と重なる構造体は、`_` を足して重ならない名前にする (`type`・`type_` は
+    `type__`・`type_`、`x`・`set_x` は `x`・`set_x_`)。`vulkan_core.h`・`math.h` の出力は変わらない。
