@@ -1,9 +1,9 @@
 # BUG-0074: 洗練された仮引数を持つ関数を洗練のない関数の値として使うと、証明義務が生まれない
 
-- 状態: todo
+- 状態: done
 - 重大度: critical
 - 発見箇所: FEAT-0305 (v2 の `requires` を関数全体の事前条件にする調査)
-- 関連: FEAT-0305, FEAT-0232, FEAT-0233, FEAT-0234
+- 関連: FEAT-0305, FEAT-0306, FEAT-0232, FEAT-0233, FEAT-0234, BUG-0080, BUG-0081
 
 ## 現象
 
@@ -112,15 +112,34 @@ fn main() -> IO () { do { printInt (sum (divAll [1, 0])); printInt (divOne 0) } 
 
 ## 修正
 
-- [ ] 回帰テストを追加 (上の 3 つと v2。`verify` と `check`)
-- [ ] 修正
+- [x] 回帰テストを追加 (上の 3 つと v2。`verify` と `check`)
+- [x] 修正 (FEAT-0306 の項目 1、ADR-157・158、12-cirkalang.md §9.1 の設計判断 27)
 
-案: 単一化で部分集合型を展開せず (同じ述語の部分集合型どうしだけ等しい)、関数の型の仮引数の位置で洗練が落ちるときは、
-推敲器が関数の値を η 展開した `\x => f (primRefine p site x)` に置き換えて義務を作る (変換の印。結果の位置で洗練が加わる
-ときも同じ)。展開は推論の途中の型 (メタ変数) では決まらないので、どこで行うかは設計が要る。
+推敲器 (`cirkalang-elab` の `elab/coerce.rs`) は、関数の値を仮引数・結果の洗練の違う関数の型の所 (引数・定義の本体・注釈・
+`let` の型と、束縛子に洗練を書いたラムダ) で使うと、強制子 `primCoerce {A} {B} w f` (Prelude の非公開の prim。実行時は `f`)
+を置く。消去される `w` は `f` を η 展開したラッパーで、値の仮引数が求める洗練と、期待する型が結果に求める洗練の印
+`primRefine` を持つ。洗練の一致は定義の終わりに決め、一致すれば何も置かない (関数の型の仮引数の位置で洗練だけが解く
+メタ変数は、ほかの制約を待って、残れば洗練された型を既定にする)。推敲器の単一化は関数の型の仮引数・結果の洗練を厳密に
+比べる (`Ev::strict_refinements`)。`cirkalang-check` はラッパーの印を値の使用の義務にし、`check` は示せなかった強制子を
+`let coerced$ = f in …` にして実行時に検査する。lowering は強制子と印を呼び出しなしに値にする (-O0 でも)。型が後で洗練型と
+分かるリテラル (`g (id [0])`) も印を持つようにした。
+
+- 回帰テスト: `tests/cirkalang/verify/fail/refined_values.cirka` (上の legacy の 3 つと、`pick (divNZ 10) xs`・洗練を書いた
+  ラムダ・`let k : Int -> Int = divNZ 10`・結果を洗練した `pos = neg`。それぞれ E0501)・`refined_values_v2.cirka` (v2 の
+  `refined(…)` の `map (safeDiv 10) ds`・ラムダ・`let`)、`check` の `cirkalang_refined_values_checked_at_run_time`
+  (`contracts/refined_values_check{,_v2}.cirka`。インタプリタとネイティブで、違反は終了コード 1 と「contract violated in
+  `Main.divAll`: parameter `d` of `Prelude.divNZ`: d /= 0」など)、一致・示せる使用の `verify/pass/refined_values.cirka`・
+  `run/v010/refined_function_values.cirka`、リストの中の関数の E1200 の `fail/refine/refined_function_in_data.cirka`、
+  リテラルの `fail/refine/literal_later_refined.cirka`、費用 0 の `cirkalang_refined_values_cost_nothing` (`off`・`verify`・
+  `check` で洗練のない同じプログラムと -O0・-O2 の MIR・LLVM IR が同一)、推敲器と検査器の単体テスト。
 
 ## メモ
 
 - FEAT-0305 の調査で、v2 の `requires` を最後の仮引数の洗練から関数全体の事前条件に変えた理由の一つ (ADR-156)。v2 の
   `requires` の関数を名を挙げる仮引数なしに関数の値にすると E1200 で、ラムダに書くよう案内する
   (`fail/refine/precondition_partial_v2.cirka`)。
+- 直さなかったもの (FEAT-0306): データ型と `IO` の引数の中の洗練は緩く比べたまま (`List Int` を `List {d : Int | d /= 0}` と
+  して渡せる。BUG-0080)。トレイトで多相な関数の洗練型での具体化 (`sum ys` の結果が洗練されたものとして扱われる。BUG-0081)。
+  関数の型の仮引数の結果の洗練 (`g : Int -> {r : Int | r > 0}`) は、その適用 `g x` の結果について仮定しない (保守的な E0501。
+  12-cirkalang.md §9.1 の未決事項 29。チケットにはしない)。v2 の `requires` (事前条件) は強制子の対象外で、事前条件の違う関数は
+  別の型のまま。

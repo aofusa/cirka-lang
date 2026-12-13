@@ -67,3 +67,38 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
 - Docker の確認は、切り離して走らせたスクリプトが書く終了の印のファイルを待つ形にした (Phase 1-2 で確認役が途中で戻り、ログを
   失ったため)。
 - 番号: この段とこの後の Phase 1-4 は ADR-157〜、BUG-0080〜 を使う (`main` の作業と重ならないように分けた)。
+- 項目 1 (BUG-0074・BUG-0076) の実装 (12-cirkalang.md §9.1 の設計判断 27・28、ADR-157〜159):
+  - 関数の値の強制子 `primCoerce` (`cirkalang-elab` の `elab/coerce.rs`)。推敲器の単一化は関数の型の仮引数・結果の洗練を
+    厳密に比べる (`Ev::strict_refinements`)。`cirkalang-check` は強制子のラッパーの印を義務にし、`check` は示せなかった強制子を
+    実体化して実行時に検査する。lowering は印と強制子を呼び出しなしに値にする (-O0 でも)。洗練型の表示を `{x : A | p}` に
+    した。型が後で洗練型と分かるリテラルにも印を付ける。型を実行時に渡す適用は E1240 (`elab/runtime_types.rs`)。
+  - テスト: `tests/cirkalang/verify/fail/refined_values.cirka` (BUG-0074 の legacy の 3 つの再現と、ラムダ・`let`・結果の
+    洗練)・`refined_values_v2.cirka` (v2 の再現)、`verify/pass/refined_values.cirka`、`run/v010/refined_function_values.cirka`、
+    `fail/refine/refined_function_in_data.cirka`・`literal_later_refined.cirka`、`fail/type/type_at_runtime.cirka`・
+    `type_at_runtime_v2.cirka`、`run/v010/types_at_compile_time.cirka`。結合テストの
+    `cirkalang_refined_values_checked_at_run_time` (`check`。4 つの再現をインタプリタとネイティブで実行し、違反で終了コード 1)
+    と `cirkalang_refined_values_cost_nothing` (`off`・すべて示せた `verify`・一致する洗練で、洗練のない同じプログラムと
+    -O0・-O2 の MIR・LLVM IR が同一。D12 を外すと -O0 で落ちることを確かめた)。推敲器の単体テストの
+    `refinement_types_print_as_written`・`literals_get_refinements_decided_later`・`function_types_compare_refinements_exactly`・
+    `agreeing_coercions_leave_nothing`・`refined_function_values_are_coerced`・`types_passed_at_runtime_are_reported` と、
+    検査器の `coerced_refinements_are_obligations`。
+  - Z3 に依存する期待出力 (`verify/fail/refined_values{,_v2}.stderr` の反例) はホストで記録し、Docker 内の Z3 (4.8.12) で
+    bless しても差分がないこと (`cirkalang_verify` は 0 件のスキップ) を確かめた。
+  - コーパスの確認: c0e4928 (項目 1 の前) と a3face5 (後) の `cirka` (dev ビルド) で、`tests/cirkalang/run/**`・`verify/pass/*`・
+    `bench/**`・全ライブラリを import するプログラム (27 モジュール) を -O0・-O2 で、`contracts/*` を既定・`check`・`off` の
+    それぞれで -O0・-O2 でビルドし (`--emit=llvm --dump=core,core-opt,mir,mir-opt`)、診断・終了コード・Core・MIR・LLVM IR を
+    比べた。`fail/**`・`verify/fail/**` は `cirka check` の診断と終了コードを比べた (Z3 はホストの 4.8.12)。比べる前に、
+    リポジトリのパス・Core の使われない `Prelude.primCoerce` の定義・Core の局所名の番号 (定義ごとに出現順に振り直す) を
+    正規化し、TT のダンプ (洗練型の表示が変わった) は比べない。結果: 検査 142 件はすべて同じ。ビルド 360 件のうち 186 件は同一、
+    108 件は Core のダンプだけが `primRefine` の呼び出しの分だけ違い (MIR・LLVM IR は同一)、54 件は -O0 で MIR・LLVM IR から
+    `primRefine` の呼び出しがなくなった (意図した変更)。残る 12 件はどれも -O2 で、8 件は最適化後の Core に恒等関数を展開した
+    跡 (自明な `let`・束縛名) が残らなくなっただけ (MIR・LLVM IR は同一)。4 件 (`run/v006/string_views`・`run/v007/string_bytes`・
+    `run/v007/string_search_paths`・`run/v010/forward_refs` (v2)) は MIR・LLVM IR が変わった。簡約器が恒等関数の呼び出しを
+    展開する前の形で判断しなくなったため: `forward_refs` は事後条件を持つ定数 `seven` を CAF を経ずに `7` として出力し、
+    `string_views`・`string_search_paths` は箱にした定数の CAF が減る (確保 45→40・71→68) 一方で `Data.String.slice` などの
+    インライン展開が変わり、`dup` が増えた (9→15・9→19)。`string_bytes` は分岐の形だけ。`bench/` の -O2 の MIR・LLVM IR は
+    すべて同一。追加したテスト (ビルド 30 件・検査 6 件) は比べる相手がない。
+  - コンパイル時間: 全ライブラリを import するプログラムの `cirka check` (dev ビルド、ホスト、前後を交互に 5 回ずつの最小):
+    前 9.88 s、後 9.91 s (+0.3%。中央値は 10.03 s と 10.13 s)。
+  - 直さずに起票したもの: BUG-0080 (データ型と `IO` の引数の中の洗練が比べられない)、BUG-0081 (トレイトで多相な関数を
+    洗練型で具体化すると結果も洗練されたものとして扱われる)。§9.1 の未決事項 27〜29。

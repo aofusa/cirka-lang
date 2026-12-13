@@ -1,9 +1,9 @@
 # BUG-0076: 種が型の変数の仮引数を多重度 ω にして型で使うと、Core Lint の内部エラーになる
 
-- 状態: todo
+- 状態: done
 - 重大度: major
 - 発見箇所: FEAT-0305 (v2 の型変数の宣言のレビュー)
-- 関連: FEAT-0305, BUG-0072
+- 関連: FEAT-0305, FEAT-0306, BUG-0072
 
 ## 現象
 
@@ -63,8 +63,20 @@ cirka build --syntax=v2 Main.cirka
 
 ## 修正
 
-- [ ] 回帰テストを追加 (legacy と v2 の両方。`tests/cirkalang/fail/` に置き、E1240 を期待する)
-- [ ] 修正
+- [x] 回帰テストを追加 (legacy と v2 の両方。`tests/cirkalang/fail/` に置き、E1240 を期待する)
+- [x] 修正 (FEAT-0306 の項目 1、ADR-159、12-cirkalang.md §9.1 の設計判断 28)
+
+推敲器 (`cirkalang-elab` の `elab/runtime_types.rs`) は、多重度 0 でない仮引数に型を渡す適用を、適用の所で E1240「a type is
+passed at runtime to `Main.h`」にする。明示的な引数は検査した後に、仮引数の型 (whnf) が種なら報告し、メタ変数なら定義の終わりに
+もう一度見る。多重度 ω と宣言した暗黙の引数は、メタ変数が解けた定義の終わりに見る。引数の検査で誤りを報告したとき、型・消去
+される値の中、型を値に持つ定義 (lowering が残さない) の本体では検査しない。注は「`Main.h` takes `a` at run time, and here `a`
+is the type `Int`; types do not exist at runtime」、案内は構文によらない「make the parameter `a` of `Main.h` erased
+(multiplicity 0), or do not pass a type here」(関数か仮引数の名が分からなければ一般的な案内)。
+
+- 回帰テスト: `tests/cirkalang/fail/type/type_at_runtime.cirka` (legacy。`h Type Int`・`const 1 Int`・`[ty True]`・
+  `xs : List Type` の `[Int]`)・`type_at_runtime_v2.cirka` (v2 の `[many a : k]`)、通るものの
+  `tests/cirkalang/run/v010/types_at_compile_time.cirka` (`h Int 3` と、型を値に持つ定義の本体の `konst Type Int`)、推敲器の
+  単体テスト `types_passed_at_runtime_are_reported`。
 
 案: 適用の推敲 (`infer_app` の明示的な引数の検査の後) で、仮引数の多重度が ω で、実引数の型 (正規化した型) が種 (`Type` など)
 なら E1240 にする。インスタンスの使う所の検査 (`impl_sig` の後の E1240) と文言・案内をそろえる (「仮引数を `erased` にする」)。
