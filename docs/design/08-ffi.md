@@ -177,8 +177,8 @@ Haskell の変数名にならない名前 (大文字で始まる・予約語) �
   `fn wrap_T(A -> IO R) -> IO T = "wrapper";`。項目の後には最後のものにも `;` を書き (`}` で終わる宣言を除く)、字下げは 2 文字で、
   行を折り返さない (§9.1 の未決事項 32)。ビットフィールドの注釈はフィールドの行末の `-- …`。既定の構文はコンパイラの既定
   (`cirkalang_syntax::Syntax::DEFAULT`) に従い、`cirka` が渡す (`cirka::bindgen_syntax`)。共通の `cirka-bindgen` は自前の
-  `Syntax` を持ち、CirkaLang のクレートに依存しない。v2 の出力は legacy の出力と同じ AST になる (`bindgen_golden`・
-  `bindgen_system_headers` で確かめる)。
+  `Syntax` を持ち、CirkaLang のクレートに依存しない。v2 の出力は legacy の出力と同じ宣言になる (`bindgen_golden` は
+  AST 全体を、`bindgen_system_headers` は宣言の表示 `print::print_module` を比べる)。
 - **予約語**: 両構文の予約語、extern のブロックの文脈の予約語 (`type`・`const`・`link`・`packed` など) と将来のもの (`forall`・
   `rewrite` など) を避ける。v2 の出力はさらに v2 だけの予約語 (`fn`・`match`・`erased`・`lin`・`many`・`implicit`・`refined`・
   `effect`・`borrow`・`borrowIO`) と、`test`・`tests` (v2 の文脈の予約語) と `property` (性質のテストのために取っておく) を避ける。

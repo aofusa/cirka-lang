@@ -634,7 +634,8 @@ fn bindgen_run() {
 
 /// Whole system headers: every declaration is read (no layout falls back
 /// to an opaque type) and printed in both languages, CirkaLang in both
-/// syntaxes, which parse to the same AST (FEAT-0306).
+/// syntaxes, which print the same declarations (`print::print_module`,
+/// FEAT-0306).
 #[test]
 fn bindgen_system_headers() {
     cirka_testkit::init();
@@ -720,8 +721,8 @@ fn bindgen_system_headers() {
         // thread, where the compiler runs: the wall-clock time of the same
         // work passed 30 s when the other tests loaded the machine
         // (BUG-0064). The LLVM tools of `-O2` run in child processes.
-        // The v2 output is checked too (FEAT-0306): it parses to the same
-        // AST, so -O2 adds nothing.
+        // The v2 output is checked too (FEAT-0306): it declares what the
+        // legacy one declares (compared above), so -O2 adds nothing.
         if header == "vulkan/vulkan_core.h" {
             for (what, name, text, main, flags, opt_level) in [
                 ("checked", "vulkan", &cirka, VULKAN_MAIN, &[][..], 0),
