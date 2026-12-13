@@ -1,0 +1,30 @@
+module Main
+
+-- Coerced function values that evaluation copies into the solution of a
+-- meta (the `g` of `runAt`), at another level (review of FEAT-0306): the
+-- copy gets the wrapper of its own types. The refinements hold for every
+-- `Int`, so nothing needs Z3.
+
+data At : (0 f : Int -> Int) -> Type where
+  MkAt : (f : Int -> Int) -> Int -> At f
+
+runAt : {0 g : Int -> Int} -> At g -> Int
+runAt (MkAt f y) = f y
+
+inc : {d : Int | True} -> Int
+inc d = d + 1
+
+mk : Int -> Int
+mk n = runAt ((\x => MkAt inc x) n)
+
+-- The value mentions the variable that the copy substitutes.
+below : (n : Int) -> {i : Int | True || i < n} -> Int
+below n i = i + n
+
+mk2 : Int -> Int
+mk2 n = runAt ((\m => MkAt (below m) 1) n)
+
+main : IO ()
+main = do
+  printInt (mk 5)
+  printInt (mk2 5)

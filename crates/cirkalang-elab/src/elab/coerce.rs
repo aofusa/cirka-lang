@@ -33,15 +33,29 @@ pub(super) struct Coercion {
     state: State,
 }
 
+#[derive(Clone)]
 enum State {
     /// Not decided yet: the definition is being elaborated.
     Undecided,
     /// The refinements agree: the value as it is.
     Same,
-    /// The value through the wrapper `w` (at the level of `cx`).
-    Wrap(Term),
+    /// The value through a wrapper whose marks are at these refinement
+    /// sites, in the order in which [`Elab::plan`] makes them. The wrapper
+    /// is built where the placeholder is ([`Elab::zonk_coercion`]), from
+    /// the types there: evaluation may have copied the placeholder into
+    /// another context (a meta solved from the type of a value that holds
+    /// it), with its variables substituted.
+    Wrap(Vec<usize>),
     /// The types do not agree (reported).
     Failed,
+}
+
+/// Where the marks of a plan get their refinement sites: new ones when the
+/// coercion is decided, then the same ones, in the same order, each time
+/// its wrapper is built.
+enum Sites {
+    New(Vec<usize>),
+    Reuse(std::vec::IntoIter<usize>),
 }
 
 /// How a value is converted to another type.
@@ -358,21 +372,25 @@ impl<'r> Elab<'r> {
                 )
             };
             any = true;
-            let lvl = cx.lvl();
-            let used_as = self.show(&cx, &expected);
             // The plan is made at the levels of the wrapper's binders: the
-            // wrapper's own parameter `coerced$` is at `lvl`.
-            let state = match self.plan(
+            // wrapper's own parameter `coerced$` is at `cx.lvl()`.
+            let mut sites = Sites::New(Vec::new());
+            let plan = self.plan(
                 id,
-                &used_as,
-                lvl + 1,
+                cx.lvl() + 1,
                 &expected,
                 &actual,
                 &Pos::Result,
                 erased,
-            ) {
+                &mut sites,
+            );
+            let made = match sites {
+                Sites::New(made) => made,
+                Sites::Reuse(_) => Vec::new(),
+            };
+            let state = match plan {
                 Ok(Plan::Same) => State::Same,
-                Ok(plan) => State::Wrap(self.wrapper(lvl, &actual, &plan)),
+                Ok(_) => State::Wrap(made),
                 Err(_) => {
                     if self.unify_or_err(&cx, span, &expected, &actual) {
                         State::Same
@@ -410,29 +428,29 @@ impl<'r> Elab<'r> {
     fn plan(
         &self,
         id: usize,
-        used_as: &str,
         lvl: u32,
         e: &Val,
         a: &Val,
         pos: &Pos,
         erased: bool,
+        sites: &mut Sites,
     ) -> Result<Plan, UnifyError> {
         let ev = self.ev();
         let (e, a) = (ev.force(e.clone()), ev.force(a.clone()));
         match (ev.refinement(&e), ev.refinement(&a)) {
             (Some((eb, ep)), Some((ab, ap))) => {
-                let inner = self.plan(id, used_as, lvl, &eb, &ab, pos, erased)?;
+                let inner = self.plan(id, lvl, &eb, &ab, pos, erased, sites)?;
                 if matches!(inner, Plan::Same) && ev.unify(lvl, &ep, &ap).is_ok() {
                     return Ok(Plan::Same);
                 }
-                Ok(self.refine_plan(id, used_as, eb, ep, inner, pos, erased))
+                Ok(self.refine_plan(id, eb, ep, inner, pos, erased, sites))
             }
             (Some((eb, ep)), None) => {
-                let inner = self.plan(id, used_as, lvl, &eb, &a, pos, erased)?;
-                Ok(self.refine_plan(id, used_as, eb, ep, inner, pos, erased))
+                let inner = self.plan(id, lvl, &eb, &a, pos, erased, sites)?;
+                Ok(self.refine_plan(id, eb, ep, inner, pos, erased, sites))
             }
             // The refinement of the value is forgotten.
-            (None, Some((ab, _))) => self.plan(id, used_as, lvl, &e, &ab, pos, erased),
+            (None, Some((ab, _))) => self.plan(id, lvl, &e, &ab, pos, erased, sites),
             (None, None) => match (self.whnf(&e), self.whnf(&a)) {
                 (Val::Pi(xe, m1, i1, d1, c1), Val::Pi(xa, m2, i2, d2, c2))
                     if m1 == m2
@@ -457,16 +475,16 @@ impl<'r> Elab<'r> {
                     let arg_erased = erased || m1 == Mult::Zero;
                     // The argument is converted under the parameter `x`
                     // (at `lvl`), the result under `x` and `let r`.
-                    let arg = self.plan(id, used_as, lvl + 1, &d2, &d1, &arg_pos, arg_erased)?;
+                    let arg = self.plan(id, lvl + 1, &d2, &d1, &arg_pos, arg_erased, sites)?;
                     let x = Val::var(lvl);
                     let cod = self.plan(
                         id,
-                        used_as,
                         lvl + 2,
                         &ev.inst(&c1, x.clone()),
                         &ev.inst(&c2, x),
                         &cod_pos,
                         erased,
+                        sites,
                     )?;
                     if matches!((&arg, &cod), (Plan::Same, Plan::Same)) {
                         return Ok(Plan::Same);
@@ -489,34 +507,47 @@ impl<'r> Elab<'r> {
         }
     }
 
-    /// A mark of the refinement `pred` of `base` (at a new site) after
-    /// `inner`.
+    /// A mark of the refinement `pred` of `base` after `inner`, at the next
+    /// of `sites` (or at a new site).
     #[allow(clippy::too_many_arguments)]
     fn refine_plan(
         &self,
         id: usize,
-        used_as: &str,
         base: Val,
         pred: Val,
         inner: Plan,
         pos: &Pos,
         erased: bool,
+        sites: &mut Sites,
     ) -> Plan {
-        let (span, function) = {
-            let cs = self.coercions.borrow();
-            (cs[id].span, cs[id].function.clone())
+        let site = match sites {
+            Sites::Reuse(it) => it.next(),
+            Sites::New(_) => None,
         };
-        let coerced = Coerced {
-            param: match pos {
-                Pos::Param(x) => x.clone(),
-                Pos::Result | Pos::Nested => None,
-            },
-            result: matches!(pos, Pos::Result),
-            nested: matches!(pos, Pos::Nested),
-            function,
-            used_as: used_as.to_string(),
-        };
-        let site = self.coerced_site(span, erased, coerced);
+        // A copy of the placeholder whose types have more refinements than
+        // they had where it was decided gets new sites for them.
+        let site = site.unwrap_or_else(|| {
+            let (cx, expected, span, function) = {
+                let cs = self.coercions.borrow();
+                let c = &cs[id];
+                (c.cx.clone(), c.expected.clone(), c.span, c.function.clone())
+            };
+            let coerced = Coerced {
+                param: match pos {
+                    Pos::Param(x) => x.clone(),
+                    Pos::Result | Pos::Nested => None,
+                },
+                result: matches!(pos, Pos::Result),
+                nested: matches!(pos, Pos::Nested),
+                function,
+                used_as: self.show(&cx, &expected),
+            };
+            let site = self.coerced_site(span, erased, coerced);
+            if let Sites::New(made) = sites {
+                made.push(site);
+            }
+            site
+        });
         Plan::Refine {
             base,
             pred,
@@ -600,6 +631,12 @@ impl<'r> Elab<'r> {
     /// as decided: `v extra…` when the types agree, `primCoerce {A} {E} w
     /// v extra…` with its wrapper otherwise. `None` when `t` is not a
     /// placeholder, or one not decided yet.
+    ///
+    /// The wrapper is made here from `A` and `E` as they are in this
+    /// placeholder, not where the coercion was decided: a copy of the
+    /// placeholder that evaluation made (in the solution of a meta, at
+    /// another level, with variables substituted) gets the wrapper of its
+    /// own types, with the same refinement sites.
     pub(super) fn zonk_coercion(&self, lvl: u32, t: &Term) -> Option<Term> {
         let coerce = self.prog.builtins.coerce?;
         let mut args = Vec::new();
@@ -615,41 +652,47 @@ impl<'r> Elab<'r> {
         let Term::Lit(Lit::Int(id)) = args[2].0 else {
             return None;
         };
-        enum Decided {
-            Same,
-            Wrap(Term),
-            Failed,
-            Unknown,
-        }
-        let decided = match self.coercions.borrow().get(*id as usize) {
-            None => Decided::Unknown,
+        let id = *id as usize;
+        let decided = match self.coercions.borrow().get(id) {
+            None => None,
             Some(c) => match &c.state {
                 State::Undecided => return None,
-                State::Same => Decided::Same,
-                State::Failed => Decided::Failed,
-                // The placeholder may have moved under more binders (a term
-                // evaluated and read back deeper).
-                State::Wrap(w) => match lvl.checked_sub(c.cx.lvl()) {
-                    Some(by) => Decided::Wrap(shift(w, 0, by)),
-                    None => Decided::Unknown,
-                },
+                state => Some((state.clone(), c.erased)),
             },
         };
         let z = |t: &Term| self.zonk(lvl, t);
         let mut out = match decided {
-            Decided::Same => z(args[3].0),
-            Decided::Wrap(w) => {
-                let app = |f: Term, x: Term, i: Icit| Term::App(Rc::new(f), Rc::new(x), i);
-                let t = app(Term::Global(coerce), z(args[0].0), args[0].1);
-                let t = app(t, z(args[1].0), args[1].1);
-                let t = app(t, w, args[2].1);
-                app(t, z(args[3].0), args[3].1)
+            Some((State::Same, _)) => z(args[3].0),
+            Some((State::Wrap(sites), erased)) => {
+                // The wrapper of the value from the types of this
+                // placeholder, where it is (at `lvl`), with the decided
+                // sites.
+                let env: Env = (0..lvl).map(Val::var).collect();
+                let ev = self.ev();
+                let (a, e) = (ev.eval(&env, args[0].0), ev.eval(&env, args[1].0));
+                let mut sites = Sites::Reuse(sites.into_iter());
+                match self.plan(id, lvl + 1, &e, &a, &Pos::Result, erased, &mut sites) {
+                    Ok(plan @ (Plan::Refine { .. } | Plan::Pi { .. })) => {
+                        let w = self.wrapper(lvl, &a, &plan);
+                        let app = |f: Term, x: Term, i: Icit| Term::App(Rc::new(f), Rc::new(x), i);
+                        let t = app(Term::Global(coerce), z(args[0].0), args[0].1);
+                        let t = app(t, z(args[1].0), args[1].1);
+                        let t = app(t, w, args[2].1);
+                        app(t, z(args[3].0), args[3].1)
+                    }
+                    // A copy whose types agree.
+                    Ok(Plan::Same) => z(args[3].0),
+                    Err(_) => {
+                        self.report(Diagnostic::ice(format!(
+                            "coercion {id}: its types no longer agree here"
+                        )));
+                        Term::Error
+                    }
+                }
             }
-            Decided::Failed => Term::Error,
-            Decided::Unknown => {
-                self.report(Diagnostic::ice(format!(
-                    "coercion {id} unknown here, or out of its context"
-                )));
+            Some((State::Failed | State::Undecided, _)) => Term::Error,
+            None => {
+                self.report(Diagnostic::ice(format!("coercion {id} unknown")));
                 Term::Error
             }
         };

@@ -1966,6 +1966,45 @@ fn coercion_wrappers_refer_to_their_own_binders() {
     );
 }
 
+/// A coercion that evaluation copies elsewhere (here into the solution of
+/// the meta `g` of `runAt`, outside the lambda that binds `m`, with `m`
+/// replaced by `n`) gets the wrapper of the copy's own types (review of
+/// FEAT-0306): before, the wrapper made where the coercion was decided
+/// was moved there, which was an internal error (and would refer to `m`).
+/// The tests run TT Lint.
+#[test]
+fn copied_coercions_get_their_own_wrappers() {
+    let p = ok_with(
+        &coerce_prelude(),
+        "module Main\n\
+         data At : (0 f : Int -> Int) -> Type where\n\
+         \x20 MkAt : (f : Int -> Int) -> Int -> At f\n\
+         runAt : {0 g : Int -> Int} -> At g -> Int\n\
+         runAt (MkAt f y) = f y\n\
+         below : (n : Int) -> {i : Int | primLeInt i n} -> Int\n\
+         below n i = i\n\
+         mk : Int -> Int\n\
+         mk n = runAt ((\\m => MkAt (below m) 1) n)\n",
+    );
+    let out = tt::print_program(&p);
+    assert!(
+        body_of(&out, "mk").contains(
+            "MkAt (primCoerce (\\coerced$ => \\i => coerced$ (primRefine (\\i1 => primLeInt i1 m)"
+        ),
+        "{out}"
+    );
+    // The original and the copy share the site.
+    assert_eq!(
+        coerced_sites(&p),
+        [(
+            "Main.mk".into(),
+            Some("i".into()),
+            false,
+            "Main.below".into()
+        )]
+    );
+}
+
 /// A type given at run time is E1240 where it is given, not a Core Lint
 /// ICE (BUG-0076): to a parameter of multiplicity other than 0 whose type
 /// is a variable that the application gives a sort (`h Type Int`), to a
