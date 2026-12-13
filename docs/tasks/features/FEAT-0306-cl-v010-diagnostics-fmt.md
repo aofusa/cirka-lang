@@ -125,7 +125,8 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
     `late_values`) は Docker の Z3 で bless しても差分がなかった。
   - 392994a のコミットメッセージの「-O2 code is unchanged」は誤り (コーパスの 4 件で -O2 の MIR・LLVM IR が変わった。上の
     コーパスの確認)。履歴は書き換えない。
-  - 起票: BUG-0082 (型の別名で書いた洗練型は照合も仮定もされない。major)、BUG-0083 (`(\x => 1) 5` が「expected `Int`, found
+  - 起票: BUG-0082 (型の別名で書いた洗練型は照合も仮定もされない。critical: `xs : List nz; xs = [0]` を
+    `List {d : Int | d /= 0}` として渡すと `check` でも 0 で割る。項目 1 の前から)、BUG-0083 (`(\x => 1) 5` が「expected `Int`, found
     `Int`」の E1200。minor、項目 1 の前から)。§9.1 の未決事項 30 (トレイトの制約のある型の変数の既定)・31 (型の別名)。
   - テスト: `verify/fail/refined_values_dependent`・`late_values`、`fail/refine/late_values{,_v2}`・`refined_function_alias`、
     `fail/type/type_bound_at_runtime`、`run/v010/coercion_copies`・`lambda_param_refinements`・`refined_default_pattern`、
