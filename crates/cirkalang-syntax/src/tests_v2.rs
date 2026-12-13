@@ -380,6 +380,70 @@ fn space_separated_params_recover() {
     assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
 }
 
+/// The rewrites of several names in one binder keep the multiplicity of
+/// each name: written as shown, the parameters stay erased or linear.
+#[test]
+fn multi_names_keep_their_multiplicity() {
+    let (m, errs) = parse_v2(FileId(0), "fn f(erased a b : Type, x : a) -> a { x }");
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(
+        errs[0].help,
+        ["give each its type: `(erased a : Type, erased b : Type)`"]
+    );
+    assert_eq!(
+        print::print_module(&m),
+        v2("fn f(erased a : Type, erased b : Type, x : a) -> a { x }")
+    );
+    let errs = v2_errors("fn g(lin x y : Int) -> Int { x + y }");
+    assert_eq!(
+        errs[0].help,
+        ["give each its type: `(lin x : Int, lin y : Int)`"]
+    );
+    // A type too long to quote: the template keeps the word too.
+    let long = format!("fn h(lin x y : {}Int) -> Int {{ 1 }}", "Int -> ".repeat(10));
+    assert_eq!(
+        v2_errors(&long)[0].help,
+        ["give each its type: `(lin x : A, lin y : A)`"]
+    );
+    // A function type with commas: each binder keeps its own multiplicity,
+    // as the parameters of a `fn` do.
+    let (m, errs) = parse_v2(
+        FileId(0),
+        "fn k(f : (lin x : Int, y : Int) -> Int) -> Int { 1 }",
+    );
+    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+    assert_eq!(
+        errs[0].help,
+        ["a function type takes one parameter at a time: `(lin x : Int) -> (y : Int) -> Int`"]
+    );
+    assert_eq!(
+        print::print_module(&m),
+        v2("fn k(f : (lin x : Int) -> (y : Int) -> Int) -> Int { 1 }")
+    );
+    let errs = v2_errors("fn k(f : (erased a : Type, x : a, lin y : Int) -> a) -> Int { 1 }");
+    assert_eq!(
+        errs[0].help,
+        [
+            "a function type takes one parameter at a time: `(erased a : Type) -> (x : a) -> (lin y : Int) -> a`"
+        ]
+    );
+    // A type too long to quote is `…`; a rewrite too long, a template.
+    let long = format!(
+        "fn k(f : (lin x : Int, erased y : {}Int) -> Int) -> Int {{ 1 }}",
+        "Int -> ".repeat(10)
+    );
+    assert_eq!(
+        v2_errors(&long)[0].help,
+        ["a function type takes one parameter at a time: `(lin x : Int) -> (erased y : …) -> Int`"]
+    );
+    let many =
+        "fn k(f : (lin a : Int, erased b : Int, c : Int, d : Int, e : Int) -> Int) -> Int { 1 }";
+    assert_eq!(
+        v2_errors(many)[0].help,
+        ["a function type takes one parameter at a time: `(lin x : A) -> (erased y : B) -> C`"]
+    );
+}
+
 #[test]
 fn missing_semi_in_trait_points_after_the_item() {
     let src = "trait Shape(a : Type) {\n  fn area(a) -> Int\n  fn name(a) -> String;\n}";

@@ -307,6 +307,16 @@ fn pi(
 /// `C : f1 -> … -> T p1 … pn …`: the type of a constructor with fields in
 /// the v2 syntax, for a hint. The final `…` stands for the indices, and a
 /// field that cannot be shown is `…` too.
+/// The word of a multiplicity in front of a binder (`lin `), or nothing.
+fn mult_word_of(m: Option<Mult>) -> &'static str {
+    match m {
+        Some(Mult::Zero) => "erased ",
+        Some(Mult::One) => "lin ",
+        Some(Mult::Many) => "many ",
+        None => "",
+    }
+}
+
 fn con_type_hint(con: &str, fields: &[Expr], data: &str, params: &[Param]) -> String {
     let mut s = if con.starts_with(':') {
         format!("({con}) : ")
@@ -2290,15 +2300,17 @@ impl<'s> Parser<'s> {
         let names_span = names[0].1.to(names[names.len() - 1].1);
         self.bump(); // :
         let ty = self.expr()?;
+        // The multiplicity is that of each name.
+        let m = mult_word_of(mult);
         let each = names
             .iter()
-            .map(|(n, _)| format!("{n} : {}", self.quote(ty.span).unwrap_or("A")))
+            .map(|(n, _)| format!("{m}{n} : {}", self.quote(ty.span).unwrap_or("A")))
             .collect::<Vec<_>>()
             .join(", ");
         let help = if each.chars().count() <= QUOTE_MAX {
             format!("give each its type: `({each})`")
         } else {
-            "give each its type: `(x : A, y : A)`".to_string()
+            format!("give each its type: `({m}x : A, {m}y : A)`")
         };
         self.errs.push(
             Diagnostic::error("a parameter names one variable")
@@ -3778,12 +3790,7 @@ impl<'s> Parser<'s> {
         let cod = self.expr()?;
         let label = match (self.quote(dom.span), self.quote(cod.span)) {
             (Some(a), Some(b)) => {
-                let m = match mult {
-                    Some(Mult::Zero) => "erased ",
-                    Some(Mult::One) => "lin ",
-                    Some(Mult::Many) => "many ",
-                    None => "",
-                };
+                let m = mult_word_of(mult);
                 let mut t: String = names
                     .iter()
                     .map(|(n, _)| format!("({m}{n} : {a}) -> "))
@@ -3845,7 +3852,8 @@ impl<'s> Parser<'s> {
 
     /// `(x : A, y : B) -> C` (FEAT-0306), at the first `,`: a function type
     /// takes one parameter at a time. Reported; with `->` read as
-    /// `(x : A) -> (y : B) -> C`.
+    /// `(x : A) -> (y : B) -> C`, each binder with its own multiplicity
+    /// (as the parameters of a `fn`).
     fn binders_with_commas(
         &mut self,
         start: Span,
@@ -3854,12 +3862,13 @@ impl<'s> Parser<'s> {
         dom: Expr,
     ) -> R<Expr> {
         let d = self.expected("`)`");
-        let mut bs = vec![(first, dom)];
+        let mut bs = vec![(mult, first, dom)];
         while self.eat(&Tok::Comma) {
+            let m = self.mult_word();
             let n = self.binder_name()?;
             self.expect(&Tok::Colon, "`:`")?;
             let ty = self.expr()?;
-            bs.push((n, ty));
+            bs.push((m, n, ty));
         }
         self.expect(&Tok::RParen, "`)`")?;
         if !self.eat(&Tok::Arrow) {
@@ -3868,25 +3877,27 @@ impl<'s> Parser<'s> {
         }
         let cod = self.expr()?;
         let mut t = String::new();
-        for ((n, _), ty) in &bs {
+        for (m, (n, _), ty) in &bs {
+            let m = mult_word_of(*m);
             match self.quote(ty.span) {
-                Some(a) => t.push_str(&format!("({n} : {a}) -> ")),
-                None => t.push_str(&format!("({n} : …) -> ")),
+                Some(a) => t.push_str(&format!("({m}{n} : {a}) -> ")),
+                None => t.push_str(&format!("({m}{n} : …) -> ")),
             }
         }
         t.push_str(self.quote(cod.span).unwrap_or("…"));
-        let shown = if t.chars().count() <= QUOTE_MAX && !t.contains('…') {
+        let shown = if t.chars().count() <= QUOTE_MAX {
             t
         } else {
-            "(x : A) -> (y : B) -> C".to_string()
+            let m = |i: usize| mult_word_of(bs[i].0);
+            format!("({}x : A) -> ({}y : B) -> C", m(0), m(1))
         };
         self.errs.push(d.with_help(format!(
             "a function type takes one parameter at a time: `{shown}`"
         )));
         let end = self.prev_end();
-        Ok(bs.into_iter().rev().fold(cod, |cod, (n, ty)| {
+        Ok(bs.into_iter().rev().fold(cod, |cod, (m, n, ty)| {
             let s = start.to(end);
-            pi(mult, false, vec![n], ty, cod, s)
+            pi(m, false, vec![n], ty, cod, s)
         }))
     }
 
