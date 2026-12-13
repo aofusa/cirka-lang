@@ -2863,7 +2863,7 @@ impl<'r> Elab<'r> {
         let mut lin_arg = None;
         // The arguments still to apply: `f(a, b)` puts the components of
         // the tuple in front (FEAT-0306), applied one at a time.
-        let mut to_apply: std::collections::VecDeque<&rast::Expr> = args.into_iter().collect();
+        let mut to_apply = std::collections::VecDeque::from(args);
         // `f(a, b)` while its components are applied: what to report, the
         // types they are checked against, and how many are left.
         let mut spread: Option<(TupleCall, Vec<Val>, usize)> = None;
