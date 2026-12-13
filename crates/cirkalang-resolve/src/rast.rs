@@ -81,6 +81,9 @@ pub struct Module {
     pub name: String,
     pub file: FileId,
     pub items: Vec<Item>,
+    /// The syntax of its file: later stages choose the wording of their
+    /// helps by it, never what they accept (FEAT-0306, ADR-162).
+    pub syntax: cirkalang_syntax::Syntax,
 }
 
 #[derive(Clone, Debug, PartialEq)]

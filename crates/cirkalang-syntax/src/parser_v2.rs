@@ -3213,6 +3213,7 @@ impl<'s> Parser<'s> {
                 pi(None, false, Vec::new(), f.clone(), cod, span)
             });
             c.body = ConBody::Sig(ty);
+            c.from_fields = true;
         }
     }
 
@@ -3244,6 +3245,7 @@ impl<'s> Parser<'s> {
                     span: sp,
                     body: ConBody::Sig(ty.clone()),
                     private,
+                    from_fields: false,
                 })
                 .collect());
         }
@@ -3267,6 +3269,7 @@ impl<'s> Parser<'s> {
             span,
             body: ConBody::Fields(fields),
             private,
+            from_fields: false,
         }])
     }
 

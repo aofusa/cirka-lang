@@ -1,0 +1,18 @@
+error[E1101]: `result` is not defined
+ --> tests/cirkalang/fail/resolve-v2/ensures_result.cirka:4:34
+  |
+4 | fn next(x : Int) -> Int ensures (result > x) { x + 1 }
+  |                                  ^^^^^^ not in scope
+  = help: `ensures` names the result with a binder: `ensures (result => …)`
+error[E1101]: `x` is not defined
+  --> tests/cirkalang/fail/resolve-v2/ensures_result.cirka:10:45
+   |
+10 | fn incAll(xs : List Int) -> List Int { map (x => x + 1) xs }
+   |                                             ^ not in scope
+   = help: a lambda starts with `\`: `\x => …`
+error[E1101]: `a` is not defined
+  --> tests/cirkalang/fail/resolve-v2/ensures_result.cirka:12:53
+   |
+12 | fn addAll(xs : List (Int, Int)) -> List Int { map ((a, b) => a + b) xs }
+   |                                                     ^ not in scope
+   = help: a lambda starts with `\`: `\a, b => …`

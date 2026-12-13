@@ -8,6 +8,7 @@
 //! syntax, a lower-case name that a type uses without declaring it is an
 //! error ([`Syntax::binds_free_names`], FEAT-0305).
 
+mod hints;
 pub mod rast;
 
 use cirka_diagnostics::{Diagnostic, FileId, Label, SourceMap, Span};
@@ -266,6 +267,7 @@ struct Loaded {
     /// Whether the unbound lower-case names of its types are implicit
     /// arguments (legacy) or errors (v2): [`Syntax::binds_free_names`].
     binds_free_names: bool,
+    syntax: Syntax,
     /// Modules whose names are visible unqualified (including the implicit
     /// Prelude).
     imports: Vec<String>,
@@ -460,6 +462,7 @@ impl State {
                 file,
                 ast: m,
                 binds_free_names: syntax.binds_free_names(),
+                syntax,
                 imports: unqualified,
                 aliases,
                 qualified,
@@ -518,6 +521,9 @@ enum Site {
     /// The brackets, the constraints or the head of an `impl`: its
     /// brackets.
     Impl,
+    /// A field of a constructor written as its fields (`MkBox a b;`) in
+    /// the data type `data` with the parameters `params` (FEAT-0306).
+    Field { data: String, params: bool },
 }
 
 impl Site {
@@ -536,6 +542,10 @@ impl Site {
                 format!("declare it in front of the type: `[implicit {x} : Type] -> …`")
             }
             Site::Impl => format!("declare it: `impl[implicit {x} : Type] …`"),
+            Site::Field { data, params } => {
+                let before = if *params { "…, " } else { "" };
+                format!("make it a parameter of the type: `data {data}({before}{x} : Type) …`")
+            }
             Site::Extern => return None,
         };
         Some(format!("if `{x}` is a type variable, {how}"))
@@ -559,6 +569,10 @@ struct Resolver<'s> {
     fresh: u32,
     /// Per trait: its methods (name, selector).
     traits: HashMap<GName, Vec<(String, GName)>>,
+    /// While the predicate of `ensures (p)` that is not a function of the
+    /// result is resolved (`ensures (result > x)`, v2): where `p` starts,
+    /// for the binder to insert (FEAT-0306).
+    ensures_pred: Option<Span>,
 }
 
 impl<'s> Resolver<'s> {
@@ -766,6 +780,7 @@ impl<'s> Resolver<'s> {
             free: None,
             fresh: 0,
             traits: HashMap::new(),
+            ensures_pred: None,
         }
     }
 
@@ -1130,11 +1145,13 @@ impl<'s> Resolver<'s> {
         if self.private_name(q, span) {
             return;
         }
-        self.errs.push(
-            Diagnostic::error(format!("`{q}` is not defined"))
-                .with_code("E1101")
-                .with_label(span, "not in scope"),
-        );
+        let mut d = Diagnostic::error(format!("`{q}` is not defined"))
+            .with_code("E1101")
+            .with_label(span, "not in scope");
+        if q.module.is_empty() {
+            d = with_foreign_hint(d, &q.name, span);
+        }
+        self.errs.push(d);
     }
 
     /// A lower-case name that a type of a v2 module uses without declaring
@@ -1168,15 +1185,36 @@ impl<'s> Resolver<'s> {
         {
             return;
         }
+        // `ensures (result > x)`: the result is named by a binder. Reported
+        // once, and the name read as that binder.
+        if let Some(at) = self.ensures_pred.take() {
+            let n = &q.name;
+            self.errs.push(
+                Diagnostic::error(format!("`{n}` is not defined"))
+                    .with_code("E1101")
+                    .with_label(span, "not in scope")
+                    .with_help(format!(
+                        "`ensures` names the result with a binder: `ensures ({n} => …)`"
+                    ))
+                    .with_suggestion(Span::new(at.file, at.start, at.start), format!("{n} => ")),
+            );
+            self.locals.push(n.clone());
+            return;
+        }
         let site_help = site.help(&q.name);
         let mut d = Diagnostic::error(format!("`{}` is not defined", q.name))
             .with_code("E1101")
             .with_label(span, "not in scope");
-        if let Some(t) = self.similar_type(&q.name) {
-            d = d.with_help(format!("did you mean `{t}`?"));
-        }
-        if let Some(h) = site_help {
-            d = d.with_help(h);
+        if hints::foreign_name(&q.name).is_some() {
+            // `i32`: the type it stands for, not a type variable.
+            d = with_foreign_hint(d, &q.name, span);
+        } else {
+            if let Some(t) = self.similar_type(&q.name) {
+                d = d.with_help(format!("did you mean `{t}`?"));
+            }
+            if let Some(h) = site_help {
+                d = d.with_help(h);
+            }
         }
         let i = self.errs.len();
         self.errs.push(d);
@@ -1253,6 +1291,71 @@ impl<'s> Resolver<'s> {
                 }
                 ExprKind::Wildcard
             }
+        }
+    }
+
+    /// `xs => body` (an expression at `span`): the lambda `\\xs => body`,
+    /// reported once (E1101 for the first name).
+    fn lambda_without_backslash(
+        &mut self,
+        xs: Vec<(String, Span)>,
+        body: &ast::Expr,
+        span: Span,
+    ) -> Expr {
+        let shown = xs
+            .iter()
+            .map(|(x, _)| x.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (first, at) = (&xs[0].0, xs[0].1);
+        let mut d = Diagnostic::error(format!("`{first}` is not defined"))
+            .with_code("E1101")
+            .with_label(at, "not in scope")
+            .with_help(format!("a lambda starts with `\\`: `\\{shown} => …`"));
+        // `x => e`: the `\\` goes before `x`. (`(x, y) => e` also drops
+        // its parentheses, whose end is not known here.)
+        if xs.len() == 1 && (at.end - at.start) as usize == first.len() {
+            d = d.with_suggestion(Span::new(at.file, at.start, at.start), "\\");
+        }
+        self.errs.push(d);
+        let base = self.locals.len();
+        self.locals.extend(xs.iter().map(|(x, _)| x.clone()));
+        let body = self.expr(body);
+        self.locals.truncate(base);
+        let bs = xs
+            .into_iter()
+            .map(|(x, sp)| LamBinder {
+                name: Some(x),
+                span: sp,
+                mult: None,
+                ty: None,
+            })
+            .collect();
+        Expr {
+            kind: ExprKind::Lam(bs, Box::new(body)),
+            span,
+        }
+    }
+
+    /// `x` or `(x, y)`, bare lower-case names that are all undefined: the
+    /// binders of a lambda written without `\\`.
+    fn lambda_names(&mut self, e: &ast::Expr) -> Option<Vec<(String, Span)>> {
+        let one = |r: &mut Self, e: &ast::Expr| match &e.kind {
+            ast::ExprKind::Var(q)
+                if q.module.is_empty()
+                    && q.name.starts_with(|c: char| c.is_lowercase() || c == '_')
+                    && !r.locals.contains(&q.name) =>
+            {
+                let before = r.errs.len();
+                let g = r.lookup_global(q, e.span);
+                r.errs.truncate(before);
+                g.is_none().then(|| (q.name.clone(), e.span))
+            }
+            _ => None,
+        };
+        match &e.kind {
+            ast::ExprKind::Tuple(es) => es.iter().map(|x| one(self, x)).collect(),
+            _ => one(self, e).map(|x| vec![x]),
         }
     }
 
@@ -1416,6 +1519,7 @@ impl<'s> Resolver<'s> {
             name: name.to_string(),
             file: loaded.file,
             items,
+            syntax: loaded.syntax,
         }
     }
 
@@ -1468,11 +1572,25 @@ impl<'s> Resolver<'s> {
             }
         }
         let sig = dd.sig.as_ref().map(|t| self.signature(t, Site::Type));
+        let field = Site::Field {
+            data: dd.name.clone(),
+            params: !dd.params.is_empty(),
+        };
         let mut cons = Vec::new();
         for c in &dd.cons {
             let g = self.tables[&self.cur].own[&c.name];
             let body = match &c.body {
+                // The type that the v2 parser makes of `C a b;` (FEAT-0306).
+                ast::ConBody::Sig(t) if c.from_fields => {
+                    ConBody::Sig(self.signature(t, field.clone()))
+                }
                 ast::ConBody::Sig(t) => ConBody::Sig(self.signature(t, Site::Type)),
+                ast::ConBody::Fields(fs) if !self.binds_free => {
+                    let saved = self.free.replace(Free::Report(field.clone(), Vec::new()));
+                    let fs = fs.iter().map(|f| self.expr(f)).collect();
+                    self.free = saved;
+                    ConBody::Fields(fs)
+                }
                 ast::ConBody::Fields(fs) => {
                     ConBody::Fields(fs.iter().map(|f| self.expr(f)).collect())
                 }
@@ -2097,9 +2215,22 @@ impl<'s> Resolver<'s> {
                     };
                 };
                 let dom = self.expr(a);
+                let base = self.locals.len();
                 self.locals.push(x.clone());
+                // `ensures (p)` with a `p` that is not a function of the
+                // result (`refine_result`): its first undefined name is the
+                // result (v2, FEAT-0306).
+                let saved = self.ensures_pred;
+                if x == "result$"
+                    && !self.binds_free
+                    && let ast::ExprKind::App(q, _) = &pred.kind
+                    && !matches!(q.kind, ast::ExprKind::Lam(..))
+                {
+                    self.ensures_pred = Some(q.span);
+                }
                 let body = self.expr(pred);
-                self.locals.pop();
+                self.ensures_pred = saved;
+                self.locals.truncate(base);
                 let lam = Expr {
                     kind: ExprKind::Lam(
                         vec![LamBinder {
@@ -2202,6 +2333,32 @@ impl<'s> Resolver<'s> {
                 dom,
                 cod,
             } => {
+                // `x => e` and `(x, y) => e` in an expression, the names
+                // undefined: a lambda without its `\\` (FEAT-0306). The
+                // parser makes one arrow of each item of `(x, y)`, each
+                // starting where the tuple does (`x => y => e` are two).
+                if *implicit && names.is_empty() && self.free.is_none() {
+                    let mut doms = vec![dom.as_ref()];
+                    let mut body = cod.as_ref();
+                    while let ast::ExprKind::Pi {
+                        implicit: true,
+                        names: ns,
+                        dom: d,
+                        cod: c,
+                        ..
+                    } = &body.kind
+                        && ns.is_empty()
+                        && body.span.start <= dom.span.start
+                    {
+                        doms.push(d);
+                        body = c;
+                    }
+                    let xs: Option<Vec<Vec<(String, Span)>>> =
+                        doms.iter().map(|d| self.lambda_names(d)).collect();
+                    if let Some(xs) = xs.map(|v| v.concat()) {
+                        return self.lambda_without_backslash(xs, body, span);
+                    }
+                }
                 let dom = self.expr(dom);
                 if names.is_empty() {
                     let cod = self.expr(cod);
@@ -2402,6 +2559,16 @@ fn err_expr(span: Span) -> Expr {
     Expr {
         kind: ExprKind::Wildcard,
         span,
+    }
+}
+
+/// `d` (E1101 for the name `n` at `span`) with the hint for a name of
+/// another language, if `n` is one (FEAT-0306).
+fn with_foreign_hint(d: Diagnostic, n: &str, span: Span) -> Diagnostic {
+    match hints::foreign_name(n) {
+        Some((help, Some(by))) => d.with_help(help).with_suggestion(span, by),
+        Some((help, None)) => d.with_help(help),
+        None => d,
     }
 }
 

@@ -130,6 +130,7 @@ fn enum_(i: &ExternItem, repr: &Expr, consts: &[ExternConst], private: bool) -> 
         sig: None,
         cons: vec![ConDecl {
             private: false,
+            from_fields: false,
             name: con.clone(),
             span: i.name_span,
             body: ConBody::Fields(vec![repr.clone()]),
@@ -222,6 +223,7 @@ fn struct_(i: &ExternItem, fields: &[ExternField], private: bool) -> Vec<Decl> {
         sig: None,
         cons: vec![ConDecl {
             private: false,
+            from_fields: false,
             name: con.clone(),
             span: i.name_span,
             body: ConBody::Fields(fields.iter().map(|f| f.ty.clone()).collect()),
@@ -408,6 +410,7 @@ fn union_(i: &ExternItem, fields: &[ExternField], private: bool) -> Vec<Decl> {
         sig: None,
         cons: vec![ConDecl {
             private: false,
+            from_fields: false,
             name: con.clone(),
             span: i.name_span,
             body: ConBody::Fields(vec![bytes]),

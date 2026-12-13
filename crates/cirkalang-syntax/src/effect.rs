@@ -136,6 +136,7 @@ fn effect(e: &EffectDecl, private: bool, origin: Origin, span: Span) -> Vec<Decl
             span: sp,
             body: ConBody::Fields(fields),
             private: false,
+            from_fields: false,
         }],
         short: true,
         deriving: Vec::new(),

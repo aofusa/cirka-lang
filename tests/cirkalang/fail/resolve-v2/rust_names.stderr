@@ -1,0 +1,78 @@
+error[E1101]: `i32` is not defined
+ --> tests/cirkalang/fail/resolve-v2/rust_names.cirka:5:14
+  |
+5 | fn width(x : i32) -> Int { x }
+  |              ^^^ not in scope
+  = help: did you mean `Int`? (`Int` is the 64-bit integer)
+error[E1101]: `u8` is not defined
+ --> tests/cirkalang/fail/resolve-v2/rust_names.cirka:7:14
+  |
+7 | fn flags(b : u8) -> Int { 0 }
+  |              ^^ not in scope
+  = help: did you mean `UInt`?
+error[E1101]: `f64` is not defined
+ --> tests/cirkalang/fail/resolve-v2/rust_names.cirka:9:14
+  |
+9 | fn ratio(x : f64) -> Float { x }
+  |              ^^^ not in scope
+  = help: did you mean `Float`?
+error[E1101]: `str` is not defined
+  --> tests/cirkalang/fail/resolve-v2/rust_names.cirka:11:13
+   |
+11 | fn text(s : str) -> String { s }
+   |             ^^^ not in scope
+   = help: did you mean `String`?
+error[E1101]: `true` is not defined
+  --> tests/cirkalang/fail/resolve-v2/rust_names.cirka:13:20
+   |
+13 | fn yes() -> Bool { true }
+   |                    ^^^^ not in scope
+   = help: did you mean `True`?
+error[E1101]: `Some` is not defined
+  --> tests/cirkalang/fail/resolve-v2/rust_names.cirka:15:33
+   |
+15 | fn some(x : Int) -> Maybe Int { Some x }
+   |                                 ^^^^ not in scope
+   = help: did you mean `Just`?
+error[E1101]: `None` is not defined
+  --> tests/cirkalang/fail/resolve-v2/rust_names.cirka:17:26
+   |
+17 | fn none() -> Maybe Int { None }
+   |                          ^^^^ not in scope
+   = help: did you mean `Nothing`?
+error[E1101]: `len` is not defined
+  --> tests/cirkalang/fail/resolve-v2/rust_names.cirka:19:34
+   |
+19 | fn count(xs : List Int) -> Int { len xs }
+   |                                  ^^^ not in scope
+   = help: did you mean `length`?
+error[E1101]: `return` is not defined
+  --> tests/cirkalang/fail/resolve-v2/rust_names.cirka:21:28
+   |
+21 | fn twice(x : Int) -> Int { return x + x }
+   |                            ^^^^^^ not in scope
+   = help: there is no `return`: the value of a block is its last expression; drop `return` (in `do`, use `pure`)
+error[E1101]: `!=` is not defined
+  --> tests/cirkalang/fail/resolve-v2/rust_names.cirka:23:32
+   |
+23 | fn differ(x : Int) -> Bool { x != 0 }
+   |                                ^^ not in scope
+   = help: inequality is `/=`: `x /= 0`
+error[E1101]: `&` is not defined
+  --> tests/cirkalang/fail/resolve-v2/rust_names.cirka:25:41
+   |
+25 | fn sumOf(xs : List Int) -> Int { length &xs }
+   |                                         ^ not in scope
+   = help: values are passed as they are (`length xs`); to lend a value, `borrow xs as b { … }`
+error[E1101]: `+=` is not defined
+  --> tests/cirkalang/fail/resolve-v2/rust_names.cirka:27:29
+   |
+27 | fn bump(x : Int) -> Int { x += 1 }
+   |                             ^^ not in scope
+   = help: bindings are immutable: bind a new name, `let x2 = x + 1;`
+error[E1101]: `println` is not defined
+  --> tests/cirkalang/fail/resolve-v2/rust_names.cirka:30:3
+   |
+30 |   println "hi";
+   |   ^^^^^^^ not in scope
+   = help: did you mean `putStrLn`?

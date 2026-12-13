@@ -1,0 +1,11 @@
+-- syntax: v2
+-- A constructor written as its fields (FEAT-0306): an undefined type
+-- variable becomes a parameter of the type, not a binder in front of the
+-- constructor.
+data Box(a : Type) {
+  MkBox a b;
+}
+
+data Two {
+  MkTwo c;
+}

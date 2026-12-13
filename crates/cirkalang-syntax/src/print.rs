@@ -8,7 +8,13 @@ use std::fmt::Write;
 /// build the same AST wherever its parts are (the v2 syntax and the legacy
 /// one, FEAT-0304). Unlike [`print_module`], it shows every field.
 pub fn structure(m: &Module) -> String {
+    // `ConDecl::from_fields` only chooses the wording of a help
+    // (FEAT-0306): it is not part of the structure.
     erase_spans(&format!("{m:#?}"))
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("from_fields: "))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Replaces each `Span { … }` of a `Debug` form by `Span`.

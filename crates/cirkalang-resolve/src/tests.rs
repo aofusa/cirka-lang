@@ -445,6 +445,114 @@ fn labels(d: &Diagnostic) -> Vec<(bool, &str)> {
 }
 
 #[test]
+fn v2_foreign_type_names_drop_the_type_variable_help() {
+    // FEAT-0306: `i32` is not a type variable to declare but `Int`, with the
+    // edit; names that only differ in case keep both helps (above).
+    let errs = v2_errors(&[("Main", "fn width(x : i32) -> i32 { x }\n")]);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(
+        errs[0].help,
+        ["did you mean `Int`? (`Int` is the 64-bit integer)"]
+    );
+    assert_eq!(errs[0].suggestions.len(), 1);
+    assert_eq!(errs[0].suggestions[0].replacement, "Int");
+}
+
+#[test]
+fn foreign_value_names_have_hints() {
+    // In both syntaxes: the help names what CirkaLang writes, and only an
+    // exact replacement is an edit.
+    let legacy = run(
+        &[
+            ("Prelude", PRELUDE),
+            ("Main", "f : Int -> Int\nf x = len x\n"),
+        ],
+        "Main",
+    )
+    .unwrap_err();
+    assert!(legacy.contains("E1101: `len` is not defined"), "{legacy}");
+    let errs = v2_errors(&[(
+        "Main",
+        "fn f(x : Int) -> Int { len x }\nfn g(x : Int) -> Int { x != 0 }\nfn h(x : Int) -> Int { return x }\n",
+    )]);
+    let helps: Vec<_> = errs.iter().map(|e| e.help.clone()).collect();
+    assert_eq!(
+        helps,
+        [
+            vec!["did you mean `length`?".to_string()],
+            vec!["inequality is `/=`: `x /= 0`".to_string()],
+            vec![
+                "there is no `return`: the value of a block is its last expression; drop `return` (in `do`, use `pure`)"
+                    .to_string()
+            ],
+        ]
+    );
+    assert!(errs[0].suggestions.is_empty());
+    assert_eq!(errs[1].suggestions[0].replacement, "/=");
+    // A name that the program defines has no hint.
+    assert!(
+        v2_errors(&[(
+            "Main",
+            "fn len(x : Int) -> Int { x }\nfn f(x : Int) -> Int { len x }\n"
+        )])
+        .is_empty()
+    );
+}
+
+#[test]
+fn lambda_without_backslash_is_one_error() {
+    let errs = v2_errors(&[(
+        "Main",
+        "fn f(y : Int) -> Int -> Int { x => x + y }\nfn g(y : Int) -> Int -> Int -> Int { (a, b) => a + b }\n",
+    )]);
+    assert_eq!(errs.len(), 2, "{errs:?}");
+    assert_eq!(errs[0].help, ["a lambda starts with `\\`: `\\x => …`"]);
+    assert_eq!(errs[0].suggestions[0].replacement, "\\");
+    assert_eq!(errs[1].help, ["a lambda starts with `\\`: `\\a, b => …`"]);
+    // A constraint whose name is defined is a constraint.
+    assert!(
+        v2_errors(&[(
+            "Main",
+            "fn f(x : Int) -> Int { x }\nfn g() -> Type { f => Int }\n"
+        )])
+        .len()
+            <= 1
+    );
+}
+
+#[test]
+fn ensures_names_the_result() {
+    // Refinement types need the Prelude's `subsetOf`.
+    let prelude = format!("{PRELUDE}prim subsetOf : Type -> Type -> Type\n");
+    let files = [
+        ("Prelude", prelude.as_str()),
+        (
+            "Main",
+            "fn next(x : Int) -> Int ensures (result == x + 1) { x + 1 }\n",
+        ),
+    ];
+    let errs = run_v2(&files, true).err().unwrap_or_default();
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(
+        errs[0].help,
+        ["`ensures` names the result with a binder: `ensures (result => …)`"]
+    );
+    assert_eq!(errs[0].suggestions[0].replacement, "result => ");
+    let sp = errs[0].suggestions[0].span;
+    assert_eq!(sp.start, sp.end);
+}
+
+#[test]
+fn short_constructor_field_help() {
+    let errs = v2_errors(&[("Main", "data Box(a : Type) { MkBox a b; }\n")]);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(
+        errs[0].help,
+        ["if `b` is a type variable, make it a parameter of the type: `data Box(…, b : Type) …`"]
+    );
+}
+
+#[test]
 fn v2_reports_undeclared_type_variables() {
     // FEAT-0305: in the v2 syntax a lower-case name that a type does not
     // declare is not an implicit argument but E1101, once per name and

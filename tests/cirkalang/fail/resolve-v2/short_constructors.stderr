@@ -1,0 +1,12 @@
+error[E1101]: `b` is not defined
+ --> tests/cirkalang/fail/resolve-v2/short_constructors.cirka:6:11
+  |
+6 |   MkBox a b;
+  |           ^ not in scope
+  = help: if `b` is a type variable, make it a parameter of the type: `data Box(…, b : Type) …`
+error[E1101]: `c` is not defined
+  --> tests/cirkalang/fail/resolve-v2/short_constructors.cirka:10:9
+   |
+10 |   MkTwo c;
+   |         ^ not in scope
+   = help: if `c` is a type variable, make it a parameter of the type: `data Two(c : Type) …`

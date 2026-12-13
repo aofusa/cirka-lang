@@ -1487,6 +1487,7 @@ impl Parser {
                     span: sp,
                     body: ConBody::Sig(ty.clone()),
                     private,
+                    from_fields: false,
                 })
                 .collect::<Vec<_>>())
         })?;
@@ -1619,6 +1620,7 @@ impl Parser {
                     span: sp,
                     body: ConBody::Fields(vec![lhs, rhs]),
                     private: false,
+                    from_fields: false,
                 });
             }
             return Ok(ConDecl {
@@ -1626,6 +1628,7 @@ impl Parser {
                 span,
                 body: ConBody::Fields(fields),
                 private: false,
+                from_fields: false,
             });
         }
         let lhs = self.app()?;
@@ -1638,6 +1641,7 @@ impl Parser {
                     span: sp,
                     body: ConBody::Fields(vec![lhs, rhs]),
                     private: false,
+                    from_fields: false,
                 })
             }
             _ => {

@@ -330,6 +330,10 @@ pub struct ConDecl {
     pub body: ConBody,
     /// `private`: only usable in its module (spec-v0.0.6.md §2).
     pub private: bool,
+    /// The type of the v2 constructor written as its fields (`MkBox a b;`),
+    /// which the parser makes: the help for an undefined name says how to
+    /// make it a parameter (FEAT-0306).
+    pub from_fields: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
