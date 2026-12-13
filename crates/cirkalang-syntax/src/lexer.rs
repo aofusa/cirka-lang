@@ -55,6 +55,7 @@ pub enum Tok {
     Eof,
 }
 
+/// A keyword. A new one is also listed in [`Kw::ALL`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kw {
     Module,
@@ -107,6 +108,59 @@ pub enum Kw {
 }
 
 impl Kw {
+    /// Every keyword: those of both syntaxes, then the words that the v2
+    /// syntax reserves in addition ([`Kw::from_str_v2`]), in the order of
+    /// the declaration. `cirka bindgen` checks against it that it never
+    /// writes a keyword as a name (FEAT-0306).
+    pub const ALL: &'static [Kw] = &[
+        Kw::Module,
+        Kw::Import,
+        Kw::Data,
+        Kw::Where,
+        Kw::Let,
+        Kw::In,
+        Kw::Case,
+        Kw::Of,
+        Kw::If,
+        Kw::Then,
+        Kw::Else,
+        Kw::Do,
+        Kw::Private,
+        Kw::Infix,
+        Kw::Infixl,
+        Kw::Infixr,
+        Kw::Prim,
+        Kw::Total,
+        Kw::Partial,
+        Kw::Covering,
+        Kw::Trusted,
+        Kw::Trait,
+        Kw::Impl,
+        Kw::Mutual,
+        Kw::Deriving,
+        Kw::Decreasing,
+        Kw::Rewrite,
+        Kw::Requires,
+        Kw::Ensures,
+        Kw::Invariant,
+        Kw::With,
+        // The v2 syntax only.
+        Kw::Fn,
+        Kw::Match,
+        Kw::Erased,
+        Kw::Lin,
+        Kw::Many,
+        Kw::Implicit,
+        Kw::Refined,
+        Kw::Effect,
+        Kw::Extern,
+        Kw::Struct,
+        Kw::Union,
+        Kw::Enum,
+        Kw::Borrow,
+        Kw::BorrowIO,
+    ];
+
     /// The words that the v2 syntax reserves in addition to the keywords
     /// of both syntaxes.
     pub fn from_str_v2(s: &str) -> Option<Kw> {
@@ -896,5 +950,94 @@ impl Lexer<'_> {
             }
         };
         Some(r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The place of `k` in the declaration of [`Kw`]. The match has no
+    /// wildcard: a new keyword does not compile here until it has a place,
+    /// and [`all_keywords_are_listed`] then wants it in [`Kw::ALL`].
+    fn place(k: Kw) -> usize {
+        use Kw::*;
+        match k {
+            Module => 0,
+            Import => 1,
+            Data => 2,
+            Where => 3,
+            Let => 4,
+            In => 5,
+            Case => 6,
+            Of => 7,
+            If => 8,
+            Then => 9,
+            Else => 10,
+            Do => 11,
+            Private => 12,
+            Infix => 13,
+            Infixl => 14,
+            Infixr => 15,
+            Prim => 16,
+            Total => 17,
+            Partial => 18,
+            Covering => 19,
+            Trusted => 20,
+            Trait => 21,
+            Impl => 22,
+            Mutual => 23,
+            Deriving => 24,
+            Decreasing => 25,
+            Rewrite => 26,
+            Requires => 27,
+            Ensures => 28,
+            Invariant => 29,
+            With => 30,
+            Fn => 31,
+            Match => 32,
+            Erased => 33,
+            Lin => 34,
+            Many => 35,
+            Implicit => 36,
+            Refined => 37,
+            Effect => 38,
+            Extern => 39,
+            Struct => 40,
+            Union => 41,
+            Enum => 42,
+            Borrow => 43,
+            BorrowIO => 44,
+        }
+    }
+
+    /// [`Kw::ALL`] lists every keyword once, in order, and each one is a
+    /// keyword of the syntaxes it belongs to (FEAT-0306).
+    #[test]
+    fn all_keywords_are_listed() {
+        for (i, &k) in Kw::ALL.iter().enumerate() {
+            assert_eq!(place(k), i, "`{}` is out of place in Kw::ALL", k.name());
+        }
+        assert_eq!(
+            Kw::ALL.len(),
+            place(Kw::BorrowIO) + 1,
+            "a keyword is missing"
+        );
+        let first = |(toks, errs): (Vec<Token>, Vec<Diagnostic>)| {
+            assert!(errs.is_empty());
+            toks[0].tok.clone()
+        };
+        for &k in Kw::ALL {
+            let word = k.name();
+            let v2_only = Kw::from_str_v2(word) == Some(k);
+            assert_eq!(Kw::from_str(word), (!v2_only).then_some(k), "{word}");
+            assert_eq!(first(lex_v2(FileId(0), word)), Tok::Kw(k), "{word} (v2)");
+            let legacy = first(lex(FileId(0), word));
+            if v2_only {
+                assert_eq!(legacy, Tok::LIdent(Vec::new(), word.into()), "{word}");
+            } else {
+                assert_eq!(legacy, Tok::Kw(k), "{word}");
+            }
+        }
     }
 }
