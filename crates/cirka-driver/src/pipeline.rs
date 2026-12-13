@@ -7,6 +7,7 @@ use crate::Config;
 use crate::native::{NativeOptions, RuntimeKind, link_ir};
 use cirka_core::Program;
 use cirka_diagnostics::Diagnostic;
+use cirka_diagnostics::json::ErrorFormat;
 use std::path::{Path, PathBuf};
 
 /// Stages that can be dumped with `--dump=`.
@@ -89,6 +90,9 @@ pub struct Options {
     /// `--unwind`: the unwinding mode's code also without a `catch`
     /// (measuring its cost and testing it, 07-backend.md §2).
     pub unwind: bool,
+    /// `--error-format=human|json`: diagnostics (and `--time-passes`) as
+    /// text or as JSON lines on stderr (FEAT-0306, ADR-161).
+    pub error_format: ErrorFormat,
 }
 
 impl Options {
@@ -104,19 +108,24 @@ impl Options {
             link_args: Vec::new(),
             time_passes: false,
             unwind: false,
+            error_format: ErrorFormat::Human,
         }
     }
 }
 
 /// Runs the stage `what`; with `--time-passes`, prints how long it took
-/// to stderr.
+/// to stderr (a `timing` record with `--error-format=json`).
 pub fn timed<T>(opts: &Options, what: &str, f: impl FnOnce() -> T) -> T {
     if !opts.time_passes {
         return f();
     }
     let start = std::time::Instant::now();
     let r = f();
-    eprintln!("time: {:>9.3} s  {what}", start.elapsed().as_secs_f64());
+    let secs = start.elapsed().as_secs_f64();
+    match opts.error_format {
+        ErrorFormat::Human => eprintln!("time: {secs:>9.3} s  {what}"),
+        ErrorFormat::Json => eprintln!("{}", cirka_diagnostics::json::timing_json(what, secs)),
+    }
     r
 }
 

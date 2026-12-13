@@ -257,6 +257,87 @@ fn cirka_source_tests() {
     assert!(out.stderr.contains("not supported"), "{}", out.stderr);
 }
 
+/// A program that writes to stderr and prints how many arguments it has.
+const ARGS_PROG: &str = "import Std.Env as Env
+import Std.IO as IO
+
+main : IO ()
+main = do
+  as <- Env.args
+  IO.ePutStrLn \"from the program\"
+  print (Prelude.length as)
+";
+
+/// With `--error-format=json` (FEAT-0306, ADR-161), the report ends with
+/// its summary before the program or the tests run: what they write to
+/// stderr comes after it, and an `--error-format=json` after `--` is the
+/// program's. aCHC reports an error of the pipeline as a record.
+#[test]
+fn json_report_ends_before_the_program() {
+    use cirka_diagnostics::json::summary_json;
+    use cirka_integration::diag_json::{Value, check_stream};
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let (achc, cirka) = cirka_integration::cli_bins();
+    let work = cirka_testkit::work_dir("driver-json", "prog");
+    std::fs::write(work.join("Prog.cirka"), ARGS_PROG).unwrap();
+    let bd = format!("--build-dir={}", work.display());
+    let plain = run(cirka, &["run", &bd, "Prog.cirka"], &work);
+    assert_eq!(plain.code, 0, "{}", plain.stderr);
+    assert_eq!(plain.stderr, "from the program\n");
+    let n: usize = plain.stdout.trim().parse().unwrap();
+    let json = run(
+        cirka,
+        &[
+            "run",
+            "--error-format=json",
+            &bd,
+            "Prog.cirka",
+            "--",
+            "--error-format=json",
+        ],
+        &work,
+    );
+    assert_eq!(json.code, 0, "{}", json.stderr);
+    assert_eq!(
+        json.stderr,
+        format!("{}\nfrom the program\n", summary_json(0, 0))
+    );
+    assert_eq!(json.stdout, format!("{}\n", n + 1));
+    // `cirka test`: the summary, then the results on stdout.
+    let pkg = repo_root().join("tests/cirkalang/packages/mixed_syntax/new-lib");
+    let out = run(
+        cirka,
+        &["test", "--error-format=json", &bd, pkg.to_str().unwrap()],
+        &work,
+    );
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(out.stderr, format!("{}\n", summary_json(0, 0)));
+    assert!(
+        out.stdout == NEW_LIB_REPORT,
+        "{}",
+        cirka_testkit::line_diff(NEW_LIB_REPORT, &out.stdout)
+    );
+    // aCHC: Haskell sources have no tests in source files.
+    let hs = repo_root().join("tests/achc/run/h1/fact.hs");
+    let out = run(
+        achc,
+        &["test", "--error-format=json", &bd, hs.to_str().unwrap()],
+        &work,
+    );
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    let records = check_stream(&out.stderr, false).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(records.len(), 2, "{}", out.stderr);
+    assert!(
+        records[0]
+            .get("message")
+            .and_then(Value::str)
+            .is_some_and(|m| m.contains("not supported")),
+        "{}",
+        out.stderr
+    );
+}
+
 /// A test file of `v2/` has the header `-- syntax: v2` and reports what
 /// its legacy twin of the same name reports: the same `.stdout` and the
 /// same `.exitcode` (FEAT-0306). One without a twin says why in its header

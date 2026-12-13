@@ -2,12 +2,19 @@
 //! (FEAT-0201; the v2 syntax: FEAT-0304).
 
 use cirka_diagnostics::{SourceMap, Style, render};
+use cirka_integration::diag_json::check_in_process;
 use cirka_testkit::{Outcome, check_expect, discover, repo_root, run_suite};
 
+/// The human output of `errs`, after checking their JSON
+/// ([`check_in_process`]): a failure is added to the output.
 fn render_all(name: &str, src: &str, errs: &[cirka_diagnostics::Diagnostic]) -> String {
     let mut sm = SourceMap::new();
     sm.add(name, src);
-    errs.iter().map(|d| render(d, &sm, Style::Plain)).collect()
+    let human: String = errs.iter().map(|d| render(d, &sm, Style::Plain)).collect();
+    match check_in_process(errs, &sm) {
+        Ok(()) => human,
+        Err(e) => format!("{human}\nJSON: {e}"),
+    }
 }
 
 /// tests/cirkalang/parse/*.cirka parse without errors; the AST dump
@@ -270,19 +277,25 @@ fn compile_cirka_with(
     opts.frontend_flags = flags.iter().map(|f| f.to_string()).collect();
     let name = path.file_stem().unwrap().to_string_lossy().to_string();
     opts.build_dir = cirka_testkit::work_dir("cirkalang-compile", &name);
+    // Every diagnostic's JSON is checked too ([`check_in_process`],
+    // FEAT-0306): a failure fails the test.
     let render_diags = |sm: &SourceMap, ds: &[cirka_diagnostics::Diagnostic]| {
         let root = repo_root().display().to_string() + "/";
-        ds.iter()
+        let human = ds
+            .iter()
             .map(|d| render(d, sm, Style::Plain))
             .collect::<String>()
-            .replace(&root, "")
+            .replace(&root, "");
+        check_in_process(ds, sm)
+            .map(|()| human.clone())
+            .map_err(|e| format!("{human}\nJSON: {e}"))
     };
     match cirka::compile(&mut sm, path, &roots, &opts, &name) {
         Ok(c) => {
-            let w = render_diags(&sm, &c.warnings);
+            let w = render_diags(&sm, &c.warnings)?;
             Ok((c.core, w))
         }
-        Err(ds) => Err(render_diags(&sm, &ds)),
+        Err(ds) => Err(render_diags(&sm, &ds).unwrap_or_else(|e| e)),
     }
 }
 
@@ -1661,4 +1674,126 @@ fn cirkalang_support_bytes_write_clamps() {
             Outcome::Pass | Outcome::Skip(_) => {}
         }
     }
+}
+
+/// `cirka check --error-format=json` (FEAT-0306, ADR-161): with the exit
+/// code of the run without it, every record is valid JSON with every
+/// field, the summary counts the records, and the records hold all of
+/// the human output (a tab, non-ASCII text, notes, helps, warnings): see
+/// [`check_against_human`]. A program without errors writes the summary
+/// alone, and `--time-passes` adds timing records before it. A usage
+/// error is a diagnostic without labels; an unknown format is reported
+/// for people. (Every diagnostic of the other tests of this file is
+/// checked in the process, in `compile_cirka_with`.)
+#[test]
+fn cirkalang_json_diagnostics() {
+    use cirka_integration::diag_json::{Value, check_against_human, check_stream, read_in};
+    let (_, cirka) = cirka_integration::cli_bins();
+    let root = repo_root();
+    let read = read_in(&root);
+    let run = |args: &[&str]| {
+        let mut cmd = std::process::Command::new(cirka);
+        cmd.args(args).current_dir(&root).env("NO_COLOR", "1");
+        cirka_testkit::run_with_stdin(cmd, None).unwrap()
+    };
+    let ok = "tests/cirkalang/run/v010/forward_refs.cirka";
+    let cases: [(&[&str], i32); 5] = [
+        (
+            &[
+                "--syntax=v2",
+                "tests/cirkalang/fail/resolve-v2/lowercase_type.cirka",
+            ],
+            1,
+        ),
+        (&["tests/cirkalang/fail/cap/no_cap.cirka"], 1),
+        (
+            &["--syntax=v2", "tests/cirkalang/fail/syntax-v2/tabs.cirka"],
+            1,
+        ),
+        (
+            &[
+                "--syntax=v2",
+                "--contracts=check",
+                "tests/cirkalang/contracts/requires_v2_check.cirka",
+            ],
+            0,
+        ),
+        (&["--syntax=v2", ok], 0),
+    ];
+    let count = |records: &[Value], k: &str| {
+        records
+            .last()
+            .and_then(|s| s.get(k))
+            .and_then(Value::uint)
+            .unwrap()
+    };
+    for (args, code) in cases {
+        let human = run(&[&["check"][..], args].concat());
+        let json = run(&[&["check", "--error-format=json"][..], args].concat());
+        assert_eq!(
+            (human.code, json.code),
+            (code, code),
+            "{args:?}:\n{}{}",
+            human.stderr,
+            json.stderr
+        );
+        let records = check_against_human(&json.stderr, &human.stderr, &read)
+            .unwrap_or_else(|e| panic!("{args:?}: {e}\n{}", json.stderr));
+        assert_eq!(count(&records, "errors") > 0, code != 0, "{args:?}");
+        if args.contains(&"--contracts=check") {
+            assert!(count(&records, "warnings") > 0, "{}", json.stderr);
+        }
+        if args.contains(&ok) {
+            assert_eq!(
+                json.stderr,
+                "{\"type\":\"summary\",\"errors\":0,\"warnings\":0}\n"
+            );
+        }
+    }
+    // Timing records come before the summary.
+    let out = run(&[
+        "check",
+        "--error-format=json",
+        "--time-passes",
+        "--syntax=v2",
+        ok,
+    ]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let records = check_stream(&out.stderr, false).unwrap_or_else(|e| panic!("{e}"));
+    let stages: Vec<&str> = records
+        .iter()
+        .filter_map(|r| r.get("stage").and_then(Value::str))
+        .collect();
+    assert!(stages.contains(&"frontend (total)"), "{}", out.stderr);
+    assert_eq!(stages.len() + 1, records.len(), "{}", out.stderr);
+    // A usage error: a diagnostic without labels, with the usage as help.
+    let out = run(&["check", "--error-format=json", "--bogus", ok]);
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    let records = check_stream(&out.stderr, false).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(records.len(), 2, "{}", out.stderr);
+    let d = &records[0];
+    assert_eq!(
+        d.get("message").and_then(Value::str),
+        Some("unknown option `--bogus`")
+    );
+    assert_eq!(
+        d.get("labels").and_then(Value::arr).map(<[_]>::len),
+        Some(0)
+    );
+    let help = d.get("help").and_then(Value::arr).unwrap();
+    assert!(
+        help.len() == 1 && help[0].str().unwrap().starts_with("usage: cirka "),
+        "{}",
+        out.stderr
+    );
+    // An unknown format: for people, as without `--error-format`.
+    let out = run(&["check", "--error-format=xml", ok]);
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(
+        out.stderr.starts_with(
+            "cirka: unknown error format `xml` (expected `human` or `json`)\nusage: cirka "
+        ),
+        "{}",
+        out.stderr
+    );
 }

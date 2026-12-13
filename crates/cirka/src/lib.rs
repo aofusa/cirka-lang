@@ -9,7 +9,8 @@
 pub mod package;
 
 use cirka_core::Program;
-use cirka_diagnostics::{Diagnostic, SourceMap, Style, render};
+use cirka_diagnostics::{Diagnostic, SourceMap};
+use cirka_driver::cli::FrontendOutput;
 use cirka_driver::pipeline::{Options, SourceTests, dump_frontend, timed};
 use cirkalang_resolve::rast;
 use cirkalang_resolve::{Syntax, TestMode};
@@ -367,12 +368,13 @@ fn compile_resolved(
     Ok(Compiled { core, warnings })
 }
 
-/// The frontend callback of `cirka_driver::cli::main`.
+/// The frontend callback of `cirka_driver::cli::main`: the driver reports
+/// the warnings.
 pub fn frontend(
     sm: &mut SourceMap,
     path: &Path,
     opts: &Options,
-) -> Option<Result<Program, Vec<Diagnostic>>> {
+) -> Option<Result<FrontendOutput, Vec<Diagnostic>>> {
     if let Some(st) = opts
         .frontend_dumps
         .iter()
@@ -398,17 +400,16 @@ pub fn frontend(
     } else {
         return None;
     };
-    Some(compiled.map(|c| {
-        for w in &c.warnings {
-            eprint!("{}", render(w, sm, Style::for_stderr()));
-        }
-        c.core
+    Some(compiled.map(|c| FrontendOutput {
+        program: c.core,
+        warnings: c.warnings,
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cirka_diagnostics::{Style, render};
 
     fn opts(flags: &[&str], dir: &Path) -> Options {
         let mut o = Options::new("t");

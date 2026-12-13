@@ -1,5 +1,7 @@
 //! Shared helpers for the integration tests.
 
+pub mod diag_json;
+
 use cirka_testkit::{Case, Outcome, repo_root};
 use std::path::PathBuf;
 use std::sync::OnceLock;

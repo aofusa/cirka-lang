@@ -687,7 +687,7 @@ fn achc_package() {
     let mut sm = SourceMap::new();
     let opts = cirka_driver::pipeline::Options::new("hello");
     let core = match achc::frontend(&mut sm, &dir, &opts) {
-        Some(Ok(p)) => p,
+        Some(Ok(out)) => out.program,
         Some(Err(ds)) => panic!(
             "{}",
             ds.iter()
@@ -784,4 +784,91 @@ fn strip_checkout_paths(l: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// `--error-format=json` of aCHC (FEAT-0306, ADR-161): the JSON of the
+/// diagnostics of every program of tests/achc/fail and of the warnings of
+/// the programs of tests/achc/run/h1 with a `.warn` is valid, has every
+/// field and holds the human output ([`check_in_process`]); `achc check`
+/// writes such records, with the exit code of the run without the flag
+/// (see [`check_against_human`]). It runs alone with `cargo test --test
+/// achc achc_json` (the suite takes long).
+#[test]
+fn achc_json_diagnostics() {
+    use cirka_integration::diag_json::{
+        Value, check_against_human, check_in_process, check_stream, read_in,
+    };
+    let root = repo_root();
+    let mut failed = Vec::new();
+    for c in discover(&root.join("tests/achc/fail/syntax"), &["hs"]) {
+        let src = c.source();
+        let mut sm = SourceMap::new();
+        let id = sm.add(format!("{}.hs", c.name), src.clone());
+        let (_, errs) = achc_syntax::parse(id, &src);
+        if let Err(e) = check_in_process(&errs, &sm) {
+            failed.push(format!("{}: {e}", c.name));
+        }
+    }
+    let mut cases = discover(&root.join("tests/achc/fail/compile"), &["hs", "chs"]);
+    cases.extend(
+        discover(&root.join("tests/achc/run/h1"), &["hs"])
+            .into_iter()
+            .filter(|c| c.sibling("warn").exists()),
+    );
+    for c in cases {
+        let mut sm = SourceMap::new();
+        let mut opts = cirka_driver::pipeline::Options::new(&c.name);
+        opts.frontend_flags = c.header.flags();
+        let roots = vec![c.path.parent().unwrap().to_path_buf(), achc::lib_dir()];
+        let ds = match achc::compile(&mut sm, &c.path, &roots, &opts, "test") {
+            Ok(x) => x.warnings,
+            Err(ds) => ds,
+        };
+        if ds.is_empty() {
+            failed.push(format!("{}: no diagnostics", c.name));
+        }
+        if let Err(e) = check_in_process(&ds, &sm) {
+            failed.push(format!("{}: {e}", c.name));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    let (achc, _) = cirka_integration::cli_bins();
+    let read = read_in(&root);
+    let run = |args: &[&str]| {
+        let mut cmd = std::process::Command::new(achc);
+        cmd.args(args).current_dir(&root).env("NO_COLOR", "1");
+        cirka_testkit::run_with_stdin(cmd, None).unwrap()
+    };
+    for (file, code) in [
+        ("tests/achc/fail/compile/exist_followup.hs", 1),
+        ("tests/achc/run/h1/lazy.hs", 0),
+    ] {
+        let human = run(&["check", file]);
+        let json = run(&["check", "--error-format=json", file]);
+        assert_eq!(
+            (human.code, json.code),
+            (code, code),
+            "{file}:\n{}{}",
+            human.stderr,
+            json.stderr
+        );
+        let records = check_against_human(&json.stderr, &human.stderr, &read)
+            .unwrap_or_else(|e| panic!("{file}: {e}\n{}", json.stderr));
+        let n = |k: &str| records.last().and_then(|s| s.get(k)).and_then(Value::uint);
+        let (errors, warnings) = (n("errors").unwrap(), n("warnings").unwrap());
+        assert_eq!(errors > 0, code != 0, "{}", json.stderr);
+        assert!(errors + warnings > 0, "{}", json.stderr);
+    }
+    let out = run(&["check", "--error-format=json", "--bogus", "x.hs"]);
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    let records = check_stream(&out.stderr, false).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(records.len(), 2, "{}", out.stderr);
+    assert!(
+        records[0]
+            .get("help")
+            .and_then(Value::arr)
+            .is_some_and(|h| h[0].str().unwrap().starts_with("usage: achc ")),
+        "{}",
+        out.stderr
+    );
 }

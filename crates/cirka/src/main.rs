@@ -6,6 +6,7 @@ const USAGE: &str =
     "usage: cirka <build|run|check|test> [options] FILE.cirka | DIR (with cirka.toml) | FILE.core
   --dump=rn,tt also writes the resolved program and the elaborated TT
   --time-passes prints how long each stage takes
+  --error-format=human|json writes the diagnostics as text (default) or as JSON lines on stderr
   --extern-items=all also checks the items of extern blocks that the program does not use
   --syntax=legacy|v2 chooses the syntax of the program's own modules, over `syntax` in its
        cirka.toml (default: that key, else legacy); dependencies keep theirs

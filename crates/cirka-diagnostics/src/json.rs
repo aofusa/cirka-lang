@@ -48,6 +48,24 @@ impl ErrorFormat {
     }
 }
 
+/// The format of the diagnostics that the arguments `argv` ask for, read
+/// before they are parsed (so that a usage error is reported in it too):
+/// the last valid `--error-format=` before `--` (after it, the arguments
+/// are a program's).
+pub fn error_format_in(argv: &[String]) -> ErrorFormat {
+    argv.iter()
+        .take_while(|a| *a != "--")
+        .filter_map(|a| a.strip_prefix("--error-format="))
+        .filter_map(ErrorFormat::from_name)
+        .last()
+        .unwrap_or_default()
+}
+
+/// The usage error for an unknown value `v` of `--error-format=`.
+pub fn unknown_format(v: &str) -> String {
+    format!("unknown error format `{v}` (expected `human` or `json`)")
+}
+
 /// Appends the body of a JSON string for `s` (RFC 8259): `"` and `\`
 /// escaped, the control characters U+0000..U+001F as `\b`, `\f`, `\n`,
 /// `\r`, `\t` or `\u00XX`; everything else (DEL, U+2028, non-ASCII) as it
@@ -106,9 +124,17 @@ fn position(out: &mut String, sm: &SourceMap, span: Span) -> bool {
     let Some(f) = sm.get(span.file) else {
         return false;
     };
-    let len = f.text.len() as u32;
-    let start = span.start.min(len);
-    let end = span.end.min(len).max(start);
+    // Clamped to the text and to character boundaries, as `line_col`
+    // clamps: the offsets are those of the line and column.
+    let at = |pos: u32| {
+        let mut p = (pos as usize).min(f.text.len());
+        while !f.text.is_char_boundary(p) {
+            p -= 1;
+        }
+        p as u32
+    };
+    let start = at(span.start);
+    let end = at(span.end).max(start);
     let (line, col) = f.line_col(start);
     let (end_line, end_col) = f.line_col(end);
     out.push_str("\"file\":");
@@ -434,6 +460,12 @@ mod tests {
         assert!(label(6, 99).contains(
             "\"line\":2,\"col\":1,\"end_line\":2,\"end_col\":2,\"byte_start\":6,\"byte_end\":7,"
         ));
+        // Inside `あ` (bytes 1..4): the start of the character.
+        assert!(
+            label(2, 3).contains(
+                "\"col\":2,\"end_line\":1,\"end_col\":2,\"byte_start\":1,\"byte_end\":1,"
+            )
+        );
         let human = render(
             &Diagnostic::error("m").with_label(Span::new(f, 4, 5), ""),
             &sm,
@@ -530,6 +562,25 @@ mod tests {
                 "{}cirka: no input file\nusage: cirka …\ncirka: cannot list the tests of t\nstderr text\n\ntime:     0.500 s  parse\n",
                 render(&d, &sm, Style::Plain)
             )
+        );
+    }
+
+    #[test]
+    fn error_format_prescan_stops_at_double_dash() {
+        let v = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        assert_eq!(error_format_in(&v("check x.cirka")), ErrorFormat::Human);
+        assert_eq!(
+            error_format_in(&v("check --bogus --error-format=json x.cirka")),
+            ErrorFormat::Json
+        );
+        // The last valid one wins; an invalid one is a usage error later.
+        assert_eq!(
+            error_format_in(&v("check --error-format=json --error-format=xml")),
+            ErrorFormat::Json
+        );
+        assert_eq!(
+            error_format_in(&v("run x.cirka -- --error-format=json")),
+            ErrorFormat::Human
         );
     }
 

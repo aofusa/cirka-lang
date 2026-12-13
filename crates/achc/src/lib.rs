@@ -9,7 +9,8 @@
 pub mod package;
 
 use cirka_core::Program;
-use cirka_diagnostics::{Diagnostic, SourceMap, Style, render};
+use cirka_diagnostics::{Diagnostic, SourceMap};
+use cirka_driver::cli::FrontendOutput;
 use cirka_driver::pipeline::{Options, dump_frontend};
 use std::path::{Path, PathBuf};
 
@@ -185,12 +186,13 @@ pub fn compile(
     })
 }
 
-/// The frontend callback of `cirka_driver::cli::main`.
+/// The frontend callback of `cirka_driver::cli::main`: the driver reports
+/// the warnings.
 pub fn frontend(
     sm: &mut SourceMap,
     path: &Path,
     opts: &Options,
-) -> Option<Result<Program, Vec<Diagnostic>>> {
+) -> Option<Result<FrontendOutput, Vec<Diagnostic>>> {
     if let Some(st) = opts
         .frontend_dumps
         .iter()
@@ -234,12 +236,12 @@ pub fn frontend(
         };
     roots.push(lib_dir());
     let opts = pkg_opts.as_ref().unwrap_or(opts);
-    Some(compile(sm, &main_file, &roots, opts, &name).map(|c| {
-        for w in &c.warnings {
-            eprint!("{}", render(w, sm, Style::for_stderr()));
-        }
-        c.core
-    }))
+    Some(
+        compile(sm, &main_file, &roots, opts, &name).map(|c| FrontendOutput {
+            program: c.core,
+            warnings: c.warnings,
+        }),
+    )
 }
 
 #[cfg(test)]
