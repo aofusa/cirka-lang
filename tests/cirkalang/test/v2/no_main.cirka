@@ -1,0 +1,18 @@
+-- syntax: v2
+-- A module without `main` can be tested; every test passes (FEAT-0306;
+-- no_main.cirka in the legacy syntax). `test` is a name, also applied to
+-- a string inside an expression.
+module Main;
+
+fn twice(f : Int -> Int, x : Int) -> Int { f (f x) }
+
+fn countA(test : String -> Int) -> Int { test "abc" }
+
+test "twice applies the function twice" {
+  if (twice (\x => x + 3) 1 == 7) { pure () } else { panic "twice" }
+}
+
+test "test is still an ordinary name" {
+  let test = 5;
+  if (test == 5 && countA strLength == 3) { pure () } else { panic "test" }
+}

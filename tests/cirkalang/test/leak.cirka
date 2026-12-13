@@ -1,0 +1,18 @@
+-- The leak check of `cirka test` (FEAT-0306): a test that leaves objects
+-- alive fails even though it exits with 0 (v2/leak.cirka is the same in
+-- the v2 syntax).
+module Main
+
+import Foreign
+
+extern "C" where
+  "wrapper" mkIntFn : (Int -> Int) -> IO (FunPtr (Int -> Int))
+
+test "a freed callback leaks nothing" = do
+  f <- mkIntFn (\x => x + 1)
+  freeFunPtr f
+
+test "a callback that is never freed leaks its closure" = do
+  k <- pure 3
+  f <- mkIntFn (\x => x + k)
+  pure ()

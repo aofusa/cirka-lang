@@ -1,0 +1,31 @@
+-- syntax: v2
+-- flags: --contracts=check
+-- v2-only: the contracts after the parameters of a v2 `fn` (ADR-156)
+-- Contracts in tests (FEAT-0306): with `--contracts=check`, what cannot be
+-- proved is checked at run time, and a broken precondition fails the test
+-- that breaks it.
+module Main;
+
+import Std.Process (processId);
+
+fn clamp(lo : Int, hi : Int, x : Int) -> Int requires (lo <= hi) ensures (r => lo <= r && r <= hi) {
+  if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+
+fn half(n : Int) -> Int requires (n % 2 == 0) { n / 2 }
+
+test "a precondition that holds" { assertEqInt (clamp 0 10 42) 10 }
+
+test "partial applications carry the precondition" {
+  assertEqInt (sum (map (clamp 0 3) [1, 5, -2])) 4
+}
+
+test "a broken precondition fails the test" do {
+  pid <- processId;
+  let lo = pid + 10;
+  assertEqInt (clamp lo 0 5) 5
+}
+
+test "a precondition is checked at each call" do {
+  printInt (sum (map (\n => half n) [2, 3]))
+}

@@ -1,0 +1,17 @@
+running 4 tests
+test Main "a precondition that holds" ... ok
+test Main "partial applications carry the precondition" ... ok
+test Main "a broken precondition fails the test" ... FAILED
+test Main "a precondition is checked at each call" ... FAILED
+
+failures:
+
+---- Main "a broken precondition fails the test" ----
+contracts: contract violated in `Main.test$2`: precondition of `Main.clamp`: (pid + 10) <= 0
+exit code 1
+
+---- Main "a precondition is checked at each call" ----
+contracts: contract violated in `Main.test$3`: precondition of `Main.half`: (n % 2) == 0
+exit code 1
+
+test result: FAILED. 2 passed; 2 failed; 0 filtered out
