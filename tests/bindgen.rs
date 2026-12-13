@@ -16,7 +16,7 @@
 //!   the `--link=` libraries. With `CIRKA_GHC`, GHC runs `Main.hs` too
 //!   (not with `--extern`, whose extern block is aCHC's, FEAT-0130).
 //! - Whole system headers (`math.h`, `vulkan_core.h`) are converted to
-//!   both languages.
+//!   both languages, CirkaLang in both syntaxes.
 //!
 //! A case with `// requires: <header>` is skipped when that header cannot
 //! be included: the Vulkan headers are in the Docker image, and
@@ -151,10 +151,23 @@ fn bindgen_golden() {
 /// same AST (but for the source positions, `print::structure`): the v2
 /// output declares the same names with the same types (FEAT-0306).
 fn same_declarations(legacy: &str, v2: &str) -> Result<(), String> {
+    same_declarations_by(legacy, v2, cirkalang_syntax::print::structure)
+}
+
+/// [`same_declarations`], comparing the ASTs as `dump` writes them. The
+/// whole AST (`print::structure`) of the 20,000 lines of vulkan_core.h
+/// took 17 s on the host: its declarations (`print::print_module`, which
+/// writes every name, type, symbol, `...` and field of an extern block)
+/// are compared instead.
+fn same_declarations_by(
+    legacy: &str,
+    v2: &str,
+    dump: fn(&cirkalang_syntax::ast::Module) -> String,
+) -> Result<(), String> {
     use cirka_diagnostics::FileId;
     let parse = |what: &str, (m, errs): (cirkalang_syntax::ast::Module, Vec<_>)| {
         if errs.is_empty() {
-            Ok(cirkalang_syntax::print::structure(&m))
+            Ok(dump(&m))
         } else {
             Err(format!("the {what} output does not parse: {errs:?}"))
         }
@@ -234,24 +247,46 @@ fn bindgen_cli_syntax() {
 }
 
 /// [`same_declarations`] tells a v2 module that declares the same as a
-/// legacy one from one that does not, and from one that does not parse.
+/// legacy one from one that does not, and from one that does not parse,
+/// with either dump of the AST.
 #[test]
 fn same_declarations_compares_the_asts() {
-    let legacy = "import Foreign\n\nextern \"C\" where\n  f : (x : CInt) -> IO CInt\n";
-    let v2 = |decl: &str| format!("import Foreign;\n\nextern \"C\" {{\n  {decl}\n}}\n");
-    assert_eq!(
-        same_declarations(legacy, &v2("fn f(x : CInt) -> IO CInt;")),
-        Ok(())
-    );
-    for other in [
-        "fn g(x : CInt) -> IO CInt;",
-        "fn f(y : CInt) -> IO CInt;",
-        "fn f(x : CInt) -> CInt;",
-        "fn f(x : CInt) -> IO CInt = \"g\";",
-    ] {
-        assert!(same_declarations(legacy, &v2(other)).is_err(), "{other}");
+    use cirkalang_syntax::print::{print_module, structure};
+    let legacy = "import Foreign\n\nextern \"C\" where\n  f : (x : CInt) -> IO CInt\n\n  \
+                  struct S where\n    a : CInt\n";
+    let v2 = |decl: &str, field: &str| {
+        format!(
+            "import Foreign;\n\nextern \"C\" {{\n  {decl}\n\n  struct S {{\n    {field}\n  }}\n}}\n"
+        )
+    };
+    let dumps = [structure, print_module];
+    for dump in dumps {
+        assert_eq!(
+            same_declarations_by(legacy, &v2("fn f(x : CInt) -> IO CInt;", "a : CInt;"), dump),
+            Ok(())
+        );
     }
-    let e = same_declarations(legacy, &v2("fn f(x : CInt) -> IO CInt {- no -};")).unwrap_err();
+    for (decl, field) in [
+        ("fn g(x : CInt) -> IO CInt;", "a : CInt;"),
+        ("fn f(y : CInt) -> IO CInt;", "a : CInt;"),
+        ("fn f(x : CInt) -> CInt;", "a : CInt;"),
+        ("fn f(x : CInt) -> IO CInt = \"g\";", "a : CInt;"),
+        ("fn f(x : CInt, ...) -> IO CInt;", "a : CInt;"),
+        ("fn f(x : CInt) -> IO CInt;", "a_ : CInt;"),
+        ("fn f(x : CInt) -> IO CInt;", "a : CUInt;"),
+    ] {
+        for dump in dumps {
+            assert!(
+                same_declarations_by(legacy, &v2(decl, field), dump).is_err(),
+                "{decl} {field}"
+            );
+        }
+    }
+    let e = same_declarations(
+        legacy,
+        &v2("fn f(x : CInt) -> IO CInt {- no -};", "a : CInt;"),
+    )
+    .unwrap_err();
     assert!(e.contains("the v2 output does not parse"), "{e}");
 }
 
@@ -390,6 +425,36 @@ main = do
     props <- peek p
     print (VkPhysicalDeviceLimits.maxComputeSharedMemorySize (VkPhysicalDeviceProperties.limits props))
     print (VkPhysicalDeviceProperties.deviceType props == VK_PHYSICAL_DEVICE_TYPE_CPU))
+"#;
+
+/// [`VULKAN_MAIN`] in the v2 syntax (FEAT-0306).
+const VULKAN_MAIN_V2: &str = r#"module Main;
+
+import Foreign;
+import Bindings;
+
+fn main() -> IO () do {
+  print (VK_API_VERSION_1_0, VK_STRUCTURE_TYPE_APPLICATION_INFO, VK_SUCCESS);
+  print (sizeOf (nullPtr : Ptr VkPhysicalDeviceProperties));
+  (r, v) <- alloca (\p => do {
+    r <- vkEnumerateInstanceVersion p;
+    v <- peek p;
+    pure (r, v)
+  });
+  print (r == VK_SUCCESS, v);
+  withCString "app" (\name => do {
+    let app = MkVkApplicationInfo VK_STRUCTURE_TYPE_APPLICATION_INFO nullPtr name 1 nullPtr 0 VK_API_VERSION_1_0;
+    withValue app (\p => do {
+      app2 <- peek p;
+      print (app2 == app)
+    })
+  });
+  withValue zeroed (\p => do {
+    props <- peek p;
+    print (VkPhysicalDeviceLimits.maxComputeSharedMemorySize (VkPhysicalDeviceProperties.limits props));
+    print (VkPhysicalDeviceProperties.deviceType props == VK_PHYSICAL_DEVICE_TYPE_CPU)
+  })
+}
 "#;
 
 fn run(bin: &Path, args: &[String], cwd: &Path) -> cirka_testkit::RunOutput {
@@ -568,7 +633,8 @@ fn bindgen_run() {
 }
 
 /// Whole system headers: every declaration is read (no layout falls back
-/// to an opaque type) and printed in both languages.
+/// to an opaque type) and printed in both languages, CirkaLang in both
+/// syntaxes, which parse to the same AST (FEAT-0306).
 #[test]
 fn bindgen_system_headers() {
     cirka_testkit::init();
@@ -599,6 +665,7 @@ fn bindgen_system_headers() {
         };
         let hs = cirka_bindgen::print(&h, &opts, Lang::Haskell, header);
         let cirka = cirka_bindgen::print(&h, &opts, Lang::Cirka, header);
+        let cirka_v2 = cirka_bindgen::print(&h, &in_syntax(&opts, Syntax::V2), Lang::Cirka, header);
         let count = |f: fn(&Def) -> bool| h.items.iter().filter(|it| f(&it.def)).count();
         let functions = count(|d| matches!(d, Def::Function(_)));
         let records = count(|d| matches!(d, Def::Record(_)));
@@ -615,6 +682,20 @@ fn bindgen_system_headers() {
                 failures.push(format!("<{header}>: {} is opaque: {why}", it.name));
             }
         }
+        // The v2 output declares what the legacy one declares.
+        let start = std::time::Instant::now();
+        if let Err(e) =
+            same_declarations_by(&cirka, &cirka_v2, cirkalang_syntax::print::print_module)
+        {
+            failures.push(format!("<{header}>: {e}"));
+        }
+        eprintln!(
+            "[bindgen-system] <{header}>: the outputs in the two syntaxes ({} and {} bytes) \
+             compared in {:.2?}",
+            cirka.len(),
+            cirka_v2.len(),
+            start.elapsed()
+        );
         // The module `Vulkan.Sys` of the Vulkan library (FEAT-0251,
         // spec-v0.0.6.md §3) is this output; `CIRKA_BLESS=1` regenerates
         // it when the header changes.
@@ -639,18 +720,24 @@ fn bindgen_system_headers() {
         // thread, where the compiler runs: the wall-clock time of the same
         // work passed 30 s when the other tests loaded the machine
         // (BUG-0064). The LLVM tools of `-O2` run in child processes.
+        // The v2 output is checked too (FEAT-0306): it parses to the same
+        // AST, so -O2 adds nothing.
         if header == "vulkan/vulkan_core.h" {
-            for (what, opt_level) in [("checked", 0), ("compiled with -O2", 2)] {
+            for (what, name, text, main, flags, opt_level) in [
+                ("checked", "vulkan", &cirka, VULKAN_MAIN, &[][..], 0),
+                ("compiled with -O2", "vulkan", &cirka, VULKAN_MAIN, &[], 2),
+                (
+                    "in the v2 syntax checked",
+                    "vulkan-v2",
+                    &cirka_v2,
+                    VULKAN_MAIN_V2,
+                    &["--syntax=v2"],
+                    0,
+                ),
+            ] {
                 let start = std::time::Instant::now();
                 let cpu = cirka_testkit::thread_cpu_time();
-                match cirka_compiles(
-                    "bindgen-system",
-                    "vulkan",
-                    &cirka,
-                    VULKAN_MAIN,
-                    &[],
-                    opt_level,
-                ) {
+                match cirka_compiles("bindgen-system", name, text, main, flags, opt_level) {
                     Ok(()) => {
                         let t = start.elapsed();
                         let c = cpu
