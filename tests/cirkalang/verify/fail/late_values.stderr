@@ -19,7 +19,7 @@ error[E0501]: cannot prove the refinement of the parameter `d` of `Prelude.divNZ
    |                                 ^^^^^^^^^^ in `Main.flipped`
    = note: counterexample: d = 0
    = note: it is used as a value of type `Int -> Int`, whose parameter does not have this refinement
-   = help: pass a function that checks its argument and handles the values without this refinement, or give this refinement to the type of the values it is applied to
+   = help: pass a function that checks its argument and handles the values without this refinement, `\d => if d /= 0 then … else …`, or give this refinement to the type of the values it is applied to
 error[E0501]: cannot prove the refinement of the parameter `d` of `Prelude.divNZ`: `d /= 0`
   --> tests/cirkalang/verify/fail/late_values.cirka:24:18
    |
@@ -27,4 +27,4 @@ error[E0501]: cannot prove the refinement of the parameter `d` of `Prelude.divNZ
    |                  ^^^^^^^^^^ in `Main.inner`
    = note: counterexample: d = 0
    = note: it is used as a value of type `Int -> Int`, whose parameter does not have this refinement
-   = help: pass a function that checks its argument and handles the values without this refinement, or give this refinement to the type of the values it is applied to
+   = help: pass a function that checks its argument and handles the values without this refinement, `\d => if d /= 0 then … else …`, or give this refinement to the type of the values it is applied to

@@ -750,10 +750,18 @@ impl Totality_<'_> {
                         "no argument becomes structurally smaller along its recursive calls",
                     ),
                 };
-                d.with_help(
-                    "give a measure that decreases: `decreasing e` after a clause \
-                     (spec-v0.0.4.md §1.3)",
-                )
+                // Worded in the syntax of the declaration (FEAT-0306).
+                if self.prog.v2_files.contains(&span.file) {
+                    d.with_help(format!(
+                        "give a measure that decreases, after the result type in the header: \
+                         `fn {name}(…) -> R decreasing (e) {{ … }}` (spec-v0.0.4.md §1.3)"
+                    ))
+                } else {
+                    d.with_help(
+                        "give a measure that decreases: `decreasing e` after a clause \
+                         (spec-v0.0.4.md §1.3)",
+                    )
+                }
             }
             _ => Diagnostic::error(format!("`{name}` is declared `total` but is not total"))
                 .with_code("E0504")

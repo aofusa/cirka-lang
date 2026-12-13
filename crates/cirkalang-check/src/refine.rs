@@ -90,6 +90,9 @@ struct Subject<'a> {
     about: About<'a>,
     /// The predicate as source-like text.
     shown: String,
+    /// The obligation is in a file in the v2 syntax: its help is worded
+    /// in it (FEAT-0306).
+    v2: bool,
 }
 
 impl Subject<'_> {
@@ -161,12 +164,39 @@ impl Subject<'_> {
         if !help {
             return d;
         }
-        d.with_help(if c.result {
-            "give the function a result type with this refinement, or pass a function that \
-             checks its result"
-        } else {
-            "pass a function that checks its argument and handles the values without this \
-             refinement, or give this refinement to the type of the values it is applied to"
+        // The function that checks its argument, as a lambda, when the
+        // refinement names the parameter.
+        let lambda = match &c.param {
+            Some(x)
+                if !c.result
+                    && !c.nested
+                    && self.shown.chars().count() <= 40
+                    && self
+                        .shown
+                        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '\''))
+                        .any(|w| w == x) =>
+            {
+                Some(if self.v2 {
+                    format!("`\\{x} => if ({}) {{ … }} else {{ … }}`", self.shown)
+                } else {
+                    format!("`\\{x} => if {} then … else …`", self.shown)
+                })
+            }
+            _ => None,
+        };
+        d.with_help(match lambda {
+            _ if c.result => "give the function a result type with this refinement, or pass a \
+                              function that checks its result"
+                .to_string(),
+            Some(l) => format!(
+                "pass a function that checks its argument and handles the values without this \
+                 refinement, {l}, or give this refinement to the type of the values it is \
+                 applied to"
+            ),
+            None => "pass a function that checks its argument and handles the values without \
+                     this refinement, or give this refinement to the type of the values it is \
+                     applied to"
+                .to_string(),
         })
     }
 
@@ -252,6 +282,7 @@ pub fn check(
                 facts,
                 &ev.apply(ob.pred.clone(), ob.val.clone(), Icit::Expl),
             ),
+            v2: prog.v2_files.contains(&site.span.file),
         };
         let Some((verdict, d)) = obligation(ev, solver, prog, facts, &names, ob, &subject) else {
             continue;

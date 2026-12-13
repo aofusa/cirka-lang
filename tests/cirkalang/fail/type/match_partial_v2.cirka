@@ -1,0 +1,23 @@
+-- syntax: v2
+-- The help of a match that misses a case names the alternative to add, and
+-- `partial` where it would make the case panic (FEAT-0306).
+module Main;
+
+data Color { Red; Green; Blue; }
+
+fn name(c : Color) -> String {
+  match c {
+    Red => "red";
+    Green => "green";
+  }
+}
+
+fn choose(n : Int) -> IO (Maybe Int) { pure (if (n > 0) { Just n } else { Nothing }) }
+
+fn main() -> IO () {
+  do {
+    Just x <- choose 3;
+    putStrLn (name Red);
+    printInt x;
+  }
+}

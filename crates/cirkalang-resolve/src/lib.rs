@@ -1359,6 +1359,8 @@ impl<'s> Resolver<'s> {
         }
     }
 
+    /// A name no source name is: it has a `$`. (The elaborator knows the
+    /// value of `p <- e` in a `do` block by its name `bind$N`.)
     fn fresh_name(&mut self, base: &str) -> String {
         self.fresh += 1;
         format!("{base}${}", self.fresh)

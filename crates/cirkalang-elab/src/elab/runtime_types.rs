@@ -17,8 +17,8 @@ pub(super) struct TypeArg {
     pub dom: Val,
     /// The argument, in `cx`.
     pub arg: Term,
-    /// The function applied, when it is a global (its name).
-    pub callee: Option<String>,
+    /// The function applied, when it is a global.
+    pub callee: Option<GName>,
     /// The name of the parameter, or its position among the explicit
     /// parameters (from 1).
     pub param: Result<String, usize>,
@@ -129,10 +129,17 @@ impl<'r> Elab<'r> {
                 format!(
                     "in code that runs, `{x}` is bound to {value}; types do not exist at runtime"
                 ),
-                format!(
-                    "make the binding of `{x}` erased (multiplicity 0), or use the type only in \
-                     types"
-                ),
+                if self.in_v2(span) {
+                    format!(
+                        "make the binding of `{x}` erased, `let erased {x} = …;`, or use the type \
+                         only in types"
+                    )
+                } else {
+                    format!(
+                        "make the binding of `{x}` erased, `let 0 {x} = …`, or use the type only \
+                         in types"
+                    )
+                },
             ),
             TypeValueUse::Case => (
                 "a type is matched at runtime".to_string(),
@@ -148,7 +155,14 @@ impl<'r> Elab<'r> {
     }
 
     fn report_type_at_runtime(&self, a: &TypeArg) {
-        let to = match &a.callee {
+        let callee = a.callee.map(|g| self.prog.name(g).to_string());
+        // The help is worded in the syntax of the function's declaration,
+        // which it changes.
+        let v2 = match a.callee {
+            Some(g) => self.declared_in_v2(g),
+            None => self.in_v2(a.span),
+        };
+        let to = match &callee {
             Some(f) => format!("`{f}`"),
             None => "this function".to_string(),
         };
@@ -164,11 +178,18 @@ impl<'r> Elab<'r> {
                 ordinal(*k)
             ),
         };
-        let help = match (&a.callee, &a.param) {
-            (Some(f), Ok(x)) => format!(
-                "make the parameter `{x}` of `{f}` erased (multiplicity 0), or do not pass a type \
+        let help = match (&callee, &a.param) {
+            (Some(f), Ok(x)) if v2 => format!(
+                "make the parameter `{x}` of `{f}` erased, `erased {x} : …`, or do not pass a type \
                  here"
             ),
+            (Some(f), Ok(x)) => format!(
+                "make the parameter `{x}` of `{f}` erased, `(0 {x} : …)`, or do not pass a type \
+                 here"
+            ),
+            _ if v2 => "a type exists only at compile time: use it in a type, or pass it to an \
+                        `erased` parameter"
+                .to_string(),
             _ => "a type exists only at compile time: use it in a type, or pass it to a \
                   parameter of multiplicity 0"
                 .to_string(),

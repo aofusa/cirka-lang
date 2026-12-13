@@ -127,7 +127,7 @@ fn compile_file(
         cirkalang_resolve::resolve_file(sm, main_file, roots, &ropts)
     })?;
     let libs = library_modules(sm, &rp);
-    compile_resolved(rp, &libs, opts, name)
+    compile_resolved(sm, rp, &libs, opts, name)
 }
 
 /// The modules read from the libraries of the compiler (`lib_dir()`): the
@@ -241,7 +241,7 @@ fn compile_package_at(
         })?
     };
     let libs = library_modules(sm, &rp);
-    compile_resolved(rp, &libs, opts, &w.root.name)
+    compile_resolved(sm, rp, &libs, opts, &w.root.name)
 }
 
 /// The frontend options.
@@ -326,6 +326,7 @@ fn frontend_flags(opts: &Options) -> Result<Flags, Diagnostic> {
 }
 
 fn compile_resolved(
+    sm: &SourceMap,
     rp: rast::Program,
     libs: &HashSet<String>,
     opts: &Options,
@@ -340,7 +341,7 @@ fn compile_resolved(
     })?;
     let flags = frontend_flags(opts).map_err(|d| vec![d])?;
     let el = timed(opts, "elaborate", || {
-        cirkalang_elab::elaborate_with(&rp, flags.every_extern_item)
+        cirkalang_elab::elaborate_in(&rp, sm, flags.every_extern_item)
     });
     let (errors, warnings): (Vec<Diagnostic>, Vec<Diagnostic>) =
         el.diags.into_iter().partition(|d| d.is_error());

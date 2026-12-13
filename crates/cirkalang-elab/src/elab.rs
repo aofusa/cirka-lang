@@ -151,8 +151,150 @@ struct Row {
     clause: usize,
 }
 
+/// `f(a, b)` (FEAT-0306): the function so far, the tuple, its components
+/// (and whether each is written without parentheses) and the type of the
+/// parameter the tuple was given to.
+struct TupleCall {
+    callee: Span,
+    tuple: Span,
+    parts: Vec<(Span, bool)>,
+    expected: String,
+    /// The number of errors, and of such calls reported, before the
+    /// components were checked: the type of the tuple is shown only when
+    /// they have no errors of their own.
+    errors_before: usize,
+    calls_before: usize,
+}
+
+/// Two function types that differ in a precondition (FEAT-0305): the
+/// preconditions where they differ, shown (`None` on a side without one),
+/// and the explicit parameters of the actual type before that point and in
+/// all, named for a lambda.
+struct PreconditionDiff {
+    expected: Option<String>,
+    actual: Option<String>,
+    before: Vec<String>,
+    all: Vec<String>,
+}
+
+/// Names for the parameters of a lambda: the binders' own, or `x1`, `x2`…
+/// for one that has none (`_`, a generated name) or repeats one.
+fn lambda_names(binders: &[Name]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (i, x) in binders.iter().enumerate() {
+        let named = x.starts_with(|c: char| c.is_lowercase())
+            && x.chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '\'')
+            && !out.iter().any(|o| **o == **x);
+        out.push(if named {
+            x.to_string()
+        } else {
+            format!("x{}", i + 1)
+        });
+    }
+    out
+}
+
+/// `s` can be the head of an application as it is: an atom or an
+/// application, with no operator or keyword outside parentheses.
+fn applies_as_head(s: &str) -> bool {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut word = String::new();
+    let keyword = |w: &str| {
+        matches!(
+            w,
+            "if" | "then"
+                | "else"
+                | "case"
+                | "of"
+                | "let"
+                | "in"
+                | "do"
+                | "match"
+                | "where"
+                | "with"
+        )
+    };
+    for ch in s.chars() {
+        if in_string {
+            in_string = ch != '"';
+            continue;
+        }
+        if ch.is_alphanumeric() || ch == '_' || ch == '\'' {
+            word.push(ch);
+            continue;
+        }
+        if depth == 0 && keyword(&word) {
+            return false;
+        }
+        word.clear();
+        match ch {
+            '"' => in_string = true,
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            ' ' | '.' => {}
+            _ if depth > 0 => {}
+            _ => return false,
+        }
+    }
+    !(depth == 0 && keyword(&word))
+}
+
+/// `s` is in parentheses as a whole: `(a + b)`, not `(a) + (b)`.
+fn parenthesized(s: &str) -> bool {
+    if !s.starts_with('(') {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut chars = s.char_indices().peekable();
+    while let Some((i, ch)) = chars.next() {
+        match ch {
+            '"' => in_string = !in_string,
+            '\\' if in_string => {
+                chars.next();
+            }
+            '(' if !in_string => depth += 1,
+            ')' if !in_string => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return i + 1 == s.len();
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// `e` needs no parentheses as an argument.
+fn is_atomic(e: &rast::Expr) -> bool {
+    matches!(
+        e.kind,
+        ExprKind::Local(_)
+            | ExprKind::Global(_)
+            | ExprKind::Lit(_)
+            | ExprKind::Hole(_)
+            | ExprKind::Wildcard
+            | ExprKind::Unit
+            | ExprKind::Tuple(_)
+            | ExprKind::List(_)
+    )
+}
+
+/// What a match is, for its messages.
+enum MatchKind {
+    /// The clauses of the function with this (qualified) name.
+    Clauses(String),
+    /// A `case` (`match`) or `with`.
+    Case,
+    /// The pattern of a `do` statement `p <- e` (spec-v0.0.3.md §5).
+    DoBind,
+}
+
 struct ClauseInfo {
-    what: String,
+    what: MatchKind,
     used: Vec<bool>,
     spans: Vec<Span>,
     top: Vec<u32>,
@@ -206,6 +348,13 @@ enum Phase {
 
 pub struct Elab<'r> {
     rp: &'r rast::Program,
+    /// The sources, for the rewrite examples of helps (FEAT-0306).
+    pub sources: Option<&'r cirka_diagnostics::SourceMap>,
+    /// The rewrites of the calls `f(a, b)` already reported, by the place
+    /// of the call: an enclosing one quotes them (FEAT-0306).
+    tuple_rewrites: RefCell<HashMap<Span, String>>,
+    /// The number of those calls reported.
+    tuple_calls: Cell<usize>,
     pub prog: Program,
     metas: Metas,
     meta_spans: RefCell<Vec<Span>>,
@@ -324,6 +473,12 @@ impl<'r> Elab<'r> {
             proofs_trusted: false,
             unused: HashSet::new(),
             heights: vec![0; rp.globals.len()],
+            v2_files: rp
+                .modules
+                .iter()
+                .filter(|m| m.syntax == cirkalang_resolve::Syntax::V2)
+                .map(|m| m.file)
+                .collect(),
         };
         let f = |n: &str| rp.find("Prelude", n);
         prog.builtins = Builtins {
@@ -394,6 +549,9 @@ impl<'r> Elab<'r> {
         };
         Elab {
             rp,
+            sources: None,
+            tuple_rewrites: RefCell::new(HashMap::new()),
+            tuple_calls: Cell::new(0),
             prog,
             metas: Metas::default(),
             meta_spans: RefCell::new(Vec::new()),
@@ -1392,17 +1550,13 @@ impl<'r> Elab<'r> {
                         );
                     // The result type is not reported again as unknown.
                     self.fail_metas(&self.quote(cx, expected));
-                } else if let Some(two) = precondition {
-                    if two {
+                } else if let Some(pd) = precondition {
+                    if pd.expected.is_some() && pd.actual.is_some() {
                         d = d.with_note(
                             "functions with different preconditions have different types",
                         );
                     }
-                    d = d.with_help(
-                        "a function with a precondition (`requires`) is a value only once the \
-                         parameters that the precondition names are given: take them with a \
-                         lambda, as `\\x => f a x` (12-cirkalang.md §9.1)",
-                    );
+                    d = d.with_help(self.precondition_help(&pd, span));
                 } else if let Some(diff) = self.refinement_difference(cx, expected, actual) {
                     // Function types inside other types (FEAT-0306).
                     d = match diff {
@@ -2016,8 +2170,7 @@ impl<'r> Elab<'r> {
                                 cx: cx.clone(),
                                 dom: (*dom).clone(),
                                 arg: m.clone(),
-                                callee: runtime_types::head_global(&t)
-                                    .map(|g| self.prog.name(g).to_string()),
+                                callee: runtime_types::head_global(&t),
                                 param: Ok(x.to_string()),
                                 span,
                             },
@@ -2479,6 +2632,141 @@ impl<'r> Elab<'r> {
         }
     }
 
+    /// `span` is in a file in the v2 syntax: helps are worded in it
+    /// (FEAT-0306).
+    pub(crate) fn in_v2(&self, span: Span) -> bool {
+        self.prog.v2_files.contains(&span.file)
+    }
+
+    /// The global `g` is declared in a file in the v2 syntax.
+    pub(crate) fn declared_in_v2(&self, g: GName) -> bool {
+        self.rp
+            .globals
+            .get(g.0 as usize)
+            .is_some_and(|gi| self.in_v2(gi.span))
+    }
+
+    /// The source at `span` when it is one line of at most 60 characters,
+    /// for a rewrite example (FEAT-0306).
+    pub(crate) fn snippet(&self, span: Span) -> Option<&'r str> {
+        self.sources.and_then(|sm| sm.snippet(span, 60))
+    }
+
+    /// A value of type `dom` is never a pair: a function, or a data or
+    /// primitive type other than `Pair`, or a refinement of one. Not a
+    /// type still unknown, nor a sort: `(Int, Bool)` is a type
+    /// (`Either (Int, Bool) String`).
+    fn never_pair(&self, dom: &Val) -> bool {
+        match self.whnf(dom) {
+            Val::Pi(..) => true,
+            Val::Data(g, _) => Some(g) != self.prog.builtins.pair,
+            Val::Neutral(Head::Global(g), es) => match &es[..] {
+                [] => matches!(self.prog.get(g), Global::Prim { .. }),
+                [Elim::App(base, _), Elim::App(..)] if Some(g) == self.prog.builtins.subset_of => {
+                    self.never_pair(base)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The number of explicit parameters of the type `ty` (in a context
+    /// of `lvl` variables).
+    fn explicit_params(&self, lvl: u32, ty: &Val) -> usize {
+        let mut n = 0;
+        let mut t = self.whnf(ty);
+        let mut l = lvl;
+        while let Val::Pi(_, _, icit, _, c) = t {
+            n += usize::from(icit == Icit::Expl);
+            t = self.whnf(&self.ev().inst(&c, Val::var(l)));
+            l += 1;
+        }
+        n
+    }
+
+    /// E1200 for `f(a, b)` (FEAT-0306): the tuple given to the function
+    /// at `t.callee`, which takes its arguments one at a time. Its
+    /// components were checked as the next arguments, against `found`.
+    fn tuple_call(&self, cx: &Cxt, t: &TupleCall, found: &[Val]) -> Diagnostic {
+        let whole = t.callee.to(t.tuple);
+        let call = self.snippet(whole);
+        let f = self.snippet(t.callee);
+        // Each component as an argument; one that is itself such a call
+        // is rewritten too (`add(1, add(2, 3))`, `add 1 (add 2 3)`).
+        let parts: Option<Vec<String>> = t
+            .parts
+            .iter()
+            .map(|&(s, atomic)| {
+                if let Some(r) = self.tuple_rewrites.borrow().get(&s) {
+                    return Some(format!("({r})"));
+                }
+                self.snippet(s).map(|x| {
+                    if (atomic && !x.starts_with('-')) || parenthesized(x) {
+                        x.to_string()
+                    } else {
+                        format!("({x})")
+                    }
+                })
+            })
+            .collect();
+        let rewritten = f
+            .zip(parts)
+            .map(|(f, ps)| format!("{f} {}", ps.join(" ")))
+            .filter(|r| r.chars().count() <= 60);
+        // The type the tuple would have: the pair of the types its
+        // components were checked against.
+        let pair = self.prog.builtins.pair.and_then(|p| {
+            let mut it = found.iter().rev();
+            let last = it.next()?.clone();
+            Some(it.fold(last, |acc, a| {
+                Val::Data(p, vec![(a.clone(), Icit::Expl), (acc, Icit::Expl)])
+            }))
+        });
+        let mut d = Diagnostic::error("type mismatch")
+            .with_code("E1200")
+            .with_label(t.tuple, "one argument: a tuple")
+            .with_note(format!("expected `{}`", t.expected));
+        let calls = self.tuple_calls.get();
+        self.tuple_calls.set(calls + 1);
+        let own_errors = self
+            .error_count()
+            .saturating_sub(t.errors_before)
+            .saturating_sub(calls - t.calls_before);
+        if let Some(p) = pair
+            && found.len() == t.parts.len()
+            && own_errors == 0
+        {
+            d = d.with_note(format!("   found `{}`", self.show(cx, &p)));
+        }
+        d = d.with_note(match (call, f) {
+            (Some(c), Some(f)) => format!(
+                "`{c}` applies `{f}` to one tuple; a function takes its arguments one at a time"
+            ),
+            _ => "this applies the function to one tuple; a function takes its arguments one at \
+                  a time"
+                .to_string(),
+        });
+        match rewritten {
+            Some(r) => {
+                self.tuple_rewrites.borrow_mut().insert(whole, r.clone());
+                d.with_help(format!("apply it to each argument in turn: `{r}`"))
+                    .with_suggestion(whole, r)
+            }
+            None => {
+                let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+                let args: Vec<&str> = (0..t.parts.len())
+                    .map(|i| names.get(i).copied().unwrap_or("x"))
+                    .collect();
+                let head = f.filter(|f| f.chars().count() <= 30).unwrap_or("f");
+                d.with_help(format!(
+                    "apply it to each argument in turn: `{head} {}`",
+                    args.join(" ")
+                ))
+            }
+        }
+    }
+
     fn infer_app(&self, cx: &mut Cxt, e: &rast::Expr, rig: Mult) -> (Term, Val) {
         let mut args = Vec::new();
         let mut h = e;
@@ -2552,7 +2840,13 @@ impl<'r> Elab<'r> {
         };
         // A linear argument that is not a variable (whose usage is tracked).
         let mut lin_arg = None;
-        for a in args {
+        // The arguments still to apply: `f(a, b)` puts the components of
+        // the tuple in front (FEAT-0306), applied one at a time.
+        let mut to_apply: std::collections::VecDeque<&rast::Expr> = args.into_iter().collect();
+        // `f(a, b)` while its components are applied: what to report, the
+        // types they are checked against, and how many are left.
+        let mut spread: Option<(TupleCall, Vec<Val>, usize)> = None;
+        while let Some(a) = to_apply.pop_front() {
             let (t2, ty2) = self.insert_implicits(cx, t, ty, span);
             t = t2;
             ty = ty2;
@@ -2590,8 +2884,35 @@ impl<'r> Elab<'r> {
                     ty = pv;
                 }
             }
+            // `f(a, b)` where `f` takes its arguments one at a time and its
+            // parameter is never a pair: the components are its next
+            // arguments, checked as such (FEAT-0306).
+            if spread.is_none()
+                && let ExprKind::Tuple(cs) = &a.kind
+                && cs.len() >= 2
+                && let Val::Pi(_, _, Icit::Expl, dom, _) = self.whnf(&ty)
+                && self.never_pair(&dom)
+                && self.explicit_params(cx.lvl(), &ty) >= cs.len()
+            {
+                let call = TupleCall {
+                    callee: span,
+                    tuple: sp(a),
+                    parts: cs.iter().map(|c| (sp(c), is_atomic(c))).collect(),
+                    expected: self.show(cx, &dom),
+                    errors_before: self.error_count(),
+                    calls_before: self.tuple_calls.get(),
+                };
+                spread = Some((call, Vec::new(), cs.len()));
+                for c in cs.iter().rev() {
+                    to_apply.push_front(c);
+                }
+                continue;
+            }
             match self.whnf(&ty) {
                 Val::Pi(px, m, Icit::Expl, dom, c) => {
+                    if let Some((_, found, _)) = &mut spread {
+                        found.push(dom.as_ref().clone());
+                    }
                     let con_field = is_con && !con_shared.get(expl_k).copied().unwrap_or(false);
                     expl_k += 1;
                     let arg_errors = self.error_count();
@@ -2658,7 +2979,7 @@ impl<'r> Elab<'r> {
                                 cx: cx.clone(),
                                 dom: (*dom).clone(),
                                 arg: at.clone(),
-                                callee: callee.map(|g| self.prog.name(g).to_string()),
+                                callee,
                                 param: coerce::user_name(&px).ok_or(expl_k),
                                 span: sp(a),
                             },
@@ -2681,18 +3002,40 @@ impl<'r> Elab<'r> {
                     ty = Val::Error;
                 }
                 other => {
-                    self.report(
-                        self.error(
+                    let mut d = self
+                        .error(
                             "E1204",
                             sp(a),
                             "too many arguments, or a value that is not a function is applied",
                         )
-                        .with_secondary(span, format!("this has type `{}`", self.show(cx, &other))),
-                    );
+                        .with_secondary(span, format!("this has type `{}`", self.show(cx, &other)));
+                    // `zero()` of other languages (FEAT-0306).
+                    if matches!(a.kind, ExprKind::Unit)
+                        && let Some(f) = self.snippet(span)
+                    {
+                        d = d
+                            .with_help(format!("`{f}` takes no arguments: write `{f}`"))
+                            .with_suggestion(Span::new(span.file, span.end, sp(a).end), "");
+                    }
+                    self.report(d);
+                    if let Some((call, found, _)) = spread.take() {
+                        self.report(self.tuple_call(cx, &call, &found));
+                    }
                     return (Term::Error, Val::Error);
                 }
             }
             span = span.to(sp(a));
+            if let Some((_, _, left)) = &mut spread {
+                *left -= 1;
+                if *left == 0
+                    && let Some((call, found, _)) = spread.take()
+                {
+                    self.report(self.tuple_call(cx, &call, &found));
+                }
+            }
+        }
+        if let Some((call, found, _)) = spread.take() {
+            self.report(self.tuple_call(cx, &call, &found));
         }
         // The result may keep the linear argument (a partial application, an
         // action or a closure in a data value) without showing it in its
@@ -3323,8 +3666,14 @@ impl<'r> Elab<'r> {
         rig: Mult,
         span: Span,
     ) -> Term {
+        // The resolver matches the value of `p <- e` in a `do` block,
+        // bound to a fresh `bind$N`, with a `case`.
+        let what = match &s.kind {
+            ExprKind::Local(x) if x.starts_with("bind$") => MatchKind::DoBind,
+            _ => MatchKind::Case,
+        };
         let mut ci = ClauseInfo {
-            what: "case".into(),
+            what,
             used: vec![false; alts.len()],
             spans: alts.iter().map(|a| a.pat.span).collect(),
             top: Vec::new(),
@@ -3465,10 +3814,11 @@ impl<'r> Elab<'r> {
         for (i, u) in ci.used.iter().enumerate() {
             if !u {
                 self.report(
-                    Diagnostic::warning(if ci.what == "case" {
-                        "unreachable alternative".to_string()
-                    } else {
-                        format!("unreachable clause of `{}`", ci.what)
+                    Diagnostic::warning(match &ci.what {
+                        MatchKind::Clauses(f) => format!("unreachable clause of `{f}`"),
+                        MatchKind::Case | MatchKind::DoBind => {
+                            "unreachable alternative".to_string()
+                        }
                     })
                     .with_code("W1231")
                     .with_label(ci.spans[i], "never matched"),
@@ -3575,7 +3925,7 @@ impl<'r> Elab<'r> {
             })
             .collect();
         let mut ci = ClauseInfo {
-            what: name.to_string(),
+            what: MatchKind::Clauses(name.to_string()),
             used: vec![false; clauses.len()],
             spans: clauses.iter().map(|c| c.span).collect(),
             top: cols,
@@ -3623,13 +3973,9 @@ impl<'r> Elab<'r> {
                 None => "_".into(),
             }
         }
-        if ci.what != "case" {
+        if let MatchKind::Clauses(f) = &ci.what {
             let a: Vec<String> = ci.top.iter().map(|l| show(cx, *l, false, false)).collect();
-            format!(
-                "{} {}",
-                ci.what.rsplit('.').next().unwrap_or(&ci.what),
-                a.join(" ")
-            )
+            format!("{} {}", f.rsplit('.').next().unwrap_or(f), a.join(" "))
         } else if ci.top.len() > 1 {
             // A match on a tuple of variables: the missing tuple.
             let a: Vec<String> = ci.top.iter().map(|l| show(cx, *l, true, true)).collect();
@@ -3637,6 +3983,40 @@ impl<'r> Elab<'r> {
         } else {
             let a: Vec<String> = ci.top.iter().map(|l| show(cx, *l, false, false)).collect();
             a.join(" ")
+        }
+    }
+
+    /// The help of E1230 for the match `ci`, whose case `ex` is missing,
+    /// worded for its kind and syntax (FEAT-0306): `partial` is offered
+    /// where it would make the case panic (as `compile` does).
+    fn missing_case_help(&self, ci: &ClauseInfo, ex: &str, rig: Mult) -> String {
+        let v2 = self.in_v2(ci.span);
+        let partial = self.in_body.get()
+            && rig != Mult::Zero
+            && self.erased.get().is_none()
+            && !self.in_type.get();
+        let or_partial = if !partial {
+            String::new()
+        } else if v2 {
+            let current = self.current.borrow();
+            let f = current.rsplit('.').next().unwrap_or(&current);
+            format!(", or declare the function `partial`: `partial fn {f}(…)`")
+        } else {
+            ", or declare the function `partial`".to_string()
+        };
+        let end = if v2 { ";" } else { "" };
+        match &ci.what {
+            MatchKind::Clauses(_) => "add a clause for the missing case (use `panic` for \
+                                      impossible cases), or declare the function `partial`"
+                .to_string(),
+            MatchKind::Case => format!(
+                "add an alternative for it, `{ex} => …{end}` (use `panic` if it cannot \
+                 happen){or_partial}"
+            ),
+            MatchKind::DoBind => format!(
+                "add an alternative for it after the expression, `| {ex} => …` (use `panic` if \
+                 it cannot happen){or_partial}"
+            ),
         }
     }
 
@@ -3685,12 +4065,7 @@ impl<'r> Elab<'r> {
                     Icit::Expl,
                 );
             }
-            let help = if ci.what == "case" {
-                "add a clause for the missing case (use `panic` for impossible cases)"
-            } else {
-                "add a clause for the missing case (use `panic` for impossible cases), \
-                 or declare the function `partial`"
-            };
+            let help = self.missing_case_help(ci, &ex, rig);
             self.report(
                 self.error("E1230", ci.span, "patterns are not exhaustive")
                     .with_note(format!("missing case: `{ex}`"))
@@ -6226,14 +6601,81 @@ impl Elab<'_> {
         self.ev().precondition(Mult::Zero, Icit::Impl, dom)
     }
 
+    /// The help of a mismatch of two function types that differ in a
+    /// precondition (FEAT-0306): the lambda that gives the function at
+    /// `span` its parameters, worded in the syntax of its file.
+    fn precondition_help(&self, pd: &PreconditionDiff, span: Span) -> String {
+        let v2 = self.in_v2(span);
+        let lambda = |ps: &[String], f: &str| {
+            let sep = if v2 { ", " } else { " " };
+            format!("\\{} => {f} {}", ps.join(sep), ps.join(" "))
+        };
+        // The function as written, without its parentheses, and as the
+        // head of an application.
+        let (shown, head) = match self.snippet(span) {
+            Some(s) => {
+                let s = if parenthesized(s) {
+                    &s[1..s.len() - 1]
+                } else {
+                    s
+                };
+                let head = if applies_as_head(s) {
+                    s.to_string()
+                } else {
+                    format!("({s})")
+                };
+                (format!("`{s}`"), head)
+            }
+            None => ("the function".to_string(), "f".to_string()),
+        };
+        match (&pd.expected, &pd.actual) {
+            // The function applied to fewer arguments than its
+            // precondition names (`map (safeDiv 10) ds`).
+            (None, Some(p)) if !pd.before.is_empty() => {
+                let names: Vec<String> = pd.before.iter().map(|x| format!("`{x}`")).collect();
+                let (who, verb, them) = match names.as_slice() {
+                    [x] => (x.clone(), "is", x.clone()),
+                    [init @ .., last] => (
+                        format!("{} and {last}", init.join(", ")),
+                        "are",
+                        "them".to_string(),
+                    ),
+                    [] => (String::new(), "is", String::new()),
+                };
+                format!(
+                    "{shown} is a value only once {who}, which its precondition `{p}` names, \
+                     {verb} given: take {them} with a lambda, `{}` (12-cirkalang.md §9.1)",
+                    lambda(&pd.before, &head)
+                )
+            }
+            (Some(q), Some(p)) => format!(
+                "{shown} requires `{p}` where `{q}` is expected: a function value carries its \
+                 precondition in its type; take the parameters with a lambda, `{}`",
+                lambda(&pd.all, &head)
+            ),
+            (Some(q), None) => format!(
+                "{shown} has no precondition where `{q}` is expected: a function value carries \
+                 its precondition in its type; take the parameters with a lambda, `{}`",
+                lambda(&pd.all, &head)
+            ),
+            _ => "a function with a precondition is a value only once the parameters that the \
+                  precondition names are given: take them with a lambda (12-cirkalang.md §9.1)"
+                .to_string(),
+        }
+    }
+
     /// Whether two function types differ first in a precondition
     /// ([`Elab::precondition`]): their parameters, in order, are the same
     /// (or not known yet) up to one that is a precondition on one side
-    /// only (`Some(false)`), or two different preconditions (`Some(true)`).
-    /// Then the function is used as a value without the parameters that
-    /// its precondition names, and the help is the lambda that gives them
-    /// (FEAT-0305).
-    fn precondition_differs(&self, cx: &Cxt, expected: &Val, actual: &Val) -> Option<bool> {
+    /// only, or two different preconditions. Then the function is used as
+    /// a value without the parameters that its precondition names, and the
+    /// help is the lambda that gives them (FEAT-0305).
+    fn precondition_differs(
+        &self,
+        cx: &Cxt,
+        expected: &Val,
+        actual: &Val,
+    ) -> Option<PreconditionDiff> {
         let ev = self.ev();
         // Two types that may be the same: equal, or not known yet.
         let same = |lvl: u32, a: &Val, b: &Val| {
@@ -6249,16 +6691,52 @@ impl Elab<'_> {
             return None;
         }
         let mut lvl = cx.lvl();
+        // The names of the binders gone under, on each side, and the
+        // explicit ones of `actual`.
+        let (mut names_e, mut names_a) = (cx.names.clone(), cx.names.clone());
+        let mut before = Vec::new();
         loop {
-            match (pre(&e), pre(&a)) {
-                (Some(p), Some(q)) if !same(lvl, &p, &q) => return Some(true),
-                (Some(_), None) | (None, Some(_)) => return Some(false),
-                _ => {}
+            let (p, q) = (pre(&e), pre(&a));
+            let differ = match (&p, &q) {
+                (Some(p), Some(q)) => !same(lvl, p, q),
+                (None, None) => false,
+                _ => true,
+            };
+            if differ {
+                // The predicate `\u => p` of a precondition, shown as `p`.
+                let show = |names: &mut Vec<Name>, v: &Val| match ev.quote(lvl, v) {
+                    Term::Lam(u, _, _, _, body) => {
+                        names.push(u);
+                        print_term(&self.prog, names, &body)
+                    }
+                    t => print_term(&self.prog, names, &t),
+                };
+                // All the explicit parameters of `actual`.
+                let mut all = before.clone();
+                let (mut t, mut l) = (a.clone(), lvl);
+                while let Val::Pi(x, _, i, _, c) = t {
+                    if i == Icit::Expl {
+                        all.push(x);
+                    }
+                    t = self.whnf(&ev.inst(&c, Val::var(l)));
+                    l += 1;
+                }
+                return Some(PreconditionDiff {
+                    expected: p.map(|p| show(&mut names_e, &p)),
+                    actual: q.map(|q| show(&mut names_a, &q)),
+                    before: lambda_names(&before),
+                    all: lambda_names(&all),
+                });
             }
             match (&e, &a) {
-                (Val::Pi(_, m1, i1, d1, c1), Val::Pi(_, m2, i2, d2, c2))
+                (Val::Pi(x1, m1, i1, d1, c1), Val::Pi(x2, m2, i2, d2, c2))
                     if m1 == m2 && i1 == i2 && same(lvl, d1, d2) =>
                 {
+                    names_e.push(x1.clone());
+                    names_a.push(x2.clone());
+                    if *i2 == Icit::Expl {
+                        before.push(x2.clone());
+                    }
                     let x = Val::var(lvl);
                     (e, a) = (
                         self.whnf(&ev.inst(c1, x.clone())),
@@ -6337,7 +6815,7 @@ impl Elab<'_> {
         let at = self.quote(cx, &sty);
         let l = self.push(cx, "with$", Mult::Many, &sty, None, sp(s), None);
         let mut ci = ClauseInfo {
-            what: "case".into(),
+            what: MatchKind::Case,
             used: vec![false; alts.len()],
             spans: alts.iter().map(|a| a.pat.span).collect(),
             top: vec![l],

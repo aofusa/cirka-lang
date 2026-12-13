@@ -211,11 +211,20 @@ impl<'r> Elab<'r> {
                     // k` with `k` = `Type`, FEAT-0305) nor come from an
                     // erased variable.
                     if let Some((x, ty, declared)) = self.runtime_type_arg(&p.cx, &t) {
+                        // Worded in the syntax of the `impl` (FEAT-0306).
+                        let v2 = match super::runtime_types::head_global(&t) {
+                            Some(g) => self.declared_in_v2(g),
+                            None => self.in_v2(p.span),
+                        };
                         let help = if declared {
                             format!("write the sort of `{x}` in the `impl` instead of `_`")
-                        } else {
+                        } else if v2 {
                             format!(
                                 "declare `{x}` with multiplicity 0 in the `impl` (`erased {x} : …`)"
+                            )
+                        } else {
+                            format!(
+                                "declare `{x}` with multiplicity 0 in the `impl` (`{{0 {x} : …}}`)"
                             )
                         };
                         self.report(

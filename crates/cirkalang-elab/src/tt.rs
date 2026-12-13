@@ -765,6 +765,9 @@ pub struct Program {
     /// definitions that do not match, unification unfolds the higher one
     /// first (`Ev::unify`).
     pub heights: Vec<u32>,
+    /// The files in the v2 syntax: the helps of later stages are worded in
+    /// the syntax of the file they point to (FEAT-0306, ADR-162).
+    pub v2_files: HashSet<cirka_diagnostics::FileId>,
 }
 
 /// A place where a value must satisfy a refinement.

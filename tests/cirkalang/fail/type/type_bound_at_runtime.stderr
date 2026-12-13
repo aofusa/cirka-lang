@@ -4,7 +4,7 @@ error[E1240]: a type is bound at runtime to `t`
 8 | bound = let t = Int in 1
   |             ^
   = note: in code that runs, `t` is bound to the type `Int`; types do not exist at runtime
-  = help: make the binding of `t` erased (multiplicity 0), or use the type only in types
+  = help: make the binding of `t` erased, `let 0 t = …`, or use the type only in types
 error[E1240]: a type is matched at runtime
   --> tests/cirkalang/fail/type/type_bound_at_runtime.cirka:11:16
    |
@@ -18,11 +18,11 @@ error[E1240]: a type is bound at runtime to `f`
 15 | family = let f = \(b : Bool) => if b then Int else Bool in 1
    |              ^
    = note: in code that runs, `f` is bound to `\b => case b of { False => Bool; True => Int }`, a function that returns a type; types do not exist at runtime
-   = help: make the binding of `f` erased (multiplicity 0), or use the type only in types
+   = help: make the binding of `f` erased, `let 0 f = …`, or use the type only in types
 error[E1240]: a type is bound at runtime to `t`
   --> tests/cirkalang/fail/type/type_bound_at_runtime.cirka:22:7
    |
 22 |   let t = Int
    |       ^
    = note: in code that runs, `t` is bound to the type `Int`; types do not exist at runtime
-   = help: make the binding of `t` erased (multiplicity 0), or use the type only in types
+   = help: make the binding of `t` erased, `let 0 t = …`, or use the type only in types

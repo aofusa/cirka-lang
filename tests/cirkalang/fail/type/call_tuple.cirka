@@ -1,0 +1,9 @@
+-- A call written as in other languages (FEAT-0306): `add(1, 2)` gives `add`
+-- one tuple; the help writes the arguments one at a time.
+module Main
+
+add : Int -> Int -> Int
+add x y = x + y
+
+main : IO ()
+main = printInt (add(1, 2))

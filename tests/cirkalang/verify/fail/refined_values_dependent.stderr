@@ -13,7 +13,7 @@ error[E0501]: cannot prove the refinement of the parameter `i` of `Data.Array.in
    |                       ^^^^^^^ in `Main.firstOf`
    = note: counterexample: i = -1, primArraySize arr = 0
    = note: it is used as a value of type `Array Int -> Int -> Int`, whose parameter does not have this refinement
-   = help: pass a function that checks its argument and handles the values without this refinement, or give this refinement to the type of the values it is applied to
+   = help: pass a function that checks its argument and handles the values without this refinement, `\i => if (0 <= i) && (i < (size arr)) then … else …`, or give this refinement to the type of the values it is applied to
 error[E0501]: cannot prove the refinement of the parameter `x` of `Main.clamp`: `lo <= hi`
   --> tests/cirkalang/verify/fail/refined_values_dependent.cirka:36:18
    |

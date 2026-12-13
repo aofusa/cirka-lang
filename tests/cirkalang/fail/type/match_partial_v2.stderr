@@ -1,0 +1,14 @@
+error[E1230]: patterns are not exhaustive
+  --> tests/cirkalang/fail/type/match_partial_v2.cirka:9:3
+   |
+ 9 |   match c {
+   |   ^^^^^^^^^
+   = note: missing case: `Blue`
+   = help: add an alternative for it, `Blue => …;` (use `panic` if it cannot happen), or declare the function `partial`: `partial fn name(…)`
+error[E1230]: patterns are not exhaustive
+  --> tests/cirkalang/fail/type/match_partial_v2.cirka:19:15
+   |
+19 |     Just x <- choose 3;
+   |               ^^^^^^^^
+   = note: missing case: `Nothing`
+   = help: add an alternative for it after the expression, `| Nothing => …` (use `panic` if it cannot happen), or declare the function `partial`: `partial fn main(…)`

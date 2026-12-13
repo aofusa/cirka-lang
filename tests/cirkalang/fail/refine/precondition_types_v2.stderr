@@ -6,7 +6,7 @@ error[E1200]: type mismatch
    = note: expected `(lo : Int) -> (hi : Int) -> {requires lo <= hi} -> Int -> Int`
    = note:    found `(lo : Int) -> (hi : Int) -> {requires lo < hi} -> Int -> Int`
    = note: functions with different preconditions have different types
-   = help: a function with a precondition (`requires`) is a value only once the parameters that the precondition names are given: take them with a lambda, as `\x => f a x` (12-cirkalang.md §9.1)
+   = help: `strong` requires `lo < hi` where `lo <= hi` is expected: a function value carries its precondition in its type; take the parameters with a lambda, `\lo, hi, x => strong lo hi x`
 error[E1200]: type mismatch
   --> tests/cirkalang/fail/refine/precondition_types_v2.cirka:16:18
    |
@@ -15,4 +15,4 @@ error[E1200]: type mismatch
    = note: expected `(lo : Int) -> (hi : Int) -> {requires lo <= hi} -> Int -> Int`
    = note:    found `(lo : Int) -> (hi : Int) -> {requires lo < hi} -> Int -> Int`
    = note: functions with different preconditions have different types
-   = help: a function with a precondition (`requires`) is a value only once the parameters that the precondition names are given: take them with a lambda, as `\x => f a x` (12-cirkalang.md §9.1)
+   = help: `strong` requires `lo < hi` where `lo <= hi` is expected: a function value carries its precondition in its type; take the parameters with a lambda, `\lo, hi, x => strong lo hi x`

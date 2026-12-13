@@ -11,7 +11,7 @@ error[E1240]: a type is passed at runtime to `Main.h`
 17 |   printInt (h Type Int)
    |                    ^^^
    = note: `Main.h` takes `a` at run time, and here `a` is the type `Int`; types do not exist at runtime
-   = help: make the parameter `a` of `Main.h` erased (multiplicity 0), or do not pass a type here
+   = help: make the parameter `a` of `Main.h` erased, `(0 a : …)`, or do not pass a type here
 error[E1240]: a type is passed at runtime to `Prelude.const`
   --> tests/cirkalang/fail/type/type_at_runtime.cirka:18:21
    |

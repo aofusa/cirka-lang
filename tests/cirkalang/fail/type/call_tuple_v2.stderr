@@ -1,0 +1,49 @@
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/type/call_tuple_v2.cirka:22:18
+   |
+22 |     printInt (add(1, 2));
+   |                  ^^^^^^ one argument: a tuple
+   = note: expected `Int`
+   = note:    found `Pair Int Int`
+   = note: `add(1, 2)` applies `add` to one tuple; a function takes its arguments one at a time
+   = help: apply it to each argument in turn: `add 1 2`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/type/call_tuple_v2.cirka:23:34
+   |
+23 |     printInt (add3(1, 2 + 3, add3(-1, length [1], 3)));
+   |                                  ^^^^^^^^^^^^^^^^^^^ one argument: a tuple
+   = note: expected `Int`
+   = note:    found `Pair Int (Pair Int Int)`
+   = note: `add3(-1, length [1], 3)` applies `add3` to one tuple; a function takes its arguments one at a time
+   = help: apply it to each argument in turn: `add3 (-1) (length [1]) 3`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/type/call_tuple_v2.cirka:23:19
+   |
+23 |     printInt (add3(1, 2 + 3, add3(-1, length [1], 3)));
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ one argument: a tuple
+   = note: expected `Int`
+   = note:    found `Pair Int (Pair Int Int)`
+   = note: `add3(1, 2 + 3, add3(-1, length [1], 3))` applies `add3` to one tuple; a function takes its arguments one at a time
+   = help: apply it to each argument in turn: `add3 1 (2 + 3) (add3 (-1) (length [1]) 3)`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/type/call_tuple_v2.cirka:24:22
+   |
+24 |     printInt (add(1, True));
+   |                      ^^^^
+   = note: expected `Int`
+   = note:    found `Bool`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/type/call_tuple_v2.cirka:24:18
+   |
+24 |     printInt (add(1, True));
+   |                  ^^^^^^^^^ one argument: a tuple
+   = note: expected `Int`
+   = note: `add(1, True)` applies `add` to one tuple; a function takes its arguments one at a time
+   = help: apply it to each argument in turn: `add 1 True`
+error[E1204]: too many arguments, or a value that is not a function is applied
+  --> tests/cirkalang/fail/type/call_tuple_v2.cirka:26:19
+   |
+26 |     printInt (zero());
+   |               ---- this has type `Int`
+   |                   ^^
+   = help: `zero` takes no arguments: write `zero`

@@ -1,0 +1,9 @@
+error[E1200]: type mismatch
+ --> tests/cirkalang/fail/type/call_tuple.cirka:9:21
+  |
+9 | main = printInt (add(1, 2))
+  |                     ^^^^^^ one argument: a tuple
+  = note: expected `Int`
+  = note:    found `Pair Int Int`
+  = note: `add(1, 2)` applies `add` to one tuple; a function takes its arguments one at a time
+  = help: apply it to each argument in turn: `add 1 2`

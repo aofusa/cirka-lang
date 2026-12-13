@@ -78,7 +78,9 @@ fn elab_with(prelude: &str, src: &str) -> (Elaborated, SourceMap) {
             e.iter().map(|d| &d.message).collect::<Vec<_>>()
         ),
     };
-    (elaborate(&rp), sm)
+    // With the sources: helps quote them (FEAT-0306).
+    let e = elaborate_in(&rp, &sm, false);
+    (e, sm)
 }
 
 fn codes(e: &Elaborated) -> Vec<String> {
@@ -621,6 +623,98 @@ fn partial_matches_panic_on_missing_cases() {
     fails(&src("", case), "E1230");
     let erased = "let 0 k : Int = case xs of\n        x :: _ => x\n  in 0";
     fails(&src("partial", erased), "E1230");
+}
+
+/// The help of a missing case names the alternative to add, and offers
+/// `partial` only where it would make the case panic (FEAT-0306).
+#[test]
+fn missing_alternative_help_names_partial() {
+    let help = |rhs: &str| {
+        let (e, _) = elab(&format!(
+            "hd : List Int -> Int\nhd xs =\n  {rhs}\nmain : IO ()\nmain = pure ()\n"
+        ));
+        let d = e
+            .diags
+            .iter()
+            .find(|d| d.code.as_deref() == Some("E1230"))
+            .unwrap_or_else(|| panic!("no E1230: {:?}", codes(&e)));
+        d.help.clone()
+    };
+    assert_eq!(
+        help("case xs of\n    x :: _ => x"),
+        vec![
+            "add an alternative for it, `Nil => …` (use `panic` if it cannot happen), or \
+             declare the function `partial`"
+        ]
+    );
+    assert_eq!(
+        help("let 0 k : Int = case xs of\n        x :: _ => x\n  in 0"),
+        vec!["add an alternative for it, `Nil => …` (use `panic` if it cannot happen)"]
+    );
+}
+
+/// `add(1, 2)` gives `add` one tuple (FEAT-0306): one E1200, whose help
+/// applies `add` to each component, which are checked as its arguments.
+#[test]
+fn tuple_argument_to_a_curried_function() {
+    let (e, sm) = elab(
+        "add : Int -> Int -> Int\nadd x y = x + y\n\
+         main : IO ()\nmain = printInt (add(1, 2))\n",
+    );
+    let errs: Vec<&Diagnostic> = e.diags.iter().filter(|d| d.is_error()).collect();
+    assert_eq!(errs.len(), 1, "{:?}", codes(&e));
+    let d = errs[0];
+    assert_eq!(d.code.as_deref(), Some("E1200"));
+    assert_eq!(d.help, vec!["apply it to each argument in turn: `add 1 2`"]);
+    assert!(
+        d.notes.contains(&"   found `Pair Int Int`".to_string()),
+        "{d:?}"
+    );
+    let [s] = d.suggestions.as_slice() else {
+        panic!("{d:?}");
+    };
+    assert_eq!(sm.snippet(s.span, 60), Some("add(1, 2)"));
+    assert_eq!(s.replacement, "add 1 2");
+    // A component of the wrong type is reported as an argument.
+    let (e, _) = elab(
+        "add : Int -> Int -> Int\nadd x y = x + y\n\
+         main : IO ()\nmain = printInt (add(1, True))\n",
+    );
+    let found: Vec<Vec<String>> = e.diags.iter().map(|d| d.notes.clone()).collect();
+    assert_eq!(found.len(), 2, "{:?}", codes(&e));
+    assert!(
+        found[0].contains(&"   found `Bool`".to_string()),
+        "{found:?}"
+    );
+    assert!(!found[1].iter().any(|n| n.contains("found")), "{found:?}");
+}
+
+/// A tuple given where a pair or a type may be is not a call of the
+/// other languages: `first(1, 2)` with a pair parameter, and the type
+/// `Two (Int, Int) Int`.
+#[test]
+fn tuple_argument_to_a_pair_parameter_is_accepted() {
+    ok("data Two a b = MkTwo a b\n\
+        first : Pair Int Int -> Int\nfirst p = case p of\n  MkPair a _ => a\n\
+        size : Two (Int, Int) Int -> Int\nsize t = 0\n\
+        main : IO ()\nmain = printInt (first(1, 2) + size (MkTwo (1, 2) 3))\n");
+}
+
+/// `zero()` applies a value that takes no arguments (FEAT-0306).
+#[test]
+fn unit_argument_to_a_value() {
+    let (e, sm) = elab("zero : Int\nzero = 0\nmain : IO ()\nmain = printInt (zero())\n");
+    let d = e
+        .diags
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E1204"))
+        .unwrap_or_else(|| panic!("no E1204: {:?}", codes(&e)));
+    assert_eq!(d.help, vec!["`zero` takes no arguments: write `zero`"]);
+    let [s] = d.suggestions.as_slice() else {
+        panic!("{d:?}");
+    };
+    assert_eq!(sm.snippet(s.span, 60), Some("()"));
+    assert_eq!(s.replacement, "");
 }
 
 const VZIP: &str = r#"
@@ -1221,7 +1315,7 @@ fn preconditions_are_part_of_function_types() {
             .find(|d| d.code.as_deref() == Some("E1200"))
             .unwrap_or_else(|| panic!("{body}: {:?}", codes(&e)));
         assert!(
-            d.help.iter().any(|h| h.contains("take them with a lambda")),
+            d.help.iter().any(|h| h.contains("with a lambda")),
             "{body}: {d:?}"
         );
         let two = d
@@ -2088,8 +2182,8 @@ fn types_passed_at_runtime_are_reported() {
                exist at runtime"
             ),
             s(
-                "make the parameter `a` of `Main.h` erased (multiplicity 0), or do not pass a \
-               type here"
+                "make the parameter `a` of `Main.h` erased, `(0 a : …)`, or do not pass a type \
+               here"
             ),
         )]
     );

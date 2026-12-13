@@ -10,7 +10,7 @@ pub mod tt;
 #[cfg(test)]
 mod tests;
 
-use cirka_diagnostics::Diagnostic;
+use cirka_diagnostics::{Diagnostic, SourceMap};
 use cirkalang_resolve::rast;
 
 /// The result of elaboration: the program (when there are no errors) and
@@ -30,7 +30,22 @@ pub fn elaborate(rp: &rast::Program) -> Elaborated {
 /// that the program does not use are elaborated too (`--extern-items=all`,
 /// FEAT-0255).
 pub fn elaborate_with(rp: &rast::Program, every_extern_item: bool) -> Elaborated {
+    elaborate_from(rp, None, every_extern_item)
+}
+
+/// [`elaborate_with`], with the sources of the program (`sm`): helps quote
+/// them in their rewrite examples (FEAT-0306).
+pub fn elaborate_in(rp: &rast::Program, sm: &SourceMap, every_extern_item: bool) -> Elaborated {
+    elaborate_from(rp, Some(sm), every_extern_item)
+}
+
+fn elaborate_from(
+    rp: &rast::Program,
+    sm: Option<&SourceMap>,
+    every_extern_item: bool,
+) -> Elaborated {
     let mut e = elab::Elab::new(rp);
+    e.sources = sm;
     e.every_extern_item = every_extern_item;
     e.run();
     let mut diags = e.diags.take();
