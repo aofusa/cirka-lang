@@ -2033,28 +2033,113 @@ fn wrong_syntax_note_when_neither_parses() {
 }
 
 /// A legacy-shaped module nested more deeply than the v2 syntax allows,
-/// read in the v2 syntax, is not tried in the legacy syntax, whose parser
-/// has no limit of nesting (BUG-0069): it gets the errors of the v2
-/// syntax, without exhausting the stack (critic E1 of FEAT-0306).
+/// read in the v2 syntax, is not tried in the legacy syntax beyond that
+/// depth: its parser has no limit of nesting (BUG-0069). Every form that
+/// it reads by recursion is bounded, with brackets or without (lambdas,
+/// `let`, `if`, `case`, `do`, `rewrite`, sections, function types,
+/// patterns, declarations). The module gets the errors of the v2 syntax,
+/// without exhausting the stack (critic E1 of FEAT-0306; the test runs
+/// on a thread of 2 MiB, which an unbounded trial overflows).
 #[test]
 fn deep_legacy_module_is_not_tried() {
-    let n = 100_000;
-    let src = format!(
-        "module Main\n\nmain : IO ()\nmain = printInt {}1{}\n",
-        "(".repeat(n),
-        ")".repeat(n)
-    );
+    let n = 20_000;
+    let module = |body: String| format!("module Main\n\nmain : IO ()\nmain = {body}\n");
+    let cases = [
+        module(format!("printInt {}1{}", "(".repeat(n), ")".repeat(n))),
+        module(format!("printInt ({}1)", "\\x => ".repeat(n))),
+        module(format!("printInt ({}1)", "let x = 1 in ".repeat(n))),
+        module(format!("printInt ({}1)", "if True then 1 else ".repeat(n))),
+        module(format!("printInt ({}1)", "case 1 of _ => ".repeat(n))),
+        module(format!("{}pure ()", "do ".repeat(n))),
+        module(format!("printInt ({}1)", "rewrite x in ".repeat(n))),
+        module(format!("printInt {}1{}", "(+ ".repeat(n), ")".repeat(n))),
+        format!("module Main\n\nf : {}Int\nf = 1\n", "Int -> ".repeat(n)),
+        format!(
+            "module Main\n\nf : Int -> Int\nf {}x{} = 1\n",
+            "(".repeat(n),
+            ")".repeat(n)
+        ),
+        format!("module Main\n\n{}f : Int\n", "tests where ".repeat(n)),
+    ];
+    let run = move || {
+        for src in &cases {
+            let (_, errs) = parse_with(Syntax::V2, FileId(0), src);
+            assert!(!errs.is_empty());
+            assert!(
+                errs.iter().all(|d| d.code.as_deref() != Some("E1011")),
+                "{:?}",
+                messages(&errs)
+            );
+        }
+    };
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(run)
+        .expect("spawn a thread")
+        .join()
+        .expect("no stack overflow");
+    // Within the bound, the legacy syntax is tried.
+    let k = parser_v2::MAX_DEPTH as usize - 8;
+    for body in [
+        format!("printInt {}1{}", "(".repeat(k), ")".repeat(k)),
+        format!("printInt ({}1)", "if True then 1 else ".repeat(k)),
+    ] {
+        let (_, errs) = parse_with(Syntax::V2, FileId(0), &module(body));
+        assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
+        assert_eq!(errs[0].code.as_deref(), Some("E1011"));
+    }
+}
+
+/// The legacy parser reads `(x : A)` first as a binder and then again as
+/// an annotation, which takes exponential time on nested ones (BUG-0089).
+/// The trial of the legacy syntax does work only in proportion to the
+/// length of the module (FEAT-0306): a module that needs more keeps the
+/// errors of the v2 syntax.
+#[test]
+fn legacy_trial_does_bounded_work() {
+    let mut ty = "Int".to_string();
+    for i in 0..60 {
+        ty = format!("(x{i} : {ty})");
+    }
+    let src = format!("module Main\n\nf : Int\nf = {ty}\n");
     let (_, errs) = parse_with(Syntax::V2, FileId(0), &src);
     assert!(!errs.is_empty());
-    assert!(errs.iter().all(|d| d.code.as_deref() != Some("E1011")));
-    // At the bound, the legacy syntax is tried.
-    let k = parser_v2::MAX_DEPTH as usize;
-    let src = format!(
-        "module Main\n\nmain : IO ()\nmain = printInt {}1{}\n",
-        "(".repeat(k - 1),
-        ")".repeat(k - 1)
+    assert!(
+        errs.iter().all(|d| d.code.as_deref() != Some("E1011")),
+        "{:?}",
+        messages(&errs)
     );
-    let (_, errs) = parse_with(Syntax::V2, FileId(0), &src);
-    assert_eq!(errs.len(), 1, "{:?}", messages(&errs));
-    assert_eq!(errs[0].code.as_deref(), Some("E1011"));
+}
+
+/// The budget of the trial is far above what real modules need: every
+/// module of the libraries that the legacy syntax reads, the trial reads
+/// too (they take at most 1.5 steps per token and 14 levels).
+#[test]
+fn legacy_trial_reads_the_libraries() {
+    fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(d).expect("a directory").flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "cirka") {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirkalang"),
+        &mut files,
+    );
+    assert!(files.len() > 20, "{files:?}");
+    for f in files {
+        let src = std::fs::read_to_string(&f).expect("a library module");
+        if parse(FileId(0), &src).1.is_empty() {
+            assert!(
+                crate::parses_in(Syntax::Legacy, FileId(0), &src),
+                "{}",
+                f.display()
+            );
+        }
+    }
 }

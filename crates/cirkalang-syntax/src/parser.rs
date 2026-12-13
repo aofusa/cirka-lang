@@ -16,30 +16,75 @@ pub struct Parser {
     /// `...` may be a parameter (the type of an extern function,
     /// spec-v0.0.6.md §1.4).
     ellipsis: bool,
+    /// The levels of declarations, expressions and patterns open.
+    depth: u32,
+    /// The work done so far: the tokens taken and the levels entered
+    /// (counting the tokens and levels that a try takes again).
+    steps: u64,
+    /// The most of both that the parse may use.
+    budget: Budget,
+}
+
+/// The most that a parse may use (FEAT-0306): how deeply declarations,
+/// expressions and patterns nest, and how much work it does (the tokens
+/// taken and the levels entered, again when a try is undone). A parse
+/// that would go further stops. The legacy syntax itself has no limits
+/// ([`Budget::NONE`]): its parser nests as deeply as the program
+/// (BUG-0069), and it reads some forms again after a failed try, which
+/// takes exponential time on nested ones (BUG-0089). The trial of a
+/// module in the legacy syntax that the v2 syntax does not read (E1011,
+/// ADR-163) is bounded, so that such a module cannot exhaust the stack or
+/// take that time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Budget {
+    pub depth: u32,
+    pub steps: u64,
+}
+
+impl Budget {
+    /// No limits: the legacy syntax.
+    pub const NONE: Budget = Budget {
+        depth: u32::MAX,
+        steps: u64::MAX,
+    };
+
+    /// Nothing left: the budget of a parse that went beyond it, after
+    /// which every level fails at once (the parse ends soon).
+    const SPENT: Budget = Budget { depth: 0, steps: 0 };
+}
+
+impl Parser {
+    fn new(toks: Vec<Token>, budget: Budget) -> Parser {
+        Parser {
+            toks,
+            pos: 0,
+            errs: Vec::new(),
+            no_eq: false,
+            ellipsis: false,
+            depth: 0,
+            steps: 0,
+            budget,
+        }
+    }
 }
 
 /// Parses a module from layout-processed tokens.
 pub fn parse_module(toks: Vec<Token>) -> (Module, Vec<Diagnostic>) {
-    let mut p = Parser {
-        toks,
-        pos: 0,
-        errs: Vec::new(),
-        no_eq: false,
-        ellipsis: false,
-    };
+    let mut p = Parser::new(toks, Budget::NONE);
     let m = p.module();
     (m, p.errs)
 }
 
+/// [`parse_module`] within `budget`; `None` for a module that needs more.
+pub fn parse_module_within(toks: Vec<Token>, budget: Budget) -> Option<(Module, Vec<Diagnostic>)> {
+    let mut p = Parser::new(toks, budget);
+    let m = p.module();
+    (p.budget != Budget::SPENT).then_some((m, p.errs))
+}
+
 /// Parses a single expression (tests and the REPL-like helpers).
 pub fn parse_expr_tokens(toks: Vec<Token>) -> (Option<Expr>, Vec<Diagnostic>) {
-    let mut p = Parser {
-        toks,
-        pos: 0,
-        errs: Vec::new(),
-        no_eq: false,
-        ellipsis: false,
-    };
+    let mut p = Parser::new(toks, Budget::NONE);
     while p.at(&Tok::VSemi) {
         p.bump();
     }
@@ -298,7 +343,33 @@ impl Parser {
         if self.pos < self.toks.len() - 1 {
             self.pos += 1;
         }
+        self.steps = self.steps.saturating_add(1);
         t
+    }
+
+    /// Counts a level of nesting, which fails beyond the budget (and from
+    /// then on at once). Without an error: such a parse has no result
+    /// ([`parse_module_within`]).
+    fn enter(&mut self) -> R<()> {
+        self.steps = self.steps.saturating_add(1);
+        if self.depth >= self.budget.depth || self.steps > self.budget.steps {
+            self.budget = Budget::SPENT;
+            return Err(());
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    /// `f` as a level of nesting ([`Self::enter`]).
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        self.enter()?;
+        let r = f(self);
+        self.leave();
+        r
     }
 
     fn at(&self, t: &Tok) -> bool {
@@ -586,6 +657,10 @@ impl Parser {
     }
 
     fn decl(&mut self) -> R<Decl> {
+        self.nested(Self::decl_inner)
+    }
+
+    fn decl_inner(&mut self) -> R<Decl> {
         let start = self.span();
         let mut private = self.eat(&Tok::Kw(Kw::Private));
         let kind = match self.peek().clone() {
@@ -1696,6 +1771,10 @@ impl Parser {
     // ---- expressions ----
 
     pub(crate) fn expr(&mut self) -> R<Expr> {
+        self.nested(Self::expr_inner)
+    }
+
+    fn expr_inner(&mut self) -> R<Expr> {
         let start = self.span();
         if let Some(e) = self.borrow_sugar()? {
             return Ok(e);
@@ -2270,7 +2349,7 @@ impl Parser {
                     span: self.from(start),
                 });
             }
-            let e = self.opseq()?;
+            let e = self.nested(Self::opseq)?;
             self.expect(&Tok::RParen, "`)`")?;
             return Ok(Expr {
                 kind: ExprKind::RightSection(o, Box::new(e)),
@@ -2279,7 +2358,7 @@ impl Parser {
         }
         if self.at(&Tok::Backtick) {
             let o = self.backtick_op()?;
-            let e = self.opseq()?;
+            let e = self.nested(Self::opseq)?;
             self.expect(&Tok::RParen, "`)`")?;
             return Ok(Expr {
                 kind: ExprKind::RightSection(o, Box::new(e)),
@@ -2516,6 +2595,10 @@ impl Parser {
     }
 
     pub(crate) fn pat(&mut self) -> R<Pat> {
+        self.nested(Self::pat_inner)
+    }
+
+    fn pat_inner(&mut self) -> R<Pat> {
         let start = self.span();
         let first = self.con_app_pat()?;
         let mut pats = vec![first];

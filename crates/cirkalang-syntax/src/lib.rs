@@ -176,38 +176,31 @@ impl Syntax {
     }
 }
 
-/// The deepest nesting of brackets among `toks`.
-fn bracket_depth(toks: &[lexer::Token]) -> u32 {
-    use lexer::Tok;
-    let (mut depth, mut max) = (0u32, 0u32);
-    for t in toks {
-        match t.tok {
-            Tok::LParen | Tok::LBracket | Tok::LBrace | Tok::VLBrace => {
-                depth += 1;
-                max = max.max(depth);
-            }
-            Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::VRBrace => {
-                depth = depth.saturating_sub(1)
-            }
-            _ => {}
-        }
-    }
-    max
-}
+/// The work that the trial of a module in the legacy syntax may do per
+/// token ([`parser::Budget`]): the modules of the libraries and the tests
+/// take at most 1.5.
+const TRIAL_STEPS_PER_TOKEN: u64 = 16;
 
 /// Whether `src` parses without errors in `syntax`. The legacy parser has
-/// no limit of nesting (BUG-0069), so a module nested more deeply than
-/// the v2 syntax allows ([`parser_v2::MAX_DEPTH`]) is not tried in it:
-/// it could not be in the v2 syntax either (FEAT-0306).
+/// no limits of its own (BUG-0069, BUG-0089), so it tries a module within
+/// the depth of nesting that the v2 syntax allows
+/// ([`parser_v2::MAX_DEPTH`]) and work in proportion to its length: a
+/// module that needs more is taken not to parse (FEAT-0306), and keeps
+/// the errors of the syntax it is read in.
 fn parses_in(syntax: Syntax, file: FileId, src: &str) -> bool {
     match syntax {
         Syntax::V2 => parse_v2(file, src).1.is_empty(),
         Syntax::Legacy => {
             let (toks, errs) = lexer::lex(file, src);
-            if !errs.is_empty() || bracket_depth(&toks) > parser_v2::MAX_DEPTH {
+            if !errs.is_empty() {
                 return false;
             }
-            parser::parse_module(layout::layout(toks)).1.is_empty()
+            let toks = layout::layout(toks);
+            let budget = parser::Budget {
+                depth: parser_v2::MAX_DEPTH,
+                steps: TRIAL_STEPS_PER_TOKEN * (toks.len() as u64 + 64),
+            };
+            parser::parse_module_within(toks, budget).is_some_and(|(_, errs)| errs.is_empty())
         }
     }
 }

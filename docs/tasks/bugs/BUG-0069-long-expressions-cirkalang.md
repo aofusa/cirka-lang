@@ -54,3 +54,6 @@ cirka check Chain.cirka
 
 - v2 の構文解析は入れ子を 256 段に制限する (E1010、FEAT-0304) が、演算子の列は入れ子にならないので通り、推敲で落ちる。
 - aCHC にも同じ種類の問題がある (BUG-0070)。
+- FEAT-0306 で legacy のパーサに上限 (`parser::Budget`: 入れ子の深さと仕事の量) を加えた。使うのは v2 のモードの E1011 の
+  試しの読みだけで、legacy のモードの構文解析は `Budget::NONE` (上限なし) のまま。この不具合を直すとき、構文解析の段の上限に
+  使える (v2 の E1010 と同じ深さ、または `cirka_diagnostics::stack::exhausted`)。
