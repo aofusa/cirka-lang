@@ -24,7 +24,7 @@
 | CirkaLang ソース内のテスト | `tests/cirkalang/test/**/*.cirka` + `.stdout` (`cirka test` の出力)・`.exitcode` | CirkaLang (v0.0.2〜) | `test` 宣言の成否と集計が期待どおり。本体のビルドにテストが残らない (12-cirkalang.md §11、FEAT-0216) |
 | ゼロコスト | 抽象版と手書き版の組 | 共通基盤 | 確保回数と最適化後の IR の大きさが一致 (16-performance.md §2、FEAT-0061) |
 | CirkaLang 検証 | `tests/cirkalang/verify/{pass,fail}/**/*.cirka` | CirkaLang (v0.0.4〜) | 証明が通る / 反例付きで失敗する (`CIRKA_Z3` 未設定ならスキップ。`-- syntax: v2` のものは v2 の構文) |
-| 契約の実行時検査 | `tests/cirkalang/run/contracts/` | CirkaLang | `--contracts=check` で違反時に期待どおり停止 |
+| 契約の実行時検査 | `tests/cirkalang/contracts/` (名前のあるテスト関数が使う) | CirkaLang | `--contracts=check` で違反時に期待どおり停止 (インタプリタとネイティブ。正常に終わるものはリーク 0)。契約と洗練型の費用が 0 であること: `off` と、すべて示せた `verify` で、契約・洗練のない同じプログラムと MIR・LLVM IR (-O0・-O2) が同一 (`cirkalang_preconditions_cost_nothing`・`cirkalang_refined_values_cost_nothing`。FEAT-0305・0306) |
 | メモリ | 実行テスト全体 | 全部 | `CIRKA_ALLOC=system` + valgrind でエラー 0 (`scripts/memcheck.sh`。valgrind は開ける記述子の上限を起動時のソフトな上限に固定するので、起動の前にソフトな上限をハードな上限まで上げる。BUG-0038) |
 | 並行性 | `tests/mir/run/` (`tsan: 1`)、`tests/mir/tsan/`、`tests/cirkalang/run/v005/` (`tsan: 1`)、`tests/cirkalang/fail/thread/` | 共通基盤 (FEAT-0045)、CirkaLang (v0.0.5〜、FEAT-0240) | ThreadSanitizer でエラーなし (TSan が動く環境で。下記)、`Send` の診断が一致 |
 | 非同期 I/O | `tests/mir/run/evloop.mir` (`tsan: 1`)・`tests/mir/run/echo_10k.mir`、ランタイムの単体テスト、`tests/cirkalang/run/v005/` の `async`・`async_task`・`net_tcp`・`net_udp`・`http_echo`、`tests/cirkalang/fail/net/` | 共通基盤 (FEAT-0046)、CirkaLang (v0.0.5〜、FEAT-0241) | 1 つのループで 1 万の接続を同時に開いてエコーし、リーク 0。ループバックだけを使い、外の名前解決はしない (05-runtime.md §10.4)。ソケットの誤用 (2 度使う、何度も実行される関数に捕捉させる) と `extern "C"` への `Handle` の診断が一致 |

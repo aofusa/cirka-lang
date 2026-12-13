@@ -237,6 +237,7 @@ trait Monoid (a : Type) where
 - 見つかった問題: 検証が `Int` のラップを無視しており、検査の除去と組み合わさるとメモリ安全が破れていた (BUG-0018、ADR-082)。
   トレイトのメソッドを使う不変条件の ICE (BUG-0017)、メタ変数の表のずれによる ICE (BUG-0019)。いずれも修正し、回帰テストを加えた。
 - 既知の制限は `CHANGELOG.md` の v0.0.4 (高階の位置の部分集合型、`LType` の部分集合型、型の中のトレイトのメソッド、非線形の義務など)。
+  高階の位置の部分集合型は v0.1.0 で扱う (§9.1 の設計判断 27、FEAT-0306)。
 
 ### v0.0.5 の評価 (FEAT-0243)
 
@@ -792,6 +793,54 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
       `plus` を計算すると E1200。また、関数の型は関数の定義を計算しない (型はすべての本体より前に推敲する。以前から):
       `Vect Int (plus (S Z) n)` を `S` の形と照合するシグネチャは `plus` の位置によらず E1200 で、注「the types of functions are
       checked before the definitions of functions, so `plus` is not computed here」を付ける。いずれも未決事項 26。
+27. 関数の値の強制子 (FEAT-0306、ADR-157・158、BUG-0074): 洗練された仮引数・結果を持つ関数の値を、洗練の違う関数の型の所で
+    使うと、その所で値を変換し、違いを義務にする。規則は推敲器 (`cirkalang-elab` の `coerce.rs`) が型で決め、両方の構文で同じ
+    (legacy の `{x : A | p}`・`requires`、v2 の `refined(…)`)。
+    - 置く所: 値を期待する型に照合する所 (関数の引数・定義の本体・注釈・`let` の型) と、束縛子に洗練を書いたラムダ
+      (`\(d : {d : Int | d /= 0}) => …` を `Int -> Int` の所で使う)。値は強制子 `primCoerce {A} {B} w f` (Prelude の非公開の
+      prim。実行時は `f`) になる。消去される `w` は `f` を η 展開したラッパー `\coerced$ => \x => coerced$ (primRefine p site x)`
+      で、期待する型の仮引数に、値の型が求める洗練の印を付けて渡す。期待する型が求める結果の洗練は、値の結果をその結果の型で
+      束縛して (`let r = coerced$ x in primRefine q site r`) 印付けする (値の型の結果の洗練は仮定される)。関数を取る仮引数の
+      型の中も同じ。
+    - 決める時: 洗練が一致するかは定義の終わり (メタ変数を解いた後) に決め、一致すれば何も置かない (`map (divNZ 10) ys` で
+      `ys : List {d : Int | d /= 0}`、`Data.Array.generate n (f n)`)。関数の型の仮引数の位置で洗練だけが解くメタ変数
+      (`map (divNZ 10) xs` の `map` の `a`) は、ほかの制約 (`xs` の型) を待ち、残れば洗練された型を既定にする:
+      `map (divNZ 10) [1, 2]` のリテラルはその洗練に照合され、評価で示される。型が後で洗練型と分かるリテラル
+      (`g (id [0])`・`flip map [0] (divNZ 10)`) も印を持つ (以前は印がなかった)。
+    - 義務: `cirkalang-check` はラッパーの印を、ラッパーの仮引数に値を束縛して義務にする。ラッパーの仮引数は期待する型を
+      持ち、その洗練は仮定されるので、`{d : Int | d > 0} -> Int` の所の `divNZ 10` は含意 (Z3) で示せ、`Int -> Int` の所では
+      示せない。診断はコードを変えず、関数と仮引数を名で示す (E0501「cannot prove the refinement of the parameter `d` of
+      `Prelude.divNZ`: `d /= 0`」、結果は「… of the result of `Main.neg`: …」、ラムダは「… of this lambda: …」)。注は「it is
+      used as a value of type `Int -> Int`, whose parameter does not have this refinement」(結果は「whose result must have this
+      refinement」) で、案内は仮引数なら「pass a function that checks its argument and handles the values without this
+      refinement, or give this refinement to the type of the values it is applied to」、結果なら「give the function a result
+      type with this refinement, or pass a function that checks its result」。
+    - 実行時の検査 (`--contracts=check`): 示せなかった強制子はラッパーを実体化して `let coerced$ = f in \x => coerced$
+      (checkContract p msg x)` になり、違反すると「contract violated in `Main.divAll`: parameter `d` of `Prelude.divNZ`: d /= 0」
+      で止まる。示せた強制子は `f` のまま。消去される位置の強制子は、印と同じく検査しない (BUG-0075)。
+    - 費用: lowering は強制子と印 (`primRefine`) を呼び出しなしに値にする (-O0 でも。以前は -O0 で恒等関数を呼び、-O2 でも
+      簡約器が呼び出しを展開するまで、洗練された定数のインライン展開などが妨げられることがあった)。一致する強制子・示せた
+      強制子と `off` では、洗練のない同じプログラムと同じ MIR・LLVM IR になる (-O0・-O2。
+      `cirkalang_refined_values_cost_nothing`)。
+    - 厳密な比較 (ADR-158): 強制子を置けない所 (リストやデータの中の関数) では、関数の型の洗練が同じでなければ別の型で、
+      E1200 に注「the types differ only in the refinements of a function type inside them, which must be the same there」と、
+      関数の値は直接使う所でだけ変換されるという案内を付ける。厳密なのは推敲器の単一化だけで、型の別名は展開して比べる。
+      データ型の引数の中の洗練 (`List {d : Int | d /= 0}` と `List Int`) は緩いまま (未決事項 27)。
+    - 対象外: v2 の `requires` (設計判断 25) は消去される仮引数で、事前条件の違う関数は別の型のまま (含意による部分型はない。
+      未決事項 23)。型の別名の中の洗練は、強制子の計画では見ない (要求も仮定もしない。保守的で健全)。関数の型の仮引数の
+      結果の洗練は、その仮引数の適用の結果について仮定しない (未決事項 29)。
+    - 表示: 洗練型は診断と `--dump=tt` で `{x : A | p}` と表示する (以前は `subsetOf A (\x => p)`)。v2 の形 (`refined(x : A |
+      p)`) で表示するかは、診断が構文のモードを知るかとあわせて決める。
+28. 型を実行時に渡す適用 (FEAT-0306、ADR-159、BUG-0076): 型は実行時に存在しないので、多重度 0 でない仮引数に型を渡す適用は、
+    適用の所で E1240「a type is passed at runtime to `Main.h`」にする (以前は Core Lint の内部エラー)。宣言の所の E1240 (種が
+    `Type` の ω の仮引数) は、仮引数の型が変数 (`(a : k)`) だと決められないので、`k` に `Type` を渡す `h Type Int` で検査する。
+    仮引数の型を引数が解く `const 1 Int`、構築子のフィールド (`[Int] : List Type`)、多重度 ω と宣言した暗黙の仮引数 (v2 の
+    `[many a : k]`) も同じ。仮引数の型がまだメタ変数なら定義の終わりに検査する。型・消去される値と、型を値に持つ定義
+    (`t : Type`。lowering が残さない) の本体は対象外。注は「`Main.h` takes `a` at run time, and here `a` is the type `Int`;
+    types do not exist at runtime」(名のない仮引数は「takes its 2nd argument」)、案内は「make the parameter `a` of `Main.h`
+    erased (multiplicity 0), or do not pass a type here」(関数か仮引数の名が分からなければ「a type exists only at compile
+    time: use it in a type, or pass it to a parameter of multiplicity 0」)。推敲器は構文のモードを知らないので (設計判断 25)、
+    案内は構文の書き方を挙げない (規則は `cirkalang-elab` の `runtime_types.rs`)。
 
 **Phase 1-2 への未決事項** (Phase 1-1 で残したもの。Phase 1-2 (FEAT-0305) で決めたものに **確定**、後の段に移したものに
 その段を付けた):
@@ -857,9 +906,10 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
     にあわせる (legacy の診断とスナップショットが変わる)。
 23. 事前条件は 1 階: `requires` の関数を関数型の仮引数・結果の位置で使うときは、名を挙げる仮引数を渡すか、ラムダに書く (設計
     判断 25)。事前条件の違う関数は別の型で、述語の含意による部分型 (弱い事前条件の関数を強い事前条件の関数の所で使う) はない
-    (ラムダに書く。入れるかは Phase 1-4)。洗練された仮引数 (`refined(…)`・legacy の `requires`) を持つ関数は、洗練のない
-    関数の値として使うと義務が生まれない (`map (divNZ 10) xs` が 0 の検査のない除算になる。BUG-0074)。`ensures` は関数型の
-    結果では最後の結果を洗練する (宣言した `R` そのものではない。v2 で `R` を洗練するかは Phase 1-4)。
+    (ラムダに書く。入れるかは Phase 1-4)。洗練された仮引数 (`refined(…)`・legacy の `requires`) を持つ関数の値は、洗練の
+    違う関数の型の所で強制子になり義務を持つ (設計判断 27。以前は義務がなく、`map (divNZ 10) xs` が 0 の検査のない除算に
+    なった: BUG-0074、FEAT-0306 で修正)。`ensures` は関数型の結果では最後の結果を洗練する (宣言した `R` そのものではない。v2
+    で `R` を洗練するかは Phase 1-4)。
 24. `--contracts=check` の検査の述語が呼び出し側の線形の変数を使うと、その値は検査と呼び出しの 2 か所で使われる (参照数で
     正しく動き、リークもない (`lin xs` の `requires (length xs > d)` で確かめた) が、多重度の規則の外で、一意な値の再利用を
     妨げうる。洗練型の値の検査も同じ)。名前の過大な近似による置き場所 (設計判断 25) は、束縛子が仮引数を隠す述語で部分適用を
@@ -873,6 +923,16 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
     作り直す。型の循環 (E1123) を相互定義として受け付けるかも同じ時に決める (型が互いの値に依存するので、全域性と展開の順の
     規則が要る)。`impl` のメソッドと `trait` の既定のメソッドが同じモジュールの関数の定義で計算することも同じ時に扱う (関数を
     `impl` より先に推敲するには、関数が見る実装を推敲の順が決めないよう、インスタンスの探索が届く実装を関数ごとに知る必要がある)。
+27. **Phase 1-4** (設計判断 27、BUG-0080): データ型と `IO` の引数の中の洗練は緩く比べるので、`List Int` の値を
+    `List {d : Int | d /= 0}` として渡しても、`IO Int` の動作を `IO {r : Int | r > 0}` として返しても義務が生まれない (関数の型の
+    結果の洗練から解いたメタ変数 (`choose pos ys`) も同じ)。データ型の引数を変位で比べ、共変の位置で洗練を忘れるのは許し、
+    加えるのは E1200 にして要素ごとの検査 (`filter`・`map`) を案内する案。legacy の診断が変わるので `spec-v0.1.0.md` で決める。
+28. **Phase 1-4** (設計判断 27、BUG-0081): トレイトの制約を持つ多相な関数を洗練型で具体化すると (`sum ys` で
+    `ys : List {d : Int | d /= 0}`)、結果も洗練された値として扱われる (インスタンスは基の型の実装で、洗練を保たない)。制約を
+    持つ型の変数を、洗練を落とした型で具体化する案。
+29. **Phase 1-4** (設計判断 27): 関数の型の仮引数の結果の洗練 (`g : Int -> {r : Int | r > 0}`) は、その仮引数の適用 (`g x`)
+    の結果について仮定しない (`divNZ 100 (g x)` は E0501。保守的で健全。以前から)。強制子のラッパーは値の結果をその結果の型で
+    束縛するので、強制子の義務では仮定する。適用の結果でも仮定するかは `spec-v0.1.0.md` で決める。
 
 ## 10. aCHC からの移行
 
