@@ -45,6 +45,14 @@ total fn gcdPos(a : Int, b : Int) -> Int decreasing (b) {
   if (b <= 0) { a } else { gcdPos b (a % b) }
 }
 
+-- The measure is in the scope of its clause: `k` is the first argument,
+-- whose parameter is `a` in the header.
+total fn down(a : Int, k : Int) -> Int decreasing (a) {
+  match (a, k) {
+    (k, a) => if (k <= 0) { a } else { down (k - 1) a };
+  }
+}
+
 fn main() -> IO () {
-  printInt (len [1, 2] + zipSum [1] [2] + pick 1 2 + shift 3 + same 4 + gcdPos 12 8)
+  printInt (len [1, 2] + zipSum [1] [2] + pick 1 2 + shift 3 + same 4 + gcdPos 12 8 + down 3 4)
 }

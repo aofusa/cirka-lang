@@ -113,7 +113,7 @@ impl Convert<'_> {
         }
         let last = clauses.last().map_or(clauses[0].span, |c| c.span);
         let span = clauses[0].span.to(last);
-        let measure = self.measure(&fname, &clauses, &matched, &names);
+        let measure = self.measure(&fname, &clauses, &names);
         let body = if matched.is_empty() {
             if clauses.len() > 1 {
                 for dead in &clauses[1..] {
@@ -264,27 +264,29 @@ impl Convert<'_> {
     }
 
     /// The measure of the function: that of its clauses (one at most),
-    /// with the names of the parameters. A variable that only a matched
-    /// pattern binds is reported.
-    fn measure(
-        &mut self,
-        fname: &str,
-        clauses: &[Clause],
-        matched: &BTreeSet<usize>,
-        names: &[String],
-    ) -> Option<Expr> {
+    /// in the header. The legacy measure is in the scope of its clause:
+    /// a variable that is the pattern of an argument is renamed to the
+    /// name of that parameter (all at once: the clause `f k a` of the
+    /// header `(a : Int) -> (k : Int)` measures `k` as `a`). A variable
+    /// that a constructor pattern binds is reported.
+    fn measure(&mut self, fname: &str, clauses: &[Clause], names: &[String]) -> Option<Expr> {
         let c = clauses.iter().find(|c| c.measure.is_some())?;
-        let m = c.measure.clone()?;
+        let mut m = c.measure.clone()?;
         let mut used = HashSet::new();
         names_in(&m, &mut used);
-        let mut bound = HashSet::new();
-        for &j in matched {
-            pat_vars(&c.pats[j], &mut bound);
+        let mut renames = Vec::new();
+        let mut deep = HashSet::new();
+        for (j, p) in c.pats.iter().enumerate() {
+            match &p.kind {
+                PatKind::Var(v) if is_var(v) => {
+                    if used.contains(v) && *v != names[j] {
+                        renames.push((v.clone(), names[j].clone()));
+                    }
+                }
+                _ => pat_vars(p, &mut deep),
+            }
         }
-        let mut free: Vec<&String> = bound
-            .iter()
-            .filter(|x| used.contains(*x) && !names.contains(x))
-            .collect();
+        let mut free: Vec<&String> = deep.iter().filter(|x| used.contains(*x)).collect();
         free.sort();
         if let Some(x) = free.first() {
             self.unconvertible(
@@ -293,6 +295,29 @@ impl Convert<'_> {
                 "this measure",
                 "measure the parameters of the function",
             );
+            return Some(m);
+        }
+        // Through names that no expression has (`$`), so that a variable
+        // renamed to the name of another one is not renamed again.
+        for (k, (v, _)) in renames.iter().enumerate() {
+            rename(&mut m, v, &format!("${k}"));
+        }
+        let mut after = HashSet::new();
+        names_in(&m, &mut after);
+        for (k, (_, h)) in renames.iter().enumerate() {
+            if after.contains(h) {
+                // A binder of the measure has the name of the parameter.
+                self.unconvertible(
+                    m.span,
+                    format!(
+                        "the measure of `{fname}` cannot name the parameter `{h}`: it binds `{h}` itself"
+                    ),
+                    "this measure",
+                    "rename the variable that the measure binds",
+                );
+                return Some(m);
+            }
+            rename(&mut m, &format!("${k}"), h);
         }
         Some(m)
     }

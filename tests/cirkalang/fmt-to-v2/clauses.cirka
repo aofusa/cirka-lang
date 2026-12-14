@@ -35,5 +35,11 @@ total
 gcdPos : Int -> Int -> Int
 gcdPos a b = if b <= 0 then a else gcdPos b (a % b) decreasing b
 
+-- The measure is in the scope of its clause: `k` is the first argument,
+-- whose parameter is `a` in the header.
+total
+down : (a : Int) -> (k : Int) -> Int
+down k a = if k <= 0 then a else down (k - 1) a decreasing k
+
 main : IO ()
-main = printInt (len [1, 2] + zipSum [1] [2] + pick 1 2 + shift 3 + same 4 + gcdPos 12 8)
+main = printInt (len [1, 2] + zipSum [1] [2] + pick 1 2 + shift 3 + same 4 + gcdPos 12 8 + down 3 4)

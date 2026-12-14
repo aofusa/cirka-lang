@@ -17,5 +17,11 @@ count : List Int -> Int
 count [] = 0
 count (_ :: xs) = 1 + count xs decreasing xs
 
+-- Also when the parameter has its name: `xs` is the tail here.
+total
+size : (xs : List Int) -> Int
+size [] = 0
+size (_ :: xs) = 1 + size xs decreasing xs
+
 main : IO ()
-main = printInt (late 1 2 + twice 3 + uneven 4 5 + count [6])
+main = printInt (late 1 2 + twice 3 + uneven 4 5 + count [6] + size [7])

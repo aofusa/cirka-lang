@@ -22,3 +22,9 @@ error[E1012]: the measure of `count` uses `xs`, which a pattern of its clause bi
 18 | count (_ :: xs) = 1 + count xs decreasing xs
    |                                           ^^ this measure
    = help: measure the parameters of the function
+error[E1012]: the measure of `size` uses `xs`, which a pattern of its clause binds
+  --> tests/cirkalang/fmt-to-v2/fail/clauses.cirka:24:41
+   |
+24 | size (_ :: xs) = 1 + size xs decreasing xs
+   |                                         ^^ this measure
+   = help: measure the parameters of the function
