@@ -30,11 +30,11 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
         `--error-format=human|json` (既定 human) を加える
   - [x] AI やほかの言語からの誤記と、legacy のモードで v2 のファイルを読んだ場合に、書き換え例の付いた案内を出す。
         §9.1 の未決事項 13・16 と Phase 1-2 で後回しにした文言を含む
-- [ ] 項目 3: `crates/cirkalang-fmt` と `cirka fmt`
-  - [ ] v2 → v2 の正規の整形 (冪等、コメントを保つ、§9.1 の正規の形、`effect` の操作の仮引数のラベルを保つ)
-  - [ ] legacy → v2 の変換 (`--to-v2`)。ブロックコメント・タブ、シグネチャと節から `fn` と `match`、自動で束縛した型変数の宣言、
+- [x] 項目 3: `crates/cirkalang-fmt` と `cirka fmt`
+  - [x] v2 → v2 の正規の整形 (冪等、コメントを保つ、§9.1 の正規の形、`effect` の操作の仮引数のラベルを保つ)
+  - [x] legacy → v2 の変換 (`--to-v2`)。ブロックコメント・タブ、シグネチャと節から `fn` と `match`、自動で束縛した型変数の宣言、
         legacy の `requires` の意味を変えない変換
-  - [ ] ライブラリと実行のテストの代表を一時ディレクトリへ変換し、再整形の冪等性・`cirka check --syntax=v2`・
+  - [x] ライブラリと実行のテストの代表を一時ディレクトリへ変換し、再整形の冪等性・`cirka check --syntax=v2`・
         `cirka run --syntax=v2` の出力の一致を確かめるテスト (ファイルの書き換えは Phase 1-4)
 - [x] 項目 4: `cirka bindgen --syntax=legacy|v2` (既定 legacy)。v2 ではブロックコメントを出さない。`vulkan_core.h` の v2 の出力の
       `cirka check --syntax=v2` の時間を Docker で計測する
@@ -49,7 +49,7 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
       `byte_start`・`byte_end`・`message`・`primary`)・`notes`・`help`) を持ち、JSON として正しいことを `cirka` と `achc` の両方で
       確かめるテスト
 - [x] 誤記のパターンごとの回帰テスト (`tests/cirkalang/fail/`)
-- [ ] `cirka fmt` の冪等性・コメントの保持・正規の形のテストと、`--to-v2` の変換の検証テスト
+- [x] `cirka fmt` の冪等性・コメントの保持・正規の形のテストと、`--to-v2` の変換の検証テスト
 - [x] `cirka bindgen --syntax=v2` の単体・結合テストと、`vulkan_core.h` の v2 の出力が `cirka check --syntax=v2` を通り、
       legacy と比べて遅くならないこと (Docker 内、リリースビルドで 3 回の計測)
 - [x] ネイティブの `cirka test --syntax=v2` をリークの検査ありで動かす結合テスト
@@ -495,4 +495,8 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
     2 増えるので印字した v2 のテキストが段数の 2 乗の大きさになり (4,000 段で 16 MB)、それを確認 (`check::same_module`) と
     `too_deep` で 2 回構文解析する (デバッグビルドで合わせて約 4 s・297 MB。2 万段は 2 分を超えた)。構文解析・名前解決・変換・
     印字はどれも 4,000 段で 0.2 s 未満。v2 で書けない深さを印字の前に知れば避けられる。同じプログラムは `cirka check` でも
-    4,000 段で 21 s かかる (推敲と Core への変換。BUG-0069)。
+    4,000 段で 21 s かかる (推敲と Core への変換。BUG-0069)。BUG-0110 に起票した。
+- 項目 3 の Docker での受け入れ: レビューの修正の後の 8f3b744 で、受け入れ条件の 1〜4 (`cargo fmt --check`・`clippy --workspace
+  --all-targets -D warnings`・対象クレートの単体テスト (`cirkalang-fmt` を含む)・`scripts/build-runtime.sh` と `--test workspace
+  --test cirkalang --test bindgen --test driver`) が通った (bindgen 9・cirkalang 38・driver 8・workspace 4 件。ハーネスの
+  スキップ 0 件、Z3 は Docker の 4.8.12)。
