@@ -510,8 +510,10 @@ fn run_cirka(dir: &std::path::Path, args: &[&str], stdin: &[u8]) -> cirka_testki
 ///   those of the libraries ([`cirka::compile_with_library_dirs`], which
 ///   reads them in the v2 syntax as library modules: `prim` and `trusted`
 ///   are E1009 outside the libraries), its tests checked, and run at -O0
-///   by the MIR interpreter without leaks (but with threads, which it
-///   does not run).
+///   by the MIR interpreter without leaks (but a program with a C helper,
+///   or one that says `-- skip-backend: interp` because the interpreter
+///   cannot run it, as one that starts threads would: `run/v005/send`
+///   puts values in `MVar`s without starting a thread, and is run).
 #[test]
 fn cirkalang_fmt_to_v2_conversions() {
     cirka_testkit::init();
