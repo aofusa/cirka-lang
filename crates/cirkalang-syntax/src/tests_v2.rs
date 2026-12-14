@@ -1041,6 +1041,24 @@ fn parses_the_forms_settled_in_phase_1_2() {
         "fn k(lin x : A) -> (A, B) { B.borrow x (\\r, a => g a r) }",
         "k : (1 x : A) -> (A, B)\nk x = B.borrow x (\\r, a => g a r)\n",
     );
+    // A module may define and import the functions themselves (ADR-168):
+    // `borrow` and `borrowIO` are names after `fn` and in import lists,
+    // and nowhere else.
+    same(
+        "import Data.Borrow (borrow, borrowIO, Ref);\n\
+         fn borrow[implicit a : LType](lin x : a) -> a { x }\n\
+         fn borrowIO(x : A) -> A { borrow x as a { a } }",
+        "import Data.Borrow (borrow, borrowIO, Ref)\nborrow : {a : LType} -> (1 x : a) -> a\n\
+         borrow x = x\nborrowIO : (x : A) -> A\nborrowIO x = borrow x as a in a\n",
+    );
+    for src in [
+        "prim borrow : A;",
+        "fn f(borrow : A) -> A { x }",
+        "fn f(x : A) -> A { let borrowIO = x; x }",
+        "fn borrow -> A;",
+    ] {
+        assert!(!v2_errors(src).is_empty(), "{src}");
+    }
     // `ensures (r => p)`: `r` names the result. A lambda or another
     // function of the result is still written as such.
     same(

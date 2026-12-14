@@ -1659,6 +1659,11 @@ impl<'s> Parser<'s> {
                     self.bump();
                     names.push((n, self.from(s)));
                 }
+                // The functions behind `borrow x as a { … }` (ADR-168).
+                Tok::Kw(k @ (Kw::Borrow | Kw::BorrowIO)) => {
+                    self.bump();
+                    names.push((k.name().to_string(), s));
+                }
                 Tok::LParen => {
                     self.bump();
                     match self.peek().clone() {
@@ -2466,7 +2471,16 @@ impl<'s> Parser<'s> {
     /// `fn name[…](…) -> R requires (p) ensures (q) decreasing (m)`.
     fn fn_header(&mut self) -> R<FnHeader> {
         self.bump(); // fn
-        let (name, name_span) = self.def_name()?;
+        let (name, name_span) = match (self.peek().clone(), self.peek_at(1)) {
+            // A module may define the functions behind `borrow x as a { … }`
+            // (ADR-168), which `Data.Borrow` does: in it, and in a module
+            // that imports such a function, the sugar calls that one.
+            (Tok::Kw(k @ (Kw::Borrow | Kw::BorrowIO)), Tok::LParen | Tok::LBracket) => {
+                let sp = self.bump().span;
+                (k.name().to_string(), sp)
+            }
+            _ => self.def_name()?,
+        };
         // `fn put, replace(…)` (FEAT-0306): the other names are reported
         // once the header is read, and the header is read for `put`.
         let mut others: Vec<(String, Span)> = Vec::new();
