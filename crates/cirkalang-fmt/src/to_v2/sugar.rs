@@ -2,12 +2,13 @@
 //! parser makes them (ADR-167): the bindings of one `let` are those of the
 //! nested `let`s, `let f x = e` is `let f = \x => e`, the consecutive
 //! `let`s of a `do` are one, a binder of several names is one binder per
-//! name, and the variable of the refinement that `requires` puts on an
-//! unnamed parameter is named. Names that the v2 syntax reserves, and the
+//! name (renamed when the type would capture it), and the variable of the
+//! refinement that `requires` puts on an unnamed parameter is named. Names that the v2 syntax reserves, and the
 //! uses of `borrow` other than its sugar, are reported (E1012).
 
 use super::Convert;
-use super::names::names_in;
+use super::names::{names_in, rename};
+use cirka_diagnostics::Span;
 use cirkalang_syntax::ast::*;
 use std::collections::HashSet;
 
@@ -94,12 +95,13 @@ impl Convert<'_> {
                 cod,
             } => {
                 let dom = self.expr(*dom);
-                let cod = self.expr(*cod);
+                let mut cod = self.expr(*cod);
                 for (n, sp) in &names {
                     self.bind_name(n, *sp);
                 }
                 // `(x, y : A) -> B` is `(x : A) -> (y : A) -> B`.
                 if names.len() > 1 {
+                    let names = split_group(names, &dom, &mut cod);
                     let mut acc = cod;
                     for (n, sp) in names.into_iter().rev() {
                         acc = Expr {
@@ -309,6 +311,33 @@ fn rename_requires(t: &mut Expr, used: &HashSet<String>) {
         ExprKind::Tuple(es) => es.iter_mut().for_each(|e| rename_requires(e, used)),
         _ => {}
     }
+}
+
+/// The names of the binder group `(x, y : dom) -> cod`, for one binder
+/// per name. The legacy syntax reads `dom` outside the group, but the
+/// domain of `y` is in the scope of `x` once they are split: a name of the
+/// group (but the last) that `dom` uses is renamed, in `cod` too
+/// (`(k, j : k) -> B`, with a global `k`, is `(k1 : k) -> (j : k) -> B`).
+fn split_group(mut names: Vec<(String, Span)>, dom: &Expr, cod: &mut Expr) -> Vec<(String, Span)> {
+    let mut in_dom = HashSet::new();
+    names_in(dom, &mut in_dom);
+    let mut used = in_dom.clone();
+    names_in(cod, &mut used);
+    used.extend(names.iter().map(|(x, _)| x.clone()));
+    for i in 0..names.len() - 1 {
+        let x = names[i].0.clone();
+        if x == "_" || !in_dom.contains(&x) {
+            continue;
+        }
+        let z = fresh(&x, &used);
+        used.insert(z.clone());
+        // (A later binder of the same name hides it in `cod`.)
+        if !names[i + 1..].iter().any(|(y, _)| *y == x) {
+            rename(cod, &x, &z);
+        }
+        names[i].0 = z;
+    }
+    names
 }
 
 /// `base`, else `base1`, `base2`, …: the first that is not in `used`.

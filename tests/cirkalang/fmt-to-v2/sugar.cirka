@@ -23,11 +23,19 @@ classify x = if x < 0 then "negative" else if x == 0 then "zero" else "positive"
 positive : {x : Int | x > 0}
 positive = 1
 
+num : Type
+num = Int
+
+-- The type of a binder of two names is read outside it: the first name
+-- is renamed so that the type of the second is still the global `num`.
+sumNum : (num, other : num) -> Int
+sumNum a b = a + b
+
 main : IO ()
 main = do
   let a = 1
   let b = 2
   n <- readInt -- from stdin
-  printInt (f a b + g a b + n <+> positive)	-- after a tab
+  printInt (f a b + g a b + n <+> positive + sumNum 1 2)	-- after a tab
   putStrLn "a	b"
   putStrLn (classify n)
