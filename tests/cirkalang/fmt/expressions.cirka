@@ -38,3 +38,12 @@ fn statements() -> IO () do {
   if (x > 0) { printInt x } else if (x < 0) { printInt 0 } else do { printInt 1 };
   printInt (y + z)
 }
+
+-- The branches of an `if` chain are one list: a branch of one line
+-- opens with the others.
+fn sumFrom(i : Int, n : Int, acc : Int) -> IO Int {
+  if (i >= n) { pure acc } else do {
+    x <- readInt;
+    sumFrom (i + 1) n (acc + x)
+  }
+}
