@@ -180,6 +180,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cirkalang-fmt"
+version = "0.0.7"
+dependencies = [
+ "cirka-diagnostics",
+ "cirkalang-syntax",
+]
+
+[[package]]
 name = "cirkalang-lower"
 version = "0.0.7"
 dependencies = [
