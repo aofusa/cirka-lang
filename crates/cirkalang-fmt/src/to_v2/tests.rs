@@ -1,0 +1,307 @@
+//! `--to-v2` on small legacy modules, with the library of the repository:
+//! each result must also resolve as a v2 module.
+
+use super::*;
+use cirkalang_resolve::FsLoader;
+use std::path::PathBuf;
+
+fn loader() -> FsLoader {
+    let lib = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirkalang");
+    FsLoader {
+        roots: vec![lib.join("core"), lib.join("std")],
+        own_roots: 0,
+    }
+}
+
+/// Converts the legacy module `src` (with the sorts of its type variables
+/// when `sorts`), and checks that the result resolves.
+fn convert(src: &str, sorts: bool) -> Result<String, FmtError> {
+    let mut sm = SourceMap::new();
+    let file = sm.add("Main.cirka", src);
+    let info = analyze_legacy(&mut sm, file, src, &mut loader(), sorts)
+        .unwrap_or_else(|ds| panic!("the legacy module does not resolve: {ds:?}"));
+    let out = to_v2(file, src, &info)?;
+    check_v2_resolves(&mut sm, "Main.cirka", &out, &mut loader())?;
+    Ok(out)
+}
+
+#[track_caller]
+fn v2(src: &str) -> String {
+    match convert(src, true) {
+        Ok(out) => out,
+        Err(e) => panic!("{:#?}", e.into_diagnostics()),
+    }
+}
+
+/// The messages and labels of what cannot be converted.
+#[track_caller]
+fn unconvertible(src: &str) -> Vec<(String, String)> {
+    match convert(src, true) {
+        Err(FmtError::Unconvertible(ds)) => ds
+            .into_iter()
+            .map(|d| {
+                assert_eq!(d.code.as_deref(), Some("E1012"));
+                let label = d
+                    .labels
+                    .first()
+                    .map(|l| l.message.clone())
+                    .unwrap_or_default();
+                (d.message, label)
+            })
+            .collect(),
+        Ok(out) => panic!("converted:\n{out}"),
+        Err(e) => panic!("{:#?}", e.into_diagnostics()),
+    }
+}
+
+#[test]
+fn converts_clauses_to_a_match() {
+    let out = v2("module Main
+
+-- The length.
+len : List a -> Int
+len [] = 0
+len (_ :: xs) = 1 + len xs
+
+zipSum : List Int -> List Int -> Int
+zipSum (x :: xs) (y :: ys) = x + y + zipSum xs ys
+zipSum _ _ = 0
+
+main : IO ()
+main = printInt (len [1, 2] + zipSum [1] [2])
+");
+    assert_eq!(
+        out,
+        "module Main;
+
+-- The length.
+fn len[implicit a : Type](x0 : List a) -> Int {
+  match x0 {
+    [] => 0;
+    _ :: xs => 1 + len xs;
+  }
+}
+
+fn zipSum(x0 : List Int, x1 : List Int) -> Int {
+  match (x0, x1) {
+    (x :: xs, y :: ys) => x + y + zipSum xs ys;
+    (_, _) => 0;
+  }
+}
+
+fn main() -> IO () { printInt (len [1, 2] + zipSum [1] [2]) }
+"
+    );
+}
+
+#[test]
+fn names_parameters_without_capturing() {
+    let out = v2("module Main
+
+n : Int
+n = 5
+
+-- The variable of the clauses (it may hide a global that the body does
+-- not use), renamed in the clauses whose variable is another one.
+f : Int -> Int -> Int
+f x 0 = x
+f y k = y + k
+
+-- `n` of the signature would capture the global in the body.
+g : (n : Int) -> Int
+g m = m + n
+
+-- So would the variable `n` of the second clause.
+p : Int -> Int
+p 0 = n
+p n = n
+
+-- Unused.
+k : Int -> Int
+k _ = n
+
+main : IO ()
+main = printInt (f 1 2 + g 3 + p 4 + k 5)
+");
+    assert!(
+        out.contains(
+            "fn f(x : Int, k : Int) -> Int {
+  match k {
+    0 => x;
+    k => x + k;
+  }
+}"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("fn g(m : Int) -> Int { m + n }"), "{out}");
+    assert!(
+        out.contains(
+            "fn p(x0 : Int) -> Int {
+  match x0 {
+    0 => n;
+    x0 => x0;
+  }
+}"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("fn k(_ : Int) -> Int { n }"), "{out}");
+}
+
+#[test]
+fn writes_the_type_variables_in_brackets() {
+    let src = "module Main
+
+data Box (a : LType) = MkBox a
+
+unbox : {a : LType} -> (1 b : Box a) -> a
+unbox (MkBox x) = x
+
+pair : a -> b -> (a, b)
+pair x y = (x, y)
+
+trait Sized a where
+  size : a -> Int
+
+impl Sized (Box a) where
+  size _ = 1
+
+main : IO ()
+main = printInt (size (MkBox 3) + fst (pair 1 2))
+";
+    let out = v2(src);
+    assert!(
+        out.contains("fn pair[implicit a : Type, implicit b : Type](x : a, y : b) -> (a, b)"),
+        "{out}"
+    );
+    assert!(out.contains("impl[erased a : _] Sized (Box a) {"), "{out}");
+    // Without the sorts.
+    let out = convert(src, false).unwrap();
+    assert!(
+        out.contains("fn pair[implicit a : _, implicit b : _](x : a, y : b) -> (a, b)"),
+        "{out}"
+    );
+}
+
+#[test]
+fn keeps_preconditions_on_their_parameters() {
+    let out = v2("module Main
+
+divide : (n : Int) -> (d : Int) -> Int
+  requires d /= 0
+divide n d = n / d
+
+first : Int -> Int -> Int
+  requires True
+first a _ = a
+
+curried : Int -> Int -> Int
+  requires True
+curried a = \\b => a + b
+
+main : IO ()
+main = printInt (divide 6 3 + first 1 2 + curried 1 2)
+");
+    assert!(
+        out.contains("fn divide(n : Int, refined(d : Int | d /= 0)) -> Int { n / d }"),
+        "{out}"
+    );
+    assert!(
+        out.contains("fn first(a : Int, refined(x1 : Int | True)) -> Int { a }"),
+        "{out}"
+    );
+    assert!(
+        out.contains("fn curried(a : Int) -> (refined(v : Int | True)) -> Int { \\b => a + b }"),
+        "{out}"
+    );
+}
+
+#[test]
+fn writes_expressions_in_their_one_form() {
+    let out = v2("module Main
+
+-- Two names of one type; bindings in one block.
+f, g : (x, y : Int) -> Int
+f x y = let h a _ = a in let k = 1 in h x k + y
+g x y = x
+
+main : IO ()
+main = do
+  let a = 1
+  let b = 2
+  printInt (f a b + g a b)
+");
+    assert!(
+        out.contains("fn f(x : Int, y : Int) -> Int { let h = \\a, _ => a; let k = 1; h x k + y }"),
+        "{out}"
+    );
+    assert!(out.contains("fn g(x : Int, y : Int) -> Int { x }"), "{out}");
+    assert!(
+        out.contains(
+            "fn main() -> IO () do {
+  let a = 1;
+  let b = 2;
+  printInt (f a b + g a b)
+}"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
+fn writes_comments_as_lines_and_tabs_as_escapes() {
+    let out = v2("module Main
+
+{- A block comment
+   of two lines. -}
+main : IO ()
+main = putStrLn \"a\tb\" -- after\tit
+");
+    assert_eq!(
+        out,
+        "module Main;
+
+-- A block comment
+-- of two lines.
+fn main() -> IO () { putStrLn \"a\\tb\" } -- after     it
+"
+    );
+}
+
+#[test]
+fn reports_what_the_v2_syntax_cannot_write() {
+    let got = unconvertible(
+        "module Main
+import Data.Borrow
+
+match : Int -> Int
+match x = x
+
+late : Int -> {a : Type} -> a -> a
+late _ y = y
+
+twice : Int -> Int
+twice x = x
+twice y = y + 1
+
+lend : (1 x : Int) -> (Int, Int)
+lend x = let f = borrow in (x, 0)
+
+main : IO ()
+main = printInt (match 1 + twice 2)
+",
+    );
+    let messages: Vec<&str> = got.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "`match` is a keyword of the v2 syntax",
+            "an implicit parameter after an explicit one cannot be written in a v2 `fn` header",
+            "the clauses of `twice` after the first are never used",
+            "`borrow` is used as a function here, which the v2 syntax writes only as `borrow x as a [in r] { … }`",
+            "`match` is a keyword of the v2 syntax",
+        ],
+        "{got:#?}"
+    );
+}

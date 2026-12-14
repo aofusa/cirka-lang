@@ -10,3 +10,5 @@ workspace = true
 [dependencies]
 cirka-diagnostics.workspace = true
 cirkalang-syntax.workspace = true
+cirkalang-resolve.workspace = true
+cirkalang-elab.workspace = true

@@ -9,14 +9,22 @@
 //! to the same AST with the same comments ([`check`]), so a file is never
 //! changed into something else.
 //!
+//! [`to_v2`] converts a module of the legacy syntax to the v2 syntax
+//! (`cirka fmt --to-v2`): the names that its types bind implicitly come
+//! from its resolution and elaboration ([`analyze_legacy`]), and the result
+//! is checked the same way, then resolved as a v2 module
+//! ([`check_v2_resolves`]).
+//!
 //! The crate depends only on the front end (`cirka` runs it as
 //! `cirka fmt`); a language server can call it directly.
 
 mod check;
 mod doc;
 mod print;
+mod to_v2;
 
 pub use doc::{INDENT, WIDTH};
+pub use to_v2::{LegacyInfo, analyze_legacy, check_v2_resolves, to_v2};
 
 use cirka_diagnostics::{Diagnostic, FileId, Severity, Span};
 use cirkalang_syntax::{Syntax, parse_with_surface};
