@@ -320,6 +320,28 @@ fn main() -> IO () {
 }
 
 #[test]
+fn reports_the_operators_that_the_v2_syntax_reserves() {
+    // A constructor operator, where it is declared and in patterns.
+    let got = unconvertible(
+        "module Main
+
+data P = Int :*/: Int
+
+first : P -> Int
+first (a :*/: _) = a
+
+main : IO ()
+main = printInt (first (1 :*/: 2))
+",
+    );
+    let messages: Vec<&str> = got.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(
+        messages, ["the operator `:*/:` contains `*/`, which the v2 syntax reserves"; 3],
+        "{got:#?}"
+    );
+}
+
+#[test]
 fn reports_what_the_v2_syntax_cannot_write() {
     let got = unconvertible(
         "module Main

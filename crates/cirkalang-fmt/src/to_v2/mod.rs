@@ -279,10 +279,11 @@ impl Convert<'_> {
         }
     }
 
-    /// A name that the module binds: not a keyword of the v2 syntax.
+    /// A name that the module binds: one that the v2 syntax can write
+    /// ([`unwritable`]).
     fn bind_name(&mut self, n: &str, sp: Span) {
-        if is_v2_keyword(n) {
-            self.keyword(n, sp);
+        if let Some(why) = unwritable(n, true) {
+            self.reserved(n, why, sp);
         }
     }
 
@@ -297,6 +298,10 @@ impl Convert<'_> {
     /// A name that the module uses.
     fn use_name(&mut self, q: &QName, sp: Span) {
         if !q.module.is_empty() {
+            // (A qualified keyword or `M.===` is a name in the v2 syntax.)
+            if let Some(why) = unwritable(&q.name, false) {
+                self.reserved(&q.name, why, sp);
+            }
             return;
         }
         match q.name.as_str() {
@@ -309,18 +314,22 @@ impl Convert<'_> {
                 "used as a function",
                 "pass a lambda `\\r, a => …`, or call `Data.Borrow.borrow` by its qualified name",
             ),
-            n if is_v2_keyword(n) => self.keyword(n, sp),
-            _ => {}
+            n => {
+                if let Some(why) = unwritable(n, true) {
+                    self.reserved(n, why, sp);
+                }
+            }
         }
     }
 
-    fn keyword(&mut self, n: &str, sp: Span) {
-        self.unconvertible(
-            sp,
-            format!("`{n}` is a keyword of the v2 syntax"),
-            "cannot be a name in the v2 syntax",
-            "rename it in the legacy source (and its uses), then convert again",
-        );
+    /// E1012 for the name `n`, which the v2 syntax cannot write (`why`).
+    fn reserved(&mut self, n: &str, why: String, sp: Span) {
+        let help = if crate::print::is_op_name(n) {
+            "rename the operator in the legacy source (and its uses), then convert again"
+        } else {
+            "rename it in the legacy source (and its uses), then convert again"
+        };
+        self.unconvertible(sp, why, "cannot be a name in the v2 syntax", help);
     }
 
     fn module(&mut self, m: Module) -> Module {
@@ -596,6 +605,7 @@ impl Convert<'_> {
             .cons
             .into_iter()
             .map(|c| {
+                self.bind_name(&c.name, c.span);
                 let body = match c.body {
                     // (An `invariant` on an unnamed field is printed as it
                     // is written: its variable is not named.)
@@ -731,6 +741,24 @@ impl Convert<'_> {
             .collect();
         ExternBlock { sigs, items, ..x }
     }
+}
+
+/// Why the v2 syntax cannot write the name `n` (unqualified when `bare`),
+/// if it cannot: a keyword, `===` (its propositional equality) or an
+/// operator that holds `/*` or `*/` (which it reserves: ADR-164).
+fn unwritable(n: &str, bare: bool) -> Option<String> {
+    if bare && is_v2_keyword(n) {
+        return Some(format!("`{n}` is a keyword of the v2 syntax"));
+    }
+    if bare && n == "===" {
+        return Some("`===` is the propositional equality of the v2 syntax".into());
+    }
+    let part = ["/*", "*/"].into_iter().find(|p| n.contains(p))?;
+    Some(if n == part {
+        format!("`{part}` is reserved in the v2 syntax")
+    } else {
+        format!("the operator `{n}` contains `{part}`, which the v2 syntax reserves")
+    })
 }
 
 #[cfg(test)]

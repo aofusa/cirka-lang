@@ -252,10 +252,16 @@ impl Convert<'_> {
                 }
                 PatKind::Var(v)
             }
-            PatKind::Con(c, ps) => PatKind::Con(c, ps.into_iter().map(|p| self.pat(p)).collect()),
+            PatKind::Con(c, ps) => {
+                self.use_name(&c, span);
+                PatKind::Con(c, ps.into_iter().map(|p| self.pat(p)).collect())
+            }
             PatKind::Tuple(ps) => PatKind::Tuple(ps.into_iter().map(|p| self.pat(p)).collect()),
             PatKind::List(ps) => PatKind::List(ps.into_iter().map(|p| self.pat(p)).collect()),
             PatKind::OpSeq(ps, ops) => {
+                for o in &ops {
+                    self.use_name(&o.name, o.span);
+                }
                 PatKind::OpSeq(ps.into_iter().map(|p| self.pat(p)).collect(), ops)
             }
             k @ (PatKind::Wild | PatKind::Lit(..) | PatKind::Unit) => k,
