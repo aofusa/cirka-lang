@@ -8,8 +8,9 @@ use std::fmt::Write;
 /// build the same AST wherever its parts are (the v2 syntax and the legacy
 /// one, FEAT-0304). Unlike [`print_module`], it shows every field.
 pub fn structure(m: &Module) -> String {
-    // `ConDecl::from_fields` only chooses the wording of a help
-    // (FEAT-0306): it is not part of the structure.
+    // `ConDecl::from_fields` says how the v2 source wrote the type of a
+    // constructor (as its fields, `C a b;`), which the legacy syntax
+    // writes only as a type: the two syntaxes give the same structure.
     erase_spans(&format!("{m:#?}"))
         .lines()
         .filter(|l| !l.trim_start().starts_with("from_fields: "))
@@ -17,12 +18,13 @@ pub fn structure(m: &Module) -> String {
         .join("\n")
 }
 
-/// [`structure`] of any part of the AST, on one line: what `cirka fmt`
-/// compares declaration by declaration (FEAT-0306).
+/// Any part of the AST without its source positions, on one line: what
+/// `cirka fmt` compares declaration by declaration (FEAT-0306). Unlike
+/// [`structure`], it keeps `ConDecl::from_fields`: the formatter writes a
+/// constructor in the form of its source, and a text of the other form is
+/// not the same module to it.
 pub fn structure_compact<T: std::fmt::Debug>(x: &T) -> String {
     erase_spans(&format!("{x:?}"))
-        .replace(", from_fields: true", "")
-        .replace(", from_fields: false", "")
 }
 
 /// Replaces each `Span { … }` of a `Debug` form by `Span`.

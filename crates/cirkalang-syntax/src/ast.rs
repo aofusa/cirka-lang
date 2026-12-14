@@ -343,8 +343,9 @@ pub struct ConDecl {
     /// `private`: only usable in its module (spec-v0.0.6.md §2).
     pub private: bool,
     /// The type of the v2 constructor written as its fields (`MkBox a b;`),
-    /// which the parser makes: the help for an undefined name says how to
-    /// make it a parameter (FEAT-0306).
+    /// which the parser makes (FEAT-0306): the help for an undefined name
+    /// says how to make it a parameter, and `cirka fmt` writes the
+    /// constructor as its fields again. It does not change the meaning.
     pub from_fields: bool,
 }
 

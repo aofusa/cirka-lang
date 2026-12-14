@@ -286,6 +286,29 @@ fn every_declaration_kind() {
 }
 
 #[test]
+fn constructors_keep_their_form() {
+    // In a data type with a sort, or with a constructor that has a type,
+    // a constructor written as its fields gets its type from the parser
+    // (`ConDecl::from_fields`): it is written as its fields again.
+    check(
+        "data T -> Type {C Int Bool ;E : Int -> T}\n\ndata U(a : Type) {\n  Pair a a;\n  One : a -> U a\n}\n",
+        "data T -> Type { C Int Bool; E : Int -> T; }\n\ndata U(a : Type) {\n  Pair a a;\n  One : a -> U a;\n}\n",
+    );
+    // The check of every result compares the form, not only the type: the
+    // type written out is another text of the same type.
+    let file = FileId(0);
+    let fields = "data T -> Type { C Int Bool; }\n";
+    let (m, errs) = cirkalang_syntax::parse_v2(file, fields);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert!(crate::check::same_module(file, &m, &[], None, fields).is_ok());
+    let typed = "data T -> Type { C : Int -> Bool -> T; }\n";
+    let e =
+        crate::check::same_module(file, &m, &[], None, typed).expect_err("the form of `C` changed");
+    let label = e.labels.first().map(|l| l.message.as_str());
+    assert_eq!(label, Some("this declaration is printed differently"));
+}
+
+#[test]
 fn statements_and_lambdas() {
     fixed(
         "fn main() -> IO () do {\n  x <- readInt;\n  let y = x + 1;\n  \

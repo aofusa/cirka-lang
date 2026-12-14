@@ -25,6 +25,15 @@ data V(a : Type) -> (erased n : Nat) -> Type {
 
 data Point { MkPoint (x : Int) (y : Int); }
 
+-- With a sort, or beside a constructor with a type, constructors written
+-- as their fields stay so.
+data Cell -> Type { Empty; Full Int Bool; }
+
+data Pair(a : Type) {
+  Two a a;
+  One : a -> Pair a;
+}
+
 fn (<+>)(x : Int, y : Int) -> Int { x + y }
 
 fn plus(x : Int, y : Int) -> Int { x + y }
