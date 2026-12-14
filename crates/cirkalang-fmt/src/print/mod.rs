@@ -8,7 +8,11 @@
 //! of its opening brace in the source and it fits, else one item per line.
 //! Comments are flushed in the order of the source before the first node
 //! that starts after them; a comment at the end of a line stays at the end
-//! of the line of the code printed before it.
+//! of the line of the code printed before it. The comments at the end of
+//! the line of an item of a list (a parameter, a name of an import, an
+//! element) or of the last item of a block are printed with that item,
+//! before the `,`, `)`, `]` or `}` that follows it, and those after a
+//! branch of `if` before its `else` ([`Printer::trailing`]).
 
 mod decl;
 mod expr;
@@ -202,9 +206,64 @@ impl<'a> Printer<'a> {
             }
             for l in lines {
                 s.push(Doc::Hard);
-                s.text(l.clone());
+                s.push(Doc::Comment(l.clone()));
             }
             s.push(Doc::Hard);
+        }
+        s.doc()
+    }
+
+    /// The comments at the end of the line of the code that ends at
+    /// `end`, before what follows it there (`)`, `]`, `->`, `else`, …):
+    /// those not printed yet that start before the first token after
+    /// `end` that is not `,` or `;`, up to the first one on a line of its
+    /// own (which goes before the code after it). Each is a
+    /// [`Doc::Suffix`], so it stays at the end of the line that `end` is
+    /// printed on. When that token is `)` or `]` (`end` is the end of the
+    /// last item of a list), the comments on lines of their own before it
+    /// follow, in the list.
+    pub fn trailing(&mut self, end: Span) -> Doc {
+        if !self.real(end) {
+            return nil();
+        }
+        let mut i = self.tok_at(end.end);
+        while self
+            .toks
+            .get(i)
+            .is_some_and(|t| matches!(t.tok, Tok::Comma | Tok::Semi))
+        {
+            i += 1;
+        }
+        let limit = self.toks.get(i).map_or(u32::MAX, |t| t.span.start);
+        let closer = self
+            .toks
+            .get(i)
+            .is_some_and(|t| matches!(t.tok, Tok::RParen | Tok::RBracket));
+        let mut s = Seq::new();
+        while let Some(n) = self
+            .notes
+            .get(self.next)
+            .filter(|n| n.start < limit && !n.own_line)
+        {
+            let n = n.clone();
+            self.next += 1;
+            let mut lines = n.lines.iter();
+            if let Some(first) = lines.next() {
+                s.push(Doc::Suffix(first.clone()));
+            }
+            // (The lines of a block comment of the legacy syntax.)
+            let mut more = false;
+            for l in lines {
+                s.push(Doc::Hard);
+                s.push(Doc::Comment(l.clone()));
+                more = true;
+            }
+            if more {
+                s.push(Doc::Hard);
+            }
+        }
+        if closer {
+            s.push(self.flush(limit));
         }
         s.doc()
     }
@@ -227,6 +286,12 @@ impl<'a> Printer<'a> {
 
     fn tok_at(&self, pos: u32) -> usize {
         self.toks.partition_point(|t| t.span.start < pos)
+    }
+
+    /// The tokens that start at `pos` or after it.
+    pub fn tokens_from(&self, pos: u32) -> &'a [Token] {
+        let toks: &'a [Token] = self.toks;
+        &toks[self.tok_at(pos)..]
     }
 
     /// Whether `sp` is in the source being printed.
@@ -369,8 +434,12 @@ impl<'a> Printer<'a> {
                 inner.text(";");
             }
         }
+        // The comments at the end of the line of the last item stay there
+        // (in the legacy syntax, which has no `}`, those after it), then
+        // those before the `}`.
         let comments = if close > 0 {
-            self.flush(close)
+            let t = self.trailing(Span::new(self.file, close, close));
+            concat(vec![t, self.flush(close)])
         } else {
             Doc::Concat(Vec::new(), false)
         };
@@ -384,25 +453,36 @@ impl<'a> Printer<'a> {
     }
 
     /// `(items)` or `[items]`, broken one per line when it does not fit,
-    /// without a trailing comma.
-    pub fn delimited(&mut self, open: &str, items: Vec<Doc>, close: &str) -> Doc {
+    /// without a trailing comma. Each item comes with the comments at the
+    /// end of its line ([`Printer::trailing`]), which follow its comma.
+    pub fn delimited(&mut self, open: &str, items: Vec<(Doc, Doc)>, close: &str) -> Doc {
         self.delimited_then(open, items, close, nil())
     }
 
     /// [`Printer::delimited`] followed by `tail` in its group: the items
     /// are broken when they do not fit with it (the parameters of a
     /// function with its result).
-    pub fn delimited_then(&mut self, open: &str, items: Vec<Doc>, close: &str, tail: Doc) -> Doc {
+    pub fn delimited_then(
+        &mut self,
+        open: &str,
+        items: Vec<(Doc, Doc)>,
+        close: &str,
+        tail: Doc,
+    ) -> Doc {
         if items.is_empty() {
             return group(concat(vec![text(format!("{open}{close}")), tail]));
         }
+        let n = items.len();
         let mut inner = Seq::new();
-        for (k, d) in items.into_iter().enumerate() {
+        for (k, (d, comments)) in items.into_iter().enumerate() {
             if k > 0 {
-                inner.text(",");
                 inner.push(Doc::Line);
             }
             inner.push(d);
+            if k + 1 < n {
+                inner.text(",");
+            }
+            inner.push(comments);
         }
         group(concat(vec![
             text(open),
@@ -411,6 +491,13 @@ impl<'a> Printer<'a> {
             text(close),
             tail,
         ]))
+    }
+
+    /// An item of [`Printer::delimited`] that ends at `end`, with the
+    /// comments at the end of its line.
+    pub fn listed(&mut self, d: Doc, end: Span) -> (Doc, Doc) {
+        let t = self.trailing(end);
+        (d, t)
     }
 
     /// Whether the list of the node at `node` whose first item is at

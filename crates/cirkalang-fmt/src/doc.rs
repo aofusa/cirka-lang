@@ -7,6 +7,11 @@
 //! follows them, so successive breaks make one, an empty line is kept at
 //! most once, never right after an opening bracket or before a closing
 //! one, and no line ends in spaces.
+//!
+//! A line holds at most one comment, at its end: a comment that would
+//! follow another on its line (two trailing comments with no line break
+//! between them, or one after a comment on a line of its own) goes on a
+//! line of its own instead, so two comments never become one.
 
 use cirka_diagnostics::char_width;
 
@@ -27,8 +32,12 @@ pub enum Doc {
     /// A line break after an empty line.
     Blank,
     /// A comment at the end of the line: written before the next line
-    /// break (on the line before it, when a break is pending).
+    /// break (on the line before it, when a break is pending), or on a
+    /// line of its own when that line has a comment already.
     Suffix(String),
+    /// A line of a comment on a line of its own (after a line break): no
+    /// text follows it on its line.
+    Comment(String),
     /// The document indented one more level after its line breaks.
     Nest(Box<Doc>),
     /// A group; `true`: it holds a hard break, so it is always broken.
@@ -39,10 +48,10 @@ pub enum Doc {
 
 impl Doc {
     /// Whether the document holds a hard break (which breaks the groups
-    /// around it): a hard line, an empty line or a line suffix.
+    /// around it): a hard line, an empty line or a comment.
     pub fn is_hard(&self) -> bool {
         match self {
-            Doc::Hard | Doc::Blank | Doc::Suffix(_) => true,
+            Doc::Hard | Doc::Blank | Doc::Suffix(_) | Doc::Comment(_) => true,
             Doc::Text(_) | Doc::Line | Doc::SoftLine => false,
             Doc::Nest(d) => d.is_hard(),
             Doc::Group(_, h) | Doc::Concat(_, h) => *h,
@@ -53,7 +62,7 @@ impl Doc {
     /// it): it cannot follow other text on its line.
     pub fn starts_hard(&self) -> bool {
         match self {
-            Doc::Hard | Doc::Blank | Doc::Suffix(_) => true,
+            Doc::Hard | Doc::Blank | Doc::Suffix(_) | Doc::Comment(_) => true,
             Doc::Text(_) | Doc::Line | Doc::SoftLine => false,
             Doc::Nest(d) | Doc::Group(d, _) => d.starts_hard(),
             Doc::Concat(v, _) => v
@@ -151,7 +160,8 @@ pub fn render(d: &Doc) -> String {
             }
             Doc::Hard => r.newline(1, i),
             Doc::Blank => r.newline(2, i),
-            Doc::Suffix(s) => r.suffix.push(s.clone()),
+            Doc::Suffix(s) => r.suffix(s, i),
+            Doc::Comment(s) => r.comment(s, i),
             Doc::Nest(d) => stack.push((i + INDENT, m, d)),
             Doc::Group(d, hard) => {
                 let mode = if *hard {
@@ -159,8 +169,7 @@ pub fn render(d: &Doc) -> String {
                 } else if m == Mode::Flat {
                     Mode::Flat
                 } else {
-                    let col = r.pending.map_or(r.col, |(_, at)| at);
-                    let room = WIDTH as isize - col as isize;
+                    let room = WIDTH as isize - r.column() as isize;
                     if fits(room, (i, Mode::Flat, d), &stack) {
                         Mode::Flat
                     } else {
@@ -216,7 +225,8 @@ fn fits(mut room: isize, first: Cmd, rest: &[Cmd]) -> bool {
                     return true;
                 }
             }
-            Doc::Hard | Doc::Blank => return true,
+            // (A comment is on a line of its own, after a line break.)
+            Doc::Hard | Doc::Blank | Doc::Comment(_) => return true,
             Doc::Suffix(_) => {}
             Doc::Nest(d) => cmds.push((i + INDENT, m, d)),
             Doc::Group(d, hard) => cmds.push((i, if *hard { Mode::Break } else { m }, d)),
@@ -241,8 +251,10 @@ struct Renderer {
     /// A line break that is made when text follows: the number of line
     /// breaks (2: after an empty line) and the indentation after it.
     pending: Option<(usize, usize)>,
-    /// Comments for the end of the current line.
-    suffix: Vec<String>,
+    /// The comment for the end of the current line.
+    suffix: Option<String>,
+    /// The current line is a comment (of a line of its own).
+    comment_line: bool,
     /// The last text was an opening bracket.
     after_open: bool,
 }
@@ -254,6 +266,11 @@ impl Renderer {
             None => n,
         };
         self.pending = Some((n, indent));
+    }
+
+    /// The column where the next text starts.
+    fn column(&self) -> usize {
+        self.pending.map_or(self.col, |(_, at)| at)
     }
 
     fn text(&mut self, s: &str) {
@@ -278,18 +295,42 @@ impl Renderer {
                 self.out.push(' ');
             }
             self.col = indent;
+            self.comment_line = false;
         }
         self.out.push_str(s);
         self.col += width(s);
         self.after_open = matches!(s, "{" | "(" | "[");
     }
 
-    /// Ends the current line: its trailing spaces removed, its comments
+    /// A comment for the end of the current line (at `indent`): on a line
+    /// of its own when the line has a comment already, which it would
+    /// become part of.
+    fn suffix(&mut self, s: &str, indent: usize) {
+        if self.suffix.is_none() && !self.comment_line {
+            self.suffix = Some(s.to_string());
+        } else {
+            self.newline(1, indent);
+            self.comment(s, indent);
+        }
+    }
+
+    /// A comment on a line of its own (its line break is pending): the
+    /// next text goes on the next line.
+    fn comment(&mut self, s: &str, indent: usize) {
+        if self.pending.is_none() && !self.out.is_empty() {
+            self.newline(1, indent);
+        }
+        self.text(s);
+        self.comment_line = true;
+        self.newline(1, indent);
+    }
+
+    /// Ends the current line: its trailing spaces removed, its comment
     /// written.
     fn end_line(&mut self) {
         let trimmed = self.out.trim_end_matches(' ').len();
         self.out.truncate(trimmed);
-        for c in std::mem::take(&mut self.suffix) {
+        if let Some(c) = self.suffix.take() {
             if !self.out.is_empty() && !self.out.ends_with('\n') {
                 self.out.push(' ');
             }
@@ -359,6 +400,50 @@ mod tests {
             Doc::Suffix("-- d".into()),
         ]);
         assert_eq!(render(&d), "a; -- c\nb; -- d\n");
+    }
+
+    #[test]
+    fn a_line_holds_one_comment() {
+        // Two comments for the end of one line: the second goes on a line
+        // of its own, at its indentation (`-- a -- b` would be one).
+        let d = concat(vec![
+            text("{"),
+            nest(concat(vec![
+                Doc::Hard,
+                text("x;"),
+                Doc::Suffix("-- a".into()),
+                Doc::Hard,
+                Doc::Suffix("-- b".into()),
+                Doc::Hard,
+                text("y;"),
+            ])),
+            Doc::Hard,
+            text("}"),
+        ]);
+        assert_eq!(render(&d), "{\n  x; -- a\n  -- b\n  y;\n}\n");
+        // Without a line break between them.
+        let d = concat(vec![
+            text("x"),
+            Doc::Suffix("-- a".into()),
+            Doc::Suffix("-- b".into()),
+            text(","),
+        ]);
+        assert_eq!(render(&d), "x -- a\n-- b\n,\n");
+        // After a comment on a line of its own.
+        let d = concat(vec![
+            text("{"),
+            nest(concat(vec![
+                Doc::Hard,
+                Doc::Comment("-- own".into()),
+                Doc::Hard,
+                Doc::Suffix("-- trailing".into()),
+                Doc::Hard,
+                text("x"),
+            ])),
+            Doc::Hard,
+            text("}"),
+        ]);
+        assert_eq!(render(&d), "{\n  -- own\n  -- trailing\n  x\n}\n");
     }
 
     #[test]

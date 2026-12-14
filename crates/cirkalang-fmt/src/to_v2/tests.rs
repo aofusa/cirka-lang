@@ -258,13 +258,63 @@ fn writes_comments_as_lines_and_tabs_as_escapes() {
 main : IO ()
 main = putStrLn \"a\tb\" -- after\tit
 ");
+    // A comment at the end of the line of a body stays after the body (in
+    // its block), not after the `}` that the conversion adds.
     assert_eq!(
         out,
         "module Main;
 
 -- A block comment
 -- of two lines.
-fn main() -> IO () { putStrLn \"a\\tb\" } -- after     it
+fn main() -> IO () {
+  putStrLn \"a\\tb\" -- after     it
+}
+"
+    );
+}
+
+#[test]
+fn keeps_comments_at_the_ends_of_their_lines() {
+    // A comment after a branch stays in it, not in the next one; two
+    // comments on one line become two lines, never one comment.
+    let out = v2("module Main
+
+sign : Int -> Int
+sign x = if x > 0 then 1 -- positive
+  else 0 -- zero or negative
+
+f : Int -> Int
+f x = x {- inline -} + {- second -} 1
+
+main : IO ()
+main = printInt (3 {- three -} + {- four -} 4)
+");
+    assert_eq!(
+        out,
+        "module Main;
+
+fn sign(x : Int) -> Int {
+  if (x > 0) {
+    1 -- positive
+  } else {
+    0 -- zero or negative
+  }
+}
+
+fn f(x : Int) -> Int {
+  x
+    + -- inline
+    -- second
+    1
+}
+
+fn main() -> IO () {
+  printInt
+    (3
+      + -- three
+      -- four
+      4)
+}
 "
     );
 }

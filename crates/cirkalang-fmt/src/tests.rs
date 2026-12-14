@@ -166,6 +166,29 @@ fn a_last_tuple_argument_hugs_the_function() {
 }
 
 #[test]
+fn comments_stay_at_the_ends_of_their_lines() {
+    fixed("import Data.Nat (\n  mult, -- multiply\n  minus -- subtract\n);\n");
+    fixed("fn f(\n  x : Int, -- the x\n  y : Int -- the y\n) -> Int { x + y }\n");
+    fixed(
+        "fn g() -> List Int {\n  let ys =\n    [\n      1, -- one\n      2 -- two\n    ]; -- the \
+         list\n  ys\n}\n",
+    );
+    // A comment after a branch stays before `else`.
+    check(
+        "fn h(c : Bool) -> Int {\n  if (c) { 1 } -- then\n  else { 2 }\n}\n",
+        "fn h(c : Bool) -> Int {\n  if (c) {\n    1\n  } -- then\n  else {\n    2\n  }\n}\n",
+    );
+    // A comment on a line of its own before the last item of a list stays
+    // in it.
+    fixed("fn k(\n  x : Int,\n  y : Int\n  -- the end\n) -> Int { x + y }\n");
+    // Two comments that would end one line: the second gets its own line.
+    check(
+        "fn j(x : Int) -> Int {\n  let y = {\n    x + 1 -- plus\n  }; -- y\n  y\n}\n",
+        "fn j(x : Int) -> Int {\n  let y = x + 1; -- plus\n  -- y\n  y\n}\n",
+    );
+}
+
+#[test]
 fn parentheses_come_from_the_grammar() {
     check(
         "fn f(x : Int) -> Int { ((g ((x)))) + (h (- x)) + (-1) }\n",

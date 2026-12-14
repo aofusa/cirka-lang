@@ -7,9 +7,9 @@ module Main;
 fn len[implicit a : Type](x0 : List a) -> Int {
   match x0 {
     [] => 0;
-    _ :: xs => 1 + len xs;
+    _ :: xs => 1 + len xs; -- the rest
   }
-} -- the rest
+}
 
 fn zipSum(x0 : List Int, x1 : List Int) -> Int {
   match (x0, x1) {

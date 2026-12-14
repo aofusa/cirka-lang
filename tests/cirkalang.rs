@@ -313,6 +313,39 @@ fn cirkalang_fmt_v2_sources() {
     });
 }
 
+/// The v2 sources of [`cirkalang_fmt_v2_sources`] with a comment at the
+/// end of every line (FEAT-0306): each is formatted, to text that is
+/// formatted to itself, and keeps every comment (the formatter checks
+/// that: two comments on one line would be one).
+#[test]
+fn cirkalang_fmt_keeps_a_comment_at_the_end_of_every_line() {
+    let tests = repo_root().join("tests");
+    let cases: Vec<cirka_testkit::Case> = discover(&tests, &["cirka"])
+        .into_iter()
+        .filter(|c| in_v2(&tests, c))
+        .collect();
+    assert!(cases.len() >= 60, "only {} sources", cases.len());
+    run_suite("cirkalang-fmt-v2-comments", &cases, |c| {
+        let src: String = c
+            .source()
+            .lines()
+            .enumerate()
+            .map(|(k, l)| format!("{l} -- c{k}\n"))
+            .collect();
+        let (_, errs) = cirkalang_syntax::parse_v2(cirka_diagnostics::FileId(0), &src);
+        if !errs.is_empty() {
+            if c.name.contains("/fail/") {
+                return Outcome::Pass;
+            }
+            return Outcome::Fail(render_all(&c.name, &src, &errs));
+        }
+        match formatted(&c.name, &src) {
+            Ok(_) => Outcome::Pass,
+            Err(e) => Outcome::Fail(e),
+        }
+    });
+}
+
 /// `cirka fmt --to-v2` on the legacy module at `path`, in the process
 /// ([`cirka::fmt::to_v2_module`], with the sorts of its type variables):
 /// the v2 text, or the rendered errors (whose JSON is checked too).

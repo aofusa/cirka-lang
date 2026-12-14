@@ -182,7 +182,14 @@ impl Printer<'_> {
             t.push(';');
             return text(t);
         };
-        let items = names.iter().map(|(n, _)| text(def_name(n))).collect();
+        let items = names
+            .iter()
+            .map(|(n, sp)| {
+                let l = self.lead(*sp);
+                let d = concat(vec![l, text(def_name(n))]);
+                self.listed(d, *sp)
+            })
+            .collect();
         let list = self.delimited("(", items, ")");
         concat(vec![text(t), text(" "), list, text(";")])
     }
@@ -263,7 +270,14 @@ impl Printer<'_> {
                 let mut s = Seq::new();
                 s.text(format!("{mods}trait {}", t.name));
                 if !t.context.is_empty() {
-                    let cs = t.context.iter().map(|c| self.expr(c, Lvl::O)).collect();
+                    let cs = t
+                        .context
+                        .iter()
+                        .map(|c| {
+                            let d = self.expr(c, Lvl::O);
+                            self.listed(d, c.span)
+                        })
+                        .collect();
                     let b = self.delimited("[", cs, "]");
                     s.push(b);
                 }
@@ -287,8 +301,9 @@ impl Printer<'_> {
                     };
                     match &v.kind {
                         Some(k) => {
-                            let k = self.expr(k, Lvl::E);
-                            br.push(concat(vec![text(format!("{w} {} : ", v.name)), k]));
+                            let d = self.expr(k, Lvl::E);
+                            let d = concat(vec![text(format!("{w} {} : ", v.name)), d]);
+                            br.push(self.listed(d, k.span));
                         }
                         None => {
                             self.fail(v.span, "an `impl` variable without its sort");
@@ -296,8 +311,8 @@ impl Printer<'_> {
                     }
                 }
                 for c in &i.context {
-                    let c = self.expr(c, Lvl::O);
-                    br.push(c);
+                    let d = self.expr(c, Lvl::O);
+                    br.push(self.listed(d, c.span));
                 }
                 if !br.is_empty() {
                     let b = self.delimited("[", br, "]");
@@ -352,14 +367,18 @@ impl Printer<'_> {
         }
     }
 
-    fn test_param(&mut self, b: &LamBinder) -> Doc {
+    fn test_param(&mut self, b: &LamBinder) -> (Doc, Doc) {
         let n = b.name.as_deref().unwrap_or("_");
         match &b.ty {
             Some(t) => {
-                let t = self.expr(t, Lvl::E);
-                concat(vec![text(format!("{}{n} : ", mult_word(b.mult))), t])
+                let d = self.expr(t, Lvl::E);
+                let d = concat(vec![text(format!("{}{n} : ", mult_word(b.mult))), d]);
+                self.listed(d, t.span)
             }
-            None => text(format!("{}{n}", mult_word(b.mult))),
+            None => {
+                let d = text(format!("{}{n}", mult_word(b.mult)));
+                self.listed(d, b.span)
+            }
         }
     }
 
@@ -377,17 +396,16 @@ impl Printer<'_> {
             };
             match &p.ty {
                 Some(t) => {
-                    let t = self.expr(t, Lvl::E);
-                    items.push(concat(vec![
-                        text(format!("{}{n} : ", mult_word(p.mult))),
-                        t,
-                    ]));
+                    let d = self.expr(t, Lvl::E);
+                    let d = concat(vec![text(format!("{}{n} : ", mult_word(p.mult))), d]);
+                    items.push(self.listed(d, t.span));
                 }
                 None => {
                     if p.mult.is_some() {
                         self.fail(*sp, "a parameter with a multiplicity and no type");
                     }
-                    items.push(text(n.clone()));
+                    let d = text(n.clone());
+                    items.push(self.listed(d, *sp));
                 }
             }
         }
@@ -516,9 +534,10 @@ impl Printer<'_> {
     fn extern_fn(&mut self, s: &ExternSig) -> Doc {
         let (brackets, params, result, _) = self.split_header(s.name_span, &s.ty, None, false);
         let mut params = params;
-        if let Some((k, _)) = s.variadic {
+        if let Some((k, sp)) = s.variadic {
             let k = k.min(params.len());
-            params.insert(k, text("..."));
+            let dots = self.listed(text("..."), sp);
+            params.insert(k, dots);
         }
         let mut d = Seq::new();
         d.text(format!("fn {}", s.name));
@@ -615,11 +634,16 @@ impl Printer<'_> {
         let mods = self.mods(d, false, None);
         let mut ps = Vec::new();
         for p in pats {
-            match &p.kind {
-                PatKind::Var(x) => ps.push(text(x.clone())),
-                PatKind::Wild => ps.push(text("_")),
-                _ => self.fail(p.span, "a method parameter that is not a variable"),
-            }
+            let d = match &p.kind {
+                PatKind::Var(x) => text(x.clone()),
+                PatKind::Wild => text("_"),
+                _ => {
+                    self.fail(p.span, "a method parameter that is not a variable");
+                    continue;
+                }
+            };
+            let l = self.lead(p.span);
+            ps.push(self.listed(concat(vec![l, d]), p.span));
         }
         let mut s = Seq::new();
         s.text(format!("{mods}fn {}", name(n)));
@@ -645,7 +669,7 @@ impl Printer<'_> {
         ty: &'e Expr,
         pats: Option<&[Pat]>,
         labels: bool,
-    ) -> (Doc, Vec<Doc>, Doc, Vec<&'e Expr>) {
+    ) -> (Doc, Vec<(Doc, Doc)>, Doc, Vec<&'e Expr>) {
         let surface = self.fn_params.get(&name_span).cloned();
         let mut brackets = Vec::new();
         let mut requires = Vec::new();
@@ -663,7 +687,7 @@ impl Printer<'_> {
                 None => {
                     let l = self.lead(cur.span);
                     let d = self.bracket_item(cur.span, *mult, names, dom);
-                    brackets.push(concat(vec![l, d]));
+                    brackets.push(self.listed(concat(vec![l, d]), dom.span));
                 }
             }
             cur = cod;
@@ -718,7 +742,7 @@ impl Printer<'_> {
                 }
                 (pat, None) => self.param(cur.span, *mult, names, dom, pat),
             };
-            params.push(concat(vec![l, d]));
+            params.push(self.listed(concat(vec![l, d]), dom.span));
             cur = cod;
             k += 1;
         }

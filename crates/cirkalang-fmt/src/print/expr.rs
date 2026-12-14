@@ -169,11 +169,11 @@ impl Printer<'_> {
                 concat(vec![text("("), x, text(" : "), t, text(")")])
             }
             ExprKind::Tuple(xs) => {
-                let items = xs.iter().map(|x| self.expr(x, Lvl::E)).collect();
+                let items = self.items(xs);
                 self.delimited("(", items, ")")
             }
             ExprKind::List(xs) => {
-                let items = xs.iter().map(|x| self.expr(x, Lvl::E)).collect();
+                let items = self.items(xs);
                 self.delimited("[", items, "]")
             }
             ExprKind::OpSeq { neg, operands, ops } => self.opseq(neg.is_some(), operands, ops),
@@ -203,6 +203,17 @@ impl Printer<'_> {
                 concat(vec![text("rewrite "), p, text(" "), b])
             }
         }
+    }
+
+    /// The items of a tuple or a list, with the comments at the end of
+    /// their lines.
+    fn items(&mut self, xs: &[Expr]) -> Vec<(Doc, Doc)> {
+        xs.iter()
+            .map(|x| {
+                let d = self.expr(x, Lvl::E);
+                self.listed(d, x.span)
+            })
+            .collect()
     }
 
     pub fn var(&mut self, q: &QName) -> Doc {
@@ -358,15 +369,18 @@ impl Printer<'_> {
                         cod,
                     } = &cur.kind
                     {
-                        if !items.is_empty() {
-                            let l = self.lead(cur.span);
-                            items.push(l);
-                        }
+                        // (The comments before the first item are before
+                        // the type.)
+                        let l = if items.is_empty() {
+                            nil()
+                        } else {
+                            self.lead(cur.span)
+                        };
                         let d = self.bracket_item(cur.span, *mult, names, dom);
-                        items.push(d);
+                        let item = self.listed(concat(vec![l, d]), dom.span);
+                        items.push(item);
                         cur = cod;
                     }
-                    let items = merge_leads(items);
                     let b = self.delimited("[", items, "]");
                     segs.push(concat(vec![b, text(" ->")]));
                 }
@@ -709,7 +723,10 @@ impl Printer<'_> {
     }
 
     /// `if (c) { a } else if (d) { b } else { e }`: the bodies of the
-    /// chain share one group, so they are all on one line or all broken.
+    /// chain share one group, so they are all on one line or all broken
+    /// (12-cirkalang.md §9.1 設計判断 30). The comments between a body and
+    /// its `else` stay before `else`, which then starts a line
+    /// (`} -- why\nelse {`).
     fn if_expr(&mut self, e: &Expr) -> Doc {
         let mut s = Seq::new();
         let mut one_line = true;
@@ -719,10 +736,19 @@ impl Printer<'_> {
             s.text("if (");
             s.push(c);
             s.text(") ");
-            let (t, ol) = self.body_parts(t);
+            let (body, ol) = self.body_parts(t);
             one_line &= ol;
-            s.push(t);
-            s.text(" else ");
+            s.push(body);
+            let comments = match self.else_after(t.span) {
+                Some(at) => self.flush(at),
+                None => nil(),
+            };
+            if comments.is_empty() {
+                s.text(" else ");
+            } else {
+                s.push(comments);
+                s.text("else ");
+            }
             if matches!(f.kind, ExprKind::If(..)) {
                 let l = self.lead(f.span);
                 s.push(l);
@@ -741,6 +767,19 @@ impl Printer<'_> {
         }
     }
 
+    /// The position of the `else` after the branch at `sp` (and the `}`s
+    /// that close it), if it is in the source.
+    fn else_after(&self, sp: Span) -> Option<u32> {
+        if !self.real(sp) {
+            return None;
+        }
+        let toks = self.tokens_from(sp.end);
+        toks.iter()
+            .find(|t| t.tok != Tok::RBrace)
+            .filter(|t| t.tok == Tok::Kw(Kw::Else))
+            .map(|t| t.span.start)
+    }
+
     // ---- patterns ----
 
     pub fn pat(&mut self, p: &Pat, need: PLvl) -> Doc {
@@ -756,6 +795,15 @@ impl Printer<'_> {
         } else {
             concat(vec![lead, d])
         }
+    }
+
+    fn pat_items(&mut self, ps: &[Pat]) -> Vec<(Doc, Doc)> {
+        ps.iter()
+            .map(|q| {
+                let d = self.pat(q, PLvl::Op);
+                self.listed(d, q.span)
+            })
+            .collect()
     }
 
     fn pat_at(&mut self, p: &Pat) -> Doc {
@@ -778,11 +826,11 @@ impl Printer<'_> {
             PatKind::Lit(_, neg) => text(self.literal(p.span, *neg)),
             PatKind::Unit => text("()"),
             PatKind::Tuple(ps) => {
-                let items = ps.iter().map(|q| self.pat(q, PLvl::Op)).collect();
+                let items = self.pat_items(ps);
                 self.delimited("(", items, ")")
             }
             PatKind::List(ps) => {
-                let items = ps.iter().map(|q| self.pat(q, PLvl::Op)).collect();
+                let items = self.pat_items(ps);
                 self.delimited("[", items, "]")
             }
             PatKind::OpSeq(ps, ops) => {
@@ -841,25 +889,6 @@ pub(crate) fn spread(head: Doc, args: Vec<Doc>, hug: bool) -> Doc {
         Some(l) => concat(vec![g, text(" "), l]),
         None => g,
     }
-}
-
-/// The items of a bracket with the comments before them: a comment goes
-/// with the item after it.
-fn merge_leads(items: Vec<Doc>) -> Vec<Doc> {
-    let mut out: Vec<Doc> = Vec::new();
-    let mut lead: Option<Doc> = None;
-    for (k, d) in items.into_iter().enumerate() {
-        // Items and their comments alternate after the first item.
-        if k > 0 && k % 2 == 1 {
-            lead = Some(d);
-            continue;
-        }
-        match lead.take() {
-            Some(l) => out.push(concat(vec![l, d])),
-            None => out.push(d),
-        }
-    }
-    out
 }
 
 /// A name as written where it is defined.
