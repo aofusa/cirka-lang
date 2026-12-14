@@ -173,13 +173,12 @@ fn fmt_rejects_legacy_without_to_v2() {
     // And a legacy file read in the v2 syntax.
     let out = fmt(&d, &["--syntax=v2", "legacy.cirka"]);
     assert_eq!(out.code, 1);
-    assert!(
-        out.stderr.contains(
-            "error[E1011]: this file is in the legacy syntax, but it is read in the v2 syntax"
-        ),
-        "{}",
-        out.stderr
-    );
+    for want in [
+        "error[E1011]: this file is in the legacy syntax, but it is read in the v2 syntax",
+        "or convert it to the v2 syntax with `cirka fmt --to-v2`",
+    ] {
+        assert!(out.stderr.contains(want), "{want}\n{}", out.stderr);
+    }
     assert_eq!(read(&legacy), LEGACY);
 }
 
@@ -322,4 +321,95 @@ fn fmt_reports_in_json() {
         "{}",
         out.stderr
     );
+}
+
+/// Two legacy modules, `Main` importing `Lib`, and their conversions.
+const LIB: &str = "module Lib\n\nsame : a -> a\nsame x = x\n";
+const LIB_V2: &str = "module Lib;\n\nfn same[implicit a : Type](x : a) -> a { x }\n";
+const MAIN: &str = "module Main\n\nimport Lib\n\nmain : IO ()\nmain = printInt (same 42)\n";
+const MAIN_V2: &str = "module Main;\n\nimport Lib;\n\nfn main() -> IO () { printInt (same 42) }\n";
+const TO_V2_HINT: &str = "hint: set `syntax = \"v2\"` under `[package]` in cirka.toml (or pass `--syntax=v2`) to build the converted files\n";
+
+#[test]
+fn fmt_to_v2_is_two_phase() {
+    let d = dir("to-v2");
+    let bad_text = "module Bad\n\nmatch : Int\nmatch = 1\n";
+    let bad = write(&d, "Bad.cirka", bad_text);
+    let lib = write(&d, "Lib.cirka", LIB);
+    let main = write(&d, "Main.cirka", MAIN);
+    // `Main` is converted with `Lib` as it is on disk, in the legacy
+    // syntax, though `Lib` comes first and is converted by the same run.
+    let out = fmt(&d, &["--to-v2", "."]);
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        format!("converted: ./Lib.cirka\nconverted: ./Main.cirka\n{TO_V2_HINT}")
+    );
+    assert!(
+        out.stderr
+            .contains("error[E1012]: `match` is a keyword of the v2 syntax"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(read(&lib), LIB_V2);
+    assert_eq!(read(&main), MAIN_V2);
+    assert_eq!(read(&bad), bad_text);
+    // The converted files are in their canonical form.
+    let out = fmt(&d, &["--syntax=v2", "--check", "Lib.cirka", "Main.cirka"]);
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (0, "", "")
+    );
+    // A file of the v2 syntax is not converted again.
+    let out = fmt(&d, &["--to-v2", "Lib.cirka"]);
+    assert_eq!(out.code, 1);
+    for want in [
+        "error[E1011]: this file is in the v2 syntax, but it is read in the legacy syntax",
+        "format it with `cirka fmt --syntax=v2`",
+    ] {
+        assert!(out.stderr.contains(want), "{want}\n{}", out.stderr);
+    }
+    assert_eq!(read(&lib), LIB_V2);
+}
+
+#[test]
+fn fmt_to_v2_check_is_a_dry_run() {
+    let d = dir("to-v2-check");
+    let lib = write(&d, "Lib.cirka", LIB);
+    write(&d, "Bad.cirka", "module Bad\n\nmatch : Int\nmatch = 1\n");
+    let out = fmt(&d, &["--to-v2", "--check", "Lib.cirka"]);
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (0, "", "")
+    );
+    let out = fmt(&d, &["--to-v2", "--check", "Bad.cirka"]);
+    assert_eq!((out.code, out.stdout.as_str()), (1, ""));
+    assert!(out.stderr.contains("E1012"), "{}", out.stderr);
+    assert_eq!(read(&lib), LIB);
+    // `--stdout` and stdin print the result; `--no-sorts` writes `_`.
+    let out = fmt(&d, &["--to-v2", "--stdout", "Lib.cirka"]);
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (0, LIB_V2, "")
+    );
+    let out = fmt(&d, &["--to-v2", "--no-sorts", "--stdout", "Lib.cirka"]);
+    assert_eq!(out.stdout, LIB_V2.replace("a : Type", "a : _"));
+    let out = fmt_in(&d, &["--to-v2"], Some(MAIN));
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (0, MAIN_V2, "")
+    );
+    assert_eq!(read(&lib), LIB);
+    // Options that do not go with `--to-v2`.
+    for (args, why) in [
+        (
+            &["--to-v2", "--syntax=v2"][..],
+            "cannot be used with `--syntax=v2`",
+        ),
+        (&["--no-sorts"], "`--no-sorts` is an option of `--to-v2`"),
+    ] {
+        let out = fmt(&d, args);
+        assert_eq!(out.code, 2, "{args:?}");
+        assert!(out.stderr.contains(why), "{args:?}: {}", out.stderr);
+    }
 }

@@ -13,7 +13,8 @@ const USAGE: &str =
   test [--filter=S] runs the `test` declarations, each in its own process
        cirka bindgen [options] HEADER.h [-o FILE.cirka] (extern declarations for a C header,
        in the syntax of --syntax=legacy|v2, default legacy as for programs)
-       cirka fmt [--check] [--stdout] [FILES...] (writes the v2 syntax in its canonical form)";
+       cirka fmt [--check] [--stdout] [--to-v2] [FILES...] (writes the v2 syntax in its canonical
+       form; --to-v2 converts the legacy syntax to it)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

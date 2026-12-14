@@ -1,5 +1,7 @@
 //! `cirka fmt` (FEAT-0306, ADR-165): writes the modules of the v2 syntax
-//! in their one canonical form ([`cirkalang_fmt::format_v2`]).
+//! in their one canonical form ([`cirkalang_fmt::format_v2`]), and with
+//! `--to-v2` converts modules of the legacy syntax to it
+//! ([`cirkalang_fmt::to_v2`], ADR-167).
 //!
 //! The inputs are files, or directories walked for `*.cirka` files
 //! (without `_build`, `target`, hidden directories and symbolic links);
@@ -9,12 +11,17 @@
 //! the legacy syntax is not formatted (E1013, or E1011 when it is in the
 //! v2 syntax), and a file is written only when its text changes, at once
 //! (a temporary file renamed over it).
+//!
+//! `--to-v2` reads every input in the legacy syntax, with its imports as
+//! they are on disk (its package, or the directory of its modules, and the
+//! libraries), and converts them all before it writes any: converting a
+//! package never reads a module converted by the same run.
 
-use crate::package::Package;
+use crate::package::{Package, Workspace};
 use cirka_diagnostics::json::{self, Emitter, ErrorFormat};
 use cirka_diagnostics::{Diagnostic, FileId, SourceMap, Span};
 use cirkalang_fmt::FmtError;
-use cirkalang_resolve::{Chooser, Syntax};
+use cirkalang_resolve::{Chooser, FsLoader, Loader, Syntax};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -24,13 +31,21 @@ use std::process::ExitCode;
 const TOOL: &str = "cirka fmt";
 
 pub const USAGE: &str =
-    "usage: cirka fmt [--check] [--stdout] [--syntax=legacy|v2] [--error-format=human|json] [FILES...]
+    "usage: cirka fmt [--check] [--stdout] [--to-v2 [--no-sorts]] [--syntax=legacy|v2]
+                 [--error-format=human|json] [FILES...]
   writes the files of the v2 syntax in its canonical form, in place (FILES: files, or
   directories of `*.cirka` files; none: from stdin to stdout)
   --check writes nothing: lists the files that would change, and exits with 1 if there are any
+       (with `--to-v2`: only reports what cannot be converted)
   --stdout writes the result for the one file to stdout instead
+  --to-v2 converts files of the legacy syntax to the v2 syntax: all of them before any is
+       written, and lists the files written
+  --no-sorts with `--to-v2`: writes `_` for the sorts of type variables (does not elaborate)
   --syntax=legacy|v2 the syntax of the files, over `syntax` in their cirka.toml (default:
        that key, else legacy)";
+
+/// What `--to-v2` prints after writing the converted files.
+const TO_V2_HINT: &str = "hint: set `syntax = \"v2\"` under `[package]` in cirka.toml (or pass `--syntax=v2`) to build the converted files\n";
 
 /// Runs `cirka fmt` with the arguments after `fmt`: 0 when every file is
 /// formatted (or, with `--check`, already was), 1 when one is not (or
@@ -65,6 +80,9 @@ fn run_reported(args: &[String], format: ErrorFormat) -> ExitCode {
 struct Args {
     check: bool,
     stdout: bool,
+    to_v2: bool,
+    /// `--no-sorts`.
+    no_sorts: bool,
     syntax: Option<Syntax>,
     files: Vec<PathBuf>,
     help: bool,
@@ -82,6 +100,8 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             "--" => only_files = true,
             "--check" => a.check = true,
             "--stdout" => a.stdout = true,
+            "--to-v2" => a.to_v2 = true,
+            "--no-sorts" => a.no_sorts = true,
             "--help" | "-h" => a.help = true,
             _ => {
                 if let Some(v) = arg.strip_prefix("--syntax=") {
@@ -101,6 +121,14 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     }
     if a.stdout && a.files.len() > 1 {
         return Err("`--stdout` writes the result for one file".to_string());
+    }
+    if a.no_sorts && !a.to_v2 {
+        return Err("`--no-sorts` is an option of `--to-v2`".to_string());
+    }
+    if a.to_v2 && a.syntax == Some(Syntax::V2) {
+        return Err(
+            "`--to-v2` reads the legacy syntax: it cannot be used with `--syntax=v2`".to_string(),
+        );
     }
     Ok(a)
 }
@@ -125,7 +153,11 @@ fn run(args: &[String], em: &mut Emitter) -> ExitCode {
         changed: false,
     };
     if a.files.is_empty() {
-        f.stdin();
+        if a.to_v2 {
+            f.stdin_to_v2();
+        } else {
+            f.stdin();
+        }
     } else {
         let files = f.inputs();
         if a.stdout && files.len() != 1 && f.em.error_count() == 0 {
@@ -136,8 +168,12 @@ fn run(args: &[String], em: &mut Emitter) -> ExitCode {
             f.em.tool_error(TOOL, &e, &[], &[USAGE]);
             return ExitCode::from(2);
         }
-        for p in &files {
-            f.file(p);
+        if a.to_v2 {
+            f.files_to_v2(&files);
+        } else {
+            for p in &files {
+                f.file(p);
+            }
         }
     }
     if f.em.error_count() > 0 || f.changed {
@@ -243,6 +279,142 @@ impl Fmt<'_> {
         }
         if let Err(e) = write_at_once(path, &out) {
             self.error(format!("cannot write {name}: {e}"));
+        }
+    }
+
+    /// `--to-v2` from stdin to stdout, with the modules of the current
+    /// directory.
+    fn stdin_to_v2(&mut self) {
+        let mut text = String::new();
+        if let Err(e) = std::io::stdin().read_to_string(&mut text) {
+            self.error(format!("cannot read stdin: {e}"));
+            return;
+        }
+        let name = "<stdin>";
+        let id = self.sm.add(name, text.clone());
+        let Some(out) = self.convert(id, name, &text, None) else {
+            return;
+        };
+        if !self.args.check {
+            self.print(&out);
+        }
+    }
+
+    /// `--to-v2` on files: all of them are converted, then those converted
+    /// are written (or printed, or nothing with `--check`).
+    fn files_to_v2(&mut self, files: &[PathBuf]) {
+        let mut done = Vec::new();
+        for p in files {
+            let name = p.display().to_string();
+            let text = match std::fs::read_to_string(p) {
+                Ok(t) => t,
+                Err(e) => {
+                    self.error(format!("cannot read {name}: {e}"));
+                    continue;
+                }
+            };
+            let id = self.sm.add(name.clone(), text.clone());
+            if let Some(out) = self.convert(id, &name, &text, Some(p)) {
+                done.push((p, name, out));
+            }
+        }
+        if self.args.check {
+            return;
+        }
+        let mut wrote = false;
+        for (p, name, out) in done {
+            if self.args.stdout {
+                self.print(&out);
+                continue;
+            }
+            match write_at_once(p, &out) {
+                Ok(()) => {
+                    self.print(&format!("converted: {name}\n"));
+                    wrote = true;
+                }
+                Err(e) => self.error(format!("cannot write {name}: {e}")),
+            }
+        }
+        if wrote {
+            self.print(TO_V2_HINT);
+        }
+    }
+
+    /// The module `id` (`name`, `text`, at `path`) of the legacy syntax
+    /// in the v2 syntax; `None` when it cannot be converted (reported).
+    fn convert(
+        &mut self,
+        id: FileId,
+        name: &str,
+        text: &str,
+        path: Option<&Path>,
+    ) -> Option<String> {
+        // The compiler would report its errors in its words (E1011 for a
+        // file of the v2 syntax): these are those of `cirka fmt`.
+        let (m, errs) = cirkalang_syntax::parse(id, text);
+        if errs.iter().any(Diagnostic::is_error) {
+            let program = Chooser::Program;
+            let errs =
+                match cirkalang_syntax::wrong_syntax(Syntax::Legacy, &program, id, text, &errs) {
+                    Some(d) => vec![d.with_help("format it with `cirka fmt --syntax=v2`")],
+                    None => {
+                        let mut errs = errs;
+                        cirkalang_syntax::note_other_syntax(
+                            Syntax::Legacy,
+                            &program,
+                            id,
+                            text,
+                            &mut errs,
+                        );
+                        errs
+                    }
+                };
+            self.em.emit_all(&errs, &self.sm);
+            return None;
+        }
+        let sorts = !self.args.no_sorts;
+        let workspace = match self.workspace_of(path) {
+            Ok(w) => w,
+            Err(d) => {
+                self.em.emit(&d, &self.sm);
+                return None;
+            }
+        };
+        let roots = module_roots(path, &m);
+        let info = {
+            let mut loader = loader(workspace.as_ref(), &roots);
+            cirkalang_fmt::analyze_legacy(&mut self.sm, id, text, loader.as_mut(), sorts)
+        };
+        let result = info.map_err(FmtError::Syntax).and_then(|info| {
+            let out = cirkalang_fmt::to_v2(id, text, &info)?;
+            let mut loader = loader(workspace.as_ref(), &roots);
+            cirkalang_fmt::check_v2_resolves(&mut self.sm, name, &out, loader.as_mut())?;
+            Ok(out)
+        });
+        match result {
+            Ok(out) => Some(out),
+            Err(e) => {
+                self.em.emit_all(&e.into_diagnostics(), &self.sm);
+                None
+            }
+        }
+    }
+
+    /// The workspace of the package of the file at `path`, if it is in
+    /// one (the nearest `cirka.toml`).
+    fn workspace_of(&self, path: Option<&Path>) -> Result<Option<Workspace>, Diagnostic> {
+        let start = match path {
+            Some(p) => std::path::absolute(p)
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf)),
+            None => std::env::current_dir().ok(),
+        };
+        let Some(start) = start else {
+            return Ok(None);
+        };
+        match start.ancestors().find(|d| d.join("cirka.toml").is_file()) {
+            Some(dir) => Workspace::load(dir).map(Some),
+            None => Ok(None),
         }
     }
 
@@ -361,6 +533,45 @@ fn legacy_input(id: FileId, name: &str, text: &str, why: &Why) -> Diagnostic {
     )
 }
 
+/// The roots of the modules of a file outside a package (`--to-v2`): the
+/// directory of its modules (that of the file without the directories of
+/// its module name `A.B`), and the libraries; a library module, the
+/// libraries alone. Stdin: the current directory.
+fn module_roots(path: Option<&Path>, m: &cirkalang_syntax::ast::Module) -> Vec<PathBuf> {
+    let libs = crate::lib_roots();
+    let Some(path) = path else {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        return std::iter::once(cwd).chain(libs).collect();
+    };
+    let file = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let lib = std::fs::canonicalize(crate::lib_dir()).unwrap_or_else(|_| crate::lib_dir());
+    if file.starts_with(&lib) {
+        return libs;
+    }
+    let mut dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
+    if let Some((parts, _)) = &m.name {
+        for _ in 1..parts.len() {
+            if let Some(up) = dir.parent() {
+                dir = up.to_path_buf();
+            }
+        }
+    }
+    std::iter::once(dir).chain(libs).collect()
+}
+
+/// The loader of the imports of a module converted by `--to-v2`: every
+/// module in the legacy syntax but those of the dependencies of its
+/// package, in theirs.
+fn loader<'w>(w: Option<&'w Workspace>, roots: &[PathBuf]) -> Box<dyn Loader + 'w> {
+    match w {
+        Some(w) => Box::new(w.loader(crate::lib_roots(), Syntax::Legacy)),
+        None => Box::new(FsLoader {
+            roots: roots.to_vec(),
+            own_roots: 0,
+        }),
+    }
+}
+
 /// Adds the `*.cirka` files under `dir` to `out`, without `_build`,
 /// `target`, hidden directories and symbolic links.
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
@@ -427,8 +638,15 @@ mod tests {
         );
         assert_eq!(args(&[]).unwrap(), Args::default());
         assert!(args(&["--error-format=json", "--stdout"]).unwrap().stdout);
+        let a = args(&["--to-v2", "--no-sorts", "--syntax=legacy", "--check"]).unwrap();
+        assert!(a.to_v2 && a.no_sorts && a.check);
         for (bad, why) in [
             (&["--check", "--stdout"][..], "cannot be used together"),
+            (
+                &["--to-v2", "--syntax=v2"],
+                "cannot be used with `--syntax=v2`",
+            ),
+            (&["--no-sorts"], "an option of `--to-v2`"),
             (&["--stdout", "a", "b"], "one file"),
             (&["--syntax=v3"], "unknown syntax mode in `--syntax=v3`"),
             (&["--error-format=xml"], "unknown error format `xml`"),
