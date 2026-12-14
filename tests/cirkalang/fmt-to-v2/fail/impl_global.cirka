@@ -1,0 +1,17 @@
+-- The legacy syntax reads a global in the head of an `impl` whose
+-- variable has its name; the v2 syntax would read the variable (E1012).
+module Main
+
+n : Int
+n = 5
+
+data Tagged (n : Int) (a : Type) = MkTagged a
+
+trait Width a where
+  width : a -> Int
+
+impl {n : Int} -> Width (Tagged n a) where
+  width _ = 1
+
+main : IO ()
+main = printInt n

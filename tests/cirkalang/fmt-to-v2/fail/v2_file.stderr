@@ -1,0 +1,8 @@
+error[E1011]: this file is in the v2 syntax, but it is read in the legacy syntax
+ --> tests/cirkalang/fmt-to-v2/fail/v2_file.cirka:1:12
+  |
+1 | module Main;
+  |            ^ the legacy syntax stops here
+  = note: the file parses in the v2 syntax; the legacy syntax finds 2 problems in it, the first: expected end of the declaration, found `;`
+  = help: compile it with `--syntax=v2`, or set `syntax = "v2"` under `[package]` in its `cirka.toml`
+  = help: format it with `cirka fmt --syntax=v2`

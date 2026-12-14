@@ -1,0 +1,9 @@
+-- A name that the v2 syntax reserves cannot be converted (E1012): it is
+-- renamed in the legacy source first.
+module Main
+
+match : Int -> Int
+match x = x
+
+main : IO ()
+main = printInt (match 1)

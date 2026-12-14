@@ -1,0 +1,50 @@
+-- `cirka fmt --to-v2` (FEAT-0306, ADR-167): the clauses of a function are
+-- one `match` in its body, and its parameters are named without capturing
+-- a name of the body.
+module Main;
+
+-- The length.
+fn len[implicit a : Type](x0 : List a) -> Int {
+  match x0 {
+    [] => 0;
+    _ :: xs => 1 + len xs;
+  }
+} -- the rest
+
+fn zipSum(x0 : List Int, x1 : List Int) -> Int {
+  match (x0, x1) {
+    (x :: xs, y :: ys) => x + y + zipSum xs ys;
+    (_, _) => 0;
+  }
+}
+
+fn n() -> Int { 5 }
+
+-- The variable of the clauses names the parameter, renamed in the
+-- clauses whose variable is another one.
+fn pick(x : Int, k : Int) -> Int {
+  match k {
+    0 => x;
+    k => x + k;
+  }
+}
+
+-- `n` of the signature would capture the global in the body.
+fn shift(m : Int) -> Int { m + n }
+
+-- So would the variable `n` of the second clause.
+fn same(x0 : Int) -> Int {
+  match x0 {
+    0 => n;
+    x0 => x0;
+  }
+}
+
+-- A measure stays with the body.
+total fn gcdPos(a : Int, b : Int) -> Int decreasing (b) {
+  if (b <= 0) { a } else { gcdPos b (a % b) }
+}
+
+fn main() -> IO () {
+  printInt (len [1, 2] + zipSum [1] [2] + pick 1 2 + shift 3 + same 4 + gcdPos 12 8)
+}

@@ -1,0 +1,10 @@
+-- The v2 syntax writes `borrow` only as `borrow x as a { … }` (ADR-168).
+module Main
+
+import Data.Borrow
+
+lend : (1 x : Int) -> (Int, Int)
+lend x = let f = borrow in (x, 0)
+
+main : IO ()
+main = printInt (fst (lend 1))

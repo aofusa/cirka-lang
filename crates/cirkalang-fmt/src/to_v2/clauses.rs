@@ -68,7 +68,7 @@ impl Convert<'_> {
             self.unconvertible(
                 c.name_span,
                 format!("the clauses of `{fname}` have different numbers of arguments"),
-                format!("{} arguments here, {k} in the first clause", c.pats.len()),
+                format!("{} here, {k} in the first clause", arguments(c.pats.len())),
                 "give every clause the same number of arguments",
             );
             return Vec::new();
@@ -250,7 +250,8 @@ impl Convert<'_> {
                     self.unconvertible(
                         at,
                         format!(
-                            "`{fname}` is defined with {k} arguments, but its type has only {n}"
+                            "`{fname}` is defined with {}, but its type has only {n}",
+                            arguments(k)
                         ),
                         "defined here",
                         "give it as many arguments as its type has parameters",
@@ -473,5 +474,14 @@ fn name_params(ty: &mut Expr, names: &[String]) {
         {
             *x = h.clone();
         }
+    }
+}
+
+/// `1 argument`, `2 arguments`, ….
+fn arguments(n: usize) -> String {
+    if n == 1 {
+        "1 argument".to_string()
+    } else {
+        format!("{n} arguments")
     }
 }

@@ -1,0 +1,12 @@
+error[E1012]: `match` is a keyword of the v2 syntax
+ --> tests/cirkalang/fmt-to-v2/fail/keywords.cirka:5:1
+  |
+5 | match : Int -> Int
+  | ^^^^^ cannot be a name in the v2 syntax
+  = help: rename it in the legacy source (and its uses), then convert again
+error[E1012]: `match` is a keyword of the v2 syntax
+ --> tests/cirkalang/fmt-to-v2/fail/keywords.cirka:9:18
+  |
+9 | main = printInt (match 1)
+  |                  ^^^^^ cannot be a name in the v2 syntax
+  = help: rename it in the legacy source (and its uses), then convert again

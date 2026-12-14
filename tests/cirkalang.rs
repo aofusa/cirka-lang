@@ -313,6 +313,398 @@ fn cirkalang_fmt_v2_sources() {
     });
 }
 
+/// `cirka fmt --to-v2` on the legacy module at `path`, in the process
+/// ([`cirka::fmt::to_v2_module`], with the sorts of its type variables):
+/// the v2 text, or the rendered errors (whose JSON is checked too).
+fn to_v2_file(path: &std::path::Path) -> Result<String, String> {
+    let root = repo_root();
+    let name = path
+        .strip_prefix(&root)
+        .unwrap_or(path)
+        .display()
+        .to_string();
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {name}: {e}"))?;
+    let mut sm = SourceMap::new();
+    let id = sm.add(name.clone(), text.clone());
+    cirka::fmt::to_v2_module(&mut sm, id, &name, &text, Some(path), true).map_err(|ds| {
+        let human = ds
+            .iter()
+            .map(|d| render(d, &sm, Style::Plain))
+            .collect::<String>()
+            .replace(&format!("{}/", root.display()), "");
+        match check_in_process(&ds, &sm) {
+            Ok(()) => human,
+            Err(e) => format!("{human}\nJSON: {e}"),
+        }
+    })
+}
+
+/// [`to_v2_file`], whose result `cirka fmt` leaves as it is and which a
+/// second conversion gives again.
+fn to_v2_settled(path: &std::path::Path) -> Result<String, String> {
+    let out = to_v2_file(path)?;
+    let name = format!("{} (converted)", path.display());
+    let formatted = formatted(&name, &out)?;
+    if formatted != out {
+        return Err(format!(
+            "`cirka fmt` changes the converted text:\n{}",
+            cirka_testkit::line_diff(&out, &formatted)
+        ));
+    }
+    let again = to_v2_file(path)?;
+    if again != out {
+        return Err(format!(
+            "a second conversion differs:\n{}",
+            cirka_testkit::line_diff(&out, &again)
+        ));
+    }
+    Ok(out)
+}
+
+/// tests/cirkalang/fmt-to-v2/*.cirka, in the legacy syntax, are converted
+/// by `cirka fmt --to-v2` to `.v2` (FEAT-0306, ADR-167): text that resolves
+/// in the v2 syntax, that `cirka fmt` leaves as it is and that a second
+/// conversion gives again. Those of fail/ report the errors of `.stderr`
+/// (E1011: a file of the v2 syntax; E1012: what the v2 syntax cannot
+/// write).
+#[test]
+fn cirkalang_fmt_to_v2_snapshots() {
+    let cases = discover(&repo_root().join("tests/cirkalang/fmt-to-v2"), &["cirka"]);
+    assert!(cases.len() >= 8, "only {} cases", cases.len());
+    run_suite("cirkalang-fmt-to-v2", &cases, |c| {
+        let fail = c.name.starts_with("fail/");
+        let r = match (to_v2_settled(&c.path), fail) {
+            (Ok(out), false) => check_expect(&c.sibling("v2"), &out),
+            (Err(e), true) => check_expect(&c.sibling("stderr"), &e),
+            (Ok(out), true) => Err(format!("converted:\n{out}")),
+            (Err(e), false) => Err(e),
+        };
+        r.map_or_else(Outcome::Fail, |()| Outcome::Pass)
+    });
+}
+
+/// `--to-v2` changes nothing that the v2 syntax writes (ADR-167): the
+/// legacy programs of the pairs `-- same-ast-as:` of parse-v2/ (parse
+/// tests, converted without what their resolution would tell) give the
+/// AST of their v2 twin.
+#[test]
+fn cirkalang_fmt_to_v2_same_ast_pairs() {
+    let cases: Vec<cirka_testkit::Case> =
+        discover(&repo_root().join("tests/cirkalang/parse-v2"), &["cirka"])
+            .into_iter()
+            .filter(|c| c.header.get("same-ast-as").is_some())
+            .collect();
+    assert_eq!(cases.len(), 5);
+    run_suite("cirkalang-fmt-to-v2-same-ast", &cases, |c| {
+        let file = cirka_diagnostics::FileId(0);
+        let old = c.header.get("same-ast-as").unwrap_or_default();
+        let legacy = match same_ast_as(c, &c.source()) {
+            Ok(Some(s)) => s,
+            Ok(None) => return Outcome::Fail("no `-- same-ast-as:`".into()),
+            Err(e) => return Outcome::Fail(e),
+        };
+        let info = cirkalang_fmt::LegacyInfo::default();
+        let out = match cirkalang_fmt::to_v2(file, &legacy, &info) {
+            Ok(out) => out,
+            Err(e) => return Outcome::Fail(render_all(old, &legacy, &e.into_diagnostics())),
+        };
+        let (got, errs) = cirkalang_syntax::parse_v2(file, &out);
+        if !errs.is_empty() {
+            return Outcome::Fail(render_all(&format!("{old} (converted)"), &out, &errs));
+        }
+        let (want, _) = cirkalang_syntax::parse_v2(file, &c.source());
+        let (want, got) = (
+            cirkalang_syntax::print::structure(&want),
+            cirkalang_syntax::print::structure(&got),
+        );
+        if want != got {
+            return Outcome::Fail(format!(
+                "the conversion of {old} differs from its v2 twin {}",
+                first_difference(&want, &got)
+            ));
+        }
+        Outcome::Pass
+    });
+}
+
+/// The library modules that [`cirkalang_fmt_to_v2_conversions`] converts.
+const TO_V2_LIBRARY: [&str; 4] = ["Data/Nat", "Data/Fin", "Data/Vect", "Data/Borrow"];
+
+/// The run programs that [`cirkalang_fmt_to_v2_conversions`] converts: the
+/// users of [`TO_V2_LIBRARY`] and the forms of each version.
+const TO_V2_PROGRAMS: [&str; 14] = [
+    "run/v001/adt",
+    "run/v002/derive",
+    "run/v002/trait_context",
+    "run/v002/result_try",
+    "run/v003/borrow_array",
+    "run/v003/region_graph",
+    "run/v003/do_patterns",
+    "run/v004/proofs",
+    "run/v004/refine",
+    "run/v004/totality",
+    "run/v005/send",
+    "run/v006/extern_records",
+    "run/v007/effects",
+    "run/v010/settled_forms_legacy",
+];
+
+/// Runs the command `cirka` in `dir` with `args` and `stdin`.
+fn run_cirka(dir: &std::path::Path, args: &[&str], stdin: &[u8]) -> cirka_testkit::RunOutput {
+    let (_, cirka) = cirka_integration::cli_bins();
+    let mut cmd = std::process::Command::new(cirka);
+    cmd.args(args).current_dir(dir).env("NO_COLOR", "1");
+    cirka_testkit::run_with_stdin(cmd, Some(stdin)).unwrap()
+}
+
+/// `cirka fmt --to-v2` keeps the meaning of what it converts (FEAT-0306,
+/// ADR-167). In a work directory, the library modules [`TO_V2_LIBRARY`]
+/// and the programs [`TO_V2_PROGRAMS`] are converted ([`to_v2_settled`]).
+/// Each converted program
+///
+/// - is checked (`cirka check --syntax=v2`) and run (`cirka run
+///   --syntax=v2`: its `.stdout` and `.exitcode`) by the command, with the
+///   libraries of the compiler (a program with a C helper, which
+///   `cirkalang_run` links, is only checked);
+/// - is built in the process with the converted library modules instead of
+///   those of the libraries ([`cirka::compile_with_library_dirs`], which
+///   reads them in the v2 syntax as library modules: `prim` and `trusted`
+///   are E1009 outside the libraries), its tests checked, and run at -O0
+///   by the MIR interpreter without leaks (but with threads, which it
+///   does not run).
+#[test]
+fn cirkalang_fmt_to_v2_conversions() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let work = cirka_testkit::work_dir("cirkalang-fmt-to-v2", "conversions");
+    let _ = std::fs::remove_dir_all(&work);
+    let lib = work.join("lib");
+    for m in TO_V2_LIBRARY {
+        let path = repo_root().join(format!("lib/cirkalang/core/{m}.cirka"));
+        let out = to_v2_settled(&path).unwrap_or_else(|e| panic!("{m}:\n{e}"));
+        let dest = lib.join(format!("{m}.cirka"));
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&dest, out).unwrap();
+    }
+    let cases: Vec<cirka_testkit::Case> = TO_V2_PROGRAMS
+        .iter()
+        .map(|p| {
+            let path = repo_root().join(format!("tests/cirkalang/{p}.cirka"));
+            let src = std::fs::read_to_string(&path).unwrap();
+            cirka_testkit::Case {
+                path,
+                name: p.to_string(),
+                header: cirka_testkit::Header::parse(&src),
+            }
+        })
+        .collect();
+    run_suite("cirkalang-fmt-to-v2-conversions", &cases, |c| {
+        if let Some(why) = cirka_integration::missing_requirement(c) {
+            return Outcome::Skip(why);
+        }
+        let out = match to_v2_settled(&c.path) {
+            Ok(out) => out,
+            Err(e) => return Outcome::Fail(e),
+        };
+        let stem = c.path.file_stem().unwrap().to_string_lossy().to_string();
+        let dir = work.join(&stem);
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = dir.join(format!("{stem}.cirka"));
+        std::fs::write(&main, &out).unwrap();
+        let file = format!("{stem}.cirka");
+        let stdin = std::fs::read(c.sibling("stdin")).unwrap_or_default();
+        let want = std::fs::read_to_string(c.sibling("stdout")).unwrap_or_default();
+        let want_code: i32 = std::fs::read_to_string(c.sibling("exitcode"))
+            .map(|s| s.trim().parse().unwrap())
+            .unwrap_or(0);
+        // With the libraries of the compiler, by the command.
+        let r = run_cirka(&dir, &["check", "--syntax=v2", &file], &[]);
+        if r.code != 0 {
+            return Outcome::Fail(format!("cirka check --syntax=v2:\n{}", r.stderr));
+        }
+        let helper = c.sibling("c").exists();
+        if !helper {
+            let r = run_cirka(&dir, &["run", "--syntax=v2", &file], &stdin);
+            if r.stdout != want || r.code != want_code {
+                return Outcome::Fail(format!(
+                    "cirka run --syntax=v2: exit {} (expected {want_code})\n{}\n{}",
+                    r.code,
+                    cirka_testkit::line_diff(&want, &r.stdout),
+                    r.stderr
+                ));
+            }
+        }
+        // With the converted library modules, in the process.
+        let build = |tests| {
+            let mut sm = SourceMap::new();
+            let mut opts = cirka_driver::pipeline::Options::new(&stem);
+            opts.tests = tests;
+            opts.frontend_flags = vec!["--syntax=v2".into()];
+            opts.build_dir = dir.join("_build");
+            let libs = std::slice::from_ref(&lib);
+            cirka::compile_with_library_dirs(&mut sm, &main, libs, &opts, &stem).map_err(|ds| {
+                ds.iter()
+                    .map(|d| render(d, &sm, Style::Plain))
+                    .collect::<String>()
+            })
+        };
+        if let Err(e) = build(cirka_driver::pipeline::SourceTests::Check) {
+            return Outcome::Fail(format!("with the converted library modules:\n{e}"));
+        }
+        let core = match build(cirka_driver::pipeline::SourceTests::Strip) {
+            Ok(c) if c.warnings.is_empty() => c.core,
+            Ok(_) => return Outcome::Fail("warnings with the converted library modules".into()),
+            Err(e) => return Outcome::Fail(format!("with the converted library modules:\n{e}")),
+        };
+        if helper || c.header.get("skip-backend") == Some("interp") {
+            return Outcome::Pass;
+        }
+        let mut opts = cirka_driver::pipeline::Options::new(&stem);
+        opts.build_dir = dir.join("_build");
+        let mir = match cirka_driver::pipeline::compile_core(core, &stem, &opts, false) {
+            Ok(o) => o.mir,
+            Err(ds) => {
+                let ms: Vec<String> = ds.into_iter().map(|d| d.message).collect();
+                return Outcome::Fail(ms.join("\n"));
+            }
+        };
+        match cirka_mir::interp::run(&mir, &stdin, u64::MAX) {
+            Ok(r) if r.stdout == want && r.exit_code == want_code && r.leaked == 0 => Outcome::Pass,
+            Ok(r) => Outcome::Fail(format!(
+                "with the converted library modules: exit {} (expected {want_code}), {} \
+                 objects leaked\n{}",
+                r.exit_code,
+                r.leaked,
+                cirka_testkit::line_diff(&want, &r.stdout)
+            )),
+            Err(e) => Outcome::Fail(e.to_string()),
+        }
+    });
+}
+
+/// A function with a legacy `requires`, used as a value of a function
+/// without it (BUG-0074), is checked at run time after `--to-v2` as before
+/// (`--contracts=check`): the precondition is the refinement of its
+/// parameter (ADR-167), and the violations are those of
+/// `cirkalang_refined_values_checked_at_run_time`.
+#[test]
+fn cirkalang_fmt_to_v2_keeps_preconditions_of_function_values() {
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let path = repo_root().join("tests/cirkalang/contracts/refined_values_check.cirka");
+    let out = to_v2_settled(&path).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        out.contains("fn safeDiv(n : Int, refined(d : Int | d /= 0)) -> Int { n + d }"),
+        "{out}"
+    );
+    let dir = cirka_testkit::work_dir("cirkalang-fmt-to-v2", "refined_values_check");
+    std::fs::write(dir.join("Main.cirka"), &out).unwrap();
+    let args = ["run", "--syntax=v2", "--contracts=check", "Main.cirka"];
+    let r = run_cirka(&dir, &args, b"21\n");
+    assert_eq!(
+        (r.code, r.stdout.as_str()),
+        (0, "109\n2\n9\n"),
+        "{}",
+        r.stderr
+    );
+    for (stdin, violation) in [
+        (
+            "10\n",
+            "contract violated in `Main.divAll`: parameter `d` of `Prelude.divNZ`: d /= 0",
+        ),
+        (
+            "25\n",
+            "contract violated in `Main.indexAll`: parameter `i` of `Data.Array.index`: ",
+        ),
+        (
+            "22\n",
+            "contract violated in `Main.safeAll`: parameter `d` of `Main.safeDiv`: d /= 0",
+        ),
+    ] {
+        let r = run_cirka(&dir, &args, stdin.as_bytes());
+        assert_eq!(r.code, 1, "{stdin:?}: {}", r.stderr);
+        assert!(r.stderr.contains(violation), "{stdin:?}: {}", r.stderr);
+    }
+}
+
+/// The legacy sources that `--to-v2` does not convert, and the error of
+/// each: they are valid only with what the conversion does not have.
+const TO_V2_CORPUS_UNCONVERTED: [(&str, &str); 3] = [
+    // Valid only without the Prelude (`cirkalang_modules`): `Num` is also
+    // the trait of the Prelude.
+    ("cirkalang/modules/shapes/Geo/Shape", "E1102"),
+    ("cirkalang/modules/shapes/Main", "E1102"),
+    // A test that does not resolve: the program is built only without its
+    // tests, and `--to-v2` converts the tests too.
+    ("cirkalang/run/v002/tests_stripped", "E1101"),
+];
+
+/// Every legacy source of the libraries and of the programs under tests/
+/// ([`in_v2`]: not in the v2 syntax) is converted by `--to-v2` (FEAT-0306):
+/// text that re-parses to the AST of the conversion and resolves in the v2
+/// syntax ([`cirka::fmt::to_v2_module`] checks both), or fails as
+/// [`TO_V2_CORPUS_UNCONVERTED`] says. The sources of the failure tests of
+/// modules and packages (`<case>/` with `<case>.stderr`) fail with errors
+/// of theirs, not E1012.
+/// No source makes the converter panic. The 20 000 lines of
+/// lib/cirkalang/vulkan/Vulkan/Sys.cirka are converted only in release
+/// builds (FEAT-0306 records the time).
+#[test]
+fn cirkalang_fmt_to_v2_legacy_corpus() {
+    let tests = repo_root().join("tests");
+    let dirs = [
+        "run",
+        "contracts",
+        "extern",
+        "modules",
+        "packages",
+        "test",
+        "verify",
+    ];
+    let mut cases: Vec<cirka_testkit::Case> = discover(&tests, &["cirka"])
+        .into_iter()
+        .filter(|c| {
+            dirs.iter()
+                .any(|d| c.name.starts_with(&format!("cirkalang/{d}/")))
+        })
+        .filter(|c| !in_v2(&tests, c))
+        .collect();
+    let lib = discover(&repo_root().join("lib/cirkalang"), &["cirka"]);
+    assert!(
+        lib.len() >= 20 && cases.len() >= 150,
+        "{} {}",
+        lib.len(),
+        cases.len()
+    );
+    cases.extend(lib);
+    run_suite("cirkalang-fmt-to-v2-corpus", &cases, |c| {
+        if c.name == "vulkan/Vulkan/Sys" && cfg!(debug_assertions) {
+            return Outcome::Skip("converted in release builds".into());
+        }
+        let expected = TO_V2_CORPUS_UNCONVERTED
+            .iter()
+            .find(|(n, _)| *n == c.name)
+            .map(|(_, code)| *code);
+        let failure_test = ["modules", "packages"].iter().any(|d| {
+            c.name
+                .strip_prefix(&format!("cirkalang/{d}/"))
+                .and_then(|rest| rest.split('/').next())
+                .is_some_and(|case| {
+                    let dir = tests.join("cirkalang").join(d);
+                    dir.join(format!("{case}.stderr")).is_file()
+                })
+        });
+        match (to_v2_file(&c.path), expected) {
+            (Ok(_), None) => Outcome::Pass,
+            (Err(e), Some(code)) if e.contains(&format!("error[{code}]")) => Outcome::Pass,
+            (Err(e), None) if failure_test && !e.contains("E1012") => Outcome::Pass,
+            (Ok(_), Some(code)) => Outcome::Fail(format!(
+                "converted, but {code} was expected: remove it from TO_V2_CORPUS_UNCONVERTED"
+            )),
+            (Err(e), _) => Outcome::Fail(e),
+        }
+    });
+}
+
 /// Multi-module programs under tests/cirkalang/modules/<name>/Main.cirka
 /// (FEAT-0202): the resolved program matches `<name>.rn`, or the
 /// diagnostics match `<name>.stderr` when that file exists.

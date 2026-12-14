@@ -1,0 +1,21 @@
+-- Clauses that a v2 `fn` cannot write (E1012).
+module Main
+
+late : Int -> {a : Type} -> a -> a
+late _ y = y
+
+twice : Int -> Int
+twice x = x
+twice y = y + 1
+
+uneven : Int -> Int -> Int
+uneven x y = x
+uneven x = \y => y
+
+total
+count : List Int -> Int
+count [] = 0
+count (_ :: xs) = 1 + count xs decreasing xs
+
+main : IO ()
+main = printInt (late 1 2 + twice 3 + uneven 4 5 + count [6])
