@@ -1,0 +1,6 @@
+error[E1012]: this declaration is nested too deeply for the v2 syntax
+ --> tests/cirkalang/fmt-to-v2/fail/too_deep.cirka:5:1
+  |
+5 | main : IO ()
+  | ^^^^^^^^^^^^ more than the v2 parser reads
+  = help: split it with `let` or helper functions

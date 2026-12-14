@@ -342,6 +342,45 @@ main = printInt (first (1 :*/: 2))
 }
 
 #[test]
+fn stops_where_the_stack_budget_ends() {
+    // Deeper than the budget of the thread's stack (that `cirka fmt`
+    // declares): reported once (E1012) instead of overflowing the stack.
+    let n = 400;
+    let src = format!(
+        "module Main\n\nmain : IO ()\nmain = printInt ({}1{})\n",
+        "id (".repeat(n),
+        ")".repeat(n)
+    );
+    let got = std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            cirka_diagnostics::stack::set_budget(256 << 10);
+            match to_v2(FileId(0), &src, &LegacyInfo::default()) {
+                Err(FmtError::Unconvertible(ds)) => ds
+                    .into_iter()
+                    .map(|d| {
+                        let label = d.labels.first().map(|l| l.message.clone());
+                        (d.code, d.message, label)
+                    })
+                    .collect::<Vec<_>>(),
+                Ok(out) => panic!("converted:\n{out}"),
+                Err(e) => panic!("{:#?}", e.into_diagnostics()),
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(
+        got,
+        [(
+            Some("E1012".to_string()),
+            "this declaration is nested too deeply for the v2 syntax".to_string(),
+            Some("nested too deeply".to_string())
+        )]
+    );
+}
+
+#[test]
 fn reports_what_the_v2_syntax_cannot_write() {
     let got = unconvertible(
         "module Main

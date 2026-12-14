@@ -1,0 +1,15 @@
+-- More arguments than the signature shows parameters (E1012): the v2
+-- header writes one parameter for each argument.
+module Main
+
+endo : Type
+endo = Int -> Int
+
+inc : endo
+inc x = x + 1
+
+pick : Int -> endo
+pick n k = n + k
+
+main : IO ()
+main = printInt (inc 1 + pick 2 3)

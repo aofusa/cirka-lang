@@ -1,0 +1,12 @@
+error[E1012]: `inc` is defined with 1 argument, but its type has only 0
+ --> tests/cirkalang/fmt-to-v2/fail/more_args.cirka:9:1
+  |
+9 | inc x = x + 1
+  | ^^^ defined here
+  = help: give it as many arguments as its type has parameters
+error[E1012]: `pick` is defined with 2 arguments, but its type has only 1
+  --> tests/cirkalang/fmt-to-v2/fail/more_args.cirka:12:1
+   |
+12 | pick n k = n + k
+   | ^^^^ defined here
+   = help: give it as many arguments as its type has parameters

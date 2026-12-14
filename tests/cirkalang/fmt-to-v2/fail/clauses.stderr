@@ -28,3 +28,9 @@ error[E1012]: the measure of `size` uses `xs`, which a pattern of its clause bin
 24 | size (_ :: xs) = 1 + size xs decreasing xs
    |                                         ^^ this measure
    = help: measure the parameters of the function
+error[E1012]: the measure of `hold` cannot name the parameter `h`: it binds `h` itself
+  --> tests/cirkalang/fmt-to-v2/fail/clauses.cirka:30:59
+   |
+30 | hold s h = if s < 0 then h else hold (s - 1) h decreasing (let h = s in h)
+   |                                                           ^^^^^^^^^^^^^^^^ this measure
+   = help: rename the variable that the measure binds
