@@ -39,6 +39,33 @@ impl GlobalInfo {
     }
 }
 
+/// The names that a type of a legacy module binds implicitly
+/// (spec-v0.0.1.md §4.5), when they are recorded
+/// ([`crate::Options::record_auto_bound`], FEAT-0306): `cirka fmt --to-v2`
+/// declares them, which the v2 syntax requires.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoBound {
+    /// The type that binds them: a signature, the type of a constructor or
+    /// the sort of a data type; or the head of an `impl`.
+    pub site: Span,
+    pub kind: AutoBoundSite,
+    /// The global whose type it is (`None` for the methods of a trait and
+    /// for an `impl`).
+    pub global: Option<GName>,
+    /// In the order of their first use, with its position.
+    pub names: Vec<(String, Span)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoBoundSite {
+    /// The type of a function, constructor, primitive, extern function or
+    /// method, or the sort of a data type: implicit arguments in front.
+    Signature,
+    /// The head (and the constraints) of an `impl`: its variables after
+    /// the declared ones.
+    ImplHead,
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Program {
     pub globals: Vec<GlobalInfo>,
@@ -49,6 +76,9 @@ pub struct Program {
     /// The tests of all modules, in dependency order (empty unless tests
     /// are kept: 12-cirkalang.md §11).
     pub tests: Vec<Test>,
+    /// The names that the types of the legacy modules bind implicitly, in
+    /// the order of the source (empty unless they are recorded).
+    pub auto_bound: Vec<AutoBound>,
 }
 
 /// A `test "name" = e` declaration, defined as the private global `def`.

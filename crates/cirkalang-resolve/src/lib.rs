@@ -129,6 +129,10 @@ pub struct Options {
     /// The surface syntax of the program's modules (FEAT-0304); a
     /// [`Loader`] may say otherwise for the modules it loads.
     pub syntax: Syntax,
+    /// Record the names that the types of the legacy modules written in
+    /// the source bind implicitly ([`rast::Program::auto_bound`],
+    /// FEAT-0306). Off when compiling.
+    pub record_auto_bound: bool,
 }
 
 impl Default for Options {
@@ -137,6 +141,7 @@ impl Default for Options {
             prelude: true,
             tests: TestMode::Strip,
             syntax: Syntax::DEFAULT,
+            record_auto_bound: false,
         }
     }
 }
@@ -184,6 +189,7 @@ pub fn resolve_program(
         return Err(st.errs);
     }
     let mut r = Resolver::new(&st);
+    r.record_auto_bound = opts.record_auto_bound;
     r.declare_all();
     r.collect_fixities();
     let mut prog = Program {
@@ -191,6 +197,7 @@ pub fn resolve_program(
         modules: Vec::new(),
         main: None,
         tests: Vec::new(),
+        auto_bound: Vec::new(),
     };
     for name in st.order.clone() {
         let m = r.module(&name);
@@ -210,6 +217,7 @@ pub fn resolve_program(
         r.test_main(&mut prog, &root_name);
     }
     let rerrs = std::mem::take(&mut r.errs);
+    prog.auto_bound = std::mem::take(&mut r.auto_bound);
     drop(r);
     let mut errs = st.errs;
     errs.extend(rerrs);
@@ -591,6 +599,12 @@ struct Resolver<'s> {
     /// their left one (`length &xs`): the `&` of Rust, whose deletion is
     /// exact (FEAT-0306).
     prefix_amps: HashSet<Span>,
+    /// [`Options::record_auto_bound`], and what it records.
+    record_auto_bound: bool,
+    auto_bound: Vec<AutoBound>,
+    /// The origin of the declaration being resolved: only those of the
+    /// source are recorded.
+    origin: ast::Origin,
 }
 
 impl<'s> Resolver<'s> {
@@ -800,6 +814,9 @@ impl<'s> Resolver<'s> {
             traits: HashMap::new(),
             ensures_pred: None,
             prefix_amps: HashSet::new(),
+            record_auto_bound: false,
+            auto_bound: Vec::new(),
+            origin: ast::Origin::Source,
         }
     }
 
@@ -1432,6 +1449,7 @@ impl<'s> Resolver<'s> {
         let mut impls = 0;
         let decls = loaded.ast.decls.clone();
         for d in &decls {
+            self.origin = d.origin;
             match &d.kind {
                 ast::DeclKind::Sig {
                     names,
@@ -1443,7 +1461,8 @@ impl<'s> Resolver<'s> {
                         (ast::Origin::Source, Some((n, _))) => Site::Fn(n.clone()),
                         _ => Site::Extern,
                     };
-                    let sig = self.signature(ty, site);
+                    let of = names.first().map(|(n, _)| self.tables[name].own[n]);
+                    let sig = self.signature(ty, site, of);
                     for (n, sp) in names {
                         let g = self.tables[name].own[n];
                         if def_index.contains_key(n) {
@@ -1497,13 +1516,13 @@ impl<'s> Resolver<'s> {
                 }
                 ast::DeclKind::Prim { name: n, ty, .. } => {
                     let g = self.tables[name].own[n];
-                    let t = self.signature(ty, Site::Type);
+                    let t = self.signature(ty, Site::Type, Some(g));
                     items.push(Item::Prim(g, t));
                 }
                 ast::DeclKind::Extern(b) => {
                     for sig in &b.sigs {
                         let g = self.tables[name].own[&sig.name];
-                        let t = self.signature(&sig.ty, Site::Fn(sig.name.clone()));
+                        let t = self.signature(&sig.ty, Site::Fn(sig.name.clone()), Some(g));
                         items.push(Item::Extern(ExternFn {
                             name: g,
                             ty: t,
@@ -1558,10 +1577,11 @@ impl<'s> Resolver<'s> {
         }
     }
 
-    /// A type signature, at `site`. In a legacy module, unbound lower-case
-    /// names become implicit arguments `{x : _}` (multiplicity 0) in
-    /// front; in a v2 module, they are reported (E1101).
-    fn signature(&mut self, ty: &ast::Expr, site: Site) -> Expr {
+    /// A type signature, at `site`, of the global `of`. In a legacy
+    /// module, unbound lower-case names become implicit arguments
+    /// `{x : _}` (multiplicity 0) in front; in a v2 module, they are
+    /// reported (E1101).
+    fn signature(&mut self, ty: &ast::Expr, site: Site, of: Option<GName>) -> Expr {
         if !self.binds_free {
             let saved = self.free.replace(Free::Report(site, Vec::new()));
             let t = self.expr(ty);
@@ -1574,6 +1594,7 @@ impl<'s> Resolver<'s> {
             Some(Free::Bind(bound)) => bound,
             _ => Vec::new(),
         };
+        self.record(ty.span, AutoBoundSite::Signature, of, &bound);
         bound.into_iter().rev().fold(t, |acc, (n, sp)| Expr {
             span: acc.span,
             kind: ExprKind::Pi {
@@ -1588,6 +1609,25 @@ impl<'s> Resolver<'s> {
                 cod: Box::new(acc),
             },
         })
+    }
+
+    /// Records the names `names` that the type at `site` binds implicitly
+    /// ([`Options::record_auto_bound`]), for a declaration of the source.
+    fn record(
+        &mut self,
+        site: Span,
+        kind: AutoBoundSite,
+        global: Option<GName>,
+        names: &[(String, Span)],
+    ) {
+        if self.record_auto_bound && self.origin == ast::Origin::Source && !names.is_empty() {
+            self.auto_bound.push(AutoBound {
+                site,
+                kind,
+                global,
+                names: names.to_vec(),
+            });
+        }
     }
 
     fn data(&mut self, dd: &ast::DataDecl, span: Span) -> Data {
@@ -1606,7 +1646,10 @@ impl<'s> Resolver<'s> {
                 self.locals.push(n.clone());
             }
         }
-        let sig = dd.sig.as_ref().map(|t| self.signature(t, Site::Type));
+        let sig = dd
+            .sig
+            .as_ref()
+            .map(|t| self.signature(t, Site::Type, Some(name)));
         let field = Site::Field {
             data: dd.name.clone(),
             params: !dd.params.is_empty(),
@@ -1617,9 +1660,9 @@ impl<'s> Resolver<'s> {
             let body = match &c.body {
                 // The type that the v2 parser makes of `C a b;` (FEAT-0306).
                 ast::ConBody::Sig(t) if c.from_fields => {
-                    ConBody::Sig(self.signature(t, field.clone()))
+                    ConBody::Sig(self.signature(t, field.clone(), Some(g)))
                 }
-                ast::ConBody::Sig(t) => ConBody::Sig(self.signature(t, Site::Type)),
+                ast::ConBody::Sig(t) => ConBody::Sig(self.signature(t, Site::Type, Some(g))),
                 ast::ConBody::Fields(fs) if !self.binds_free => {
                     let saved = self.free.replace(Free::Report(field.clone(), Vec::new()));
                     let fs = fs.iter().map(|f| self.expr(f)).collect();
@@ -1681,7 +1724,7 @@ impl<'s> Resolver<'s> {
                 let site = names
                     .first()
                     .map_or(Site::Type, |(n, _)| Site::Fn(n.clone()));
-                let sig = self.signature(ty, site);
+                let sig = self.signature(ty, site, None);
                 for (n, sp) in names {
                     fields.push(sig.clone());
                     methods.push(TraitMethod {
@@ -1902,6 +1945,13 @@ impl<'s> Resolver<'s> {
             Some(Free::Bind(names)) => names,
             _ => Vec::new(),
         };
+        let declared = i.binders.len().min(names.len());
+        self.record(
+            i.head.span,
+            AutoBoundSite::ImplHead,
+            None,
+            &names[declared..],
+        );
         // The declared variables come first, in order.
         let mut kinds = kinds.into_iter();
         let mut mults = i.binders.iter().map(|b| b.mult);

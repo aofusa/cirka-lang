@@ -1005,3 +1005,119 @@ fn effect_operations_declare_their_variables() {
     let p = run_v2(&files, true).unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(print::print_module(&p, "Main"), legacy);
 }
+
+/// The names that the types of `main` (legacy, or v2) bind implicitly, as
+/// `cirka fmt --to-v2` asks for them: `(the source at the site, kind,
+/// global, names with the source at each)`.
+fn auto_bound(
+    main: &str,
+    syntax: Syntax,
+    record: bool,
+) -> Vec<(String, AutoBoundSite, Option<String>, Vec<(String, String)>)> {
+    let mut sm = SourceMap::new();
+    let id = sm.add("Main.cirka".to_string(), main.to_string());
+    let mut loader = LibLoader(MemLoader(HashMap::from([(
+        "Prelude".to_string(),
+        PRELUDE.to_string(),
+    )])));
+    let opts = Options {
+        syntax,
+        record_auto_bound: record,
+        ..Default::default()
+    };
+    let p =
+        resolve_program(&mut sm, id, main, &mut loader, &opts).unwrap_or_else(|e| panic!("{e:?}"));
+    let at = |s: Span| main[s.start as usize..s.end as usize].to_string();
+    p.auto_bound
+        .iter()
+        .map(|a| {
+            (
+                at(a.site),
+                a.kind,
+                a.global.map(|g| p.info(g).name.clone()),
+                a.names.iter().map(|(n, s)| (n.clone(), at(*s))).collect(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn records_auto_bound_names() {
+    let main = "module Main\n\
+                data Pair a = MkPair a a\n\
+                data V : Nat -> k -> Type where\n  VNil : V Z b\n\
+                prim Nat : Type\nprim Z : Nat\n\
+                prim cast : a -> b\n\
+                f, g : (x : b) -> a -> b\nf x y = x\ng x y = x\n\
+                extern \"C\" where\n  peek : Ptr c -> IO c\n\
+                prim Ptr : Type -> Type\nprim IO : Type -> Type\n\
+                trait Sh (t : Type) where\n  sh : t -> u -> Int\n";
+    let names = |xs: &[&str]| -> Vec<(String, String)> {
+        xs.iter().map(|x| (x.to_string(), x.to_string())).collect()
+    };
+    let sig = AutoBoundSite::Signature;
+    let got = auto_bound(main, Syntax::Legacy, true);
+    assert_eq!(
+        got,
+        vec![
+            (
+                "Nat -> k -> Type".into(),
+                sig,
+                Some("V".into()),
+                names(&["k"])
+            ),
+            ("V Z b".into(), sig, Some("VNil".into()), names(&["b"])),
+            (
+                "a -> b".into(),
+                sig,
+                Some("cast".into()),
+                names(&["a", "b"])
+            ),
+            // In the order of their first use; once for the two names.
+            (
+                "(x : b) -> a -> b".into(),
+                sig,
+                Some("f".into()),
+                names(&["b", "a"])
+            ),
+            (
+                "Ptr c -> IO c".into(),
+                sig,
+                Some("peek".into()),
+                names(&["c"])
+            ),
+            ("t -> u -> Int".into(), sig, None, names(&["u"])),
+        ]
+    );
+}
+
+#[test]
+fn records_auto_bound_impl_variables() {
+    let main = "module Main\n\
+                trait C (t : Type) where\n  m : t -> Int\n\
+                data Box a = MkBox a\n\
+                impl {a : Type} -> C (Box (List b)) => C (Box a) where\n  m x = 1\n\
+                impl C (List d) where\n  m x = 2\n";
+    let got = auto_bound(main, Syntax::Legacy, true);
+    let head = AutoBoundSite::ImplHead;
+    // The declared variable `a` is not recorded; the head, then the
+    // context.
+    let names = |xs: &[&str]| -> Vec<(String, String)> {
+        xs.iter().map(|x| (x.to_string(), x.to_string())).collect()
+    };
+    assert_eq!(
+        got,
+        vec![
+            ("C (Box a)".into(), head, None, names(&["b"])),
+            ("C (List d)".into(), head, None, names(&["d"])),
+        ]
+    );
+}
+
+#[test]
+fn records_nothing_by_default_or_in_v2() {
+    let legacy = "module Main\nid : a -> a\nid x = x\n";
+    assert!(auto_bound(legacy, Syntax::Legacy, false).is_empty());
+    let v2 = "module Main;\nfn id[implicit a : Type](x : a) -> a { x }\n";
+    assert!(auto_bound(v2, Syntax::V2, true).is_empty());
+}
