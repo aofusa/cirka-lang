@@ -6,6 +6,7 @@
 //! (`cirkalang-lower`). Frontend dumps: `--dump=rn` (resolved program) and
 //! `--dump=tt` (elaborated TT).
 
+pub mod fmt;
 pub mod package;
 
 use cirka_core::Program;

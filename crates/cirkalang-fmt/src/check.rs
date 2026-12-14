@@ -127,7 +127,7 @@ pub(crate) fn same_module(
 fn unfaithful(at: Option<Span>, what: String) -> Diagnostic {
     let mut d = Diagnostic::new(
         Severity::Bug,
-        "`cirka fmt` cannot print this file faithfully (internal error)",
+        "`cirka fmt` cannot print this file faithfully",
     );
     match at {
         Some(sp) if !sp.is_dummy() => d = d.with_label(sp, what),

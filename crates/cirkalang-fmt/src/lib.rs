@@ -65,7 +65,7 @@ pub fn format_v2(file: FileId, src: &str) -> Result<String, FmtError> {
 fn cannot_print(sp: Span, what: &str) -> Diagnostic {
     let mut d = Diagnostic::new(
         Severity::Bug,
-        "`cirka fmt` cannot print this file in the v2 syntax (internal error)",
+        "`cirka fmt` cannot print this file in the v2 syntax",
     );
     if !sp.is_dummy() {
         d = d.with_label(sp, what.to_string());

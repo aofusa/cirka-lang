@@ -12,13 +12,17 @@ const USAGE: &str =
        cirka.toml (default: that key, else legacy); dependencies keep theirs
   test [--filter=S] runs the `test` declarations, each in its own process
        cirka bindgen [options] HEADER.h [-o FILE.cirka] (extern declarations for a C header,
-       in the syntax of --syntax=legacy|v2, default legacy as for programs)";
+       in the syntax of --syntax=legacy|v2, default legacy as for programs)
+       cirka fmt [--check] [--stdout] [FILES...] (writes the v2 syntax in its canonical form)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("CirkaLang v{}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
+    }
+    if args.first().is_some_and(|a| a == "fmt") {
+        return cirka::fmt::main(&args[1..]);
     }
     if args.first().is_some_and(|a| a == "bindgen") {
         // Without `--syntax=`, the compiler's default syntax (FEAT-0306).
