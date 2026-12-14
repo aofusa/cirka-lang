@@ -36,8 +36,9 @@ use crate::parser::{
     context_items, contract_error, extern_abi, refine_last_param, refine_result, strip_ellipsis,
     wild,
 };
+use crate::surface::FnParams;
 use cirka_diagnostics::{Diagnostic, Span};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
 type R<T> = Result<T, ()>;
@@ -186,6 +187,9 @@ struct Parser<'s> {
     /// The position after the body of the last function at the top level,
     /// and its name: a `where` there is a local `where` (FEAT-0306).
     after_fn_body: Option<(usize, String)>,
+    /// The parameters of the function headers as written, when they are
+    /// asked for ([`parse_module_with_surface`]).
+    fn_params: Option<HashMap<Span, FnParams>>,
 }
 
 /// For each token, whether the braces from it on close a block that is
@@ -234,6 +238,19 @@ pub fn parse_module(src: &str, toks: Vec<Token>) -> (Module, Vec<Diagnostic>) {
     let mut p = Parser::new(src, toks);
     let m = p.module();
     (m, p.errs)
+}
+
+/// [`parse_module`] that also returns the parameters of each function
+/// header as written, by the span of the function's name (FEAT-0306,
+/// [`crate::surface`]).
+pub fn parse_module_with_surface(
+    src: &str,
+    toks: Vec<Token>,
+) -> (Module, HashMap<Span, FnParams>, Vec<Diagnostic>) {
+    let mut p = Parser::new(src, toks);
+    p.fn_params = Some(HashMap::new());
+    let m = p.module();
+    (m, p.fn_params.take().unwrap_or_default(), p.errs)
 }
 
 /// Parses an expression that makes up all the tokens of `src`.
@@ -552,14 +569,14 @@ fn with_preconditions(
                 span: sp,
             };
             let ty = Expr {
-                kind: ExprKind::Subset("u$".into(), sp, Box::new(unit), Box::new(p)),
+                kind: ExprKind::Subset(UNIT_VAR.into(), sp, Box::new(unit), Box::new(p)),
                 span: clause,
             };
             let start = starts.get(*k).copied().unwrap_or(end);
             Some((
                 Some(Mult::Zero),
                 true,
-                vec![("requires$".to_string(), sp)],
+                vec![(REQUIRES_VAR.to_string(), sp)],
                 ty,
                 start,
             ))
@@ -713,6 +730,7 @@ impl<'s> Parser<'s> {
             too_deep: false,
             unclosed_at: None,
             after_fn_body: None,
+            fn_params: None,
         }
     }
 
@@ -2608,6 +2626,7 @@ impl<'s> Parser<'s> {
     /// The declarations of the function whose header `h` is read.
     fn fn_decl_of(&mut self, ctx: Ctx, start: Span, mods: Mods, h: FnHeader) -> R<Vec<Decl>> {
         let header = self.from(start);
+        self.record_params(h.name_span, &h.params, ctx == Ctx::Effect);
         let body = match self.peek() {
             Tok::LBrace | Tok::Kw(Kw::Do) => {
                 let b = self.body_block()?;
@@ -2732,6 +2751,36 @@ impl<'s> Parser<'s> {
             }
         }
         Ok(out)
+    }
+
+    /// Records the parameters `params` of the function named at `name`,
+    /// when they are asked for. With `labels` (an operation of an
+    /// `effect`), the names that are labels ([`Parser::effect_labels`]).
+    fn record_params(&mut self, name: Span, params: &[PItem], labels: bool) {
+        let Some(table) = &mut self.fn_params else {
+            return;
+        };
+        let labels: Vec<Option<(String, Span)>> = params
+            .iter()
+            .filter(|p| !matches!(p, PItem::Dots(_)))
+            .map(|p| match p {
+                PItem::Named {
+                    mult,
+                    name,
+                    span,
+                    ty,
+                    ..
+                } if labels && is_label(*mult, ty) => Some((name.clone(), *span)),
+                _ => None,
+            })
+            .collect();
+        table.insert(
+            name,
+            FnParams {
+                count: labels.len(),
+                labels,
+            },
+        );
     }
 
     /// The preconditions (`requires`) of a function in `ctx`: E1008 for
@@ -3571,6 +3620,7 @@ impl<'s> Parser<'s> {
             Vec::new()
         };
         let params = self.params(true)?;
+        self.record_params(name_span, &params, false);
         if !self.at(&Tok::Arrow) {
             let d = self
                 .expected("`->`")

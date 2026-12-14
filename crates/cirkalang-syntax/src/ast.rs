@@ -44,6 +44,18 @@ impl std::fmt::Display for QName {
     }
 }
 
+/// The names that the parsers give to what a contract binds, which no
+/// source can write (`$`): the erased implicit parameter of a v2
+/// precondition `requires (p)` (`{0 requires$ : {u$ : () | p}}`, ADR-156),
+/// also the variable of the refinement that the legacy `requires p` and
+/// `invariant p` put on an unnamed parameter; the variable of that
+/// precondition's refinement; and the result that `ensures` refines
+/// (`{result$ : R | q result$}`). `cirka fmt` prints them back as
+/// contracts (FEAT-0306).
+pub const REQUIRES_VAR: &str = "requires$";
+pub const UNIT_VAR: &str = "u$";
+pub const RESULT_VAR: &str = "result$";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mult {
     Zero,

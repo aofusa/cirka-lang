@@ -17,9 +17,11 @@ pub mod lexer;
 pub mod parser;
 pub mod parser_v2;
 pub mod print;
+pub mod surface;
 pub mod testing;
 
 pub use lexer::comment_to_lines;
+pub use surface::{Comment, CommentKind, FnParams, Surface, parse_with_surface};
 
 use cirka_diagnostics::{Diagnostic, FileId};
 
@@ -154,7 +156,7 @@ pub fn parse_expr_v2(file: FileId, src: &str) -> (Option<ast::Expr>, Vec<Diagnos
 /// `many` where no multiplicity goes) is a consequence of it: dropped. The
 /// parser did not take the token that the lexical error made there, so
 /// the edit of that error (`ω` → `many`) would not fix it: dropped too.
-fn add_parse_errors(errs: &mut Vec<Diagnostic>, perrs: Vec<Diagnostic>) {
+pub(crate) fn add_parse_errors(errs: &mut Vec<Diagnostic>, perrs: Vec<Diagnostic>) {
     use std::collections::HashSet;
     let lexical: HashSet<cirka_diagnostics::Span> =
         errs.iter().filter_map(Diagnostic::primary_span).collect();
@@ -211,6 +213,13 @@ pub fn parse_chosen(
         }
     }
     (m, errs)
+}
+
+/// Whether `name` is a keyword of the v2 syntax (FEAT-0306): it cannot be
+/// a name there. The words come from the one table of the keywords
+/// ([`lexer::Kw::ALL`]).
+pub fn is_v2_keyword(name: &str) -> bool {
+    lexer::Kw::ALL.iter().any(|k| k.name() == name)
 }
 
 impl Syntax {

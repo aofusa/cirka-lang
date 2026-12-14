@@ -17,6 +17,14 @@ pub fn structure(m: &Module) -> String {
         .join("\n")
 }
 
+/// [`structure`] of any part of the AST, on one line: what `cirka fmt`
+/// compares declaration by declaration (FEAT-0306).
+pub fn structure_compact<T: std::fmt::Debug>(x: &T) -> String {
+    erase_spans(&format!("{x:?}"))
+        .replace(", from_fields: true", "")
+        .replace(", from_fields: false", "")
+}
+
 /// Replaces each `Span { … }` of a `Debug` form by `Span`.
 fn erase_spans(s: &str) -> String {
     const SPAN: &str = "Span {";

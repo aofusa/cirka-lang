@@ -2764,7 +2764,7 @@ pub(crate) fn refine_last_param(ty: &mut Expr, pred: Expr) -> bool {
     match names.len() {
         0 => {
             let d = std::mem::replace(dom.as_mut(), wild(span));
-            **dom = wrap("requires$".into(), span, d);
+            **dom = wrap(REQUIRES_VAR.into(), span, d);
         }
         1 => {
             let (x, xs) = names[0].clone();
@@ -2797,7 +2797,7 @@ pub(crate) fn refine_result(ty: &mut Expr, q: Expr) {
         return refine_result(cod, q);
     }
     let span = ty.span;
-    let r = "result$".to_string();
+    let r = RESULT_VAR.to_string();
     let var = Expr {
         kind: ExprKind::Var(QName {
             module: Vec::new(),
