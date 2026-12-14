@@ -90,3 +90,11 @@ v2 の `requires` を関数全体の事前条件に)。v0.1.0 への版上げ (�
     名前の C の関数があれば `_` を足す。`vulkan_core.h`・`math.h` の出力は変わらない。
   - `CIRKA_LIBCLANG` が空で `CIRKA_LLVM_VERSION` の libclang がなければ、`cirka bindgen`・`achc bindgen` は `CIRKA_CLANG` の
     LLVM の libclang を読み込む (BUG-0086。以前は「cannot load libclang」で終わった)。
+- Phase 1-3 の項目 3 (FEAT-0306) で legacy にも及んだ変更 (v0.1.0 の CHANGELOG に載せる。詳細は FEAT-0306 のメモ):
+  - `cirka fmt` がコマンドになった (以前は使い方の誤りで終了コード 2)。v2 のファイルを正規の形に整形し、`--to-v2` で legacy の
+    ファイルを v2 に変換する。legacy のファイルは整形しない (E1013)。使い方の文 (`cirka --help`) に 1 行加わった。
+  - v2 のモードで legacy のファイルを読んだときの E1011 に、案内「or convert it to the v2 syntax with `cirka fmt --to-v2`」が
+    加わった (`tests/cirkalang/fail/syntax-mode/legacy_file_in_v2.stderr`)。legacy のモードの診断は変わらない。
+  - legacy の字句解析・構文解析・名前解決・推敲と、その出力 (スナップショット) は変わらない。コメントの収集と、自動で束縛した
+    型変数の記録 (`record_auto_bound`) は既定で行わない。v2 の構文は `fn borrow`・`fn borrowIO` と、それらの import を受け付ける
+    (ADR-168。以前はエラーだった v2 のプログラムだけに関わる)。

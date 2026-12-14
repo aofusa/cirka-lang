@@ -173,6 +173,9 @@ data Range : Type where
     `match`) のも使うことになる (枝 1 つの分解は使わない)。述語の中の印 (`requires (g m x > 0)` の `g` の事前条件) は、外側の
     述語が実行時に検査される所でだけ、それとともに検査する。消去される位置の値は検査ごと落ちる (BUG-0075)。
   - `trait` のメソッド・`effect` の操作・`main` の `requires` は E1008。legacy の `requires` は最後の明示的な引数を絞るまま。
+    `cirka fmt --to-v2` は legacy の `requires` をその仮引数の洗練 `refined(x : A | p)` に書く (FEAT-0306、ADR-167)。意味は
+    同じなので、義務・`--contracts=check` の検査・関数の値の強制子 (下) も変わらない (`cirkalang_fmt_to_v2_keeps_preconditions_of_function_values`)。
+    v2 の `requires` への持ち上げは Phase 1-4 (12-cirkalang.md §9.1 の未決事項 35)。
 - **関数の値の強制子** (v0.1.0、FEAT-0306、ADR-157・158、[12-cirkalang.md](12-cirkalang.md) §9.1 の設計判断 27): 洗練された
   仮引数・結果を持つ関数の値を、洗練の違う関数の型の所 (引数・定義の本体・注釈・`let` の型、束縛子に洗練を書いたラムダ) で
   使うと、推敲器はそこに強制子 `primCoerce {A} {B} w f` (実行時は `f`) を置く。消去されるラッパー `w` は、期待する型の仮引数に

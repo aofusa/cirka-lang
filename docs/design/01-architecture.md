@@ -79,10 +79,12 @@ MIR には **インタプリタ** (`cirka-mir::interp`) を用意し、コード
 | `cirkalang-elab` | lib | TT の定義・正規化・双方向型検査・単一化・TT Lint・関数の値の強制子 (`elab/coerce.rs`)・型を実行時に使う所 (適用・`let`・`case`) の検査 (`elab/runtime_types.rs`) | cirkalang-resolve |
 | `cirkalang-check` | lib | 全域性・終了性・部分集合型の証明義務 (SMT) | cirkalang-elab, smt |
 | `cirkalang-lower` | lib | 消去と TT → 共通 Core | cirkalang-elab, core |
-| `cirka` | bin | CLI (`cirka.toml`) | 上記 + driver |
+| `cirkalang-fmt` | lib | v2 の構文の正規の整形と legacy → v2 の変換 (`cirka fmt`・`cirka fmt --to-v2`、FEAT-0306、ADR-165〜167)。コメントなどの表層は `cirkalang-syntax` の `parse_with_surface` から受け取る。変換は legacy のモジュールを名前解決し (自動で束縛された型変数)、推敲して種を知る | cirkalang-syntax, cirkalang-resolve, cirkalang-elab |
+| `cirka` | bin | CLI (`cirka.toml`。`cirka fmt`・`cirka bindgen` を含む) | 上記 + driver、cirkalang-fmt |
 
 **依存方向の規則**: 共通基盤のクレートはフロントエンド (`achc-*` / `cirkalang-*`) に依存しない。
-aCHC と CirkaLang のフロントエンドは互いに依存しない。
+aCHC と CirkaLang のフロントエンドは互いに依存しない。`cirka fmt` はパイプラインの途中で止まる: 整形は構文解析まで、
+`--to-v2` は名前解決と推敲まで (検査・lowering は行わない)。
 
 ## 4. 主要データ構造の方針
 
