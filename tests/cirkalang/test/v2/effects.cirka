@@ -21,12 +21,17 @@ fn waitTicks[implicit es : List Type, Has Timer es](n : Int) -> Eff es Int do {
 }
 
 -- The real timer, from the capability.
-fn realTimer[implicit es : List Type, implicit a : Type](erased clk : Cap Clock, m : Eff (Timer :: es) a) -> Eff es a {
+fn realTimer[implicit es : List Type, implicit a : Type](
+  erased clk : Cap Clock,
+  m : Eff (Timer :: es) a
+) -> Eff es a {
   handle (MkTimer (T.monotonic clk)) m
 }
 
 -- A fake timer that advances by one at each read.
-fn fakeTimer[implicit es : List Type, implicit a : Type, Has (State Int) es](m : Eff (Timer :: es) a) -> Eff es a {
+fn fakeTimer[implicit es : List Type, implicit a : Type, Has (State Int) es](
+  m : Eff (Timer :: es) a
+) -> Eff es a {
   handleWith (\cx => MkTimer (runIn cx (do { t <- get; put (t + 1); pure t }))) m
 }
 

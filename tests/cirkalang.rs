@@ -215,6 +215,104 @@ fn cirkalang_syntax_v2_errors() {
     });
 }
 
+/// `src` (the file `name`) in the canonical form of the v2 syntax, which
+/// is formatted to itself (FEAT-0306). The formatter checks each result:
+/// the same AST, comments and function headers.
+fn formatted(name: &str, src: &str) -> Result<String, String> {
+    let fmt = |name: &str, src: &str| {
+        cirkalang_fmt::format_v2(cirka_diagnostics::FileId(0), src)
+            .map_err(|e| render_all(name, src, &e.into_diagnostics()))
+    };
+    let out = fmt(name, src)?;
+    let again = fmt(&format!("{name} (formatted)"), &out)?;
+    if again != out {
+        return Err(format!(
+            "formatting the result changes it:\n{}",
+            cirka_testkit::line_diff(&out, &again)
+        ));
+    }
+    Ok(out)
+}
+
+/// tests/cirkalang/fmt/*.cirka, in the v2 syntax, are formatted to `.fmt`
+/// (FEAT-0306, ADR-165): every kind of declaration, comments, line breaks,
+/// expressions and contracts.
+#[test]
+fn cirkalang_fmt_snapshots() {
+    let cases = discover(&repo_root().join("tests/cirkalang/fmt"), &["cirka"]);
+    assert!(!cases.is_empty());
+    run_suite("cirkalang-fmt", &cases, |c| {
+        let out = match formatted(&c.name, &c.source()) {
+            Ok(out) => out,
+            Err(e) => return Outcome::Fail(e),
+        };
+        match check_expect(&c.sibling("fmt"), &out) {
+            Ok(()) => Outcome::Pass,
+            Err(e) => Outcome::Fail(e),
+        }
+    });
+}
+
+/// Whether the test source `c` under `tests` is in the v2 syntax: its
+/// header `-- syntax:`, else its name (`.v2.cirka`, `parse-v2/`,
+/// `fail/syntax-v2/`), else the `syntax` of the nearest `cirka.toml`.
+fn in_v2(tests: &std::path::Path, c: &cirka_testkit::Case) -> bool {
+    if let Some(s) = c.header.get("syntax") {
+        return s == "v2";
+    }
+    if c.name.ends_with(".v2")
+        || c.name.starts_with("cirkalang/parse-v2/")
+        || c.name.starts_with("cirkalang/fail/syntax-v2/")
+    {
+        return true;
+    }
+    let mut dir = c.path.parent();
+    while let Some(d) = dir.filter(|d| d.starts_with(tests)) {
+        if d.join("cirka.toml").is_file() {
+            return cirka::package::Package::load(d)
+                .is_ok_and(|p| p.syntax == Some(cirkalang_resolve::Syntax::V2));
+        }
+        dir = d.parent();
+    }
+    false
+}
+
+/// Every source of the v2 syntax under tests/ ([`in_v2`], FEAT-0306) that
+/// parses is formatted, to text that is formatted to itself; the sources
+/// are not changed. Those that do not parse are failure tests. The tests
+/// of `test/v2/` are formatted already (`cirka fmt --check` passes).
+#[test]
+fn cirkalang_fmt_v2_sources() {
+    let tests = repo_root().join("tests");
+    let cases: Vec<cirka_testkit::Case> = discover(&tests, &["cirka"])
+        .into_iter()
+        .filter(|c| in_v2(&tests, c))
+        .collect();
+    assert!(cases.len() >= 60, "only {} sources", cases.len());
+    run_suite("cirkalang-fmt-v2-sources", &cases, |c| {
+        let src = c.source();
+        let (_, errs) = cirkalang_syntax::parse_v2(cirka_diagnostics::FileId(0), &src);
+        if !errs.is_empty() {
+            if c.name.contains("/fail/") {
+                return Outcome::Pass;
+            }
+            return Outcome::Fail(render_all(&c.name, &src, &errs));
+        }
+        let out = match formatted(&c.name, &src) {
+            Ok(out) => out,
+            Err(e) => return Outcome::Fail(e),
+        };
+        if c.name.starts_with("cirkalang/test/v2/") && out != src {
+            return Outcome::Fail(format!(
+                "not formatted: run `cirka fmt --syntax=v2 tests/{}.cirka`\n{}",
+                c.name,
+                cirka_testkit::line_diff(&src, &out)
+            ));
+        }
+        Outcome::Pass
+    });
+}
+
 /// Multi-module programs under tests/cirkalang/modules/<name>/Main.cirka
 /// (FEAT-0202): the resolved program matches `<name>.rn`, or the
 /// diagnostics match `<name>.stderr` when that file exists.

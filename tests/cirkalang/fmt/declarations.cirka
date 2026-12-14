@@ -1,0 +1,67 @@
+-- Every kind of declaration (FEAT-0306), each written in its one
+-- canonical form: spaces, `;` and brace lists.
+module   Decls ;   -- the module
+
+import Data.List(map,(++)) ;
+import Std.Fs as Fs;
+import   Std.Time  as T  (monotonic);
+
+infixl 6 <+> , `plus` ;
+infixr 5 +++;
+
+-- A data type in the short form.
+data Shape{Circle Int;Rect Int Int}
+
+data Tree(a) deriving(Eq) {
+  Leaf ;
+  -- a node
+  Node (Tree a) a (Tree a)
+}
+
+data V(a : Type) -> (erased n : Nat) -> Type {
+  VNil : V a Z;
+  VCons : (x : a) -> V a n -> V a (S n) invariant (x > 0)
+}
+
+data Point { MkPoint (x : Int) (y : Int) }
+
+fn (<+>)( x : Int , y : Int ) -> Int { x+y }
+
+fn plus(x : Int, y : Int) -> Int { x + y }
+
+private trusted total fn h[implicit a:Type, Show a](x:a)->String{show x}
+
+partial fn loop(x : Int) -> Int { loop x }
+
+trait Show2[Show a](a : Type) {
+  fn show2(x : a) -> String
+  ;
+  fn twice(x : a) -> String { show2 x ++ show2 x }
+}
+
+impl[implicit a : Type, Show2 a] Show2 (List a) {
+  fn show2(xs) { "list" }
+}
+
+effect Tick { fn tick(n : Int, _ : Bool, Int) -> () }
+
+extern "C" link "m" {
+  fn sin(Double) -> Double = "sin";
+  fn printf(Ptr CChar, ...) -> IO CInt;
+  type FILE;
+  type Size = CULong;
+  const PI : Double = 3.14;
+  enum Color : CInt { Red = 0; Blue = -1 }
+  packed struct P { x : CInt; y : CInt }
+  union U { i : CInt; }
+}
+
+test "adds" { assertEqInt (1 <+> 2) 3 }
+
+test "caps" (fs : Cap FileSystem) do {
+  pure ()
+}
+
+tests {
+  fn helper() -> Int { 1 }
+}

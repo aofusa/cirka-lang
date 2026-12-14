@@ -1,0 +1,50 @@
+-- Comments stay where they are written (FEAT-0306): before declarations,
+-- at the ends of lines, in expressions and blocks, before a closing
+-- brace and at the end of the file. One empty line between declarations
+-- is kept, more are one.
+module Comments;
+
+
+-- Two empty lines above become one.
+fn a() -> Int { 1 } -- after a body
+
+fn b(x : Int) -> Int {
+  -- before a statement
+  let y = x + 1;   -- after a statement
+
+  -- after an empty line
+  y
+  -- before the closing brace
+}
+
+fn c(x : Int) -> Int
+  requires (x > 0) -- why
+  -- between the contracts
+  ensures (r => r > 0)
+{ x }
+
+fn d() -> Int {
+  g 1 -- one
+    2 -- two
+}
+
+fn e(x : Maybe Int) -> Int {
+  match x {
+    -- the first case
+    Just n => n; -- a number
+    Nothing => 0 -- nothing
+  }
+}
+
+extern "C" {
+  -- the sine
+  fn sin(Double) -> Double;
+  type FILE; -- opaque
+}
+
+data T {
+  A; -- a
+  -- b
+  B
+}
+-- At the end of the file.

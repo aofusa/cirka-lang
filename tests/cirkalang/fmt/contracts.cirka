@@ -1,0 +1,22 @@
+-- Contracts (FEAT-0306): `requires` in the order written, `ensures` of a
+-- result named in a lambda, `decreasing`, and the invariants of
+-- constructors, named or not.
+module Contracts;
+
+fn clamp(lo : Int, hi : Int, x : Int) -> Int requires(lo <= hi) { x }
+
+fn f(x : Int, refined(y : Int | y > x)) -> Int requires (x > 0) requires (y > 1) ensures (r => r > 0) { x + y }
+
+fn d(x : Nat) -> Nat decreasing (x) { x }
+
+fn g(x : Int) -> Int ensures (isPos) { x }
+
+fn h(x : Int) -> Int ensures (\(r : Int) => r > x) { x + 1 }
+
+fn two(x : Int) -> Int ensures (r => r > 0) ensures (r => r > x) { x + 1 }
+
+fn noBody(x : Int) -> Int requires (x > 0);
+
+data P { MkP : (x : Int) -> Int -> P invariant (x > 0) }
+
+data Q { MkQ : Int -> Q invariant (True); }

@@ -10,30 +10,41 @@ import Data.Array as A;
 import Data.Borrow;
 import Std.Effect;
 
-data Shape { Circle Int; Rect Int Int }
+data Shape { Circle Int; Rect Int Int; }
 
 trait Describe(a : Type) {
-  fn describe(x : a) -> String
+  fn describe(x : a) -> String;
 }
 
 impl Describe Shape {
   fn describe(s) {
     match s {
       Circle _ => "circle";
-      Rect _ _ => "rectangle"
+      Rect _ _ => "rectangle";
     }
   }
 }
 
-fn zipWith[implicit a : Type, implicit b : Type, implicit c : Type](f : a -> b -> c, xs : List a, ys : List b) -> List c {
+fn zipWith[implicit a : Type, implicit b : Type, implicit c : Type](
+  f : a -> b -> c,
+  xs : List a,
+  ys : List b
+) -> List c {
   match (xs, ys) {
     (x :: xt, y :: yt) => f x y :: zipWith f xt yt;
-    _ => Nil
+    _ => Nil;
   }
 }
 
-fn sumFrom[implicit r : Region](a : Ref (Unique (A.Array Int)) r, i : Int, n : Int, acc : Int) -> Borrow (Unique (A.Array Int)) r Int {
-  if (i >= n) { pure acc } else do {
+fn sumFrom[implicit r : Region](
+  a : Ref (Unique (A.Array Int)) r,
+  i : Int,
+  n : Int,
+  acc : Int
+) -> Borrow (Unique (A.Array Int)) r Int {
+  if (i >= n) {
+    pure acc
+  } else do {
     x <- A.readB a i;
     sumFrom a (i + 1) n (acc + x)
   }
@@ -47,17 +58,21 @@ fn sumAll(lin arr : Unique (A.Array Int)) -> (Unique (A.Array Int), Int) {
 }
 
 effect Counter {
-  fn tick(by : Int) -> ()
+  fn tick(by : Int) -> ();
 }
 
 fn countdown[implicit es : List Type, Has Counter es](n : Int) -> Eff es () {
-  if (n == 0) { pure () } else do {
+  if (n == 0) {
+    pure ()
+  } else do {
     tick n;
     countdown (n - 1)
   }
 }
 
-fn counting[implicit es : List Type, implicit a : Type, Has (State Int) es](m : Eff (Counter :: es) a) -> Eff es a {
+fn counting[implicit es : List Type, implicit a : Type, Has (State Int) es](
+  m : Eff (Counter :: es) a
+) -> Eff es a {
   handleWith (\cx => MkCounter (\n => runIn cx (modify (\s => s + n)))) m
 }
 
@@ -72,7 +87,7 @@ test "a match on a tuple of lists" {
 
 test "a borrow gives the array back" {
   match sumAll (A.fromListU [10, 20, 30]) {
-    (b, s) => assertEqInt (s * 10 + A.size (freeze b)) 603
+    (b, s) => assertEqInt (s * 10 + A.size (freeze b)) 603;
   }
 }
 

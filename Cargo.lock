@@ -129,6 +129,7 @@ dependencies = [
  "cirka-mir",
  "cirka-smt",
  "cirka-testkit",
+ "cirkalang-fmt",
  "cirkalang-resolve",
  "cirkalang-syntax",
 ]

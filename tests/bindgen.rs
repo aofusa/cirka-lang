@@ -155,6 +155,28 @@ fn bindgen_golden() {
     });
 }
 
+/// The v2 output of bindgen is in the canonical form (FEAT-0306): the
+/// formatter leaves the goldens tests/bindgen/gen/*.v2.cirka as they are.
+#[test]
+fn bindgen_v2_output_is_formatted() {
+    let cases: Vec<Case> = discover(&repo_root().join("tests/bindgen/gen"), &["cirka"])
+        .into_iter()
+        .filter(|c| c.name.ends_with(".v2"))
+        .collect();
+    assert!(!cases.is_empty());
+    run_suite("bindgen-v2-formatted", &cases, |c| {
+        let src = c.source();
+        match cirkalang_fmt::format_v2(cirka_diagnostics::FileId(0), &src) {
+            Ok(out) if out == src => Outcome::Pass,
+            Ok(out) => Outcome::Fail(format!(
+                "the formatter changes it:\n{}",
+                cirka_testkit::line_diff(&src, &out)
+            )),
+            Err(e) => Outcome::Fail(format!("{:?}", e.into_diagnostics())),
+        }
+    });
+}
+
 /// The legacy and the v2 outputs of bindgen parse, without errors, to the
 /// same AST (but for the source positions, `print::structure`): the v2
 /// output declares the same names with the same types (FEAT-0306).

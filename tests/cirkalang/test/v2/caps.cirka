@@ -19,7 +19,7 @@ test "a test can write and read files" (fs : Cap FileSystem) do {
   assert (isOk w && isOk d) "write and remove";
   match r {
     Ok s => assert (s == "written") "read back";
-    Err e => panic (show e)
+    Err e => panic (show e);
   }
 }
 

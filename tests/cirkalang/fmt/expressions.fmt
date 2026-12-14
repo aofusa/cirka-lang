@@ -1,0 +1,40 @@
+-- Expressions, statements and patterns (FEAT-0306): the parentheses are
+-- those that the grammar needs, and literals keep their spelling.
+module Exprs;
+
+fn parens(f : Int -> Int, x : Int) -> Int { f x + 1 * 2 }
+
+fn neg(x : Int) -> Int { -x + (-1) * 0x1F + (-x) + 1_000 }
+
+fn sections(xs : List Int) -> List Int { map (+ 1) (map (2 *) (map (`div` 2) xs)) }
+
+fn lits() -> String { "a\tb\n" ++ showChar '\'' ++ show 2.5e3 }
+
+fn lams(f : Int -> Int) -> Int { (\x, (lin y : Int) => f x + y) 1 2 }
+
+fn pats(xs : List (Maybe Int)) -> Int {
+  match xs { Cons (Just n) _ => n; Cons Nothing (Cons _ _) => -1; _ => 0; }
+}
+
+fn tuples(p : (Int, Int)) -> Int { match p { (a, b) => a + b; } }
+
+fn ops(a : Int, b : Int) -> Bool { a + b * 2 == (a + b) * 2 && not (a > b) || (a == b) }
+
+fn eq[implicit a : Type](x : a, y : a, e : x === y) -> y === x { sym e }
+
+fn types(g : [implicit a : Type, Show a] -> a -> String, h : (x : Int) -> Vect x Int) -> Int { 0 }
+
+fn refinedType(x : refined(v : Int | v > 0)) -> Int { x }
+
+fn statements() -> IO () do {
+  x <- readInt;
+  let y = x + 1;
+  let lin z : Int = y;
+  Just w <- pure (Just y) | Nothing => pure ();
+  r <- tryIt?;
+  check?;
+  borrow x as a in r { printInt a };
+  borrow x as b { printInt b };
+  if (x > 0) { printInt x } else if (x < 0) { printInt 0 } else do { printInt 1 };
+  printInt (y + z)
+}
