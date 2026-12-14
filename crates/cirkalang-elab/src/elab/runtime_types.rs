@@ -69,9 +69,12 @@ impl<'r> Elab<'r> {
     /// Whether an argument of a parameter of type `dom` (at level `lvl`)
     /// may be a type: `dom` is a sort, or not known yet (a meta).
     pub(super) fn may_be_type(&self, lvl: u32, dom: &Val) -> bool {
-        match self.whnf(dom) {
+        // Asked of most arguments in code that runs: `dom` is not copied
+        // unless something is unfolded at its head (`Ev::whnf_ref`).
+        let dom = self.ev().whnf_ref(dom);
+        match dom.as_ref() {
             Val::Neutral(Head::Meta(..), _) => true,
-            d => self.is_sort(lvl, &d),
+            d => self.is_sort(lvl, d),
         }
     }
 

@@ -3,6 +3,7 @@
 //! with pattern-unification of metavariables.
 
 use crate::tt::*;
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -34,6 +35,11 @@ impl Metas {
 
     pub fn get(&self, m: MetaId) -> Option<Val> {
         self.sol.borrow().get(m as usize).cloned().flatten()
+    }
+
+    /// Whether `m` is solved ([`Metas::get`] without copying the solution).
+    pub fn is_solved(&self, m: MetaId) -> bool {
+        matches!(self.sol.borrow().get(m as usize), Some(Some(_)))
     }
 }
 
@@ -355,6 +361,31 @@ impl<'a> Ev<'a> {
         }
     }
 
+    /// [`Ev::force`] of a borrowed value, copied only when a solved meta is
+    /// at its head: anything else forces to itself. A copy of a value is
+    /// deep (its spine, its arguments), and the checks that only look at
+    /// the head of a type are on the hot path of elaboration.
+    pub fn force_ref<'v>(&self, v: &'v Val) -> Cow<'v, Val> {
+        match v {
+            Val::Neutral(Head::Meta(m), _) if self.metas.is_solved(*m) => {
+                Cow::Owned(self.force(v.clone()))
+            }
+            _ => Cow::Borrowed(v),
+        }
+    }
+
+    /// [`Ev::whnf`] of a borrowed value, copied only when a solved meta is
+    /// at its head or a definition or a primitive at its head unfolds: a
+    /// value already in weak head normal form (`Int`, `IO a`, a variable,
+    /// a function type) is not (see [`Ev::force_ref`]).
+    pub fn whnf_ref<'v>(&self, v: &'v Val) -> Cow<'v, Val> {
+        let v = self.force_ref(v);
+        match self.unfold(&v) {
+            None => v,
+            Some(u) => Cow::Owned(self.whnf(u)),
+        }
+    }
+
     fn prim_reduce(&self, p: Prim, sp: &[Elim]) -> Option<Val> {
         // A coerced function value is the value: `primCoerce {a} {b} w f x…`
         // is `f x…` (its arguments are not evaluated).
@@ -433,10 +464,11 @@ impl<'a> Ev<'a> {
     /// metas are forced, but nothing is unfolded (unfolding reduces it to
     /// `a`).
     pub fn refinement(&self, v: &Val) -> Option<(Val, Val)> {
-        let Val::Neutral(Head::Global(g), sp) = self.force(v.clone()) else {
+        let v = self.force_ref(v);
+        let Val::Neutral(Head::Global(g), sp) = v.as_ref() else {
             return None;
         };
-        if Some(g) != self.prog.builtins.subset_of {
+        if Some(*g) != self.prog.builtins.subset_of {
             return None;
         }
         match sp.as_slice() {
@@ -454,15 +486,23 @@ impl<'a> Ev<'a> {
         }
         let b = &self.prog.builtins;
         let (sub, unit) = (b.subset_of?, b.unit?);
-        let Val::Neutral(Head::Global(g), spine) = self.force(dom.clone()) else {
+        // Asked of the erased implicit parameters of every function type
+        // compared: nothing is copied but the predicate found.
+        let dom = self.force_ref(dom);
+        let Val::Neutral(Head::Global(g), spine) = dom.as_ref() else {
             return None;
         };
         let [Elim::App(a, _), Elim::App(p, _)] = spine.as_slice() else {
             return None;
         };
-        let is_unit =
-            matches!(self.whnf(a.clone()), Val::Data(d, ref ps) if d == unit && ps.is_empty());
-        (g == sub && is_unit).then(|| p.clone())
+        if *g != sub {
+            return None;
+        }
+        let is_unit = matches!(
+            self.whnf_ref(a).as_ref(),
+            Val::Data(d, ps) if *d == unit && ps.is_empty()
+        );
+        is_unit.then(|| p.clone())
     }
 
     // ---- quoting ----
@@ -643,9 +683,9 @@ impl<'a> Ev<'a> {
         actual: &Val,
         ltype_default: bool,
     ) -> Result<(), UnifyError> {
-        let e = self.force(expected.clone());
-        let a = self.force(actual.clone());
-        match (&e, &a) {
+        let e = self.force_ref(expected);
+        let a = self.force_ref(actual);
+        match (e.as_ref(), a.as_ref()) {
             (Val::LType, Val::Type) => Ok(()),
             (Val::LType, Val::Neutral(Head::Meta(_), _)) if !ltype_default => {
                 self.unify(lvl, &Val::Type, &a)
@@ -680,7 +720,7 @@ impl<'a> Ev<'a> {
         if !self.strict_refinements {
             return self.sub(lvl, expected, actual, ltype_default);
         }
-        let (e, a) = (self.force(expected.clone()), self.force(actual.clone()));
+        let (e, a) = (self.force_ref(expected), self.force_ref(actual));
         match (self.refinement(&e), self.refinement(&a)) {
             (Some((eb, p)), Some((ab, q))) => {
                 self.sub_part(lvl, &eb, &ab, ltype_default)?;
@@ -704,7 +744,7 @@ impl<'a> Ev<'a> {
         if !self.strict_refinements {
             return self.unify(lvl, x, y);
         }
-        let (x, y) = (self.force(x.clone()), self.force(y.clone()));
+        let (x, y) = (self.force_ref(x), self.force_ref(y));
         match (self.refinement(&x), self.refinement(&y)) {
             (Some((a, p)), Some((b, q))) => {
                 self.unify_part(lvl, &a, &b)?;
@@ -737,8 +777,8 @@ impl<'a> Ev<'a> {
     }
 
     pub fn unify(&self, lvl: u32, a: &Val, b: &Val) -> Result<(), UnifyError> {
-        let a = self.force(a.clone());
-        let b = self.force(b.clone());
+        let a = self.force_ref(a);
+        let b = self.force_ref(b);
         match self.unify_shallow(lvl, &a, &b) {
             Ok(()) => Ok(()),
             Err(e) => {
@@ -864,7 +904,7 @@ impl<'a> Ev<'a> {
             (Some(_), None) => d2,
             (None, Some(_)) => d1,
         };
-        Some(match self.force(other.clone()) {
+        Some(match self.force_ref(other).as_ref() {
             Val::Neutral(Head::Meta(_), _) | Val::Error => self.unify(lvl, d1, d2),
             _ => Err(UnifyError::Mismatch),
         })

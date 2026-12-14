@@ -160,17 +160,20 @@ impl<'r> Elab<'r> {
     /// a function type, at any depth) have refinements. A precondition
     /// (ADR-156) ends the search: functions with one are not coerced.
     pub(super) fn has_refined_parts(&self, lvl: u32, ty: &Val) -> bool {
-        let Val::Pi(_, m, i, d, c) = self.whnf(ty) else {
+        // Every check asks this of both of its types: a type that is not a
+        // function type is not copied (`Ev::whnf_ref`).
+        let ev = self.ev();
+        let ty = ev.whnf_ref(ty);
+        let Val::Pi(_, m, i, d, c) = ty.as_ref() else {
             return false;
         };
-        let ev = self.ev();
-        if ev.precondition(m, i, &d).is_some() {
+        if ev.precondition(*m, *i, d).is_some() {
             return false;
         }
-        if ev.refinement(&d).is_some() || self.has_refined_parts(lvl, &d) {
+        if ev.refinement(d).is_some() || self.has_refined_parts(lvl, d) {
             return true;
         }
-        let cod = ev.inst(&c, Val::var(lvl));
+        let cod = ev.inst(c, Val::var(lvl));
         ev.refinement(&cod).is_some() || self.has_refined_parts(lvl + 1, &cod)
     }
 
@@ -843,14 +846,22 @@ impl<'r> Elab<'r> {
     /// own types, with the same refinement sites.
     pub(super) fn zonk_coercion(&self, lvl: u32, t: &Term) -> Option<Term> {
         let coerce = self.prog.builtins.coerce?;
-        let mut args = Vec::new();
+        // `zonk` asks this of every application: look at the head before
+        // collecting the arguments.
+        let mut h = t;
+        let mut n = 0;
+        while let Term::App(f, _, _) = h {
+            h = f;
+            n += 1;
+        }
+        if !matches!(h, Term::Global(g) if *g == coerce) || n < 4 {
+            return None;
+        }
+        let mut args = Vec::with_capacity(n);
         let mut h = t;
         while let Term::App(f, a, i) = h {
             args.push((a.as_ref(), *i));
             h = f;
-        }
-        if !matches!(h, Term::Global(g) if *g == coerce) || args.len() < 4 {
-            return None;
         }
         args.reverse();
         let Term::Lit(Lit::Int(id)) = args[2].0 else {

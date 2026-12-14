@@ -864,11 +864,14 @@ impl<'r> Elab<'r> {
         }
     }
 
-    /// `Type`, `LType` or a function sort ending in one of them.
+    /// `Type`, `LType` or a function sort ending in one of them. Asked of
+    /// many types that are not (the parameters of the functions applied):
+    /// those are not copied (`Ev::whnf_ref`).
     fn is_sort(&self, lvl: u32, sort: &Val) -> bool {
-        match self.whnf(sort) {
+        let ev = self.ev();
+        match ev.whnf_ref(sort).as_ref() {
             Val::Type | Val::LType => true,
-            Val::Pi(_, _, _, _, c) => self.is_sort(lvl + 1, &self.ev().inst(&c, Val::var(lvl))),
+            Val::Pi(_, _, _, _, c) => self.is_sort(lvl + 1, &ev.inst(c, Val::var(lvl))),
             _ => false,
         }
     }
@@ -1489,14 +1492,10 @@ impl<'r> Elab<'r> {
         found
     }
 
+    /// Whether the values of type `ty` are types: `ty` is a sort
+    /// ([`Elab::is_sort`]).
     fn is_universe_valued(&self, lvl: u32, ty: &Val) -> bool {
-        match self.whnf(ty) {
-            Val::Type | Val::LType => true,
-            Val::Pi(_, _, _, _, c) => {
-                self.is_universe_valued(lvl + 1, &self.ev().inst(&c, Val::var(lvl)))
-            }
-            _ => false,
-        }
+        self.is_sort(lvl, ty)
     }
 
     // ---- unification with diagnostics ----
@@ -2146,15 +2145,15 @@ impl<'r> Elab<'r> {
                 }
             }
         }
-        let pty = own.clone().unwrap_or_else(|| (*a).clone());
+        let pty: &Val = own.as_ref().unwrap_or(&a);
         if rig != Mult::Zero {
-            self.check_ubind(cx, m, &pty, b.span, "parameter");
+            self.check_ubind(cx, m, pty, b.span, "parameter");
         }
-        let l = self.push(cx, &name, m, &pty, None, b.span, b.name.as_deref());
+        let l = self.push(cx, &name, m, pty, None, b.span, b.name.as_deref());
         let cod = self.ev().inst(&c, Val::var(l));
         let bt = self.check_lam_go(cx, rest, body, &cod, rig, span);
         self.pop(cx, rig != Mult::Zero);
-        let at = self.quote(cx, &pty);
+        let at = self.quote(cx, pty);
         let lam = Term::Lam(name, m, Icit::Expl, Rc::new(at), Rc::new(bt));
         match own {
             None => lam,

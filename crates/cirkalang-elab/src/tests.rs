@@ -572,6 +572,56 @@ arraySize = primUArraySize (build 1000 (freeze (primUArrayNew 3)))
     assert_eq!(fuel.get(), eval::FUEL, "the loop was evaluated");
 }
 
+/// The checks that every application and every comparison makes look at
+/// the head of a type without copying it (`Ev::force_ref`,
+/// `Ev::whnf_ref`; a copy of a value is deep): a value in weak head
+/// normal form is borrowed, and one with a solved meta or a definition at
+/// its head is forced or unfolded exactly as `Ev::force` and `Ev::whnf`
+/// do (FEAT-0306: the elaboration of the Vulkan module).
+#[test]
+fn heads_are_read_without_copies() {
+    use std::borrow::Cow;
+    let p = ok("two : Type
+two = Int
+");
+    let global = |name: &str| {
+        let g = p.names.iter().position(|n| n == name).expect(name);
+        tt::Val::Neutral(tt::Head::Global(tt::GName(g as u32)), Vec::new())
+    };
+    let metas = eval::Metas::default();
+    let fuel = std::cell::Cell::new(eval::FUEL);
+    let out_of_fuel = std::cell::Cell::new(false);
+    let ev = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel);
+    let shown = |v: &tt::Val| format!("{v:?}");
+    let m = metas.fresh();
+    let meta = tt::Val::Neutral(tt::Head::Meta(m), Vec::new());
+    // In weak head normal form: an unsolved meta forces to itself, and a
+    // primitive type does not unfold.
+    let int = global("Prelude.Int");
+    for v in [tt::Val::Type, tt::Val::var(0), meta.clone(), int.clone()] {
+        assert!(matches!(ev.force_ref(&v), Cow::Borrowed(_)), "{v:?}");
+    }
+    for v in [tt::Val::Type, tt::Val::var(0), meta.clone(), int] {
+        assert!(matches!(ev.whnf_ref(&v), Cow::Borrowed(_)), "{v:?}");
+    }
+    assert_eq!(fuel.get(), eval::FUEL);
+    // A solved meta.
+    metas.sol.borrow_mut()[m as usize] = Some(tt::Val::LType);
+    let forced = ev.force_ref(&meta);
+    assert!(matches!(forced, Cow::Owned(tt::Val::LType)), "{forced:?}");
+    let whnf_forced = ev.whnf_ref(&meta);
+    assert!(
+        matches!(whnf_forced, Cow::Owned(tt::Val::LType)),
+        "{whnf_forced:?}"
+    );
+    // A definition at the head, unfolded as `whnf` does.
+    let def = global("Main.two");
+    let unfolded = ev.whnf_ref(&def);
+    assert!(matches!(unfolded, Cow::Owned(_)), "{unfolded:?}");
+    assert_eq!(shown(&unfolded), shown(&ev.whnf(def.clone())));
+    assert_ne!(shown(&unfolded), shown(&def), "`two` was not unfolded");
+}
+
 /// The body of the definition `Main.<name>` in a printed program.
 fn body_of(out: &str, name: &str) -> String {
     let prefix = format!("Main.{name} = ");
