@@ -1053,7 +1053,8 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
     も展開して比べてよい。
 32. **Phase 1-4** (FEAT-0306、ADR-160): `cirka bindgen` は行を折り返さない (`vulkan_core.h` の v2 の出力には 100 桁を超える行が
     約 2,500 ある)。`cirka bindgen` が出力を `cirkalang-fmt` で整形するか (共通の `cirka-bindgen` は fmt に依存できないので、`cirka`
-    の側で行う) は、fmt の 2 万行での時間を測って決める。
+    の側で行う) は、fmt の 2 万行での時間を測って決める (項目 3 の計測: `--to-v2` で変換した `Vulkan/Sys.cirka` の 29,560 行の
+    整形は、遅い条件のホストで 1.26 s。FEAT-0306 のメモ)。
 33. **Phase 1-4 以降** (FEAT-0306): 名前が予約語 (v2 の `match`・`test` など、両構文の `data`・`type` など) か大文字で始まる C の
     関数と、CirkaLang の名前にない文字 (`$`・ASCII 以外の文字、BUG-0084) を持つ C の関数は、宣言できないので飛ばす (注釈)。
     シンボル名を付けて別の名前で宣言する案 (`fn match_(x : CInt) -> IO CInt = "match";`、`Upper` は `_Upper`、`a$b` は `a_b`)。

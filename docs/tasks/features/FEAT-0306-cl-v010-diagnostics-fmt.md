@@ -383,3 +383,63 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
     bindgen 8) がすべて通った。clippy (`--all-targets -D warnings`) と `cargo fmt --check` も通る。
 - 項目 2 の Docker での受け入れ: レビューの修正の後の 11f3a05 で `scripts/ci.sh` が通った (`test result` の合計で 862 件が
   成功、失敗 0、無視 4。リークの報告なし。所要 1 時間 36 分)。
+- 項目 3 (`crates/cirkalang-fmt` と `cirka fmt`) の実装 (ADR-165〜168、12-cirkalang.md §9.1 の設計判断 30〜33。未決事項 20・21 を
+  確定にし、35〜39 を加えた):
+  - コミット: 4084d90 (コメントと関数の頭の仮引数を記録する表層の表)・7a0c7a5 (v2 の正規の整形)・5dd27b6 (v2 の
+    `fn borrow`)・9db1e9c (`cirka fmt`)・49bf152 (契約の前のコメント)・41abaa9 (整形のスナップショットと v2 のソース全体)・
+    99d677d (legacy が自動で束縛した名前の記録)・d22025b (`--to-v2` の変換)・1f9af72 (E1011 の `--to-v2` の案内)・ba44aa5
+    (`cirka fmt --to-v2`)・4a5a328 (`cirka::compile_with_library_dirs`・`cirka::fmt::to_v2_module`)・8995f07 (変換の検証の試験)。
+  - 決めたこと: 設計の未決の問い 1〜8・10 は案 A (1: v2 は `borrow`・`borrowIO` を `fn` の名前と import の並びで受け付ける
+    (ADR-168)、2: 種は推敲から `Type`・`LType`、ほかは `_`、3: legacy の `requires` は最後の仮引数の `refined(…)`、4: FILES が
+    なければ標準入力から標準出力、5: ファイルの頭の印は読まない (`--syntax=` → `cirka.toml` → 既定)、6: `do` の最後の文の後に
+    `;` を書かない、7: 波括弧の並びはソースどおり 1 行か複数行・幅 100・字下げ 2、8: ラベル・本体のない関数の仮引数の数は表層の
+    表、フィールドの形の構築子は `ConDecl.from_fields`、10: 変換の後は案内だけを出す)。診断コード (問い 9): E1011 はもう一方の
+    構文のファイル (項目 2 の `wrong_syntax`。`cirka fmt` では案内「format it with `cirka fmt --syntax=v2`」を加える)、E1012 は
+    `--to-v2` が書けない形、E1013 は `--to-v2` なしの `cirka fmt` に渡した legacy のファイル。予約したバグの番号
+    (BUG-0110〜0129) は使わなかった (新しいバグは見つからなかった)。
+  - 試験:
+    - 単体: cirkalang-fmt 40 (`to_v2` の `converts_clauses_to_a_match`・`names_parameters_without_capturing`・
+      `writes_the_type_variables_in_brackets`・`keeps_preconditions_on_their_parameters`・
+      `writes_expressions_in_their_one_form`・`writes_comments_as_lines_and_tabs_as_escapes`・
+      `reports_what_the_v2_syntax_cannot_write` を含む)、cirka の `compile_with_library_dirs_counts_them_as_libraries`、
+      `crates/cirka/tests/fmt_cli.rs` 10 (`fmt_to_v2_is_two_phase`・`fmt_to_v2_check_is_a_dry_run` を含む)。
+    - 結合 (`tests/cirkalang.rs`): `cirkalang_fmt_snapshots`・`cirkalang_fmt_v2_sources`・`cirkalang_fmt_to_v2_snapshots`
+      (`fmt-to-v2/` の 3 つと `fail/` の 5 つ。E1011・E1012 のすべての形)・`cirkalang_fmt_to_v2_same_ast_pairs` (`same-ast-as` の
+      5 組)・`cirkalang_fmt_to_v2_conversions` (ライブラリのモジュール 4・実行テスト 14)・
+      `cirkalang_fmt_to_v2_keeps_preconditions_of_function_values` (BUG-0074 のプログラムを変換し、`--contracts=check` で同じ
+      出力と違反)・`cirkalang_fmt_to_v2_legacy_corpus` (ライブラリ 28 と tests/ の 189 のソース)。
+    - 交差: `tests/bindgen.rs` の `bindgen_v2_output_is_formatted`。項目 5 の v2 の `test` の題材 (`test/v2/`) は
+      `cirkalang_fmt_v2_sources` で整形済みであることを確かめる。
+  - 設計からの逸脱:
+    - 変換の検証 (設計の §3 の 6): 変換したプログラムは、コマンド `cirka check --syntax=v2` と `cirka run --syntax=v2` (標準
+      出力と終了コードを比べる) で、コンパイラの legacy のライブラリに対して検査・実行する。変換したライブラリのモジュールは
+      コマンドではライブラリとして読ませられない (ライブラリの根は legacy で読み、`prim`・`trusted` はライブラリの外では E1009。
+      プロセス内で環境変数を変えない) ので、各プログラムをプロセス内の `cirka::compile_with_library_dirs` (加えたディレクトリを
+      プログラムの構文で、ライブラリより先に、ライブラリのモジュールとして読む) でビルドし、テストを検査し、MIR インタプリタで
+      (-O0、リークなし) 実行する。設計の (d) (LLVM IR がバイト単位で同じ) は行わない。C の補助を持つ `run/v006/extern_records`
+      は検査だけ (補助は `cirkalang_run` がリンクする)、スレッドを使う `run/v005/send` はインタプリタで実行しない。
+    - コーパス (設計の §3 の 7): ファイルの構文は頭の `-- syntax:`・名前・最も近い `cirka.toml` で分ける (`in_v2`)。
+      `lib/cirkalang/vulkan/Vulkan/Sys.cirka` (2 万行) はデバッグビルドの試験では変換しない (下の計測)。BUG-0088・BUG-0089 に
+      当たるファイルはなく、除外していない。変換しない 3 つは試験の表 `TO_V2_CORPUS_UNCONVERTED` に書いた: `modules/shapes` の
+      2 つ (Prelude なしでだけ正しい。E1102。未決事項 39) と `run/v002/tests_stripped` (テストが名前解決できない。E1101。未決
+      事項 38)。モジュールとパッケージの失敗の試験 (`<case>.stderr` のあるもの) は、それぞれのエラー (E1012 でない) になれば
+      よい。`CIRKA_FMT_ALL=1` (全プログラムの検査) は作っていない (Phase 1-4 の書き換えのときに)。
+    - `--to-v2` は 2 段 (すべて変換してから書く) だが、変換できないファイルがあっても、変換できたファイルは書く (終了コード 1。
+      `--check` は何も書かない)。
+  - コメント: legacy のブロックコメントは `--` の行に、コメントの中のタブは空白に、リテラルの中のタブは `\t` にする。節を
+    `match` にしたとき、最後の節の行末のコメントは位置のない `}` の後に出る (`fmt-to-v2/clauses.v2` の `len`。未決事項 37)。
+  - コーパス (開発中の計測、ホスト): tests/ の legacy のソースのうち名前解決できるものはすべて変換でき、v2 で名前解決できた。
+    変換の結果はすべて整形済み (`cirka fmt` で変わらない)。v2 の予約語の名前で E1012 になったのは `fail/type/type_bound_at_runtime.cirka`
+    (`erased`) と `parse/effect.cirka` (`effect`) だけ (どちらもコーパスの試験の外)。
+  - 計測 (ホスト、リリースビルド (`cargo build --release -p cirka`)、各 3 回。CPU は Intel Core i5-3320M で 4 つとも最低の
+    1.2 GHz、ほかの VM が CPU 時間の 8〜9 割 (`vmstat` の guest) を使い、load average 6〜8 の条件):
+    - `cirka fmt --to-v2 --stdout lib/cirkalang/vulkan/Vulkan/Sys.cirka` (20,392 行 → v2 の 29,560 行): 10.18・9.84・9.52 s
+      (最大常駐 479 MB)。`--no-sorts` でも 9.21・9.59・9.50 s で、出力は同じ (Sys には自動で束縛した変数がなく、推敲しない)。
+      目標の 3 s を超えた (ゲートではない)。時間の大半は名前解決で、同じ条件の `cirka check --time-passes` (Sys を import する
+      だけのプログラム) の「parse and resolve」が 4.56 s。`--to-v2` は legacy の解析と v2 での名前解決の確認で 2 回名前解決する。
+      項目 4 の計測 (上) のとおり、この CPU の条件では名前解決が FEAT-0255 の基準の 3〜5 倍かかっている。
+    - `cirka fmt --syntax=v2 --stdout` (変換した 29,560 行): 1.26・1.25・1.31 s (85 MB)、`--check` 1.26 s ×3 (終了コード 0。
+      変換の出力は整形済み)。目標の 1 s をわずかに超えた (同じ条件)。
+    - 小さいファイル: `--to-v2 --check` は `run/v004/proofs.cirka` (78 行) 0.25〜0.27 s、`Prelude.cirka` (798 行) 0.27〜0.28 s。
+    - 試験 (ホスト、`cargo test -p cirka-integration --test cirkalang cirkalang_fmt_to_v2`): 5 つで 96 s (conversions が最長)。
+      コーパスの試験だけでは 40 s。
