@@ -2220,6 +2220,10 @@ fn wrong_syntax_is_one_e1011() {
         "this file is in the legacy syntax, but it is read in the v2 syntax"
     );
     assert!(errs[0].help[0].contains("`--syntax=legacy`"));
+    assert_eq!(
+        errs[0].help[1],
+        "or convert it to the v2 syntax with `cirka fmt --to-v2`"
+    );
     // Files in their own syntax are unchanged.
     assert!(parse_with(Syntax::V2, f, V2_FILE).1.is_empty());
     assert!(parse_with(Syntax::Legacy, f, LEGACY_FILE).1.is_empty());

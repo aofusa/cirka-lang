@@ -301,6 +301,11 @@ pub fn wrong_syntax(
     ));
     if let Some(how) = chooser.how_to_choose(other) {
         d = d.with_help(how);
+        // A legacy file meant for the v2 syntax can be converted
+        // (FEAT-0306).
+        if read_as == Syntax::V2 {
+            d = d.with_help("or convert it to the v2 syntax with `cirka fmt --to-v2`");
+        }
     }
     Some(d)
 }
