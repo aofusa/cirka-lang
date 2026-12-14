@@ -337,23 +337,33 @@ fn fmt_to_v2_is_two_phase() {
     let bad = write(&d, "Bad.cirka", bad_text);
     let lib = write(&d, "Lib.cirka", LIB);
     let main = write(&d, "Main.cirka", MAIN);
+    // One file cannot be converted: none is written, so that the same
+    // command converts them all once it is fixed.
+    let out = fmt(&d, &["--to-v2", "."]);
+    assert_eq!((out.code, out.stdout.as_str()), (1, ""), "{}", out.stderr);
+    for want in [
+        "error[E1012]: `match` is a keyword of the v2 syntax",
+        "note: no file was written: 1 of 3 files cannot be converted",
+        "fix the errors above, then run the command again",
+    ] {
+        assert!(out.stderr.contains(want), "{want}\n{}", out.stderr);
+    }
+    assert_eq!(read(&bad), bad_text);
+    assert_eq!(read(&lib), LIB);
+    assert_eq!(read(&main), MAIN);
+    std::fs::write(&bad, "module Bad\n\nmatched : Int\nmatched = 1\n").unwrap();
     // `Main` is converted with `Lib` as it is on disk, in the legacy
     // syntax, though `Lib` comes first and is converted by the same run.
     let out = fmt(&d, &["--to-v2", "."]);
-    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert_eq!(out.code, 0, "{}", out.stderr);
     assert_eq!(
         out.stdout,
-        format!("converted: ./Lib.cirka\nconverted: ./Main.cirka\n{TO_V2_HINT}")
-    );
-    assert!(
-        out.stderr
-            .contains("error[E1012]: `match` is a keyword of the v2 syntax"),
-        "{}",
-        out.stderr
+        format!(
+            "converted: ./Bad.cirka\nconverted: ./Lib.cirka\nconverted: ./Main.cirka\n{TO_V2_HINT}"
+        )
     );
     assert_eq!(read(&lib), LIB_V2);
     assert_eq!(read(&main), MAIN_V2);
-    assert_eq!(read(&bad), bad_text);
     // The converted files are in their canonical form.
     let out = fmt(&d, &["--syntax=v2", "--check", "Lib.cirka", "Main.cirka"]);
     assert_eq!(
@@ -370,6 +380,59 @@ fn fmt_to_v2_is_two_phase() {
         assert!(out.stderr.contains(want), "{want}\n{}", out.stderr);
     }
     assert_eq!(read(&lib), LIB_V2);
+}
+
+#[test]
+fn fmt_to_v2_reads_the_imports_converted_before() {
+    // A program converted one file at a time: `Main` imports `Lib`, which
+    // is in the v2 syntax once it is converted. In a directory, and in a
+    // package whose `cirka.toml` still says the legacy syntax.
+    let d = dir("to-v2-one-by-one");
+    write(
+        &d,
+        "pkg/cirka.toml",
+        "[package]\nname = \"app\"\nedition = \"0.0.7\"\nsyntax = \"legacy\"\n",
+    );
+    let bad_text = "module Main\n\nimport Lib\n\nmatch : Int\nmatch = same 1\n\nmain : IO ()\nmain = printInt match\n";
+    for src in ["dir", "pkg/src"] {
+        let lib = write(&d, &format!("{src}/Lib.cirka"), LIB);
+        let main = write(&d, &format!("{src}/Main.cirka"), bad_text);
+        let src = d.join(src);
+        let out = fmt(&src, &["--to-v2", "Lib.cirka"]);
+        assert_eq!(
+            (out.code, out.stdout.as_str(), out.stderr.as_str()),
+            (
+                0,
+                format!("converted: Lib.cirka\n{TO_V2_HINT}").as_str(),
+                ""
+            ),
+            "{}",
+            src.display()
+        );
+        assert_eq!(read(&lib), LIB_V2);
+        // The errors of `Main` are its own, not those of reading `Lib`.
+        let out = fmt(&src, &["--to-v2", "Main.cirka"]);
+        assert_eq!(out.code, 1);
+        assert!(
+            out.stderr
+                .contains("error[E1012]: `match` is a keyword of the v2 syntax")
+                && !out.stderr.contains("E1011"),
+            "{}: {}",
+            src.display(),
+            out.stderr
+        );
+        assert_eq!(read(&main), bad_text);
+        std::fs::write(&main, MAIN).unwrap();
+        let out = fmt(&src, &["--to-v2", "Main.cirka"]);
+        assert_eq!(
+            (out.code, out.stderr.as_str()),
+            (0, ""),
+            "{}: {}",
+            src.display(),
+            out.stdout
+        );
+        assert_eq!(read(&main), MAIN_V2);
+    }
 }
 
 #[test]

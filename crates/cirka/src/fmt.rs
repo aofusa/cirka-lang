@@ -15,13 +15,16 @@
 //! `--to-v2` reads every input in the legacy syntax, with its imports as
 //! they are on disk (its package, or the directory of its modules, and the
 //! libraries), and converts them all before it writes any: converting a
-//! package never reads a module converted by the same run.
+//! package never reads a module converted by the same run. It writes them
+//! only when every one converts, so that the same command can be run again
+//! once the errors are fixed; an import that is in the v2 syntax already
+//! (converted by an earlier run, one file at a time) is read in it.
 
 use crate::package::{Package, Workspace};
 use cirka_diagnostics::json::{self, Emitter, ErrorFormat};
-use cirka_diagnostics::{Diagnostic, FileId, SourceMap, Span};
+use cirka_diagnostics::{Diagnostic, FileId, Severity, SourceMap, Span};
 use cirkalang_fmt::FmtError;
-use cirkalang_resolve::{Chooser, FsLoader, Loader, Syntax};
+use cirkalang_resolve::{Chooser, FsLoader, Loader, Source, Syntax};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -38,8 +41,8 @@ pub const USAGE: &str =
   --check writes nothing: lists the files that would change, and exits with 1 if there are any
        (with `--to-v2`: only reports what cannot be converted)
   --stdout writes the result for the one file to stdout instead
-  --to-v2 converts files of the legacy syntax to the v2 syntax: all of them before any is
-       written, and lists the files written
+  --to-v2 converts files of the legacy syntax to the v2 syntax, and writes them only if all
+       of them convert (then lists them)
   --no-sorts with `--to-v2`: writes `_` for the sorts of type variables (does not elaborate)
   --syntax=legacy|v2 the syntax of the files, over `syntax` in their cirka.toml (default:
        that key, else legacy)";
@@ -300,25 +303,43 @@ impl Fmt<'_> {
         }
     }
 
-    /// `--to-v2` on files: all of them are converted, then those converted
-    /// are written (or printed, or nothing with `--check`).
+    /// `--to-v2` on files: all of them are converted, then, if every one
+    /// converted, written (or printed, or nothing with `--check`). When
+    /// one does not, none is written: a half-converted package would
+    /// need another command to finish it.
     fn files_to_v2(&mut self, files: &[PathBuf]) {
         let mut done = Vec::new();
+        let mut failed = 0;
         for p in files {
             let name = p.display().to_string();
             let text = match std::fs::read_to_string(p) {
                 Ok(t) => t,
                 Err(e) => {
                     self.error(format!("cannot read {name}: {e}"));
+                    failed += 1;
                     continue;
                 }
             };
             let id = self.sm.add(name.clone(), text.clone());
-            if let Some(out) = self.convert(id, &name, &text, Some(p)) {
-                done.push((p, name, out));
+            match self.convert(id, &name, &text, Some(p)) {
+                Some(out) => done.push((p, name, out)),
+                None => failed += 1,
             }
         }
         if self.args.check {
+            return;
+        }
+        if failed > 0 {
+            let n = files.len();
+            let d = Diagnostic::new(
+                Severity::Note,
+                format!(
+                    "no file was written: {failed} of {n} {} cannot be converted",
+                    if n == 1 { "file" } else { "files" }
+                ),
+            )
+            .with_help("fix the errors above, then run the command again");
+            self.em.emit(&d, &self.sm);
             return;
         }
         let mut wrote = false;
@@ -474,16 +495,12 @@ fn legacy_input(id: FileId, name: &str, text: &str, why: &Why) -> Diagnostic {
     )
 }
 
-/// The roots of the modules of a file outside a package (`--to-v2`): the
-/// directory of its modules (that of the file without the directories of
-/// its module name `A.B`), and the libraries; a library module, the
-/// libraries alone. Stdin: the current directory.
 /// The module `id` of `sm` (`name`, `text`, read from `path`; stdin:
 /// `None`) of the legacy syntax in the v2 syntax, as `cirka fmt --to-v2`
 /// writes it (ADR-167), with the sorts of its type variables when `sorts`:
 /// else the errors of `cirka fmt`. Its imports are read as the compiler
 /// reads them: the modules of its package (the nearest `cirka.toml`) or
-/// of its directory, and the libraries.
+/// of its directory, and the libraries ([`loader`]).
 pub fn to_v2_module(
     sm: &mut SourceMap,
     id: FileId,
@@ -515,14 +532,14 @@ pub fn to_v2_module(
         );
     }
     let workspace = workspace_of(path).map_err(|d| vec![d])?;
-    let roots = module_roots(path, &m);
+    let (roots, own) = module_roots(path, &m);
     let info = {
-        let mut loader = loader(workspace.as_ref(), &roots);
+        let mut loader = loader(workspace.as_ref(), &roots, own);
         cirkalang_fmt::analyze_legacy(sm, id, text, loader.as_mut(), sorts)
     };
     let out = info.map_err(FmtError::Syntax).and_then(|info| {
         let out = cirkalang_fmt::to_v2(id, text, &info)?;
-        let mut loader = loader(workspace.as_ref(), &roots);
+        let mut loader = loader(workspace.as_ref(), &roots, own);
         cirkalang_fmt::check_v2_resolves(sm, name, &out, loader.as_mut())?;
         Ok(out)
     });
@@ -547,16 +564,21 @@ fn workspace_of(path: Option<&Path>) -> Result<Option<Workspace>, Diagnostic> {
     }
 }
 
-fn module_roots(path: Option<&Path>, m: &cirkalang_syntax::ast::Module) -> Vec<PathBuf> {
+/// The roots of the modules of a file outside a package (`--to-v2`): the
+/// directory of its modules (that of the file without the directories of
+/// its module name `A.B`), and the libraries; a library module, the
+/// libraries alone. Stdin: the current directory. With the number of the
+/// roots that are not libraries (the first ones).
+fn module_roots(path: Option<&Path>, m: &cirkalang_syntax::ast::Module) -> (Vec<PathBuf>, usize) {
     let libs = crate::lib_roots();
     let Some(path) = path else {
         let cwd = std::env::current_dir().unwrap_or_default();
-        return std::iter::once(cwd).chain(libs).collect();
+        return (std::iter::once(cwd).chain(libs).collect(), 1);
     };
     let file = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let lib = std::fs::canonicalize(crate::lib_dir()).unwrap_or_else(|_| crate::lib_dir());
     if file.starts_with(&lib) {
-        return libs;
+        return (libs, 0);
     }
     let mut dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
     if let Some((parts, _)) = &m.name {
@@ -566,19 +588,60 @@ fn module_roots(path: Option<&Path>, m: &cirkalang_syntax::ast::Module) -> Vec<P
             }
         }
     }
-    std::iter::once(dir).chain(libs).collect()
+    (std::iter::once(dir).chain(libs).collect(), 1)
 }
 
-/// The loader of the imports of a module converted by `--to-v2`: every
-/// module in the legacy syntax but those of the dependencies of its
-/// package, in theirs.
-fn loader<'w>(w: Option<&'w Workspace>, roots: &[PathBuf]) -> Box<dyn Loader + 'w> {
-    match w {
+/// The loader of the imports of a module converted by `--to-v2` (outside a
+/// package: from `roots`, whose first `own` are not libraries): the
+/// libraries and the dependencies of its package in their syntax, the
+/// other modules ([`Imports`]) in the legacy syntax.
+fn loader<'w>(w: Option<&'w Workspace>, roots: &[PathBuf], own: usize) -> Box<dyn Loader + 'w> {
+    let inner: Box<dyn Loader + 'w> = match w {
         Some(w) => Box::new(w.loader(crate::lib_roots(), Syntax::Legacy)),
         None => Box::new(FsLoader {
             roots: roots.to_vec(),
-            own_roots: 0,
+            own_roots: own,
         }),
+    };
+    Box::new(Imports(inner))
+}
+
+/// The modules of [`loader`]: those of the program are read in the legacy
+/// syntax, and those of the packages that it depends on in theirs, but a
+/// module read in the legacy syntax that is in the v2 syntax already (it
+/// parses only in it: converted by an earlier `--to-v2`) is read in the v2
+/// syntax, so that a package can be converted one file at a time. The
+/// libraries keep theirs.
+struct Imports<'w>(Box<dyn Loader + 'w>);
+
+impl Loader for Imports<'_> {
+    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<Source> {
+        let mut src = self.0.load(sm, path)?;
+        let (syntax, chooser) = match src.syntax.take() {
+            Some((syntax, Chooser::Compiler)) => {
+                src.syntax = Some((syntax, Chooser::Compiler));
+                return Some(src);
+            }
+            Some(chosen) => chosen,
+            None => (Syntax::Legacy, Chooser::Program),
+        };
+        // The v2 parser first: it bounds the depth of nesting, and it
+        // stops most legacy modules at their first line.
+        let parses = |errs: &[Diagnostic]| !errs.iter().any(Diagnostic::is_error);
+        let converted = syntax == Syntax::Legacy
+            && parses(&cirkalang_syntax::parse_v2(src.file, &src.text).1)
+            && !parses(&cirkalang_syntax::parse(src.file, &src.text).1);
+        let syntax = if converted { Syntax::V2 } else { syntax };
+        src.syntax = Some((syntax, chooser));
+        Some(src)
+    }
+
+    fn forbidden(&self, path: &[String], importer: &str) -> Option<String> {
+        self.0.forbidden(path, importer)
+    }
+
+    fn not_found_hint(&self, path: &[String]) -> Option<String> {
+        self.0.not_found_hint(path)
     }
 }
 
