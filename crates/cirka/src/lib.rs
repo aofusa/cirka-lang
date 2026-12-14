@@ -131,15 +131,62 @@ fn compile_file(
     compile_resolved(sm, rp, &libs, opts, name)
 }
 
+/// [`compile`] whose modules read from the directories `libs` count as
+/// library modules, like those of [`lib_dir`] (FEAT-0306): they may
+/// declare `prim` and `trusted` (no E1009), and their proof obligations
+/// are trusted. They are read in the program's syntax, before the
+/// libraries of the compiler, so that a module of theirs replaces one of
+/// the libraries: the test of `cirka fmt --to-v2` compiles programs with
+/// the library modules it converted.
+pub fn compile_with_library_dirs(
+    sm: &mut SourceMap,
+    main_file: &Path,
+    libs: &[PathBuf],
+    opts: &Options,
+    name: &str,
+) -> Result<Compiled, Vec<Diagnostic>> {
+    let compiled = (|| {
+        let flags = frontend_flags(opts).map_err(|d| vec![d])?;
+        let ropts = resolve_options(opts, flags.syntax.unwrap_or_default());
+        let mut roots = vec![
+            main_file
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default(),
+        ];
+        roots.extend(libs.iter().cloned());
+        let own_roots = roots.len();
+        roots.extend(lib_roots());
+        let mut loader = cirkalang_resolve::FsLoader { roots, own_roots };
+        let rp = timed(opts, "parse and resolve", || {
+            cirkalang_resolve::resolve_main(sm, main_file, &mut loader, &ropts)
+        })?;
+        let mut dirs = vec![lib_dir()];
+        dirs.extend(libs.iter().cloned());
+        let lib_mods = library_modules_in(sm, &rp, &dirs);
+        compile_resolved(sm, rp, &lib_mods, opts, name)
+    })();
+    once_each(compiled)
+}
+
 /// The modules read from the libraries of the compiler (`lib_dir()`): the
 /// core library and the standard library.
 pub fn library_modules(sm: &SourceMap, rp: &rast::Program) -> HashSet<String> {
-    let Ok(lib) = std::fs::canonicalize(lib_dir()) else {
-        return HashSet::new();
-    };
+    library_modules_in(sm, rp, &[lib_dir()])
+}
+
+/// The modules read from the directories `dirs` (the libraries).
+pub fn library_modules_in(sm: &SourceMap, rp: &rast::Program, dirs: &[PathBuf]) -> HashSet<String> {
+    let dirs: Vec<PathBuf> = dirs
+        .iter()
+        .filter_map(|d| std::fs::canonicalize(d).ok())
+        .collect();
     rp.modules
         .iter()
-        .filter(|m| std::fs::canonicalize(&sm.file(m.file).name).is_ok_and(|p| p.starts_with(&lib)))
+        .filter(|m| {
+            std::fs::canonicalize(&sm.file(m.file).name)
+                .is_ok_and(|p| dirs.iter().any(|d| p.starts_with(d)))
+        })
         .map(|m| m.name.clone())
         .collect()
 }
@@ -566,6 +613,70 @@ fn main() -> IO () { putStrLn (showInt (first (MkPair 1 "one"))) }
             .expect("spawn a thread")
             .join()
             .expect("the frontend does not panic")
+    }
+
+    /// The modules of the directories given to
+    /// [`compile_with_library_dirs`] are library modules: they may be
+    /// `trusted` (E1009 elsewhere), and they replace those of the libraries
+    /// of the compiler (FEAT-0306).
+    #[test]
+    fn compile_with_library_dirs_counts_them_as_libraries() {
+        let dir = std::env::temp_dir().join(format!("cirka-library-dirs-{}", std::process::id()));
+        let lib = dir.join("lib");
+        std::fs::create_dir_all(lib.join("Data")).unwrap();
+        std::fs::write(
+            lib.join("Extra.cirka"),
+            "module Extra\n\ntrusted\none : Int\none = 1\n",
+        )
+        .unwrap();
+        // A module that replaces `Data.Nat` of the libraries.
+        std::fs::write(
+            lib.join("Data/Nat.cirka"),
+            "module Data.Nat\n\ntwo : Int\ntwo = 2\n",
+        )
+        .unwrap();
+        let main = dir.join("Main.cirka");
+        std::fs::write(
+            &main,
+            "module Main\nimport Extra\nimport Data.Nat\nmain : IO ()\nmain = printInt (one + two)\n",
+        )
+        .unwrap();
+        let run = move || {
+            let mut sm = SourceMap::new();
+            let o = opts(&[], &dir);
+            let ok =
+                compile_with_library_dirs(&mut sm, &main, std::slice::from_ref(&lib), &o, "Main")
+                    .map(|_| ())
+                    .map_err(|es| {
+                        es.iter()
+                            .map(|e| render(e, &sm, Style::Plain))
+                            .collect::<String>()
+                    });
+            let mut roots = vec![lib.clone()];
+            roots.extend(lib_roots());
+            let mut sm = SourceMap::new();
+            let elsewhere = compile(&mut sm, &main, &roots, &o, "Main")
+                .map(|_| ())
+                .map_err(|es| {
+                    es.iter()
+                        .map(|e| render(e, &sm, Style::Plain))
+                        .collect::<String>()
+                });
+            let _ = std::fs::remove_dir_all(&dir);
+            (ok, elsewhere)
+        };
+        let (ok, elsewhere) = std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(run)
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(ok, Ok(()));
+        let e = elsewhere.unwrap_err();
+        assert!(
+            e.contains("error[E1009]: `one` is trusted outside the libraries"),
+            "{e}"
+        );
     }
 
     /// A program in the v2 syntax goes through the whole frontend with the

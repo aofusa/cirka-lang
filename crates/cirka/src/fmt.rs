@@ -349,72 +349,13 @@ impl Fmt<'_> {
         text: &str,
         path: Option<&Path>,
     ) -> Option<String> {
-        // The compiler would report its errors in its words (E1011 for a
-        // file of the v2 syntax): these are those of `cirka fmt`.
-        let (m, errs) = cirkalang_syntax::parse(id, text);
-        if errs.iter().any(Diagnostic::is_error) {
-            let program = Chooser::Program;
-            let errs =
-                match cirkalang_syntax::wrong_syntax(Syntax::Legacy, &program, id, text, &errs) {
-                    Some(d) => vec![d.with_help("format it with `cirka fmt --syntax=v2`")],
-                    None => {
-                        let mut errs = errs;
-                        cirkalang_syntax::note_other_syntax(
-                            Syntax::Legacy,
-                            &program,
-                            id,
-                            text,
-                            &mut errs,
-                        );
-                        errs
-                    }
-                };
-            self.em.emit_all(&errs, &self.sm);
-            return None;
-        }
         let sorts = !self.args.no_sorts;
-        let workspace = match self.workspace_of(path) {
-            Ok(w) => w,
-            Err(d) => {
-                self.em.emit(&d, &self.sm);
-                return None;
-            }
-        };
-        let roots = module_roots(path, &m);
-        let info = {
-            let mut loader = loader(workspace.as_ref(), &roots);
-            cirkalang_fmt::analyze_legacy(&mut self.sm, id, text, loader.as_mut(), sorts)
-        };
-        let result = info.map_err(FmtError::Syntax).and_then(|info| {
-            let out = cirkalang_fmt::to_v2(id, text, &info)?;
-            let mut loader = loader(workspace.as_ref(), &roots);
-            cirkalang_fmt::check_v2_resolves(&mut self.sm, name, &out, loader.as_mut())?;
-            Ok(out)
-        });
-        match result {
+        match to_v2_module(&mut self.sm, id, name, text, path, sorts) {
             Ok(out) => Some(out),
-            Err(e) => {
-                self.em.emit_all(&e.into_diagnostics(), &self.sm);
+            Err(errs) => {
+                self.em.emit_all(&errs, &self.sm);
                 None
             }
-        }
-    }
-
-    /// The workspace of the package of the file at `path`, if it is in
-    /// one (the nearest `cirka.toml`).
-    fn workspace_of(&self, path: Option<&Path>) -> Result<Option<Workspace>, Diagnostic> {
-        let start = match path {
-            Some(p) => std::path::absolute(p)
-                .ok()
-                .and_then(|p| p.parent().map(Path::to_path_buf)),
-            None => std::env::current_dir().ok(),
-        };
-        let Some(start) = start else {
-            return Ok(None);
-        };
-        match start.ancestors().find(|d| d.join("cirka.toml").is_file()) {
-            Some(dir) => Workspace::load(dir).map(Some),
-            None => Ok(None),
         }
     }
 
@@ -537,6 +478,75 @@ fn legacy_input(id: FileId, name: &str, text: &str, why: &Why) -> Diagnostic {
 /// directory of its modules (that of the file without the directories of
 /// its module name `A.B`), and the libraries; a library module, the
 /// libraries alone. Stdin: the current directory.
+/// The module `id` of `sm` (`name`, `text`, read from `path`; stdin:
+/// `None`) of the legacy syntax in the v2 syntax, as `cirka fmt --to-v2`
+/// writes it (ADR-167), with the sorts of its type variables when `sorts`:
+/// else the errors of `cirka fmt`. Its imports are read as the compiler
+/// reads them: the modules of its package (the nearest `cirka.toml`) or
+/// of its directory, and the libraries.
+pub fn to_v2_module(
+    sm: &mut SourceMap,
+    id: FileId,
+    name: &str,
+    text: &str,
+    path: Option<&Path>,
+    sorts: bool,
+) -> Result<String, Vec<Diagnostic>> {
+    // The compiler would report its errors in its words (E1011 for a file
+    // of the v2 syntax): these are those of `cirka fmt`.
+    let (m, errs) = cirkalang_syntax::parse(id, text);
+    if errs.iter().any(Diagnostic::is_error) {
+        let program = Chooser::Program;
+        return Err(
+            match cirkalang_syntax::wrong_syntax(Syntax::Legacy, &program, id, text, &errs) {
+                Some(d) => vec![d.with_help("format it with `cirka fmt --syntax=v2`")],
+                None => {
+                    let mut errs = errs;
+                    cirkalang_syntax::note_other_syntax(
+                        Syntax::Legacy,
+                        &program,
+                        id,
+                        text,
+                        &mut errs,
+                    );
+                    errs
+                }
+            },
+        );
+    }
+    let workspace = workspace_of(path).map_err(|d| vec![d])?;
+    let roots = module_roots(path, &m);
+    let info = {
+        let mut loader = loader(workspace.as_ref(), &roots);
+        cirkalang_fmt::analyze_legacy(sm, id, text, loader.as_mut(), sorts)
+    };
+    let out = info.map_err(FmtError::Syntax).and_then(|info| {
+        let out = cirkalang_fmt::to_v2(id, text, &info)?;
+        let mut loader = loader(workspace.as_ref(), &roots);
+        cirkalang_fmt::check_v2_resolves(sm, name, &out, loader.as_mut())?;
+        Ok(out)
+    });
+    out.map_err(FmtError::into_diagnostics)
+}
+
+/// The workspace of the package of the file at `path` (stdin: the current
+/// directory), if it is in one (the nearest `cirka.toml`).
+fn workspace_of(path: Option<&Path>) -> Result<Option<Workspace>, Diagnostic> {
+    let start = match path {
+        Some(p) => std::path::absolute(p)
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf)),
+        None => std::env::current_dir().ok(),
+    };
+    let Some(start) = start else {
+        return Ok(None);
+    };
+    match start.ancestors().find(|d| d.join("cirka.toml").is_file()) {
+        Some(dir) => Workspace::load(dir).map(Some),
+        None => Ok(None),
+    }
+}
+
 fn module_roots(path: Option<&Path>, m: &cirkalang_syntax::ast::Module) -> Vec<PathBuf> {
     let libs = crate::lib_roots();
     let Some(path) = path else {
