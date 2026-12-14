@@ -1,7 +1,7 @@
 //! Expressions, types and patterns.
 
 use super::{Lvl, Printer, Semis, def_name, is_op_name, mult_word, qname};
-use crate::doc::{Doc, Seq, broken, concat, group, nest, nil, text};
+use crate::doc::{self, Doc, Seq, broken, concat, group, nest, nil, text};
 use cirka_diagnostics::Span;
 use cirkalang_syntax::ast::*;
 use cirkalang_syntax::lexer::{Kw, Tok};
@@ -284,27 +284,22 @@ impl Printer<'_> {
         if neg {
             first = concat(vec![text("-"), first]);
         }
-        let rest: Vec<(String, Doc)> = ops.iter().map(op_ref).zip(docs).collect();
-        let hug = operands.last().is_some_and(block_like);
-        let last_hard = rest.last().is_some_and(|(_, d)| hug && !d.starts_hard())
-            && !first.is_hard()
-            && rest[..rest.len() - 1].iter().all(|(_, d)| !d.is_hard());
-        let chain = |first: Doc, rest: Vec<(String, Doc)>| {
-            let mut s = Seq::new();
-            for (o, d) in rest {
-                s.push(Doc::Line);
-                s.text(format!("{o} "));
-                s.push(d);
-            }
-            group(concat(vec![first, nest(s.doc())]))
-        };
-        if last_hard {
-            let mut rest = rest;
-            let (o, last) = rest.pop().unwrap_or_else(|| (String::new(), nil()));
-            let head = chain(first, rest);
-            concat(vec![head, text(format!(" {o} ")), last])
-        } else {
-            chain(first, rest)
+        let mut rest: Vec<(String, Doc)> = ops.iter().map(op_ref).zip(docs).collect();
+        // A last operand that is a closed form follows the others on their
+        // line when they fit there (`a >>= \x => do {`).
+        let hug = operands.last().is_some_and(block_like)
+            && rest.last().is_some_and(|(_, d)| !d.starts_hard());
+        let last = if hug { rest.pop() } else { None };
+        let mut s = Seq::new();
+        for (o, d) in rest {
+            s.push(Doc::Line);
+            s.text(format!("{o} "));
+            s.push(d);
+        }
+        let lead = concat(vec![first, nest(s.doc())]);
+        match last {
+            Some((o, last)) => doc::hug(lead, text(format!(" {o} ")), text(format!("{o} ")), last),
+            None => group(lead),
         }
     }
 
@@ -868,15 +863,14 @@ pub(crate) fn huggable(e: &Expr) -> bool {
 }
 
 /// `f a b`: the arguments on the line of the function, or one per line;
-/// with `hug`, or when it is broken anyway, the last argument follows the
-/// others.
+/// with `hug`, the last argument follows the others on their line when
+/// they fit there flat ([`doc::hug`]).
 pub(crate) fn spread(head: Doc, args: Vec<Doc>, hug: bool) -> Doc {
     let n = args.len();
     if n == 0 {
         return head;
     }
-    let others_flat = !head.is_hard() && args[..n - 1].iter().all(|a| !a.is_hard());
-    let hug = others_flat && hug && !args[n - 1].starts_hard();
+    let hug = hug && !args[n - 1].starts_hard();
     let mut args = args;
     let last = if hug { args.pop() } else { None };
     let mut s = Seq::new();
@@ -884,10 +878,10 @@ pub(crate) fn spread(head: Doc, args: Vec<Doc>, hug: bool) -> Doc {
         s.push(Doc::Line);
         s.push(a);
     }
-    let g = group(concat(vec![head, nest(s.doc())]));
+    let lead = concat(vec![head, nest(s.doc())]);
     match last {
-        Some(l) => concat(vec![g, text(" "), l]),
-        None => g,
+        Some(l) => doc::hug(lead, text(" "), nil(), l),
+        None => group(lead),
     }
 }
 

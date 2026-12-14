@@ -166,6 +166,49 @@ fn a_last_tuple_argument_hugs_the_function() {
 }
 
 #[test]
+fn a_last_argument_hugs_only_when_the_others_fit() {
+    // The others on the line of the function with the start of the last
+    // one, whatever lines the source gave them.
+    check(
+        "fn main() -> IO () do {\n  forM_\n    xs\n    (\\x => do {\n      printInt x;\n      \
+         pure ()\n    });\n  pure ()\n}\n",
+        "fn main() -> IO () do {\n  forM_ xs (\\x => do {\n    printInt x;\n    pure ()\n  });\n  \
+         pure ()\n}\n",
+    );
+    // When they do not fit, each argument is on its own line, the last one
+    // too: the choice does not depend on the lines of the source, which
+    // the first run changes.
+    check(
+        "fn sumPos() -> Int {\n  foldl (\\acc, x => if (x > 0) { acc + x * 2 + 1000000000 + \
+         2000000000 + 3000000000 + 4000000000 } else { acc - x * 3 }) 0 [1, 2, 3]\n}\n",
+        "fn sumPos() -> Int {\n  foldl\n    (\\acc, x => if (x > 0) {\n      acc + x * 2 + \
+         1000000000 + 2000000000 + 3000000000 + 4000000000\n    } else {\n      acc - x * 3\n    \
+         })\n    0\n    [1, 2, 3]\n}\n",
+    );
+}
+
+#[test]
+fn a_last_operand_hugs_only_when_the_others_fit() {
+    // The others on one line with the start of the last one, whatever
+    // lines the source gave them.
+    check(
+        "fn main() -> IO () do {\n  foo\n    a\n    b\n    >>= \\x => do {\n      printInt x;\n      \
+         pure ()\n    };\n  pure ()\n}\n",
+        "fn main() -> IO () do {\n  foo a b >>= \\x => do {\n    printInt x;\n    pure ()\n  };\n  \
+         pure ()\n}\n",
+    );
+    // When they do not fit, each operand is on its own line.
+    check(
+        "fn f(acc : Int, x : Int, y : Int) -> Int {\n  acc + (if (x > 0) { aaaaaaaaaaaaaaaaaa + \
+         bbbbbbbbbbbbbbbbbbbbbbbb } else { cccccccccccccccccccccccccc }) + match y { 0 => 1; _ => 2; \
+         }\n}\n",
+        "fn f(acc : Int, x : Int, y : Int) -> Int {\n  acc\n    + (if (x > 0) {\n      \
+         aaaaaaaaaaaaaaaaaa + bbbbbbbbbbbbbbbbbbbbbbbb\n    } else {\n      \
+         cccccccccccccccccccccccccc\n    })\n    + match y { 0 => 1; _ => 2; }\n}\n",
+    );
+}
+
+#[test]
 fn comments_stay_at_the_ends_of_their_lines() {
     fixed("import Data.Nat (\n  mult, -- multiply\n  minus -- subtract\n);\n");
     fixed("fn f(\n  x : Int, -- the x\n  y : Int -- the y\n) -> Int { x + y }\n");

@@ -11,7 +11,10 @@
 //! A line holds at most one comment, at its end: a comment that would
 //! follow another on its line (two trailing comments with no line break
 //! between them, or one after a comment on a line of its own) goes on a
-//! line of its own instead, so two comments never become one.
+//! line of its own instead, so two comments never become one. Every
+//! layout choice depends only on the widths and on the breaks that the
+//! document holds, which a second run finds again: formatting is
+//! idempotent.
 
 use cirka_diagnostics::char_width;
 
@@ -44,6 +47,37 @@ pub enum Doc {
     Group(Box<Doc>, bool),
     /// A sequence; `true`: it holds a hard break.
     Concat(Vec<Doc>, bool),
+    /// A list whose last item may hug the others ([`hug`]).
+    Hug(Box<Hug>),
+}
+
+/// The parts of [`Doc::Hug`].
+#[derive(Clone, Debug)]
+pub struct Hug {
+    /// The items before the last one, with their line breaks (nested).
+    lead: Doc,
+    /// What separates the last item from them on their line.
+    flat: Doc,
+    /// What starts the line of the last item when they are broken.
+    broken: Doc,
+    last: Doc,
+}
+
+/// `lead`, then `last` on its line after `flat` (`last` itself may be
+/// broken) when `lead` fits there flat with the start of `last`; else
+/// `lead` broken and `last` on a line of its own one level deeper, after
+/// `broken` (prettier's last-argument expansion: `f a (\x => do {`, or
+/// `f\n  a\n  b\n  (\x => do {`). The choice depends only on the width of
+/// `lead` and on whether it holds a hard break, never on what the source
+/// did with `last` or with the line breaks of a group of `lead` that the
+/// width broke, so a second run makes it again.
+pub fn hug(lead: Doc, flat: Doc, broken: Doc, last: Doc) -> Doc {
+    Doc::Hug(Box::new(Hug {
+        lead,
+        flat,
+        broken,
+        last,
+    }))
 }
 
 impl Doc {
@@ -55,6 +89,7 @@ impl Doc {
             Doc::Text(_) | Doc::Line | Doc::SoftLine => false,
             Doc::Nest(d) => d.is_hard(),
             Doc::Group(_, h) | Doc::Concat(_, h) => *h,
+            Doc::Hug(h) => h.lead.is_hard() || h.last.is_hard(),
         }
     }
 
@@ -69,6 +104,7 @@ impl Doc {
                 .iter()
                 .find(|d| !d.is_empty())
                 .is_some_and(Doc::starts_hard),
+            Doc::Hug(h) => h.lead.starts_hard(),
         }
     }
 
@@ -141,6 +177,9 @@ enum Mode {
 
 type Cmd<'d> = (usize, Mode, &'d Doc);
 
+/// The line break before the last item of a broken [`Doc::Hug`].
+static LINE: Doc = Doc::Line;
+
 /// Lays `d` out in [`WIDTH`] columns: the text ends with one `\n` (an
 /// empty text stays empty).
 pub fn render(d: &Doc) -> String {
@@ -170,7 +209,7 @@ pub fn render(d: &Doc) -> String {
                     Mode::Flat
                 } else {
                     let room = WIDTH as isize - r.column() as isize;
-                    if fits(room, (i, Mode::Flat, d), &stack) {
+                    if fits(room, &[(i, Mode::Flat, d)], &stack) {
                         Mode::Flat
                     } else {
                         Mode::Break
@@ -183,15 +222,43 @@ pub fn render(d: &Doc) -> String {
                     stack.push((i, m, x));
                 }
             }
+            Doc::Hug(h) => {
+                let together = m == Mode::Flat || {
+                    let room = WIDTH as isize - r.column() as isize;
+                    !h.lead.is_hard()
+                        && fits(
+                            room,
+                            &[
+                                (i, Mode::Break, &h.last),
+                                (i, Mode::Flat, &h.flat),
+                                (i, Mode::Flat, &h.lead),
+                            ],
+                            &stack,
+                        )
+                };
+                if together {
+                    // In a flat group, all of it is flat; else the last
+                    // item is laid out on its own.
+                    stack.push((i, m, &h.last));
+                    stack.push((i, Mode::Flat, &h.flat));
+                    stack.push((i, Mode::Flat, &h.lead));
+                } else {
+                    stack.push((i + INDENT, Mode::Break, &h.last));
+                    stack.push((i + INDENT, Mode::Break, &h.broken));
+                    stack.push((i + INDENT, Mode::Break, &LINE));
+                    stack.push((i, Mode::Break, &h.lead));
+                }
+            }
         }
     }
     r.finish()
 }
 
-/// Whether `first` (flat) and what follows it up to the next line break
-/// fit in `room` columns.
-fn fits(mut room: isize, first: Cmd, rest: &[Cmd]) -> bool {
-    let mut cmds: Vec<Cmd> = vec![first];
+/// Whether the commands `first` (popped from its end) and what follows
+/// them on the stack `rest`, up to the next line break, fit in `room`
+/// columns.
+fn fits(mut room: isize, first: &[Cmd], rest: &[Cmd]) -> bool {
+    let mut cmds: Vec<Cmd> = first.to_vec();
     let mut next_rest = rest.len();
     loop {
         let (i, m, d) = match cmds.pop() {
@@ -234,6 +301,13 @@ fn fits(mut room: isize, first: Cmd, rest: &[Cmd]) -> bool {
                 for x in v.iter().rev() {
                     cmds.push((i, m, x));
                 }
+            }
+            // Measured as hugged: the start of the last item after the
+            // others (or, broken, the first line of the others).
+            Doc::Hug(h) => {
+                cmds.push((i, m, &h.last));
+                cmds.push((i, Mode::Flat, &h.flat));
+                cmds.push((i, m, &h.lead));
             }
         }
     }
@@ -444,6 +518,49 @@ mod tests {
             text("}"),
         ]);
         assert_eq!(render(&d), "{\n  -- own\n  -- trailing\n  x\n}\n");
+    }
+
+    /// `f a b` whose last argument hugs the others.
+    fn call(head: &str, args: &[&str], last: Doc) -> Doc {
+        let mut v = vec![text(head)];
+        for a in args {
+            v.push(nest(concat(vec![Doc::Line, text(*a)])));
+        }
+        hug(concat(v), text(" "), nil(), last)
+    }
+
+    fn block(items: &[&str]) -> Doc {
+        let mut v = Vec::new();
+        for it in items {
+            v.push(Doc::Line);
+            v.push(text(*it));
+        }
+        group(concat(vec![
+            text("{"),
+            nest(concat(v)),
+            Doc::Line,
+            text("}"),
+        ]))
+    }
+
+    #[test]
+    fn a_last_item_hugs_when_the_others_fit() {
+        let w = "y".repeat(50);
+        let d = call("f", &["a"], block(&[&w, &w]));
+        assert_eq!(render(&d), format!("f a {{\n  {w}\n  {w}\n}}\n"));
+        // The others do not fit on the line: each on its own, the last
+        // one too, as when they are broken in the source (idempotent).
+        let long = "z".repeat(98);
+        let d = call("f", &[&long], block(&["x"]));
+        assert_eq!(render(&d), format!("f\n  {long}\n  {{ x }}\n"));
+        let d = call("f", &["a"], block(&["x"]));
+        let d = hug(
+            concat(vec![text("g"), nest(concat(vec![Doc::Hard, text("b")]))]),
+            text(" "),
+            nil(),
+            d,
+        );
+        assert_eq!(render(&d), "g\n  b\n  f a { x }\n");
     }
 
     #[test]

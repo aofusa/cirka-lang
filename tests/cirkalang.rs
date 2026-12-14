@@ -372,18 +372,25 @@ fn to_v2_file(path: &std::path::Path) -> Result<String, String> {
     })
 }
 
-/// [`to_v2_file`], whose result `cirka fmt` leaves as it is and which a
-/// second conversion gives again.
-fn to_v2_settled(path: &std::path::Path) -> Result<String, String> {
-    let out = to_v2_file(path)?;
+/// Whether `cirka fmt` leaves `out`, the conversion of `path`, as it is
+/// (and formats it to itself: [`formatted`]).
+fn formatted_already(path: &std::path::Path, out: &str) -> Result<(), String> {
     let name = format!("{} (converted)", path.display());
-    let formatted = formatted(&name, &out)?;
+    let formatted = formatted(&name, out)?;
     if formatted != out {
         return Err(format!(
             "`cirka fmt` changes the converted text:\n{}",
-            cirka_testkit::line_diff(&out, &formatted)
+            cirka_testkit::line_diff(out, &formatted)
         ));
     }
+    Ok(())
+}
+
+/// [`to_v2_file`], whose result `cirka fmt` leaves as it is
+/// ([`formatted_already`]) and which a second conversion gives again.
+fn to_v2_settled(path: &std::path::Path) -> Result<String, String> {
+    let out = to_v2_file(path)?;
+    formatted_already(path, &out)?;
     let again = to_v2_file(path)?;
     if again != out {
         return Err(format!(
@@ -674,7 +681,8 @@ const TO_V2_CORPUS_UNCONVERTED: [(&str, &str); 3] = [
 /// Every legacy source of the libraries and of the programs under tests/
 /// ([`in_v2`]: not in the v2 syntax) is converted by `--to-v2` (FEAT-0306):
 /// text that re-parses to the AST of the conversion and resolves in the v2
-/// syntax ([`cirka::fmt::to_v2_module`] checks both), or fails as
+/// syntax ([`cirka::fmt::to_v2_module`] checks both) and that `cirka fmt`
+/// leaves as it is ([`formatted_already`]), or fails as
 /// [`TO_V2_CORPUS_UNCONVERTED`] says. The sources of the failure tests of
 /// modules and packages (`<case>/` with `<case>.stderr`) fail with errors
 /// of theirs, not E1012.
@@ -727,7 +735,10 @@ fn cirkalang_fmt_to_v2_legacy_corpus() {
                 })
         });
         match (to_v2_file(&c.path), expected) {
-            (Ok(_), None) => Outcome::Pass,
+            (Ok(out), None) => match formatted_already(&c.path, &out) {
+                Ok(()) => Outcome::Pass,
+                Err(e) => Outcome::Fail(e),
+            },
             (Err(e), Some(code)) if e.contains(&format!("error[{code}]")) => Outcome::Pass,
             (Err(e), None) if failure_test && !e.contains("E1012") => Outcome::Pass,
             (Ok(_), Some(code)) => Outcome::Fail(format!(
