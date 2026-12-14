@@ -43,6 +43,15 @@ fn keeps_comments_in_place() {
 }
 
 #[test]
+fn comments_between_contracts_stay_before_them() {
+    // Each contract takes the comments before it (not its predicate).
+    fixed(
+        "fn c(x : Int) -> Int\n  -- the first\n  requires (x > 0) -- why\n  -- between\n  \
+         ensures (r => r > 0)\n  decreasing (x) -- the measure\n{ x }\n",
+    );
+}
+
+#[test]
 fn a_comment_moves_to_the_end_of_its_line() {
     // A comment after `;` on the next line stays with the code before it.
     check(

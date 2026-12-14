@@ -1,7 +1,7 @@
 //! Declarations: the module, functions with their contracts, data types,
 //! traits, instances, effects, extern blocks and tests.
 
-use super::expr::{PLvl, block_like, name};
+use super::expr::name;
 use super::{Lvl, Printer, Semis, def_name, mult_word, qname};
 use crate::doc::{Doc, Seq, concat, group, nest, nil, text};
 use cirka_diagnostics::Span;
@@ -828,30 +828,34 @@ impl Printer<'_> {
         let mut ty = ty.clone();
         let ensures = peel_ensures(&mut ty);
         let (brackets, params, result, requires) = self.split_header(*name_span, &ty, pats, labels);
+        // The comments before a contract go before its keyword.
         let mut contracts = Vec::new();
         for p in requires {
+            let lead = self.lead(p.span);
             let p = self.expr(p, Lvl::E);
-            contracts.push(concat(vec![text("requires ("), p, text(")")]));
+            contracts.push(concat(vec![lead, text("requires ("), p, text(")")]));
         }
         for q in &ensures {
+            let lead = self.lead(q.span);
             let d = match &q.kind {
                 ExprKind::Lam(bs, body)
                     if bs.len() == 1 && bs[0].ty.is_none() && bs[0].mult.is_none() =>
                 {
                     let x = bs[0].name.clone().unwrap_or_else(|| "_".into());
                     let b = self.expr(body, Lvl::E);
-                    concat(vec![text(format!("ensures ({x} => ")), b, text(")")])
+                    concat(vec![lead, text(format!("ensures ({x} => ")), b, text(")")])
                 }
                 _ => {
                     let q = self.expr(q, Lvl::E);
-                    concat(vec![text("ensures ("), q, text(")")])
+                    concat(vec![lead, text("ensures ("), q, text(")")])
                 }
             };
             contracts.push(d);
         }
         if let Some(m) = measure {
+            let lead = self.lead(m.span);
             let m = self.expr(m, Lvl::E);
-            contracts.push(concat(vec![text("decreasing ("), m, text(")")]));
+            contracts.push(concat(vec![lead, text("decreasing ("), m, text(")")]));
         }
         let mut head = Seq::new();
         head.text(format!("{mods}fn {}", name(n)));
@@ -864,15 +868,21 @@ impl Printer<'_> {
             cs.push(Doc::Line);
             cs.push(c);
         }
-        head.push(nest(cs.doc()));
         let Some(rhs) = rhs else {
+            head.push(nest(cs.doc()));
             head.text(";");
             return group(head.doc());
         };
+        if has_contracts {
+            // The comments after the contracts stay before the `{` (or
+            // `do`) of the body, on its own line.
+            let open = self.back_over(rhs.span, &[Tok::LBrace, Tok::Kw(Kw::Do)]);
+            cs.push(self.lead(open));
+        }
+        head.push(nest(cs.doc()));
         head.push(if has_contracts { Doc::Line } else { text(" ") });
         let header = group(head.doc());
         let body = self.body(rhs);
-        let _ = block_like;
         concat(vec![header, body])
     }
 }
@@ -886,6 +896,3 @@ fn fields(fs: Vec<Doc>) -> Doc {
     }
     nest(s.doc())
 }
-
-#[allow(dead_code)]
-fn unused(_: PLvl) {}
