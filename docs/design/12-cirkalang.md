@@ -953,7 +953,11 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
       `cirka fmt --syntax=v2`」)。
     - 試験 (`tests/cirkalang.rs` の `cirkalang_fmt_to_v2_*`): 変換したライブラリのモジュールと実行テストを、コマンド
       (`cirka check/run --syntax=v2`) と、変換したモジュールを読むプロセス内のビルドで検査・実行する。BUG-0074 のプログラムは
-      `--contracts=check` で同じ違反を報告する。libraries と tests/ の legacy のソースはすべて変換できる (例外は試験の表)。
+      `--contracts=check` で同じ違反を報告する。ライブラリと tests/ の legacy のソース (失敗の試験を含む) はすべて変換でき、
+      結果は整形済み。例外は試験の表の 5 つ: Prelude なしでだけ正しい 2 つ (未決事項 39)、テストが名前解決できない 1 つ (未決
+      事項 38)、v2 の予約語を変数の名前にした 2 つ (`erased`・`effect`。E1012)。失敗の試験のソースで変換できないものは、それぞれの
+      エラー (E1012 でも内部エラーでもない) になる。`lib/cirkalang/vulkan/Vulkan/Sys.cirka` は bindgen の出力なので変換の対象に
+      しない (v2 は `cirka bindgen --syntax=v2` で作り直す)。
 33. v2 の `fn borrow` (FEAT-0306、ADR-168): v2 の構文は `borrow`・`borrowIO` を `fn` の宣言の名前と import の並びで受け付ける
     (ほかの所では予約語)。v2 のモジュールが `borrow` を定義すると、legacy と同じく、そのモジュールの `borrow x as a { … }` は
     その定義を指す。

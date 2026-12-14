@@ -667,8 +667,9 @@ fn cirkalang_fmt_to_v2_keeps_preconditions_of_function_values() {
 }
 
 /// The legacy sources that `--to-v2` does not convert, and the error of
-/// each: they are valid only with what the conversion does not have.
-const TO_V2_CORPUS_UNCONVERTED: [(&str, &str); 3] = [
+/// each: they are valid only with what the conversion does not have, or
+/// name something with a keyword of the v2 syntax.
+const TO_V2_CORPUS_UNCONVERTED: [(&str, &str); 5] = [
     // Valid only without the Prelude (`cirkalang_modules`): `Num` is also
     // the trait of the Prelude.
     ("cirkalang/modules/shapes/Geo/Shape", "E1102"),
@@ -676,19 +677,26 @@ const TO_V2_CORPUS_UNCONVERTED: [(&str, &str); 3] = [
     // A test that does not resolve: the program is built only without its
     // tests, and `--to-v2` converts the tests too.
     ("cirkalang/run/v002/tests_stripped", "E1101"),
+    // Variables named with keywords of the v2 syntax (`erased`, `effect`):
+    // the legacy source has to rename them first.
+    ("cirkalang/fail/type/type_bound_at_runtime", "E1012"),
+    ("cirkalang/parse/effect", "E1012"),
 ];
 
-/// Every legacy source of the libraries and of the programs under tests/
-/// ([`in_v2`]: not in the v2 syntax) is converted by `--to-v2` (FEAT-0306):
-/// text that re-parses to the AST of the conversion and resolves in the v2
-/// syntax ([`cirka::fmt::to_v2_module`] checks both) and that `cirka fmt`
-/// leaves as it is ([`formatted_already`]), or fails as
-/// [`TO_V2_CORPUS_UNCONVERTED`] says. The sources of the failure tests of
-/// modules and packages (`<case>/` with `<case>.stderr`) fail with errors
-/// of theirs, not E1012.
-/// No source makes the converter panic. The 20 000 lines of
-/// lib/cirkalang/vulkan/Vulkan/Sys.cirka are converted only in release
-/// builds (FEAT-0306 records the time).
+/// Every legacy source of the libraries and under tests/ ([`in_v2`]: not
+/// in the v2 syntax) is converted by `--to-v2` (FEAT-0306): text that
+/// re-parses to the AST of the conversion and resolves in the v2 syntax
+/// ([`cirka::fmt::to_v2_module`] checks both) and that `cirka fmt` leaves
+/// as it is ([`formatted_already`]), or fails as [`TO_V2_CORPUS_UNCONVERTED`]
+/// says. The sources of the failure tests (fail/ and parse/, and the
+/// modules and packages with a `<case>.stderr`) that do not convert fail
+/// with errors of theirs, neither E1012 nor an internal error. No source
+/// makes the converter panic.
+/// lib/cirkalang/vulkan/Vulkan/Sys.cirka is not a source to convert: it is
+/// the output of `cirka bindgen` for vulkan_core.h, which writes it in the
+/// v2 syntax with `--syntax=v2` (`bindgen_system_headers` in
+/// tests/bindgen.rs checks that output); FEAT-0306 records the time of its
+/// conversion in a release build.
 #[test]
 fn cirkalang_fmt_to_v2_legacy_corpus() {
     let tests = repo_root().join("tests");
@@ -700,6 +708,8 @@ fn cirkalang_fmt_to_v2_legacy_corpus() {
         "packages",
         "test",
         "verify",
+        "fail",
+        "parse",
     ];
     let mut cases: Vec<cirka_testkit::Case> = discover(&tests, &["cirka"])
         .into_iter()
@@ -709,38 +719,46 @@ fn cirkalang_fmt_to_v2_legacy_corpus() {
         })
         .filter(|c| !in_v2(&tests, c))
         .collect();
-    let lib = discover(&repo_root().join("lib/cirkalang"), &["cirka"]);
+    let lib: Vec<cirka_testkit::Case> = discover(&repo_root().join("lib/cirkalang"), &["cirka"])
+        .into_iter()
+        .filter(|c| c.name != "vulkan/Vulkan/Sys")
+        .collect();
     assert!(
-        lib.len() >= 20 && cases.len() >= 150,
+        lib.len() >= 20 && cases.len() >= 250,
         "{} {}",
         lib.len(),
         cases.len()
     );
     cases.extend(lib);
     run_suite("cirkalang-fmt-to-v2-corpus", &cases, |c| {
-        if c.name == "vulkan/Vulkan/Sys" && cfg!(debug_assertions) {
-            return Outcome::Skip("converted in release builds".into());
-        }
         let expected = TO_V2_CORPUS_UNCONVERTED
             .iter()
             .find(|(n, _)| *n == c.name)
             .map(|(_, code)| *code);
-        let failure_test = ["modules", "packages"].iter().any(|d| {
-            c.name
-                .strip_prefix(&format!("cirkalang/{d}/"))
-                .and_then(|rest| rest.split('/').next())
-                .is_some_and(|case| {
-                    let dir = tests.join("cirkalang").join(d);
-                    dir.join(format!("{case}.stderr")).is_file()
-                })
-        });
+        let failure_test = c.name.starts_with("cirkalang/fail/")
+            || c.name.starts_with("cirkalang/parse/")
+            || ["modules", "packages"].iter().any(|d| {
+                c.name
+                    .strip_prefix(&format!("cirkalang/{d}/"))
+                    .and_then(|rest| rest.split('/').next())
+                    .is_some_and(|case| {
+                        let dir = tests.join("cirkalang").join(d);
+                        dir.join(format!("{case}.stderr")).is_file()
+                    })
+            });
         match (to_v2_file(&c.path), expected) {
             (Ok(out), None) => match formatted_already(&c.path, &out) {
                 Ok(()) => Outcome::Pass,
                 Err(e) => Outcome::Fail(e),
             },
             (Err(e), Some(code)) if e.contains(&format!("error[{code}]")) => Outcome::Pass,
-            (Err(e), None) if failure_test && !e.contains("E1012") => Outcome::Pass,
+            (Err(e), None)
+                if failure_test
+                    && !e.contains("E1012")
+                    && !e.contains("internal compiler error") =>
+            {
+                Outcome::Pass
+            }
             (Ok(_), Some(code)) => Outcome::Fail(format!(
                 "converted, but {code} was expected: remove it from TO_V2_CORPUS_UNCONVERTED"
             )),
