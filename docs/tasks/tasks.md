@@ -458,5 +458,8 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0088](bugs/BUG-0088-nested-lambda-parameter-types.md) | 注釈のない入れ子のラムダをその場で適用すると、内側の仮引数の型が解けない | todo | minor | BUG-0083, FEAT-0306 |
 | [BUG-0089](bugs/BUG-0089-legacy-parser-binder-retries.md) | legacy の構文解析が、入れ子の `(x : (y : …))` に指数的な時間をかける | todo | minor | BUG-0069, FEAT-0306 |
 | [BUG-0110](bugs/BUG-0110-to-v2-deep-nesting-quadratic.md) | `cirka fmt --to-v2` が、数千段の入れ子の legacy の宣言で、E1012 を出すまでに段数の 2 乗の時間とメモリを使う | todo | minor | FEAT-0306, BUG-0069, BUG-0089 |
+| [BUG-0111](bugs/BUG-0111-show-string-list-quadratic.md) | Prelude の `show` (String と List) が、出力の長さの 2 乗の時間を使う | todo | minor | FEAT-0306 |
+| [BUG-0112](bugs/BUG-0112-let-tail-var-not-reduced.md) | Core の簡約が `let x = e in x` を、`e` が構成子・静的な値・未評価の変数のとき `e` にしない | todo | minor | FEAT-0306, FEAT-0254 |
+| [BUG-0113](bugs/BUG-0113-whnf-params-utup-fields.md) | Core の `whnf_params` が、積の合流 (UTup) の欄を評価済みと見なさない | todo | minor | FEAT-0306, FEAT-1009, BUG-0112 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

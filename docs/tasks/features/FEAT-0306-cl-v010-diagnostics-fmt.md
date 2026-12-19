@@ -500,3 +500,94 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
   --all-targets -D warnings`・対象クレートの単体テスト (`cirkalang-fmt` を含む)・`scripts/build-runtime.sh` と `--test workspace
   --test cirkalang --test bindgen --test driver`) が通った (bindgen 9・cirkalang 38・driver 8・workspace 4 件。ハーネスの
   スキップ 0 件、Z3 は Docker の 4.8.12)。
+- D12 (392994a) が -O2 に与えた影響の調査。項目 1 の前の c0e4928 と HEAD (db7d05b) の `cirka` を比べた (ホストのリリースビルド)。
+  上のコーパスの確認で -O2 の MIR・LLVM IR が変わった 4 件が対象。
+  - 結論: 回帰はなく、コードは変えない。4 件の差は最適化器が変わったからではなく、最適化器に入る Core が変わったから。
+    Phase 1-3 は `cirka-core`・`cirka-mir` を変えていない。
+  - 確かめ方:
+    - c0e4928 の最適化前の Core で、`primRefine` の適用をその値に置き換えた。結果は、4 件とも HEAD の最適化前の Core と
+      局所の束縛子の名前を除いて同一になった。対照の比較 (置き換えないもの、HEAD の引数を 2 つ入れ替えたもの) は、
+      違いを検出した。
+    - 置き換えた Core をどちらの版の最適化器にかけても、LLVM IR は HEAD の -O2 とバイト単位で同じだった。
+  - 仕組み:
+    - c0e4928 では、`primRefine` (Core の大きさ 3) が最初の簡約でインライン展開され、`let! x = arg in x` が残る。
+    - `arg` が構成子の適用・静的な値・未評価の変数だと、これを簡約する規則がない (BUG-0112)。
+    - 残った本体の変数が、4 つの構文的な判定を妨げていた: `is_constant`、`single_con_tail` / `known_tails`
+      (case-of-case)、`strict::type_of` (FEAT-0066)、`join::returns` (積の合流)。
+    - D12 の後はこの形ができない。そのため、印のない同じプログラムと同じ最適化になる。
+  - 4 件の差:
+    - `forward_refs`: 事後条件のある定数 `seven` が `Inline::Always` になり、CAF でなくなった。
+    - `string_search_paths`:
+      - `Data.String.slice` のインライン展開の後で case-of-case が働き、`slice` ごとの `I#` の箱がなくなった
+        (`rangesB$w$c` の確保の場所 2 → 0)。
+      - 代わりに `s` が `@owned` になり、`dup` が増えた (9 → 19)。
+      - 積の合流の `UTup3` を通る欄が評価済みと分からなくなり、`cirka$bytes_find_loop` に `$u`・`$slow`・`$slow$u` ができた
+        (検索ごとにタグの判定 1 つ。BUG-0113)。
+      - LLVM の関数は 87 のうち 80 が同一。
+    - `string_views`: 違うのは、1 回だけ走る `Main.day$c$w`・`$static$init`・`main$init$lam1` だけ。繰り返す部分
+      (sumBytes・palindrome・words・showChars) は同一 (LLVM の関数は 48 のうち 45 が同一)。
+    - `string_bytes`: `Data.String.slice$w$c` の分岐の形だけ。MIR の alloc / dup / drop / force の数 (43 / 8 / 87 / 20) は同じ。
+  - 実行時の確保の回数 (`CIRKA_STATS=1`):
+    - `string_search_paths`: 3,974,964 → 2,993,737 (−24.7%)。ほかの 3 件は同じ。
+    - `slice` を繰り返す計測用のプログラム: search_ranges 36,040,007 → 7、bytes_ops 22,440,007 → 2,640,007。
+  - 実行時間:
+    - 測り方: ホストで -O2 の実行ファイルを前後交互に走らせ、95% の信頼区間はブートストラップで出した。CPU は 1.2 GHz の
+      ままで、別の VM が CPU 1.2〜1.4 個分を使っていた。
+    - HEAD / c0e4928 の中央値の比:
+      - `string_views` 1.012・0.996 (200 回)
+      - `string_bytes` 0.992
+      - `string_search_paths` CPU 時間 0.932 [0.922, 0.948]
+      - `forward_refs` 1.000・0.997
+    - 負荷の高い 2 回目では、経過時間が `string_views` 1.069・`string_bytes` 1.078 になった。どちらも信頼区間が 1 を含み、
+      CPU 時間 (1.013・1.010) も 1 を含む。2 件は実行するコードがほぼ同じ (1 回だけ走る関数か、分岐の形だけが違う) なので、
+      揺れと配置によるもの。
+    - 計測用のプログラムの CPU 時間の比: search_ranges 0.597、bytes_ops 0.787。
+  - 範囲外として起票:
+    - BUG-0111: Prelude の `show` が 2 乗の時間を使う。このため、調査で `string_views` の入力を大きくできなかった。
+    - BUG-0112: `let x = e in x` を簡約しない場合がある (上の仕組み。利用者のコードの `wrap x = x; seven = wrap 7` も
+      CAF のまま残る)。
+    - BUG-0113: `whnf_params` が `UTup` の欄を評価済みと見なさない (上の `string_search_paths` の `$slow`)。
+- 最後のゲート (db7d05b、2026-12-14): 正しさの検査はすべて通った (4 つのプログラムの検査、`--dump=rn` が同じバイト列
+  (none 9,525,365・use 9,526,480 バイト)、`--extern-items=all` (legacy 37.0 s・v2 36.9 s)、生成 legacy 3.692 s・v2 1.008 s)。
+  時間の 3 回の中央値は none で legacy 6.370 s・v2 6.017 s (比 0.945)、use で legacy 9.029 s・v2 10.089 s (比 1.117)。同じ回の
+  基準の版は none で FEAT-0255 の版 5.762 s・main (571d7e5) 5.735 s、use で 9.796 s・9.861 s。GATE FAIL は、none の legacy が
+  main の 1.111 倍、use の v2 が legacy の 1.117 倍で、どちらも上限 1.10 を超えたことによる。幅は 23〜32% で、ほかの VM の
+  負荷による揺れが大きい。
+- 揺れのない比較として、Docker の callgrind で `cirka check` の命令数を数えた。負荷に依らず、同じバイナリでほぼ同じ仕事を
+  する legacy と v2 の差は 0.02% 以下だった。段ごとの比較は、関数の自己の命令数をクレートごとに足して行う。malloc が空きを
+  まとめる時期が段の間で動き、包含の命令数では 1 億を超える量が段の間で入れ替わることがあるため。
+
+  | 版 | none 全体 | none 推敲器 (`cirkalang_elab`) | use 全体 | use 推敲器 |
+  |----|-----------|-------------------------------|----------|------------|
+  | main (571d7e5) | 6,723.2 M | 1,104.9 M | 10,393.7 M | 2,198.2 M |
+  | Phase 1-2 (19836bd) | 6,674.2 M | 1,136.4 M | — | — |
+  | db7d05b | 6,792.9 M | 1,202.7 M | 10,543.6 M | 2,362.7 M |
+  | 5127372 (下の修正の後) | 6,694.0 M | 1,138.5 M | 10,354.4 M | 2,212.9 M |
+
+  - db7d05b は main より全体で none +1.0%・use +1.4% 多かった。構文解析 (`cirkalang_syntax`) は 1.29 億減ったが、推敲器が
+    none で +8.9% (Phase 1-2 で +2.9%、Phase 1-3 で +5.8%)、use で +7.5% 増えていた。
+  - v2 / legacy (同じバイナリ): db7d05b で none 0.9998・use 1.0002、5127372 で none 1.0000・use 1.0001。v2 の出力の検査は
+    legacy と同じ量の仕事をする。ゲートの経過時間の比 (none 0.945・use 1.117) の差は揺れによる。
+- 推敲器の増えた分の内訳 (関数ごとの自己の命令数と呼び出しの辺):
+  - Phase 1-2 (none で約 3,150 万): 依存の順の推敲 (`order.rs`)。シグネチャと本体の大域の使用を集める AST の走査、グラフ、
+    強連結成分、結果を項目の順に戻す並べ替え。機能そのものの費用で、Phase 1-2 のレビューで合格済み。変えない。
+  - Phase 1-3 (none で約 6,630 万): 型の頭だけを見る判定が、毎回型の値を深く複製していた (値の複製は、引数の列と閉包の
+    環境まで複製する)。
+    - 厳密な洗練の比較 (`unify_part`・`sub_part`・`refinement`)
+    - `has_refined_parts` (照合のたびに両方の型)
+    - `zonk_coercion` (zonk する適用ごとに、頭を見る前に引数の `Vec` を作っていた)
+    - BUG-0076 の判定 (`may_be_type`・`is_sort`。実行時の引数ごとに型を 2 回)
+    - ラムダの仮引数の型
+- 修正 (5127372、`perf(cirkalang-elab)`):
+  - `Ev::force_ref`・`Ev::whnf_ref`: 借用した値の `force`・`whnf`。頭が解けたメタのとき、または頭の定義・プリミティブが
+    展開・簡約されるときだけ複製する (`Cow`)。`Metas::is_solved` は、解を複製せずに解けたかを見る。
+  - これを `refinement`・`sub_part`・`unify_part`・`precondition`・`unify_preconditions`・`has_refined_parts`・
+    `may_be_type`・`is_sort` に使う。`Ev::unify`・`Ev::sub` の入口で両辺を複製していたもの (main からある) もなくした。
+  - `zonk_coercion` は、頭が `primCoerce` で引数が 4 つ以上と分かってから引数を集める。`is_universe_valued` は本体が
+    `is_sort` と同じなので、それを呼ぶ。ラムダの仮引数の型は複製せずに参照する。
+  - 計算するものは変えない。`whnf_ref` は `whnf` と同じ値を返し、同じだけ燃料を使う (単体テスト
+    `heads_are_read_without_copies`)。`precondition` は、2 引数の大域の基の型を簡約する前に `subsetOf` かを見るようにした
+    (結果は同じで、簡約が減る)。
+- 修正の後: 推敲器は none で 1,138.5 M (db7d05b から −5.3%、Phase 1-2 から +0.2%)、use で 2,212.9 M (db7d05b から −6.3%、
+  main から +0.7%)。全体は none で main より 0.44%、use で 0.38% 少ない。none の推敲器に残る main との差 (+3.0%) は、
+  Phase 1-2 の依存の順の推敲による。
