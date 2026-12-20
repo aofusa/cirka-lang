@@ -175,3 +175,151 @@ ADR の行と §9.1 の設計判断の番号は後の文書の作業で付ける
   小文字の `x => e` は名前解決が `\` のないラムダとして案内し、型の制約の矢印 `C a => T` は E1002 になる、と改める。
 - `cirka fmt --to-v2` の型変数の項 (「`impl` は `erased x : _` として宣言する」): legacy の `impl` が種を書いて宣言した変数は、
   推敲した多重度で `many` か `implicit` にする (推敲しないときは書いた種で決める) ことを加える。
+
+### 項目 2: 未決事項 34・32 (Lane D)
+
+ADR の行と §9.1 の設計判断の番号は後の文書の作業で付ける。下はその元になる決定と実装 (Unit D2)。
+
+**未決事項 34 (確定): 項は構文の記法で表示する**
+
+- 推敲した項 (TT) の表示 `tt::print_term` (再帰する表示の全体) に記法の引数 `tt::Notation` (`Legacy`・`V2`) を加えた。
+  legacy の記法の表示はバイト単位で従来と同じ。v2 の記法は、v2 の構文に書き方がある形をその書き方で表示する
+  (左が legacy、右が v2):
+  - 洗練型 (`subsetOf A (\x => p)`): `{x : A | p}` → `refined(x : A | p)`。
+  - 多重度 0・1 の明示の束縛子: `(0 x : A) -> B` → `(erased x : A) -> B`、`(1 x : A) -> B` → `(lin x : A) -> B`
+    (ω は従来どおり書かない)。
+  - 暗黙の束縛子は、続くものを 1 つの角括弧にまとめる: `{a : Type} -> {ω _ : Show a} -> {ω k : Int} -> {1 u : Int} -> B`
+    → `[implicit a : Type, Show a, many k : Int, lin u : Int] -> B`。多重度 0 は `implicit` (v2 の `implicit` は 0)、
+    1 は `lin`、ω は `many`。instance 引数 (多重度 ω で、型がトレイトの適用で、後ろが参照しない束縛子) は制約 `Show a`
+    と書く。前提条件の束縛子で角括弧を閉じる。
+  - 命題の等しさ: `Equal x y` → `x === y`。演算子より弱く結合するので、適用の引数・矢印の左・演算子の被演算子では括弧を
+    付ける (`(x : Int) -> (y : Int) -> (x === y) -> y === x`)。
+  - `let`: `let x = v in let y = w in e` → ブロック `{ let x = v; let y = w; e }` (続く `let` をまとめる)。
+  - 場合分け: `case e of { P => a; … }` → `match e { P => a; … }`。v2 ではブロックと `match` は被演算子なので、括弧は
+    適用の引数の位置だけ (`printInt (match b { True => 1 })`)。`match` の対象は適用と同じ優先度で表示する (演算子の
+    式とラムダは括弧に入れる)。
+  - 検査器の洗練の表示 (`cirkalang-check` の `refine.rs`) の真偽値の場合分け: `if c then t else f` →
+    `if (c) { t } else { f }`。
+  - どちらの構文も型や式に書けない表示専用の形は、v2 の記法でも legacy と同じ: 型の中の前提条件 `{requires p} -> B`
+    (v2 では `requires` は関数の宣言にだけ書く。暗黙の束縛子の角括弧には混ぜない)、暗黙のラムダ `\{x} => e`、パターンの
+    消去されたフィールド `C {n} x`。
+  - 多重度の名前は `Mult::name_in(Notation)` (`0`・`1`・`ω`、v2 は `erased`・`lin`・`many`)。
+- どの記法で表示するか (ADR-162 の案内の言葉と同じ規則):
+  - 診断は、主ラベルのファイルの構文の記法 (`tt::Program::notation_of(file)`。`v2_files` による)。v2 のプログラムが
+    import する legacy のモジュールの中の誤りは legacy の記法。主ラベルの位置がない (dummy の) 所はプログラムの記法。
+  - プログラムの記法は、ルートのモジュール (`rp.modules` の最後。import されるモジュールはそれより前) の構文
+    (`tt::Program::root_file`・`notation()`)。`--dump=tt` (`tt::print_program`。記法を選ぶなら `print_program_in`) と
+    TT Lint の内部エラーはプログラムの記法なので、v2 のプログラムの `--dump=tt` では Prelude などの legacy のモジュールの
+    定義も v2 の記法になる。
+  - 推敲器 (`cirkalang-elab`): `show`・`show_val`・`show_unfolded` が診断の主ラベルの位置を受け取り、項を表示する診断の
+    すべて (型の不一致 E1200 の expected・found とその unfolded、穴 E1211 の goal と文脈、インスタンス・制約・`Send`・
+    RAII・強制子・実行時の型・`main` の型・extern の型・`rewrite`・`with`・measure など) がその位置を渡す。依存パターンの
+    単一化が詰まった理由 (`match_unify`)、前提条件の違い (`precondition_differs`)、`Send` でない理由 (`send_check`) も
+    位置を受け取る。
+  - 検査器: 洗練の義務の表示 (`show`・`pretty`・`bool_case`) は、検査する所 (`RefineSite::span`) のファイルの記法。
+    反例で展開された定義を省く判定に `match ` を加えた。
+- 変わった診断 (v2 のファイルだけ。legacy は変わらない):
+  - 穴 E1211: v2「goal: (lin t : Int) -> refined(m : Int | m < n) -> [implicit a : Type, Eq a] -> (x : a) -> (y : a) ->
+    (x === y) -> Int」、文脈「many n : Int」・「erased k : Int」。legacy は従来どおり「goal: (1 t : Int) ->
+    {m : Int | m < n} -> {a : Type} -> {ω _ : Eq a} -> (x : a) -> (y : a) -> Equal x y -> Int」・「ω n : Int」・
+    「0 k : Int」(全文は `fail/type/printed_notation_v2.stderr` と `printed_notation_legacy.stderr`)。
+  - 型の不一致 E1200: v2「found `refined(m : Int | m < 10) -> (erased k : Int) -> Int`」、legacy
+    「found `{m : Int | m < 10} -> (0 k : Int) -> Int`」。
+  - ラムダの束縛子の多重度の不一致 E1200: v2「multiplicity mismatch: the binder has `many` but the type expects `lin`」
+    (語を引用する)、legacy は従来どおり「multiplicity mismatch: the binder has ω but the type expects 1」。
+  - `--contracts=check` の E0501: v2「the refinement `if (s) { a /= 0 } else { True }` cannot be checked at run time: it
+    uses the erased `s`」・「the refinement `match k { Z => True; S {s01} => a > 5 }` cannot be checked at run time: it
+    uses the erased `k`」、legacy は従来どおり「the refinement `if s then a /= 0 else True` …」・「the refinement
+    `case k of { Z => True; S {s01} => a > 5 }` …」。
+- 既存の期待出力は 1 つも変わらなかった (bless の差分は新しい 2 件だけ)。v2 のソースの期待出力が表示していた項は、
+  どちらの記法でも同じ形 (`Int`・`Pair Int Int`・`Int -> Int`・`(d : Int) -> {requires d /= 0} -> Int` など) だけ
+  だった。legacy の期待出力はバイト単位で同じ。
+- テスト: `cirkalang-elab` の `terms_print_in_both_notations` (上の形を両方の記法で表示する単体テスト)、
+  `diagnostics_print_terms_in_the_notation_of_their_files` (v2 のファイルの E1200・E1211、v2 のプログラムが import する
+  legacy のモジュールの E1200 は legacy の記法、両方の構文の `print_program`)、
+  `multiplicity_mismatches_are_named_in_the_notation_of_their_files`。`fail/type/printed_notation_v2`・
+  `printed_notation_legacy` (新規。同じプログラムを 2 つの構文で)。`contracts/refine_erased_v2` (新規。`refine_erased`
+  の v2 版) を `cirkalang_checks_cannot_use_erased_variables` に加えた。`cirkalang_dump_tt_follows_the_syntax` (新規):
+  同じプログラムの `--dump=tt` が、v2 では `Main.small : refined(n : Int | n < 10) -> (erased k : Int) -> Int`・
+  `Main.same : [implicit a : Type, Eq a] -> a -> a -> Int`・`Main.eqOne : (x : Int) -> (erased p : x === 1) -> Int`・
+  `Main.pick = \b => \x => { let y = x + 1; match b { False => x; True => y } }`、legacy では従来の形
+  (`{n : Int | n < 10} -> (0 k : Int) -> Int`・`{a : Type} -> {ω _ : Eq a} -> a -> a -> Int`・
+  `(x : Int) -> (0 p : Equal x 1) -> Int`・`let y = x + 1 in case b of { False => x; True => y }`)。
+- 範囲外として残したもの: 項の表示ではない、診断の文と案内に書き込んだ legacy の書き方 (E0301 の「bound with
+  multiplicity ω」と「`(1 x : A)`」、「`{a : LType}`」、能力の「`(0 c : Cap FileSystem) ->`」など) は、v2 のファイルでも
+  legacy のまま。BUG-0122 に起票した。
+
+**未決事項 32 (確定): `cirka bindgen --syntax=v2` は `cirka fmt` の正規形で書く**
+
+- `cirka-bindgen` (共通基盤) は CirkaLang の整形器に依存しない (原則 6)。CLI に整形の関数を受け取る口
+  `cli::main_with_format(tool, args, lang, default, format_v2: Option<FormatV2>)` (`FormatV2 = fn(&str) -> Result<String,
+  String>`) を加え、`cirka` の `main` が `cirka::format_bindgen_v2` を渡す。`main_with_default` と `achc bindgen` は
+  渡さない (従来どおり)。
+- 整形するのは CirkaLang の v2 の出力だけ (`-o` のファイルにも標準出力にも)。legacy と Haskell は従来どおり表示した
+  ままで、`lib/cirkalang/vulkan/Vulkan/Sys.cirka` は作り直していない (`bindgen_system_headers` が legacy の出力と比べ
+  続ける)。
+- `cirka::format_bindgen_v2` は `cirka fmt` と同じく、コンパイラのスタック (`cirka_driver::cli::STACK_SIZE`、512 MiB) の
+  スレッドで `cirkalang_fmt::format_v2` を呼ぶ。整形できない理由は最初のエラーの文と位置
+  (「… (line L, column C)」)、整形器のパニックは「the formatter panicked」。
+- 整形できないとき (bindgen か整形器の不具合) は、表示したままの文を書いて警告を出す。終了コードは 0 (宣言は揃っていて、
+  違うのは配置だけなので):
+
+  ```text
+  warning: the declarations are written unformatted
+    = note: the formatter of the v2 syntax (`cirka fmt`) cannot format them: <理由>
+    = help: the declarations are complete, only their layout differs; please report it with the header
+  ```
+
+  `--error-format=json` では同じ診断を JSON で書く。
+- 理由: 生成したファイルがそのまま `cirka fmt --check` を通る (整形を CI で確かめるパッケージにそのまま置ける。
+  標準ライブラリの `Vulkan/Sys.cirka` を v2 で作り直す項目 3 もこの出力を使う)。整形器は正規形を 1 つに決めているので、
+  bindgen が別に正規形を持つと二重になる。
+- 計測: Docker のリリースビルド、`vulkan_core.h` (VK_HEADER_VERSION 275) を `cirka bindgen --syntax=v2
+  --module=Vulkan.Sys --link=vulkan` で、整形する `cirka` と整形しない `cirka` (`main.rs` でフックを渡さないだけの版) を
+  交互に 3 回ずつ (`/usr/bin/time -f '%e s %M KB'`。4 コア、ほかの処理で負荷平均 7.7〜8.9 の中で測った):
+  - 整形する: 4.35 s・2.30 s・1.95 s (中央値 2.30 s。1 回目は外れ値)、ピーク RSS 151716・151416・151852 KB。
+  - 整形しない: 1.10 s・1.12 s・1.01 s (中央値 1.10 s)、ピーク RSS 87616・87072・87752 KB。
+  - 整形で約 1.2 s (約 2.1 倍) と約 64 MB (RSS 約 1.7 倍) が増える。一度だけ実行する生成のコマンドなので受け入れる
+    (この出力を import するプログラムの `cirka check` は約 8 s・446 MB)。
+  - 出力: 整形した 30826 行 (1028489 バイト、100 桁を超える行 194)、整形しない 21649 行 (988905 バイト、100 桁を超える行
+    2502)。`diff` で違う行は 17723。どちらも 3 回とも同じ。整形は長い関数の頭を引数ごとの行に、長い型の別名を 2 行に分ける。
+    残る 194 行は整形器が分けられない項目: `const` 131 行と `type` 31 行 (名前と型と値だけで 100 桁を超える)、ビット
+    フィールドの行末の注釈 19 行 (`bitfield0 : CUInt; -- …`、最長 1444 桁)、名前の長い列挙の定数。
+  - `cirka fmt --check --syntax=v2`: 整形した出力は終了コード 0 (0.82 s・81052 KB)、整形しない出力は 1 (0.83 s・
+    73164 KB)。
+  - その出力を `Bindings` として import する v2 のプログラムの `cirka check` (3 回ずつ交互): 整形した 7.96・8.06・8.24 s、
+    整形しない 7.51・7.78・8.26 s (中央値の比 1.04、ばらつきの中)、ピーク RSS はどちらも約 446 MB。
+  - `<math.h>` (統合テストの `bindgen_system_headers`) の v2 の出力は整形しても同じ 484 行 (既に正規形)。
+- テスト: `cirka-bindgen` の `v2_output_falls_back_to_the_printed_text` (渡した関数で整形する。失敗すると表示したままの
+  文と上の警告。JSON でも)、`cirka` の `bindgen_v2_output_is_formatted_by_fmt` (整形する、整形済みの文は変わらない、
+  整形できない文は行と列を言う)。統合テストの `bindgen_v2_output_passes_fmt_check` (新規): `tests/bindgen/gen` の v2 の
+  ゴールデンがある 4 件 (`extern`・`features`・`keywords`・`names`) で、`cirka bindgen --syntax=v2 -o` が警告なしで
+  書いたファイルが `cirka fmt --check --syntax=v2` を通る。`bindgen_golden` は v2 の出力を整形してから `.v2.cirka` と
+  比べる。`bindgen_system_headers` はシステムのヘッダの v2 の出力を整形し、もう一度整形しても変わらないこと、legacy の
+  出力と宣言が同じこと、整形した Vulkan の v2 の出力を使うプログラムの検査を確かめる。
+- `.v2.cirka` のゴールデンは変わらなかった: これらの入力では bindgen の v2 の表示が既に正規形だった
+  (`bindgen_v2_output_is_formatted` が確かめていたとおり)。
+- 項目 3 で `Vulkan/Sys.cirka` を v2 で作り直すときは、`bindgen_system_headers` の比較 (今は legacy の出力
+  `sys_opts` の表示) を、整形した v2 の出力に替える。
+
+**確かめた実行 (Docker、Lane D)**
+
+- e0f5d6c (未決事項 34・32): fmt・clippy・単体テスト (`cirkalang-syntax`・`cirkalang-resolve`・`cirkalang-elab`・
+  `cirkalang-check`・`cirkalang-fmt`・`cirkalang-lower`・`cirka-bindgen`・`cirka`)・`scripts/build-runtime.sh`・統合テストの
+  `bindgen` (10 passed) と `cirkalang` (41 passed) の全体。
+- 中間のコミット 0d4c9ff (未決事項 34 だけ): e0f5d6c の checkout に未決事項 32 の差分を逆に当て、4 つのファイルが
+  0d4c9ff と同じことを sha256 で確かめてから、fmt --check・clippy・単体テスト (`cirkalang-elab`・`cirkalang-check`・
+  `cirka-bindgen`・`cirka`)・`bindgen` の統合テスト (9 passed)・`cirkalang` の統合テストの 6 件
+  (`cirkalang_dump_tt_follows_the_syntax`・`cirkalang_checks_cannot_use_erased_variables`・`cirkalang_type_errors`・
+  `cirkalang_json_diagnostics`・`cirkalang_fmt_v2_sources`・`cirkalang_contracts_modes`)。
+
+**文書の作業で改める所 (未決事項 34・32 の確定による)**
+
+- 12-cirkalang.md §9.1 の設計判断 27 の「表示」(洗練型は両構文で `{x : A | p}`、v2 の形は後で決める) と未決事項 34:
+  項は主ラベルのファイルの構文の記法で表示し (v2 は `refined(x : A | p)` など上の一覧)、`--dump=tt` はルートのモジュールの
+  構文の記法。表示専用の形 (`{requires p} ->`・`\{x} =>`・`C {n}`) は両方の記法で同じ。設計判断 25 の型の表示
+  `(d : Int) -> {requires d /= 0} -> Int` はそのまま。
+- 08-ffi.md の bindgen の v2 の出力 (「行を折り返さない (§9.1 の未決事項 32)」)、§9.1 の設計判断 15 と未決事項 32、
+  ADR-160 の行: `cirka bindgen` は v2 を `cirka fmt` の正規形で書く (`cirka-bindgen` は整形器に依存せず、`cirka` が
+  `cli::main_with_format` に整形の関数を渡す。整形できなければ表示したままの文と警告)。01-architecture.md の
+  `cirka-bindgen` の行と 10-testing.md の bindgen の行 (`bindgen_v2_output_passes_fmt_check`) にも加える。
