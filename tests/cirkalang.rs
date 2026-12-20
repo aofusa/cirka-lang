@@ -1439,7 +1439,7 @@ fn cirkalang_refined_values_cost_nothing() {
             );
             if level == 2 {
                 let r = cirka_mir::interp::run(&with.mir, b"5\n", u64::MAX).unwrap();
-                assert_eq!(r.stdout, "15\n15\n5\n10\n5\n5\n");
+                assert_eq!(r.stdout, "15\n15\n5\n10\n5\n5\n1\n");
             }
         }
     }

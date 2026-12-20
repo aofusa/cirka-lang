@@ -2537,3 +2537,45 @@ fn constructor_arguments_compare_refinements_exactly() {
     assert!(strict.unify(0, &nz, &int).is_err());
     assert!(strict.unify(0, &nz, &proxy("Main.nz")).is_ok());
 }
+
+/// The result of a function is unified with the expected type before its
+/// arguments are checked (F2, BUG-0080) only where the expected type has a
+/// refinement inside an argument at a covariant or an invariant place. At
+/// a contravariant one (`Pred nz`), a result without it may be used as it
+/// is; unified first, it would check the arguments against the refinement
+/// (a mark on `n`, which nothing proves; review of S1). At an invariant
+/// one (`Endo nz`), it must be the same, so the argument is checked.
+#[test]
+fn results_are_unified_first_where_refinements_are_taken_out() {
+    let defs = "module Main\n\
+                nz : Type\n\
+                nz = {d : Int | primLeInt 1 d}\n\
+                data Pred a = MkPred (a -> Bool)\n\
+                data Endo a = MkEndo (a -> a)\n\
+                holds : Pred a -> a -> Bool\n\
+                holds (MkPred p) x = p x\n\
+                always : a -> Pred a\n\
+                always x = MkPred (\\y => True)\n\
+                ask : a -> Pred (Pred a)\n\
+                ask x = MkPred (\\p => holds p x)\n\
+                constant : a -> Endo a\n\
+                constant x = MkEndo (\\y => x)\n";
+    let p = ok_with(
+        &coerce_prelude(),
+        &format!(
+            "{defs}f : Int -> Pred nz\nf n = always n\n\
+             g : Int -> Endo nz\ng n = constant n\n\
+             h : Int -> Pred (Pred nz)\nh n = always (always n)\n\
+             k : Int -> Pred (Pred nz)\nk n = ask n\n"
+        ),
+    );
+    let out = tt::print_program(&p);
+    assert!(!body_of(&out, "f").contains("primRefine"), "{out}");
+    assert!(body_of(&out, "g").contains("primRefine"), "{out}");
+    // Contravariant twice is covariant: the result of the outer `always`
+    // is unified first, and its argument `always n`, a `Pred Int`, is used
+    // as a `Pred nz` as it is. The predicate that `ask n` makes gives `n`
+    // to a `Pred nz`: `n` is checked.
+    assert!(!body_of(&out, "h").contains("primRefine"), "{out}");
+    assert!(body_of(&out, "k").contains("primRefine"), "{out}");
+}

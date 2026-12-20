@@ -36,6 +36,20 @@ readNZ n = pure (nonZero n)
 asInt : IO nz -> IO Int
 asInt m = m
 
+-- The same predicate on `Int`.
+--
+--
+data Pred a = MkPred (a -> Bool)
+
+holds : Pred a -> a -> Bool
+holds (MkPred p) x = p x
+
+always : a -> Pred a
+always x = MkPred (\y => True)
+
+anyNZ : Int -> Pred nz
+anyNZ n = always n
+
 main : IO ()
 main = do
   n <- readInt
@@ -46,3 +60,4 @@ main = do
   printInt (count (keep n))
   r <- asInt (readNZ n)
   printInt r
+  printInt (if holds (anyNZ n) (nonZero n) then 1 else 0)

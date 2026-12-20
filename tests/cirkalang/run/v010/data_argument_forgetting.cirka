@@ -6,7 +6,8 @@ module Main
 -- inside `List` and `IO` by checking the values one by one: the elements
 -- of a list literal, and the value given to `pure`. The type variable `a`
 -- of `choose`, which the refined result of `pos` gives, is the refined
--- type, which the literal's elements are checked against.
+-- type, which the literal's elements are checked against. `always n` is a
+-- `Pred Int` used as a `Pred nz` as it is (`n` is not checked).
 nzs : List ({d : Int | d /= 0})
 nzs = [1, 2, 3]
 
@@ -44,6 +45,12 @@ choose : (Int -> a) -> List a -> a
 choose h Nil = h 0
 choose h (y :: _) = y
 
+always : a -> Pred a
+always x = MkPred (\y => True)
+
+anyNZ : Int -> Pred ({d : Int | d /= 0})
+anyNZ n = always n
+
 main : IO ()
 main = do
   printInt (sumAll nzs)
@@ -52,3 +59,4 @@ main = do
   printInt n
   printInt (if holds bigNZ 30 then 1 else 0)
   printInt (divNZ 100 (choose pos [1, 2]))
+  printInt (if holds (anyNZ 0) 7 then 1 else 0)

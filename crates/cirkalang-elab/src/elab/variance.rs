@@ -281,21 +281,32 @@ pub(super) enum ArgumentKind {
 }
 
 impl Elab<'_> {
-    /// Whether `ty` has a refinement inside the argument of a data type or
-    /// a primitive type former (`List {d : Int | d /= 0}`, `IO {r : Int |
-    /// r > 0}`), outside function types (BUG-0080).
-    pub(super) fn refined_inside(&self, ty: &Val, depth: usize) -> bool {
+    /// Whether `ty`, at a place of variance `pol`, has a refinement inside
+    /// the argument of a data type or a primitive type former at a place
+    /// that is not contravariant (`List {d : Int | d /= 0}`, `IO {r : Int |
+    /// r > 0}`, `MVar {d : Int | d /= 0}`), outside function types
+    /// (BUG-0080). One at a contravariant place (`Pred {d : Int | d /= 0}`,
+    /// with `data Pred a = MkPred (a -> Bool)`) does not count: a type
+    /// without it may be used there, so no value needs to be checked
+    /// against it.
+    pub(super) fn refined_inside(&self, ty: &Val, pol: Variance, depth: usize) -> bool {
         if depth > REFINEMENT_DEPTH || cirka_diagnostics::stack::exhausted() {
             return false;
         }
         let ev = self.ev();
         let ty = ev.unalias(ty);
-        let inside = |a: &Val| ev.refinement(a).is_some() || self.refined_inside(a, depth + 1);
+        let inside = |g: GName, k: usize, a: &Val| {
+            let v = pol.then(self.prog.variance(g, k));
+            let (layers, base) = ev.refinements(a);
+            (!layers.is_empty() && v != Variance::Contra)
+                || self.refined_inside(&base, v, depth + 1)
+        };
         match ty.as_ref() {
-            Val::Data(_, args) => args.iter().any(|(a, _)| inside(a)),
-            Val::Neutral(Head::Global(g), sp) if self.prog.is_prim_type(*g) => {
-                sp.iter().any(|e| matches!(e, Elim::App(a, _) if inside(a)))
-            }
+            Val::Data(d, args) => args.iter().enumerate().any(|(k, (a, _))| inside(*d, k, a)),
+            Val::Neutral(Head::Global(g), sp) if self.prog.is_prim_type(*g) => sp
+                .iter()
+                .enumerate()
+                .any(|(k, e)| matches!(e, Elim::App(a, _) if inside(*g, k, a))),
             _ => false,
         }
     }

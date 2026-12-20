@@ -2818,8 +2818,13 @@ impl<'r> Elab<'r> {
         // {r : Int | r > 0}` checks `x` against the refinement (a mark),
         // where the type `IO Int` inferred from `x` could not be used
         // (with the strict comparison of refinements, `Ev::sub_args`).
+        // Not for refinements at contravariant places only (`Pred {d : Int
+        // | d /= 0}`), where a result without them may be used as it is:
+        // unified first, they would check the arguments against them.
         if let Some(exp) = expect
-            && (is_con || (self.prog.builtins.coerce.is_some() && self.refined_inside(&exp, 0)))
+            && (is_con
+                || (self.prog.builtins.coerce.is_some()
+                    && self.refined_inside(&exp, Variance::Co, 0)))
         {
             let (t2, ty2) = self.insert_implicits(cx, t, ty, sp(h));
             t = t2;
