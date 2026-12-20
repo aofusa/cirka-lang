@@ -69,6 +69,46 @@ pub fn bindgen_syntax() -> cirka_bindgen::Syntax {
     }
 }
 
+/// Formats what `cirka bindgen` writes in the v2 syntax: the canonical
+/// form of `cirka fmt` ([`cirkalang_fmt::format_v2`]; open item 32 of
+/// 12-cirkalang.md §9.1). `cirka` passes it to the bindgen CLI, which the
+/// shared `cirka-bindgen` cannot depend on. It runs as `cirka fmt` does,
+/// on a thread with the compiler's stack. The error says why the text was
+/// not formatted, and where in it.
+pub fn format_bindgen_v2(text: &str) -> Result<String, String> {
+    let go = || {
+        let mut sm = SourceMap::new();
+        let file = sm.add("bindgen.cirka", text.to_string());
+        cirkalang_fmt::format_v2(file, text).map_err(|e| {
+            let ds = e.into_diagnostics();
+            let Some(d) = ds.iter().find(|d| d.is_error()).or(ds.first()) else {
+                return "the formatter failed".to_string();
+            };
+            match d.primary_span().filter(|sp| !sp.is_dummy()) {
+                Some(sp) => {
+                    let (line, col) = sm.file(sp.file).line_col(sp.start);
+                    format!("{} (line {line}, column {col})", d.message)
+                }
+                None => d.message.clone(),
+            }
+        })
+    };
+    let stack = cirka_driver::cli::STACK_SIZE;
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn_scoped(s, || {
+                cirka_diagnostics::stack::set_budget(stack);
+                go()
+            })
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err("the formatter panicked".to_string()))
+            })
+            .unwrap_or_else(|_| go())
+    })
+}
+
 /// The result of compiling a CirkaLang program.
 pub struct Compiled {
     pub core: Program,
@@ -526,6 +566,19 @@ mod tests {
             cirkalang_resolve::Options::default().syntax,
             Syntax::DEFAULT
         );
+    }
+
+    /// `cirka bindgen --syntax=v2` writes the canonical form of `cirka
+    /// fmt` (open item 32 of 12-cirkalang.md §9.1): the hook formats, and
+    /// says where a text that it cannot format goes wrong.
+    #[test]
+    fn bindgen_v2_output_is_formatted_by_fmt() {
+        let src = "module M;\n\n\n\nextern \"C\" {\n    fn   f(x : CInt) -> IO CInt;\n}\n";
+        let out = format_bindgen_v2(src).unwrap();
+        assert_ne!(out, src);
+        assert_eq!(format_bindgen_v2(&out).as_deref(), Ok(out.as_str()));
+        let e = format_bindgen_v2("extern \"C\" {\n  fn f(x : CInt) -> ;\n}\n").unwrap_err();
+        assert!(e.contains(" (line 2, column "), "{e}");
     }
 
     /// `cirka bindgen` writes the compiler's default syntax (FEAT-0306).

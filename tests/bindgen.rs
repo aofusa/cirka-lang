@@ -2,8 +2,9 @@
 //!
 //! - tests/bindgen/gen/*.h: the declarations written for aCHC (`.hs`) and
 //!   CirkaLang (`.cirka`, and `.v2.cirka` in the v2 syntax: the same
-//!   declarations, FEAT-0306), or clang's diagnostics (`.stderr`), which
-//!   the front ends accept. The arguments of `bindgen` are in the
+//!   declarations, FEAT-0306, formatted by `cirka fmt` as `cirka bindgen`
+//!   writes them), or clang's diagnostics (`.stderr`), which the front
+//!   ends accept. The arguments of `bindgen` are in the
 //!   `// bindgen:` comment. A case with `// achc: <bug>` has no `.hs`:
 //!   aCHC cannot read its declarations yet (the bug says why).
 //! - tests/bindgen/run/<case>/<name>.h: `achc bindgen` / `cirka bindgen`
@@ -121,6 +122,16 @@ fn bindgen_golden() {
                     .collect(),
             ),
         };
+        // `cirka bindgen` writes the v2 syntax formatted by `cirka fmt`
+        // (open item 32 of 12-cirkalang.md §9.1).
+        let cirka_v2 = if cirka_v2.is_empty() {
+            cirka_v2
+        } else {
+            match cirka::format_bindgen_v2(&cirka_v2) {
+                Ok(t) => t,
+                Err(e) => return Outcome::Fail(format!("the v2 output cannot be formatted: {e}")),
+            }
+        };
         if !hs.is_empty()
             && let Err(e) = achc_accepts(c, a.opts.module.as_deref().unwrap_or("Bindings"), &hs)
         {
@@ -155,7 +166,8 @@ fn bindgen_golden() {
     });
 }
 
-/// The v2 output of bindgen is in the canonical form (FEAT-0306): the
+/// The v2 output of bindgen is in the canonical form (FEAT-0306; `cirka
+/// bindgen` formats it, open item 32 of 12-cirkalang.md §9.1): the
 /// formatter leaves the goldens tests/bindgen/gen/*.v2.cirka as they are.
 #[test]
 fn bindgen_v2_output_is_formatted() {
@@ -175,6 +187,46 @@ fn bindgen_v2_output_is_formatted() {
             Err(e) => Outcome::Fail(format!("{:?}", e.into_diagnostics())),
         }
     });
+}
+
+/// What `cirka bindgen --syntax=v2` writes passes `cirka fmt --check`
+/// (open item 32 of 12-cirkalang.md §9.1): the command formats it with
+/// the formatter of `cirka fmt`, without a warning. Each gen case that has
+/// a v2 output.
+#[test]
+fn bindgen_v2_output_passes_fmt_check() {
+    cirka_testkit::init();
+    let (_, cirka) = cirka_integration::cli_bins();
+    let cfg = cirka_driver::Config::from_env();
+    let gen_dir = repo_root().join("tests/bindgen/gen");
+    let work = cirka_testkit::work_dir("bindgen-v2-fmt", "check");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let mut checked = Vec::new();
+    for c in discover(&gen_dir, &["h"]) {
+        if !c.sibling("v2.cirka").exists() || missing_requirement(&cfg, &c).is_some() {
+            continue;
+        }
+        let out = work.join(format!("{}.cirka", c.name));
+        let mut args: Vec<String> = ["bindgen", "--syntax=v2", "-o"]
+            .map(String::from)
+            .into_iter()
+            .chain([out.display().to_string()])
+            .collect();
+        args.extend(bindgen_args(&c));
+        let r = run(cirka, &args, &gen_dir);
+        assert_eq!(r.code, 0, "{}: {}", c.name, r.stderr);
+        assert!(r.stderr.is_empty(), "{}: {}", c.name, r.stderr);
+        let fmt = ["fmt", "--check", "--syntax=v2"]
+            .map(String::from)
+            .into_iter()
+            .chain([out.display().to_string()])
+            .collect::<Vec<_>>();
+        let r = run(cirka, &fmt, &work);
+        assert_eq!(r.code, 0, "{}: {}{}", c.name, r.stdout, r.stderr);
+        checked.push(c.name.clone());
+    }
+    assert!(checked.len() >= 4, "{checked:?}");
 }
 
 /// The legacy and the v2 outputs of bindgen parse, without errors, to the
@@ -825,7 +877,8 @@ fn bindgen_system_headers() {
         };
         let hs = cirka_bindgen::print(&h, &opts, Lang::Haskell, header);
         let cirka = cirka_bindgen::print(&h, &opts, Lang::Cirka, header);
-        let cirka_v2 = cirka_bindgen::print(&h, &in_syntax(&opts, Syntax::V2), Lang::Cirka, header);
+        let printed_v2 =
+            cirka_bindgen::print(&h, &in_syntax(&opts, Syntax::V2), Lang::Cirka, header);
         let count = |f: fn(&Def) -> bool| h.items.iter().filter(|it| f(&it.def)).count();
         let functions = count(|d| matches!(d, Def::Function(_)));
         let records = count(|d| matches!(d, Def::Record(_)));
@@ -841,6 +894,39 @@ fn bindgen_system_headers() {
             if let Def::Opaque(Some(why)) = &it.def {
                 failures.push(format!("<{header}>: {} is opaque: {why}", it.name));
             }
+        }
+        // `cirka bindgen` writes the v2 syntax in the canonical form of
+        // `cirka fmt` (open item 32 of 12-cirkalang.md §9.1): formatted
+        // once, the formatter leaves it as it is (`cirka fmt --check`).
+        let formatting = std::time::Instant::now();
+        let cirka_v2 = match cirka::format_bindgen_v2(&printed_v2) {
+            Ok(t) => t,
+            Err(e) => {
+                failures.push(format!(
+                    "<{header}>: the v2 output cannot be formatted: {e}"
+                ));
+                continue;
+            }
+        };
+        let took = formatting.elapsed();
+        let wide = |t: &str| t.lines().filter(|l| l.chars().count() > 100).count();
+        eprintln!(
+            "[bindgen-system] <{header}>: the v2 output formatted in {took:.2?}: {} lines ({} \
+             over 100 columns), {} as printed ({})",
+            cirka_v2.lines().count(),
+            wide(&cirka_v2),
+            printed_v2.lines().count(),
+            wide(&printed_v2)
+        );
+        match cirka::format_bindgen_v2(&cirka_v2) {
+            Ok(again) if again == cirka_v2 => {}
+            Ok(again) => failures.push(format!(
+                "<{header}>: the formatted v2 output changes when formatted again:\n{}",
+                cirka_testkit::line_diff(&cirka_v2, &again)
+            )),
+            Err(e) => failures.push(format!(
+                "<{header}>: the formatted v2 output cannot be formatted again: {e}"
+            )),
         }
         // The v2 output declares what the legacy one declares.
         let start = std::time::Instant::now();

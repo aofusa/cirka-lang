@@ -128,6 +128,12 @@ fn module_of(p: &Path) -> Option<String> {
     s.starts_with(|c: char| c.is_ascii_uppercase()).then_some(s)
 }
 
+/// Formats CirkaLang in the v2 syntax: the canonical form of `cirka fmt`
+/// (open item 32 of 12-cirkalang.md §9.1). This crate does not depend on
+/// the formatter, which `cirka` passes ([`main_with_format`]). The error
+/// says why the text cannot be formatted.
+pub type FormatV2 = fn(&str) -> Result<String, String>;
+
 /// `TOOL bindgen ARGS`: writes the declarations of the header in the
 /// language of the tool (CirkaLang in the legacy syntax without
 /// `--syntax=`).
@@ -139,13 +145,34 @@ pub fn main(tool: &str, args: &[String], lang: Lang) -> ExitCode {
 /// `--syntax=`: `cirka bindgen` passes the compiler's default syntax.
 /// The errors are written in the format of `--error-format=`.
 pub fn main_with_default(tool: &str, args: &[String], lang: Lang, default: Syntax) -> ExitCode {
+    main_with_format(tool, args, lang, default, None)
+}
+
+/// [`main_with_default`], writing the v2 syntax formatted by `format_v2`
+/// (`cirka bindgen` passes the formatter of `cirka fmt`, so that what it
+/// writes is in the canonical form). The legacy syntax and Haskell are
+/// written as they are printed.
+pub fn main_with_format(
+    tool: &str,
+    args: &[String],
+    lang: Lang,
+    default: Syntax,
+    format_v2: Option<FormatV2>,
+) -> ExitCode {
     let mut em = Emitter::new(error_format_in(args));
-    let code = run(tool, args, lang, default, &mut em);
+    let code = run(tool, args, lang, default, format_v2, &mut em);
     em.finish();
     code
 }
 
-fn run(tool: &str, args: &[String], lang: Lang, default: Syntax, em: &mut Emitter) -> ExitCode {
+fn run(
+    tool: &str,
+    args: &[String],
+    lang: Lang,
+    default: Syntax,
+    format_v2: Option<FormatV2>,
+    em: &mut Emitter,
+) -> ExitCode {
     let who = format!("{tool} bindgen");
     let mut usage_error = |e: String| {
         em.tool_error(&who, &e, &[], &[&usage(tool, lang, default)]);
@@ -185,6 +212,10 @@ fn run(tool: &str, args: &[String], lang: Lang, default: Syntax, em: &mut Emitte
         }
     };
     let text = print(&h, &a.opts, lang, &a.opts.header.display().to_string());
+    let text = match format_v2 {
+        Some(f) if lang == Lang::Cirka && a.opts.syntax == Syntax::V2 => formatted(text, f, em),
+        _ => text,
+    };
     match &a.output {
         Some(p) => {
             if let Err(e) = std::fs::write(p, text) {
@@ -200,6 +231,27 @@ fn run(tool: &str, args: &[String], lang: Lang, default: Syntax, em: &mut Emitte
         None => print!("{text}"),
     }
     ExitCode::SUCCESS
+}
+
+/// `text` formatted by `format_v2`. When it cannot be (a bug of bindgen
+/// or of the formatter), `text` as it is, with a warning: the declarations
+/// are complete, only their layout is not the canonical one.
+fn formatted(text: String, format_v2: FormatV2, em: &mut Emitter) -> String {
+    match format_v2(&text) {
+        Ok(t) => t,
+        Err(why) => {
+            let d = Diagnostic::warning("the declarations are written unformatted")
+                .with_note(format!(
+                    "the formatter of the v2 syntax (`cirka fmt`) cannot format them: {why}"
+                ))
+                .with_help(
+                    "the declarations are complete, only their layout differs; please report \
+                     it with the header",
+                );
+            em.emit(&d, &SourceMap::new());
+            text
+        }
+    }
 }
 
 /// An error of [`generate`] as a diagnostic: clang's `FILE:LINE:COL:
@@ -331,6 +383,36 @@ mod tests {
             Some("Vulkan_core")
         );
         assert!(usage("achc", Lang::Haskell, Syntax::Legacy).contains("--error-format="));
+    }
+
+    /// The v2 output is formatted by the formatter that `cirka` passes
+    /// (open item 32 of 12-cirkalang.md §9.1). When it fails, the text is
+    /// written as it is, with a warning (in each error format).
+    #[test]
+    fn v2_output_falls_back_to_the_printed_text() {
+        use cirka_diagnostics::Style;
+        let mut em = Emitter::buffered(ErrorFormat::Human, Style::Plain);
+        let upper: FormatV2 = |t| Ok(t.to_uppercase());
+        assert_eq!(formatted("fn f;\n".into(), upper, &mut em), "FN F;\n");
+        assert_eq!(em.take_output(), "");
+        let fail: FormatV2 = |_| Err("expected `;` (line 2, column 3)".into());
+        assert_eq!(formatted("fn f\n".into(), fail, &mut em), "fn f\n");
+        assert_eq!(
+            em.take_output(),
+            "warning: the declarations are written unformatted\n  \
+             = note: the formatter of the v2 syntax (`cirka fmt`) cannot format them: expected \
+             `;` (line 2, column 3)\n  \
+             = help: the declarations are complete, only their layout differs; please report \
+             it with the header\n"
+        );
+        assert_eq!((em.error_count(), em.warning_count()), (0, 1));
+        let mut em = Emitter::buffered(ErrorFormat::Json, Style::Plain);
+        assert_eq!(formatted("fn f\n".into(), fail, &mut em), "fn f\n");
+        let out = em.take_output();
+        assert!(
+            out.contains("\"severity\":\"warning\"") && out.contains("line 2, column 3"),
+            "{out}"
+        );
     }
 
     /// clang's messages get a label at their place (byte columns), others
