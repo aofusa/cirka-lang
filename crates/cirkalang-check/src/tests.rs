@@ -1,7 +1,7 @@
 use crate::{Checked, Contracts, check, check_with, insert_checks};
 use cirka_diagnostics::SourceMap;
 use cirkalang_elab::tt::{Global, Mult, Program, Term};
-use cirkalang_resolve::{MemLoader, Options, resolve_program};
+use cirkalang_resolve::{MemLoader, Options, Syntax, resolve_program};
 use std::collections::{HashMap, HashSet};
 
 const PRELUDE: &str = r#"module Prelude
@@ -36,6 +36,16 @@ checkContract : (p : a -> Bool) -> String -> a -> a
 checkContract p msg x = if p x then x else panic msg
 "#;
 
+/// The options of resolving the programs of these tests, which are in the
+/// legacy syntax as the test Prelude is: chosen, not left to the default
+/// syntax (FEAT-0307).
+fn legacy() -> Options {
+    Options {
+        syntax: Syntax::Legacy,
+        ..Default::default()
+    }
+}
+
 /// The codes of the totality errors of `src`.
 fn totality(src: &str) -> Vec<String> {
     checked(src, &[], &HashSet::new())
@@ -49,7 +59,7 @@ fn checked_in(src: &str, mode: Contracts) -> (Program, Checked) {
     let mut sm = SourceMap::new();
     let id = sm.add("Main.cirka", src.to_string());
     let mut loader = MemLoader(files);
-    let rp = resolve_program(&mut sm, id, src, &mut loader, &Options::default())
+    let rp = resolve_program(&mut sm, id, src, &mut loader, &legacy())
         .unwrap_or_else(|e| panic!("{:?}", e.iter().map(|d| &d.message).collect::<Vec<_>>()));
     let el = cirkalang_elab::elaborate(&rp);
     let Some(prog) = el.program else {
@@ -80,7 +90,7 @@ fn checked(src: &str, modules: &[(&str, &str)], verified: &HashSet<String>) -> V
     let mut sm = SourceMap::new();
     let id = sm.add("Main.cirka", src.to_string());
     let mut loader = MemLoader(files);
-    let rp = match resolve_program(&mut sm, id, src, &mut loader, &Options::default()) {
+    let rp = match resolve_program(&mut sm, id, src, &mut loader, &legacy()) {
         Ok(p) => p,
         Err(e) => panic!(
             "resolve errors: {:?}",

@@ -1,15 +1,37 @@
 use crate::*;
 use cirka_diagnostics::SourceMap;
-use cirkalang_resolve::{MemLoader, Options, resolve_program};
+use cirkalang_resolve::{
+    Chooser, LIBRARY_SYNTAX, Loader, MemLoader, Options, Source, Syntax, resolve_program,
+};
 
 const PRELUDE: &str = include_str!("../../../lib/cirkalang/core/Prelude.cirka");
 
+/// Serves the Prelude of the libraries as `cirka` reads it: a library, in
+/// [`LIBRARY_SYNTAX`] (FEAT-0307).
+struct LibPrelude(MemLoader);
+
+impl Loader for LibPrelude {
+    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<Source> {
+        let src = self.0.load(sm, path)?;
+        Some(Source {
+            syntax: Some((LIBRARY_SYNTAX, Chooser::Compiler)),
+            ..src
+        })
+    }
+}
+
+/// `src`, a program in the legacy syntax (chosen, not left to the default
+/// syntax: FEAT-0307), lowered with the Prelude of the libraries.
 fn lower_src(src: &str) -> c::Program {
     let mut files = HashMap::new();
     files.insert("Prelude".to_string(), PRELUDE.to_string());
     let mut sm = SourceMap::new();
     let id = sm.add("Main.cirka", src.to_string());
-    let rp = resolve_program(&mut sm, id, src, &mut MemLoader(files), &Options::default())
+    let opts = Options {
+        syntax: Syntax::Legacy,
+        ..Default::default()
+    };
+    let rp = resolve_program(&mut sm, id, src, &mut LibPrelude(MemLoader(files)), &opts)
         .unwrap_or_else(|e| {
             panic!(
                 "resolve: {:?}",

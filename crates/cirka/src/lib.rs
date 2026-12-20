@@ -696,7 +696,8 @@ fn main() -> IO () { putStrLn (showInt (first (MkPair 1 "one"))) }
         .unwrap();
         let run = move || {
             let mut sm = SourceMap::new();
-            let o = opts(&[], &dir);
+            // The modules are written in the legacy syntax.
+            let o = opts(&["--syntax=legacy"], &dir);
             let ok =
                 compile_with_library_dirs(&mut sm, &main, std::slice::from_ref(&lib), &o, "Main")
                     .map(|_| ())
@@ -786,7 +787,7 @@ fn main() -> IO () { putStrLn (showInt (first (MkPair 1 "one"))) }
         // error is the type's.
         let legacy = "module Main\naddTwo : nat -> nat\naddTwo n = S (S n)\n\
                       main : IO ()\nmain = printInt (natToInt (addTwo Z))\n";
-        let e = compile_source("legacy-nat", legacy, &[]).unwrap_err();
+        let e = compile_source("legacy-nat", legacy, &["--syntax=legacy"]).unwrap_err();
         assert!(!e.contains("E1101"), "{e}");
     }
 

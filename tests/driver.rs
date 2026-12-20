@@ -282,7 +282,9 @@ fn json_report_ends_before_the_program() {
     let work = cirka_testkit::work_dir("driver-json", "prog");
     std::fs::write(work.join("Prog.cirka"), ARGS_PROG).unwrap();
     let bd = format!("--build-dir={}", work.display());
-    let plain = run(cirka, &["run", &bd, "Prog.cirka"], &work);
+    // `ARGS_PROG` is in the legacy syntax.
+    let legacy = "--syntax=legacy";
+    let plain = run(cirka, &["run", legacy, &bd, "Prog.cirka"], &work);
     assert_eq!(plain.code, 0, "{}", plain.stderr);
     assert_eq!(plain.stderr, "from the program\n");
     let n: usize = plain.stdout.trim().parse().unwrap();
@@ -291,6 +293,7 @@ fn json_report_ends_before_the_program() {
         &[
             "run",
             "--error-format=json",
+            legacy,
             &bd,
             "Prog.cirka",
             "--",
@@ -441,14 +444,11 @@ fn runtime_symbols_are_not_reached_through_the_got() {
     let exe = work.join("net_recv_empty");
     let src = repo_root().join("tests/cirkalang/run/v007/net_recv_empty.cirka");
     let bd = format!("--build-dir={}", work.display());
-    let args = [
-        "build",
-        "-O2",
-        &bd,
-        "-o",
-        exe.to_str().unwrap(),
-        src.to_str().unwrap(),
-    ];
+    // In the syntax of its header (FEAT-0307).
+    let syntax = cirka_integration::syntax_flag(&src);
+    let mut args: Vec<&str> = vec!["build", "-O2", &bd, "-o", exe.to_str().unwrap()];
+    args.extend(syntax.as_deref());
+    args.push(src.to_str().unwrap());
     let out = run(cirka, &args, &work);
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
     // The statics and C entry points of the runtime's object
@@ -528,14 +528,11 @@ fn hot_runtime_functions_are_linked_together() {
     let exe = work.join("net_recv_empty");
     let src = repo_root().join("tests/cirkalang/run/v007/net_recv_empty.cirka");
     let bd = format!("--build-dir={}", work.display());
-    let args = [
-        "build",
-        "-O2",
-        &bd,
-        "-o",
-        exe.to_str().unwrap(),
-        src.to_str().unwrap(),
-    ];
+    // In the syntax of its header (FEAT-0307).
+    let syntax = cirka_integration::syntax_flag(&src);
+    let mut args: Vec<&str> = vec!["build", "-O2", &bd, "-o", exe.to_str().unwrap()];
+    args.extend(syntax.as_deref());
+    args.push(src.to_str().unwrap());
     let out = run(cirka, &args, &work);
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
     let nm = Command::new("nm")

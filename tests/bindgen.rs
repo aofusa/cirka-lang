@@ -586,15 +586,16 @@ fn achc_accepts(c: &Case, module: &str, text: &str) -> Result<(), String> {
 }
 
 /// The CirkaLang front end accepts the module `text` (spec-v0.0.6.md §1),
-/// imported by a `Main`. Everything the declarations expand to is
-/// checked, used or not (`--extern-items=all`, §1.10).
+/// the legacy output, imported by a `Main` in the legacy syntax.
+/// Everything the declarations expand to is checked, used or not
+/// (`--extern-items=all`, §1.10).
 fn cirka_accepts(c: &Case, text: &str) -> Result<(), String> {
     cirka_compiles(
         "bindgen-gen",
         &c.name,
         text,
         "module Main\n\nimport Bindings as B\n\nmain : IO ()\nmain = pure ()\n",
-        &["--extern-items=all"],
+        &["--extern-items=all", "--syntax=legacy"],
         2,
     )
 }
@@ -809,7 +810,7 @@ fn bindgen_run() {
         let dir = c.path.parent().unwrap();
         let expected = std::fs::read_to_string(dir.join("Main.stdout")).unwrap_or_default();
         let mut programs = 0;
-        let v2 = ["--syntax=v2"];
+        let (legacy, v2) = (["--syntax=legacy"], ["--syntax=v2"]);
         for p in [
             Program {
                 tool: "achc",
@@ -818,12 +819,14 @@ fn bindgen_run() {
                 ext: "hs",
                 flags: &[],
             },
+            // The legacy program, with the module that `cirka bindgen
+            // --syntax=legacy` writes.
             Program {
                 tool: "cirka",
                 bin: cirka,
                 file: "Main.cirka",
                 ext: "cirka",
-                flags: &[],
+                flags: &legacy,
             },
             // The v2 program prints what the legacy one prints.
             Program {
@@ -1007,9 +1010,17 @@ fn bindgen_system_headers() {
         // The v2 output is checked too (FEAT-0306): it declares what the
         // legacy one declares (compared above), so -O2 adds nothing.
         if header == "vulkan/vulkan_core.h" {
+            let legacy = ["--syntax=legacy"];
             for (what, name, text, main, flags, opt_level) in [
-                ("checked", "vulkan", &cirka, VULKAN_MAIN, &[][..], 0),
-                ("compiled with -O2", "vulkan", &cirka, VULKAN_MAIN, &[], 2),
+                ("checked", "vulkan", &cirka, VULKAN_MAIN, &legacy[..], 0),
+                (
+                    "compiled with -O2",
+                    "vulkan",
+                    &cirka,
+                    VULKAN_MAIN,
+                    &legacy,
+                    2,
+                ),
                 (
                     "in the v2 syntax checked",
                     "vulkan-v2",

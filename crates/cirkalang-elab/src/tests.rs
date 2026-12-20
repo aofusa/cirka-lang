@@ -64,14 +64,19 @@ fn elab(src: &str) -> (Elaborated, SourceMap) {
     elab_with(PRELUDE, src)
 }
 
-/// Elaborates `src` with the given Prelude.
+/// Elaborates `src` with the given Prelude, both in the legacy syntax
+/// (chosen, not left to the default syntax: FEAT-0307).
 fn elab_with(prelude: &str, src: &str) -> (Elaborated, SourceMap) {
     let mut files: HashMap<String, String> = HashMap::new();
     files.insert("Prelude".into(), prelude.into());
     let mut sm = SourceMap::new();
     let id = sm.add("Main.cirka", src.to_string());
     let mut loader = MemLoader(files);
-    let rp = match resolve_program(&mut sm, id, src, &mut loader, &Options::default()) {
+    let opts = Options {
+        syntax: cirkalang_resolve::Syntax::Legacy,
+        ..Default::default()
+    };
+    let rp = match resolve_program(&mut sm, id, src, &mut loader, &opts) {
         Ok(p) => p,
         Err(e) => panic!(
             "resolve errors: {:?}",
