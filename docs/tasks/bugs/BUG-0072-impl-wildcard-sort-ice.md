@@ -78,6 +78,7 @@ FEAT-0307 (Phase 1-4、Lane D) で、§9.1 の未決事項 19 の確定 (FEAT-03
   文脈を検査するまで仮に 0 にする (頭と文脈は型として検査するので、変数の多重度を見ない)。頭を検査した後、解けた種で決める:
   種 (`Type`・`LType`・それで終わる関数の種)、前の変数 (その変数が `Type` なら型)、まだ解けないメタ変数なら 0、値の型なら ω。
   種を書いた変数 (`{n : Int}`) の結果は以前と同じ。種がまだ解けなければ、従来どおり `zonk` が E1210 にする。
+  (決める時点は、レビューで定義のメタ変数を解き終えた後に改めた。下の段落。)
 - 頭が型に解く `_` は 0 になるので、インスタンスを使う所が型を実行時に渡すことはなくなった。値の型に解く `_`
   (`impl {n : _} -> Width (Tagged n a)` で `n : Int`) は従来どおり ω で、メソッドが使える。
 - 使われなくなったものを除いた: E1240 の案内「write the sort of `a` in the `impl` instead of `_`」と、それを選ぶために
@@ -95,6 +96,15 @@ FEAT-0307 (Phase 1-4、Lane D) で、§9.1 の未決事項 19 の確定 (FEAT-03
 - `tests/cirkalang/run/v010/impl_wildcard_sort.cirka` (legacy) と `impl_wildcard_sort_v2.cirka` (v2): 上の再現手順の
   `Box`、値の型に解く `_` をメソッドが使う `Tagged`、頭が束縛した変数を消去する関数が使うインスタンス、前の変数に解く `_` を
   `P Type Int` と `P Nat (S Z)` で使う所。`cirkalang_fmt_to_v2_conversions` も legacy の版を変換して同じ出力を確かめる。
+
+FEAT-0307 のレビュー (Unit D1) で見つけた残り: 種がリテラルの既定でしか解けない `_` (`impl {n : _} -> Val (n = 3)` の
+`3` の `Int`) は、頭を検査した時点ではまだメタ変数なので 0 になり、上の「値の型なら ω」に反していた。メソッドが `n` を
+使うと E0304 で、案内は書いたとおりの `impl {n : _} -> …` を勧めていた。多重度は、定義のメタ変数を解き終えた後
+(`solve_pending(true)`。リテラルの既定もここで決まる) に決めるようにした。E0304 の案内の種は、`_` と書いたなら解けた種を
+示す (v2 の `impl[implicit n : _]` は「declare it `many n : Int` in the `impl` …」)。回帰テスト:
+`legacy_impl_variables_take_their_multiplicities_from_their_sorts` (`{n : _}` と頭 `Q n 3`)、
+`erased_impl_variables_used_at_run_time_suggest_many` (v2 の `implicit n : _`)、`run/v010/impl_wildcard_sort` (`Val (n = 3)`。
+3 を出力する)、`fail/type/impl_wildcard_sort_help` (v2、案内)。
 
 ## メモ
 

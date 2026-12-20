@@ -116,3 +116,61 @@ ADR の行と §9.1 の設計判断の番号は後の文書の作業で付ける
   `handle`, or add `Has E es` to the brackets of the signature (`fn f[…, Has E es](…)`)」(legacy は従来どおり)。
 - テスト: `cirkalang-syntax` の `constraints_are_written_in_brackets`、`fail/syntax-v2/constraint_arrows`
   (`cirkalang_suggestions_fix_the_errors` が提案を当てて確かめる)、`fail/effect/impl_has_v2`。
+
+**レビューの修正 (未決事項 19・8、Unit D1)**
+
+- BUG-0120 (新規、done): 実行時に渡す暗黙引数 (v2 の `[many k : Int]`、legacy の `{ω k : Int}`) を消去された変数から推論すると、
+  TT Lint の内部エラーになっていた。B1 で `impl` の `implicit` が 0 になり、メソッドの中でも起きやすくなった。名前で使ったのと
+  同じ E0304 にした (案内はインスタンスの E0304 と共通の `bind_many_help`)。型の中の `if`・`match` から推論した値
+  (`W (if (b) { 1 } else { 2 }) Int`) も、分岐が 2 つ以上なら `match` する値を実行時に使うとして調べる。
+- 種を `_` と書いた legacy の `impl {n : _} ->` で、種がリテラルの既定でしか解けないとき (`Val (n = 3)` の `3` の `Int`)、
+  頭を検査した時点ではまだメタ変数なので多重度が 0 になり、メソッドが `n` を使うと E0304 で、案内は書いたとおりの
+  `impl {n : _} -> …` を勧めていた。多重度は定義のメタ変数を解き終えた後 (`solve_pending(true)`) に決める (ω になる)。
+  E0304 の案内の種は、`_` と書いたなら解けた種を示す (v2 の `impl[implicit n : _]` は「declare it `many n : Int` in the
+  `impl` …」)。BUG-0072 の修正の項にも追記した。
+- `--contracts=check` で、メソッドの実行時の検査が `impl` の消去された値の変数を使う E0501 の案内は、一般の「compute what it
+  uses at run time」だったので、`impl` での宣言の仕方を書く: v2 は「prove it (with a condition `if` or `requires`), or pass `n`
+  at run time: declare it `many n : Int` in the `impl`」、legacy は「… declare it in the `impl` (`impl {n : Int} -> …`)」。
+  推敲器が `tt::Program::impl_var_decls` (メソッドごとに、先頭のラムダの位置で変数の宣言の仕方) を残し、`cirkalang-check` の
+  `Walker::erased_at_runtime` が使う。
+- S0 の案内: 実行時に渡す語 (`many`・`lin`) に「write `many k : Type`」を勧めると、従うと E1240 (型は実行時に渡せない)
+  になるので、「write `many k : A` with the type of `k`, or `many k : _` to infer it」にした。`implicit`・`erased` は従来どおり。
+- 未決事項 8 のラベル: 組の制約は「constraints before `=>`」(1 つなら従来どおり「a constraint before `=>`」)。
+- `cirka fmt` の使い方の `--no-sorts` に、`impl` が種を書いて宣言した変数を書いた種で決める (種か `_` なら `implicit`
+  (消去)、ほかは `many`) ことを加えた。
+- Phase 1-4 で加えたテストに `-- syntax:` の見出しを付けた: `run/v010/impl_wildcard_sort` と
+  `fail/type/impl_erased_value_legacy` (legacy)、`fail/syntax-v2/implicit_shorthand` と `constraint_arrows` (v2)。
+  `fmt-to-v2/impl_vars` は変換の入力 (ほかの `fmt-to-v2/` と同じく見出しなし) なので付けない。
+- BUG-0121 (新規、todo): `impl` の変数の種の精緻化 (`many n : refined(x : Int | x > 0)`) を、インスタンスを使う所で証明も
+  検査もしない健全性の穴。未決事項 19 の前からあり、この項目の範囲外なので起票だけした。
+- 回帰テスト: `cirkalang-elab` の `implicit_arguments_inferred_from_erased_variables` (新規)、
+  `legacy_impl_variables_take_their_multiplicities_from_their_sorts` と `erased_impl_variables_used_at_run_time_suggest_many`
+  (追加)、`cirkalang-syntax` の `implicit_parameters_write_their_sorts` と `constraints_are_written_in_brackets` (追加)、
+  `fail/type/implicit_value_erased{,_legacy}`・`impl_value_inferred{,_legacy}`・`impl_wildcard_sort_help` (新規)、
+  `run/v010/impl_wildcard_sort` (リテラルで解ける種)、`cirkalang-check` の
+  `checks_on_erased_impl_variables_tell_how_to_pass_them` (新規)、`contracts/impl_erased{,_v2}` と
+  `cirkalang_checks_tell_how_to_pass_impl_variables` (新規。v2 は `requires` の前提条件、legacy は `requires` が付ける
+  引数の精緻化)。
+- 中間のコミット (レビューの指摘 12): 履歴は書き換えない (rebase・reset をしない) ので、組み立てていなかった中間の
+  コミットをそれぞれ Docker で組み立てて確かめた。0c88ea5 は fmt・clippy・単体テスト・`cirkalang` の統合テスト全体
+  (38 passed)。624f18d は fmt・clippy・単体テスト (`cirkalang-syntax`・`cirkalang-resolve`・`cirkalang-elab`・
+  `cirkalang-fmt`・`cirka`)・統合テストの `cirkalang_fmt*` と `cirkalang_type_errors` (10 passed)。f495134 は fmt・
+  clippy・単体テスト (`cirkalang-syntax`・`cirkalang-resolve`・`cirkalang-fmt`・`cirka`)・統合テストの
+  `cirkalang_parse*`・`cirkalang_syntax*`・`cirkalang_fmt*`・`cirkalang_suggestions_fix_the_errors`・
+  `cirkalang_type_errors`・`cirkalang_json_diagnostics`・`cirkalang_packages_in_two_syntaxes` (17 passed)。e2f859f は
+  コードが f014c05 と同じ (違いは文書だけ) で、f014c05 の全体の実行 (39 passed) が確かめている。0c88ea5 と 624f18d の
+  間では、v2 の `impl` の `implicit` は 0 なのに、`--to-v2` が legacy の `impl {n : Int} ->` (ω) をまだ
+  `implicit n : Int` (消去) と書くので、変換が意味を変える (メソッドが `n` を実行時に使えば E0304)。bisect でこの間に
+  当たったら、変換の結果ではなくこの順序のためと読む。
+
+**文書の作業で改める所 (未決事項 19・8 の確定による。上の設計判断 5・21 のほか)**
+
+- 12-cirkalang.md の EBNF の `arrow` (`[ "->" expr | "=>" expr ]`、注「=> の左は制約 (組で複数)」): 型の中の `C a => T` は
+  E1002 になる (読み続けるために instance 引数として読む) ことを注に書く。
+- 同じく legacy との対応表の `impl[implicit a : K, C a] H { … }` ↔ `impl {a : K} -> C a => H where …` の行: legacy の
+  `{a : K}` は種が値の型なら ω なので、v2 では `many a : K` (`implicit` は種によらず 0)。
+  `impl[implicit a : Type, erased n : Nat, Show a] Show (V a n)` の行の注も B1 に合わせる。
+- 設計判断 23 (「ほかの所の `x => e` は制約の矢印のままで」) と 24(e) (「ほかの所の `x => e` は制約の矢印として読まれ」):
+  小文字の `x => e` は名前解決が `\` のないラムダとして案内し、型の制約の矢印 `C a => T` は E1002 になる、と改める。
+- `cirka fmt --to-v2` の型変数の項 (「`impl` は `erased x : _` として宣言する」): legacy の `impl` が種を書いて宣言した変数は、
+  推敲した多重度で `many` か `implicit` にする (推敲しないときは書いた種で決める) ことを加える。
