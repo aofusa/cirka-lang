@@ -39,8 +39,8 @@ fn usage(tool: &str, lang: Lang, default: Syntax) -> String {
 pub struct Args {
     pub opts: Options,
     pub output: Option<PathBuf>,
-    /// The value of `--syntax=`, which [`main_with_default`] checks: it
-    /// knows whether the tool writes CirkaLang.
+    /// The value of `--syntax=`, which the CLI ([`main_with_format`])
+    /// checks: it knows whether the tool writes CirkaLang.
     pub syntax: Option<String>,
     /// `--error-format=human|json` (FEAT-0306).
     pub error_format: ErrorFormat,
@@ -142,16 +142,17 @@ pub fn main(tool: &str, args: &[String], lang: Lang) -> ExitCode {
 }
 
 /// [`main`], writing CirkaLang in the syntax `default` without
-/// `--syntax=`: `cirka bindgen` passes the compiler's default syntax.
-/// The errors are written in the format of `--error-format=`.
+/// `--syntax=`, as it is printed (without a formatter). The errors are
+/// written in the format of `--error-format=`.
 pub fn main_with_default(tool: &str, args: &[String], lang: Lang, default: Syntax) -> ExitCode {
     main_with_format(tool, args, lang, default, None)
 }
 
-/// [`main_with_default`], writing the v2 syntax formatted by `format_v2`
-/// (`cirka bindgen` passes the formatter of `cirka fmt`, so that what it
-/// writes is in the canonical form). The legacy syntax and Haskell are
-/// written as they are printed.
+/// [`main_with_default`], writing the v2 syntax formatted by `format_v2`.
+/// `cirka bindgen` is this, with the compiler's default syntax and the
+/// formatter of `cirka fmt`, so that what it writes is in the canonical
+/// form (open item 32 of 12-cirkalang.md §9.1). The legacy syntax and
+/// Haskell are written as they are printed.
 pub fn main_with_format(
     tool: &str,
     args: &[String],
