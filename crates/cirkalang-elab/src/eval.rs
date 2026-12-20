@@ -64,12 +64,18 @@ pub struct Ev<'a> {
     pub metas: &'a Metas,
     pub fuel: &'a Cell<u64>,
     pub out_of_fuel: &'a Cell<bool>,
-    /// The refinements in the parameter and result types of function types
-    /// are compared exactly: `{d : Int | d /= 0} -> Int` is not `Int ->
-    /// Int`. Set for the elaborator, which coerces a function value where
-    /// it is used at a type with other refinements (12-cirkalang.md §9.1);
-    /// not for Lint, lowering and the checker, which see elaborated
-    /// programs, where `subsetOf a p` is `a`.
+    /// Refinements are compared where they are inside other types: those
+    /// of the parameter and result types of function types exactly (`{d :
+    /// Int | d /= 0} -> Int` is not `Int -> Int`, FEAT-0306), those inside
+    /// the arguments of data types and primitive type formers by the
+    /// variance of the argument in [`Ev::sub`] (`List {d : Int | d /= 0}`
+    /// is a `List Int`, not the other way round, BUG-0080) and exactly in
+    /// [`Ev::unify`] (data and neutral arguments, constructor arguments,
+    /// the bodies of lambdas, the first-order approximation). Set for the
+    /// elaborator, which coerces a function value where it is used at a
+    /// type with other refinements (12-cirkalang.md §9.1); not for Lint,
+    /// lowering and the checker, which see elaborated programs, where
+    /// `subsetOf a p` is `a`.
     pub strict_refinements: bool,
 }
 
@@ -1021,10 +1027,14 @@ impl<'a> Ev<'a> {
         }
     }
 
-    /// [`Ev::unify`] on the parameter or result types of two function
-    /// types: with [`Ev::strict_refinements`], their refinements must be
-    /// the same. A meta takes a refined type as it is; a refinement on one
-    /// side only is a mismatch. A refinement written through a type alias
+    /// [`Ev::unify`] on two parts of types where refinements are compared
+    /// exactly: the parameter or result types of two function types, the
+    /// arguments of data types, constructors and neutrals (`IO`, a type
+    /// variable applied), the bodies of lambdas, the last arguments of the
+    /// first-order approximation, and the invariant arguments compared by
+    /// [`Ev::sub_arg`]. With [`Ev::strict_refinements`], their refinements
+    /// must be the same. A meta takes a refined type as it is; a refinement
+    /// on one side only is a mismatch. A refinement written through a type alias
     /// is the refinement it unfolds to ([`Ev::refinement`]): `nz -> Int`
     /// is `{d : Int | d /= 0} -> Int` (BUG-0082; before, an alias was not
     /// unfolded here, because the refinements written through one were not
