@@ -705,6 +705,39 @@ fn binds(p: &Pat, x: &str) -> bool {
     }
 }
 
+/// The left side of `=>` is a constraint, `C a` or `M.C a b` (a name in
+/// upper case applied to arguments), or a tuple of them (open item 8):
+/// not `x` nor `(x, y)`, a lambda without its `\`.
+fn constraint_shaped(e: &Expr) -> bool {
+    let applied = |e: &Expr| {
+        let ExprKind::App(f, _) = &e.kind else {
+            return false;
+        };
+        let mut h = &**f;
+        while let ExprKind::App(g, _) = &h.kind {
+            h = g;
+        }
+        matches!(&h.kind, ExprKind::Var(q) if q.name.starts_with(|c: char| c.is_uppercase()))
+    };
+    match &e.kind {
+        ExprKind::Tuple(items) => items.iter().all(applied),
+        _ => applied(e),
+    }
+}
+
+/// The span of the application `e` from its head to its last argument
+/// (without parentheses around it).
+fn app_span(e: &Expr) -> Span {
+    let ExprKind::App(_, last) = &e.kind else {
+        return e.span;
+    };
+    let mut h = e;
+    while let ExprKind::App(f, _) = &h.kind {
+        h = f;
+    }
+    h.span.to(last.span)
+}
+
 /// The longest quote of the source that a help shows (FEAT-0306): longer
 /// or multi-line parts are written with `…`.
 const QUOTE_MAX: usize = 60;
@@ -4160,15 +4193,59 @@ impl<'s> Parser<'s> {
             let cod = self.expr()?;
             return Ok(pi(None, false, names, lhs, cod, self.from(start)));
         }
-        // `C a => T`, `(C a, D b) => T`: instance arguments.
-        if self.eat(&Tok::FatArrow) {
+        // `C a => T`, `(C a, D b) => T`: instance arguments, which the v2
+        // syntax writes in brackets, `[C a] -> T` (open item 8 of
+        // 12-cirkalang.md §9.1): reported, and read as such. (`x => e` is
+        // a lambda without its `\`, which the resolver reports.)
+        if self.at(&Tok::FatArrow) {
+            let arrow = self.bump().span;
             let cod = self.expr()?;
             let span = self.from(start);
+            if constraint_shaped(&lhs) {
+                self.constraint_arrow(&lhs, arrow, cod.span);
+            }
             return Ok(context_items(lhs).into_iter().rev().fold(cod, |cod, c| {
                 pi(Some(Mult::Many), true, Vec::new(), c, cod, span)
             }));
         }
         Ok(lhs)
+    }
+
+    /// `C a => T` (open item 8): E1002, with the edit to `[C a] -> T`.
+    /// `lhs` is the constraint or the tuple of them, `arrow` the `=>` and
+    /// `end` the type after it.
+    fn constraint_arrow(&mut self, lhs: &Expr, arrow: Span, end: Span) {
+        let at = |a: u32, b: u32| Span::new(lhs.span.file, a, b);
+        // What comes before and after the constraints: the parentheses of
+        // a tuple (or around one constraint) and the `=>`.
+        let (open, close, what) = match &lhs.kind {
+            ExprKind::Tuple(_) => (
+                at(lhs.span.start, lhs.span.start + 1),
+                at(lhs.span.end - 1, arrow.end),
+                "them",
+            ),
+            _ => {
+                let core = app_span(lhs);
+                (
+                    at(lhs.span.start, core.start),
+                    at(core.end, arrow.end),
+                    "it",
+                )
+            }
+        };
+        let inner = self.text(at(open.end, close.start)).to_string();
+        let help = match self.rewrite(lhs.span.to(end), &[(open, "["), (close, "] ->")]) {
+            Some(t) => format!("write {what} in brackets: `{t}`"),
+            None => format!("write {what} in brackets: `[C a] -> T`"),
+        };
+        let edit = lhs.span.to(arrow);
+        self.errs.push(
+            Diagnostic::error("constraints are written in brackets in the v2 syntax")
+                .with_code("E1002")
+                .with_label(edit, "a constraint before `=>`")
+                .with_help(help)
+                .with_suggestion(edit, format!("[{inner}] ->")),
+        );
     }
 
     fn backtick_op(&mut self) -> R<OpRef> {

@@ -1492,12 +1492,18 @@ impl<'r> Elab<'r> {
             );
         }
         if Some(i.trait_) == b.has_trait && self.rp.info(i.name).module != EFFECT_MODULE {
+            // The v2 syntax writes constraints in brackets only (open item
+            // 8 of 12-cirkalang.md §9.1).
+            let help = if self.in_v2(i.head.span) {
+                "install a handler with `handle`, or add `Has E es` to the brackets of the \
+                 signature (`fn f[…, Has E es](…)`)"
+            } else {
+                "install a handler with `handle`, or add `Has E es =>` to the signature"
+            };
             self.report(
                 self.error("E1259", i.head.span, "`Has` cannot be implemented")
                     .with_note("the compiler finds an effect in a row from the shape of the row")
-                    .with_help(
-                        "install a handler with `handle`, or add `Has E es =>` to the signature",
-                    ),
+                    .with_help(help),
             );
         }
         if Some(i.trait_) == b.send_trait {

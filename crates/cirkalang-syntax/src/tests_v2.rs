@@ -2464,3 +2464,75 @@ fn implicit_parameters_write_their_sorts() {
         );
     }
 }
+
+/// `C a => T` in a type (open item 8): the v2 syntax writes constraints
+/// in brackets, `[C a] -> T`. The error edits it to that form, which reads
+/// to the same AST. `x => e` is a lambda without its `\` (the resolver
+/// reports it), and the constraints of a trait stay in brackets after its
+/// name.
+#[test]
+fn constraints_are_written_in_brackets() {
+    for (src, help, fixed) in [
+        (
+            "fn f(g : Show a => a -> String) -> Int { 1 }",
+            "write it in brackets: `[Show a] -> a -> String`",
+            "fn f(g : [Show a] -> a -> String) -> Int { 1 }",
+        ),
+        (
+            "fn f(g : (Eq a, Show a) => a -> String) -> Int { 1 }",
+            "write them in brackets: `[Eq a, Show a] -> a -> String`",
+            "fn f(g : [Eq a, Show a] -> a -> String) -> Int { 1 }",
+        ),
+        (
+            "fn f(g : (Has (State Int) es) => Eff es Int) -> Int { 1 }",
+            "write it in brackets: `[Has (State Int) es] -> Eff es Int`",
+            "fn f(g : [Has (State Int) es] -> Eff es Int) -> Int { 1 }",
+        ),
+        (
+            "fn f(g : M.Eq a => a) -> Int { 1 }",
+            "write it in brackets: `[M.Eq a] -> a`",
+            "fn f(g : [M.Eq a] -> a) -> Int { 1 }",
+        ),
+    ] {
+        let (m, errs) = parse_v2(FileId(0), src);
+        assert_eq!(errs.len(), 1, "{src}: {:?}", messages(&errs));
+        let d = &errs[0];
+        assert_eq!(d.code.as_deref(), Some("E1002"));
+        assert_eq!(
+            d.message,
+            "constraints are written in brackets in the v2 syntax"
+        );
+        assert_eq!(d.help, [help], "{src}");
+        let out = with_edits(src, d);
+        assert_eq!(out, fixed);
+        // Read as the instance arguments that the edit writes.
+        assert_eq!(
+            print::structure(&m),
+            print::structure(&v2_ast(fixed)),
+            "{src}"
+        );
+    }
+    // A long type: the help gives the form.
+    let long = format!(
+        "fn f(g : Show a => {} -> String) -> Int {{ 1 }}",
+        "a".repeat(60)
+    );
+    let errs = v2_errors(&long);
+    assert_eq!(errs[0].help, ["write it in brackets: `[C a] -> T`"]);
+    // Not constraints: `x => e` and `(x, y) => e` are lambdas without
+    // their `\` (the resolver reports them), and an upper-case name alone
+    // is not applied.
+    for src in [
+        "fn f(xs : List Int) -> List Int { map (x => x + 1) xs }",
+        "fn f(xs : List (Int, Int)) -> List Int { map ((a, b) => a + b) xs }",
+        "fn f(x : Int) -> Int { k (Nothing => x) }",
+    ] {
+        assert!(
+            v2_errors(src).is_empty(),
+            "{src}: {:?}",
+            messages(&v2_errors(src))
+        );
+    }
+    // The constraints of a trait, after its name.
+    assert!(v2_errors("trait Ord[Eq a](a : Type) { fn compare(a, a) -> Ordering; }").is_empty());
+}

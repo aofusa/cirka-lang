@@ -1,0 +1,13 @@
+-- Constraints are written in brackets in the v2 syntax (open item 8 of
+-- 12-cirkalang.md §9.1): `C a => T` and `(C a, D b) => T` of the legacy
+-- syntax are reported with the edit to `[C a] -> T`. The constraints of a
+-- trait stay in brackets after its name.
+module Main;
+
+trait Ord[Eq a](a : Type) { fn compare(a, a) -> Ordering; }
+
+fn showAll(f : Show a => a -> String, xs : List a) -> List String { map f xs }
+
+fn both(f : (Eq a, Show a) => a -> String) -> Int { 1 }
+
+fn ask(m : (Has (State Int) es) => Eff es Int) -> Int { 1 }
