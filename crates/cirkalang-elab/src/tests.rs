@@ -1372,6 +1372,56 @@ fn erased_impl_variables_used_at_run_time_suggest_many() {
     assert!(e.program.is_some(), "{:?}", codes(&e));
 }
 
+/// An implicit argument that a function takes at run time (`many k`),
+/// inferred from an erased variable, uses the variable at run time: E0304
+/// with the help of its binder, also a variable of an `impl` (before, TT
+/// Lint reported an internal error). Inferred from a variable passed at
+/// run time, given to an erased parameter, or inferred as a value that
+/// uses the variable only where it is erased (a parameter of a
+/// constructor), it is accepted.
+#[test]
+fn implicit_arguments_inferred_from_erased_variables() {
+    let w = "data W(n : Int, a : Type) { MkW a; }\n\
+             data Is(a : Type, x : a) { MkIs; }\n\
+             fn take[many k : Int](w : W k Int) -> Int { 1 }\n\
+             fn keep[implicit k : Int](w : W k Int) -> Int { 1 }\n\
+             fn val[implicit a : Type, many x : a](p : Is a x) -> Int { 1 }\n\
+             trait Sh(t : Type) { fn sh(t) -> Int; }\n\
+             fn main() -> IO () { pure () }\n";
+    let errs = |src: &str| {
+        let e = elab_v2(&format!("{w}{src}"));
+        let errs: Vec<_> = e.diags.into_iter().filter(|d| d.is_error()).collect();
+        assert_eq!(e.program.is_some(), errs.is_empty(), "{src}");
+        errs
+    };
+    let e = errs("fn f[implicit n : Int](w : W n Int) -> Int { take w }\n");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!(e[0].code.as_deref(), Some("E0304"));
+    assert_eq!(
+        e[0].message,
+        "erased variable `n` is used at runtime by the implicit argument `k` of `Main.take`"
+    );
+    assert_eq!(
+        e[0].notes,
+        ["`Main.take` takes `k` at run time, and here `k` is `n`"]
+    );
+    assert_eq!(e[0].help, ["bind `n` with `many` (`many n : …`)"]);
+    let e = errs("impl[implicit n : Int] Sh (W n Int) { fn sh(w) { take w } }\n");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!(
+        e[0].help,
+        ["declare it `many n : Int` in the `impl` to pass it at run time"]
+    );
+    for ok in [
+        "fn f[many n : Int](w : W n Int) -> Int { take w }\n",
+        "fn f[implicit n : Int](w : W n Int) -> Int { keep w }\n",
+        "impl[many n : Int] Sh (W n Int) { fn sh(w) { take w } }\n",
+        "fn f[implicit n : Int](p : Is (W n Int) (MkW 5)) -> Int { val p }\n",
+    ] {
+        assert!(errs(ok).is_empty(), "{ok}");
+    }
+}
+
 /// A precondition (`requires` in the v2 syntax, FEAT-0305): an erased
 /// implicit parameter of type `{u : () | p}` is not inferred (before, it
 /// could not be: E1210). Each application that reaches it proves it with

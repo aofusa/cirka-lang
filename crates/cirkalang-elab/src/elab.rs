@@ -444,6 +444,11 @@ pub struct Elab<'r> {
     /// Arguments that may be types passed at run time, checked when the
     /// metas of the definition are solved (`runtime_types.rs`, BUG-0076).
     runtime_type_args: RefCell<Vec<TypeArg>>,
+    /// Implicit arguments that code passes at run time (of multiplicity
+    /// other than 0, not instances), inferred: their values must not use
+    /// erased variables, checked when the metas of the definition are
+    /// solved (`runtime_types.rs`).
+    runtime_implicits: RefCell<Vec<TypeArg>>,
     /// While the methods of an `impl` are elaborated: the place its
     /// variables are bound at (that of the `impl`) and, by level, the help
     /// that tells how to pass each erased one at run time (`impl_body`).
@@ -596,6 +601,7 @@ impl<'r> Elab<'r> {
             refinement_defaults: RefCell::new(Vec::new()),
             type_def: Cell::new(false),
             runtime_type_args: RefCell::new(Vec::new()),
+            runtime_implicits: RefCell::new(Vec::new()),
             impl_var_helps: RefCell::new(None),
         }
     }
@@ -1122,6 +1128,24 @@ impl<'r> Elab<'r> {
     fn erased_var_help(&self, cx: &Cxt, l: u32) -> String {
         self.impl_var_help(cx, l)
             .unwrap_or_else(|| "give the binder multiplicity ω (the default) or 1".to_string())
+    }
+
+    /// The help of E0304 for the erased variable at level `l` of `cx` that
+    /// an inferred argument (an instance, an implicit argument) passes at
+    /// run time at `span`: how to bind it to pass it, worded in the syntax
+    /// of the file, or how to declare it when it is a variable of the
+    /// `impl` whose methods are elaborated.
+    fn bind_many_help(&self, cx: &Cxt, l: u32, span: Span) -> String {
+        let x = &cx.names[l as usize];
+        self.impl_var_help(cx, l).unwrap_or_else(|| {
+            if self.in_v2(span) {
+                format!("bind `{x}` with `many` (`many {x} : …`)")
+            } else {
+                format!(
+                    "bind `{x}` with multiplicity ω (`{{ω {x} : ...}}` for an implicit argument)"
+                )
+            }
+        })
     }
 
     /// The help for the variable at level `l` of `cx` when it is an erased
@@ -2214,22 +2238,28 @@ impl<'r> Elab<'r> {
                     let m = self.fresh_meta(cx, span);
                     let mv = self.eval(cx, &m);
                     self.check_type_arg(cx, &mv, &dom, span);
+                    let instance = self.trait_of(&dom).is_some();
+                    let arg = || TypeArg {
+                        cx: cx.clone(),
+                        dom: (*dom).clone(),
+                        arg: m.clone(),
+                        callee: runtime_types::head_global(&t),
+                        param: Ok(x.to_string()),
+                        span,
+                    };
                     // A type given at run time (BUG-0076), known when the
                     // meta is solved (`{many a : k}` with `k` = `Type`).
                     if pm != Mult::Zero && self.runtime_code() && self.may_be_type(cx.lvl(), &dom) {
-                        self.check_type_arg_at_runtime(
-                            TypeArg {
-                                cx: cx.clone(),
-                                dom: (*dom).clone(),
-                                arg: m.clone(),
-                                callee: runtime_types::head_global(&t),
-                                param: Ok(x.to_string()),
-                                span,
-                            },
-                            true,
-                        );
+                        self.check_type_arg_at_runtime(arg(), true);
                     }
-                    if self.trait_of(&dom).is_some() {
+                    // A value given at run time (`[many k : Int]`), which
+                    // must not come from an erased variable: known when the
+                    // meta is solved (`check_runtime_implicits`). An
+                    // instance is checked where it is found (`try_solve`).
+                    if pm != Mult::Zero && self.runtime_code() && !instance {
+                        self.runtime_implicits.borrow_mut().push(arg());
+                    }
+                    if instance {
                         self.pending.borrow_mut().push(Pending {
                             meta: m.clone(),
                             cx: cx.clone(),
@@ -5373,6 +5403,7 @@ impl<'r> Elab<'r> {
         self.abandon_coercions();
         self.refinement_defaults.borrow_mut().clear();
         self.runtime_type_args.borrow_mut().clear();
+        self.runtime_implicits.borrow_mut().clear();
         self.type_def.set(false);
         self.shareable.borrow_mut().clear();
         self.fin_spans.borrow_mut().clear();

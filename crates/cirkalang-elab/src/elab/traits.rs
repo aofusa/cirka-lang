@@ -152,6 +152,7 @@ impl<'r> Elab<'r> {
             }
             self.check_shareable();
             self.check_runtime_type_args();
+            self.check_runtime_implicits();
         }
         any
     }
@@ -246,17 +247,7 @@ impl<'r> Elab<'r> {
                     }
                     if let Some(l) = self.erased_runtime_var(&p.cx, &t) {
                         let x = &p.cx.names[l as usize];
-                        // Worded in the syntax of the binder's file; a
-                        // variable of an `impl` says how to declare it.
-                        let help = self.impl_var_help(&p.cx, l).unwrap_or_else(|| {
-                            if self.in_v2(p.span) {
-                                format!("bind `{x}` with `many` (`many {x} : …`)")
-                            } else {
-                                format!(
-                                    "bind `{x}` with multiplicity ω (`{{ω {x} : ...}}` for an implicit argument)"
-                                )
-                            }
-                        });
+                        let help = self.bind_many_help(&p.cx, l, p.span);
                         self.report(
                             self.error(
                                 "E0304",

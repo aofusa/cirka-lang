@@ -1,0 +1,34 @@
+-- syntax: legacy
+-- A variable that the head of an `impl` binds is erased. A method that
+-- passes it at run time without naming it is told to declare it with its
+-- sort, which passes it at run time (spec-v0.0.6.md §1.2): to a function
+-- that takes an implicit argument at run time (`{ω k : Int}`), which is
+-- inferred from it (before, an internal error of TT Lint), and to an
+-- instance that takes it at run time.
+data Tagged (n : Int) (a : Type) = MkTagged a
+
+trait Width a where
+  width : a -> Int
+
+impl {n : Int} -> Width (Tagged n a) where
+  width _ = n
+
+widthOf : {ω k : Int} -> Tagged k Char -> Int
+widthOf t = width t
+
+trait Size a where
+  size : a -> Int
+
+impl Size (Tagged n Char) where
+  size t = widthOf t
+
+trait Wide a where
+  wide : a -> Int
+
+impl Wide (Tagged n Char) where
+  wide t = width t
+
+main : IO ()
+main = do
+  print (size (MkTagged 'x' : Tagged 3 Char))
+  print (wide (MkTagged 'y' : Tagged 4 Char))
