@@ -24,11 +24,11 @@
 //! (`5 - 5` in `map (divNZ 10) [5 - 5]`), is a late value: its type is
 //! not unified with the meta, but with the base type of what the meta
 //! turns out to be, and the refinements of the meta become its marks, as
-//! if it had been checked against them at once (`check_refined`). A meta
-//! that a trait constraint is about when its default is given gets the
-//! base type instead: what was checked against it, the result of a method
-//! (`1 - 1`, `fromInt 0`), is not known to have the refinement, and a
-//! refined type would be trusted for it (BUG-0081).
+//! if it had been checked against them at once (`check_refined`). A
+//! base-only meta (one that a trait constraint is about, `Metas::base_only`)
+//! gets the type without its refinements instead: what was checked against
+//! it, the result of a method (`1 - 1`, `fromInt 0`), is not known to have
+//! them, and a refined type would be trusted for it (BUG-0081).
 
 use super::*;
 
@@ -217,15 +217,47 @@ impl<'r> Elab<'r> {
         }
     }
 
-    /// Whether a pending trait constraint mentions the meta `meta`.
-    fn trait_goal_on(&self, meta: &Val) -> bool {
-        let Val::Neutral(Head::Meta(m), _) = self.ev().force(meta.clone()) else {
-            return false;
+    /// The note of E1200 when `expected` or `actual` has an unsolved
+    /// base-only meta (`Metas::base_only`, BUG-0081) and the other type a
+    /// refinement: a type that a trait constraint is about takes none (`dflt
+    /// : Dflt t => t` used as a `List {d : Int | d /= 0}`).
+    pub(super) fn base_only_note(&self, cx: &Cxt, expected: &Val, actual: &Val) -> Option<String> {
+        let ev = self.ev();
+        let base_only_in = |v: &Val| {
+            let mut found = None;
+            term_any(&self.quote(cx, v), &mut |t| match t {
+                Term::Meta(m) | Term::InsertedMeta(m, _)
+                    if self.metas.is_base_only(*m) && !self.metas.is_solved(*m) =>
+                {
+                    found = Some(*m);
+                    true
+                }
+                _ => false,
+            });
+            found
         };
-        self.pending.borrow().iter().any(|p| match &p.goal {
-            Goal::Instance(goal) => mentions_meta(&self.quote(&p.cx, goal), m),
-            Goal::Int { .. } => false,
-        })
+        let m = match (base_only_in(expected), base_only_in(actual)) {
+            (Some(m), _) if ev.refined_anywhere(cx.lvl(), actual) => m,
+            (_, Some(m)) if ev.refined_anywhere(cx.lvl(), expected) => m,
+            _ => return None,
+        };
+        let on_m = |t: &Term| matches!(t, Term::Meta(x) | Term::InsertedMeta(x, _) if *x == m);
+        let goal = self.pending.borrow().iter().find_map(|p| match &p.goal {
+            Goal::Instance(g) => {
+                let q = self.quote(&p.cx, g);
+                term_any(&q, &mut |t| on_m(t))
+                    .then(|| print_term(&self.prog, &mut p.cx.names.clone(), &q))
+            }
+            Goal::Int { .. } => None,
+        });
+        let what = match goal {
+            Some(g) => format!("the type `_` here is what the constraint `{g}` is about"),
+            None => "a type here is what a trait constraint is about".to_string(),
+        };
+        Some(format!(
+            "{what}: such a type has no refinements, as instances are chosen by base types and \
+             the values that the methods make are not checked against a refinement"
+        ))
     }
 
     /// The refinements of `ty` (metas forced and type aliases unfolded,
@@ -522,10 +554,11 @@ impl<'r> Elab<'r> {
     }
 
     /// Gives the metas of `defaults` that are not solved their defaults. A
-    /// meta that a pending trait constraint is about gets the base type of
-    /// its default instead: what was checked against it may be the result
-    /// of a method (`1 - 1 : a` with `Num a`), which got no mark, and whose
-    /// refined type would be trusted (BUG-0081).
+    /// base-only meta (one that a trait constraint is about,
+    /// `Metas::base_only`) gets its default without refinements instead:
+    /// what was checked against it may be the result of a method (`1 - 1 :
+    /// a` with `Num a`), which got no mark, and whose refined type would be
+    /// trusted (BUG-0081).
     fn give_defaults(&self, defaults: Vec<(u32, Val, Val)>) -> bool {
         let ev = self.ev();
         let mut any = false;
@@ -533,10 +566,11 @@ impl<'r> Elab<'r> {
             if !matches!(ev.force(meta.clone()), Val::Neutral(Head::Meta(_), _)) {
                 continue;
             }
-            let default = if self.trait_goal_on(&meta) {
-                self.refinement_layers(&refined)
-                    .last()
-                    .map_or(refined, |(base, _)| base.clone())
+            let default = if ev.is_base_only(&meta) {
+                match ev.strip_refinements(lvl, &refined, true) {
+                    Some(base) => base,
+                    None => continue,
+                }
             } else {
                 refined
             };
@@ -1003,37 +1037,5 @@ fn strip_subsets(t: &Term, subset: GName) -> Term {
         Term::Lam(x, m, i, a, b) => Term::Lam(x.clone(), *m, *i, go(a), go(b)),
         Term::Let(x, m, a, v, b) => Term::Let(x.clone(), *m, go(a), go(v), go(b)),
         _ => t.clone(),
-    }
-}
-
-/// Whether `t` mentions the meta `m`.
-fn mentions_meta(t: &Term, m: u32) -> bool {
-    match t {
-        Term::Meta(x) | Term::InsertedMeta(x, _) => *x == m,
-        Term::Pi(_, _, _, a, b) | Term::Lam(_, _, _, a, b) | Term::App(a, b, _) => {
-            mentions_meta(a, m) || mentions_meta(b, m)
-        }
-        Term::Let(_, _, a, v, b) => {
-            mentions_meta(a, m) || mentions_meta(v, m) || mentions_meta(b, m)
-        }
-        Term::Case(c) => {
-            mentions_meta(&c.scrut, m)
-                || mentions_meta(&c.ret, m)
-                || c.default.as_ref().is_some_and(|d| mentions_meta(d, m))
-                || c.alts.iter().any(|a| match a {
-                    Alt::Con {
-                        fields,
-                        refine,
-                        body,
-                        ..
-                    } => {
-                        fields.iter().any(|(_, _, t)| mentions_meta(t, m))
-                            || refine.iter().any(|(_, t)| mentions_meta(t, m))
-                            || mentions_meta(body, m)
-                    }
-                    Alt::Lit { body, .. } => mentions_meta(body, m),
-                })
-        }
-        _ => false,
     }
 }

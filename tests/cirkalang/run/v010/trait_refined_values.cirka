@@ -1,0 +1,44 @@
+-- syntax: legacy
+module Main
+
+import Std.Effect
+
+-- Refined values with traits on their base types (BUG-0081, BUG-0114):
+-- what a constraint is about is the base type, so the instances for `Int`
+-- take the values, and the results of the methods are values of `Int`. A
+-- function without constraints keeps the refinement (`keep`). The handler
+-- of `Reader Int` is given the refined value as an `Int`.
+
+nz : Type
+nz = {d : Int | d /= 0}
+
+ds : List nz
+ds = [2, 3, -1]
+
+five : nz
+five = 5
+
+trait Describe t where
+  describe : t -> String
+
+impl Describe Int where
+  describe n = "int " ++ showInt n
+
+asked : Has (Reader Int) es => Eff es Int
+asked = ask
+
+keep : List nz -> List nz
+keep Nil = Nil
+keep (x :: xs) = x :: keep xs
+
+main : IO ()
+main = do
+  printInt (sum ds)
+  printInt (product ds)
+  putStrLn (show ds)
+  print (ds == keep ds)
+  putStrLn (describe five)
+  printInt (max five 7)
+  printInt (sum (map (divNZ 12) (keep ds)))
+  r <- runEff (runReader five asked)
+  printInt r

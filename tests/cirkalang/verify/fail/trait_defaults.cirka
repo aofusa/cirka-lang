@@ -1,0 +1,21 @@
+-- syntax: legacy
+module Main
+
+-- The type variable `a` of `both`, which only the refinement of the
+-- parameter of `divNZ 10` would decide, gets the base type `Int` by
+-- default, as `*` is used on it (BUG-0081, open item 30 of 12-cirkalang.md
+-- §9.1): the methods of `Num` make values that no refinement is checked
+-- on. `divNZ 10` is then used at `Int -> Int`. With the parameter of the
+-- lambda annotated, `a` is the refined type (verify/pass/trait_defaults).
+both : (a -> b) -> (a -> c) -> a -> (b, c)
+both f h x = (f x, h x)
+
+-- The example of spec-v0.1.0.md §4.8, where the result of the lambda
+-- decides `a`.
+sumBoth : (a -> Int) -> (a -> Int) -> a -> Int
+sumBoth f h x = f x + h x
+
+main : IO ()
+main = do
+  printInt (fst (both (divNZ 10) (\d => d * 2) 5))
+  printInt (sumBoth (divNZ 10) (\d => d * 2) 5)

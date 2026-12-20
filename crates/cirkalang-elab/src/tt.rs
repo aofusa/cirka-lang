@@ -1362,6 +1362,46 @@ pub fn term_mentions(t: &Term, i: u32) -> bool {
     }
 }
 
+/// Whether `f` holds of `t` or of a term inside it (the walk stops at the
+/// first such term).
+pub fn term_any(t: &Term, f: &mut impl FnMut(&Term) -> bool) -> bool {
+    if f(t) {
+        return true;
+    }
+    match t {
+        Term::Pi(_, _, _, a, b) | Term::Lam(_, _, _, a, b) | Term::App(a, b, _) => {
+            term_any(a, f) || term_any(b, f)
+        }
+        Term::Let(_, _, a, v, b) => term_any(a, f) || term_any(v, f) || term_any(b, f),
+        Term::Case(c) => {
+            term_any(&c.scrut, f)
+                || term_any(&c.ret, f)
+                || c.default.as_ref().is_some_and(|d| term_any(d, f))
+                || c.alts.iter().any(|a| match a {
+                    Alt::Con {
+                        fields,
+                        refine,
+                        body,
+                        ..
+                    } => {
+                        fields.iter().any(|(_, _, t)| term_any(t, f))
+                            || refine.iter().any(|(_, t)| term_any(t, f))
+                            || term_any(body, f)
+                    }
+                    Alt::Lit { body, .. } => term_any(body, f),
+                })
+        }
+        Term::Var(_)
+        | Term::Global(_)
+        | Term::Type
+        | Term::LType
+        | Term::Lit(_)
+        | Term::Meta(_)
+        | Term::InsertedMeta(..)
+        | Term::Error => false,
+    }
+}
+
 /// Shifts the variables of `t` with index `>= cutoff` by `by` (for moving
 /// a term under `by` new binders).
 pub fn shift(t: &Term, cutoff: u32, by: u32) -> Term {

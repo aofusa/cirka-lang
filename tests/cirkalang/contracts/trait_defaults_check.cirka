@@ -1,0 +1,15 @@
+-- syntax: legacy
+module Main
+
+-- With `--contracts=check`, `divNZ 10`, used at `Int -> Int` where the
+-- type variable `a` of `both` gets the base type by default (BUG-0081,
+-- open item 30; verify/fail/trait_defaults.cirka), checks its argument at
+-- run time. The value read is given as `fromInt n`, of the type that `a`
+-- gets: 5 passes, and 0 breaks the check.
+both : (a -> b) -> (a -> c) -> a -> (b, c)
+both f h x = (f x, h x)
+
+main : IO ()
+main = do
+  n <- readInt
+  printInt (fst (both (divNZ 10) (\d => d * 2) (fromInt n)))

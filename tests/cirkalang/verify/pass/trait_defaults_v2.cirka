@@ -1,0 +1,15 @@
+-- syntax: v2
+-- trait_defaults.cirka in the v2 syntax (BUG-0081, open item 30).
+module Main;
+
+fn both[implicit a : Type, implicit b : Type, implicit c : Type](f : a -> b, h : a -> c, x : a) -> (b, c) { (f x, h x) }
+
+fn sumBoth[implicit a : Type](f : a -> Int, h : a -> Int, x : a) -> Int { f x + h x }
+
+fn main() -> IO () {
+  do {
+    printInt (fst (both (divNZ 10) (\(d : refined(d : Int | d /= 0)) => d * 2) 5));
+    printInt (snd (both (divNZ 10) (\(d : refined(d : Int | d /= 0)) => d * 2) 5));
+    printInt (sumBoth (divNZ 10) (\(d : refined(d : Int | d /= 0)) => d * 2) 5);
+  }
+}

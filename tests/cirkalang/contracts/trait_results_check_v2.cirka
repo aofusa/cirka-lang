@@ -1,0 +1,42 @@
+-- syntax: v2
+-- trait_results_check.cirka in the v2 syntax (BUG-0081): 7 passes every
+-- check, and each of 1, 2, 3, 4 and 9 breaks one.
+module Main;
+
+import Data.Array as A;
+
+fn nz() -> Type { refined(d : Int | d /= 0) }
+
+fn nz2() -> Type { nz }
+
+fn direct(ys : List (refined(d : Int | d /= 0))) -> Int { divNZ 10 (sum ys) }
+
+fn alias(ys : List nz) -> Int { divNZ 10 (sum ys) }
+
+fn aliasOfAlias(ys : List nz2) -> Int { divNZ 10 (sum ys) }
+
+fn g[implicit a : Type, Num a](xs : List a) -> List a { map (\x => x - 4) xs }
+
+fn nested(ys : List nz) -> Int {
+  match g ys {
+    Nil => 0;
+    y :: _ => divNZ 10 y;
+  }
+}
+
+fn indexSum(arr : A.Array Int, xs : List (refined(i : Int | 0 <= i && i < A.size arr))) -> Int {
+  A.index arr (sum xs)
+}
+
+fn nonZero(x : Int) -> nz { if (x /= 0) { x } else { 1 } }
+
+fn main() -> IO () {
+  do {
+    n <- readInt;
+    printInt (direct [nonZero n, -1]);
+    printInt (alias [nonZero n, -2]);
+    printInt (aliasOfAlias [nonZero n, -3]);
+    printInt (nested [nonZero n]);
+    printInt (indexSum (A.fromList [10, 20, 30]) [n - 7, 1]);
+  }
+}

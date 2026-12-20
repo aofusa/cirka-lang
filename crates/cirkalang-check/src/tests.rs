@@ -822,3 +822,59 @@ fn refinements_inside_data_arguments_are_obligations() {
         ]
     );
 }
+
+/// The result of a function with a trait constraint, applied to refined
+/// values, is a value of the base type (BUG-0081): `sumL 1 ys` is not
+/// taken to have the refinement of the elements of `ys` (the instance
+/// makes new values with `add`), so `pos` needs it shown, also with the
+/// refinement written through a type alias of a type alias. Before, the
+/// refinement was assumed, and nothing was proved or checked. With
+/// `--contracts=check`, it is checked at run time.
+#[test]
+fn results_of_trait_constrained_functions_are_not_trusted() {
+    let src = "module Main\n\
+               trait Add a where\n\
+               \x20 add : a -> a -> a\n\
+               impl Add Int where\n\
+               \x20 add x y = primAddInt x y\n\
+               sumL : Add a => a -> List a -> a\n\
+               sumL z Nil = z\n\
+               sumL z (x :: xs) = add x (sumL z xs)\n\
+               nz : Type\n\
+               nz = {d : Int | primLeInt 1 d}\n\
+               nz2 : Type\n\
+               nz2 = nz\n\
+               pos : {d : Int | primLeInt 1 d} -> Int\n\
+               pos d = d\n\
+               direct : List ({d : Int | primLeInt 1 d}) -> Int\n\
+               direct ys = pos (sumL 1 ys)\n\
+               alias2 : List nz2 -> Int\n\
+               alias2 ys = pos (sumL 1 ys)\n";
+    let verb = if cirka_smt::Solver::from_env().is_some() {
+        "prove"
+    } else {
+        "verify"
+    };
+    let (_, c) = checked_in(src, Contracts::Verify);
+    let error = format!("E0501: cannot {verb} the refinement `1 <= (sumL 1 ys)`");
+    assert_eq!(messages(&c), [error.clone(), error]);
+    let (mut prog, c) = checked_in(src, Contracts::Check);
+    assert_eq!(
+        c.unproved
+            .iter()
+            .map(|(_, m)| m.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "contract violated in `Main.direct`: 1 <= (sumL 1 ys)",
+            "contract violated in `Main.alias2`: 1 <= (sumL 1 ys)"
+        ]
+    );
+    insert_checks(&mut prog, &c.unproved);
+    for f in ["Main.direct", "Main.alias2"] {
+        assert!(mentions_global(
+            &prog,
+            body_of(&prog, f),
+            "Prelude.checkContract"
+        ));
+    }
+}

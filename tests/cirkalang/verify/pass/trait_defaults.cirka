@@ -1,0 +1,18 @@
+-- syntax: legacy
+module Main
+
+-- verify/fail/trait_defaults.cirka with the parameter of the lambda
+-- annotated (BUG-0081, open item 30): the type variable `a` is the refined
+-- type, which `divNZ 10` takes as it is and `5` is proved to have; `d * 2`
+-- is an `Int`.
+both : (a -> b) -> (a -> c) -> a -> (b, c)
+both f h x = (f x, h x)
+
+sumBoth : (a -> Int) -> (a -> Int) -> a -> Int
+sumBoth f h x = f x + h x
+
+main : IO ()
+main = do
+  printInt (fst (both (divNZ 10) (\(d : {d : Int | d /= 0}) => d * 2) 5))
+  printInt (snd (both (divNZ 10) (\(d : {d : Int | d /= 0}) => d * 2) 5))
+  printInt (sumBoth (divNZ 10) (\(d : {d : Int | d /= 0}) => d * 2) 5)

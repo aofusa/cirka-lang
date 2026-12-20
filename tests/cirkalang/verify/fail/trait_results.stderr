@@ -1,0 +1,32 @@
+error[E0501]: cannot prove the refinement `(sum ys) /= 0`
+  --> tests/cirkalang/verify/fail/trait_results.cirka:21:22
+   |
+21 | direct ys = divNZ 10 (sum ys)
+   |                      ^^^^^^^^ in `Main.direct`
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from
+error[E0501]: cannot prove the refinement `(sum ys) /= 0`
+  --> tests/cirkalang/verify/fail/trait_results.cirka:24:21
+   |
+24 | alias ys = divNZ 10 (sum ys)
+   |                     ^^^^^^^^ in `Main.alias`
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from
+error[E0501]: cannot prove the refinement `(sum ys) /= 0`
+  --> tests/cirkalang/verify/fail/trait_results.cirka:27:28
+   |
+27 | aliasOfAlias ys = divNZ 10 (sum ys)
+   |                            ^^^^^^^^ in `Main.aliasOfAlias`
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from
+error[E0501]: cannot prove the refinement `y /= 0`
+  --> tests/cirkalang/verify/fail/trait_results.cirka:36:24
+   |
+36 |   (y :: _) => divNZ 10 y
+   |                        ^ in `Main.nested`
+   = note: counterexample: y = 0
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from
+error[E0501]: cannot prove the refinement `(0 <= (sum xs)) && ((sum xs) < (size arr))`
+  --> tests/cirkalang/verify/fail/trait_results.cirka:40:31
+   |
+40 | indexSum arr xs = A.index arr (sum xs)
+   |                               ^^^^^^^^ in `Main.indexSum`
+   = note: counterexample: primArraySize arr = 0
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from

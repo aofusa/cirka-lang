@@ -1,0 +1,47 @@
+-- syntax: legacy
+module Main
+
+import Data.Array as A
+
+-- The type that a trait constraint is about is a base type where the
+-- function is applied (BUG-0081): `sum` and `g` make new values with the
+-- methods of `Num` (`+`, `-`, `fromInt 0`), which need not have the
+-- refinement of the elements of the list, so their results are values of
+-- the base type, whose refinements must be shown where they are needed.
+-- None of it holds here. Before, the refinement of the elements was
+-- trusted for the results, also written through a type alias.
+
+nz : Type
+nz = {d : Int | d /= 0}
+
+nz2 : Type
+nz2 = nz
+
+direct : List ({d : Int | d /= 0}) -> Int
+direct ys = divNZ 10 (sum ys)
+
+alias : List nz -> Int
+alias ys = divNZ 10 (sum ys)
+
+aliasOfAlias : List nz2 -> Int
+aliasOfAlias ys = divNZ 10 (sum ys)
+
+-- The elements of a list that a function with the constraint makes.
+g : Num a => List a -> List a
+g xs = map (\x => x - 4) xs
+
+nested : List nz -> Int
+nested ys = case g ys of
+  Nil => 0
+  (y :: _) => divNZ 10 y
+
+-- A sum of indices is not an index.
+indexSum : (arr : A.Array Int) -> List ({i : Int | 0 <= i && i < A.size arr}) -> Int
+indexSum arr xs = A.index arr (sum xs)
+
+main : IO ()
+main = do
+  printInt (direct [1, -1])
+  printInt (alias [2, -2])
+  printInt (aliasOfAlias [3, -3])
+  printInt (nested [4])

@@ -2762,3 +2762,193 @@ fn aliases_of_type_formers_take_applied_metas() {
         "{d:?}"
     );
 }
+
+/// [`coerce_prelude`] with a trait over numbers (`Add`, implemented for
+/// `Int`) and `sumL : Add a => a -> List a -> a` (BUG-0081, BUG-0114).
+fn trait_prelude() -> String {
+    format!(
+        "{}\
+         trait Add a where\n\
+         \x20 add : a -> a -> a\n\
+         impl Add Int where\n\
+         \x20 add x y = primAddInt x y\n\
+         sumL : Add a => a -> List a -> a\n\
+         sumL z Nil = z\n\
+         sumL z (x :: xs) = add x (sumL z xs)\n",
+        coerce_prelude()
+    )
+}
+
+/// The implicit argument that the global `g` is first applied to in the
+/// body of the definition `def` of `p`.
+fn implicit_arg_of(p: &tt::Program, def: &str, g: &str) -> String {
+    let find = |n: &str| {
+        let i = p
+            .names
+            .iter()
+            .position(|x| x == n)
+            .unwrap_or_else(|| panic!("no `{n}`"));
+        tt::GName(i as u32)
+    };
+    let (d, head) = (find(def), find(g));
+    let tt::Global::Def { body: Some(b), .. } = p.get(d) else {
+        panic!("`{def}` has no body");
+    };
+    let mut found = None;
+    tt::term_any(b, &mut |t| match t {
+        tt::Term::App(f, a, tt::Icit::Impl) if matches!(&**f, tt::Term::Global(h) if *h == head) => {
+            found = Some(tt::print_term(p, &mut Vec::new(), a));
+            true
+        }
+        _ => false,
+    });
+    found.unwrap_or_else(|| panic!("`{def}` does not apply `{g}`"))
+}
+
+/// The type that a trait constraint is about is a base type where the
+/// function is applied (BUG-0081): `sumL 1 ys` with `ys` a list of refined
+/// values instantiates `a` to `Int`, so its result is an `Int` that `pos`
+/// checks, not a refined value that would be trusted (`sumL` makes new
+/// values with `add`). Also with the refinement written through a type
+/// alias, an alias of it, and inside the argument of a function whose
+/// result is a list. A function without a constraint keeps the refined
+/// type (`idL`).
+#[test]
+fn trait_constrained_metas_take_base_types() {
+    let p = ok_with(
+        &trait_prelude(),
+        "module Main\n\
+         nz : Type\n\
+         nz = {d : Int | primLeInt 1 d}\n\
+         nz2 : Type\n\
+         nz2 = nz\n\
+         pos : {d : Int | primLeInt 1 d} -> Int\n\
+         pos d = d\n\
+         idL : List a -> List a\n\
+         idL xs = xs\n\
+         g : Add a => List a -> List a\n\
+         g xs = xs\n\
+         direct : List ({d : Int | primLeInt 1 d}) -> Int\n\
+         direct ys = pos (sumL 1 ys)\n\
+         alias : List nz -> Int\n\
+         alias ys = pos (sumL 1 ys)\n\
+         alias2 : List nz2 -> Int\n\
+         alias2 ys = pos (sumL 1 ys)\n\
+         nested : List nz -> List Int\n\
+         nested ys = g ys\n\
+         kept : List nz -> List nz\n\
+         kept ys = idL ys\n",
+    );
+    for def in ["direct", "alias", "alias2"] {
+        assert_eq!(
+            implicit_arg_of(&p, &format!("Main.{def}"), "Prelude.sumL"),
+            "Int",
+            "{def}"
+        );
+    }
+    assert_eq!(implicit_arg_of(&p, "Main.nested", "Main.g"), "Int");
+    let kept = implicit_arg_of(&p, "Main.kept", "Main.idL");
+    assert!(kept == "nz" || kept.contains("primLeInt 1"), "{kept}");
+    // The result of `sumL` is checked where `pos` needs the refinement.
+    let out = tt::print_program(&p);
+    for def in ["direct", "alias", "alias2"] {
+        let body = body_of(&out, def);
+        assert!(
+            body.starts_with("\\ys => pos (primRefine (\\d => primLeInt 1 d) ")
+                && body.ends_with(" (sumL 1 ys))"),
+            "{out}"
+        );
+    }
+}
+
+/// A type that a trait constraint is about takes no refinement (BUG-0081):
+/// a list of refined values made by a function with the constraint is not
+/// such a list (E1200 with the note on adding a refinement inside `List`),
+/// nor is a refined type the argument of an invariant data type there, and
+/// the value of a method used as a refined type is E1200 with the note on
+/// the constraint.
+#[test]
+fn trait_constrained_metas_take_no_refinements() {
+    let defs = "module Main\n\
+                nz : Type\n\
+                nz = {d : Int | primLeInt 1 d}\n\
+                g : Add a => List a -> List a\n\
+                g xs = xs\n\
+                data Cell a = MkCell (a -> a) a\n\
+                useCell : Add a => Cell a -> Int\n\
+                useCell c = 0\n\
+                trait Dflt t where\n\
+                \x20 dflt : t\n\
+                impl Dflt (List Int) where\n\
+                \x20 dflt = 1 :: Nil\n";
+    let first = |src: &str| {
+        let (e, _) = elab_with(&trait_prelude(), &format!("{defs}{src}"));
+        e.diags
+            .iter()
+            .find(|d| d.code.as_deref() == Some("E1200"))
+            .unwrap_or_else(|| panic!("{src}: {:?}", codes(&e)))
+            .clone()
+    };
+    let d = first("k : List nz -> List nz\nk ys = g ys\n");
+    assert!(
+        d.notes.iter().any(|n| n
+            == "a refinement inside the argument of `List` cannot be added without checking \
+                the elements"),
+        "{d:?}"
+    );
+    let d = first("c : Cell nz -> Int\nc x = useCell x\n");
+    assert!(
+        d.notes
+            .iter()
+            .any(|n| n.contains("what the constraint `Add (_ x)` is about")),
+        "{d:?}"
+    );
+    let d = first("firstNZ : List nz\nfirstNZ = dflt\n");
+    assert!(
+        d.notes
+            .iter()
+            .any(|n| n.contains("what the constraint `Dflt _` is about")),
+        "{d:?}"
+    );
+}
+
+/// A meta that only the refinement of a function value solves gets the
+/// base type by default when a trait constraint is about it (BUG-0081,
+/// open item 30): `pos` is then used at `Int -> Int`, a coercion whose
+/// mark `cirkalang-check` proves or checks. Without the constraint
+/// (`free`), the meta gets the refined type by default; with the parameter
+/// of the lambda annotated with the refinement, the meta is the refined
+/// type. Then `pos` needs no coercion.
+#[test]
+fn trait_constrained_defaults_are_base_types() {
+    let p = ok_with(
+        &trait_prelude(),
+        "module Main\n\
+         pos : {d : Int | primLeInt 1 d} -> Int\n\
+         pos d = d\n\
+         both : (a -> b) -> (a -> c) -> a -> Pair b c\n\
+         both f g x = MkPair (f x) (g x)\n\
+         first : Pair b c -> b\n\
+         first (MkPair x _) = x\n\
+         plain : Int\n\
+         plain = first (both pos (\\d => add d d) 5)\n\
+         free : Int\n\
+         free = first (both pos (\\d => d) 5)\n\
+         annotated : Int\n\
+         annotated = first (both pos (\\(d : {d : Int | primLeInt 1 d}) => add d d) 5)\n",
+    );
+    assert_eq!(
+        coerced_sites(&p),
+        [(
+            "Main.plain".into(),
+            Some("d".into()),
+            false,
+            "Main.pos".into()
+        )]
+    );
+    assert_eq!(implicit_arg_of(&p, "Main.plain", "Main.both"), "Int");
+    assert_eq!(
+        implicit_arg_of(&p, "Main.free", "Main.both"),
+        "{d : Int | primLeInt 1 d}"
+    );
+}

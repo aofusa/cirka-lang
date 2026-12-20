@@ -1629,6 +1629,12 @@ impl<'r> Elab<'r> {
                                  type) nor where a type variable stands for its type",
                             ),
                     };
+                } else if let Some(note) = self.base_only_note(cx, expected, actual) {
+                    // A type that a trait constraint is about (BUG-0081).
+                    d = d.with_note(note).with_help(
+                        "give the value a type without the refinement here, and check the \
+                         refinement where it is needed (with `if`)",
+                    );
                 } else if let Some(k) = self.capability_of(expected) {
                     let k = self.prog.short_name(k);
                     d = d
@@ -2056,6 +2062,8 @@ impl<'r> Elab<'r> {
                 Search::Found(d) => Some(d),
                 Search::NotFound => None,
                 Search::Stuck => {
+                    // As for the constraints of functions (BUG-0081).
+                    self.ev().mark_base_only(cx.lvl(), &goal);
                     let meta = self.fresh_meta(cx, span);
                     self.pending.borrow_mut().push(Pending {
                         meta: meta.clone(),
@@ -2246,6 +2254,11 @@ impl<'r> Elab<'r> {
                         );
                     }
                     if self.trait_of(&dom).is_some() {
+                        // What the constraint is about is a base type
+                        // (BUG-0081): instances are chosen by base types,
+                        // and the methods make values of the type that no
+                        // refinement is checked on (`x - x`, `fromInt 0`).
+                        self.ev().mark_base_only(cx.lvl(), &dom);
                         self.pending.borrow_mut().push(Pending {
                             meta: m.clone(),
                             cx: cx.clone(),

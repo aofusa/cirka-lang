@@ -1,0 +1,40 @@
+-- syntax: v2
+-- trait_refined_values.cirka in the v2 syntax (BUG-0081, BUG-0114).
+module Main;
+
+import Std.Effect;
+
+fn nz() -> Type { refined(d : Int | d /= 0) }
+
+fn ds() -> List nz { [2, 3, -1] }
+
+fn five() -> nz { 5 }
+
+trait Describe(t : Type) { fn describe(t) -> String; }
+
+impl Describe Int {
+  fn describe(n) { "int " ++ showInt n }
+}
+
+fn asked[implicit es : List Type, Has (Reader Int) es]() -> Eff es Int { ask }
+
+fn keep(xs : List nz) -> List nz {
+  match xs {
+    Nil => Nil;
+    x :: rest => x :: keep rest;
+  }
+}
+
+fn main() -> IO () {
+  do {
+    printInt (sum ds);
+    printInt (product ds);
+    putStrLn (show ds);
+    print (ds == keep ds);
+    putStrLn (describe five);
+    printInt (max five 7);
+    printInt (sum (map (divNZ 12) (keep ds)));
+    r <- runEff (runReader five asked);
+    printInt r;
+  }
+}

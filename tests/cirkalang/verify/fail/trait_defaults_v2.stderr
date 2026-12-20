@@ -1,0 +1,16 @@
+error[E0501]: cannot prove the refinement of the parameter `d` of `Prelude.divNZ`: `d /= 0`
+  --> tests/cirkalang/verify/fail/trait_defaults_v2.cirka:12:25
+   |
+12 |     printInt (fst (both (divNZ 10) (\d => d * 2) 5));
+   |                         ^^^^^^^^^^ in `Main.main`
+   = note: counterexample: d = 0
+   = note: it is used as a value of type `Int -> Int`, whose parameter does not have this refinement
+   = help: pass a function that checks its argument and handles the values without this refinement, `\d => if (d /= 0) { … } else { … }`, or give this refinement to the type of the values it is applied to
+error[E0501]: cannot prove the refinement of the parameter `d` of `Prelude.divNZ`: `d /= 0`
+  --> tests/cirkalang/verify/fail/trait_defaults_v2.cirka:13:23
+   |
+13 |     printInt (sumBoth (divNZ 10) (\d => d * 2) 5);
+   |                       ^^^^^^^^^^ in `Main.main`
+   = note: counterexample: d = 0
+   = note: it is used as a value of type `Int -> Int`, whose parameter does not have this refinement
+   = help: pass a function that checks its argument and handles the values without this refinement, `\d => if (d /= 0) { … } else { … }`, or give this refinement to the type of the values it is applied to

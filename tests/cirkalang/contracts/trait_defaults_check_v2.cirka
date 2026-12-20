@@ -1,0 +1,13 @@
+-- syntax: v2
+-- trait_defaults_check.cirka in the v2 syntax (BUG-0081, open item 30): 5
+-- passes, and 0 breaks the check.
+module Main;
+
+fn both[implicit a : Type, implicit b : Type, implicit c : Type](f : a -> b, h : a -> c, x : a) -> (b, c) { (f x, h x) }
+
+fn main() -> IO () {
+  do {
+    n <- readInt;
+    printInt (fst (both (divNZ 10) (\d => d * 2) (fromInt n)));
+  }
+}

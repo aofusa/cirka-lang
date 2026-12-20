@@ -50,6 +50,11 @@ always x = MkPred (\y => True)
 anyNZ : Int -> Pred nz
 anyNZ n = always n
 
+-- The same function on `Int`.
+--
+divSum : List nz -> Int
+divSum ys = let s = sum ys in if s /= 0 then safeDiv 10 s else 0
+
 main : IO ()
 main = do
   n <- readInt
@@ -61,3 +66,4 @@ main = do
   r <- asInt (readNZ n)
   printInt r
   printInt (if holds (anyNZ n) (nonZero n) then 1 else 0)
+  printInt (divSum (keep n))

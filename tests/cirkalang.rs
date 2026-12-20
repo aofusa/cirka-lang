@@ -1403,7 +1403,9 @@ fn cirkalang_preconditions_cost_nothing() {
 /// the same program without them, with `--contracts=off` and, once Z3
 /// proves them, with `verify` and `check`: no call to the identity of the
 /// marks is left, even unoptimized, and no wrapper or check of a
-/// coercion.
+/// coercion. So does the result of a function with a trait constraint on
+/// refined values, which a condition shows to have the refinement
+/// (BUG-0081).
 #[test]
 fn cirkalang_refined_values_cost_nothing() {
     let root = repo_root().join("tests/cirkalang/contracts");
@@ -1448,7 +1450,7 @@ fn cirkalang_refined_values_cost_nothing() {
             );
             if level == 2 {
                 let r = cirka_mir::interp::run(&with.mir, b"5\n", u64::MAX).unwrap();
-                assert_eq!(r.stdout, "15\n15\n5\n10\n5\n5\n1\n");
+                assert_eq!(r.stdout, "15\n15\n5\n10\n5\n5\n1\n15\n");
             }
         }
     }
@@ -1535,6 +1537,39 @@ fn cirkalang_preconditions_checked_at_run_time() {
     }
 }
 
+/// The refinements checked at run time in `trait_results_check` (both
+/// syntaxes, [`cirkalang_refined_values_checked_at_run_time`]): the
+/// results of `sum` and of `g` are values of the base type.
+const TRAIT_RESULTS_WARNED: &[&str] = &[
+    "`(sum ys) /= 0`",
+    "`y /= 0`",
+    "`(0 <= (sum xs)) && ((sum xs) < (size arr))`",
+];
+
+/// The inputs that break the checks of `trait_results_check`: the sum of a
+/// list of values that are not 0 is 0, written directly, through a type
+/// alias and an alias of it; a value that `g` makes is 0; a sum of indices
+/// is not an index.
+const TRAIT_RESULTS_BROKEN: &[(&str, &str)] = &[
+    ("1\n", "contract violated in `Main.direct`: (sum ys) /= 0"),
+    ("2\n", "contract violated in `Main.alias`: (sum ys) /= 0"),
+    (
+        "3\n",
+        "contract violated in `Main.aliasOfAlias`: (sum ys) /= 0",
+    ),
+    ("4\n", "contract violated in `Main.nested`: y /= 0"),
+    (
+        "9\n",
+        "contract violated in `Main.indexSum`: (0 <= (sum xs)) && ((sum xs) < (size arr))",
+    ),
+];
+
+/// The input that breaks the check of `trait_defaults_check`.
+const TRAIT_DEFAULTS_BROKEN: &[(&str, &str)] = &[(
+    "0\n",
+    "contract violated in `Main.main`: parameter `d` of `Prelude.divNZ`: d /= 0",
+)];
+
 /// With `--contracts=check`, what a function value must meet where it is
 /// used at a function type without its refinements (BUG-0074) is checked
 /// in the wrapper of the value, which then runs: `map (divNZ 100) xs`
@@ -1544,8 +1579,11 @@ fn cirkalang_preconditions_checked_at_run_time() {
 /// the leak check when the program ends normally). Also refinements that
 /// mention earlier parameters of the value, each checked on the parameter
 /// it names, results and lambdas, and values checked against a parameter
-/// type that only a refinement solves (review of FEAT-0306). It needs no
-/// Z3: nothing here can be proved.
+/// type that only a refinement solves (review of FEAT-0306). The results
+/// of functions with a trait constraint, values of the base type, are
+/// checked where a refinement is needed (BUG-0081): before, the refinement
+/// of the elements of a list was trusted for `sum ys`, which divided by
+/// zero. It needs no Z3: nothing here can be proved.
 #[test]
 fn cirkalang_refined_values_checked_at_run_time() {
     cirka_testkit::init();
@@ -1553,7 +1591,7 @@ fn cirkalang_refined_values_checked_at_run_time() {
     let cfg = cirka_driver::Config::from_env();
     let root = repo_root().join("tests/cirkalang/contracts");
     type Broken<'a> = &'a [(&'a str, &'a str)];
-    let cases: [(&str, &[&str], &[&str], (&str, &str), Broken); 5] = [
+    let cases: [(&str, &[&str], &[&str], (&str, &str), Broken); 9] = [
         (
             "refined_values_check",
             &["--contracts=check"],
@@ -1653,6 +1691,37 @@ fn cirkalang_refined_values_checked_at_run_time() {
                     "contract violated in `Main.main`: parameter `d` of `Prelude.divNZ`: d /= 0",
                 ),
             ],
+        ),
+        // The results of functions with a trait constraint (BUG-0081).
+        (
+            "trait_results_check",
+            &["--syntax=legacy", "--contracts=check"],
+            TRAIT_RESULTS_WARNED,
+            ("7\n", "1\n2\n2\n3\n20\n"),
+            TRAIT_RESULTS_BROKEN,
+        ),
+        (
+            "trait_results_check_v2",
+            &["--syntax=v2", "--contracts=check"],
+            TRAIT_RESULTS_WARNED,
+            ("7\n", "1\n2\n2\n3\n20\n"),
+            TRAIT_RESULTS_BROKEN,
+        ),
+        // The default of a type variable that a trait constraint is about
+        // (BUG-0081, open item 30).
+        (
+            "trait_defaults_check",
+            &["--syntax=legacy", "--contracts=check"],
+            &["of the parameter `d` of `Prelude.divNZ`"],
+            ("5\n", "2\n"),
+            TRAIT_DEFAULTS_BROKEN,
+        ),
+        (
+            "trait_defaults_check_v2",
+            &["--syntax=v2", "--contracts=check"],
+            &["of the parameter `d` of `Prelude.divNZ`"],
+            ("5\n", "2\n"),
+            TRAIT_DEFAULTS_BROKEN,
         ),
     ];
     for (name, flags, warned, (input, output), broken) in cases {
