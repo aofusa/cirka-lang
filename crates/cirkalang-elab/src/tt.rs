@@ -62,11 +62,15 @@ impl Mult {
 /// syntaxes (open item 34 of 12-cirkalang.md §9.1). Diagnostics print
 /// terms in the notation of the file of their primary label (the rule of
 /// their helps, ADR-162), and `--dump=tt` in that of the program
-/// ([`Program::notation`]). The v2 notation uses the forms of the v2
-/// syntax wherever it has one; the forms that no syntax can write are
-/// the same in both: a precondition in a function type, `{requires p} ->
-/// B`, an implicit lambda, `\{x} => e`, and an erased field in a pattern,
-/// `C {n} x`.
+/// ([`Program::notation_of`], [`Program::notation`]). The v2 notation uses
+/// the forms of the v2 syntax wherever it has one; the forms that no
+/// syntax can write are the same in both: a precondition in a function
+/// type, `{requires p} -> B`, and an implicit lambda, `\{x} => e`. A
+/// pattern binds its fields as each syntax does, plus one display-only
+/// mark in braces: the legacy notation marks an erased field, `C {n} x`;
+/// the v2 one binds an erased field as any other, `C n x` (its
+/// multiplicity follows from the match), and marks an implicit field,
+/// which no pattern writes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Notation {
     /// `{x : A | p}`, `{a : Type} ->`, `{ω _ : Show a} ->`, `(0 x : A)
@@ -75,8 +79,8 @@ pub enum Notation {
     #[default]
     Legacy,
     /// `refined(x : A | p)`, `[implicit a : Type, Show a] ->`, `(erased x
-    /// : A) ->`, `(lin x : A) ->`, `x === y`, `{ let x = v; e }`, `match e
-    /// { P => a; … }`.
+    /// : A) ->`, `(lin x : A) ->`, `x === y`, `{ let erased x = v; e }`,
+    /// `match e { y :: ys => a; … }`, an operator as a value `(+)`.
     V2,
 }
 
@@ -1036,9 +1040,12 @@ impl Program {
 
     /// The notation of the syntax of the file `file`: a diagnostic prints
     /// terms in that of the file of its primary label (open item 34 of
-    /// 12-cirkalang.md §9.1).
+    /// 12-cirkalang.md §9.1). A place in no file (`Span::DUMMY`) is in
+    /// that of the program ([`Program::notation`]), in every stage.
     pub fn notation_of(&self, file: cirka_diagnostics::FileId) -> Notation {
-        if self.v2_files.contains(&file) {
+        if file == cirka_diagnostics::Span::DUMMY.file {
+            self.notation()
+        } else if self.v2_files.contains(&file) {
             Notation::V2
         } else {
             Notation::Legacy
@@ -1048,8 +1055,10 @@ impl Program {
     /// The notation of the syntax of the program, that of its root module
     /// (`--dump=tt`, [`print_program`]).
     pub fn notation(&self) -> Notation {
-        self.root_file
-            .map_or(Notation::Legacy, |f| self.notation_of(f))
+        match self.root_file {
+            Some(f) if self.v2_files.contains(&f) => Notation::V2,
+            _ => Notation::Legacy,
+        }
     }
 }
 
@@ -1088,6 +1097,12 @@ fn mult_prefix(m: Mult, n: Notation) -> &'static str {
     }
 }
 
+/// `x` is the name of an operator (`+`, `::`), not of a function or a
+/// constructor: it is written infix, and in parentheses as a value.
+fn is_operator(x: &str) -> bool {
+    x.starts_with(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\''))
+}
+
 /// `a` is a constraint: a trait applied to arguments (the type of an
 /// instance argument, `[C a] ->` in the v2 notation).
 fn is_constraint(p: &Program, a: &Term) -> bool {
@@ -1117,6 +1132,12 @@ fn pt(p: &Program, n: Notation, names: &mut Vec<Name>, t: &Term, prec: u8, s: &m
                     let _ = write!(s, "#{i}");
                 }
             }
+        }
+        // An operator that is not applied to its two operands is a value,
+        // `(+)` in the v2 notation (where `- 10` and `(/ 1)` mean other
+        // things).
+        Term::Global(g) if v2 && is_operator(p.short_name(*g)) => {
+            let _ = write!(s, "({})", p.short_name(*g));
         }
         Term::Global(g) => s.push_str(p.short_name(*g)),
         Term::Type => s.push_str("Type"),
@@ -1188,8 +1209,7 @@ fn pt(p: &Program, n: Notation, names: &mut Vec<Name>, t: &Term, prec: u8, s: &m
                 return;
             }
             if let (Term::Global(g), [l, r]) = (h, explicit.as_slice())
-                && p.short_name(*g)
-                    .starts_with(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\''))
+                && is_operator(p.short_name(*g))
             {
                 paren(s, prec > 0);
                 pt(p, n, names, l, 1, s);
@@ -1319,15 +1339,16 @@ fn pt(p: &Program, n: Notation, names: &mut Vec<Name>, t: &Term, prec: u8, s: &m
             }
         }
         // A `let` of the v2 notation is a block, with the `let`s that
-        // follow it: `{ let x = v; let y = w; e }`.
+        // follow it: `{ let x = v; let erased y = w; e }` (with the
+        // multiplicity, as for a binder: `let lin x = v;`).
         Term::Let(..) if v2 => {
             paren(s, prec > 1);
             s.push_str("{ ");
             let base = names.len();
             let mut t = t;
-            while let Term::Let(x, _, _, v, b) = t {
+            while let Term::Let(x, m, _, v, b) = t {
                 let x2 = fresh_name(names, x);
-                let _ = write!(s, "let {x2} = ");
+                let _ = write!(s, "let {}{x2} = ", mult_prefix(*m, n));
                 pt(p, n, names, v, 0, s);
                 s.push_str("; ");
                 names.push(x2);
@@ -1373,19 +1394,52 @@ fn pt(p: &Program, n: Notation, names: &mut Vec<Name>, t: &Term, prec: u8, s: &m
                 }
                 s.push(' ');
                 match a {
+                    // The legacy notation marks an erased field, `S {k}`.
+                    // The v2 one binds the fields as v2 patterns do: an
+                    // erased field as any other (`S k`: its multiplicity
+                    // follows from the match), and the two fields of an
+                    // operator infix (`y :: ys`). An implicit field, which
+                    // no pattern writes, is in braces there (display-only,
+                    // as an implicit lambda).
                     Alt::Con {
                         con, fields, body, ..
                     } => {
-                        s.push_str(p.short_name(*con));
+                        let cn = p.short_name(*con);
+                        let icits = match p.get(*con) {
+                            Global::Con { field_icits, .. } => field_icits.as_slice(),
+                            _ => &[],
+                        };
                         let base = names.len();
-                        for (x, m, _) in fields {
+                        // Each field's name, and whether it is in braces.
+                        let mut bound = Vec::with_capacity(fields.len());
+                        for (j, (x, m, _)) in fields.iter().enumerate() {
                             let x2 = fresh_name(names, x);
-                            if *m == Mult::Zero {
-                                let _ = write!(s, " {{{x2}}}");
+                            let braced = if v2 {
+                                icits.get(j) == Some(&Icit::Impl)
                             } else {
-                                let _ = write!(s, " {x2}");
-                            }
+                                *m == Mult::Zero
+                            };
+                            bound.push((x2.clone(), braced));
                             names.push(x2);
+                        }
+                        match bound.as_slice() {
+                            [(l, false), (r, false)] if v2 && is_operator(cn) => {
+                                let _ = write!(s, "{l} {cn} {r}");
+                            }
+                            _ => {
+                                if v2 && is_operator(cn) {
+                                    let _ = write!(s, "({cn})");
+                                } else {
+                                    s.push_str(cn);
+                                }
+                                for (x2, braced) in &bound {
+                                    if *braced {
+                                        let _ = write!(s, " {{{x2}}}");
+                                    } else {
+                                        let _ = write!(s, " {x2}");
+                                    }
+                                }
+                            }
                         }
                         s.push_str(" => ");
                         pt(p, n, names, body, 0, s);
@@ -1517,11 +1571,7 @@ pub fn shift(t: &Term, cutoff: u32, by: u32) -> Term {
 /// Prints the definitions for dumps (`--dump=tt`), in the notation of the
 /// program ([`Program::notation`]).
 pub fn print_program(p: &Program) -> String {
-    print_program_in(p, p.notation())
-}
-
-/// [`print_program`] in the notation `n`.
-pub fn print_program_in(p: &Program, n: Notation) -> String {
+    let n = p.notation();
     let mut s = String::new();
     for g in &p.order {
         let name = p.name(*g).to_string();

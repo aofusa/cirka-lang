@@ -2349,6 +2349,162 @@ fn terms_print_in_both_notations() {
         "printInt (case True of { True => 1 })",
         "printInt (match True { True => 1 })",
     );
+    // A block and a `match` are operands in the v2 notation: without
+    // parentheses as the operand of an operator and as the domain of a
+    // function type (precedence 1).
+    let plus = |a: Term, b: Term| app(app(g("Prelude.+"), a), b);
+    let block = || {
+        Term::Let(
+            "y".into(),
+            Many,
+            Rc::new(int()),
+            Rc::new(lit(1)),
+            Rc::new(Term::Var(0)),
+        )
+    };
+    let on_true = || case(g("Prelude.True"), vec![("Prelude.True", lit(1))]);
+    check(
+        plus(on_true(), block()),
+        "(case True of { True => 1 }) + (let y = 1 in y)",
+        "match True { True => 1 } + { let y = 1; y }",
+    );
+    check(
+        pi("_", Many, Expl, on_true(), int()),
+        "(case True of { True => 1 }) -> Int",
+        "match True { True => 1 } -> Int",
+    );
+    // The multiplicity of a `let` is written in the v2 notation, as v2
+    // writes it (`let x = v;` alone is ω, or linear by its value); the
+    // legacy notation does not write it, as before.
+    check(
+        Term::Let(
+            "y".into(),
+            Zero,
+            Rc::new(int()),
+            Rc::new(lit(1)),
+            Rc::new(Term::Let(
+                "z".into(),
+                One,
+                Rc::new(int()),
+                Rc::new(lit(2)),
+                Rc::new(Term::Var(0)),
+            )),
+        ),
+        "let y = 1 in let z = 2 in z",
+        "{ let erased y = 1; let lin z = 2; z }",
+    );
+    // An operator that is not applied to its two operands is a value:
+    // `(-)` in the v2 notation, where `(- n)` is a negative number and
+    // `(/ n)` a section.
+    check(
+        arg(app(g("Prelude.-"), lit(10))),
+        "printInt (- 10)",
+        "printInt ((-) 10)",
+    );
+    check(arg(g("Prelude.+")), "printInt +", "printInt (+)");
+    check(plus(lit(1), lit(2)), "1 + 2", "1 + 2");
+    // Patterns: the v2 notation binds the fields as v2 patterns do, those
+    // of an operator constructor infix and an erased field as any other;
+    // the legacy notation marks an erased field, as before.
+    let con = |c: &str, fields: &[(&str, tt::Mult)], body: Term| tt::Alt::Con {
+        con: global(&p, c),
+        fields: fields
+            .iter()
+            .map(|(x, m)| (tt::Name::from(*x), *m, int()))
+            .collect(),
+        refine: Vec::new(),
+        body,
+    };
+    let match_on = |scrut: Term, alts: Vec<tt::Alt>| {
+        Term::Case(Rc::new(tt::Case {
+            scrut,
+            ret: int(),
+            alts,
+            default: None,
+        }))
+    };
+    let len = lam(
+        "xs",
+        int(),
+        match_on(
+            Term::Var(0),
+            vec![
+                con("Prelude.Nil", &[], lit(0)),
+                con(
+                    "Prelude.::",
+                    &[("y", Many), ("ys", Many)],
+                    plus(lit(1), Term::Var(0)),
+                ),
+            ],
+        ),
+    );
+    check(
+        len,
+        "\\xs => case xs of { Nil => 0; :: y ys => 1 + ys }",
+        "\\xs => match xs { Nil => 0; y :: ys => 1 + ys }",
+    );
+    let erased_field = lam(
+        "k",
+        g("Prelude.Nat"),
+        match_on(
+            Term::Var(0),
+            vec![
+                con("Prelude.Z", &[], g("Prelude.True")),
+                con("Prelude.S", &[("s", Zero)], g("Prelude.False")),
+            ],
+        ),
+    );
+    check(
+        erased_field,
+        "\\k => case k of { Z => True; S {s} => False }",
+        "\\k => match k { Z => True; S s => False }",
+    );
+    // An implicit field, which no pattern writes: in braces in both
+    // (display-only).
+    let refl = lam(
+        "p",
+        int(),
+        match_on(
+            Term::Var(0),
+            vec![con("Prelude.Refl", &[("x", Zero)], lit(1))],
+        ),
+    );
+    check(
+        refl,
+        "\\p => case p of { Refl {x} => 1 }",
+        "\\p => match p { Refl {x} => 1 }",
+    );
+    // An instance argument that the rest of the type uses is a binder in
+    // the brackets of the v2 notation.
+    check(
+        pi(
+            "a",
+            Zero,
+            Impl,
+            Term::Type,
+            pi(
+                "d",
+                Many,
+                Impl,
+                app(g("Prelude.Show"), Term::Var(0)),
+                pi("p", Many, Expl, eq(Term::Var(0), Term::Var(0)), int()),
+            ),
+        ),
+        "{a : Type} -> {ω d : Show a} -> Equal d d -> Int",
+        "[implicit a : Type, many d : Show a] -> (d === d) -> Int",
+    );
+    // An implicit lambda: display-only, alike in both notations.
+    check(
+        Term::Lam(
+            "x".into(),
+            Many,
+            Impl,
+            Rc::new(int()),
+            Rc::new(Term::Var(0)),
+        ),
+        "\\{x} => x",
+        "\\{x} => x",
+    );
 }
 
 /// A lambda whose binder has another multiplicity than its type (E1200)
@@ -2451,6 +2607,11 @@ fn diagnostics_print_terms_in_the_notation_of_their_files() {
         out.contains("Main.same : [implicit a : Type, Show a] -> a -> Int"),
         "{out}"
     );
+    // A place in no file (a dummy span) is in the notation of the program,
+    // in every stage (`Program::notation_of`: the elaborator and the
+    // checker ask it).
+    let dummy = cirka_diagnostics::Span::DUMMY.file;
+    assert_eq!(p.notation_of(dummy), tt::Notation::V2);
     let p = ok_with(
         &prelude,
         "module Main\n\
@@ -2468,6 +2629,7 @@ fn diagnostics_print_terms_in_the_notation_of_their_files() {
         out.contains("Main.same : {a : Type} -> {ω _ : Show a} -> a -> Int"),
         "{out}"
     );
+    assert_eq!(p.notation_of(dummy), tt::Notation::Legacy);
 }
 
 /// A literal whose type is known only later, to be refined (`g (ident

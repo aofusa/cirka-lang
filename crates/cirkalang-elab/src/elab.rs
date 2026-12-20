@@ -658,13 +658,9 @@ impl<'r> Elab<'r> {
     /// The notation of the terms in a diagnostic whose primary label is at
     /// `at`: that of the syntax of its file, as for its helps (open item 34
     /// of 12-cirkalang.md §9.1, ADR-162); that of the program for a place
-    /// in no file.
+    /// in no file ([`Program::notation_of`]).
     pub(crate) fn notation(&self, at: Span) -> Notation {
-        if at.is_dummy() {
-            self.prog.notation()
-        } else {
-            self.prog.notation_of(at.file)
-        }
+        self.prog.notation_of(at.file)
     }
 
     /// `v` under `l` binders without names (extern signatures), for a

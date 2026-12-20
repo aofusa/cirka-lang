@@ -1676,7 +1676,7 @@ fn cirkalang_checks_cannot_use_erased_variables() {
             "--syntax=v2",
             &[
                 "the refinement `if (s) { a /= 0 } else { True }` cannot be checked at run time: it uses the erased `s`",
-                "the refinement `match k { Z => True; S {s01} => a > 5 }` cannot be checked at run time: it uses the erased `k`",
+                "the refinement `match k { Z => True; S s01 => a > 5 }` cannot be checked at run time: it uses the erased `k`",
                 "the refinement `i > 0` cannot be checked at run time: it uses the erased `i`",
                 "the refinement of the parameter `i` of `Main.below` cannot be checked at run \
                  time: it uses the erased `m`",
@@ -1721,9 +1721,11 @@ fn cirkalang_checks_cannot_use_erased_variables() {
 /// `--dump=tt` prints the elaborated program in the notation of its
 /// syntax (open item 34 of 12-cirkalang.md §9.1): a program in the v2
 /// syntax in the v2 notation (`refined(…)`, `erased`, `[implicit …]`,
-/// `===`, a block, `match`), the same program in the legacy syntax in the
-/// legacy notation, as before. (The alternatives of a match are in the
-/// order of the constructors.)
+/// `===`, a block with the multiplicities of its `let`s, `match` with an
+/// operator constructor infix, an operator as a value in parentheses),
+/// the same program in the legacy syntax in the legacy notation, as
+/// before. (The alternatives of a match are in the order of the
+/// constructors.)
 #[test]
 fn cirkalang_dump_tt_follows_the_syntax() {
     let work = cirka_testkit::work_dir("cirkalang", "dump-tt");
@@ -1738,7 +1740,18 @@ fn cirkalang_dump_tt_follows_the_syntax() {
                 let y = x + 1;\n  \
                 match b { True => y; False => x; }\n\
               }\n\
-              fn main() -> IO () { printInt (small 1 2 + same 1 1 + eqOne 1 Refl + pick True 1) }\n";
+              fn len(xs : List Int) -> Int {\n  \
+                match xs { Nil => 0; y :: ys => 1 + len ys; }\n\
+              }\n\
+              fn keep(x : Int, erased k : Int) -> Int { x }\n\
+              fn ghost(x : Int) -> Int {\n  \
+                let erased y = x;\n  \
+                keep x y\n\
+              }\n\
+              fn sub(n : Int, xs : List Int) -> List Int { map ((-) n) xs }\n\
+              fn main() -> IO () {\n  \
+                printInt (small 1 2 + same 1 1 + eqOne 1 Refl + pick True 1 + len [1, 2] + ghost 3 + sum (sub 1 [2]))\n\
+              }\n";
     let legacy = "-- syntax: legacy\n\
                   module Main\n\
                   small : {n : Int | n < 10} -> (0 k : Int) -> Int\n\
@@ -1753,8 +1766,19 @@ fn cirkalang_dump_tt_follows_the_syntax() {
                     case b of\n    \
                       True => y\n    \
                       False => x\n\
+                  len : List Int -> Int\n\
+                  len xs =\n  \
+                    case xs of\n    \
+                      Nil => 0\n    \
+                      y :: ys => 1 + len ys\n\
+                  keep : Int -> (0 k : Int) -> Int\n\
+                  keep x k = x\n\
+                  ghost : Int -> Int\n\
+                  ghost x = let 0 y = x in keep x y\n\
+                  sub : Int -> List Int -> List Int\n\
+                  sub n xs = map ((-) n) xs\n\
                   main : IO ()\n\
-                  main = printInt (small 1 2 + same 1 1 + eqOne 1 Refl + pick True 1)\n";
+                  main = printInt (small 1 2 + same 1 1 + eqOne 1 Refl + pick True 1 + len [1, 2] + ghost 3 + sum (sub 1 [2]))\n";
     for (syntax, src, want) in [
         (
             "v2",
@@ -1764,6 +1788,9 @@ fn cirkalang_dump_tt_follows_the_syntax() {
                 "Main.same : [implicit a : Type, Eq a] -> a -> a -> Int",
                 "Main.eqOne : (x : Int) -> (erased p : x === 1) -> Int",
                 "Main.pick = \\b => \\x => { let y = x + 1; match b { False => x; True => y } }",
+                "Main.len = \\xs => match xs { Nil => 0; y :: ys => 1 + len ys }",
+                "Main.ghost = \\x => { let erased y = x; keep x y }",
+                "Main.sub = \\n => \\xs => map ((-) n) xs",
             ],
         ),
         (
@@ -1774,6 +1801,9 @@ fn cirkalang_dump_tt_follows_the_syntax() {
                 "Main.same : {a : Type} -> {ω _ : Eq a} -> a -> a -> Int",
                 "Main.eqOne : (x : Int) -> (0 p : Equal x 1) -> Int",
                 "Main.pick = \\b => \\x => let y = x + 1 in case b of { False => x; True => y }",
+                "Main.len = \\xs => case xs of { Nil => 0; :: y ys => 1 + len ys }",
+                "Main.ghost = \\x => let y = x in keep x y",
+                "Main.sub = \\n => \\xs => map (- n) xs",
             ],
         ),
     ] {
@@ -1801,8 +1831,13 @@ fn cirkalang_dump_tt_follows_the_syntax() {
             panic!("{syntax}: {tt:?}")
         };
         let text = std::fs::read_to_string(path).unwrap();
+        let main: Vec<&str> = text.lines().filter(|l| l.starts_with("Main.")).collect();
         for w in want {
-            assert!(text.contains(w), "{syntax}: no `{w}` in\n{text}");
+            assert!(
+                text.contains(w),
+                "{syntax}: no `{w}` in the definitions of Main:\n{}",
+                main.join("\n")
+            );
         }
     }
 }
