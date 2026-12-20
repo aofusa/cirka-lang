@@ -2432,6 +2432,59 @@ fn variances_of_data_types() {
     assert_eq!(v("Main.Back"), [Inv]);
 }
 
+/// The variances of the primitive type formers (BUG-0080), a table that
+/// soundness rests on: covariant only where the prim operations take the
+/// values of the argument out (the result of an action, also of `RIO r`
+/// and `Eff es`, a thunk, a thread, a shared array, a unique value), and
+/// invariant everywhere else: cells, channels, references and borrows
+/// (written through), `UArray` (filled by IO prims), regions, arenas,
+/// capabilities, effect lists and handles. Never contravariant.
+#[test]
+fn variances_of_primitive_types() {
+    use tt::{Prim, Variance};
+    let co = [
+        (Prim::IO, 0),
+        (Prim::IO1, 0),
+        (Prim::Lazy, 0),
+        (Prim::Array, 0),
+        (Prim::Unique, 0),
+        (Prim::Thread, 0),
+        (Prim::RIO, 1),
+        (Prim::Eff, 1),
+    ];
+    let types: Vec<Prim> = Prim::ALL
+        .iter()
+        .map(|(_, p)| *p)
+        .filter(|p| p.is_type())
+        .collect();
+    for (p, _) in co {
+        assert!(types.contains(&p), "{p:?}");
+    }
+    for p in &types {
+        for k in 0..4 {
+            let want = if co.contains(&(*p, k)) {
+                Variance::Co
+            } else {
+                Variance::Inv
+            };
+            assert_eq!(p.variance(k), want, "{p:?}, argument {k}");
+        }
+    }
+    for p in [
+        Prim::MVar,
+        Prim::Chan,
+        Prim::Cell,
+        Prim::Ref,
+        Prim::In,
+        Prim::RefIn,
+        Prim::Borrow,
+        Prim::BorrowIO,
+        Prim::UArray,
+    ] {
+        assert!(types.contains(&p), "{p:?}");
+    }
+}
+
 /// Refinements inside the arguments of data types and primitive type
 /// formers are compared by variance (BUG-0080): forgotten at a covariant
 /// place, added at a contravariant one, and the same at an invariant one.
