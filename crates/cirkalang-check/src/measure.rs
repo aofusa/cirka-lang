@@ -490,12 +490,11 @@ impl<'a> Tr<'a> {
         }
         let mut e = env.clone();
         for ((_, _, ty), p) in fields.iter().zip(projs) {
-            let mut t = self.ev.eval(&e, ty);
-            while let Some((a, pred)) = crate::walk::subset_parts(self.prog, self.ev, &t) {
+            let t = self.ev.eval(&e, ty);
+            for (_, pred) in crate::walk::subset_layers(self.ev, &t) {
                 let holds = self.ev.apply(pred, p.clone(), Icit::Expl);
                 let h = self.boolean(&holds, d + 1);
                 self.extra.push(h);
-                t = a;
             }
             e.push(p.clone());
         }

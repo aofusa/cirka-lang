@@ -11,7 +11,7 @@
 //! that reaches it proves `p` the same way, and the function's body
 //! assumes it.
 
-use crate::measure::{Tr, smt_names};
+use crate::measure::{Tr, smt_names, strip_refine};
 use crate::walk::{Assume, Facts, Obligation};
 use crate::{Contracts, Place};
 use cirka_diagnostics::Diagnostic;
@@ -659,10 +659,13 @@ fn obligation(
     }
 }
 
-/// The obligation as source-like text, with the variables' names.
+/// The obligation as source-like text, with the variables' names. The
+/// marks of other refinements in it are left out: in `{x : nz | x < 10}`,
+/// with `nz` a refinement of `Int`, the value checked against `x < 10` is
+/// marked for `nz` too (BUG-0082), which the text does not show.
 fn show(ev: &Ev, facts: &Facts, v: &Val) -> String {
     let lvl = facts.names.keys().max().map_or(0, |m| m + 1);
-    let t = ev.quote(lvl, v);
+    let t = strip_refine(&ev.quote(lvl, v), &ev.prog.builtins);
     let mut names: Vec<Name> = (0..lvl)
         .map(|l| {
             let n = facts

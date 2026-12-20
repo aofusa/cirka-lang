@@ -1,0 +1,35 @@
+-- syntax: v2
+-- refinement_aliases.cirka in the v2 syntax (BUG-0082): what a type alias
+-- of a refinement type says is assumed, and what is checked against one
+-- is proved.
+module Main;
+
+fn nz() -> Type { refined(d : Int | d /= 0) }
+
+fn nz2() -> Type { nz }
+
+fn pos() -> Type { refined(x : nz | x > 0) }
+
+fn above(n : Int) -> Type { refined(x : Int | x > n) }
+
+fn divBy(d : nz2) -> Int { divNZ 100 d }
+
+fn halve(p : pos) -> Int { divNZ 10 p + divNZ p 2 }
+
+fn fromAbove(x : above 0) -> Int { divNZ 10 x }
+
+fn nonZero(x : Int) -> nz { if (x /= 0) { x } else { 1 } }
+
+fn useResult(x : Int) -> Int { divNZ 7 (nonZero x) }
+
+fn divAll(ds : List nz) -> List Int { map (divNZ 10) ds }
+
+fn main() -> IO () {
+  do {
+    printInt (divBy 5);
+    printInt (halve 4);
+    printInt (fromAbove 2);
+    printInt (useResult 0);
+    printInt (sum (divAll [2, 5]));
+  }
+}

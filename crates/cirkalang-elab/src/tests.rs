@@ -2305,3 +2305,89 @@ fn types_passed_at_runtime_are_reported() {
         []
     );
 }
+
+/// A refinement written through a type alias is the refinement it unfolds
+/// to (BUG-0082): a value checked against the alias is marked, also
+/// through an alias of an alias, an alias with a parameter and a
+/// refinement of an alias (both refinements); a function whose parameter
+/// is the alias is a function whose parameter is the refinement, also
+/// inside another type; and the result of a trusted definition written
+/// through an alias is assumed, not marked. Before, the alias was not
+/// unfolded there: nothing was marked, and `nz -> Int` was not `{d : Int |
+/// primLeInt 1 d} -> Int` inside a list (E1200).
+#[test]
+fn aliases_of_refinements_are_seen() {
+    let p = ok_with(
+        &coerce_prelude(),
+        "module Main\n\
+         nz : Type\n\
+         nz = {d : Int | primLeInt 1 d}\n\
+         nz2 : Type\n\
+         nz2 = nz\n\
+         above : Int -> Type\n\
+         above n = {x : Int | primLeInt n x}\n\
+         small : Type\n\
+         small = {x : nz | primLeInt x 9}\n\
+         x : nz\n\
+         x = 0\n\
+         y : nz2\n\
+         y = 0\n\
+         z : above 3\n\
+         z = 0\n\
+         w : small\n\
+         w = 0\n\
+         f : nz -> Int\n\
+         f d = d\n\
+         fs : List ({d : Int | primLeInt 1 d} -> Int)\n\
+         fs = f :: Nil\n\
+         trusted\n\
+         t : Int -> nz\n\
+         t n = n\n",
+    );
+    let mut sites: Vec<&str> = p.refine_sites.iter().map(|s| s.def.as_str()).collect();
+    sites.sort();
+    assert_eq!(sites, ["Main.w", "Main.w", "Main.x", "Main.y", "Main.z"]);
+    let out = tt::print_program(&p);
+    assert!(
+        body_of(&out, "x").contains("primRefine (\\d => primLeInt 1 d)"),
+        "{out}"
+    );
+    assert!(
+        body_of(&out, "z").contains("primRefine (\\x => primLeInt 3 x)"),
+        "{out}"
+    );
+    let w = body_of(&out, "w");
+    assert!(
+        w.contains("primRefine (\\x => primLeInt x 9)") && w.contains("primLeInt 1 d"),
+        "{out}"
+    );
+    for def in ["f", "fs", "t"] {
+        assert!(!body_of(&out, def).contains("primRefine"), "{out}");
+    }
+}
+
+/// A type alias whose refinements do not end (`t = {x : t | p}`, also with
+/// a parameter) is E1220 at its definition (BUG-0082): refinements are
+/// found by unfolding aliases, a layer at a time, which would not end.
+#[test]
+fn endless_refinements_of_aliases() {
+    let (e, _) = elab_with(
+        &coerce_prelude(),
+        "module Main\n\
+         t : Type\n\
+         t = {x : t | True}\n\
+         u : Int -> Type\n\
+         u n = {x : u (primAddInt n 1) | True}\n\
+         v : t\n\
+         v = 5\n",
+    );
+    let msgs: Vec<String> = codes(&e);
+    assert_eq!(
+        msgs,
+        [
+            "E1220: the refinements of `t` do not end",
+            "E1220: the refinements of `u` do not end"
+        ],
+        "{msgs:?}"
+    );
+}

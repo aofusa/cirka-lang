@@ -1586,17 +1586,6 @@ impl<'r> Elab<'r> {
                                  function type, not inside another type (a list, `IO`, a data \
                                  type) nor where a type variable stands for its type",
                             ),
-                        coerce::RefinementDifference::Alias => d
-                            .with_note(
-                                "the types are the same once their type aliases are unfolded, \
-                                 but a refinement of a function type inside them is written \
-                                 through a type alias on one side only, which is not unfolded \
-                                 there",
-                            )
-                            .with_help(
-                                "write the refinement the same way in both types: through the \
-                                 type alias in both, or written out in both",
-                            ),
                     };
                 } else if let Some(k) = self.capability_of(expected) {
                     let k = self.prog.short_name(k);
@@ -2445,17 +2434,11 @@ impl<'r> Elab<'r> {
     }
 
     /// The type without its refinement: `subsetOf A p` is `A`
-    /// (spec-v0.0.4.md §3). Inferred types are not refined, so that a
-    /// refinement does not spread to what a value is used for (`x + x`).
+    /// (spec-v0.0.4.md §3), also written through a type alias (`nz`,
+    /// BUG-0082). Inferred types are not refined, so that a refinement does
+    /// not spread to what a value is used for (`x + x`).
     fn unrefine(&self, ty: Val) -> Val {
-        let ty = self.ev().force(ty);
-        if let Val::Neutral(Head::Global(g), sp) = &ty
-            && Some(*g) == self.prog.builtins.subset_of
-            && let [Elim::App(a, _), Elim::App(..)] = sp.as_slice()
-        {
-            return self.unrefine(a.clone());
-        }
-        ty
+        self.ev().refinements(&ty).1
     }
 
     fn infer_refined(&self, cx: &mut Cxt, e: &rast::Expr, rig: Mult) -> (Term, Val) {
@@ -6342,24 +6325,21 @@ impl<'r> Elab<'r> {
         self.prog.globals[d.name.0 as usize] = Global::Def { ty, body: None };
     }
 
-    /// The type of a function with the refinements of its result removed:
-    /// `(x : A) -> {r : B | q}` is `(x : A) -> B`.
-    fn unrefined_result(&self, ty: &Term) -> Term {
-        match ty {
-            Term::Pi(x, m, i, a, b) => Term::Pi(
+    /// The type of a function with the refinements of its result removed,
+    /// also those written through a type alias (BUG-0082): `(x : A) -> {r
+    /// : B | q}` is `(x : A) -> B`. A term at level `lvl`.
+    fn unrefined_result(&self, lvl: u32, ty: &Val) -> Term {
+        let ev = self.ev();
+        let t = ev.refinements(ty).1;
+        match ev.unalias(&t).as_ref() {
+            Val::Pi(x, m, i, a, c) => Term::Pi(
                 x.clone(),
                 *m,
                 *i,
-                a.clone(),
-                Rc::new(self.unrefined_result(b)),
+                Rc::new(ev.quote(lvl, a)),
+                Rc::new(self.unrefined_result(lvl + 1, &ev.inst(c, Val::var(lvl)))),
             ),
-            Term::App(f, _, _)
-                if let Term::App(h, a, _) = f.as_ref()
-                    && matches!(h.as_ref(), Term::Global(g) if Some(*g) == self.prog.builtins.subset_of) =>
-            {
-                self.unrefined_result(a)
-            }
-            _ => ty.clone(),
+            _ => ev.quote(lvl, &t),
         }
     }
 
@@ -6379,7 +6359,7 @@ impl<'r> Elab<'r> {
         // against the result without its refinements, which are assumed.
         let body_ty = if d.trusted.is_some() {
             self.prog.trusted.insert(d.name);
-            self.ev().eval(&Vec::new(), &self.unrefined_result(&ty))
+            self.ev().eval(&Vec::new(), &self.unrefined_result(0, &tv))
         } else {
             tv.clone()
         };
@@ -6400,7 +6380,69 @@ impl<'r> Elab<'r> {
         };
         let after = self.error_count();
         self.define(d.name, ty, (after == before).then_some(body));
+        if after == before {
+            self.endless_refinements(d.name);
+        }
         self.prog.order.push(d.name);
+    }
+
+    /// E1220 for a type alias whose refinements do not end (`t : Type; t =
+    /// {x : t | p}`): refinements are found by unfolding type aliases, a
+    /// layer at a time (BUG-0082), which would then not end. Its parameters
+    /// are taken as variables. Such an alias is left as an error, which is
+    /// not unfolded further.
+    fn endless_refinements(&mut self, g: GName) {
+        let Global::Def { ty, body: Some(_) } = self.prog.get(g).clone() else {
+            return;
+        };
+        // A budget of its own: the fuel of the definition is left as it
+        // is (an alias that unfolds to itself, `t = t`, runs out of it at
+        // its uses, as before).
+        let (fuel, out) = (self.fuel.get(), self.out_of_fuel.get());
+        self.fuel.set(10_000);
+        self.out_of_fuel.set(false);
+        let endless = {
+            let ev = self.ev();
+            let mut t = ev.eval(&Vec::new(), &ty);
+            let mut v = Val::Neutral(Head::Global(g), Vec::new());
+            let mut lvl = 0;
+            let sort = loop {
+                match ev.whnf(t) {
+                    Val::Pi(_, _, i, _, c) => {
+                        v = ev.apply(v, Val::var(lvl), i);
+                        t = ev.inst(&c, Val::var(lvl));
+                        lvl += 1;
+                    }
+                    Val::Type | Val::LType => break true,
+                    _ => break false,
+                }
+            };
+            sort && ev.refinements(&v).0.len() == REFINEMENT_DEPTH && self.out_of_fuel.get()
+        };
+        self.fuel.set(fuel);
+        self.out_of_fuel.set(out);
+        if !endless {
+            return;
+        }
+        let name = self.prog.short_name(g).to_string();
+        self.report(
+            self.error(
+                "E1220",
+                self.rp.info(g).span,
+                format!("the refinements of `{name}` do not end"),
+            )
+            .with_note(format!(
+                "unfolding `{name}` gives a refinement of `{name}` again: more than \
+                 {REFINEMENT_DEPTH} refinements, one inside another"
+            ))
+            .with_help(format!(
+                "write a base type in the refinement that does not unfold to `{name}`"
+            )),
+        );
+        self.prog.globals[g.0 as usize] = Global::Def {
+            ty,
+            body: Some(Term::Error),
+        };
     }
 
     /// Sets the definition of `g` to `body` (`None`: opaque, after an
@@ -6534,19 +6576,17 @@ impl Elab<'_> {
         ) {
             return None;
         }
-        let (sub, prim) = (self.prog.builtins.subset_of?, self.prog.builtins.refine?);
-        let Val::Neutral(Head::Global(g), spine) = self.ev().force(ty.clone()) else {
+        let prim = self.prog.builtins.refine?;
+        // Also written through a type alias (BUG-0082).
+        let Some((a, p)) = self.ev().refinement(ty) else {
+            // A type whose refinements could not be followed (a chain of
+            // them too deep for the stack) is reported, not left unmarked.
+            self.check_fuel(sp(e));
             return None;
         };
-        if g != sub || spine.len() != 2 {
-            return None;
-        }
-        let (Elim::App(a, _), Elim::App(p, _)) = (&spine[0], &spine[1]) else {
-            return None;
-        };
-        let body = self.check(cx, e, a, rig);
+        let body = self.check(cx, e, &a, rig);
         let site = self.refine_site(sp(e), false, None, rig == Mult::Zero);
-        Some(self.refine_mark(cx, prim, a, p, site, body))
+        Some(self.refine_mark(cx, prim, &a, &p, site, body))
     }
 
     /// A new refinement site (`Program::refine_sites`) in the definition

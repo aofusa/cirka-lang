@@ -162,26 +162,20 @@ pub fn result_refinements(prog: &Program, ev: &Ev, g: GName, sp: &[Elim]) -> Vec
             _ => return Vec::new(),
         }
     }
-    let mut out = Vec::new();
-    while let Some((a, q)) = subset_parts(prog, ev, &t) {
-        out.push(q);
-        t = a;
-    }
-    out
+    subset_layers(ev, &t).into_iter().map(|(_, q)| q).collect()
 }
 
-/// `subsetOf a p` (not reduced): `(a, p)`.
-pub fn subset_parts(prog: &Program, ev: &Ev, ty: &Val) -> Option<(Val, Val)> {
-    let Val::Neutral(Head::Global(g), sp) = ev.force(ty.clone()) else {
-        return None;
-    };
-    if Some(g) != prog.builtins.subset_of || sp.len() != 2 {
-        return None;
+/// The refinements of `ty` (`subsetOf a p`, not reduced), outermost first:
+/// `(a, p)` of each layer, also written through a type alias (`nz`,
+/// BUG-0082). What they tell is assumed: a layer cut by the limit of
+/// [`Ev::refinements`] is only a fact fewer.
+pub fn subset_layers(ev: &Ev, ty: &Val) -> Vec<(Val, Val)> {
+    // Unfolding an alias costs fuel: what another computation left must
+    // not hide a refinement (an assumption lost).
+    if ev.fuel.get() < 10_000 {
+        ev.fuel.set(10_000);
     }
-    match (&sp[0], &sp[1]) {
-        (Elim::App(a, _), Elim::App(p, _)) => Some((a.clone(), p.clone())),
-        _ => None,
-    }
+    ev.refinements(ty).0
 }
 
 /// A trait method or supertrait selector: `\{params} => case d of
@@ -301,11 +295,9 @@ impl<'a> Walker<'a> {
         self.facts.names.insert(l, name.to_string());
         let tv = self.ev.eval(&self.env, ty);
         // `{x : {x : A | p} | q}` (several contracts): both hold.
-        let mut t = tv.clone();
-        while let Some((a, p)) = subset_parts(self.prog, self.ev, &t) {
+        for (_, p) in subset_layers(self.ev, &tv) {
             let holds = self.ev.apply(p, Val::var(l), Icit::Expl);
             self.assumed.push(Assume::Holds(holds));
-            t = a;
         }
         let wt = self.whnf(tv.clone());
         self.fact(&wt);
@@ -421,12 +413,10 @@ impl<'a> Walker<'a> {
                 let tv = self.eval(ty);
                 // A refined value: by its type, or as the result of a
                 // function with a refined result.
-                let mut refined = Vec::new();
-                let mut t = tv.clone();
-                while let Some((a, p)) = subset_parts(self.prog, self.ev, &t) {
-                    refined.push(p);
-                    t = a;
-                }
+                let mut refined: Vec<Val> = subset_layers(self.ev, &tv)
+                    .into_iter()
+                    .map(|(_, p)| p)
+                    .collect();
                 // Only from a total function: an unused `let` may be removed,
                 // and the fact must not come from a call that never returns.
                 if refined.is_empty()

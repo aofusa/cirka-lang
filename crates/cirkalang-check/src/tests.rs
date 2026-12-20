@@ -731,3 +731,60 @@ fn coerced_refinements_are_obligations() {
     assert!(!mentions_global(&prog, fine, "Prelude.checkContract"));
     assert!(mentions_global(&prog, fine, "Main.always"));
 }
+
+/// What a type alias of a refinement type says is assumed (BUG-0082): the
+/// facts gathered from the type of a variable, a field or a `let`, and
+/// from the result of a call, unfold the aliases (an alias of an alias, an
+/// alias with a parameter, and both refinements of a refinement of an
+/// alias). Before, an alias gave no fact.
+#[test]
+fn aliases_of_refinements_are_assumed() {
+    use crate::walk::{result_refinements, subset_layers};
+    use cirkalang_elab::eval::{Ev, Metas};
+    use cirkalang_elab::tt::{Elim, GName, Head, Icit, Lit, Val};
+    use std::cell::Cell;
+    let src = "module Main\n\
+               nz : Type\n\
+               nz = {d : Int | primLeInt 1 d}\n\
+               nz2 : Type\n\
+               nz2 = nz\n\
+               small : Type\n\
+               small = {x : nz | primLeInt x 9}\n\
+               above : Int -> Type\n\
+               above n = {x : Int | primLeInt n x}\n\
+               one : Int -> nz2\n\
+               one n = 1\n";
+    let (prog, c) = checked_in(src, Contracts::Verify);
+    assert!(c.diags.is_empty(), "{:?}", messages(&c));
+    let metas = Metas::default();
+    let (fuel, oof) = (Cell::new(10_000), Cell::new(false));
+    let ev = Ev::new(&prog, &metas, &fuel, &oof);
+    let g = |name: &str| {
+        let i = prog.names.iter().position(|n| n == name).unwrap();
+        GName(i as u32)
+    };
+    let int = |n: i64| Elim::App(Val::Lit(Lit::Int(n)), Icit::Expl);
+    let ty = |name: &str, args: Vec<Elim>| Val::Neutral(Head::Global(g(name)), args);
+    // Whether each predicate holds of `n`, outermost first.
+    let holds = |preds: Vec<Val>, n: i64| -> Vec<bool> {
+        preds
+            .into_iter()
+            .map(|p| {
+                let v = ev.whnf(ev.apply(p, Val::Lit(Lit::Int(n)), Icit::Expl));
+                matches!(v, Val::Con(c, _) if prog.name(c) == "Prelude.True")
+            })
+            .collect()
+    };
+    let layers =
+        |t: Val| -> Vec<Val> { subset_layers(&ev, &t).into_iter().map(|(_, p)| p).collect() };
+    assert_eq!(holds(layers(ty("Main.nz", vec![])), 0), [false]);
+    assert_eq!(holds(layers(ty("Main.nz2", vec![])), 5), [true]);
+    assert_eq!(holds(layers(ty("Main.small", vec![])), 10), [false, true]);
+    assert_eq!(holds(layers(ty("Main.small", vec![])), 0), [true, false]);
+    assert_eq!(holds(layers(ty("Main.above", vec![int(3)])), 2), [false]);
+    assert_eq!(
+        holds(result_refinements(&prog, &ev, g("Main.one"), &[int(7)]), 1),
+        [true]
+    );
+    assert!(!oof.get());
+}

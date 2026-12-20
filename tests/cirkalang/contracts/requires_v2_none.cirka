@@ -49,6 +49,18 @@ total fn count(xs : List Int, k : Int) -> Int
   match xs { Nil => k; _ :: rest => count rest k + 1; }
 }
 
+-- A type alias of `Int`.
+--
+fn nz() -> Type { Int }
+
+fn keepNZ(d : nz) -> Int { d }
+
+fn viaAlias(x : Int) -> Int
+  -- (no precondition)
+{
+  keepNZ x
+}
+
 fn main() -> IO () {
   do {
     n <- readInt;
@@ -60,6 +72,7 @@ fn main() -> IO () {
     printInt (count [n, 2] 0);
     printInt (above 1 5);
     -- Proved by Z3 under the condition.
-    if (n >= 10) { printInt (clamp 10 n 5) } else { printInt 0 }
+    if (n >= 10) { printInt (clamp 10 n 5) } else { printInt 0 };
+    printInt (viaAlias 3)
   }
 }

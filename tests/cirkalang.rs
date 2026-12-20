@@ -1234,6 +1234,53 @@ fn cirkalang_contracts_modes() {
     assert!(err.contains("unknown contracts mode"), "{err}");
 }
 
+/// The diagnostics of the program `tests/cirkalang/fail/refine/<name>.cirka`
+/// compiled with `flags` (and `--syntax=v2` for a name ending in `_v2`):
+/// `Err` when it is rejected.
+fn refine_fail_with(name: &str, flags: &[&str]) -> Result<String, String> {
+    let path = repo_root()
+        .join("tests/cirkalang/fail/refine")
+        .join(format!("{name}.cirka"));
+    let mut flags = flags.to_vec();
+    if name.ends_with("_v2") {
+        flags.push("--syntax=v2");
+    }
+    compile_cirka_with(&path, cirka_driver::pipeline::SourceTests::Strip, &flags).map(|(_, w)| w)
+}
+
+/// The fail test `name` of `tests/cirkalang/fail/refine` reports its
+/// `.stderr` with each of `modes`, as with the default `verify`.
+fn refine_fails_alike(name: &str, modes: &[&str]) {
+    let expected = repo_root()
+        .join("tests/cirkalang/fail/refine")
+        .join(format!("{name}.stderr"));
+    for mode in modes {
+        let out = refine_fail_with(name, &[mode])
+            .err()
+            .unwrap_or_else(|| panic!("{name} is accepted with {mode}"));
+        cirka_testkit::check_expect_with(&expected, &out, false)
+            .unwrap_or_else(|e| panic!("{name} with {mode}: {e}"));
+    }
+}
+
+/// Refinements written through type aliases in every contract mode
+/// (BUG-0082): with `--contracts=check`, the values refuted by evaluation
+/// are the same errors as with `verify`, and a function type whose
+/// refinement differs from the alias's is E1200 with `off` too. With `off`,
+/// refinements are not checked (spec-v0.0.4.md §4.3).
+#[test]
+fn cirkalang_refinement_aliases_in_every_mode() {
+    for name in ["refinement_aliases", "refinement_aliases_v2"] {
+        refine_fails_alike(name, &["--contracts=check"]);
+        if let Err(e) = refine_fail_with(name, &["--contracts=off"]) {
+            panic!("{name} with --contracts=off: {e}");
+        }
+    }
+    for name in ["refined_function_alias", "refined_function_alias_v2"] {
+        refine_fails_alike(name, &["--contracts=check", "--contracts=off"]);
+    }
+}
+
 /// Preconditions cost nothing (FEAT-0305, 12-cirkalang.md §9.1): a v2
 /// program with `requires` compiles to the MIR and the LLVM IR (at -O0
 /// and -O2) of the same program without them, with `--contracts=off`
@@ -1286,7 +1333,7 @@ fn cirkalang_preconditions_cost_nothing() {
             );
             if level == 2 {
                 let r = cirka_mir::interp::run(&with.mir, b"30\n", u64::MAX).unwrap();
-                assert_eq!(r.stdout, "10\n20\n96\n3\nkept\n2\n4\n10\n");
+                assert_eq!(r.stdout, "10\n20\n96\n3\nkept\n2\n4\n10\n3\n");
             }
         }
     }
@@ -1343,7 +1390,7 @@ fn cirkalang_refined_values_cost_nothing() {
             );
             if level == 2 {
                 let r = cirka_mir::interp::run(&with.mir, b"5\n", u64::MAX).unwrap();
-                assert_eq!(r.stdout, "15\n15\n5\n");
+                assert_eq!(r.stdout, "15\n15\n5\n10\n");
             }
         }
     }
@@ -1717,7 +1764,7 @@ fn cirkalang_proofs_remove_checks() {
     // `avg` may be inlined: nothing else divides by a proved divisor.
     assert!(func(&trusted, "").contains("prim div_nz("));
     let r = cirka_mir::interp::run(&trusted, b"", u64::MAX).unwrap();
-    assert_eq!(r.stdout, "3\n3\n-1\n");
+    assert_eq!(r.stdout, "3\n3\n-1\n3\n");
     let off = mir(&["--contracts=off"]);
     let search = func(&off, "Main.search");
     assert!(

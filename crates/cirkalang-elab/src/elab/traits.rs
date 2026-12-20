@@ -182,13 +182,9 @@ impl<'r> Elab<'r> {
                 // them at once (`check_refined`): `g (id [0])` with
                 // `g : List {d : Int | d /= 0} -> Int` (BUG-0074). Outermost
                 // first; `whnf` would drop them.
-                let ev = self.ev();
-                let mut refinements = Vec::new();
-                let mut base = ev.force(ty.clone());
-                while let Some((b, pred)) = ev.refinement(&base) {
-                    refinements.push((b.clone(), pred));
-                    base = ev.force(b);
-                }
+                // Also written through a type alias (BUG-0082).
+                let (refinements, base) = self.ev().refinements(ty);
+                self.check_fuel(p.span);
                 let wty = self.whnf(&base);
                 if matches!(wty, Val::Neutral(Head::Meta(_), _)) {
                     return false;

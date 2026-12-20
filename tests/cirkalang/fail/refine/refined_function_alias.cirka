@@ -1,12 +1,17 @@
 module Main
 
--- A refinement written through a type alias is not seen where a value is
--- checked against the alias (`h 0` below gets no check), so a function
--- whose parameter is refined is not a function whose parameter is the
--- alias, inside another type (review of FEAT-0306). Before, `hs = gs`
--- passed, and `h 0` divided by zero.
+-- A refinement of a function type written through a type alias is the
+-- refinement it unfolds to (BUG-0082): a list of functions whose parameter
+-- is `{d : Int | d /= 0}` is a list of functions whose parameter is `nz`
+-- (`hs = gs`), and `h 0` is checked against `nz` (refinement_aliases.cirka).
+-- A function type with another refinement is still another type (`ks =
+-- gs`). Before, `hs = gs` was E1200 here: the alias was not unfolded where
+-- values were checked against it (review of FEAT-0306).
 nz : Type
 nz = {d : Int | d /= 0}
+
+pos : Type
+pos = {d : Int | d > 0}
 
 gs : List ({d : Int | d /= 0} -> Int)
 gs = [divNZ 10]
@@ -14,5 +19,8 @@ gs = [divNZ 10]
 hs : List (nz -> Int)
 hs = gs
 
+ks : List (pos -> Int)
+ks = gs
+
 main : IO ()
-main = printInt (sum (map (\h => h 0) hs))
+main = printInt (sum (map (\h => h 1) hs))

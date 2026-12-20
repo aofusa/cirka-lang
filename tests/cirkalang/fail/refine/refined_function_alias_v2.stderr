@@ -1,0 +1,9 @@
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/refined_function_alias_v2.cirka:16:32
+   |
+16 | fn ks() -> List (pos -> Int) { gs }
+   |                                ^^
+   = note: expected `List (pos -> Int)`
+   = note:    found `List ({d : Int | d /= 0} -> Int)`
+   = note: the types differ only in the refinements of a function type inside them, which must be the same there
+   = help: write the same refinements in both types: a function value takes other refinements only where it is checked against a function type, not inside another type (a list, `IO`, a data type) nor where a type variable stands for its type

@@ -54,6 +54,11 @@ enum Unfold {
 /// Default evaluation budget per definition (spec §4.1).
 pub const FUEL: u64 = 1_000_000;
 
+/// The most refinements, one inside another, that a type is searched for
+/// ([`Ev::refinements`]), and that unfolding a type alias may give at its
+/// definition (more is an alias that refines itself without end, E1220).
+pub const REFINEMENT_DEPTH: usize = 64;
+
 pub struct Ev<'a> {
     pub prog: &'a Program,
     pub metas: &'a Metas,
@@ -460,11 +465,24 @@ impl<'a> Ev<'a> {
     }
 
     /// The base type `a` and the predicate `p` of the refinement type
-    /// `subsetOf a p` (`{x : a | p x}`, spec-v0.0.4.md §3), as it stands:
-    /// metas are forced, but nothing is unfolded (unfolding reduces it to
+    /// `subsetOf a p` (`{x : a | p x}`, spec-v0.0.4.md §3): metas are
+    /// forced and type aliases unfolded ([`Ev::unalias`]), so that a
+    /// refinement written through an alias (`nz : Type; nz = {d : Int | d
+    /// /= 0}`) is found wherever refinements are searched: where values are
+    /// checked, assumed and coerced, and by the strict comparison
+    /// (BUG-0082). `subsetOf` itself is not unfolded (that reduces it to
     /// `a`).
     pub fn refinement(&self, v: &Val) -> Option<(Val, Val)> {
-        let v = self.force_ref(v);
+        // A chain of refinements through aliases may be long (`t n`
+        // unfolding to `{x : t (n - 1) | ...}`): it is followed one layer
+        // per call, by recursion in the callers. A deep one is not followed
+        // past the stack budget of the front end (BUG-0070), as running out
+        // of fuel (E1220).
+        if cirka_diagnostics::stack::exhausted() {
+            self.out_of_fuel.set(true);
+            return None;
+        }
+        let v = self.unalias(v);
         let Val::Neutral(Head::Global(g), sp) = v.as_ref() else {
             return None;
         };
@@ -475,6 +493,83 @@ impl<'a> Ev<'a> {
             [Elim::App(a, _), Elim::App(p, _)] => Some((a.clone(), p.clone())),
             _ => None,
         }
+    }
+
+    /// The refinements of `ty`, outermost first (`(base, predicate)` of
+    /// each layer, [`Ev::refinement`]), and the type under them. At most
+    /// [`REFINEMENT_DEPTH`] layers: a type alias that refines itself
+    /// without end (`t Z = {x : t Z | p}`) runs out of fuel there (E1220),
+    /// instead of filling memory.
+    pub fn refinements(&self, ty: &Val) -> (Vec<(Val, Val)>, Val) {
+        let mut layers = Vec::new();
+        let mut base = self.force(ty.clone());
+        while let Some((b, pred)) = self.refinement(&base) {
+            if layers.len() == REFINEMENT_DEPTH {
+                self.out_of_fuel.set(true);
+                break;
+            }
+            layers.push((b.clone(), pred));
+            base = self.force(b);
+        }
+        (layers, base)
+    }
+
+    /// `v` with solved metas forced and the type aliases at its head
+    /// unfolded ([`Ev::is_alias`]) until something else is there: a
+    /// refinement (`subsetOf a p`), a data type, a primitive type, a
+    /// function type, a variable, or a computation stuck on a variable.
+    /// Bounded by the fuel, as `whnf` is: an alias that does not end
+    /// (`t : Type; t = t`) runs out of it (E1220). A value whose head is
+    /// not an alias is not copied.
+    pub fn unalias<'v>(&self, v: &'v Val) -> Cow<'v, Val> {
+        let mut v = self.force_ref(v);
+        loop {
+            let u = match v.as_ref() {
+                Val::Neutral(Head::Global(g), sp) if self.is_alias(*g, sp) => self.unfold(&v),
+                _ => None,
+            };
+            match u {
+                Some(u) => v = Cow::Owned(self.force(u)),
+                None => return v,
+            }
+        }
+    }
+
+    /// Whether `g` applied to `sp` is a type alias: a definition with a
+    /// body whose type, applied to these arguments, is `Type` or `LType`
+    /// (`nz : Type`, or `bounded : Int -> Type` applied to one argument).
+    /// Never a primitive: `subsetOf a p` is the refinement itself, and the
+    /// other primitive types do not reduce.
+    pub fn is_alias(&self, g: GName, sp: &[Elim]) -> bool {
+        let Global::Def { ty, body: Some(_) } = self.prog.get(g) else {
+            return false;
+        };
+        // Most definitions are functions on values: those whose types end
+        // in a data type or a primitive type are told apart without
+        // evaluating their types.
+        let mut end = ty;
+        while let Term::Pi(_, _, _, _, b) = end {
+            end = b;
+        }
+        while let Term::App(f, _, _) = end {
+            end = f;
+        }
+        if let Term::Global(h) = end
+            && matches!(self.prog.get(*h), Global::Data { .. } | Global::Prim { .. })
+        {
+            return false;
+        }
+        let mut t = self.eval(&Vec::new(), ty);
+        for e in sp {
+            let Elim::App(a, _) = e else {
+                return false;
+            };
+            match self.whnf(t) {
+                Val::Pi(_, _, _, _, c) => t = self.inst_owned(c, a.clone()),
+                _ => return false,
+            }
+        }
+        matches!(self.whnf(t), Val::Type | Val::LType)
     }
 
     /// The predicate `p` of a precondition: the type `{u : () | p}`
@@ -734,12 +829,11 @@ impl<'a> Ev<'a> {
     /// [`Ev::unify`] on the parameter or result types of two function
     /// types: with [`Ev::strict_refinements`], their refinements must be
     /// the same. A meta takes a refined type as it is; a refinement on one
-    /// side only is a mismatch, also where the other side is a type alias
-    /// of a refinement type: the refinements written through an alias are
-    /// not seen where values are checked against them (a literal checked
-    /// against `nz` gets no mark), so a function whose parameter is `{d :
-    /// Int | d /= 0}` must not pass as one whose parameter is `nz`
-    /// (review of FEAT-0306).
+    /// side only is a mismatch. A refinement written through a type alias
+    /// is the refinement it unfolds to ([`Ev::refinement`]): `nz -> Int`
+    /// is `{d : Int | d /= 0} -> Int` (BUG-0082; before, an alias was not
+    /// unfolded here, because the refinements written through one were not
+    /// seen where values were checked against them).
     fn unify_part(&self, lvl: u32, x: &Val, y: &Val) -> Result<(), UnifyError> {
         if !self.strict_refinements {
             return self.unify(lvl, x, y);

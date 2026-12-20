@@ -1,0 +1,36 @@
+-- syntax: v2
+-- refinement_aliases.cirka in the v2 syntax (BUG-0082): a refinement
+-- written through a type alias is checked where a value is checked against
+-- the alias. Each value below is refuted by evaluation.
+module Main;
+
+fn nz() -> Type { refined(d : Int | d /= 0) }
+
+fn nz2() -> Type { nz }
+
+fn small() -> Type { refined(x : nz | x < 10) }
+
+fn x() -> nz { 0 }
+
+fn y() -> nz2 { 0 }
+
+fn z() -> small { 0 }
+
+fn w() -> small { 10 }
+
+fn f(d : nz) -> Int { d }
+
+fn xs() -> List nz { [0] }
+
+fn g(ds : List (refined(d : Int | d /= 0))) -> Int { sum (map (divNZ 10) ds) }
+
+fn hs() -> List (nz -> Int) { [divNZ 10] }
+
+fn main() -> IO () {
+  do {
+    printInt (f 0);
+    printInt (g xs);
+    printInt (sum (map (\h => h 0) hs));
+    printInt (x + y + z + w);
+  }
+}

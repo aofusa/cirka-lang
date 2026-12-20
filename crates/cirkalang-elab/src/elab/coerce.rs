@@ -120,9 +120,6 @@ enum Pos {
 pub(super) enum RefinementDifference {
     /// In the refinements of function types inside them.
     Refinements,
-    /// In the refinements of function types inside them written through a
-    /// type alias on one side only: the same once aliases are unfolded.
-    Alias,
 }
 
 /// How a lambda's parameter annotated with a type whose refinements may
@@ -229,17 +226,11 @@ impl<'r> Elab<'r> {
         })
     }
 
-    /// The refinements of `ty` as it stands (metas forced, nothing
-    /// unfolded), outermost first: `(base, predicate)` of each layer.
+    /// The refinements of `ty` (metas forced and type aliases unfolded,
+    /// [`Ev::refinement`]), outermost first: `(base, predicate)` of each
+    /// layer.
     pub(super) fn refinement_layers(&self, ty: &Val) -> Vec<(Val, Val)> {
-        let ev = self.ev();
-        let mut layers = Vec::new();
-        let mut base = ev.force(ty.clone());
-        while let Some((b, pred)) = ev.refinement(&base) {
-            layers.push((b.clone(), pred));
-            base = ev.force(b);
-        }
-        layers
+        self.ev().refinements(ty).0
     }
 
     /// Whether a value of type `actual`, checked against `expected`, a meta
@@ -313,6 +304,7 @@ impl<'r> Elab<'r> {
             }
             any = true;
             let layers = self.refinement_layers(&e);
+            self.check_fuel(span);
             let base = layers.last().map_or(e, |(b, _)| b.clone());
             let state = if !self.unify_or_err(&cx, span, &base, &actual) {
                 State::Failed
@@ -943,8 +935,8 @@ impl<'r> Elab<'r> {
 
     /// How two types that do not unify differ, if they differ only in the
     /// refinements of function types inside them (which must then be the
-    /// same, outside the places where a value is coerced), or only in how
-    /// those are written (through a type alias on one side only).
+    /// same, outside the places where a value is coerced). A refinement
+    /// written through a type alias is the one it unfolds to (BUG-0082).
     pub(super) fn refinement_difference(
         &self,
         cx: &Cxt,
@@ -953,21 +945,20 @@ impl<'r> Elab<'r> {
     ) -> Option<RefinementDifference> {
         let subset = self.prog.builtins.subset_of?;
         let (e, a) = (self.quote(cx, expected), self.quote(cx, actual));
-        if !term_eq(&e, &a) && term_eq(&strip_subsets(&e, subset), &strip_subsets(&a, subset)) {
-            return Some(RefinementDifference::Refinements);
-        }
         // Not two types that are the same as they are (`Int` and a type
         // that a default made `Int` after they were compared, BUG-0083).
         if term_eq(&e, &a) {
             return None;
         }
         let (e, a) = (self.unfold_aliases(&e, 16), self.unfold_aliases(&a, 16));
-        term_eq(&e, &a).then_some(RefinementDifference::Alias)
+        (!term_eq(&e, &a) && term_eq(&strip_subsets(&e, subset), &strip_subsets(&a, subset)))
+            .then_some(RefinementDifference::Refinements)
     }
 
     /// `t` with its type aliases (definitions of a sort without parameters:
     /// `nz : Type; nz = {d : Int | d /= 0}`) unfolded, `depth` deep (no
-    /// other definition is unfolded: that may not end).
+    /// other definition is unfolded: that may not end), for the notes of a
+    /// mismatch.
     fn unfold_aliases(&self, t: &Term, depth: u32) -> Term {
         let go = |t: &Term| Rc::new(self.unfold_aliases(t, depth));
         match t {

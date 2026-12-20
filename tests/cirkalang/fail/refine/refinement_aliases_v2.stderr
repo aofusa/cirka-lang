@@ -1,0 +1,42 @@
+error[E0501]: the refinement `0 /= 0` does not hold
+  --> tests/cirkalang/fail/refine/refinement_aliases_v2.cirka:13:16
+   |
+13 | fn x() -> nz { 0 }
+   |                ^ in `Main.x`
+   = note: it evaluates to `False`
+error[E0501]: the refinement `0 /= 0` does not hold
+  --> tests/cirkalang/fail/refine/refinement_aliases_v2.cirka:15:17
+   |
+15 | fn y() -> nz2 { 0 }
+   |                 ^ in `Main.y`
+   = note: it evaluates to `False`
+error[E0501]: the refinement `0 /= 0` does not hold
+  --> tests/cirkalang/fail/refine/refinement_aliases_v2.cirka:17:19
+   |
+17 | fn z() -> small { 0 }
+   |                   ^ in `Main.z`
+   = note: it evaluates to `False`
+error[E0501]: the refinement `10 < 10` does not hold
+  --> tests/cirkalang/fail/refine/refinement_aliases_v2.cirka:19:19
+   |
+19 | fn w() -> small { 10 }
+   |                   ^^ in `Main.w`
+   = note: it evaluates to `False`
+error[E0501]: the refinement `0 /= 0` does not hold
+  --> tests/cirkalang/fail/refine/refinement_aliases_v2.cirka:23:23
+   |
+23 | fn xs() -> List nz { [0] }
+   |                       ^ in `Main.xs`
+   = note: it evaluates to `False`
+error[E0501]: the refinement `0 /= 0` does not hold
+  --> tests/cirkalang/fail/refine/refinement_aliases_v2.cirka:31:17
+   |
+31 |     printInt (f 0);
+   |                 ^ in `Main.main`
+   = note: it evaluates to `False`
+error[E0501]: the refinement `0 /= 0` does not hold
+  --> tests/cirkalang/fail/refine/refinement_aliases_v2.cirka:33:33
+   |
+33 |     printInt (sum (map (\h => h 0) hs));
+   |                                 ^ in `Main.main`
+   = note: it evaluates to `False`

@@ -1,9 +1,9 @@
 error[E1200]: type mismatch
-  --> tests/cirkalang/fail/refine/refined_function_alias.cirka:15:6
+  --> tests/cirkalang/fail/refine/refined_function_alias.cirka:23:6
    |
-15 | hs = gs
+23 | ks = gs
    |      ^^
-   = note: expected `List (nz -> Int)`
+   = note: expected `List (pos -> Int)`
    = note:    found `List ({d : Int | d /= 0} -> Int)`
-   = note: the types are the same once their type aliases are unfolded, but a refinement of a function type inside them is written through a type alias on one side only, which is not unfolded there
-   = help: write the refinement the same way in both types: through the type alias in both, or written out in both
+   = note: the types differ only in the refinements of a function type inside them, which must be the same there
+   = help: write the same refinements in both types: a function value takes other refinements only where it is checked against a function type, not inside another type (a list, `IO`, a data type) nor where a type variable stands for its type
