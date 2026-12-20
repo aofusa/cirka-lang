@@ -1,6 +1,6 @@
 # FEAT-0147: `Int` の除算と負の量のシフトを `ArithException` の `Overflow` にする
 
-- 状態: in-progress
+- 状態: done
 - トラック: aCHC
 - マイルストーン: H5 高度な型システム (CirkaLang v0.0.4 の後)
 - 優先度: P3
@@ -24,13 +24,13 @@ GHC と同じ例外にする。
       除数が定数なら畳まれることを確かめる
 - [x] `Int`・`Word` (と `Int8`〜`Word64`) の負の量のシフトを `Overflow` にする (GHC 9 の `shiftL`/`shiftR`。`shift` は負なら逆向き)。
       `Integer` の `Bits` はまだない (09-libraries.md)
-- [ ] 互換の計測: numrun013 が pass になる。T18499 は `Numeric.Natural`・`GHC.Exception.Type` がなければ module のまま (分類を記録する)
+- [x] 互換の計測: numrun013 が pass になる。T18499 は `Numeric.Natural`・`GHC.Exception.Type` がなければ module のまま (分類を記録する)
 
 ## 受け入れ条件
 
 - [x] GHC との差分テスト (除算・シフトの `Overflow` を捕まえる・捕まらなければ `arithmetic overflow` で終了コード 1)
-- [ ] 除算を回すベンチの命令数が変わらない (または差を記録する)
-- [ ] テストを追加し `scripts/ci.sh` が通る
+- [x] 除算を回すベンチの命令数が変わらない (または差を記録する)
+- [x] テストを追加し `scripts/ci.sh` が通る
 
 ## メモ
 
@@ -57,3 +57,9 @@ GHC と同じ例外にする。
   2.85〜2.98 s・FEAT-0147 4.56〜4.73 s・修正後 2.77〜2.87 s (3 回ずつ)。
 - ベンチ: aCHC の 10 本 (`plain.hs` 5 本・`own.chs` 5 本。array-sort の `plain.hs` は `Data.Array.Unboxed` がなく作れない) を
   前後のライブラリで作った -O2 の LLVM IR はバイト単位で同じ (除数がどれも定数か、使わない)。命令数は変わらない。
+- 互換の計測 (`scripts/compat.sh`、GHC の testsuite の 321 本、2026-12-09、FEAT-0147 のコードをすべて含む main): 基準
+  (`tests/achc/compat/baseline.tsv`) からの変化は numrun013 の output → pass の 1 本だけ。T18499 は module のまま
+  (`GHC.Exception.Type` がなく、`Numeric.Natural` の `Natural` も未実装: 09-libraries.md)。どちらもこのチケットの範囲外。
+- 完了の確認: 除数が実行時に決まる除算 (divloop) は差を上に記録した (修正前の命令数と、修正後の時間が FEAT-0147 の前と
+  同じ水準であること)。aCHC の 10 本のベンチの -O2 の LLVM IR は前後でバイト単位で同じなので、命令数は変わらない。
+  `scripts/ci.sh` は Docker で通過した (FEAT-0147 のコードを含む 450da00、BUG-0070 の完了時の全体の CI)。

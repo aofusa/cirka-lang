@@ -155,7 +155,7 @@ ghc/numeric/numrun009	pass
 ghc/numeric/numrun010	pass
 ghc/numeric/numrun011	pass
 ghc/numeric/numrun012	module
-ghc/numeric/numrun013	output
+ghc/numeric/numrun013	pass
 ghc/numeric/numrun014	pass
 ghc/numeric/numrun015	pass
 ghc/numeric/numrun016	module
