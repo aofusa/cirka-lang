@@ -75,7 +75,18 @@ pub struct Obligation {
     /// A variable of multiplicity 0 that the predicate uses at run time:
     /// the obligation cannot become a run-time check
     /// ([`Walker::erased_at_runtime`]).
-    pub erased_use: Option<String>,
+    pub erased_use: Option<ErasedUse>,
+}
+
+/// A variable of multiplicity 0 that a predicate uses at run time
+/// ([`Walker::erased_at_runtime`]).
+#[derive(Clone, Debug)]
+pub struct ErasedUse {
+    pub name: String,
+    /// How to declare it to pass it at run time (declare it `many n : Int`
+    /// in the `impl`), when it is a variable of an `impl` that holds a
+    /// value: [`Program::impl_var_decls`].
+    pub decl: Option<String>,
 }
 
 /// A variable in scope of the walk, for the run-time uses of a predicate
@@ -747,8 +758,11 @@ impl<'a> Walker<'a> {
     /// TT Lint decide it: types, the arguments that the type of the
     /// applied function erases, the values of erased `let`s and the fields
     /// of erased values are not run, nor is an erased value that a match
-    /// with one branch takes apart.
-    pub(crate) fn erased_at_runtime(&self, t: &Term) -> Option<String> {
+    /// with one branch takes apart. With the variable, how to declare it to
+    /// pass it at run time when it is a variable of an `impl` (a leading
+    /// lambda of its method) that holds a value
+    /// ([`Program::impl_var_decls`], open item 19 of 12-cirkalang.md §9.1).
+    pub(crate) fn erased_at_runtime(&self, t: &Term) -> Option<ErasedUse> {
         // Most predicates use no erased variable at all.
         if !self.mentions_erased(t, 0) {
             return None;
@@ -758,7 +772,12 @@ impl<'a> Walker<'a> {
             locals: self.locals.clone(),
             next: self.next,
         };
-        self.runtime_erased(&mut sc, t)
+        let (name, l) = self.runtime_erased(&mut sc, t)?;
+        let decl = match self.prog.impl_var_decls.get(&self.me) {
+            Some(decls) if l < self.locals.len() => decls.get(l).cloned().flatten(),
+            _ => None,
+        };
+        Some(ErasedUse { name, decl })
     }
 
     /// Whether `t`, under `depth` binders of its own, mentions a variable
@@ -784,12 +803,15 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn runtime_erased(&self, sc: &mut Scope, t: &Term) -> Option<String> {
+    /// [`Walker::erased_at_runtime`]: the name of the variable and its
+    /// position in `sc`.
+    fn runtime_erased(&self, sc: &mut Scope, t: &Term) -> Option<(String, usize)> {
         match t {
-            Term::Var(i) => sc
-                .local(*i)
-                .filter(|x| x.mult == Mult::Zero)
-                .map(|x| x.name.clone()),
+            Term::Var(i) => {
+                let l = sc.locals.len().checked_sub(*i as usize + 1)?;
+                let x = &sc.locals[l];
+                (x.mult == Mult::Zero).then(|| (x.name.clone(), l))
+            }
             Term::App(..) => {
                 let mut args = Vec::new();
                 let mut h = t;

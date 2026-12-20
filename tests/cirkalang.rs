@@ -1705,6 +1705,46 @@ fn cirkalang_checks_cannot_use_erased_variables() {
     }
 }
 
+/// With `--contracts=check`, a precondition that a method of an `impl`
+/// would check at run time on an erased variable of the `impl` (E0501)
+/// tells how to declare the variable to pass it at run time, in the syntax
+/// of the `impl` (open item 19 of 12-cirkalang.md §9.1). Before, the help
+/// told to compute what it uses at run time.
+#[test]
+fn cirkalang_checks_tell_how_to_pass_impl_variables() {
+    let root = repo_root().join("tests/cirkalang/contracts");
+    for (file, syntax, error, help) in [
+        (
+            "impl_erased_v2.cirka",
+            "--syntax=v2",
+            "the precondition of `Main.firstOf` cannot be checked at run time: it uses the erased \
+             `n`",
+            "= help: prove it (with a condition `if` or `requires`), or pass `n` at run time: \
+             declare it `many n : Int` in the `impl`\n",
+        ),
+        (
+            "impl_erased.cirka",
+            "--syntax=legacy",
+            "the refinement `n > 0` cannot be checked at run time: it uses the erased `n`",
+            "= help: prove it (with a condition `if` or `requires`), or pass `n` at run time: \
+             declare it in the `impl` (`impl {n : Int} -> …`)\n",
+        ),
+    ] {
+        let err = compile_cirka_with(
+            &root.join(file),
+            cirka_driver::pipeline::SourceTests::Strip,
+            &[syntax, "--contracts=check"],
+        )
+        .unwrap_err();
+        let errors: Vec<&str> = err
+            .lines()
+            .filter_map(|l| l.strip_prefix("error[E0501]: "))
+            .collect();
+        assert_eq!(errors, [error], "{file}: {err}");
+        assert!(err.contains(help), "{file}: {err}");
+    }
+}
+
 /// Checks removed by proofs (FEAT-0234): with the refinements proved or
 /// checked at run time, `A.index`, `divNZ` and `unreachable` compile to
 /// the operations without checks; with `--contracts=off`, to the checked

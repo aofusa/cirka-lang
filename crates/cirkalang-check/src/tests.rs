@@ -496,6 +496,50 @@ fn checks_cannot_use_erased_variables() {
     assert!(messages(&c)[0].starts_with("W0507"), "{:?}", messages(&c));
 }
 
+/// A check in a method that uses an erased variable of its `impl` at run
+/// time (E0501): when the variable holds a value, the help tells how to
+/// declare it in the `impl` to pass it at run time (open item 19 of
+/// 12-cirkalang.md §9.1, `Program::impl_var_decls`). For an erased
+/// parameter of a function, the help stays as it was.
+#[test]
+fn checks_on_erased_impl_variables_tell_how_to_pass_them() {
+    let (_, c) = checked_in(
+        "module Main\n\
+         data Tagged (n : Int) (a : Type) = MkTagged a\n\
+         trait Width a where\n  width : a -> Int\n\
+         firstOf : {n : Int} -> {0 r : {u : () | primLeInt 1 n}} -> Tagged n Unit -> Int\n\
+         firstOf t = 1\n\
+         impl Width (Tagged n Unit) where\n  width t = firstOf t\n\
+         g : (0 m : Int) -> Tagged m Unit -> Int\n\
+         g m t = firstOf t\n",
+        Contracts::Check,
+    );
+    assert_eq!(c.diags.len(), 2, "{:?}", messages(&c));
+    let help = |x: &str| {
+        let d = c
+            .diags
+            .iter()
+            .find(|d| d.message.ends_with(&format!("it uses the erased `{x}`")))
+            .unwrap_or_else(|| panic!("{x}: {:?}", messages(&c)));
+        assert_eq!(d.code.as_deref(), Some("E0501"));
+        d.help.clone()
+    };
+    assert_eq!(
+        help("n"),
+        [
+            "prove it (with a condition `if` or `requires`), or pass `n` at run time: declare it \
+             in the `impl` (`impl {n : Int} -> …`)"
+        ]
+    );
+    assert_eq!(
+        help("m"),
+        [
+            "prove it (with a condition `if` or `requires`), or compute what it uses at run time: \
+             an erased variable does not exist then"
+        ]
+    );
+}
+
 /// Lowering runs the first branch of a match on an erased value
 /// (`erased_case`): a check may take an erased value apart with one
 /// branch, but not choose a branch by it (E0501; before, the check tested

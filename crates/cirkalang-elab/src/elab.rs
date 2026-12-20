@@ -488,6 +488,7 @@ impl<'r> Elab<'r> {
             proofs_trusted: false,
             unused: HashSet::new(),
             heights: vec![0; rp.globals.len()],
+            impl_var_decls: HashMap::new(),
             v2_files: rp
                 .modules
                 .iter()

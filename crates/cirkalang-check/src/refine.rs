@@ -307,13 +307,20 @@ pub fn check(
         // (spec-v0.0.4.md §4.3).
         if runs && let Some(x) = &ob.erased_use {
             // Why it is not proved.
-            let mut e = at(subject.not_at_run_time(x));
+            let mut e = at(subject.not_at_run_time(&x.name));
             for n in &d.notes {
                 e = e.with_note(n.clone());
             }
-            diags.push(held(e, "it would be checked").with_help(
-                "prove it (with a condition `if` or `requires`), or compute what it uses at run time: an erased variable does not exist then",
-            ));
+            // A variable of an `impl` is passed at run time where the
+            // `impl` declares it so (open item 19 of 12-cirkalang.md §9.1).
+            let help = match &x.decl {
+                Some(decl) => format!(
+                    "prove it (with a condition `if` or `requires`), or pass `{}` at run time: {decl}",
+                    x.name
+                ),
+                None => "prove it (with a condition `if` or `requires`), or compute what it uses at run time: an erased variable does not exist then".to_string(),
+            };
+            diags.push(held(e, "it would be checked").with_help(help));
             continue;
         }
         unproved.push((place.clone(), subject.violated(&outer.def)));

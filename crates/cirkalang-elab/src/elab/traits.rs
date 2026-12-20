@@ -1696,9 +1696,10 @@ impl<'r> Elab<'r> {
     /// How to declare the variable `v` of the `impl` at `at` (bound after
     /// those of `cx`, of multiplicity `m` and sort `sort`) so that it is
     /// passed at run time, when it is erased and its sort is the type of a
-    /// value: the help of E0304 for a method that uses it at run time,
-    /// worded in the syntax of the `impl` (open item 19 of
-    /// 12-cirkalang.md §9.1).
+    /// value, worded in the syntax of the `impl` (open item 19 of
+    /// 12-cirkalang.md §9.1): the help of E0304 for a method that uses it
+    /// at run time, and the declaration alone, for the helps of later
+    /// stages ([`Program::impl_var_decls`]).
     fn runtime_var_help(
         &self,
         cx: &Cxt,
@@ -1706,7 +1707,7 @@ impl<'r> Elab<'r> {
         m: Mult,
         sort: &Val,
         at: Span,
-    ) -> Option<String> {
+    ) -> Option<(String, String)> {
         let lvl = cx.lvl();
         if m != Mult::Zero
             || self.is_sort(lvl, sort)
@@ -1726,9 +1727,15 @@ impl<'r> Elab<'r> {
             None => self.show(cx, sort),
         };
         Some(if self.in_v2(at) {
-            format!("declare it `many {x} : {s}` in the `impl` to pass it at run time")
+            let decl = format!("declare it `many {x} : {s}` in the `impl`");
+            (format!("{decl} to pass it at run time"), decl)
         } else {
-            format!("declare it in the `impl` to pass it at run time: `impl {{{x} : {s}}} -> …`")
+            (
+                format!(
+                    "declare it in the `impl` to pass it at run time: `impl {{{x} : {s}}} -> …`"
+                ),
+                format!("declare it in the `impl` (`impl {{{x} : {s}}} -> …`)"),
+            )
         })
     }
 
@@ -1748,14 +1755,19 @@ impl<'r> Elab<'r> {
         let mut v = self.ev().eval(&Vec::new(), &dty);
         let nbind = i.vars.len() + i.context.len();
         // How to pass each variable at run time, for a method that uses
-        // an erased one.
+        // an erased one, and how to declare it so, for the checks of the
+        // methods (by the positions of their leading lambdas, which bind
+        // the variables first).
         let mut helps = Vec::new();
+        let mut decls = Vec::new();
         for k in 0..nbind {
             let Val::Pi(x, m, ic, a, c) = self.whnf(&v) else {
                 return;
             };
             if let Some(var) = i.vars.get(k) {
-                helps.push(self.runtime_var_help(&cx, var, m, &a, i.span));
+                let help = self.runtime_var_help(&cx, var, m, &a, i.span);
+                decls.push(help.as_ref().map(|h| h.1.clone()));
+                helps.push(help.map(|h| h.0));
             }
             let src = i.vars.get(k).map(|v| v.name.as_str());
             let l = self.push(&mut cx, &x, m, &a, None, i.span, src);
@@ -1833,6 +1845,9 @@ impl<'r> Elab<'r> {
             let ok = self.error_count() == m_before;
             self.define(m.def, ty, ok.then_some(body));
             self.prog.order.push(m.def);
+            if decls.iter().any(Option::is_some) {
+                self.prog.impl_var_decls.insert(m.def, decls.clone());
+            }
         }
         *self.impl_var_helps.borrow_mut() = None;
         // The dictionary: supertraits, then methods.

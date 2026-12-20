@@ -765,6 +765,14 @@ pub struct Program {
     /// definitions that do not match, unification unfolds the higher one
     /// first (`Ev::unify`).
     pub heights: Vec<u32>,
+    /// The methods of the `impl`s with erased variables that hold values
+    /// (their sorts are the types of values): by the position of each
+    /// variable (the leading lambdas of the method), how to declare it to
+    /// pass it at run time, in the syntax of the `impl` ("declare it `many
+    /// n : Int` in the `impl`"), for the helps of later stages (a check at
+    /// run time that would use it, `cirkalang-check`; open item 19 of
+    /// 12-cirkalang.md §9.1).
+    pub impl_var_decls: HashMap<GName, Vec<Option<String>>>,
     /// The files in the v2 syntax: the helps of later stages are worded in
     /// the syntax of the file they point to (FEAT-0306, ADR-162).
     pub v2_files: HashSet<cirka_diagnostics::FileId>,
