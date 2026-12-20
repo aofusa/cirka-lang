@@ -1084,9 +1084,19 @@ const SH_V2: &str = "data V(a : Type, n : Nat) { MkV a; }\n\
 /// The variables of the dictionary `Main.impl$Sh$0` of `src` (in the v2
 /// syntax) and their multiplicities.
 fn dict_mults(src: &str) -> Vec<(String, tt::Mult)> {
-    let e = elab_v2(src);
+    dict_mults_of(&elab_v2(src))
+}
+
+/// [`dict_mults`] of `src` in the legacy syntax.
+fn dict_mults_legacy(src: &str) -> Vec<(String, tt::Mult)> {
+    dict_mults_of(&elab(src).0)
+}
+
+/// The variables of the dictionary `Main.impl$Sh$0` of `e` and their
+/// multiplicities.
+fn dict_mults_of(e: &Elaborated) -> Vec<(String, tt::Mult)> {
     let Some(p) = &e.program else {
-        panic!("elaboration failed: {:?}", codes(&e))
+        panic!("elaboration failed: {:?}", codes(e))
     };
     let g = (0..p.names.len() as u32)
         .map(tt::GName)
@@ -1102,11 +1112,12 @@ fn dict_mults(src: &str) -> Vec<(String, tt::Mult)> {
 }
 
 /// The variables of an `impl` of the v2 syntax take the multiplicity they
-/// declare (`erased`, `many`); `implicit` ones take it from their sort,
-/// as in the legacy syntax: 0 for a type, ω for a value (spec-v0.0.6.md
-/// §1.2, FEAT-0305).
+/// declare: `implicit` is 0 whatever the sort, as in a function, as is
+/// `erased`, and `many` is ω (FEAT-0305, open item 19 of 12-cirkalang.md
+/// §9.1).
 #[test]
 fn impl_variables_take_their_declared_multiplicities() {
+    use tt::Mult::{Many, Zero};
     let mults = |vars: &str| {
         dict_mults(&format!(
             "{SH_V2}impl[{vars}] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n\
@@ -1114,13 +1125,52 @@ fn impl_variables_take_their_declared_multiplicities() {
         ))
     };
     let (a, n) = ("a".to_string(), "n".to_string());
-    assert_eq!(
-        mults("implicit a : Type, erased n : Nat"),
-        [(a.clone(), tt::Mult::Zero), (n.clone(), tt::Mult::Zero)]
-    );
-    let runtime = [(a, tt::Mult::Zero), (n, tt::Mult::Many)];
-    assert_eq!(mults("implicit a : Type, implicit n : Nat"), runtime);
+    let erased = [(a.clone(), Zero), (n.clone(), Zero)];
+    assert_eq!(mults("implicit a : Type, erased n : Nat"), erased);
+    assert_eq!(mults("implicit a : Type, implicit n : Nat"), erased);
+    assert_eq!(mults("implicit a : _, implicit n : _"), erased);
+    let runtime = [(a, Zero), (n, Many)];
+    assert_eq!(mults("implicit a : Type, many n : Nat"), runtime);
     assert_eq!(mults("erased a : Type, many n : Nat"), runtime);
+    assert_eq!(mults("implicit a : _, many n : _"), runtime);
+}
+
+/// The variables that a legacy `impl` declares take their multiplicities
+/// from their sorts once the head is checked (spec-v0.0.6.md §1.2,
+/// BUG-0072): 0 for a type, also a sort written `_` that the head solves
+/// as a type or as an earlier variable; ω for the type of a value, written
+/// or solved from `_`. The variables that the head binds are 0.
+#[test]
+fn legacy_impl_variables_take_their_multiplicities_from_their_sorts() {
+    use tt::Mult::{Many, Zero};
+    let mults = |data: &str, vars: &str, head: &str| {
+        dict_mults_legacy(&format!(
+            "{data}\ntrait Sh t where\n  sh : t -> Int\n\
+             impl {vars}Sh ({head}) where\n  sh _ = 1\n\
+             main : IO ()\nmain = pure ()\n"
+        ))
+    };
+    let s = |x: &str| x.to_string();
+    let v = "data V (a : Type) (n : Nat) = MkV a";
+    assert_eq!(
+        mults(v, "{a : _} -> {n : Nat} -> ", "V a n"),
+        [(s("a"), Zero), (s("n"), Many)]
+    );
+    assert_eq!(
+        mults(v, "{a : Type} -> {n : _} -> ", "V a n"),
+        [(s("a"), Zero), (s("n"), Many)]
+    );
+    assert_eq!(
+        mults(v, "{n : _} -> ", "V a n"),
+        [(s("n"), Many), (s("a"), Zero)]
+    );
+    let p = "data P (k : Type) (a : k) = MkP";
+    assert_eq!(
+        mults(p, "{k : Type} -> {a : _} -> ", "P k a"),
+        [(s("k"), Zero), (s("a"), Zero)]
+    );
+    let f = "data F (f : Type -> Type) = MkF";
+    assert_eq!(mults(f, "{f : _} -> ", "F f"), [(s("f"), Zero)]);
 }
 
 #[test]
@@ -1142,29 +1192,33 @@ fn impl_variables_of_types_are_erased() {
             ["declare it `implicit a : Type` or `erased a : Type`"]
         );
     }
-    // An `implicit` index of the type of a value is passed at run time, so
-    // a function that erases it cannot use the instance; an `erased` one
-    // can (12-cirkalang.md §9.1, decision 5).
+    // An `implicit` index of the type of a value is erased, as an
+    // `erased` one is, so a function that erases it can use the instance;
+    // a `many` one is passed at run time, which such a function cannot
+    // (12-cirkalang.md §9.1, open item 19).
     let user = "fn size[implicit a : Type, implicit n : Nat](v : V a n) -> Int { sh v }\n\
                 fn main() -> IO () { pure () }\n";
+    for n in ["implicit n : Nat", "erased n : Nat"] {
+        let e = elab_v2(&format!(
+            "{SH_V2}impl[implicit a : Type, {n}] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n{user}"
+        ));
+        assert!(e.program.is_some(), "{n}: {:?}", codes(&e));
+    }
     let e = elab_v2(&format!(
-        "{SH_V2}impl[implicit a : Type, implicit n : Nat] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n{user}"
+        "{SH_V2}impl[implicit a : Type, many n : Nat] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n{user}"
     ));
-    assert!(
-        codes(&e).iter().any(|c| c.starts_with("E0304")),
-        "{:?}",
-        codes(&e)
-    );
-    let e = elab_v2(&format!(
-        "{SH_V2}impl[implicit a : Type, erased n : Nat] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n{user}"
-    ));
-    assert!(e.program.is_some(), "{:?}", codes(&e));
+    let errs: Vec<_> = e.diags.iter().filter(|d| d.is_error()).collect();
+    assert_eq!(errs.len(), 1, "{:?}", codes(&e));
+    assert_eq!(errs[0].code.as_deref(), Some("E0304"), "{:?}", codes(&e));
+    // In the words of the v2 syntax.
+    assert_eq!(errs[0].help, ["bind `n` with `many` (`many n : …`)"]);
 }
 
-/// An `implicit` variable whose sort is an earlier variable (`a : k`) is a
-/// type when `k` is `Type`, so it is erased, as an implicit argument of a
-/// function is; `many` passes it at run time (FEAT-0305). A sort that is
-/// the type of a value whatever the variable (`List k`) still passes it.
+/// An `implicit` variable of an `impl` is erased whatever its sort, as an
+/// implicit argument of a function is: an earlier variable (`a : k`, a
+/// type when `k` is `Type`), and also the type of a value whatever the
+/// variables (`List k`); `many` passes it at run time (FEAT-0305, open
+/// item 19 of 12-cirkalang.md §9.1).
 #[test]
 fn impl_variables_of_variable_sorts_are_erased() {
     use tt::Mult::{Many, Zero};
@@ -1196,11 +1250,19 @@ fn impl_variables_of_variable_sorts_are_erased() {
     let l = "data L(k : Type, xs : List k) { MkL; }";
     assert_eq!(
         mults(l, "implicit k : Type, implicit xs : List k", "L k xs"),
+        [(s("k"), Zero), (s("xs"), Zero)]
+    );
+    assert_eq!(
+        mults(l, "implicit k : Type, many xs : List k", "L k xs"),
         [(s("k"), Zero), (s("xs"), Many)]
     );
     let g = "data G(g : (t : Type) -> t -> t) { MkG; }";
     assert_eq!(
         mults(g, "implicit g : (t : Type) -> t -> t", "G g"),
+        [(s("g"), Zero)]
+    );
+    assert_eq!(
+        mults(g, "many g : (t : Type) -> t -> t", "G g"),
         [(s("g"), Many)]
     );
 }
@@ -1237,14 +1299,77 @@ fn instances_do_not_take_types_at_run_time() {
         [["declare `a` with multiplicity 0 in the `impl` (`erased a : …`)"]]
     );
     // A sort written `_` that the head solves as `Type`: the variable is
-    // passed at run time (BUG-0072, which is to erase it instead).
-    assert_eq!(
+    // erased (BUG-0072), as `implicit` is in the v2 syntax, and as the
+    // legacy syntax erases a type once the head has solved its sort.
+    assert!(
         helps(&format!(
             "{SH_V2}impl[implicit a : _, erased n : Nat] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n\
              fn main() -> IO () {{ printInt (sh (MkV 1 : V Int Z)) }}\n"
-        )),
-        [["write the sort of `a` in the `impl` instead of `_`"]]
+        ))
+        .is_empty()
     );
+    let (e, _) = elab(
+        "data V (a : Type) (n : Nat) = MkV a\ntrait Sh a where\n  sh : a -> Int\n\
+         impl {a : _} -> Sh (V a n) where\n  sh _ = 1\n\
+         main : IO ()\nmain = printInt (sh (MkV 1 : V Int Z))\n",
+    );
+    assert!(e.program.is_some(), "{:?}", codes(&e));
+}
+
+/// A method that uses an erased variable of its `impl` at run time is
+/// told how to pass the variable, in the words of the syntax of the
+/// `impl`: `many` in the v2 syntax (where `implicit` erases it), and the
+/// sort declared in the legacy syntax (where the head binds it erased).
+/// Not for a type, which cannot be passed (open item 19 of
+/// 12-cirkalang.md §9.1).
+#[test]
+fn erased_impl_variables_used_at_run_time_suggest_many() {
+    let helps = |e: &Elaborated| {
+        let errs: Vec<_> = e.diags.iter().filter(|d| d.is_error()).collect();
+        assert!(!errs.is_empty() && e.program.is_none(), "{:?}", codes(e));
+        assert!(
+            errs.iter().all(|d| d.code.as_deref() == Some("E0304")),
+            "{:?}",
+            codes(e)
+        );
+        errs.iter().map(|d| d.help.clone()).collect::<Vec<_>>()
+    };
+    let w = "data W(n : Int, a : Type) { MkW a; }\ntrait Sh(t : Type) { fn sh(t) -> Int; }\n";
+    let main = "fn main() -> IO () { printInt (sh (MkW 1 : W 3 Int)) }\n";
+    let many = "declare it `many n : Int` in the `impl` to pass it at run time";
+    for n in ["implicit n : Int", "erased n : Int"] {
+        let e = elab_v2(&format!(
+            "{w}impl[{n}, implicit a : Type] Sh (W n a) {{ fn sh(_) {{ n }} }}\n{main}"
+        ));
+        assert_eq!(helps(&e), [[many]], "{n}");
+    }
+    let e = elab_v2(&format!(
+        "{w}impl[many n : Int, implicit a : Type] Sh (W n a) {{ fn sh(_) {{ n }} }}\n{main}"
+    ));
+    assert!(e.program.is_some(), "{:?}", codes(&e));
+    // A match on it.
+    let e = elab_v2(&format!(
+        "{SH_V2}impl[implicit a : Type, implicit n : Nat] Sh (V a n) {{\n\
+           fn sh(_) {{ match n {{ Z => 0; S _ => 1; }} }}\n\
+         }}\nfn main() -> IO () {{ printInt (sh (MkV 1 : V Int Z)) }}\n"
+    ));
+    let nat = "declare it `many n : Nat` in the `impl` to pass it at run time";
+    assert!(helps(&e).iter().all(|h| h == &[nat]), "{:?}", helps(&e));
+    // The legacy syntax: a variable that the head binds.
+    let legacy = |vars: &str| {
+        elab(&format!(
+            "data W (n : Int) (a : Type) = MkW a\ntrait Sh t where\n  sh : t -> Int\n\
+             impl {vars}Sh (W n a) where\n  sh _ = n\n\
+             main : IO ()\nmain = printInt (sh (MkW 1 : W 3 Int))\n"
+        ))
+        .0
+    };
+    assert_eq!(
+        helps(&legacy("")),
+        [["declare it in the `impl` to pass it at run time: `impl {n : Int} -> …`"]]
+    );
+    let e = legacy("{n : Int} -> ");
+    assert!(e.program.is_some(), "{:?}", codes(&e));
 }
 
 /// A precondition (`requires` in the v2 syntax, FEAT-0305): an erased

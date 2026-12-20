@@ -719,6 +719,8 @@ const SH: &str = "data W(n : Int, a : Type) { MkW a; }\ntrait Sh(a : Type) { fn 
 fn v2_impls_declare_their_variables() {
     // FEAT-0305: the variables of an `impl` are declared, with their
     // multiplicities, and each one is in scope in the sorts after it.
+    // `implicit` is 0, as in a function (open item 19 of 12-cirkalang.md
+    // §9.1).
     let src = format!(
         "{SH}impl[erased n : Int, implicit a : Type, Sh a, many k : Type, implicit b : k] \
          Sh (W n a) {{ fn sh(_) {{ 1 }} }}\n"
@@ -730,9 +732,22 @@ fn v2_impls_declare_their_variables() {
         impl_vars(&p),
         [
             ("n".to_string(), Some(Mult::Zero), sort("Prelude.Int")),
-            ("a".to_string(), None, sort("Type")),
+            ("a".to_string(), Some(Mult::Zero), sort("Type")),
             ("k".to_string(), Some(Mult::Many), sort("Type")),
-            ("b".to_string(), None, sort("'k")),
+            ("b".to_string(), Some(Mult::Zero), sort("'k")),
+        ]
+    );
+    // The legacy syntax gives none: the sort decides (spec-v0.0.6.md
+    // §1.2), and the variables that the head binds follow the declared
+    // ones.
+    let legacy = "data W (n : Int) (a : Type) = MkW a\ntrait Sh a where\n  sh : a -> Int\n\
+                  impl {n : Int} -> Sh (W n a) where\n  sh _ = 1\n";
+    let (p, _) = run(&[("Prelude", PRELUDE), ("Main", legacy)], "Main").unwrap();
+    assert_eq!(
+        impl_vars(&p),
+        [
+            ("n".to_string(), None, sort("Prelude.Int")),
+            ("a".to_string(), None, None),
         ]
     );
 }

@@ -17,8 +17,9 @@ impl[implicit a : Type, Show a] Show (List a) {
 
 impl[implicit a : LType, implicit b : Type] Show (T a b) { fn show(_) { "T" } }
 
--- The variables of an `impl` are `implicit` (multiplicity by the sort),
--- `erased` or `many` (FEAT-0305).
+-- The variables of an `impl` are `implicit` (multiplicity 0, as in a
+-- function), `erased`, or `many` to pass them at run time (FEAT-0305,
+-- open item 19 of 12-cirkalang.md §9.1).
 impl[implicit a : Type, erased n : Nat, Show a] Show (Vect a n) { fn show(_) { "V" } }
 
 impl[many n : Int, implicit a : Type, Storable a] Storable (CArray n a) { fn size(_) { n } }

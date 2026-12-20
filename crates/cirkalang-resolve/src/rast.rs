@@ -193,8 +193,9 @@ pub struct ImplVar {
     pub span: Span,
     /// The declared sort (`impl {a : LType} ->`). `None`: inferred.
     pub kind: Option<Expr>,
-    /// The declared multiplicity (`impl[erased n : Nat]`). `None`: by the
-    /// sort, 0 for a type and ω for a declared value (spec-v0.0.6.md §1.2).
+    /// The declared multiplicity (`impl[erased n : Nat]`; `implicit` is 0
+    /// in a v2 module). `None` (the legacy syntax): by the sort, 0 for a
+    /// type and ω for a declared value (spec-v0.0.6.md §1.2).
     pub mult: Option<Mult>,
 }
 

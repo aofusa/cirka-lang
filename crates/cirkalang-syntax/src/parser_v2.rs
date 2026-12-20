@@ -3456,9 +3456,10 @@ impl<'s> Parser<'s> {
     }
 
     /// `impl[implicit a : K, erased n : N, constraints] C t { fn m(x) { … } }`.
-    /// The variables are `implicit` (multiplicity by their sort, as in the
-    /// legacy syntax), `erased` or `many` (12-cirkalang.md §9.1, decision
-    /// 5); the head and the constraints use no other variables (FEAT-0305).
+    /// The variables are `implicit` (multiplicity 0, as in a function: the
+    /// resolver gives it, open item 19 of 12-cirkalang.md §9.1), `erased`
+    /// or `many`; the head and the constraints use no other variables
+    /// (FEAT-0305).
     fn impl_decl(&mut self) -> R<ImplDecl> {
         self.bump(); // impl
         let mut binders = Vec::new();

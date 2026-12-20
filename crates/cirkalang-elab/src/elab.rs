@@ -444,6 +444,10 @@ pub struct Elab<'r> {
     /// Arguments that may be types passed at run time, checked when the
     /// metas of the definition are solved (`runtime_types.rs`, BUG-0076).
     runtime_type_args: RefCell<Vec<TypeArg>>,
+    /// While the methods of an `impl` are elaborated: the place its
+    /// variables are bound at (that of the `impl`) and, by level, the help
+    /// that tells how to pass each erased one at run time (`impl_body`).
+    impl_var_helps: RefCell<Option<(Span, Vec<Option<String>>)>>,
 }
 
 fn sp(e: &rast::Expr) -> Span {
@@ -592,6 +596,7 @@ impl<'r> Elab<'r> {
             refinement_defaults: RefCell::new(Vec::new()),
             type_def: Cell::new(false),
             runtime_type_args: RefCell::new(Vec::new()),
+            impl_var_helps: RefCell::new(None),
         }
     }
 
@@ -1101,7 +1106,7 @@ impl<'r> Elab<'r> {
                     ),
                 )
                 .with_note("variables of multiplicity 0 do not exist at runtime")
-                .with_help("give the binder multiplicity ω (the default) or 1"),
+                .with_help(self.erased_var_help(cx, l)),
             );
             return;
         }
@@ -1110,6 +1115,27 @@ impl<'r> Elab<'r> {
         if u.spans.len() < 2 {
             u.spans.push(span);
         }
+    }
+
+    /// The help of E0304 for the erased variable at level `l` of `cx`,
+    /// used at run time.
+    fn erased_var_help(&self, cx: &Cxt, l: u32) -> String {
+        self.impl_var_help(cx, l)
+            .unwrap_or_else(|| "give the binder multiplicity ω (the default) or 1".to_string())
+    }
+
+    /// The help for the variable at level `l` of `cx` when it is an erased
+    /// variable of the `impl` whose methods are being elaborated, whose
+    /// sort is the type of a value: how to declare it to pass it at run
+    /// time (`impl_body`, open item 19 of 12-cirkalang.md §9.1).
+    fn impl_var_help(&self, cx: &Cxt, l: u32) -> Option<String> {
+        let helps = self.impl_var_helps.borrow();
+        let (at, helps) = helps.as_ref()?;
+        // (The variables of the `impl` are bound at its place.)
+        if cx.spans.get(l as usize) != Some(at) {
+            return None;
+        }
+        helps.get(l as usize).cloned().flatten()
     }
 
     fn enter_scope(&self, cx: &mut Cxt) -> Scope {
@@ -4537,7 +4563,7 @@ impl<'r> Elab<'r> {
                     ),
                 )
                 .with_note("variables of multiplicity 0 do not exist at runtime")
-                .with_help("give the binder multiplicity ω (the default) or 1"),
+                .with_help(self.erased_var_help(cx, x)),
             );
         }
         self.join(cx, results, pspan);

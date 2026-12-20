@@ -1,0 +1,18 @@
+-- syntax: v2
+-- `implicit` erases a variable of an `impl` whatever its sort, as in a
+-- function: a method that uses it at run time is told to declare it
+-- `many`, which passes it at run time (open item 19 of 12-cirkalang.md
+-- §9.1).
+module Main;
+
+data Tagged(n : Int, a : Type) { MkTagged a; }
+
+trait Width(a : Type) {
+  fn width(a) -> Int;
+}
+
+impl[implicit n : Int, implicit a : Type] Width (Tagged n a) {
+  fn width(_) { n }
+}
+
+fn main() -> IO () { print (width (MkTagged 'x' : Tagged 3 Char)) }

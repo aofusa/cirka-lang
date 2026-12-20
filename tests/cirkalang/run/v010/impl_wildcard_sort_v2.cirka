@@ -1,0 +1,58 @@
+-- syntax: v2
+-- The variables of an `impl` (open item 19 of 12-cirkalang.md §9.1,
+-- BUG-0072): `implicit` erases a variable whatever its sort, as in a
+-- function, also a sort written `_` that the head solves as a type, so
+-- the instance is used at `Box Int` without passing `Int` at run time;
+-- `many` passes a variable at run time, for the methods that use it. A
+-- function that erases `n` can use an instance whose `n` is `implicit`.
+module Main;
+
+data Box(a : Type) { MkBox a; }
+
+impl[implicit a : _, Show a] Show (Box a) {
+  fn show(b) {
+    match b {
+      MkBox x => "MkBox " ++ show x;
+    }
+  }
+}
+
+data Tagged(n : Int, a : Type) { MkTagged a; }
+
+trait Width(a : Type) {
+  fn width(a) -> Int;
+}
+
+impl[many n : _, implicit a : _] Width (Tagged n a) {
+  fn width(_) { n }
+}
+
+trait Name(a : Type) {
+  fn name(a) -> String;
+}
+
+impl[implicit n : Int, implicit a : Type] Name (Tagged n a) {
+  fn name(_) { "tagged" }
+}
+
+fn nameOf[implicit n : Int](t : Tagged n Char) -> String { name t }
+
+data P(k : Type, a : k) { MkP; }
+
+trait Sh(t : Type) {
+  fn sh(t) -> String;
+}
+
+impl[implicit k : Type, implicit a : _] Sh (P k a) {
+  fn sh(_) { "P" }
+}
+
+fn main() -> IO () {
+  do {
+    putStrLn (show (MkBox 1));
+    print (width (MkTagged 'x' : Tagged 9 Char));
+    putStrLn (nameOf (MkTagged 'y' : Tagged 4 Char));
+    putStrLn (sh (MkP : P Type Int));
+    putStrLn (sh (MkP : P Nat (S Z)))
+  }
+}

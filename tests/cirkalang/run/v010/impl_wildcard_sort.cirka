@@ -1,0 +1,49 @@
+module Main
+
+-- The sort of a variable that an `impl` declares may be `_`: the head
+-- solves it, and the multiplicity of the variable follows the solved sort
+-- (BUG-0072). A type is erased, as a variable that the head binds is, so
+-- the instance is used at `Box Int` without passing `Int` at run time; the
+-- type of a value is passed at run time, for the methods that use it
+-- (spec-v0.0.6.md §1.2); a sort solved as an earlier variable is erased.
+
+data Box a = MkBox a
+
+impl {a : _} -> Show a => Show (Box a) where
+  show b = case b of
+    MkBox x => "MkBox " ++ show x
+
+data Tagged (n : Int) (a : Type) = MkTagged a
+
+trait Width a where
+  width : a -> Int
+
+impl {n : _} -> Width (Tagged n a) where
+  width _ = n
+
+-- A variable that the head binds is erased: a function that erases `n`
+-- can use the instance.
+trait Name a where
+  name : a -> String
+
+impl Name (Tagged n a) where
+  name _ = "tagged"
+
+nameOf : {n : Int} -> Tagged n Char -> String
+nameOf t = name t
+
+data P (k : Type) (a : k) = MkP
+
+trait Sh t where
+  sh : t -> String
+
+impl {k : Type} -> {a : _} -> Sh (P k a) where
+  sh _ = "P"
+
+main : IO ()
+main = do
+  putStrLn (show (MkBox 1))
+  print (width (MkTagged 'x' : Tagged 9 Char))
+  putStrLn (nameOf (MkTagged 'y' : Tagged 4 Char))
+  putStrLn (sh (MkP : P Type Int))
+  putStrLn (sh (MkP : P Nat (S Z)))

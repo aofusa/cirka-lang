@@ -1970,6 +1970,12 @@ impl<'s> Resolver<'s> {
     /// The variables, head and context of an `impl` of a v2 module
     /// (FEAT-0305): each declared variable is in scope in the later sorts,
     /// the constraints and the head, which use no other variables (E1101).
+    /// An `implicit` variable has multiplicity 0, as an implicit parameter
+    /// of a function has; one that the methods use at run time is declared
+    /// `many` (open item 19 of 12-cirkalang.md §9.1). The AST keeps no
+    /// multiplicity for `implicit`, so that `cirka fmt` writes it back.
+    /// The variables of a derived instance (without sorts) are 0 too, as
+    /// in the legacy syntax.
     fn impl_head_v2(&mut self, i: &ast::ImplDecl) -> (Vec<ImplVar>, Expr, Vec<Expr>) {
         let saved = self.free.replace(Free::Report(Site::Impl, Vec::new()));
         let base = self.locals.len();
@@ -1977,11 +1983,15 @@ impl<'s> Resolver<'s> {
         for b in &i.binders {
             let kind = b.kind.as_ref().map(|k| self.expr(k));
             self.locals.push(b.name.clone());
+            let mult = match kind {
+                Some(_) => Some(b.mult.unwrap_or(Mult::Zero)),
+                None => b.mult,
+            };
             vars.push(ImplVar {
                 name: b.name.clone(),
                 span: b.span,
                 kind,
-                mult: b.mult,
+                mult,
             });
         }
         // In the order of the source: the brackets, then the head.
