@@ -1,6 +1,6 @@
 # BUG-0081: トレイトで多相な関数を洗練型で具体化すると、結果も洗練された値として扱われる
 
-- 状態: todo
+- 状態: done
 - 重大度: critical
 - 発見箇所: FEAT-0306 (BUG-0074 の修正の設計)
 - 関連: BUG-0074, BUG-0080, FEAT-0306, FEAT-0232, FEAT-0210
@@ -57,12 +57,84 @@ cirka run --contracts=check Main.cirka   # 同じ
 
 ## 修正
 
-- [ ] 回帰テストを追加 (上の例と v2。`verify` と `check`)
-- [ ] 修正
+- [x] 回帰テストを追加 (上の例と v2。`verify` と `check`。別名 (`List nz`)・別名の別名 (`nz2 = nz`)・入れ子 (`g ys` の要素)・
+  添字 (`A.index arr (sum xs)`))
+- [x] 修正
 
-案: インスタンスの探索の対象になる型の変数 (制約を持つ暗黙の引数) を解くときに、洗練を落とした型で解く。または、
-制約を持つ関数の結果の型の洗練を仮定しない (検査器の側)。Phase 1-4 (`spec-v0.1.0.md`、12-cirkalang.md §9.1 の
-未決事項 28)。
+FEAT-0307 Phase 1-4 の決定 (12-cirkalang.md §9.1 の未決事項 28・30) のとおり、トレイトの制約が対象とする型のメタ変数を
+「基の型だけを取るメタ変数」(base-only) にした。インスタンスは基の型で選ばれ、メソッドは洗練を検査せずに型の値を作る
+(`x - x`・`fromInt 0`) ので、そのメタ変数は洗練のない型で解く。`sum ys` (`ys : List {d : Int | d /= 0}`) の型の変数は
+`Int` になり、結果は `Int` の値として、洗練が要る所 (`divNZ 10 (sum ys)`) で義務になる (`verify` で示せなければ E0501、
+`check` では実行時の検査)。
+
+### 規則
+
+- 印を付ける所: 関数の型の暗黙の引数を入れる所 (`elab.rs` の `insert_implicits`) で、トレイトの束縛子 (制約) の型にある
+  未解決のメタ変数をすべて base-only にする (`Ev::mark_base_only`、`Metas::base_only`)。整数リテラルの型の `Num` の目標が
+  メタ変数のために保留になるとき (`check_int`) も同じ。型の分からない整数リテラルの目標 (`Goal::Int`) には付けない。
+- 解く所 (`eval.rs`):
+  - base-only のメタ変数は、どこかに洗練を持つ型では解かない (`Ev::solve` が `Mismatch`)。洗練は型の別名を展開して、
+    型の構成子・構築子・中立項の引数、関数の型、ラムダの本体、変数で止まった照合の中まで探す (`Ev::refined_anywhere`)。
+    この不一致の後は一階の近似 (`first_order`) を試さない (部分的な解を残さない)。
+  - 期待する側の base-only のメタ変数を部分型の比較で解くときは、値をそのまま使える範囲で洗練を落とした型で解く
+    (`Ev::sub_flex`・`Ev::strip_refinements`): 型そのものの洗練と、共変な引数の中の洗練 (`List {d : Int | d /= 0}` は
+    `List Int`)。共変な位置で期待する側が base-only のメタ変数で、値の側が洗練型なら、その基の型と比べる (`Ev::sub_co`)。
+  - 不変・反変な位置で洗練型と比べると不一致 (`Ev::unify_refined`)。
+  - 解に現れるメタ変数も base-only にする (`solve`・`prune`・`prune_meta_var` の後の `propagate_base_only`)。
+- 既定 (`coerce.rs` の `give_defaults`): 関数の値の洗練だけが解くメタ変数 (FEAT-0306 の項目 1) が base-only なら、洗練を
+  すべて落とした型 (`strip_refinements(.., true)`) を既定にする。前の特別扱い (`trait_goal_on`。保留中のトレイトの目標に
+  現れるかを探していた) は、この印に置き換えて除いた。
+- 未決事項 30 は決定のとおり基の型の既定のまま: `fst (both (divNZ 10) (\d => d * 2) 5)` (`both : (a -> b) -> (a -> c) -> a ->
+  (b, c)`) と spec の例 `sumBoth (divNZ 10) (\d => d * 2) 5` の `a` は既定で `Int` になり、`divNZ 10` は `Int -> Int` の所で
+  使われる (`verify` で E0501、`check` で実行時の検査)。ラムダの束縛子に洗練を注釈すれば `a` は洗練型になり、通る。
+- 決定のとおり、すべてのトレイトの制約に当てはまる (`Eq`・`Ord`・`Show`・`Send`・`Has`・`Unbox` も)。
+
+### 診断
+
+新しい診断はない。基の型だけのメタ変数が洗練型と合わずに E1200 になるときは、注記と案内を足す (`coerce.rs` の
+`base_only_note`。両方の構文で同じ文。BUG-0114 のテスト `fail/refine/refined_instances.stderr` から):
+
+```text
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/refined_instances.cirka:42:11
+   |
+42 | firstNZ = dflt
+   |           ^^^^
+   = note: expected `List {d : Int | d /= 0}`
+   = note:    found `_ _`
+   = note: expected (unfolded) `List Int`
+   = note:    found (unfolded) `_ _`
+   = note: the type `_` here is what the constraint `Dflt (_ _)` is about: such a type has no refinements, as instances are chosen by base types and the values that the methods make are not checked against a refinement
+   = help: give the value a type without the refinement here, and check the refinement where it is needed (with `if`)
+```
+
+(`_ _` は文脈の変数に適用したメタ変数の今までの表示。`(unfolded)` の 2 行は FEAT-0262 の今までの注記で、展開した型の
+表示では洗練が落ちる。)
+
+### テスト
+
+- `tests/cirkalang/verify/fail/trait_results{,_v2}.cirka`: 直接・別名・別名の別名・入れ子・添字の 5 つが E0501。
+- `tests/cirkalang/contracts/trait_results_check{,_v2}.cirka` (`cirkalang_refined_values_checked_at_run_time`): 同じ 5 つが
+  `check` で実行時の検査 (W0507) になり、入力 7 で動き、入力 1・2・3・4・9 でそれぞれの検査が終了コード 1 で止める
+  (インタプリタとネイティブ)。
+- 未決事項 30: `verify/fail/trait_defaults{,_v2}` (上の 2 つが E0501)、`verify/pass/trait_defaults{,_v2}` (束縛子に注釈した
+  ものが通る)、`contracts/trait_defaults_check{,_v2}` (`check` で入力 5 は動き、0 は止まる)。
+- `run/v010/trait_refined_values{,_v2}`: 洗練された値を基の型のトレイト (`sum`・`product`・`show`・`==`・`max`・利用者の
+  トレイト・`Has (Reader Int)` の handler) に渡すものと、制約のない関数で洗練を保つものは今までどおり動く。
+- `contracts/refined_values{,_none}.cirka` (`cirkalang_refined_values_cost_nothing`): `sum` の結果を `if` で確かめてから渡す
+  関数 `divSum` を足し、洗練のない版と MIR・LLVM IR が同じままであることを確かめる (期待する出力に 1 行足した)。
+- 単体テスト: `cirkalang-elab` の `trait_constrained_metas_take_base_types`・`trait_constrained_metas_take_no_refinements`・
+  `trait_constrained_defaults_are_base_types`、`cirkalang-check` の `results_of_trait_constrained_functions_are_not_trusted`。
+
+既存のテストの期待出力は変わらない。
+
+### 限界
+
+- 決定のとおり、制約のある関数の結果は洗練を持たない: `Ord a` を取る `maximum`・`sort` や `keepAll : Ord a => List a ->
+  List a` に洗練された要素のリストを渡すと結果は `List Int` で、`List nz` として使うと E1200。`Std.Thread` の `spawn`・`join`
+  (`Send`) で受け取る `IO nz` の結果も `Int`。洗練を保ちたいときは制約のない関数にするか、結果を `if` で確かめる。
+- `Has` の制約の効果の型も基の型だけ (洗練を書けば BUG-0114 の E1263)。
+- 洗練の層でインスタンスを照合すること (受け取るだけのトレイトでは洗練を保つ) は BUG-0114 と同じく v0.1.X に送る。
 
 ## メモ
 
