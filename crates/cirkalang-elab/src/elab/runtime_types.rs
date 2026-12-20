@@ -224,7 +224,7 @@ impl<'r> Elab<'r> {
             }
             let v = self.quote(&a.cx, &self.eval(&a.cx, &a.arg));
             // Not solved (E1210), or after an error.
-            if mentions_metas(&v) || mentions_error(&v) {
+            if unsolved(&v) || mentions_error(&v) {
                 continue;
             }
             let mut sc = RunScope {
@@ -310,8 +310,40 @@ impl<'r> Elab<'r> {
                 sc.pop();
                 r
             }
-            // Types, literals and globals use no variable at run time. (A
-            // value with a `case` is not walked: `mentions_metas`.)
+            // A match with one branch runs without its value (TT Lint,
+            // lowering's `erased_case`); with more, the value chooses the
+            // branch (`W (if (b) { 1 } else { 2 }) Int`).
+            Term::Case(c) => {
+                let branches = c.alts.len() + usize::from(c.default.is_some());
+                if branches > 1
+                    && let Some(l) = self.runtime_erased(cx, sc, &c.scrut)
+                {
+                    return Some(l);
+                }
+                for alt in &c.alts {
+                    let r = match alt {
+                        Alt::Con { fields, body, .. } => {
+                            for (_, m, fty) in fields {
+                                let tv = self.ev().eval(&sc.env, fty);
+                                sc.push(*m, tv, None);
+                            }
+                            let r = self.runtime_erased(cx, sc, body);
+                            for _ in fields {
+                                sc.pop();
+                            }
+                            r
+                        }
+                        Alt::Lit { body, .. } => self.runtime_erased(cx, sc, body),
+                    };
+                    if r.is_some() {
+                        return r;
+                    }
+                }
+                c.default
+                    .as_ref()
+                    .and_then(|d| self.runtime_erased(cx, sc, d))
+            }
+            // Types, literals and globals use no variable at run time.
             _ => None,
         }
     }
@@ -340,6 +372,38 @@ impl<'r> Elab<'r> {
             ))
             .with_help(self.bind_many_help(&a.cx, l, a.span)),
         );
+    }
+}
+
+/// Whether the value `t` has a meta (not solved: E1210). Unlike
+/// `mentions_metas`, which takes any `case` to have one, it looks into
+/// matches.
+fn unsolved(t: &Term) -> bool {
+    match t {
+        Term::Meta(_) | Term::InsertedMeta(..) => true,
+        Term::Pi(_, _, _, a, b) | Term::Lam(_, _, _, a, b) | Term::App(a, b, _) => {
+            unsolved(a) || unsolved(b)
+        }
+        Term::Let(_, _, a, v, b) => unsolved(a) || unsolved(v) || unsolved(b),
+        Term::Case(c) => {
+            unsolved(&c.scrut)
+                || unsolved(&c.ret)
+                || c.alts.iter().any(|a| match a {
+                    Alt::Con {
+                        fields,
+                        refine,
+                        body,
+                        ..
+                    } => {
+                        fields.iter().any(|f| unsolved(&f.2))
+                            || refine.iter().any(|r| unsolved(&r.1))
+                            || unsolved(body)
+                    }
+                    Alt::Lit { body, .. } => unsolved(body),
+                })
+                || c.default.as_ref().is_some_and(unsolved)
+        }
+        _ => false,
     }
 }
 

@@ -1392,11 +1392,13 @@ fn erased_impl_variables_used_at_run_time_suggest_many() {
 /// Lint reported an internal error). Inferred from a variable passed at
 /// run time, given to an erased parameter, or inferred as a value that
 /// uses the variable only where it is erased (a parameter of a
-/// constructor), it is accepted.
+/// constructor), it is accepted. A `match` in the value (from a type)
+/// uses the value it matches when it has more than one branch.
 #[test]
 fn implicit_arguments_inferred_from_erased_variables() {
     let w = "data W(n : Int, a : Type) { MkW a; }\n\
              data Is(a : Type, x : a) { MkIs; }\n\
+             data U { MkU; }\n\
              fn take[many k : Int](w : W k Int) -> Int { 1 }\n\
              fn keep[implicit k : Int](w : W k Int) -> Int { 1 }\n\
              fn val[implicit a : Type, many x : a](p : Is a x) -> Int { 1 }\n\
@@ -1426,11 +1428,37 @@ fn implicit_arguments_inferred_from_erased_variables() {
         e[0].help,
         ["declare it `many n : Int` in the `impl` to pass it at run time"]
     );
+    // A match in the type: with two branches, the value of `k` chooses
+    // one by `b` at run time (before, the value was not looked into, and
+    // TT Lint reported an internal error); with one, it does not need the
+    // value matched (`u`, in the list below).
+    let message =
+        "erased variable `b` is used at runtime by the implicit argument `k` of `Main.take`";
+    let e =
+        errs("fn f[implicit b : Bool](w : W (if (b) { 1 } else { 2 }) Int) -> Int { take w }\n");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!(e[0].message, message);
+    let (e, _) = elab(
+        "module Main\n\
+         data W (n : Int) (a : Type) = MkW a\n\
+         take : {ω k : Int} -> W k Int -> Int\n\
+         take w = 1\n\
+         f : {b : Bool} -> W (if b then 1 else 2) Int -> Int\n\
+         f w = take w\n",
+    );
+    let legacy: Vec<&str> = e
+        .diags
+        .iter()
+        .filter(|d| d.is_error())
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(legacy, [message]);
     for ok in [
         "fn f[many n : Int](w : W n Int) -> Int { take w }\n",
         "fn f[implicit n : Int](w : W n Int) -> Int { keep w }\n",
         "impl[many n : Int] Sh (W n Int) { fn sh(w) { take w } }\n",
         "fn f[implicit n : Int](p : Is (W n Int) (MkW 5)) -> Int { val p }\n",
+        "fn f[implicit u : U](w : W (match u { MkU => 1; }) Int) -> Int { take w }\n",
     ] {
         assert!(errs(ok).is_empty(), "{ok}");
     }
