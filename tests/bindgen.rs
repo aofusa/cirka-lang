@@ -189,34 +189,52 @@ fn bindgen_v2_output_is_formatted() {
     });
 }
 
-/// What `cirka bindgen --syntax=v2` writes passes `cirka fmt --check`
-/// (open item 32 of 12-cirkalang.md §9.1): the command formats it with
-/// the formatter of `cirka fmt`, without a warning. Each gen case that has
-/// a v2 output.
+/// What `cirka bindgen --syntax=v2` writes is the `.v2.cirka` golden of
+/// each gen case: the declarations in the canonical form of `cirka fmt`
+/// (open item 32 of 12-cirkalang.md §9.1), which `cirka fmt --check`
+/// passes, without a warning. The command formats what bindgen prints: in
+/// wide.h, whose lines are too wide, the printed text is not the golden.
 #[test]
 fn bindgen_v2_output_passes_fmt_check() {
     cirka_testkit::init();
     let (_, cirka) = cirka_integration::cli_bins();
     let cfg = cirka_driver::Config::from_env();
+    let env = Env::from_env();
     let gen_dir = repo_root().join("tests/bindgen/gen");
     let work = cirka_testkit::work_dir("bindgen-v2-fmt", "check");
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).unwrap();
-    let mut checked = Vec::new();
+    let (mut checked, mut reformatted) = (Vec::new(), Vec::new());
     for c in discover(&gen_dir, &["h"]) {
-        if !c.sibling("v2.cirka").exists() || missing_requirement(&cfg, &c).is_some() {
+        let Ok(golden) = std::fs::read_to_string(c.sibling("v2.cirka")) else {
+            continue;
+        };
+        if missing_requirement(&cfg, &c).is_some() {
             continue;
         }
+        // The header relative to gen/, as the goldens name it.
+        let source = c.path.file_name().unwrap().to_string_lossy().to_string();
         let out = work.join(format!("{}.cirka", c.name));
         let mut args: Vec<String> = ["bindgen", "--syntax=v2", "-o"]
             .map(String::from)
             .into_iter()
             .chain([out.display().to_string()])
             .collect();
-        args.extend(bindgen_args(&c));
+        let mut header = bindgen_args(&c);
+        header.pop();
+        args.extend(header);
+        args.push(source.clone());
         let r = run(cirka, &args, &gen_dir);
         assert_eq!(r.code, 0, "{}: {}", c.name, r.stderr);
         assert!(r.stderr.is_empty(), "{}: {}", c.name, r.stderr);
+        let written = std::fs::read_to_string(&out).unwrap();
+        assert!(
+            written == golden,
+            "{}: `cirka bindgen --syntax=v2` does not write {}.v2.cirka:\n{}",
+            c.name,
+            c.name,
+            cirka_testkit::line_diff(&golden, &written)
+        );
         let fmt = ["fmt", "--check", "--syntax=v2"]
             .map(String::from)
             .into_iter()
@@ -224,9 +242,21 @@ fn bindgen_v2_output_passes_fmt_check() {
             .collect::<Vec<_>>();
         let r = run(cirka, &fmt, &work);
         assert_eq!(r.code, 0, "{}: {}{}", c.name, r.stdout, r.stderr);
+        // What bindgen prints, which the command formats.
+        let a = cirka_bindgen::cli::parse_args(&bindgen_args(&c)).unwrap();
+        let h = cirka_bindgen::generate(&env, &a.opts).unwrap();
+        let printed =
+            cirka_bindgen::print(&h, &in_syntax(&a.opts, Syntax::V2), Lang::Cirka, &source);
+        if printed != golden {
+            reformatted.push(c.name.clone());
+        }
         checked.push(c.name.clone());
     }
-    assert!(checked.len() >= 4, "{checked:?}");
+    assert!(checked.len() >= 5, "{checked:?}");
+    assert!(
+        reformatted.iter().any(|n| n == "wide"),
+        "the command formats nothing that bindgen prints: {reformatted:?}"
+    );
 }
 
 /// The legacy and the v2 outputs of bindgen parse, without errors, to the
@@ -306,6 +336,9 @@ fn bindgen_cli_syntax() {
     ] {
         let out = bindgen(cirka, syntax);
         assert_eq!(out.code, 0, "{syntax:?}: {}", out.stderr);
+        // Without a warning: only the v2 syntax is formatted (open item 32
+        // of 12-cirkalang.md §9.1), and it formats.
+        assert!(out.stderr.is_empty(), "{syntax:?}: {}", out.stderr);
         assert!(
             out.stdout == golden(expected),
             "{syntax:?} does not write {expected}:\n{}",
@@ -912,11 +945,16 @@ fn bindgen_system_headers() {
         let wide = |t: &str| t.lines().filter(|l| l.chars().count() > 100).count();
         eprintln!(
             "[bindgen-system] <{header}>: the v2 output formatted in {took:.2?}: {} lines ({} \
-             over 100 columns), {} as printed ({})",
+             over 100 columns), {} as printed ({}); formatting {}",
             cirka_v2.lines().count(),
             wide(&cirka_v2),
             printed_v2.lines().count(),
-            wide(&printed_v2)
+            wide(&printed_v2),
+            if cirka_v2 == printed_v2 {
+                "changed nothing"
+            } else {
+                "changed the text"
+            }
         );
         match cirka::format_bindgen_v2(&cirka_v2) {
             Ok(again) if again == cirka_v2 => {}
