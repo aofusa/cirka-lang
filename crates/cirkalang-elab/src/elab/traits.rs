@@ -232,13 +232,13 @@ impl<'r> Elab<'r> {
                                 p.span,
                                 format!(
                                     "a type is passed at runtime by the instance for `{}`",
-                                    self.show(&p.cx, goal)
+                                    self.show(p.span, &p.cx, goal)
                                 ),
                             )
                             .with_note(format!(
                                 "the implementation takes `{x}` at run time, and here `{x}` is \
                                  the type `{}`; types do not exist at runtime",
-                                self.show(&p.cx, &ty)
+                                self.show(p.span, &p.cx, &ty)
                             ))
                             .with_help(help),
                         );
@@ -254,7 +254,7 @@ impl<'r> Elab<'r> {
                                 p.span,
                                 format!(
                                     "erased variable `{x}` is used at runtime by the instance for `{}`",
-                                    self.show(&p.cx, goal)
+                                    self.show(p.span, &p.cx, goal)
                                 ),
                             )
                             .with_note("the implementation takes this value at run time")
@@ -285,7 +285,7 @@ impl<'r> Elab<'r> {
                             self.report(self.send_error(&p.cx, &args[0].0, p.span));
                         }
                         Val::Data(tr, args) if Some(tr) == has && args.len() == 2 => {
-                            let e = self.show(&p.cx, &args[0].0);
+                            let e = self.show(p.span, &p.cx, &args[0].0);
                             let ep = if e.contains(' ') {
                                 format!("({e})")
                             } else {
@@ -299,7 +299,7 @@ impl<'r> Elab<'r> {
                                 )
                                 .with_note(format!(
                                     "the effects here are `{}`",
-                                    self.show(&p.cx, &args[1].0)
+                                    self.show(p.span, &p.cx, &args[1].0)
                                 ))
                                 .with_help(format!(
                                     "install a handler of `{e}` around the computation \
@@ -312,7 +312,7 @@ impl<'r> Elab<'r> {
                             self.error(
                                 "E1253",
                                 p.span,
-                                format!("no instance for `{}`", self.show(&p.cx, goal)),
+                                format!("no instance for `{}`", self.show(p.span, &p.cx, goal)),
                             )
                             .with_help("add an `impl`, or a constraint to the signature"),
                         ),
@@ -356,7 +356,7 @@ impl<'r> Elab<'r> {
                     p.span,
                     format!(
                         "the instance for `{}` of the caller is used in an erased position",
-                        self.show(&p.cx, goal)
+                        self.show(p.span, &p.cx, goal)
                     ),
                 )
                 .with_note(
@@ -460,7 +460,7 @@ impl<'r> Elab<'r> {
             self.report(
                 Diagnostic::ice(format!(
                     "the solution of a constraint escapes its scope: `{}`",
-                    self.show(&p.cx, &v)
+                    self.show(p.span, &p.cx, &v)
                 ))
                 .with_label(p.span, ""),
             );
@@ -487,7 +487,7 @@ impl<'r> Elab<'r> {
                     p.span,
                     format!(
                         "cannot determine which instance of `{}` to use",
-                        self.show(&p.cx, goal)
+                        self.show(p.span, &p.cx, goal)
                     ),
                 )
                 .with_help("add a type annotation")
@@ -528,8 +528,8 @@ impl<'r> Elab<'r> {
                 Rel::Apart => r = self.whnf(&args[args.len() - 1]),
                 Rel::Same => return None,
                 Rel::Unknown => {
-                    let es = self.show(&p.cx, e);
-                    let fs = self.show(&p.cx, f);
+                    let es = self.show(p.span, &p.cx, e);
+                    let fs = self.show(p.span, &p.cx, f);
                     let paren = |s: &str| {
                         if s.contains(' ') {
                             format!("({s})")
@@ -546,12 +546,12 @@ impl<'r> Elab<'r> {
                         .with_note(format!(
                             "`{fs}` comes first in the effects `{}`: if it is `{es}`, its \
                              handler is the one used",
-                            self.show(&p.cx, row)
+                            self.show(p.span, &p.cx, row)
                         ))
                         .with_help(format!(
                             "add `Has {} {}` to the constraints of the signature",
                             paren(&es),
-                            paren(&self.show(&p.cx, row))
+                            paren(&self.show(p.span, &p.cx, row))
                         )),
                     );
                 }
@@ -580,7 +580,8 @@ impl<'r> Elab<'r> {
             let Some((t, _)) = gargs.first() else {
                 return Search::NotFound;
             };
-            return match self.send_check(cx, t) {
+            // (Why not is not reported here.)
+            return match self.send_check(cx, t, Span::DUMMY) {
                 Ok(()) => Search::Found(self.send_dict(tr, &self.quote(cx, t))),
                 Err(SendNo::Stuck) => Search::Stuck,
                 Err(SendNo::No { .. }) => Search::NotFound,
@@ -1431,7 +1432,7 @@ impl<'r> Elab<'r> {
         // then, so that the uses of the instance are not reported too.
         for (j, v, kv) in runtime {
             if self.is_sort(cx.lvl(), &kv) {
-                let s = self.show(&cx, &kv);
+                let s = self.show(v.span, &cx, &kv);
                 self.report(
                     self.error("E1240", v.span, "a type is passed at runtime")
                         .with_note("types do not exist at runtime")
@@ -1459,7 +1460,7 @@ impl<'r> Elab<'r> {
                     format!(
                         "`{}` can only be implemented for linear types, but `{}` is shareable",
                         self.prog.short_name(i.trait_),
-                        self.show(&cx, t)
+                        self.show(i.head.span, &cx, t)
                     ),
                 )
                 .with_note("shared values are freed by reference counting and have no finalizer")
@@ -1724,7 +1725,7 @@ impl<'r> Elab<'r> {
             .filter(|k| !matches!(k.kind, rast::ExprKind::Wildcard));
         let s = match written.and_then(|k| self.snippet(k.span)) {
             Some(s) => s.to_string(),
-            None => self.show(cx, sort),
+            None => self.show(at, cx, sort),
         };
         Some(if self.in_v2(at) {
             let decl = format!("declare it `many {x} : {s}` in the `impl`");
@@ -1864,7 +1865,7 @@ impl<'r> Elab<'r> {
                         self.error(
                             "E1253",
                             i.span,
-                            format!("no instance for `{}`", self.show(&cx, goal)),
+                            format!("no instance for `{}`", self.show(i.span, &cx, goal)),
                         )
                         .with_note("it is a supertrait of the trait being implemented"),
                     );

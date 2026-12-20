@@ -122,7 +122,7 @@ impl<'r> Elab<'r> {
         if !self.runtime_code() || !self.is_sort(cx.lvl(), ty) {
             return;
         }
-        let shown = self.show(cx, &self.eval(cx, v));
+        let shown = self.show(span, cx, &self.eval(cx, v));
         let value = if matches!(self.whnf(ty), Val::Type | Val::LType) {
             format!("the type `{shown}`")
         } else {
@@ -171,7 +171,7 @@ impl<'r> Elab<'r> {
             Some(f) => format!("`{f}`"),
             None => "this function".to_string(),
         };
-        let ty = self.show(&a.cx, &self.eval(&a.cx, &a.arg));
+        let ty = self.show(a.span, &a.cx, &self.eval(&a.cx, &a.arg));
         let note = match &a.param {
             Ok(x) => format!(
                 "{to} takes `{x}` at run time, and here `{x}` is the type `{ty}`; types do not \
@@ -360,7 +360,12 @@ impl<'r> Elab<'r> {
             Ok(k) => k.clone(),
             Err(n) => ordinal(*n),
         };
-        let shown = print_term(&self.prog, &mut a.cx.names.clone(), v);
+        let shown = print_term(
+            &self.prog,
+            &mut a.cx.names.clone(),
+            v,
+            self.notation(a.span),
+        );
         self.report(
             self.error(
                 "E0304",

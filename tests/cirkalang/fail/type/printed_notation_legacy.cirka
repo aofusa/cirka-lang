@@ -1,0 +1,13 @@
+-- syntax: legacy
+-- printed_notation_v2.cirka in the legacy syntax: its diagnostics print
+-- terms in the legacy notation (open item 34 of 12-cirkalang.md §9.1).
+module Main
+
+goal : (n : Int) -> (0 k : Int) -> (1 t : Int) -> {m : Int | m < n} -> {a : Type} -> Eq a => (x : a) -> (y : a) -> Equal x y -> Int
+goal n k = ?todo
+
+small : {m : Int | m < 10} -> (0 k : Int) -> Int
+small m k = m
+
+main : IO ()
+main = printInt small

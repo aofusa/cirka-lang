@@ -1669,6 +1669,19 @@ fn cirkalang_checks_cannot_use_erased_variables() {
                  time: it uses the erased `m`",
             ][..],
         ),
+        // The same in the v2 syntax: the refinements are printed in its
+        // notation (open item 34 of 12-cirkalang.md §9.1).
+        (
+            "refine_erased_v2.cirka",
+            "--syntax=v2",
+            &[
+                "the refinement `if (s) { a /= 0 } else { True }` cannot be checked at run time: it uses the erased `s`",
+                "the refinement `match k { Z => True; S {s01} => a > 5 }` cannot be checked at run time: it uses the erased `k`",
+                "the refinement `i > 0` cannot be checked at run time: it uses the erased `i`",
+                "the refinement of the parameter `i` of `Main.below` cannot be checked at run \
+                 time: it uses the erased `m`",
+            ][..],
+        ),
     ] {
         let err = compile_cirka_with(
             &root.join(file),
@@ -1687,7 +1700,7 @@ fn cirkalang_checks_cannot_use_erased_variables() {
         );
         // A coerced function value (review of FEAT-0306) names the
         // refinement in a note.
-        if file == "refine_erased.cirka" {
+        if file.starts_with("refine_erased") {
             assert!(err.contains("= note: the refinement is `i < m`"), "{err}");
         }
         if file == "requires_v2_erased.cirka" {
@@ -1701,6 +1714,95 @@ fn cirkalang_checks_cannot_use_erased_variables() {
                 ),
                 "{err}"
             );
+        }
+    }
+}
+
+/// `--dump=tt` prints the elaborated program in the notation of its
+/// syntax (open item 34 of 12-cirkalang.md §9.1): a program in the v2
+/// syntax in the v2 notation (`refined(…)`, `erased`, `[implicit …]`,
+/// `===`, a block, `match`), the same program in the legacy syntax in the
+/// legacy notation, as before. (The alternatives of a match are in the
+/// order of the constructors.)
+#[test]
+fn cirkalang_dump_tt_follows_the_syntax() {
+    let work = cirka_testkit::work_dir("cirkalang", "dump-tt");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let v2 = "-- syntax: v2\n\
+              module Main;\n\
+              fn small(refined(n : Int | n < 10), erased k : Int) -> Int { n }\n\
+              fn same[implicit a : Type, Eq a](x : a, y : a) -> Int { if (x == y) { 1 } else { 0 } }\n\
+              fn eqOne(x : Int, erased p : x === 1) -> Int { x }\n\
+              fn pick(b : Bool, x : Int) -> Int {\n  \
+                let y = x + 1;\n  \
+                match b { True => y; False => x; }\n\
+              }\n\
+              fn main() -> IO () { printInt (small 1 2 + same 1 1 + eqOne 1 Refl + pick True 1) }\n";
+    let legacy = "-- syntax: legacy\n\
+                  module Main\n\
+                  small : {n : Int | n < 10} -> (0 k : Int) -> Int\n\
+                  small n k = n\n\
+                  same : Eq a => a -> a -> Int\n\
+                  same x y = if x == y then 1 else 0\n\
+                  eqOne : (x : Int) -> (0 p : Equal x 1) -> Int\n\
+                  eqOne x p = x\n\
+                  pick : Bool -> Int -> Int\n\
+                  pick b x =\n  \
+                    let y = x + 1 in\n  \
+                    case b of\n    \
+                      True => y\n    \
+                      False => x\n\
+                  main : IO ()\n\
+                  main = printInt (small 1 2 + same 1 1 + eqOne 1 Refl + pick True 1)\n";
+    for (syntax, src, want) in [
+        (
+            "v2",
+            v2,
+            [
+                "Main.small : refined(n : Int | n < 10) -> (erased k : Int) -> Int",
+                "Main.same : [implicit a : Type, Eq a] -> a -> a -> Int",
+                "Main.eqOne : (x : Int) -> (erased p : x === 1) -> Int",
+                "Main.pick = \\b => \\x => { let y = x + 1; match b { False => x; True => y } }",
+            ],
+        ),
+        (
+            "legacy",
+            legacy,
+            [
+                "Main.small : {n : Int | n < 10} -> (0 k : Int) -> Int",
+                "Main.same : {a : Type} -> {ω _ : Eq a} -> a -> a -> Int",
+                "Main.eqOne : (x : Int) -> (0 p : Equal x 1) -> Int",
+                "Main.pick = \\b => \\x => let y = x + 1 in case b of { False => x; True => y }",
+            ],
+        ),
+    ] {
+        let dir = work.join(syntax);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.cirka"), src).unwrap();
+        let r = run_cirka(
+            &dir,
+            &[
+                "check",
+                &format!("--syntax={syntax}"),
+                "--dump=tt",
+                "--build-dir=build",
+                "main.cirka",
+            ],
+            b"",
+        );
+        assert_eq!(r.code, 0, "{syntax}: {}", r.stderr);
+        let tt: Vec<std::path::PathBuf> = std::fs::read_dir(dir.join("build"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "tt"))
+            .collect();
+        let [path] = tt.as_slice() else {
+            panic!("{syntax}: {tt:?}")
+        };
+        let text = std::fs::read_to_string(path).unwrap();
+        for w in want {
+            assert!(text.contains(w), "{syntax}: no `{w}` in\n{text}");
         }
     }
 }

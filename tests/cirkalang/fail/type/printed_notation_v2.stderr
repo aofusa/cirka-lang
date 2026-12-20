@@ -1,0 +1,17 @@
+error[E1211]: hole `?todo`
+ --> tests/cirkalang/fail/type/printed_notation_v2.cirka:9:3
+  |
+9 |   ?todo
+  |   ^^^^^
+  = note: goal: (lin t : Int) -> refined(m : Int | m < n) -> [implicit a : Type, Eq a] -> (x : a) -> (y : a) -> (x === y) -> Int
+  = note:   many n : Int
+  = note:   erased k : Int
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/type/printed_notation_v2.cirka:14:31
+   |
+14 | fn main() -> IO () { printInt small }
+   |                               ^^^^^
+   = note: expected `Int`
+   = note:    found `refined(m : Int | m < 10) -> (erased k : Int) -> Int`
+   = note: expected (unfolded) `Int`
+   = note:    found (unfolded) `Int -> (erased k : Int) -> Int`

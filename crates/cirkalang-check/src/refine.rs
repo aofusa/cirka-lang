@@ -269,6 +269,9 @@ pub fn check(
         } else {
             running.contains(&ob.path)
         };
+        // The diagnostics are at the site: its terms are printed in the
+        // notation of its file (open item 34 of 12-cirkalang.md §9.1).
+        let notation = prog.notation_of(site.span.file);
         let subject = Subject {
             about: if let Some(c) = &site.coerced {
                 About::Coerced(c)
@@ -281,8 +284,9 @@ pub fn check(
                 ev,
                 facts,
                 &ev.apply(ob.pred.clone(), ob.val.clone(), Icit::Expl),
+                notation,
             ),
-            v2: prog.v2_files.contains(&site.span.file),
+            v2: notation == Notation::V2,
         };
         let Some((verdict, d)) = obligation(ev, solver, prog, facts, &names, ob, &subject) else {
             continue;
@@ -627,9 +631,15 @@ fn obligation(
                 .filter_map(|(k, v)| {
                     let name = match tr.opaque_vals.get(k) {
                         Some(val) => {
-                            let s = show(ev, facts, val);
-                            // Unfolded definitions are not worth showing.
-                            if s.contains("case ") || s.len() > 40 {
+                            let n = if subject.v2 {
+                                Notation::V2
+                            } else {
+                                Notation::Legacy
+                            };
+                            let s = show(ev, facts, val, n);
+                            // Unfolded definitions (a `case`, `match` in
+                            // the v2 notation) are not worth showing.
+                            if s.contains("case ") || s.contains("match ") || s.len() > 40 {
                                 return None;
                             }
                             s
@@ -666,25 +676,26 @@ fn obligation(
     }
 }
 
-/// The obligation as source-like text, with the variables' names.
-fn show(ev: &Ev, facts: &Facts, v: &Val) -> String {
+/// The obligation as source-like text in the notation `n`, with the
+/// variables' names.
+fn show(ev: &Ev, facts: &Facts, v: &Val, n: Notation) -> String {
     let lvl = facts.names.keys().max().map_or(0, |m| m + 1);
     let t = ev.quote(lvl, v);
     let mut names: Vec<Name> = (0..lvl)
         .map(|l| {
-            let n = facts
+            let x = facts
                 .names
                 .get(&l)
                 .cloned()
                 .unwrap_or_else(|| format!("v{l}"));
-            Name::from(n.as_str())
+            Name::from(x.as_str())
         })
         .collect();
-    pretty(ev.prog, &mut names, &t, false)
+    pretty(ev.prog, n, &mut names, &t, false)
 }
 
 /// Prints operators infix (`n + 1 > n`); falls back to the TT printer.
-fn pretty(prog: &Program, names: &mut Vec<Name>, t: &Term, nested: bool) -> String {
+fn pretty(prog: &Program, n: Notation, names: &mut Vec<Name>, t: &Term, nested: bool) -> String {
     let mut args = Vec::new();
     let mut h = t;
     while let Term::App(f, a, i) = h {
@@ -695,15 +706,15 @@ fn pretty(prog: &Program, names: &mut Vec<Name>, t: &Term, nested: bool) -> Stri
     }
     args.reverse();
     if let (Term::Case(c), true) = (h, args.is_empty())
-        && let Some(s) = bool_case(prog, names, c, nested)
+        && let Some(s) = bool_case(prog, n, names, c, nested)
     {
         return s;
     }
     let Term::Global(g) = h else {
-        return print_term(prog, names, t);
+        return print_term(prog, names, t, n);
     };
     if args.is_empty() {
-        return print_term(prog, names, t);
+        return print_term(prog, names, t, n);
     }
     let name = match prog.get(*g) {
         Global::Prim { prim, .. } => prim_op(*prim).unwrap_or(prog.short_name(*g)),
@@ -713,8 +724,8 @@ fn pretty(prog: &Program, names: &mut Vec<Name>, t: &Term, nested: bool) -> Stri
     let out = if op && args.len() == 2 {
         format!(
             "{} {name} {}",
-            pretty(prog, names, args[0], true),
-            pretty(prog, names, args[1], true)
+            pretty(prog, n, names, args[0], true),
+            pretty(prog, n, names, args[1], true)
         )
     } else {
         let mut s = if op {
@@ -724,7 +735,7 @@ fn pretty(prog: &Program, names: &mut Vec<Name>, t: &Term, nested: bool) -> Stri
         };
         for a in args {
             s.push(' ');
-            s.push_str(&pretty(prog, names, a, true));
+            s.push_str(&pretty(prog, n, names, a, true));
         }
         s
     };
@@ -745,8 +756,15 @@ fn prim_op(p: Prim) -> Option<&'static str> {
     })
 }
 
-/// A match on a boolean: `a && b`, `a || b`, `if c then t else f`.
-fn bool_case(prog: &Program, names: &mut Vec<Name>, c: &Case, nested: bool) -> Option<String> {
+/// A match on a boolean: `a && b`, `a || b`, `if c then t else f` (`if
+/// (c) { t } else { f }` in the v2 notation).
+fn bool_case(
+    prog: &Program,
+    n: Notation,
+    names: &mut Vec<Name>,
+    c: &Case,
+    nested: bool,
+) -> Option<String> {
     let b = &prog.builtins;
     let (t, f) = (b.true_?, b.false_?);
     let mut on_true = None;
@@ -761,16 +779,23 @@ fn bool_case(prog: &Program, names: &mut Vec<Name>, c: &Case, nested: bool) -> O
     let on_true = on_true.or(c.default.as_ref())?;
     let on_false = on_false.or(c.default.as_ref())?;
     let is = |x: &Term, k: GName| matches!(x, Term::Global(g) if *g == k);
-    let s = pretty(prog, names, &c.scrut, true);
+    let s = pretty(prog, n, names, &c.scrut, true);
     let out = if is(on_false, f) {
-        format!("{s} && {}", pretty(prog, names, on_true, true))
+        format!("{s} && {}", pretty(prog, n, names, on_true, true))
     } else if is(on_true, t) {
-        format!("{s} || {}", pretty(prog, names, on_false, true))
+        format!("{s} || {}", pretty(prog, n, names, on_false, true))
+    } else if n == Notation::V2 {
+        format!(
+            "if ({}) {{ {} }} else {{ {} }}",
+            pretty(prog, n, names, &c.scrut, false),
+            pretty(prog, n, names, on_true, false),
+            pretty(prog, n, names, on_false, false)
+        )
     } else {
         format!(
             "if {s} then {} else {}",
-            pretty(prog, names, on_true, false),
-            pretty(prog, names, on_false, false)
+            pretty(prog, n, names, on_true, false),
+            pretty(prog, n, names, on_false, false)
         )
     };
     Some(if nested { format!("({out})") } else { out })

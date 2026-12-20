@@ -747,7 +747,7 @@ impl<'r> Elab<'r> {
                 result: matches!(pos, Pos::Result),
                 nested: matches!(pos, Pos::Nested),
                 function,
-                used_as: self.show(&cx, &expected),
+                used_as: self.show(span, &cx, &expected),
             };
             let site = self.coerced_site(span, erased, coerced);
             if let Sites::New(made) = sites {

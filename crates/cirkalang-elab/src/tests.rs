@@ -1061,8 +1061,16 @@ impl cirkalang_resolve::Loader for LegacyLib {
 /// `src` (the module `Main`) elaborated in the v2 syntax, with the
 /// [`PRELUDE`] in the legacy syntax.
 fn elab_v2(src: &str) -> Elaborated {
+    elab_v2_with(PRELUDE, &[], src)
+}
+
+/// [`elab_v2`] with the given Prelude and modules (in the legacy syntax).
+fn elab_v2_with(prelude: &str, modules: &[(&str, &str)], src: &str) -> Elaborated {
     let mut files: HashMap<String, String> = HashMap::new();
-    files.insert("Prelude".into(), PRELUDE.into());
+    files.insert("Prelude".into(), prelude.into());
+    for (name, text) in modules {
+        files.insert(name.to_string(), text.to_string());
+    }
     let mut sm = SourceMap::new();
     let id = sm.add("Main.cirka", src.to_string());
     let opts = Options {
@@ -2128,6 +2136,338 @@ fn ok_with(prelude: &str, src: &str) -> tt::Program {
         Some(p) => p,
         None => panic!("elaboration failed:\n{}", errs.join("\n")),
     }
+}
+
+/// A Prelude with refinements, propositional equality and a trait, for
+/// the notations of the printer.
+fn notation_prelude() -> String {
+    format!(
+        "{}\n\
+         data Equal : {{a : Type}} -> (0 x : a) -> (0 y : a) -> Type where\n  \
+         Refl : {{0 x : a}} -> Equal x x\n\
+         trait Show a where\n  show : a -> Int\n",
+        refine_prelude()
+    )
+}
+
+/// The global named `name` (qualified) of `p`.
+fn global(p: &tt::Program, name: &str) -> tt::GName {
+    (0..p.names.len() as u32)
+        .map(tt::GName)
+        .find(|g| p.name(*g) == name)
+        .unwrap_or_else(|| panic!("no global `{name}`"))
+}
+
+/// The term printer in its two notations (open item 34 of
+/// 12-cirkalang.md §9.1): the v2 notation uses the forms of the v2 syntax,
+/// and the legacy notation prints as before. A precondition in a function
+/// type has no form in either syntax, and prints alike in both.
+#[test]
+fn terms_print_in_both_notations() {
+    use std::rc::Rc;
+    use tt::{Icit::*, Mult::*, Notation, Term};
+    let p = ok_with(&notation_prelude(), "module Main\n");
+    let g = |n: &str| Term::Global(global(&p, n));
+    let app = |f: Term, a: Term| Term::App(Rc::new(f), Rc::new(a), Expl);
+    let pi = |x: &str, m: tt::Mult, i: tt::Icit, a: Term, b: Term| {
+        Term::Pi(x.into(), m, i, Rc::new(a), Rc::new(b))
+    };
+    let lam = |x: &str, a: Term, b: Term| Term::Lam(x.into(), Many, Expl, Rc::new(a), Rc::new(b));
+    let int = || g("Prelude.Int");
+    let lit = |k: i64| Term::Lit(tt::Lit::Int(k));
+    let le = |a: Term, b: Term| app(app(g("Prelude.primLeInt"), a), b);
+    let both = |t: &Term| {
+        (
+            tt::print_term(&p, &mut Vec::new(), t, Notation::Legacy),
+            tt::print_term(&p, &mut Vec::new(), t, Notation::V2),
+        )
+    };
+    let check = |t: Term, legacy: &str, v2: &str| {
+        assert_eq!(both(&t), (legacy.to_string(), v2.to_string()));
+    };
+    // A refinement type.
+    let small = app(
+        app(g("Prelude.subsetOf"), int()),
+        lam("n", int(), le(Term::Var(0), lit(9))),
+    );
+    check(
+        pi("x", Many, Expl, small, int()),
+        "{n : Int | primLeInt n 9} -> Int",
+        "refined(n : Int | primLeInt n 9) -> Int",
+    );
+    // The multiplicities of explicit binders.
+    check(
+        pi("n", Zero, Expl, int(), int()),
+        "(0 n : Int) -> Int",
+        "(erased n : Int) -> Int",
+    );
+    check(
+        pi("t", One, Expl, int(), int()),
+        "(1 t : Int) -> Int",
+        "(lin t : Int) -> Int",
+    );
+    // Implicit binders, in one pair of brackets in the v2 notation: an
+    // instance argument is its constraint.
+    let show_a = app(g("Prelude.Show"), Term::Var(0));
+    check(
+        pi(
+            "a",
+            Zero,
+            Impl,
+            Term::Type,
+            pi(
+                "_",
+                Many,
+                Impl,
+                show_a,
+                pi(
+                    "k",
+                    Many,
+                    Impl,
+                    int(),
+                    pi(
+                        "u",
+                        One,
+                        Impl,
+                        int(),
+                        pi("x", Many, Expl, Term::Var(3), int()),
+                    ),
+                ),
+            ),
+        ),
+        "{a : Type} -> {ω _ : Show a} -> {ω k : Int} -> {1 u : Int} -> a -> Int",
+        "[implicit a : Type, Show a, many k : Int, lin u : Int] -> a -> Int",
+    );
+    // Propositional equality.
+    let eq = |x: Term, y: Term| {
+        app(
+            app(
+                Term::App(Rc::new(g("Prelude.Equal")), Rc::new(int()), Impl),
+                x,
+            ),
+            y,
+        )
+    };
+    check(
+        pi(
+            "x",
+            Many,
+            Expl,
+            int(),
+            pi(
+                "y",
+                Many,
+                Expl,
+                int(),
+                pi(
+                    "p",
+                    Many,
+                    Expl,
+                    eq(Term::Var(1), Term::Var(0)),
+                    eq(Term::Var(1), Term::Var(2)),
+                ),
+            ),
+        ),
+        "(x : Int) -> (y : Int) -> Equal x y -> Equal y x",
+        "(x : Int) -> (y : Int) -> (x === y) -> y === x",
+    );
+    // A precondition: display-only in both notations.
+    let unit = || g("Prelude.Unit");
+    check(
+        pi(
+            "n",
+            Many,
+            Expl,
+            int(),
+            pi(
+                "requires$",
+                Zero,
+                Impl,
+                app(
+                    app(g("Prelude.subsetOf"), unit()),
+                    lam("u", unit(), le(lit(1), Term::Var(1))),
+                ),
+                int(),
+            ),
+        ),
+        "(n : Int) -> {requires primLeInt 1 n} -> Int",
+        "(n : Int) -> {requires primLeInt 1 n} -> Int",
+    );
+    // `let` and `case`: a block and a `match` in the v2 notation, which
+    // are operands (in parentheses as arguments).
+    let case = |scrut: Term, alts: Vec<(&str, Term)>| {
+        Term::Case(Rc::new(tt::Case {
+            scrut,
+            ret: int(),
+            alts: alts
+                .into_iter()
+                .map(|(c, body)| tt::Alt::Con {
+                    con: global(&p, c),
+                    fields: Vec::new(),
+                    refine: Vec::new(),
+                    body,
+                })
+                .collect(),
+            default: None,
+        }))
+    };
+    let body = lam(
+        "b",
+        g("Prelude.Bool"),
+        lam(
+            "x",
+            int(),
+            Term::Let(
+                "y".into(),
+                Many,
+                Rc::new(int()),
+                Rc::new(app(app(g("Prelude.primAddInt"), Term::Var(0)), lit(1))),
+                Rc::new(Term::Let(
+                    "z".into(),
+                    Many,
+                    Rc::new(int()),
+                    Rc::new(Term::Var(0)),
+                    Rc::new(case(
+                        Term::Var(3),
+                        vec![
+                            ("Prelude.True", Term::Var(0)),
+                            ("Prelude.False", Term::Var(2)),
+                        ],
+                    )),
+                )),
+            ),
+        ),
+    );
+    check(
+        body,
+        "\\b => \\x => let y = primAddInt x 1 in let z = y in case b of { True => z; False => x }",
+        "\\b => \\x => { let y = primAddInt x 1; let z = y; match b { True => z; False => x } }",
+    );
+    let arg = |t: Term| app(g("Prelude.printInt"), t);
+    check(
+        arg(case(g("Prelude.True"), vec![("Prelude.True", lit(1))])),
+        "printInt (case True of { True => 1 })",
+        "printInt (match True { True => 1 })",
+    );
+}
+
+/// A lambda whose binder has another multiplicity than its type (E1200)
+/// names the multiplicities in the notation of its file: the keywords
+/// `lin`, `many` (quoted) in the v2 syntax, `1`, `ω` in the legacy one.
+#[test]
+fn multiplicity_mismatches_are_named_in_the_notation_of_their_files() {
+    let message = |e: &Elaborated| {
+        e.diags
+            .iter()
+            .find(|d| d.message.starts_with("multiplicity mismatch"))
+            .map(|d| d.message.clone())
+            .unwrap_or_else(|| panic!("{:?}", codes(e)))
+    };
+    let v2 = elab_v2(
+        "module Main;\n\
+         fn f(u : Int) -> (lin x : Int) -> Int { \\(many x : Int) => x }\n",
+    );
+    assert_eq!(
+        message(&v2),
+        "multiplicity mismatch: the binder has `many` but the type expects `lin`"
+    );
+    let (legacy, _) = elab(
+        "module Main\n\
+         f : Int -> (1 x : Int) -> Int\n\
+         f u = \\(ω x : Int) => x\n",
+    );
+    assert_eq!(
+        message(&legacy),
+        "multiplicity mismatch: the binder has ω but the type expects 1"
+    );
+}
+
+/// Diagnostics print terms in the notation of the file of their primary
+/// label (the rule of their helps, ADR-162), and `--dump=tt` in that of
+/// the program (its root module).
+#[test]
+fn diagnostics_print_terms_in_the_notation_of_their_files() {
+    let note = |e: &Elaborated, code: &str| -> Vec<String> {
+        e.diags
+            .iter()
+            .find(|d| d.code.as_deref() == Some(code))
+            .unwrap_or_else(|| panic!("no {code}: {:?}", codes(e)))
+            .notes
+            .clone()
+    };
+    let prelude = notation_prelude();
+    let v2 = elab_v2_with(
+        &prelude,
+        &[],
+        "module Main;\n\
+         fn use(f : refined(d : Int | primLeInt d 9) -> Int) -> Int { 1 }\n\
+         fn bad(n : Int) -> Int { use n }\n\
+         fn hole(n : Int) -> Int { ?todo }\n",
+    );
+    assert!(
+        note(&v2, "E1200").contains(&"expected `refined(d : Int | primLeInt d 9) -> Int`".into()),
+        "{:?}",
+        note(&v2, "E1200")
+    );
+    assert!(
+        note(&v2, "E1211").contains(&"  many n : Int".into()),
+        "{:?}",
+        note(&v2, "E1211")
+    );
+    // An error in a module in the legacy syntax that a program in the v2
+    // syntax imports: its file is in the legacy syntax.
+    let lib = "module Lib\n\
+               use : ({d : Int | primLeInt d 9} -> Int) -> Int\n\
+               use f = 1\n\
+               bad : Int -> Int\n\
+               bad n = use n\n";
+    let mixed = elab_v2_with(
+        &prelude,
+        &[("Lib", lib)],
+        "module Main;\nimport Lib;\nfn main() -> IO () { printInt 1 }\n",
+    );
+    assert!(
+        note(&mixed, "E1200").contains(&"expected `{d : Int | primLeInt d 9} -> Int`".into()),
+        "{:?}",
+        note(&mixed, "E1200")
+    );
+    // The dumps: in the notation of the root module.
+    let v2 = elab_v2_with(
+        &prelude,
+        &[],
+        "module Main;\n\
+         fn small(refined(n : Int | primLeInt n 9), erased k : Int) -> Int { n }\n\
+         fn same[implicit a : Type, Show a](x : a) -> Int { show x }\n",
+    );
+    let Some(p) = &v2.program else {
+        panic!("{:?}", codes(&v2))
+    };
+    let out = tt::print_program(p);
+    assert!(
+        out.contains("Main.small : refined(n : Int | primLeInt n 9) -> (erased k : Int) -> Int"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Main.same : [implicit a : Type, Show a] -> a -> Int"),
+        "{out}"
+    );
+    let p = ok_with(
+        &prelude,
+        "module Main\n\
+         small : {n : Int | primLeInt n 9} -> (0 k : Int) -> Int\n\
+         small n k = n\n\
+         same : Show a => a -> Int\n\
+         same x = show x\n",
+    );
+    let out = tt::print_program(&p);
+    assert!(
+        out.contains("Main.small : {n : Int | primLeInt n 9} -> (0 k : Int) -> Int"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Main.same : {a : Type} -> {ω _ : Show a} -> a -> Int"),
+        "{out}"
+    );
 }
 
 /// A literal whose type is known only later, to be refined (`g (ident
