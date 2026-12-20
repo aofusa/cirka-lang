@@ -88,11 +88,14 @@ fn coerced_fn(c: &Coerced) -> String {
 /// What an obligation is about, and its predicate.
 struct Subject<'a> {
     about: About<'a>,
-    /// The predicate as source-like text.
+    /// The predicate as source-like text, in [`Subject::notation`]. Its
+    /// run-time check prints it too ([`Subject::violated`]): a check in a
+    /// file in the v2 syntax prints it in the v2 notation.
     shown: String,
-    /// The obligation is in a file in the v2 syntax: its help is worded
-    /// in it (FEAT-0306).
-    v2: bool,
+    /// The notation of the syntax of the obligation's file (open item 34
+    /// of 12-cirkalang.md §9.1): its terms are printed in it, and its help
+    /// is worded in that syntax (FEAT-0306).
+    notation: Notation,
 }
 
 impl Subject<'_> {
@@ -176,7 +179,7 @@ impl Subject<'_> {
                         .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '\''))
                         .any(|w| w == x) =>
             {
-                Some(if self.v2 {
+                Some(if self.notation == Notation::V2 {
                     format!("`\\{x} => if ({}) {{ … }} else {{ … }}`", self.shown)
                 } else {
                     format!("`\\{x} => if {} then … else …`", self.shown)
@@ -200,7 +203,11 @@ impl Subject<'_> {
         })
     }
 
-    /// The message of its run-time check in the definition `def`.
+    /// The message of its run-time check in the definition `def`: the
+    /// predicate in the notation of the syntax of its file, as in its
+    /// diagnostics (open item 34 of 12-cirkalang.md §9.1), so a check in a
+    /// file in the v2 syntax prints `if (s) { a /= 0 } else { True }` where
+    /// the legacy one prints `if s then a /= 0 else True`.
     fn violated(&self, def: &str) -> String {
         match self.about {
             About::Refinement => format!("contract violated in `{def}`: {}", self.shown),
@@ -270,7 +277,8 @@ pub fn check(
             running.contains(&ob.path)
         };
         // The diagnostics are at the site: its terms are printed in the
-        // notation of its file (open item 34 of 12-cirkalang.md §9.1).
+        // notation of its file (open item 34 of 12-cirkalang.md §9.1), as
+        // is the message of its run-time check.
         let notation = prog.notation_of(site.span.file);
         let subject = Subject {
             about: if let Some(c) = &site.coerced {
@@ -286,7 +294,7 @@ pub fn check(
                 &ev.apply(ob.pred.clone(), ob.val.clone(), Icit::Expl),
                 notation,
             ),
-            v2: notation == Notation::V2,
+            notation,
         };
         let Some((verdict, d)) = obligation(ev, solver, prog, facts, &names, ob, &subject) else {
             continue;
@@ -631,15 +639,9 @@ fn obligation(
                 .filter_map(|(k, v)| {
                     let name = match tr.opaque_vals.get(k) {
                         Some(val) => {
-                            let n = if subject.v2 {
-                                Notation::V2
-                            } else {
-                                Notation::Legacy
-                            };
-                            let s = show(ev, facts, val, n);
-                            // Unfolded definitions (a `case`, `match` in
-                            // the v2 notation) are not worth showing.
-                            if s.contains("case ") || s.contains("match ") || s.len() > 40 {
+                            let s = show(ev, facts, val, subject.notation);
+                            // Unfolded definitions are not worth showing.
+                            if unfolded(&s, subject.notation) || s.len() > 40 {
                                 return None;
                             }
                             s
@@ -673,6 +675,20 @@ fn obligation(
                     "simplify the refinement, or raise the solver's limit (`CIRKA_VERIFY_RLIMIT`)",
                 ),
         )),
+    }
+}
+
+/// Whether `s`, a value of a counterexample printed in the notation `n`,
+/// is an unfolded definition: one with a `case` (`match` in the v2
+/// notation), not worth showing. The legacy notation tests the text as it
+/// always did (its counterexamples stay as they were); the v2 one tests
+/// the keyword `match` as a word, so that `rematch n` (a name) is shown.
+pub(crate) fn unfolded(s: &str, n: Notation) -> bool {
+    match n {
+        Notation::Legacy => s.contains("case "),
+        Notation::V2 => s.match_indices("match ").any(|(i, _)| {
+            !s[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '\'')
+        }),
     }
 }
 
@@ -779,15 +795,17 @@ fn bool_case(
     let on_true = on_true.or(c.default.as_ref())?;
     let on_false = on_false.or(c.default.as_ref())?;
     let is = |x: &Term, k: GName| matches!(x, Term::Global(g) if *g == k);
-    let s = pretty(prog, n, names, &c.scrut, true);
+    let and_or = is(on_false, f) || is(on_true, t);
+    // The condition of the v2 `if` is in its own parentheses.
+    let v2_if = !and_or && n == Notation::V2;
+    let s = pretty(prog, n, names, &c.scrut, !v2_if);
     let out = if is(on_false, f) {
         format!("{s} && {}", pretty(prog, n, names, on_true, true))
     } else if is(on_true, t) {
         format!("{s} || {}", pretty(prog, n, names, on_false, true))
-    } else if n == Notation::V2 {
+    } else if v2_if {
         format!(
-            "if ({}) {{ {} }} else {{ {} }}",
-            pretty(prog, n, names, &c.scrut, false),
+            "if ({s}) {{ {} }} else {{ {} }}",
             pretty(prog, n, names, on_true, false),
             pretty(prog, n, names, on_false, false)
         )

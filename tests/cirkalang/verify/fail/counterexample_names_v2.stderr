@@ -1,0 +1,14 @@
+error[E0501]: cannot prove the refinement `rematch n > 0`
+  --> tests/cirkalang/verify/fail/counterexample_names_v2.cirka:10:54
+   |
+10 | fn apply(rematch : Int -> Int, n : Int) -> Int { pos (rematch n) }
+   |                                                      ^^^^^^^^^^^ in `Main.apply`
+   = note: counterexample: rematch n = 0
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from
+error[E0501]: cannot prove the refinement `lowercase n > 0`
+  --> tests/cirkalang/verify/fail/counterexample_names_v2.cirka:12:61
+   |
+12 | fn applyLower(lowercase : Int -> Int, n : Int) -> Int { pos (lowercase n) }
+   |                                                             ^^^^^^^^^^^^^ in `Main.applyLower`
+   = note: counterexample: lowercase n = 0
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from

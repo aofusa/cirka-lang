@@ -775,3 +775,23 @@ fn coerced_refinements_are_obligations() {
     assert!(!mentions_global(&prog, fine, "Prelude.checkContract"));
     assert!(mentions_global(&prog, fine, "Main.always"));
 }
+
+/// A counterexample leaves out the values that are unfolded definitions,
+/// told by the notation they are printed in (open item 34 of
+/// 12-cirkalang.md §9.1): the legacy notation by the text `case ` as
+/// before, so its counterexamples do not change; the v2 one by the
+/// keyword `match`, not by a name that ends in it (`rematch n`) or that
+/// has `case` in it (`lowercase n`).
+#[test]
+fn counterexamples_leave_out_unfolded_definitions_by_notation() {
+    use crate::refine::unfolded;
+    use cirkalang_elab::tt::Notation::{Legacy, V2};
+    assert!(unfolded("case x of { Z => 1; S n => 2 }", Legacy));
+    assert!(!unfolded("rematch n", Legacy));
+    assert!(unfolded("lowercase n", Legacy));
+    assert!(unfolded("match x { Z => 1; S n => 2 }", V2));
+    assert!(unfolded("f (match x { Z => 1 })", V2));
+    assert!(!unfolded("rematch n", V2));
+    assert!(!unfolded("f rematch n", V2));
+    assert!(!unfolded("lowercase n", V2));
+}
