@@ -200,15 +200,24 @@ ADR の行と §9.1 の設計判断の番号は後の文書の作業で付ける
     式とラムダは括弧に入れる)。
   - 検査器の洗練の表示 (`cirkalang-check` の `refine.rs`) の真偽値の場合分け: `if c then t else f` →
     `if (c) { t } else { f }`。
+  - `let` の多重度: `let 0 x = v in e` → `{ let erased x = v; e }`、多重度 1 は `let lin x = v;` (ω は書かない。v2 の
+    `let x = v;` は ω か、値が線形なら 1 になるので、書いた多重度を落とすと意味が変わる)。legacy の記法は従来どおり多重度を
+    書かない。
+  - 演算子: 2 つの被演算子に適用していない演算子は値なので括弧に入れる: `- 10` → `(-) 10`、`+` → `(+)` (v2 では `(- 10)`
+    は負の数、`(/ 1)` は右の切断と読まれる)。2 つの被演算子への適用は従来どおり中置 (`1 + 2`)。
+  - パターンのフィールド: v2 のパターンの書き方で束縛する。消去されたフィールドもほかと同じ `S k` (多重度は対象と構築子から
+    決まる。legacy の記法は従来どおり `S {k}` と印を付ける)。演算子の構築子の 2 つのフィールドは中置 `y :: ys` (legacy は
+    従来どおり `:: y ys`)。
   - どちらの構文も型や式に書けない表示専用の形は、v2 の記法でも legacy と同じ: 型の中の前提条件 `{requires p} -> B`
-    (v2 では `requires` は関数の宣言にだけ書く。暗黙の束縛子の角括弧には混ぜない)、暗黙のラムダ `\{x} => e`、パターンの
-    消去されたフィールド `C {n} x`。
+    (v2 では `requires` は関数の宣言にだけ書く。暗黙の束縛子の角括弧には混ぜない) と暗黙のラムダ `\{x} => e`。v2 の記法
+    では、どちらのパターンも書かない暗黙のフィールド (`Refl {x}`) も括弧に入れる (表示専用。暗黙のラムダと同じ印)。
   - 多重度の名前は `Mult::name_in(Notation)` (`0`・`1`・`ω`、v2 は `erased`・`lin`・`many`)。
 - どの記法で表示するか (ADR-162 の案内の言葉と同じ規則):
   - 診断は、主ラベルのファイルの構文の記法 (`tt::Program::notation_of(file)`。`v2_files` による)。v2 のプログラムが
-    import する legacy のモジュールの中の誤りは legacy の記法。主ラベルの位置がない (dummy の) 所はプログラムの記法。
+    import する legacy のモジュールの中の誤りは legacy の記法。主ラベルの位置がない (dummy の) 所はプログラムの記法
+    (`notation_of` が決めるので、推敲器と検査器で同じ)。
   - プログラムの記法は、ルートのモジュール (`rp.modules` の最後。import されるモジュールはそれより前) の構文
-    (`tt::Program::root_file`・`notation()`)。`--dump=tt` (`tt::print_program`。記法を選ぶなら `print_program_in`) と
+    (`tt::Program::root_file`・`notation()`)。`--dump=tt` (`tt::print_program`) と
     TT Lint の内部エラーはプログラムの記法なので、v2 のプログラムの `--dump=tt` では Prelude などの legacy のモジュールの
     定義も v2 の記法になる。
   - 推敲器 (`cirkalang-elab`): `show`・`show_val`・`show_unfolded` が診断の主ラベルの位置を受け取り、項を表示する診断の
@@ -216,8 +225,25 @@ ADR の行と §9.1 の設計判断の番号は後の文書の作業で付ける
     RAII・強制子・実行時の型・`main` の型・extern の型・`rewrite`・`with`・measure など) がその位置を渡す。依存パターンの
     単一化が詰まった理由 (`match_unify`)、前提条件の違い (`precondition_differs`)、`Send` でない理由 (`send_check`) も
     位置を受け取る。
-  - 検査器: 洗練の義務の表示 (`show`・`pretty`・`bool_case`) は、検査する所 (`RefineSite::span`) のファイルの記法。
-    反例で展開された定義を省く判定に `match ` を加えた。
+  - 検査器: 洗練の義務の表示 (`show`・`pretty`・`bool_case`) は、検査する所 (`RefineSite::span`) のファイルの記法
+    (`refine.rs` の `Subject::notation`)。`--contracts=check` で実行時の検査が失敗したときの文も同じ表示を使う (下の
+    「実行時の文」)。反例から展開された定義の値を省く判定も記法ごと: legacy は従来どおり文字列 `case ` を含む値 (legacy の
+    反例は変わらない)、v2 はキーワードの `match` を語として含む値 (`rematch n` のような名前は省かない。`refine::unfolded`)。
+- 理由: 診断が示す型や項、`--dump=tt` の定義を、v2 のソースにそのまま写せる (v2 で書く人は v2 の書き方だけを読めばよい)。
+  legacy の記法の多くの形は v2 では構文の誤り: 多重度の `ω` は E1001、洗練型 `{x : A | p}` と暗黙の束縛子 `{a : K} ->` は
+  E1002 (「`{x : A …}` is not part of the v2 syntax」)。どの記法かは、ADR-162 の案内の言葉 (書く人の構文に従う) と同じく
+  主ラベルのファイルで決める。
+- 退けた案: (1) 両方の構文で 1 つの記法 (legacy のまま、または v2 だけ): どちらかの構文で書く人に、そのファイルに書けない
+  形を見せる。(2) どちらの構文でもない表示専用の記法: どちらのソースにも写せず、読む形が 3 つになる。表示専用の形は、
+  どちらの構文にも書き方がないもの (`{requires p} ->`・`\{x} =>`・暗黙のフィールドの `{x}`) だけにした。
+- 実行時の文: `--contracts=check` で実行時の検査が失敗したときの文 (「contract violated in `Main.use`: …」) も、検査する
+  所のファイルの記法で洗練を表示する。`Subject::violated` が `Subject::shown` を文にし、その文がプログラムに入る。v2 は
+  「… if (s) { a /= 0 } else { True }」・「… match k { Z => True; S s01 => a > 5 }」、legacy は従来どおり
+  「… if s then a /= 0 else True」・「… case k of { Z => True; S s01 => a > 5 }」。理由: コンパイル時の警告 (W0507
+  「checked at run time」の「the refinement `…`」) と実行時の文が同じ形になり、失敗から警告をたどれる。結果として、
+  FEAT-0306 の双子 (`tests/driver.rs` の `twin_agrees`。v2 の `test/v2/` の報告が legacy の双子と同じ `.stdout` と
+  `.exitcode`) は、述語に `if`・`match`・`let` がある検査の失敗を報告に出せない。今の双子にはない。規則を `twin_agrees`
+  の注に書いた (それが要るテストは `-- v2-only:` で理由を書く)。
 - 変わった診断 (v2 のファイルだけ。legacy は変わらない):
   - 穴 E1211 の goal と文脈: v2 は
     `goal: (lin t : Int) -> refined(m : Int | m < n) -> [implicit a : Type, Eq a] -> (x : a) -> (y : a) -> (x === y) -> Int`・
@@ -229,12 +255,12 @@ ADR の行と §9.1 の設計判断の番号は後の文書の作業で付ける
   - ラムダの束縛子の多重度の不一致 E1200: v2「multiplicity mismatch: the binder has `many` but the type expects `lin`」
     (語を引用する)、legacy は従来どおり「multiplicity mismatch: the binder has ω but the type expects 1」。
   - `--contracts=check` の E0501: v2「the refinement `if (s) { a /= 0 } else { True }` cannot be checked at run time: it
-    uses the erased `s`」・「the refinement `match k { Z => True; S {s01} => a > 5 }` cannot be checked at run time: it
+    uses the erased `s`」・「the refinement `match k { Z => True; S s01 => a > 5 }` cannot be checked at run time: it
     uses the erased `k`」、legacy は従来どおり「the refinement `if s then a /= 0 else True` …」・「the refinement
     `case k of { Z => True; S {s01} => a > 5 }` …」。
-- 既存の期待出力は 1 つも変わらなかった (bless の差分は新しい 2 件だけ)。v2 のソースの期待出力が表示していた項は、
-  どちらの記法でも同じ形 (`Int`・`Pair Int Int`・`Int -> Int`・`(d : Int) -> {requires d /= 0} -> Int` など) だけ
-  だった。legacy の期待出力はバイト単位で同じ。
+- 実装 (0d4c9ff) では既存の期待出力は 1 つも変わらなかった (bless の差分は新しい 2 件だけ。レビューの修正による変化は
+  下の「レビューの修正」の項)。v2 のソースの期待出力が表示していた項は、どちらの記法でも同じ形 (`Int`・`Pair Int Int`・
+  `Int -> Int`・`(d : Int) -> {requires d /= 0} -> Int` など) だけだった。legacy の期待出力はバイト単位で同じ。
 - テスト: `cirkalang-elab` の `terms_print_in_both_notations` (上の形を両方の記法で表示する単体テスト)、
   `diagnostics_print_terms_in_the_notation_of_their_files` (v2 のファイルの E1200・E1211、v2 のプログラムが import する
   legacy のモジュールの E1200 は legacy の記法、両方の構文の `print_program`)、
@@ -291,18 +317,60 @@ ADR の行と §9.1 の設計判断の番号は後の文書の作業で付ける
     73164 KB)。
   - その出力を `Bindings` として import する v2 のプログラムの `cirka check` (3 回ずつ交互): 整形した 7.96・8.06・8.24 s、
     整形しない 7.51・7.78・8.26 s (中央値の比 1.04、ばらつきの中)、ピーク RSS はどちらも約 446 MB。
-  - `<math.h>` (統合テストの `bindgen_system_headers`) の v2 の出力は整形しても同じ 484 行 (既に正規形)。
+  - ゲートへの入力 (レビューの指摘 12): 上の時間は 4 コア (1197 MHz)・負荷平均 7.7〜8.9 の中の 3 回ずつで、ばらつきが大きい
+    (整形する bindgen は 1.95〜4.35 s なので、「約 1.2 s」は粗い値)。ピーク RSS と行数とバイト数は安定している。項目 3 は
+    `Vulkan/Sys.cirka` をこの整形した形 (バイト数 +4%、行数 +42%) で作り直し、項目 5 の `Vulkan/Sys.cirka` のゲート
+    (v2/`main` ≤ 1.10) はその形で測る。整形した出力を import する `cirka check` は中央値で +3.6% だったので、ゲートの予算の
+    4% 近くを整形が使うかもしれない。項目 5 のゲートの実行で、静かな機械で測り直すか、callgrind の命令数で整形した出力と
+    整形しない出力を比べる。
+  - `<math.h>` (統合テストの `bindgen_system_headers`) の v2 の出力は、整形しても文字列が変わらない (既に正規形。484 行)。
+    レビューの指摘 8 の c: 前は行数が同じことしか示していなかった。今は `bindgen_system_headers` が整形の前と後の文字列を
+    比べて「formatting changed nothing」(`vulkan_core.h` は「changed the text」) と書く。
 - テスト: `cirka-bindgen` の `v2_output_falls_back_to_the_printed_text` (渡した関数で整形する。失敗すると表示したままの
   文と上の警告。JSON でも)、`cirka` の `bindgen_v2_output_is_formatted_by_fmt` (整形する、整形済みの文は変わらない、
   整形できない文は行と列を言う)。統合テストの `bindgen_v2_output_passes_fmt_check` (新規): `tests/bindgen/gen` の v2 の
-  ゴールデンがある 4 件 (`extern`・`features`・`keywords`・`names`) で、`cirka bindgen --syntax=v2 -o` が警告なしで
-  書いたファイルが `cirka fmt --check --syntax=v2` を通る。`bindgen_golden` は v2 の出力を整形してから `.v2.cirka` と
+  ゴールデンがある 5 件 (`extern`・`features`・`keywords`・`names`・`wide`) で、`cirka bindgen --syntax=v2 -o` が警告なしで
+  (標準エラーが空) 書いたファイルが `.v2.cirka` のゴールデンと同じで、`cirka fmt --check --syntax=v2` を通る。`wide`
+  (`tests/bindgen/gen/wide.h`、レビューの修正で加えた) は bindgen の表示が 100 桁を超える入力で、表示したままの文は
+  ゴールデンと違う (テストが確かめる) ので、コマンドが整形しなければ落ちる。`bindgen_cli_syntax` も標準エラーが空である
+  ことを確かめる。`bindgen_golden` は v2 の出力を整形してから `.v2.cirka` と
   比べる。`bindgen_system_headers` はシステムのヘッダの v2 の出力を整形し、もう一度整形しても変わらないこと、legacy の
   出力と宣言が同じこと、整形した Vulkan の v2 の出力を使うプログラムの検査を確かめる。
 - `.v2.cirka` のゴールデンは変わらなかった: これらの入力では bindgen の v2 の表示が既に正規形だった
-  (`bindgen_v2_output_is_formatted` が確かめていたとおり)。
+  (`bindgen_v2_output_is_formatted` が確かめていたとおり)。新しい `wide.v2.cirka` は整形した形 (関数の型の別名を 2 行に、
+  `extern` の関数を引数ごとの行に分ける)、`wide.cirka` (legacy) と `wide.hs` は表示したまま。
 - 項目 3 で `Vulkan/Sys.cirka` を v2 で作り直すときは、`bindgen_system_headers` の比較 (今は legacy の出力
   `sys_opts` の表示) を、整形した v2 の出力に替える。
+
+**レビューの修正 (未決事項 34・32、Unit D2)**
+
+- 反例の値を省く判定 (指摘 1・7): 実装は両方の記法で `case ` か `match ` を含む値を省いていたので、legacy の反例が
+  `rematch n` のような名前の値を落とすようになっていた。判定を記法ごとにした (`refine::unfolded`、上の「検査器」の項)。
+  legacy の反例は前と同じ。回帰テスト: `cirkalang-check` の `counterexamples_leave_out_unfolded_definitions_by_notation`
+  (新規)、`verify/fail/counterexample_names` (legacy、「counterexample: rematch n = 0」) と `_v2` (`rematch n` と
+  `lowercase n` の値を示す)。
+- 実行時の文 (指摘 2・8 の b): 実行時の検査の文も、検査する所のファイルの記法で表示すると決めた (上の「実行時の文」の
+  項)。テストは `contracts/refined_values_check_notation{,_v2}` (新規。`cirkalang_refined_values_checked_at_run_time` に
+  加えた。`if` と `match` の洗練の W0507 の警告と実行時の文を、両方の構文で)。`twin_agrees` の注に双子の規則を書いた。
+- v2 の記法の残り (指摘 3・6): 演算子の値 (`(-) 10`・`(+)`)、パターンの中置の構築子 (`y :: ys`)、消去されたフィールド
+  (`S s01`)、暗黙のフィールド (`{x}`)、`let` の多重度 (`let erased`・`let lin`) を上の一覧のとおりにした。
+- BUG-0122 (指摘 4): E0303 と E0305 の文と案内を一覧に加えた。
+- bindgen の CLI のテスト (指摘 5): 上の未決事項 32 のテストの項 (`wide.h`)。
+- `cirka-bindgen` の文書 (指摘 9): `lib.rs` の入口の説明と、`main_with_default`・`Args::syntax` の注を
+  `main_with_format` に合わせた。
+- テストのなかった経路 (指摘 10): `terms_print_in_both_notations` に、演算子の被演算子と矢印の左のブロックと `match`
+  (括弧なし)、型が後で使う instance 引数 (`many d : Show a`)、表示専用の `\{x} => e`、パターンのフィールドの形、
+  演算子の値、`let` の多重度を加えた。`diagnostics_print_terms_in_the_notation_of_their_files` に dummy の位置の規則。
+  `cirkalang_dump_tt_follows_the_syntax` に `len` (中置の構築子)・`ghost` (`let erased`)・`sub` (演算子の値)。verify の
+  E0501 は `verify/fail/refinement_notation{,_v2}` (新規。証明できない `if` と `match` の洗練)。
+- dummy の位置 (指摘 11): 推敲器は dummy の位置をプログラムの記法に、検査器は legacy にしていた。`Program::notation_of`
+  が dummy をプログラムの記法にするので、どの段も同じ規則になる (`Elab::notation` はそれを呼ぶだけ)。
+- 計測 (指摘 12): 上の未決事項 32 の「ゲートへの入力」の項。測り直しはしていない。
+- 小さな指摘 (指摘 13): `print_program_in` を除いた (呼ぶのは `print_program` だけだった)。`Subject` は `v2: bool` の
+  代わりに `Notation` を持つ。`bool_case` の v2 の `if` は条件を 1 回だけ表示する (出力は同じ)。
+- 期待出力の変化: `contracts/refine_erased_v2` の E0501 の文 (`tests/cirkalang.rs` の中) が `S {s01}` から `S s01` に
+  変わった。ほかの既存の期待出力は変わらない。bless の差分は新しいゴールデンだけ: `counterexample_names{,_v2}.stderr`・
+  `refinement_notation{,_v2}.stderr`・`wide.cirka`・`wide.v2.cirka`・`wide.hs`。
 
 **確かめた実行 (Docker、Lane D)**
 
@@ -314,13 +382,31 @@ ADR の行と §9.1 の設計判断の番号は後の文書の作業で付ける
   `cirka-bindgen`・`cirka`)・`bindgen` の統合テスト (9 passed)・`cirkalang` の統合テストの 6 件
   (`cirkalang_dump_tt_follows_the_syntax`・`cirkalang_checks_cannot_use_erased_variables`・`cirkalang_type_errors`・
   `cirkalang_json_diagnostics`・`cirkalang_fmt_v2_sources`・`cirkalang_contracts_modes`)。
+- レビューの修正 (7f09466・1bc0981・f74d89b・93ec638・4804048・e285bc3): 4804048 に verify の 2 件と文書を加えた木で、
+  fmt --check・clippy・上の 8 クレートの単体テスト (`cirkalang-syntax` 68・`cirkalang-resolve` 30・`cirkalang-elab` 78・
+  `cirkalang-check` 22・`cirkalang-fmt` 50・`cirkalang-lower` 3・`cirka-bindgen` 19・`cirka` 16 と `fmt_cli` 11)・
+  `scripts/build-runtime.sh`、`cirkalang_verify` だけを bless (新しい `refinement_notation{,_v2}.stderr` を書く) した後に
+  bless なしで統合テストの `bindgen` (10 passed)・`cirkalang` (41 passed)・`driver` (8 passed)・`workspace` (4 passed)
+  の全体。e285bc3 の木は、この木と文書だけが違う。その前の bless の実行で、ほかの期待出力が変わらないことを確かめた
+  (差分は `tests.rs` の整形と新しいゴールデンだけ)。
+- 中間のコミット: 1bc0981・f74d89b・93ec638・4804048 は、コードが e285bc3 と同じ (違いは `cirka-bindgen` の注だけ) で、
+  テストは e285bc3 のテストの一部か、e0f5d6c の `tests/bindgen.rs` (項の表示を使わない) なので、上の実行が確かめている。
+  7f09466 (推敲器だけ。検査器は e0f5d6c のまま) は、その checkout で fmt --check・clippy・単体テスト (`cirkalang-elab`・
+  `cirkalang-check`・`cirkalang-lower`・`cirka`)・`scripts/build-runtime.sh`・`cirkalang` の統合テストの 9 件
+  (`cirkalang_dump_tt_follows_the_syntax`・`cirkalang_checks_cannot_use_erased_variables`・`cirkalang_type_errors`・
+  `cirkalang_json_diagnostics`・`cirkalang_fmt_v2_sources`・`cirkalang_contracts_modes`・`cirkalang_verify`・
+  `cirkalang_verify_libraries`・`cirkalang_refined_values_checked_at_run_time`)・`driver` の統合テスト。すべて
+  通った (`cirkalang-elab` 78・`cirkalang-check` 21・`cirkalang-lower` 3・`cirka` 16 と `fmt_cli` 11、`cirkalang` 9 passed、
+  `driver` 8 passed)。
 
 **文書の作業で改める所 (未決事項 34・32 の確定による)**
 
 - 12-cirkalang.md §9.1 の設計判断 27 の「表示」(洗練型は両構文で `{x : A | p}`、v2 の形は後で決める) と未決事項 34:
   項は主ラベルのファイルの構文の記法で表示し (v2 は `refined(x : A | p)` など上の一覧)、`--dump=tt` はルートのモジュールの
-  構文の記法。表示専用の形 (`{requires p} ->`・`\{x} =>`・`C {n}`) は両方の記法で同じ。設計判断 25 の型の表示
-  `(d : Int) -> {requires d /= 0} -> Int` はそのまま。
+  構文の記法。表示専用の形 (`{requires p} ->`・`\{x} =>`) は両方の記法で同じ。パターンの消去されたフィールドの印
+  `C {n}` は legacy の記法だけで、v2 の記法は v2 のパターンの形で束縛し (`C n`・`y :: ys`)、どちらのパターンも書かない
+  暗黙のフィールドだけを `{x}` と書く。設計判断 25 の型の表示 `(d : Int) -> {requires d /= 0} -> Int` はそのまま。
+  理由と退けた案は上の未決事項 34 の項。実行時の検査の文もこの記法 (FEAT-0306 の双子の規則への影響を 10-testing.md にも)。
 - 08-ffi.md の bindgen の v2 の出力 (「行を折り返さない (§9.1 の未決事項 32)」)、§9.1 の設計判断 15 と未決事項 32、
   ADR-160 の行: `cirka bindgen` は v2 を `cirka fmt` の正規形で書く (`cirka-bindgen` は整形器に依存せず、`cirka` が
   `cli::main_with_format` に整形の関数を渡す。整形できなければ表示したままの文と警告)。01-architecture.md の

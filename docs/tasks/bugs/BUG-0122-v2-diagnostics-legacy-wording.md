@@ -42,6 +42,11 @@ v2 のファイルでも legacy の書き方のままである。ADR-162 は案�
   `x === y`)。
 - 最上位の値の型が線形のときの E0301 の案内「make it a function, e.g. `tok : () -> Tok`」(legacy の宣言の形)。
 - 消去された変数で場合分けする E0304 (「cannot match on the erased variable `n`」) の注と案内 (上の E0304 と同じ文)。
+- E0303 (線形の変数を ω の `let` が捕まえる): 「linear variable `x` is captured by an ω let binding」。`let` の推敲が
+  `exit_scope` に渡す「an ω let binding」が `report_captured` の文になる (v2 では「a `many` let binding」、または
+  `let lin x = …;` で束縛すると案内する)。
+- E0305 (線形の値を捕まえた値を、何度も使える値に束縛する): 案内「bind the value with multiplicity 1, or create the linear
+  value where it is used」(`report_shared_holder`。v2 では `let lin x = …;`)。
 
 ## 再現手順
 
@@ -75,7 +80,8 @@ cirka check --syntax=v2 Main.cirka   # E0301・E1250・E0304 の文と案内が 
 
 これらの文は `cirkalang-elab` の `elab.rs` (E0301 の `report_ubind`・`check_shareable_one`・`check_shared_type`、E0304 の
 `use_var`・`erased_var_help`・`split_con`、能力の E1200 の `unify_or_err`、E0507 の `check_erased_call`、束縛子の多重度を
-決める所の E1240、E1250・E1251 の `elab_rewrite`) に legacy の書き方で書き込まれていて、`in_v2(span)` で分けていない。
+決める所の E1240、E1250・E1251 の `elab_rewrite`、E0303 の `let` の `exit_scope` の文 (`report_captured` が使う)、E0305 の
+`report_shared_holder`) に legacy の書き方で書き込まれていて、`in_v2(span)` で分けていない。
 未決事項 34 は項の表示だけを記法に従わせた。
 
 ## 修正
@@ -86,3 +92,4 @@ cirka check --syntax=v2 Main.cirka   # E0301・E1250・E0304 の文と案内が 
 ## メモ
 
 - 未決事項 34 (項の表示の記法) の範囲外なので、修正せずに起票した。
+- Unit D2 のレビューで E0303・E0305 を一覧に加えた (コードを読んで見つけたもの)。
