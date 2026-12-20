@@ -30,6 +30,19 @@ nz = {d : Int | d /= 0}
 ratio : Int -> nz -> Int
 ratio s d = divNZ s d
 
+-- A divisor taken out of a list of refined elements, and one given back
+-- by an action of a refined result (BUG-0080): the values were checked
+-- where the list and the action were made, so the divisions are proved.
+divisors : List nz
+divisors = [4, 2]
+
+divFirst : Int -> List nz -> Int
+divFirst s Nil = 0
+divFirst s (d :: _) = divNZ s d
+
+readNZ : Int -> IO nz
+readNZ n = if n /= 0 then pure n else pure 1
+
 main : IO ()
 main = do
   let arr = A.fromList [1, 3, 5, 7, 9]
@@ -37,3 +50,6 @@ main = do
   printInt (avg 10 3)
   printInt (sign (-7))
   printInt (ratio 9 3)
+  printInt (divFirst 12 divisors)
+  r <- readNZ 4
+  printInt (divNZ 12 r)

@@ -1,0 +1,12 @@
+-- syntax: v2
+-- data_argument_results.cirka in the v2 syntax (BUG-0080).
+module Main;
+
+fn readPos(x : Int) -> IO (refined(r : Int | r > 0)) { pure x }
+
+fn main() -> IO () {
+  do {
+    r <- readPos 0;
+    printInt (divNZ 100 r);
+  }
+}

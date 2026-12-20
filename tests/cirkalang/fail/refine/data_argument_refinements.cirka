@@ -1,0 +1,47 @@
+module Main
+
+-- A refinement inside the argument of a data type or `IO` is compared by
+-- the variance of the argument (BUG-0080). It may be forgotten where the
+-- values are taken out (`List`, `IO`), but not added there without
+-- checking them; it may be added where values are given (`Pred`,
+-- contravariant), but not forgotten there; and where values go both ways
+-- (`Endo`, invariant) it must be the same. The type variable `a` of
+-- `choose`, which the refined result of `pos` gives, is the refined type.
+f : List ({d : Int | d /= 0}) -> Int
+f Nil = 0
+f (d :: _) = divNZ 10 d
+
+g : List Int -> Int
+g xs = f xs
+
+pos : Int -> {r : Int | r > 0}
+pos x = if x > 0 then 1 else 2
+
+choose : (Int -> a) -> List a -> a
+choose h Nil = h 0
+choose h (y :: _) = y
+
+use : List Int -> Int
+use ys = divNZ 100 (choose pos ys)
+
+asPos : IO Int -> IO ({r : Int | r > 0})
+asPos m = m
+
+data Pred a = MkPred (a -> Bool)
+
+anyInt : Pred ({d : Int | d /= 0}) -> Pred Int
+anyInt p = p
+
+data Endo a = MkEndo (a -> a)
+
+addTo : Endo Int -> Endo ({d : Int | d /= 0})
+addTo e = e
+
+forget : Endo ({d : Int | d /= 0}) -> Endo Int
+forget e = e
+
+firsts : Maybe (List Int) -> Maybe (List ({d : Int | d /= 0}))
+firsts m = m
+
+main : IO ()
+main = printInt (g [1] + use [1])

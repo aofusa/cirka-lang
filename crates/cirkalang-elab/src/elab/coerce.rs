@@ -120,6 +120,8 @@ enum Pos {
 pub(super) enum RefinementDifference {
     /// In the refinements of function types inside them.
     Refinements,
+    /// In a refinement inside the argument of a type former (BUG-0080).
+    Argument(super::variance::ArgumentDifference),
 }
 
 /// How a lambda's parameter annotated with a type whose refinements may
@@ -933,10 +935,12 @@ impl<'r> Elab<'r> {
         Some(out)
     }
 
-    /// How two types that do not unify differ, if they differ only in the
-    /// refinements of function types inside them (which must then be the
-    /// same, outside the places where a value is coerced). A refinement
-    /// written through a type alias is the one it unfolds to (BUG-0082).
+    /// How two types that do not unify differ, if they differ only in
+    /// refinements: inside the argument of a type former, compared by its
+    /// variance (BUG-0080), or else in the refinements of function types
+    /// inside them (which must then be the same, outside the places where
+    /// a value is coerced). A refinement written through a type alias is
+    /// the one it unfolds to (BUG-0082).
     pub(super) fn refinement_difference(
         &self,
         cx: &Cxt,
@@ -951,8 +955,13 @@ impl<'r> Elab<'r> {
             return None;
         }
         let (e, a) = (self.unfold_aliases(&e, 16), self.unfold_aliases(&a, 16));
-        (!term_eq(&e, &a) && term_eq(&strip_subsets(&e, subset), &strip_subsets(&a, subset)))
-            .then_some(RefinementDifference::Refinements)
+        if term_eq(&e, &a) || !term_eq(&strip_subsets(&e, subset), &strip_subsets(&a, subset)) {
+            return None;
+        }
+        Some(match self.argument_difference(cx.lvl(), expected, actual) {
+            Some(d) => RefinementDifference::Argument(d),
+            None => RefinementDifference::Refinements,
+        })
     }
 
     /// `t` with its type aliases (definitions of a sort without parameters:

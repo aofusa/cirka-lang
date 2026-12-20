@@ -25,6 +25,17 @@ nonZero x = if x /= 0 then x else 1
 twice : nz -> Int
 twice d = safeDiv d d
 
+-- Refinements inside the arguments of `List` and `IO`, forgotten, and
+-- added by checking the value given to `pure` (BUG-0080).
+count : List Int -> Int
+count xs = sum xs
+
+readNZ : Int -> IO nz
+readNZ n = pure (nonZero n)
+
+asInt : IO nz -> IO Int
+asInt m = m
+
 main : IO ()
 main = do
   n <- readInt
@@ -32,3 +43,6 @@ main = do
   printInt (apply (safeDiv 10) n)
   printInt (sum (map (safeDiv 1) [1, 2]))
   printInt (twice (nonZero n))
+  printInt (count (keep n))
+  r <- asInt (readNZ n)
+  printInt r

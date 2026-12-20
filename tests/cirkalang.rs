@@ -1281,6 +1281,55 @@ fn cirkalang_refinement_aliases_in_every_mode() {
     }
 }
 
+/// Refinements inside the arguments of data types and `IO` in every
+/// contract mode (BUG-0080): one added where the variance does not allow
+/// it is E1200 with `check` and `off` too, and the values checked one by
+/// one that evaluation refutes are the same errors with `check` as with
+/// `verify`. With `off`, refinements are not checked. The value given to
+/// `pure` in `readPos x = pure x` (verify/fail/data_argument_results),
+/// which Z3 refutes, is checked at run time with `check`: the program
+/// stops there instead of dividing by zero.
+#[test]
+fn cirkalang_data_argument_refinements_in_every_mode() {
+    for name in ["data_argument_refinements", "data_argument_refinements_v2"] {
+        refine_fails_alike(name, &["--contracts=check", "--contracts=off"]);
+    }
+    for name in ["data_argument_marks", "data_argument_marks_v2"] {
+        refine_fails_alike(name, &["--contracts=check"]);
+        if let Err(e) = refine_fail_with(name, &["--contracts=off"]) {
+            panic!("{name} with --contracts=off: {e}");
+        }
+    }
+    for name in ["data_argument_results", "data_argument_results_v2"] {
+        let path = repo_root()
+            .join("tests/cirkalang/verify/fail")
+            .join(format!("{name}.cirka"));
+        let mut flags = vec!["--contracts=check"];
+        if name.ends_with("_v2") {
+            flags.push("--syntax=v2");
+        }
+        let (core, warnings) =
+            compile_cirka_with(&path, cirka_driver::pipeline::SourceTests::Strip, &flags)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(
+            warnings.contains("warning[W0507]: checked at run time") && warnings.contains("x > 0"),
+            "{name}: {warnings}"
+        );
+        let mut opts = cirka_driver::pipeline::Options::new(name);
+        opts.build_dir = cirka_testkit::work_dir("cirkalang-data-arguments", name);
+        let mir = cirka_driver::pipeline::compile_core(core, name, &opts, false)
+            .unwrap_or_else(|_| panic!("{name} does not compile"))
+            .mir;
+        let r = cirka_mir::interp::run(&mir, b"", u64::MAX).unwrap();
+        assert_ne!(r.exit_code, 0, "{name}: {}", r.stdout);
+        assert!(
+            r.stderr.contains("contract violated in `Main.readPos`"),
+            "{name}: {}",
+            r.stderr
+        );
+    }
+}
+
 /// Preconditions cost nothing (FEAT-0305, 12-cirkalang.md §9.1): a v2
 /// program with `requires` compiles to the MIR and the LLVM IR (at -O0
 /// and -O2) of the same program without them, with `--contracts=off`
@@ -1333,7 +1382,7 @@ fn cirkalang_preconditions_cost_nothing() {
             );
             if level == 2 {
                 let r = cirka_mir::interp::run(&with.mir, b"30\n", u64::MAX).unwrap();
-                assert_eq!(r.stdout, "10\n20\n96\n3\nkept\n2\n4\n10\n3\n");
+                assert_eq!(r.stdout, "10\n20\n96\n3\nkept\n2\n4\n10\n3\n4\n");
             }
         }
     }
@@ -1390,7 +1439,7 @@ fn cirkalang_refined_values_cost_nothing() {
             );
             if level == 2 {
                 let r = cirka_mir::interp::run(&with.mir, b"5\n", u64::MAX).unwrap();
-                assert_eq!(r.stdout, "15\n15\n5\n10\n");
+                assert_eq!(r.stdout, "15\n15\n5\n10\n5\n5\n");
             }
         }
     }
@@ -1763,8 +1812,14 @@ fn cirkalang_proofs_remove_checks() {
     assert!(!search.contains("prim array_get("), "{search}");
     // `avg` may be inlined: nothing else divides by a proved divisor.
     assert!(func(&trusted, "").contains("prim div_nz("));
+    // With Z3, every refinement is proved, also those of the elements of a
+    // list and of the result of an action (BUG-0080): no check is left.
+    if cirka_smt::Solver::from_env().is_some() {
+        let all = func(&trusted, "");
+        assert!(!all.contains("contract violated"), "{all}");
+    }
     let r = cirka_mir::interp::run(&trusted, b"", u64::MAX).unwrap();
-    assert_eq!(r.stdout, "3\n3\n-1\n3\n");
+    assert_eq!(r.stdout, "3\n3\n-1\n3\n3\n3\n");
     let off = mir(&["--contracts=off"]);
     let search = func(&off, "Main.search");
     assert!(

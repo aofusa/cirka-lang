@@ -1,0 +1,17 @@
+module Main
+
+-- Values checked against a refinement inside the argument of `IO` and
+-- `List` (BUG-0080), proved: the value given to `pure` under the
+-- condition of its branch, and the results of the function that `map`
+-- applies where a refined list is expected.
+readPos : Int -> IO ({r : Int | r > 0})
+readPos n = if n >= 0 && n < 100 then pure (n + 1) else pure 1
+
+nonZeros : List Int -> List ({d : Int | d /= 0})
+nonZeros xs = map (\x => if x /= 0 then x else 1) xs
+
+main : IO ()
+main = do
+  r <- readPos 5
+  printInt (divNZ 96 r)
+  printInt (sum (map (divNZ 60) (nonZeros [0, 2, 3])))

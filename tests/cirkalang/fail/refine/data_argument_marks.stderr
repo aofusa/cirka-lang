@@ -1,0 +1,18 @@
+error[E0501]: the refinement `0 > 0` does not hold
+  --> tests/cirkalang/fail/refine/data_argument_marks.cirka:10:17
+   |
+10 | readZero = pure 0
+   |                 ^ in `Main.readZero`
+   = note: it evaluates to `False`
+error[E0501]: the refinement `0 /= 0` does not hold
+  --> tests/cirkalang/fail/refine/data_argument_marks.cirka:20:20
+   |
+20 | zeros = map (\_ => 0) [1, 2]
+   |                    ^ in `Main.zeros`
+   = note: it evaluates to `False`
+error[E0501]: the refinement `0 > 0` does not hold
+  --> tests/cirkalang/fail/refine/data_argument_marks.cirka:26:25
+   |
+26 |   printInt (choose pos [0])
+   |                         ^ in `Main.main`
+   = note: it evaluates to `False`

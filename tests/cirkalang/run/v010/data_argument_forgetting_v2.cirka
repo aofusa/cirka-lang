@@ -1,0 +1,50 @@
+-- syntax: v2
+-- data_argument_forgetting.cirka in the v2 syntax (BUG-0080).
+module Main;
+
+fn nzs() -> List (refined(d : Int | d /= 0)) { [1, 2, 3] }
+
+fn sumAll(xs : List Int) -> Int { sum xs }
+
+fn orZero(m : Maybe Int) -> Int {
+  match m {
+    Nothing => 0;
+    Just x => x;
+  }
+}
+
+fn nzMaybe() -> Maybe (refined(d : Int | d /= 0)) { Just 4 }
+
+fn readNZ() -> IO (refined(d : Int | d /= 0)) { pure 5 }
+
+fn readAny() -> IO Int { readNZ }
+
+data Pred(a : Type) -> Type { MkPred (a -> Bool); }
+
+fn holds[implicit a : Type](p : Pred a, x : a) -> Bool {
+  match p { MkPred f => f x; }
+}
+
+fn big() -> Pred Int { MkPred (\x => x > 10) }
+
+fn bigNZ() -> Pred (refined(d : Int | d /= 0)) { big }
+
+fn pos(x : Int) -> refined(r : Int | r > 0) { if (x > 0) { 1 } else { 2 } }
+
+fn choose[implicit a : Type](h : Int -> a, xs : List a) -> a {
+  match xs {
+    Nil => h 0;
+    y :: _ => y;
+  }
+}
+
+fn main() -> IO () {
+  do {
+    printInt (sumAll nzs);
+    printInt (orZero nzMaybe);
+    n <- readAny;
+    printInt n;
+    printInt (if (holds bigNZ 30) { 1 } else { 0 });
+    printInt (divNZ 100 (choose pos [1, 2]));
+  }
+}

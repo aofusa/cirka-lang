@@ -1,0 +1,13 @@
+module Main
+
+-- `readPos x = pure x` (BUG-0080): the value given to `pure` where an `IO
+-- {r : Int | r > 0}` is expected is checked against the refinement, and
+-- nothing tells that `x > 0`. Before, the action was taken to give
+-- positive values unchecked, and `divNZ 100 r` divided by 0.
+readPos : Int -> IO ({r : Int | r > 0})
+readPos x = pure x
+
+main : IO ()
+main = do
+  r <- readPos 0
+  printInt (divNZ 100 r)

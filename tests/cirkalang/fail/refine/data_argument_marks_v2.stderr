@@ -1,0 +1,18 @@
+error[E0501]: the refinement `0 > 0` does not hold
+ --> tests/cirkalang/fail/refine/data_argument_marks_v2.cirka:6:55
+  |
+6 | fn readZero() -> IO (refined(r : Int | r > 0)) { pure 0 }
+  |                                                       ^ in `Main.readZero`
+  = note: it evaluates to `False`
+error[E0501]: the refinement `0 /= 0` does not hold
+  --> tests/cirkalang/fail/refine/data_argument_marks_v2.cirka:17:61
+   |
+17 | fn zeros() -> List (refined(d : Int | d /= 0)) { map (\_ => 0) [1, 2] }
+   |                                                             ^ in `Main.zeros`
+   = note: it evaluates to `False`
+error[E0501]: the refinement `0 > 0` does not hold
+  --> tests/cirkalang/fail/refine/data_argument_marks_v2.cirka:23:27
+   |
+23 |     printInt (choose pos [0]);
+   |                           ^ in `Main.main`
+   = note: it evaluates to `False`

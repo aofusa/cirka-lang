@@ -768,9 +768,12 @@ impl<'a> Ev<'a> {
 
     /// Subsumption: `actual` can be used where `expected` is wanted
     /// (spec-v0.0.2.md §5.1). `Type ⊑ LType`, function types are
-    /// contravariant in their domains, and everything else is unified. An
-    /// unsolved meta checked against `LType` is taken to be `Type` (type
-    /// variables are shareable by default) unless `ltype_default`.
+    /// contravariant in their domains, and everything else is unified.
+    /// With [`Ev::strict_refinements`], the arguments of a data type or a
+    /// primitive type former are compared by their variance
+    /// ([`Ev::sub_args`], BUG-0080). An unsolved meta checked against
+    /// `LType` is taken to be `Type` (type variables are shareable by
+    /// default) unless `ltype_default`.
     pub fn sub(
         &self,
         lvl: u32,
@@ -798,7 +801,184 @@ impl<'a> Ev<'a> {
                     ltype_default,
                 )
             }
+            _ if self.strict_refinements => self.sub_args(lvl, &e, &a, ltype_default),
             _ => self.unify(lvl, &e, &a),
+        }
+    }
+
+    /// [`Ev::sub`] of two types that are not both function types, with
+    /// [`Ev::strict_refinements`] (BUG-0080). The arguments of the same
+    /// type former are compared by its variance ([`Program::variance`],
+    /// [`Ev::sub_arg`]). A meta applied to arguments against a type former
+    /// applied to some is solved as [`Ev::unify`] solves it, with its last
+    /// argument compared by variance too ([`Ev::sub_flex`]). A type alias
+    /// is unfolded when that gives types to compare so (`MyList {d : Int |
+    /// d /= 0}` is a `List {d : Int | d /= 0}`). Anything else is unified.
+    fn sub_args(&self, lvl: u32, e: &Val, a: &Val, ltype_default: bool) -> Result<(), UnifyError> {
+        match (e, a) {
+            (Val::Data(d1, xs), Val::Data(d2, ys)) if d1 == d2 && xs.len() == ys.len() => {
+                for (k, ((x, _), (y, _))) in xs.iter().zip(ys).enumerate() {
+                    self.sub_arg(lvl, self.prog.variance(*d1, k), x, y, ltype_default)?;
+                }
+                Ok(())
+            }
+            (Val::Neutral(Head::Global(g1), s1), Val::Neutral(Head::Global(g2), s2))
+                if g1 == g2 && self.prog.is_prim_type(*g1) && s1.len() == s2.len() =>
+            {
+                for (k, (x, y)) in s1.iter().zip(s2).enumerate() {
+                    match (x, y) {
+                        (Elim::App(x, _), Elim::App(y, _)) => {
+                            let v = self.prog.variance(*g1, k);
+                            self.sub_arg(lvl, v, x, y, ltype_default)?
+                        }
+                        _ => return Err(UnifyError::Mismatch),
+                    }
+                }
+                Ok(())
+            }
+            (Val::Neutral(Head::Meta(m), sp), r) if self.former_applied(r) => {
+                self.sub_flex(lvl, *m, sp, r, true, ltype_default)
+            }
+            (r, Val::Neutral(Head::Meta(m), sp)) if self.former_applied(r) => {
+                self.sub_flex(lvl, *m, sp, r, false, ltype_default)
+            }
+            _ => {
+                // A type alias, unfolded, may be a type former to compare
+                // by variance. Otherwise the unifier unfolds definitions as
+                // it needs to: a type function applied to a meta (`F ?a =?
+                // F Int`) is solved by its arguments, not by its body stuck
+                // on the meta.
+                if self.aliased(e) || self.aliased(a) {
+                    let (ue, ua) = (self.unalias(e), self.unalias(a));
+                    if self.rigid_type(&ue) && self.rigid_type(&ua) {
+                        return self.sub(lvl, &ue, &ua, ltype_default);
+                    }
+                }
+                self.unify(lvl, e, a)
+            }
+        }
+    }
+
+    /// Whether `v` is a type alias applied to its arguments
+    /// ([`Ev::is_alias`]).
+    fn aliased(&self, v: &Val) -> bool {
+        matches!(v, Val::Neutral(Head::Global(g), sp) if self.is_alias(*g, sp))
+    }
+
+    /// Whether `v` is a type whose shape [`Ev::sub`] compares: a sort, a
+    /// function type, or a type former applied to arguments.
+    fn rigid_type(&self, v: &Val) -> bool {
+        match v {
+            Val::Type | Val::LType | Val::Pi(..) | Val::Data(..) => true,
+            Val::Neutral(Head::Global(g), _) => self.prog.is_prim_type(*g),
+            _ => false,
+        }
+    }
+
+    /// Whether `v` is a type former applied to arguments, whose variance
+    /// [`Ev::sub_args`] knows.
+    fn former_applied(&self, v: &Val) -> bool {
+        match v {
+            Val::Data(_, args) => !args.is_empty(),
+            Val::Neutral(Head::Global(g), sp) => {
+                self.prog.is_prim_type(*g) && matches!(sp.last(), Some(Elim::App(..)))
+            }
+            _ => false,
+        }
+    }
+
+    /// `?m sp` against `rigid`, a type former applied to arguments, where
+    /// `?m sp` is the expected type when `flex_expected` (BUG-0080). Solved
+    /// by pattern unification, as [`Ev::unify`] solves it, or else
+    /// first-order (as [`Ev::first_order`]: `?m := IO` for `?m Int`
+    /// against `IO {r : Int | r > 0}`), with the last arguments compared
+    /// by the variance of the type former instead of exactly: `pure (pos
+    /// 3)` is an `IO Int`.
+    fn sub_flex(
+        &self,
+        lvl: u32,
+        m: MetaId,
+        sp: &[Elim],
+        rigid: &Val,
+        flex_expected: bool,
+        ltype_default: bool,
+    ) -> Result<(), UnifyError> {
+        if self.solve(lvl, m, sp, rigid).is_ok() {
+            return Ok(());
+        }
+        let Some((Elim::App(x, _), init)) = sp.split_last() else {
+            return Err(UnifyError::Meta);
+        };
+        let (g, f, y, k) = match rigid {
+            Val::Data(d, args) => {
+                let Some(((y, _), rest)) = args.split_last() else {
+                    return Err(UnifyError::Meta);
+                };
+                (*d, Val::Data(*d, rest.to_vec()), y, rest.len())
+            }
+            Val::Neutral(Head::Global(g), s) => {
+                let Some((Elim::App(y, _), rest)) = s.split_last() else {
+                    return Err(UnifyError::Meta);
+                };
+                let f = Val::Neutral(Head::Global(*g), rest.to_vec());
+                (*g, f, y, rest.len())
+            }
+            _ => return Err(UnifyError::Meta),
+        };
+        self.unify(lvl, &Val::Neutral(Head::Meta(m), init.to_vec()), &f)?;
+        let v = self.prog.variance(g, k);
+        if flex_expected {
+            self.sub_arg(lvl, v, x, y, ltype_default)
+        } else {
+            self.sub_arg(lvl, v, y, x, ltype_default)
+        }
+    }
+
+    /// [`Ev::sub`] on the arguments `expected` and `actual` of a type
+    /// former, at a place of variance `v` (BUG-0080): at a covariant one as
+    /// [`Ev::sub_co`], at a contravariant one the other way round, and at
+    /// an invariant one exactly ([`Ev::unify_part`]).
+    fn sub_arg(
+        &self,
+        lvl: u32,
+        v: Variance,
+        expected: &Val,
+        actual: &Val,
+        ltype_default: bool,
+    ) -> Result<(), UnifyError> {
+        match v {
+            Variance::Co => self.sub_co(lvl, expected, actual, ltype_default),
+            Variance::Contra => self.sub_co(lvl, actual, expected, ltype_default),
+            Variance::Inv => self.unify_part(lvl, expected, actual),
+        }
+    }
+
+    /// [`Ev::sub`] at a covariant place (BUG-0080): the refinement of
+    /// `actual` may be forgotten (a `{d : Int | d /= 0}` is an `Int`), but
+    /// none added (an `Int` used as a `{d : Int | d /= 0}` would need a
+    /// check of each value there), except by a meta, which takes a refined
+    /// type as it is. Two refinements have the same predicate, on bases
+    /// compared the same way: that one predicate implies another is not
+    /// proved here.
+    fn sub_co(
+        &self,
+        lvl: u32,
+        expected: &Val,
+        actual: &Val,
+        ltype_default: bool,
+    ) -> Result<(), UnifyError> {
+        let (e, a) = (self.force_ref(expected), self.force_ref(actual));
+        match (self.refinement(&e), self.refinement(&a)) {
+            (Some((eb, p)), Some((ab, q))) => {
+                self.sub_co(lvl, &eb, &ab, ltype_default)?;
+                self.unify(lvl, &p, &q)
+            }
+            (None, Some((ab, _))) => match e.as_ref() {
+                Val::Neutral(Head::Meta(_), _) => self.unify(lvl, &e, &a),
+                _ => self.sub_co(lvl, &e, &ab, ltype_default),
+            },
+            (Some(_), None) => self.unify_refined(lvl, &e, &a, false),
+            (None, None) => self.sub(lvl, &e, &a, ltype_default),
         }
     }
 
@@ -918,11 +1098,11 @@ impl<'a> Ev<'a> {
             (Lit(x), Lit(y)) if x == y => Ok(()),
             (Lam(_, _, _, _, c1), Lam(_, _, _, _, c2)) => {
                 let x = Val::var(lvl);
-                self.unify(lvl + 1, &self.inst(c1, x.clone()), &self.inst(c2, x))
+                self.unify_part(lvl + 1, &self.inst(c1, x.clone()), &self.inst(c2, x))
             }
             (Lam(_, _, i, _, c), f) | (f, Lam(_, _, i, _, c)) => {
                 let x = Val::var(lvl);
-                self.unify(
+                self.unify_part(
                     lvl + 1,
                     &self.inst(c, x.clone()),
                     &self.apply(f.clone(), x, *i),
@@ -939,15 +1119,23 @@ impl<'a> Ev<'a> {
                 let x = Val::var(lvl);
                 self.unify_part(lvl + 1, &self.inst(c1, x.clone()), &self.inst(c2, x))
             }
+            // A constructor at the type level (in an index) may hold a
+            // type, as a parameter (`MkProxy {nz}`): with
+            // `strict_refinements`, its refinements are the same too
+            // (BUG-0080).
             (Con(c1, a1), Con(c2, a2)) if c1 == c2 && a1.len() == a2.len() => {
                 for (x, y) in a1.iter().zip(a2) {
-                    self.unify(lvl, x, y)?;
+                    self.unify_part(lvl, x, y)?;
                 }
                 Ok(())
             }
+            // With `strict_refinements`, the refinements in the arguments
+            // of a data type are the same (`unify_part`, BUG-0080): `List
+            // {d : Int | d /= 0}` is not `List Int` (`sub` lets one be
+            // forgotten where the variance allows).
             (Data(d1, a1), Data(d2, a2)) if d1 == d2 && a1.len() == a2.len() => {
                 for ((x, _), (y, _)) in a1.iter().zip(a2) {
-                    self.unify(lvl, x, y)?;
+                    self.unify_part(lvl, x, y)?;
                 }
                 Ok(())
             }
@@ -1010,7 +1198,7 @@ impl<'a> Ev<'a> {
         }
         for (x, y) in s1.iter().zip(s2) {
             match (x, y) {
-                (Elim::App(a, _), Elim::App(b, _)) => self.unify(lvl, a, b)?,
+                (Elim::App(a, _), Elim::App(b, _)) => self.unify_part(lvl, a, b)?,
                 (Elim::Case(e1, c1), Elim::Case(e2, c2)) => {
                     let t1 = self.quote_case(lvl, Term::Error, e1, c1, Unfold::No);
                     let t2 = self.quote_case(lvl, Term::Error, e2, c2, Unfold::No);
@@ -1026,7 +1214,8 @@ impl<'a> Ev<'a> {
 
     /// `?m sp a =? h args b` outside the pattern fragment: the first-order
     /// approximation `?m sp =? h args`, `a =? b` (a type constructor
-    /// variable applied to an unknown argument, `?m ?a =? IO Unit`).
+    /// variable applied to an unknown argument, `?m ?a =? IO Unit`), with
+    /// the refinements of `a` and `b` the same ([`Ev::unify_part`]).
     fn first_order(&self, lvl: u32, m: MetaId, sp: &[Elim], rhs: &Val) -> Result<(), UnifyError> {
         let Some((Elim::App(a, _), init)) = sp.split_last() else {
             return Err(UnifyError::Meta);
@@ -1048,7 +1237,7 @@ impl<'a> Ev<'a> {
             _ => return Err(UnifyError::Meta),
         };
         self.unify(lvl, &Val::Neutral(Head::Meta(m), init.to_vec()), &f)?;
-        self.unify(lvl, a, &b)
+        self.unify_part(lvl, a, &b)
     }
 
     /// Solves `?m sp =? rhs` by pattern unification.

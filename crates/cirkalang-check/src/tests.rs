@@ -788,3 +788,37 @@ fn aliases_of_refinements_are_assumed() {
     );
     assert!(!oof.get());
 }
+
+/// Values checked against a refinement inside the argument of a data type
+/// are obligations (BUG-0080): where a refined list is expected, the
+/// results of the function that `mapL` applies (its result type is
+/// unified with the expected type before its arguments are checked), and
+/// the elements of a list whose element type the refined result of `pos`
+/// gives (`choose pos`). Decided by evaluation here: before, nothing was
+/// checked, and the lists were taken to have only positive elements.
+#[test]
+fn refinements_inside_data_arguments_are_obligations() {
+    let src = "module Main\n\
+               mapL : (a -> b) -> List a -> List b\n\
+               mapL f Nil = Nil\n\
+               mapL f (x :: xs) = f x :: mapL f xs\n\
+               zeros : List ({d : Int | primLeInt 1 d})\n\
+               zeros = mapL (\\x => 0) (1 :: Nil)\n\
+               twos : List ({d : Int | primLeInt 1 d})\n\
+               twos = mapL (\\x => 2) (0 :: Nil)\n\
+               pos : Int -> {r : Int | primLeInt 1 r}\n\
+               pos x = 1\n\
+               choose : (Int -> a) -> List a -> a\n\
+               choose h Nil = h 0\n\
+               choose h (y :: _) = y\n\
+               chosen : Int\n\
+               chosen = choose pos (0 :: Nil)\n";
+    let (_, c) = checked_in(src, Contracts::Verify);
+    assert_eq!(
+        messages(&c),
+        [
+            "E0501: the refinement `1 <= 0` does not hold",
+            "E0501: the refinement `1 <= 0` does not hold"
+        ]
+    );
+}

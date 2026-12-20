@@ -707,6 +707,63 @@ impl Prim {
                 | Prim::Handle
         )
     }
+
+    /// The variance of the `k`th argument of this type former (BUG-0080).
+    /// Covariant where the prim operations only take values of the argument
+    /// out: the result of an action (`IO`, `IO1`, and of `RIO r` and `Eff
+    /// es`), a thunk (`Lazy`), a thread (`Thread`, whose `join` gives its
+    /// result), the elements of a shared read-only array (`Array`: an
+    /// update needs a `Unique (Array a)`, and `thaw` copies an array that
+    /// is shared), and a unique value (`Unique`, which nothing else refers
+    /// to). Invariant elsewhere: mutable cells and channels (`MVar`,
+    /// `Chan`, `Cell`, `Ref`, `In`, `RefIn`, `Borrow`), regions and effect
+    /// lists, `UArray`.
+    pub fn variance(self, k: usize) -> Variance {
+        match (self, k) {
+            (Prim::IO | Prim::IO1 | Prim::Lazy | Prim::Array | Prim::Unique | Prim::Thread, 0)
+            | (Prim::RIO | Prim::Eff, 1) => Variance::Co,
+            _ => Variance::Inv,
+        }
+    }
+}
+
+/// How a type former's type changes with one of its arguments (BUG-0080):
+/// where a refinement inside the argument may be forgotten or added
+/// (`Ev::sub`, with `Ev::strict_refinements`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Variance {
+    /// The values of the argument are only taken out (fields, results of
+    /// actions): `List {d : Int | d /= 0}` is a `List Int`, a refinement
+    /// may be forgotten there but not added.
+    Co,
+    /// The values of the argument are only given (the parameters of
+    /// functions): a refinement may be added there but not forgotten.
+    Contra,
+    /// Both, or not known (indices, mutable cells, the argument of a type
+    /// variable): the refinements must be the same.
+    Inv,
+}
+
+impl Variance {
+    /// The variance of a place of variance `inner` inside a place of
+    /// variance `self`.
+    pub fn then(self, inner: Variance) -> Variance {
+        match self {
+            Variance::Co => inner,
+            Variance::Contra => inner.flip(),
+            Variance::Inv => Variance::Inv,
+        }
+    }
+
+    /// The variance of the parameter of a function type at a place of
+    /// variance `self`.
+    pub fn flip(self) -> Variance {
+        match self {
+            Variance::Co => Variance::Contra,
+            Variance::Contra => Variance::Co,
+            Variance::Inv => Variance::Inv,
+        }
+    }
 }
 
 /// The module of effects (spec-v0.0.7.md §2): its `Has` is solved by the
@@ -768,6 +825,10 @@ pub struct Program {
     /// The files in the v2 syntax: the helps of later stages are worded in
     /// the syntax of the file they point to (FEAT-0306, ADR-162).
     pub v2_files: HashSet<cirka_diagnostics::FileId>,
+    /// The variance of each parameter of each data type (BUG-0080), from
+    /// the types of its constructors (`elab/variance.rs`). Read with
+    /// [`Program::variance`].
+    pub variances: HashMap<GName, Vec<Variance>>,
 }
 
 /// A place where a value must satisfy a refinement.
@@ -985,6 +1046,25 @@ impl Program {
     /// The height of `g` (`heights`).
     pub fn height(&self, g: GName) -> u32 {
         self.heights.get(g.0 as usize).copied().unwrap_or(0)
+    }
+
+    /// The variance of the `k`th argument of the type former `g`
+    /// (BUG-0080): of a data type, `variances`; of a primitive type,
+    /// [`Prim::variance`]. Invariant where it is not known (an index).
+    pub fn variance(&self, g: GName, k: usize) -> Variance {
+        match self.get(g) {
+            Global::Prim { prim, .. } => prim.variance(k),
+            _ => self
+                .variances
+                .get(&g)
+                .and_then(|v| v.get(k).copied())
+                .unwrap_or(Variance::Inv),
+        }
+    }
+
+    /// Whether `g` is a primitive type former (`IO`, `Int`).
+    pub fn is_prim_type(&self, g: GName) -> bool {
+        self.prim_of(g).is_some_and(Prim::is_type)
     }
 }
 

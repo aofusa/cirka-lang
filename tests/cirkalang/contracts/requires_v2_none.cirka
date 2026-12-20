@@ -61,6 +61,14 @@ fn viaAlias(x : Int) -> Int
   keepNZ x
 }
 
+-- `pure` where an `IO Int` is expected.
+--
+fn readNZ(x : Int) -> IO nz
+  -- (no precondition)
+{
+  pure x
+}
+
 fn main() -> IO () {
   do {
     n <- readInt;
@@ -73,6 +81,8 @@ fn main() -> IO () {
     printInt (above 1 5);
     -- Proved by Z3 under the condition.
     if (n >= 10) { printInt (clamp 10 n 5) } else { printInt 0 };
-    printInt (viaAlias 3)
+    printInt (viaAlias 3);
+    r <- readNZ 4;
+    printInt r
   }
 }

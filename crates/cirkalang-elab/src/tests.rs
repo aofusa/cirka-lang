@@ -2391,3 +2391,149 @@ fn endless_refinements_of_aliases() {
         "{msgs:?}"
     );
 }
+
+/// The variances of the parameters of data types (BUG-0080), from the
+/// types of their constructors: a field is covariant, the parameter of a
+/// function type flips, another data type's argument composes with its
+/// variance, and a parameter used nowhere, applied, or in an index is
+/// invariant.
+#[test]
+fn variances_of_data_types() {
+    use tt::Variance::{Co, Contra, Inv};
+    let p = ok_with(
+        &coerce_prelude(),
+        "module Main\n\
+         data Pred a = MkPred (a -> Bool)\n\
+         data Endo a = MkEndo (a -> a)\n\
+         data Ghost a = MkGhost\n\
+         data Rose a = Node a (List (Rose a))\n\
+         data Act (a : Type) = MkAct (IO a)\n\
+         data Sink a = MkSink (List a -> Int)\n\
+         data Twice a = MkTwice (Pred (Pred a))\n\
+         data Apply (f : Type -> Type) = MkApply (f Int)\n\
+         data Both a b = MkBoth (a -> b) (Pred b)\n\
+         data Back a = MkBack (Back a -> Int) a\n",
+    );
+    let v = |n: &str| {
+        let g = p.names.iter().position(|x| x == n).unwrap();
+        p.variances[&tt::GName(g as u32)].clone()
+    };
+    assert_eq!(v("Prelude.List"), [Co]);
+    assert_eq!(v("Prelude.Pair"), [Co, Co]);
+    assert_eq!(v("Main.Pred"), [Contra]);
+    assert_eq!(v("Main.Endo"), [Inv]);
+    assert_eq!(v("Main.Ghost"), [Inv]);
+    assert_eq!(v("Main.Rose"), [Co]);
+    assert_eq!(v("Main.Act"), [Co]);
+    assert_eq!(v("Main.Sink"), [Contra]);
+    assert_eq!(v("Main.Twice"), [Co]);
+    assert_eq!(v("Main.Apply"), [Inv]);
+    assert_eq!(v("Main.Both"), [Contra, Inv]);
+    assert_eq!(v("Main.Back"), [Inv]);
+}
+
+/// Refinements inside the arguments of data types and primitive type
+/// formers are compared by variance (BUG-0080): forgotten at a covariant
+/// place, added at a contravariant one, and the same at an invariant one.
+/// Adding one at a covariant place is E1200 with a note, unless the
+/// values are checked one by one: the value given to `pure` where an `IO`
+/// of a refinement is expected is marked. Before, `subsetOf` reduced away
+/// and every such use was accepted unchecked.
+#[test]
+fn data_arguments_compare_by_variance() {
+    let defs = "module Main\n\
+                nz : Type\n\
+                nz = {d : Int | primLeInt 1 d}\n\
+                data Pred a = MkPred (a -> Bool)\n\
+                data Endo a = MkEndo (a -> a)\n\
+                pos : Int -> nz\n\
+                pos x = if primLeInt 1 x then x else 1\n";
+    let accepted = [
+        "f : List nz -> List Int\nf xs = xs\n",
+        "f : IO nz -> IO Int\nf m = m\n",
+        "f : Pair Int (List nz) -> Pair Int (List Int)\nf p = p\n",
+        "f : Pred Int -> Pred nz\nf p = p\n",
+        "f : Endo nz -> Endo nz\nf e = e\n",
+        "f : (List Int -> Int) -> List nz -> Int\nf g xs = g xs\n",
+        "f : List nz -> Int\nf = \\(xs : List Int) => 0\n",
+        "f : IO Int\nf = pure (pos 3)\n",
+        "f : IO nz\nf = pure 3\n",
+        "f : List nz\nf = mapL pos (1 :: Nil)\n",
+    ];
+    for src in accepted {
+        ok_with(&coerce_prelude(), &format!("{defs}{src}"));
+    }
+    let p = ok_with(&coerce_prelude(), &format!("{defs}f : IO nz\nf = pure 3\n"));
+    let out = tt::print_program(&p);
+    assert!(body_of(&out, "f").contains("primRefine"), "{out}");
+    let added = "a refinement inside the argument of `List` cannot be added without \
+                 checking the elements";
+    let rejected = [
+        ("f : List Int -> List nz\nf xs = xs\n", added),
+        ("g : List (List Int) -> List (List nz)\ng xs = xs\n", added),
+        (
+            "f : (List nz -> Int) -> List Int -> Int\nf g xs = g xs\n",
+            added,
+        ),
+        // The binder's annotation is the type the lambda takes values at:
+        // a caller of `f` passes any list of `Int`.
+        ("f : List Int -> Int\nf = \\(xs : List nz) => 0\n", added),
+        (
+            "f : IO Int -> IO nz\nf m = m\n",
+            "a refinement inside the argument of `IO` cannot be added without checking \
+             the result",
+        ),
+        (
+            "f : Pred nz -> Pred Int\nf p = p\n",
+            "`Pred` takes in values of its argument (it is contravariant there): a \
+             refinement inside the argument cannot be forgotten",
+        ),
+        (
+            "f : Endo Int -> Endo nz\nf e = e\n",
+            "`Endo` is invariant in its argument (values of it may go both in and \
+             out): the refinements inside the argument must be the same",
+        ),
+        (
+            "f : Endo nz -> Endo Int\nf e = e\n",
+            "`Endo` is invariant in its argument (values of it may go both in and \
+             out): the refinements inside the argument must be the same",
+        ),
+    ];
+    for (src, note) in rejected {
+        let (e, _) = elab_with(&coerce_prelude(), &format!("{defs}{src}"));
+        let d = e
+            .diags
+            .iter()
+            .find(|d| d.code.as_deref() == Some("E1200"))
+            .unwrap_or_else(|| panic!("{src}: {:?}", codes(&e)));
+        assert!(d.notes.iter().any(|n| n == note), "{src}: {d:?}");
+    }
+}
+
+/// With `strict_refinements`, the unifier compares the refinements in the
+/// arguments of a constructor exactly too (BUG-0080): a value at the type
+/// level (an index) that holds a type, as the parameter of `MkProxy`, is
+/// not the one that holds its base. The loose comparison (the checker's,
+/// Lint's) unfolds the refinement as before.
+#[test]
+fn constructor_arguments_compare_refinements_exactly() {
+    let p = ok_with(
+        &coerce_prelude(),
+        "module Main\n\
+         nz : Type\n\
+         nz = {d : Int | primLeInt 1 d}\n\
+         data Proxy (a : Type) = MkProxy\n",
+    );
+    let g = |n: &str| tt::GName(p.names.iter().position(|x| x == n).expect(n) as u32);
+    let global = |n: &str| tt::Val::Neutral(tt::Head::Global(g(n)), Vec::new());
+    let proxy = |a: &str| tt::Val::Con(g("Main.MkProxy"), vec![global(a)]);
+    let metas = eval::Metas::default();
+    let fuel = std::cell::Cell::new(eval::FUEL);
+    let out_of_fuel = std::cell::Cell::new(false);
+    let loose = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel);
+    let strict = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel).with_strict_refinements();
+    let (nz, int) = (proxy("Main.nz"), proxy("Prelude.Int"));
+    assert!(loose.unify(0, &nz, &int).is_ok());
+    assert!(strict.unify(0, &nz, &int).is_err());
+    assert!(strict.unify(0, &nz, &proxy("Main.nz")).is_ok());
+}

@@ -17,6 +17,7 @@ mod runtime_types;
 mod send;
 mod traits;
 mod used;
+mod variance;
 use coerce::Coercion;
 use runtime_types::TypeArg;
 use traits::{Goal, Pending, Search};
@@ -485,6 +486,7 @@ impl<'r> Elab<'r> {
                 .filter(|m| m.syntax == cirkalang_resolve::Syntax::V2)
                 .map(|m| m.file)
                 .collect(),
+            variances: HashMap::new(),
         };
         let f = |n: &str| rp.find("Prelude", n);
         prog.builtins = Builtins {
@@ -1575,6 +1577,7 @@ impl<'r> Elab<'r> {
                 } else if let Some(diff) = self.refinement_difference(cx, expected, actual) {
                     // Function types inside other types (FEAT-0306).
                     d = match diff {
+                        coerce::RefinementDifference::Argument(a) => self.argument_note(d, a, span),
                         coerce::RefinementDifference::Refinements => d
                             .with_note(
                                 "the types differ only in the refinements of a function type \
@@ -2129,8 +2132,19 @@ impl<'r> Elab<'r> {
             match self.param_annotation(cx, &a, &tv) {
                 coerce::ParamAnnotation::Coerce => own = Some(tv),
                 coerce::ParamAnnotation::Expected => {}
+                // The callers give values of the expected type `a`, which
+                // the annotation must take where refinements inside data
+                // types are compared by variance (BUG-0080: `\(xs : List
+                // Int) => …` where a `List {d : Int | d /= 0}` is given).
+                // A type not known yet is solved to the annotation, as
+                // before (`LType` too, which `Type` would also take).
                 coerce::ParamAnnotation::Unify => {
-                    self.unify_or_err(cx, t.span, &a, &tv);
+                    let meta = matches!(self.whnf(&a), Val::Neutral(Head::Meta(_), _));
+                    if self.prog.builtins.coerce.is_some() && !meta {
+                        self.unify_or_err(cx, t.span, &tv, &a);
+                    } else {
+                        self.unify_or_err(cx, t.span, &a, &tv);
+                    }
                 }
             }
         }
@@ -2798,9 +2812,14 @@ impl<'r> Elab<'r> {
         // A constructor checked against a known type: its result type
         // (when it does not depend on the explicit fields) is unified
         // first, so that the fields are checked against known types
-        // (`Yes (case p of Refl => Refl) : Dec (S n = S m)`).
+        // (`Yes (case p of Refl => Refl) : Dec (S n = S m)`). So is the
+        // result of any function where the expected type has refinements
+        // inside the arguments of type formers (BUG-0080): `pure x` at `IO
+        // {r : Int | r > 0}` checks `x` against the refinement (a mark),
+        // where the type `IO Int` inferred from `x` could not be used
+        // (with the strict comparison of refinements, `Ev::sub_args`).
         if let Some(exp) = expect
-            && is_con
+            && (is_con || (self.prog.builtins.coerce.is_some() && self.refined_inside(&exp, 0)))
         {
             let (t2, ty2) = self.insert_implicits(cx, t, ty, sp(h));
             t = t2;
@@ -4962,6 +4981,10 @@ impl<'r> Elab<'r> {
                 self.data_cons(d);
             }
         }
+        // The variances of the data types, for the types compared from now
+        // on (BUG-0080; again below, once constructors with refined fields
+        // and the dictionaries of traits are known).
+        self.compute_variances();
         self.check_externs();
         // 3. Traits, the heads of implementations, signatures.
         self.phase.set(Phase::Declarations);
@@ -5044,6 +5067,7 @@ impl<'r> Elab<'r> {
                 self.refined_cons(d);
             }
         }
+        self.compute_variances();
         // 4. Bodies: of the items of extern blocks, those the program uses
         // (`used.rs`), each after the bodies of what it names (`order.rs`).
         let uses = used::Uses::new(&items);

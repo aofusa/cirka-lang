@@ -1,0 +1,54 @@
+module Main
+
+-- Refinements inside the arguments of data types and `IO` (BUG-0080): a
+-- refinement is forgotten where the values are taken out (`List`, `Maybe`,
+-- `IO`), added where values are given (`Pred`, contravariant), and added
+-- inside `List` and `IO` by checking the values one by one: the elements
+-- of a list literal, and the value given to `pure`. The type variable `a`
+-- of `choose`, which the refined result of `pos` gives, is the refined
+-- type, which the literal's elements are checked against.
+nzs : List ({d : Int | d /= 0})
+nzs = [1, 2, 3]
+
+sumAll : List Int -> Int
+sumAll xs = sum xs
+
+orZero : Maybe Int -> Int
+orZero Nothing = 0
+orZero (Just x) = x
+
+nzMaybe : Maybe ({d : Int | d /= 0})
+nzMaybe = Just 4
+
+readNZ : IO ({d : Int | d /= 0})
+readNZ = pure 5
+
+readAny : IO Int
+readAny = readNZ
+
+data Pred a = MkPred (a -> Bool)
+
+holds : Pred a -> a -> Bool
+holds (MkPred p) x = p x
+
+big : Pred Int
+big = MkPred (\x => x > 10)
+
+bigNZ : Pred ({d : Int | d /= 0})
+bigNZ = big
+
+pos : Int -> {r : Int | r > 0}
+pos x = if x > 0 then 1 else 2
+
+choose : (Int -> a) -> List a -> a
+choose h Nil = h 0
+choose h (y :: _) = y
+
+main : IO ()
+main = do
+  printInt (sumAll nzs)
+  printInt (orZero nzMaybe)
+  n <- readAny
+  printInt n
+  printInt (if holds bigNZ 30 then 1 else 0)
+  printInt (divNZ 100 (choose pos [1, 2]))
