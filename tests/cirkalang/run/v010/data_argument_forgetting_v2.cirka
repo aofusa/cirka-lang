@@ -44,6 +44,10 @@ fn anyNZ(n : Int) -> Pred (refined(d : Int | d /= 0)) { always n }
 
 fn ints() -> List Int { [0, 5] }
 
+fn myIO(a : Type) -> Type { IO a }
+
+fn readInts() -> myIO (List Int) { pure nzs }
+
 fn main() -> IO () {
   do {
     printInt (sumAll nzs);
@@ -54,5 +58,7 @@ fn main() -> IO () {
     printInt (divNZ 100 (choose pos [1, 2]));
     printInt (if (holds (anyNZ 0) 7) { 1 } else { 0 });
     printInt (length (append ints nzs));
+    ys <- readInts;
+    printInt (length ys);
   }
 }

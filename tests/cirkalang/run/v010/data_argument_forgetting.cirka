@@ -7,9 +7,10 @@ module Main
 -- of a list literal, and the value given to `pure`. The type variable `a`
 -- of `choose`, which the refined result of `pos` gives, is the refined
 -- type, which the literal's elements are checked against. `always n` is a
--- `Pred Int` used as a `Pred nz` as it is (`n` is not checked), and
+-- `Pred Int` used as a `Pred nz` as it is (`n` is not checked),
 -- `append ints nzs` is a `List Int` (the first value decides the type
--- variable: `append nzs ints` is E1200, fail/refine/type_variable_order).
+-- variable: `append nzs ints` is E1200, fail/refine/type_variable_order),
+-- and `pure nzs` is a `myIO (List Int)`, through an alias of `IO`.
 nzs : List ({d : Int | d /= 0})
 nzs = [1, 2, 3]
 
@@ -56,6 +57,12 @@ anyNZ n = always n
 ints : List Int
 ints = [0, 5]
 
+myIO : Type -> Type
+myIO a = IO a
+
+readInts : myIO (List Int)
+readInts = pure nzs
+
 main : IO ()
 main = do
   printInt (sumAll nzs)
@@ -66,3 +73,5 @@ main = do
   printInt (divNZ 100 (choose pos [1, 2]))
   printInt (if holds (anyNZ 0) 7 then 1 else 0)
   printInt (length (append ints nzs))
+  ys <- readInts
+  printInt (length ys)

@@ -844,7 +844,9 @@ impl<'a> Ev<'a> {
             }
             _ => {
                 // A type alias, unfolded, may be a type former to compare
-                // by variance. Otherwise the unifier unfolds definitions as
+                // by variance, also against a meta applied to arguments
+                // (`myIO (List Int)` against `?m (List nz)`, as `IO (List
+                // Int)` is). Otherwise the unifier unfolds definitions as
                 // it needs to: a type function applied to a meta (`F ?a =?
                 // F Int`) is solved by its arguments, not by its body stuck
                 // on the meta.
@@ -852,6 +854,19 @@ impl<'a> Ev<'a> {
                     let (ue, ua) = (self.unalias(e), self.unalias(a));
                     if self.rigid_type(&ue) && self.rigid_type(&ua) {
                         return self.sub(lvl, &ue, &ua, ltype_default);
+                    }
+                    match (ue.as_ref(), ua.as_ref()) {
+                        (Val::Neutral(Head::Meta(m), sp), r)
+                            if self.former_applied(r) && applied(sp) =>
+                        {
+                            return self.sub_flex(lvl, *m, sp, r, true, ltype_default);
+                        }
+                        (r, Val::Neutral(Head::Meta(m), sp))
+                            if self.former_applied(r) && applied(sp) =>
+                        {
+                            return self.sub_flex(lvl, *m, sp, r, false, ltype_default);
+                        }
+                        _ => {}
                     }
                 }
                 self.unify(lvl, e, a)
@@ -1564,6 +1579,12 @@ impl<'a> Ev<'a> {
             default,
         })
     }
+}
+
+/// Whether the spine `sp` applies its head to arguments: not empty, and
+/// with no `case` on it (`?m (List nz)`, not a computation stuck on `?m`).
+fn applied(sp: &[Elim]) -> bool {
+    !sp.is_empty() && sp.iter().all(|e| matches!(e, Elim::App(..)))
 }
 
 /// Structural equality of quoted cases (names ignored).

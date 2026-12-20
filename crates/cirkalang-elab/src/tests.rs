@@ -2660,3 +2660,33 @@ fn the_first_value_decides_a_type_variable() {
         "{d:?}"
     );
 }
+
+/// A type alias of a type former applied to arguments is compared by
+/// variance against a meta applied to arguments, as the type former is
+/// (review of S1): `ret nzs` (the result type `?m (List nz)` of a method)
+/// is a `myIO (List Int)`, as it is an `IO (List Int)`.
+#[test]
+fn aliases_of_type_formers_take_applied_metas() {
+    let defs = "module Main\n\
+                nz : Type\n\
+                nz = {d : Int | primLeInt 1 d}\n\
+                myIO : Type -> Type\n\
+                myIO a = IO a\n\
+                trait Ret (m : Type -> Type) where\n  ret : a -> m a\n\
+                impl Ret IO where\n  ret x = pure x\n\
+                nzs : List nz\n\
+                nzs = 1 :: Nil\n";
+    for src in [
+        "f : IO (List Int)\nf = ret nzs\n",
+        "f : myIO (List Int)\nf = ret nzs\n",
+    ] {
+        ok_with(&coerce_prelude(), &format!("{defs}{src}"));
+    }
+    let d = first_mismatch(defs, "g : myIO (List Int) -> myIO (List nz)\ng m = m\n");
+    assert!(
+        d.notes.iter().any(|n| n
+            == "a refinement inside the argument of `List` cannot be added without checking \
+                the elements"),
+        "{d:?}"
+    );
+}
