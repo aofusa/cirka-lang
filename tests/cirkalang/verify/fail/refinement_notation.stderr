@@ -1,0 +1,13 @@
+error[E0501]: cannot prove the refinement `if s then a /= 0 else True`
+  --> tests/cirkalang/verify/fail/refinement_notation.cirka:13:18
+   |
+13 | use s a = pick s a
+   |                  ^ in `Main.use`
+   = note: counterexample: a = 0, s = true
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from
+error[E0501]: cannot prove the refinement `case k of { Z => True; S s01 => a > 5 }`
+  --> tests/cirkalang/verify/fail/refinement_notation.cirka:20:24
+   |
+20 | useNat k a = pickNat k a
+   |                        ^ in `Main.useNat`
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from

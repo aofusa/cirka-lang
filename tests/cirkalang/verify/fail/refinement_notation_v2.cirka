@@ -1,0 +1,17 @@
+-- syntax: v2
+-- refinement_notation.cirka in the v2 syntax: a refinement that Z3 cannot
+-- prove is printed in the v2 notation (open item 34 of 12-cirkalang.md
+-- §9.1), `if (s) { … } else { … }` and `match k { … }`.
+module Main;
+
+-- The argument must be nonzero when `strict` holds.
+fn pick(strict : Bool, refined(x : Int | if (strict) { x /= 0 } else { True })) -> Int { x }
+
+fn use(s : Bool, a : Int) -> Int { pick s a }
+
+-- The argument must be over 5 for a successor.
+fn pickNat(n : Nat, refined(x : Int | match n { Z => True; S _ => x > 5; })) -> Int { x }
+
+fn useNat(k : Nat, a : Int) -> Int { pickNat k a }
+
+fn main() -> IO () { printInt (use True 1 + useNat (S Z) 10) }
