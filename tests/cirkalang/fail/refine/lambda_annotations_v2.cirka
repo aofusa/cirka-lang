@@ -1,0 +1,9 @@
+-- syntax: v2
+-- lambda_annotations.cirka in the v2 syntax (BUG-0080).
+module Main;
+
+fn plain() -> Int -> Int { \(x : Bool) => 0 }
+
+fn annotated() -> List Int -> Int { \(xs : List (refined(d : Int | d /= 0))) => length xs }
+
+fn main() -> IO () { printInt (plain 1 + annotated [1]) }

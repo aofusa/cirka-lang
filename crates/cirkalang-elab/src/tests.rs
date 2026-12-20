@@ -2477,7 +2477,11 @@ fn data_arguments_compare_by_variance() {
         ),
         // The binder's annotation is the type the lambda takes values at:
         // a caller of `f` passes any list of `Int`.
-        ("f : List Int -> Int\nf = \\(xs : List nz) => 0\n", added),
+        (
+            "f : List Int -> Int\nf = \\(xs : List nz) => 0\n",
+            "the annotation adds a refinement inside the argument of `List`, which the values \
+             given to the lambda are not checked against",
+        ),
         (
             "f : IO Int -> IO nz\nf m = m\n",
             "a refinement inside the argument of `IO` cannot be added without checking \
@@ -2578,4 +2582,42 @@ fn results_are_unified_first_where_refinements_are_taken_out() {
     // to a `Pred nz`: `n` is checked.
     assert!(!body_of(&out, "h").contains("primRefine"), "{out}");
     assert!(body_of(&out, "k").contains("primRefine"), "{out}");
+}
+
+/// The first E1200 of `src` (after `defs`), elaborated with coercions.
+fn first_mismatch(defs: &str, src: &str) -> Diagnostic {
+    let (e, _) = elab_with(&coerce_prelude(), &format!("{defs}{src}"));
+    e.diags
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E1200"))
+        .unwrap_or_else(|| panic!("{src}: {:?}", codes(&e)))
+        .clone()
+}
+
+/// The annotation of a lambda's parameter takes the values that the
+/// callers give, of the parameter type where the lambda is used
+/// (BUG-0080), but a mismatch is shown the usual way round: expected, that
+/// type; found, the annotation, with a note on the annotation and a help
+/// that fits it (review of S1).
+#[test]
+fn annotations_are_shown_the_usual_way_round() {
+    let defs = "module Main\nnz : Type\nnz = {d : Int | primLeInt 1 d}\n";
+    let d = first_mismatch(defs, "f : Int -> Int\nf = \\(x : Bool) => 0\n");
+    assert_eq!(d.notes[..2], ["expected `Int`", "   found `Bool`"], "{d:?}");
+    let d = first_mismatch(defs, "f : List Int -> Int\nf = \\(xs : List nz) => 0\n");
+    assert_eq!(
+        d.notes,
+        [
+            "expected `List Int`",
+            "   found `List nz`",
+            "the annotation adds a refinement inside the argument of `List`, which the values \
+             given to the lambda are not checked against"
+        ],
+        "{d:?}"
+    );
+    assert_eq!(
+        d.help,
+        ["annotate the parameter with `List Int`, the type that it has where the lambda is used"],
+        "{d:?}"
+    );
 }

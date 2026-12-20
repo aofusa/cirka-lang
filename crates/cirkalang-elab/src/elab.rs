@@ -1503,6 +1503,32 @@ impl<'r> Elab<'r> {
     // ---- unification with diagnostics ----
 
     fn unify_or_err(&self, cx: &Cxt, span: Span, expected: &Val, actual: &Val) -> bool {
+        self.sub_or_err(cx, span, expected, actual, false)
+    }
+
+    /// [`Elab::unify_or_err`] for the annotation of a lambda's parameter
+    /// (`check_lam`), where refinements inside data types are compared by
+    /// variance (BUG-0080): the callers give values of the parameter type
+    /// `domain` where the lambda is used, so the annotation is the expected
+    /// type of that comparison. A mismatch is shown the usual way round,
+    /// with the type the lambda is used at as the expected one and the
+    /// annotation as the one found.
+    fn annotation_or_err(&self, cx: &Cxt, span: Span, annotation: &Val, domain: &Val) -> bool {
+        self.sub_or_err(cx, span, annotation, domain, true)
+    }
+
+    /// `actual` used where `expected` is wanted ([`Ev::sub`]), or E1200.
+    /// With `annotation`, `expected` is the annotation of a lambda's
+    /// parameter and `actual` the parameter type where the lambda is used
+    /// ([`Elab::annotation_or_err`]).
+    fn sub_or_err(
+        &self,
+        cx: &Cxt,
+        span: Span,
+        expected: &Val,
+        actual: &Val,
+        annotation: bool,
+    ) -> bool {
         let ev = self.ev();
         match ev.sub(cx.lvl(), expected, actual, self.ltype_vars.get()) {
             Ok(()) => {
@@ -1534,6 +1560,15 @@ impl<'r> Elab<'r> {
                     self.check_fuel(span);
                     return true;
                 }
+                // An annotation is shown, and explained, the usual way
+                // round; where the refinements inside the types differ is
+                // found in the direction compared (`compared`).
+                let compared = (expected, actual);
+                let (expected, actual) = if annotation {
+                    (actual, expected)
+                } else {
+                    (expected, actual)
+                };
                 let (es, fs) = (self.show(cx, expected), self.show(cx, actual));
                 let mut d = self
                     .error("E1200", span, "type mismatch")
@@ -1574,10 +1609,14 @@ impl<'r> Elab<'r> {
                         );
                     }
                     d = d.with_help(self.precondition_help(&pd, span));
-                } else if let Some(diff) = self.refinement_difference(cx, expected, actual) {
-                    // Function types inside other types (FEAT-0306).
+                } else if let Some(diff) = self.refinement_difference(cx, compared.0, compared.1) {
                     d = match diff {
+                        // Inside the argument of a type former (BUG-0080).
+                        coerce::RefinementDifference::Argument(a) if annotation => {
+                            self.annotation_note(d, a, &es)
+                        }
                         coerce::RefinementDifference::Argument(a) => self.argument_note(d, a, span),
+                        // Function types inside other types (FEAT-0306).
                         coerce::RefinementDifference::Refinements => d
                             .with_note(
                                 "the types differ only in the refinements of a function type \
@@ -2141,7 +2180,7 @@ impl<'r> Elab<'r> {
                 coerce::ParamAnnotation::Unify => {
                     let meta = matches!(self.whnf(&a), Val::Neutral(Head::Meta(_), _));
                     if self.prog.builtins.coerce.is_some() && !meta {
-                        self.unify_or_err(cx, t.span, &tv, &a);
+                        self.annotation_or_err(cx, t.span, &tv, &a);
                     } else {
                         self.unify_or_err(cx, t.span, &a, &tv);
                     }

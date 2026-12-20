@@ -1,0 +1,16 @@
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/lambda_annotations.cirka:10:15
+   |
+10 | plain = \(x : Bool) => 0
+   |               ^^^^
+   = note: expected `Int`
+   = note:    found `Bool`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/lambda_annotations.cirka:13:20
+   |
+13 | annotated = \(xs : List ({d : Int | d /= 0})) => length xs
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: expected `List Int`
+   = note:    found `List {d : Int | d /= 0}`
+   = note: the annotation adds a refinement inside the argument of `List`, which the values given to the lambda are not checked against
+   = help: annotate the parameter with `List Int`, the type that it has where the lambda is used

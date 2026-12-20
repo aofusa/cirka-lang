@@ -320,56 +320,96 @@ impl Elab<'_> {
         diff: ArgumentDifference,
         span: Span,
     ) -> Diagnostic {
+        let d = d.with_note(self.difference_note(diff));
+        if diff.kind != ArgumentKind::Added {
+            return d;
+        }
         let f = self.prog.short_name(diff.former).to_string();
         let prim = self.prog.prim_of(diff.former);
         let case = if self.in_v2(span) { "match" } else { "case" };
+        let help = if Some(diff.former) == self.prog.builtins.list {
+            format!(
+                "check the elements one by one: `map` over the list a function whose \
+                 result has the refinement, or take the list apart with `{case}`"
+            )
+        } else if matches!(prim, Some(Prim::IO | Prim::IO1 | Prim::RIO | Prim::Eff)) {
+            "check the result: bind it, `x <- m`, and give it back with `pure x`, \
+             which checks it against the refinement"
+                .to_string()
+        } else if prim.is_some() {
+            format!("check the values where the `{f}` is made, against the refined type")
+        } else {
+            format!(
+                "check the values inside: take the value apart with `{case}` and build \
+                 it again from values checked against the refinement"
+            )
+        };
+        d.with_help(help)
+    }
+
+    /// The note of E1200 for a refinement inside the argument of a type
+    /// former ([`ArgumentDifference`]): added at a covariant place,
+    /// forgotten at a contravariant one, different inside an invariant one,
+    /// or with another predicate (BUG-0080).
+    fn difference_note(&self, diff: ArgumentDifference) -> String {
+        let f = self.prog.short_name(diff.former);
         match diff.kind {
             ArgumentKind::Added => {
-                let list = Some(diff.former) == self.prog.builtins.list;
-                let action = matches!(prim, Some(Prim::IO | Prim::IO1 | Prim::RIO | Prim::Eff));
-                let what = if list || prim == Some(Prim::Array) {
+                let prim = self.prog.prim_of(diff.former);
+                let what = if Some(diff.former) == self.prog.builtins.list
+                    || prim == Some(Prim::Array)
+                {
                     "the elements"
-                } else if action || matches!(prim, Some(Prim::Lazy | Prim::Thread)) {
+                } else if matches!(
+                    prim,
+                    Some(Prim::IO | Prim::IO1 | Prim::RIO | Prim::Eff | Prim::Lazy | Prim::Thread)
+                ) {
                     "the result"
                 } else {
                     "the values inside"
                 };
-                let help = if list {
-                    format!(
-                        "check the elements one by one: `map` over the list a function whose \
-                         result has the refinement, or take the list apart with `{case}`"
-                    )
-                } else if action {
-                    "check the result: bind it, `x <- m`, and give it back with `pure x`, \
-                     which checks it against the refinement"
-                        .to_string()
-                } else if prim.is_some() {
-                    format!("check the values where the `{f}` is made, against the refined type")
-                } else {
-                    format!(
-                        "check the values inside: take the value apart with `{case}` and build \
-                         it again from values checked against the refinement"
-                    )
-                };
-                d.with_note(format!(
+                format!(
                     "a refinement inside the argument of `{f}` cannot be added without \
                      checking {what}"
-                ))
-                .with_help(help)
+                )
             }
-            ArgumentKind::Forgotten => d.with_note(format!(
+            ArgumentKind::Forgotten => format!(
                 "`{f}` takes in values of its argument (it is contravariant there): a \
                  refinement inside the argument cannot be forgotten"
-            )),
-            ArgumentKind::Invariant => d.with_note(format!(
+            ),
+            ArgumentKind::Invariant => format!(
                 "`{f}` is invariant in its argument (values of it may go both in and out): \
                  the refinements inside the argument must be the same"
-            )),
-            ArgumentKind::Predicates => d.with_note(format!(
+            ),
+            ArgumentKind::Predicates => format!(
                 "the refinements inside the argument of `{f}` must have the same predicate \
                  (one that implies the other is not taken for it)"
-            )),
+            ),
         }
+    }
+
+    /// The note and help of E1200 for the annotation of a lambda's
+    /// parameter that differs in a refinement inside the argument of a
+    /// type former from the type `ds` that the parameter has where the
+    /// lambda is used (`check_lam`, BUG-0080), whose values the callers
+    /// give.
+    pub(super) fn annotation_note(
+        &self,
+        d: Diagnostic,
+        diff: ArgumentDifference,
+        ds: &str,
+    ) -> Diagnostic {
+        let note = match diff.kind {
+            ArgumentKind::Added => format!(
+                "the annotation adds a refinement inside the argument of `{}`, which the \
+                 values given to the lambda are not checked against",
+                self.prog.short_name(diff.former)
+            ),
+            _ => self.difference_note(diff),
+        };
+        d.with_note(note).with_help(format!(
+            "annotate the parameter with `{ds}`, the type that it has where the lambda is used"
+        ))
     }
 
     /// Where `expected` and `actual` differ in a refinement inside the
