@@ -3,17 +3,18 @@ module Main
 -- What a type alias of a refinement type says is assumed, and what is
 -- checked against one is proved (BUG-0082): `d : nz2` gives `d /= 0`,
 -- which proves the refinement of the argument of `divNZ`, also through an
--- alias with a parameter, a refinement of an alias (both refinements), a
--- refined result and the elements of a list. Before, the alias was not
--- unfolded there: nothing was assumed, and Z3 could not prove these.
+-- alias with a parameter, a refinement of an alias (both refinements: `p <
+-- 100` alone does not give `p /= 0`), a refined result and the elements of
+-- a list. Before, the alias was not unfolded there: nothing was assumed,
+-- and Z3 could not prove these.
 nz : Type
 nz = {d : Int | d /= 0}
 
 nz2 : Type
 nz2 = nz
 
-pos : Type
-pos = {x : nz | x > 0}
+small : Type
+small = {x : nz | x < 100}
 
 above : Int -> Type
 above n = {x : Int | x > n}
@@ -21,8 +22,8 @@ above n = {x : Int | x > n}
 divBy : nz2 -> Int
 divBy d = divNZ 100 d
 
-halve : pos -> Int
-halve p = divNZ 10 p + divNZ p 2
+both : small -> Int
+both p = divNZ 10 p + divNZ 1000 (100 - p)
 
 fromAbove : above 0 -> Int
 fromAbove x = divNZ 10 x
@@ -39,7 +40,7 @@ divAll ds = map (divNZ 10) ds
 main : IO ()
 main = do
   printInt (divBy 5)
-  printInt (halve 4)
+  printInt (both 4)
   printInt (fromAbove 2)
   printInt (useResult 0)
   printInt (sum (divAll [2, 5]))

@@ -8,13 +8,13 @@ fn nz() -> Type { refined(d : Int | d /= 0) }
 
 fn nz2() -> Type { nz }
 
-fn pos() -> Type { refined(x : nz | x > 0) }
+fn small() -> Type { refined(x : nz | x < 100) }
 
 fn above(n : Int) -> Type { refined(x : Int | x > n) }
 
 fn divBy(d : nz2) -> Int { divNZ 100 d }
 
-fn halve(p : pos) -> Int { divNZ 10 p + divNZ p 2 }
+fn both(p : small) -> Int { divNZ 10 p + divNZ 1000 (100 - p) }
 
 fn fromAbove(x : above 0) -> Int { divNZ 10 x }
 
@@ -27,7 +27,7 @@ fn divAll(ds : List nz) -> List Int { map (divNZ 10) ds }
 fn main() -> IO () {
   do {
     printInt (divBy 5);
-    printInt (halve 4);
+    printInt (both 4);
     printInt (fromAbove 2);
     printInt (useResult 0);
     printInt (sum (divAll [2, 5]));
