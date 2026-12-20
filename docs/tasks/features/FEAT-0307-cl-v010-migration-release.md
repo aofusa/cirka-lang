@@ -99,7 +99,7 @@ ADR の行と §9.1 の設計判断の番号は後の文書の作業で付ける
 
 **未決事項 8 (確定)**
 
-- v2 の制約の書き方は角括弧だけ: 型の中の `[C a] -> T`、関数の `fn f[implicit a : Type, C a](…)`、`impl[…, C a]`、トレイトの
+- v2 の制約の書き方は角括弧だけ: 型の中の `[C a] -> T`、関数の `fn f[implicit a : Type, C a](x : a)`、`impl[…, C a]`、トレイトの
   親の `trait Ord[Eq a](a : Type)` (そのまま)。
 - 型の中の `C a => T` は、`=>` の左が制約の形 (大文字で始まる名前 (修飾してもよい) を引数に適用したもの、またはその組) なら
   E1002「constraints are written in brackets in the v2 syntax」(ラベル「a constraint before `=>`」)。案内は書き換えた型:
@@ -113,7 +113,8 @@ ADR の行と §9.1 の設計判断の番号は後の文書の作業で付ける
   型の制約にも使うと読み違える。エラーと案内は設計判断 17 (ほかの言語や legacy の書き方への案内) と同じ形にした。§9.1 の
   設計判断 5 の「型の中でも `[implicit a : Type, Show a] -> B` と書ける」に、`C a => T` は E1002 と加える。
 - `Has` を実装する E1259 の案内は `Has E es =>` を勧めていたので、v2 のファイルでは角括弧で書く: 「install a handler with
-  `handle`, or add `Has E es` to the brackets of the signature (`fn f[…, Has E es](…)`)」(legacy は従来どおり)。
+  `handle`, or add `Has E es` to the brackets of the signature (…)」。括弧の中は署名の例で、`fn f[…, Has E es]` に引数の
+  `(…)` が続く (全文は `fail/effect/impl_has_v2.stderr`)。legacy は従来どおり。
 - テスト: `cirkalang-syntax` の `constraints_are_written_in_brackets`、`fail/syntax-v2/constraint_arrows`
   (`cirkalang_suggestions_fix_the_errors` が提案を当てて確かめる)、`fail/effect/impl_has_v2`。
 
