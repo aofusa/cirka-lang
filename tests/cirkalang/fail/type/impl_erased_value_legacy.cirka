@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A variable that the head of an `impl` binds is erased: a method that
 -- uses it at run time is told to declare it with its sort, which passes
 -- the type of a value at run time (spec-v0.0.6.md §1.2, open item 19 of

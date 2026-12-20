@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- The sort of a variable that an `impl` declares may be `_`: the head
