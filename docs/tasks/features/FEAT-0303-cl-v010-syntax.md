@@ -27,7 +27,8 @@ v2 の `requires` を関数全体の事前条件に)。v0.1.0 への版上げ (�
       §9.1 の未決事項の確定 (FEAT-0305)
 - [x] Phase 1-3: 健全性の修正 (BUG-0074)・AI 向けの診断の強化と JSON の出力・`cirkalang-fmt` と `cirka fmt --to-v2`・
       `cirka bindgen` の v2 の出力・`cirka test --syntax=v2` の結合テスト (FEAT-0306)。既存の題材の書き換えは Phase 1-4
-- [ ] Phase 1-4: v0.1.0 への版上げ (既定を v2 に、`spec-v0.1.0.md`、`tests/workspace.rs`、CHANGELOG)
+- [ ] Phase 1-4: 健全性の修正 (BUG-0080..0082)・ライブラリとテストの v2 への移行・v0.1.0 への版上げ (既定を v2 に、`spec-v0.1.0.md`、
+      `tests/workspace.rs`、CHANGELOG) (FEAT-0307)
 
 ## 受け入れ条件
 
