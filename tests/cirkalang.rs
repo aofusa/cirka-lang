@@ -468,11 +468,17 @@ fn cirkalang_fmt_to_v2_same_ast_pairs() {
 }
 
 /// The library modules that [`cirkalang_fmt_to_v2_conversions`] converts.
-const TO_V2_LIBRARY: [&str; 4] = ["Data/Nat", "Data/Fin", "Data/Vect", "Data/Borrow"];
+const TO_V2_LIBRARY: [&str; 5] = [
+    "Data/Nat",
+    "Data/Fin",
+    "Data/Vect",
+    "Data/Borrow",
+    "Foreign",
+];
 
 /// The run programs that [`cirkalang_fmt_to_v2_conversions`] converts: the
 /// users of [`TO_V2_LIBRARY`] and the forms of each version.
-const TO_V2_PROGRAMS: [&str; 14] = [
+const TO_V2_PROGRAMS: [&str; 17] = [
     "run/v001/adt",
     "run/v002/derive",
     "run/v002/trait_context",
@@ -485,7 +491,10 @@ const TO_V2_PROGRAMS: [&str; 14] = [
     "run/v004/totality",
     "run/v005/send",
     "run/v006/extern_records",
+    "run/v006/impl_value",
+    "run/v006/storable",
     "run/v007/effects",
+    "run/v010/impl_wildcard_sort",
     "run/v010/settled_forms_legacy",
 ];
 
@@ -622,6 +631,25 @@ fn cirkalang_fmt_to_v2_conversions() {
             Err(e) => Outcome::Fail(e.to_string()),
         }
     });
+}
+
+/// A variable that a legacy `impl` declares with the type of a value is
+/// passed at run time (spec-v0.0.6.md §1.2): `--to-v2` writes it `many`,
+/// since `implicit` erases it in the v2 syntax (open item 19 of
+/// 12-cirkalang.md §9.1). The arrays of C of `Foreign` keep their sizes
+/// at run time ([`cirkalang_fmt_to_v2_conversions`] runs
+/// `run/v006/storable` with the converted module).
+#[test]
+fn cirkalang_fmt_to_v2_passes_impl_values() {
+    let path = repo_root().join("lib/cirkalang/core/Foreign.cirka");
+    let out = to_v2_settled(&path).unwrap_or_else(|e| panic!("{e}"));
+    for head in ["Eq (CArray n a)", "Storable (CArray n a)"] {
+        let line = out
+            .lines()
+            .find(|l| l.starts_with("impl[") && l.contains(head))
+            .unwrap_or_else(|| panic!("no `impl` of {head}:\n{out}"));
+        assert!(line.starts_with("impl[many n : Int, "), "{line}");
+    }
 }
 
 /// A function with a legacy `requires`, used as a value of a function

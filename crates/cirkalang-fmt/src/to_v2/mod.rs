@@ -9,7 +9,10 @@
 //! expressions have one form ([`sugar`]). The names that legacy types
 //! bind implicitly are written in brackets, with the sorts that the
 //! elaborator found when they are `Type` or `LType` ([`analyze_legacy`]).
-//! What the v2 syntax cannot write is reported (E1012), all of it.
+//! A variable that a legacy `impl` declares with the type of a value
+//! (`impl {n : Int} ->`), which it passes at run time, is `many`: the
+//! `implicit` of the v2 syntax is erased (open item 19 of 12-cirkalang.md
+//! §9.1). What the v2 syntax cannot write is reported (E1012), all of it.
 
 mod clauses;
 mod names;
@@ -18,7 +21,7 @@ mod sugar;
 use crate::{FmtError, cannot_print, check, print};
 use cirka_diagnostics::{Diagnostic, FileId, Severity, SourceMap, Span};
 use cirkalang_elab::tt;
-use cirkalang_resolve::rast::{AutoBoundSite, GName};
+use cirkalang_resolve::rast::{self, AutoBoundSite, GName};
 use cirkalang_resolve::{Loader, Options, TestMode, resolve_program};
 use cirkalang_syntax::ast::*;
 use cirkalang_syntax::{Syntax, is_v2_keyword, parse_with_surface};
@@ -33,6 +36,11 @@ pub struct LegacyInfo {
     auto_bound: HashMap<Span, Vec<(String, Sort)>>,
     /// The names of the globals of the program (unqualified).
     globals: HashSet<String>,
+    /// The variables that an `impl` declares with a sort (`impl {n : Int}
+    /// ->`), by their places: whether the elaborator passes each at run
+    /// time. Empty when the module was not elaborated: the sorts as they
+    /// are written decide then ([`erased_by_sort`]).
+    impl_runtime: HashMap<Span, bool>,
 }
 
 /// The sort of a name that a legacy type binds implicitly, as written.
@@ -47,8 +55,9 @@ enum Sort {
 /// Resolves the legacy module `text` (the file `root`), with its imports
 /// from `loader`, and records what [`to_v2`] needs: the names that its
 /// types bind implicitly. With `sorts`, the program is also elaborated
-/// for their sorts (`Type` or `LType`; `_` when elaboration fails). `Err`:
-/// the module does not resolve (its errors).
+/// for their sorts (`Type` or `LType`; `_` when elaboration fails) and
+/// for the multiplicities of the variables that its `impl`s declare with
+/// a sort. `Err`: the module does not resolve (its errors).
 pub fn analyze_legacy(
     sm: &mut SourceMap,
     root: FileId,
@@ -63,16 +72,36 @@ pub fn analyze_legacy(
         ..Options::default()
     };
     let rp = resolve_program(sm, root, text, loader, &opts)?;
-    let elab = if sorts && rp.auto_bound.iter().any(|a| a.site.file == root) {
-        let e = cirkalang_elab::elaborate(&rp);
-        if e.diags.iter().any(Diagnostic::is_error) {
-            None
+    // The variables that the `impl`s of the module declare with a sort:
+    // their dictionaries, positions and places.
+    let declared: Vec<(GName, usize, Span)> = rp
+        .modules
+        .iter()
+        .filter(|m| m.file == root)
+        .flat_map(|m| &m.items)
+        .filter_map(|it| match it {
+            rast::Item::Impl(i) => Some(i),
+            _ => None,
+        })
+        .flat_map(|i| {
+            i.vars
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.kind.is_some() && v.mult.is_none())
+                .map(move |(k, v)| (i.name, k, v.span))
+        })
+        .collect();
+    let elab =
+        if sorts && (rp.auto_bound.iter().any(|a| a.site.file == root) || !declared.is_empty()) {
+            let e = cirkalang_elab::elaborate(&rp);
+            if e.diags.iter().any(Diagnostic::is_error) {
+                None
+            } else {
+                e.program
+            }
         } else {
-            e.program
-        }
-    } else {
-        None
-    };
+            None
+        };
     let mut info = LegacyInfo {
         globals: rp.globals.iter().map(|g| g.name.clone()).collect(),
         ..LegacyInfo::default()
@@ -93,7 +122,49 @@ pub fn analyze_legacy(
             .collect();
         info.auto_bound.insert(a.site, names);
     }
+    if let Some(p) = &elab {
+        for (dict, k, span) in declared {
+            if let Some(m) = impl_var_mult(p, dict, k) {
+                info.impl_runtime.insert(span, m != tt::Mult::Zero);
+            }
+        }
+    }
     Ok(info)
+}
+
+/// The multiplicity of the `k`th variable of the `impl` whose dictionary
+/// is `dict` (its `k`th implicit binder).
+fn impl_var_mult(p: &tt::Program, dict: GName, k: usize) -> Option<tt::Mult> {
+    let tt::Global::Def { ty, .. } = p.get(dict) else {
+        return None;
+    };
+    let mut cur = ty;
+    for _ in 0..k {
+        let tt::Term::Pi(_, _, _, _, cod) = cur else {
+            return None;
+        };
+        cur = cod;
+    }
+    match cur {
+        tt::Term::Pi(_, m, tt::Icit::Impl, _, _) => Some(*m),
+        _ => None,
+    }
+}
+
+/// The sort `k` of a variable of a legacy `impl`, as it is written, makes
+/// the variable erased: `Type`, `LType` or a function sort ending in one
+/// of them (spec-v0.0.6.md §1.2). Used when the module is not elaborated
+/// (`--no-sorts`, or errors), which also takes `_` to be erased (only the
+/// head of the `impl` decides it, BUG-0072): a type alias of a sort, or a
+/// `_` that is the type of a value, is then converted wrongly, and the v2
+/// compiler reports it (E1240 at a `many` type, E0304 where a method uses
+/// an erased value).
+fn erased_by_sort(k: &Expr) -> bool {
+    match &k.kind {
+        ExprKind::Type | ExprKind::LType | ExprKind::Wildcard => true,
+        ExprKind::Pi { cod, .. } => erased_by_sort(cod),
+        _ => false,
+    }
 }
 
 /// The sorts of the names `names` that the type of `g` binds implicitly
@@ -637,6 +708,14 @@ impl Convert<'_> {
             .into_iter()
             .map(|v| {
                 self.bind_name(&v.name, v.span);
+                // A variable that the legacy syntax passes at run time by
+                // its sort is `many`: `implicit` is erased in the v2
+                // syntax (open item 19).
+                let many = v.mult.is_none()
+                    && match self.info.impl_runtime.get(&v.span) {
+                        Some(&runtime) => runtime,
+                        None => v.kind.as_ref().is_some_and(|k| !erased_by_sort(k)),
+                    };
                 // A declared variable that is also a global is the global
                 // in a legacy head (spec-v0.0.3.md §2.4), the variable in
                 // a v2 one.
@@ -653,13 +732,14 @@ impl Convert<'_> {
                 }
                 ImplVar {
                     kind: v.kind.map(|k| self.expr(k)),
+                    mult: if many { Some(Mult::Many) } else { v.mult },
                     ..v
                 }
             })
             .collect();
         // The names that the head binds implicitly: erased, as the legacy
-        // syntax binds them (an `impl` variable of sort `_` may be
-        // unrestricted).
+        // syntax binds them (ADR-167; `implicit` is also 0 in an `impl` of
+        // the v2 syntax, open item 19).
         for (n, _) in self.info.auto_bound.get(&site).cloned().unwrap_or_default() {
             self.bind_name(&n, site);
             binders.push(ImplVar {
