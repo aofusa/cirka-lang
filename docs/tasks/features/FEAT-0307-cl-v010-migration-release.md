@@ -51,3 +51,68 @@ Phase 1-3 のレビュー (Antigravity) の Phase 1-4 の指示に従う。
 - [ ] テストを追加し `scripts/ci.sh` が通る
 
 ## メモ
+
+### 項目 2: 未決事項 19・8 (Lane D)
+
+ADR の行と §9.1 の設計判断の番号は後の文書の作業で付ける。下はその元になる決定と実装。
+
+**未決事項 19 (確定、BUG-0072 を含む)**
+
+- (ii) B1: v2 の `impl` の角括弧の `implicit` は、関数の `implicit` と同じく多重度 0 (種によらない)。メソッドが実行時に使う
+  変数は `many n : K` と宣言する。`impl` の中では `implicit` と `erased` は同じ意味になる (`cirka fmt` は書いたとおりに残す)。
+  §9.1 の設計判断 5 (「`impl` の `implicit` の多重度は legacy と同じく種による」) と設計判断 21 (`impl` の角括弧は
+  `erased x : _` と書く。`implicit` と同じ意味になったので、どちらでもよい) は文書の作業で改める。
+  - 実装: 名前解決 (`cirkalang-resolve` の `impl_head_v2`) が v2 のモジュールの `impl` の変数に多重度を与える
+    (`rast::ImplVar::mult`、`implicit` は `Some(Zero)`)。AST の `ast::ImplVar::mult` は `implicit` では `None` のままなので、
+    `cirka fmt` は `implicit` を書き戻す。推敲器 (`impl_sig`) は宣言した多重度をそのまま使う。`deriving` が宣言する変数 (種が
+    ない) は両方の構文で `None` のままで、推敲器が 0 にする (従来どおり)。
+  - legacy は種による規則 (spec-v0.0.6.md §1.2) のまま。種を書いた変数 (`impl {n : K} ->`) は、頭を検査した後に解けた種で
+    決める: 種 (`Type`・`LType`・それで終わる関数の種)・前の変数・まだ解けないメタ変数なら 0、値の型なら ω。頭が束縛する
+    変数は 0。BUG-0072 (種 `_` の変数が型でも ω になった) はこれで直した。
+  - 案内: メソッドが消去された `impl` の変数を実行時に使う E0304 (「erased variable `n` is used at runtime」・「cannot match on
+    the erased variable `n`」) は、変数の種が値の型なら、`impl` の構文の言葉で渡し方を案内する。v2: 「declare it
+    `many n : Int` in the `impl` to pass it at run time」。legacy (頭が束縛した変数): 「declare it in the `impl` to pass it at
+    run time: `impl {n : Int} -> …`」。種はソースに書いたとおり (書いていなければ推論した種を表示)。種が型の変数とほかの変数は
+    従来の「give the binder multiplicity ω (the default) or 1」のまま。インスタンスを使う所が消去された変数を渡す E0304
+    (「erased variable `n` is used at runtime by the instance for …」) の案内は、v2 のファイルでは「bind `n` with `many`
+    (`many n : …`)」にした (legacy は従来の「bind `n` with multiplicity ω (`{ω n : ...}` for an implicit argument)」)。
+  - `cirka fmt --to-v2`: legacy の `impl` が種を書いて宣言した変数は、推敲した辞書の型の多重度で書く。ω なら `many`
+    (`impl {n : Int} ->` は `impl[many n : Int, …]`。`lib/cirkalang/core/Foreign.cirka` の `Eq (CArray n a)` と
+    `Storable (CArray n a)` も)、0 なら `implicit` のまま。頭が束縛した変数は `erased x : _` のまま (未決事項 20)。推敲しない
+    とき (`--no-sorts`、推敲の誤り) は書いた種で決める: `Type`・`LType`・それで終わる関数の種と `_` は `implicit`、ほかは
+    `many`。その場合、種が型の別名の変数や値の型に解く `_` は誤って変換されるが、v2 のコンパイラが E1240・E0304 で知らせる。
+  - 理由: `implicit` が関数と `impl` で違う意味になると読み違える。`impl` の変数を実行時に渡すのは稀 (ライブラリでは
+    `Foreign` の 2 つだけ) なので、明示する方が読みやすい。v2 では種 `_` の変数の多重度を頭の検査まで待つ必要もない。
+- (i) S0: 型変数の宣言の略記は入れない。`[implicit a]` (`erased`・`lin`・`many` も) は E1002「expected `:`, found `]`」
+  (`,` が続けば「found `,`」) で、案内は書いた語で「write `implicit a : Type`, or `implicit a : _` to infer the sort」。
+  提案 (suggestions) は付けない (`Type` と `_` を機械では選べない)。束縛子は種 `_` として読み続ける。理由: 略記は種の推論に
+  頼るので誤りが離れた所に出る。`: _` と書けば同じことができ、書き方が 1 つになる。
+- テスト: `cirkalang-elab` の `impl_variables_take_their_declared_multiplicities`・`impl_variables_of_types_are_erased`・
+  `impl_variables_of_variable_sorts_are_erased`・`instances_do_not_take_types_at_run_time` (B1 に合わせて書き換えた) と
+  `legacy_impl_variables_take_their_multiplicities_from_their_sorts`・`erased_impl_variables_used_at_run_time_suggest_many`
+  (新規)、`cirkalang-resolve` の `v2_impls_declare_their_variables`、`cirkalang-syntax` の
+  `implicit_parameters_write_their_sorts`、`cirkalang-fmt` の `passes_the_values_of_impls_at_run_time`、
+  `run/v010/impl_wildcard_sort{,_v2}`、`fail/type/impl_erased_value{,_legacy}`・`impl_value_erased_v2`、
+  `fail/syntax-v2/implicit_shorthand`、`fmt-to-v2/impl_vars`、`cirkalang_fmt_to_v2_passes_impl_values`。
+  `cirkalang_fmt_to_v2_conversions` は `Foreign` を変換したライブラリに加え、`run/v006/impl_value`・`run/v006/storable`・
+  `run/v010/impl_wildcard_sort` を変換して実行する。
+
+**未決事項 8 (確定)**
+
+- v2 の制約の書き方は角括弧だけ: 型の中の `[C a] -> T`、関数の `fn f[implicit a : Type, C a](…)`、`impl[…, C a]`、トレイトの
+  親の `trait Ord[Eq a](a : Type)` (そのまま)。
+- 型の中の `C a => T` は、`=>` の左が制約の形 (大文字で始まる名前 (修飾してもよい) を引数に適用したもの、またはその組) なら
+  E1002「constraints are written in brackets in the v2 syntax」(ラベル「a constraint before `=>`」)。案内は書き換えた型:
+  「write it in brackets: `[Show a] -> a -> String`」(組は「write them in brackets: `[Eq a, Show a] -> a -> String`」。60 字を
+  超えるか複数行なら「write it in brackets: `[C a] -> T`」)。提案は `C a =>` (組と括弧を含む) を `[C a] ->` に置き換える
+  正確な編集で、当てると同じ AST になる。エラーの後も instance 引数として読み続ける (`parser_v2.rs` の `arrow_expr` と
+  `constraint_arrow`)。
+- 小文字の `x => e`・`(x, y) => e` は従来どおり (名前解決が `\` のないラムダとして案内する)。適用していない大文字の名前
+  (`A => e`) も制約とは見なさない。`impl C a => C (T a)` は従来どおり (頭の後の「expected `{`」と角括弧の案内)。
+- 理由: 制約の書き方を角括弧の 1 つにする (同じことを 1 通りに書く)。v2 の `=>` はラムダと `match` の選択肢の記号なので、
+  型の制約にも使うと読み違える。エラーと案内は設計判断 17 (ほかの言語や legacy の書き方への案内) と同じ形にした。§9.1 の
+  設計判断 5 の「型の中でも `[implicit a : Type, Show a] -> B` と書ける」に、`C a => T` は E1002 と加える。
+- `Has` を実装する E1259 の案内は `Has E es =>` を勧めていたので、v2 のファイルでは角括弧で書く: 「install a handler with
+  `handle`, or add `Has E es` to the brackets of the signature (`fn f[…, Has E es](…)`)」(legacy は従来どおり)。
+- テスト: `cirkalang-syntax` の `constraints_are_written_in_brackets`、`fail/syntax-v2/constraint_arrows`
+  (`cirkalang_suggestions_fix_the_errors` が提案を当てて確かめる)、`fail/effect/impl_has_v2`。

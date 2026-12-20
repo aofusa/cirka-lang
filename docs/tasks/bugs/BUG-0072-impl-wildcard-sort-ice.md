@@ -1,9 +1,9 @@
 # BUG-0072: `impl` の変数の種を `_` と宣言すると、型の変数が多重度 ω になる
 
-- 状態: todo
+- 状態: done
 - 重大度: major
 - 発見箇所: FEAT-0305 (v2 の型変数の宣言の調査)
-- 関連: FEAT-0305, FEAT-0250
+- 関連: FEAT-0305, FEAT-0250, FEAT-0307
 
 ## 現象
 
@@ -62,13 +62,39 @@ spec-v0.0.6.md §1.2 の `impl {n : Int} ->`)。`_` の種はその時点で解�
 
 ## 修正
 
-- [ ] 回帰テストを追加 (legacy と v2 の両方。`cirkalang-elab` の `instances_do_not_take_types_at_run_time` の `_` の場合は、
+- [x] 回帰テストを追加 (legacy と v2 の両方。`cirkalang-elab` の `instances_do_not_take_types_at_run_time` の `_` の場合は、
       いまの E1240 を確かめているので、受け付けるように書き換える)
-- [ ] 修正
+- [x] 修正
 
 案: 種が解けた後 (頭を検査した後) に `implicit` の変数の多重度を決める。FEAT-0305 で、`many` の変数に型を渡さないかの検査
 (E1240) を `impl_sig` の同じ所 (頭を検査した後、解けた種で) に移したので、そこで決めればよい。「`_` なら推論した変数と同じに
 扱い、多重度は 0」とすると、値の型の `{n : _}` の意味 (ω) が変わるので採らない。解けないままの種をどう扱うかも決める。
+
+FEAT-0307 (Phase 1-4、Lane D) で、§9.1 の未決事項 19 の確定 (FEAT-0307 のメモ「項目 2: 未決事項 19・8 (Lane D)」) とあわせて
+直した。
+
+- 多重度の決め方 (`impl_sig`、`crates/cirkalang-elab/src/elab/traits.rs`): 多重度を宣言していない変数 (legacy の
+  `impl {n : K} ->`。v2 のモジュールの変数には名前解決が多重度を与える: `implicit` は 0、`erased` は 0、`many` は ω) は、頭と
+  文脈を検査するまで仮に 0 にする (頭と文脈は型として検査するので、変数の多重度を見ない)。頭を検査した後、解けた種で決める:
+  種 (`Type`・`LType`・それで終わる関数の種)、前の変数 (その変数が `Type` なら型)、まだ解けないメタ変数なら 0、値の型なら ω。
+  種を書いた変数 (`{n : Int}`) の結果は以前と同じ。種がまだ解けなければ、従来どおり `zonk` が E1210 にする。
+- 頭が型に解く `_` は 0 になるので、インスタンスを使う所が型を実行時に渡すことはなくなった。値の型に解く `_`
+  (`impl {n : _} -> Width (Tagged n a)` で `n : Int`) は従来どおり ω で、メソッドが使える。
+- 使われなくなったものを除いた: E1240 の案内「write the sort of `a` in the `impl` instead of `_`」と、それを選ぶために
+  `runtime_type_arg` が辿っていた宣言の種 (戻り値の 3 つ目)。
+- v2 の `impl[implicit a : _, …]` は、未決事項 19 の確定 (B1) で `implicit` が種によらず 0 になったので起きない。
+  値を実行時に渡す変数は `many n : _` と書く (頭が型に解けば、従来どおり宣言の所の E1240)。
+
+回帰テスト:
+
+- `crates/cirkalang-elab/src/tests.rs`: `legacy_impl_variables_take_their_multiplicities_from_their_sorts` (新規。legacy の
+  辞書の多重度: `{a : _} -> {n : Nat}`・`{a : Type} -> {n : _}`・`{n : _}` と頭が束縛する変数・前の変数に解く `{a : _}`・
+  `Type -> Type` に解く `{f : _}`)、`impl_variables_take_their_declared_multiplicities` (v2 の `implicit a : _`・
+  `many n : _`)、`instances_do_not_take_types_at_run_time` (`_` の場合を、E1240 ではなく受け付けるように書き換えた。
+  legacy も)。
+- `tests/cirkalang/run/v010/impl_wildcard_sort.cirka` (legacy) と `impl_wildcard_sort_v2.cirka` (v2): 上の再現手順の
+  `Box`、値の型に解く `_` をメソッドが使う `Tagged`、頭が束縛した変数を消去する関数が使うインスタンス、前の変数に解く `_` を
+  `P Type Int` と `P Nat (S Z)` で使う所。`cirkalang_fmt_to_v2_conversions` も legacy の版を変換して同じ出力を確かめる。
 
 ## メモ
 
