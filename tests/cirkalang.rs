@@ -1291,6 +1291,20 @@ fn cirkalang_refinement_aliases_in_every_mode() {
     }
 }
 
+/// Refinements never choose instances (BUG-0114): a refinement in the
+/// head or a constraint of an `impl`, in a constraint written in a type
+/// (also of `Has`), in a supertrait, or in a constraint that a refined type
+/// reaches after an explicit argument is E1263 in every contract mode, as
+/// the error that elaboration finds. Before, the instances for the base
+/// type were chosen, and the reproductions of the ticket divided by zero
+/// with `verify` and `check`.
+#[test]
+fn cirkalang_refined_instances_in_every_mode() {
+    for name in ["refined_instances", "refined_instances_v2"] {
+        refine_fails_alike(name, &["--contracts=check", "--contracts=off"]);
+    }
+}
+
 /// Refinements inside the arguments of data types and `IO` in every
 /// contract mode (BUG-0080): one added where the variance does not allow
 /// it is E1200 with `check` and `off` too, and the values checked one by

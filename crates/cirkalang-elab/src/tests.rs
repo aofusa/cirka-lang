@@ -2952,3 +2952,112 @@ fn trait_constrained_defaults_are_base_types() {
         "{d : Int | primLeInt 1 d}"
     );
 }
+
+/// Refinements never choose instances (BUG-0114): a refinement in the head
+/// of an `impl` (written directly or inside an argument), in a constraint
+/// of an `impl` or of a function, or in a supertrait is E1263, also through
+/// a type alias or an alias of it, whose body is known only after the
+/// signatures. A type alias cannot be used in the head of an `impl` at all
+/// (E1121). A constraint that a refined type reaches only through an
+/// explicit argument (`late`) is E1263 where the instance is chosen. The
+/// same traits on base types are fine, also with refined values.
+#[test]
+fn refinements_do_not_choose_instances() {
+    let defs = "module Main\n\
+                nz : Type\n\
+                nz = {d : Int | primLeInt 1 d}\n\
+                nz2 : Type\n\
+                nz2 = nz\n\
+                trait Consume t where\n\
+                \x20 consume : t -> Int\n";
+    let only = |src: &str, label: &str| {
+        let (e, _) = elab_with(&trait_prelude(), &format!("{defs}{src}"));
+        let ds: Vec<&Diagnostic> = e
+            .diags
+            .iter()
+            .filter(|d| d.code.as_deref() == Some("E1263"))
+            .collect();
+        assert!(e.program.is_none(), "{src}");
+        assert_eq!(ds.len(), 1, "{src}: {:?}", codes(&e));
+        let d = ds[0];
+        assert_eq!(d.message, "a refined type cannot choose an instance");
+        assert!(d.labels.iter().any(|l| l.message == label), "{src}: {d:?}");
+        assert!(
+            d.notes
+                .iter()
+                .any(|n| n.starts_with("instances are chosen by base types")),
+            "{src}: {d:?}"
+        );
+        d.clone()
+    };
+    let head = "a refinement in the head of an `impl`";
+    let d = only(
+        "impl Consume ({d : Int | primLeInt 1 d}) where\n\
+         \x20 consume d = d\n",
+        head,
+    );
+    assert!(
+        d.help[0].starts_with("write the base type `Int` here"),
+        "{d:?}"
+    );
+    only(
+        "impl Consume (List ({d : Int | primLeInt 1 d})) where\n\x20 consume d = 0\n",
+        head,
+    );
+    only(
+        "data Box a = MkBox a\n\
+         impl Consume ({d : Int | primLeInt 1 d}) => Consume (Box a) where\n\
+         \x20 consume b = 0\n",
+        "a refinement in a constraint of an `impl`",
+    );
+    let constraint = "a refinement in a constraint";
+    only("f : Consume (List nz) => Int\nf = 0\n", constraint);
+    only("f : Consume nz2 => Int\nf = 0\n", constraint);
+    only(
+        "trait Consume (List ({d : Int | primLeInt 1 d})) => Bad a where\n\x20 bad : a -> Int\n",
+        "a refinement in a supertrait",
+    );
+    let d = only(
+        "late : (x : a) -> Add a => a\n\
+         late x = add x x\n\
+         useL : List nz -> List nz\n\
+         useL ys = late ys\n",
+        "the instance for `Add (List nz)` is chosen here",
+    );
+    assert_eq!(
+        d.help,
+        [
+            "use `List Int` instead of `List nz` here, and check the refinement where it is \
+          needed (with `if`)"
+        ]
+    );
+    // A type alias cannot be used in the head of an `impl` (nor in a
+    // supertrait) at all: its type is not known there (E1121). Nor can a
+    // function in the refinement of a supertrait, which is then not
+    // reported again (its predicate is an error).
+    for src in [
+        "impl Consume nz where\n\x20 consume d = d\n",
+        "isPos : Int -> Bool\n\
+         isPos d = primLeInt 1 d\n\
+         trait Consume ({d : Int | isPos d}) => Bad a where\n\x20 bad : a -> Int\n",
+    ] {
+        let (e, _) = elab_with(&trait_prelude(), &format!("{defs}{src}"));
+        let found = codes(&e);
+        assert!(
+            found.iter().any(|c| c.starts_with("E1121"))
+                && !found.iter().any(|c| c.starts_with("E1263")),
+            "{src}: {found:?}"
+        );
+    }
+    ok_with(
+        &trait_prelude(),
+        &format!(
+            "{defs}impl Consume Int where\n\
+             \x20 consume d = d\n\
+             f : Consume Int => nz -> Int\n\
+             f x = consume x\n\
+             g : List nz -> Int\n\
+             g ys = sumL 0 ys\n"
+        ),
+    );
+}

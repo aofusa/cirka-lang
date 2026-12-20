@@ -1,0 +1,259 @@
+//! Refinements never choose instances (BUG-0114). Instance search compares
+//! the base types of a goal and of the heads of the implementations (`whnf`
+//! makes `subsetOf a p` the base `a`): an `impl` for `{d : Int | d /= 0}`
+//! would be chosen for every `Int`, its methods assuming a refinement that
+//! nothing checks, and a constraint on a refined type would be met by an
+//! instance for the base type, whose methods make values that are not
+//! checked against the refinement. For v0.1.0, a refinement (written
+//! directly, through a type alias, or inside an argument, `List {d : Int |
+//! d /= 0}`) is rejected (E1263) in every type that chooses an instance:
+//! the head and the constraints of an `impl`, a constraint written in a
+//! type (`C t =>`, `[C t]`, `Has e es`), a supertrait. The goals of
+//! instance search are then without refinements: the types that the
+//! constraints of a function are about are base-only metas where it is
+//! applied (`Metas::base_only`, BUG-0081), and a goal that still has one (a
+//! type given explicitly, or the type of a literal) is rejected the same
+//! way. Matching instances by their refinements is left for later.
+
+use super::*;
+
+/// Where a type that chooses an instance is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum InstanceSite {
+    /// The head of an `impl`.
+    ImplHead,
+    /// A constraint of an `impl`.
+    ImplContext,
+    /// A constraint written in a type (`C t =>`, `[C t]`, an implicit
+    /// parameter whose type is a trait).
+    Constraint,
+    /// A supertrait of a trait.
+    Supertrait,
+}
+
+/// A type that chooses an instance, checked for refinements once the type
+/// aliases are known ([`Elab::check_instance_types`]).
+pub(super) struct InstanceType {
+    cx: Cxt,
+    ty: Val,
+    span: Span,
+    /// The globals that the type is written with, and where.
+    uses: Vec<(GName, Span)>,
+    site: InstanceSite,
+    /// The function whose signature has the type.
+    owner: Option<GName>,
+}
+
+/// The global that `t` applies to inserted implicit arguments only (see
+/// [`Pending::owner`]): the constraints of its type are then as written,
+/// with metas for its type variables.
+pub(super) fn constraint_owner(t: &Term) -> Option<GName> {
+    let mut h = t;
+    while let Term::App(f, _, icit) = h {
+        if *icit != Icit::Impl {
+            return None;
+        }
+        h = f;
+    }
+    match h {
+        Term::Global(g) => Some(*g),
+        _ => None,
+    }
+}
+
+impl Elab<'_> {
+    /// Records `ty`, written as `e` in the context `cx`, a type that
+    /// chooses an instance at `site`.
+    pub(super) fn record_instance_type(
+        &self,
+        cx: &Cxt,
+        ty: &Val,
+        e: &rast::Expr,
+        site: InstanceSite,
+    ) {
+        let mut uses = Vec::new();
+        rast::global_uses_in_expr(e, &mut |g, s| uses.push((g, s)));
+        self.instance_types.borrow_mut().push(InstanceType {
+            cx: cx.clone(),
+            ty: ty.clone(),
+            span: e.span,
+            uses,
+            site,
+            owner: self.sig_owner.get(),
+        });
+    }
+
+    /// The trait of `ty`, a type that chooses an instance in the context
+    /// `cx`, and the first of its arguments that has a refinement.
+    fn refined_arg(&self, cx: &Cxt, ty: &Val) -> Option<(GName, Val)> {
+        let Val::Data(tr, args) = self.whnf(ty) else {
+            return None;
+        };
+        if !self.prog.traits.contains_key(&tr) {
+            return None;
+        }
+        let ev = self.ev();
+        let (arg, _) = args
+            .iter()
+            .find(|(a, _)| ev.refined_anywhere(cx.lvl(), a))?;
+        Some((tr, arg.clone()))
+    }
+
+    /// Whether `v` has an error inside (a predicate that could not be
+    /// elaborated, E1121): what it chooses is not reported again.
+    fn has_error(&self, cx: &Cxt, v: &Val) -> bool {
+        term_any(&self.quote(cx, v), &mut |t| matches!(t, Term::Error))
+    }
+
+    /// Whether a constraint written in the type of the function `g` has a
+    /// refinement, which [`Elab::check_instance_types`] reports.
+    fn has_refined_constraint(&self, g: GName) -> bool {
+        self.instance_types.borrow().iter().any(|s| {
+            s.site == InstanceSite::Constraint
+                && s.owner == Some(g)
+                && self.refined_arg(&s.cx, &s.ty).is_some()
+        })
+    }
+
+    /// E1263 for each recorded type that chooses an instance with a
+    /// refinement in an argument of its trait. Done when the bodies are
+    /// elaborated: a type alias with a lower-case name (`nz : Type`, `fn
+    /// nz() -> Type` in the v2 syntax) is known only then.
+    pub(super) fn check_instance_types(&self) {
+        let mut sites = std::mem::take(&mut *self.instance_types.borrow_mut());
+        // In the order of the source.
+        sites.sort_by_key(|s| (s.span.file, s.span.start));
+        for s in sites {
+            let Some((tr, arg)) = self.refined_arg(&s.cx, &s.ty) else {
+                continue;
+            };
+            if self.has_error(&s.cx, &arg) {
+                continue;
+            }
+            // The refinement as it is written, or else the whole type.
+            let at = s
+                .uses
+                .iter()
+                .find(|(g, _)| self.gives_refinement(*g, 0))
+                .map_or(s.span, |(_, at)| *at);
+            let what = match s.site {
+                InstanceSite::ImplHead => "a refinement in the head of an `impl`",
+                InstanceSite::ImplContext => "a refinement in a constraint of an `impl`",
+                InstanceSite::Constraint if Some(tr) == self.prog.builtins.has_trait => {
+                    "a refinement in a `Has` constraint"
+                }
+                InstanceSite::Constraint => "a refinement in a constraint",
+                InstanceSite::Supertrait => "a refinement in a supertrait",
+            };
+            self.report(self.refined_instance_error(&s.cx, tr, &arg, at, what, false));
+        }
+    }
+
+    /// Whether `goal`, the goal of instance search at `span`, has a
+    /// refinement in an argument of its trait, which is then E1263: a type
+    /// given as an explicit argument (`f {d : Int | d /= 0}` with `f : (t :
+    /// Type) -> C t => …`), one that a meta was solved to before the
+    /// constraint was met (`g ys` with `g : (x : a) -> C a => …`), or the
+    /// type of a literal. A refinement written in a constraint of the type
+    /// of `owner`, the global applied here ([`Pending::owner`]), is
+    /// reported where it is written, not at each use.
+    pub(super) fn refined_goal(
+        &self,
+        cx: &Cxt,
+        goal: &Val,
+        span: Span,
+        owner: Option<GName>,
+    ) -> bool {
+        let Some((tr, arg)) = self.refined_arg(cx, goal) else {
+            return false;
+        };
+        if self.has_error(cx, &arg) || owner.is_some_and(|g| self.has_refined_constraint(g)) {
+            return true;
+        }
+        let what = format!("the instance for `{}` is chosen here", self.show(cx, goal));
+        self.report(self.refined_instance_error(cx, tr, &arg, span, &what, true));
+        true
+    }
+
+    /// Whether the global `g`, used in a type, gives a refinement:
+    /// `subsetOf` (`{x : A | p}`), or a type alias whose body has one,
+    /// also through other aliases (at most 16 deep).
+    fn gives_refinement(&self, g: GName, depth: usize) -> bool {
+        if Some(g) == self.prog.builtins.subset_of {
+            return true;
+        }
+        if depth > 16 {
+            return false;
+        }
+        match self.prog.get(g) {
+            Global::Def { body: Some(b), .. } if self.ev().type_valued(g) => term_any(
+                b,
+                &mut |t| matches!(t, Term::Global(h) if *h != g && self.gives_refinement(*h, depth + 1)),
+            ),
+            _ => false,
+        }
+    }
+
+    /// E1263: `arg`, an argument of the trait `tr` in a type that chooses an
+    /// instance, has a refinement; the label at `at` says `what`. Where the
+    /// instance is chosen (`use_site`), the type to use instead is said;
+    /// where the type is written, the type to write and where to check the
+    /// refinement, worded in the syntax of the file at `at`.
+    fn refined_instance_error(
+        &self,
+        cx: &Cxt,
+        tr: GName,
+        arg: &Val,
+        at: Span,
+        what: &str,
+        use_site: bool,
+    ) -> Diagnostic {
+        let ev = self.ev();
+        let lvl = cx.lvl();
+        let layer = ev.first_refinement(arg);
+        let refined = self.show(cx, layer.as_ref().unwrap_or(arg));
+        let base = layer
+            .as_ref()
+            .and_then(|l| ev.strip_refinements(lvl, l, true))
+            .map(|b| self.show(cx, &b));
+        let has = Some(tr) == self.prog.builtins.has_trait;
+        let chosen = if has {
+            "the handler of an effect is found by its base type"
+        } else {
+            "instances are chosen by base types"
+        };
+        let fix = if has {
+            "check the refinement where the values of the effect are used (with `if`)"
+        } else if self.in_v2(at) {
+            "check the refinement in the methods (with `if`, or by calling a function that \
+             `requires` it) or where the values are made"
+        } else {
+            "check the refinement in the methods (with `if`, or by calling a function whose \
+             parameter has the refined type) or where the values are made"
+        };
+        let write = match base {
+            Some(b) => format!("write the base type `{b}` here"),
+            None => "write the type without its refinements here".to_string(),
+        };
+        let help = if use_site {
+            let instead = match ev.strip_refinements(lvl, arg, true) {
+                Some(b) => format!(
+                    "use `{}` instead of `{}` here",
+                    self.show(cx, &b),
+                    self.show(cx, arg)
+                ),
+                None => "use a type without refinements here".to_string(),
+            };
+            format!("{instead}, and check the refinement where it is needed (with `if`)")
+        } else {
+            format!("{write}, and {fix}")
+        };
+        Diagnostic::error("a refined type cannot choose an instance")
+            .with_code("E1263")
+            .with_label(at, what)
+            .with_note(format!(
+                "{chosen}: the refinement `{refined}` would not be checked"
+            ))
+            .with_help(help)
+    }
+}

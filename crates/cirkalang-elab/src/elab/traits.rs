@@ -36,6 +36,10 @@ pub(super) struct Pending {
     /// that the solution gets (a literal whose refined type is known
     /// later) are then not checked at run time ([`RefineSite::erased`]).
     pub zero_mult: bool,
+    /// The global applied here, to inserted implicit arguments only, whose
+    /// type has this constraint: a refinement in the goal is then written
+    /// in that type, and reported there (E1263, BUG-0114).
+    pub owner: Option<GName>,
 }
 
 pub(super) enum Search {
@@ -198,6 +202,11 @@ impl<'r> Elab<'r> {
                     }
                 }
                 self.assign(p, &t);
+                true
+            }
+            // No instance is chosen for a refined type (BUG-0114).
+            Goal::Instance(goal) if self.refined_goal(&p.cx, goal, p.span, p.owner) => {
+                self.assign(p, &Term::Error);
                 true
             }
             Goal::Instance(goal) => match self.search(&p.cx, goal, 0) {
@@ -1182,6 +1191,37 @@ impl<'r> Elab<'r> {
         });
         let nsup = t.supers.len();
         let mut super_traits = Vec::new();
+        // The supertraits as written (the first fields of the dictionary),
+        // in the context of the parameters: no refinement in them
+        // (BUG-0114).
+        let rp = self.rp;
+        let super_exprs: Vec<&rast::Expr> = rp
+            .modules
+            .iter()
+            .flat_map(|m| &m.items)
+            .find_map(|it| match it {
+                rast::Item::Data(d) if d.name == t.name => d.cons.first(),
+                _ => None,
+            })
+            .map(|c| {
+                let mut out = Vec::new();
+                if let rast::ConBody::Sig(sig) = &c.body {
+                    let mut e = sig;
+                    while let ExprKind::Pi { dom, cod, .. } = &e.kind
+                        && out.len() < nsup
+                    {
+                        out.push(&**dom);
+                        e = cod;
+                    }
+                }
+                out
+            })
+            .unwrap_or_default();
+        let mut pcx = Cxt::default();
+        for (x, k) in &params {
+            let kv = self.eval(&pcx, k);
+            self.push(&mut pcx, x, Mult::Zero, &kv, None, t.span, Some(&**x));
+        }
         let sels: Vec<GName> = t
             .supers
             .iter()
@@ -1225,6 +1265,9 @@ impl<'r> Elab<'r> {
                             self.prog.short_name(t.name)
                         ),
                     )),
+                }
+                if let Some(e) = super_exprs.get(j) {
+                    self.record_instance_type(&pcx, &ftys[j], e, InstanceSite::Supertrait);
                 }
             }
             let fields: Vec<(Name, Mult, Term)> = ftys
@@ -1429,10 +1472,14 @@ impl<'r> Elab<'r> {
             if self.trait_of(&tv).is_none() && !matches!(self.whnf(&tv), Val::Error) {
                 self.report(self.error("E1250", c.span, "a constraint must be a trait"));
             }
+            self.record_instance_type(&cx, &tv, c, InstanceSite::ImplContext);
             binders.push(("_".into(), Mult::Many, t));
             self.push(&mut cx, "_", Mult::Many, &tv, None, c.span, None);
         }
         let head = self.check_type(&mut cx, &i.head);
+        // Refinements do not choose instances (BUG-0114).
+        let hv = self.eval(&cx, &head);
+        self.record_instance_type(&cx, &hv, &i.head, InstanceSite::ImplHead);
         // A type cannot be passed at run time (`many a : Type`, or
         // `many a : _` with `a` a type in the head). The variable is erased
         // then, so that the uses of the instance are not reported too.

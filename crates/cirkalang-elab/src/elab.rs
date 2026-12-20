@@ -13,12 +13,14 @@ use std::rc::Rc;
 mod coerce;
 mod order;
 mod raii;
+mod refined_instances;
 mod runtime_types;
 mod send;
 mod traits;
 mod used;
 mod variance;
 use coerce::Coercion;
+use refined_instances::{InstanceSite, InstanceType};
 use runtime_types::TypeArg;
 use traits::{Goal, Pending, Search};
 
@@ -445,6 +447,9 @@ pub struct Elab<'r> {
     /// Arguments that may be types passed at run time, checked when the
     /// metas of the definition are solved (`runtime_types.rs`, BUG-0076).
     runtime_type_args: RefCell<Vec<TypeArg>>,
+    /// The types that choose instances, checked for refinements at the end
+    /// (`refined_instances.rs`, BUG-0114).
+    instance_types: RefCell<Vec<InstanceType>>,
 }
 
 fn sp(e: &rast::Expr) -> Span {
@@ -594,6 +599,7 @@ impl<'r> Elab<'r> {
             refinement_defaults: RefCell::new(Vec::new()),
             type_def: Cell::new(false),
             runtime_type_args: RefCell::new(Vec::new()),
+            instance_types: RefCell::new(Vec::new()),
         }
     }
 
@@ -1999,6 +2005,7 @@ impl<'r> Elab<'r> {
                 span,
                 erased: self.in_erased_value(),
                 zero_mult: self.at_zero_mult(),
+                owner: None,
             });
             return meta;
         }
@@ -2058,6 +2065,10 @@ impl<'r> Elab<'r> {
             && v <= i64::MAX as i128
         {
             let goal = Val::Data(num, vec![(wty.clone(), Icit::Expl)]);
+            // No instance is chosen for a refined type (BUG-0114).
+            if self.refined_goal(cx, &goal, span, None) {
+                return Term::Error;
+            }
             let dict = match self.search(cx, &goal, 0) {
                 Search::Found(d) => Some(d),
                 Search::NotFound => None,
@@ -2072,6 +2083,7 @@ impl<'r> Elab<'r> {
                         span,
                         erased: self.in_erased_value(),
                         zero_mult: self.at_zero_mult(),
+                        owner: None,
                     });
                     Some(meta)
                 }
@@ -2266,6 +2278,7 @@ impl<'r> Elab<'r> {
                             span,
                             erased: self.in_erased_value(),
                             zero_mult: self.at_zero_mult(),
+                            owner: refined_instances::constraint_owner(&t),
                         });
                     }
                     t = Term::App(Rc::new(t), Rc::new(m), Icit::Impl);
@@ -2652,6 +2665,11 @@ impl<'r> Elab<'r> {
                         self.error("E1250", dom.span, "a constraint must be a trait")
                             .with_note(format!("this is `{}`", self.show(cx, &av))),
                     );
+                }
+                // A constraint chooses an instance where the function is
+                // applied: no refinement in it (BUG-0114).
+                if *implicit && self.trait_of(&av).is_some() {
+                    self.record_instance_type(cx, &av, dom, InstanceSite::Constraint);
                 }
                 let univ = self.is_universe_valued(cx.lvl(), &av);
                 let m = match mult {
@@ -5203,6 +5221,9 @@ impl<'r> Elab<'r> {
         if let Some(u) = &*self.used.borrow() {
             self.prog.unused = uses.unused(u);
         }
+        // The types that choose instances, now that the type aliases are
+        // known (BUG-0114).
+        self.check_instance_types();
         for it in &items {
             if let rast::Item::Def(d) = it
                 && !self.skipped(d.origin, d.name)
