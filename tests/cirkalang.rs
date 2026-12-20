@@ -1467,8 +1467,10 @@ fn cirkalang_preconditions_checked_at_run_time() {
 /// the leak check when the program ends normally). Also refinements that
 /// mention earlier parameters of the value, each checked on the parameter
 /// it names, results and lambdas, and values checked against a parameter
-/// type that only a refinement solves (review of FEAT-0306). It needs no
-/// Z3: nothing here can be proved.
+/// type that only a refinement solves (review of FEAT-0306). The message
+/// of a failed check prints the refinement in the notation of the syntax
+/// of its file (open item 34 of 12-cirkalang.md §9.1). It needs no Z3:
+/// nothing here can be proved.
 #[test]
 fn cirkalang_refined_values_checked_at_run_time() {
     cirka_testkit::init();
@@ -1476,7 +1478,7 @@ fn cirkalang_refined_values_checked_at_run_time() {
     let cfg = cirka_driver::Config::from_env();
     let root = repo_root().join("tests/cirkalang/contracts");
     type Broken<'a> = &'a [(&'a str, &'a str)];
-    let cases: [(&str, &[&str], &[&str], (&str, &str), Broken); 5] = [
+    let cases: [(&str, &[&str], &[&str], (&str, &str), Broken); 7] = [
         (
             "refined_values_check",
             &["--contracts=check"],
@@ -1574,6 +1576,42 @@ fn cirkalang_refined_values_checked_at_run_time() {
                 (
                     "3\n",
                     "contract violated in `Main.main`: parameter `d` of `Prelude.divNZ`: d /= 0",
+                ),
+            ],
+        ),
+        // The message prints the refinement in the notation of the syntax
+        // of its file, as its diagnostics do (open item 34 of
+        // 12-cirkalang.md §9.1): the legacy one as before, the v2 one in a
+        // file in the v2 syntax.
+        (
+            "refined_values_check_notation",
+            &["--syntax=legacy", "--contracts=check"],
+            &["`if s then a /= 0 else True`"],
+            ("1\n", "10\n"),
+            &[
+                (
+                    "0\n",
+                    "contract violated in `Main.use`: if s then a /= 0 else True",
+                ),
+                (
+                    "5\n",
+                    "contract violated in `Main.useNat`: case k of { Z => True; S s01 => a > 5 }",
+                ),
+            ],
+        ),
+        (
+            "refined_values_check_notation_v2",
+            &["--syntax=v2", "--contracts=check"],
+            &["`if (s) { a /= 0 } else { True }`"],
+            ("1\n", "10\n"),
+            &[
+                (
+                    "0\n",
+                    "contract violated in `Main.use`: if (s) { a /= 0 } else { True }",
+                ),
+                (
+                    "5\n",
+                    "contract violated in `Main.useNat`: match k { Z => True; S s01 => a > 5 }",
                 ),
             ],
         ),

@@ -1,0 +1,23 @@
+-- syntax: v2
+-- refined_values_check_notation.cirka in the v2 syntax: the message of a
+-- failed run-time check prints the refinement in the v2 notation, as its
+-- diagnostics do (open item 34 of 12-cirkalang.md §9.1). It fails with 0
+-- (`use`) and with 5 (`useNat`).
+module Main;
+
+-- The argument must be nonzero when `strict` holds.
+fn pick(strict : Bool, refined(x : Int | if (strict) { x /= 0 } else { True })) -> Int { x }
+
+fn use(s : Bool, a : Int) -> Int { pick s a }
+
+-- The argument must be over 5 for a successor.
+fn pickNat(n : Nat, refined(x : Int | match n { Z => True; S _ => x > 5; })) -> Int { x }
+
+fn useNat(k : Nat, a : Int) -> Int { pickNat k a }
+
+fn main() -> IO () {
+  do {
+    n <- readInt;
+    printInt (use True n + useNat (S Z) (10 - n))
+  }
+}

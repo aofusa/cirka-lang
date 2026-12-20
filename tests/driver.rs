@@ -341,7 +341,13 @@ fn json_report_ends_before_the_program() {
 /// A test file of `v2/` has the header `-- syntax: v2` and reports what
 /// its legacy twin of the same name reports: the same `.stdout` and the
 /// same `.exitcode` (FEAT-0306). One without a twin says why in its header
-/// (`-- v2-only: why`): a comparison is not skipped silently.
+/// (`-- v2-only: why`): a comparison is not skipped silently. (A report
+/// that prints a term differs: the message of a failed run-time check
+/// prints its refinement in the notation of the syntax of its file, open
+/// item 34 of 12-cirkalang.md §9.1, so one whose predicate has an `if`, a
+/// `match` or a `let` is not the same in the two syntaxes. Twins keep
+/// such contracts out of their reports; a test that needs one is
+/// `-- v2-only:`, saying so.)
 fn twin_agrees(c: &Case) -> Result<(), String> {
     let Some(stem) = c.name.strip_prefix("v2/") else {
         return Ok(());
