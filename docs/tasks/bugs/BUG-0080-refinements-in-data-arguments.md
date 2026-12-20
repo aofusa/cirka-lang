@@ -111,19 +111,30 @@ whnf で `subsetOf` を展開して `List {d : Int | d /= 0}` と `List Int` を
 - 両側の洗練: 基の型を同じ向きで比べ、述語は同じでなければならない (含意は示さない)。
 - メタ変数を頭に持つ型と型の構成子の適用 (`?m ?a` と `IO {r : Int | r > 0}`): パターン単一化で解けなければ一階の近似で
   頭を解き (`?m := IO`)、最後の引数を変位で比べる (`Ev::sub_flex`)。`pure (pos 3)` は `IO Int` として使える。
-- 型の別名は、展開すると型の構成子・関数の型になるときに展開して比べる (`MyList {d}` は `List {d}`)。型の関数をメタ変数に
-  適用したもの (`F ?a`) は展開せず、単一化が引数から解く。
+- 型の別名は、展開すると型の構成子・関数の型になるときに展開して比べる (`MyList {d}` は `List {d}`)。展開すると型の
+  構成子の適用になる別名とメタ変数を頭に持つ型の適用 (`myIO (List Int)` (`myIO a = IO a`) と `?m (List nz)`) も、型の
+  構成子と同じく `Ev::sub_flex` で比べる (レビューの指摘。前は対称な単一化に回って `?m := myIO` と解かれ、`pure nzs` が
+  `IO (List Int)` では通るのに `myIO (List Int)` では E1253 (no instance for `Monad myIO`) になった。24ce7d2 でも同じ)。型の関数をメタ変数に適用したもの (`F ?a`) と、メタ変数で止まった
+  計算 (`case` を持つもの) は展開せず、単一化が引数から解く。
 - 対称な単一化 (`Ev::unify`) も、データ型の引数・中立項 (`IO`・型の変数の適用) の引数・一階の近似の最後の引数・ラムダの
   本体・構成子の引数 (添字の中の値が型を持つもの。`data Proxy (a : Type) = MkProxy` の `MkProxy {nz}`) の洗練を厳密に
   比べる (`unify_part`)。前は `subsetOf` を whnf で展開して同じとしていた。
 - 束縛子に注釈を書いたラムダ (`check_lam`) は、注釈を期待される型、期待される仮引数の型を実際の型として比べる (呼び出す
   側が期待される型の値を渡すので)。前は逆向きで、データ型の引数の洗練を緩く比べていた間は違いが出なかった。期待される
   仮引数の型がまだ分からない (メタ変数) ときは、前と同じく注釈を解にする (`LType` の注釈を `Type` に解かないため)。仮引数の
-  型は前と同じく期待される型。
+  型は前と同じく期待される型。不一致は前と同じ向きで示す (`Elab::annotation_or_err`。expected はラムダを使う所の仮引数の
+  型、found は注釈)。比べる向きだけを逆にし、示す向きまで逆にしていたのを、レビューの指摘で直した (`\(x : Bool) => 0` を
+  `Int -> Int` として使うと expected `Bool`・found `Int` と出ていた)。データ型の引数の中の洗練の違いには、注釈についての
+  注と help を付ける (下の「診断」)。
 - 期待される型がデータ型・primitive の型の引数の中に洗練を持つ関数適用 (F2): 結果の型が明示的な引数に依らなければ、引数を
   照合する前に結果の型を期待される型と単一化する (失敗は無視する。構成子だけにしていたものを広げた)。`readPos x = pure x`
   は `x` に印が付く (`verify` では示せないので E0501、`check` では実行時の検査)。`if n >= 0 && n < 100 then pure (n + 1)
   else pure 1` は枝の条件の下で示せる。`map f xs` を洗練されたリストの所で使うと、`f` の結果が照合される。
+  数えるのは共変・不変の所の洗練だけ (`Elab::refined_inside` が変位を合成して探す。`Pred (Pred nz)` の `nz` は共変の所)。
+  反変の所の洗練 (`Pred {d : Int | d /= 0}`) は、洗練のない結果 (`Pred Int`) をそのまま使えるので先に単一化しない。前は
+  数えていたので、`always n` (`always : a -> Pred a`) を `Pred {d…}` の所で使うと `a` が洗練型に解かれ、要らない印が `n` に
+  付いた (`verify` は示せず E0501、`check` は実行時の検査。レビューの指摘)。不変の所の洗練は同じでなければならず、引数を
+  照合するほかに通る道がないので数える。
 
 実装: `crates/cirkalang-elab/src/eval.rs` の `Ev::sub` (厳密なときの腕)・`sub_args`・`sub_flex`・`sub_arg`・`sub_co`、
 `unify_shallow`・`unify_spines`・`first_order` の `unify_part`。`elab.rs` の `check_lam`・`infer_app` (F2)。変位の計算と
@@ -198,16 +209,33 @@ error[E1200]: type mismatch
   argument must be the same」。
 - 述語の違うもの: 「the refinements inside the argument of `List` must have the same predicate (one that implies the other
   is not taken for it)」。
+- 洗練が、値を照合する前に型の変数を解いた洗練型から来たもの (`append nzs ints` の `ints`。`ArgumentDifference::solved`):
+  加える注のあとに、注「the refined type there is what a type variable was solved to before this value was checked: by an
+  earlier value, or by the type that the result is used at」と help「if the refinement is not wanted there, give the
+  refined value a type without it, `(e : T)`, or give first the value without it」を足す (レビューの指摘: `map` を案内する
+  help だけでは、洗練のない `List Int` が欲しい利用者を誤らせる)。照合する時に期待される側がまだメタ変数であるものだけが
+  対象で、`if`・`case` の分岐 (解を代入した型に照合する) には付かない。`choose pos ys` (`data_argument_refinements`) にも
+  付く。
+- ラムダの注釈 (`\(xs : List nz) => …` を `List Int -> Int` として使う): expected `List Int`・found `List nz`、注「the
+  annotation adds a refinement inside the argument of `List`, which the values given to the lambda are not checked
+  against」、help「annotate the parameter with `List Int`, the type that it has where the lambda is used」。反変・不変・述語の
+  違いは上と同じ注に、この help を付ける。
 
 ### テスト
 
 - `tests/cirkalang/fail/refine/data_argument_refinements.cirka`・`_v2.cirka` (`.stderr`): 上の 3 つの再現のうち `g`・
   `use` (`choose pos ys`)・`asPos` (`IO Int` を `IO {r…}` として返す)、反変 (`anyInt`)、不変 (`addTo`・`forget`)、入れ子
   (`firsts : Maybe (List Int)` を `Maybe (List {d…})` として返す)。E1200 が 7 つ。Z3 は要らない。
+- `fail/refine/lambda_annotations.cirka`・`_v2` (`.stderr`、レビューの修正): ラムダの注釈の不一致を、ラムダを使う所の
+  仮引数の型を expected として示す (`\(x : Bool) => 0` を `Int -> Int` として、`\(xs : List {d…}) => …` を
+  `List Int -> Int` として使う)。E1200 が 2 つ。
+- `fail/refine/type_variable_order.cirka`・`_v2` (`.stderr`、レビューの修正): 型の変数を先に解いた洗練 (`append nzs ints`・
+  `if c then ints else nzs`)。E1200 が 2 つ。型の変数についての注と help は `append` の方だけに付く。
 - `fail/refine/data_argument_marks.cirka`・`_v2` (`.stderr`): `pure 0`・`choose pos [0]`・`map (\_ => 0) [1, 2]` に付いた印が
   評価で偽になる (E0501 が 3 つ)。
 - `run/v010/data_argument_forgetting.cirka`・`_v2` (`.stdout`): `List`・`Maybe`・`IO` の共変の忘却、反変の `Pred` で洗練を
-  加える、`choose pos [1, 2]`。警告も Z3 の要る義務もない。
+  加える、`choose pos [1, 2]`、反変の所の洗練では結果を先に解かない (`anyNZ n = always n`。`n` に印が付かない)、
+  `append ints nzs`、`IO` の別名 (`myIO a = IO a`) の所で使う `pure nzs`。警告も Z3 の要る義務もない。
 - `verify/fail/data_argument_results.cirka`・`_v2` (`.stderr`): 3 つ目の再現。`readPos x = pure x` の `x` が義務になり、
   反例 `x = 0` で E0501。
 - `verify/pass/data_argument_results.cirka`・`_v2` (`.stdout`): `pure (n + 1)` を枝の条件の下で示し、`map` の関数の結果を
@@ -217,14 +245,32 @@ error[E1200]: type mismatch
   `verify/fail/data_argument_results` (3 つ目の再現) は `check` で W0507 になり、実行すると `readPos` の検査で止まる
   (0 で除算しない)。
 - 費用ゼロ: `contracts/refined_values`・`requires_v2`・`proved` (と洗練のない版) に、共変の忘却 (`List nz` を `List Int`、
-  `IO nz` を `IO Int` として使う) と `pure` に渡す値の照合を加えた。`cirkalang_refined_values_cost_nothing`・
+  `IO nz` を `IO Int` として使う) と `pure` に渡す値の照合を加えた。レビューの修正で `refined_values` に反変の所の洗練
+  (`anyNZ n = always n` を `Pred nz` として使う。F2 が `n` に印を付けない) を加えた。`cirkalang_refined_values_cost_nothing`・
   `cirkalang_preconditions_cost_nothing` は洗練のない版と MIR・LLVM IR が同じこと、`cirkalang_proofs_remove_checks` は
   証明済みの除算に実行時の検査がないことを確かめる。
-- 単体テスト: `cirkalang-elab` の `variances_of_data_types` (変位の表)・`data_arguments_compare_by_variance` (受け入れと
-  拒否と注。ラムダの注釈の向きを含む)・`constructor_arguments_compare_refinements_exactly` (構成子の引数)、
-  `cirkalang-check` の `refinements_inside_data_arguments_are_obligations`。
+- 単体テスト: `cirkalang-elab` の `variances_of_data_types` (変位の表)・`variances_of_primitive_types` (primitive の表の
+  すべての項目)・`data_arguments_compare_by_variance` (受け入れと拒否と注。ラムダの注釈の向きを含む)・
+  `constructor_arguments_compare_refinements_exactly` (構成子の引数)・
+  `results_are_unified_first_where_refinements_are_taken_out` (F2 は共変・不変の所の洗練だけ)・
+  `annotations_are_shown_the_usual_way_round`・`the_first_value_decides_a_type_variable`・
+  `aliases_of_type_formers_take_applied_metas`、`cirkalang-check` の `refinements_inside_data_arguments_are_obligations`。
+- Phase 1-4 で足した legacy のテストには `-- syntax: legacy` を付けた。`tests/cirkalang.rs` の名前付きのテストは、名前の
+  `_v2` ではなく見出しの `-- syntax:` から構文を選ぶ (`syntax_flag`。既定の構文を v2 にしても読み方が変わらない)。
 
 既存の期待出力は一つも変わらなかった (`lib/`・`tests/`・`bench/` に、データ型の引数に洗練を加える使い方はなかった)。
+
+### コンパイル時間
+
+この修正と BUG-0082 の修正 (FEAT-0307 Phase 1-4 Unit S1 とそのレビューの修正) の前 (24ce7d2) と後で、core・std・linalg の
+すべてのモジュールを import するプログラムの `cirka check --syntax=legacy` を、Docker で dev ビルド (opt-level 1) の
+`cirka` を交互に 5 回ずつ実行して測った (FEAT-0306 と同じ方法。レビューの指摘):
+
+- 最小: 前 1.353 s、後 1.261 s。中央値: 前 1.384 s、後 1.400 s (+1.2%)。
+- 後の 4 回目 (1.935 s) は外れ値で、ほかの 4 回は 1.261〜1.428 s (前の 5 回は 1.353〜1.434 s)。
+
+差は測定のばらつきの中にあり、別名の展開 (`Ev::refinement` の `unalias`)・変位での比較・`refined_inside`・
+`endless_refinements` の時間は、この大きさのプログラムでは見えない。
 
 ### 限界
 
@@ -233,6 +279,18 @@ error[E1200]: type mismatch
 - 述語の含意は示さない: `List {d : Int | d > 0}` は `List {d : Int | d /= 0}` として使えない (E1200)。
 - 型の別名を通して使うデータ型の仮引数 (別名の本体は変位の計算の後に推敲される) は不変になる。
 - F2 で結果の型の単一化に失敗しても無視する (前の構成子の場合と同じ)。その後の引数の照合と `sub` が同じ違いを E1200 にする。
+- F2 は、期待される型に共変・不変の所の洗練があると、反変の所の洗練も含めて全体を先に単一化する (`Pair (Pred nz) (List
+  nz)` のような型)。反変の所に要らない印が付きうる (健全だが、示せない義務になりうる)。
+- 型の変数は、最初に照合した値の型 (洗練型ならそのまま) に解かれる。後の値はその型に照合するので、結果が順に依る:
+  `append nzs ints` (`nzs : List nz`・`ints : List Int`) は E1200、`append ints nzs` は `List Int` として通る。`if` の
+  分岐は `Bool` の構成子の順 (`else` が先) に照合されるので、`if c then ints else nzs` が E1200、`if c then nzs else ints`
+  が通る (分岐の E1200 には型の変数についての注が付かない)。回避: 洗練のない値を先に渡す、洗練された値に洗練のない型を
+  書く (`(nzs : List Int)`)。E1200 には上の注と help を付ける。直すには型の変数の下限を集めて後で解く仕組み (部分型の
+  制約) が要る。
+- 構成子の値の引数は、型の仮引数 (`Cons {a}` の `a`) も含めて厳密に比べる。`forget : List nz -> List Int` について
+  `Refl : forget [1] = [1]` は E1200 (左は `Cons {nz} 1 (Nil {nz})`、右は `Cons {Int} 1 (Nil {Int})`)。前は `subsetOf` を
+  展開して同じとしていた。値の型の仮引数は値の同一性に関わらないので緩めても健全と思われるが、添字の中で型を持つ値
+  (`MkProxy {nz}`) の仮引数と区別して確かめていないので、厳密なままにした。
 - 反変の所の入れ子 (`Pred (List {d…})` を `Pred (List Int)` として使う) の注は、向きを反転した後の `List` について
   「cannot be added」と言う。
 - v2 のファイルでも、注の中の型は `{d : Int | d /= 0}` と表示される (型の表示は構文によらない。前から同じ)。
@@ -245,8 +303,17 @@ Lint (`cirkalang-elab` の `lint.rs`)・lowering・検査器 (`cirkalang-check`)
 から生まれ、推敲器が上の規則で洗練の加わる所を E1200 にするか印にするので、検査器が仮定する洗練 (束縛・フィールド・結果) は
 どこかで示されたか、実行時に検査されたものだけになる。Lint の型の比較は型の構造の検査で、洗練の義務ではない。
 
+ただし、この前提はほかの 2 つの穴が直るまでは成り立たない (どちらもこの修正の前からあり、変位の比較とは別の仕組み):
+トレイトで多相な関数の型の変数が洗練型に解かれ、その結果が洗練されたものとして仮定される BUG-0081 (`sum ys` の結果が
+`d /= 0` を満たすとされる) と、インスタンスの解決が実装の頭と制約の引数の洗練を whnf で落として照合する BUG-0114
+(`impl Consume {d : Int | d /= 0}` が `Consume Int` の目標に答える)。
+
 ## メモ
 
 - FEAT-0306 の調査 (BUG-0074 の設計) で見つけた。FEAT-0306 では BUG-0074 (関数の値) だけを直し、これは直さない。
 - `lib/`・`tests/`・`bench/` のプログラムに、データ型の引数に洗練を加える使い方 (`List Int` を `List {d : Int | d /= 0}` と
   して使う) はなかった。変位で比べても、コーパスの期待出力は変わらなかった。
+- FEAT-0307 Phase 1-4 Unit S1 のレビュー (独立した 2 本) の指摘を直した: F2 が反変の所の洗練でも結果を先に解いていた、ラムダの
+  注釈の不一致の expected と found が逆に出ていた、`IO` の別名とメタ変数を頭に持つ型の適用を変位で比べていなかった、型の変数を
+  先に解いた洗練に誤った help が付いていた、primitive の型の変位の表を確かめるテストがなかった (上の「修正」と「テスト」)。
+  型の変数の解が引数の順に依ること (限界) は、後の docs pass で仕様の既知の制限にも載せる。

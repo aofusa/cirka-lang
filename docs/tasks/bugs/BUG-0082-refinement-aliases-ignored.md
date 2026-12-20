@@ -102,8 +102,9 @@ cirka run --contracts=check Main.cirka   # 0 で除算する (SIGFPE。終了コ
 - 厳密な単一化は別名を展開して比べる: `nz -> Int` は `{d : Int | d /= 0} -> Int` と同じ型。値を `nz` に照合すると印が
   付くので、FEAT-0306 で入れた別名の E1200 と注 (`RefinementDifference::Alias`) は除いた。
 - 自分を洗練する別名 (`t = {x : t | True}`、引数付きの `u n = {x : u (n + 1) | True}`) は、定義の所で E1220 にし、本体を
-  `Term::Error` にする (`Elab::endless_refinements`。洗練を 64 層まで探して終わらないもの)。洗練を探す途中でスタックの
-  予算が尽きた型も燃料切れ (E1220) として報告し、印のないまま通さない。
+  `Term::Error` にする (`Elab::endless_refinements`。洗練を 64 層まで探して終わらないもの)。64 層より深く入れ子になって
+  終わる別名の鎖 (`t1 = {x : t0 | p}` … `t64 = {x : t63 | p}`) も区別せず、64 層を超える最初の別名 (`t64`) が同じ E1220 に
+  なる。洗練を探す途中でスタックの予算が尽きた型も燃料切れ (E1220) として報告し、印のないまま通さない。
 - 検査器の診断は、示す述語の中の他の洗練の印を省く (`refine.rs` の `show`)。`small = {x : nz | x < 10}` に `10` を照合
   すると外側の層の義務は `10 < 10` と出る。省かないと `(primRefine \d1 => d1 /= 0 4 10) < 10` と出ていた。
 
@@ -112,10 +113,13 @@ cirka run --contracts=check Main.cirka   # 0 で除算する (SIGFPE。終了コ
 E1220 (両方の構文で同じ):
 
 ```text
-error[E1220]: the refinements of `t` do not end
-  = note: unfolding `t` gives a refinement of `t` again: more than 64 refinements, one inside another
-  = help: write a base type in the refinement that does not unfold to `t`
+error[E1220]: the refinements of `t` do not end within 64 layers
+  = note: unfolding `t` gives a refinement inside a refinement more than 64 times, as an alias whose refinement unfolds to the alias itself does without end
+  = help: write a base type in the refinement that does not unfold to `t`, or nest fewer refinements
 ```
+
+(レビューの指摘で文言を直した。前の「the refinements of `t` do not end」・「unfolding `t` gives a refinement of `t` again」
+は、64 層より深く終わる鎖には正しくなかった。)
 
 別名に照合した値は、直接書いた洗練型と同じ E0501 になる (両方の構文で同じ):
 
@@ -130,15 +134,20 @@ error[E0501]: the refinement `0 /= 0` does not hold
   (`small`)・関数の型の仮引数の別名 (`hs`)。評価で反証するので Z3 なしに E0501。
 - `tests/cirkalang/verify/pass/refinement_aliases{,_v2}.cirka`: 別名の洗練の仮定 (別名の別名・別名の洗練・引数付きの
   別名・洗練した結果・リストの要素)。Z3 で証明する。
-- `tests/cirkalang/fail/refine/endless_refinements.cirka`: E1220。
+- `tests/cirkalang/fail/refine/endless_refinements{,_v2}.cirka`: E1220 (v2 の `fn t() -> Type { refined(x : t | True) }`
+  も同じ所に出る)。
 - `tests/cirkalang/fail/refine/refined_function_alias{,_v2}.cirka`: `hs = gs` は通り、違う洗練の別名 (`ks = gs`) は
   E1200。
 - `tests/cirkalang.rs` の `cirkalang_refinement_aliases_in_every_mode`: `check` は `verify` と同じ診断。`off` は洗練を
   検査しないので通る (直接書いた洗練型と同じ)。関数の型の別名の E1200 は `off` でも出る。
 - 費用ゼロ: `tests/cirkalang/contracts/` の `refined_values{,_none}`・`requires_v2{,_none}`・`proved` に別名の洗練を
   足した。MIR と LLVM IR は洗練のない版と同じ。`proved` では証明した除算の検査が消える。
-- 単体テスト: 推敲器の `aliases_of_refinements_are_seen`・`endless_refinements_of_aliases`、検査器の
-  `aliases_of_refinements_are_assumed`。
+- `verify/pass/refinement_aliases{,_v2}` の別名の洗練は `small = {x : nz | x < 100}` で、`both p = divNZ 10 p + divNZ
+  1000 (100 - p)` は 2 つの層の両方を仮定しないと示せない (レビューの指摘: 前の `pos = {x : nz | x > 0}` では外側の層だけで
+  `x /= 0` が出て、内側の層の仮定を確かめていなかった)。
+- 単体テスト: 推敲器の `aliases_of_refinements_are_seen`・`endless_refinements_of_aliases`・
+  `deep_chains_of_refinement_aliases` (65 層の鎖)、検査器の `aliases_of_refinements_are_assumed`。
+- Phase 1-4 で足した legacy のテストには `-- syntax: legacy` を付けた (名前付きのテストは見出しから構文を選ぶ)。
 
 ### 変わった期待出力
 
@@ -147,16 +156,31 @@ error[E0501]: the refinement `0 /= 0` does not hold
   別名の注は除いた。
 - ほかの期待出力は変わらない (コーパス全体で確かめた)。
 
+### コンパイル時間
+
+全ライブラリを import するプログラムの `cirka check` は、この修正と BUG-0080 の修正の前 (24ce7d2) と後で、中央値 1.384 s と
+1.400 s (+1.2%)、最小 1.353 s と 1.261 s で、差は測定のばらつきの中にある (交互に 5 回ずつ。BUG-0080 の「コンパイル時間」)。
+
 ### 限界
 
 - E1200 の注のための型の表示 (`unfold_aliases`) は、引数のない別名だけを展開する (16 段)。比較そのものは引数付きの
   別名も展開する。
+- 洗練は 64 層 (`REFINEMENT_DEPTH`) までしか探さない。定義の所では上の E1220 になる。使う所で 64 層を超えた型 (別名を
+  通さずに書いた深い入れ子) と、洗練を探す途中でスタックの予算が尽きた型は、一般の燃料切れの E1220「evaluation during
+  type checking ran out of fuel」(注「a computation in a type does not finish」) になる。この場合、注は正確でない (計算が
+  終わらないのではなく、洗練が深すぎる)。
 
 ### 緩く比べるもの
 
 Lint・lowering・検査器の評価器は `strict_refinements` を持たず、型の比較は `subsetOf` を基の型に簡約して構造を比べる。
 これは健全: 洗練の義務は推敲器の付けた印からだけ生まれ、印は値を洗練型 (別名で書いたものも) に照合した所に必ず付く。
 検査器の仮定も同じ `Ev::refinement` で別名を展開して探すので、別名で書いた洗練も仮定する。
+
+ただし、検査器が別名を展開して仮定するようになったので、未修正の BUG-0081 (トレイトで多相な関数の型の変数が洗練型に解かれ、
+結果の洗練が仮定される) は別名で書いた洗練にも及ぶ: `nz` を別名として `f : List nz -> Int; f ys = divNZ 10 (sum ys)` は、
+この修正の前は E0501 (検査器が `sum {nz} ys` の結果の型 `nz` を展開せず、何も仮定しなかった。偶然の拒否) だったが、今は
+証明され、`f [1, -1]` が 0 で除算する。直接書いた `List {d : Int | d /= 0}` と同じ振る舞いで、BUG-0081 の修正 (基の型だけを
+取るメタ変数。解く時に別名も展開して洗練を落とす) が塞ぐ。BUG-0081 の回帰テストには別名で書いたもの (別名の別名も) を含める。
 
 ## メモ
 
