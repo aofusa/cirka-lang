@@ -2422,3 +2422,45 @@ fn legacy_trial_reads_the_libraries() {
         }
     }
 }
+
+// ---- open items 19 and 8 of 12-cirkalang.md §9.1 (FEAT-0307) ----
+
+/// `[implicit a]` has no sort: there is no shorthand, and the help writes
+/// the sort, or `_` to infer it, with the word of the binder. The binder
+/// is read with the sort `_`, so the rest of the module is read on.
+#[test]
+fn implicit_parameters_write_their_sorts() {
+    for (src, help, fixed) in [
+        (
+            "fn id[implicit a](x : a) -> a { x }",
+            "write `implicit a : Type`, or `implicit a : _` to infer the sort",
+            "fn id[implicit a : _](x : a) -> a { x }",
+        ),
+        (
+            "impl[erased n, implicit a : Type] Sh (V a n) { fn sh(_) { 1 } }",
+            "write `erased n : Type`, or `erased n : _` to infer the sort",
+            "impl[erased n : _, implicit a : Type] Sh (V a n) { fn sh(_) { 1 } }",
+        ),
+        (
+            "fn f(g : [many k] -> Int) -> Int { 1 }",
+            "write `many k : Type`, or `many k : _` to infer the sort",
+            "fn f(g : [many k : _] -> Int) -> Int { 1 }",
+        ),
+    ] {
+        let (m, errs) = parse_v2(FileId(0), src);
+        assert_eq!(errs.len(), 1, "{src}: {:?}", messages(&errs));
+        assert_eq!(errs[0].code.as_deref(), Some("E1002"));
+        assert!(
+            errs[0].message.starts_with("expected `:`, found `"),
+            "{src}: {}",
+            errs[0].message
+        );
+        assert_eq!(errs[0].help, [help], "{src}");
+        assert!(errs[0].suggestions.is_empty());
+        assert_eq!(
+            print::structure(&m),
+            print::structure(&v2_ast(fixed)),
+            "{src}"
+        );
+    }
+}

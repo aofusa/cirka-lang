@@ -2287,6 +2287,25 @@ impl<'s> Parser<'s> {
                 start,
             });
         }
+        // `[implicit a]`: the sort is written, `_` to infer it (open item
+        // 19 of 12-cirkalang.md §9.1). Reported, and read as `_`.
+        if matches!(self.peek(), Tok::Comma | Tok::RBracket) {
+            let w = self.text(word);
+            let d = self.expected("`:`").with_help(format!(
+                "write `{w} {name} : Type`, or `{w} {name} : _` to infer the sort"
+            ));
+            self.errs.push(d);
+            return Ok(BItem::Binder {
+                mult,
+                name,
+                span,
+                ty: Expr {
+                    kind: ExprKind::Wildcard,
+                    span,
+                },
+                start,
+            });
+        }
         self.expect(&Tok::Colon, "`:`")?;
         let ty = self.expr()?;
         Ok(BItem::Binder {
