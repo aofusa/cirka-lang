@@ -1,3 +1,4 @@
+-- syntax: v2
 -- Constraints are written in brackets in the v2 syntax (open item 8 of
 -- 12-cirkalang.md §9.1): `C a => T` and `(C a, D b) => T` of the legacy
 -- syntax are reported with the edit to `[C a] -> T`. The constraints of a

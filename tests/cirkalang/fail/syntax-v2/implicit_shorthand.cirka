@@ -1,5 +1,7 @@
+-- syntax: v2
 -- An implicit parameter writes its sort (open item 19 of 12-cirkalang.md
 -- §9.1): there is no shorthand `[implicit a]`, and `_` infers the sort.
+-- One passed at run time (`many`) takes a value: its type is written.
 module Main;
 
 fn id[implicit a](x : a) -> a { x }

@@ -903,7 +903,8 @@ fn parses_declarations_like_the_legacy_syntax() {
 
 #[test]
 fn impl_variables_have_multiplicities() {
-    // FEAT-0305: `implicit` (by the sort, as in the legacy syntax),
+    // FEAT-0305: `implicit` (no multiplicity in the AST, so that `cirka
+    // fmt` writes it back; the resolver makes it 0, open item 19),
     // `erased` and `many`, in the order of the brackets.
     let src = "impl[implicit a : Type, erased n : Nat, Show a, many k : Int] C (T a n k) { }";
     let m = v2_ast(src);
@@ -2426,8 +2427,10 @@ fn legacy_trial_reads_the_libraries() {
 // ---- open items 19 and 8 of 12-cirkalang.md §9.1 (FEAT-0307) ----
 
 /// `[implicit a]` has no sort: there is no shorthand, and the help writes
-/// the sort, or `_` to infer it, with the word of the binder. The binder
-/// is read with the sort `_`, so the rest of the module is read on.
+/// the sort, or `_` to infer it, with the word of the binder. A binder
+/// passed at run time (`many`, `lin`) takes a value, not a type (E1240):
+/// its help writes the type of the value. The binder is read with the sort
+/// `_`, so the rest of the module is read on.
 #[test]
 fn implicit_parameters_write_their_sorts() {
     for (src, help, fixed) in [
@@ -2443,8 +2446,13 @@ fn implicit_parameters_write_their_sorts() {
         ),
         (
             "fn f(g : [many k] -> Int) -> Int { 1 }",
-            "write `many k : Type`, or `many k : _` to infer the sort",
+            "write `many k : A` with the type of `k`, or `many k : _` to infer it",
             "fn f(g : [many k : _] -> Int) -> Int { 1 }",
+        ),
+        (
+            "fn f(g : [lin k, implicit a : Type] -> a) -> Int { 1 }",
+            "write `lin k : A` with the type of `k`, or `lin k : _` to infer it",
+            "fn f(g : [lin k : _, implicit a : Type] -> a) -> Int { 1 }",
         ),
     ] {
         let (m, errs) = parse_v2(FileId(0), src);
@@ -2472,24 +2480,29 @@ fn implicit_parameters_write_their_sorts() {
 /// name.
 #[test]
 fn constraints_are_written_in_brackets() {
-    for (src, help, fixed) in [
+    let (one, more) = ("a constraint before `=>`", "constraints before `=>`");
+    for (src, label, help, fixed) in [
         (
             "fn f(g : Show a => a -> String) -> Int { 1 }",
+            one,
             "write it in brackets: `[Show a] -> a -> String`",
             "fn f(g : [Show a] -> a -> String) -> Int { 1 }",
         ),
         (
             "fn f(g : (Eq a, Show a) => a -> String) -> Int { 1 }",
+            more,
             "write them in brackets: `[Eq a, Show a] -> a -> String`",
             "fn f(g : [Eq a, Show a] -> a -> String) -> Int { 1 }",
         ),
         (
             "fn f(g : (Has (State Int) es) => Eff es Int) -> Int { 1 }",
+            one,
             "write it in brackets: `[Has (State Int) es] -> Eff es Int`",
             "fn f(g : [Has (State Int) es] -> Eff es Int) -> Int { 1 }",
         ),
         (
             "fn f(g : M.Eq a => a) -> Int { 1 }",
+            one,
             "write it in brackets: `[M.Eq a] -> a`",
             "fn f(g : [M.Eq a] -> a) -> Int { 1 }",
         ),
@@ -2502,6 +2515,7 @@ fn constraints_are_written_in_brackets() {
             d.message,
             "constraints are written in brackets in the v2 syntax"
         );
+        assert_eq!(d.labels[0].message, label, "{src}");
         assert_eq!(d.help, [help], "{src}");
         let out = with_edits(src, d);
         assert_eq!(out, fixed);

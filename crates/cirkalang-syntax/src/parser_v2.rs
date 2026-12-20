@@ -2321,12 +2321,21 @@ impl<'s> Parser<'s> {
             });
         }
         // `[implicit a]`: the sort is written, `_` to infer it (open item
-        // 19 of 12-cirkalang.md §9.1). Reported, and read as `_`.
+        // 19 of 12-cirkalang.md §9.1). Reported, and read as `_`. A binder
+        // passed at run time (`many`, `lin`) takes a value, never a type
+        // (E1240): its type is written.
         if matches!(self.peek(), Tok::Comma | Tok::RBracket) {
             let w = self.text(word);
-            let d = self.expected("`:`").with_help(format!(
-                "write `{w} {name} : Type`, or `{w} {name} : _` to infer the sort"
-            ));
+            let help = match mult {
+                None | Some(Mult::Zero) => {
+                    format!("write `{w} {name} : Type`, or `{w} {name} : _` to infer the sort")
+                }
+                Some(_) => format!(
+                    "write `{w} {name} : A` with the type of `{name}`, or `{w} {name} : _` to \
+                     infer it"
+                ),
+            };
+            let d = self.expected("`:`").with_help(help);
             self.errs.push(d);
             return Ok(BItem::Binder {
                 mult,
@@ -4218,11 +4227,12 @@ impl<'s> Parser<'s> {
         let at = |a: u32, b: u32| Span::new(lhs.span.file, a, b);
         // What comes before and after the constraints: the parentheses of
         // a tuple (or around one constraint) and the `=>`.
-        let (open, close, what) = match &lhs.kind {
+        let (open, close, what, label) = match &lhs.kind {
             ExprKind::Tuple(_) => (
                 at(lhs.span.start, lhs.span.start + 1),
                 at(lhs.span.end - 1, arrow.end),
                 "them",
+                "constraints before `=>`",
             ),
             _ => {
                 let core = app_span(lhs);
@@ -4230,6 +4240,7 @@ impl<'s> Parser<'s> {
                     at(lhs.span.start, core.start),
                     at(core.end, arrow.end),
                     "it",
+                    "a constraint before `=>`",
                 )
             }
         };
@@ -4242,7 +4253,7 @@ impl<'s> Parser<'s> {
         self.errs.push(
             Diagnostic::error("constraints are written in brackets in the v2 syntax")
                 .with_code("E1002")
-                .with_label(edit, "a constraint before `=>`")
+                .with_label(edit, label)
                 .with_help(help)
                 .with_suggestion(edit, format!("[{inner}] ->")),
         );
