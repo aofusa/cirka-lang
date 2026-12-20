@@ -6492,19 +6492,23 @@ impl<'r> Elab<'r> {
         if !endless {
             return;
         }
+        // Also a chain of aliases that ends deeper than that (`t1 = {x : t0
+        // | p}`, …, `t70 = {x : t69 | p}`): not told apart.
         let name = self.prog.short_name(g).to_string();
         self.report(
             self.error(
                 "E1220",
                 self.rp.info(g).span,
-                format!("the refinements of `{name}` do not end"),
+                format!("the refinements of `{name}` do not end within {REFINEMENT_DEPTH} layers"),
             )
             .with_note(format!(
-                "unfolding `{name}` gives a refinement of `{name}` again: more than \
-                 {REFINEMENT_DEPTH} refinements, one inside another"
+                "unfolding `{name}` gives a refinement inside a refinement more than \
+                 {REFINEMENT_DEPTH} times, as an alias whose refinement unfolds to the alias \
+                 itself does without end"
             ))
             .with_help(format!(
-                "write a base type in the refinement that does not unfold to `{name}`"
+                "write a base type in the refinement that does not unfold to `{name}`, or nest \
+                 fewer refinements"
             )),
         );
         self.prog.globals[g.0 as usize] = Global::Def {

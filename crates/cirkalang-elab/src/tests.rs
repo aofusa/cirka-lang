@@ -2385,9 +2385,28 @@ fn endless_refinements_of_aliases() {
     assert_eq!(
         msgs,
         [
-            "E1220: the refinements of `t` do not end",
-            "E1220: the refinements of `u` do not end"
+            "E1220: the refinements of `t` do not end within 64 layers",
+            "E1220: the refinements of `u` do not end within 64 layers"
         ],
+        "{msgs:?}"
+    );
+}
+
+/// A chain of type aliases, each a refinement of the one before, that
+/// unfolds to more than 64 refinements is E1220 at the first alias that
+/// does (BUG-0082): it is not told apart from one that does not end. The
+/// aliases after it refine an error, which is not unfolded further.
+#[test]
+fn deep_chains_of_refinement_aliases() {
+    let mut src = String::from("module Main\nt0 : Type\nt0 = {x : Int | True}\n");
+    for k in 1..=65 {
+        src.push_str(&format!("t{k} : Type\nt{k} = {{x : t{} | True}}\n", k - 1));
+    }
+    let (e, _) = elab_with(&coerce_prelude(), &src);
+    let msgs: Vec<String> = codes(&e);
+    assert_eq!(
+        msgs,
+        ["E1220: the refinements of `t64` do not end within 64 layers"],
         "{msgs:?}"
     );
 }

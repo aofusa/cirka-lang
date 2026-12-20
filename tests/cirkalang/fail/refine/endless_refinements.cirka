@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- A type alias whose refinements do not end (BUG-0082): refinements are

@@ -1,14 +1,14 @@
-error[E1220]: the refinements of `t` do not end
- --> tests/cirkalang/fail/refine/endless_refinements.cirka:6:1
+error[E1220]: the refinements of `t` do not end within 64 layers
+ --> tests/cirkalang/fail/refine/endless_refinements.cirka:7:1
   |
-6 | t : Type
+7 | t : Type
   | ^
-  = note: unfolding `t` gives a refinement of `t` again: more than 64 refinements, one inside another
-  = help: write a base type in the refinement that does not unfold to `t`
-error[E1220]: the refinements of `u` do not end
- --> tests/cirkalang/fail/refine/endless_refinements.cirka:9:1
-  |
-9 | u : Int -> Type
-  | ^
-  = note: unfolding `u` gives a refinement of `u` again: more than 64 refinements, one inside another
-  = help: write a base type in the refinement that does not unfold to `u`
+  = note: unfolding `t` gives a refinement inside a refinement more than 64 times, as an alias whose refinement unfolds to the alias itself does without end
+  = help: write a base type in the refinement that does not unfold to `t`, or nest fewer refinements
+error[E1220]: the refinements of `u` do not end within 64 layers
+  --> tests/cirkalang/fail/refine/endless_refinements.cirka:10:1
+   |
+10 | u : Int -> Type
+   | ^
+   = note: unfolding `u` gives a refinement inside a refinement more than 64 times, as an alias whose refinement unfolds to the alias itself does without end
+   = help: write a base type in the refinement that does not unfold to `u`, or nest fewer refinements

@@ -1,0 +1,10 @@
+-- syntax: v2
+-- endless_refinements.cirka in the v2 syntax (BUG-0082): E1220 at the
+-- type alias whose refinements do not end, also with a parameter.
+module Main;
+
+fn t() -> Type { refined(x : t | True) }
+
+fn u(n : Int) -> Type { refined(x : u (n + 1) | True) }
+
+fn main() -> IO () { printInt 0 }
