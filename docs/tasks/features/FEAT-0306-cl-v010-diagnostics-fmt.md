@@ -1,6 +1,6 @@
 # FEAT-0306: v0.1.0 構文: 健全性の修正・AI 向けの診断・`cirka fmt --to-v2`・bindgen の v2 出力 (Phase 1-3)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2 第二段階 (CirkaLang v0.1.0 以降)
 - 優先度: P1
@@ -39,7 +39,7 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
 - [x] 項目 4: `cirka bindgen --syntax=legacy|v2` (既定 legacy)。v2 ではブロックコメントを出さない。`vulkan_core.h` の v2 の出力の
       `cirka check --syntax=v2` の時間を Docker で計測する
 - [x] 項目 5: v2 の `test` 宣言を、ネイティブの `cirka test --syntax=v2` (リークの検査あり) で動かす結合テスト
-- [ ] FEAT-0303 と設計書 (§9.1 の未決事項、ADR) を Phase 1-3 の変更に合わせる
+- [x] FEAT-0303 と設計書 (§9.1 の未決事項、ADR) を Phase 1-3 の変更に合わせる
 
 ## 受け入れ条件
 
@@ -53,8 +53,8 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
 - [x] `cirka bindgen --syntax=v2` の単体・結合テストと、`vulkan_core.h` の v2 の出力が `cirka check --syntax=v2` を通り、
       legacy と比べて遅くならないこと (Docker 内、リリースビルドで 3 回の計測)
 - [x] ネイティブの `cirka test --syntax=v2` をリークの検査ありで動かす結合テスト
-- [ ] 旧構文 (legacy) のテストが変わらず通る (意図した変更は FEAT-0303 のメモと v0.1.0 の CHANGELOG の一覧に記録する)
-- [ ] テストを追加し、Docker 内で `scripts/ci.sh` が通る
+- [x] 旧構文 (legacy) のテストが変わらず通る (意図した変更は FEAT-0303 のメモと v0.1.0 の CHANGELOG の一覧に記録する)
+- [x] テストを追加し、Docker 内で `scripts/ci.sh` が通る
 
 ## メモ
 
@@ -591,3 +591,30 @@ Phase 1-2 のレビュー (Antigravity) の Phase 1-3 の指示に従う。
 - 修正の後: 推敲器は none で 1,138.5 M (db7d05b から −5.3%、Phase 1-2 から +0.2%)、use で 2,212.9 M (db7d05b から −6.3%、
   main から +0.7%)。全体は none で main より 0.44%、use で 0.38% 少ない。none の推敲器に残る main との差 (+3.0%) は、
   Phase 1-2 の依存の順の推敲による。
+- 最後の Docker の受け入れ (c93e8d4、2026-12-19〜20。受け入れ・ゲート・`scripts/ci.sh` を順に 1 つずつ):
+  - 受け入れ: `cargo fmt --check`・`clippy --workspace --all-targets -D warnings`・対象クレートの単体テスト (`cirkalang-fmt` を
+    含む。`cirkalang-elab` は `heads_are_read_without_copies` を含む 72 件)・`scripts/build-runtime.sh`・`--test workspace
+    --test cirkalang --test bindgen --test driver` が通った (bindgen 9・cirkalang 38・driver 8・workspace 4 件。どれも失敗・
+    無視 0)。ハーネスのケースはどれも `0 skipped` (`cirkalang-fmt-to-v2-corpus` 342・`cirkalang-run` 132・
+    `cirkalang-type-fail` 133・`cirkalang-fmt-v2-sources` 118・`driver-core` 36 件など)。Z3 が要る `int_recursion_needs_z3`・
+    `cirkalang_verify_libraries` も走って通った。
+  - ゲート: GATE PASS。正しさの検査はすべて通った: 両構文の生成 (legacy 20,392 行・v2 21,649 行。legacy の出力は
+    `lib/cirkalang/vulkan/Vulkan/Sys.cirka` とも、FEAT-0255 の版と main の出力とも 1 行目のほかは同じ)、v2 の出力に
+    ブロックコメント・タブなし、4 つのプログラムの検査、`--dump=rn` が同じバイト列 (none 9,525,365・use 9,526,480 バイト)、
+    `--extern-items=all` (legacy 26.6 s・v2 27.6 s)。最大 RSS はどれも 435〜436 MB。今回はほかの VM の負荷がなく (計測の間の
+    guest 0%。CPU は 4 つとも 1.2 GHz のまま)、3 回の幅は 0.2〜6.8%。3 回の中央値:
+
+    | プログラム | legacy | v2 | v2 / legacy | FEAT-0255 の版 | main (571d7e5) | legacy / main | v2 / main |
+    |------------|--------|----|-------------|----------------|----------------|---------------|-----------|
+    | none | 4.977 s | 4.990 s | 1.003 | 4.816 s | 4.886 s | 1.019 | 1.021 |
+    | use | 7.176 s | 6.901 s | 0.962 | 6.916 s | 6.768 s | 1.060 | 1.020 |
+
+    比はどれも上限 1.10 の内。use の legacy / main の 1.060 は legacy の 3 回の幅 (6.8%) の内で、命令数 (上の callgrind の
+    表) では use の全体が main より 0.38% 少ない。時間の上限 5.0 s には、同じ回に測った FEAT-0255 の版の中央値と、その版の
+    基準の時間 (none 1.99 s・use 2.69 s) の比 (このマシンの係数。none 2.420・use 2.571) を掛けた (12.1 s・12.9 s)。CPU が
+    1.2 GHz のままのこのマシンでは、どの版も 5.0 s を超えるため (上の fb24720 の記録)。
+  - `scripts/ci.sh`: 通った (`ci: all stages passed`)。ThreadSanitizer・Vulkan のヘッダ・Vulkan の装置と検証層と glslc・
+    OpenBLAS と LAPACKE のどの構成も走り、飛ばした段はない。`test result` の 59 行の合計で 942 件が通り、失敗 0、無視 4
+    (`achc_compat`・`compat_child`・2 回の `alloc::tests::thp_child`。どれも以前からの意図したもの)。リークの報告はない。
+  - legacy のテストは、FEAT-0303 のメモに挙げた意図した変更のほかは変わらず通る。その一覧は Phase 1-4 で v0.1.0 の
+    CHANGELOG に載せる。
