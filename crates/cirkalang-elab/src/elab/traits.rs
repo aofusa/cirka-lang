@@ -1387,9 +1387,9 @@ impl<'r> Elab<'r> {
         // legacy `{n : K}`; the resolver gives every variable of a v2
         // module one), with their positions in `binders`, the levels of
         // the variables before them and their sorts: their multiplicities
-        // follow the sorts once the head is known (BUG-0072). Until then
-        // they are 0, which the head and the context, checked as types, do
-        // not see.
+        // follow the sorts once the metas of the `impl` are solved
+        // (BUG-0072). Until then they are 0, which the head and the
+        // context, checked as types, do not see.
         let mut by_sort: Vec<(usize, u32, Val)> = Vec::new();
         for v in &i.vars {
             let k = match &v.kind {
@@ -1426,22 +1426,6 @@ impl<'r> Elab<'r> {
             self.push(&mut cx, "_", Mult::Many, &tv, None, c.span, None);
         }
         let head = self.check_type(&mut cx, &i.head);
-        // A variable declared with the type of a value (`{n : Int}`, or
-        // `{n : _}` in the head `Tagged n a`) is passed at run time: the
-        // methods may use it (`impl {n : Int} -> Storable a => Storable
-        // (CArray n a)`, spec-v0.0.6.md §1.2). Types are erased, and so is
-        // a variable whose sort is an earlier variable (`{a : _}` in the
-        // head `P k a`), which is a type when that one is `Type`: like an
-        // implicit argument of a function (FEAT-0305). A sort that is still
-        // unknown is reported by `zonk` (E1210).
-        for (j, base, kv) in by_sort {
-            if !self.is_sort(cx.lvl(), &kv)
-                && !self.may_become_sort(base, cx.lvl(), &kv)
-                && !matches!(self.whnf(&kv), Val::Neutral(Head::Meta(_), _))
-            {
-                binders[j].1 = Mult::Many;
-            }
-        }
         // A type cannot be passed at run time (`many a : Type`, or
         // `many a : _` with `a` a type in the head). The variable is erased
         // then, so that the uses of the instance are not reported too.
@@ -1509,11 +1493,30 @@ impl<'r> Elab<'r> {
                     ),
             );
         }
+        self.solve_pending(true);
+        // A variable declared with the type of a value (`{n : Int}`, or
+        // `{n : _}` in the head `Tagged n a`) is passed at run time: the
+        // methods may use it (`impl {n : Int} -> Storable a => Storable
+        // (CArray n a)`, spec-v0.0.6.md §1.2). Types are erased, and so is
+        // a variable whose sort is an earlier variable (`{a : _}` in the
+        // head `P k a`), which is a type when that one is `Type`: like an
+        // implicit argument of a function (FEAT-0305). Decided once the
+        // metas are solved: the head solves most sorts written `_`, the
+        // default of a literal others (`Int` for `{n : _}` in the head
+        // `Val (n = 3)`; review of FEAT-0307). A sort that is still unknown
+        // is reported by `zonk` (E1210).
+        for (j, base, kv) in by_sort {
+            if !self.is_sort(cx.lvl(), &kv)
+                && !self.may_become_sort(base, cx.lvl(), &kv)
+                && !matches!(self.whnf(&kv), Val::Neutral(Head::Meta(_), _))
+            {
+                binders[j].1 = Mult::Many;
+            }
+        }
         let mut ty = head;
         for (x, m, a) in binders.into_iter().rev() {
             ty = Term::Pi(x, m, Icit::Impl, Rc::new(a), Rc::new(ty));
         }
-        self.solve_pending(true);
         let ty = self.zonk(0, &ty);
         let (nvars, nctx) = (i.vars.len(), i.context.len());
         // Every variable must be determined by the head.
@@ -1713,8 +1716,12 @@ impl<'r> Elab<'r> {
             return None;
         }
         let x = &v.name;
-        // The sort as it is written, else as it was inferred.
-        let s = match v.kind.as_ref().and_then(|k| self.snippet(k.span)) {
+        // The sort as it is written, else (also for `_`) as it was solved.
+        let written = v
+            .kind
+            .as_ref()
+            .filter(|k| !matches!(k.kind, rast::ExprKind::Wildcard));
+        let s = match written.and_then(|k| self.snippet(k.span)) {
             Some(s) => s.to_string(),
             None => self.show(cx, sort),
         };

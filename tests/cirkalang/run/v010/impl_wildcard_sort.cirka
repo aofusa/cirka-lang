@@ -41,6 +41,15 @@ trait Sh t where
 impl {k : Type} -> {a : _} -> Sh (P k a) where
   sh _ = "P"
 
+-- A sort that only the default of a literal solves (`Int`, for the `3` of
+-- `n = 3`) is the type of a value too: `n` is passed at run time (before,
+-- the multiplicity was decided before the default, and `n` was erased).
+trait Val a where
+  val : a -> Int
+
+impl {n : _} -> Val (n = 3) where
+  val _ = n
+
 main : IO ()
 main = do
   putStrLn (show (MkBox 1))
@@ -48,3 +57,4 @@ main = do
   putStrLn (nameOf (MkTagged 'y' : Tagged 4 Char))
   putStrLn (sh (MkP : P Type Int))
   putStrLn (sh (MkP : P Nat (S Z)))
+  print (val (Refl : 3 = 3))

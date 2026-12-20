@@ -1136,10 +1136,11 @@ fn impl_variables_take_their_declared_multiplicities() {
 }
 
 /// The variables that a legacy `impl` declares take their multiplicities
-/// from their sorts once the head is checked (spec-v0.0.6.md §1.2,
+/// from their sorts once its metas are solved (spec-v0.0.6.md §1.2,
 /// BUG-0072): 0 for a type, also a sort written `_` that the head solves
 /// as a type or as an earlier variable; ω for the type of a value, written
-/// or solved from `_`. The variables that the head binds are 0.
+/// or solved from `_` (by the head, or by the default of a literal). The
+/// variables that the head binds are 0.
 #[test]
 fn legacy_impl_variables_take_their_multiplicities_from_their_sorts() {
     use tt::Mult::{Many, Zero};
@@ -1171,6 +1172,13 @@ fn legacy_impl_variables_take_their_multiplicities_from_their_sorts() {
     );
     let f = "data F (f : Type -> Type) = MkF";
     assert_eq!(mults(f, "{f : _} -> ", "F f"), [(s("f"), Zero)]);
+    // A sort that only the default of a literal solves (`Int`, for the
+    // `3` of `Q n 3`), when the metas of the `impl` are solved: before,
+    // it was decided after the head, unsolved, and 0 (review of
+    // FEAT-0307).
+    let q =
+        "data Q : {a : Type} -> (0 x : a) -> (0 y : a) -> Type where\n  MkQ : {0 x : a} -> Q x x";
+    assert_eq!(mults(q, "{n : _} -> ", "Q n 3"), [(s("n"), Many)]);
 }
 
 #[test]
@@ -1347,6 +1355,12 @@ fn erased_impl_variables_used_at_run_time_suggest_many() {
         "{w}impl[many n : Int, implicit a : Type] Sh (W n a) {{ fn sh(_) {{ n }} }}\n{main}"
     ));
     assert!(e.program.is_some(), "{:?}", codes(&e));
+    // A sort written `_` is shown as the head solves it (review of
+    // FEAT-0307): before, the help wrote `many n : _`.
+    let e = elab_v2(&format!(
+        "{w}impl[implicit n : _, implicit a : Type] Sh (W n a) {{ fn sh(_) {{ n }} }}\n{main}"
+    ));
+    assert_eq!(helps(&e), [[many]]);
     // A match on it.
     let e = elab_v2(&format!(
         "{SH_V2}impl[implicit a : Type, implicit n : Nat] Sh (V a n) {{\n\
