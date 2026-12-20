@@ -16,7 +16,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | 共通基盤 | M1 バックエンド基盤 | 7 / 7 |
 | 共通基盤 | M2 Perceus | 3 / 3 |
 | 共通基盤 | M3 共通 Core と Core→MIR | 4 / 4 |
-| 共通基盤 | SX 共通基盤の拡張 (各トラックの必要に応じて) | 79 / 94 |
+| 共通基盤 | SX 共通基盤の拡張 (各トラックの必要に応じて) | 80 / 96 |
 | aCHC | H1 Haskell 最小フロントエンド | 6 / 6 |
 | aCHC | H2 Haskell 実用化 (スコープ縮小版) | 10 / 10 |
 | aCHC | H3 所有権拡張 (.chs) | 10 / 10 |
@@ -32,7 +32,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | CirkaLang | CirkaLang v0.0.6 Vulkan compute・数値計算 | 8 / 8 |
 | CirkaLang | CirkaLang v0.0.7 効果・能力・セッション型 | 4 / 4 |
 | CirkaLang | CX 遠隔環境での GUI 検証 (任意) | 0 / 1 |
-| 第二段階 | P2 第二段階 (CirkaLang v0.1.0 以降) | 0 / 5 |
+| 第二段階 | P2 第二段階 (CirkaLang v0.1.0 以降) | 3 / 10 |
 
 ## 共通基盤
 
@@ -174,6 +174,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1032](features/FEAT-1032-unwinding-mode-cost.md) | アンワインドの様式の費用 (サンクの入口のフレーム、`invoke` と landing pad) を減らす | todo | P2 | 0040 |
 | [FEAT-1033](features/FEAT-1033-exception-code-size.md) | 例外を使うプログラムのコードを小さくする (ハンドラの中へのインライン化、例外の型ごとのコード) | todo | P2 | 0145, 1032 |
 | [FEAT-1034](features/FEAT-1034-reuse-through-joins.md) | 再利用のトークンを `switch` の選択肢の合流ブロックへ渡す | done | P1 | 0022, 0079 |
+| [FEAT-1035](features/FEAT-1035-mir-bytecode-vm.md) | 共通 MIR の高速なバイトコード VM とストリーミング I/O | todo | P1 | 0307 |
 
 
 ## aCHC
@@ -367,6 +368,8 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0305](features/FEAT-0305-cl-v010-resolve-elab-contracts.md) | v0.1.0 構文: 名前解決・推敲・契約・文法の確定 (Phase 1-2) | done | P1 | 0303, 0304 |
 | [FEAT-0306](features/FEAT-0306-cl-v010-diagnostics-fmt.md) | v0.1.0 構文: 健全性の修正・AI 向けの診断・`cirka fmt --to-v2`・bindgen の v2 出力 (Phase 1-3) | done | P1 | 0303, 0305 |
 | [FEAT-0307](features/FEAT-0307-cl-v010-migration-release.md) | v0.1.0 構文: 健全性の修正・ライブラリとテストの v2 への移行・v0.1.0 への版上げ (Phase 1-4) | in-progress | P1 | 0303, 0306 |
+| [FEAT-0308](features/FEAT-0308-user-guide.md) | 利用者向けのドキュメント (`docs/guide/`) | todo | P1 | 0307, 0309 |
+| [FEAT-0309](features/FEAT-0309-interp-repl-module-cache.md) | `cirka` / `achc` のビルドなしの実行 (`--interp`)・REPL・モジュールのキャッシュ | todo | P1 | 1035, 0307 |
 
 ## バグチケット
 
@@ -443,7 +446,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0069](bugs/BUG-0069-long-expressions-cirkalang.md) | 長い式の推敲と Core への変換が超線形で、深い式で CirkaLang のコンパイラが異常終了する | todo | major | FEAT-0304, BUG-0070 |
 | [BUG-0070](bugs/BUG-0070-long-expressions-achc.md) | aCHC で長い式の Core → MIR が超線形で、深い式でコンパイラが異常終了する | done | minor | BUG-0069 |
 | [BUG-0071](bugs/BUG-0071-long-expressions-core-analyses.md) | -O2 の正格性解析と効果の解析が長い式で二乗の時間になる | todo | minor | BUG-0070 |
-| [BUG-0072](bugs/BUG-0072-impl-wildcard-sort-ice.md) | `impl` の変数の種を `_` と宣言すると、型の変数が多重度 ω になる | todo | major | FEAT-0305, FEAT-0250 |
+| [BUG-0072](bugs/BUG-0072-impl-wildcard-sort-ice.md) | `impl` の変数の種を `_` と宣言すると、型の変数が多重度 ω になる | done | major | FEAT-0305, FEAT-0250 |
 | [BUG-0073](bugs/BUG-0073-trait-method-contracts.md) | `trait` のメソッドと `effect` の操作の契約・部分集合型が内部エラーか誤った診断になる | todo | major | FEAT-0305, FEAT-0233, FEAT-0210, FEAT-0261 |
 | [BUG-0074](bugs/BUG-0074-refined-functions-as-values.md) | 洗練された仮引数を持つ関数を洗練のない関数の値として使うと、証明義務が生まれない | done | critical | FEAT-0305, FEAT-0306, FEAT-0232, FEAT-0233, FEAT-0234, BUG-0080, BUG-0081 |
 | [BUG-0075](bugs/BUG-0075-erased-refinement-checks-dropped.md) | `--contracts=check` が消去される引数の洗練を W0507 で「実行時に検査する」と言いながら検査しない | todo | major | FEAT-0305, FEAT-0233, FEAT-0234 |
@@ -462,5 +465,8 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0111](bugs/BUG-0111-show-string-list-quadratic.md) | Prelude の `show` (String と List) が、出力の長さの 2 乗の時間を使う | todo | minor | FEAT-0306 |
 | [BUG-0112](bugs/BUG-0112-let-tail-var-not-reduced.md) | Core の簡約が `let x = e in x` を、`e` が構成子・静的な値・未評価の変数のとき `e` にしない | todo | minor | FEAT-0306, FEAT-0254 |
 | [BUG-0113](bugs/BUG-0113-whnf-params-utup-fields.md) | Core の `whnf_params` が、積の合流 (UTup) の欄を評価済みと見なさない | todo | minor | FEAT-0306, FEAT-1009, BUG-0112 |
+| [BUG-0120](bugs/BUG-0120-runtime-implicit-from-erased-variable-ice.md) | 実行時に渡す暗黙引数を消去された変数から推論すると TT Lint の内部エラーになる | done | major | FEAT-0307, FEAT-0305, BUG-0076 |
+| [BUG-0121](bugs/BUG-0121-impl-variable-refinement-unchecked.md) | `impl` の変数の種の精緻化 (部分集合型) が、インスタンスを使う所で証明も検査もされない | todo | major | FEAT-0307, FEAT-0305, FEAT-0234 |
+| [BUG-0122](bugs/BUG-0122-v2-diagnostics-legacy-wording.md) | v2 のファイルの診断の文と案内に legacy の書き方 (多重度の数字など) が残る | todo | minor | FEAT-0307, FEAT-0306 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
