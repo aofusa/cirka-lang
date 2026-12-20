@@ -219,10 +219,11 @@ ADR の行と §9.1 の設計判断の番号は後の文書の作業で付ける
   - 検査器: 洗練の義務の表示 (`show`・`pretty`・`bool_case`) は、検査する所 (`RefineSite::span`) のファイルの記法。
     反例で展開された定義を省く判定に `match ` を加えた。
 - 変わった診断 (v2 のファイルだけ。legacy は変わらない):
-  - 穴 E1211: v2「goal: (lin t : Int) -> refined(m : Int | m < n) -> [implicit a : Type, Eq a] -> (x : a) -> (y : a) ->
-    (x === y) -> Int」、文脈「many n : Int」・「erased k : Int」。legacy は従来どおり「goal: (1 t : Int) ->
-    {m : Int | m < n} -> {a : Type} -> {ω _ : Eq a} -> (x : a) -> (y : a) -> Equal x y -> Int」・「ω n : Int」・
-    「0 k : Int」(全文は `fail/type/printed_notation_v2.stderr` と `printed_notation_legacy.stderr`)。
+  - 穴 E1211 の goal と文脈: v2 は
+    `goal: (lin t : Int) -> refined(m : Int | m < n) -> [implicit a : Type, Eq a] -> (x : a) -> (y : a) -> (x === y) -> Int`・
+    `many n : Int`・`erased k : Int`、legacy は従来どおり
+    `goal: (1 t : Int) -> {m : Int | m < n} -> {a : Type} -> {ω _ : Eq a} -> (x : a) -> (y : a) -> Equal x y -> Int`・
+    `ω n : Int`・`0 k : Int` (全文は `fail/type/printed_notation_v2.stderr` と `printed_notation_legacy.stderr`)。
   - 型の不一致 E1200: v2「found `refined(m : Int | m < 10) -> (erased k : Int) -> Int`」、legacy
     「found `{m : Int | m < 10} -> (0 k : Int) -> Int`」。
   - ラムダの束縛子の多重度の不一致 E1200: v2「multiplicity mismatch: the binder has `many` but the type expects `lin`」
@@ -252,9 +253,9 @@ ADR の行と §9.1 の設計判断の番号は後の文書の作業で付ける
 **未決事項 32 (確定): `cirka bindgen --syntax=v2` は `cirka fmt` の正規形で書く**
 
 - `cirka-bindgen` (共通基盤) は CirkaLang の整形器に依存しない (原則 6)。CLI に整形の関数を受け取る口
-  `cli::main_with_format(tool, args, lang, default, format_v2: Option<FormatV2>)` (`FormatV2 = fn(&str) -> Result<String,
-  String>`) を加え、`cirka` の `main` が `cirka::format_bindgen_v2` を渡す。`main_with_default` と `achc bindgen` は
-  渡さない (従来どおり)。
+  `cli::main_with_format(tool, args, lang, default, format_v2: Option<FormatV2>)`
+  (`FormatV2 = fn(&str) -> Result<String, String>`) を加え、`cirka` の `main` が `cirka::format_bindgen_v2` を渡す。
+  `main_with_default` と `achc bindgen` は渡さない (従来どおり)。
 - 整形するのは CirkaLang の v2 の出力だけ (`-o` のファイルにも標準出力にも)。legacy と Haskell は従来どおり表示した
   ままで、`lib/cirkalang/vulkan/Vulkan/Sys.cirka` は作り直していない (`bindgen_system_headers` が legacy の出力と比べ
   続ける)。
@@ -274,9 +275,10 @@ ADR の行と §9.1 の設計判断の番号は後の文書の作業で付ける
 - 理由: 生成したファイルがそのまま `cirka fmt --check` を通る (整形を CI で確かめるパッケージにそのまま置ける。
   標準ライブラリの `Vulkan/Sys.cirka` を v2 で作り直す項目 3 もこの出力を使う)。整形器は正規形を 1 つに決めているので、
   bindgen が別に正規形を持つと二重になる。
-- 計測: Docker のリリースビルド、`vulkan_core.h` (VK_HEADER_VERSION 275) を `cirka bindgen --syntax=v2
-  --module=Vulkan.Sys --link=vulkan` で、整形する `cirka` と整形しない `cirka` (`main.rs` でフックを渡さないだけの版) を
-  交互に 3 回ずつ (`/usr/bin/time -f '%e s %M KB'`。4 コア、ほかの処理で負荷平均 7.7〜8.9 の中で測った):
+- 計測: Docker のリリースビルドで、`vulkan_core.h` (VK_HEADER_VERSION 275) から
+  `cirka bindgen --syntax=v2 --module=Vulkan.Sys --link=vulkan` で、整形する `cirka` と整形しない `cirka` (`main.rs` で
+  フックを渡さないだけの版) を交互に 3 回ずつ (`/usr/bin/time -f '%e s %M KB'`。4 コア、ほかの処理で負荷平均 7.7〜8.9
+  の中で測った):
   - 整形する: 4.35 s・2.30 s・1.95 s (中央値 2.30 s。1 回目は外れ値)、ピーク RSS 151716・151416・151852 KB。
   - 整形しない: 1.10 s・1.12 s・1.01 s (中央値 1.10 s)、ピーク RSS 87616・87072・87752 KB。
   - 整形で約 1.2 s (約 2.1 倍) と約 64 MB (RSS 約 1.7 倍) が増える。一度だけ実行する生成のコマンドなので受け入れる
