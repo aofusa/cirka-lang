@@ -264,6 +264,10 @@ pub(super) struct ArgumentDifference {
     /// `Invariant`, the invariant one around it).
     pub former: GName,
     pub kind: ArgumentKind,
+    /// For `Added`: the refinement on the expected side is what a type
+    /// variable was solved to before the value was checked (`append xs
+    /// ws` with `xs : List {d : Int | d /= 0}` and `ws : List Int`).
+    pub solved: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -343,6 +347,21 @@ impl Elab<'_> {
                 "check the values inside: take the value apart with `{case}` and build \
                  it again from values checked against the refinement"
             )
+        };
+        // The first value given for a type variable decides it (`append xs
+        // ws` with `xs` refined inside and `ws` not).
+        let d = if diff.solved {
+            d.with_note(
+                "the refined type there is what a type variable was solved to before this \
+                 value was checked: by an earlier value, or by the type that the result is \
+                 used at",
+            )
+            .with_help(
+                "if the refinement is not wanted there, give the refined value a type without \
+                 it, `(e : T)`, or give first the value without it",
+            )
+        } else {
+            d
         };
         d.with_help(help)
     }
@@ -439,6 +458,8 @@ impl Elab<'_> {
             return None;
         }
         let ev = self.ev();
+        // A meta here, solved (a refined type is not an unsolved meta).
+        let solved = matches!(e, Val::Neutral(Head::Meta(_), _));
         let (e, a) = (ev.unalias(e).into_owned(), ev.unalias(a).into_owned());
         let meta = |v: &Val| matches!(v, Val::Neutral(Head::Meta(_), _) | Val::Error);
         let (e, a) = match place {
@@ -455,8 +476,13 @@ impl Elab<'_> {
                         Some(g) => ArgumentDifference {
                             former: g,
                             kind: ArgumentKind::Invariant,
+                            solved: false,
                         },
-                        None => ArgumentDifference { former, kind },
+                        None => ArgumentDifference {
+                            former,
+                            kind,
+                            solved: solved && kind == ArgumentKind::Added,
+                        },
                     })
                 };
                 match (ev.refinement(&e), ev.refinement(&a)) {

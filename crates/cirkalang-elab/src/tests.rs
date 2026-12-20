@@ -2621,3 +2621,42 @@ fn annotations_are_shown_the_usual_way_round() {
         "{d:?}"
     );
 }
+
+/// The first value given for a type variable decides it (BUG-0080): in
+/// `appendL xs ws`, `xs : List nz` makes it `nz`, and `ws : List Int`
+/// cannot then be used as a `List nz` (E1200, with a note on where the
+/// refined type comes from), while `appendL ws xs` is a `List Int` (review
+/// of S1).
+#[test]
+fn the_first_value_decides_a_type_variable() {
+    let defs = "module Main\n\
+                nz : Type\n\
+                nz = {d : Int | primLeInt 1 d}\n\
+                appendL : List a -> List a -> List a\n\
+                appendL Nil ys = ys\n\
+                appendL (x :: xs) ys = x :: appendL xs ys\n";
+    let sig = "f : List nz -> List Int -> List Int\n";
+    ok_with(
+        &coerce_prelude(),
+        &format!("{defs}{sig}f xs ws = appendL ws xs\n"),
+    );
+    let d = first_mismatch(defs, &format!("{sig}f xs ws = appendL xs ws\n"));
+    for note in [
+        "a refinement inside the argument of `List` cannot be added without checking the \
+         elements",
+        "the refined type there is what a type variable was solved to before this value was \
+         checked: by an earlier value, or by the type that the result is used at",
+    ] {
+        assert!(d.notes.iter().any(|n| n == note), "{d:?}");
+    }
+    assert!(
+        d.help[0].starts_with("if the refinement is not wanted there"),
+        "{d:?}"
+    );
+    // Without a type variable, the note is not given.
+    let d = first_mismatch(defs, "f : List Int -> List nz\nf xs = xs\n");
+    assert!(
+        !d.notes.iter().any(|n| n.contains("type variable")),
+        "{d:?}"
+    );
+}

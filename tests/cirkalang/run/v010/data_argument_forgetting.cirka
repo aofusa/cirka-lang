@@ -7,7 +7,9 @@ module Main
 -- of a list literal, and the value given to `pure`. The type variable `a`
 -- of `choose`, which the refined result of `pos` gives, is the refined
 -- type, which the literal's elements are checked against. `always n` is a
--- `Pred Int` used as a `Pred nz` as it is (`n` is not checked).
+-- `Pred Int` used as a `Pred nz` as it is (`n` is not checked), and
+-- `append ints nzs` is a `List Int` (the first value decides the type
+-- variable: `append nzs ints` is E1200, fail/refine/type_variable_order).
 nzs : List ({d : Int | d /= 0})
 nzs = [1, 2, 3]
 
@@ -51,6 +53,9 @@ always x = MkPred (\y => True)
 anyNZ : Int -> Pred ({d : Int | d /= 0})
 anyNZ n = always n
 
+ints : List Int
+ints = [0, 5]
+
 main : IO ()
 main = do
   printInt (sumAll nzs)
@@ -60,3 +65,4 @@ main = do
   printInt (if holds bigNZ 30 then 1 else 0)
   printInt (divNZ 100 (choose pos [1, 2]))
   printInt (if holds (anyNZ 0) 7 then 1 else 0)
+  printInt (length (append ints nzs))

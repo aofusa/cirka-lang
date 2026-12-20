@@ -42,6 +42,8 @@ fn always[implicit a : Type](x : a) -> Pred a { MkPred (\y => True) }
 
 fn anyNZ(n : Int) -> Pred (refined(d : Int | d /= 0)) { always n }
 
+fn ints() -> List Int { [0, 5] }
+
 fn main() -> IO () {
   do {
     printInt (sumAll nzs);
@@ -51,5 +53,6 @@ fn main() -> IO () {
     printInt (if (holds bigNZ 30) { 1 } else { 0 });
     printInt (divNZ 100 (choose pos [1, 2]));
     printInt (if (holds (anyNZ 0) 7) { 1 } else { 0 });
+    printInt (length (append ints nzs));
   }
 }
