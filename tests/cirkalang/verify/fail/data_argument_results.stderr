@@ -1,7 +1,7 @@
 error[E0501]: cannot prove the refinement `x > 0`
- --> tests/cirkalang/verify/fail/data_argument_results.cirka:8:18
+ --> tests/cirkalang/verify/fail/data_argument_results.cirka:9:18
   |
-8 | readPos x = pure x
+9 | readPos x = pure x
   |                  ^ in `Main.readPos`
   = note: counterexample: x = 0
   = help: check the value, add a condition (`if`), or refine the type of what it is computed from

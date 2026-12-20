@@ -1234,17 +1234,27 @@ fn cirkalang_contracts_modes() {
     assert!(err.contains("unknown contracts mode"), "{err}");
 }
 
+/// The flag `--syntax=` for the header `-- syntax:` of the test source at
+/// `path`, as [`compile_case`] passes it (none without the header: the
+/// default syntax).
+fn syntax_flag(path: &std::path::Path) -> Option<String> {
+    let src = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    cirka_testkit::Header::parse(&src)
+        .get("syntax")
+        .map(|s| format!("--syntax={s}"))
+}
+
 /// The diagnostics of the program `tests/cirkalang/fail/refine/<name>.cirka`
-/// compiled with `flags` (and `--syntax=v2` for a name ending in `_v2`):
-/// `Err` when it is rejected.
+/// compiled with `flags` (and the syntax of its header): `Err` when it is
+/// rejected.
 fn refine_fail_with(name: &str, flags: &[&str]) -> Result<String, String> {
     let path = repo_root()
         .join("tests/cirkalang/fail/refine")
         .join(format!("{name}.cirka"));
+    let syntax = syntax_flag(&path);
     let mut flags = flags.to_vec();
-    if name.ends_with("_v2") {
-        flags.push("--syntax=v2");
-    }
+    flags.extend(syntax.as_deref());
     compile_cirka_with(&path, cirka_driver::pipeline::SourceTests::Strip, &flags).map(|(_, w)| w)
 }
 
@@ -1304,10 +1314,9 @@ fn cirkalang_data_argument_refinements_in_every_mode() {
         let path = repo_root()
             .join("tests/cirkalang/verify/fail")
             .join(format!("{name}.cirka"));
+        let syntax = syntax_flag(&path);
         let mut flags = vec!["--contracts=check"];
-        if name.ends_with("_v2") {
-            flags.push("--syntax=v2");
-        }
+        flags.extend(syntax.as_deref());
         let (core, warnings) =
             compile_cirka_with(&path, cirka_driver::pipeline::SourceTests::Strip, &flags)
                 .unwrap_or_else(|e| panic!("{name}: {e}"));

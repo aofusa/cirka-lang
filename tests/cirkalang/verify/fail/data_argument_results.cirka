@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- `readPos x = pure x` (BUG-0080): the value given to `pure` where an `IO

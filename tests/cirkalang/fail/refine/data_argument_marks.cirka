@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Values checked one by one against a refinement inside the argument of a

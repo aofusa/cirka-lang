@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Refinements inside the arguments of data types and `IO` (BUG-0080): a

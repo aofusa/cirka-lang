@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- What a type alias of a refinement type says is assumed, and what is
