@@ -1,0 +1,25 @@
+error[E1263]: a refined type cannot choose an instance
+  --> tests/cirkalang/fail/refine/refined_literal_types.cirka:25:9
+   |
+25 | boxed = 5
+   |         ^ the instance for `Num (Box nz)` is chosen here
+   = note: instances are chosen by base types: the refinement `{d : Int | d /= 0}` would not be checked
+   = help: use `Box Int` instead of `Box nz` here, and check the refinement where it is needed (with `if`)
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/refined_literal_types.cirka:28:10
+   |
+28 | listed = 5
+   |          ^
+   = note: expected `List nz`
+   = note:    found `Int`
+   = note: expected (unfolded) `List Int`
+   = note:    found (unfolded) `Int`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/refined_literal_types.cirka:31:7
+   |
+31 | fun = 5
+   |       ^
+   = note: expected `nz -> Int`
+   = note:    found `Int`
+   = note: expected (unfolded) `Int -> Int`
+   = note:    found (unfolded) `Int`

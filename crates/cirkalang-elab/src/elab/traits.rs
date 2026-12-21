@@ -37,12 +37,12 @@ pub(super) struct Pending {
     /// later) are then not checked at run time ([`RefineSite::erased`]).
     pub zero_mult: bool,
     /// The global applied here whose type has this constraint (for the
-    /// notes of E1200, BUG-0081).
+    /// notes of E1200, BUG-0081), and, when it is applied to implicit
+    /// arguments only, the index of the constraint among the parameters of
+    /// its type: a refinement in the goal is then written in that type, and
+    /// reported there (E1263, BUG-0114; [`Elab::refined_goal`]).
     pub head: Option<GName>,
-    /// The global applied here, to inserted implicit arguments only, whose
-    /// type has this constraint: a refinement in the goal is then written
-    /// in that type, and reported there (E1263, BUG-0114).
-    pub owner: Option<GName>,
+    pub written: Option<u32>,
 }
 
 pub(super) enum Search {
@@ -207,12 +207,16 @@ impl<'r> Elab<'r> {
                 self.assign(p, &t);
                 true
             }
-            // No instance is chosen for a refined type (BUG-0114).
-            Goal::Instance(goal) if self.refined_goal(&p.cx, goal, p.span, p.owner) => {
-                self.assign(p, &Term::Error);
-                true
-            }
             Goal::Instance(goal) => match self.search(&p.cx, goal, 0) {
+                // No instance is chosen for a refined type (BUG-0114): the
+                // search compares base types, and found one for the base
+                // type.
+                Search::Found(_)
+                    if self.refined_goal(&p.cx, goal, p.span, p.head.zip(p.written)) =>
+                {
+                    self.assign(p, &Term::Error);
+                    true
+                }
                 Search::Found(t) => {
                     // An instance may take a value at run time (a variable
                     // declared `{n : Int}`); it cannot be a type (`many a :

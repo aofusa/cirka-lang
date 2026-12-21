@@ -1,0 +1,25 @@
+-- syntax: v2
+-- refined_literal_types.cirka in the v2 syntax (review of BUG-0114): a
+-- literal of `Box nz` is E1263, and one of `List nz` or of a function type
+-- a type mismatch.
+module Main;
+
+fn nz() -> Type { refined(d : Int | d /= 0) }
+
+data Box(a : Type) { MkBox a; }
+
+impl Num (Box Int) {
+  fn (+)(a, b) { a }
+  fn (-)(a, b) { a }
+  fn (*)(a, b) { a }
+  fn negate(a) { a }
+  fn fromInt(n) { MkBox n }
+}
+
+fn boxed() -> Box nz { 5 }
+
+fn listed() -> List nz { 5 }
+
+fn fun() -> nz -> Int { 5 }
+
+fn main() -> IO () { printInt 0 }

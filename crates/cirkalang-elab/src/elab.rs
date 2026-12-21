@@ -2006,7 +2006,7 @@ impl<'r> Elab<'r> {
                 erased: self.in_erased_value(),
                 zero_mult: self.at_zero_mult(),
                 head: None,
-                owner: None,
+                written: None,
             });
             return meta;
         }
@@ -2066,11 +2066,13 @@ impl<'r> Elab<'r> {
             && v <= i64::MAX as i128
         {
             let goal = Val::Data(num, vec![(wty.clone(), Icit::Expl)]);
-            // No instance is chosen for a refined type (BUG-0114).
-            if self.refined_goal(cx, &goal, span, None) {
-                return Term::Error;
-            }
             let dict = match self.search(cx, &goal, 0) {
+                // No instance is chosen for a refined type (BUG-0114): the
+                // search compares base types, and found one for the base
+                // type.
+                Search::Found(_) if self.refined_goal(cx, &goal, span, None) => {
+                    return Term::Error;
+                }
                 Search::Found(d) => Some(d),
                 Search::NotFound => None,
                 Search::Stuck => {
@@ -2085,7 +2087,7 @@ impl<'r> Elab<'r> {
                         erased: self.in_erased_value(),
                         zero_mult: self.at_zero_mult(),
                         head: None,
-                        owner: None,
+                        written: None,
                     });
                     Some(meta)
                 }
@@ -2287,7 +2289,7 @@ impl<'r> Elab<'r> {
                             erased: self.in_erased_value(),
                             zero_mult: self.at_zero_mult(),
                             head: runtime_types::head_global(&t),
-                            owner: refined_instances::constraint_owner(&t),
+                            written: refined_instances::implicit_position(&t),
                         });
                     }
                     t = Term::App(Rc::new(t), Rc::new(m), Icit::Impl);

@@ -3018,8 +3018,12 @@ fn refinements_do_not_choose_instances() {
         "trait Consume (List ({d : Int | primLeInt 1 d})) => Bad a where\n\x20 bad : a -> Int\n",
         "a refinement in a supertrait",
     );
+    // Where the instance for the base type is chosen (without one, the
+    // goal is not met: E1253).
     let d = only(
-        "late : (x : a) -> Add a => a\n\
+        "impl Add (List Int) where\n\
+         \x20 add x y = x\n\
+         late : (x : a) -> Add a => a\n\
          late x = add x x\n\
          useL : List nz -> List nz\n\
          useL ys = late ys\n",
@@ -3271,6 +3275,56 @@ fn num_prelude() -> String {
     )
 }
 
+/// Literals of types with a refinement inside (BUG-0114, review): one
+/// whose base type has a `Num` instance (`Box Int`) is E1263, and one whose
+/// base type has none (`List Int`) is the type mismatch it was before (not
+/// an E1263 whose help, `use List Int`, would not compile either). A
+/// literal whose `Num` goal waits for a meta (`5` at `Box ?a`) makes the
+/// meta base-only, as a constraint of a function does: `boxWith 5 x`
+/// instantiates `a` to `Int`, and `x` is used as an `Int` (otherwise `a`
+/// would be `nz`, and the instance for `Box Int` chosen for `Box nz`).
+#[test]
+fn literal_goals_and_refinements() {
+    let defs = "module Main\n\
+                nz : Type\n\
+                nz = {d : Int | primLeInt 1 d}\n\
+                data Box a = MkBox a\n\
+                impl Num (Box Int) where\n\
+                \x20 fromInt n = MkBox n\n";
+    let first = |src: &str| {
+        let (e, _) = elab_with(&num_prelude(), &format!("{defs}{src}"));
+        assert!(e.program.is_none(), "{src}");
+        e.diags[0].clone()
+    };
+    let d = first("b : Box nz\nb = 5\n");
+    assert_eq!(d.code.as_deref(), Some("E1263"), "{d:?}");
+    assert_eq!(
+        d.labels[0].message,
+        "the instance for `Num (Box nz)` is chosen here"
+    );
+    assert_eq!(
+        d.help,
+        [
+            "use `Box Int` instead of `Box nz` here, and check the refinement where it is needed \
+          (with `if`)"
+        ]
+    );
+    for src in ["xs : List nz\nxs = 5\n", "g : nz -> Int\ng = 5\n"] {
+        let d = first(src);
+        assert_eq!(d.code.as_deref(), Some("E1200"), "{src}: {d:?}");
+    }
+    let p = ok_with(
+        &num_prelude(),
+        &format!(
+            "{defs}boxWith : Box a -> a -> Box a\n\
+             boxWith b x = b\n\
+             useIt : nz -> Box Int\n\
+             useIt x = boxWith 5 x\n"
+        ),
+    );
+    assert_eq!(implicit_arg_of(&p, "Main.useIt", "Main.boxWith"), "Int");
+}
+
 /// `Send` follows from the structure of the type (spec-v0.0.5.md §1.1): no
 /// instance is chosen and it has no methods, so the type that it is about
 /// keeps its refinements (review of BUG-0081): `mk 5` at `Inv nz`, an
@@ -3314,4 +3368,62 @@ fn send_constraints_keep_refined_types() {
             && d.notes.iter().any(|n| n == "   found `Inv Int`"),
         "{d:?}"
     );
+}
+
+/// Where an instance is chosen for a refined type that is not written in
+/// the constraint (BUG-0114): a type given as an explicit argument is
+/// E1263 there. A refinement written in a constraint of the type of a
+/// trait method is reported once, where it is written, not again where the
+/// method is used (review: before, only the constraints of signatures of
+/// definitions were known there).
+#[test]
+fn use_site_refinements() {
+    let defs = "module Main\n\
+                nz : Type\n\
+                nz = {d : Int | primLeInt 1 d}\n\
+                useAt : (t : Type) -> Add t => t -> t\n\
+                useAt t x = add x x\n\
+                k : Int\n\
+                k = useAt nz 5\n";
+    let (e, _) = elab_with(&trait_prelude(), defs);
+    let ds: Vec<&Diagnostic> = e
+        .diags
+        .iter()
+        .filter(|d| d.code.as_deref() == Some("E1263"))
+        .collect();
+    assert_eq!(ds.len(), 1, "{:?}", codes(&e));
+    assert_eq!(
+        ds[0].labels[0].message,
+        "the instance for `Add nz` is chosen here"
+    );
+    assert_eq!(
+        ds[0].help,
+        [
+            "use `Int` instead of `nz` here, and check the refinement where it is needed \
+          (with `if`)"
+        ]
+    );
+    let (e, _) = elab_with(
+        &trait_prelude(),
+        "module Main\n\
+         nz : Type\n\
+         nz = {d : Int | primLeInt 1 d}\n\
+         trait Dflt t where\n\
+         \x20 dflt : t\n\
+         impl Dflt (List Int) where\n\
+         \x20 dflt = 1 :: Nil\n\
+         trait Foo t where\n\
+         \x20 foo : Dflt (List ({d : Int | primLeInt 1 d})) => t -> Int\n\
+         impl Foo Int where\n\
+         \x20 foo x = x\n\
+         k : Int\n\
+         k = foo 1\n",
+    );
+    let ds: Vec<&Diagnostic> = e
+        .diags
+        .iter()
+        .filter(|d| d.code.as_deref() == Some("E1263"))
+        .collect();
+    assert_eq!(ds.len(), 1, "{:?}", codes(&e));
+    assert_eq!(ds[0].labels[0].message, "a refinement in a constraint");
 }

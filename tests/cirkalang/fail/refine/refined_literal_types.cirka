@@ -1,0 +1,34 @@
+-- syntax: legacy
+module Main
+
+-- A literal of a type with a refinement inside (review of BUG-0114). Where
+-- the base type has a `Num` instance (`Box Int`), that instance would be
+-- chosen for `Box nz`, and its `fromInt` makes a value that no refinement
+-- is checked on: E1263, with the type to use instead. Where the base type
+-- has none (`List Int`, a function type), the literal is the type mismatch
+-- it always was (before the review, an E1263 whose help, `List Int`, did
+-- not compile either).
+
+nz : Type
+nz = {d : Int | d /= 0}
+
+data Box a = MkBox a
+
+impl Num (Box Int) where
+  a + b = a
+  a - b = a
+  a * b = a
+  negate a = a
+  fromInt n = MkBox n
+
+boxed : Box nz
+boxed = 5
+
+listed : List nz
+listed = 5
+
+fun : nz -> Int
+fun = 5
+
+main : IO ()
+main = printInt 0

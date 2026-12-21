@@ -5,15 +5,21 @@
 //! nothing checks, and a constraint on a refined type would be met by an
 //! instance for the base type, whose methods make values that are not
 //! checked against the refinement. For v0.1.0, a refinement (written
-//! directly, through a type alias, or inside an argument, `List {d : Int |
-//! d /= 0}`) is rejected (E1263) in every type that chooses an instance:
+//! directly, through a type alias, inside an argument, `List {d : Int | d
+//! /= 0}`, or in the body of a function on types given as an argument,
+//! `Wrap nzOf`, which a constraint of an `impl` may apply) is rejected
+//! (E1263) in every type that chooses an instance:
 //! the head and the constraints of an `impl`, a constraint written in a
 //! type (`C t =>`, `[C t]`, `Has e es`), a supertrait. The goals of
 //! instance search are then without refinements: the types that the
 //! constraints of a function are about are base-only metas where it is
 //! applied (`Metas::base_only`, BUG-0081), and a goal that still has one (a
 //! type given explicitly, or the type of a literal) is rejected the same
-//! way. Matching instances by their refinements is left for later.
+//! way, where an instance for the base type would be chosen (a goal that
+//! no instance meets is reported as not met). `Send` is not chosen by an
+//! instance (it follows from the structure of the type) and has no
+//! methods: its argument may be refined. Matching instances by their
+//! refinements is left for later.
 
 use super::*;
 
@@ -40,25 +46,22 @@ pub(super) struct InstanceType {
     /// The globals that the type is written with, and where.
     uses: Vec<(GName, Span)>,
     site: InstanceSite,
-    /// The function whose signature has the type.
-    owner: Option<GName>,
 }
 
-/// The global that `t` applies to inserted implicit arguments only (see
-/// [`Pending::owner`]): the constraints of its type are then as written,
-/// with metas for its type variables.
-pub(super) fn constraint_owner(t: &Term) -> Option<GName> {
+/// The number of arguments that `t`, a global applied to implicit
+/// arguments only, applies it to (see [`Pending::written`]): the index of
+/// the next parameter of its type.
+pub(super) fn implicit_position(t: &Term) -> Option<u32> {
     let mut h = t;
+    let mut n = 0;
     while let Term::App(f, _, icit) = h {
         if *icit != Icit::Impl {
             return None;
         }
         h = f;
+        n += 1;
     }
-    match h {
-        Term::Global(g) => Some(*g),
-        _ => None,
-    }
+    matches!(h, Term::Global(_)).then_some(n)
 }
 
 impl Elab<'_> {
@@ -79,15 +82,14 @@ impl Elab<'_> {
             span: e.span,
             uses,
             site,
-            owner: self.sig_owner.get(),
         });
     }
 
-    /// The trait of `ty`, a type that chooses an instance in the context
-    /// `cx`, and the first of its arguments that has a refinement. Never
-    /// `Send`, which follows from the structure of the type (spec-v0.0.5.md
-    /// §1.1): no instance is chosen, and it has no methods.
-    fn refined_arg(&self, cx: &Cxt, ty: &Val) -> Option<(GName, Val)> {
+    /// The trait of `ty`, a type that chooses an instance at level `lvl`,
+    /// and the first of its arguments that has a refinement. Never `Send`,
+    /// which follows from the structure of the type (spec-v0.0.5.md §1.1):
+    /// no instance is chosen, and it has no methods.
+    fn refined_arg(&self, lvl: u32, ty: &Val) -> Option<(GName, Val)> {
         let Val::Data(tr, args) = self.whnf(ty) else {
             return None;
         };
@@ -95,9 +97,7 @@ impl Elab<'_> {
             return None;
         }
         let ev = self.ev();
-        let (arg, _) = args
-            .iter()
-            .find(|(a, _)| ev.refined_anywhere(cx.lvl(), a))?;
+        let (arg, _) = args.iter().find(|(a, _)| ev.refined_anywhere(lvl, a))?;
         Some((tr, arg.clone()))
     }
 
@@ -107,14 +107,27 @@ impl Elab<'_> {
         term_any(&self.quote(cx, v), &mut |t| matches!(t, Term::Error))
     }
 
-    /// Whether a constraint written in the type of the function `g` has a
-    /// refinement, which [`Elab::check_instance_types`] reports.
-    fn has_refined_constraint(&self, g: GName) -> bool {
-        self.instance_types.borrow().iter().any(|s| {
-            s.site == InstanceSite::Constraint
-                && s.owner == Some(g)
-                && self.refined_arg(&s.cx, &s.ty).is_some()
-        })
+    /// Whether the parameter `k` of the type of the global `g` is a
+    /// constraint with a refinement in it as written (its earlier
+    /// parameters variables), which [`Elab::check_instance_types`] reports
+    /// where it is written: the type of `g` is elaborated from a signature,
+    /// a constructor, a method or an alias, whose constraints are recorded
+    /// ([`Elab::record_instance_type`]).
+    fn refined_param(&self, g: GName, k: u32) -> bool {
+        let Some(mut v) = self.global_type(g) else {
+            return false;
+        };
+        let ev = self.ev();
+        for l in 0..k {
+            match ev.whnf(v) {
+                Val::Pi(_, _, _, _, c) => v = ev.inst(&c, Val::var(l)),
+                _ => return false,
+            }
+        }
+        match ev.whnf(v) {
+            Val::Pi(_, _, Icit::Impl, dom, _) => self.refined_arg(k, &dom).is_some(),
+            _ => false,
+        }
     }
 
     /// E1263 for each recorded type that chooses an instance with a
@@ -140,7 +153,7 @@ impl Elab<'_> {
 
     /// E1263 for the recorded type `s` ([`Elab::check_instance_types`]).
     fn check_instance_type(&self, s: &InstanceType) {
-        let Some((tr, arg)) = self.refined_arg(&s.cx, &s.ty) else {
+        let Some((tr, arg)) = self.refined_arg(s.cx.lvl(), &s.ty) else {
             return;
         };
         if self.has_error(&s.cx, &arg) {
@@ -165,25 +178,27 @@ impl Elab<'_> {
         self.report(self.refined_instance_error(&s.cx, tr, &arg, at, what, false));
     }
 
-    /// Whether `goal`, the goal of instance search at `span`, has a
-    /// refinement in an argument of its trait, which is then E1263: a type
-    /// given as an explicit argument (`f {d : Int | d /= 0}` with `f : (t :
-    /// Type) -> C t => …`), one that a meta was solved to before the
-    /// constraint was met (`g ys` with `g : (x : a) -> C a => …`), or the
-    /// type of a literal. A refinement written in a constraint of the type
-    /// of `owner`, the global applied here ([`Pending::owner`]), is
-    /// reported where it is written, not at each use.
+    /// Whether `goal`, the goal of instance search at `span`, for which an
+    /// instance of the base type was found, has a refinement in an argument
+    /// of its trait, which is then E1263: a type given as an explicit
+    /// argument (`f {d : Int | d /= 0}` with `f : (t : Type) -> C t => …`),
+    /// one that a meta was solved to before the constraint was met (`g ys`
+    /// with `g : (x : a) -> C a => …`), or the type of a literal. A
+    /// refinement written in the constraint, the parameter `k` of the type
+    /// of the global `g` applied here to implicit arguments only (`written`
+    /// = `Some((g, k))`, [`Pending::written`]), is reported where it is
+    /// written, not at each use.
     pub(super) fn refined_goal(
         &self,
         cx: &Cxt,
         goal: &Val,
         span: Span,
-        owner: Option<GName>,
+        written: Option<(GName, u32)>,
     ) -> bool {
-        let Some((tr, arg)) = self.refined_arg(cx, goal) else {
+        let Some((tr, arg)) = self.refined_arg(cx.lvl(), goal) else {
             return false;
         };
-        if self.has_error(cx, &arg) || owner.is_some_and(|g| self.has_refined_constraint(g)) {
+        if self.has_error(cx, &arg) || written.is_some_and(|(g, k)| self.refined_param(g, k)) {
             return true;
         }
         let what = format!("the instance for `{}` is chosen here", self.show(cx, goal));
