@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- A parameter type that only a refinement solves, needed by a pattern

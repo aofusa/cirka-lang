@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The direct version of effect_loop.cirka: the handler is called by name.
 module Main
 

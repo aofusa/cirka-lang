@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- `Result` and `?` (spec-v0.0.2.md §6): `?` returns the error early
 -- from an action or a `Result` block.
 

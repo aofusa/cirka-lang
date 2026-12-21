@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Array indices are checked at run time (FEAT-0211): an update out of
 -- bounds panics before touching memory (the check can be removed by a
 -- proof from v0.0.4).

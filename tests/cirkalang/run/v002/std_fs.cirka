@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Files (spec-v0.0.2.md §8.3): whole-file functions, errors as values,
 -- and an open `File` that is closed when it is dropped.
 import Std.Fs as Fs

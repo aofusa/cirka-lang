@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- max-array-copies: 0
 -- An in-place quicksort of a unique unboxed array (bench/array-sort,
 -- BUG-0032). Each `case` takes apart a pair holding the array; the pair

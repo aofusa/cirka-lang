@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Linear values that are not used are dropped implicitly (Weaken-Drop,

@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Normal builds drop tests right after parsing (FEAT-0216): this ill-typed
 -- test and the `tests` block with unknown names cost nothing.
 main : IO ()

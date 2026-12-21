@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A small CUI tool (FEAT-0213): counts the lines, words and bytes of
 -- standard input, writes the report to a file and prints the file.
 import Data.String as S

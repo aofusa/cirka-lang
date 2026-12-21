@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Refinement types decided by evaluation (spec-v0.0.4.md §3).

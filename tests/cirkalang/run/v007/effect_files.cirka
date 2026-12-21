@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- An effect as the interface of a capability (spec-v0.0.7.md §2.6): the
 -- real handler is made from `Cap FileSystem`, the code using the effect
 -- receives no capability, and a fake handler runs it on files in memory.

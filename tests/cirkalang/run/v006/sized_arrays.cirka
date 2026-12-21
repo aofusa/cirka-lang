@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- requires: z3
 -- max-array-copies: 1
 -- Unique arrays with their size in the type (spec-v0.0.6.md §5,

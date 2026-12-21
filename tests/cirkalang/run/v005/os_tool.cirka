@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- skip-backend: interp
 -- memcheck: skip
 -- (Not under valgrind: it runs glibc's `posix_spawn` with a plain fork,

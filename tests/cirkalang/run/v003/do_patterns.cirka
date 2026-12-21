@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Patterns in `do` (spec-v0.0.3.md §5): `_ <- e` discards a result,
 -- `(a, b) <- e` takes it apart, also for linear results (a `File`).
 import Std.Fs as Fs

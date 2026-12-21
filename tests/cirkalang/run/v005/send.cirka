@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- `Send` follows from the fields of a type (spec-v0.0.5.md §1.1): data
 -- types with parameters, recursive types, an indexed family, functions,
 -- an erased field of a type the value chooses, `Send` from a constraint

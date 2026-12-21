@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Partial applications leaving more parameters than a closure takes (8)
 -- are curried (BUG-0027): an extern function with an `IO` result and 10
 -- parameters, used without optimization (its wrapper is a partial

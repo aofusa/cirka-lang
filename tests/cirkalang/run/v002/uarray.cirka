@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- max-array-copies: 0
 -- Unboxed arrays (FEAT-0211): the `Unbox` element types, shared and
 -- unique operations, and an in-place sieve without copies.

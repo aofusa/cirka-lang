@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- max-allocs: 10
 -- A value of a product type that the branches of an `if` build, one of
 -- them through a call, and a `case` takes apart right away passes its

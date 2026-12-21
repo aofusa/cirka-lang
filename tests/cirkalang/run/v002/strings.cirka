@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Strings (FEAT-0211): `Str` views (slicing, searching, splitting,
 -- trimming), parsing, UTF-8 characters and building with one allocation.
 import Data.String as S

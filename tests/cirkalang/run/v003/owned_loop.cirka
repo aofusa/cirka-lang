@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- borrow_loop.cirka with the array threaded by hand.
 import Data.Array.Unboxed as U
 

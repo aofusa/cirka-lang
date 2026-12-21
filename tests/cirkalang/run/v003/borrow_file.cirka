@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A file lent to a block of actions (spec-v0.0.3.md §2): the block writes
 -- and the owner gets the file back to close it.
 import Data.Borrow

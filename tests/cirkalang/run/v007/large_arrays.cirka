@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- requires: z3
 -- max-allocs: 20
 -- Arrays of several MiB (FEAT-1011): the runtime advises the kernel to

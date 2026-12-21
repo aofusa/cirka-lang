@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- max-allocs: 40
 -- A function whose returns build the constructors of a sum type with
 -- boxed fields (FEAT-1012) returns the index of the constructor and the

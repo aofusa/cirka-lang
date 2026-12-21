@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Polymorphic recursion through an instance, and methods calling each

@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- requires: z3
 -- max-allocs: 20
 -- Sums whose value depends on the order of the additions (FEAT-1010):

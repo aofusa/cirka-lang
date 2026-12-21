@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- max-allocs: 100
 -- Insertion sort through a borrow whose steps return `()` (FEAT-0081):
 -- the result of `sink`, the array and `Ur ()`, has a single boxed leaf,

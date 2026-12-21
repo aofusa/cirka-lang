@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- max-rc-ops: 6000
 -- Reading a boxed array (FEAT-0092, ADR-107): CirkaLang arrays hold
 -- values, so a read neither forces the element nor takes a reference to

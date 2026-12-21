@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- `&&` and `||` evaluate the right operand only when needed
 -- (spec-v0.0.3.md §4.3): bounds checks can guard an index.
 import Data.Array as A

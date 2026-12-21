@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- max-array-copies: 2
 -- Unboxed arrays to and from C memory, one copy of the elements each
 -- (spec-v0.0.6.md §4.3): `pokeUArray`, `peekUArray`, and `peekUArrayInto`,

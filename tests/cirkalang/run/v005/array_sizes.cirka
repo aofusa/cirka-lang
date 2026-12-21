@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The sizes `Data.Array` promises (FEAT-0244, spec-v0.0.5.md §4.1) hold:
 -- the trusted specifications of `generate` and `fromList` are checked
 -- here at run time, with sizes below, at and above zero.

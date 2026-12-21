@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The variables that `deriving` and `effect` declare are the parameters of
 -- the type and of the effect, also when a global has the same name (`id`
 -- of the Prelude). The legacy syntax used to resolve these names to the

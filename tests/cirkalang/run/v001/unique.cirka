@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Linear values: consumed exactly once (or dropped implicitly).

@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A `case` on a tuple of variables in the legacy syntax is matched like
 -- clauses too (FEAT-0305, 12-cirkalang.md §9.1): `total` holds with `_`
 -- alternatives and permuted calls, the variables are refined (a proof)

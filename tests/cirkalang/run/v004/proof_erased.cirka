@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- With proofs (spec-v0.0.4.md §2.4): the generated code is the same as

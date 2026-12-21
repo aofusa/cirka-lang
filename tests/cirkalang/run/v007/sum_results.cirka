@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- max-allocs: 20
 -- Functions returning a constructor of a sum type whose fields are
 -- unboxed values return the index of the constructor and the values

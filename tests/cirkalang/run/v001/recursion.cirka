@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Tail recursion over a long range runs in constant stack.

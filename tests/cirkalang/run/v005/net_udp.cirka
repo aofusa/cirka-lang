@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- skip-backend: interp
 -- UDP on the event loop (spec-v0.0.5.md §2.3): datagrams with the address
 -- and port of their sender, a datagram longer than the buffer, a receive

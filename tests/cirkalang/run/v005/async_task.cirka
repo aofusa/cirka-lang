@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- skip-backend: interp
 -- The task form of the asynchronous API, prototyped over the continuations
 -- of `Std.Async` (FEAT-0241): a `Task a` takes its continuation, and its

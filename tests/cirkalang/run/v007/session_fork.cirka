@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- skip-backend: interp
 -- tsan: 1
 -- Session types (spec-v0.0.7.md §3): `fork` starts peers whose endpoints

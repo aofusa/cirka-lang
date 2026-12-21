@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- skip-backend: interp
 -- A capability is sent to another thread like any other value
 -- (spec-v0.0.7.md §1.1): the thread reads the clock and the file system.

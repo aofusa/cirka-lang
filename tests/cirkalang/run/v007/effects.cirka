@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Effects (spec-v0.0.7.md §2): effects declared with `effect`, the
 -- standard ones of `Std.Effect`, rows with several effects, handlers
 -- that use the effects of their context, and the innermost handler of an

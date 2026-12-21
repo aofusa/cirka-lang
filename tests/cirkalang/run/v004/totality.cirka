@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Totality (spec-v0.0.4.md §1): structural recursion, the size-change

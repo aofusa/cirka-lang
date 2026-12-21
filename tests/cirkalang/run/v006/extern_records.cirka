@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The declarations of extern blocks (spec-v0.0.6.md §1): structs and
 -- unions by value in each System V class (registers, SSE, mixed, memory,
 -- packed, nested with an array), their equality, enums, constants, field
