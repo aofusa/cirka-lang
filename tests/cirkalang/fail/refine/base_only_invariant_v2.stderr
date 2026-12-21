@@ -1,0 +1,38 @@
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/base_only_invariant_v2.cirka:16:26
+   |
+16 | fn cellNZ() -> Cell nz { mkCell 5 }
+   |                          ^^^^^^^^
+   = note: expected `Cell nz`
+   = note:    found `Cell Int`
+   = note: `Cell` is invariant in its argument (values of it may go both in and out): the refinements inside the argument must be the same
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/base_only_invariant_v2.cirka:18:27
+   |
+18 | fn arr() -> U.UArray nz { U.fromList [1, 2] }
+   |                           ^^^^^^^^^^^^^^^^^
+   = note: expected `UArray nz`
+   = note:    found `UArray Int`
+   = note: `UArray` is invariant in its argument (values of it may go both in and out): the refinements inside the argument must be the same
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/base_only_invariant_v2.cirka:21:3
+   |
+21 |   do {
+   |   ^^^^
+   = note: expected `Either nz Int`
+   = note:    found `Either (_ x) Int`
+   = note: expected (unfolded) `Either Int Int`
+   = note:    found (unfolded) `Either (_ x) Int`
+   = note: a type here is what a trait constraint is about: such a type has no refinements, as instances are chosen by base types and the values that the methods make are not checked against a refinement
+   = help: give the value a type without the refinement here, and check the refinement where it is needed (with `if`)
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/base_only_invariant_v2.cirka:28:3
+   |
+28 |   do {
+   |   ^^^^
+   = note: expected `Eff (State nz :: es) Int`
+   = note:    found `Eff (_ es) Int`
+   = note: expected (unfolded) `Eff (State Int :: es) Int`
+   = note:    found (unfolded) `Eff (_ es) Int`
+   = note: a type here is what the constraint `Has` of `get` is about: such a type has no refinements, as instances are chosen by base types and the values that the methods make are not checked against a refinement
+   = help: give the value a type without the refinement here, and check the refinement where it is needed (with `if`)

@@ -1299,7 +1299,8 @@ fn cirkalang_refinement_aliases_in_every_mode() {
 /// type were chosen, and the reproductions of the ticket divided by zero
 /// with `verify` and `check`. So are a refinement in the body of a function
 /// on types given as an argument (`Wrap nzOf`, review of BUG-0114: before,
-/// a division by zero) and one in the type of a literal.
+/// a division by zero) and in the type of a literal, and the type that a
+/// trait constraint is about inside an invariant type (BUG-0081; E1200).
 #[test]
 fn cirkalang_refined_instances_in_every_mode() {
     for name in [
@@ -1309,6 +1310,8 @@ fn cirkalang_refined_instances_in_every_mode() {
         "refined_type_functions_v2",
         "refined_literal_types",
         "refined_literal_types_v2",
+        "base_only_invariant",
+        "base_only_invariant_v2",
     ] {
         refine_fails_alike(name, &["--contracts=check", "--contracts=off"]);
     }
@@ -1587,11 +1590,19 @@ const TRAIT_RESULTS_BROKEN: &[(&str, &str)] = &[
     ),
 ];
 
-/// The input that breaks the check of `trait_defaults_check`.
-const TRAIT_DEFAULTS_BROKEN: &[(&str, &str)] = &[(
-    "0\n",
-    "contract violated in `Main.main`: parameter `d` of `Prelude.divNZ`: d /= 0",
-)];
+/// The inputs that break the checks of `trait_defaults_check`: 0 the one
+/// in `viaBoth` (`both`), and 1 the one in `viaSumBoth` (`sumBoth`, which
+/// gets the input less 1).
+const TRAIT_DEFAULTS_BROKEN: &[(&str, &str)] = &[
+    (
+        "0\n",
+        "contract violated in `Main.viaBoth`: parameter `d` of `Prelude.divNZ`: d /= 0",
+    ),
+    (
+        "1\n",
+        "contract violated in `Main.viaSumBoth`: parameter `d` of `Prelude.divNZ`: d /= 0",
+    ),
+];
 
 /// With `--contracts=check`, what a function value must meet where it is
 /// used at a function type without its refinements (BUG-0074) is checked
@@ -1736,14 +1747,14 @@ fn cirkalang_refined_values_checked_at_run_time() {
             "trait_defaults_check",
             &["--syntax=legacy", "--contracts=check"],
             &["of the parameter `d` of `Prelude.divNZ`"],
-            ("5\n", "2\n"),
+            ("5\n", "2\n10\n"),
             TRAIT_DEFAULTS_BROKEN,
         ),
         (
             "trait_defaults_check_v2",
             &["--syntax=v2", "--contracts=check"],
             &["of the parameter `d` of `Prelude.divNZ`"],
-            ("5\n", "2\n"),
+            ("5\n", "2\n10\n"),
             TRAIT_DEFAULTS_BROKEN,
         ),
     ];

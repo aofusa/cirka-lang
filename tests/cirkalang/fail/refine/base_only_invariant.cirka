@@ -1,0 +1,43 @@
+-- syntax: legacy
+module Main
+
+import Std.Effect
+import Data.Array.Unboxed as U
+
+-- The type that a trait constraint is about takes no refinement (BUG-0081):
+-- where the refinement can be neither dropped nor kept, the use is E1200,
+-- a known limitation of v0.1.0 (choosing instances by refinements is left
+-- for v0.1.X). An invariant type made by a function with a constraint
+-- (`Eq a` of `mkCell`), an unboxed array of refined values (`Unbox a` of
+-- `fromList`; `zeros` makes arrays of any element type, whose words no
+-- refinement is checked on), a `do` block whose monad has a refinement in
+-- its type (`Monad m` of `>>=`, where `m` would be `Either nz`), and the
+-- state of an effect (`Has (State s) es` of `get`). `Send` keeps the
+-- refinements of its type (run/v010/send_refined.cirka).
+
+nz : Type
+nz = {d : Int | d /= 0}
+
+data Cell a = MkCell (a -> a)
+
+mkCell : Eq a => a -> Cell a
+mkCell x = MkCell (\y => if y == x then x else y)
+
+cellNZ : Cell nz
+cellNZ = mkCell 5
+
+arr : U.UArray nz
+arr = U.fromList [1, 2]
+
+safe : Int -> Either nz Int
+safe x = do
+  y <- Right x
+  pure (y + 1)
+
+counter : Eff (State nz :: es) Int
+counter = do
+  n <- get
+  pure (divNZ 10 n)
+
+main : IO ()
+main = printInt 0
