@@ -259,9 +259,9 @@ fn cirkalang_fmt_snapshots() {
 /// (FEAT-0307). By name, `.v2.cirka`, `parse-v2/` and `fail/syntax-v2/`
 /// are in the v2 syntax, and two kinds of files that cannot have a header
 /// are in the legacy syntax: the legacy goldens of bindgen
-/// (`bindgen/gen/<case>.cirka`, which are what `cirka bindgen` writes) and
-/// the inputs of `cirka fmt --to-v2` (`fmt-to-v2/`, whose comments the
-/// conversion copies to the expected output).
+/// (`bindgen/gen/<case>.cirka`, the output of `cirka bindgen
+/// --syntax=legacy`) and the inputs of `cirka fmt --to-v2` (`fmt-to-v2/`,
+/// whose comments the conversion copies to the expected output).
 fn in_v2(tests: &std::path::Path, c: &cirka_testkit::Case) -> bool {
     use cirkalang_resolve::Syntax;
     if let Some(s) = c.header.get("syntax") {
@@ -1037,8 +1037,9 @@ fn cirkalang_failure_tests_are_read_in_their_syntax() {
 /// and linked with native code. A program with `-- requires:` is skipped
 /// without what it names (`vulkan`: glslc and a Vulkan device, spec-v0.0.6.md
 /// §3; `lib:<name>`: a C library, §4); the shaders `<name>.<shader>.comp`
-/// of a program are compiled for its C helper. `-- syntax: v2` compiles a
-/// program in the v2 syntax (`--syntax=v2`, FEAT-0304).
+/// of a program are compiled for its C helper. The header `-- syntax:
+/// legacy|v2` chooses the syntax of a program (`--syntax=`, FEAT-0304),
+/// else it is read in the default syntax ([`compile_cirka_with`]).
 #[test]
 fn cirkalang_run() {
     cirka_testkit::init();
@@ -2249,8 +2250,9 @@ fn cirkalang_verify_libraries() {
 /// Termination by measures, decided by Z3 (FEAT-0230): the programs under
 /// tests/cirkalang/verify/pass/ are accepted and print `.stdout`; those
 /// under verify/fail/ report the diagnostics in `.stderr`. Skipped when Z3
-/// is not installed (it is in the Docker image). `-- syntax: v2` compiles a
-/// program in the v2 syntax.
+/// is not installed (it is in the Docker image). The header `-- syntax:
+/// legacy|v2` chooses the syntax of a program, else it is read in the
+/// default syntax ([`compile_cirka_with`]).
 #[test]
 fn cirkalang_verify() {
     if cirka_smt::Solver::from_env().is_none() {

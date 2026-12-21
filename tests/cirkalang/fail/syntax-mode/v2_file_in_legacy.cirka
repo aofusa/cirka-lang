@@ -1,7 +1,7 @@
 -- syntax: legacy
--- A file in the v2 syntax read in the legacy syntax (its header) is one
--- E1011 that names its syntax and how to choose it (FEAT-0306), not the
--- errors of the legacy parser.
+-- A file in the v2 syntax read in the legacy syntax (the test passes
+-- `--syntax=legacy` for its header) is one E1011 that names its syntax
+-- and how to choose it (FEAT-0306), not the errors of the legacy parser.
 module Main;
 
 fn twice(x : Int) -> Int {
