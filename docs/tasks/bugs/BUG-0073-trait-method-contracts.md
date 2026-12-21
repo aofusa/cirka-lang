@@ -1,6 +1,6 @@
 # BUG-0073: `trait` のメソッドと `effect` の操作の契約・部分集合型が内部エラーか誤った診断になる
 
-- 状態: todo
+- 状態: done
 - 重大度: major
 - 発見箇所: FEAT-0305 (v2 の `requires` を関数全体の事前条件にする調査)
 - 関連: FEAT-0305, FEAT-0233, FEAT-0210, FEAT-0261
@@ -116,15 +116,36 @@ cirka check Main.cirka
 
 ## 修正
 
-- [ ] 回帰テストを追加 (`trait` のメソッドの部分集合型の仮引数・結果・`ensures`・legacy の `requires`、legacy の `effect` の
+- [x] 回帰テストを追加 (`trait` のメソッドの部分集合型の仮引数・結果・`ensures`・legacy の `requires`、legacy の `effect` の
       操作の `requires`。両方の構文)
   - 一部済み (FEAT-0305 の前方参照の作業で): 関数やトレイトのメソッドを使う部分集合型の仮引数と legacy の `requires` は
     `tests/cirkalang/fail/type/trait_method_refinement{,_v2}.cirka` (`>`)・`trait_method_uses_function.cirka` (関数) と
     `cirkalang-elab` の `trait_methods_cannot_refine_with_functions` (関数とメソッド)。
-- [ ] 修正
+  - 残り (FEAT-0307 の Unit S3): `ensures` の E1121 の後に E1200 が続かないことは `fail/type/trait_method_ensures{,_v2}.cirka`、
+    legacy の `effect` の操作の `requires` は `fail/effect/requires.cirka` と `cirkalang-syntax` の
+    `effect_operations_have_no_preconditions`、primitive だけのメソッドの洗練が契約になることは
+    `run/v010/trait_method_contracts{,_v2}.cirka` (通るもの) と `verify/fail/trait_method_contracts{,_v2}.cirka` (成り立たない
+    もの)。
+- [x] 修正
   - 一部済み: 関数やトレイトのメソッドを使うメソッドの部分集合型・legacy の `requires` は、内部エラーでなく位置付きの E1121
     (`` `>` cannot be used in this type ``。メソッドの型は、関数とトレイトのメソッドを型で使えるようになる前に検査するので、
     どちらも使えない) になった。
+  - 残り (2026-12-21、FEAT-0307 の Unit S3):
+    - (a) `ensures` の E1200: 述語のラムダを推論する `infer_lam` は、結果の型をメタ変数にして検査する。本体の推敲で誤り
+      (E1121) が出てメタ変数が解けていなければ、誤りの値に解く。述語の型は分からないので、`Bool` との不一致 (内部の形の型を
+      表示した E1200) を重ねて報告しない。E1121 だけが出る。
+    - (b) legacy の `effect` の操作の `requires` は、v2 と同じ E1008 (「an operation of an `effect` has no precondition」、
+      ラベルは `requires` に「a precondition, which the callers of a function prove」、案内「write a function with the
+      precondition that performs the operation」)。パーサは `effect` の宣言の中であることを覚え、その `requires` を最後の
+      仮引数の洗練にしない (述語を推敲しないので、E1121 も出ない)。
+    - (c) 関数もトレイトのメソッドも使わない (`primLeInt` のような primitive だけの) メソッドの洗練は、すでに関数の契約と
+      同じく働いていた (Unit S3 の開始時の HEAD c3629f0 で確かめた)。テストで固定した: 呼び出し側の義務 (仮引数の部分
+      集合型・legacy の `requires`。`sz 3 0` は「the refinement `1 <= 0` does not hold」)、実装の仮定 (`impl` のメソッドは仮引数
+      の洗練を仮定する。反例は `k = 1`)、実装の結果の義務 (部分集合型の結果・`ensures`)、呼び出し側の仮定 (結果の洗練で
+      `divNZ 100 (sz 3 n)` が通る)。`--contracts=check` では、示せない義務が実行時の検査になる (W0507)。v2 のメソッドは
+      `requires` を持たない (E1008) ので、部分集合型の仮引数で書く。
+    - (d) 関数やトレイトのメソッド (`>`・`==` など) を使うメソッドの洗練は E1121 のまま。§9.1 の未決事項 26 (関数とトレイトの
+      メソッドを型で使う順序) と合わせて v0.1.X に送る (`spec-v0.1.0.md` の対象外)。
 
 ## メモ
 
@@ -138,3 +159,5 @@ cirka check Main.cirka
   `==` のようなトレイトのメソッドも同じく使えないことを注と案内で言うようにした)。
 - v2 の `requires` の E1008 のテストは `cirkalang-syntax` の `v2_errors_point_to_the_v2_forms` と
   `fail/syntax-v2/contracts.cirka`。
+- 終了 (2026-12-21、FEAT-0307 の Unit S3): 上の「修正」の (a)〜(c) で直した。(d) 関数やトレイトのメソッドを使うメソッドの
+  洗練 (E1121) は、§9.1 の未決事項 26 と合わせて v0.1.X に送った。
