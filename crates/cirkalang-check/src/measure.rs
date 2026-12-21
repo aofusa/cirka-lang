@@ -4,7 +4,7 @@
 //! under what the path to the call has learnt. The obligations are decided
 //! by Z3. `Int` is treated as the mathematical integers.
 
-use crate::walk::{Cond, Facts, SelfCall, Sort};
+use crate::walk::{Assume, Cond, Facts, SelfCall, Sort};
 use cirka_smt::{Expr, Outcome, Query, Solver};
 use cirkalang_elab::eval::Ev;
 use cirkalang_elab::tt::*;
@@ -36,6 +36,12 @@ pub(crate) struct Tr<'a> {
     pub prog: &'a Program,
     pub sorts: &'a HashMap<u32, Sort>,
     pub names: &'a HashMap<u32, String>,
+    /// The types of the variables (by level, [`Facts::var_types`]).
+    var_types: &'a HashMap<u32, Val>,
+    /// The calls of variables that are made where the value of the
+    /// obligation is computed ([`Tr::run_time_calls`]): only those stand
+    /// for their results ([`Tr::stand_in`]).
+    run_time: HashSet<String>,
     pub nat_vars: BTreeSet<String>,
     pub opaque: HashMap<String, String>,
     /// Hypotheses learnt from refined results.
@@ -55,17 +61,21 @@ pub(crate) struct Tr<'a> {
     calls: HashMap<String, Option<Expr>>,
 }
 
-/// Unique SMT names for the variables of a definition.
+/// Unique SMT names for the variables of a definition. The first variable
+/// of a name (the lowest level: a parameter, before the binders of the
+/// predicates walked in the body, such as the `n` of `requires n >= 0` at
+/// a recursive call) keeps it; the others get their level.
 pub(crate) fn smt_names(facts: &Facts) -> HashMap<u32, String> {
-    let mut count: HashMap<&str, usize> = HashMap::new();
-    for n in facts.names.values() {
-        *count.entry(n.as_str()).or_default() += 1;
+    let mut first: HashMap<&str, u32> = HashMap::new();
+    for (l, n) in &facts.names {
+        let f = first.entry(n.as_str()).or_insert(*l);
+        *f = (*f).min(*l);
     }
     facts
         .names
         .iter()
         .map(|(l, n)| {
-            let ok = count.get(n.as_str()) == Some(&1)
+            let ok = first.get(n.as_str()) == Some(l)
                 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                 && !n.starts_with(|c: char| c.is_ascii_digit());
             (*l, if ok { n.clone() } else { format!("{n}${l}") })
@@ -74,16 +84,14 @@ pub(crate) fn smt_names(facts: &Facts) -> HashMap<u32, String> {
 }
 
 impl<'a> Tr<'a> {
-    pub fn new(
-        ev: &'a Ev<'a>,
-        sorts: &'a HashMap<u32, Sort>,
-        names: &'a HashMap<u32, String>,
-    ) -> Tr<'a> {
+    pub fn new(ev: &'a Ev<'a>, facts: &'a Facts, names: &'a HashMap<u32, String>) -> Tr<'a> {
         Tr {
             ev,
             prog: ev.prog,
-            sorts,
+            sorts: &facts.sorts,
             names,
+            var_types: &facts.var_types,
+            run_time: HashSet::new(),
             nat_vars: BTreeSet::new(),
             opaque: HashMap::new(),
             extra: Vec::new(),
@@ -218,6 +226,16 @@ impl<'a> Tr<'a> {
                     }
                     (Some(Sort::Bool), S::Bool) => return Expr::bool_var(self.var_name(*l)),
                     _ => {}
+                }
+            }
+            // A call of a variable (a function given as an argument) that
+            // is made where the value is computed: opaque, with the
+            // refinements of its result type (open item 29).
+            (Val::Neutral(Head::Var(_), sp), _)
+                if sp.iter().all(|e| matches!(e, Elim::App(..))) =>
+            {
+                if let Some(x) = self.stand_in(&v, depth) {
+                    return self.tr(&x, want, depth + 1);
                 }
             }
             (Val::Neutral(Head::Global(g), sp), _)
@@ -503,22 +521,29 @@ impl<'a> Tr<'a> {
     /// A call `v` of a function with a refined result, seen through the
     /// fields of the result: a variable stands for the result, with the
     /// refinements as hypotheses. (Matching on the call itself would
-    /// unfold the function.)
+    /// unfold the function.) The function is a global, or a variable (a
+    /// function given as an argument, whose type is known) when the call is
+    /// made where the value of the obligation is computed (open item 29,
+    /// [`Tr::run_time_calls`]).
     pub fn stand_in(&mut self, v: &Val, depth: u32) -> Option<Val> {
-        let Val::Neutral(Head::Global(g), sp) = v else {
+        let Val::Neutral(h, sp) = v else {
             return None;
         };
         if depth >= 24 || !sp.iter().all(|e| matches!(e, Elim::App(..))) {
             return None;
         }
-        let key = format!(
-            "{:?}",
-            strip_refine(&self.ev.quote(100_000, v), &self.prog.builtins)
-        );
+        let key = self.call_key(v);
         if let Some(x) = self.stand_ins.get(&key) {
             return Some(x.clone());
         }
-        let ps = crate::walk::result_refinements(self.prog, self.ev, *g, sp);
+        let ps = match h {
+            Head::Global(g) => crate::walk::result_refinements(self.prog, self.ev, *g, sp),
+            Head::Var(l) if !sp.is_empty() && self.run_time.contains(&key) => {
+                let ty = self.var_types.get(l)?;
+                crate::walk::applied_refinements(self.ev, ty.clone(), sp)
+            }
+            _ => return None,
+        };
         if ps.is_empty() {
             return None;
         }
@@ -533,6 +558,106 @@ impl<'a> Tr<'a> {
             self.extra.push(h);
         }
         Some(x)
+    }
+
+    /// The key of the call `v` among the stand-ins: the call without its
+    /// marks, so that the same call checked at different places is one.
+    fn call_key(&self, v: &Val) -> String {
+        format!(
+            "{:?}",
+            strip_refine(&self.ev.quote(100_000, v), &self.prog.builtins)
+        )
+    }
+
+    /// The calls of variables (functions given as arguments) in `v`, a
+    /// value computed where its obligation is checked, that are made when
+    /// it is computed (not those in its erased arguments): their results
+    /// have the refinements of the result types of the variables (open item
+    /// 29), as those of globals do. Not a call that is not made (in an
+    /// erased argument, a type or a predicate): the function may not
+    /// return, and its type would then give a false fact. (A global in an
+    /// erased value must be total, BUG-0033; a variable cannot be known to
+    /// be.)
+    pub fn run_time_calls(&mut self, v: &Val, depth: u32) {
+        if depth > 8 {
+            return;
+        }
+        let v = self.ev.force(v.clone());
+        let (ty, args): (Option<Val>, Vec<Val>) = match &v {
+            Val::Neutral(h, sp) if sp.iter().all(|e| matches!(e, Elim::App(..))) => {
+                let ty = match h {
+                    Head::Var(l) => {
+                        if !sp.is_empty() {
+                            let key = self.call_key(&v);
+                            self.run_time.insert(key);
+                            self.stand_in(&v, depth);
+                        }
+                        self.var_types.get(l).cloned()
+                    }
+                    Head::Global(g) => self.prog.type_of(*g).map(|t| self.ev.eval(&Vec::new(), t)),
+                    _ => None,
+                };
+                let args = sp
+                    .iter()
+                    .filter_map(|e| match e {
+                        Elim::App(a, _) => Some(a.clone()),
+                        Elim::Case(..) => None,
+                    })
+                    .collect();
+                (ty, args)
+            }
+            Val::Con(c, args) => (
+                self.prog.type_of(*c).map(|t| self.ev.eval(&Vec::new(), t)),
+                args.clone(),
+            ),
+            _ => return,
+        };
+        // The arguments that the type of the function does not erase.
+        let mut ty = ty;
+        for a in args {
+            let Some(t) = ty.take() else {
+                return;
+            };
+            self.ev.fuel.set(10_000);
+            match self.ev.whnf(t) {
+                Val::Pi(_, m, _, _, c) => {
+                    if m != Mult::Zero {
+                        self.run_time_calls(&a, depth + 1);
+                    }
+                    ty = Some(self.ev.inst(&c, a));
+                }
+                _ => return,
+            }
+        }
+    }
+
+    /// What the binders in scope tell ([`Assume`]), as hypotheses.
+    pub fn assumptions(&mut self, assumed: &[Assume]) -> Vec<Expr> {
+        let mut hyps = Vec::new();
+        for a in assumed {
+            match a {
+                Assume::Holds(h) => hyps.push(self.boolean(h, 0)),
+                Assume::Fact(Val::Data(g, args))
+                    if Some(*g) == self.prog.builtins.equal && args.len() == 3 =>
+                {
+                    let a = self.ev.whnf(args[0].0.clone());
+                    let bool_ty =
+                        matches!(a, Val::Data(d, _) if Some(d) == self.prog.builtins.bool_);
+                    if bool_ty {
+                        let (x, y) = (self.boolean(&args[1].0, 0), self.boolean(&args[2].0, 0));
+                        hyps.push(Expr::eq(x, y));
+                    } else {
+                        let (x, y) = (self.int(&args[1].0, 0), self.int(&args[2].0, 0));
+                        hyps.push(Expr::eq(x, y));
+                    }
+                }
+                Assume::Fact(Val::Data(_, args)) if args.len() == 1 => {
+                    hyps.push(self.boolean(&args[0].0, 0));
+                }
+                Assume::Fact(_) => {}
+            }
+        }
+        hyps
     }
 
     /// `size (f a)` where `f` is total and its result is refined
@@ -677,11 +802,16 @@ pub fn check(ev: &Ev, solver: &Solver, facts: &Facts, m: &Measure) -> Result<(),
         Measure::Given(g) => g.nat,
         Measure::Param(i) => facts.sorts.get(&(*i as u32)) == Some(&Sort::Nat),
     };
-    for SelfCall { args, conds } in &facts.self_calls {
+    for SelfCall {
+        args,
+        conds,
+        assumed,
+    } in &facts.self_calls
+    {
         if args.len() < np {
             return Err(Failure::Partial);
         }
-        let mut tr = Tr::new(ev, &facts.sorts, names);
+        let mut tr = Tr::new(ev, facts, names);
         let (old, new) = match m {
             Measure::Given(g) => {
                 let o = ev.eval(&params, &g.term);
@@ -691,6 +821,10 @@ pub fn check(ev: &Ev, solver: &Solver, facts: &Facts, m: &Measure) -> Result<(),
             Measure::Param(i) => (tr.int(&params[*i], 0), tr.int(&args[*i], 0)),
         };
         let mut hyps: Vec<Expr> = conds.iter().filter_map(|c| tr.cond(c)).collect();
+        // The preconditions of the function and the refinements of its
+        // parameters (and of the binders in scope) hold (open item 25):
+        // each call proves them, or checks them at run time.
+        hyps.extend(tr.assumptions(assumed));
         let mut goal = vec![Expr::lt(new, old.clone())];
         if !nat {
             goal.push(Expr::le(Expr::Int(0), old));

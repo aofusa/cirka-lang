@@ -54,6 +54,10 @@ pub struct Call {
 pub struct SelfCall {
     pub args: Vec<Val>,
     pub conds: Vec<Cond>,
+    /// What the binders in scope tell (the refinements of the parameters,
+    /// the preconditions among them): a measure is checked under it (open
+    /// item 25).
+    pub assumed: Vec<Assume>,
 }
 
 /// A value checked against a refinement type (spec-v0.0.4.md §3): `pred
@@ -143,6 +147,10 @@ pub struct Facts {
     pub sorts: HashMap<u32, Sort>,
     /// Source names of the variables (by level).
     pub names: HashMap<u32, String>,
+    /// The types of the variables (by level): a call of one that is a
+    /// function has the refinements of its result type (open item 29,
+    /// [`crate::measure::Tr::stand_in`]).
+    pub var_types: HashMap<u32, Val>,
     pub obligations: Vec<Obligation>,
 }
 
@@ -152,7 +160,13 @@ pub fn result_refinements(prog: &Program, ev: &Ev, g: GName, sp: &[Elim]) -> Vec
         Global::Def { ty, .. } | Global::Con { ty, .. } | Global::Extern { ty, .. } => ty,
         _ => return Vec::new(),
     };
-    let mut t = ev.eval(&Vec::new(), ty);
+    applied_refinements(ev, ev.eval(&Vec::new(), ty), sp)
+}
+
+/// The refinements of the result of a function of type `ty` applied to
+/// the arguments `sp` (several when nested).
+pub fn applied_refinements(ev: &Ev, ty: Val, sp: &[Elim]) -> Vec<Val> {
+    let mut t = ty;
     for e in sp {
         let Elim::App(a, _) = e else {
             return Vec::new();
@@ -295,6 +309,7 @@ impl<'a> Walker<'a> {
         self.next += 1;
         self.facts.names.insert(l, name.to_string());
         let tv = self.ev.eval(&self.env, ty);
+        self.facts.var_types.insert(l, tv.clone());
         // `{x : {x : A | p} | q}` (several contracts): both hold.
         for (_, p) in subset_layers(self.ev, &tv) {
             let holds = self.ev.apply(p, Val::var(l), Icit::Expl);
@@ -956,6 +971,7 @@ impl<'a> Walker<'a> {
             self.facts.self_calls.push(SelfCall {
                 args,
                 conds: self.conds.clone(),
+                assumed: self.assumed.clone(),
             });
         }
     }

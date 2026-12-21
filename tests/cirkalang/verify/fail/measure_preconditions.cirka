@@ -1,0 +1,18 @@
+-- syntax: legacy
+-- The preconditions of a function are assumed where its measure is checked
+-- (open item 25), but a measure that does not decrease still fails: `same`
+-- calls itself with the same `n`, and the given measure of `up` grows.
+module Main
+
+total
+same : (n : Int) -> Int
+  requires n >= 0
+same n = if n == 0 then 0 else same n
+
+total
+up : (n : Int) -> Int
+  requires n >= 0
+up n = if n > 100 then n else up (n + 1) decreasing n
+
+main : IO ()
+main = pure ()

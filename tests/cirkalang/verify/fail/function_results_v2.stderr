@@ -1,0 +1,15 @@
+error[E0501]: cannot prove the refinement of the result of `Main.neg`: `(neg x) > 0`
+  --> tests/cirkalang/verify/fail/function_results_v2.cirka:12:21
+   |
+12 |     printInt (apply neg 5);
+   |                     ^^^ in `Main.main`
+   = note: counterexample: x = -9223372036854775808
+   = note: it is used as a value of type `Int -> {r : Int | r > 0}`, whose result must have this refinement
+   = help: give the function a result type with this refinement, or pass a function that checks its result
+error[E0501]: cannot prove the refinement `(x - 1) > 0`
+  --> tests/cirkalang/verify/fail/function_results_v2.cirka:13:28
+   |
+13 |     printInt (apply (\x => x - 1) 4);
+   |                            ^^^^^ in `Main.main`
+   = note: counterexample: x = 1
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from

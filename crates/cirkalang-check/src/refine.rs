@@ -12,7 +12,7 @@
 //! assumes it.
 
 use crate::measure::{Tr, smt_names, strip_refine};
-use crate::walk::{Assume, Facts, Obligation};
+use crate::walk::{Facts, Obligation};
 use crate::{Contracts, Place};
 use cirka_diagnostics::Diagnostic;
 use cirka_smt::{Expr, Outcome, Query, Solver};
@@ -285,6 +285,12 @@ pub fn check(
         } else {
             running.contains(&ob.path)
         };
+        // The value is computed where it is checked (code that runs, not
+        // an erased argument, which is computed only when it is checked):
+        // the calls of functions given as arguments in it are made, and
+        // their results have the refinements of their types (open item
+        // 29).
+        let computed = ob.path.is_empty() && !site.erased && !site.hoist;
         let subject = Subject {
             about: if let Some(c) = &site.coerced {
                 About::Coerced(c)
@@ -300,7 +306,9 @@ pub fn check(
             ),
             v2: prog.v2_files.contains(&site.span.file),
         };
-        let Some((verdict, d)) = obligation(ev, solver, prog, facts, &names, ob, &subject) else {
+        let Some((verdict, d)) =
+            obligation(ev, solver, prog, facts, &names, ob, &subject, computed)
+        else {
             continue;
         };
         let at = |d: Diagnostic| d.with_label(site.span, format!("in `{}`", site.def));
@@ -573,6 +581,9 @@ fn spine(t: &Term) -> (&Term, Vec<(&Term, Icit)>) {
     (h, args)
 }
 
+/// Decides the obligation `ob`. `computed`: its value is computed where it
+/// is checked (the calls of variables in it are made, open item 29).
+#[allow(clippy::too_many_arguments)]
 fn obligation(
     ev: &Ev,
     solver: Option<&Solver>,
@@ -581,6 +592,7 @@ fn obligation(
     names: &std::collections::HashMap<u32, String>,
     ob: &Obligation,
     subject: &Subject,
+    computed: bool,
 ) -> Option<(Verdict, Diagnostic)> {
     let holds = ev.apply(ob.pred.clone(), ob.val.clone(), Icit::Expl);
     // Decided by evaluation.
@@ -611,7 +623,12 @@ fn obligation(
             ),
         ));
     };
-    let mut tr = Tr::new(ev, &facts.sorts, names);
+    let mut tr = Tr::new(ev, facts, names);
+    // The calls of functions given as arguments that the value makes have
+    // the refined results of their types, as those of globals do.
+    if computed {
+        tr.run_time_calls(&ob.val, 0);
+    }
     // A call of a function with a refined result stands for itself: its
     // refinements are hypotheses, and the predicate does not unfold it.
     let goal = match tr.stand_in(&ev.force(ob.val.clone()), 0) {
@@ -628,28 +645,7 @@ fn obligation(
         tr.stand_in(&c, 0);
     }
     let mut hyps: Vec<Expr> = ob.conds.iter().filter_map(|c| tr.cond(c)).collect();
-    for a in &ob.assumed {
-        match a {
-            Assume::Holds(h) => hyps.push(tr.boolean(h, 0)),
-            Assume::Fact(Val::Data(g, args))
-                if Some(*g) == prog.builtins.equal && args.len() == 3 =>
-            {
-                let a = ev.whnf(args[0].0.clone());
-                let bool_ty = matches!(a, Val::Data(d, _) if Some(d) == prog.builtins.bool_);
-                if bool_ty {
-                    let (x, y) = (tr.boolean(&args[1].0, 0), tr.boolean(&args[2].0, 0));
-                    hyps.push(Expr::eq(x, y));
-                } else {
-                    let (x, y) = (tr.int(&args[1].0, 0), tr.int(&args[2].0, 0));
-                    hyps.push(Expr::eq(x, y));
-                }
-            }
-            Assume::Fact(Val::Data(_, args)) if args.len() == 1 => {
-                hyps.push(tr.boolean(&args[0].0, 0));
-            }
-            Assume::Fact(_) => {}
-        }
-    }
+    hyps.extend(tr.assumptions(&ob.assumed));
     // The hypotheses learnt while translating (refined results, `Nat`s).
     hyps.extend(tr.var_hyps());
     let mut q = Query {
