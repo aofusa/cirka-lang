@@ -84,12 +84,14 @@ impl Elab<'_> {
     }
 
     /// The trait of `ty`, a type that chooses an instance in the context
-    /// `cx`, and the first of its arguments that has a refinement.
+    /// `cx`, and the first of its arguments that has a refinement. Never
+    /// `Send`, which follows from the structure of the type (spec-v0.0.5.md
+    /// §1.1): no instance is chosen, and it has no methods.
     fn refined_arg(&self, cx: &Cxt, ty: &Val) -> Option<(GName, Val)> {
         let Val::Data(tr, args) = self.whnf(ty) else {
             return None;
         };
-        if !self.prog.traits.contains_key(&tr) {
+        if !self.prog.traits.contains_key(&tr) || Some(tr) == self.prog.builtins.send_trait {
             return None;
         }
         let ev = self.ev();

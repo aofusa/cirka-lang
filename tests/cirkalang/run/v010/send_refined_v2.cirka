@@ -1,0 +1,44 @@
+-- syntax: v2
+-- send_refined.cirka in the v2 syntax (review of BUG-0081): `Send` keeps the
+-- refinements of its type.
+module Main;
+
+import Std.Thread;
+
+fn nz() -> Type { refined(d : Int | d /= 0) }
+
+fn takeDiv(m : MVar nz) -> IO () {
+  do {
+    d <- takeMVar m;
+    printInt (divNZ 100 d);
+  }
+}
+
+fn recvDiv(c : Chan nz) -> IO () {
+  do {
+    d <- recv c;
+    printInt (divNZ 100 d);
+  }
+}
+
+fn readDiv(x : Mutex nz) -> IO () {
+  do {
+    d <- readMutex x;
+    printInt (divNZ 100 d);
+  }
+}
+
+fn main() -> IO () {
+  do {
+    m <- newMVar 5;
+    takeDiv m;
+    e <- newEmptyMVar;
+    putMVar e 4;
+    takeDiv e;
+    c <- newChan;
+    send c 2;
+    recvDiv c;
+    x <- newMutex 10;
+    readDiv x;
+  }
+}

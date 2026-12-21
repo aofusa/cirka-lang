@@ -3207,3 +3207,62 @@ fn base_only_marking_stops_at_the_stack_budget() {
     .join()
     .unwrap();
 }
+
+/// [`trait_prelude`] with `Num` (whose `fromInt` gives the literals of
+/// other types) and `Send`.
+fn num_prelude() -> String {
+    format!(
+        "{}\
+         trait Num a where\n\
+         \x20 fromInt : Int -> a\n\
+         impl Num Int where\n\
+         \x20 fromInt n = n\n\
+         trait Send (a : LType)\n",
+        trait_prelude()
+    )
+}
+
+/// `Send` follows from the structure of the type (spec-v0.0.5.md §1.1): no
+/// instance is chosen and it has no methods, so the type that it is about
+/// keeps its refinements (review of BUG-0081): `mk 5` at `Inv nz`, an
+/// invariant type, as `newMVar 5` at `IO (MVar nz)`. Before, it was
+/// base-only like the type of any trait constraint, and E1200 there. With
+/// another constraint (`Add`), it is base-only: the meta takes `Int`, and
+/// `Inv Int` is not `Inv nz` (E1200). A refined `Send` constraint written
+/// in a type is not E1263.
+#[test]
+fn send_constraints_keep_refined_types() {
+    let defs = "module Main\n\
+                nz : Type\n\
+                nz = {d : Int | primLeInt 1 d}\n\
+                data Inv a = MkInv (a -> a)\n\
+                mk : Send a => a -> Inv a\n\
+                mk x = MkInv (\\y => x)\n\
+                mkA : Add a => a -> Inv a\n\
+                mkA x = MkInv (\\y => add x y)\n\
+                useInv : Inv nz -> Int\n\
+                useInv i = 0\n";
+    ok_with(
+        &num_prelude(),
+        &format!(
+            "{defs}viaSend : Int\n\
+             viaSend = useInv (mk 5)\n\
+             sendNz : Send nz => Int\n\
+             sendNz = 1\n"
+        ),
+    );
+    let (e, _) = elab_with(
+        &num_prelude(),
+        &format!("{defs}viaAdd : Int\nviaAdd = useInv (mkA 5)\n"),
+    );
+    let d = e
+        .diags
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E1200"))
+        .unwrap_or_else(|| panic!("{:?}", codes(&e)));
+    assert!(
+        d.notes.iter().any(|n| n == "expected `Inv nz`")
+            && d.notes.iter().any(|n| n == "   found `Inv Int`"),
+        "{d:?}"
+    );
+}

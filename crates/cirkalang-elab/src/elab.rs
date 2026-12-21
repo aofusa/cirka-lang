@@ -2267,12 +2267,18 @@ impl<'r> Elab<'r> {
                             true,
                         );
                     }
-                    if self.trait_of(&dom).is_some() {
+                    if let Some(tr) = self.trait_of(&dom) {
                         // What the constraint is about is a base type
                         // (BUG-0081): instances are chosen by base types,
                         // and the methods make values of the type that no
                         // refinement is checked on (`x - x`, `fromInt 0`).
-                        self.ev().mark_base_only(cx.lvl(), &dom);
+                        // Not for `Send`, which follows from the structure
+                        // of the type (spec-v0.0.5.md §1.1): no instance is
+                        // chosen, and it has no methods (`newMVar 5` at
+                        // `IO (MVar {d : Int | d /= 0})`).
+                        if Some(tr) != self.prog.builtins.send_trait {
+                            self.ev().mark_base_only(cx.lvl(), &dom);
+                        }
                         self.pending.borrow_mut().push(Pending {
                             meta: m.clone(),
                             cx: cx.clone(),
