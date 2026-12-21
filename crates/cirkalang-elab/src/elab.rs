@@ -2005,6 +2005,7 @@ impl<'r> Elab<'r> {
                 span,
                 erased: self.in_erased_value(),
                 zero_mult: self.at_zero_mult(),
+                head: None,
                 owner: None,
             });
             return meta;
@@ -2083,6 +2084,7 @@ impl<'r> Elab<'r> {
                         span,
                         erased: self.in_erased_value(),
                         zero_mult: self.at_zero_mult(),
+                        head: None,
                         owner: None,
                     });
                     Some(meta)
@@ -2278,6 +2280,7 @@ impl<'r> Elab<'r> {
                             span,
                             erased: self.in_erased_value(),
                             zero_mult: self.at_zero_mult(),
+                            head: runtime_types::head_global(&t),
                             owner: refined_instances::constraint_owner(&t),
                         });
                     }

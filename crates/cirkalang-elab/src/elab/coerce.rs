@@ -220,7 +220,9 @@ impl<'r> Elab<'r> {
     /// The note of E1200 when `expected` or `actual` has an unsolved
     /// base-only meta (`Metas::base_only`, BUG-0081) and the other type a
     /// refinement: a type that a trait constraint is about takes none (`dflt
-    /// : Dflt t => t` used as a `List {d : Int | d /= 0}`).
+    /// : Dflt t => t` used as a `List {d : Int | d /= 0}`). It names the
+    /// trait and the function whose constraint that is (the meta itself
+    /// would print as `_`).
     pub(super) fn base_only_note(&self, cx: &Cxt, expected: &Val, actual: &Val) -> Option<String> {
         let ev = self.ev();
         let base_only_in = |v: &Val| {
@@ -242,16 +244,25 @@ impl<'r> Elab<'r> {
             _ => return None,
         };
         let on_m = |t: &Term| matches!(t, Term::Meta(x) | Term::InsertedMeta(x, _) if *x == m);
-        let goal = self.pending.borrow().iter().find_map(|p| match &p.goal {
-            Goal::Instance(g) => {
-                let q = self.quote(&p.cx, g);
-                term_any(&q, &mut |t| on_m(t))
-                    .then(|| print_term(&self.prog, &mut p.cx.names.clone(), &q))
+        let constraint = self.pending.borrow().iter().find_map(|p| match &p.goal {
+            Goal::Instance(g) if term_any(&self.quote(&p.cx, g), &mut |t| on_m(t)) => {
+                match self.whnf(g) {
+                    Val::Data(tr, _) => Some((tr, p.head)),
+                    _ => None,
+                }
             }
-            Goal::Int { .. } => None,
+            _ => None,
         });
-        let what = match goal {
-            Some(g) => format!("the type `_` here is what the constraint `{g}` is about"),
+        let name = |g: GName| self.prog.short_name(g).to_string();
+        let what = match constraint {
+            Some((tr, Some(f))) => format!(
+                "a type here is what the constraint `{}` of `{}` is about",
+                name(tr),
+                name(f)
+            ),
+            Some((tr, None)) => {
+                format!("a type here is what the constraint `{}` is about", name(tr))
+            }
             None => "a type here is what a trait constraint is about".to_string(),
         };
         Some(format!(

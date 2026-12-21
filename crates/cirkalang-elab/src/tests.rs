@@ -2898,16 +2898,17 @@ fn trait_constrained_metas_take_no_refinements() {
     );
     let d = first("c : Cell nz -> Int\nc x = useCell x\n");
     assert!(
-        d.notes
-            .iter()
-            .any(|n| n.contains("what the constraint `Add (_ x)` is about")),
+        d.notes.iter().any(|n| n.starts_with(
+            "a type here is what the constraint `Add` of `useCell` is about: such a type has \
+             no refinements"
+        )),
         "{d:?}"
     );
     let d = first("firstNZ : List nz\nfirstNZ = dflt\n");
     assert!(
         d.notes
             .iter()
-            .any(|n| n.contains("what the constraint `Dflt _` is about")),
+            .any(|n| n.contains("what the constraint `Dflt` of `dflt` is about")),
         "{d:?}"
     );
 }

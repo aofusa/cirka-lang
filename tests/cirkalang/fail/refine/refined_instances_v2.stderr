@@ -14,7 +14,7 @@ error[E1200]: type mismatch
    = note:    found `_ _`
    = note: expected (unfolded) `List Int`
    = note:    found (unfolded) `_ _`
-   = note: the type `_` here is what the constraint `Dflt (_ _)` is about: such a type has no refinements, as instances are chosen by base types and the values that the methods make are not checked against a refinement
+   = note: a type here is what the constraint `Dflt` of `dflt` is about: such a type has no refinements, as instances are chosen by base types and the values that the methods make are not checked against a refinement
    = help: give the value a type without the refinement here, and check the refinement where it is needed (with `if`)
 error[E1263]: a refined type cannot choose an instance
   --> tests/cirkalang/fail/refine/refined_instances_v2.cirka:52:35

@@ -36,6 +36,9 @@ pub(super) struct Pending {
     /// that the solution gets (a literal whose refined type is known
     /// later) are then not checked at run time ([`RefineSite::erased`]).
     pub zero_mult: bool,
+    /// The global applied here whose type has this constraint (for the
+    /// notes of E1200, BUG-0081).
+    pub head: Option<GName>,
     /// The global applied here, to inserted implicit arguments only, whose
     /// type has this constraint: a refinement in the goal is then written
     /// in that type, and reported there (E1263, BUG-0114).
