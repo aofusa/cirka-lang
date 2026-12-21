@@ -1300,10 +1300,16 @@ fn cirkalang_refinement_aliases_in_every_mode() {
 /// with `verify` and `check`. So are a refinement in the body of a function
 /// on types given as an argument (`Wrap nzOf`, review of BUG-0114: before,
 /// a division by zero) and in the type of a literal, and the type that a
-/// trait constraint is about inside an invariant type (BUG-0081; E1200).
+/// trait constraint is about inside an invariant type (BUG-0081; E1200). So
+/// is a refinement in the type of a variable of an `impl`, whose value is
+/// matched from the type that the instance is chosen for (BUG-0121: before,
+/// the reproductions of the ticket divided by zero with `verify` and
+/// `check`).
 #[test]
 fn cirkalang_refined_instances_in_every_mode() {
     for name in [
+        "refined_impl_vars",
+        "refined_impl_vars_v2",
         "refined_instances",
         "refined_instances_v2",
         "refined_type_functions",

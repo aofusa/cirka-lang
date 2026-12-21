@@ -1,0 +1,28 @@
+error[E1121]: `pos` cannot be used in this type
+  --> tests/cirkalang/fail/refine/refined_impl_vars.cirka:29:11
+   |
+29 | impl {n : pos} -> Width (Sized n) where
+   |           ^^^ the type of `pos` is not known here
+   = note: the heads of implementations are checked before the types of functions
+   = help: only the types of functions and the refinements of the fields of a constructor (`invariant`) may use functions
+error[E1121]: `posOf` cannot be used in this type
+  --> tests/cirkalang/fail/refine/refined_impl_vars.cirka:37:11
+   |
+37 | impl {n : posOf Int} -> Width (Counted n) where
+   |           ^^^^^ the type of `posOf` is not known here
+   = note: the heads of implementations are checked before the types of functions
+   = help: only the types of functions and the refinements of the fields of a constructor (`invariant`) may use functions
+error[E1263]: a refined type cannot choose an instance
+  --> tests/cirkalang/fail/refine/refined_impl_vars.cirka:21:11
+   |
+21 | impl {n : {x : Int | x > 0}} -> Width (Tagged n a) where
+   |           ^^^^^^^^^^^^^^^^^ a refinement in the type of a variable of an `impl`
+   = note: instances are chosen by base types: the refinement `{x : Int | x > 0}` would not be checked
+   = help: write the base type `Int` here, and check the refinement in the methods (with `if`, or by calling a function whose parameter has the refined type)
+error[E1263]: a refined type cannot choose an instance
+  --> tests/cirkalang/fail/refine/refined_impl_vars.cirka:42:17
+   |
+42 | impl {xs : List ({x : Int | x > 0})} -> Width (Listed xs) where
+   |                 ^^^^^^^^^^^^^^^^^^^ a refinement in the type of a variable of an `impl`
+   = note: instances are chosen by base types: the refinement `{x : Int | x > 0}` would not be checked
+   = help: write the base type `Int` here, and check the refinement in the methods (with `if`, or by calling a function whose parameter has the refined type)

@@ -1,0 +1,46 @@
+-- syntax: legacy
+-- The type of a variable of an `impl` cannot have a refinement (BUG-0121):
+-- the value of the variable is matched from the type that the instance is
+-- chosen for (`Tagged 0 Char`) and never checked against the refinement,
+-- which the methods assume (`divNZ 100 n`). Before, `cirka check` passed
+-- with `verify` and `check`, and `main` divided by zero. Now it is E1263 in
+-- every contract mode, written directly or inside an argument. A type
+-- alias or a function on types cannot be used there at all (E1121: the
+-- heads of implementations are checked before the bodies, as in
+-- refined_instances.cirka).
+module Main
+
+data Tagged (n : Int) (a : Type) = MkTagged a
+
+trait Width a where
+  width : a -> Int
+
+divNZ : Int -> {d : Int | d /= 0} -> Int
+divNZ x d = x / d
+
+impl {n : {x : Int | x > 0}} -> Width (Tagged n a) where
+  width _ = divNZ 100 n
+
+pos : Type
+pos = {x : Int | x > 0}
+
+data Sized (n : Int) = MkSized
+
+impl {n : pos} -> Width (Sized n) where
+  width _ = divNZ 100 n
+
+posOf : Type -> Type
+posOf a = {x : Int | x > 0}
+
+data Counted (n : Int) = MkCounted
+
+impl {n : posOf Int} -> Width (Counted n) where
+  width _ = divNZ 100 n
+
+data Listed (xs : List Int) = MkListed
+
+impl {xs : List ({x : Int | x > 0})} -> Width (Listed xs) where
+  width _ = length xs
+
+main : IO ()
+main = print (width (MkTagged 'x' : Tagged 0 Char))

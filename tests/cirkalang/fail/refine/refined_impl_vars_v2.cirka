@@ -1,0 +1,47 @@
+-- syntax: v2
+-- refined_impl_vars.cirka in the v2 syntax (BUG-0121): the type of a
+-- variable of an `impl` cannot have a refinement (E1263), written
+-- directly or inside an argument, whether the variable is passed at run
+-- time (`many`) or erased. A type alias or a function on types cannot be
+-- used there at all (E1121).
+module Main;
+
+data Tagged(n : Int, a : Type) { MkTagged a; }
+
+trait Width(a : Type) { fn width(a) -> Int; }
+
+fn divNZ(x : Int, d : refined(d : Int | d /= 0)) -> Int { x / d }
+
+impl[many n : refined(x : Int | x > 0), implicit a : Type] Width (Tagged n a) {
+  fn width(_) { divNZ 100 n }
+}
+
+fn pos() -> Type { refined(x : Int | x > 0) }
+
+data Sized(n : Int) { MkSized; }
+
+impl[many n : pos] Width (Sized n) {
+  fn width(_) { divNZ 100 n }
+}
+
+fn posOf(a : Type) -> Type { refined(x : Int | x > 0) }
+
+data Counted(n : Int) { MkCounted; }
+
+impl[many n : posOf Int] Width (Counted n) {
+  fn width(_) { divNZ 100 n }
+}
+
+data Listed(xs : List Int) { MkListed; }
+
+impl[many xs : List (refined(x : Int | x > 0))] Width (Listed xs) {
+  fn width(_) { length xs }
+}
+
+data Ghost(n : Int) { MkGhost; }
+
+impl[erased n : refined(x : Int | x > 0)] Width (Ghost n) {
+  fn width(_) { 1 }
+}
+
+fn main() -> IO () { print (width (MkTagged 'x' : Tagged 0 Char)) }

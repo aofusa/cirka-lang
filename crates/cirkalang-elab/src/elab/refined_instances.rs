@@ -10,7 +10,11 @@
 //! `Wrap nzOf`, which a constraint of an `impl` may apply) is rejected
 //! (E1263) in every type that chooses an instance:
 //! the head and the constraints of an `impl`, a constraint written in a
-//! type (`C t =>`, `[C t]`, `Has e es`), a supertrait. The goals of
+//! type (`C t =>`, `[C t]`, `Has e es`), a supertrait. So is a refinement
+//! in the type of a variable of an `impl` (`impl[many n : {x : Int | x >
+//! 0}] Width (Tagged n a)`, BUG-0121): the value of the variable is
+//! matched from the type that the instance is chosen for, and never checked
+//! against the refinement, which the methods would assume. The goals of
 //! instance search are then without refinements: the types that the
 //! constraints of a function are about are base-only metas where it is
 //! applied (`Metas::base_only`, BUG-0081), and a goal that still has one (a
@@ -30,11 +34,26 @@ pub(super) enum InstanceSite {
     ImplHead,
     /// A constraint of an `impl`.
     ImplContext,
+    /// The type of a variable of an `impl` (BUG-0121): the whole type, not
+    /// the arguments of a trait.
+    ImplVar,
     /// A constraint written in a type (`C t =>`, `[C t]`, an implicit
     /// parameter whose type is a trait).
     Constraint,
     /// A supertrait of a trait.
     Supertrait,
+}
+
+/// What has a refinement in an E1263 ([`Elab::refined_instance_error`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refined {
+    /// An argument of a trait other than `Has`.
+    TraitArg,
+    /// An argument of `Has`: an effect, whose handler is found by its base
+    /// type.
+    Effect,
+    /// The type of a variable of an `impl`.
+    ImplVar,
 }
 
 /// A type that chooses an instance, checked for refinements once the type
@@ -153,8 +172,17 @@ impl Elab<'_> {
 
     /// E1263 for the recorded type `s` ([`Elab::check_instance_types`]).
     fn check_instance_type(&self, s: &InstanceType) {
-        let Some((tr, arg)) = self.refined_arg(s.cx.lvl(), &s.ty) else {
-            return;
+        let (kind, arg) = match s.site {
+            InstanceSite::ImplVar => {
+                if !self.ev().refined_anywhere(s.cx.lvl(), &s.ty) {
+                    return;
+                }
+                (Refined::ImplVar, s.ty.clone())
+            }
+            _ => match self.refined_arg(s.cx.lvl(), &s.ty) {
+                Some((tr, arg)) => (self.refined_kind(tr), arg),
+                None => return,
+            },
         };
         if self.has_error(&s.cx, &arg) {
             return;
@@ -169,13 +197,23 @@ impl Elab<'_> {
         let what = match s.site {
             InstanceSite::ImplHead => "a refinement in the head of an `impl`",
             InstanceSite::ImplContext => "a refinement in a constraint of an `impl`",
-            InstanceSite::Constraint if Some(tr) == self.prog.builtins.has_trait => {
+            InstanceSite::ImplVar => "a refinement in the type of a variable of an `impl`",
+            InstanceSite::Constraint if kind == Refined::Effect => {
                 "a refinement in a `Has` constraint"
             }
             InstanceSite::Constraint => "a refinement in a constraint",
             InstanceSite::Supertrait => "a refinement in a supertrait",
         };
-        self.report(self.refined_instance_error(&s.cx, tr, &arg, at, what, false));
+        self.report(self.refined_instance_error(&s.cx, kind, &arg, at, what, false));
+    }
+
+    /// What an argument of the trait `tr` with a refinement is.
+    fn refined_kind(&self, tr: GName) -> Refined {
+        if Some(tr) == self.prog.builtins.has_trait {
+            Refined::Effect
+        } else {
+            Refined::TraitArg
+        }
     }
 
     /// Whether `goal`, the goal of instance search at `span`, for which an
@@ -202,19 +240,21 @@ impl Elab<'_> {
             return true;
         }
         let what = format!("the instance for `{}` is chosen here", self.show(cx, goal));
-        self.report(self.refined_instance_error(cx, tr, &arg, span, &what, true));
+        let kind = self.refined_kind(tr);
+        self.report(self.refined_instance_error(cx, kind, &arg, span, &what, true));
         true
     }
 
-    /// E1263: `arg`, an argument of the trait `tr` in a type that chooses an
-    /// instance, has a refinement; the label at `at` says `what`. Where the
+    /// E1263: `arg`, an argument of a trait in a type that chooses an
+    /// instance, or the type of a variable of an `impl` (as `kind` says),
+    /// has a refinement; the label at `at` says `what`. Where the
     /// instance is chosen (`use_site`), the type to use instead is said;
     /// where the type is written, the type to write and where to check the
     /// refinement, worded in the syntax of the file at `at`.
     fn refined_instance_error(
         &self,
         cx: &Cxt,
-        tr: GName,
+        kind: Refined,
         arg: &Val,
         at: Span,
         what: &str,
@@ -233,20 +273,30 @@ impl Elab<'_> {
             .as_ref()
             .and_then(|l| ev.strip_refinements(lvl, l, true))
             .map(|b| self.show(cx, &b));
-        let has = Some(tr) == self.prog.builtins.has_trait;
-        let chosen = if has {
+        let chosen = if kind == Refined::Effect {
             "the handler of an effect is found by its base type"
         } else {
             "instances are chosen by base types"
         };
-        let fix = if has {
-            "check the refinement where the values of the effect are used (with `if`)"
-        } else if self.in_v2(at) {
-            "check the refinement in the methods (with `if`, or by calling a function that \
-             `requires` it) or where the values are made"
+        // The value of a variable of an `impl` is not made: it is matched
+        // from the type that the instance is chosen for.
+        let made = if kind == Refined::ImplVar {
+            ""
         } else {
-            "check the refinement in the methods (with `if`, or by calling a function whose \
-             parameter has the refined type) or where the values are made"
+            " or where the values are made"
+        };
+        let fix = if kind == Refined::Effect {
+            "check the refinement where the values of the effect are used (with `if`)".to_string()
+        } else if self.in_v2(at) {
+            format!(
+                "check the refinement in the methods (with `if`, or by calling a function that \
+                 `requires` it){made}"
+            )
+        } else {
+            format!(
+                "check the refinement in the methods (with `if`, or by calling a function whose \
+                 parameter has the refined type){made}"
+            )
         };
         let write = match base {
             Some(b) => format!("write the base type `{b}` here"),

@@ -1443,6 +1443,12 @@ impl<'r> Elab<'r> {
                 None => self.fresh_meta(&cx, v.span),
             };
             let kv = self.eval(&cx, &k);
+            // The value of the variable is matched from the type that the
+            // instance is chosen for: a refinement of it would not be
+            // checked (BUG-0121).
+            if let Some(e) = &v.kind {
+                self.record_instance_type(&cx, &kv, e, InstanceSite::ImplVar);
+            }
             let m = match v.mult {
                 // `impl[erased n : Nat]`, `impl[many n : Int]` (FEAT-0305).
                 Some(m) => {
