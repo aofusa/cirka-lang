@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A top-level value is shared by all its uses: it cannot keep a linear
 -- value (BUG-0015).
 

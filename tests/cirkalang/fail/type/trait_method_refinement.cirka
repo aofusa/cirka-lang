@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- BUG-0073: the types of trait methods are checked before functions and

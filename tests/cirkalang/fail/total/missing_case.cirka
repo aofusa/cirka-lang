@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Without `partial`, missing cases are still an error.

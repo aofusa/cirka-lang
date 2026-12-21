@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The two endpoints of a channel follow dual protocols (spec-v0.0.7.md
 -- §3.3): a peer whose protocol is not the dual of the other one's is a
 -- type error.

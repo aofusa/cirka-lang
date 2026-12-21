@@ -1,5 +1,5 @@
 error[E1116]: `Hash` cannot be derived
- --> tests/cirkalang/fail/type/derive_unknown.cirka:3:24
+ --> tests/cirkalang/fail/type/derive_unknown.cirka:4:24
   |
-3 | data T = MkT deriving (Hash)
+4 | data T = MkT deriving (Hash)
   |                        ^^^^ only `Eq`, `Ord`, `Show`, `Drop` and `Release` can be derived

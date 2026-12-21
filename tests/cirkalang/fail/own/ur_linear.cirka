@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- `Ur` holds its value unrestricted (spec-v0.0.2.md §5.6): a closure that
 -- captures a linear value cannot be put in it.
 data Tok : LType where

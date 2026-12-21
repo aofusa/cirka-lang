@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A handle cannot leave its region (spec-v0.0.3.md §3.1).
 import Data.Region
 

@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Signature cycles whose first use is in a tuple that is inferred

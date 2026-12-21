@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A mismatched argument is reported once (BUG-0037): the type variable
 -- that the argument would have fixed (`b`, with `Show b`) stays unknown,
 -- and its constraint is not reported again as an instance that cannot be

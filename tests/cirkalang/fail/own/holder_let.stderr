@@ -1,9 +1,9 @@
 error[E0303]: linear variable `g` is used more than once
-  --> tests/cirkalang/fail/own/holder_let.cirka:16:19
+  --> tests/cirkalang/fail/own/holder_let.cirka:17:19
    |
-15 |   let g = f (MkTok 3) in
+16 |   let g = f (MkTok 3) in
    |             --------- its value holds this linear value
-16 |   printInt (g 1 + g 2)
+17 |   printInt (g 1 + g 2)
    |             - first use
    |                   ^
    = note: `g` is linear because its value holds a linear value

@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A refutable pattern in `do` needs alternatives for the other cases
 -- (spec-v0.0.3.md §5).
 choose : Int -> IO (Maybe Int)

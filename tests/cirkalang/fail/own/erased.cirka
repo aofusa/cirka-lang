@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 bad : (0 n : Int) -> Int

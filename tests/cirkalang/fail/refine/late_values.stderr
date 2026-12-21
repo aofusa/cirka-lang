@@ -1,42 +1,42 @@
 error[E0501]: the refinement `(1 - 1) /= 0` does not hold
-  --> tests/cirkalang/fail/refine/late_values.cirka:25:35
+  --> tests/cirkalang/fail/refine/late_values.cirka:26:35
    |
-25 | difference = sum (map (divNZ 10) [1 - 1])
+26 | difference = sum (map (divNZ 10) [1 - 1])
    |                                   ^^^^^ in `Main.difference`
    = note: it evaluates to `False`
 error[E0501]: the refinement `zero /= 0` does not hold
-  --> tests/cirkalang/fail/refine/late_values.cirka:28:31
+  --> tests/cirkalang/fail/refine/late_values.cirka:29:31
    |
-28 | method = sum (map (divNZ 10) [zero])
+29 | method = sum (map (divNZ 10) [zero])
    |                               ^^^^ in `Main.method`
    = note: it evaluates to `False`
 error[E0501]: the refinement `(sum (1 :: (-1 :: Nil))) /= 0` does not hold
-  --> tests/cirkalang/fail/refine/late_values.cirka:31:32
+  --> tests/cirkalang/fail/refine/late_values.cirka:32:32
    |
-31 | summed = sum (map (divNZ 100) [sum [1, -1]])
+32 | summed = sum (map (divNZ 100) [sum [1, -1]])
    |                                ^^^^^^^^^^^ in `Main.summed`
    = note: it evaluates to `False`
 error[E0501]: the refinement `(sub5 5) /= 0` does not hold
-  --> tests/cirkalang/fail/refine/late_values.cirka:34:27
+  --> tests/cirkalang/fail/refine/late_values.cirka:35:27
    |
-34 | helper = apply (divNZ 10) (sub5 5)
+35 | helper = apply (divNZ 10) (sub5 5)
    |                           ^^^^^^^^ in `Main.helper`
    = note: it evaluates to `False`
 error[E0501]: the refinement `(5 - 5) /= 0` does not hold
-  --> tests/cirkalang/fail/refine/late_values.cirka:38:30
+  --> tests/cirkalang/fail/refine/late_values.cirka:39:30
    |
-38 | mixed = sum (map (divNZ 10) [5 - 5, ok]) + sum (map (divNZ 10) [ok, 5 - 5])
+39 | mixed = sum (map (divNZ 10) [5 - 5, ok]) + sum (map (divNZ 10) [ok, 5 - 5])
    |                              ^^^^^ in `Main.mixed`
    = note: it evaluates to `False`
 error[E0501]: the refinement `(5 - 5) /= 0` does not hold
-  --> tests/cirkalang/fail/refine/late_values.cirka:38:69
+  --> tests/cirkalang/fail/refine/late_values.cirka:39:69
    |
-38 | mixed = sum (map (divNZ 10) [5 - 5, ok]) + sum (map (divNZ 10) [ok, 5 - 5])
+39 | mixed = sum (map (divNZ 10) [5 - 5, ok]) + sum (map (divNZ 10) [ok, 5 - 5])
    |                                                                     ^^^^^ in `Main.mixed`
    = note: it evaluates to `False`
 error[E0501]: the refinement `False` does not hold
-  --> tests/cirkalang/fail/refine/late_values.cirka:41:57
+  --> tests/cirkalang/fail/refine/late_values.cirka:42:57
    |
-41 | outside = sum (map (A.index (A.fromList [10, 20, 30])) [1 - 2])
+42 | outside = sum (map (A.index (A.fromList [10, 20, 30])) [1 - 2])
    |                                                         ^^^^^ in `Main.outside`
    = note: it evaluates to `False`

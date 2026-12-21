@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A `Handle` and a callback are passed only to runtime functions
 -- (`extern "cirka"`), never to C; the runtime takes no other data
 -- (spec-v0.0.5.md §2.1, E1270).

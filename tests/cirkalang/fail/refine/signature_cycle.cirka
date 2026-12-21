@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- A type may use the functions declared after it, but the types of

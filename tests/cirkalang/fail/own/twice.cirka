@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 twice : (1 u : Unique Int) -> Int

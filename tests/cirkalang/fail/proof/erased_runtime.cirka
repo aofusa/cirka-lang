@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- E0507 (BUG-0033): a function value of the program applied in an erased

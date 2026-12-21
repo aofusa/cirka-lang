@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A partial application keeps its linear argument: the binding is linear
 -- (BUG-0015).
 

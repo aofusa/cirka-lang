@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Only the libraries of the compiler may declare primitives (BUG-0023):
 -- this one reads an array without a bounds check.
 import Data.Array as A

@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- The function types inside other types must have the same refinements

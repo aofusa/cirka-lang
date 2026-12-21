@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The handles of the Vulkan module are only made by it, from what Vulkan
 -- gave: their constructors are private (spec-v0.0.6.md §2, §3, E1106).
 module Main

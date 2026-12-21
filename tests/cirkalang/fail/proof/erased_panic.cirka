@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- E0507 (BUG-0033): an erased value is never computed, so it must be total.

@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The indices of `at` are checked against the dimensions in the type when
 -- the program is checked (spec-v0.0.6.md §4.2).
 import Linalg

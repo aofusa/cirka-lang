@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- The heads of implementations are checked before the types of functions,

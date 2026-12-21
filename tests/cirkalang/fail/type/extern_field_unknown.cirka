@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- An unknown type in a field of a struct of an extern block is reported
 -- once (BUG-0085: each copy of the declaration reported it again).
 module Main

@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- E0506: a proof must be total (it is erased, so it must really exist).

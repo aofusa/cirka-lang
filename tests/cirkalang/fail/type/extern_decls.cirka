@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The declarations of extern blocks are checked (spec-v0.0.6.md §1.9):
 -- field types, structs without fields or containing themselves, the
 -- shapes of `"dynamic"`, `"wrapper"` and `"&sym"`, symbol names, variadic

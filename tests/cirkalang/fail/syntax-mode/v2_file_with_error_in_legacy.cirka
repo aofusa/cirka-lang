@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A file in the v2 syntax with a syntax error, read in the legacy one:
 -- it parses in neither, so the legacy errors stay, and the first notes
 -- the line that looks like the v2 syntax (FEAT-0306).

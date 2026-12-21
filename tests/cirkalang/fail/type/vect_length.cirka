@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 data Vect : (0 n : Nat) -> (a : Type) -> Type where

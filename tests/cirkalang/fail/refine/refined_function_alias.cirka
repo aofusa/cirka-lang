@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- A refinement written through a type alias is not seen where a value is

@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Two types that print alike but are not the same (FEAT-0306, BUG-0083):
 -- the `Maybe` of this module and that of the Prelude. The mismatch says
 -- so, and how to find where the types part.

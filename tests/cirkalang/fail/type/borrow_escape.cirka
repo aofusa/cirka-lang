@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The token of a borrow cannot leave it (spec-v0.0.3.md §2.1): its type
 -- mentions the region, which is bound inside the block.
 import Data.Array.Unboxed as U

@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 trait B a => A a where
