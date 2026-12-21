@@ -411,3 +411,92 @@ ADR の行と §9.1 の設計判断の番号は後の文書の作業で付ける
   ADR-160 の行: `cirka bindgen` は v2 を `cirka fmt` の正規形で書く (`cirka-bindgen` は整形器に依存せず、`cirka` が
   `cli::main_with_format` に整形の関数を渡す。整形できなければ表示したままの文と警告)。01-architecture.md の
   `cirka-bindgen` の行と 10-testing.md の bindgen の行 (`bindgen_v2_output_passes_fmt_check`) にも加える。
+
+### 項目 3: テストの印付けと既定切替の準備 (Lane D)
+
+項目 3 の準備 (Unit M1)。ハーネスがテストのソースを既定の構文に頼らずに読むようにし (下の規則)、既定の構文に頼って
+legacy と読まれていたテストのソースのすべてに印を付けた (残す legacy のテストだけでなく)。既定を v2 にしてもテストは
+変わらない。後の単位で v2 に移すファイルは変換するときに印を外し、legacy のまま残すものは印を残す。`Syntax::DEFAULT` と
+`LIBRARY_SYNTAX` は legacy のままで、コンパイラの振る舞いは変わらない。
+
+**テストのソースの構文 (ハーネスの規則)**
+
+- 規則の順: (1) ヘッダ `-- syntax: v2|legacy`、(2) 名前、(3) 最も近い `cirka.toml` の `syntax` (キーがなければ既定)、
+  (4) 既定 (`Syntax::DEFAULT`)。名前で v2 なのは `.v2.cirka`・`parse-v2/`・`fail/syntax-v2/`。名前で legacy なのは
+  ヘッダを書けない 2 種類: bindgen の legacy の正解 (`bindgen/gen/<case>.cirka`。`cirka bindgen` の出力そのもの) と
+  `cirka fmt --to-v2` の入力 (`fmt-to-v2/`。変換は注釈を写すので、ヘッダを書くと期待出力の `.v2` にも入る)。
+- `in_v2` (`tests/cirkalang.rs`。v2 のソースの整形と注釈の検査、legacy の変換の集まりが使う): 最後の既定を `false`
+  固定から `Syntax::DEFAULT == Syntax::V2` に、`cirka.toml` の判定を `p.syntax.unwrap_or(Syntax::DEFAULT)` にし、
+  名前の規則 (legacy の 2 つ) を加えた。
+- `compile_cirka_with`: 呼び出し側が `--syntax=` を渡さなければ、ファイルのヘッダを `--syntax=` にして渡す
+  (`cirka_integration::syntax_flag`、`tests/lib.rs`)。`compile_case` (run・エラー・verify) はこれを通るだけになり、
+  `same-cost-as` の手書きの版・`mir_of`・フラグを固定したテストも、ファイルのヘッダの構文で読む。
+- `cirkalang_modules`: `Main.cirka` のヘッダの構文でモジュールを読む (`Options::syntax`。ヘッダがなければ既定)。
+- 単体テスト: legacy の文を埋め込む `cirkalang-resolve`・`-elab`・`-check`・`-lower` のテストは `Syntax::Legacy` を
+  明示する。`cirkalang-resolve` の `LibLoader` は、テストのライブラリの文が legacy なので `LIBRARY_SYNTAX` でなく
+  `Syntax::Legacy` で読む。`cirkalang-lower` は本物の Prelude をライブラリとして (`LIBRARY_SYNTAX`・
+  `Chooser::Compiler`) 渡す (`LibPrelude`): `LIBRARY_SYNTAX` を v2 にして Prelude を変換しても、テストのプログラム
+  (legacy) と Prelude をそれぞれの構文で読む。
+- legacy のまま残るプログラムの文には `--syntax=legacy` を明示した: bindgen の `cirka_accepts`・`VULKAN_MAIN`・
+  `bindgen_run` の `Main.cirka` (`cirka bindgen` と `cirka run` の両方)、driver の `ARGS_PROG`、
+  `cirkalang_verify_libraries`、`cirkalang_json_diagnostics` の `no_cap` (E1011 で失敗して素通りしないことも確かめる)、
+  `cirka` の単体テスト (legacy-nat と `compile_with_library_dirs_counts_them_as_libraries`)、`fmt_cli.rs` の
+  `fmt_reports_in_json` (下の切替の確認で見つけた)。driver の `net_recv_empty` の 2 つの `-O2` のビルドはヘッダの構文。
+- `bench/run.sh`: CirkaLang の版 (`main.cirka`・`direct.cirka`) を `cirka build -O2` で作れなければ、
+  「bench/run.sh: \`cirka build -O2 <src>\` failed, so its row is missing:」とコンパイラのエラーを出し、最後に
+  「bench/run.sh: not built: <src> …」で終了コード 1 になる (以前は `2>/dev/null` で行が黙って消えた)。aCHC の行は
+  従来どおり。
+
+**印**
+
+- 既定に頼って legacy と読まれていた 299 ファイルの 1 行目に `-- syntax: legacy` を加えた (先頭の注釈の中なので、ほかの
+  ヘッダのキーもそのまま読める): run 120・fail 111・verify 21・parse 15・modules 12・contracts 11・test 5・extern 1・
+  bindgen/run 3。`--syntax=legacy` を渡すテストのファイル (`contracts/refine_erased`・bindgen/run の 3 つの
+  `Main.cirka`) にも付けた: `in_v2` はヘッダ・名前・`cirka.toml` だけを読むので、印がないと既定を v2 にしたとき v2 の
+  ソースと見なされる。
+- 印を付けないもの: 名前で legacy と決まる bindgen/gen の legacy の正解 5 (extern・features・keywords・names・wide) と
+  fmt-to-v2 の入力 11 (`fail/` の 7 を含む)。legacy でないもの: `fmt/` の 5 (v2 の文の整形の入力。既定が v2 になると
+  v2 のソースの検査に入り、通る) と `packages/wrong_syntax/shapes` (v2 の文でキーがない。既定の切替で作り直す)。
+- パッケージ: キーのない legacy のパッケージ 15 の `cirka.toml` に `syntax = "legacy"` を加えた (`edition` は
+  そのまま): abstract/app、cycle/{app,lib-a}、diamond/{app,base-lib,math-tools,util}、mixed_syntax/old-lib、
+  outside/{app,util}、undeclared/{app,base-lib,util}、wrong_name/{app,util}。
+- 期待出力: 位置を含む 123 ファイル (fail 109・verify/fail 10・modules 4) を作り直した。すべて行のずれだけ (前の版の
+  位置・ガターの行番号・`on line N` のうち印を付けたファイルのものを 1 つずらし、字下げを除いて比べた)。
+  `fail/syntax-mode/v2_file_in_legacy.cirka` は注釈の「(the default)」を同じ行で「(its header)」に変えた。run・parse
+  などの出力 (`.stdout`・`.ast`・`.rn`) は位置を含まないので変わらない。
+
+**既定を v2 にしたときの確認 (一時的な変更、コミットしない)**
+
+Docker の中で `Syntax::DEFAULT` を `Syntax::V2` に書き換え (ジョブの最後に戻す)、cirkalang-* (syntax・resolve・elab・
+check・lower・fmt)・cirka-bindgen・cirka の単体テストと、cirkalang (パッケージのテストを含む)・bindgen・driver・bench の
+統合テストを走らせた。落ちたのは 8 件で、7 件は既定の切替のときに予定している変更、1 件は固定の見落とし:
+
+- `cirka` の単体テスト `parses_the_syntax_flag` (`Syntax::DEFAULT == Syntax::Legacy` の assert) と
+  `compiles_a_program_in_the_v2_syntax` (フラグなしの v2 のプログラムに E1011 を期待)。
+- `fmt_cli.rs` の `fmt_rejects_legacy_without_to_v2` (「read in the legacy syntax: the default syntax」を期待)。
+- bench の `bench_programs` (題材の `main.cirka`・`direct.cirka` が legacy の文で E1011) と `http_server`
+  (`bench/http-server/server.cirka`)。driver の `optimized_mir_of_both_frontends_reads_back` (bench の spectral-norm の
+  ビルド)。
+- cirkalang の `cirkalang_packages` の `wrong_syntax` (shapes が v2 と読まれて動き、E1011 の代わりに `6` を出す)。
+- 見落とし: `fmt_cli.rs` の `fmt_reports_in_json` (legacy の文を既定で読んで E1013 を期待)。`--syntax=legacy` を
+  渡すようにし、既定を v2 にしても通ることを確かめた。
+- ほかはすべて通った (bindgen 10 件、cirkalang 41 件のうち 40 件、driver 8 件のうち 7 件、cirkalang-* と cirka-bindgen の
+  単体テスト)。USAGE の文 (`main.rs`・`fmt.rs`) を確かめるテストはない。
+- 確認 (既定は legacy のまま、最後の木): fmt・clippy、単体テスト (cirkalang-syntax 68・-resolve 30・-elab 78・-check 22・
+  -lower 3・-fmt 50・cirka-bindgen 19・cirka 16 と `fmt_cli` 11)・`scripts/build-runtime.sh`・統合テスト (cirkalang 41・
+  bindgen 10・driver 8・bench 2) がすべて通った。
+
+**既定の切替と変換で残ること**
+
+- `cirka fmt --to-v2` は注釈を写すので、印を付けたファイルを変換すると出力の先頭に `-- syntax: legacy` が残る。そのまま
+  では `in_v2` とハーネスが legacy と見なすので、v2 に移すときに印を外す (変換で `-- syntax:` の行を書き換える案もある)。
+- 予定の変更 (bench の変換、`wrong_syntax` の作り直し、`cirka` の単体テスト・`fmt_cli.rs`・USAGE の文、
+  `cirkalang_verify_libraries` の v2 への切替) は既定の切替のコミットで行う。
+
+**文書の作業で改める所**
+
+- 10-testing.md のヘッダの説明と表 (run・エラー・verify の「`-- syntax: v2` のものは v2 の構文」): legacy のテストは
+  `-- syntax: legacy` を書く。ソースの構文の規則 (ヘッダ・名前・`cirka.toml`・既定) と名前の規則 (`bindgen/gen/`・
+  `fmt-to-v2/` は legacy)、`compile_cirka_with` と `cirkalang_modules` がヘッダを読むこと、legacy のパッケージは
+  `syntax = "legacy"` を書くこと。
+- 10-testing.md §5 (性能の計測): `bench/run.sh` は CirkaLang の版を作れない題材を報告して失敗する。
