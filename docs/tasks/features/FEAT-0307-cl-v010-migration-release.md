@@ -536,3 +536,82 @@ check・lower・fmt)・cirka-bindgen・cirka の単体テストと、cirkalang (
   `syntax = "legacy"` を書くこと。失敗のテストは自分の構文で読まれていることを確かめる (`read_in_its_syntax`。わざと
   他方の構文で読むのは `fail/syntax-mode/` と `packages/wrong_syntax` だけ)。
 - 10-testing.md §5 (性能の計測): `bench/run.sh` は CirkaLang の版を作れない題材を報告して失敗する。
+
+### 項目 3: ライブラリの v2 移行 (Lane D)
+
+項目 3 の 1 つ目 (Unit M2)。標準ライブラリの 28 ファイルを v2 の構文にし、同じコミットで `LIBRARY_SYNTAX` を v2 にした
+(625295b)。ライブラリはプログラムの構文によらず v2 で読む。`Syntax::DEFAULT` は legacy のまま。その後のコミットで
+BUG-0111 を直した (下)。
+
+**変換**
+
+- コマンド: 変換の前のコンパイラ (リリースビルド、`LIBRARY_SYNTAX` は legacy) で 1 回だけ、
+  `cirka fmt --to-v2 $(find lib/cirkalang -name '*.cirka' ! -path '*/vulkan/Vulkan/Sys.cirka' | sort)`。27 ファイル、
+  `--lift-requires` なし (`requires` は最後の明示の引数の `refined(...)` になる)。14.46 秒、ピーク RSS 473,832 KB。
+  すべて変換でき、`cirka fmt --check --syntax=v2` を通った (0.41 秒)。
+- 行数は 5,573 → 8,186 (core 12 ファイル 2,874 → 4,137、std 13 ファイル 1,803 → 2,259、linalg 250 → 478、
+  vulkan/Vulkan.cirka 646 → 1,312)。手の修正の後は 8,187。
+- 手の修正は注釈の中の例だけ。変換は注釈をそのまま写すので、legacy の構文の例が残った。
+  - Prelude の `Ur` の注釈: `case read u i of (u, MkUr x) => ...` を `match read u i { (u, MkUr x) => ...; }` に。
+  - Prelude の洗練型の注釈: `{x : a | p}` を `refined(x : a | p)` に (legacy の書き方を括弧で添えた。1 行増えた)。
+  - Data.Array・Data.Array.Unboxed の `borrow arr as a in do { ... }` と Std.Fs の `borrowIO f as h in do { ... }` から
+    `in` を除いた (v2 の `in` は領域に名前を付ける)。
+  - Data.Borrow の 12〜14 行の注釈は両方の構文を説明しているので、そのままにした。
+- `cirka fmt --check --syntax=v2 lib/cirkalang` (28 ファイル) は 1.13〜1.16 秒、ピーク RSS 約 78.6 MB (3 回、手の修正の
+  前)。Sys だけでは 0.76〜0.85 秒、約 81 MB。最後の木 (BUG-0111 の後) でも通る。新しいテスト
+  `cirkalang_library_is_formatted` が同じ検査をする。
+
+**Vulkan/Sys.cirka**
+
+- `tests/bindgen.rs` の `bindgen_system_headers` が `syntax: V2` で印字し、`cirka::format_bindgen_v2` で整形して
+  `check_expect` で比べる (bless で作り直した)。legacy の出力との宣言ごとの比較 (`same_declarations_by`) は残した。
+- vulkan_core.h は 4,471 宣言 (関数 623、レコード 991)。Sys は 30,826 行、1,028,473 バイト (legacy は 20,392 行、
+  982,060 バイト)。Sys の印字と整形は 894.85 ms。同じテストの、ヘッダ全体の v2 の出力の整形は 933.29 ms (整形前の
+  21,648 行のうち 100 桁を超える行が 2,502、整形後の 30,825 行では 194)、二つの構文の出力の比較は 402.39 ms。出力の
+  検査は v2 で 6.63 秒 (legacy は 7.64 秒)、`-O2` のコンパイルは 6.79 秒。テスト全体は 28.45 秒。
+- CLI の `cirka bindgen --syntax=v2` は 1.74〜1.76 秒、ピーク RSS 約 150 MB (3 回)。出力は 1 行目 (ヘッダのパスの
+  注釈) のほかはライブラリの Sys と同じ。
+
+**切替とテスト (625295b)**
+
+- `crates/cirkalang-resolve` の `LIBRARY_SYNTAX` を `Syntax::V2` にした。
+- `TO_V2_LIBRARY` (変換の集まり) は、ライブラリの代わりに凍結した legacy の写しを変換する: Data.Nat・Data.Fin・
+  Data.Vect・Data.Borrow・Foreign (`tests/cirkalang/fmt-to-v2/lib/`。`.cirka` は移す前のライブラリ、`.v2` は今の
+  ライブラリのモジュールと同じ)。`cirkalang_fmt_to_v2_passes_impl_values` は写しの変換とライブラリの Foreign の両方を
+  確かめる。legacy の集まりはライブラリを含まない (件数の下限 250)。
+- `cirkalang-syntax` の `legacy_trial_reads_the_libraries` は `legacy_trial_reads_the_legacy_tests` (legacy のテストの
+  ソース) に、`cirka` の `compile_with_library_dirs_counts_them_as_libraries` はライブラリの文を v2 にした。
+- 期待出力の変化は 1 つ: `fail/type/type_at_runtime.stderr` の E1240 の help のうち、`Prelude.::` (2 か所) と
+  `Prelude.const` を呼ぶ所が「pass it to a parameter of multiplicity 0」から「pass it to an `erased` parameter」に
+  なった。help は呼ばれる関数の宣言の構文で書く (FEAT-0306 の 15cfeb3、`report_type_at_runtime` の `declared_in_v2`)
+  ので、Prelude が v2 になって変わった。プログラムの関数 (`Main.h`) の help は変わらない。
+
+**ゼロ変化の確認 (625295b の前と後)**
+
+- `-O2 --emit=llvm`: bench の CirkaLang の 14 本 (`main.cirka`・`direct.cirka`・`http-server/server.cirka`) と run の
+  134 テスト。前と後で 148 ファイルすべて同じ (差 0 行、どちらも 35,341,682 バイト)。前の出力を 8 つ出し直して同じ。
+- 単体テスト (cirkalang-syntax 68・-resolve 30・-elab 78・-check 22・-lower 3・-fmt 50・cirka-bindgen 19・cirka 16 と
+  `fmt_cli` 11)、統合テスト (bless して cirkalang 44・bindgen 10・driver 8・bench 2・workspace 4・harness_selftest 6)、
+  fmt、clippy がすべて通った。bless で変わった既存の期待出力は上の 1 つと Sys だけ (ほかに写しの `.v2` 5 つが加わった)。
+
+**BUG-0111 (項目 5 の 1 つ)**
+
+- Prelude の文字列とリストの `show` を、`Data.String` の連結と同じ 2 パス (バイト数を数え、一度だけ確保して書き込む)
+  にした。出力はバイト単位で同じ。計測と一致の確認は BUG-0111 にある。
+- 修正の前 → 後 (Docker、`-O2`、最小): 再現手順の 120,000 B は 1,571.6 → 7.3 ms (確保 240,006 → 6)、string_views の
+  300 KB は 12,128.5 → 33.4 ms。前は終わらなかった 10.5 MB は 1.1 秒。
+- 回帰テスト `run/v010/show_linear` (v2)。確保の上限 89,000 (修正後 87,918、修正前 295,402)。時間の上限は置かない。
+- 最後の木 (bless なし): 統合テスト cirkalang 44・driver 8・workspace 4・harness_selftest 6 と cargo fmt が通った。
+  同じ Rust のコードで bench 2・bindgen 10・単体テスト (cirkalang-lower・-fmt・cirka)・clippy も通った。
+- 確認で見つけた UTF-8 でない文字列の `show` の問題 (修正の前からある) を BUG-0123 に起票した。
+- BUG-0112・BUG-0113 は v0.1.X に送る (各チケットのメモ)。
+
+**文書の作業で改める所**
+
+- 12-cirkalang.md §9.1 の 15 (596 行「ライブラリ (`lib/cirkalang`) は … `LIBRARY_SYNTAX` (legacy) で読む」) を v2 に。
+  1002 行の未決事項 12 のうち、`LIBRARY_SYNTAX` を変える時期はこれで決まった。FEAT-0304 の 45・49 行も legacy と書く。
+- 既定の構文を v2 にするまでは、ライブラリのファイルを直接渡す `cirka fmt` と `cirka check` に `--syntax=v2` が要る
+  (プログラムとして既定の legacy で読む)。
+- 10-testing.md: `cirkalang_library_is_formatted` と、変換の集まりの入力が凍結した写し (`fmt-to-v2/lib/`) になったこと。
+- E1240 の help は、legacy のプログラムが Prelude の関数を呼ぶと v2 の言葉 (`erased`) になる。呼ぶ側の構文に合わせるか
+  (`in_v2(a.span)`) を決める (未決)。
