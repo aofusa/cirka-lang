@@ -72,10 +72,19 @@ FEAT-0307 Phase 1-4 の決定 (12-cirkalang.md §9.1 の未決事項 28・30) �
 - 印を付ける所: 関数の型の暗黙の引数を入れる所 (`elab.rs` の `insert_implicits`) で、トレイトの束縛子 (制約) の型にある
   未解決のメタ変数をすべて base-only にする (`Ev::mark_base_only`、`Metas::base_only`)。整数リテラルの型の `Num` の目標が
   メタ変数のために保留になるとき (`check_int`) も同じ。型の分からない整数リテラルの目標 (`Goal::Int`) には付けない。
+- 印を付ける途中でフロントエンドのスタックの予算 (BUG-0070) が尽きたら、評価の燃料切れ (E1220) にする (Unit S2 の
+  レビュー。前は黙って止まり、深い所のメタ変数が洗練型を取れた)。
 - 解く所 (`eval.rs`):
   - base-only のメタ変数は、どこかに洗練を持つ型では解かない (`Ev::solve` が `Mismatch`)。洗練は型の別名を展開して、
     型の構成子・構築子・中立項の引数、関数の型、ラムダの本体、変数で止まった照合の中まで探す (`Ev::refined_anywhere`)。
-    この不一致の後は一階の近似 (`first_order`) を試さない (部分的な解を残さない)。
+    すべての引数に適用されていない型の関数 (`Wrap nzOf` の `nzOf`、`nzOf _ = {d : Int | d /= 0}`) は、本体が洗練を
+    与えれば洗練を持つ (`Ev::type_function_value`。インスタンスの探索が実装の制約 `Dflt (f Int)` でそれを適用する)。
+    変数で止まった照合は、環境に洗練があるか、選択肢の中の大域が洗練を与えるとき (`subsetOf`、または本体が洗練を与える
+    型の定義。`Ev::gives_refinement`) だけ洗練を持つ: 自分と洗練のない型だけを使う再帰する型の関数 (`tuple (S n) = Pair
+    Int (tuple n)`) は持たない (Unit S2 のレビュー。前は型の定義の名前があれば洗練ありとし、`Count (tuple n)` が E1263、
+    `count t` が E1200 になった)。この不一致の後は一階の近似 (`first_order`) を試さない (部分的な解を残さない)。
+  - 対称な比較 (`Ev::unify`) で base-only のメタ変数と一番外が洗練の型を比べると、`solve` の不一致の後、定義の展開
+    (lazy delta) で基の型と比べるので、メタ変数は基の型で解ける (`?a =? {d : Int | d /= 0}` は `?a := Int`)。
   - 期待する側の base-only のメタ変数を部分型の比較で解くときは、値をそのまま使える範囲で洗練を落とした型で解く
     (`Ev::sub_flex`・`Ev::strip_refinements`): 型そのものの洗練と、共変な引数の中の洗練 (`List {d : Int | d /= 0}` は
     `List Int`)。共変な位置で期待する側が base-only のメタ変数で、値の側が洗練型なら、その基の型と比べる (`Ev::sub_co`)。
@@ -84,29 +93,40 @@ FEAT-0307 Phase 1-4 の決定 (12-cirkalang.md §9.1 の未決事項 28・30) �
 - 既定 (`coerce.rs` の `give_defaults`): 関数の値の洗練だけが解くメタ変数 (FEAT-0306 の項目 1) が base-only なら、洗練を
   すべて落とした型 (`strip_refinements(.., true)`) を既定にする。前の特別扱い (`trait_goal_on`。保留中のトレイトの目標に
   現れるかを探していた) は、この印に置き換えて除いた。
-- 未決事項 30 は決定のとおり基の型の既定のまま: `fst (both (divNZ 10) (\d => d * 2) 5)` (`both : (a -> b) -> (a -> c) -> a ->
-  (b, c)`) と spec の例 `sumBoth (divNZ 10) (\d => d * 2) 5` の `a` は既定で `Int` になり、`divNZ 10` は `Int -> Int` の所で
-  使われる (`verify` で E0501、`check` で実行時の検査)。ラムダの束縛子に洗練を注釈すれば `a` は洗練型になり、通る。
-- 決定のとおり、すべてのトレイトの制約に当てはまる (`Eq`・`Ord`・`Show`・`Send`・`Has`・`Unbox` も)。
+- 未決事項 30 は決定のとおり基の型のまま: `fst (both (divNZ 10) (\d => d * 2) 5)` (`both : (a -> b) -> (a -> c) -> a ->
+  (b, c)`) の `a` は既定で `Int` になり、spec の例 `sumBoth (divNZ 10) (\d => d * 2) 5` (`sumBoth : (a -> Int) -> (a -> Int)
+  -> a -> Int`) の `a` はラムダの結果 (`d * 2 : Int`。`*` の `Num` の型は base-only) から `Int` に解ける。どちらも `divNZ 10`
+  は `Int -> Int` の所で使われる (`verify` で E0501、`check` で実行時の検査)。ラムダの束縛子に洗練を注釈すれば `a` は
+  洗練型になり、通る。
+- `Send` を除くすべてのトレイトの制約に当てはまる (`Eq`・`Ord`・`Show`・`Has`・`Unbox` も)。`Send` は決定 (すべての制約)
+  からの逸脱 (Unit S2 のレビュー): `Send` はインスタンスで選ばず型の構造から決まり (spec-v0.0.5.md §1.1、`send_check`)、
+  メソッドもないので、洗練を検査しない値を作らない。印を付けると `newMVar 5` を `IO (MVar nz)` で使えず (`MVar` は不変
+  なので E1200)、洗練された値を `MVar`・`Chan`・`Mutex` に入れられなかった。BUG-0114 の E1263 も `Send` の制約には
+  出さない。
 
 ### 診断
 
 新しい診断はない。基の型だけのメタ変数が洗練型と合わずに E1200 になるときは、注記と案内を足す (`coerce.rs` の
-`base_only_note`。両方の構文で同じ文。BUG-0114 のテスト `fail/refine/refined_instances.stderr` から):
+`base_only_note`。両方の構文で同じ文)。注記はメタ変数を表示せず (`_` としか出ない)、制約のトレイトと、その制約を型に
+持つ適用した大域の名前を言う (Unit S2 のレビュー。前は ``the type `_` here is what the constraint `Dflt (_ _)` is about``)。
+BUG-0114 のテスト `fail/refine/refined_instances.stderr` から:
 
 ```text
 error[E1200]: type mismatch
-  --> tests/cirkalang/fail/refine/refined_instances.cirka:42:11
+  --> tests/cirkalang/fail/refine/refined_instances.cirka:45:11
    |
-42 | firstNZ = dflt
+45 | firstNZ = dflt
    |           ^^^^
    = note: expected `List {d : Int | d /= 0}`
    = note:    found `_ _`
    = note: expected (unfolded) `List Int`
    = note:    found (unfolded) `_ _`
-   = note: the type `_` here is what the constraint `Dflt (_ _)` is about: such a type has no refinements, as instances are chosen by base types and the values that the methods make are not checked against a refinement
+   = note: a type here is what the constraint `Dflt` of `dflt` is about: such a type has no refinements, as instances are chosen by base types and the values that the methods make are not checked against a refinement
    = help: give the value a type without the refinement here, and check the refinement where it is needed (with `if`)
 ```
+
+適用した大域が分からない制約 (`do` の `>>=` の `Monad`) では ``a type here is what a trait constraint is about``
+(`fail/refine/base_only_invariant.stderr`)。
 
 (`_ _` は文脈の変数に適用したメタ変数の今までの表示。`(unfolded)` の 2 行は FEAT-0262 の今までの注記で、展開した型の
 表示では洗練が落ちる。)
@@ -118,21 +138,35 @@ error[E1200]: type mismatch
   `check` で実行時の検査 (W0507) になり、入力 7 で動き、入力 1・2・3・4・9 でそれぞれの検査が終了コード 1 で止める
   (インタプリタとネイティブ)。
 - 未決事項 30: `verify/fail/trait_defaults{,_v2}` (上の 2 つが E0501)、`verify/pass/trait_defaults{,_v2}` (束縛子に注釈した
-  ものが通る)、`contracts/trait_defaults_check{,_v2}` (`check` で入力 5 は動き、0 は止まる)。
+  ものが通る)、`contracts/trait_defaults_check{,_v2}` (`check` で `both` と `sumBoth` の両方: 入力 5 は動き、0 は `both` の
+  検査が、1 は `sumBoth` の検査が止める)。
 - `run/v010/trait_refined_values{,_v2}`: 洗練された値を基の型のトレイト (`sum`・`product`・`show`・`==`・`max`・利用者の
   トレイト・`Has (Reader Int)` の handler) に渡すものと、制約のない関数で洗練を保つものは今までどおり動く。
 - `contracts/refined_values{,_none}.cirka` (`cirkalang_refined_values_cost_nothing`): `sum` の結果を `if` で確かめてから渡す
   関数 `divSum` を足し、洗練のない版と MIR・LLVM IR が同じままであることを確かめる (期待する出力に 1 行足した)。
+- `fail/refine/base_only_invariant{,_v2}` (`cirkalang_refined_instances_in_every_mode` で全モード): 下の限界の E1200 を
+  固定する (制約のある関数が作る不変な型 `Cell nz`、`UArray nz`、`Either nz Int` の `do`、`Eff (State nz :: es)`)。
+- `run/v010/send_refined{,_v2}`: `newMVar`・`newEmptyMVar`・`newChan`・`newMutex` で洗練された値の `MVar`・`Chan`・`Mutex`
+  を作って使う (`Send` の逸脱)。
+- `run/v010/type_functions_under_constraints{,_v2}`: 再帰する型の関数 (`tuple`) を制約に書き、そのメソッドを使う。
 - 単体テスト: `cirkalang-elab` の `trait_constrained_metas_take_base_types`・`trait_constrained_metas_take_no_refinements`・
-  `trait_constrained_defaults_are_base_types`、`cirkalang-check` の `results_of_trait_constrained_functions_are_not_trusted`。
+  `trait_constrained_defaults_are_base_types`・`send_constraints_keep_refined_types`・`literal_goals_and_refinements`
+  (保留になる整数リテラルの `Num` の目標の印)・`refinements_in_type_functions_choose_no_instances`・
+  `recursive_type_functions_are_not_refinements`・`base_only_marking_stops_at_the_stack_budget`、`cirkalang-check` の
+  `results_of_trait_constrained_functions_are_not_trusted`。
 
-既存のテストの期待出力は変わらない。
+既存のテストの期待出力は、`fail/refine/refined_instances{,_v2}.stderr` の E1200 の注記の文 (上の診断) だけが変わった。
 
 ### 限界
 
 - 決定のとおり、制約のある関数の結果は洗練を持たない: `Ord a` を取る `maximum`・`sort` や `keepAll : Ord a => List a ->
-  List a` に洗練された要素のリストを渡すと結果は `List Int` で、`List nz` として使うと E1200。`Std.Thread` の `spawn`・`join`
-  (`Send`) で受け取る `IO nz` の結果も `Int`。洗練を保ちたいときは制約のない関数にするか、結果を `if` で確かめる。
+  List a` に洗練された要素のリストを渡すと結果は `List Int` で、`List nz` として使うと E1200。洗練を保ちたいときは制約の
+  ない関数にするか、結果を `if` で確かめる。
+- 洗練を落とせない所 (不変な型の引数、値の型を洗練のある型と比べる所) では、制約の型に洗練型を使えず E1200 になる:
+  制約のある関数が作る不変な型 (`mkCell : Eq a => a -> Cell a` を `Cell nz` で)、`UArray nz` (`Unbox`。`zeros` はどの
+  要素型の配列も作り、その語に洗練は検査されないので、`Unbox` を外すと健全でない)、型に洗練のあるモナドの `do`
+  (`Either nz Int`。`>>=` の `Monad m` の `m` が `Either nz`)、効果の状態 (`Eff (State nz :: es)`。`get` の
+  `Has (State s) es`)。`fail/refine/base_only_invariant{,_v2}` に固定した。`Send` (`MVar nz` など) は上の逸脱で使える。
 - `Has` の制約の効果の型も基の型だけ (洗練を書けば BUG-0114 の E1263)。
 - 洗練の層でインスタンスを照合すること (受け取るだけのトレイトでは洗練を保つ) は BUG-0114 と同じく v0.1.X に送る。
 
@@ -152,3 +186,6 @@ error[E1200]: type mismatch
   メタ変数の解から洗練を落とす時は、別名も展開して落とす (Phase 1-4 の決定のとおり)。
 - インスタンスの解決が実装の頭と制約の引数の洗練を落として照合する穴は、メタ変数を通らないので、この修正 (制約を持つ暗黙の
   引数のメタ変数を基の型だけにする) では塞がらない。BUG-0114 に分けた。
+- Unit S2 のレビュー (独立した 2 本) の指摘で、`Send` を印の対象から外し (規則の逸脱)、型の関数の本体の洗練 (`Wrap
+  nzOf`)・再帰する型の関数・スタックの予算・E1200 の注記の表示を直し、`sumBoth` の `check` のテストと限界の固定のテストを
+  足した。
