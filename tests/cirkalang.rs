@@ -730,8 +730,10 @@ const TO_V2_CORPUS_UNCONVERTED: [(&str, &str); 5] = [
 /// as it is ([`formatted_already`]), or fails as [`TO_V2_CORPUS_UNCONVERTED`]
 /// says. The sources of the failure tests (fail/ and parse/, and the
 /// modules and packages with a `<case>.stderr`) that do not convert fail
-/// with errors of theirs, neither E1012 nor an internal error. No source
-/// makes the converter panic.
+/// with errors of theirs: neither E1012, nor an internal error, nor one
+/// that says that the source is in the v2 syntax ([`read_in_its_syntax`]:
+/// a source converted already whose header still says `-- syntax:
+/// legacy`, FEAT-0307). No source makes the converter panic.
 /// lib/cirkalang/vulkan/Vulkan/Sys.cirka is not a source to convert: it is
 /// the output of `cirka bindgen` for vulkan_core.h, which writes it in the
 /// v2 syntax with `--syntax=v2` (`bindgen_system_headers` in
@@ -797,7 +799,7 @@ fn cirkalang_fmt_to_v2_legacy_corpus() {
                     && !e.contains("E1012")
                     && !e.contains("internal compiler error") =>
             {
-                Outcome::Pass
+                read_in_its_syntax(&c.path, &e).map_or_else(Outcome::Fail, |()| Outcome::Pass)
             }
             (Ok(_), Some(code)) => Outcome::Fail(format!(
                 "converted, but {code} was expected: remove it from TO_V2_CORPUS_UNCONVERTED"
@@ -845,13 +847,18 @@ fn cirkalang_modules() {
                 dir.join(format!("{n}.rn")),
                 cirkalang_resolve::print::print_program(&p),
             ),
-            Err(errs) => (
-                dir.join(format!("{n}.stderr")),
-                errs.iter()
+            Err(errs) => {
+                let text = errs
+                    .iter()
                     .map(|d| render(d, &sm, Style::Plain))
                     .collect::<String>()
-                    .replace(&root, ""),
-            ),
+                    .replace(&root, "");
+                if let Err(e) = read_in_its_syntax(&main, &text) {
+                    failed.push(format!("{n}: {e}"));
+                    continue;
+                }
+                (dir.join(format!("{n}.stderr")), text)
+            }
         };
         if let Err(e) = check_expect(&path, &text) {
             failed.push(format!("{n}: {e}"));
@@ -917,6 +924,107 @@ fn compile_case(
     tests: cirka_driver::pipeline::SourceTests,
 ) -> Result<(cirka_core::Program, String), String> {
     compile_cirka_with(&c.path, tests, &[])
+}
+
+/// The failure tests that are read in the other syntax than the one they
+/// are written in on purpose (FEAT-0306): only their diagnostics may say
+/// so ([`read_in_its_syntax`]).
+const READ_IN_THE_OTHER_SYNTAX: [&str; 2] = [
+    "tests/cirkalang/fail/syntax-mode",
+    "tests/cirkalang/packages/wrong_syntax",
+];
+
+/// An error when `out`, the diagnostics of the test source or package at
+/// `path`, say that it is read in the other syntax than the one it is
+/// written in (E1011, or the note on a file that looks like the other
+/// syntax), unless it is one of [`READ_IN_THE_OTHER_SYNTAX`]. Then its
+/// header `-- syntax:` (or its `cirka.toml`) names the wrong syntax, and
+/// blessing would record that one error as the expected output of a test
+/// that then checks nothing else: a source that `cirka fmt --to-v2`
+/// converted keeps the header `-- syntax: legacy` of the legacy source
+/// (FEAT-0307).
+fn read_in_its_syntax(path: &std::path::Path, out: &str) -> Result<(), String> {
+    let root = repo_root();
+    let rel = path.strip_prefix(&root).unwrap_or(path);
+    if !out.contains(", but it is read in the ")
+        || READ_IN_THE_OTHER_SYNTAX.iter().any(|d| rel.starts_with(d))
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "{} is read in the other syntax than the one it is written in: correct \
+         its header `-- syntax:` or the `syntax` of its `cirka.toml` (a source \
+         converted by `cirka fmt --to-v2` keeps the `-- syntax: legacy` of the \
+         legacy source)\n{out}",
+        rel.display()
+    ))
+}
+
+/// A failure test compiled as `cirka` compiles it (fail/ and verify/fail/):
+/// the program is rejected, in its own syntax ([`read_in_its_syntax`]),
+/// with the diagnostics of `.stderr`.
+fn rejected_as_expected(
+    c: &cirka_testkit::Case,
+    tests: cirka_driver::pipeline::SourceTests,
+) -> Outcome {
+    let out = match compile_case(c, tests) {
+        Ok(_) => return Outcome::Fail("the program was accepted".into()),
+        Err(e) => e,
+    };
+    if let Err(e) = read_in_its_syntax(&c.path, &out) {
+        return Outcome::Fail(e);
+    }
+    match check_expect(&c.sibling("stderr"), &out) {
+        Ok(()) => Outcome::Pass,
+        Err(e) => Outcome::Fail(e),
+    }
+}
+
+/// A failure test that `cirka fmt --to-v2` converted but whose header
+/// still says `-- syntax: legacy` fails ([`read_in_its_syntax`],
+/// FEAT-0307), also when its expected output is its E1011 (as blessing
+/// would record it), and the conversion corpus does not take that E1011
+/// for the error of a failure test. Without the header, the source is
+/// read in the default syntax.
+#[test]
+fn cirkalang_failure_tests_are_read_in_their_syntax() {
+    use cirka_driver::pipeline::SourceTests;
+    use cirkalang_resolve::Syntax;
+    let dir = cirka_testkit::work_dir("cirkalang-misread", "converted");
+    let path = dir.join("header_says_legacy.cirka");
+    let header = "-- syntax: legacy\n";
+    let v2 = "module Main;\n\nfn main() -> IO () { printInt (1 + 2) }\n";
+    std::fs::write(&path, format!("{header}{v2}")).unwrap();
+    let out = compile_cirka_with(&path, SourceTests::Strip, &[]).unwrap_err();
+    assert!(
+        out.contains("error[E1011]: this file is in the v2 syntax"),
+        "{out}"
+    );
+    std::fs::write(path.with_extension("stderr"), &out).unwrap();
+    let case = cirka_testkit::Case {
+        path: path.clone(),
+        name: "header_says_legacy".into(),
+        header: cirka_testkit::Header::parse(header),
+    };
+    match rejected_as_expected(&case, SourceTests::Strip) {
+        Outcome::Fail(e) => assert!(
+            e.contains("is read in the other syntax than the one it is written in"),
+            "{e}"
+        ),
+        _ => panic!("a failure test read in the other syntax passed"),
+    }
+    let conversion = to_v2_file(&path).unwrap_err();
+    assert!(
+        conversion.contains("error[E1011]") && read_in_its_syntax(&path, &conversion).is_err(),
+        "{conversion}"
+    );
+    // The tests that are read in the other syntax on purpose pass.
+    let mode = repo_root().join("tests/cirkalang/fail/syntax-mode/v2_file_in_legacy.cirka");
+    assert_eq!(read_in_its_syntax(&mode, &out), Ok(()));
+    // Without the header, the source is read in the default syntax.
+    std::fs::write(&path, v2).unwrap();
+    let r = compile_cirka_with(&path, SourceTests::Strip, &[]);
+    assert_eq!(r.is_ok(), Syntax::DEFAULT == Syntax::V2, "{:?}", r.err());
 }
 
 /// CirkaLang programs under tests/cirkalang/run/v<version>/ (FEAT-0205):
@@ -1067,9 +1175,12 @@ const COMPILED_FAIL_DIRS: [&str; 16] = [
 
 /// Ill-typed programs under the [`COMPILED_FAIL_DIRS`] of tests/cirkalang/fail
 /// report the diagnostics in `.stderr` (`test/` is checked with its tests
-/// kept, as by `cirka check`). `-- syntax: v2` compiles a program in the v2
-/// syntax (`resolve-v2/` has the name errors of the v2 syntax, FEAT-0305;
-/// `fixable/` the errors whose edits fix them, FEAT-0306).
+/// kept, as by `cirka check`). The header `-- syntax: legacy|v2` chooses
+/// the syntax of a program, else it is read in the default syntax
+/// ([`compile_cirka_with`]); only `syntax-mode/` may be read in the other
+/// syntax ([`read_in_its_syntax`]). `resolve-v2/` has the name errors of
+/// the v2 syntax (FEAT-0305), `fixable/` the errors whose edits fix them
+/// (FEAT-0306).
 #[test]
 fn cirkalang_type_errors() {
     let mut cases = Vec::new();
@@ -1086,14 +1197,7 @@ fn cirkalang_type_errors() {
         } else {
             cirka_driver::pipeline::SourceTests::Strip
         };
-        let out = match compile_case(c, tests) {
-            Ok(_) => return Outcome::Fail("the program was accepted".into()),
-            Err(e) => e,
-        };
-        match check_expect(&c.sibling("stderr"), &out) {
-            Ok(()) => Outcome::Pass,
-            Err(e) => Outcome::Fail(e),
-        }
+        rejected_as_expected(c, tests)
     });
 }
 
@@ -2183,14 +2287,7 @@ fn cirkalang_verify() {
     let fail = discover(&root.join("fail"), &["cirka"]);
     assert!(!fail.is_empty());
     run_suite("cirkalang-verify-fail", &fail, |c| {
-        let out = match compile_case(c, cirka_driver::pipeline::SourceTests::Strip) {
-            Ok(_) => return Outcome::Fail("the program was accepted".into()),
-            Err(e) => e,
-        };
-        match check_expect(&c.sibling("stderr"), &out) {
-            Ok(()) => Outcome::Pass,
-            Err(e) => Outcome::Fail(e),
-        }
+        rejected_as_expected(c, cirka_driver::pipeline::SourceTests::Strip)
     });
 }
 
@@ -2243,6 +2340,9 @@ fn cirkalang_traits_specialize_away() {
 /// Projects of several packages under tests/cirkalang/packages/<case>/
 /// (FEAT-0214): `<case>/app` is built with its dependencies; it prints
 /// `<case>.stdout`, or is rejected with the diagnostics in `<case>.stderr`.
+/// A package is read in the syntax that its `cirka.toml` names, else in
+/// the default syntax; only `wrong_syntax` may be read in the other syntax
+/// ([`read_in_its_syntax`]).
 #[test]
 fn cirkalang_packages() {
     let dir = repo_root().join("tests/cirkalang/packages");
@@ -2278,14 +2378,15 @@ fn cirkalang_packages() {
                         .join("\n")),
                 }
             }
-            Err(errs) => check_expect(
-                &dir.join(format!("{n}.stderr")),
-                &errs
+            Err(errs) => {
+                let text = errs
                     .iter()
                     .map(|d| render(d, &sm, Style::Plain))
                     .collect::<String>()
-                    .replace(&root, ""),
-            ),
+                    .replace(&root, "");
+                read_in_its_syntax(&dir.join(&n), &text)
+                    .and_then(|()| check_expect(&dir.join(format!("{n}.stderr")), &text))
+            }
         };
         if let Err(e) = res {
             failed.push(format!("{n}: {e}"));
