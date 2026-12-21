@@ -2339,7 +2339,9 @@ fn cirkalang_packages_in_two_syntaxes() {
     let rendered = |errs: &[cirka_diagnostics::Diagnostic], sm: &SourceMap| -> String {
         errs.iter().map(|d| render(d, sm, Style::Plain)).collect()
     };
-    // `--syntax=v2` does not reach the dependency in the legacy syntax.
+    // `--syntax=v2` does not reach the dependency in the legacy syntax (its
+    // `syntax` key; a dependency without the key:
+    // cirkalang_packages_flag_does_not_reach_dependencies).
     let (r, sm) = compile("app", SourceTests::Strip, &["--syntax=v2"]);
     if let Err(errs) = r {
         panic!("--syntax=v2:\n{}", rendered(&errs, &sm));
@@ -2397,6 +2399,101 @@ fn cirkalang_packages_in_two_syntaxes() {
         assert_eq!(r.exit_code, 0, "test {i}: {}{}", r.stdout, r.stderr);
         assert_eq!(r.leaked, 0, "test {i}");
     }
+}
+
+/// `--syntax=` does not reach a dependency without the `syntax` key either
+/// (FEAT-0304): it is read in the default syntax, whatever the flag says
+/// for the package being built. The packages are written here, not under
+/// tests/ (whose packages name their syntax, FEAT-0307): the dependency in
+/// the default syntax and the program in the other one, neither with the
+/// key, so that the check holds whichever syntax is the default.
+#[test]
+fn cirkalang_packages_flag_does_not_reach_dependencies() {
+    use cirkalang_resolve::Syntax;
+    let (default, other) = (Syntax::DEFAULT, Syntax::DEFAULT.other());
+    let in_syntax = |s: Syntax, legacy: &'static str, v2: &'static str| match s {
+        Syntax::Legacy => legacy,
+        Syntax::V2 => v2,
+    };
+    let dep = in_syntax(
+        default,
+        "module Dep\n\ndouble : Int -> Int\ndouble x = x + x\n",
+        "module Dep;\n\nfn double(x : Int) -> Int { x + x }\n",
+    );
+    let main = in_syntax(
+        other,
+        "module Main\n\nimport Dep\n\nmain : IO ()\nmain = printInt (Dep.double 21)\n",
+        "module Main;\n\nimport Dep;\n\nfn main() -> IO () { printInt (Dep.double 21) }\n",
+    );
+    // Neither text parses in the syntax it is not written in: otherwise
+    // the build below would pass whatever syntax each package is read in.
+    for (text, not) in [(dep, other), (main, default)] {
+        let (_, errs) = cirkalang_syntax::parse_with(not, cirka_diagnostics::FileId(0), text);
+        assert!(
+            !errs.is_empty(),
+            "{text}: parses in the {} syntax",
+            not.name()
+        );
+    }
+    let dir = cirka_testkit::work_dir("cirkalang-packages", "flag_and_dependency");
+    let toml = |name: &str, rest: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nedition = \"{}\"\n{rest}",
+            cirka::EDITION
+        )
+    };
+    for (file, text) in [
+        ("dep/cirka.toml", toml("dep", "")),
+        ("dep/src/Dep.cirka", dep.to_string()),
+        (
+            "app/cirka.toml",
+            toml("app", "\n[dependencies]\ndep = { path = \"../dep\" }\n"),
+        ),
+        ("app/src/Main.cirka", main.to_string()),
+    ] {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let compile = |flags: &[String]| {
+        let mut sm = SourceMap::new();
+        let mut opts = cirka_driver::pipeline::Options::new("test");
+        opts.frontend_flags = flags.to_vec();
+        let r = cirka::compile_package(&mut sm, &dir.join("app"), &opts);
+        (r, sm)
+    };
+    let rendered = |errs: &[cirka_diagnostics::Diagnostic], sm: &SourceMap| -> String {
+        errs.iter().map(|d| render(d, sm, Style::Plain)).collect()
+    };
+    // With the flag of the other syntax, the program is read in it and the
+    // dependency in the default syntax.
+    let flag = format!("--syntax={}", other.name());
+    let (r, sm) = compile(std::slice::from_ref(&flag));
+    let c = r.unwrap_or_else(|errs| panic!("{flag}:\n{}", rendered(&errs, &sm)));
+    let mut opts = cirka_driver::pipeline::Options::new("flag_and_dependency");
+    opts.build_dir = cirka_testkit::work_dir("cirkalang-packages", "flag_and_dependency_build");
+    let out = cirka_driver::pipeline::compile_core(c.core, "flag_and_dependency", &opts, false)
+        .unwrap_or_else(|ds| panic!("{}", ds[0].message));
+    let r = cirka_mir::interp::run(&out.mir, &[], u64::MAX).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((r.stdout.as_str(), r.leaked), ("42\n", 0), "{}", r.stderr);
+    // Without it, the program is read in the default syntax too: one E1011,
+    // in the program.
+    let (r, sm) = compile(&[]);
+    let Err(errs) = r else {
+        panic!(
+            "without {flag}, the program was read in the {} syntax",
+            other.name()
+        );
+    };
+    assert!(
+        errs.len() == 1
+            && errs[0].code.as_deref() == Some("E1011")
+            && errs[0]
+                .primary_span()
+                .is_some_and(|s| sm.file(s.file).name.ends_with("app/src/Main.cirka")),
+        "{}",
+        rendered(&errs, &sm)
+    );
 }
 
 /// `cirka$bytes_write` of the support library (FEAT-0097) on the ranges
