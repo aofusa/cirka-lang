@@ -1,0 +1,29 @@
+-- syntax: v2
+-- type_functions_under_constraints.cirka in the v2 syntax (review of
+-- BUG-0081 and BUG-0114): a recursive function on types without
+-- refinements gives no refinement.
+module Main;
+
+fn tuple(n : Nat) -> Type {
+  match n {
+    Z => Unit;
+    S m => Pair Int (tuple m);
+  }
+}
+
+trait Count(t : Type) { fn count(t) -> Int; }
+
+impl Count Unit { fn count(u) { 0 } }
+
+impl[implicit a : Type, implicit b : Type] Count (Pair a b) { fn count(p) { 2 } }
+
+fn describe(n : Nat, t : tuple n) -> [Count (tuple n)] -> Int { 1 }
+
+fn size(n : Nat, t : tuple (S n)) -> Int { count t }
+
+fn main() -> IO () {
+  do {
+    printInt (describe (S Z) (MkPair 7 MkUnit));
+    printInt (size Z (MkPair 7 MkUnit));
+  }
+}

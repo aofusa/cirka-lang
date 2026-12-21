@@ -134,7 +134,7 @@ impl Elab<'_> {
             let at = s
                 .uses
                 .iter()
-                .find(|(g, _)| self.gives_refinement(*g, 0))
+                .find(|(g, _)| self.ev().gives_refinement(*g))
                 .map_or(s.span, |(_, at)| *at);
             let what = match s.site {
                 InstanceSite::ImplHead => "a refinement in the head of an `impl`",
@@ -175,25 +175,6 @@ impl Elab<'_> {
         true
     }
 
-    /// Whether the global `g`, used in a type, gives a refinement:
-    /// `subsetOf` (`{x : A | p}`), or a type alias whose body has one,
-    /// also through other aliases (at most 16 deep).
-    fn gives_refinement(&self, g: GName, depth: usize) -> bool {
-        if Some(g) == self.prog.builtins.subset_of {
-            return true;
-        }
-        if depth > 16 {
-            return false;
-        }
-        match self.prog.get(g) {
-            Global::Def { body: Some(b), .. } if self.ev().type_valued(g) => term_any(
-                b,
-                &mut |t| matches!(t, Term::Global(h) if *h != g && self.gives_refinement(*h, depth + 1)),
-            ),
-            _ => false,
-        }
-    }
-
     /// E1263: `arg`, an argument of the trait `tr` in a type that chooses an
     /// instance, has a refinement; the label at `at` says `what`. Where the
     /// instance is chosen (`use_site`), the type to use instead is said;
@@ -211,7 +192,12 @@ impl Elab<'_> {
         let ev = self.ev();
         let lvl = cx.lvl();
         let layer = ev.first_refinement(arg);
-        let refined = self.show(cx, layer.as_ref().unwrap_or(arg));
+        // The refinement itself, or else the type that has it inside a
+        // function type, a lambda or a stuck match (`Wrap nzOf`).
+        let refined = match &layer {
+            Some(l) => format!("the refinement `{}`", self.show(cx, l)),
+            None => format!("the refinements in `{}`", self.show(cx, arg)),
+        };
         let base = layer
             .as_ref()
             .and_then(|l| ev.strip_refinements(lvl, l, true))
@@ -251,9 +237,7 @@ impl Elab<'_> {
         Diagnostic::error("a refined type cannot choose an instance")
             .with_code("E1263")
             .with_label(at, what)
-            .with_note(format!(
-                "{chosen}: the refinement `{refined}` would not be checked"
-            ))
+            .with_note(format!("{chosen}: {refined} would not be checked"))
             .with_help(help)
     }
 }

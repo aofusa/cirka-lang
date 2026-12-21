@@ -1297,10 +1297,17 @@ fn cirkalang_refinement_aliases_in_every_mode() {
 /// reaches after an explicit argument is E1263 in every contract mode, as
 /// the error that elaboration finds. Before, the instances for the base
 /// type were chosen, and the reproductions of the ticket divided by zero
-/// with `verify` and `check`.
+/// with `verify` and `check`. So is a refinement in the body of a function
+/// on types given as an argument (`Wrap nzOf`, review of BUG-0114: before,
+/// a division by zero).
 #[test]
 fn cirkalang_refined_instances_in_every_mode() {
-    for name in ["refined_instances", "refined_instances_v2"] {
+    for name in [
+        "refined_instances",
+        "refined_instances_v2",
+        "refined_type_functions",
+        "refined_type_functions_v2",
+    ] {
         refine_fails_alike(name, &["--contracts=check", "--contracts=off"]);
     }
 }

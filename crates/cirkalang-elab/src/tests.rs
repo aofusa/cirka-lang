@@ -3063,6 +3063,114 @@ fn refinements_do_not_choose_instances() {
     );
 }
 
+/// A function on types that is not applied to all its parameters has the
+/// refinements of its body (review of BUG-0114): `Wrap nzOf`, with `nzOf _
+/// = {d : Int | primLeInt 1 d}`, is a refined type. Before, `dflt` at `Wrap
+/// nzOf` chose `impl Dflt (Wrap f)`, whose constraint `Dflt (f Int)` became
+/// `Dflt Int`: `MkWrap 0` was taken for a value whose field has the
+/// refinement. Now the type that the constraint of `dflt` is about takes
+/// no such type (E1200), and a constraint written with it is E1263. A
+/// function on types without refinements (`plainOf`) is not refined.
+#[test]
+fn refinements_in_type_functions_choose_no_instances() {
+    let defs = "module Main\n\
+                trait Dflt t where\n\
+                \x20 dflt : t\n\
+                impl Dflt Int where\n\
+                \x20 dflt = 0\n\
+                data Wrap (f : Type -> Type) = MkWrap (f Int)\n\
+                impl {f : Type -> Type} -> Dflt (f Int) => Dflt (Wrap f) where\n\
+                \x20 dflt = MkWrap dflt\n\
+                nzOf : Type -> Type\n\
+                nzOf _ = {d : Int | primLeInt 1 d}\n\
+                plainOf : Type -> Type\n\
+                plainOf _ = Int\n";
+    let (e, _) = elab_with(
+        &trait_prelude(),
+        &format!("{defs}w : Wrap nzOf\nw = dflt\n"),
+    );
+    assert!(e.program.is_none(), "{:?}", codes(&e));
+    let d = e
+        .diags
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E1200"))
+        .unwrap_or_else(|| panic!("{:?}", codes(&e)));
+    assert!(
+        d.notes
+            .iter()
+            .any(|n| n.contains("what the constraint `Dflt` of `dflt` is about")),
+        "{d:?}"
+    );
+    let (e, _) = elab_with(
+        &trait_prelude(),
+        &format!("{defs}useW : Dflt (Wrap nzOf) => Int\nuseW = 1\n"),
+    );
+    let d = e
+        .diags
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E1263"))
+        .unwrap_or_else(|| panic!("{:?}", codes(&e)));
+    assert!(
+        d.labels
+            .iter()
+            .any(|l| l.message == "a refinement in a constraint"),
+        "{d:?}"
+    );
+    ok_with(
+        &trait_prelude(),
+        &format!(
+            "{defs}w : Wrap plainOf\n\
+             w = dflt\n\
+             useW : Dflt (Wrap plainOf) => Int\n\
+             useW = 1\n"
+        ),
+    );
+}
+
+/// A type computed by a recursive function on types (`tuple (S n)`, which
+/// unfolds to `Pair Int (tuple n)`, stuck on `n`) has no refinement when
+/// the function's clauses give none: they name only the function itself
+/// and types without refinements (review of BUG-0081 and BUG-0114).
+/// Before, any definition of a type named in a match stuck on a variable
+/// counted as a refinement: the constraint `Count (tuple n)` was E1263, and
+/// `count t` an E1200 (the type that `Count` is about takes no refinement).
+/// One whose clauses give a refinement (`nzs`) is still refined.
+#[test]
+fn recursive_type_functions_are_not_refinements() {
+    let defs = "module Main\n\
+                tuple : Nat -> Type\n\
+                tuple Z = Unit\n\
+                tuple (S n) = Pair Int (tuple n)\n\
+                trait Count t where\n\
+                \x20 count : t -> Int\n\
+                impl Count (Pair a b) where\n\
+                \x20 count p = 2\n";
+    ok_with(
+        &trait_prelude(),
+        &format!(
+            "{defs}describe : (n : Nat) -> Count (tuple n) => tuple n -> Int\n\
+             describe n t = 1\n\
+             size : (n : Nat) -> tuple (S n) -> Int\n\
+             size n t = count t\n"
+        ),
+    );
+    let (e, _) = elab_with(
+        &trait_prelude(),
+        &format!(
+            "{defs}nzs : Nat -> Type\n\
+             nzs Z = {{d : Int | primLeInt 1 d}}\n\
+             nzs (S n) = nzs n\n\
+             describeNz : (n : Nat) -> Count (nzs n) => nzs n -> Int\n\
+             describeNz n t = 1\n"
+        ),
+    );
+    assert!(
+        codes(&e).iter().any(|c| c.starts_with("E1263")),
+        "{:?}",
+        codes(&e)
+    );
+}
+
 /// Marking the metas of a trait constraint base-only stops at the stack
 /// budget of the front end as running out of fuel (E1220), as the other
 /// walks over types do (review of BUG-0081): the metas deeper in the type

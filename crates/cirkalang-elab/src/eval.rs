@@ -667,11 +667,14 @@ impl<'a> Ev<'a> {
     /// Whether `v` (at level `lvl`) has a refinement anywhere: `subsetOf a
     /// p`, also written through a type alias ([`Ev::unalias`]), in it, in
     /// the arguments of type formers, constructors and neutrals, in function
-    /// types and in the bodies of lambdas. A match stuck on a variable has
-    /// one when its environment has one or its alternatives may give one
-    /// (they name `subsetOf` or a definition of a type). An unsolved meta
-    /// has none. Past the stack budget of the front end, the answer is yes
-    /// (and the evaluation is out of fuel, E1220).
+    /// types and in the bodies of lambdas. A function on types not applied
+    /// to all its parameters (`nzOf` in `Wrap nzOf`, with `nzOf a = {d :
+    /// Int | d /= 0}`) has one when its body gives one: instance search
+    /// applies it (a constraint `Dflt (f Int)` of `impl Dflt (Wrap f)`). A
+    /// match stuck on a variable has one when its environment has one or its
+    /// alternatives may give one ([`Ev::gives_refinement`]). An unsolved
+    /// meta has none. Past the stack budget of the front end, the answer is
+    /// yes (and the evaluation is out of fuel, E1220).
     pub fn refined_anywhere(&self, lvl: u32, v: &Val) -> bool {
         if cirka_diagnostics::stack::exhausted() {
             self.out_of_fuel.set(true);
@@ -682,6 +685,9 @@ impl<'a> Ev<'a> {
             Val::Neutral(h, sp) => {
                 if matches!(h, Head::Global(g) if Some(*g) == self.prog.builtins.subset_of) {
                     return true;
+                }
+                if let Some(f) = self.type_function_value(&v) {
+                    return self.refined_anywhere(lvl, &f);
                 }
                 sp.iter().any(|e| match e {
                     Elim::App(a, _) => self.refined_anywhere(lvl, a),
@@ -698,14 +704,71 @@ impl<'a> Ev<'a> {
         }
     }
 
+    /// The value of `v` when it is a definition of a function on types
+    /// ([`Ev::type_valued`]) applied to fewer arguments than make it a type
+    /// (which [`Ev::unalias`] unfolds): the function, `\a => {d : Int | d /=
+    /// 0}` for `nzOf`. `None` for anything else.
+    fn type_function_value(&self, v: &Val) -> Option<Val> {
+        let Val::Neutral(Head::Global(g), sp) = v else {
+            return None;
+        };
+        if !matches!(self.prog.get(*g), Global::Def { body: Some(_), .. })
+            || !self.type_valued(*g)
+            || !sp.iter().all(|e| matches!(e, Elim::App(..)))
+        {
+            return None;
+        }
+        self.unfold(v)
+    }
+
     /// Whether a match stuck on a neutral, with the environment `env`, may
-    /// give a refinement ([`Ev::refined_anywhere`]).
+    /// give a refinement ([`Ev::refined_anywhere`]): its environment has
+    /// one, or its alternatives name a global that gives one
+    /// ([`Ev::gives_refinement`]).
     fn case_refined(&self, lvl: u32, env: &Env, c: &Rc<Case>) -> bool {
-        env.iter().any(|a| self.refined_anywhere(lvl, a))
-            || term_any(&Term::Case(c.clone()), &mut |t| {
-                matches!(t, Term::Global(g)
-                    if Some(*g) == self.prog.builtins.subset_of || self.type_valued(*g))
-            })
+        if env.iter().any(|a| self.refined_anywhere(lvl, a)) {
+            return true;
+        }
+        let mut seen = HashSet::new();
+        term_any(
+            &Term::Case(c.clone()),
+            &mut |t| matches!(t, Term::Global(g) if self.gives_refinement_in(*g, &mut seen)),
+        )
+    }
+
+    /// Whether the global `g`, named in a type, may give a refinement:
+    /// `subsetOf` (`{x : A | p}`), or a definition of a type
+    /// ([`Ev::type_valued`]) whose body names a global that does. A
+    /// definition that only names itself and types without refinements
+    /// does not (`tuple (S n) = Pair Int (tuple n)`). Read from the bodies
+    /// as written, without evaluating them. Past the stack budget of the
+    /// front end, the answer is yes (and the evaluation is out of fuel,
+    /// E1220).
+    pub fn gives_refinement(&self, g: GName) -> bool {
+        self.gives_refinement_in(g, &mut HashSet::new())
+    }
+
+    /// [`Ev::gives_refinement`], with the definitions already looked at in
+    /// `seen` (each body is read once: one that gives a refinement ends the
+    /// search).
+    fn gives_refinement_in(&self, g: GName, seen: &mut HashSet<GName>) -> bool {
+        if Some(g) == self.prog.builtins.subset_of {
+            return true;
+        }
+        if !seen.insert(g) {
+            return false;
+        }
+        if cirka_diagnostics::stack::exhausted() {
+            self.out_of_fuel.set(true);
+            return true;
+        }
+        match self.prog.get(g) {
+            Global::Def { body: Some(b), .. } if self.type_valued(g) => term_any(
+                b,
+                &mut |t| matches!(t, Term::Global(h) if self.gives_refinement_in(*h, seen)),
+            ),
+            _ => false,
+        }
     }
 
     /// Whether `g` is a definition whose value, applied to all its
@@ -753,9 +816,9 @@ impl<'a> Ev<'a> {
     /// result: the refinement of the type itself and those inside the
     /// covariant arguments of type formers (`List {d : Int | d /= 0}` gives
     /// `List Int`). `None` when a refinement is elsewhere (inside an
-    /// invariant or contravariant argument, a function type or a stuck
-    /// match), where the type without it would not be one that a value of
-    /// type `v` is.
+    /// invariant or contravariant argument, a function type, a function on
+    /// types or a stuck match), where the type without it would not be one
+    /// that a value of type `v` is.
     pub fn strip_refinements(&self, lvl: u32, v: &Val, everywhere: bool) -> Option<Val> {
         self.strip(lvl, v, Variance::Co, everywhere)
     }
@@ -787,6 +850,15 @@ impl<'a> Ev<'a> {
                 Val::Data(*d, out)
             }
             Val::Neutral(h, sp) => {
+                // A function on types whose body gives a refinement: where
+                // it is applied is not known here.
+                if let Some(f) = self.type_function_value(&v) {
+                    return if all {
+                        self.strip(lvl, &f, pol, all)
+                    } else {
+                        None
+                    };
+                }
                 let former = match h {
                     Head::Global(g) if self.prog.is_prim_type(*g) => Some(*g),
                     _ => None,
