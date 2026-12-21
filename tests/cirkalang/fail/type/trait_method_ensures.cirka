@@ -1,0 +1,16 @@
+-- syntax: legacy
+-- BUG-0073: an `ensures` of a trait method cannot use `>` either (E1121,
+-- as trait_method_refinement.cirka). The predicate is not also reported as
+-- not a `Bool` (before, an E1200 that showed the type of the predicate in
+-- an internal form, `_ a x k result$ result$`).
+module Main
+
+trait Sized a where
+  sz : (x : a) -> (k : Int) -> Int
+    ensures \r => r > 0
+
+impl Sized Int where
+  sz x k = x + k
+
+main : IO ()
+main = printInt (sz 3 1)

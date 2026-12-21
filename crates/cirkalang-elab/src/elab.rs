@@ -3196,17 +3196,28 @@ impl<'r> Elab<'r> {
             pis.push((x, m, a));
         }
         let r = self.fresh_meta(&sub, span);
-        let mut ty = r;
+        let mut ty = r.clone();
         for (x, m, a) in pis.into_iter().rev() {
             ty = Term::Pi(x, m, Icit::Expl, Rc::new(a), Rc::new(ty));
         }
         let tv = self.eval(cx, &ty);
+        let errors = self.error_count();
         let t = self.check(
             cx,
             &mk(ExprKind::Lam(bs.to_vec(), Box::new(body.clone())), span),
             &tv,
             rig,
         );
+        // A body that could not be elaborated (`r > 0` in the `ensures` of
+        // a trait method, where `>` cannot be used: E1121) tells nothing of
+        // the type of the result: it is not reported again as a mismatch
+        // of what the lambda is used as (E1200, BUG-0073).
+        if self.error_count() > errors
+            && let Term::InsertedMeta(m, _) = &r
+            && !self.metas.is_solved(*m)
+        {
+            self.metas.sol.borrow_mut()[*m as usize] = Some(Val::Error);
+        }
         (t, tv)
     }
 
