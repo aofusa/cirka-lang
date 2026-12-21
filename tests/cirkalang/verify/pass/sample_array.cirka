@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Bounds-safe array processing (FEAT-0235): every `A.index` is proved in

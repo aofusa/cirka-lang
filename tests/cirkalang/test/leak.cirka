@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The leak check of `cirka test` (FEAT-0306): a test that leaves objects
 -- alive fails even though it exits with 0 (v2/leak.cirka is the same in
 -- the v2 syntax).

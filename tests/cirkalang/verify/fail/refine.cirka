@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Refinements that do not hold: E0501 with a counterexample.

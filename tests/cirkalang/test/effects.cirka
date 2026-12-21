@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Code that uses an effect is tested with a fake handler, without the
 -- capability its real handler needs (spec-v0.0.7.md §2.6).
 module Main

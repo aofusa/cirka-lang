@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Values checked against the parameter type of a function that only a

@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- FEAT-0254 (spec-v0.0.6.md §5.3): the invariant of a type with one

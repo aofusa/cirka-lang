@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 import Data.Array as A

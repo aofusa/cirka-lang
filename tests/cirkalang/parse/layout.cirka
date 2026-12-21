@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Layout: nested blocks, explicit braces, `in` closing `let`, brackets
 -- closing blocks, `else` at the start of a line in `do`.
 module Layout

@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Refinement types proved by Z3 (spec-v0.0.4.md §3): bounds, non-zero

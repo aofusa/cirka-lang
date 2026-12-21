@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- modes.cirka without its contracts.

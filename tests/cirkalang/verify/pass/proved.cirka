@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Checks removed by proofs (spec-v0.0.4.md §5): bounds, division by zero,

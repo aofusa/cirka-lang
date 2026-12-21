@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- `i <= n` lets `i` be the size itself, one past the last element
 -- (FEAT-0244): the index is not proved in bounds.
 import Data.Array as A

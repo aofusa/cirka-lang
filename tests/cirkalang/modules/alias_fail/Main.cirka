@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Import aliases (spec-v0.0.2.md §7.1): one module per alias, and an
 -- alias is not the name of an imported module.
 import Lib as L

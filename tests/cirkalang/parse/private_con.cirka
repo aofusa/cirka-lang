@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Handles
 
 -- `private` constructors (spec-v0.0.6.md §2).

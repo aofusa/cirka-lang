@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- A byte of a view read at an index proved in bounds (FEAT-0254): the

@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The module Shapes is written by `cirka bindgen shapes.h` (spec-v0.0.6.md
 -- §1.7); shapes.c is linked with the program. The same program as
 -- Main.hs: structs, an enum, a union, constants, a callback made from a

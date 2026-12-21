@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The items of extern blocks are part of the program when it uses them
 -- (spec-v0.0.6.md §1.10): `P.x` and the implementations for `P`, not
 -- `P.y`, `P.set_x`, the struct `Q`, the enum `E` or the constant `K`.

@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The module Vulkan is written by `cirka bindgen vulkan.h` (vulkan_core.h,
 -- spec-v0.0.6.md §1.7) and the program is linked with the Vulkan loader
 -- (`link "vulkan"`). The same program as Main.hs.

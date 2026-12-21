@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Other
 
 prim U : Type

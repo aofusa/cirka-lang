@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Refinements cost nothing (FEAT-0306): this program compiles to the MIR

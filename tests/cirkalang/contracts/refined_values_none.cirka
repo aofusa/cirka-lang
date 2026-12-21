@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- refined_values.cirka without its refinements: the same program, line

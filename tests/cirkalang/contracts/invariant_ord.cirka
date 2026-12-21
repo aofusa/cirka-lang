@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- BUG-0017: an invariant comparing with a trait method (`<=` of `Ord`)

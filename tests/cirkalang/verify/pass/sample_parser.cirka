@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- A parser over an array of bytes (FEAT-0235): arithmetic with `+`, `-`,
