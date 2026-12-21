@@ -1,0 +1,15 @@
+-- syntax: legacy
+-- BUG-0073: an operation of an `effect` has no precondition, as in the v2
+-- syntax (E1008): it is not called by its name, so nothing would prove
+-- it. (Before, its predicate was checked as a type declared before the
+-- functions: E1121 for `>`, which did not say why.)
+module Main
+
+import Std.Effect
+
+effect Sink where
+  emit : Int -> ()
+    requires 1 > 2
+
+main : IO ()
+main = printInt 1

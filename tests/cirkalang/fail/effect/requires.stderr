@@ -1,0 +1,6 @@
+error[E1008]: an operation of an `effect` has no precondition
+  --> tests/cirkalang/fail/effect/requires.cirka:12:5
+   |
+12 |     requires 1 > 2
+   |     ^^^^^^^^ a precondition, which the callers of a function prove
+   = help: write a function with the precondition that performs the operation

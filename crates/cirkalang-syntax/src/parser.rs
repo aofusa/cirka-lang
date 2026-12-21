@@ -16,6 +16,9 @@ pub struct Parser {
     /// `...` may be a parameter (the type of an extern function,
     /// spec-v0.0.6.md §1.4).
     ellipsis: bool,
+    /// The operations of an `effect` are parsed: they have no
+    /// precondition (`requires`, E1008).
+    in_effect: bool,
     /// The levels of declarations, expressions and patterns open.
     depth: u32,
     /// The work done so far: the tokens taken and the levels entered
@@ -61,6 +64,7 @@ impl Parser {
             errs: Vec::new(),
             no_eq: false,
             ellipsis: false,
+            in_effect: false,
             depth: 0,
             steps: 0,
             budget,
@@ -1352,7 +1356,10 @@ impl Parser {
             return Err(());
         }
         self.bump();
-        let ops = self.block(|p| p.decl())?;
+        let saved = std::mem::replace(&mut self.in_effect, true);
+        let ops = self.block(|p| p.decl());
+        self.in_effect = saved;
+        let ops = ops?;
         check_effect_ops(
             &mut self.errs,
             &ops,
@@ -1604,7 +1611,19 @@ impl Parser {
             if self.at_kw(Kw::Requires) {
                 self.bump();
                 let p = self.expr()?;
-                if !refine_last_param(&mut ty, p) {
+                // As in the v2 syntax (BUG-0073): nothing proves it, as an
+                // operation is not called by its name.
+                if self.in_effect {
+                    self.errs.push(
+                        Diagnostic::error("an operation of an `effect` has no precondition")
+                            .with_code("E1008")
+                            .with_label(sp, "a precondition, which the callers of a function prove")
+                            .with_help(
+                                "write a function with the precondition that performs the \
+                                 operation",
+                            ),
+                    );
+                } else if !refine_last_param(&mut ty, p) {
                     self.contract_error(sp, "`requires` needs a parameter");
                 }
             } else if self.at_kw(Kw::Ensures) {

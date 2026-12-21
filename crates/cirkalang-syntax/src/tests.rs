@@ -344,6 +344,37 @@ fn parses_extern_declarations() {
     );
 }
 
+/// An operation of an `effect` has no precondition (BUG-0073): `requires`
+/// is E1008 at its keyword, with the message of the v2 syntax (before, its
+/// predicate was elaborated as a type: E1121, which did not say why). A
+/// function keeps its `requires`.
+#[test]
+fn effect_operations_have_no_preconditions() {
+    let (_, errs) = parse(
+        FileId(0),
+        "effect Sink where\n  emit : Int -> ()\n    requires 1 > 2\n",
+    );
+    let ms: Vec<String> = errs
+        .iter()
+        .map(|e| format!("{}: {}", e.code.as_deref().unwrap_or(""), e.message))
+        .collect();
+    assert_eq!(
+        ms,
+        ["E1008: an operation of an `effect` has no precondition"]
+    );
+    let (_, v2) = parse_v2(
+        FileId(0),
+        "effect Sink { fn emit(Int) -> () requires (1 > 2); }\n",
+    );
+    assert_eq!(v2.len(), 1, "{v2:?}");
+    assert_eq!(errs[0].message, v2[0].message);
+    assert_eq!(errs[0].labels[0].message, v2[0].labels[0].message);
+    assert_eq!(errs[0].help, v2[0].help);
+    let (start, end) = (errs[0].labels[0].span.start, errs[0].labels[0].span.end);
+    assert_eq!(end - start, "requires".len() as u32);
+    parse_ok("f : (n : Int) -> Int\n  requires n > 0\nf n = n\n");
+}
+
 #[test]
 fn effect_operations_declare_their_variables() {
     // FEAT-0305: the operations bind the parameters of the effect and the
