@@ -72,9 +72,10 @@ pub struct Obligation {
     pub conds: Vec<Cond>,
     /// What the binders in scope tell.
     pub assumed: Vec<Assume>,
-    /// A variable of multiplicity 0 that the predicate uses at run time:
-    /// the obligation cannot become a run-time check
-    /// ([`Walker::erased_at_runtime`]).
+    /// A variable of multiplicity 0 that the predicate uses at run time
+    /// (or the value, when its check runs before the application whose
+    /// erased argument it is, [`RefineSite::hoist`]): the obligation
+    /// cannot become a run-time check ([`Walker::erased_at_runtime`]).
     pub erased_use: Option<String>,
 }
 
@@ -544,6 +545,12 @@ impl<'a> Walker<'a> {
         {
             let site = *site as usize;
             if args.len() == 4 && self.inlining.is_empty() {
+                // The check of an erased argument runs before the
+                // application, on the value too (BUG-0075).
+                let hoisted = self.prog.refine_sites.get(site).is_some_and(|s| s.hoist);
+                let erased_use = self
+                    .erased_at_runtime(args[1])
+                    .or_else(|| hoisted.then(|| self.erased_at_runtime(args[3])).flatten());
                 let ob = Obligation {
                     site,
                     path: self.pred_of.clone(),
@@ -551,7 +558,7 @@ impl<'a> Walker<'a> {
                     val: self.eval(args[3]),
                     conds: self.conds.clone(),
                     assumed: self.assumed.clone(),
-                    erased_use: self.erased_at_runtime(args[1]),
+                    erased_use,
                 };
                 self.facts.obligations.push(ob);
             }

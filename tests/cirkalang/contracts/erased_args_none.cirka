@@ -1,0 +1,29 @@
+-- syntax: legacy
+-- erased_args.cirka without refinements (BUG-0075).
+module Main
+
+pick : (x : Int) -> (0 n : Nat) -> Int
+pick x n = x + 1
+
+half : (0 n : Int) -> (x : Int) -> Int
+half n x = x * 2
+
+ghostDigit : (0 d : Int) -> Int -> Int
+ghostDigit d x = x + 3
+
+usePick : Int -> Int
+usePick n = if n > 0 then pick n Z else 0
+
+useHalf : Int -> Int
+useHalf n = if n > 0 then half n n else 0
+
+useDigit : Int -> Int
+useDigit n = if n >= 0 then (if n < 10 then ghostDigit n n else 1) else 2
+
+main : IO ()
+main = do
+  n <- readInt
+  printInt (usePick n)
+  printInt (useHalf n)
+  printInt (useDigit n)
+  printInt (half 4 n)

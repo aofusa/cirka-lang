@@ -32,10 +32,16 @@ pub(super) struct Pending {
     /// are no evidence.
     pub erased: Option<u32>,
     /// Created at multiplicity 0: in a type or in an erased value (also
-    /// outside definition bodies, unlike `erased`). The refinement marks
-    /// that the solution gets (a literal whose refined type is known
-    /// later) are then not checked at run time ([`RefineSite::erased`]).
+    /// outside definition bodies, unlike `erased`), or in a definition that
+    /// is a type. The refinement marks that the solution gets (a literal
+    /// whose refined type is known later) are then not checked at run time
+    /// ([`RefineSite::erased`]), unless `hoist`.
     pub zero_mult: bool,
+    /// Created for an erased argument of an application (a literal), with
+    /// whether the application runs (`Elab::direct_now`): the marks that
+    /// the solution gets are checked before the application
+    /// ([`RefineSite::hoist`], BUG-0075).
+    pub hoist: Option<bool>,
     /// The global applied here whose type has this constraint (for the
     /// notes of E1200, BUG-0081), and, when it is applied to implicit
     /// arguments only, the index of the constraint among the parameters of
@@ -200,7 +206,13 @@ impl<'r> Elab<'r> {
                 let mut t = self.check_int(&mut cx, *n, *neg, &wty, p.span);
                 if let Some(refine) = self.prog.builtins.refine {
                     for (b, pred) in refinements.into_iter().rev() {
-                        let site = self.refine_site(p.span, false, None, p.zero_mult);
+                        let site = self.refine_site(
+                            p.span,
+                            false,
+                            None,
+                            p.zero_mult && p.hoist != Some(true),
+                            p.hoist.is_some(),
+                        );
                         t = self.refine_mark(&cx, refine, &b, &pred, site, t);
                     }
                 }

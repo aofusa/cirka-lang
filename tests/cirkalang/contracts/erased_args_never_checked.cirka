@@ -1,0 +1,45 @@
+-- syntax: legacy
+-- With `--contracts=check`, the check of a refinement of an erased
+-- argument runs before the application (BUG-0075), so it cannot use an
+-- erased variable, in its value (`useE`) or its predicate (`useP`): E0501.
+-- A check that never runs where it is, on a value inside an erased
+-- argument (`branch`), in an erased `let` (`useL`) or in a type (`useT`,
+-- and the precondition of an application in a type, `useQ`), cannot be
+-- done at run time either: E0501 (before, W0507 said that it was checked
+-- at run time, and nothing checked it).
+module Main
+
+half : (0 n : {k : Int | k > 0}) -> (x : Int) -> Int
+half n x = x
+
+useE : (0 m : Int) -> Int -> Int
+useE m a = half m a
+
+pickR : (0 n : Int) -> (0 x : {k : Int | k > n}) -> Int -> Int
+pickR n x y = y
+
+useP : (0 m : Int) -> Int -> Int
+useP m a = pickR m a a
+
+branch : Bool -> Int -> Int
+branch c a = half (if c then a else 1) 3
+
+useL : Int -> Int
+useL a = let 0 y : {k : Int | k > 0} = a in a
+
+idPos : {k : Int | k > 0} -> Int
+idPos k = k
+
+data Tag (n : Int) = MkTag
+
+useT : (a : Int) -> Tag (idPos a)
+useT a = MkTag
+
+pre : (x : Int) -> {0 r : {u : () | x > 0}} -> Int
+pre x = x
+
+useQ : (a : Int) -> Tag (pre a)
+useQ a = MkTag
+
+main : IO ()
+main = printInt (useE 1 2 + useP 1 2 + branch True 1 + useL 1)

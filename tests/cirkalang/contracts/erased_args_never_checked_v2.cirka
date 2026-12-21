@@ -1,0 +1,32 @@
+-- syntax: v2
+-- erased_args_never_checked.cirka in the v2 syntax (BUG-0075): the check
+-- of a refinement of an erased argument cannot use an erased variable,
+-- and one that never runs where it is cannot be done at run time.
+module Main;
+
+fn half(erased n : refined(k : Int | k > 0), x : Int) -> Int { x }
+
+fn useE(erased m : Int, a : Int) -> Int { half m a }
+
+fn pickR(erased n : Int, erased x : refined(k : Int | k > n), y : Int) -> Int { y }
+
+fn useP(erased m : Int, a : Int) -> Int { pickR m a a }
+
+fn branch(c : Bool, a : Int) -> Int { half (if (c) { a } else { 1 }) 3 }
+
+fn useL(a : Int) -> Int {
+  let erased y : refined(k : Int | k > 0) = a;
+  a
+}
+
+fn idPos(k : refined(j : Int | j > 0)) -> Int { k }
+
+data Tag(n : Int) { MkTag; }
+
+fn useT(a : Int) -> Tag (idPos a) { MkTag }
+
+fn pre(x : Int) -> Int requires (x > 0) { x }
+
+fn useQ(a : Int) -> Tag (pre a) { MkTag }
+
+fn main() -> IO () { printInt (useE 1 2 + useP 1 2 + branch True 1 + useL 1) }

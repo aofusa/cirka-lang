@@ -847,10 +847,21 @@ pub struct RefineSite {
     /// the parameter comes from elsewhere (a local function, or the result
     /// of `id` in `id clamp 5 1 3`), and for a refinement.
     pub callee: Option<String>,
-    /// The check is not run: the marked value (for a precondition, the
-    /// application) is erased, in a type, an erased argument or an erased
-    /// `let`. Lowering drops it, and with it a check.
+    /// The check never runs where it is (unless in the predicate of a check
+    /// that runs): the marked value (for a precondition, the application)
+    /// is erased, in a type, an erased `let`, a definition that is a type,
+    /// or inside an erased argument, or it is an erased argument of an
+    /// application that is erased. Lowering drops it, and with it a
+    /// check: one that is not proved is E0501 (BUG-0075).
     pub erased: bool,
+    /// The marked value is an erased argument of an application (`f a`
+    /// with `f : (0 n : {k : Int | k > 0}) -> …`, or a precondition of
+    /// it), not a value inside one (BUG-0075). Lowering drops the
+    /// argument: where the check runs (the application runs, or it is in
+    /// the predicate of a check that runs), it runs before the
+    /// application, in a strict `let` (`refine::insert`), so its predicate
+    /// and its value must not use an erased variable (E0501).
+    pub hoist: bool,
     /// The refinement is one that a function value must meet where it is
     /// used at a function type without it (a mark in the wrapper of
     /// `primCoerce`).

@@ -133,11 +133,25 @@ impl Subject<'_> {
 
     /// E0501: its run-time check would use `x`, an erased variable.
     fn not_at_run_time(&self, x: &str) -> Diagnostic {
+        self.not_checked(&format!("it uses the erased `{x}`"))
+    }
+
+    /// E0501: its check never runs where it is (BUG-0075): the value is
+    /// erased (`top`), or it is in a predicate that is not checked at run
+    /// time.
+    fn never_checked(&self, top: bool) -> Diagnostic {
+        self.not_checked(match self.about {
+            _ if !top => "it is in a predicate that is not checked at run time",
+            About::Precondition(_) => "the application is erased",
+            _ => "the value is erased",
+        })
+    }
+
+    /// E0501: it cannot be checked at run time, because of `why`.
+    fn not_checked(&self, why: &str) -> Diagnostic {
         let (what, tail) = self.name();
-        let d = Diagnostic::error(format!(
-            "{what} cannot be checked at run time: it uses the erased `{x}`"
-        ))
-        .with_code("E0501");
+        let d = Diagnostic::error(format!("{what} cannot be checked at run time: {why}"))
+            .with_code("E0501");
         match self.about {
             _ if tail.is_empty() => d,
             About::Coerced(_) => d.with_note(format!("the refinement is `{}`", self.shown)),
@@ -261,9 +275,11 @@ pub fn check(
             .first()
             .and_then(|s| prog.refine_sites.get(*s))
             .unwrap_or(site);
-        // A check runs when its mark is in code that runs: not in a type,
-        // an erased argument or an erased `let` (dropped with its check,
-        // BUG-0075), or in the predicate of a check that runs.
+        // A check runs when its mark is in code that runs (an erased
+        // argument of an application that runs is checked before it,
+        // `RefineSite::hoist`), or in the predicate of a check that runs:
+        // not in a type, an erased `let` or inside an erased argument,
+        // where it is dropped with the value (BUG-0075).
         let runs = if ob.path.is_empty() {
             !site.erased
         } else {
@@ -303,9 +319,27 @@ pub fn check(
             diags.push(at(d));
             continue;
         }
+        // Where the check never runs, it is not checked at run time either
+        // (BUG-0075; before, W0507 said it was).
+        if !runs {
+            let mut e = at(subject.never_checked(ob.path.is_empty()));
+            for n in &d.notes {
+                e = e.with_note(n.clone());
+            }
+            let why = if ob.path.is_empty() {
+                "an erased value is not computed at run time"
+            } else {
+                "the predicate it is in is not computed at run time"
+            };
+            diags.push(e.with_help(format!(
+                "prove it: add a condition (`if`), or require it of the caller (`requires`); \
+                 {why}, so it cannot be checked then"
+            )));
+            continue;
+        }
         // A run-time check is code, which cannot use an erased variable
         // (spec-v0.0.4.md §4.3).
-        if runs && let Some(x) = &ob.erased_use {
+        if let Some(x) = &ob.erased_use {
             // Why it is not proved.
             let mut e = at(subject.not_at_run_time(x));
             for n in &d.notes {
@@ -317,9 +351,7 @@ pub fn check(
             continue;
         }
         unproved.push((place.clone(), subject.violated(&outer.def)));
-        if runs {
-            running.insert(place);
-        }
+        running.insert(place);
         if undecided {
             diags.push(held(at(d), "checked at run time"));
         } else {
@@ -335,12 +367,14 @@ pub fn check(
 }
 
 /// Replaces the marks `primRefine {a} p site e` at the given places by
-/// `checkContract {a} p msg e`. A precondition is an erased argument,
-/// which lowering drops: the application `h … {m} …` that proves it is
-/// checked before it runs, as `let pre$ = checkContract {()} p msg () in
-/// h … {()} …` (a strict `let`). So is the erased wrapper `w` of a coerced
-/// function value `primCoerce {a} {b} w f`: with a check in it, the value
-/// is `w f`, as `let coerced$ = f in <body of w>`.
+/// `checkContract {a} p msg e`. An erased argument of an application (a
+/// precondition, or a value checked against the refinement of an erased
+/// parameter, [`RefineSite::hoist`]) is dropped by lowering: its check
+/// runs before the application, as `let pre$ = checkContract {a} p msg e
+/// in h … {e} …` (a strict `let`; BUG-0075). Without a check, the argument
+/// is left as it is, which costs nothing. So is the erased wrapper `w` of
+/// a coerced function value `primCoerce {a} {b} w f`: with a check in it,
+/// the value is `w f`, as `let coerced$ = f in <body of w>`.
 pub fn insert(
     prog: &Program,
     t: &Term,
@@ -457,46 +491,36 @@ impl Insert<'_> {
             return out;
         }
         let site = self.site(h, &args);
-        if let Some(k) = site
-            && let Some(checked) = self.checked(&args, k, path)
-        {
-            let mut out = checked;
-            for (a, i) in &args[4..] {
-                out = app(out, self.go(a, path), *i);
-            }
-            return out;
-        }
-        // The preconditions among the arguments (an implicit argument whose
-        // site is a precondition's), checked before.
+        // A mark that is checked here: `checkContract {a} p msg e`, applied
+        // to the arguments after its own.
+        let (mut out, own) = match site.and_then(|k| self.checked(&args, k, path)) {
+            Some(checked) => (checked, 4),
+            None => (self.go(h, path), 0),
+        };
+        // The erased arguments of the application whose checks run before
+        // it (preconditions among them).
         let mut checks = Vec::new();
-        let mut out = self.go(h, path);
-        for (n, (a, i)) in args.iter().enumerate() {
-            let (ah, aargs) = spine(a);
-            let pre = match self.site(ah, &aargs) {
-                Some(k)
-                    if aargs.len() == 4
-                        && self
-                            .prog
-                            .refine_sites
-                            .get(k)
-                            .is_some_and(|s| s.precondition) =>
-                {
-                    self.checked(&aargs, k, path)
-                }
-                _ => None,
-            };
-            let a = match (pre, site) {
-                (Some(checked), _) => {
-                    checks.push((aargs[0].0.clone(), checked));
-                    self.go(aargs[3].0, path)
+        for (n, (a, i)) in args.iter().enumerate().skip(own) {
+            // The arguments of a mark are not those of an application.
+            let of_mark = site.is_some() && n < 4;
+            let a = match self.hoisted(a) {
+                Some(ty) if !of_mark => {
+                    let before = self.inserted.get();
+                    let checked = self.go(a, path);
+                    if self.inserted.get() > before {
+                        checks.push((ty, checked));
+                        self.go(self.unmarked(a), path)
+                    } else {
+                        checked
+                    }
                 }
                 // The predicate of a mark that is not checked here: the
                 // marks in it are at its place.
-                (None, Some(k)) if n == 1 => {
-                    let place: Place = path.iter().copied().chain([k]).collect();
+                _ if of_mark && n == 1 => {
+                    let place: Place = path.iter().copied().chain(site).collect();
                     self.go(a, &place)
                 }
-                (None, _) => self.go(a, path),
+                _ => self.go(a, path),
             };
             out = app(out, a, *i);
         }
@@ -513,6 +537,27 @@ impl Insert<'_> {
             );
         }
         body
+    }
+}
+
+impl Insert<'_> {
+    /// The type of `a` when it is a mark whose check runs before the
+    /// application that `a` is an argument of ([`RefineSite::hoist`]).
+    fn hoisted(&self, a: &Term) -> Option<Term> {
+        let (h, args) = spine(a);
+        let k = self.site(h, &args)?;
+        let hoist = args.len() == 4 && self.prog.refine_sites.get(k).is_some_and(|s| s.hoist);
+        hoist.then(|| args[0].0.clone())
+    }
+
+    /// `a` without the marks whose checks run before the application
+    /// ([`Insert::hoisted`]), each layer of its refinement.
+    fn unmarked<'t>(&self, mut a: &'t Term) -> &'t Term {
+        while self.hoisted(a).is_some() {
+            let (_, args) = spine(a);
+            a = args[3].0;
+        }
+        a
     }
 }
 

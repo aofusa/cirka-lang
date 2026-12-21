@@ -1953,6 +1953,57 @@ fn literals_get_refinements_decided_later() {
     }
 }
 
+/// The marks of an erased argument of an application (BUG-0075): those of
+/// the argument itself, of every layer of its refinement (`pos`, through a
+/// type alias), are `hoist` (checked before the application, which then
+/// runs them), and `erased` when the application does not run (inside an
+/// erased argument). Those inside the argument (in a branch of it) and in
+/// an erased `let` never run.
+#[test]
+fn erased_arguments_are_checked_before_the_application() {
+    let (e, _) = elab_with(
+        &refine_prelude(),
+        "module Main\n\
+         half : (0 n : {k : Int | primLeInt 1 k}) -> (x : Int) -> Int\n\
+         half n x = x\n\
+         pos : Type\n\
+         pos = {k : {j : Int | primLeInt 1 j} | primLeInt k 9}\n\
+         twice : (0 n : pos) -> Int\n\
+         twice n = 0\n\
+         ghost : (0 n : Int) -> Int\n\
+         ghost n = 0\n\
+         direct : Int -> Int\n\
+         direct a = half a 3\n\
+         layers : Int -> Int\n\
+         layers a = twice a\n\
+         unrun : Int -> Int\n\
+         unrun a = ghost (half a 3)\n\
+         branch : Bool -> Int -> Int\n\
+         branch c a = half (if c then a else 1) 3\n\
+         erasedLet : Int -> Int\n\
+         erasedLet a = let 0 y : {k : Int | primLeInt 1 k} = a in a\n",
+    );
+    assert!(e.diags.is_empty(), "{:?}", codes(&e));
+    let p = e.program.expect("elaborated");
+    let sites: Vec<(&str, bool, bool)> = p
+        .refine_sites
+        .iter()
+        .map(|s| (s.def.as_str(), s.erased, s.hoist))
+        .collect();
+    assert_eq!(
+        sites,
+        [
+            ("Main.direct", false, true),
+            ("Main.layers", false, true),
+            ("Main.layers", false, true),
+            ("Main.unrun", true, true),
+            ("Main.branch", true, false),
+            ("Main.branch", true, false),
+            ("Main.erasedLet", true, false),
+        ]
+    );
+}
+
 /// What is checked against a parameter type that only a refinement solves
 /// (the `a` of `mapL pos`), and whose own type is not known then (the
 /// result of a method), is checked against the refinement at the base

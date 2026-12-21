@@ -1,0 +1,40 @@
+-- syntax: legacy
+-- The refinements of erased arguments cost nothing once they are proved
+-- (BUG-0075): this program compiles to the MIR and the LLVM IR of
+-- erased_args_none.cirka, which has none, with `--contracts=off`,
+-- `verify` and `check` (where an unproved one would be checked before the
+-- application, erased_args_check.cirka).
+module Main
+
+pick : (x : Int) -> (0 n : Nat) -> Int
+  requires x > 0
+pick x n = x + 1
+
+half : (0 n : {k : Int | k > 0}) -> (x : Int) -> Int
+half n x = x * 2
+
+digit : Type
+digit = {d : Int | d >= 0}
+
+smallDigit : Type
+smallDigit = {d : digit | d < 10}
+
+ghostDigit : (0 d : smallDigit) -> Int -> Int
+ghostDigit d x = x + 3
+
+usePick : Int -> Int
+usePick n = if n > 0 then pick n Z else 0
+
+useHalf : Int -> Int
+useHalf n = if n > 0 then half n n else 0
+
+useDigit : Int -> Int
+useDigit n = if n >= 0 then (if n < 10 then ghostDigit n n else 1) else 2
+
+main : IO ()
+main = do
+  n <- readInt
+  printInt (usePick n)
+  printInt (useHalf n)
+  printInt (useDigit n)
+  printInt (half 4 n)

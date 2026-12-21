@@ -1437,18 +1437,22 @@ fn cirkalang_preconditions_cost_nothing() {
 /// marks is left, even unoptimized, and no wrapper or check of a
 /// coercion. So does the result of a function with a trait constraint on
 /// refined values, which a condition shows to have the refinement
-/// (BUG-0081).
+/// (BUG-0081), and so do the refinements of erased arguments (BUG-0075):
+/// proved, nothing is checked before the application.
 #[test]
 fn cirkalang_refined_values_cost_nothing() {
     let root = repo_root().join("tests/cirkalang/contracts");
     let out = |name: &str, mode: &str, level: u8| {
-        let flags: Vec<&str> = [mode].into_iter().filter(|m| !m.is_empty()).collect();
-        let (core, _) = compile_cirka_with(
-            &root.join(format!("{name}.cirka")),
-            cirka_driver::pipeline::SourceTests::Strip,
-            &flags,
-        )
-        .unwrap_or_else(|e| panic!("{name} {mode}: {e}"));
+        let path = root.join(format!("{name}.cirka"));
+        let syntax = syntax_flag(&path);
+        let flags: Vec<&str> = [mode]
+            .into_iter()
+            .filter(|m| !m.is_empty())
+            .chain(syntax.as_deref())
+            .collect();
+        let (core, _) =
+            compile_cirka_with(&path, cirka_driver::pipeline::SourceTests::Strip, &flags)
+                .unwrap_or_else(|e| panic!("{name} {mode}: {e}"));
         let mut opts = cirka_driver::pipeline::Options::new("same");
         opts.opt_level = level;
         opts.build_dir =
@@ -1463,27 +1467,120 @@ fn cirkalang_refined_values_cost_nothing() {
         eprintln!("z3 not found (CIRKA_Z3): `verify` and `check` skipped");
     }
     let print = cirka_mir::print::print_module;
-    for mode in modes {
-        for level in [0, 2] {
-            let (with, without) = (
-                out("refined_values", mode, level),
-                out("refined_values_none", mode, level),
-            );
-            let (a, b) = (print(&with.mir), print(&without.mir));
-            assert!(
-                a == b,
-                "{mode} -O{level}: the refinements left code behind {}",
-                first_difference(&b, &a)
-            );
-            assert!(
-                with.llvm == without.llvm,
-                "{mode} -O{level}: the LLVM IR differs {}",
-                first_difference(&without.llvm, &with.llvm)
-            );
-            if level == 2 {
-                let r = cirka_mir::interp::run(&with.mir, b"5\n", u64::MAX).unwrap();
-                assert_eq!(r.stdout, "15\n15\n5\n10\n5\n5\n1\n15\n");
+    for (name, want) in [
+        ("refined_values", "15\n15\n5\n10\n5\n5\n1\n15\n"),
+        ("erased_args", "6\n10\n8\n10\n"),
+    ] {
+        for &mode in &modes {
+            for level in [0, 2] {
+                let (with, without) = (
+                    out(name, mode, level),
+                    out(&format!("{name}_none"), mode, level),
+                );
+                let (a, b) = (print(&with.mir), print(&without.mir));
+                assert!(
+                    a == b,
+                    "{name} {mode} -O{level}: the refinements left code behind {}",
+                    first_difference(&b, &a)
+                );
+                assert!(
+                    with.llvm == without.llvm,
+                    "{name} {mode} -O{level}: the LLVM IR differs {}",
+                    first_difference(&without.llvm, &with.llvm)
+                );
+                if level == 2 {
+                    let r = cirka_mir::interp::run(&with.mir, b"5\n", u64::MAX).unwrap();
+                    assert_eq!(r.stdout, want, "{name} {mode}");
+                }
             }
+        }
+    }
+}
+
+/// With `--contracts=check`, a refinement of an erased argument of an
+/// application that is not proved is checked before the application, in
+/// both syntaxes (BUG-0075): lowering drops the argument, so the check
+/// cannot be in place. Before, W0507 said that it was checked at run time,
+/// but the check was dropped with the argument, and the program ran on. A
+/// refinement through an alias of two layers is two checks. A failed check
+/// stops the program with exit code 1, in the interpreter and in native
+/// code.
+#[test]
+fn cirkalang_erased_arguments_checked_at_run_time() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let cfg = cirka_driver::Config::from_env();
+    let root = repo_root().join("tests/cirkalang/contracts");
+    for name in ["erased_args_check", "erased_args_check_v2"] {
+        let path = root.join(format!("{name}.cirka"));
+        let syntax = syntax_flag(&path).unwrap();
+        let (core, warnings) = compile_cirka_with(
+            &path,
+            cirka_driver::pipeline::SourceTests::Strip,
+            &[syntax.as_str(), "--contracts=check"],
+        )
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(
+            warnings
+                .matches("warning[W0507]: checked at run time")
+                .count(),
+            4,
+            "{name}: {warnings}"
+        );
+        let mut opts = cirka_driver::pipeline::Options::new("checked");
+        opts.opt_level = 2;
+        opts.build_dir = cirka_testkit::work_dir("cirkalang-erased-args", name);
+        let mir = cirka_driver::pipeline::compile_core(core, "checked", &opts, false)
+            .unwrap_or_else(|_| panic!("{name} does not compile"))
+            .mir;
+        let run = |input: &str| cirka_mir::interp::run(&mir, input.as_bytes(), u64::MAX).unwrap();
+        // Native code behaves as the interpreter (output and exit code; a
+        // program stopped by a failed check does not free what it holds).
+        let native = |input: &str, r: &cirka_mir::interp::RunResult| {
+            let case = cirka_testkit::Case {
+                path: path.clone(),
+                name: format!("{name}-{}", input.trim()),
+                header: Default::default(),
+            };
+            let leak_check = r.exit_code == 0;
+            match cirka_integration::check_native_with(
+                &cfg,
+                &case,
+                "cirkalang-erased-args",
+                &mir,
+                input.as_bytes(),
+                r,
+                true,
+                leak_check,
+            ) {
+                Outcome::Fail(e) => panic!("{name} {input}: {e}"),
+                Outcome::Pass | Outcome::Skip(_) => {}
+            }
+        };
+        let ok = run("7\n");
+        assert_eq!(
+            (ok.exit_code, ok.stdout.as_str()),
+            (0, "1\n2\n3\n"),
+            "{name}: {}",
+            ok.stderr
+        );
+        native("7\n", &ok);
+        // Each input breaks one refinement.
+        for (input, broken) in [
+            ("1\n", "(n - 1) > 0"),
+            ("25\n", "(20 - n) > 0"),
+            ("3\n", "(n - 5) >= 0"),
+            ("17\n", "(n - 5) < 10"),
+        ] {
+            let r = run(input);
+            assert_eq!(r.exit_code, 1, "{name} {input}: {}", r.stderr);
+            assert!(
+                r.stderr
+                    .contains(&format!("contract violated in `Main.main`: {broken}")),
+                "{name} {input}: {}",
+                r.stderr
+            );
+            native(input, &r);
         }
     }
 }
@@ -1828,7 +1925,12 @@ fn cirkalang_refined_values_checked_at_run_time() {
 /// program). A match with one branch that does not use the fields is
 /// checked at run time. A precondition (or refinement) that the
 /// predicate of another uses is checked where that predicate is: in
-/// `useF`, on its erased variable (before, an internal error).
+/// `useF`, on its erased variable (before, an internal error). The check
+/// of a refinement of an erased argument runs before the application
+/// (BUG-0075): its value and its predicate cannot use an erased variable.
+/// One that never runs where it is (inside an erased argument, in an
+/// erased `let` or in a type, also a precondition) cannot be done at run
+/// time: E0501, not W0507.
 #[test]
 fn cirkalang_checks_cannot_use_erased_variables() {
     let root = repo_root().join("tests/cirkalang/contracts");
@@ -1855,6 +1957,32 @@ fn cirkalang_checks_cannot_use_erased_variables() {
                  time: it uses the erased `m`",
             ][..],
         ),
+        (
+            "erased_args_never_checked.cirka",
+            "--syntax=legacy",
+            &[
+                "the refinement `m > 0` cannot be checked at run time: it uses the erased `m`",
+                "the refinement `a > m` cannot be checked at run time: it uses the erased `m`",
+                "the refinement `a > 0` cannot be checked at run time: the value is erased",
+                "the refinement `a > 0` cannot be checked at run time: the value is erased",
+                "the refinement `a > 0` cannot be checked at run time: the value is erased",
+                "the precondition of `Main.pre` cannot be checked at run time: the application \
+                 is erased",
+            ][..],
+        ),
+        (
+            "erased_args_never_checked_v2.cirka",
+            "--syntax=v2",
+            &[
+                "the refinement `m > 0` cannot be checked at run time: it uses the erased `m`",
+                "the refinement `a > m` cannot be checked at run time: it uses the erased `m`",
+                "the refinement `a > 0` cannot be checked at run time: the value is erased",
+                "the refinement `a > 0` cannot be checked at run time: the value is erased",
+                "the refinement `a > 0` cannot be checked at run time: the value is erased",
+                "the precondition of `Main.pre` cannot be checked at run time: the application \
+                 is erased",
+            ][..],
+        ),
     ] {
         let err = compile_cirka_with(
             &root.join(file),
@@ -1867,6 +1995,10 @@ fn cirkalang_checks_cannot_use_erased_variables() {
             .filter_map(|l| l.strip_prefix("error[E0501]: "))
             .collect();
         assert_eq!(errors, want, "{file}: {err}");
+        if file.starts_with("erased_args") {
+            assert!(!err.contains("W0507"), "{file}: {err}");
+            continue;
+        }
         assert!(
             err.contains("- it would be checked here, in `Main.useF`"),
             "{file}: {err}"

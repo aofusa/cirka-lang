@@ -1,0 +1,34 @@
+-- syntax: legacy
+-- With `--contracts=check`, a refinement of an erased argument of an
+-- application that is not proved is checked before the application
+-- (BUG-0075): lowering drops the argument, so its check cannot be in
+-- place. Before, W0507 said that it was checked at run time, but the check
+-- was dropped with the argument, and the program ran on. The precondition
+-- of `pick` is on its erased last parameter (`requires` refines it), the
+-- parameter of `half` is erased and refined, and that of `ghostDigit`
+-- through an alias of two layers. Each fails alone: with 1 the first,
+-- with 25 the second, with 3 the inner layer, with 17 the outer one.
+module Main
+
+pick : (x : Int) -> (0 n : Nat) -> Int
+  requires x > 0
+pick x n = 1
+
+half : (0 n : {k : Int | k > 0}) -> (x : Int) -> Int
+half n x = x
+
+digit : Type
+digit = {d : Int | d >= 0}
+
+smallDigit : Type
+smallDigit = {d : digit | d < 10}
+
+ghostDigit : (0 d : smallDigit) -> Int -> Int
+ghostDigit d x = x
+
+main : IO ()
+main = do
+  n <- readInt
+  printInt (pick (n - 1) Z)
+  printInt (half (20 - n) 2)
+  printInt (ghostDigit (n - 5) 3)

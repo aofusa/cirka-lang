@@ -401,6 +401,16 @@ pub struct Elab<'r> {
     /// A type is being elaborated (inside an erased value or not): what
     /// it uses is no evidence.
     in_type: Cell<bool>,
+    /// The next expression checked is an erased argument of an application,
+    /// with whether the application runs (set by `infer_app`, taken by
+    /// [`Elab::check`]).
+    direct_arg: Cell<Option<bool>>,
+    /// The expression being checked, not one inside it, is an erased
+    /// argument of an application, with whether the application runs
+    /// (BUG-0075): the checks of the marks made for its refinements run
+    /// before the application ([`RefineSite::hoist`]), not with the
+    /// argument, which lowering drops.
+    direct_now: Cell<Option<bool>>,
     /// The body of a definition is being elaborated (the functions in the
     /// types of declarations must already be total, E0505).
     in_body: Cell<bool>,
@@ -583,6 +593,8 @@ impl<'r> Elab<'r> {
             sites: RefCell::new(Vec::new()),
             erased: Cell::new(None),
             in_type: Cell::new(false),
+            direct_arg: Cell::new(None),
+            direct_now: Cell::new(None),
             in_body: Cell::new(false),
             erased_uses: RefCell::new(Vec::new()),
             deferred_rf: RefCell::new(Vec::new()),
@@ -1742,7 +1754,14 @@ impl<'r> Elab<'r> {
     }
 
     fn check(&self, cx: &mut Cxt, e: &rast::Expr, ty: &Val, rig: Mult) -> Term {
-        let saved = (self.erased.get(), self.in_type.get());
+        // Only `e` itself is the erased argument of an application
+        // (`Elab::direct_now`), not what is inside it, nor a type.
+        let direct = self.direct_arg.replace(None);
+        let saved = (
+            self.erased.get(),
+            self.in_type.get(),
+            self.direct_now.replace(None),
+        );
         if rig == Mult::Zero {
             if self.type_like(ty) {
                 self.in_type.set(true);
@@ -1751,11 +1770,13 @@ impl<'r> Elab<'r> {
                 if saved.0.is_none() {
                     self.erased.set(Some(cx.lvl()));
                 }
+                self.direct_now.set(direct);
             }
         }
         let t = self.check_mode(cx, e, ty, rig);
         self.erased.set(saved.0);
         self.in_type.set(saved.1);
+        self.direct_now.set(saved.2);
         t
     }
 
@@ -2004,7 +2025,8 @@ impl<'r> Elab<'r> {
                 },
                 span,
                 erased: self.in_erased_value(),
-                zero_mult: self.at_zero_mult(),
+                zero_mult: self.never_runs(Mult::Many, None),
+                hoist: self.direct_now.get(),
                 head: None,
                 written: None,
             });
@@ -2085,7 +2107,8 @@ impl<'r> Elab<'r> {
                         goal: Goal::Instance(goal),
                         span,
                         erased: self.in_erased_value(),
-                        zero_mult: self.at_zero_mult(),
+                        zero_mult: self.never_runs(Mult::Many, None),
+                        hoist: None,
                         head: None,
                         written: None,
                     });
@@ -2226,7 +2249,7 @@ impl<'r> Elab<'r> {
             Some(tv) => {
                 let actual = Val::Pi(px.clone(), m, Icit::Expl, Rc::new(tv), c.clone());
                 let expected = Val::Pi(px, m, Icit::Expl, a, c);
-                let erased = rig == Mult::Zero || self.at_zero_mult();
+                let erased = self.never_runs(rig, None);
                 self.coercion(cx, span, &expected, &actual, lam, erased, CoercedFn::Lambda)
             }
         }
@@ -2287,7 +2310,8 @@ impl<'r> Elab<'r> {
                             goal: Goal::Instance((*dom).clone()),
                             span,
                             erased: self.in_erased_value(),
-                            zero_mult: self.at_zero_mult(),
+                            zero_mult: self.never_runs(Mult::Many, None),
+                            hoist: None,
                             head: runtime_types::head_global(&t),
                             written: refined_instances::implicit_position(&t),
                         });
@@ -2462,6 +2486,9 @@ impl<'r> Elab<'r> {
         // An erased expression inferred at run time (`let 0 p = e`, the
         // proof of `rewrite`): an erased value unless its type is a type.
         let saved = (self.erased.get(), self.in_type.get());
+        // What is inferred is checked against the expected type afterwards
+        // (`fallback`): its own marks are not those of an argument.
+        let direct = (self.direct_arg.replace(None), self.direct_now.replace(None));
         let entered = rig == Mult::Zero && saved.0.is_none() && !saved.1;
         let mark = self.erased_uses.borrow().len();
         if entered {
@@ -2473,6 +2500,8 @@ impl<'r> Elab<'r> {
         }
         self.erased.set(saved.0);
         self.in_type.set(saved.1);
+        self.direct_arg.set(direct.0);
+        self.direct_now.set(direct.1);
         if refined {
             (t, ty)
         } else {
@@ -3065,7 +3094,14 @@ impl<'r> Elab<'r> {
                         } else {
                             m
                         };
-                        self.check(cx, a, &dom, rig.times(m))
+                        // An erased argument: the checks of its refinements
+                        // run before the application, if it runs (BUG-0075).
+                        self.direct_arg.set(
+                            (m == Mult::Zero).then(|| rig != Mult::Zero && self.runtime_code()),
+                        );
+                        let at = self.check(cx, a, &dom, rig.times(m));
+                        self.direct_arg.set(None);
+                        at
                     };
                     // `Unique t` is only a promise of speed (updates check
                     // at run time that the value is not shared, §7.2):
@@ -6712,9 +6748,29 @@ impl Elab<'_> {
             self.check_fuel(sp(e));
             return None;
         };
+        // The erased argument of an application (BUG-0075): the marks of
+        // every layer of its refinement are checked before the
+        // application, the value under them being the argument too.
+        let direct = if rig == Mult::Zero {
+            self.direct_now.get()
+        } else {
+            None
+        };
+        self.direct_arg.set(direct);
         let body = self.check(cx, e, &a, rig);
-        let site = self.refine_site(sp(e), false, None, rig == Mult::Zero);
+        self.direct_arg.set(None);
+        let erased = self.never_runs(rig, direct);
+        let site = self.refine_site(sp(e), false, None, erased, direct.is_some());
         Some(self.refine_mark(cx, prim, &a, &p, site, body))
+    }
+
+    /// Whether the check of a mark made now at multiplicity `rig` never
+    /// runs ([`RefineSite::erased`]): in a type, an erased value or a
+    /// definition that is a type (which lowering leaves out), unless it is
+    /// the erased argument of an application that runs (`direct` =
+    /// `Some(true)`), checked before the application.
+    fn never_runs(&self, rig: Mult, direct: Option<bool>) -> bool {
+        direct != Some(true) && (rig == Mult::Zero || self.at_zero_mult() || self.type_def.get())
     }
 
     /// A new refinement site (`Program::refine_sites`) in the definition
@@ -6725,6 +6781,7 @@ impl Elab<'_> {
         precondition: bool,
         callee: Option<String>,
         erased: bool,
+        hoist: bool,
     ) -> usize {
         let mut sites = self.sites.borrow_mut();
         sites.push(RefineSite {
@@ -6733,6 +6790,7 @@ impl Elab<'_> {
             precondition,
             callee,
             erased,
+            hoist,
             coerced: None,
         });
         sites.len() - 1
@@ -6748,6 +6806,7 @@ impl Elab<'_> {
             precondition: false,
             callee: None,
             erased,
+            hoist: false,
             coerced: Some(coerced),
         });
         sites.len() - 1
@@ -6948,8 +7007,11 @@ impl Elab<'_> {
     /// The proof of the precondition `p` of the function `t` applies,
     /// at the application `span`: `primRefine {()} p site ()`, an
     /// obligation like that of a refinement, which names the function
-    /// when it is known ([`RefineSite::callee`]). (An erased application,
-    /// in a type or an erased value, is not run.)
+    /// when it is known ([`RefineSite::callee`]). It is an erased argument
+    /// of the application, checked before it where it runs
+    /// ([`RefineSite::hoist`]): not in a type, an erased value or a
+    /// definition that is a type, unless in the predicate of a check that
+    /// runs.
     fn prove_precondition(&self, cx: &Cxt, t: &Term, p: &Val, span: Span) -> Term {
         let b = &self.prog.builtins;
         let (Some(prim), Some(unit), Some(mk)) = (b.refine, b.unit, b.mk_unit) else {
@@ -6975,8 +7037,8 @@ impl Elab<'_> {
             }
             _ => None,
         };
-        let erased = self.erased.get().is_some() || self.in_type.get();
-        let site = self.refine_site(span, true, callee, erased);
+        let erased = self.never_runs(Mult::Many, None);
+        let site = self.refine_site(span, true, callee, erased, true);
         let a = Val::Data(unit, Vec::new());
         self.refine_mark(cx, prim, &a, p, site, Term::Global(mk))
     }

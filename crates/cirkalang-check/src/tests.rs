@@ -456,6 +456,69 @@ fn unproved_preconditions_are_checked_before_the_application() {
     assert!(!mentions_global(&prog, b, "Prelude.primRefine"));
 }
 
+/// With `--contracts=check`, a refinement of an erased argument of an
+/// application that is not proved is checked before the application, as
+/// a precondition is (BUG-0075): lowering drops the argument, so the
+/// check is a strict `let` around the application. Before, W0507 said
+/// that it was checked at run time, but the check was dropped with the
+/// argument. Its value and its predicate are then code, which cannot use
+/// an erased variable; a check that never runs where it is (on a value
+/// inside an erased argument, in an erased `let`, in a type) cannot be
+/// done at run time: E0501, never W0507.
+#[test]
+fn unproved_erased_arguments_are_checked_before_the_application() {
+    let src = "module Main\n\
+               half : (0 n : {k : Int | primLeInt 1 k}) -> (x : Int) -> Int\n\
+               half n x = x\n\
+               use : (a : Int) -> Int\n\
+               use a = half a 3\n";
+    let (mut prog, c) = checked_in(src, Contracts::Check);
+    let ms = messages(&c);
+    assert_eq!(ms.len(), 1, "{ms:?}");
+    assert!(
+        ms[0].starts_with("W0507: checked at run time: cannot")
+            && ms[0].ends_with("the refinement `1 <= a`"),
+        "{ms:?}"
+    );
+    assert_eq!(c.unproved.len(), 1);
+    assert_eq!(c.unproved[0].1, "contract violated in `Main.use`: 1 <= a");
+    insert_checks(&mut prog, &c.unproved);
+    let Term::Let(x, Mult::Many, _, v, b) = body_of(&prog, "Main.use") else {
+        panic!("not checked before the application")
+    };
+    assert_eq!(x.as_ref(), "pre$");
+    assert!(mentions_global(&prog, v, "Prelude.checkContract"));
+    assert!(mentions_global(&prog, b, "Main.half"));
+    assert!(!mentions_global(&prog, b, "Prelude.checkContract"));
+    assert!(!mentions_global(&prog, b, "Prelude.primRefine"));
+    let (_, c) = checked_in(
+        "module Main\n\
+         half : (0 n : {k : Int | primLeInt 1 k}) -> (x : Int) -> Int\n\
+         half n x = x\n\
+         useE : (0 m : Int) -> Int -> Int\n\
+         useE m a = half m a\n\
+         pickR : (0 n : Int) -> (0 x : {k : Int | primLeInt n k}) -> Int -> Int\n\
+         pickR n x y = y\n\
+         useP : (0 m : Int) -> Int -> Int\n\
+         useP m a = pickR m a a\n\
+         branch : Bool -> Int -> Int\n\
+         branch c a = half (if c then a else 1) 3\n\
+         useL : Int -> Int\n\
+         useL a = let 0 y : {k : Int | primLeInt 1 k} = a in a\n",
+        Contracts::Check,
+    );
+    assert_eq!(
+        messages(&c),
+        vec![
+            "E0501: the refinement `1 <= m` cannot be checked at run time: it uses the erased `m`",
+            "E0501: the refinement `m <= a` cannot be checked at run time: it uses the erased `m`",
+            "E0501: the refinement `1 <= a` cannot be checked at run time: the value is erased",
+            "E0501: the refinement `1 <= a` cannot be checked at run time: the value is erased",
+        ]
+    );
+    assert!(c.unproved.is_empty());
+}
+
 /// A run-time check is code: a predicate that uses an erased variable at
 /// run time cannot become one (E0501, before: an internal error of
 /// lowering). A variable used only where it is erased (an erased argument

@@ -42,6 +42,10 @@ pub(super) struct Coercion {
     /// Where it is erased (multiplicity 0): its marks are not checked at
     /// run time ([`RefineSite::erased`], BUG-0075).
     erased: bool,
+    /// A late value that is an erased argument of an application, with
+    /// whether the application runs: its marks are checked before the
+    /// application ([`RefineSite::hoist`], BUG-0075).
+    hoist: Option<bool>,
     function: CoercedFn,
     /// A late value: one checked against a meta that waits for a refined
     /// default, whose own type was not known then. Its type `actual` is
@@ -210,7 +214,7 @@ impl<'r> Elab<'r> {
             Ok(false) => Some(t),
             Ok(true) => {
                 self.refinement_defaults.borrow_mut().extend(defaults);
-                let erased = rig == Mult::Zero || self.at_zero_mult();
+                let erased = self.never_runs(rig, None);
                 let function = self.coerced_fn(&t);
                 Some(self.coercion(cx, span, expected, actual, t, erased, function))
             }
@@ -301,7 +305,12 @@ impl<'r> Elab<'r> {
         t: Term,
         rig: Mult,
     ) -> Term {
-        let erased = rig == Mult::Zero || self.at_zero_mult();
+        let hoist = if rig == Mult::Zero {
+            self.direct_now.get()
+        } else {
+            None
+        };
+        let erased = self.never_runs(rig, hoist);
         self.record(
             Coercion {
                 cx: cx.clone(),
@@ -309,6 +318,7 @@ impl<'r> Elab<'r> {
                 actual: actual.clone(),
                 span,
                 erased,
+                hoist,
                 function: CoercedFn::Value,
                 late: true,
                 state: State::Undecided,
@@ -329,7 +339,7 @@ impl<'r> Elab<'r> {
             (first_undecided(&cs), cs.len())
         };
         for id in first..n {
-            let (cx, expected, actual, span, erased) = {
+            let (cx, expected, actual, span, erased, hoist) = {
                 let cs = self.coercions.borrow();
                 let c = &cs[id];
                 if !c.late || !matches!(c.state, State::Undecided) {
@@ -341,6 +351,7 @@ impl<'r> Elab<'r> {
                     c.actual.clone(),
                     c.span,
                     c.erased,
+                    c.hoist,
                 )
             };
             let e = self.ev().force(expected);
@@ -359,7 +370,7 @@ impl<'r> Elab<'r> {
                 State::Marks(
                     layers
                         .iter()
-                        .map(|_| self.refine_site(span, false, None, erased))
+                        .map(|_| self.refine_site(span, false, None, erased, hoist.is_some()))
                         .collect(),
                 )
             };
@@ -390,6 +401,7 @@ impl<'r> Elab<'r> {
                 actual: actual.clone(),
                 span,
                 erased,
+                hoist: None,
                 function,
                 late: false,
                 state: State::Undecided,
@@ -911,13 +923,13 @@ impl<'r> Elab<'r> {
             None => None,
             Some(c) => match &c.state {
                 State::Undecided => return None,
-                state => Some((state.clone(), c.erased, c.span)),
+                state => Some((state.clone(), (c.erased, c.hoist), c.span)),
             },
         };
         let z = |t: &Term| self.zonk(lvl, t);
         let mut out = match decided {
             Some((State::Same, ..)) => z(args[3].0),
-            Some((State::Wrap(sites), erased, _)) => {
+            Some((State::Wrap(sites), (erased, _), _)) => {
                 // The wrapper of the value from the types of this
                 // placeholder, where it is (at `lvl`), with the decided
                 // sites.
@@ -944,7 +956,7 @@ impl<'r> Elab<'r> {
                     }
                 }
             }
-            Some((State::Marks(sites), erased, span)) => {
+            Some((State::Marks(sites), (erased, hoist), span)) => {
                 // The marks of the refinements of the type here (a copy may
                 // have more: they get new sites), innermost first.
                 let env: Env = (0..lvl).map(Val::var).collect();
@@ -956,9 +968,9 @@ impl<'r> Elab<'r> {
                         .refinement_layers(&e)
                         .into_iter()
                         .map(|layer| {
-                            let site = sites
-                                .next()
-                                .unwrap_or_else(|| self.refine_site(span, false, None, erased));
+                            let site = sites.next().unwrap_or_else(|| {
+                                self.refine_site(span, false, None, erased, hoist.is_some())
+                            });
                             (layer, site)
                         })
                         .collect();
