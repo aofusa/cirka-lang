@@ -1,0 +1,42 @@
+-- syntax: v2
+-- max-allocs: 89000
+-- `show` of a string and of a list counts the bytes of the text, then
+-- writes them into one new string (BUG-0111): the time is linear in the
+-- length of the text. Joining the pieces with `++` copied the rest of the
+-- text again for each code point or element (quadratic time). The sizes
+-- come from the standard input, so that the texts are made at run time: a
+-- string of 102,600 bytes (1,900 pieces with every escape and code points
+-- of 1 to 4 bytes), a list of 20,000 numbers and a list of 1,000 strings.
+-- `max-allocs` is the count with the fix (87,918) and a margin: joining
+-- with `++` made two strings for most code points and three for each
+-- element instead of two (295,402 allocations here).
+module Main;
+
+import Data.String as S;
+
+-- 54 bytes: the escapes of a string literal and code points of 1 to 4 bytes.
+fn piece() -> String { "a\"b\\c\nd\te\rf é € 😀 ghijklmnopqrstuvwxyz0123456789" }
+
+-- A hash of the bytes of `v` from byte `i`.
+fn hash(v : S.Str, i : Int, h : Int) -> Int {
+  if (i >= S.length v) { h } else { hash v (i + 1) ((h * 31 + S.byteAt v i) % 1000000007) }
+}
+
+-- The length, the hash, and the first and last `k` bytes of a text.
+fn summary(t : String, k : Int) -> IO () do {
+  let v = S.toStr t;
+  printInt (S.length v);
+  printInt (hash v 0 7);
+  putStrLn (S.fromStr (S.take k v));
+  putStrLn (S.fromStr (S.drop (S.length v - k) v))
+}
+
+fn main() -> IO () do {
+  reps <- readInt;
+  count <- readInt;
+  let s = S.replicate reps piece;
+  printInt (strLength s);
+  summary (show s) 41;
+  summary (show (range 1 count)) 41;
+  summary (show (map (\k => showInt k ++ "\"") (range 1 (count / 20)))) 41
+}

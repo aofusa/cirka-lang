@@ -144,6 +144,11 @@ prim primStrEq : String -> String -> Bool;
 prim primIntToStr : Int -> String;
 prim primFloatToStr : Float -> String;
 prim primCharToStr : Char -> String;
+-- The writes into a new string of `show` for strings and lists (BUG-0111),
+-- as in `Data.String`.
+private prim primStrNew : Int -> Unique String;
+private prim primStrWrite : (lin u : Unique String) -> Int -> String -> Int -> Int -> Unique String;
+private prim primStrSetByte : (lin u : Unique String) -> Int -> Int -> Unique String;
 
 -- IO (§5.2)
 prim primPure : [implicit a : Type] -> a -> IO a;
@@ -604,7 +609,7 @@ impl Ord String {
 }
 
 impl Show String {
-  fn show(s) { "\"" ++ showChars s 0 ++ "\"" }
+  fn show(s) { showString s }
 }
 
 impl Show Unit {
@@ -620,18 +625,53 @@ impl[erased a : _, erased b : _, Show a, Show b] Show (Pair a b) {
 }
 
 impl[erased a : _, Show a] Show (List a) {
-  fn show(x0) {
-    match x0 {
-      Nil => "[]";
-      x :: xs => "[" ++ show x ++ showElems xs;
-    }
+  fn show(xs) { showPieces (shownRev xs Nil) }
+}
+
+-- The texts of the elements of `xs`, the last first, before `acc`.
+private fn shownRev[implicit a : Type, Show a](xs : List a, acc : List String) -> List String {
+  match xs {
+    Nil => acc;
+    x :: rest => shownRev rest (show x :: acc);
   }
 }
 
-private fn showElems[implicit a : Type, Show a](x0 : List a) -> String {
-  match x0 {
-    Nil => "]";
-    x :: xs => ", " ++ show x ++ showElems xs;
+-- `[`, the texts `rev` (the last first) in their order with `, ` between
+-- them, and `]`. The bytes are counted, then written from the end into one
+-- new string (BUG-0111: joining the elements with `++` copied the rest of
+-- the text again for each of them).
+private fn showPieces(rev : List String) -> String {
+  match rev {
+    Nil => "[]";
+    _ => {
+      let n = piecesSize rev 0;
+      freeze (writePieces rev (primStrSetByte (primStrNew n) (n - 1) 93) (n - 1))
+    };
+  }
+}
+
+-- `acc` and, for each text of `ss`, its bytes and two more: `[` or `, `
+-- before the first one and the others, and `]` after the last one.
+private fn piecesSize(ss : List String, acc : Int) -> Int {
+  match ss {
+    Nil => acc;
+    s :: rest => piecesSize rest (acc + strLength s + 2);
+  }
+}
+
+-- Writes the texts `rev` (the last first) into `u`, the last one ending at
+-- byte `end`: each one after `, `, the first one after `[`.
+private fn writePieces(rev : List String, lin u : Unique String, end : Int) -> Unique String {
+  match rev {
+    Nil => u;
+    s :: rest => {
+      let k = end - strLength s;
+      let u1 = primStrWrite u k s 0 (strLength s);
+      match rest {
+        Nil => primStrSetByte u1 (k - 1) 91;
+        _ => writePieces rest (primStrSetByte (primStrSetByte u1 (k - 2) 44) (k - 1) 32) (k - 2);
+      }
+    };
   }
 }
 
@@ -668,15 +708,91 @@ private fn escapeCodePoint(q : Int, c : Int) -> String {
   }
 }
 
--- The escaped UTF-8 text of `s` from byte `i`.
-private fn showChars(s : String, i : Int) -> String {
+-- `s` as a string literal: `"`, its code points as `escapeCodePoint 34`
+-- writes them, and `"`. The bytes are counted, then written into one new
+-- string (BUG-0111: joining the code points with `++` copied the rest of
+-- the text again for each of them).
+private fn showString(s : String) -> String {
+  let n = shownSize s 0 2;
+  freeze (primStrSetByte (writeShown s 0 (primStrSetByte (primStrNew n) 0 34) 1) (n - 1) 34)
+}
+
+-- `acc` and the bytes of the escaped code points of `s` from byte `i`.
+private fn shownSize(s : String, i : Int, acc : Int) -> Int {
   if (i >= strLength s) {
-    ""
+    acc
   } else {
     let n = utf8Len (primStrIndex s i);
-    escapeCodePoint 34 (utf8At s i n) ++ showChars s (i + n)
+    shownSize s (i + n) (acc + escapedSize 34 (utf8At s i n))
   }
 }
+
+-- Writes the escaped code points of `s` from byte `i` into `u` from byte `k`.
+private fn writeShown(s : String, i : Int, lin u : Unique String, k : Int) -> Unique String {
+  if (i >= strLength s) {
+    u
+  } else {
+    let n = utf8Len (primStrIndex s i);
+    let c = utf8At s i n;
+    writeShown s (i + n) (writeEscaped 34 c u k) (k + escapedSize 34 c)
+  }
+}
+
+-- The number of bytes of `escapeCodePoint q c`.
+private fn escapedSize(q : Int, c : Int) -> Int {
+  if (c == q) {
+    1 + utf8Size c
+  } else if (c == 92 || c == 10 || c == 9 || c == 13) {
+    2
+  } else {
+    utf8Size c
+  }
+}
+
+-- Writes the bytes of `escapeCodePoint q c` into `u` at byte `k`.
+private fn writeEscaped(q : Int, c : Int, lin u : Unique String, k : Int) -> Unique String {
+  if (c == q) {
+    writeUtf8 c (primStrSetByte u k 92) (k + 1)
+  } else if (c == 92) {
+    primStrSetByte (primStrSetByte u k 92) (k + 1) 92
+  } else if (c == 10) {
+    primStrSetByte (primStrSetByte u k 92) (k + 1) 110
+  } else if (c == 9) {
+    primStrSetByte (primStrSetByte u k 92) (k + 1) 116
+  } else if (c == 13) {
+    primStrSetByte (primStrSetByte u k 92) (k + 1) 114
+  } else {
+    writeUtf8 c u k
+  }
+}
+
+-- The number of bytes of `primCharToStr (primIntToChar c)`: the UTF-8
+-- encoding of `c`.
+private fn utf8Size(c : Int) -> Int {
+  if (c < 128) { 1 } else if (c < 2048) { 2 } else if (c < 65536) { 3 } else { 4 }
+}
+
+-- Writes the bytes of `primCharToStr (primIntToChar c)` into `u` at byte `k`.
+private fn writeUtf8(c : Int, lin u : Unique String, k : Int) -> Unique String {
+  if (c < 128) {
+    primStrSetByte u k c
+  } else if (c < 2048) {
+    let u1 = primStrSetByte u k (primOrInt 192 (primShrInt c 6));
+    primStrSetByte u1 (k + 1) (contByte c 0)
+  } else if (c < 65536) {
+    let u1 = primStrSetByte u k (primOrInt 224 (primShrInt c 12));
+    let u2 = primStrSetByte u1 (k + 1) (contByte c 6);
+    primStrSetByte u2 (k + 2) (contByte c 0)
+  } else {
+    let u1 = primStrSetByte u k (primOrInt 240 (primShrInt c 18));
+    let u2 = primStrSetByte u1 (k + 1) (contByte c 12);
+    let u3 = primStrSetByte u2 (k + 2) (contByte c 6);
+    primStrSetByte u3 (k + 3) (contByte c 0)
+  }
+}
+
+-- A continuation byte of UTF-8: the six bits of `c` from bit `b`.
+private fn contByte(c : Int, b : Int) -> Int { primOrInt 128 (primAndInt (primShrInt c b) 63) }
 
 private fn utf8Len(b : Int) -> Int {
   if (b < 128) { 1 } else if (b < 224) { 2 } else if (b < 240) { 3 } else { 4 }
