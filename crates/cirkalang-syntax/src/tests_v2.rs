@@ -2392,10 +2392,14 @@ fn legacy_trial_does_bounded_work() {
 }
 
 /// The budget of the trial is far above what real modules need: every
-/// module of the libraries that the legacy syntax reads, the trial reads
-/// too (they take at most 1.5 steps per token and 14 levels).
+/// legacy module of the tests that the legacy syntax reads, the trial reads
+/// too (the libraries took at most 1.5 steps per token and 14 levels when
+/// they were in the legacy syntax). The libraries are in the v2 syntax
+/// (FEAT-0307): legacy copies of some of their modules are among the tests
+/// (fmt-to-v2/lib). Those of fmt-to-v2/fail are deeper than the v2 syntax
+/// reads on purpose.
 #[test]
-fn legacy_trial_reads_the_libraries() {
+fn legacy_trial_reads_the_legacy_tests() {
     fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for e in std::fs::read_dir(d).expect("a directory").flatten() {
             let p = e.path();
@@ -2406,15 +2410,27 @@ fn legacy_trial_reads_the_libraries() {
             }
         }
     }
+    let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cirkalang");
     let mut files = Vec::new();
-    walk(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirkalang"),
-        &mut files,
-    );
-    assert!(files.len() > 20, "{files:?}");
+    for d in [
+        "run",
+        "contracts",
+        "extern",
+        "modules",
+        "packages",
+        "test",
+        "verify",
+        "fail",
+        "parse",
+        "fmt-to-v2/lib",
+    ] {
+        walk(&tests.join(d), &mut files);
+    }
+    let mut read = 0;
     for f in files {
-        let src = std::fs::read_to_string(&f).expect("a library module");
+        let src = std::fs::read_to_string(&f).expect("a test source");
         if parse(FileId(0), &src).1.is_empty() {
+            read += 1;
             assert!(
                 crate::parses_in(Syntax::Legacy, FileId(0), &src),
                 "{}",
@@ -2422,6 +2438,7 @@ fn legacy_trial_reads_the_libraries() {
             );
         }
     }
+    assert!(read > 200, "only {read} legacy modules");
 }
 
 // ---- open items 19 and 8 of 12-cirkalang.md §9.1 (FEAT-0307) ----

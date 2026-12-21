@@ -477,7 +477,12 @@ fn cirkalang_fmt_to_v2_same_ast_pairs() {
     });
 }
 
-/// The library modules that [`cirkalang_fmt_to_v2_conversions`] converts.
+/// The library modules that [`cirkalang_fmt_to_v2_conversions`] converts:
+/// tests/cirkalang/fmt-to-v2/lib/<module>.cirka, copies of the legacy
+/// modules of lib/cirkalang/core that `cirka fmt --to-v2` converted to the
+/// library of the v2 syntax (FEAT-0307), kept as they were. They are
+/// conversion snapshots too ([`cirkalang_fmt_to_v2_snapshots`]: their
+/// `.v2`).
 const TO_V2_LIBRARY: [&str; 5] = [
     "Data/Nat",
     "Data/Fin",
@@ -541,7 +546,7 @@ fn cirkalang_fmt_to_v2_conversions() {
     let _ = std::fs::remove_dir_all(&work);
     let lib = work.join("lib");
     for m in TO_V2_LIBRARY {
-        let path = repo_root().join(format!("lib/cirkalang/core/{m}.cirka"));
+        let path = repo_root().join(format!("tests/cirkalang/fmt-to-v2/lib/{m}.cirka"));
         let out = to_v2_settled(&path).unwrap_or_else(|e| panic!("{m}:\n{e}"));
         let dest = lib.join(format!("{m}.cirka"));
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
@@ -648,17 +653,23 @@ fn cirkalang_fmt_to_v2_conversions() {
 /// since `implicit` erases it in the v2 syntax (open item 19 of
 /// 12-cirkalang.md §9.1). The arrays of C of `Foreign` keep their sizes
 /// at run time ([`cirkalang_fmt_to_v2_conversions`] runs
-/// `run/v006/storable` with the converted module).
+/// `run/v006/storable` with the converted module): in the conversion of
+/// its legacy copy ([`TO_V2_LIBRARY`]) and in the library, which is that
+/// conversion (FEAT-0307).
 #[test]
 fn cirkalang_fmt_to_v2_passes_impl_values() {
-    let path = repo_root().join("lib/cirkalang/core/Foreign.cirka");
+    let path = repo_root().join("tests/cirkalang/fmt-to-v2/lib/Foreign.cirka");
     let out = to_v2_settled(&path).unwrap_or_else(|e| panic!("{e}"));
-    for head in ["Eq (CArray n a)", "Storable (CArray n a)"] {
-        let line = out
-            .lines()
-            .find(|l| l.starts_with("impl[") && l.contains(head))
-            .unwrap_or_else(|| panic!("no `impl` of {head}:\n{out}"));
-        assert!(line.starts_with("impl[many n : Int, "), "{line}");
+    let lib =
+        std::fs::read_to_string(repo_root().join("lib/cirkalang/core/Foreign.cirka")).unwrap();
+    for text in [&out, &lib] {
+        for head in ["Eq (CArray n a)", "Storable (CArray n a)"] {
+            let line = text
+                .lines()
+                .find(|l| l.starts_with("impl[") && l.contains(head))
+                .unwrap_or_else(|| panic!("no `impl` of {head}:\n{text}"));
+            assert!(line.starts_with("impl[many n : Int, "), "{line}");
+        }
     }
 }
 
@@ -723,9 +734,9 @@ const TO_V2_CORPUS_UNCONVERTED: [(&str, &str); 5] = [
     ("cirkalang/parse/effect", "E1012"),
 ];
 
-/// Every legacy source of the libraries and under tests/ ([`in_v2`]: not
-/// in the v2 syntax) is converted by `--to-v2` (FEAT-0306): text that
-/// re-parses to the AST of the conversion and resolves in the v2 syntax
+/// Every legacy source under tests/ ([`in_v2`]: not in the v2 syntax) is
+/// converted by `--to-v2` (FEAT-0306): text that re-parses to the AST of
+/// the conversion and resolves in the v2 syntax
 /// ([`cirka::fmt::to_v2_module`] checks both) and that `cirka fmt` leaves
 /// as it is ([`formatted_already`]), or fails as [`TO_V2_CORPUS_UNCONVERTED`]
 /// says. The sources of the failure tests (fail/ and parse/, and the
@@ -733,12 +744,10 @@ const TO_V2_CORPUS_UNCONVERTED: [(&str, &str); 5] = [
 /// with errors of theirs: neither E1012, nor an internal error, nor one
 /// that says that the source is in the v2 syntax ([`read_in_its_syntax`]:
 /// a source converted already whose header still says `-- syntax:
-/// legacy`, FEAT-0307). No source makes the converter panic.
-/// lib/cirkalang/vulkan/Vulkan/Sys.cirka is not a source to convert: it is
-/// the output of `cirka bindgen` for vulkan_core.h, which writes it in the
-/// v2 syntax with `--syntax=v2` (`bindgen_system_headers` in
-/// tests/bindgen.rs checks that output); FEAT-0306 records the time of its
-/// conversion in a release build.
+/// legacy`, FEAT-0307). No source makes the converter panic. The
+/// libraries are in the v2 syntax ([`cirkalang_library_is_formatted`]);
+/// the conversion of the legacy copies of some of their modules is
+/// checked by [`cirkalang_fmt_to_v2_snapshots`] ([`TO_V2_LIBRARY`]).
 #[test]
 fn cirkalang_fmt_to_v2_legacy_corpus() {
     let tests = repo_root().join("tests");
@@ -753,7 +762,7 @@ fn cirkalang_fmt_to_v2_legacy_corpus() {
         "fail",
         "parse",
     ];
-    let mut cases: Vec<cirka_testkit::Case> = discover(&tests, &["cirka"])
+    let cases: Vec<cirka_testkit::Case> = discover(&tests, &["cirka"])
         .into_iter()
         .filter(|c| {
             dirs.iter()
@@ -761,17 +770,7 @@ fn cirkalang_fmt_to_v2_legacy_corpus() {
         })
         .filter(|c| !in_v2(&tests, c))
         .collect();
-    let lib: Vec<cirka_testkit::Case> = discover(&repo_root().join("lib/cirkalang"), &["cirka"])
-        .into_iter()
-        .filter(|c| c.name != "vulkan/Vulkan/Sys")
-        .collect();
-    assert!(
-        lib.len() >= 20 && cases.len() >= 250,
-        "{} {}",
-        lib.len(),
-        cases.len()
-    );
-    cases.extend(lib);
+    assert!(cases.len() >= 250, "only {} sources", cases.len());
     run_suite("cirkalang-fmt-to-v2-corpus", &cases, |c| {
         let expected = TO_V2_CORPUS_UNCONVERTED
             .iter()
@@ -807,6 +806,30 @@ fn cirkalang_fmt_to_v2_legacy_corpus() {
             (Err(e), _) => Outcome::Fail(e),
         }
     });
+}
+
+/// The libraries are written in the v2 syntax (FEAT-0307,
+/// `cirkalang_resolve::LIBRARY_SYNTAX`), in the canonical form of
+/// `cirka fmt`: `cirka fmt --check --syntax=v2` passes on every module of
+/// lib/cirkalang. `Vulkan/Sys.cirka` too: it is the output of
+/// `cirka bindgen --syntax=v2` for vulkan_core.h, which writes that form
+/// (`bindgen_system_headers` in tests/bindgen.rs regenerates it).
+#[test]
+fn cirkalang_library_is_formatted() {
+    assert_eq!(
+        cirkalang_resolve::LIBRARY_SYNTAX,
+        cirkalang_resolve::Syntax::V2
+    );
+    let lib = repo_root().join("lib/cirkalang");
+    let modules = discover(&lib, &["cirka"]).len();
+    assert!(modules >= 28, "only {modules} modules");
+    let r = run_cirka(&lib, &["fmt", "--check", "--syntax=v2", "."], &[]);
+    assert_eq!(
+        (r.code, r.stdout.as_str(), r.stderr.as_str()),
+        (0, "", ""),
+        "`cirka fmt --check --syntax=v2` in lib/cirkalang: format the modules it lists with \
+         `cirka fmt --syntax=v2`"
+    );
 }
 
 /// Multi-module programs under tests/cirkalang/modules/<name>/Main.cirka

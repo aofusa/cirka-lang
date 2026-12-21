@@ -49,9 +49,10 @@ pub trait Loader {
     }
 }
 
-/// The syntax of the libraries in `lib/cirkalang` (FEAT-0304): legacy until
-/// they are rewritten in the v2 syntax (Phase 1-4 of 12-cirkalang.md §9.1).
-pub const LIBRARY_SYNTAX: Syntax = Syntax::Legacy;
+/// The syntax of the libraries in `lib/cirkalang` (FEAT-0304): the v2
+/// syntax, in which they are written since Phase 1-4 of 12-cirkalang.md
+/// §9.1 (FEAT-0307). A program reads them in it whatever its own syntax.
+pub const LIBRARY_SYNTAX: Syntax = Syntax::V2;
 
 /// Loads `A/B.cirka` from the first root that has it. The first
 /// `own_roots` roots hold the program's modules, in the syntax of the

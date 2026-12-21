@@ -882,7 +882,8 @@ fn bindgen_run() {
 /// Whole system headers: every declaration is read (no layout falls back
 /// to an opaque type) and printed in both languages, CirkaLang in both
 /// syntaxes, which print the same declarations (`print::print_module`,
-/// FEAT-0306).
+/// FEAT-0306). The formatted v2 output of `vulkan_core.h` is the library
+/// module `Vulkan.Sys` (FEAT-0307).
 #[test]
 fn bindgen_system_headers() {
     cirka_testkit::init();
@@ -984,21 +985,50 @@ fn bindgen_system_headers() {
             start.elapsed()
         );
         // The module `Vulkan.Sys` of the Vulkan library (FEAT-0251,
-        // spec-v0.0.6.md §3) is this output; `CIRKA_BLESS=1` regenerates
-        // it when the header changes.
+        // spec-v0.0.6.md §3) is this output in the v2 syntax, as
+        // `cirka bindgen --syntax=v2` writes it (formatted, FEAT-0307): it
+        // declares what the legacy output declares. `CIRKA_BLESS=1`
+        // regenerates it when the header changes.
         if header == "vulkan/vulkan_core.h" {
             let sys_opts = cirka_bindgen::Options {
                 header: opts.header.clone(),
                 module: Some("Vulkan.Sys".into()),
                 links: vec!["vulkan".into()],
+                syntax: Syntax::V2,
                 ..Default::default()
             };
-            let sys = cirka_bindgen::print(&h, &sys_opts, Lang::Cirka, header);
-            let path = repo_root().join("lib/cirkalang/vulkan/Vulkan/Sys.cirka");
-            if let Err(e) = check_expect(&path, &sys) {
-                failures.push(format!(
-                    "<{header}>: lib/cirkalang/vulkan/Vulkan/Sys.cirka: {e}"
-                ));
+            let start = std::time::Instant::now();
+            let printed = cirka_bindgen::print(&h, &sys_opts, Lang::Cirka, header);
+            match cirka::format_bindgen_v2(&printed) {
+                Ok(sys) => {
+                    eprintln!(
+                        "[bindgen-system] <{header}>: Vulkan/Sys.cirka printed and formatted in \
+                         {:.2?}: {} lines, {} bytes",
+                        start.elapsed(),
+                        sys.lines().count(),
+                        sys.len()
+                    );
+                    let legacy = cirka_bindgen::print(
+                        &h,
+                        &in_syntax(&sys_opts, Syntax::Legacy),
+                        Lang::Cirka,
+                        header,
+                    );
+                    let path = repo_root().join("lib/cirkalang/vulkan/Vulkan/Sys.cirka");
+                    for r in [
+                        same_declarations_by(&legacy, &sys, cirkalang_syntax::print::print_module),
+                        check_expect(&path, &sys),
+                    ] {
+                        if let Err(e) = r {
+                            failures.push(format!(
+                                "<{header}>: lib/cirkalang/vulkan/Vulkan/Sys.cirka: {e}"
+                            ));
+                        }
+                    }
+                }
+                Err(e) => failures.push(format!(
+                    "<{header}>: Vulkan/Sys.cirka cannot be formatted: {e}"
+                )),
             }
         }
         // The whole CirkaLang output is checked in seconds for a program

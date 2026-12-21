@@ -679,25 +679,28 @@ fn main() -> IO () { putStrLn (showInt (first (MkPair 1 "one"))) }
         std::fs::create_dir_all(lib.join("Data")).unwrap();
         std::fs::write(
             lib.join("Extra.cirka"),
-            "module Extra\n\ntrusted\none : Int\none = 1\n",
+            "module Extra;\n\ntrusted fn one() -> Int { 1 }\n",
         )
         .unwrap();
         // A module that replaces `Data.Nat` of the libraries.
         std::fs::write(
             lib.join("Data/Nat.cirka"),
-            "module Data.Nat\n\ntwo : Int\ntwo = 2\n",
+            "module Data.Nat;\n\nfn two() -> Int { 2 }\n",
         )
         .unwrap();
         let main = dir.join("Main.cirka");
         std::fs::write(
             &main,
-            "module Main\nimport Extra\nimport Data.Nat\nmain : IO ()\nmain = printInt (one + two)\n",
+            "module Main;\nimport Extra;\nimport Data.Nat;\nfn main() -> IO () { printInt (one + two) }\n",
         )
         .unwrap();
         let run = move || {
             let mut sm = SourceMap::new();
-            // The modules are written in the legacy syntax.
-            let o = opts(&["--syntax=legacy"], &dir);
+            // The modules are written in the v2 syntax: that of the
+            // program, in which `compile_with_library_dirs` reads them, and
+            // that of the libraries (`LIBRARY_SYNTAX`, FEAT-0307), in which
+            // `compile` reads the root `lib` below.
+            let o = opts(&["--syntax=v2"], &dir);
             let ok =
                 compile_with_library_dirs(&mut sm, &main, std::slice::from_ref(&lib), &o, "Main")
                     .map(|_| ())
@@ -734,7 +737,7 @@ fn main() -> IO () { putStrLn (showInt (first (MkPair 1 "one"))) }
     }
 
     /// A program in the v2 syntax goes through the whole frontend with the
-    /// libraries, which keep the legacy syntax (FEAT-0304).
+    /// libraries (FEAT-0304), which are in the v2 syntax too (FEAT-0307).
     #[test]
     fn compiles_a_program_in_the_v2_syntax() {
         assert_eq!(compile_source("v2", V2_MAIN, &["--syntax=v2"]), Ok(()));
