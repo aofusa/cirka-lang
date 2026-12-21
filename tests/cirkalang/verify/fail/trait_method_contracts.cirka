@@ -1,0 +1,33 @@
+-- syntax: legacy
+-- The contracts of methods of run/v010/trait_method_contracts.cirka that
+-- do not hold (BUG-0073): arguments that do not meet the refinements of
+-- the parameters (`bad`, `unproved`), and implementations whose results
+-- do not meet the refinements of the result (`sz` and `atLeastOne` of
+-- `Bool`), proved assuming those of the parameters (`k = 1`).
+module Main
+
+trait Sized a where
+  sz : a -> {k : Int | primLeInt 1 k} -> {r : Int | primLeInt 1 r}
+  scale : (x : a) -> (k : Int) -> Int
+    requires primLeInt 1 k
+  atLeastOne : (x : a) -> Int
+    ensures \r => primLeInt 1 r
+
+impl Sized Int where
+  sz x k = k
+  scale x k = divNZ x k
+  atLeastOne x = 1
+
+impl Sized Bool where
+  sz b k = 0 - k
+  scale b k = k
+  atLeastOne b = if b then 1 else 0
+
+bad : Int
+bad = sz 3 0
+
+unproved : Int -> Int
+unproved n = sz 3 n + scale 2 n
+
+main : IO ()
+main = printInt bad

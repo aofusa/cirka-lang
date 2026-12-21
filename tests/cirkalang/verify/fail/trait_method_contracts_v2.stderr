@@ -1,0 +1,34 @@
+error[E0501]: cannot prove the refinement `1 <= (0 - k)`
+  --> tests/cirkalang/verify/fail/trait_method_contracts_v2.cirka:19:17
+   |
+19 |   fn sz(b, k) { 0 - k }
+   |                 ^^^^^ in `Main.impl$Sized$1$sz`
+   = note: counterexample: k = 1
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from
+error[E0501]: cannot prove the refinement `1 <= 0`
+  --> tests/cirkalang/verify/fail/trait_method_contracts_v2.cirka:21:42
+   |
+21 |   fn atLeastOne(b) { if (b) { 1 } else { 0 } }
+   |                                          ^ in `Main.impl$Sized$1$atLeastOne`
+   = note: counterexample: b = false
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from
+error[E0501]: the refinement `1 <= 0` does not hold
+  --> tests/cirkalang/verify/fail/trait_method_contracts_v2.cirka:24:24
+   |
+24 | fn bad() -> Int { sz 3 0 }
+   |                        ^ in `Main.bad`
+   = note: it evaluates to `False`
+error[E0501]: cannot prove the refinement `1 <= n`
+  --> tests/cirkalang/verify/fail/trait_method_contracts_v2.cirka:26:36
+   |
+26 | fn unproved(n : Int) -> Int { sz 3 n + scale 2 n }
+   |                                    ^ in `Main.unproved`
+   = note: counterexample: n = 0
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from
+error[E0501]: cannot prove the refinement `1 <= n`
+  --> tests/cirkalang/verify/fail/trait_method_contracts_v2.cirka:26:48
+   |
+26 | fn unproved(n : Int) -> Int { sz 3 n + scale 2 n }
+   |                                                ^ in `Main.unproved`
+   = note: counterexample: n = 0
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from
