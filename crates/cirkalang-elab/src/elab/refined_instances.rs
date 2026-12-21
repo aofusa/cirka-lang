@@ -120,35 +120,49 @@ impl Elab<'_> {
     /// E1263 for each recorded type that chooses an instance with a
     /// refinement in an argument of its trait. Done when the bodies are
     /// elaborated: a type alias with a lower-case name (`nz : Type`, `fn
-    /// nz() -> Type` in the v2 syntax) is known only then.
+    /// nz() -> Type` in the v2 syntax) is known only then. Each type is
+    /// looked at with the fuel of an item (the last body may have used up
+    /// most of it): one that runs out of it is E1220, not a type without
+    /// refinements.
     pub(super) fn check_instance_types(&self) {
         let mut sites = std::mem::take(&mut *self.instance_types.borrow_mut());
-        // In the order of the source.
-        sites.sort_by_key(|s| (s.span.file, s.span.start));
+        // In the order of the source, each once (the type of a refined
+        // constructor is elaborated twice, `refined_cons`).
+        sites.sort_by_key(|s| (s.span.file, s.span.start, s.span.end));
+        sites.dedup_by(|a, b| a.span == b.span && a.site == b.site);
         for s in sites {
-            let Some((tr, arg)) = self.refined_arg(&s.cx, &s.ty) else {
-                continue;
-            };
-            if self.has_error(&s.cx, &arg) {
-                continue;
-            }
-            // The refinement as it is written, or else the whole type.
-            let at = s
-                .uses
-                .iter()
-                .find(|(g, _)| self.ev().gives_refinement(*g))
-                .map_or(s.span, |(_, at)| *at);
-            let what = match s.site {
-                InstanceSite::ImplHead => "a refinement in the head of an `impl`",
-                InstanceSite::ImplContext => "a refinement in a constraint of an `impl`",
-                InstanceSite::Constraint if Some(tr) == self.prog.builtins.has_trait => {
-                    "a refinement in a `Has` constraint"
-                }
-                InstanceSite::Constraint => "a refinement in a constraint",
-                InstanceSite::Supertrait => "a refinement in a supertrait",
-            };
-            self.report(self.refined_instance_error(&s.cx, tr, &arg, at, what, false));
+            self.fuel.set(FUEL);
+            self.out_of_fuel.set(false);
+            self.check_instance_type(&s);
+            self.check_fuel(s.span);
         }
+    }
+
+    /// E1263 for the recorded type `s` ([`Elab::check_instance_types`]).
+    fn check_instance_type(&self, s: &InstanceType) {
+        let Some((tr, arg)) = self.refined_arg(&s.cx, &s.ty) else {
+            return;
+        };
+        if self.has_error(&s.cx, &arg) {
+            return;
+        }
+        // The refinement as it is written, or else the whole type.
+        let ev = self.ev();
+        let at = s
+            .uses
+            .iter()
+            .find(|(g, _)| ev.gives_refinement(*g))
+            .map_or(s.span, |(_, at)| *at);
+        let what = match s.site {
+            InstanceSite::ImplHead => "a refinement in the head of an `impl`",
+            InstanceSite::ImplContext => "a refinement in a constraint of an `impl`",
+            InstanceSite::Constraint if Some(tr) == self.prog.builtins.has_trait => {
+                "a refinement in a `Has` constraint"
+            }
+            InstanceSite::Constraint => "a refinement in a constraint",
+            InstanceSite::Supertrait => "a refinement in a supertrait",
+        };
+        self.report(self.refined_instance_error(&s.cx, tr, &arg, at, what, false));
     }
 
     /// Whether `goal`, the goal of instance search at `span`, has a

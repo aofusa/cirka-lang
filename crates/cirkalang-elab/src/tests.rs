@@ -3171,6 +3171,55 @@ fn recursive_type_functions_are_not_refinements() {
     );
 }
 
+/// The types that choose instances are checked for refinements with the
+/// fuel of an item each (review of BUG-0114): one whose type alias does
+/// not end (`spin (S Z)`) runs out of it, which is E1220 there, and one
+/// after a last body that used up the fuel (`x`) is still checked (E1263
+/// for `Add nz`). Before, they were checked with what the last body left
+/// of the fuel, and running out of it read as a type without refinements,
+/// with no diagnostic.
+#[test]
+fn instance_types_have_their_own_fuel() {
+    let spin = "spin : Nat -> Type\n\
+                spin Z = Int\n\
+                spin (S n) = spin (S n)\n";
+    let (e, sm) = elab_with(
+        &trait_prelude(),
+        &format!(
+            "module Main\n\
+             {spin}\
+             f : Add (spin (S Z)) => Int\n\
+             f = 1\n"
+        ),
+    );
+    assert!(e.program.is_none(), "{:?}", codes(&e));
+    assert_eq!(
+        lines(&e, &sm),
+        [("E1220".to_string(), 5)],
+        "{:?}",
+        codes(&e)
+    );
+    let (e, sm) = elab_with(
+        &trait_prelude(),
+        &format!(
+            "module Main\n\
+             nz : Type\n\
+             nz = {{d : Int | primLeInt 1 d}}\n\
+             f : Add nz => Int\n\
+             f = 1\n\
+             {spin}\
+             x : spin (S Z)\n\
+             x = 1\n"
+        ),
+    );
+    assert_eq!(
+        lines(&e, &sm),
+        [("E1220".to_string(), 10), ("E1263".to_string(), 4)],
+        "{:?}",
+        codes(&e)
+    );
+}
+
 /// Marking the metas of a trait constraint base-only stops at the stack
 /// budget of the front end as running out of fuel (E1220), as the other
 /// walks over types do (review of BUG-0081): the metas deeper in the type
