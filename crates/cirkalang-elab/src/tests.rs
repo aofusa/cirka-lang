@@ -3061,3 +3061,40 @@ fn refinements_do_not_choose_instances() {
         ),
     );
 }
+
+/// Marking the metas of a trait constraint base-only stops at the stack
+/// budget of the front end as running out of fuel (E1220), as the other
+/// walks over types do (review of BUG-0081): the metas deeper in the type
+/// would stay free to take refined types. Before, it stopped silently.
+#[test]
+fn base_only_marking_stops_at_the_stack_budget() {
+    /// Calls `f` `n` frames deeper.
+    fn deeper(n: u32, f: &dyn Fn()) {
+        let pad = std::hint::black_box([0u8; 256]);
+        if n == 0 {
+            f();
+        } else {
+            deeper(n - 1, f);
+        }
+        std::hint::black_box(pad);
+    }
+    std::thread::spawn(|| {
+        let p = ok("module Main\nx : Int\nx = 1\n");
+        let metas = eval::Metas::default();
+        let fuel = std::cell::Cell::new(eval::FUEL);
+        let out_of_fuel = std::cell::Cell::new(false);
+        let ev = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel);
+        let m = metas.fresh();
+        let meta = tt::Val::Neutral(tt::Head::Meta(m), Vec::new());
+        deeper(0, &|| ev.mark_base_only(0, &meta));
+        assert!(metas.is_base_only(m) && !out_of_fuel.get());
+        let m = metas.fresh();
+        let meta = tt::Val::Neutral(tt::Head::Meta(m), Vec::new());
+        // No stack left below this frame.
+        cirka_diagnostics::stack::set_budget(0);
+        deeper(8, &|| ev.mark_base_only(0, &meta));
+        assert!(!metas.is_base_only(m) && out_of_fuel.get());
+    })
+    .join()
+    .unwrap();
+}

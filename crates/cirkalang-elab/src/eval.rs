@@ -604,9 +604,12 @@ impl<'a> Ev<'a> {
     /// Makes every unsolved meta in `v` (at level `lvl`) base-only
     /// ([`Metas::base_only`]): those of the goal of a trait constraint, and
     /// those in the solution of a base-only meta. Solved metas are looked
-    /// through.
+    /// through. Past the stack budget of the front end, the metas deeper in
+    /// `v` would stay free to take refined types: the evaluation is then out
+    /// of fuel (E1220), as for the other walks over types.
     pub fn mark_base_only(&self, lvl: u32, v: &Val) {
         if cirka_diagnostics::stack::exhausted() {
+            self.out_of_fuel.set(true);
             return;
         }
         match self.force(v.clone()) {
