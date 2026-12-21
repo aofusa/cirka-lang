@@ -301,7 +301,12 @@ fn fmt_usage_errors_exit_2() {
 fn fmt_reports_in_json() {
     let d = dir("json");
     write(&d, "legacy.cirka", LEGACY);
-    let out = fmt(&d, &["--error-format=json", "legacy.cirka"]);
+    // Read in the legacy syntax, which it is written in, whatever the
+    // default syntax is (FEAT-0307): E1013, not E1011.
+    let out = fmt(
+        &d,
+        &["--error-format=json", "--syntax=legacy", "legacy.cirka"],
+    );
     assert_eq!(out.code, 1);
     let lines: Vec<&str> = out.stderr.lines().collect();
     assert_eq!(lines.len(), 2, "{}", out.stderr);
