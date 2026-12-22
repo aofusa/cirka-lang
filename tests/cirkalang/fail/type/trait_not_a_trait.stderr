@@ -1,6 +1,6 @@
 error[E1250]: a constraint must be a trait
- --> tests/cirkalang/fail/type/trait_not_a_trait.cirka:4:5
+ --> tests/cirkalang/fail/type/trait_not_a_trait.cirka:3:6
   |
-4 | f : Int => Int -> Int
-  |     ^^^
+3 | fn f[Int](x : Int) -> Int { x }
+  |      ^^^
   = note: this is `Int`

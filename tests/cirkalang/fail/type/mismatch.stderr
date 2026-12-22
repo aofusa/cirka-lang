@@ -1,7 +1,7 @@
 error[E1200]: type mismatch
- --> tests/cirkalang/fail/type/mismatch.cirka:5:7
+ --> tests/cirkalang/fail/type/mismatch.cirka:3:25
   |
-5 | f x = x + 1
-  |       ^^^^^
+3 | fn f(x : Int) -> Bool { x + 1 }
+  |                         ^^^^^
   = note: expected `Bool`
   = note:    found `Int`

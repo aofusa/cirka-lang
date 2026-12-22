@@ -1,32 +1,32 @@
 error[E0501]: cannot prove the refinement of the parameter `x` of `Main.g`: `d /= 0`
-  --> tests/cirkalang/verify/fail/refined_values_dependent.cirka:19:16
+  --> tests/cirkalang/verify/fail/refined_values_dependent.cirka:15:33
    |
-19 | third k = app3 g k
-   |                ^ in `Main.third`
+15 | fn third(k : Int) -> Int { app3 g k }
+   |                                 ^ in `Main.third`
    = note: counterexample: d = 0, n = -1
-   = note: it is used as a value of type `{n : Int | n /= 0} -> Int -> Int -> Int`, whose parameter does not have this refinement
+   = note: it is used as a value of type `refined(n : Int | n /= 0) -> Int -> Int -> Int`, whose parameter does not have this refinement
    = help: pass a function that checks its argument and handles the values without this refinement, or give this refinement to the type of the values it is applied to
 error[E0501]: cannot prove the refinement of the parameter `i` of `Data.Array.index`: `(0 <= i) && (i < (size arr))`
-  --> tests/cirkalang/verify/fail/refined_values_dependent.cirka:26:23
+  --> tests/cirkalang/verify/fail/refined_values_dependent.cirka:20:48
    |
-26 | firstOf arr = lookup2 A.index arr 0
-   |                       ^^^^^^^ in `Main.firstOf`
+20 | fn firstOf(arr : A.Array Int) -> Int { lookup2 A.index arr 0 }
+   |                                                ^^^^^^^ in `Main.firstOf`
    = note: counterexample: i = -1, primArraySize arr = 0
    = note: it is used as a value of type `Array Int -> Int -> Int`, whose parameter does not have this refinement
-   = help: pass a function that checks its argument and handles the values without this refinement, `\i => if (0 <= i) && (i < (size arr)) then … else …`, or give this refinement to the type of the values it is applied to
+   = help: pass a function that checks its argument and handles the values without this refinement, `\i => if ((0 <= i) && (i < (size arr))) { … } else { … }`, or give this refinement to the type of the values it is applied to
 error[E0501]: cannot prove the refinement of the parameter `x` of `Main.clamp`: `lo <= hi`
-  --> tests/cirkalang/verify/fail/refined_values_dependent.cirka:37:18
+  --> tests/cirkalang/verify/fail/refined_values_dependent.cirka:29:30
    |
-37 | clamped = apply3 clamp
-   |                  ^^^^^ in `Main.clamped`
+29 | fn clamped() -> Int { apply3 clamp }
+   |                              ^^^^^ in `Main.clamped`
    = note: counterexample: hi = -1, lo = 0
    = note: it is used as a value of type `Int -> Int -> Int -> Int`, whose parameter does not have this refinement
    = help: pass a function that checks its argument and handles the values without this refinement, or give this refinement to the type of the values it is applied to
 error[E0501]: cannot prove the refinement of the result of `Main.neg`: `(neg x) > x`
-  --> tests/cirkalang/verify/fail/refined_values_dependent.cirka:45:9
+  --> tests/cirkalang/verify/fail/refined_values_dependent.cirka:34:61
    |
-45 | above = neg
-   |         ^^^ in `Main.above`
+34 | total fn above() -> (x : Int) -> refined(r : Int | r > x) { neg }
+   |                                                             ^^^ in `Main.above`
    = note: counterexample: x = 9223372036854775807
-   = note: it is used as a value of type `(x : Int) -> {r : Int | r > x}`, whose result must have this refinement
+   = note: it is used as a value of type `(x : Int) -> refined(r : Int | r > x)`, whose result must have this refinement
    = help: give the function a result type with this refinement, or pass a function that checks its result

@@ -1,8 +1,8 @@
 error[E0306]: linear variable `h` is consumed in some branches but not in others
-  --> tests/cirkalang/fail/own/branches.cirka:13:11
+  --> tests/cirkalang/fail/own/branches.cirka:11:43
    |
-13 | use h b = if b then close h else 0
-   |     - bound here
-   |           ^^^^^^^^^^^^^^^^^^^^^^^^
+11 | fn use(lin h : Handle, b : Bool) -> Int { if (b) { close h } else { 0 } }
+   |            - bound here
+   |                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: its type `Handle` cannot be dropped implicitly
    = help: consume it in every branch

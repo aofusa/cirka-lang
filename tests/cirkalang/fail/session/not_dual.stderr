@@ -1,9 +1,9 @@
 error[E1200]: type mismatch
-  --> tests/cirkalang/fail/session/not_dual.cirka:27:30
+  --> tests/cirkalang/fail/session/not_dual.cirka:24:30
    |
-27 |   (b, u) <- S.connect client both
+24 |   (b, u) <- S.connect client both;
    |                              ^^^^
-   = note: expected `(1 c : Channel (dual ask)) -> IO _`
-   = note:    found `(1 c : Channel (Recv Int (Recv Bool End))) -> IO Unit`
-   = note: expected (unfolded) `(1 c : Channel (Recv Int (Send Bool End))) -> IO _`
-   = note:    found (unfolded) `(1 c : Channel (Recv Int (Recv Bool End))) -> IO Unit`
+   = note: expected `(lin c : Channel (dual ask)) -> IO _`
+   = note:    found `(lin c : Channel (Recv Int (Recv Bool End))) -> IO Unit`
+   = note: expected (unfolded) `(lin c : Channel (Recv Int (Send Bool End))) -> IO _`
+   = note:    found (unfolded) `(lin c : Channel (Recv Int (Recv Bool End))) -> IO Unit`

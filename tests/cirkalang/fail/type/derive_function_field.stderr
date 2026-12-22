@@ -1,6 +1,6 @@
 error[E1253]: no instance for `Eq (Int -> Int)`
- --> tests/cirkalang/fail/type/derive_function_field.cirka:4:37
+ --> tests/cirkalang/fail/type/derive_function_field.cirka:3:18
   |
-4 | data T = MkT (Int -> Int) deriving (Eq)
-  |                                     ^^
+3 | data T deriving (Eq) { MkT (Int -> Int); }
+  |                  ^^
   = help: add an `impl`, or a constraint to the signature
