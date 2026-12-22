@@ -2666,6 +2666,41 @@ fn multiplicity_messages_are_worded_in_the_syntax_of_their_files() {
     );
 }
 
+/// A match on an erased variable reports one E0304, the specific one
+/// (BUG-0124): not also "is used at runtime" for the same place.
+#[test]
+fn matching_on_an_erased_variable_reports_one_error() {
+    let one = |e: &Elaborated| {
+        let errs: Vec<_> = e.diags.iter().filter(|d| d.is_error()).collect();
+        assert_eq!(errs.len(), 1, "{:?}", codes(e));
+        assert_eq!(errs[0].code.as_deref(), Some("E0304"));
+        assert_eq!(errs[0].message, "cannot match on the erased variable `n`");
+        assert_eq!(errs[0].notes.len(), 1);
+        assert_eq!(errs[0].help.len(), 1);
+    };
+    let v2 = elab_v2(
+        "module Main;\n\
+         fn bad(erased n : Nat) -> Int {\n\
+           match n {\n\
+             Z => 0;\n\
+             S _ => 1;\n\
+           }\n\
+         }\n\
+         fn main() -> IO () { pure () }\n",
+    );
+    one(&v2);
+    let (legacy, _) = elab(
+        "module Main\n\
+         bad : (0 n : Nat) -> Int\n\
+         bad n = case n of\n\
+           Z => 0\n\
+           S _ => 1\n\
+         main : IO ()\n\
+         main = pure ()\n",
+    );
+    one(&legacy);
+}
+
 /// Diagnostics print terms in the notation of the file of their primary
 /// label (the rule of their helps, ADR-162), and `--dump=tt` in that of
 /// the program (its root module).

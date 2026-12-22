@@ -1,6 +1,6 @@
 # BUG-0124: 消去された変数での場合分けが、同じ位置で E0304 を 2 回報告する
 
-- 状態: todo
+- 状態: in-progress
 - 重大度: minor
 - 発見箇所: BUG-0122 のテスト `fail/own/erased_match{,_v2}` の期待出力 (D3 の CI の bless)
 - 関連: BUG-0122
@@ -37,9 +37,15 @@ E0304 は 1 つ (「cannot match on the erased variable `n`」のほうが具体
 
 ## 修正
 
-- [ ] 回帰テストを追加 (期待出力の E0304 が 1 つになる。`fail/own/erased_match{,_v2}`)
-- [ ] 修正
+- [x] 回帰テストを追加 (`cirkalang-elab` の `matching_on_an_erased_variable_reports_one_error` が、legacy と v2 の両方で E0304 がちょうど 1 つで、メッセージが「cannot match on the erased variable」であることを確かめる)
+- [x] 修正 (`split_con`)
+- [ ] 期待出力 `fail/own/erased_match{,_v2}.stderr` を CI の bless で更新 (E0304 が 1 つになる)
+- [ ] CI が通る
 
 ## メモ
 
 - 現在の期待出力は 2 つを記録している (修正のときに更新する)。
+- 原因: 場合分けの各枝で、対象の変数が枝の中で使われていなければ `use_var` を呼んでいた。多重度 0 の変数では `use_var` は E0304「is used at runtime」を報告するだけで、使用回数は記録しない。そのあとで `xm == Mult::Zero` の分岐が「cannot match on the erased variable」を報告するので、同じ位置に 2 つ出ていた。
+- 修正: 対象が多重度 0 のときは、枝の中の `use_var` を呼ばずに「枝で未使用」の印だけを付ける。ループのあとで、枝が 2 つ以上なら具体的な E0304 だけを報告する。枝が 1 つ以下なら、これまでと同じ `use_var` の報告を 1 回だけ出す (診断は変わらない)。
+- 使用の勘定は変わらない: 多重度 0 の変数に対して `use_var` が行うのは報告だけで、`uses` を更新しない。多重度 0 以外の変数は、これまでと同じ呼び出しを枝の中で行う。`use_var` のほかの呼び出し (変数の参照、空の場合分け、リテラルの場合分け) は触っていない。
+- 同じ二重報告がありうる他の場所を調べた。`let` パターンと入れ子の場合分けは `split_con` を通るので、同じ修正で 1 つになる。リテラルの場合分け (`split_lit`) は「cannot match on the erased variable」を報告しないので、二重にならない。空の場合分けの `use_var` も、もう一方の報告がない。ほかに修正した場所はない。
