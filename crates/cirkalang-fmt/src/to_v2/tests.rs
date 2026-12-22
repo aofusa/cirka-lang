@@ -391,42 +391,73 @@ main = printInt (first (1 :*/: 2))
     );
 }
 
+/// Converts `src` on a thread whose stack budget is small (as `cirka fmt`
+/// declares the budget of its thread): whether the parse failed, and the
+/// code, message and first label of each diagnostic.
+type Reported = (bool, Vec<(Option<String>, String, Option<String>)>);
+
+fn to_v2_within_small_budget(src: String) -> Reported {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            cirka_diagnostics::stack::set_budget(256 << 10);
+            let (syntax, ds) = match to_v2(FileId(0), &src, &LegacyInfo::default()) {
+                Err(FmtError::Syntax(ds)) => (true, ds),
+                Err(FmtError::Unconvertible(ds)) => (false, ds),
+                Ok(out) => panic!("converted:\n{out}"),
+                Err(e) => panic!("{:#?}", e.into_diagnostics()),
+            };
+            let ds = ds
+                .into_iter()
+                .map(|d| {
+                    let label = d.labels.first().map(|l| l.message.clone());
+                    (d.code, d.message, label)
+                })
+                .collect();
+            (syntax, ds)
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
 #[test]
 fn stops_where_the_stack_budget_ends() {
-    // Deeper than the budget of the thread's stack (that `cirka fmt`
-    // declares): reported once (E1012) instead of overflowing the stack.
+    // Deeper than the budget of the thread's stack: reported once instead
+    // of overflowing the stack. Parentheses nest in the legacy parser,
+    // which stops first (E1010, BUG-0069).
     let n = 400;
     let src = format!(
         "module Main\n\nmain : IO ()\nmain = printInt ({}1{})\n",
         "id (".repeat(n),
         ")".repeat(n)
     );
-    let got = std::thread::Builder::new()
-        .stack_size(64 << 20)
-        .spawn(move || {
-            cirka_diagnostics::stack::set_budget(256 << 10);
-            match to_v2(FileId(0), &src, &LegacyInfo::default()) {
-                Err(FmtError::Unconvertible(ds)) => ds
-                    .into_iter()
-                    .map(|d| {
-                        let label = d.labels.first().map(|l| l.message.clone());
-                        (d.code, d.message, label)
-                    })
-                    .collect::<Vec<_>>(),
-                Ok(out) => panic!("converted:\n{out}"),
-                Err(e) => panic!("{:#?}", e.into_diagnostics()),
-            }
-        })
-        .unwrap()
-        .join()
-        .unwrap();
     assert_eq!(
-        got,
-        [(
-            Some("E1012".to_string()),
-            "this declaration is nested too deeply for the v2 syntax".to_string(),
-            Some("nested too deeply".to_string())
-        )]
+        to_v2_within_small_budget(src),
+        (
+            true,
+            vec![(
+                Some("E1010".to_string()),
+                "the program is nested too deeply".to_string(),
+                Some("nested too deeply here".to_string())
+            )]
+        )
+    );
+    // The arguments of an application are read in a loop, but each one
+    // nests the application once more, which the conversion recurses into:
+    // the conversion stops (E1012).
+    let n = 5_000;
+    let src = format!("module Main\n\nf : Int\nf = g{}\n", " 1".repeat(n));
+    assert_eq!(
+        to_v2_within_small_budget(src),
+        (
+            false,
+            vec![(
+                Some("E1012".to_string()),
+                "this declaration is nested too deeply for the v2 syntax".to_string(),
+                Some("nested too deeply".to_string())
+            )]
+        )
     );
 }
 

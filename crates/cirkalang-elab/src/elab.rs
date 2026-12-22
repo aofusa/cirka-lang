@@ -6,8 +6,8 @@ use crate::eval::*;
 use crate::tt::*;
 use cirka_diagnostics::{Diagnostic, Span};
 use cirkalang_resolve::rast::{self, ExprKind, PatKind};
-use std::cell::{Cell, RefCell};
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -4531,7 +4531,7 @@ impl<'r> Elab<'r> {
                 cx.scope.push((v.clone(), *l));
             }
             let g = self.eval(cx, goal);
-            let t = self.check(cx, &r0.rhs, &g, rig);
+            let t = self.check(cx, r0.rhs, &g, rig);
             cx.scope.truncate(n);
             return t;
         };

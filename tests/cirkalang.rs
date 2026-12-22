@@ -3856,8 +3856,16 @@ fn cirkalang_json_diagnostics() {
 fn long_expression(shape: &str, v2: bool, n: usize) -> String {
     let ones = |sep: &str| vec!["1"; n].join(sep);
     let (header, body, main) = match (shape, v2) {
-        ("chain", false) => ("legacy", format!("f : Int\nf = {}\n", ones(" + ")), "printInt f"),
-        ("chain", true) => ("v2", format!("fn f() -> Int {{ {} }}\n", ones(" + ")), "printInt f"),
+        ("chain", false) => (
+            "legacy",
+            format!("f : Int\nf = {}\n", ones(" + ")),
+            "printInt f",
+        ),
+        ("chain", true) => (
+            "v2",
+            format!("fn f() -> Int {{ {} }}\n", ones(" + ")),
+            "printInt f",
+        ),
         ("list", false) => (
             "legacy",
             format!("f : List Int\nf = [{}]\n", ones(", ")),
@@ -3872,7 +3880,11 @@ fn long_expression(shape: &str, v2: bool, n: usize) -> String {
             let steps: String = (0..n)
                 .map(|k| format!("if x == {k} then {k} else "))
                 .collect();
-            ("legacy", format!("g : Int -> Int\ng x = {steps}0\n"), "printInt (g 5)")
+            (
+                "legacy",
+                format!("g : Int -> Int\ng x = {steps}0\n"),
+                "printInt (g 5)",
+            )
         }
         ("else_if", true) => {
             let steps: String = (0..n)
