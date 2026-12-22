@@ -4616,3 +4616,57 @@ fn deep_patterns_beyond_the_stack_budget() {
         assert_eq!(elab_with_budget_in(src(20), 1 << 20, v2), vec![]);
     }
 }
+
+/// A long list pattern is reported too deep (E1010) at the element where
+/// the stack ran out, not at the whole pattern, as list literals are
+/// (BUG-0069).
+#[test]
+fn deep_list_patterns_are_reported_at_an_element() {
+    for v2 in [false, true] {
+        let pat = format!("[{}]", vec!["_"; 5000].join(", "));
+        let src = if v2 {
+            format!("fn f(xs : List Int) -> Int {{ match xs {{ {pat} => 0; _ => 1; }} }}\n")
+        } else {
+            format!("f : List Int -> Int\nf {pat} = 0\nf _ = 1\n")
+        };
+        let errs = elab_with_budget_in(src, 1 << 20, v2);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].0, "E1010", "{errs:?}");
+        assert_eq!(errs[0].2 - errs[0].1, 1, "{errs:?}");
+    }
+}
+
+/// What is reported after the definitions are elaborated belongs to none
+/// of them: after a definition too deep (E1010), `main` of the wrong type
+/// is still reported (E1200), whichever is elaborated last (BUG-0069).
+#[test]
+fn errors_after_a_deep_definition_are_reported() {
+    let chain = vec!["1"; 3000].join(" + ");
+    let main = "main : Int\nmain = 0\n";
+    let deep = format!("f : Int\nf = {chain}\n");
+    for src in [
+        format!("module Main\n\n{main}\n{deep}"),
+        format!("module Main\n\n{deep}\n{main}"),
+    ] {
+        let mut codes: Vec<String> = elab_with_budget(src, 1 << 20)
+            .into_iter()
+            .map(|e| e.0)
+            .collect();
+        codes.sort();
+        assert_eq!(codes, ["E1010", "E1200"]);
+    }
+}
+
+/// A definition too deep in its signature is reported once (E1010), not
+/// again for its body, which is checked against what the abandoned
+/// signature left (BUG-0069).
+#[test]
+fn deep_signature_and_body_are_reported_once() {
+    let chain = vec!["1"; 3000].join(" + ");
+    let src = format!("module Main\n\nf : if {chain} == 0 then Int else Int\nf = {chain}\n");
+    let sig_end = src.find("\nf = ").unwrap() as u32;
+    let errs = elab_with_budget(src, 1 << 20);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].0, "E1010", "{errs:?}");
+    assert!(errs[0].2 <= sig_end, "{errs:?}");
+}

@@ -397,8 +397,16 @@ pub struct Elab<'r> {
     fuel_span: Cell<Option<Span>>,
     /// Where the diagnostics of the definition being elaborated start in
     /// `diags`: while an E1010 is among them ([`Elab::too_deep`]), what
-    /// failed as its elaboration unwound is not reported.
+    /// failed as its elaboration unwound is not reported. `usize::MAX`
+    /// between definitions ([`Elab::end_definition`]).
     def_diags: Cell<usize>,
+    /// The definitions reported too deep (E1010) when they were
+    /// elaborated last (their signatures): their next elaboration (their
+    /// bodies) reports neither E1010 again nor its errors
+    /// ([`Elab::nested_too_deeply`]).
+    too_deep_defs: RefCell<HashSet<String>>,
+    /// Whether the definition being elaborated is among `too_deep_defs`.
+    def_too_deep: Cell<bool>,
     pub diags: RefCell<Vec<Diagnostic>>,
     /// The places of declarations already reported as wrong (structs of
     /// extern blocks with fields of no C type): errors in the code made
@@ -622,7 +630,9 @@ impl<'r> Elab<'r> {
             fuel: Cell::new(FUEL),
             out_of_fuel: Cell::new(false),
             fuel_span: Cell::new(None),
-            def_diags: Cell::new(0),
+            def_diags: Cell::new(usize::MAX),
+            too_deep_defs: RefCell::new(HashSet::new()),
+            def_too_deep: Cell::new(false),
             diags: RefCell::new(Vec::new()),
             muted: RefCell::new(Vec::new()),
             current: RefCell::new(String::new()),
@@ -787,11 +797,37 @@ impl<'r> Elab<'r> {
     /// again, and the next use of the stack past the budget reports E1010
     /// again. So no error is dropped while no E1010 is reported, and every
     /// `Term::Error` that `too_deep` makes comes with one.
+    ///
+    /// A definition whose signature was reported too deep counts as too
+    /// deep in its body too: its body is checked against what the
+    /// abandoned signature left, and the definition is one place to
+    /// change, reported once. That E1010 stays among the diagnostics: no
+    /// probe outlives the elaboration that made it.
     fn nested_too_deeply(&self) -> bool {
+        self.def_too_deep.get() || self.own_e1010()
+    }
+
+    /// Whether the elaboration of the current definition reported E1010.
+    fn own_e1010(&self) -> bool {
         self.diags
             .borrow()
             .get(self.def_diags.get()..)
             .is_some_and(|ds| ds.iter().any(|d| d.code.as_deref() == Some("E1010")))
+    }
+
+    /// Ends the elaboration of the definition begun last ([`Elab::begin`]):
+    /// remembers whether it was reported too deep, and what is reported
+    /// until the next one begins belongs to no definition (`main` of the
+    /// wrong type after a deep definition is reported, BUG-0069). Called
+    /// before `diags` is put in the order of the items.
+    fn end_definition(&self) {
+        if self.own_e1010() {
+            self.too_deep_defs
+                .borrow_mut()
+                .insert(self.current.borrow().clone());
+        }
+        self.def_diags.set(usize::MAX);
+        self.def_too_deep.set(false);
     }
 
     fn check_fuel(&self, span: Span) {
@@ -4095,12 +4131,19 @@ impl<'r> Elab<'r> {
             }
             PatKind::List(ps) => {
                 let mut acc = con(self.prog.builtins.nil, "Nil", Vec::new());
-                for x in ps.iter().rev() {
+                for (k, x) in ps.iter().enumerate().rev() {
                     acc = con(
                         self.prog.builtins.cons,
                         "::",
                         vec![self.desugar_pat(x), acc],
                     );
+                    // A tail (`x :: …` after the first element) is at its
+                    // first element, as in list literals: where the match
+                    // of a long list pattern runs out of stack is reported
+                    // there (E1010).
+                    if k > 0 {
+                        acc.span = x.span;
+                    }
                 }
                 acc
             }
@@ -5510,6 +5553,7 @@ impl<'r> Elab<'r> {
                 added[k as usize] = start..self.diags.borrow().len();
             }
         }
+        self.end_definition();
         order::in_item_order(&mut self.diags.borrow_mut(), mark, &added);
         // Constructors with invariants (refined fields, spec-v0.0.4.md §4):
         // their predicates use functions and traits, known only now.
@@ -5566,6 +5610,7 @@ impl<'r> Elab<'r> {
                 added[k] = std::array::from_fn(|j| start[j]..end[j]);
             }
         }
+        self.end_definition();
         let added = |j: usize| -> Vec<_> { added.iter().map(|a| a[j].clone()).collect() };
         order::in_item_order(&mut self.prog.order, marks[0], &added(0));
         order::in_item_order(&mut self.diags.borrow_mut(), marks[1], &added(1));
@@ -5594,6 +5639,7 @@ impl<'r> Elab<'r> {
                 }
             }
         }
+        self.end_definition();
         if let Some(u) = &*self.used.borrow() {
             self.prog.unused = uses.unused(u);
         }
@@ -5828,6 +5874,8 @@ impl<'r> Elab<'r> {
     }
 
     fn begin(&self, name: String) {
+        self.end_definition();
+        let reported_too_deep = self.too_deep_defs.borrow().contains(&name);
         // What an elaboration that stopped before it was done left.
         self.abandon_coercions();
         self.refinement_defaults.borrow_mut().clear();
@@ -5841,6 +5889,7 @@ impl<'r> Elab<'r> {
         self.fuel.set(FUEL);
         self.out_of_fuel.set(false);
         self.fuel_span.set(None);
+        self.def_too_deep.set(reported_too_deep);
         self.def_diags.set(self.diags.borrow().len());
     }
 
