@@ -148,10 +148,14 @@ fn fmt_rejects_legacy_without_to_v2() {
     assert_eq!((out.code, out.stdout.as_str()), (1, ""));
     for want in [
         "error[E1011]: this file is in the legacy syntax, but it is read in the v2 syntax",
-        "or convert it to the v2 syntax with `cirka fmt --to-v2`",
+        "convert it to the v2 syntax with `cirka fmt --to-v2`",
     ] {
         assert!(out.stderr.contains(want), "{want}\n{}", out.stderr);
     }
+    // The compiler's help (compile it with `--syntax=legacy`) is not for a
+    // formatter.
+    assert!(!out.stderr.contains("compile it with"), "{}", out.stderr);
+    assert!(!out.stderr.contains("--syntax=legacy"), "{}", out.stderr);
     assert_eq!(read(&legacy), LEGACY);
     // `--syntax=legacy` chooses the legacy syntax on purpose: `cirka fmt`
     // formats only the v2 syntax (E1013).
@@ -335,7 +339,8 @@ const LIB: &str = "module Lib\n\nsame : a -> a\nsame x = x\n";
 const LIB_V2: &str = "module Lib;\n\nfn same[implicit a : Type](x : a) -> a { x }\n";
 const MAIN: &str = "module Main\n\nimport Lib\n\nmain : IO ()\nmain = printInt (same 42)\n";
 const MAIN_V2: &str = "module Main;\n\nimport Lib;\n\nfn main() -> IO () { printInt (same 42) }\n";
-const TO_V2_HINT: &str = "hint: set `syntax = \"v2\"` under `[package]` in cirka.toml (or pass `--syntax=v2`) to build the converted files\n";
+const TO_V2_HINT: &str = "hint: the converted files are read in the v2 syntax unless the cirka.toml of their package sets `syntax = \"legacy\"` under `[package]` (change it to \"v2\", or pass `--syntax=v2`)
+";
 
 #[test]
 fn fmt_to_v2_is_two_phase() {
