@@ -106,10 +106,10 @@ error[E1263]: a refined type cannot choose an instance
 
 テスト: `fail/refine/refined_impl_vars{,_v2}.cirka` (チケットの再現を含む)。`cirkalang_refined_instances_in_every_mode` で、
 既定の `verify` と `--contracts=check`・`--contracts=off` が同じ診断を出す。
-別のモジュールの型の別名を
-種に使う場合 (別名が先に推敲されているので E1121 にならず、`refined_anywhere` が別名を展開する唯一の経路) は
-`cirkalang_refined_impl_variables_through_imported_aliases` が、作業ディレクトリに書いた二つのモジュールで両方の構文と三つの
-契約の様式について E1263 を確かめる。
+別のモジュールの型の別名を種に使っても E1121 になる (推敲の段階はプログラム全体で
+共通で、`impl` の頭を検査するとき、どのモジュールの関数の型もまだ分からない) ことを
+`cirkalang_impl_variable_kinds_cannot_use_imported_aliases` が、両方の構文と三つの契約の様式で固定する。したがって
+`impl` の変数の種で `Ev::refined_anywhere` が別名を展開する経路は、今は到達できない。
 
 ## メモ
 

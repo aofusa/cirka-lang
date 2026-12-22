@@ -1325,14 +1325,16 @@ fn cirkalang_refined_instances_in_every_mode() {
     }
 }
 
-/// A refinement written through a type alias of another module in the type
-/// of a variable of an `impl` is E1263 as well (BUG-0121, review of
-/// Unit S3): the alias is known when the heads of implementations are
-/// checked (a local one is E1121, `refined_impl_vars`), so this is the
-/// path where unfolding it matters. In every contract mode and both
-/// syntaxes.
+/// A type alias of another module in the type of a variable of an `impl`
+/// is E1121 too, not E1263 (BUG-0121, review of Unit S3): the phases of
+/// elaboration are those of the whole program, so the types of functions,
+/// also of imported modules, are not known when the heads of
+/// implementations are checked. So `Ev::refined_anywhere` never unfolds an
+/// alias there (the review guessed that an imported one would reach it); a
+/// refinement written directly is E1263 (`refined_impl_vars`). In every
+/// contract mode and both syntaxes.
 #[test]
-fn cirkalang_refined_impl_variables_through_imported_aliases() {
+fn cirkalang_impl_variable_kinds_cannot_use_imported_aliases() {
     let legacy = [
         (
             "RefinedAlias.cirka",
@@ -1369,7 +1371,10 @@ fn cirkalang_refined_impl_variables_through_imported_aliases() {
             std::fs::write(dir.join(name), text).unwrap();
         }
         for mode in ["", "--contracts=check", "--contracts=off"] {
-            let flags: Vec<&str> = [syntax, mode].into_iter().filter(|f| !f.is_empty()).collect();
+            let flags: Vec<&str> = [syntax, mode]
+                .into_iter()
+                .filter(|f| !f.is_empty())
+                .collect();
             let err = compile_cirka_with(
                 &dir.join("Main.cirka"),
                 cirka_driver::pipeline::SourceTests::Strip,
@@ -1378,11 +1383,11 @@ fn cirkalang_refined_impl_variables_through_imported_aliases() {
             .err()
             .unwrap_or_else(|| panic!("{syntax} {mode}: an imported alias is accepted"));
             assert!(
-                err.contains("error[E1263]: a refined type cannot choose an instance")
-                    && err.contains("a refinement in the type of a variable of an `impl`"),
+                err.contains("error[E1121]: `pos` cannot be used in this type")
+                    && err.contains("the type of `pos` is not known here"),
                 "{syntax} {mode}: {err}"
             );
-            assert!(!err.contains("E1121"), "{syntax} {mode}: {err}");
+            assert!(!err.contains("E1263"), "{syntax} {mode}: {err}");
         }
     }
 }
@@ -1699,10 +1704,30 @@ fn cirkalang_function_results_and_method_contracts_checked_at_run_time() {
     ];
     let method_contracts: Breaks = &[("0\n", ""), ("5\n", ""), ("10\n", "")];
     for (name, warned, (input_ok, ok), breaks) in [
-        ("function_results_check", function_warned, ("7\n", "33\n16\n"), function_results),
-        ("function_results_check_v2", function_warned, ("7\n", "33\n16\n"), function_results),
-        ("trait_method_contracts_check", &[][..], ("20\n", "20\n12\n10\n"), method_contracts),
-        ("trait_method_contracts_check_v2", &[][..], ("20\n", "20\n12\n10\n"), method_contracts),
+        (
+            "function_results_check",
+            function_warned,
+            ("7\n", "33\n16\n"),
+            function_results,
+        ),
+        (
+            "function_results_check_v2",
+            function_warned,
+            ("7\n", "33\n16\n"),
+            function_results,
+        ),
+        (
+            "trait_method_contracts_check",
+            &[][..],
+            ("20\n", "20\n12\n10\n"),
+            method_contracts,
+        ),
+        (
+            "trait_method_contracts_check_v2",
+            &[][..],
+            ("20\n", "20\n12\n10\n"),
+            method_contracts,
+        ),
     ] {
         let path = root.join(format!("{name}.cirka"));
         let syntax = syntax_flag(&path).unwrap();
