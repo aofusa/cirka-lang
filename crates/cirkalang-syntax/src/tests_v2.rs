@@ -2439,7 +2439,7 @@ fn legacy_trial_reads_the_legacy_tests() {
             );
         }
     }
-    assert!(read > 150, "only {read} legacy modules");
+    assert!(read > 130, "only {read} legacy modules");
 }
 
 // ---- open items 19 and 8 of 12-cirkalang.md §9.1 (FEAT-0307) ----

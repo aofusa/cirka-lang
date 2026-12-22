@@ -1,7 +1,5 @@
--- syntax: legacy
-module Main
+module Main;
 
-data T = MkT deriving (Hash)
+data T deriving (Hash) { MkT; }
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

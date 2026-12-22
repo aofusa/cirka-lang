@@ -1,6 +1,5 @@
-module Main
+module Main;
 
-import Stray
+import Stray;
 
-main : IO ()
-main = printInt stray
+fn main() -> IO () { printInt stray }

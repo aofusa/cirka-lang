@@ -1,9 +1,7 @@
--- syntax: legacy
-main : IO ()
-main = printInt helper
+fn main() -> IO () { printInt helper }
 
-tests where
-  helper : Int
-  helper = 1
+tests {
+  fn helper() -> Int { 1 }
 
-  test "uses helper" = printInt helper
+  test "uses helper" { printInt helper }
+}

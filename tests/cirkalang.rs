@@ -834,7 +834,7 @@ fn cirkalang_fmt_to_v2_legacy_corpus() {
         .filter(|c| c.name.starts_with("cirkalang/fmt-to-v2/lib/"))
         .count();
     assert!(
-        lib == 27 && cases.len() >= 190,
+        lib == 27 && cases.len() >= 165,
         "{lib} library modules, {} sources",
         cases.len()
     );

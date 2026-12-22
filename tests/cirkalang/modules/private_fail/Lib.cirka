@@ -1,6 +1,4 @@
--- syntax: legacy
-module Lib
+module Lib;
 
-prim T : Type
-private hidden : T
-hidden = hidden
+prim T : Type;
+private fn hidden() -> T { hidden }

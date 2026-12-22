@@ -1,3 +1,3 @@
-module BaseLib.Types
+module BaseLib.Types;
 
-data Point = MkPoint Int Int
+data Point { MkPoint Int Int; }

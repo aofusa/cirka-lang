@@ -1,10 +1,7 @@
--- syntax: legacy
-module Lib
+module Lib;
 
-prim T : Type
+prim T : Type;
 
-x : T
-x = x
+fn x() -> T { x }
 
-private hidden : T
-hidden = x
+private fn hidden() -> T { x }
