@@ -2,7 +2,7 @@
 # legacy syntax with no `syntax` key.
 [package]
 name = "app"
-edition = "0.0.7"
+edition = "0.1.0"
 
 [dependencies]
 shapes = { path = "../shapes" }

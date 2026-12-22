@@ -2,5 +2,5 @@
 # the package being built.
 [package]
 name = "old-lib"
-edition = "0.0.7"
+edition = "0.1.0"
 syntax = "legacy"

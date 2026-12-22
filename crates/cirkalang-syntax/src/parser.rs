@@ -814,8 +814,9 @@ impl Parser {
                 let sp = self.span();
                 self.errs.push(
                     Diagnostic::error(format!(
-                        "`{}` is not supported in CirkaLang v0.0.7",
-                        k.name()
+                        "`{}` is not supported in CirkaLang v{}",
+                        k.name(),
+                        env!("CARGO_PKG_VERSION")
                     ))
                     .with_code("E1004")
                     .with_label(sp, "reserved for a later version"),

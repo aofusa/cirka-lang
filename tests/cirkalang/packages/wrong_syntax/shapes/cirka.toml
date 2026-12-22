@@ -4,4 +4,4 @@
 # (FEAT-0306, FEAT-0307).
 [package]
 name = "shapes"
-edition = "0.0.7"
+edition = "0.1.0"
