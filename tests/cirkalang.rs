@@ -772,7 +772,7 @@ fn cirkalang_fmt_to_v2_keeps_preconditions_of_function_values() {
 /// The legacy sources that `--to-v2` does not convert, and the error of
 /// each: they are valid only with what the conversion does not have, or
 /// name something with a keyword of the v2 syntax.
-const TO_V2_CORPUS_UNCONVERTED: [(&str, &str); 5] = [
+const TO_V2_CORPUS_UNCONVERTED: [(&str, &str); 4] = [
     // Valid only without the Prelude (`cirkalang_modules`): `Num` is also
     // the trait of the Prelude.
     ("cirkalang/modules/shapes/Geo/Shape", "E1102"),
@@ -780,9 +780,9 @@ const TO_V2_CORPUS_UNCONVERTED: [(&str, &str); 5] = [
     // A test that does not resolve: the program is built only without its
     // tests, and `--to-v2` converts the tests too.
     ("cirkalang/run/v002/tests_stripped", "E1101"),
-    // Variables named with keywords of the v2 syntax (`erased`, `effect`):
-    // the legacy source has to rename them first.
-    ("cirkalang/fail/type/type_bound_at_runtime", "E1012"),
+    // A function named with a keyword of the v2 syntax (`effect`): the
+    // legacy parse snapshot deliberately tests that it is a function in the
+    // legacy syntax, so it is not renamed.
     ("cirkalang/parse/effect", "E1012"),
 ];
 
