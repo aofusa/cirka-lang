@@ -4527,3 +4527,56 @@ fn type_at_runtime_helps_are_worded_in_the_syntax_of_what_they_change() {
         [generic("a parameter of multiplicity 0")]
     );
 }
+
+/// Elaborates `src` on a thread with a large stack whose budget is
+/// `budget` bytes (as the compiler's thread declares it), returning the
+/// code, start and end of each error.
+fn elab_with_budget(src: String, budget: usize) -> Vec<(String, u32, u32)> {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            cirka_diagnostics::stack::set_budget(budget);
+            let (e, _) = elab(&src);
+            e.diags
+                .iter()
+                .filter(|d| d.is_error())
+                .map(|d| {
+                    let (start, end) = d.primary_span().map_or((0, 0), |s| (s.start, s.end));
+                    (d.code.clone().unwrap_or_default(), start, end)
+                })
+                .collect()
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// A long chain of operators and a long list literal do not nest in the
+/// source (the parser reads them in a loop), but they nest as deeply as
+/// they are long when they are elaborated. Beyond the stack budget that is
+/// reported once (E1010) at the place in the expression where the budget
+/// ran out, instead of overflowing the stack; the errors that the abandoned
+/// elaboration would cause are not reported. With the compiler's budget
+/// they elaborate (BUG-0069).
+#[test]
+fn chains_beyond_the_stack_budget() {
+    let n = 3000;
+    let chain = format!("module Main\n\nf : Int\nf = {}\n", vec!["1"; n].join(" + "));
+    let list = format!(
+        "module Main\n\nxs : List Int\nxs = [{}]\n",
+        vec!["1"; n].join(", ")
+    );
+    for src in [chain, list] {
+        let at = src.find(" = ").unwrap() as u32 + 3;
+        let end = src.len() as u32 - 1;
+        let errs = elab_with_budget(src.clone(), 1 << 20);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].0, "E1010", "{errs:?}");
+        assert!(at <= errs[0].1 && errs[0].2 <= end, "{errs:?}");
+        assert_eq!(elab_with_budget(src, 128 << 20), vec![]);
+    }
+    // The chain is reported inside it: where its left operands nest.
+    let chain = format!("module Main\n\nf : Int\nf = {}\n", vec!["1"; n].join(" + "));
+    let errs = elab_with_budget(chain.clone(), 1 << 20);
+    assert!(errs[0].2 < chain.len() as u32 - 100, "{errs:?}");
+}

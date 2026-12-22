@@ -7,6 +7,7 @@ use crate::tt::*;
 use cirka_diagnostics::{Diagnostic, Span};
 use cirkalang_resolve::rast::{self, ExprKind, PatKind};
 use std::cell::{Cell, RefCell};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -146,12 +147,35 @@ impl Cxt {
     }
 }
 
+/// A row of the match compiler. Its right-hand side is borrowed from the
+/// program: a match nested in another one's branch is not copied for each
+/// enclosing match (BUG-0069).
 #[derive(Clone)]
-struct Row {
+struct Row<'e> {
     pats: Vec<(u32, rast::Pat)>,
     binds: Vec<(String, u32)>,
-    rhs: Rc<rast::Expr>,
+    rhs: &'e rast::Expr,
     clause: usize,
+}
+
+/// An alternative of a match as [`Elab::elab_case`] takes it: borrowed
+/// from the program, or made for an `if` (whose patterns are `True` and
+/// `False`). The branches of an `if` are not copied (BUG-0069): a chain of
+/// `else if` would be copied once per `if`.
+struct AltRef<'e> {
+    pat: Cow<'e, rast::Pat>,
+    rhs: &'e rast::Expr,
+}
+
+impl<'e> AltRef<'e> {
+    fn of(alts: &'e [rast::Alt]) -> Vec<AltRef<'e>> {
+        alts.iter()
+            .map(|a| AltRef {
+                pat: Cow::Borrowed(&a.pat),
+                rhs: &a.rhs,
+            })
+            .collect()
+    }
 }
 
 /// `f(a, b)` (FEAT-0306): the function so far, the tuple, its components
@@ -371,6 +395,10 @@ pub struct Elab<'r> {
     fuel: Cell<u64>,
     out_of_fuel: Cell<bool>,
     fuel_span: Cell<Option<Span>>,
+    /// The definition being elaborated nests deeper than the stack budget
+    /// of the compiler allows (E1010, [`Elab::too_deep`]): what failed
+    /// while its elaboration unwound is not reported.
+    abandoned: Cell<bool>,
     pub diags: RefCell<Vec<Diagnostic>>,
     /// The places of declarations already reported as wrong (structs of
     /// extern blocks with fields of no C type): errors in the code made
@@ -594,6 +622,7 @@ impl<'r> Elab<'r> {
             fuel: Cell::new(FUEL),
             out_of_fuel: Cell::new(false),
             fuel_span: Cell::new(None),
+            abandoned: Cell::new(false),
             diags: RefCell::new(Vec::new()),
             muted: RefCell::new(Vec::new()),
             current: RefCell::new(String::new()),
@@ -642,6 +671,9 @@ impl<'r> Elab<'r> {
     }
 
     fn report(&self, d: Diagnostic) {
+        if self.abandoned.get() && d.is_error() && d.code.as_deref() != Some("E1010") {
+            return;
+        }
         let muted = d.code.as_deref() != Some("E1272")
             && d.labels.iter().find(|l| l.primary).is_some_and(|l| {
                 self.muted.borrow().iter().any(|m| {
@@ -728,6 +760,28 @@ impl<'r> Elab<'r> {
         spans.push(span);
         reported.push(false);
         m
+    }
+
+    /// Whether elaboration must not go deeper into the expression at
+    /// `span`: the stack budget of the compiler is used up
+    /// (`cirka_diagnostics::stack`, BUG-0069). A long chain of operators
+    /// or a long list literal nests as deeply as it is long. Reported once
+    /// (E1010) unless a probe dropped the report; the errors that the
+    /// abandoned elaboration causes are not ([`Elab::report`]).
+    fn too_deep(&self, span: Span) -> bool {
+        if !cirka_diagnostics::stack::exhausted() {
+            return false;
+        }
+        let reported = self
+            .diags
+            .borrow()
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E1010"));
+        if !reported {
+            self.report(cirkalang_resolve::nested_too_deeply(span));
+        }
+        self.abandoned.set(true);
+        true
     }
 
     fn check_fuel(&self, span: Span) {
@@ -1867,6 +1921,21 @@ impl<'r> Elab<'r> {
     }
 
     fn check(&self, cx: &mut Cxt, e: &rast::Expr, ty: &Val, rig: Mult) -> Term {
+        if self.too_deep(sp(e)) {
+            return Term::Error;
+        }
+        self.checking(cx, ty, rig, |this, cx| this.check_mode(cx, e, ty, rig))
+    }
+
+    /// `f`, the check of an expression against `ty` at `rig` once the mode
+    /// ([`Elab::check_mode`]) is set for it: run time, erased value or type.
+    fn checking(
+        &self,
+        cx: &mut Cxt,
+        ty: &Val,
+        rig: Mult,
+        f: impl FnOnce(&Self, &mut Cxt) -> Term,
+    ) -> Term {
         // Only `e` itself is the erased argument of an application
         // (`Elab::direct_now`), not what is inside it, nor a type.
         let direct = self.direct_arg.replace(None);
@@ -1886,7 +1955,7 @@ impl<'r> Elab<'r> {
                 self.direct_now.set(direct);
             }
         }
-        let t = self.check_mode(cx, e, ty, rig);
+        let t = f(self, cx);
         self.erased.set(saved.0);
         self.in_type.set(saved.1);
         self.direct_now.set(saved.2);
@@ -1936,13 +2005,10 @@ impl<'r> Elab<'r> {
                 self.check_lam(cx, bs, body, &wty, rig, span)
             }
             ExprKind::Let(bs, body) => self.elab_let(cx, bs, body, Some(ty), rig).0,
-            ExprKind::Case(s, alts) => self.elab_case(cx, s, alts, ty, rig, span),
+            ExprKind::Case(s, alts) => self.elab_case(cx, s, &AltRef::of(alts), ty, rig, span),
             ExprKind::Rewrite(p, b) => self.elab_rewrite(cx, p, b, ty, rig, span),
             ExprKind::With(s, alts) => self.elab_with(cx, s, alts, ty, rig, span),
-            ExprKind::If(c, t, f) => match self.desugar_if(c, t, f, span) {
-                Some(d) => self.check(cx, &d, ty, rig),
-                None => Term::Error,
-            },
+            ExprKind::If(c, t, f) => self.check_if(cx, c, t, f, ty, rig, span),
             ExprKind::Do(ss) => {
                 if self.io_kind(&wty).is_some() {
                     return self.elab_io_do(cx, ss, &wty, rig, span);
@@ -2613,7 +2679,14 @@ impl<'r> Elab<'r> {
     /// `a && b` is `if a then b else False` and `a || b` is
     /// `if a then True else b` (spec-v0.0.3.md §4.3): the right operand is
     /// evaluated only when needed.
-    fn short_circuit(&self, e: &rast::Expr) -> Option<rast::Expr> {
+    /// `a && b` and `a || b` (the Prelude's `and` and `or`), which are
+    /// matches: `if a then b else False` and `if a then True else b`. The
+    /// operands, the constructor of the other branch, and whether it is
+    /// `&&`.
+    fn short_circuit<'e>(
+        &self,
+        e: &'e rast::Expr,
+    ) -> Option<(&'e rast::Expr, &'e rast::Expr, rast::Expr, bool)> {
         let ExprKind::App(f, b) = &e.kind else {
             return None;
         };
@@ -2626,9 +2699,9 @@ impl<'r> Elab<'r> {
         let b_ = &self.prog.builtins;
         let con = |c: Option<GName>| c.map(|c| mk(ExprKind::Global(c), e.span));
         if Some(g) == b_.and {
-            self.desugar_if(a, b, &con(b_.false_)?, e.span)
+            Some((a, b, con(b_.false_)?, true))
         } else if Some(g) == b_.or {
-            self.desugar_if(a, &con(b_.true_)?, b, e.span)
+            Some((a, b, con(b_.true_)?, false))
         } else {
             None
         }
@@ -2640,6 +2713,9 @@ impl<'r> Elab<'r> {
 
     /// [`Elab::infer`], keeping the refinement of the type (`refined`).
     fn infer_with(&self, cx: &mut Cxt, e: &rast::Expr, rig: Mult, refined: bool) -> (Term, Val) {
+        if self.too_deep(sp(e)) {
+            return (Term::Error, Val::Error);
+        }
         // An erased expression inferred at run time (`let 0 p = e`, the
         // proof of `rewrite`): an erased value unless its type is a type.
         let saved = (self.erased.get(), self.in_type.get());
@@ -2721,11 +2797,12 @@ impl<'r> Elab<'r> {
     }
 
     fn infer_refined(&self, cx: &mut Cxt, e: &rast::Expr, rig: Mult) -> (Term, Val) {
-        if let Some(d) = self.short_circuit(e)
-            && let Some(b) = self.prog.builtins.bool_
+        if let Some((a, b, k, and)) = self.short_circuit(e)
+            && let Some(bool_) = self.prog.builtins.bool_
         {
-            let ty = Val::Data(b, Vec::new());
-            return (self.check(cx, &d, &ty, rig), ty);
+            let ty = Val::Data(bool_, Vec::new());
+            let (t, f) = if and { (b, &k) } else { (&k, b) };
+            return (self.check_if(cx, a, t, f, &ty, rig, e.span), ty);
         }
         let span = sp(e);
         match &e.kind {
@@ -2823,7 +2900,7 @@ impl<'r> Elab<'r> {
                 // (those of a tuple that an alternative takes apart).
                 let mut mask = cx.bound.clone();
                 if let ExprKind::Case(s, alts) = &e.kind
-                    && let Some(cols) = tuple_scrutinee(cx, s, alts)
+                    && let Some(cols) = tuple_scrutinee(cx, s, alts.iter().map(|a| &a.pat))
                 {
                     for (l, split) in cols {
                         if split {
@@ -3578,35 +3655,49 @@ impl<'r> Elab<'r> {
             .map(|g| mk(ExprKind::Global(g), span))
     }
 
-    fn desugar_if(
+    /// `if c then t else f`, checked as the match `case c of True => t;
+    /// False => f` is ([`Elab::check`] of it), without copying the
+    /// branches into one (BUG-0069). `ty` is not a function type with an
+    /// implicit parameter (`check_mode` takes those first).
+    #[allow(clippy::too_many_arguments)]
+    fn check_if(
         &self,
+        cx: &mut Cxt,
         c: &rast::Expr,
         t: &rast::Expr,
         f: &rast::Expr,
+        ty: &Val,
+        rig: Mult,
         span: Span,
-    ) -> Option<rast::Expr> {
-        let tr = self.builtin(self.prog.builtins.true_, "True", span)?;
-        let fa = self.builtin(self.prog.builtins.false_, "False", span)?;
-        let pat = |g| rast::Pat {
-            kind: PatKind::Con(g, Vec::new()),
-            span,
+    ) -> Term {
+        if self.too_deep(span) {
+            return Term::Error;
+        }
+        let Some(tr) = self.builtin(self.prog.builtins.true_, "True", span) else {
+            return Term::Error;
         };
-        Some(mk(
-            ExprKind::Case(
-                Box::new(c.clone()),
-                vec![
-                    rast::Alt {
-                        pat: pat(tr),
-                        rhs: t.clone(),
-                    },
-                    rast::Alt {
-                        pat: pat(fa),
-                        rhs: f.clone(),
-                    },
-                ],
-            ),
-            span,
-        ))
+        let Some(fa) = self.builtin(self.prog.builtins.false_, "False", span) else {
+            return Term::Error;
+        };
+        let pat = |g| {
+            Cow::Owned(rast::Pat {
+                kind: PatKind::Con(g, Vec::new()),
+                span,
+            })
+        };
+        let alts = [
+            AltRef {
+                pat: pat(tr),
+                rhs: t,
+            },
+            AltRef {
+                pat: pat(fa),
+                rhs: f,
+            },
+        ];
+        self.checking(cx, ty, rig, |this, cx| {
+            this.elab_case(cx, c, &alts, ty, rig, span)
+        })
     }
 
     /// In `IO` statements are sequenced by `primBind`, whose continuation
@@ -4000,7 +4091,7 @@ impl<'r> Elab<'r> {
         &self,
         cx: &mut Cxt,
         s: &rast::Expr,
-        alts: &[rast::Alt],
+        alts: &[AltRef<'_>],
         ty: &Val,
         rig: Mult,
         span: Span,
@@ -4031,7 +4122,7 @@ impl<'r> Elab<'r> {
                 .map(|(i, a)| Row {
                     pats: vec![(l, self.desugar_pat(&a.pat))],
                     binds: Vec::new(),
-                    rhs: Rc::new(a.rhs.clone()),
+                    rhs: a.rhs,
                     clause: i,
                 })
                 .collect();
@@ -4044,7 +4135,7 @@ impl<'r> Elab<'r> {
         // clauses of a function of the variables do (12-cirkalang.md §9.1):
         // no pair is built, and each variable is refined in the branches
         // (termination checking sees them taken apart).
-        if let Some(cols) = tuple_scrutinee(cx, s, alts) {
+        if let Some(cols) = tuple_scrutinee(cx, s, alts.iter().map(|a| &*a.pat)) {
             // Only the variables that an alternative takes apart are
             // refined: the goal's metas may still depend on the others.
             for &(l, split) in &cols {
@@ -4071,7 +4162,7 @@ impl<'r> Elab<'r> {
                     Row {
                         pats: ls.iter().copied().zip(pats).collect(),
                         binds: Vec::new(),
-                        rhs: Rc::new(a.rhs.clone()),
+                        rhs: a.rhs,
                         clause: i,
                     }
                 })
@@ -4118,7 +4209,7 @@ impl<'r> Elab<'r> {
             .map(|(i, a)| Row {
                 pats: vec![(l, self.desugar_pat(&a.pat))],
                 binds: Vec::new(),
-                rhs: Rc::new(a.rhs.clone()),
+                rhs: a.rhs,
                 clause: i,
             })
             .collect();
@@ -4262,7 +4353,7 @@ impl<'r> Elab<'r> {
                     .zip(c.pats.iter().map(|p| self.desugar_pat(p)))
                     .collect(),
                 binds: Vec::new(),
-                rhs: Rc::new(c.rhs.clone()),
+                rhs: &c.rhs,
                 clause: i,
             })
             .collect();
@@ -4365,7 +4456,7 @@ impl<'r> Elab<'r> {
     fn compile(
         &self,
         cx: &mut Cxt,
-        mut rows: Vec<Row>,
+        mut rows: Vec<Row<'_>>,
         goal: &Term,
         rig: Mult,
         ci: &mut ClauseInfo,
@@ -4550,7 +4641,7 @@ impl<'r> Elab<'r> {
     fn split_con(
         &self,
         cx: &mut Cxt,
-        rows: Vec<Row>,
+        rows: Vec<Row<'_>>,
         x: u32,
         xty: &Val,
         goal: &Term,
@@ -4870,7 +4961,7 @@ impl<'r> Elab<'r> {
     fn split_lit(
         &self,
         cx: &mut Cxt,
-        rows: Vec<Row>,
+        rows: Vec<Row<'_>>,
         x: u32,
         xty: &Val,
         goal: &Term,
@@ -5715,6 +5806,7 @@ impl<'r> Elab<'r> {
         self.fuel.set(FUEL);
         self.out_of_fuel.set(false);
         self.fuel_span.set(None);
+        self.abandoned.set(false);
     }
 
     fn data_sig(&mut self, d: &rast::Data) {
@@ -7328,7 +7420,7 @@ impl Elab<'_> {
             .map(|(i, a)| Row {
                 pats: vec![(l, self.desugar_pat(&a.pat))],
                 binds: Vec::new(),
-                rhs: Rc::new(a.rhs.clone()),
+                rhs: &a.rhs,
                 clause: i,
             })
             .collect();
@@ -7585,7 +7677,11 @@ fn conv_mult(m: rast::Mult) -> Mult {
 /// whether an alternative takes the variable apart (a pattern other than a
 /// variable or `_`): only those are refined in the branches. Other matches
 /// on tuples build the pair and match it.
-fn tuple_scrutinee(cx: &Cxt, s: &rast::Expr, alts: &[rast::Alt]) -> Option<Vec<(u32, bool)>> {
+fn tuple_scrutinee<'p>(
+    cx: &Cxt,
+    s: &rast::Expr,
+    pats: impl IntoIterator<Item = &'p rast::Pat>,
+) -> Option<Vec<(u32, bool)>> {
     let ExprKind::Tuple(es) = &s.kind else {
         return None;
     };
@@ -7600,8 +7696,8 @@ fn tuple_scrutinee(cx: &Cxt, s: &rast::Expr, alts: &[rast::Alt]) -> Option<Vec<(
         }
         cols.push((l, false));
     }
-    for a in alts {
-        match &a.pat.kind {
+    for p in pats {
+        match &p.kind {
             PatKind::Tuple(ps) if ps.len() == cols.len() => {
                 for (c, p) in cols.iter_mut().zip(ps) {
                     c.1 |= !matches!(p.kind, PatKind::Var(_) | PatKind::Wild);
