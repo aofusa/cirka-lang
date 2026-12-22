@@ -1,12 +1,10 @@
--- syntax: legacy
-module Main
+module Main;
 
-data Vect : (0 n : Nat) -> (a : Type) -> Type where
-  VNil : Vect Z a
-  VCons : a -> Vect n a -> Vect (S n) a
+data Vect -> (erased n : Nat) -> (a : Type) -> Type {
+  VNil : [implicit a : _] -> Vect Z a;
+  VCons : [implicit a : _, implicit n : _] -> a -> Vect n a -> Vect (S n) a;
+}
 
-two : Vect 2 Int
-two = VCons 1 VNil
+fn two() -> Vect 2 Int { VCons 1 VNil }
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

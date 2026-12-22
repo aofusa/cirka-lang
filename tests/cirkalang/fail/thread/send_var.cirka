@@ -1,14 +1,12 @@
--- syntax: legacy
-module Main
+module Main;
 
 -- A type variable is `Send` only by a constraint (E1261, spec-v0.0.5.md
 -- §1.1).
-import Std.Thread
+import Std.Thread;
 
-box : a -> IO (MVar a)
-box x = newMVar x
+fn box[implicit a : _](x : a) -> IO (MVar a) { newMVar x }
 
-main : IO ()
-main = do
-  m <- box 1
+fn main() -> IO () do {
+  m <- box 1;
   pure ()
+}

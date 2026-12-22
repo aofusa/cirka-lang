@@ -1,4 +1,3 @@
--- syntax: legacy
 -- skip-backend: interp
 -- memcheck: skip
 -- (Not under valgrind: it runs glibc's `posix_spawn` with a plain fork,
@@ -14,366 +13,540 @@
 --
 -- Without arguments it tests itself in a new directory under /tmp and
 -- prints what it saw.
-module Main
+module Main;
 
-import Foreign (CInt, CChar, CSize, MkCSize, CSSize, Ptr, withCString, mallocBytes, freeBytes, peekCStringLen)
-import Std.Os
-import Std.Process (processId, exitWith, Stdio, Inherit, Piped, Discard, command, setStdin, setStdout, mergeErrors, ExitStatus, Exited, Signaled, Child, spawn, takeStdin, takeStdout, wait, kill, run, Output, MkOutput, output)
-import Std.Fs (File, write, readAll, close, writeFile, removeFile, listDirectory, FileKind, RegularFile, Directory, SymbolicLink, OtherFile, fileKind, fileSize, fileStatus, linkStatus, makeDirectory, removeDirectory, rename)
-import Std.Env (args, currentDirectory, setCurrentDirectory)
-import Std.Async (runLoop, blocking)
-import Std.IO (IOError, message)
+import Foreign (
+  CInt,
+  CChar,
+  CSize,
+  MkCSize,
+  CSSize,
+  Ptr,
+  withCString,
+  mallocBytes,
+  freeBytes,
+  peekCStringLen
+);
+import Std.Os;
+import Std.Process (
+  processId,
+  exitWith,
+  Stdio,
+  Inherit,
+  Piped,
+  Discard,
+  command,
+  setStdin,
+  setStdout,
+  mergeErrors,
+  ExitStatus,
+  Exited,
+  Signaled,
+  Child,
+  spawn,
+  takeStdin,
+  takeStdout,
+  wait,
+  kill,
+  run,
+  Output,
+  MkOutput,
+  output
+);
+import Std.Fs (
+  File,
+  write,
+  readAll,
+  close,
+  writeFile,
+  removeFile,
+  listDirectory,
+  FileKind,
+  RegularFile,
+  Directory,
+  SymbolicLink,
+  OtherFile,
+  fileKind,
+  fileSize,
+  fileStatus,
+  linkStatus,
+  makeDirectory,
+  removeDirectory,
+  rename
+);
+import Std.Env (args, currentDirectory, setCurrentDirectory);
+import Std.Async (runLoop, blocking);
+import Std.IO (IOError, message);
 
 -- System calls the libraries do not wrap, called directly.
-private extern "C" where
-  symlink : Ptr CChar -> Ptr CChar -> IO CInt
-  readlink : Ptr CChar -> Ptr CChar -> CSize -> IO CSSize
+private extern "C" {
+  fn symlink(Ptr CChar, Ptr CChar) -> IO CInt;
+  fn readlink(Ptr CChar, Ptr CChar, CSize) -> IO CSSize;
+}
 
-say : String -> IO ()
-say s = putStr (s ++ "\n")
+fn say(s : String) -> IO () { putStr (s ++ "\n") }
 
 -- The name of an error the tool expects, else its description.
-errorName : IOError -> String
-errorName e =
-  if e == notFound then "not found"
-  else if e == alreadyExists then "already exists"
-  else if e == notEmpty then "not empty"
-  else if e == brokenPipe then "broken pipe"
-  else if e == invalidArgument then "invalid argument"
-  else message e
+fn errorName(e : IOError) -> String {
+  if (e == notFound) {
+    "not found"
+  } else if (e == alreadyExists) {
+    "already exists"
+  } else if (e == notEmpty) {
+    "not empty"
+  } else if (e == brokenPipe) {
+    "broken pipe"
+  } else if (e == invalidArgument) {
+    "invalid argument"
+  } else {
+    message e
+  }
+}
 
 -- `f` of the value of a result, or the name of its error.
-describe : (a -> String) -> Result IOError a -> String
-describe f (Ok x) = f x
-describe f (Err e) = errorName e
+fn describe[implicit a : Type](f : a -> String, x1 : Result IOError a) -> String {
+  match x1 {
+    Ok x => f x;
+    Err e => errorName e;
+  }
+}
 
 -- The value of a result, or `d`.
-okOr : a -> Result e a -> a
-okOr d (Ok x) = x
-okOr d (Err _) = d
+fn okOr[implicit a : Type, implicit e : Type](d : a, x1 : Result e a) -> a {
+  match x1 {
+    Ok x => x;
+    Err _ => d;
+  }
+}
 
 -- The result with its value replaced.
-okThen : b -> Result e a -> Result e b
-okThen y (Ok _) = Ok y
-okThen y (Err e) = Err e
+fn okThen[implicit b : Type, implicit e : Type, implicit a : Type](
+  y : b,
+  x1 : Result e a
+) -> Result e b {
+  match x1 {
+    Ok _ => Ok y;
+    Err e => Err e;
+  }
+}
 
-done : a -> String
-done _ = "done"
+fn done[implicit a : Type](_ : a) -> String { "done" }
 
 -- ---- symbolic links through `extern "C"` ----
 
-makeLink : String -> String -> IO (Result IOError Int)
-makeLink target path = cResult (withCString target (\t => withCString path (\p => symlink t p)))
+fn makeLink(target : String, path : String) -> IO (Result IOError Int) {
+  cResult (withCString target (\t => withCString path (\p => symlink t p)))
+}
 
-readLink : String -> IO (Result IOError String)
-readLink path = do
-  buf <- mallocBytes 4096
-  r <- cResultSize (withCString path (\p => readlink p buf (MkCSize 4096)))
-  s <- peekCStringLen buf (okOr 0 r)
-  freeBytes buf
+fn readLink(path : String) -> IO (Result IOError String) do {
+  buf <- mallocBytes 4096;
+  r <- cResultSize (withCString path (\p => readlink p buf (MkCSize 4096)));
+  s <- peekCStringLen buf (okOr 0 r);
+  freeBytes buf;
   pure (okThen s r)
+}
 
 -- ---- tree ----
 
-tree : (0 fs : Cap FileSystem) -> String -> IO ()
-tree fs dir = do
-  say (dir ++ "/")
+fn tree(erased fs : Cap FileSystem, dir : String) -> IO () do {
+  say (dir ++ "/");
   entries fs "  " dir
+}
 
-entries : (0 fs : Cap FileSystem) -> String -> String -> IO ()
-entries fs indent dir = do
-  r <- listDirectory fs dir
-  case r of
-    Err e => say (indent ++ "(" ++ errorName e ++ ")")
-    Ok names => entryList fs indent dir names
+fn entries(erased fs : Cap FileSystem, indent : String, dir : String) -> IO () do {
+  r <- listDirectory fs dir;
+  match r {
+    Err e => say (indent ++ "(" ++ errorName e ++ ")");
+    Ok names => entryList fs indent dir names;
+  }
+}
 
-entryList : (0 fs : Cap FileSystem) -> String -> String -> List String -> IO ()
-entryList fs indent dir [] = pure ()
-entryList fs indent dir (n :: ns) = do
-  entry fs indent (dir ++ "/" ++ n) n
-  entryList fs indent dir ns
+fn entryList(erased fs : Cap FileSystem, indent : String, dir : String, x3 : List String) -> IO () {
+  match x3 {
+    [] => pure ();
+    n :: ns => do {
+      entry fs indent (dir ++ "/" ++ n) n;
+      entryList fs indent dir ns
+    };
+  }
+}
 
-entry : (0 fs : Cap FileSystem) -> String -> String -> String -> IO ()
-entry fs indent path name = do
-  r <- linkStatus fs path
-  case r of
-    Err e => say (indent ++ name ++ ": " ++ errorName e)
-    Ok st => case fileKind st of
-      Directory => do
-        say (indent ++ name ++ "/")
+fn entry(erased fs : Cap FileSystem, indent : String, path : String, name : String) -> IO () do {
+  r <- linkStatus fs path;
+  match r {
+    Err e => say (indent ++ name ++ ": " ++ errorName e);
+    Ok st => match fileKind st {
+      Directory => do {
+        say (indent ++ name ++ "/");
         entries fs (indent ++ "  ") path
-      RegularFile => say (indent ++ name ++ " (" ++ show (fileSize st) ++ " bytes)")
-      SymbolicLink => do
-        t <- readLink path
+      };
+      RegularFile => say (indent ++ name ++ " (" ++ show (fileSize st) ++ " bytes)");
+      SymbolicLink => do {
+        t <- readLink path;
         say (indent ++ name ++ " -> " ++ describe id t)
-      OtherFile => say (indent ++ name ++ " (other)")
+      };
+      OtherFile => say (indent ++ name ++ " (other)");
+    };
+  }
+}
 
 -- ---- lines ----
 
 -- The number of line breaks in the file, counted in a mapping of it.
-countLines : (0 fs : Cap FileSystem) -> String -> IO (Result IOError Int)
-countLines fs path = do
-  r <- mapFile fs path
-  case r of
-    Err e => pure (Err e)
-    Ok m => do
-      n <- mappingSize m
-      c <- mappingCount m 10 0 n
+fn countLines(erased fs : Cap FileSystem, path : String) -> IO (Result IOError Int) do {
+  r <- mapFile fs path;
+  match r {
+    Err e => pure (Err e);
+    Ok m => do {
+      n <- mappingSize m;
+      c <- mappingCount m 10 0 n;
       pure (Ok c)
+    };
+  }
+}
 
-linesOf : (0 fs : Cap FileSystem) -> List String -> IO ()
-linesOf fs [] = pure ()
-linesOf fs (f :: more) = do
-  r <- countLines fs f
-  say (f ++ ": " ++ describe show r)
-  linesOf fs more
+fn linesOf(erased fs : Cap FileSystem, x1 : List String) -> IO () {
+  match x1 {
+    [] => pure ();
+    f :: more => do {
+      r <- countLines fs f;
+      say (f ++ ": " ++ describe show r);
+      linesOf fs more
+    };
+  }
+}
 
 -- ---- run ----
 
-runCmd : (0 proc : Cap Process) -> String -> List String -> IO ()
-runCmd proc prog as = do
-  r <- run proc (command prog as)
+fn runCmd(erased proc : Cap Process, prog : String, as : List String) -> IO () do {
+  r <- run proc (command prog as);
   say ("-- " ++ prog ++ ": " ++ describe show r)
+}
 
 -- ---- signals ----
 
-showSignal : Result IOError Int -> String
-showSignal (Ok s) = if s == sigInt then "SIGINT" else if s == sigTerm then "SIGTERM" else "signal " ++ show s
-showSignal (Err e) = errorName e
+fn showSignal(x0 : Result IOError Int) -> String {
+  match x0 {
+    Ok s => if (s == sigInt) {
+      "SIGINT"
+    } else if (s == sigTerm) {
+      "SIGTERM"
+    } else {
+      "signal " ++ show s
+    };
+    Err e => errorName e;
+  }
+}
 
-waitForStop : IO ()
-waitForStop = runLoop (do
-  r <- signals [sigInt, sigTerm]
-  case r of
-    Err e => say ("signals: " ++ errorName e)
-    Ok s => nextSignal s (\s, got => do
-      closeSignals s
-      say ("stopped by " ++ showSignal got)))
+fn waitForStop() -> IO () {
+  runLoop (do {
+    r <- signals [sigInt, sigTerm];
+    match r {
+      Err e => say ("signals: " ++ errorName e);
+      Ok s =>
+        nextSignal s (\s, got => do {
+          closeSignals s;
+          say ("stopped by " ++ showSignal got)
+        });
+    }
+  })
+}
 
 -- ---- the self-test ----
 
 -- Runs an action whose result only matters when it fails.
-check : String -> IO (Result IOError ()) -> IO ()
-check what act = do
-  r <- act
+fn check(what : String, act : IO (Result IOError ())) -> IO () do {
+  r <- act;
   failed what r
+}
 
-failed : String -> Result IOError () -> IO ()
-failed what (Ok _) = pure ()
-failed what (Err e) = say (what ++ " failed: " ++ errorName e)
+fn failed(what : String, x1 : Result IOError ()) -> IO () {
+  match x1 {
+    Ok _ => pure ();
+    Err e => say (what ++ " failed: " ++ errorName e);
+  }
+}
 
-showOutput : String -> Result IOError Output -> IO ()
-showOutput what (Err e) = say (what ++ ": " ++ errorName e)
-showOutput what (Ok (MkOutput st out err)) =
-  say (what ++ ": " ++ show st ++ ", output " ++ show out ++ ", error " ++ show err)
+fn showOutput(what : String, x1 : Result IOError Output) -> IO () {
+  match x1 {
+    Err e => say (what ++ ": " ++ errorName e);
+    Ok (MkOutput st out err) =>
+      say (what ++ ": " ++ show st ++ ", output " ++ show out ++ ", error " ++ show err);
+  }
+}
 
 -- Writes `s` to the pipe and closes it.
-writeTo : (1 p : Maybe File) -> String -> IO (Result IOError ())
-writeTo Nothing s = pure (Ok ())
-writeTo (Just f) s = do
-  (f, r) <- write f s
-  c <- close f
-  pure r
+fn writeTo(lin p : Maybe File, s : String) -> IO (Result IOError ()) {
+  match p {
+    Nothing => pure (Ok ());
+    Just f => do {
+      (f, r) <- write f s;
+      c <- close f;
+      pure r
+    };
+  }
+}
 
 -- Reads the pipe to its end.
-drain : (1 p : Maybe File) -> IO String
-drain Nothing = pure ""
-drain (Just f) = do
-  (f, r) <- readAll f
-  c <- close f
-  pure (okOr "" r)
+fn drain(lin p : Maybe File) -> IO String {
+  match p {
+    Nothing => pure "";
+    Just f => do {
+      (f, r) <- readAll f;
+      c <- close f;
+      pure (okOr "" r)
+    };
+  }
+}
 
-files : (0 fs : Cap FileSystem) -> String -> IO ()
-files fs dir = do
-  check "mkdir" (makeDirectory fs dir)
-  again <- makeDirectory fs dir
-  say ("mkdir again: " ++ describe done again)
-  check "cd" (setCurrentDirectory fs dir)
-  cwd <- currentDirectory fs
-  say ("the working directory is the new one: " ++ show (cwd == Ok dir))
-  check "write" (writeFile fs "a.txt" "one\ntwo\nthree\n")
-  check "mkdir sub" (makeDirectory fs "sub")
-  check "write" (writeFile fs "sub/b.txt" "x\ny\n")
-  check "write" (writeFile fs "sub/c.log" "")
-  l1 <- makeLink "a.txt" "link"
-  l2 <- makeLink "a.txt" "link"
-  say ("symlink: " ++ describe done l1 ++ ", again: " ++ describe done l2)
-  tree fs "."
-  st <- fileStatus fs "link"
-  say ("the link leads to a file: " ++ describe (\s => show (fileKind s == RegularFile)) st)
+fn files(erased fs : Cap FileSystem, dir : String) -> IO () do {
+  check "mkdir" (makeDirectory fs dir);
+  again <- makeDirectory fs dir;
+  say ("mkdir again: " ++ describe done again);
+  check "cd" (setCurrentDirectory fs dir);
+  cwd <- currentDirectory fs;
+  say ("the working directory is the new one: " ++ show (cwd == Ok dir));
+  check "write" (writeFile fs "a.txt" "one\ntwo\nthree\n");
+  check "mkdir sub" (makeDirectory fs "sub");
+  check "write" (writeFile fs "sub/b.txt" "x\ny\n");
+  check "write" (writeFile fs "sub/c.log" "");
+  l1 <- makeLink "a.txt" "link";
+  l2 <- makeLink "a.txt" "link";
+  say ("symlink: " ++ describe done l1 ++ ", again: " ++ describe done l2);
+  tree fs ".";
+  st <- fileStatus fs "link";
+  say ("the link leads to a file: " ++ describe (\s => show (fileKind s == RegularFile)) st);
   linesOf fs ["a.txt", "sub/b.txt", "sub/c.log", "missing.txt"]
+}
 
-mapping : (0 fs : Cap FileSystem) -> IO ()
-mapping fs = do
-  r <- mapFile fs "a.txt"
-  m2 <- mapFile fs "missing.txt"
-  say ("map a missing file: " ++ describe (\_ => "mapped") m2)
-  case r of
-    Err e => say ("map: " ++ errorName e)
-    Ok m => mapped m
+fn mapping(erased fs : Cap FileSystem) -> IO () do {
+  r <- mapFile fs "a.txt";
+  m2 <- mapFile fs "missing.txt";
+  say ("map a missing file: " ++ describe (\_ => "mapped") m2);
+  match r {
+    Err e => say ("map: " ++ errorName e);
+    Ok m => mapped m;
+  }
+}
 
-mapped : Mapping -> IO ()
-mapped m = do
-  size <- mappingSize m
-  first <- mappingFind m 10 0
-  second <- mappingFind m 10 4
-  line <- mappingSlice m 4 3
-  b <- mappingByte m 0
-  out <- mappingByte m size
-  say ("mapped a.txt: " ++ show size ++ " bytes, line breaks at " ++ show first ++ " and " ++ show second
-    ++ ", second line " ++ show line ++ ", first byte " ++ show b ++ ", past the end " ++ show out)
+fn mapped(m : Mapping) -> IO () do {
+  size <- mappingSize m;
+  first <- mappingFind m 10 0;
+  second <- mappingFind m 10 4;
+  line <- mappingSlice m 4 3;
+  b <- mappingByte m 0;
+  out <- mappingByte m size;
+  say
+    ("mapped a.txt: "
+      ++ show size
+      ++ " bytes, line breaks at "
+      ++ show first
+      ++ " and "
+      ++ show second
+      ++ ", second line "
+      ++ show line
+      ++ ", first byte "
+      ++ show b
+      ++ ", past the end "
+      ++ show out)
+}
 
-processes : (0 proc : Cap Process) -> IO ()
-processes proc = do
-  o1 <- output proc (command "sh" ["-c", "echo out; echo err >&2; exit 3"]) ""
-  showOutput "sh" o1
-  o2 <- output proc (command "tr" ["a-z", "A-Z"]) "piped through tr\n"
-  showOutput "tr" o2
-  o3 <- output proc (mergeErrors (command "sh" ["-c", "echo 1; echo 2 >&2; echo 3"])) ""
-  showOutput "merged" o3
-  o4 <- output proc (command "wc" ["-l", "a.txt"]) ""
-  showOutput "wc" o4
-  missing <- run proc (command "no-such-program-of-os-tool" [])
-  say ("missing program: " ++ describe show missing)
-  sleeper <- spawn proc (setStdout Discard (command "sleep" ["10"]))
-  withChild "sleep" sleeper killed
-  cat <- spawn proc (setStdin Piped (setStdout Piped (command "cat" [])))
-  withChild "cat" cat throughCat
-  silent <- spawn proc (setStdin Piped (command "true" []))
-  withChild "true" silent toEnded
+fn processes(erased proc : Cap Process) -> IO () do {
+  o1 <- output proc (command "sh" ["-c", "echo out; echo err >&2; exit 3"]) "";
+  showOutput "sh" o1;
+  o2 <- output proc (command "tr" ["a-z", "A-Z"]) "piped through tr\n";
+  showOutput "tr" o2;
+  o3 <- output proc (mergeErrors (command "sh" ["-c", "echo 1; echo 2 >&2; echo 3"])) "";
+  showOutput "merged" o3;
+  o4 <- output proc (command "wc" ["-l", "a.txt"]) "";
+  showOutput "wc" o4;
+  missing <- run proc (command "no-such-program-of-os-tool" []);
+  say ("missing program: " ++ describe show missing);
+  sleeper <- spawn proc (setStdout Discard (command "sleep" ["10"]));
+  withChild "sleep" sleeper killed;
+  cat <- spawn proc (setStdin Piped (setStdout Piped (command "cat" [])));
+  withChild "cat" cat throughCat;
+  silent <- spawn proc (setStdin Piped (command "true" []));
+  withChild "true" silent toEnded;
   runCmd proc "sh" ["-c", "exit 0"]
+}
 
 -- Runs `k` on the child, or tells why it did not start.
-withChild : String -> (1 r : Result IOError Child) -> ((1 c : Child) -> IO ()) -> IO ()
-withChild what (Ok c) k = k c
-withChild what (Err e) k = say (what ++ ": " ++ errorName e)
+fn withChild(what : String, lin r : Result IOError Child, k : (lin c : Child) -> IO ()) -> IO () {
+  match r {
+    Ok c => k c;
+    Err e => say (what ++ ": " ++ errorName e);
+  }
+}
 
-killed : (1 c : Child) -> IO ()
-killed c = do
-  (c, k) <- kill c sigTerm
-  st <- wait c
+fn killed(lin c : Child) -> IO () do {
+  (c, k) <- kill c sigTerm;
+  st <- wait c;
   say ("sleep after SIGTERM: " ++ describe show st)
+}
 
 -- Feeds `cat` through one pipe and reads it back through another.
-throughCat : (1 c : Child) -> IO ()
-throughCat c = case takeStdin c of
-  (c, i) => case takeStdout c of
-    (c, o) => do
-      w <- writeTo i "through two pipes\n"
-      got <- drain o
-      st <- wait c
-      say ("cat: " ++ show got ++ ", " ++ describe show st)
+fn throughCat(lin c : Child) -> IO () {
+  match takeStdin c {
+    (c, i) => match takeStdout c {
+      (c, o) => do {
+        w <- writeTo i "through two pipes\n";
+        got <- drain o;
+        st <- wait c;
+        say ("cat: " ++ show got ++ ", " ++ describe show st)
+      };
+    };
+  }
+}
 
 -- Writes to a child that ended without reading: with SIGPIPE ignored the
 -- write fails instead of ending this program.
-toEnded : (1 c : Child) -> IO ()
-toEnded c = case takeStdin c of
-  (c, i) => do
-    check "ignore SIGPIPE" (ignoreSignal sigPipe)
-    st <- wait c
-    w <- writeTo i "nobody reads this\n"
-    say ("write to a child that ended: " ++ describe done w)
-    check "default SIGPIPE" (defaultSignal sigPipe)
+fn toEnded(lin c : Child) -> IO () {
+  match takeStdin c {
+    (c, i) => do {
+      check "ignore SIGPIPE" (ignoreSignal sigPipe);
+      st <- wait c;
+      w <- writeTo i "nobody reads this\n";
+      say ("write to a child that ended: " ++ describe done w);
+      check "default SIGPIPE" (defaultSignal sigPipe)
+    };
+  }
+}
 
-signalsBlocked : IO ()
-signalsBlocked = do
-  check "block" (blockSignals [sigUsr1])
-  check "raise" (raiseSignal sigUsr1)
-  s1 <- waitSignal [sigUsr1] 1000
-  s2 <- waitSignal [sigUsr1] 0
-  check "unblock" (unblockSignals [sigUsr1])
-  say ("waited for SIGUSR1: " ++ show s1 ++ ", then " ++ show s2)
-  k <- ignoreSignal 11
+fn signalsBlocked() -> IO () do {
+  check "block" (blockSignals [sigUsr1]);
+  check "raise" (raiseSignal sigUsr1);
+  s1 <- waitSignal [sigUsr1] 1000;
+  s2 <- waitSignal [sigUsr1] 0;
+  check "unblock" (unblockSignals [sigUsr1]);
+  say ("waited for SIGUSR1: " ++ show s1 ++ ", then " ++ show s2);
+  k <- ignoreSignal 11;
   say ("ignore SIGSEGV: " ++ describe done k)
+}
 
 -- A child is waited for on the runtime's thread pool, then a signal sent
 -- to the process arrives on the event loop (the pool's threads, started
 -- before the signal was blocked, do not take it).
-signalsOnTheLoop : (0 proc : Cap Process) -> IO ()
-signalsOnTheLoop proc = runLoop (do
-  child <- spawn proc (command "sh" ["-c", "exit 7"])
-  withChild "sh" child (waitThenReceive proc))
+fn signalsOnTheLoop(erased proc : Cap Process) -> IO () {
+  runLoop (do {
+    child <- spawn proc (command "sh" ["-c", "exit 7"]);
+    withChild "sh" child (waitThenReceive proc)
+  })
+}
 
-waitThenReceive : (0 proc : Cap Process) -> (1 c : Child) -> IO ()
-waitThenReceive proc c = blocking (wait c) (\st => do
-  say ("waited on the pool: " ++ describe show st)
-  receive proc)
+fn waitThenReceive(erased proc : Cap Process, lin c : Child) -> IO () {
+  blocking (wait c) (\st => do {
+    say ("waited on the pool: " ++ describe show st);
+    receive proc
+  })
+}
 
-receive : (0 proc : Cap Process) -> IO ()
-receive proc = do
-  r <- signals [sigUsr2]
-  case r of
-    Err e => say ("signals: " ++ errorName e)
-    Ok s => do
-      pid <- processId
-      check "send" (sendSignal proc pid sigUsr2)
-      nextSignal s (\s, got => do
-        closeSignals s
-        say ("on the loop: " ++ showSignal got))
+fn receive(erased proc : Cap Process) -> IO () do {
+  r <- signals [sigUsr2];
+  match r {
+    Err e => say ("signals: " ++ errorName e);
+    Ok s => do {
+      pid <- processId;
+      check "send" (sendSignal proc pid sigUsr2);
+      nextSignal s (\s, got => do {
+        closeSignals s;
+        say ("on the loop: " ++ showSignal got)
+      })
+    };
+  }
+}
 
-facts : (0 env : Cap Environment) -> IO ()
-facts env = do
-  uid <- userId
-  euid <- effectiveUserId
-  ppid <- parentProcessId
-  host <- hostName env
-  term <- isTerminal 1
-  say ("uid = euid: " ++ show (uid == euid) ++ ", parent > 0: " ++ show (ppid > 0) ++ ", host name: "
-    ++ describe (\h => if h == "" then "empty" else "some") host ++ ", output to a terminal: " ++ show term)
+fn facts(erased env : Cap Environment) -> IO () do {
+  uid <- userId;
+  euid <- effectiveUserId;
+  ppid <- parentProcessId;
+  host <- hostName env;
+  term <- isTerminal 1;
+  say
+    ("uid = euid: "
+      ++ show (uid == euid)
+      ++ ", parent > 0: "
+      ++ show (ppid > 0)
+      ++ ", host name: "
+      ++ describe (\h => if (h == "") { "empty" } else { "some" }) host
+      ++ ", output to a terminal: "
+      ++ show term)
+}
 
-cleanup : (0 fs : Cap FileSystem) -> String -> IO ()
-cleanup fs dir = do
-  check "rename" (rename fs "a.txt" "renamed.txt")
-  names <- listDirectory fs "."
-  say ("after rename: " ++ describe show names)
-  full <- removeDirectory fs "sub"
-  say ("rmdir sub: " ++ describe done full)
-  check "rm" (removeFile fs "sub/b.txt")
-  check "rm" (removeFile fs "sub/c.log")
-  check "rm" (removeFile fs "link")
-  check "rm" (removeFile fs "renamed.txt")
-  check "rmdir sub" (removeDirectory fs "sub")
-  check "cd /" (setCurrentDirectory fs "/")
-  check "rmdir" (removeDirectory fs dir)
-  gone <- fileStatus fs dir
+fn cleanup(erased fs : Cap FileSystem, dir : String) -> IO () do {
+  check "rename" (rename fs "a.txt" "renamed.txt");
+  names <- listDirectory fs ".";
+  say ("after rename: " ++ describe show names);
+  full <- removeDirectory fs "sub";
+  say ("rmdir sub: " ++ describe done full);
+  check "rm" (removeFile fs "sub/b.txt");
+  check "rm" (removeFile fs "sub/c.log");
+  check "rm" (removeFile fs "link");
+  check "rm" (removeFile fs "renamed.txt");
+  check "rmdir sub" (removeDirectory fs "sub");
+  check "cd /" (setCurrentDirectory fs "/");
+  check "rmdir" (removeDirectory fs dir);
+  gone <- fileStatus fs dir;
   say ("after cleanup: " ++ describe (\_ => "still there") gone)
+}
 
-selfTest : (0 env : Cap Environment) -> (0 proc : Cap Process) -> (0 fs : Cap FileSystem) -> IO ()
-selfTest env proc fs = do
-  pid <- processId
-  let dir = "/tmp/cirka-os-tool-" ++ show pid
-  files fs dir
-  mapping fs
-  processes proc
-  signalsBlocked
-  signalsOnTheLoop proc
-  facts env
+fn selfTest(
+  erased env : Cap Environment,
+  erased proc : Cap Process,
+  erased fs : Cap FileSystem
+) -> IO () do {
+  pid <- processId;
+  let dir = "/tmp/cirka-os-tool-" ++ show pid;
+  files fs dir;
+  mapping fs;
+  processes proc;
+  signalsBlocked;
+  signalsOnTheLoop proc;
+  facts env;
   cleanup fs dir
+}
 
-usage : IO ()
-usage = do
-  say "usage: os_tool [tree DIR... | lines FILE... | run PROG ARG... | signals]"
+fn usage() -> IO () do {
+  say "usage: os_tool [tree DIR... | lines FILE... | run PROG ARG... | signals]";
   exitWith 2
+}
 
-treeAll : (0 fs : Cap FileSystem) -> List String -> IO ()
-treeAll fs [] = pure ()
-treeAll fs (d :: ds) = do
-  tree fs d
-  treeAll fs ds
+fn treeAll(erased fs : Cap FileSystem, x1 : List String) -> IO () {
+  match x1 {
+    [] => pure ();
+    d :: ds => do {
+      tree fs d;
+      treeAll fs ds
+    };
+  }
+}
 
-dispatch : (0 proc : Cap Process) -> (0 fs : Cap FileSystem) -> String -> List String -> IO ()
-dispatch proc fs cmd rest =
-  if cmd == "tree" then treeAll fs rest
-  else if cmd == "lines" then linesOf fs rest
-  else if cmd == "run" then (case rest of
-    (p :: as) => runCmd proc p as
-    [] => usage)
-  else if cmd == "signals" then waitForStop
-  else usage
+fn dispatch(
+  erased proc : Cap Process,
+  erased fs : Cap FileSystem,
+  cmd : String,
+  rest : List String
+) -> IO () {
+  if (cmd == "tree") {
+    treeAll fs rest
+  } else if (cmd == "lines") {
+    linesOf fs rest
+  } else if (cmd == "run") {
+    match rest {
+      p :: as => runCmd proc p as;
+      [] => usage;
+    }
+  } else if (cmd == "signals") {
+    waitForStop
+  } else {
+    usage
+  }
+}
 
-main : Cap Environment -> Cap Process -> Cap FileSystem -> IO ()
-main env proc fs = do
-  as <- args
-  case as of
-    [] => selfTest env proc fs
-    (cmd :: rest) => dispatch proc fs cmd rest
+fn main(env : Cap Environment, proc : Cap Process, fs : Cap FileSystem) -> IO () do {
+  as <- args;
+  match as {
+    [] => selfTest env proc fs;
+    cmd :: rest => dispatch proc fs cmd rest;
+  }
+}

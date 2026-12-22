@@ -1,17 +1,19 @@
--- syntax: legacy
 -- A partial application keeps its linear argument: the binding is linear
 -- (BUG-0015).
 
-data Tok : LType where
-  MkTok : Int -> Tok
+data Tok -> LType {
+  MkTok : Int -> Tok;
+}
 
-use : (1 t : Tok) -> Int
-use (MkTok n) = n
+fn use(lin t : Tok) -> Int {
+  match t {
+    MkTok n => n;
+  }
+}
 
-f : (1 t : Tok) -> Int -> Int
-f t k = use t + k
+fn f(lin t : Tok, k : Int) -> Int { use t + k }
 
-main : IO ()
-main =
-  let g = f (MkTok 3) in
+fn main() -> IO () {
+  let g = f (MkTok 3);
   printInt (g 1 + g 2)
+}

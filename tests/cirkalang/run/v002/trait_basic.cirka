@@ -1,31 +1,43 @@
--- syntax: legacy
-module Main
+module Main;
 
 -- A trait with a default method, used through a constrained function.
-trait Area a where
-  area : a -> Int
-  twice : a -> Int
-  twice x = area x * 2
+trait Area(a) {
+  fn area(a) -> Int;
+  fn twice(x : a) -> Int { area x * 2 }
+}
 
-data Shape = Circle Int | Rect Int Int
+data Shape { Circle Int; Rect Int Int; }
 
-impl Area Shape where
-  area (Circle r) = 3 * r * r
-  area (Rect w h) = w * h
+impl Area Shape {
+  fn area(x0) {
+    match x0 {
+      Circle r => 3 * r * r;
+      Rect w h => w * h;
+    }
+  }
+}
 
-data Square = MkSquare Int
+data Square { MkSquare Int; }
 
-impl Area Square where
-  area (MkSquare s) = s * s
-  twice (MkSquare s) = s * s * 10
+impl Area Square {
+  fn area(x0) {
+    match x0 {
+      MkSquare s => s * s;
+    }
+  }
+  fn twice(x0) {
+    match x0 {
+      MkSquare s => s * s * 10;
+    }
+  }
+}
 
-both : Area a => a -> a -> Int
-both x y = area x + twice y
+fn both[implicit a : Type, Area a](x : a, y : a) -> Int { area x + twice y }
 
-main : IO ()
-main = do
-  printInt (area (Rect 2 3))
-  printInt (twice (Circle 1))
-  printInt (twice (MkSquare 2))
-  printInt (both (Rect 1 2) (Rect 3 4))
+fn main() -> IO () do {
+  printInt (area (Rect 2 3));
+  printInt (twice (Circle 1));
+  printInt (twice (MkSquare 2));
+  printInt (both (Rect 1 2) (Rect 3 4));
   printInt (both (MkSquare 1) (MkSquare 2))
+}

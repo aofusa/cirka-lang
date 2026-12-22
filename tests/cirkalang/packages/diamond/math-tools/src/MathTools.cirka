@@ -1,9 +1,11 @@
-module MathTools
+module MathTools;
 
-import BaseLib.Types
+import BaseLib.Types;
 
-sumSquares : List Int -> Int
-sumSquares xs = sum (map (\x => x * x) xs)
+fn sumSquares(xs : List Int) -> Int { sum (map (\x => x * x) xs) }
 
-norm1 : Point -> Int
-norm1 (MkPoint x y) = abs x + abs y
+fn norm1(x0 : Point) -> Int {
+  match x0 {
+    MkPoint x y => abs x + abs y;
+  }
+}

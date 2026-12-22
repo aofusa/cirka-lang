@@ -1,14 +1,10 @@
--- syntax: legacy
-module Main
+module Main;
 
-data Color = Red | Green
+data Color { Red; Green; }
 
 -- Neither `==` nor `/=` is given: the defaults call each other.
-impl Eq Color
+impl Eq Color {}
 
-total
-same : Color -> Bool
-same c = c == Red
+total fn same(c : Color) -> Bool { c == Red }
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

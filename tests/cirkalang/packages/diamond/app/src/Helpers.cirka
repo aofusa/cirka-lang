@@ -1,4 +1,3 @@
-module Helpers
+module Helpers;
 
-greeting : String
-greeting = "from the app's own Helpers"
+fn greeting() -> String { "from the app's own Helpers" }

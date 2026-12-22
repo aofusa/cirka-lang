@@ -1,8 +1,7 @@
--- syntax: legacy
-module Main
+module Main;
 
-impl Show (List Bool) where
-  show _ = "bools"
+impl Show (List Bool) {
+  fn show(_) { "bools" }
+}
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

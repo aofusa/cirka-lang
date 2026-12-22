@@ -1,16 +1,19 @@
--- syntax: legacy
 -- A value with only a `Release` finalizer cannot be given up outside an
 -- action (spec-v0.0.2.md §5.3).
 
-data Res : LType where
-  MkRes : String -> Res
+data Res -> LType {
+  MkRes : String -> Res;
+}
 
-impl Release Res where
-  release (MkRes n) = putStrLn ("release " ++ n)
+impl Release Res {
+  fn release(x0) {
+    match x0 {
+      MkRes n => putStrLn ("release " ++ n);
+    }
+  }
+}
 
 -- Only `Release`: it cannot be given up outside an action.
-count : (1 r : Res) -> Int
-count r = 0
+fn count(lin r : Res) -> Int { 0 }
 
-main : IO ()
-main = printInt (count (MkRes "x"))
+fn main() -> IO () { printInt (count (MkRes "x")) }

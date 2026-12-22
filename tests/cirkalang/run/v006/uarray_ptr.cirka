@@ -1,4 +1,3 @@
--- syntax: legacy
 -- max-array-copies: 2
 -- Unboxed arrays to and from C memory, one copy of the elements each
 -- (spec-v0.0.6.md §4.3): `pokeUArray`, `peekUArray`, and `peekUArrayInto`,
@@ -7,61 +6,63 @@
 -- `withUArrayPtr` (read), `newUArrayWith` (written) and
 -- `modifyUArrayWith` (changed in place when not shared). The two copies
 -- are those of the shared arrays `a` and `c`.
-import Foreign
-import Data.Array.Unboxed as U
+import Foreign;
+import Data.Array.Unboxed as U;
 
-floats : Ptr Float -> IO (List Float)
-floats p = peekArray 4 p
+fn floats(p : Ptr Float) -> IO (List Float) { peekArray 4 p }
 
-ints : Ptr Int -> IO (List Int)
-ints p = peekArray 3 p
+fn ints(p : Ptr Int) -> IO (List Int) { peekArray 3 p }
 
-main : IO ()
-main = do
-  p <- mallocBytes 32
-  pokeUArray p (U.fromList (1.5 :: 2.5 :: 3.5 :: 4.5 :: Nil))
-  xs <- floats p
-  print xs
-  pokeElemOff p 1 (negate 4.0)
-  a <- peekUArray 4 p
-  print (U.toList a)
+fn main() -> IO () do {
+  p <- mallocBytes 32;
+  pokeUArray p (U.fromList (1.5 :: 2.5 :: 3.5 :: 4.5 :: Nil));
+  xs <- floats p;
+  print xs;
+  pokeElemOff p 1 (negate 4.0);
+  a <- peekUArray 4 p;
+  print (U.toList a);
   -- `a` is used afterwards: the result is a new array.
-  pokeElemOff p 0 10.0
-  b <- peekUArrayInto a p
-  print (U.toList a, U.toList b)
+  pokeElemOff p 0 10.0;
+  b <- peekUArrayInto a p;
+  print (U.toList a, U.toList b);
   -- The last use of `b`: its array is overwritten.
-  pokeElemOff p 3 20.0
-  c <- peekUArrayInto b p
-  print (U.toList c)
-  freeBytes p
+  pokeElemOff p 3 20.0;
+  c <- peekUArrayInto b p;
+  print (U.toList c);
+  freeBytes p;
   -- The elements of `c` read by C where they are.
-  t <- withUArrayPtr c (\q => peekArray 4 q)
-  print (t : List Float)
-  (u, seven) <- newUArrayWith 3 (\q => do
-    pokeElemOff q 0 1.25
-    pokeElemOff q 2 (negate 2.0)
-    pure 7)
-  print (U.toList u, seven)
+  t <- withUArrayPtr c (\q => peekArray 4 q);
+  print (t : List Float);
+  (u, seven) <-
+    newUArrayWith 3 (\q => do {
+      pokeElemOff q 0 1.25;
+      pokeElemOff q 2 (negate 2.0);
+      pure 7
+    });
+  print (U.toList u, seven);
   -- The last use of `u`: changed in place.
-  (v, done) <- modifyUArrayWith u (\q => pokeElemOff q 1 9.5)
-  print (U.toList v)
+  (v, done) <- modifyUArrayWith u (\q => pokeElemOff q 1 9.5);
+  print (U.toList v);
   -- `c` is used afterwards: a copy is changed.
-  (w, done) <- modifyUArrayWith c (\q => pokeElemOff q 0 0.5)
-  print (U.toList c, U.toList w)
+  (w, done) <- modifyUArrayWith c (\q => pokeElemOff q 0 0.5);
+  print (U.toList c, U.toList w);
   -- The array is kept while C uses it even when its result is dropped: a
   -- new array of the same size made meanwhile does not take its memory.
-  (_, s) <- modifyUArrayWith (U.fromList (1.0 :: 2.0 :: Nil)) (\q => do
-    print (U.toList (U.fromList (8.0 :: 9.0 :: Nil)))
-    peekElemOff q 1)
-  print (s : Float)
-  q <- mallocBytes 24
-  pokeUArray q (U.fromList (7 :: negate 8 :: 9 :: Nil))
-  ys <- ints q
-  print ys
-  e <- peekUArray 0 q
-  print (U.size e, U.toList e)
+  (_, s) <-
+    modifyUArrayWith (U.fromList (1.0 :: 2.0 :: Nil)) (\q => do {
+      print (U.toList (U.fromList (8.0 :: 9.0 :: Nil)));
+      peekElemOff q 1
+    });
+  print (s : Float);
+  q <- mallocBytes 24;
+  pokeUArray q (U.fromList (7 :: negate 8 :: 9 :: Nil));
+  ys <- ints q;
+  print ys;
+  e <- peekUArray 0 q;
+  print (U.size e, U.toList e);
   -- Nothing is read or written for an empty array.
-  pokeUArray nullPtr e
-  f <- peekUArrayInto e nullPtr
-  print (U.size f)
+  pokeUArray nullPtr e;
+  f <- peekUArrayInto e nullPtr;
+  print (U.size f);
   freeBytes q
+}

@@ -1,14 +1,12 @@
--- syntax: legacy
-module Main
+module Main;
 
 -- A literal whose type turns out to be refined only later (BUG-0074): its
 -- refinement is checked like that of a literal checked against the
 -- refined type at once. Before, the refinement was dropped, and both
 -- calls divided by zero.
-g : List ({d : Int | d /= 0}) -> Int
-g ds = sum (map (divNZ 10) ds)
+fn g(ds : List refined(d : Int | d /= 0)) -> Int { sum (map (divNZ 10) ds) }
 
-main : IO ()
-main = do
-  printInt (g (id [0]))
+fn main() -> IO () do {
+  printInt (g (id [0]));
   printInt (sum (flip map [0] (divNZ 10)))
+}

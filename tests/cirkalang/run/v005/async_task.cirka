@@ -1,4 +1,3 @@
--- syntax: legacy
 -- skip-backend: interp
 -- The task form of the asynchronous API, prototyped over the continuations
 -- of `Std.Async` (FEAT-0241): a `Task a` takes its continuation, and its
@@ -7,43 +6,57 @@
 -- `Type`, so a linear socket can neither be captured by a task used in
 -- `do` nor be its result (spec-v0.0.5.md §2.5). The libraries take
 -- continuations instead.
-module Main
+module Main;
 
-import Std.Async
+import Std.Async;
 
 -- An action that calls its continuation once.
-data Task a = MkTask ((1 k : a -> IO ()) -> IO ())
+data Task(a) { MkTask ((lin k : a -> IO ()) -> IO ()); }
 
-impl Functor Task where
-  fmap f (MkTask run) = MkTask (\k => run (\x => k (f x)))
+impl Functor Task {
+  fn fmap(f, x1) {
+    match x1 {
+      MkTask run => MkTask (\k => run (\x => k (f x)));
+    }
+  }
+}
 
-impl Monad Task where
-  pure x = MkTask (\k => k x)
-  (MkTask run) >>= f = MkTask (\k => run (\x => runTask (f x) k))
+impl Monad Task {
+  fn pure(x) { MkTask (\k => k x) }
+  fn (>>=)(x0, f) {
+    match x0 {
+      MkTask run => MkTask (\k => run (\x => runTask (f x) k));
+    }
+  }
+}
 
-runTask : Task a -> (1 k : a -> IO ()) -> IO ()
-runTask (MkTask run) k = run k
+fn runTask[implicit a : Type](x0 : Task a, lin k : a -> IO ()) -> IO () {
+  match x0 {
+    MkTask run => run k;
+  }
+}
 
-sleep : Int -> Task ()
-sleep ms = MkTask (\k => after ms (k ()))
+fn sleep(ms : Int) -> Task () { MkTask (\k => after ms (k ())) }
 
-liftIO : IO a -> Task a
-liftIO act = MkTask (\k => do
-  x <- act
-  k x)
+fn liftIO[implicit a : Type](act : IO a) -> Task a {
+  MkTask (\k => do {
+    x <- act;
+    k x
+  })
+}
 
 -- Runs `a`, then `b`, and passes on the sum of their results.
-sumOf : Task Int -> Task Int -> Task Int
-sumOf a b = MkTask (\k => runTask a (\x => runTask b (\y => k (x + y))))
+fn sumOf(a : Task Int, b : Task Int) -> Task Int {
+  MkTask (\k => runTask a (\x => runTask b (\y => k (x + y))))
+}
 
-prog : Task Int
-prog = do
-  sleep 20
-  liftIO (putStrLn "after 20")
-  n <- sumOf (fmap (\u => 1) (sleep 5)) (pure 2)
-  sleep 10
-  liftIO (putStrLn "after 35")
+fn prog() -> Task Int do {
+  sleep 20;
+  liftIO (putStrLn "after 20");
+  n <- sumOf (fmap (\u => 1) (sleep 5)) (pure 2);
+  sleep 10;
+  liftIO (putStrLn "after 35");
   pure (40 + n)
+}
 
-main : IO ()
-main = runLoop (runTask prog (\n => putStrLn ("result " ++ show n)))
+fn main() -> IO () { runLoop (runTask prog (\n => putStrLn ("result " ++ show n))) }

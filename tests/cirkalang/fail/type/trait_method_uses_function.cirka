@@ -1,19 +1,17 @@
--- syntax: legacy
-module Main
+module Main;
 
 -- BUG-0073: a refinement or a contract of a trait method cannot use a
 -- function either, wherever it is declared: the types of trait methods
 -- are checked before the types of functions (E1121).
 
-isPos : Int -> Bool
-isPos k = k > 0
+fn isPos(k : Int) -> Bool { k > 0 }
 
-trait Sized (a : Type) where
-  sz : (x : a) -> (k : Int) -> Int
-    requires isPos k
+trait Sized(a : Type) {
+  fn sz(x : a, refined(k : Int | isPos k)) -> Int;
+}
 
-impl Sized Int where
-  sz x k = x + k
+impl Sized Int {
+  fn sz(x, k) { x + k }
+}
 
-main : IO ()
-main = printInt (sz 3 1)
+fn main() -> IO () { printInt (sz 3 1) }

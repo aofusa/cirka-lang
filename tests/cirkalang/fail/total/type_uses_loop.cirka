@@ -1,13 +1,9 @@
--- syntax: legacy
-module Main
+module Main;
 
-data Tag (n : Nat) = MkTag
+data Tag(n : Nat) { MkTag; }
 
-spin : Nat -> Nat
-spin n = spin (S n)
+fn spin(n : Nat) -> Nat { spin (S n) }
 
-useTag : Tag (spin Z) -> Int
-useTag _ = 0
+fn useTag(_ : Tag (spin Z)) -> Int { 0 }
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }
