@@ -1,15 +1,18 @@
 -- syntax: v2
--- max-allocs: 89000
+-- max-allocs: 9000
 -- `show` of a string and of a list counts the bytes of the text, then
 -- writes them into one new string (BUG-0111): the time is linear in the
 -- length of the text. Joining the pieces with `++` copied the rest of the
 -- text again for each code point or element (quadratic time). The sizes
 -- come from the standard input, so that the texts are made at run time: a
--- string of 102,600 bytes (1,900 pieces with every escape and code points
--- of 1 to 4 bytes), a list of 20,000 numbers and a list of 1,000 strings.
--- `max-allocs` is the count with the fix (87,918) and a margin: joining
+-- string of 10,260 bytes (190 pieces with every escape and code points of
+-- 1 to 4 bytes), a list of 2,000 numbers and a list of 100 strings.
+-- `max-allocs` is the count with the fix (8,808) and a margin: joining
 -- with `++` made two strings for most code points and three for each
--- element instead of two (295,402 allocations here).
+-- element instead of two (at ten times these sizes, 295,402 allocations
+-- before the fix and 87,918 after). The sizes are small because the
+-- harness also runs the program unoptimized in the MIR interpreter, which
+-- took 53 s at ten times these sizes (FEAT-0307).
 module Main;
 
 import Data.String as S;
