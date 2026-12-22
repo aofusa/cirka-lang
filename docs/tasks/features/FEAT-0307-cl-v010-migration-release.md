@@ -552,7 +552,8 @@ BUG-0111 を直した (下)。
 - 行数は 5,573 → 8,186 (core 12 ファイル 2,874 → 4,137、std 13 ファイル 1,803 → 2,259、linalg 250 → 478、
   vulkan/Vulkan.cirka 646 → 1,312)。手の修正の後は 8,187。
 - 手の修正は注釈の中の例だけ。変換は注釈をそのまま写すので、legacy の構文の例が残った。
-  - Prelude の `Ur` の注釈: `case read u i of (u, MkUr x) => ...` を `match read u i { (u, MkUr x) => ...; }` に。
+  - Prelude の `Ur` の注釈: `case read u i of (u, MkUr x) => ...` を `match read u i { (u, MkUr x) => ...; }` に、
+    「declared `ω`」を「declared `many` (ω)」に。
   - Prelude の洗練型の注釈: `{x : a | p}` を `refined(x : a | p)` に (legacy の書き方を括弧で添えた。1 行増えた)。
   - Data.Array・Data.Array.Unboxed の `borrow arr as a in do { ... }` と Std.Fs の `borrowIO f as h in do { ... }` から
     `in` を除いた (v2 の `in` は領域に名前を付ける)。
@@ -576,15 +577,17 @@ BUG-0111 を直した (下)。
 
 - `crates/cirkalang-resolve` の `LIBRARY_SYNTAX` を `Syntax::V2` にした。
 - `TO_V2_LIBRARY` (変換の集まり) は、ライブラリの代わりに凍結した legacy の写しを変換する: Data.Nat・Data.Fin・
-  Data.Vect・Data.Borrow・Foreign (`tests/cirkalang/fmt-to-v2/lib/`。`.cirka` は移す前のライブラリ、`.v2` は今の
-  ライブラリのモジュールと同じ)。`cirkalang_fmt_to_v2_passes_impl_values` は写しの変換とライブラリの Foreign の両方を
-  確かめる。legacy の集まりはライブラリを含まない (件数の下限 250)。
+  Data.Vect・Data.Borrow・Foreign (`tests/cirkalang/fmt-to-v2/lib/`。`.cirka` は移す前のライブラリ、`.v2` は
+  625295b のライブラリのモジュールと同じ)。`cirkalang_fmt_to_v2_passes_impl_values` は写しの変換とライブラリの Foreign
+  の両方を確かめる。legacy の集まりはライブラリを含まない (件数の下限 250。レビューの修正で、凍結した legacy の
+  ライブラリの全体を加えた。下)。
 - `cirkalang-syntax` の `legacy_trial_reads_the_libraries` は `legacy_trial_reads_the_legacy_tests` (legacy のテストの
   ソース) に、`cirka` の `compile_with_library_dirs_counts_them_as_libraries` はライブラリの文を v2 にした。
 - 期待出力の変化は 1 つ: `fail/type/type_at_runtime.stderr` の E1240 の help のうち、`Prelude.::` (2 か所) と
   `Prelude.const` を呼ぶ所が「pass it to a parameter of multiplicity 0」から「pass it to an `erased` parameter」に
   なった。help は呼ばれる関数の宣言の構文で書く (FEAT-0306 の 15cfeb3、`report_type_at_runtime` の `declared_in_v2`)
-  ので、Prelude が v2 になって変わった。プログラムの関数 (`Main.h`) の help は変わらない。
+  ので、Prelude が v2 になって変わった。プログラムの関数 (`Main.h`) の help は変わらない。レビューの修正で元に戻した
+  (下)。
 
 **ゼロ変化の確認 (625295b の前と後)**
 
@@ -601,10 +604,42 @@ BUG-0111 を直した (下)。
 - 修正の前 → 後 (Docker、`-O2`、最小): 再現手順の 120,000 B は 1,571.6 → 7.3 ms (確保 240,006 → 6)、string_views の
   300 KB は 12,128.5 → 33.4 ms。前は終わらなかった 10.5 MB は 1.1 秒。
 - 回帰テスト `run/v010/show_linear` (v2)。確保の上限 89,000 (修正後 87,918、修正前 295,402)。時間の上限は置かない。
+  レビューの修正で大きさを 1/10 にした (下)。
 - 最後の木 (bless なし): 統合テスト cirkalang 44・driver 8・workspace 4・harness_selftest 6 と cargo fmt が通った。
   同じ Rust のコードで bench 2・bindgen 10・単体テスト (cirkalang-lower・-fmt・cirka)・clippy も通った。
 - 確認で見つけた UTF-8 でない文字列の `show` の問題 (修正の前からある) を BUG-0123 に起票した。
 - BUG-0112・BUG-0113 は v0.1.X に送る (各チケットのメモ)。
+
+**レビューの修正**
+
+- E1240 の案内 (`report_type_at_runtime`): 仮引数の名前を示して関数の宣言を変えさせる案内 (「make the parameter `a` of
+  `f` erased, …」) は、これまでどおり宣言の構文で書く。名前のない仮引数の案内 (「use it in a type, or pass it to …」) は
+  呼ぶ所の誤りの案内なので、呼ぶ所のファイルの構文で書くようにした (ADR-162 の「指すファイル」)。ライブラリが v2 に
+  なって、legacy のプログラムが `Prelude.const` や `::` に型を渡すと、v2 にしかない語 (`erased`) を案内していた。
+  `fail/type/type_at_runtime.stderr` の 3 行は 625295b の前の文 (「a parameter of multiplicity 0」) に戻った。
+  テストを加えた: `fail/type/type_at_runtime_library_v2` (v2 のプログラムが同じことをすると「an `erased` parameter」)
+  と、単体テスト `type_at_runtime_helps_are_worded_in_the_syntax_of_what_they_change` (v2 のプログラムと legacy の
+  ライブラリ、legacy のプログラムと v2 のライブラリの両方の向きで、両方の案内)。
+- ライブラリの注釈に残った legacy の記法を v2 にした: Prelude の `Equal` (`x = y` を `x === y` に。legacy の書き方を
+  括弧で添えた) と `soTrue` (`b = True`)、Data.Vect の `plusSuccV` (`j + S k = S (j + k)`)、Data.String の
+  `negDigits` (`case` を `match` に)。Data.Vect の `.v2` の写し (変換の出力) とライブラリは、この注釈の 1 行だけ違う。
+  Data.Borrow の注釈はそのまま (上)。cirkalang-resolve のテストの注釈「The libraries are in the legacy syntax」を、
+  そのテストの Prelude (`LibLoader`) のことに書き直した。
+- `--to-v2` の legacy の集まり: 625295b で外れたライブラリの残りの 22 モジュール (Prelude・Data.String・Std の 13・
+  Linalg・Vulkan など、4,713 行) を、移す前のまま (6c270ee と同じ blob) `tests/cirkalang/fmt-to-v2/lib/` に加えた。
+  27 モジュールが同じ根から互いを import する (Vulkan.Sys だけはライブラリのもの)。集まりは 27 をすべて変換する
+  (件数 351、うちライブラリ 27)。`.v2` の写しは `TO_V2_LIBRARY` の 5 つだけで、`cirkalang_fmt_to_v2_snapshots` は
+  ほかの lib/ を除く。隣に legacy の Prelude が来ても、5 つの変換の出力は変わらなかった (bless の差分なし)。
+- `run/v010/show_linear` の費用。Docker のテストのビルドで 1 件だけ動かし (`CIRKA_TEST_FILTER`)、段ごとの時間を一時の
+  計測で出した (m2-07):
+  - 前の大きさ (1,900 片・2 万要素) では 1 件 66.4 秒。-O0 の MIR のインタプリタが 53.3 秒 (1 億 7,646 万命令)、
+    -O2 のインタプリタが 5.0 秒 (1,529 万命令)、ネイティブの 2 つのビルドと実行が 5.5 秒。同じライブラリを使う
+    `run/v006/string_views` は 11.7 秒。
+  - 同じ大きさで、ハッシュをやめると 34.1 秒、ハッシュの代わりに `Data.String` で作った文字列と `==` で比べると
+    35.9 秒。大きさを 1/10 (190 片・2,000 要素・100 要素) にすると 11.5 秒 (-O0 のインタプリタ 4.7 秒)。
+  - 確保の数の上限は修正の前後の比 (約 3.4 倍) で回帰を捉え、その比は大きさによらない。そこで `.stdin` を 1/10 にした。
+    上限は 9,000 (修正後 8,808、修正前のライブラリでは 29,360。m2-08 で同じプログラムを両方のライブラリで作って数えた。
+    出力は両方とも `.stdout` と同じ)。期待出力はホストの Python の模型 (実装者のものを大きさで引数にした) と一致する。
 
 **文書の作業で改める所**
 
@@ -612,6 +647,15 @@ BUG-0111 を直した (下)。
   1002 行の未決事項 12 のうち、`LIBRARY_SYNTAX` を変える時期はこれで決まった。FEAT-0304 の 45・49 行も legacy と書く。
 - 既定の構文を v2 にするまでは、ライブラリのファイルを直接渡す `cirka fmt` と `cirka check` に `--syntax=v2` が要る
   (プログラムとして既定の legacy で読む)。
-- 10-testing.md: `cirkalang_library_is_formatted` と、変換の集まりの入力が凍結した写し (`fmt-to-v2/lib/`) になったこと。
-- E1240 の help は、legacy のプログラムが Prelude の関数を呼ぶと v2 の言葉 (`erased`) になる。呼ぶ側の構文に合わせるか
-  (`in_v2(a.span)`) を決める (未決)。
+- 10-testing.md: `cirkalang_library_is_formatted` と、変換の入力が凍結した legacy のライブラリ (`fmt-to-v2/lib/` の
+  27 モジュール。`TO_V2_LIBRARY` の 5 つは `.v2` の写しも持つ) になったこと (下のレビューの修正)。
+- 12-cirkalang.md の 962〜968 行 (未決事項 32 の試験): 「変換したライブラリのモジュール」と「ライブラリと tests/ の
+  legacy のソース … はすべて変換でき」を、凍結した legacy のライブラリ (`tests/cirkalang/fmt-to-v2/lib/`) と tests/ の
+  legacy のソースを変換する形に改める。Sys を `cirka bindgen --syntax=v2` で作り直すことは済んだ。
+- 00-overview.md の ADR-160 の理由の「(`Vulkan/Sys.cirka` も同じバイト列)」: ライブラリの Sys は整形した v2 の出力に
+  なった。legacy の出力は `bindgen_system_headers` が宣言ごとに Sys と比べる。
+- 15-gpu-and-remote.md の 29 行 (`Vulkan.Sys` を作るコマンド): 既定の構文を v2 にするまでは `--syntax=v2` が要る。
+  出力は `cirkalang-fmt` で整形される。
+- この票の項目 5 (41 行) の「`Vulkan/Sys.cirka` (約 2 万行)」: v2 で作り直した Sys は 30,826 行。
+- ADR-162 (12-cirkalang.md §9.1 の設計判断 29): E1240 の案内のうち、仮引数の名前を示して関数の宣言を変えさせるものは
+  宣言の構文で、名前のない仮引数の案内 (呼ぶ所の誤り) は呼ぶ所のファイルの構文で書く (下のレビューの修正)。
