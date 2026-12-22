@@ -3850,3 +3850,102 @@ fn cirkalang_json_diagnostics() {
         out.stderr
     );
 }
+
+/// The programs of [`cirkalang_long_expressions`]: a shape of `n` terms
+/// in the legacy and the v2 syntax.
+fn long_expression(shape: &str, v2: bool, n: usize) -> String {
+    let ones = |sep: &str| vec!["1"; n].join(sep);
+    let (header, body, main) = match (shape, v2) {
+        ("chain", false) => ("legacy", format!("f : Int\nf = {}\n", ones(" + ")), "printInt f"),
+        ("chain", true) => ("v2", format!("fn f() -> Int {{ {} }}\n", ones(" + ")), "printInt f"),
+        ("list", false) => (
+            "legacy",
+            format!("f : List Int\nf = [{}]\n", ones(", ")),
+            "printInt (sum f)",
+        ),
+        ("list", true) => (
+            "v2",
+            format!("fn f() -> List Int {{ [{}] }}\n", ones(", ")),
+            "printInt (sum f)",
+        ),
+        ("else_if", false) => {
+            let steps: String = (0..n)
+                .map(|k| format!("if x == {k} then {k} else "))
+                .collect();
+            ("legacy", format!("g : Int -> Int\ng x = {steps}0\n"), "printInt (g 5)")
+        }
+        ("else_if", true) => {
+            let steps: String = (0..n)
+                .map(|k| format!("if (x == {k}) {{ {k} }} else "))
+                .collect();
+            (
+                "v2",
+                format!("fn g(x : Int) -> Int {{ {steps}{{ 0 }} }}\n"),
+                "printInt (g 5)",
+            )
+        }
+        ("parens", false) => (
+            "legacy",
+            format!("f : Int\nf = {}1{}\n", "(".repeat(n), ")".repeat(n)),
+            "printInt f",
+        ),
+        _ => unreachable!("{shape}"),
+    };
+    if v2 {
+        format!("-- syntax: {header}\nmodule Main;\n\n{body}\nfn main() -> IO () {{ {main} }}\n")
+    } else {
+        format!("-- syntax: {header}\nmodule Main\n\n{body}\nmain : IO ()\nmain = {main}\n")
+    }
+}
+
+/// Long expressions compile in time about proportional to their length
+/// (BUG-0069): a chain of 20,000 `+`, a list literal of 20,000 elements and
+/// 2,000 `else if`, in both syntaxes, each well inside the time limit of a
+/// case (they took minutes at a tenth of that length when elaboration and
+/// lowering were quadratic). Deeper input than the compiler's stack allows
+/// is reported once (E1010) instead of crashing the compiler: 100,000
+/// parentheses in the legacy syntax (whose parser has no limit of its own,
+/// unlike the v2 parser's 256 levels) and a chain of 100,000 `+`, which
+/// does not nest in the source but does in the elaborated program.
+#[test]
+fn cirkalang_long_expressions() {
+    let dir = cirka_testkit::work_dir("cirkalang-long", "src");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut too_deep = Vec::new();
+    for (shape, n) in [("chain", 20_000), ("list", 20_000), ("else_if", 2_000)] {
+        for v2 in [false, true] {
+            let name = format!("{shape}_{}", if v2 { "v2" } else { "legacy" });
+            std::fs::write(
+                dir.join(format!("{name}.cirka")),
+                long_expression(shape, v2, n),
+            )
+            .unwrap();
+        }
+    }
+    for (shape, v2) in [("parens", false), ("chain", false), ("chain", true)] {
+        let name = format!("deep_{shape}_{}", if v2 { "v2" } else { "legacy" });
+        std::fs::write(
+            dir.join(format!("{name}.cirka")),
+            long_expression(shape, v2, 100_000),
+        )
+        .unwrap();
+        too_deep.push(name);
+    }
+    let cases = discover(&dir, &["cirka"]);
+    run_suite("cirkalang-long", &cases, |c| {
+        let deep = too_deep.contains(&c.name);
+        match (compile_cirka(&c.path), deep) {
+            (Ok(_), false) => Outcome::Pass,
+            (Err(e), false) => Outcome::Fail(e),
+            (Ok(_), true) => Outcome::Fail("compiled; expected E1010".into()),
+            (Err(e), true) => {
+                if e.matches("error[").count() == 1 && e.contains("error[E1010]") {
+                    Outcome::Pass
+                } else {
+                    Outcome::Fail(format!("expected one E1010:\n{e}"))
+                }
+            }
+        }
+    });
+}
