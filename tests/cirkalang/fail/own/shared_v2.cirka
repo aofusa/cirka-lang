@@ -1,0 +1,8 @@
+-- syntax: v2
+-- own/shared.cirka in the v2 syntax (BUG-0122): the message and the help
+-- of E0301 use the words of the file: `many`, `lin x : A`.
+module Main;
+
+fn shared(u : Unique Int) -> Int { freeze u }
+
+fn main() -> IO () { pure () }

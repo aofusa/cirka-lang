@@ -1,0 +1,6 @@
+-- syntax: v2
+-- cap/main_type.cirka in the v2 syntax (BUG-0122): the help of E1200
+-- writes the types of `main` as v2 does.
+module Main;
+
+fn main(fs : Cap FileSystem, n : Int) -> IO () { pure () }

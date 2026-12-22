@@ -2543,6 +2543,58 @@ fn multiplicity_mismatches_are_named_in_the_notation_of_their_files() {
     );
 }
 
+/// The messages about multiplicities (E0301, E0304) name them in the
+/// syntax of the file of their primary label (BUG-0122): `many`, `lin`
+/// and `erased` in the v2 syntax, `ω`, `1` and `0` in the legacy one.
+#[test]
+fn multiplicity_messages_are_worded_in_the_syntax_of_their_files() {
+    let find = |e: &Elaborated, code: &str| -> cirka_diagnostics::Diagnostic {
+        e.diags
+            .iter()
+            .find(|d| d.code.as_deref() == Some(code))
+            .unwrap_or_else(|| panic!("no {code}: {:?}", codes(e)))
+            .clone()
+    };
+    let v2 = elab_v2(
+        "module Main;\n\
+         fn shared(u : Unique Int) -> Int { freeze u }\n\
+         fn bad(erased n : Int) -> Int { n + 1 }\n\
+         fn main() -> IO () { pure () }\n",
+    );
+    let d = find(&v2, "E0301");
+    assert_eq!(
+        d.message,
+        "parameter of linear type `Unique Int` is bound with `many`"
+    );
+    assert_eq!(
+        d.help,
+        ["bind it with `lin`, e.g. `lin x : A`, or make it shareable with `freeze`"]
+    );
+    let d = find(&v2, "E0304");
+    assert_eq!(d.notes, ["`erased` variables do not exist at runtime"]);
+    assert_eq!(
+        d.help,
+        ["give the binder `many` (the default) or `lin` instead of `erased`"]
+    );
+    let (legacy, _) = elab(
+        "shared : Unique Int -> Int\nshared u = freeze u\n\
+         bad : (0 n : Int) -> Int\nbad n = n + 1\n\
+         main : IO ()\nmain = pure ()\n",
+    );
+    let d = find(&legacy, "E0301");
+    assert_eq!(
+        d.message,
+        "parameter of linear type `Unique Int` is bound with multiplicity ω"
+    );
+    assert_eq!(
+        d.help,
+        ["bind it with multiplicity 1, e.g. `(1 x : A)`, or make it shareable with `freeze`"]
+    );
+    let d = find(&legacy, "E0304");
+    assert_eq!(d.notes, ["variables of multiplicity 0 do not exist at runtime"]);
+    assert_eq!(d.help, ["give the binder multiplicity ω (the default) or 1"]);
+}
+
 /// Diagnostics print terms in the notation of the file of their primary
 /// label (the rule of their helps, ADR-162), and `--dump=tt` in that of
 /// the program (its root module).
@@ -2643,7 +2695,7 @@ fn diagnostics_print_terms_in_the_notation_of_their_files() {
 /// syntax, `{d : Int | p}` in one in the legacy syntax.
 #[test]
 fn refinement_errors_print_in_the_notation_of_their_files() {
-    let find = |e: &Elaborated, code: &str| -> Diagnostic {
+    let find = |e: &Elaborated, code: &str| -> cirka_diagnostics::Diagnostic {
         e.diags
             .iter()
             .find(|d| d.code.as_deref() == Some(code))

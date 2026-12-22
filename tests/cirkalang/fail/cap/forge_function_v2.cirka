@@ -1,0 +1,13 @@
+-- syntax: v2
+-- cap/forge_function.cirka in the v2 syntax (BUG-0122): the help of E0507
+-- says `erased`.
+module Main;
+
+import Std.Fs (readFile);
+
+fn viaFunction(f : () -> Cap FileSystem, path : String) -> IO () do {
+  r <- readFile (f ()) path;
+  pure ()
+}
+
+fn main() -> IO () { pure () }

@@ -1,0 +1,21 @@
+-- syntax: v2
+-- own/type_param_linear.cirka in the v2 syntax (BUG-0122): a type
+-- parameter in `Type` cannot be instantiated with a linear type; the help
+-- declares the parameter as v2 does, `[implicit a : LType]`.
+module Main;
+
+data Tok -> LType { MkTok Int; }
+
+fn dup[implicit a : Type](x : a) -> Pair a a { MkPair x x }
+
+fn mk(n : Int) -> Tok { MkTok n }
+
+fn consume(lin t : Tok) -> Int {
+  match t { MkTok n => n; }
+}
+
+fn main() -> IO () {
+  match dup (mk 3) {
+    MkPair a b => printInt (consume a + consume b);
+  }
+}

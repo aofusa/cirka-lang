@@ -1,0 +1,12 @@
+-- syntax: v2
+-- erased_match.cirka in the v2 syntax (BUG-0122).
+module Main;
+
+fn bad(erased n : Nat) -> Int {
+  match n {
+    Z => 0;
+    S _ => 1;
+  }
+}
+
+fn main() -> IO () { pure () }

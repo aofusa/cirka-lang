@@ -2287,7 +2287,11 @@ impl<'s> Resolver<'s> {
                     }
                     None => {
                         self.errs.push(
-                            Diagnostic::error("`=` needs the Prelude's `Equal`")
+                            Diagnostic::error(if self.binds_free {
+                                "`=` needs the Prelude's `Equal`"
+                            } else {
+                                "`===` needs the Prelude's `Equal`"
+                            })
                                 .with_code("E1101")
                                 .with_label(span, "equality is not available here"),
                         );
@@ -2566,7 +2570,14 @@ impl<'s> Resolver<'s> {
                         _ => self.errs.push(
                             Diagnostic::error("arguments of a local function must be variables")
                                 .with_code("E1108")
-                                .with_label(a.span, "use `case` to match on this argument"),
+                                .with_label(
+                                    a.span,
+                                    if self.binds_free {
+                                        "use `case` to match on this argument"
+                                    } else {
+                                        "use `match` to match on this argument"
+                                    },
+                                ),
                         ),
                     }
                 }

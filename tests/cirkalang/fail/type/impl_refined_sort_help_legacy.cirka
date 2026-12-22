@@ -1,0 +1,17 @@
+-- syntax: legacy
+-- impl_refined_sort_help.cirka in the legacy syntax (BUG-0122).
+module Main
+
+data Tagged (n : Int) (a : Type) = MkTagged a
+
+trait Width a where
+  width : a -> Int
+
+divNZ : Int -> {d : Int | d /= 0} -> Int
+divNZ x d = x / d
+
+impl {0 n : {x : Int | x > 0}} -> Width (Tagged n a) where
+  width _ = divNZ 100 n
+
+main : IO ()
+main = print (width (MkTagged 'x' : Tagged 3 Char))
