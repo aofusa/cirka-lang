@@ -373,6 +373,16 @@ fn effect_operations_have_no_preconditions() {
     let (start, end) = (errs[0].labels[0].span.start, errs[0].labels[0].span.end);
     assert_eq!(end - start, "requires".len() as u32);
     parse_ok("f : (n : Int) -> Int\n  requires n > 0\nf n = n\n");
+    // One error for each operation, however many `requires` it has, as in
+    // the v2 syntax (review of Unit S3).
+    let (_, errs) = parse(
+        FileId(0),
+        "effect Sink where\n  emit : Int -> ()\n    requires 1 > 2\n    requires 2 > 3\n  \
+         other : Int -> ()\n    requires 1 > 2\n",
+    );
+    let codes: Vec<_> = errs.iter().map(|e| e.code.as_deref()).collect();
+    assert_eq!(codes, [Some("E1008"), Some("E1008")], "{errs:?}");
+    assert_ne!(errs[0].labels[0].span, errs[1].labels[0].span);
 }
 
 #[test]

@@ -1606,6 +1606,9 @@ impl Parser {
     /// §4): `requires` refines the last explicit parameter, `ensures` (a
     /// function of the result) refines the result.
     fn contracts(&mut self, mut ty: Expr) -> R<Expr> {
+        // E1008 is reported once for each operation of an `effect`, as in
+        // the v2 syntax.
+        let mut in_effect_reported = false;
         loop {
             let sp = self.span();
             if self.at_kw(Kw::Requires) {
@@ -1614,15 +1617,20 @@ impl Parser {
                 // As in the v2 syntax (BUG-0073): nothing proves it, as an
                 // operation is not called by its name.
                 if self.in_effect {
-                    self.errs.push(
-                        Diagnostic::error("an operation of an `effect` has no precondition")
-                            .with_code("E1008")
-                            .with_label(sp, "a precondition, which the callers of a function prove")
-                            .with_help(
-                                "write a function with the precondition that performs the \
-                                 operation",
-                            ),
-                    );
+                    if !std::mem::replace(&mut in_effect_reported, true) {
+                        self.errs.push(
+                            Diagnostic::error("an operation of an `effect` has no precondition")
+                                .with_code("E1008")
+                                .with_label(
+                                    sp,
+                                    "a precondition, which the callers of a function prove",
+                                )
+                                .with_help(
+                                    "write a function with the precondition that performs the \
+                                     operation",
+                                ),
+                        );
+                    }
                 } else if !refine_last_param(&mut ty, p) {
                     self.contract_error(sp, "`requires` needs a parameter");
                 }
