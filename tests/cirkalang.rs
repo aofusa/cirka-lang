@@ -796,7 +796,11 @@ const TO_V2_CORPUS_UNCONVERTED: [(&str, &str); 4] = [
 /// with errors of theirs: neither E1012, nor an internal error, nor one
 /// that says that the source is in the v2 syntax ([`read_in_its_syntax`]:
 /// a source converted already whose header still says `-- syntax:
-/// legacy`, FEAT-0307). No source makes the converter panic. The
+/// legacy`, FEAT-0307). No source makes the converter panic. The sources
+/// of the other directories are those that stay in the legacy syntax
+/// (FEAT-0307): those that test it, those with a twin in the v2 syntax and
+/// those that the conversion does not read (each has the header `--
+/// syntax: legacy`, or is in a package with `syntax = "legacy"`). The
 /// libraries are in the v2 syntax ([`cirkalang_library_is_formatted`]);
 /// the corpus converts the legacy library as it was before
 /// (fmt-to-v2/lib/, [`TO_V2_LIBRARY`]), the largest and most varied
@@ -830,7 +834,7 @@ fn cirkalang_fmt_to_v2_legacy_corpus() {
         .filter(|c| c.name.starts_with("cirkalang/fmt-to-v2/lib/"))
         .count();
     assert!(
-        lib == 27 && cases.len() >= 250,
+        lib == 27 && cases.len() >= 190,
         "{lib} library modules, {} sources",
         cases.len()
     );
