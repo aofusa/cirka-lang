@@ -416,10 +416,20 @@ fn to_v2_settled(path: &std::path::Path) -> Result<String, String> {
 /// in the v2 syntax, that `cirka fmt` leaves as it is and that a second
 /// conversion gives again. Those of fail/ report the errors of `.stderr`
 /// (E1011: a file of the v2 syntax; E1012: what the v2 syntax cannot
-/// write).
+/// write). Of the legacy library of lib/, only the modules of
+/// [`TO_V2_LIBRARY`] have a `.v2`; the legacy corpus converts all of them
+/// ([`cirkalang_fmt_to_v2_legacy_corpus`]).
 #[test]
 fn cirkalang_fmt_to_v2_snapshots() {
-    let cases = discover(&repo_root().join("tests/cirkalang/fmt-to-v2"), &["cirka"]);
+    let cases: Vec<cirka_testkit::Case> =
+        discover(&repo_root().join("tests/cirkalang/fmt-to-v2"), &["cirka"])
+            .into_iter()
+            .filter(|c| {
+                c.name
+                    .strip_prefix("lib/")
+                    .is_none_or(|m| TO_V2_LIBRARY.contains(&m))
+            })
+            .collect();
     assert!(cases.len() >= 8, "only {} cases", cases.len());
     run_suite("cirkalang-fmt-to-v2", &cases, |c| {
         let fail = c.name.starts_with("fail/");
@@ -478,11 +488,15 @@ fn cirkalang_fmt_to_v2_same_ast_pairs() {
 }
 
 /// The library modules that [`cirkalang_fmt_to_v2_conversions`] converts:
-/// tests/cirkalang/fmt-to-v2/lib/<module>.cirka, copies of the legacy
-/// modules of lib/cirkalang/core that `cirka fmt --to-v2` converted to the
-/// library of the v2 syntax (FEAT-0307), kept as they were. They are
+/// tests/cirkalang/fmt-to-v2/lib/<module>.cirka. That directory keeps the
+/// legacy library as it was when `cirka fmt --to-v2` converted it to the
+/// library of the v2 syntax (FEAT-0307): the 27 modules of lib/cirkalang
+/// other than `Vulkan/Sys.cirka`, the directories of the roots left out
+/// (`core/Prelude.cirka` is `Prelude.cirka`, `std/Std/Fs.cirka` is
+/// `Std/Fs.cirka`), so that they import each other. These five are
 /// conversion snapshots too ([`cirkalang_fmt_to_v2_snapshots`]: their
-/// `.v2`).
+/// `.v2`); the legacy corpus converts all of them
+/// ([`cirkalang_fmt_to_v2_legacy_corpus`]).
 const TO_V2_LIBRARY: [&str; 5] = [
     "Data/Nat",
     "Data/Fin",
@@ -746,8 +760,10 @@ const TO_V2_CORPUS_UNCONVERTED: [(&str, &str); 5] = [
 /// a source converted already whose header still says `-- syntax:
 /// legacy`, FEAT-0307). No source makes the converter panic. The
 /// libraries are in the v2 syntax ([`cirkalang_library_is_formatted`]);
-/// the conversion of the legacy copies of some of their modules is
-/// checked by [`cirkalang_fmt_to_v2_snapshots`] ([`TO_V2_LIBRARY`]).
+/// the corpus converts the legacy library as it was before
+/// (fmt-to-v2/lib/, [`TO_V2_LIBRARY`]), the largest and most varied
+/// legacy sources, which the tests of the other directories do not
+/// replace once they are in the v2 syntax.
 #[test]
 fn cirkalang_fmt_to_v2_legacy_corpus() {
     let tests = repo_root().join("tests");
@@ -761,6 +777,7 @@ fn cirkalang_fmt_to_v2_legacy_corpus() {
         "verify",
         "fail",
         "parse",
+        "fmt-to-v2/lib",
     ];
     let cases: Vec<cirka_testkit::Case> = discover(&tests, &["cirka"])
         .into_iter()
@@ -770,7 +787,15 @@ fn cirkalang_fmt_to_v2_legacy_corpus() {
         })
         .filter(|c| !in_v2(&tests, c))
         .collect();
-    assert!(cases.len() >= 250, "only {} sources", cases.len());
+    let lib = cases
+        .iter()
+        .filter(|c| c.name.starts_with("cirkalang/fmt-to-v2/lib/"))
+        .count();
+    assert!(
+        lib == 27 && cases.len() >= 250,
+        "{lib} library modules, {} sources",
+        cases.len()
+    );
     run_suite("cirkalang-fmt-to-v2-corpus", &cases, |c| {
         let expected = TO_V2_CORPUS_UNCONVERTED
             .iter()
