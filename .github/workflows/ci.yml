@@ -19,6 +19,8 @@
 #   ci-shards: a,b | all     run only these test jobs: lint, unit, runtime,
 #                            achc-run, achc-diff, achc-rest, cirkalang-run,
 #                            cirkalang-rest, misc (scripts/ci-plan.py --list)
+#   ci-parallel: <1-6>       test jobs at once (default: 3 on a lane branch,
+#                            6 on any other; see Lanes)
 #   ci-filter: <arguments>   the arguments of `cargo test` of the integration
 #                            shards, instead of their own selection of tests
 #                            (to re-run one failing test): test names and
@@ -28,6 +30,13 @@
 #
 # Without control lines every test job runs, unfiltered, and the report job
 # checks that each test function of tests/ ran in exactly one shard.
+#
+# Lanes: work that runs side by side pushes to its own branch
+# `ci/lane-<name>` (e.g. ci/lane-s, ci/lane-d), so that a push cancels only
+# an older run of the same branch (concurrency is per ref), never another
+# lane's. The repository's budget is 6 jobs at a time in all, so a lane's
+# test matrix runs 3 at a time (two lanes side by side); a single branch
+# such as ci/run runs 6. Each branch keeps its own caches.
 #
 # Jobs: plan (reads the control lines) -> image (the Docker image, cached by
 # the hash of the Dockerfile) -> build (compiles everything; caches target/)
@@ -64,12 +73,14 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
       bless: ${{ steps.plan.outputs.bless }}
       full: ${{ steps.plan.outputs.full }}
+      parallel: ${{ steps.plan.outputs.parallel }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - id: plan
         env:
           # Through the environment: the message is data, not script.
           HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+          REF_NAME: ${{ github.ref_name }}
         run: python3 -I scripts/ci-plan.py
 
   image:
@@ -160,7 +171,7 @@ jobs:
     strategy:
       fail-fast: false
       # The quota of GitHub-hosted runners is shared with another project.
-      max-parallel: 6
+      max-parallel: ${{ fromJSON(needs.plan.outputs.parallel) }}
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       SHARD: ${{ matrix.name }}

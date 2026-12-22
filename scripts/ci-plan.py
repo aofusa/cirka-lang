@@ -74,6 +74,11 @@ NO_BLESS = {"runtime"}
 # the sources (its patch carries the formatting) and still runs clippy.
 BLESS_CMDS = {"lint": ["fmt-fix", "clippy"]}
 FILTER_OK = re.compile(r"^[A-Za-z0-9_:.,=/+ -]*$")
+# Test jobs at once. GitHub's budget of this repository is 6 jobs at a time
+# in all, so a lane branch `ci/lane-<name>` (two lanes run side by side)
+# gets 3, any other ci/** branch 6; `ci-parallel: <1-6>` overrides.
+JOBS_IN_ALL = 6
+JOBS_PER_LANE = 3
 
 
 def control(message, key):
@@ -112,6 +117,14 @@ def main():
     mode = (control(message, "ci-mode") or "test").lower()
     if mode not in ("test", "bless"):
         fail(f"unknown ci-mode: {mode} (test or bless)")
+    ref = os.environ.get("REF_NAME", "")
+    par = control(message, "ci-parallel")
+    if par:
+        if not par.isdigit() or not 1 <= int(par) <= JOBS_IN_ALL:
+            fail(f"ci-parallel: {par} (1 to {JOBS_IN_ALL})")
+        parallel = int(par)
+    else:
+        parallel = JOBS_PER_LANE if ref.startswith("ci/lane-") else JOBS_IN_ALL
     shards = control(message, "ci-shards")
     flt = control(message, "ci-filter") or ""
     if not FILTER_OK.match(flt):
@@ -152,8 +165,9 @@ def main():
         "full": "true" if full else "false",
         "filter": flt,
         "matrix": json.dumps({"include": include}, separators=(",", ":")),
+        "parallel": str(parallel),
     }
-    print(f"ci-plan: mode={mode} full={full} filter={flt!r}")
+    print(f"ci-plan: mode={mode} full={full} filter={flt!r} parallel={parallel}")
     for i in include:
         print(f"ci-plan: shard {i['name']}: " + "; ".join(i["cmds"].split("\n")))
     out = os.environ.get("GITHUB_OUTPUT")
