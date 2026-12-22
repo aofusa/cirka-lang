@@ -1,0 +1,299 @@
+# GitHub Actions CI of CirkaLang / aCHC (docs/design/10-testing.md §6,
+# FEAT-1036).
+#
+# Triggers: only a push to a branch `ci/**`. Nothing else (main is neither
+# changed nor built here). The local Docker run of `scripts/ci.sh` stays the
+# reference: this CI runs the same stages, in the image of the Dockerfile,
+# split into jobs.
+#
+# Modes: control lines in the message of the head commit of the pushed ref
+# (push an empty commit with them on top: `git commit --allow-empty`):
+#
+#   ci-mode: test|bless      default test. bless runs the tests with
+#                            CIRKA_BLESS=1 and ACHC_BLESS=1 and uploads each
+#                            shard's `git diff --binary` as the artifact
+#                            patch-<shard>; apply the patches to update the
+#                            expected outputs. (lint and runtime are not run.)
+#   ci-shards: a,b | all     run only these test jobs: lint, unit, runtime,
+#                            achc-run, achc-diff, achc-rest, cirkalang-run,
+#                            cirkalang-rest, misc (scripts/ci-plan.py --list)
+#   ci-filter: <arguments>   the arguments of `cargo test` of the integration
+#                            shards, instead of their own selection of tests
+#                            (to re-run one failing test): test names and
+#                            libtest flags, or `<cargo args> -- <libtest args>`;
+#                            e.g. `ci-shards: achc-run` and
+#                            `ci-filter: achc_run --exact`
+#
+# Without control lines every test job runs, unfiltered, and the report job
+# checks that each test function of tests/ ran in exactly one shard.
+#
+# Jobs: plan (reads the control lines) -> image (the Docker image, cached by
+# the hash of the Dockerfile) -> build (compiles everything; caches target/)
+# -> test (a matrix of at most 6 jobs at a time; restores target/, never
+# recompiles) -> report (totals, the check of the shards, summary). Every
+# job's log and normalized counts (scripts/test-counts.py) are uploaded as
+# artifacts for 7 days and written to the job summary.
+name: ci
+
+on:
+  push:
+    branches: ["ci/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The image tag of compose.yaml / .env.sample.
+  CIRKA_DOCKER_IMAGE: achc-dev
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      bless: ${{ steps.plan.outputs.bless }}
+      full: ${{ steps.plan.outputs.full }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - id: plan
+        env:
+          # Through the environment: the message is data, not script.
+          HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+        run: python3 -I scripts/ci-plan.py
+
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - id: ids
+        run: echo "uid=$(id -u)" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/image.tar.zst
+          key: docker-image-v1-${{ steps.ids.outputs.uid }}-${{ hashFiles('Dockerfile') }}
+          lookup-only: true
+      - name: Free disk space
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci-host.sh free-disk
+      - name: Build the image
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci-docker.sh build
+      - name: Save the image
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci-docker.sh save "$RUNNER_TEMP/image.tar.zst" && ls -l "$RUNNER_TEMP/image.tar.zst"
+      - name: Cache the image
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/image.tar.zst
+          key: docker-image-v1-${{ steps.ids.outputs.uid }}-${{ hashFiles('Dockerfile') }}
+
+  build:
+    needs: [plan, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      # The whole history: scripts/ci-mtime.py needs the commit times.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - id: ids
+        run: echo "uid=$(id -u)" >> "$GITHUB_OUTPUT"
+      - name: Free disk space
+        run: |
+          scripts/ci-host.sh free-disk
+          mkdir -p "$HOME/.cache/cirka-ci/registry" "$RUNNER_TEMP/ci-logs"
+      - name: Restore the image
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/image.tar.zst
+          key: docker-image-v1-${{ steps.ids.outputs.uid }}-${{ hashFiles('Dockerfile') }}
+          fail-on-cache-miss: true
+      - name: Load the image
+        run: scripts/ci-docker.sh load "$RUNNER_TEMP/image.tar.zst" && rm -f "$RUNNER_TEMP/image.tar.zst"
+      # Restores the target/ of the newest earlier build (any commit of this
+      # branch, same toolchain), and saves this build's at the end of the job.
+      - name: Restore target/ and the cargo registry
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            target
+            ~/.cache/cirka-ci/registry
+          key: target-v1-${{ steps.ids.outputs.uid }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Dockerfile') }}-${{ github.sha }}
+          restore-keys: |
+            target-v1-${{ steps.ids.outputs.uid }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Dockerfile') }}-
+      - name: Restore the file times
+        run: python3 -I scripts/ci-mtime.py
+      - name: Build everything the tests use
+        run: set -o pipefail; scripts/ci-docker.sh run scripts/ci.sh build 2>&1 | tee "$RUNNER_TEMP/ci-logs/build.log"
+      - name: Check that nothing is recompiled
+        run: set -o pipefail; scripts/ci-docker.sh run scripts/ci.sh fresh 2>&1 | tee "$RUNNER_TEMP/ci-logs/fresh.log"
+      - name: List the tests
+        run: set -o pipefail; scripts/ci-docker.sh run scripts/ci.sh list 2>&1 | tee "$RUNNER_TEMP/ci-logs/list.log"
+      - name: Mark the commit of the cache
+        run: python3 -I scripts/ci-mtime.py --mark && du -sh target
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: build-logs
+          path: ${{ runner.temp }}/ci-logs
+          retention-days: 7
+
+  test:
+    name: test (${{ matrix.name }})
+    needs: [plan, image, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      # The quota of GitHub-hosted runners is shared with another project.
+      max-parallel: 6
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      SHARD: ${{ matrix.name }}
+      # Makes the harness's `skipped` lines and suite summaries appear in the
+      # log, which scripts/test-counts.py reads.
+      CIRKA_TEST_NOCAPTURE: "1"
+      CIRKA_BLESS: ${{ needs.plan.outputs.bless == '1' && '1' || '' }}
+      ACHC_BLESS: ${{ needs.plan.outputs.bless == '1' && '1' || '' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - id: ids
+        run: echo "uid=$(id -u)" >> "$GITHUB_OUTPUT"
+      - name: Prepare the runner
+        run: |
+          scripts/ci-host.sh free-disk
+          scripts/ci-host.sh tsan
+          mkdir -p "$HOME/.cache/cirka-ci/registry" "$RUNNER_TEMP/ci-logs" "$RUNNER_TEMP/ci-patches"
+      - name: Restore the image
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/image.tar.zst
+          key: docker-image-v1-${{ steps.ids.outputs.uid }}-${{ hashFiles('Dockerfile') }}
+          fail-on-cache-miss: true
+      - name: Load the image
+        run: scripts/ci-docker.sh load "$RUNNER_TEMP/image.tar.zst" && rm -f "$RUNNER_TEMP/image.tar.zst"
+      # The target/ the build job saved for this commit.
+      - name: Restore target/ and the cargo registry
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            target
+            ~/.cache/cirka-ci/registry
+          key: target-v1-${{ steps.ids.outputs.uid }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Dockerfile') }}-${{ github.sha }}
+          fail-on-cache-miss: true
+      - name: Restore the file times
+        run: python3 -I scripts/ci-mtime.py
+      - name: Check that nothing is recompiled
+        if: matrix.name != 'lint'
+        run: set -o pipefail; scripts/ci-docker.sh run scripts/ci.sh fresh 2>&1 | tee "$RUNNER_TEMP/ci-logs/fresh.log"
+      - name: Run ${{ matrix.name }}
+        env:
+          CMDS: ${{ matrix.cmds }}
+        run: |
+          set -o pipefail
+          status=0
+          while IFS= read -r cmd; do
+            read -ra args <<<"$cmd"
+            echo "::group::scripts/ci.sh $cmd"
+            if ! scripts/ci-docker.sh run scripts/ci.sh "${args[@]}" 2>&1 | tee -a "$RUNNER_TEMP/ci-logs/$SHARD.log"; then
+              status=1
+              echo "::endgroup::"
+              echo "::error::scripts/ci.sh $cmd failed"
+              # A missing capability (TSan, Vulkan, BLAS) makes the rest moot.
+              if [ "$cmd" = env-checks ]; then exit 1; fi
+            else
+              echo "::endgroup::"
+            fi
+          done <<<"$CMDS"
+          exit "$status"
+      - name: Counts
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/ci-logs/$SHARD.log"
+          [ -f "$log" ] || exit 0
+          # The configurations CI requires must not be skipped by the harness.
+          forbid='ThreadSanitizer|tsan|vulkan|glslc|openblas|lapacke|CIRKA_Z3'
+          rc=0
+          python3 -I scripts/test-counts.py --forbid-skip "$forbid" \
+            --json "$RUNNER_TEMP/ci-logs/$SHARD.counts.json" \
+            "$log" > "$RUNNER_TEMP/ci-logs/$SHARD.counts.tsv" || rc=$?
+          { echo "### $SHARD"; python3 -I scripts/test-counts.py --markdown --forbid-skip "$forbid" "$log" || true; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: Keep the artifacts of the failed cases
+        if: failure()
+        run: |
+          if [ -d _build/test-failures ]; then
+            tar -C _build -czf "$RUNNER_TEMP/ci-logs/$SHARD.test-failures.tar.gz" test-failures
+          fi
+      - name: Collect the blessed files
+        if: always() && needs.plan.outputs.bless == '1'
+        run: |
+          git add -N -A .
+          git diff --binary > "$RUNNER_TEMP/ci-patches/$SHARD.patch"
+          ls -l "$RUNNER_TEMP/ci-patches"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: logs-${{ matrix.name }}
+          path: ${{ runner.temp }}/ci-logs
+          retention-days: 7
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always() && needs.plan.outputs.bless == '1'
+        with:
+          name: patch-${{ matrix.name }}
+          path: ${{ runner.temp }}/ci-patches
+          retention-days: 7
+          if-no-files-found: ignore
+
+  report:
+    needs: [plan, build, test]
+    # Also when a shard failed: the totals say what ran.
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: "{logs-*,build-logs}"
+          path: artifacts
+      - name: Totals
+        env:
+          FULL: ${{ needs.plan.outputs.full }}
+        run: |
+          shopt -s nullglob
+          logs=()
+          for f in artifacts/logs-*/*.log; do logs+=("$f"); done
+          if [ "${#logs[@]}" = 0 ]; then echo "no logs"; exit 1; fi
+          expect=()
+          # Every test function of tests/ ran in exactly one shard (only
+          # when all shards ran, unfiltered).
+          if [ "$FULL" = true ]; then expect=(--expect artifacts/build-logs/list.log); fi
+          {
+            echo "## Totals"
+            python3 -I scripts/test-counts.py --markdown "${expect[@]}" "${logs[@]}" || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 -I scripts/test-counts.py "${expect[@]}" "${logs[@]}" | tee totals.tsv
+          mkdir -p out && cp totals.tsv out/
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: totals
+          path: out
+          retention-days: 7
+          if-no-files-found: ignore
