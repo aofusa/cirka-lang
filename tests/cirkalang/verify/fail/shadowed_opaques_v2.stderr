@@ -1,0 +1,7 @@
+error[E0501]: cannot prove the refinement `g 3 /= 0`
+ --> tests/cirkalang/verify/fail/shadowed_opaques_v2.cirka:9:65
+  |
+9 |       if (g 0 == 0) { if (g 1 == 0) { if (g 2 == 0) { divNZ 100 (g 3) } else { 0 } } else { 0 } } else { 0 }
+  |                                                                 ^^^^^ in `Main.f`
+  = note: counterexample: t = -1, g 3 = 0, g 0 = 0, g 1 = 0, g 2 = 0
+  = help: check the value, add a condition (`if`), or refine the type of what it is computed from

@@ -1,0 +1,15 @@
+-- syntax: v2
+-- shadowed_opaques.cirka in the v2 syntax: the SMT names of opaque values
+-- are apart from those of variables.
+module Main;
+
+fn f(t : Int, g : Int -> Int, m : Maybe Int) -> Int {
+  match m {
+    Just t => if (t /= 0) {
+      if (g 0 == 0) { if (g 1 == 0) { if (g 2 == 0) { divNZ 100 (g 3) } else { 0 } } else { 0 } } else { 0 }
+    } else { 0 };
+    Nothing => 0;
+  }
+}
+
+fn main() -> IO () { printInt (f 0 (\x => 0) (Just 5)) }

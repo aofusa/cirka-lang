@@ -29,8 +29,8 @@ pub enum Failure {
 }
 
 /// Translation of values to SMT terms. Unknown values become opaque
-/// variables (`t$n`); calls of functions with a refined result add the
-/// refinement of the result as a hypothesis.
+/// variables (`~tn`, [`INTERNAL`]); calls of functions with a refined result
+/// add the refinement of the result as a hypothesis.
 pub(crate) struct Tr<'a> {
     pub ev: &'a Ev<'a>,
     pub prog: &'a Program,
@@ -123,7 +123,8 @@ impl<'a> Tr<'a> {
     fn var_name(&self, l: u32) -> String {
         match self.names.get(&l) {
             Some(n) => n.clone(),
-            None => format!("v{l}"),
+            // A stand-in ([`Tr::stand_in`]).
+            None => format!("{INTERNAL}v{l}"),
         }
     }
 
@@ -142,7 +143,7 @@ impl<'a> Tr<'a> {
         let name = self
             .opaque
             .entry(key)
-            .or_insert_with(|| format!("t${n}"))
+            .or_insert_with(|| format!("{INTERNAL}t{n}"))
             .clone();
         match shown {
             Some(shown) => {
@@ -840,7 +841,7 @@ pub fn check(ev: &Ev, solver: &Solver, facts: &Facts, m: &Measure) -> Result<(),
             Ok(Outcome::Invalid(model)) => {
                 let model = model
                     .into_iter()
-                    .filter(|(k, _)| !k.starts_with("t$"))
+                    .filter(|(k, _)| !k.starts_with(INTERNAL))
                     .collect();
                 return Err(Failure::Counterexample(model));
             }
@@ -887,6 +888,11 @@ pub(crate) fn strip_refine(t: &Term, b: &Builtins) -> Term {
 
 /// The levels of the variables that stand for refined results.
 const STAND_IN_LEVEL: u32 = 90_000;
+
+/// The start of the SMT names of opaque values and stand-ins, which no
+/// variable's name ([`smt_names`]) has: a variable `t` bound again at
+/// level 3 is `t$3`, which was the name of the fourth opaque value too.
+const INTERNAL: &str = "~";
 
 /// Field `i` of `n` of a value of a one-constructor type, as a stuck match
 /// on it (the same value wherever it is built, so the same SMT variable).
