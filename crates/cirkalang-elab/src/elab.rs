@@ -788,9 +788,10 @@ impl<'r> Elab<'r> {
     /// again. So no error is dropped while no E1010 is reported, and every
     /// `Term::Error` that `too_deep` makes comes with one.
     fn nested_too_deeply(&self) -> bool {
-        self.diags.borrow().get(self.def_diags.get()..).is_some_and(|ds| {
-            ds.iter().any(|d| d.code.as_deref() == Some("E1010"))
-        })
+        self.diags
+            .borrow()
+            .get(self.def_diags.get()..)
+            .is_some_and(|ds| ds.iter().any(|d| d.code.as_deref() == Some("E1010")))
     }
 
     fn check_fuel(&self, span: Span) {
@@ -4039,10 +4040,15 @@ impl<'r> Elab<'r> {
                 let cons = self.gexpr(self.prog.builtins.cons, "::", span)?;
                 let mut acc = nil;
                 for (k, x) in es.iter().enumerate().rev() {
-                    acc = app(app(cons.clone(), x.clone()), acc);
-                    // A tail (`x :: …` after the first element) is at its
-                    // first element: where the elaboration of a long list
-                    // runs out of stack is reported there (E1010).
+                    // A tail (`x :: …` after the first element), its `::`
+                    // and its application to `x` are at its first element:
+                    // where the elaboration of a long list runs out of
+                    // stack is reported there (E1010).
+                    let mut c = cons.clone();
+                    if k > 0 {
+                        c.span = x.span;
+                    }
+                    acc = app(app(c, x.clone()), acc);
                     if k > 0 {
                         acc.span = x.span;
                     }

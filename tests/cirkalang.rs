@@ -3973,20 +3973,37 @@ enum StackRoom {
 }
 
 /// Compiles the program at `path` down to MIR and LLVM IR in the current
-/// thread.
+/// thread, printing a line after each pass (`--time-passes`): when a pass
+/// overflows the stack, the last line names the one before it.
 fn stack_room(path: &std::path::Path) -> Result<StackRoom, String> {
-    match compile_cirka(path) {
-        Ok((core, _)) => {
-            let mut opts = cirka_driver::pipeline::Options::new("room");
-            opts.build_dir = cirka_testkit::work_dir("cirkalang-stack-room", "out");
-            cirka_driver::pipeline::compile_core(core, "room", &opts, false)
-                .map(|_| StackRoom::Fits)
-                .map_err(|_| "the Core does not compile".to_string())
+    let mut sm = SourceMap::new();
+    let mut roots = vec![path.parent().unwrap().to_path_buf()];
+    roots.extend(cirka::lib_roots());
+    let mut opts = cirka_driver::pipeline::Options::new("room");
+    opts.time_passes = true;
+    opts.frontend_flags
+        .extend(cirka_integration::syntax_flag(path));
+    opts.build_dir = cirka_testkit::work_dir("cirkalang-stack-room", "out");
+    match cirka::compile(&mut sm, path, &roots, &opts, "room") {
+        Ok(c) => cirka_driver::pipeline::compile_core(c.core, "room", &opts, false)
+            .map(|_| StackRoom::Fits)
+            .map_err(|ds| {
+                let msgs: Vec<String> = ds.iter().map(|d| d.message.clone()).collect();
+                format!("the Core does not compile: {msgs:?}")
+            }),
+        Err(ds) => {
+            let errs: Vec<&cirka_diagnostics::Diagnostic> =
+                ds.iter().filter(|d| d.is_error()).collect();
+            if errs.len() == 1 && errs[0].code.as_deref() == Some("E1010") {
+                Ok(StackRoom::TooDeep)
+            } else {
+                let msgs: Vec<String> = errs
+                    .iter()
+                    .map(|d| format!("{:?}: {}", d.code, d.message))
+                    .collect();
+                Err(format!("{msgs:?}"))
+            }
         }
-        Err(e) if e.matches("error[").count() == 1 && e.contains("error[E1010]") => {
-            Ok(StackRoom::TooDeep)
-        }
-        Err(e) => Err(e),
     }
 }
 
@@ -4005,6 +4022,7 @@ fn cirkalang_passes_after_elaboration_fit_the_stack() {
     let compile = |shape: &str, n: usize| -> StackRoom {
         let path = dir.join(format!("{shape}{n}.cirka"));
         std::fs::write(&path, long_expression(shape, false, n)).unwrap();
+        eprintln!("[cirkalang-stack-room] {shape} of {n}:");
         let result = std::thread::scope(|s| {
             std::thread::Builder::new()
                 .stack_size(STACK)
@@ -4020,6 +4038,8 @@ fn cirkalang_passes_after_elaboration_fit_the_stack() {
         result.unwrap_or_else(|e| panic!("{shape} of {n}:\n{e}"))
     };
     for shape in ["chain", "list"] {
+        // A short one first: the passes on the libraries fit too.
+        assert_eq!(compile(shape, 1), StackRoom::Fits);
         // The largest length that fits is in [lo, hi).
         let mut lo = 1;
         let mut hi = 64;
