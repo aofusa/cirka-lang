@@ -47,19 +47,25 @@ case "${1:-}" in
             fi
         done
         # Like compose.yaml: the seccomp profile that lets ThreadSanitizer
-        # re-execute itself without ASLR (docker/README.md), and an unlimited
-        # stack. CARGO_INCREMENTAL=0: an incremental cache is large and
-        # useless in CI.
+        # re-execute itself without ASLR (docker/README.md), an unlimited
+        # stack and the limits of open files compose.yaml sets (the Docker
+        # of the runners defaults to 65536 for both, which would skip a
+        # test of tests/harness_selftest.rs). CARGO_INCREMENTAL=0: an
+        # incremental cache is large and useless in CI. Standard error goes
+        # into standard output inside the container: docker copies the two
+        # streams separately, and a line of one could land inside a line of
+        # the other in the log (scripts/test-counts.py reads it).
         exec docker run --rm \
             --security-opt seccomp=docker/seccomp.json \
             --ulimit stack=-1:-1 \
+            --ulimit nofile=1024:524288 \
             -v "$PWD:/work" \
             -v "$registry:/usr/local/cargo/registry" \
             -w /work \
             -e CARGO_INCREMENTAL=0 \
             -e CARGO_TERM_COLOR=never \
             "${env_args[@]}" \
-            "$image" "$@" </dev/null
+            "$image" bash -c 'exec "$@" 2>&1' bash "$@" </dev/null
         ;;
     *)
         echo "usage: scripts/ci-docker.sh build | save FILE | load FILE | run CMD..." >&2

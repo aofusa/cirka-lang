@@ -45,6 +45,9 @@ RESULT = re.compile(
 # The harness's summary of a suite: `[achc-run] 237 passed, 0 failed, 3 skipped`.
 CASES = re.compile(r"^\[[^\]]+\] (\d+) passed, (\d+) failed, (\d+) skipped\s*$")
 LIST_TEST = re.compile(r": (test|benchmark)$")
+# libtest writes `test NAME ... ` and the result word separately, so with
+# `--nocapture` a line of the harness can follow that prefix on one line.
+TEST_PREFIX = re.compile(r"^test \S+ \.\.\. (?P<rest>\[.*)$")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -97,6 +100,9 @@ def read_log(path, counts, skip_lines):
                 )
                 current = None
                 continue
+            m = TEST_PREFIX.match(line)
+            if m:
+                line = m.group("rest")
             m = CASES.match(line)
             if m:
                 for i in range(3):

@@ -13,8 +13,9 @@
 #   scripts/ci.sh tsan | vulkan-headers | vulkan-compute | blas
 #   scripts/ci.sh tests                   cargo test --workspace
 #   scripts/ci.sh runtime-release         cirka-runtime unit tests, optimized
-#   scripts/ci.sh unit                    unit and doc tests of every crate
-#                                         except cirka-runtime
+#   scripts/ci.sh unit                    unit, doc and integration tests of
+#                                         every crate except cirka-runtime
+#                                         (not the tests/ binaries)
 #   scripts/ci.sh runtime                 cirka-runtime unit tests, debug and
 #                                         optimized
 #   scripts/ci.sh test <binary> [cargo args] [-- libtest args]
@@ -33,6 +34,9 @@ cd "$(dirname "$0")/.."
 source scripts/env.sh
 
 stage() { echo; echo "==> $*"; }
+
+# The integration tests of the crates (crates/*/tests/), outside tests/.
+crate_tests=(--workspace --exclude cirka-runtime --exclude cirka-integration --test '*')
 
 # The libtest arguments every run of the tests gets.
 nocapture=()
@@ -167,13 +171,18 @@ st_runtime_release() {
     cargo_test --release -p cirka-runtime --lib
 }
 
-# The unit and doc tests of every crate but cirka-runtime, whose unit tests
-# are the `runtime` stage. (The integration tests of tests/ are `test`.)
+# The unit, doc and integration tests of every crate but cirka-runtime,
+# whose unit tests are the `runtime` stage. (The integration tests of tests/,
+# the package cirka-integration, are `test`.)
 st_unit() {
     stage "unit tests"
     cargo_test --workspace --exclude cirka-runtime --lib --bins
+    stage "integration tests of the crates"
+    cargo_test "${crate_tests[@]}"
     stage "doc tests"
-    cargo_test --workspace --exclude cirka-runtime --doc
+    # cirka-bigint has `doctest = false`, which `cargo test` respects and
+    # `--doc` does not.
+    cargo_test --workspace --exclude cirka-runtime --exclude cirka-bigint --doc
 }
 
 st_runtime() {
@@ -216,6 +225,7 @@ st_list() {
     for bin in $(awk '/^\[\[test\]\]/{f=1;next} f&&/^name/{gsub(/[" ]/,"",$3);print $3;f=0}' tests/Cargo.toml); do
         cargo test -p cirka-integration --test "$bin" -- --list 2>&1
     done
+    cargo test "${crate_tests[@]}" -- --list 2>&1
 }
 
 # What cargo would compile now: after the build job, nothing. A warning, not

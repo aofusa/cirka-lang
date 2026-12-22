@@ -466,9 +466,14 @@ where
     F: Fn(&Case) -> Outcome + Sync,
 {
     let rep = run_cases(cases, f);
-    eprintln!("[{suite}] {}", rep.summary().lines().next().unwrap_or(""));
+    // Each line in one write: `eprintln!` writes the pieces of its format
+    // separately, and with `--nocapture` libtest's lines of other tests can
+    // land between them (scripts/test-counts.py reads these lines).
+    let line = format!("[{suite}] {}\n", rep.summary().lines().next().unwrap_or(""));
+    eprint!("{line}");
     for (n, m) in &rep.skipped {
-        eprintln!("[{suite}] skipped {n}: {m}");
+        let line = format!("[{suite}] skipped {n}: {m}\n");
+        eprint!("{line}");
     }
     if !rep.failed.is_empty() {
         panic!("[{suite}] {}", rep.summary());
