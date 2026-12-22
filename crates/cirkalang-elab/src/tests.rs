@@ -2689,12 +2689,12 @@ fn matching_on_an_erased_variable_reports_one_error() {
          fn main() -> IO () { pure () }\n",
     );
     one(&v2);
+    // The alternatives keep their indentation (a `\` at the end of a line
+    // would drop it, and the layout would end the `case`).
     let (legacy, _) = elab(
         "module Main\n\
          bad : (0 n : Nat) -> Int\n\
-         bad n = case n of\n\
-           Z => 0\n\
-           S _ => 1\n\
+         bad n = case n of\n  Z => 0\n  S _ => 1\n\
          main : IO ()\n\
          main = pure ()\n",
     );
