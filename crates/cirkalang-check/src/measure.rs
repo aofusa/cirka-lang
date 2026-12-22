@@ -788,68 +788,149 @@ impl<'a> Tr<'a> {
     }
 }
 
-/// Checks the obligations of `m` at every self-call.
+/// Checks the obligations of `m` at every self-call: first under what the
+/// path to each call has learnt, as for any function. Where that fails, the
+/// refinements of the parameters (its preconditions among them) may be
+/// assumed too (open item 25), but only when every recursive call meets
+/// them under the same assumptions: then every call, by induction from the
+/// first, which proves them or checks them at run time before the function
+/// runs, has parameters that have them. A recursive call whose arguments
+/// were only checked at run time (`--contracts=check`, W0507, or W0503)
+/// would not do: the function may be a proof that is never run (E0506).
 pub fn check(ev: &Ev, solver: &Solver, facts: &Facts, m: &Measure) -> Result<(), Failure> {
     let names = &smt_names(facts);
     let np = match m {
         Measure::Given(g) => g.nparams,
         Measure::Param(i) => i + 1,
     };
-    if facts.nparams < np {
+    if facts.nparams < np || facts.self_calls.iter().any(|c| c.args.len() < np) {
         return Err(Failure::Partial);
     }
-    let params: Vec<Val> = (0..np as u32).map(Val::var).collect();
+    let at =
+        |call: &SelfCall, assumed: usize| decreases(ev, solver, facts, names, m, call, assumed);
+    let Some(failure) = facts.self_calls.iter().find_map(|c| at(c, 0).err()) else {
+        return Ok(());
+    };
+    // The parameters every recursive call is applied to.
+    let k = facts
+        .self_calls
+        .iter()
+        .map(|c| c.args.len())
+        .min()
+        .unwrap_or(0)
+        .min(facts.param_types.len());
+    let params: Vec<Val> = (0..k as u32).map(Val::var).collect();
+    if param_refinements(ev, facts, &params).is_empty() {
+        return Err(failure);
+    }
+    for call in &facts.self_calls {
+        at(call, k)?;
+        if !meets(ev, solver, facts, names, call, k) {
+            return Err(failure);
+        }
+    }
+    Ok(())
+}
+
+/// Whether `m` decreases at `call`, the refinements of the first `assumed`
+/// parameters assumed.
+fn decreases(
+    ev: &Ev,
+    solver: &Solver,
+    facts: &Facts,
+    names: &HashMap<u32, String>,
+    m: &Measure,
+    call: &SelfCall,
+    assumed: usize,
+) -> Result<(), Failure> {
+    let np = match m {
+        Measure::Given(g) => g.nparams,
+        Measure::Param(i) => i + 1,
+    };
     let nat = match m {
         Measure::Given(g) => g.nat,
         Measure::Param(i) => facts.sorts.get(&(*i as u32)) == Some(&Sort::Nat),
     };
-    for SelfCall {
-        args,
-        conds,
-        assumed,
-    } in &facts.self_calls
-    {
-        if args.len() < np {
-            return Err(Failure::Partial);
+    let params: Vec<Val> = (0..np.max(assumed) as u32).map(Val::var).collect();
+    let mut tr = Tr::new(ev, facts, names);
+    let (old, new) = match m {
+        Measure::Given(g) => {
+            let o = ev.eval(&params[..np], &g.term);
+            let n = ev.eval(&call.args[..np], &g.term);
+            (tr.int(&o, 0), tr.int(&n, 0))
         }
-        let mut tr = Tr::new(ev, facts, names);
-        let (old, new) = match m {
-            Measure::Given(g) => {
-                let o = ev.eval(&params, &g.term);
-                let n = ev.eval(&args[..np], &g.term);
-                (tr.int(&o, 0), tr.int(&n, 0))
-            }
-            Measure::Param(i) => (tr.int(&params[*i], 0), tr.int(&args[*i], 0)),
-        };
-        let mut hyps: Vec<Expr> = conds.iter().filter_map(|c| tr.cond(c)).collect();
-        // The preconditions of the function and the refinements of its
-        // parameters (and of the binders in scope) hold (open item 25):
-        // each call proves them, or checks them at run time.
-        hyps.extend(tr.assumptions(assumed));
-        let mut goal = vec![Expr::lt(new, old.clone())];
-        if !nat {
-            goal.push(Expr::le(Expr::Int(0), old));
+        Measure::Param(i) => (tr.int(&params[*i], 0), tr.int(&call.args[*i], 0)),
+    };
+    let mut hyps: Vec<Expr> = call.conds.iter().filter_map(|c| tr.cond(c)).collect();
+    for h in param_refinements(ev, facts, &params[..assumed]) {
+        hyps.push(tr.boolean(&h, 0));
+    }
+    let mut goal = vec![Expr::lt(new, old.clone())];
+    if !nat {
+        goal.push(Expr::le(Expr::Int(0), old));
+    }
+    hyps.extend(tr.var_hyps());
+    let mut q = Query {
+        hyps,
+        goal: Some(Expr::and(goal)),
+    };
+    tr.bound_ints(&mut q);
+    match solver.prove(&q) {
+        Ok(Outcome::Valid) => Ok(()),
+        Ok(Outcome::Invalid(model)) => {
+            let model = model
+                .into_iter()
+                .filter(|(k, _)| !k.starts_with(INTERNAL))
+                .collect();
+            Err(Failure::Counterexample(model))
         }
-        hyps.extend(tr.var_hyps());
-        let mut q = Query {
-            hyps,
-            goal: Some(Expr::and(goal)),
-        };
-        tr.bound_ints(&mut q);
-        match solver.prove(&q) {
-            Ok(Outcome::Valid) => {}
-            Ok(Outcome::Invalid(model)) => {
-                let model = model
-                    .into_iter()
-                    .filter(|(k, _)| !k.starts_with(INTERNAL))
-                    .collect();
-                return Err(Failure::Counterexample(model));
-            }
-            Ok(Outcome::Unknown(why)) => return Err(Failure::Unknown(why)),
-            Err(e) => return Err(Failure::Unknown(e)),
+        Ok(Outcome::Unknown(why)) => Err(Failure::Unknown(why)),
+        Err(e) => Err(Failure::Unknown(e)),
+    }
+}
+
+/// Whether the arguments of `call` have the refinements of the first `k`
+/// parameters, where the parameters have them.
+fn meets(
+    ev: &Ev,
+    solver: &Solver,
+    facts: &Facts,
+    names: &HashMap<u32, String>,
+    call: &SelfCall,
+    k: usize,
+) -> bool {
+    let params: Vec<Val> = (0..k as u32).map(Val::var).collect();
+    let mut tr = Tr::new(ev, facts, names);
+    let mut hyps: Vec<Expr> = call.conds.iter().filter_map(|c| tr.cond(c)).collect();
+    for h in param_refinements(ev, facts, &params) {
+        hyps.push(tr.boolean(&h, 0));
+    }
+    let goal: Vec<Expr> = param_refinements(ev, facts, &call.args[..k])
+        .iter()
+        .map(|h| tr.boolean(h, 0))
+        .collect();
+    hyps.extend(tr.var_hyps());
+    let mut q = Query {
+        hyps,
+        goal: Some(Expr::and(goal)),
+    };
+    tr.bound_ints(&mut q);
+    matches!(solver.prove(&q), Ok(Outcome::Valid))
+}
+
+/// What the refinements of the first `args.len()` parameters say of
+/// `args` (each layer, as [`crate::walk::Walker`] assumes them of the
+/// parameters).
+fn param_refinements(ev: &Ev, facts: &Facts, args: &[Val]) -> Vec<Val> {
+    let mut out = Vec::new();
+    for (i, ty) in facts.param_types.iter().take(args.len()).enumerate() {
+        ev.fuel.set(10_000);
+        let tv = ev.eval(&args[..i], ty);
+        for (_, p) in crate::walk::subset_layers(ev, &tv) {
+            out.push(ev.apply(p, args[i].clone(), Icit::Expl));
         }
     }
-    Ok(())
+    out
 }
 
 /// The term without its refinement marks (`primRefine {a} p site e` is

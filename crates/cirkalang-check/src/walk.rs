@@ -54,10 +54,6 @@ pub struct Call {
 pub struct SelfCall {
     pub args: Vec<Val>,
     pub conds: Vec<Cond>,
-    /// What the binders in scope tell (the refinements of the parameters,
-    /// the preconditions among them): a measure is checked under it (open
-    /// item 25).
-    pub assumed: Vec<Assume>,
 }
 
 /// A value checked against a refinement type (spec-v0.0.4.md §3): `pred
@@ -140,6 +136,10 @@ pub enum Assume {
 pub struct Facts {
     /// Number of leading lambdas (the parameters).
     pub nparams: usize,
+    /// The types of the parameters, each in the scope of those before it:
+    /// a measure may assume their refinements where every recursive call
+    /// meets them (open item 25, [`crate::measure::check`]).
+    pub param_types: Vec<Term>,
     pub deps: BTreeSet<GName>,
     pub calls: Vec<Call>,
     pub self_calls: Vec<SelfCall>,
@@ -293,6 +293,7 @@ impl<'a> Walker<'a> {
     pub fn run(&mut self, body: &Term) {
         let mut t = body;
         while let Term::Lam(x, m, _, ty, b) = t {
+            self.facts.param_types.push(ty.as_ref().clone());
             let l = self.bind(x, *m, ty);
             let i = self.facts.nparams;
             self.sizes.insert(l, vec![(i, Rel::Eq)]);
@@ -971,7 +972,6 @@ impl<'a> Walker<'a> {
             self.facts.self_calls.push(SelfCall {
                 args,
                 conds: self.conds.clone(),
-                assumed: self.assumed.clone(),
             });
         }
     }

@@ -1,0 +1,21 @@
+-- syntax: v2
+-- measure_recursive_calls.cirka in the v2 syntax (open item 25): the
+-- refinements of the parameters are assumed where a measure is checked
+-- only when every recursive call meets them too.
+module Main;
+
+total fn fall(n : refined(k : Int | k >= 0)) -> Int {
+  if (n == 0) { 0 } else { fall (n - 2) }
+}
+
+fn boom(n : refined(k : Int | k >= 0)) -> Void { boom (n - 1) }
+
+data Is(n : Int) { MkIs; }
+
+fn is(n : Int) -> Is n { MkIs }
+
+fn spin[implicit n : refined(x : Int | x >= 0)](t : Is n, k : refined(y : Int | y == n)) -> Void {
+  spin (is (k - 1)) (k - 1)
+}
+
+fn main() -> IO () { printInt (fall 4) }

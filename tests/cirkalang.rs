@@ -1606,6 +1606,36 @@ fn cirkalang_erased_arguments_checked_at_run_time() {
     }
 }
 
+/// The refinements of the parameters are assumed where a measure is
+/// checked (open item 25) only when every recursive call meets them too:
+/// with `--contracts=check`, a recursive call whose argument is checked
+/// only at run time (W0507) does not make the function total, since a
+/// proof is never run (as with `verify`, where the call is E0501,
+/// verify/fail/measure_recursive_calls).
+#[test]
+fn cirkalang_measures_need_recursive_calls_to_meet_refinements() {
+    let root = repo_root().join("tests/cirkalang/verify/fail");
+    for name in ["measure_recursive_calls", "measure_recursive_calls_v2"] {
+        let path = root.join(format!("{name}.cirka"));
+        let syntax = syntax_flag(&path).unwrap();
+        let err = compile_cirka_with(
+            &path,
+            cirka_driver::pipeline::SourceTests::Strip,
+            &[syntax.as_str(), "--contracts=check"],
+        )
+        .err()
+        .unwrap_or_else(|| panic!("{name} is accepted with --contracts=check"));
+        for want in [
+            "error[E0502]: cannot show that `fall` terminates",
+            "error[E0506]: the proof `boom` is not total",
+            "error[E0506]: the proof `spin` is not total",
+        ] {
+            assert!(err.contains(want), "{name}: no `{want}` in {err}");
+        }
+        assert!(!err.contains("error[E0501]"), "{name}: {err}");
+    }
+}
+
 /// With `--contracts=check`, a precondition that is not proved is
 /// checked before the application (FEAT-0305): a full call, a partial
 /// application, and a call whose last parameter is erased (where a
