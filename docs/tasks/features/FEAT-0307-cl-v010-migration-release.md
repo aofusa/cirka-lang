@@ -39,9 +39,9 @@ Phase 1-3 のレビュー (Antigravity) の Phase 1-4 の指示に従う。
   - [x] 標準ライブラリ (28 ファイル) を v2 に書き換える。`vulkan/Vulkan/Sys.cirka` は `cirka bindgen --syntax=v2` で作り直し、
         legacy の版と宣言と型が一致することを確かめる。残りは `cirka fmt --to-v2` で変換する。`LIBRARY_SYNTAX` を v2 にする
         (根拠: 625295b。メモ「項目 3: ライブラリの v2 移行」。`Vulkan/Sys.cirka` は 30,826 行、宣言と型の一致は `bindgen_system_headers`)
-  - [ ] 既定の構文 (`Syntax::DEFAULT`) を v2 にする。`cirka.toml` の `edition = "0.1.0"` と `syntax = "legacy"` を確かめる
+  - [x] 既定の構文 (`Syntax::DEFAULT`) を v2 にする。`cirka.toml` の `edition = "0.1.0"` と `syntax = "legacy"` を確かめる (根拠: c7ded8c (M3)、0a92550 (V1、`edition = "0.1.0"` の検査と案内)。下の「既定の構文の切り替え (M3)」)
   - [ ] ベンチ (13 題材) を v2 に書き換え、出力の一致と `main` との `-O2` の LLVM IR を比べる
-  - [ ] legacy のテストは legacy の構文の明示で残し、主なテストとパッケージのテストを v2 に移す
+  - [x] legacy のテストは legacy の構文の明示で残し、主なテストとパッケージのテストを v2 に移す (根拠: 下の「テストの変換 (M4)」)
 - [ ] 項目 4: 版を 0.1.0 に上げる。`spec-v0.1.0.md`、`tests/workspace.rs`、`CHANGELOG.md`、`bench-report.md`、チケットの同期
 - [ ] 項目 5: 性能
   - [x] BUG-0111・BUG-0112・BUG-0113 を評価し、安全で効果の大きいものは直して前後を計測する
@@ -888,6 +888,26 @@ BUG-0111 を直した (下)。
 ゲートと同じ方法 (モジュール名とパスを除く) で比べ、14 のすべてで差分は 0 行 (2118〜22168 行)。変換は既定の切り替えと
 同じコミットに入れた (どのコミットでも bench が読める)。v2 のソースの試験 (`cirkalang_fmt_v2_sources` など) は、別の
 構文で読むと試験が決めているパッケージ (packages/wrong_syntax) を v2 の一覧から外す。
+
+### 項目 3: テストの変換 (M4)
+
+`-- syntax: legacy` の印の付いた 359 のソース (M1) を分類し、207 を v2 に変換して印を外し、152 を legacy のまま残した (印を残す)。
+
+- 残すもの (152): v2 の双子を持つもの 97 (`erased_match` / `erased_match_v2` など)、legacy の構文そのものを試すもの 26 (parse・
+  fail/syntax・fail/syntax-mode ほか)、`--to-v2` の試験が legacy として読むもの 15 (`TO_V2_PROGRAMS`)、run/v010 の legacy のファイル 10、
+  変換できないもの 4 (run/v002/tests_stripped・modules/shapes。未決事項 38・39)。パッケージは mixed_syntax/old-lib だけが `syntax = "legacy"` を残す。
+- 変換 (印のあるソース 207 と、`syntax = "legacy"` を外したパッケージのソース 17。全部で 224 ファイル): `cirka fmt --to-v2` が 199
+  (印のあるもの 190 とパッケージ abstract/app・diamond の 9。Docker で 33 回の呼び出し。diamond の 4 つのパッケージは依存の順 (base-lib・
+  util・math-tools・app) に 1 つずつ: 変換器は依存するパッケージをそれぞれの `syntax` で読み、その `syntax = "legacy"` は先に外したので)、
+  手で 25 (変換器が名前解決や推敲の誤りで止まる fail のテスト 8・modules の 4 例の 9 ファイル・パッケージ cycle・outside・undeclared・
+  wrong_name の 8。同じ誤りを同じ所で報告する)。変換したすべてのファイルが `cirka fmt --check` を通る。fail/type/type_bound_at_runtime は v2 の予約語 `erased` の束縛を改名した。
+- 期待出力: CI の bless (run 51025246541、全ジョブ成功、ハーネス 2466 件) で `.stderr` 90 ファイルが変わった。`.stdout`・`.exitcode`・`.stdin`
+  は変わらない。誤りの番号と主な文は、v2 の記法の 2 つ (`many` (ω)、`String === Int`) のほかは同じで、ほかは位置・引用・v2 の案内。
+- 変換器の数を数える試験の下限: legacy のコーパス (`tests/cirkalang.rs`) を 250 から 165、`legacy_trial_reads_the_legacy_tests` を 200 から 165。
+- レビュー (R4): v2 のファイル `fail/type/no_main` の E1107 の案内が legacy の形 (`main : IO ()`) だったので、根のモジュールの構文で
+  書く (`fn main() -> IO ()`) ようにした。双子として残した legacy のファイルのいくつか (late_values・refined_values・type_at_runtime・
+  counterexample_names・refined_impl_vars・call_tuple) は v2 の双子より多くの場合を試す。legacy のファイルが動く間は失われないが、legacy の
+  テストをやめる前に、余分な場合を双子に移す。変換器が付けた仮引数の名前 (`x0` など、53 ファイル) はテストでは残す (bench は F1 で改名)。
 
 ### 項目 5: BUG-0112・BUG-0113 の評価
 
