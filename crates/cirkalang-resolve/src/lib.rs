@@ -2292,8 +2292,8 @@ impl<'s> Resolver<'s> {
                             } else {
                                 "`===` needs the Prelude's `Equal`"
                             })
-                                .with_code("E1101")
-                                .with_label(span, "equality is not available here"),
+                            .with_code("E1101")
+                            .with_label(span, "equality is not available here"),
                         );
                         ExprKind::Wildcard
                     }

@@ -2591,8 +2591,14 @@ fn multiplicity_messages_are_worded_in_the_syntax_of_their_files() {
         ["bind it with multiplicity 1, e.g. `(1 x : A)`, or make it shareable with `freeze`"]
     );
     let d = find(&legacy, "E0304");
-    assert_eq!(d.notes, ["variables of multiplicity 0 do not exist at runtime"]);
-    assert_eq!(d.help, ["give the binder multiplicity ω (the default) or 1"]);
+    assert_eq!(
+        d.notes,
+        ["variables of multiplicity 0 do not exist at runtime"]
+    );
+    assert_eq!(
+        d.help,
+        ["give the binder multiplicity ω (the default) or 1"]
+    );
 }
 
 /// Diagnostics print terms in the notation of the file of their primary

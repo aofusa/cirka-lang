@@ -1,0 +1,8 @@
+error[E0305]: a linear value is captured by a value that may be used more than once
+  --> tests/cirkalang/fail/own/holder_arg_v2.cirka:17:37
+   |
+17 | fn main() -> IO () { twice (consume (MkRes "x")) }
+   |                                     ^^^^^^^^^^^
+   = note: the value that captures it is used many times
+   = note: a closure or an action keeps the linear value it was built from
+   = help: bind the value with `lin` (`let lin x = …;`), or create the linear value where it is used

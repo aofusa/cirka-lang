@@ -5652,8 +5652,11 @@ impl<'r> Elab<'r> {
                  value is created at each call"
             };
             self.report(
-                self.shared_holder(at, "the value of a top-level definition, shared by all its uses")
-                    .with_help(help),
+                self.shared_holder(
+                    at,
+                    "the value of a top-level definition, shared by all its uses",
+                )
+                .with_help(help),
             );
             return Term::Error;
         };
