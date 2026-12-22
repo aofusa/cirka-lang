@@ -42,8 +42,9 @@ data Ur(a : Type) -> Type {
   MkUr : (many x : a) -> Ur a;
 }
 
--- Propositional equality (spec-v0.0.4.md §2.1): `x = y` is `Equal x y`.
--- Proofs are ordinary values; used with multiplicity 0 they are erased.
+-- Propositional equality (spec-v0.0.4.md §2.1): `x === y` (in the legacy
+-- syntax `x = y`) is `Equal x y`. Proofs are ordinary values; used with
+-- multiplicity 0 they are erased.
 data Equal -> [implicit a : Type] -> (erased x : a) -> (erased y : a) -> Type {
   Refl : [implicit a : Type, erased x : a] -> Equal x x;
 }
@@ -1143,7 +1144,7 @@ total fn cong[implicit a : Type, implicit b : Type, erased x : a, erased y : a](
 -- Anything follows from an impossible value.
 total fn absurd[implicit a : Type](v : Void) -> a { match v {} }
 
--- `So b` from `b = True`, and back.
+-- `So b` from `b === True`, and back.
 total fn soTrue[implicit b : _](x0 : So b) -> b === True {
   match x0 {
     Oh => Refl;

@@ -135,7 +135,7 @@ total fn fromList[implicit a : Type](xs : List a) -> Vect (listLength xs) a {
 
 -- ---- reversing (the lengths are rewritten) ----
 
--- `j + S k = S (j + k)`, by recursion on vectors of those lengths.
+-- `j + S k === S (j + k)`, by recursion on vectors of those lengths.
 private total fn plusSuccV[implicit j : _, implicit a : Type, implicit k : _, implicit b : Type](
   x0 : Vect j a,
   ys : Vect k b

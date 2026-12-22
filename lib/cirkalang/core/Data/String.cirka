@@ -376,7 +376,7 @@ fn toInt(x0 : Str) -> Maybe Int {
   }
 }
 
--- The negated number of the digits. (A `case`, not `mapMaybe negate`:
+-- The negated number of the digits. (A `match`, not `mapMaybe negate`:
 -- every branch builds its result, which is returned unboxed, FEAT-1008.)
 private fn negDigits(
   s : String,
