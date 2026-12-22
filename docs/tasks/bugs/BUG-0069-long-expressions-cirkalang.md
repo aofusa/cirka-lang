@@ -168,6 +168,21 @@ cirka check Chain.cirka
      `compile` のフレームが変わると、しきい値のテストの 1,024 段の `else if` で評価器が先に止まり、E1220 と E1010 が
      出た。評価器は推敲の `out_of_stack` にも知らせ (`Ev::with_stack_flag`)、`check_fuel` はそのとき E1220 でなく
      E1010 を (定義ごとに 1 回) 報告する。Lint と全域性の検査の評価器は今までどおり。
+  10. feat/cl-v010-syntax (BUG-0126・BUG-0127) の取り込み (8 巡目、d5bf6c0)。両方の規則を保つ: スタックの予算で
+     止まった評価は定義ごとに 1 回の E1010、どの検査も報告しなかった燃料切れは燃料を戻す前に報告する。
+     - `eval.rs`: BUG-0126 の複写しない印付けを採り、`mark_base_only` と `mark_term` の入口の予算の検査は
+       `stopped_by_stack` を呼ぶ (`out_of_stack` にも知らせる)。
+     - `end_definition` は先に `end_fuel` (BUG-0127) を呼ぶ。定義の診断の範囲がまだその定義のものである間に報告するので、
+       最後の検査の後で予算で止まった定義は E1010 が 1 回 (すでにあれば 0 回) で E1220 は出ず、深すぎる定義として
+       覚えられる。`begin` も、各段の最後の項目の後の `end_definition` もこれを通る。
+     - `probe` (組の型の試し) は `check_fuel` を通るので、試しの中の予算の停止は E1010 になる。試しが自分で出した
+       E1010 は診断と一緒に捨てられ、`check_fuel` か本番の推敲が出し直す。`out_of_stack` も `fuel_span` と同じく
+       保存して戻す。
+     - `main` の検査の前、変位の計算 (型ごとの燃料)、`endless_refinements`、`check_instance_types` (型ごとの燃料) は、
+       `out_of_fuel` を戻す・保存するところで `out_of_stack` も戻す・保存する。捨てた停止が残って、後の本当の燃料切れを
+       E1010 にしない。予算で止まった変位のたどりは今までどおり不変。
+     - BUG-0127 の `probe_stack_cut_keeps_its_error` は、E1220 でなく E1010 が 1 回で E1220 がないことを確かめるように
+       した (深い最初の要素の組の試し)。
 
 ## 計測 (修正後)
 
@@ -192,8 +207,26 @@ cirka check Chain.cirka
 
 指摘なし: 試しの推敲と E1010 の順序、`-O0` の道が `-O0` のビルドと同じこと、`room()` の決定性、リストの位置の変更。
 
+## レビュー (7 巡目に対して)
+
+1. major: 組の型の試し (`probe`) が燃料を使い切ると、その E1220 は捨てられて `fuel_span` だけが残り、定義の残りの誤りが
+   報告されない。7 巡目より前からの不具合で、この不具合の範囲の外なので BUG-0127 に移した (feat/cl-v010-syntax で修正済み、
+   修正 10 で取り込んだ)。
+2. minor: 燃料を自分で持つ評価 (変位の計算、`endless_refinements`) は `out_of_fuel` を保存して戻すが `out_of_stack` を
+   戻さない。そこで捨てた予算の停止が残ると、後の本当の燃料切れが E1220 でなく E1010 になる。→ 修正 10 (BUG-0127 の
+   型ごとの燃料と `check_instance_types` も同じに扱った)。
+3. nit: e487f75 の `check_externs` の前の `end_definition` にテストがない。→ `externs_after_a_deep_constructor_are_reported`
+   (最後の項目のデータ型の構築子の欄が深いとき、extern 関数の E1270 も出る)。
+4. nit: `check_fuel` の E1010、`begin` での `out_of_stack` の戻し、BUG-0127 の道 (試し、最後の検査の後) を推敲の段で
+   確かめるテストがない。→ `fuel_tests` の `stack_cuts_are_reported_as_too_deep` (検査での E1010 が 1 回、次の定義の
+   燃料切れは E1220、最後の検査の後の停止は E1010 が 1 回で E1220 なし、すでに E1010 のある定義では 0 回、試しの停止は
+   E1010 が 1 回で旗は元どおり) と `variance_walks_keep_the_stack_flag` (変位の計算は定義の停止の旗を保ち、自分の停止を
+   残さず、止まった型は不変)、深い最初の要素の組は `probe_stack_cut_keeps_its_error`。
+
 ## 残り
 
+- 8 巡目 (d5bf6c0 から) の CI、リリースビルドでのスタックのテスト (下の 64 KiB の項)、計測 (「計測 (修正後)」) は親の
+  セッションが走らせる。この巡はビルドもテストも走らせていない。
 - インライン化が 1 回の最適化の中で入れ子を 2 倍を超えて深くするプログラムは、大きいスレッドでもスタックが足りないことが
   ある (レビューの 2)。型の深さも測っていない。BUG-0125 に記録した。
 - `compile_core` の、スレッドを作れなかったときの道 (`pipeline.rs` の `spawn_scoped` が失敗した枝) はテストしていない。
