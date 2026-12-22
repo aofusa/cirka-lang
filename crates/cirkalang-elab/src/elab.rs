@@ -7815,14 +7815,19 @@ mod fuel_tests {
     }
 
     /// A data type whose walk runs out of fuel has invariant parameters
-    /// (BUG-0127). Before, the alias that did not unfold (`heavy a`, a
-    /// function of `a`) was `Val::Error`, which counted as no occurrence,
-    /// and `P` was covariant: `P nz` could be used as `P Int`, and its
-    /// function then given a zero. Each data type has fuel of its own:
-    /// `D`, looked at after `P`, still unfolds its alias and is covariant
-    /// (with the fuel shared, it would be invariant). The variances are
-    /// computed again after the elaboration, when the aliases have their
-    /// bodies (the elaboration computes them before the bodies).
+    /// (BUG-0127). Before, an alias that ran out of fuel unfolded to
+    /// `Val::Error`, which counted as no occurrence: `P` below was
+    /// covariant although its field `heavy a` is `a -> Int`. Each data
+    /// type has fuel of its own: `D`, after `P`, still unfolds its alias
+    /// (`sink a`, `Int -> a`) and is covariant; with the fuel shared, it
+    /// would be invariant.
+    ///
+    /// The fields of constructors cannot name definitions (E1121), and
+    /// the variances are computed before the bodies are known, so no
+    /// program makes the walk unfold an alias. The test makes it: after
+    /// the elaboration, the placeholder data types `Box` and `Box2` become
+    /// the aliases `heavy` and `sink`, and the variances are computed
+    /// again.
     #[test]
     fn variance_out_of_fuel_is_invariant() {
         let n22 = format!("{}Z{}", "(S ".repeat(22), ")".repeat(22));
@@ -7839,14 +7844,13 @@ mod fuel_tests {
              sel False a = a -> Int\n\
              heavy : Type -> Type\n\
              heavy a = sel (b {n22}) a\n\
-             light : Type -> Type\n\
-             light a = a -> Int\n\
-             data P a = MkP a (heavy a)\n\
-             data Q a = MkQ a\n\
-             data R a = MkR a (light a)\n\
              sink : Type -> Type\n\
              sink a = Int -> a\n\
-             data D a = MkD (sink a)\n"
+             data Box a = MkBox a\n\
+             data Box2 a = MkBox2 a\n\
+             data P a = MkP a (Box a)\n\
+             data Q a = MkQ a\n\
+             data D a = MkD (Box2 a)\n"
         );
         let found = std::thread::Builder::new()
             .stack_size(64 << 20)
@@ -7854,20 +7858,30 @@ mod fuel_tests {
                 let rp = resolve(&src);
                 let mut e = Elab::new(&rp);
                 e.run();
+                {
+                    let diags = e.diags.borrow();
+                    let errors: Vec<&str> = diags
+                        .iter()
+                        .filter(|d| d.is_error())
+                        .map(|d| d.message.as_str())
+                        .collect();
+                    assert!(errors.is_empty(), "{errors:?}");
+                }
+                let at = |name: &str| rp.globals.iter().position(|g| g.name == name).unwrap();
+                for (from, to) in [("Box", "heavy"), ("Box2", "sink")] {
+                    let def = e.prog.globals[at(to)].clone();
+                    e.prog.globals[at(from)] = def;
+                }
                 e.compute_variances();
-                let of = |name: &str| {
-                    let g = rp.globals.iter().position(|g| g.name == name).unwrap();
-                    e.prog.variances[&GName(g as u32)].clone()
-                };
-                [of("P"), of("Q"), of("R"), of("D")]
+                let of = |name: &str| e.prog.variances[&GName(at(name) as u32)].clone();
+                [of("P"), of("Q"), of("D")]
             })
             .unwrap()
             .join()
             .unwrap();
-        let [p, q, r, d] = found;
+        let [p, q, d] = found;
         assert_eq!(p, [Variance::Inv]);
         assert_eq!(q, [Variance::Co]);
-        assert_eq!(r, [Variance::Inv]);
         assert_eq!(d, [Variance::Co]);
     }
 }
