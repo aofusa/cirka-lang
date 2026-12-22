@@ -4920,3 +4920,88 @@ fn type_at_runtime_helps_are_worded_in_the_syntax_of_what_they_change() {
         [generic("a parameter of multiplicity 0")]
     );
 }
+
+/// A tuple's first element is inferred once to tell a tuple of types
+/// (`(Int, Bool)`), and what that probe reports is dropped (BUG-0127). A
+/// probe that runs out of fuel still leaves E1220 for the definition.
+/// Before, the E1220 of the probe was dropped but its place was kept, so
+/// the real pass did not report its own, and running out of fuel silenced
+/// the later errors of the definition (E1200 for `q`): it had none. The
+/// computation is exponential at a linear depth (`b n` twice for `b (S
+/// n)`), so it runs out of fuel without a deep recursion.
+#[test]
+fn probe_out_of_fuel_keeps_its_error() {
+    // A few times the fuel (2^22 steps): if the bug comes back, the TT
+    // Lint of the looping type is quick to fail on.
+    let n22 = format!("{}Z{}", "(S ".repeat(22), ")".repeat(22));
+    let src = format!(
+        "module Main\n\
+         and2 : Bool -> Bool -> Bool\n\
+         and2 True x = x\n\
+         and2 False _ = False\n\
+         b : Nat -> Bool\n\
+         b Z = True\n\
+         b (S n) = and2 (b n) (b n)\n\
+         sel : Bool -> Type\n\
+         sel True = Int\n\
+         sel False = Int\n\
+         idT : (a : Type) -> a -> a\n\
+         idT a x = x\n\
+         f : Int\n\
+         f = let p = (idT (sel (b {n22})) 1, 2) in let q : Bool = \"s\" in 1\n"
+    );
+    let (failed, cs) = std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let (e, _) = elab(&src);
+            (e.program.is_none(), codes(&e))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(failed, "{cs:?}");
+    assert!(cs.iter().any(|c| c.starts_with("E1220")), "{cs:?}");
+}
+
+/// [`elab_with`], elaborating with a stack budget of `budget` bytes from
+/// here (the parse and the resolution have none).
+fn elab_under_budget(prelude: &str, src: &str, budget: usize) -> Elaborated {
+    let mut files: HashMap<String, String> = HashMap::new();
+    files.insert("Prelude".into(), prelude.into());
+    let mut sm = SourceMap::new();
+    let id = sm.add("Main.cirka", src.to_string());
+    let mut loader = MemLoader(files);
+    let opts = Options {
+        syntax: cirkalang_resolve::Syntax::Legacy,
+        ..Default::default()
+    };
+    let Ok(rp) = resolve_program(&mut sm, id, src, &mut loader, &opts) else {
+        panic!("resolve errors");
+    };
+    cirka_diagnostics::stack::set_budget(budget);
+    elaborate_in(&rp, &sm, false)
+}
+
+/// [`probe_out_of_fuel_keeps_its_error`] for a probe stopped by the stack
+/// budget of the front end, which counts as running out of fuel
+/// (BUG-0070): a first element nested far deeper than the budget.
+#[test]
+fn probe_stack_cut_keeps_its_error() {
+    let deep = format!("{}1{}", "negate (".repeat(3000), ")".repeat(3000));
+    let src = format!(
+        "module Main\n\
+         f : Int\n\
+         f = let p = ({deep}, 2) in let q : Bool = \"s\" in 1\n"
+    );
+    let (failed, cs) = std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            let e = elab_under_budget(PRELUDE, &src, 4 << 20);
+            (e.program.is_none(), codes(&e))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(failed, "{cs:?}");
+    assert!(cs.iter().any(|c| c.starts_with("E1220")), "{cs:?}");
+}

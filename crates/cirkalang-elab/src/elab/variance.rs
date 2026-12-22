@@ -34,12 +34,15 @@ impl Elab<'_> {
             })
             .collect();
         let mut est: Est = datas.iter().map(|(d, n)| (*d, vec![None; *n])).collect();
+        // Each data type is looked at with fuel of its own
+        // (`data_variances`); the fuel of the item is left as it is.
         let saved = (self.fuel.get(), self.out_of_fuel.get());
-        self.fuel.set(FUEL);
-        self.out_of_fuel.set(false);
         // The least fixpoint: an occurrence through a parameter not yet
         // constrained (a recursive one) constrains nothing yet.
-        self.iterate_variances(&datas, &mut est);
+        // The data types whose walk ran out of fuel: invariant, and not
+        // walked again (the walk would use the same fuel each time).
+        let mut spent = HashSet::new();
+        self.iterate_variances(&datas, &mut est, &mut spent);
         // A parameter that nothing constrains is invariant, and so is what
         // goes through it.
         for v in est.values_mut() {
@@ -47,7 +50,7 @@ impl Elab<'_> {
                 *x = Some(Variance::Inv);
             }
         }
-        self.iterate_variances(&datas, &mut est);
+        self.iterate_variances(&datas, &mut est, &mut spent);
         self.prog.variances = est
             .into_iter()
             .map(|(d, v)| {
@@ -61,11 +64,22 @@ impl Elab<'_> {
         self.out_of_fuel.set(saved.1);
     }
 
-    fn iterate_variances(&self, datas: &[(GName, usize)], est: &mut Est) {
+    fn iterate_variances(
+        &self,
+        datas: &[(GName, usize)],
+        est: &mut Est,
+        spent: &mut HashSet<GName>,
+    ) {
         loop {
             let mut changed = false;
             for (d, n) in datas {
+                if spent.contains(d) {
+                    continue;
+                }
                 let found = self.data_variances(*d, *n, est);
+                if self.out_of_fuel.get() {
+                    spent.insert(*d);
+                }
                 let old = &est[d];
                 let new: Vec<Option<Variance>> =
                     old.iter().zip(&found).map(|(a, b)| join(*a, *b)).collect();
@@ -82,10 +96,17 @@ impl Elab<'_> {
 
     /// The variances of the `nparams` parameters of `d` that its type and
     /// constructors show, with `est` for the data types they use.
+    /// A walk that ran out of fuel, or stopped at the stack budget, may
+    /// have missed occurrences (an alias that did not unfold is
+    /// `Val::Error`): its parameters are all invariant (BUG-0127). Each
+    /// data type has fuel of its own, so that a costly one does not make
+    /// the others invariant.
     fn data_variances(&self, d: GName, nparams: usize, est: &Est) -> Vec<Option<Variance>> {
         let Global::Data { ty, cons, .. } = self.prog.get(d) else {
             return vec![Some(Variance::Inv); nparams];
         };
+        self.fuel.set(FUEL);
+        self.out_of_fuel.set(false);
         let ev = self.ev();
         let mut w = Walk {
             ev: &ev,
@@ -140,7 +161,7 @@ impl Elab<'_> {
                 }
             }
         }
-        if w.unclear {
+        if w.unclear || self.out_of_fuel.get() {
             return vec![Some(Variance::Inv); nparams];
         }
         w.out
@@ -225,6 +246,9 @@ impl Walk<'_, '_> {
                     self.occ(a, lvl, Variance::Inv);
                 }
             }
+            // What an evaluation that ran out of fuel left (BUG-0127):
+            // the occurrences in it are not known.
+            Val::Error if self.ev.out_of_fuel.get() => self.unclear = true,
             Val::Type | Val::LType | Val::Lit(_) | Val::Error => {}
         }
     }
