@@ -3961,3 +3961,81 @@ fn cirkalang_long_expressions() {
         }
     });
 }
+
+/// What compiling a long expression in a thread whose stack is only the
+/// declared budget gave ([`cirkalang_passes_after_elaboration_fit_the_stack`]).
+#[derive(Debug, PartialEq)]
+enum StackRoom {
+    /// Compiled down to MIR and LLVM IR.
+    Fits,
+    /// One E1010 (elaboration stopped).
+    TooDeep,
+}
+
+/// Compiles the program at `path` down to MIR and LLVM IR in the current
+/// thread.
+fn stack_room(path: &std::path::Path) -> Result<StackRoom, String> {
+    match compile_cirka(path) {
+        Ok((core, _)) => {
+            let mut opts = cirka_driver::pipeline::Options::new("room");
+            opts.build_dir = cirka_testkit::work_dir("cirkalang-stack-room", "out");
+            cirka_driver::pipeline::compile_core(core, "room", &opts, false)
+                .map(|_| StackRoom::Fits)
+                .map_err(|_| "the Core does not compile".to_string())
+        }
+        Err(e) if e.matches("error[").count() == 1 && e.contains("error[E1010]") => {
+            Ok(StackRoom::TooDeep)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Only the front end asks the stack budget (BUG-0069): the passes after
+/// elaboration (the checks of totality and refinements, lowering to Core,
+/// the Core and MIR passes and the LLVM IR) recurse over the same program
+/// unguarded, with twice the room that the front end may use
+/// (01-architecture.md §4). In a thread whose stack is just the declared
+/// budget, the longest chain of `+` and the longest list literal that
+/// elaborate (found by bisection, to within 5%) go through all of them
+/// without overflowing the stack (which would abort the test).
+#[test]
+fn cirkalang_passes_after_elaboration_fit_the_stack() {
+    const STACK: usize = 16 << 20;
+    let dir = cirka_testkit::work_dir("cirkalang-stack-room", "src");
+    let compile = |shape: &str, n: usize| -> StackRoom {
+        let path = dir.join(format!("{shape}{n}.cirka"));
+        std::fs::write(&path, long_expression(shape, false, n)).unwrap();
+        let result = std::thread::scope(|s| {
+            std::thread::Builder::new()
+                .stack_size(STACK)
+                .spawn_scoped(s, || {
+                    cirka_diagnostics::stack::set_budget(STACK);
+                    stack_room(&path)
+                })
+                .unwrap()
+                .join()
+                .unwrap()
+        });
+        let _ = std::fs::remove_file(&path);
+        result.unwrap_or_else(|e| panic!("{shape} of {n}:\n{e}"))
+    };
+    for shape in ["chain", "list"] {
+        // The largest length that fits is in [lo, hi).
+        let mut lo = 1;
+        let mut hi = 64;
+        while compile(shape, hi) == StackRoom::Fits {
+            lo = hi;
+            hi *= 2;
+            assert!(hi <= 1 << 20, "{shape}: no length is too deep");
+        }
+        while hi - lo > lo / 20 + 1 {
+            let mid = lo + (hi - lo) / 2;
+            match compile(shape, mid) {
+                StackRoom::Fits => lo = mid,
+                StackRoom::TooDeep => hi = mid,
+            }
+        }
+        assert!(lo >= 64, "{shape}: only {lo} terms elaborate");
+        eprintln!("[cirkalang-stack-room] {shape}: {lo} terms fit, {hi} are too deep");
+    }
+}
