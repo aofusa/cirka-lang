@@ -91,6 +91,9 @@ pub struct Ev<'a> {
     /// lowering and the checker, which see elaborated programs, where
     /// `subsetOf a p` is `a`.
     pub strict_refinements: bool,
+    /// Set, besides `out_of_fuel`, when a walk stopped at the stack budget
+    /// ([`Ev::with_stack_flag`]).
+    pub stack_flag: Option<&'a Cell<bool>>,
 }
 
 #[derive(Debug)]
@@ -113,6 +116,24 @@ impl<'a> Ev<'a> {
             fuel,
             out_of_fuel,
             strict_refinements: false,
+            stack_flag: None,
+        }
+    }
+
+    /// The same evaluator, telling `flag` when a walk stopped at the stack
+    /// budget rather than for want of fuel: the elaborator reports that as
+    /// the definition nested too deeply (E1010), not as E1220 (BUG-0069).
+    pub fn with_stack_flag(mut self, flag: &'a Cell<bool>) -> Self {
+        self.stack_flag = Some(flag);
+        self
+    }
+
+    /// A walk stopped at the stack budget of the front end (BUG-0070): the
+    /// evaluation is out of fuel, and [`Ev::stack_flag`] is told.
+    fn stopped_by_stack(&self) {
+        self.out_of_fuel.set(true);
+        if let Some(f) = self.stack_flag {
+            f.set(true);
         }
     }
 
@@ -499,7 +520,7 @@ impl<'a> Ev<'a> {
         // past the stack budget of the front end (BUG-0070), as running out
         // of fuel (E1220).
         if cirka_diagnostics::stack::exhausted() {
-            self.out_of_fuel.set(true);
+            self.stopped_by_stack();
             return None;
         }
         let v = self.unalias(v);
@@ -609,7 +630,7 @@ impl<'a> Ev<'a> {
     /// of fuel (E1220), as for the other walks over types.
     pub fn mark_base_only(&self, lvl: u32, v: &Val) {
         if cirka_diagnostics::stack::exhausted() {
-            self.out_of_fuel.set(true);
+            self.stopped_by_stack();
             return;
         }
         match self.force(v.clone()) {
@@ -677,7 +698,7 @@ impl<'a> Ev<'a> {
     /// yes (and the evaluation is out of fuel, E1220).
     pub fn refined_anywhere(&self, lvl: u32, v: &Val) -> bool {
         if cirka_diagnostics::stack::exhausted() {
-            self.out_of_fuel.set(true);
+            self.stopped_by_stack();
             return true;
         }
         let v = self.unalias(v);
@@ -759,7 +780,7 @@ impl<'a> Ev<'a> {
             return false;
         }
         if cirka_diagnostics::stack::exhausted() {
-            self.out_of_fuel.set(true);
+            self.stopped_by_stack();
             return true;
         }
         match self.prog.get(g) {

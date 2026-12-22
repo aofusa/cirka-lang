@@ -398,6 +398,9 @@ pub struct Elab<'r> {
     meta_reported: RefCell<Vec<bool>>,
     fuel: Cell<u64>,
     out_of_fuel: Cell<bool>,
+    /// Whether the evaluator ran out of fuel because a walk stopped at the
+    /// stack budget ([`Ev::with_stack_flag`]): reported as E1010.
+    out_of_stack: Cell<bool>,
     fuel_span: Cell<Option<Span>>,
     /// Where the diagnostics of the definition being elaborated start in
     /// `diags`: while an E1010 is among them ([`Elab::too_deep`]), what
@@ -633,6 +636,7 @@ impl<'r> Elab<'r> {
             meta_reported: RefCell::new(Vec::new()),
             fuel: Cell::new(FUEL),
             out_of_fuel: Cell::new(false),
+            out_of_stack: Cell::new(false),
             fuel_span: Cell::new(None),
             def_diags: Cell::new(usize::MAX),
             too_deep_defs: RefCell::new(HashSet::new()),
@@ -676,7 +680,8 @@ impl<'r> Elab<'r> {
     /// the refinements in function types are compared exactly: function
     /// values are coerced where they are used (`coerce.rs`).
     fn ev(&self) -> Ev<'_> {
-        let ev = Ev::new(&self.prog, &self.metas, &self.fuel, &self.out_of_fuel);
+        let ev = Ev::new(&self.prog, &self.metas, &self.fuel, &self.out_of_fuel)
+            .with_stack_flag(&self.out_of_stack);
         if self.prog.builtins.coerce.is_some() {
             ev.with_strict_refinements()
         } else {
@@ -837,6 +842,15 @@ impl<'r> Elab<'r> {
     fn check_fuel(&self, span: Span) {
         if self.out_of_fuel.get() && self.fuel_span.get().is_none() {
             self.fuel_span.set(Some(span));
+            // The evaluator stopped at the stack budget: the definition
+            // nests too deeply, reported once (E1010), not as a computation
+            // that does not finish (BUG-0069).
+            if self.out_of_stack.get() {
+                if !self.nested_too_deeply() {
+                    self.report(cirkalang_resolve::nested_too_deeply(span));
+                }
+                return;
+            }
             self.report(
                 self.error(
                     "E1220",
@@ -5904,6 +5918,7 @@ impl<'r> Elab<'r> {
         *self.current.borrow_mut() = name;
         self.fuel.set(FUEL);
         self.out_of_fuel.set(false);
+        self.out_of_stack.set(false);
         self.fuel_span.set(None);
         self.def_too_deep.set(reported_too_deep);
         self.def_diags.set(self.diags.borrow().len());

@@ -108,6 +108,8 @@ cirka check Chain.cirka
   - `cirkalang-elab` の `errors_after_a_deep_definition_are_reported` (深い定義の後の `main` の E1200 を報告する。
     定義の順序を両方)、`deep_signature_and_body_are_reported_once` (署名と本体が深い定義の E1010 は 1 回)、
     `deep_list_patterns_are_reported_at_an_element` (両方の構文)。
+    `coherence_after_a_deep_impl_head_is_reported` (深い `impl` の頭の後の重なり E1252)、
+    `evaluator_stopped_by_the_stack_is_told_apart` (評価器が予算で止まると推敲の印が立つ)。
   - `tests/cirkalang.rs` の `cirkalang_long_expressions`: 20,000 項の `+` の列、20,000 要素のリスト、2,000 段の `else if` を
     両方の構文で Core まで変換する (二乗のままなら 1 件ごとの時間の上限に近づく)。100,000 段の括弧 (legacy) と 100,000 項の
     `+` の列 (両方の構文) は E1010 を 1 回だけ報告し、異常終了しない。
@@ -159,6 +161,13 @@ cirka check Chain.cirka
      捨てた E1010 で誤りを黙らせることはない。
   8. リストのパターンの E1010 も、リストのリテラルと同じく、スタックが尽きた要素の位置に出す (`desugar_pat` で後ろの部分の
      `::` の位置をその最初の要素にした)。
+
+  9. 評価器がスタックの予算で止まったときも E1010 にする (7 巡目)。評価器の型をたどる関数 (`refined_anywhere` など) は
+     予算を使い切ると燃料切れ (`out_of_fuel`) にして止まり、推敲はそれを E1220 (型検査中の評価が燃料を使い切った) として
+     報告していた。スタックが尽きるのが推敲の検査 (`too_deep`) か評価器かはフレームの大きさで決まるので、a745c05 で
+     `compile` のフレームが変わると、しきい値のテストの 1,024 段の `else if` で評価器が先に止まり、E1220 と E1010 が
+     出た。評価器は推敲の `out_of_stack` にも知らせ (`Ev::with_stack_flag`)、`check_fuel` はそのとき E1220 でなく
+     E1010 を (定義ごとに 1 回) 報告する。Lint と全域性の検査の評価器は今までどおり。
 
 ## 計測 (修正後)
 

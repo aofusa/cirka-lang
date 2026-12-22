@@ -4702,3 +4702,32 @@ fn coherence_after_a_deep_impl_head_is_reported() {
         "{codes:?}"
     );
 }
+
+/// A walk of the evaluator that stops at the stack budget leaves it out of
+/// fuel and tells the elaborator's flag, which then reports the definition
+/// as nested too deeply (E1010), not E1220 (BUG-0069: where the stack runs
+/// out, in the evaluator or in the elaborator's own recursion, depends on
+/// the sizes of their frames). Without the flag (Lint, the checker) it is
+/// only out of fuel.
+#[test]
+fn evaluator_stopped_by_the_stack_is_told_apart() {
+    std::thread::spawn(|| {
+        let p = ok("two : Type\ntwo = Int\n");
+        let metas = eval::Metas::default();
+        let fuel = std::cell::Cell::new(eval::FUEL);
+        let out_of_fuel = std::cell::Cell::new(false);
+        let stack = std::cell::Cell::new(false);
+        // No room at all below this frame.
+        cirka_diagnostics::stack::set_budget(0);
+        let ev = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel).with_stack_flag(&stack);
+        assert!(ev.refined_anywhere(0, &tt::Val::Type));
+        assert!(out_of_fuel.get() && stack.get());
+        out_of_fuel.set(false);
+        stack.set(false);
+        let plain = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel);
+        assert!(plain.refined_anywhere(0, &tt::Val::Type));
+        assert!(out_of_fuel.get() && !stack.get());
+    })
+    .join()
+    .unwrap();
+}
