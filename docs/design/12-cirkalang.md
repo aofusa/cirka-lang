@@ -398,7 +398,7 @@ aCHC の軸 (`.hs` は `.js`、`.chs` は `.ts`) に沿ってまとめる。各�
 
 | 部品 | v0.1.0 | 後 (v0.1.X 以降) |
 |------|--------|------------------|
-| 共通基盤 (共通 Core・MIR・Perceus・LLVM・ランタイム・FFI ABI・SMT) | **引き継ぐ**。消去後の Core 以降は構文によらず同じ (spec-v0.1.0.md §6)。v0.1.0 の言語の作業で足したのは診断の JSON 出力 (`cirka-diagnostics`) と bindgen の v2 のプリンタ (FEAT-0306)。性能の改善 (FEAT-0091 の一連、LLVM 23 への更新 FEAT-1000) も共通基盤の側で行い、両フロントエンドが使う | Core の簡約 (BUG-0112・0113。aCHC も使う `cirka-core`)、MIR のバイトコード VM (FEAT-1035)、panic のアンワインド (FEAT-0302、FEAT-0040 の機構) |
+| 共通基盤 (共通 Core・MIR・Perceus・LLVM・ランタイム・FFI ABI・SMT) | **引き継ぐ**。消去後の Core 以降は構文によらず同じ (spec-v0.1.0.md §6)。v0.1.0 の言語の作業で足したのは診断の JSON 出力 (`cirka-diagnostics` と driver の `--error-format=human|json`) と bindgen の v2 のプリンタ (FEAT-0306)。性能の改善 (FEAT-0091 の一連、LLVM 23 への更新 FEAT-1000) も共通基盤の側で行い、両フロントエンドが使う | Core の簡約 (BUG-0112・0113。aCHC も使う `cirka-core`)、MIR のバイトコード VM (FEAT-1035)、panic のアンワインド (FEAT-0302、FEAT-0040 の機構) |
 | CirkaLang のフロントエンド: 構文 (`cirkalang-syntax`) | **作り直す**。v2 のパーサを新設 (レイアウトなし)。同じ AST を作るので推敲以降は構文を知らない。legacy は読み続ける (ADR-151・169) | 構文への改修は v0.1.X (FEAT-0303)。`--lift-requires` (未決事項 35) |
 | 同: 名前解決 (`cirkalang-resolve`) | **改める**。型変数は v2 ではすべて宣言する (束縛されていない小文字は E1101)。関数の型は宣言の順によらない (E1123) | スコープを持つ型変数 (未決事項 18) |
 | 同: 推敲・検査・Core への変換 (`cirkalang-elab`・`-check`・`-lower`) | **引き継ぎ、洗練型を直す**。QTT・消去・Core への変換は v0.0.7 のまま。洗練の比べ方 (変位・別名・インスタンス) と契約を直した (§4.8・§4.9。ADR-170〜177)。診断は指すファイルの構文で書く (ADR-162・178) | 含意による部分型付け・関数以外の宣言の洗練 (未決事項 23・26)、BUG-0115・0116。効果・セッション型・能力の拡張 (spec §11) |
