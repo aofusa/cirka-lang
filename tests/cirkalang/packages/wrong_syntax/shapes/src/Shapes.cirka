@@ -1,3 +1,4 @@
-module Shapes;
+module Shapes
 
-fn area(w : Int, h : Int) -> Int { w * h }
+area : Int -> Int -> Int
+area w h = w * h

@@ -560,7 +560,7 @@ mod tests {
             e.help
         );
         // One default, for the flag, the packages and the resolver.
-        assert_eq!(Syntax::DEFAULT, Syntax::Legacy);
+        assert_eq!(Syntax::DEFAULT, Syntax::V2);
         assert_eq!(Syntax::default(), Syntax::DEFAULT);
         assert_eq!(
             cirkalang_resolve::Options::default().syntax,
@@ -738,18 +738,42 @@ fn main() -> IO () { putStrLn (showInt (first (MkPair 1 "one"))) }
 
     /// A program in the v2 syntax goes through the whole frontend with the
     /// libraries (FEAT-0304), which are in the v2 syntax too (FEAT-0307).
+    /// It needs no flag: v2 is the default syntax (FEAT-0307).
     #[test]
     fn compiles_a_program_in_the_v2_syntax() {
-        assert_eq!(compile_source("v2", V2_MAIN, &["--syntax=v2"]), Ok(()));
-        // The default (legacy) syntax does not read it, and says which
-        // syntax the file is in (E1011, FEAT-0306).
-        let e = compile_source("v2-legacy", V2_MAIN, &[]).unwrap_err();
+        assert_eq!(compile_source("v2", V2_MAIN, &[]), Ok(()));
+        assert_eq!(compile_source("v2-flag", V2_MAIN, &["--syntax=v2"]), Ok(()));
+        // `--syntax=legacy` does not read it, and says which syntax the
+        // file is in (E1011, FEAT-0306).
+        let e = compile_source("v2-legacy", V2_MAIN, &["--syntax=legacy"]).unwrap_err();
         assert!(
             e.contains("error[E1011]: this file is in the v2 syntax")
                 && e.contains("`--syntax=v2`"),
             "{e}"
         );
         assert_eq!(e.matches("error").count(), 1, "{e}");
+    }
+
+    /// A program in the legacy syntax is read in the default syntax (v2)
+    /// unless it says otherwise: E1011, whose help names `--syntax=legacy`
+    /// and the conversion (FEAT-0307). With the flag it compiles.
+    #[test]
+    fn a_legacy_program_without_the_flag_is_one_e1011() {
+        let legacy = "module Main\n\nmain : IO ()\nmain = printInt 42\n";
+        let e = compile_source("legacy-default", legacy, &[]).unwrap_err();
+        assert!(
+            e.contains(
+                "error[E1011]: this file is in the legacy syntax, but it is read in the v2 syntax"
+            ),
+            "{e}"
+        );
+        assert!(e.contains("`--syntax=legacy`"), "{e}");
+        assert!(e.contains("`cirka fmt --to-v2`"), "{e}");
+        assert_eq!(e.matches("error").count(), 1, "{e}");
+        assert_eq!(
+            compile_source("legacy-flag", legacy, &["--syntax=legacy"]),
+            Ok(())
+        );
     }
 
     #[test]

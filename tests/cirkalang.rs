@@ -289,7 +289,8 @@ fn in_v2(tests: &std::path::Path, c: &cirka_testkit::Case) -> bool {
 
 /// Every source of the v2 syntax under tests/ ([`in_v2`], FEAT-0306) that
 /// parses is formatted, to text that is formatted to itself; the sources
-/// are not changed. Those that do not parse are failure tests. The tests
+/// are not changed. Those that do not parse are failure tests, or read in
+/// the other syntax on purpose ([`READ_IN_THE_OTHER_SYNTAX`]). The tests
 /// of `test/v2/` are formatted already (`cirka fmt --check` passes).
 #[test]
 fn cirkalang_fmt_v2_sources() {
@@ -303,7 +304,7 @@ fn cirkalang_fmt_v2_sources() {
         let src = c.source();
         let (_, errs) = cirkalang_syntax::parse_v2(cirka_diagnostics::FileId(0), &src);
         if !errs.is_empty() {
-            if c.name.contains("/fail/") {
+            if c.name.contains("/fail/") || read_in_the_other_syntax(c) {
                 return Outcome::Pass;
             }
             return Outcome::Fail(render_all(&c.name, &src, &errs));
@@ -344,7 +345,7 @@ fn cirkalang_fmt_keeps_a_comment_at_the_end_of_every_line() {
             .collect();
         let (_, errs) = cirkalang_syntax::parse_v2(cirka_diagnostics::FileId(0), &src);
         if !errs.is_empty() {
-            if c.name.contains("/fail/") {
+            if c.name.contains("/fail/") || read_in_the_other_syntax(c) {
                 return Outcome::Pass;
             }
             return Outcome::Fail(render_all(&c.name, &src, &errs));
@@ -981,6 +982,14 @@ const READ_IN_THE_OTHER_SYNTAX: [&str; 2] = [
     "tests/cirkalang/fail/syntax-mode",
     "tests/cirkalang/packages/wrong_syntax",
 ];
+
+/// Whether the test source `c` is one of [`READ_IN_THE_OTHER_SYNTAX`]:
+/// like a failure test, it need not parse in the syntax it is read in.
+fn read_in_the_other_syntax(c: &cirka_testkit::Case) -> bool {
+    let root = repo_root();
+    let rel = c.path.strip_prefix(&root).unwrap_or(c.path.as_path());
+    READ_IN_THE_OTHER_SYNTAX.iter().any(|d| rel.starts_with(d))
+}
 
 /// An error when `out`, the diagnostics of the test source or package at
 /// `path`, say that it is read in the other syntax than the one it is
@@ -2929,18 +2938,18 @@ fn cirkalang_verify_libraries() {
     let mut src = String::new();
     for (k, m) in all.iter().enumerate() {
         if m != "Prelude" {
-            src.push_str(&format!("import {m} as L{k}\n"));
+            src.push_str(&format!("import {m} as L{k};\n"));
         }
     }
-    src.push_str("\nmain : IO ()\nmain = pure ()\n");
+    src.push_str("\nfn main() -> IO () { pure () }\n");
     let dir = cirka_testkit::work_dir("cirkalang-verify-libraries", "all");
     let path = dir.join("Libraries.cirka");
     std::fs::write(&path, src).unwrap();
-    // The program is written in the legacy syntax.
+    // The program is written in the v2 syntax, the default (FEAT-0307).
     let r = compile_cirka_with(
         &path,
         cirka_driver::pipeline::SourceTests::Strip,
-        &["--libraries=verify", "--syntax=legacy"],
+        &["--libraries=verify"],
     );
     match r {
         Ok((_, warnings)) => assert!(warnings.is_empty(), "{warnings}"),

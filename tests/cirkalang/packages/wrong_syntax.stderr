@@ -1,7 +1,8 @@
-error[E1011]: this file is in the v2 syntax, but it is read in the legacy syntax
+error[E1011]: this file is in the legacy syntax, but it is read in the v2 syntax
  --> tests/cirkalang/packages/wrong_syntax/app/../shapes/src/Shapes.cirka:1:14
   |
-1 | module Shapes;
-  |              ^ the legacy syntax stops here
-  = note: the file parses in the v2 syntax; the legacy syntax finds 2 problems in it, the first: expected end of the declaration, found `;`
-  = help: set `syntax = "v2"` under `[package]` in the `cirka.toml` of package `shapes`
+1 | module Shapes
+  |              ^ the v2 syntax stops here
+  = note: the file parses in the legacy syntax; the v2 syntax finds 1 problem in it, the first: expected `;`, found `area`
+  = help: set `syntax = "legacy"` under `[package]` in the `cirka.toml` of package `shapes`
+  = help: or convert it to the v2 syntax with `cirka fmt --to-v2`

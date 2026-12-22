@@ -1,33 +1,39 @@
-module Main
+module Main;
 
 -- mandelbrot (Benchmarks Game algorithm), single-threaded. Prints the
 -- number of points of the n x n grid in the set instead of the PBM bitmap
 -- (as rust/main.rs).
 
-go : Int -> Float -> Float -> Float -> Float -> Bool
-go k zr zi cr ci =
-  if k >= 50 then True
-  else
-    let tr = zr *. zr in
-    let ti = zi *. zi in
-    if tr +. ti >. 4.0 then False
-    else go (k + 1) (tr -. ti +. cr) (2.0 *. zr *. zi +. ci) cr ci
+fn go(k : Int, zr : Float, zi : Float, cr : Float, ci : Float) -> Bool {
+  if (k >= 50) {
+    True
+  } else {
+    let tr = zr *. zr;
+    let ti = zi *. zi;
+    if (tr +. ti >. 4.0) {
+      False
+    } else {
+      go (k + 1) (tr -. ti +. cr) (2.0 *. zr *. zi +. ci) cr ci
+    }
+  }
+}
 
-cols : Int -> Float -> Float -> Int -> Int -> Int
-cols n nf ci x acc =
-  if x >= n then acc
-  else
-    let cr = 2.0 *. toFloat x /. nf -. 1.5 in
-    cols n nf ci (x + 1) (if go 0 0.0 0.0 cr ci then acc + 1 else acc)
+fn cols(n : Int, nf : Float, ci : Float, x : Int, acc : Int) -> Int {
+  if (x >= n) {
+    acc
+  } else {
+    let cr = 2.0 *. toFloat x /. nf -. 1.5;
+    cols n nf ci (x + 1) (if (go 0 0.0 0.0 cr ci) { acc + 1 } else { acc })
+  }
+}
 
-rows : Int -> Float -> Int -> Int -> Int
-rows n nf y acc =
-  if y >= n then acc
-  else rows n nf (y + 1) (cols n nf (2.0 *. toFloat y /. nf -. 1.0) 0 acc)
+fn rows(n : Int, nf : Float, y : Int, acc : Int) -> Int {
+  if (y >= n) { acc } else { rows n nf (y + 1) (cols n nf (2.0 *. toFloat y /. nf -. 1.0) 0 acc) }
+}
 
-main : IO ()
-main = do
-  argc <- argCount
-  arg <- if argc > 0 then getArg 0 else pure "200"
-  let n = parseInt arg
+fn main() -> IO () do {
+  argc <- argCount;
+  arg <- if (argc > 0) { getArg 0 } else { pure "200" };
+  let n = parseInt arg;
   putStrLn (showInt (rows n (toFloat n) 0 0))
+}
