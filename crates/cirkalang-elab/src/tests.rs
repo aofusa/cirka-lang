@@ -2637,6 +2637,93 @@ fn diagnostics_print_terms_in_the_notation_of_their_files() {
     assert_eq!(p.notation_of(dummy), tt::Notation::Legacy);
 }
 
+/// E1263 and E1264 print the refinement, and word their help, in the
+/// notation of the syntax of the file where they are reported (open item
+/// 34 of 12-cirkalang.md §9.1): `refined(d : Int | p)` in a file in the v2
+/// syntax, `{d : Int | p}` in one in the legacy syntax.
+#[test]
+fn refinement_errors_print_in_the_notation_of_their_files() {
+    let find = |e: &Elaborated, code: &str| -> Diagnostic {
+        e.diags
+            .iter()
+            .find(|d| d.code.as_deref() == Some(code))
+            .unwrap_or_else(|| panic!("no {code}: {:?}", codes(e)))
+            .clone()
+    };
+    let has = |xs: &[String], text: &str| xs.iter().any(|x| x.contains(text));
+    let prelude = refine_prelude();
+    // E1264: a refinement inside the type of an implicit parameter.
+    let v2 = elab_v2_with(
+        &prelude,
+        &[],
+        "module Main;\n\
+         data Listed(xs : List Int) { MkListed; }\n\
+         fn firstOf[implicit xs : List (refined(d : Int | primLeInt 1 d))](l : Listed xs) -> Int { 1 }\n",
+    );
+    let d = find(&v2, "E1264");
+    assert!(
+        has(
+            &d.notes,
+            "the refinement `refined(d : Int | primLeInt 1 d)` would not be"
+        ),
+        "{d:?}"
+    );
+    assert!(has(&d.help, "in the parentheses of `fn`"), "{d:?}");
+    let (legacy, _) = elab_with(
+        &prelude,
+        "module Main\n\
+         data Listed (xs : List Int) = MkListed\n\
+         firstOf : {0 xs : List ({d : Int | primLeInt 1 d})} -> Listed xs -> Int\n\
+         firstOf l = 1\n",
+    );
+    let d = find(&legacy, "E1264");
+    assert!(
+        has(
+            &d.notes,
+            "the refinement `{d : Int | primLeInt 1 d}` would not be"
+        ),
+        "{d:?}"
+    );
+    assert!(has(&d.help, "`(x : …) ->`"), "{d:?}");
+    // E1263: a refinement in the head of an `impl`.
+    let v2 = elab_v2_with(
+        &prelude,
+        &[],
+        "module Main;\n\
+         trait Consume(t : Type) { fn consume(t) -> Int; }\n\
+         impl Consume (refined(d : Int | primLeInt 1 d)) { fn consume(d) { 1 } }\n",
+    );
+    let d = find(&v2, "E1263");
+    assert!(
+        has(
+            &d.notes,
+            "the refinement `refined(d : Int | primLeInt 1 d)` would not be checked"
+        ),
+        "{d:?}"
+    );
+    assert!(has(&d.help, "a function that `requires` it"), "{d:?}");
+    let (legacy, _) = elab_with(
+        &prelude,
+        "module Main\n\
+         trait Consume t where\n\
+         \x20 consume : t -> Int\n\
+         impl Consume ({d : Int | primLeInt 1 d}) where\n\
+         \x20 consume d = 1\n",
+    );
+    let d = find(&legacy, "E1263");
+    assert!(
+        has(
+            &d.notes,
+            "the refinement `{d : Int | primLeInt 1 d}` would not be checked"
+        ),
+        "{d:?}"
+    );
+    assert!(
+        has(&d.help, "a function whose parameter has the refined type"),
+        "{d:?}"
+    );
+}
+
 /// A literal whose type is known only later, to be refined (`g (ident
 /// [0])` with `g : List {d : Int | 1 <= d} -> Int`), is marked like a
 /// literal checked against the refinement at once (BUG-0074): before, the
