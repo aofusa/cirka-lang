@@ -60,8 +60,8 @@ fn answer(lin s : TcpStream, buf : String) -> IO () {
   }
 }
 
-fn portArg(x0 : List String) -> Int {
-  match x0 {
+fn portArg(argv : List String) -> Int {
+  match argv {
     p :: _ => parseInt p;
     [] => 0;
   }

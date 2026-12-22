@@ -11,8 +11,8 @@ fn make(d : Int) -> Tree {
   }
 }
 
-fn check(x0 : Tree) -> Int {
-  match x0 {
+fn check(t : Tree) -> Int {
+  match t {
     Leaf => 0;
     Node l r => 1 + check l + check r;
   }
