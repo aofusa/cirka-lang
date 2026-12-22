@@ -95,6 +95,73 @@ pub struct Stats {
     pub static_cons: usize,
     /// Bindings restored because Lint rejected them (release builds only).
     pub reverted: usize,
+    /// The program nests too deeply for the optimizations to recurse over
+    /// within the stack budget ([`too_deep_to_optimize`]): it was left
+    /// unoptimized.
+    pub too_deep: bool,
+}
+
+/// The stack that the optimizations may need for each level of nesting of
+/// an expression (BUG-0069). They recurse over expressions unguarded,
+/// some passes more than once per level (the simplifier's continuations).
+/// In a debug build on a 16 MiB stack, a chain of 512 `+` went through and
+/// one of 1,024 overflowed: 16 to 32 KiB per term of the chain, which is
+/// at least one level. This leaves twice that, and release builds take
+/// less.
+const STACK_PER_LEVEL: usize = 64 << 10;
+
+/// Whether a binding of `p` nests deeper than the optimizations can
+/// recurse over within the stack of the thread: at most
+/// `2 * room / STACK_PER_LEVEL` levels, where `room` is what is left of
+/// the front ends' half of the budget (`cirka_diagnostics::stack::room`)
+/// and the other half is below it. A long chain of operators or a long list literal nests as
+/// deeply as it is long in Core; the front ends let through as much as
+/// half their budget allows, and the optimizations need more stack per
+/// level than they do. Without a declared budget, never.
+fn too_deep_to_optimize(p: &Program) -> bool {
+    let Some(room) = cirka_diagnostics::stack::room() else {
+        return false;
+    };
+    let limit = room.saturating_mul(2) / STACK_PER_LEVEL;
+    p.binds.iter().any(|b| nests_deeper(&b.expr, limit))
+}
+
+/// Whether `e` nests more than `limit` levels deep, found without
+/// recursion.
+pub(crate) fn nests_deeper(e: &Expr, limit: usize) -> bool {
+    let mut todo = vec![(e, 0usize)];
+    while let Some((e, d)) = todo.pop() {
+        if d > limit {
+            return true;
+        }
+        let d = d + 1;
+        match e {
+            Expr::Var(_) | Expr::Global(_) | Expr::Lit(_) | Expr::Panic(..) => {}
+            Expr::Con(_, _, a) | Expr::Prim(_, _, a) | Expr::Extern(_, a) => {
+                todo.extend(a.iter().map(|x| (x, d)))
+            }
+            Expr::App(g, a) => {
+                todo.push((&**g, d));
+                todo.push((&**a, d));
+            }
+            Expr::TyApp(x, _) | Expr::TyLam(_, _, x) | Expr::Cast(x, _) | Expr::Lam(_, x) => {
+                todo.push((&**x, d))
+            }
+            Expr::Let(Bind::NonRec(_, r), b) | Expr::LetStrict(_, r, b) => {
+                todo.push((&**r, d));
+                todo.push((&**b, d));
+            }
+            Expr::Let(Bind::Rec(bs), b) => {
+                todo.extend(bs.iter().map(|(_, r)| (r, d)));
+                todo.push((&**b, d));
+            }
+            Expr::Case(s, _, _, alts) => {
+                todo.push((&**s, d));
+                todo.extend(alts.iter().map(|a| (&a.rhs, d)));
+            }
+        }
+    }
+    false
 }
 
 /// Runs the optimization pipeline.
@@ -104,6 +171,16 @@ pub fn optimize(p: &mut Program) -> Result<(), Diagnostic> {
 
 /// Runs the optimization pipeline and reports what it did.
 pub fn optimize_with_stats(p: &mut Program) -> Result<Stats, Diagnostic> {
+    // A program too deep to recurse over is compiled as without
+    // optimizations: they are optional, and that path recurses less
+    // (BUG-0069).
+    if too_deep_to_optimize(p) {
+        crate::io::split_actions(p)?;
+        return Ok(Stats {
+            too_deep: true,
+            ..Stats::default()
+        });
+    }
     // Libraries are large; optimize only what `main` can reach.
     let mut st = Stats {
         removed_globals: dce_globals(p),

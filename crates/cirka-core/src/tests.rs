@@ -4057,3 +4057,27 @@ fn any_stands_for_a_type_of_any_kind() {
                ((MkBox d v) (con MkBox () d ((@ fmap Any Int Int) d inc v))))))";
     assert_eq!(lint_text(src), "");
 }
+
+/// The depth of nesting that decides whether a program is optimized is
+/// found without recursion, also for a nest far deeper than the stack
+/// would allow recursing over (BUG-0069).
+#[test]
+fn nesting_depth_without_recursion() {
+    let mut e = Expr::int(0);
+    for _ in 0..100 {
+        e = Expr::App(Box::new(Expr::Global("f".into())), Box::new(e));
+    }
+    assert!(opt::nests_deeper(&e, 50));
+    assert!(!opt::nests_deeper(&e, 100));
+    let mut deep = Expr::int(0);
+    for _ in 0..1_000_000 {
+        deep = Expr::Cast(Box::new(deep), Type::int());
+    }
+    assert!(opt::nests_deeper(&deep, 999_999));
+    // Taken apart without recursion too (dropping it recursively could
+    // overflow the test's stack).
+    let mut e = deep;
+    while let Expr::Cast(x, _) = std::mem::replace(&mut e, Expr::int(0)) {
+        e = *x;
+    }
+}

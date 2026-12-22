@@ -3973,14 +3973,13 @@ enum StackRoom {
 }
 
 /// Compiles the program at `path` down to MIR and LLVM IR in the current
-/// thread, printing a line after each pass (`--time-passes`): when a pass
-/// overflows the stack, the last line names the one before it.
+/// thread, with the Core optimizations (`-O2`).
 fn stack_room(path: &std::path::Path) -> Result<StackRoom, String> {
     let mut sm = SourceMap::new();
     let mut roots = vec![path.parent().unwrap().to_path_buf()];
     roots.extend(cirka::lib_roots());
     let mut opts = cirka_driver::pipeline::Options::new("room");
-    opts.time_passes = true;
+    opts.opt_level = 2;
     opts.frontend_flags
         .extend(cirka_integration::syntax_flag(path));
     opts.build_dir = cirka_testkit::work_dir("cirkalang-stack-room", "out");
@@ -4011,10 +4010,13 @@ fn stack_room(path: &std::path::Path) -> Result<StackRoom, String> {
 /// elaboration (the checks of totality and refinements, lowering to Core,
 /// the Core and MIR passes and the LLVM IR) recurse over the same program
 /// unguarded, with twice the room that the front end may use
-/// (01-architecture.md §4). In a thread whose stack is just the declared
-/// budget, the longest chain of `+` and the longest list literal that
-/// elaborate (found by bisection, to within 5%) go through all of them
-/// without overflowing the stack (which would abort the test).
+/// (01-architecture.md §4). The Core optimizations need more than that per
+/// level and leave a program that nests too deeply for them unoptimized
+/// (`opt::too_deep_to_optimize`). In a thread whose stack is just the
+/// declared budget, the longest chain of `+`, list literal and chain of
+/// `else if` that elaborate (found by bisection, to within 5%), and the
+/// shortest that do not, go through all of them without overflowing the
+/// stack (which would abort the test).
 #[test]
 fn cirkalang_passes_after_elaboration_fit_the_stack() {
     const STACK: usize = 16 << 20;
@@ -4022,7 +4024,6 @@ fn cirkalang_passes_after_elaboration_fit_the_stack() {
     let compile = |shape: &str, n: usize| -> StackRoom {
         let path = dir.join(format!("{shape}{n}.cirka"));
         std::fs::write(&path, long_expression(shape, false, n)).unwrap();
-        eprintln!("[cirkalang-stack-room] {shape} of {n}:");
         let result = std::thread::scope(|s| {
             std::thread::Builder::new()
                 .stack_size(STACK)
@@ -4037,7 +4038,7 @@ fn cirkalang_passes_after_elaboration_fit_the_stack() {
         let _ = std::fs::remove_file(&path);
         result.unwrap_or_else(|e| panic!("{shape} of {n}:\n{e}"))
     };
-    for shape in ["chain", "list"] {
+    for shape in ["chain", "list", "else_if"] {
         // A short one first: the passes on the libraries fit too.
         assert_eq!(compile(shape, 1), StackRoom::Fits);
         // The largest length that fits is in [lo, hi).
