@@ -5243,3 +5243,31 @@ fn probe_stack_cut_keeps_its_error() {
     assert_eq!(deep, 1, "{cs:?}");
     assert!(!cs.iter().any(|c| c.starts_with("E1220")), "{cs:?}");
 }
+
+/// [`probe_stack_cut_keeps_its_error`] with the probes nested: the first
+/// element of the tuple is a tuple, so its probe runs inside the outer
+/// one. E1010 once and no E1220 (BUG-0069): the cut seen by the inner
+/// probe stays set for the outer one, which drops the inner E1010 and
+/// reports it again.
+#[test]
+fn nested_probe_stack_cut_keeps_its_error() {
+    let deep = format!("{}1{}", "negate (".repeat(3000), ")".repeat(3000));
+    let src = format!(
+        "module Main\n\
+         f : Int\n\
+         f = let p = (({deep}, 2), 3) in 1\n"
+    );
+    let (failed, cs) = std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            let e = elab_under_budget(PRELUDE, &src, 4 << 20);
+            (e.program.is_none(), codes(&e))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(failed, "{cs:?}");
+    let deep = cs.iter().filter(|c| c.starts_with("E1010")).count();
+    assert_eq!(deep, 1, "{cs:?}");
+    assert!(!cs.iter().any(|c| c.starts_with("E1220")), "{cs:?}");
+}

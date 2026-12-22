@@ -882,6 +882,16 @@ impl<'r> Elab<'r> {
     /// A walk of the probe cut at the stack budget is reported the same
     /// way, as E1010 ([`Elab::check_fuel`], BUG-0069): an E1010 that the
     /// probe reported itself is dropped with its diagnostics.
+    ///
+    /// A cut inside the probe stays set after it: a probe around this one
+    /// (the tuple probe nests, `((deep, 2), 3)`) drops the E1010 reported
+    /// here and reports it again, and must see the cut, or it reports
+    /// E1220 for it. That misreports no later run-out of the definition:
+    /// a cut leaves the evaluation out of fuel and `check_fuel` has set
+    /// `fuel_span`, so nothing in the definition is reported as a run-out
+    /// again; the places that reset `out_of_fuel` (`begin`, `main`,
+    /// `check_instance_types`) reset this flag too, and those that save it
+    /// (the variances, `endless_refinements`) save both.
     fn probe<T>(&self, span: Span, f: impl FnOnce() -> T) -> T {
         let diags = self.diags.borrow().len();
         let uses = self.erased_uses.borrow().len();
@@ -893,9 +903,8 @@ impl<'r> Elab<'r> {
         // The place of an E1220 that was dropped is dropped too.
         self.fuel_span.set(reported);
         self.check_fuel(span);
-        // The probe's cut is reported now (or the definition's run-out
-        // was): it does not decide how a later one is reported.
-        self.out_of_stack.set(stack);
+        // A cut inside is kept for the probes around this one.
+        self.out_of_stack.set(stack || self.out_of_stack.get());
         r
     }
 
@@ -8143,7 +8152,9 @@ mod fuel_tests {
     /// diagnostics, and `check_fuel` reports it again), and after the last
     /// check of a definition (`end_definition`, from `begin` or after the
     /// last item). `begin` resets the flag: a run-out of fuel of the next
-    /// definition is E1220, and so is one after a probe's cut.
+    /// definition is E1220. A probe's cut stays set (for the probes
+    /// around it, [`Elab::probe`]), and a later run-out of the same
+    /// definition is not reported again.
     #[test]
     fn stack_cuts_are_reported_as_too_deep() {
         let rp = resolve(
@@ -8183,7 +8194,7 @@ mod fuel_tests {
         e.end_definition();
         assert_eq!(too_deep_errors(&e), [f.1, h.1, k.1]);
         // A probe that reported E1010 and was cut: E1010 at the probe,
-        // once, and the flag is as it was before the probe.
+        // once, and the flag stays set.
         e.begin(p.0.clone());
         let probed = e.probe(p.1, || {
             e.report(cirkalang_resolve::nested_too_deeply(p.1));
@@ -8192,10 +8203,38 @@ mod fuel_tests {
         });
         assert_eq!(probed, 7);
         assert_eq!(too_deep_errors(&e), [f.1, h.1, k.1, p.1]);
-        assert!(!e.out_of_stack.get());
+        assert!(e.out_of_stack.get());
+        // A later run-out of the same definition: nothing more.
+        e.out_of_fuel.set(true);
+        e.check_fuel(p.1);
         e.end_definition();
         assert_eq!(too_deep_errors(&e).len(), 4);
         assert_eq!(fuel_errors(&e), [g.1]);
+    }
+
+    /// A cut inside nested probes (a tuple whose first element is a tuple,
+    /// `f = let p = ((deep, 2), 3) in 1`) is E1010 once, and no E1220
+    /// (BUG-0069). Before, the inner probe reported E1010 and cleared the
+    /// flag; the outer one dropped that E1010 and, seeing the run-out
+    /// without the flag, reported E1220.
+    #[test]
+    fn nested_probes_keep_the_cut() {
+        let rp = resolve("module Main\nf : Int\nf = 1\n");
+        let e = Elab::new(&rp);
+        let k = rp.globals.iter().position(|g| g.name == "f").unwrap();
+        let (f, span) = (e.prog.names[k].clone(), rp.globals[k].span);
+        e.begin(f);
+        e.probe(span, || {
+            e.probe(span, || {
+                e.report(cirkalang_resolve::nested_too_deeply(span));
+                cut(&e);
+            })
+        });
+        assert_eq!(too_deep_errors(&e), [span]);
+        assert!(fuel_errors(&e).is_empty());
+        e.end_definition();
+        assert_eq!(too_deep_errors(&e), [span]);
+        assert!(fuel_errors(&e).is_empty());
     }
 
     /// The walks over types with fuel of their own (the variances, BUG-0127)
