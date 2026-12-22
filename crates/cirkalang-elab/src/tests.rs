@@ -4533,21 +4533,38 @@ fn type_at_runtime_helps_are_worded_in_the_syntax_of_what_they_change() {
 /// probe that runs out of fuel still leaves E1220 for the definition.
 /// Before, the E1220 of the probe was dropped but its place was kept, so
 /// the real pass did not report its own, and running out of fuel silenced
-/// the later errors of the definition (E1200 for `q`): it had none.
+/// the later errors of the definition (E1200 for `q`): it had none. The
+/// computation is exponential at a linear depth (`b n` twice for `b (S
+/// n)`), so it runs out of fuel without a deep recursion.
 #[test]
 fn probe_out_of_fuel_keeps_its_error() {
-    let (e, _) = elab(
+    let n40 = format!("{}Z{}", "(S ".repeat(40), ")".repeat(40));
+    let src = format!(
         "module Main\n\
-         spin : Nat -> Type\n\
-         spin Z = Int\n\
-         spin (S n) = spin (S n)\n\
+         and2 : Bool -> Bool -> Bool\n\
+         and2 True x = x\n\
+         and2 False _ = False\n\
+         b : Nat -> Bool\n\
+         b Z = True\n\
+         b (S n) = and2 (b n) (b n)\n\
+         sel : Bool -> Type\n\
+         sel True = Int\n\
+         sel False = Int\n\
          idT : (a : Type) -> a -> a\n\
          idT a x = x\n\
          f : Int\n\
-         f = let p = (idT (spin (S Z)) 1, 2) in let q : Bool = \"s\" in 1\n",
+         f = let p = (idT (sel (b {n40})) 1, 2) in let q : Bool = \"s\" in 1\n"
     );
-    let cs = codes(&e);
-    assert!(e.program.is_none(), "{cs:?}");
+    let (failed, cs) = std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let (e, _) = elab(&src);
+            (e.program.is_none(), codes(&e))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(failed, "{cs:?}");
     assert!(cs.iter().any(|c| c.starts_with("E1220")), "{cs:?}");
 }
 

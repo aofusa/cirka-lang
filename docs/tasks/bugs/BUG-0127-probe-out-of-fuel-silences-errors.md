@@ -25,16 +25,28 @@
 legacy の構文で (単体テスト `probe_out_of_fuel_keeps_its_error` と同じ):
 
 ```
-spin : Nat -> Type
-spin Z = Int
-spin (S n) = spin (S n)
+and2 : Bool -> Bool -> Bool
+and2 True x = x
+and2 False _ = False
+
+b : Nat -> Bool
+b Z = True
+b (S n) = and2 (b n) (b n)
+
+sel : Bool -> Type
+sel True = Int
+sel False = Int
 
 idT : (a : Type) -> a -> a
 idT a x = x
 
 f : Int
-f = let p = (idT (spin (S Z)) 1, 2) in let q : Bool = "s" in 1
+f = let p = (idT (sel (b (S (S … (S Z)…)))) 1, 2) in let q : Bool = "s" in 1   -- S を 40 回
 ```
+
+`b` は深さに比例する再帰で指数の仕事をするので、評価器のスタックを深く使わずに燃料 (1,000,000 歩) を使い切る。
+(はじめは `spin (S n) = spin (S n)` で試したが、評価器が 1 歩ごとに再帰するので、スタックの予算のない単体テストでは燃料より
+先にスレッドのスタックがあふれた。)
 
 `f` について E1220 も E1200 も出ない。スタックの予算で止まる場合も同じ (最初の要素を深く入れ子にした
 `probe_stack_cut_keeps_its_error`)。
@@ -51,7 +63,10 @@ f = let p = (idT (spin (S Z)) 1, 2) in let q : Bool = "s" in 1
   **型の誤った (証明が成り立たない) プログラムが診断なしにコード生成まで進む**。証明の項が誤っていても受け入れられるので、
   証明に頼る最適化や `rewrite` で健全性が崩れうる。
 
-(読み取りによる。実行での確認は回帰テストの CI で行う。)
+観測 (修正前の c505621 の CI、run 51130739865): `probe_stack_cut_keeps_its_error` は想定どおり失敗し、出た「誤り」は
+内部エラーの `` : TT Lint: in `Main.f`: error term in an elaborated program `` だけだった (E1220 も E1200 もない)。
+`probe_out_of_fuel_keeps_its_error` は当時 `spin` を使っていて、上のとおりスタックがあふれたため、上の指数の計算に
+書き直した。
 
 ## 期待される動作
 
