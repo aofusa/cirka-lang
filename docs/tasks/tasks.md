@@ -475,5 +475,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0122](bugs/BUG-0122-v2-diagnostics-legacy-wording.md) | v2 のファイルの診断の文と案内に legacy の書き方 (多重度の数字など) が残る | done | minor | FEAT-0307, FEAT-0306 |
 | [BUG-0123](bugs/BUG-0123-show-string-invalid-utf8.md) | Prelude の `show` が、UTF-8 でない文字列で範囲の外を読み、別のバイトを書く | todo | minor | BUG-0111 |
 | [BUG-0124](bugs/BUG-0124-erased-match-reported-twice.md) | 消去された変数での場合分けが、同じ位置で E0304 を 2 回報告する | todo | minor | BUG-0122 |
+| [BUG-0127](bugs/BUG-0127-probe-out-of-fuel-silences-errors.md) | 組の型かどうかを調べる試しの推論が燃料を使い切ると、その定義の残りの誤りが報告されない | in-progress | major | BUG-0069, BUG-0070, BUG-0081 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
