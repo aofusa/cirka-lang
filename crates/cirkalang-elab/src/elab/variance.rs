@@ -39,7 +39,10 @@ impl Elab<'_> {
         let saved = (self.fuel.get(), self.out_of_fuel.get());
         // The least fixpoint: an occurrence through a parameter not yet
         // constrained (a recursive one) constrains nothing yet.
-        self.iterate_variances(&datas, &mut est);
+        // The data types whose walk ran out of fuel: invariant, and not
+        // walked again (the walk would use the same fuel each time).
+        let mut spent = HashSet::new();
+        self.iterate_variances(&datas, &mut est, &mut spent);
         // A parameter that nothing constrains is invariant, and so is what
         // goes through it.
         for v in est.values_mut() {
@@ -47,7 +50,7 @@ impl Elab<'_> {
                 *x = Some(Variance::Inv);
             }
         }
-        self.iterate_variances(&datas, &mut est);
+        self.iterate_variances(&datas, &mut est, &mut spent);
         self.prog.variances = est
             .into_iter()
             .map(|(d, v)| {
@@ -61,11 +64,22 @@ impl Elab<'_> {
         self.out_of_fuel.set(saved.1);
     }
 
-    fn iterate_variances(&self, datas: &[(GName, usize)], est: &mut Est) {
+    fn iterate_variances(
+        &self,
+        datas: &[(GName, usize)],
+        est: &mut Est,
+        spent: &mut HashSet<GName>,
+    ) {
         loop {
             let mut changed = false;
             for (d, n) in datas {
+                if spent.contains(d) {
+                    continue;
+                }
                 let found = self.data_variances(*d, *n, est);
+                if self.out_of_fuel.get() {
+                    spent.insert(*d);
+                }
                 let old = &est[d];
                 let new: Vec<Option<Variance>> =
                     old.iter().zip(&found).map(|(a, b)| join(*a, *b)).collect();

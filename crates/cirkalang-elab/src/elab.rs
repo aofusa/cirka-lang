@@ -7819,7 +7819,8 @@ mod fuel_tests {
     /// function of `a`) was `Val::Error`, which counted as no occurrence,
     /// and `P` was covariant: `P nz` could be used as `P Int`, and its
     /// function then given a zero. Each data type has fuel of its own:
-    /// `Q`, looked at after `P`, is still covariant. The variances are
+    /// `D`, looked at after `P`, still unfolds its alias and is covariant
+    /// (with the fuel shared, it would be invariant). The variances are
     /// computed again after the elaboration, when the aliases have their
     /// bodies (the elaboration computes them before the bodies).
     #[test]
@@ -7842,7 +7843,10 @@ mod fuel_tests {
              light a = a -> Int\n\
              data P a = MkP a (heavy a)\n\
              data Q a = MkQ a\n\
-             data R a = MkR a (light a)\n"
+             data R a = MkR a (light a)\n\
+             sink : Type -> Type\n\
+             sink a = Int -> a\n\
+             data D a = MkD (sink a)\n"
         );
         let found = std::thread::Builder::new()
             .stack_size(64 << 20)
@@ -7855,14 +7859,15 @@ mod fuel_tests {
                     let g = rp.globals.iter().position(|g| g.name == name).unwrap();
                     e.prog.variances[&GName(g as u32)].clone()
                 };
-                [of("P"), of("Q"), of("R")]
+                [of("P"), of("Q"), of("R"), of("D")]
             })
             .unwrap()
             .join()
             .unwrap();
-        let [p, q, r] = found;
+        let [p, q, r, d] = found;
         assert_eq!(p, [Variance::Inv]);
         assert_eq!(q, [Variance::Co]);
         assert_eq!(r, [Variance::Inv]);
+        assert_eq!(d, [Variance::Co]);
     }
 }
