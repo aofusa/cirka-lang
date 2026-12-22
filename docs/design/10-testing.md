@@ -175,6 +175,44 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 
 `scripts/memcheck.sh`、`scripts/compat.sh`、`scripts/bench.sh` は時間がかかるため任意実行 (マイルストーン完了時・CirkaLang のリリース時は必須)。
 
+`scripts/ci.sh` は段階の名前を引数に取れる (FEAT-1036)。引数なしは上のすべてをこの順に実行する (ローカルの実行は変わらない)。
+
+| 引数 | 内容 |
+|------|------|
+| `lint` (`fmt`、`clippy`) | `cargo fmt --check`、`cargo clippy` |
+| `build-runtime` | ランタイムの 3 種 (release・debug・tsan) |
+| `env-checks` (`tsan`、`vulkan-headers`、`vulkan-compute`、`blas`) | TSan・Vulkan・BLAS の確認 (なければ失敗) |
+| `tests`、`runtime-release` | `cargo test --workspace`、ランタイムの単体テスト (最適化) |
+| `unit` | `cirka-runtime` 以外のクレートの単体テストとドキュメントテスト |
+| `runtime` | `cirka-runtime` の単体テスト (debug と最適化) |
+| `test <バイナリ> [cargo の引数] [-- libtest の引数]` | `tests/` の統合テスト 1 つ (`core`、`mir`、`achc` など) |
+| `build`、`list`、`fresh` | CI のビルド・テスト一覧・再コンパイルの有無の確認 |
+
+`CIRKA_TEST_NOCAPTURE=1` を付けるとテストを `--nocapture` で動かす。ハーネスの `skipped` の行と各スイートの集計 (`[achc-run] 237 passed, 0 failed, 3 skipped`) がログに残り、`scripts/test-counts.py` が数える。
+
+### 6.1 GitHub Actions (`.github/workflows/ci.yml`, FEAT-1036)
+
+**ローカルの Docker での実行が基準である。** GitHub の CI は、その実行と各テストバイナリの件数が一致すると確かめられるまで、補助として扱う (一致の確認は `scripts/test-counts.py` で行う。後述)。
+
+- **起動**: `ci/**` ブランチへの push だけ。ほかのトリガーはなく、main は変更も実行もしない。権限は `contents: read` のみで、シークレットは使わず、リポジトリにもレジストリにも書き込まない。使うアクションは公式 (`actions/*`) だけで、完全なコミット SHA に固定してバージョンをコメントに書く。同じ ref の古い実行は `concurrency` で取り消す。
+- **イメージ**: Dockerfile からランナー上で `docker build` する (`scripts/ci-docker.sh`。USER_UID はランナーの uid、USER_GID は同じ値にする。ランナーのグループ ID がイメージ内のグループと衝突しうるため)。`docker save` した tarball (zstd) を `actions/cache` に Dockerfile のハッシュで保存し、次回以降は読み込むだけにする。ビルド前に事前インストールの SDK を消してディスクを空ける (`scripts/ci-host.sh free-disk`)。コンテナは compose.yaml と同じく `--security-opt seccomp=docker/seccomp.json`・スタック無制限・チェックアウトを `/work` に置いて動かす。ランナーの `vm.mmap_rnd_bits` は 28 に下げる (TSan のため)。
+- **ビルドは 1 回**: `build` ジョブがランタイム 3 種・`cargo test --workspace --no-run`・`cargo build -p achc -p cirka`・`cargo test --release -p cirka-runtime --lib --no-run` までコンパイルし (`CARGO_INCREMENTAL=0`)、`target/` と cargo のレジストリをコミットごとのキーでキャッシュする (キャッシュがなければ同じブランチの直前のビルドから始める)。テストのジョブはそれを復元するだけで、再コンパイルしない。cargo は更新時刻で再ビルドを決めるため、`scripts/ci-mtime.py` が全ファイルの更新時刻を最後にそのファイルを変えたコミットの時刻に戻し (履歴をすべて取得する)、キャッシュの元のコミットから変わったファイルだけを現在時刻にする。テストの各ジョブは `scripts/ci.sh fresh` で再コンパイルがないことを確かめ、あれば警告する。
+- **ジョブ** (テストのジョブは同時に 6 つまで。`max-parallel: 6`): 各統合テストの先頭で TSan・Vulkan・BLAS の確認 (`env-checks`) を行い、ハーネスが黙ってスキップする構成を CI では許さない。ログの `skipped` の行にこれらが現れたら失敗にする。
+
+| ジョブ | 内容 | 目安 (4 コア) |
+|--------|------|---------------|
+| `lint` | fmt・clippy | 数分 |
+| `unit` | 各クレートの単体テスト・ドキュメントテスト | 数分 |
+| `runtime` | `env-checks`、`cirka-runtime` の単体テスト (debug・最適化) | 数分 |
+| `achc-run` / `achc-diff` / `achc-rest` | `tests/achc.rs` を関数名で分割 (`achc_run`、`achc_diff`、残り) | ローカルで 39 分かかる 1 つを 3 つに |
+| `cirkalang-run` / `cirkalang-rest` | `tests/cirkalang.rs` を分割 (`cirkalang_run` と `cirkalang_type_errors`、残り) | ローカルで 19 分以上 |
+| `misc` | `core`・`mir`・`driver`・`harness_selftest`・`workspace`・`achc_compat`・`bench`・`bindgen` | 15〜20 分 |
+
+  分割した最後のジョブは `--skip` で「そのほか全部」を動かすので、テスト関数は必ずどれか 1 つに入る。さらに `report` ジョブが `scripts/ci.sh list` (`--list`) の件数と各ジョブの合計を照合し、どのジョブにも入らない (または 2 つに入る) テストがあれば失敗にする。
+- **モード**: push するブランチの先頭コミットのメッセージで選ぶ (空のコミットを積む)。`ci-mode: bless` は `CIRKA_BLESS=1`・`ACHC_BLESS=1` でテストを動かし、各ジョブの `git diff --binary` を成果物 `patch-<ジョブ>` に出す (期待出力はこのパッチを当てて更新する)。`ci-shards: a,b` は指定したジョブだけ、`ci-filter: <引数>` は統合テストのジョブの `cargo test` の引数 (ジョブ自身のテストの選択の代わり。1 つの失敗の再実行用) を指す。何も書かなければ全ジョブを動かす。詳細はワークフローの先頭に書く。
+- **件数と成果物**: `scripts/test-counts.py` がログからテストバイナリごとの passed / failed / ignored (分割したバイナリは足し合わせる) とハーネスの `skipped` の行の数を正規化して出す。CI は各ジョブの件数を `$GITHUB_STEP_SUMMARY` に書き、ログと件数を成果物として 7 日間残す。ローカルのログ (`CIRKA_TEST_NOCAPTURE=1 scripts/ci.sh`) に同じスクリプトを使い、CI の `report` ジョブの出力 (成果物 `totals`) と `diff` すれば、一致を確かめられる。
+- **キャッシュの制約**: キャッシュはブランチごとに分かれ (別の `ci/**` ブランチのキャッシュは読めない)、リポジトリ全体で 10 GB までで古いものから消える。イメージの tarball と `target/` が主な使用量である。
+
 ## 7. 遠隔環境での GUI 検証 (任意)
 
 - Docker 内では GUI を扱わない (ADR-028)。ウィンドウを使う検証は、利用者が `.env` に設定した macOS / Windows のホストで `scripts/remote.sh` を使って手動で行う ([15-gpu-and-remote.md](15-gpu-and-remote.md), FEAT-0052, 0290)。
