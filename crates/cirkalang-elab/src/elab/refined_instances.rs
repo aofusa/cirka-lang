@@ -291,7 +291,10 @@ impl Elab<'_> {
         if self.has_error(cx, &arg) || written.is_some_and(|(g, k)| self.refined_param(g, k)) {
             return true;
         }
-        let what = format!("the instance for `{}` is chosen here", self.show(span, cx, goal));
+        let what = format!(
+            "the instance for `{}` is chosen here",
+            self.show(span, cx, goal)
+        );
         let kind = self.refined_kind(tr);
         self.report(self.refined_instance_error(cx, kind, &arg, span, &what, true));
         true

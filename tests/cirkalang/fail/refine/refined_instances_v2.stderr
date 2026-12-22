@@ -10,7 +10,7 @@ error[E1200]: type mismatch
    |
 24 | fn firstNZ[Dflt (List (refined(d : Int | d /= 0)))]() -> List (refined(d : Int | d /= 0)) { dflt }
    |                                                                                             ^^^^
-   = note: expected `List {d : Int | d /= 0}`
+   = note: expected `List refined(d : Int | d /= 0)`
    = note:    found `_ _`
    = note: expected (unfolded) `List Int`
    = note:    found (unfolded) `_ _`
@@ -21,75 +21,75 @@ error[E1263]: a refined type cannot choose an instance
    |
 58 | fn useLate(ys : List nz) -> Int { late ys }
    |                                   ^^^^^^^ the instance for `Consume (List nz)` is chosen here
-   = note: instances are chosen by base types: the refinement `{d : Int | d /= 0}` would not be checked
+   = note: instances are chosen by base types: the refinement `refined(d : Int | d /= 0)` would not be checked
    = help: use `List Int` instead of `List nz` here, and check the refinement where it is needed (with `if`)
 error[E1263]: a refined type cannot choose an instance
   --> tests/cirkalang/fail/refine/refined_instances_v2.cirka:62:23
    |
 62 | fn useAtNZ() -> Int { useAt (refined(d : Int | d /= 0)) 5 }
-   |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the instance for `Consume {d : Int | d /= 0}` is chosen here
-   = note: instances are chosen by base types: the refinement `{d : Int | d /= 0}` would not be checked
-   = help: use `Int` instead of `{d : Int | d /= 0}` here, and check the refinement where it is needed (with `if`)
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the instance for `Consume refined(d : Int | d /= 0)` is chosen here
+   = note: instances are chosen by base types: the refinement `refined(d : Int | d /= 0)` would not be checked
+   = help: use `Int` instead of `refined(d : Int | d /= 0)` here, and check the refinement where it is needed (with `if`)
 error[E1263]: a refined type cannot choose an instance
   --> tests/cirkalang/fail/refine/refined_instances_v2.cirka:14:14
    |
 14 | impl Consume (refined(d : Int | d /= 0)) {
    |              ^^^^^^^^^^^^^^^^^^^^^^^^^^^ a refinement in the head of an `impl`
-   = note: instances are chosen by base types: the refinement `{d : Int | d /= 0}` would not be checked
+   = note: instances are chosen by base types: the refinement `refined(d : Int | d /= 0)` would not be checked
    = help: write the base type `Int` here, and check the refinement in the methods (with `if`, or by calling a function that `requires` it) or where the values are made
 error[E1263]: a refined type cannot choose an instance
   --> tests/cirkalang/fail/refine/refined_instances_v2.cirka:24:23
    |
 24 | fn firstNZ[Dflt (List (refined(d : Int | d /= 0)))]() -> List (refined(d : Int | d /= 0)) { dflt }
    |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^ a refinement in a constraint
-   = note: instances are chosen by base types: the refinement `{d : Int | d /= 0}` would not be checked
+   = note: instances are chosen by base types: the refinement `refined(d : Int | d /= 0)` would not be checked
    = help: write the base type `Int` here, and check the refinement in the methods (with `if`, or by calling a function that `requires` it) or where the values are made
 error[E1263]: a refined type cannot choose an instance
   --> tests/cirkalang/fail/refine/refined_instances_v2.cirka:26:22
    |
 26 | fn dfltNZ[Dflt (List nz2)]() -> Int { 1 }
    |                      ^^^ a refinement in a constraint
-   = note: instances are chosen by base types: the refinement `{d : Int | d /= 0}` would not be checked
+   = note: instances are chosen by base types: the refinement `refined(d : Int | d /= 0)` would not be checked
    = help: write the base type `Int` here, and check the refinement in the methods (with `if`, or by calling a function that `requires` it) or where the values are made
 error[E1263]: a refined type cannot choose an instance
   --> tests/cirkalang/fail/refine/refined_instances_v2.cirka:28:47
    |
 28 | fn asked[implicit es : List Type, Has (Reader nz) es]() -> Eff es Int { ask }
    |                                               ^^ a refinement in a `Has` constraint
-   = note: the handler of an effect is found by its base type: the refinement `{d : Int | d /= 0}` would not be checked
+   = note: the handler of an effect is found by its base type: the refinement `refined(d : Int | d /= 0)` would not be checked
    = help: write the base type `Int` here, and check the refinement where the values of the effect are used (with `if`)
 error[E1263]: a refined type cannot choose an instance
   --> tests/cirkalang/fail/refine/refined_instances_v2.cirka:30:53
    |
 30 | fn askedDirect[implicit es : List Type, Has (Reader (refined(d : Int | d /= 0))) es]() -> Eff es Int { ask }
    |                                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^ a refinement in a `Has` constraint
-   = note: the handler of an effect is found by its base type: the refinement `{d : Int | d /= 0}` would not be checked
+   = note: the handler of an effect is found by its base type: the refinement `refined(d : Int | d /= 0)` would not be checked
    = help: write the base type `Int` here, and check the refinement where the values of the effect are used (with `if`)
 error[E1263]: a refined type cannot choose an instance
   --> tests/cirkalang/fail/refine/refined_instances_v2.cirka:34:19
    |
 34 | impl Consume (Box (refined(d : Int | d /= 0))) {
    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^ a refinement in the head of an `impl`
-   = note: instances are chosen by base types: the refinement `{d : Int | d /= 0}` would not be checked
+   = note: instances are chosen by base types: the refinement `refined(d : Int | d /= 0)` would not be checked
    = help: write the base type `Int` here, and check the refinement in the methods (with `if`, or by calling a function that `requires` it) or where the values are made
 error[E1263]: a refined type cannot choose an instance
   --> tests/cirkalang/fail/refine/refined_instances_v2.cirka:46:39
    |
 46 | impl[implicit a : Type, Consume (List (refined(d : Int | d /= 0)))] Consume (Wrap a) {
    |                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^ a refinement in a constraint of an `impl`
-   = note: instances are chosen by base types: the refinement `{d : Int | d /= 0}` would not be checked
+   = note: instances are chosen by base types: the refinement `refined(d : Int | d /= 0)` would not be checked
    = help: write the base type `Int` here, and check the refinement in the methods (with `if`, or by calling a function that `requires` it) or where the values are made
 error[E1263]: a refined type cannot choose an instance
   --> tests/cirkalang/fail/refine/refined_instances_v2.cirka:50:27
    |
 50 | trait Picky[Consume (List (refined(b : Bool | b)))](t : Type) { fn picky(t) -> Int; }
    |                           ^^^^^^^^^^^^^^^^^^^^^^^ a refinement in a supertrait
-   = note: instances are chosen by base types: the refinement `{b : Bool | b}` would not be checked
+   = note: instances are chosen by base types: the refinement `refined(b : Bool | b)` would not be checked
    = help: write the base type `Bool` here, and check the refinement in the methods (with `if`, or by calling a function that `requires` it) or where the values are made
 error[E1263]: a refined type cannot choose an instance
   --> tests/cirkalang/fail/refine/refined_instances_v2.cirka:68:43
    |
 68 | trait Pick(t : Type) { fn pick[Dflt (List (refined(b : Bool | b)))](t) -> Int; }
    |                                           ^^^^^^^^^^^^^^^^^^^^^^^ a refinement in a constraint
-   = note: instances are chosen by base types: the refinement `{b : Bool | b}` would not be checked
+   = note: instances are chosen by base types: the refinement `refined(b : Bool | b)` would not be checked
    = help: write the base type `Bool` here, and check the refinement in the methods (with `if`, or by calling a function that `requires` it) or where the values are made

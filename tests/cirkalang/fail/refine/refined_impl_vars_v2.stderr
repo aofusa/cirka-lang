@@ -17,19 +17,19 @@ error[E1263]: a refined type cannot choose an instance
    |
 15 | impl[many n : refined(x : Int | x > 0), implicit a : Type] Width (Tagged n a) {
    |               ^^^^^^^^^^^^^^^^^^^^^^^^ a refinement in the type of a variable of an `impl`
-   = note: instances are chosen by base types: the refinement `{x : Int | x > 0}` would not be checked
+   = note: instances are chosen by base types: the refinement `refined(x : Int | x > 0)` would not be checked
    = help: write the base type `Int` here, and check the refinement in the methods (with `if`, or by calling a function that `requires` it)
 error[E1263]: a refined type cannot choose an instance
   --> tests/cirkalang/fail/refine/refined_impl_vars_v2.cirka:37:21
    |
 37 | impl[many xs : List (refined(x : Int | x > 0))] Width (Listed xs) {
    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^ a refinement in the type of a variable of an `impl`
-   = note: instances are chosen by base types: the refinement `{x : Int | x > 0}` would not be checked
+   = note: instances are chosen by base types: the refinement `refined(x : Int | x > 0)` would not be checked
    = help: write the base type `Int` here, and check the refinement in the methods (with `if`, or by calling a function that `requires` it)
 error[E1263]: a refined type cannot choose an instance
   --> tests/cirkalang/fail/refine/refined_impl_vars_v2.cirka:43:17
    |
 43 | impl[erased n : refined(x : Int | x > 0)] Width (Ghost n) {
    |                 ^^^^^^^^^^^^^^^^^^^^^^^^ a refinement in the type of a variable of an `impl`
-   = note: instances are chosen by base types: the refinement `{x : Int | x > 0}` would not be checked
+   = note: instances are chosen by base types: the refinement `refined(x : Int | x > 0)` would not be checked
    = help: write the base type `Int` here, and check the refinement in the methods (with `if`, or by calling a function that `requires` it)
