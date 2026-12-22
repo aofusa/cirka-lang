@@ -747,6 +747,28 @@ impl<'r> Elab<'r> {
         }
     }
 
+    /// Runs `f` as a probe: what it reports, and the erased uses it
+    /// records, are dropped. What it did to the fuel is kept, and so are
+    /// the metas it solved or marked: a probe whose evaluation ran out of
+    /// fuel (or stopped at the stack budget) may have left work undone,
+    /// so the definition gets E1220 at `span` unless it already has one
+    /// (BUG-0127). Before, the probe's own E1220 was dropped while
+    /// `fuel_span` stayed set: nothing reported the run-out again, and
+    /// running out of fuel kept the later errors of the definition quiet.
+    fn probe<T>(&self, span: Span, f: impl FnOnce() -> T) -> T {
+        let diags = self.diags.borrow().len();
+        let uses = self.erased_uses.borrow().len();
+        let reported = self.fuel_span.get();
+        let r = f();
+        self.diags.borrow_mut().truncate(diags);
+        self.erased_uses.borrow_mut().truncate(uses);
+        if reported.is_none() && self.out_of_fuel.get() {
+            self.fuel_span.set(None);
+            self.check_fuel(span);
+        }
+        r
+    }
+
     // ---- binders and usage ----
 
     #[allow(clippy::too_many_arguments)]
@@ -2912,11 +2934,8 @@ impl<'r> Elab<'r> {
                 // A tuple of types is a type.
                 if let Some(first) = es.first() {
                     let mut probe = cx.clone();
-                    let before = self.diags.borrow().len();
-                    let uses = self.erased_uses.borrow().len();
-                    let (_, s) = self.infer(&mut probe, first, Mult::Zero);
-                    self.diags.borrow_mut().truncate(before);
-                    self.erased_uses.borrow_mut().truncate(uses);
+                    let infer = || self.infer(&mut probe, first, Mult::Zero);
+                    let (_, s) = self.probe(sp(first), infer);
                     if matches!(self.whnf(&s), Val::Type | Val::LType) {
                         return (self.check(cx, e, &Val::LType, Mult::Zero), Val::Type);
                     }
