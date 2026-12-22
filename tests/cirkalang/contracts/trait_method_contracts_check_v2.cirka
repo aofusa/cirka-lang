@@ -1,0 +1,29 @@
+-- syntax: v2
+-- trait_method_contracts_check.cirka in the v2 syntax (BUG-0073): with
+-- `--contracts=check`, what is not proved of the refinements of a method
+-- that use only primitives is checked at run time.
+module Main;
+
+trait Sized(a : Type) {
+  fn sz(x : a, refined(k : Int | primLeInt 1 k)) -> refined(r : Int | primLeInt 1 r);
+  fn scale(x : a, refined(k : Int | primLeInt 1 k)) -> Int;
+}
+
+impl Sized Int {
+  fn sz(x, k) { k }
+  fn scale(x, k) { divNZ x k }
+}
+
+impl Sized Bool {
+  fn sz(b, k) { if (b) { k } else { k - 5 } }
+  fn scale(b, k) { k }
+}
+
+fn main() -> IO () {
+  do {
+    n <- readInt;
+    printInt (sz 3 n);
+    printInt (sz False (n - 3));
+    printInt (scale 100 (n - 10));
+  }
+}

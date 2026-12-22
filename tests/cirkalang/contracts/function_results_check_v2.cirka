@@ -1,0 +1,17 @@
+-- syntax: v2
+-- function_results_check.cirka in the v2 syntax (open item 29, ADR-157):
+-- with `--contracts=check`, the functions given are checked where they
+-- are given, which is what makes `divNZ 100 (g x)` safe in `apply`.
+module Main;
+
+fn neg(x : Int) -> Int { 0 - x }
+
+fn apply(g : Int -> refined(r : Int | r > 0), x : Int) -> Int { divNZ 100 (g x) }
+
+fn main() -> IO () {
+  do {
+    n <- readInt;
+    printInt (apply neg (n - 10));
+    printInt (apply (\x => x - 1) n);
+  }
+}

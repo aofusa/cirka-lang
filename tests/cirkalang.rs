@@ -1325,6 +1325,68 @@ fn cirkalang_refined_instances_in_every_mode() {
     }
 }
 
+/// A refinement written through a type alias of another module in the type
+/// of a variable of an `impl` is E1263 as well (BUG-0121, review of
+/// Unit S3): the alias is known when the heads of implementations are
+/// checked (a local one is E1121, `refined_impl_vars`), so this is the
+/// path where unfolding it matters. In every contract mode and both
+/// syntaxes.
+#[test]
+fn cirkalang_refined_impl_variables_through_imported_aliases() {
+    let legacy = [
+        (
+            "RefinedAlias.cirka",
+            "-- syntax: legacy\nmodule RefinedAlias\n\n\
+             pos : Type\npos = {x : Int | x > 0}\n",
+        ),
+        (
+            "Main.cirka",
+            "-- syntax: legacy\nmodule Main\n\nimport RefinedAlias\n\n\
+             data Sized (n : Int) = MkSized\n\n\
+             trait Width a where\n  width : a -> Int\n\n\
+             impl {n : pos} -> Width (Sized n) where\n  width _ = 1\n\n\
+             main : IO ()\nmain = printInt 1\n",
+        ),
+    ];
+    let v2 = [
+        (
+            "RefinedAlias.cirka",
+            "-- syntax: v2\nmodule RefinedAlias;\n\n\
+             fn pos() -> Type { refined(x : Int | x > 0) }\n",
+        ),
+        (
+            "Main.cirka",
+            "-- syntax: v2\nmodule Main;\n\nimport RefinedAlias;\n\n\
+             data Sized(n : Int) { MkSized; }\n\n\
+             trait Width(a : Type) { fn width(a) -> Int; }\n\n\
+             impl[many n : pos] Width (Sized n) {\n  fn width(_) { 1 }\n}\n\n\
+             fn main() -> IO () { printInt 1 }\n",
+        ),
+    ];
+    for (syntax, files) in [("--syntax=legacy", legacy), ("--syntax=v2", v2)] {
+        let dir = cirka_testkit::work_dir("cirkalang-refined-impl-alias", &syntax[9..]);
+        for (name, text) in files {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        for mode in ["", "--contracts=check", "--contracts=off"] {
+            let flags: Vec<&str> = [syntax, mode].into_iter().filter(|f| !f.is_empty()).collect();
+            let err = compile_cirka_with(
+                &dir.join("Main.cirka"),
+                cirka_driver::pipeline::SourceTests::Strip,
+                &flags,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("{syntax} {mode}: an imported alias is accepted"));
+            assert!(
+                err.contains("error[E1263]: a refined type cannot choose an instance")
+                    && err.contains("a refinement in the type of a variable of an `impl`"),
+                "{syntax} {mode}: {err}"
+            );
+            assert!(!err.contains("E1121"), "{syntax} {mode}: {err}");
+        }
+    }
+}
+
 /// Refinements inside the arguments of data types and `IO` in every
 /// contract mode (BUG-0080): one added where the variance does not allow
 /// it is E1200 with `check` and `off` too, and the values checked one by
@@ -1473,6 +1535,7 @@ fn cirkalang_refined_values_cost_nothing() {
     for (name, want) in [
         ("refined_values", "15\n15\n5\n10\n5\n5\n1\n15\n"),
         ("erased_args", "6\n10\n8\n10\n"),
+        ("erased_args_v2", "6\n10\n8\n10\n"),
         ("refined_implicits", "10\n3\n"),
         ("refined_implicits_v2", "10\n3\n"),
     ] {
@@ -1598,6 +1661,108 @@ fn cirkalang_erased_arguments_checked_at_run_time() {
             assert!(
                 r.stderr
                     .contains(&format!("contract violated in `Main.main`: {broken}")),
+                "{name} {input}: {}",
+                r.stderr
+            );
+            native(input, &r);
+        }
+    }
+}
+
+/// With `--contracts=check`, a function given where a function with a
+/// refined result is expected is checked where it is given (ADR-157), and
+/// that check is all that stands between `divNZ 100 (g x)` and a division
+/// by zero, since the result of the call of `g` is assumed (open item 29,
+/// `function_results_check`). What is not proved of the refinements of a
+/// method of a trait that use only primitives is checked at run time
+/// (BUG-0073 (c), `trait_method_contracts_check`): the arguments at the
+/// calls and the result in the implementation. A failed check stops the
+/// program with exit code 1, in the interpreter and in native code, in
+/// both syntaxes.
+#[test]
+fn cirkalang_function_results_and_method_contracts_checked_at_run_time() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let cfg = cirka_driver::Config::from_env();
+    let root = repo_root().join("tests/cirkalang/contracts");
+    // The program, what its warnings name, an input that meets every check
+    // with its output, and inputs that each break one (with what the
+    // message of the failed check names).
+    type Breaks = &'static [(&'static str, &'static str)];
+    let function_results: Breaks = &[
+        ("12\n", "result of `Main.neg`: (neg x) > 0"),
+        ("1\n", "(x - 1) > 0"),
+    ];
+    let function_warned: &[&str] = &[
+        "the refinement of the result of `Main.neg`: `(neg x) > 0`",
+        "the refinement `(x - 1) > 0`",
+    ];
+    let method_contracts: Breaks = &[("0\n", ""), ("5\n", ""), ("10\n", "")];
+    for (name, warned, (input_ok, ok), breaks) in [
+        ("function_results_check", function_warned, ("7\n", "33\n16\n"), function_results),
+        ("function_results_check_v2", function_warned, ("7\n", "33\n16\n"), function_results),
+        ("trait_method_contracts_check", &[][..], ("20\n", "20\n12\n10\n"), method_contracts),
+        ("trait_method_contracts_check_v2", &[][..], ("20\n", "20\n12\n10\n"), method_contracts),
+    ] {
+        let path = root.join(format!("{name}.cirka"));
+        let syntax = syntax_flag(&path).unwrap();
+        let (core, warnings) = compile_cirka_with(
+            &path,
+            cirka_driver::pipeline::SourceTests::Strip,
+            &[syntax.as_str(), "--contracts=check"],
+        )
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(
+            warnings.contains("warning[W0507]: checked at run time"),
+            "{name}: {warnings}"
+        );
+        for w in warned {
+            assert!(warnings.contains(w), "{name}: {warnings}");
+        }
+        let mut opts = cirka_driver::pipeline::Options::new("checked");
+        opts.opt_level = 2;
+        opts.build_dir = cirka_testkit::work_dir("cirkalang-function-results", name);
+        let mir = cirka_driver::pipeline::compile_core(core, "checked", &opts, false)
+            .unwrap_or_else(|_| panic!("{name} does not compile"))
+            .mir;
+        let run = |input: &str| cirka_mir::interp::run(&mir, input.as_bytes(), u64::MAX).unwrap();
+        // Native code behaves as the interpreter (output and exit code; a
+        // program stopped by a failed check does not free what it holds).
+        let native = |input: &str, r: &cirka_mir::interp::RunResult| {
+            let case = cirka_testkit::Case {
+                path: path.clone(),
+                name: format!("{name}-{}", input.trim()),
+                header: Default::default(),
+            };
+            let leak_check = r.exit_code == 0;
+            match cirka_integration::check_native_with(
+                &cfg,
+                &case,
+                "cirkalang-function-results",
+                &mir,
+                input.as_bytes(),
+                r,
+                true,
+                leak_check,
+            ) {
+                Outcome::Fail(e) => panic!("{name} {input}: {e}"),
+                Outcome::Pass | Outcome::Skip(_) => {}
+            }
+        };
+        let r = run(input_ok);
+        assert_eq!(
+            (r.exit_code, r.stdout.as_str()),
+            (0, ok),
+            "{name}: {}",
+            r.stderr
+        );
+        native(input_ok, &r);
+        // Each input breaks one refinement.
+        for (input, broken) in breaks {
+            let r = run(input);
+            assert_eq!(r.exit_code, 1, "{name} {input}: {}", r.stderr);
+            assert!(
+                r.stderr.contains("contract violated in `") && r.stderr.contains(broken),
                 "{name} {input}: {}",
                 r.stderr
             );
@@ -2087,6 +2252,50 @@ fn cirkalang_checks_cannot_use_erased_variables() {
                 "{err}"
             );
         }
+    }
+}
+
+/// A mark inside the predicate of a check that never runs is never
+/// checked either (BUG-0075): the precondition of `g`, which the
+/// precondition of `f` uses, where `f` is applied in a type (`useT`, where
+/// the check of `f` does not run). Both are E0501 with
+/// `--contracts=check`; the inner one says that it is in a predicate that
+/// is not checked at run time, and its help that the predicate is not
+/// computed then. In both syntaxes.
+#[test]
+fn cirkalang_marks_in_unchecked_predicates_are_never_checked() {
+    let root = repo_root().join("tests/cirkalang/contracts");
+    for (file, syntax, outer) in [
+        (
+            "erased_args_nested_never_checked.cirka",
+            "--syntax=legacy",
+            "cannot be checked at run time: the value is erased",
+        ),
+        (
+            "erased_args_nested_never_checked_v2.cirka",
+            "--syntax=v2",
+            "cannot be checked at run time: the application is erased",
+        ),
+    ] {
+        let err = compile_cirka_with(
+            &root.join(file),
+            cirka_driver::pipeline::SourceTests::Strip,
+            &[syntax, "--contracts=check"],
+        )
+        .unwrap_err();
+        let errors: Vec<&str> = err
+            .lines()
+            .filter_map(|l| l.strip_prefix("error[E0501]: "))
+            .collect();
+        assert_eq!(errors.len(), 2, "{file}: {err}");
+        assert!(errors[0].ends_with(outer), "{file}: {err}");
+        let nested = "cannot be checked at run time: it is in a predicate that is not checked at \
+                      run time";
+        assert!(errors[1].ends_with(nested), "{file}: {err}");
+        let help = "the predicate it is in is not computed at run time, so it cannot be checked \
+                    then";
+        assert!(err.contains(help), "{file}: {err}");
+        assert!(!err.contains("W0507"), "{file}: {err}");
     }
 }
 

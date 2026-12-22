@@ -144,6 +144,9 @@ cirka check Main.cirka
       の洗練を仮定する。反例は `k = 1`)、実装の結果の義務 (部分集合型の結果・`ensures`)、呼び出し側の仮定 (結果の洗練で
       `divNZ 100 (sz 3 n)` が通る)。`--contracts=check` では、示せない義務が実行時の検査になる (W0507)。v2 のメソッドは
       `requires` を持たない (E1008) ので、部分集合型の仮引数で書く。
+      `--contracts=check` の実行時の検査は `contracts/trait_method_contracts_check{,_v2}.cirka` を
+      `cirkalang_function_results_and_method_contracts_checked_at_run_time` が、インタプリタとネイティブで固定する (引数の義務と
+      `impl` の結果の義務が破れると終了コード 1)。(b) の E1008 は、`requires` がいくつあっても操作ごとに 1 つ (v2 と同じ)。
     - (d) 関数やトレイトのメソッド (`>`・`==` など) を使うメソッドの洗練は E1121 のまま。§9.1 の未決事項 26 (関数とトレイトの
       メソッドを型で使う順序) と合わせて v0.1.X に送る (`spec-v0.1.0.md` の対象外)。
 

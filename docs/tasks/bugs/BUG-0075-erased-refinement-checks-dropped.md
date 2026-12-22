@@ -110,6 +110,12 @@ W0507 にして `unproved` に入れる (実行時に使えない消去される
 `contracts/erased_args_coerced{,_v2}` (W0507 が 1 つ、入力 7 で正常終了、11 で「contract violated in `Main.main`: (12 - n)
 > 1」で終了コード 1、ネイティブも同じ)。単一化で解いた暗黙の引数の印 (BUG-0117) も同じ `hoist` の印になる。
 
+2026-12-22 (Unit S3 のレビューの指摘 B3・B9) に、テストを足した。実行されない検査の述語の中の印 (`requires` の述語が使う別の関数の
+事前条件。型の中の適用) は、E0501「… cannot be checked at run time: it is in a predicate that is not checked at run time」
+(案内「the predicate it is in is not computed at run time, so it cannot be checked then」) で、`cirkalang_marks_in_unchecked_predicates_are_never_checked`
+が `contracts/erased_args_nested_never_checked{,_v2}.cirka` で固定する。消去される引数の検査のコストゼロは、v2 でも
+`contracts/erased_args_v2{,_none}.cirka` を `cirkalang_refined_values_cost_nothing` に加えて固定する。
+
 案: 消去される引数の印は、適用の前の正格な `let` に検査を出す (v2 の事前条件の `refine::insert` と同じ。印の値は消去されるので
 `checkContract {a} p msg v` の値を引数の代わりに使えない)。述語が消去される値を使えば E0501 (FEAT-0305 で加えた
 「cannot be checked at run time: it uses the erased `m`」)。型の中など消去される位置の印は、検査できないので E0501 か、

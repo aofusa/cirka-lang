@@ -1,0 +1,20 @@
+-- syntax: legacy
+-- With `--contracts=check`, a function given where a function with a
+-- refined result is expected is checked where it is given (ADR-157), and
+-- that check is what makes `divNZ 100 (g x)` safe in `apply`, which
+-- assumes the result of `g` (open item 29). Input 7 passes them, 12 breaks
+-- the result of `neg` (the first call) and 1 that of the lambda (the
+-- second).
+module Main
+
+neg : Int -> Int
+neg x = 0 - x
+
+apply : (Int -> {r : Int | r > 0}) -> Int -> Int
+apply g x = divNZ 100 (g x)
+
+main : IO ()
+main = do
+  n <- readInt
+  printInt (apply neg (n - 10))
+  printInt (apply (\x => x - 1) n)
