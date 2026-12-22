@@ -1510,6 +1510,10 @@ impl<'r> Elab<'r> {
                                 x = v.name
                             )
                         } else {
+                            // Not reached from legacy sources, where an
+                            // `impl` variable takes its multiplicity from
+                            // its sort (0 for a sort) and the head cannot
+                            // write one; the text is legacy all the same.
                             format!("declare it `{{0 {x} : {s}}}`", x = v.name)
                         }),
                 );

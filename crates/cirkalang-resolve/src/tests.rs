@@ -1160,7 +1160,10 @@ fn equality_without_the_prelude_equal_is_worded_in_the_syntax_of_the_file() {
         "{errs:?}"
     );
     let e = run(
-        &[("Prelude", PRELUDE), ("Main", "f : (x : Int) -> x = x\nf x = x\n")],
+        &[
+            ("Prelude", PRELUDE),
+            ("Main", "f : (x : Int) -> x = x\nf x = x\n"),
+        ],
         "Main",
     )
     .unwrap_err();

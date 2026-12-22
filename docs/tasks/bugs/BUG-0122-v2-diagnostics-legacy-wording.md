@@ -97,8 +97,8 @@ cirka check --syntax=v2 Main.cirka   # E0301・E1250・E0304 の文と案内が 
 - E1200 (能力がない): 案内は `erased c : Cap K` と `fn main(c : Cap K) -> IO ()` (spec-v0.1.0.md §4.13)。`main` の型の
   E1200 の案内は `fn main() -> IO ()` と `fn main(fs : Cap FileSystem, net : Cap Network) -> IO ()`。
 - E1240: 束縛子の案内「give the binder `erased` (or leave the multiplicity out)」。`impl` の型の変数の案内
-  (`traits.rs`) は legacy の `{0 x : s}` を足した (v2 は従来どおり)。legacy のこの案内の文は意図して変えた (以前は v2 の言葉が
-  legacy のファイルにも出ていた)。単体テスト `legacy_impl_variables_of_types_are_erased` が見る。
+  (`traits.rs`) は legacy の `{0 x : s}` を足した (v2 は従来どおり)。legacy の枝は legacy のソースからは届かない (legacy の `impl`
+  の変数は種から多重度を取り、種なら 0。頭には多重度を書けない) ので、テストはない。
 - E1250: 「`rewrite` needs a proof of an equality `x === y`」。E1251 の案内は `rewrite p { e }` と `p : x === y`。
 - E1252: 案内「use `match` for linear values」。
 - E0507: 案内「take the function as `erased` (…)」。
@@ -116,7 +116,7 @@ cirka check --syntax=v2 Main.cirka   # E0301・E1250・E0304 の文と案内が 
 - `tests/cirkalang/fail/own/`: `shared_v2`・`type_param_linear_v2`・`top_linear_v2`・`method_linear_v2`・`erased_v2`・
   `erased_match` と `_v2`・`holder_arg_v2`・`holder_top_v2`・`let_many_captured` と `_v2`。
 - `fail/cap/`: `no_cap_v2`・`main_type_v2`・`forge_function_v2`。`fail/proof/`: `rewrite_v2`・`with_linear_v2`。
-- `fail/type/`: `binder_type_at_runtime` と `_v2`、`impl_refined_sort_help` と `_legacy` (洗練型の種の案内)。
+- `fail/type/`: `binder_type_at_runtime` と `_v2`、`impl_refined_sort_help` (洗練型の種の案内。legacy では書けない: データ型の仮引数の種は洗練型にできず (E1121)、`impl` で宣言した変数は実行時に渡る)。
 
 - [x] 回帰テストを追加 (v2 と legacy の両方。legacy の期待出力は変わらないこと)
 - [x] 修正

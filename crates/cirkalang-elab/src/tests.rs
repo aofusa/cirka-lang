@@ -1235,24 +1235,6 @@ fn impl_variables_of_types_are_erased() {
     assert_eq!(errs[0].help, ["bind `n` with `many` (`many n : …`)"]);
 }
 
-/// The legacy twin of the E1240 above: an `impl` variable of a type with a
-/// runtime multiplicity gets the legacy help `{0 a : Type}` (BUG-0122).
-#[test]
-fn legacy_impl_variables_of_types_are_erased() {
-    let (e, _) = elab(
-        "data V (a : Type) (n : Nat) = MkV a\n\
-         trait Sh t where\n  sh : t -> Int\n\
-         impl {ω a : Type} -> {n : Nat} -> Sh (V a n) where\n  sh _ = 1\n\
-         main : IO ()\nmain = pure ()\n",
-    );
-    let d = e
-        .diags
-        .iter()
-        .find(|d| d.code.as_deref() == Some("E1240"))
-        .unwrap_or_else(|| panic!("no E1240: {:?}", codes(&e)));
-    assert_eq!(d.help, ["declare it `{0 a : Type}`"]);
-}
-
 /// The help of E0301 shows the form of the binder that is bound: a `let`
 /// binding is `let lin x : A = …;` in v2 (BUG-0122).
 #[test]
@@ -1267,7 +1249,11 @@ fn linear_let_binding_help_is_a_let() {
         .iter()
         .find(|d| d.code.as_deref() == Some("E0301"))
         .unwrap_or_else(|| panic!("no E0301: {:?}", codes(&e)));
-    assert!(d.message.starts_with("let binding of linear type"), "{}", d.message);
+    assert!(
+        d.message.starts_with("let binding of linear type"),
+        "{}",
+        d.message
+    );
     assert_eq!(
         d.help,
         ["bind it with `lin`, e.g. `let lin x : A = …;`, or make it shareable with `freeze`"]
