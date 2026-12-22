@@ -4532,11 +4532,16 @@ fn type_at_runtime_helps_are_worded_in_the_syntax_of_what_they_change() {
 /// `budget` bytes (as the compiler's thread declares it), returning the
 /// code, start and end of each error.
 fn elab_with_budget(src: String, budget: usize) -> Vec<(String, u32, u32)> {
+    elab_with_budget_in(src, budget, false)
+}
+
+/// [`elab_with_budget`] in the v2 syntax (`v2`) or the legacy one.
+fn elab_with_budget_in(src: String, budget: usize, v2: bool) -> Vec<(String, u32, u32)> {
     std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(move || {
             cirka_diagnostics::stack::set_budget(budget);
-            let (e, _) = elab(&src);
+            let e = if v2 { elab_v2(&src) } else { elab(&src).0 };
             e.diags
                 .iter()
                 .filter(|d| d.is_error())
@@ -4575,8 +4580,39 @@ fn chains_beyond_the_stack_budget() {
         assert!(at <= errs[0].1 && errs[0].2 <= end, "{errs:?}");
         assert_eq!(elab_with_budget(src, 128 << 20), vec![]);
     }
+    // A list is reported at the element where the stack ran out, not at
+    // the whole literal.
+    let list = format!(
+        "module Main\n\nxs : List Int\nxs = [{}]\n",
+        vec!["1"; n].join(", ")
+    );
+    let errs = elab_with_budget(list, 1 << 20);
+    assert_eq!(errs[0].2 - errs[0].1, 1, "{errs:?}");
     // The chain is reported inside it: where its left operands nest.
     let chain = format!("module Main\n\nf : Int\nf = {}\n", vec!["1"; n].join(" + "));
     let errs = elab_with_budget(chain.clone(), 1 << 20);
     assert!(errs[0].2 < chain.len() as u32 - 100, "{errs:?}");
+}
+
+/// A nested pattern is matched by splitting once per level of it (and is
+/// desugared by recursion): deeper than the stack budget allows, that is
+/// reported once (E1010) instead of overflowing the stack, in both
+/// syntaxes. A literal pattern of type `Nat` is such a pattern (`S (S …
+/// Z)`), however deeply the parser nests it; a shallow one is matched
+/// with the same budget (BUG-0069).
+#[test]
+fn deep_patterns_beyond_the_stack_budget() {
+    for v2 in [false, true] {
+        let src = |n: u32| {
+            if v2 {
+                format!("fn f(n : Nat) -> Int {{ match n {{ {n} => 0; _ => 1; }} }}\n")
+            } else {
+                format!("f : Nat -> Int\nf {n} = 0\nf _ = 1\n")
+            }
+        };
+        let errs = elab_with_budget_in(src(5000), 1 << 20, v2);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].0, "E1010", "{errs:?}");
+        assert_eq!(elab_with_budget_in(src(20), 1 << 20, v2), vec![]);
+    }
 }

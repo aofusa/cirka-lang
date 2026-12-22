@@ -395,10 +395,10 @@ pub struct Elab<'r> {
     fuel: Cell<u64>,
     out_of_fuel: Cell<bool>,
     fuel_span: Cell<Option<Span>>,
-    /// The definition being elaborated nests deeper than the stack budget
-    /// of the compiler allows (E1010, [`Elab::too_deep`]): what failed
-    /// while its elaboration unwound is not reported.
-    abandoned: Cell<bool>,
+    /// Where the diagnostics of the definition being elaborated start in
+    /// `diags`: while an E1010 is among them ([`Elab::too_deep`]), what
+    /// failed as its elaboration unwound is not reported.
+    def_diags: Cell<usize>,
     pub diags: RefCell<Vec<Diagnostic>>,
     /// The places of declarations already reported as wrong (structs of
     /// extern blocks with fields of no C type): errors in the code made
@@ -622,7 +622,7 @@ impl<'r> Elab<'r> {
             fuel: Cell::new(FUEL),
             out_of_fuel: Cell::new(false),
             fuel_span: Cell::new(None),
-            abandoned: Cell::new(false),
+            def_diags: Cell::new(0),
             diags: RefCell::new(Vec::new()),
             muted: RefCell::new(Vec::new()),
             current: RefCell::new(String::new()),
@@ -671,7 +671,7 @@ impl<'r> Elab<'r> {
     }
 
     fn report(&self, d: Diagnostic) {
-        if self.abandoned.get() && d.is_error() && d.code.as_deref() != Some("E1010") {
+        if d.is_error() && d.code.as_deref() != Some("E1010") && self.nested_too_deeply() {
             return;
         }
         let muted = d.code.as_deref() != Some("E1272")
@@ -762,26 +762,35 @@ impl<'r> Elab<'r> {
         m
     }
 
-    /// Whether elaboration must not go deeper into the expression at
-    /// `span`: the stack budget of the compiler is used up
+    /// Whether elaboration must not go deeper into the expression or
+    /// pattern at `span`: the stack budget of the compiler is used up
     /// (`cirka_diagnostics::stack`, BUG-0069). A long chain of operators
-    /// or a long list literal nests as deeply as it is long. Reported once
-    /// (E1010) unless a probe dropped the report; the errors that the
-    /// abandoned elaboration causes are not ([`Elab::report`]).
+    /// or a long list literal nests as deeply as it is long, and so does
+    /// the match of a deeply nested pattern. Reported once per definition
+    /// (E1010): each definition too deep is a place to change; the errors
+    /// that its abandoned elaboration causes are not reported
+    /// ([`Elab::report`]).
     fn too_deep(&self, span: Span) -> bool {
         if !cirka_diagnostics::stack::exhausted() {
             return false;
         }
-        let reported = self
-            .diags
-            .borrow()
-            .iter()
-            .any(|d| d.code.as_deref() == Some("E1010"));
-        if !reported {
+        if !self.nested_too_deeply() {
             self.report(cirkalang_resolve::nested_too_deeply(span));
         }
-        self.abandoned.set(true);
         true
+    }
+
+    /// Whether an E1010 of the definition being elaborated is among the
+    /// diagnostics. Asked of the list itself, not remembered: a probe that
+    /// drops its diagnostics (the tuple of types in `infer_refined`) drops
+    /// an E1010 of its own too, and then the errors after it are reported
+    /// again, and the next use of the stack past the budget reports E1010
+    /// again. So no error is dropped while no E1010 is reported, and every
+    /// `Term::Error` that `too_deep` makes comes with one.
+    fn nested_too_deeply(&self) -> bool {
+        self.diags.borrow().get(self.def_diags.get()..).is_some_and(|ds| {
+            ds.iter().any(|d| d.code.as_deref() == Some("E1010"))
+        })
     }
 
     fn check_fuel(&self, span: Span) {
@@ -4029,8 +4038,14 @@ impl<'r> Elab<'r> {
                 let nil = self.gexpr(self.prog.builtins.nil, "Nil", span)?;
                 let cons = self.gexpr(self.prog.builtins.cons, "::", span)?;
                 let mut acc = nil;
-                for x in es.iter().rev() {
+                for (k, x) in es.iter().enumerate().rev() {
                     acc = app(app(cons.clone(), x.clone()), acc);
+                    // A tail (`x :: …` after the first element) is at its
+                    // first element: where the elaboration of a long list
+                    // runs out of stack is reported there (E1010).
+                    if k > 0 {
+                        acc.span = x.span;
+                    }
                 }
                 Some(acc)
             }
@@ -4040,6 +4055,12 @@ impl<'r> Elab<'r> {
 
     fn desugar_pat(&self, p: &rast::Pat) -> rast::Pat {
         let span = p.span;
+        if self.too_deep(span) {
+            return rast::Pat {
+                kind: PatKind::Wild,
+                span,
+            };
+        }
         let con = |g: Option<GName>, what: &str, args: Vec<rast::Pat>| match self
             .builtin(g, what, span)
         {
@@ -4461,6 +4482,14 @@ impl<'r> Elab<'r> {
         rig: Mult,
         ci: &mut ClauseInfo,
     ) -> Term {
+        // A nested pattern is matched by splitting once per level of it.
+        let at = rows
+            .first()
+            .and_then(|r| r.pats.first())
+            .map_or(ci.span, |(_, p)| p.span);
+        if self.too_deep(at) {
+            return Term::Error;
+        }
         if rows.is_empty() {
             // An empty match on a value whose type has no possible
             // constructor (e.g. `case h of {}` on an empty data type).
@@ -5806,7 +5835,7 @@ impl<'r> Elab<'r> {
         self.fuel.set(FUEL);
         self.out_of_fuel.set(false);
         self.fuel_span.set(None);
-        self.abandoned.set(false);
+        self.def_diags.set(self.diags.borrow().len());
     }
 
     fn data_sig(&mut self, d: &rast::Data) {

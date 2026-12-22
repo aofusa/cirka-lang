@@ -111,14 +111,15 @@ impl Chooser {
 /// (`cirka_diagnostics::stack`, BUG-0069): the program nests deeper than
 /// the compiler's stack allows. The v2 parser stops sooner, at a fixed
 /// depth (`parser_v2`); a long chain of operators, which does not nest in
-/// the source, nests in the elaborated program.
+/// the source, nests in the elaborated program, and so does a long list
+/// literal.
 pub fn nested_too_deeply(span: Span) -> Diagnostic {
     Diagnostic::error("the program is nested too deeply")
         .with_code("E1010")
         .with_label(span, "nested too deeply here")
         .with_note(
             "expressions, patterns and types can nest only as deeply as the compiler's stack \
-             allows; a long chain of operators nests too",
+             allows; a long chain of operators and a long list literal nest too",
         )
         .with_help("name the inner parts with `let` or with functions")
 }
