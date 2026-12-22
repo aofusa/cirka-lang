@@ -4670,3 +4670,24 @@ fn deep_signature_and_body_are_reported_once() {
     assert_eq!(errs[0].0, "E1010", "{errs:?}");
     assert!(errs[0].2 <= sig_end, "{errs:?}");
 }
+
+/// The checks between the items belong to none of them: after an `impl`
+/// whose head is too deep (E1010), the overlap of two other `impl`s is
+/// still reported (E1252, BUG-0069).
+#[test]
+fn coherence_after_a_deep_impl_head_is_reported() {
+    let chain = vec!["1"; 3000].join(" + ");
+    let src = format!(
+        "module Main\n\ntrait Sh t where\n  sh : t -> Int\n\
+         impl Sh Int where\n  sh _ = 1\n\
+         impl {{a : Type}} -> Sh a where\n  sh _ = 2\n\
+         impl Sh (if {chain} == 0 then Bool else Bool) where\n  sh _ = 3\n"
+    );
+    let codes: Vec<String> = elab_with_budget(src, 1 << 20)
+        .into_iter()
+        .map(|e| e.0)
+        .collect();
+    assert_eq!(codes.iter().filter(|c| *c == "E1010").count(), 1, "{codes:?}");
+    assert!(codes.iter().any(|c| c == "E1252"), "{codes:?}");
+    assert!(codes.iter().all(|c| c == "E1010" || c == "E1252"), "{codes:?}");
+}

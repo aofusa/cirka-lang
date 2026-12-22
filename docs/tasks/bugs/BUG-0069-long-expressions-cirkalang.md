@@ -175,7 +175,8 @@ cirka check Chain.cirka
 3. minor: しきい値のテストでは深い場合がすべて省く道を通り、上限のすぐ下で最適化が収まることも、ふつうのプログラムが
    最適化されることも確かめていなかった。→ `cirkalang_core_stack_*`。
 4. minor (以前から): 本体のループの後で `def_diags` が古いまま。`main : Int; main = 0` の後に深い `f` を置くと E1200 が
-   黙らされ、E1010 だけが出る。→ 修正 7。
+   黙らされ、E1010 だけが出る。→ 修正 7。3 回目のレビューで、定義の外の検査 (`check_externs`・`check_coherence`) も
+   直前の項目の状態を受け継ぐと分かり、その前でも `end_definition` を呼ぶようにした (深い `impl` の頭の後の重なり E1252)。
 5. 細かい点: 署名と本体で E1010 が 2 回出うる (→ 修正 7)。リストのパターンはパターン全体の位置に出る (→ 修正 8)。
    `nests_deeper` は型の深さを見ない、BUG-0125 に NbE の `eval`・再帰する `Drop`・Core → MIR と Perceus が抜けている
    (→ BUG-0125 に追記)。
@@ -186,6 +187,8 @@ cirka check Chain.cirka
 
 - インライン化が 1 回の最適化の中で入れ子を 2 倍を超えて深くするプログラムは、大きいスレッドでもスタックが足りないことが
   ある (レビューの 2)。型の深さも測っていない。BUG-0125 に記録した。
+- `compile_core` の、スレッドを作れなかったときの道 (`pipeline.rs` の `spawn_scoped` が失敗した枝) はテストしていない。
+  スレッドの作成を確実に失敗させる方法がないため (上限を超える道は `cirkalang_core_stack_fallback_warns` で確かめた)。
 - 1 段あたり 64 KiB はデバッグビルドで測った値。リリースビルドで `cirkalang_core_stack_just_under_the_limit` としきい値の
   テストを走らせて確かめる。
 

@@ -5492,6 +5492,8 @@ impl<'r> Elab<'r> {
         // on (BUG-0080; again below, once constructors with refined fields
         // and the dictionaries of traits are known).
         self.compute_variances();
+        // The checks between the items belong to none of them (BUG-0069).
+        self.end_definition();
         self.check_externs();
         // 3. Traits, the heads of implementations, signatures.
         self.phase.set(Phase::Declarations);
@@ -5502,6 +5504,7 @@ impl<'r> Elab<'r> {
         for i in &impls {
             self.impl_sig(i);
         }
+        self.end_definition();
         self.check_coherence(&impls);
         // The signatures of the functions, each after the signatures of
         // the functions that its type names (`order.rs`).
