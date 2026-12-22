@@ -5586,7 +5586,7 @@ impl<'r> Elab<'r> {
             .with_help(if self.in_v2(span) {
                 format!(
                     "make it a function, e.g. `fn {}(unit : ()) -> {}`",
-                    fn_help_name(&name),
+                    fn_help_name(name),
                     self.show(span, &cx, &v)
                 )
             } else {
