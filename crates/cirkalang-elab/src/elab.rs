@@ -769,6 +769,27 @@ impl<'r> Elab<'r> {
         r
     }
 
+    /// E1220 for a run-out that nothing reported (BUG-0127): a walk that
+    /// ran out of fuel, or stopped at the stack budget, after the last
+    /// [`Elab::check_fuel`] of an item (or in the checks between items)
+    /// may have left work undone, and resetting the fuel would hide it.
+    /// Called before the fuel is reset (`begin`, `check_instance_types`)
+    /// and after the last item; reported at the item being elaborated, at
+    /// most once (`check_fuel` sets `fuel_span`).
+    fn end_fuel(&self) {
+        if !self.out_of_fuel.get() || self.fuel_span.get().is_some() {
+            return;
+        }
+        let span = {
+            let name = self.current.borrow();
+            let g = self.prog.names.iter().position(|n| *n == *name);
+            g.and_then(|g| self.rp.globals.get(g))
+                .map(|gi| gi.span)
+                .unwrap_or_default()
+        };
+        self.check_fuel(span);
+    }
+
     // ---- binders and usage ----
 
     #[allow(clippy::too_many_arguments)]
@@ -5540,6 +5561,9 @@ impl<'r> Elab<'r> {
                 );
             }
         }
+        // A run-out of the last item, or of the checks after it, that
+        // nothing reported (BUG-0127).
+        self.end_fuel();
     }
 
     /// `Cap c` for a constructor `c` of `Capability` (spec-v0.0.7.md §1).
@@ -5721,6 +5745,8 @@ impl<'r> Elab<'r> {
     }
 
     fn begin(&self, name: String) {
+        // A run-out of the item before that nothing reported (BUG-0127).
+        self.end_fuel();
         // What an elaboration that stopped before it was done left.
         self.abandon_coercions();
         self.refinement_defaults.borrow_mut().clear();
@@ -7719,5 +7745,61 @@ fn fn_help_name(f: &str) -> String {
         f.to_string()
     } else {
         format!("({f})")
+    }
+}
+
+#[cfg(test)]
+mod fuel_tests {
+    use super::*;
+    use cirka_diagnostics::SourceMap;
+    use cirkalang_resolve::{MemLoader, Options, resolve_program};
+
+    fn fuel_errors(e: &Elab) -> Vec<Span> {
+        let diags = e.diags.borrow();
+        let fuel = diags.iter().filter(|d| d.code.as_deref() == Some("E1220"));
+        fuel.map(|d| d.labels[0].span).collect()
+    }
+
+    /// A run-out that no check reported is E1220 at its item when the fuel
+    /// is reset for the next item, and after the last item (BUG-0127):
+    /// once, and not again when `check_fuel` already reported it.
+    #[test]
+    fn unreported_run_outs_are_reported_once() {
+        let src = "module Main\nf : Int\nf = 1\n";
+        let mut files = HashMap::new();
+        files.insert("Prelude".to_string(), crate::tests::PRELUDE.to_string());
+        let mut sm = SourceMap::new();
+        let id = sm.add("Main.cirka", src.to_string());
+        let opts = Options {
+            syntax: cirkalang_resolve::Syntax::Legacy,
+            ..Default::default()
+        };
+        let Ok(rp) = resolve_program(&mut sm, id, src, &mut MemLoader(files), &opts) else {
+            panic!("resolve errors");
+        };
+        let e = Elab::new(&rp);
+        let f = rp.globals.iter().position(|g| g.name == "f").unwrap();
+        let f_name = e.prog.names[f].clone();
+        let f_span = rp.globals[f].span;
+        // Ran out in `f` after its last check: reported when the next item
+        // begins, at `f`.
+        e.begin(f_name.clone());
+        e.out_of_fuel.set(true);
+        e.begin("next".into());
+        assert_eq!(fuel_errors(&e), [f_span]);
+        // Already reported by a check: not again.
+        e.out_of_fuel.set(true);
+        e.check_fuel(f_span);
+        e.begin(f_name);
+        assert_eq!(fuel_errors(&e).len(), 2);
+        // Ran out in the last item: reported after it, once.
+        e.out_of_fuel.set(true);
+        e.end_fuel();
+        e.end_fuel();
+        assert_eq!(fuel_errors(&e), [f_span, f_span, f_span]);
+        // No run-out: nothing.
+        e.begin("next".into());
+        e.end_fuel();
+        assert_eq!(fuel_errors(&e).len(), 3);
     }
 }

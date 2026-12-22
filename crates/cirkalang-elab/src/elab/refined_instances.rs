@@ -170,6 +170,9 @@ impl Elab<'_> {
         // constructor is elaborated twice, `refined_cons`).
         sites.sort_by_key(|s| (s.span.file, s.span.start, s.span.end));
         sites.dedup_by(|a, b| a.span == b.span && a.site == b.site);
+        // The fuel is reset below: a run-out of the last body that nothing
+        // reported is reported first (BUG-0127).
+        self.end_fuel();
         for s in sites {
             self.fuel.set(FUEL);
             self.out_of_fuel.set(false);
