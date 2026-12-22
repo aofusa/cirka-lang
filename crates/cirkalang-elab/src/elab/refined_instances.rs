@@ -42,6 +42,14 @@ pub(super) enum InstanceSite {
     Constraint,
     /// A supertrait of a trait.
     Supertrait,
+    /// The type of an implicit parameter that is not a constraint
+    /// (BUG-0117), which chooses no instance but is recorded with them to
+    /// be looked at when its metas are solved: its argument is found by
+    /// unification, and only the refinements of the whole type are checked
+    /// where it is ([`Elab::insert_implicits`]). A refinement inside it
+    /// (`{g : Int -> {r : Int | r > 0}}`, `{xs : List {d : Int | d /= 0}}`)
+    /// would not be checked, but assumed in the body: E1264.
+    ImplicitParam,
 }
 
 /// What has a refinement in an E1263 ([`Elab::refined_instance_error`]).
@@ -172,6 +180,10 @@ impl Elab<'_> {
 
     /// E1263 for the recorded type `s` ([`Elab::check_instance_types`]).
     fn check_instance_type(&self, s: &InstanceType) {
+        if s.site == InstanceSite::ImplicitParam {
+            self.check_implicit_param(s);
+            return;
+        }
         let (kind, arg) = match s.site {
             InstanceSite::ImplVar => {
                 if !self.ev().refined_anywhere(s.cx.lvl(), &s.ty) {
@@ -203,8 +215,48 @@ impl Elab<'_> {
             }
             InstanceSite::Constraint => "a refinement in a constraint",
             InstanceSite::Supertrait => "a refinement in a supertrait",
+            InstanceSite::ImplicitParam => "a refinement in the type of an implicit parameter",
         };
         self.report(self.refined_instance_error(&s.cx, kind, &arg, at, what, false));
+    }
+
+    /// E1264 for the type of an implicit parameter with a refinement
+    /// inside it, under the refinements of the whole type (BUG-0117).
+    fn check_implicit_param(&self, s: &InstanceType) {
+        let ev = self.ev();
+        let lvl = s.cx.lvl();
+        let (_, base) = ev.refinements(&s.ty);
+        if !ev.refined_anywhere(lvl, &base) || self.has_error(&s.cx, &base) {
+            return;
+        }
+        let at = s
+            .uses
+            .iter()
+            .find(|(g, _)| ev.gives_refinement(*g))
+            .map_or(s.span, |(_, at)| *at);
+        let refined = match ev.first_refinement(&base) {
+            Some(l) => format!("the refinement `{}`", self.show(&s.cx, &l)),
+            None => format!("the refinements in `{}`", self.show(&s.cx, &base)),
+        };
+        let explicit = if self.in_v2(at) {
+            "make the parameter explicit (in the parentheses of `fn`)"
+        } else {
+            "make the parameter explicit (`(x : …) ->`)"
+        };
+        self.report(
+            Diagnostic::error(
+                "a refinement inside the type of an implicit parameter is not checked",
+            )
+            .with_code("E1264")
+            .with_label(at, "a refinement inside the type of an implicit parameter")
+            .with_note(format!(
+                "an implicit argument is found by unification, where only the refinements of \
+                     its whole type are checked: {refined} would not be"
+            ))
+            .with_help(format!(
+                "{explicit}: an explicit argument is checked against its type where it is given"
+            )),
+        );
     }
 
     /// What an argument of the trait `tr` with a refinement is.

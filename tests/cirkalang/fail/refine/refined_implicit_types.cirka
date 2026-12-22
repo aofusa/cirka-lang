@@ -1,0 +1,23 @@
+-- syntax: legacy
+-- A refinement inside the type of an implicit parameter is E1264
+-- (BUG-0117): the argument is found by unification, where only the
+-- refinements of its whole type are checked (verify/pass/refined_implicits),
+-- but the function would assume this one too. The same in every contract
+-- mode.
+module Main
+
+data Apply (f : Int -> Int) = MkApply
+
+applied : {ω g : Int -> {r : Int | r > 0}} -> Apply g -> Int
+applied t = 1
+
+data Listed (xs : List Int) = MkListed
+
+firstOf : {0 xs : List ({d : Int | d /= 0})} -> Listed xs -> Int
+firstOf l = 1
+
+whole : {0 n : {x : Int | x > 0}} -> Listed [n] -> Int
+whole l = 1
+
+main : IO ()
+main = printInt 1

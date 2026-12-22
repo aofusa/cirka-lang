@@ -1,0 +1,24 @@
+-- syntax: legacy
+-- The refinement of an implicit argument found by unification is proved
+-- where it is found (BUG-0117): from a literal, and from a refined
+-- parameter. The function assumes it (`d /= 0`).
+module Main
+
+data Tagged (n : Int) (a : Type) = MkTagged a
+
+tag : (n : Int) -> Tagged n Char
+tag n = MkTagged 'y'
+
+pickF : {0 n : {x : Int | x > 0}} -> Tagged n Char -> (d : {y : Int | y == n}) -> Int
+pickF t d = divNZ 100 d
+
+width : {ω n : {k : Int | k > 0}} -> Tagged n Char -> Int
+width t = 7
+
+use : (k : {x : Int | x > 2}) -> Int
+use k = pickF (tag k) k + width (tag (k - 2))
+
+main : IO ()
+main = do
+  printInt (pickF (MkTagged 'y' : Tagged 4 Char) 4)
+  printInt (use 5)

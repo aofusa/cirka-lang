@@ -1310,6 +1310,8 @@ fn cirkalang_refined_instances_in_every_mode() {
     for name in [
         "refined_impl_vars",
         "refined_impl_vars_v2",
+        "refined_implicit_types",
+        "refined_implicit_types_v2",
         "refined_instances",
         "refined_instances_v2",
         "refined_type_functions",
@@ -1437,8 +1439,9 @@ fn cirkalang_preconditions_cost_nothing() {
 /// marks is left, even unoptimized, and no wrapper or check of a
 /// coercion. So does the result of a function with a trait constraint on
 /// refined values, which a condition shows to have the refinement
-/// (BUG-0081), and so do the refinements of erased arguments (BUG-0075):
-/// proved, nothing is checked before the application.
+/// (BUG-0081), and so do the refinements of erased arguments (BUG-0075)
+/// and of implicit arguments (BUG-0117): proved, nothing is checked before
+/// the application.
 #[test]
 fn cirkalang_refined_values_cost_nothing() {
     let root = repo_root().join("tests/cirkalang/contracts");
@@ -1470,6 +1473,8 @@ fn cirkalang_refined_values_cost_nothing() {
     for (name, want) in [
         ("refined_values", "15\n15\n5\n10\n5\n5\n1\n15\n"),
         ("erased_args", "6\n10\n8\n10\n"),
+        ("refined_implicits", "10\n3\n"),
+        ("refined_implicits_v2", "10\n3\n"),
     ] {
         for &mode in &modes {
             for level in [0, 2] {
@@ -1503,9 +1508,11 @@ fn cirkalang_refined_values_cost_nothing() {
 /// cannot be in place. Before, W0507 said that it was checked at run time,
 /// but the check was dropped with the argument, and the program ran on. A
 /// refinement through an alias of two layers is two checks. So when the
-/// function applied is a coerced value (`erased_args_coerced`). A failed
-/// check stops the program with exit code 1, in the interpreter and in
-/// native code.
+/// function applied is a coerced value (`erased_args_coerced`), and for
+/// the refinement of an implicit argument found by unification, which was
+/// not checked at all before (BUG-0117, `refined_implicits_check`). A
+/// failed check stops the program with exit code 1, in the interpreter and
+/// in native code.
 #[test]
 fn cirkalang_erased_arguments_checked_at_run_time() {
     cirka_testkit::init();
@@ -1522,11 +1529,14 @@ fn cirkalang_erased_arguments_checked_at_run_time() {
         ("17\n", "(n - 5) < 10"),
     ];
     let coerced: Breaks = &[("11\n", "(12 - n) > 1")];
+    let implicits: Breaks = &[("0\n", "n > 0"), ("-7\n", "(n + 5) > 0")];
     for (name, warned, ok, breaks) in [
         ("erased_args_check", 4, "1\n2\n3\n", all),
         ("erased_args_check_v2", 4, "1\n2\n3\n", all),
         ("erased_args_coerced", 1, "4\n", coerced),
         ("erased_args_coerced_v2", 1, "4\n", coerced),
+        ("refined_implicits_check", 2, "8\n14\n", implicits),
+        ("refined_implicits_check_v2", 2, "8\n14\n", implicits),
     ] {
         let path = root.join(format!("{name}.cirka"));
         let syntax = syntax_flag(&path).unwrap();
@@ -1982,6 +1992,22 @@ fn cirkalang_checks_cannot_use_erased_variables() {
             ][..],
         ),
         (
+            "refined_implicits_never_checked.cirka",
+            "--syntax=legacy",
+            &[
+                "the refinement `m > 0` cannot be checked at run time: it uses the erased `m`",
+                "the refinement `a > 0` cannot be checked at run time: the value is erased",
+            ][..],
+        ),
+        (
+            "refined_implicits_never_checked_v2.cirka",
+            "--syntax=v2",
+            &[
+                "the refinement `m > 0` cannot be checked at run time: it uses the erased `m`",
+                "the refinement `a > 0` cannot be checked at run time: the value is erased",
+            ][..],
+        ),
+        (
             "erased_args_never_checked_v2.cirka",
             "--syntax=v2",
             &[
@@ -2006,7 +2032,7 @@ fn cirkalang_checks_cannot_use_erased_variables() {
             .filter_map(|l| l.strip_prefix("error[E0501]: "))
             .collect();
         assert_eq!(errors, want, "{file}: {err}");
-        if file.starts_with("erased_args") {
+        if file.starts_with("erased_args") || file.starts_with("refined_implicits") {
             assert!(!err.contains("W0507"), "{file}: {err}");
             continue;
         }

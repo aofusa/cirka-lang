@@ -1,0 +1,16 @@
+-- syntax: v2
+-- refined_implicit_types.cirka in the v2 syntax (BUG-0117): a refinement
+-- inside the type of an implicit parameter is E1264.
+module Main;
+
+data Apply(f : Int -> Int) { MkApply; }
+
+fn applied[many g : Int -> refined(r : Int | r > 0)](t : Apply g) -> Int { 1 }
+
+data Listed(xs : List Int) { MkListed; }
+
+fn firstOf[implicit xs : List (refined(d : Int | d /= 0))](l : Listed xs) -> Int { 1 }
+
+fn whole[implicit n : refined(x : Int | x > 0)](l : Listed [n]) -> Int { 1 }
+
+fn main() -> IO () { printInt 1 }

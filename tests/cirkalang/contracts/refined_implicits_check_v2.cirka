@@ -1,0 +1,25 @@
+-- syntax: v2
+-- refined_implicits_check.cirka in the v2 syntax (BUG-0117): the
+-- refinement of an implicit argument that is not proved is checked at run
+-- time. With 0 the check for `pickF` fails, with -7 the one for `width`.
+module Main;
+
+data Tagged(n : Int, a : Type) { MkTagged(a); }
+
+fn tag(n : Int) -> Tagged n Char { MkTagged 'y' }
+
+fn pickF[implicit n : refined(x : Int | x > 0)](t : Tagged n Char, d : refined(y : Int | y == n)) -> Int {
+  divNZ 100 d
+}
+
+fn width[many n : refined(k : Int | k > 0)](t : Tagged n Char, d : refined(y : Int | y == n)) -> Int {
+  divNZ 100 d
+}
+
+fn main() -> IO () {
+  do {
+    n <- readInt;
+    printInt (width (tag (n + 5)) (n + 5));
+    printInt (pickF (tag n) n);
+  }
+}

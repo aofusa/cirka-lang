@@ -1,0 +1,14 @@
+error[E1264]: a refinement inside the type of an implicit parameter is not checked
+ --> tests/cirkalang/fail/refine/refined_implicit_types_v2.cirka:8:28
+  |
+8 | fn applied[many g : Int -> refined(r : Int | r > 0)](t : Apply g) -> Int { 1 }
+  |                            ^^^^^^^^^^^^^^^^^^^^^^^^ a refinement inside the type of an implicit parameter
+  = note: an implicit argument is found by unification, where only the refinements of its whole type are checked: the refinements in `Int -> {r : Int | r > 0}` would not be
+  = help: make the parameter explicit (in the parentheses of `fn`): an explicit argument is checked against its type where it is given
+error[E1264]: a refinement inside the type of an implicit parameter is not checked
+  --> tests/cirkalang/fail/refine/refined_implicit_types_v2.cirka:12:31
+   |
+12 | fn firstOf[implicit xs : List (refined(d : Int | d /= 0))](l : Listed xs) -> Int { 1 }
+   |                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^ a refinement inside the type of an implicit parameter
+   = note: an implicit argument is found by unification, where only the refinements of its whole type are checked: the refinement `{d : Int | d /= 0}` would not be
+   = help: make the parameter explicit (in the parentheses of `fn`): an explicit argument is checked against its type where it is given

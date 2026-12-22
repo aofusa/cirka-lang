@@ -1,0 +1,23 @@
+-- syntax: v2
+-- refined_implicits.cirka in the v2 syntax (BUG-0117): the refinement of
+-- an implicit argument found by unification is proved where it is found.
+module Main;
+
+data Tagged(n : Int, a : Type) { MkTagged(a); }
+
+fn tag(n : Int) -> Tagged n Char { MkTagged 'y' }
+
+fn pickF[implicit n : refined(x : Int | x > 0)](t : Tagged n Char, d : refined(y : Int | y == n)) -> Int {
+  divNZ 100 d
+}
+
+fn width[many n : refined(k : Int | k > 0)](t : Tagged n Char) -> Int { 7 }
+
+fn use(k : refined(x : Int | x > 2)) -> Int { pickF (tag k) k + width (tag (k - 2)) }
+
+fn main() -> IO () {
+  do {
+    printInt (pickF (MkTagged 'y' : Tagged 4 Char) 4);
+    printInt (use 5);
+  }
+}

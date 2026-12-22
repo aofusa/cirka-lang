@@ -2316,12 +2316,44 @@ impl<'r> Elab<'r> {
                             written: refined_instances::implicit_position(&t),
                         });
                     }
-                    t = Term::App(Rc::new(t), Rc::new(m), Icit::Impl);
+                    let arg = self.implicit_marks(cx, m, &dom, pm, span);
+                    t = Term::App(Rc::new(t), Rc::new(arg), Icit::Impl);
                     a = self.ev().inst(&c, mv);
                 }
                 _ => return (t, a),
             }
         }
+    }
+
+    /// The implicit argument `m` (a meta) of a parameter of multiplicity
+    /// `pm` whose type `dom` is refined, with a mark for each layer of the
+    /// refinement (BUG-0117): the value that unification finds for it is
+    /// checked against the refinement as an explicit argument is, since
+    /// the function assumes it. An erased one is checked before the
+    /// application where that runs ([`RefineSite::hoist`], BUG-0075), and
+    /// is E0501 where it never runs and is not proved. The value is the
+    /// meta itself (`primRefine` evaluates to its value).
+    fn implicit_marks(&self, cx: &Cxt, m: Term, dom: &Val, pm: Mult, span: Span) -> Term {
+        let Some(prim) = self.prog.builtins.refine else {
+            return m;
+        };
+        let layers = self.refinement_layers(dom);
+        if layers.is_empty() {
+            return m;
+        }
+        let direct = (pm == Mult::Zero).then(|| self.runtime_code());
+        let rig = if pm == Mult::Zero {
+            Mult::Zero
+        } else {
+            Mult::Many
+        };
+        let erased = self.never_runs(rig, direct);
+        let mut t = m;
+        for (base, pred) in layers.into_iter().rev() {
+            let site = self.refine_site(span, false, None, erased, direct.is_some());
+            t = self.refine_mark(cx, prim, &base, &pred, site, t);
+        }
+        t
     }
 
     fn global_type(&self, g: GName) -> Option<Val> {
@@ -2710,6 +2742,10 @@ impl<'r> Elab<'r> {
                 // applied: no refinement in it (BUG-0114).
                 if *implicit && self.trait_of(&av).is_some() {
                     self.record_instance_type(cx, &av, dom, InstanceSite::Constraint);
+                } else if *implicit && name.is_some() {
+                    // Its argument is found by unification: no refinement
+                    // inside it (BUG-0117).
+                    self.record_instance_type(cx, &av, dom, InstanceSite::ImplicitParam);
                 }
                 let univ = self.is_universe_valued(cx.lvl(), &av);
                 let m = match mult {

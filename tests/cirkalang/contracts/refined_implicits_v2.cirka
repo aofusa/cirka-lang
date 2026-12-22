@@ -1,0 +1,27 @@
+-- syntax: v2
+-- refined_implicits.cirka in the v2 syntax (BUG-0117): the refinements of
+-- implicit arguments cost nothing once they are proved, as in
+-- refined_implicits_v2_none.cirka, which has none.
+module Main;
+
+data Tagged(n : Int, a : Type) { MkTagged(a); }
+
+fn tag(n : Int) -> Tagged n Char { MkTagged 'y' }
+
+fn pickF[implicit n : refined(x : Int | x > 0)](t : Tagged n Char, d : refined(y : Int | y == n)) -> Int {
+  d * 2
+}
+
+fn width[many n : refined(k : Int | k > 0)](t : Tagged n Char) -> Int { 3 }
+
+fn usePick(n : Int) -> Int { if (n > 0) { pickF (tag n) n } else { 0 } }
+
+fn useWidth(n : Int) -> Int { if (n > 0) { width (tag n) } else { 1 } }
+
+fn main() -> IO () {
+  do {
+    n <- readInt;
+    printInt (usePick n);
+    printInt (useWidth n);
+  }
+}

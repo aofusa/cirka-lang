@@ -1,0 +1,19 @@
+-- syntax: legacy
+-- The refinement of an implicit argument found by unification is checked
+-- where it is found, as that of an explicit argument (BUG-0117): `pickF`
+-- assumes `n > 0`, so `d /= 0`. Before, `n = 0` was not checked, and
+-- `pickF` divided by zero. So for an implicit passed at run time.
+module Main
+
+data Tagged (n : Int) (a : Type) = MkTagged a
+
+pickF : {0 n : {x : Int | x > 0}} -> Tagged n Char -> (d : {y : Int | y == n}) -> Int
+pickF t d = divNZ 100 d
+
+width : {ω n : {k : Int | k > 0}} -> Tagged n Char -> Int
+width t = 1
+
+main : IO ()
+main = do
+  printInt (pickF (MkTagged 'y' : Tagged 0 Char) 0)
+  printInt (width (MkTagged 'y' : Tagged (0 - 2) Char))

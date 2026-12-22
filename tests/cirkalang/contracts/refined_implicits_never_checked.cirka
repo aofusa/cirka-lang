@@ -1,0 +1,25 @@
+-- syntax: legacy
+-- The check of the refinement of an implicit argument (BUG-0117) cannot
+-- use an erased variable, and one that never runs where it is (in a type)
+-- cannot be done at run time: as for an explicit erased argument
+-- (erased_args_never_checked.cirka).
+module Main
+
+data Tagged (n : Int) (a : Type) = MkTagged a
+
+tag : (0 n : Int) -> Tagged n Char
+tag n = MkTagged 'y'
+
+ghost : {0 n : {x : Int | x > 0}} -> Tagged n Char -> Int
+ghost t = 1
+
+useE : (0 m : Int) -> Int
+useE m = ghost (tag m)
+
+data Tag (n : Int) = MkTag
+
+useT : (a : Int) -> Tag (ghost (tag a))
+useT a = MkTag
+
+main : IO ()
+main = printInt (useE 1)
