@@ -8274,4 +8274,47 @@ mod fuel_tests {
         assert_eq!(left, (false, false));
         assert_eq!(q, [Variance::Inv]);
     }
+
+    /// The same for the walk of `endless_refinements` (BUG-0069), which
+    /// has fuel of its own: cut at the stack budget, it leaves the flags as
+    /// it found them, both a cut of the definition and none, and reports
+    /// nothing.
+    #[test]
+    fn endless_refinements_keep_the_stack_flag() {
+        /// The walk of `t` cut at once: the flags after it, and how many
+        /// diagnostics it added.
+        fn walk(e: &mut Elab, t: GName) -> ((bool, bool), usize) {
+            let diags = e.diags.borrow().len();
+            cirka_diagnostics::stack::set_budget(0);
+            e.endless_refinements(t);
+            cirka_diagnostics::stack::set_budget(usize::MAX);
+            let flags = (e.out_of_fuel.get(), e.out_of_stack.get());
+            (flags, e.diags.borrow().len() - diags)
+        }
+        let rp = resolve("module Main\nt : Type\nt = Int\nf : Int\nf = 1\n");
+        let found = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let mut e = Elab::new(&rp);
+                e.run();
+                let at = |name: &str| rp.globals.iter().position(|g| g.name == name).unwrap();
+                let t = GName(at("t") as u32);
+                let f = e.prog.names[at("f")].clone();
+                // No cut of the definition: none left.
+                e.begin(f.clone());
+                let clean = walk(&mut e, t);
+                // A cut of the definition, reported: kept.
+                e.begin(f);
+                cut(&e);
+                e.check_fuel(rp.globals[at("f")].span);
+                let kept = walk(&mut e, t);
+                (clean, kept)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let (clean, kept) = found;
+        assert_eq!(clean, ((false, false), 0));
+        assert_eq!(kept, ((true, true), 0));
+    }
 }
