@@ -233,7 +233,7 @@ impl<'a> Tr<'a> {
             // is made where the value is computed: opaque, with the
             // refinements of its result type (open item 29).
             (Val::Neutral(Head::Var(_), sp), _)
-                if sp.iter().all(|e| matches!(e, Elim::App(..))) =>
+                if !sp.is_empty() && sp.iter().all(|e| matches!(e, Elim::App(..))) =>
             {
                 if let Some(x) = self.stand_in(&v, depth) {
                     return self.tr(&x, want, depth + 1);
@@ -530,10 +530,22 @@ impl<'a> Tr<'a> {
         let Val::Neutral(h, sp) = v else {
             return None;
         };
-        if depth >= 24 || !sp.iter().all(|e| matches!(e, Elim::App(..))) {
+        // A variable that is not applied is not a call.
+        if matches!(h, Head::Var(_)) && sp.is_empty() {
             return None;
         }
         let key = self.call_key(v);
+        self.stand_in_keyed(v, key, depth)
+    }
+
+    /// [`Tr::stand_in`] for a call whose key is known.
+    fn stand_in_keyed(&mut self, v: &Val, key: String, depth: u32) -> Option<Val> {
+        let Val::Neutral(h, sp) = v else {
+            return None;
+        };
+        if depth >= 24 || !sp.iter().all(|e| matches!(e, Elim::App(..))) {
+            return None;
+        }
         if let Some(x) = self.stand_ins.get(&key) {
             return Some(x.clone());
         }
@@ -590,8 +602,8 @@ impl<'a> Tr<'a> {
                     Head::Var(l) => {
                         if !sp.is_empty() {
                             let key = self.call_key(&v);
-                            self.run_time.insert(key);
-                            self.stand_in(&v, depth);
+                            self.run_time.insert(key.clone());
+                            self.stand_in_keyed(&v, key, depth);
                         }
                         self.var_types.get(l).cloned()
                     }
