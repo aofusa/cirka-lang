@@ -56,14 +56,14 @@ Phase 1-3 のレビュー (Antigravity) の Phase 1-4 の指示に従う。
 - [x] BUG-0080・0081・0082 の回帰テスト (legacy と v2、`verify` と `check`) で誤りが拒否され、正しい共変の忘却が通る
       (根拠: 3 つのチケットの「回帰テストを追加」。legacy と v2 の両方、`verify` と `check`)
 - [x] 標準ライブラリ・ベンチ・主なテストが v2 で書かれて `cirka fmt --check` を通り、既定の構文が v2 になっている
-      (根拠: `cirkalang_library_is_formatted`・`cirkalang_fmt_v2_bench_sources`・`cirkalang_fmt_v2_sources` が CI の run 51035248357 (7e20677、全 11 ジョブ成功。cargo のテスト 1007・ハーネス 2466 件、失敗 0) で通る。既定は c7ded8c (M3))
+      (根拠: `cirkalang_library_is_formatted`・`cirkalang_fmt_v2_bench_sources`・`cirkalang_fmt_v2_sources` が CI の run 51035248357 (7e20677、試験の 9 ジョブを含む全 13 ジョブが成功。cargo のテスト 1007・ハーネス 2466 件、失敗 0) で通る。既定は c7ded8c (M3))
 - [x] legacy の構文のテストが、legacy の明示で変わらず通る
-      (根拠: M4 で残した legacy のソース 152 が `-- syntax: legacy` の印で CI の run 51035248357 (7e20677、全 11 ジョブ成功。cargo のテスト 1007・ハーネス 2466 件、失敗 0) で通る)
+      (根拠: M4 で残した legacy のソース 152 が `-- syntax: legacy` の印で CI の run 51035248357 (7e20677、試験の 9 ジョブを含む全 13 ジョブが成功。cargo のテスト 1007・ハーネス 2466 件、失敗 0) で通る)
 - [x] `cirka --version` が `CirkaLang v0.1.0` を表示し、`spec-v0.1.0.md` が `tests/workspace.rs` の検査を通る
-      (根拠: `tests/workspace.rs` の `versions` (`starts_with("CirkaLang v0.1.")`) と仕様の検査が CI の run 51035248357 (7e20677、全 11 ジョブ成功。cargo のテスト 1007・ハーネス 2466 件、失敗 0) で通る。版上げは 0a92550 (V1))
+      (根拠: `tests/workspace.rs` の `versions` (`starts_with("CirkaLang v0.1.")`) と仕様の検査が CI の run 51035248357 (7e20677、試験の 9 ジョブを含む全 13 ジョブが成功。cargo のテスト 1007・ハーネス 2466 件、失敗 0) で通る。版上げは 0a92550 (V1))
 - [ ] 13 題材のベンチのゲートと `Vulkan/Sys.cirka` のゲートを通る
 - [x] テストを追加し `scripts/ci.sh` が通る
-      (根拠: `scripts/ci.sh` の段階を分けた GitHub CI (FEAT-1036。ローカルの Docker と件数が一致することを確かめて切り替えた) の CI の run 51035248357 (7e20677、全 11 ジョブ成功。cargo のテスト 1007・ハーネス 2466 件、失敗 0)。fmt・clippy、TSan・Vulkan・OpenBLAS・Z3 の試験が走った)
+      (根拠: `scripts/ci.sh` の段階を分けた GitHub CI (FEAT-1036。ローカルの Docker と件数が一致することを確かめて切り替えた) の CI の run 51035248357 (7e20677、試験の 9 ジョブを含む全 13 ジョブが成功。cargo のテスト 1007・ハーネス 2466 件、失敗 0)。fmt・clippy、TSan・Vulkan・OpenBLAS・Z3 の試験が走った)
 
 ## メモ
 
