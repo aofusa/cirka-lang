@@ -59,6 +59,9 @@ cirka check Chain.cirka
 5. **スタック**: legacy の構文解析 (`parser.rs:357` `enter`) は入れ子の深さに上限がなく、推敲 (`check`・`infer_with`、
    `elab.rs:1869`・`2642`) も式の深さだけ再帰する。演算子の列とリストのリテラルは原文では入れ子にならず構文解析を通るが、
    推敲では長さだけ入れ子になる。どれも `cirka_diagnostics::stack::exhausted()` を見ていなかった。
+6. **入れ子のパターン** (レビューで指摘): 照合の翻訳 (`compile`・`split_con`) と `desugar_pat` はパターンの入れ子の段ごとに
+   再帰する。legacy の構文解析は予算の半分まで入れ子を読むので、その直前の深さのパターンでここがあふれうる。`Nat` の
+   リテラルのパターン (`f 5000 = …`) は原文では入れ子にならないが、`S (S … Z)` に展開されて同じになる。
 
 メタ変数の解の連鎖は長くならない: 単一化は両辺を `force` してから解くので、`?a := ?b` の `?b` はすでに連鎖の終わりを指す
 (経路の圧縮は要らない)。
@@ -70,6 +73,13 @@ cirka check Chain.cirka
     E1010 を 1 回、入れ子の中の位置で報告し、浅いものは通る。
   - `cirkalang-elab` の `chains_beyond_the_stack_budget`: 3,000 項の `+` の列と 3,000 要素のリストのリテラルが小さい予算で
     E1010 を 1 回 (列では左の被演算子の入れ子の中の位置で) 報告し、ほかの誤りを出さない。コンパイラの予算では通る。
+  - `cirkalang-elab` の `deep_patterns_beyond_the_stack_budget`: 5,000 の `Nat` のリテラルのパターンが小さい予算で
+    E1010 を 1 回報告し、浅いものは通る (両方の構文)。`chains_beyond_the_stack_budget` は、リストの E1010 が要素の位置に
+    出ることも確かめる。
+  - `tests/cirkalang.rs` の `cirkalang_passes_after_elaboration_fit_the_stack`: スタックが宣言した予算 (16 MiB) だけの
+    スレッドで、推敲を通る最長の `+` の列とリストを二分探索で求め (5% の精度)、それが全域性の検査・Core への変換・Core と
+    MIR の段・LLVM IR の生成をスタックをあふれさせずに通ることを確かめる (後の段は予算の 2 倍の余裕がある、という前提の
+    検査)。
   - `tests/cirkalang.rs` の `cirkalang_long_expressions`: 20,000 項の `+` の列、20,000 要素のリスト、2,000 段の `else if` を
     両方の構文で Core まで変換する (二乗のままなら 1 件ごとの時間の上限に近づく)。100,000 段の括弧 (legacy) と 100,000 項の
     `+` の列 (両方の構文) は E1010 を 1 回だけ報告し、異常終了しない。
@@ -82,7 +92,11 @@ cirka check Chain.cirka
   4. `case` の枝は文脈を写さず、枝が束縛した変数を捨て、精密化した値を戻す (`Cx::refine_var`・`Cx::restore`)。
      `ty_val` は文脈の前半を借りて評価する。作る Core は変わらない。
   5. legacy の構文解析の `enter` と推敲の `check`・`infer_with`・`check_if` は `stack::exhausted()` を見て、予算の半分を
-     使い切ったら E1010 (`the program is nested too deeply`、`cirkalang_syntax::nested_too_deeply`) を 1 回報告して止まる。
+     使い切ったら E1010 (`the program is nested too deeply`、`cirkalang_syntax::nested_too_deeply`) を報告して止まる。
+     照合の翻訳 (`compile`) と `desugar_pat` も同じに止まる。推敲は定義ごとに 1 回報告する (深すぎる定義はそれぞれ直す
+     場所である)。報告済みかどうかは覚えず、診断の列に E1010 があるかで決める: 試しの推敲 (タプルの型の `probe`) が自分の
+     E1010 を捨てたあとも、誤りを黙らせたままにしない。リストのリテラルの E1010 は、スタックが尽きた要素の位置に出す
+     (後ろの部分の `::` の位置をその最初の要素にした)。
      v2 の入れ子の上限と同じコードにした: どちらも「プログラムの入れ子が深すぎる」で、直し方 (内側を `let` や関数に名前を
      付けて出す) も同じだからである。構文解析は止まった位置より後の誤りを捨て、推敲はその定義の残りの誤りを報告しない
      (`Elab::abandoned`)。Core への変換・全域性の検査・TT Lint は検査しない: 推敲より 1 段あたりのスタックが小さく、
@@ -93,6 +107,13 @@ cirka check Chain.cirka
 未計測 (Docker で計測する)。
 
 ## 残り
+
+- 長い `let` の列は推敲の後の段が再帰でたどる。別の不具合 BUG-0125 にした。
+- `split_con` が枝ごとに推敲の文脈 `Cxt` を写す (`elab.rs:4714`・`4825`、1b10ddc の行番号) ので、`else if` の列の推敲は
+  まだ段数の 2 乗に比例する (写す量は文脈の大きさで、式の大きさではない)。計測で確かめる。
+- `do` のブロックは文ごとに残りの文を写す (`desugar_do`・`elab_io_do` の `rest.to_vec()`、`try_case` の `rest.clone()`、
+  `elab.rs:3730`・`3823`・`4008`)。残りを借りて推敲するには `elab_let`・`io_bind`・`check_lam` が式でなく文の列を本体に
+  取る必要があり、局所的な変更でないので残した。計測で確かめる。
 
 - 全域性と精密型の検査 (`cirkalang-check/src/walk.rs:613`・`661`) も呼び出しの引数をすべて評価するので、`+` の列では
   二乗に比例する。1,000 項では目立たなかった (内訳に現れない) が、計測で確かめる。
