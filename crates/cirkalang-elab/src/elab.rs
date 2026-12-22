@@ -8237,6 +8237,31 @@ mod fuel_tests {
         assert!(fuel_errors(&e).is_empty());
     }
 
+    /// What is reported after `end_definition` belongs to no definition
+    /// (BUG-0069, e487f75): an E1010 of the definition before mutes its own
+    /// errors, not those of the checks between the items (`check_externs`,
+    /// `check_coherence`), whatever pass reported the E1010.
+    #[test]
+    fn errors_after_the_end_of_a_deep_definition_are_kept() {
+        let rp = resolve("module Main\nf : Int\nf = 1\n");
+        let e = Elab::new(&rp);
+        let k = rp.globals.iter().position(|g| g.name == "f").unwrap();
+        let (f, span) = (e.prog.names[k].clone(), rp.globals[k].span);
+        let errors = |code: &str| {
+            let diags = e.diags.borrow();
+            diags.iter().filter(|d| d.code.as_deref() == Some(code)).count()
+        };
+        e.begin(f);
+        e.report(cirkalang_resolve::nested_too_deeply(span));
+        // Muted while the definition lasts.
+        e.report(e.error("E1270", span, "an error of the definition"));
+        assert_eq!(errors("E1270"), 0);
+        e.end_definition();
+        e.report(e.error("E1270", span, "an error between the items"));
+        assert_eq!(errors("E1010"), 1);
+        assert_eq!(errors("E1270"), 1);
+    }
+
     /// The walks over types with fuel of their own (the variances, BUG-0127)
     /// leave the flag of a stack cut as they found it (BUG-0069): a cut of
     /// theirs is not the definition's, and a cut of the definition stays
