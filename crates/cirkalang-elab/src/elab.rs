@@ -792,10 +792,16 @@ impl<'r> Elab<'r> {
     fn report_ubind(&self, cx: &Cxt, ty: &Val, span: Span, what: &str) {
         // Worded in the syntax of the file (BUG-0122).
         let (bound, help) = if self.in_v2(span) {
-            (
-                "`many`",
-                "bind it with `lin`, e.g. `lin x : A`, or make it shareable with `freeze`",
-            )
+            let help = match what {
+                "let binding" => {
+                    "bind it with `lin`, e.g. `let lin x : A = …;`, or make it shareable with `freeze`"
+                }
+                "parameter" => {
+                    "bind it with `lin`, e.g. `lin x : A`, or make it shareable with `freeze`"
+                }
+                _ => "bind it with `lin`, or make it shareable with `freeze`",
+            };
+            ("`many`", help)
         } else {
             (
                 "multiplicity ω",
@@ -5579,7 +5585,8 @@ impl<'r> Elab<'r> {
             )
             .with_help(if self.in_v2(span) {
                 format!(
-                    "make it a function, e.g. `fn {name}(unit : ()) -> {}`",
+                    "make it a function, e.g. `fn {}(unit : ()) -> {}`",
+                    fn_help_name(&name),
                     self.show(span, &cx, &v)
                 )
             } else {
@@ -6116,8 +6123,9 @@ impl<'r> Elab<'r> {
             )
             .with_help(if self.in_v2(self.rp.info(g).span) {
                 format!(
-                    "make `{name}` a function (`fn {name}(unit : ()) -> …`), or use a region for \
-                     cyclic data"
+                    "make `{name}` a function (`fn {}(unit : ()) -> …`), or use a region for \
+                     cyclic data",
+                    fn_help_name(&name)
                 )
             } else {
                 format!(
@@ -7682,5 +7690,15 @@ fn mentions_global(t: &Term, g: GName) -> bool {
                 || c.default.as_ref().is_some_and(|d| mentions_global(d, g))
         }
         _ => false,
+    }
+}
+
+/// A function name as it is written after `fn` in a help (operators in
+/// parentheses, as the resolver's `Site::Fn` does).
+fn fn_help_name(f: &str) -> String {
+    if f.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+        f.to_string()
+    } else {
+        format!("({f})")
     }
 }

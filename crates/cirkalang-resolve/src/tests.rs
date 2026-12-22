@@ -1148,3 +1148,37 @@ fn records_nothing_by_default_or_in_v2() {
     let v2 = "module Main;\nfn id[implicit a : Type](x : a) -> a { x }\n";
     assert!(auto_bound(v2, Syntax::V2, true).is_empty());
 }
+
+#[test]
+fn equality_without_the_prelude_equal_is_worded_in_the_syntax_of_the_file() {
+    // BUG-0122: `===` in v2 and `=` in legacy. The test Prelude has no
+    // `Equal`.
+    let errs = v2_errors(&[("Main", "fn f(x : Int) -> x === x { x }\n")]);
+    assert!(
+        errs.iter().any(|d| d.code.as_deref() == Some("E1101")
+            && d.message == "`===` needs the Prelude's `Equal`"),
+        "{errs:?}"
+    );
+    let e = run(
+        &[("Prelude", PRELUDE), ("Main", "f : (x : Int) -> x = x\nf x = x\n")],
+        "Main",
+    )
+    .unwrap_err();
+    assert!(e.contains("E1101: `=` needs the Prelude's `Equal`"), "{e}");
+}
+
+#[test]
+fn local_function_pattern_arguments_are_worded_in_the_syntax_of_the_file() {
+    // BUG-0122: E1108 in the legacy syntax says `case`. The v2 wording
+    // (`match`) is not reachable from source: the v2 parser has no local
+    // functions with arguments, so only the legacy wording is observed.
+    let e = run(
+        &[
+            ("Prelude", PRELUDE),
+            ("Main", "f : Int\nf = let g (x :: xs) = x in 1\n"),
+        ],
+        "Main",
+    )
+    .unwrap_err();
+    assert!(e.contains("E1108"), "{e}");
+}

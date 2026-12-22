@@ -89,7 +89,7 @@ cirka check --syntax=v2 Main.cirka   # E0301・E1250・E0304 の文と案内が 
 主ラベルの位置が v2 のファイルにあるとき (`Elab::in_v2(span)`。resolver の 2 か所は `binds_free`) に v2 の言葉で書く。legacy
 のファイルの診断は変えない (バイト単位で同じ)。
 
-- E0301: 文「bound with `many`」、案内「bind it with `lin`, e.g. `lin x : A`, …」(`report_ubind`)。型引数の案内は
+- E0301: 文「bound with `many`」、案内「bind it with `lin`, e.g. `lin x : A`, …」(`report_ubind`。`let` の束縛は `let lin x : A = …;`、結果などは例を付けない。`what` で選ぶ)。型引数の案内は
   `[implicit a : LType]` (`check_shareable_one`)。最上位の値と trait のメソッドの案内は `fn f(unit : ()) -> T`
   (`check_shared_type`)。
 - E0304: 注「`erased` variables do not exist at runtime」、案内「give the binder `many` (the default) or `lin` instead of
@@ -97,14 +97,15 @@ cirka check --syntax=v2 Main.cirka   # E0301・E1250・E0304 の文と案内が 
 - E1200 (能力がない): 案内は `erased c : Cap K` と `fn main(c : Cap K) -> IO ()` (spec-v0.1.0.md §4.13)。`main` の型の
   E1200 の案内は `fn main() -> IO ()` と `fn main(fs : Cap FileSystem, net : Cap Network) -> IO ()`。
 - E1240: 束縛子の案内「give the binder `erased` (or leave the multiplicity out)」。`impl` の型の変数の案内
-  (`traits.rs`) は legacy の `{0 x : s}` を足した (v2 は従来どおり)。
+  (`traits.rs`) は legacy の `{0 x : s}` を足した (v2 は従来どおり)。legacy のこの案内の文は意図して変えた (以前は v2 の言葉が
+  legacy のファイルにも出ていた)。単体テスト `legacy_impl_variables_of_types_are_erased` が見る。
 - E1250: 「`rewrite` needs a proof of an equality `x === y`」。E1251 の案内は `rewrite p { e }` と `p : x === y`。
 - E1252: 案内「use `match` for linear values」。
 - E0507: 案内「take the function as `erased` (…)」。
 - E0303 (`let` が線形の変数を捕まえる): 「captured by a `many` let binding」。
 - E0305: 案内「bind the value with `lin` (`let lin x = …;`), …」(`report_shared_holder`)、最上位の値の案内は
   `fn f(x : A) -> B { … }`。
-- W0310 の案内は `fn name(unit : ()) -> …`。resolver の E1101 (`===`) と E1108 (`match`) の文。
+- W0310 と最上位の値の E0301 の案内は `fn name(unit : ()) -> …` (演算子の名前は括弧で囲む)。resolver の E1101 (`===`) と E1108 (`match`) の文。E1108 の v2 の文は、v2 の構文に引数を持つ局所関数がないので、ソースから届かない (legacy の文だけをテストする)。
 - レビュー (MG、低): `impl` の消去された変数の実行時の案内 (`runtime_var_help`。検査器の E0501 の案内も `decl` を通して同じ)
   は、書かれた種をそのまま写していたので、洗練型の種では `many n : refined(x : Int | x > 0)` (E1263) を勧めていた。
   種が洗練されている (直接でも別名でも) ときは基本の型 (`many n : Int`) を勧める。

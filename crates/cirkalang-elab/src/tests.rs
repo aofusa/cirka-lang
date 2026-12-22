@@ -1235,6 +1235,85 @@ fn impl_variables_of_types_are_erased() {
     assert_eq!(errs[0].help, ["bind `n` with `many` (`many n : …`)"]);
 }
 
+/// The legacy twin of the E1240 above: an `impl` variable of a type with a
+/// runtime multiplicity gets the legacy help `{0 a : Type}` (BUG-0122).
+#[test]
+fn legacy_impl_variables_of_types_are_erased() {
+    let (e, _) = elab(
+        "data V (a : Type) (n : Nat) = MkV a\n\
+         trait Sh t where\n  sh : t -> Int\n\
+         impl {ω a : Type} -> {n : Nat} -> Sh (V a n) where\n  sh _ = 1\n\
+         main : IO ()\nmain = pure ()\n",
+    );
+    let d = e
+        .diags
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E1240"))
+        .unwrap_or_else(|| panic!("no E1240: {:?}", codes(&e)));
+    assert_eq!(d.help, ["declare it `{0 a : Type}`"]);
+}
+
+/// The help of E0301 shows the form of the binder that is bound: a `let`
+/// binding is `let lin x : A = …;` in v2 (BUG-0122).
+#[test]
+fn linear_let_binding_help_is_a_let() {
+    let e = elab_v2(
+        "module Main;\n\
+         fn f(lin u : Unique Int) -> Int { let many x : Unique Int = u; freeze x }\n\
+         fn main() -> IO () { pure () }\n",
+    );
+    let d = e
+        .diags
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E0301"))
+        .unwrap_or_else(|| panic!("no E0301: {:?}", codes(&e)));
+    assert!(d.message.starts_with("let binding of linear type"), "{}", d.message);
+    assert_eq!(
+        d.help,
+        ["bind it with `lin`, e.g. `let lin x : A = …;`, or make it shareable with `freeze`"]
+    );
+}
+
+/// W0310 shows the function that replaces the value, with the name of an
+/// operator in parentheses (BUG-0122).
+#[test]
+fn lazy_value_warning_help_is_worded_in_the_syntax_of_its_file() {
+    let (e, _) = elab(
+        "prim Lazy : Type -> Type\nprim primDelay : {a : Type} -> (() -> a) -> Lazy a\n\
+         data Stream (a : Type) = Cons a (Lazy (Stream a))\n\
+         from : Int -> Stream Int\nfrom n = Cons n (primDelay (\\_ => from (n + 1)))\n\
+         nats : Stream Int\nnats = from 0\nmain : IO ()\nmain = pure ()\n",
+    );
+    let d = e
+        .diags
+        .iter()
+        .find(|d| d.code.as_deref() == Some("W0310"))
+        .unwrap_or_else(|| panic!("no W0310: {:?}", codes(&e)));
+    assert_eq!(
+        d.help,
+        ["make `nats` a function (`nats : () -> ...`), or use a region for cyclic data"]
+    );
+    // The v2 form of the same program (`fn nats() -> …` is the value).
+    let e = elab_v2(
+        "module Main;\n\
+         prim Lazy : Type -> Type;\n\
+         prim primDelay : [implicit a : Type] -> (() -> a) -> Lazy a;\n\
+         data Stream(a : Type) { Cons a (Lazy (Stream a)); }\n\
+         fn from(n : Int) -> Stream Int { Cons n (primDelay (\\_ => from (n + 1))) }\n\
+         fn nats() -> Stream Int { from 0 }\n\
+         fn main() -> IO () { pure () }\n",
+    );
+    let d = e
+        .diags
+        .iter()
+        .find(|d| d.code.as_deref() == Some("W0310"))
+        .unwrap_or_else(|| panic!("no W0310: {:?}", codes(&e)));
+    assert_eq!(
+        d.help,
+        ["make `nats` a function (`fn nats(unit : ()) -> …`), or use a region for cyclic data"]
+    );
+}
+
 /// An `implicit` variable of an `impl` is erased whatever its sort, as an
 /// implicit argument of a function is: an earlier variable (`a : k`, a
 /// type when `k` is `Type`), and also the type of a value whatever the

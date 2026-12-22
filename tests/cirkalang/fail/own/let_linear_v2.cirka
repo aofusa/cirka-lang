@@ -1,0 +1,10 @@
+-- syntax: v2
+-- E0301 in a `let` binding (BUG-0122): the help shows `let lin x : A = …;`.
+module Main;
+
+fn f(lin u : Unique Int) -> Int {
+  let many x : Unique Int = u;
+  freeze x
+}
+
+fn main() -> IO () { pure () }
