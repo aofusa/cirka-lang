@@ -4538,7 +4538,9 @@ fn type_at_runtime_helps_are_worded_in_the_syntax_of_what_they_change() {
 /// n)`), so it runs out of fuel without a deep recursion.
 #[test]
 fn probe_out_of_fuel_keeps_its_error() {
-    let n40 = format!("{}Z{}", "(S ".repeat(40), ")".repeat(40));
+    // A few times the fuel (2^22 steps): if the bug comes back, the TT
+    // Lint of the looping type is quick to fail on.
+    let n22 = format!("{}Z{}", "(S ".repeat(22), ")".repeat(22));
     let src = format!(
         "module Main\n\
          and2 : Bool -> Bool -> Bool\n\
@@ -4553,7 +4555,7 @@ fn probe_out_of_fuel_keeps_its_error() {
          idT : (a : Type) -> a -> a\n\
          idT a x = x\n\
          f : Int\n\
-         f = let p = (idT (sel (b {n40})) 1, 2) in let q : Bool = \"s\" in 1\n"
+         f = let p = (idT (sel (b {n22})) 1, 2) in let q : Bool = \"s\" in 1\n"
     );
     let (failed, cs) = std::thread::Builder::new()
         .stack_size(64 << 20)

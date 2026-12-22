@@ -762,10 +762,9 @@ impl<'r> Elab<'r> {
         let r = f();
         self.diags.borrow_mut().truncate(diags);
         self.erased_uses.borrow_mut().truncate(uses);
-        if reported.is_none() && self.out_of_fuel.get() {
-            self.fuel_span.set(None);
-            self.check_fuel(span);
-        }
+        // The place of an E1220 that was dropped is dropped too.
+        self.fuel_span.set(reported);
+        self.check_fuel(span);
         r
     }
 
@@ -773,9 +772,9 @@ impl<'r> Elab<'r> {
     /// ran out of fuel, or stopped at the stack budget, after the last
     /// [`Elab::check_fuel`] of an item (or in the checks between items)
     /// may have left work undone, and resetting the fuel would hide it.
-    /// Called before the fuel is reset (`begin`, `check_instance_types`)
-    /// and after the last item; reported at the item being elaborated, at
-    /// most once (`check_fuel` sets `fuel_span`).
+    /// Called before the fuel is reset (`begin`, `check_instance_types`,
+    /// the check of `main` after the last item); reported at the item
+    /// being elaborated, at most once (`check_fuel` sets `fuel_span`).
     fn end_fuel(&self) {
         if !self.out_of_fuel.get() || self.fuel_span.get().is_some() {
             return;
@@ -5521,6 +5520,13 @@ impl<'r> Elab<'r> {
                 self.check_lazy_value(d.name);
             }
         }
+        // `main` is checked with fuel of its own, and a run-out there is
+        // reported at it; one that the items left is reported first
+        // (BUG-0127).
+        self.end_fuel();
+        self.fuel.set(FUEL);
+        self.out_of_fuel.set(false);
+        self.fuel_span.set(None);
         // `main : IO ()`, or `Cap c1 -> ... -> Cap cn -> IO ()`: the
         // capabilities are given at run time (spec-v0.0.7.md §1.2).
         if let Some(m) = rp.main
@@ -5561,9 +5567,9 @@ impl<'r> Elab<'r> {
                 );
             }
         }
-        // A run-out of the last item, or of the checks after it, that
-        // nothing reported (BUG-0127).
-        self.end_fuel();
+        if let Some(m) = rp.main {
+            self.check_fuel(rp.info(m).span);
+        }
     }
 
     /// `Cap c` for a constructor `c` of `Capability` (spec-v0.0.7.md §1).
@@ -7760,12 +7766,8 @@ mod fuel_tests {
         fuel.map(|d| d.labels[0].span).collect()
     }
 
-    /// A run-out that no check reported is E1220 at its item when the fuel
-    /// is reset for the next item, and after the last item (BUG-0127):
-    /// once, and not again when `check_fuel` already reported it.
-    #[test]
-    fn unreported_run_outs_are_reported_once() {
-        let src = "module Main\nf : Int\nf = 1\n";
+    /// Resolves `src` (legacy syntax) with the Prelude of the tests.
+    fn resolve(src: &str) -> rast::Program {
         let mut files = HashMap::new();
         files.insert("Prelude".to_string(), crate::tests::PRELUDE.to_string());
         let mut sm = SourceMap::new();
@@ -7777,6 +7779,15 @@ mod fuel_tests {
         let Ok(rp) = resolve_program(&mut sm, id, src, &mut MemLoader(files), &opts) else {
             panic!("resolve errors");
         };
+        rp
+    }
+
+    /// A run-out that no check reported is E1220 at its item when the fuel
+    /// is reset for the next item, and after the last item (BUG-0127):
+    /// once, and not again when `check_fuel` already reported it.
+    #[test]
+    fn unreported_run_outs_are_reported_once() {
+        let rp = resolve("module Main\nf : Int\nf = 1\n");
         let e = Elab::new(&rp);
         let f = rp.globals.iter().position(|g| g.name == "f").unwrap();
         let f_name = e.prog.names[f].clone();
@@ -7801,5 +7812,57 @@ mod fuel_tests {
         e.begin("next".into());
         e.end_fuel();
         assert_eq!(fuel_errors(&e).len(), 3);
+    }
+
+    /// A data type whose walk runs out of fuel has invariant parameters
+    /// (BUG-0127). Before, the alias that did not unfold (`heavy a`, a
+    /// function of `a`) was `Val::Error`, which counted as no occurrence,
+    /// and `P` was covariant: `P nz` could be used as `P Int`, and its
+    /// function then given a zero. Each data type has fuel of its own:
+    /// `Q`, looked at after `P`, is still covariant. The variances are
+    /// computed again after the elaboration, when the aliases have their
+    /// bodies (the elaboration computes them before the bodies).
+    #[test]
+    fn variance_out_of_fuel_is_invariant() {
+        let n22 = format!("{}Z{}", "(S ".repeat(22), ")".repeat(22));
+        let src = format!(
+            "module Main\n\
+             and2 : Bool -> Bool -> Bool\n\
+             and2 True x = x\n\
+             and2 False _ = False\n\
+             b : Nat -> Bool\n\
+             b Z = True\n\
+             b (S n) = and2 (b n) (b n)\n\
+             sel : Bool -> Type -> Type\n\
+             sel True a = a -> Int\n\
+             sel False a = a -> Int\n\
+             heavy : Type -> Type\n\
+             heavy a = sel (b {n22}) a\n\
+             light : Type -> Type\n\
+             light a = a -> Int\n\
+             data P a = MkP a (heavy a)\n\
+             data Q a = MkQ a\n\
+             data R a = MkR a (light a)\n"
+        );
+        let found = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let rp = resolve(&src);
+                let mut e = Elab::new(&rp);
+                e.run();
+                e.compute_variances();
+                let of = |name: &str| {
+                    let g = rp.globals.iter().position(|g| g.name == name).unwrap();
+                    e.prog.variances[&GName(g as u32)].clone()
+                };
+                [of("P"), of("Q"), of("R")]
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let [p, q, r] = found;
+        assert_eq!(p, [Variance::Inv]);
+        assert_eq!(q, [Variance::Co]);
+        assert_eq!(r, [Variance::Inv]);
     }
 }
