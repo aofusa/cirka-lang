@@ -792,3 +792,38 @@ BUG-0111 を直した (下)。
 - この票の項目 5 (41 行) の「`Vulkan/Sys.cirka` (約 2 万行)」: v2 で作り直した Sys は 30,826 行。
 - ADR-162 (12-cirkalang.md §9.1 の設計判断 29): E1240 の案内のうち、仮引数の名前を示して関数の宣言を変えさせるものは
   宣言の構文で、名前のない仮引数の案内 (呼ぶ所の誤り) は呼ぶ所のファイルの構文で書く (下のレビューの修正)。
+
+### Lane D との合流 (Unit MG)
+
+`feat/cl-v010-lane-d` (25bdacc) を Lane S (221193d) に `--no-ff` で合流した (fdd0480)。CI の枝 `feat/cl-v010-ci` はまだ入れていない
+(主セッションが後で入れる。FEAT-1036 の行はその時に足す)。
+
+- **衝突と解決**: `tests/cirkalang.rs` と `cirkalang-elab`・`cirkalang-check` の単体テストは両方の名前付きのテストと一覧を残した
+  (`cirkalang_refined_values_checked_at_run_time` の表は 11 件、`cirkalang_checks_cannot_use_erased_variables` の表は両方の
+  行)。`refine.rs`・`walk.rs`・`tt.rs`・`elab.rs` は両方の欄・引数を残した (`Obligation::erased_use` は Lane D の `ErasedUse`、
+  `Subject::notation` と `computed` は両方、`Program` の `variances` と `root_file`、`Elab` の `instance_types`・
+  `runtime_implicits`・`impl_var_helps`)。`insert_implicits` は Lane S の `mark_base_only` と Lane D の `runtime_implicits` を
+  両方行う。`refined_function_alias.stderr` は Lane S の内容に、Lane D の印の行 1 行ぶんの行番号 (24) を足した。BUG-0121 は
+  Lane S の版。FEAT-0307 の覚え書きは両方の節を残した。`tasks.md` は行の和にして (BUG-0114〜0117・0123 を足した)、
+  BUG-0073・0075・0080・0081・0082・0111・0121 の状態と進捗の数 (SX 80 / 96、H5 12 / 14、P2 3 / 10) をチケットに合わせた。
+  FEAT-1036 の行は、チケットが CI の枝にあるので足していない。
+- **記法 (未決事項 34)**: S2・S3 の診断のうち項を表示するもの (`refined_instances.rs` の E1263 の 6 か所と E1264 の 2 か所) を
+  `self.show(at, …)` にした。`at` は E1263 の使う所では `span`、書いた所では `at` (E1264 の `at`・E1263 の `refined_instance_error`
+  の `at`)。つまり主たるラベルのファイルの記法で表示する。単体テストの `implicit_arg_of` は `p.notation()` を使う。S1 の E1200 の
+  注記 (`variance.rs`) は型名と固定の文だけで、型は呼ぶ側の `es` (`show(span, …)`) を使うので変わらない。E1264 の案内
+  (`in the parentheses of `fn`` / `(x : …) ->`) と E1263 の案内 (`requires` / 洗練された型の仮引数) は、元から `in_v2(at)` で
+  書き分けている。legacy の出力は変わらない (`show(at, …)` は legacy のファイルで従来の記法)。単体テスト
+  `refinement_errors_print_in_the_notation_of_their_files` を足した。
+- **bless し直す期待出力 (すべて v2 のファイル。洗練の表示 `{d : Int | p}` が `refined(d : Int | p)` になるだけ)**:
+  `fail/refine/` の `data_argument_refinements_v2` (7 行)・`lambda_annotations_v2` (1 行)・`refined_function_alias_v2` (1 行)・
+  `refined_impl_vars_v2` (3 行)・`refined_implicit_types_v2` (2 行)・`refined_instances_v2` (14 行。ラベルと案内の行を含む)・
+  `refined_literal_types_v2` (1 行)・`type_variable_order_v2` (2 行) の `.stderr` と、`verify/fail/function_results_v2.stderr`
+  (1 行)。ほかの期待出力は変わらない。
+- **印**: Lane S が足した・変えた `tests/` のソースはすべて `-- syntax: legacy` か `-- syntax: v2` の行を持つ (合流後の木の全
+  `.cirka` を `in_v2` と同じ規則で調べた。印がなく既定に頼るのは、Lane D の前からある `fmt/` の 5 ファイルと、`wrong_syntax` の
+  パッケージだけで、どちらも Lane S は触っていない)。
+- **ライブラリ**: ライブラリ (v2) を Lane S の規則に照らして読んだ。洗練を使うのは `Prelude` (`divNZ`・`modNZ`・`unreachable`)・
+  `Data.String`・`Data.Array`・`Data.Array.Unboxed`・`Linalg`・`Vulkan` で、どれも明示の仮引数の洗練・`ensures`・関数型の仮引数の
+  洗練だけ。データ型の引数の中の洗練、`impl` の頭や変数の種の洗練、洗練を持つ暗黙の仮引数、型の別名の洗練はない。どの規則
+  (変数・別名・base-only のメタ・E1263・E1264・BUG-0075・未決事項 25) からも、拒否される箇所は見つからなかった。実行の結果が
+  これと違えば、原因を直す (ライブラリは変えない)。
