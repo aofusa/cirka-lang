@@ -1,8 +1,11 @@
 -- syntax: legacy
--- impl_refined_sort_help.cirka in the legacy syntax (BUG-0122).
+-- impl_refined_sort_help.cirka in the legacy syntax (BUG-0122): the
+-- variable that the head of the `impl` binds has the refined sort of the
+-- parameter of the data type, so the help of E0304 suggests the base type
+-- (`impl {n : Int} -> …`), not the refinement (E1263).
 module Main
 
-data Tagged (n : Int) (a : Type) = MkTagged a
+data Tagged (n : {x : Int | x > 0}) (a : Type) = MkTagged a
 
 trait Width a where
   width : a -> Int
@@ -10,7 +13,7 @@ trait Width a where
 divNZ : Int -> {d : Int | d /= 0} -> Int
 divNZ x d = x / d
 
-impl {0 n : {x : Int | x > 0}} -> Width (Tagged n a) where
+impl Width (Tagged n a) where
   width _ = divNZ 100 n
 
 main : IO ()
