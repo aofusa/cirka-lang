@@ -65,6 +65,7 @@ BUG-0081 (87f9888) の基の型だけを取るメタ変数 (base-only) の印付
 
 - [x] 回帰テストを追加
 - [x] 修正
+- [x] 独立した健全性のレビュー (c85577a)
 - [ ] callgrind で HEAD/main が 1.05 以下 (Vulkan の `use` の検査、親が測る)
 - [ ] FEAT-0307 項目 5 の Vulkan のゲートが通る (親が測る)
 
@@ -129,6 +130,15 @@ BUG-0081 (87f9888) の基の型だけを取るメタ変数 (base-only) の印付
   解をたどる)。
 
 BUG-0081 と base-only の既存のテスト (`base_only_marking_stops_at_the_stack_budget` を含む) は変えていない。
+
+### レビュー
+
+c85577a の独立した健全性のレビューでは、健全性の指摘はなかった。`Metas::base_marked` の前提 (解は後から変わらず、
+base-only のメタ変数が解かれれば解に印が付く) は、解を書くすべての所で成り立つ: `Ev::solve` と枝刈りの 3 か所は
+`propagate_base_only` を呼び、ほかの書き手 (`elab.rs` のエラーにしたメタ変数) は `Val::Error` を入れる。
+テストの抜けが 2 つ指摘され、次の commit で足した: 途中で切れた walk が解を覚えないこと
+(`cut_base_only_walk_leaves_the_solution_unmarked`)、解の中のメタ変数が後で単一化で解かれた後の、変数に適用した
+解の飛ばし (`base_only_skip_after_a_meta_of_the_solution_is_solved`)。
 
 ### 残り
 

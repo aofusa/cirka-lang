@@ -4550,6 +4550,92 @@ fn base_only_marking_of_metas_solved_later_is_unchanged() {
     assert!(metas.is_base_only(n) && !metas.is_base_only(c) && !out_of_fuel.get());
 }
 
+/// A walk of a solution cut at the stack budget (out of fuel, E1220) does
+/// not remember the solution as walked (`Metas::base_marked`, BUG-0126):
+/// the next walk, with the budget back, walks it again and marks the metas
+/// deep in it.
+#[test]
+fn cut_base_only_walk_leaves_the_solution_unmarked() {
+    /// Calls `f` `n` frames deeper.
+    fn deeper(n: u32, f: &dyn Fn()) {
+        let pad = std::hint::black_box([0u8; 256]);
+        if n == 0 {
+            f();
+        } else {
+            deeper(n - 1, f);
+        }
+        std::hint::black_box(pad);
+    }
+    let run = || {
+        use mark::*;
+        use tt::{Icit, Val};
+        let p = ok("x : Int\nx = 1\n");
+        let g = globals(&p);
+        let metas = eval::Metas::default();
+        let fuel = std::cell::Cell::new(eval::FUEL);
+        let out_of_fuel = std::cell::Cell::new(false);
+        let ev = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel);
+        let [s, w] = [(); 2].map(|_| metas.fresh());
+        // `?s := List (List (… ?w))`, deeper than the budget below.
+        let mut sol = meta(w);
+        for _ in 0..2000 {
+            sol = Val::Data(g("Prelude.List"), vec![(sol, Icit::Expl)]);
+        }
+        metas.sol.borrow_mut()[s as usize] = Some(sol);
+        // The budget ends a few frames below this one: the walk starts, and
+        // stops before it reaches `?w`.
+        deeper(8, &|| cirka_diagnostics::stack::set_budget(0));
+        ev.mark_base_only(0, &meta(s));
+        assert!(out_of_fuel.get() && !metas.is_base_only(w));
+        assert!(!metas.base_marked.borrow().contains(&s));
+        // With the budget back, the solution is walked again.
+        cirka_diagnostics::stack::set_budget(32 << 20);
+        out_of_fuel.set(false);
+        ev.mark_base_only(0, &meta(s));
+        assert!(!out_of_fuel.get() && metas.is_base_only(w));
+        assert!(metas.base_marked.borrow().contains(&s));
+    };
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// The skip of a walked solution applied to variables (BUG-0126) when a
+/// meta of the solution is solved later by unification: the solution of
+/// that meta was marked when it was solved, so skipping marks what the walk
+/// would.
+#[test]
+fn base_only_skip_after_a_meta_of_the_solution_is_solved() {
+    use mark::*;
+    use tt::{Icit, Term, Val};
+    let p = ok("x : Int\nx = 1\n");
+    let g = globals(&p);
+    let metas = eval::Metas::default();
+    let fuel = std::cell::Cell::new(eval::FUEL);
+    let out_of_fuel = std::cell::Cell::new(false);
+    let ev = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel);
+    let mut seen = HashSet::new();
+    let (tru, fls) = (g("Prelude.True"), g("Prelude.False"));
+    let [sel, e1, e2, z] = [(); 4].map(|_| metas.fresh());
+    // `?sel := \x => case x of { True => ?e1; False => ?e2 }`.
+    let alts = vec![(tru, Term::Meta(e1)), (fls, Term::Meta(e2))];
+    let sol = lam(Vec::new(), case(Term::Var(0), Term::Error, alts));
+    metas.sol.borrow_mut()[sel as usize] = Some(sol);
+    same_marks(&ev, &metas, &mut seen, &meta(sel));
+    assert!(metas.base_marked.borrow().contains(&sel));
+    // `?e2 := List ?z` by unification: `?e2` is base-only, so its solution
+    // is marked (as the reference walk did in `Ev::solve`).
+    let list = Val::Data(g("Prelude.List"), vec![(meta(z), Icit::Expl)]);
+    ev.unify(0, &meta(e2), &list).expect("unifies");
+    base_only_reference(&ev, 0, &metas.get(e2).unwrap(), &mut seen);
+    assert_eq!(*metas.base_only.borrow(), seen);
+    same_marks(&ev, &metas, &mut seen, &applied(sel, vec![Val::var(0)]));
+    assert!(metas.is_base_only(z) && !out_of_fuel.get());
+}
+
 /// [`trait_prelude`] with `Num` (whose `fromInt` gives the literals of
 /// other types) and `Send`.
 fn num_prelude() -> String {
