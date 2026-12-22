@@ -257,6 +257,13 @@ pub fn check(
     unproved: &mut Vec<(Place, String)>,
 ) {
     let names = smt_names(facts);
+    let cx = Context {
+        ev,
+        solver,
+        prog,
+        facts,
+        names: &names,
+    };
     // The places of the checks that run. A mark in the predicate of another
     // (`requires (g m x > 0)`, where `g` has a precondition) is checked
     // at run time only where that predicate is: its site, made where the
@@ -306,9 +313,7 @@ pub fn check(
             ),
             v2: prog.v2_files.contains(&site.span.file),
         };
-        let Some((verdict, d)) =
-            obligation(ev, solver, prog, facts, &names, ob, &subject, computed)
-        else {
+        let Some((verdict, d)) = obligation(cx, ob, &subject, computed) else {
             continue;
         };
         let at = |d: Diagnostic| d.with_label(site.span, format!("in `{}`", site.def));
@@ -585,19 +590,31 @@ fn spine(t: &Term) -> (&Term, Vec<(&Term, Icit)>) {
     (h, args)
 }
 
+/// What the decision of every obligation of a definition shares.
+#[derive(Clone, Copy)]
+struct Context<'a> {
+    ev: &'a Ev<'a>,
+    solver: Option<&'a Solver>,
+    prog: &'a Program,
+    facts: &'a Facts,
+    names: &'a std::collections::HashMap<u32, String>,
+}
+
 /// Decides the obligation `ob`. `computed`: its value is computed where it
 /// is checked (the calls of variables in it are made, open item 29).
-#[allow(clippy::too_many_arguments)]
 fn obligation(
-    ev: &Ev,
-    solver: Option<&Solver>,
-    prog: &Program,
-    facts: &Facts,
-    names: &std::collections::HashMap<u32, String>,
+    cx: Context,
     ob: &Obligation,
     subject: &Subject,
     computed: bool,
 ) -> Option<(Verdict, Diagnostic)> {
+    let Context {
+        ev,
+        solver,
+        prog,
+        facts,
+        names,
+    } = cx;
     let holds = ev.apply(ob.pred.clone(), ob.val.clone(), Icit::Expl);
     // Decided by evaluation.
     ev.fuel.set(100_000);
