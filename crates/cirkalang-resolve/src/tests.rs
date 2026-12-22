@@ -916,7 +916,8 @@ fn v2_declared_type_variables_resolve() {
 
 #[test]
 fn v2_programs_keep_the_implicit_arguments_of_legacy_modules() {
-    // The libraries are in the legacy syntax, where the names are bound.
+    // This Prelude is a library in the legacy syntax (`LibLoader`), where
+    // the names are bound.
     let prelude = format!("{PRELUDE}idL : a -> a\nidL x = x\n");
     let files = [
         ("Prelude", prelude.as_str()),

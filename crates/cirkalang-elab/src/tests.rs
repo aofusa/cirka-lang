@@ -3029,3 +3029,118 @@ fn types_passed_at_runtime_are_reported() {
         []
     );
 }
+
+/// A loader whose `Prelude` is a library in the legacy syntax (the text of
+/// [`PRELUDE`]) and whose other modules are libraries in the syntax `.1`.
+struct LibsIn(MemLoader, cirkalang_resolve::Syntax);
+
+impl cirkalang_resolve::Loader for LibsIn {
+    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<cirkalang_resolve::Source> {
+        let src = self.0.load(sm, path)?;
+        let syntax = if path == ["Prelude"] {
+            cirkalang_resolve::Syntax::Legacy
+        } else {
+            self.1
+        };
+        Some(cirkalang_resolve::Source {
+            syntax: Some((syntax, cirkalang_resolve::Chooser::Compiler)),
+            ..src
+        })
+    }
+}
+
+/// The help of E1240 that changes the declaration of the function (it
+/// names the parameter) is worded in the syntax of that declaration, and
+/// the help about the call (a parameter without a name) in the syntax of
+/// the call's file (ADR-162): a legacy program that passes a type to a
+/// function of the libraries, which are in the v2 syntax (FEAT-0307), is
+/// told in legacy words, and a v2 program that calls a legacy library in
+/// v2 words.
+#[test]
+fn type_at_runtime_helps_are_worded_in_the_syntax_of_what_they_change() {
+    use cirkalang_resolve::Syntax;
+    let helps = |main: Syntax, lib: Syntax, lib_src: &str, src: &str| {
+        let mut files: HashMap<String, String> = HashMap::new();
+        files.insert("Prelude".into(), PRELUDE.into());
+        files.insert("Lib".into(), lib_src.into());
+        let mut sm = SourceMap::new();
+        let id = sm.add("Main.cirka", src.to_string());
+        let opts = Options {
+            syntax: main,
+            ..Default::default()
+        };
+        let mut loader = LibsIn(MemLoader(files), lib);
+        let p = match resolve_program(&mut sm, id, src, &mut loader, &opts) {
+            Ok(p) => p,
+            Err(e) => panic!(
+                "resolve errors: {:?}",
+                e.iter().map(|d| &d.message).collect::<Vec<_>>()
+            ),
+        };
+        let e = elaborate(&p);
+        let (types, other): (Vec<_>, Vec<_>) = e
+            .diags
+            .iter()
+            .filter(|d| d.is_error())
+            .partition(|d| d.code.as_deref() == Some("E1240"));
+        assert!(other.is_empty(), "{:?}", codes(&e));
+        types.iter().map(|d| d.help.join("; ")).collect::<Vec<_>>()
+    };
+    let legacy_lib = "module Lib\n\
+                      h : (0 k : Type) -> (a : k) -> Int\n\
+                      h _ _ = 1\n\
+                      konst : a -> b -> a\n\
+                      konst x _ = x\n";
+    let v2_lib = "module Lib;\n\
+                  fn h(erased k : Type, a : k) -> Int { 1 }\n\
+                  fn konst[implicit a : Type, implicit b : Type](x : a, _ : b) -> a { x }\n";
+    let v2_main = |call: &str| {
+        format!("module Main;\nimport Lib;\nfn main() -> IO () {{ printInt ({call}) }}\n")
+    };
+    let legacy_main =
+        |call: &str| format!("module Main\nimport Lib\nmain : IO ()\nmain = printInt ({call})\n");
+    let named = |example: &str| {
+        format!("make the parameter `a` of `Lib.h` erased, {example}, or do not pass a type here")
+    };
+    let generic = |to: &str| {
+        format!("a type exists only at compile time: use it in a type, or pass it to {to}")
+    };
+    // A v2 program that calls a legacy library.
+    assert_eq!(
+        helps(
+            Syntax::V2,
+            Syntax::Legacy,
+            legacy_lib,
+            &v2_main("h Type Int")
+        ),
+        [named("`(0 a : …)`")]
+    );
+    assert_eq!(
+        helps(
+            Syntax::V2,
+            Syntax::Legacy,
+            legacy_lib,
+            &v2_main("konst 1 Int")
+        ),
+        [generic("an `erased` parameter")]
+    );
+    // A legacy program that calls a v2 library.
+    assert_eq!(
+        helps(
+            Syntax::Legacy,
+            Syntax::V2,
+            v2_lib,
+            &legacy_main("h Type Int")
+        ),
+        [named("`erased a : …`")]
+    );
+    assert_eq!(
+        helps(
+            Syntax::Legacy,
+            Syntax::V2,
+            v2_lib,
+            &legacy_main("konst 1 Int")
+        ),
+        [generic("a parameter of multiplicity 0")]
+    );
+}

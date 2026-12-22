@@ -161,12 +161,14 @@ impl<'r> Elab<'r> {
 
     fn report_type_at_runtime(&self, a: &TypeArg) {
         let callee = a.callee.map(|g| self.prog.name(g).to_string());
-        // The help is worded in the syntax of the function's declaration,
-        // which it changes.
-        let v2 = match a.callee {
-            Some(g) => self.declared_in_v2(g),
-            None => self.in_v2(a.span),
-        };
+        // A help that changes the declaration of the function (it names
+        // the parameter) is worded in the syntax of that declaration; the
+        // other help is about the call, and is worded in the syntax of the
+        // call's file (ADR-162): a legacy program that passes a type to a
+        // function of the libraries, which are in the v2 syntax
+        // (FEAT-0307), is told in legacy words.
+        let declared_in_v2 = a.callee.is_some_and(|g| self.declared_in_v2(g));
+        let called_in_v2 = self.in_v2(a.span);
         let to = match &callee {
             Some(f) => format!("`{f}`"),
             None => "this function".to_string(),
@@ -184,7 +186,7 @@ impl<'r> Elab<'r> {
             ),
         };
         let help = match (&callee, &a.param) {
-            (Some(f), Ok(x)) if v2 => format!(
+            (Some(f), Ok(x)) if declared_in_v2 => format!(
                 "make the parameter `{x}` of `{f}` erased, `erased {x} : …`, or do not pass a type \
                  here"
             ),
@@ -192,8 +194,8 @@ impl<'r> Elab<'r> {
                 "make the parameter `{x}` of `{f}` erased, `(0 {x} : …)`, or do not pass a type \
                  here"
             ),
-            _ if v2 => "a type exists only at compile time: use it in a type, or pass it to an \
-                        `erased` parameter"
+            _ if called_in_v2 => "a type exists only at compile time: use it in a type, or pass \
+                                  it to an `erased` parameter"
                 .to_string(),
             _ => "a type exists only at compile time: use it in a type, or pass it to a \
                   parameter of multiplicity 0"
