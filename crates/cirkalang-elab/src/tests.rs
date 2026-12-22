@@ -5096,6 +5096,35 @@ fn coherence_after_a_deep_impl_head_is_reported() {
     );
 }
 
+/// The same for the check of the extern items, after the constructors of
+/// the data types: after a data type whose constructor's field is too deep
+/// (E1010), the last whose constructors are elaborated, an extern function
+/// of a type that cannot cross to C is still reported (E1270, BUG-0069).
+/// The field nests in elaboration, not in the source, as above.
+#[test]
+fn externs_after_a_deep_constructor_are_reported() {
+    let ones = vec!["1"; 3000].join(", ");
+    let src = format!(
+        "module Main\n\ndata P (xs : List Int) = MkP\n\
+         extern \"C\" where\n  bad : List Int -> IO Int\n\
+         data D = MkD (P [{ones}])\n"
+    );
+    let codes: Vec<String> = elab_with_budget(src, 1 << 20)
+        .into_iter()
+        .map(|e| e.0)
+        .collect();
+    assert_eq!(
+        codes.iter().filter(|c| *c == "E1010").count(),
+        1,
+        "{codes:?}"
+    );
+    assert!(codes.iter().any(|c| c == "E1270"), "{codes:?}");
+    assert!(
+        codes.iter().all(|c| c == "E1010" || c == "E1270"),
+        "{codes:?}"
+    );
+}
+
 /// A walk of the evaluator that stops at the stack budget leaves it out of
 /// fuel and tells the elaborator's flag, which then reports the definition
 /// as nested too deeply (E1010), not E1220 (BUG-0069: where the stack runs
