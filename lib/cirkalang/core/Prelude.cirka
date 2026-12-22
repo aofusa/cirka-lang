@@ -723,8 +723,8 @@ private fn shownSize(s : String, i : Int, acc : Int) -> Int {
   if (i >= strLength s) {
     acc
   } else {
-    let n = utf8Len (primStrIndex s i);
-    shownSize s (i + n) (acc + escapedSize 34 (utf8At s i n))
+    let m = utf8Len s i;
+    shownSize s (i + utf8Bytes m) (acc + escapedSize 34 (utf8At s i m))
   }
 }
 
@@ -733,9 +733,9 @@ private fn writeShown(s : String, i : Int, lin u : Unique String, k : Int) -> Un
   if (i >= strLength s) {
     u
   } else {
-    let n = utf8Len (primStrIndex s i);
-    let c = utf8At s i n;
-    writeShown s (i + n) (writeEscaped 34 c u k) (k + escapedSize 34 c)
+    let m = utf8Len s i;
+    let c = utf8At s i m;
+    writeShown s (i + utf8Bytes m) (writeEscaped 34 c u k) (k + escapedSize 34 c)
   }
 }
 
@@ -795,17 +795,81 @@ private fn writeUtf8(c : Int, lin u : Unique String, k : Int) -> Unique String {
 -- A continuation byte of UTF-8: the six bits of `c` from bit `b`.
 private fn contByte(c : Int, b : Int) -> Int { primOrInt 128 (primAndInt (primShrInt c b) 63) }
 
-private fn utf8Len(b : Int) -> Int {
-  if (b < 128) { 1 } else if (b < 224) { 2 } else if (b < 240) { 3 } else { 4 }
+-- The UTF-8 sequence at byte `i` of `s`: its number of bytes when it is
+-- well formed, else minus the number of bytes of its maximal subpart, which
+-- shows as one U+FFFD (BUG-0123; the Unicode practice that Rust's
+-- `String::from_utf8_lossy` follows). The maximal subpart is the longest
+-- start of a well-formed sequence there, and at least the byte at `i`; the
+-- bytes after it are read again. A string need not be UTF-8: `getLine`
+-- returns the bytes of the line as they are. The bytes 80..C1 and F5..FF
+-- start no sequence, and the second byte after E0, ED, F0 and F4 has a
+-- narrower range: no overlong forms, no surrogates (ED A0..BF) and nothing
+-- above U+10FFFF.
+private fn utf8Len(s : String, i : Int) -> Int {
+  let b = primStrIndex s i;
+  if (b < 128) {
+    1
+  } else if (b < 194) {
+    0 - 1
+  } else if (b < 224) {
+    utf8Tail s i 2 128 191
+  } else if (b == 224) {
+    utf8Tail s i 3 160 191
+  } else if (b == 237) {
+    utf8Tail s i 3 128 159
+  } else if (b < 240) {
+    utf8Tail s i 3 128 191
+  } else if (b == 240) {
+    utf8Tail s i 4 144 191
+  } else if (b < 244) {
+    utf8Tail s i 4 128 191
+  } else if (b == 244) {
+    utf8Tail s i 4 128 143
+  } else {
+    0 - 1
+  }
 }
 
--- The code point of the `n` bytes at `i`.
-private fn utf8At(s : String, i : Int, n : Int) -> Int {
-  if (n == 1) {
+-- `n` when the `n - 1` bytes after the lead byte at `i` are in `s` and
+-- continue it (the first in `lo..hi`, the others in 80..BF); otherwise
+-- minus the number of bytes before the first one that does not.
+private fn utf8Tail(s : String, i : Int, n : Int, lo : Int, hi : Int) -> Int {
+  if (byteIn s (i + 1) lo hi) {
+    if (n == 2) {
+      2
+    } else if (byteIn s (i + 2) 128 191) {
+      if (n == 3) { 3 } else if (byteIn s (i + 3) 128 191) { 4 } else { 0 - 3 }
+    } else {
+      0 - 2
+    }
+  } else {
+    0 - 1
+  }
+}
+
+-- Whether byte `j` of `s` is in `lo..hi`: false past the end of `s`.
+private fn byteIn(s : String, j : Int, lo : Int, hi : Int) -> Bool {
+  if (j < strLength s) {
+    let b = primStrIndex s j;
+    b >= lo && b <= hi
+  } else {
+    False
+  }
+}
+
+-- The number of bytes of the sequence that `utf8Len` measured as `m`.
+private fn utf8Bytes(m : Int) -> Int { if (m < 0) { 0 - m } else { m } }
+
+-- The code point of the sequence at `i` that `utf8Len` measured as `m`:
+-- U+FFFD when it is ill formed.
+private fn utf8At(s : String, i : Int, m : Int) -> Int {
+  if (m == 1) {
     primStrIndex s i
-  } else if (n == 2) {
+  } else if (m < 0) {
+    65533
+  } else if (m == 2) {
     (primStrIndex s i - 192) * 64 + cont s (i + 1)
-  } else if (n == 3) {
+  } else if (m == 3) {
     (primStrIndex s i - 224) * 4096 + cont s (i + 1) * 64 + cont s (i + 2)
   } else {
     (primStrIndex s i - 240) * 262144 + cont s (i + 1) * 4096 + cont s (i + 2) * 64 + cont s (i + 3)
