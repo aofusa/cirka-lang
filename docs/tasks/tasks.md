@@ -16,7 +16,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | 共通基盤 | M1 バックエンド基盤 | 7 / 7 |
 | 共通基盤 | M2 Perceus | 3 / 3 |
 | 共通基盤 | M3 共通 Core と Core→MIR | 4 / 4 |
-| 共通基盤 | SX 共通基盤の拡張 (各トラックの必要に応じて) | 80 / 97 |
+| 共通基盤 | SX 共通基盤の拡張 (各トラックの必要に応じて) | 81 / 97 |
 | aCHC | H1 Haskell 最小フロントエンド | 6 / 6 |
 | aCHC | H2 Haskell 実用化 (スコープ縮小版) | 10 / 10 |
 | aCHC | H3 所有権拡張 (.chs) | 10 / 10 |
@@ -175,7 +175,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1033](features/FEAT-1033-exception-code-size.md) | 例外を使うプログラムのコードを小さくする (ハンドラの中へのインライン化、例外の型ごとのコード) | todo | P2 | 0145, 1032 |
 | [FEAT-1034](features/FEAT-1034-reuse-through-joins.md) | 再利用のトークンを `switch` の選択肢の合流ブロックへ渡す | done | P1 | 0022, 0079 |
 | [FEAT-1035](features/FEAT-1035-mir-bytecode-vm.md) | 共通 MIR の高速なバイトコード VM とストリーミング I/O | todo | P1 | 0307 |
-| [FEAT-1036](features/FEAT-1036-github-ci.md) | GitHub Actions の CI (`ci/**` ブランチ、Docker、ビルド 1 回・テスト分割) | in-progress | P0 | 0004 |
+| [FEAT-1036](features/FEAT-1036-github-ci.md) | GitHub Actions の CI (`ci/**` ブランチ、Docker、ビルド 1 回・テスト分割) | done | P0 | 0004 |
 
 
 ## aCHC
