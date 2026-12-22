@@ -4112,8 +4112,7 @@ fn long_core(dir: &std::path::Path, shape: &str, n: usize) -> cirka_core::Progra
 /// what `main` does not use (its "Core cleanups").
 fn deepest_used(core: &cirka_core::Program) -> cirka_core::opt::Deepest {
     let mut q = core.clone();
-    cirka_core::opt::resolve_cleanups(&mut q)
-        .unwrap_or_else(|e| panic!("{}", e.message));
+    cirka_core::opt::resolve_cleanups(&mut q).unwrap_or_else(|e| panic!("{}", e.message));
     cirka_core::opt::deepest(&q).expect("a binding")
 }
 
@@ -4193,7 +4192,14 @@ fn cirkalang_core_stack_just_under_the_limit() {
             let core = long_core(&dir, shape, lo);
             let depth = deepest_used(&core).depth;
             let out = compile_deep(core, &dir.join("out"), MAX_STACK);
-            (lo, depth, limit, out.stack, out.warnings.len(), out.core_stats)
+            (
+                lo,
+                depth,
+                limit,
+                out.stack,
+                out.warnings.len(),
+                out.core_stats,
+            )
         });
         assert_eq!((bigger, warnings), (None, 0), "{shape} of {n}");
         let stats = stats.expect("optimized");

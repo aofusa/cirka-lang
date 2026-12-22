@@ -332,6 +332,10 @@ struct ClauseInfo {
     spans: Vec<Span>,
     top: Vec<u32>,
     span: Span,
+    /// The pattern that the enclosing split takes apart (`compile`): where
+    /// a match whose first row has no pattern left runs out of stack is
+    /// reported (E1010), not at the whole match (BUG-0069).
+    split: Option<Span>,
 }
 
 enum Unif {
@@ -4178,6 +4182,7 @@ impl<'r> Elab<'r> {
             spans: alts.iter().map(|a| a.pat.span).collect(),
             top: Vec::new(),
             span,
+            split: None,
         };
         // Matching on a variable refines it in the branches.
         if let ExprKind::Local(x) = &s.kind
@@ -4433,6 +4438,7 @@ impl<'r> Elab<'r> {
             spans: clauses.iter().map(|c| c.span).collect(),
             top: cols,
             span,
+            split: None,
         };
         let mut body = self.compile(cx, rows, &goal, Mult::One, &mut ci);
         // The body runs at each call: what it holds is not shared.
@@ -4535,7 +4541,9 @@ impl<'r> Elab<'r> {
         let at = rows
             .first()
             .and_then(|r| r.pats.first())
-            .map_or(ci.span, |(_, p)| p.span);
+            .map(|(_, p)| p.span)
+            .or(ci.split)
+            .unwrap_or(ci.span);
         if self.too_deep(at) {
             return Term::Error;
         }
@@ -4657,11 +4665,16 @@ impl<'r> Elab<'r> {
                 xty = self.whnf(&self.ty_val(cx, x));
             }
         }
-        match &p.kind {
+        // The branches are compiled with `p` as the pattern split; each
+        // call leaves `ci.split` as it found it.
+        let outer = ci.split.replace(p.span);
+        let t = match &p.kind {
             PatKind::Con(..) => self.split_con(cx, rows, x, &xty, goal, rig, ci, p.span),
             PatKind::Lit(..) => self.split_lit(cx, rows, x, &xty, goal, rig, ci),
             _ => unreachable!("stripped above"),
-        }
+        };
+        ci.split = outer;
+        t
     }
 
     /// Every constructor of the type of `x` is impossible.
@@ -7497,6 +7510,7 @@ impl Elab<'_> {
             spans: alts.iter().map(|a| a.pat.span).collect(),
             top: vec![l],
             span,
+            split: None,
         };
         let rows = alts
             .iter()

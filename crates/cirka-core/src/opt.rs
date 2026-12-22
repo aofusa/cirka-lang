@@ -125,8 +125,7 @@ pub const STACK_PER_LEVEL: usize = 64 << 10;
 /// (`cirka_diagnostics::stack::room`) and the other half is below it.
 /// `None` when the thread declared no budget (no limit is known).
 pub fn levels_in_place() -> Option<usize> {
-    cirka_diagnostics::stack::room()
-        .map(|room| room.saturating_mul(2) / STACK_PER_LEVEL)
+    cirka_diagnostics::stack::room().map(|room| room.saturating_mul(2) / STACK_PER_LEVEL)
 }
 
 /// The stack on which the optimizations, and the passes after them, can
