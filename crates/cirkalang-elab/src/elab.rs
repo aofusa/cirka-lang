@@ -7827,7 +7827,10 @@ mod fuel_tests {
     /// program makes the walk unfold an alias. The test makes it: after
     /// the elaboration, the placeholder data types `Box` and `Box2` become
     /// the aliases `heavy` and `sink`, and the variances are computed
-    /// again.
+    /// again. `heavy` is cheap while it is elaborated (`depth` is `Z`
+    /// then): the elaboration unfolds its body to see whether the type is
+    /// linear (`linear_arg`), and running out of fuel there is E1220. It
+    /// runs out only once `depth` becomes `n22`.
     #[test]
     fn variance_out_of_fuel_is_invariant() {
         let n22 = format!("{}Z{}", "(S ".repeat(22), ")".repeat(22));
@@ -7842,8 +7845,12 @@ mod fuel_tests {
              sel : Bool -> Type -> Type\n\
              sel True a = a -> Int\n\
              sel False a = a -> Int\n\
+             depth : Nat\n\
+             depth = Z\n\
+             n22 : Nat\n\
+             n22 = {n22}\n\
              heavy : Type -> Type\n\
-             heavy a = sel (b {n22}) a\n\
+             heavy a = sel (b depth) a\n\
              sink : Type -> Type\n\
              sink a = Int -> a\n\
              data Box a = MkBox a\n\
@@ -7868,7 +7875,8 @@ mod fuel_tests {
                     assert!(errors.is_empty(), "{errors:?}");
                 }
                 let at = |name: &str| rp.globals.iter().position(|g| g.name == name).unwrap();
-                for (from, to) in [("Box", "heavy"), ("Box2", "sink")] {
+                let swaps = [("Box", "heavy"), ("Box2", "sink"), ("depth", "n22")];
+                for (from, to) in swaps {
                     let def = e.prog.globals[at(to)].clone();
                     e.prog.globals[at(from)] = def;
                 }
