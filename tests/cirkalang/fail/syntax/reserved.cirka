@@ -1,2 +1,3 @@
+-- syntax: legacy
 mutual
   f : Int -> Int

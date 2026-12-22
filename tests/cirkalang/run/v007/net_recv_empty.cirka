@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- skip-backend: interp
 -- Receives that end empty (FEAT-1016): the library reads `errno` only
 -- when a receive gives no bytes. An empty datagram is a datagram (with

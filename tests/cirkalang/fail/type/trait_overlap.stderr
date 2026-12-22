@@ -1,8 +1,8 @@
 error[E1252]: overlapping `impl`s of `T`
-  --> tests/cirkalang/fail/type/trait_overlap.cirka:9:1
+  --> tests/cirkalang/fail/type/trait_overlap.cirka:10:1
    |
- 6 | impl T Int where
+ 7 | impl T Int where
    | ---------------- the other one
 ...
- 9 | impl T a where
+10 | impl T a where
    | ^^^^^^^^^^^^^^

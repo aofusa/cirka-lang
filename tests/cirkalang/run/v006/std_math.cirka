@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The functions of libm are pure functions of `Std.Math` (spec-v0.0.6.md
 -- §4.1, FEAT-0252). Values that are exact in IEEE 754 are printed as
 -- they are, the others rounded to 9 decimals.

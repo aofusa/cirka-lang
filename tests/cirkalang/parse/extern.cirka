@@ -1,3 +1,4 @@
+-- syntax: legacy
 extern "C" where
   labs : Int -> Int
   getpid : IO CInt

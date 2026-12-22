@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- The functions that an implementation uses compute with the functions

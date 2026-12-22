@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- `b` may be negative, so it is not a measure.

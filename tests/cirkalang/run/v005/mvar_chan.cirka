@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- `MVar`, `Chan` and `Mutex` on one thread (spec-v0.0.5.md §1.4): the
 -- operations that do not wait, the order of a channel, and the value a
 -- `modifyMVar` / `withMutex` returns. Runs in the interpreter too.

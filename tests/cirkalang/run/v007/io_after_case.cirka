@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- max-array-copies: 0
 -- max-allocs: 100
 -- An IO function defined by clauses, called in a loop on a value from a

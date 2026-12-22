@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- skip-backend: interp
 -- TCP on the event loop (spec-v0.0.5.md §2.3): an echo server and 100
 -- clients at once on one loop, a megabyte through `sendAll`, timeouts

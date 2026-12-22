@@ -1,0 +1,113 @@
+-- Natural numbers: arithmetic and proofs about it (spec-v0.0.4.md §2.5).
+-- `plus` and `natToInt` are in the Prelude.
+module Data.Nat;
+
+-- ---- arithmetic ----
+
+total fn mult(x0 : Nat, m : Nat) -> Nat {
+  match x0 {
+    Z => Z;
+    S k => plus m (mult k m);
+  }
+}
+
+-- `n - m`, or `Z` when `m > n`.
+total fn minus(n : Nat, x1 : Nat) -> Nat {
+  match (n, x1) {
+    (Z, _) => Z;
+    (n, Z) => n;
+    (S n, S m) => minus n m;
+  }
+}
+
+-- The natural number of a non-negative `Int` (`Z` for negative ones).
+-- (Total, but shown only with Z3: the library does not depend on it.)
+fn natFromInt(n : Int) -> Nat { if (n <= 0) { Z } else { S (natFromInt (n - 1)) } }
+
+-- ---- equalities ----
+
+total fn plusZeroRight(n : Nat) -> plus n Z === n {
+  match n {
+    Z => Refl;
+    S k => cong S (plusZeroRight k);
+  }
+}
+
+total fn plusSuccRight(n : Nat, m : Nat) -> plus n (S m) === S (plus n m) {
+  match n {
+    Z => Refl;
+    S k => cong S (plusSuccRight k m);
+  }
+}
+
+total fn plusComm(n : Nat, m : Nat) -> plus n m === plus m n {
+  match n {
+    Z => sym (plusZeroRight m);
+    S k => rewrite plusSuccRight m k { cong S (plusComm k m) };
+  }
+}
+
+total fn plusAssoc(n : Nat, m : Nat, p : Nat) -> plus (plus n m) p === plus n (plus m p) {
+  match n {
+    Z => Refl;
+    S k => cong S (plusAssoc k m p);
+  }
+}
+
+total fn succInjective[erased n : Nat, erased m : Nat](x0 : S n === S m) -> n === m {
+  match x0 {
+    Refl => Refl;
+  }
+}
+
+total fn zeroNotSucc[erased n : Nat](p : Z === S n) -> Void { match p {} }
+
+-- ---- decisions ----
+
+total fn decEq(n : Nat, m : Nat) -> Dec (n === m) {
+  match (n, m) {
+    (Z, Z) => Yes Refl;
+    (Z, S m) => No zeroNotSucc;
+    (S n, Z) => No (\p => zeroNotSucc (sym p));
+    (S n, S m) => match decEq n m {
+      Yes p => Yes (cong S p);
+      No c => No (\p => c (succInjective p));
+    };
+  }
+}
+
+-- ---- order ----
+
+-- Evidence that `n <= m`.
+data LTE -> (erased n : Nat) -> (erased m : Nat) -> Type {
+  LTEZero : [implicit m : _] -> LTE Z m;
+  LTESucc : [implicit n : _, implicit m : _] -> LTE n m -> LTE (S n) (S m);
+}
+
+total fn lteRefl(n : Nat) -> LTE n n {
+  match n {
+    Z => LTEZero;
+    S k => LTESucc (lteRefl k);
+  }
+}
+
+total fn lteSucc[implicit n : _, implicit m : _](x0 : LTE n m) -> LTE n (S m) {
+  match x0 {
+    LTEZero => LTEZero;
+    LTESucc p => LTESucc (lteSucc p);
+  }
+}
+
+total fn isLTE(n : Nat, m : Nat) -> Dec (LTE n m) {
+  match (n, m) {
+    (Z, m) => Yes LTEZero;
+    (S k, Z) => No (\p => match p {});
+    (S k, S j) => match isLTE k j {
+      Yes p => Yes (LTESucc p);
+      No c =>
+        No (\p => match p {
+          LTESucc q => c q;
+        });
+    };
+  }
+}

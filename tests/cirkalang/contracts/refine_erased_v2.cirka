@@ -1,0 +1,34 @@
+-- syntax: v2
+-- refine_erased.cirka in the v2 syntax: with `--contracts=check`, a
+-- refinement that uses an erased variable of the caller at run time
+-- cannot be checked then (E0501), and the refinements are printed in the
+-- v2 notation (open item 34 of 12-cirkalang.md §9.1).
+module Main;
+
+-- The argument must be nonzero when `strict` holds.
+fn pick(erased strict : Bool, refined(x : Int | if (strict) { x /= 0 } else { True })) -> Int { x }
+
+fn use(erased s : Bool, a : Int) -> Int { pick s a }
+
+fn pickNat(erased n : Nat, refined(x : Int | match n { Z => True; S _ => x > 5; })) -> Int { x }
+
+fn useNat(erased k : Nat, a : Int) -> Int { pickNat k a }
+
+-- The refinement of `g`'s argument, which the refinement of `f`'s uses,
+-- is checked with it, in `useF`: on the erased `i`.
+fn g(erased k : Int, refined(x : Int | k > 0)) -> Int { x }
+
+fn f(erased m : Int, refined(x : Int | g m x > 0)) -> Int { x }
+
+fn useF(erased i : Int, a : Int) -> Int { f i a }
+
+-- A function value whose parameter's refinement uses an erased variable,
+-- used where any `Int` is given: its wrapper would check the refinement
+-- on the erased `m`.
+fn below(erased m : Int, refined(i : Int | i < m)) -> Int { i }
+
+fn useAll(erased m : Int, xs : List Int) -> List Int { map (below m) xs }
+
+fn main() -> IO () {
+  printInt (use True 1 + useNat (S Z) 7 + useF 1 2 + sum (useAll 5 [1, 2]))
+}

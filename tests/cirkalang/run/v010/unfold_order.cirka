@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Unification unfolds the higher of two definitions first (FEAT-0305, the

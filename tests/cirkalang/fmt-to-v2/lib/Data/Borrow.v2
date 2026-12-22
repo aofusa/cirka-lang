@@ -1,0 +1,161 @@
+-- Scoped borrows (spec-v0.0.3.md §2).
+--
+-- `borrow x f` lends the linear value `x` to `f` for a region `r` and
+-- gives it back with the result. `f` works through the token `Ref a r` in
+-- the monad `Borrow a r`: each operation receives the value, may update
+-- it in place, and hands it to the next one. Nothing is copied and no
+-- reference count changes: the value is threaded linearly, so updates of
+-- a `Unique` array or a `File` stay in place. `r` is bound by `borrow`, so
+-- neither the token nor a computation that uses it can leave `f`.
+--
+-- `BorrowIO a r` is the same with actions (`File` reads and writes).
+-- The sugar `borrow x as a in e` is `borrow x (\_, a => e)`: the region
+-- has no name. In the v2 syntax, `borrow x as a { e }` is the same, and
+-- `borrow x as a in r { e }` names it: `borrow x (\r, a => e)`.
+module Data.Borrow;
+
+-- The region of a borrow (erased).
+prim Region : Type;
+-- The token through which a borrow of a value of type `a` in region `r`
+-- is used (erased).
+prim Ref : LType -> Region -> Type;
+-- A computation in region `r` that may read and update the borrowed value.
+prim Borrow : LType -> Region -> Type -> Type;
+-- The same with actions.
+prim BorrowIO : LType -> Region -> Type -> Type;
+
+private prim primRegion : Region;
+private prim primRef : [implicit a : LType, implicit r : Region] -> Ref a r;
+private prim primBorrowWrap :
+  [implicit a : LType, implicit r : Region, implicit b : Type] ->
+    ((lin s : a) -> (a, Ur b)) ->
+    Borrow a r b;
+private prim primBorrowRun :
+  [implicit a : LType, implicit r : Region, implicit b : Type] ->
+    Borrow a r b ->
+    (lin s : a) ->
+    (a, Ur b);
+private prim primBorrowIOWrap :
+  [implicit a : LType, implicit r : Region, implicit b : Type] ->
+    ((lin s : a) -> IO1 (a, Ur b)) ->
+    BorrowIO a r b;
+private prim primBorrowIORun :
+  [implicit a : LType, implicit r : Region, implicit b : Type] ->
+    BorrowIO a r b ->
+    (lin s : a) ->
+    IO1 (a, Ur b);
+
+-- ---- running ----
+
+-- Lends `x` to `f` and gives it back with the result.
+fn borrow[implicit b : Type, implicit a : LType](
+  lin x : a,
+  f : (erased r : Region) -> Ref a r -> Borrow a r b
+) -> (a, b) { unUr (primBorrowRun (f primRegion primRef) x) }
+
+-- Lends `x` to the actions of `f`.
+fn borrowIO[implicit b : Type, implicit a : LType](
+  lin x : a,
+  f : (erased r : Region) -> Ref a r -> BorrowIO a r b
+) -> IO1 (a, b) do {
+  p <- primBorrowIORun (f primRegion primRef) x;
+  pure1 (unUr p)
+}
+
+private fn unUr[implicit b : Type, implicit a : LType](lin p : (a, Ur b)) -> (a, b) {
+  match p {
+    (s, MkUr y) => (s, y);
+  }
+}
+
+-- ---- operations ----
+
+-- Applies a function that gives the value back with a result.
+fn using[implicit r : _, implicit c : Type, implicit a : LType](
+  _ : Ref a r,
+  g : (lin s : a) -> (a, Ur c)
+) -> Borrow a r c { primBorrowWrap g }
+
+-- Replaces the value by `g` of it.
+fn update[implicit r : _, implicit a : LType](_ : Ref a r, g : (lin s : a) -> a) -> Borrow a r () {
+  primBorrowWrap (\(lin s : _) => (g s, MkUr ()))
+}
+
+-- The same in actions.
+fn usingIO[implicit r : _, implicit c : Type, implicit a : LType](
+  _ : Ref a r,
+  g : (lin s : a) -> IO1 (a, Ur c)
+) -> BorrowIO a r c { primBorrowIOWrap g }
+
+-- An action that does not use the value.
+fn liftIO[implicit c : Type, implicit a : LType, implicit r : Region](m : IO c) -> BorrowIO a r c {
+  primBorrowIOWrap (\(lin s : _) => keep s m)
+}
+
+private fn keep[implicit c : Type, implicit a : LType](lin s : a, m : IO c) -> IO1 (a, Ur c) do {
+  x <- m;
+  pure1 (s, MkUr x)
+}
+
+-- ---- monads ----
+
+impl[implicit a : LType, erased r : _] Functor (Borrow a r) {
+  fn fmap(f, m) { primBorrowWrap (\(lin s : _) => mapSnd f (primBorrowRun m s)) }
+}
+
+impl[implicit a : LType, erased r : _] Monad (Borrow a r) {
+  fn pure(x) { primBorrowWrap (\(lin s : _) => (s, MkUr x)) }
+  fn (>>=)(m, k) { primBorrowWrap (\(lin s : _) => next k (primBorrowRun m s)) }
+}
+
+private fn mapSnd[implicit b : Type, implicit c : Type, implicit a : LType](
+  f : b -> c,
+  lin p : (a, Ur b)
+) -> (a, Ur c) {
+  match p {
+    (s, MkUr x) => (s, MkUr (f x));
+  }
+}
+
+private fn next[implicit b : Type, implicit c : Type, implicit a : LType, implicit r : Region](
+  k : b -> Borrow a r c,
+  lin p : (a, Ur b)
+) -> (a, Ur c) {
+  match p {
+    (s, MkUr x) => primBorrowRun (k x) s;
+  }
+}
+
+impl[implicit a : LType, erased r : _] Functor (BorrowIO a r) {
+  fn fmap(f, m) { primBorrowIOWrap (\(lin s : _) => mapSndIO f (primBorrowIORun m s)) }
+}
+
+impl[implicit a : LType, erased r : _] Monad (BorrowIO a r) {
+  fn pure(x) { primBorrowIOWrap (\(lin s : _) => pure1 (s, MkUr x)) }
+  fn (>>=)(m, k) { primBorrowIOWrap (\(lin s : _) => nextIO k (primBorrowIORun m s)) }
+}
+
+private fn mapSndIO[implicit b : Type, implicit c : Type, implicit a : LType](
+  f : b -> c,
+  lin m : IO1 (a, Ur b)
+) -> IO1 (a, Ur c) do {
+  p <- m;
+  pure1 (mapSnd f p)
+}
+
+private fn nextIO[implicit b : Type, implicit c : Type, implicit a : LType, implicit r : Region](
+  k : b -> BorrowIO a r c,
+  lin m : IO1 (a, Ur b)
+) -> IO1 (a, Ur c) do {
+  p <- m;
+  stepIO k p
+}
+
+private fn stepIO[implicit b : Type, implicit c : Type, implicit a : LType, implicit r : Region](
+  k : b -> BorrowIO a r c,
+  lin p : (a, Ur b)
+) -> IO1 (a, Ur c) {
+  match p {
+    (s, MkUr x) => primBorrowIORun (k x) s;
+  }
+}

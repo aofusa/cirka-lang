@@ -254,9 +254,16 @@ fn cirkalang_fmt_snapshots() {
 }
 
 /// Whether the test source `c` under `tests` is in the v2 syntax: its
-/// header `-- syntax:`, else its name (`.v2.cirka`, `parse-v2/`,
-/// `fail/syntax-v2/`), else the `syntax` of the nearest `cirka.toml`.
+/// header `-- syntax:`, else its name, else the `syntax` of the nearest
+/// `cirka.toml`, else the default syntax, in which `cirka` reads it
+/// (FEAT-0307). By name, `.v2.cirka`, `parse-v2/` and `fail/syntax-v2/`
+/// are in the v2 syntax, and two kinds of files that cannot have a header
+/// are in the legacy syntax: the legacy goldens of bindgen
+/// (`bindgen/gen/<case>.cirka`, the output of `cirka bindgen
+/// --syntax=legacy`) and the inputs of `cirka fmt --to-v2` (`fmt-to-v2/`,
+/// whose comments the conversion copies to the expected output).
 fn in_v2(tests: &std::path::Path, c: &cirka_testkit::Case) -> bool {
+    use cirkalang_resolve::Syntax;
     if let Some(s) = c.header.get("syntax") {
         return s == "v2";
     }
@@ -266,15 +273,18 @@ fn in_v2(tests: &std::path::Path, c: &cirka_testkit::Case) -> bool {
     {
         return true;
     }
+    if c.name.starts_with("bindgen/gen/") || c.name.starts_with("cirkalang/fmt-to-v2/") {
+        return false;
+    }
     let mut dir = c.path.parent();
     while let Some(d) = dir.filter(|d| d.starts_with(tests)) {
         if d.join("cirka.toml").is_file() {
             return cirka::package::Package::load(d)
-                .is_ok_and(|p| p.syntax == Some(cirkalang_resolve::Syntax::V2));
+                .is_ok_and(|p| p.syntax.unwrap_or(Syntax::DEFAULT) == Syntax::V2);
         }
         dir = d.parent();
     }
-    false
+    Syntax::DEFAULT == Syntax::V2
 }
 
 /// Every source of the v2 syntax under tests/ ([`in_v2`], FEAT-0306) that
@@ -406,10 +416,20 @@ fn to_v2_settled(path: &std::path::Path) -> Result<String, String> {
 /// in the v2 syntax, that `cirka fmt` leaves as it is and that a second
 /// conversion gives again. Those of fail/ report the errors of `.stderr`
 /// (E1011: a file of the v2 syntax; E1012: what the v2 syntax cannot
-/// write).
+/// write). Of the legacy library of lib/, only the modules of
+/// [`TO_V2_LIBRARY`] have a `.v2`; the legacy corpus converts all of them
+/// ([`cirkalang_fmt_to_v2_legacy_corpus`]).
 #[test]
 fn cirkalang_fmt_to_v2_snapshots() {
-    let cases = discover(&repo_root().join("tests/cirkalang/fmt-to-v2"), &["cirka"]);
+    let cases: Vec<cirka_testkit::Case> =
+        discover(&repo_root().join("tests/cirkalang/fmt-to-v2"), &["cirka"])
+            .into_iter()
+            .filter(|c| {
+                c.name
+                    .strip_prefix("lib/")
+                    .is_none_or(|m| TO_V2_LIBRARY.contains(&m))
+            })
+            .collect();
     assert!(cases.len() >= 8, "only {} cases", cases.len());
     run_suite("cirkalang-fmt-to-v2", &cases, |c| {
         let fail = c.name.starts_with("fail/");
@@ -467,12 +487,27 @@ fn cirkalang_fmt_to_v2_same_ast_pairs() {
     });
 }
 
-/// The library modules that [`cirkalang_fmt_to_v2_conversions`] converts.
-const TO_V2_LIBRARY: [&str; 4] = ["Data/Nat", "Data/Fin", "Data/Vect", "Data/Borrow"];
+/// The library modules that [`cirkalang_fmt_to_v2_conversions`] converts:
+/// tests/cirkalang/fmt-to-v2/lib/<module>.cirka. That directory keeps the
+/// legacy library as it was when `cirka fmt --to-v2` converted it to the
+/// library of the v2 syntax (FEAT-0307): the 27 modules of lib/cirkalang
+/// other than `Vulkan/Sys.cirka`, the directories of the roots left out
+/// (`core/Prelude.cirka` is `Prelude.cirka`, `std/Std/Fs.cirka` is
+/// `Std/Fs.cirka`), so that they import each other. These five are
+/// conversion snapshots too ([`cirkalang_fmt_to_v2_snapshots`]: their
+/// `.v2`); the legacy corpus converts all of them
+/// ([`cirkalang_fmt_to_v2_legacy_corpus`]).
+const TO_V2_LIBRARY: [&str; 5] = [
+    "Data/Nat",
+    "Data/Fin",
+    "Data/Vect",
+    "Data/Borrow",
+    "Foreign",
+];
 
 /// The run programs that [`cirkalang_fmt_to_v2_conversions`] converts: the
 /// users of [`TO_V2_LIBRARY`] and the forms of each version.
-const TO_V2_PROGRAMS: [&str; 14] = [
+const TO_V2_PROGRAMS: [&str; 17] = [
     "run/v001/adt",
     "run/v002/derive",
     "run/v002/trait_context",
@@ -485,7 +520,10 @@ const TO_V2_PROGRAMS: [&str; 14] = [
     "run/v004/totality",
     "run/v005/send",
     "run/v006/extern_records",
+    "run/v006/impl_value",
+    "run/v006/storable",
     "run/v007/effects",
+    "run/v010/impl_wildcard_sort",
     "run/v010/settled_forms_legacy",
 ];
 
@@ -522,7 +560,7 @@ fn cirkalang_fmt_to_v2_conversions() {
     let _ = std::fs::remove_dir_all(&work);
     let lib = work.join("lib");
     for m in TO_V2_LIBRARY {
-        let path = repo_root().join(format!("lib/cirkalang/core/{m}.cirka"));
+        let path = repo_root().join(format!("tests/cirkalang/fmt-to-v2/lib/{m}.cirka"));
         let out = to_v2_settled(&path).unwrap_or_else(|e| panic!("{m}:\n{e}"));
         let dest = lib.join(format!("{m}.cirka"));
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
@@ -624,6 +662,31 @@ fn cirkalang_fmt_to_v2_conversions() {
     });
 }
 
+/// A variable that a legacy `impl` declares with the type of a value is
+/// passed at run time (spec-v0.0.6.md §1.2): `--to-v2` writes it `many`,
+/// since `implicit` erases it in the v2 syntax (open item 19 of
+/// 12-cirkalang.md §9.1). The arrays of C of `Foreign` keep their sizes
+/// at run time ([`cirkalang_fmt_to_v2_conversions`] runs
+/// `run/v006/storable` with the converted module): in the conversion of
+/// its legacy copy ([`TO_V2_LIBRARY`]) and in the library, which is that
+/// conversion (FEAT-0307).
+#[test]
+fn cirkalang_fmt_to_v2_passes_impl_values() {
+    let path = repo_root().join("tests/cirkalang/fmt-to-v2/lib/Foreign.cirka");
+    let out = to_v2_settled(&path).unwrap_or_else(|e| panic!("{e}"));
+    let lib =
+        std::fs::read_to_string(repo_root().join("lib/cirkalang/core/Foreign.cirka")).unwrap();
+    for text in [&out, &lib] {
+        for head in ["Eq (CArray n a)", "Storable (CArray n a)"] {
+            let line = text
+                .lines()
+                .find(|l| l.starts_with("impl[") && l.contains(head))
+                .unwrap_or_else(|| panic!("no `impl` of {head}:\n{text}"));
+            assert!(line.starts_with("impl[many n : Int, "), "{line}");
+        }
+    }
+}
+
 /// A function with a legacy `requires`, used as a value of a function
 /// without it (BUG-0074), is checked at run time after `--to-v2` as before
 /// (`--contracts=check`): the precondition is the refinement of its
@@ -685,20 +748,22 @@ const TO_V2_CORPUS_UNCONVERTED: [(&str, &str); 5] = [
     ("cirkalang/parse/effect", "E1012"),
 ];
 
-/// Every legacy source of the libraries and under tests/ ([`in_v2`]: not
-/// in the v2 syntax) is converted by `--to-v2` (FEAT-0306): text that
-/// re-parses to the AST of the conversion and resolves in the v2 syntax
+/// Every legacy source under tests/ ([`in_v2`]: not in the v2 syntax) is
+/// converted by `--to-v2` (FEAT-0306): text that re-parses to the AST of
+/// the conversion and resolves in the v2 syntax
 /// ([`cirka::fmt::to_v2_module`] checks both) and that `cirka fmt` leaves
 /// as it is ([`formatted_already`]), or fails as [`TO_V2_CORPUS_UNCONVERTED`]
 /// says. The sources of the failure tests (fail/ and parse/, and the
 /// modules and packages with a `<case>.stderr`) that do not convert fail
-/// with errors of theirs, neither E1012 nor an internal error. No source
-/// makes the converter panic.
-/// lib/cirkalang/vulkan/Vulkan/Sys.cirka is not a source to convert: it is
-/// the output of `cirka bindgen` for vulkan_core.h, which writes it in the
-/// v2 syntax with `--syntax=v2` (`bindgen_system_headers` in
-/// tests/bindgen.rs checks that output); FEAT-0306 records the time of its
-/// conversion in a release build.
+/// with errors of theirs: neither E1012, nor an internal error, nor one
+/// that says that the source is in the v2 syntax ([`read_in_its_syntax`]:
+/// a source converted already whose header still says `-- syntax:
+/// legacy`, FEAT-0307). No source makes the converter panic. The
+/// libraries are in the v2 syntax ([`cirkalang_library_is_formatted`]);
+/// the corpus converts the legacy library as it was before
+/// (fmt-to-v2/lib/, [`TO_V2_LIBRARY`]), the largest and most varied
+/// legacy sources, which the tests of the other directories do not
+/// replace once they are in the v2 syntax.
 #[test]
 fn cirkalang_fmt_to_v2_legacy_corpus() {
     let tests = repo_root().join("tests");
@@ -712,8 +777,9 @@ fn cirkalang_fmt_to_v2_legacy_corpus() {
         "verify",
         "fail",
         "parse",
+        "fmt-to-v2/lib",
     ];
-    let mut cases: Vec<cirka_testkit::Case> = discover(&tests, &["cirka"])
+    let cases: Vec<cirka_testkit::Case> = discover(&tests, &["cirka"])
         .into_iter()
         .filter(|c| {
             dirs.iter()
@@ -721,17 +787,15 @@ fn cirkalang_fmt_to_v2_legacy_corpus() {
         })
         .filter(|c| !in_v2(&tests, c))
         .collect();
-    let lib: Vec<cirka_testkit::Case> = discover(&repo_root().join("lib/cirkalang"), &["cirka"])
-        .into_iter()
-        .filter(|c| c.name != "vulkan/Vulkan/Sys")
-        .collect();
+    let lib = cases
+        .iter()
+        .filter(|c| c.name.starts_with("cirkalang/fmt-to-v2/lib/"))
+        .count();
     assert!(
-        lib.len() >= 20 && cases.len() >= 250,
-        "{} {}",
-        lib.len(),
+        lib == 27 && cases.len() >= 250,
+        "{lib} library modules, {} sources",
         cases.len()
     );
-    cases.extend(lib);
     run_suite("cirkalang-fmt-to-v2-corpus", &cases, |c| {
         let expected = TO_V2_CORPUS_UNCONVERTED
             .iter()
@@ -759,7 +823,7 @@ fn cirkalang_fmt_to_v2_legacy_corpus() {
                     && !e.contains("E1012")
                     && !e.contains("internal compiler error") =>
             {
-                Outcome::Pass
+                read_in_its_syntax(&c.path, &e).map_or_else(Outcome::Fail, |()| Outcome::Pass)
             }
             (Ok(_), Some(code)) => Outcome::Fail(format!(
                 "converted, but {code} was expected: remove it from TO_V2_CORPUS_UNCONVERTED"
@@ -769,9 +833,35 @@ fn cirkalang_fmt_to_v2_legacy_corpus() {
     });
 }
 
+/// The libraries are written in the v2 syntax (FEAT-0307,
+/// `cirkalang_resolve::LIBRARY_SYNTAX`), in the canonical form of
+/// `cirka fmt`: `cirka fmt --check --syntax=v2` passes on every module of
+/// lib/cirkalang. `Vulkan/Sys.cirka` too: it is the output of
+/// `cirka bindgen --syntax=v2` for vulkan_core.h, which writes that form
+/// (`bindgen_system_headers` in tests/bindgen.rs regenerates it).
+#[test]
+fn cirkalang_library_is_formatted() {
+    assert_eq!(
+        cirkalang_resolve::LIBRARY_SYNTAX,
+        cirkalang_resolve::Syntax::V2
+    );
+    let lib = repo_root().join("lib/cirkalang");
+    let modules = discover(&lib, &["cirka"]).len();
+    assert!(modules >= 28, "only {modules} modules");
+    let r = run_cirka(&lib, &["fmt", "--check", "--syntax=v2", "."], &[]);
+    assert_eq!(
+        (r.code, r.stdout.as_str(), r.stderr.as_str()),
+        (0, "", ""),
+        "`cirka fmt --check --syntax=v2` in lib/cirkalang: format the modules it lists with \
+         `cirka fmt --syntax=v2`"
+    );
+}
+
 /// Multi-module programs under tests/cirkalang/modules/<name>/Main.cirka
 /// (FEAT-0202): the resolved program matches `<name>.rn`, or the
-/// diagnostics match `<name>.stderr` when that file exists.
+/// diagnostics match `<name>.stderr` when that file exists. The modules
+/// are read in the syntax that the header `-- syntax:` of `Main.cirka`
+/// names, else in the default syntax (FEAT-0307).
 #[test]
 fn cirkalang_modules() {
     let dir = repo_root().join("tests/cirkalang/modules");
@@ -786,9 +876,16 @@ fn cirkalang_modules() {
     let mut failed = Vec::new();
     for n in names {
         let main = dir.join(&n).join("Main.cirka");
+        let header = cirka_testkit::Header::parse(&std::fs::read_to_string(&main).unwrap());
+        let syntax = match header.get("syntax") {
+            Some(s) => cirkalang_resolve::Syntax::from_name(s)
+                .unwrap_or_else(|| panic!("{n}: unknown syntax in `-- syntax: {s}`")),
+            None => cirkalang_resolve::Syntax::DEFAULT,
+        };
         let mut sm = SourceMap::new();
         let opts = cirkalang_resolve::Options {
             prelude: false,
+            syntax,
             ..Default::default()
         };
         let r = cirkalang_resolve::resolve_file(&mut sm, &main, &[], &opts);
@@ -798,13 +895,18 @@ fn cirkalang_modules() {
                 dir.join(format!("{n}.rn")),
                 cirkalang_resolve::print::print_program(&p),
             ),
-            Err(errs) => (
-                dir.join(format!("{n}.stderr")),
-                errs.iter()
+            Err(errs) => {
+                let text = errs
+                    .iter()
                     .map(|d| render(d, &sm, Style::Plain))
                     .collect::<String>()
-                    .replace(&root, ""),
-            ),
+                    .replace(&root, "");
+                if let Err(e) = read_in_its_syntax(&main, &text) {
+                    failed.push(format!("{n}: {e}"));
+                    continue;
+                }
+                (dir.join(format!("{n}.stderr")), text)
+            }
         };
         if let Err(e) = check_expect(&path, &text) {
             failed.push(format!("{n}: {e}"));
@@ -818,6 +920,10 @@ fn compile_cirka(path: &std::path::Path) -> Result<(cirka_core::Program, String)
     compile_cirka_with(path, cirka_driver::pipeline::SourceTests::Strip, &[])
 }
 
+/// [`compile_cirka`] with `flags`. Without `--syntax=` among them, the
+/// program is read in the syntax that the header `-- syntax:` of its file
+/// names ([`cirka_integration::syntax_flag`]), else in the default syntax
+/// (FEAT-0307).
 fn compile_cirka_with(
     path: &std::path::Path,
     tests: cirka_driver::pipeline::SourceTests,
@@ -829,6 +935,10 @@ fn compile_cirka_with(
     let mut opts = cirka_driver::pipeline::Options::new("test");
     opts.tests = tests;
     opts.frontend_flags = flags.iter().map(|f| f.to_string()).collect();
+    if !flags.iter().any(|f| f.starts_with("--syntax=")) {
+        opts.frontend_flags
+            .extend(cirka_integration::syntax_flag(path));
+    }
     let name = path.file_stem().unwrap().to_string_lossy().to_string();
     opts.build_dir = cirka_testkit::work_dir("cirkalang-compile", &name);
     // Every diagnostic's JSON is checked too ([`check_in_process`],
@@ -854,15 +964,115 @@ fn compile_cirka_with(
 }
 
 /// Compiles the program of a test case in the syntax that its header
-/// names: `-- syntax: v2` is `--syntax=v2` (FEAT-0304), and the legacy
-/// syntax is the default.
+/// names: `-- syntax: v2` is `--syntax=v2` (FEAT-0304) and `-- syntax:
+/// legacy` is `--syntax=legacy`; without the header, the default syntax
+/// ([`compile_cirka_with`]).
 fn compile_case(
     c: &cirka_testkit::Case,
     tests: cirka_driver::pipeline::SourceTests,
 ) -> Result<(cirka_core::Program, String), String> {
-    let syntax = c.header.get("syntax").map(|s| format!("--syntax={s}"));
-    let flags: Vec<&str> = syntax.iter().map(String::as_str).collect();
-    compile_cirka_with(&c.path, tests, &flags)
+    compile_cirka_with(&c.path, tests, &[])
+}
+
+/// The failure tests that are read in the other syntax than the one they
+/// are written in on purpose (FEAT-0306): only their diagnostics may say
+/// so ([`read_in_its_syntax`]).
+const READ_IN_THE_OTHER_SYNTAX: [&str; 2] = [
+    "tests/cirkalang/fail/syntax-mode",
+    "tests/cirkalang/packages/wrong_syntax",
+];
+
+/// An error when `out`, the diagnostics of the test source or package at
+/// `path`, say that it is read in the other syntax than the one it is
+/// written in (E1011, or the note on a file that looks like the other
+/// syntax), unless it is one of [`READ_IN_THE_OTHER_SYNTAX`]. Then its
+/// header `-- syntax:` (or its `cirka.toml`) names the wrong syntax, and
+/// blessing would record that one error as the expected output of a test
+/// that then checks nothing else: a source that `cirka fmt --to-v2`
+/// converted keeps the header `-- syntax: legacy` of the legacy source
+/// (FEAT-0307).
+fn read_in_its_syntax(path: &std::path::Path, out: &str) -> Result<(), String> {
+    let root = repo_root();
+    let rel = path.strip_prefix(&root).unwrap_or(path);
+    if !out.contains(", but it is read in the ")
+        || READ_IN_THE_OTHER_SYNTAX.iter().any(|d| rel.starts_with(d))
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "{} is read in the other syntax than the one it is written in: correct \
+         its header `-- syntax:` or the `syntax` of its `cirka.toml` (a source \
+         converted by `cirka fmt --to-v2` keeps the `-- syntax: legacy` of the \
+         legacy source)\n{out}",
+        rel.display()
+    ))
+}
+
+/// A failure test compiled as `cirka` compiles it (fail/ and verify/fail/):
+/// the program is rejected, in its own syntax ([`read_in_its_syntax`]),
+/// with the diagnostics of `.stderr`.
+fn rejected_as_expected(
+    c: &cirka_testkit::Case,
+    tests: cirka_driver::pipeline::SourceTests,
+) -> Outcome {
+    let out = match compile_case(c, tests) {
+        Ok(_) => return Outcome::Fail("the program was accepted".into()),
+        Err(e) => e,
+    };
+    if let Err(e) = read_in_its_syntax(&c.path, &out) {
+        return Outcome::Fail(e);
+    }
+    match check_expect(&c.sibling("stderr"), &out) {
+        Ok(()) => Outcome::Pass,
+        Err(e) => Outcome::Fail(e),
+    }
+}
+
+/// A failure test that `cirka fmt --to-v2` converted but whose header
+/// still says `-- syntax: legacy` fails ([`read_in_its_syntax`],
+/// FEAT-0307), also when its expected output is its E1011 (as blessing
+/// would record it), and the conversion corpus does not take that E1011
+/// for the error of a failure test. Without the header, the source is
+/// read in the default syntax.
+#[test]
+fn cirkalang_failure_tests_are_read_in_their_syntax() {
+    use cirka_driver::pipeline::SourceTests;
+    use cirkalang_resolve::Syntax;
+    let dir = cirka_testkit::work_dir("cirkalang-misread", "converted");
+    let path = dir.join("header_says_legacy.cirka");
+    let header = "-- syntax: legacy\n";
+    let v2 = "module Main;\n\nfn main() -> IO () { printInt (1 + 2) }\n";
+    std::fs::write(&path, format!("{header}{v2}")).unwrap();
+    let out = compile_cirka_with(&path, SourceTests::Strip, &[]).unwrap_err();
+    assert!(
+        out.contains("error[E1011]: this file is in the v2 syntax"),
+        "{out}"
+    );
+    std::fs::write(path.with_extension("stderr"), &out).unwrap();
+    let case = cirka_testkit::Case {
+        path: path.clone(),
+        name: "header_says_legacy".into(),
+        header: cirka_testkit::Header::parse(header),
+    };
+    match rejected_as_expected(&case, SourceTests::Strip) {
+        Outcome::Fail(e) => assert!(
+            e.contains("is read in the other syntax than the one it is written in"),
+            "{e}"
+        ),
+        _ => panic!("a failure test read in the other syntax passed"),
+    }
+    let conversion = to_v2_file(&path).unwrap_err();
+    assert!(
+        conversion.contains("error[E1011]") && read_in_its_syntax(&path, &conversion).is_err(),
+        "{conversion}"
+    );
+    // The tests that are read in the other syntax on purpose pass.
+    let mode = repo_root().join("tests/cirkalang/fail/syntax-mode/v2_file_in_legacy.cirka");
+    assert_eq!(read_in_its_syntax(&mode, &out), Ok(()));
+    // Without the header, the source is read in the default syntax.
+    std::fs::write(&path, v2).unwrap();
+    let r = compile_cirka_with(&path, SourceTests::Strip, &[]);
+    assert_eq!(r.is_ok(), Syntax::DEFAULT == Syntax::V2, "{:?}", r.err());
 }
 
 /// CirkaLang programs under tests/cirkalang/run/v<version>/ (FEAT-0205):
@@ -875,8 +1085,9 @@ fn compile_case(
 /// and linked with native code. A program with `-- requires:` is skipped
 /// without what it names (`vulkan`: glslc and a Vulkan device, spec-v0.0.6.md
 /// §3; `lib:<name>`: a C library, §4); the shaders `<name>.<shader>.comp`
-/// of a program are compiled for its C helper. `-- syntax: v2` compiles a
-/// program in the v2 syntax (`--syntax=v2`, FEAT-0304).
+/// of a program are compiled for its C helper. The header `-- syntax:
+/// legacy|v2` chooses the syntax of a program (`--syntax=`, FEAT-0304),
+/// else it is read in the default syntax ([`compile_cirka_with`]).
 #[test]
 fn cirkalang_run() {
     cirka_testkit::init();
@@ -1013,9 +1224,12 @@ const COMPILED_FAIL_DIRS: [&str; 16] = [
 
 /// Ill-typed programs under the [`COMPILED_FAIL_DIRS`] of tests/cirkalang/fail
 /// report the diagnostics in `.stderr` (`test/` is checked with its tests
-/// kept, as by `cirka check`). `-- syntax: v2` compiles a program in the v2
-/// syntax (`resolve-v2/` has the name errors of the v2 syntax, FEAT-0305;
-/// `fixable/` the errors whose edits fix them, FEAT-0306).
+/// kept, as by `cirka check`). The header `-- syntax: legacy|v2` chooses
+/// the syntax of a program, else it is read in the default syntax
+/// ([`compile_cirka_with`]); only `syntax-mode/` may be read in the other
+/// syntax ([`read_in_its_syntax`]). `resolve-v2/` has the name errors of
+/// the v2 syntax (FEAT-0305), `fixable/` the errors whose edits fix them
+/// (FEAT-0306).
 #[test]
 fn cirkalang_type_errors() {
     let mut cases = Vec::new();
@@ -1032,14 +1246,7 @@ fn cirkalang_type_errors() {
         } else {
             cirka_driver::pipeline::SourceTests::Strip
         };
-        let out = match compile_case(c, tests) {
-            Ok(_) => return Outcome::Fail("the program was accepted".into()),
-            Err(e) => e,
-        };
-        match check_expect(&c.sibling("stderr"), &out) {
-            Ok(()) => Outcome::Pass,
-            Err(e) => Outcome::Fail(e),
-        }
+        rejected_as_expected(c, tests)
     });
 }
 
@@ -1961,7 +2168,9 @@ const TRAIT_DEFAULTS_BROKEN: &[(&str, &str)] = &[
 /// of functions with a trait constraint, values of the base type, are
 /// checked where a refinement is needed (BUG-0081): before, the refinement
 /// of the elements of a list was trusted for `sum ys`, which divided by
-/// zero. It needs no Z3: nothing here can be proved.
+/// zero. The message of a failed check prints the refinement in the
+/// notation of the syntax of its file (open item 34 of 12-cirkalang.md
+/// §9.1). It needs no Z3: nothing here can be proved.
 #[test]
 fn cirkalang_refined_values_checked_at_run_time() {
     cirka_testkit::init();
@@ -1969,7 +2178,7 @@ fn cirkalang_refined_values_checked_at_run_time() {
     let cfg = cirka_driver::Config::from_env();
     let root = repo_root().join("tests/cirkalang/contracts");
     type Broken<'a> = &'a [(&'a str, &'a str)];
-    let cases: [(&str, &[&str], &[&str], (&str, &str), Broken); 9] = [
+    let cases: [(&str, &[&str], &[&str], (&str, &str), Broken); 11] = [
         (
             "refined_values_check",
             &["--contracts=check"],
@@ -2100,6 +2309,42 @@ fn cirkalang_refined_values_checked_at_run_time() {
             &["of the parameter `d` of `Prelude.divNZ`"],
             ("5\n", "2\n10\n"),
             TRAIT_DEFAULTS_BROKEN,
+        ),
+        // The message prints the refinement in the notation of the syntax
+        // of its file, as its diagnostics do (open item 34 of
+        // 12-cirkalang.md §9.1): the legacy one as before, the v2 one in a
+        // file in the v2 syntax.
+        (
+            "refined_values_check_notation",
+            &["--syntax=legacy", "--contracts=check"],
+            &["`if s then a /= 0 else True`"],
+            ("1\n", "10\n"),
+            &[
+                (
+                    "0\n",
+                    "contract violated in `Main.use`: if s then a /= 0 else True",
+                ),
+                (
+                    "5\n",
+                    "contract violated in `Main.useNat`: case k of { Z => True; S s01 => a > 5 }",
+                ),
+            ],
+        ),
+        (
+            "refined_values_check_notation_v2",
+            &["--syntax=v2", "--contracts=check"],
+            &["`if (s) { a /= 0 } else { True }`"],
+            ("1\n", "10\n"),
+            &[
+                (
+                    "0\n",
+                    "contract violated in `Main.use`: if (s) { a /= 0 } else { True }",
+                ),
+                (
+                    "5\n",
+                    "contract violated in `Main.useNat`: match k { Z => True; S s01 => a > 5 }",
+                ),
+            ],
         ),
     ];
     for (name, flags, warned, (input, output), broken) in cases {
@@ -2240,6 +2485,19 @@ fn cirkalang_checks_cannot_use_erased_variables() {
                  is erased",
             ][..],
         ),
+        // The same in the v2 syntax: the refinements are printed in its
+        // notation (open item 34 of 12-cirkalang.md §9.1).
+        (
+            "refine_erased_v2.cirka",
+            "--syntax=v2",
+            &[
+                "the refinement `if (s) { a /= 0 } else { True }` cannot be checked at run time: it uses the erased `s`",
+                "the refinement `match k { Z => True; S s01 => a > 5 }` cannot be checked at run time: it uses the erased `k`",
+                "the refinement `i > 0` cannot be checked at run time: it uses the erased `i`",
+                "the refinement of the parameter `i` of `Main.below` cannot be checked at run \
+                 time: it uses the erased `m`",
+            ][..],
+        ),
     ] {
         let err = compile_cirka_with(
             &root.join(file),
@@ -2262,7 +2520,7 @@ fn cirkalang_checks_cannot_use_erased_variables() {
         );
         // A coerced function value (review of FEAT-0306) names the
         // refinement in a note.
-        if file == "refine_erased.cirka" {
+        if file.starts_with("refine_erased") {
             assert!(err.contains("= note: the refinement is `i < m`"), "{err}");
         }
         if file == "requires_v2_erased.cirka" {
@@ -2321,6 +2579,170 @@ fn cirkalang_marks_in_unchecked_predicates_are_never_checked() {
                     then";
         assert!(err.contains(help), "{file}: {err}");
         assert!(!err.contains("W0507"), "{file}: {err}");
+    }
+}
+
+/// `--dump=tt` prints the elaborated program in the notation of its
+/// syntax (open item 34 of 12-cirkalang.md §9.1): a program in the v2
+/// syntax in the v2 notation (`refined(…)`, `erased`, `[implicit …]`,
+/// `===`, a block with the multiplicities of its `let`s, `match` with an
+/// operator constructor infix, an operator as a value in parentheses),
+/// the same program in the legacy syntax in the legacy notation, as
+/// before. (The alternatives of a match are in the order of the
+/// constructors.)
+#[test]
+fn cirkalang_dump_tt_follows_the_syntax() {
+    let work = cirka_testkit::work_dir("cirkalang", "dump-tt");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let v2 = "-- syntax: v2\n\
+              module Main;\n\
+              fn small(refined(n : Int | n < 10), erased k : Int) -> Int { n }\n\
+              fn same[implicit a : Type, Eq a](x : a, y : a) -> Int { if (x == y) { 1 } else { 0 } }\n\
+              fn eqOne(x : Int, erased p : x === 1) -> Int { x }\n\
+              fn pick(b : Bool, x : Int) -> Int {\n  \
+                let y = x + 1;\n  \
+                match b { True => y; False => x; }\n\
+              }\n\
+              fn len(xs : List Int) -> Int {\n  \
+                match xs { Nil => 0; y :: ys => 1 + len ys; }\n\
+              }\n\
+              fn keep(x : Int, erased k : Int) -> Int { x }\n\
+              fn ghost(x : Int) -> Int {\n  \
+                let erased y = x;\n  \
+                keep x y\n\
+              }\n\
+              fn sub(n : Int, xs : List Int) -> List Int { map ((-) n) xs }\n\
+              fn main() -> IO () {\n  \
+                printInt (small 1 2 + same 1 1 + eqOne 1 Refl + pick True 1 + len [1, 2] + ghost 3 + sum (sub 1 [2]))\n\
+              }\n";
+    let legacy = "-- syntax: legacy\n\
+                  module Main\n\
+                  small : {n : Int | n < 10} -> (0 k : Int) -> Int\n\
+                  small n k = n\n\
+                  same : Eq a => a -> a -> Int\n\
+                  same x y = if x == y then 1 else 0\n\
+                  eqOne : (x : Int) -> (0 p : Equal x 1) -> Int\n\
+                  eqOne x p = x\n\
+                  pick : Bool -> Int -> Int\n\
+                  pick b x =\n  \
+                    let y = x + 1 in\n  \
+                    case b of\n    \
+                      True => y\n    \
+                      False => x\n\
+                  len : List Int -> Int\n\
+                  len xs =\n  \
+                    case xs of\n    \
+                      Nil => 0\n    \
+                      y :: ys => 1 + len ys\n\
+                  keep : Int -> (0 k : Int) -> Int\n\
+                  keep x k = x\n\
+                  ghost : Int -> Int\n\
+                  ghost x = let 0 y = x in keep x y\n\
+                  sub : Int -> List Int -> List Int\n\
+                  sub n xs = map ((-) n) xs\n\
+                  main : IO ()\n\
+                  main = printInt (small 1 2 + same 1 1 + eqOne 1 Refl + pick True 1 + len [1, 2] + ghost 3 + sum (sub 1 [2]))\n";
+    for (syntax, src, want) in [
+        (
+            "v2",
+            v2,
+            [
+                "Main.small : refined(n : Int | n < 10) -> (erased k : Int) -> Int",
+                "Main.same : [implicit a : Type, Eq a] -> a -> a -> Int",
+                "Main.eqOne : (x : Int) -> (erased p : x === 1) -> Int",
+                "Main.pick = \\b => \\x => { let y = x + 1; match b { False => x; True => y } }",
+                "Main.len = \\xs => match xs { Nil => 0; y :: ys => 1 + len ys }",
+                "Main.ghost = \\x => { let erased y = x; keep x y }",
+                "Main.sub = \\n => \\xs => map ((-) n) xs",
+            ],
+        ),
+        (
+            "legacy",
+            legacy,
+            [
+                "Main.small : {n : Int | n < 10} -> (0 k : Int) -> Int",
+                "Main.same : {a : Type} -> {ω _ : Eq a} -> a -> a -> Int",
+                "Main.eqOne : (x : Int) -> (0 p : Equal x 1) -> Int",
+                "Main.pick = \\b => \\x => let y = x + 1 in case b of { False => x; True => y }",
+                "Main.len = \\xs => case xs of { Nil => 0; :: y ys => 1 + len ys }",
+                "Main.ghost = \\x => let y = x in keep x y",
+                "Main.sub = \\n => \\xs => map (- n) xs",
+            ],
+        ),
+    ] {
+        let dir = work.join(syntax);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.cirka"), src).unwrap();
+        let r = run_cirka(
+            &dir,
+            &[
+                "check",
+                &format!("--syntax={syntax}"),
+                "--dump=tt",
+                "--build-dir=build",
+                "main.cirka",
+            ],
+            b"",
+        );
+        assert_eq!(r.code, 0, "{syntax}: {}", r.stderr);
+        let tt: Vec<std::path::PathBuf> = std::fs::read_dir(dir.join("build"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "tt"))
+            .collect();
+        let [path] = tt.as_slice() else {
+            panic!("{syntax}: {tt:?}")
+        };
+        let text = std::fs::read_to_string(path).unwrap();
+        let main: Vec<&str> = text.lines().filter(|l| l.starts_with("Main.")).collect();
+        for w in want {
+            assert!(
+                text.contains(w),
+                "{syntax}: no `{w}` in the definitions of Main:\n{}",
+                main.join("\n")
+            );
+        }
+    }
+}
+
+/// With `--contracts=check`, a precondition that a method of an `impl`
+/// would check at run time on an erased variable of the `impl` (E0501)
+/// tells how to declare the variable to pass it at run time, in the syntax
+/// of the `impl` (open item 19 of 12-cirkalang.md §9.1). Before, the help
+/// told to compute what it uses at run time.
+#[test]
+fn cirkalang_checks_tell_how_to_pass_impl_variables() {
+    let root = repo_root().join("tests/cirkalang/contracts");
+    for (file, syntax, error, help) in [
+        (
+            "impl_erased_v2.cirka",
+            "--syntax=v2",
+            "the precondition of `Main.firstOf` cannot be checked at run time: it uses the erased \
+             `n`",
+            "= help: prove it (with a condition `if` or `requires`), or pass `n` at run time: \
+             declare it `many n : Int` in the `impl`\n",
+        ),
+        (
+            "impl_erased.cirka",
+            "--syntax=legacy",
+            "the refinement `n > 0` cannot be checked at run time: it uses the erased `n`",
+            "= help: prove it (with a condition `if` or `requires`), or pass `n` at run time: \
+             declare it in the `impl` (`impl {n : Int} -> …`)\n",
+        ),
+    ] {
+        let err = compile_cirka_with(
+            &root.join(file),
+            cirka_driver::pipeline::SourceTests::Strip,
+            &[syntax, "--contracts=check"],
+        )
+        .unwrap_err();
+        let errors: Vec<&str> = err
+            .lines()
+            .filter_map(|l| l.strip_prefix("error[E0501]: "))
+            .collect();
+        assert_eq!(errors, [error], "{file}: {err}");
+        assert!(err.contains(help), "{file}: {err}");
     }
 }
 
@@ -2514,10 +2936,11 @@ fn cirkalang_verify_libraries() {
     let dir = cirka_testkit::work_dir("cirkalang-verify-libraries", "all");
     let path = dir.join("Libraries.cirka");
     std::fs::write(&path, src).unwrap();
+    // The program is written in the legacy syntax.
     let r = compile_cirka_with(
         &path,
         cirka_driver::pipeline::SourceTests::Strip,
-        &["--libraries=verify"],
+        &["--libraries=verify", "--syntax=legacy"],
     );
     match r {
         Ok((_, warnings)) => assert!(warnings.is_empty(), "{warnings}"),
@@ -2528,8 +2951,9 @@ fn cirkalang_verify_libraries() {
 /// Termination by measures, decided by Z3 (FEAT-0230): the programs under
 /// tests/cirkalang/verify/pass/ are accepted and print `.stdout`; those
 /// under verify/fail/ report the diagnostics in `.stderr`. Skipped when Z3
-/// is not installed (it is in the Docker image). `-- syntax: v2` compiles a
-/// program in the v2 syntax.
+/// is not installed (it is in the Docker image). The header `-- syntax:
+/// legacy|v2` chooses the syntax of a program, else it is read in the
+/// default syntax ([`compile_cirka_with`]).
 #[test]
 fn cirkalang_verify() {
     if cirka_smt::Solver::from_env().is_none() {
@@ -2566,14 +2990,7 @@ fn cirkalang_verify() {
     let fail = discover(&root.join("fail"), &["cirka"]);
     assert!(!fail.is_empty());
     run_suite("cirkalang-verify-fail", &fail, |c| {
-        let out = match compile_case(c, cirka_driver::pipeline::SourceTests::Strip) {
-            Ok(_) => return Outcome::Fail("the program was accepted".into()),
-            Err(e) => e,
-        };
-        match check_expect(&c.sibling("stderr"), &out) {
-            Ok(()) => Outcome::Pass,
-            Err(e) => Outcome::Fail(e),
-        }
+        rejected_as_expected(c, cirka_driver::pipeline::SourceTests::Strip)
     });
 }
 
@@ -2626,6 +3043,9 @@ fn cirkalang_traits_specialize_away() {
 /// Projects of several packages under tests/cirkalang/packages/<case>/
 /// (FEAT-0214): `<case>/app` is built with its dependencies; it prints
 /// `<case>.stdout`, or is rejected with the diagnostics in `<case>.stderr`.
+/// A package is read in the syntax that its `cirka.toml` names, else in
+/// the default syntax; only `wrong_syntax` may be read in the other syntax
+/// ([`read_in_its_syntax`]).
 #[test]
 fn cirkalang_packages() {
     let dir = repo_root().join("tests/cirkalang/packages");
@@ -2661,14 +3081,15 @@ fn cirkalang_packages() {
                         .join("\n")),
                 }
             }
-            Err(errs) => check_expect(
-                &dir.join(format!("{n}.stderr")),
-                &errs
+            Err(errs) => {
+                let text = errs
                     .iter()
                     .map(|d| render(d, &sm, Style::Plain))
                     .collect::<String>()
-                    .replace(&root, ""),
-            ),
+                    .replace(&root, "");
+                read_in_its_syntax(&dir.join(&n), &text)
+                    .and_then(|()| check_expect(&dir.join(format!("{n}.stderr")), &text))
+            }
         };
         if let Err(e) = res {
             failed.push(format!("{n}: {e}"));
@@ -2722,7 +3143,9 @@ fn cirkalang_packages_in_two_syntaxes() {
     let rendered = |errs: &[cirka_diagnostics::Diagnostic], sm: &SourceMap| -> String {
         errs.iter().map(|d| render(d, sm, Style::Plain)).collect()
     };
-    // `--syntax=v2` does not reach the dependency in the legacy syntax.
+    // `--syntax=v2` does not reach the dependency in the legacy syntax (its
+    // `syntax` key; a dependency without the key:
+    // cirkalang_packages_flag_does_not_reach_dependencies).
     let (r, sm) = compile("app", SourceTests::Strip, &["--syntax=v2"]);
     if let Err(errs) = r {
         panic!("--syntax=v2:\n{}", rendered(&errs, &sm));
@@ -2780,6 +3203,101 @@ fn cirkalang_packages_in_two_syntaxes() {
         assert_eq!(r.exit_code, 0, "test {i}: {}{}", r.stdout, r.stderr);
         assert_eq!(r.leaked, 0, "test {i}");
     }
+}
+
+/// `--syntax=` does not reach a dependency without the `syntax` key either
+/// (FEAT-0304): it is read in the default syntax, whatever the flag says
+/// for the package being built. The packages are written here, not under
+/// tests/ (whose packages name their syntax, FEAT-0307): the dependency in
+/// the default syntax and the program in the other one, neither with the
+/// key, so that the check holds whichever syntax is the default.
+#[test]
+fn cirkalang_packages_flag_does_not_reach_dependencies() {
+    use cirkalang_resolve::Syntax;
+    let (default, other) = (Syntax::DEFAULT, Syntax::DEFAULT.other());
+    let in_syntax = |s: Syntax, legacy: &'static str, v2: &'static str| match s {
+        Syntax::Legacy => legacy,
+        Syntax::V2 => v2,
+    };
+    let dep = in_syntax(
+        default,
+        "module Dep\n\ndouble : Int -> Int\ndouble x = x + x\n",
+        "module Dep;\n\nfn double(x : Int) -> Int { x + x }\n",
+    );
+    let main = in_syntax(
+        other,
+        "module Main\n\nimport Dep\n\nmain : IO ()\nmain = printInt (Dep.double 21)\n",
+        "module Main;\n\nimport Dep;\n\nfn main() -> IO () { printInt (Dep.double 21) }\n",
+    );
+    // Neither text parses in the syntax it is not written in: otherwise
+    // the build below would pass whatever syntax each package is read in.
+    for (text, not) in [(dep, other), (main, default)] {
+        let (_, errs) = cirkalang_syntax::parse_with(not, cirka_diagnostics::FileId(0), text);
+        assert!(
+            !errs.is_empty(),
+            "{text}: parses in the {} syntax",
+            not.name()
+        );
+    }
+    let dir = cirka_testkit::work_dir("cirkalang-packages", "flag_and_dependency");
+    let toml = |name: &str, rest: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nedition = \"{}\"\n{rest}",
+            cirka::EDITION
+        )
+    };
+    for (file, text) in [
+        ("dep/cirka.toml", toml("dep", "")),
+        ("dep/src/Dep.cirka", dep.to_string()),
+        (
+            "app/cirka.toml",
+            toml("app", "\n[dependencies]\ndep = { path = \"../dep\" }\n"),
+        ),
+        ("app/src/Main.cirka", main.to_string()),
+    ] {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let compile = |flags: &[String]| {
+        let mut sm = SourceMap::new();
+        let mut opts = cirka_driver::pipeline::Options::new("test");
+        opts.frontend_flags = flags.to_vec();
+        let r = cirka::compile_package(&mut sm, &dir.join("app"), &opts);
+        (r, sm)
+    };
+    let rendered = |errs: &[cirka_diagnostics::Diagnostic], sm: &SourceMap| -> String {
+        errs.iter().map(|d| render(d, sm, Style::Plain)).collect()
+    };
+    // With the flag of the other syntax, the program is read in it and the
+    // dependency in the default syntax.
+    let flag = format!("--syntax={}", other.name());
+    let (r, sm) = compile(std::slice::from_ref(&flag));
+    let c = r.unwrap_or_else(|errs| panic!("{flag}:\n{}", rendered(&errs, &sm)));
+    let mut opts = cirka_driver::pipeline::Options::new("flag_and_dependency");
+    opts.build_dir = cirka_testkit::work_dir("cirkalang-packages", "flag_and_dependency_build");
+    let out = cirka_driver::pipeline::compile_core(c.core, "flag_and_dependency", &opts, false)
+        .unwrap_or_else(|ds| panic!("{}", ds[0].message));
+    let r = cirka_mir::interp::run(&out.mir, &[], u64::MAX).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((r.stdout.as_str(), r.leaked), ("42\n", 0), "{}", r.stderr);
+    // Without it, the program is read in the default syntax too: one E1011,
+    // in the program.
+    let (r, sm) = compile(&[]);
+    let Err(errs) = r else {
+        panic!(
+            "without {flag}, the program was read in the {} syntax",
+            other.name()
+        );
+    };
+    assert!(
+        errs.len() == 1
+            && errs[0].code.as_deref() == Some("E1011")
+            && errs[0]
+                .primary_span()
+                .is_some_and(|s| sm.file(s.file).name.ends_with("app/src/Main.cirka")),
+        "{}",
+        rendered(&errs, &sm)
+    );
 }
 
 /// `cirka$bytes_write` of the support library (FEAT-0097) on the ranges
@@ -3180,7 +3698,10 @@ fn cirkalang_json_diagnostics() {
             ],
             1,
         ),
-        (&["tests/cirkalang/fail/cap/no_cap.cirka"], 1),
+        (
+            &["--syntax=legacy", "tests/cirkalang/fail/cap/no_cap.cirka"],
+            1,
+        ),
         (
             &["--syntax=v2", "tests/cirkalang/fail/syntax-v2/tabs.cirka"],
             1,
@@ -3211,6 +3732,13 @@ fn cirkalang_json_diagnostics() {
             "{args:?}:\n{}{}",
             human.stderr,
             json.stderr
+        );
+        // Each file is read in its own syntax: the errors are its own, not
+        // the one E1011 of a file read in the other syntax (FEAT-0307).
+        assert!(
+            !human.stderr.contains("error[E1011]"),
+            "{args:?}: {}",
+            human.stderr
         );
         let records = check_against_human(&json.stderr, &human.stderr, &read)
             .unwrap_or_else(|e| panic!("{args:?}: {e}\n{}", json.stderr));

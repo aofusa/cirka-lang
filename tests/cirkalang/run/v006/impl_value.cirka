@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A variable of an `impl` declared with the type of a value is passed at
 -- run time (spec-v0.0.6.md §1.2): the methods use it, and a function
 -- whose instance needs it binds it with multiplicity ω.

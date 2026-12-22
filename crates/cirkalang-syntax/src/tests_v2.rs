@@ -903,7 +903,8 @@ fn parses_declarations_like_the_legacy_syntax() {
 
 #[test]
 fn impl_variables_have_multiplicities() {
-    // FEAT-0305: `implicit` (by the sort, as in the legacy syntax),
+    // FEAT-0305: `implicit` (no multiplicity in the AST, so that `cirka
+    // fmt` writes it back; the resolver makes it 0, open item 19),
     // `erased` and `many`, in the order of the brackets.
     let src = "impl[implicit a : Type, erased n : Nat, Show a, many k : Int] C (T a n k) { }";
     let m = v2_ast(src);
@@ -2391,10 +2392,14 @@ fn legacy_trial_does_bounded_work() {
 }
 
 /// The budget of the trial is far above what real modules need: every
-/// module of the libraries that the legacy syntax reads, the trial reads
-/// too (they take at most 1.5 steps per token and 14 levels).
+/// legacy module of the tests that the legacy syntax reads, the trial reads
+/// too (the libraries took at most 1.5 steps per token and 14 levels when
+/// they were in the legacy syntax). The libraries are in the v2 syntax
+/// (FEAT-0307): legacy copies of some of their modules are among the tests
+/// (fmt-to-v2/lib). Those of fmt-to-v2/fail are deeper than the v2 syntax
+/// reads on purpose.
 #[test]
-fn legacy_trial_reads_the_libraries() {
+fn legacy_trial_reads_the_legacy_tests() {
     fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for e in std::fs::read_dir(d).expect("a directory").flatten() {
             let p = e.path();
@@ -2405,15 +2410,27 @@ fn legacy_trial_reads_the_libraries() {
             }
         }
     }
+    let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cirkalang");
     let mut files = Vec::new();
-    walk(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirkalang"),
-        &mut files,
-    );
-    assert!(files.len() > 20, "{files:?}");
+    for d in [
+        "run",
+        "contracts",
+        "extern",
+        "modules",
+        "packages",
+        "test",
+        "verify",
+        "fail",
+        "parse",
+        "fmt-to-v2/lib",
+    ] {
+        walk(&tests.join(d), &mut files);
+    }
+    let mut read = 0;
     for f in files {
-        let src = std::fs::read_to_string(&f).expect("a library module");
+        let src = std::fs::read_to_string(&f).expect("a test source");
         if parse(FileId(0), &src).1.is_empty() {
+            read += 1;
             assert!(
                 crate::parses_in(Syntax::Legacy, FileId(0), &src),
                 "{}",
@@ -2421,4 +2438,132 @@ fn legacy_trial_reads_the_libraries() {
             );
         }
     }
+    assert!(read > 200, "only {read} legacy modules");
+}
+
+// ---- open items 19 and 8 of 12-cirkalang.md §9.1 (FEAT-0307) ----
+
+/// `[implicit a]` has no sort: there is no shorthand, and the help writes
+/// the sort, or `_` to infer it, with the word of the binder. A binder
+/// passed at run time (`many`, `lin`) takes a value, not a type (E1240):
+/// its help writes the type of the value. The binder is read with the sort
+/// `_`, so the rest of the module is read on.
+#[test]
+fn implicit_parameters_write_their_sorts() {
+    for (src, help, fixed) in [
+        (
+            "fn id[implicit a](x : a) -> a { x }",
+            "write `implicit a : Type`, or `implicit a : _` to infer the sort",
+            "fn id[implicit a : _](x : a) -> a { x }",
+        ),
+        (
+            "impl[erased n, implicit a : Type] Sh (V a n) { fn sh(_) { 1 } }",
+            "write `erased n : Type`, or `erased n : _` to infer the sort",
+            "impl[erased n : _, implicit a : Type] Sh (V a n) { fn sh(_) { 1 } }",
+        ),
+        (
+            "fn f(g : [many k] -> Int) -> Int { 1 }",
+            "write `many k : A` with the type of `k`, or `many k : _` to infer it",
+            "fn f(g : [many k : _] -> Int) -> Int { 1 }",
+        ),
+        (
+            "fn f(g : [lin k, implicit a : Type] -> a) -> Int { 1 }",
+            "write `lin k : A` with the type of `k`, or `lin k : _` to infer it",
+            "fn f(g : [lin k : _, implicit a : Type] -> a) -> Int { 1 }",
+        ),
+    ] {
+        let (m, errs) = parse_v2(FileId(0), src);
+        assert_eq!(errs.len(), 1, "{src}: {:?}", messages(&errs));
+        assert_eq!(errs[0].code.as_deref(), Some("E1002"));
+        assert!(
+            errs[0].message.starts_with("expected `:`, found `"),
+            "{src}: {}",
+            errs[0].message
+        );
+        assert_eq!(errs[0].help, [help], "{src}");
+        assert!(errs[0].suggestions.is_empty());
+        assert_eq!(
+            print::structure(&m),
+            print::structure(&v2_ast(fixed)),
+            "{src}"
+        );
+    }
+}
+
+/// `C a => T` in a type (open item 8): the v2 syntax writes constraints
+/// in brackets, `[C a] -> T`. The error edits it to that form, which reads
+/// to the same AST. `x => e` is a lambda without its `\` (the resolver
+/// reports it), and the constraints of a trait stay in brackets after its
+/// name.
+#[test]
+fn constraints_are_written_in_brackets() {
+    let (one, more) = ("a constraint before `=>`", "constraints before `=>`");
+    for (src, label, help, fixed) in [
+        (
+            "fn f(g : Show a => a -> String) -> Int { 1 }",
+            one,
+            "write it in brackets: `[Show a] -> a -> String`",
+            "fn f(g : [Show a] -> a -> String) -> Int { 1 }",
+        ),
+        (
+            "fn f(g : (Eq a, Show a) => a -> String) -> Int { 1 }",
+            more,
+            "write them in brackets: `[Eq a, Show a] -> a -> String`",
+            "fn f(g : [Eq a, Show a] -> a -> String) -> Int { 1 }",
+        ),
+        (
+            "fn f(g : (Has (State Int) es) => Eff es Int) -> Int { 1 }",
+            one,
+            "write it in brackets: `[Has (State Int) es] -> Eff es Int`",
+            "fn f(g : [Has (State Int) es] -> Eff es Int) -> Int { 1 }",
+        ),
+        (
+            "fn f(g : M.Eq a => a) -> Int { 1 }",
+            one,
+            "write it in brackets: `[M.Eq a] -> a`",
+            "fn f(g : [M.Eq a] -> a) -> Int { 1 }",
+        ),
+    ] {
+        let (m, errs) = parse_v2(FileId(0), src);
+        assert_eq!(errs.len(), 1, "{src}: {:?}", messages(&errs));
+        let d = &errs[0];
+        assert_eq!(d.code.as_deref(), Some("E1002"));
+        assert_eq!(
+            d.message,
+            "constraints are written in brackets in the v2 syntax"
+        );
+        assert_eq!(d.labels[0].message, label, "{src}");
+        assert_eq!(d.help, [help], "{src}");
+        let out = with_edits(src, d);
+        assert_eq!(out, fixed);
+        // Read as the instance arguments that the edit writes.
+        assert_eq!(
+            print::structure(&m),
+            print::structure(&v2_ast(fixed)),
+            "{src}"
+        );
+    }
+    // A long type: the help gives the form.
+    let long = format!(
+        "fn f(g : Show a => {} -> String) -> Int {{ 1 }}",
+        "a".repeat(60)
+    );
+    let errs = v2_errors(&long);
+    assert_eq!(errs[0].help, ["write it in brackets: `[C a] -> T`"]);
+    // Not constraints: `x => e` and `(x, y) => e` are lambdas without
+    // their `\` (the resolver reports them), and an upper-case name alone
+    // is not applied.
+    for src in [
+        "fn f(xs : List Int) -> List Int { map (x => x + 1) xs }",
+        "fn f(xs : List (Int, Int)) -> List Int { map ((a, b) => a + b) xs }",
+        "fn f(x : Int) -> Int { k (Nothing => x) }",
+    ] {
+        assert!(
+            v2_errors(src).is_empty(),
+            "{src}: {:?}",
+            messages(&v2_errors(src))
+        );
+    }
+    // The constraints of a trait, after its name.
+    assert!(v2_errors("trait Ord[Eq a](a : Type) { fn compare(a, a) -> Ordering; }").is_empty());
 }

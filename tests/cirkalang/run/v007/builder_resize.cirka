@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Large strings resized in place (FEAT-0096): the Builder grows its
 -- buffer in place and `build` cuts it to the bytes written without a
 -- copy; `readFile` reads a regular file into a string of its size, and

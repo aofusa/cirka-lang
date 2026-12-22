@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 g : List Int -> Maybe Int -> Int

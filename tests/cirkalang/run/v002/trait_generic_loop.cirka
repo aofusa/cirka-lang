@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- A generic numeric loop compiles to the same unboxed loop as a

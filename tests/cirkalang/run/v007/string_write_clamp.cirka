@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Appending copies the text into the builder's buffer at the count it
 -- holds (`primStrWrite`), clamped to the room after it (FEAT-0097: a
 -- range that fits takes a path without clamping, whose test the bounds

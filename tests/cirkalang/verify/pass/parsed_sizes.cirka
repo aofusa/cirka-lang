@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- BUG-0031: `parseInt` is not total, so `parseInt arg` is translated by

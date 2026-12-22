@@ -1,0 +1,7 @@
+error[E0304]: erased variable `n` is used at runtime by the instance for `Width (Tagged n Char)`
+  --> tests/cirkalang/fail/type/impl_value_erased_v2.cirka:18:58
+   |
+18 | fn widthOf[implicit n : Int](t : Tagged n Char) -> Int { width t }
+   |                                                          ^^^^^
+   = note: the implementation takes this value at run time
+   = help: bind `n` with `many` (`many n : …`)

@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Contracts that do not hold: E0501 at the call, the result and the

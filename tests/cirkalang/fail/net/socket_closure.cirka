@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The handler of `serve` runs once per connection: it cannot capture a
 -- socket, which would be used by each run (spec-v0.0.5.md §2.3, E0305).
 module Main

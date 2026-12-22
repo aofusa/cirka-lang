@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- requires: z3
 module Main
 

@@ -3,7 +3,8 @@
 //! the printers write as aCHC (Haskell 2010 FFI and `Storable`) or
 //! CirkaLang (`extern` blocks, in the legacy or the v2 syntax: [`Syntax`]).
 //! `achc bindgen` and `cirka bindgen` are [`cli::main`] and
-//! [`cli::main_with_default`].
+//! [`cli::main_with_format`] (`cirka` passes the formatter of the v2
+//! syntax, which this crate does not depend on).
 
 #[allow(unsafe_code)] // libclang, the crate's FFI boundary (see the module comment).
 pub mod clang;

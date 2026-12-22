@@ -1,0 +1,49 @@
+-- `cirka fmt --to-v2` (open item 19 of 12-cirkalang.md §9.1): a variable
+-- that an `impl` declares with the type of a value is passed at run time,
+-- `many` in the v2 syntax, where `implicit` erases it. A type, and a `_`
+-- that the head solves as a type, stay `implicit` (BUG-0072); the
+-- variables that the head binds are `erased`.
+module Main;
+
+data Tagged(n : Int, a : Type) { MkTagged a; }
+
+trait Width(a) {
+  fn width(a) -> Int;
+}
+
+impl[many n : Int, implicit a : Type] Width (Tagged n a) {
+  fn width(_) { n }
+}
+
+trait Height(a) {
+  fn height(a) -> Int;
+}
+
+impl[many n : _, implicit a : _] Height (Tagged n a) {
+  fn height(_) { n }
+}
+
+trait Name(a) {
+  fn name(a) -> String;
+}
+
+impl[erased n : _, erased a : _] Name (Tagged n a) {
+  fn name(_) { "tagged" }
+}
+
+data Box(a) { MkBox a; }
+
+impl[implicit a : _, Show a] Show (Box a) {
+  fn show(b) {
+    match b {
+      MkBox x => "MkBox " ++ show x;
+    }
+  }
+}
+
+fn main() -> IO () do {
+  print (width (MkTagged 'x' : Tagged 3 Char));
+  print (height (MkTagged 'y' : Tagged 4 Char));
+  putStrLn (name (MkTagged 'z' : Tagged 5 Char));
+  putStrLn (show (MkBox 1))
+}

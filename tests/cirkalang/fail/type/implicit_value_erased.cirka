@@ -1,0 +1,21 @@
+-- syntax: v2
+-- An implicit argument that a function takes at run time (`many k`) and
+-- that is inferred from an erased variable uses the variable at run time
+-- (E0304, as a use by name). Before, TT Lint reported an internal error.
+module Main;
+
+data Tagged(n : Int, a : Type) { MkTagged a; }
+
+trait Width(a : Type) {
+  fn width(a) -> Int;
+}
+
+impl[many n : Int, implicit a : Type] Width (Tagged n a) {
+  fn width(_) { n }
+}
+
+fn widthOf[many k : Int](t : Tagged k Char) -> Int { width t }
+
+fn measure[implicit n : Int](t : Tagged n Char) -> Int { widthOf t }
+
+fn main() -> IO () { print (measure (MkTagged 'x' : Tagged 3 Char)) }

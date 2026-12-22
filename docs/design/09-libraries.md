@@ -187,6 +187,12 @@ GHC に同梱の transformers / mtl は、よく使う部分 (`StateT`・`Reader
 
 方針は第二段階 (§2) と同じで、プロトタイプではその最小部分を作る。
 
+**ライブラリの構文** (v0.1.0、FEAT-0307、ADR-169): `lib/cirkalang/` の 28 ファイルは v2 の構文で書き、プログラムの構文によらず v2 で読む
+(`LIBRARY_SYNTAX`)。v0.0.7 の legacy のライブラリは `cirka fmt --to-v2` で変換し (手の修正は注釈の中の legacy の書き方の例だけ。API は変わらない)、
+`vulkan/Vulkan/Sys.cirka` だけは変換せず `cirka bindgen --syntax=v2` で作り直した (整形した出力。15-gpu-and-remote.md §2.2)。2 つの構文は同じ AST を
+作るので、ライブラリを v2 にしても生成コード (MIR・LLVM IR) は変わらない。凍結した legacy の写しは `--to-v2` の試験 (`tests/cirkalang/fmt-to-v2/lib/`)
+が使う (10-testing.md)。Prelude の `show` (`String`・`List`) は出力の長さに比例する時間で動く (BUG-0111)。
+
 ### 1.5 数学・数値計算ラッパー (specs 02、CirkaLang v0.0.6)
 
 specs 02 の「C の成熟した資産を安全な薄いラッパーで使う(再実装しない)」方針は、**CirkaLang v0.0.6** で試作する (FEAT-0252)。aCHC では行わない。以下は API の考え方 (aCHC 風の記法で示す)。

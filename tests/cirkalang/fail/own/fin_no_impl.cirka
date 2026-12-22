@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A type that holds values with finalizers needs its own (spec-v0.0.2.md
 -- §5.3).
 

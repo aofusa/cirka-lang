@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- `Send` cannot be implemented: it follows from the fields (E1259,

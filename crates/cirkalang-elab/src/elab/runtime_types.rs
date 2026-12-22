@@ -5,7 +5,9 @@
 //! the variable is given a sort (`h Type Int`), which is checked here, at
 //! the application, or when the definition is done if it is not known yet.
 //! Nor can a type be bound by a `let` or matched by a `case` in code that
-//! runs (review of FEAT-0306).
+//! runs (review of FEAT-0306). An implicit argument passed at run time
+//! that is inferred from an erased variable uses the variable at run time
+//! (E0304, as a use by name), checked when the definition is done.
 
 use super::*;
 
@@ -120,7 +122,7 @@ impl<'r> Elab<'r> {
         if !self.runtime_code() || !self.is_sort(cx.lvl(), ty) {
             return;
         }
-        let shown = self.show(cx, &self.eval(cx, v));
+        let shown = self.show(span, cx, &self.eval(cx, v));
         let value = if matches!(self.whnf(ty), Val::Type | Val::LType) {
             format!("the type `{shown}`")
         } else {
@@ -159,17 +161,19 @@ impl<'r> Elab<'r> {
 
     fn report_type_at_runtime(&self, a: &TypeArg) {
         let callee = a.callee.map(|g| self.prog.name(g).to_string());
-        // The help is worded in the syntax of the function's declaration,
-        // which it changes.
-        let v2 = match a.callee {
-            Some(g) => self.declared_in_v2(g),
-            None => self.in_v2(a.span),
-        };
+        // A help that changes the declaration of the function (it names
+        // the parameter) is worded in the syntax of that declaration; the
+        // other help is about the call, and is worded in the syntax of the
+        // call's file (ADR-162): a legacy program that passes a type to a
+        // function of the libraries, which are in the v2 syntax
+        // (FEAT-0307), is told in legacy words.
+        let declared_in_v2 = a.callee.is_some_and(|g| self.declared_in_v2(g));
+        let called_in_v2 = self.in_v2(a.span);
         let to = match &callee {
             Some(f) => format!("`{f}`"),
             None => "this function".to_string(),
         };
-        let ty = self.show(&a.cx, &self.eval(&a.cx, &a.arg));
+        let ty = self.show(a.span, &a.cx, &self.eval(&a.cx, &a.arg));
         let note = match &a.param {
             Ok(x) => format!(
                 "{to} takes `{x}` at run time, and here `{x}` is the type `{ty}`; types do not \
@@ -182,7 +186,7 @@ impl<'r> Elab<'r> {
             ),
         };
         let help = match (&callee, &a.param) {
-            (Some(f), Ok(x)) if v2 => format!(
+            (Some(f), Ok(x)) if declared_in_v2 => format!(
                 "make the parameter `{x}` of `{f}` erased, `erased {x} : …`, or do not pass a type \
                  here"
             ),
@@ -190,8 +194,8 @@ impl<'r> Elab<'r> {
                 "make the parameter `{x}` of `{f}` erased, `(0 {x} : …)`, or do not pass a type \
                  here"
             ),
-            _ if v2 => "a type exists only at compile time: use it in a type, or pass it to an \
-                        `erased` parameter"
+            _ if called_in_v2 => "a type exists only at compile time: use it in a type, or pass \
+                                  it to an `erased` parameter"
                 .to_string(),
             _ => "a type exists only at compile time: use it in a type, or pass it to a \
                   parameter of multiplicity 0"
@@ -206,6 +210,244 @@ impl<'r> Elab<'r> {
             .with_note(note)
             .with_help(help),
         );
+    }
+
+    /// The implicit arguments that code passes at run time (recorded by
+    /// `insert_implicits`), once the metas of the definition are solved:
+    /// a value inferred from an erased variable would use it at run time
+    /// (`widthOf t` with `widthOf : [many k : Int] -> Tagged k Char -> Int`
+    /// and `t : Tagged n Char`, `n` erased), which is E0304 as a use of
+    /// the variable is (before, TT Lint reported it as an internal error).
+    pub(super) fn check_runtime_implicits(&self) {
+        for a in std::mem::take(&mut *self.runtime_implicits.borrow_mut()) {
+            // A type is E1240 (`check_runtime_type_args`).
+            if self.is_sort(a.cx.lvl(), &a.dom) {
+                continue;
+            }
+            let v = self.quote(&a.cx, &self.eval(&a.cx, &a.arg));
+            // Not solved (E1210), or after an error.
+            if unsolved(&v) || mentions_error(&v) {
+                continue;
+            }
+            let mut sc = RunScope {
+                env: a.cx.env.clone(),
+                mults: a.cx.mults.clone(),
+                tys: Vec::new(),
+            };
+            if let Some(l) = self.runtime_erased(&a.cx, &mut sc, &v) {
+                self.report_erased_implicit(&a, &v, l);
+            }
+        }
+    }
+
+    /// An erased variable of `cx` (its level) that the value `t` (in `sc`,
+    /// which starts as `cx`) uses at run time: not in the types in it, the
+    /// arguments that the functions it applies erase, nor the values of
+    /// its erased `let`s (the rules of TT Lint, as `runtime_erased` of
+    /// `cirkalang-check` for predicates).
+    fn runtime_erased(&self, cx: &Cxt, sc: &mut RunScope, t: &Term) -> Option<u32> {
+        let base = cx.lvl();
+        match t {
+            Term::Var(i) => sc.level(*i).filter(|l| sc.erased(base, *l)),
+            Term::App(..) => {
+                let mut args = Vec::new();
+                let mut h = t;
+                while let Term::App(f, a, _) = h {
+                    args.push(&**a);
+                    h = f;
+                }
+                args.reverse();
+                // The type of the function says which arguments it erases;
+                // when it is not known, all of them run.
+                let mut fty = match h {
+                    Term::Global(g) => self.global_type(*g),
+                    Term::Var(i) => {
+                        let l = sc.level(*i)?;
+                        if sc.erased(base, l) {
+                            return Some(l);
+                        }
+                        Some(match l.checked_sub(base) {
+                            None => self.ty_val(cx, l),
+                            Some(k) => sc.tys[k as usize].clone(),
+                        })
+                    }
+                    _ => {
+                        if let Some(l) = self.runtime_erased(cx, sc, h) {
+                            return Some(l);
+                        }
+                        None
+                    }
+                };
+                for a in args {
+                    let erased = match fty.take().map(|ty| self.whnf(&ty)) {
+                        Some(Val::Pi(_, m, _, _, c)) => {
+                            fty = Some(self.ev().inst(&c, self.ev().eval(&sc.env, a)));
+                            m == Mult::Zero
+                        }
+                        _ => false,
+                    };
+                    if !erased && let Some(l) = self.runtime_erased(cx, sc, a) {
+                        return Some(l);
+                    }
+                }
+                None
+            }
+            Term::Lam(_, m, _, ty, b) => {
+                let tv = self.ev().eval(&sc.env, ty);
+                sc.push(*m, tv, None);
+                let r = self.runtime_erased(cx, sc, b);
+                sc.pop();
+                r
+            }
+            Term::Let(_, m, ty, v, b) => {
+                if *m != Mult::Zero
+                    && let Some(l) = self.runtime_erased(cx, sc, v)
+                {
+                    return Some(l);
+                }
+                let tv = self.ev().eval(&sc.env, ty);
+                let vv = self.ev().eval(&sc.env, v);
+                sc.push(*m, tv, Some(vv));
+                let r = self.runtime_erased(cx, sc, b);
+                sc.pop();
+                r
+            }
+            // A match with one branch runs without its value (TT Lint,
+            // lowering's `erased_case`); with more, the value chooses the
+            // branch (`W (if (b) { 1 } else { 2 }) Int`).
+            Term::Case(c) => {
+                let branches = c.alts.len() + usize::from(c.default.is_some());
+                if branches > 1
+                    && let Some(l) = self.runtime_erased(cx, sc, &c.scrut)
+                {
+                    return Some(l);
+                }
+                for alt in &c.alts {
+                    let r = match alt {
+                        Alt::Con { fields, body, .. } => {
+                            for (_, m, fty) in fields {
+                                let tv = self.ev().eval(&sc.env, fty);
+                                sc.push(*m, tv, None);
+                            }
+                            let r = self.runtime_erased(cx, sc, body);
+                            for _ in fields {
+                                sc.pop();
+                            }
+                            r
+                        }
+                        Alt::Lit { body, .. } => self.runtime_erased(cx, sc, body),
+                    };
+                    if r.is_some() {
+                        return r;
+                    }
+                }
+                c.default
+                    .as_ref()
+                    .and_then(|d| self.runtime_erased(cx, sc, d))
+            }
+            // Types, literals and globals use no variable at run time.
+            _ => None,
+        }
+    }
+
+    /// E0304 for the implicit argument `a`, whose value `v` uses the
+    /// erased variable at level `l` of its context at run time.
+    fn report_erased_implicit(&self, a: &TypeArg, v: &Term, l: u32) {
+        let x = &a.cx.names[l as usize];
+        let to = match a.callee {
+            Some(g) => format!("`{}`", self.prog.name(g)),
+            None => "this function".to_string(),
+        };
+        let k = match &a.param {
+            Ok(k) => k.clone(),
+            Err(n) => ordinal(*n),
+        };
+        let shown = print_term(
+            &self.prog,
+            &mut a.cx.names.clone(),
+            v,
+            self.notation(a.span),
+        );
+        self.report(
+            self.error(
+                "E0304",
+                a.span,
+                format!("erased variable `{x}` is used at runtime by the implicit argument `{k}` of {to}"),
+            )
+            .with_note(format!(
+                "{to} takes `{k}` at run time, and here `{k}` is `{shown}`"
+            ))
+            .with_help(self.bind_many_help(&a.cx, l, a.span)),
+        );
+    }
+}
+
+/// Whether the value `t` has a meta (not solved: E1210). Unlike
+/// `mentions_metas`, which takes any `case` to have one, it looks into
+/// matches.
+fn unsolved(t: &Term) -> bool {
+    match t {
+        Term::Meta(_) | Term::InsertedMeta(..) => true,
+        Term::Pi(_, _, _, a, b) | Term::Lam(_, _, _, a, b) | Term::App(a, b, _) => {
+            unsolved(a) || unsolved(b)
+        }
+        Term::Let(_, _, a, v, b) => unsolved(a) || unsolved(v) || unsolved(b),
+        Term::Case(c) => {
+            unsolved(&c.scrut)
+                || unsolved(&c.ret)
+                || c.alts.iter().any(|a| match a {
+                    Alt::Con {
+                        fields,
+                        refine,
+                        body,
+                        ..
+                    } => {
+                        fields.iter().any(|f| unsolved(&f.2))
+                            || refine.iter().any(|r| unsolved(&r.1))
+                            || unsolved(body)
+                    }
+                    Alt::Lit { body, .. } => unsolved(body),
+                })
+                || c.default.as_ref().is_some_and(unsolved)
+        }
+        _ => false,
+    }
+}
+
+/// The variables in scope while a value is walked for the erased variables
+/// that it uses at run time ([`Elab::runtime_erased`]): those of its
+/// context, then those that it binds (with their types).
+struct RunScope {
+    env: Env,
+    mults: Vec<Mult>,
+    /// The types of the variables that the value binds.
+    tys: Vec<Val>,
+}
+
+impl RunScope {
+    /// The level of the variable of index `i`.
+    fn level(&self, i: u32) -> Option<u32> {
+        (self.env.len() as u32).checked_sub(1 + i)
+    }
+
+    /// Whether the variable at level `l` is one of the context (below
+    /// `base`) of multiplicity 0. (The value uses those that it binds as
+    /// their binders allow: it is well typed.)
+    fn erased(&self, base: u32, l: u32) -> bool {
+        l < base && self.mults[l as usize] == Mult::Zero
+    }
+
+    fn push(&mut self, m: Mult, ty: Val, val: Option<Val>) {
+        let l = self.env.len() as u32;
+        self.env.push(val.unwrap_or(Val::var(l)));
+        self.mults.push(m);
+        self.tys.push(ty);
+    }
+
+    fn pop(&mut self) {
+        self.env.pop();
+        self.mults.pop();
+        self.tys.pop();
     }
 }
 

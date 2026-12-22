@@ -1,7 +1,7 @@
 error[E1230]: patterns are not exhaustive
- --> tests/cirkalang/fail/type/do_pattern_missing.cirka:8:13
+ --> tests/cirkalang/fail/type/do_pattern_missing.cirka:9:13
   |
-8 |   Just x <- choose 3
+9 |   Just x <- choose 3
   |             ^^^^^^^^
   = note: missing case: `Nothing`
   = help: add an alternative for it after the expression, `| Nothing => …` (use `panic` if it cannot happen), or declare the function `partial`

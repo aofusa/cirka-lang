@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- A verified sort (FEAT-0235): insertion sort over `Vect`. The type says

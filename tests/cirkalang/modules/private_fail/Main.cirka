@@ -1,3 +1,4 @@
+-- syntax: legacy
 import Lib
 
 f : Lib.T

@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Scoped borrows of unique arrays (spec-v0.0.3.md §2): the block reads
 -- and updates the array in place and the owner gets it back.
 import Data.Array as A

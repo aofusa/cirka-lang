@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- max-allocs: 3
 -- max-array-copies: 0
 -- In-place writes to a unique unboxed array do not allocate (FEAT-0211):

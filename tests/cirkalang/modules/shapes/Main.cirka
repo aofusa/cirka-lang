@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Multi-module program: nested module path, qualified names, private
 -- helpers, fixity declared in another module.
 module Main

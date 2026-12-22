@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Byte-level string operations through memchr, memcmp and memmove
 -- (FEAT-0095): searches that match at the ends of a view or only in part,
 -- empty and too long patterns, comparisons of slices, and a builder grown

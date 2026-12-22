@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- An operation of an effect that is not in the row (spec-v0.0.7.md §2.3):
 -- no handler is installed for it, and the signature does not ask for it.
 module Main

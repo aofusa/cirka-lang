@@ -26,12 +26,15 @@ fn main() -> ExitCode {
         return cirka::fmt::main(&args[1..]);
     }
     if args.first().is_some_and(|a| a == "bindgen") {
-        // Without `--syntax=`, the compiler's default syntax (FEAT-0306).
-        return cirka_bindgen::cli::main_with_default(
+        // Without `--syntax=`, the compiler's default syntax (FEAT-0306);
+        // the v2 syntax in the canonical form of `cirka fmt` (open item 32
+        // of 12-cirkalang.md §9.1).
+        return cirka_bindgen::cli::main_with_format(
             "cirka",
             &args[1..],
             cirka_bindgen::Lang::Cirka,
             cirka::bindgen_syntax(),
+            Some(cirka::format_bindgen_v2),
         );
     }
     cirka_driver::cli::main("cirka", USAGE, &cirka::frontend)

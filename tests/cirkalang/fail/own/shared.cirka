@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 shared : Unique Int -> Int

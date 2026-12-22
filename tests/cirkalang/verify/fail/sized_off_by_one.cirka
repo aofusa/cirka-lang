@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Counting down from `n` writes one past the last element of a unique
 -- array of size `n` (FEAT-0254): the index is not proved in bounds.
 import Data.Array.Unboxed as U

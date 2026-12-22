@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A method that is not a function is shared by all the uses of an
 -- implementation (BUG-0015).
 

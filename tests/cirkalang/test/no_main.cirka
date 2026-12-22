@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A module without `main` can be tested; every test passes.
 module Main
 

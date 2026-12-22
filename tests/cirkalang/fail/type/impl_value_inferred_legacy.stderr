@@ -1,0 +1,14 @@
+error[E0304]: erased variable `n` is used at runtime by the implicit argument `k` of `Main.widthOf`
+  --> tests/cirkalang/fail/type/impl_value_inferred_legacy.cirka:23:12
+   |
+23 |   size t = widthOf t
+   |            ^^^^^^^
+   = note: `Main.widthOf` takes `k` at run time, and here `k` is `n`
+   = help: declare it in the `impl` to pass it at run time: `impl {n : Int} -> …`
+error[E0304]: erased variable `n` is used at runtime by the instance for `Width (Tagged n Char)`
+  --> tests/cirkalang/fail/type/impl_value_inferred_legacy.cirka:29:12
+   |
+29 |   wide t = width t
+   |            ^^^^^
+   = note: the implementation takes this value at run time
+   = help: declare it in the `impl` to pass it at run time: `impl {n : Int} -> …`

@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- With `--contracts=check`, the result of a function value used at a type

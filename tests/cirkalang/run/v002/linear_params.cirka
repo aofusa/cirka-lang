@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Data types propagate the linearity of their parameters, and values
 -- without resources may be used many times (spec-v0.0.2.md §5.1).
 

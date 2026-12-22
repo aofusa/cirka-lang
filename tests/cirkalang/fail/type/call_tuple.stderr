@@ -1,16 +1,16 @@
 error[E1200]: type mismatch
-  --> tests/cirkalang/fail/type/call_tuple.cirka:14:16
+  --> tests/cirkalang/fail/type/call_tuple.cirka:15:16
    |
-14 |   printInt (add(1, 2))
+15 |   printInt (add(1, 2))
    |                ^^^^^^ one argument: a tuple
    = note: expected `Int`
    = note:    found `Pair Int Int`
    = note: `add(1, 2)` applies `add` to one tuple; a function takes its arguments one at a time
    = help: apply it to each argument in turn: `add 1 2`
 error[E1200]: type mismatch
-  --> tests/cirkalang/fail/type/call_tuple.cirka:15:15
+  --> tests/cirkalang/fail/type/call_tuple.cirka:16:15
    |
-15 |   printInt (h3(1, Type, Int))
+16 |   printInt (h3(1, Type, Int))
    |               ^^^^^^^^^^^^^^ one argument: a tuple
    = note: expected `Int`
    = note:    found `Pair Int (Pair Type Type)`

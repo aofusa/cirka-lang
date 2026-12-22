@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Infinite streams with `Lazy` (spec-v0.0.3.md §4): the tail is computed
 -- when it is first forced, and once.
 import Data.Lazy

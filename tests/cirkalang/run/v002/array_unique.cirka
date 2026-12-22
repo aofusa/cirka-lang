@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- max-array-copies: 0
 -- Unique boxed arrays (FEAT-0211): in-place quicksort with `read` /
 -- `write` / `swap`, `Ur` results, and `freeze` at the end. No update copies.

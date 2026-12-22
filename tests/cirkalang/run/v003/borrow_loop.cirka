@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- same-cost-as: owned_loop.cirka
 -- Insertion sort through a borrow (spec-v0.0.3.md §2.5): it costs no more
 -- than threading the array by hand (owned_loop.cirka): no more

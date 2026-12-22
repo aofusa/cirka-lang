@@ -1,0 +1,15 @@
+-- syntax: legacy
+-- A variable that the head of an `impl` binds is erased: a method that
+-- uses it at run time is told to declare it with its sort, which passes
+-- the type of a value at run time (spec-v0.0.6.md §1.2, open item 19 of
+-- 12-cirkalang.md §9.1).
+data Tagged (n : Int) (a : Type) = MkTagged a
+
+trait Width a where
+  width : a -> Int
+
+impl Width (Tagged n a) where
+  width _ = n
+
+main : IO ()
+main = print (width (MkTagged 'x' : Tagged 3 Char))

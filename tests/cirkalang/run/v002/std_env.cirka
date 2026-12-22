@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Arguments, environment variables and clocks (spec-v0.0.2.md §8.3).
 import Std.Env as Env
 import Std.Time as T

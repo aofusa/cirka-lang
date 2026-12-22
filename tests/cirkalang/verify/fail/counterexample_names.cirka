@@ -1,0 +1,16 @@
+-- syntax: legacy
+-- A counterexample gives the values of what Z3 does not see into, such as
+-- the application of a parameter (`rematch n`); it leaves out the unfolded
+-- definitions. The legacy notation tells them by the text `case ` as
+-- before, so `rematch n` is shown (open item 34 of 12-cirkalang.md §9.1).
+-- counterexample_names_v2.cirka is this program in the v2 syntax.
+module Main
+
+pos : {x : Int | x > 0} -> Int
+pos x = x
+
+apply : (Int -> Int) -> Int -> Int
+apply rematch n = pos (rematch n)
+
+main : IO ()
+main = printInt (apply (\x => x + 1) 1)

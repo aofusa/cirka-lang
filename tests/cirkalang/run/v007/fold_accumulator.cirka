@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- max-allocs: 40
 -- A fold over the lines whose step builds its accumulator in both
 -- branches of an `if` (FEAT-0082): the loop takes the record apart for

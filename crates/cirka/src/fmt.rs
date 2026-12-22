@@ -43,7 +43,9 @@ pub const USAGE: &str =
   --stdout writes the result for the one file to stdout instead
   --to-v2 converts files of the legacy syntax to the v2 syntax, and writes them only if all
        of them convert (then lists them)
-  --no-sorts with `--to-v2`: writes `_` for the sorts of type variables (does not elaborate)
+  --no-sorts with `--to-v2`: does not elaborate: writes `_` for the sorts of type variables, and
+       declares a variable that an `impl` declares with a sort by the sort as written
+       (`implicit`, erased, for a sort or `_`; else `many`)
   --syntax=legacy|v2 the syntax of the files, over `syntax` in their cirka.toml (default:
        that key, else legacy)";
 

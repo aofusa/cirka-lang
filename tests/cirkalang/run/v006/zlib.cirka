@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- zlib wrapped with RAII (spec-v0.0.6.md §1.8): a stream is a linear
 -- value whose release ends it (`deflateEnd` / `inflateEnd`) and frees its
 -- C memory on every path, also after an error. A text is compressed and

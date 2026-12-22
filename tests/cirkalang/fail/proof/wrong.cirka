@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- A wrong proof: `Refl` does not prove `plus n Z = n` for a variable `n`.

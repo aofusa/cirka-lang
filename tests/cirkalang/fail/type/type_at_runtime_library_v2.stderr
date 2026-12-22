@@ -1,0 +1,14 @@
+error[E1240]: a type is passed at runtime to `Prelude.const`
+  --> tests/cirkalang/fail/type/type_at_runtime_library_v2.cirka:10:21
+   |
+10 |   printInt (const 1 Int);
+   |                     ^^^
+   = note: `Prelude.const` takes its 2nd argument at run time, and here it is the type `Int`; types do not exist at runtime
+   = help: a type exists only at compile time: use it in a type, or pass it to an `erased` parameter
+error[E1240]: a type is passed at runtime to `Prelude.::`
+  --> tests/cirkalang/fail/type/type_at_runtime_library_v2.cirka:11:21
+   |
+11 |   printInt (length [Int])
+   |                     ^^^
+   = note: `Prelude.::` takes its 1st argument at run time, and here it is the type `Int`; types do not exist at runtime
+   = help: a type exists only at compile time: use it in a type, or pass it to an `erased` parameter

@@ -1,0 +1,16 @@
+-- syntax: v2
+-- A method that uses an erased variable of its `impl` at run time
+-- (E0304): the help writes the sort of the variable as it is solved when
+-- it is written `_`, also by the default of a literal (`Int`, for the `3`
+-- of `n === 3`), not the `_` (review of FEAT-0307).
+module Main;
+
+trait Val(a : Type) {
+  fn val(a) -> Int;
+}
+
+impl[implicit n : _] Val (n === 3) {
+  fn val(_) { n }
+}
+
+fn main() -> IO () { print (val (Refl : 3 === 3)) }

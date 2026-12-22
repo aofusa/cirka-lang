@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A call written as in other languages (FEAT-0306): `add(1, 2)` gives `add`
 -- one tuple; the help writes the arguments one at a time. A component may
 -- be a type, checked as the argument it stands for.

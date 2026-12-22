@@ -69,6 +69,46 @@ pub fn bindgen_syntax() -> cirka_bindgen::Syntax {
     }
 }
 
+/// Formats what `cirka bindgen` writes in the v2 syntax: the canonical
+/// form of `cirka fmt` ([`cirkalang_fmt::format_v2`]; open item 32 of
+/// 12-cirkalang.md §9.1). `cirka` passes it to the bindgen CLI, which the
+/// shared `cirka-bindgen` cannot depend on. It runs as `cirka fmt` does,
+/// on a thread with the compiler's stack. The error says why the text was
+/// not formatted, and where in it.
+pub fn format_bindgen_v2(text: &str) -> Result<String, String> {
+    let go = || {
+        let mut sm = SourceMap::new();
+        let file = sm.add("bindgen.cirka", text.to_string());
+        cirkalang_fmt::format_v2(file, text).map_err(|e| {
+            let ds = e.into_diagnostics();
+            let Some(d) = ds.iter().find(|d| d.is_error()).or(ds.first()) else {
+                return "the formatter failed".to_string();
+            };
+            match d.primary_span().filter(|sp| !sp.is_dummy()) {
+                Some(sp) => {
+                    let (line, col) = sm.file(sp.file).line_col(sp.start);
+                    format!("{} (line {line}, column {col})", d.message)
+                }
+                None => d.message.clone(),
+            }
+        })
+    };
+    let stack = cirka_driver::cli::STACK_SIZE;
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn_scoped(s, || {
+                cirka_diagnostics::stack::set_budget(stack);
+                go()
+            })
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err("the formatter panicked".to_string()))
+            })
+            .unwrap_or_else(|_| go())
+    })
+}
+
 /// The result of compiling a CirkaLang program.
 pub struct Compiled {
     pub core: Program,
@@ -528,6 +568,19 @@ mod tests {
         );
     }
 
+    /// `cirka bindgen --syntax=v2` writes the canonical form of `cirka
+    /// fmt` (open item 32 of 12-cirkalang.md §9.1): the hook formats, and
+    /// says where a text that it cannot format goes wrong.
+    #[test]
+    fn bindgen_v2_output_is_formatted_by_fmt() {
+        let src = "module M;\n\n\n\nextern \"C\" {\n    fn   f(x : CInt) -> IO CInt;\n}\n";
+        let out = format_bindgen_v2(src).unwrap();
+        assert_ne!(out, src);
+        assert_eq!(format_bindgen_v2(&out).as_deref(), Ok(out.as_str()));
+        let e = format_bindgen_v2("extern \"C\" {\n  fn f(x : CInt) -> ;\n}\n").unwrap_err();
+        assert!(e.contains(" (line 2, column "), "{e}");
+    }
+
     /// `cirka bindgen` writes the compiler's default syntax (FEAT-0306).
     #[test]
     fn bindgen_follows_the_default_syntax() {
@@ -626,24 +679,28 @@ fn main() -> IO () { putStrLn (showInt (first (MkPair 1 "one"))) }
         std::fs::create_dir_all(lib.join("Data")).unwrap();
         std::fs::write(
             lib.join("Extra.cirka"),
-            "module Extra\n\ntrusted\none : Int\none = 1\n",
+            "module Extra;\n\ntrusted fn one() -> Int { 1 }\n",
         )
         .unwrap();
         // A module that replaces `Data.Nat` of the libraries.
         std::fs::write(
             lib.join("Data/Nat.cirka"),
-            "module Data.Nat\n\ntwo : Int\ntwo = 2\n",
+            "module Data.Nat;\n\nfn two() -> Int { 2 }\n",
         )
         .unwrap();
         let main = dir.join("Main.cirka");
         std::fs::write(
             &main,
-            "module Main\nimport Extra\nimport Data.Nat\nmain : IO ()\nmain = printInt (one + two)\n",
+            "module Main;\nimport Extra;\nimport Data.Nat;\nfn main() -> IO () { printInt (one + two) }\n",
         )
         .unwrap();
         let run = move || {
             let mut sm = SourceMap::new();
-            let o = opts(&[], &dir);
+            // The modules are written in the v2 syntax: that of the
+            // program, in which `compile_with_library_dirs` reads them, and
+            // that of the libraries (`LIBRARY_SYNTAX`, FEAT-0307), in which
+            // `compile` reads the root `lib` below.
+            let o = opts(&["--syntax=v2"], &dir);
             let ok =
                 compile_with_library_dirs(&mut sm, &main, std::slice::from_ref(&lib), &o, "Main")
                     .map(|_| ())
@@ -680,7 +737,7 @@ fn main() -> IO () { putStrLn (showInt (first (MkPair 1 "one"))) }
     }
 
     /// A program in the v2 syntax goes through the whole frontend with the
-    /// libraries, which keep the legacy syntax (FEAT-0304).
+    /// libraries (FEAT-0304), which are in the v2 syntax too (FEAT-0307).
     #[test]
     fn compiles_a_program_in_the_v2_syntax() {
         assert_eq!(compile_source("v2", V2_MAIN, &["--syntax=v2"]), Ok(()));
@@ -733,7 +790,7 @@ fn main() -> IO () { putStrLn (showInt (first (MkPair 1 "one"))) }
         // error is the type's.
         let legacy = "module Main\naddTwo : nat -> nat\naddTwo n = S (S n)\n\
                       main : IO ()\nmain = printInt (natToInt (addTwo Z))\n";
-        let e = compile_source("legacy-nat", legacy, &[]).unwrap_err();
+        let e = compile_source("legacy-nat", legacy, &["--syntax=legacy"]).unwrap_err();
         assert!(!e.contains("E1101"), "{e}");
     }
 

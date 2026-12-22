@@ -1,0 +1,7 @@
+error[E0304]: erased variable `n` is used at runtime by the implicit argument `k` of `Main.widthOf`
+  --> tests/cirkalang/fail/type/implicit_value_erased_legacy.cirka:18:13
+   |
+18 | measure t = widthOf t
+   |             ^^^^^^^
+   = note: `Main.widthOf` takes `k` at run time, and here `k` is `n`
+   = help: bind `n` with multiplicity ω (`{ω n : ...}` for an implicit argument)

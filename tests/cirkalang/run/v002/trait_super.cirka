@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- A method of a supertrait is reachable from a subtrait's constraint.

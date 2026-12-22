@@ -235,8 +235,8 @@ impl Elab<'_> {
             .find(|(g, _)| ev.gives_refinement(*g))
             .map_or(s.span, |(_, at)| *at);
         let refined = match ev.first_refinement(&base) {
-            Some(l) => format!("the refinement `{}`", self.show(&s.cx, &l)),
-            None => format!("the refinements in `{}`", self.show(&s.cx, &base)),
+            Some(l) => format!("the refinement `{}`", self.show(at, &s.cx, &l)),
+            None => format!("the refinements in `{}`", self.show(at, &s.cx, &base)),
         };
         let explicit = if self.in_v2(at) {
             "make the parameter explicit (in the parentheses of `fn`)"
@@ -291,7 +291,7 @@ impl Elab<'_> {
         if self.has_error(cx, &arg) || written.is_some_and(|(g, k)| self.refined_param(g, k)) {
             return true;
         }
-        let what = format!("the instance for `{}` is chosen here", self.show(cx, goal));
+        let what = format!("the instance for `{}` is chosen here", self.show(span, cx, goal));
         let kind = self.refined_kind(tr);
         self.report(self.refined_instance_error(cx, kind, &arg, span, &what, true));
         true
@@ -318,13 +318,13 @@ impl Elab<'_> {
         // The refinement itself, or else the type that has it inside a
         // function type, a lambda or a stuck match (`Wrap nzOf`).
         let refined = match &layer {
-            Some(l) => format!("the refinement `{}`", self.show(cx, l)),
-            None => format!("the refinements in `{}`", self.show(cx, arg)),
+            Some(l) => format!("the refinement `{}`", self.show(at, cx, l)),
+            None => format!("the refinements in `{}`", self.show(at, cx, arg)),
         };
         let base = layer
             .as_ref()
             .and_then(|l| ev.strip_refinements(lvl, l, true))
-            .map(|b| self.show(cx, &b));
+            .map(|b| self.show(at, cx, &b));
         let chosen = if kind == Refined::Effect {
             "the handler of an effect is found by its base type"
         } else {
@@ -358,8 +358,8 @@ impl Elab<'_> {
             let instead = match ev.strip_refinements(lvl, arg, true) {
                 Some(b) => format!(
                     "use `{}` instead of `{}` here",
-                    self.show(cx, &b),
-                    self.show(cx, arg)
+                    self.show(at, cx, &b),
+                    self.show(at, cx, arg)
                 ),
                 None => "use a type without refinements here".to_string(),
             };

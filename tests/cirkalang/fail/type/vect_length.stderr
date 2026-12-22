@@ -1,7 +1,7 @@
 error[E1200]: type mismatch
- --> tests/cirkalang/fail/type/vect_length.cirka:8:15
+ --> tests/cirkalang/fail/type/vect_length.cirka:9:15
   |
-8 | two = VCons 1 VNil
+9 | two = VCons 1 VNil
   |               ^^^^
   = note: expected `Vect (S Z) Int`
   = note:    found `Vect Z _`

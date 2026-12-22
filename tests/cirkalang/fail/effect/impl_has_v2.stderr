@@ -1,0 +1,7 @@
+error[E1259]: `Has` cannot be implemented
+  --> tests/cirkalang/fail/effect/impl_has_v2.cirka:14:6
+   |
+14 | impl Has Counter Nil {
+   |      ^^^^^^^^^^^^^^^
+   = note: the compiler finds an effect in a row from the shape of the row
+   = help: install a handler with `handle`, or add `Has E es` to the brackets of the signature (`fn f[…, Has E es](…)`)

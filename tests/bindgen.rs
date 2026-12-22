@@ -2,8 +2,9 @@
 //!
 //! - tests/bindgen/gen/*.h: the declarations written for aCHC (`.hs`) and
 //!   CirkaLang (`.cirka`, and `.v2.cirka` in the v2 syntax: the same
-//!   declarations, FEAT-0306), or clang's diagnostics (`.stderr`), which
-//!   the front ends accept. The arguments of `bindgen` are in the
+//!   declarations, FEAT-0306, formatted by `cirka fmt` as `cirka bindgen`
+//!   writes them), or clang's diagnostics (`.stderr`), which the front
+//!   ends accept. The arguments of `bindgen` are in the
 //!   `// bindgen:` comment. A case with `// achc: <bug>` has no `.hs`:
 //!   aCHC cannot read its declarations yet (the bug says why).
 //! - tests/bindgen/run/<case>/<name>.h: `achc bindgen` / `cirka bindgen`
@@ -121,6 +122,16 @@ fn bindgen_golden() {
                     .collect(),
             ),
         };
+        // `cirka bindgen` writes the v2 syntax formatted by `cirka fmt`
+        // (open item 32 of 12-cirkalang.md §9.1).
+        let cirka_v2 = if cirka_v2.is_empty() {
+            cirka_v2
+        } else {
+            match cirka::format_bindgen_v2(&cirka_v2) {
+                Ok(t) => t,
+                Err(e) => return Outcome::Fail(format!("the v2 output cannot be formatted: {e}")),
+            }
+        };
         if !hs.is_empty()
             && let Err(e) = achc_accepts(c, a.opts.module.as_deref().unwrap_or("Bindings"), &hs)
         {
@@ -155,7 +166,8 @@ fn bindgen_golden() {
     });
 }
 
-/// The v2 output of bindgen is in the canonical form (FEAT-0306): the
+/// The v2 output of bindgen is in the canonical form (FEAT-0306; `cirka
+/// bindgen` formats it, open item 32 of 12-cirkalang.md §9.1): the
 /// formatter leaves the goldens tests/bindgen/gen/*.v2.cirka as they are.
 #[test]
 fn bindgen_v2_output_is_formatted() {
@@ -175,6 +187,76 @@ fn bindgen_v2_output_is_formatted() {
             Err(e) => Outcome::Fail(format!("{:?}", e.into_diagnostics())),
         }
     });
+}
+
+/// What `cirka bindgen --syntax=v2` writes is the `.v2.cirka` golden of
+/// each gen case: the declarations in the canonical form of `cirka fmt`
+/// (open item 32 of 12-cirkalang.md §9.1), which `cirka fmt --check`
+/// passes, without a warning. The command formats what bindgen prints: in
+/// wide.h, whose lines are too wide, the printed text is not the golden.
+#[test]
+fn bindgen_v2_output_passes_fmt_check() {
+    cirka_testkit::init();
+    let (_, cirka) = cirka_integration::cli_bins();
+    let cfg = cirka_driver::Config::from_env();
+    let env = Env::from_env();
+    let gen_dir = repo_root().join("tests/bindgen/gen");
+    let work = cirka_testkit::work_dir("bindgen-v2-fmt", "check");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let (mut checked, mut reformatted) = (Vec::new(), Vec::new());
+    for c in discover(&gen_dir, &["h"]) {
+        let Ok(golden) = std::fs::read_to_string(c.sibling("v2.cirka")) else {
+            continue;
+        };
+        if missing_requirement(&cfg, &c).is_some() {
+            continue;
+        }
+        // The header relative to gen/, as the goldens name it.
+        let source = c.path.file_name().unwrap().to_string_lossy().to_string();
+        let out = work.join(format!("{}.cirka", c.name));
+        let mut args: Vec<String> = ["bindgen", "--syntax=v2", "-o"]
+            .map(String::from)
+            .into_iter()
+            .chain([out.display().to_string()])
+            .collect();
+        let mut header = bindgen_args(&c);
+        header.pop();
+        args.extend(header);
+        args.push(source.clone());
+        let r = run(cirka, &args, &gen_dir);
+        assert_eq!(r.code, 0, "{}: {}", c.name, r.stderr);
+        assert!(r.stderr.is_empty(), "{}: {}", c.name, r.stderr);
+        let written = std::fs::read_to_string(&out).unwrap();
+        assert!(
+            written == golden,
+            "{}: `cirka bindgen --syntax=v2` does not write {}.v2.cirka:\n{}",
+            c.name,
+            c.name,
+            cirka_testkit::line_diff(&golden, &written)
+        );
+        let fmt = ["fmt", "--check", "--syntax=v2"]
+            .map(String::from)
+            .into_iter()
+            .chain([out.display().to_string()])
+            .collect::<Vec<_>>();
+        let r = run(cirka, &fmt, &work);
+        assert_eq!(r.code, 0, "{}: {}{}", c.name, r.stdout, r.stderr);
+        // What bindgen prints, which the command formats.
+        let a = cirka_bindgen::cli::parse_args(&bindgen_args(&c)).unwrap();
+        let h = cirka_bindgen::generate(&env, &a.opts).unwrap();
+        let printed =
+            cirka_bindgen::print(&h, &in_syntax(&a.opts, Syntax::V2), Lang::Cirka, &source);
+        if printed != golden {
+            reformatted.push(c.name.clone());
+        }
+        checked.push(c.name.clone());
+    }
+    assert!(checked.len() >= 5, "{checked:?}");
+    assert!(
+        reformatted.iter().any(|n| n == "wide"),
+        "the command formats nothing that bindgen prints: {reformatted:?}"
+    );
 }
 
 /// The legacy and the v2 outputs of bindgen parse, without errors, to the
@@ -254,6 +336,9 @@ fn bindgen_cli_syntax() {
     ] {
         let out = bindgen(cirka, syntax);
         assert_eq!(out.code, 0, "{syntax:?}: {}", out.stderr);
+        // Without a warning: only the v2 syntax is formatted (open item 32
+        // of 12-cirkalang.md §9.1), and it formats.
+        assert!(out.stderr.is_empty(), "{syntax:?}: {}", out.stderr);
         assert!(
             out.stdout == golden(expected),
             "{syntax:?} does not write {expected}:\n{}",
@@ -501,15 +586,16 @@ fn achc_accepts(c: &Case, module: &str, text: &str) -> Result<(), String> {
 }
 
 /// The CirkaLang front end accepts the module `text` (spec-v0.0.6.md §1),
-/// imported by a `Main`. Everything the declarations expand to is
-/// checked, used or not (`--extern-items=all`, §1.10).
+/// the legacy output, imported by a `Main` in the legacy syntax.
+/// Everything the declarations expand to is checked, used or not
+/// (`--extern-items=all`, §1.10).
 fn cirka_accepts(c: &Case, text: &str) -> Result<(), String> {
     cirka_compiles(
         "bindgen-gen",
         &c.name,
         text,
         "module Main\n\nimport Bindings as B\n\nmain : IO ()\nmain = pure ()\n",
-        &["--extern-items=all"],
+        &["--extern-items=all", "--syntax=legacy"],
         2,
     )
 }
@@ -724,7 +810,7 @@ fn bindgen_run() {
         let dir = c.path.parent().unwrap();
         let expected = std::fs::read_to_string(dir.join("Main.stdout")).unwrap_or_default();
         let mut programs = 0;
-        let v2 = ["--syntax=v2"];
+        let (legacy, v2) = (["--syntax=legacy"], ["--syntax=v2"]);
         for p in [
             Program {
                 tool: "achc",
@@ -733,12 +819,14 @@ fn bindgen_run() {
                 ext: "hs",
                 flags: &[],
             },
+            // The legacy program, with the module that `cirka bindgen
+            // --syntax=legacy` writes.
             Program {
                 tool: "cirka",
                 bin: cirka,
                 file: "Main.cirka",
                 ext: "cirka",
-                flags: &[],
+                flags: &legacy,
             },
             // The v2 program prints what the legacy one prints.
             Program {
@@ -794,7 +882,8 @@ fn bindgen_run() {
 /// Whole system headers: every declaration is read (no layout falls back
 /// to an opaque type) and printed in both languages, CirkaLang in both
 /// syntaxes, which print the same declarations (`print::print_module`,
-/// FEAT-0306).
+/// FEAT-0306). The formatted v2 output of `vulkan_core.h` is the library
+/// module `Vulkan.Sys` (FEAT-0307).
 #[test]
 fn bindgen_system_headers() {
     cirka_testkit::init();
@@ -825,7 +914,8 @@ fn bindgen_system_headers() {
         };
         let hs = cirka_bindgen::print(&h, &opts, Lang::Haskell, header);
         let cirka = cirka_bindgen::print(&h, &opts, Lang::Cirka, header);
-        let cirka_v2 = cirka_bindgen::print(&h, &in_syntax(&opts, Syntax::V2), Lang::Cirka, header);
+        let printed_v2 =
+            cirka_bindgen::print(&h, &in_syntax(&opts, Syntax::V2), Lang::Cirka, header);
         let count = |f: fn(&Def) -> bool| h.items.iter().filter(|it| f(&it.def)).count();
         let functions = count(|d| matches!(d, Def::Function(_)));
         let records = count(|d| matches!(d, Def::Record(_)));
@@ -842,6 +932,44 @@ fn bindgen_system_headers() {
                 failures.push(format!("<{header}>: {} is opaque: {why}", it.name));
             }
         }
+        // `cirka bindgen` writes the v2 syntax in the canonical form of
+        // `cirka fmt` (open item 32 of 12-cirkalang.md §9.1): formatted
+        // once, the formatter leaves it as it is (`cirka fmt --check`).
+        let formatting = std::time::Instant::now();
+        let cirka_v2 = match cirka::format_bindgen_v2(&printed_v2) {
+            Ok(t) => t,
+            Err(e) => {
+                failures.push(format!(
+                    "<{header}>: the v2 output cannot be formatted: {e}"
+                ));
+                continue;
+            }
+        };
+        let took = formatting.elapsed();
+        let wide = |t: &str| t.lines().filter(|l| l.chars().count() > 100).count();
+        eprintln!(
+            "[bindgen-system] <{header}>: the v2 output formatted in {took:.2?}: {} lines ({} \
+             over 100 columns), {} as printed ({}); formatting {}",
+            cirka_v2.lines().count(),
+            wide(&cirka_v2),
+            printed_v2.lines().count(),
+            wide(&printed_v2),
+            if cirka_v2 == printed_v2 {
+                "changed nothing"
+            } else {
+                "changed the text"
+            }
+        );
+        match cirka::format_bindgen_v2(&cirka_v2) {
+            Ok(again) if again == cirka_v2 => {}
+            Ok(again) => failures.push(format!(
+                "<{header}>: the formatted v2 output changes when formatted again:\n{}",
+                cirka_testkit::line_diff(&cirka_v2, &again)
+            )),
+            Err(e) => failures.push(format!(
+                "<{header}>: the formatted v2 output cannot be formatted again: {e}"
+            )),
+        }
         // The v2 output declares what the legacy one declares.
         let start = std::time::Instant::now();
         if let Err(e) =
@@ -857,21 +985,50 @@ fn bindgen_system_headers() {
             start.elapsed()
         );
         // The module `Vulkan.Sys` of the Vulkan library (FEAT-0251,
-        // spec-v0.0.6.md §3) is this output; `CIRKA_BLESS=1` regenerates
-        // it when the header changes.
+        // spec-v0.0.6.md §3) is this output in the v2 syntax, as
+        // `cirka bindgen --syntax=v2` writes it (formatted, FEAT-0307): it
+        // declares what the legacy output declares. `CIRKA_BLESS=1`
+        // regenerates it when the header changes.
         if header == "vulkan/vulkan_core.h" {
             let sys_opts = cirka_bindgen::Options {
                 header: opts.header.clone(),
                 module: Some("Vulkan.Sys".into()),
                 links: vec!["vulkan".into()],
+                syntax: Syntax::V2,
                 ..Default::default()
             };
-            let sys = cirka_bindgen::print(&h, &sys_opts, Lang::Cirka, header);
-            let path = repo_root().join("lib/cirkalang/vulkan/Vulkan/Sys.cirka");
-            if let Err(e) = check_expect(&path, &sys) {
-                failures.push(format!(
-                    "<{header}>: lib/cirkalang/vulkan/Vulkan/Sys.cirka: {e}"
-                ));
+            let start = std::time::Instant::now();
+            let printed = cirka_bindgen::print(&h, &sys_opts, Lang::Cirka, header);
+            match cirka::format_bindgen_v2(&printed) {
+                Ok(sys) => {
+                    eprintln!(
+                        "[bindgen-system] <{header}>: Vulkan/Sys.cirka printed and formatted in \
+                         {:.2?}: {} lines, {} bytes",
+                        start.elapsed(),
+                        sys.lines().count(),
+                        sys.len()
+                    );
+                    let legacy = cirka_bindgen::print(
+                        &h,
+                        &in_syntax(&sys_opts, Syntax::Legacy),
+                        Lang::Cirka,
+                        header,
+                    );
+                    let path = repo_root().join("lib/cirkalang/vulkan/Vulkan/Sys.cirka");
+                    for r in [
+                        same_declarations_by(&legacy, &sys, cirkalang_syntax::print::print_module),
+                        check_expect(&path, &sys),
+                    ] {
+                        if let Err(e) = r {
+                            failures.push(format!(
+                                "<{header}>: lib/cirkalang/vulkan/Vulkan/Sys.cirka: {e}"
+                            ));
+                        }
+                    }
+                }
+                Err(e) => failures.push(format!(
+                    "<{header}>: Vulkan/Sys.cirka cannot be formatted: {e}"
+                )),
             }
         }
         // The whole CirkaLang output is checked in seconds for a program
@@ -883,9 +1040,17 @@ fn bindgen_system_headers() {
         // The v2 output is checked too (FEAT-0306): it declares what the
         // legacy one declares (compared above), so -O2 adds nothing.
         if header == "vulkan/vulkan_core.h" {
+            let legacy = ["--syntax=legacy"];
             for (what, name, text, main, flags, opt_level) in [
-                ("checked", "vulkan", &cirka, VULKAN_MAIN, &[][..], 0),
-                ("compiled with -O2", "vulkan", &cirka, VULKAN_MAIN, &[], 2),
+                ("checked", "vulkan", &cirka, VULKAN_MAIN, &legacy[..], 0),
+                (
+                    "compiled with -O2",
+                    "vulkan",
+                    &cirka,
+                    VULKAN_MAIN,
+                    &legacy,
+                    2,
+                ),
                 (
                     "in the v2 syntax checked",
                     "vulkan-v2",

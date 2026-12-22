@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- max-allocs: 8
 -- `++` with an empty side is the other side, not a copy, and an empty
 -- slice is the static empty string (FEAT-1003). The strings are made at

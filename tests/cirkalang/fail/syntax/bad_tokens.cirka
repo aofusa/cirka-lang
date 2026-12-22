@@ -1,3 +1,4 @@
+-- syntax: legacy
 f = 'ab'
 g = "unterminated
 h = 1x

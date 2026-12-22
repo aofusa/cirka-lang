@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Endpoints are linear and can be dropped only at `End` (spec-v0.0.7.md
 -- §3.3): leaving a session before its end, in one branch or in code for
 -- any protocol, and using an endpoint twice are type errors.

@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- `Storable` (spec-v0.0.6.md §1.2): the sizes of the C types, reading and
 -- writing every type, arrays of `CArray n a` (cut and filled with
 -- zeros), `alloca`, `withValue`, `withArray` and the element functions.

@@ -303,8 +303,10 @@ pub struct ImplDecl {
 pub struct ImplVar {
     pub name: String,
     pub span: Span,
-    /// `erased` (0) or `many` (ω), only in the v2 syntax. `None`: by its
-    /// sort, 0 for a type and ω for a value (spec-v0.0.6.md §1.2).
+    /// `erased` (0) or `many` (ω), only in the v2 syntax. `None`: `implicit`
+    /// in the v2 syntax, which is 0 (the resolver says so); in the legacy
+    /// syntax, by its sort, 0 for a type and ω for a value (spec-v0.0.6.md
+    /// §1.2).
     pub mult: Option<Mult>,
     /// Its sort. `None`: inferred, with multiplicity 0 (the variables of a
     /// derived instance, like those that the legacy syntax binds

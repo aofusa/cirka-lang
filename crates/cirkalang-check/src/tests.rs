@@ -1,7 +1,7 @@
 use crate::{Checked, Contracts, check, check_with, insert_checks};
 use cirka_diagnostics::SourceMap;
 use cirkalang_elab::tt::{Global, Mult, Program, Term};
-use cirkalang_resolve::{MemLoader, Options, resolve_program};
+use cirkalang_resolve::{MemLoader, Options, Syntax, resolve_program};
 use std::collections::{HashMap, HashSet};
 
 const PRELUDE: &str = r#"module Prelude
@@ -36,6 +36,16 @@ checkContract : (p : a -> Bool) -> String -> a -> a
 checkContract p msg x = if p x then x else panic msg
 "#;
 
+/// The options of resolving the programs of these tests, which are in the
+/// legacy syntax as the test Prelude is: chosen, not left to the default
+/// syntax (FEAT-0307).
+fn legacy() -> Options {
+    Options {
+        syntax: Syntax::Legacy,
+        ..Default::default()
+    }
+}
+
 /// The codes of the totality errors of `src`.
 fn totality(src: &str) -> Vec<String> {
     checked(src, &[], &HashSet::new())
@@ -49,7 +59,7 @@ fn checked_in(src: &str, mode: Contracts) -> (Program, Checked) {
     let mut sm = SourceMap::new();
     let id = sm.add("Main.cirka", src.to_string());
     let mut loader = MemLoader(files);
-    let rp = resolve_program(&mut sm, id, src, &mut loader, &Options::default())
+    let rp = resolve_program(&mut sm, id, src, &mut loader, &legacy())
         .unwrap_or_else(|e| panic!("{:?}", e.iter().map(|d| &d.message).collect::<Vec<_>>()));
     let el = cirkalang_elab::elaborate(&rp);
     let Some(prog) = el.program else {
@@ -80,7 +90,7 @@ fn checked(src: &str, modules: &[(&str, &str)], verified: &HashSet<String>) -> V
     let mut sm = SourceMap::new();
     let id = sm.add("Main.cirka", src.to_string());
     let mut loader = MemLoader(files);
-    let rp = match resolve_program(&mut sm, id, src, &mut loader, &Options::default()) {
+    let rp = match resolve_program(&mut sm, id, src, &mut loader, &legacy()) {
         Ok(p) => p,
         Err(e) => panic!(
             "resolve errors: {:?}",
@@ -559,6 +569,50 @@ fn checks_cannot_use_erased_variables() {
     assert!(messages(&c)[0].starts_with("W0507"), "{:?}", messages(&c));
 }
 
+/// A check in a method that uses an erased variable of its `impl` at run
+/// time (E0501): when the variable holds a value, the help tells how to
+/// declare it in the `impl` to pass it at run time (open item 19 of
+/// 12-cirkalang.md §9.1, `Program::impl_var_decls`). For an erased
+/// parameter of a function, the help stays as it was.
+#[test]
+fn checks_on_erased_impl_variables_tell_how_to_pass_them() {
+    let (_, c) = checked_in(
+        "module Main\n\
+         data Tagged (n : Int) (a : Type) = MkTagged a\n\
+         trait Width a where\n  width : a -> Int\n\
+         firstOf : {n : Int} -> {0 r : {u : () | primLeInt 1 n}} -> Tagged n Unit -> Int\n\
+         firstOf t = 1\n\
+         impl Width (Tagged n Unit) where\n  width t = firstOf t\n\
+         g : (0 m : Int) -> Tagged m Unit -> Int\n\
+         g m t = firstOf t\n",
+        Contracts::Check,
+    );
+    assert_eq!(c.diags.len(), 2, "{:?}", messages(&c));
+    let help = |x: &str| {
+        let d = c
+            .diags
+            .iter()
+            .find(|d| d.message.ends_with(&format!("it uses the erased `{x}`")))
+            .unwrap_or_else(|| panic!("{x}: {:?}", messages(&c)));
+        assert_eq!(d.code.as_deref(), Some("E0501"));
+        d.help.clone()
+    };
+    assert_eq!(
+        help("n"),
+        [
+            "prove it (with a condition `if` or `requires`), or pass `n` at run time: declare it \
+             in the `impl` (`impl {n : Int} -> …`)"
+        ]
+    );
+    assert_eq!(
+        help("m"),
+        [
+            "prove it (with a condition `if` or `requires`), or compute what it uses at run time: \
+             an erased variable does not exist then"
+        ]
+    );
+}
+
 /// Lowering runs the first branch of a match on an erased value
 /// (`erased_case`): a check may take an erased value apart with one
 /// branch, but not choose a branch by it (E0501; before, the check tested
@@ -940,4 +994,24 @@ fn results_of_trait_constrained_functions_are_not_trusted() {
             "Prelude.checkContract"
         ));
     }
+}
+
+/// A counterexample leaves out the values that are unfolded definitions,
+/// told by the notation they are printed in (open item 34 of
+/// 12-cirkalang.md §9.1): the legacy notation by the text `case ` as
+/// before, so its counterexamples do not change; the v2 one by the
+/// keyword `match`, not by a name that ends in it (`rematch n`) or that
+/// has `case` in it (`lowercase n`).
+#[test]
+fn counterexamples_leave_out_unfolded_definitions_by_notation() {
+    use crate::refine::unfolded;
+    use cirkalang_elab::tt::Notation::{Legacy, V2};
+    assert!(unfolded("case x of { Z => 1; S n => 2 }", Legacy));
+    assert!(!unfolded("rematch n", Legacy));
+    assert!(unfolded("lowercase n", Legacy));
+    assert!(unfolded("match x { Z => 1; S n => 2 }", V2));
+    assert!(unfolded("f (match x { Z => 1 })", V2));
+    assert!(!unfolded("rematch n", V2));
+    assert!(!unfolded("f rematch n", V2));
+    assert!(!unfolded("lowercase n", V2));
 }

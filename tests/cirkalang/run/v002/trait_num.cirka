@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Numeric literals at a user's type, defaulting to `Int` and at `Float`.

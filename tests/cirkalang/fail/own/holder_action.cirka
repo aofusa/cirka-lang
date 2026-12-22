@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- An action keeps the linear value it was built from (BUG-0015).
 
 data Tok : LType where

@@ -1,0 +1,13 @@
+error[E0501]: cannot prove the refinement `if (s) { a /= 0 } else { True }`
+  --> tests/cirkalang/verify/fail/refinement_notation_v2.cirka:10:43
+   |
+10 | fn use(s : Bool, a : Int) -> Int { pick s a }
+   |                                           ^ in `Main.use`
+   = note: counterexample: a = 0, s = true
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from
+error[E0501]: cannot prove the refinement `match k { Z => True; S s01 => a > 5 }`
+  --> tests/cirkalang/verify/fail/refinement_notation_v2.cirka:15:48
+   |
+15 | fn useNat(k : Nat, a : Int) -> Int { pickNat k a }
+   |                                                ^ in `Main.useNat`
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from

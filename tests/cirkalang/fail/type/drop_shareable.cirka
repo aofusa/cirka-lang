@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- `Drop` and `Release` are for linear types: a shareable value is used any
 -- number of times (spec-v0.0.2.md §5.3).
 

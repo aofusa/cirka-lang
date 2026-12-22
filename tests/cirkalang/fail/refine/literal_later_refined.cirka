@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- A literal whose type turns out to be refined only later (BUG-0074): its

@@ -233,8 +233,8 @@ impl Syntax {
 }
 
 /// The work that the trial of a module in the legacy syntax may do per
-/// token ([`parser::Budget`]): the modules of the libraries and the tests
-/// take at most 1.5.
+/// token ([`parser::Budget`]): the legacy modules of the tests, and those
+/// of the libraries when they were in the legacy syntax, take at most 1.5.
 const TRIAL_STEPS_PER_TOKEN: u64 = 16;
 
 /// Whether `src` parses without errors in `syntax`. The legacy parser has

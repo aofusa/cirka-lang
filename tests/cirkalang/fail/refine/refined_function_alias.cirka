@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- A refinement of a function type written through a type alias is the

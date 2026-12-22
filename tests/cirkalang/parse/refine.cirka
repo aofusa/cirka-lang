@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 safeDiv : Int -> {d : Int | d /= 0} -> Int

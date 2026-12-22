@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- A field whose type the value chooses is not `Send`, unless it is erased

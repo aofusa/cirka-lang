@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- proof_erased.cirka without its proofs.

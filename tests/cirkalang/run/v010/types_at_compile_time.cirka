@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- A parameter whose type is a variable takes values at run time when the

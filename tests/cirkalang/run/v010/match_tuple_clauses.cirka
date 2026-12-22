@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The functions of match_tuple.cirka written with clauses (FEAT-0305): the
 -- same names, binders and output. `merge` is a nested `case`, as there.
 module Main

@@ -1,0 +1,43 @@
+-- syntax: v2
+-- An `implicit` variable of an `impl` is erased (open item 19 of
+-- 12-cirkalang.md §9.1). A method that passes it at run time without
+-- naming it is told to declare it `many`: to a function that takes an
+-- implicit argument at run time (`many k`), which is inferred from it
+-- (before, an internal error of TT Lint), and to an instance that takes
+-- it at run time.
+module Main;
+
+data Tagged(n : Int, a : Type) { MkTagged a; }
+
+trait Width(a : Type) {
+  fn width(a) -> Int;
+}
+
+impl[many n : Int, implicit a : Type] Width (Tagged n a) {
+  fn width(_) { n }
+}
+
+fn widthOf[many k : Int](t : Tagged k Char) -> Int { width t }
+
+trait Size(a : Type) {
+  fn size(a) -> Int;
+}
+
+impl[implicit n : Int] Size (Tagged n Char) {
+  fn size(t) { widthOf t }
+}
+
+trait Wide(a : Type) {
+  fn wide(a) -> Int;
+}
+
+impl[implicit n : Int] Wide (Tagged n Char) {
+  fn wide(t) { width t }
+}
+
+fn main() -> IO () {
+  do {
+    print (size (MkTagged 'x' : Tagged 3 Char));
+    print (wide (MkTagged 'y' : Tagged 4 Char))
+  }
+}

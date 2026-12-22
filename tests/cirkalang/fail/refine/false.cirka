@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- A refinement that evaluates to `False` (no Z3 needed).

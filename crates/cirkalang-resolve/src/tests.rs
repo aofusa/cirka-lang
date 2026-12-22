@@ -1,6 +1,16 @@
 use crate::*;
 use std::collections::HashMap;
 
+/// The options of resolving the programs of these tests in the legacy
+/// syntax, which they are written in: chosen, not left to the default
+/// syntax (FEAT-0307).
+fn legacy() -> Options {
+    Options {
+        syntax: Syntax::Legacy,
+        ..Default::default()
+    }
+}
+
 fn run(files: &[(&str, &str)], root: &str) -> Result<(Program, SourceMap), String> {
     let mut map: HashMap<String, String> = files
         .iter()
@@ -10,7 +20,7 @@ fn run(files: &[(&str, &str)], root: &str) -> Result<(Program, SourceMap), Strin
     let mut sm = SourceMap::new();
     let id = sm.add(format!("{root}.cirka"), text.clone());
     let mut loader = MemLoader(map);
-    match resolve_program(&mut sm, id, &text, &mut loader, &Options::default()) {
+    match resolve_program(&mut sm, id, &text, &mut loader, &legacy()) {
         Ok(p) => Ok((p, sm)),
         Err(errs) => Err(errs
             .iter()
@@ -193,7 +203,7 @@ fn run_tests(files: &[(&str, &str)], mode: TestMode) -> Result<Program, String> 
     let id = sm.add("Main.cirka".to_string(), text.clone());
     let opts = Options {
         tests: mode,
-        ..Default::default()
+        ..legacy()
     };
     resolve_program(&mut sm, id, &text, &mut MemLoader(map), &opts).map_err(|errs| {
         errs.iter()
@@ -367,8 +377,9 @@ get t = case t of
     );
 }
 
-/// A loader whose `Prelude` and `Std.*` modules are libraries, in
-/// [`LIBRARY_SYNTAX`].
+/// A loader whose `Prelude` and `Std.*` modules are libraries in the
+/// legacy syntax, which their texts in these tests are written in
+/// (whatever [`LIBRARY_SYNTAX`] is, FEAT-0307).
 struct LibLoader(MemLoader);
 
 impl Loader for LibLoader {
@@ -376,7 +387,7 @@ impl Loader for LibLoader {
         let src = self.0.load(sm, path)?;
         let library = path == ["Prelude"] || path.first().is_some_and(|m| m == "Std");
         Some(Source {
-            syntax: library.then_some((LIBRARY_SYNTAX, Chooser::Compiler)),
+            syntax: library.then_some((Syntax::Legacy, Chooser::Compiler)),
             ..src
         })
     }
@@ -719,6 +730,8 @@ const SH: &str = "data W(n : Int, a : Type) { MkW a; }\ntrait Sh(a : Type) { fn 
 fn v2_impls_declare_their_variables() {
     // FEAT-0305: the variables of an `impl` are declared, with their
     // multiplicities, and each one is in scope in the sorts after it.
+    // `implicit` is 0, as in a function (open item 19 of 12-cirkalang.md
+    // §9.1).
     let src = format!(
         "{SH}impl[erased n : Int, implicit a : Type, Sh a, many k : Type, implicit b : k] \
          Sh (W n a) {{ fn sh(_) {{ 1 }} }}\n"
@@ -730,9 +743,22 @@ fn v2_impls_declare_their_variables() {
         impl_vars(&p),
         [
             ("n".to_string(), Some(Mult::Zero), sort("Prelude.Int")),
-            ("a".to_string(), None, sort("Type")),
+            ("a".to_string(), Some(Mult::Zero), sort("Type")),
             ("k".to_string(), Some(Mult::Many), sort("Type")),
-            ("b".to_string(), None, sort("'k")),
+            ("b".to_string(), Some(Mult::Zero), sort("'k")),
+        ]
+    );
+    // The legacy syntax gives none: the sort decides (spec-v0.0.6.md
+    // §1.2), and the variables that the head binds follow the declared
+    // ones.
+    let legacy = "data W (n : Int) (a : Type) = MkW a\ntrait Sh a where\n  sh : a -> Int\n\
+                  impl {n : Int} -> Sh (W n a) where\n  sh _ = 1\n";
+    let (p, _) = run(&[("Prelude", PRELUDE), ("Main", legacy)], "Main").unwrap();
+    assert_eq!(
+        impl_vars(&p),
+        [
+            ("n".to_string(), None, sort("Prelude.Int")),
+            ("a".to_string(), None, None),
         ]
     );
 }
@@ -890,7 +916,8 @@ fn v2_declared_type_variables_resolve() {
 
 #[test]
 fn v2_programs_keep_the_implicit_arguments_of_legacy_modules() {
-    // The libraries are in the legacy syntax, where the names are bound.
+    // This Prelude is a library in the legacy syntax (`LibLoader`), where
+    // the names are bound.
     let prelude = format!("{PRELUDE}idL : a -> a\nidL x = x\n");
     let files = [
         ("Prelude", prelude.as_str()),

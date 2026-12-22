@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Types do not exist at run time (BUG-0076): a type given to a parameter

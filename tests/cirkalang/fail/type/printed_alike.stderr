@@ -1,7 +1,7 @@
 error[E1200]: type mismatch
-  --> tests/cirkalang/fail/type/printed_alike.cirka:14:28
+  --> tests/cirkalang/fail/type/printed_alike.cirka:15:28
    |
-14 | main = printInt (if isJust (Prelude.Just 1) then 1 else 0)
+15 | main = printInt (if isJust (Prelude.Just 1) then 1 else 0)
    |                            ^^^^^^^^^^^^^^^^
    = note: expected `Maybe Int`
    = note:    found `Maybe Int`

@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A lambda without a type applied where it is written, whose body is a
 -- literal: the type of the literal takes its default (`Int`) when the
 -- types are compared (BUG-0083: "expected `Int`, found `Int`").

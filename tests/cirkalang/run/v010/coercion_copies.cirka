@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Coerced function values that evaluation copies into the solution of a

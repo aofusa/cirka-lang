@@ -1,78 +1,90 @@
 -- The CirkaLang Prelude (spec-v0.0.1.md §3.1, §5; traits: spec-v0.0.2.md
 -- §3). Imported implicitly by every module.
-module Prelude
+module Prelude;
 
-infixr 9 .
-infixl 7 *, /, %, *., /.
-infixl 6 +, -, +., -., ++
-infixr 5 ::
-infix 4 ==, /=, <, <=, >, >=, ==., <., <=., >., >=.
-infixr 3 &&
-infixr 2 ||
-infixl 1 >>=, >>
-infixr 0 $
+infixr 9 .;
+infixl 7 *, /, %, *., /.;
+infixl 6 +, -, +., -., ++;
+infixr 5 ::;
+infix 4 ==, /=, <, <=, >, >=, ==., <., <=., >., >=.;
+infixr 3 &&;
+infixr 2 ||;
+infixl 1 >>=, >>;
+infixr 0 $;
 
 -- Primitive types (§5.4)
-prim Int : Type
-prim UInt : Type
-prim Float : Type
-prim Char : Type
-prim String : Type
-prim IO : Type -> Type
-prim Unique : Type -> LType
+prim Int : Type;
+prim UInt : Type;
+prim Float : Type;
+prim Char : Type;
+prim String : Type;
+prim IO : Type -> Type;
+prim Unique : Type -> LType;
 -- An action whose result is linear (spec-v0.0.2.md §5.2).
-prim IO1 : LType -> Type
+prim IO1 : LType -> Type;
 
 -- Basic data types
-data Bool = False | True deriving (Eq, Ord, Show)
-data Unit = MkUnit deriving (Eq, Ord)
-data Ordering = LT | EQ | GT deriving (Eq, Ord, Show)
-data Nat = Z | S Nat deriving (Eq, Ord, Show)
-data Pair a b = MkPair a b deriving (Eq, Ord)
-data List a = Nil | a :: List a deriving (Eq, Ord)
-data Maybe a = Nothing | Just a deriving (Eq, Ord, Show)
-data Either a b = Left a | Right b deriving (Eq, Ord, Show)
+data Bool deriving (Eq, Ord, Show) { False; True; }
+data Unit deriving (Eq, Ord) { MkUnit; }
+data Ordering deriving (Eq, Ord, Show) { LT; EQ; GT; }
+data Nat deriving (Eq, Ord, Show) { Z; S Nat; }
+data Pair(a, b) deriving (Eq, Ord) { MkPair a b; }
+data List(a) deriving (Eq, Ord) { Nil; (::) a (List a); }
+data Maybe(a) deriving (Eq, Ord, Show) { Nothing; Just a; }
+data Either(a, b) deriving (Eq, Ord, Show) { Left a; Right b; }
 -- The result of an operation that can fail (spec-v0.0.2.md §6).
-data Result e a = Err e | Ok a deriving (Eq, Ord, Show)
+data Result(e, a) deriving (Eq, Ord, Show) { Err e; Ok a; }
 
--- An unrestricted value (spec-v0.0.2.md §5.6): its field is declared `ω`,
--- so it may be used many times even when it comes out of a linear value
--- (`case read u i of (u, MkUr x) => ...`).
-data Ur (a : Type) : Type where
-  MkUr : (ω x : a) -> Ur a
+-- An unrestricted value (spec-v0.0.2.md §5.6): its field is declared
+-- `many` (ω), so it may be used many times even when it comes out of a
+-- linear value (`match read u i { (u, MkUr x) => ...; }`).
+data Ur(a : Type) -> Type {
+  MkUr : (many x : a) -> Ur a;
+}
 
--- Propositional equality (spec-v0.0.4.md §2.1): `x = y` is `Equal x y`.
--- Proofs are ordinary values; used with multiplicity 0 they are erased.
-data Equal : {a : Type} -> (0 x : a) -> (0 y : a) -> Type where
-  Refl : {0 x : a} -> Equal x x
+-- Propositional equality (spec-v0.0.4.md §2.1): `x === y` (in the legacy
+-- syntax `x = y`) is `Equal x y`. Proofs are ordinary values; used with
+-- multiplicity 0 they are erased.
+data Equal -> [implicit a : Type] -> (erased x : a) -> (erased y : a) -> Type {
+  Refl : [implicit a : Type, erased x : a] -> Equal x x;
+}
 
 -- The empty type: there is no proof of `Void`.
-data Void : Type where
+data Void -> Type {}
 
 -- A decided proposition: a proof of `p` or a refutation.
-data Dec (p : Type) = Yes p | No (p -> Void)
+data Dec(p : Type) { Yes p; No (p -> Void); }
 
 -- A proof that a boolean is `True`.
-data So : Bool -> Type where
-  Oh : So True
+data So -> Bool -> Type {
+  Oh : So True;
+}
 
 -- Capabilities (spec-v0.0.7.md §1): the kinds of effect on the world
 -- outside the program. A value of `Cap c` is the authority to have effects
 -- of kind `c`; a program cannot make one: `main` and the tests receive the
 -- ones they need as parameters. At run time it is `()`.
-data Capability = FileSystem | Network | Clock | Random | Process | Environment deriving (Eq, Show)
-prim Cap : Capability -> Type
+data Capability deriving (Eq, Show) { FileSystem; Network; Clock; Random; Process; Environment; }
+prim Cap : Capability -> Type;
 
 -- `rewrite` (spec-v0.0.4.md §2.2): the identity at run time.
-prim primRewrite : {a : Type} -> (0 p : a -> LType) -> (0 x : a) -> (0 y : a) -> (0 eq : x = y) -> (1 v : p y) -> p x
+prim primRewrite :
+  [implicit a : Type] ->
+    (erased p : a -> LType) ->
+    (erased x : a) ->
+    (erased y : a) ->
+    (erased eq : x === y) ->
+    (lin v : p y) ->
+    p x;
 
--- Refinement types (spec-v0.0.4.md §3): `{x : a | p}` is `subsetOf a (\x => p)`,
--- a value of `a` (the same at run time) of which `p` holds. `primRefine`
--- marks where a value is checked against one (the identity at run time).
--- `subsetOf a p` reduces to `a`.
-prim subsetOf : (a : Type) -> (a -> Bool) -> Type
+-- Refinement types (spec-v0.0.4.md §3): `refined(x : a | p)` (in the
+-- legacy syntax `{x : a | p}`) is `subsetOf a (\x => p)`, a value of `a`
+-- (the same at run time) of which `p` holds. `primRefine` marks where a
+-- value is checked against one (the identity at run time). `subsetOf a p`
+-- reduces to `a`.
+prim subsetOf : (a : Type) -> (a -> Bool) -> Type;
 
-prim primRefine : {a : Type} -> (0 p : a -> Bool) -> (0 site : Int) -> a -> a
+prim primRefine : [implicit a : Type] -> (erased p : a -> Bool) -> (erased site : Int) -> a -> a;
 
 -- A function value used at a type whose function types have other
 -- refinements (12-cirkalang.md §9.1): `primCoerce {a} {b} w f` is `f` at
@@ -81,718 +93,1075 @@ prim primRefine : {a : Type} -> (0 p : a -> Bool) -> (0 site : Int) -> a -> a
 -- parameters `f` requires and of the results its new type promises.
 -- Elaboration inserts it; `cirkalang-check` checks the marks of `w`, and
 -- with `--contracts=check` runs `w f` where one is not proved.
-private prim primCoerce : {a : Type} -> {b : Type} -> (0 w : a -> b) -> a -> b
+private prim primCoerce : [implicit a : Type, implicit b : Type] -> (erased w : a -> b) -> a -> b;
 
 -- Operations whose check a proof makes unnecessary (spec-v0.0.4.md §5),
 -- used only by `divNZ`, `modNZ` and `unreachable` below.
-private prim primDivProved : Int -> Int -> Int
-private prim primModProved : Int -> Int -> Int
-private prim primUnreachable : {a : LType} -> () -> a
+private prim primDivProved : Int -> Int -> Int;
+private prim primModProved : Int -> Int -> Int;
+private prim primUnreachable : [implicit a : LType] -> () -> a;
 
 -- Primitive operations (§5.6)
-prim primAddInt : Int -> Int -> Int
-prim primSubInt : Int -> Int -> Int
-prim primMulInt : Int -> Int -> Int
-prim primDivInt : Int -> Int -> Int
-prim primModInt : Int -> Int -> Int
-prim primNegInt : Int -> Int
-prim primEqInt : Int -> Int -> Bool
-prim primLtInt : Int -> Int -> Bool
-prim primLeInt : Int -> Int -> Bool
-prim primAndInt : Int -> Int -> Int
-prim primOrInt : Int -> Int -> Int
-prim primXorInt : Int -> Int -> Int
-prim primShlInt : Int -> Int -> Int
-prim primShrInt : Int -> Int -> Int
-prim primAddUInt : UInt -> UInt -> UInt
-prim primSubUInt : UInt -> UInt -> UInt
-prim primMulUInt : UInt -> UInt -> UInt
-prim primEqUInt : UInt -> UInt -> Bool
-prim primLtUInt : UInt -> UInt -> Bool
-prim primLeUInt : UInt -> UInt -> Bool
-prim primIntToUInt : Int -> UInt
-prim primUIntToInt : UInt -> Int
-prim primAddFloat : Float -> Float -> Float
-prim primSubFloat : Float -> Float -> Float
-prim primMulFloat : Float -> Float -> Float
-prim primDivFloat : Float -> Float -> Float
-prim primNegFloat : Float -> Float
-prim primEqFloat : Float -> Float -> Bool
-prim primLtFloat : Float -> Float -> Bool
-prim primLeFloat : Float -> Float -> Bool
-prim primIntToFloat : Int -> Float
-prim primFloatToInt : Float -> Int
-prim primSqrtFloat : Float -> Float
-prim primTruncFloat : Float -> Float
-prim primCharToInt : Char -> Int
-prim primIntToChar : Int -> Char
-prim primStrLength : String -> Int
-prim primStrIndex : String -> Int -> Int
-prim primStrConcat : String -> String -> String
-prim primStrEq : String -> String -> Bool
-prim primIntToStr : Int -> String
-prim primFloatToStr : Float -> String
-prim primCharToStr : Char -> String
+prim primAddInt : Int -> Int -> Int;
+prim primSubInt : Int -> Int -> Int;
+prim primMulInt : Int -> Int -> Int;
+prim primDivInt : Int -> Int -> Int;
+prim primModInt : Int -> Int -> Int;
+prim primNegInt : Int -> Int;
+prim primEqInt : Int -> Int -> Bool;
+prim primLtInt : Int -> Int -> Bool;
+prim primLeInt : Int -> Int -> Bool;
+prim primAndInt : Int -> Int -> Int;
+prim primOrInt : Int -> Int -> Int;
+prim primXorInt : Int -> Int -> Int;
+prim primShlInt : Int -> Int -> Int;
+prim primShrInt : Int -> Int -> Int;
+prim primAddUInt : UInt -> UInt -> UInt;
+prim primSubUInt : UInt -> UInt -> UInt;
+prim primMulUInt : UInt -> UInt -> UInt;
+prim primEqUInt : UInt -> UInt -> Bool;
+prim primLtUInt : UInt -> UInt -> Bool;
+prim primLeUInt : UInt -> UInt -> Bool;
+prim primIntToUInt : Int -> UInt;
+prim primUIntToInt : UInt -> Int;
+prim primAddFloat : Float -> Float -> Float;
+prim primSubFloat : Float -> Float -> Float;
+prim primMulFloat : Float -> Float -> Float;
+prim primDivFloat : Float -> Float -> Float;
+prim primNegFloat : Float -> Float;
+prim primEqFloat : Float -> Float -> Bool;
+prim primLtFloat : Float -> Float -> Bool;
+prim primLeFloat : Float -> Float -> Bool;
+prim primIntToFloat : Int -> Float;
+prim primFloatToInt : Float -> Int;
+prim primSqrtFloat : Float -> Float;
+prim primTruncFloat : Float -> Float;
+prim primCharToInt : Char -> Int;
+prim primIntToChar : Int -> Char;
+prim primStrLength : String -> Int;
+prim primStrIndex : String -> Int -> Int;
+prim primStrConcat : String -> String -> String;
+prim primStrEq : String -> String -> Bool;
+prim primIntToStr : Int -> String;
+prim primFloatToStr : Float -> String;
+prim primCharToStr : Char -> String;
+-- The writes into a new string of `show` for strings and lists (BUG-0111),
+-- as in `Data.String`.
+private prim primStrNew : Int -> Unique String;
+private prim primStrWrite : (lin u : Unique String) -> Int -> String -> Int -> Int -> Unique String;
+private prim primStrSetByte : (lin u : Unique String) -> Int -> Int -> Unique String;
 
 -- IO (§5.2)
-prim primPure : a -> IO a
+prim primPure : [implicit a : Type] -> a -> IO a;
 -- The action and the continuation run once, so they may capture linear
 -- values.
-prim primBind : (1 m : IO a) -> (1 k : a -> IO b) -> IO b
+prim primBind :
+  [implicit a : Type, implicit b : Type] -> (lin m : IO a) -> (lin k : a -> IO b) -> IO b;
 -- `IO1 a` binds its result with multiplicity 1 (spec-v0.0.2.md §5.2).
-prim primPure1 : {a : LType} -> (1 x : a) -> IO1 a
-prim primBind1 : {a : LType} -> {b : Type} -> (1 m : IO1 a) -> (1 k : (1 x : a) -> IO b) -> IO b
-prim primBindTo1 : {a : Type} -> {b : LType} -> (1 m : IO a) -> (1 k : a -> IO1 b) -> IO1 b
-prim primBind11 : {a : LType} -> {b : LType} -> (1 m : IO1 a) -> (1 k : (1 x : a) -> IO1 b) -> IO1 b
-prim putStr : String -> IO ()
-prim printInt : Int -> IO ()
-prim printFloat : Float -> IO ()
-prim putChar : Char -> IO ()
-prim readInt : IO Int
+prim primPure1 : [implicit a : LType] -> (lin x : a) -> IO1 a;
+prim primBind1 :
+  [implicit a : LType, implicit b : Type] ->
+    (lin m : IO1 a) ->
+    (lin k : (lin x : a) -> IO b) ->
+    IO b;
+prim primBindTo1 :
+  [implicit a : Type, implicit b : LType] -> (lin m : IO a) -> (lin k : a -> IO1 b) -> IO1 b;
+prim primBind11 :
+  [implicit a : LType, implicit b : LType] ->
+    (lin m : IO1 a) ->
+    (lin k : (lin x : a) -> IO1 b) ->
+    IO1 b;
+prim putStr : String -> IO ();
+prim printInt : Int -> IO ();
+prim printFloat : Float -> IO ();
+prim putChar : Char -> IO ();
+prim readInt : IO Int;
 -- Command line arguments (without the program name); `getArg` panics when
 -- the index is out of range.
-prim argCount : IO Int
-prim getArg : Int -> IO String
-prim exit : Int -> IO a
+prim argCount : IO Int;
+prim getArg : Int -> IO String;
+prim exit : [implicit a : Type] -> Int -> IO a;
 -- The result may be linear: `panic` does not return (spec-v0.0.2.md §6).
-prim panic : {a : LType} -> String -> a
+prim panic : [implicit a : LType] -> String -> a;
 
 -- Uniqueness (§4.3)
-prim unique : a -> Unique a
-prim freeze : (1 u : Unique a) -> a
+prim unique : [implicit a : Type] -> a -> Unique a;
+prim freeze : [implicit a : Type] -> (lin u : Unique a) -> a;
 
 -- Traits
-trait Eq a where
-  (==), (/=) : a -> a -> Bool
-  x == y = not (x /= y)
-  x /= y = not (x == y)
+trait Eq(a) {
+  fn (==)(x : a, y : a) -> Bool { not (x /= y) }
+  fn (/=)(x : a, y : a) -> Bool { not (x == y) }
+}
 
-trait Eq a => Ord a where
-  compare : a -> a -> Ordering
-  (<), (<=), (>), (>=) : a -> a -> Bool
-  compare x y = if x == y then EQ else if x <= y then LT else GT
-  x < y = case compare x y of
-    LT => True
-    _ => False
-  x <= y = case compare x y of
-    GT => False
-    _ => True
-  x > y = case compare x y of
-    GT => True
-    _ => False
-  x >= y = case compare x y of
-    LT => False
-    _ => True
+trait Ord[Eq a](a) {
+  fn compare(x : a, y : a) -> Ordering { if (x == y) { EQ } else if (x <= y) { LT } else { GT } }
+  fn (<)(x : a, y : a) -> Bool {
+    match compare x y {
+      LT => True;
+      _ => False;
+    }
+  }
+  fn (<=)(x : a, y : a) -> Bool {
+    match compare x y {
+      GT => False;
+      _ => True;
+    }
+  }
+  fn (>)(x : a, y : a) -> Bool {
+    match compare x y {
+      GT => True;
+      _ => False;
+    }
+  }
+  fn (>=)(x : a, y : a) -> Bool {
+    match compare x y {
+      LT => False;
+      _ => True;
+    }
+  }
+}
 
-trait Show a where
-  show : a -> String
-  -- `showPrec d x`: `x` in a context of precedence `d` (the argument
-  -- of a function application is at 11).
-  showPrec : Int -> a -> String
-  show x = showPrec 0 x
-  showPrec _ x = show x
+trait Show(a) {
+  fn show(x : a) -> String {
+    -- `showPrec d x`: `x` in a context of precedence `d` (the argument
+    -- of a function application is at 11).
+    showPrec 0 x
+  }
+  fn showPrec(_ : Int, x : a) -> String { show x }
+}
 
-trait Num a where
-  (+), (-), (*) : a -> a -> a
-  negate : a -> a
-  fromInt : Int -> a
-  x - y = x + negate y
-  negate x = fromInt 0 - x
+trait Num(a) {
+  fn (+)(a, a) -> a;
+  fn (-)(x : a, y : a) -> a { x + negate y }
+  fn (*)(a, a) -> a;
+  fn negate(x : a) -> a { fromInt 0 - x }
+  fn fromInt(Int) -> a;
+}
 
 -- Division (`%` is the remainder of truncating division).
-trait Div a where
-  (/), (%) : a -> a -> a
+trait Div(a) {
+  fn (/)(a, a) -> a;
+  fn (%)(a, a) -> a;
+}
 
-trait Functor (f : Type -> Type) where
-  fmap : (a -> b) -> f a -> f b
+trait Functor(f : Type -> Type) {
+  fn fmap[implicit a : _, implicit b : _](a -> b, f a) -> f b;
+}
 
-trait Functor m => Monad (m : Type -> Type) where
-  pure : a -> m a
-  (>>=) : m a -> (a -> m b) -> m b
+trait Monad[Functor m](m : Type -> Type) {
+  fn pure[implicit a : _](a) -> m a;
+  fn (>>=)[implicit a : _, implicit b : _](m a, a -> m b) -> m b;
+}
 
-(>>) : Monad m => m a -> m b -> m b
-m >> k = m >>= \_ => k
+fn (>>)[implicit m : _, implicit a : Type, implicit b : Type, Monad m](x0 : m a, k : m b) -> m b {
+  x0 >>= \_ => k
+}
 
-impl Functor IO where
-  fmap f m = primBind m (\x => primPure (f x))
+impl Functor IO {
+  fn fmap(f, m) { primBind m (\x => primPure (f x)) }
+}
 
-impl Monad IO where
-  pure x = primPure x
-  m >>= f = primBind m f
+impl Monad IO {
+  fn pure(x) { primPure x }
+  fn (>>=)(m, f) { primBind m f }
+}
 
-impl Functor Maybe where
-  fmap f Nothing = Nothing
-  fmap f (Just x) = Just (f x)
+impl Functor Maybe {
+  fn fmap(f, x1) {
+    match x1 {
+      Nothing => Nothing;
+      Just x => Just (f x);
+    }
+  }
+}
 
-impl Monad Maybe where
-  pure x = Just x
-  Nothing >>= _ = Nothing
-  (Just x) >>= f = f x
+impl Monad Maybe {
+  fn pure(x) { Just x }
+  fn (>>=)(x0, f) {
+    match x0 {
+      Nothing => Nothing;
+      Just x => f x;
+    }
+  }
+}
 
-impl Functor List where
-  fmap f xs = map f xs
+impl Functor List {
+  fn fmap(f, xs) { map f xs }
+}
 
-impl Monad List where
-  pure x = x :: Nil
-  xs >>= f = concatMap f xs
+impl Monad List {
+  fn pure(x) { x :: Nil }
+  fn (>>=)(xs, f) { concatMap f xs }
+}
 
-impl Functor (Either e) where
-  fmap f (Left e) = Left e
-  fmap f (Right x) = Right (f x)
+impl[erased e : _] Functor (Either e) {
+  fn fmap(f, x1) {
+    match x1 {
+      Left e => Left e;
+      Right x => Right (f x);
+    }
+  }
+}
 
-impl Monad (Either e) where
-  pure x = Right x
-  (Left e) >>= _ = Left e
-  (Right x) >>= f = f x
+impl[erased e : _] Monad (Either e) {
+  fn pure(x) { Right x }
+  fn (>>=)(x0, f) {
+    match x0 {
+      Left e => Left e;
+      Right x => f x;
+    }
+  }
+}
 
-impl Functor (Result e) where
-  fmap f (Err e) = Err e
-  fmap f (Ok x) = Ok (f x)
+impl[erased e : _] Functor (Result e) {
+  fn fmap(f, x1) {
+    match x1 {
+      Err e => Err e;
+      Ok x => Ok (f x);
+    }
+  }
+}
 
-impl Monad (Result e) where
-  pure x = Ok x
-  (Err e) >>= _ = Err e
-  (Ok x) >>= f = f x
+impl[erased e : _] Monad (Result e) {
+  fn pure(x) { Ok x }
+  fn (>>=)(x0, f) {
+    match x0 {
+      Err e => Err e;
+      Ok x => f x;
+    }
+  }
+}
 
 -- Resources (spec-v0.0.2.md §5.3). A linear value that is not used is
 -- given up by the compiler: with `drop` as early as possible, or in an
 -- action with `drop` / `release` at the end of the action, latest bound
 -- first. Values that hold only memory need neither (Perceus frees them).
-trait Drop (a : LType) where
-  drop : (1 x : a) -> ()
+trait Drop(a : LType) {
+  fn drop(lin x : a) -> ();
+}
 
-trait Release (a : LType) where
-  release : (1 x : a) -> IO ()
+trait Release(a : LType) {
+  fn release(lin x : a) -> IO ();
+}
 
 -- The finalizers of values that hold only memory (they do nothing).
-prim dropFree : {a : LType} -> (1 x : a) -> ()
-prim releaseFree : {a : LType} -> (1 x : a) -> IO ()
+prim dropFree : [implicit a : LType] -> (lin x : a) -> ();
+prim releaseFree : [implicit a : LType] -> (lin x : a) -> IO ();
 
 -- A value that can be dropped can be released.
-releaseByDrop : {a : LType} -> Drop a => (1 x : a) -> IO ()
-releaseByDrop x = case drop x of
-  MkUnit => primPure MkUnit
+fn releaseByDrop[implicit a : LType, Drop a](lin x : a) -> IO () {
+  match drop x {
+    MkUnit => primPure MkUnit;
+  }
+}
 
 -- `act`, then the finalizer of `x` (inserted at the end of actions).
-dropAfter : {a : LType} -> {r : Type} -> Drop a => (1 x : a) -> (1 act : IO r) -> IO r
-dropAfter x act = primBind act (dropThen x)
+fn dropAfter[implicit a : LType, implicit r : Type, Drop a](lin x : a, lin act : IO r) -> IO r {
+  primBind act (dropThen x)
+}
 
-private dropThen : {a : LType} -> {r : Type} -> Drop a => (1 x : a) -> r -> IO r
-dropThen x r = case drop x of
-  MkUnit => primPure r
+private fn dropThen[implicit a : LType, implicit r : Type, Drop a](lin x : a, x1 : r) -> IO r {
+  match drop x {
+    MkUnit => primPure x1;
+  }
+}
 
-releaseAfter : {a : LType} -> {r : Type} -> Release a => (1 x : a) -> (1 act : IO r) -> IO r
-releaseAfter x act = primBind act (releaseThen x)
+fn releaseAfter[implicit a : LType, implicit r : Type, Release a](
+  lin x : a,
+  lin act : IO r
+) -> IO r { primBind act (releaseThen x) }
 
-private releaseThen : {a : LType} -> {r : Type} -> Release a => (1 x : a) -> r -> IO r
-releaseThen x r = primBind (release x) (\_ => primPure r)
+private fn releaseThen[implicit a : LType, implicit r : Type, Release a](
+  lin x : a,
+  x1 : r
+) -> IO r { primBind (release x) (\_ => primPure x1) }
 
-dropAfter1 : {a : LType} -> {r : LType} -> Drop a => (1 x : a) -> (1 act : IO1 r) -> IO1 r
-dropAfter1 x act = primBind11 act (dropThen1 x)
+fn dropAfter1[implicit a : LType, implicit r : LType, Drop a](lin x : a, lin act : IO1 r) -> IO1 r {
+  primBind11 act (dropThen1 x)
+}
 
-private dropThen1 : {a : LType} -> {r : LType} -> Drop a => (1 x : a) -> (1 v : r) -> IO1 r
-dropThen1 x v = case drop x of
-  MkUnit => primPure1 v
+private fn dropThen1[implicit a : LType, implicit r : LType, Drop a](
+  lin x : a,
+  lin v : r
+) -> IO1 r {
+  match drop x {
+    MkUnit => primPure1 v;
+  }
+}
 
-releaseAfter1 : {a : LType} -> {r : LType} -> Release a => (1 x : a) -> (1 act : IO1 r) -> IO1 r
-releaseAfter1 x act = primBind11 act (releaseThen1 x)
+fn releaseAfter1[implicit a : LType, implicit r : LType, Release a](
+  lin x : a,
+  lin act : IO1 r
+) -> IO1 r { primBind11 act (releaseThen1 x) }
 
-private releaseThen1 : {a : LType} -> {r : LType} -> Release a => (1 x : a) -> (1 v : r) -> IO1 r
-releaseThen1 x v = primBindTo1 (release x) (\_ => primPure1 v)
+private fn releaseThen1[implicit a : LType, implicit r : LType, Release a](
+  lin x : a,
+  lin v : r
+) -> IO1 r { primBindTo1 (release x) (\_ => primPure1 v) }
 
 -- The finalizers of containers finalize their elements.
-impl Drop a => Drop (List a) where
-  drop Nil = MkUnit
-  drop (x :: xs) = case drop x of
-    MkUnit => drop xs
+impl[erased a : _, Drop a] Drop (List a) {
+  fn drop(x0) {
+    match x0 {
+      Nil => MkUnit;
+      x :: xs => match drop x {
+        MkUnit => drop xs;
+      };
+    }
+  }
+}
 
-impl Release a => Release (List a) where
-  release Nil = primPure MkUnit
-  release (x :: xs) = primBind (release x) (\_ => release xs)
+impl[erased a : _, Release a] Release (List a) {
+  fn release(x0) {
+    match x0 {
+      Nil => primPure MkUnit;
+      x :: xs => primBind (release x) (\_ => release xs);
+    }
+  }
+}
 
-impl Drop a => Drop (Maybe a) where
-  drop Nothing = MkUnit
-  drop (Just x) = drop x
+impl[erased a : _, Drop a] Drop (Maybe a) {
+  fn drop(x0) {
+    match x0 {
+      Nothing => MkUnit;
+      Just x => drop x;
+    }
+  }
+}
 
-impl Release a => Release (Maybe a) where
-  release Nothing = primPure MkUnit
-  release (Just x) = release x
+impl[erased a : _, Release a] Release (Maybe a) {
+  fn release(x0) {
+    match x0 {
+      Nothing => primPure MkUnit;
+      Just x => release x;
+    }
+  }
+}
 
-impl (Drop a, Drop b) => Drop (Pair a b) where
-  drop (MkPair x y) = case drop x of
-    MkUnit => drop y
+impl[erased a : _, erased b : _, Drop a, Drop b] Drop (Pair a b) {
+  fn drop(x0) {
+    match x0 {
+      MkPair x y => match drop x {
+        MkUnit => drop y;
+      };
+    }
+  }
+}
 
-impl (Release a, Release b) => Release (Pair a b) where
-  release (MkPair x y) = primBind (release x) (\_ => release y)
+impl[erased a : _, erased b : _, Release a, Release b] Release (Pair a b) {
+  fn release(x0) {
+    match x0 {
+      MkPair x y => primBind (release x) (\_ => release y);
+    }
+  }
+}
 
-impl (Drop a, Drop b) => Drop (Either a b) where
-  drop (Left x) = drop x
-  drop (Right y) = drop y
+impl[erased a : _, erased b : _, Drop a, Drop b] Drop (Either a b) {
+  fn drop(x0) {
+    match x0 {
+      Left x => drop x;
+      Right y => drop y;
+    }
+  }
+}
 
-impl (Release a, Release b) => Release (Either a b) where
-  release (Left x) = release x
-  release (Right y) = release y
+impl[erased a : _, erased b : _, Release a, Release b] Release (Either a b) {
+  fn release(x0) {
+    match x0 {
+      Left x => release x;
+      Right y => release y;
+    }
+  }
+}
 
-impl (Drop e, Drop a) => Drop (Result e a) where
-  drop (Err x) = drop x
-  drop (Ok y) = drop y
+impl[erased e : _, erased a : _, Drop e, Drop a] Drop (Result e a) {
+  fn drop(x0) {
+    match x0 {
+      Err x => drop x;
+      Ok y => drop y;
+    }
+  }
+}
 
-impl (Release e, Release a) => Release (Result e a) where
-  release (Err x) = release x
-  release (Ok y) = release y
+impl[erased e : _, erased a : _, Release e, Release a] Release (Result e a) {
+  fn release(x0) {
+    match x0 {
+      Err x => release x;
+      Ok y => release y;
+    }
+  }
+}
 
 -- Threads (spec-v0.0.5.md §1.1, §1.2). `Send a`: values of `a` can be
 -- given to another thread. It has no `impl`: the compiler derives it from
 -- the fields of the type. A type with a `ThreadBound` field (usually of
 -- multiplicity 0) is not `Send`: it wraps a resource of its thread.
-trait Send (a : LType)
+trait Send(a : LType) {}
 
-prim ThreadBound : Type
-prim threadBound : ThreadBound
+prim ThreadBound : Type;
+prim threadBound : ThreadBound;
 
-impl Eq Int where
-  x == y = primEqInt x y
-  x /= y = not (primEqInt x y)
+impl Eq Int {
+  fn (==)(x, y) { primEqInt x y }
+  fn (/=)(x, y) { not (primEqInt x y) }
+}
 
-impl Ord Int where
-  compare x y = if primLtInt x y then LT else if primEqInt x y then EQ else GT
-  x < y = primLtInt x y
-  x <= y = primLeInt x y
-  x > y = primLtInt y x
-  x >= y = primLeInt y x
+impl Ord Int {
+  fn compare(x, y) { if (primLtInt x y) { LT } else if (primEqInt x y) { EQ } else { GT } }
+  fn (<)(x, y) { primLtInt x y }
+  fn (<=)(x, y) { primLeInt x y }
+  fn (>)(x, y) { primLtInt y x }
+  fn (>=)(x, y) { primLeInt y x }
+}
 
-impl Num Int where
-  x + y = primAddInt x y
-  x - y = primSubInt x y
-  x * y = primMulInt x y
-  negate x = primNegInt x
-  fromInt n = n
+impl Num Int {
+  fn (+)(x, y) { primAddInt x y }
+  fn (-)(x, y) { primSubInt x y }
+  fn (*)(x, y) { primMulInt x y }
+  fn negate(x) { primNegInt x }
+  fn fromInt(n) { n }
+}
 
-impl Div Int where
-  x / y = primDivInt x y
-  x % y = primModInt x y
+impl Div Int {
+  fn (/)(x, y) { primDivInt x y }
+  fn (%)(x, y) { primModInt x y }
+}
 
-impl Show Int where
-  show n = primIntToStr n
-  showPrec d n = showParen (d > 6 && n < 0) (primIntToStr n)
+impl Show Int {
+  fn show(n) { primIntToStr n }
+  fn showPrec(d, n) { showParen (d > 6 && n < 0) (primIntToStr n) }
+}
 
-impl Eq UInt where
-  x == y = primEqUInt x y
-  x /= y = not (primEqUInt x y)
+impl Eq UInt {
+  fn (==)(x, y) { primEqUInt x y }
+  fn (/=)(x, y) { not (primEqUInt x y) }
+}
 
-impl Ord UInt where
-  compare x y = if primLtUInt x y then LT else if primEqUInt x y then EQ else GT
-  x < y = primLtUInt x y
-  x <= y = primLeUInt x y
-  x > y = primLtUInt y x
-  x >= y = primLeUInt y x
+impl Ord UInt {
+  fn compare(x, y) { if (primLtUInt x y) { LT } else if (primEqUInt x y) { EQ } else { GT } }
+  fn (<)(x, y) { primLtUInt x y }
+  fn (<=)(x, y) { primLeUInt x y }
+  fn (>)(x, y) { primLtUInt y x }
+  fn (>=)(x, y) { primLeUInt y x }
+}
 
-impl Num UInt where
-  x + y = primAddUInt x y
-  x - y = primSubUInt x y
-  x * y = primMulUInt x y
-  negate x = primSubUInt 0 x
-  fromInt n = primIntToUInt n
+impl Num UInt {
+  fn (+)(x, y) { primAddUInt x y }
+  fn (-)(x, y) { primSubUInt x y }
+  fn (*)(x, y) { primMulUInt x y }
+  fn negate(x) { primSubUInt 0 x }
+  fn fromInt(n) { primIntToUInt n }
+}
 
-impl Show UInt where
-  show n = primIntToStr (primUIntToInt n)
+impl Show UInt {
+  fn show(n) { primIntToStr (primUIntToInt n) }
+}
 
-impl Eq Float where
-  x == y = primEqFloat x y
-  x /= y = not (primEqFloat x y)
+impl Eq Float {
+  fn (==)(x, y) { primEqFloat x y }
+  fn (/=)(x, y) { not (primEqFloat x y) }
+}
 
-impl Ord Float where
-  compare x y = if primLtFloat x y then LT else if primEqFloat x y then EQ else GT
-  x < y = primLtFloat x y
-  x <= y = primLeFloat x y
-  x > y = primLtFloat y x
-  x >= y = primLeFloat y x
+impl Ord Float {
+  fn compare(x, y) { if (primLtFloat x y) { LT } else if (primEqFloat x y) { EQ } else { GT } }
+  fn (<)(x, y) { primLtFloat x y }
+  fn (<=)(x, y) { primLeFloat x y }
+  fn (>)(x, y) { primLtFloat y x }
+  fn (>=)(x, y) { primLeFloat y x }
+}
 
-impl Num Float where
-  x + y = primAddFloat x y
-  x - y = primSubFloat x y
-  x * y = primMulFloat x y
-  negate x = primNegFloat x
-  fromInt n = primIntToFloat n
+impl Num Float {
+  fn (+)(x, y) { primAddFloat x y }
+  fn (-)(x, y) { primSubFloat x y }
+  fn (*)(x, y) { primMulFloat x y }
+  fn negate(x) { primNegFloat x }
+  fn fromInt(n) { primIntToFloat n }
+}
 
-impl Div Float where
-  x / y = primDivFloat x y
-  x % y = primSubFloat x (primMulFloat y (primTruncFloat (primDivFloat x y)))
+impl Div Float {
+  fn (/)(x, y) { primDivFloat x y }
+  fn (%)(x, y) { primSubFloat x (primMulFloat y (primTruncFloat (primDivFloat x y))) }
+}
 
-impl Show Float where
-  show x = primFloatToStr x
-  showPrec d x = showParen (d > 6 && primLtFloat x 0.0) (primFloatToStr x)
+impl Show Float {
+  fn show(x) { primFloatToStr x }
+  fn showPrec(d, x) { showParen (d > 6 && primLtFloat x 0.0) (primFloatToStr x) }
+}
 
-impl Eq Char where
-  x == y = primEqInt (primCharToInt x) (primCharToInt y)
+impl Eq Char {
+  fn (==)(x, y) { primEqInt (primCharToInt x) (primCharToInt y) }
+}
 
-impl Ord Char where
-  x <= y = primLeInt (primCharToInt x) (primCharToInt y)
+impl Ord Char {
+  fn (<=)(x, y) { primLeInt (primCharToInt x) (primCharToInt y) }
+}
 
-impl Show Char where
-  show c = "'" ++ escapeCodePoint 39 (primCharToInt c) ++ "'"
+impl Show Char {
+  fn show(c) { "'" ++ escapeCodePoint 39 (primCharToInt c) ++ "'" }
+}
 
-impl Eq String where
-  x == y = primStrEq x y
+impl Eq String {
+  fn (==)(x, y) { primStrEq x y }
+}
 
-impl Ord String where
-  compare s t = compareFrom s t 0
+impl Ord String {
+  fn compare(s, t) { compareFrom s t 0 }
+}
 
-impl Show String where
-  show s = "\"" ++ showChars s 0 ++ "\""
+impl Show String {
+  fn show(s) { showString s }
+}
 
-impl Show Unit where
-  show _ = "()"
+impl Show Unit {
+  fn show(_) { "()" }
+}
 
-impl (Show a, Show b) => Show (Pair a b) where
-  show (MkPair a b) = "(" ++ show a ++ ", " ++ show b ++ ")"
+impl[erased a : _, erased b : _, Show a, Show b] Show (Pair a b) {
+  fn show(x0) {
+    match x0 {
+      MkPair a b => "(" ++ show a ++ ", " ++ show b ++ ")";
+    }
+  }
+}
 
-impl Show a => Show (List a) where
-  show Nil = "[]"
-  show (x :: xs) = "[" ++ show x ++ showElems xs
+impl[erased a : _, Show a] Show (List a) {
+  fn show(xs) { showPieces (shownRev xs Nil) }
+}
 
-private showElems : Show a => List a -> String
-showElems Nil = "]"
-showElems (x :: xs) = ", " ++ show x ++ showElems xs
+-- The texts of the elements of `xs`, the last first, before `acc`.
+private fn shownRev[implicit a : Type, Show a](xs : List a, acc : List String) -> List String {
+  match xs {
+    Nil => acc;
+    x :: rest => shownRev rest (show x :: acc);
+  }
+}
 
-showParen : Bool -> String -> String
-showParen b s = if b then "(" ++ s ++ ")" else s
+-- `[`, the texts `rev` (the last first) in their order with `, ` between
+-- them, and `]`. The bytes are counted, then written from the end into one
+-- new string (BUG-0111: joining the elements with `++` copied the rest of
+-- the text again for each of them).
+private fn showPieces(rev : List String) -> String {
+  match rev {
+    Nil => "[]";
+    _ => {
+      let n = piecesSize rev 0;
+      freeze (writePieces rev (primStrSetByte (primStrNew n) (n - 1) 93) (n - 1))
+    };
+  }
+}
 
-private compareFrom : String -> String -> Int -> Ordering
-compareFrom s t i =
-  if i >= strLength s then (if i >= strLength t then EQ else LT)
-  else if i >= strLength t then GT
-  else if primStrIndex s i < primStrIndex t i then LT
-  else if primStrIndex s i > primStrIndex t i then GT
-  else compareFrom s t (i + 1)
+-- `acc` and, for each text of `ss`, its bytes and two more: `[` or `, `
+-- before the first one and the others, and `]` after the last one.
+private fn piecesSize(ss : List String, acc : Int) -> Int {
+  match ss {
+    Nil => acc;
+    s :: rest => piecesSize rest (acc + strLength s + 2);
+  }
+}
+
+-- Writes the texts `rev` (the last first) into `u`, the last one ending at
+-- byte `end`: each one after `, `, the first one after `[`.
+private fn writePieces(rev : List String, lin u : Unique String, end : Int) -> Unique String {
+  match rev {
+    Nil => u;
+    s :: rest => {
+      let k = end - strLength s;
+      let u1 = primStrWrite u k s 0 (strLength s);
+      match rest {
+        Nil => primStrSetByte u1 (k - 1) 91;
+        _ => writePieces rest (primStrSetByte (primStrSetByte u1 (k - 2) 44) (k - 1) 32) (k - 2);
+      }
+    };
+  }
+}
+
+fn showParen(b : Bool, s : String) -> String { if (b) { "(" ++ s ++ ")" } else { s } }
+
+private fn compareFrom(s : String, t : String, i : Int) -> Ordering {
+  if (i >= strLength s) {
+    if (i >= strLength t) { EQ } else { LT }
+  } else if (i >= strLength t) {
+    GT
+  } else if (primStrIndex s i < primStrIndex t i) {
+    LT
+  } else if (primStrIndex s i > primStrIndex t i) {
+    GT
+  } else {
+    compareFrom s t (i + 1)
+  }
+}
 
 -- A code point as it is written in a literal delimited by `q`.
-private escapeCodePoint : Int -> Int -> String
-escapeCodePoint q c =
-  if c == q then "\\" ++ primCharToStr (primIntToChar c)
-  else if c == 92 then "\\\\"
-  else if c == 10 then "\\n"
-  else if c == 9 then "\\t"
-  else if c == 13 then "\\r"
-  else primCharToStr (primIntToChar c)
+private fn escapeCodePoint(q : Int, c : Int) -> String {
+  if (c == q) {
+    "\\" ++ primCharToStr (primIntToChar c)
+  } else if (c == 92) {
+    "\\\\"
+  } else if (c == 10) {
+    "\\n"
+  } else if (c == 9) {
+    "\\t"
+  } else if (c == 13) {
+    "\\r"
+  } else {
+    primCharToStr (primIntToChar c)
+  }
+}
 
--- The escaped UTF-8 text of `s` from byte `i`.
-private showChars : String -> Int -> String
-showChars s i =
-  if i >= strLength s then ""
-  else
-    let n = utf8Len (primStrIndex s i) in
-    escapeCodePoint 34 (utf8At s i n) ++ showChars s (i + n)
+-- `s` as a string literal: `"`, its code points as `escapeCodePoint 34`
+-- writes them, and `"`. The bytes are counted, then written into one new
+-- string (BUG-0111: joining the code points with `++` copied the rest of
+-- the text again for each of them).
+private fn showString(s : String) -> String {
+  let n = shownSize s 0 2;
+  freeze (primStrSetByte (writeShown s 0 (primStrSetByte (primStrNew n) 0 34) 1) (n - 1) 34)
+}
 
-private utf8Len : Int -> Int
-utf8Len b = if b < 128 then 1 else if b < 224 then 2 else if b < 240 then 3 else 4
+-- `acc` and the bytes of the escaped code points of `s` from byte `i`.
+private fn shownSize(s : String, i : Int, acc : Int) -> Int {
+  if (i >= strLength s) {
+    acc
+  } else {
+    let n = utf8Len (primStrIndex s i);
+    shownSize s (i + n) (acc + escapedSize 34 (utf8At s i n))
+  }
+}
+
+-- Writes the escaped code points of `s` from byte `i` into `u` from byte `k`.
+private fn writeShown(s : String, i : Int, lin u : Unique String, k : Int) -> Unique String {
+  if (i >= strLength s) {
+    u
+  } else {
+    let n = utf8Len (primStrIndex s i);
+    let c = utf8At s i n;
+    writeShown s (i + n) (writeEscaped 34 c u k) (k + escapedSize 34 c)
+  }
+}
+
+-- The number of bytes of `escapeCodePoint q c`.
+private fn escapedSize(q : Int, c : Int) -> Int {
+  if (c == q) {
+    1 + utf8Size c
+  } else if (c == 92 || c == 10 || c == 9 || c == 13) {
+    2
+  } else {
+    utf8Size c
+  }
+}
+
+-- Writes the bytes of `escapeCodePoint q c` into `u` at byte `k`.
+private fn writeEscaped(q : Int, c : Int, lin u : Unique String, k : Int) -> Unique String {
+  if (c == q) {
+    writeUtf8 c (primStrSetByte u k 92) (k + 1)
+  } else if (c == 92) {
+    primStrSetByte (primStrSetByte u k 92) (k + 1) 92
+  } else if (c == 10) {
+    primStrSetByte (primStrSetByte u k 92) (k + 1) 110
+  } else if (c == 9) {
+    primStrSetByte (primStrSetByte u k 92) (k + 1) 116
+  } else if (c == 13) {
+    primStrSetByte (primStrSetByte u k 92) (k + 1) 114
+  } else {
+    writeUtf8 c u k
+  }
+}
+
+-- The number of bytes of `primCharToStr (primIntToChar c)`: the UTF-8
+-- encoding of `c`.
+private fn utf8Size(c : Int) -> Int {
+  if (c < 128) { 1 } else if (c < 2048) { 2 } else if (c < 65536) { 3 } else { 4 }
+}
+
+-- Writes the bytes of `primCharToStr (primIntToChar c)` into `u` at byte `k`.
+private fn writeUtf8(c : Int, lin u : Unique String, k : Int) -> Unique String {
+  if (c < 128) {
+    primStrSetByte u k c
+  } else if (c < 2048) {
+    let u1 = primStrSetByte u k (primOrInt 192 (primShrInt c 6));
+    primStrSetByte u1 (k + 1) (contByte c 0)
+  } else if (c < 65536) {
+    let u1 = primStrSetByte u k (primOrInt 224 (primShrInt c 12));
+    let u2 = primStrSetByte u1 (k + 1) (contByte c 6);
+    primStrSetByte u2 (k + 2) (contByte c 0)
+  } else {
+    let u1 = primStrSetByte u k (primOrInt 240 (primShrInt c 18));
+    let u2 = primStrSetByte u1 (k + 1) (contByte c 12);
+    let u3 = primStrSetByte u2 (k + 2) (contByte c 6);
+    primStrSetByte u3 (k + 3) (contByte c 0)
+  }
+}
+
+-- A continuation byte of UTF-8: the six bits of `c` from bit `b`.
+private fn contByte(c : Int, b : Int) -> Int { primOrInt 128 (primAndInt (primShrInt c b) 63) }
+
+private fn utf8Len(b : Int) -> Int {
+  if (b < 128) { 1 } else if (b < 224) { 2 } else if (b < 240) { 3 } else { 4 }
+}
 
 -- The code point of the `n` bytes at `i`.
-private utf8At : String -> Int -> Int -> Int
-utf8At s i n =
-  if n == 1 then primStrIndex s i
-  else if n == 2 then (primStrIndex s i - 192) * 64 + cont s (i + 1)
-  else if n == 3 then (primStrIndex s i - 224) * 4096 + cont s (i + 1) * 64 + cont s (i + 2)
-  else (primStrIndex s i - 240) * 262144 + cont s (i + 1) * 4096 + cont s (i + 2) * 64 + cont s (i + 3)
+private fn utf8At(s : String, i : Int, n : Int) -> Int {
+  if (n == 1) {
+    primStrIndex s i
+  } else if (n == 2) {
+    (primStrIndex s i - 192) * 64 + cont s (i + 1)
+  } else if (n == 3) {
+    (primStrIndex s i - 224) * 4096 + cont s (i + 1) * 64 + cont s (i + 2)
+  } else {
+    (primStrIndex s i - 240) * 262144 + cont s (i + 1) * 4096 + cont s (i + 2) * 64 + cont s (i + 3)
+  }
+}
 
-private cont : String -> Int -> Int
-cont s i = primStrIndex s i - 128
+private fn cont(s : String, i : Int) -> Int { primStrIndex s i - 128 }
 
-putStrLn : String -> IO ()
-putStrLn s = putStr s >> putStr "\n"
+fn putStrLn(s : String) -> IO () { putStr s >> putStr "\n" }
 
 -- Prints a value with `show` and a line break.
-print : Show a => a -> IO ()
-print x = putStrLn (show x)
+fn print[implicit a : Type, Show a](x : a) -> IO () { putStrLn (show x) }
 
 -- Functions
-id : a -> a
-id x = x
+fn id[implicit a : Type](x : a) -> a { x }
 
-const : a -> b -> a
-const x _ = x
+fn const[implicit a : Type, implicit b : Type](x : a, _ : b) -> a { x }
 
-flip : (a -> b -> c) -> b -> a -> c
-flip f x y = f y x
+fn flip[implicit a : Type, implicit b : Type, implicit c : Type](
+  f : a -> b -> c,
+  x : b,
+  y : a
+) -> c { f y x }
 
-(.) : (b -> c) -> (a -> b) -> a -> c
-(.) f g x = f (g x)
+fn (.)[implicit b : Type, implicit c : Type, implicit a : Type](
+  f : b -> c,
+  g : a -> b,
+  x : a
+) -> c { f (g x) }
 
-($) : (a -> b) -> a -> b
-f $ x = f x
+fn ($)[implicit a : Type, implicit b : Type](f : a -> b, x : a) -> b { f x }
 
 -- Bool
-not : Bool -> Bool
-not True = False
-not False = True
+fn not(x0 : Bool) -> Bool {
+  match x0 {
+    True => False;
+    False => True;
+  }
+}
 
-(&&) : Bool -> Bool -> Bool
-True && b = b
-False && _ = False
+fn (&&)(x0 : Bool, b : Bool) -> Bool {
+  match x0 {
+    True => b;
+    False => False;
+  }
+}
 
-(||) : Bool -> Bool -> Bool
-True || _ = True
-False || b = b
+fn (||)(x0 : Bool, b : Bool) -> Bool {
+  match x0 {
+    True => True;
+    False => b;
+  }
+}
 
 -- Generic numeric and comparison functions
-min : Ord a => a -> a -> a
-min x y = if x <= y then x else y
+fn min[implicit a : Type, Ord a](x : a, y : a) -> a { if (x <= y) { x } else { y } }
 
-max : Ord a => a -> a -> a
-max x y = if x <= y then y else x
+fn max[implicit a : Type, Ord a](x : a, y : a) -> a { if (x <= y) { y } else { x } }
 
-abs : (Ord a, Num a) => a -> a
-abs x = if x < 0 then negate x else x
+fn abs[implicit a : Type, Ord a, Num a](x : a) -> a { if (x < 0) { negate x } else { x } }
 
 -- Float
-(+.) : Float -> Float -> Float
-x +. y = primAddFloat x y
+fn (+.)(x : Float, y : Float) -> Float { primAddFloat x y }
 
-(-.) : Float -> Float -> Float
-x -. y = primSubFloat x y
+fn (-.)(x : Float, y : Float) -> Float { primSubFloat x y }
 
-(*.) : Float -> Float -> Float
-x *. y = primMulFloat x y
+fn (*.)(x : Float, y : Float) -> Float { primMulFloat x y }
 
-(/.) : Float -> Float -> Float
-x /. y = primDivFloat x y
+fn (/.)(x : Float, y : Float) -> Float { primDivFloat x y }
 
-(==.) : Float -> Float -> Bool
-x ==. y = primEqFloat x y
+fn (==.)(x : Float, y : Float) -> Bool { primEqFloat x y }
 
-(<.) : Float -> Float -> Bool
-x <. y = primLtFloat x y
+fn (<.)(x : Float, y : Float) -> Bool { primLtFloat x y }
 
-(<=.) : Float -> Float -> Bool
-x <=. y = primLeFloat x y
+fn (<=.)(x : Float, y : Float) -> Bool { primLeFloat x y }
 
-(>.) : Float -> Float -> Bool
-x >. y = primLtFloat y x
+fn (>.)(x : Float, y : Float) -> Bool { primLtFloat y x }
 
-(>=.) : Float -> Float -> Bool
-x >=. y = primLeFloat y x
+fn (>=.)(x : Float, y : Float) -> Bool { primLeFloat y x }
 
-negateF : Float -> Float
-negateF x = primNegFloat x
+fn negateF(x : Float) -> Float { primNegFloat x }
 
-sqrt : Float -> Float
-sqrt x = primSqrtFloat x
+fn sqrt(x : Float) -> Float { primSqrtFloat x }
 
-toFloat : Int -> Float
-toFloat n = primIntToFloat n
+fn toFloat(n : Int) -> Float { primIntToFloat n }
 
-truncate : Float -> Int
-truncate x = primFloatToInt x
+fn truncate(x : Float) -> Int { primFloatToInt x }
 
 -- Char and String
-ord : Char -> Int
-ord c = primCharToInt c
+fn ord(c : Char) -> Int { primCharToInt c }
 
-chr : Int -> Char
-chr n = primIntToChar n
+fn chr(n : Int) -> Char { primIntToChar n }
 
-(++) : String -> String -> String
-s ++ t = primStrConcat s t
+fn (++)(s : String, t : String) -> String { primStrConcat s t }
 
-strLength : String -> Int
-strLength s = primStrLength s
+fn strLength(s : String) -> Int { primStrLength s }
 
-strEq : String -> String -> Bool
-strEq s t = primStrEq s t
+fn strEq(s : String, t : String) -> Bool { primStrEq s t }
 
 -- Decimal integer (optional leading `-`); stops at the first non-digit.
-parseInt : String -> Int
-parseInt s =
-  if strLength s == 0 then 0
-  else if primStrIndex s 0 == 45 then negate (parseDigits s 1 0)
-  else parseDigits s 0 0
+fn parseInt(s : String) -> Int {
+  if (strLength s == 0) {
+    0
+  } else if (primStrIndex s 0 == 45) {
+    negate (parseDigits s 1 0)
+  } else {
+    parseDigits s 0 0
+  }
+}
 
 -- (`&&` evaluates both arguments, so the bounds check is a nested `if`.)
-parseDigits : String -> Int -> Int -> Int
-parseDigits s i acc =
-  if i >= strLength s then acc
-  else if isDigit (primStrIndex s i) then parseDigits s (i + 1) (acc * 10 + primStrIndex s i - 48)
-  else acc
+fn parseDigits(s : String, i : Int, acc : Int) -> Int {
+  if (i >= strLength s) {
+    acc
+  } else if (isDigit (primStrIndex s i)) {
+    parseDigits s (i + 1) (acc * 10 + primStrIndex s i - 48)
+  } else {
+    acc
+  }
+}
 
-isDigit : Int -> Bool
-isDigit b = b >= 48 && b <= 57
+fn isDigit(b : Int) -> Bool { b >= 48 && b <= 57 }
 
-showInt : Int -> String
-showInt n = primIntToStr n
+fn showInt(n : Int) -> String { primIntToStr n }
 
-showFloat : Float -> String
-showFloat x = primFloatToStr x
+fn showFloat(x : Float) -> String { primFloatToStr x }
 
-showChar : Char -> String
-showChar c = primCharToStr c
+fn showChar(c : Char) -> String { primCharToStr c }
 
 -- Assertions for tests in source files (12-cirkalang.md §11): a failure
 -- panics, which fails the test.
-assert : Bool -> String -> IO ()
-assert b msg = if b then pure () else panic ("assertion failed: " ++ msg)
+fn assert(b : Bool, msg : String) -> IO () {
+  if (b) { pure () } else { panic ("assertion failed: " ++ msg) }
+}
 
-assertEq : (Eq a, Show a) => a -> a -> IO ()
-assertEq x y =
-  if x == y then pure ()
-  else panic ("assertion failed: " ++ show x ++ " /= " ++ show y)
+fn assertEq[implicit a : Type, Eq a, Show a](x : a, y : a) -> IO () {
+  if (x == y) { pure () } else { panic ("assertion failed: " ++ show x ++ " /= " ++ show y) }
+}
 
-assertEqInt : Int -> Int -> IO ()
-assertEqInt x y = assertEq x y
+fn assertEqInt(x : Int, y : Int) -> IO () { assertEq x y }
 
 -- Nat
-plus : Nat -> Nat -> Nat
-plus Z m = m
-plus (S k) m = S (plus k m)
+fn plus(x0 : Nat, m : Nat) -> Nat {
+  match x0 {
+    Z => m;
+    S k => S (plus k m);
+  }
+}
 
-natToInt : Nat -> Int
-natToInt Z = 0
-natToInt (S k) = 1 + natToInt k
+fn natToInt(x0 : Nat) -> Int {
+  match x0 {
+    Z => 0;
+    S k => 1 + natToInt k;
+  }
+}
 
 -- Pairs
-fst : (a, b) -> a
-fst (x, _) = x
+fn fst[implicit a : Type, implicit b : Type](x0 : (a, b)) -> a {
+  match x0 {
+    (x, _) => x;
+  }
+}
 
-snd : (a, b) -> b
-snd (_, y) = y
+fn snd[implicit a : Type, implicit b : Type](x0 : (a, b)) -> b {
+  match x0 {
+    (_, y) => y;
+  }
+}
 
 -- Maybe
-isJust : Maybe a -> Bool
-isJust (Just _) = True
-isJust Nothing = False
+fn isJust[implicit a : Type](x0 : Maybe a) -> Bool {
+  match x0 {
+    Just _ => True;
+    Nothing => False;
+  }
+}
 
-isNothing : Maybe a -> Bool
-isNothing m = not (isJust m)
+fn isNothing[implicit a : Type](m : Maybe a) -> Bool { not (isJust m) }
 
-fromMaybe : a -> Maybe a -> a
-fromMaybe d Nothing = d
-fromMaybe _ (Just x) = x
+fn fromMaybe[implicit a : Type](d : a, x1 : Maybe a) -> a {
+  match x1 {
+    Nothing => d;
+    Just x => x;
+  }
+}
 
 -- The value of `Just`; panics with `msg` on `Nothing`.
-expectJust : String -> Maybe a -> a
-expectJust _ (Just x) = x
-expectJust msg Nothing = panic msg
+fn expectJust[implicit a : Type](msg : String, x1 : Maybe a) -> a {
+  match x1 {
+    Just x => x;
+    Nothing => panic msg;
+  }
+}
 
 -- Result (spec-v0.0.2.md §6)
-isOk : Result e a -> Bool
-isOk (Ok _) = True
-isOk (Err _) = False
+fn isOk[implicit e : Type, implicit a : Type](x0 : Result e a) -> Bool {
+  match x0 {
+    Ok _ => True;
+    Err _ => False;
+  }
+}
 
-isErr : Result e a -> Bool
-isErr r = not (isOk r)
+fn isErr[implicit e : Type, implicit a : Type](r : Result e a) -> Bool { not (isOk r) }
 
-mapErr : (e -> f) -> Result e a -> Result f a
-mapErr f (Err e) = Err (f e)
-mapErr _ (Ok x) = Ok x
+fn mapErr[implicit e : Type, implicit f : Type, implicit a : Type](
+  x0 : e -> f,
+  x1 : Result e a
+) -> Result f a {
+  match x1 {
+    Err e => Err (x0 e);
+    Ok x => Ok x;
+  }
+}
 
-okOr : e -> Maybe a -> Result e a
-okOr e Nothing = Err e
-okOr _ (Just x) = Ok x
+fn okOr[implicit e : Type, implicit a : Type](x0 : e, x1 : Maybe a) -> Result e a {
+  match x1 {
+    Nothing => Err x0;
+    Just x => Ok x;
+  }
+}
 
-unwrapOr : a -> Result e a -> a
-unwrapOr d (Err _) = d
-unwrapOr _ (Ok x) = x
+fn unwrapOr[implicit a : Type, implicit e : Type](d : a, x1 : Result e a) -> a {
+  match x1 {
+    Err _ => d;
+    Ok x => x;
+  }
+}
 
 -- The value of `Ok`; panics with the error on `Err`.
-unwrap : Show e => Result e a -> a
-unwrap (Ok x) = x
-unwrap (Err e) = panic ("called `unwrap` on an error: " ++ show e)
+fn unwrap[implicit e : Type, implicit a : Type, Show e](x0 : Result e a) -> a {
+  match x0 {
+    Ok x => x;
+    Err e => panic ("called `unwrap` on an error: " ++ show e);
+  }
+}
 
 -- The value of `Ok`; panics with `msg` and the error on `Err`.
-expect : Show e => String -> Result e a -> a
-expect _ (Ok x) = x
-expect msg (Err e) = panic (msg ++ ": " ++ show e)
+fn expect[implicit e : Type, implicit a : Type, Show e](msg : String, x1 : Result e a) -> a {
+  match x1 {
+    Ok x => x;
+    Err e => panic (msg ++ ": " ++ show e);
+  }
+}
 
 -- IO with linear results
-pure1 : {a : LType} -> (1 x : a) -> IO1 a
-pure1 x = primPure1 x
+fn pure1[implicit a : LType](lin x : a) -> IO1 a { primPure1 x }
 
 -- An `IO` action as an `IO1` action.
-lift1 : IO a -> IO1 a
-lift1 m = primBindTo1 m (\x => primPure1 x)
+fn lift1[implicit a : Type](m : IO a) -> IO1 a { primBindTo1 m (\x => primPure1 x) }
 
 -- Lists
-map : (a -> b) -> List a -> List b
-map f Nil = Nil
-map f (x :: xs) = f x :: map f xs
+fn map[implicit a : Type, implicit b : Type](f : a -> b, x1 : List a) -> List b {
+  match x1 {
+    Nil => Nil;
+    x :: xs => f x :: map f xs;
+  }
+}
 
-filter : (a -> Bool) -> List a -> List a
-filter p Nil = Nil
-filter p (x :: xs) = if p x then x :: filter p xs else filter p xs
+fn filter[implicit a : Type](p : a -> Bool, x1 : List a) -> List a {
+  match x1 {
+    Nil => Nil;
+    x :: xs => if (p x) { x :: filter p xs } else { filter p xs };
+  }
+}
 
-foldl : (b -> a -> b) -> b -> List a -> b
-foldl f z Nil = z
-foldl f z (x :: xs) = foldl f (f z x) xs
+fn foldl[implicit b : Type, implicit a : Type](f : b -> a -> b, z : b, x2 : List a) -> b {
+  match x2 {
+    Nil => z;
+    x :: xs => foldl f (f z x) xs;
+  }
+}
 
-foldr : (a -> b -> b) -> b -> List a -> b
-foldr f z Nil = z
-foldr f z (x :: xs) = f x (foldr f z xs)
+fn foldr[implicit a : Type, implicit b : Type](f : a -> b -> b, z : b, x2 : List a) -> b {
+  match x2 {
+    Nil => z;
+    x :: xs => f x (foldr f z xs);
+  }
+}
 
-length : List a -> Int
-length xs = foldl (\n, _ => n + 1) 0 xs
+fn length[implicit a : Type](xs : List a) -> Int { foldl (\n, _ => n + 1) 0 xs }
 
-sum : Num a => List a -> a
-sum xs = foldl (\a, b => a + b) 0 xs
+fn sum[implicit a : Type, Num a](xs : List a) -> a { foldl (\a, b => a + b) 0 xs }
 
-product : Num a => List a -> a
-product xs = foldl (\a, b => a * b) 1 xs
+fn product[implicit a : Type, Num a](xs : List a) -> a { foldl (\a, b => a * b) 1 xs }
 
-reverse : List a -> List a
-reverse xs = foldl (\acc, x => x :: acc) Nil xs
+fn reverse[implicit a : Type](xs : List a) -> List a { foldl (\acc, x => x :: acc) Nil xs }
 
-append : List a -> List a -> List a
-append Nil ys = ys
-append (x :: xs) ys = x :: append xs ys
+fn append[implicit a : Type](x0 : List a, ys : List a) -> List a {
+  match x0 {
+    Nil => ys;
+    x :: xs => x :: append xs ys;
+  }
+}
 
-range : Int -> Int -> List Int
-range a b = if a > b then Nil else a :: range (a + 1) b
+fn range(a : Int, b : Int) -> List Int { if (a > b) { Nil } else { a :: range (a + 1) b } }
 
-concat : List (List a) -> List a
-concat xss = foldr append Nil xss
+fn concat[implicit a : Type](xss : List (List a)) -> List a { foldr append Nil xss }
 
-concatMap : (a -> List b) -> List a -> List b
-concatMap f xs = concat (map f xs)
+fn concatMap[implicit a : Type, implicit b : Type](f : a -> List b, xs : List a) -> List b {
+  concat (map f xs)
+}
 
-mapM_ : Monad m => (a -> m ()) -> List a -> m ()
-mapM_ f Nil = pure ()
-mapM_ f (x :: xs) = f x >>= \_ => mapM_ f xs
+fn mapM_[implicit m : _, implicit a : Type, Monad m](f : a -> m (), x1 : List a) -> m () {
+  match x1 {
+    Nil => pure ();
+    x :: xs => f x >>= \_ => mapM_ f xs;
+  }
+}
 
 -- ---- Proofs (spec-v0.0.4.md §2) ----
 
-total
-sym : {0 x : a} -> {0 y : a} -> x = y -> y = x
-sym Refl = Refl
+total fn sym[implicit a : Type, erased x : a, erased y : a](x0 : x === y) -> y === x {
+  match x0 {
+    Refl => Refl;
+  }
+}
 
-total
-trans : {0 x : a} -> {0 y : a} -> {0 z : a} -> x = y -> y = z -> x = z
-trans Refl Refl = Refl
+total fn trans[implicit a : Type, erased x : a, erased y : a, erased z : a](
+  x0 : x === y,
+  x1 : y === z
+) -> x === z {
+  match (x0, x1) {
+    (Refl, Refl) => Refl;
+  }
+}
 
-total
-cong : {0 x : a} -> {0 y : a} -> (0 f : a -> b) -> x = y -> f x = f y
-cong f Refl = Refl
+total fn cong[implicit a : Type, implicit b : Type, erased x : a, erased y : a](
+  erased f : a -> b,
+  x1 : x === y
+) -> f x === f y {
+  match x1 {
+    Refl => Refl;
+  }
+}
 
 -- Anything follows from an impossible value.
-total
-absurd : Void -> a
-absurd v = case v of {}
+total fn absurd[implicit a : Type](v : Void) -> a { match v {} }
 
--- `So b` from `b = True`, and back.
-total
-soTrue : So b -> b = True
-soTrue Oh = Refl
+-- `So b` from `b === True`, and back.
+total fn soTrue[implicit b : _](x0 : So b) -> b === True {
+  match x0 {
+    Oh => Refl;
+  }
+}
 
 -- `--contracts=check` (spec-v0.0.4.md §4.3): a refinement that could not be
 -- proved is checked at run time.
-checkContract : (p : a -> Bool) -> String -> a -> a
-checkContract p msg x = if p x then x else panic msg
+fn checkContract[implicit a : Type](p : a -> Bool, msg : String, x : a) -> a {
+  if (p x) { x } else { panic msg }
+}
 
 -- Division by a divisor proved non-zero: no zero check at run time
 -- (spec-v0.0.4.md §5).
-divNZ : Int -> {d : Int | d /= 0} -> Int
-divNZ n d = primDivProved n d
+fn divNZ(n : Int, refined(d : Int | d /= 0)) -> Int { primDivProved n d }
 
-modNZ : Int -> {d : Int | d /= 0} -> Int
-modNZ n d = primModProved n d
+fn modNZ(n : Int, refined(d : Int | d /= 0)) -> Int { primModProved n d }
 
 -- A branch proved impossible (its path conditions contradict each other).
-unreachable : {u : () | False} -> a
-unreachable u = primUnreachable u
+fn unreachable[implicit a : Type](refined(u : () | False)) -> a { primUnreachable u }

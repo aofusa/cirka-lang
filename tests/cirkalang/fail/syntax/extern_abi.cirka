@@ -1,3 +1,4 @@
+-- syntax: legacy
 extern "Rust" where
   f : Int -> Int
 

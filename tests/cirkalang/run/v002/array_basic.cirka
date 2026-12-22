@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Shared boxed arrays (FEAT-0211): building, indexing, folds, `Eq` /
 -- `Show`, boxed elements, and `thaw` of a shared array (which copies).
 import Data.Array as A

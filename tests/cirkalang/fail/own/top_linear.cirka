@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A top-level value of a linear type would be shared (BUG-0015).
 
 data Tok : LType where

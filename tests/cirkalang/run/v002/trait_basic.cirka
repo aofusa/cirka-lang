@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- A trait with a default method, used through a constrained function.

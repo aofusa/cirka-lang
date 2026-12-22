@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- An argument used many times cannot keep a linear value (BUG-0015).
 
 data Res : LType where

@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A type parameter in `Type` cannot be instantiated with a linear type
 -- (BUG-0015).
 

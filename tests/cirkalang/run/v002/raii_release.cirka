@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Finalizers in actions (spec-v0.0.2.md §5.3): a linear value that a path
 -- does not use is released at the end of the action, the last bound first.
 

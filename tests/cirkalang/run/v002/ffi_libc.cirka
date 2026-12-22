@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Calling C (spec-v0.0.2.md §8): scalars, the C types of `Foreign`,
 -- wrappers of them, `Bool`, and C strings.
 import Foreign

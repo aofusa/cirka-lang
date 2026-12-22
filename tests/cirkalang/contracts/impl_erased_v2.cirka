@@ -1,0 +1,21 @@
+-- syntax: v2
+-- With `--contracts=check`, a precondition that uses an erased variable
+-- of an `impl` at run time, in one of its methods, cannot be checked then
+-- (E0501): the help tells how to declare the variable to pass it at run
+-- time, `many n : Int` (`implicit` erases it, open item 19 of
+-- 12-cirkalang.md §9.1).
+module Main;
+
+data Tagged(n : Int, a : Type) { MkTagged a; }
+
+trait Width(a : Type) {
+  fn width(a) -> Int;
+}
+
+fn firstOf[implicit n : Int](t : Tagged n Char) -> Int requires (n > 0) { 1 }
+
+impl[implicit n : Int] Width (Tagged n Char) {
+  fn width(t) { firstOf t }
+}
+
+fn main() -> IO () { print (width (MkTagged 'x' : Tagged 3 Char)) }

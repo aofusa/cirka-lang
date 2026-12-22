@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- An unannotated lambda binder (multiplicity ω) whose type is solved to a
 -- linear type (BUG-0015).
 

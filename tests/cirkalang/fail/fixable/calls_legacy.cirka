@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Every error here has an exact edit (FEAT-0306): made all at once, the
 -- edits give a program that compiles (`cirkalang_suggestions_fix_the_errors`).
 -- Calls written as in other languages, in the legacy syntax.

@@ -114,7 +114,7 @@ cirka bindgen [options] header.h [-o math.cirka] [-- clang の引数...]
   --link=LIB             リンクするライブラリ (CirkaLang は `link "LIB"`、aCHC は注釈)
   --module=NAME          モジュール名 (aCHC の既定は出力ファイル名、CirkaLang は既定で書かない)
   --extern               aCHC: 関数と不透明型を extern "C" ブロックで書く (FEAT-0130。CirkaLang は常に extern ブロック)
-  --syntax=legacy|v2     CirkaLang: 出力の構文 (FEAT-0306。既定は `cirka` の既定の構文で、今は legacy。aCHC では使い方の誤り)
+  --syntax=legacy|v2     CirkaLang: 出力の構文 (FEAT-0306。既定は `cirka` の既定の構文 (v0.1.0 では v2)。aCHC では使い方の誤り)
   -I DIR  -D NAME[=V]  -U NAME   clang へ渡す
 ```
 
@@ -177,7 +177,9 @@ Haskell の変数名にならない名前 (大文字で始まる・予約語) �
   `type T;`・`type T = A;`・`const C : A = 1;`・`enum E : CInt { A = 1; }`・`[packed] struct S { f : A; }`・`union U { m : A; }`・
   `fn f(x : A, B, ...) -> IO R;` を書く。関数ポインタの型の `dyn_T`・`wrap_T` は `fn dyn_T(T, A) -> IO R = "dynamic";` と
   `fn wrap_T(A -> IO R) -> IO T = "wrapper";`。項目の後には最後のものにも `;` を書き (`}` で終わる宣言を除く)、字下げは 2 文字で、
-  行を折り返さない (§9.1 の未決事項 32)。ビットフィールドの注釈はフィールドの行末の `-- …`。既定の構文はコンパイラの既定
+  bindgen 自身は行を折り返さないが、`cirka bindgen --syntax=v2` は出力を `cirkalang-fmt` の正規の形に整形する (FEAT-0307、ADR-179、§9.1 の設計判断 43。
+  共通の `cirka-bindgen` は整形器に依存しないので、`cirka` が整形の関数を CLI の口 `cli::main_with_format` に渡す。整形できなければ整形していない文を
+  書いて警告「the declarations are written unformatted」を出し、終了コードは 0)。legacy と aCHC の出力は整形しない。ビットフィールドの注釈はフィールドの行末の `-- …`。既定の構文はコンパイラの既定
   (`cirkalang_syntax::Syntax::DEFAULT`) に従い、`cirka` が渡す (`cirka::bindgen_syntax`)。共通の `cirka-bindgen` は自前の
   `Syntax` を持ち、CirkaLang のクレートに依存しない。v2 の出力は legacy の出力と同じ宣言になる (`bindgen_golden` は
   AST 全体を、`bindgen_system_headers` は宣言の表示 `print::print_module` を比べる)。

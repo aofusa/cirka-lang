@@ -1,7 +1,7 @@
 error[E1200]: type mismatch
-  --> tests/cirkalang/fail/refine/refined_function_alias.cirka:23:6
+  --> tests/cirkalang/fail/refine/refined_function_alias.cirka:24:6
    |
-23 | ks = gs
+24 | ks = gs
    |      ^^
    = note: expected `List (pos -> Int)`
    = note:    found `List ({d : Int | d /= 0} -> Int)`

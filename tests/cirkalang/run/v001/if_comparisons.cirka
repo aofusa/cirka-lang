@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Branches on comparisons of integers and floats (FEAT-0074).

@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Operators, sections, backticks, negation, qualified names.
 infixr 5 ++
 infixl 7 `div`

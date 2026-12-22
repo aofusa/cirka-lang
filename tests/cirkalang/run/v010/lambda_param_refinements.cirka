@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- A lambda whose parameter is annotated with a function type that only

@@ -1,5 +1,5 @@
-# A program in the v2 syntax with a dependency in the legacy syntax (it
-# has no `syntax` key) and one in the v2 syntax (FEAT-0304).
+# A program in the v2 syntax with a dependency in the legacy syntax (its
+# `syntax` key) and one in the v2 syntax (FEAT-0304).
 [package]
 name = "app"
 edition = "0.0.7"

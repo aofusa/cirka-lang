@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Finalizers outside actions (spec-v0.0.2.md §5.3): `drop` before the
 -- rest of the path that does not use the value; in an action, `Drop` is
 -- preferred to `Release`.

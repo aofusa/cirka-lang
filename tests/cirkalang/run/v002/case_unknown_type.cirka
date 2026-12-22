@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A `case` on a variable where types are not known yet (BUG-0022): the
 -- result type of the match, or the type of another variable in scope,
 -- holds a meta that may mention the matched variable. Matching refines

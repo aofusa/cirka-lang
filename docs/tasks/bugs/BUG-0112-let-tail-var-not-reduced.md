@@ -83,3 +83,6 @@ cat out/wrap_caf.opt.core   # 最適化後の Core
 
 - D12 の前 (c0e4928) と後 (HEAD) の比較は FEAT-0306 のメモにある。印が消えた分だけ、case-of-case と積の合流が
   働くようになった。たとえば `string_search_paths` では、`Data.String.slice` ごとの `I#` の箱が消え、確保が 24.7% 減った。
+- v0.1.X に送る (Phase 1-4 の判断。FEAT-0307 の項目 5)。D12 の後は効果が小さく、ほぼ CAF に限られる。共通基盤の Core
+  全体にかかる変更 (`cirka-core`、aCHC も使う) を v2 への移行の最中に入れると、移行の前後の性能と IR の差の出どころが
+  分からなくなる。

@@ -1,0 +1,23 @@
+-- syntax: legacy
+-- With `--contracts=check`, a precondition (`requires`, a refinement of
+-- the last parameter) that uses an erased variable of an `impl` at run
+-- time, in one of its methods, cannot be checked then (E0501): the help
+-- tells how to declare the variable to pass it at run time, with its sort
+-- (the head binds it erased; spec-v0.0.6.md §1.2, open item 19 of
+-- 12-cirkalang.md §9.1).
+module Main
+
+data Tagged (n : Int) (a : Type) = MkTagged a
+
+trait Width a where
+  width : a -> Int
+
+firstOf : {n : Int} -> Tagged n Char -> Int
+  requires n > 0
+firstOf t = 1
+
+impl Width (Tagged n Char) where
+  width t = firstOf t
+
+main : IO ()
+main = print (width (MkTagged 'x' : Tagged 3 Char))

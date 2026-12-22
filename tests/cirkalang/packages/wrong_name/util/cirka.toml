@@ -1,3 +1,4 @@
 [package]
 name = "util"
 edition = "0.0.7"
+syntax = "legacy"

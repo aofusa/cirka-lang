@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The legacy form of parse-v2/settled_forms.cirka (FEAT-0305).
 module Main
 

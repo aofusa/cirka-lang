@@ -1,0 +1,26 @@
+-- syntax: legacy
+-- With `--contracts=check`, the message of a failed run-time check prints
+-- the refinement in the notation of the syntax of its file, as its
+-- diagnostics do (open item 34 of 12-cirkalang.md §9.1): here the legacy
+-- one, as before. refined_values_check_notation_v2.cirka is this program
+-- in the v2 syntax. It fails with 0 (`use`) and with 5 (`useNat`).
+module Main
+
+-- The argument must be nonzero when `strict` holds.
+pick : (strict : Bool) -> {x : Int | if strict then x /= 0 else True} -> Int
+pick strict x = x
+
+use : Bool -> Int -> Int
+use s a = pick s a
+
+-- The argument must be over 5 for a successor.
+pickNat : (n : Nat) -> {x : Int | case n of { Z => True; S _ => x > 5 }} -> Int
+pickNat n x = x
+
+useNat : Nat -> Int -> Int
+useNat k a = pickNat k a
+
+main : IO ()
+main = do
+  n <- readInt
+  printInt (use True n + useNat (S Z) (10 - n))

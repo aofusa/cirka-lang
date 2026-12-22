@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The program of settled_forms.cirka in the legacy syntax (FEAT-0305): the
 -- same declarations and output.
 module Main

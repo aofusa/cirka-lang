@@ -1,7 +1,7 @@
 error[E1011]: this file is in the v2 syntax, but it is read in the legacy syntax
- --> tests/cirkalang/fail/syntax-mode/v2_file_in_legacy.cirka:4:12
+ --> tests/cirkalang/fail/syntax-mode/v2_file_in_legacy.cirka:5:12
   |
-4 | module Main;
+5 | module Main;
   |            ^ the legacy syntax stops here
   = note: the file parses in the v2 syntax; the legacy syntax finds 3 problems in it, the first: expected end of the declaration, found `;`
   = help: compile it with `--syntax=v2`, or set `syntax = "v2"` under `[package]` in its `cirka.toml`

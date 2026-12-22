@@ -1,0 +1,797 @@
+-- The C foreign function interface (spec-v0.0.2.md §8, spec-v0.0.6.md §1).
+--
+-- The C types are wrappers of `Int` / `Float`: a value is converted to
+-- the C type (its low bits) when it is passed to C, and a result from C
+-- is extended to 64 bits. `Ptr a` is an address; reading and writing
+-- through it is not checked (as in C).
+module Foreign;
+
+import Data.Array.Unboxed (UArray, thaw, zeros);
+
+data CChar deriving (Eq, Ord, Show) { MkCChar Int; }
+data CUChar deriving (Eq, Ord, Show) { MkCUChar Int; }
+data CShort deriving (Eq, Ord, Show) { MkCShort Int; }
+data CUShort deriving (Eq, Ord, Show) { MkCUShort Int; }
+data CInt deriving (Eq, Ord, Show) { MkCInt Int; }
+data CUInt deriving (Eq, Ord, Show) { MkCUInt Int; }
+data CLong deriving (Eq, Ord, Show) { MkCLong Int; }
+data CULong deriving (Eq, Ord, Show) { MkCULong Int; }
+data CSize deriving (Eq, Ord, Show) { MkCSize Int; }
+data CSSize deriving (Eq, Ord, Show) { MkCSSize Int; }
+data CFloat deriving (Eq, Ord, Show) { MkCFloat Float; }
+data CDouble deriving (Eq, Ord, Show) { MkCDouble Float; }
+-- `_Bool` (`bool`): 0 or 1.
+data CBool deriving (Eq, Ord, Show) { MkCBool Int; }
+
+-- Conversions (the low bits are kept when a value is passed to C).
+fn fromCInt(x0 : CInt) -> Int {
+  match x0 {
+    MkCInt n => n;
+  }
+}
+
+fn fromCLong(x0 : CLong) -> Int {
+  match x0 {
+    MkCLong n => n;
+  }
+}
+
+fn fromCSize(x0 : CSize) -> Int {
+  match x0 {
+    MkCSize n => n;
+  }
+}
+
+fn fromCDouble(x0 : CDouble) -> Float {
+  match x0 {
+    MkCDouble x => x;
+  }
+}
+
+-- An address of C memory holding `a`s.
+data Ptr(a : Type) { MkPtr Int; }
+
+-- The address of a C function of type `f` (a type of extern functions,
+-- spec-v0.0.6.md §1.5).
+data FunPtr(f : Type) { MkFunPtr Int; }
+
+-- A C array `a[n]`, the type of a field of a structure (spec-v0.0.6.md
+-- §1.2). It is written as `n` elements: a longer list is cut, a shorter
+-- one is filled with `zeroed`.
+data CArray(n : Int, a : Type) { MkCArray (List a); }
+
+-- Addresses compare whatever they point to.
+impl[erased a : _] Eq (Ptr a) {
+  fn (==)(x0, x1) {
+    match (x0, x1) {
+      (MkPtr p, MkPtr q) => p == q;
+    }
+  }
+}
+
+impl[erased a : _] Ord (Ptr a) {
+  fn compare(x0, x1) {
+    match (x0, x1) {
+      (MkPtr p, MkPtr q) => compare p q;
+    }
+  }
+}
+
+impl[erased a : _] Show (Ptr a) {
+  fn showPrec(d, x1) {
+    match x1 {
+      MkPtr p => showParen (d > 10) ("MkPtr " ++ showPrec 11 p);
+    }
+  }
+}
+
+impl[erased f : _] Eq (FunPtr f) {
+  fn (==)(x0, x1) {
+    match (x0, x1) {
+      (MkFunPtr p, MkFunPtr q) => p == q;
+    }
+  }
+}
+
+impl[erased f : _] Ord (FunPtr f) {
+  fn compare(x0, x1) {
+    match (x0, x1) {
+      (MkFunPtr p, MkFunPtr q) => compare p q;
+    }
+  }
+}
+
+impl[erased f : _] Show (FunPtr f) {
+  fn showPrec(d, x1) {
+    match x1 {
+      MkFunPtr p => showParen (d > 10) ("MkFunPtr " ++ showPrec 11 p);
+    }
+  }
+}
+
+-- Arrays are equal when their C values are: `n` elements, cut or filled
+-- with `zeroed` (as `poke` writes them).
+impl[many n : Int, erased a : _, Eq a, Storable a] Eq (CArray n a) {
+  fn (==)(x0, x1) {
+    match (x0, x1) {
+      (MkCArray xs, MkCArray ys) => resize n xs == resize n ys;
+    }
+  }
+}
+
+-- `n` elements of the list: cut, or filled with `zeroed`.
+fn resize[implicit a : Type, Storable a](n : Int, xs : List a) -> List a {
+  if (n <= 0) {
+    Nil
+  } else {
+    match xs {
+      Nil => zeroed :: resize (n - 1) Nil;
+      x :: rest => x :: resize (n - 1) rest;
+    }
+  }
+}
+
+impl[erased n : _, erased a : _, Show a] Show (CArray n a) {
+  fn showPrec(d, x1) {
+    match x1 {
+      MkCArray xs => showParen (d > 10) ("MkCArray " ++ showPrec 11 xs);
+    }
+  }
+}
+
+-- An address that must be given back to C exactly once (a linear value;
+-- wrap it in a type with `Release` that frees it).
+data OwnedPtr(a : Type) -> LType {
+  MkOwnedPtr : Int -> OwnedPtr a;
+}
+
+-- An object of the runtime (a socket, a remote of an event loop) that
+-- `extern "cirka"` functions take and return (spec-v0.0.5.md §2.1): the
+-- libraries wrap it in their own types. It is counted like any value and
+-- freed with its last use.
+prim Handle : Type;
+
+fn nullPtr[implicit a : Type]() -> Ptr a { MkPtr 0 }
+
+fn isNull[implicit a : Type](x0 : Ptr a) -> Bool {
+  match x0 {
+    MkPtr p => p == 0;
+  }
+}
+
+fn plusPtr[implicit a : Type, implicit b : Type](x0 : Ptr a, n : Int) -> Ptr b {
+  match x0 {
+    MkPtr p => MkPtr (p + n);
+  }
+}
+
+fn castPtr[implicit a : Type, implicit b : Type](x0 : Ptr a) -> Ptr b {
+  match x0 {
+    MkPtr p => MkPtr p;
+  }
+}
+
+fn ptrAddress[implicit a : Type](x0 : Ptr a) -> Int {
+  match x0 {
+    MkPtr p => p;
+  }
+}
+
+fn nullFunPtr[implicit f : Type]() -> FunPtr f { MkFunPtr 0 }
+
+fn castFunPtr[implicit f : Type, implicit g : Type](x0 : FunPtr f) -> FunPtr g {
+  match x0 {
+    MkFunPtr p => MkFunPtr p;
+  }
+}
+
+fn funPtrAddress[implicit f : Type](x0 : FunPtr f) -> Int {
+  match x0 {
+    MkFunPtr p => p;
+  }
+}
+
+fn castFunPtrToPtr[implicit f : Type, implicit a : Type](x0 : FunPtr f) -> Ptr a {
+  match x0 {
+    MkFunPtr p => MkPtr p;
+  }
+}
+
+fn castPtrToFunPtr[implicit a : Type, implicit f : Type](x0 : Ptr a) -> FunPtr f {
+  match x0 {
+    MkPtr p => MkFunPtr p;
+  }
+}
+
+private extern "C" {
+  fn malloc(CSize) -> IO (Ptr CChar);
+  fn free(Ptr CChar) -> IO ();
+  fn strlen(Ptr CChar) -> IO CSize;
+}
+
+private extern "cirka" {
+  fn cirka_mem_read(Int, Int) -> IO Int;
+  fn cirka_mem_write(Int, Int, Int) -> IO ();
+  fn cirka_mem_read_f(Int, Int) -> IO Float;
+  fn cirka_mem_write_f(Int, Int, Float) -> IO ();
+  fn cirka_cstring_new(String) -> IO Int;
+  fn cirka_cstring_peek(Int, Int) -> IO String;
+  fn cirka_callback_free(Int) -> IO ();
+}
+
+-- ---- function pointers made from functions (spec-v0.0.6.md §1.5) ----
+
+-- Frees a function pointer made by a `"wrapper"` function. Calling it
+-- from C afterwards is an error of the program (as with freed memory).
+fn freeFunPtr[implicit f : Type](x0 : FunPtr f) -> IO () {
+  match x0 {
+    MkFunPtr p => cirka_callback_free p;
+  }
+}
+
+-- A function pointer made by a `"wrapper"` function, freed when it is
+-- released: `cb <- callback (mkVisitor visit)`.
+data Callback(f : Type) -> LType {
+  MkCallback : FunPtr f -> Callback f;
+}
+
+impl[erased f : _] Release (Callback f) {
+  fn release(x0) {
+    match x0 {
+      MkCallback p => freeFunPtr p;
+    }
+  }
+}
+
+fn callback[implicit f : Type](mk : IO (FunPtr f)) -> IO1 (Callback f) do {
+  p <- mk;
+  pure1 (MkCallback p)
+}
+
+-- The pointer, to give to C while the callback is not released.
+fn callbackPtr[implicit f : Type](lin c : Callback f) -> (Callback f, FunPtr f) {
+  match c {
+    MkCallback p => (MkCallback p, p);
+  }
+}
+
+-- `n` bytes of C memory (not initialized), freed with `freeBytes`.
+fn mallocBytes[implicit a : Type](n : Int) -> IO (Ptr a) do {
+  p <- malloc (MkCSize n);
+  pure (castPtr p)
+}
+
+fn freeBytes[implicit a : Type](p : Ptr a) -> IO () { free (castPtr p) }
+
+-- Calls `f` with a NUL-terminated copy of `s` (freed after `f`).
+fn withCString[implicit b : Type](s : String, f : Ptr CChar -> IO b) -> IO b do {
+  p <- cirka_cstring_new s;
+  r <- f (MkPtr p);
+  free (MkPtr p);
+  pure r
+}
+
+-- The bytes of a NUL-terminated C string.
+fn peekCString(x0 : Ptr CChar) -> IO String {
+  match x0 {
+    MkPtr p => do {
+      n <- strlen (MkPtr p);
+      peekCStringLen (MkPtr p) (fromCSize n)
+    };
+  }
+}
+
+-- `n` bytes at the address.
+fn peekCStringLen(x0 : Ptr CChar, n : Int) -> IO String {
+  match x0 {
+    MkPtr p => cirka_cstring_peek p n;
+  }
+}
+
+-- Integers in memory: `peekInt8` ... (kinds as in `cirka_mem_read`).
+fn peekByte[implicit a : Type](x0 : Ptr a, i : Int) -> IO Int {
+  match x0 {
+    MkPtr p => cirka_mem_read (p + i) 1;
+  }
+}
+
+fn pokeByte[implicit a : Type](x0 : Ptr a, i : Int, v : Int) -> IO () {
+  match x0 {
+    MkPtr p => cirka_mem_write (p + i) 1 v;
+  }
+}
+
+fn peekInt32[implicit a : Type](x0 : Ptr a, i : Int) -> IO Int {
+  match x0 {
+    MkPtr p => cirka_mem_read (p + i * 4) 4;
+  }
+}
+
+fn pokeInt32[implicit a : Type](x0 : Ptr a, i : Int, v : Int) -> IO () {
+  match x0 {
+    MkPtr p => cirka_mem_write (p + i * 4) 4 v;
+  }
+}
+
+fn peekInt64[implicit a : Type](x0 : Ptr a, i : Int) -> IO Int {
+  match x0 {
+    MkPtr p => cirka_mem_read (p + i * 8) 6;
+  }
+}
+
+fn pokeInt64[implicit a : Type](x0 : Ptr a, i : Int, v : Int) -> IO () {
+  match x0 {
+    MkPtr p => cirka_mem_write (p + i * 8) 6 v;
+  }
+}
+
+-- ---- Storable (spec-v0.0.6.md §1.2) ----
+
+-- Values with a C representation in memory. The type of `sizeOf` and
+-- `alignment` is given by a pointer, which is not read:
+-- `sizeOf (nullPtr : Ptr CInt)`. Reading and writing are not checked.
+trait Storable(a) {
+  -- The size in bytes.
+  fn sizeOf(Ptr a) -> Int;
+  fn alignment(Ptr a) -> Int;
+  fn peek(Ptr a) -> IO a;
+  fn poke(Ptr a, a) -> IO ();
+  -- The value whose bytes are all 0 (C's `{0}`).
+  fn zeroed() -> a;
+}
+
+-- Integers (`kind` of `cirka_mem_read`) and floating point numbers
+-- (0 `float`, 1 `double`) at an address.
+private fn peekI[implicit a : Type](k : Int, x1 : Ptr a) -> IO Int {
+  match x1 {
+    MkPtr p => cirka_mem_read p k;
+  }
+}
+
+private fn pokeI[implicit a : Type](k : Int, x1 : Ptr a, v : Int) -> IO () {
+  match x1 {
+    MkPtr p => cirka_mem_write p k v;
+  }
+}
+
+private fn peekF[implicit a : Type](k : Int, x1 : Ptr a) -> IO Float {
+  match x1 {
+    MkPtr p => cirka_mem_read_f p k;
+  }
+}
+
+private fn pokeF[implicit a : Type](k : Int, x1 : Ptr a, v : Float) -> IO () {
+  match x1 {
+    MkPtr p => cirka_mem_write_f p k v;
+  }
+}
+
+impl Storable CChar {
+  fn sizeOf(_) { 1 }
+  fn alignment(_) { 1 }
+  fn peek(p) { fmap MkCChar (peekI 0 p) }
+  fn poke(p, x1) {
+    match x1 {
+      MkCChar v => pokeI 0 p v;
+    }
+  }
+  fn zeroed() { MkCChar 0 }
+}
+
+impl Storable CUChar {
+  fn sizeOf(_) { 1 }
+  fn alignment(_) { 1 }
+  fn peek(p) { fmap MkCUChar (peekI 1 p) }
+  fn poke(p, x1) {
+    match x1 {
+      MkCUChar v => pokeI 1 p v;
+    }
+  }
+  fn zeroed() { MkCUChar 0 }
+}
+
+impl Storable CShort {
+  fn sizeOf(_) { 2 }
+  fn alignment(_) { 2 }
+  fn peek(p) { fmap MkCShort (peekI 2 p) }
+  fn poke(p, x1) {
+    match x1 {
+      MkCShort v => pokeI 2 p v;
+    }
+  }
+  fn zeroed() { MkCShort 0 }
+}
+
+impl Storable CUShort {
+  fn sizeOf(_) { 2 }
+  fn alignment(_) { 2 }
+  fn peek(p) { fmap MkCUShort (peekI 3 p) }
+  fn poke(p, x1) {
+    match x1 {
+      MkCUShort v => pokeI 3 p v;
+    }
+  }
+  fn zeroed() { MkCUShort 0 }
+}
+
+impl Storable CInt {
+  fn sizeOf(_) { 4 }
+  fn alignment(_) { 4 }
+  fn peek(p) { fmap MkCInt (peekI 4 p) }
+  fn poke(p, x1) {
+    match x1 {
+      MkCInt v => pokeI 4 p v;
+    }
+  }
+  fn zeroed() { MkCInt 0 }
+}
+
+impl Storable CUInt {
+  fn sizeOf(_) { 4 }
+  fn alignment(_) { 4 }
+  fn peek(p) { fmap MkCUInt (peekI 5 p) }
+  fn poke(p, x1) {
+    match x1 {
+      MkCUInt v => pokeI 5 p v;
+    }
+  }
+  fn zeroed() { MkCUInt 0 }
+}
+
+impl Storable CLong {
+  fn sizeOf(_) { 8 }
+  fn alignment(_) { 8 }
+  fn peek(p) { fmap MkCLong (peekI 6 p) }
+  fn poke(p, x1) {
+    match x1 {
+      MkCLong v => pokeI 6 p v;
+    }
+  }
+  fn zeroed() { MkCLong 0 }
+}
+
+impl Storable CULong {
+  fn sizeOf(_) { 8 }
+  fn alignment(_) { 8 }
+  fn peek(p) { fmap MkCULong (peekI 6 p) }
+  fn poke(p, x1) {
+    match x1 {
+      MkCULong v => pokeI 6 p v;
+    }
+  }
+  fn zeroed() { MkCULong 0 }
+}
+
+impl Storable CSize {
+  fn sizeOf(_) { 8 }
+  fn alignment(_) { 8 }
+  fn peek(p) { fmap MkCSize (peekI 6 p) }
+  fn poke(p, x1) {
+    match x1 {
+      MkCSize v => pokeI 6 p v;
+    }
+  }
+  fn zeroed() { MkCSize 0 }
+}
+
+impl Storable CSSize {
+  fn sizeOf(_) { 8 }
+  fn alignment(_) { 8 }
+  fn peek(p) { fmap MkCSSize (peekI 6 p) }
+  fn poke(p, x1) {
+    match x1 {
+      MkCSSize v => pokeI 6 p v;
+    }
+  }
+  fn zeroed() { MkCSSize 0 }
+}
+
+impl Storable CFloat {
+  fn sizeOf(_) { 4 }
+  fn alignment(_) { 4 }
+  fn peek(p) { fmap MkCFloat (peekF 0 p) }
+  fn poke(p, x1) {
+    match x1 {
+      MkCFloat v => pokeF 0 p v;
+    }
+  }
+  fn zeroed() { MkCFloat 0.0 }
+}
+
+impl Storable CDouble {
+  fn sizeOf(_) { 8 }
+  fn alignment(_) { 8 }
+  fn peek(p) { fmap MkCDouble (peekF 1 p) }
+  fn poke(p, x1) {
+    match x1 {
+      MkCDouble v => pokeF 1 p v;
+    }
+  }
+  fn zeroed() { MkCDouble 0.0 }
+}
+
+impl Storable CBool {
+  fn sizeOf(_) { 1 }
+  fn alignment(_) { 1 }
+  fn peek(p) { fmap MkCBool (peekI 1 p) }
+  fn poke(p, x1) {
+    match x1 {
+      MkCBool v => pokeI 1 p v;
+    }
+  }
+  fn zeroed() { MkCBool 0 }
+}
+
+-- `int64_t`, `uint64_t` and `double`.
+impl Storable Int {
+  fn sizeOf(_) { 8 }
+  fn alignment(_) { 8 }
+  fn peek(p) { peekI 6 p }
+  fn poke(p, v) { pokeI 6 p v }
+  fn zeroed() { 0 }
+}
+
+impl Storable UInt {
+  fn sizeOf(_) { 8 }
+  fn alignment(_) { 8 }
+  fn peek(p) { fmap primIntToUInt (peekI 6 p) }
+  fn poke(p, v) { pokeI 6 p (primUIntToInt v) }
+  fn zeroed() { primIntToUInt 0 }
+}
+
+impl Storable Float {
+  fn sizeOf(_) { 8 }
+  fn alignment(_) { 8 }
+  fn peek(p) { peekF 1 p }
+  fn poke(p, v) { pokeF 1 p v }
+  fn zeroed() { 0.0 }
+}
+
+impl[erased b : _] Storable (Ptr b) {
+  fn sizeOf(_) { 8 }
+  fn alignment(_) { 8 }
+  fn peek(p) { fmap MkPtr (peekI 6 p) }
+  fn poke(p, x1) {
+    match x1 {
+      MkPtr v => pokeI 6 p v;
+    }
+  }
+  fn zeroed() { nullPtr }
+}
+
+impl[erased f : _] Storable (FunPtr f) {
+  fn sizeOf(_) { 8 }
+  fn alignment(_) { 8 }
+  fn peek(p) { fmap MkFunPtr (peekI 6 p) }
+  fn poke(p, x1) {
+    match x1 {
+      MkFunPtr v => pokeI 6 p v;
+    }
+  }
+  fn zeroed() { nullFunPtr }
+}
+
+impl[many n : Int, erased a : _, Storable a] Storable (CArray n a) {
+  fn sizeOf(_) { n * sizeOf (nullPtr : Ptr a) }
+  fn alignment(_) { alignment (nullPtr : Ptr a) }
+  fn peek(p) { fmap MkCArray (peekArray n (castPtr p)) }
+  fn poke(p, x1) {
+    match x1 {
+      MkCArray xs => pokeArrayN (castPtr p) n xs;
+    }
+  }
+  fn zeroed() { MkCArray (zeroedList n) }
+}
+
+-- Writes exactly `n` elements: the list cut, or filled with `zeroed`.
+fn pokeArrayN[implicit a : Type, Storable a](p : Ptr a, n : Int, xs : List a) -> IO () {
+  pokeArrayFill p 0 n xs
+}
+
+private fn pokeArrayFill[implicit a : Type, Storable a](
+  p : Ptr a,
+  i : Int,
+  n : Int,
+  xs : List a
+) -> IO () {
+  if (i >= n) {
+    pure ()
+  } else {
+    match xs {
+      Nil => do {
+        pokeElemOff p i zeroed;
+        pokeArrayFill p (i + 1) n Nil
+      };
+      x :: rest => do {
+        pokeElemOff p i x;
+        pokeArrayFill p (i + 1) n rest
+      };
+    }
+  }
+}
+
+-- `n` times `zeroed`.
+fn zeroedList[implicit a : Type, Storable a](n : Int) -> List a {
+  if (n <= 0) { Nil } else { zeroed :: zeroedList (n - 1) }
+}
+
+-- ---- the code of extern blocks (spec-v0.0.6.md §1.9) ----
+
+-- The layout of a C structure or union (the type pointed to, which is not
+-- read): `primCLayout p 0` is its size, `1` its alignment and `2 + i`
+-- the offset of field `i`. The compiler computes it as C does.
+prim primCLayout : [implicit a : Type] -> Ptr a -> Int -> Int;
+
+-- The value at address `a + off`.
+fn peekField[implicit b : Type, Storable b](a : Int, off : Int) -> IO b { peek (MkPtr (a + off)) }
+
+fn pokeField[implicit b : Type, Storable b](a : Int, off : Int, x : b) -> IO () {
+  poke (MkPtr (a + off)) x
+}
+
+-- The element `i` elements after the address.
+fn peekElemOff[implicit a : Type, Storable a](p : Ptr a, i : Int) -> IO a { peek (advancePtr p i) }
+
+fn pokeElemOff[implicit a : Type, Storable a](p : Ptr a, i : Int, x : a) -> IO () {
+  poke (advancePtr p i) x
+}
+
+-- The address `i` elements after `p`.
+fn advancePtr[implicit a : Type, Storable a](p : Ptr a, i : Int) -> Ptr a {
+  plusPtr p (i * sizeOf p)
+}
+
+-- `n` elements from the address.
+fn peekArray[implicit a : Type, Storable a](n : Int, p : Ptr a) -> IO (List a) {
+  peekDown p (n - 1) Nil
+}
+
+private fn peekDown[implicit a : Type, Storable a](
+  p : Ptr a,
+  i : Int,
+  acc : List a
+) -> IO (List a) {
+  if (i < 0) {
+    pure acc
+  } else do {
+    x <- peekElemOff p i;
+    peekDown p (i - 1) (x :: acc)
+  }
+}
+
+-- Writes the elements from the address.
+fn pokeArray[implicit a : Type, Storable a](p : Ptr a, xs : List a) -> IO () { pokeUp p 0 xs }
+
+private fn pokeUp[implicit a : Type, Storable a](p : Ptr a, i : Int, x2 : List a) -> IO () {
+  match x2 {
+    Nil => pure ();
+    x :: xs => do {
+      pokeElemOff p i x;
+      pokeUp p (i + 1) xs
+    };
+  }
+}
+
+-- Memory for `n` elements (not initialized), freed with `freeBytes`.
+fn mallocArray[implicit a : Type, Storable a](n : Int) -> IO (Ptr a) { mallocFor nullPtr n }
+
+private fn mallocFor[implicit a : Type, Storable a](z : Ptr a, n : Int) -> IO (Ptr a) {
+  mallocBytes (n * sizeOf z)
+}
+
+-- Calls `f` with memory for one value (not initialized), freed after `f`.
+fn alloca[implicit a : Type, implicit b : Type, Storable a](f : Ptr a -> IO b) -> IO b {
+  allocaArray 1 f
+}
+
+-- Calls `f` with memory for `n` values (not initialized), freed after `f`.
+fn allocaArray[implicit a : Type, implicit b : Type, Storable a](
+  n : Int,
+  f : Ptr a -> IO b
+) -> IO b do {
+  p <- mallocArray n;
+  r <- f p;
+  freeBytes p;
+  pure r
+}
+
+-- Calls `f` with a copy of `x` in memory, freed after `f`.
+fn withValue[implicit a : Type, implicit b : Type, Storable a](x : a, f : Ptr a -> IO b) -> IO b {
+  alloca (pokeThen x f)
+}
+
+private fn pokeThen[implicit a : Type, implicit b : Type, Storable a](
+  x : a,
+  f : Ptr a -> IO b,
+  p : Ptr a
+) -> IO b do {
+  poke p x;
+  f p
+}
+
+-- Calls `f` with the elements in memory, freed after `f`.
+fn withArray[implicit a : Type, implicit b : Type, Storable a](
+  xs : List a,
+  f : Ptr a -> IO b
+) -> IO b { allocaArray (length xs) (pokeArrayThen xs f) }
+
+private fn pokeArrayThen[implicit a : Type, implicit b : Type, Storable a](
+  xs : List a,
+  f : Ptr a -> IO b,
+  p : Ptr a
+) -> IO b do {
+  pokeArray p xs;
+  f p
+}
+
+-- ---- unboxed arrays (spec-v0.0.6.md §4.3) ----
+
+private prim primUArrayStore : [implicit a : Type] -> UArray a -> Int -> IO ();
+private prim primUArrayLoad : [implicit a : Type] -> Int -> Int -> IO (UArray a);
+private prim primUArrayLoadInto : [implicit a : Type] -> UArray a -> Int -> IO (UArray a);
+private prim primUArrayAddr : [implicit a : Type] -> UArray a -> Int;
+private prim primUArrayTouch : [implicit a : Type] -> UArray a -> IO ();
+
+-- Writes the elements of `arr` from `p` on, 8 bytes each (an `Int` as an
+-- `int64_t`, a `Float` as a `double`), in one copy.
+fn pokeUArray[implicit a : Type](x0 : Ptr a, arr : UArray a) -> IO () {
+  match x0 {
+    MkPtr p => primUArrayStore arr p;
+  }
+}
+
+-- The array of the `n` elements from `p` on, 8 bytes each, in one copy.
+fn peekUArray[implicit a : Type](n : Int, x1 : Ptr a) -> IO (UArray a) {
+  match x1 {
+    MkPtr p => primUArrayLoad (max n 0) p;
+  }
+}
+
+-- The array of `size arr` elements from `p` on, as `peekUArray`, stored in
+-- `arr` itself when no other value shares it (otherwise in a copy).
+fn peekUArrayInto[implicit a : Type](arr : UArray a, x1 : Ptr a) -> IO (UArray a) {
+  match x1 {
+    MkPtr p => primUArrayLoadInto arr p;
+  }
+}
+
+-- Runs `k` with the address of the elements of `arr` (8 bytes each),
+-- without a copy: objects never move, and `arr` is kept until `k` ends.
+-- `k` may read the elements but not write them (other values may share
+-- the array), and must not keep the pointer.
+fn withUArrayPtr[implicit a : Type, implicit b : Type](
+  arr : UArray a,
+  k : Ptr a -> IO b
+) -> IO b do {
+  r <- k (MkPtr (primUArrayAddr arr));
+  done <- primUArrayTouch arr;
+  pure r
+}
+
+-- A new array of `n` elements (0 at first) that `k` writes through the
+-- address of its elements, and the result of `k`. `k` must not keep the
+-- pointer.
+fn newUArrayWith[implicit a : Type, implicit b : Type](
+  n : Int,
+  k : Ptr a -> IO b
+) -> IO (UArray a, b) { writeUArrayWith (freeze (zeros n)) k }
+
+-- `arr` changed by `k` through the address of its elements, and the
+-- result of `k`: in place when no other value shares `arr`, otherwise in
+-- a copy (as `peekUArrayInto`). `k` must not keep the pointer.
+fn modifyUArrayWith[implicit a : Type, implicit b : Type](
+  arr : UArray a,
+  k : Ptr a -> IO b
+) -> IO (UArray a, b) { writeUArrayWith (freeze (thaw arr)) k }
+
+-- `k` on an array that nothing else shares. The array is touched after
+-- `k`: when the caller drops the result, returning it would not keep it
+-- alive (the optimizer removes unused results).
+private fn writeUArrayWith[implicit a : Type, implicit b : Type](
+  u : UArray a,
+  k : Ptr a -> IO b
+) -> IO (UArray a, b) do {
+  r <- k (MkPtr (primUArrayAddr u));
+  done <- primUArrayTouch u;
+  pure (u, r)
+}

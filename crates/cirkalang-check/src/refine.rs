@@ -88,11 +88,14 @@ fn coerced_fn(c: &Coerced) -> String {
 /// What an obligation is about, and its predicate.
 struct Subject<'a> {
     about: About<'a>,
-    /// The predicate as source-like text.
+    /// The predicate as source-like text, in [`Subject::notation`]. Its
+    /// run-time check prints it too ([`Subject::violated`]): a check in a
+    /// file in the v2 syntax prints it in the v2 notation.
     shown: String,
-    /// The obligation is in a file in the v2 syntax: its help is worded
-    /// in it (FEAT-0306).
-    v2: bool,
+    /// The notation of the syntax of the obligation's file (open item 34
+    /// of 12-cirkalang.md §9.1): its terms are printed in it, and its help
+    /// is worded in that syntax (FEAT-0306).
+    notation: Notation,
 }
 
 impl Subject<'_> {
@@ -190,7 +193,7 @@ impl Subject<'_> {
                         .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '\''))
                         .any(|w| w == x) =>
             {
-                Some(if self.v2 {
+                Some(if self.notation == Notation::V2 {
                     format!("`\\{x} => if ({}) {{ … }} else {{ … }}`", self.shown)
                 } else {
                     format!("`\\{x} => if {} then … else …`", self.shown)
@@ -214,7 +217,11 @@ impl Subject<'_> {
         })
     }
 
-    /// The message of its run-time check in the definition `def`.
+    /// The message of its run-time check in the definition `def`: the
+    /// predicate in the notation of the syntax of its file, as in its
+    /// diagnostics (open item 34 of 12-cirkalang.md §9.1), so a check in a
+    /// file in the v2 syntax prints `if (s) { a /= 0 } else { True }` where
+    /// the legacy one prints `if s then a /= 0 else True`.
     fn violated(&self, def: &str) -> String {
         match self.about {
             About::Refinement => format!("contract violated in `{def}`: {}", self.shown),
@@ -298,6 +305,10 @@ pub fn check(
         // their results have the refinements of their types (open item
         // 29).
         let computed = ob.path.is_empty() && !site.erased && !site.hoist;
+        // The diagnostics are at the site: its terms are printed in the
+        // notation of its file (open item 34 of 12-cirkalang.md §9.1), as
+        // is the message of its run-time check.
+        let notation = prog.notation_of(site.span.file);
         let subject = Subject {
             about: if let Some(c) = &site.coerced {
                 About::Coerced(c)
@@ -310,8 +321,9 @@ pub fn check(
                 ev,
                 facts,
                 &ev.apply(ob.pred.clone(), ob.val.clone(), Icit::Expl),
+                notation,
             ),
-            v2: prog.v2_files.contains(&site.span.file),
+            notation,
         };
         let Some((verdict, d)) = obligation(cx, ob, &subject, computed) else {
             continue;
@@ -354,13 +366,20 @@ pub fn check(
         // (spec-v0.0.4.md §4.3).
         if let Some(x) = &ob.erased_use {
             // Why it is not proved.
-            let mut e = at(subject.not_at_run_time(x));
+            let mut e = at(subject.not_at_run_time(&x.name));
             for n in &d.notes {
                 e = e.with_note(n.clone());
             }
-            diags.push(held(e, "it would be checked").with_help(
-                "prove it (with a condition `if` or `requires`), or compute what it uses at run time: an erased variable does not exist then",
-            ));
+            // A variable of an `impl` is passed at run time where the
+            // `impl` declares it so (open item 19 of 12-cirkalang.md §9.1).
+            let help = match &x.decl {
+                Some(decl) => format!(
+                    "prove it (with a condition `if` or `requires`), or pass `{}` at run time: {decl}",
+                    x.name
+                ),
+                None => "prove it (with a condition `if` or `requires`), or compute what it uses at run time: an erased variable does not exist then".to_string(),
+            };
+            diags.push(held(e, "it would be checked").with_help(help));
             continue;
         }
         unproved.push((place.clone(), subject.violated(&outer.def)));
@@ -682,9 +701,9 @@ fn obligation(
                 .filter_map(|(k, v)| {
                     let name = match tr.opaque_vals.get(k) {
                         Some(val) => {
-                            let s = show(ev, facts, val);
+                            let s = show(ev, facts, val, subject.notation);
                             // Unfolded definitions are not worth showing.
-                            if s.contains("case ") || s.len() > 40 {
+                            if unfolded(&s, subject.notation) || s.len() > 40 {
                                 return None;
                             }
                             s
@@ -721,28 +740,43 @@ fn obligation(
     }
 }
 
-/// The obligation as source-like text, with the variables' names. The
-/// marks of other refinements in it are left out: in `{x : nz | x < 10}`,
-/// with `nz` a refinement of `Int`, the value checked against `x < 10` is
-/// marked for `nz` too (BUG-0082), which the text does not show.
-fn show(ev: &Ev, facts: &Facts, v: &Val) -> String {
+/// Whether `s`, a value of a counterexample printed in the notation `n`,
+/// is an unfolded definition: one with a `case` (`match` in the v2
+/// notation), not worth showing. The legacy notation tests the text as it
+/// always did (its counterexamples stay as they were); the v2 one tests
+/// the keyword `match` as a word, so that `rematch n` (a name) is shown.
+pub(crate) fn unfolded(s: &str, n: Notation) -> bool {
+    match n {
+        Notation::Legacy => s.contains("case "),
+        Notation::V2 => s.match_indices("match ").any(|(i, _)| {
+            !s[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '\'')
+        }),
+    }
+}
+
+/// The obligation as source-like text in the notation `n`, with the
+/// variables' names. The marks of other refinements in it are left out: in
+/// `{x : nz | x < 10}`, with `nz` a refinement of `Int`, the value checked
+/// against `x < 10` is marked for `nz` too (BUG-0082), which the text does
+/// not show.
+fn show(ev: &Ev, facts: &Facts, v: &Val, n: Notation) -> String {
     let lvl = facts.names.keys().max().map_or(0, |m| m + 1);
     let t = strip_refine(&ev.quote(lvl, v), &ev.prog.builtins);
     let mut names: Vec<Name> = (0..lvl)
         .map(|l| {
-            let n = facts
+            let x = facts
                 .names
                 .get(&l)
                 .cloned()
                 .unwrap_or_else(|| format!("v{l}"));
-            Name::from(n.as_str())
+            Name::from(x.as_str())
         })
         .collect();
-    pretty(ev.prog, &mut names, &t, false)
+    pretty(ev.prog, n, &mut names, &t, false)
 }
 
 /// Prints operators infix (`n + 1 > n`); falls back to the TT printer.
-fn pretty(prog: &Program, names: &mut Vec<Name>, t: &Term, nested: bool) -> String {
+fn pretty(prog: &Program, n: Notation, names: &mut Vec<Name>, t: &Term, nested: bool) -> String {
     let mut args = Vec::new();
     let mut h = t;
     while let Term::App(f, a, i) = h {
@@ -753,15 +787,15 @@ fn pretty(prog: &Program, names: &mut Vec<Name>, t: &Term, nested: bool) -> Stri
     }
     args.reverse();
     if let (Term::Case(c), true) = (h, args.is_empty())
-        && let Some(s) = bool_case(prog, names, c, nested)
+        && let Some(s) = bool_case(prog, n, names, c, nested)
     {
         return s;
     }
     let Term::Global(g) = h else {
-        return print_term(prog, names, t);
+        return print_term(prog, names, t, n);
     };
     if args.is_empty() {
-        return print_term(prog, names, t);
+        return print_term(prog, names, t, n);
     }
     let name = match prog.get(*g) {
         Global::Prim { prim, .. } => prim_op(*prim).unwrap_or(prog.short_name(*g)),
@@ -771,8 +805,8 @@ fn pretty(prog: &Program, names: &mut Vec<Name>, t: &Term, nested: bool) -> Stri
     let out = if op && args.len() == 2 {
         format!(
             "{} {name} {}",
-            pretty(prog, names, args[0], true),
-            pretty(prog, names, args[1], true)
+            pretty(prog, n, names, args[0], true),
+            pretty(prog, n, names, args[1], true)
         )
     } else {
         let mut s = if op {
@@ -782,7 +816,7 @@ fn pretty(prog: &Program, names: &mut Vec<Name>, t: &Term, nested: bool) -> Stri
         };
         for a in args {
             s.push(' ');
-            s.push_str(&pretty(prog, names, a, true));
+            s.push_str(&pretty(prog, n, names, a, true));
         }
         s
     };
@@ -803,8 +837,15 @@ fn prim_op(p: Prim) -> Option<&'static str> {
     })
 }
 
-/// A match on a boolean: `a && b`, `a || b`, `if c then t else f`.
-fn bool_case(prog: &Program, names: &mut Vec<Name>, c: &Case, nested: bool) -> Option<String> {
+/// A match on a boolean: `a && b`, `a || b`, `if c then t else f` (`if
+/// (c) { t } else { f }` in the v2 notation).
+fn bool_case(
+    prog: &Program,
+    n: Notation,
+    names: &mut Vec<Name>,
+    c: &Case,
+    nested: bool,
+) -> Option<String> {
     let b = &prog.builtins;
     let (t, f) = (b.true_?, b.false_?);
     let mut on_true = None;
@@ -819,16 +860,25 @@ fn bool_case(prog: &Program, names: &mut Vec<Name>, c: &Case, nested: bool) -> O
     let on_true = on_true.or(c.default.as_ref())?;
     let on_false = on_false.or(c.default.as_ref())?;
     let is = |x: &Term, k: GName| matches!(x, Term::Global(g) if *g == k);
-    let s = pretty(prog, names, &c.scrut, true);
+    let and_or = is(on_false, f) || is(on_true, t);
+    // The condition of the v2 `if` is in its own parentheses.
+    let v2_if = !and_or && n == Notation::V2;
+    let s = pretty(prog, n, names, &c.scrut, !v2_if);
     let out = if is(on_false, f) {
-        format!("{s} && {}", pretty(prog, names, on_true, true))
+        format!("{s} && {}", pretty(prog, n, names, on_true, true))
     } else if is(on_true, t) {
-        format!("{s} || {}", pretty(prog, names, on_false, true))
+        format!("{s} || {}", pretty(prog, n, names, on_false, true))
+    } else if v2_if {
+        format!(
+            "if ({s}) {{ {} }} else {{ {} }}",
+            pretty(prog, n, names, on_true, false),
+            pretty(prog, n, names, on_false, false)
+        )
     } else {
         format!(
             "if {s} then {} else {}",
-            pretty(prog, names, on_true, false),
-            pretty(prog, names, on_false, false)
+            pretty(prog, n, names, on_true, false),
+            pretty(prog, n, names, on_false, false)
         )
     };
     Some(if nested { format!("({out})") } else { out })

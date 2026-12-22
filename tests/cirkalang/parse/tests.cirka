@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Tests in source files (12-cirkalang.md §11) and the capabilities they
 -- receive (spec-v0.0.7.md §1.2).
 module Main

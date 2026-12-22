@@ -1,0 +1,169 @@
+-- Vectors whose length is in their type (spec-v0.0.4.md §2.5). Import
+-- the module with an alias (`import Data.Vect as V`).
+module Data.Vect;
+
+import Data.Fin;
+
+data Vect -> (erased n : Nat) -> (a : Type) -> Type {
+  VNil : [implicit a : Type] -> Vect Z a;
+  VCons : [implicit a : Type, implicit n : _] -> a -> Vect n a -> Vect (S n) a;
+}
+
+total fn length[implicit n : _, implicit a : Type](x0 : Vect n a) -> Int {
+  match x0 {
+    VNil => 0;
+    VCons _ xs => 1 + length xs;
+  }
+}
+
+-- The length as a `Nat`, which is the index.
+total fn lengthNat[implicit n : _, implicit a : Type](x0 : Vect n a) -> Nat {
+  match x0 {
+    VNil => Z;
+    VCons _ xs => S (lengthNat xs);
+  }
+}
+
+total fn lengthCorrect[implicit n : _, implicit a : Type](xs : Vect n a) -> lengthNat xs === n {
+  match xs {
+    VNil => Refl;
+    VCons _ xs => cong S (lengthCorrect xs);
+  }
+}
+
+-- No case for `VNil`: its length is not `S n`.
+total fn head[implicit n : _, implicit a : Type](x0 : Vect (S n) a) -> a {
+  match x0 {
+    VCons x _ => x;
+  }
+}
+
+total fn tail[implicit n : _, implicit a : Type](x0 : Vect (S n) a) -> Vect n a {
+  match x0 {
+    VCons _ xs => xs;
+  }
+}
+
+-- Indexing cannot be out of bounds.
+total fn index[implicit n : _, implicit a : Type](x0 : Fin n, x1 : Vect n a) -> a {
+  match (x0, x1) {
+    (FZ, VCons x _) => x;
+    (FS k, VCons _ xs) => index k xs;
+  }
+}
+
+total fn replaceAt[implicit n : _, implicit a : Type](
+  x0 : Fin n,
+  y : a,
+  x2 : Vect n a
+) -> Vect n a {
+  match (x0, x2) {
+    (FZ, VCons _ xs) => VCons y xs;
+    (FS k, VCons x xs) => VCons x (replaceAt k y xs);
+  }
+}
+
+total fn append[implicit n : _, implicit a : Type, implicit m : _](
+  x0 : Vect n a,
+  ys : Vect m a
+) -> Vect (plus n m) a {
+  match x0 {
+    VNil => ys;
+    VCons x xs => VCons x (append xs ys);
+  }
+}
+
+total fn map[implicit a : Type, implicit b : Type, implicit n : _](
+  f : a -> b,
+  x1 : Vect n a
+) -> Vect n b {
+  match x1 {
+    VNil => VNil;
+    VCons x xs => VCons (f x) (map f xs);
+  }
+}
+
+total fn zipWith[implicit a : Type, implicit b : Type, implicit c : Type, implicit n : _](
+  f : a -> b -> c,
+  x1 : Vect n a,
+  x2 : Vect n b
+) -> Vect n c {
+  match (x1, x2) {
+    (VNil, VNil) => VNil;
+    (VCons x xs, VCons y ys) => VCons (f x y) (zipWith f xs ys);
+  }
+}
+
+total fn foldl[implicit b : Type, implicit a : Type, implicit n : _](
+  f : b -> a -> b,
+  z : b,
+  x2 : Vect n a
+) -> b {
+  match x2 {
+    VNil => z;
+    VCons x xs => foldl f (f z x) xs;
+  }
+}
+
+total fn replicate[implicit a : Type](n : Nat, x : a) -> Vect n a {
+  match n {
+    Z => VNil;
+    S k => VCons x (replicate k x);
+  }
+}
+
+total fn toList[implicit n : _, implicit a : Type](x0 : Vect n a) -> List a {
+  match x0 {
+    VNil => [];
+    VCons x xs => x :: toList xs;
+  }
+}
+
+total fn listLength[implicit a : Type](x0 : List a) -> Nat {
+  match x0 {
+    [] => Z;
+    _ :: xs => S (listLength xs);
+  }
+}
+
+total fn fromList[implicit a : Type](xs : List a) -> Vect (listLength xs) a {
+  match xs {
+    [] => VNil;
+    x :: xs => VCons x (fromList xs);
+  }
+}
+
+-- ---- reversing (the lengths are rewritten) ----
+
+-- `j + S k = S (j + k)`, by recursion on vectors of those lengths.
+private total fn plusSuccV[implicit j : _, implicit a : Type, implicit k : _, implicit b : Type](
+  x0 : Vect j a,
+  ys : Vect k b
+) -> plus j (S k) === S (plus j k) {
+  match x0 {
+    VNil => Refl;
+    VCons _ xs => cong S (plusSuccV xs ys);
+  }
+}
+
+private total fn plusZeroV[implicit n : _, implicit a : Type](x0 : Vect n a) -> plus n Z === n {
+  match x0 {
+    VNil => Refl;
+    VCons _ xs => cong S (plusZeroV xs);
+  }
+}
+
+-- `xs` reversed onto `acc`.
+private total fn reverseOnto[implicit k : _, implicit a : Type, implicit m : _](
+  acc : Vect k a,
+  x1 : Vect m a
+) -> Vect (plus m k) a {
+  match x1 {
+    VNil => acc;
+    VCons x xs => rewrite sym (plusSuccV xs acc) { reverseOnto (VCons x acc) xs };
+  }
+}
+
+total fn reverse[implicit n : _, implicit a : Type](xs : Vect n a) -> Vect n a {
+  rewrite sym (plusZeroV xs) { reverseOnto VNil xs }
+}

@@ -4,7 +4,8 @@ CirkaLang は第一段階の **試作B** として、aCHC と並行して作る 
 プロトタイプごとに v0.0.2, v0.0.3, … と版を上げる。プロトタイプ以降は v0.1.0、言語仕様が完全に固定されたら v1.0.0 とする (ADR-024)。
 
 本書は全版に共通する方針と、各版で入れる機能の設計。各版の厳密な仕様は、その版の仕様チケット
-(v0.0.1 は FEAT-0200) で `docs/design/cirkalang/spec-v0.0.N.md` として確定する。
+(v0.0.1 は FEAT-0200) で `docs/design/cirkalang/spec-v0.0.N.md` として確定する。第二段階の最初の版 v0.1.0 は
+[spec-v0.1.0.md](cirkalang/spec-v0.1.0.md) (§9.1)。
 
 ## 1. 目標と性格
 
@@ -348,7 +349,8 @@ trait Monoid (a : Type) where
 ### 9.1 v0.1.0 の構文 (AI-First 構文、FEAT-0303、ADR-151)
 
 v0.1.0 は表層構文を刷新する。目的は、人と AI (コードの生成・修正) が字下げや記号の読み違いなく読み書きできること。移行は段階的に
-行い、既定の切り替えと仕様書 `docs/design/cirkalang/spec-v0.1.0.md` は Phase 1-4 で行う (以後の v0.1.0 の構文への改修は v0.1.X)。
+行い (FEAT-0304〜FEAT-0307)、Phase 1-4 (FEAT-0307) で既定を v2 にし、確定した仕様を [spec-v0.1.0.md](cirkalang/spec-v0.1.0.md) にまとめた
+(以後の v0.1.0 の構文への改修は v0.1.X)。Phase 1-4 は洗練型の健全性の穴 (BUG-0080・0081・0082・0114) も塞いだ (設計判断 34〜39)。
 
 - **明示のブロック**: オフサイドルール (レイアウト) をやめ、ブロックは `{ … }`、並びは `;` で区切る。字下げは意味を持たない。
 - **意味ごとに分けた予約語と記号**: 関数は `fn`、場合分けは `match e { P => e; … }`、多重度は `erased` (0)・`lin` (1)・`many` (ω)、
@@ -368,19 +370,19 @@ v0.1.0 は表層構文を刷新する。目的は、人と AI (コードの生�
   `extern "C" … { … }`・`borrow x as a { … }` / `borrow x as a in r { … }` (領域に名前を付ける)・`borrowIO x as a { … }`・
   `if (c) { … } else if (d) { … } else { … }`・`tests { … }` / `test "name" { … }`。関数・テスト・借用・`if` の枝の本体は
   `do { … }` でもよい (`fn … do { … }`・`test "n" do { … }`)。宣言のブロックの最後の項目の `;` は省ける (`data T { A; B }`)。
-- **構文のモード**: 移行の間は、フロントエンドのフラグ `--syntax=legacy|v2` と `cirka.toml` の `[package] syntax` で選ぶ (既定は
-  legacy = v0.0.7 の構文)。フラグはビルドするパッケージ (または単一のファイルのプログラム) の構文で、その `syntax` より優先する。
+- **構文のモード**: 移行の間は、フロントエンドのフラグ `--syntax=legacy|v2` と `cirka.toml` の `[package] syntax` で選ぶ (既定は v2。
+  legacy = v0.0.7 の構文は `--syntax=legacy` と `syntax = "legacy"` で読む。移行の間の既定は legacy で、Phase 1-4 で v2 にした: 設計判断 44)。フラグはビルドするパッケージ (または単一のファイルのプログラム) の構文で、その `syntax` より優先する。
   依存するパッケージはそれぞれの `syntax` で読む。v2 のパーサはレイアウトを通さずに既存の AST (`ast::Module`) を作り、推敲
   以降の段は構文のモードを知らない。名前解決が構文のモードから受け取るのはモジュールごとの 1 つのことだけ: 型の中の束縛されて
   いない小文字の名前を暗黙に束縛するか (legacy)、報告するか (v2) (設計判断 21)。`impl` の変数の見える範囲もこれで決まる
   (v2 では宣言した変数が後の種で見え、同じ名前の大域の名前を隠す。設計判断 5)。
-- 文法の詳細: Phase 1-1 で解析する範囲を下に書き (FEAT-0304)、v0.1.0 の確定版を `spec-v0.1.0.md` にまとめる。
+- 文法の詳細: Phase 1-1 で解析する範囲を下に書き (FEAT-0304)、v0.1.0 の確定版は [spec-v0.1.0.md](cirkalang/spec-v0.1.0.md) (§2・§3) にまとめた。
 
 #### v2 の文法 (Phase 1-1 の範囲、FEAT-0304)
 
 v2 のパーサ (`crates/cirkalang-syntax/src/parser_v2.rs`) が読む範囲を書く。v2 の構文は legacy と同じ AST を作る。上の方針が決めて
-いない所は、既存の AST に素直に対応する最も簡単な形にした (下の「設計判断」)。v0.1.0 の確定版は Phase 1-4 の `spec-v0.1.0.md`
-で決める。
+いない所は、既存の AST に素直に対応する最も簡単な形にした (下の「設計判断」)。v0.1.0 の確定版は
+[spec-v0.1.0.md](cirkalang/spec-v0.1.0.md) にある (Phase 1-4 で確定した所は、設計判断 34 以降と未決事項の **確定** に書く)。
 
 **字句**: legacy の字句に次の違いがある (`lexer::lex_v2`)。
 
@@ -456,7 +458,7 @@ expr        = "\" lamBinder { "," lamBinder } "=>" expr
                                                                   直後が "->" のとき。リストは "->" の左にならない *)
             | "(" [ mult ] binder ":" expr ")" "->" expr       (* 名前は 1 つ *)
             | arrow ;
-arrow       = opExpr [ "===" opExpr ] [ "->" expr | "=>" expr ] ;   (* => の左は制約 (組で複数)。=== は連ねない *)
+arrow       = opExpr [ "===" opExpr ] [ "->" expr | "=>" expr ] ;   (* => の左が制約の形 (大文字の名前の適用かその組) なら E1002 で `[C a] -> T` を案内する。=== は連ねない *)
 opExpr      = [ "-" ] operand { BinOp operand } ;              (* ラムダのオペランドで終わる *)
 operand     = closed | "\" … | app ;
 closed      = block
@@ -507,8 +509,8 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
 | `data T(a) { C a; D; }` | `data T a = C a \| D` (構築子がすべてフィールドの形で `->` の型がない: 宇宙を推論する短い形) |
 | `data T(a : Type) -> Type { C : T a; }` | `data T (a : Type) : Type where C : T a` |
 | `data P(a : LType, b : LType) -> LType { MkP a b; }`、`data T(a : Type) { A : T a; B a; }` | `data P (a : LType) (b : LType) : LType where MkP : a -> b -> P a b`、`data T (a : Type) where A : T a; B : a -> T a` (`->` の型があるか、型を持つ構築子と混ざると、フィールドの形の構築子は型の形になる) |
-| `trait Ord[Eq a](a : Type) { … }` / `impl[implicit a : K, C a] H { … }` | `trait Eq a => Ord (a : Type) where …` / `impl {a : K} -> C a => H where …` |
-| `impl[implicit a : Type, erased n : Nat, Show a] Show (V a n) { … }` | `impl {a : Type} -> {0 n : Nat} -> Show a => Show (V a n) where …` (多重度のある変数は legacy では書けない。legacy の `impl {a : Type} -> Show a => Show (V a n)` は頭の `n` を多重度 0 で自動で束縛するので同じ。設計判断 5・21) |
+| `trait Ord[Eq a](a : Type) { … }` / `impl[implicit a : K, C a] H { … }` | `trait Eq a => Ord (a : Type) where …` / `impl {a : K} -> C a => H where …` (`implicit` の変数は多重度 0。legacy の `{a : K}` は種が値の型なら ω なので、v2 では `many a : K`。設計判断 41) |
+| `impl[implicit a : Type, erased n : Nat, Show a] Show (V a n) { … }` | `impl {a : Type} -> {0 n : Nat} -> Show a => Show (V a n) where …` (v2 では `implicit` も `erased` も 0 で同じ意味。legacy の `impl {a : Type} -> Show a => Show (V a n)` は頭の `n` を多重度 0 で自動で束縛するので同じ。設計判断 5・21・41) |
 | `C : [implicit m : Nat] -> a -> V a m -> V a (S m);` (構築子) | `C : {m : Nat} -> a -> V a m -> V a (S m)` (legacy では `m` を書かずに自動で束縛できる。設計判断 21) |
 | `effect E(s : Type) { fn op(A) -> R; }` | `effect E (s : Type) where op : A -> R` |
 | `effect E { fn op(x : A, B) -> R; }` | `op : A -> B -> R` (名前はラベルで、型に残らない。設計判断 3) |
@@ -546,20 +548,20 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
 5. 角括弧の項目は、`implicit x : A` (多重度なし)・`erased x : A` などの暗黙の仮引数か、制約 (それ以外の式)。`implicit` なしの
    `x : A` は E1002。型の中でも `[implicit a : Type, Show a] -> B` と書ける (`[` の直後が `implicit` か多重度のとき、または対応する
    `]` の直後が `->` のとき。リストは `->` の左にならないので `[Show a] -> T` も制約。ほかはリスト)。`trait` の角括弧は親トレイトの
-   制約だけ、`impl` の角括弧は変数と制約。`impl` の変数は `implicit` (多重度は legacy の `impl {a : K} ->` と同じく種で決まる:
-   種なら 0、値の型なら ω で、メソッドが実行時に使える。spec-v0.0.6.md §1.2)・`erased` (0)・`many` (ω) で書き、`lin` は E1006
-   (FEAT-0305)。`erased` は値の型の添字を消去する (`impl[implicit a : Type, erased n : Nat, Show a] Show (Vect a n)`。
-   `implicit n : Nat` だと `n` を実行時に渡すので、`n` を消去する関数からは使えない: E0304)。
+   制約だけ、`impl` の角括弧は変数と制約。`impl` の変数は `implicit`・`erased` (どちらも多重度 0。関数の `implicit` と同じ)・`many`
+   (ω。メソッドが実行時に使う値の変数) で書き、`lin` は E1006 (FEAT-0305。FEAT-0307 で `implicit` を 0 に決めた: 設計判断 41。
+   FEAT-0305 では legacy の `impl {a : K} ->` と同じく種で決めていた。spec-v0.0.6.md §1.2)。値の型の変数を実行時に渡すには
+   `many n : Nat` と書く (`impl[implicit a : Type, many n : Nat, Show a] Show (Vect a n)` は `n` を実行時に渡すので、`n` を消去する
+   関数からは使えない: E0304)。添字を消去する `Show (Vect a n)` は `erased n : Nat` (`implicit n : Nat` でも同じ)。
    - 変数の見える範囲: 宣言した変数は後の種・制約・頭で見え、同じ名前の大域の名前を隠す (関数の角括弧と同じ)。legacy の
      `impl {a : K} ->` では種から変数は見えず (E1101)、宣言した変数は頭と制約で名前が見つからないときだけ変数になる
      (spec-v0.0.3.md §2.4。`deriving` が宣言する変数は除く: 設計判断 21)。
-   - 種が前の変数の `implicit` (`impl[implicit k : Type, implicit a : k]`) は、`k` が `Type` なら `a` が型になるので、関数の
-     暗黙引数と同じく 0 (種がその変数で終わる関数の型 `Int -> k` や、その変数で止まった計算も同じ。`List k` は値の型なので ω)。
-     メソッドが実行時に使うなら `many` と書く。
+   - 種が前の変数の `implicit` (`impl[implicit k : Type, implicit a : k]`) も 0 (多重度は種によらない)。メソッドが実行時に使う
+     なら `many` と書く。消去された `impl` の変数をメソッドが実行時に使うと E0304 で、案内は `many` を示す (BUG-0120 が、消去された
+     変数から推論した実行時の暗黙引数も同じ E0304 にした)。
    - 型は実行時に渡せない: `many` を種の変数に付けると E1240 (種を `_` と書いても、頭から種と分かれば同じ)。`many a : k` の
-     インスタンスを `k` が `Type` の所で使うと、その使用が E1240 (内部エラーにしない)。種を `_` と書いた `implicit` の変数は、
-     種が解ける前に多重度を決めるので値の型の変数 (ω) になり、型なら使う所が E1240 になる (BUG-0072。`erased a : _` か、
-     種を書いて `implicit a : Type`)。
+     インスタンスを `k` が `Type` の所で使うと、その使用が E1240 (内部エラーにしない)。種を `_` と書いた `implicit` の変数は 0 に
+     決まるので、BUG-0072 (種が型に解ける `_` の変数も ω になった) は v2 では起きない (legacy は設計判断 41)。
 6. 束縛子は名前 1 つ (`(x : A) -> B`、`(lin x : A) -> B`)。`->` が続かない `(x : A)` は型注釈。
 7. ブロック `{ let …; e }` は純粋な式で、最後の項目が値。動作を並べるのは `do { … }`。本体が 1 つの `do` なら外側のブロックを
    省いて書く: `fn main() -> IO () do { … }`・`test "n" do { … }`・`borrow x as a do { … }`・`if (c) do { … } else do { … }`
@@ -593,7 +595,7 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
 15. 構文のモード: `--syntax=` はビルドするパッケージ (単一のファイルのプログラムでは、そのファイルとそのディレクトリのモジュール)
     の構文で、その `cirka.toml` の `syntax` より優先する (aCHC の `--ownership=` が `achc.toml` より優先するのと同じ。01-architecture.md)。
     依存するパッケージはそれぞれの `syntax`、なければ既定で読み、フラグの影響を受けない。ライブラリ (`lib/cirkalang`) は
-    プログラムの構文によらず `LIBRARY_SYNTAX` (legacy) で読む。既定は `cirkalang_syntax::Syntax::DEFAULT` の 1 か所で切り替える
+    プログラムの構文によらず `LIBRARY_SYNTAX` (v2。FEAT-0307 で legacy から変えた: 設計判断 44) で読む。既定は `cirkalang_syntax::Syntax::DEFAULT` の 1 か所で切り替える
     (`cirka` のフラグとパッケージ、`cirkalang-resolve` の `Options` の既定、`cirka bindgen` の出力の既定 (`cirka::bindgen_syntax`。
     FEAT-0306、ADR-160) が使う)。ローダ (`Loader::load`) はモジュールの本文と
     構文を一緒に返す (読んだファイルと構文が食い違わない。プログラムのファイルが読めずにライブラリの同名のモジュールを読んだときも
@@ -660,8 +662,8 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
       取り込んだモジュールの private な名前は従来どおり E1106。同じ位置の E1101 がすでにあれば報告しない (`effect` の操作の型は
       ハンドラのフィールドの型と同じ位置で、フィールドの E1101 だけが出る)。
     - 関数と構築子の `[implicit x : _]` は legacy の自動の束縛 (`{0 x : _}`: 種を推論し、多重度 0) をそのまま書いたもの。
-      `impl` の角括弧では `[erased x : _]` がそれにあたる (`implicit x : _` は種が解ける前に多重度を決めるので、型の変数を
-      実行時に渡すことになる: 設計判断 5、BUG-0072。未決事項 20)。
+      `impl` の角括弧では `[erased x : _]` がそれにあたる (FEAT-0307 で `implicit` が 0 に決まったので `implicit x : _` も同じ意味。
+      `--to-v2` は書く形を `erased x : _` のままにする: 設計判断 5・41、BUG-0072、未決事項 20)。
     - `deriving` と `effect` が生成するコードは自分の変数を宣言する (両方の構文で同じ): 導出したインスタンスの変数は `data` の
       仮引数 (種は推論し、多重度 0)、`effect` の操作は仮引数ごとの `{0 p : _}` と行の `{0 es : _}`。legacy の自動の束縛と同じ
       順序・位置なので、legacy のプログラムの名前解決の結果と TT は変わらない。ただし、見えている大域の名前と同じ名前の仮引数
@@ -685,8 +687,8 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
     `{result$ : R | (\r => p) result$}` に洗練する。spec-v0.0.4.md §4)。
     - 結果の関数ならほかの書き方も受け付ける (`ensures (\r => p)`・`ensures (isSorted)`)。束縛子 `r` は仮引数を隠してよい
       (`\r` と同じ)。
-    - `\` のない束縛子は `ensures ( … )` の中だけ: `(` の直後が名前か `_` で、その後が `=>` のとき。ほかの所の `x => e` は制約の
-      矢印のままで、ラムダは `\x, y => e`。型を書く束縛子は `ensures (\(r : R) => p)` と書く。決まった名前 (`result`) は使わない
+    - `\` のない束縛子は `ensures ( … )` の中だけ: `(` の直後が名前か `_` で、その後が `=>` のとき。ほかの所の小文字の `x => e` は名前解決が
+      `\` のないラムダとして案内し (制約の矢印は型の中の `C a => T` で、これは E1002 になる。設計判断 41)、ラムダは `\x, y => e`。型を書く束縛子は `ensures (\(r : R) => p)` と書く。決まった名前 (`result`) は使わない
       (本物の変数を隠す暗黙の束縛子になる)。
     - `requires (p)` と `invariant (p)` は `Bool` の述語で、束縛子を持たない (`requires` は関数全体の事前条件。設計判断 25)。
 24. 導入しないもの (FEAT-0305 で確定)。FEAT-0305 では (b) と (c) の `(x, y : A)` だけを診断が案内した。ほか ((a)・(c) の
@@ -706,8 +708,9 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
       `*/` を予約し (演算子の名前にならない。ブロックコメントの外でこれらを含む演算子は使うたびに E1001)、字句解析の後の段で
       ブロックコメントを見つけて、1 つにつき E1001 を 1 回 (`--` の行への書き換えの提案付き) にする。`{-` で始まる式
       (`{-1}`) は、閉じる `-}` がなければ今までどおり読む。
-    - (e) ラムダの記法は `\x, y => e` のまま (`\` のない形は `ensures` の引数だけ。設計判断 23)。ほかの所の `x => e` は制約の
-      矢印として読まれ、`x` が定義されていなければ `\` を案内する E1101 1 つ (`\` を補う提案付き。FEAT-0306) になる。
+    - (e) ラムダの記法は `\x, y => e` のまま (`\` のない形は `ensures` の引数だけ。設計判断 23)。ほかの所の小文字の `x => e` は、
+      `x` が定義されていなければ `\` を案内する E1101 1 つ (`\` を補う提案付き。FEAT-0306) になる。大文字の名前の適用が左にある
+      `C a => T` は制約の矢印として E1002 になる (設計判断 41)。
 25. `requires (p)` は関数全体の事前条件 (FEAT-0305、ADR-156)。legacy (spec-v0.0.4.md §4.1) のように最後の明示的な仮引数を
     洗練しない。それでは仮引数のない関数に書けず、後の仮引数を使う述語・最後の仮引数が消去されるか線形の関数では書けないか
     `--contracts=check` の検査が消え、部分適用 (`map (clamp lo hi) xs`) は義務を持たない。
@@ -848,18 +851,16 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
       案内「write the same refinements in both types: a function value takes other refinements only where it is checked against
       a function type, not inside another type (a list, `IO`, a data type) nor where a type variable stands for its type」を
       付ける (構文を挙げない。`IO (Int -> Int)` の所の `pure (divNZ 10)` も型の変数の所なので E1200)。厳密なのは推敲器の
-      単一化だけ。型の別名は展開しない: 別名で書いた洗練は値の照合でも仮定でも見えない (BUG-0082) ので、展開して等しいと
-      すると `List (nz -> Int)` (`nz = {d : Int | d /= 0}`) の所に `List ({d : Int | d /= 0} -> Int)` の値を渡せ、`check` でも
-      検査なしに 0 で割った (FEAT-0306 のレビュー)。片側だけ別名で書いた洗練は E1200 で、注「the types are the same once
-      their type aliases are unfolded, but a refinement of a function type inside them is written through a type alias on one
-      side only, which is not unfolded there」と案内「write the refinement the same way in both types: through the type alias
-      in both, or written out in both」を付ける (未決事項 31)。データ型の引数の中の洗練 (`List {d : Int | d /= 0}` と
-      `List Int`) は緩いまま (未決事項 27)。
+      単一化だけ。FEAT-0306 では型の別名を展開せず (別名で書いた洗練は値の照合でも仮定でも見えず、展開して等しいとすると
+      `List (nz -> Int)` の所に `List ({d : Int | d /= 0} -> Int)` の値を渡せて、`check` でも検査なしに 0 で割ったため)、片側だけ
+      別名で書いた洗練は E1200 にして注と案内を付けていた。FEAT-0307 (設計判断 35) は洗練を探す所をすべて別名を展開するように
+      し、この E1200 と注を除いた。同じ洗練の別名は通り、違う洗練は普通の E1200 になる。データ型の引数の中の洗練
+      (`List {d : Int | d /= 0}` と `List Int`) は FEAT-0306 では緩いままだったが、FEAT-0307 で変位で比べる (設計判断 34)。
     - 対象外: v2 の `requires` (設計判断 25) は消去される仮引数で、事前条件の違う関数は別の型のまま (含意による部分型はない。
-      未決事項 23)。型の別名で書いた洗練は、強制子の計画でも値の照合でも見ない (要求も仮定もしない。BUG-0082、未決事項 31)。
-      関数の型の仮引数の結果の洗練は、その仮引数の適用の結果について仮定しない (未決事項 29)。
-    - 表示: 洗練型は診断と `--dump=tt` で `{x : A | p}` と表示する (以前は `subsetOf A (\x => p)`)。v2 の形 (`refined(x : A |
-      p)`) で表示するかは、診断が構文のモードを知るかとあわせて決める。
+      未決事項 23)。型の別名で書いた洗練は、強制子の計画でも値の照合でも見る (FEAT-0307、設計判断 35)。関数の型の仮引数の結果の洗練は、
+      その仮引数の適用の結果について仮定する (FEAT-0307、設計判断 38。FEAT-0306 では仮定しなかった)。
+    - 表示: 洗練型は診断と `--dump=tt` で `{x : A | p}` と表示する (以前は `subsetOf A (\x => p)`)。FEAT-0307 で、主ラベルの
+      ファイルが v2 なら `refined(x : A | p)` など v2 の記法で表示することにした (設計判断 42)。legacy の表記は変わらない。
 28. 型を実行時に渡す適用 (FEAT-0306、ADR-159、BUG-0076): 型は実行時に存在しないので、多重度 0 でない仮引数に型を渡す適用は、
     適用の所で E1240「a type is passed at runtime to `Main.h`」にする (以前は Core Lint の内部エラー)。宣言の所の E1240 (種が
     `Type` の ω の仮引数) は、仮引数の型が変数 (`(a : k)`) だと決められないので、`k` に `Type` を渡す `h Type Int` で検査する。
@@ -874,7 +875,9 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
     the parameter `a` of `Main.h` erased (multiplicity 0), or do not pass a type here」(関数か仮引数の名が分からなければ「a
     type exists only at compile time: use it in a type, or pass it to a parameter of multiplicity 0」)。規則は `cirkalang-elab`
     の `runtime_types.rs`。FEAT-0306 の項目 2 からは、案内は変える所 (仮引数ならその関数の宣言、`let` ならその束縛) のファイルの
-    構文で書く (`erased a : …` と `(0 a : …)`、`let erased t = …;` と `let 0 t = …`。設計判断 29)。
+    構文で書く (`erased a : …` と `(0 a : …)`、`let erased t = …;` と `let 0 t = …`。設計判断 29)。名前のない仮引数の案内 (「use it in a
+    type, or pass it to …」。呼ぶ所の誤り) は呼ぶ所のファイルの構文で書く (FEAT-0307。ライブラリが v2 になり、legacy のプログラムが
+    `Prelude.const` や `::` に型を渡すと、v2 にしかない語を案内していた)。
 
 29. 診断の案内 (FEAT-0306 の項目 2、ADR-162): よくある書き誤り (ほかの言語・legacy の書き方) には、エラーを 1 つだけ出し、
     書き換えた例を案内に載せる (1 行 60 文字以下のソースの引用か、`…` の雛形。機械で当てられる提案 `suggestions` も付ける)。
@@ -940,7 +943,10 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
       付け替える (一度に。`f k a` の節で `(a : Int) -> (k : Int)` の頭なら、尺度の `k` は `a`)。
     - 型変数: legacy が自動で束縛した変数 (名前解決が `record_auto_bound` で記録する) を、関数・構築子・`prim`・extern・トレイトの
       メソッドは角括弧の `implicit x : _`、`impl` は `erased x : _` として宣言する (どちらも legacy と同じ意味)。推敲で種が
-      分かれば `Type`・`LType` と書く (`impl` の変数・推敲にエラーのあるモジュール・`--no-sorts` は `_`)。
+      分かれば `Type`・`LType` と書く (`impl` の変数・推敲にエラーのあるモジュール・`--no-sorts` は `_`)。legacy の `impl` が
+      種を書いて宣言した変数 (`impl {n : Int} ->`) は、推敲した辞書の型の多重度で書く: ω なら `many n : Int`、0 なら `implicit`
+      (推敲しないとき (`--no-sorts`、推敲の誤り) は書いた種で決める: 型の種と `_` は `implicit`、ほかは `many`)。頭が束縛した変数は
+      `erased x : _` のまま (FEAT-0307、設計判断 41。`Foreign` の `Eq (CArray n a)` は `many n : Int` になる)。
     - 契約: legacy の `requires` は最後の明示的な仮引数の洗練 `refined(x : A | p)` にする (名前のない仮引数には名前を付ける。
       v2 の `requires` には持ち上げない: 未決事項 35)。`ensures`・構築子の `invariant` はそのまま。
     - 糖衣: `let f x = e` は `let f = \x => e`、入れ子の `let` は 1 つのブロック、`do` の続く `let` は 1 つ、`(x, y : A)` と
@@ -960,19 +966,240 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
       同じコマンドをもう一度実行すれば、すべて変換する (変換の途中のパッケージを残さない)。書いたら
       `cirka.toml` の `syntax = "v2"` (か `--syntax=v2`) を案内する。v2 として読めるファイルは E1011 (「format it with
       `cirka fmt --syntax=v2`」)。
-    - 試験 (`tests/cirkalang.rs` の `cirkalang_fmt_to_v2_*`): 変換したライブラリのモジュールと実行テストを、コマンド
-      (`cirka check/run --syntax=v2`) と、変換したモジュールを読むプロセス内のビルドで検査・実行する。BUG-0074 のプログラムは
-      `--contracts=check` で同じ違反を報告する。ライブラリと tests/ の legacy のソース (失敗の試験を含む) はすべて変換でき、
-      結果は整形済み。例外は試験の表の 5 つ: Prelude なしでだけ正しい 2 つ (未決事項 39)、テストが名前解決できない 1 つ (未決
-      事項 38)、v2 の予約語を変数の名前にした 2 つ (`erased`・`effect`。E1012)。失敗の試験のソースで変換できないものは、それぞれの
-      エラー (E1012 でも内部エラーでもない) になる。`lib/cirkalang/vulkan/Vulkan/Sys.cirka` は bindgen の出力なので変換の対象に
-      しない (v2 は `cirka bindgen --syntax=v2` で作り直す)。
+    - 試験 (`tests/cirkalang.rs` の `cirkalang_fmt_to_v2_*`): 変換した legacy のライブラリの写し (`tests/cirkalang/fmt-to-v2/lib/`。
+      移す前の 27 モジュールを凍結したもの。`Data/{Nat,Fin,Vect,Borrow}`・`Foreign` の 5 つは変換した `.v2` の写しも持ち、ライブラリの
+      モジュールと同じ) と実行テストを、コマンド (`cirka check/run --syntax=v2`) と、変換したモジュールを読むプロセス内のビルドで
+      検査・実行する。BUG-0074 のプログラムは `--contracts=check` で同じ違反を報告する。凍結した legacy のライブラリと tests/ の
+      legacy のソース (失敗の試験を含む) はすべて変換でき、結果は整形済み。例外は試験の表の 5 つ: Prelude なしでだけ正しい 2 つ
+      (未決事項 39)、テストが名前解決できない 1 つ (未決事項 38)、v2 の予約語を変数の名前にした 2 つ (`erased`・`effect`。E1012)。
+      失敗の試験のソースで変換できないものは、それぞれのエラー (E1012 でも内部エラーでもない) になる。`lib/cirkalang/vulkan/Vulkan/
+      Sys.cirka` は bindgen の出力なので変換の対象にしない (`cirka bindgen --syntax=v2` で作り直した: 設計判断 43)。
+      `cirkalang_library_is_formatted` は、ライブラリ (28 ファイル) が `cirka fmt --check --syntax=v2` を通ることを確かめる。
 33. v2 の `fn borrow` (FEAT-0306、ADR-168): v2 の構文は `borrow`・`borrowIO` を `fn` の宣言の名前と import の並びで受け付ける
     (ほかの所では予約語)。v2 のモジュールが `borrow` を定義すると、legacy と同じく、そのモジュールの `borrow x as a { … }` は
     その定義を指す。
+34. データ型と `IO` の引数の中の洗練の比較 (FEAT-0307、ADR-170、BUG-0080、未決事項 27): 推敲器の厳密な比較 (`Ev::strict_refinements`。
+    `primCoerce` のある Prelude で推敲するときだけ) は、データ型とプリミティブの型の構成子の引数の中の洗練を、その引数の
+    変位で比べる。検査器・Core Lint・lowering の評価器は洗練を無視して比べたままにする (洗練の義務は推敲器が置く印と強制子だけから
+    生まれ、洗練が加わる所を推敲器が E1200 にするか印にするので、検査器が仮定する洗練はどこかで示されたか実行時に検査されたものだけ)。
+    - 規則: 共変の引数は洗練を忘れてよい (`List {d : Int | d /= 0}` を `List Int` として使う)。加えるのは E1200 (`List Int` を
+      `List {d : Int | d /= 0}` として使う。要素ごとの義務は作らない)。ただし相手がメタ変数なら、メタ変数が洗練型をそのまま取る
+      (`choose pos ys` の `a`)。反変の引数 (関数の型の仮引数) は逆向き。不変の引数は洗練が同じでなければならない。両側に洗練が
+      あるときは基の型を同じ向きで比べ、述語は同じでなければならない (含意は示さない。含意による部分型付けは設計判断 45)。
+      型の別名は、展開すると型の構成子・関数の型になるときに展開して比べる。
+    - 変位: データ型の仮引数は、構築子の型から全データ型の最小不動点で求める (`elab/variance.rs`。結果は `Program::variances`)。
+      フィールドは共変、関数の型の仮引数は反転、結果はそのまま、型の構成子の引数はその変位と合成する。添字 (`nparams` より後の位置)・
+      型の変数の適用の下・洗練の述語の中・メタ変数・分からないもの・データ型自身の型に出る仮引数・使われない仮引数は不変
+      (分からないものは不変にするので、判断を誤っても健全な側に倒れる)。
+    - プリミティブの型 (`Prim::variance`): 共変は `IO`・`IO1` (動作の結果を取り出すだけ。`primPure`・`primBind`)、`RIO r a`・
+      `Eff es a` の `a` (結果を取り出すだけ。領域 `r` と効果の行 `es` は型の添字で不変)、`Lazy` (`primDelay` が作り `primForce` が
+      取り出すだけ)、`Thread` (`primJoin`)、`Array` (共有された配列は読むだけ。書き込みの `primArrayWrite` は `Unique (Array a)` が要り、
+      `primArrayThaw` は共有された配列を複製する)、`Unique` (ほかに参照がない)。`MVar`・`Chan`・`Cell`・`Ref`・`In`・`RefIn`・`Borrow`・
+      `BorrowIO`・`UArray`・`Handle`・`Arena`・リージョンと能力の引数は書き込める、または添字なので不変で、表にないプリミティブも不変。
+      例: `List`・`Maybe`・`Pair` は共変、`data Pred a = MkPred (a -> Bool)` は反変、`data Endo a = MkEndo (a -> a)` は不変。
+    - 頭がメタ変数の適用 (`?m ?a` と `IO {r : Int | r > 0}`): パターン単一化で解けなければ一階の近似で頭を解き (`?m := IO`)、最後の
+      引数を変位で比べる (`Ev::sub_flex`)。`pure (pos 3)` は `IO Int` として使える。型の別名で展開すると型の構成子の適用になるもの
+      (`myIO a = IO a`) も同じ。対称な単一化 (`Ev::unify`) も、データ型・中立項・構築子の引数の洗練を厳密に比べる (`unify_part`。
+      以前は `subsetOf` を whnf で展開して同じとしていた)。
+    - F2 (結果の型を先に単一化する): 結果の型が明示的な引数に依らず、期待する型のデータ型・プリミティブの型の引数の共変・不変の
+      位置に洗練があるとき、引数を照合する前に結果を期待する型と単一化する (失敗は無視する)。`readPos x = pure x` (`IO {r : Int | r > 0}`)
+      は `x` に印が付き (`verify` では示せないので E0501、`check` では実行時の検査)、`pure (n + 1)` は経路の条件のもとで示せる。反変の位置の
+      洗練は、洗練のない結果をそのまま使えるので先に単一化しない。
+    - ラムダの注釈 (`check_lam`): 注釈を期待する型、期待する仮引数の型を実際の型として比べる (呼ぶ側が期待する型の値を渡すので。
+      以前は逆向きで、緩く比べていた間は違いが出なかった)。`\(xs : List {d : Int | d /= 0}) => …` を `List Int -> …` の所で使うと E1200。
+      不一致を示す向きは変えない (expected はラムダを使う所の仮引数の型、found は注釈)。
+    - 診断: E1200 に、洗練の違う所の型の構成子についての注と案内を付ける: 「a refinement inside the argument of `List` cannot be added
+      without checking the elements」と、`map`・`match` などで要素ごとに検査する案内 (`IO` は結果を束縛して `pure x` で返す案内、ほかの
+      プリミティブは作る所で検査する案内)。反変・不変・述語の違い・型の変数が先に洗練型に解かれていた場合・ラムダの注釈には、それぞれ
+      別の注を付ける。案内は書く人の構文で書く (ADR-162)。
+    - 限界: 洗練を加えられるのは値を 1 つずつ照合する所 (リテラルの要素・`pure` に渡す値・`map` の関数の結果・構築子のフィールド) だけ。
+      述語の含意は示さない。型の変数は最初に照合した値の型 (洗練型ならそのまま) に解かれるので、結果が引数の順に依る
+      (`append nzs ints` は E1200、`append ints nzs` は `List Int` として通る。洗練のない値を先に渡すか、`(nzs : List Int)` と書く。
+      直すには型の変数の下限を集めて後で解く仕組みが要る)。型の別名を通して使うデータ型の仮引数 (別名の本体は変位の計算の後に
+      推敲される) は不変になる。構築子の値の引数は型の仮引数も含めて厳密に比べる (`Refl : forget [1] = [1]` は E1200)。
+    - 既存のプログラム (`lib/`・`tests/`・`bench/`) にデータ型の引数に洗練を加える使い方はなく、期待出力は変わらない。
+      テストは `fail/refine/data_argument_refinements{,_v2}` など (規則別の一覧は BUG-0080)、費用ゼロは
+      `cirkalang_refined_values_cost_nothing`・`cirkalang_preconditions_cost_nothing`・`cirkalang_proofs_remove_checks`。
+35. 型の別名で書いた洗練 (FEAT-0307、ADR-171、BUG-0082、未決事項 31): 洗練を探す所は、メタ変数を解いたうえで型の別名を展開してから
+    探す (`Ev::refinement`・`refinements`・`unalias`・`is_alias`)。別名は、本体を持つ定義で、その型を引数に適用した結果が `Type`・`LType`
+    になるもの (`above n = {x : Int | x > n}` のような引数を取る別名を含む。`prim` とデータ型は展開しない)。
+    - 使う所: 推敲器の値の照合 (`check_refined`)・定義の型からの洗練の除去 (`unrefine`・`unrefined_result`)・強制子の計画・整数リテラルの
+      既定・厳密な単一化 (`unify_part`・`sub_part`)、検査器の仮定 (`walk::subset_layers`。束縛・`let`・フィールド・呼び出しの結果)。
+      `x : nz; x = 0` は直接書いた洗練型と同じ E0501、`d : nz` の `divNZ 10 d` は示せ、`xs : List nz` は `List {d : Int | d /= 0}` の
+      仮引数に渡せる。`hs = gs` (同じ洗練の別名) は通り、違う洗練の別名だけが E1200 (設計判断 27 の別名の注は除いた)。
+    - 打ち切り: 展開は型検査の燃料の内で行い、固定の段数では切らない (切ると洗練を見落とし、健全でない)。入れ子の洗練は 64 層まで
+      探す (`REFINEMENT_DEPTH`)。自身の洗練に展開されつづける別名 (`t = {x : t | True}`、`u n = {x : u (n + 1) | True}`) と、64 層より
+      深い別名の鎖は、定義の所で E1220「the refinements of `t` do not end within 64 layers」にして本体を誤りの項にする
+      (`Elab::endless_refinements`)。洗練を探す途中でスタックの予算が尽きた型も燃料切れとして報告し、印のないまま通さない。
+      使う所で 64 層を超えた型は一般の燃料切れの E1220 になる (注は正確でない)。
+    - 検査器の診断は、示す述語の中の他の洗練の印を省く (`small = {x : nz | x < 10}` に `10` を照合すると `10 < 10`)。E1200 の注のための
+      型の表示は、引数のない別名だけを展開する (比較そのものは引数付きの別名も展開する)。
+    - 費用ゼロ: 別名の洗練は直接書いた洗練と同じく、`contracts/` の費用ゼロの試験 (洗練のない版と MIR・LLVM IR が同じ) に加えた。
+36. トレイトの制約と洗練 (FEAT-0307、ADR-172、BUG-0081、未決事項 28・30): トレイトの制約を持つ関数の暗黙の引数を入れる所
+    (`insert_implicits`) で、制約の型の中の未解決のメタ変数をすべて「基の型だけを取るメタ変数」(`Metas::base_only`) にする。
+    - 印を付ける所: すべてのトレイトの制約 (`Eq`・`Ord`・`Show`・`Num`・`Has`・`Unbox` も)。型の分からない整数リテラルの目標 (`Goal::Int`)
+      には付けず、保留になる整数リテラルの `Num` の目標 (`check_int`) には付ける。`Send` には付けない (インスタンスで選ばず型の構造から
+      決まり、メソッドも持たず、洗練を検査しない値を作らない。付けると `newMVar`・`newChan`・`newMutex`・`spawn` を洗練型で使えず、`MVar`
+      が不変なので E1200 になった。決定からの逸脱)。印を付ける途中でスタックの予算が尽きれば E1220。
+    - 解く所: 印のあるメタ変数は、どこかに洗練を持つ型 (別名は展開して探す。型の構成子・構築子・中立項の引数、関数の型、ラムダの本体、
+      止まった照合の中を含む。`Ev::refined_anywhere`) では解かない。引数として渡した型の関数 (`Wrap nzOf`) は、本体が洗練を与えれば
+      洗練を持つ (自分と洗練のない型だけを使う再帰する型の関数は持たない)。期待する側では、共変に忘れてよい洗練を落とした型で解く
+      (`Ev::strip_refinements`)。不変・反変の位置で洗練型と比べると不一致。解に現れるメタ変数にも印を伝える。
+    - 既定: 関数の値の洗練だけが解く型の変数 (設計判断 27) が印のあるメタ変数なら、洗練をすべて落とした型を既定にする
+      (`trait_goal_on` の特別扱いを置き換えた)。未決事項 30 は基の型のまま: `both (divNZ 10) (\d => d * 2) 5` の `a` は `Int` になり
+      `verify` で E0501、`check` で実行時の検査、束縛子に洗練を書けば通る。
+    - 結果: 洗練型で具体化した制約のある関数 (`maximum`・`sort`・`sum`) の結果は洗練を持たず、洗練が要る所で義務になる (`sum ys` の結果を
+      `divNZ` に渡すと E0501)。洗練を落とせない所 (不変な型の引数) では E1200: 制約のある関数が作る `Cell nz`・`UArray nz`・
+      `Either nz Int` の `do`・`Eff (State nz :: es)`。v0.1.0 の既知の制限 (spec-v0.1.0.md §12。`fail/refine/base_only_invariant{,_v2}`)。
+      E1200 の注は制約のトレイトと適用した大域の名前を言う。
+37. 洗練はインスタンスの解決に関わらない (FEAT-0307、ADR-173、BUG-0114・BUG-0121、未決事項 28): インスタンス (効果のハンドラを含む) を
+    選ぶ型の洗練は、位置付きの E1263「a refined type cannot choose an instance」にする (`elab/refined_instances.rs`)。 <!-- S3-FINAL -->
+    - 洗練: 直接書いたもの・型の別名 (別名の別名も)・引数の中 (`List {d : Int | d /= 0}`)・引数として渡した型の関数の本体の中
+      (`Dflt (Wrap nzOf)`)。
+    - 位置 (ラベルで区別する): `impl` の頭・`impl` の制約・型に書いた制約 (`[C t]`・`C t =>`)・`Has` の効果の引数・スーパートレイト・
+      `impl` の変数の種 (`impl {n : {x : Int | x > 0}} ->`。実行時に渡す `many` も消去される `erased` も。BUG-0121)・使う所。使う所は、
+      探索が基の型の実装を見つけた目標の引数に洗練が残るときで (実装のない目標は今までどおり E1253 や型の不一致)、明示の引数で渡した型・
+      制約より前の引数で解けたメタ変数・整数リテラルの型だけが該当する (ほかは設計判断 36 で基の型になる)。適用した大域の型に書いた制約の
+      洗練は宣言の所で報告済みなので繰り返さない。
+    - 宣言の所の検査は推敲の最後に行う (小文字の型の別名は関数の本体と一緒に推敲されるので、それより前には中身が分からない)。各型は
+      項目 1 つ分の燃料で調べ、尽きれば E1220。同じ位置の同じ種類は 1 回。述語が推敲できなかった型には重ねない。`Send` の制約と `Drop`・
+      `Release` の探索 (値を受け取るだけ) は拒まない。型の別名は `impl` の頭・スーパートレイト・変数の種にはもともと書けない (E1121)。
+    - 案内: 基の型を書き、メソッドの中 (`if`、v2 では `requires` を持つ関数の呼び出し) か値を作る所で検査することを示す。`impl` の変数の
+      種は値を作るのではなく型から照合されるので「or where the values are made」は付けない。`Has` は「the handler of an effect is found by
+      its base type」。洗練が関数型・ラムダ・止まった `match` の中にあるときは型全体を示す。
+    - 探索 (`search`・`head_key`・`impl_key`・`match_val`・`effect_rel`・`overlaps`) は変えない (どこにも洗練が残らない)。洗練の層で
+      照合すること (受け取るだけのトレイトでは洗練を保つ) と、`impl` の変数の種の洗練を使う所で前提条件と同じに証明することは
+      v0.1.X (spec-v0.1.0.md §11)。それまでは洗練された値のインスタンスは基の型のものが選ばれ、メソッドの結果は基の型の値。
+38. 関数の変数の結果の仮定と、尺度の事前条件 (FEAT-0307、ADR-174・175、未決事項 25・29): <!-- S3-FINAL -->
+    - 未決事項 29 (採用): 局所の関数の変数 (引数で受けた関数) を頭とする適用の結果は、大域の関数と同じく、具体化した結果の型の洗練を
+      持つと仮定する (`Tr::stand_in` が変数の型 `Facts::var_types` から作る。`g : Int -> {r : Int | r > 0}` の `divNZ 100 (g x)`・`let y = g x`・
+      `g x + 1` が通る)。仮定するのは値が実行時に計算される所の呼び出しだけ (`Tr::run_time_calls`): 計算されない呼び出し (消去される
+      引数・型・述語・測度の中) は、関数が止まらないかもしれないので仮定しない (決定からの逸脱。大域の関数は消去される値の中では
+      全域でなければならないが、変数はそう分からない)。関数を渡す所では強制子 (設計判断 27) の義務が結果の洗練を課す。
+      `apply neg 5` (`neg : Int -> {r : Int | r < 0}` を `Int -> {r : Int | r > 0}` の所で使う) は E0501。
+    - 未決事項 25 (採用): `decreasing` と、測度を探す `Int`・`Nat` の仮引数の検査は、関数の事前条件と仮引数の洗練を仮定する
+      (自己呼び出しの所で束縛子が教えること `Walker::assumed` をすべて仮定する。それより多いが健全)。`requires (n >= 0)` と `if (n == 0)`
+      の再帰が通り、減らない尺度は今までどおり E0502。両方の構文で同じ (legacy の `requires` も仮引数の洗練として仮定される)。各呼び出しは
+      事前条件を証明するか `check` で実行時に検査する (検査が走らない所は設計判断 39 で E0501)。`off` は利用者が契約を免除する選択。
+      以前に通ったプログラムの意味は変わらず、受け付けるプログラムが増える (CHANGELOG に書く)。
+    - 反例の SMT の変数名は、同じ名前の変数がいくつかあるとき最初の (いちばん低いレベルの、仮引数の) 変数を名前のままにする
+      (以前はすべてに `$レベル` を付けた)。
+39. 消去される引数の洗練の検査 (FEAT-0307、ADR-176、BUG-0075): 洗練の印 (`RefineSite`) の「検査が決して走らない」(`erased`) と、新しい
+    「実行される適用の消去される引数そのもの」(`hoist`) を分ける。 <!-- S3-FINAL -->
+    - `hoist`: `infer_app` が消去される引数を検査するとき、直接の引数であることと適用が走るかを渡し (`Elab::direct_arg`・`direct_now`)、その
+      引数の部分集合型のすべての層の印 (型の別名の層・後で決まる整数リテラルの洗練・遅れた値の印) が受け取る。引数の中の値
+      (`half (if c then a else 1) 3` の `a`) は受け取らない。`--contracts=check` と決められない義務 (W0503) では、示せない `hoist` の印を
+      v2 の事前条件と同じく適用の前の正格な `let pre$ = checkContract {a} p msg v in …` で検査する (`refine::insert`。引数には印を外した値を残す)。
+      この検査は実行時のコードなので、述語か値が消去される変数を使えば E0501「cannot be checked at run time: it uses the erased `m`」。
+    - `erased` (型の中・`let 0` の値・型である定義・消去される引数の中の分岐・走らない適用の消去される引数・検査されない述語の中) の
+      示せない印は、W0507 ではなく E0501「cannot be checked at run time: the value is erased」(注は適用なら「the application is erased」、
+      述語の中なら「it is in a predicate that is not checked at run time」。案内は、証明するか事前条件にすること)。`verify` は今までどおり。
+    - 示せた印と `--contracts=off` には何も足さない (MIR・LLVM IR は洗練のない版と同じ。`cirkalang_refined_values_cost_nothing` に
+      `erased_args` を加えた)。既知の制限: 適用の前で検査する引数の値の中の印 (`total` な `idPos` を使う `half (idPos a) 3` の `idPos` の仮引数)
+      は、前の検査が値を計算するときにも走らない印として扱うので、示せなければ `check` でも E0501 (健全な側)。
+40. トレイトのメソッドと `effect` の操作の契約 (FEAT-0307、BUG-0073): 局所の部分だけを直した。
+    - 関数もトレイトのメソッドも使わない (`primLeInt` のような primitive だけの) メソッドの洗練 (部分集合型の仮引数・結果・`ensures`・
+      legacy の `requires`) は、関数の契約と同じく働く: 呼び出し側の義務 (`sz 3 0` は「the refinement `1 <= 0` does not hold」)、
+      `impl` のメソッドの仮引数の仮定、実装の結果の義務、呼び出し側の結果の仮定 (`divNZ 100 (sz 3 n)` が通る)。`--contracts=check` では
+      示せない義務が実行時の検査になる。v2 のメソッドは `requires` を持たない (E1008) ので、部分集合型の仮引数で書く。
+      テスト: `run/v010/trait_method_contracts{,_v2}`・`verify/fail/trait_method_contracts{,_v2}`。
+    - `ensures` の E1121 の後に E1200 を重ねない (推敲器の `infer_lam` が、誤りの出た本体の結果のメタ変数を誤りの値に解く)。
+    - legacy の `effect` の操作の `requires` は v2 と同じ E1008 (「an operation of an `effect` has no precondition」)。
+    - 関数やトレイトのメソッド (`>`・`==` など) を使うメソッドの洗練は E1121 のまま。メソッドの型は関数とトレイトのメソッドを型で使える
+      ようになる前に検査するので使えない。未決事項 26 とあわせて v0.1.X。
+41. v2 の宣言の記法 (FEAT-0307、ADR-177、BUG-0072・BUG-0120、未決事項 8・19): 設計判断 5・21 を次のとおり改める。
+    - 制約は角括弧だけ (未決事項 8): 型の中の `C a => T` と `(C a, D b) => T` (`=>` の左が大文字の名前 (修飾してもよい) の適用か
+      その組) は E1002「constraints are written in brackets in the v2 syntax」(ラベル「a constraint before `=>`」。組は「constraints
+      before `=>`」)。案内は書き換えた型 (`[Show a] -> a -> String`。長いか複数行なら `[C a] -> T`)、提案は `C a =>` を `[C a] ->` に置き換える
+      正確な編集で、当てると同じ AST になる。エラーの後も instance 引数として読み続ける。小文字の `x => e` は従来どおり (名前解決が
+      `\` を案内する)。適用していない大文字の名前 (`A => e`) は制約とは見なさない。`impl C a => C (T a)` は従来どおり (「expected `{`」と
+      角括弧の案内)。`Has` を実装する E1259 の案内は v2 のファイルでは角括弧で書く。
+    - 略記なし (未決事項 19 の (i)): `[implicit a]` (`erased`・`lin`・`many` も) は E1002「expected `:`, found `]`」(`,` が続けば「found `,`」)
+      で、案内は書いた語で「write `implicit a : Type`, or `implicit a : _` to infer the sort」。実行時に渡す語 (`many`・`lin`) には「write
+      `many k : A` with the type of `k`, or `many k : _` to infer it」 (`Type` を勧めると従うと E1240 になるため)。提案は付けない。束縛子は
+      種 `_` として読み続ける。
+    - `impl` の変数 (未決事項 19 の (ii)、B1): v2 の `implicit` と `erased` は多重度 0、`many` は ω、`lin` は E1006。名前解決
+      (`cirkalang-resolve` の `impl_head_v2`) が v2 のモジュールの `impl` の変数に多重度を与える (`rast::ImplVar::mult`。AST の `mult` は
+      `implicit` では `None` のままなので、`cirka fmt` は書いたとおりに残す)。推敲器 (`impl_sig`) は宣言した多重度をそのまま使う
+      (`deriving` が宣言する変数は両方の構文で `None` のままで、推敲器が 0 にする)。
+    - legacy の `impl` は種で決めるままで、BUG-0072 を直す (spec-v0.0.6.md §1.2): 種を書いた変数 (`impl {n : K} ->`) は、頭を検査した後に
+      解けた種で決める。種 (`Type`・`LType`・それで終わる関数の種)・前の変数・まだ解けないメタ変数は 0、値の型なら ω。頭が束縛する変数は 0。
+      決める時は定義のメタ変数を解き終えた後 (`solve_pending(true)`。リテラルの既定もここで決まる。`Val (n = 3)` の `3` の `Int`)。頭が型に
+      解く `_` は 0 になるので、インスタンスを使う所が型を実行時に渡す (以前は内部エラーになり得た) ことがなくなった。
+    - 案内: メソッドが消去された `impl` の変数を実行時に使う E0304 は、種が値の型なら `impl` の構文の言葉で渡し方を案内する (v2「declare it
+      `many n : Int` in the `impl` to pass it at run time」、legacy「declare it in the `impl` to pass it at run time: `impl {n : Int} -> …`」)。
+      インスタンスを使う所が消去された変数を渡す E0304 の案内は、v2 では「bind `n` with `many`」。`--contracts=check` で、メソッドの実行時の
+      検査が `impl` の消去された値の変数を使う E0501 の案内は、`impl` での宣言の仕方を書く (`tt::Program::impl_var_decls`)。
+    - BUG-0120: 消去された変数から推論した、実行時に渡す暗黙引数 (v2 の `[many k : Int]`、legacy の `{ω k : Int}`) は、TT Lint の内部エラーでは
+      なく、名前で使ったのと同じ E0304 (「erased variable `n` is used at runtime by the implicit argument `k` of `Main.widthOf`」)。型の中の
+      `if`・`match` から推論した値は、分岐が 2 つ以上なら `match` する値を実行時に使うとして調べる。
+    - `cirka fmt --to-v2` は設計判断 32 のとおり。理由: `implicit` が関数と `impl` で違う意味になると読み違える。`impl` の変数を実行時に渡すのは
+      稀 (ライブラリでは `Foreign` の 2 つだけ) なので `many` で明示する方が読みやすい。略記は種の推論に頼るので、誤りが離れた所に出る。
+42. 診断と `--dump=tt` の記法 (FEAT-0307、ADR-178、未決事項 34): 推敲した項 (TT) の表示 `tt::print_term` は記法の引数 `tt::Notation`
+    (`Legacy`・`V2`) を取る。legacy の記法の出力はバイト単位で従来と同じ。v2 の記法は、v2 の構文に書き方がある形をその書き方で表示する
+    (左が legacy、右が v2): `{x : A | p}` → `refined(x : A | p)`、`(0 x : A) ->`・`(1 x : A) ->` → `(erased x : A) ->`・`(lin x : A) ->` (ω は書かない)、
+    暗黙の束縛子は続くものを 1 つの角括弧にまとめる (`[implicit a : Type, Show a, many k : Int, lin u : Int] ->`。多重度 0・1・ω は
+    `implicit`・`lin`・`many`。instance 引数は制約 `Show a`。前提条件の束縛子で角括弧を閉じる)、`Equal x y` → `x === y` (演算子より弱いので
+    被演算子では括弧)、`let x = v in e` → `{ let x = v; e }` (続く `let` をまとめる。多重度は `let erased`・`let lin`)、`case e of { … }` →
+    `match e { … }`、2 つの被演算子に適用していない演算子は値なので括弧に入れる (`- 10` → `(-) 10`)、パターンのフィールドは v2 の書き方で
+    束縛する (消去されたフィールドも `S k`。演算子の構築子は `y :: ys`)。
+    - 表示専用の形: どちらの構文にも書き方がないもの (型の中の前提条件 `{requires p} ->`・暗黙のラムダ `\{x} => e`・どちらのパターンも書かない
+      暗黙のフィールド `{x}`) は、両方の記法で同じ。設計判断 25 の型の表示はそのまま。
+    - どの記法か: 診断は主ラベルのファイルの構文の記法 (`tt::Program::notation_of(file)`)。v2 のプログラムが import する legacy のモジュールの中の
+      誤りは legacy の記法。位置のない (dummy の) 所はプログラムの記法 (ルートのモジュールの構文 `Program::root_file`・`notation()`)。
+      `--dump=tt` と TT Lint の内部エラーはプログラムの記法なので、v2 のプログラムの `--dump=tt` では Prelude などの legacy の
+      モジュールの定義も v2 の記法になる。検査器の洗練の義務の表示は、検査する所 (`RefineSite::span`) のファイルの記法。
+    - 実行時の文: `--contracts=check` で実行時の検査が失敗したときの文 (「contract violated in `Main.use`: …」) も、検査する所のファイルの記法で
+      洗練を表示する (コンパイル時の警告 W0507 と実行時の文が同じ形になり、失敗から警告をたどれる)。結果として、FEAT-0306 の双子
+      (`tests/driver.rs` の `twin_agrees`) は、述語に `if`・`match`・`let` がある検査の失敗を報告に出せない (それが要るテストは `-- v2-only:`
+      で理由を書く)。反例から展開された定義の値を省く判定も記法ごと (legacy は文字列 `case ` を含む値、v2 はキーワード `match` を語として含む値)。
+    - 範囲外: 項の表示ではない、診断の文と案内に書き込んだ legacy の言葉 (E0301 の「bound with multiplicity ω」と `(1 x : A)`・
+      `{a : LType}`・能力の `(0 c : Cap FileSystem) ->`・E1240 の「multiplicity 0」・E1250 の `x = y`・E0507・E0304・E0303・E0305) は v2 のファイルでも
+      legacy のままで、BUG-0122 で扱う。
+    - 理由と退けた案: 診断が示す型や項を、v2 のソースにそのまま写せる。legacy の記法の多くの形は v2 では構文の誤り (`ω` は E1001、`{x : A | p}` と
+      `{a : K} ->` は E1002)。(1) 両方の構文で 1 つの記法 (どちらかの構文で書く人に、そのファイルに書けない形を見せる)、(2) どちらの構文でも
+      ない表示専用の記法 (どちらのソースにも写せず、読む形が 3 つになる) は採らない。
+43. `cirka bindgen --syntax=v2` の整形 (FEAT-0307、ADR-179、未決事項 32): `cirka-bindgen` (共通基盤) は CirkaLang の整形器に依存しない
+    (原則 6)。CLI に整形の関数を受け取る口 `cli::main_with_format(tool, args, lang, default, format_v2: Option<FormatV2>)`
+    (`FormatV2 = fn(&str) -> Result<String, String>`) を置き、`cirka` の `main` が `cirka::format_bindgen_v2` を渡す。`main_with_default` と
+    `achc bindgen` は渡さない。整形するのは CirkaLang の v2 の出力だけ (`-o` のファイルにも標準出力にも)。
+    - `cirka::format_bindgen_v2` は `cirka fmt` と同じくコンパイラのスタック (`cirka_driver::cli::STACK_SIZE`) のスレッドで
+      `cirkalang_fmt::format_v2` を呼ぶ。整形できない理由は最初のエラーの文と位置、整形器のパニックは「the formatter panicked」。
+    - 整形できないとき (bindgen か整形器の不具合) は、表示したままの文を書いて警告「the declarations are written unformatted」(note: 整形器が
+      整形できない理由、help: 宣言は揃っていて違うのは配置だけなので報告してほしい) を出し、終了コードは 0。`--error-format=json` では同じ診断を
+      JSON で書く。
+    - 計測 (Docker のリリースビルド、`vulkan_core.h` (VK_HEADER_VERSION 275)、`--syntax=v2 --module=Vulkan.Sys --link=vulkan`、3 回ずつ交互。
+      4 コアで負荷平均 7.7〜8.9 の中で測ったのでばらつきが大きい): 整形する bindgen は中央値 2.30 s (1.95〜4.35 s)・ピーク RSS 約 152 MB、整形しない
+      版は 1.10 s・約 88 MB。出力は 30,826 行 (整形しない版 21,649 行)・100 桁を超える行 194 (2,502)。`cirka fmt --check` は整形した出力が 0.82 s・
+      約 81 MB で終了コード 0。その出力を import する `cirka check` は中央値の比 1.04 (ばらつきの中)・ピーク RSS はどちらも約 446 MB。
+      残る 194 行は整形器が分けられない項目 (`const` 131 行・`type` 31 行・ビットフィールドの行末の注釈 19 行・名前の長い列挙の定数)。
+    - `lib/cirkalang/vulkan/Vulkan/Sys.cirka` は、この整形した v2 の出力 (30,826 行・1,028,473 バイト。legacy の出力は 20,392 行・982,060 バイト)
+      で作り直した。`bindgen_system_headers` が v2 の出力を整形して比べ、legacy の出力と宣言ごとに比べる (`same_declarations_by`)。
+44. 既定の構文・ライブラリ・版・テストの印 (FEAT-0307、ADR-169、未決事項 12): 既定の構文 (`Syntax::DEFAULT`) を v2 にする。ライブラリ
+    (`lib/cirkalang/` の 28 ファイル) は v2 で書き (`cirka fmt --to-v2` で変換。手の修正は注釈の中の legacy の書き方の例だけ)、`LIBRARY_SYNTAX` を
+    v2 にする (同じコミット)。`edition` は `"0.1.0"` の完全一致だけで、エラーの案内は `edition = "0.1.0"` と legacy のソースの
+    `syntax = "legacy"` を示す。
+    - ゼロ変化の確認: 書き換えの前後で、bench の CirkaLang 14 本と run テスト 134 本の `-O2 --emit=llvm` が 148 ファイルすべて同じ。ライブラリの
+      API は変わらない (変換は AST を変えない)。ライブラリの注釈の legacy の書き方は v2 にした。
+    - Prelude の `show` (BUG-0111): `String` と `List` の `show` を `Data.String` の連結と同じ 2 パス (バイト数を数え、1 度だけ確保して書き込む)
+      にした。出力はバイト単位で同じ。120,000 B で 1,571.6 → 7.3 ms (確保 240,006 → 6)。回帰試験は確保の数の上限 (`-- max-allocs:`。時間の上限は
+      置かない)。BUG-0112・BUG-0113 (Core の簡約) は共通基盤にかかるので v0.1.X に送る。
+    - テストの印: ハーネスはテストのソースの構文を、(1) ヘッダ `-- syntax: v2|legacy`、(2) 名前 (`.v2.cirka`・`parse-v2/`・`fail/syntax-v2/` は v2、
+      ヘッダを書けない `bindgen/gen/<case>.cirka` と `fmt-to-v2/` は legacy)、(3) 最も近い `cirka.toml` の `syntax`、(4) 既定の順で決める。
+      `cirka` はヘッダを読まないので、テストは `--syntax=` に直して渡す (`cirka_integration::syntax_flag`)。既定を v2 にする前に、既定に頼って
+      legacy と読まれていたテストのソースのすべて (299 ファイル) に `-- syntax: legacy` を付け、legacy のパッケージ 15 の `cirka.toml` に
+      `syntax = "legacy"` を加えたので、既定の切り替えでテストは変わらない。v2 に移すファイルは変換のとき印を外す (`--to-v2` は注釈を
+      写すので印が残る)。失敗のテストは、診断が「他方の構文で読んでいる」(E1011、または「, but it is read in the」を含む注記) と言うなら、
+      期待出力と比べる前に失敗にする (`read_in_its_syntax`。印を残したまま変換したファイルが E1011 を期待出力にして何も確かめなくなるのを防ぐ。
+      わざと他方の構文で読む `fail/syntax-mode/` と `packages/wrong_syntax` だけは除く)。
+45. 変えないと決めたもの (FEAT-0307): 未決事項 9 (`with`・`rewrite` はブロックの形のまま、`===` は演算子より弱く `->` より強く連ならない)、10 (`= "sym"`。
+    `type`・`const`・`packed`・`link`・`as` は文脈の語)、22・35 (legacy の `requires` は最後の明示的な仮引数の洗練のまま。`--to-v2` は `refined(…)` に書き、
+    v2 の `requires` に持ち上げる `--lift-requires` は入れない)、23 (含意による部分型付けは入れない。`ensures` は関数型の結果では最後の結果を洗練する。
+    `requires` の違う関数は別の型のまま)。BUG-0050 (FEAT-0300 のメモ): `exit` の終了コードは `Int` のまま (0〜255 はそのまま、ほかは 255。ADR-137)。
+    ランタイムの `cirka_exit_signal` は標準ライブラリに出さない。`ExitCode` の型は FEAT-0301 (v0.1.X)。
 
-**Phase 1-2 への未決事項** (Phase 1-1 で残したもの。Phase 1-2 (FEAT-0305) で決めたものに **確定**、後の段に移したものに
-その段を付けた):
+**Phase 1-2 への未決事項** (Phase 1-1 で残したもの。Phase 1-2 (FEAT-0305)・Phase 1-3 (FEAT-0306)・Phase 1-4 (FEAT-0307) で決めたものに **確定**、
+**v0.1.X に送る** ものは spec-v0.1.0.md §11 の対象外、**既知の制限** は §12):
 
 1. **確定** (導入しない。設計判断 24 (a)、FEAT-0305): 呼び出しの形: `f(x, y)` を多引数の呼び出しにするか (組への適用のまま)。
    `impl Convert(Int, String)` や制約 `[Convert(a, b)]` も同じ問題。並置と括弧の呼び出しを混ぜると組の型 `Show (a, b)` と区別
@@ -992,14 +1219,20 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
 7. **確定** (ラベル。設計判断 3、FEAT-0305): `effect` の操作の仮引数に名前を書ける。名前はラベルで、操作の型は名前のない引数の
    型 (シグネチャの残りで使うと E1122)。多重度・`refined`・角括弧は E1122 のままで、操作の型で使える型変数は `effect` の仮引数
    だけ。
-8. **Phase 1-4** (Phase 1-1 の形のまま。`spec-v0.1.0.md` で確定する): 制約の書き方: 角括弧 `[Eq a]` と型の中の `Eq a => T` の
+8. **確定** (FEAT-0307、ADR-177、設計判断 41) (Phase 1-1 の形のまま残した所): 制約の書き方: 角括弧 `[Eq a]` と型の中の `Eq a => T` の
    両方がある。`trait` の親トレイトの位置 (`trait Ord[Eq a](a : Type)`)。
-9. **Phase 1-4** (同上): `with` / `rewrite` の形と、`===` の結合の強さ (今は演算子より弱く `->` より強い。legacy の `=` と同じ)。
-10. **Phase 1-4** (同上): extern のシンボル名の書き方 (`= "sym"`) と、`type`・`const`・`packed`・`link`・`as` を予約語にするか。
+    結論: 制約は角括弧だけ。型の中の `C a => T` は E1002 で `[C a] -> T` を案内して提案する (読み続けるために instance 引数として読む)。
+    小文字の `x => e` は従来どおり (名前解決がラムダの `\` を案内する)。スーパートレイトは `trait Ord[Eq a](a : Type)` のまま。
+9. **確定** (変えない。FEAT-0307、設計判断 45): `with` / `rewrite` の形と、`===` の結合の強さ (今は演算子より弱く `->` より強い。legacy の `=` と同じ)。
+    結論: `with e { … }`・`rewrite p { … }` はブロックの形のまま。`===` は演算子より弱く `->` より強く、連ならない (E1002)。
+10. **確定** (変えない。FEAT-0307、設計判断 45): extern のシンボル名の書き方 (`= "sym"`) と、`type`・`const`・`packed`・`link`・`as` を予約語にするか。
+    結論: シンボル名は `= "sym"`。`type`・`const`・`packed`・`link`・`as` と `test`・`tests` は文脈の語で、予約語にしない。
 11. **確定** (FEAT-0305、FEAT-0306): ブロックコメントは導入しない (設計判断 24 (d))。`/*` と `*/` は予約し、ブロック
     コメントは E1001 にする (ADR-164)。構築子の演算子 (`(::) : a -> List a -> List a;`) と
     フィールドの形の構築子 (`C a b;`) は今の書き方のまま。
-12. **Phase 1-4**: 既定を v2 にする時期と、ライブラリを v2 に書き換えて `LIBRARY_SYNTAX` を変える時期。
+12. **確定** (FEAT-0307、ADR-169、設計判断 44): 既定を v2 にする時期と、ライブラリを v2 に書き換えて `LIBRARY_SYNTAX` を変える時期。
+    結論: 既定の構文とライブラリの構文を v2 にする (ライブラリの書き換えと `LIBRARY_SYNTAX` の変更は同じコミット、既定の切り替えは
+    その後)。`edition = "0.1.0"` は完全一致だけ。
 13. **確定** (FEAT-0306、設計判断 29、ADR-162。下の候補はすべて加えた): ほかの言語の書き方への案内をどこまで増やすか。Phase 1-1 では設計判断 17 のもの (`let mut`・`private import`・
     `impl C a => …`・トップレベルの `struct` など) を加えた。`return`・`x: i32`・`&x`・`match` の選択肢を `,` で区切るなどは未定。
     Phase 1-2 で加わった候補: `f(x, y)` (組が見つかった E1200 に並置の呼び出しを案内する)、`ensures (result …)` (結果を名付ける
@@ -1015,88 +1248,113 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
     (設計判断 15)、既定を v2 にすると一緒に変わる。生成したモジュールを legacy の別のパッケージに置く回避策は要らない。v2 の
     出力は v2 だけの予約語と `test`・`tests`・`property` の名前も避け、表せない型の注釈は行末の `-- unsupported: …` に書く
     (08-ffi.md §6)。Phase 1-4 は `lib/cirkalang/vulkan/Vulkan/Sys.cirka` を `--to-v2` で変換せず `--syntax=v2` で生成し直す
-    (legacy の出力と同じ宣言になることを試験で確かめている)。
+    (legacy の出力と同じ宣言になることを試験で確かめている)。FEAT-0307 で作り直し、出力は `cirkalang-fmt` で整形する (設計判断 43)。
 16. **確定** (FEAT-0306、ADR-163。E1011): legacy のモードで v2 のファイルを読んだときの案内はない (`fn` などが名前として読まれ、分かりにくい構文エラーに
     なる)。legacy の診断を変えると legacy のスナップショットが変わるので、v2 の形を見つけたら `--syntax=v2` を案内することを
     診断の段 (Phase 1-3) で検討する。
 17. **変えない** (既知の制限): タブを含む行の診断のキャレットの位置は `cirka-diagnostics` の `str_width` (タブを幅 4 と数える)
     による。端末のタブの幅と違うとずれる (以前からの問題。v2 ではタブそのものがエラーで、診断は最初のタブの並びだけを示す)。
-18. スコープを持つ型変数: 角括弧で宣言した型変数を本体 (`let y : a = x;`・ラムダの束縛子の型) で使えるようにするか。今は
+18. **v0.1.X に送る** (FEAT-0307、spec-v0.1.0.md §11): スコープを持つ型変数: 角括弧で宣言した型変数を本体 (`let y : a = x;`・ラムダの束縛子の型) で使えるようにするか。今は
     両方の構文で本体からは見えず E1101 (FEAT-0305 の設計判断 21 では扱わない。Phase 1-3 以降)。
-19. 型変数の宣言の略記 (`[implicit a]` で種を推論する。今は E1002 で、`[implicit a : _]` と書く) と、`impl` の角括弧の `implicit`
+    結論: v0.1.0 の範囲を広げないため、v0.1.X で検討する。今は両方の構文で E1101 のまま。
+19. **確定** (FEAT-0307、ADR-177、設計判断 41、BUG-0072): 型変数の宣言の略記 (`[implicit a]` で種を推論する。今は E1002 で、`[implicit a : _]` と書く) と、`impl` の角括弧の `implicit`
     の多重度を関数と同じく 0 にするか (今は legacy と同じく種による。種が前の変数なら 0。値の型の変数を実行時に渡すには
     `many`、消去するには `erased`。設計判断 5)。`spec-v0.1.0.md` で決める。種を `_` と書いた `implicit` の変数 (BUG-0072) も
     この判断に関わる。
+    結論: (i) 略記 `[implicit a]` は入れない (E1002。案内は `implicit a : Type` か `implicit a : _`)。(ii) v2 の `impl` の `implicit` は
+    多重度 0。実行時に渡す変数は `many n : K`。legacy は種で決めるままで、種が `_` の変数は頭を検査した後に決める。
 20. **確定** (FEAT-0306、設計判断 32、ADR-167): `cirka fmt --to-v2` は legacy が自動で束縛した変数をすべて宣言して書く: 関数と
     構築子は `[implicit x : _]`、`impl` は `[erased x : _]` (どちらも legacy と同じ意味: 種を推論し、多重度 0)。推敲で種が
     分かれば `implicit x : Type` などと書く (`impl` の変数は `_` のまま)。
 21. **確定** (FEAT-0306、設計判断 30・31、ADR-165・166): `cirka fmt` / `--to-v2` は、Phase 1-2 で確定した形を正規の形として
     出力する。`effect` の操作などのラベルは AST を変えずに表層の表に持ち、整形で失わない。
-22. **Phase 1-4** (設計判断 25): legacy の `requires` も関数全体の事前条件にするか。ライブラリを v2 に書き換える時期 (未決事項 12)
+22. **確定** (変えない。FEAT-0307、設計判断 45) (設計判断 25): legacy の `requires` も関数全体の事前条件にするか。ライブラリを v2 に書き換える時期 (未決事項 12)
     にあわせる (legacy の診断とスナップショットが変わる)。
-23. 事前条件は 1 階: `requires` の関数を関数型の仮引数・結果の位置で使うときは、名を挙げる仮引数を渡すか、ラムダに書く (設計
+    結論: legacy の `requires` は最後の明示的な仮引数の洗練のまま (legacy の診断とスナップショットを変えない)。ライブラリは
+    `--to-v2` が書く `refined(…)` で v2 にした。v2 の `requires` への持ち上げは未決事項 35。
+23. **確定** (FEAT-0307、設計判断 45): 事前条件は 1 階: `requires` の関数を関数型の仮引数・結果の位置で使うときは、名を挙げる仮引数を渡すか、ラムダに書く (設計
     判断 25)。事前条件の違う関数は別の型で、述語の含意による部分型 (弱い事前条件の関数を強い事前条件の関数の所で使う) はない
     (ラムダに書く。入れるかは Phase 1-4)。洗練された仮引数 (`refined(…)`・legacy の `requires`) を持つ関数の値は、洗練の
     違う関数の型の所で強制子になり義務を持つ (設計判断 27。以前は義務がなく、`map (divNZ 10) xs` が 0 の検査のない除算に
     なった: BUG-0074、FEAT-0306 で修正)。`ensures` は関数型の結果では最後の結果を洗練する (宣言した `R` そのものではない。v2
     で `R` を洗練するかは Phase 1-4)。
-24. `--contracts=check` の検査の述語が呼び出し側の線形の変数を使うと、その値は検査と呼び出しの 2 か所で使われる (参照数で
+    結論: 含意による部分型付けは v0.1.0 に入れない (spec-v0.1.0.md §11)。`ensures` は関数型の結果では最後の結果を洗練する。
+24. 既知の制限 (FEAT-0307、spec-v0.1.0.md §12): `--contracts=check` の検査の述語が呼び出し側の線形の変数を使うと、その値は検査と呼び出しの 2 か所で使われる (参照数で
     正しく動き、リークもない (`lin xs` の `requires (length xs > d)` で確かめた) が、多重度の規則の外で、一意な値の再利用を
     妨げうる。洗練型の値の検査も同じ)。名前の過大な近似による置き場所 (設計判断 25) は、束縛子が仮引数を隠す述語で部分適用を
     必要以上に制限することがある。
-25. 尺度 (`decreasing`) の検査は、経路の条件と `Nat` が負でないことだけを仮定し、事前条件 (と仮引数の洗練) を仮定しない
+25. **確定** (採用。FEAT-0307、ADR-175、設計判断 38): 尺度 (`decreasing`) の検査は、経路の条件と `Nat` が負でないことだけを仮定し、事前条件 (と仮引数の洗練) を仮定しない
     (以前から。`cirkalang-check` の `measure::check`。legacy の `requires` も同じ)。`requires (n >= 0)` の関数の `if (n == 0)`
     で止める再帰は、尺度 `n` が負でないことを示せず E0502 になる (`if (n <= 0)` と書く)。事前条件を尺度の仮定に加えるかは Phase 1-4 (`spec-v0.1.0.md`)。
-26. **Phase 1-4 以降** (設計判断 26): 関数以外の宣言の型で関数やトレイトのメソッドを使うこと (構築子の添字を関数で計算する
+    結論: 尺度の検査は関数の事前条件と仮引数の洗練を仮定する (両方の構文。legacy の `requires` を含む)。受け付けるプログラムが増える。 <!-- S3-FINAL -->
+26. **v0.1.X に送る** (FEAT-0307、spec-v0.1.0.md §11) (設計判断 26): 関数以外の宣言の型で関数やトレイトのメソッドを使うこと (構築子の添字を関数で計算する
     `Vect a (double n)`・`trait` のメソッドの洗練) と、関数の型の中で関数の定義を計算すること。宣言の型も依存の順に推敲し、
     型が要る本体を先に推敲すれば扱えるが、推敲の段の構造 (データ型・構築子・トレイト・関数の型を段ごとにまとめて推敲する) を
     作り直す。型の循環 (E1123) を相互定義として受け付けるかも同じ時に決める (型が互いの値に依存するので、全域性と展開の順の
     規則が要る)。`impl` のメソッドと `trait` の既定のメソッドが同じモジュールの関数の定義で計算することも同じ時に扱う (関数を
     `impl` より先に推敲するには、関数が見る実装を推敲の順が決めないよう、インスタンスの探索が届く実装を関数ごとに知る必要がある)。
-27. **Phase 1-4** (設計判断 27、BUG-0080): データ型と `IO` の引数の中の洗練は緩く比べるので、`List Int` の値を
+    結論: BUG-0073 の (d) (関数やトレイトのメソッドを使う `trait` のメソッド・`effect` の操作の洗練) とあわせて v0.1.X。今は E1121 のまま。
+    関数もトレイトのメソッドも使わない (プリミティブだけの) メソッドの洗練は、関数の契約と同じく働く (設計判断 40)。
+27. **確定** (FEAT-0307、ADR-170、設計判断 34、BUG-0080) (設計判断 27、BUG-0080): データ型と `IO` の引数の中の洗練は緩く比べるので、`List Int` の値を
     `List {d : Int | d /= 0}` として渡しても、`IO Int` の動作を `IO {r : Int | r > 0}` として返しても義務が生まれない (関数の型の
     結果の洗練から解いたメタ変数 (`choose pos ys`) も同じ)。データ型の引数を変位で比べ、共変の位置で洗練を忘れるのは許し、
     加えるのは E1200 にして要素ごとの検査 (`filter`・`map`) を案内する案。legacy の診断が変わるので `spec-v0.1.0.md` で決める。
-28. **Phase 1-4** (設計判断 27、BUG-0081): トレイトの制約を持つ多相な関数を洗練型で具体化すると (`sum ys` で
+    結論: データ型とプリミティブの型の引数の中の洗練を、引数の変位で比べる。共変の位置で洗練を忘れるのは許し、加えるのは E1200
+    (要素ごとの検査を案内する)。
+28. **確定** (FEAT-0307、ADR-172・173、設計判断 36・37、BUG-0081・BUG-0114) (設計判断 27、BUG-0081): トレイトの制約を持つ多相な関数を洗練型で具体化すると (`sum ys` で
     `ys : List {d : Int | d /= 0}`)、結果も洗練された値として扱われる (インスタンスは基の型の実装で、洗練を保たない)。制約を
     持つ型の変数を、洗練を落とした型で具体化する案。
-29. **Phase 1-4** (設計判断 27): 関数の型の仮引数の結果の洗練 (`g : Int -> {r : Int | r > 0}`) は、その仮引数の適用 (`g x`)
+    結論: トレイトの制約がかかる型変数は基の型だけで具体化し、結果の洗練を信じない。洗練はインスタンスの解決に関わらせず、
+    インスタンスを選ぶ型の洗練は E1263。洗練の層でのインスタンスの照合は v0.1.X (spec-v0.1.0.md §11)。 <!-- S3-FINAL -->
+29. **確定** (採用。FEAT-0307、ADR-174、設計判断 38) (設計判断 27): 関数の型の仮引数の結果の洗練 (`g : Int -> {r : Int | r > 0}`) は、その仮引数の適用 (`g x`)
     の結果について仮定しない (`divNZ 100 (g x)` は E0501。保守的で健全。以前から)。強制子のラッパーは値の結果をその結果の型で
     束縛するので、強制子の義務では仮定する。適用の結果でも仮定するかは `spec-v0.1.0.md` で決める。
-30. **Phase 1-4** (設計判断 27、BUG-0081): 関数の値の洗練だけが解く型の変数にトレイトの制約がかかると、基の型を既定にする
+    結論: 局所の関数の変数の適用の結果は、実行時に計算される所で、具体化した結果の洗練を仮定する (`divNZ 100 (g x)` が示せる)。 <!-- S3-FINAL -->
+30. **確定** (FEAT-0307、ADR-172、設計判断 36) (設計判断 27、BUG-0081): 関数の値の洗練だけが解く型の変数にトレイトの制約がかかると、基の型を既定にする
     ので、`both (divNZ 10) (\d => d * 2) 5` (`both : (a -> Int) -> (a -> Int) -> a -> Int`) は E0501 になる (以前は通った。
     ラムダの束縛子に洗練を書けば通る)。同じ所でもトレイトの制約のない `\d => case d of { 1 => 100; _ => 200 }` は洗練された
     既定で通るので、制約の有無で結果が変わる。洗練型で具体化したトレイトの結果の洗練を信じないようにすれば (未決事項 28)、
     制約があっても洗練された既定を与えられる。BUG-0081 とあわせて決める。
-31. **Phase 1-4** (設計判断 27、BUG-0082): 型の別名で書いた洗練型 (`nz : Type`、`nz = {d : Int | d /= 0}`) は、値の照合でも
+    結論: 基の型を既定のままにする。`both (divNZ 10) (\d => d * 2) 5` は `verify` で E0501、`check` で実行時の検査。束縛子に洗練を
+    書けば通る。
+31. **確定** (FEAT-0307、ADR-171、設計判断 35、BUG-0082) (設計判断 27、BUG-0082): 型の別名で書いた洗練型 (`nz : Type`、`nz = {d : Int | d /= 0}`) は、値の照合でも
     仮定でも見えない (`x : nz; x = 0` が通り、`d : nz` の `divNZ 10 d` は示せない)。単一化は別名を展開するので、データ型の
     引数を通すと検査されない値が洗練された値として通る (`xs : List nz; xs = [0]` を `List {d : Int | d /= 0}` の仮引数に渡すと、
     `check` でも 0 で割る。以前から)。洗練を探す所で型の別名を展開する案。その時に関数の型の中の片側だけの別名 (今は E1200)
     も展開して比べてよい。
-32. **Phase 1-4** (FEAT-0306、ADR-160): `cirka bindgen` は行を折り返さない (`vulkan_core.h` の v2 の出力には 100 桁を超える行が
+    結論: 洗練を探す所をすべて、型の別名を展開して探す。関数の型の中の片側だけの別名 (E1200) も展開して比べる。
+32. **確定** (FEAT-0307、ADR-179、設計判断 43) (FEAT-0306、ADR-160): `cirka bindgen` は行を折り返さない (`vulkan_core.h` の v2 の出力には 100 桁を超える行が
     約 2,500 ある)。`cirka bindgen` が出力を `cirkalang-fmt` で整形するか (共通の `cirka-bindgen` は fmt に依存できないので、`cirka`
     の側で行う) は、fmt の 2 万行での時間を測って決める (項目 3 の計測: `--to-v2` で変換した `Vulkan/Sys.cirka` の 29,560 行の
     整形は、遅い条件のホストで 1.26 s。FEAT-0306 のメモ)。
-33. **Phase 1-4 以降** (FEAT-0306): 名前が予約語 (v2 の `match`・`test` など、両構文の `data`・`type` など) か大文字で始まる C の
+    結論: `cirka bindgen --syntax=v2` の出力を `cirkalang-fmt` で整形する。`vulkan_core.h` の整形は約 1.2 秒・約 64 MB の増加で、
+    整形した出力を import する `cirka check` の時間は中央値の比 1.04 (ばらつきの中)。
+33. **v0.1.X に送る** (FEAT-0307、spec-v0.1.0.md §11) (FEAT-0306): 名前が予約語 (v2 の `match`・`test` など、両構文の `data`・`type` など) か大文字で始まる C の
     関数と、CirkaLang の名前にない文字 (`$`・ASCII 以外の文字、BUG-0084) を持つ C の関数は、宣言できないので飛ばす (注釈)。
     シンボル名を付けて別の名前で宣言する案 (`fn match_(x : CInt) -> IO CInt = "match";`、`Upper` は `_Upper`、`a$b` は `a_b`)。
     legacy の出力の名前も変わる (今は `Upper`・`data`・`type`・`a$b` を飛ばす試験がある)。
-34. **Phase 1-4** (FEAT-0306): 診断と `--dump=tt` は洗練型を両構文で `{x : A | p}` と表示する (設計判断 27)。v2 のファイルを
+    結論: v0.1.0 では今のまま飛ばす (注釈)。
+34. **確定** (FEAT-0307、ADR-178、設計判断 42) (FEAT-0306): 診断と `--dump=tt` は洗練型を両構文で `{x : A | p}` と表示する (設計判断 27)。v2 のファイルを
     指す診断で `refined(x : A | p)` と表示するには、項の表示 (`tt::print_term`。再帰する表示の全体) に構文を渡す必要があり、
     項目 2 では局所的な変更にならないので見送った。
-35. **Phase 1-4** (設計判断 32、未決事項 22): `--to-v2` の `--lift-requires`: legacy の `requires` を v2 の `requires` (関数全体の
+    結論: 主ラベルのファイルが v2 の診断と、v2 のプログラムの `--dump=tt` は、v2 の記法で書く。legacy の出力は変わらない。
+35. **確定** (FEAT-0307、設計判断 45) (設計判断 32、未決事項 22): `--to-v2` の `--lift-requires`: legacy の `requires` を v2 の `requires` (関数全体の
     事前条件) に持ち上げる。関数の型が変わる (最後の仮引数が洗練されず、事前条件が名を挙げる仮引数になる) ので、関数が値と
     して使われない (すべての使用が事前条件の名を挙げる仮引数までの適用である) モジュールでだけ行う規則にする。ライブラリを
     v2 に書き換える時期 (未決事項 12・22) にあわせて決める。
-36. `--to-v2` が書く種は `Type`・`LType` だけ。ほかの種 (`Nat` の添字の変数など)・`impl` の変数・推敲にエラーのあるモジュール
+    結論: `--lift-requires` は v0.1.0 に入れない (v0.1.X。spec-v0.1.0.md §11)。ライブラリの v2 への書き換えにも使わなかった。
+36. 既知の制限 (FEAT-0307、spec-v0.1.0.md §12): `--to-v2` が書く種は `Type`・`LType` だけ。ほかの種 (`Nat` の添字の変数など)・`impl` の変数・推敲にエラーのあるモジュール
     では `_` (意味は同じで、推論に任せる)。
 37. **確定** (FEAT-0306 の項目 3 のレビュー、設計判断 30): 位置のない記号の前のコメント: ブロックの最後の項目の行末の
     コメントは、その項目の後 (`--to-v2` が加える `}` の前) に出る。節を `match` にしたときの最後の節のコメントは最後の腕の後に、
     `then 1 -- 正` のコメントは `1` の後に出る。
-38. テストが名前解決できないモジュール (`run/v002/tests_stripped`。テストを除いてだけビルドする) は変換できない: `--to-v2` は
+38. 既知の制限 (FEAT-0307、spec-v0.1.0.md §12): テストが名前解決できないモジュール (`run/v002/tests_stripped`。テストを除いてだけビルドする) は変換できない: `--to-v2` は
     テストも変換するので、テストも名前解決する。
-39. Prelude なしでだけ正しいモジュール (`modules/shapes`。`Num` が Prelude のトレイトと重なる) は変換できない: `--to-v2` は
+39. 既知の制限 (FEAT-0307、spec-v0.1.0.md §12): Prelude なしでだけ正しいモジュール (`modules/shapes`。`Num` が Prelude のトレイトと重なる) は変換できない: `--to-v2` は
     コンパイラと同じく Prelude を読む。
+
+**FEAT-0300 のメモの未決事項 (BUG-0050、終了コードの型)** **確定** (FEAT-0307、設計判断 45): 終了コードの型は `Int` のまま (0〜255 は
+そのまま、ほかは 255)。ランタイムの `cirka_exit_signal` は標準ライブラリに出さない。`ExitCode` の型は FEAT-0301 (v0.1.X)。
 
 ## 10. aCHC からの移行
 

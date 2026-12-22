@@ -5,134 +5,125 @@
 -- through `MVar`, `Chan` and `Mutex`, so their types must be `Send`
 -- (§1.1). Until the first `spawn` the process has one thread and pays for
 -- no atomic operation or lock.
-module Std.Thread
+module Std.Thread;
 
 -- A thread whose result is an `a`.
-prim Thread : Type -> Type
+prim Thread : Type -> Type;
 -- A box that holds zero or one value (Haskell's `MVar`).
-prim MVar : Type -> Type
+prim MVar : Type -> Type;
 -- An unbounded FIFO channel.
-prim Chan : Type -> Type
+prim Chan : Type -> Type;
 
-private prim primSpawn : {a : Type} -> IO a -> IO (Thread a)
-private prim primJoin : {a : Type} -> Thread a -> IO a
-private prim primNewMVar : {a : Type} -> a -> IO (MVar a)
-private prim primNewEmptyMVar : {a : Type} -> IO (MVar a)
-private prim primTakeMVar : {a : Type} -> MVar a -> IO a
-private prim primReadMVar : {a : Type} -> MVar a -> IO a
-private prim primPutMVar : {a : Type} -> MVar a -> a -> IO ()
-private prim primTryTakeMVar : {a : Type} -> MVar a -> IO (Maybe a)
-private prim primTryPutMVar : {a : Type} -> MVar a -> a -> IO Bool
-private prim primNewChan : {a : Type} -> IO (Chan a)
-private prim primSend : {a : Type} -> Chan a -> a -> IO ()
-private prim primRecv : {a : Type} -> Chan a -> IO a
-private prim primTryRecv : {a : Type} -> Chan a -> IO (Maybe a)
-private prim primChanLength : {a : Type} -> Chan a -> IO Int
+private prim primSpawn : [implicit a : Type] -> IO a -> IO (Thread a);
+private prim primJoin : [implicit a : Type] -> Thread a -> IO a;
+private prim primNewMVar : [implicit a : Type] -> a -> IO (MVar a);
+private prim primNewEmptyMVar : [implicit a : Type] -> IO (MVar a);
+private prim primTakeMVar : [implicit a : Type] -> MVar a -> IO a;
+private prim primReadMVar : [implicit a : Type] -> MVar a -> IO a;
+private prim primPutMVar : [implicit a : Type] -> MVar a -> a -> IO ();
+private prim primTryTakeMVar : [implicit a : Type] -> MVar a -> IO (Maybe a);
+private prim primTryPutMVar : [implicit a : Type] -> MVar a -> a -> IO Bool;
+private prim primNewChan : [implicit a : Type] -> IO (Chan a);
+private prim primSend : [implicit a : Type] -> Chan a -> a -> IO ();
+private prim primRecv : [implicit a : Type] -> Chan a -> IO a;
+private prim primTryRecv : [implicit a : Type] -> Chan a -> IO (Maybe a);
+private prim primChanLength : [implicit a : Type] -> Chan a -> IO Int;
 
-private extern "cirka" where
-  cirka_thread_id : IO Int
-  cirka_thread_yield : IO Int
-  cirka_cpu_count : IO Int
+private extern "cirka" {
+  fn cirka_thread_id() -> IO Int;
+  fn cirka_thread_yield() -> IO Int;
+  fn cirka_cpu_count() -> IO Int;
+}
 
 -- ---- threads ----
 
 -- Runs `act` on a new thread. The process ends when `main` ends, without
 -- waiting for the other threads: `join` the ones whose work must finish.
-spawn : Send a => IO a -> IO (Thread a)
-spawn act = primSpawn act
+fn spawn[implicit a : Type, Send a](act : IO a) -> IO (Thread a) { primSpawn act }
 
 -- Waits until the thread has finished and returns its result (the same
 -- value each time).
-join : Thread a -> IO a
-join t = primJoin t
+fn join[implicit a : Type](t : Thread a) -> IO a { primJoin t }
 
 -- The number of the calling thread (1 for the thread running `main`).
-threadId : IO Int
-threadId = cirka_thread_id
+fn threadId() -> IO Int { cirka_thread_id }
 
 -- Lets the other threads run.
-yield : IO ()
-yield = do
-  _ <- cirka_thread_yield
+fn yield() -> IO () do {
+  _ <- cirka_thread_yield;
   pure ()
+}
 
 -- The number of processors online.
-cpuCount : IO Int
-cpuCount = cirka_cpu_count
+fn cpuCount() -> IO Int { cirka_cpu_count }
 
 -- ---- MVar ----
 
-newMVar : Send a => a -> IO (MVar a)
-newMVar x = primNewMVar x
+fn newMVar[implicit a : Type, Send a](x : a) -> IO (MVar a) { primNewMVar x }
 
-newEmptyMVar : Send a => IO (MVar a)
-newEmptyMVar = primNewEmptyMVar
+fn newEmptyMVar[implicit a : Type, Send a]() -> IO (MVar a) { primNewEmptyMVar }
 
 -- Takes the value out, waiting while there is none.
-takeMVar : MVar a -> IO a
-takeMVar m = primTakeMVar m
+fn takeMVar[implicit a : Type](m : MVar a) -> IO a { primTakeMVar m }
 
 -- Puts a value in, waiting while there is one.
-putMVar : MVar a -> a -> IO ()
-putMVar m x = primPutMVar m x
+fn putMVar[implicit a : Type](m : MVar a, x : a) -> IO () { primPutMVar m x }
 
 -- The value, without taking it out (waits while there is none).
-readMVar : MVar a -> IO a
-readMVar m = primReadMVar m
+fn readMVar[implicit a : Type](m : MVar a) -> IO a { primReadMVar m }
 
 -- Takes the value out if there is one (never waits).
-tryTakeMVar : MVar a -> IO (Maybe a)
-tryTakeMVar m = primTryTakeMVar m
+fn tryTakeMVar[implicit a : Type](m : MVar a) -> IO (Maybe a) { primTryTakeMVar m }
 
 -- Puts a value in if there is none; whether it did (never waits).
-tryPutMVar : MVar a -> a -> IO Bool
-tryPutMVar m x = primTryPutMVar m x
+fn tryPutMVar[implicit a : Type](m : MVar a, x : a) -> IO Bool { primTryPutMVar m x }
 
 -- Takes the value, runs `f` on it, puts back the first component of its
 -- result and returns the second. Other threads wait meanwhile.
-modifyMVar : MVar a -> (a -> IO (a, b)) -> IO b
-modifyMVar m f = do
-  x <- primTakeMVar m
-  (y, r) <- f x
-  primPutMVar m y
+fn modifyMVar[implicit a : Type, implicit b : Type](m : MVar a, f : a -> IO (a, b)) -> IO b do {
+  x <- primTakeMVar m;
+  (y, r) <- f x;
+  primPutMVar m y;
   pure r
+}
 
 -- ---- Chan ----
 
-newChan : Send a => IO (Chan a)
-newChan = primNewChan
+fn newChan[implicit a : Type, Send a]() -> IO (Chan a) { primNewChan }
 
 -- Appends a value (never waits).
-send : Chan a -> a -> IO ()
-send c x = primSend c x
+fn send[implicit a : Type](c : Chan a, x : a) -> IO () { primSend c x }
 
 -- The oldest value, waiting while there is none.
-recv : Chan a -> IO a
-recv c = primRecv c
+fn recv[implicit a : Type](c : Chan a) -> IO a { primRecv c }
 
 -- The oldest value if there is one (never waits).
-tryRecv : Chan a -> IO (Maybe a)
-tryRecv c = primTryRecv c
+fn tryRecv[implicit a : Type](c : Chan a) -> IO (Maybe a) { primTryRecv c }
 
 -- The number of values waiting.
-chanLength : Chan a -> IO Int
-chanLength c = primChanLength c
+fn chanLength[implicit a : Type](c : Chan a) -> IO Int { primChanLength c }
 
 -- ---- Mutex ----
 
 -- A value that one thread at a time uses.
-data Mutex (a : Type) = MkMutex (MVar a)
+data Mutex(a : Type) { MkMutex (MVar a); }
 
-newMutex : Send a => a -> IO (Mutex a)
-newMutex x = do
-  m <- primNewMVar x
+fn newMutex[implicit a : Type, Send a](x : a) -> IO (Mutex a) do {
+  m <- primNewMVar x;
   pure (MkMutex m)
+}
 
 -- Locks the mutex, runs `f` on the value, stores the first component of
 -- its result and unlocks; returns the second component.
-withMutex : Mutex a -> (a -> IO (a, b)) -> IO b
-withMutex (MkMutex m) f = modifyMVar m f
+fn withMutex[implicit a : Type, implicit b : Type](x0 : Mutex a, f : a -> IO (a, b)) -> IO b {
+  match x0 {
+    MkMutex m => modifyMVar m f;
+  }
+}
 
 -- The current value.
-readMutex : Mutex a -> IO a
-readMutex (MkMutex m) = primReadMVar m
+fn readMutex[implicit a : Type](x0 : Mutex a) -> IO a {
+  match x0 {
+    MkMutex m => primReadMVar m;
+  }
+}

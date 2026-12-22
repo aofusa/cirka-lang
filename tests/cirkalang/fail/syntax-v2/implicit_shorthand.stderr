@@ -1,0 +1,18 @@
+error[E1002]: expected `:`, found `]`
+ --> implicit_shorthand.cirka:7:17
+  |
+7 | fn id[implicit a](x : a) -> a { x }
+  |                 ^ expected `:`
+  = help: write `implicit a : Type`, or `implicit a : _` to infer the sort
+error[E1002]: expected `:`, found `,`
+ --> implicit_shorthand.cirka:9:14
+  |
+9 | impl[erased n, implicit a : Type] Show (V a n) { fn show(_) { "V" } }
+  |              ^ expected `:`
+  = help: write `erased n : Type`, or `erased n : _` to infer the sort
+error[E1002]: expected `:`, found `]`
+  --> implicit_shorthand.cirka:11:21
+   |
+11 | fn apply(f : [many k] -> Int) -> Int { 1 }
+   |                     ^ expected `:`
+   = help: write `many k : A` with the type of `k`, or `many k : _` to infer it

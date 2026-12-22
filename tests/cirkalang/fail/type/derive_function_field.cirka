@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 data T = MkT (Int -> Int) deriving (Eq)

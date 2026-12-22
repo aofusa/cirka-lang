@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A value with only a `Release` finalizer cannot be given up outside an
 -- action (spec-v0.0.2.md §5.3).
 

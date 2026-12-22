@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The sizes of the arrays that `Data.Array` builds (FEAT-0244,
 -- spec-v0.0.5.md §4.1): the results of `generate`, `fromList` and `map`
 -- have known sizes, so `A.index` on them is proved in bounds without

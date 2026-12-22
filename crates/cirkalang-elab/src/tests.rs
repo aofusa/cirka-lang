@@ -64,14 +64,19 @@ fn elab(src: &str) -> (Elaborated, SourceMap) {
     elab_with(PRELUDE, src)
 }
 
-/// Elaborates `src` with the given Prelude.
+/// Elaborates `src` with the given Prelude, both in the legacy syntax
+/// (chosen, not left to the default syntax: FEAT-0307).
 fn elab_with(prelude: &str, src: &str) -> (Elaborated, SourceMap) {
     let mut files: HashMap<String, String> = HashMap::new();
     files.insert("Prelude".into(), prelude.into());
     let mut sm = SourceMap::new();
     let id = sm.add("Main.cirka", src.to_string());
     let mut loader = MemLoader(files);
-    let rp = match resolve_program(&mut sm, id, src, &mut loader, &Options::default()) {
+    let opts = Options {
+        syntax: cirkalang_resolve::Syntax::Legacy,
+        ..Default::default()
+    };
+    let rp = match resolve_program(&mut sm, id, src, &mut loader, &opts) {
         Ok(p) => p,
         Err(e) => panic!(
             "resolve errors: {:?}",
@@ -1061,8 +1066,16 @@ impl cirkalang_resolve::Loader for LegacyLib {
 /// `src` (the module `Main`) elaborated in the v2 syntax, with the
 /// [`PRELUDE`] in the legacy syntax.
 fn elab_v2(src: &str) -> Elaborated {
+    elab_v2_with(PRELUDE, &[], src)
+}
+
+/// [`elab_v2`] with the given Prelude and modules (in the legacy syntax).
+fn elab_v2_with(prelude: &str, modules: &[(&str, &str)], src: &str) -> Elaborated {
     let mut files: HashMap<String, String> = HashMap::new();
-    files.insert("Prelude".into(), PRELUDE.into());
+    files.insert("Prelude".into(), prelude.into());
+    for (name, text) in modules {
+        files.insert(name.to_string(), text.to_string());
+    }
     let mut sm = SourceMap::new();
     let id = sm.add("Main.cirka", src.to_string());
     let opts = Options {
@@ -1084,9 +1097,19 @@ const SH_V2: &str = "data V(a : Type, n : Nat) { MkV a; }\n\
 /// The variables of the dictionary `Main.impl$Sh$0` of `src` (in the v2
 /// syntax) and their multiplicities.
 fn dict_mults(src: &str) -> Vec<(String, tt::Mult)> {
-    let e = elab_v2(src);
+    dict_mults_of(&elab_v2(src))
+}
+
+/// [`dict_mults`] of `src` in the legacy syntax.
+fn dict_mults_legacy(src: &str) -> Vec<(String, tt::Mult)> {
+    dict_mults_of(&elab(src).0)
+}
+
+/// The variables of the dictionary `Main.impl$Sh$0` of `e` and their
+/// multiplicities.
+fn dict_mults_of(e: &Elaborated) -> Vec<(String, tt::Mult)> {
     let Some(p) = &e.program else {
-        panic!("elaboration failed: {:?}", codes(&e))
+        panic!("elaboration failed: {:?}", codes(e))
     };
     let g = (0..p.names.len() as u32)
         .map(tt::GName)
@@ -1102,11 +1125,12 @@ fn dict_mults(src: &str) -> Vec<(String, tt::Mult)> {
 }
 
 /// The variables of an `impl` of the v2 syntax take the multiplicity they
-/// declare (`erased`, `many`); `implicit` ones take it from their sort,
-/// as in the legacy syntax: 0 for a type, ω for a value (spec-v0.0.6.md
-/// §1.2, FEAT-0305).
+/// declare: `implicit` is 0 whatever the sort, as in a function, as is
+/// `erased`, and `many` is ω (FEAT-0305, open item 19 of 12-cirkalang.md
+/// §9.1).
 #[test]
 fn impl_variables_take_their_declared_multiplicities() {
+    use tt::Mult::{Many, Zero};
     let mults = |vars: &str| {
         dict_mults(&format!(
             "{SH_V2}impl[{vars}] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n\
@@ -1114,13 +1138,60 @@ fn impl_variables_take_their_declared_multiplicities() {
         ))
     };
     let (a, n) = ("a".to_string(), "n".to_string());
-    assert_eq!(
-        mults("implicit a : Type, erased n : Nat"),
-        [(a.clone(), tt::Mult::Zero), (n.clone(), tt::Mult::Zero)]
-    );
-    let runtime = [(a, tt::Mult::Zero), (n, tt::Mult::Many)];
-    assert_eq!(mults("implicit a : Type, implicit n : Nat"), runtime);
+    let erased = [(a.clone(), Zero), (n.clone(), Zero)];
+    assert_eq!(mults("implicit a : Type, erased n : Nat"), erased);
+    assert_eq!(mults("implicit a : Type, implicit n : Nat"), erased);
+    assert_eq!(mults("implicit a : _, implicit n : _"), erased);
+    let runtime = [(a, Zero), (n, Many)];
+    assert_eq!(mults("implicit a : Type, many n : Nat"), runtime);
     assert_eq!(mults("erased a : Type, many n : Nat"), runtime);
+    assert_eq!(mults("implicit a : _, many n : _"), runtime);
+}
+
+/// The variables that a legacy `impl` declares take their multiplicities
+/// from their sorts once its metas are solved (spec-v0.0.6.md §1.2,
+/// BUG-0072): 0 for a type, also a sort written `_` that the head solves
+/// as a type or as an earlier variable; ω for the type of a value, written
+/// or solved from `_` (by the head, or by the default of a literal). The
+/// variables that the head binds are 0.
+#[test]
+fn legacy_impl_variables_take_their_multiplicities_from_their_sorts() {
+    use tt::Mult::{Many, Zero};
+    let mults = |data: &str, vars: &str, head: &str| {
+        dict_mults_legacy(&format!(
+            "{data}\ntrait Sh t where\n  sh : t -> Int\n\
+             impl {vars}Sh ({head}) where\n  sh _ = 1\n\
+             main : IO ()\nmain = pure ()\n"
+        ))
+    };
+    let s = |x: &str| x.to_string();
+    let v = "data V (a : Type) (n : Nat) = MkV a";
+    assert_eq!(
+        mults(v, "{a : _} -> {n : Nat} -> ", "V a n"),
+        [(s("a"), Zero), (s("n"), Many)]
+    );
+    assert_eq!(
+        mults(v, "{a : Type} -> {n : _} -> ", "V a n"),
+        [(s("a"), Zero), (s("n"), Many)]
+    );
+    assert_eq!(
+        mults(v, "{n : _} -> ", "V a n"),
+        [(s("n"), Many), (s("a"), Zero)]
+    );
+    let p = "data P (k : Type) (a : k) = MkP";
+    assert_eq!(
+        mults(p, "{k : Type} -> {a : _} -> ", "P k a"),
+        [(s("k"), Zero), (s("a"), Zero)]
+    );
+    let f = "data F (f : Type -> Type) = MkF";
+    assert_eq!(mults(f, "{f : _} -> ", "F f"), [(s("f"), Zero)]);
+    // A sort that only the default of a literal solves (`Int`, for the
+    // `3` of `Q n 3`), when the metas of the `impl` are solved: before,
+    // it was decided after the head, unsolved, and 0 (review of
+    // FEAT-0307).
+    let q =
+        "data Q : {a : Type} -> (0 x : a) -> (0 y : a) -> Type where\n  MkQ : {0 x : a} -> Q x x";
+    assert_eq!(mults(q, "{n : _} -> ", "Q n 3"), [(s("n"), Many)]);
 }
 
 #[test]
@@ -1142,29 +1213,33 @@ fn impl_variables_of_types_are_erased() {
             ["declare it `implicit a : Type` or `erased a : Type`"]
         );
     }
-    // An `implicit` index of the type of a value is passed at run time, so
-    // a function that erases it cannot use the instance; an `erased` one
-    // can (12-cirkalang.md §9.1, decision 5).
+    // An `implicit` index of the type of a value is erased, as an
+    // `erased` one is, so a function that erases it can use the instance;
+    // a `many` one is passed at run time, which such a function cannot
+    // (12-cirkalang.md §9.1, open item 19).
     let user = "fn size[implicit a : Type, implicit n : Nat](v : V a n) -> Int { sh v }\n\
                 fn main() -> IO () { pure () }\n";
+    for n in ["implicit n : Nat", "erased n : Nat"] {
+        let e = elab_v2(&format!(
+            "{SH_V2}impl[implicit a : Type, {n}] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n{user}"
+        ));
+        assert!(e.program.is_some(), "{n}: {:?}", codes(&e));
+    }
     let e = elab_v2(&format!(
-        "{SH_V2}impl[implicit a : Type, implicit n : Nat] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n{user}"
+        "{SH_V2}impl[implicit a : Type, many n : Nat] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n{user}"
     ));
-    assert!(
-        codes(&e).iter().any(|c| c.starts_with("E0304")),
-        "{:?}",
-        codes(&e)
-    );
-    let e = elab_v2(&format!(
-        "{SH_V2}impl[implicit a : Type, erased n : Nat] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n{user}"
-    ));
-    assert!(e.program.is_some(), "{:?}", codes(&e));
+    let errs: Vec<_> = e.diags.iter().filter(|d| d.is_error()).collect();
+    assert_eq!(errs.len(), 1, "{:?}", codes(&e));
+    assert_eq!(errs[0].code.as_deref(), Some("E0304"), "{:?}", codes(&e));
+    // In the words of the v2 syntax.
+    assert_eq!(errs[0].help, ["bind `n` with `many` (`many n : …`)"]);
 }
 
-/// An `implicit` variable whose sort is an earlier variable (`a : k`) is a
-/// type when `k` is `Type`, so it is erased, as an implicit argument of a
-/// function is; `many` passes it at run time (FEAT-0305). A sort that is
-/// the type of a value whatever the variable (`List k`) still passes it.
+/// An `implicit` variable of an `impl` is erased whatever its sort, as an
+/// implicit argument of a function is: an earlier variable (`a : k`, a
+/// type when `k` is `Type`), and also the type of a value whatever the
+/// variables (`List k`); `many` passes it at run time (FEAT-0305, open
+/// item 19 of 12-cirkalang.md §9.1).
 #[test]
 fn impl_variables_of_variable_sorts_are_erased() {
     use tt::Mult::{Many, Zero};
@@ -1196,11 +1271,19 @@ fn impl_variables_of_variable_sorts_are_erased() {
     let l = "data L(k : Type, xs : List k) { MkL; }";
     assert_eq!(
         mults(l, "implicit k : Type, implicit xs : List k", "L k xs"),
+        [(s("k"), Zero), (s("xs"), Zero)]
+    );
+    assert_eq!(
+        mults(l, "implicit k : Type, many xs : List k", "L k xs"),
         [(s("k"), Zero), (s("xs"), Many)]
     );
     let g = "data G(g : (t : Type) -> t -> t) { MkG; }";
     assert_eq!(
         mults(g, "implicit g : (t : Type) -> t -> t", "G g"),
+        [(s("g"), Zero)]
+    );
+    assert_eq!(
+        mults(g, "many g : (t : Type) -> t -> t", "G g"),
         [(s("g"), Many)]
     );
 }
@@ -1237,14 +1320,161 @@ fn instances_do_not_take_types_at_run_time() {
         [["declare `a` with multiplicity 0 in the `impl` (`erased a : …`)"]]
     );
     // A sort written `_` that the head solves as `Type`: the variable is
-    // passed at run time (BUG-0072, which is to erase it instead).
-    assert_eq!(
+    // erased (BUG-0072), as `implicit` is in the v2 syntax, and as the
+    // legacy syntax erases a type once the head has solved its sort.
+    assert!(
         helps(&format!(
             "{SH_V2}impl[implicit a : _, erased n : Nat] Sh (V a n) {{ fn sh(_) {{ 1 }} }}\n\
              fn main() -> IO () {{ printInt (sh (MkV 1 : V Int Z)) }}\n"
-        )),
-        [["write the sort of `a` in the `impl` instead of `_`"]]
+        ))
+        .is_empty()
     );
+    let (e, _) = elab(
+        "data V (a : Type) (n : Nat) = MkV a\ntrait Sh a where\n  sh : a -> Int\n\
+         impl {a : _} -> Sh (V a n) where\n  sh _ = 1\n\
+         main : IO ()\nmain = printInt (sh (MkV 1 : V Int Z))\n",
+    );
+    assert!(e.program.is_some(), "{:?}", codes(&e));
+}
+
+/// A method that uses an erased variable of its `impl` at run time is
+/// told how to pass the variable, in the words of the syntax of the
+/// `impl`: `many` in the v2 syntax (where `implicit` erases it), and the
+/// sort declared in the legacy syntax (where the head binds it erased).
+/// Not for a type, which cannot be passed (open item 19 of
+/// 12-cirkalang.md §9.1).
+#[test]
+fn erased_impl_variables_used_at_run_time_suggest_many() {
+    let helps = |e: &Elaborated| {
+        let errs: Vec<_> = e.diags.iter().filter(|d| d.is_error()).collect();
+        assert!(!errs.is_empty() && e.program.is_none(), "{:?}", codes(e));
+        assert!(
+            errs.iter().all(|d| d.code.as_deref() == Some("E0304")),
+            "{:?}",
+            codes(e)
+        );
+        errs.iter().map(|d| d.help.clone()).collect::<Vec<_>>()
+    };
+    let w = "data W(n : Int, a : Type) { MkW a; }\ntrait Sh(t : Type) { fn sh(t) -> Int; }\n";
+    let main = "fn main() -> IO () { printInt (sh (MkW 1 : W 3 Int)) }\n";
+    let many = "declare it `many n : Int` in the `impl` to pass it at run time";
+    for n in ["implicit n : Int", "erased n : Int"] {
+        let e = elab_v2(&format!(
+            "{w}impl[{n}, implicit a : Type] Sh (W n a) {{ fn sh(_) {{ n }} }}\n{main}"
+        ));
+        assert_eq!(helps(&e), [[many]], "{n}");
+    }
+    let e = elab_v2(&format!(
+        "{w}impl[many n : Int, implicit a : Type] Sh (W n a) {{ fn sh(_) {{ n }} }}\n{main}"
+    ));
+    assert!(e.program.is_some(), "{:?}", codes(&e));
+    // A sort written `_` is shown as the head solves it (review of
+    // FEAT-0307): before, the help wrote `many n : _`.
+    let e = elab_v2(&format!(
+        "{w}impl[implicit n : _, implicit a : Type] Sh (W n a) {{ fn sh(_) {{ n }} }}\n{main}"
+    ));
+    assert_eq!(helps(&e), [[many]]);
+    // A match on it.
+    let e = elab_v2(&format!(
+        "{SH_V2}impl[implicit a : Type, implicit n : Nat] Sh (V a n) {{\n\
+           fn sh(_) {{ match n {{ Z => 0; S _ => 1; }} }}\n\
+         }}\nfn main() -> IO () {{ printInt (sh (MkV 1 : V Int Z)) }}\n"
+    ));
+    let nat = "declare it `many n : Nat` in the `impl` to pass it at run time";
+    assert!(helps(&e).iter().all(|h| h == &[nat]), "{:?}", helps(&e));
+    // The legacy syntax: a variable that the head binds.
+    let legacy = |vars: &str| {
+        elab(&format!(
+            "data W (n : Int) (a : Type) = MkW a\ntrait Sh t where\n  sh : t -> Int\n\
+             impl {vars}Sh (W n a) where\n  sh _ = n\n\
+             main : IO ()\nmain = printInt (sh (MkW 1 : W 3 Int))\n"
+        ))
+        .0
+    };
+    assert_eq!(
+        helps(&legacy("")),
+        [["declare it in the `impl` to pass it at run time: `impl {n : Int} -> …`"]]
+    );
+    let e = legacy("{n : Int} -> ");
+    assert!(e.program.is_some(), "{:?}", codes(&e));
+}
+
+/// An implicit argument that a function takes at run time (`many k`),
+/// inferred from an erased variable, uses the variable at run time: E0304
+/// with the help of its binder, also a variable of an `impl` (before, TT
+/// Lint reported an internal error). Inferred from a variable passed at
+/// run time, given to an erased parameter, or inferred as a value that
+/// uses the variable only where it is erased (a parameter of a
+/// constructor), it is accepted. A `match` in the value (from a type)
+/// uses the value it matches when it has more than one branch.
+#[test]
+fn implicit_arguments_inferred_from_erased_variables() {
+    let w = "data W(n : Int, a : Type) { MkW a; }\n\
+             data Is(a : Type, x : a) { MkIs; }\n\
+             data U { MkU; }\n\
+             fn take[many k : Int](w : W k Int) -> Int { 1 }\n\
+             fn keep[implicit k : Int](w : W k Int) -> Int { 1 }\n\
+             fn val[implicit a : Type, many x : a](p : Is a x) -> Int { 1 }\n\
+             trait Sh(t : Type) { fn sh(t) -> Int; }\n\
+             fn main() -> IO () { pure () }\n";
+    let errs = |src: &str| {
+        let e = elab_v2(&format!("{w}{src}"));
+        let errs: Vec<_> = e.diags.into_iter().filter(|d| d.is_error()).collect();
+        assert_eq!(e.program.is_some(), errs.is_empty(), "{src}");
+        errs
+    };
+    let e = errs("fn f[implicit n : Int](w : W n Int) -> Int { take w }\n");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!(e[0].code.as_deref(), Some("E0304"));
+    assert_eq!(
+        e[0].message,
+        "erased variable `n` is used at runtime by the implicit argument `k` of `Main.take`"
+    );
+    assert_eq!(
+        e[0].notes,
+        ["`Main.take` takes `k` at run time, and here `k` is `n`"]
+    );
+    assert_eq!(e[0].help, ["bind `n` with `many` (`many n : …`)"]);
+    let e = errs("impl[implicit n : Int] Sh (W n Int) { fn sh(w) { take w } }\n");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!(
+        e[0].help,
+        ["declare it `many n : Int` in the `impl` to pass it at run time"]
+    );
+    // A match in the type: with two branches, the value of `k` chooses
+    // one by `b` at run time (before, the value was not looked into, and
+    // TT Lint reported an internal error); with one, it does not need the
+    // value matched (`u`, in the list below).
+    let message =
+        "erased variable `b` is used at runtime by the implicit argument `k` of `Main.take`";
+    let e =
+        errs("fn f[implicit b : Bool](w : W (if (b) { 1 } else { 2 }) Int) -> Int { take w }\n");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!(e[0].message, message);
+    let (e, _) = elab(
+        "module Main\n\
+         data W (n : Int) (a : Type) = MkW a\n\
+         take : {ω k : Int} -> W k Int -> Int\n\
+         take w = 1\n\
+         f : {b : Bool} -> W (if b then 1 else 2) Int -> Int\n\
+         f w = take w\n",
+    );
+    let legacy: Vec<&str> = e
+        .diags
+        .iter()
+        .filter(|d| d.is_error())
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(legacy, [message]);
+    for ok in [
+        "fn f[many n : Int](w : W n Int) -> Int { take w }\n",
+        "fn f[implicit n : Int](w : W n Int) -> Int { keep w }\n",
+        "impl[many n : Int] Sh (W n Int) { fn sh(w) { take w } }\n",
+        "fn f[implicit n : Int](p : Is (W n Int) (MkW 5)) -> Int { val p }\n",
+        "fn f[implicit u : U](w : W (match u { MkU => 1; }) Int) -> Int { take w }\n",
+    ] {
+        assert!(errs(ok).is_empty(), "{ok}");
+    }
 }
 
 /// A precondition (`requires` in the v2 syntax, FEAT-0305): an erased
@@ -1911,6 +2141,500 @@ fn ok_with(prelude: &str, src: &str) -> tt::Program {
         Some(p) => p,
         None => panic!("elaboration failed:\n{}", errs.join("\n")),
     }
+}
+
+/// A Prelude with refinements, propositional equality and a trait, for
+/// the notations of the printer.
+fn notation_prelude() -> String {
+    format!(
+        "{}\n\
+         data Equal : {{a : Type}} -> (0 x : a) -> (0 y : a) -> Type where\n  \
+         Refl : {{0 x : a}} -> Equal x x\n\
+         trait Show a where\n  show : a -> Int\n",
+        refine_prelude()
+    )
+}
+
+/// The global named `name` (qualified) of `p`.
+fn global(p: &tt::Program, name: &str) -> tt::GName {
+    (0..p.names.len() as u32)
+        .map(tt::GName)
+        .find(|g| p.name(*g) == name)
+        .unwrap_or_else(|| panic!("no global `{name}`"))
+}
+
+/// The term printer in its two notations (open item 34 of
+/// 12-cirkalang.md §9.1): the v2 notation uses the forms of the v2 syntax,
+/// and the legacy notation prints as before. A precondition in a function
+/// type has no form in either syntax, and prints alike in both.
+#[test]
+fn terms_print_in_both_notations() {
+    use std::rc::Rc;
+    use tt::{Icit::*, Mult::*, Notation, Term};
+    let p = ok_with(&notation_prelude(), "module Main\n");
+    let g = |n: &str| Term::Global(global(&p, n));
+    let app = |f: Term, a: Term| Term::App(Rc::new(f), Rc::new(a), Expl);
+    let pi = |x: &str, m: tt::Mult, i: tt::Icit, a: Term, b: Term| {
+        Term::Pi(x.into(), m, i, Rc::new(a), Rc::new(b))
+    };
+    let lam = |x: &str, a: Term, b: Term| Term::Lam(x.into(), Many, Expl, Rc::new(a), Rc::new(b));
+    let int = || g("Prelude.Int");
+    let lit = |k: i64| Term::Lit(tt::Lit::Int(k));
+    let le = |a: Term, b: Term| app(app(g("Prelude.primLeInt"), a), b);
+    let both = |t: &Term| {
+        (
+            tt::print_term(&p, &mut Vec::new(), t, Notation::Legacy),
+            tt::print_term(&p, &mut Vec::new(), t, Notation::V2),
+        )
+    };
+    let check = |t: Term, legacy: &str, v2: &str| {
+        assert_eq!(both(&t), (legacy.to_string(), v2.to_string()));
+    };
+    // A refinement type.
+    let small = app(
+        app(g("Prelude.subsetOf"), int()),
+        lam("n", int(), le(Term::Var(0), lit(9))),
+    );
+    check(
+        pi("x", Many, Expl, small, int()),
+        "{n : Int | primLeInt n 9} -> Int",
+        "refined(n : Int | primLeInt n 9) -> Int",
+    );
+    // The multiplicities of explicit binders.
+    check(
+        pi("n", Zero, Expl, int(), int()),
+        "(0 n : Int) -> Int",
+        "(erased n : Int) -> Int",
+    );
+    check(
+        pi("t", One, Expl, int(), int()),
+        "(1 t : Int) -> Int",
+        "(lin t : Int) -> Int",
+    );
+    // Implicit binders, in one pair of brackets in the v2 notation: an
+    // instance argument is its constraint.
+    let show_a = app(g("Prelude.Show"), Term::Var(0));
+    check(
+        pi(
+            "a",
+            Zero,
+            Impl,
+            Term::Type,
+            pi(
+                "_",
+                Many,
+                Impl,
+                show_a,
+                pi(
+                    "k",
+                    Many,
+                    Impl,
+                    int(),
+                    pi(
+                        "u",
+                        One,
+                        Impl,
+                        int(),
+                        pi("x", Many, Expl, Term::Var(3), int()),
+                    ),
+                ),
+            ),
+        ),
+        "{a : Type} -> {ω _ : Show a} -> {ω k : Int} -> {1 u : Int} -> a -> Int",
+        "[implicit a : Type, Show a, many k : Int, lin u : Int] -> a -> Int",
+    );
+    // Propositional equality.
+    let eq = |x: Term, y: Term| {
+        app(
+            app(
+                Term::App(Rc::new(g("Prelude.Equal")), Rc::new(int()), Impl),
+                x,
+            ),
+            y,
+        )
+    };
+    check(
+        pi(
+            "x",
+            Many,
+            Expl,
+            int(),
+            pi(
+                "y",
+                Many,
+                Expl,
+                int(),
+                pi(
+                    "p",
+                    Many,
+                    Expl,
+                    eq(Term::Var(1), Term::Var(0)),
+                    eq(Term::Var(1), Term::Var(2)),
+                ),
+            ),
+        ),
+        "(x : Int) -> (y : Int) -> Equal x y -> Equal y x",
+        "(x : Int) -> (y : Int) -> (x === y) -> y === x",
+    );
+    // A precondition: display-only in both notations.
+    let unit = || g("Prelude.Unit");
+    check(
+        pi(
+            "n",
+            Many,
+            Expl,
+            int(),
+            pi(
+                "requires$",
+                Zero,
+                Impl,
+                app(
+                    app(g("Prelude.subsetOf"), unit()),
+                    lam("u", unit(), le(lit(1), Term::Var(1))),
+                ),
+                int(),
+            ),
+        ),
+        "(n : Int) -> {requires primLeInt 1 n} -> Int",
+        "(n : Int) -> {requires primLeInt 1 n} -> Int",
+    );
+    // `let` and `case`: a block and a `match` in the v2 notation, which
+    // are operands (in parentheses as arguments).
+    let case = |scrut: Term, alts: Vec<(&str, Term)>| {
+        Term::Case(Rc::new(tt::Case {
+            scrut,
+            ret: int(),
+            alts: alts
+                .into_iter()
+                .map(|(c, body)| tt::Alt::Con {
+                    con: global(&p, c),
+                    fields: Vec::new(),
+                    refine: Vec::new(),
+                    body,
+                })
+                .collect(),
+            default: None,
+        }))
+    };
+    let body = lam(
+        "b",
+        g("Prelude.Bool"),
+        lam(
+            "x",
+            int(),
+            Term::Let(
+                "y".into(),
+                Many,
+                Rc::new(int()),
+                Rc::new(app(app(g("Prelude.primAddInt"), Term::Var(0)), lit(1))),
+                Rc::new(Term::Let(
+                    "z".into(),
+                    Many,
+                    Rc::new(int()),
+                    Rc::new(Term::Var(0)),
+                    Rc::new(case(
+                        Term::Var(3),
+                        vec![
+                            ("Prelude.True", Term::Var(0)),
+                            ("Prelude.False", Term::Var(2)),
+                        ],
+                    )),
+                )),
+            ),
+        ),
+    );
+    check(
+        body,
+        "\\b => \\x => let y = primAddInt x 1 in let z = y in case b of { True => z; False => x }",
+        "\\b => \\x => { let y = primAddInt x 1; let z = y; match b { True => z; False => x } }",
+    );
+    let arg = |t: Term| app(g("Prelude.printInt"), t);
+    check(
+        arg(case(g("Prelude.True"), vec![("Prelude.True", lit(1))])),
+        "printInt (case True of { True => 1 })",
+        "printInt (match True { True => 1 })",
+    );
+    // A block and a `match` are operands in the v2 notation: without
+    // parentheses as the operand of an operator and as the domain of a
+    // function type (precedence 1).
+    let plus = |a: Term, b: Term| app(app(g("Prelude.+"), a), b);
+    let block = || {
+        Term::Let(
+            "y".into(),
+            Many,
+            Rc::new(int()),
+            Rc::new(lit(1)),
+            Rc::new(Term::Var(0)),
+        )
+    };
+    let on_true = || case(g("Prelude.True"), vec![("Prelude.True", lit(1))]);
+    check(
+        plus(on_true(), block()),
+        "(case True of { True => 1 }) + (let y = 1 in y)",
+        "match True { True => 1 } + { let y = 1; y }",
+    );
+    check(
+        pi("_", Many, Expl, on_true(), int()),
+        "(case True of { True => 1 }) -> Int",
+        "match True { True => 1 } -> Int",
+    );
+    // The multiplicity of a `let` is written in the v2 notation, as v2
+    // writes it (`let x = v;` alone is ω, or linear by its value); the
+    // legacy notation does not write it, as before.
+    check(
+        Term::Let(
+            "y".into(),
+            Zero,
+            Rc::new(int()),
+            Rc::new(lit(1)),
+            Rc::new(Term::Let(
+                "z".into(),
+                One,
+                Rc::new(int()),
+                Rc::new(lit(2)),
+                Rc::new(Term::Var(0)),
+            )),
+        ),
+        "let y = 1 in let z = 2 in z",
+        "{ let erased y = 1; let lin z = 2; z }",
+    );
+    // An operator that is not applied to its two operands is a value:
+    // `(-)` in the v2 notation, where `(- n)` is a negative number and
+    // `(/ n)` a section.
+    check(
+        arg(app(g("Prelude.-"), lit(10))),
+        "printInt (- 10)",
+        "printInt ((-) 10)",
+    );
+    check(arg(g("Prelude.+")), "printInt +", "printInt (+)");
+    check(plus(lit(1), lit(2)), "1 + 2", "1 + 2");
+    // Patterns: the v2 notation binds the fields as v2 patterns do, those
+    // of an operator constructor infix and an erased field as any other;
+    // the legacy notation marks an erased field, as before.
+    let con = |c: &str, fields: &[(&str, tt::Mult)], body: Term| tt::Alt::Con {
+        con: global(&p, c),
+        fields: fields
+            .iter()
+            .map(|(x, m)| (tt::Name::from(*x), *m, int()))
+            .collect(),
+        refine: Vec::new(),
+        body,
+    };
+    let match_on = |scrut: Term, alts: Vec<tt::Alt>| {
+        Term::Case(Rc::new(tt::Case {
+            scrut,
+            ret: int(),
+            alts,
+            default: None,
+        }))
+    };
+    let len = lam(
+        "xs",
+        int(),
+        match_on(
+            Term::Var(0),
+            vec![
+                con("Prelude.Nil", &[], lit(0)),
+                con(
+                    "Prelude.::",
+                    &[("y", Many), ("ys", Many)],
+                    plus(lit(1), Term::Var(0)),
+                ),
+            ],
+        ),
+    );
+    check(
+        len,
+        "\\xs => case xs of { Nil => 0; :: y ys => 1 + ys }",
+        "\\xs => match xs { Nil => 0; y :: ys => 1 + ys }",
+    );
+    let erased_field = lam(
+        "k",
+        g("Prelude.Nat"),
+        match_on(
+            Term::Var(0),
+            vec![
+                con("Prelude.Z", &[], g("Prelude.True")),
+                con("Prelude.S", &[("s", Zero)], g("Prelude.False")),
+            ],
+        ),
+    );
+    check(
+        erased_field,
+        "\\k => case k of { Z => True; S {s} => False }",
+        "\\k => match k { Z => True; S s => False }",
+    );
+    // An implicit field, which no pattern writes: in braces in both
+    // (display-only).
+    let refl = lam(
+        "p",
+        int(),
+        match_on(
+            Term::Var(0),
+            vec![con("Prelude.Refl", &[("x", Zero)], lit(1))],
+        ),
+    );
+    check(
+        refl,
+        "\\p => case p of { Refl {x} => 1 }",
+        "\\p => match p { Refl {x} => 1 }",
+    );
+    // An instance argument that the rest of the type uses is a binder in
+    // the brackets of the v2 notation.
+    check(
+        pi(
+            "a",
+            Zero,
+            Impl,
+            Term::Type,
+            pi(
+                "d",
+                Many,
+                Impl,
+                app(g("Prelude.Show"), Term::Var(0)),
+                pi("p", Many, Expl, eq(Term::Var(0), Term::Var(0)), int()),
+            ),
+        ),
+        "{a : Type} -> {ω d : Show a} -> Equal d d -> Int",
+        "[implicit a : Type, many d : Show a] -> (d === d) -> Int",
+    );
+    // An implicit lambda: display-only, alike in both notations.
+    check(
+        Term::Lam(
+            "x".into(),
+            Many,
+            Impl,
+            Rc::new(int()),
+            Rc::new(Term::Var(0)),
+        ),
+        "\\{x} => x",
+        "\\{x} => x",
+    );
+}
+
+/// A lambda whose binder has another multiplicity than its type (E1200)
+/// names the multiplicities in the notation of its file: the keywords
+/// `lin`, `many` (quoted) in the v2 syntax, `1`, `ω` in the legacy one.
+#[test]
+fn multiplicity_mismatches_are_named_in_the_notation_of_their_files() {
+    let message = |e: &Elaborated| {
+        e.diags
+            .iter()
+            .find(|d| d.message.starts_with("multiplicity mismatch"))
+            .map(|d| d.message.clone())
+            .unwrap_or_else(|| panic!("{:?}", codes(e)))
+    };
+    let v2 = elab_v2(
+        "module Main;\n\
+         fn f(u : Int) -> (lin x : Int) -> Int { \\(many x : Int) => x }\n",
+    );
+    assert_eq!(
+        message(&v2),
+        "multiplicity mismatch: the binder has `many` but the type expects `lin`"
+    );
+    let (legacy, _) = elab(
+        "module Main\n\
+         f : Int -> (1 x : Int) -> Int\n\
+         f u = \\(ω x : Int) => x\n",
+    );
+    assert_eq!(
+        message(&legacy),
+        "multiplicity mismatch: the binder has ω but the type expects 1"
+    );
+}
+
+/// Diagnostics print terms in the notation of the file of their primary
+/// label (the rule of their helps, ADR-162), and `--dump=tt` in that of
+/// the program (its root module).
+#[test]
+fn diagnostics_print_terms_in_the_notation_of_their_files() {
+    let note = |e: &Elaborated, code: &str| -> Vec<String> {
+        e.diags
+            .iter()
+            .find(|d| d.code.as_deref() == Some(code))
+            .unwrap_or_else(|| panic!("no {code}: {:?}", codes(e)))
+            .notes
+            .clone()
+    };
+    let prelude = notation_prelude();
+    let v2 = elab_v2_with(
+        &prelude,
+        &[],
+        "module Main;\n\
+         fn use(f : refined(d : Int | primLeInt d 9) -> Int) -> Int { 1 }\n\
+         fn bad(n : Int) -> Int { use n }\n\
+         fn hole(n : Int) -> Int { ?todo }\n",
+    );
+    assert!(
+        note(&v2, "E1200").contains(&"expected `refined(d : Int | primLeInt d 9) -> Int`".into()),
+        "{:?}",
+        note(&v2, "E1200")
+    );
+    assert!(
+        note(&v2, "E1211").contains(&"  many n : Int".into()),
+        "{:?}",
+        note(&v2, "E1211")
+    );
+    // An error in a module in the legacy syntax that a program in the v2
+    // syntax imports: its file is in the legacy syntax.
+    let lib = "module Lib\n\
+               use : ({d : Int | primLeInt d 9} -> Int) -> Int\n\
+               use f = 1\n\
+               bad : Int -> Int\n\
+               bad n = use n\n";
+    let mixed = elab_v2_with(
+        &prelude,
+        &[("Lib", lib)],
+        "module Main;\nimport Lib;\nfn main() -> IO () { printInt 1 }\n",
+    );
+    assert!(
+        note(&mixed, "E1200").contains(&"expected `{d : Int | primLeInt d 9} -> Int`".into()),
+        "{:?}",
+        note(&mixed, "E1200")
+    );
+    // The dumps: in the notation of the root module.
+    let v2 = elab_v2_with(
+        &prelude,
+        &[],
+        "module Main;\n\
+         fn small(refined(n : Int | primLeInt n 9), erased k : Int) -> Int { n }\n\
+         fn same[implicit a : Type, Show a](x : a) -> Int { show x }\n",
+    );
+    let Some(p) = &v2.program else {
+        panic!("{:?}", codes(&v2))
+    };
+    let out = tt::print_program(p);
+    assert!(
+        out.contains("Main.small : refined(n : Int | primLeInt n 9) -> (erased k : Int) -> Int"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Main.same : [implicit a : Type, Show a] -> a -> Int"),
+        "{out}"
+    );
+    // A place in no file (a dummy span) is in the notation of the program,
+    // in every stage (`Program::notation_of`: the elaborator and the
+    // checker ask it).
+    let dummy = cirka_diagnostics::Span::DUMMY.file;
+    assert_eq!(p.notation_of(dummy), tt::Notation::V2);
+    let p = ok_with(
+        &prelude,
+        "module Main\n\
+         small : {n : Int | primLeInt n 9} -> (0 k : Int) -> Int\n\
+         small n k = n\n\
+         same : Show a => a -> Int\n\
+         same x = show x\n",
+    );
+    let out = tt::print_program(&p);
+    assert!(
+        out.contains("Main.small : {n : Int | primLeInt n 9} -> (0 k : Int) -> Int"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Main.same : {a : Type} -> {ω _ : Show a} -> a -> Int"),
+        "{out}"
+    );
+    assert_eq!(p.notation_of(dummy), tt::Notation::Legacy);
 }
 
 /// A literal whose type is known only later, to be refined (`g (ident
@@ -2848,7 +3572,7 @@ fn implicit_arg_of(p: &tt::Program, def: &str, g: &str) -> String {
     let mut found = None;
     tt::term_any(b, &mut |t| match t {
         tt::Term::App(f, a, tt::Icit::Impl) if matches!(&**f, tt::Term::Global(h) if *h == head) => {
-            found = Some(tt::print_term(p, &mut Vec::new(), a));
+            found = Some(tt::print_term(p, &mut Vec::new(), a, p.notation()));
             true
         }
         _ => false,
@@ -3477,4 +4201,119 @@ fn use_site_refinements() {
         .collect();
     assert_eq!(ds.len(), 1, "{:?}", codes(&e));
     assert_eq!(ds[0].labels[0].message, "a refinement in a constraint");
+}
+
+/// A loader whose `Prelude` is a library in the legacy syntax (the text of
+/// [`PRELUDE`]) and whose other modules are libraries in the syntax `.1`.
+struct LibsIn(MemLoader, cirkalang_resolve::Syntax);
+
+impl cirkalang_resolve::Loader for LibsIn {
+    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<cirkalang_resolve::Source> {
+        let src = self.0.load(sm, path)?;
+        let syntax = if path == ["Prelude"] {
+            cirkalang_resolve::Syntax::Legacy
+        } else {
+            self.1
+        };
+        Some(cirkalang_resolve::Source {
+            syntax: Some((syntax, cirkalang_resolve::Chooser::Compiler)),
+            ..src
+        })
+    }
+}
+
+/// The help of E1240 that changes the declaration of the function (it
+/// names the parameter) is worded in the syntax of that declaration, and
+/// the help about the call (a parameter without a name) in the syntax of
+/// the call's file (ADR-162): a legacy program that passes a type to a
+/// function of the libraries, which are in the v2 syntax (FEAT-0307), is
+/// told in legacy words, and a v2 program that calls a legacy library in
+/// v2 words.
+#[test]
+fn type_at_runtime_helps_are_worded_in_the_syntax_of_what_they_change() {
+    use cirkalang_resolve::Syntax;
+    let helps = |main: Syntax, lib: Syntax, lib_src: &str, src: &str| {
+        let mut files: HashMap<String, String> = HashMap::new();
+        files.insert("Prelude".into(), PRELUDE.into());
+        files.insert("Lib".into(), lib_src.into());
+        let mut sm = SourceMap::new();
+        let id = sm.add("Main.cirka", src.to_string());
+        let opts = Options {
+            syntax: main,
+            ..Default::default()
+        };
+        let mut loader = LibsIn(MemLoader(files), lib);
+        let p = match resolve_program(&mut sm, id, src, &mut loader, &opts) {
+            Ok(p) => p,
+            Err(e) => panic!(
+                "resolve errors: {:?}",
+                e.iter().map(|d| &d.message).collect::<Vec<_>>()
+            ),
+        };
+        let e = elaborate(&p);
+        let (types, other): (Vec<_>, Vec<_>) = e
+            .diags
+            .iter()
+            .filter(|d| d.is_error())
+            .partition(|d| d.code.as_deref() == Some("E1240"));
+        assert!(other.is_empty(), "{:?}", codes(&e));
+        types.iter().map(|d| d.help.join("; ")).collect::<Vec<_>>()
+    };
+    let legacy_lib = "module Lib\n\
+                      h : (0 k : Type) -> (a : k) -> Int\n\
+                      h _ _ = 1\n\
+                      konst : a -> b -> a\n\
+                      konst x _ = x\n";
+    let v2_lib = "module Lib;\n\
+                  fn h(erased k : Type, a : k) -> Int { 1 }\n\
+                  fn konst[implicit a : Type, implicit b : Type](x : a, _ : b) -> a { x }\n";
+    let v2_main = |call: &str| {
+        format!("module Main;\nimport Lib;\nfn main() -> IO () {{ printInt ({call}) }}\n")
+    };
+    let legacy_main =
+        |call: &str| format!("module Main\nimport Lib\nmain : IO ()\nmain = printInt ({call})\n");
+    let named = |example: &str| {
+        format!("make the parameter `a` of `Lib.h` erased, {example}, or do not pass a type here")
+    };
+    let generic = |to: &str| {
+        format!("a type exists only at compile time: use it in a type, or pass it to {to}")
+    };
+    // A v2 program that calls a legacy library.
+    assert_eq!(
+        helps(
+            Syntax::V2,
+            Syntax::Legacy,
+            legacy_lib,
+            &v2_main("h Type Int")
+        ),
+        [named("`(0 a : …)`")]
+    );
+    assert_eq!(
+        helps(
+            Syntax::V2,
+            Syntax::Legacy,
+            legacy_lib,
+            &v2_main("konst 1 Int")
+        ),
+        [generic("an `erased` parameter")]
+    );
+    // A legacy program that calls a v2 library.
+    assert_eq!(
+        helps(
+            Syntax::Legacy,
+            Syntax::V2,
+            v2_lib,
+            &legacy_main("h Type Int")
+        ),
+        [named("`erased a : …`")]
+    );
+    assert_eq!(
+        helps(
+            Syntax::Legacy,
+            Syntax::V2,
+            v2_lib,
+            &legacy_main("konst 1 Int")
+        ),
+        [generic("a parameter of multiplicity 0")]
+    );
 }

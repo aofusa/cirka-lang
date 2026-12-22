@@ -460,6 +460,15 @@ pub struct Elab<'r> {
     /// The types that choose instances, checked for refinements at the end
     /// (`refined_instances.rs`, BUG-0114).
     instance_types: RefCell<Vec<InstanceType>>,
+    /// Implicit arguments that code passes at run time (of multiplicity
+    /// other than 0, not instances), inferred: their values must not use
+    /// erased variables, checked when the metas of the definition are
+    /// solved (`runtime_types.rs`).
+    runtime_implicits: RefCell<Vec<TypeArg>>,
+    /// While the methods of an `impl` are elaborated: the place its
+    /// variables are bound at (that of the `impl`) and, by level, the help
+    /// that tells how to pass each erased one at run time (`impl_body`).
+    impl_var_helps: RefCell<Option<(Span, Vec<Option<String>>)>>,
 }
 
 fn sp(e: &rast::Expr) -> Span {
@@ -495,6 +504,7 @@ impl<'r> Elab<'r> {
             proofs_trusted: false,
             unused: HashSet::new(),
             heights: vec![0; rp.globals.len()],
+            impl_var_decls: HashMap::new(),
             v2_files: rp
                 .modules
                 .iter()
@@ -502,6 +512,8 @@ impl<'r> Elab<'r> {
                 .map(|m| m.file)
                 .collect(),
             variances: HashMap::new(),
+            // The modules come after those they import: the root is last.
+            root_file: rp.modules.last().map(|m| m.file),
         };
         let f = |n: &str| rp.find("Prelude", n);
         prog.builtins = Builtins {
@@ -612,6 +624,8 @@ impl<'r> Elab<'r> {
             type_def: Cell::new(false),
             runtime_type_args: RefCell::new(Vec::new()),
             instance_types: RefCell::new(Vec::new()),
+            runtime_implicits: RefCell::new(Vec::new()),
+            impl_var_helps: RefCell::new(None),
         }
     }
 
@@ -661,23 +675,34 @@ impl<'r> Elab<'r> {
         self.ev().eval(&cx.env[..l as usize], &cx.tys[l as usize])
     }
 
-    /// `v` under `l` binders without names (extern signatures).
-    fn show_val(&self, l: u32, v: &Val) -> String {
-        let t = self.ev().quote(l, v);
-        let mut names = (0..l).map(|i| Rc::from(format!("a{i}").as_str())).collect();
-        print_term(&self.prog, &mut names, &t)
+    /// The notation of the terms in a diagnostic whose primary label is at
+    /// `at`: that of the syntax of its file, as for its helps (open item 34
+    /// of 12-cirkalang.md §9.1, ADR-162); that of the program for a place
+    /// in no file ([`Program::notation_of`]).
+    pub(crate) fn notation(&self, at: Span) -> Notation {
+        self.prog.notation_of(at.file)
     }
 
-    fn show(&self, cx: &Cxt, v: &Val) -> String {
+    /// `v` under `l` binders without names (extern signatures), for a
+    /// diagnostic at `at`.
+    fn show_val(&self, at: Span, l: u32, v: &Val) -> String {
+        let t = self.ev().quote(l, v);
+        let mut names = (0..l).map(|i| Rc::from(format!("a{i}").as_str())).collect();
+        print_term(&self.prog, &mut names, &t, self.notation(at))
+    }
+
+    /// `v` in the context `cx`, for a diagnostic whose primary label is at
+    /// `at` (in the notation of its file).
+    fn show(&self, at: Span, cx: &Cxt, v: &Val) -> String {
         let t = self.quote(cx, v);
-        print_term(&self.prog, &mut cx.names.clone(), &t)
+        print_term(&self.prog, &mut cx.names.clone(), &t, self.notation(at))
     }
 
     /// `v` with the definitions unfolded that reduce (`dual p` as the
-    /// protocol it computes), for the notes of a mismatch.
-    fn show_unfolded(&self, cx: &Cxt, v: &Val) -> String {
+    /// protocol it computes), for the notes of a mismatch at `at`.
+    fn show_unfolded(&self, at: Span, cx: &Cxt, v: &Val) -> String {
         let t = self.ev().normalize_folded(cx.lvl(), v);
-        print_term(&self.prog, &mut cx.names.clone(), &t)
+        print_term(&self.prog, &mut cx.names.clone(), &t, self.notation(at))
     }
 
     fn fresh_meta(&self, cx: &Cxt, span: Span) -> Term {
@@ -771,7 +796,7 @@ impl<'r> Elab<'r> {
                 span,
                 format!(
                     "{what} of linear type `{}` is bound with multiplicity ω",
-                    self.show(cx, ty)
+                    self.show(span, cx, ty)
                 ),
             )
             .with_note("values of an LType may be used only once")
@@ -1021,7 +1046,7 @@ impl<'r> Elab<'r> {
                     span,
                     format!(
                         "a shareable type is expected here, but `{}` is linear",
-                        self.show(cx, t)
+                        self.show(span, cx, t)
                     ),
                 )
                 .with_note("this type parameter is declared in `Type`")
@@ -1121,7 +1146,7 @@ impl<'r> Elab<'r> {
                     ),
                 )
                 .with_note("variables of multiplicity 0 do not exist at runtime")
-                .with_help("give the binder multiplicity ω (the default) or 1"),
+                .with_help(self.erased_var_help(cx, l)),
             );
             return;
         }
@@ -1130,6 +1155,45 @@ impl<'r> Elab<'r> {
         if u.spans.len() < 2 {
             u.spans.push(span);
         }
+    }
+
+    /// The help of E0304 for the erased variable at level `l` of `cx`,
+    /// used at run time.
+    fn erased_var_help(&self, cx: &Cxt, l: u32) -> String {
+        self.impl_var_help(cx, l)
+            .unwrap_or_else(|| "give the binder multiplicity ω (the default) or 1".to_string())
+    }
+
+    /// The help of E0304 for the erased variable at level `l` of `cx` that
+    /// an inferred argument (an instance, an implicit argument) passes at
+    /// run time at `span`: how to bind it to pass it, worded in the syntax
+    /// of the file, or how to declare it when it is a variable of the
+    /// `impl` whose methods are elaborated.
+    fn bind_many_help(&self, cx: &Cxt, l: u32, span: Span) -> String {
+        let x = &cx.names[l as usize];
+        self.impl_var_help(cx, l).unwrap_or_else(|| {
+            if self.in_v2(span) {
+                format!("bind `{x}` with `many` (`many {x} : …`)")
+            } else {
+                format!(
+                    "bind `{x}` with multiplicity ω (`{{ω {x} : ...}}` for an implicit argument)"
+                )
+            }
+        })
+    }
+
+    /// The help for the variable at level `l` of `cx` when it is an erased
+    /// variable of the `impl` whose methods are being elaborated, whose
+    /// sort is the type of a value: how to declare it to pass it at run
+    /// time (`impl_body`, open item 19 of 12-cirkalang.md §9.1).
+    fn impl_var_help(&self, cx: &Cxt, l: u32) -> Option<String> {
+        let helps = self.impl_var_helps.borrow();
+        let (at, helps) = helps.as_ref()?;
+        // (The variables of the `impl` are bound at its place.)
+        if cx.spans.get(l as usize) != Some(at) {
+            return None;
+        }
+        helps.get(l as usize).cloned().flatten()
     }
 
     fn enter_scope(&self, cx: &mut Cxt) -> Scope {
@@ -1356,7 +1420,8 @@ impl<'r> Elab<'r> {
 
     /// The note and help of E0302 / E0306.
     fn why_not_weaken(&self, cx: &Cxt, ty: &Val, d: Diagnostic, help: &str) -> Diagnostic {
-        let t = self.show(cx, ty);
+        let at = d.primary_span().unwrap_or(Span::DUMMY);
+        let t = self.show(at, cx, ty);
         if self.drop_status(cx, ty) == DropStatus::Fin {
             // Implementations for other arguments of the same type: the
             // endpoints of `Std.Session` can be dropped only at the end
@@ -1364,7 +1429,7 @@ impl<'r> Elab<'r> {
             if let Val::Data(head, _) = self.whnf(ty)
                 && self.has_fin_impl(head)
             {
-                let h = self.show(cx, &Val::Data(head, Vec::new()));
+                let h = self.show(at, cx, &Val::Data(head, Vec::new()));
                 return d
                     .with_note(format!(
                         "`{t}` has no `Drop` or `Release` implementation: those of `{h}` are for other arguments"
@@ -1587,20 +1652,20 @@ impl<'r> Elab<'r> {
                 } else {
                     (expected, actual)
                 };
-                let (es, fs) = (self.show(cx, expected), self.show(cx, actual));
+                let (es, fs) = (self.show(span, cx, expected), self.show(span, cx, actual));
                 let mut d = self
                     .error("E1200", span, "type mismatch")
                     .with_note(format!("expected `{es}`"))
                     .with_note(format!("   found `{fs}`"));
                 // A function with a precondition, as a value without the
                 // parameters it names (FEAT-0305).
-                let precondition = self.precondition_differs(cx, expected, actual);
+                let precondition = self.precondition_differs(cx, expected, actual, span);
                 // Types computed by functions (a protocol and its dual,
                 // spec-v0.0.7.md §3.3) are also shown computed (a
                 // precondition as written).
                 let (eu, fu) = (
-                    self.show_unfolded(cx, expected),
-                    self.show_unfolded(cx, actual),
+                    self.show_unfolded(span, cx, expected),
+                    self.show_unfolded(span, cx, actual),
                 );
                 if (eu != es || fu != fs) && eu != fu {
                     d = d
@@ -1664,7 +1729,7 @@ impl<'r> Elab<'r> {
                             "take it as a parameter, `(0 c : Cap {k}) ->`, and pass it here; \
                              `main` receives it as `main : Cap {k} -> IO ()` (spec-v0.0.7.md §1.2)"
                         ));
-                } else if es == fs && self.show_unfolded(cx, expected) == fs {
+                } else if es == fs && self.show_unfolded(span, cx, expected) == fs {
                     // Two types that print alike (FEAT-0306).
                     d = d
                         .with_note(
@@ -1745,7 +1810,7 @@ impl<'r> Elab<'r> {
                     self.error("E1200", sp(e), "expected a type")
                         .with_note(format!(
                             "this expression has type `{}`",
-                            self.show(cx, &other)
+                            self.show(sp(e), cx, &other)
                         )),
                 );
                 Term::Error
@@ -1919,7 +1984,7 @@ impl<'r> Elab<'r> {
             ExprKind::Hole(h) => {
                 let mut d = self
                     .error("E1211", span, format!("hole `?{h}`"))
-                    .with_note(format!("goal: {}", self.show(cx, ty)));
+                    .with_note(format!("goal: {}", self.show(span, cx, ty)));
                 for l in 0..cx.lvl() {
                     let n = &cx.names[l as usize];
                     if n.contains('$') {
@@ -1931,8 +1996,8 @@ impl<'r> Elab<'r> {
                     sub.names.truncate(l as usize);
                     d = d.with_note(format!(
                         "  {} {n} : {}",
-                        cx.mults[l as usize].name(),
-                        self.show(&sub, &t)
+                        cx.mults[l as usize].name_in(self.notation(span)),
+                        self.show(span, &sub, &t)
                     ));
                 }
                 self.report(d);
@@ -2188,20 +2253,26 @@ impl<'r> Elab<'r> {
                     b.span,
                     "this lambda is not expected to be a function",
                 )
-                .with_note(format!("expected `{}`", self.show(cx, ty))),
+                .with_note(format!("expected `{}`", self.show(b.span, cx, ty))),
             );
             return Term::Error;
         };
         if let Some(bm) = b.mult {
             let bm = conv_mult(bm);
             if bm != m {
+                // The keywords of the v2 notation (`lin`, `many`) quoted.
+                let n = self.notation(b.span);
+                let word = |m: Mult| match n {
+                    Notation::Legacy => m.name().to_string(),
+                    Notation::V2 => format!("`{}`", m.name_in(n)),
+                };
                 self.report(self.error(
                     "E1200",
                     b.span,
                     format!(
                         "multiplicity mismatch: the binder has {} but the type expects {}",
-                        bm.name(),
-                        m.name()
+                        word(bm),
+                        word(m)
                     ),
                 ));
             }
@@ -2277,20 +2348,26 @@ impl<'r> Elab<'r> {
                     let m = self.fresh_meta(cx, span);
                     let mv = self.eval(cx, &m);
                     self.check_type_arg(cx, &mv, &dom, span);
+                    let instance = self.trait_of(&dom).is_some();
+                    let arg = || TypeArg {
+                        cx: cx.clone(),
+                        dom: (*dom).clone(),
+                        arg: m.clone(),
+                        callee: runtime_types::head_global(&t),
+                        param: Ok(x.to_string()),
+                        span,
+                    };
                     // A type given at run time (BUG-0076), known when the
                     // meta is solved (`{many a : k}` with `k` = `Type`).
                     if pm != Mult::Zero && self.runtime_code() && self.may_be_type(cx.lvl(), &dom) {
-                        self.check_type_arg_at_runtime(
-                            TypeArg {
-                                cx: cx.clone(),
-                                dom: (*dom).clone(),
-                                arg: m.clone(),
-                                callee: runtime_types::head_global(&t),
-                                param: Ok(x.to_string()),
-                                span,
-                            },
-                            true,
-                        );
+                        self.check_type_arg_at_runtime(arg(), true);
+                    }
+                    // A value given at run time (`[many k : Int]`), which
+                    // must not come from an erased variable: known when the
+                    // meta is solved (`check_runtime_implicits`). An
+                    // instance is checked where it is found (`try_solve`).
+                    if pm != Mult::Zero && self.runtime_code() && !instance {
+                        self.runtime_implicits.borrow_mut().push(arg());
                     }
                     if let Some(tr) = self.trait_of(&dom) {
                         // What the constraint is about is a base type
@@ -2735,7 +2812,7 @@ impl<'r> Elab<'r> {
                 {
                     self.report(
                         self.error("E1250", dom.span, "a constraint must be a trait")
-                            .with_note(format!("this is `{}`", self.show(cx, &av))),
+                            .with_note(format!("this is `{}`", self.show(dom.span, cx, &av))),
                     );
                 }
                 // A constraint chooses an instance where the function is
@@ -2906,7 +2983,7 @@ impl<'r> Elab<'r> {
             && found.len() == t.parts.len()
             && own_errors == 0
         {
-            d = d.with_note(format!("   found `{}`", self.show(cx, &p)));
+            d = d.with_note(format!("   found `{}`", self.show(t.tuple, cx, &p)));
         }
         d = d.with_note(match (call, f) {
             (Some(c), Some(f)) => format!(
@@ -3077,7 +3154,7 @@ impl<'r> Elab<'r> {
                     callee: span,
                     tuple: sp(a),
                     parts: cs.iter().map(|c| (sp(c), is_atomic(c))).collect(),
-                    expected: self.show(cx, &dom),
+                    expected: self.show(sp(a), cx, &dom),
                     errors_before: self.error_count(),
                     calls_before: self.tuple_calls.get(),
                 };
@@ -3194,7 +3271,10 @@ impl<'r> Elab<'r> {
                             sp(a),
                             "too many arguments, or a value that is not a function is applied",
                         )
-                        .with_secondary(span, format!("this has type `{}`", self.show(cx, &other)));
+                        .with_secondary(
+                            span,
+                            format!("this has type `{}`", self.show(sp(a), cx, &other)),
+                        );
                     // `zero()` of other languages (FEAT-0306): `()` as the
                     // first argument.
                     if matches!(a.kind, ExprKind::Unit)
@@ -3692,7 +3772,7 @@ impl<'r> Elab<'r> {
                 } else {
                     self.report(
                         self.error("E1260", q, "`?` needs a value or an action of `Result`")
-                            .with_note(format!("the action returns `{}`", self.show(cx, &a))),
+                            .with_note(format!("the action returns `{}`", self.show(q, cx, &a))),
                     );
                     Term::Error
                 }
@@ -3749,7 +3829,7 @@ impl<'r> Elab<'r> {
                     q,
                     "`?` returns an error early, but this block does not return `Result`",
                 )
-                .with_note(format!("the block has type `{}`", self.show(cx, ty))),
+                .with_note(format!("the block has type `{}`", self.show(q, cx, ty))),
             );
             return Term::Error;
         }
@@ -4099,7 +4179,10 @@ impl<'r> Elab<'r> {
                                 cols.len()
                             ),
                         )
-                        .with_note(format!("the remaining type is `{}`", self.show(cx, &other))),
+                        .with_note(format!(
+                            "the remaining type is `{}`",
+                            self.show(clauses[0].span, cx, &other)
+                        )),
                     );
                     for _ in 0..lams.len() {
                         self.pop(cx, false);
@@ -4387,7 +4470,7 @@ impl<'r> Elab<'r> {
                 .map(|(a, b)| (self.quote(&bcx, &a.0), self.quote(&bcx, b)))
                 .collect();
             if !matches!(
-                self.match_unify(&mut bcx, pairs, &mut Vec::new()),
+                self.match_unify(&mut bcx, pairs, &mut Vec::new(), Span::DUMMY),
                 Unif::Absurd
             ) {
                 return false;
@@ -4423,7 +4506,10 @@ impl<'r> Elab<'r> {
                         pspan,
                         "constructor pattern for a value that is not of a data type",
                     )
-                    .with_note(format!("the value has type `{}`", self.show(cx, xty))),
+                    .with_note(format!(
+                        "the value has type `{}`",
+                        self.show(pspan, cx, xty)
+                    )),
                 );
             }
             return Term::Error;
@@ -4550,7 +4636,7 @@ impl<'r> Elab<'r> {
                         .zip(&indices)
                         .map(|(a, b)| (self.quote(&bcx, &a.0), self.quote(&bcx, b)))
                         .collect();
-                    match self.match_unify(&mut bcx, pairs, &mut refined) {
+                    match self.match_unify(&mut bcx, pairs, &mut refined, pspan) {
                         Unif::Ok => {}
                         Unif::Absurd => continue,
                         Unif::Stuck(msg) => {
@@ -4586,7 +4672,7 @@ impl<'r> Elab<'r> {
             if let Some(v) = &known {
                 let kt = self.quote(&bcx, v);
                 let (saved, n) = (bcx.clone(), refined.len());
-                match self.match_unify(&mut bcx, vec![(con_t.clone(), kt)], &mut refined) {
+                match self.match_unify(&mut bcx, vec![(con_t.clone(), kt)], &mut refined, pspan) {
                     Unif::Ok => {}
                     Unif::Absurd => continue,
                     // Parameters not known to be equal: split as if unknown.
@@ -4708,7 +4794,7 @@ impl<'r> Elab<'r> {
                     ),
                 )
                 .with_note("variables of multiplicity 0 do not exist at runtime")
-                .with_help("give the binder multiplicity ω (the default) or 1"),
+                .with_help(self.erased_var_help(cx, x)),
             );
         }
         self.join(cx, results, pspan);
@@ -4764,7 +4850,10 @@ impl<'r> Elab<'r> {
                         q.span,
                         "literal pattern does not match the type of the value",
                     )
-                    .with_note(format!("the value has type `{}`", self.show(cx, xty))),
+                    .with_note(format!(
+                        "the value has type `{}`",
+                        self.show(q.span, cx, xty)
+                    )),
                 );
             }
             r
@@ -4886,8 +4975,15 @@ impl<'r> Elab<'r> {
     }
 
     /// Unifies constructor indices for dependent pattern matching,
-    /// refining variables of the context.
-    fn match_unify(&self, cx: &mut Cxt, pairs: Vec<(Term, Term)>, refined: &mut Vec<u32>) -> Unif {
+    /// refining variables of the context. Why it is stuck is told for a
+    /// diagnostic at `at`.
+    fn match_unify(
+        &self,
+        cx: &mut Cxt,
+        pairs: Vec<(Term, Term)>,
+        refined: &mut Vec<u32>,
+        at: Span,
+    ) -> Unif {
         let mut todo: std::collections::VecDeque<(Term, Term)> = pairs.into();
         while let Some((a, b)) = todo.pop_front() {
             let va = self.whnf(&self.eval(cx, &a));
@@ -4910,7 +5006,7 @@ impl<'r> Elab<'r> {
                     return Unif::Stuck(format!(
                         "`{}` occurs in `{}`",
                         cx.names[l as usize],
-                        print_term(&self.prog, &mut cx.names.clone(), &t)
+                        print_term(&self.prog, &mut cx.names.clone(), &t, self.notation(at))
                     ));
                 }
                 cx.env[l as usize] = v;
@@ -4938,8 +5034,8 @@ impl<'r> Elab<'r> {
                     if self.ev().unify(cx.lvl(), &va, &vb).is_err() {
                         return Unif::Stuck(format!(
                             "`{}` and `{}` are not definitionally equal",
-                            self.show(cx, &va),
-                            self.show(cx, &vb)
+                            self.show(at, cx, &va),
+                            self.show(at, cx, &vb)
                         ));
                     }
                 }
@@ -5351,7 +5447,10 @@ impl<'r> Elab<'r> {
                         rp.info(m).span,
                         "`main` must have type `IO ()`, after the capabilities it receives",
                     )
-                    .with_note(format!("its type is `{}`", self.show(&cx, &ty)))
+                    .with_note(format!(
+                        "its type is `{}`",
+                        self.show(rp.info(m).span, &cx, &ty)
+                    ))
                     .with_help(
                         "write `main : IO ()`, or `main : Cap FileSystem -> Cap Network -> IO ()` \
                          to receive capabilities (spec-v0.0.7.md §1.2)",
@@ -5418,12 +5517,12 @@ impl<'r> Elab<'r> {
                 span,
                 format!(
                     "{what} has the linear type `{}`, but {by}",
-                    self.show(&cx, &v)
+                    self.show(span, &cx, &v)
                 ),
             )
             .with_help(format!(
                 "make it a function, e.g. `{name} : () -> {}`",
-                self.show(&cx, &v)
+                self.show(span, &cx, &v)
             )),
         );
     }
@@ -5526,6 +5625,7 @@ impl<'r> Elab<'r> {
         self.abandon_coercions();
         self.refinement_defaults.borrow_mut().clear();
         self.runtime_type_args.borrow_mut().clear();
+        self.runtime_implicits.borrow_mut().clear();
         self.type_def.set(false);
         self.shareable.borrow_mut().clear();
         self.fin_spans.borrow_mut().clear();
@@ -5725,7 +5825,7 @@ impl<'r> Elab<'r> {
                             lin_field = true;
                             if univ == Univ::Type && !d.short {
                                 self.report(
-                                    self.error("E1203", c.span, format!("`{}` is declared in `Type` but has a field of linear type `{}`", self.prog.short_name(d.name), self.show(&fcx, &a)))
+                                    self.error("E1203", c.span, format!("`{}` is declared in `Type` but has a field of linear type `{}`", self.prog.short_name(d.name), self.show(c.span, &fcx, &a)))
                                         .with_help("declare the data type in `LType`"),
                                 );
                             }
@@ -5762,7 +5862,7 @@ impl<'r> Elab<'r> {
                                     self.prog.short_name(d.name)
                                 ),
                             )
-                            .with_note(format!("it returns `{}`", self.show(&fcx, &other))),
+                            .with_note(format!("it returns `{}`", self.show(c.span, &fcx, &other))),
                         );
                         break;
                     }
@@ -6156,7 +6256,7 @@ impl<'r> Elab<'r> {
                 && !record(a)
                 && !(abi == Abi::Cirka && self.extern_callback(a))
             {
-                bad = Some(self.show_val(*l, a));
+                bad = Some(self.show_val(span, *l, a));
                 break;
             }
         }
@@ -6165,7 +6265,7 @@ impl<'r> Elab<'r> {
             let unit =
                 matches!(self.whnf(r), Val::Data(d, _) if Some(d) == self.prog.builtins.unit);
             if !unit && !self.extern_scalar(r, abi, 0) && !record(r) {
-                bad = Some(self.show_val(shape.lvl, r));
+                bad = Some(self.show_val(span, shape.lvl, r));
             }
         }
         if let Some(t) = bad {
@@ -6209,7 +6309,7 @@ impl<'r> Elab<'r> {
                         span,
                         format!(
                             "`{}` cannot be a variadic argument: {m}",
-                            self.show_val(*l, a)
+                            self.show_val(span, *l, a)
                         ),
                     )
                     .with_help(
@@ -6318,7 +6418,7 @@ impl<'r> Elab<'r> {
                             *fsp,
                             format!(
                                 "the {what} `{fname}` of `{sname}` cannot have type `{}`",
-                                self.show_val(0, t)
+                                self.show_val(*fsp, 0, t)
                             ),
                         )
                         .with_note(
@@ -6716,7 +6816,7 @@ impl Elab<'_> {
                         sp(p),
                         "`rewrite` needs a proof of an equality `x = y`",
                     )
-                    .with_note(format!("its type is `{}`", self.show(cx, &other))),
+                    .with_note(format!("its type is `{}`", self.show(sp(p), cx, &other))),
                 );
                 return Term::Error;
             }
@@ -6730,8 +6830,8 @@ impl Elab<'_> {
                 self.error("E1251", sp(p), "nothing to rewrite")
                     .with_note(format!(
                         "`{}` does not occur in the goal `{}`",
-                        self.show(cx, &l),
-                        self.show(cx, ty)
+                        self.show(sp(p), cx, &l),
+                        self.show(sp(p), cx, ty)
                     ))
                     .with_help("`rewrite p in e` with `p : x = y` replaces `x` by `y` in the goal"),
             );
@@ -6960,14 +7060,17 @@ impl Elab<'_> {
     /// (or not known yet) up to one that is a precondition on one side
     /// only, or two different preconditions. Then the function is used as
     /// a value without the parameters that its precondition names, and the
-    /// help is the lambda that gives them (FEAT-0305).
+    /// help is the lambda that gives them (FEAT-0305). The preconditions
+    /// are printed for a diagnostic at `at`.
     fn precondition_differs(
         &self,
         cx: &Cxt,
         expected: &Val,
         actual: &Val,
+        at: Span,
     ) -> Option<PreconditionDiff> {
         let ev = self.ev();
+        let n = self.notation(at);
         // Two types that may be the same: equal, or not known yet.
         let same = |lvl: u32, a: &Val, b: &Val| {
             let (a, b) = (ev.normalize(lvl, a), ev.normalize(lvl, b));
@@ -6998,9 +7101,9 @@ impl Elab<'_> {
                 let show = |names: &mut Vec<Name>, v: &Val| match ev.quote(lvl, v) {
                     Term::Lam(u, _, _, _, body) => {
                         names.push(u);
-                        print_term(&self.prog, names, &body)
+                        print_term(&self.prog, names, &body, n)
                     }
-                    t => print_term(&self.prog, names, &t),
+                    t => print_term(&self.prog, names, &t, n),
                 };
                 // All the explicit parameters of `actual`.
                 let mut all = before.clone();
@@ -7096,7 +7199,10 @@ impl Elab<'_> {
         if self.univ_of(cx, &sty) == Univ::LType {
             self.report(
                 self.error("E1252", sp(s), "`with` needs a shareable value")
-                    .with_note(format!("its type `{}` is linear", self.show(cx, &sty)))
+                    .with_note(format!(
+                        "its type `{}` is linear",
+                        self.show(sp(s), cx, &sty)
+                    ))
                     .with_help("use `case` for linear values"),
             );
             return Term::Error;
@@ -7202,7 +7308,7 @@ impl Elab<'_> {
                 let cx0 = cx.clone();
                 self.report(
                     self.error("E0502", sp(m), "a measure must be an `Int` or a `Nat`")
-                        .with_note(format!("its type is `{}`", self.show(&cx0, &other))),
+                        .with_note(format!("its type is `{}`", self.show(sp(m), &cx0, &other))),
                 );
                 return;
             }

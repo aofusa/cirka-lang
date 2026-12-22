@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- A type with a `ThreadBound` field is not `Send` (spec-v0.0.5.md §1.2),

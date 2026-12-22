@@ -1,3 +1,4 @@
+-- syntax: legacy
 x :: xs = 1
 a + b * c = 2
 Just x = 3

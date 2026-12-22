@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- requires: lib:openblas lib:lapacke
 -- max-array-copies: 0
 -- BLAS and LAPACK work on the arrays of the matrices where they are

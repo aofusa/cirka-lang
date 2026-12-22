@@ -184,6 +184,56 @@ main = printInt (size (MkBox 3) + fst (pair 1 2))
     );
 }
 
+/// A variable that a legacy `impl` declares with the type of a value is
+/// passed at run time: `many` in the v2 syntax, where `implicit` erases it
+/// (open item 19 of 12-cirkalang.md §9.1). A type, and a sort `_` that the
+/// head solves as a type, stay `implicit`; the variables that the head
+/// binds are `erased`. The elaborator decides a `_`; without the sorts,
+/// the sorts as they are written do (`_` erased).
+#[test]
+fn passes_the_values_of_impls_at_run_time() {
+    let src = "module Main
+
+data Tagged (n : Int) (a : Type) = MkTagged a
+
+trait Width a where
+  width : a -> Int
+
+impl {n : Int} -> {a : Type} -> Width (Tagged n a) where
+  width _ = n
+
+trait Height a where
+  height : a -> Int
+
+impl {n : _} -> {a : _} -> Height (Tagged n a) where
+  height _ = n
+
+trait Name a where
+  name : a -> Int
+
+impl Name (Tagged n a) where
+  name _ = 0
+
+main : IO ()
+main = printInt (width (MkTagged 1 : Tagged 3 Int) + height (MkTagged 2 : Tagged 4 Int))
+";
+    let out = v2(src);
+    for line in [
+        "impl[many n : Int, implicit a : Type] Width (Tagged n a) {",
+        "impl[many n : _, implicit a : _] Height (Tagged n a) {",
+        "impl[erased n : _, erased a : _] Name (Tagged n a) {",
+    ] {
+        assert!(out.contains(line), "{line}\n{out}");
+    }
+    let out = convert(src, false).unwrap();
+    for line in [
+        "impl[many n : Int, implicit a : Type] Width (Tagged n a) {",
+        "impl[implicit n : _, implicit a : _] Height (Tagged n a) {",
+    ] {
+        assert!(out.contains(line), "{line}\n{out}");
+    }
+}
+
 #[test]
 fn keeps_preconditions_on_their_parameters() {
     let out = v2("module Main

@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A signature has one totality and is trusted at most once (spec-v0.0.5.md
 -- §4.2).
 total partial

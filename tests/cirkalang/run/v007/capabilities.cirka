@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- Capabilities (spec-v0.0.7.md §1): `main` receives them and passes them to
 -- the functions that reach outside the program. They are ordinary values,
 -- kept in records and captured by closures (threads: `cap_thread.cirka`).
