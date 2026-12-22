@@ -1,4 +1,3 @@
--- syntax: legacy
-module Other
+module Other;
 
-prim U : Type
+prim U : Type;

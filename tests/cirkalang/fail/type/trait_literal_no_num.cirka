@@ -1,10 +1,7 @@
--- syntax: legacy
-module Main
+module Main;
 
-data Opaque = MkOpaque
+data Opaque { MkOpaque; }
 
-o : Opaque
-o = 1
+fn o() -> Opaque { 1 }
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

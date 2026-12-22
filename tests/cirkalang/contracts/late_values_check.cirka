@@ -1,20 +1,19 @@
--- syntax: legacy
-module Main
+module Main;
 
-import Data.Array as A
+import Data.Array as A;
 
 -- With `--contracts=check`, the checks of values checked against the
 -- parameter type of a function that only a refinement solves, whose own
 -- type is not known then (review of FEAT-0306). Input 2 passes them all,
 -- and each of 0, 1 and 3 breaks one.
 
-main : IO ()
-main = do
-  n <- readInt
+fn main() -> IO () do {
+  n <- readInt;
   -- An index of a type not known when it is checked (`fromInt`).
-  printInt (sum (map (A.index (A.fromList [10, 20, 30])) [fromInt (n - 1)]))
+  printInt (sum (map (A.index (A.fromList [10, 20, 30])) [fromInt (n - 1)]));
   -- The result of a lambda whose parameter type is not known.
-  printInt ((divNZ 100 . (\x => x - 1)) n)
+  printInt ((divNZ 100 . \x => x - 1) n);
   -- Checked before the function: the type variable of `fromInt` takes the
   -- type without the refinement, and the use of `divNZ 100` shows it.
   printInt (sum (flip map [fromInt (n - 3)] (divNZ 100)))
+}

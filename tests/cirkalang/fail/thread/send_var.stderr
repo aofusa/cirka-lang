@@ -1,7 +1,7 @@
 error[E1261]: `a` cannot be sent to another thread (it is not `Send`)
- --> tests/cirkalang/fail/thread/send_var.cirka:9:9
+ --> tests/cirkalang/fail/thread/send_var.cirka:7:48
   |
-9 | box x = newMVar x
-  |         ^^^^^^^
+7 | fn box[implicit a : _](x : a) -> IO (MVar a) { newMVar x }
+  |                                                ^^^^^^^
   = note: the type variable `a` has no `Send` constraint
   = help: add the constraint `Send a` to the signature

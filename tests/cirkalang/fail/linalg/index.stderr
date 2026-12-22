@@ -1,6 +1,6 @@
 error[E0501]: the refinement `3 < 3` does not hold
-  --> tests/cirkalang/fail/linalg/index.cirka:10:20
-   |
-10 | main = print (at a 3 0)
-   |                    ^ in `Main.main`
-   = note: it evaluates to `False`
+ --> tests/cirkalang/fail/linalg/index.cirka:7:34
+  |
+7 | fn main() -> IO () { print (at a 3 0) }
+  |                                  ^ in `Main.main`
+  = note: it evaluates to `False`

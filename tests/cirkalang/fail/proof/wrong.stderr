@@ -1,16 +1,16 @@
 error[E1200]: type mismatch
- --> tests/cirkalang/fail/proof/wrong.cirka:7:14
+ --> tests/cirkalang/fail/proof/wrong.cirka:4:48
   |
-7 | plusZero n = Refl
-  |              ^^^^
-  = note: expected `Equal (plus n Z) n`
-  = note:    found `Equal (plus n Z) (plus n Z)`
+4 | total fn plusZero(n : Nat) -> plus n Z === n { Refl }
+  |                                                ^^^^
+  = note: expected `plus n Z === n`
+  = note:    found `plus n Z === plus n Z`
 error[E1200]: type mismatch
-  --> tests/cirkalang/fail/proof/wrong.cirka:12:7
-   |
-12 | bad = Refl
-   |       ^^^^
-   = note: expected `Equal (plus (S Z) (S Z)) (S Z)`
-   = note:    found `Equal (plus (S Z) (S Z)) (plus (S Z) (S Z))`
-   = note: expected (unfolded) `Equal (S (S Z)) (S Z)`
-   = note:    found (unfolded) `Equal (S (S Z)) (S (S Z))`
+ --> tests/cirkalang/fail/proof/wrong.cirka:7:46
+  |
+7 | total fn bad() -> plus (S Z) (S Z) === S Z { Refl }
+  |                                              ^^^^
+  = note: expected `plus (S Z) (S Z) === S Z`
+  = note:    found `plus (S Z) (S Z) === plus (S Z) (S Z)`
+  = note: expected (unfolded) `S (S Z) === S Z`
+  = note:    found (unfolded) `S (S Z) === S (S Z)`

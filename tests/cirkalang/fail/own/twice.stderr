@@ -1,7 +1,7 @@
 error[E0303]: linear variable `u` is used more than once
- --> tests/cirkalang/fail/own/twice.cirka:5:29
+ --> tests/cirkalang/fail/own/twice.cirka:3:57
   |
-5 | twice u = freeze u + freeze u
-  |                  - first use
-  |                             ^
+3 | fn twice(lin u : Unique Int) -> Int { freeze u + freeze u }
+  |                                              - first use
+  |                                                         ^
   = help: use it only once, or make it shareable with `freeze`

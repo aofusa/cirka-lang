@@ -1,14 +1,15 @@
--- syntax: legacy
-module Main
+module Main;
 
-trait A a where
-  a : a -> Int
+trait A(a) {
+  fn a(a) -> Int;
+}
 
-trait A a => B a where
-  b : a -> Int
+trait B[A a](a) {
+  fn b(a) -> Int;
+}
 
-impl B Int where
-  b _ = 1
+impl B Int {
+  fn b(_) { 1 }
+}
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

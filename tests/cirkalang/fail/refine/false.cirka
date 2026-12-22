@@ -1,9 +1,6 @@
--- syntax: legacy
-module Main
+module Main;
 
 -- A refinement that evaluates to `False` (no Z3 needed).
-safeDiv : Int -> {d : Int | d /= 0} -> Int
-safeDiv n d = n / d
+fn safeDiv(n : Int, refined(d : Int | d /= 0)) -> Int { n / d }
 
-main : IO ()
-main = printInt (safeDiv 1 0)
+fn main() -> IO () { printInt (safeDiv 1 0) }

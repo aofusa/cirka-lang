@@ -1,12 +1,12 @@
 error[E1117]: a test can only receive capabilities
- --> tests/cirkalang/fail/test/param.cirka:8:23
+ --> tests/cirkalang/fail/test/param.cirka:6:24
   |
-8 | test "takes a number" (n : Int) = pure ()
-  |                       ^^^^^^^^^ not a capability
+6 | test "takes a number" (n : Int) { pure () }
+  |                        ^^^^^^^ not a capability
   = help: write `(fs : Cap FileSystem)`: the test runner gives a test only the capabilities it asks for (spec-v0.0.7.md §1.2)
 error[E1117]: a test can only receive capabilities
-  --> tests/cirkalang/fail/test/param.cirka:10:36
-   |
-10 | test "takes a name without a type" x = pure ()
-   |                                    ^ not a capability
-   = help: write `(fs : Cap FileSystem)`: the test runner gives a test only the capabilities it asks for (spec-v0.0.7.md §1.2)
+ --> tests/cirkalang/fail/test/param.cirka:8:37
+  |
+8 | test "takes a name without a type" (x) { pure () }
+  |                                     ^ not a capability
+  = help: write `(fs : Cap FileSystem)`: the test runner gives a test only the capabilities it asks for (spec-v0.0.7.md §1.2)

@@ -1,21 +1,21 @@
 error[E0501]: cannot prove the refinement `(lo <= x) && (x <= hi)`
-  --> tests/cirkalang/verify/fail/contracts.cirka:13:40
+  --> tests/cirkalang/verify/fail/contracts.cirka:10:29
    |
-13 | clamp lo hi x = if x < lo then lo else x
-   |                                        ^ in `Main.clamp`
+10 |   if (x < lo) { lo } else { x }
+   |                             ^ in `Main.clamp`
    = note: counterexample: hi = 0, lo = 0, x = 1
    = help: check the value, add a condition (`if`), or refine the type of what it is computed from
 error[E0501]: cannot prove the refinement `n <= 0`
-  --> tests/cirkalang/verify/fail/contracts.cirka:16:24
+  --> tests/cirkalang/verify/fail/contracts.cirka:13:41
    |
-16 | useClamp n = clamp n 0 n
-   |                        ^ in `Main.useClamp`
+13 | fn useClamp(n : Int) -> Int { clamp n 0 n }
+   |                                         ^ in `Main.useClamp`
    = note: counterexample: n = 1
    = help: check the value, add a condition (`if`), or refine the type of what it is computed from
 error[E0501]: cannot prove the refinement `a <= b`
-  --> tests/cirkalang/verify/fail/contracts.cirka:19:25
+  --> tests/cirkalang/verify/fail/contracts.cirka:15:51
    |
-19 | mkRange a b = MkRange a b
-   |                         ^ in `Main.mkRange`
+15 | fn mkRange(a : Int, b : Int) -> Range { MkRange a b }
+   |                                                   ^ in `Main.mkRange`
    = note: counterexample: a = 1, b = 0
    = help: check the value, add a condition (`if`), or refine the type of what it is computed from

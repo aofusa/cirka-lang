@@ -475,15 +475,17 @@ fn compile_resolved(
     tt.proofs_trusted = mode != cirkalang_check::Contracts::Off;
     // A library (no `main`) can be checked: its Core is still linted.
     if tt.main.is_none() && opts.tests != SourceTests::Check {
-        let root = rp
-            .modules
-            .last()
-            .map(|m| m.name.clone())
-            .unwrap_or_default();
+        let root = rp.modules.last();
+        // The help is written in the syntax of the root module.
+        let help = match root.map(|m| m.syntax) {
+            Some(cirkalang_resolve::Syntax::Legacy) => "define `main : IO ()`",
+            _ => "define `fn main() -> IO ()`",
+        };
+        let root = root.map(|m| m.name.clone()).unwrap_or_default();
         return Err(vec![
             Diagnostic::error(format!("module `{root}` has no `main`"))
                 .with_code("E1107")
-                .with_help("define `main : IO ()`"),
+                .with_help(help),
         ]);
     }
     let core = timed(opts, "lower to Core", || cirkalang_lower::lower(&tt))?;

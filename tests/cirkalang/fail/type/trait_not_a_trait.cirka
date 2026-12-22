@@ -1,8 +1,5 @@
--- syntax: legacy
-module Main
+module Main;
 
-f : Int => Int -> Int
-f x = x
+fn f[Int](x : Int) -> Int { x }
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

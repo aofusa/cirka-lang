@@ -1,13 +1,12 @@
--- syntax: legacy
-import Lib
+import Lib;
 
-f : Lib.T
-f = mk (get Pub)
+fn f() -> Lib.T { mk (get Pub) }
 
-g : Lib.T
-g = MkT 1
+fn g() -> Lib.T { MkT 1 }
 
-h : Lib.T -> Lib.T
-h t = case t of
-  Lib.MkT n => mk n
-  _ => Pub
+fn h(t : Lib.T) -> Lib.T {
+  match t {
+    Lib.MkT n => mk n;
+    _ => Pub;
+  }
+}

@@ -1,7 +1,6 @@
 [package]
 name = "lib-a"
 edition = "0.1.0"
-syntax = "legacy"
 
 [dependencies]
 app = { path = "../app" }

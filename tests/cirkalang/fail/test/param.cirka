@@ -1,12 +1,10 @@
--- syntax: legacy
 -- A test receives only capabilities (spec-v0.0.7.md §1.2, E1117).
-module Main
+module Main;
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }
 
-test "takes a number" (n : Int) = pure ()
+test "takes a number" (n : Int) { pure () }
 
-test "takes a name without a type" x = pure ()
+test "takes a name without a type" (x) { pure () }
 
-test "takes a capability" (fs : Cap FileSystem) = pure ()
+test "takes a capability" (fs : Cap FileSystem) { pure () }

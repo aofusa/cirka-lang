@@ -1,70 +1,60 @@
--- syntax: legacy
-module Main
+module Main;
 
 -- Refinements cost nothing (FEAT-0306): this program compiles to the MIR
 -- and the LLVM IR of refined_values_none.cirka, the same program without
 -- refinements, line for line, at -O0 and -O2, with `--contracts=off` and,
 -- once Z3 proves them, with `verify` and `check`. That holds for function
 -- values used at types with other refinements too.
-safeDiv : (n : Int) -> {d : Int | d /= 0} -> Int
-safeDiv n d = n + d
+fn safeDiv(n : Int, refined(d : Int | d /= 0)) -> Int { n + d }
 
-keep : Int -> List ({d : Int | d /= 0})
-keep n = if n /= 0 then [n] else []
+fn keep(n : Int) -> List refined(d : Int | d /= 0) { if (n /= 0) { [n] } else { [] } }
 
-apply : ({d : Int | d > 0} -> Int) -> Int -> Int
-apply f x = if x > 0 then f x else 0
+fn apply(f : refined(d : Int | d > 0) -> Int, x : Int) -> Int { if (x > 0) { f x } else { 0 } }
 
 -- A refinement written through a type alias, assumed and proved
 -- (BUG-0082).
-nz : Type
-nz = {d : Int | d /= 0}
+fn nz() -> Type { refined(d : Int | d /= 0) }
 
-nonZero : Int -> nz
-nonZero x = if x /= 0 then x else 1
+fn nonZero(x : Int) -> nz { if (x /= 0) { x } else { 1 } }
 
-twice : nz -> Int
-twice d = safeDiv d d
+fn twice(d : nz) -> Int { safeDiv d d }
 
 -- Refinements inside the arguments of `List` and `IO`, forgotten, and
 -- added by checking the value given to `pure` (BUG-0080).
-count : List Int -> Int
-count xs = sum xs
+fn count(xs : List Int) -> Int { sum xs }
 
-readNZ : Int -> IO nz
-readNZ n = pure (nonZero n)
+fn readNZ(n : Int) -> IO nz { pure (nonZero n) }
 
-asInt : IO nz -> IO Int
-asInt m = m
+fn asInt(m : IO nz) -> IO Int { m }
 
 -- A refinement at a contravariant place (`Pred nz`): the predicate on
 -- any `Int` that `always n` makes is used there as it is, and `n` is not
 -- checked (BUG-0080).
-data Pred a = MkPred (a -> Bool)
+data Pred(a) { MkPred (a -> Bool); }
 
-holds : Pred a -> a -> Bool
-holds (MkPred p) x = p x
+fn holds[implicit a : Type](x0 : Pred a, x : a) -> Bool {
+  match x0 {
+    MkPred p => p x;
+  }
+}
 
-always : a -> Pred a
-always x = MkPred (\y => True)
+fn always[implicit a : Type](x : a) -> Pred a { MkPred (\y => True) }
 
-anyNZ : Int -> Pred nz
-anyNZ n = always n
+fn anyNZ(n : Int) -> Pred nz { always n }
 
 -- The result of a function with a trait constraint is a value of the base
 -- type, shown to have the refinement where it is needed (BUG-0081).
-divSum : List nz -> Int
-divSum ys = let s = sum ys in if s /= 0 then safeDiv 10 s else 0
+fn divSum(ys : List nz) -> Int { let s = sum ys; if (s /= 0) { safeDiv 10 s } else { 0 } }
 
-main : IO ()
-main = do
-  n <- readInt
-  printInt (sum (map (safeDiv 10) (keep n)))
-  printInt (apply (safeDiv 10) n)
-  printInt (sum (map (safeDiv 1) [1, 2]))
-  printInt (twice (nonZero n))
-  printInt (count (keep n))
-  r <- asInt (readNZ n)
-  printInt r
-  printInt (if holds (anyNZ n) (nonZero n) then 1 else 0)
+fn main() -> IO () do {
+  n <- readInt;
+  printInt (sum (map (safeDiv 10) (keep n)));
+  printInt (apply (safeDiv 10) n);
+  printInt (sum (map (safeDiv 1) [1, 2]));
+  printInt (twice (nonZero n));
+  printInt (count (keep n));
+  r <- asInt (readNZ n);
+  printInt r;
+  printInt (if (holds (anyNZ n) (nonZero n)) { 1 } else { 0 });
   printInt (divSum (keep n))
+}

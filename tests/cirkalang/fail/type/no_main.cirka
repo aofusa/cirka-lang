@@ -1,5 +1,3 @@
--- syntax: legacy
-module Main
+module Main;
 
-f : Int
-f = 1
+fn f() -> Int { 1 }

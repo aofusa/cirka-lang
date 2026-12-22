@@ -1,12 +1,12 @@
 error[E0303]: linear variable `act` is used more than once
-  --> tests/cirkalang/fail/own/holder_action.cirka:15:5
+  --> tests/cirkalang/fail/own/holder_action.cirka:17:5
    |
-12 |   let act = useIO (MkTok 3) in
+14 |   let act = useIO (MkTok 3);
    |                   --------- its value holds this linear value
 ...
-14 |     act
+16 |     act;
    |     --- first use
-15 |     act
+17 |     act
    |     ^^^
    = note: `act` is linear because its value holds a linear value
    = help: use it only once, or make it a function that creates the linear value at each call

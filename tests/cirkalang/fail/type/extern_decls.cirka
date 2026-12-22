@@ -1,34 +1,34 @@
--- syntax: legacy
 -- The declarations of extern blocks are checked (spec-v0.0.6.md §1.9):
 -- field types, structs without fields or containing themselves, the
 -- shapes of `"dynamic"`, `"wrapper"` and `"&sym"`, symbol names, variadic
 -- arguments, values of opaque types and literals of the C types.
-import Foreign
+import Foreign;
 
-extern "C" where
-  type Handle0
-  struct Named where
-    name : String
-    ok : Bool
-  struct Loop where
-    inner : Inner
-  struct Inner where
-    back : CArray 2 Loop
-  struct Empty where
-  const Big : CUChar = 300
-  const Neg : CSize = -1
+extern "C" {
+  type Handle0;
+  struct Named {
+    name : String;
+    ok : Bool;
+  }
+  struct Loop {
+    inner : Inner;
+  }
+  struct Inner {
+    back : CArray 2 Loop;
+  }
+  struct Empty {}
+  const Big : CUChar = 300;
+  const Neg : CSize = -1;
+  fn call1(Ptr CInt) -> CInt = "dynamic";
+  fn call2(FunPtr (CInt -> CInt), CDouble) -> CInt = "dynamic";
+  fn wrap1(CInt -> CInt) -> FunPtr (CInt -> CInt) = "wrapper";
+  fn addr1() -> CInt = "&data";
+  fn sym1(CInt) -> CInt = "not a symbol";
+  fn print1(Ptr CChar, ..., CFloat) -> IO CInt = "printf";
+  fn print2(Ptr CChar, ..., Inner) -> IO CInt = "printf";
+  fn byValue(Handle0) -> IO ();
+}
 
-  "dynamic" call1 : Ptr CInt -> CInt
-  "dynamic" call2 : FunPtr (CInt -> CInt) -> CDouble -> CInt
-  "wrapper" wrap1 : (CInt -> CInt) -> FunPtr (CInt -> CInt)
-  "&data" addr1 : CInt
-  "not a symbol" sym1 : CInt -> CInt
-  "printf" print1 : Ptr CChar -> ... -> CFloat -> IO CInt
-  "printf" print2 : Ptr CChar -> ... -> Inner -> IO CInt
-  byValue : Handle0 -> IO ()
+extern "cirka" { fn runtime1(Int) -> Int = "cirka_x"; }
 
-extern "cirka" where
-  "cirka_x" runtime1 : Int -> Int
-
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

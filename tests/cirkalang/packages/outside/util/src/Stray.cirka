@@ -1,4 +1,3 @@
-module Stray
+module Stray;
 
-stray : Int
-stray = 1
+fn stray() -> Int { 1 }

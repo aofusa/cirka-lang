@@ -1,4 +1,3 @@
 [package]
 name = "base-lib"
 edition = "0.1.0"
-syntax = "legacy"

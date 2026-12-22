@@ -1,11 +1,9 @@
--- syntax: legacy
-module Main
+module Main;
 
-stop : IO ()
-stop = exit 3
+fn stop() -> IO () { exit 3 }
 
-main : IO ()
-main = do
-  putStrLn "before"
-  stop
+fn main() -> IO () do {
+  putStrLn "before";
+  stop;
   putStrLn "after"
+}

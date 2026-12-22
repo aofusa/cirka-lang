@@ -1,24 +1,22 @@
--- syntax: legacy
-module Main
+module Main;
 
 -- Types do not exist at run time (BUG-0076, review of FEAT-0306): a type
 -- bound by a `let` or matched by a `case` in code that runs is an error
 -- there. Before, these were internal errors of Core Lint after lowering.
 -- In a type, or bound with multiplicity 0, a type is fine.
-bound : Int
-bound = let t = Int in 1
+fn bound() -> Int { let t = Int; 1 }
 
-matched : Int
-matched = case Int of
-  _ => 1
+fn matched() -> Int {
+  match Int {
+    _ => 1;
+  }
+}
 
-family : Int
-family = let f = \(b : Bool) => if b then Int else Bool in 1
+fn family() -> Int { let f = \(b : Bool) => if (b) { Int } else { Bool }; 1 }
 
-erased : Int
-erased = let 0 t = Int in (5 : t)
+fn erasedLet() -> Int { let erased t = Int; (5 : t) }
 
-main : IO ()
-main = do
-  let t = Int
-  printInt (bound + matched + family + erased)
+fn main() -> IO () do {
+  let t = Int;
+  printInt (bound + matched + family + erasedLet)
+}

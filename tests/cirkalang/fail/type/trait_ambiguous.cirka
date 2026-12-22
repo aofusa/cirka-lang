@@ -1,17 +1,18 @@
--- syntax: legacy
-module Main
+module Main;
 
-trait T a where
-  make : Int -> a
-  use : a -> Int
+trait T(a) {
+  fn make(Int) -> a;
+  fn use(a) -> Int;
+}
 
-impl T Int where
-  make n = n
-  use n = n
+impl T Int {
+  fn make(n) { n }
+  fn use(n) { n }
+}
 
-impl T Bool where
-  make _ = True
-  use _ = 0
+impl T Bool {
+  fn make(_) { True }
+  fn use(_) { 0 }
+}
 
-main : IO ()
-main = printInt (use (make 1))
+fn main() -> IO () { printInt (use (make 1)) }

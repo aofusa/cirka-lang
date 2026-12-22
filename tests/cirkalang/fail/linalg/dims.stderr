@@ -1,7 +1,7 @@
 error[E1200]: type mismatch
-  --> tests/cirkalang/fail/linalg/dims.cirka:10:11
-   |
-10 | c = mul a a
-   |           ^
-   = note: expected `Matrix 4 _`
-   = note:    found `Matrix 3 4`
+ --> tests/cirkalang/fail/linalg/dims.cirka:7:30
+  |
+7 | fn c() -> Matrix 3 4 { mul a a }
+  |                              ^
+  = note: expected `Matrix 4 _`
+  = note:    found `Matrix 3 4`

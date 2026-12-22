@@ -772,7 +772,7 @@ fn cirkalang_fmt_to_v2_keeps_preconditions_of_function_values() {
 /// The legacy sources that `--to-v2` does not convert, and the error of
 /// each: they are valid only with what the conversion does not have, or
 /// name something with a keyword of the v2 syntax.
-const TO_V2_CORPUS_UNCONVERTED: [(&str, &str); 5] = [
+const TO_V2_CORPUS_UNCONVERTED: [(&str, &str); 4] = [
     // Valid only without the Prelude (`cirkalang_modules`): `Num` is also
     // the trait of the Prelude.
     ("cirkalang/modules/shapes/Geo/Shape", "E1102"),
@@ -780,9 +780,9 @@ const TO_V2_CORPUS_UNCONVERTED: [(&str, &str); 5] = [
     // A test that does not resolve: the program is built only without its
     // tests, and `--to-v2` converts the tests too.
     ("cirkalang/run/v002/tests_stripped", "E1101"),
-    // Variables named with keywords of the v2 syntax (`erased`, `effect`):
-    // the legacy source has to rename them first.
-    ("cirkalang/fail/type/type_bound_at_runtime", "E1012"),
+    // A function named with a keyword of the v2 syntax (`effect`): the
+    // legacy parse snapshot deliberately tests that it is a function in the
+    // legacy syntax, so it is not renamed.
     ("cirkalang/parse/effect", "E1012"),
 ];
 
@@ -796,7 +796,11 @@ const TO_V2_CORPUS_UNCONVERTED: [(&str, &str); 5] = [
 /// with errors of theirs: neither E1012, nor an internal error, nor one
 /// that says that the source is in the v2 syntax ([`read_in_its_syntax`]:
 /// a source converted already whose header still says `-- syntax:
-/// legacy`, FEAT-0307). No source makes the converter panic. The
+/// legacy`, FEAT-0307). No source makes the converter panic. The sources
+/// of the other directories are those that stay in the legacy syntax
+/// (FEAT-0307): those that test it, those with a twin in the v2 syntax and
+/// those that the conversion does not read (each has the header `--
+/// syntax: legacy`, or is in a package with `syntax = "legacy"`). The
 /// libraries are in the v2 syntax ([`cirkalang_library_is_formatted`]);
 /// the corpus converts the legacy library as it was before
 /// (fmt-to-v2/lib/, [`TO_V2_LIBRARY`]), the largest and most varied
@@ -830,7 +834,7 @@ fn cirkalang_fmt_to_v2_legacy_corpus() {
         .filter(|c| c.name.starts_with("cirkalang/fmt-to-v2/lib/"))
         .count();
     assert!(
-        lib == 27 && cases.len() >= 250,
+        lib == 27 && cases.len() >= 165,
         "{lib} library modules, {} sources",
         cases.len()
     );

@@ -1,12 +1,12 @@
 error[E0501]: the refinement `0 /= 0` does not hold
-  --> tests/cirkalang/fail/refine/literal_later_refined.cirka:13:20
+  --> tests/cirkalang/fail/refine/literal_later_refined.cirka:10:20
    |
-13 |   printInt (g (id [0]))
+10 |   printInt (g (id [0]));
    |                    ^ in `Main.main`
    = note: it evaluates to `False`
 error[E0501]: the refinement `0 /= 0` does not hold
-  --> tests/cirkalang/fail/refine/literal_later_refined.cirka:14:28
+  --> tests/cirkalang/fail/refine/literal_later_refined.cirka:11:28
    |
-14 |   printInt (sum (flip map [0] (divNZ 10)))
+11 |   printInt (sum (flip map [0] (divNZ 10)))
    |                            ^ in `Main.main`
    = note: it evaluates to `False`

@@ -1,11 +1,11 @@
--- syntax: legacy
-module Main
+module Main;
 
-trait T a where
-  t : a -> Int
+trait T(a) {
+  fn t(a) -> Int;
+}
 
-impl T b => T Bool where
-  t _ = 1
+impl[erased b : _, T b] T Bool {
+  fn t(_) { 1 }
+}
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

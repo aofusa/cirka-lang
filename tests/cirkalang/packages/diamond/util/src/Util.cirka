@@ -1,6 +1,5 @@
-module Util
+module Util;
 
-import BaseLib.Types
+import BaseLib.Types;
 
-origin : Point
-origin = MkPoint 0 0
+fn origin() -> Point { MkPoint 0 0 }

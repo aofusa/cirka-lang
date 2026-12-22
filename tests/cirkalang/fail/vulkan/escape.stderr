@@ -1,7 +1,7 @@
 error[E1200]: type mismatch
-  --> tests/cirkalang/fail/vulkan/escape.cirka:12:51
+  --> tests/cirkalang/fail/vulkan/escape.cirka:10:51
    |
-12 |   r <- Vk.withGpu (Vk.options "escape") (\s, g => Vk.fromList g (MkCFloat 1.0 :: Nil))
+10 |   r <- Vk.withGpu (Vk.options "escape") (\s, g => Vk.fromList g (MkCFloat 1.0 :: Nil));
    |                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = note: expected `VkIO s _`
    = note:    found `VkIO s (Buffer s CFloat)`

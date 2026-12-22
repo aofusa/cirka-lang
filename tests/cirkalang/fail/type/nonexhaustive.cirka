@@ -1,9 +1,10 @@
--- syntax: legacy
-module Main
+module Main;
 
-g : List Int -> Maybe Int -> Int
-g Nil Nothing = 0
-g (x :: _) (Just y) = x + y
+fn g(x0 : List Int, x1 : Maybe Int) -> Int {
+  match (x0, x1) {
+    (Nil, Nothing) => 0;
+    (x :: _, Just y) => x + y;
+  }
+}
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

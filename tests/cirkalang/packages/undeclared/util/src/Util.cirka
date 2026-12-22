@@ -1,6 +1,5 @@
-module Util
+module Util;
 
-import BaseLib.Types
+import BaseLib.Types;
 
-answer : Int
-answer = 42
+fn answer() -> Int { 42 }

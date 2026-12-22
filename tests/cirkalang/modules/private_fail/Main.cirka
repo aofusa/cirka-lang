@@ -1,8 +1,5 @@
--- syntax: legacy
-import Lib
+import Lib;
 
-f : Lib.T
-f = Lib.hidden
+fn f() -> Lib.T { Lib.hidden }
 
-g : Lib.T
-g = missing
+fn g() -> Lib.T { missing }

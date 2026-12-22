@@ -2396,8 +2396,9 @@ fn legacy_trial_does_bounded_work() {
 /// too (the libraries took at most 1.5 steps per token and 14 levels when
 /// they were in the legacy syntax). The libraries are in the v2 syntax
 /// (FEAT-0307): legacy copies of some of their modules are among the tests
-/// (fmt-to-v2/lib). Those of fmt-to-v2/fail are deeper than the v2 syntax
-/// reads on purpose.
+/// (fmt-to-v2/lib), and the tests that stay in the legacy syntax (those with
+/// the header `-- syntax: legacy`). Those of fmt-to-v2/fail are deeper than
+/// the v2 syntax reads on purpose.
 #[test]
 fn legacy_trial_reads_the_legacy_tests() {
     fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -2438,7 +2439,7 @@ fn legacy_trial_reads_the_legacy_tests() {
             );
         }
     }
-    assert!(read > 200, "only {read} legacy modules");
+    assert!(read > 165, "only {read} legacy modules");
 }
 
 // ---- open items 19 and 8 of 12-cirkalang.md §9.1 (FEAT-0307) ----

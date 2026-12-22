@@ -1,7 +1,6 @@
 [package]
 name = "app"
 edition = "0.1.0"
-syntax = "legacy"
 
 [dependencies]
 utils = { path = "../util" }

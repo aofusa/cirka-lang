@@ -1,6 +1,6 @@
 error[E1113]: `helper` is defined only for tests
- --> tests/cirkalang/fail/test/test_only.cirka:3:17
+ --> tests/cirkalang/fail/test/test_only.cirka:1:31
   |
-3 | main = printInt helper
-  |                 ^^^^^^ used outside the tests here
+1 | fn main() -> IO () { printInt helper }
+  |                               ^^^^^^ used outside the tests here
   = help: move `helper` out of the `tests` block, or this use into a test

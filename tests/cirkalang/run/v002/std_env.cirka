@@ -1,19 +1,18 @@
--- syntax: legacy
 -- Arguments, environment variables and clocks (spec-v0.0.2.md §8.3).
-import Std.Env as Env
-import Std.Time as T
+import Std.Env as Env;
+import Std.Time as T;
 
-main : Cap Environment -> Cap Clock -> IO ()
-main env clk = do
-  as <- Env.args
-  print (Prelude.length as)
-  v <- Env.getEnv env "CIRKA_TEST_SURELY_UNSET_VARIABLE"
-  print v
-  p <- Env.getEnv env "PATH"
-  print (isJust p)
-  t0 <- T.monotonic clk
-  t1 <- T.monotonic clk
-  print (t1 >= t0)
-  now <- T.now clk
+fn main(env : Cap Environment, clk : Cap Clock) -> IO () do {
+  as <- Env.args;
+  print (Prelude.length as);
+  v <- Env.getEnv env "CIRKA_TEST_SURELY_UNSET_VARIABLE";
+  print v;
+  p <- Env.getEnv env "PATH";
+  print (isJust p);
+  t0 <- T.monotonic clk;
+  t1 <- T.monotonic clk;
+  print (t1 >= t0);
+  now <- T.now clk;
   -- After 2020-01-01.
   print (now > 1577836800000000000)
+}

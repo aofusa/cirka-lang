@@ -1,10 +1,10 @@
 error[E1257]: trait `A` is its own supertrait
- --> tests/cirkalang/fail/type/trait_super_cycle.cirka:4:1
+ --> tests/cirkalang/fail/type/trait_super_cycle.cirka:3:1
   |
-4 | trait B a => A a where
-  | ^^^^^^^^^^^^^^^^^^^^^^
+3 | trait A[B a](a) {
+  | ^^^^^^^^^^^^^^^^^
 error[E1257]: trait `B` is its own supertrait
  --> tests/cirkalang/fail/type/trait_super_cycle.cirka:7:1
   |
-7 | trait A a => B a where
-  | ^^^^^^^^^^^^^^^^^^^^^^
+7 | trait B[A a](a) {
+  | ^^^^^^^^^^^^^^^^^

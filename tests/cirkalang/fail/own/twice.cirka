@@ -1,8 +1,5 @@
--- syntax: legacy
-module Main
+module Main;
 
-twice : (1 u : Unique Int) -> Int
-twice u = freeze u + freeze u
+fn twice(lin u : Unique Int) -> Int { freeze u + freeze u }
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

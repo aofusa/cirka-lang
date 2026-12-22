@@ -1,29 +1,29 @@
 error[E0302]: linear value `c` is not consumed
-  --> tests/cirkalang/fail/session/abandon.cirka:14:3
+  --> tests/cirkalang/fail/session/abandon.cirka:11:3
    |
-14 |   c <- S.send c 3
+11 |   c <- S.send c 3;
    |   ^
    = note: `Channel (Recv Bool End)` has no `Drop` or `Release` implementation: those of `Channel` are for other arguments
    = help: consume it by pattern matching or by passing it to a function
 error[E0302]: linear value `c` is not consumed
-  --> tests/cirkalang/fail/session/abandon.cirka:19:5
+  --> tests/cirkalang/fail/session/abandon.cirka:17:5
    |
-19 |     c <- S.chooseLeft c
+17 |     c <- S.chooseLeft c;
    |     ^
    = note: `Channel ask` has no `Drop` or `Release` implementation: those of `Channel` are for other arguments
    = help: consume it by pattern matching or by passing it to a function
 error[E0302]: linear value `c` is not consumed
-  --> tests/cirkalang/fail/session/abandon.cirka:26:13
+  --> tests/cirkalang/fail/session/abandon.cirka:25:36
    |
-26 | anyProtocol c = pure ()
-   |             ^
+25 | fn anyProtocol[implicit s : _](lin c : S.Channel s) -> IO () { pure () }
+   |                                    ^
    = note: `Channel s` has no `Drop` or `Release` implementation: those of `Channel` are for other arguments
    = help: consume it by pattern matching or by passing it to a function
 error[E0303]: linear variable `c` is used more than once
-  --> tests/cirkalang/fail/session/abandon.cirka:31:15
+  --> tests/cirkalang/fail/session/abandon.cirka:29:15
    |
-30 |   d <- S.send c 3
+28 |   d <- S.send c 3;
    |               - first use
-31 |   e <- S.send c 4
+29 |   e <- S.send c 4;
    |               ^
    = help: use it only once, or make it shareable with `freeze`

@@ -1,14 +1,14 @@
 error[E0502]: cannot show that `gcd` terminates
- --> tests/cirkalang/verify/fail/bad_measure.cirka:6:1
+ --> tests/cirkalang/verify/fail/bad_measure.cirka:4:10
   |
-6 | gcd : Int -> Int -> Int
-  | ^^^ declared `total`
+4 | total fn gcd(a : Int, b : Int) -> Int decreasing (b) {
+  |          ^^^ declared `total`
   = note: the measure does not decrease (or is negative) at a recursive call when a = 0, b = -1
-  = help: give a measure that decreases: `decreasing e` after a clause (spec-v0.0.4.md §1.3)
+  = help: give a measure that decreases, after the result type in the header: `fn gcd(…) -> R decreasing (e) { … }` (spec-v0.0.4.md §1.3)
 error[E0502]: cannot show that `grow` terminates
-  --> tests/cirkalang/verify/fail/bad_measure.cirka:12:1
+  --> tests/cirkalang/verify/fail/bad_measure.cirka:12:10
    |
-12 | grow : Int -> Int
-   | ^^^^ declared `total`
+12 | total fn grow(n : Int) -> Int { if (n >= 100) { n } else { grow (n - 1) } }
+   |          ^^^^ declared `total`
    = note: no argument becomes structurally smaller along its recursive calls
-   = help: give a measure that decreases: `decreasing e` after a clause (spec-v0.0.4.md §1.3)
+   = help: give a measure that decreases, after the result type in the header: `fn grow(…) -> R decreasing (e) { … }` (spec-v0.0.4.md §1.3)
