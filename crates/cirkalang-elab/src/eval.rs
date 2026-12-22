@@ -675,7 +675,9 @@ impl<'a> Ev<'a> {
                 // ([`Metas::base_marked`]). Applied to other arguments, it
                 // may drop some of them, or select one alternative of a
                 // match: the value is walked.
-                let vars = sp.iter().all(|e| matches!(e, Elim::App(a, _) if is_bare_var(a)));
+                let vars = sp
+                    .iter()
+                    .all(|e| matches!(e, Elim::App(a, _) if is_bare_var(a)));
                 if vars && self.solution_marked(*m) {
                     return;
                 }

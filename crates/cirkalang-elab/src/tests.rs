@@ -4494,7 +4494,10 @@ fn base_only_marking_through_solutions_is_unchanged() {
     // In a closure, applied to a constructor of the environment, before and
     // after the solution was walked alone.
     solve(sel2, select(e3, e4));
-    check(&lam(vec![con_true()], app(Term::Meta(sel2), vec![Term::Var(1)])));
+    check(&lam(
+        vec![con_true()],
+        app(Term::Meta(sel2), vec![Term::Var(1)]),
+    ));
     check(&lam(vec![con_true()], inserted(sel2, vec![true])));
     assert!(metas.is_base_only(e3) && !metas.is_base_only(e4));
     check(&lam(Vec::new(), app(Term::Meta(sel2), vec![Term::Var(0)])));
