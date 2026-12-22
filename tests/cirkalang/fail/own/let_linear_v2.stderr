@@ -1,0 +1,14 @@
+error[E0303]: linear variable `u` is captured by a `many` let binding
+ --> tests/cirkalang/fail/own/let_linear_v2.cirka:6:29
+  |
+6 |   let many x : Unique Int = u;
+  |                             ^
+  = note: it may be evaluated more than once, so `u` could be used more than once
+  = help: use the closure linearly, or pass the value as an argument
+error[E0301]: let binding of linear type `Unique Int` is bound with `many`
+ --> tests/cirkalang/fail/own/let_linear_v2.cirka:6:12
+  |
+6 |   let many x : Unique Int = u;
+  |            ^
+  = note: values of an LType may be used only once
+  = help: bind it with `lin`, e.g. `let lin x : A = …;`, or make it shareable with `freeze`

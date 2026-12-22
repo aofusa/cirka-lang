@@ -1,0 +1,10 @@
+-- syntax: legacy
+-- A binder of a function type that passes a type at run time (E1240,
+-- BUG-0122).
+module Main
+
+g : ((ω a : Type) -> a -> a) -> Int
+g f = 1
+
+main : IO ()
+main = pure ()

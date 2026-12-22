@@ -790,19 +790,35 @@ impl<'r> Elab<'r> {
     }
 
     fn report_ubind(&self, cx: &Cxt, ty: &Val, span: Span, what: &str) {
+        // Worded in the syntax of the file (BUG-0122).
+        let (bound, help) = if self.in_v2(span) {
+            let help = match what {
+                "let binding" => {
+                    "bind it with `lin`, e.g. `let lin x : A = …;`, or make it shareable with `freeze`"
+                }
+                "parameter" => {
+                    "bind it with `lin`, e.g. `lin x : A`, or make it shareable with `freeze`"
+                }
+                _ => "bind it with `lin`, or make it shareable with `freeze`",
+            };
+            ("`many`", help)
+        } else {
+            (
+                "multiplicity ω",
+                "bind it with multiplicity 1, e.g. `(1 x : A)`, or make it shareable with `freeze`",
+            )
+        };
         self.report(
             self.error(
                 "E0301",
                 span,
                 format!(
-                    "{what} of linear type `{}` is bound with multiplicity ω",
+                    "{what} of linear type `{}` is bound with {bound}",
                     self.show(span, cx, ty)
                 ),
             )
             .with_note("values of an LType may be used only once")
-            .with_help(
-                "bind it with multiplicity 1, e.g. `(1 x : A)`, or make it shareable with `freeze`",
-            ),
+            .with_help(help),
         );
     }
 
@@ -810,9 +826,13 @@ impl<'r> Elab<'r> {
     /// shared (spec-v0.0.2.md §5.1): the linear value would be used once per
     /// use of the value.
     fn report_shared_holder(&self, at: Span, what: &str) {
-        self.report(self.shared_holder(at, what).with_help(
-            "bind the value with multiplicity 1, or create the linear value where it is used",
-        ));
+        let help = if self.in_v2(at) {
+            "bind the value with `lin` (`let lin x = …;`), or create the linear value where it \
+             is used"
+        } else {
+            "bind the value with multiplicity 1, or create the linear value where it is used"
+        };
+        self.report(self.shared_holder(at, what).with_help(help));
     }
 
     fn shared_holder(&self, at: Span, what: &str) -> Diagnostic {
@@ -1050,7 +1070,11 @@ impl<'r> Elab<'r> {
                     ),
                 )
                 .with_note("this type parameter is declared in `Type`")
-                .with_help("declare the parameter in `LType`, e.g. `{a : LType}`"),
+                .with_help(if self.in_v2(span) {
+                    "declare the parameter in `LType`, e.g. `[implicit a : LType]`"
+                } else {
+                    "declare the parameter in `LType`, e.g. `{a : LType}`"
+                }),
             );
         } else {
             self.report_ubind(cx, t, span, what);
@@ -1145,8 +1169,8 @@ impl<'r> Elab<'r> {
                         cx.names[l as usize]
                     ),
                 )
-                .with_note("variables of multiplicity 0 do not exist at runtime")
-                .with_help(self.erased_var_help(cx, l)),
+                .with_note(self.erased_note(span))
+                .with_help(self.erased_var_help(cx, l, span)),
             );
             return;
         }
@@ -1159,9 +1183,24 @@ impl<'r> Elab<'r> {
 
     /// The help of E0304 for the erased variable at level `l` of `cx`,
     /// used at run time.
-    fn erased_var_help(&self, cx: &Cxt, l: u32) -> String {
-        self.impl_var_help(cx, l)
-            .unwrap_or_else(|| "give the binder multiplicity ω (the default) or 1".to_string())
+    fn erased_var_help(&self, cx: &Cxt, l: u32, span: Span) -> String {
+        self.impl_var_help(cx, l).unwrap_or_else(|| {
+            if self.in_v2(span) {
+                "give the binder `many` (the default) or `lin` instead of `erased`".to_string()
+            } else {
+                "give the binder multiplicity ω (the default) or 1".to_string()
+            }
+        })
+    }
+
+    /// The note of E0304 at `span`, worded in the syntax of its file
+    /// (BUG-0122).
+    fn erased_note(&self, span: Span) -> &'static str {
+        if self.in_v2(span) {
+            "`erased` variables do not exist at runtime"
+        } else {
+            "variables of multiplicity 0 do not exist at runtime"
+        }
     }
 
     /// The help of E0304 for the erased variable at level `l` of `cx` that
@@ -1720,15 +1759,24 @@ impl<'r> Elab<'r> {
                     );
                 } else if let Some(k) = self.capability_of(expected) {
                     let k = self.prog.short_name(k);
+                    let help = if self.in_v2(span) {
+                        format!(
+                            "take it as a parameter, `erased c : Cap {k}`, and pass it here; \
+                             `main` receives it as `fn main(c : Cap {k}) -> IO ()` \
+                             (spec-v0.1.0.md §4.13)"
+                        )
+                    } else {
+                        format!(
+                            "take it as a parameter, `(0 c : Cap {k}) ->`, and pass it here; \
+                             `main` receives it as `main : Cap {k} -> IO ()` (spec-v0.0.7.md §1.2)"
+                        )
+                    };
                     d = d
                         .with_note(format!(
                             "this needs the capability `Cap {k}`, which only `main` and tests \
                              receive"
                         ))
-                        .with_help(format!(
-                            "take it as a parameter, `(0 c : Cap {k}) ->`, and pass it here; \
-                             `main` receives it as `main : Cap {k} -> IO ()` (spec-v0.0.7.md §1.2)"
-                        ));
+                        .with_help(help);
                 } else if es == fs && self.show_unfolded(span, cx, expected) == fs {
                     // Two types that print alike (FEAT-0306).
                     d = d
@@ -2653,10 +2701,13 @@ impl<'r> Elab<'r> {
                     "an erased value is never computed, so a call in it is never made: \
                      the function may panic or loop, and its result would prove anything",
                 )
-                .with_help(
+                .with_help(if self.in_v2(span) {
+                    "pass the proof at run time, or take the function as `erased` (its callers \
+                     then show that it is total)"
+                } else {
                     "pass the proof at run time, or take the function with multiplicity 0 \
-                     (its callers then show that it is total)",
-                ),
+                     (its callers then show that it is total)"
+                }),
             );
         }
     }
@@ -2832,7 +2883,11 @@ impl<'r> Elab<'r> {
                             self.report(
                                 self.error("E1240", *name_span, "a type is passed at runtime")
                                     .with_note("types do not exist at runtime")
-                                    .with_help("give the binder multiplicity 0 (or leave it out)"),
+                                    .with_help(if self.in_v2(*name_span) {
+                                        "give the binder `erased` (or leave the multiplicity out)"
+                                    } else {
+                                        "give the binder multiplicity 0 (or leave it out)"
+                                    }),
                             );
                         }
                         m
@@ -3465,7 +3520,12 @@ impl<'r> Elab<'r> {
                 lin_bind = Some(b.span);
                 self.note_held(cx, b.span, &ty);
             }
-            self.exit_scope(cx, saved, rig.times(factor), "E0303", "an ω let binding");
+            let what = if self.in_v2(b.span) {
+                "a `many` let binding"
+            } else {
+                "an ω let binding"
+            };
+            self.exit_scope(cx, saved, rig.times(factor), "E0303", what);
             if rig != Mult::Zero {
                 self.check_ubind(cx, m, &ty, b.span, "let binding");
             }
@@ -4793,8 +4853,8 @@ impl<'r> Elab<'r> {
                         cx.names[x as usize]
                     ),
                 )
-                .with_note("variables of multiplicity 0 do not exist at runtime")
-                .with_help(self.erased_var_help(cx, x)),
+                .with_note(self.erased_note(pspan))
+                .with_help(self.erased_var_help(cx, x, pspan)),
             );
         }
         self.join(cx, results, pspan);
@@ -5451,10 +5511,13 @@ impl<'r> Elab<'r> {
                         "its type is `{}`",
                         self.show(rp.info(m).span, &cx, &ty)
                     ))
-                    .with_help(
+                    .with_help(if self.in_v2(rp.info(m).span) {
+                        "write `fn main() -> IO ()`, or `fn main(fs : Cap FileSystem, net : Cap \
+                         Network) -> IO ()` to receive capabilities (spec-v0.1.0.md §4.13)"
+                    } else {
                         "write `main : IO ()`, or `main : Cap FileSystem -> Cap Network -> IO ()` \
-                         to receive capabilities (spec-v0.0.7.md §1.2)",
-                    ),
+                         to receive capabilities (spec-v0.0.7.md §1.2)"
+                    }),
                 );
             }
         }
@@ -5520,10 +5583,18 @@ impl<'r> Elab<'r> {
                     self.show(span, &cx, &v)
                 ),
             )
-            .with_help(format!(
-                "make it a function, e.g. `{name} : () -> {}`",
-                self.show(span, &cx, &v)
-            )),
+            .with_help(if self.in_v2(span) {
+                format!(
+                    "make it a function, e.g. `fn {}(unit : ()) -> {}`",
+                    fn_help_name(name),
+                    self.show(span, &cx, &v)
+                )
+            } else {
+                format!(
+                    "make it a function, e.g. `{name} : () -> {}`",
+                    self.show(span, &cx, &v)
+                )
+            }),
         );
     }
 
@@ -5580,9 +5651,19 @@ impl<'r> Elab<'r> {
             None => None,
         };
         let Some(mut t) = delayed else {
+            let help = if self.in_v2(at) {
+                "write the parameters of the definition (e.g. `fn f(x : A) -> B { … }`), so that \
+                 the linear value is created at each call"
+            } else {
+                "write the parameters of the definition (e.g. `f x = ...`), so that the linear \
+                 value is created at each call"
+            };
             self.report(
-                self.shared_holder(at, "the value of a top-level definition, shared by all its uses")
-                    .with_help("write the parameters of the definition (e.g. `f x = ...`), so that the linear value is created at each call"),
+                self.shared_holder(
+                    at,
+                    "the value of a top-level definition, shared by all its uses",
+                )
+                .with_help(help),
             );
             return Term::Error;
         };
@@ -6040,9 +6121,17 @@ impl<'r> Elab<'r> {
                 "everything forced from it stays in memory, and a `Lazy` value that refers \
                  to it builds a cycle that is only freed at exit",
             )
-            .with_help(format!(
-                "make `{name}` a function (`{name} : () -> ...`), or use a region for cyclic data"
-            )),
+            .with_help(if self.in_v2(self.rp.info(g).span) {
+                format!(
+                    "make `{name}` a function (`fn {}(unit : ()) -> …`), or use a region for \
+                     cyclic data",
+                    fn_help_name(&name)
+                )
+            } else {
+                format!(
+                    "make `{name}` a function (`{name} : () -> ...`), or use a region for cyclic data"
+                )
+            }),
         );
     }
 
@@ -6814,7 +6903,11 @@ impl Elab<'_> {
                     self.error(
                         "E1250",
                         sp(p),
-                        "`rewrite` needs a proof of an equality `x = y`",
+                        if self.in_v2(sp(p)) {
+                            "`rewrite` needs a proof of an equality `x === y`"
+                        } else {
+                            "`rewrite` needs a proof of an equality `x = y`"
+                        },
                     )
                     .with_note(format!("its type is `{}`", self.show(sp(p), cx, &other))),
                 );
@@ -6833,7 +6926,11 @@ impl Elab<'_> {
                         self.show(sp(p), cx, &l),
                         self.show(sp(p), cx, ty)
                     ))
-                    .with_help("`rewrite p in e` with `p : x = y` replaces `x` by `y` in the goal"),
+                    .with_help(if self.in_v2(sp(p)) {
+                        "`rewrite p { e }` with `p : x === y` replaces `x` by `y` in the goal"
+                    } else {
+                        "`rewrite p in e` with `p : x = y` replaces `x` by `y` in the goal"
+                    }),
             );
             return Term::Error;
         }
@@ -7203,7 +7300,11 @@ impl Elab<'_> {
                         "its type `{}` is linear",
                         self.show(sp(s), cx, &sty)
                     ))
-                    .with_help("use `case` for linear values"),
+                    .with_help(if self.in_v2(sp(s)) {
+                        "use `match` for linear values"
+                    } else {
+                        "use `case` for linear values"
+                    }),
             );
             return Term::Error;
         }
@@ -7589,5 +7690,15 @@ fn mentions_global(t: &Term, g: GName) -> bool {
                 || c.default.as_ref().is_some_and(|d| mentions_global(d, g))
         }
         _ => false,
+    }
+}
+
+/// A function name as it is written after `fn` in a help (operators in
+/// parentheses, as the resolver's `Site::Fn` does).
+fn fn_help_name(f: &str) -> String {
+    if f.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+        f.to_string()
+    } else {
+        format!("({f})")
     }
 }

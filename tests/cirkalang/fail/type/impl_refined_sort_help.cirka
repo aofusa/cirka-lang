@@ -1,0 +1,18 @@
+-- syntax: v2
+-- A method that uses an erased variable of its `impl` at run time (E0304)
+-- whose sort is refined: the help suggests the base type, since a
+-- refinement in the sort of an `impl` variable is E1263 (BUG-0121,
+-- BUG-0122).
+module Main;
+
+data Tagged(n : Int, a : Type) { MkTagged a; }
+
+trait Width(a : Type) { fn width(a) -> Int; }
+
+fn divNZ(x : Int, d : refined(d : Int | d /= 0)) -> Int { x / d }
+
+impl[erased n : refined(x : Int | x > 0), implicit a : Type] Width (Tagged n a) {
+  fn width(_) { divNZ 100 n }
+}
+
+fn main() -> IO () { print (width (MkTagged 'x' : Tagged 3 Char)) }

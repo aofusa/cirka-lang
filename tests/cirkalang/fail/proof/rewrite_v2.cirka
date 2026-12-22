@@ -1,0 +1,12 @@
+-- syntax: v2
+-- proof/rewrite.cirka in the v2 syntax (BUG-0122): E1250 and E1251 write
+-- the equality as `===` and `rewrite p { e }`.
+module Main;
+
+-- E1250: `rewrite` with something that is not an equality.
+fn notEq(n : Nat) -> plus n Z === n { rewrite n { Refl } }
+
+-- E1251: the left side does not occur in the goal.
+fn nothing(n : Nat, m : Nat, p : plus n Z === n) -> m === m { rewrite p { Refl } }
+
+fn main() -> IO () { pure () }

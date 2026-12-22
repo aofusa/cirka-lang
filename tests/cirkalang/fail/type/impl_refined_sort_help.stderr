@@ -1,0 +1,14 @@
+error[E0304]: erased variable `n` is used at runtime
+  --> tests/cirkalang/fail/type/impl_refined_sort_help.cirka:15:27
+   |
+15 |   fn width(_) { divNZ 100 n }
+   |                           ^
+   = note: `erased` variables do not exist at runtime
+   = help: declare it `many n : Int` in the `impl` to pass it at run time
+error[E1263]: a refined type cannot choose an instance
+  --> tests/cirkalang/fail/type/impl_refined_sort_help.cirka:14:17
+   |
+14 | impl[erased n : refined(x : Int | x > 0), implicit a : Type] Width (Tagged n a) {
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^ a refinement in the type of a variable of an `impl`
+   = note: instances are chosen by base types: the refinement `refined(x : Int | x > 0)` would not be checked
+   = help: write the base type `Int` here, and check the refinement in the methods (with `if`, or by calling a function that `requires` it)

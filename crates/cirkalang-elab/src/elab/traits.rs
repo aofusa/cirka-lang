@@ -1504,10 +1504,18 @@ impl<'r> Elab<'r> {
                 self.report(
                     self.error("E1240", v.span, "a type is passed at runtime")
                         .with_note("types do not exist at runtime")
-                        .with_help(format!(
-                            "declare it `implicit {x} : {s}` or `erased {x} : {s}`",
-                            x = v.name
-                        )),
+                        .with_help(if self.in_v2(v.span) {
+                            format!(
+                                "declare it `implicit {x} : {s}` or `erased {x} : {s}`",
+                                x = v.name
+                            )
+                        } else {
+                            // Not reached from legacy sources, where an
+                            // `impl` variable takes its multiplicity from
+                            // its sort (0 for a sort) and the head cannot
+                            // write one; the text is legacy all the same.
+                            format!("declare it `{{0 {x} : {s}}}`", x = v.name)
+                        }),
                 );
                 binders[j].1 = Mult::Zero;
             }
@@ -1787,11 +1795,16 @@ impl<'r> Elab<'r> {
         }
         let x = &v.name;
         // The sort as it is written, else (also for `_`) as it was solved.
+        // A refined sort (written, or through an alias) is not declared
+        // as it is: a refinement cannot be in the sort of an `impl`
+        // variable (E1263, BUG-0121), so the base type is suggested.
+        let (layers, base) = self.ev().refinements(sort);
         let written = v
             .kind
             .as_ref()
             .filter(|k| !matches!(k.kind, rast::ExprKind::Wildcard));
         let s = match written.and_then(|k| self.snippet(k.span)) {
+            _ if !layers.is_empty() => self.show(at, cx, &base),
             Some(s) => s.to_string(),
             None => self.show(at, cx, sort),
         };

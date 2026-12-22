@@ -3,5 +3,5 @@ error[E0304]: erased variable `n` is used at runtime
    |
 15 |   fn width(_) { n }
    |                 ^
-   = note: variables of multiplicity 0 do not exist at runtime
+   = note: `erased` variables do not exist at runtime
    = help: declare it `many n : Int` in the `impl` to pass it at run time

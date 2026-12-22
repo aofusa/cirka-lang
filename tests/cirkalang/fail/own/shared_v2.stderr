@@ -1,0 +1,7 @@
+error[E0301]: parameter of linear type `Unique Int` is bound with `many`
+ --> tests/cirkalang/fail/own/shared_v2.cirka:6:11
+  |
+6 | fn shared(u : Unique Int) -> Int { freeze u }
+  |           ^
+  = note: values of an LType may be used only once
+  = help: bind it with `lin`, e.g. `lin x : A`, or make it shareable with `freeze`

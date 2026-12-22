@@ -1,0 +1,11 @@
+-- syntax: v2
+-- let_many_captured.cirka in the v2 syntax (BUG-0122): the message names
+-- the binding `many`.
+module Main;
+
+fn leak(lin u : Unique Int) -> Int {
+  let many f = \(y : Int) => y + freeze u;
+  f 1
+}
+
+fn main() -> IO () { pure () }

@@ -1,0 +1,13 @@
+error[E1250]: `rewrite` needs a proof of an equality `x === y`
+ --> tests/cirkalang/fail/proof/rewrite_v2.cirka:7:47
+  |
+7 | fn notEq(n : Nat) -> plus n Z === n { rewrite n { Refl } }
+  |                                               ^
+  = note: its type is `Nat`
+error[E1251]: nothing to rewrite
+  --> tests/cirkalang/fail/proof/rewrite_v2.cirka:10:71
+   |
+10 | fn nothing(n : Nat, m : Nat, p : plus n Z === n) -> m === m { rewrite p { Refl } }
+   |                                                                       ^
+   = note: `plus n Z` does not occur in the goal `m === m`
+   = help: `rewrite p { e }` with `p : x === y` replaces `x` by `y` in the goal

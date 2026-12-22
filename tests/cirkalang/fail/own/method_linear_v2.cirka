@@ -1,0 +1,9 @@
+-- syntax: v2
+-- own/method_linear.cirka in the v2 syntax (BUG-0122).
+module Main;
+
+trait Make(a : LType) {
+  fn make() -> a;
+}
+
+fn main() -> IO () { putStrLn "x" }

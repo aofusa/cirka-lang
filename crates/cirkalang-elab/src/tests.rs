@@ -1235,6 +1235,71 @@ fn impl_variables_of_types_are_erased() {
     assert_eq!(errs[0].help, ["bind `n` with `many` (`many n : …`)"]);
 }
 
+/// The help of E0301 shows the form of the binder that is bound: a `let`
+/// binding is `let lin x : A = …;` in v2 (BUG-0122).
+#[test]
+fn linear_let_binding_help_is_a_let() {
+    let e = elab_v2(
+        "module Main;\n\
+         fn f(lin u : Unique Int) -> Int { let many x : Unique Int = u; freeze x }\n\
+         fn main() -> IO () { pure () }\n",
+    );
+    let d = e
+        .diags
+        .iter()
+        .find(|d| d.code.as_deref() == Some("E0301"))
+        .unwrap_or_else(|| panic!("no E0301: {:?}", codes(&e)));
+    assert!(
+        d.message.starts_with("let binding of linear type"),
+        "{}",
+        d.message
+    );
+    assert_eq!(
+        d.help,
+        ["bind it with `lin`, e.g. `let lin x : A = …;`, or make it shareable with `freeze`"]
+    );
+}
+
+/// W0310 shows the function that replaces the value, with the name of an
+/// operator in parentheses (BUG-0122).
+#[test]
+fn lazy_value_warning_help_is_worded_in_the_syntax_of_its_file() {
+    let (e, _) = elab(
+        "prim Lazy : Type -> Type\nprim primDelay : {a : Type} -> (() -> a) -> Lazy a\n\
+         data Stream (a : Type) = Cons a (Lazy (Stream a))\n\
+         from : Int -> Stream Int\nfrom n = Cons n (primDelay (\\_ => from (n + 1)))\n\
+         nats : Stream Int\nnats = from 0\nmain : IO ()\nmain = pure ()\n",
+    );
+    let d = e
+        .diags
+        .iter()
+        .find(|d| d.code.as_deref() == Some("W0310"))
+        .unwrap_or_else(|| panic!("no W0310: {:?}", codes(&e)));
+    assert_eq!(
+        d.help,
+        ["make `nats` a function (`nats : () -> ...`), or use a region for cyclic data"]
+    );
+    // The v2 form of the same program (`fn nats() -> …` is the value).
+    let e = elab_v2(
+        "module Main;\n\
+         prim Lazy : Type -> Type;\n\
+         prim primDelay : [implicit a : Type] -> (() -> a) -> Lazy a;\n\
+         data Stream(a : Type) { Cons a (Lazy (Stream a)); }\n\
+         fn from(n : Int) -> Stream Int { Cons n (primDelay (\\_ => from (n + 1))) }\n\
+         fn nats() -> Stream Int { from 0 }\n\
+         fn main() -> IO () { pure () }\n",
+    );
+    let d = e
+        .diags
+        .iter()
+        .find(|d| d.code.as_deref() == Some("W0310"))
+        .unwrap_or_else(|| panic!("no W0310: {:?}", codes(&e)));
+    assert_eq!(
+        d.help,
+        ["make `nats` a function (`fn nats(unit : ()) -> …`), or use a region for cyclic data"]
+    );
+}
+
 /// An `implicit` variable of an `impl` is erased whatever its sort, as an
 /// implicit argument of a function is: an earlier variable (`a : k`, a
 /// type when `k` is `Type`), and also the type of a value whatever the
@@ -2543,6 +2608,64 @@ fn multiplicity_mismatches_are_named_in_the_notation_of_their_files() {
     );
 }
 
+/// The messages about multiplicities (E0301, E0304) name them in the
+/// syntax of the file of their primary label (BUG-0122): `many`, `lin`
+/// and `erased` in the v2 syntax, `ω`, `1` and `0` in the legacy one.
+#[test]
+fn multiplicity_messages_are_worded_in_the_syntax_of_their_files() {
+    let find = |e: &Elaborated, code: &str| -> cirka_diagnostics::Diagnostic {
+        e.diags
+            .iter()
+            .find(|d| d.code.as_deref() == Some(code))
+            .unwrap_or_else(|| panic!("no {code}: {:?}", codes(e)))
+            .clone()
+    };
+    let v2 = elab_v2(
+        "module Main;\n\
+         fn shared(u : Unique Int) -> Int { freeze u }\n\
+         fn bad(erased n : Int) -> Int { n + 1 }\n\
+         fn main() -> IO () { pure () }\n",
+    );
+    let d = find(&v2, "E0301");
+    assert_eq!(
+        d.message,
+        "parameter of linear type `Unique Int` is bound with `many`"
+    );
+    assert_eq!(
+        d.help,
+        ["bind it with `lin`, e.g. `lin x : A`, or make it shareable with `freeze`"]
+    );
+    let d = find(&v2, "E0304");
+    assert_eq!(d.notes, ["`erased` variables do not exist at runtime"]);
+    assert_eq!(
+        d.help,
+        ["give the binder `many` (the default) or `lin` instead of `erased`"]
+    );
+    let (legacy, _) = elab(
+        "shared : Unique Int -> Int\nshared u = freeze u\n\
+         bad : (0 n : Int) -> Int\nbad n = n + 1\n\
+         main : IO ()\nmain = pure ()\n",
+    );
+    let d = find(&legacy, "E0301");
+    assert_eq!(
+        d.message,
+        "parameter of linear type `Unique Int` is bound with multiplicity ω"
+    );
+    assert_eq!(
+        d.help,
+        ["bind it with multiplicity 1, e.g. `(1 x : A)`, or make it shareable with `freeze`"]
+    );
+    let d = find(&legacy, "E0304");
+    assert_eq!(
+        d.notes,
+        ["variables of multiplicity 0 do not exist at runtime"]
+    );
+    assert_eq!(
+        d.help,
+        ["give the binder multiplicity ω (the default) or 1"]
+    );
+}
+
 /// Diagnostics print terms in the notation of the file of their primary
 /// label (the rule of their helps, ADR-162), and `--dump=tt` in that of
 /// the program (its root module).
@@ -2643,7 +2766,7 @@ fn diagnostics_print_terms_in_the_notation_of_their_files() {
 /// syntax, `{d : Int | p}` in one in the legacy syntax.
 #[test]
 fn refinement_errors_print_in_the_notation_of_their_files() {
-    let find = |e: &Elaborated, code: &str| -> Diagnostic {
+    let find = |e: &Elaborated, code: &str| -> cirka_diagnostics::Diagnostic {
         e.diags
             .iter()
             .find(|d| d.code.as_deref() == Some(code))

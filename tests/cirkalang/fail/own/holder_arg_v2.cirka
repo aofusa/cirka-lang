@@ -1,0 +1,17 @@
+-- syntax: v2
+-- own/holder_arg.cirka in the v2 syntax (BUG-0122): the help of E0305
+-- binds the value with `lin`.
+module Main;
+
+data Res -> LType { MkRes String; }
+
+fn consume(lin r : Res) -> IO () {
+  match r { MkRes n => putStrLn n; }
+}
+
+fn twice(a : IO ()) -> IO () do {
+  a;
+  a
+}
+
+fn main() -> IO () { twice (consume (MkRes "x")) }

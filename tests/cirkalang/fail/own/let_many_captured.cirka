@@ -1,0 +1,12 @@
+-- syntax: legacy
+-- A linear variable captured by a `let` that may be used many times
+-- (E0303, BUG-0122): the message names the multiplicity ω.
+module Main
+
+leak : (1 u : Unique Int) -> Int
+leak u =
+  let ω f = (\y => y + freeze u) in
+  f 1
+
+main : IO ()
+main = pure ()

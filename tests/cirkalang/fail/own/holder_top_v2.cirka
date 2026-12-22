@@ -1,0 +1,14 @@
+-- syntax: v2
+-- own/holder_top.cirka in the v2 syntax (BUG-0122): the help of E0305
+-- writes the parameters of the definition as v2 does.
+module Main;
+
+data Res -> LType { MkRes String; }
+
+fn consume(lin r : Res, k : Int) -> Int {
+  match r { MkRes _ => k; }
+}
+
+fn f() -> (Int -> Int) { consume (MkRes "x") }
+
+fn main() -> IO () { printInt (f 1 + f 2) }

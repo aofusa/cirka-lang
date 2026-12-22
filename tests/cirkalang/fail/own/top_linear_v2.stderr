@@ -1,0 +1,6 @@
+error[E0301]: `tok` has the linear type `Tok`, but a top-level value is shared by all its uses
+  --> tests/cirkalang/fail/own/top_linear_v2.cirka:12:13
+   |
+12 | fn tok() -> Tok { MkTok 5 }
+   |             ^^^
+   = help: make it a function, e.g. `fn tok(unit : ()) -> Tok`
