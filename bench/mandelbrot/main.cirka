@@ -14,16 +14,16 @@ go k zr zi cr ci =
     else go (k + 1) (tr -. ti +. cr) (2.0 *. zr *. zi +. ci) cr ci
 
 cols : Int -> Float -> Float -> Int -> Int -> Int
-cols n fn ci x acc =
+cols n nf ci x acc =
   if x >= n then acc
   else
-    let cr = 2.0 *. toFloat x /. fn -. 1.5 in
-    cols n fn ci (x + 1) (if go 0 0.0 0.0 cr ci then acc + 1 else acc)
+    let cr = 2.0 *. toFloat x /. nf -. 1.5 in
+    cols n nf ci (x + 1) (if go 0 0.0 0.0 cr ci then acc + 1 else acc)
 
 rows : Int -> Float -> Int -> Int -> Int
-rows n fn y acc =
+rows n nf y acc =
   if y >= n then acc
-  else rows n fn (y + 1) (cols n fn (2.0 *. toFloat y /. fn -. 1.0) 0 acc)
+  else rows n nf (y + 1) (cols n nf (2.0 *. toFloat y /. nf -. 1.0) 0 acc)
 
 main : IO ()
 main = do
