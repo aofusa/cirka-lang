@@ -8123,4 +8123,116 @@ mod fuel_tests {
         assert_eq!(q, [Variance::Co]);
         assert_eq!(d, [Variance::Co]);
     }
+
+    fn too_deep_errors(e: &Elab) -> Vec<Span> {
+        let diags = e.diags.borrow();
+        let deep = diags.iter().filter(|d| d.code.as_deref() == Some("E1010"));
+        deep.map(|d| d.labels[0].span).collect()
+    }
+
+    /// What a walk of the evaluator cut at the stack budget leaves
+    /// ([`Ev::with_stack_flag`]).
+    fn cut(e: &Elab) {
+        e.out_of_fuel.set(true);
+        e.out_of_stack.set(true);
+    }
+
+    /// A walk cut at the stack budget is E1010, not E1220 (BUG-0069), once
+    /// per definition: at the check that sees it (`check_fuel`), in a
+    /// probe (BUG-0127: the probe's own E1010 is dropped with its
+    /// diagnostics, and `check_fuel` reports it again), and after the last
+    /// check of a definition (`end_definition`, from `begin` or after the
+    /// last item). `begin` resets the flag: a run-out of fuel of the next
+    /// definition is E1220, and so is one after a probe's cut.
+    #[test]
+    fn stack_cuts_are_reported_as_too_deep() {
+        let rp = resolve(
+            "module Main\nf : Int\nf = 1\ng : Int\ng = 2\nh : Int\nh = 3\n\
+             k : Int\nk = 4\np : Int\np = 5\n",
+        );
+        let e = Elab::new(&rp);
+        let item = |name: &str| {
+            let k = rp.globals.iter().position(|g| g.name == name).unwrap();
+            (e.prog.names[k].clone(), rp.globals[k].span)
+        };
+        let [f, g, h, k, p] = ["f", "g", "h", "k", "p"].map(item);
+        // Seen by a check: E1010 there, once.
+        e.begin(f.0.clone());
+        cut(&e);
+        e.check_fuel(f.1);
+        e.check_fuel(f.1);
+        assert_eq!(too_deep_errors(&e), [f.1]);
+        // The next definition runs out of fuel: E1220.
+        e.begin(g.0.clone());
+        assert!(!e.out_of_stack.get());
+        assert!(e.too_deep_defs.borrow().contains(&f.0));
+        e.out_of_fuel.set(true);
+        e.check_fuel(g.1);
+        assert_eq!(fuel_errors(&e), [g.1]);
+        // Cut after the last check: E1010 at the definition when the next
+        // one begins, and it counts as too deep.
+        e.begin(h.0.clone());
+        cut(&e);
+        e.begin(k.0.clone());
+        assert_eq!(too_deep_errors(&e), [f.1, h.1]);
+        assert!(e.too_deep_defs.borrow().contains(&h.0));
+        // Cut after the last check of a definition already reported too
+        // deep (by `too_deep`), the last item: nothing more.
+        e.report(cirkalang_resolve::nested_too_deeply(k.1));
+        cut(&e);
+        e.end_definition();
+        assert_eq!(too_deep_errors(&e), [f.1, h.1, k.1]);
+        // A probe that reported E1010 and was cut: E1010 at the probe,
+        // once, and the flag is as it was before the probe.
+        e.begin(p.0.clone());
+        let probed = e.probe(p.1, || {
+            e.report(cirkalang_resolve::nested_too_deeply(p.1));
+            cut(&e);
+            7
+        });
+        assert_eq!(probed, 7);
+        assert_eq!(too_deep_errors(&e), [f.1, h.1, k.1, p.1]);
+        assert!(!e.out_of_stack.get());
+        e.end_definition();
+        assert_eq!(too_deep_errors(&e).len(), 4);
+        assert_eq!(fuel_errors(&e), [g.1]);
+    }
+
+    /// The walks over types with fuel of their own (the variances, BUG-0127)
+    /// leave the flag of a stack cut as they found it (BUG-0069): a cut of
+    /// theirs is not the definition's, and a cut of the definition stays
+    /// its own. A cut variance walk makes the type invariant.
+    #[test]
+    fn variance_walks_keep_the_stack_flag() {
+        let rp = resolve("module Main\ndata Q a = MkQ a\nf : Int\nf = 1\n");
+        let found = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let mut e = Elab::new(&rp);
+                e.run();
+                let at = |name: &str| rp.globals.iter().position(|g| g.name == name).unwrap();
+                let q = GName(at("Q") as u32);
+                let f = e.prog.names[at("f")].clone();
+                // A cut of the definition, reported: kept.
+                e.begin(f.clone());
+                cut(&e);
+                e.check_fuel(rp.globals[at("f")].span);
+                e.compute_variances();
+                let kept = (e.out_of_fuel.get(), e.out_of_stack.get());
+                // Every walk cut: `Q` is invariant, and nothing is left set.
+                e.begin(f);
+                cirka_diagnostics::stack::set_budget(0);
+                e.compute_variances();
+                cirka_diagnostics::stack::set_budget(usize::MAX);
+                let left = (e.out_of_fuel.get(), e.out_of_stack.get());
+                (kept, left, e.prog.variances[&q].clone())
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let (kept, left, q) = found;
+        assert_eq!(kept, (true, true));
+        assert_eq!(left, (false, false));
+        assert_eq!(q, [Variance::Inv]);
+    }
 }
