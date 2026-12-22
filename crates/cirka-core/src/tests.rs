@@ -4069,11 +4069,36 @@ fn nesting_depth_without_recursion() {
     }
     assert!(opt::nests_deeper(&e, 50));
     assert!(!opt::nests_deeper(&e, 100));
+    assert_eq!(opt::depth(&e), 100);
+    // The deepest binding is named with its depth.
+    let p = Program {
+        binds: [("shallow", Expr::int(1)), ("deep", e.clone())]
+            .into_iter()
+            .map(|(name, expr)| TopBind {
+                name: name.into(),
+                ty: Type::int(),
+                expr,
+                span: cirka_diagnostics::Span::DUMMY,
+            })
+            .collect(),
+        ..Program::default()
+    };
+    let deep = opt::Deepest {
+        binding: "deep".into(),
+        depth: 100,
+    };
+    assert_eq!(opt::deepest(&p), Some(deep.clone()));
+    assert_eq!(opt::deeper_than(&p, 99), Some(deep));
+    assert_eq!(opt::deeper_than(&p, 100), None);
+    // A stack sized for the depth lets the optimizations recurse over it
+    // twice over.
+    assert!(opt::stack_for_depth(100) / opt::STACK_PER_LEVEL >= 2 * 100);
     let mut deep = Expr::int(0);
     for _ in 0..1_000_000 {
         deep = Expr::Cast(Box::new(deep), Type::int());
     }
     assert!(opt::nests_deeper(&deep, 999_999));
+    assert_eq!(opt::depth(&deep), 1_000_000);
     // Taken apart without recursion too (dropping it recursively could
     // overflow the test's stack).
     let mut e = deep;

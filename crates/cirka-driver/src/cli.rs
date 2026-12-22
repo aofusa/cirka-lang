@@ -279,6 +279,9 @@ fn compile_and_run(
             return ExitCode::from(1);
         }
     };
+    // That the program was compiled without the Core optimizations
+    // (BUG-0069).
+    em.emit_all(&out.warnings, &sm);
     if args.command == Command::Check {
         return ExitCode::SUCCESS;
     }

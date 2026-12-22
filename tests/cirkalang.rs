@@ -2,6 +2,7 @@
 //! (FEAT-0201; the v2 syntax: FEAT-0304).
 
 use cirka_diagnostics::{SourceMap, Style, render};
+use cirka_driver::pipeline::MAX_STACK;
 use cirka_integration::diag_json::check_in_process;
 use cirka_testkit::{Outcome, check_expect, discover, repo_root, run_suite};
 
@@ -3901,6 +3902,16 @@ fn long_expression(shape: &str, v2: bool, n: usize) -> String {
             format!("f : Int\nf = {}1{}\n", "(".repeat(n), ")".repeat(n)),
             "printInt f",
         ),
+        ("let", false) => {
+            let steps: String = (1..n)
+                .map(|k| format!("let x{k} = x{} + 1 in ", k - 1))
+                .collect();
+            (
+                "legacy",
+                format!("f : Int\nf = let x0 = 1 in {steps}x{}\n", n - 1),
+                "printInt f",
+            )
+        }
         _ => unreachable!("{shape}"),
     };
     if v2 {
@@ -3984,12 +3995,17 @@ fn stack_room(path: &std::path::Path) -> Result<StackRoom, String> {
         .extend(cirka_integration::syntax_flag(path));
     opts.build_dir = cirka_testkit::work_dir("cirkalang-stack-room", "out");
     match cirka::compile(&mut sm, path, &roots, &opts, "room") {
-        Ok(c) => cirka_driver::pipeline::compile_core(c.core, "room", &opts, false)
-            .map(|_| StackRoom::Fits)
-            .map_err(|ds| {
+        Ok(c) => match cirka_driver::pipeline::compile_core(c.core, "room", &opts, false) {
+            Ok(out) if out.warnings.is_empty() => Ok(StackRoom::Fits),
+            Ok(out) => {
+                let msgs: Vec<String> = out.warnings.iter().map(|d| d.message.clone()).collect();
+                Err(format!("warnings: {msgs:?}"))
+            }
+            Err(ds) => {
                 let msgs: Vec<String> = ds.iter().map(|d| d.message.clone()).collect();
-                format!("the Core does not compile: {msgs:?}")
-            }),
+                Err(format!("the Core does not compile: {msgs:?}"))
+            }
+        },
         Err(ds) => {
             let errs: Vec<&cirka_diagnostics::Diagnostic> =
                 ds.iter().filter(|d| d.is_error()).collect();
@@ -4011,12 +4027,13 @@ fn stack_room(path: &std::path::Path) -> Result<StackRoom, String> {
 /// the Core and MIR passes and the LLVM IR) recurse over the same program
 /// unguarded, with twice the room that the front end may use
 /// (01-architecture.md §4). The Core optimizations need more than that per
-/// level and leave a program that nests too deeply for them unoptimized
-/// (`opt::too_deep_to_optimize`). In a thread whose stack is just the
-/// declared budget, the longest chain of `+`, list literal and chain of
-/// `else if` that elaborate (found by bisection, to within 5%), and the
-/// shortest that do not, go through all of them without overflowing the
-/// stack (which would abort the test).
+/// level: for a program too deep for the compiling thread, the shared
+/// driver runs them and the passes after them on a thread with a stack
+/// sized for its depth, so they are not left out (no warning). In a
+/// thread whose stack is just the declared budget, the longest chain of
+/// `+`, list literal and chain of `else if` that elaborate (found by
+/// bisection, to within 5%), and the shortest that do not, go through all
+/// of them without overflowing the stack (which would abort the test).
 #[test]
 fn cirkalang_passes_after_elaboration_fit_the_stack() {
     const STACK: usize = 16 << 20;
@@ -4058,5 +4075,199 @@ fn cirkalang_passes_after_elaboration_fit_the_stack() {
         }
         assert!(lo >= 64, "{shape}: only {lo} terms elaborate");
         eprintln!("[cirkalang-stack-room] {shape}: {lo} terms fit, {hi} are too deep");
+    }
+}
+
+/// Runs `f` on a thread whose stack is just `size` bytes, declared as the
+/// stack budget (as the compilers' threads declare theirs).
+fn on_stack<T: Send>(size: usize, f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(size)
+            .spawn_scoped(s, || {
+                cirka_diagnostics::stack::set_budget(size);
+                f()
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    })
+}
+
+/// The Core of the legacy program of `shape` and length `n`
+/// ([`long_expression`]), written to `dir` to be compiled.
+fn long_core(dir: &std::path::Path, shape: &str, n: usize) -> cirka_core::Program {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join(format!("{shape}{n}.cirka"));
+    std::fs::write(&path, long_expression(shape, false, n)).unwrap();
+    let core = match compile_cirka(&path) {
+        Ok((core, _)) => core,
+        Err(e) => panic!("{shape} of {n}:\n{e}"),
+    };
+    let _ = std::fs::remove_file(&path);
+    core
+}
+
+/// The binding of `core` that nests deepest once the driver has removed
+/// what `main` does not use (its "Core cleanups").
+fn deepest_used(core: &cirka_core::Program) -> cirka_core::opt::Deepest {
+    let mut q = core.clone();
+    cirka_core::opt::resolve_cleanups(&mut q)
+        .unwrap_or_else(|e| panic!("{}", e.message));
+    cirka_core::opt::deepest(&q).expect("a binding")
+}
+
+/// Compiles `core` at `-O2` through the shared driver, which may move the
+/// Core optimizations to a thread of a stack of up to `max_stack` bytes;
+/// the optimized Core is dumped to `build/deep.opt.core`.
+fn compile_deep(
+    core: cirka_core::Program,
+    build: &std::path::Path,
+    max_stack: usize,
+) -> cirka_driver::pipeline::Output {
+    let mut opts = cirka_driver::pipeline::Options::new("deep");
+    opts.opt_level = 2;
+    opts.build_dir = build.to_path_buf();
+    opts.max_stack = max_stack;
+    opts.dumps = vec![cirka_driver::pipeline::Stage::CoreOpt];
+    match cirka_driver::pipeline::compile_core(core, "deep", &opts, false) {
+        Ok(out) => out,
+        Err(ds) => {
+            let msgs: Vec<String> = ds.iter().map(|d| d.message.clone()).collect();
+            panic!("the Core does not compile: {msgs:?}")
+        }
+    }
+}
+
+/// A program that fits the compiling thread is optimized on it, as before
+/// the shared driver could move the optimizations (BUG-0069): no bigger
+/// thread, no warning, optimized.
+#[test]
+fn cirkalang_core_stack_normal_program_in_place() {
+    let dir = cirka_testkit::work_dir("cirkalang-core-stack", "normal");
+    for stack in [16 << 20, cirka_testkit::COMPILER_STACK] {
+        for shape in ["chain", "else_if"] {
+            let (bigger, warnings, stats) = on_stack(stack, || {
+                let out = compile_deep(long_core(&dir, shape, 10), &dir.join("out"), MAX_STACK);
+                (out.stack, out.warnings.len(), out.core_stats)
+            });
+            assert_eq!((bigger, warnings), (None, 0), "{shape}");
+            let stats = stats.expect("optimized");
+            assert_eq!(stats.too_deep, None, "{shape}");
+            assert!(stats.iterations > 0, "{shape}: {stats:?}");
+        }
+    }
+}
+
+/// The Core optimizations fit the stack that the compiling thread has
+/// left up to the depth at which the shared driver moves them to a bigger
+/// thread (BUG-0069, `opt::STACK_PER_LEVEL`): on a thread whose stack is
+/// just the declared budget (16 MiB, about 256 levels), the longest chain
+/// of `+`, list literal, chain of `else if` and chain of `let` whose Core
+/// nests within that depth (found by bisection) are optimized on it,
+/// without a warning and without overflowing the stack (which would abort
+/// the test).
+#[test]
+fn cirkalang_core_stack_just_under_the_limit() {
+    let dir = cirka_testkit::work_dir("cirkalang-core-stack", "under");
+    for shape in ["chain", "list", "else_if", "let"] {
+        let (n, depth, limit, bigger, warnings, stats) = on_stack(16 << 20, || {
+            // Two levels less: the driver asks one level below this frame.
+            let limit = cirka_core::opt::levels_in_place().expect("a budget") - 2;
+            let depth = |n: usize| deepest_used(&long_core(&dir, shape, n)).depth;
+            assert!(depth(1) <= limit, "{shape}: the libraries nest too deeply");
+            // The longest that fits is in [lo, hi).
+            let (mut lo, mut hi) = (1, 16);
+            while depth(hi) <= limit {
+                lo = hi;
+                hi *= 2;
+            }
+            while hi - lo > 1 {
+                let mid = lo + (hi - lo) / 2;
+                if depth(mid) <= limit {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let core = long_core(&dir, shape, lo);
+            let depth = deepest_used(&core).depth;
+            let out = compile_deep(core, &dir.join("out"), MAX_STACK);
+            (lo, depth, limit, out.stack, out.warnings.len(), out.core_stats)
+        });
+        assert_eq!((bigger, warnings), (None, 0), "{shape} of {n}");
+        let stats = stats.expect("optimized");
+        assert_eq!(stats.too_deep, None, "{shape} of {n}");
+        eprintln!("[cirkalang-core-stack] {shape}: {n} nest {depth} levels (limit {limit})");
+    }
+}
+
+/// A program too deep for the optimizations on the compiling thread is
+/// optimized on a thread with a stack sized for its depth (BUG-0069), and
+/// compiles to the same Core, MIR and LLVM IR as on a thread with a stack
+/// large enough for it: a chain of 600 `+` on a thread of 16 MiB (about
+/// 256 levels) and on one of the testkit's size.
+#[test]
+fn cirkalang_core_stack_deeper_on_a_bigger_thread() {
+    let dir = cirka_testkit::work_dir("cirkalang-core-stack", "bigger");
+    let compile = |stack: usize, build: &str| {
+        on_stack(stack, || {
+            let out = compile_deep(long_core(&dir, "chain", 600), &dir.join(build), MAX_STACK);
+            let dump = dir.join(build).join("deep.opt.core");
+            let core = std::fs::read_to_string(dump).unwrap();
+            let stats = out.core_stats.expect("optimized");
+            let mir = cirka_mir::print::print_module(&out.mir);
+            let code = (without_ids(&core), mir, out.llvm);
+            (out.stack, out.warnings.len(), stats.too_deep, code)
+        })
+    };
+    let (small, warnings, too_deep, code) = compile(16 << 20, "small");
+    assert!(small.is_some(), "not moved to a bigger thread");
+    assert_eq!((warnings, too_deep), (0, None));
+    let (big, warnings, too_deep, same) = compile(cirka_testkit::COMPILER_STACK, "big");
+    assert_eq!((big, warnings, too_deep), (None, 0, None));
+    assert!(code.0 == same.0, "the optimized Core differs");
+    assert!(code.1 == same.1, "the MIR differs");
+    assert!(code.2 == same.2, "the LLVM IR differs");
+}
+
+/// `text` without the numbers that tell apart variables of the same name
+/// (`x~12`): type variables are numbered across the process.
+fn without_ids(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c == '~' {
+            while chars.next_if(|d| d.is_ascii_digit()).is_some() {}
+        }
+    }
+    out
+}
+
+/// A program that would need a bigger stack than the driver may take
+/// (`Options::max_stack`, set low here) is compiled without the Core
+/// optimizations, and the driver warns of it, naming the binding and its
+/// depth (BUG-0069).
+#[test]
+fn cirkalang_core_stack_fallback_warns() {
+    let dir = cirka_testkit::work_dir("cirkalang-core-stack", "fallback");
+    let (deep, bigger, warnings, stats) = on_stack(16 << 20, || {
+        let core = long_core(&dir, "chain", 600);
+        let deep = deepest_used(&core);
+        let out = compile_deep(core, &dir.join("out"), 1 << 20);
+        (deep, out.stack, out.warnings, out.core_stats)
+    });
+    assert_eq!(bigger, None);
+    assert_eq!(stats.expect("asked for").too_deep, Some(deep.clone()));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let w = &warnings[0];
+    assert!(!w.is_error(), "{w:?}");
+    for part in [
+        format!("`{}`", deep.binding),
+        format!("{} levels", deep.depth),
+        "without the Core optimizations".to_string(),
+    ] {
+        assert!(w.message.contains(&part), "{part:?} in {:?}", w.message);
     }
 }
