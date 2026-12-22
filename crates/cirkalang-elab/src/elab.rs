@@ -8249,7 +8249,10 @@ mod fuel_tests {
         let (f, span) = (e.prog.names[k].clone(), rp.globals[k].span);
         let errors = |code: &str| {
             let diags = e.diags.borrow();
-            diags.iter().filter(|d| d.code.as_deref() == Some(code)).count()
+            diags
+                .iter()
+                .filter(|d| d.code.as_deref() == Some(code))
+                .count()
         };
         e.begin(f);
         e.report(cirkalang_resolve::nested_too_deeply(span));
