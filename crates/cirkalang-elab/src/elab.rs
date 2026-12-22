@@ -829,7 +829,13 @@ impl<'r> Elab<'r> {
     /// until the next one begins belongs to no definition (`main` of the
     /// wrong type after a deep definition is reported, BUG-0069). Called
     /// before `diags` is put in the order of the items.
+    ///
+    /// A run-out of the definition that nothing reported is reported first
+    /// ([`Elab::end_fuel`], BUG-0127), while its diagnostics are still its
+    /// own: a walk cut at the stack budget after its last check gives one
+    /// E1010, none if it has one already, and no E1220.
     fn end_definition(&self) {
+        self.end_fuel();
         if self.own_e1010() {
             self.too_deep_defs
                 .borrow_mut()
@@ -863,6 +869,56 @@ impl<'r> Elab<'r> {
                 .with_help("simplify the computation in the type"),
             );
         }
+    }
+
+    /// Runs `f` as a probe: what it reports, and the erased uses it
+    /// records, are dropped. What it did to the fuel is kept, and so are
+    /// the metas it solved or marked: a probe whose evaluation ran out of
+    /// fuel (or stopped at the stack budget) may have left work undone,
+    /// so the definition gets E1220 at `span` unless it already has one
+    /// (BUG-0127). Before, the probe's own E1220 was dropped while
+    /// `fuel_span` stayed set: nothing reported the run-out again, and
+    /// running out of fuel kept the later errors of the definition quiet.
+    /// A walk of the probe cut at the stack budget is reported the same
+    /// way, as E1010 ([`Elab::check_fuel`], BUG-0069): an E1010 that the
+    /// probe reported itself is dropped with its diagnostics.
+    fn probe<T>(&self, span: Span, f: impl FnOnce() -> T) -> T {
+        let diags = self.diags.borrow().len();
+        let uses = self.erased_uses.borrow().len();
+        let reported = self.fuel_span.get();
+        let stack = self.out_of_stack.get();
+        let r = f();
+        self.diags.borrow_mut().truncate(diags);
+        self.erased_uses.borrow_mut().truncate(uses);
+        // The place of an E1220 that was dropped is dropped too.
+        self.fuel_span.set(reported);
+        self.check_fuel(span);
+        // The probe's cut is reported now (or the definition's run-out
+        // was): it does not decide how a later one is reported.
+        self.out_of_stack.set(stack);
+        r
+    }
+
+    /// E1220 for a run-out that nothing reported (BUG-0127): a walk that
+    /// ran out of fuel, or stopped at the stack budget (E1010 then,
+    /// BUG-0069), after the last [`Elab::check_fuel`] of an item (or in
+    /// the checks between items) may have left work undone, and resetting
+    /// the fuel would hide it. Called before the fuel is reset
+    /// (`end_definition`, so `begin`; `check_instance_types`, the check of
+    /// `main` after the last item); reported at the item being elaborated,
+    /// at most once (`check_fuel` sets `fuel_span`).
+    fn end_fuel(&self) {
+        if !self.out_of_fuel.get() || self.fuel_span.get().is_some() {
+            return;
+        }
+        let span = {
+            let name = self.current.borrow();
+            let g = self.prog.names.iter().position(|n| *n == *name);
+            g.and_then(|g| self.rp.globals.get(g))
+                .map(|gi| gi.span)
+                .unwrap_or_default()
+        };
+        self.check_fuel(span);
     }
 
     // ---- binders and usage ----
@@ -3053,11 +3109,8 @@ impl<'r> Elab<'r> {
                 // A tuple of types is a type.
                 if let Some(first) = es.first() {
                     let mut probe = cx.clone();
-                    let before = self.diags.borrow().len();
-                    let uses = self.erased_uses.borrow().len();
-                    let (_, s) = self.infer(&mut probe, first, Mult::Zero);
-                    self.diags.borrow_mut().truncate(before);
-                    self.erased_uses.borrow_mut().truncate(uses);
+                    let infer = || self.infer(&mut probe, first, Mult::Zero);
+                    let (_, s) = self.probe(sp(first), infer);
                     if matches!(self.whnf(&s), Val::Type | Val::LType) {
                         return (self.check(cx, e, &Val::LType, Mult::Zero), Val::Type);
                     }
@@ -5683,6 +5736,14 @@ impl<'r> Elab<'r> {
                 self.check_lazy_value(d.name);
             }
         }
+        // `main` is checked with fuel of its own, and a run-out there is
+        // reported at it; one that the items left is reported first
+        // (BUG-0127).
+        self.end_fuel();
+        self.fuel.set(FUEL);
+        self.out_of_fuel.set(false);
+        self.out_of_stack.set(false);
+        self.fuel_span.set(None);
         // `main : IO ()`, or `Cap c1 -> ... -> Cap cn -> IO ()`: the
         // capabilities are given at run time (spec-v0.0.7.md §1.2).
         if let Some(m) = rp.main
@@ -5722,6 +5783,9 @@ impl<'r> Elab<'r> {
                     }),
                 );
             }
+        }
+        if let Some(m) = rp.main {
+            self.check_fuel(rp.info(m).span);
         }
     }
 
@@ -5904,6 +5968,8 @@ impl<'r> Elab<'r> {
     }
 
     fn begin(&self, name: String) {
+        // A run-out of the item before that nothing reported is reported
+        // there (BUG-0127, `end_definition`).
         self.end_definition();
         let reported_too_deep = self.too_deep_defs.borrow().contains(&name);
         // What an elaboration that stopped before it was done left.
@@ -6989,10 +7055,13 @@ impl<'r> Elab<'r> {
         };
         // A budget of its own: the fuel of the definition is left as it
         // is (an alias that unfolds to itself, `t = t`, runs out of it at
-        // its uses, as before).
+        // its uses, as before), and so is whether it stopped at the stack
+        // budget (BUG-0069).
         let (fuel, out) = (self.fuel.get(), self.out_of_fuel.get());
+        let stack = self.out_of_stack.get();
         self.fuel.set(10_000);
         self.out_of_fuel.set(false);
+        self.out_of_stack.set(false);
         let endless = {
             let ev = self.ev();
             let mut t = ev.eval(&Vec::new(), &ty);
@@ -7013,6 +7082,7 @@ impl<'r> Elab<'r> {
         };
         self.fuel.set(fuel);
         self.out_of_fuel.set(out);
+        self.out_of_stack.set(stack);
         if !endless {
             return;
         }
@@ -7912,5 +7982,145 @@ fn fn_help_name(f: &str) -> String {
         f.to_string()
     } else {
         format!("({f})")
+    }
+}
+
+#[cfg(test)]
+mod fuel_tests {
+    use super::*;
+    use cirka_diagnostics::SourceMap;
+    use cirkalang_resolve::{MemLoader, Options, resolve_program};
+
+    fn fuel_errors(e: &Elab) -> Vec<Span> {
+        let diags = e.diags.borrow();
+        let fuel = diags.iter().filter(|d| d.code.as_deref() == Some("E1220"));
+        fuel.map(|d| d.labels[0].span).collect()
+    }
+
+    /// Resolves `src` (legacy syntax) with the Prelude of the tests.
+    fn resolve(src: &str) -> rast::Program {
+        let mut files = HashMap::new();
+        files.insert("Prelude".to_string(), crate::tests::PRELUDE.to_string());
+        let mut sm = SourceMap::new();
+        let id = sm.add("Main.cirka", src.to_string());
+        let opts = Options {
+            syntax: cirkalang_resolve::Syntax::Legacy,
+            ..Default::default()
+        };
+        let Ok(rp) = resolve_program(&mut sm, id, src, &mut MemLoader(files), &opts) else {
+            panic!("resolve errors");
+        };
+        rp
+    }
+
+    /// A run-out that no check reported is E1220 at its item when the fuel
+    /// is reset for the next item, and after the last item (BUG-0127):
+    /// once, and not again when `check_fuel` already reported it.
+    #[test]
+    fn unreported_run_outs_are_reported_once() {
+        let rp = resolve("module Main\nf : Int\nf = 1\n");
+        let e = Elab::new(&rp);
+        let f = rp.globals.iter().position(|g| g.name == "f").unwrap();
+        let f_name = e.prog.names[f].clone();
+        let f_span = rp.globals[f].span;
+        // Ran out in `f` after its last check: reported when the next item
+        // begins, at `f`.
+        e.begin(f_name.clone());
+        e.out_of_fuel.set(true);
+        e.begin("next".into());
+        assert_eq!(fuel_errors(&e), [f_span]);
+        // Already reported by a check: not again.
+        e.out_of_fuel.set(true);
+        e.check_fuel(f_span);
+        e.begin(f_name);
+        assert_eq!(fuel_errors(&e).len(), 2);
+        // Ran out in the last item: reported after it, once.
+        e.out_of_fuel.set(true);
+        e.end_fuel();
+        e.end_fuel();
+        assert_eq!(fuel_errors(&e), [f_span, f_span, f_span]);
+        // No run-out: nothing.
+        e.begin("next".into());
+        e.end_fuel();
+        assert_eq!(fuel_errors(&e).len(), 3);
+    }
+
+    /// A data type whose walk runs out of fuel has invariant parameters
+    /// (BUG-0127). Before, an alias that ran out of fuel unfolded to
+    /// `Val::Error`, which counted as no occurrence: `P` below was
+    /// covariant although its field `heavy a` is `a -> Int`. Each data
+    /// type has fuel of its own: `D`, after `P`, still unfolds its alias
+    /// (`sink a`, `Int -> a`) and is covariant; with the fuel shared, it
+    /// would be invariant.
+    ///
+    /// The fields of constructors cannot name definitions (E1121), and
+    /// the variances are computed before the bodies are known, so no
+    /// program makes the walk unfold an alias. The test makes it: after
+    /// the elaboration, the placeholder data types `Box` and `Box2` become
+    /// the aliases `heavy` and `sink`, and the variances are computed
+    /// again. `heavy` is cheap while it is elaborated (`depth` is `Z`
+    /// then): the elaboration unfolds its body to see whether the type is
+    /// linear (`linear_arg`), and running out of fuel there is E1220. It
+    /// runs out only once `depth` becomes `n22`.
+    #[test]
+    fn variance_out_of_fuel_is_invariant() {
+        let n22 = format!("{}Z{}", "(S ".repeat(22), ")".repeat(22));
+        let src = format!(
+            "module Main\n\
+             and2 : Bool -> Bool -> Bool\n\
+             and2 True x = x\n\
+             and2 False _ = False\n\
+             b : Nat -> Bool\n\
+             b Z = True\n\
+             b (S n) = and2 (b n) (b n)\n\
+             sel : Bool -> Type -> Type\n\
+             sel True a = a -> Int\n\
+             sel False a = a -> Int\n\
+             depth : Nat\n\
+             depth = Z\n\
+             n22 : Nat\n\
+             n22 = {n22}\n\
+             heavy : Type -> Type\n\
+             heavy a = sel (b depth) a\n\
+             sink : Type -> Type\n\
+             sink a = Int -> a\n\
+             data Box a = MkBox a\n\
+             data Box2 a = MkBox2 a\n\
+             data P a = MkP a (Box a)\n\
+             data Q a = MkQ a\n\
+             data D a = MkD (Box2 a)\n"
+        );
+        let found = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let rp = resolve(&src);
+                let mut e = Elab::new(&rp);
+                e.run();
+                {
+                    let diags = e.diags.borrow();
+                    let errors: Vec<&str> = diags
+                        .iter()
+                        .filter(|d| d.is_error())
+                        .map(|d| d.message.as_str())
+                        .collect();
+                    assert!(errors.is_empty(), "{errors:?}");
+                }
+                let at = |name: &str| rp.globals.iter().position(|g| g.name == name).unwrap();
+                let swaps = [("Box", "heavy"), ("Box2", "sink"), ("depth", "n22")];
+                for (from, to) in swaps {
+                    let def = e.prog.globals[at(to)].clone();
+                    e.prog.globals[at(from)] = def;
+                }
+                e.compute_variances();
+                let of = |name: &str| e.prog.variances[&GName(at(name) as u32)].clone();
+                [of("P"), of("Q"), of("D")]
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let [p, q, d] = found;
+        assert_eq!(p, [Variance::Inv]);
+        assert_eq!(q, [Variance::Co]);
+        assert_eq!(d, [Variance::Co]);
     }
 }

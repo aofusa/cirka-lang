@@ -1606,24 +1606,7 @@ pub fn term_any(t: &Term, f: &mut impl FnMut(&Term) -> bool) -> bool {
             term_any(a, f) || term_any(b, f)
         }
         Term::Let(_, _, a, v, b) => term_any(a, f) || term_any(v, f) || term_any(b, f),
-        Term::Case(c) => {
-            term_any(&c.scrut, f)
-                || term_any(&c.ret, f)
-                || c.default.as_ref().is_some_and(|d| term_any(d, f))
-                || c.alts.iter().any(|a| match a {
-                    Alt::Con {
-                        fields,
-                        refine,
-                        body,
-                        ..
-                    } => {
-                        fields.iter().any(|(_, _, t)| term_any(t, f))
-                            || refine.iter().any(|(_, t)| term_any(t, f))
-                            || term_any(body, f)
-                    }
-                    Alt::Lit { body, .. } => term_any(body, f),
-                })
-        }
+        Term::Case(c) => case_any(c, f),
         Term::Var(_)
         | Term::Global(_)
         | Term::Type
@@ -1633,6 +1616,27 @@ pub fn term_any(t: &Term, f: &mut impl FnMut(&Term) -> bool) -> bool {
         | Term::InsertedMeta(..)
         | Term::Error => false,
     }
+}
+
+/// [`term_any`] of the terms of the match `c` (its scrutinee, return type,
+/// alternatives and default), without the match itself.
+pub fn case_any(c: &Case, f: &mut impl FnMut(&Term) -> bool) -> bool {
+    term_any(&c.scrut, f)
+        || term_any(&c.ret, f)
+        || c.default.as_ref().is_some_and(|d| term_any(d, f))
+        || c.alts.iter().any(|a| match a {
+            Alt::Con {
+                fields,
+                refine,
+                body,
+                ..
+            } => {
+                fields.iter().any(|(_, _, t)| term_any(t, f))
+                    || refine.iter().any(|(_, t)| term_any(t, f))
+                    || term_any(body, f)
+            }
+            Alt::Lit { body, .. } => term_any(body, f),
+        })
 }
 
 /// Shifts the variables of `t` with index `>= cutoff` by `by` (for moving
