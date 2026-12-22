@@ -66,7 +66,7 @@ BUG-0081 (87f9888) の基の型だけを取るメタ変数 (base-only) の印付
 - [x] 回帰テストを追加
 - [x] 修正
 - [x] 独立した健全性のレビュー (c85577a)
-- [ ] callgrind で HEAD/main が 1.05 以下 (Vulkan の `use` の検査、親が測る)
+- [x] callgrind で HEAD/main が 1.05 以下 (Vulkan の `use` の検査、親が測る): 1.025 (legacy)・1.026 (v2)
 - [ ] FEAT-0307 項目 5 の Vulkan のゲートが通る (親が測る)
 
 ## メモ
@@ -140,10 +140,26 @@ base-only のメタ変数が解かれれば解に印が付く) は、解を書�
 (`cut_base_only_walk_leaves_the_solution_unmarked`)、解の中のメタ変数が後で単一化で解かれた後の、変数に適用した
 解の飛ばし (`base_only_skip_after_a_meta_of_the_solution_is_solved`)。
 
+### 測定 (親、Docker のリリースビルド)
+
+- 同一性: 7e20677 と c85577a の `cirka build --emit=llvm --dump=core,mir-opt` を、CirkaLang の run と verify
+  (-O0・-O2)、fail (-O0) のテストと bench の 14 ソースで比べた。671 件すべてで、終了コード・メッセージ・
+  最適化前の Core・最適化後の MIR・LLVM IR が同じ (うち 301 件は、両方が同じく失敗する fail のテスト)。
+- callgrind (Vulkan の `use` の検査、`cirka check --time-passes`、命令数):
+
+  | | main | 修正前 (7e20677) | 修正後 (c85577a) |
+  |---|---|---|---|
+  | legacy のプログラム | 10,394,317,788 | 12,367,353,292 (1.190) | 10,658,708,243 (1.025) |
+  | v2 のプログラム | — | 12,371,550,981 (1.190) | 10,663,793,961 (1.026) |
+
+  残りの差 (+2.6%) は下の小さなコスト、名前の変わった関数 (`lex` → `lex_with`、`infer_refined` →
+  `infer_with`) の差、malloc と free。
+- CI: c85577a で unit・cirkalang-run・cirkalang-rest・misc (ハーネス 2199 件、失敗 0、skip 15)、4678029 で
+  unit、0e81da8 で lint (fmt と clippy、整形のパッチは空)。
+
 ### 残り
 
-- 測定は親が行う: callgrind で Vulkan の `use` の検査が HEAD/main 1.05 Ir 以下か、FEAT-0307 項目 5 の
-  Vulkan のゲート。
+- FEAT-0307 項目 5 の Vulkan のゲート (実時間) は、feat/cl-v010-syntax への合流の後に親が測る。
 - 小さな新しいコスト (`Cxt::clone` 39 M、`Ev::unalias` 15 M、`Ev::refinement` 13 M、
   `Elab::iterate_variances` 12 M、`Ev::refinements` 10 M、合わせて約 0.09 G Ir、main の 0.9%) は直していない。
   `refinements` の先頭の `force(ty.clone())` は所有した値を返すために要る複写で、明らかに省けるものでは
