@@ -1502,16 +1502,32 @@ fn cirkalang_refined_values_cost_nothing() {
 /// both syntaxes (BUG-0075): lowering drops the argument, so the check
 /// cannot be in place. Before, W0507 said that it was checked at run time,
 /// but the check was dropped with the argument, and the program ran on. A
-/// refinement through an alias of two layers is two checks. A failed check
-/// stops the program with exit code 1, in the interpreter and in native
-/// code.
+/// refinement through an alias of two layers is two checks. So when the
+/// function applied is a coerced value (`erased_args_coerced`). A failed
+/// check stops the program with exit code 1, in the interpreter and in
+/// native code.
 #[test]
 fn cirkalang_erased_arguments_checked_at_run_time() {
     cirka_testkit::init();
     cirka_driver::native::ensure_runtime_built().unwrap();
     let cfg = cirka_driver::Config::from_env();
     let root = repo_root().join("tests/cirkalang/contracts");
-    for name in ["erased_args_check", "erased_args_check_v2"] {
+    // The program, its W0507 warnings, an input that meets every check with
+    // its output, and inputs that each break one refinement.
+    type Breaks = &'static [(&'static str, &'static str)];
+    let all: Breaks = &[
+        ("1\n", "(n - 1) > 0"),
+        ("25\n", "(20 - n) > 0"),
+        ("3\n", "(n - 5) >= 0"),
+        ("17\n", "(n - 5) < 10"),
+    ];
+    let coerced: Breaks = &[("11\n", "(12 - n) > 1")];
+    for (name, warned, ok, breaks) in [
+        ("erased_args_check", 4, "1\n2\n3\n", all),
+        ("erased_args_check_v2", 4, "1\n2\n3\n", all),
+        ("erased_args_coerced", 1, "4\n", coerced),
+        ("erased_args_coerced_v2", 1, "4\n", coerced),
+    ] {
         let path = root.join(format!("{name}.cirka"));
         let syntax = syntax_flag(&path).unwrap();
         let (core, warnings) = compile_cirka_with(
@@ -1524,7 +1540,7 @@ fn cirkalang_erased_arguments_checked_at_run_time() {
             warnings
                 .matches("warning[W0507]: checked at run time")
                 .count(),
-            4,
+            warned,
             "{name}: {warnings}"
         );
         let mut opts = cirka_driver::pipeline::Options::new("checked");
@@ -1557,21 +1573,16 @@ fn cirkalang_erased_arguments_checked_at_run_time() {
                 Outcome::Pass | Outcome::Skip(_) => {}
             }
         };
-        let ok = run("7\n");
+        let r = run("7\n");
         assert_eq!(
-            (ok.exit_code, ok.stdout.as_str()),
-            (0, "1\n2\n3\n"),
+            (r.exit_code, r.stdout.as_str()),
+            (0, ok),
             "{name}: {}",
-            ok.stderr
+            r.stderr
         );
-        native("7\n", &ok);
+        native("7\n", &r);
         // Each input breaks one refinement.
-        for (input, broken) in [
-            ("1\n", "(n - 1) > 0"),
-            ("25\n", "(20 - n) > 0"),
-            ("3\n", "(n - 5) >= 0"),
-            ("17\n", "(n - 5) < 10"),
-        ] {
+        for (input, broken) in breaks {
             let r = run(input);
             assert_eq!(r.exit_code, 1, "{name} {input}: {}", r.stderr);
             assert!(

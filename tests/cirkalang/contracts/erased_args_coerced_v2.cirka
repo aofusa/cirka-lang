@@ -1,0 +1,14 @@
+-- syntax: v2
+-- erased_args_coerced.cirka in the v2 syntax (BUG-0075): the check of an
+-- erased argument runs before the application of a coerced function value
+-- too. With 11 it fails.
+module Main;
+
+fn half(erased n : refined(k : Int | k > 0), x : Int) -> Int { x }
+
+fn main() -> IO () {
+  do {
+    n <- readInt;
+    printInt ((half : (erased m : refined(k : Int | k > 1)) -> Int -> Int) (12 - n) 4);
+  }
+}

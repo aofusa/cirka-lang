@@ -478,32 +478,36 @@ impl Insert<'_> {
         // A coerced function value `primCoerce {a} {b} w f …`: its checks
         // are in the erased wrapper `w`, which then runs, as `let coerced$
         // = f in <body of w>`. Without a check, the value is `f`, which
-        // costs nothing.
-        if let Term::Global(g) = h
-            && Some(*g) == self.coerce
-            && args.len() >= 4
-            && let Term::Lam(x, _, _, ty, body) = args[2].0
-        {
-            let before = self.inserted.get();
-            let body = self.go(body, path);
-            let checked = self.inserted.get() > before;
-            let f = self.go(args[3].0, path);
-            let mut out = if checked {
-                Term::Let(x.clone(), Mult::Many, ty.clone(), Rc::new(f), Rc::new(body))
-            } else {
-                f
-            };
-            for (a, i) in &args[4..] {
-                out = app(out, self.go(a, path), *i);
+        // costs nothing. The arguments after its own are those of an
+        // application like any other: the checks of its erased arguments
+        // run before it (BUG-0075).
+        let coerced = match (h, args.get(2)) {
+            (Term::Global(g), Some((Term::Lam(x, _, _, ty, body), _)))
+                if Some(*g) == self.coerce && args.len() >= 4 =>
+            {
+                let before = self.inserted.get();
+                let body = self.go(body, path);
+                let checked = self.inserted.get() > before;
+                let f = self.go(args[3].0, path);
+                Some(if checked {
+                    Term::Let(x.clone(), Mult::Many, ty.clone(), Rc::new(f), Rc::new(body))
+                } else {
+                    f
+                })
             }
-            return out;
-        }
-        let site = self.site(h, &args);
+            _ => None,
+        };
+        let site = if coerced.is_some() {
+            None
+        } else {
+            self.site(h, &args)
+        };
         // A mark that is checked here: `checkContract {a} p msg e`, applied
         // to the arguments after its own.
-        let (mut out, own) = match site.and_then(|k| self.checked(&args, k, path)) {
-            Some(checked) => (checked, 4),
-            None => (self.go(h, path), 0),
+        let (mut out, own) = match (coerced, site.and_then(|k| self.checked(&args, k, path))) {
+            (Some(value), _) => (value, 4),
+            (None, Some(checked)) => (checked, 4),
+            (None, None) => (self.go(h, path), 0),
         };
         // The erased arguments of the application whose checks run before
         // it (preconditions among them).

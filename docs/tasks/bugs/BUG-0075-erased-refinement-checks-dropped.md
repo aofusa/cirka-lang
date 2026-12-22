@@ -102,6 +102,14 @@ W0507 にして `unproved` に入れる (実行時に使えない消去される
   `let 0`・型の中の値 3 つ、型の中の適用の事前条件 1 つ。W0507 なし)、`cirkalang_refined_values_cost_nothing` に
   `contracts/erased_args{,_none}.cirka` (`off`・`verify`・`check` で MIR と LLVM IR が一致し、同じ出力) を加えた。
 
+2026-12-22 (Unit S3 のレビューの指摘 A1) に、もう一つの経路を直した。適用の頭が強制子を付けた関数の値 (型を注釈した頭
+`(half : (0 m : {k : Int | k > 1}) -> Int -> Int) (12 - n) 4`、`primCoerce {a} {b} w f …`) のとき、`refine::insert` は
+`primCoerce` 自身の引数の後の引数をそのまま辿り、適用の前の `let pre$` を作らなかった。W0507 (と W0503) は実行時に検査すると
+言うのに、検査は消去される引数の中に残り、lowering が引数と一緒に捨てた。`Insert::app` は強制子の値を頭として、その後の
+引数を他の適用と同じく扱う (検査を適用の前に出す)。テスト: `cirkalang_erased_arguments_checked_at_run_time` に
+`contracts/erased_args_coerced{,_v2}` (W0507 が 1 つ、入力 7 で正常終了、11 で「contract violated in `Main.main`: (12 - n)
+> 1」で終了コード 1、ネイティブも同じ)。単一化で解いた暗黙の引数の印 (BUG-0117) も同じ `hoist` の印になる。
+
 案: 消去される引数の印は、適用の前の正格な `let` に検査を出す (v2 の事前条件の `refine::insert` と同じ。印の値は消去されるので
 `checkContract {a} p msg v` の値を引数の代わりに使えない)。述語が消去される値を使えば E0501 (FEAT-0305 で加えた
 「cannot be checked at run time: it uses the erased `m`」)。型の中など消去される位置の印は、検査できないので E0501 か、
