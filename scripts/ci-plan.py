@@ -69,7 +69,10 @@ SHARDS = {
     ),
 }
 # Nothing to bless in these.
-NO_BLESS = {"lint", "runtime"}
+NO_BLESS = {"runtime"}
+# The commands of a shard in bless mode, where they differ: lint formats
+# the sources (its patch carries the formatting) and still runs clippy.
+BLESS_CMDS = {"lint": ["fmt-fix", "clippy"]}
 FILTER_OK = re.compile(r"^[A-Za-z0-9_:.,=/+ -]*$")
 
 
@@ -129,7 +132,14 @@ def main():
         {
             "name": n,
             "timeout": SHARDS[n][0],
-            "cmds": "\n".join(with_filter(c, flt) for c in SHARDS[n][1]),
+            "cmds": "\n".join(
+                with_filter(c, flt)
+                for c in (
+                    BLESS_CMDS.get(n, SHARDS[n][1])
+                    if mode == "bless"
+                    else SHARDS[n][1]
+                )
+            ),
         }
         for n in names
     ]

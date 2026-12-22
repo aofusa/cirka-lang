@@ -8,6 +8,8 @@
 #   scripts/ci.sh                         everything (the local reference run)
 #   scripts/ci.sh lint                    fmt, clippy
 #   scripts/ci.sh fmt | clippy
+#   scripts/ci.sh fmt-fix                 cargo fmt (the lint job of a bless
+#                                         run, whose patch carries it)
 #   scripts/ci.sh build-runtime           the three flavours of libcirka_rt.a
 #   scripts/ci.sh env-checks              TSan, Vulkan, BLAS (never skipped)
 #   scripts/ci.sh tsan | vulkan-headers | vulkan-compute | blas
@@ -66,6 +68,11 @@ cargo_test() {
 st_fmt() {
     stage "cargo fmt --check"
     cargo fmt --all -- --check
+}
+
+st_fmt_fix() {
+    stage "cargo fmt"
+    cargo fmt --all
 }
 
 st_clippy() {
@@ -253,6 +260,7 @@ st_fresh() {
 run_stage() {
     case "$1" in
         fmt) st_fmt ;;
+        fmt-fix) st_fmt_fix ;;
         clippy) st_clippy ;;
         lint) st_fmt; st_clippy ;;
         build-runtime) st_build_runtime ;;

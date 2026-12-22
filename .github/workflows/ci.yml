@@ -13,7 +13,9 @@
 #                            CIRKA_BLESS=1 and ACHC_BLESS=1 and uploads each
 #                            shard's `git diff --binary` as the artifact
 #                            patch-<shard>; apply the patches to update the
-#                            expected outputs. (lint and runtime are not run.)
+#                            expected outputs. lint runs `cargo fmt` instead
+#                            of the check, so patch-lint is the formatting;
+#                            runtime is not run.
 #   ci-shards: a,b | all     run only these test jobs: lint, unit, runtime,
 #                            achc-run, achc-diff, achc-rest, cirkalang-run,
 #                            cirkalang-rest, misc (scripts/ci-plan.py --list)
