@@ -827,3 +827,53 @@ BUG-0111 を直した (下)。
   洗練だけ。データ型の引数の中の洗練、`impl` の頭や変数の種の洗練、洗練を持つ暗黙の仮引数、型の別名の洗練はない。どの規則
   (変数・別名・base-only のメタ・E1263・E1264・BUG-0075・未決事項 25) からも、拒否される箇所は見つからなかった。実行の結果が
   これと違えば、原因を直す (ライブラリは変えない)。
+
+### 項目 3: 既定の構文の切り替え (M3)
+
+`Syntax::DEFAULT` を v2 にした (Unit M3)。`LIBRARY_SYNTAX` は M2 で v2 になっている。bench の変換は親が `cirka fmt --to-v2` で
+行い、切り替えのコミットに取り込む。
+
+**変えたもの**
+
+- `crates/cirkalang-syntax/src/lib.rs`: `Syntax::DEFAULT = Syntax::V2`。`--syntax=` もキーもない `cirka`・`cirka bindgen`・
+  `cirka fmt`・パッケージの依存・`cirkalang_resolve::Options::default()` が v2 になる。`cirka_bindgen::Options::default()`
+  と共有の `cirka_bindgen::cli::main` (aCHC の `achc bindgen` が使う) の既定は legacy のままで、`cirka bindgen` だけが
+  `bindgen_syntax()` で DEFAULT に従う。
+- USAGE の文: `cirka` (`--syntax=` と `cirka bindgen` の 2 か所)・`cirka fmt` (`--syntax=`)。`cirka-bindgen` の USAGE は既定を
+  引数から表示するので変えていない。`fmt.rs` の先頭の文書コメントと `Syntax::DEFAULT` の文書コメントを改めた。
+- bench: mandelbrot の仮引数 `fn` を `nf` に改名した (v2 の予約語で E1012)。別のコミット。bench の読み手
+  (`tests/bench.rs`・`tests/driver.rs`・`bench/run.sh`・`bench/http-server/run.sh`) は構文のフラグを持たず、既定に従うので
+  変えなくてよい。
+
+**変えたテスト**
+
+- `packages/wrong_syntax`: shapes を「キーのない legacy の文」にした (`module Shapes` と署名と等式)。app のキーも外した。
+  既定の v2 で読まれて E1011 になり、案内は shapes の `cirka.toml` に `syntax = "legacy"` を書くこと。以前は逆 (v2 の shapes を
+  legacy で読む) だった。`wrong_syntax.stderr` は手で書いたので、位置と文を bless で確かめる (1:14、「1 problem」、
+  `expected `;`, found `area``)。
+- `cirka` の単体テスト: `parses_the_syntax_flag` は `Syntax::DEFAULT == Syntax::V2`。`compiles_a_program_in_the_v2_syntax` は
+  フラグなしで通り、`--syntax=legacy` で E1011 になる。新規 `a_legacy_program_without_the_flag_is_one_e1011`: キーのない legacy
+  の 1 ファイルをフラグなしで作ると E1011 が 1 つで、案内が `--syntax=legacy` と `cirka fmt --to-v2` を言い、フラグを付けると通る。
+- `fmt_cli.rs` の `fmt_rejects_legacy_without_to_v2`: フラグなしの legacy のファイルは E1011 (E1013 でなく。既定が v2 なので
+  他方の構文のファイル)。`--syntax=legacy` で E1013 (「`--syntax=legacy`」の理由)。v2 のファイルを `--syntax=legacy` で E1011。
+  フラグなしの v2 のファイルは整形される。`Why::Default` の「the default syntax」は legacy では届かなくなったが、整形器の
+  コードはそのまま。
+- `cirkalang_verify_libraries`: 生成する文を v2 にして (`import … as Lk;`・`fn main() -> IO () { pure () }`)、フラグなしにした。
+
+**文書の作業で改める所**
+
+- 12-cirkalang.md 設計判断 15 (594-603 行) と 1002 行 (項目 12)、01-architecture.md 180-181 行 (「既定 legacy」)、10-testing.md
+  の 21-29・64-65 行 (ヘッダの説明。legacy の入力は印を書く)。
+- `TO_V2_HINT` (「`syntax = "v2"` を書く (または `--syntax=v2`) と変換したファイルを作れる」) は、既定が v2 でも正しいので
+  文を変えていない。キーのないパッケージでは余分な案内になる。BUG-0122 が診断の文を扱うのでそちらに任せる。
+- 利用者向けの移行の案内: キーのない legacy のパッケージ・ファイルは E1011 になる。`syntax = "legacy"` か `--syntax=legacy`、
+  または `cirka fmt --to-v2` で変換する。
+
+**親が走らせるもの**: bench の変換の後に、切り替え前の bench の -O2 の LLVM IR と切り替え後の IR の比較、全体の試験
+(fmt・clippy・単体・統合)。
+
+**bench の変換の結果**: 14 のソース (13 の題目。effects と session は `direct` も) を 1 回の `cirka fmt --to-v2` で変換し、
+`cirka fmt --check --syntax=v2` が通る。同じコンパイラで、変換前 (legacy) と変換後 (v2) の -O2 の LLVM IR を bench の
+ゲートと同じ方法 (モジュール名とパスを除く) で比べ、14 のすべてで差分は 0 行 (2118〜22168 行)。変換は既定の切り替えと
+同じコミットに入れた (どのコミットでも bench が読める)。v2 のソースの試験 (`cirkalang_fmt_v2_sources` など) は、別の
+構文で読むと試験が決めているパッケージ (packages/wrong_syntax) を v2 の一覧から外す。

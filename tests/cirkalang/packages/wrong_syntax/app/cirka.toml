@@ -1,11 +1,8 @@
-# A program in the v2 syntax whose dependency is written in the v2 syntax
-# but does not say so: it is read in the default syntax, and E1011 tells
-# to set the key in the dependency's `cirka.toml`, which `--syntax=` does
-# not reach (FEAT-0306).
+# A program in the v2 syntax, the default, that depends on a package in the
+# legacy syntax with no `syntax` key.
 [package]
 name = "app"
 edition = "0.0.7"
-syntax = "v2"
 
 [dependencies]
 shapes = { path = "../shapes" }

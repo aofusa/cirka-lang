@@ -9,10 +9,10 @@ const USAGE: &str =
   --error-format=human|json writes the diagnostics as text (default) or as JSON lines on stderr
   --extern-items=all also checks the items of extern blocks that the program does not use
   --syntax=legacy|v2 chooses the syntax of the program's own modules, over `syntax` in its
-       cirka.toml (default: that key, else legacy); dependencies keep theirs
+       cirka.toml (default: that key, else v2); dependencies keep theirs
   test [--filter=S] runs the `test` declarations, each in its own process
        cirka bindgen [options] HEADER.h [-o FILE.cirka] (extern declarations for a C header,
-       in the syntax of --syntax=legacy|v2, default legacy as for programs)
+       in the syntax of --syntax=legacy|v2, default v2 as for programs)
        cirka fmt [--check] [--stdout] [--to-v2] [FILES...] (writes the v2 syntax in its canonical
        form; --to-v2 converts the legacy syntax to it)";
 

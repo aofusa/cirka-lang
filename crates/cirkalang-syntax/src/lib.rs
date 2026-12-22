@@ -39,9 +39,10 @@ impl Syntax {
     pub const ALL: [Syntax; 2] = [Syntax::Legacy, Syntax::V2];
 
     /// The syntax of a program that does not choose one (`--syntax=`, the
-    /// `syntax` key of `cirka.toml`): legacy until v0.1.0 makes the v2
-    /// syntax the default (Phase 1-2 of 12-cirkalang.md §9.1).
-    pub const DEFAULT: Syntax = Syntax::Legacy;
+    /// `syntax` key of `cirka.toml`): the v2 syntax since v0.1.0 (Phase 1-4
+    /// of 12-cirkalang.md §9.1, FEAT-0307). A program in the legacy syntax
+    /// chooses it with `--syntax=legacy` or `syntax = "legacy"`.
+    pub const DEFAULT: Syntax = Syntax::V2;
 
     /// The name used by `--syntax=` and `cirka.toml`.
     pub fn name(self) -> &'static str {

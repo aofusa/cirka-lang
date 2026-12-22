@@ -7,10 +7,12 @@
 //! (without `_build`, `target`, hidden directories and symbolic links);
 //! without them, stdin is formatted to stdout. The syntax of a file is
 //! `--syntax=`, else the `syntax` of the nearest `cirka.toml`, else
-//! [`Syntax::DEFAULT`]: no header in the file chooses it. A file read in
-//! the legacy syntax is not formatted (E1013, or E1011 when it is in the
-//! v2 syntax), and a file is written only when its text changes, at once
-//! (a temporary file renamed over it).
+//! [`Syntax::DEFAULT`] (the v2 syntax): no header in the file chooses it. A
+//! file read in the legacy syntax (`--syntax=legacy`, or the `syntax` of
+//! its `cirka.toml`) is not formatted (E1013, or E1011 when it is in the
+//! v2 syntax); a legacy file read in the v2 syntax is E1011. A file is
+//! written only when its text changes, at once (a temporary file renamed
+//! over it).
 //!
 //! `--to-v2` reads every input in the legacy syntax, with its imports as
 //! they are on disk (its package, or the directory of its modules, and the
@@ -47,7 +49,7 @@ pub const USAGE: &str =
        declares a variable that an `impl` declares with a sort by the sort as written
        (`implicit`, erased, for a sort or `_`; else `many`)
   --syntax=legacy|v2 the syntax of the files, over `syntax` in their cirka.toml (default:
-       that key, else legacy)";
+       that key, else v2)";
 
 /// What `--to-v2` prints after writing the converted files.
 const TO_V2_HINT: &str = "hint: set `syntax = \"v2\"` under `[package]` in cirka.toml (or pass `--syntax=v2`) to build the converted files\n";

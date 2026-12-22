@@ -141,27 +141,34 @@ fn fmt_stdout_and_stdin() {
 fn fmt_rejects_legacy_without_to_v2() {
     let d = dir("legacy");
     let legacy = write(&d, "legacy.cirka", LEGACY);
+    // The default syntax is v2 (FEAT-0307): a legacy file with no flag and
+    // no `cirka.toml` is a file in the other syntax, E1011 as the compiler
+    // reports it, and how to convert it.
     let out = fmt(&d, &["legacy.cirka"]);
     assert_eq!((out.code, out.stdout.as_str()), (1, ""));
     for want in [
+        "error[E1011]: this file is in the legacy syntax, but it is read in the v2 syntax",
+        "or convert it to the v2 syntax with `cirka fmt --to-v2`",
+    ] {
+        assert!(out.stderr.contains(want), "{want}\n{}", out.stderr);
+    }
+    assert_eq!(read(&legacy), LEGACY);
+    // `--syntax=legacy` chooses the legacy syntax on purpose: `cirka fmt`
+    // formats only the v2 syntax (E1013).
+    let out = fmt(&d, &["--syntax=legacy", "legacy.cirka"]);
+    assert_eq!((out.code, out.stdout.as_str()), (1, ""));
+    for want in [
         "error[E1013]: `cirka fmt` formats the v2 syntax, and `legacy.cirka` is read in the legacy syntax",
-        "read in the legacy syntax: the default syntax",
+        "read in the legacy syntax: `--syntax=legacy`",
         "convert it to the v2 syntax with `cirka fmt --to-v2 legacy.cirka`",
     ] {
         assert!(out.stderr.contains(want), "{want}\n{}", out.stderr);
     }
     assert_eq!(read(&legacy), LEGACY);
-    let out = fmt(&d, &["--syntax=legacy", "legacy.cirka"]);
-    assert!(
-        out.stderr
-            .contains("read in the legacy syntax: `--syntax=legacy`"),
-        "{}",
-        out.stderr
-    );
     // A file in the v2 syntax read in the legacy syntax: E1011, as the
     // compiler reports it, and how to format it.
     let v2 = write(&d, "v2.cirka", UGLY);
-    let out = fmt(&d, &["v2.cirka"]);
+    let out = fmt(&d, &["--syntax=legacy", "v2.cirka"]);
     assert_eq!(out.code, 1);
     for want in [
         "error[E1011]: this file is in the v2 syntax, but it is read in the legacy syntax",
@@ -170,16 +177,11 @@ fn fmt_rejects_legacy_without_to_v2() {
         assert!(out.stderr.contains(want), "{want}\n{}", out.stderr);
     }
     assert_eq!(read(&v2), UGLY);
-    // And a legacy file read in the v2 syntax.
-    let out = fmt(&d, &["--syntax=v2", "legacy.cirka"]);
-    assert_eq!(out.code, 1);
-    for want in [
-        "error[E1011]: this file is in the legacy syntax, but it is read in the v2 syntax",
-        "or convert it to the v2 syntax with `cirka fmt --to-v2`",
-    ] {
-        assert!(out.stderr.contains(want), "{want}\n{}", out.stderr);
-    }
-    assert_eq!(read(&legacy), LEGACY);
+    // Without a flag the same file is read in the default syntax, and
+    // formatted.
+    let out = fmt(&d, &["v2.cirka"]);
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+    assert_eq!(read(&v2), PRETTY);
 }
 
 #[test]
