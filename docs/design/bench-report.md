@@ -923,6 +923,92 @@ v0.0.6 のコンパイラ (タグ `cirkalang-v0.0.6` の worktree で、その�
 - HTTP サーバのスループットは v0.0.6 と同じ: 1 / 16 / 64 接続で v0.0.6 33,494 / 58,709 / 56,498 要求/s、v0.0.7 34,040 / 59,299 / 56,568 要求/s
   (1.02 / 1.01 / 1.00 倍)。
 
+## CirkaLang v0.1.0 (FEAT-0307)
+
+v0.1.0 は既定の構文を v2 にし、ベンチの題材とライブラリを v2 で書き直した (FEAT-0303、ADR-169)。2 つの構文は同じ AST を作り、推敲以降の段は構文を
+区別しないので、同じプログラムは同じ Core・MIR・LLVM IR になるはずである。この節は、v2 に書き直した題材とライブラリが、書き直す前 (`main`、
+v0.0.7 の構文) と同じ性能を保つことを確かめる。生成コードの変更 (洗練型の印の下ろし方 (FEAT-0306)、変数の組への `match` (FEAT-0305)、Prelude の
+`show` (BUG-0111)) の効果は含む。
+
+### 方法
+
+- 計測: Docker コンテナ内のリリースビルド。`cirka build -O2` と `rustc -C opt-level=3`。`bench/run.sh` で作ったプログラムを、`main` のコンパイラ
+  (legacy の題材。ライブラリも `main` のもの) と v0.1.0 のコンパイラ (v2 の題材) で作り、**交互に 3 回以上**実行する。
+  値は中央値。各題材の出力が `main` と一致すること、リークが 0 であること (`CIRKA_LEAK_CHECK=1`) も確かめる。
+- ゲート (FEAT-0307 の項目 5)。次のどれかを満たせば通る:
+  1. 時間の比 (v0.1.0 / `main`) ≤ 1.05。
+  2. `-O2` の LLVM IR の差分が 0 行 (モジュール名とパスを除く)。コードの配置による揺らぎ (FEAT-0085) は、この条件で示す。
+  3. callgrind の命令数の比 ≤ 1.02。
+- G3 (Rust の 1.5 倍以内) は、v0.0.7 で達成した題材が保たれることを確かめる。
+
+### 13 題材の `main` との比較
+
+13 題材は `bench/` の 13 ディレクトリ (array-sort・binary-search・binary-trees・cli-grep・effects・fannkuch-redux・http-server・mandelbrot・n-body・
+session・spectral-norm・stencil・string-split)。effects と session は `direct` の版も計測する (`.cirka` のソースは 14 ファイル)。
+
+**fannkuch-redux には CirkaLang の版がない** (`.cirka` のソースを持たない。aCHC の `own.chs` と Rust だけ)。`own.chs` は `main` と v0.1.0 の両方の木で
+同じファイルで、CirkaLang の構文の変更を受けない。この行は aCHC と Rust の比較で、`main` との比は共通基盤 (Core 以降・ランタイム) に後退がないことの
+確認になる。
+
+| ベンチ | `main` | v0.1.0 | 比 | LLVM IR の差分 (行) | callgrind の比 | ゲート |
+|--------|-------:|-------:|---:|--------------------:|---------------:|:------:|
+| array-sort | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> |
+| binary-search | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> |
+| binary-trees (深さ 21) | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> |
+| cli-grep | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> |
+| effects (1 億回) | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> |
+| fannkuch-redux (aCHC の `own.chs`) | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> |
+| http-server (16 接続、要求/s) | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> |
+| mandelbrot | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> |
+| n-body (500 万ステップ) | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> |
+| session (10 万往復) | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> |
+| spectral-norm | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> |
+| stencil (1,000,000 要素 × 100 回) | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> |
+| string-split | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> |
+
+- 書き直しだけの差: 14 の CirkaLang のソースは `cirka fmt --to-v2` で変換し、同じコンパイラで変換の前後の `-O2` の LLVM IR を比べて、14 のすべてで
+  差分 0 行だった (FEAT-0307 のメモの「既定の構文の切り替え (M3)」)。標準ライブラリの v2 への変換も、前後で bench の 14 本と run の 134 テストの
+  `-O2` の LLVM IR が同じだった (差 0 行。同「ライブラリの v2 移行」)。上の表の差は、書き直しではなく、`main` から v0.1.0 の間の生成コードの変更による。
+- 表の外 (ゲートに入れない記録): 各題材の Rust との比 (Rust=1) と G3 の維持 <!-- BENCH-FINAL -->、HTTP サーバの 1 / 16 / 64 接続
+  <!-- BENCH-FINAL -->、最大 RSS <!-- BENCH-FINAL -->。
+
+### Prelude の `show` (BUG-0111)
+
+`Prelude` の `show` (`String` と `List`) は出力の長さの 2 乗の時間だった。`Data.String` の連結と同じ 2 パス (バイト数を数え、一度だけ確保して書き込む) に
+して、出力がバイト単位で同じまま線形にした。修正の前後 (Docker、`-O2`、最小。FEAT-0307 のメモの「BUG-0111」): 再現手順の 120,000 B は 1,571.6 → 7.3 ms
+(確保 240,006 → 6 回)、`run/v006/string_views` の 300 KB は 12,128.5 → 33.4 ms。前は終わらなかった 10.5 MB は 1.1 秒。長い文字列の `print`
+の `main` との比: <!-- BENCH-FINAL -->。
+
+### Core の簡約の候補 (BUG-0112・BUG-0113) の評価
+
+どちらも直さず v0.1.X に送った (FEAT-0307 のメモの「項目 5: BUG-0112・BUG-0113 の評価」)。D12 (FEAT-0306) の後の `run/v007/string_search_paths` は、D12 の前より
+確保が 24.7%、CPU 時間が 6.8% 少ない。残りの削れる分は、BUG-0112 が CAF と恒等関数の包みだけ、BUG-0113 が検索 1 回あたりのタグの判定 1 つと分岐 1 つで、
+共通基盤の Core の解析 (aCHC も使う) を v2 への移行の最中に変えるほどではない。上の 13 題材のゲートは、この 2 つを直さなくても `main` から後退していないことの
+確認になる: <!-- BENCH-FINAL -->。
+
+### `Vulkan/Sys.cirka` のゲート
+
+v2 で作り直した `Vulkan/Sys.cirka` (`cirka bindgen --syntax=v2` の出力を `cirkalang-fmt` で整形したもの。vulkan_core.h の 4,471 宣言、30,826 行、
+1,028,473 バイト。legacy は 20,392 行、982,060 バイト) を import するプログラムの `cirka check` を、`main` の legacy の `Vulkan/Sys.cirka` と比べる。
+推敲器は依存の順の推敲 (ADR-155) の分だけ `main` より仕事が増える。**ゲート (check): v0.1.0 / `main` ≤ 1.10** (none: import だけ、use: 宣言を使う。
+Docker のリリースビルド、3 回以上の交互の中央値、時間と callgrind の命令数)。
+
+| 測定 | `main` | v0.1.0 | 比 | ゲート (≤ 1.10) |
+|------|-------:|-------:|---:|:----------------:|
+| `cirka check` none の時間 | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> |
+| `cirka check` use の時間 | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> |
+| `cirka check` none の命令数 (callgrind) | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> |
+| `cirka check` use の命令数 (callgrind) | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> | <!-- BENCH-FINAL --> |
+
+- 記録するだけ (ゲートに入れない): `cirka fmt --check` の Sys の時間とピーク RSS <!-- BENCH-FINAL -->、`cirka bindgen --syntax=v2` の生成と整形の時間
+  <!-- BENCH-FINAL -->。未決事項 32 (出力を整形する) の根拠になる。
+- 前の計測 (FEAT-0306、Docker のリリースビルド、bindgen で生成した `Vulkan.Sys` を import するプログラムの `cirka check`): v2 の出力と legacy の出力で
+  同じ量の仕事をする (callgrind の命令数の比 none 1.0000・use 1.0001、3 回の中央値の時間の比 none 1.003・use 0.962)。全体の命令数は `main` (571d7e5) より none で
+  0.44%、use で 0.38% 少なく、推敲器だけは依存の順の推敲の分、none で 3.0% 多い。ホストのリリースビルドの参考値 (CPU 1.2 GHz、ほかの VM の負荷が高い):
+  legacy の `Vulkan.Sys` (20,392 行) の `cirka fmt --to-v2` は 9.5〜10.2 秒 (最大常駐 479 MB)。
+- ライブラリ全体 (28 ファイル) の `cirka fmt --check --syntax=v2` は 1.13〜1.16 秒、ピーク RSS 約 78.6 MB (FEAT-0307 のメモ)。CLI の
+  `cirka bindgen --syntax=v2` は 1.74〜1.76 秒、ピーク RSS 約 150 MB。
+
 ## Rust との比較 (FEAT-0091)
 
 計測: Docker コンテナ内 (2026-11-26)。`cirka build -O2` と `rustc -C opt-level=3`。FEAT-1031 までのコンパイラで作ったプログラム・
