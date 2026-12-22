@@ -472,7 +472,8 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0117](bugs/BUG-0117-refined-implicit-arguments-unchecked.md) | 単一化で解いた暗黙の引数の洗練が、呼び出しの所で証明も検査もされない | done | major | FEAT-0307, BUG-0121, BUG-0075, FEAT-0305 |
 | [BUG-0120](bugs/BUG-0120-runtime-implicit-from-erased-variable-ice.md) | 実行時に渡す暗黙引数を消去された変数から推論すると TT Lint の内部エラーになる | done | major | FEAT-0307, FEAT-0305, BUG-0076 |
 | [BUG-0121](bugs/BUG-0121-impl-variable-refinement-unchecked.md) | `impl` の変数の種の精緻化 (部分集合型) が、インスタンスを使う所で証明も検査もされない | done | major | FEAT-0307, FEAT-0305, FEAT-0234 |
-| [BUG-0122](bugs/BUG-0122-v2-diagnostics-legacy-wording.md) | v2 のファイルの診断の文と案内に legacy の書き方 (多重度の数字など) が残る | todo | minor | FEAT-0307, FEAT-0306 |
+| [BUG-0122](bugs/BUG-0122-v2-diagnostics-legacy-wording.md) | v2 のファイルの診断の文と案内に legacy の書き方 (多重度の数字など) が残る | done | minor | FEAT-0307, FEAT-0306 |
 | [BUG-0123](bugs/BUG-0123-show-string-invalid-utf8.md) | Prelude の `show` が、UTF-8 でない文字列で範囲の外を読み、別のバイトを書く | todo | minor | BUG-0111 |
+| [BUG-0124](bugs/BUG-0124-erased-match-reported-twice.md) | 消去された変数での場合分けが、同じ位置で E0304 を 2 回報告する | todo | minor | BUG-0122 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
