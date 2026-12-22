@@ -1,7 +1,7 @@
 use crate::*;
 use cirka_diagnostics::SourceMap;
 use cirkalang_resolve::{MemLoader, Options, resolve_program};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) const PRELUDE: &str = r#"module Prelude
 
@@ -4244,6 +4244,310 @@ fn base_only_marking_stops_at_the_stack_budget() {
     })
     .join()
     .unwrap();
+}
+
+/// The base-only marking of BUG-0081 as it was before BUG-0126: the value
+/// forced (copied) at every level, the bodies of function types and lambdas
+/// evaluated with a fresh variable. `Ev::mark_base_only` must mark the same
+/// metas.
+fn base_only_reference(ev: &eval::Ev<'_>, lvl: u32, v: &tt::Val, out: &mut HashSet<tt::MetaId>) {
+    use tt::{Elim, Head, Term, Val};
+    match ev.force(v.clone()) {
+        Val::Neutral(h, sp) => {
+            if let Head::Meta(m) = h {
+                out.insert(m);
+            }
+            for e in &sp {
+                match e {
+                    Elim::App(a, _) => base_only_reference(ev, lvl, a, out),
+                    Elim::Case(env, c) => {
+                        for a in env {
+                            base_only_reference(ev, lvl, a, out);
+                        }
+                        tt::term_any(&Term::Case(c.clone()), &mut |t| {
+                            if let Term::Meta(m) | Term::InsertedMeta(m, _) = t {
+                                let mv = Val::Neutral(Head::Meta(*m), Vec::new());
+                                base_only_reference(ev, lvl, &mv, out);
+                            }
+                            false
+                        });
+                    }
+                }
+            }
+        }
+        Val::Data(_, args) => {
+            for (a, _) in &args {
+                base_only_reference(ev, lvl, a, out);
+            }
+        }
+        Val::Con(_, args) => {
+            for a in &args {
+                base_only_reference(ev, lvl, a, out);
+            }
+        }
+        Val::Pi(_, _, _, a, c) | Val::Lam(_, _, _, a, c) => {
+            base_only_reference(ev, lvl, &a, out);
+            base_only_reference(ev, lvl + 1, &ev.inst(&c, Val::var(lvl)), out);
+        }
+        _ => {}
+    }
+}
+
+/// Values and terms for the tests of the base-only marking (BUG-0126).
+mod mark {
+    use crate::tt::{Alt, Case, Closure, Elim, GName, Head, Icit, MetaId, Mult, Term, Val};
+    use std::rc::Rc;
+
+    pub fn meta(m: MetaId) -> Val {
+        Val::Neutral(Head::Meta(m), Vec::new())
+    }
+
+    /// `?m a…`.
+    pub fn applied(m: MetaId, args: Vec<Val>) -> Val {
+        let sp = args.into_iter().map(|a| Elim::App(a, Icit::Expl)).collect();
+        Val::Neutral(Head::Meta(m), sp)
+    }
+
+    pub fn closure(env: Vec<Val>, body: Term) -> Closure {
+        let body = Rc::new(body);
+        Closure { env, body }
+    }
+
+    /// `\x => body`, `body` in `env` extended with `x`.
+    pub fn lam(env: Vec<Val>, body: Term) -> Val {
+        let c = closure(env, body);
+        Val::Lam("x".into(), Mult::Many, Icit::Expl, Rc::new(Val::Type), c)
+    }
+
+    /// `(x : dom) -> body`, `body` in `env` extended with `x`.
+    pub fn pi(dom: Val, env: Vec<Val>, body: Term) -> Val {
+        let c = closure(env, body);
+        Val::Pi("x".into(), Mult::Many, Icit::Expl, Rc::new(dom), c)
+    }
+
+    pub fn app(f: Term, args: Vec<Term>) -> Term {
+        let app = |f, a| Term::App(Rc::new(f), Rc::new(a), Icit::Expl);
+        args.into_iter().fold(f, app)
+    }
+
+    pub fn tpi(dom: Term, body: Term) -> Term {
+        let (dom, body) = (Rc::new(dom), Rc::new(body));
+        Term::Pi("y".into(), Mult::Many, Icit::Expl, dom, body)
+    }
+
+    pub fn tlam(body: Term) -> Term {
+        let (dom, body) = (Rc::new(Term::Error), Rc::new(body));
+        Term::Lam("y".into(), Mult::Many, Icit::Expl, dom, body)
+    }
+
+    /// `let z = v in body`.
+    pub fn tlet(v: Term, body: Term) -> Term {
+        let (ty, v, body) = (Rc::new(Term::Error), Rc::new(v), Rc::new(body));
+        Term::Let("z".into(), Mult::Many, ty, v, body)
+    }
+
+    /// `case scrut return ret of { con => body; … }` (constructors without
+    /// fields).
+    pub fn case(scrut: Term, ret: Term, alts: Vec<(GName, Term)>) -> Term {
+        let alts = alts
+            .into_iter()
+            .map(|(con, body)| Alt::Con {
+                con,
+                fields: Vec::new(),
+                refine: Vec::new(),
+                body,
+            })
+            .collect();
+        let default = None;
+        Term::Case(Rc::new(Case {
+            scrut,
+            ret,
+            alts,
+            default,
+        }))
+    }
+
+    pub fn inserted(m: MetaId, mask: Vec<bool>) -> Term {
+        Term::InsertedMeta(m, Rc::new(mask))
+    }
+}
+
+/// Marks `v` with `Ev::mark_base_only` and with the reference walk
+/// ([`base_only_reference`]), and checks that the same metas are base-only.
+fn same_marks(ev: &eval::Ev<'_>, metas: &eval::Metas, seen: &mut HashSet<tt::MetaId>, v: &tt::Val) {
+    base_only_reference(ev, 0, v, seen);
+    ev.mark_base_only(0, v);
+    assert_eq!(*metas.base_only.borrow(), *seen, "{v:?}");
+}
+
+/// The globals of a program by name.
+fn globals(p: &tt::Program) -> impl Fn(&str) -> tt::GName + '_ {
+    |name| tt::GName(p.names.iter().position(|n| n == name).expect(name) as u32)
+}
+
+/// The base-only marking reads closures in place (BUG-0126): the bodies of
+/// function types and lambdas are walked as terms, and evaluated only where
+/// evaluation may drop a part of them. It marks the metas that walking the
+/// evaluated bodies marked (BUG-0081): those of nested binders, of the
+/// environment, of inserted metas, of every alternative of a match stuck on
+/// a variable, and not those that an application of a lambda, a match on a
+/// constructor or a `let` drops.
+#[test]
+fn base_only_marking_of_closures_is_unchanged() {
+    use mark::*;
+    use tt::{Term, Val};
+    let p = ok("x : Int\nx = 1\n");
+    let g = globals(&p);
+    let metas = eval::Metas::default();
+    let fuel = std::cell::Cell::new(eval::FUEL);
+    let out_of_fuel = std::cell::Cell::new(false);
+    let ev = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel);
+    let mut seen = HashSet::new();
+    let mut check = |v: &Val| same_marks(&ev, &metas, &mut seen, v);
+    let pair = || Term::Global(g("Prelude.Pair"));
+    let int = || Term::Global(g("Prelude.Int"));
+    let (tru, fls) = (g("Prelude.True"), g("Prelude.False"));
+    let [a, b, c, d, e, f, r, t, u, r2, t2, u2, l, k] = [(); 14].map(|_| metas.fresh());
+    // Nested function types: `(x : ?a) -> (y : ?b) -> Pair ?c x`.
+    let body = app(pair(), vec![Term::Meta(c), Term::Var(1)]);
+    check(&pi(meta(a), Vec::new(), tpi(Term::Meta(b), body)));
+    // The environment and an inserted meta: `\x => Pair ?d (?e ?d x)`.
+    let body = app(pair(), vec![Term::Var(1), inserted(e, vec![true, true])]);
+    check(&lam(vec![meta(d)], body));
+    // A lambda of the environment that drops its argument: `(\_ => Int) ?f`.
+    let body = app(Term::Var(1), vec![Term::Meta(f)]);
+    check(&lam(vec![lam(Vec::new(), int())], body));
+    // A match on a constructor of the environment selects one alternative.
+    let alts = vec![(tru, Term::Meta(t)), (fls, Term::Meta(u))];
+    let body = case(Term::Var(1), Term::Meta(r), alts);
+    check(&lam(vec![Val::Con(tru, Vec::new())], body));
+    // A match stuck on the bound variable: every alternative.
+    let alts = vec![(tru, Term::Meta(t2)), (fls, Term::Meta(u2))];
+    let body = tlam(case(Term::Var(1), Term::Meta(r2), alts));
+    check(&lam(Vec::new(), body));
+    // A `let` whose value is not used: `\x => let z = ?l in x`.
+    check(&lam(Vec::new(), tlet(Term::Meta(l), Term::Var(1))));
+    // An unsolved meta of the environment applied: `\x y => ?k x y`.
+    let body = tlam(app(Term::Var(2), vec![Term::Var(1), Term::Var(0)]));
+    check(&lam(vec![meta(k)], body));
+    for m in [a, b, c, d, e, t, r2, t2, u2, k] {
+        assert!(metas.is_base_only(m), "?{m}");
+    }
+    for m in [f, r, u, l] {
+        assert!(!metas.is_base_only(m), "?{m}");
+    }
+    assert!(!out_of_fuel.get());
+}
+
+/// Solved metas are looked through (BUG-0081), and the solution of each is
+/// walked once (BUG-0126): chains of solved metas, a solution that several
+/// metas have or that is met several times, a solution applied to
+/// arguments that it drops or that select one alternative of a match.
+#[test]
+fn base_only_marking_through_solutions_is_unchanged() {
+    use mark::*;
+    use tt::{Icit, Term, Val};
+    let p = ok("x : Int\nx = 1\n");
+    let g = globals(&p);
+    let metas = eval::Metas::default();
+    let fuel = std::cell::Cell::new(eval::FUEL);
+    let out_of_fuel = std::cell::Cell::new(false);
+    let ev = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel);
+    let mut seen = HashSet::new();
+    let mut check = |v: &Val| same_marks(&ev, &metas, &mut seen, v);
+    let solve = |m: tt::MetaId, v: Val| metas.sol.borrow_mut()[m as usize] = Some(v);
+    let pair = || Term::Global(g("Prelude.Pair"));
+    let int = || Term::Global(g("Prelude.Int"));
+    let list = |a: Val| Val::Data(g("Prelude.List"), vec![(a, Icit::Expl)]);
+    let (tru, fls) = (g("Prelude.True"), g("Prelude.False"));
+    let con_true = || Val::Con(tru, Vec::new());
+    let [s1, s2, w, h1, h2, x1, kk, q, sel, e1, e2, sel2, e3, e4] = [(); 14].map(|_| metas.fresh());
+    // A chain: `?s1 := ?s2`, `?s2 := List ?w`.
+    solve(s1, meta(s2));
+    solve(s2, list(meta(w)));
+    check(&meta(s1));
+    // The same solution for two metas, met several times.
+    solve(h1, list(meta(x1)));
+    solve(h2, list(meta(x1)));
+    let both = vec![(meta(h1), Icit::Expl), (meta(h2), Icit::Expl)];
+    check(&Val::Data(g("Prelude.Pair"), both));
+    let body = app(pair(), vec![Term::Meta(h1), inserted(h2, vec![true])]);
+    check(&lam(Vec::new(), body));
+    // A solution that drops its argument: `?kk := \_ => Int`.
+    solve(kk, lam(Vec::new(), int()));
+    check(&applied(kk, vec![meta(q)]));
+    check(&meta(kk));
+    check(&applied(kk, vec![meta(q)]));
+    check(&applied(kk, vec![Val::var(0)]));
+    // A solution that matches on its argument: applied to a constructor,
+    // one alternative; alone or applied to a variable, all.
+    let select = |a, b| {
+        let alts = vec![(tru, Term::Meta(a)), (fls, Term::Meta(b))];
+        lam(Vec::new(), case(Term::Var(0), Term::Error, alts))
+    };
+    solve(sel, select(e1, e2));
+    check(&applied(sel, vec![con_true()]));
+    assert!(metas.is_base_only(e1) && !metas.is_base_only(e2));
+    check(&meta(sel));
+    check(&applied(sel, vec![Val::var(0)]));
+    check(&lam(Vec::new(), inserted(sel, vec![true])));
+    // In a closure, applied to a constructor of the environment, before and
+    // after the solution was walked alone.
+    solve(sel2, select(e3, e4));
+    check(&lam(vec![con_true()], app(Term::Meta(sel2), vec![Term::Var(1)])));
+    check(&lam(vec![con_true()], inserted(sel2, vec![true])));
+    assert!(metas.is_base_only(e3) && !metas.is_base_only(e4));
+    check(&lam(Vec::new(), app(Term::Meta(sel2), vec![Term::Var(0)])));
+    for m in [w, x1, e1, e2, e3, e4] {
+        assert!(metas.is_base_only(m), "?{m}");
+    }
+    for m in [s1, s2, h1, h2, kk, q, sel, sel2] {
+        assert!(!metas.is_base_only(m), "?{m}");
+    }
+    assert!(!out_of_fuel.get());
+}
+
+/// A meta solved after the marking (BUG-0126): the solution of a base-only
+/// meta is marked when it is solved, so walking a value again that the
+/// meta is in marks nothing new; a meta solved before it was base-only has
+/// its solution walked where it is met.
+#[test]
+fn base_only_marking_of_metas_solved_later_is_unchanged() {
+    use mark::*;
+    use tt::{Icit, Term, Val};
+    let p = ok("x : Int\nx = 1\n");
+    let g = globals(&p);
+    let metas = eval::Metas::default();
+    let fuel = std::cell::Cell::new(eval::FUEL);
+    let out_of_fuel = std::cell::Cell::new(false);
+    let ev = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel);
+    let mut seen = HashSet::new();
+    let list = |a: Val| Val::Data(g("Prelude.List"), vec![(a, Icit::Expl)]);
+    let int = Val::Neutral(tt::Head::Global(g("Prelude.Int")), Vec::new());
+    let [a, ga, c, n] = [(); 4].map(|_| metas.fresh());
+    // Solves `m` by unification, and marks its solution in the reference
+    // when `m` is base-only (as `Ev::solve` did).
+    let solve = |m: tt::MetaId, v: Val, seen: &mut HashSet<tt::MetaId>| {
+        ev.unify(0, &meta(m), &v).expect("unifies");
+        if seen.contains(&m) {
+            base_only_reference(&ev, 0, &metas.get(m).unwrap(), seen);
+        }
+        assert_eq!(*metas.base_only.borrow(), *seen, "?{m}");
+    };
+    let pair = Term::Global(g("Prelude.Pair"));
+    let v = lam(Vec::new(), app(pair, vec![Term::Meta(a), Term::Var(0)]));
+    same_marks(&ev, &metas, &mut seen, &v);
+    solve(a, list(meta(ga)), &mut seen);
+    assert!(metas.is_base_only(ga));
+    same_marks(&ev, &metas, &mut seen, &v);
+    solve(ga, int, &mut seen);
+    same_marks(&ev, &metas, &mut seen, &v);
+    // Solved before it is met: neither it nor the metas of its solution are
+    // base-only, until a value that has it is marked.
+    solve(c, list(meta(n)), &mut seen);
+    assert!(!metas.is_base_only(n));
+    same_marks(&ev, &metas, &mut seen, &applied(c, Vec::new()));
+    assert!(metas.is_base_only(n) && !metas.is_base_only(c) && !out_of_fuel.get());
 }
 
 /// [`trait_prelude`] with `Num` (whose `fromInt` gives the literals of

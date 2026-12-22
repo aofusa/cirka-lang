@@ -23,6 +23,15 @@ pub struct Metas {
     /// `sum ys` with `ys : List {d : Int | d /= 0}` is an `Int`, not a
     /// refined value that would be trusted.
     pub base_only: RefCell<HashSet<MetaId>>,
+    /// The solved metas whose solution [`Ev::mark_base_only`] has walked to
+    /// the end (BUG-0126). Walking it again marks nothing new: a solution
+    /// never changes, the unsolved metas in it were marked base-only, and
+    /// those of them solved since had their solutions walked when they were
+    /// solved ([`Ev::solve`]). The same holds of the solution applied to
+    /// variables: its value has the parts of the solution instantiated with
+    /// fresh variables, or fewer (a match that the variables select an
+    /// alternative of was walked with all of them).
+    pub base_marked: RefCell<HashSet<MetaId>>,
 }
 
 impl Metas {
@@ -54,6 +63,43 @@ impl Metas {
     /// Whether `m` is base-only ([`Metas::base_only`]).
     pub fn is_base_only(&self, m: MetaId) -> bool {
         self.base_only.borrow().contains(&m)
+    }
+}
+
+/// Whether `v` is a variable without eliminations.
+fn is_bare_var(v: &Val) -> bool {
+    matches!(v, Val::Neutral(Head::Var(_), sp) if sp.is_empty())
+}
+
+/// The environment in which [`Ev::mark_term`] walks a term: that of a
+/// closure, borrowed, and the fresh variables bound under it.
+struct WalkEnv<'a> {
+    base: &'a [Val],
+    extra: Vec<Val>,
+}
+
+impl WalkEnv<'_> {
+    fn len(&self) -> usize {
+        self.base.len() + self.extra.len()
+    }
+
+    /// The value at level `l` (counted from the start of the environment).
+    fn at(&self, l: usize) -> Option<&Val> {
+        match l.checked_sub(self.base.len()) {
+            None => self.base.get(l),
+            Some(k) => self.extra.get(k),
+        }
+    }
+
+    /// The value of the de Bruijn index `i` (`None` where [`Ev::eval`]
+    /// gives an error).
+    fn var(&self, i: u32) -> Option<&Val> {
+        let l = self.len().checked_sub(1 + i as usize)?;
+        self.at(l)
+    }
+
+    fn to_vec(&self) -> Env {
+        self.base.iter().chain(&self.extra).cloned().collect()
     }
 }
 
@@ -607,17 +653,40 @@ impl<'a> Ev<'a> {
     /// through. Past the stack budget of the front end, the metas deeper in
     /// `v` would stay free to take refined types: the evaluation is then out
     /// of fuel (E1220), as for the other walks over types.
+    ///
+    /// The walk marks the metas of the value that `v` forces to, and of the
+    /// bodies of its function types and lambdas instantiated with a fresh
+    /// variable. It reads `v` in place (BUG-0126): a closure's body is
+    /// walked as a term in its environment ([`Ev::mark_term`]), evaluated
+    /// only where evaluating could drop a part of it, and the solution of a
+    /// meta is walked once ([`Metas::base_marked`]).
     pub fn mark_base_only(&self, lvl: u32, v: &Val) {
         if cirka_diagnostics::stack::exhausted() {
             self.out_of_fuel.set(true);
             return;
         }
-        match self.force(v.clone()) {
+        match v {
+            Val::Neutral(Head::Meta(m), sp) if self.metas.is_solved(*m) => {
+                if sp.is_empty() {
+                    self.mark_solution(lvl, *m);
+                    return;
+                }
+                // A walked solution applied to variables gives nothing new
+                // ([`Metas::base_marked`]). Applied to other arguments, it
+                // may drop some of them, or select one alternative of a
+                // match: the value is walked.
+                let vars = sp.iter().all(|e| matches!(e, Elim::App(a, _) if is_bare_var(a)));
+                if vars && self.solution_marked(*m) {
+                    return;
+                }
+                let f = self.force(v.clone());
+                self.mark_base_only(lvl, &f);
+            }
             Val::Neutral(h, sp) => {
                 if let Head::Meta(m) = h {
-                    self.metas.base_only.borrow_mut().insert(m);
+                    self.metas.base_only.borrow_mut().insert(*m);
                 }
-                for e in &sp {
+                for e in sp {
                     match e {
                         Elim::App(a, _) => self.mark_base_only(lvl, a),
                         Elim::Case(env, c) => {
@@ -625,10 +694,9 @@ impl<'a> Ev<'a> {
                                 self.mark_base_only(lvl, a);
                             }
                             // The metas in the alternatives of the match.
-                            term_any(&Term::Case(c.clone()), &mut |t| {
+                            case_any(c, &mut |t| {
                                 if let Term::Meta(m) | Term::InsertedMeta(m, _) = t {
-                                    let mv = Val::Neutral(Head::Meta(*m), Vec::new());
-                                    self.mark_base_only(lvl, &mv);
+                                    self.mark_meta(lvl, *m);
                                 }
                                 false
                             });
@@ -637,30 +705,173 @@ impl<'a> Ev<'a> {
                 }
             }
             Val::Data(_, args) => {
-                for (a, _) in &args {
+                for (a, _) in args {
                     self.mark_base_only(lvl, a);
                 }
             }
             Val::Con(_, args) => {
-                for a in &args {
+                for a in args {
                     self.mark_base_only(lvl, a);
                 }
             }
             Val::Pi(_, _, _, a, c) | Val::Lam(_, _, _, a, c) => {
-                self.mark_base_only(lvl, &a);
-                self.mark_base_only(lvl + 1, &self.inst(&c, Val::var(lvl)));
+                self.mark_base_only(lvl, a);
+                let mut env = WalkEnv {
+                    base: &c.env,
+                    extra: vec![Val::var(lvl)],
+                };
+                self.mark_term(&mut env, lvl + 1, &c.body);
             }
             _ => {}
         }
     }
 
+    /// [`Ev::mark_base_only`] of the meta `m` alone (not applied).
+    fn mark_meta(&self, lvl: u32, m: MetaId) {
+        if self.metas.is_solved(m) {
+            self.mark_solution(lvl, m);
+        } else {
+            self.metas.base_only.borrow_mut().insert(m);
+        }
+    }
+
+    /// Whether the solution of `m` has been walked ([`Metas::base_marked`]).
+    fn solution_marked(&self, m: MetaId) -> bool {
+        self.metas.base_marked.borrow().contains(&m)
+    }
+
+    /// [`Ev::mark_base_only`] of the solution of the solved meta `m`, once
+    /// ([`Metas::base_marked`]). A solution is closed: the level does not
+    /// change what is marked.
+    fn mark_solution(&self, lvl: u32, m: MetaId) {
+        if self.solution_marked(m) {
+            return;
+        }
+        let Some(s) = self.metas.get(m) else {
+            return;
+        };
+        self.mark_base_only(lvl, &s);
+        // A walk stopped at the stack budget marked only a part.
+        if !self.out_of_fuel.get() {
+            self.metas.base_marked.borrow_mut().insert(m);
+        }
+    }
+
+    /// [`Ev::mark_base_only`] of the value of `t` in `env` (at level
+    /// `lvl`), without evaluating `t` where its value keeps every part of
+    /// it: binders, variables, globals, unsolved metas and applications of
+    /// those that only add to a spine. A function type or a lambda is
+    /// walked as its value would be, its body in `env` extended with a
+    /// fresh variable. The rest (a match, a `let`, the application of a
+    /// lambda or of a solved meta, which may drop a part of their
+    /// arguments or alternatives) is evaluated and its value walked. So
+    /// the metas marked are those of the value.
+    fn mark_term(&self, env: &mut WalkEnv<'_>, lvl: u32, t: &Term) {
+        if cirka_diagnostics::stack::exhausted() {
+            self.out_of_fuel.set(true);
+            return;
+        }
+        // A chain of binders (a solution `\x0 .. xk. t` over the variables
+        // of the context of its meta) extends one environment.
+        let pushed = env.extra.len();
+        let mut lvl = lvl;
+        let mut t = t;
+        while let Term::Pi(_, _, _, a, b) | Term::Lam(_, _, _, a, b) = t {
+            self.mark_term(env, lvl, a);
+            env.extra.push(Val::var(lvl));
+            lvl += 1;
+            t = &**b;
+        }
+        match t {
+            Term::Var(i) => {
+                if let Some(v) = env.var(*i) {
+                    self.mark_base_only(lvl, v);
+                }
+            }
+            Term::Global(_) | Term::Type | Term::LType | Term::Lit(_) | Term::Error => {}
+            Term::Meta(m) => self.mark_meta(lvl, *m),
+            Term::InsertedMeta(m, mask) => {
+                // The arguments that `eval` applies the meta to.
+                let args: Vec<&Val> = mask
+                    .iter()
+                    .enumerate()
+                    .filter(|&(l, bound)| *bound && l < env.len())
+                    .filter_map(|(l, _)| env.at(l))
+                    .collect();
+                if !self.metas.is_solved(*m) {
+                    self.metas.base_only.borrow_mut().insert(*m);
+                    for a in args {
+                        self.mark_base_only(lvl, a);
+                    }
+                } else if self.solution_marked(*m) && args.into_iter().all(is_bare_var) {
+                    // A walked solution applied to variables: nothing new
+                    // ([`Metas::base_marked`]).
+                } else {
+                    self.mark_evaluated(env, lvl, t);
+                }
+            }
+            Term::App(..) => {
+                let mut head = t;
+                let mut args = Vec::new();
+                while let Term::App(f, a, _) = head {
+                    args.push(&**a);
+                    head = &**f;
+                }
+                if self.keeps_arguments(env, head) {
+                    self.mark_term(env, lvl, head);
+                    for a in args {
+                        self.mark_term(env, lvl, a);
+                    }
+                } else if !self.marked_on_vars(env, head, &args) {
+                    self.mark_evaluated(env, lvl, t);
+                }
+            }
+            // (A function type or a lambda is not reached here: the binders
+            // are walked above.)
+            Term::Pi(..) | Term::Lam(..) | Term::Let(..) | Term::Case(..) => {
+                self.mark_evaluated(env, lvl, t)
+            }
+        }
+        env.extra.truncate(pushed);
+    }
+
+    /// Whether applying the value of `head` in `env` adds the arguments to
+    /// a spine and drops nothing ([`Ev::apply`]): a global (a constructor, a
+    /// data type or a neutral), an unsolved meta, or a variable bound to a
+    /// neutral without a solved meta at its head, a constructor or a data
+    /// type.
+    fn keeps_arguments(&self, env: &WalkEnv<'_>, head: &Term) -> bool {
+        match head {
+            Term::Global(_) => true,
+            Term::Meta(m) => !self.metas.is_solved(*m),
+            Term::Var(i) => match env.var(*i) {
+                Some(Val::Neutral(Head::Meta(m), _)) => !self.metas.is_solved(*m),
+                Some(Val::Neutral(..) | Val::Con(..) | Val::Data(..)) => true,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether `head` applied to `args` is a walked solution
+    /// ([`Metas::base_marked`]) applied to variables of `env` bound to
+    /// variables: its value has nothing more to mark.
+    fn marked_on_vars(&self, env: &WalkEnv<'_>, head: &Term, args: &[&Term]) -> bool {
+        let var = |a: &&Term| matches!(a, Term::Var(i) if env.var(*i).is_some_and(is_bare_var));
+        matches!(head, Term::Meta(m) if self.solution_marked(*m)) && args.iter().all(var)
+    }
+
+    /// [`Ev::mark_base_only`] of the value of `t` in `env`.
+    fn mark_evaluated(&self, env: &WalkEnv<'_>, lvl: u32, t: &Term) {
+        let v = self.eval(&env.to_vec(), t);
+        self.mark_base_only(lvl, &v);
+    }
+
     /// After `m` is solved: the metas in the solution of a base-only meta
     /// are base-only too.
     fn propagate_base_only(&self, m: MetaId) {
-        if self.metas.is_base_only(m)
-            && let Some(v) = self.metas.get(m)
-        {
-            self.mark_base_only(0, &v);
+        if self.metas.is_base_only(m) {
+            self.mark_solution(0, m);
         }
     }
 
