@@ -12,6 +12,10 @@ everything in a restored target/: cargo would recompile it all. This script
     differ between that commit and HEAD to now, so that whatever changed is
     rebuilt even if its commit is older than the cache. With a base commit
     that is not in this checkout the cache is dropped.
+ 3. when target/ was cached from this very commit (the test jobs), sets
+    the mtime of .git/HEAD and .git/refs/, which the build script of achc
+    watches (it embeds the commit), to the time of HEAD: the checkout made
+    them new, and achc and the tests would be relinked in every job.
 
 `--mark` writes HEAD to target/.ci-base-commit (the end of the build job).
 Standard library only; run from anywhere inside the checkout.
@@ -93,7 +97,14 @@ def main():
                 n += 1
         print(f"ci-mtime: {n} files changed since the cached build ({base[:10]}) set to now")
     elif base == head:
-        print("ci-mtime: the cache is of this commit")
+        git_dir = git("rev-parse", "--git-dir").strip()
+        paths = [os.path.join(git_dir, "HEAD")]
+        for d, dirs, names in os.walk(os.path.join(git_dir, "refs")):
+            paths.append(d)
+            paths.extend(os.path.join(d, n) for n in names)
+        for f in paths:
+            os.utime(f, (head_time, head_time), follow_symlinks=False)
+        print(f"ci-mtime: the cache is of this commit; {len(paths)} paths of .git/HEAD and .git/refs set to its time")
 
 
 if __name__ == "__main__":
