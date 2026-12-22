@@ -324,6 +324,43 @@ fn cirkalang_fmt_v2_sources() {
     });
 }
 
+/// The sources of `bench/` are in the v2 syntax and formatted already
+/// (`cirka fmt --check` passes): the release claim of FEAT-0307.
+#[test]
+fn cirkalang_fmt_v2_bench_sources() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .expect("read bench/")
+            .map(|e| e.expect("entry").path())
+            .collect();
+        entries.sort();
+        for p in entries {
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|e| e == "cirka") {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&repo_root().join("bench"), &mut files);
+    assert!(files.len() >= 10, "only {} sources", files.len());
+    let mut bad = Vec::new();
+    for p in &files {
+        let name = p.display().to_string();
+        let src = std::fs::read_to_string(p).expect("read source");
+        match formatted(&name, &src) {
+            Ok(out) if out == src => {}
+            Ok(out) => bad.push(format!(
+                "{name}: not formatted\n{}",
+                cirka_testkit::line_diff(&src, &out)
+            )),
+            Err(e) => bad.push(format!("{name}: {e}")),
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
 /// The v2 sources of [`cirkalang_fmt_v2_sources`] with a comment at the
 /// end of every line (FEAT-0306): each is formatted, to text that is
 /// formatted to itself, and keeps every comment (the formatter checks

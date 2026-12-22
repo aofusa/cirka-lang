@@ -24,14 +24,14 @@ data Stats { MkStats Int Int Int Int; }
 -- Per line: the number of words and the value of the second one.
 data Words { MkWords Int Int; }
 
-fn word(x0 : Words, w : Str) -> Words {
-  match x0 {
+fn word(acc : Words, w : Str) -> Words {
+  match acc {
     MkWords k v => MkWords (k + 1) (if (k == 1) { fromMaybe 0 (S.toInt w) } else { v });
   }
 }
 
-fn step(x0 : Stats, line : Str) -> Stats {
-  match x0 {
+fn step(acc : Stats, line : Str) -> Stats {
+  match acc {
     MkStats w s t b => match S.foldWords word (MkWords 0 0) line {
       MkWords k v =>
         MkStats

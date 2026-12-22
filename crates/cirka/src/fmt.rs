@@ -52,7 +52,7 @@ pub const USAGE: &str =
        that key, else v2)";
 
 /// What `--to-v2` prints after writing the converted files.
-const TO_V2_HINT: &str = "hint: set `syntax = \"v2\"` under `[package]` in cirka.toml (or pass `--syntax=v2`) to build the converted files\n";
+const TO_V2_HINT: &str = "hint: the converted files are read in the v2 syntax unless the cirka.toml of their package sets `syntax = \"legacy\"` under `[package]` (change it to \"v2\", or pass `--syntax=v2`)\n";
 
 /// Runs `cirka fmt` with the arguments after `fmt`: 0 when every file is
 /// formatted (or, with `--check`, already was), 1 when one is not (or
@@ -194,7 +194,6 @@ fn run(args: &[String], em: &mut Emitter) -> ExitCode {
 enum Why {
     Flag,
     Toml(PathBuf),
-    Default,
 }
 
 struct Fmt<'a> {
@@ -247,7 +246,7 @@ impl Fmt<'_> {
             return;
         };
         let id = self.sm.add(name, text.clone());
-        let Some(out) = self.format(id, name, &text, syntax, &why) else {
+        let Some(out) = self.format(id, name, &text, syntax, why.as_ref()) else {
             return;
         };
         if self.args.check {
@@ -270,7 +269,7 @@ impl Fmt<'_> {
             return;
         };
         let id = self.sm.add(name.clone(), text.clone());
-        let Some(out) = self.format(id, &name, &text, syntax, &why) else {
+        let Some(out) = self.format(id, &name, &text, syntax, why.as_ref()) else {
             return;
         };
         if self.args.stdout {
@@ -394,9 +393,9 @@ impl Fmt<'_> {
 
     /// The syntax of the file at `path` (stdin: `None`), and why. `None`
     /// when its `cirka.toml` does not load (reported).
-    fn syntax_of(&mut self, path: Option<&Path>) -> Option<(Syntax, Why)> {
+    fn syntax_of(&mut self, path: Option<&Path>) -> Option<(Syntax, Option<Why>)> {
         if let Some(s) = self.args.syntax {
-            return Some((s, Why::Flag));
+            return Some((s, Some(Why::Flag)));
         }
         let start = match path {
             Some(p) => std::path::absolute(p)
@@ -405,7 +404,7 @@ impl Fmt<'_> {
             None => std::env::current_dir().ok(),
         };
         let Some(start) = start else {
-            return Some((Syntax::DEFAULT, Why::Default));
+            return Some((Syntax::DEFAULT, None));
         };
         for dir in start.ancestors() {
             let toml = dir.join("cirka.toml");
@@ -413,11 +412,11 @@ impl Fmt<'_> {
                 continue;
             }
             return match self.package_syntax(&toml)? {
-                Some(s) => Some((s, Why::Toml(toml))),
-                None => Some((Syntax::DEFAULT, Why::Default)),
+                Some(s) => Some((s, Some(Why::Toml(toml)))),
+                None => Some((Syntax::DEFAULT, None)),
             };
         }
-        Some((Syntax::DEFAULT, Why::Default))
+        Some((Syntax::DEFAULT, None))
     }
 
     fn package_syntax(&mut self, toml: &Path) -> Option<Option<Syntax>> {
@@ -443,17 +442,29 @@ impl Fmt<'_> {
         name: &str,
         text: &str,
         syntax: Syntax,
-        why: &Why,
+        why: Option<&Why>,
     ) -> Option<String> {
         let errs = match syntax {
-            Syntax::Legacy => vec![legacy_input(id, name, text, why)],
+            Syntax::Legacy => {
+                // Only a flag or a `cirka.toml` chooses the legacy syntax:
+                // the default is v2.
+                let why = why.expect("the legacy syntax is chosen, not the default");
+                vec![legacy_input(id, name, text, why)]
+            }
             Syntax::V2 => match cirkalang_fmt::format_v2(id, text) {
                 Ok(out) => return Some(out),
                 // As the compiler reports them (FEAT-0306, ADR-163).
                 Err(FmtError::Syntax(mut errs)) => {
                     let program = Chooser::Program;
                     match cirkalang_syntax::wrong_syntax(syntax, &program, id, text, &errs) {
-                        Some(d) => errs = vec![d],
+                        // The compiler's help (compile it with
+                        // `--syntax=legacy`) is not for a formatter.
+                        Some(mut d) => {
+                            d.help = vec![
+                                "convert it to the v2 syntax with `cirka fmt --to-v2`".to_string(),
+                            ];
+                            errs = vec![d];
+                        }
                         None => cirkalang_syntax::note_other_syntax(
                             syntax, &program, id, text, &mut errs,
                         ),
@@ -481,7 +492,6 @@ fn legacy_input(id: FileId, name: &str, text: &str, why: &Why) -> Diagnostic {
     let why = match why {
         Why::Flag => "`--syntax=legacy`".to_string(),
         Why::Toml(p) => format!("`syntax = \"legacy\"` in {}", p.display()),
-        Why::Default => "the default syntax".to_string(),
     };
     let convert = if name == "<stdin>" {
         "convert it to the v2 syntax with `cirka fmt --to-v2`".to_string()

@@ -25,8 +25,8 @@ fn text(lin b : Builder, i : Int, n : Int) -> Builder {
 -- lines, words, matching lines, the first matches (newest first)
 data Count { MkCount Int Int Int (List Str); }
 
-fn step(x0 : Count, line : Str) -> Count {
-  match x0 {
+fn step(acc : Count, line : Str) -> Count {
+  match acc {
     MkCount l w m firsts => {
       let k = S.foldWords (\c, x => c + 1) 0 line;
       if (S.contains line "tag7") {
@@ -48,8 +48,8 @@ fn report(contents : Str) -> IO () {
   }
 }
 
-fn firstArg(x0 : List String) -> Int {
-  match x0 {
+fn firstArg(argv : List String) -> Int {
+  match argv {
     a :: _ => parseInt a;
     Nil => 1000;
   }
