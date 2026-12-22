@@ -1081,7 +1081,8 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
       `Nat` が負でないことだけで) 調べる。示せなければ、関数の仮引数の洗練 (事前条件を含む。`Facts::param_types` の部分集合型の層) を仮定して
       もう一度調べる。仮定するのは、すべての再帰呼び出しの引数が、同じ仮定と経路の条件の下でその洗練を持つことも示せたときだけ
       (`measure::meets`)。そうすれば、最初の呼び出し (示すか、関数が走る前に実行時に検査する。検査が走らない所は設計判断 39 で E0501) から
-      帰納的に、どの呼び出しの仮引数も洗練を持つ。示せなければ、仮定しないときの失敗をそのまま報告する。局所の束縛子 (`let`・パターンの変数)
+      帰納的に、どの呼び出しの仮引数も洗練を持つ。仮定したときの呼び出しの検査が失敗すれば、その失敗 (その反例) を報告する。`meets` が示せないときと、仮定する洗練がないときは、仮定しないときの失敗を報告する
+      (`measure::check`)。局所の束縛子 (`let`・パターンの変数)
       の洗練は仮定しない。実行時の検査は全域性の根拠にしない。両方の構文で同じ (legacy の `requires` も仮引数の洗練として仮定される)。
       `requires (n >= 0)` と `if (n == 0)` の再帰が通り、洗練を保たない呼び出し (`n - 2`) や減らない尺度は E0502 (証明として使う関数は E0506)。
       以前に通ったプログラムの意味は変わらず、受け付けるプログラムが増える (CHANGELOG に書く)。
@@ -1091,6 +1092,9 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
         `spin` が `Void` の全域な証明になった。
       - `off` は利用者が契約を免除する選択なので、前提条件の下でだけ減る `total` な関数は、破る入力で止まらないことがある (`total` は「前提条件を
         満たす入力で停止する」)。型の中や消去される所で呼び出しをコンパイル時に正規化するとき、止まるのは燃料だけ (E1220。BUG-0116)。
+      - v2 の `requires` がこの検査に届く道 (Unit S3 のレビュー): `parser_v2.rs` の `requires_at` が `requires (p)` を、`p` が使う最後の仮引数の
+        直後の消去される先頭の仮引数 (型 `subsetOf () p`) にする。だから `Facts::param_types` の中にある。仮定するのは、すべての再帰呼び出しが適用する
+        仮引数だけ (`measure.rs` の `k`) なので、`requires` の仮引数まで適用しない部分適用の自己呼び出しは何も仮定しない。
     - 反例の SMT の変数名は、同じ名前の変数がいくつかあるとき最初の (いちばん低いレベルの、仮引数の) 変数を名前のままにする
       (以前はすべてに `$レベル` を付けた)。不透明な値と関数の変数の代わりの変数は `~` で始まる名前にし (`~t3`・`~v90000`)、変数の名前と
       重ならない (以前の `t$3` はレベル 3 で束縛し直した `t` と同じ定数で、`t /= 0` から `g 3 /= 0` が示せた。`verify/fail/shadowed_opaques`)。
@@ -1109,7 +1113,7 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
       印では検査できないので、メタ変数が解けた後に宣言の所で E1264「a refinement inside the type of an implicit parameter is not checked」
       (注は「an implicit argument is found by unification, where only the refinements of its whole type are checked: the refinement `…` would not be」、
       案内は legacy が「make the parameter explicit (`(x : …) ->`): an explicit argument is checked against its type where it is given」、v2 が
-      「make the parameter explicit (in the parentheses of `fn`): …」)。暗黙に束縛される変数 (legacy の自由変数) の種も同じ。制約 (トレイト) の仮引数は
+      「make the parameter explicit (in the parentheses of `fn`): …」)。暗黙に束縛される変数 (legacy の自由変数) の種も同じ (resolver が自由変数を署名の暗黙の Pi の束縛子にする (`rast::Def::sig`) ので、推敲器には明示した暗黙の仮引数と同じ形で届く)。制約 (トレイト) の仮引数は
       E1263 の側。見つかった引数の型と比べて検査すること (強制子や要素の印) は v0.1.X。
     - `erased` (型の中・`let 0` の値・型である定義・消去される引数の中の分岐・走らない適用の消去される引数・検査されない述語の中) の
       示せない印は、W0507 ではなく E0501「cannot be checked at run time: the value is erased」(注は適用なら「the application is erased」、
@@ -1303,8 +1307,8 @@ pat         = (* legacy と同じ: 構築子の適用、構築子の演算子 (:
     正しく動き、リークもない (`lin xs` の `requires (length xs > d)` で確かめた) が、多重度の規則の外で、一意な値の再利用を
     妨げうる。洗練型の値の検査も同じ)。名前の過大な近似による置き場所 (設計判断 25) は、束縛子が仮引数を隠す述語で部分適用を
     必要以上に制限することがある。
-25. **確定** (採用、Unit S3 のレビューで狭めた。FEAT-0307、ADR-175、設計判断 38): 尺度 (`decreasing`) の検査は、経路の条件と `Nat` が負でないことだけを仮定し、事前条件 (と仮引数の洗練) を仮定しない
-    (以前から。`cirkalang-check` の `measure::check`。legacy の `requires` も同じ)。`requires (n >= 0)` の関数の `if (n == 0)`
+25. **確定** (採用、Unit S3 のレビューで狭めた。FEAT-0307、ADR-175、設計判断 38): 尺度 (`decreasing`) の検査は、事前条件 (と仮引数の洗練) を仮定してよいか。
+    以前の答え: 経路の条件と `Nat` が負でないことだけを仮定し、事前条件を仮定しない (`cirkalang-check` の `measure::check`。legacy の `requires` も同じ)。`requires (n >= 0)` の関数の `if (n == 0)`
     で止める再帰は、尺度 `n` が負でないことを示せず E0502 になる (`if (n <= 0)` と書く)。事前条件を尺度の仮定に加えるかは Phase 1-4 (`spec-v0.1.0.md`)。
     結論: 尺度の検査は、まず今までどおり調べ、示せなければ仮引数の洗練 (事前条件を含む。両方の構文。legacy の `requires` を含む) を仮定してもう一度
     調べる。仮定するのは、すべての再帰呼び出しの引数がその洗練を持つことも示せたときだけ (`measure::meets`)。局所の束縛子の洗練は仮定せず、実行時の検査は

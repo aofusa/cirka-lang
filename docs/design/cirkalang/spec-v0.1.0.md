@@ -449,7 +449,7 @@ fn fromMaybe[implicit a : Type](d : a, m : Maybe a) -> a {
   **経路の条件だけで示せなければ、仮引数の洗練 (事前条件 (`requires`) を含む) も仮定してもう一度調べる** (未決事項 25。両方の構文。legacy の
   `requires` も仮引数の洗練として仮定される)。ただし、すべての再帰呼び出しの引数が、同じ仮定と経路の条件の下でその洗練を持つことも示せたときだけ
   で、`let` やパターンの変数など局所の束縛子の洗練は仮定しない。実行時の検査 (`--contracts=check` の W0507) は全域性の根拠にならない (証明として
-  使う関数は実行されない)。示せなければ、仮定しないときの失敗をそのまま E0502 で報告する (反例を示す。反例の変数名は、同じ名前の変数がいくつか
+  使う関数は実行されない)。示せなければ E0502 で報告する (仮定したときの呼び出しの検査が失敗すればその失敗の反例、`meets` が示せないときと仮定する洗練がないときは仮定しないときの失敗の反例を示す。反例の変数名は、同じ名前の変数がいくつか
   あるとき仮引数をそのままの名前にする)。相互再帰は size-change 原理で示し、トレイトのメソッドには書けない (E1004)。尺度は実行時に残らない。
 
   ```
@@ -457,13 +457,14 @@ fn fromMaybe[implicit a : Type](d : a, m : Maybe a) -> a {
     if (n == 0) { 0 } else { 2 + down (n - 1) }              -- n - 1 >= 0 は n >= 0 と n /= 0 から示せる
   }
 
-  total fn fall(n : refined(k : Int | k >= 0)) -> Int {      -- E0502
+  total fn fall(n : refined(k : Int | k >= 0)) -> Int {      -- E0502 (呼び出しの所に E0501 も)
     if (n == 0) { 0 } else { fall (n - 2) }                  -- n = 1 のとき n - 2 は洗練を満たさない
   }
   ```
 
-  `fall` は `n` が減るが、`n - 2` が `n >= 0` を満たすとは限らないので、仮定が帰納的に成り立たず E0502 になる。同じ理由で、
-  `fn boom(n : refined(k : Int | k >= 0)) -> Void { boom (n - 1) }` は全域な証明にならない (E0506)。事前条件も同じ: `total fn count(n : Int) -> Int
+  `fall` は `n` が減るが、`n - 2` が `n >= 0` を満たすとは限らないので、仮定が帰納的に成り立たず E0502 になる (`verify` は呼び出し `fall (n - 2)` の洗練も
+  示せず E0501 を出す)。同じ理由で、`fn boom(n : refined(k : Int | k >= 0)) -> Void { boom (n - 1) }` は全域な証明にならない (E0506。呼び出し `boom (n - 1)` に
+  E0501 も)。事前条件も同じ: `total fn count(n : Int) -> Int
   requires (n >= 0) { if (n == 0) { 0 } else { 1 + count (n - 1) } }` は受け付ける。
 
 - 型の中で使う関数は全域でなければならない (E0505)。証明 (結果が等式か `Void` の関数) も全域 (E0506)。消去される値で全域でない
@@ -587,7 +588,7 @@ fn divAll(xs : List Int) -> List Int { map (divNZ 10) xs }
 
 種の内側の洗練 (`[implicit g : Int -> refined(r : Int | r > 0)]`・`[implicit xs : List refined(d : Int | d /= 0)]`) は、印では検査できず、検査されないまま
 本体が仮定することになる。これは E1264「a refinement inside the type of an implicit parameter is not checked」で拒む。注は「an implicit argument is found
-by unification, where only the refinements of its whole type are checked: the refinement `refined(d : Int | d /= 0)` would not be」、案内は
+by unification, where only the refinements of its whole type are checked: the refinement `refined(d : Int | d /= 0)` would not be」(種全体が関数の型などで洗練が複数ありうるときは「the refinements in `Int -> refined(r : Int | r > 0)` would not be」)、案内は
 「make the parameter explicit (in the parentheses of `fn`): an explicit argument is checked against its type where it is given」(legacy は
 「(`(x : …) ->`)」)。明示の引数は渡す所で型に照合される。制約 (トレイト) の仮引数の洗練は E1263 の側。見つかった引数の型と比べて検査することは v0.1.X (§11)。
 
