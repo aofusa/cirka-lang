@@ -1,6 +1,6 @@
 # BUG-0127: 組の型かどうかを調べる試しの推論が燃料を使い切ると、その定義の残りの誤りが報告されない
 
-- 状態: in-progress
+- 状態: done
 - 重大度: major
 - 発見箇所: エラボレータの読み取りのレビュー (FEAT-0307 の後)
 - 関連: BUG-0069, BUG-0070, BUG-0081
@@ -88,7 +88,21 @@ E1220 が出ず、`out_of_fuel` が立っているので `sub_or_err` も E1200 
 
 - [x] 回帰テストを追加
 - [x] 修正
-- [ ] CI (cirkalang-elab の単体テスト・統合テスト・fmt・clippy)
+- [x] CI (cirkalang-elab の単体テスト・統合テスト・fmt・clippy)
+- [x] 独立した健全性のレビュー (2 回)
+
+CI (GitHub、Dockerfile のイメージ):
+
+- 修正の前 (c505621、テストだけ、run 51130739865): unit で `probe_stack_cut_keeps_its_error` が失敗した。報告は
+  内部の誤り ": TT Lint: in `Main.f`: error term in an elaborated program" だけで、利用者向けの診断はなかった。
+  `probe_out_of_fuel_keeps_its_error` (はじめの `spin` の版) では、TT Lint が燃料なしで終わらない型を正規化し、
+  スタックを使い切ってテストのプロセスが止まった。
+- c6babb4 (run 51131475289、bless): unit・lint (fmt と clippy)・cirkalang-run・cirkalang-rest・misc が成功。
+  ハーネス 2199 件、失敗 0、skip 15。期待出力のパッチはすべて空 (安全網で変わった期待出力はない)。
+- ea0781c (run 51136676705、bless): lint・cirkalang-run・cirkalang-rest・misc が成功し、パッチは空。unit は
+  `variance_out_of_fuel_is_invariant` の入力の誤り (メモの「テスト」) だけで失敗し、後のテストの commit で直した。
+- 253cbc0 (run 51143674312、bless): unit と lint が成功し、パッチは空。ea0781c から 253cbc0 までの変更は
+  `elab.rs` の `mod fuel_tests` とこのチケットだけ。
 
 ## メモ
 
@@ -189,3 +203,14 @@ E1220 が出ず、`out_of_fuel` が立っているので `sub_or_err` も E1200 
 
 今まで受け入れていたプログラムで新たに拒否されるのは、評価が燃料を使い切った (または予算で止まった) のに何も報告して
 いなかったものだけで、それは規則に反していたものである。
+
+### レビュー
+
+- 1 回目 (f25d8ed まで): major 1 件。変位の計算で燃料切れの `Val::Error` が「出現なし」と数えられた (上の
+  `variance.rs`)。3a579c7 で直した。nit (`probe` が自分で立てて捨てた `fuel_span` を残す) と、位置の minor
+  (`main` の検査、`check_instance_types` の型ごとの燃料切れ) も 3a579c7 で直した。`check_coherence` などの項目の間の
+  検査の位置は未対応として残す (誤りは必ず出る)。
+- 2 回目 (3a579c7): 健全性の指摘なし。型ごとの燃料で、燃料切れの `Val::Error` がどこに現れても不変になること、
+  不動点は上に結ぶだけで収束すること、ふつうのプログラムからは変位の燃料切れに届かないこと、`probe` の `fuel_span`
+  の戻し方が 3 つの場合で正しいことを確かめた。nit 2 件 (燃料を使い切った型を毎回たどり直す費用、型ごとの燃料を
+  示せないテスト) は ea0781c と後のテストの commit で直した。
