@@ -391,11 +391,12 @@ main = printInt (first (1 :*/: 2))
     );
 }
 
-/// Converts `src` on a thread whose stack budget is small (as `cirka fmt`
-/// declares the budget of its thread): whether the parse failed, and the
-/// code, message and first label of each diagnostic.
+/// Whether the parse failed, and the code, message and first label of each
+/// diagnostic.
 type Reported = (bool, Vec<(Option<String>, String, Option<String>)>);
 
+/// Converts `src` on a thread whose stack budget is small (as `cirka fmt`
+/// declares the budget of its thread).
 fn to_v2_within_small_budget(src: String) -> Reported {
     std::thread::Builder::new()
         .stack_size(64 << 20)
