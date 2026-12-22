@@ -87,7 +87,7 @@ fn run_bin(name: &str, args: &[&str]) -> String {
 #[test]
 fn versions() {
     let v = run_bin("cirka", &["--version"]);
-    assert!(v.starts_with("CirkaLang v0.0."), "{v}");
+    assert!(v.starts_with("CirkaLang v0.1."), "{v}");
     let v = run_bin("achc", &["--version"]);
     assert!(v.starts_with("aCHC "), "{v}");
 }

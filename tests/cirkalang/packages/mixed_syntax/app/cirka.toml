@@ -2,7 +2,7 @@
 # `syntax` key) and one in the v2 syntax (FEAT-0304).
 [package]
 name = "app"
-edition = "0.0.7"
+edition = "0.1.0"
 syntax = "v2"
 
 [dependencies]

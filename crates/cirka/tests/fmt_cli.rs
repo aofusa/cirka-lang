@@ -128,7 +128,7 @@ fn fmt_stdout_and_stdin() {
     write(
         &d,
         "cirka.toml",
-        "[package]\nname = \"app\"\nedition = \"0.0.7\"\nsyntax = \"v2\"\n",
+        "[package]\nname = \"app\"\nedition = \"0.1.0\"\nsyntax = \"v2\"\n",
     );
     let out = fmt_in(&d, &[], Some(UGLY));
     assert_eq!(
@@ -188,7 +188,7 @@ fn fmt_rejects_legacy_without_to_v2() {
 fn fmt_reads_syntax_from_cirka_toml() {
     let d = dir("toml");
     let toml = |syntax: &str| {
-        format!("[package]\nname = \"app\"\nedition = \"0.0.7\"\nsyntax = \"{syntax}\"\n")
+        format!("[package]\nname = \"app\"\nedition = \"0.1.0\"\nsyntax = \"{syntax}\"\n")
     };
     write(&d, "v2/cirka.toml", &toml("v2"));
     let a = write(&d, "v2/src/Main.cirka", UGLY);
@@ -398,7 +398,7 @@ fn fmt_to_v2_reads_the_imports_converted_before() {
     write(
         &d,
         "pkg/cirka.toml",
-        "[package]\nname = \"app\"\nedition = \"0.0.7\"\nsyntax = \"legacy\"\n",
+        "[package]\nname = \"app\"\nedition = \"0.1.0\"\nsyntax = \"legacy\"\n",
     );
     let bad_text = "module Main\n\nimport Lib\n\nmatch : Int\nmatch = same 1\n\nmain : IO ()\nmain = printInt match\n";
     for src in ["dir", "pkg/src"] {

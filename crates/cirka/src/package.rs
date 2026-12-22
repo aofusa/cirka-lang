@@ -5,7 +5,7 @@
 //! [package]
 //! name = "app"
 //! version = "0.1.0"
-//! edition = "0.0.7"
+//! edition = "0.1.0"
 //! syntax = "v2"        # optional: "legacy" or "v2" (FEAT-0304)
 //!
 //! [dependencies]
@@ -138,7 +138,9 @@ impl Package {
         let edition = edition.ok_or("missing `edition` in `[package]`")?;
         if edition != EDITION {
             return Err(format!(
-                "edition `{edition}` is not supported (this compiler implements `{EDITION}`)"
+                "edition `{edition}` is not supported (this compiler implements `{EDITION}`)\n\
+                 help: set `edition = \"{EDITION}\"`; if the sources are in the v0.0.7 \
+                 syntax, also add `syntax = \"legacy\"`"
             ));
         }
         Ok(Package {
@@ -436,7 +438,7 @@ mod tests {
     #[test]
     fn parses_package() {
         let p = Package::parse(
-            "# a package\n[package]\nname = \"hello\"\nversion = \"0.1.0\"\nedition = \"0.0.7\"\n",
+            "# a package\n[package]\nname = \"hello\"\nversion = \"0.1.0\"\nedition = \"0.1.0\"\n",
             PathBuf::from("x"),
         )
         .unwrap();
@@ -451,10 +453,19 @@ mod tests {
             .contains("not supported")
         );
         assert!(
-            Package::parse("[package]\nedition = \"0.0.7\"\n", PathBuf::new())
+            Package::parse("[package]\nedition = \"0.1.0\"\n", PathBuf::new())
                 .unwrap_err()
                 .contains("name")
         );
+        // The edition of v0.0.7 is rejected with the way to migrate.
+        let e = Package::parse(
+            "[package]\nname = \"a\"\nedition = \"0.0.7\"\n",
+            PathBuf::new(),
+        )
+        .unwrap_err();
+        assert!(e.contains("implements `0.1.0`"), "{e}");
+        assert!(e.contains("edition = \"0.1.0\""), "{e}");
+        assert!(e.contains("syntax = \"legacy\""), "{e}");
         // The edition of the previous prototype is not accepted either.
         assert!(
             Package::parse(
@@ -469,7 +480,7 @@ mod tests {
     #[test]
     fn parses_dependencies() {
         let p = Package::parse(
-            "[package]\nname = \"app\"\nedition = \"0.0.7\"\n\
+            "[package]\nname = \"app\"\nedition = \"0.1.0\"\n\
              [dependencies]\nutil = { path = \"../util\" }\n",
             PathBuf::from("x"),
         )
@@ -483,7 +494,7 @@ mod tests {
             "util = { path = 1 }",
         ] {
             let text =
-                format!("[package]\nname = \"a\"\nedition = \"0.0.7\"\n[dependencies]\n{bad}\n");
+                format!("[package]\nname = \"a\"\nedition = \"0.1.0\"\n[dependencies]\n{bad}\n");
             assert!(Package::parse(&text, PathBuf::new()).is_err(), "{bad}");
         }
     }
@@ -492,7 +503,7 @@ mod tests {
     fn parses_the_syntax() {
         let parse = |extra: &str| {
             Package::parse(
-                &format!("[package]\nname = \"a\"\nedition = \"0.0.7\"\n{extra}"),
+                &format!("[package]\nname = \"a\"\nedition = \"0.1.0\"\n{extra}"),
                 PathBuf::new(),
             )
         };
@@ -516,7 +527,7 @@ mod tests {
             std::fs::write(p, text).unwrap();
         };
         let toml = |name: &str, more: &str| {
-            format!("[package]\nname = \"{name}\"\nedition = \"0.0.7\"\n{more}")
+            format!("[package]\nname = \"{name}\"\nedition = \"0.1.0\"\n{more}")
         };
         write(
             "app/cirka.toml",
