@@ -14,12 +14,14 @@ use std::process::ExitCode;
 /// The exit status of a run that ended with the error `e`, as native code
 /// ends in the same case: 2 for a stack overflow (`on_segv`), 3 for a
 /// memory error the debug runtime found (`io::fatal(msg, 3)`), 1 for what
-/// needs a native build, and 101 when the machine itself failed.
+/// needs a native build and for a library that cannot be loaded (as a
+/// failed link is), and 101 when the machine itself failed (an internal
+/// error of the compiler).
 fn error_status(e: &RunError) -> u8 {
     match e {
         RunError::StackOverflow { .. } => 2,
         RunError::Fault { .. } => 3,
-        RunError::Unsupported(_) => 1,
+        RunError::Unsupported(_) | RunError::Library(_) => 1,
         RunError::Internal(_) => 101,
     }
 }
@@ -31,7 +33,7 @@ fn error_stderr(e: &RunError) -> Option<String> {
     match e {
         RunError::StackOverflow { .. } => Some("stack overflow\n".to_string()),
         RunError::Fault { what, .. } => Some(format!("cirka debug runtime: {what}\n")),
-        RunError::Unsupported(_) | RunError::Internal(_) => None,
+        RunError::Unsupported(_) | RunError::Library(_) | RunError::Internal(_) => None,
     }
 }
 
@@ -123,10 +125,11 @@ fn test_detail(r: Result<RunResult, RunError>) -> Option<String> {
         Err(e) => {
             let (stdout, stderr) = match &e {
                 RunError::StackOverflow { stdout, stderr } => (stdout.clone(), stderr.clone()),
-                RunError::Fault { stdout, .. } => {
-                    (stdout.clone().unwrap_or_default(), String::new())
-                }
-                RunError::Unsupported(m) | RunError::Internal(m) => {
+                RunError::Fault { stdout, stderr, .. } => (
+                    stdout.clone().unwrap_or_default(),
+                    stderr.clone().unwrap_or_default(),
+                ),
+                RunError::Unsupported(m) | RunError::Library(m) | RunError::Internal(m) => {
                     return Some(format!("{m}\n"));
                 }
             };
@@ -249,10 +252,11 @@ mod tests {
         let e = RunError::Fault {
             what: "double free of object #1".into(),
             stdout: Some("so far\n".into()),
+            stderr: Some("a warning\n".into()),
         };
         assert_eq!(
             test_detail(Err(e)).unwrap(),
-            "so far\ncirka debug runtime: double free of object #1\nexit code 3\n"
+            "so far\na warning\ncirka debug runtime: double free of object #1\nexit code 3\n"
         );
         // What needs a native build is the diagnostic itself.
         let e = RunError::Unsupported("`f` cannot be called without a native build".into());
@@ -267,6 +271,7 @@ mod tests {
         let fault = RunError::Fault {
             what: "x".into(),
             stdout: None,
+            stderr: None,
         };
         let overflow = RunError::StackOverflow {
             stdout: String::new(),
@@ -275,6 +280,9 @@ mod tests {
         assert_eq!(error_status(&fault), 3);
         assert_eq!(error_status(&overflow), 2);
         assert_eq!(error_status(&RunError::Unsupported("x".into())), 1);
+        // A library that cannot be loaded is the environment's, as a failed
+        // link would be.
+        assert_eq!(error_status(&RunError::Library("cannot load".into())), 1);
         assert_eq!(error_status(&RunError::Internal("VM panicked".into())), 101);
         assert_eq!(
             error_stderr(&fault).as_deref(),
@@ -282,6 +290,7 @@ mod tests {
         );
         assert_eq!(error_stderr(&overflow).as_deref(), Some("stack overflow\n"));
         assert_eq!(error_stderr(&RunError::Internal("x".into())), None);
+        assert_eq!(error_stderr(&RunError::Library("x".into())), None);
     }
 
     /// A program that frees an object twice: both modes stop with a memory
@@ -299,11 +308,17 @@ mod tests {
                 assert_eq!(mode, RunMode::Fast);
                 continue;
             };
-            let RunError::Fault { what, stdout } = &e else {
+            let RunError::Fault {
+                what,
+                stdout,
+                stderr,
+            } = &e
+            else {
                 panic!("{mode:?}: {e}");
             };
             assert!(what.contains("double free"), "{mode:?}: {what}");
             assert_eq!(stdout.as_deref(), Some(""), "{mode:?}");
+            assert_eq!(stderr.as_deref(), Some(""), "{mode:?}");
             assert_eq!(error_status(&e), 3, "{mode:?}");
         }
     }
@@ -322,11 +337,60 @@ mod tests {
                    fn main() -> i64 { entry: let r = call down(0) ret r }";
         let m = cirka_mir::parse(FileId(0), src).unwrap();
         for mode in [RunMode::Safe, RunMode::Fast] {
-            let e =
-                cirka_mir::execute_with::<&str>(&m, mode, &[], Io::Captured(&[]), u64::MAX, None)
-                    .unwrap_err();
+            // A small stack ends the run fast and uses little memory.
+            let e = cirka_mir::execute_with_stack::<&str>(
+                &m,
+                mode,
+                &[],
+                Io::Captured(&[]),
+                u64::MAX,
+                None,
+                16 << 20,
+            )
+            .unwrap_err();
             assert!(matches!(e, RunError::StackOverflow { .. }), "{mode:?}: {e}");
             assert_eq!(error_status(&e), 2, "{mode:?}");
+        }
+    }
+
+    /// A function that is not there is an error of the machine (malformed
+    /// MIR), not a memory error of the program.
+    #[test]
+    fn malformed_mir_is_an_internal_error() {
+        let src = "fn main() -> i64 { entry: let r = call nosuch() ret r }";
+        let m = cirka_mir::parse(FileId(0), src).unwrap();
+        for mode in [RunMode::Safe, RunMode::Fast] {
+            let e = cirka_mir::execute_with::<&str>(&m, mode, &[], Io::Captured(&[]), 1000, None)
+                .unwrap_err();
+            assert!(matches!(e, RunError::Internal(_)), "{mode:?}: {e}");
+            assert_eq!(error_status(&e), 101, "{mode:?}");
+        }
+    }
+
+    /// A test that leaves an object alive fails with the leak report, in
+    /// both modes, through the machine (a source test that leaks needs a C
+    /// callback, which only a native build runs).
+    #[test]
+    fn a_test_that_leaks_fails_in_both_modes() {
+        let src = "type B { B = 0 { v: i64 } }\n\
+                   fn main() -> i64 { entry: let b = alloc B.B(1) ret 0 }";
+        let m = cirka_mir::parse(FileId(0), src).unwrap();
+        for mode in [RunMode::Safe, RunMode::Fast] {
+            let detail = test_detail(capture(&m, mode, &[], "leaky"));
+            assert_eq!(
+                detail.as_deref(),
+                Some("cirka: 1 objects leaked\n"),
+                "{mode:?}"
+            );
+        }
+        let src = "fn main() -> i64 { entry: ret 0 }";
+        let m = cirka_mir::parse(FileId(0), src).unwrap();
+        for mode in [RunMode::Safe, RunMode::Fast] {
+            assert_eq!(
+                test_detail(capture(&m, mode, &[], "clean")),
+                None,
+                "{mode:?}"
+            );
         }
     }
 }

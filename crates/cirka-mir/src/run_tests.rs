@@ -852,3 +852,29 @@ entry:
         assert_eq!(r.stdout, want.trim_end_matches('\n'), "{mode:?}");
     }
 }
+
+/// `CIRKA_STACK_SIZE` is read as the native runtime reads it, and the
+/// margin that a run leaves unused fits small stacks (FEAT-0309).
+#[test]
+fn the_stack_size_is_read_as_the_runtime_reads_it() {
+    assert_eq!(parse_size("512M"), Some(512 << 20));
+    assert_eq!(parse_size("64k"), Some(64 << 10));
+    assert_eq!(parse_size("2g"), Some(2 << 30));
+    assert_eq!(parse_size("123"), Some(123));
+    assert_eq!(parse_size("x"), None);
+    assert_eq!(parse_size("+5"), None);
+    assert_eq!(parse_size("M"), None);
+    assert_eq!(parse_size(""), None);
+    assert_eq!(stack_margin(1 << 30), 64 << 20);
+    assert_eq!(stack_margin(16 << 20), 4 << 20);
+}
+
+/// Only the memory errors of a program are faults; the machine's own
+/// errors are not (FEAT-0309).
+#[test]
+fn memory_errors_are_told_from_errors_of_the_machine() {
+    assert!(is_memory_error("use after free of object #3"));
+    assert!(is_memory_error("double free of object #3"));
+    assert!(!is_memory_error("unknown function f"));
+    assert!(!is_memory_error("reuse token size mismatch"));
+}

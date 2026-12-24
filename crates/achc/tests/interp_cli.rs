@@ -25,6 +25,16 @@ fn expected(rel: &str, ext: &str) -> String {
 /// (the executable and the LLVM IR), so a run that built something is no
 /// `--interp` run.
 fn achc(args: &[&str], stdin: Option<&[u8]>, leak_check: bool) -> RunOutput {
+    achc_env(args, stdin, leak_check, &[])
+}
+
+/// [`achc`] with environment variables for the run.
+fn achc_env(
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    leak_check: bool,
+    env: &[(&str, &str)],
+) -> RunOutput {
     static CASE: AtomicUsize = AtomicUsize::new(0);
     let cwd = work_dir(
         "achc-interp-cli",
@@ -33,7 +43,7 @@ fn achc(args: &[&str], stdin: Option<&[u8]>, leak_check: bool) -> RunOutput {
     std::fs::remove_dir_all(&cwd).unwrap();
     std::fs::create_dir_all(&cwd).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_achc"));
-    cmd.args(args).current_dir(&cwd);
+    cmd.args(args).current_dir(&cwd).envs(env.iter().copied());
     if leak_check {
         cmd.env("CIRKA_LEAK_CHECK", "1");
     } else {
@@ -136,7 +146,14 @@ fn run_interp_reports_a_stack_overflow_as_native_code_does() {
          down :: Int -> Int\ndown n = 1 + down (n + 1)\n",
     );
     for interp in MODES {
-        let out = achc(&["run", interp, file.to_str().unwrap()], None, false);
+        // A small stack ends the run fast and uses little memory
+        // (`CIRKA_STACK_SIZE`, as for a native program).
+        let out = achc_env(
+            &["run", interp, file.to_str().unwrap()],
+            None,
+            false,
+            &[("CIRKA_STACK_SIZE", "16M")],
+        );
         assert_eq!(
             (out.code, out.stdout.as_str(), out.stderr.as_str()),
             (2, "before\n", "stack overflow\n"),

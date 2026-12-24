@@ -118,28 +118,34 @@ pub enum RunError {
     /// The program needs what only a native build has (a thread, the event
     /// loop, a C callback, ...): the message names the native build.
     Unsupported(String),
-    /// A memory error the machine detected (use after free, double free,
-    /// a null pointer given to C, ...). `stdout` is the output so far
-    /// when the run kept its output (a captured run); a streamed run has
-    /// written it already.
+    /// A memory error of the program that the machine detected (use after
+    /// free, double free, a null pointer given to C). `stdout` and `stderr`
+    /// are the output so far when the run kept its output (a captured
+    /// run); a streamed run has written it already.
     Fault {
         what: String,
         stdout: Option<String>,
+        stderr: Option<String>,
     },
+    /// A library the program links (`-l`) cannot be loaded: an error of
+    /// the environment (the message names the library).
+    Library(String),
     /// The program recursed deeper than the machine's stack allows
     /// (native code: `stack overflow`, exit status 2). The output before
     /// it, when the run kept it (captured; empty when streamed).
     StackOverflow { stdout: String, stderr: String },
-    /// The machine itself failed (no `main`, a panic of the host, a
-    /// library that cannot be loaded).
+    /// The machine itself failed: malformed MIR (an unknown function, a
+    /// wrong operand), no `main`, a panic of the host.
     Internal(String),
 }
 
 impl std::fmt::Display for RunError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            RunError::Unsupported(m) | RunError::Internal(m) => f.write_str(m),
-            RunError::Fault { what, stdout } => {
+            RunError::Unsupported(m) | RunError::Library(m) | RunError::Internal(m) => {
+                f.write_str(m)
+            }
+            RunError::Fault { what, stdout, .. } => {
                 write!(f, "memory fault: {what}")?;
                 match stdout {
                     Some(out) => write!(f, "\nstdout so far:\n{out}"),
@@ -159,11 +165,53 @@ impl From<RunError> for String {
     }
 }
 
-/// The size of the stack of the thread that runs a program, and how much
-/// of it is left unused when the program recurses too deep: the machine
-/// stops at `RUN_STACK - STACK_MARGIN` bytes (`Interp::check_stack`).
+/// The default size of the stack of the thread that runs a program: twice
+/// the native runtime's (512M), as the machine's frames are larger.
+/// `CIRKA_STACK_SIZE` sets it, as it does for a native program.
 const RUN_STACK: usize = 1 << 30;
-const STACK_MARGIN: usize = 64 << 20;
+
+/// The stack size of a run: `CIRKA_STACK_SIZE` (a number with an optional
+/// `k`, `m` or `g`, as the native runtime reads it, at least 1M), else
+/// [`RUN_STACK`].
+fn run_stack_size() -> usize {
+    std::env::var("CIRKA_STACK_SIZE")
+        .ok()
+        .and_then(|v| parse_size(&v))
+        .unwrap_or(RUN_STACK)
+        .max(1 << 20)
+}
+
+/// A size such as `512M` (the native runtime's `parse_size`).
+fn parse_size(s: &str) -> Option<usize> {
+    let (digits, mult) = match s.as_bytes().last()? {
+        b'k' | b'K' => (&s[..s.len() - 1], 1usize << 10),
+        b'm' | b'M' => (&s[..s.len() - 1], 1 << 20),
+        b'g' | b'G' => (&s[..s.len() - 1], 1 << 30),
+        _ => (s, 1),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<usize>().ok()?.checked_mul(mult)
+}
+
+/// What is left unused of a stack of `size` bytes when the program
+/// recurses too deep: the machine stops that far from its end
+/// (`Interp::check_stack`), so that what a call does between two checks
+/// (runtime functions, the clean-up after the error) still fits.
+fn stack_margin(size: usize) -> usize {
+    (64 << 20).min(size / 4)
+}
+
+/// Whether the fault message `msg` is a memory error of the program (use
+/// after free, double free, a null pointer given to C) and not an error
+/// of the machine (malformed MIR).
+fn is_memory_error(msg: &str) -> bool {
+    msg.starts_with("use after free")
+        || msg.starts_with("double free")
+        || msg.starts_with("cycle root")
+        || crate::ffi::is_memory_error(msg)
+}
 
 /// The standard streams of a streamed run (06-ir.md §2.7, FEAT-1035):
 /// the program reads its input from `stdin` as it asks for it and writes
@@ -471,6 +519,13 @@ impl<'m> Interp<'m> {
     /// to `stack_limit`: every call that recurses on the host stack
     /// (`call_rets`, the VM's `vm_call`) comes here first. The address of a
     /// local stands for the stack pointer.
+    ///
+    /// This is not `cirka_diagnostics::stack`, which the compilers use: its
+    /// budget is a thread-local and half of the stack, and the check sits
+    /// in the call path of every function of a program, where a field
+    /// compared with an address is cheaper; the run also needs the margin
+    /// of [`stack_margin`] and a flag that tells the overflow from other
+    /// faults.
     #[inline(always)]
     fn check_stack(&mut self) -> R<()> {
         let here = 0u8;
@@ -983,9 +1038,13 @@ impl<'m> Interp<'m> {
                 if let Some(msg) = self.unsupported.take() {
                     return Err(RunError::Unsupported(msg));
                 }
+                if !is_memory_error(&f) {
+                    return Err(RunError::Internal(f));
+                }
                 return Err(RunError::Fault {
                     what: f,
                     stdout: kept.then(|| text(&self.out)),
+                    stderr: kept.then(|| text(&self.err)),
                 });
             }
         };
@@ -3247,8 +3306,9 @@ pub fn execute<A: AsRef<[u8]> + Sync>(
 /// uncaught errors are written as `<prog_name>: <message>` and
 /// `getProgName` returns it, as a native program does with its file name;
 /// `None` keeps `panic: ` and `prog`. A program that recurses too deep
-/// ends with [`RunError::StackOverflow`] (the thread has a stack of
-/// 1 GiB, of which all but 64 MiB may be used).
+/// ends with [`RunError::StackOverflow`] (the thread's stack is
+/// `CIRKA_STACK_SIZE`, default 1 GiB, of which all but 64 MiB, or a
+/// quarter of a small stack, may be used).
 pub fn execute_with<A: AsRef<[u8]> + Sync>(
     m: &Module,
     mode: RunMode,
@@ -3257,24 +3317,39 @@ pub fn execute_with<A: AsRef<[u8]> + Sync>(
     fuel: u64,
     prog_name: Option<&str>,
 ) -> Result<RunResult, RunError> {
+    execute_with_stack(m, mode, args, io, fuel, prog_name, run_stack_size())
+}
+
+/// [`execute_with`] on a thread whose stack has `stack` bytes (the default
+/// is `CIRKA_STACK_SIZE`, else 1 GiB): the program ends with a stack
+/// overflow when it has used all but [`stack_margin`] of it.
+pub fn execute_with_stack<A: AsRef<[u8]> + Sync>(
+    m: &Module,
+    mode: RunMode,
+    args: &[A],
+    io: Io<'_>,
+    fuel: u64,
+    prog_name: Option<&str>,
+    stack: usize,
+) -> Result<RunResult, RunError> {
     let prog = match mode {
         RunMode::Fast => Some(crate::bytecode::compile(m).map_err(RunError::Internal)?),
         RunMode::Safe => None,
     };
-    load_libs(m).map_err(RunError::Internal)?;
+    load_libs(m).map_err(RunError::Library)?;
     let what = match mode {
         RunMode::Fast => "VM",
         RunMode::Safe => "interpreter",
     };
     std::thread::scope(|s| {
         std::thread::Builder::new()
-            .stack_size(RUN_STACK)
+            .stack_size(stack)
             .spawn_scoped(s, move || {
                 // The address of a local at the top of the stack.
                 let top = 0u8;
                 let top = std::ptr::addr_of!(top) as usize;
                 let mut it = Interp::new(m).with_args(args);
-                it.stack_limit = top.saturating_sub(RUN_STACK - STACK_MARGIN);
+                it.stack_limit = top.saturating_sub(stack - stack_margin(stack));
                 it.prog_name = prog_name.map(str::to_string);
                 match io {
                     Io::Captured(stdin) => it.stdin = stdin.to_vec(),

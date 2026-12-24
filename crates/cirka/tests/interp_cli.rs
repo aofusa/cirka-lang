@@ -35,6 +35,11 @@ fn syntax_flag(path: &std::path::Path) -> Option<String> {
 /// build writes `_build/<name>/` (the executable and the LLVM IR), so a
 /// run that built something is no `--interp` run.
 fn cirka(args: &[&str], stdin: Option<&[u8]>) -> RunOutput {
+    cirka_env(args, stdin, &[])
+}
+
+/// [`cirka`] with environment variables for the run.
+fn cirka_env(args: &[&str], stdin: Option<&[u8]>, env: &[(&str, &str)]) -> RunOutput {
     static CASE: AtomicUsize = AtomicUsize::new(0);
     let cwd = work_dir(
         "cirka-interp-cli",
@@ -45,7 +50,8 @@ fn cirka(args: &[&str], stdin: Option<&[u8]>) -> RunOutput {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cirka"));
     cmd.args(args)
         .current_dir(&cwd)
-        .env_remove("CIRKA_LEAK_CHECK");
+        .env_remove("CIRKA_LEAK_CHECK")
+        .envs(env.iter().copied());
     let out = run_with_stdin(cmd, stdin).unwrap();
     let left: Vec<_> = std::fs::read_dir(&cwd)
         .unwrap()
@@ -270,7 +276,11 @@ test \"a test that passes\" { assert (1 == 1) \"one\" }
 ",
     );
     for interp in MODES {
-        let out = cirka(&["test", interp, file.to_str().unwrap()], None);
+        let out = cirka_env(
+            &["test", interp, file.to_str().unwrap()],
+            None,
+            &[("CIRKA_STACK_SIZE", "16M")],
+        );
         assert_eq!(out.code, 1, "{interp}: {}", out.stderr);
         assert_eq!(
             out.stdout,
@@ -425,7 +435,13 @@ fn main() -> IO () do {
 ",
     );
     for interp in MODES {
-        let out = cirka(&["run", interp, file.to_str().unwrap()], None);
+        // A small stack ends the run fast and uses little memory
+        // (`CIRKA_STACK_SIZE`, as for a native program).
+        let out = cirka_env(
+            &["run", interp, file.to_str().unwrap()],
+            None,
+            &[("CIRKA_STACK_SIZE", "16M")],
+        );
         assert_eq!(
             (out.code, out.stdout.as_str(), out.stderr.as_str()),
             (2, "before\n", "stack overflow\n"),
