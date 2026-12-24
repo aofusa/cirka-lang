@@ -140,7 +140,10 @@ mod tests {
         std::fs::create_dir_all(lib.join("core")).unwrap();
         std::fs::write(lib.join("core/Prelude.cirka"), "").unwrap();
         let deep = root.join("docs/artifacts/cross/windows/cirka.exe");
-        let other = std::env::temp_dir().join(format!("cirka-no-checkout-{}", std::process::id()));
+        // A relative start: its ancestors are itself and the empty path, so
+        // the walk never leaves the test's directory (`TMPDIR` may lie in a
+        // checkout, where the real `lib/cirkalang` would be found).
+        let other = PathBuf::from(format!("cirka-no-checkout-{}", std::process::id()));
         let found = find_upwards(
             &[other.clone(), deep],
             "lib/cirkalang",

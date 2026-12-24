@@ -35,6 +35,10 @@ unsafe extern "C" {
     fn __errno_location() -> *mut c_int;
     #[cfg(target_os = "macos")]
     fn __error() -> *mut c_int;
+    #[cfg(target_os = "macos")]
+    fn gethostname(name: *mut c_char, len: usize) -> c_int;
+    #[cfg(target_os = "macos")]
+    fn strerror_r(errnum: c_int, buf: *mut c_char, len: usize) -> c_int;
     fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
     fn poll(fds: *mut PollFd, nfds: Nfds, timeout: c_int) -> c_int;
 }
@@ -243,6 +247,43 @@ pub fn load_library(path: &std::path::Path) -> Result<(), String> {
     ))
 }
 
+#[cfg(windows)]
+#[link(name = "bcrypt")]
+unsafe extern "system" {
+    fn BCryptGenRandom(
+        algorithm: *mut std::ffi::c_void,
+        buffer: *mut u8,
+        len: u32,
+        flags: u32,
+    ) -> i32;
+}
+
+/// `BCRYPT_USE_SYSTEM_PREFERRED_RNG`: no algorithm handle, the system's.
+#[cfg(windows)]
+const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x2;
+
+/// Eight random bytes from the system's random number generator
+/// (`BCryptGenRandom`), as `/dev/urandom` gives them on Unix.
+#[cfg(windows)]
+pub fn random_u64() -> Result<u64, String> {
+    let mut b = [0u8; 8];
+    // SAFETY: `b` is writable for the 8 bytes given; with the flag
+    // `BCRYPT_USE_SYSTEM_PREFERRED_RNG` the algorithm handle must be null.
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            b.as_mut_ptr(),
+            b.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    // An NTSTATUS: 0 and the positive values are success.
+    if status < 0 {
+        return Err(format!("BCryptGenRandom failed (NTSTATUS {status:#x})"));
+    }
+    Ok(u64::from_ne_bytes(b))
+}
+
 /// The address of this thread's `errno`.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn errno_ptr() -> *mut c_int {
@@ -257,6 +298,41 @@ fn errno_ptr() -> *mut c_int {
     // SAFETY: macOS's `__error` takes no argument and returns the address
     // of this thread's `errno`.
     unsafe { __error() }
+}
+
+/// The host name, as `gethostname(3)` gives it (where there is no
+/// `/proc/sys/kernel/hostname`).
+#[cfg(target_os = "macos")]
+pub fn hostname() -> std::io::Result<Vec<u8>> {
+    let mut buf = [0 as c_char; 256];
+    // SAFETY: `buf` is writable for the `len` bytes given; `gethostname`
+    // writes at most that many and ends the name with a NUL when it fits.
+    if unsafe { gethostname(buf.as_mut_ptr(), buf.len() - 1) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // The last byte stays 0, so that the name is always terminated.
+    // SAFETY: `buf` holds a NUL-terminated string (see above).
+    Ok(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_bytes().to_vec())
+}
+
+/// The C library's text for the error number `e` (`strerror_r`): `None`
+/// for a number it rejects.
+#[cfg(target_os = "macos")]
+pub fn strerror(e: i64) -> Option<String> {
+    let n = c_int::try_from(e).ok()?;
+    let mut buf = [0 as c_char; 256];
+    // SAFETY: `buf` is writable for the `len` bytes given; the XSI
+    // `strerror_r` of macOS writes a NUL-terminated text of at most that
+    // size on success (0).
+    if unsafe { strerror_r(n, buf.as_mut_ptr(), buf.len()) } != 0 {
+        return None;
+    }
+    // SAFETY: as above.
+    Some(
+        unsafe { CStr::from_ptr(buf.as_ptr()) }
+            .to_string_lossy()
+            .into_owned(),
+    )
 }
 
 /// The C library's `errno` of this thread.

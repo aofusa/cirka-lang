@@ -3121,16 +3121,12 @@ impl Interp<'_> {
                         .map_err(|e| Exit::Panic(format!("getrandom failed: {e}")))?;
                     b
                 };
-                // No `/dev/urandom`: std's `RandomState` is seeded by the
-                // system's random source (`BCryptGenRandom`).
+                // No `/dev/urandom`: the system's generator
+                // (`BCryptGenRandom`).
                 #[cfg(not(unix))]
-                let b = {
-                    use std::hash::{BuildHasher, Hasher};
-                    std::hash::RandomState::new()
-                        .build_hasher()
-                        .finish()
-                        .to_ne_bytes()
-                };
+                let b = crate::ffi::random_u64()
+                    .map_err(|e| Exit::Panic(format!("getrandom failed: {e}")))?
+                    .to_ne_bytes();
                 Ok(Val::I(i64::from_ne_bytes(b)))
             })(),
             "cirka_cstring_new" => (|| {
@@ -3211,6 +3207,12 @@ fn read_text(f: &mut std::fs::File, max: usize, buf: &mut Vec<u8>) -> std::io::R
 
 /// The runtime's text for an error number (`cirka_strerror`).
 fn strerror(e: i64) -> String {
+    // The table is glibc's; macOS numbers differ above 34, so its own
+    // text is used (a number it rejects falls back to the table).
+    #[cfg(target_os = "macos")]
+    if let Some(t) = crate::ffi::strerror(e) {
+        return t;
+    }
     match usize::try_from(e)
         .ok()
         .and_then(|i| errno_text::ERRNO_TEXT.get(i))
