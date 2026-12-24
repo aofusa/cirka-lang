@@ -108,6 +108,49 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module out.ll -lm <runtime
   効果が小さく混在し (n-body -3 %、array-sort +2 %、HTTP サーバは変わらない)、`-O2` のリンクが数倍かかるので既定にしない。
   確保・大きさのわかる解放・`errno` の熱い経路は生成コードで行う (FEAT-1027)。
 
+### 4.1 ライブラリの出力 (FEAT-1040、ADR-236・ADR-237)
+
+`build --emit=obj|staticlib|cdylib` は C などから呼ぶライブラリを作る (`cirka`・`achc`)。`run`・`test`・`check` はこれらを拒否する。
+`-o` がなければ、名前は `<stem>.o`・`lib<stem>.a`・`lib<stem>.so`。ランタイムは release か debug で、`--runtime=tsan` は拒否する。
+
+コード生成はライブラリ様式 (`cirka_codegen_llvm::Options::library`) で行う。
+
+- `cirka_main` を作らない。プログラムに `main` があっても、ほかと同じ内部の関数になる。
+- `cirka_main` が `main` の前にすること (捕まらなかった例外のフックの登録・アンワインドの様式・循環回収) は
+  `define hidden void @cirka_module_init()` に置き、ランタイムの最初の `cirka_rt_init` が呼ぶ (05-runtime.md §7.1)。
+- ランタイムが参照する `cirka_call_1`・`cirka_caf_roots`・`cirka_caf_count` は hidden にする。
+- スレッドローカルな領域は local-exec にしない。ランタイムのブロックは local-dynamic で宣言し、その番地を返す
+  `define hidden ptr @cirka_tls_addr()` を定義する。ランタイムはこの関数でブロックを読む (ADR-237、05-runtime.md §9.2)。
+  `@cirka.xargs` も local-dynamic にする。
+- 実行ファイル (`--emit=exe`) の IR は変えない。単体テスト (`executable_ir_keeps_its_text_without_library_mode`) が、
+  ライブラリ様式で変わる行の実行ファイルでの文字列を固定する。
+
+ライブラリはランタイムのライブラリ用の様式 (`target/rt-pic`・`target/rt-pic-debug`。`CIRKA_RUNTIME_DIR` なら `pic/`・`pic-debug/`) と組み合わせる。
+この様式は `-C relocation-model=pic --cfg cirka_lib` で作り、C の `main` を持たない (`scripts/build-runtime.sh`)。
+
+```
+# obj: モジュールだけ。利用者がランタイムのライブラリ用の様式とリンクする
+$CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -c out.ll -o <stem>.o
+# staticlib: ランタイムのアーカイブの写しに、モジュールのオブジェクトを足す
+$CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -c out.ll -o <work>/lib<stem>.o
+cp <runtime-pic>/libcirka_rt.a lib<stem>.a
+$CIRKA_AR qs lib<stem>.a <work>/lib<stem>.o
+# cdylib: ランタイムの C API だけを動的な記号にする
+$CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -shared out.ll -lm <runtime-pic>/libcirka_rt.a \
+    -lm -lpthread -Wl,--gc-sections -Wl,--version-script=<work>/exports.map \
+    -Wl,--undefined=cirka_rt_init -Wl,--undefined=cirka_rt_shutdown -Wl,-soname,lib<stem>.so -o lib<stem>.so
+```
+
+- `staticlib` は `cc main.c lib<stem>.a -lm -lpthread` でリンクできる。アーカイブの書き込みは `CIRKA_AR` (`llvm-ar`) で行う。
+- `cdylib` のバージョンスクリプトは `{ global: cirka_rt_init; cirka_rt_shutdown; local: *; };`。ランタイムとモジュールの
+  ほかの記号は局所的になるので、1 つのプロセスに 2 つの Cirka の共有ライブラリを読み込んでも衝突しない。
+  `--undefined` は、モジュールが API を参照しなくてもアーカイブから取り出させ、`--gc-sections` から守る。
+  第 2 ラウンドで書き出した関数 (export) も動的な記号に加える。
+- 1 つの実行ファイルにリンクできる Cirka の静的なライブラリ (`obj`・`staticlib`) は 1 つまで (ランタイムの記号が重なる)。
+- `staticlib` の中では、モジュールの数学関数の呼び出しが、同じアーカイブの compiler-builtins の弱い記号に解決されうる
+  (BUG-0028 と同じ問題。[BUG-0154](../tasks/bugs/BUG-0154-staticlib-math-from-compiler-builtins.md))。
+- 共有ライブラリの `dlclose` はまだ扱わない (止めたスレッドプールのスレッドが、最後の数命令を実行中かもしれない)。
+
 ## 5. デバッグ情報
 
 第一段階後半で DWARF の行情報を出力する (`-g`)。MIR の各命令は Core/ソースの `Span` を保持しているため、それを `!dbg` に変換する。

@@ -1,0 +1,42 @@
+# BUG-0154: `--emit=staticlib` の中で、モジュールの数学関数が compiler-builtins の弱い記号に解決されうる
+
+- 状態: todo
+- 重大度: minor
+- 発見箇所: FEAT-1040 (P2B-1 第 1 ラウンド、設計の検討)
+- 関連: FEAT-1040, BUG-0028
+
+## 現象
+
+`--emit=staticlib` の `lib<stem>.a` は、ランタイムのアーカイブの写しにモジュールのオブジェクトを足したもの (07-backend.md §4.1)。
+ランタイムのアーカイブには、Rust の compiler-builtins の数学関数 (`cbrt`・`fma`・`floor` など) が弱い記号として入っている。
+モジュールがこれらを呼ぶと、ホストのリンク (`cc main.c lib<stem>.a -lm -lpthread`) で、リンカがアーカイブを走査する間に
+同じアーカイブの弱い記号に解決しうる。すると、C ライブラリの関数と結果や性能が変わる (BUG-0028 と同じ問題)。
+
+実行ファイルと `cdylib` では、`-lm` をランタイムより前に置くので起きない。
+
+## 再現手順
+
+```sh
+# 数学関数 (例: floor) を呼ぶプログラムで
+cirka build --emit=staticlib -o libm_user.a m_user.cirka
+cc main.c libm_user.a -lm -lpthread -Wl,-Map,out.map
+# out.map で floor がアーカイブのメンバから来ていないかを見る
+```
+
+## 期待される動作
+
+モジュールの数学関数の呼び出しは、C ライブラリ (libm) の関数に解決される。
+
+## 原因
+
+アーカイブの中の解決の順序 (未定義の記号を、同じアーカイブのメンバで先に解決する)。
+
+## 修正
+
+- [ ] 回帰テストを追加
+- [ ] 修正 (案: アーカイブに入れる前にランタイムの compiler-builtins の数学関数を局所化する (`llvm-objcopy --localize-symbol`)、
+      またはモジュールとランタイムを `ld -r` で 1 つのオブジェクトにまとめ、数学関数を未定義のまま残す)
+
+## メモ
+
+- 2026-12-24 に FEAT-1040 の作業中に起票した。

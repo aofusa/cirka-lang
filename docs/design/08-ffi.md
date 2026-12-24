@@ -423,3 +423,41 @@ impl Release File where
 | syscall | libc の syscall ラッパ、シグナルハンドラ (コールバック)、`mmap` | FEAT-0242 |
 | Vulkan (Docker 内は compute のみ。GUI は遠隔環境で任意、[15-gpu-and-remote.md](15-gpu-and-remote.md)) | 構造体・共用体の値渡しとアラインメント、ポインタの配列、ハンドル型 (64bit 不透明値) を `LType` として RAII 管理、関数ポインタの取得 (`vkGetInstanceProcAddr`)、コールバック (デバッグメッセンジャ)、大きなヘッダの bindgen | FEAT-0047, 0048, 0250, 0251, 0290 |
 | 数値計算 | BLAS/LAPACK への配列の受け渡し (借用ポインタ、行優先/列優先) | FEAT-0252 |
+
+## 10. C から Cirka を呼ぶ (Phase 2B)
+
+Phase 2B では、Cirka のコードを C (と C の ABI で呼べる Rust・Python など) から呼べるようにする。
+
+### 10.1 ライブラリの出力とランタイムの API (FEAT-1040 第 1 ラウンド)
+
+- `build --emit=obj|staticlib|cdylib` で、オブジェクト・静的ライブラリ・共有ライブラリを作る (07-backend.md §4.1、ADR-236)。
+  静的ライブラリと共有ライブラリはランタイムを含む。オブジェクトは、ランタイムのライブラリ用の様式と一緒にリンクする。
+- ホストは Cirka のコードを使う前に `cirka_rt_init`、使い終わったら `cirka_rt_shutdown` を呼ぶ (`cirka_lib.h`、05-runtime.md §7.1、ADR-238)。
+  2 つは参照カウント付きで、どのスレッドから何度呼んでもよい。
+
+```c
+#include "cirka_lib.h"   /* crates/cirka-runtime/include */
+
+int main(void) {
+    cirka_rt_init();
+    /* ... Cirka の関数を呼ぶ (第 2 ラウンド) ... */
+    cirka_rt_shutdown();
+    return 0;
+}
+```
+
+```sh
+cirka build --emit=staticlib -o libanswer.a answer.cirka
+cc -Icrates/cirka-runtime/include main.c libanswer.a -lm -lpthread
+cirka build --emit=cdylib -o libanswer.so answer.cirka
+cc -Icrates/cirka-runtime/include main.c -L. -lanswer -Wl,-rpath,. -lpthread
+```
+
+- 共有ライブラリの動的な記号は、ランタイムの API (と第 2 ラウンドで書き出す関数) だけ。
+- Cirka のコードは呼び出し側のスタックで動き、ランタイムはシグナルハンドラを入れない。
+- この段階では、致命的な誤り (ランタイムの内部の誤り・捕まらなかった Cirka の例外) はプロセスを終える。
+
+### 10.2 これから (P2B-2 以降)
+
+- C の名前で呼べる関数の書き出し (export) と、その C の ABI の入口 (FEAT-1040 第 2 ラウンド)。
+- C との境界での例外と致命的な誤りの扱い、値の受け渡しの規則。
