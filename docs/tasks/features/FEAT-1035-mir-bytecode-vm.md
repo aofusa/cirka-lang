@@ -1,6 +1,6 @@
 # FEAT-1035: 共通 MIR の高速なバイトコード VM とストリーミング I/O
 
-- 状態: todo
+- 状態: in-progress
 - トラック: 共通基盤
 - マイルストーン: SX 共通基盤の拡張 (各トラックの必要に応じて)
 - 優先度: P1
@@ -59,3 +59,13 @@
   - 外部クレート (libffi など) を使わないので、動的な FFI で扱うシグネチャ (整数・ポインタ・浮動小数点の引数の数と並び) を限り、
     その範囲を仕様に書く。
   - 計測はすべて Docker のコンテナの中で行う。
+- P2A-VM1 (バイトコードの変換と VM の核、2026-12-24):
+  - 変換は `crates/cirka-mir/src/bytecode.rs`、実行は `crates/cirka-mir/src/vm.rs` (`interp` の子のモジュール、公開名は
+    `cirka_mir::vm`)。新しいクレートは作らない (ADR-180)。設計は [06-ir.md](../../design/06-ir.md) §2.6、ADR-180〜182。
+  - VM はインタプリタの機械 (ヒープ・オブジェクト・RC・eval/apply・サンク・例外と後始末・ランタイムの関数) を共有し、
+    関数の本体の実行だけを置き換える。確保・解放・再利用の回数と出力はインタプリタと同じになる。解放した枠は再利用する。
+  - 入口は `cirka_mir::vm::run` / `run_with_args` と `cirka-mir vm foo.mir`。テストは `tests/mir.rs` の `mir_run_vm`
+    (run・perceus のすべてをインタプリタと比べる。`skip-backend: interp` は参照がないので飛ばす) と、`bytecode.rs`・`vm.rs` の
+    単体テスト。
+  - 残り: ストリーミング I/O・`Std.*` の extern・`dlopen` の FFI・`fast` / `safe` の切り替え (P2A-VM2)、Docker での計測
+    (P2A-VM3)。受け入れ条件の印は CI と計測の後に付ける。

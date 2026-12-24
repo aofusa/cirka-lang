@@ -38,6 +38,7 @@
 ```
 
 MIR には **インタプリタ** (`cirka-mir::interp`) を用意し、コード生成の参照実装・テストのオラクルとする。
+ビルドなしで速く実行するために、同じ機械の上で動く **バイトコード VM** (`cirka-mir::vm`、06-ir.md §2.6) も置く。
 
 ## 2. 参考にした実装との対応
 
@@ -60,7 +61,7 @@ MIR には **インタプリタ** (`cirka-mir::interp`) を用意し、コード
 | **共通基盤** | | | |
 | `cirka-diagnostics` | lib | ソース位置 (`Span`, `FileId`)、診断の構築と表示 (人向けと JSON Lines。`json`、FEAT-0306) | |
 | `cirka-core` | lib | 共通 Core・Core Lint・プリティプリンタ・最適化パス | diagnostics |
-| `cirka-mir` | lib | MIR・テキスト形式・Core→MIR・Perceus・検証器・インタプリタ | core |
+| `cirka-mir` | lib | MIR・テキスト形式・Core→MIR・Perceus・検証器・インタプリタ・バイトコード VM (06-ir.md §2.6) | core |
 | `cirka-codegen-llvm` | lib | MIR → LLVM IR テキスト | mir |
 | `cirka-runtime` | staticlib (`#![no_std]`) | オブジェクト表現・RC・アロケータ・サンク・I/O・スレッド・起動 | `libc` のみ |
 | `cirka-bigint` | lib (`#![no_std]`) | 多倍長整数の演算 (加減乗除・10 進変換・`f64` との正確な変換)。確保をせず呼び出し側のバッファに書く。ランタイムと MIR インタプリタが共有 | なし |
