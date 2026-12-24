@@ -174,7 +174,7 @@ Hello from aCHC
 - パッケージは `achc.toml` で指定します (`[package]` の `name`・`main`・`source-dirs`、`[compiler]` の `ownership` など)。
 - 所有権の診断の水準は `--ownership=off|warn|strict` で選びます (既定は `warn`)。
 - `achc run --interp`・`--watch`・`achc repl` は `cirka` と同じ働きです ([book/07-testing-and-debugging.md](book/07-testing-and-debugging.md) の「インタプリタと REPL」)。
-  `achc` には `test` がないので、`--interp` と `--watch` は `run` だけに付けます。`achc repl` では、`:verify` は使えません。
+  `achc` には `achc test` (`cirka test` に当たるコマンド) がないので、`--interp` と `--watch` は `run` だけに付けます。`achc repl` では、`:verify` は使えません。
 
 `achc repl` の会話の例です (`>` の行が入力、それ以外は出力です。このページの記録も doctest が検査します)。
 

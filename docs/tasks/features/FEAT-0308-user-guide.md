@@ -175,4 +175,8 @@ docs/guide/
 - 要 bless のテストはない (期待出力はすべて手で書いた。`output` と記録は既存のテストの出力から写した)。
 - 確信が薄い所 (CI で見る): `,native` のブロックの `--interp` が本当に `Unsupported` で終わること。`fast` が `output` のブロックと全ブロックで一致すること。`achc-repl` の記録 (`data T = A | B deriving Show` の後の `B`)。
   `Mutex` つきの `Out` を介した出力が、今までの標準出力への直接の書き込みと同じ順に出ること (`<tool> repl` の既存の統合テストが見る)。
+- round 2 (レビューの指摘): 記録の検査を強めた。`run_session_counted` が、セッションが報告した誤り (診断・ツールの誤り・終了コードが 0 でない実行) の数を返し、0 でなければ記録を失敗にする (`,errors` のような印は、誤りを見せる記録がないので足さない)。
+  `:{` が閉じていない記録と、最後の入力が続いたままの記録も失敗にする (`finished`)。README に、空行と `> `・`| ` で始まる出力の行は書けないと明記した。`native` の失敗の案内は「info string に `,native` を足す」にした。
+  本文: `MVar` の待ちは `--interp` でも動き、止まる場合は `panic` で終わる (book/07・`06-ir.md`)。`native` の例は 3 つを除く、`CIRKA_STACK_SIZE` の既定は `--interp` のもの、`achc repl` の複数行、`achc test` がないこと。
+  修正しない: 各ケースの VM の 1 GiB のスタック (`interp::capture` は `CIRKA_STACK_SIZE` を読むので、1 行では変えられない。CI の実行も同じ)。要 bless のテストはない。
 
