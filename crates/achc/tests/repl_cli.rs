@@ -1,9 +1,13 @@
 //! `achc repl` through its standard input (FEAT-0309, ADR-217): Haskell
 //! declarations and expressions, evaluated by a generated `main`.
 
-use cirka_testkit::{RunOutput, run_with_stdin, work_dir};
+use cirka_testkit::{RunOutput, run_with_stdin_timeout, work_dir};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+/// The longest wait: a loop that does not end fails the test.
+const WAIT: Duration = Duration::from_secs(60);
 
 fn achc_repl(stdin: &str) -> RunOutput {
     static CASE: AtomicUsize = AtomicUsize::new(0);
@@ -17,7 +21,7 @@ fn achc_repl(stdin: &str) -> RunOutput {
     cmd.arg("repl")
         .current_dir(&cwd)
         .env_remove("CIRKA_LEAK_CHECK");
-    run_with_stdin(cmd, Some(stdin.as_bytes())).unwrap()
+    run_with_stdin_timeout(cmd, Some(stdin.as_bytes()), WAIT).unwrap()
 }
 
 #[test]
@@ -63,6 +67,91 @@ fn type_load_and_errors() {
     assert!(
         err.contains("achc: `:verify` is not available in `achc repl`"),
         "{err}"
+    );
+    assert_eq!(out.code, 0);
+}
+
+#[test]
+fn check_stats_reload_and_errors() {
+    let out = achc_repl(
+        "double x = x * 2
+:check
+:stats
+double 4
+:stats
+f x = = 1
+
+let z = undefinedName
+:reload
+1 + 1
+",
+    );
+    let lines: Vec<&str> = out.stdout.lines().collect();
+    assert_eq!(
+        lines[..3],
+        ["ok", "no evaluation yet", "8"],
+        "{}",
+        out.stderr
+    );
+    let names: Vec<&str> = lines[3..8]
+        .iter()
+        .map(|l| l.split(':').next().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["allocations", "frees", "most live", "leaked", "steps"]
+    );
+    assert_eq!(lines[8..], ["2"], "{}", out.stderr);
+    let err = &out.stderr;
+    // The parse error (line 6) and the unknown name (line 8).
+    assert!(err.contains("<repl>:6:"), "{err}");
+    assert!(err.contains("<repl>:8:"), "{err}");
+    assert!(err.contains("achc: no file is loaded\n"), "{err}");
+    assert!(!err.contains("internal compiler error"), "{err}");
+    assert_eq!(out.code, 0);
+}
+
+/// An annotated expression is an expression, an infix definition is named
+/// by its operator, a value without `Show` is evaluated, and the session's
+/// definitions hide what the Prelude and the loaded module export.
+#[test]
+fn names_annotations_and_hiding() {
+    let dir = work_dir("achc-repl-cli", "shapes");
+    let file = dir.join("Shapes.hs");
+    std::fs::write(
+        &file,
+        "module Shapes where\n\nsquare :: Int -> Int\nsquare x = x * x\n",
+    )
+    .unwrap();
+    let out = achc_repl(&format!(
+        "read \"5\" :: Int
+length [1, 2, 3] :: Int
+x <+> y = x + y
+3 <+> 4
+a <+> b = a * b
+3 <+> 4
+data T = A
+A
+lookup n = n + 1
+lookup 41
+:load {}
+square 3
+square x = x + 1000
+square 3
+it = 5
+",
+        file.display()
+    ));
+    assert_eq!(
+        out.stdout, "5\n3\n7\n12\n<value> : T\n42\n9\n1003\n",
+        "{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr
+            .contains("achc: `it` cannot be defined in the repl\n"),
+        "{}",
+        out.stderr
     );
     assert_eq!(out.code, 0);
 }

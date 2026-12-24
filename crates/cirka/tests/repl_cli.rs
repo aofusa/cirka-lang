@@ -3,7 +3,7 @@
 //! stdout has only what the inputs print. Diagnostics go to stderr, and
 //! the loop goes on after them.
 
-use cirka_testkit::{RunOutput, exit_code, run_with_stdin, work_dir};
+use cirka_testkit::{RunOutput, exit_code, run_with_stdin_timeout, work_dir};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -36,7 +36,8 @@ fn repl(args: &[&str], stdin: &str) -> RunOutput {
         .args(args)
         .current_dir(&cwd)
         .env_remove("CIRKA_LEAK_CHECK");
-    let out = run_with_stdin(cmd, Some(stdin.as_bytes())).unwrap();
+    // A loop that does not end fails the test: the process is killed.
+    let out = run_with_stdin_timeout(cmd, Some(stdin.as_bytes()), WAIT).unwrap();
     let left: Vec<_> = std::fs::read_dir(&cwd)
         .unwrap()
         .map(|e| e.unwrap().file_name())
@@ -151,8 +152,9 @@ m
     assert_eq!((out.code, out.stderr.as_str()), (0, ""));
 }
 
+/// Only that the modes are accepted and evaluate: the output is the same.
 #[test]
-fn every_mode_evaluates() {
+fn every_interp_mode_is_accepted() {
     for mode in ["--interp", "--interp=fast", "--interp=safe"] {
         let out = repl(&[mode], "fn f(x : Int) -> Int { x + 1 }\nf 1\n");
         assert_eq!(out.stdout, "2\n", "{mode}: {}", out.stderr);
@@ -295,6 +297,8 @@ fn invalid_inputs_do_not_stop_the_loop() {
     assert_eq!(out.stdout, "2\n", "{}", out.stderr);
     let err = &out.stderr;
     assert!(err.starts_with("error"), "{err}");
+    // The parse error is at line 1, the type error at line 3.
+    assert!(err.contains("<repl>:1:"), "{err}");
     assert!(err.contains("<repl>:3:"), "{err}");
     assert!(
         err.contains("cirka: unknown command `:bogus`\n`:help` lists the commands\n"),
@@ -348,6 +352,15 @@ sumTo 4
 
 #[test]
 fn usage_errors() {
+    // Options of `build` and of native runs are not options of `repl`.
+    let out = repl(&["--runtime=debug"], "");
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("`--runtime=debug` is not an option of `repl`"),
+        "{}",
+        out.stderr
+    );
     let out = repl(&["--bogus"], "");
     assert_eq!(out.code, 2);
     assert!(
@@ -363,4 +376,189 @@ fn usage_errors() {
         "{}",
         out.stderr
     );
+}
+
+/// A test block is checked before it is kept: a broken one is refused with
+/// its diagnostic, and the session still checks.
+#[test]
+fn a_broken_test_block_is_refused() {
+    let out = repl(
+        &[],
+        "test \"bad\" { 1 + True }
+fn one() -> Int { 1 }
+:check
+one
+test \"good\" { pure () }
+:check
+",
+    );
+    assert_eq!(out.stdout, "ok\n1\nok\n", "{}", out.stderr);
+    assert!(out.stderr.starts_with("error"), "{}", out.stderr);
+    assert!(out.stderr.contains("<repl>:1:"), "{}", out.stderr);
+    assert_eq!(out.code, 0);
+}
+
+/// A value of a type without `Show` is evaluated and shown as
+/// `<value> : T` (ADR-217).
+#[test]
+fn a_value_without_show_is_not_printed() {
+    let out = repl(
+        &[],
+        "data Shape { Circle Int; }
+Circle 1
+fn same(s : Shape) -> Shape { s }
+same (Circle 2)
+1
+",
+    );
+    assert_eq!(
+        out.stdout, "<value> : Shape\n<value> : Shape\n1\n",
+        "{}",
+        out.stderr
+    );
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+}
+
+/// An input that defines several names is replaced as a whole when one
+/// of them is defined again; the rest it defined goes, with a note.
+#[test]
+fn an_input_of_several_definitions_is_replaced_as_a_whole() {
+    let out = repl(
+        &[],
+        ":{
+fn a() -> Int { 1 }
+fn b() -> Int { 2 }
+:}
+fn a() -> Int { 3 }
+a
+b
+",
+    );
+    assert_eq!(out.stdout, "3\n", "{}", out.stderr);
+    assert!(
+        out.stderr.contains(
+            "note: `a`, `b` (line 2) is replaced: the same input defined `b`, which is removed too"
+        ),
+        "{}",
+        out.stderr
+    );
+    // `b` is gone: its use is an error at line 7.
+    assert!(out.stderr.contains("<repl>:7:"), "{}", out.stderr);
+    assert_eq!(out.code, 0);
+}
+
+/// The names of the generated `main` and probe cannot be defined.
+#[test]
+fn names_of_the_session_are_refused() {
+    let out = repl(&[], "fn it() -> Int { 1 }\nlet main = 2\n1\n");
+    assert_eq!(out.stdout, "1\n", "{}", out.stderr);
+    assert!(
+        out.stderr
+            .contains("cirka: `it` cannot be defined in the repl\n"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr
+            .contains("cirka: `main` cannot be defined in the repl\n"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(out.code, 0);
+}
+
+#[test]
+fn verify_and_help() {
+    let out = repl(&[], ":verify\n:help\n");
+    // `ok`, or what `cirka check` says when Z3 is missing.
+    let help = out.stdout.find("commands:\n  EXPR").expect("the help");
+    let before = &out.stdout[..help];
+    assert!(
+        before == "ok\n" || !out.stderr.is_empty(),
+        "{}{}",
+        out.stdout,
+        out.stderr
+    );
+    assert!(!out.stderr.contains("internal compiler error"));
+    assert_eq!(out.code, 0);
+}
+
+#[test]
+fn reload_needs_a_loaded_file_and_load_drops_definitions() {
+    let dir = fresh_dir("drop");
+    let file = dir.join("Shapes.cirka");
+    std::fs::write(&file, "module Shapes;\n\nfn size() -> Int { 7 }\n").unwrap();
+    let out = repl(
+        &[],
+        &format!(
+            ":reload\nfn one() -> Int {{ 1 }}\n:load {}\none\nsize\n",
+            file.display()
+        ),
+    );
+    assert_eq!(out.stdout, "7\n", "{}", out.stderr);
+    assert!(
+        out.stderr.contains("cirka: no file is loaded\n"),
+        "{}",
+        out.stderr
+    );
+    // `one` was dropped by `:load`: its use (line 4) is an error.
+    assert!(out.stderr.contains("<repl>:4:"), "{}", out.stderr);
+    assert_eq!(out.code, 0);
+}
+
+/// A file that no longer checks is not read again: the session keeps the
+/// text it had.
+#[test]
+fn reload_keeps_the_old_text_when_the_new_one_is_wrong() {
+    let dir = fresh_dir("bad-reload");
+    let file = dir.join("Shapes.cirka");
+    std::fs::write(&file, "module Shapes;\n\nfn size() -> Int { 1 }\n").unwrap();
+    let mut live = Live::start(&["repl", file.to_str().unwrap()]);
+    live.send("size\n");
+    assert_eq!(live.line(), "1");
+    std::fs::write(&file, "module Shapes;\n\nfn size() -> Int { True }\n").unwrap();
+    live.send(":reload\nsize\n");
+    assert_eq!(live.line(), "1");
+    let (code, rest, err) = live.finish();
+    assert_eq!((code, rest.as_str()), (0, ""));
+    assert!(err.contains("Shapes.cirka:3:"), "{err}");
+}
+
+/// A file in the legacy syntax is loaded in its own syntax (ADR-218), and
+/// the file is also an argument of the command.
+#[test]
+fn a_legacy_file_is_loaded_and_the_file_argument_loads() {
+    let dir = fresh_dir("legacy");
+    let old = dir.join("Old.cirka");
+    std::fs::write(&old, "module Old\n\nf : Int\nf = 1\n").unwrap();
+    let out = repl(&[], &format!(":load {}\nf\n", old.display()));
+    assert_eq!(out.stdout, "1\n", "{}", out.stderr);
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+    let new = dir.join("New.cirka");
+    std::fs::write(&new, "module New;\n\nfn two() -> Int { 2 }\n").unwrap();
+    let out = repl(&[new.to_str().unwrap()], "two\n");
+    assert_eq!(out.stdout, "2\n", "{}", out.stderr);
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+}
+
+#[test]
+fn json_diagnostics_and_an_input_that_is_not_finished() {
+    let out = repl(&["--error-format=json"], "1 + True\n2\n");
+    assert_eq!(out.stdout, "2\n", "{}", out.stderr);
+    assert!(
+        out.stderr.starts_with("{\"type\":\"diagnostic\"")
+            && out.stderr.contains("\"severity\":\"error\""),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("\"type\":\"summary\""),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(out.code, 0);
+    // The end of the input in the middle of an input: an error, not a hang.
+    let out = repl(&[], "(open");
+    assert_eq!((out.code, out.stdout.as_str()), (0, ""));
+    assert!(out.stderr.starts_with("error"), "{}", out.stderr);
 }
