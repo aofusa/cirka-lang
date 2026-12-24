@@ -342,12 +342,12 @@ fn http_server() {
 /// one to three seconds on the interpreter in a release build.
 /// `CIRKA_VM_BENCH_ARGS="binary-trees=16,mandelbrot=300"` overrides them.
 const VM_SPEED_PROGRAMS: &[(&str, &str)] = &[
-    ("mandelbrot", "200"),
-    ("spectral-norm", "150"),
-    ("n-body", "200000"),
-    ("fannkuch-redux", "8"),
+    ("mandelbrot", "400"),
+    ("spectral-norm", "250"),
+    ("n-body", "100000"),
+    ("binary-search", "64"),
     ("binary-trees", "14"),
-    ("array-sort", "50000"),
+    ("array-sort", "200000"),
 ];
 
 /// The median of the (non-empty) samples.

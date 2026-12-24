@@ -159,7 +159,7 @@ bench/binary-trees/
   aCHC で作れない `plain.hs` (例: `Data.Array.ST` を使う GHC 専用の基準) は先頭に `-- achc: skip` と書く (FEAT-0043)。
 - VM とインタプリタの速度 (FEAT-1035): `tests/bench.rs` の `vm_speed` (`#[ignore]`) が、同じプロセスで `RunMode::Safe` (参照のインタプリタ) と
   `RunMode::Fast` (バイトコード VM) を交互に N 回ずつ実行し、中央値・最小・最大と比 (インタプリタ / VM) の Markdown の表を出す。
-  - 対象は mandelbrot・spectral-norm・n-body・fannkuch-redux・binary-trees・array-sort の `main.cirka`。`check` より大きく `args` よりずっと小さい引数で、
+  - 対象はループの mandelbrot・spectral-norm・n-body、再帰の binary-search、データ構造の binary-trees・array-sort の `main.cirka` (fannkuch-redux には CirkaLang の実装がない)。`check` より大きく `args` よりずっと小さい引数で、
     リリースビルドのインタプリタで 1〜3 秒を狙う。
   - 計るのは `execute` の実行だけ (MIR への変換は 1 回で、計らない)。`Fast` の時間にはバイトコードへの変換を含む。
     各プログラムは、計らない暖機の 1 組を先に実行し、計る組は Safe→Fast と Fast→Safe を交互にする (先に走るほうが冷えた状態を負わないように)。中央値は偶数回なら中央の 2 値の平均。
