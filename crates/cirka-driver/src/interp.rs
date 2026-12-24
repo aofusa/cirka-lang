@@ -57,7 +57,7 @@ fn error_message(e: &RunError) -> String {
 /// Reports the error `e` of a run: what native code writes for a stack
 /// overflow and a memory error (the program's output is out already), a
 /// diagnostic of the tool for the rest. Returns the exit status.
-fn report_error(tool: &str, e: &RunError, em: &mut Emitter) -> u8 {
+pub(crate) fn report_error(tool: &str, e: &RunError, em: &mut Emitter) -> u8 {
     match error_stderr(e) {
         Some(text) => {
             let _ = write!(std::io::stderr(), "{text}");
@@ -82,7 +82,7 @@ pub(crate) fn leak_line(r: &RunResult) -> Option<String> {
 /// Whether a plain `run` reports leaks: always in `safe` mode (a mode for
 /// checking), in `fast` mode only with `CIRKA_LEAK_CHECK=1`. (Native `run`
 /// reports leaks only with the debug runtime and the variable.)
-fn leak_check(mode: RunMode) -> bool {
+pub(crate) fn leak_check(mode: RunMode) -> bool {
     mode == RunMode::Safe || std::env::var("CIRKA_LEAK_CHECK").is_ok_and(|v| v == "1")
 }
 

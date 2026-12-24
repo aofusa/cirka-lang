@@ -6,5 +6,7 @@ pub mod config;
 pub mod interp;
 pub mod native;
 pub mod pipeline;
+pub mod repl;
+pub mod watch;
 
 pub use config::Config;

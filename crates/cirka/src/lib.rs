@@ -10,6 +10,7 @@ pub mod fmt;
 pub mod lint;
 pub mod lsp;
 pub mod package;
+pub mod repl;
 
 use cirka_core::Program;
 use cirka_diagnostics::{Diagnostic, SourceMap};

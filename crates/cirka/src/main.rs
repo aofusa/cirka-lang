@@ -18,9 +18,14 @@ const USAGE: &str =
        cirka lint [--fix] [--syntax=legacy|v2] FILES... (the warnings of the linter for the files
        and directories, with --error-format=human|json; --fix writes the safe fixes)
        cirka lsp [--stdio] (the language server, LSP on stdin and stdout)
+       cirka repl [--interp[=fast|safe]] [-O0|-O1|-O2|-O3|--release] [--time-passes]
+       [--error-format=human|json] [--NAME=VALUE] [FILE.cirka] (reads definitions, expressions
+       and commands such as :type, :load and :quit on stdin, in the v2 syntax; :help lists
+       the commands)
   run|test --interp[=fast|safe] runs the program or the tests without a build, on the bytecode VM
        (fast, default) or the reference interpreter (safe: every memory check, reports leaks);
-       not with build, check, -o, --emit=llvm, -l, -L, -Wl, --runtime= or --unwind";
+       not with build, check, -o, --emit=llvm, -l, -L, -Wl, --runtime= or --unwind
+  run|test --interp --watch checks and runs again each time a source file changes";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -36,6 +41,9 @@ fn main() -> ExitCode {
     }
     if args.first().is_some_and(|a| a == "lsp") {
         return cirka::lsp::main(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "repl") {
+        return cirka_driver::repl::main(&cirka::repl::Cirka, USAGE, &args[1..]);
     }
     if args.first().is_some_and(|a| a == "bindgen") {
         // Without `--syntax=`, the compiler's default syntax (FEAT-0306);

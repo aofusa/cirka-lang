@@ -23,12 +23,12 @@ FEAT-1035 のバイトコード VM を `cirka` と `achc` から使い、ビル�
 - [ ] フロントエンドのモジュールのキャッシュ
   - Prelude・`Std.*` などの標準ライブラリと、変わっていない依存モジュールの名前解決・推敲・Core / MIR の結果をキャッシュする
   - 1 つのファイルを編集した後の再実行を、2 回目以降は 100 ms 程度にする
-- [ ] 対話的な REPL (`cirka repl` / `achc repl`)
+- [x] 対話的な REPL (`cirka repl` / `achc repl`)
   - 式をすぐに評価する。`fn` / `data` / `let` を順に定義していける
   - コマンド: `:type <expr>`・`:check`・`:verify` (Z3 で検証する)・`:load <file>`・`:reload`・`:stats` (確保数・リーク・ステップ数)・
     `:quit`
   - 診断はいつもどおり `cirka-diagnostics` で表示し、パニックしない
-- [ ] ファイルの監視 (`cirka run --interp --watch` / `cirka test --interp --watch`。外部クレートを使わない軽いポーリングでよい)
+- [x] ファイルの監視 (`cirka run --interp --watch` / `cirka test --interp --watch`。外部クレートを使わない軽いポーリングでよい)
   - 保存するたびに、検証と実行をやり直す
 
 ## 受け入れ条件
@@ -39,8 +39,11 @@ FEAT-1035 のバイトコード VM を `cirka` と `achc` から使い、ビル�
       通った。インタプリタで動かせないもの (スレッド・ネットワークなど) はネイティブのビルドを案内する)
 - [ ] キャッシュが効いているときの `cirka run --interp` の編集から実行までの時間が、`cirka run` (LLVM でのビルド) よりずっと短いことを
   計測し (3 回以上の中央値)、このチケットに記録する
-- [ ] `cirka repl` の対話のコマンド (`:type`・`:load`・`:reload`・`:stats`、定義の追加と評価のやり直し、不正な入力でパニックしないこと)
+- [x] `cirka repl` の対話のコマンド (`:type`・`:load`・`:reload`・`:stats`、定義の追加と評価のやり直し、不正な入力でパニックしないこと)
   の自動の統合テストが通る
+      (根拠: `crates/cirka/tests/repl_cli.rs` の 21 件と `crates/achc/tests/repl_cli.rs` の 5 件 (CI の件数) が、各コマンドと定義の置き換え・評価・
+      不正な入力の後も続くこと (`invalid_inputs_do_not_stop_the_loop`) を、60 秒で打ち切る子プロセスで確かめる。run 51634652988 (ede2316)・
+      run 51636431505 (ee4ea29) で通った)
 - [ ] テストを追加し、`scripts/ci.sh` が Docker のコンテナの中で通る
 
 ## メモ
@@ -98,3 +101,47 @@ FEAT-1035 のバイトコード VM を `cirka` と `achc` から使い、ビル�
     終了コード 251 (`malloc` がヌルを返したときも)。`cirka-mir exec` も `CIRKA_STACK_SIZE` を読む。
 - レビュー: 4 回。1 回目 (Opus の意味論と Sonnet の試験、反証の検証) の major 1 (無限の再帰でコンパイラが落ちる) を 2 回目で直し、3 回目の blocker 1
   (OS が断るスタックの大きさでパニック) を 4 回目で直した。4 回目の確認 (Sonnet) の低い指摘 2 件は主セッションが 1fda20e で直した。
+
+### P2A-I3 (REPL と `--watch`)
+
+- 設計は [01-architecture.md](../../design/01-architecture.md) §5「REPL」「ファイルの監視」と ADR-217〜219。共通のループ・コマンド・セッションは
+  `crates/cirka-driver/src/repl.rs`、言語ごとの部分は `Language` を実装する `crates/cirka/src/repl.rs` と `crates/achc/src/repl.rs`。監視は `crates/cirka-driver/src/watch.rs`。
+- セッションは入力をテキストで持ち、入力のたびに生成した 1 つのモジュールを全体でコンパイルする。フロントエンドを呼ぶのは `Session::compile` だけで、
+  P2A-I2 のキャッシュはここに差し込む。定義の置き換えで検査を通らなくなった定義は取り除いて知らせる。式は探りの変数で型を得て、`IO` は実行、ほかは `print`、
+  `Show` がなければ `<value> : T`。
+- 未決事項 (legacy の構文): REPL の入力は v2 だけ。`:load` したファイルは自分の構文のまま読む (ADR-218)。
+- `--watch` は `--interp` の `run`・`test` だけ。止める回数は `CIRKA_WATCH_RUNS` (`.env.sample`)。
+- 試験: `crates/cirka/tests/repl_cli.rs` (定義・評価・置き換え・`:type`・`:load`/`:reload`・`:stats`・不正な入力・終わり・ブロックと `:check`・使い方の誤り)、
+  `crates/achc/tests/repl_cli.rs`、`crates/cirka/tests/watch_cli.rs` (`run` と `test` の再実行・誤りの後も続くこと・使い方の誤り)、ドライバの単体テスト
+  (入力の終わり・コマンドの解析・位置の対応・オプション・監視の回数と変更の検出)。作業内容の REPL と監視・受け入れ条件の 3 番目は CI が通ってから印を付ける。
+
+### P2A-I3 第 2 ラウンド (レビューの指摘)
+
+- 第 1 ラウンドは CI が通った (REPL の試験 cirka 11・achc 2、監視 4、ドライバの単体テスト)。独立のレビューの重大 1・軽微 11 などを直した。
+- 重大: `test "…" { … }`・`tests { … }` の入力は検査されずに残り、後の `:check`・`:verify` を壊した。定義・import・`:load`・`:reload` はソースのテストも検査してから足す
+  (`SourceTests::Check`。実行する式は今までどおり)。試験: 壊れた `test` は診断つきで拒否され、後の `:check` が通る。
+- `panic = "abort"` なので `catch_unwind` は何も捕まえない。回復のコード (`catch_unwind`・`ice`・終了コード 101) を消し、ICE はパニックフックが報告してプロセスが終わると
+  01-architecture.md §5 と ADR-217 に書いた。
+- 待ちの上限: `cirka_testkit::run_with_stdin_timeout` (60 秒で殺して失敗) を REPL の試験と `watch_needs_interp` に使う。
+- aCHC の入力の分類: `read "5" :: Int` のような式を宣言にしない (`::` の前が名前の並びだけのとき宣言)。中置の定義は演算子の名前で数える。
+  `it`・`main` は両言語で定義を拒否する (メッセージと文書)。セッションの定義は読んだファイルと Prelude の同じ名前を隠す (`import … hiding (…)` を生成)。
+- 1 つの入力が定義する名前は全部数え、重なる入力を入力ごと置き換える。置き換えでほかの名前が消えるときは `note`。
+- `Show` のない値は探りの変数を強制してから `<value> : T` (aCHC は `seq`、CirkaLang は `-O0`)。
+- 足りなかった試験: `Show` のない値、`:verify`・`:help`、`:reload` (読んだファイルなし・壊れた新しいテキスト)、`:load` が定義を捨てること、legacy のファイル、
+  `FILE` の引数、JSON の診断、終わっていない入力。achc は `:check`・`:stats`・`:reload`・`let` の誤り・構文の誤り・中置の定義・隠すこと。
+  `--watch` は読んだモジュール・JSON の区切り・パッケージのディレクトリ・`achc run --watch`。
+- 低・nit: 監視は前の実行のファイルをフロントエンドの前に記録する (見つからなかったモジュールは見ない。文書に書いた)。`let x = e` の型が文字列として読めないときは入力への誤り。
+  `--runtime=` など `build` のオプションは `repl` の使い方の誤り (2)。知らない `--NAME=VALUE` は `run` と同じくフロントエンドの誤り (1) のまま。
+  USAGE と文書に `-O3`・`--release`・`--time-passes` を追加。試験の名前 `every_interp_mode_is_accepted`。
+
+### P2A-I3 の確認 (CI とレビュー、2026-12-24、主セッション)
+
+- CI の記録:
+  - run 51626109772 (7c0fd1f、ラウンド 1。lint・unit・misc・cirkalang-run・achc-run): 最初のコンパイルですべて成功。
+  - run 51631013558 (96dc4fa、ラウンド 2。lint・unit・misc): cirka の `repl_cli` 20 件中 2 件 (式の誤りの位置) だけが落ちた。ラウンド 1 からあった
+    `map_span` の誤りで、ラウンド 3 で直した。
+  - run 51634652988 (ede2316、ラウンド 3。同じ範囲): すべて成功。
+  - run 51636431505 (ee4ea29、主セッションの修正。lint・unit): すべて成功。
+- レビュー: 3 回。1 回目 (Opus の正しさと Sonnet の試験・文書、反証の検証) の major 1 (検査されない `test` のブロックが残る) と minor 11 を
+  2 回目で直した。2 回目と 3 回目の確認 (Sonnet) は blocker・major 0。3 回目の低い指摘 3 件 (空白のないレコード・`--` の注釈・GADT の
+  レコードのフィールド) は主セッションが ee4ea29 で直した。

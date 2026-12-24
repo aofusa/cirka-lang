@@ -8,6 +8,7 @@
 //! <tool> check [flags] FILE
 //! <tool> test [flags] [--filter=S] FILE   (frontends with tests in sources)
 //!                                          (also with --interp[=fast|safe])
+//! <tool> run|test --interp --watch ...      (again at each change of a source)
 //! flags: -O0|-O1|-O2  --release (= -O2)  --runtime=release|debug|tsan
 //!        --dump=core,core-opt,mir,mir-opt,llvm (+ frontend stages)  --build-dir=DIR
 //!        --emit=llvm|exe  -l<lib> / -L<dir> / -Wl,<args> (passed to the linker)
@@ -63,6 +64,9 @@ pub struct Args {
     /// `run` and `test` with `--interp[=fast|safe]`: run the MIR on the
     /// bytecode VM or the reference interpreter, with no link (FEAT-0309).
     pub interp: Option<RunMode>,
+    /// `--watch` (with `--interp`): check and run again each time a source
+    /// file changes ([`crate::watch`], FEAT-0309).
+    pub watch: bool,
 }
 
 /// Parses the common arguments (after the tool name).
@@ -83,6 +87,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut build_dir = None;
     let mut filter = None;
     let mut interp = None;
+    let mut watch = false;
     let mut runtime_set = false;
     let mut opt_set = false;
     let mut it = rest.iter();
@@ -112,6 +117,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                 filter = Some(s["--filter=".len()..].to_string())
             }
             "--time-passes" => opts.time_passes = true,
+            "--watch" => watch = true,
             "--interp" => interp = Some(RunMode::Fast),
             s if s.starts_with("--interp=") => {
                 let v = &s["--interp=".len()..];
@@ -180,6 +186,9 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             );
         }
     }
+    if watch && (interp.is_none() || !matches!(command, Command::Run | Command::Test)) {
+        return Err("`--watch` is an option of `run --interp` and `test --interp`".into());
+    }
     let file = file.ok_or("no input file")?;
     let stem = file
         .file_stem()
@@ -212,6 +221,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         opts,
         filter,
         interp,
+        watch,
     })
 }
 
@@ -242,27 +252,35 @@ fn main_inner(tool: &'static str, usage: &str, frontend: Frontend) -> ExitCode {
     let format = cirka_diagnostics::json::error_format_in(&argv);
     cirka_diagnostics::install_ice_hook_with(tool, format);
     let mut em = Emitter::new(format);
-    let code = compile_and_run(tool, usage, frontend, &argv, &mut em);
+    let args = match parse_args(&argv) {
+        Ok(a) => a,
+        Err(e) => {
+            em.tool_error(tool, &e, &[], &[usage]);
+            em.finish();
+            return ExitCode::from(2);
+        }
+    };
+    if args.watch {
+        return crate::watch::watch(tool, usage, frontend, &args, format);
+    }
+    let code = compile_and_run(tool, usage, frontend, &args, &mut em, &mut Vec::new());
     em.finish();
     code
 }
 
-/// The work of [`main_inner`]: the report goes to `em`, whose summary
-/// (JSON) is written before the program or the tests run.
-fn compile_and_run(
+/// The work of [`main_inner`] for the arguments `args`: the report goes
+/// to `em`, whose summary (JSON) is written before the program or the
+/// tests run. The files the front end read that are not in `sources` yet
+/// are added with their times when it is done (before the program runs),
+/// for `--watch`; those in it were stamped before the front end started.
+pub(crate) fn compile_and_run(
     tool: &'static str,
     usage: &str,
     frontend: Frontend,
-    argv: &[String],
+    args: &Args,
     em: &mut Emitter,
+    sources: &mut Vec<(PathBuf, crate::watch::Stamp)>,
 ) -> ExitCode {
-    let args = match parse_args(argv) {
-        Ok(a) => a,
-        Err(e) => {
-            em.tool_error(tool, &e, &[], &[usage]);
-            return ExitCode::from(2);
-        }
-    };
     let mut sm = SourceMap::new();
     let stem = args
         .file
@@ -302,6 +320,7 @@ fn compile_and_run(
             }
         }
     };
+    crate::watch::record(&sm, sources);
     let program = match program {
         Ok(p) => p,
         Err(ds) => {
@@ -697,6 +716,32 @@ mod tests {
         }
         // Optimization and the diagnostics' options are not rejected.
         assert!(args("run --interp -O0 --error-format=json --ownership=off Main.cirka").is_ok());
+    }
+
+    /// `--watch` belongs to `run --interp` and `test --interp` (FEAT-0309).
+    #[test]
+    fn watch_is_an_option_of_interp_runs() {
+        assert!(!args("run --interp Main.cirka").unwrap().watch);
+        assert!(args("run --interp --watch Main.cirka").unwrap().watch);
+        assert!(args("test --watch --interp=safe Main.cirka").unwrap().watch);
+        for cmd in [
+            "run --watch Main.cirka",
+            "test --watch Main.cirka",
+            "build --watch Main.cirka",
+            "check --watch Main.cirka",
+            "build --interp --watch Main.cirka",
+        ] {
+            let e = args(cmd).unwrap_err();
+            assert!(
+                e.contains("option of `run --interp` and `test --interp`")
+                    || e.contains("option of `run` and `test`"),
+                "{cmd}: {e}"
+            );
+        }
+        // After `--`, it is the program's.
+        let a = args("run --interp Main.cirka -- --watch").unwrap();
+        assert!(!a.watch);
+        assert_eq!(a.prog_args, ["--watch"]);
     }
 
     #[test]
