@@ -11,8 +11,17 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              tests: libtest arguments (test names,
                              `--exact`), or `<cargo args> -- <libtest args>`
 
-and writes `mode`, `bless`, `full`, `filter` and `matrix` (the JSON of
-`strategy.matrix`) to $GITHUB_OUTPUT. Standard library only.
+and writes `mode`, `bless`, `full`, `filter`, `early`, `tests`, `parallel`
+and `matrix` (the JSON of `strategy.matrix`) to $GITHUB_OUTPUT. Standard
+library only.
+
+Lint first (FEAT-1037): in test mode a selected `lint` leaves the matrix
+(`early=1`) and runs as the jobs `fmt`, first (when it fails nothing else
+runs), and `clippy`, beside the build; the test jobs start when both have
+passed. In bless mode lint stays in the matrix after the build (`fmt-fix`
+makes the formatting patch). `tests=0` when no test job is left (only lint
+was selected); the matrix then holds a placeholder, since GitHub refuses an
+empty one.
 
 Every test function of an integration binary runs in exactly one shard:
 a binary split by test names has a last shard that runs "all the others"
@@ -74,6 +83,9 @@ NO_BLESS = {"runtime"}
 # the sources (its patch carries the formatting) and still runs clippy.
 BLESS_CMDS = {"lint": ["fmt-fix", "clippy"]}
 FILTER_OK = re.compile(r"^[A-Za-z0-9_:.,=/+ -]*$")
+# The test jobs pass --nocapture themselves (CIRKA_TEST_NOCAPTURE), and
+# libtest refuses an option given twice, so a filter's own is dropped.
+NOCAPTURE = "--nocapture"
 # Test jobs at once. GitHub's budget of this repository is 6 jobs at a time
 # in all, so a lane branch `ci/lane-<name>` (two lanes run side by side)
 # gets 3, any other ci/** branch 6; `ci-parallel: <1-6>` overrides.
@@ -129,6 +141,9 @@ def main():
     flt = control(message, "ci-filter") or ""
     if not FILTER_OK.match(flt):
         fail("ci-filter has characters other than letters, digits and _:.,=/+- ")
+    if NOCAPTURE in flt.split():
+        print(f"ci-plan: ci-filter: dropped {NOCAPTURE} (the test jobs pass it)")
+        flt = " ".join(t for t in flt.split() if t != NOCAPTURE)
     if shards and shards.lower() != "all":
         names = [s.strip() for s in shards.split(",") if s.strip()]
         for s in names:
@@ -141,6 +156,9 @@ def main():
         shards = None
     if not names:
         fail("no shard selected")
+    early = mode == "test" and "lint" in names
+    if early:
+        names = [n for n in names if n != "lint"]
     include = [
         {
             "name": n,
@@ -156,6 +174,9 @@ def main():
         }
         for n in names
     ]
+    tests = bool(include)
+    if not tests:
+        include = [{"name": "none", "timeout": 5, "cmds": ""}]
     # Totals can be checked against the list of all tests only when every
     # shard runs unfiltered.
     full = shards is None and not flt and mode == "test"
@@ -164,11 +185,16 @@ def main():
         "bless": "1" if mode == "bless" else "0",
         "full": "true" if full else "false",
         "filter": flt,
+        "early": "1" if early else "0",
+        "tests": "1" if tests else "0",
         "matrix": json.dumps({"include": include}, separators=(",", ":")),
         "parallel": str(parallel),
     }
-    print(f"ci-plan: mode={mode} full={full} filter={flt!r} parallel={parallel}")
-    for i in include:
+    print(
+        f"ci-plan: mode={mode} full={full} filter={flt!r} parallel={parallel}"
+        f" early={early} tests={tests}"
+    )
+    for i in include if tests else []:
         print(f"ci-plan: shard {i['name']}: " + "; ".join(i["cmds"].split("\n")))
     out = os.environ.get("GITHUB_OUTPUT")
     if out:
