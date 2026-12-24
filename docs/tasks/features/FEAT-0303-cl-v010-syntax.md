@@ -33,7 +33,7 @@ v2 の `requires` を関数全体の事前条件に)。v0.1.0 への版上げ (�
 ## 受け入れ条件
 
 - [x] 既存の題材 (parse・run・fail) を v2 の構文で書いたものが同じ結果になる
-      (根拠: 書き直しの前後で bench の 14 本と run の 134 テストの `-O2` の LLVM IR が同じ (差 0 行。FEAT-0307)。13 題材は `main` と出力が一致し IR の差分 0 行 (bench-report.md「CirkaLang v0.1.0」)。GitHub CI の run 51152652665 (bb451a2、全ジョブが成功。ハーネス 2466 件が成功・失敗 0・スキップ 15、cargo のテスト 1016 件が成功・失敗 0・無視 4)で run・fail・verify が通る)
+      (根拠: 書き直しの前後で bench の 14 本と run の 134 テストの `-O2` の LLVM IR が同じ (差 0 行。FEAT-0307)。13 題材のゲートで、時間を測った行は `main` と出力が一致し IR の差分 0 行 (http-server は要求/s だけを比べた。bench-report.md「CirkaLang v0.1.0」)。GitHub CI の run 51152652665 (bb451a2、全ジョブが成功。ハーネス 2466 件が成功・失敗 0・スキップ 15、cargo のテスト 1016 件が成功・失敗 0・無視 4)で run・fail・verify が通る)
 - [x] 移行の間、旧構文 (legacy) のテストが変わらず通る
       (根拠: `-- syntax: legacy` の印を付けて残した legacy のテストが、GitHub CI の run 51152652665 (bb451a2、全ジョブが成功。ハーネス 2466 件が成功・失敗 0・スキップ 15、cargo のテスト 1016 件が成功・失敗 0・無視 4)で通る)
 - [x] テストを追加し `scripts/ci.sh` が通る

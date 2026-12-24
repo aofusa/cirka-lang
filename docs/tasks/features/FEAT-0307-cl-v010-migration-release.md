@@ -41,7 +41,7 @@ Phase 1-3 のレビュー (Antigravity) の Phase 1-4 の指示に従う。
         (根拠: 625295b。メモ「項目 3: ライブラリの v2 移行」。`Vulkan/Sys.cirka` は 30,826 行、宣言と型の一致は `bindgen_system_headers`)
   - [x] 既定の構文 (`Syntax::DEFAULT`) を v2 にする。`cirka.toml` の `edition = "0.1.0"` と `syntax = "legacy"` を確かめる (根拠: c7ded8c (M3)、0a92550 (V1、`edition = "0.1.0"` の検査と案内)。下の「既定の構文の切り替え (M3)」)
   - [x] ベンチ (13 題材) を v2 に書き換え、出力の一致と `main` との `-O2` の LLVM IR を比べる
-        (根拠: 7e20677 の 13 題材のゲート (bench-report.md「CirkaLang v0.1.0」)で、出力は全行で `main` と一致し、`-O2` の LLVM IR の差分は全行で 0 行)
+        (根拠: 7e20677 の 13 題材のゲート (bench-report.md「CirkaLang v0.1.0」)で、時間を測った行は出力が `main` と一致し、`-O2` の LLVM IR の差分が 0 行。http-server は要求/s だけを比べた)
   - [x] legacy のテストは legacy の構文の明示で残し、主なテストとパッケージのテストを v2 に移す (根拠: 下の「テストの変換 (M4)」)
 - [x] 項目 4: 版を 0.1.0 に上げる。`spec-v0.1.0.md`、`tests/workspace.rs`、`CHANGELOG.md`、`bench-report.md`、チケットの同期
 - [x] 項目 5: 性能
@@ -929,6 +929,6 @@ BUG-0111 を直した (下)。
 - BUG-0113 (`whnf_params` が積の合流 `UTup` の欄を評価済みと見なさない): 費用は、検索 1 回ごとにタグの判定 1 つと分岐 1 つ、関数が 3 つ増えること。その経路は、D12 の前より
   すでに速い (FEAT-0306 のメモ: `string_search_paths` で確保 −24.7%、CPU 時間 −6.8%)。直すときは、評価済みでない欄を評価済みと見なさないよう解析を慎重に変える必要がある。
 - どちらも共通基盤の Core の解析・簡約 (`crates/cirka-core`、aCHC も使う) を変える。v2 への移行の最中に入れると、移行の前後の性能と IR の差の出どころが分からなくなる。
-- 13 題材の `main` とのゲート (bench-report.md「CirkaLang v0.1.0」) は、2 つを直さなくても `main` から後退していないことを確かめる。結果: 13 題材のゲート (7e20677 で計測) はすべて通り、出力は全行で `main` と一致し、LLVM IR の差分は全行で 0 行だった。直さなくても `main` から後退していない。
+- 13 題材の `main` とのゲート (bench-report.md「CirkaLang v0.1.0」) は、2 つを直さなくても `main` から後退していないことを確かめる。結果: 13 題材のゲート (7e20677 で計測) はすべて通り、時間を測った行は出力が `main` と一致し、LLVM IR の差分が 0 行だった (http-server は要求/s だけを比べた)。直さなくても `main` から後退していない。
 
 spec-v0.1.0.md の対象外 (§11 の「Core の簡約」) と既知の制限 (§12) に書いてある。
