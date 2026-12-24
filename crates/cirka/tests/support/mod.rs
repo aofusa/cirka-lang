@@ -150,7 +150,10 @@ impl Parser<'_> {
             Some(_) => {
                 let start = self.i;
                 while self.i < self.b.len()
-                    && matches!(self.b[self.i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+                    && matches!(
+                        self.b[self.i],
+                        b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'
+                    )
                 {
                     self.i += 1;
                 }
@@ -293,9 +296,11 @@ impl Report {
 
 fn diag(v: &Json) -> Diag {
     let s = |k: &str| v.get(k).and_then(Json::str).map(str::to_string);
-    let primary = v.get("labels").map_or(&[][..], Json::arr).iter().find(|l| {
-        matches!(l.get("primary"), Some(Json::Bool(true)))
-    });
+    let primary = v
+        .get("labels")
+        .map_or(&[][..], Json::arr)
+        .iter()
+        .find(|l| matches!(l.get("primary"), Some(Json::Bool(true))));
     let at = |l: &Json, k: &str| l.get(k).and_then(Json::usize).unwrap();
     Diag {
         code: s("code"),
@@ -324,7 +329,11 @@ fn diag(v: &Json) -> Diag {
                 file: e.get("file").and_then(Json::str).unwrap().to_string(),
                 start: at(e, "byte_start"),
                 end: at(e, "byte_end"),
-                replacement: e.get("replacement").and_then(Json::str).unwrap().to_string(),
+                replacement: e
+                    .get("replacement")
+                    .and_then(Json::str)
+                    .unwrap()
+                    .to_string(),
             })
             .collect(),
     }

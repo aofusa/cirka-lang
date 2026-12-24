@@ -78,10 +78,18 @@ fn reports_the_warnings_and_exits_with_zero() {
     let out = lint_in(&d, &["--error-format=json", "Main.cirka"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     let r = Report::parse(&out.stderr);
-    let codes: Vec<_> = r.warnings().iter().map(|w| w.code.clone().unwrap()).collect();
+    let codes: Vec<_> = r
+        .warnings()
+        .iter()
+        .map(|w| w.code.clone().unwrap())
+        .collect();
     assert_eq!(codes, ["W1401", "W1402", "W1402"], "{}", out.stderr);
     assert_eq!(r.summary, Some((0, 3)));
-    assert_eq!(read(&d.join("Main.cirka")), FIXABLE, "no --fix: not written");
+    assert_eq!(
+        read(&d.join("Main.cirka")),
+        FIXABLE,
+        "no --fix: not written"
+    );
 }
 
 #[test]
@@ -92,9 +100,18 @@ fn fix_writes_the_safe_fixes_and_is_idempotent() {
     let out = lint_in(&d, &["--fix", "--error-format=json", "Main.cirka"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert_eq!(read(&main), FIXED);
-    assert!(out.stdout.contains("fixed: Main.cirka (3 fixes)"), "{}", out.stdout);
+    assert!(
+        out.stdout.contains("fixed: Main.cirka (3 fixes)"),
+        "{}",
+        out.stdout
+    );
     // Nothing is left to report.
-    assert_eq!(Report::parse(&out.stderr).summary, Some((0, 0)), "{}", out.stderr);
+    assert_eq!(
+        Report::parse(&out.stderr).summary,
+        Some((0, 0)),
+        "{}",
+        out.stderr
+    );
     // A second run changes nothing, and does not touch the file.
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
     std::fs::File::options()
@@ -144,7 +161,10 @@ fn fix_leaves_a_file_with_errors_alone() {
     write(&d, "Util.cirka", UTIL);
     let broken = write(&d, "Broken.cirka", BROKEN);
     let good = write(&d, "Main.cirka", FIXABLE);
-    let out = lint_in(&d, &["--fix", "--error-format=json", "Broken.cirka", "Main.cirka"]);
+    let out = lint_in(
+        &d,
+        &["--fix", "--error-format=json", "Broken.cirka", "Main.cirka"],
+    );
     assert_eq!(out.code, 1, "{}", out.stderr);
     assert_eq!(read(&broken), BROKEN);
     // The other file is still fixed.
@@ -175,11 +195,27 @@ fn fix_keeps_the_permissions() {
 #[test]
 fn a_directory_means_every_cirka_file_under_it_in_order() {
     let d = dir("dir");
-    write(&d, "pkg/b.cirka", "module B;\n\nfn f(x : Int, y : Int) -> Int { x }\n");
-    write(&d, "pkg/a.cirka", "module A;\n\nfn f(x : Int, y : Int) -> Int { x }\n");
-    write(&d, "pkg/sub/c.cirka", "module C;\n\nfn f(x : Int, y : Int) -> Int { x }\n");
+    write(
+        &d,
+        "pkg/b.cirka",
+        "module B;\n\nfn f(x : Int, y : Int) -> Int { x }\n",
+    );
+    write(
+        &d,
+        "pkg/a.cirka",
+        "module A;\n\nfn f(x : Int, y : Int) -> Int { x }\n",
+    );
+    write(
+        &d,
+        "pkg/sub/c.cirka",
+        "module C;\n\nfn f(x : Int, y : Int) -> Int { x }\n",
+    );
     write(&d, "pkg/notes.txt", "not a module");
-    write(&d, "pkg/_build/z.cirka", "module Z;\n\nfn f(x : Int, y : Int) -> Int { x }\n");
+    write(
+        &d,
+        "pkg/_build/z.cirka",
+        "module Z;\n\nfn f(x : Int, y : Int) -> Int { x }\n",
+    );
     let out = lint_in(&d, &["--error-format=json", "pkg"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     let r = Report::parse(&out.stderr);
@@ -196,7 +232,12 @@ fn a_directory_means_every_cirka_file_under_it_in_order() {
         let text = read(&d.join(format!("pkg/{f}.cirka")));
         assert!(text.contains("_y : Int"), "{f}: {text}");
     }
-    assert_eq!(out.stdout.matches("fixed: pkg/a.cirka").count(), 1, "{}", out.stdout);
+    assert_eq!(
+        out.stdout.matches("fixed: pkg/a.cirka").count(),
+        1,
+        "{}",
+        out.stdout
+    );
     assert!(
         read(&d.join("pkg/_build/z.cirka")).contains("(x : Int, y : Int)"),
         "_build is not walked"
@@ -208,7 +249,11 @@ fn a_missing_file_and_a_usage_error() {
     let d = dir("usage");
     let out = lint_in(&d, &["nothing.cirka"]);
     assert_eq!(out.code, 1);
-    assert!(out.stderr.contains("cannot read nothing.cirka"), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("cannot read nothing.cirka"),
+        "{}",
+        out.stderr
+    );
     let out = lint_in(&d, &["--fix"]);
     assert_eq!(out.code, 2);
     assert!(out.stderr.contains("no file to lint"), "{}", out.stderr);
@@ -274,9 +319,19 @@ fn the_json_edits_apply_in_one_step_like_fix() {
 fn a_library_module_lints_like_any_other() {
     let lib = cirka_testkit::repo_root().join("lib/cirkalang");
     let d = dir("lib");
-    let out = lint_in(&d, &["--error-format=json", lib.join("core/Prelude.cirka").to_str().unwrap()]);
+    let out = lint_in(
+        &d,
+        &[
+            "--error-format=json",
+            lib.join("core/Prelude.cirka").to_str().unwrap(),
+        ],
+    );
     assert_eq!(out.code, 0, "{}", out.stderr);
-    assert!(Report::parse(&out.stderr).errors().is_empty(), "{}", out.stderr);
+    assert!(
+        Report::parse(&out.stderr).errors().is_empty(),
+        "{}",
+        out.stderr
+    );
     // The flag does not change how a library module is read.
     let out = lint_in(
         &d,
@@ -286,5 +341,9 @@ fn a_library_module_lints_like_any_other() {
             lib.join("std/Std/Time.cirka").to_str().unwrap(),
         ],
     );
-    assert!(Report::parse(&out.stderr).errors().is_empty(), "{}", out.stderr);
+    assert!(
+        Report::parse(&out.stderr).errors().is_empty(),
+        "{}",
+        out.stderr
+    );
 }
