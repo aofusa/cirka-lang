@@ -15,7 +15,7 @@
 //! This module is a child of `interp` so that it shares the machine's
 //! private parts; `cirka_mir::vm` names it.
 
-use super::{Exit, Interp, Payload, R, Rets, RunResult, Step, Val, fault, load_libs};
+use super::{Exit, Interp, Payload, R, Rets, RunResult, Step, Val, fault};
 use crate::bytecode::{self, ArmKey, ConstVal, NONE, Num, Op, Program, Reg};
 use crate::ir::*;
 use std::rc::Rc;
@@ -76,23 +76,22 @@ pub fn run_with_args<A: AsRef<[u8]> + Sync>(
     stdin: &[u8],
     fuel: u64,
 ) -> Result<RunResult, String> {
-    load_libs(m)?;
-    let prog = bytecode::compile(m)?;
-    std::thread::scope(|s| {
-        std::thread::Builder::new()
-            .stack_size(1 << 30)
-            .spawn_scoped(s, move || {
-                let mut it = Interp::new(m).with_stdin(stdin).with_args(args);
-                it.fuel = fuel;
-                it.recycle = true;
-                let img = link(&mut it, prog)?;
-                it.vm = Some(Rc::new(img));
-                it.run_main()
-            })
-            .expect("spawn VM thread")
-            .join()
-            .unwrap_or_else(|_| Err("VM panicked".into()))
-    })
+    super::execute(
+        m,
+        super::RunMode::Fast,
+        args,
+        super::Io::Captured(stdin),
+        fuel,
+    )
+}
+
+/// Makes the machine `it` run the bytecode `prog`: every call of a
+/// function then runs its bytecode, and freed heap slots are used again.
+pub(super) fn attach(it: &mut Interp<'_>, prog: Program) -> Result<(), String> {
+    it.recycle = true;
+    let img = link(it, prog)?;
+    it.vm = Some(Rc::new(img));
+    Ok(())
 }
 
 /// How an instruction ends when it does not go on to the next one.

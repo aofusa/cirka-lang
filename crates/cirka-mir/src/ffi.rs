@@ -24,6 +24,69 @@ unsafe extern "C" {
     fn dlopen(path: *const c_char, flags: c_int) -> *mut c_void;
     fn dlerror() -> *const c_char;
     fn __errno_location() -> *mut c_int;
+    fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+    fn poll(fds: *mut PollFd, nfds: std::ffi::c_ulong, timeout: c_int) -> c_int;
+}
+
+/// C's `struct pollfd`.
+#[repr(C)]
+struct PollFd {
+    fd: c_int,
+    events: i16,
+    revents: i16,
+}
+
+const POLLIN: i16 = 1;
+
+/// Waits up to `ms` milliseconds (-1: without a limit) until `fd` has
+/// data to read or has lost its last writer (`poll`). A signal ends the
+/// wait early, as the limit does.
+pub fn wait_readable(fd: std::os::fd::BorrowedFd<'_>, ms: i32) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let mut p = PollFd {
+        fd: fd.as_raw_fd(),
+        events: POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `p` is one initialized `pollfd` that lives through the call
+    // (`nfds` is 1), and `fd` is a live descriptor (it is borrowed); poll
+    // writes only `p.revents`.
+    if unsafe { poll(&mut p, 1, ms) } < 0 {
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+const F_GETFL: c_int = 3;
+const F_SETFL: c_int = 4;
+const O_NONBLOCK: c_int = 0o4000;
+
+/// Makes reads of the open file description of `fd` return at once
+/// (`WouldBlock`) when there is nothing to read (`O_NONBLOCK`, `on`), or
+/// wait again (not `on`): the pipes that collect a child's inherited
+/// output (`os.rs`).
+pub fn set_nonblocking(fd: std::os::fd::BorrowedFd<'_>, on: bool) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let fd = fd.as_raw_fd();
+    // SAFETY: `fd` is a live descriptor (it is borrowed); F_GETFL takes no
+    // further argument and passes no memory.
+    let fl = unsafe { fcntl(fd, F_GETFL) };
+    if fl < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let fl = if on {
+        fl | O_NONBLOCK
+    } else {
+        fl & !O_NONBLOCK
+    };
+    // SAFETY: as above; F_SETFL takes the flags as an `int`.
+    if unsafe { fcntl(fd, F_SETFL, fl) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// `RTLD_DEFAULT` of glibc: search the global symbols of the process.
@@ -141,7 +204,7 @@ pub fn call_at(
     args: &[Arg],
 ) -> Result<Ret, String> {
     if f == 0 {
-        return Err(format!("call of a null function pointer (`{name}`)"));
+        return Err(format!("{NULL_CALL} (`{name}`)"));
     }
     let (passes, ret) = ct
         .assign(&sig.params, &sig.ret)
@@ -419,12 +482,24 @@ pub fn mem_write_f(addr: i64, kind: i64, val: f64) -> Result<(), String> {
     }
 }
 
+const NULL_DEREF: &str = "null pointer dereference";
+const NULL_CALL: &str = "call of a null function pointer";
+
 fn check(addr: i64) -> Result<(), String> {
     if addr == 0 {
-        Err("null pointer dereference".into())
+        Err(NULL_DEREF.into())
     } else {
         Ok(())
     }
+}
+
+/// Whether the error `e` of [`call`] or [`call_at`] is the program's own
+/// error (a null pointer, which crashes a native program too). The others
+/// are what this path cannot do (a symbol of no loaded library, too many
+/// arguments on the stack, a type it cannot pass): a native build can
+/// (06-ir.md §2.7).
+pub fn is_memory_error(e: &str) -> bool {
+    e.starts_with(NULL_DEREF) || e.starts_with(NULL_CALL)
 }
 
 #[cfg(test)]
@@ -433,6 +508,53 @@ mod tests {
 
     fn sc(ps: &[CTy], r: CTy) -> CSig {
         CSig::scalars(ps, r)
+    }
+
+    /// A non-blocking pipe reads what is there, else `WouldBlock`.
+    #[test]
+    fn nonblocking_pipe_reads() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsFd;
+        let (mut r, mut w) = std::io::pipe().unwrap();
+        set_nonblocking(r.as_fd(), true).unwrap();
+        let mut b = [0u8; 4];
+        let e = r.read(&mut b).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock);
+        w.write_all(b"hi").unwrap();
+        assert_eq!(r.read(&mut b).unwrap(), 2);
+        assert_eq!(&b[..2], b"hi");
+    }
+
+    /// A wait for data ends at the limit, when data comes, and when the
+    /// last writer is gone.
+    #[test]
+    fn readable_waits_for_data_or_the_end() {
+        use std::io::Write;
+        use std::os::fd::AsFd;
+        let (r, mut w) = std::io::pipe().unwrap();
+        let t = std::time::Instant::now();
+        wait_readable(r.as_fd(), 50).unwrap();
+        assert!(t.elapsed() >= std::time::Duration::from_millis(40));
+        w.write_all(b"x").unwrap();
+        wait_readable(r.as_fd(), -1).unwrap();
+        drop(w);
+        wait_readable(r.as_fd(), -1).unwrap();
+    }
+
+    /// A null pointer is the program's error; the rest needs a native
+    /// build.
+    #[test]
+    fn memory_errors_are_told_apart() {
+        let ct = CTypes(&[]);
+        let e = call_at(0, "f", ct, &sc(&[], CTy::Void), &[]).unwrap_err();
+        assert!(is_memory_error(&e), "{e}");
+        let e = call("no_such_function_xyz", ct, &sc(&[], CTy::Void), &[]).unwrap_err();
+        assert!(!is_memory_error(&e), "{e}");
+        let many = vec![CTy::I64; MAX_INT_ARGS + STACK_WORDS + 1];
+        let args = vec![Arg::I(0); many.len()];
+        let e = call("labs", ct, &sc(&many, CTy::I64), &args).unwrap_err();
+        assert!(!is_memory_error(&e), "{e}");
+        assert!(is_memory_error(&mem_read(0, 1).unwrap_err()));
     }
 
     #[test]

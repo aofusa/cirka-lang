@@ -16,6 +16,12 @@ use std::fmt::Write as _;
 #[path = "vm.rs"]
 pub mod vm;
 
+/// The operating system layer of the standard library (directories,
+/// metadata, the working directory, child processes; FEAT-1035), a child
+/// of this module as `vm` is.
+#[path = "os.rs"]
+mod os;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Val {
     I(i64),
@@ -103,6 +109,68 @@ pub struct RunResult {
     /// happens (05-runtime.md §6.1): then live objects are not leaks.
     pub orderly: bool,
 }
+
+/// The standard streams of a streamed run (06-ir.md §2.7, FEAT-1035):
+/// the program reads its input from `stdin` as it asks for it and writes
+/// its output to `stdout` and `stderr` as the native runtime would, for
+/// interactive programs and the REPL.
+pub struct Streams {
+    pub stdin: Box<dyn std::io::Read + Send>,
+    pub stdout: Box<dyn std::io::Write + Send>,
+    pub stderr: Box<dyn std::io::Write + Send>,
+    /// Whether stdin, stdout and stderr are terminals: the buffering modes
+    /// of aCHC's handles start as the native runtime's (`cirka_std_mode`:
+    /// line for a terminal, else block; none for stderr).
+    pub terminal: [bool; 3],
+}
+
+/// Where the standard streams of a run go.
+pub enum Io<'a> {
+    /// The input is these bytes, and the output is kept in the
+    /// [`RunResult`] (the tests compare it).
+    Captured(&'a [u8]),
+    /// Streamed: the output reaches the writers when the native runtime
+    /// would write it, and the [`RunResult`]'s `stdout` and `stderr` are
+    /// empty.
+    Streamed(Streams),
+}
+
+/// How a program runs without a native build (06-ir.md §2.7, FEAT-1035).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RunMode {
+    /// The bytecode VM (`vm`): fast; freed heap slots are used again, so a
+    /// use after free is not always detected.
+    #[default]
+    Fast,
+    /// The reference interpreter: every check (use after free, double
+    /// free, leaks, allocation counts).
+    Safe,
+}
+
+impl RunMode {
+    /// The mode named `s` (`fast` or `safe`).
+    pub fn parse(s: &str) -> Option<RunMode> {
+        match s {
+            "fast" => Some(RunMode::Fast),
+            "safe" => Some(RunMode::Safe),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RunMode::Fast => "fast",
+            RunMode::Safe => "safe",
+        }
+    }
+}
+
+/// The size of the native runtime's stdout buffer: a streamed run writes
+/// the output out when this much is pending (`io.rs` of `cirka-runtime`).
+const OUT_BUF: usize = 1 << 16;
+
+/// The `errno` of a write whose reader is gone.
+const EPIPE: i64 = 32;
 
 /// A runtime error detected by the interpreter (memory safety violation).
 #[derive(Debug)]
@@ -233,6 +301,38 @@ pub struct Interp<'m> {
     recycle: bool,
     /// The freed slots that `alloc` uses again when `recycle` is set.
     free_slots: Vec<u32>,
+    /// The streams of a streamed run (`Io::Streamed`): `out` and `err`
+    /// then hold only what is not written out yet, and `stdin` what was
+    /// read ahead.
+    io: Option<Streams>,
+    /// Whether the streamed input has ended (or failed).
+    stdin_end: bool,
+    /// The program's working directory once it changed it
+    /// (`cirka_os_chdir`): the interpreter keeps it for itself, so that
+    /// the process that runs it (the test harness, the REPL) keeps its own.
+    cwd: Option<std::path::PathBuf>,
+    /// The extra results of the last call of the operating system layer
+    /// (`cirka_os_result`).
+    os_result: [i64; 6],
+    /// The child processes started by `cirka_os_spawn` and not waited
+    /// for, by process id.
+    children: HashMap<i64, os::Child>,
+    /// Why the program cannot run here (a C callback, a runtime function
+    /// the interpreter lacks): the run ends with this message instead of
+    /// a memory fault.
+    unsupported: Option<String>,
+    /// The pipes that collect what children write to the streams they
+    /// inherit (`os.rs`).
+    collectors: Vec<os::Collector>,
+    /// Whether a write found its reader gone (`EPIPE`): the native runtime
+    /// does not ignore `SIGPIPE`, so the program ends by signal 13 after
+    /// the runtime function that wrote.
+    broken: bool,
+    /// In a captured run: how much of `out` the native runtime would have
+    /// written out by now, and the length of `err` at the last runtime
+    /// function (a write to stderr flushes stdout).
+    out_mark: usize,
+    err_seen: usize,
 }
 
 const STATIC: i64 = 0;
@@ -275,7 +375,180 @@ impl<'m> Interp<'m> {
             vm_tmp: Vec::new(),
             recycle: false,
             free_slots: Vec::new(),
+            io: None,
+            stdin_end: false,
+            cwd: None,
+            os_result: [0; 6],
+            children: HashMap::new(),
+            unsupported: None,
+            collectors: Vec::new(),
+            broken: false,
+            out_mark: 0,
+            err_seen: 0,
         }
+    }
+
+    /// Ends the run because the program needs what only a native build
+    /// has: `what` (an extern) cannot be called here, for the reason `why`.
+    fn unsupported(&mut self, what: &str, why: &str) -> Exit {
+        let msg = format!(
+            "`{what}` cannot be called without a native build: {why}; \
+             build the program natively (`cirka build` / `achc build`)"
+        );
+        if self.unsupported.is_none() {
+            self.unsupported = Some(msg.clone());
+        }
+        Exit::Fault(Fault(msg))
+    }
+
+    /// Whether the program changed its working directory away from the
+    /// process's (`cirka_os_chdir`), which C still uses.
+    fn cwd_moved(&self) -> bool {
+        let Some(d) = &self.cwd else {
+            return false;
+        };
+        std::env::current_dir().ok().as_ref() != Some(d)
+    }
+
+    // ---- streamed I/O (06-ir.md §2.7) ----
+
+    /// Writes the pending stdout out (a streamed run), as the native
+    /// runtime flushes its buffer.
+    fn flush_out(&mut self) {
+        use std::io::Write;
+        if let Some(io) = self.io.as_mut()
+            && !self.out.is_empty()
+        {
+            // The native runtime ignores failed writes, but a reader that
+            // is gone ends it by `SIGPIPE`.
+            let r = io
+                .stdout
+                .write_all(&self.out)
+                .and_then(|()| io.stdout.flush());
+            if r.is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) {
+                self.broken = true;
+            }
+            self.out.clear();
+        }
+    }
+
+    /// Writes the pending stderr out after the pending stdout (a streamed
+    /// run): the native stderr is not buffered, and writing to it flushes
+    /// stdout first.
+    fn flush_err(&mut self) {
+        use std::io::Write;
+        if self.io.is_none() || self.err.is_empty() {
+            return;
+        }
+        self.flush_out();
+        if let Some(io) = self.io.as_mut() {
+            let r = io
+                .stderr
+                .write_all(&self.err)
+                .and_then(|()| io.stderr.flush());
+            if r.is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) {
+                self.broken = true;
+            }
+            self.err.clear();
+        }
+    }
+
+    /// After the runtime function `name` (arguments `a`) in a streamed
+    /// run: writes out what the native runtime would have written by now.
+    /// Stdout is flushed when its buffer fills, by `cirka_flush`, by a
+    /// write to descriptor 1 (`cirka_fd_write`), by the flushing writes of
+    /// aCHC's handles (`how & 1`, an unbuffered handle, a newline on a
+    /// line-buffered one) and before stderr; a newline alone does not
+    /// flush it (`io.rs`).
+    ///
+    /// A captured run only marks how much of `out` would be written out
+    /// (`out_mark`): an end by `SIGPIPE` loses the rest, as natively.
+    fn pump(&mut self, name: &str, a: &[Val]) {
+        if self.io.is_none() {
+            if self.err.len() != self.err_seen
+                || self.out.len() - self.out_mark >= OUT_BUF
+                || self.flushes(name, a)
+            {
+                // What children wrote meanwhile comes before the flush.
+                if !self.collectors.is_empty() {
+                    self.drain_collectors();
+                }
+                self.out_mark = self.out.len();
+            }
+            self.err_seen = self.err.len();
+            return;
+        }
+        let flush = self.flushes(name, a) || self.out.len() >= OUT_BUF;
+        // Children's output is read at the flush points only (and by waits
+        // and the end of the run), not after every runtime call.
+        if !self.collectors.is_empty() && (flush || !self.err.is_empty()) {
+            self.drain_collectors();
+        }
+        self.flush_err();
+        if flush {
+            self.flush_out();
+        }
+    }
+
+    /// Whether the runtime function `name` with the arguments `a` flushes
+    /// stdout natively (besides a full buffer and a write to stderr).
+    fn flushes(&self, name: &str, a: &[Val]) -> bool {
+        let arg = |i: usize| a.get(i).map_or(0, |v| v.int());
+        let line_flush = |mode: i64, c: i64| mode == 0 || (mode == 1 && c == 10);
+        match name {
+            "cirka_flush" => true,
+            "cirka_fd_write" => arg(0) == 1,
+            "cirka_put_commit" | "cirka_put_word" => arg(0) == 1 && arg(3) & 1 != 0,
+            "cirka_put_char" => arg(0) == 1 && line_flush(arg(1), arg(2)),
+            "cirka_std_put_char" => arg(0) == 1 && line_flush(self.std_mode[1], arg(1)),
+            _ => false,
+        }
+    }
+
+    /// Reads more of the streamed input after the unread bytes: false at
+    /// its end (and always when the input is captured). Stdout is flushed
+    /// first, as the native runtime does before it reads, so that a prompt
+    /// is out before the program waits for the answer.
+    fn more_stdin(&mut self) -> bool {
+        use std::io::Read;
+        if self.io.is_none() || self.stdin_end {
+            return false;
+        }
+        if !self.collectors.is_empty() {
+            self.drain_collectors();
+        }
+        self.flush_out();
+        if self.stdin_pos > 0 {
+            self.stdin.drain(..self.stdin_pos);
+            self.stdin_pos = 0;
+        }
+        let Some(io) = self.io.as_mut() else {
+            return false;
+        };
+        let old = self.stdin.len();
+        self.stdin.resize(old + OUT_BUF, 0);
+        let n = loop {
+            match io.stdin.read(&mut self.stdin[old..]) {
+                Ok(n) => break n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break 0,
+            }
+        };
+        self.stdin.truncate(old + n);
+        if n == 0 {
+            self.stdin_end = true;
+        }
+        n > 0
+    }
+
+    /// Reads the streamed input until `n` bytes are unread or it ends.
+    fn want_stdin(&mut self, n: usize) {
+        while self.stdin.len() - self.stdin_pos < n && self.more_stdin() {}
+    }
+
+    /// Reads the streamed input until a whole line is unread or it ends.
+    fn want_line(&mut self) {
+        while !self.stdin[self.stdin_pos..].contains(&b'\n') && self.more_stdin() {}
     }
 
     /// A catchable error with message `msg`: an exception when the program
@@ -558,6 +831,12 @@ impl<'m> Interp<'m> {
         let code = match self.exit_code(r, &mut orderly) {
             Ok(c) => c,
             Err(Fault(f)) => {
+                self.finish_children();
+                self.flush_err();
+                self.flush_out();
+                if let Some(msg) = self.unsupported.take() {
+                    return Err(msg);
+                }
                 return Err(format!(
                     "memory fault: {f}\nstdout so far:\n{}",
                     String::from_utf8_lossy(&self.out)
@@ -570,6 +849,18 @@ impl<'m> Interp<'m> {
             return Err("memory fault in the cycle collector".into());
         }
         let leaked = self.count_leaks();
+        // What children wrote to the streams they inherit, and in a
+        // streamed run the rest of the output, as the runtime's exit
+        // writes it; a reader that is gone ends the program by `SIGPIPE`.
+        self.finish_children();
+        self.flush_err();
+        self.flush_out();
+        let code = if self.broken {
+            orderly = false;
+            signal_status(13)
+        } else {
+            code
+        };
         Ok(RunResult {
             stdout: String::from_utf8_lossy(&self.out).into_owned(),
             stderr: String::from_utf8_lossy(&self.err).into_owned(),
@@ -1174,24 +1465,49 @@ impl<'m> Interp<'m> {
         use cirka_core::ExternKind;
         let m = self.m;
         Ok(match (&d.kind, &d.c_sig) {
-            (ExternKind::Call, None) => match self.external(&d.name, vals) {
-                // The runtime's byte operations report a range
-                // out of bounds as a catchable error.
-                Err(Exit::Panic(msg)) if d.raises() => {
-                    return Err(self.error(&msg, false));
+            (ExternKind::Call, None) => {
+                let r = self.external(&d.name, vals);
+                self.pump(&d.name, vals);
+                // The program ends where it is, as natively by the signal
+                // (live objects are not leaks then).
+                if self.broken {
+                    self.broken = false;
+                    // The signal loses what stdout still buffers.
+                    self.out.truncate(self.out_mark);
+                    return Err(Exit::Signal(13));
                 }
-                r => r?,
-            },
+                match r {
+                    // The runtime's byte operations report a range
+                    // out of bounds as a catchable error.
+                    Err(Exit::Panic(msg)) if d.raises() => {
+                        return Err(self.error(&msg, false));
+                    }
+                    r => r?,
+                }
+            }
             (ExternKind::Addr, _) => match crate::ffi::symbol(d.symbol()) {
                 Ok(a) => Val::I(a),
-                Err(e) => return fault(e),
+                Err(e) => return Err(self.unsupported(&d.name, &e)),
             },
+            // C would have to call back into the interpreter, which has no
+            // code to give it (06-ir.md §2.7).
             (ExternKind::Callback(_), _) => {
-                return fault(
-                    "C callbacks are not available in the interpreter (run the native program)",
-                );
+                return Err(self.unsupported(
+                    &d.name,
+                    "C callbacks are not available in the interpreter and the VM",
+                ));
             }
             (_, None) => return fault(format!("extern {} without a C signature", d.name)),
+            // C sees the process's working directory, which the program's
+            // is no longer (06-ir.md §2.7): a relative path would reach the
+            // host's files.
+            (_, Some(_)) if self.cwd_moved() => {
+                return Err(self.unsupported(
+                    &d.name,
+                    "after `cirka_os_chdir`, C would use the working directory of the process \
+                     that runs the interpreter",
+                ));
+            }
             (kind, Some(sig)) => {
                 let a: Vec<crate::ffi::Arg> = vals
                     .iter()
@@ -1218,7 +1534,10 @@ impl<'m> Interp<'m> {
                 match r {
                     Ok(crate::ffi::Ret::I(i)) => Val::I(i),
                     Ok(crate::ffi::Ret::F(x)) => Val::F(x),
-                    Err(e) => return fault(e),
+                    // A null pointer is the program's error, as natively.
+                    Err(e) if crate::ffi::is_memory_error(&e) => return fault(e),
+                    // A signature or symbol the dynamic path cannot reach.
+                    Err(e) => return Err(self.unsupported(&d.name, &e)),
                 }
             }
         })
@@ -1776,6 +2095,9 @@ impl<'m> Interp<'m> {
         if let Some(r) = self.std_extern(name, a) {
             return r;
         }
+        if let Some(r) = self.os_extern(name, a) {
+            return r;
+        }
         let unit = Val::I(0);
         match name {
             "cirka_write_i64" => {
@@ -1889,10 +2211,14 @@ impl<'m> Interp<'m> {
             "cirka_flush" => Ok(unit),
             "cirka_exit" => Err(Exit::Code(a[0].int())),
             "cirka_exit_signal" => Err(Exit::Signal(a[0].int())),
-            "cirka_peek_byte" => Ok(Val::I(
-                self.stdin.get(self.stdin_pos).map_or(-1, |b| *b as i64),
-            )),
+            "cirka_peek_byte" => {
+                self.want_stdin(1);
+                Ok(Val::I(
+                    self.stdin.get(self.stdin_pos).map_or(-1, |b| *b as i64),
+                ))
+            }
             "cirka_read_byte" => {
+                self.want_stdin(1);
                 let r = match self.stdin.get(self.stdin_pos) {
                     Some(b) => {
                         self.stdin_pos += 1;
@@ -1905,6 +2231,15 @@ impl<'m> Interp<'m> {
             // The text of stdin for the Haskell handles (BUG-0061), as the
             // runtime's: a malformed sequence stays unread.
             "cirka_read_char" => {
+                // A streamed input is read until the character is whole.
+                self.want_stdin(1);
+                while self.stdin.len() > self.stdin_pos
+                    && matches!(
+                        utf8::first(&self.stdin[self.stdin_pos..]),
+                        utf8::Seq::Short(_)
+                    )
+                    && self.more_stdin()
+                {}
                 let rest = &self.stdin[self.stdin_pos..];
                 Ok(Val::I(match rest.first() {
                     None => -1,
@@ -1918,6 +2253,7 @@ impl<'m> Interp<'m> {
                 }))
             }
             "cirka_read_text_line" => {
+                self.want_line();
                 let rest = &self.stdin[self.stdin_pos..];
                 let mut i = 0;
                 let line = loop {
@@ -2115,9 +2451,9 @@ impl<'m> Interp<'m> {
                 Ok(Val::I(self.obj(p)?.fields.len() as i64))
             }
             // The interpreter runs one thread (05-runtime.md §9.7).
-            "cirka_thread_spawn" | "cirka_thread_join" => Err(Exit::Panic(
-                "threads are not supported by the MIR interpreter".into(),
-            )),
+            "cirka_thread_spawn" | "cirka_thread_join" => {
+                Err(self.unsupported(name, "the interpreter and the VM run on one thread"))
+            }
             "cirka_thread_id" | "cirka_cpu_count" => Ok(Val::I(1)),
             "cirka_thread_yield" => Ok(Val::I(0)),
             // Byte string operations of the support library (FEAT-0095).
@@ -2231,8 +2567,9 @@ impl<'m> Interp<'m> {
                 let b = message_text(self.bytes(a[0])?);
                 Err(Exit::Panic(String::from_utf8_lossy(&b).into_owned()))
             }
-            _ => fault(format!(
-                "extern `{name}` is not available in the interpreter"
+            _ => Err(self.unsupported(
+                name,
+                "the interpreter and the VM do not have this runtime function",
             )),
         }
     }
@@ -2261,12 +2598,16 @@ impl Interp<'_> {
                 self.err.extend_from_slice(d);
                 0
             }
-            _ => match self.files.get_mut(&fd) {
-                None => -9,
-                Some(f) => f
-                    .write_all(d)
-                    .map_or_else(|e| -i64::from(e.raw_os_error().unwrap_or(5)), |_| 0),
-            },
+            _ => {
+                let r = match self.files.get_mut(&fd) {
+                    None => -9,
+                    Some(f) => f
+                        .write_all(d)
+                        .map_or_else(|e| -i64::from(e.raw_os_error().unwrap_or(5)), |_| 0),
+                };
+                self.broken |= r == -EPIPE;
+                r
+            }
         }
     }
 
@@ -2283,7 +2624,7 @@ impl Interp<'_> {
                 Ok(self.bytes_from(t))
             }
             "cirka_fs_open" => (|| {
-                let path = String::from_utf8_lossy(self.bytes(a[0])?).into_owned();
+                let path = self.c_path(a[0])?;
                 let mut o = std::fs::OpenOptions::new();
                 match a[1].int() {
                     0 => o.read(true),
@@ -2303,7 +2644,7 @@ impl Interp<'_> {
                 }))
             })(),
             "cirka_fs_remove" => (|| {
-                let path = String::from_utf8_lossy(self.bytes(a[0])?).into_owned();
+                let path = self.c_path(a[0])?;
                 Ok(Val::I(
                     std::fs::remove_file(&path).map_or_else(|e| -os(&e), |_| 0),
                 ))
@@ -2312,6 +2653,14 @@ impl Interp<'_> {
                 let (fd, max) = (a[0].int(), a[1].int());
                 let mut buf = Vec::new();
                 let r = if fd == 0 {
+                    // A streamed input, as the runtime's `stdin_read`: one
+                    // read for a bounded request with nothing read ahead,
+                    // else up to the end.
+                    if max < 0 {
+                        while self.more_stdin() {}
+                    } else if max > 0 {
+                        self.want_stdin(1);
+                    }
                     let rest = &self.stdin[self.stdin_pos..];
                     let n = if max < 0 {
                         rest.len()
@@ -2450,7 +2799,7 @@ impl Interp<'_> {
             "cirka_fd_write" => (|| {
                 let fd = a[0].int();
                 let b = self.bytes(a[1])?.clone();
-                Ok(Val::I(match fd {
+                let r = match fd {
                     1 => {
                         self.out.extend_from_slice(&b);
                         0
@@ -2463,14 +2812,21 @@ impl Interp<'_> {
                         None => -9,
                         Some(f) => f.write_all(&b).map_or_else(|e| -os(&e), |_| 0),
                     },
-                }))
+                };
+                // Natively `SIGPIPE` ends the program (05-runtime.md §7).
+                self.broken |= r == -EPIPE;
+                Ok(Val::I(r))
             })(),
             "cirka_fd_close" => Ok(Val::I(match self.files.remove(&a[0].int()) {
                 Some(_) => 0,
                 None => -9,
             })),
-            "cirka_stdin_eof" => Ok(Val::I(i64::from(self.stdin_pos >= self.stdin.len()))),
+            "cirka_stdin_eof" => {
+                self.want_stdin(1);
+                Ok(Val::I(i64::from(self.stdin_pos >= self.stdin.len())))
+            }
             "cirka_read_line" => {
+                self.want_line();
                 let rest = &self.stdin[self.stdin_pos..];
                 let n = rest.iter().position(|&b| b == 10).unwrap_or(rest.len());
                 let mut line = rest[..n].to_vec();
@@ -2696,7 +3052,8 @@ fn load_libs(m: &Module) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs `main` on a thread with a large stack (deep non-tail recursion).
+/// Runs `main` on the reference interpreter, on a thread with a large
+/// stack (deep non-tail recursion).
 pub fn run(m: &Module, stdin: &[u8], fuel: u64) -> Result<RunResult, String> {
     run_with_args::<&str>(m, &[], stdin, fuel)
 }
@@ -2708,18 +3065,53 @@ pub fn run_with_args<A: AsRef<[u8]> + Sync>(
     stdin: &[u8],
     fuel: u64,
 ) -> Result<RunResult, String> {
+    execute(m, RunMode::Safe, args, Io::Captured(stdin), fuel)
+}
+
+/// Runs `main` without a native build (06-ir.md §2.7, FEAT-1035): on the
+/// bytecode VM (`RunMode::Fast`) or the reference interpreter
+/// (`RunMode::Safe`), with the standard streams `io` (captured, or
+/// streamed as the program reads and writes), the program arguments `args`
+/// and at most `fuel` steps. The one entry point of both modes: `run`,
+/// `vm::run` and the `cirka-mir` command use it.
+pub fn execute<A: AsRef<[u8]> + Sync>(
+    m: &Module,
+    mode: RunMode,
+    args: &[A],
+    io: Io<'_>,
+    fuel: u64,
+) -> Result<RunResult, String> {
+    let prog = match mode {
+        RunMode::Fast => Some(crate::bytecode::compile(m)?),
+        RunMode::Safe => None,
+    };
     load_libs(m)?;
+    let what = match mode {
+        RunMode::Fast => "VM",
+        RunMode::Safe => "interpreter",
+    };
     std::thread::scope(|s| {
         std::thread::Builder::new()
             .stack_size(1 << 30)
-            .spawn_scoped(s, || {
-                let mut it = Interp::new(m).with_stdin(stdin).with_args(args);
+            .spawn_scoped(s, move || {
+                let mut it = Interp::new(m).with_args(args);
+                match io {
+                    Io::Captured(stdin) => it.stdin = stdin.to_vec(),
+                    Io::Streamed(st) => {
+                        let mode = |tty: bool| if tty { 1 } else { 2 };
+                        it.std_mode = [mode(st.terminal[0]), mode(st.terminal[1]), 0];
+                        it.io = Some(st);
+                    }
+                }
                 it.fuel = fuel;
+                if let Some(p) = prog {
+                    vm::attach(&mut it, p)?;
+                }
                 it.run_main()
             })
-            .expect("spawn interpreter thread")
+            .expect("spawn the thread of the run")
             .join()
-            .unwrap_or_else(|_| Err("interpreter panicked".into()))
+            .unwrap_or_else(|_| Err(format!("{what} panicked")))
     })
 }
 
@@ -2762,3 +3154,9 @@ mod read_text_tests {
         assert!(c[0].ends_with(b"\xF0"));
     }
 }
+
+/// Streamed runs, the two modes, the operating system layer and the
+/// diagnostic of what needs a native build (FEAT-1035).
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod run_tests;

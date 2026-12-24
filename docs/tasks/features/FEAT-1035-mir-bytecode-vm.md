@@ -36,13 +36,16 @@
 - [ ] ストリーミング I/O とランタイムの外部関数
   - `stdout` / `stderr` / `stdin` を逐次つなぐ (対話的なプログラムと REPL のため)
   - `Std.Fs`・`Std.Env`・`Std.Time`・`Std.Random`・`Std.Process`・`Std.Net` などのランタイムの `extern` を VM から直接呼ぶ
-- [ ] 動的な C FFI の呼び出し (`dlopen` / `dlsym` の基本の経路)
+- [x] 動的な C FFI の呼び出し (`dlopen` / `dlsym` の基本の経路)
+      (根拠: P2A-VM2。VM も `ffi.rs` で C を呼び、呼べないものは名前とビルドを案内する診断にする。06-ir.md §2.7、ADR-186)
   - C の標準関数などの基本的な `extern "C"` を、ビルドせずに呼ぶ
   - 扱わないシグネチャは、ネイティブのビルドを案内する診断にする
   - 将来の `--jit` の余地を設計に残す (このチケットでは作らない)
-- [ ] 2 つのモードの切り替え
+- [x] 2 つのモードの切り替え
+      (根拠: P2A-VM2。`cirka_mir::execute` と `RunMode`、`cirka-mir exec --mode=fast|safe`。06-ir.md §2.7、ADR-183)
   - 速いモード (既定): バイトコード VM
-  - 厳密な検査のモード (`--interp=safe`): 参照インタプリタで、解放後の使用・二重解放・リーク・確保数を検査する
+  - 厳密な検査のモード (`RunMode::Safe`、`cirka-mir exec --mode=safe`): 参照インタプリタで、解放後の使用・二重解放・リーク・
+    確保数を検査する (`cirka run --interp=safe` などのフロントエンドの CLI は FEAT-0309)
 
 ## 受け入れ条件
 
@@ -79,3 +82,60 @@
       `force` を通る再帰が Rust のスタックをあふれさせた) ことと、並行の移動が引数の数の 2 乗だった (nit) ことが見つかり、f5f065c で直した。
       確認のレビューで指摘はない。
     - 受け入れ条件の「`tests/mir/` のすべてのテスト」は、飛ばしている 5 件が残るので、まだ印を付けない。
+- P2A-VM2 (逐次の入出力・ランタイムの関数・C の呼び出しの診断・モードの切り替え、2026-12-24):
+  - 設計は [06-ir.md](../../design/06-ir.md) §2.7、ADR-183〜186。
+  - 入口は `cirka_mir::execute(module, RunMode, args, Io, fuel)` の 1 つ。`Fast` (既定) は VM、`Safe` は参照インタプリタ。
+    `interp::run`・`vm::run` もこれを呼ぶ。`cirka-mir exec [--mode=fast|safe]` は逐次の入出力で動かし、`interp`・`vm` は今までどおり。
+  - 逐次の入出力 (`Io::Streamed`): 書き出しの時点をネイティブの `io.rs` に合わせる (64 KiB・`cirka_flush`・記述子 1・ハンドルの
+    書き出し・stderr の前・stdin を読む前・終了。改行だけでは書き出さない)。確保の回数はためる実行と同じ。
+  - 追加したランタイムの関数: `cirka_fs_list`・`cirka_fs_stat`・`cirka_fs_mkdir`・`cirka_fs_rmdir`・`cirka_fs_rename`・
+    `cirka_os_result`・`cirka_os_getcwd`・`cirka_os_chdir`・`cirka_os_hostname`・`cirka_os_spawn`・`cirka_os_wait`・`cirka_os_kill`・
+    `cirka_os_communicate` (`crates/cirka-mir/src/os.rs`。標準ライブラリだけ)。`Std.Time`・`Std.Random` は以前から。
+  - 持たないもの: スレッドとイベントループ (`skip-backend: interp` の 5 件)、`Std.Net` (イベントループと組の記述子のオブジェクト)、
+    `Std.Os` のシグナルとメモリに写したファイル、`cirka_callback_free`。使うと診断になる。このため作業内容の 2 つ目は印を付けない。
+  - テスト: `tests/mir/run/os_fs.mir`・`os_process.mir` (インタプリタ・VM・ネイティブで同じ出力)、`crates/cirka-mir/src/run_tests.rs`
+    (1 行ずつ渡す入力と順を記録する出力で、問いが読み込みより前に出ること・切れた文字・2 つのモード・コールバックと持たない関数の
+    診断・作業ディレクトリ)、`ffi.rs` の `memory_errors_are_told_apart`。
+  - レビューの指摘 (3 つの major ほか) を直した (P2A-VM2 の 2 回目、ADR-187〜189):
+    - `cirka_os_kill` は pid を C と同じく 32 ビットに切ってから調べ、0 以下・このプロセス・このプロセスのスレッドなら診断にする
+      (以前は i64 で調べたので `4294967295` が `kill(-1, …)` になりえた)。
+    - 子が受け継ぐ出力は非ブロックの管で集め、待つ間と子が終わった後に読む。子が始めたプロセスが管を持っていても `cirka_os_wait` は
+      すぐ返る (以前は EOF まで待った)。実行の終わりに残った子と管は切り離したスレッドが刈り取る。
+    - 読み手のいない stdout・stderr・管への書き込みは、ネイティブと同じくシグナル 13 (終了コード 141) で終わる。
+    - スレッド・作業ディレクトリを変えた後の C の呼び出しも診断にする。逐次の実行は端末なら行のバッファで始める (`Streams::terminal`)。
+    - テストを足した (`run_tests.rs`: 書き出しの区切り・64 KiB・端末・`SIGPIPE`・背景のプロセス・`kill` の守り・スレッド・
+      ない記号・16 語を超える引数・`chdir` の後の C・ホスト名。`ffi.rs`: `nonblocking_pipe_reads`)。
+  - 確認のレビューの指摘を直した (P2A-VM2 の 3 回目):
+    - 待つ間に管から読めたら眠らずに続ける (以前は 20 ms ごとに 64 KiB ほどしか読めなかった)。
+    - 子の出力は、プログラムがためている出力の前 (出力をためる実行では `out_mark`、逐次の実行ではすぐ書き出す) に置く。
+      以前は後ろに足したので、`SIGPIPE` で切られ、子の stderr が stdout の書き出しになった (`a_childs_output_survives_sigpipe`)。
+    - 管を読むのは書き出しの時点・待つとき・実行の終わりだけにした (以前はランタイムの呼び出しごと)。
+    - 刈り取りのスレッドはすべての管を非ブロックで一緒に読む (以前は 1 つずつ EOF まで読んだ)。
+  - 4 回目 (P2A-VM2):
+    - 子の受け継ぐ出力の管を書き出しの時点だけで読むと、プログラムが別のところ (子の stdout の管・自分の stdin) で止まる間に
+      管が満ちて両方が止まった。管ごとのスレッドが `poll` で読み続け、プログラムへは従来の時点で渡す (渡すときは管も錠の中で
+      読むので、子が終わった後なら書いたものはすべて渡る)。テスト: `a_child_does_not_stop_while_the_program_reads_its_output`・
+      `..._reads_its_input`、`ffi.rs` の `readable_waits_for_data_or_the_end`。
+    - 子の stderr は、プログラムが同じ呼び出しで書いた stderr の前 (`err_seen`) に差し込む
+      (`a_childs_stderr_comes_before_the_programs_later_stderr`)。
+    - `a_write_to_a_closed_pipe_ends_by_sigpipe` が CI で失敗した (書き込みが `EPIPE` にならなかった)。並行するテストの
+      スレッドが子を始めると、その子は `exec` まで管の読み口の写しを持つ (close-on-exec でも `exec` までは残る)。子の管を作って
+      から始めるまでをプロセス全体の錠で囲んだ。
+  - 5 回目 (P2A-VM2): 管のスレッドの溜めに上限 (64 MiB) を設けた。超えると読むのを止めて子を管で待たせる (以前は
+    `yes >&2 & sleep 999` の子でホストのメモリが尽きえた。テスト: `os.rs` の `a_full_buffer_stops_the_reading`、上限を
+    小さくして確かめる)。stdin を待つ間の子のテストは、子に 10 秒を与える (以前は 2 秒で、遅い CI で揺れうる)。
+  - 確認 (P2A-VM2 の完了、2026-12-24):
+    - CI:
+      - run 51545140001 (f8cf6e2。lint・unit・misc。書式だけを直した);
+      - run 51548987827 (8990ff6。2 回目。lint・unit・misc がすべて通った);
+      - run 51551284959 (18ad88c。3 回目。`a_write_to_a_closed_pipe_ends_by_sigpipe` が 1 件失敗した。4 回目で直した);
+      - run 51556690332 (0a690c3。4 回目。lint・unit・misc がすべて通った。`cirka-mir` の単体テスト 119 件);
+      - 全ジョブの run 51559363466 (9b19e10。5 回目): テストはすべて通り、rustfmt の 1 か所だけが落ちた (39e3ffc で直した);
+      - 全ジョブの run 51563021052 (39e3ffc、この単位の最後): cargo のテスト 1053 件が成功・失敗 0・無視 4、ハーネス 2518 件が
+        成功・失敗 0・スキップ 20。`tests/mir/` はインタプリタ 35 件・VM 44 件・ネイティブ 49 件が一致し失敗 0
+        (`skip-backend: interp` の 5 件は参照の実行がないので飛ばす)。`cirka-mir` の単体テストは 120 件。
+    - レビュー (読むだけ):
+      - 最初のレビュー (2 つの観点と反証) は major 3 件 (`kill` の守りの抜け道・`wait` が子孫を待つ・`SIGPIPE`) と minor・nit。2 回目で直した。
+      - 確認のレビューを 4 回行った。2 回目の副作用を 3 回目で、medium 1 件 (逐次の実行で子が stderr をあふれさせると止まる) と
+        low 1 件を 4 回目で、low-medium 1 件 (管のスレッドの溜めに上限がない) と low 1 件を 5 回目で直した。最後の確認で指摘はない。
+    - 作業内容の 2 つ目 (ストリーミング I/O とランタイムの外部関数) は、`Std.Net`・スレッド・イベントループなどを持たないので印を付けない。

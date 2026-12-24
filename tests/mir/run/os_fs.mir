@@ -1,0 +1,152 @@
+// The directories, metadata and working directory of the runtime (Std.Fs,
+// Std.Env; FEAT-1035): the same results and error codes (`-errno`, `errno`,
+// `cirka_os_result`) on the interpreter, the VM and natively. A directory
+// from mkdtemp(3) keeps parallel runs apart. The interpreter keeps the
+// working directory of the program for itself: relative paths are taken
+// from it.
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+extern fn cirka_errno() -> i64
+extern fn cirka_bytes_copy(ptr, i64, ptr, i64, i64) -> i64
+extern fn cirka_bytes_eq(ptr, i64, ptr, i64, i64) -> i64
+extern fn cirka_cstring_new(ptr) -> i64
+extern fn cirka_cstring_peek(i64, i64) -> ptr
+extern fn cirka_fs_open(ptr, i64) -> i64
+extern fn cirka_fd_write(i64, ptr) -> i64
+extern fn cirka_fd_close(i64) -> i64
+extern fn cirka_fs_remove(ptr) -> i64
+extern fn cirka_fs_list(ptr) -> ptr
+extern fn cirka_fs_stat(ptr, i64) -> i64
+extern fn cirka_fs_mkdir(ptr, i64) -> i64
+extern fn cirka_fs_rmdir(ptr) -> i64
+extern fn cirka_fs_rename(ptr, ptr) -> i64
+extern fn cirka_os_result(i64) -> i64
+extern fn cirka_os_getcwd() -> ptr
+extern fn cirka_os_chdir(ptr) -> i64
+extern fn mkdtemp(i64) -> i64 as c(ptr) -> ptr
+extern fn free(i64) -> void as c(ptr) -> void
+
+// Writes `x` and a space.
+fn show(x: i64) -> i64 {
+entry:
+  let _ = extern cirka_write_i64(x)
+  let _ = extern cirka_write_char(32)
+  ret 0
+}
+
+fn nl() -> i64 {
+entry:
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+// `d` followed by `n`.
+fn join(d: ptr @borrowed, n: ptr @borrowed) -> ptr {
+entry:
+  let a = prim bytes_len(d)
+  let b = prim bytes_len(n)
+  let k = prim add(a, b)
+  let t = prim bytes_new(k)
+  let _ = extern cirka_bytes_copy(t, 0, d, 0, a)
+  let _ = extern cirka_bytes_copy(t, a, n, 0, b)
+  ret t
+}
+
+fn main() -> i64 {
+entry:
+  let t = extern cirka_cstring_new("/tmp/cirka-mir-fs-XXXXXX")
+  let p = extern mkdtemp(t)
+  let ok = prim eq(p, t)
+  let _ = call show(ok)
+  let d = extern cirka_cstring_peek(t, 24)
+  let _ = extern free(t)
+  // A file of 5 bytes.
+  let f = call join(d, "/a.txt")
+  let fd = extern cirka_fs_open(f, 1)
+  let w = extern cirka_fd_write(fd, "hello")
+  let _ = call show(w)
+  let c = extern cirka_fd_close(fd)
+  let _ = call show(c)
+  let s = extern cirka_fs_stat(f, 1)
+  let _ = call show(s)
+  let size = extern cirka_os_result(0)
+  let _ = call show(size)
+  let kind = extern cirka_os_result(1)
+  let _ = call show(kind)
+  let _ = call nl()
+  // A directory, made twice.
+  let sub = call join(d, "/sub")
+  let m1 = extern cirka_fs_mkdir(sub, 448)
+  let m2 = extern cirka_fs_mkdir(sub, 448)
+  let e1 = extern cirka_errno()
+  let _ = call show(m1)
+  let _ = call show(m2)
+  let _ = call show(e1)
+  let s2 = extern cirka_fs_stat(sub, 0)
+  let _ = call show(s2)
+  let k2 = extern cirka_os_result(1)
+  let _ = call show(k2)
+  let pm = extern cirka_os_result(2)
+  let _ = call show(pm)
+  let _ = call nl()
+  // The file moved into it, and the directory listed.
+  let g = call join(sub, "/b.txt")
+  let r1 = extern cirka_fs_rename(f, g)
+  let r2 = extern cirka_fs_rename(f, g)
+  let l = extern cirka_fs_list(sub)
+  let e2 = extern cirka_errno()
+  let ln = prim bytes_len(l)
+  let l0 = prim bytes_get(l, 0)
+  let lm = extern cirka_fs_list(f)
+  let e3 = extern cirka_errno()
+  let lmn = prim bytes_len(lm)
+  let _ = call show(r1)
+  let _ = call show(r2)
+  let _ = call show(e2)
+  let _ = call show(ln)
+  let _ = call show(l0)
+  let _ = call show(e3)
+  let _ = call show(lmn)
+  let _ = call nl()
+  // Removal, and a path with a NUL.
+  let rd1 = extern cirka_fs_rmdir(sub)
+  let rm = extern cirka_fs_remove(g)
+  let rd2 = extern cirka_fs_rmdir(sub)
+  let s3 = extern cirka_fs_stat(sub, 0)
+  let nul = extern cirka_fs_mkdir("a\0b", 448)
+  let _ = call show(rd1)
+  let _ = call show(rm)
+  let _ = call show(rd2)
+  let _ = call show(s3)
+  let _ = call show(nul)
+  let _ = call nl()
+  // The working directory, and a relative path from it.
+  let cd = extern cirka_os_chdir(d)
+  let wd = extern cirka_os_getcwd()
+  let wl = prim bytes_len(wd)
+  let same = extern cirka_bytes_eq(wd, 0, d, 0, wl)
+  let mk = extern cirka_fs_mkdir("rel", 448)
+  let rs = extern cirka_fs_stat("rel", 1)
+  let rk = extern cirka_os_result(1)
+  let rr = extern cirka_fs_rmdir("rel")
+  let cd2 = extern cirka_os_chdir("/")
+  let rd3 = extern cirka_fs_rmdir(d)
+  let _ = call show(cd)
+  let _ = call show(wl)
+  let _ = call show(same)
+  let _ = call show(mk)
+  let _ = call show(rs)
+  let _ = call show(rk)
+  let _ = call show(rr)
+  let _ = call show(cd2)
+  let _ = call show(rd3)
+  let _ = call nl()
+  drop d
+  drop f
+  drop sub
+  drop g
+  drop l
+  drop lm
+  drop wd
+  ret 0
+}

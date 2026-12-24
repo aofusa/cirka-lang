@@ -20,7 +20,7 @@ pub mod unwind;
 pub mod verify;
 
 pub use cirka_core::{CAgg, CSig, CTy, CType, CTypes, ExternKind, Pass, Piece};
-pub use interp::vm;
+pub use interp::{Io, RunMode, Streams, execute, vm};
 pub use ir::*;
 pub use parse::parse;
 pub use print::print_module;
