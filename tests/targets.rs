@@ -136,15 +136,16 @@ fn data_layouts_are_those_of_clang() {
 }
 
 /// Compiles the LLVM IR `ir` for the target `t` into an object file in
-/// `work` (`clang --target=<triple> -Wno-override-module -O1 -c`) and
-/// checks its header.
+/// `work` (`clang --target=<triple> -Wno-override-module -O1 -c`), whose
+/// names end with `variant`, and checks its header.
 fn compile_object(
     cfg: &cirka_driver::Config,
     t: &Target,
     ir: &str,
     work: &Path,
+    variant: &str,
 ) -> Result<(), String> {
-    let stem = t.triple.replace('-', "_");
+    let stem = format!("{}{variant}", t.triple.replace('-', "_"));
     let ll = work.join(format!("{stem}.ll"));
     let obj = work.join(t.obj_name(&stem));
     std::fs::write(&ll, ir).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
@@ -188,6 +189,8 @@ fn cross_targets() -> Vec<&'static Target> {
 #[derive(Default)]
 struct Tally {
     objects: usize,
+    /// Objects of the debug runtime's IR in the unwinding mode.
+    debug_objects: usize,
     rejected: Vec<String>,
 }
 
@@ -263,9 +266,11 @@ fn sweep_cases() -> Vec<Case> {
 /// compiled to an object file, whose header is checked. A program with a
 /// feature the target does not support yet is rejected with a diagnostic
 /// and counted. x86_64-apple-darwin, which has the C convention of Linux,
-/// rejects nothing.
+/// rejects nothing. For aarch64-apple-darwin the IR of the debug runtime
+/// in the unwinding mode (`--runtime=debug --unwind`) is compiled too.
 #[test]
 fn run_tests_compile_to_objects_for_each_target() {
+    let start = std::time::Instant::now();
     let cfg = config();
     let cases = sweep_cases();
     assert!(cases.len() > 100, "{} programs", cases.len());
@@ -280,13 +285,33 @@ fn run_tests_compile_to_objects_for_each_target() {
         };
         let work = cirka_testkit::work_dir("targets-sweep", &c.name);
         let opts = cirka_driver::native::RuntimeKind::Release.codegen_options();
+        let debug = cirka_codegen_llvm::Options {
+            unwind: true,
+            ..cirka_driver::native::RuntimeKind::Debug.codegen_options()
+        };
         for t in cross_targets() {
             match cirka_codegen_llvm::emit_for(&mir, opts, t) {
                 Ok(ir) => {
-                    if let Err(e) = compile_object(&cfg, t, &ir, &work) {
+                    if let Err(e) = compile_object(&cfg, t, &ir, &work, "") {
                         return Outcome::Fail(e);
                     }
                     tallies.lock().unwrap().entry(t.triple).or_default().objects += 1;
+                    if t.triple != "aarch64-apple-darwin" {
+                        continue;
+                    }
+                    let ir = match cirka_codegen_llvm::emit_for(&mir, debug, t) {
+                        Ok(ir) => ir,
+                        Err(us) => return Outcome::Fail(format!("{}: {us:?}", t.triple)),
+                    };
+                    if let Err(e) = compile_object(&cfg, t, &ir, &work, "_debug_unwind") {
+                        return Outcome::Fail(e);
+                    }
+                    tallies
+                        .lock()
+                        .unwrap()
+                        .entry(t.triple)
+                        .or_default()
+                        .debug_objects += 1;
                 }
                 Err(us) => {
                     let why: Vec<String> = us.iter().map(|u| u.to_string()).collect();
@@ -309,15 +334,20 @@ fn run_tests_compile_to_objects_for_each_target() {
             panic!("{}: no program compiled or rejected", t.triple);
         };
         report.push_str(&format!(
-            "[targets-sweep] {}: {} objects, {} rejected\n",
+            "[targets-sweep] {}: {} objects ({} more of --runtime=debug --unwind), {} rejected\n",
             t.triple,
             n.objects,
+            n.debug_objects,
             n.rejected.len()
         ));
         for r in &n.rejected {
             report.push_str(&format!("[targets-sweep]   rejected {r}\n"));
         }
     }
+    report.push_str(&format!(
+        "[targets-sweep] took {:.1} s\n",
+        start.elapsed().as_secs_f64()
+    ));
     eprint!("{report}");
     for t in cross_targets() {
         let n = &tallies[t.triple];
@@ -371,8 +401,12 @@ fn clis_build_llvm_ir_for_each_target() {
             } else {
                 vec!["--target", t.triple]
             };
+            // A CirkaLang source in the syntax of its header (the CLI's
+            // default is v2).
+            let syntax = cirka_integration::syntax_flag(&path);
             let mut args = vec!["build", "--emit=llvm", &bd, "-o", ll.to_str().unwrap()];
             args.extend(target);
+            args.extend(syntax.as_deref());
             args.push(path.to_str().unwrap());
             let out = run_cli(bin, &args, &work);
             assert_eq!(out.code, 0, "{src} {}: {}", t.triple, out.stderr);
@@ -382,14 +416,18 @@ fn clis_build_llvm_ir_for_each_target() {
                 t.data_layout, t.triple
             );
             assert!(ir.contains(&head), "{src} {}:\n{ir}", t.triple);
-            compile_object(&cfg, t, &ir, &work).unwrap_or_else(|e| panic!("{src}: {e}"));
+            compile_object(&cfg, t, &ir, &work, "").unwrap_or_else(|e| panic!("{src}: {e}"));
         }
         // No link for the other targets yet.
         let work = cli_work(&format!("{}-link", t.triple));
         let src = root.join("tests/cirkalang/run/v001/fib.cirka");
         let bd = format!("--build-dir={}", work.display());
         let flag = format!("--target={}", t.triple);
-        let out = run_cli(cirka, &["build", &flag, &bd, src.to_str().unwrap()], &work);
+        let mut args = vec!["build", &flag, &bd];
+        let syntax = cirka_integration::syntax_flag(&src);
+        args.extend(syntax.as_deref());
+        args.push(src.to_str().unwrap());
+        let out = run_cli(cirka, &args, &work);
         assert_eq!(out.code, 1, "{}", out.stderr);
         assert!(
             out.stderr
