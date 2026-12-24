@@ -56,3 +56,14 @@ Phase 2A Lane C。FEAT-0310 のリントが入ってから、診断とコード�
   統合テスト `crates/cirka/tests/lsp_stdio.rs` (E1101 の UTF-16 の範囲、修正で空、壊れた入力、終了コード)。
 - 受け入れ条件の 3 つは、CI でテストが通ってから印を付ける。
 - 残り (P2A-S2): hover・definition・documentSymbol・formatting・codeAction。
+
+### P2A-S1 のレビューの修正 (2026-12-24)
+
+- 検査が保存のときだけで、編集すると全域性の誤りが消えていた。`cirkalang-check` に `check_without_solver` を足し
+  (`--contracts=off` の検査で、Z3 に問う尺度の減少は示せるとみなす。`--contracts=off` でも尺度は Z3 を呼ぶため)、編集のたびに
+  走らせる。完全な検査は `didOpen` と `didSave` で走らせ、その検証の診断は、変わらない先頭の中にあるものだけ編集の後も残す
+  (ADR-203 を改めた)。検査に誤りがあれば Linter を走らせない。
+- 枠: 長さの使えないヘッダの後で同期を失っていた。各行の最後の `content-length:` を読む。
+- フロントエンドのパニックで起動し直しが繰り返されないよう、クラッシュの目印を置く (lsp.md §6)。
+- テストを足した: 段ごとの検査、検証の診断の保持、目印、壊れたヘッダの後の同期、両方の構文の切り詰めたプログラム、文書の
+  不正な UTF-8、統合テストの `didSave`・`didClose`・`version`。

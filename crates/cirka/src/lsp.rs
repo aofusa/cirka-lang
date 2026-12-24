@@ -37,6 +37,8 @@ pub fn main(args: &[String]) -> ExitCode {
         }
     }
     cirka_diagnostics::install_ice_hook("cirka");
+    // A panic aborts the process (both profiles): the crash marker of the
+    // server keeps a restarted server from analyzing the same text again.
     // As in the compiler: deeply nested modules get a diagnostic, not an
     // overflow (BUG-0070).
     let stack = cirka_driver::cli::STACK_SIZE;
@@ -87,6 +89,25 @@ impl Host for CirkaHost {
             workspace,
             path: path.map(Path::to_path_buf),
         }))
+    }
+
+    /// The crash marker of a server (lsp.md section 6): in a directory of
+    /// the user under the temporary directory, one for each workspace (the
+    /// directory the editor starts the server in).
+    fn state_dir(&self) -> Option<PathBuf> {
+        let user: String = std::env::var("USER")
+            .or_else(|_| std::env::var("LOGNAME"))
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .collect();
+        let root = std::env::current_dir().ok()?;
+        let key = cirkalang_lsp::crash::hash(&root.display().to_string());
+        Some(
+            std::env::temp_dir()
+                .join(format!("cirka-lsp-{user}"))
+                .join(format!("{key:016x}")),
+        )
     }
 }
 

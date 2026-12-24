@@ -78,11 +78,11 @@ MIR には **インタプリタ** (`cirka-mir::interp`) を用意し、コード
 | `cirkalang-syntax` | lib | トークン・レイアウト・AST・パーサ | diagnostics |
 | `cirkalang-resolve` | lib | モジュール・名前解決 | cirkalang-syntax |
 | `cirkalang-elab` | lib | TT の定義・正規化・双方向型検査・単一化・TT Lint・関数の値の強制子 (`elab/coerce.rs`)・型を実行時に使う所 (適用・`let`・`case`) の検査 (`elab/runtime_types.rs`) | cirkalang-resolve |
-| `cirkalang-check` | lib | 全域性・終了性・部分集合型の証明義務 (SMT) | cirkalang-elab, smt |
+| `cirkalang-check` | lib | 全域性・終了性・部分集合型の証明義務 (SMT)。ソルバを使わない検査 (`check_without_solver`、言語サーバの編集中の診断。ADR-203) も持つ | cirkalang-elab, smt |
 | `cirkalang-lower` | lib | 消去と TT → 共通 Core | cirkalang-elab, core |
 | `cirkalang-fmt` | lib | v2 の構文の正規の整形と legacy → v2 の変換 (`cirka fmt`・`cirka fmt --to-v2`、FEAT-0306、ADR-165〜167)。コメントなどの表層は `cirkalang-syntax` の `parse_with_surface` から受け取る。変換は legacy のモジュールを名前解決し (自動で束縛された型変数)、推敲して種を知る | cirkalang-syntax, cirkalang-resolve, cirkalang-elab |
 | `cirkalang-lint` | lib | Linter (`cirka lint`、FEAT-0310、ADR-190〜196、[cirkalang/lint.md](cirkalang/lint.md))。誤りのないモジュールの名前解決の結果を読み、未使用の import・局所の束縛・非公開の定義と隠す変数を警告する。安全な修正案 (`suggestions`) とその適用 (`apply_fixes`)、`-- cirka-lint: allow(…)` による抑止 | cirkalang-syntax, cirkalang-resolve, cirkalang-elab (cirkalang-check まで許す) |
-| `cirkalang-lsp` | lib | Language Server (`cirka lsp`、FEAT-0311、ADR-200〜204、[cirkalang/lsp.md](cirkalang/lsp.md))。stdio の上の JSON-RPC 2.0 (`Content-Length` の枠と自前の JSON)、LSP のライフサイクル、開いた文書の保持、`textDocument/publishDiagnostics`。文書の読み方 (パッケージ・ライブラリ) は `Host` で `cirka` から受け取る | cirkalang-syntax, cirkalang-resolve, cirkalang-elab, cirkalang-check, cirkalang-lint (cirkalang-fmt も許す) |
+| `cirkalang-lsp` | lib | Language Server (`cirka lsp`、FEAT-0311、ADR-200〜204、[cirkalang/lsp.md](cirkalang/lsp.md))。stdio の上の JSON-RPC 2.0 (`Content-Length` の枠と自前の JSON)、LSP のライフサイクル、開いた文書の保持、`textDocument/publishDiagnostics`。文書の読み方 (パッケージ・ライブラリ) は `Host` で `cirka` から受け取る | cirkalang-syntax, cirkalang-resolve, cirkalang-elab, cirkalang-check, cirkalang-lint (cirkalang-fmt は許すが、使うのは P2A-S2 から) |
 | `cirka` | bin | CLI (`cirka.toml`。`cirka fmt`・`cirka lint`・`cirka lsp`・`cirka bindgen` を含む) | 上記 + driver、cirkalang-fmt、cirkalang-lint、cirkalang-lsp |
 
 **構文のモードとライブラリ** (FEAT-0307、ADR-169): 構文は `cirkalang-syntax` の `Syntax` (`Legacy`・`V2`) で、モジュールごとに 1 つ。既定は

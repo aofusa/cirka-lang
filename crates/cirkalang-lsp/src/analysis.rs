@@ -1,12 +1,12 @@
 //! The diagnostics of one document: the front end run on its text in
 //! memory, as `cirka check` and `cirka lint` run it on a file.
 
-use cirka_diagnostics::{Diagnostic, FileId, SourceMap};
+use cirka_diagnostics::{Diagnostic, FileId, SourceMap, Span};
 use cirkalang_lint::{Analysis, Config};
 use cirkalang_resolve::{Loader, Syntax, TestMode};
 use cirkalang_syntax::ast;
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What the server needs from the command that runs it: how a document is
 /// read. `cirka lsp` reads it as `cirka lint` reads a file (its package,
@@ -16,6 +16,12 @@ pub trait Host {
     /// a file), or the error that prevents reading it (a `cirka.toml`
     /// that cannot be read; its labels are dropped).
     fn project(&self, path: Option<&Path>) -> Result<Box<dyn Project + '_>, Diagnostic>;
+
+    /// The directory of the crash marker ([`crate::crash`]), or `None` for
+    /// no marker.
+    fn state_dir(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// How one document is read.
@@ -32,10 +38,13 @@ pub trait Project {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Depth {
     /// While the document is edited: parsing, name resolution,
-    /// elaboration and the linter. Nothing runs an external program.
+    /// elaboration, the checks that need no solver
+    /// ([`cirkalang_check::check_without_solver`]) and the linter. Nothing
+    /// runs an external program.
     Edit,
-    /// When it is saved: also the checks of totality, refinements and
-    /// contracts (`cirkalang-check`), which may run Z3.
+    /// When it is opened or saved: also the full checks
+    /// (`--contracts=verify`: refinements and contracts, and what Z3
+    /// decides about termination).
     Save,
 }
 
@@ -45,7 +54,11 @@ pub struct Report {
     pub sm: SourceMap,
     /// The document.
     pub file: FileId,
+    /// The diagnostics of the stages that run at every depth.
     pub diags: Vec<Diagnostic>,
+    /// At [`Depth::Save`], the diagnostics of the full checks that the
+    /// checks without a solver do not give (the verification).
+    pub verification: Vec<Diagnostic>,
 }
 
 /// The diagnostics of the document `text` named `name` (at `path`, if it
@@ -60,9 +73,21 @@ pub fn analyze(
 ) -> Report {
     let mut sm = SourceMap::new();
     let file = sm.add(name, text);
-    let mut diags = run(host, &mut sm, file, path, text, depth);
+    let (mut diags, mut verification) = run(host, &mut sm, file, path, text, depth);
     cirka_diagnostics::dedup(&mut diags);
-    Report { sm, file, diags }
+    cirka_diagnostics::dedup(&mut verification);
+    Report {
+        sm,
+        file,
+        diags,
+        verification,
+    }
+}
+
+/// What makes two diagnostics the same (as for
+/// [`cirka_diagnostics::dedup`]).
+fn key(d: &Diagnostic) -> (Option<String>, Option<Span>, String) {
+    (d.code.clone(), d.primary_span(), d.message.clone())
 }
 
 fn run(
@@ -72,14 +97,14 @@ fn run(
     path: Option<&Path>,
     text: &str,
     depth: Depth,
-) -> Vec<Diagnostic> {
+) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
     let project = match host.project(path) {
         Ok(p) => p,
         Err(mut d) => {
             // Its spans would be in no file of `sm`.
             d.labels.clear();
             d.suggestions.clear();
-            return vec![d];
+            return (vec![d], Vec::new());
         }
     };
     let syntax = project.syntax();
@@ -96,7 +121,7 @@ fn run(
     };
     let program = match resolved {
         Ok(p) => p,
-        Err(errs) => return errs,
+        Err(errs) => return (errs, Vec::new()),
     };
     let el = cirkalang_elab::elaborate_in(&program, sm, false);
     let (errors, mut out): (Vec<Diagnostic>, Vec<Diagnostic>) =
@@ -106,31 +131,45 @@ fn run(
         _ => {
             let mut all = errors;
             all.extend(out);
-            return all;
+            return (all, Vec::new());
         }
     };
+    // Only the document's own obligations: those of the modules it
+    // imports are theirs (as `cirka check` trusts the libraries').
+    let trusted: HashSet<String> = program
+        .modules
+        .iter()
+        .filter(|m| m.file != file)
+        .map(|m| m.name.clone())
+        .collect();
+    let live = cirkalang_check::check_without_solver(&program, &tt, &trusted);
+    let mut stop = live.diags.iter().any(Diagnostic::is_error);
+    let mut verification = Vec::new();
     if depth == Depth::Save {
-        // Only the document's own obligations: those of the modules it
-        // imports are theirs (as `cirka check` trusts the libraries').
-        let trusted: HashSet<String> = program
-            .modules
-            .iter()
-            .filter(|m| m.file != file)
-            .map(|m| m.name.clone())
-            .collect();
-        let checked = cirkalang_check::check_with(
+        let full = cirkalang_check::check_with(
             &program,
             &tt,
             None,
             cirkalang_check::Contracts::Verify,
             &trusted,
         );
-        out.extend(checked.diags);
+        let seen: HashSet<_> = live.diags.iter().map(key).collect();
+        verification = full
+            .diags
+            .into_iter()
+            .filter(|d| !seen.contains(&key(d)))
+            .collect();
+        stop |= verification.iter().any(Diagnostic::is_error);
+    }
+    out.extend(live.diags);
+    // The first stage with errors stops the later ones (ADR-190, 203).
+    if stop {
+        return (out, verification);
     }
     // The linter reads the AST and the comments of the document again.
     let (ast, surface, errs) = cirkalang_syntax::parse_with_surface(syntax, file, text);
     if errs.iter().any(Diagnostic::is_error) {
-        return out;
+        return (out, verification);
     }
     let analysis = Analysis {
         file,
@@ -144,20 +183,24 @@ fn run(
         &analysis.input(sm),
         &Config::default(),
     ));
-    out
+    (out, verification)
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use cirkalang_resolve::FsLoader;
-    use std::path::PathBuf;
 
-    /// Reads every document in the v2 syntax, with its imports from the
-    /// directory of its file and from the libraries of the repository.
+    /// Reads every document in the v2 syntax (in the legacy syntax when
+    /// its path has `legacy` in it), with its imports from the directory
+    /// of its file and from the libraries of the repository.
     pub(crate) struct TestHost;
 
+    /// [`TestHost`] with a directory for the crash marker.
+    pub(crate) struct DirHost(pub(crate) PathBuf);
+
     struct TestProject {
+        syntax: Syntax,
         roots: Vec<PathBuf>,
     }
 
@@ -170,15 +213,28 @@ pub(crate) mod tests {
             let own = path
                 .and_then(Path::parent)
                 .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+            let legacy = path.is_some_and(|p| p.to_string_lossy().contains("legacy"));
             Ok(Box::new(TestProject {
+                syntax: if legacy { Syntax::Legacy } else { Syntax::V2 },
                 roots: vec![own, lib.join("core"), lib.join("std")],
             }))
         }
     }
 
+    impl Host for DirHost {
+        fn project(&self, path: Option<&Path>) -> Result<Box<dyn Project + '_>, Diagnostic> {
+            let host: &'static TestHost = &TestHost;
+            host.project(path)
+        }
+
+        fn state_dir(&self) -> Option<PathBuf> {
+            Some(self.0.clone())
+        }
+    }
+
     impl Project for TestProject {
         fn syntax(&self) -> Syntax {
-            Syntax::V2
+            self.syntax
         }
 
         fn loader(&self, _module: &ast::Module) -> Box<dyn Loader + '_> {
@@ -189,15 +245,22 @@ pub(crate) mod tests {
         }
     }
 
+    /// The code and the bytes of the primary label of every diagnostic,
+    /// the verification included.
     fn codes(text: &str, depth: Depth) -> Vec<(String, u32, u32)> {
         let r = analyze(&TestHost, "/nowhere/Main.cirka", None, text, depth);
         r.diags
             .iter()
+            .chain(&r.verification)
             .map(|d| {
                 let s = d.primary_span().unwrap_or_default();
                 (d.code.clone().unwrap_or_default(), s.start, s.end)
             })
             .collect()
+    }
+
+    fn code_list(text: &str, depth: Depth) -> Vec<String> {
+        codes(text, depth).into_iter().map(|(c, _, _)| c).collect()
     }
 
     #[test]
@@ -220,6 +283,34 @@ pub(crate) mod tests {
         assert_eq!(got, [("W1402".to_string(), at, at + 1)]);
     }
 
+    /// A definition that cannot be shown to terminate is reported while
+    /// the document is edited (no solver is needed for it) and when it is
+    /// saved; a precondition that does not hold only when it is saved. The
+    /// precondition is decided by evaluation, so the test needs no Z3 (it
+    /// is an error with Z3 or without it). An error of the checks stops the
+    /// linter.
+    #[test]
+    fn the_checks_run_at_each_depth() {
+        let spin = "module Main;\n\ntotal fn spin(s : String) -> Int { spin s }\n";
+        assert_eq!(code_list(spin, Depth::Edit), ["E0502"]);
+        assert_eq!(code_list(spin, Depth::Save), ["E0502"]);
+        let r = analyze(&TestHost, "/nowhere/Main.cirka", None, spin, Depth::Save);
+        assert!(r.verification.is_empty());
+        let pre = "module Main;\n\n\
+                   fn clamp(lo : Int, hi : Int, x : Int) -> Int requires (lo <= hi) { x }\n\n\
+                   fn bad() -> Int { clamp 5 1 0 }\n\n\
+                   fn f(x : Int, y : Int) -> Int { x }\n";
+        assert_eq!(code_list(pre, Depth::Edit), ["W1402"]);
+        assert_eq!(code_list(pre, Depth::Save), ["E0501"]);
+        let r = analyze(&TestHost, "/nowhere/Main.cirka", None, pre, Depth::Save);
+        assert!(r.diags.is_empty());
+        let at = pre.find("clamp 5").unwrap() as u32;
+        assert_eq!(
+            r.verification[0].primary_span().map(|s| s.start),
+            Some(at)
+        );
+    }
+
     #[test]
     fn a_project_that_cannot_be_read_is_one_diagnostic() {
         let r = analyze(
@@ -233,8 +324,10 @@ pub(crate) mod tests {
         assert_eq!(r.diags[0].message, "cannot read cirka.toml");
     }
 
-    /// Every prefix of a program (cut anywhere, also inside a character)
-    /// gives diagnostics, never a panic.
+    /// Truncated sources give diagnostics, never a panic: one program cut
+    /// at every character (also inside one), and programs of the test
+    /// suite in both syntaxes cut at every line and at a few offsets (the
+    /// whole of each also at the depth of a save).
     #[test]
     fn truncated_sources_do_not_panic() {
         let src = "module Main;\n\n-- あ𝄞\ndata T { A; B Int; }\n\n\
@@ -248,6 +341,44 @@ pub(crate) mod tests {
                 &src[..i],
                 Depth::Edit,
             );
+        }
+        let programs = [
+            (
+                "/nowhere/Main.cirka",
+                include_str!("../../../tests/cirkalang/run/v001/fib.cirka"),
+            ),
+            (
+                "/nowhere/Main.cirka",
+                include_str!("../../../tests/cirkalang/run/v004/proof_none.cirka"),
+            ),
+            (
+                "/nowhere/legacy/Main.cirka",
+                include_str!("../../../tests/cirkalang/run/v004/refine.cirka"),
+            ),
+            (
+                "/nowhere/legacy/Main.cirka",
+                include_str!("../../../tests/cirkalang/run/v002/derive.cirka"),
+            ),
+        ];
+        for (path, text) in programs {
+            let mut cuts: Vec<usize> = text.match_indices('\n').map(|(i, _)| i + 1).collect();
+            for at in [1, 7, 13, 40, 97, 211] {
+                let mut at = at.min(text.len());
+                while !text.is_char_boundary(at) {
+                    at -= 1;
+                }
+                cuts.push(at);
+            }
+            for at in cuts {
+                let _ = analyze(
+                    &TestHost,
+                    path,
+                    Some(Path::new(path)),
+                    &text[..at],
+                    Depth::Edit,
+                );
+            }
+            let _ = analyze(&TestHost, path, Some(Path::new(path)), text, Depth::Save);
         }
     }
 }

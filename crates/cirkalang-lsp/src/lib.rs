@@ -14,6 +14,7 @@
 //! that runs it ([`Host`]).
 
 pub mod analysis;
+pub mod crash;
 pub mod json;
 pub mod position;
 pub mod server;

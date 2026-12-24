@@ -163,18 +163,22 @@ fn diagnostics_follow_the_edits() {
     let u = uri(&main);
     let open = did_open(&u, 1, BROKEN);
     let change = did_change(&u, 2, FIXED);
+    let save = text_document_only("textDocument/didSave", &u);
+    let close = text_document_only("textDocument/didClose", &u);
     let input = frames(&[
         INIT.as_bytes(),
         INITIALIZED.as_bytes(),
         open.as_bytes(),
         change.as_bytes(),
+        save.as_bytes(),
+        close.as_bytes(),
         SHUTDOWN.as_bytes(),
         EXIT.as_bytes(),
     ]);
     let out = lsp(&d, &input);
     assert_eq!(out.code, 0, "{}", out.stderr);
     let ms = messages(&out.stdout);
-    assert_eq!(ms.len(), 4, "{ms:?}\n{}", out.stderr);
+    assert_eq!(ms.len(), 6, "{ms:?}\n{}", out.stderr);
     // initialize: the capabilities.
     assert_eq!(ms[0].get("id").and_then(Json::usize), Some(1));
     let caps = ms[0]
@@ -226,9 +230,35 @@ fn diagnostics_follow_the_edits() {
             .and_then(Json::usize),
         Some(2)
     );
+    // didSave runs the full checks (`--contracts=verify`) on the fixed
+    // text: nothing; the version is that of the last change.
+    assert!(diagnostics(&ms[3]).is_empty(), "{:?}", ms[3]);
+    assert_eq!(version(&ms[3]), Some(2));
+    // didClose clears the diagnostics; no version.
+    assert!(diagnostics(&ms[4]).is_empty(), "{:?}", ms[4]);
+    assert_eq!(version(&ms[4]), None);
+    assert_eq!(
+        ms[4].get("params").and_then(|p| p.get("uri")).and_then(Json::str),
+        Some(u.as_str())
+    );
     // shutdown.
-    assert_eq!(ms[3].get("id").and_then(Json::usize), Some(2));
-    assert_eq!(ms[3].get("result"), Some(&Json::Null));
+    assert_eq!(ms[5].get("id").and_then(Json::usize), Some(2));
+    assert_eq!(ms[5].get("result"), Some(&Json::Null));
+}
+
+/// The `version` of a publishDiagnostics.
+fn version(m: &Json) -> Option<usize> {
+    m.get("params")
+        .and_then(|p| p.get("version"))
+        .and_then(Json::usize)
+}
+
+/// A notification whose only parameter is the document `uri`.
+fn text_document_only(method: &str, uri: &str) -> String {
+    format!(
+        r#"{{"jsonrpc":"2.0","method":"{method}","params":{{"textDocument":{{"uri":{}}}}}}}"#,
+        js(uri)
+    )
 }
 
 /// Invalid JSON, invalid UTF-8, a header without a length, an unknown
@@ -324,6 +354,13 @@ fn exit_codes_follow_lsp() {
     let out = lsp(&d, b"");
     assert_eq!(out.code, 1, "{}", out.stderr);
     assert_eq!(out.stdout, "");
+    // A header with a length that is not a number: its content runs into
+    // the next header, and the next messages are still answered.
+    let mut input = b"Content-Length: x\r\n\r\n{}".to_vec();
+    input.extend(frames(&[INIT.as_bytes(), SHUTDOWN.as_bytes(), EXIT.as_bytes()]));
+    let out = lsp(&d, &input);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(messages(&out.stdout).len(), 2, "{}", out.stderr);
     // A request after `shutdown` is an error; `exit` still exits.
     let input = frames(&[
         INIT.as_bytes(),

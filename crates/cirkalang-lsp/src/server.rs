@@ -3,12 +3,14 @@
 //! it and writes what it answers, in order.
 
 use crate::analysis::{self, Depth, Host, Report};
+use crate::crash::Marker;
 use crate::json::{self, Value};
 use crate::position::{LineIndex, Position, Range, path_to_uri, uri_to_path};
 use crate::transport::{self, Frame};
 use cirka_diagnostics::{Diagnostic, Severity, Span};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
 
 /// The error codes of JSON-RPC 2.0 and of LSP.
 pub mod code {
@@ -40,6 +42,17 @@ enum State {
 struct Document {
     text: String,
     version: Option<i64>,
+    /// The verification diagnostics of the last full check that are still
+    /// valid: their positions are in the text that has not changed since.
+    verification: Vec<Kept>,
+}
+
+/// A diagnostic of the verification, as published, and the end of what it
+/// points to in the document (the largest end of its labels there, in
+/// bytes).
+struct Kept {
+    end: usize,
+    value: Value,
 }
 
 /// An error answered to a request.
@@ -69,6 +82,10 @@ pub struct Server<'h, W: Write> {
     docs: HashMap<String, Document>,
     /// Set when `out` cannot be written: the client is gone.
     broken: bool,
+    /// The directory of the crash marker.
+    state_dir: Option<PathBuf>,
+    /// The text whose analysis stopped an earlier server.
+    crashed: Option<Marker>,
 }
 
 /// Runs the server until `exit` or the end of `input`, and returns the
@@ -110,13 +127,25 @@ fn valid_id(msg: &Value) -> Value {
 }
 
 impl<'h, W: Write> Server<'h, W> {
+    /// A server for `host`. A crash marker left in the directory of the
+    /// host is read (and removed).
     pub fn new(host: &'h dyn Host, out: W) -> Server<'h, W> {
+        let state_dir = host.state_dir();
+        let crashed = state_dir.as_deref().and_then(Marker::take);
+        if let Some(m) = &crashed {
+            log(&format!(
+                "an earlier server stopped while it analyzed {}; that text is not analyzed again",
+                m.uri
+            ));
+        }
         Server {
             host,
             out,
             state: State::Uninitialized,
             docs: HashMap::new(),
             broken: false,
+            state_dir,
+            crashed,
         }
     }
 
@@ -299,9 +328,10 @@ impl<'h, W: Write> Server<'h, W> {
             Document {
                 text: text.to_string(),
                 version,
+                verification: Vec::new(),
             },
         );
-        self.publish(uri, Depth::Edit);
+        self.publish(uri, Depth::Save);
         Ok(())
     }
 
@@ -322,6 +352,15 @@ impl<'h, W: Write> Server<'h, W> {
             apply_change(&mut text, c)?;
         }
         if let Some(open) = self.docs.get_mut(uri) {
+            // The verification of the last full check stays where the text
+            // before it has not changed.
+            let same = open
+                .text
+                .bytes()
+                .zip(text.bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            open.verification.retain(|k| k.end <= same);
             open.text = text;
             open.version = version.or(open.version);
         }
@@ -359,19 +398,43 @@ impl<'h, W: Write> Server<'h, W> {
         Ok(())
     }
 
-    /// Analyzes the open document `uri` and publishes its diagnostics.
+    /// Analyzes the open document `uri` and publishes its diagnostics: those
+    /// of the analysis at `depth`, then the verification (new at
+    /// [`Depth::Save`], else what is kept of the last).
     fn publish(&mut self, uri: &str, depth: Depth) {
         let Some(doc) = self.docs.get(uri) else {
             return;
         };
-        let path = uri_to_path(uri);
-        let name = match &path {
-            Some(p) => p.display().to_string(),
-            None => uri.to_string(),
-        };
-        let report = analysis::analyze(self.host, &name, path.as_deref(), &doc.text, depth);
         let version = doc.version;
-        let diags = lsp_diagnostics(&report, uri);
+        let marker = Marker::new(uri, &doc.text);
+        let crashed = self.crashed.as_ref() == Some(&marker);
+        let (mut diags, kept) = if crashed {
+            (vec![crash_diagnostic()], None)
+        } else {
+            if let Some(dir) = &self.state_dir {
+                marker.write(dir);
+            }
+            let path = uri_to_path(uri);
+            let name = match &path {
+                Some(p) => p.display().to_string(),
+                None => uri.to_string(),
+            };
+            let report = analysis::analyze(self.host, &name, path.as_deref(), &doc.text, depth);
+            if let Some(dir) = &self.state_dir {
+                Marker::clear(dir);
+            }
+            let kept = (depth == Depth::Save).then(|| kept_diagnostics(&report, uri));
+            (lsp_diagnostics(&report, &report.diags, uri), kept)
+        };
+        if let Some(doc) = self.docs.get_mut(uri) {
+            if let Some(k) = kept {
+                doc.verification = k;
+            }
+            if crashed {
+                doc.verification.clear();
+            }
+            diags.extend(doc.verification.iter().map(|k| k.value.clone()));
+        }
         let mut params = vec![("uri", Value::from(uri))];
         if let Some(v) = version {
             params.push(("version", Value::from(v)));
@@ -486,17 +549,55 @@ fn location(report: &Report, uri: &str, span: Span) -> Option<(String, Range)> {
     Some((uri, range))
 }
 
-/// The diagnostics of `report` as LSP's `Diagnostic`s of the document
-/// `uri`. A diagnostic whose primary label is in another file (an
+/// The one diagnostic of a text whose analysis stopped an earlier server.
+fn crash_diagnostic() -> Value {
+    Value::object([
+        ("range", range_value(Range::default())),
+        ("severity", Value::from(1i64)),
+        ("source", Value::from("cirka")),
+        (
+            "message",
+            Value::from(
+                "the analysis of this text stopped the language server earlier, so it is not \
+                 analyzed again until the text changes\n\
+                 note: this is an internal error of cirka lsp; please report it with the file",
+            ),
+        ),
+    ])
+}
+
+/// The verification of `report`, to keep: each diagnostic with the end of
+/// its labels in the document.
+fn kept_diagnostics(report: &Report, uri: &str) -> Vec<Kept> {
+    let len = report.sm.get(report.file).map_or(0, |f| f.text.len());
+    let values = lsp_diagnostics(report, &report.verification, uri);
+    report
+        .verification
+        .iter()
+        .zip(values)
+        .map(|(d, value)| Kept {
+            end: d
+                .labels
+                .iter()
+                .filter(|l| l.span.file == report.file && !l.span.is_dummy())
+                .map(|l| (l.span.end as usize).min(len))
+                .max()
+                .unwrap_or(0),
+            value,
+        })
+        .collect()
+}
+
+/// The diagnostics `diags` of `report` as LSP's `Diagnostic`s of the
+/// document `uri`. A diagnostic whose primary label is in another file (an
 /// imported module) or that has no label is put at the start of the
 /// document, with where it is in its message.
-fn lsp_diagnostics(report: &Report, uri: &str) -> Vec<Value> {
+fn lsp_diagnostics(report: &Report, diags: &[Diagnostic], uri: &str) -> Vec<Value> {
     let index = report
         .sm
         .get(report.file)
         .map(|f| (LineIndex::new(&f.text), &f.text));
-    report
-        .diags
+    diags
         .iter()
         .map(|d| {
             lsp_diagnostic(
@@ -575,12 +676,16 @@ fn lsp_diagnostic(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::analysis::tests::TestHost;
+    use crate::analysis::tests::{DirHost, TestHost};
 
     /// Sends `msgs` (each a JSON text) to a server and returns what it
     /// wrote, parsed, and whether it asked to exit (with which code).
     fn session(msgs: &[&[u8]]) -> (Vec<Value>, Option<u8>) {
-        let mut s = Server::new(&TestHost, Vec::new());
+        session_with(&TestHost, msgs)
+    }
+
+    fn session_with(host: &dyn Host, msgs: &[&[u8]]) -> (Vec<Value>, Option<u8>) {
+        let mut s = Server::new(host, Vec::new());
         let mut exit = None;
         for m in msgs {
             if let Some(c) = s.handle(m) {
@@ -893,5 +998,127 @@ mod tests {
         assert_eq!(exit, Some(0));
         assert_eq!(out.len(), 3, "{out:?}");
         assert_eq!(diagnostics_of(&out[1]), [(String::new(), Range::default())]);
+    }
+
+    fn change_to(uri: &str, version: i64, text: &str) -> Vec<u8> {
+        notification(
+            "textDocument/didChange",
+            Value::object([
+                ("textDocument", doc(uri, Some(version), None)),
+                (
+                    "contentChanges",
+                    Value::from(vec![Value::object([("text", Value::from(text))])]),
+                ),
+            ]),
+        )
+    }
+
+    /// The codes and the start lines of a publishDiagnostics, sorted.
+    fn lines_of(v: &Value) -> Vec<(String, u32)> {
+        let mut out: Vec<(String, u32)> = diagnostics_of(v)
+            .into_iter()
+            .map(|(c, r)| (c, r.start.line))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// The checks without a solver are live; the verification of the last
+    /// full check (didOpen, didSave) is kept across edits only where the
+    /// text before it has not changed, and a save gives it back.
+    #[test]
+    fn the_verification_is_kept_where_the_text_is_unchanged() {
+        let text = "module Main;\n\n\
+                    fn clamp(lo : Int, hi : Int, x : Int) -> Int requires (lo <= hi) { x }\n\n\
+                    fn bad1() -> Int { clamp 5 1 0 }\n\n\
+                    total fn spin(s : String) -> Int { spin s }\n\n\
+                    fn bad2() -> Int { clamp 9 0 1 }\n";
+        let open = notification(
+            "textDocument/didOpen",
+            Value::object([("textDocument", doc(URI, Some(1), Some(text)))]),
+        );
+        // At the end: everything is before it.
+        let at_end = format!("{text}-- end\n");
+        // A line before `bad2`: `bad1` is before it, `bad2` after it.
+        let between = text.replace("}\n\nfn bad2", "}\n\n\nfn bad2");
+        let save = notification(
+            "textDocument/didSave",
+            Value::object([("textDocument", doc(URI, None, None))]),
+        );
+        let change1 = change_to(URI, 2, &at_end);
+        let change2 = change_to(URI, 3, &between);
+        let (out, _) = session(&[
+            INIT,
+            open.as_slice(),
+            change1.as_slice(),
+            change2.as_slice(),
+            save.as_slice(),
+        ]);
+        assert_eq!(out.len(), 5, "{out:?}");
+        let e = |c: &str, l: u32| (c.to_string(), l);
+        let all = [e("E0501", 4), e("E0501", 8), e("E0502", 6)];
+        assert_eq!(lines_of(&out[1]), all, "{}", out[1]);
+        assert_eq!(lines_of(&out[2]), all, "{}", out[2]);
+        assert_eq!(
+            lines_of(&out[3]),
+            [e("E0501", 4), e("E0502", 6)],
+            "{}",
+            out[3]
+        );
+        assert_eq!(
+            lines_of(&out[4]),
+            [e("E0501", 4), e("E0501", 9), e("E0502", 6)],
+            "{}",
+            out[4]
+        );
+    }
+
+    fn temp_dir(case: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("cirka-lsp-{case}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A server that finds the marker of a text whose analysis stopped an
+    /// earlier server does not analyze that text, and analyzes a changed
+    /// one; the marker is gone after a normal analysis.
+    #[test]
+    fn a_text_that_stopped_the_server_is_not_analyzed_again() {
+        let dir = temp_dir("crash");
+        let text = "module Main;\n\nfn main() -> IO () { printInt zzz }\n";
+        // What a server that stopped in the middle of the analysis leaves.
+        Marker::new(URI, text).write(&dir);
+        let host = DirHost(dir.clone());
+        let open = notification(
+            "textDocument/didOpen",
+            Value::object([("textDocument", doc(URI, Some(1), Some(text)))]),
+        );
+        let change = change_to(URI, 2, &text.replace("zzz", "yy"));
+        let (out, _) = session_with(&host, &[INIT, open.as_slice(), change.as_slice()]);
+        assert_eq!(out.len(), 3, "{out:?}");
+        let crash = diagnostics_of(&out[1]);
+        assert_eq!(crash, [(String::new(), Range::default())]);
+        assert!(out[1].to_string().contains("stopped the language server"));
+        assert_eq!(diagnostics_of(&out[2])[0].0, "E1101");
+        assert!(!dir.join(crate::crash::FILE).exists());
+        // Another server analyzes the first text: there is no marker now.
+        let (out, _) = session_with(&host, &[INIT, open.as_slice()]);
+        assert_eq!(diagnostics_of(&out[1])[0].0, "E1101");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Raw bytes that are not UTF-8 in the text of a document: a parse
+    /// error, and the server goes on.
+    #[test]
+    fn invalid_utf8_in_a_document_is_a_parse_error() {
+        let mut open = br#"{"jsonrpc":"2.0","id":5,"method":"textDocument/didOpen","params":{"textDocument":{"uri":"untitled:x","version":1,"text":"module Main; "#.to_vec();
+        open.extend_from_slice(b"\xff\xfe\xc3");
+        open.extend_from_slice(br#""}}}"#);
+        let (out, exit) = session(&[INIT, open.as_slice(), SHUTDOWN, EXIT]);
+        assert_eq!(exit, Some(0));
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert_eq!(error_code(&out[1]), Some(code::PARSE_ERROR));
+        assert_eq!(out[1].get("id"), Some(&Value::Null));
     }
 }
