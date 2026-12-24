@@ -715,9 +715,7 @@ pub(crate) fn check_writable(path: &Path) -> std::io::Result<()> {
         .write(true)
         .open(&target)
         .map(drop)
-        .map_err(|e| {
-            std::io::Error::new(e.kind(), format!("the file cannot be written ({e})"))
-        })
+        .map_err(|e| std::io::Error::new(e.kind(), format!("the file cannot be written ({e})")))
 }
 
 /// Replaces the file at `path` (that of a symbolic link) with `text` at

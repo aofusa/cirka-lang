@@ -271,10 +271,8 @@ fn snapshot(base: &Path) -> BTreeMap<PathBuf, String> {
 fn fix_is_safe_and_idempotent_on_the_test_programs() {
     // A copy in a temporary directory, removed at the end even when the
     // test fails.
-    let scratch = TempDir(std::env::temp_dir().join(format!(
-        "cirka-lint-fix-corpus-{}",
-        std::process::id()
-    )));
+    let scratch =
+        TempDir(std::env::temp_dir().join(format!("cirka-lint-fix-corpus-{}", std::process::id())));
     let copy = scratch.0.clone();
     let _ = std::fs::remove_dir_all(&copy);
     copy_tree(&repo_root().join("tests/cirkalang"), &copy);
@@ -282,7 +280,11 @@ fn fix_is_safe_and_idempotent_on_the_test_programs() {
     // least one file.
     let seed = copy.join("zz-seed/Seed.cirka");
     std::fs::create_dir_all(seed.parent().unwrap()).unwrap();
-    std::fs::write(&seed, "module Seed;\n\nfn f(x : Int, y : Int) -> Int { x }\n").unwrap();
+    std::fs::write(
+        &seed,
+        "module Seed;\n\nfn f(x : Int, y : Int) -> Int { x }\n",
+    )
+    .unwrap();
     let groups = groups(&copy);
     let before = snapshot(&copy);
     let problems: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -326,10 +328,7 @@ fn fix_is_safe_and_idempotent_on_the_test_programs() {
         .iter()
         .filter(|(f, t)| before.get(*f) != Some(*t))
         .count();
-    if !std::fs::read_to_string(&seed)
-        .unwrap()
-        .contains("_y : Int")
-    {
+    if !std::fs::read_to_string(&seed).unwrap().contains("_y : Int") {
         problems.push("--fix did not write the seed program".to_string());
     }
     if fixed == 0 {
