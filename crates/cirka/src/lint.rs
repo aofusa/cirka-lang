@@ -370,6 +370,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_same_file_under_other_names_is_one_input() {
         let dir = std::env::temp_dir().join(format!("cirka-lint-same-{}", std::process::id()));

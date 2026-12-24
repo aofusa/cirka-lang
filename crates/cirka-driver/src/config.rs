@@ -77,6 +77,34 @@ impl Config {
     }
 }
 
+/// The directory `rel` (for example `lib/cirkalang`) of a checkout of the
+/// repository, found from the executable's directory or the current
+/// directory and their ancestors: the first one that holds the file
+/// `probe`. A compiler built elsewhere (a cross build in Docker) has the
+/// path of its source tree compiled in, which does not exist where it
+/// runs; run from a checkout (for example one that `scripts/remote.sh`
+/// synced), it finds the libraries here instead.
+pub fn dir_in_checkout(rel: &str, probe: &str) -> Option<PathBuf> {
+    let mut starts: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        starts.push(exe);
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        starts.push(cwd);
+    }
+    find_upwards(&starts, rel, probe)
+}
+
+/// The first `<ancestor>/<rel>` (of each start and its ancestors, in
+/// order) that holds `probe`.
+fn find_upwards(starts: &[PathBuf], rel: &str, probe: &str) -> Option<PathBuf> {
+    starts
+        .iter()
+        .flat_map(|s| s.ancestors())
+        .map(|a| a.join(rel))
+        .find(|c| c.join(probe).exists())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,6 +128,28 @@ mod tests {
         assert_eq!(c.verify_rlimit, 500_000);
         assert_eq!(c.runtime_dir, Some(PathBuf::from("/rt")));
         assert_eq!(c.target, "x86_64-unknown-linux-gnu");
+    }
+
+    /// A checkout is found from a file or directory inside it, the
+    /// nearest first; a start outside any checkout finds nothing.
+    #[test]
+    fn finds_the_libraries_of_a_checkout_upwards() {
+        let root = std::env::temp_dir().join(format!("cirka-checkout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let lib = root.join("lib/cirkalang");
+        std::fs::create_dir_all(lib.join("core")).unwrap();
+        std::fs::write(lib.join("core/Prelude.cirka"), "").unwrap();
+        let deep = root.join("docs/artifacts/cross/windows/cirka.exe");
+        let other = std::env::temp_dir().join(format!("cirka-no-checkout-{}", std::process::id()));
+        let found = find_upwards(
+            &[other.clone(), deep],
+            "lib/cirkalang",
+            "core/Prelude.cirka",
+        );
+        assert_eq!(found, Some(lib));
+        let none = find_upwards(&[other], "lib/cirkalang", "core/Prelude.cirka");
+        assert_eq!(none, None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Every CIRKA_* variable read by the driver is documented in .env.sample.

@@ -75,7 +75,8 @@ pub fn ownership_level(opts: &Options) -> Result<achc_typeck::Ownership, Diagnos
 
 /// Directory of the base library: `ACHC_LIB_DIR`, else
 /// `../lib/cirka-base` next to the executable's directory (installed
-/// layout), else the repository's `lib/cirka-base`.
+/// layout), else the repository's `lib/cirka-base` (the source tree the
+/// compiler was built from, else the checkout it runs in or from).
 pub fn lib_dir() -> PathBuf {
     if let Ok(d) = std::env::var("ACHC_LIB_DIR")
         && !d.is_empty()
@@ -90,7 +91,13 @@ pub fn lib_dir() -> PathBuf {
             return cand;
         }
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirka-base")
+    let built = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirka-base");
+    if built.join("Prelude.hs").exists() {
+        return built;
+    }
+    // Not built here (a cross build): the libraries of the checkout the
+    // compiler runs in or from.
+    cirka_driver::config::dir_in_checkout("lib/cirka-base", "Prelude.hs").unwrap_or(built)
 }
 
 /// The result of compiling a Haskell program.

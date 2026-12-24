@@ -1,4 +1,8 @@
-//! Foreign calls in the interpreter (x86_64 System V only).
+//! Foreign calls in the interpreter (x86_64 System V only: Linux and
+//! macOS on x86-64. Elsewhere, on arm64 and on Windows, a foreign call is
+//! an error that says so, and the parts that need `dlopen`, `poll` and
+//! `fcntl` are Unix only; a program that calls no C function runs on every
+//! platform).
 //!
 //! The interpreter cannot generate call stubs, so it calls every foreign
 //! function through one C-variadic function type with six integer and
@@ -16,19 +20,33 @@
 //! boundary, the only `unsafe` code of this crate.
 
 use crate::CTy;
-use cirka_core::{CSig, CTypes, Pass};
+#[cfg(all(unix, target_arch = "x86_64"))]
+use cirka_core::Pass;
+use cirka_core::{CSig, CTypes};
+#[cfg(unix)]
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
+#[cfg(unix)]
 unsafe extern "C" {
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn dlopen(path: *const c_char, flags: c_int) -> *mut c_void;
     fn dlerror() -> *const c_char;
+    #[cfg(not(target_os = "macos"))]
     fn __errno_location() -> *mut c_int;
+    #[cfg(target_os = "macos")]
+    fn __error() -> *mut c_int;
     fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
-    fn poll(fds: *mut PollFd, nfds: std::ffi::c_ulong, timeout: c_int) -> c_int;
+    fn poll(fds: *mut PollFd, nfds: Nfds, timeout: c_int) -> c_int;
 }
 
+/// C's `nfds_t`: `unsigned long` on Linux, `unsigned int` on macOS.
+#[cfg(all(unix, not(target_os = "macos")))]
+type Nfds = std::ffi::c_ulong;
+#[cfg(target_os = "macos")]
+type Nfds = std::ffi::c_uint;
+
 /// C's `struct pollfd`.
+#[cfg(unix)]
 #[repr(C)]
 struct PollFd {
     fd: c_int,
@@ -36,11 +54,13 @@ struct PollFd {
     revents: i16,
 }
 
+#[cfg(unix)]
 const POLLIN: i16 = 1;
 
 /// Waits up to `ms` milliseconds (-1: without a limit) until `fd` has
 /// data to read or has lost its last writer (`poll`). A signal ends the
 /// wait early, as the limit does.
+#[cfg(unix)]
 pub fn wait_readable(fd: std::os::fd::BorrowedFd<'_>, ms: i32) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     let mut p = PollFd {
@@ -60,14 +80,20 @@ pub fn wait_readable(fd: std::os::fd::BorrowedFd<'_>, ms: i32) -> std::io::Resul
     Ok(())
 }
 
+#[cfg(unix)]
 const F_GETFL: c_int = 3;
+#[cfg(unix)]
 const F_SETFL: c_int = 4;
+#[cfg(all(unix, not(target_os = "macos")))]
 const O_NONBLOCK: c_int = 0o4000;
+#[cfg(target_os = "macos")]
+const O_NONBLOCK: c_int = 0x4;
 
 /// Makes reads of the open file description of `fd` return at once
 /// (`WouldBlock`) when there is nothing to read (`O_NONBLOCK`, `on`), or
 /// wait again (not `on`): the pipes that collect a child's inherited
 /// output (`os.rs`).
+#[cfg(unix)]
 pub fn set_nonblocking(fd: std::os::fd::BorrowedFd<'_>, on: bool) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     let fd = fd.as_raw_fd();
@@ -90,28 +116,49 @@ pub fn set_nonblocking(fd: std::os::fd::BorrowedFd<'_>, on: bool) -> std::io::Re
 }
 
 /// `RTLD_DEFAULT` of glibc: search the global symbols of the process.
+#[cfg(all(unix, not(target_os = "macos")))]
 const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
+/// `RTLD_DEFAULT` of macOS (`(void *)-2`).
+#[cfg(target_os = "macos")]
+const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+#[cfg(unix)]
 const RTLD_NOW: c_int = 2;
+#[cfg(all(unix, not(target_os = "macos")))]
 const RTLD_GLOBAL: c_int = 0x100;
+#[cfg(target_os = "macos")]
+const RTLD_GLOBAL: c_int = 0x8;
 
+#[cfg(all(unix, target_arch = "x86_64"))]
 const MAX_INT_ARGS: usize = 6;
+#[cfg(all(unix, target_arch = "x86_64"))]
 const MAX_FLOAT_ARGS: usize = 8;
+#[cfg(all(unix, target_arch = "x86_64"))]
 const STACK_WORDS: usize = 16;
 
+/// What a foreign call says where the interpreter cannot make one.
+#[cfg(not(all(unix, target_arch = "x86_64")))]
+const NO_FOREIGN_CALLS: &str =
+    "foreign calls are not supported by the interpreter on this platform (use a native build)";
+
 /// Results in rax/rdx, xmm0/xmm1, rax/xmm0 and xmm0/rax.
+#[cfg(all(unix, target_arch = "x86_64"))]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Ii(i64, i64);
+#[cfg(all(unix, target_arch = "x86_64"))]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Ff(f64, f64);
+#[cfg(all(unix, target_arch = "x86_64"))]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct If(i64, f64);
+#[cfg(all(unix, target_arch = "x86_64"))]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Fi(f64, i64);
 
+#[cfg(all(unix, target_arch = "x86_64"))]
 type VarFn<R> = unsafe extern "C" fn(i64, ...) -> R;
 
 /// An argument of a foreign call: the interpreter's `i64` / `f64` value.
@@ -122,6 +169,7 @@ pub enum Arg {
 }
 
 impl Arg {
+    #[cfg_attr(not(all(unix, target_arch = "x86_64")), allow(dead_code))]
     fn int(self) -> i64 {
         match self {
             Arg::I(i) => i,
@@ -139,6 +187,7 @@ pub enum Ret {
 }
 
 /// The address of the C symbol `name` in the process.
+#[cfg(unix)]
 pub fn symbol(name: &str) -> Result<i64, String> {
     let sym = CString::new(name).map_err(|_| format!("bad foreign name `{name}`"))?;
     // SAFETY: `dlsym` only reads the NUL-terminated name; `RTLD_DEFAULT`
@@ -152,8 +201,18 @@ pub fn symbol(name: &str) -> Result<i64, String> {
     Ok(f as i64)
 }
 
+/// The address of the C symbol `name` in the process: Windows has no
+/// `dlsym` here, so there is none.
+#[cfg(not(unix))]
+pub fn symbol(name: &str) -> Result<i64, String> {
+    Err(format!(
+        "foreign symbol `{name}` is not available: {NO_FOREIGN_CALLS}"
+    ))
+}
+
 /// Loads the shared library at `path` with its symbols global, so that
 /// [`symbol`] finds them (the C helpers of tests, `link` libraries).
+#[cfg(unix)]
 pub fn load_library(path: &std::path::Path) -> Result<(), String> {
     let p = CString::new(path.as_os_str().as_encoded_bytes())
         .map_err(|_| format!("bad library path {}", path.display()))?;
@@ -175,27 +234,80 @@ pub fn load_library(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Loads the shared library at `path`: not supported on Windows.
+#[cfg(not(unix))]
+pub fn load_library(path: &std::path::Path) -> Result<(), String> {
+    Err(format!(
+        "cannot load {}: {NO_FOREIGN_CALLS}",
+        path.display()
+    ))
+}
+
+/// The address of this thread's `errno`.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn errno_ptr() -> *mut c_int {
+    // SAFETY: glibc's `__errno_location` takes no argument and returns the
+    // address of this thread's `errno`.
+    unsafe { __errno_location() }
+}
+
+/// The address of this thread's `errno`.
+#[cfg(target_os = "macos")]
+fn errno_ptr() -> *mut c_int {
+    // SAFETY: macOS's `__error` takes no argument and returns the address
+    // of this thread's `errno`.
+    unsafe { __error() }
+}
+
 /// The C library's `errno` of this thread.
+#[cfg(unix)]
 pub fn errno() -> i64 {
-    // SAFETY: glibc's `__errno_location` returns the address of this
-    // thread's `errno`, valid for the thread's lifetime.
-    i64::from(unsafe { *__errno_location() })
+    // SAFETY: `errno_ptr` is valid for the thread's lifetime.
+    i64::from(unsafe { *errno_ptr() })
 }
 
 /// Sets the C library's `errno` of this thread.
+#[cfg(unix)]
 pub fn set_errno(e: i64) {
     // SAFETY: as in `errno`.
-    unsafe { *__errno_location() = e as c_int };
+    unsafe { *errno_ptr() = e as c_int };
 }
+
+/// No C library `errno` here: foreign calls are not made.
+#[cfg(not(unix))]
+pub fn errno() -> i64 {
+    0
+}
+
+/// No C library `errno` here: foreign calls are not made.
+#[cfg(not(unix))]
+pub fn set_errno(_e: i64) {}
 
 /// Calls the C function `name` with the C signature `sig`.
 pub fn call(name: &str, ct: CTypes<'_>, sig: &CSig, args: &[Arg]) -> Result<Ret, String> {
     call_at(symbol(name)?, name, ct, sig, args)
 }
 
+/// Calls the C function at address `f` with the C signature `sig`: not
+/// where the interpreter cannot (not x86-64 Unix).
+#[cfg(not(all(unix, target_arch = "x86_64")))]
+pub fn call_at(
+    f: i64,
+    name: &str,
+    _ct: CTypes<'_>,
+    _sig: &CSig,
+    _args: &[Arg],
+) -> Result<Ret, String> {
+    if f == 0 {
+        return Err(format!("{NULL_CALL} (`{name}`)"));
+    }
+    Err(format!("cannot call `{name}`: {NO_FOREIGN_CALLS}"))
+}
+
 /// Calls the C function at address `f` with the C signature `sig`. The
 /// arguments are the Core values: an aggregate is the address of its
 /// bytes, and an aggregate result is written to the address before them.
+#[cfg(all(unix, target_arch = "x86_64"))]
 pub fn call_at(
     f: i64,
     name: &str,
@@ -375,6 +487,7 @@ pub fn call_at(
 }
 
 /// The first `n` (at most 8) bytes at `addr`, zero-extended.
+#[cfg(all(unix, target_arch = "x86_64"))]
 fn read_word(addr: i64, n: usize) -> i64 {
     let mut b = [0u8; 8];
     // SAFETY: passing an aggregate reads its bytes as C would; the address
@@ -385,6 +498,7 @@ fn read_word(addr: i64, n: usize) -> i64 {
 }
 
 /// Stores the low `n` bytes of `w` at `addr`.
+#[cfg(all(unix, target_arch = "x86_64"))]
 fn write_word(addr: i64, n: usize, w: i64) {
     let b = w.to_le_bytes();
     // SAFETY: as in `read_word` (the result of the program's size).
@@ -502,7 +616,7 @@ pub fn is_memory_error(e: &str) -> bool {
     e.starts_with(NULL_DEREF) || e.starts_with(NULL_CALL)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix, target_arch = "x86_64"))]
 mod tests {
     use super::*;
 

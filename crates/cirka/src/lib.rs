@@ -29,7 +29,9 @@ pub const DUMPS: &[&str] = &["rn", "tt"];
 
 /// Directory of the CirkaLang libraries: `CIRKA_LIB_DIR`, else
 /// `../lib/cirkalang` next to the executable's directory (installed
-/// layout), else the repository's `lib/cirkalang`.
+/// layout), else the repository's `lib/cirkalang` (the source tree the
+/// compiler was built from, else the checkout it runs in or from: the
+/// executable's or the current directory's ancestors).
 pub fn lib_dir() -> PathBuf {
     if let Ok(d) = std::env::var("CIRKA_LIB_DIR")
         && !d.is_empty()
@@ -44,7 +46,13 @@ pub fn lib_dir() -> PathBuf {
             return cand;
         }
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirkalang")
+    let built = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirkalang");
+    if built.join("core/Prelude.cirka").exists() {
+        return built;
+    }
+    // Not built here (a cross build): the libraries of the checkout the
+    // compiler runs in or from.
+    cirka_driver::config::dir_in_checkout("lib/cirkalang", "core/Prelude.cirka").unwrap_or(built)
 }
 
 /// Source roots of the libraries.
