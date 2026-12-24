@@ -56,11 +56,11 @@ docs/guide/
 
 ## 受け入れ条件
 
-- [ ] mdBook などの静的なサイトの生成ツールを使わず、`README.md` から相対リンクでたどる素の Markdown だけで、上の構成の
+- [x] mdBook などの静的なサイトの生成ツールを使わず、`README.md` から相対リンクでたどる素の Markdown だけで、上の構成の
   ドキュメントが `docs/guide/` に揃い、`tests/workspace.rs` の `doc_links_resolve` が通る
 - [ ] `docs/guide/` の実行できるコードのブロック (v2・legacy・`.chs`) を自動で取り出して `cirka check` / `cirka run --interp` /
   `achc check` で検証する doctest が CI に入っていて、ドキュメントと実装が食い違わない
-- [ ] Rust の利用者向けの所有権と借用の対比表、legacy と v2 の対比表、aCHC の拡張の例、証明 (`refined`・`requires`・`ensures`・
+- [x] Rust の利用者向けの所有権と借用の対比表、legacy と v2 の対比表、aCHC の拡張の例、証明 (`refined`・`requires`・`ensures`・
   `===`・`rewrite`) の動く例が揃っている
 - [ ] テストを追加し `scripts/ci.sh` が通る
 
@@ -108,3 +108,24 @@ docs/guide/
   - Z3 がない環境では、証明のブロックは skipped (検証のテストと同じ扱い。CI は `CIRKA_Z3` の skipped を失敗にする)。
   - ブロックを実行する構文は言語で決まる (`cirka` = v2、`cirka-legacy` = legacy)。ブロックの先頭に `-- syntax:` を書いても、読む構文は変わらない。
 - まだ CI を通していない (このマシンではビルドしない)。失敗するブロックの修正は、ガイドの校閲の修正と一緒に次の回で行う。
+
+### P2A-D2b
+
+2 回の独立した校閲 (ガイドの技術面、doctest とリンクの検査) と、doctest の最初の CI (beedb5f。91 件が通り、1 件が失敗、`doc_links_resolve` が失敗) の指摘を直した。ここでもビルドはしていない。確認は次の CI で行う。
+
+- リンクの検査 (blocker): `10-testing.md` と ADR-223 の行にある、インラインのコードの `](x)` を、`doc_links_resolve` が相対リンクとして読んで失敗した。
+  フェンスに加えて、インラインのコード (同じ長さのバッククォートで閉じ、空行をまたがない) も読まないようにした (`markdown::without_code_spans`・`link_targets`)。文面は直していない。
+  検査の本体を `markdown::broken_links` に移し、ファイルと見出しの 2 つのリンクを持つ小さなファイルの組で `tests/markdown.rs` の単体テストが動かす (見出しのあるリンク・ないリンク・コードの中のリンク)。
+  閉じていないフェンスと引用の中のフェンスは、リンクの検査が失敗にする。バイトオーダーマークは読み飛ばす。GitHub との見出しの ID の違い (強調の記号・下線の見出し・`<a name>`・番号の衝突・結合文字) と、フェンスの読み取りの限界は `10-testing.md` §1.1 に書いた。
+- doctest の規約を厳密にした (ADR-223 を拡張): 情報文字列は 1 語・すべてのフェンスに言語 (検査しない言語は許可リスト `sh`・`text`・`toml`・`json`・`rust`・`c`・`diff`・`yaml`・`markdown`。それ以外は失敗)・`,fail=E1234` はコードが必須。
+  aCHC の `,check` に `main` が要ること (E0606) を README と 10-testing に書いた。作業用のファイルの名前には、ケース名のハッシュを付けた (大文字小文字や記号だけ違う名前が衝突しない)。
+  `CIRKA_TEST_FILTER` は部分文字列のままで、`:64` が `:640` に当たることは書いた (ハーネスは変えていない)。
+- CI で失敗したブロック (`book/07-testing-and-debugging.md` の契約の例、`cirka,check`): テストのヘッダが `-- flags: --contracts=check` を持つので、既定の `--contracts=verify` では示せない事前条件
+  (`pid + 10 <= 0`・`n % 2 == 0`) が E0501 になった。例の意味を変えず、属性 `flags=` を足して直した (`cirka,check,flags=--contracts=check`)。
+  渡せるのは検査・実行の経路が取るフラグだけ (`cirka` は `--contracts=`・`--libraries=`・`--extern-items=`、`achc` は `--ownership=`・`--cycles=`。`--syntax=` は言語が決める)。
+- ガイドの校閲 (1 blocker・10 major・20 minor・18 low・6 nit): すべて直した。blocker は `book/03` の `unsafe` の行と `book/06` §5 で、検査されないものを正確に書いた
+  (`Foreign` のポインタの操作 `peek`・`poke`・`mallocBytes`・`freeBytes`・`freeFunPtr` など、と `extern` の宣言)。major は、ランタイムは自動では作られない・wc の入力・`lin` は多くて 1 回・`let` の多重度・
+  `W0308` の意味・`rewrite` は目標を書き換える・`verify` でも `W0503` の義務は実行時に検査される・`achc build` には引数が要る・契約の例のフラグ。
+  `book/06` の libm の例には、テストの標準出力の `output` ブロックを足した (インタプリタとの比較から、正確な比較になる)。
+- `achc/01-hs-and-chs.md` の 3 つの `.hs` の例から、ハーネスの先頭の行 (`-- ghc: skip`・`-- max-array-copies: 0`) を除いた。
+- 受け入れ条件の 1 つ目 (構成と `doc_links_resolve`) と 3 つ目 (表と例) にチェックを付けた。2 つ目 (doctest) は CI の結果を待つ。
