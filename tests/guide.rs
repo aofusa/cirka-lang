@@ -95,21 +95,35 @@ const UNCHECKED: [&str; 9] = [
 ];
 
 /// Whether a block of `lang` may pass `flag`: the flags that the front end
-/// takes through the check and the run paths (`cirka` and `achc`). The
-/// syntax is not one of them, the language of the block decides it.
+/// takes through the check and the run paths (`cirka` and `achc`), with the
+/// values that do not weaken the check (`--contracts=off` and
+/// `--ownership=off` would let a block pass without showing what it says).
+/// The syntax is not one of them, the language of the block decides it.
 fn flag_allowed(lang: Lang, flag: &str) -> bool {
-    let prefixes: &[&str] = match lang {
-        Lang::Cirka | Lang::CirkaLegacy => &["--contracts=", "--libraries=", "--extern-items="],
-        Lang::Chs | Lang::Hs => &["--ownership=", "--cycles="],
+    let allowed: &[&str] = match lang {
+        Lang::Cirka | Lang::CirkaLegacy => &[
+            "--contracts=check",
+            "--contracts=verify",
+            "--libraries=verify",
+            "--libraries=trust",
+            "--extern-items=all",
+            "--extern-items=used",
+        ],
+        Lang::Chs | Lang::Hs => &[
+            "--ownership=warn",
+            "--ownership=strict",
+            "--cycles=warn",
+            "--cycles=error",
+            "--cycles=collect",
+        ],
     };
-    prefixes
-        .iter()
-        .any(|p| flag.strip_prefix(p).is_some_and(|v| !v.is_empty()))
+    allowed.contains(&flag)
 }
 
-/// Whether `code` is a diagnostic code such as `E0302`.
+/// Whether `code` is the code of an error such as `E0302` (the check looks
+/// for `error[E0302]`, so a warning code cannot be expected).
 fn is_code(code: &str) -> bool {
-    code.len() == 5 && code.starts_with(['E', 'W']) && code[1..].bytes().all(|b| b.is_ascii_digit())
+    code.len() == 5 && code.starts_with('E') && code[1..].bytes().all(|b| b.is_ascii_digit())
 }
 
 fn parse_info(info: &str) -> Info {
@@ -616,11 +630,11 @@ mod tests {
         // The order of the attributes is free, a flag may be repeated, and
         // a full program may have flags.
         assert_eq!(
-            parse_info("cirka,flags=--contracts=off,fail=E0501,flags=--libraries=verify"),
+            parse_info("cirka,flags=--contracts=verify,fail=E0501,flags=--libraries=verify"),
             checked(
                 Lang::Cirka,
                 Mode::Fail("E0501".into()),
-                &["--contracts=off", "--libraries=verify"]
+                &["--contracts=verify", "--libraries=verify"]
             )
         );
         assert_eq!(
@@ -637,6 +651,10 @@ mod tests {
             "cirka,flags=-O2",
             "cirka,flags=",
             "cirka,flags=--contracts=",
+            "cirka,flags=--contracts=off",
+            "cirka,flags=--contracts=other",
+            "chs,flags=--ownership=off",
+            "cirka,fail=W0308",
             "cirka,flags=--contracts=check,ignore",
             "cirka,flags",
             "sh,flags=--contracts=check",

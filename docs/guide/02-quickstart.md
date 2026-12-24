@@ -19,7 +19,7 @@ docker compose run --rm dev    # コンテナの中のシェル
 
 ```sh
 cargo build                    # target/debug/cirka と target/debug/achc ができる
-scripts/build-runtime.sh       # ランタイム (libcirka_rt.a) を作る。`cirka run`・`build` の前に 1 度必要 (ほかの場所に置いたら CIRKA_RUNTIME_DIR で指す)
+scripts/build-runtime.sh       # ランタイム (libcirka_rt.a) を作る。`cirka run`・`build`・`test` (と `achc run`・`build`) の前に 1 度必要 (ほかの場所に置いたら CIRKA_RUNTIME_DIR で指す)
 ```
 
 以降の例では、`cirka` と書いた所は `target/debug/cirka` (リリース版なら `target/release/cirka`) のことです。パスを通しておくと楽です。
@@ -137,7 +137,7 @@ cirka check hello/cirka.toml   # cirka.toml を渡してもよい
 
 ## 6. aCHC のコマンド
 
-aCHC は、Haskell のプログラムを GC なしで動かします。`achc` のコマンドは `build`・`run`・`check` (と `bindgen`) で、オプションは `cirka` と共通です。
+aCHC は、Haskell のプログラムを GC なしで動かします。`achc` のコマンドは `build`・`run`・`check` (と `bindgen`) で、`-O`・`--runtime`・`--emit`・`--error-format` などの共通のオプションを取ります (aCHC には `--ownership=`・`--cycles=` もあります)。
 
 ```sh
 achc run Main.hs               # コンパイルして実行する

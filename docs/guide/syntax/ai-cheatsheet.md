@@ -75,7 +75,7 @@ fn main() -> IO () do {
 |--------|------|----|
 | `erased x : A` (`[implicit a : K]`) | 多重度 0。実行時に存在しない | [03](../book/03-ownership-and-borrowing.md) |
 | `lin x : A` | 多くて 1 回使う | [03](../book/03-ownership-and-borrowing.md) |
-| `many x : A` (何も書かないときの既定。型が `Type` などの宇宙なら 0) | 何回でも使える | [03](../book/03-ownership-and-borrowing.md) |
+| `many x : A` (何も書かないときの既定。ただし型が `Type` などの宇宙なら `erased` と同じ 0) | 値なら何回でも使える | [03](../book/03-ownership-and-borrowing.md) |
 | `Unique a` / `freeze u` / `unique x` | 一意な値 (その場更新)・共有できる値に戻す・一意にする | [03](../book/03-ownership-and-borrowing.md) |
 | `data B -> LType { … }` | 線形な型 | [03](../book/03-ownership-and-borrowing.md) |
 | `borrow x as a in r do { … }` | 借用 (結果は `(所有者, 結果)`) | [03](../book/03-ownership-and-borrowing.md) |
@@ -95,7 +95,7 @@ fn main() -> IO () do {
 | `erased prf : So (cond)` / `Oh` | `Bool` の条件の証拠 |
 | `total fn …` | 網羅的・停止・`panic` しない |
 
-証明は消去されるので、実行時の費用はかかりません ([../book/04-dependent-types-and-proofs.md](../book/04-dependent-types-and-proofs.md))。
+示された義務の証明は消去されるので、実行時の費用はかかりません (示せず実行時に検査する義務だけが費用になります。[../book/04-dependent-types-and-proofs.md](../book/04-dependent-types-and-proofs.md))。
 
 ## 能力・効果・セッション
 

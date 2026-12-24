@@ -79,11 +79,11 @@ docs/guide/
 - インタプリタと REPL (`cirka run --interp`・`cirka test --interp`・`cirka repl`・`achc repl`・`--watch`、FEAT-0309) の節は、まだない。
   後の単位が `02-quickstart.md`・`book/07-testing-and-debugging.md`・`syntax/ai-cheatsheet.md`・`README.md` に足す。
   そのため、作業内容の 1 つ目のチェックは付けない。2 つ目 (doctest と CI) は P2A-D2 の仕事。
-- コードのブロックの規則 (ADR-220): 情報文字列で言語 (`cirka` = v2・`cirka-legacy`・`chs`・`hs`)、コンマの後で扱い (なし = 検査して実行・`check`・`fail[=Exxxx]`・`ignore`)、
+- コードのブロックの規則 (ADR-220): 情報文字列で言語 (`cirka` = v2・`cirka-legacy`・`chs`・`hs`)、コンマの後で扱い (なし = 検査して実行・`check`・`fail=Exxxx` (D2b でコードを必須にした)・`ignore`)、
   直後の `output` のブロックは標準出力の期待値。`sh`・`toml`・`text` などは検査しない。読者向けの説明は `docs/guide/README.md`、実装側の規則は
   [10-testing.md](../../design/10-testing.md) の §1.1。
 - ブロックの中の `](` は、`doc_links_resolve` が相対リンクとして読む。空白のない `](x)` を書かない (例: `trait Greet[Named a](a : Type)`)。
-  (P2A-D2 で `doc_links_resolve` がコードのブロックを読まなくなり、この制約は要らなくなった。)
+  (P2A-D2 で `doc_links_resolve` がフェンスのコードを読まなくなり、P2A-D2b でインラインのコードも読まなくなって、この制約は要らなくなった。)
 
 ### P2A-D2
 
@@ -129,3 +129,4 @@ docs/guide/
   `book/06` の libm の例には、テストの標準出力の `output` ブロックを足した (インタプリタとの比較から、正確な比較になる)。
 - `achc/01-hs-and-chs.md` の 3 つの `.hs` の例から、ハーネスの先頭の行 (`-- ghc: skip`・`-- max-array-copies: 0`) を除いた。
 - 受け入れ条件の 1 つ目 (構成と `doc_links_resolve`) と 3 つ目 (表と例) にチェックを付けた。2 つ目 (doctest) は CI の結果を待つ。
+- round 3 (確認の校閲 2 回目): `achc` の `%1` の説明・`book/03` と早見表の「実行時の費用」・概要の `unsafe`・`lin` の 2 回使い・`LType` の導出・クイックスタートの `cirka test`・`achc` のオプション・`cbrt` の出力の前提を直した。`flags=` は値も許可リストにした (`--contracts=check|verify` など。`off` は渡せない)。`fail=` は `E` のコードだけ。`quoted_fences` も BOM を読み飛ばす。spec-v0.0.4.md §4.3 の `off` と `verify` の文に、§5 の関数を使わないときという条件を足した。

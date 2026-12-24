@@ -232,7 +232,7 @@ dog!
 ## 4. `deriving`
 
 `deriving (Eq, Ord, Show)` は、データ型のインスタンスを自動で作ります。`deriving` は型の頭 (構築子のブロックの前) に書きます。
-線形な型 (`-> LType` の型) では、`Drop` と `Release` も導出できます (共有できる型に書くと `E1258`。[03-ownership-and-borrowing.md](03-ownership-and-borrowing.md))。
+線形な型 (`-> LType` と宣言した型や、線形なフィールドを持つ型) では、`Drop` と `Release` も導出できます (共有できる型に書くと `E1258`。[03-ownership-and-borrowing.md](03-ownership-and-borrowing.md))。
 
 ```cirka
 module Main;

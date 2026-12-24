@@ -135,6 +135,7 @@ pub fn without_fences(text: &str) -> String {
 /// fence inside a block quote (`> ```cirka`). The reader does not see such
 /// a fence, so a page that has one is reported instead of read wrongly.
 pub fn quoted_fences(text: &str) -> Vec<usize> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut inside = vec![false; text.lines().count()];
     for f in fences(text) {
         for flag in &mut inside[f.line - 1..f.end] {
@@ -428,6 +429,8 @@ mod tests {
     fn fences_in_block_quotes_are_found_out() {
         let text = "> ```cirka\n> x\n> ```\n\n```text\n> ```cirka\n```\n  >  ~~~\n> a `b` c\n";
         assert_eq!(quoted_fences(text), [1, 3, 8]);
+        // A byte order mark does not hide the first line.
+        assert_eq!(quoted_fences("\u{feff}> ```cirka\n"), [1]);
     }
 
     #[test]

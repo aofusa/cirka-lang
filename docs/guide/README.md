@@ -71,7 +71,7 @@ Rust の [The Book](https://doc.rust-lang.org/book/) と [Rust by Example](https
 | `,check` | 検査だけして実行しない。`main` のないモジュールや、入力・ファイル・ネットワーク・引数が要るプログラム。ただし aCHC (`hs`・`chs`) のブロックには `main` が要ります (`main` がないと E0606) |
 | `,fail=E1234` | `cirka check` (`achc check`) が拒否すること。`=` の後は期待する診断のコードで、必ず書きます (コードのない `,fail` はテストの失敗です)。検査器が捕まえる誤り (所有権・証明の失敗) を見せるのに使う |
 | `,ignore` | 検査しない。同じ節の近くに完全な例がある断片と、擬似コードだけ |
-| `,flags=--contracts=check` | コンパイラのフラグを渡す (テストのヘッダ `-- flags:` と同じ)。例: `cirka,check,flags=--contracts=check`。完全なプログラム・`check`・`fail=…` と組にでき、何度でも書けます。渡せるのは、`cirka` では `--contracts=`・`--libraries=`・`--extern-items=`、`achc` では `--ownership=`・`--cycles=` です |
+| `,flags=--contracts=check` | コンパイラのフラグを渡す (テストのヘッダ `-- flags:` と同じ)。例: `cirka,check,flags=--contracts=check`。完全なプログラム・`check`・`fail=…` と組にでき、何度でも書けます。渡せるのは、`cirka` では `--contracts=check|verify`・`--libraries=verify|trust`・`--extern-items=all|used`、`achc` では `--ownership=warn|strict`・`--cycles=warn|error|collect` です (検査を弱める `off` は渡せません) |
 
 たとえば、完全なプログラムとその出力は次のように書きます。
 
