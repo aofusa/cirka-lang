@@ -1,6 +1,6 @@
 # FEAT-0309: `cirka` / `achc` のビルドなしの実行 (`--interp`)・REPL・モジュールのキャッシュ
 
-- 状態: todo
+- 状態: in-progress
 - トラック: 第二段階
 - マイルストーン: P2 第二段階 (CirkaLang v0.1.0 以降)
 - 優先度: P1
@@ -16,7 +16,7 @@ FEAT-1035 のバイトコード VM を `cirka` と `achc` から使い、ビル�
 
 ## 作業内容
 
-- [ ] CLI への統合
+- [x] CLI への統合
   - `cirka run --interp [--interp=fast|safe] <file|pkg> [-- args]`
   - `cirka test --interp [--filter=...] <file|pkg>` (コンパイルとリンクなしで、単体テストを繰り返し速く実行する)
   - `achc run --interp <file.hs|file.chs> [-- args]` (`.hs` と `.chs` の両方をビルドなしで実行する)
@@ -47,3 +47,13 @@ FEAT-1035 のバイトコード VM を `cirka` と `achc` から使い、ビル�
     環境に依存する値は `.env` に置く (AGENTS.md §4)。
   - REPL の入力は既定の構文 (v0.1.0 からは v2) で読む。legacy の構文をどう扱うかを決める。
   - `--interp` で実行するのも、ネイティブと同じく型と証明を消した後の MIR にする (証明は実行時の費用がない。AGENTS.md §1 の原則 5)。
+
+### P2A-I1 (CLI への統合) の記録
+
+- 設計は [01-architecture.md](../../design/01-architecture.md) §5「ビルドなしの実行」と ADR-210〜212 (`00-overview.md`)。VM との接続は 06-ir.md §2.7。
+- `--interp[=fast|safe]` は `cirka-driver` の `parse_args` が受け取り (`cirka` と `achc` で共通)、`run` と `test` だけが持つ。`crates/cirka-driver/src/interp.rs` が
+  `cirka_mir::execute` を `Io::Streamed` で呼ぶ。LLVM IR は `Options::skip_llvm` で作らない。
+- `safe` は `cirka: N objects leaked` を常に、`fast` は `CIRKA_LEAK_CHECK=1` のときだけ報告する。インタプリタの経路で動かせないものは終了コード 1、機械の誤りは 101。
+- 試験: `cirkalang_run`・aCHC の実行テストが各プログラムを `Fast` でも動かして比べる (`cirka_integration::check_vm_agrees`)。コマンドの試験は
+  `crates/cirka/tests/interp_cli.rs` と `crates/achc/tests/interp_cli.rs`。受け入れ条件の最初の項目は CI の結果で確かめる。
+- 残り: キャッシュと編集から実行までの時間 (P2A-I2)、REPL と `--watch` (P2A-I3)。

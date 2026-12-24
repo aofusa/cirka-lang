@@ -119,6 +119,7 @@ aCHC と CirkaLang のフロントエンドは互いに依存しない (整形�
 ```
 achc build [--release] [-o out] [Main.hs]   # achc.toml があればそれに従う
 achc run Main.hs [-- args...]
+achc run --interp[=fast|safe] Main.hs [-- args...]   # ビルドなしで VM・インタプリタで実行 (後述、FEAT-0309)
 achc check Main.hs                          # 型・所有権検査のみ
 achc verify Main.hs                         # (後期 H6) 洗練型・契約の検証 (FEAT-0151, 0152)
 ```
@@ -146,8 +147,10 @@ default-extensions = []
 ```
 cirka build [--release] [-o out]            # cirka.toml に従う
 cirka run [file.cirka] [-- args...]
+cirka run --interp[=fast|safe] [file.cirka] [-- args...]   # ビルドなしの実行 (後述、FEAT-0309)
 cirka check                                 # 型検査・所有権・全域性・証明 (コード生成しない。ソース内のテストも検査)
 cirka test [--filter=s] [path]              # ソース内のテストをテストごとに別プロセスで実行 (12-cirkalang.md §11)
+cirka test --interp[=fast|safe] [--filter=s] [path]   # 同じテストをビルドなしで、プロセスを作らずに実行
 cirka lint [--fix] [--syntax=legacy|v2] FILES...    # Linter の警告 (cirkalang/lint.md。FILES はファイルかディレクトリ。--error-format=json では修正案つき、--fix で安全な修正を書く。警告だけなら終了コード 0)
 cirka lsp [--stdio]                         # Language Server (cirkalang/lsp.md。stdin と stdout で LSP を話す。標準出力にはメッセージだけを書く)
 cirka bindgen header.h -o foo.cirka         # C ヘッダから extern 宣言を生成 (--syntax=legacy|v2 で構文を選ぶ。既定はコンパイラの既定の構文 (v2)。v2 の出力は `cirka fmt` の形に整形する)
@@ -185,6 +188,35 @@ cirka --version                             # 例: CirkaLang v0.0.1
 `run` は作った実行ファイルの終了コードで終わる。プログラムがシグナルで終わったときは、シェルと同じく 128 + シグナル番号で終わる
 (aCHC の `exitWith (ExitFailure (-n))` など。`cirka-mir run` も同じで、MIR インタプリタの終了コードと一致する。05-runtime.md §7、BUG-0050)。
 C のライブラリは `-l<名前>`・`-L<ディレクトリ>`・`-Wl,<引数>` (例: `-Wl,-rpath,<ディレクトリ>`) でリンクする。これらは順にリンカ (clang) へ渡る (FEAT-0047)。
+
+#### ビルドなしの実行 (`--interp`、FEAT-0309、ADR-210〜212)
+
+`run` と `test` は `--interp` で、リンクもプロセスの起動もせずに、ネイティブと同じ MIR を `cirka_mir::execute` (06-ir.md §2.7) で動かす。
+`--interp` は `--interp=fast` (バイトコード VM) の略で、`--interp=safe` は参照インタプリタ (解放後の使用・二重解放・リークを検査する)。
+引数の解析 (`cirka-driver` の `parse_args`) が受け取るので、`cirka` と `achc` の両方が持つ。`build`・`check` と、`-o`・`--emit=llvm` との組み合わせは
+何も作らないので使い方の誤り (終了コード 2) で、メッセージが理由を言う。`--` より後はプログラムの引数なので、`--interp` もプログラムのものになる。
+
+- **流れ**: フロントエンドと `compile_core` (Core の整理・最適化・MIR・Perceus・検証器) は `run` と同じ。違うのは、そこから先で
+  LLVM IR を作らず (`Options::skip_llvm`。`--dump=llvm` を頼めば作る)、`link` もしないこと。型と証明は MIR の前に消えているので、
+  `--interp` が動かすのもそれらを消した後のコードである (AGENTS.md §1 の原則 5)。最適化の段階 (`-O`) は `run` と同じで、既定は `-O2`。
+- **標準入出力**: `run` は `Io::Streamed` に本物の stdin・stdout・stderr と、それぞれが端末かどうかを渡す。出力はネイティブのランタイムが書き出す
+  時点で書き出され (06-ir.md §2.7)、端末なら行、そうでなければブロックのバッファで始まる。実行の前に診断の報告 (`--error-format=json` の
+  `summary`) を終えるので、その後の標準エラーはプログラムのもの。燃料は無制限。
+- **終了コード**: プログラムの終了コード。シグナルで終わるプログラムは 128 + シグナル番号 (`program_status` と同じ規則で、VM が
+  `RunResult::exit_code` に入れる)。インタプリタの経路で動かせないもの (スレッド・イベントループ・`Std.Net`・C のコールバックなど。
+  06-ir.md §2.7) は、ネイティブのビルドを案内する診断 (`` `名前` cannot be called without a native build: …; build the program natively ``)
+  を標準エラーに出して終了コード 1。機械そのものの誤り (メモリの誤りとパニック) は終了コード 101。
+- **リークの報告** (`safe`): ネイティブのランタイムが `CIRKA_LEAK_CHECK=1` のときに出す `cirka: N objects leaked` を標準エラーに 1 行出す
+  (どのオブジェクトかの行はない)。報告するのは終了コードが 0 のとき、または終わりが順当 (`main` が返った、または捕まえなかった例外が
+  巻き戻った) のときだけで、`panic`・`exit` で止まった場所にあるオブジェクトはリークに数えない (05-runtime.md §6.1。テストの判定と同じ)。
+  終了コードは変えない (ネイティブと同じ)。`safe` は常に検査する。`fast` は `CIRKA_LEAK_CHECK=1` のときだけ報告する (ネイティブの
+  release のランタイムが何も報告しないのと同じ)。解放後の使用・二重解放は機械が誤りとして止め、終了コード 101 で報告する。VM は解放した枠を
+  再利用するので、解放後の使用を必ずは検出できない (06-ir.md §2.6)。検査は `safe` で行う。
+- **`test --interp`**: `run_tests` と同じ報告 (`running N tests`・`test <module> "<name>" ... ok|FAILED`・`failures:`・`test result: …`)
+  と終了コード (全部通れば 0、失敗があれば 1)。違うのは、テスト用のモジュールを `execute` で `--list` と各テストの番号 (`N`) の引数で
+  動かし (プロセスを作らない)、入力は空で出力をためること。`--filter=` は同じ (名前に含まれるテスト)。テストはどちらのモードでも
+  リークの検査つきで、リークがあれば `cirka: N objects leaked` が失敗の詳細に入る。ネイティブとの違い: パニックの標準エラーの先頭がプログラム名ではなく
+  `panic: ` になる。
 
 ```toml
 # cirka.toml
