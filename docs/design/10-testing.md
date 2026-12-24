@@ -22,11 +22,12 @@
 | CirkaLang 構文 | `tests/cirkalang/parse/*.cirka` + `.ast`、`tests/cirkalang/fail/syntax/*.cirka` + `.stderr` (legacy)、`tests/cirkalang/parse-v2/` と `tests/cirkalang/fail/syntax-v2/` (v2、FEAT-0304) | CirkaLang | AST のダンプと構文エラーが一致。`-- same-ast-as:` を持つ v2 のものは legacy の AST とも一致する (下記) |
 | CirkaLang 整形・移行 | `tests/cirkalang/fmt/*.cirka` + `.fmt` (v2 の整形)、`tests/cirkalang/fmt-to-v2/*.cirka` + `.v2` と `fmt-to-v2/fail/*.cirka` + `.stderr` (`--to-v2`)、`crates/cirka/tests/fmt_cli.rs` (FEAT-0306) | CirkaLang | 整形の結果が一致し、もう一度整形しても変わらない。tests/ の v2 のソースはすべて整形でき (`cirkalang_fmt_v2_sources`)、`test/v2/` は整形済み。そのすべての行の末にコメントを加えても、コメントを失わず (1 行に 1 つ) に整形できる (`cirkalang_fmt_keeps_a_comment_at_the_end_of_every_line`)。`--to-v2` の結果は v2 で名前解決でき、整形済みで、2 度目の変換も同じ。`same-ast-as` の組の legacy 側は v2 側の AST になる。凍結した legacy のライブラリ (`tests/cirkalang/fmt-to-v2/lib/`。v2 に移す前の 27 モジュールの写しで、`Data/{Nat,Fin,Vect,Borrow}` と `Foreign` の 5 つは変換した `.v2` の写しも持ち、ライブラリのモジュールと同じ) を変換した結果と 14 の実行テストは、コマンドで検査・実行し (`--syntax=v2`)、変換したモジュールを読むプロセス内のビルド (`cirka::compile_with_library_dirs`) でテストを検査して MIR インタプリタで実行する (`cirkalang_fmt_to_v2_conversions`)。`cirkalang_library_is_formatted` は、ライブラリ (v2 の 28 ファイル) が `cirka fmt --check --syntax=v2` を通ることを確かめる。凍結した legacy のライブラリと tests/ の legacy のソース (失敗の試験 `fail/`・`parse/` を含む) はすべて変換でき、結果は整形済み (例外は試験の表 `TO_V2_CORPUS_UNCONVERTED` に書く。失敗の試験のソースで変換できないものはそれぞれのエラーで、E1012 でも内部エラーでもない)。`Vulkan/Sys.cirka` は変換の対象にしない (bindgen の出力で、v2 は `cirka bindgen --syntax=v2` で作り直す。その出力は bindgen の試験が検査する) |
 | CirkaLang エラー | `tests/cirkalang/fail/**/*.cirka` + `.stderr` | CirkaLang | 型・所有権・全域性・証明の診断が一致 (ソースの構文は下のヘッダ `-- syntax:` で決まる。自分の構文で読まれていることも確かめる: 下の「読み違いの検査」。`fail/resolve-v2/` は v2 の名前解決の診断: 宣言していない型変数の E1101、FEAT-0305。`fail/syntax-mode/` は構文のモードの違うファイルの E1011。よくある書き誤りの案内 (FEAT-0306、ADR-162) は段ごとに `fail/syntax-v2/` (パーサ)・`fail/resolve-v2/` (名前解決)・`fail/type/` (推敲。`call_tuple*`・`match_partial_v2`) などに置き、書き誤りの形と試験の対応は FEAT-0306 のメモにある) |
-| 診断の JSON | `tests/diag_json.rs` (厳密な JSON の読み取りと形式の検査)、`tests/cirkalang.rs` の `compile_cirka_with` と `cirkalang_json_diagnostics`、`tests/achc.rs` の `achc_json_diagnostics`、`tests/driver.rs` の `json_report_ends_before_the_program`、`tests/bindgen.rs` の `bindgen_json_errors` | 両 CLI (FEAT-0306、ADR-161) | CirkaLang のテストが報告するすべての診断と、aCHC の `tests/achc/fail` の診断・`run/h1` の警告を、プロセスの中で JSON にして検査する: JSON として正しい・すべての項目を持つ・行と列がバイトのオフセットの位置・レコードから人向けの表示を作り直すと元の表示と同じ。CLI では `--error-format=json` の出力を同じ実行の人向けの出力と比べ、終了コード・`summary` の数・`run` と `test` で `summary` がプログラムの出力より前にあることを確かめる。`achc_json_diagnostics` は `cargo test --test achc achc_json` で単独で動く |
+| 診断の JSON | `tests/diag_json.rs` (厳密な JSON の読み取りと形式の検査)、`tests/lib.rs` の `compile_cirka_with` (`tests/cirkalang.rs` と `tests/guide.rs` が使う) と `tests/cirkalang.rs` の `cirkalang_json_diagnostics`、`tests/achc.rs` の `achc_json_diagnostics`、`tests/driver.rs` の `json_report_ends_before_the_program`、`tests/bindgen.rs` の `bindgen_json_errors` | 両 CLI (FEAT-0306、ADR-161) | CirkaLang のテストが報告するすべての診断と、aCHC の `tests/achc/fail` の診断・`run/h1` の警告を、プロセスの中で JSON にして検査する: JSON として正しい・すべての項目を持つ・行と列がバイトのオフセットの位置・レコードから人向けの表示を作り直すと元の表示と同じ。CLI では `--error-format=json` の出力を同じ実行の人向けの出力と比べ、終了コード・`summary` の数・`run` と `test` で `summary` がプログラムの出力より前にあることを確かめる。`achc_json_diagnostics` は `cargo test --test achc achc_json` で単独で動く |
 | 診断の提案 | `tests/cirkalang/fail/fixable/*.cirka` + `.stderr`、`tests/cirkalang.rs` の `cirkalang_suggestions_fix_the_errors` | CirkaLang (FEAT-0306、ADR-161) | 提案 (JSON の `suggestions`) は正確な編集であることを確かめる: `fail/fixable` のプログラムはどのエラーにも編集があり、編集をすべて行うと (重なる編集は次の段に回し、段ごとに) コンパイルが通る。ほかの `fail` のケースでは、編集を行った診断が同じ所 (そのラベルの位置) で再び報告されず、構文解析だけの `fail/syntax-v2` では編集した所にエラーが出ない。`-- requires: z3` のケースは `CIRKA_Z3` 未設定ならスキップ |
 | CirkaLang ソース内のテスト | `tests/cirkalang/test/**/*.cirka` + `.stdout` (`cirka test` の出力)・`.exitcode` | CirkaLang (v0.0.2〜) | `test` 宣言の成否と集計が期待どおり (ネイティブで、テストごとにリークの検査あり。オブジェクトを残すテストは失敗する: `leak`)。本体のビルドにテストが残らない (12-cirkalang.md §11、FEAT-0216)。`test/v2/` は `-- syntax: v2` のファイルで、同じ名前の legacy のファイル (双子) と同じ出力・終了コードになる (双子のないものは `-- v2-only: 理由` を書く)。`--contracts=check` で実行時の検査が失敗したときの文は、検査する所のファイルの構文の記法で洗練を書く (ADR-178)。そのため、述語に `if`・`match`・`let` がある検査の失敗は、双子で同じ報告にならず、双子に使えない (`twin_agrees` の注。それが要るテストは `-- v2-only:`)。ヘッダの `-- flags:` は `cirka test` に渡す。v2 のパッケージ (`packages/mixed_syntax/new-lib`) のテストもネイティブで実行する (FEAT-0306) |
 | ゼロコスト | 抽象版と手書き版の組 | 共通基盤 | 確保回数と最適化後の IR の大きさが一致 (16-performance.md §2、FEAT-0061) |
 | CirkaLang 検証 | `tests/cirkalang/verify/{pass,fail}/**/*.cirka` | CirkaLang (v0.0.4〜) | 証明が通る / 反例付きで失敗する (`CIRKA_Z3` 未設定ならスキップ。ソースの構文は下のヘッダ `-- syntax:` で決まり、`verify/fail/` は読み違いの検査も受ける) |
+| ガイドの doctest | `docs/guide/**/*.md` のコードのブロック (`tests/guide.rs`) | 利用者向けのガイド | 完全なプログラムは終了コード 0・リーク 0・`output` と一致、`check` は通り、`fail` は拒否される (§1.1) |
 | 契約の実行時検査 | `tests/cirkalang/contracts/` (名前のあるテスト関数が使う) | CirkaLang | `--contracts=check` で違反時に期待どおり停止 (インタプリタとネイティブ。正常に終わるものはリーク 0)。契約と洗練型の費用が 0 であること: `off` と、すべて示せた `verify` で、契約・洗練のない同じプログラムと MIR・LLVM IR (-O0・-O2) が同一 (`cirkalang_preconditions_cost_nothing`・`cirkalang_refined_values_cost_nothing`。FEAT-0305・0306) |
 | メモリ | 実行テスト全体 | 全部 | `CIRKA_ALLOC=system` + valgrind でエラー 0 (`scripts/memcheck.sh`。valgrind は開ける記述子の上限を起動時のソフトな上限に固定するので、起動の前にソフトな上限をハードな上限まで上げる。BUG-0038) |
 | 並行性 | `tests/mir/run/` (`tsan: 1`)、`tests/mir/tsan/`、`tests/cirkalang/run/v005/` (`tsan: 1`)、`tests/cirkalang/fail/thread/` | 共通基盤 (FEAT-0045)、CirkaLang (v0.0.5〜、FEAT-0240) | ThreadSanitizer でエラーなし (TSan が動く環境で。下記)、`Send` の診断が一致 |
@@ -39,8 +40,8 @@
 
 ### 1.1 利用者向けドキュメントのコード
 
-`docs/guide/` (利用者向けのガイド、FEAT-0308) のコードのブロックは、あとで取り出して検査する (doctest。取り出しと CI の仕事は FEAT-0308 の P2A-D2 が足す)。
-そのため、ブロックの情報文字列 (` ``` ` の直後) を次の規則で書く (ADR-220。読者向けの説明は `docs/guide/README.md`)。
+`docs/guide/` (利用者向けのガイド、FEAT-0308) のコードのブロックは、`tests/guide.rs` が取り出して検査する (doctest。ADR-223)。
+ブロックの情報文字列 (` ``` ` の直後) を次の規則で書く (ADR-220。読者向けの説明は `docs/guide/README.md`)。
 
 | 情報文字列 | 検査 |
 |------------|------|
@@ -61,6 +62,38 @@
 | `,ignore` | 検査しない。同じ節の近くに完全な例がある断片と、擬似コードだけに使う |
 
 - 例は、通っているテストから写して作る。ガイドは、テストで動くことを確かめてある機能だけを書く。
+
+**doctest の動き** (`tests/guide.rs`、スイート名 `guide`):
+
+- `docs/guide/**/*.md` を並べ替えた順に読み、フェンス (` ``` ` と `~~~`。字下げしたものも) で囲まれたブロックをすべて取り出す (読み取りは `tests/markdown.rs`。
+  リンクの検査も同じものを使う)。情報文字列の先頭の語が `cirka`・`cirka-legacy`・`chs`・`hs` のブロック 1 つが、ハーネスの 1 ケース (名前は
+  `docs/guide/<ページ>:<開きのフェンスの行>`) で、並列に動く。件数は `[guide] N passed, …` の行に出るので、ほかのスイートと同じく数えられる。
+- ブロックは、ケースごとの作業ディレクトリ (`_build/test-work/guide-src/`) に、言語に合う拡張子 (`.cirka`・`.chs`・`.hs`) のファイルとして書き出す。
+  `cirka` は `--syntax=v2`、`cirka-legacy` は `--syntax=legacy` で読む (ブロックの言語がそのまま構文を決める。ヘッダ `-- syntax:` は要らない)。
+  aCHC のブロックの先頭のコメントの `-- flags: --ownership=…` は、実行テストと同じく効く。コンパイルは、実行・失敗のテストと同じ
+  `cirka_integration::compile_cirka_with` (CirkaLang。診断の JSON も検査する) と `achc::compile` で行う。
+- 属性ごとの検査:
+  - (なし): 完全なプログラムを (テストを取り除いて) コンパイルして -O2 でネイティブに実行し、`check_native_linked` で、デバッグ用とリリース用のランタイムの
+    両方でリーク 0 (`CIRKA_LEAK_CHECK=1`)・終了コード 0 を確かめる。直後のブロックが `output` なら、標準出力がそれと **完全に** 一致すること
+    (正規化なし。末尾の改行も含む。`.stdout` ファイルと同じ比べ方で、差は `-` が期待・`+` が実際の行の差分で示す)。`output` がなければ標準出力は決まらないので、
+    MIR インタプリタの出力をネイティブの基準にする (ネイティブとインタプリタが一致すること)。入力・引数はない (標準入力は空)。
+  - `,check`: フロントエンドだけを (テストを残して) 通す。`cirka check` / `achc check` が検査する型・所有権・全域性・証明 (Z3) を含み、コード生成は含まない。
+    エラーがなければ合格。
+  - `,fail` / `,fail=E1234`: 同じ検査が誤りを報告すること。コードがあれば、診断に `error[E1234]` があること (失敗のテストの `.stderr` と同じ表示を探す)。
+    別の構文で読んだための誤り (E1011。`, but it is read in the …`) は、`fail=E1011` でなければ失敗にする。
+  - `,ignore`: 検査しない。ハーネスの skipped として数える。
+  - 属性の誤り (`,chek`)・言語の綴りの誤り (`Cirka`・`cirka_legacy`・`cirkalang`・`CHS`。`cirka` で始まる名前と、四つの言語や `output` の大文字小文字違い)・
+    閉じていないブロック・完全なプログラムの直後でない `output` は、そのブロックのケースの失敗にする。ほかの言語 (`sh`・`toml`・`text` など) は無視する。
+- Z3: 証明を含むブロックは Z3 が要る。検証のテストと同じく、Z3 がなく、診断が「Z3 が見つからない」ためのものなら、そのケースは skipped にする
+  (`CIRKA_Z3` を含むので CI の `--forbid-skip` が失敗にする。Docker のイメージには入っている)。
+- 失敗は、ケースの名前 (`docs/guide/<ファイル>:<行>`)・情報文字列・理由 (診断・差分・終了コード・リーク) の順に報告する。
+- 1 ページだけを動かすには、`CIRKA_TEST_FILTER=<名前の一部>` (ケース名の部分文字列。ほかのスイートと同じ) を付ける:
+  `CIRKA_TEST_FILTER=book/03- scripts/ci.sh test guide`、1 ブロックなら `CIRKA_TEST_FILTER=book/03-ownership-and-borrowing.md:64`。
+  GitHub の CI の `ci-filter:` は環境変数を渡せないので、CI での再実行は `ci-shards: cirkalang-rest` のジョブ全体になる (doctest は 1 分ほど)。
+- 完全なプログラムの実行は、`run_program` の 1 か所に集めてある。インタプリタ (`cirka run --interp`、FEAT-0309) が入ったら、ここだけを切り替える (ADR-223)。
+- Markdown のリンクの検査 (`tests/workspace.rs` の `doc_links_resolve`) は、フェンスで囲まれたコードを読まない (` ``` `・`~~~`、情報文字列は問わない)。
+  そのため、ブロックの中に `](x)` と書いてよい。`page.md#anchor` と `#anchor` のリンクは、対象の ATX 見出し (`#`〜`######`。下線の見出しは読まない) に
+  GitHub の規則の見出しの ID (小文字にし、文字・数字・`-`・`_` 以外の記号を除き、空白を `-` にする。同じ ID の 2 つ目からは `-1`、`-2`) があるかも確かめる。
 
 ## 2. テストハーネス (`tests/harness`)
 
@@ -241,7 +274,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 | `unit` | 各クレートの単体テスト・ドキュメントテスト | 数分 |
 | `runtime` | `env-checks`、`cirka-runtime` の単体テスト (debug・最適化) | 数分 |
 | `achc-run` / `achc-diff` / `achc-rest` | `tests/achc.rs` を関数名で分割 (`achc_run`、`achc_diff`、残り) | ローカルで 39 分かかる 1 つを 3 つに |
-| `cirkalang-run` / `cirkalang-rest` | `tests/cirkalang.rs` を分割 (`cirkalang_run` と `cirkalang_type_errors`、残り) | ローカルで 19 分以上 |
+| `cirkalang-run` / `cirkalang-rest` | `tests/cirkalang.rs` を分割 (`cirkalang_run` と `cirkalang_type_errors`、残り)。`cirkalang-rest` は `tests/guide.rs` (ガイドの doctest、§1.1) も動かす | ローカルで 19 分以上 |
 | `misc` | `core`・`mir`・`driver`・`harness_selftest`・`workspace`・`achc_compat`・`bench`・`bindgen` | 15〜20 分 |
 
   分割した最後のジョブは `--skip` で「そのほか全部」を動かすので、テスト関数は必ずどれか 1 つに入る。さらに `report` ジョブが `scripts/ci.sh list` (`--list`) の件数と各ジョブの合計を照合し、どのジョブにも入らない (または 2 つに入る) テストがあれば失敗にする。

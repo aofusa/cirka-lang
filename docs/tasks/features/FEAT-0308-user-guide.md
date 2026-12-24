@@ -83,3 +83,28 @@ docs/guide/
   直後の `output` のブロックは標準出力の期待値。`sh`・`toml`・`text` などは検査しない。読者向けの説明は `docs/guide/README.md`、実装側の規則は
   [10-testing.md](../../design/10-testing.md) の §1.1。
 - ブロックの中の `](` は、`doc_links_resolve` が相対リンクとして読む。空白のない `](x)` を書かない (例: `trait Greet[Named a](a : Type)`)。
+  (P2A-D2 で `doc_links_resolve` がコードのブロックを読まなくなり、この制約は要らなくなった。)
+
+### P2A-D2
+
+- doctest: `tests/guide.rs` (`tests/Cargo.toml` の `[[test]] guide`、スイート名 `guide`)。`docs/guide/**/*.md` のフェンスのブロックを `tests/markdown.rs` で取り出し、
+  情報文字列が `cirka`・`cirka-legacy`・`chs`・`hs` のブロック 1 つをハーネスの 1 ケース (`docs/guide/<ページ>:<開きのフェンスの行>`) にして並列に動かす。
+  属性ごとの検査・失敗の報告・1 ページだけを動かす方法 (`CIRKA_TEST_FILTER`) は [10-testing.md](../../design/10-testing.md) の §1.1。決めたこと: ADR-223。
+- 完全なプログラムの実行は `run_program` の 1 か所 (ネイティブ。`output` があればそれを期待値にし、なければ MIR インタプリタの出力を基準にする)。
+  `cirka run --interp` (FEAT-0309) が main に入ったら、ここだけを切り替える (ADR-223)。コールバックなどネイティブだけのブロック (`book/06` の `qsort`) はネイティブのまま残す。
+  そのため、作業内容の 2 つ目 (doctest) のチェックは付けない: CI での確認と、`--interp` への切り替えを待つ。
+- 共通の部品: `compile_cirka_with` を `tests/cirkalang.rs` から `tests/lib.rs` に移した (中身は同じ。`tests/guide.rs` が使う)。実行は既存の `check_native_linked`。
+  aCHC のブロックは、実行テストと同じ `achc::compile`。新しいプロセスやコンパイラの呼び出しは足していない。
+- リンクの検査: `doc_links_resolve` は、フェンスで囲まれたコードを読まない (` ``` `・`~~~`、情報文字列は問わない)。補助の規則 (10-testing §1.1 の 2 つ目の項目) は消した。
+  見出しへのリンク (`page.md#anchor`・`#anchor`) の検査も足した (ATX 見出しだけ。GitHub の規則の ID、同じ ID は `-1`・`-2`)。小さく収まった (`tests/markdown.rs` の `slug`・`anchors`・`percent_decode` と単体テスト)。
+  今は設計書にもガイドにも `#` つきのリンクがなく、この検査が働くのは、足したときから。下線の見出し (Setext) と HTML の `<a name>` は読まない。
+  単体テストは `tests/markdown.rs` (フェンス・見出しの ID・番号づけ)、`tests/guide.rs` (情報文字列・`output` の対応)、`doc_link_check_skips_code_blocks` (`tests/workspace.rs`)。
+- CI: `scripts/ci-plan.py` の `cirkalang-rest` に `test guide` を足した (`misc` は約 4 分で `cirkalang-rest` は約 3.5 分。doctest は 1 分ほどの見込み)。
+  `scripts/ci.sh` の全体の実行 (`cargo test --workspace`) と `list` は `tests/Cargo.toml` の `[[test]]` をすべて拾うので、変更は要らない (コメントの例に `guide` を足しただけ)。
+- 規則で書けないもの・気づいたこと:
+  - `output` の比較は正規化なしで完全に一致 (末尾の改行も)。末尾に改行のない出力 (`putStr`) は、ブロックの最後の行の改行と食い違う。必要になれば `output,no-newline` のような属性を足す (ADR-220 の変更になる)。
+  - `output` のない完全なプログラム (`book/06` の `libm` の例) は、標準出力が決まらないので、インタプリタとネイティブの一致だけを確かめる。
+  - `,check` の aCHC のブロックは `main` が要る (`achc check` が `main` のないモジュールを E0606 で拒否する)。今のガイドに aCHC の `,check` はない。
+  - Z3 がない環境では、証明のブロックは skipped (検証のテストと同じ扱い。CI は `CIRKA_Z3` の skipped を失敗にする)。
+  - ブロックを実行する構文は言語で決まる (`cirka` = v2、`cirka-legacy` = legacy)。ブロックの先頭に `-- syntax:` を書いても、読む構文は変わらない。
+- まだ CI を通していない (このマシンではビルドしない)。失敗するブロックの修正は、ガイドの校閲の修正と一緒に次の回で行う。
