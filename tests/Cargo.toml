@@ -70,3 +70,7 @@ path = "bench.rs"
 [[test]]
 name = "bindgen"
 path = "bindgen.rs"
+
+[[test]]
+name = "guide"
+path = "guide.rs"

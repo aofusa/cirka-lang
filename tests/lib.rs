@@ -1,6 +1,7 @@
 //! Shared helpers for the integration tests.
 
 pub mod diag_json;
+pub mod markdown;
 
 use cirka_testkit::{Case, Outcome, repo_root};
 use std::path::PathBuf;
@@ -39,6 +40,50 @@ pub fn syntax_flag(path: &std::path::Path) -> Option<String> {
     cirka_testkit::Header::parse(&text)
         .get("syntax")
         .map(|s| format!("--syntax={s}"))
+}
+
+/// Compiles a CirkaLang program to Core with the frontend of `cirka`, with
+/// `flags`. Without `--syntax=` among them, the program is read in the
+/// syntax that the header `-- syntax:` of its file names ([`syntax_flag`]),
+/// else in the default syntax (FEAT-0307). The result is the Core and the
+/// rendered warnings, or the rendered diagnostics; the JSON of every
+/// diagnostic is checked too ([`diag_json::check_in_process`], FEAT-0306):
+/// a failure of that check is part of the error.
+pub fn compile_cirka_with(
+    path: &std::path::Path,
+    tests: cirka_driver::pipeline::SourceTests,
+    flags: &[&str],
+) -> Result<(cirka_core::Program, String), String> {
+    use cirka_diagnostics::{Diagnostic, SourceMap, Style, render};
+    let mut sm = SourceMap::new();
+    let mut roots = vec![path.parent().unwrap().to_path_buf()];
+    roots.extend(cirka::lib_roots());
+    let mut opts = cirka_driver::pipeline::Options::new("test");
+    opts.tests = tests;
+    opts.frontend_flags = flags.iter().map(|f| f.to_string()).collect();
+    if !flags.iter().any(|f| f.starts_with("--syntax=")) {
+        opts.frontend_flags.extend(syntax_flag(path));
+    }
+    let name = path.file_stem().unwrap().to_string_lossy().to_string();
+    opts.build_dir = cirka_testkit::work_dir("cirkalang-compile", &name);
+    let render_diags = |sm: &SourceMap, ds: &[Diagnostic]| {
+        let root = repo_root().display().to_string() + "/";
+        let human = ds
+            .iter()
+            .map(|d| render(d, sm, Style::Plain))
+            .collect::<String>()
+            .replace(&root, "");
+        diag_json::check_in_process(ds, sm)
+            .map(|()| human.clone())
+            .map_err(|e| format!("{human}\nJSON: {e}"))
+    };
+    match cirka::compile(&mut sm, path, &roots, &opts, &name) {
+        Ok(c) => {
+            let w = render_diags(&sm, &c.warnings)?;
+            Ok((c.core, w))
+        }
+        Err(ds) => Err(render_diags(&sm, &ds).unwrap_or_else(|e| e)),
+    }
 }
 
 /// Parses `cirka-stats: allocs=N frees=M ...` from stderr.
