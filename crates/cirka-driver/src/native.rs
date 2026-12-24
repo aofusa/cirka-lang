@@ -527,7 +527,8 @@ fn run_tool(mut cmd: Command, tool: &str) -> Result<(), String> {
 /// into `out`:
 ///
 /// - `obj`: the module's object (`clang -c -fPIC`), which the user links
-///   with the library flavour of the runtime;
+///   with the library flavour of the runtime (and, as for `staticlib`, the
+///   program's C libraries: `pipeline::host_link_note`);
 /// - `staticlib`: one archive with the module's object and the runtime's
 ///   (a copy of the runtime's archive, then `$CIRKA_AR qs`), so that
 ///   `cc main.c lib<stem>.a -lm -lpthread` links;
@@ -563,6 +564,9 @@ pub fn link_library(
             let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
             let obj = work.join(format!("{stem}.o"));
             compile(&obj)?;
+            // The copy takes the runtime's mode, which may be read-only: a
+            // previous output is removed, not overwritten.
+            let _ = std::fs::remove_file(out);
             std::fs::copy(&rt, out)
                 .map_err(|e| format!("cannot copy {} to {}: {e}", rt.display(), out.display()))?;
             let mut cmd = Command::new(&cfg.ar);

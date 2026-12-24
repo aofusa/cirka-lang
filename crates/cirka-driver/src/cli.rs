@@ -395,6 +395,12 @@ pub(crate) fn compile_and_run(
         em.emit_all(&ds, &sm);
         return ExitCode::from(1);
     }
+    if let Some(note) = pipeline::host_link_note(&cfg, &out, &args.opts, &exe) {
+        em.emit(
+            &Diagnostic::new(cirka_diagnostics::Severity::Note, note),
+            &sm,
+        );
+    }
     if args.command == Command::Build {
         return ExitCode::SUCCESS;
     }
