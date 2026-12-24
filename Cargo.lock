@@ -221,6 +221,7 @@ dependencies = [
  "cirka-diagnostics",
  "cirkalang-check",
  "cirkalang-elab",
+ "cirkalang-fmt",
  "cirkalang-lint",
  "cirkalang-resolve",
  "cirkalang-syntax",

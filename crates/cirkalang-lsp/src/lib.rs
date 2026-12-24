@@ -15,6 +15,8 @@
 
 pub mod analysis;
 pub mod crash;
+pub mod features;
+pub mod index;
 pub mod json;
 pub mod position;
 pub mod server;

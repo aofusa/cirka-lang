@@ -5,7 +5,7 @@
 - マイルストーン: P2 第二段階 (CirkaLang v0.1.0 以降)
 - 優先度: P1
 - 依存: FEAT-0307, FEAT-0310
-- 設計: [01-architecture.md](../../design/01-architecture.md), [12-cirkalang.md](../../design/12-cirkalang.md), [cirkalang/lsp.md](../../design/cirkalang/lsp.md) (ADR-200〜204)
+- 設計: [01-architecture.md](../../design/01-architecture.md), [12-cirkalang.md](../../design/12-cirkalang.md), [cirkalang/lsp.md](../../design/cirkalang/lsp.md) (ADR-200〜209)
 
 ## 概要
 
@@ -24,7 +24,7 @@
   - `initialize` / `initialized` / `shutdown` / `exit`
   - `textDocument/didOpen` / `didChange` / `didSave` / `didClose`
   - `textDocument/publishDiagnostics` (構文・名前解決・型・検証・リントの診断をまとめる)
-- [ ] エディタ支援 (P2A-S2)
+- [x] エディタ支援 (P2A-S2)
   - `textDocument/hover` (型・多重度・洗練述語・契約)
   - `textDocument/definition`
   - `textDocument/documentSymbol`
@@ -107,3 +107,32 @@ Phase 2A Lane C。FEAT-0310 のリントが入ってから、診断とコード�
     - `12:Content-Length: 5` を長さにしない (コロンで終わる内容が流れ込んだときだけ);
     - 同じ行の重複を不正な長さとする。
 - 受け入れ条件の印は P2A-S2 の後に付ける。hover などの要求も、パニックしないこととテストの条件に含まれるため。
+
+### P2A-S2 (2026-12-24)
+
+- 5 つの要求を足した: `hover`・`definition`・`documentSymbol`・`formatting`・`codeAction`。能力は動くものだけを申告する。
+  設計は lsp.md §8〜§12、ADR-205〜209。
+- 要求は文書の最新の解析 (`Report` と、その `Front`: 構文木・解決済みプログラム・推敲済みプログラム・束縛の型) から答える。
+  解析は `publish` が文書ごとに持ち、テキストが変わると捨てる。使うときに元のテキストが今のテキストと同じか確かめる。
+- 名前の索引 (`crates/cirkalang-lsp/src/index.rs`) は解決済みプログラムを歩いて作る。局所変数は解決器と同じ規則で範囲を
+  保って束縛に結ぶ。名前に読めない場所 (導出された impl など) と結べない使用は答えに入れない。
+- hover の型は、推敲済みのプログラムの型を文書の構文の記法で印字する (v2 の `lin`・`erased`・`refined(…)`・`{requires …}`)。
+  推敲に失敗した文書ではソースの署名。局所変数の型は、推敲器に足した opt-in の記録
+  (`cirkalang_elab::elaborate_recording`、`BinderType`) から。既定では記録せず、推敲の結果・診断は変わらない。
+- 整形は `cirkalang-fmt` (v2 だけ)。同じなら `[]`、違えば全体を置き換える 1 つの編集。構文の誤りと legacy は
+  RequestFailed (-32803) で、部分の編集は返さない。
+- codeAction: 提案のある診断ごとの `quickfix` (Linter の安全な修正は `isPreferred`) と、`cirka lint --fix` と同じ結果の
+  `source.fixAll` (回を重ねて解析し直す)。
+- `cirkalang-lsp` が `cirkalang-fmt` に依存する (`LSP_DEPS` はすでに許している)。
+- テスト: `server.rs`・`features.rs`・`index.rs` の単体テスト、`cirkalang-elab` の記録のテスト、`lsp_stdio.rs` の統合テスト
+  (v2 と legacy の hover・definition・documentSymbol、整形が `cirka fmt` と同じ、`source.fixAll` が `cirka lint --fix` と同じ)。
+- 確認していないこと: この環境ではビルドできない。コンパイル・clippy・テストは CI の結果を待つ。
+- 限り: 中置の構成子パターンの名前と修飾された構成子パターンは索引に入らない。局所変数の型の記録は、束縛の場所が推敲器の
+  `push` に渡す場所と同じときだけ使う (違えば書かれた型に落ちる)。
+- レビュー 3 回目 (2026-12-24): 推敲できない文書の構成子の hover を、宣言の引数の型とデータ型から作る (引数なし・複数の引数も)。
+  `_` と誤りの型の記録は索引に入れない。空の `only` は絞り込みにしない。テスト: 節の頭・演算子の節 (索引に入らない)・構文木のない
+  文書の documentSymbol・他のファイルの束縛を記録しないこと・`\r\n` を割らない編集の範囲。
+- レビュー 4 回目 (2026-12-24): 構成子の型の fallback で、`C a b;` の形かどうかを、型の範囲が構成子の名前の位置から始まるかで決める
+  (以前は型の文字が構成子名で始まるかで決めたので、`C : C …` と書いた型を誤読した)。`origin` が `Source` でないデータ、構成子の範囲の
+  文字が構成子名でないもの (trait の辞書・effect) は型を作らない。テスト: 書かれた型 (`C : T`)・関数型の引数の括弧・legacy の構成子。
+  文書は、legacy の前置の演算子の節 (`(<+>) x y = …`) も索引に入らないこと、`_`・`<error>` の記録を捨てることを足した。

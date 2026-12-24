@@ -2,10 +2,11 @@
 //! memory, as `cirka check` and `cirka lint` run it on a file.
 
 use cirka_diagnostics::{Diagnostic, FileId, SourceMap, Span};
+use cirkalang_elab::{BinderType, tt};
 use cirkalang_lint::{Analysis, Config};
-use cirkalang_resolve::{Loader, Syntax, TestMode};
+use cirkalang_resolve::{Loader, Syntax, TestMode, rast};
 use cirkalang_syntax::ast;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// What the server needs from the command that runs it: how a document is
@@ -59,6 +60,27 @@ pub struct Report {
     /// At [`Depth::Save`], the diagnostics of the full checks that the
     /// checks without a solver do not give (the verification).
     pub verification: Vec<Diagnostic>,
+    /// The syntax the document was read in.
+    pub syntax: Syntax,
+    /// What the front end knew of the document, for the requests of the
+    /// editor (hover, definition, symbols).
+    pub front: Front,
+}
+
+/// What the stages of the front end made of the document, as far as they
+/// ran: each is `None` (or empty) when an earlier stage stopped. They are
+/// the results of the analysis of the text that the report is for.
+#[derive(Default)]
+pub struct Front {
+    /// The document as parsed, also when it has errors.
+    pub module: Option<ast::Module>,
+    /// The resolved program: the document and what it imports.
+    pub program: Option<rast::Program>,
+    /// The elaborated program, when elaboration had no errors.
+    pub tt: Option<tt::Program>,
+    /// The types of the binders of the document (also from a program that
+    /// does not elaborate), from the elaborator's opt-in record.
+    pub binders: HashMap<Span, BinderType>,
 }
 
 /// The diagnostics of the document `text` named `name` (at `path`, if it
@@ -73,7 +95,18 @@ pub fn analyze(
 ) -> Report {
     let mut sm = SourceMap::new();
     let file = sm.add(name, text);
-    let (mut diags, mut verification) = run(host, &mut sm, file, path, text, depth);
+    let mut front = Front::default();
+    let mut syntax = Syntax::DEFAULT;
+    let (mut diags, mut verification) = run(
+        host,
+        &mut sm,
+        file,
+        path,
+        text,
+        depth,
+        &mut front,
+        &mut syntax,
+    );
     cirka_diagnostics::dedup(&mut diags);
     cirka_diagnostics::dedup(&mut verification);
     Report {
@@ -81,6 +114,8 @@ pub fn analyze(
         file,
         diags,
         verification,
+        syntax,
+        front,
     }
 }
 
@@ -97,6 +132,8 @@ fn run(
     path: Option<&Path>,
     text: &str,
     depth: Depth,
+    front: &mut Front,
+    syntax_out: &mut Syntax,
 ) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
     let project = match host.project(path) {
         Ok(p) => p,
@@ -108,6 +145,7 @@ fn run(
         }
     };
     let syntax = project.syntax();
+    *syntax_out = syntax;
     let (module, _) = cirkalang_syntax::parse_with(syntax, file, text);
     // As the linter reads a module: with the Prelude and its tests.
     let opts = cirkalang_resolve::Options {
@@ -119,11 +157,23 @@ fn run(
         let mut loader = project.loader(&module);
         cirkalang_resolve::resolve_program(sm, file, text, loader.as_mut(), &opts)
     };
-    let program = match resolved {
-        Ok(p) => p,
+    front.module = Some(module);
+    match resolved {
+        Ok(p) => front.program = Some(p),
         Err(errs) => return (errs, Vec::new()),
+    }
+    let Some(program) = front.program.as_ref() else {
+        return (Vec::new(), Vec::new());
     };
-    let el = cirkalang_elab::elaborate_in(&program, sm, false);
+    let (el, binders) = cirkalang_elab::elaborate_recording(program, sm, file);
+    // The last record of a place: the elaborator may bind a name twice.
+    // (A name `_` binds nothing, and a type with an error says nothing: the
+    // record before it, if there is one, stays.)
+    front.binders = binders
+        .into_iter()
+        .filter(|b| b.name != "_" && !b.ty.contains("<error>"))
+        .map(|b| (b.span, b))
+        .collect();
     let (errors, mut out): (Vec<Diagnostic>, Vec<Diagnostic>) =
         el.diags.into_iter().partition(Diagnostic::is_error);
     let tt = match el.program {
@@ -142,12 +192,12 @@ fn run(
         .filter(|m| m.file != file)
         .map(|m| m.name.clone())
         .collect();
-    let live = cirkalang_check::check_without_solver(&program, &tt, &trusted);
+    let live = cirkalang_check::check_without_solver(program, &tt, &trusted);
     let mut stop = live.diags.iter().any(Diagnostic::is_error);
     let mut verification = Vec::new();
     if depth == Depth::Save {
         let full = cirkalang_check::check_with(
-            &program,
+            program,
             &tt,
             None,
             cirkalang_check::Contracts::Verify,
@@ -162,6 +212,7 @@ fn run(
         stop |= verification.iter().any(Diagnostic::is_error);
     }
     out.extend(live.diags);
+    front.tt = Some(tt);
     // The first stage with errors stops the later ones (ADR-190, 203).
     if stop {
         return (out, verification);
@@ -171,6 +222,10 @@ fn run(
     if errs.iter().any(Diagnostic::is_error) {
         return (out, verification);
     }
+    // The linter takes the program for its run; it is given back.
+    let Some(program) = front.program.take() else {
+        return (out, verification);
+    };
     let analysis = Analysis {
         file,
         syntax,
@@ -183,6 +238,7 @@ fn run(
         &analysis.input(sm),
         &Config::default(),
     ));
+    front.program = Some(analysis.program);
     (out, verification)
 }
 

@@ -107,6 +107,20 @@ const FOREIGN_SCALARS: &[&str] = &[
     "Foreign.FunPtr",
 ];
 
+/// A binder pushed while the elaborator records them
+/// ([`Elab::record_binders`]): where it is, and its type as a value, to be
+/// printed when the metas are solved ([`Elab::binder_types`]).
+struct BinderRec {
+    span: Span,
+    name: String,
+    mult: Mult,
+    /// The level of the context the type is in.
+    lvl: u32,
+    /// The names of that context, for printing.
+    names: Vec<Name>,
+    ty: Val,
+}
+
 /// What `enter_scope` saves.
 struct Scope {
     uses: Vec<Usage>,
@@ -469,6 +483,10 @@ pub struct Elab<'r> {
     /// variables are bound at (that of the `impl`) and, by level, the help
     /// that tells how to pass each erased one at run time (`impl_body`).
     impl_var_helps: RefCell<Option<(Span, Vec<Option<String>>)>>,
+    /// The binders of the program with the places they are written at and
+    /// their types, when asked for ([`Elab::record_binders`]); `None`
+    /// (the default) costs nothing.
+    binder_log: RefCell<Option<(cirka_diagnostics::FileId, Vec<BinderRec>)>>,
 }
 
 fn sp(e: &rast::Expr) -> Span {
@@ -626,7 +644,38 @@ impl<'r> Elab<'r> {
             instance_types: RefCell::new(Vec::new()),
             runtime_implicits: RefCell::new(Vec::new()),
             impl_var_helps: RefCell::new(None),
+            binder_log: RefCell::new(None),
         }
+    }
+
+    /// Records the type of every binder written in the file `file` (for
+    /// the language server, FEAT-0311): read with
+    /// [`Elab::binder_types`] after [`Elab::run`]. It changes nothing the
+    /// elaborator computes.
+    pub fn record_binders(&mut self, file: cirka_diagnostics::FileId) {
+        *self.binder_log.borrow_mut() = Some((file, Vec::new()));
+    }
+
+    /// The recorded binders, with their types printed in the notation of
+    /// their file. Empty unless [`Elab::record_binders`] was called.
+    pub fn binder_types(&self) -> Vec<crate::BinderType> {
+        let log = self.binder_log.borrow();
+        let Some((_, log)) = log.as_ref() else {
+            return Vec::new();
+        };
+        let ev = self.ev();
+        log.iter()
+            .map(|r| {
+                let t = ev.quote(r.lvl, &r.ty);
+                let mut names = r.names.clone();
+                crate::BinderType {
+                    span: r.span,
+                    name: r.name.clone(),
+                    mult: r.mult,
+                    ty: print_term(&self.prog, &mut names, &t, self.notation(r.span)),
+                }
+            })
+            .collect()
     }
 
     /// The evaluator of the elaborator. With the Prelude's `primCoerce`,
@@ -803,6 +852,19 @@ impl<'r> Elab<'r> {
         src: Option<&str>,
     ) -> u32 {
         let l = cx.lvl();
+        if !span.is_dummy()
+            && let Some((file, log)) = self.binder_log.borrow_mut().as_mut()
+            && span.file == *file
+        {
+            log.push(BinderRec {
+                span,
+                name: name.to_string(),
+                mult,
+                lvl: l,
+                names: cx.names.clone(),
+                ty: ty.clone(),
+            });
+        }
         cx.tys.push(self.ev().quote(l, ty));
         cx.bound.push(val.is_none());
         cx.env.push(val.unwrap_or(Val::var(l)));
