@@ -36,11 +36,13 @@
 - [ ] ストリーミング I/O とランタイムの外部関数
   - `stdout` / `stderr` / `stdin` を逐次つなぐ (対話的なプログラムと REPL のため)
   - `Std.Fs`・`Std.Env`・`Std.Time`・`Std.Random`・`Std.Process`・`Std.Net` などのランタイムの `extern` を VM から直接呼ぶ
-- [ ] 動的な C FFI の呼び出し (`dlopen` / `dlsym` の基本の経路)
+- [x] 動的な C FFI の呼び出し (`dlopen` / `dlsym` の基本の経路)
+      (根拠: P2A-VM2。VM も `ffi.rs` で C を呼び、呼べないものは名前とビルドを案内する診断にする。06-ir.md §2.7、ADR-186)
   - C の標準関数などの基本的な `extern "C"` を、ビルドせずに呼ぶ
   - 扱わないシグネチャは、ネイティブのビルドを案内する診断にする
   - 将来の `--jit` の余地を設計に残す (このチケットでは作らない)
-- [ ] 2 つのモードの切り替え
+- [x] 2 つのモードの切り替え
+      (根拠: P2A-VM2。`cirka_mir::execute` と `RunMode`、`cirka-mir exec --mode=fast|safe`。06-ir.md §2.7、ADR-183)
   - 速いモード (既定): バイトコード VM
   - 厳密な検査のモード (`--interp=safe`): 参照インタプリタで、解放後の使用・二重解放・リーク・確保数を検査する
 
@@ -79,3 +81,18 @@
       `force` を通る再帰が Rust のスタックをあふれさせた) ことと、並行の移動が引数の数の 2 乗だった (nit) ことが見つかり、f5f065c で直した。
       確認のレビューで指摘はない。
     - 受け入れ条件の「`tests/mir/` のすべてのテスト」は、飛ばしている 5 件が残るので、まだ印を付けない。
+- P2A-VM2 (逐次の入出力・ランタイムの関数・C の呼び出しの診断・モードの切り替え、2026-12-24):
+  - 設計は [06-ir.md](../../design/06-ir.md) §2.7、ADR-183〜186。
+  - 入口は `cirka_mir::execute(module, RunMode, args, Io, fuel)` の 1 つ。`Fast` (既定) は VM、`Safe` は参照インタプリタ。
+    `interp::run`・`vm::run` もこれを呼ぶ。`cirka-mir exec [--mode=fast|safe]` は逐次の入出力で動かし、`interp`・`vm` は今までどおり。
+  - 逐次の入出力 (`Io::Streamed`): 書き出しの時点をネイティブの `io.rs` に合わせる (64 KiB・`cirka_flush`・記述子 1・ハンドルの
+    書き出し・stderr の前・stdin を読む前・終了。改行だけでは書き出さない)。確保の回数はためる実行と同じ。
+  - 追加したランタイムの関数: `cirka_fs_list`・`cirka_fs_stat`・`cirka_fs_mkdir`・`cirka_fs_rmdir`・`cirka_fs_rename`・
+    `cirka_os_result`・`cirka_os_getcwd`・`cirka_os_chdir`・`cirka_os_hostname`・`cirka_os_spawn`・`cirka_os_wait`・`cirka_os_kill`・
+    `cirka_os_communicate` (`crates/cirka-mir/src/os.rs`。標準ライブラリだけ)。`Std.Time`・`Std.Random` は以前から。
+  - 持たないもの: スレッドとイベントループ (`skip-backend: interp` の 5 件)、`Std.Net` (イベントループと組の記述子のオブジェクト)、
+    `Std.Os` のシグナルとメモリに写したファイル、`cirka_callback_free`。使うと診断になる。このため作業内容の 2 つ目は印を付けない。
+  - テスト: `tests/mir/run/os_fs.mir`・`os_process.mir` (インタプリタ・VM・ネイティブで同じ出力)、`crates/cirka-mir/src/run_tests.rs`
+    (1 行ずつ渡す入力と順を記録する出力で、問いが読み込みより前に出ること・切れた文字・2 つのモード・コールバックと持たない関数の
+    診断・作業ディレクトリ)、`ffi.rs` の `memory_errors_are_told_apart`。
+  - 残り: CI での確認、Docker での計測 (P2A-VM3)。
