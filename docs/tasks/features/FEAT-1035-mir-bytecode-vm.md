@@ -144,10 +144,12 @@
   - 数値は主セッションが記録する (CI で暫定、Docker で確定)。性能の受け入れ条件の箱はまだ付けない。
   - 確認 (P2A-VM3 の完了、2026-12-24):
     - CI:
-      - d1f1d1d: `vm_speed` はリリースビルドでコンパイルできた (CI が `--nocapture` を既に渡すので、フィルタに重ねた分で止まった);
-      - run on b778db8 (2 回目。書式・clippy・`vm_speed`): fannkuch-redux に CirkaLang の実装がなく止まった。2241189 で binary-search に替え、
+      - run 51566895093 (d1f1d1d): `vm_speed` はリリースビルドでコンパイルできた (CI が `--nocapture` を既に渡すので、フィルタに重ねた分で止まった);
+      - run 51570485651 (b778db8。2 回目。書式・clippy・`vm_speed`): fannkuch-redux に CirkaLang の実装がなく止まった。2241189 で binary-search に替え、
         引数をインタプリタで 1〜3 秒になるように合わせた;
-      - run 51573741818 (2241189。`ci-filter: --release -- --ignored vm_speed`): 書式と clippy が通り、`vm_speed` が通った。
+      - run 51573741818 (2241189。`ci-filter: --release -- --ignored vm_speed`): 書式と clippy が通り、`vm_speed` が通った;
+      - 全ジョブの run 51578097411 (5b4b0d5、この単位の最後): cargo のテスト 1094 件が成功・失敗 0・無視 5 (無視は `vm_speed` の 1 件が
+        増えた)、ハーネス 2518 件が成功・失敗 0・スキップ 20。
     - レビュー (読むだけ、1 つの観点): major なし。minor 3 件 (環境変数の誤りを黙って既定にする・未知の題材の名前を黙って無視する・
       いつも Safe が先に走る) と nit 1 件 (偶数回の中央値) を 2 回目で直した (検査・暖機の 1 組・順の交互・2 つの中央の平均)。
     - 暫定の数値 (GitHub の runner、リリースビルド、各 3 回の中央値、run 51573741818。正式な計測は Docker で行う):
