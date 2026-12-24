@@ -219,7 +219,10 @@ C のライブラリは `-l<名前>`・`-L<ディレクトリ>`・`-Wl,<引数>`
     ビルドを案内する診断 (`` `名前` cannot be called without a native build: …; build the program natively ``) を出して終了コード 1。
   - `Library` (`extern` の `link` が名指すライブラリを読み込めない。環境の誤り): ライブラリの名前を含む診断を出して終了コード 1 (リンクの失敗と同じ)。
     ライブラリは動的ローダの既定の探索 (`LD_LIBRARY_PATH` など) だけで探す。`-L` は `--interp` では使えない。
-  - `Internal` (機械そのものの失敗: 不正な MIR (知らない関数など)・ホストのパニック・`main` がない): 診断を出して終了コード 101 (コンパイラの内部の誤り)。
+  - `OutOfMemory` (C の文字列の `malloc` が失敗した): 標準エラーに `out of memory` を書いて終了コード 2 (ネイティブの `io::fatal(b"out of memory", 2)`)。
+  - `Thread` (`CIRKA_STACK_SIZE` が大きすぎるなどで、実行のスレッドを作れない): `cannot create the thread of the run (…)` の診断を出して終了コード 2
+    (ネイティブの `cannot create the main thread`)。パニックしない。
+  - `Internal` (機械そのものの失敗: 不正な MIR・ホストのパニック・`main` がない): `internal compiler error: …` の診断 (コンパイラ自身の内部の誤りと同じ前置き) を出して終了コード 101。
 - **リークの報告**: `safe` は常に、`fast` は `CIRKA_LEAK_CHECK=1` のときだけ、標準エラーに `cirka: N objects leaked` を 1 行出す。終了コードは変えない。
   ネイティブは、デバッグのランタイム (`--runtime=debug`。`test` の既定) が `CIRKA_LEAK_CHECK=1` のときだけ報告し (`run` の既定の release のランタイムは何も報告しない)、
   漏れたオブジェクトごとの行 (20 まで) と `cirka: N objects leaked` を出し、`exit`・`panic` で止まった場所のオブジェクトも報告する。
@@ -230,6 +233,8 @@ C のライブラリは `-l<名前>`・`-L<ディレクトリ>`・`-Wl,<引数>`
   動かし (プロセスを作らない)、入力は空で出力をためること。`--filter=` は同じ (名前に含まれるテスト)。テストはどちらのモードでも
   リークの検査つきで、リークがあれば `cirka: N objects leaked` が失敗の詳細に入る。スタックの溢れとメモリの誤りは、ネイティブの
   テストの実行ファイルがその状態で終わったときと同じ詳細 (出力・`stack overflow` または `cirka debug runtime: …`・`exit code 2|3`) になる。
+- **スタックの大きさを読むのは `execute_with` だけ**: `--interp` が使う `execute_with` は `CIRKA_STACK_SIZE` を読むが、試験が同じプロセスの中で使う `execute` (`interp::run`・`vm::run`)
+  は読まず、既定の 1 GiB で動かす (開発者の `.env` で試験の結果が変わらないように)。
 - **ネイティブとの残る違い**:
   1. リークの報告は上のとおり (オブジェクトごとの行がなく、`panic`・`exit` の後は出さない。release のランタイムの `run` は報告しないが、`--interp=safe` は報告する)。
   2. シグナルで終わるテストは、ネイティブでは `terminated by a signal` だが、`--interp` では `exit code 128+N` (終了コードとシグナルを区別しない)。
