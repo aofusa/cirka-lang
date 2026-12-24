@@ -1811,6 +1811,25 @@ fn frontend_profile() {
                     annotate_top(&String::from_utf8_lossy(&a.stdout), 25)
                 ));
             }
+            // Who allocates: the callers of `malloc` (inclusive cost).
+            let a = std::process::Command::new("callgrind_annotate")
+                .arg("--tree=caller")
+                .arg("--inclusive=yes")
+                .arg("--threshold=100")
+                .arg("--auto=no")
+                .arg(&cg)
+                .output()
+                .map_err(|e| format!("cannot run callgrind_annotate: {e}"))?;
+            if !a.status.success() {
+                return Err(format!(
+                    "callgrind_annotate --tree=caller failed:\n{}",
+                    String::from_utf8_lossy(&a.stderr)
+                ));
+            }
+            s.push_str(&format!(
+                "#### callers of `malloc`\n\n```\n{}```\n\n",
+                callers_of(&String::from_utf8_lossy(&a.stdout), "malloc", 40)
+            ));
             Ok(s)
         };
         match one() {
@@ -1825,4 +1844,33 @@ fn frontend_profile() {
         std::fs::write(&out, &report).unwrap();
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The block of `function` in a `callgrind_annotate --tree=caller` report
+/// (its callers, `<` lines, then its own line marked `*`), at most `n`
+/// lines of its callers, the heaviest first as the report orders them.
+fn callers_of(report: &str, function: &str, n: usize) -> String {
+    let blocks: Vec<&str> = report.split("\n\n").collect();
+    let own = |l: &str| {
+        l.contains('*')
+            && (l.contains(&format!(":{function} "))
+                || l.trim_end().ends_with(&format!(":{function}")))
+    };
+    let Some(block) = blocks.iter().find(|b| b.lines().any(own)) else {
+        return format!("(no block of `{function}` in the report)\n");
+    };
+    let mut lines: Vec<&str> = block.lines().filter(|l| !l.trim().is_empty()).collect();
+    let own_line = lines.iter().position(|l| own(l));
+    let own_text = own_line.map(|i| lines.remove(i));
+    let mut out = String::new();
+    if let Some(t) = own_text {
+        out.push_str(t);
+        out.push('\n');
+    }
+    for l in lines.into_iter().take(n) {
+        let l: String = l.chars().take(220).collect();
+        out.push_str(&l);
+        out.push('\n');
+    }
+    out
 }
