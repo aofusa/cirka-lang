@@ -213,7 +213,7 @@ fn main() -> IO () do {
     e1 <- energy b 0 0.0;
     pure (e0, e1)
   }) {
-    (bs, es) => match es {
+    (_bs, es) => match es {
       (e0, e1) => do {
         putStrLn (fixed9 e0);
         putStrLn (fixed9 e1)

@@ -28,7 +28,7 @@ data Count { MkCount Int Int Int (List Str); }
 fn step(acc : Count, line : Str) -> Count {
   match acc {
     MkCount l w m firsts => {
-      let k = S.foldWords (\c, x => c + 1) 0 line;
+      let k = S.foldWords (\c, _x => c + 1) 0 line;
       if (S.contains line "tag7") {
         MkCount (l + 1) (w + k) (m + 1) (if (m < 3) { line :: firsts } else { firsts })
       } else {
@@ -60,9 +60,9 @@ fn main(fs : Cap FileSystem) -> IO () do {
   let n = firstArg argv;
   pid <- P.processId;
   let path = "/tmp/cirka-bench-cli-grep-" ++ show pid ++ ".txt";
-  w <- Fs.writeFile fs path (S.build (text (S.builder 0) 0 n));
+  _w <- Fs.writeFile fs path (S.build (text (S.builder 0) 0 n));
   r <- Fs.readFile fs path;
-  d <- Fs.removeFile fs path;
+  _d <- Fs.removeFile fs path;
   match r {
     Ok s => report (toStr s);
     Err e => IO.ePutStrLn (show e);

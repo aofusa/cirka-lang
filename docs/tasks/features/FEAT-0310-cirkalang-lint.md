@@ -31,14 +31,17 @@ CirkaLang のソースを静的に調べ、未使用の定義や冗長な書き�
   - 自明な、または重複した `refined` / `requires`
   - 不要な括弧
   - 冗長な `do`
-- [ ] CLI (P2A-L2)
+- [x] CLI (P2A-L2)
   - `cirka lint [--fix] [--error-format=human|json] <file|pkg>`
   - `lib/cirkalang/` と `bench/` のソースに適用して確かめる
 
 ## 受け入れ条件
 
-- [ ] `lib/cirkalang/` と `bench/` のソースに対して、偽陽性 0・パニック 0 である
-- [ ] JSON の出力の修正案を、1 回の操作で適用できる
+- [x] `lib/cirkalang/` と `bench/` のソースに対して、偽陽性 0・パニック 0 である
+      (根拠: P2A-L2。`crates/cirka/tests/lint_sweep.rs` が lib の 28・bench の 14 のファイルを名指しして警告 0 を確かめ、`tests/cirkalang/` の
+      すべてでパニック 0 と `--fix` の冪等を確かめる。全ジョブの run 51556820295 で通った。L1b の後も CI で確かめ続ける)
+- [x] JSON の出力の修正案を、1 回の操作で適用できる
+      (根拠: `lint_cli.rs` の、JSON の編集を 1 回で当てた結果が `--fix` と同じになるテスト。手順は lint.md §7)
 - [ ] テストを追加し `scripts/ci.sh` が通る (CI で確認する)
 
 ## メモ
@@ -75,3 +78,42 @@ Phase 2A Lane B。外部クレートは使わない。
     - minor 1 件: 宣言の中の `allow(…)`。nit 1 件: 依存の表。
     - 7e4bf37・be5c574・9ee3564 で直した。確認のレビューの nit (古い説明) と clippy の指摘は 6e13a33 で直した。
   - 受け入れ条件の印は、P2A-L2 (CLI と標準ライブラリ・ベンチへの適用) の後に付ける。
+
+### P2A-L2 (CLI の仕上げ)
+
+- 設計: [cirkalang/lint.md](../../design/cirkalang/lint.md) §6〜§8、ADR-194〜196。
+- `cirka lint [--fix] [--syntax=…] [--error-format=…] FILES...` (`crates/cirka/src/lint.rs`):
+  - 引数はファイルかディレクトリ (`*.cirka` を再帰、ソート順。`cirka fmt` の `walk` を共有)。
+  - `--fix`: 安全な修正を書く。原子的 (一時ファイルの改名・権限を引き継ぐ・変わらなければ書かない)。誤りのあるファイルは書かない。
+    書く前に直したテキストを名前解決と推敲で読み直し (安全網)、誤りが出たら何も書かず内部の誤りとして報告する。ラウンドを繰り返すので冪等。
+    残った警告を出す。
+  - `lib/cirkalang` のファイルは `LIBRARY_SYNTAX`・ルートはライブラリだけで読む (`--syntax=` と周りの `cirka.toml` に左右されない)。
+  - ファイルごとにソースの対応表を作り直す。
+- JSON は変えない。当てはめ方を lint.md §7 に書き、テストで確かめる (規則は `code`、水準は `severity`、編集は `suggestions`)。
+- テスト: `crates/cirka/tests/lint_cli.rs` (`--fix` の書き込み・冪等・残る警告・誤りのあるファイル・権限・ディレクトリ・使い方の誤り・
+  JSON の 1 回での当てはめが `--fix` と同じ・ライブラリのモジュール)、`crates/cirka/tests/lint_sweep.rs` (`lib/cirkalang` と `bench/` の警告 0・
+  `tests/cirkalang/` でパニック 0)、`crates/cirka/src/lint.rs` の引数の解析、`tests/support/mod.rs` の JSON の読み取り器。
+- 最初の CI (run 51546701073) で `lib/cirkalang` と `bench/` に 100 件の警告 (W1402 90・W1404 10) が出た。1 件ずつ読んで分けた:
+  - 偽陽性 (ルールを直した。回帰テストは `crates/cirkalang-lint/src/tests.rs`):
+    - W1402 が多重度 0 (`erased`) の束縛子を報告していた (ケイパビリティの引数)。
+    - W1404 が資源を渡していく書き方を報告していた: ラムダの仮引数 (`accept l (\l, r => …)`)、`b <- offer c; match b { Left c => … }`、
+      隠される変数が未使用で W1402 が報告済みのもの (Vulkan の `done <- …; done <- …`)。
+  - 真陽性: ライブラリとベンチマークの束縛子の名前を `_x` にした (名前だけの掃除。コードは変わらない)。`KEPT` の表は空のまま。
+- レビューの指摘を直した: 重複の判定を正規のパスで、`write_at_once` を最初から元の権限で作り読み取り専用を拒む (`cirka fmt` も)、書く前に
+  ファイルが変わっていないか確かめる、`apply_fixes` の並びを最小の編集の位置にする、sweep のファイルを 1 つずつ名指しする、
+  `tests/cirkalang/` の写しに `--fix` をかけて内部の誤りがなく 2 回目が何も変えないことを確かめる。
+- ラウンド 3 の指摘を直した: `--fix` の sweep は一時ディレクトリ (Drop で消す) の写しを使い、書いたファイルが 1 つもなければ失敗する
+  (必ず直る種のプログラムを足す)、`impl` のメソッドの erased はトレイトの欄のシグネチャで決める、`origins` は名前でなく束縛子で引く、
+  書き込めるかは開いて確かめる、`cirka fmt --to-v2` は全部が書き込めると確かめてから書く。
+- 確認 (P2A-L2 の完了、2026-12-24):
+  - CI:
+    - run 51546701073 (af36f2b。最初のコンパイル。lib と bench の 100 件の警告で sweep だけが落ちた);
+    - run 51550447986 (14a9d0d。lint・unit・misc・cirkalang-run・cirkalang-rest がすべて通った。sweep 3 件は 40.7 s);
+    - 全ジョブの run 51553225093 (ceda76a): cargo のテスト 1064 件が成功・失敗 0・無視 4、ハーネス 2508 件が成功・失敗 0・スキップ 20;
+    - run 51554412331 (f027c46。ラウンド 3。lint・unit・misc);
+    - 全ジョブの run 51556820295 (b1d0135、この単位の最後): cargo のテスト 1068 件が成功・失敗 0・無視 4、ハーネス 2508 件が成功・失敗 0・スキップ 20。
+  - レビュー (読むだけ):
+    - 最初のレビュー (1 つの観点と反証) は minor 5 件と nit 1 件。
+    - 2 回目 (確認) は medium 1 件 (sweep の写しが残る・何も書かなくても通る) と low 4 件。
+    - 3 回目 (確認) は指摘なし。
+  - 受け入れ条件の 3 つ目 (`scripts/ci.sh`) の印は、P2A-L1b の後に付ける。

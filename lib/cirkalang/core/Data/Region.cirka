@@ -38,7 +38,7 @@ private prim primRefCell : [implicit r : Region, implicit a : Type] -> RefIn r a
 fn withRegion[implicit a : Type](f : (erased r : Region) -> Arena r -> RIO r a) -> IO a do {
   reg <- primRegionNew;
   x <- primRunRIO (f primRegion reg);
-  done <- primRegionFree reg;
+  _done <- primRegionFree reg;
   pure x
 }
 

@@ -23,13 +23,13 @@ private extern "cirka" {
 -- then the loop until nothing is left to wait for (no socket, timer,
 -- blocking work or `Remote`) or `stopLoop` was called.
 fn runLoop(lin act : IO ()) -> IO () do {
-  r <- cirka_async_run act;
+  _r <- cirka_async_run act;
   pure ()
 }
 
 -- Continues with `k` after `ms` milliseconds.
 fn after(ms : Int, lin k : IO ()) -> IO () do {
-  t <- cirka_async_timer ms k;
+  _t <- cirka_async_timer ms k;
   pure ()
 }
 
@@ -60,14 +60,14 @@ fn cancelTimer(x0 : Timer) -> IO Bool {
 -- Ends `runLoop` at the end of this turn. The continuations still waiting
 -- are dropped without running (the sockets they hold are closed).
 fn stopLoop() -> IO () do {
-  r <- cirka_async_stop;
+  _r <- cirka_async_stop;
   pure ()
 }
 
 -- Runs `work` on the runtime's thread pool (work that blocks, such as
 -- resolving a name), then `k` with its result on this loop.
 fn blocking[implicit a : Type, Send a](lin work : IO a, lin k : a -> IO ()) -> IO () do {
-  r <- cirka_async_blocking work k;
+  _r <- cirka_async_blocking work k;
   pure ()
 }
 

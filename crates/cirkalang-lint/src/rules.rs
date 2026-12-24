@@ -32,7 +32,11 @@ pub(crate) fn unused_locals(cx: &Cx, out: &mut Vec<Diagnostic>) {
     if w.truncated {
         return;
     }
-    for b in w.binders.iter().filter(|b| b.reportable && !b.used) {
+    for b in w
+        .binders
+        .iter()
+        .filter(|b| b.reportable && !b.used && !b.erased)
+    {
         let what = match b.kind {
             BinderKind::Pattern | BinderKind::Lambda => "variable",
             BinderKind::Let | BinderKind::Bind | BinderKind::Other => "binding",
@@ -63,6 +67,11 @@ pub(crate) fn shadowing(cx: &Cx, out: &mut Vec<Diagnostic>) {
     for s in &w.shadows {
         let b = &w.binders[s.binder];
         let e = &w.binders[s.earlier];
+        // An earlier variable that nothing uses is reported as unused
+        // already: a second warning adds nothing.
+        if !e.used && !e.erased && !w.truncated {
+            continue;
+        }
         let d = Diagnostic::warning(format!(
             "`{}` hides an earlier variable of the same name",
             b.name

@@ -15,8 +15,8 @@ const USAGE: &str =
        in the syntax of --syntax=legacy|v2, default v2 as for programs)
        cirka fmt [--check] [--stdout] [--to-v2] [FILES...] (writes the v2 syntax in its canonical
        form; --to-v2 converts the legacy syntax to it)
-       cirka lint [--syntax=legacy|v2] FILES... (the warnings of the linter for the files, with
-       --error-format=human|json)";
+       cirka lint [--fix] [--syntax=legacy|v2] FILES... (the warnings of the linter for the files
+       and directories, with --error-format=human|json; --fix writes the safe fixes)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

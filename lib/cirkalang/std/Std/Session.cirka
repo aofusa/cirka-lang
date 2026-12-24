@@ -81,7 +81,7 @@ data Channel(s : Session) -> LType {
 impl Drop (Channel End) {
   fn drop(x0) {
     match x0 {
-      MkChannel o i => ();
+      MkChannel _o _i => ();
     }
   }
 }
@@ -155,7 +155,7 @@ fn enter[implicit s : _](lin c : Channel (Rec s)) -> Channel (unroll s) {
 -- Ends the session.
 fn close(lin c : Channel End) -> IO () {
   match c {
-    MkChannel o i => pure ();
+    MkChannel _o _i => pure ();
   }
 }
 
