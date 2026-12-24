@@ -215,6 +215,7 @@ impl Interp<'_> {
         n: u32,
     ) -> R<Rets> {
         self.tick()?;
+        self.check_stack()?;
         let callee = &img.prog.funcs[g as usize];
         let nb = self.vm_push(img, g as usize);
         let pool = &f.pool[args as usize..(args + n) as usize];

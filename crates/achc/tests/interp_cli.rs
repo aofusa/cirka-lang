@@ -5,6 +5,7 @@
 use cirka_testkit::{RunOutput, repo_root, run_with_stdin, work_dir};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Both modes: the plain option is `fast`.
 const MODES: [&str; 3] = ["--interp", "--interp=fast", "--interp=safe"];
@@ -18,18 +19,41 @@ fn expected(rel: &str, ext: &str) -> String {
     std::fs::read_to_string(program(rel).with_extension(ext)).unwrap_or_default()
 }
 
-/// Runs `achc` with `args`, in a work directory; `leak_check` sets
-/// `CIRKA_LEAK_CHECK=1`, else it is removed from the environment.
+/// Runs `achc` with `args` in a new, empty work directory; `leak_check`
+/// sets `CIRKA_LEAK_CHECK=1`, else it is removed from the environment.
+/// Nothing may be written there: a native build writes `_build/<name>/`
+/// (the executable and the LLVM IR), so a run that built something is no
+/// `--interp` run.
 fn achc(args: &[&str], stdin: Option<&[u8]>, leak_check: bool) -> RunOutput {
+    static CASE: AtomicUsize = AtomicUsize::new(0);
+    let cwd = work_dir(
+        "achc-interp-cli",
+        &format!("run-{}", CASE.fetch_add(1, Ordering::Relaxed)),
+    );
+    std::fs::remove_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_achc"));
-    cmd.args(args)
-        .current_dir(work_dir("achc-interp-cli", "cwd"));
+    cmd.args(args).current_dir(&cwd);
     if leak_check {
         cmd.env("CIRKA_LEAK_CHECK", "1");
     } else {
         cmd.env_remove("CIRKA_LEAK_CHECK");
     }
-    run_with_stdin(cmd, stdin).unwrap()
+    let out = run_with_stdin(cmd, stdin).unwrap();
+    let left: Vec<_> = std::fs::read_dir(&cwd)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "{args:?} wrote {left:?}");
+    out
+}
+
+/// A source file in its own directory: `name.hs` with `text`.
+fn source(name: &str, text: &str) -> PathBuf {
+    let dir = work_dir("achc-interp-cli", &format!("src-{name}"));
+    let file = dir.join(format!("{name}.hs"));
+    std::fs::write(&file, text).unwrap();
+    file
 }
 
 /// `achc run <interp> <file> [-- prog_args]` on a program of tests/achc/run.
@@ -77,10 +101,46 @@ fn run_interp_reports_an_error_call() {
             (1, "before\n6\n"),
             "{interp}"
         );
+        // After the program's name (the file's), as native code does.
         assert!(
-            out.stderr.contains("too big: 6"),
+            out.stderr.starts_with("error: too big: 6\n"),
             "{interp}: {}",
             out.stderr
+        );
+    }
+}
+
+#[test]
+fn run_interp_tells_the_program_its_name() {
+    let file = source(
+        "whoami",
+        "import System.Environment\n\nmain :: IO ()\nmain = getProgName >>= putStrLn\n",
+    );
+    for interp in MODES {
+        let out = achc(&["run", interp, file.to_str().unwrap()], None, false);
+        assert_eq!(
+            (out.code, out.stdout.as_str(), out.stderr.as_str()),
+            (0, "whoami\n", ""),
+            "{interp}"
+        );
+    }
+}
+
+/// Recursion without end ends as in native code: the output before it is
+/// written, `stack overflow` goes to stderr and the status is 2.
+#[test]
+fn run_interp_reports_a_stack_overflow_as_native_code_does() {
+    let file = source(
+        "endless",
+        "main :: IO ()\nmain = do\n  putStrLn \"before\"\n  print (down 0)\n\n\
+         down :: Int -> Int\ndown n = 1 + down (n + 1)\n",
+    );
+    for interp in MODES {
+        let out = achc(&["run", interp, file.to_str().unwrap()], None, false);
+        assert_eq!(
+            (out.code, out.stdout.as_str(), out.stderr.as_str()),
+            (2, "before\n", "stack overflow\n"),
+            "{interp}"
         );
     }
 }
@@ -153,6 +213,18 @@ fn interp_is_a_usage_error_outside_run() {
         (
             vec!["run", "--interp=turbo", file],
             "unknown interpreter mode `turbo`",
+        ),
+        (
+            vec!["run", "--interp", "-lm", file],
+            "`--runtime=` or `--unwind`",
+        ),
+        (
+            vec!["run", "--interp", "--runtime=tsan", file],
+            "`--runtime=` or `--unwind`",
+        ),
+        (
+            vec!["run", "--interp=safe", "--unwind", file],
+            "`--runtime=` or `--unwind`",
         ),
     ];
     for (args, message) in cases {

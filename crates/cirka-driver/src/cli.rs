@@ -171,6 +171,14 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                 "`--interp` builds nothing: it cannot be used with `-o` or `--emit=llvm`".into(),
             );
         }
+        // These choose how native code is linked or made; nothing is.
+        if !opts.link_args.is_empty() || runtime_set || opts.unwind {
+            return Err(
+                "`--interp` builds nothing: it cannot be used with `-l`, `-L`, \
+                `-Wl,`, `--runtime=` or `--unwind`"
+                    .into(),
+            );
+        }
     }
     let file = file.ok_or("no input file")?;
     let stem = file
@@ -314,9 +322,9 @@ fn compile_and_run(
     if let Some(mode) = args.interp {
         // `run` and `test` only (`parse_args`): no link, no process.
         return if args.command == Command::Test {
-            crate::interp::run_tests(tool, &out.mir, mode, args.filter.as_deref(), em)
+            crate::interp::run_tests(tool, &out.mir, mode, args.filter.as_deref(), &stem, em)
         } else {
-            crate::interp::run_program(tool, &out.mir, mode, &args.prog_args, em)
+            crate::interp::run_program(tool, &out.mir, mode, &args.prog_args, &stem, em)
         };
     }
     if args.emit_llvm {
@@ -669,9 +677,26 @@ mod tests {
             assert!(e.contains("option of `run` and `test`"), "{cmd}: {e}");
         }
         for flags in ["-o out", "--emit=llvm"] {
-            let e = args(&format!("run --interp {flags} Main.cirka")).unwrap_err();
-            assert!(e.contains("`-o` or `--emit=llvm`"), "{flags}: {e}");
+            for cmd in ["run", "test"] {
+                let e = args(&format!("{cmd} --interp {flags} Main.cirka")).unwrap_err();
+                assert!(e.contains("`-o` or `--emit=llvm`"), "{cmd} {flags}: {e}");
+            }
         }
+        // Linking and the runtime are for native code.
+        for flags in [
+            "-lz",
+            "-L/opt/z/lib",
+            "-Wl,-rpath,/x",
+            "--runtime=debug",
+            "--unwind",
+        ] {
+            let e = args(&format!("run --interp=safe {flags} Main.cirka")).unwrap_err();
+            assert!(e.contains("`--runtime=` or `--unwind`"), "{flags}: {e}");
+            // The same flags are accepted without `--interp`.
+            assert!(args(&format!("run {flags} Main.cirka")).is_ok(), "{flags}");
+        }
+        // Optimization and the diagnostics' options are not rejected.
+        assert!(args("run --interp -O0 --error-format=json --ownership=off Main.cirka").is_ok());
     }
 
     #[test]

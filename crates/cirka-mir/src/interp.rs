@@ -110,6 +110,61 @@ pub struct RunResult {
     pub orderly: bool,
 }
 
+/// Why a run ended without an exit code (FEAT-0309): what [`execute_with`]
+/// returns instead of a [`RunResult`]. The text of each is what
+/// [`execute`] gives as its error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunError {
+    /// The program needs what only a native build has (a thread, the event
+    /// loop, a C callback, ...): the message names the native build.
+    Unsupported(String),
+    /// A memory error the machine detected (use after free, double free,
+    /// a null pointer given to C, ...). `stdout` is the output so far
+    /// when the run kept its output (a captured run); a streamed run has
+    /// written it already.
+    Fault {
+        what: String,
+        stdout: Option<String>,
+    },
+    /// The program recursed deeper than the machine's stack allows
+    /// (native code: `stack overflow`, exit status 2). The output before
+    /// it, when the run kept it (captured; empty when streamed).
+    StackOverflow { stdout: String, stderr: String },
+    /// The machine itself failed (no `main`, a panic of the host, a
+    /// library that cannot be loaded).
+    Internal(String),
+}
+
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RunError::Unsupported(m) | RunError::Internal(m) => f.write_str(m),
+            RunError::Fault { what, stdout } => {
+                write!(f, "memory fault: {what}")?;
+                match stdout {
+                    Some(out) => write!(f, "\nstdout so far:\n{out}"),
+                    None => Ok(()),
+                }
+            }
+            RunError::StackOverflow { .. } => f.write_str("stack overflow"),
+        }
+    }
+}
+
+impl std::error::Error for RunError {}
+
+impl From<RunError> for String {
+    fn from(e: RunError) -> String {
+        e.to_string()
+    }
+}
+
+/// The size of the stack of the thread that runs a program, and how much
+/// of it is left unused when the program recurses too deep: the machine
+/// stops at `RUN_STACK - STACK_MARGIN` bytes (`Interp::check_stack`).
+const RUN_STACK: usize = 1 << 30;
+const STACK_MARGIN: usize = 64 << 20;
+
 /// The standard streams of a streamed run (06-ir.md §2.7, FEAT-1035):
 /// the program reads its input from `stdin` as it asks for it and writes
 /// its output to `stdout` and `stderr` as the native runtime would, for
@@ -338,6 +393,14 @@ pub struct Interp<'m> {
     /// function (a write to stderr flushes stdout).
     out_mark: usize,
     err_seen: usize,
+    /// The program's name (`<prog>: <message>` for uncaught errors, and
+    /// `getProgName`); `None`: `panic` and `prog` (FEAT-0309).
+    prog_name: Option<String>,
+    /// The lowest address of the host stack the run may reach (0: no
+    /// limit): below it the run ends with a stack overflow.
+    stack_limit: usize,
+    /// Whether the run ended because of `stack_limit`.
+    overflow: bool,
 }
 
 const STATIC: i64 = 0;
@@ -398,7 +461,36 @@ impl<'m> Interp<'m> {
             broken: false,
             out_mark: 0,
             err_seen: 0,
+            prog_name: None,
+            stack_limit: 0,
+            overflow: false,
         }
+    }
+
+    /// Ends the run with a stack overflow when the host stack is used up
+    /// to `stack_limit`: every call that recurses on the host stack
+    /// (`call_rets`, the VM's `vm_call`) comes here first. The address of a
+    /// local stands for the stack pointer.
+    #[inline(always)]
+    fn check_stack(&mut self) -> R<()> {
+        let here = 0u8;
+        if (std::ptr::addr_of!(here) as usize) < self.stack_limit {
+            return self.stack_overflow();
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn stack_overflow(&mut self) -> R<()> {
+        self.overflow = true;
+        Err(Exit::Fault(Fault("stack overflow".into())))
+    }
+
+    /// What uncaught errors are written after: `<prog>` natively, `panic`
+    /// when the program has no name.
+    fn error_prefix(&self) -> &str {
+        self.prog_name.as_deref().unwrap_or("panic")
     }
 
     /// Ends the run because the program needs what only a native build
@@ -866,9 +958,9 @@ impl<'m> Interp<'m> {
     }
 
     /// Runs `main` (no parameters, returns the exit code as i64).
-    pub fn run_main(mut self) -> Result<RunResult, String> {
+    pub fn run_main(mut self) -> Result<RunResult, RunError> {
         let r = match self.funcs.get("main") {
-            None => return Err("no `main` function".into()),
+            None => return Err(RunError::Internal("no `main` function".into())),
             Some(&i) => self.call(i, vec![]),
         };
         let mut orderly = true;
@@ -878,19 +970,31 @@ impl<'m> Interp<'m> {
                 self.finish_children();
                 self.flush_err();
                 self.flush_out();
-                if let Some(msg) = self.unsupported.take() {
-                    return Err(msg);
+                // A streamed run has written its output out; a captured
+                // one still holds it.
+                let kept = self.io.is_none();
+                let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+                if self.overflow {
+                    return Err(RunError::StackOverflow {
+                        stdout: text(&self.out),
+                        stderr: text(&self.err),
+                    });
                 }
-                return Err(format!(
-                    "memory fault: {f}\nstdout so far:\n{}",
-                    String::from_utf8_lossy(&self.out)
-                ));
+                if let Some(msg) = self.unsupported.take() {
+                    return Err(RunError::Unsupported(msg));
+                }
+                return Err(RunError::Fault {
+                    what: f,
+                    stdout: kept.then(|| text(&self.out)),
+                });
             }
         };
         if self.m.collect_cycles
             && (self.collect_cycles().is_err() || self.release_cycle_roots().is_err())
         {
-            return Err("memory fault in the cycle collector".into());
+            return Err(RunError::Internal(
+                "memory fault in the cycle collector".into(),
+            ));
         }
         let leaked = self.count_leaks();
         // What children wrote to the streams they inherit, and in a
@@ -936,8 +1040,8 @@ impl<'m> Interp<'m> {
             }
             Err(Exit::Panic(msg)) => {
                 *orderly = false;
-                self.err
-                    .extend_from_slice(format!("panic: {msg}\n").as_bytes());
+                let line = format!("{}: {msg}\n", self.error_prefix());
+                self.err.extend_from_slice(line.as_bytes());
                 Ok(1)
             }
             Err(Exit::Abort(e)) => {
@@ -967,8 +1071,8 @@ impl<'m> Interp<'m> {
         };
         let Some(hi) = hook else {
             let msg = self.exception_message(e).map_err(faulted)?;
-            self.err
-                .extend_from_slice(format!("panic: {msg}\n").as_bytes());
+            let line = format!("{}: {msg}\n", self.error_prefix());
+            self.err.extend_from_slice(line.as_bytes());
             self.drop_val(e).map_err(faulted)?;
             return Ok(1);
         };
@@ -1143,6 +1247,7 @@ impl<'m> Interp<'m> {
 
     /// Runs a function; it returns one value or several (FEAT-0065).
     fn call_rets(&mut self, fi: usize, args: Vec<Val>) -> R<Rets> {
+        self.check_stack()?;
         if let Some(img) = self.vm.clone() {
             return self.vm_enter(&img, fi, args);
         }
@@ -2174,7 +2279,8 @@ impl<'m> Interp<'m> {
             // errors (05-runtime.md §6.5).
             "cirka_report_error" => {
                 let b = message_text(self.bytes(a[0])?);
-                self.err.extend_from_slice(b"panic: ");
+                let prefix = format!("{}: ", self.error_prefix());
+                self.err.extend_from_slice(prefix.as_bytes());
                 self.err.extend_from_slice(&b);
                 self.err.push(b'\n');
                 Ok(unit)
@@ -2346,7 +2452,12 @@ impl<'m> Interp<'m> {
             }
             "cirka_prog_name" => {
                 // GHC's test binaries are named `prog` too.
-                let b = b"prog".to_vec();
+                let b = self
+                    .prog_name
+                    .as_deref()
+                    .unwrap_or("prog")
+                    .as_bytes()
+                    .to_vec();
                 Ok(Val::P(self.alloc(
                     kind::BYTES,
                     0,
@@ -3129,20 +3240,42 @@ pub fn execute<A: AsRef<[u8]> + Sync>(
     io: Io<'_>,
     fuel: u64,
 ) -> Result<RunResult, String> {
+    execute_with(m, mode, args, io, fuel, None).map_err(String::from)
+}
+
+/// [`execute`] with a typed error and the program's name (FEAT-0309):
+/// uncaught errors are written as `<prog_name>: <message>` and
+/// `getProgName` returns it, as a native program does with its file name;
+/// `None` keeps `panic: ` and `prog`. A program that recurses too deep
+/// ends with [`RunError::StackOverflow`] (the thread has a stack of
+/// 1 GiB, of which all but 64 MiB may be used).
+pub fn execute_with<A: AsRef<[u8]> + Sync>(
+    m: &Module,
+    mode: RunMode,
+    args: &[A],
+    io: Io<'_>,
+    fuel: u64,
+    prog_name: Option<&str>,
+) -> Result<RunResult, RunError> {
     let prog = match mode {
-        RunMode::Fast => Some(crate::bytecode::compile(m)?),
+        RunMode::Fast => Some(crate::bytecode::compile(m).map_err(RunError::Internal)?),
         RunMode::Safe => None,
     };
-    load_libs(m)?;
+    load_libs(m).map_err(RunError::Internal)?;
     let what = match mode {
         RunMode::Fast => "VM",
         RunMode::Safe => "interpreter",
     };
     std::thread::scope(|s| {
         std::thread::Builder::new()
-            .stack_size(1 << 30)
+            .stack_size(RUN_STACK)
             .spawn_scoped(s, move || {
+                // The address of a local at the top of the stack.
+                let top = 0u8;
+                let top = std::ptr::addr_of!(top) as usize;
                 let mut it = Interp::new(m).with_args(args);
+                it.stack_limit = top.saturating_sub(RUN_STACK - STACK_MARGIN);
+                it.prog_name = prog_name.map(str::to_string);
                 match io {
                     Io::Captured(stdin) => it.stdin = stdin.to_vec(),
                     Io::Streamed(st) => {
@@ -3153,13 +3286,13 @@ pub fn execute<A: AsRef<[u8]> + Sync>(
                 }
                 it.fuel = fuel;
                 if let Some(p) = prog {
-                    vm::attach(&mut it, p)?;
+                    vm::attach(&mut it, p).map_err(RunError::Internal)?;
                 }
                 it.run_main()
             })
             .expect("spawn the thread of the run")
             .join()
-            .unwrap_or_else(|_| Err(format!("{what} panicked")))
+            .unwrap_or_else(|_| Err(RunError::Internal(format!("{what} panicked"))))
     })
 }
 

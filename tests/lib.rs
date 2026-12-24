@@ -87,7 +87,9 @@ fn check_limits(c: &Case, name: &str, stderr: &str) -> Result<(), String> {
 
 /// `--interp` (FEAT-0309): the bytecode VM (`RunMode::Fast`) prints what the
 /// reference interpreter printed (`r`), writes the same to stderr and exits
-/// with the same code. The program must be one the interpreter ran.
+/// with the same code, and it leaves as many objects alive (`leaked`) after
+/// an orderly end or not (`orderly`). The program must be one the interpreter
+/// ran.
 pub fn check_vm_agrees(
     m: &cirka_mir::Module,
     stdin: &[u8],
@@ -110,6 +112,13 @@ pub fn check_vm_agrees(
         return Err(format!(
             "VM: exit code {} (the interpreter's: {})",
             v.exit_code, r.exit_code
+        ));
+    }
+    // The leak report and the failure of a test depend on these two.
+    if (v.leaked, v.orderly) != (r.leaked, r.orderly) {
+        return Err(format!(
+            "VM: {} objects leaked, orderly end: {} (the interpreter's: {}, {})",
+            v.leaked, v.orderly, r.leaked, r.orderly
         ));
     }
     Ok(())

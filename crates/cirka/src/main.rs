@@ -11,16 +11,16 @@ const USAGE: &str =
   --syntax=legacy|v2 chooses the syntax of the program's own modules, over `syntax` in its
        cirka.toml (default: that key, else v2); dependencies keep theirs
   test [--filter=S] runs the `test` declarations, each in its own process
-  run|test --interp[=fast|safe] runs the program or the tests without a build, on the bytecode VM
-       (fast, default) or the reference interpreter (safe: every memory check, reports leaks);
-       not with build, check, -o or --emit=llvm
        cirka bindgen [options] HEADER.h [-o FILE.cirka] (extern declarations for a C header,
        in the syntax of --syntax=legacy|v2, default v2 as for programs)
        cirka fmt [--check] [--stdout] [--to-v2] [FILES...] (writes the v2 syntax in its canonical
        form; --to-v2 converts the legacy syntax to it)
        cirka lint [--fix] [--syntax=legacy|v2] FILES... (the warnings of the linter for the files
        and directories, with --error-format=human|json; --fix writes the safe fixes)
-       cirka lsp [--stdio] (the language server, LSP on stdin and stdout)";
+       cirka lsp [--stdio] (the language server, LSP on stdin and stdout)
+  run|test --interp[=fast|safe] runs the program or the tests without a build, on the bytecode VM
+       (fast, default) or the reference interpreter (safe: every memory check, reports leaks);
+       not with build, check, -o, --emit=llvm, -l, -L, -Wl, --runtime= or --unwind";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
