@@ -15,6 +15,7 @@
 //! (`interp::vm`) links the constants and runs the code.
 
 use crate::ir::*;
+use crate::perceus::{Sigs, instr_uses, term_uses};
 use std::collections::HashMap;
 
 /// A register: an index into the frame of a call.
@@ -296,6 +297,10 @@ pub struct Func {
     pub nregs: u32,
     /// The constant registers and their values.
     pub consts: Vec<(Reg, ConstVal)>,
+    /// The registers of the variables that some path may read before it
+    /// defines them (see [`maybe_undefined`]): a tail call that reuses the
+    /// frame sets them to 0, as a new frame has them.
+    pub reset: Vec<Reg>,
 }
 
 /// A compiled module.
@@ -432,6 +437,7 @@ pub fn eval_unary(p: Prim, xi: i64, xf: f64) -> Num {
 /// Module-wide state of the compiler.
 struct Compiler<'m> {
     m: &'m Module,
+    sigs: Sigs,
     funcs: HashMap<&'m str, usize>,
     externs: HashMap<&'m str, usize>,
     globals: HashMap<&'m str, u32>,
@@ -492,6 +498,7 @@ impl FnState {
 pub fn compile(m: &Module) -> Result<Program, String> {
     let mut c = Compiler {
         m,
+        sigs: Sigs::new(m),
         funcs: m.func_index(),
         externs: m
             .externs
@@ -603,6 +610,7 @@ impl Compiler<'_> {
         };
         st.out.nregs = nvars as u32;
         st.out.params = f.params.iter().map(|p| p.var.0).collect();
+        st.out.reset = maybe_undefined(&self.sigs, f);
         for b in &f.blocks {
             for i in &b.instrs {
                 if let Instr::Let {
@@ -988,6 +996,102 @@ impl Compiler<'_> {
     }
 }
 
+/// The variables of `f` that some path may read before it defines them,
+/// by a forward analysis of the variables defined on every path (the
+/// parameters at the entry, a block's parameters at its start, and what
+/// each instruction defines). The verifier lets such a variable through
+/// when its count is 0 on every path into a join (BUG-0147); the
+/// interpreter then reads the 0 of a new frame. Unreachable blocks read
+/// nothing.
+pub fn maybe_undefined(sigs: &Sigs, f: &Function) -> Vec<Reg> {
+    let nvars = f.var_names.len();
+    let nb = f.blocks.len();
+    if nb == 0 {
+        return Vec::new();
+    }
+    fn set(d: &mut [bool], v: Var) {
+        if let Some(x) = d.get_mut(v.0 as usize) {
+            *x = true;
+        }
+    }
+    // Per block: the variables defined on every path to its start (None
+    // while no path has reached it).
+    let mut at: Vec<Option<Vec<bool>>> = vec![None; nb];
+    let mut entry = vec![false; nvars];
+    for p in &f.params {
+        set(&mut entry, p.var);
+    }
+    for v in &f.blocks[0].params {
+        set(&mut entry, *v);
+    }
+    at[0] = Some(entry);
+    let mut work = vec![0usize];
+    while let Some(b) = work.pop() {
+        let Some(mut d) = at[b].clone() else {
+            continue;
+        };
+        let blk = &f.blocks[b];
+        for ins in &blk.instrs {
+            for v in ins.defs() {
+                set(&mut d, *v);
+            }
+        }
+        for t in blk.term.successors() {
+            let t = t.0 as usize;
+            if t >= nb {
+                continue;
+            }
+            let mut td = d.clone();
+            for v in &f.blocks[t].params {
+                set(&mut td, *v);
+            }
+            if let Some(cur) = &mut at[t] {
+                let mut changed = false;
+                for (c, n) in cur.iter_mut().zip(&td) {
+                    if *c && !*n {
+                        *c = false;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    work.push(t);
+                }
+            } else {
+                at[t] = Some(td);
+                work.push(t);
+            }
+        }
+    }
+    let mut reset = vec![false; nvars];
+    let mut read = |d: &[bool], v: Var| {
+        let i = v.0 as usize;
+        if i < nvars && !d[i] {
+            reset[i] = true;
+        }
+    };
+    for (b, blk) in f.blocks.iter().enumerate() {
+        let Some(d0) = &at[b] else {
+            continue;
+        };
+        let mut d = d0.clone();
+        for ins in &blk.instrs {
+            for (v, _) in instr_uses(sigs, ins) {
+                read(&d[..], v);
+            }
+            for v in ins.defs() {
+                set(&mut d, *v);
+            }
+        }
+        for (v, _) in term_uses(sigs, &blk.term) {
+            read(&d[..], v);
+        }
+    }
+    let params: Vec<Reg> = f.params.iter().map(|p| p.var.0).collect();
+    (0..nvars as Reg)
+        .filter(|&r| reset[r as usize] && !params.contains(&r))
+        .collect()
+}
+
 /// The moves of a jump to its target's parameters, which happen at once
 /// (the destinations are distinct). A move goes when no pending move
 /// still reads its destination; the moves left then form cycles, and each
@@ -1230,6 +1334,19 @@ entry:
         for (d, s) in moves {
             assert_eq!(after[d as usize], s as usize, "{:?}", st.out.code);
         }
+    }
+
+    /// Only a variable that a path may read before defining it is reset by
+    /// a tail call (BUG-0147); the parameters never are.
+    #[test]
+    fn maybe_undefined_variables() {
+        let (m, p) = compiled(
+            "fn f(n: i64, acc: i64) -> i64 {\nentry:\n  let c = prim eq(n, 0)\n  switch c { 1 => skip, default => def }\ndef:\n  let x = prim mul(n, 10)\n  jump j\nskip:\n  jump j\nj:\n  let r = prim add(acc, x)\n  ret r\n}\nfn main() -> i64 {\nentry:\n  let a = call f(1, 0)\n  ret a\n}\n",
+        );
+        let f = &m.funcs[m.func_index()["f"]];
+        let x = f.var_names.iter().position(|v| v == "x").unwrap() as Reg;
+        assert_eq!(func(&m, &p, "f").reset, vec![x]);
+        assert!(func(&m, &p, "main").reset.is_empty());
     }
 
     /// Names resolve to indices; an unknown function is an error.

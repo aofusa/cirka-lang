@@ -15,7 +15,7 @@
 //! This module is a child of `interp` so that it shares the machine's
 //! private parts; `cirka_mir::vm` names it.
 
-use super::{Exit, Interp, Obj, Payload, R, Rets, RunResult, Step, Val, fault};
+use super::{Exit, Interp, KEEP_FIELDS, Obj, Payload, R, Rets, RunResult, Step, Val, fault};
 use crate::bytecode::{self, ArmKey, ConstVal, NONE, Num, Op, Program, Reg};
 use crate::ir::*;
 use std::rc::Rc;
@@ -78,7 +78,7 @@ fn link(it: &mut Interp<'_>, prog: Program) -> Result<Image, String> {
 }
 
 /// Compiles and runs `main` on the VM, on a thread with a large stack (as
-/// [`super::run`]).
+/// [`super::run`]). The module must be verified (see [`super::execute`]).
 pub fn run(m: &Module, stdin: &[u8], fuel: u64) -> Result<RunResult, String> {
     run_with_args::<&str>(m, &[], stdin, fuel)
 }
@@ -197,24 +197,29 @@ impl Interp<'_> {
     /// Replaces the frame of function `from` at `base` with one of `g`
     /// whose parameters are the values in `vm_tmp` (a tail call).
     ///
-    /// The frame is reused, not copied from `g`'s initial frame: only its
-    /// size changes, and the constant registers of `g` are written unless
-    /// `g` is `from` (constant registers are never written otherwise). The
-    /// other registers keep what the previous call left, which the code
-    /// never reads: verified MIR defines a variable before it uses it,
-    /// and the cleanup sets of exceptions name only variables that hold
-    /// references (FEAT-1035; a tail call of a large function copied its
-    /// whole initial frame on every iteration).
+    /// The frame is reused, not copied from `g`'s initial frame (a tail
+    /// call of a large function copied its whole initial frame on every
+    /// iteration, FEAT-1035): its size changes to `g`'s, the constant
+    /// registers of `g` are written unless `g` is `from` (nothing else
+    /// writes a constant register), and the variables that some path of
+    /// `g` may read before defining them (`Func::reset`, BUG-0147) are set
+    /// to 0, as in a new frame. The other registers keep what the previous
+    /// call left; by that analysis no path reads them before writing them.
+    /// The cleanup sets of exceptions name only variables that hold
+    /// references, which the verifier requires on every path into a join.
     fn vm_reframe(&mut self, img: &Image, from: usize, g: usize, base: usize) {
         let tmp = std::mem::take(&mut self.vm_tmp);
+        let gf = &img.prog.funcs[g];
         if g != from {
-            let nregs = img.prog.funcs[g].nregs as usize;
-            self.regs.resize(base + nregs, Val::I(0));
+            self.regs.resize(base + gf.nregs as usize, Val::I(0));
             for &(r, v) in &img.consts[g] {
                 self.regs[base + r] = v;
             }
         }
-        for (p, v) in img.prog.funcs[g].params.iter().zip(&tmp) {
+        for &r in &gf.reset {
+            self.regs[base + r as usize] = Val::I(0);
+        }
+        for (p, v) in gf.params.iter().zip(&tmp) {
             self.regs[base + *p as usize] = *v;
         }
         self.vm_tmp = tmp;
@@ -579,7 +584,13 @@ impl Interp<'_> {
             o.rc = 1;
             o.kind = kind;
             o.tag = tag;
-            o.fields.clear();
+            // A buffer left by a large object (an array freed by `free_raw`)
+            // is given back rather than kept by a small one.
+            if o.fields.capacity() > KEEP_FIELDS.max(n as usize) {
+                o.fields = Vec::new();
+            } else {
+                o.fields.clear();
+            }
             o.fields
                 .extend(pool.iter().map(|&r| regs[base + r as usize]));
             o.payload = payload;
@@ -1023,6 +1034,9 @@ entry:
     /// code, counts and leaks, or the same error. Returns the VM's run.
     fn same_run(src: &str) -> Result<RunResult, String> {
         let m = module(src);
+        // Both modes agree only on verified MIR (`execute`).
+        let errs = crate::verify::verify_module(&m);
+        assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
         let a = super::super::run(&m, b"", u64::MAX);
         let b = run(&m, b"", u64::MAX);
         match (&a, &b) {
@@ -1163,11 +1177,179 @@ entry:
             "let s = prim bytes_new(8)\n  dup s\n  let _ = prim bytes_set_f64(s, 0, 1.0)\n  drop s\n  drop s",
             "let x = prim div(7, 0)",
             "let x = prim rem(7, 0)",
+            "let s = prim bytes_new(16)\n  let x = prim bytes_get_i64_unchecked(s, 5)\n  drop s",
+            "let z = alloc Int.I(1)\n  let a = prim array_new(1, z)\n  dup a\n  let e = alloc Int.I(2)\n  let _ = prim array_set(a, 0, e)\n  drop a\n  drop a",
+            "let z = alloc Int.I(1)\n  let l = prim bytes_len(z)\n  drop z",
+            "let _ = prim bytes_set(\"abc\", 0, 1)",
         ] {
-            let src = format!("fn main() -> i64 {{\nentry:\n  {bad}\n  ret 0\n}}\n");
+            let src = format!(
+                "type Int {{ I = 0 {{ v: i64 }} }}\nfn main() -> i64 {{\nentry:\n  {bad}\n  ret 0\n}}\n"
+            );
             let r = same_run(&src);
             assert!(!matches!(&r, Ok(r) if r.exit_code == 0), "{src}: {r:?}");
         }
+    }
+
+    /// The variants of the primitives the VM does in place (unchecked,
+    /// shared, static strings, the edges of division) give the
+    /// interpreter's results.
+    #[test]
+    fn fast_primitive_variants() {
+        let r = same_run(
+            r#"
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn out(x: i64) -> i64 {
+entry:
+  let _ = extern cirka_write_i64(x)
+  let _ = extern cirka_write_char(32)
+  ret 0
+}
+
+fn main() -> i64 {
+entry:
+  let big = prim sub(0, 9223372036854775807)
+  let min = prim sub(big, 1)
+  let a = prim div(min, -1)
+  let _ = call out(a)
+  let b = prim rem(min, -1)
+  let _ = call out(b)
+  let c = prim div(-7, 2)
+  let _ = call out(c)
+  let d = prim rem(-7, 2)
+  let _ = call out(d)
+  let e = prim div_nz(-7, 3)
+  let _ = call out(e)
+  let f = prim rem_nz(-7, 3)
+  let _ = call out(f)
+  let s = prim bytes_new(16)
+  dup s
+  let _ = prim bytes_set_i64_shared(s, 1, 99)
+  let g = prim bytes_get_i64_unchecked(s, 1)
+  let _ = call out(g)
+  let _ = prim bytes_set_f64_shared(s, 0, 1.5)
+  let h = prim bytes_get_f64_unchecked(s, 0)
+  let h2 = prim fmul(h, 2.0)
+  let hi = prim f64_to_i64(h2)
+  let _ = call out(hi)
+  let u = prim is_unique(s)
+  let _ = call out(u)
+  drop s
+  drop s
+  let k = prim bytes_get("abc", 1)
+  let _ = call out(k)
+  let ls = prim bytes_len("abc")
+  let _ = call out(ls)
+  let us = prim is_unique("abc")
+  let _ = call out(us)
+  let z = alloc Int.I(1)
+  let arr = prim array_new(2, z)
+  dup arr
+  let e2 = alloc Int.I(5)
+  let _ = prim array_set_shared(arr, 0, e2)
+  let g2 = prim array_get_unchecked(arr, 0)
+  let v2 = proj g2 Int.I.v
+  let _ = call out(v2)
+  let pe = prim ptr_eq(arr, arr)
+  let _ = call out(pe)
+  drop arr
+  drop arr
+  ret 0
+}
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            r.stdout,
+            "-9223372036854775808 0 -3 -1 -2 -1 99 3 0 98 3 0 5 1 "
+        );
+        assert_eq!(r.leaked, 0);
+    }
+
+    /// A variable that one path into a join defines and another does not
+    /// (the verifier lets it through when its count is 0, BUG-0147) reads
+    /// 0 after a tail call, as in the interpreter's new frame, not what
+    /// the previous call left in the reused frame.
+    #[test]
+    fn tail_call_resets_maybe_undefined_variables() {
+        let r = same_run(
+            r#"
+extern fn cirka_write_i64(i64) -> void
+
+fn f(n: i64, acc: i64) -> i64 {
+entry:
+  let c = prim eq(n, 0)
+  switch c { 1 => skip, default => def }
+def:
+  let x = prim mul(n, 10)
+  jump j
+skip:
+  jump j
+j:
+  let r = prim add(acc, x)
+  let z = prim eq(n, 0)
+  switch z { 1 => out, default => again }
+out:
+  ret r
+again:
+  let n1 = prim sub(n, 1)
+  tailcall f(n1, r)
+}
+
+fn main() -> i64 {
+entry:
+  let a = call f(1, 0)
+  let _ = extern cirka_write_i64(a)
+  ret 0
+}
+"#,
+        )
+        .unwrap();
+        assert_eq!(r.stdout, "10");
+        // The pointer variant: the stale handle would lead into a freed
+        // slot that a new object took; both modes fault at the `proj`.
+        let r = same_run(
+            r#"
+type Int { I = 0 { v: i64 } }
+type Box { B = 0 { v: ptr } }
+extern fn cirka_write_i64(i64) -> void
+
+fn f(n: i64, b: ptr @owned) -> i64 {
+entry:
+  let c = prim eq(n, 0)
+  switch c { 1 => skip, default => def }
+def:
+  let y = proj b Box.B.v
+  jump j
+skip:
+  jump j
+j:
+  let w = proj y Int.I.v
+  drop b
+  let z = prim eq(n, 0)
+  switch z { 1 => out, default => again }
+out:
+  ret w
+again:
+  let n1 = prim sub(n, 1)
+  let i = alloc Int.I(n)
+  let nb = alloc Box.B(i)
+  tailcall f(n1, nb)
+}
+
+fn main() -> i64 {
+entry:
+  let i = alloc Int.I(7)
+  let b = alloc Box.B(i)
+  let a = call f(1, b)
+  let _ = extern cirka_write_i64(a)
+  ret 0
+}
+"#,
+        );
+        assert!(!matches!(&r, Ok(r) if r.exit_code == 0), "{r:?}");
     }
 
     /// Freed objects give their slot and the buffer of their fields to
@@ -1188,6 +1370,7 @@ entry:
   let p = alloc Pair.P(x, x)
   dup p
   drop p
+  let pa = proj p Pair.P.a
   let t = drop_reuse p
   let a = alloc Int.I(6)
   let b = alloc Int.I(7)

@@ -340,6 +340,12 @@ pub struct Interp<'m> {
 
 const STATIC: i64 = 0;
 
+/// The largest buffer of fields (in values) that a freed slot keeps for
+/// the next object of the slot when slots are used again (the VM): a
+/// larger one (an array's) is given back, so that a small object does not
+/// hold it for its whole life (FEAT-1035).
+const KEEP_FIELDS: usize = 16;
+
 /// Initial number of cycle collector roots that triggers a collection
 /// (the same as the native runtime).
 const CYCLE_BUFFER: usize = 1024;
@@ -816,19 +822,21 @@ impl<'m> Interp<'m> {
             o.freed = true;
             self.live -= 1;
             self.stats.frees += 1;
-            if self.recycle {
+            if self.recycle && o.fields.capacity() <= KEEP_FIELDS {
                 for f in o.fields.drain(..) {
                     if let Val::P(c) = f {
                         work.push(c);
                     }
                 }
-                self.free_slots.push(p);
             } else {
                 for f in std::mem::take(&mut o.fields) {
                     if let Val::P(c) = f {
                         work.push(c);
                     }
                 }
+            }
+            if self.recycle {
+                self.free_slots.push(p);
             }
         }
         Ok(())
@@ -3107,6 +3115,10 @@ pub fn run_with_args<A: AsRef<[u8]> + Sync>(
 /// streamed as the program reads and writes), the program arguments `args`
 /// and at most `fuel` steps. The one entry point of both modes: `run`,
 /// `vm::run` and the `cirka-mir` command use it.
+///
+/// The module must pass the verifier (`verify::verify_module`), as every
+/// build checks it: the two modes agree only on verified MIR (for
+/// example, the VM reuses the frame of a tail call, 06-ir.md §2.6).
 pub fn execute<A: AsRef<[u8]> + Sync>(
     m: &Module,
     mode: RunMode,

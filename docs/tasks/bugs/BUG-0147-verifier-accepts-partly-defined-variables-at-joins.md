@@ -1,0 +1,70 @@
+# BUG-0147: MIR の検証器が、合流で一部の経路だけが定義する数 0 の変数を通す
+
+- 状態: todo
+- 重大度: major
+- 発見箇所: FEAT-1035 (P2A-VM4) の 1 回目の変更 fb13df3 のレビュー (2026-12-24)
+- 関連: FEAT-1035
+
+## 現象
+
+- MIR の所有権検証器 (`crates/cirka-mir/src/verify.rs` の合流の処理) は、ブロックに入る経路ごとの状態を、変数の数 (count) だけで比べる。
+  ない変数は数 0 として読む (`unwrap_or(0)`)。
+- そのため、数が 0 の変数 (整数などの値、静的なオブジェクト、`proj` で借りた値) を、合流の前の一部の経路だけで定義しても通る。
+  ブロックの状態は最初に着いた経路が決めるので、その経路が定義していれば、合流の後で使っても `check_defined` も通る。
+- 定義していない経路を通ると、未定義の値を読む。
+  - 参照インタプリタは新しいフレームの 0 を読む。
+  - ネイティブのコードは未定義の値 (LLVM の `undef` か前の値) を読みうる。
+  - VM は FEAT-1035 で末尾呼び出しのフレームを使い回す。そこで、読みうる変数を解析で見つけて 0 に戻す (`bytecode::maybe_undefined`) ことで、インタプリタに合わせた。
+
+## 再現手順
+
+次の MIR は検証を通る。`n` が 0 の経路は `x` を定義しないまま `j` で読む。
+
+```
+extern fn cirka_write_i64(i64) -> void
+fn f(n: i64, acc: i64) -> i64 {
+entry:
+  let c = prim eq(n, 0)
+  switch c { 1 => skip, default => def }
+def:
+  let x = prim mul(n, 10)
+  jump j
+skip:
+  jump j
+j:
+  let r = prim add(acc, x)
+  let z = prim eq(n, 0)
+  switch z { 1 => out, default => again }
+out:
+  ret r
+again:
+  let n1 = prim sub(n, 1)
+  tailcall f(n1, r)
+}
+fn main() -> i64 {
+entry:
+  let a = call f(1, 0)
+  let _ = extern cirka_write_i64(a)
+  ret 0
+}
+```
+
+`cirka-mir check` が通る。`proj` で借りた値を一部の経路だけで定義し、別の経路でそれを `proj` する形も通る。
+
+## 期待される動作
+
+合流のすべての経路で定義される変数だけを、合流の後で使える。そうでない MIR は、変数の名前と合流のブロックを示す診断で拒む。
+
+## 原因
+
+合流の比較が数の写像の等しさだけで、定義されている変数の集合を比べない。ブロックの状態を最初の経路で決め、後の経路で狭めない。
+
+## 修正
+
+- [ ] 回帰テストを追加 (上の MIR と、借りた値の形)
+- [ ] 修正 (合流で定義の集合の共通部分を取り、狭まったらブロックを処理し直す。または集合が違えば誤りにする)
+
+## メモ
+
+- フロントエンドが下ろす MIR は let の有効範囲に従うので、この形を作らない。手で書いた MIR か、下ろし方の誤りでだけ起こる。
+- VM の回帰テストは `vm.rs` の `tail_call_resets_maybe_undefined_variables`。
