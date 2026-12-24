@@ -10,6 +10,27 @@
 //! end of the page. Any indentation is allowed, so that a block inside a
 //! list item is found; the indentation of the opening fence is removed from
 //! the lines of the block.
+//!
+//! What it does not read like CommonMark does (the guide has none of these;
+//! [`quoted_fences`] and the link check report the first two):
+//!
+//! - a fence in a block quote (`> ```cirka`) is not a fence here;
+//! - a fence that a page never closes is a block to the end of the page
+//!   (CommonMark does the same, but a stray fence hides the rest of the
+//!   page from the link check, so the link check fails on it);
+//! - a fence indented by four or more spaces is a fence here, where
+//!   CommonMark has an indented code block (the indent is allowed so that a
+//!   block inside a list item is found);
+//! - a byte order mark at the start of a page is skipped, so that a fence
+//!   on the first line is found.
+//!
+//! The anchors of the headings ([`anchors`]) differ from GitHub's in a few
+//! rare cases: emphasis markers (`## _a_`) stay in the anchor, underlined
+//! (setext) headings and `<a name=…>` anchors are not read, an explicit
+//! heading that collides with a numbered duplicate (`Part 1` next to the
+//! second `Part`) is not told apart, and combining marks are dropped.
+
+use std::path::Path;
 
 /// A fenced code block.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +75,7 @@ fn closes(line: &str, ch: char, len: usize) -> bool {
 
 /// The fenced code blocks of `text`, in order.
 pub fn fences(text: &str) -> Vec<Fence> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut out = Vec::new();
     let mut open: Option<(char, usize, usize, Fence)> = None;
     for (i, line) in text.lines().enumerate() {
@@ -107,6 +129,142 @@ pub fn without_fences(text: &str) -> String {
         .map(|(l, skip)| if *skip { "" } else { *l })
         .collect();
     kept.join("\n")
+}
+
+/// The lines (counted from 1) outside of fenced code blocks that start a
+/// fence inside a block quote (`> ```cirka`). The reader does not see such
+/// a fence, so a page that has one is reported instead of read wrongly.
+pub fn quoted_fences(text: &str) -> Vec<usize> {
+    let mut inside = vec![false; text.lines().count()];
+    for f in fences(text) {
+        for flag in &mut inside[f.line - 1..f.end] {
+            *flag = true;
+        }
+    }
+    text.lines()
+        .enumerate()
+        .filter(|(i, line)| {
+            let body = line.trim_start_matches([' ', '\t']);
+            !inside[*i]
+                && body.starts_with('>')
+                && opening(body.trim_start_matches(['>', ' ', '\t'])).is_some()
+        })
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+/// `text` with the inline code spans made blank (the newlines stay): a run
+/// of backticks, the text, and the next run of the same length. A span
+/// does not cross a blank line, and a run with no end is plain text. A
+/// link written in a code span is not a link (`](x)` in code).
+pub fn without_code_spans(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = chars.clone();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '`' {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && chars[i] == '`' {
+            i += 1;
+        }
+        let len = i - start;
+        let mut j = i;
+        let mut end = None;
+        while j < chars.len() {
+            if chars[j] == '\n'
+                && chars[j + 1..]
+                    .iter()
+                    .take_while(|c| **c != '\n')
+                    .all(|c| c.is_whitespace())
+            {
+                // The next line is blank (or there is none): the paragraph ends.
+                break;
+            }
+            if chars[j] != '`' {
+                j += 1;
+                continue;
+            }
+            let run = j;
+            while j < chars.len() && chars[j] == '`' {
+                j += 1;
+            }
+            if j - run == len {
+                end = Some(j);
+                break;
+            }
+        }
+        if let Some(end) = end {
+            for c in &mut out[start..end] {
+                if *c != '\n' {
+                    *c = ' ';
+                }
+            }
+            i = end;
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// The targets of the links `[text](target)` that `text` has in prose:
+/// outside of fenced code blocks and inline code spans.
+pub fn link_targets(text: &str) -> Vec<String> {
+    let prose = without_code_spans(&without_fences(text));
+    let mut out = Vec::new();
+    let mut rest = prose.as_str();
+    while let Some(i) = rest.find("](") {
+        rest = &rest[i + 2..];
+        let Some(j) = rest.find(')') else { break };
+        out.push(rest[..j].to_string());
+        rest = &rest[j..];
+    }
+    out
+}
+
+/// The relative links of the page `file` (with the text `text`) that do not
+/// work, as `<file relative to base>: <target>` lines: a file that does not
+/// exist, or a `#fragment` that no heading of the Markdown page has
+/// ([`anchors`]). Links with a scheme (`https://`, `mailto:`) and targets
+/// with a space are not checked.
+pub fn broken_links(file: &Path, text: &str, base: &Path) -> Vec<String> {
+    let shown = file
+        .strip_prefix(base)
+        .unwrap_or(file)
+        .display()
+        .to_string();
+    let mut broken = Vec::new();
+    for target in link_targets(text) {
+        let (path, fragment) = match target.split_once('#') {
+            Some((p, a)) => (p, Some(a)),
+            None => (target.as_str(), None),
+        };
+        if path.contains("://") || path.starts_with("mailto:") || path.contains(' ') {
+            continue;
+        }
+        let linked = if path.is_empty() {
+            file.to_path_buf()
+        } else {
+            file.parent().unwrap_or(base).join(path)
+        };
+        if !path.is_empty() && !linked.exists() {
+            broken.push(format!("{shown}: {target}"));
+            continue;
+        }
+        // The anchors of a Markdown page; other files have none to check.
+        let Some(fragment) = fragment.filter(|a| !a.is_empty()) else {
+            continue;
+        };
+        if !linked.is_file() || linked.extension().is_none_or(|x| x != "md") {
+            continue;
+        }
+        let page = std::fs::read_to_string(&linked).unwrap_or_default();
+        if !anchors(&page).contains(&percent_decode(fragment)) {
+            broken.push(format!("{shown}: {target} (no such heading)"));
+        }
+    }
+    broken
 }
 
 /// `heading` without the links in it: `[text](target)` is `text`.
@@ -257,5 +415,62 @@ mod tests {
     fn percent_escapes_are_decoded() {
         assert_eq!(percent_decode("a%20b%E6%A6%82"), "a b概");
         assert_eq!(percent_decode("100%"), "100%");
+    }
+
+    #[test]
+    fn a_bom_does_not_hide_the_first_fence() {
+        let fs = fences("\u{feff}```cirka\nx\n```\n");
+        assert_eq!(fs.len(), 1);
+        assert_eq!(fs[0].info, "cirka");
+    }
+
+    #[test]
+    fn fences_in_block_quotes_are_found_out() {
+        let text = "> ```cirka\n> x\n> ```\n\n```text\n> ```cirka\n```\n  >  ~~~\n> a `b` c\n";
+        assert_eq!(quoted_fences(text), [1, 3, 8]);
+    }
+
+    #[test]
+    fn inline_code_is_blanked_without_moving_anything() {
+        let out = without_code_spans("a `b` c ``d ` e`` f `g");
+        assert_eq!(out, format!("a {} c {} f `g", " ".repeat(3), " ".repeat(9)));
+        // A span ends at the same length of backticks, crosses a line
+        // break, and does not cross a blank line.
+        assert_eq!(without_code_spans("`a\nb`"), "  \n  ");
+        assert_eq!(without_code_spans("`a\n\nb`"), "`a\n\nb`");
+        assert_eq!(without_code_spans("`a``b`"), "      ");
+    }
+
+    #[test]
+    fn links_in_code_are_not_links() {
+        let text = "[a](a.md) `](x)` and ``](y)`` [b](b.md#top)\n```\n[c](c.md)\n```\n";
+        assert_eq!(link_targets(text), ["a.md", "b.md#top"]);
+        // The text of a link may be code.
+        assert_eq!(link_targets("[`f`](f.md) `g"), ["f.md"]);
+    }
+
+    #[test]
+    fn the_link_check_reads_files_and_anchors() {
+        let dir = cirka_testkit::work_dir("markdown", "links");
+        let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+        write(
+            "b.md",
+            "# B\n\n## Second part\n\n```\n# not a heading\n```\n",
+        );
+        let a = "# Title\n\n\
+            [ok](b.md#second-part) [no](b.md#missing) [code](b.md#not-a-heading)\n\
+            [self](#title) [bad](#nothing) [gone](gone.md) [web](https://x.y/z#w)\n\
+            `](x)` ``[no](b.md#missing2)``\n\n\
+            ```text\n[f](z.md)\n```\n";
+        write("a.md", a);
+        assert_eq!(
+            broken_links(&dir.join("a.md"), a, &dir),
+            [
+                "a.md: b.md#missing (no such heading)",
+                "a.md: b.md#not-a-heading (no such heading)",
+                "a.md: #nothing (no such heading)",
+                "a.md: gone.md",
+            ]
+        );
     }
 }

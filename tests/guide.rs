@@ -3,22 +3,35 @@
 //! with the compilers, so that the guide and the implementation do not drift
 //! apart (10-testing.md §1.1).
 //!
-//! The info string of a block names its language (`cirka` is the v2 syntax,
-//! `cirka-legacy`, `chs`, `hs`) and, after a comma, what is checked:
+//! The info string of a block is one word: its language (`cirka` is the v2
+//! syntax, `cirka-legacy`, `chs`, `hs`) and, after commas, what is checked:
 //!
 //! - no attribute: a full program. It is compiled and run natively like the
 //!   run tests do, with the leak check on, and must end with the exit code
 //!   0. If the next block is an `output` block, the standard output must
 //!   equal it exactly.
-//! - `check`: the front end accepts it (`cirka check`, `achc check`).
-//! - `fail` / `fail=E1234`: the front end rejects it, with that code.
+//! - `check`: the front end accepts it (`cirka check`, `achc check`). An
+//!   aCHC module needs a `main` even here (E0606).
+//! - `fail=E1234`: the front end rejects it, with that code (the code is
+//!   required: a block that only fails can fail for a reason that is not
+//!   the one shown).
 //! - `ignore`: not checked.
+//! - `flags=--contracts=check`: a compiler flag, as the `-- flags:` header
+//!   of a test gives it. It goes with a program, `check` or `fail=…`, and
+//!   may be repeated. Only the flags that the front end of the language
+//!   takes are allowed ([`flag_allowed`]); the syntax is the language's.
+//!
+//! Every fence has a language. Besides the four languages and `output`,
+//! the unchecked ones in [`UNCHECKED`] are allowed; any other tag, an
+//! empty one and an info string of more than one word are failures, so a
+//! misspelling cannot hide a block.
 //!
 //! Every block of these four languages is one case of the harness (named
 //! `docs/guide/<page>:<line of its opening fence>`), so the case counts of
 //! the suite `guide` are those of the blocks. `CIRKA_TEST_FILTER=<part of
 //! the name>` runs some: a page (`book/03-`), or one block
-//! (`book/03-ownership-and-borrowing.md:64`).
+//! (`book/03-ownership-and-borrowing.md:64`; the filter is a substring, so
+//! `:64` is also found in `:640`).
 
 use cirka_diagnostics::{Diagnostic, SourceMap, Style, render};
 use cirka_driver::pipeline::SourceTests;
@@ -57,29 +70,41 @@ impl Lang {
 enum Mode {
     Full,
     Check,
-    Fail(Option<String>),
+    /// The code that the diagnostics must have.
+    Fail(String),
     Ignore,
 }
 
 /// What an info string says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Info {
-    /// Another language (`sh`, `toml`, `text`, …) or none: not checked.
+    /// An unchecked language ([`UNCHECKED`]): not checked.
     Other,
     /// The expected output of the program of the block before.
     Output,
-    Checked(Lang, Mode),
-    /// A misspelt language or an unknown attribute.
+    /// A language, what is checked, and the compiler flags.
+    Checked(Lang, Mode, Vec<String>),
+    /// An info string that breaks the convention.
     Invalid(String),
 }
 
-/// Whether `lang`, which is none of the languages, looks like a misspelling
-/// of one of them or of `output`: the same word in other letters (`Cirka`,
-/// `cirka_legacy`, `.hs`) or a name that starts with `cirka`.
-fn misspelt(lang: &str) -> bool {
-    let norm = lang.to_ascii_lowercase().replace(['_', '.'], "-");
-    let norm = norm.trim_matches('-');
-    norm.starts_with("cirka") || matches!(norm, "chs" | "hs" | "output")
+/// The languages of the blocks that are not checked (`text` is a plain
+/// listing, a tree or a diagnostic). Any other tag is a failure.
+const UNCHECKED: [&str; 9] = [
+    "sh", "text", "toml", "json", "rust", "c", "diff", "yaml", "markdown",
+];
+
+/// Whether a block of `lang` may pass `flag`: the flags that the front end
+/// takes through the check and the run paths (`cirka` and `achc`). The
+/// syntax is not one of them, the language of the block decides it.
+fn flag_allowed(lang: Lang, flag: &str) -> bool {
+    let prefixes: &[&str] = match lang {
+        Lang::Cirka | Lang::CirkaLegacy => &["--contracts=", "--libraries=", "--extern-items="],
+        Lang::Chs | Lang::Hs => &["--ownership=", "--cycles="],
+    };
+    prefixes
+        .iter()
+        .any(|p| flag.strip_prefix(p).is_some_and(|v| !v.is_empty()))
 }
 
 /// Whether `code` is a diagnostic code such as `E0302`.
@@ -88,10 +113,15 @@ fn is_code(code: &str) -> bool {
 }
 
 fn parse_info(info: &str) -> Info {
-    let word = info.split_whitespace().next().unwrap_or("");
-    let (lang, attr) = match word.split_once(',') {
+    if info.split_whitespace().count() > 1 {
+        return Info::Invalid(format!(
+            "the info string `{info}` has more than one word (write the attributes after \
+             commas, without spaces: `cirka,check`)"
+        ));
+    }
+    let (lang, attrs) = match info.split_once(',') {
         Some((l, a)) => (l, Some(a)),
-        None => (word, None),
+        None => (info, None),
     };
     let lang = match lang {
         "cirka" => Lang::Cirka,
@@ -99,34 +129,72 @@ fn parse_info(info: &str) -> Info {
         "chs" => Lang::Chs,
         "hs" => Lang::Hs,
         "output" => {
-            return match attr {
+            return match attrs {
                 None => Info::Output,
                 Some(a) => Info::Invalid(format!("`output` takes no attribute (`{a}`)")),
             };
         }
-        other if misspelt(other) => {
+        "" => {
             return Info::Invalid(format!(
-                "unknown language `{other}` (the checked ones are `cirka`, `cirka-legacy`, \
-                 `chs` and `hs`)"
+                "the code block has no language (use one of the checked ones, `output` or an \
+                 unchecked one: {})",
+                UNCHECKED.join(", ")
             ));
         }
-        _ => return Info::Other,
+        other if UNCHECKED.contains(&other) => {
+            return match attrs {
+                None => Info::Other,
+                Some(a) => Info::Invalid(format!(
+                    "`{other}` is not checked and takes no attribute (`{a}`)"
+                )),
+            };
+        }
+        other => {
+            return Info::Invalid(format!(
+                "unknown language `{other}` (the checked ones are `cirka`, `cirka-legacy`, \
+                 `chs` and `hs`, then `output`; the unchecked ones are {})",
+                UNCHECKED.join(", ")
+            ));
+        }
     };
-    let mode = match attr {
-        None => Mode::Full,
-        Some("check") => Mode::Check,
-        Some("ignore") => Mode::Ignore,
-        Some("fail") => Mode::Fail(None),
-        Some(a) => match a.strip_prefix("fail=") {
-            Some(code) if is_code(code) => Mode::Fail(Some(code.to_string())),
-            _ => {
+    let mut mode = None;
+    let mut flags = Vec::new();
+    for a in attrs.into_iter().flat_map(|a| a.split(',')) {
+        if let Some(flag) = a.strip_prefix("flags=") {
+            if !flag_allowed(lang, flag) {
                 return Info::Invalid(format!(
-                    "unknown attribute `{a}` (expected `check`, `fail`, `fail=E1234` or `ignore`)"
+                    "the flag `{flag}` is not one that a block of this language may pass"
                 ));
             }
-        },
-    };
-    Info::Checked(lang, mode)
+            flags.push(flag.to_string());
+            continue;
+        }
+        let one = match a {
+            "check" => Mode::Check,
+            "ignore" => Mode::Ignore,
+            "fail" => {
+                return Info::Invalid("`fail` must name the code: `fail=E1234`".to_string());
+            }
+            _ => match a.strip_prefix("fail=") {
+                Some(code) if is_code(code) => Mode::Fail(code.to_string()),
+                _ => {
+                    return Info::Invalid(format!(
+                        "unknown attribute `{a}` (expected `check`, `fail=E1234`, `ignore` or \
+                         `flags=--option=value`)"
+                    ));
+                }
+            },
+        };
+        if mode.replace(one).is_some() {
+            return Info::Invalid(
+                "a block has one of `check`, `fail=…` and `ignore`, not two".to_string(),
+            );
+        }
+    }
+    if mode == Some(Mode::Ignore) && !flags.is_empty() {
+        return Info::Invalid("`ignore` is not checked, so `flags=` has no effect".to_string());
+    }
+    Info::Checked(lang, mode.unwrap_or(Mode::Full), flags)
 }
 
 /// What the doctest does with a block.
@@ -136,10 +204,18 @@ enum Kind {
     /// after it gives, if there is one.
     Run {
         lang: Lang,
+        flags: Vec<String>,
         expected: Option<String>,
     },
-    Check(Lang),
-    Fail(Lang, Option<String>),
+    Check {
+        lang: Lang,
+        flags: Vec<String>,
+    },
+    Fail {
+        lang: Lang,
+        code: String,
+        flags: Vec<String>,
+    },
     Ignore,
     /// A block that breaks the convention: a case that fails with this.
     Invalid(String),
@@ -188,13 +264,14 @@ fn items_of(page: &str, text: &str) -> Vec<Item> {
                             .into(),
                     )),
                 },
-                Info::Checked(lang, mode) => Some(match mode {
+                Info::Checked(lang, mode, flags) => Some(match mode {
                     Mode::Full => Kind::Run {
                         lang,
+                        flags,
                         expected: None,
                     },
-                    Mode::Check => Kind::Check(lang),
-                    Mode::Fail(code) => Kind::Fail(lang, code),
+                    Mode::Check => Kind::Check { lang, flags },
+                    Mode::Fail(code) => Kind::Fail { lang, code, flags },
                     Mode::Ignore => Kind::Ignore,
                 }),
             }
@@ -210,6 +287,19 @@ fn items_of(page: &str, text: &str) -> Vec<Item> {
                 kind,
             });
         }
+    }
+    // The reader does not see a fence in a block quote: say so, instead of
+    // leaving the block unchecked.
+    for line in markdown::quoted_fences(text) {
+        items.push(Item {
+            name: format!("docs/guide/{page}:{line}"),
+            info: String::new(),
+            source: String::new(),
+            kind: Kind::Invalid(
+                "a code fence in a block quote is not read (write the block outside of the quote)"
+                    .into(),
+            ),
+        });
     }
     items
 }
@@ -232,9 +322,12 @@ fn guide_items(guide: &Path) -> Vec<Item> {
 }
 
 /// A name for files and directories made from the name of a case: no `/`,
-/// `:` or `.` (a `:` would be a separator in a linker option).
+/// `:` or `.` (a `:` would be a separator in a linker option). The hash of
+/// the whole name ends it, so that two names that differ only in case or
+/// in punctuation (`Foo-1.md`, `foo_1.md`) get two names.
 fn stem_of(name: &str) -> String {
-    name.chars()
+    let readable: String = name
+        .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() {
                 c.to_ascii_lowercase()
@@ -242,7 +335,12 @@ fn stem_of(name: &str) -> String {
                 '_'
             }
         })
-        .collect()
+        .collect();
+    // FNV-1a, 32 bits.
+    let hash = name.bytes().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    format!("{readable}_{hash:08x}")
 }
 
 /// The block written to a file of its own, as a test program.
@@ -268,17 +366,24 @@ fn write_source(item: &Item, lang: Lang) -> Result<Source, String> {
 /// The front end of `lang` on the block, as `cirka` / `achc` run it: the
 /// Core and the rendered warnings, or the rendered diagnostics. A block is
 /// read in the syntax that its language says. The leading comments of an
-/// aCHC block may give `-- flags:` (`--ownership=…`), as in the run tests.
+/// aCHC block may give `-- flags:` (`--ownership=…`), as in the run tests;
+/// the `flags=` of the block come after them.
 fn front_end(
     lang: Lang,
     src: &Source,
     tests: SourceTests,
+    flags: &[String],
 ) -> Result<(cirka_core::Program, String), String> {
+    // The syntax of the language, then the flags of the block.
+    let cirka = |syntax: &'static str| {
+        let all: Vec<&str> = std::iter::once(syntax)
+            .chain(flags.iter().map(String::as_str))
+            .collect();
+        cirka_integration::compile_cirka_with(&src.path, tests, &all)
+    };
     match lang {
-        Lang::Cirka => cirka_integration::compile_cirka_with(&src.path, tests, &["--syntax=v2"]),
-        Lang::CirkaLegacy => {
-            cirka_integration::compile_cirka_with(&src.path, tests, &["--syntax=legacy"])
-        }
+        Lang::Cirka => cirka("--syntax=v2"),
+        Lang::CirkaLegacy => cirka("--syntax=legacy"),
         Lang::Chs | Lang::Hs => {
             let root = format!("{}/", repo_root().display());
             let show = |sm: &SourceMap, ds: &[Diagnostic]| -> String {
@@ -291,6 +396,7 @@ fn front_end(
             let mut opts = cirka_driver::pipeline::Options::new(&src.stem);
             opts.tests = tests;
             opts.frontend_flags = src.header.flags();
+            opts.frontend_flags.extend(flags.iter().cloned());
             opts.build_dir = cirka_testkit::work_dir("guide-compile", &src.stem);
             let roots = vec![src.path.parent().unwrap().to_path_buf(), achc::lib_dir()];
             match achc::compile(&mut sm, &src.path, &roots, &opts, "test") {
@@ -389,40 +495,39 @@ fn check_block(cfg: &cirka_driver::Config, c: &Case, item: &Item) -> Outcome {
     let outcome = match &item.kind {
         Kind::Invalid(why) => Outcome::Fail(why.clone()),
         Kind::Ignore => Outcome::Skip("`ignore`".into()),
-        Kind::Check(lang) => match write_source(item, *lang) {
+        Kind::Check { lang, flags } => match write_source(item, *lang) {
             Err(e) => Outcome::Fail(e),
-            Ok(src) => match front_end(*lang, &src, SourceTests::Check) {
+            Ok(src) => match front_end(*lang, &src, SourceTests::Check, flags) {
                 Ok(_) => Outcome::Pass,
                 Err(e) => rejected(e),
             },
         },
-        Kind::Fail(lang, code) => match write_source(item, *lang) {
+        Kind::Fail { lang, code, flags } => match write_source(item, *lang) {
             Err(e) => Outcome::Fail(e),
-            Ok(src) => match front_end(*lang, &src, SourceTests::Check) {
-                Ok(_) => Outcome::Fail("accepted, but `fail` expects an error".into()),
+            Ok(src) => match front_end(*lang, &src, SourceTests::Check, flags) {
+                Ok(_) => Outcome::Fail("accepted, but `fail=…` expects an error".into()),
                 Err(e) if z3_missing(&e) => Outcome::Skip("z3 not found (CIRKA_Z3)".into()),
                 // A block that is read in the other syntax than it is
                 // written in fails for that, not for what it shows.
-                Err(e)
-                    if e.contains(", but it is read in the ")
-                        && code.as_deref() != Some("E1011") =>
-                {
+                Err(e) if e.contains(", but it is read in the ") && code.as_str() != "E1011" => {
                     Outcome::Fail(format!(
                         "read in the other syntax than it is written in (the language of \
                          the info string?):\n{e}"
                     ))
                 }
-                Err(e) => match code {
-                    Some(code) if !e.contains(&format!("error[{code}]")) => {
-                        Outcome::Fail(format!("expected `error[{code}]`, got:\n{e}"))
-                    }
-                    _ => Outcome::Pass,
-                },
+                Err(e) if !e.contains(&format!("error[{code}]")) => {
+                    Outcome::Fail(format!("expected `error[{code}]`, got:\n{e}"))
+                }
+                Err(_) => Outcome::Pass,
             },
         },
-        Kind::Run { lang, expected } => match write_source(item, *lang) {
+        Kind::Run {
+            lang,
+            flags,
+            expected,
+        } => match write_source(item, *lang) {
             Err(e) => Outcome::Fail(e),
-            Ok(src) => match front_end(*lang, &src, SourceTests::Strip) {
+            Ok(src) => match front_end(*lang, &src, SourceTests::Strip, flags) {
                 Err(e) => rejected(e),
                 Ok((core, _warnings)) => {
                     // The work directories are named by the stem: its name
@@ -473,54 +578,89 @@ fn guide_code_blocks() {
 mod tests {
     use super::*;
 
+    fn checked(lang: Lang, mode: Mode, flags: &[&str]) -> Info {
+        Info::Checked(lang, mode, flags.iter().map(|f| f.to_string()).collect())
+    }
+
     #[test]
     fn info_strings_name_a_language_and_a_mode() {
-        let full = |l| Info::Checked(l, Mode::Full);
+        let full = |l| checked(l, Mode::Full, &[]);
         assert_eq!(parse_info("cirka"), full(Lang::Cirka));
         assert_eq!(parse_info("cirka-legacy"), full(Lang::CirkaLegacy));
         assert_eq!(parse_info("chs"), full(Lang::Chs));
         assert_eq!(parse_info("hs"), full(Lang::Hs));
         assert_eq!(
             parse_info("cirka,check"),
-            Info::Checked(Lang::Cirka, Mode::Check)
+            checked(Lang::Cirka, Mode::Check, &[])
         );
         assert_eq!(
             parse_info("hs,ignore"),
-            Info::Checked(Lang::Hs, Mode::Ignore)
-        );
-        assert_eq!(
-            parse_info("chs,fail"),
-            Info::Checked(Lang::Chs, Mode::Fail(None))
+            checked(Lang::Hs, Mode::Ignore, &[])
         );
         assert_eq!(
             parse_info("cirka-legacy,fail=E0302"),
-            Info::Checked(Lang::CirkaLegacy, Mode::Fail(Some("E0302".into())))
+            checked(Lang::CirkaLegacy, Mode::Fail("E0302".into()), &[])
         );
         assert_eq!(parse_info("output"), Info::Output);
-        for other in [
-            "",
-            "sh",
-            "toml",
-            "text",
-            "rust",
-            "json",
-            "haskell",
-            "sh,ignore",
-        ] {
+        for other in UNCHECKED {
             assert_eq!(parse_info(other), Info::Other, "{other:?}");
         }
     }
 
     #[test]
-    fn unknown_attributes_and_misspelt_languages_are_invalid() {
+    fn flags_are_part_of_the_info_string() {
+        assert_eq!(
+            parse_info("cirka,check,flags=--contracts=check"),
+            checked(Lang::Cirka, Mode::Check, &["--contracts=check"])
+        );
+        // The order of the attributes is free, a flag may be repeated, and
+        // a full program may have flags.
+        assert_eq!(
+            parse_info("cirka,flags=--contracts=off,fail=E0501,flags=--libraries=verify"),
+            checked(
+                Lang::Cirka,
+                Mode::Fail("E0501".into()),
+                &["--contracts=off", "--libraries=verify"]
+            )
+        );
+        assert_eq!(
+            parse_info("chs,flags=--ownership=strict"),
+            checked(Lang::Chs, Mode::Full, &["--ownership=strict"])
+        );
+        // The flags are those of the front end of the language.
+        assert!(flag_allowed(Lang::CirkaLegacy, "--contracts=check"));
+        assert!(flag_allowed(Lang::Hs, "--cycles=collect"));
         for bad in [
+            "cirka,flags=--ownership=strict",
+            "chs,flags=--contracts=check",
+            "cirka,flags=--syntax=legacy",
+            "cirka,flags=-O2",
+            "cirka,flags=",
+            "cirka,flags=--contracts=",
+            "cirka,flags=--contracts=check,ignore",
+            "cirka,flags",
+            "sh,flags=--contracts=check",
+        ] {
+            assert!(matches!(parse_info(bad), Info::Invalid(_)), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn unknown_attributes_and_other_tags_are_invalid() {
+        for bad in [
+            // Attributes.
             "cirka,chek",
+            "cirka,fail",
+            "chs,fail",
             "cirka,fail=",
             "cirka,fail=E12",
             "cirka,fail=1200",
-            "cirka,check,fail",
+            "cirka,check,fail=E1200",
+            "cirka,check,check",
             "cirka,",
+            "cirka,check,",
             "output,check",
+            // Misspelt languages.
             "Cirka",
             "cirka_legacy",
             "cirka-v2",
@@ -528,6 +668,17 @@ mod tests {
             "CHS",
             ".hs",
             "Output",
+            "crika",
+            "hss",
+            // A language that is not on the list, and no language.
+            "haskell",
+            "sh,ignore",
+            "",
+            // More than one word.
+            "cirka check",
+            "cirka fail=E0501",
+            "cirka ,check",
+            "text extra",
         ] {
             assert!(matches!(parse_info(bad), Info::Invalid(_)), "{bad:?}");
         }
@@ -565,7 +716,7 @@ G
 ```cirka,ignore
 H
 ```
-```cirka,check
+```cirka,check,flags=--contracts=check
 J
 ```
 ```output
@@ -582,6 +733,7 @@ I
             items[0].kind,
             Kind::Run {
                 lang: Lang::Cirka,
+                flags: vec![],
                 expected: Some("B\n".into())
             }
         );
@@ -590,11 +742,24 @@ I
         // that is not run are not expected outputs.
         assert!(matches!(items[1].kind, Kind::Invalid(_)));
         assert!(matches!(items[2].kind, Kind::Invalid(_)));
-        assert_eq!(items[3].kind, Kind::Fail(Lang::Cirka, Some("E0301".into())));
+        assert_eq!(
+            items[3].kind,
+            Kind::Fail {
+                lang: Lang::Cirka,
+                code: "E0301".into(),
+                flags: vec![]
+            }
+        );
         assert!(matches!(items[4].kind, Kind::Invalid(_)));
         assert!(matches!(items[5].kind, Kind::Invalid(_)));
         assert_eq!(items[6].kind, Kind::Ignore);
-        assert_eq!(items[7].kind, Kind::Check(Lang::Cirka));
+        assert_eq!(
+            items[7].kind,
+            Kind::Check {
+                lang: Lang::Cirka,
+                flags: vec!["--contracts=check".into()]
+            }
+        );
         // An `output` block after a block that is only checked, and a block
         // that the page never closes.
         assert!(matches!(items[8].kind, Kind::Invalid(_)));
@@ -609,6 +774,7 @@ I
             items[0].kind,
             Kind::Run {
                 lang: Lang::Chs,
+                flags: vec![],
                 expected: None
             }
         );
@@ -616,10 +782,34 @@ I
     }
 
     #[test]
-    fn names_of_files_have_no_separators() {
-        assert_eq!(
-            stem_of("docs/guide/book/03-ownership-and-borrowing.md:64"),
-            "docs_guide_book_03_ownership_and_borrowing_md_64"
+    fn untagged_blocks_and_blocks_in_quotes_fail() {
+        let items = items_of(
+            "r.md",
+            "```\nx\n```\n```sh\ny\n```\n> ```cirka\n> z\n> ```\n",
         );
+        // The untagged block (line 1) and the opening and the closing fence
+        // of the quoted block (lines 7 and 9).
+        let lines: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(
+            lines,
+            [
+                "docs/guide/r.md:1",
+                "docs/guide/r.md:7",
+                "docs/guide/r.md:9"
+            ]
+        );
+        assert!(items.iter().all(|i| matches!(i.kind, Kind::Invalid(_))));
+    }
+
+    #[test]
+    fn names_of_files_have_no_separators_and_do_not_collide() {
+        let stem = stem_of("docs/guide/book/03-ownership-and-borrowing.md:64");
+        assert!(stem.starts_with("docs_guide_book_03_ownership_and_borrowing_md_64_"));
+        assert!(stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+        assert_ne!(
+            stem_of("docs/guide/Foo-1.md:3"),
+            stem_of("docs/guide/foo_1.md:3")
+        );
+        assert_eq!(stem_of("a:1"), stem_of("a:1"));
     }
 }

@@ -207,7 +207,10 @@ fn cirkalang_spec_for_current_version() {
 /// report and the design documents cite each other and the tickets), and a
 /// link to a heading (`page.md#anchor`, `#anchor`) points at a heading that
 /// exists, under the anchor that GitHub gives it (FEAT-0308). The text of
-/// fenced code blocks is not read: `](x)` in code is not a link.
+/// fenced code blocks and of inline code spans is not read: `](x)` in code
+/// is not a link. A page that the reader cannot read right (a fence that is
+/// never closed, a fence in a block quote) fails too, so that no text is
+/// hidden from the check without a report.
 #[test]
 fn doc_links_resolve() {
     use cirka_integration::markdown;
@@ -230,46 +233,16 @@ fn doc_links_resolve() {
     let mut broken = Vec::new();
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap();
-        let prose = markdown::without_fences(&text);
-        let mut rest = prose.as_str();
-        while let Some(i) = rest.find("](") {
-            rest = &rest[i + 2..];
-            let Some(j) = rest.find(')') else { break };
-            let target = &rest[..j];
-            rest = &rest[j..];
-            let (path, fragment) = match target.split_once('#') {
-                Some((p, a)) => (p, Some(a)),
-                None => (target, None),
-            };
-            if path.contains("://") || path.starts_with("mailto:") || path.contains(' ') {
-                continue;
-            }
-            let linked = if path.is_empty() {
-                f.clone()
-            } else {
-                f.parent().unwrap().join(path)
-            };
-            if !path.is_empty() && !linked.exists() {
-                broken.push(format!(
-                    "{}: {target}",
-                    f.strip_prefix(root()).unwrap().display()
-                ));
-                continue;
-            }
-            // The anchors of a Markdown page; other files have none to check.
-            let Some(fragment) = fragment.filter(|a| !a.is_empty()) else {
-                continue;
-            };
-            if !linked.is_file() || linked.extension().is_none_or(|x| x != "md") {
-                continue;
-            }
-            let page = std::fs::read_to_string(&linked).unwrap();
-            if !markdown::anchors(&page).contains(&markdown::percent_decode(fragment)) {
-                broken.push(format!(
-                    "{}: {target} (no such heading)",
-                    f.strip_prefix(root()).unwrap().display()
-                ));
-            }
+        broken.extend(markdown::broken_links(f, &text, &root()));
+        let shown = f.strip_prefix(root()).unwrap().display().to_string();
+        for fence in markdown::fences(&text).iter().filter(|x| !x.closed) {
+            broken.push(format!(
+                "{shown}:{}: code fence is never closed",
+                fence.line
+            ));
+        }
+        for line in markdown::quoted_fences(&text) {
+            broken.push(format!("{shown}:{line}: code fence in a block quote"));
         }
     }
     assert!(broken.is_empty(), "broken links:\n{}", broken.join("\n"));

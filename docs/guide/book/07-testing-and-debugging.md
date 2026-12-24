@@ -215,8 +215,9 @@ test "the fake timer starts where it is told" do {
 ## 2. 契約のテストと実行時の検査
 
 `cirka test --contracts=check` では、Z3 で示せなかった契約が実行時に検査されます。事前条件が壊れると、それを壊したテストが失敗します。
+既定の `--contracts=verify` では、示せない事前条件 (下の `clamp lo 0 5` や `half n`) は `E0501` で拒否されます。このプログラムは `--contracts=check` を付けて検査します。
 
-```cirka,check
+```cirka,check,flags=--contracts=check
 -- Contracts in tests (FEAT-0306): with `--contracts=check`, what cannot be
 -- proved is checked at run time, and a broken precondition fails the test
 -- that breaks it.
