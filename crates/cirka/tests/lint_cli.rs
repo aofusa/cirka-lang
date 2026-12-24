@@ -347,3 +347,109 @@ fn a_library_module_lints_like_any_other() {
         out.stderr
     );
 }
+
+/// A module with the redundant forms of P2A-L1b in the v2 syntax: a
+/// literal condition (only reported), a `requires (True)`, a repeated
+/// `requires`, parentheses around an atom and around parentheses, and a
+/// `do` around one expression.
+const SYNTAX_RULES: &str = "module Main;\n\
+\n\
+fn pick(a : Int, b : Int) -> Int { if (True) { a } else { b } }\n\
+\n\
+fn twice(x : Int) -> Int requires (True) { x + x }\n\
+\n\
+fn twice_same(x : Int) -> Int\n  requires (x > 0)\n  requires (x > 0)\n{\n  ((x + 1))\n}\n\
+\n\
+fn plus_one(x : Int) -> Int { twice (x) + (1) }\n\
+\n\
+fn main() -> IO () do { printInt (pick 1 2 + twice 3 + plus_one 5) }\n";
+
+/// What `--fix` makes of [`SYNTAX_RULES`]: everything but the literal
+/// condition, which stays as a warning.
+const SYNTAX_RULES_FIXED: &str = "module Main;\n\
+\n\
+fn pick(a : Int, b : Int) -> Int { if (True) { a } else { b } }\n\
+\n\
+fn twice(x : Int) -> Int { x + x }\n\
+\n\
+fn twice_same(x : Int) -> Int\n  requires (x > 0)\n{\n  (x + 1)\n}\n\
+\n\
+fn plus_one(x : Int) -> Int { twice x + 1 }\n\
+\n\
+fn main() -> IO () { printInt (pick 1 2 + twice 3 + plus_one 5) }\n";
+
+#[test]
+fn fix_removes_the_redundant_forms_and_keeps_the_program_valid() {
+    let d = dir("syntax-rules");
+    let main = write(&d, "Main.cirka", SYNTAX_RULES);
+    let report = lint_in(&d, &["--error-format=json", "Main.cirka"]);
+    assert_eq!(report.code, 0, "{}", report.stderr);
+    let mut codes: Vec<String> = warnings_of(&report.stderr)
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect();
+    codes.sort();
+    assert_eq!(
+        codes,
+        [
+            "W1405", "W1406", "W1406", "W1407", "W1407", "W1407", "W1408"
+        ],
+        "{}",
+        report.stderr
+    );
+    // `--fix` re-reads the text it writes (name resolution and
+    // elaboration): an error would be an internal error and no write.
+    let out = lint_in(&d, &["--fix", "--error-format=json", "Main.cirka"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(read(&main), SYNTAX_RULES_FIXED);
+    assert!(out.stdout.contains("fixed: Main.cirka"), "{}", out.stdout);
+    let left = warnings_of(&out.stderr);
+    assert_eq!(left.len(), 1, "{}", out.stderr);
+    assert_eq!(left[0].0, "W1405");
+    // A second run changes nothing.
+    let again = lint_in(&d, &["--fix", "--error-format=json", "Main.cirka"]);
+    assert_eq!(again.code, 0, "{}", again.stderr);
+    assert_eq!(again.stdout, "");
+    assert_eq!(read(&main), SYNTAX_RULES_FIXED);
+}
+
+#[test]
+fn fix_removes_the_redundant_forms_of_the_legacy_syntax() {
+    let d = dir("syntax-rules-legacy");
+    let src = "module Main\n\
+\n\
+id1 : Int -> Int\n\
+id1 x = x\n\
+\n\
+twice : Int -> Int\n  requires True\n\
+twice x = id1 (x) + (1)\n\
+\n\
+main : IO ()\n\
+main = do\n  printInt (twice 3)\n";
+    let main = write(&d, "Main.cirka", src);
+    let out = lint_in(&d, &["--fix", "--syntax=legacy", "Main.cirka"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        read(&main),
+        "module Main\n\
+\n\
+id1 : Int -> Int\n\
+id1 x = x\n\
+\n\
+twice : Int -> Int\n\
+twice x = id1 x + 1\n\
+\n\
+main : IO ()\n\
+main =\n  printInt (twice 3)\n"
+    );
+    let again = lint_in(
+        &d,
+        &["--syntax=legacy", "--error-format=json", "Main.cirka"],
+    );
+    assert_eq!(
+        Report::parse(&again.stderr).summary,
+        Some((0, 0)),
+        "{}",
+        again.stderr
+    );
+}

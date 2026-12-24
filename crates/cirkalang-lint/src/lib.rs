@@ -4,7 +4,9 @@
 //! It reads a module that resolves and elaborates without errors
 //! ([`analyze`]) and warns about code that compiles but is probably not
 //! what was meant: an import, a local variable or a private definition
-//! that nothing uses, a local variable that hides another one. Each rule
+//! that nothing uses, a local variable that hides another one, an `if`
+//! whose branch never runs, a condition that asks for nothing, parentheses
+//! that group nothing, a `do` around one expression. Each rule
 //! ([`RULES`]) has a stable name and a code (`W1400`..`W1499`), and is on
 //! or off by its [`Level`]. A warning carries an exact edit
 //! ([`cirka_diagnostics::Suggestion`]) when applying it cannot change the
@@ -25,6 +27,7 @@
 //! `cirka lint`); a language server can call it directly.
 
 mod fix;
+mod redundant;
 mod rules;
 mod suppress;
 mod walk;
@@ -100,6 +103,38 @@ pub const SHADOWING: Rule = Rule {
     summary: "a local variable that hides another one of the same name",
 };
 
+/// An `if` branch that never runs, or two branches that are the same.
+pub const UNREACHABLE_BRANCH: Rule = Rule {
+    name: "unreachable-branch",
+    code: "W1405",
+    default: Level::Warn,
+    summary: "an `if` whose condition is `True` or `False`, or whose branches are the same",
+};
+
+/// A `requires` or a refinement that asks for nothing or repeats another.
+pub const TRIVIAL_CONTRACT: Rule = Rule {
+    name: "trivial-contract",
+    code: "W1406",
+    default: Level::Warn,
+    summary: "a `requires` or a refinement that is `True`, or that repeats another condition",
+};
+
+/// Parentheses that group nothing.
+pub const UNNEEDED_PARENS: Rule = Rule {
+    name: "unneeded-parens",
+    code: "W1407",
+    default: Level::Warn,
+    summary: "parentheses around an atom, or around other parentheses",
+};
+
+/// A `do` block of one expression where the type is known without it.
+pub const REDUNDANT_DO: Rule = Rule {
+    name: "redundant-do",
+    code: "W1408",
+    default: Level::Warn,
+    summary: "a `do` block of a single expression",
+};
+
 /// Every rule, in the order of their codes.
 pub const RULES: &[Rule] = &[
     LINT_COMMENT,
@@ -107,6 +142,10 @@ pub const RULES: &[Rule] = &[
     UNUSED_LOCAL,
     UNUSED_PRIVATE,
     SHADOWING,
+    UNREACHABLE_BRANCH,
+    TRIVIAL_CONTRACT,
+    UNNEEDED_PARENS,
+    REDUNDANT_DO,
 ];
 
 /// The rule named `name`, or whose code is `name`.
@@ -255,8 +294,12 @@ pub fn lint(input: &Input, config: &Config) -> Vec<Diagnostic> {
     rules::unused_locals(&cx, &mut out);
     rules::unused_private(&cx, &mut out);
     rules::shadowing(&cx, &mut out);
+    redundant::run(&cx, &mut out);
     let (allowed, comments) = suppress::collect(input, src);
     out.extend(comments);
+    if input.syntax == Syntax::Legacy {
+        fix::drop_layout_breaking_fixes(src, &input.surface.tokens, &mut out);
+    }
     out.retain(|d| {
         rule_of(d).is_some_and(|r| config.level(r) == Level::Warn && !allowed.silences(r, d))
     });

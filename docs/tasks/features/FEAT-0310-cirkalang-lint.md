@@ -1,11 +1,11 @@
 # FEAT-0310: CirkaLang の Linter (`cirkalang-lint` と `cirka lint`)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2 第二段階 (CirkaLang v0.1.0 以降)
 - 優先度: P1
 - 依存: FEAT-0307
-- 設計: [cirkalang/lint.md](../../design/cirkalang/lint.md) (ADR-190〜193), [01-architecture.md](../../design/01-architecture.md), [12-cirkalang.md](../../design/12-cirkalang.md)
+- 設計: [cirkalang/lint.md](../../design/cirkalang/lint.md) (ADR-190〜199), [01-architecture.md](../../design/01-architecture.md), [12-cirkalang.md](../../design/12-cirkalang.md)
 
 ## 概要
 
@@ -26,7 +26,7 @@ CirkaLang のソースを静的に調べ、未使用の定義や冗長な書き�
   - 未使用のローカル束縛
   - 未使用の非公開定義
   - 変数のシャドウイング
-- [ ] 追加のルール (P2A-L1b)
+- [x] 追加のルール (P2A-L1b)
   - 到達できない分岐と冗長なパターン
   - 自明な、または重複した `refined` / `requires`
   - 不要な括弧
@@ -42,7 +42,9 @@ CirkaLang のソースを静的に調べ、未使用の定義や冗長な書き�
       すべてでパニック 0 と `--fix` の冪等を確かめる。全ジョブの run 51556820295 で通った。L1b の後も CI で確かめ続ける)
 - [x] JSON の出力の修正案を、1 回の操作で適用できる
       (根拠: `lint_cli.rs` の、JSON の編集を 1 回で当てた結果が `--fix` と同じになるテスト。手順は lint.md §7)
-- [ ] テストを追加し `scripts/ci.sh` が通る (CI で確認する)
+- [x] テストを追加し `scripts/ci.sh` が通る (CI で確認する)
+      (根拠: P2A-L1b の最後の全ジョブの run 51575931852 (5f7b084)。cargo のテスト 1089 件が成功・失敗 0・無視 4、
+      ハーネス 2508 件が成功・失敗 0・スキップ 20。CI は `scripts/ci.sh` と同じ段を Docker のイメージで走らせる)
 
 ## メモ
 
@@ -117,3 +119,59 @@ Phase 2A Lane B。外部クレートは使わない。
     - 2 回目 (確認) は medium 1 件 (sweep の写しが残る・何も書かなくても通る) と low 4 件。
     - 3 回目 (確認) は指摘なし。
   - 受け入れ条件の 3 つ目 (`scripts/ci.sh`) の印は、P2A-L1b の後に付ける。
+
+### P2A-L1b (追加のルール)
+
+- 設計: [cirkalang/lint.md](../../design/cirkalang/lint.md) §3.1、ADR-197〜199。コードは W1405 `unreachable-branch`・W1406 `trivial-contract`・
+  W1407 `unneeded-parens`・W1408 `redundant-do` (`crates/cirkalang-lint/src/redundant.rs`)。既定はすべて警告。
+- 4 つとも名前解決の結果ではなく、構文解析の AST と字句 (`Surface::tokens`) を読む。AST には括弧の節がない (括弧で囲んだ式は括弧の span を持つ) ので、
+  括弧・`do`・`if`・`requires` は字句の位置で確かめ、ソースに書いてあるものだけを報告する。
+- 調べたこと (コンパイラの W1231): 照合のコンパイル (`warn_unused`) が、`match`・`case`・`do` の束縛の選択肢と関数の節のうち先の選択肢に覆われるものを警告する。
+  Linter はそこに何も足さず、照合が見ない `if` だけを扱う (リテラルの条件・同じ 2 つの枝。報告だけ)。
+- 修正案を付けるのは、意味を変えないと分かる 3 つ: `requires (True)` と重複した `requires` の削除、不要な括弧の削除、型が分かっている所の `do` の削除
+  (理由は lint.md §3.1・§5)。`if` の動かない枝・同じ枝・洗練の `| True`・仮引数の洗練を繰り返す `requires` は報告だけ。
+- 「型が分かっている所」は、関数の節 (シグネチャがある) とテストの本体、およびそこにある `if` の枝・`match` の選択肢・`let` の本体。ラムダの本体・引数・
+  演算子のオペランド・`do` の途中の文は含めない (推敲器が型を推論する所で、`do { e }` と `e` の経路が違う)。
+- テスト: `crates/cirkalang-lint/src/tests.rs` (4 つのルールの陽性・陰性、両方の構文、修正後の推敲、抑止と設定)、`crates/cirka/tests/lint_cli.rs`
+  (`--fix` が本物の Prelude で 4 つの修正を当て、冪等で、書く前の読み直しを通る。v2 と legacy)。lib と bench の掃引 (`lint_sweep.rs`) は変えない
+  (警告 0 のまま)。
+- 確認は CI で行う (この環境ではビルドしない)。結果は P2A-L1b の完了の報告に書く。
+
+#### ラウンド 2 (CI とレビューの指摘)
+
+- CI (run 51565607960): コンパイルは通り、cirkalang-lint 35 件・lint_cli 11 件・lint_sweep 3 件が成功。clippy の 2 件 (`collapsible_match`・`manual_map`) を直した。
+- レビューの blocker: legacy は桁で決まるので、行の途中で文字数を変える修正 (W1408・W1407・P2A-L1 の W1402 の改名) が、同じ行の後ろで開くブロックの桁をずらす。
+  `--fix` は読み直しで止まるが、JSON の修正案は壊す。`lint()` で legacy の全規則の修正案をまとめて調べ、危ない修正案は外す (警告は残す。lint.md §5)。
+  ブロックを開く語の表は `layout::opens_block` に出して使う。
+- minor/nit: `((a) : Type) -> a` の `(a)` は、`:` が続くので報告しない。`requires (True)` の削除が後ろの節を型に接してしまう所は空白を 1 つ残す。
+- 足したテスト: legacy の 3 規則の桁、1 行で修正が残る例、穴の `if`・legacy の同じ枝、legacy の重複 `requires`・シグネチャの行・間のコメント・接した節、括弧の負例と `(Type)`・`(?h)`、
+  `match`・`let`・`test` の `do`。修正はすべて推敲で読み直す (`fixed_and_analyzed`)。
+- 条件が変数の `if c then e else e` は報告しない (ADR-197): 枝ごとに洗練された証明が要ることがある。
+
+#### ラウンド 3 (テストの型)
+
+- CI (run 51569449189): 3 件の契約のテストが、元のプログラムが小さな Prelude の上で推敲を通らず落ちた (`lint_with` は名前解決だけで、`analyze` は推敲まで読む)。
+  小さな Prelude (`PRELUDE` + `CONTRACTS`) は、`requires` の前提 `{0 requires$ : {u$ : () | p}}` と洗練を推敲器が扱うのに要る宣言を持たない。ライブラリの Prelude
+  (`lib/cirkalang/core/Prelude.cirka`、`include_str!`) の上で `fixed_and_analyzed_in(REAL, …)` で確かめるようにした (`cirkalang-lower` のテストと同じ手)。
+- `analyze_in` は推敲の誤りを描画して返し、`assert_analyzes` が失敗の文に載せる。legacy の括弧の修正のテストも `fixed_and_analyzed` にした。
+
+#### 確認 (P2A-L1b の完了、2026-12-24)
+
+- CI:
+  - run 51565607960 (3afcc2c。書式・clippy・単体): ビルドは通り、cirkalang-lint 35 件・lint_cli 11 件・lint_sweep 3 件 (lib と bench の警告 0) が成功。
+    clippy の 2 件はラウンド 2 で直した;
+  - run 51569449189 (8df9c51。cirkalang の段も): clippy は通り、cirkalang-run 145 件・verify-pass 25 件・verify-fail 34 件が成功。cirkalang-lint は
+    39 件が成功し、3 件 (契約のテストの型) が落ちた。ラウンド 3 で直した;
+  - run 51572775101 (5f7b084。書式・clippy・単体): すべて成功し、書式の差分もない。cirkalang-lint 42 件・lint_cli 11 件・lint_sweep 3 件;
+  - 全ジョブの run 51575931852 (5f7b084、この単位の最後): cargo のテスト 1089 件が成功・失敗 0・無視 4、ハーネス 2508 件が成功・
+    失敗 0・スキップ 20。
+- レビュー (読むだけ):
+  - 最初のレビュー (2 つの観点と反証):
+    - blocker 2 件: legacy の桁をずらす修正 (W1408 の `do` の削除・W1407 の括弧の削除。P2A-L1 の W1402 の改名も同じ);
+    - minor: `((a) : Type) -> a`・テスト・文書;
+    - nit 1 件: `requires (True)` の削除で後ろの節が接する。
+    - 網羅の観点の major は、反証で nit になった。
+  - 2 回目 (確認): 指摘はすべて解消した。
+    - nit 1 件 (1 行のブロックで慎重すぎる) は残す。
+    - minor 1 件 (修正のテストの 1 つが推敲で読み直していない) をラウンド 3 で直した。主セッションが差分と run 51572775101 で確かめた。
+- 受け入れ条件をすべて満たしたので、このチケットを done にする。

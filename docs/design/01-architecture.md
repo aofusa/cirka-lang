@@ -81,7 +81,7 @@ MIR には **インタプリタ** (`cirka-mir::interp`) を用意し、コード
 | `cirkalang-check` | lib | 全域性・終了性・部分集合型の証明義務 (SMT) | cirkalang-elab, smt |
 | `cirkalang-lower` | lib | 消去と TT → 共通 Core | cirkalang-elab, core |
 | `cirkalang-fmt` | lib | v2 の構文の正規の整形と legacy → v2 の変換 (`cirka fmt`・`cirka fmt --to-v2`、FEAT-0306、ADR-165〜167)。コメントなどの表層は `cirkalang-syntax` の `parse_with_surface` から受け取る。変換は legacy のモジュールを名前解決し (自動で束縛された型変数)、推敲して種を知る | cirkalang-syntax, cirkalang-resolve, cirkalang-elab |
-| `cirkalang-lint` | lib | Linter (`cirka lint`、FEAT-0310、ADR-190〜196、[cirkalang/lint.md](cirkalang/lint.md))。誤りのないモジュールの名前解決の結果を読み、未使用の import・局所の束縛・非公開の定義と隠す変数を警告する。安全な修正案 (`suggestions`) とその適用 (`apply_fixes`)、`-- cirka-lint: allow(…)` による抑止 | cirkalang-syntax, cirkalang-resolve, cirkalang-elab (cirkalang-check まで許す) |
+| `cirkalang-lint` | lib | Linter (`cirka lint`、FEAT-0310、ADR-190〜199、[cirkalang/lint.md](cirkalang/lint.md))。誤りのないモジュールの名前解決の結果を読み、未使用の import・局所の束縛・非公開の定義と隠す変数、冗長な書き方 (到達しない `if` の枝・自明な `requires`・不要な括弧・冗長な `do`) を警告する。安全な修正案 (`suggestions`) とその適用 (`apply_fixes`)、`-- cirka-lint: allow(…)` による抑止 | cirkalang-syntax, cirkalang-resolve, cirkalang-elab (cirkalang-check まで許す) |
 | `cirka` | bin | CLI (`cirka.toml`。`cirka fmt`・`cirka lint`・`cirka bindgen` を含む) | 上記 + driver、cirkalang-fmt、cirkalang-lint |
 
 **構文のモードとライブラリ** (FEAT-0307、ADR-169): 構文は `cirkalang-syntax` の `Syntax` (`Legacy`・`V2`) で、モジュールごとに 1 つ。既定は
