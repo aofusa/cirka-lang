@@ -12,3 +12,5 @@ cirka-mir.workspace = true
 
 [dev-dependencies]
 cirka-diagnostics.workspace = true
+# The bless helpers of the golden IR files.
+cirka-testkit.workspace = true

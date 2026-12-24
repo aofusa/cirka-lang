@@ -76,7 +76,8 @@ const ARG_GPRS: usize = 6;
 const ARG_XMMS: usize = 8;
 
 /// The argument registers of the `tailcc` convention of a target, as the
-/// unwinding mode counts them (BUG-0065, ADR-243). LLVM's `tailcc` takes
+/// overflow area counts them (BUG-0065, ADR-243): in the unwinding mode,
+/// and on Microsoft x64 always ([`Gen::overflow`]). LLVM's `tailcc` takes
 /// the registers of the target's C convention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ArgRegs {
@@ -374,6 +375,13 @@ struct Gen<'m> {
     target: &'static Target,
     /// The argument registers of its `tailcc` convention.
     regs: ArgRegs,
+    /// Whether the arguments of `tailcc` calls past the registers go to
+    /// the thread's overflow area (`@cirka.xargs`) instead of the stack:
+    /// in the unwinding mode (BUG-0065), and always on Microsoft x64,
+    /// where LLVM cannot make a guaranteed tail call that moves the
+    /// return address (a callee with more stack arguments than its
+    /// caller; ADR-243). No `tailcc` function then takes stack arguments.
+    overflow: bool,
     out: String,
     globals: String,
     strings: HashMap<Vec<u8>, String>,
@@ -429,7 +437,8 @@ impl std::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "target `{}`: {} is not supported yet",
+            "target `{}`: {} is not supported yet (a limit of the code generator \
+             for this target, not an error in the program)",
             self.target, self.feature
         )
     }
@@ -455,8 +464,10 @@ pub fn check_target(m: &Module, opts: Options, t: &'static Target) -> Vec<Unsupp
     };
     for e in &m.externs {
         let Some(sig) = &e.c_sig else { continue };
+        // An address (`addr`) makes no call: its signature is not lowered
+        // into a call or a definition.
         let agg = sig.ret.is_agg() || sig.params.iter().any(|p| p.is_agg());
-        if agg && t.c_abi != target::CAbi::SysV64 {
+        if agg && t.c_abi != target::CAbi::SysV64 && e.kind != ExternKind::Addr {
             unsupported(format!(
                 "extern `{}`: a C struct or union passed or returned by value \
                  (the {} C convention)",
@@ -508,6 +519,36 @@ fn target_lines(t: &Target) -> String {
     }
 }
 
+/// The attributes a target needs on every function, each with a leading
+/// space: unwind tables (`uwtable`) on Microsoft x64, which needs them
+/// for every function that is not a leaf (clang adds them too), and a
+/// frame record in X29 (`"frame-pointer"="non-leaf"`) on Apple's AArch64,
+/// whose ABI requires it. Both empty on the other targets, whose text is
+/// unchanged.
+fn target_fn_attrs(t: &Target) -> (&'static str, &'static str) {
+    let uw = if t.os == target::Os::Windows {
+        " uwtable"
+    } else {
+        ""
+    };
+    let fp = if t.c_abi == target::CAbi::DarwinAarch64 {
+        " \"frame-pointer\"=\"non-leaf\""
+    } else {
+        ""
+    };
+    (uw, fp)
+}
+
+/// The reference to the attribute group `#8` of [`target_fn_attrs`], for
+/// the functions without another group, with a leading space; empty when
+/// the target needs none.
+fn target_group(t: &Target) -> &'static str {
+    match target_fn_attrs(t) {
+        ("", "") => "",
+        _ => " #8",
+    }
+}
+
 /// [`emit`] for the target `target`, whose features the caller checked.
 fn generate(m: &Module, opts: Options, target: &'static Target) -> String {
     let mut g = Gen {
@@ -515,6 +556,7 @@ fn generate(m: &Module, opts: Options, target: &'static Target) -> String {
         opts,
         target,
         regs: ArgRegs::of(target),
+        overflow: m.catches() || opts.unwind || target.c_abi == target::CAbi::Win64,
         out: String::new(),
         globals: String::new(),
         strings: HashMap::new(),
@@ -585,7 +627,7 @@ fn generate(m: &Module, opts: Options, target: &'static Target) -> String {
                 llty(hf.ret),
                 hf.params[0].own == Own::Owned,
                 g.raising.contains(h.as_str()),
-                g.unwinding,
+                g.overflow,
             );
             g.xargs = g.xargs.max(words);
             g.out.push_str(&t);
@@ -831,11 +873,11 @@ impl<'m> Gen<'m> {
     }
 
     /// The arguments (`"ty value"`) of a `tailcc` call of a function
-    /// returning `ret`, emitted next: in the unwinding mode, the stores of
-    /// those past the registers into the overflow area (`split_args`,
+    /// returning `ret`, emitted next: with the overflow area
+    /// ([`Gen::overflow`]), the stores of those past the registers into it (`split_args`,
     /// BUG-0065). Returns the arguments of the call.
     fn pass_args(&mut self, c: &mut FnCtx<'_>, args: &[String], ret: &str) -> String {
-        if !self.unwinding || !overflows(self.regs, args, ret) {
+        if !self.overflow || !overflows(self.regs, args, ret) {
             return args.join(", ");
         }
         let tmp = c.t();
@@ -848,11 +890,11 @@ impl<'m> Gen<'m> {
     }
 
     /// The parameters (`"ty name"`) of a `tailcc` function returning `ret`:
-    /// the list of the definition's, and in the unwinding mode the loads of
-    /// those past the registers from the overflow area, which begin the
+    /// the list of the definition's, and with the overflow area
+    /// ([`Gen::overflow`]) the loads of those past the registers from it, which begin the
     /// function (`split_params`, BUG-0065).
     fn take_params(&mut self, params: &[String], ret: &str) -> (String, String) {
-        if !self.unwinding {
+        if !self.overflow {
             return (params.join(", "), String::new());
         }
         let (regs, loads, words) = split_params(self.regs, params, ret);
@@ -863,7 +905,7 @@ impl<'m> Gen<'m> {
     /// [`Self::pass_args`] for the stubs and helpers written as text: the
     /// stores as indented lines, and the arguments of the call.
     fn pass_args_text(&mut self, args: &[String], ret: &str, tmp: &str) -> (String, String) {
-        if !self.unwinding || !overflows(self.regs, args, ret) {
+        if !self.overflow || !overflows(self.regs, args, ret) {
             return (String::new(), args.join(", "));
         }
         let (stores, regs, words) = split_args(self.regs, args, ret, tmp);
@@ -3278,7 +3320,8 @@ impl<'m> Gen<'m> {
             let catches = self.raising.contains("main");
             let _ = writeln!(
                 self.out,
-                "define i64 @cirka_main(){} {{\nentry:",
+                "define i64 @cirka_main(){}{} {{\nentry:",
+                target_group(self.target),
                 personality(catches)
             );
             // The uncaught-exception hook, first (05-runtime.md §6.5): only
@@ -3358,15 +3401,20 @@ impl<'m> Gen<'m> {
             // Raising (07-backend.md §2): the runtime puts the value in the
             // thread's exception state, and the unwinder runs the landing
             // pads up to the `catch` (it returns only if none catches).
-            self.out.push_str(concat!(
-                "define internal void @cirka.raise(ptr %v) cold noinline noreturn {\n",
-                "entry:\n  %ue = call ptr @cirka_exception_begin(ptr %v)\n",
-                "  %r = call i32 @_Unwind_RaiseException(ptr %ue)\n",
-                "  call void @cirka_exception_fatal(i32 %r)\n  unreachable\n}\n",
-                "define internal void @cirka.raise_pending() cold noinline noreturn {\n",
-                "entry:\n  %v = call ptr @cirka_exception_take_pending()\n",
-                "  call void @cirka.raise(ptr %v)\n  unreachable\n}\n",
-            ));
+            let g = target_group(self.target);
+            let _ = write!(
+                self.out,
+                concat!(
+                    "define internal void @cirka.raise(ptr %v) cold noinline noreturn{g} {{\n",
+                    "entry:\n  %ue = call ptr @cirka_exception_begin(ptr %v)\n",
+                    "  %r = call i32 @_Unwind_RaiseException(ptr %ue)\n",
+                    "  call void @cirka_exception_fatal(i32 %r)\n  unreachable\n}}\n",
+                    "define internal void @cirka.raise_pending() cold noinline noreturn{g} {{\n",
+                    "entry:\n  %v = call ptr @cirka_exception_take_pending()\n",
+                    "  call void @cirka.raise(ptr %v)\n  unreachable\n}}\n",
+                ),
+                g = g
+            );
         } else {
             self.out.push_str(
                 "define ptr @cirka_call_1(ptr %f, ptr %a) hot #0 {\nentry:\n  %r = call tailcc ptr @cirka_apply_1(ptr %f, ptr %a)\n  ret ptr %r\n}\n",
@@ -3377,15 +3425,22 @@ impl<'m> Gen<'m> {
         } else {
             ""
         };
-        let _ = writeln!(self.out, "attributes #0 = {{ nounwind{ts} }}");
+        // The attributes a target needs on every function (empty on
+        // x86_64-unknown-linux-gnu): `ts` is extended with them.
+        let (uw, fp) = target_fn_attrs(self.target);
+        let ts = format!("{ts}{fp}");
+        let _ = writeln!(self.out, "attributes #0 = {{ nounwind{uw}{ts} }}");
         let _ = writeln!(
             self.out,
-            "attributes #1 = {{ nounwind \"disable-tail-calls\"=\"true\"{ts} }}"
+            "attributes #1 = {{ nounwind{uw} \"disable-tail-calls\"=\"true\"{ts} }}"
         );
-        let _ = writeln!(self.out, "attributes #2 = {{ cold noinline nounwind{ts} }}");
         let _ = writeln!(
             self.out,
-            "attributes #3 = {{ cold noinline nounwind \"disable-tail-calls\"=\"true\"{ts} }}"
+            "attributes #2 = {{ cold noinline nounwind{uw}{ts} }}"
+        );
+        let _ = writeln!(
+            self.out,
+            "attributes #3 = {{ cold noinline nounwind{uw} \"disable-tail-calls\"=\"true\"{ts} }}"
         );
         if self.unwinding {
             // #0..#3 for the functions that may raise (`unwind::may_raise`):
@@ -3400,6 +3455,10 @@ impl<'m> Gen<'m> {
                 self.out,
                 "attributes #7 = {{ cold noinline uwtable \"disable-tail-calls\"=\"true\"{ts} }}"
             );
+        }
+        // The functions without another group (`cirka_main`, raising).
+        if !uw.is_empty() || !fp.is_empty() {
+            let _ = writeln!(self.out, "attributes #8 = {{{uw}{fp} }}");
         }
     }
 

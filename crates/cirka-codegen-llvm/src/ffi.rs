@@ -291,9 +291,9 @@ pub(crate) fn call(
 /// stub keeps its own reference. `catches`: the handler may raise, and an
 /// exception it raises cannot unwind into C: the trampoline catches it and
 /// ends the process (`cirka_uncaught_exit`, 05-runtime.md §6.3).
-/// `overflow`: the program unwinds exceptions, and the handler takes its
-/// arguments past the registers in the overflow area (`split_args`,
-/// BUG-0065). Returns the definition and the words of the area it uses.
+/// `overflow`: the handler takes its arguments past the registers in the
+/// overflow area (`split_args`; in the unwinding mode, BUG-0065, and on
+/// Microsoft x64, ADR-243). Returns the definition and the words of the area it uses.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn trampoline(
     ct: CTypes<'_>,

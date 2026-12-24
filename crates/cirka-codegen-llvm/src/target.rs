@@ -156,10 +156,19 @@ pub fn supported() -> String {
         .join(", ")
 }
 
-/// The target of the triple `triple`, or an error that lists the
-/// supported ones.
+/// Other spellings of the default target, which [`lookup`] accepts (a
+/// `CIRKA_TARGET` written before the table reached clang as it was).
+pub const DEFAULT_ALIASES: [&str; 3] = [
+    "x86_64-pc-linux-gnu",
+    "x86_64-linux-gnu",
+    "x86_64-unknown-linux",
+];
+
+/// The target of the triple `triple` (or of an alias of the default,
+/// [`DEFAULT_ALIASES`]), or an error that lists the supported ones.
 pub fn lookup(triple: &str) -> Result<&'static Target, String> {
-    find(triple).ok_or_else(|| {
+    let alias = DEFAULT_ALIASES.contains(&triple).then(default_target);
+    find(triple).or(alias).ok_or_else(|| {
         format!(
             "unknown target `{triple}` (supported targets: {})",
             supported()
@@ -274,5 +283,10 @@ mod tests {
         }
         assert!(find("").is_none());
         assert!(find("x86_64-unknown-linux").is_none());
+        // The aliases of the default target.
+        for a in DEFAULT_ALIASES {
+            assert_eq!(lookup(a), Ok(default_target()), "{a}");
+            assert!(find(a).is_none(), "{a}");
+        }
     }
 }

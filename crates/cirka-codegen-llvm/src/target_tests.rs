@@ -262,7 +262,8 @@ fn unsupported_features_are_rejected_per_target() {
         "{win:?}"
     );
     assert!(win[0].contains("Microsoft x64"), "{win:?}");
-    assert!(win[0].ends_with("is not supported yet"), "{win:?}");
+    assert!(win[0].contains("is not supported yet"), "{win:?}");
+    assert!(win[0].ends_with("not an error in the program)"), "{win:?}");
     assert!(win[1].contains("extern `give`"), "{win:?}");
     let arm = found(&ffi, Options::default(), "aarch64-apple-darwin");
     assert_eq!(arm.len(), 3, "{arm:?}");
@@ -289,4 +290,164 @@ fn unsupported_features_are_rejected_per_target() {
     for t in TARGETS.iter().filter(|t| t.os != target::Os::Windows) {
         assert!(found(&eight, opts, t.triple).is_empty(), "{}", t.triple);
     }
+}
+
+/// [`EIGHT`] without the `catch`: closures and a function of eight
+/// arguments outside the unwinding mode.
+fn closure_src() -> String {
+    let src = EIGHT.replace(
+        "  let (st, v) = catch apply m(u)\n  drop v\n  ret st",
+        "  let r = apply m(u)\n  drop r\n  ret 0",
+    );
+    assert_ne!(src, EIGHT);
+    src
+}
+
+/// The number of parameters of the definition line `line`.
+fn param_count(line: &str) -> usize {
+    let params = line.split_once('(').unwrap().1;
+    let params = &params[..params.find(')').unwrap()];
+    if params.is_empty() {
+        0
+    } else {
+        params.matches(", ").count() + 1
+    }
+}
+
+/// On Microsoft x64 no `tailcc` function takes stack arguments, also
+/// outside the unwinding mode: LLVM cannot make a guaranteed tail call
+/// that moves the return address there ("Can't handle guaranteed tail
+/// call under win64 yet"), so the arguments past the four slots go to
+/// the overflow area (ADR-243). Linux keeps them on the stack.
+#[test]
+fn win64_tailcc_functions_take_no_stack_arguments() {
+    let win = target("x86_64-pc-windows-msvc");
+    let closure = closure_src();
+    for src in [LIST, NARROW, closure.as_str()] {
+        let m = module(src);
+        let ir = emit_for(&m, Options::default(), win).unwrap();
+        for l in ir
+            .lines()
+            .filter(|l| l.starts_with("define internal tailcc"))
+        {
+            assert!(param_count(l) <= 4, "{l}\n{ir}");
+        }
+    }
+    let m = module(&closure);
+    let ir = emit_for(&m, Options::default(), win).unwrap();
+    assert!(ir.contains("@cirka.xargs = internal thread_local"), "{ir}");
+    let eight = |ir: &str| {
+        param_count(
+            ir.lines()
+                .find(|l| l.starts_with("define internal tailcc") && l.contains("@\"_C5eight\"("))
+                .unwrap(),
+        )
+    };
+    assert_eq!(eight(&ir), 4, "{ir}");
+    let linux = emit(&m, Options::default());
+    assert_eq!(eight(&linux), 8, "{linux}");
+    assert!(!linux.contains("@cirka.xargs"), "{linux}");
+}
+
+/// The attributes each target needs on its functions: unwind tables on
+/// Microsoft x64, a frame record on Apple's AArch64, none on Linux and
+/// Intel macOS (whose text is unchanged).
+#[test]
+fn target_function_attributes() {
+    let m = module(LIST);
+    let linux = emit(&m, Options::default());
+    assert!(linux.contains("attributes #0 = { nounwind }\n"), "{linux}");
+    assert!(!linux.contains("attributes #8"), "{linux}");
+    assert!(linux.contains("define i64 @cirka_main() {"), "{linux}");
+    let win = emit_for(&m, Options::default(), target("x86_64-pc-windows-msvc")).unwrap();
+    assert!(
+        win.contains("attributes #0 = { nounwind uwtable }\n"),
+        "{win}"
+    );
+    assert!(
+        win.contains("attributes #2 = { cold noinline nounwind uwtable }\n"),
+        "{win}"
+    );
+    assert!(win.contains("attributes #8 = { uwtable }\n"), "{win}");
+    assert!(win.contains("define i64 @cirka_main() #8 {"), "{win}");
+    let arm = emit_for(&m, Options::default(), target("aarch64-apple-darwin")).unwrap();
+    assert!(
+        arm.contains("attributes #0 = { nounwind \"frame-pointer\"=\"non-leaf\" }\n"),
+        "{arm}"
+    );
+    assert!(
+        arm.contains("attributes #8 = { \"frame-pointer\"=\"non-leaf\" }\n"),
+        "{arm}"
+    );
+    // The unwinding mode's groups and the raising functions too.
+    let m = module(EIGHT);
+    let arm = emit_for(&m, Options::default(), target("aarch64-apple-darwin")).unwrap();
+    assert!(
+        arm.contains("attributes #4 = { uwtable \"frame-pointer\"=\"non-leaf\" }\n"),
+        "{arm}"
+    );
+    assert!(
+        arm.contains("@cirka.raise(ptr %v) cold noinline noreturn #8 {"),
+        "{arm}"
+    );
+    let mac = emit_for(&m, Options::default(), target("x86_64-apple-darwin")).unwrap();
+    assert!(!mac.contains("attributes #8"), "{mac}");
+}
+
+/// The address of a C function (`addr`) makes no call: an aggregate in
+/// its signature is not rejected.
+#[test]
+fn addresses_of_c_functions_with_aggregates_are_allowed() {
+    let m = module(
+        "cstruct big { i64, i64, i64 }
+extern fn fp() -> i64 as c(big) -> big addr
+
+fn main() -> i64 {
+entry:
+  ret 0
+}
+",
+    );
+    for t in &TARGETS {
+        assert!(
+            check_target(&m, Options::default(), t).is_empty(),
+            "{}",
+            t.triple
+        );
+    }
+}
+
+/// The x86_64-unknown-linux-gnu text of sample modules (closures, the
+/// unwinding mode, C calls with aggregates and a callback) is pinned in
+/// `tests/golden/*.ll`, byte for byte (`CIRKA_BLESS=1` writes them).
+#[test]
+fn linux_ir_matches_the_golden_files() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let bless = cirka_testkit::bless();
+    if bless {
+        std::fs::create_dir_all(&dir).unwrap();
+    }
+    let closure = closure_src();
+    let mut errors = Vec::new();
+    for (name, src) in [
+        ("list", LIST),
+        ("narrow", NARROW),
+        ("eight", EIGHT),
+        ("closure", closure.as_str()),
+        ("ffi", FFI),
+    ] {
+        let ir = emit(&module(src), Options::default());
+        let path = dir.join(format!("{name}.ll"));
+        if !bless && !path.exists() {
+            errors.push(format!(
+                "{} is missing: a run with CIRKA_BLESS=1 creates it",
+                path.display()
+            ));
+            continue;
+        }
+        if let Err(e) = cirka_testkit::check_expect_with(&path, &ir, bless) {
+            errors.push(e);
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
