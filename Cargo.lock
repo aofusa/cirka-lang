@@ -62,6 +62,7 @@ dependencies = [
  "cirka-core",
  "cirka-diagnostics",
  "cirka-driver",
+ "cirka-smt",
  "cirka-testkit",
  "cirkalang-check",
  "cirkalang-elab",

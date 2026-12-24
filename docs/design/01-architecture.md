@@ -168,6 +168,16 @@ cirka --version                             # 例: CirkaLang v0.0.1
 `--time-passes` (段階ごとの時間を標準エラーに表示する)。
 
 両 CLI に共通: `--time-passes` は CLI の引数処理 (`cirka-driver`) が受け取り、フロントエンドと Core 以降の各段階の時間を表示する。
+段階は、CirkaLang が `parse and resolve` (構文解析は名前解決が読み込みながら行うので分けない)・`elaborate`・`totality and refinements`
+(その中で Z3 のプロセスを待った時間を `SMT solver (part of totality and refinements)` として別に出す。`cirka-smt` の `stats` はプロセス全体の
+累計なので、並行するコンパイルの分も混ざる)・`lower to Core`、aCHC が `parse and rename`・`type inference`・`desugar to Core`、
+両方に共通で `frontend (total)`・`Core cleanups`・`Core optimizations` (`-O0` では `IO actions`)・`Core to MIR`・`Perceus`・`MIR verifier`・
+`LLVM IR` (`--interp` では作らない)・`LLVM and linking`。`--interp` の実行 (バイトコードへの変換を含む) は段階に含めない (実行の時間はプログラムによるので)。
+`Core optimizations` の中は、パスごと (後に続く単純化を含む) に `Core opt: <パス>` として出す (`cirka_core::opt::optimize_reporting`)。
+フロントエンドの Core 全体 (ライブラリを含む) の Core Lint はデバッグビルドだけで `Core lint (whole program)` として行い、どのビルドでも
+`Core cleanups` の後に実行されるものだけを `Core lint (after cleanups)` で検査する (ADR-214。判断は `pipeline::frontend_lints` の 1 か所)。
+同じ時間を、プロセスの中で受け取ることもできる: `pipeline::Options::timings` に `Timings` を入れると、各段階の (名前, 秒) をその順に記録する
+(`--time-passes` と同じ `pipeline::timed`・`report_time` が書く)。`tests/bench.rs` の `edit_run` がこれで編集から実行までの時間を段階ごとに計る (FEAT-0309、10-testing.md §5)。
 `--unwind` (`cirka-mir` にもある) は、`catch` のないプログラムにもアンワインドの様式のコードを作る (その費用の計測と試験のため。07-backend.md §2、FEAT-0040)。
 `check` はコード生成しないので、`-O` を明示しなければ Core を最適化しない (Core から LLVM IR までは作り、検証器を通す。FEAT-0255)。
 `--error-format=human|json` (FEAT-0306、ADR-161) は診断の形式を選ぶ。`json` では標準エラーに 1 行 1 レコードの JSON を書く:
@@ -252,6 +262,10 @@ C のライブラリは `-l<名前>`・`-L<ディレクトリ>`・`-Wl,<引数>`
   7. 診断の報告の終わり (`--error-format=json` の `summary`) は、プログラム自身の標準エラーの後に来る。
   8. 速さ (ネイティブより遅い。P2A-I2 とキャッシュは別)。
 
+- **最適化の段階** (ADR-215): `--interp` (と REPL・`--watch`) の既定は、ネイティブと同じく Core の最適化をすべて行う段階。`-O0` を付けると最適化を省き、
+  編集から実行までは短くなるが (計測: cirka-std 157.6 → 105.4 ms、achc-base 474.8 → 313.0 ms)、VM での実行は 6.5〜94 倍遅くなる
+  (`vm_speed` のプログラム。n-body は 384 ms → 36 s)。`-O1` は Core では `-O2` と同じなので、`--interp` では同じ。
+
 #### ファイルの監視 (`--watch`、FEAT-0309、ADR-219)
 
 `run --interp --watch` と `test --interp --watch` は、実行が終わると、ソースのファイルの更新時刻と長さを標準ライブラリだけで約 200 ms ごとに読み
@@ -278,7 +292,8 @@ C のライブラリは `-l<名前>`・`-L<ディレクトリ>`・`-Wl,<引数>`
 
 - **セッション**: 入力をテキストのまま持つ: `:load` したファイル (読んだときのテキスト)、import、定義。入力のたびに、それらから 1 つのモジュールを生成して
   全体をコンパイルする: 言語のヘッダ (CirkaLang は `module ReplSession;`、aCHC は `module Main where`) と読んだファイルの import、import、定義、
-  生成した `main`。差分のコンパイルはしないので、古い結果が残ることはない (速さは P2A-I2 のキャッシュで補う)。フロントエンドを呼ぶのは
+  生成した `main`。差分のコンパイルはしないので、古い結果が残ることはない (下の「プロセスの中のコンパイルのキャッシュ」は、入力のたびにモジュールが変わって
+  当たらないので使わない。速さはモジュールごとの検査 (FEAT-0312) で補う)。フロントエンドを呼ぶのは
   `Session::compile` の 1 か所だけ。
 - **入力の種類**: 言語が最初の語で分ける。CirkaLang: `fn`・`data`・`trait`・`effect`・`impl`・`extern`・`test "…"` など (前に `private`・`total` など) は定義、
   `import` は import、`let x = e` (`let x : T = e`) は値、ほかは式。aCHC: `data`・`newtype`・`type`・`class`・`instance` などと、最上位に `=` のある入力、
@@ -324,6 +339,40 @@ C のライブラリは `-l<名前>`・`-L<ディレクトリ>`・`-Wl,<引数>`
   重複の誤りになる。aCHC はヘッダのないファイルを `:load` できない (`module NAME where` が要る)。`module Main` のファイルは `ReplBase` という名前で読む
   (ヘッダの名前だけを書き換える)。輸出の並びがあれば、REPL から見えるのもその名前だけ。aCHC の式は 1 行で書く (`:{ :}` の中でも、2 行目からは字下げする)。
   `it` と `main` は定義できない (上の「定義」)。1 行に宣言を続けて書いたときの 2 つ目以降 (`fn a() … fn b() …`) の名前は数えない (行の頭の宣言だけを数える)。
+
+#### プロセスの中のコンパイルのキャッシュ (`cirka_driver::cache`、FEAT-0309、ADR-213)
+
+同じプロセスで同じプログラムを何度もコンパイルするものは、`FrontendCache` を自分で作って持ち、それを通してコンパイルする。今使うのは
+`tests/bench.rs` の `edit_run` だけ。REPL と `--watch` は、入力や編集のたびにプログラムが変わり、まるごとの結果では当たらないので、まだ使わない
+(モジュールごとの検査 (FEAT-0312) の後に使う)。1 回だけの `run --interp` は持たない (いつも冷えた状態から始める)。
+
+- **使い方**: `FrontendCache::new(spec)` (`spec` はフロントエンドが渡す `FrontendSpec`: `cirka::cache_spec()`・`achc::cache_spec()`)、
+  `cache.compile(&mut sm, file, &opts)` が `Option<Result<Compiled, Vec<Diagnostic>>>` を返す (`None` はフロントエンドが扱わないファイル)。
+  `Compiled` は警告と `pipeline::Output` (検証済みの MIR。`skip_llvm` でなければ LLVM IR も)。`sm` は当たりでも外れでも、そのコンパイルのソースの表
+  (結果の警告と誤りが指すもの) に置き換わる。呼び出し側が入れていたものは捨てるので、1 つの表を持ち続ける REPL・`--watch` でも表は育たず、
+  古いソースが次のコンパイルの入力になることもない。中身はフロントエンドと `compile_core` を CLI と同じ順で動かしたもの。
+  ほかに `stats()` (`hits`・`misses`・`uncached`)・`len()`・`clear()`。
+- **何を持つか**: 成功したコンパイルの結果をまるごと (ソースの表・警告・MIR)。鍵ごとに最後の 1 つで、全部で 8 つまで (最も前に使ったものから捨てる)。
+- **鍵**: 作業ディレクトリ、主ファイルのパス、結果を変えるオプション (`tests`・`opt_level`・フロントエンドのフラグ (`--syntax=`・`--contracts=`・
+  `--ownership=` など)・`runtime`・`unwind`・`skip_llvm`・`build_dir`)、検証器の環境変数 (`CIRKA_Z3`・`CIRKA_VERIFY_TIMEOUT`・`CIRKA_VERIFY_RLIMIT`)、
+  検証器が動かすソルバー (`CIRKA_Z3` か、`PATH` で最初に見つかる実行できる `z3` のパス・大きさ・更新時刻・モード・inode)。鍵は `Options` をすべて名指しで分解して作るので、
+  新しいフィールドは鍵に入れるか外すかを決めるまでコンパイルできない (外しているのは `link_args`・`time_passes`・`timings`・`error_format`。
+  `--dump=` があるときは持たない)。
+- **無効になる条件**: 前のコンパイルが読んだソースのファイルのどれかの中身が違う、またはモジュールを探すディレクトリ (`FrontendSpec::roots`:
+  主ファイルのディレクトリとライブラリ) の下のモジュールのファイルの一覧か、そのどれかの大きさ・更新時刻・モード・inode が違う。
+  一覧に入るのは、名前がモジュール名の形 (大文字で始まる識別子) のディレクトリだけを下りて見つけた、`<モジュール名>.<拡張子>` (`module_exts`) のファイル。
+  `_build`・`target`・`node_modules`・隠しディレクトリには下りず、エディタのロックファイル (`.#Main.cirka`) も入らない。新しいファイルはライブラリの
+  モジュールを隠しうる。大きさなどを比べるのは、ローダが読めなかったファイル (文字コード・権限・切れたリンク。ローダは次のルートのモジュールを使う)
+  が読めるようになったことを見るため。一覧を読めないディレクトリ (読む権限がない) は、ディレクトリ自身の大きさ・更新時刻・モード・inode を比べる
+  (項目を足すか消すと更新時刻が変わる)。ないルートは、ないこととして記録する (作られれば違いになる)。どれかが違えば、全部をコンパイルし直す。
+- **持たないもの**: パッケージ (ディレクトリと `cirka.toml`・`achc.toml`)、`--dump=` があるとき、失敗したコンパイル (その鍵の古い結果も捨てる)、
+  主ファイルかルートのパスが UTF-8 でないとき、読んだソースが記録した名前 (`Path::display`) で開けないとき (その間に消えたなど)、
+  ルートの下を歩くときに読むディレクトリの項目 (モジュールのファイルでないものも数える) が 20,000 を超えるとき。
+- **見逃すもの**: 読めなかったモジュールのファイルが、大きさ・更新時刻・モード・inode を変えずに読めるようになったとき (親のディレクトリの権限を変えた
+  ときなど)。ソルバーが、同じパスで大きさと更新時刻と inode を変えずに置き換わったとき。
+- **どこにあるか**: `cirka-driver` (共通基盤)。フロントエンドについては `FrontendSpec` (コールバック・拡張子・ルート) だけを知る (AGENTS.md §1 の原則 6)。
+- **限界**: 両方のフロントエンドはプログラム全体を一度に検査するので (推敲・型推論が段階ごとに全モジュールを通る)、編集したのが主ファイルだけでも、
+  変わっていないモジュールの結果は使えない。それにはモジュールを 1 つずつ検査するフロントエンドが要る (ADR-213、FEAT-0312)。
 
 ```toml
 # cirka.toml

@@ -28,20 +28,28 @@ const SUPPORT: &str = include_str!("support.core");
 /// Lowers an elaborated program to Core. The result passes Core Lint (a
 /// failure is an internal compiler error).
 pub fn lower(p: &Program) -> Result<c::Program, Vec<Diagnostic>> {
-    let l = Lower::new(p);
-    let prog = l.program()?;
-    let errs = c::lint::lint_program(&prog);
-    if !errs.is_empty() {
-        let mut out = Vec::new();
-        for e in errs {
-            out.push(Diagnostic::ice(format!(
-                "Core Lint after lowering: {}",
-                e.message
-            )));
-        }
-        return Err(out);
-    }
+    let prog = lower_unlinted(p)?;
+    lint(&prog)?;
     Ok(prog)
+}
+
+/// [`lower`] without Core Lint of the whole program (library included):
+/// for a caller that lints the part that runs (the driver lints the Core
+/// after `Core cleanups`, FEAT-0309, ADR-214) or lints it with [`lint`].
+pub fn lower_unlinted(p: &Program) -> Result<c::Program, Vec<Diagnostic>> {
+    Lower::new(p).program()
+}
+
+/// Core Lint of a lowered program; a failure is an internal error.
+pub fn lint(prog: &c::Program) -> Result<(), Vec<Diagnostic>> {
+    let errs = c::lint::lint_program(prog);
+    if errs.is_empty() {
+        return Ok(());
+    }
+    Err(errs
+        .into_iter()
+        .map(|e| Diagnostic::ice(format!("Core Lint after lowering: {}", e.message)))
+        .collect())
 }
 
 struct DataInfo {

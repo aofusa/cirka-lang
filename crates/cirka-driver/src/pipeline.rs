@@ -87,6 +87,10 @@ pub struct Options {
     pub link_args: Vec<String>,
     /// `--time-passes`: print how long each stage takes (stderr).
     pub time_passes: bool,
+    /// Where the stage times are also kept, in the process, for a caller
+    /// that measures the stages itself (the edit-run benchmark,
+    /// FEAT-0309). `None` (the CLI): only `time_passes` prints them.
+    pub timings: Option<Timings>,
     /// `--unwind`: the unwinding mode's code also without a `catch`
     /// (measuring its cost and testing it, 07-backend.md §2).
     pub unwind: bool,
@@ -111,6 +115,7 @@ impl Options {
             build_dir: PathBuf::from("_build").join(name),
             link_args: Vec::new(),
             time_passes: false,
+            timings: None,
             unwind: false,
             error_format: ErrorFormat::Human,
             skip_llvm: false,
@@ -118,23 +123,62 @@ impl Options {
     }
 }
 
-/// Runs the stage `what`; with `--time-passes`, prints how long it took
-/// to stderr (a `timing` record with `--error-format=json`).
-pub fn timed<T>(opts: &Options, what: &str, f: impl FnOnce() -> T) -> T {
-    if !opts.time_passes {
-        return f();
+/// Stage times kept in the process ([`Options::timings`]), in the order
+/// the stages ended: what `--time-passes` prints, for a caller that reads
+/// them (FEAT-0309). Clones share one record.
+#[derive(Clone, Debug, Default)]
+pub struct Timings(std::sync::Arc<std::sync::Mutex<Vec<(String, f64)>>>);
+
+impl Timings {
+    pub fn new() -> Timings {
+        Timings::default()
     }
-    let start = std::time::Instant::now();
-    let r = f();
-    let secs = start.elapsed().as_secs_f64();
+
+    /// Adds that the stage `stage` took `seconds`.
+    pub fn record(&self, stage: &str, seconds: f64) {
+        if let Ok(mut v) = self.0.lock() {
+            v.push((stage.to_string(), seconds));
+        }
+    }
+
+    /// The stages recorded so far (stage, seconds), emptying the record.
+    pub fn take(&self) -> Vec<(String, f64)> {
+        self.0
+            .lock()
+            .map(|mut v| std::mem::take(&mut *v))
+            .unwrap_or_default()
+    }
+}
+
+/// Reports that the stage `what` took `secs` seconds: with
+/// `--time-passes`, on stderr (a `timing` record with
+/// `--error-format=json`); in [`Options::timings`] when it is set.
+pub fn report_time(opts: &Options, what: &str, secs: f64) {
+    if let Some(t) = &opts.timings {
+        t.record(what, secs);
+    }
+    if !opts.time_passes {
+        return;
+    }
     match opts.error_format {
         ErrorFormat::Human => eprintln!("time: {secs:>9.3} s  {what}"),
         ErrorFormat::Json => eprintln!("{}", cirka_diagnostics::json::timing_json(what, secs)),
     }
+}
+
+/// Runs the stage `what` and reports how long it took ([`report_time`]).
+pub fn timed<T>(opts: &Options, what: &str, f: impl FnOnce() -> T) -> T {
+    if !opts.time_passes && opts.timings.is_none() {
+        return f();
+    }
+    let start = std::time::Instant::now();
+    let r = f();
+    report_time(opts, what, start.elapsed().as_secs_f64());
     r
 }
 
 /// Result of a successful compilation.
+#[derive(Clone)]
 pub struct Output {
     pub mir: cirka_mir::Module,
     /// Empty when the options skip it (`Options::skip_llvm`).
@@ -192,6 +236,32 @@ fn write_file(p: &Path, text: &str) -> Result<(), Vec<Diagnostic>> {
     })
 }
 
+/// Where the Core a front end made is linted (ADR-214). A failure is an
+/// ICE.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrontendLints {
+    /// The whole program, the libraries included, by the front end right
+    /// after making it (`Core lint (whole program)`).
+    pub whole_program: bool,
+    /// What can run, by [`compile_core`] after `Core cleanups`
+    /// (`Core lint (after cleanups)`).
+    pub after_cleanups: bool,
+}
+
+/// [`FrontendLints`] of a build with or without `debug_assertions`: a
+/// debug build lints both, a release build only what can run.
+pub fn frontend_lints(debug_assertions: bool) -> FrontendLints {
+    FrontendLints {
+        whole_program: debug_assertions,
+        after_cleanups: true,
+    }
+}
+
+/// [`frontend_lints`] of this build.
+pub fn build_frontend_lints() -> FrontendLints {
+    frontend_lints(cfg!(debug_assertions))
+}
+
 /// Core → LLVM IR. `user_core` is true when the Core came from a `.core`
 /// file: it is linted here (Lint errors are user errors). A frontend lints
 /// the Core it produces itself (a failure is an ICE), so it is not linted
@@ -217,9 +287,29 @@ pub fn compile_core(
         cirka_core::opt::resolve_cleanups(&mut p)
     })
     .map_err(|e| vec![to_ice(e)])?;
+    // A frontend lints its whole Core in debug builds only; what runs is
+    // linted here in every build (ADR-214). A failure is an ICE.
+    if !user_core && build_frontend_lints().after_cleanups {
+        let errs = timed(opts, "Core lint (after cleanups)", || {
+            cirka_core::lint::lint_program(&p)
+        });
+        if !errs.is_empty() {
+            return Err(errs
+                .into_iter()
+                .map(|d| Diagnostic::ice(format!("Core Lint after cleanups: {}", d.message)))
+                .collect());
+        }
+    }
     if opts.opt_level > 0 {
         timed(opts, "Core optimizations", || {
-            cirka_core::opt::optimize(&mut p)
+            if opts.time_passes || opts.timings.is_some() {
+                cirka_core::opt::optimize_reporting(&mut p, &mut |pass: &str, secs: f64| {
+                    report_time(opts, &format!("Core opt: {pass}"), secs)
+                })
+                .map(|_| ())
+            } else {
+                cirka_core::opt::optimize(&mut p)
+            }
         })
         .map_err(|e| vec![to_ice(e)])?;
     } else {
@@ -274,4 +364,92 @@ pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<()
         link_ir(cfg, &out.llvm, &opts.build_dir, exe, &nopts)
     })
     .map_err(|e| vec![Diagnostic::error(e)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Options::timings` keeps the stage times without `--time-passes`,
+    /// in the order the stages ran, and clones of it share the record.
+    #[test]
+    fn stage_times_are_kept_in_the_process() {
+        let p =
+            cirka_core::parse_program(cirka_diagnostics::FileId(0), "(def main Int# 7)").unwrap();
+        let mut opts = Options::new("timings");
+        opts.skip_llvm = true;
+        let t = Timings::new();
+        opts.timings = Some(t.clone());
+        let out = compile_core(p, "timings", &opts, true).unwrap();
+        assert!(out.llvm.is_empty());
+        let stages: Vec<String> = t
+            .take()
+            .into_iter()
+            .map(|(s, _)| s)
+            .filter(|s| !s.starts_with("Core opt: "))
+            .collect();
+        assert_eq!(
+            stages,
+            [
+                "Core lint",
+                "Core cleanups",
+                "Core optimizations",
+                "Core to MIR",
+                "Perceus",
+                "MIR verifier"
+            ]
+        );
+        assert!(t.take().is_empty());
+        report_time(&opts, "elsewhere", 0.5);
+        assert_eq!(t.take(), [("elsewhere".to_string(), 0.5)]);
+    }
+
+    /// ADR-214: a debug build lints the front end's whole Core and what
+    /// can run; a release build only what can run.
+    #[test]
+    fn frontend_core_lints_by_build() {
+        assert_eq!(
+            frontend_lints(true),
+            FrontendLints {
+                whole_program: true,
+                after_cleanups: true,
+            }
+        );
+        assert_eq!(
+            frontend_lints(false),
+            FrontendLints {
+                whole_program: false,
+                after_cleanups: true,
+            }
+        );
+        assert_eq!(
+            build_frontend_lints(),
+            frontend_lints(cfg!(debug_assertions))
+        );
+    }
+
+    /// The Core of a front end is linted right after `Core cleanups`, in
+    /// every build; a `.core` input before them instead.
+    #[test]
+    fn frontend_core_is_linted_after_cleanups() {
+        let stages = |user_core: bool| {
+            let p = cirka_core::parse_program(cirka_diagnostics::FileId(0), "(def main Int# 7)")
+                .unwrap();
+            let mut opts = Options::new("lints");
+            opts.skip_llvm = true;
+            let t = Timings::new();
+            opts.timings = Some(t.clone());
+            compile_core(p, "lints", &opts, user_core).unwrap();
+            t.take()
+                .into_iter()
+                .map(|(s, _)| s)
+                .take(2)
+                .collect::<Vec<String>>()
+        };
+        assert_eq!(
+            stages(false),
+            ["Core cleanups", "Core lint (after cleanups)"]
+        );
+        assert_eq!(stages(true), ["Core lint", "Core cleanups"]);
+    }
 }
