@@ -297,6 +297,9 @@ pub fn lint(input: &Input, config: &Config) -> Vec<Diagnostic> {
     redundant::run(&cx, &mut out);
     let (allowed, comments) = suppress::collect(input, src);
     out.extend(comments);
+    if input.syntax == Syntax::Legacy {
+        fix::drop_layout_breaking_fixes(src, &input.surface.tokens, &mut out);
+    }
     out.retain(|d| {
         rule_of(d).is_some_and(|r| config.level(r) == Level::Warn && !allowed.silences(r, d))
     });

@@ -625,26 +625,40 @@ fn an_older_origin_of_a_name_does_not_silence_another_variable() {
 // ---- the rules that read the syntax (W1405..W1408, `redundant.rs`) ----
 
 /// Whether `src` (the module `Main`) resolves and elaborates without
-/// errors, in `syntax`.
-fn analyzes(syntax: Syntax, src: &str) -> bool {
+/// errors, in `syntax`, over the Prelude `prelude`.
+fn analyzes_in(prelude: &str, syntax: Syntax, src: &str) -> bool {
     let mut sm = SourceMap::new();
     let file = sm.add("Main.cirka", src.to_string());
-    let mut libs = Libs::new(PRELUDE, &[]);
+    let mut libs = Libs::new(prelude, &[]);
     analyze(&mut sm, file, syntax, &mut libs).is_ok()
 }
 
 /// The text after the fixes of `l`; the program and the fixed text must
-/// both resolve and elaborate.
-fn fixed_and_analyzed(l: &Linted) -> String {
-    assert!(analyzes(l.syntax, &l.src), "the program:\n{}", l.src);
+/// both resolve and elaborate over `prelude`.
+fn fixed_and_analyzed_in(prelude: &str, l: &Linted) -> String {
+    assert!(
+        analyzes_in(prelude, l.syntax, &l.src),
+        "the program:\n{}",
+        l.src
+    );
     let fixed = l.fixed();
-    assert!(analyzes(l.syntax, &fixed), "the fixed program:\n{fixed}");
+    assert!(
+        analyzes_in(prelude, l.syntax, &fixed),
+        "the fixed program:\n{fixed}"
+    );
     fixed
 }
 
-/// The Prelude with what the contracts need.
+fn fixed_and_analyzed(l: &Linted) -> String {
+    fixed_and_analyzed_in(PRELUDE, l)
+}
+
+/// The Prelude with what the contracts need, also to elaborate (the
+/// elaborator's tests use the same).
 fn contracts_prelude() -> String {
-    format!("{PRELUDE}{CONTRACTS}")
+    format!(
+        "{PRELUDE}{CONTRACTS}\nprim primRefine : {{a : Type}} -> (0 p : a -> Bool) -> (0 site : Int) -> a -> a\n"
+    )
 }
 
 fn contracts_v2(src: &str) -> Linted {
@@ -711,7 +725,7 @@ fn requires_of_true_and_a_repeated_requires_are_deleted() {
     // The second `requires (x > 0)` of `b`, not the first.
     let second = l.src.find("requires (x > 0) { x }").unwrap() as u32;
     assert_eq!(l.diags[1].primary_span().unwrap().start, second);
-    let fixed = l.fixed();
+    let fixed = fixed_and_analyzed_in(&contracts_prelude(), &l);
     assert_eq!(
         fixed,
         "module Main;\n\
@@ -751,7 +765,7 @@ fn contracts_of_the_legacy_syntax() {
     );
     assert_eq!(l.found(), [("W1406", "requires True"), ("W1406", "True")]);
     assert_eq!(
-        l.fixed(),
+        fixed_and_analyzed_in(&contracts_prelude(), &l),
         "module Main\n\nf : Int -> Int\nf x = x\n\ng : {x : Int | True} -> Int\ng x = x\n"
     );
 }
@@ -863,7 +877,9 @@ fn a_do_that_does_something_or_whose_type_is_not_known_is_kept() {
                 fn a() -> IO () do { printInt 1; printInt 2 }\n\
                 fn b() -> IO () do { x <- pure 1; printInt x }\n\
                 fn c() -> IO () { pure () >>= \\_ => do { printInt 1 } }\n\
-                fn d() -> IO () { printInt 1 >> do { printInt 2 } }\n");
+                fn d() -> IO () { printInt 1 >> do { printInt 2 } }\n\
+                fn run(a : IO ()) -> IO () { a }\n\
+                fn e() -> IO () { run (do { printInt 1 }) }\n");
     assert!(l.diags.is_empty(), "{:?}", l.found());
 }
 
@@ -901,4 +917,180 @@ fn the_syntax_rules_can_be_turned_off() {
     assert!(config.set("redundant-do", Level::Allow));
     let l = lint_with(Syntax::V2, PRELUDE, &[], src, &config);
     assert!(l.diags.is_empty(), "{:?}", l.found());
+}
+
+// ---- round 2: layout, glue and the missing cases ----
+
+#[test]
+fn a_legacy_fix_that_moves_a_layout_block_is_dropped() {
+    let pad = |n: usize| " ".repeat(n);
+    // W1408: deleting `do ` moves the `True` that opens the `of` block.
+    let src = format!(
+        "module Main\n\nmain : IO ()\nmain = do case True of True => printInt 0\n{}False => printInt 1\n",
+        pad(23)
+    );
+    let l = legacy(&src);
+    assert_eq!(l.found(), [("W1408", "do")]);
+    assert!(l.diags[0].suggestions.is_empty());
+    assert_eq!(l.fixed(), src);
+    assert!(analyzes_in(PRELUDE, Syntax::Legacy, &src), "{src}");
+    // W1407: deleting the parentheses moves the first alternative.
+    let src = format!(
+        "module Main\n\nf : List Int -> Int\nf m = case (m) of Nil => 0\n{}y :: _ => y\n",
+        pad(18)
+    );
+    let l = legacy(&src);
+    assert_eq!(l.found(), [("W1407", "(m)")]);
+    assert!(l.diags[0].suggestions.is_empty());
+    assert_eq!(l.fixed(), src);
+    assert!(analyzes_in(PRELUDE, Syntax::Legacy, &src), "{src}");
+    // W1402: the rename `x` to `_x` moves it too.
+    let src = format!(
+        "module Main\n\nf : Int -> Int -> Int\nf a = \\x => case True of True => a\n{}False => a\n",
+        pad(25)
+    );
+    let l = legacy(&src);
+    assert_eq!(l.found(), [("W1402", "x")]);
+    assert!(l.diags[0].suggestions.is_empty());
+    assert_eq!(l.fixed(), src);
+    assert!(analyzes_in(PRELUDE, Syntax::Legacy, &src), "{src}");
+}
+
+#[test]
+fn a_legacy_fix_on_a_line_without_a_later_block_is_kept() {
+    // No block opens after the edit: the lambda, and a `let` whose first
+    // token is the renamed variable itself.
+    let l = legacy("module Main\n\nf : Int -> Int -> Int\nf a = \\x => a\n");
+    assert_eq!(l.found(), [("W1402", "x")]);
+    assert_eq!(
+        fixed_and_analyzed(&l),
+        "module Main\n\nf : Int -> Int -> Int\nf a = \\_x => a\n"
+    );
+    let l = legacy("module Main\n\ng : Int -> Int\ng n = let k = n + 1 in n\n");
+    assert_eq!(l.found(), [("W1402", "k")]);
+    assert_eq!(
+        fixed_and_analyzed(&l),
+        "module Main\n\ng : Int -> Int\ng n = let _k = n + 1 in n\n"
+    );
+    // A block that opens on the next line is not moved by an edit here.
+    let l = legacy("module Main\n\nf : Int -> Int -> Int\nf a = \\x => case True of\n  True => a\n  False => a\n");
+    assert_eq!(l.found(), [("W1402", "x")]);
+    assert_eq!(
+        fixed_and_analyzed(&l),
+        "module Main\n\nf : Int -> Int -> Int\nf a = \\_x => case True of\n  True => a\n  False => a\n"
+    );
+}
+
+#[test]
+fn ifs_with_holes_are_not_reported_and_legacy_equal_branches_are() {
+    let l = v2("module Main;\n\
+                fn a(n : Int) -> Int { if (?h) { n } else { n } }\n\
+                fn b(n : Int) -> Int { if (n == 1) { ?h } else { ?h } }\n");
+    assert!(l.diags.is_empty(), "{:?}", l.found());
+    let l = legacy("module Main\n\nf : Int -> Int\nf e = if e == 1 then e else e\n");
+    assert_eq!(l.found(), [("W1405", "if")]);
+    assert_eq!(l.fixed(), l.src);
+}
+
+#[test]
+fn repeated_requires_in_the_legacy_syntax_and_around_comments() {
+    let prelude = contracts_prelude();
+    let l = lint_with(
+        Syntax::Legacy,
+        &prelude,
+        &[],
+        "module Main\n\nf : (x : Int) -> Int\n  requires x > 0\n  requires x > 0\nf x = x\n",
+        &Config::default(),
+    );
+    assert_eq!(l.found(), [("W1406", "requires x > 0")]);
+    assert_eq!(
+        fixed_and_analyzed_in(&prelude, &l),
+        "module Main\n\nf : (x : Int) -> Int\n  requires x > 0\nf x = x\n"
+    );
+    // On the line of the signature.
+    let l = lint_with(
+        Syntax::Legacy,
+        &prelude,
+        &[],
+        "module Main\n\nf : (x : Int) -> Int requires x > 0 requires x > 0\nf x = x\n",
+        &Config::default(),
+    );
+    assert_eq!(l.found(), [("W1406", "requires x > 0")]);
+    assert_eq!(
+        fixed_and_analyzed_in(&prelude, &l),
+        "module Main\n\nf : (x : Int) -> Int requires x > 0\nf x = x\n"
+    );
+    // A comment between two clauses stays.
+    let l = contracts_v2(
+        "module Main;\n\
+         fn c(x : Int) -> Int\n  requires (x > 0)\n  -- the same again\n  requires (x > 0)\n{\n  x\n}\n",
+    );
+    assert_eq!(l.found(), [("W1406", "requires (x > 0)")]);
+    assert_eq!(
+        fixed_and_analyzed_in(&prelude, &l),
+        "module Main;\n\
+         fn c(x : Int) -> Int\n  requires (x > 0)\n  -- the same again\n{\n  x\n}\n"
+    );
+    // The next clause is not glued to the type.
+    let l = contracts_v2(
+        "module Main;\nfn f(x : Int) -> Int requires (True)ensures (r => r > 0) { x }\n",
+    );
+    assert_eq!(l.found(), [("W1406", "requires (True)")]);
+    assert_eq!(
+        fixed_and_analyzed_in(&prelude, &l),
+        "module Main;\nfn f(x : Int) -> Int ensures (r => r > 0) { x }\n"
+    );
+}
+
+#[test]
+fn parentheses_before_a_colon_an_arrow_or_a_token_are_kept() {
+    let l = v2("module Main;\n\
+                fn id1(x : Int) -> Int { x }\n\
+                fn g(h : (Int) -> Int) -> Int { h 1 }\n\
+                fn f(x : Int) -> Int { (x)+1 }\n\
+                fn s(x : Int) -> Int -> Int { (x +) }\n\
+                fn k(x : Int) -> Int {\n  id1 (\n    -- a comment\n    x)\n}\n\
+                fn t[implicit a : Type](_u : ((a) : Type) -> a) -> Int { 0 }\n");
+    assert!(l.diags.is_empty(), "{:?}", l.found());
+}
+
+#[test]
+fn parentheses_around_a_type_and_a_hole_are_reported() {
+    let l = v2("module Main;\nfn t(erased _a : (Type)) -> Int { 0 }\n");
+    assert_eq!(l.found(), [("W1407", "(Type)")]);
+    assert_eq!(
+        fixed_and_analyzed(&l),
+        "module Main;\nfn t(erased _a : Type) -> Int { 0 }\n"
+    );
+    // A hole does not elaborate: only the text is checked.
+    let l = v2("module Main;\nfn id1(x : Int) -> Int { x }\nfn h(n : Int) -> Int { id1 (?h) + n }\n");
+    assert_eq!(l.found(), [("W1407", "(?h)")]);
+    assert_eq!(
+        l.fixed(),
+        "module Main;\nfn id1(x : Int) -> Int { x }\nfn h(n : Int) -> Int { id1 ?h + n }\n"
+    );
+}
+
+#[test]
+fn a_do_of_one_expression_in_a_match_a_let_and_a_test() {
+    let l = v2("module Main;\n\
+                fn a(p : Bool) -> IO () { match p { True => do { printInt 0 }; False => do { printInt 1 }; } }\n\
+                fn b(n : Int) -> IO () { let k = n; do { printInt k } }\n\
+                test \"t\" do { printInt 1 }\n");
+    assert_eq!(
+        l.found(),
+        [
+            ("W1408", "do"),
+            ("W1408", "do"),
+            ("W1408", "do"),
+            ("W1408", "do")
+        ]
+    );
+    assert_eq!(
+        fixed_and_analyzed(&l),
+        "module Main;\n\
+         fn a(p : Bool) -> IO () { match p { True => { printInt 0 }; False => { printInt 1 }; } }\n\
+         fn b(n : Int) -> IO () { let k = n; { printInt k } }\n\
+         test \"t\" { printInt 1 }\n"
+    );
 }

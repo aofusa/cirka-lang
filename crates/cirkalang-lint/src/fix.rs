@@ -11,6 +11,8 @@
 use crate::rule_of;
 use cirka_diagnostics::{Diagnostic, FileId, Span, Suggestion};
 use cirkalang_syntax::Syntax;
+use cirkalang_syntax::layout::opens_block;
+use cirkalang_syntax::lexer::{Tok, Token};
 
 /// The text after the fixes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,4 +132,66 @@ fn apply(src: &str, diags: &[Diagnostic], chosen: &[usize]) -> String {
     }
     out.push_str(&src[at..]);
     out
+}
+
+/// Takes the suggestions off the warnings of the legacy syntax whose fix
+/// would move the column of a layout block (lint.md §5). The legacy syntax
+/// is column-based: a block opens at the column of its first token, and a
+/// later line continues it only at that column. An edit that changes the
+/// length of the text of a line moves every token after it on that line,
+/// so it is safe only if no block opens there after it, with its first
+/// token on the same line; deleting whole lines is always safe. When in
+/// doubt, the warning stays and its fix goes (the v2 syntax has no layout:
+/// its blocks are `{ … }`, and this is not called for it).
+pub(crate) fn drop_layout_breaking_fixes(src: &str, toks: &[Token], diags: &mut [Diagnostic]) {
+    for d in diags {
+        if d.suggestions.iter().any(|s| !keeps_layout(src, toks, s)) {
+            d.suggestions.clear();
+        }
+    }
+}
+
+fn keeps_layout(src: &str, toks: &[Token], s: &Suggestion) -> bool {
+    let (a, b) = (s.span.start as usize, s.span.end as usize);
+    let Some(old) = src.get(a..b) else {
+        return false;
+    };
+    let bytes = src.as_bytes();
+    // Whole lines go.
+    if a < b
+        && s.replacement.is_empty()
+        && (a == 0 || bytes[a - 1] == b'\n')
+        && (b == bytes.len() || bytes[b - 1] == b'\n')
+    {
+        return true;
+    }
+    if old.contains('\n') || s.replacement.contains('\n') {
+        return false;
+    }
+    if old.chars().count() == s.replacement.chars().count() {
+        return true;
+    }
+    let line_end = src[b..].find('\n').map_or(src.len(), |k| b + k);
+    let first = toks.partition_point(|t| (t.span.start as usize) < a);
+    for j in first.max(1)..toks.len() {
+        let n = &toks[j];
+        let at = n.span.start as usize;
+        if at >= line_end {
+            break;
+        }
+        let k = &toks[j - 1];
+        // The token at the start of the edit stays where it is (unless the
+        // edit only inserts before it); the ones after it move.
+        let moves = at > a || (a == b && at == a);
+        let deleted = k.span.start as usize >= a && k.span.end as usize <= b;
+        if moves
+            && opens_block(&k.tok).is_some()
+            && k.line == n.line
+            && !matches!(n.tok, Tok::LBrace | Tok::Eof)
+            && !deleted
+        {
+            return false;
+        }
+    }
+    true
 }

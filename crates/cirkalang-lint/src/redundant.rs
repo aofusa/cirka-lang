@@ -211,10 +211,8 @@ fn names_in<'a>(e: &'a Expr, out: &mut HashSet<&'a str>) {
                 out.insert(o.name.name.as_str());
             }
         }
-        ExprKind::LeftSection(_, o) | ExprKind::RightSection(o, _) => {
-            if o.name.module.is_empty() {
-                out.insert(o.name.name.as_str());
-            }
+        ExprKind::LeftSection(_, o) | ExprKind::RightSection(o, _) if o.name.module.is_empty() => {
+            out.insert(o.name.name.as_str());
         }
         _ => {}
     }
@@ -265,6 +263,9 @@ fn clean_delete(src: &str, a: usize, b: usize) -> (usize, usize) {
             (s, end)
         }
         (true, false) => (a, e),
+        // Taking the blanks before the text would glue what comes right
+        // after it to what comes before: keep one.
+        _ if b < bytes.len() && !matches!(bytes[b], b' ' | b'\t' | b'\n' | b'\r') => (a, b),
         _ => (s, b),
     }
 }
@@ -694,21 +695,19 @@ impl<'a> Scan<'a> {
                     .with_label(span, "the same condition again")
                     .with_help("remove it");
                 Some(self.drop_clause(d, span))
-            } else if let Some(p) = prefs
-                .iter()
-                .find(|p| p.key == key && self.names_ok(p, &spine))
-            {
-                Some(
-                    Diagnostic::warning(format!(
-                        "this `requires` repeats the refinement of `{}`",
-                        p.name
-                    ))
-                    .with_label(span, "already required by the parameter")
-                    .with_secondary(p.pred.span, "the refinement")
-                    .with_help("remove the `requires`, or the refinement"),
-                )
             } else {
-                None
+                prefs
+                    .iter()
+                    .find(|p| p.key == key && self.names_ok(p, &spine))
+                    .map(|p| {
+                        Diagnostic::warning(format!(
+                            "this `requires` repeats the refinement of `{}`",
+                            p.name
+                        ))
+                        .with_label(span, "already required by the parameter")
+                        .with_secondary(p.pred.span, "the refinement")
+                        .with_help("remove the `requires`, or the refinement")
+                    })
             };
             if let Some(d) = found {
                 self.push(&TRIVIAL_CONTRACT, d);
@@ -835,7 +834,7 @@ impl<'a> Scan<'a> {
                 Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::Comma | Tok::Semi | Tok::Eof
             );
             let glued = n.span.start == toks[j].span.end;
-            if (glued && !closer) || matches!(n.tok, Tok::Arrow | Tok::FatArrow) {
+            if (glued && !closer) || matches!(n.tok, Tok::Arrow | Tok::FatArrow | Tok::Colon) {
                 return;
             }
         }

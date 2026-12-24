@@ -132,5 +132,16 @@ Phase 2A Lane B。外部クレートは使わない。
   演算子のオペランド・`do` の途中の文は含めない (推敲器が型を推論する所で、`do { e }` と `e` の経路が違う)。
 - テスト: `crates/cirkalang-lint/src/tests.rs` (4 つのルールの陽性・陰性、両方の構文、修正後の推敲、抑止と設定)、`crates/cirka/tests/lint_cli.rs`
   (`--fix` が本物の Prelude で 4 つの修正を当て、冪等で、書く前の読み直しを通る。v2 と legacy)。lib と bench の掃引 (`lint_sweep.rs`) は変えない
-  (警告 0 のまま)。`tests/cirkalang/` の `--fix` の掃引は、`fmt/expressions.cirka` (括弧)・`fmt-to-v2/types.cirka` (`requires True`) などに修正を当てる。
+  (警告 0 のまま)。
 - 確認は CI で行う (この環境ではビルドしない)。結果は P2A-L1b の完了の報告に書く。
+
+#### ラウンド 2 (CI とレビューの指摘)
+
+- CI (run 51565607960): コンパイルは通り、cirkalang-lint 35 件・lint_cli 11 件・lint_sweep 3 件が成功。clippy の 2 件 (`collapsible_match`・`manual_map`) を直した。
+- レビューの blocker: legacy は桁で決まるので、行の途中で文字数を変える修正 (W1408・W1407・P2A-L1 の W1402 の改名) が、同じ行の後ろで開くブロックの桁をずらす。
+  `--fix` は読み直しで止まるが、JSON の修正案は壊す。`lint()` で legacy の全規則の修正案をまとめて調べ、危ない修正案は外す (警告は残す。lint.md §5)。
+  ブロックを開く語の表は `layout::opens_block` に出して使う。
+- minor/nit: `((a) : Type) -> a` の `(a)` は、`:` が続くので報告しない。`requires (True)` の削除が後ろの節を型に接してしまう所は空白を 1 つ残す。
+- 足したテスト: legacy の 3 規則の桁、1 行で修正が残る例、穴の `if`・legacy の同じ枝、legacy の重複 `requires`・シグネチャの行・間のコメント・接した節、括弧の負例と `(Type)`・`(?h)`、
+  `match`・`let`・`test` の `do`。修正はすべて推敲で読み直す (`fixed_and_analyzed`)。
+- 条件が変数の `if c then e else e` は報告しない (ADR-197): 枝ごとに洗練された証明が要ることがある。
