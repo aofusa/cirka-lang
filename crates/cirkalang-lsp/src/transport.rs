@@ -70,6 +70,16 @@ fn read_line(r: &mut impl BufRead) -> io::Result<Line> {
     Ok(Line::Text(line))
 }
 
+/// The name of the length field, in lower case, with its colon.
+const CONTENT_LENGTH: &[u8] = b"content-length:";
+
+/// Where the last `key` (lower case ASCII) is in `line`, in any case.
+fn rfind_ignore_case(line: &[u8], key: &[u8]) -> Option<usize> {
+    line.to_ascii_lowercase()
+        .windows(key.len())
+        .rposition(|w| w == key)
+}
+
 /// Reads the next message from `r`.
 pub fn read_frame(r: &mut impl BufRead) -> io::Result<Frame> {
     let mut length: Option<usize> = None;
@@ -93,21 +103,24 @@ pub fn read_frame(r: &mut impl BufRead) -> io::Result<Frame> {
             break;
         }
         fields += 1;
-        let Some((name, value)) = std::str::from_utf8(&line)
-            .ok()
-            .and_then(|l| l.split_once(':'))
-        else {
-            problem = Some("a header line is not `Name: value`".to_string());
-            continue;
-        };
-        if name.trim().eq_ignore_ascii_case("content-length") {
-            match value.trim().parse::<usize>() {
+        // The last `Content-Length:` of the line, wherever it is: after a
+        // header without a usable length, the content of that message runs
+        // into the next header line, and the next message is still found.
+        if let Some(at) = rfind_ignore_case(&line, CONTENT_LENGTH) {
+            let value = String::from_utf8_lossy(&line[at + CONTENT_LENGTH.len()..]);
+            let value = value.trim();
+            match value.parse::<usize>() {
                 Ok(n) => length = Some(n),
                 Err(_) => {
                     length = None;
-                    problem = Some(format!("invalid Content-Length `{}`", value.trim()));
+                    problem = Some(format!("invalid Content-Length `{value}`"));
                 }
             }
+            continue;
+        }
+        let field = std::str::from_utf8(&line).ok().and_then(|l| l.split_once(':'));
+        if field.is_none() {
+            problem = Some("a header line is not `Name: value`".to_string());
         }
     }
     let Some(len) = length else {
@@ -245,6 +258,26 @@ mod tests {
         assert_eq!(
             frames(b"Content-Length: 18446744073709551615\r\n\r\nabc"),
             [Frame::Eof]
+        );
+    }
+
+    /// The content after a header without a usable length runs into the
+    /// next header line; the next message is still read.
+    #[test]
+    fn a_bad_header_does_not_lose_the_next_messages() {
+        let mut input = b"Content-Length: x\r\n\r\n{}".to_vec();
+        input.extend_from_slice(b"Content-Length: 1\r\n\r\n1");
+        input.extend_from_slice(b"Content-Type: y\r\n\r\n[\"a\"]");
+        input.extend_from_slice(b"content-LENGTH: 1\r\n\r\n2");
+        assert_eq!(
+            frames(&input),
+            [
+                Frame::Invalid("invalid Content-Length `x`".into()),
+                msg("1"),
+                Frame::Invalid("a header without Content-Length".into()),
+                msg("2"),
+                Frame::Eof
+            ]
         );
     }
 
