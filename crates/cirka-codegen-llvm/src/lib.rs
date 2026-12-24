@@ -3252,14 +3252,6 @@ impl<'m> Gen<'m> {
         }
     }
 
-    /// `@cirka.uncaught_hook`, the C ABI entry through which the runtime
-    /// calls the uncaught-exception hook `h` (`Module::uncaught_hook`,
-    /// 05-runtime.md §6.5, 07-backend.md §2) with an exception (owned) and
-    /// gets the exit code. The entry drops the exception after a hook that
-    /// borrows it. In a program that unwinds exceptions, what the hook
-    /// raises and does not catch stops here (the runtime's Rust frames are
-    /// not unwound) and is reported without the hook
-    /// (`cirka_uncaught_nested`), with exit code 1.
     /// The entries of a library (ADR-236..238) in place of `cirka_main`:
     /// `cirka_module_init`, which the runtime's first `cirka_rt_init` calls,
     /// does what `cirka_main` does before `main` (the uncaught-exception
@@ -3297,6 +3289,14 @@ impl<'m> Gen<'m> {
         }
     }
 
+    /// `@cirka.uncaught_hook`, the C ABI entry through which the runtime
+    /// calls the uncaught-exception hook `h` (`Module::uncaught_hook`,
+    /// 05-runtime.md §6.5, 07-backend.md §2) with an exception (owned) and
+    /// gets the exit code. The entry drops the exception after a hook that
+    /// borrows it. In a program that unwinds exceptions, what the hook
+    /// raises and does not catch stops here (the runtime's Rust frames are
+    /// not unwound) and is reported without the hook
+    /// (`cirka_uncaught_nested`), with exit code 1.
     fn uncaught_hook_entry(&mut self, h: &Function) {
         let call = format!("tailcc i64 {}(ptr %v)", mangle(&h.name));
         let drop = if h.params.first().is_some_and(|p| p.own == Own::Borrowed) {
@@ -5108,11 +5108,12 @@ entry:
         assert!(!ir.contains("localexec"), "{ir}");
     }
 
-    /// The executable's IR does not change with library mode off (ADR-236):
-    /// the lines that library mode changes keep their text, and nothing
-    /// else is hidden.
+    /// The lines that library mode changes (ADR-236) keep their text in an
+    /// executable's IR, which has no hidden symbol and none of the
+    /// library's entries. (The golden IR files of the executable path,
+    /// unit P2C-2, pin the rest.)
     #[test]
-    fn executable_ir_keeps_its_text_without_library_mode() {
+    fn executable_ir_keeps_the_lines_library_mode_changes() {
         let src = "fn main() -> i64 {
 entry:
   ret 7
@@ -5120,16 +5121,6 @@ entry:
 ";
         let m = cirka_mir::parse::parse(cirka_diagnostics::FileId(0), src).unwrap();
         let ir = emit(&m, Options::default());
-        assert_eq!(
-            ir,
-            emit(
-                &m,
-                Options {
-                    library: false,
-                    ..Options::default()
-                }
-            )
-        );
         assert!(
             ir.contains(
                 "@cirka_caf_roots = global [0 x ptr] [], align 8\n@cirka_caf_count = global i64 0\n"
