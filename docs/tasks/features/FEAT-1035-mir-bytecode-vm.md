@@ -112,3 +112,13 @@
       以前は後ろに足したので、`SIGPIPE` で切られ、子の stderr が stdout の書き出しになった (`a_childs_output_survives_sigpipe`)。
     - 管を読むのは書き出しの時点・待つとき・実行の終わりだけにした (以前はランタイムの呼び出しごと)。
     - 刈り取りのスレッドはすべての管を非ブロックで一緒に読む (以前は 1 つずつ EOF まで読んだ)。
+  - 4 回目 (P2A-VM2):
+    - 子の受け継ぐ出力の管を書き出しの時点だけで読むと、プログラムが別のところ (子の stdout の管・自分の stdin) で止まる間に
+      管が満ちて両方が止まった。管ごとのスレッドが `poll` で読み続け、プログラムへは従来の時点で渡す (渡すときは管も錠の中で
+      読むので、子が終わった後なら書いたものはすべて渡る)。テスト: `a_child_does_not_stop_while_the_program_reads_its_output`・
+      `..._reads_its_input`、`ffi.rs` の `readable_waits_for_data_or_the_end`。
+    - 子の stderr は、プログラムが同じ呼び出しで書いた stderr の前 (`err_seen`) に差し込む
+      (`a_childs_stderr_comes_before_the_programs_later_stderr`)。
+    - `a_write_to_a_closed_pipe_ends_by_sigpipe` が CI で失敗した (書き込みが `EPIPE` にならなかった)。並行するテストの
+      スレッドが子を始めると、その子は `exec` まで管の読み口の写しを持つ (close-on-exec でも `exec` までは残る)。子の管を作って
+      から始めるまでをプロセス全体の錠で囲んだ。
