@@ -7,6 +7,7 @@
 //! `--dump=tt` (elaborated TT).
 
 pub mod fmt;
+pub mod lint;
 pub mod package;
 
 use cirka_core::Program;
