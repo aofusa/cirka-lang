@@ -25,7 +25,8 @@ const COMPILER_MODULES: &[&str] = &["Prelude", "Std.Effect", "Foreign"];
 
 /// `unused-local` (W1402): a variable of a `let`, a `do` statement, a
 /// pattern or a lambda that nothing uses. The fix names it `_x`, unless
-/// some use in the module means `_x` already.
+/// some use in the module means `_x` already or another variable of the
+/// module is named `_x`.
 pub(crate) fn unused_locals(cx: &Cx, out: &mut Vec<Diagnostic>) {
     let w = cx.walk;
     if w.truncated {
@@ -182,7 +183,7 @@ fn whole_line(src: &str, span: Span) -> Option<Span> {
     if !src[line_start..s].chars().all(|c| c == ' ' || c == '\t') {
         return None;
     }
-    let rest = src[e..].as_bytes();
+    let rest = &src.as_bytes()[e..];
     let blanks = |mut k: usize| {
         while k < rest.len() && (rest[k] == b' ' || rest[k] == b'\t') {
             k += 1;
