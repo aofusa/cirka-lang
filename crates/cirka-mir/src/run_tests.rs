@@ -512,6 +512,40 @@ entry:
     }
 }
 
+/// A child writes its inherited stdout itself: what it wrote is out before
+/// what the program still buffers, and an end by `SIGPIPE` keeps it.
+#[test]
+fn a_childs_output_survives_sigpipe() {
+    let m = module(
+        r#"
+extern fn cirka_write_bytes(ptr) -> void
+extern fn cirka_os_spawn(ptr, i64) -> i64
+extern fn cirka_os_result(i64) -> i64
+extern fn cirka_os_wait(i64, i64) -> i64
+extern fn cirka_fd_write(i64, ptr) -> i64
+
+fn main() -> i64 {
+entry:
+  let _ = extern cirka_write_bytes("buffered\n")
+  let a = extern cirka_os_spawn("echo\0hi", 0)
+  let v = extern cirka_os_wait(a, 0)
+  let b = extern cirka_os_spawn("true", 41)
+  let fd = extern cirka_os_result(0)
+  let w = extern cirka_os_wait(b, 0)
+  let r = extern cirka_fd_write(fd, "x")
+  let s = prim add(r, w)
+  let t = prim add(s, v)
+  ret t
+}
+"#,
+    );
+    for mode in MODES {
+        let r = execute::<&str>(&m, mode, &[], Io::Captured(b""), u64::MAX).unwrap();
+        assert_eq!((r.stdout.as_str(), r.exit_code), ("hi\n", 141), "{mode:?}");
+        assert!(!r.orderly);
+    }
+}
+
 /// A wait returns when the child ends, though a process it started still
 /// holds the inherited output: all the child wrote is there.
 #[test]

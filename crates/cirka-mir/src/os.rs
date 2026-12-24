@@ -410,7 +410,8 @@ impl Interp<'_> {
         use std::os::unix::process::ExitStatusExt;
         let mut pause = std::time::Duration::from_millis(1);
         let st = loop {
-            self.drain_collectors();
+            // While the children write, their output is read at once.
+            let read = self.drain_collectors();
             let polling = !self.collectors.is_empty();
             let r = match self.children.get_mut(&pid) {
                 None => return Ok(Val::I(self.failed(-ECHILD))),
@@ -421,6 +422,7 @@ impl Interp<'_> {
                 Err(e) => return Ok(Val::I(self.failed(neg(&e)))),
                 Ok(Some(s)) => break s,
                 Ok(None) if nohang != 0 => return Ok(Val::I(1)),
+                Ok(None) if read => pause = std::time::Duration::from_millis(1),
                 Ok(None) => {
                     std::thread::sleep(pause);
                     pause = (pause * 2).min(POLL_MAX);
@@ -443,27 +445,64 @@ impl Interp<'_> {
     }
 
     /// Reads what the collecting pipes hold now into the program's output
-    /// and error; a pipe whose writers have all ended is closed.
-    pub(super) fn drain_collectors(&mut self) {
+    /// and error (`collected`); a pipe whose writers have all ended is
+    /// closed. Whether it read anything.
+    pub(super) fn drain_collectors(&mut self) -> bool {
         use std::io::{ErrorKind, Read};
         let mut buf = [0u8; 16384];
+        let mut any = false;
         let mut i = 0;
         while i < self.collectors.len() {
+            let mut got = Vec::new();
             let c = &mut self.collectors[i];
+            let err = c.err;
             let open = loop {
                 match c.file.read(&mut buf) {
                     Ok(0) => break false,
-                    Ok(n) if c.err => self.err.extend_from_slice(&buf[..n]),
-                    Ok(n) => self.out.extend_from_slice(&buf[..n]),
+                    Ok(n) => got.extend_from_slice(&buf[..n]),
                     Err(e) if e.kind() == ErrorKind::Interrupted => {}
                     Err(e) if e.kind() == ErrorKind::WouldBlock => break true,
                     Err(_) => break false,
                 }
             };
+            if !got.is_empty() {
+                any = true;
+                self.collected(&got, err);
+            }
             if open {
                 i += 1;
             } else {
                 self.collectors.remove(i);
+            }
+        }
+        any
+    }
+
+    /// Puts the bytes `got` that a child wrote to its inherited stdout (or
+    /// stderr, `err`) where the native output has them. The child writes to
+    /// the descriptor itself, so they come before what the program still
+    /// buffers: a streamed run writes them out at once, and a captured one
+    /// puts them at the flush mark, so that a later end by `SIGPIPE` keeps
+    /// them. They are no write of the program's to stderr (`err_seen`).
+    fn collected(&mut self, got: &[u8], err: bool) {
+        use std::io::Write;
+        match self.io.as_mut() {
+            Some(io) => {
+                let w = if err { &mut io.stderr } else { &mut io.stdout };
+                // A reader that is gone ends the child natively, not the
+                // program.
+                let _ = w.write_all(got).and_then(|()| w.flush());
+            }
+            None if err => {
+                self.err.extend_from_slice(got);
+                self.err_seen += got.len();
+            }
+            None => {
+                let at = self.out_mark.min(self.out.len());
+                let rest = self.out.split_off(at);
+                self.out.extend_from_slice(got);
+                self.out.extend_from_slice(&rest);
+                self.out_mark = at + got.len();
             }
         }
     }
@@ -596,22 +635,24 @@ fn reap(mut running: Vec<std::process::Child>, mut pipes: Vec<Collector>) {
     use std::io::{ErrorKind, Read};
     let mut buf = [0u8; 16384];
     let mut pause = std::time::Duration::from_millis(1);
-    while !running.is_empty() {
+    // All the pipes are read together until each ends: a writer that one
+    // holds blocks no other.
+    while !running.is_empty() || !pipes.is_empty() {
+        let mut read = false;
         pipes.retain_mut(|c| loop {
             match c.file.read(&mut buf) {
                 Ok(0) => break false,
-                Ok(_) => {}
+                Ok(_) => read = true,
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) => break e.kind() == ErrorKind::WouldBlock,
             }
         });
         running.retain_mut(|p| !matches!(p.try_wait(), Ok(Some(_)) | Err(_)));
-        std::thread::sleep(pause);
-        pause = (pause * 2).min(std::time::Duration::from_secs(1));
-    }
-    for c in pipes {
-        if crate::ffi::set_nonblocking(c.file.as_fd(), false).is_ok() {
-            read_all(c.file);
+        if read {
+            pause = std::time::Duration::from_millis(1);
+        } else {
+            std::thread::sleep(pause);
+            pause = (pause * 2).min(std::time::Duration::from_secs(1));
         }
     }
 }

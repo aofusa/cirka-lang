@@ -463,18 +463,23 @@ impl<'m> Interp<'m> {
                 || self.out.len() - self.out_mark >= OUT_BUF
                 || self.flushes(name, a)
             {
+                // What children wrote meanwhile comes before the flush.
+                if !self.collectors.is_empty() {
+                    self.drain_collectors();
+                }
                 self.out_mark = self.out.len();
             }
             self.err_seen = self.err.len();
             return;
         }
-        // What children wrote meanwhile shows as it comes.
-        if !self.collectors.is_empty() {
+        let flush = self.flushes(name, a) || self.out.len() >= OUT_BUF;
+        // Children's output is read at the flush points only (and by waits
+        // and the end of the run), not after every runtime call.
+        if !self.collectors.is_empty() && (flush || !self.err.is_empty()) {
             self.drain_collectors();
         }
-        let flush = self.flushes(name, a);
         self.flush_err();
-        if flush || self.out.len() >= OUT_BUF {
+        if flush {
             self.flush_out();
         }
     }
@@ -502,6 +507,9 @@ impl<'m> Interp<'m> {
         use std::io::Read;
         if self.io.is_none() || self.stdin_end {
             return false;
+        }
+        if !self.collectors.is_empty() {
+            self.drain_collectors();
         }
         self.flush_out();
         if self.stdin_pos > 0 {
@@ -1490,7 +1498,8 @@ impl<'m> Interp<'m> {
             (_, Some(_)) if self.cwd_moved() => {
                 return Err(self.unsupported(
                     &d.name,
-                    "after `cirka_os_chdir`, C would use the working directory of the process                      that runs the interpreter",
+                    "after `cirka_os_chdir`, C would use the working directory of the process \
+                     that runs the interpreter",
                 ));
             }
             (kind, Some(sig)) => {

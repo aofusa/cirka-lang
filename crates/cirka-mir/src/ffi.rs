@@ -473,8 +473,6 @@ mod tests {
         CSig::scalars(ps, r)
     }
 
-    /// A null pointer is the program's error; the rest needs a native
-    /// build.
     /// A non-blocking pipe reads what is there, else `WouldBlock`.
     #[test]
     fn nonblocking_pipe_reads() {
@@ -490,6 +488,8 @@ mod tests {
         assert_eq!(&b[..2], b"hi");
     }
 
+    /// A null pointer is the program's error; the rest needs a native
+    /// build.
     #[test]
     fn memory_errors_are_told_apart() {
         let ct = CTypes(&[]);
