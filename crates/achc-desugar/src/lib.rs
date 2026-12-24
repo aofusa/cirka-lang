@@ -402,7 +402,7 @@ impl Ds {
     /// Closes the match scope opened at `mark`: `locals` is again what it
     /// was when the scope was opened.
     fn close_match_scope(&mut self, mark: usize) {
-        for (name, old) in self.locals_undo.split_off(mark).into_iter().rev() {
+        for (name, old) in self.locals_undo.drain(mark..).rev() {
             match old {
                 Some(i) => {
                     self.locals.insert(name, i);
