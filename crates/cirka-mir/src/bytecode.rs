@@ -1455,6 +1455,10 @@ entry:
         let (m, p) = compiled(
             "fn f(n: i64, acc: i64) -> i64 {\nentry:\n  let c = prim eq(n, 0)\n  switch c { 1 => s, default => a }\na:\n  let x0 = prim mul(n, 10)\n  jump j(x0)\ns:\n  switch c { 0 => a, default => j }\nj(x: i64):\n  let r = prim add(acc, x)\n  let z = prim eq(n, 0)\n  switch z { 1 => out, default => again }\nout:\n  ret r\nagain:\n  let n1 = prim sub(n, 1)\n  tailcall f(n1, r)\n}\nfn main() -> i64 {\nentry:\n  let a = call f(1, 0)\n  ret a\n}\n",
         );
+        // `compiled` does not verify; the analysis is only meant for
+        // verified MIR.
+        let errs = crate::verify::verify_module(&m);
+        assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
         let src = &m.funcs[m.func_index()["f"]];
         let x = src.var_names.iter().position(|v| v == "x").unwrap() as Reg;
         let f = func(&m, &p, "f");

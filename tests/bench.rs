@@ -703,7 +703,7 @@ fn hot_lines(report: &str, files: &[&str], n: usize) -> String {
         }
         line += 1;
     }
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.sort_by_key(|e| std::cmp::Reverse(e.0));
     found
         .iter()
         .take(n)

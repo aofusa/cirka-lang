@@ -1517,9 +1517,10 @@ entry:
     }
 
     /// Deep recursion grows the register file; a new frame lies where
-    /// older frames left values, and a tail call into a function with more
-    /// registers (`g != from`) reaches them: the variables a path may read
-    /// before defining them still read 0.
+    /// older frames left values. A direct call (`vm_push`, which writes only
+    /// the constants and `Func::reset`) and a tail call into a function with
+    /// more registers (`g != from`) both reach them: the variables a path
+    /// may read before defining them still read 0.
     #[test]
     fn frames_over_old_registers() {
         let r = same_run(
@@ -1569,6 +1570,9 @@ entry:
   let a = call deep(20000)
   let _ = extern cirka_write_i64(a)
   let _ = extern cirka_write_char(10)
+  let b2 = call big(0, 1)
+  let _ = extern cirka_write_i64(b2)
+  let _ = extern cirka_write_char(10)
   let b = call small(0)
   let _ = extern cirka_write_i64(b)
   let _ = extern cirka_write_char(10)
@@ -1581,11 +1585,13 @@ entry:
         )
         .unwrap();
         assert_eq!(r.stdout.lines().nth(1), Some("2"));
-        assert_eq!(r.stdout.lines().nth(2), Some("122"));
+        assert_eq!(r.stdout.lines().nth(2), Some("2"));
+        assert_eq!(r.stdout.lines().nth(3), Some("122"));
     }
 
-    /// `let r = apply c(..); ret r` of a closure reuses the frame
-    /// (`TailApply`, then `vm_reframe`).
+    /// Exercises `TailApply` (`let r = apply c(..); ret r` of a closure),
+    /// which reuses the frame through `vm_reframe`; the result must match
+    /// the interpreter's.
     #[test]
     fn tail_apply_reuses_the_frame() {
         let r = same_run(
@@ -1631,10 +1637,13 @@ entry:
         assert_eq!(r.leaked, 0);
     }
 
-    /// A large field buffer is not kept in a free slot (`KEEP_FIELDS`): a
-    /// dropped array gives its buffer back, and a slot freed through a
-    /// reuse token (which keeps the buffer) gets a new small one when a
-    /// small object takes it (the branch in `vm_alloc`).
+    /// Exercises the branches that keep a large field buffer out of a free
+    /// slot (`KEEP_FIELDS`): a dropped array gives its buffer back, and a
+    /// slot freed through a reuse token (which keeps the buffer) gets a new
+    /// small one when a small object takes it (the branch in `vm_alloc`).
+    /// The output, counts and leaks are the same whether a buffer is kept
+    /// or not, so this checks that the branches run correctly, not the
+    /// memory they keep.
     #[test]
     fn large_field_buffers_are_not_kept() {
         let r = same_run(
