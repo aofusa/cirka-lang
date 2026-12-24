@@ -365,11 +365,11 @@ fn interp_is_a_usage_error_outside_run_and_test() {
         ),
         (
             vec!["run", "--interp", "-o", "out", file],
-            "`-o` or `--emit=llvm`",
+            "`-o` or `--emit=llvm|obj|staticlib|cdylib`",
         ),
         (
             vec!["run", "--interp=fast", "--emit=llvm", file],
-            "`-o` or `--emit=llvm`",
+            "`-o` or `--emit=llvm|obj|staticlib|cdylib`",
         ),
         (
             vec!["run", "--interp=slow", file],
@@ -377,11 +377,11 @@ fn interp_is_a_usage_error_outside_run_and_test() {
         ),
         (
             vec!["test", "--interp", "-o", "out", file],
-            "`-o` or `--emit=llvm`",
+            "`-o` or `--emit=llvm|obj|staticlib|cdylib`",
         ),
         (
             vec!["test", "--interp=safe", "--emit=llvm", file],
-            "`-o` or `--emit=llvm`",
+            "`-o` or `--emit=llvm|obj|staticlib|cdylib`",
         ),
         (
             vec!["run", "--interp", "-lm", file],
