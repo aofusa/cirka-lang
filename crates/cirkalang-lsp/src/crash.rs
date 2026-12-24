@@ -207,7 +207,12 @@ mod tests {
         std::os::unix::fs::symlink(&target, &marker).unwrap();
         Marker::new("file:///x", "t").write(&dir, 5);
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
-        assert!(std::fs::symlink_metadata(&marker).unwrap().file_type().is_file());
+        assert!(
+            std::fs::symlink_metadata(&marker)
+                .unwrap()
+                .file_type()
+                .is_file()
+        );
         // A link left as a marker is removed, not read.
         std::fs::remove_file(&marker).unwrap();
         std::os::unix::fs::symlink(&target, &marker).unwrap();
@@ -224,8 +229,7 @@ mod tests {
         let m = std::fs::metadata(dir.join("a")).unwrap();
         assert_eq!(m.permissions().mode() & 0o777, 0o700);
         std::fs::create_dir_all(dir.join("open")).unwrap();
-        std::fs::set_permissions(dir.join("open"), std::fs::Permissions::from_mode(0o777))
-            .unwrap();
+        std::fs::set_permissions(dir.join("open"), std::fs::Permissions::from_mode(0o777)).unwrap();
         assert!(!prepare(&dir.join("open")));
         std::os::unix::fs::symlink(dir.join("a"), dir.join("link")).unwrap();
         assert!(!prepare(&dir.join("link")));
@@ -259,7 +263,11 @@ mod tests {
         );
         // Empty or relative values are unset.
         assert_eq!(
-            dir(&[("XDG_RUNTIME_DIR", ""), ("XDG_CACHE_HOME", "rel"), ("HOME", "/h")]),
+            dir(&[
+                ("XDG_RUNTIME_DIR", ""),
+                ("XDG_CACHE_HOME", "rel"),
+                ("HOME", "/h")
+            ]),
             Some(Path::new("/h/.cache/cirka-lsp").join(&key))
         );
         assert_eq!(dir(&[]), None);

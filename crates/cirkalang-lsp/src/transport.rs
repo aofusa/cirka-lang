@@ -92,7 +92,10 @@ fn content_length(line: &[u8]) -> Option<&[u8]> {
             return None;
         }
         let rest = &line[at + n..];
-        let blanks = rest.iter().take_while(|&&b| b == b' ' || b == b'\t').count();
+        let blanks = rest
+            .iter()
+            .take_while(|&&b| b == b' ' || b == b'\t')
+            .count();
         rest[blanks..].strip_prefix(b":")
     })
 }
@@ -305,7 +308,8 @@ mod tests {
     #[test]
     fn the_length_field_is_found_by_its_whole_name() {
         // Another field whose name ends in `Content-Length`.
-        let input = b"Content-Length: 2\r\nX-Content-Length: 99\r\n\r\n{}Content-Length: 1\r\n\r\n1";
+        let input =
+            b"Content-Length: 2\r\nX-Content-Length: 99\r\n\r\n{}Content-Length: 1\r\n\r\n1";
         assert_eq!(frames(input), [msg("{}"), msg("1"), Frame::Eof]);
         // Blanks before the colon.
         let input = b"Content-Length : 2\r\n\r\n[]  content-length\t:1\r\n\r\n3";
