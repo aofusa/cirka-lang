@@ -24,6 +24,32 @@ unsafe extern "C" {
     fn dlopen(path: *const c_char, flags: c_int) -> *mut c_void;
     fn dlerror() -> *const c_char;
     fn __errno_location() -> *mut c_int;
+    fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+}
+
+const F_GETFL: c_int = 3;
+const F_SETFL: c_int = 4;
+const O_NONBLOCK: c_int = 0o4000;
+
+/// Makes reads of the open file description of `fd` return at once
+/// (`WouldBlock`) when there is nothing to read (`O_NONBLOCK`, `on`), or
+/// wait again (not `on`): the pipes that collect a child's inherited
+/// output (`os.rs`).
+pub fn set_nonblocking(fd: std::os::fd::BorrowedFd<'_>, on: bool) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let fd = fd.as_raw_fd();
+    // SAFETY: `fd` is a live descriptor (it is borrowed); F_GETFL takes no
+    // further argument and passes no memory.
+    let fl = unsafe { fcntl(fd, F_GETFL) };
+    if fl < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let fl = if on { fl | O_NONBLOCK } else { fl & !O_NONBLOCK };
+    // SAFETY: as above; F_SETFL takes the flags as an `int`.
+    if unsafe { fcntl(fd, F_SETFL, fl) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// `RTLD_DEFAULT` of glibc: search the global symbols of the process.
@@ -449,6 +475,21 @@ mod tests {
 
     /// A null pointer is the program's error; the rest needs a native
     /// build.
+    /// A non-blocking pipe reads what is there, else `WouldBlock`.
+    #[test]
+    fn nonblocking_pipe_reads() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsFd;
+        let (mut r, mut w) = std::io::pipe().unwrap();
+        set_nonblocking(r.as_fd(), true).unwrap();
+        let mut b = [0u8; 4];
+        let e = r.read(&mut b).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock);
+        w.write_all(b"hi").unwrap();
+        assert_eq!(r.read(&mut b).unwrap(), 2);
+        assert_eq!(&b[..2], b"hi");
+    }
+
     #[test]
     fn memory_errors_are_told_apart() {
         let ct = CTypes(&[]);

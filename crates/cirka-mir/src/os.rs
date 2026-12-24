@@ -10,19 +10,22 @@
 //! - the working directory is the interpreter's own (`Interp::cwd`): a
 //!   relative path is taken from it, and `cirka_os_chdir` changes only it;
 //! - a child cannot write to the program's standard output or error,
-//!   which the interpreter keeps or streams itself: what a child writes to
-//!   a stream it inherits is collected and joins the program's output when
-//!   the program waits for it. A child that inherits the standard input
-//!   reads nothing (`/dev/null`).
+//!   which the interpreter keeps or streams itself: what a child (or a
+//!   process it started) writes to a stream it inherits goes to a
+//!   non-blocking pipe (`Collector`) that the interpreter reads into the
+//!   program's output at each `cirka_os_wait`, at the flush points of a
+//!   streamed run and at the end of the run. A child that inherits the
+//!   standard input reads nothing (`/dev/null`).
 
 use super::{Interp, R, Val, fault};
 use std::fs::File;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
 
 const ESRCH: i64 = 3;
 const EIO: i32 = 5;
 const ECHILD: i64 = 10;
+const EAGAIN: i64 = 11;
 const ENOTDIR: i64 = 20;
 const EINVAL: i64 = 22;
 
@@ -39,14 +42,23 @@ const NULL: i64 = 2;
 /// Flag: the child's error goes where its output goes.
 const ERR_TO_OUT: i64 = 64;
 
-/// A child process that the program has not waited for: the process and
-/// the threads that collect what it writes to the output and error it
-/// inherits.
+/// A child process that the program has not waited for.
 pub(super) struct Child {
     proc: std::process::Child,
-    out: Option<std::thread::JoinHandle<Vec<u8>>>,
-    err: Option<std::thread::JoinHandle<Vec<u8>>>,
 }
+
+/// The read end of a pipe that collects what a child, and the processes
+/// it starts, write to the output (`err` false) or error they inherit.
+/// It is non-blocking and stays open while any of them may write (closing
+/// it would end them with `SIGPIPE`, which natively they do not get).
+pub(super) struct Collector {
+    file: File,
+    err: bool,
+}
+
+/// How long a wait sleeps at most between two looks at a child whose
+/// output it collects.
+const POLL_MAX: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// The child's end of one of its standard streams.
 enum End {
@@ -313,7 +325,7 @@ impl Interp<'_> {
         // The program's ends: its pipes, and the pipes that collect what
         // the child writes to the streams it inherits.
         let mut mine: [Option<File>; 3] = [None, None, None];
-        let mut collect: [Option<File>; 3] = [None, None, None];
+        let mut collect: Vec<Collector> = Vec::new();
         let mut ends = [End::Null, End::Null, End::Null];
         for (i, end) in ends.iter_mut().enumerate() {
             let bits = (flags >> (2 * i)) & 3;
@@ -335,7 +347,13 @@ impl Interp<'_> {
                     if bits == PIPE {
                         mine[i] = Some(File::from(ours));
                     } else {
-                        collect[i] = Some(File::from(ours));
+                        if let Err(e) = crate::ffi::set_nonblocking(ours.as_fd(), true) {
+                            return Ok(Val::I(self.failed(neg(&e))));
+                        }
+                        collect.push(Collector {
+                            file: File::from(ours),
+                            err: i == 2,
+                        });
                     }
                     End::Fd(theirs)
                 }
@@ -368,16 +386,8 @@ impl Interp<'_> {
             Err(e) => return Ok(Val::I(self.failed(neg(&e)))),
         };
         let pid = i64::from(proc.id());
-        let gather = |f: Option<File>| f.map(|f| std::thread::spawn(move || read_all(f)));
-        let [_, c1, c2] = collect;
-        self.children.insert(
-            pid,
-            Child {
-                proc,
-                out: gather(c1),
-                err: gather(c2),
-            },
-        );
+        self.children.insert(pid, Child { proc });
+        self.collectors.extend(collect);
         for (i, f) in mine.into_iter().enumerate() {
             let fd = match f {
                 Some(f) => self.new_fd(f),
@@ -391,33 +401,34 @@ impl Interp<'_> {
     /// `cirka_os_wait`: waits for the child `pid` to end (with `nohang`,
     /// only looks): 0 when it ended (its exit code, or -1 after a signal,
     /// and the signal are the results 0 and 1), 1 if it is still running,
-    /// or `-errno` (`-ECHILD` for no child of the program). What the child
-    /// wrote to the streams it inherited joins the program's output.
+    /// or `-errno` (`-ECHILD` for no child of the program). The collecting
+    /// pipes are read meanwhile (a child must not stop on a full pipe) and
+    /// once more after the child ended: all it wrote is then in them. What
+    /// a process it started writes later is read at a later point; the
+    /// wait does not wait for it (natively `waitpid` returns at once).
     fn wait(&mut self, pid: i64, nohang: i64) -> R<Val> {
         use std::os::unix::process::ExitStatusExt;
-        let st = match self.children.get_mut(&pid) {
-            None => None,
-            Some(c) if nohang != 0 => Some(c.proc.try_wait().map(|s| s.ok_or(()))),
-            Some(c) => Some(c.proc.wait().map(Ok)),
-        };
-        let Some(st) = st else {
-            return Ok(Val::I(self.failed(-ECHILD)));
-        };
-        let st = match st {
-            Ok(Ok(s)) => s,
-            Ok(Err(())) => return Ok(Val::I(1)),
-            Err(e) => return Ok(Val::I(self.failed(neg(&e)))),
-        };
-        if let Some(c) = self.children.remove(&pid) {
-            if let Some(h) = c.out {
-                let b = h.join().unwrap_or_default();
-                self.out.extend_from_slice(&b);
+        let mut pause = std::time::Duration::from_millis(1);
+        let st = loop {
+            self.drain_collectors();
+            let polling = !self.collectors.is_empty();
+            let r = match self.children.get_mut(&pid) {
+                None => return Ok(Val::I(self.failed(-ECHILD))),
+                Some(c) if nohang != 0 || polling => c.proc.try_wait(),
+                Some(c) => c.proc.wait().map(Some),
+            };
+            match r {
+                Err(e) => return Ok(Val::I(self.failed(neg(&e)))),
+                Ok(Some(s)) => break s,
+                Ok(None) if nohang != 0 => return Ok(Val::I(1)),
+                Ok(None) => {
+                    std::thread::sleep(pause);
+                    pause = (pause * 2).min(POLL_MAX);
+                }
             }
-            if let Some(h) = c.err {
-                let b = h.join().unwrap_or_default();
-                self.err.extend_from_slice(&b);
-            }
-        }
+        };
+        self.children.remove(&pid);
+        self.drain_collectors();
         match st.signal() {
             Some(sig) => {
                 self.os_result[0] = -1;
@@ -431,12 +442,68 @@ impl Interp<'_> {
         Ok(Val::I(0))
     }
 
+    /// Reads what the collecting pipes hold now into the program's output
+    /// and error; a pipe whose writers have all ended is closed.
+    pub(super) fn drain_collectors(&mut self) {
+        use std::io::{ErrorKind, Read};
+        let mut buf = [0u8; 16384];
+        let mut i = 0;
+        while i < self.collectors.len() {
+            let c = &mut self.collectors[i];
+            let open = loop {
+                match c.file.read(&mut buf) {
+                    Ok(0) => break false,
+                    Ok(n) if c.err => self.err.extend_from_slice(&buf[..n]),
+                    Ok(n) => self.out.extend_from_slice(&buf[..n]),
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break true,
+                    Err(_) => break false,
+                }
+            };
+            if open {
+                i += 1;
+            } else {
+                self.collectors.remove(i);
+            }
+        }
+    }
+
+    /// At the end of the run: reads the collecting pipes, reaps the
+    /// children that ended, and hands the children that still run and the
+    /// pipes that processes may still write to a detached thread, so that
+    /// a long-lived host (the REPL, the test harness) keeps no zombie and
+    /// no writer gets `SIGPIPE`. What they write after the run is dropped.
+    pub(super) fn finish_children(&mut self) {
+        self.drain_collectors();
+        let mut running = Vec::new();
+        for (_, mut c) in std::mem::take(&mut self.children) {
+            if !matches!(c.proc.try_wait(), Ok(Some(_))) {
+                running.push(c.proc);
+            }
+        }
+        self.drain_collectors();
+        let pipes = std::mem::take(&mut self.collectors);
+        if running.is_empty() && pipes.is_empty() {
+            return;
+        }
+        // If the thread cannot start, the children stay unreaped.
+        let _ = std::thread::Builder::new()
+            .name("cirka-reaper".into())
+            .spawn(move || reap(running, pipes));
+    }
     /// `cirka_os_kill`: sends the signal `sig` to the process `pid`: 0 or
     /// `-errno`. A signal to the process that runs the interpreter, or to
     /// a group of processes, would reach the test harness or the REPL as
     /// well: it needs a native build.
     fn kill(&mut self, pid: i64, sig: i64) -> R<Val> {
-        if pid <= 0 || pid == i64::from(std::process::id()) {
+        // C's `pid_t` is 32 bits: the native runtime passes `pid as c_int`,
+        // so the guard looks at what `kill` would see. On Linux a thread
+        // id of this process names the whole process too.
+        let p = pid as i32;
+        if p <= 0
+            || i64::from(p) == i64::from(std::process::id())
+            || std::path::Path::new(&format!("/proc/self/task/{p}")).exists()
+        {
             return Err(self.unsupported(
                 "cirka_os_kill",
                 "a signal to this process or to a process group would reach the process \
@@ -449,7 +516,7 @@ impl Interp<'_> {
             "kill",
             cirka_core::CTypes(&[]),
             &sig_ty,
-            &[crate::ffi::Arg::I(pid), crate::ffi::Arg::I(sig)],
+            &[crate::ffi::Arg::I(i64::from(p)), crate::ffi::Arg::I(sig)],
         );
         let r = match r {
             Ok(crate::ffi::Ret::I(0)) => 0,
@@ -468,7 +535,9 @@ impl Interp<'_> {
     /// one pipe while the child waits on another; closes them. What `out`
     /// gave followed by what `err` gave, the length of the first part as
     /// result 0. A child that stops reading its input does not end the
-    /// program: the rest of the input is dropped (Rust ignores `SIGPIPE`).
+    /// program: the rest of the input is dropped (natively the call blocks
+    /// `SIGPIPE`; here the write fails with `EPIPE`, which is ignored).
+    /// `errno` is `EAGAIN` if a thread for a stream could not start.
     fn communicate(&mut self, a: &[Val]) -> R<Val> {
         use std::io::Write;
         let input = self.bytes(a[3])?.clone();
@@ -477,25 +546,72 @@ impl Interp<'_> {
             _ => None,
         };
         let (inp, out, err) = (take(a[0]), take(a[1]), take(a[2]));
-        let (o, e) = std::thread::scope(|s| {
+        let (o, e, failed) = std::thread::scope(|s| {
+            let thread = || std::thread::Builder::new().name("cirka-communicate".into());
             let hw = inp.map(|mut f| {
-                s.spawn(move || {
+                thread().spawn_scoped(s, move || {
                     let _ = f.write_all(&input);
                 })
             });
-            let ho = out.map(|f| s.spawn(move || read_all(f)));
-            let he = err.map(|f| s.spawn(move || read_all(f)));
-            let o = ho.map(|h| h.join().unwrap_or_default()).unwrap_or_default();
-            let e = he.map(|h| h.join().unwrap_or_default()).unwrap_or_default();
-            if let Some(h) = hw {
-                let _ = h.join();
+            let ho = out.map(|f| thread().spawn_scoped(s, move || read_all(f)));
+            let he = err.map(|f| thread().spawn_scoped(s, move || read_all(f)));
+            let mut failed = false;
+            let o = match ho {
+                Some(Ok(h)) => h.join().unwrap_or_default(),
+                Some(Err(_)) => {
+                    failed = true;
+                    Vec::new()
+                }
+                None => Vec::new(),
+            };
+            let e = match he {
+                Some(Ok(h)) => h.join().unwrap_or_default(),
+                Some(Err(_)) => {
+                    failed = true;
+                    Vec::new()
+                }
+                None => Vec::new(),
+            };
+            match hw {
+                Some(Ok(h)) => {
+                    let _ = h.join();
+                }
+                Some(Err(_)) => failed = true,
+                None => {}
             }
-            (o, e)
+            (o, e, failed)
         });
         self.os_result[0] = o.len() as i64;
-        self.errno = 0;
+        self.errno = if failed { EAGAIN } else { 0 };
         let mut all = o;
         all.extend_from_slice(&e);
         Ok(self.bytes_from(all))
+    }
+}
+
+/// The reaper of a finished run: reaps `running` while reading `pipes`
+/// (a child must not stop on a full pipe), then reads the pipes that
+/// processes still hold to their ends. What it reads is dropped.
+fn reap(mut running: Vec<std::process::Child>, mut pipes: Vec<Collector>) {
+    use std::io::{ErrorKind, Read};
+    let mut buf = [0u8; 16384];
+    let mut pause = std::time::Duration::from_millis(1);
+    while !running.is_empty() {
+        pipes.retain_mut(|c| loop {
+            match c.file.read(&mut buf) {
+                Ok(0) => break false,
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => break e.kind() == ErrorKind::WouldBlock,
+            }
+        });
+        running.retain_mut(|p| !matches!(p.try_wait(), Ok(Some(_)) | Err(_)));
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(std::time::Duration::from_secs(1));
+    }
+    for c in pipes {
+        if crate::ffi::set_nonblocking(c.file.as_fd(), false).is_ok() {
+            read_all(c.file);
+        }
     }
 }

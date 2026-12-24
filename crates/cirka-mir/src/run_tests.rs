@@ -42,29 +42,26 @@ impl std::io::Read for Chunks {
     }
 }
 
-/// A writer that records what reaches stdout (`err` false) or stderr;
-/// consecutive writes to one stream make one event.
+/// A writer that records what reaches stdout (`err` false) or stderr:
+/// one event per write, so that every flush shows. With `gone`, every
+/// write fails as on a pipe whose reader has gone.
 struct Record {
     log: Log,
     err: bool,
+    gone: bool,
 }
 
 impl std::io::Write for Record {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-        let mut log = self.log.lock().unwrap();
-        let same = matches!(
-            (log.last(), self.err),
-            (Some(Event::Out(_)), false) | (Some(Event::Err(_)), true)
-        );
-        if same {
-            if let Some(Event::Out(v) | Event::Err(v)) = log.last_mut() {
-                v.extend_from_slice(b);
-            }
-        } else if self.err {
-            log.push(Event::Err(b.to_vec()));
-        } else {
-            log.push(Event::Out(b.to_vec()));
+        if self.gone {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
         }
+        let e = if self.err {
+            Event::Err(b.to_vec())
+        } else {
+            Event::Out(b.to_vec())
+        };
+        self.log.lock().unwrap().push(e);
         Ok(b.len())
     }
 
@@ -73,8 +70,15 @@ impl std::io::Write for Record {
     }
 }
 
-/// Streams that read `input` one chunk at a time and record into `log`.
+/// Streams that read `input` one chunk at a time and record into `log`,
+/// none of them a terminal.
 fn streams(input: &[&[u8]], log: &Log) -> Io<'static> {
+    streams_with(input, log, [false; 3], false)
+}
+
+/// As [`streams`], with the terminal flags `terminal` and, with `gone`,
+/// a stdout whose reader has gone.
+fn streams_with(input: &[&[u8]], log: &Log, terminal: [bool; 3], gone: bool) -> Io<'static> {
     Io::Streamed(Streams {
         stdin: Box::new(Chunks {
             chunks: input.iter().map(|c| c.to_vec()).collect(),
@@ -83,12 +87,36 @@ fn streams(input: &[&[u8]], log: &Log) -> Io<'static> {
         stdout: Box::new(Record {
             log: log.clone(),
             err: false,
+            gone,
         }),
         stderr: Box::new(Record {
             log: log.clone(),
             err: true,
+            gone: false,
         }),
+        terminal,
     })
+}
+
+/// The events of a streamed run of `m` in `mode` with `input`.
+fn events_of(m: &Module, mode: RunMode, input: &[&[u8]], terminal: [bool; 3]) -> Vec<Event> {
+    let log = Log::default();
+    let r = execute::<&str>(m, mode, &[], streams_with(input, &log, terminal, false), u64::MAX)
+        .unwrap();
+    assert_eq!(r.exit_code, 0, "{mode:?}");
+    std::mem::take(&mut *log.lock().unwrap())
+}
+
+/// The diagnostic of a run of `src` in both modes, which must name `what`
+/// and ask for a native build.
+fn needs_native_build(src: &str, what: &str) {
+    let m = module(src);
+    for mode in MODES {
+        let e = execute::<&str>(&m, mode, &[], Io::Captured(b""), u64::MAX).unwrap_err();
+        assert!(e.contains(&format!("`{what}`")), "{mode:?}: {e}");
+        assert!(e.contains("`cirka build` / `achc build`"), "{mode:?}: {e}");
+        assert!(!e.contains("memory fault"), "{mode:?}: {e}");
+    }
 }
 
 const MODES: [RunMode; 2] = [RunMode::Safe, RunMode::Fast];
@@ -298,4 +326,311 @@ entry:
         assert_eq!(r.leaked, 0);
     }
     assert_eq!(std::env::current_dir().unwrap(), before);
+}
+
+/// A newline alone does not flush stdout: what is written before a read
+/// reaches the writer as one chunk.
+#[test]
+fn a_newline_alone_does_not_flush() {
+    let m = module(
+        r#"
+extern fn cirka_write_bytes(ptr) -> void
+extern fn cirka_read_byte() -> i64
+
+fn main() -> i64 {
+entry:
+  let _ = extern cirka_write_bytes("a\n")
+  let _ = extern cirka_write_bytes("b? ")
+  let c = extern cirka_read_byte()
+  let _ = extern cirka_write_bytes("c")
+  ret 0
+}
+"#,
+    );
+    for mode in MODES {
+        assert_eq!(
+            events_of(&m, mode, &[b"x"], [false; 3]),
+            [
+                Event::Out(b"a\nb? ".to_vec()),
+                Event::Read(b"x".to_vec()),
+                Event::Out(b"c".to_vec()),
+            ],
+            "{mode:?}"
+        );
+    }
+}
+
+/// `cirka_flush` writes out what is pending.
+#[test]
+fn cirka_flush_splits_the_output() {
+    let m = module(
+        r#"
+extern fn cirka_write_bytes(ptr) -> void
+extern fn cirka_flush() -> void
+
+fn main() -> i64 {
+entry:
+  let _ = extern cirka_write_bytes("x")
+  let _ = extern cirka_flush()
+  let _ = extern cirka_write_bytes("y")
+  ret 0
+}
+"#,
+    );
+    for mode in MODES {
+        assert_eq!(
+            events_of(&m, mode, &[], [false; 3]),
+            [Event::Out(b"x".to_vec()), Event::Out(b"y".to_vec())],
+            "{mode:?}"
+        );
+    }
+}
+
+/// 64 KiB pending are written out.
+#[test]
+fn a_full_buffer_is_written_out() {
+    let m = module(
+        r#"
+extern fn cirka_write_bytes(ptr) -> void
+
+fn main() -> i64 {
+entry:
+  jump loop(0)
+loop(i: i64):
+  let c = prim lt(i, 7000)
+  switch c { 1 => body, default => done }
+body:
+  let _ = extern cirka_write_bytes("0123456789")
+  let i1 = prim add(i, 1)
+  jump loop(i1)
+done:
+  ret 0
+}
+"#,
+    );
+    for mode in MODES {
+        let lens: Vec<usize> = events_of(&m, mode, &[], [false; 3])
+            .iter()
+            .map(|e| match e {
+                Event::Out(b) => b.len(),
+                _ => panic!("{e:?}"),
+            })
+            .collect();
+        assert_eq!(lens, [65540, 4460], "{mode:?}");
+    }
+}
+
+/// aCHC's handles start in line mode on a terminal (as the native
+/// `cirka_std_mode`): a newline then flushes; otherwise it does not.
+#[test]
+fn a_terminal_is_line_buffered() {
+    let m = module(
+        r#"
+extern fn cirka_std_put_char(i64, i64) -> i64
+
+fn main() -> i64 {
+entry:
+  let _ = extern cirka_std_put_char(1, 97)
+  let _ = extern cirka_std_put_char(1, 10)
+  let _ = extern cirka_std_put_char(1, 98)
+  ret 0
+}
+"#,
+    );
+    for mode in MODES {
+        assert_eq!(
+            events_of(&m, mode, &[], [true; 3]),
+            [Event::Out(b"a\n".to_vec()), Event::Out(b"b".to_vec())],
+            "{mode:?}"
+        );
+        assert_eq!(
+            events_of(&m, mode, &[], [false; 3]),
+            [Event::Out(b"a\nb".to_vec())],
+            "{mode:?}"
+        );
+    }
+}
+
+/// A stdout whose reader has gone ends the program by `SIGPIPE`, as
+/// natively (exit code 128 + 13).
+#[test]
+fn a_broken_stdout_ends_by_sigpipe() {
+    let m = module(
+        r#"
+extern fn cirka_write_bytes(ptr) -> void
+extern fn cirka_flush() -> void
+
+fn main() -> i64 {
+entry:
+  let _ = extern cirka_write_bytes("a")
+  let _ = extern cirka_flush()
+  let _ = extern cirka_write_bytes("b")
+  ret 0
+}
+"#,
+    );
+    for mode in MODES {
+        let log = Log::default();
+        let r = execute::<&str>(&m, mode, &[], streams_with(&[], &log, [false; 3], true), u64::MAX)
+            .unwrap();
+        assert_eq!(r.exit_code, 141, "{mode:?}");
+        assert!(!r.orderly);
+    }
+}
+
+/// So does a write to a pipe whose reader has ended (`cirka_fd_write`);
+/// what stdout buffered after its last flush is lost with the program.
+#[test]
+fn a_write_to_a_closed_pipe_ends_by_sigpipe() {
+    let m = module(
+        r#"
+extern fn cirka_write_bytes(ptr) -> void
+extern fn cirka_flush() -> void
+extern fn cirka_os_spawn(ptr, i64) -> i64
+extern fn cirka_os_result(i64) -> i64
+extern fn cirka_os_wait(i64, i64) -> i64
+extern fn cirka_fd_write(i64, ptr) -> i64
+
+fn main() -> i64 {
+entry:
+  let _ = extern cirka_write_bytes("before\n")
+  let _ = extern cirka_flush()
+  let pid = extern cirka_os_spawn("true", 41)
+  let fd = extern cirka_os_result(0)
+  let w = extern cirka_os_wait(pid, 0)
+  let _ = extern cirka_write_bytes("lost\n")
+  let r = extern cirka_fd_write(fd, "x")
+  let s = prim add(r, w)
+  ret s
+}
+"#,
+    );
+    for mode in MODES {
+        let r = execute::<&str>(&m, mode, &[], Io::Captured(b""), u64::MAX).unwrap();
+        assert_eq!((r.stdout.as_str(), r.exit_code), ("before\n", 141), "{mode:?}");
+        assert!(!r.orderly);
+    }
+}
+
+/// A wait returns when the child ends, though a process it started still
+/// holds the inherited output: all the child wrote is there.
+#[test]
+fn a_wait_does_not_wait_for_descendants() {
+    let m = module(
+        r#"
+extern fn cirka_os_spawn(ptr, i64) -> i64
+extern fn cirka_os_wait(i64, i64) -> i64
+
+fn main() -> i64 {
+entry:
+  let pid = extern cirka_os_spawn("sh\0-c\0sleep 5 & echo hi", 0)
+  let w = extern cirka_os_wait(pid, 0)
+  ret w
+}
+"#,
+    );
+    for mode in MODES {
+        let t = std::time::Instant::now();
+        let r = execute::<&str>(&m, mode, &[], Io::Captured(b""), u64::MAX).unwrap();
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{mode:?}");
+        assert_eq!((r.stdout.as_str(), r.exit_code), ("hi\n", 0), "{mode:?}");
+    }
+}
+
+/// A signal that would reach the process that runs the interpreter (its
+/// own id, a process group, every process), also through the 32-bit
+/// `pid_t` that C sees, needs a native build.
+#[test]
+fn kill_never_reaches_the_host() {
+    let own = i64::from(std::process::id());
+    for (pid, sig) in [(0, 15), (-1, 0), (4294967295, 0), (4294967296 + own, 0), (own, 0)] {
+        needs_native_build(
+            &format!(
+                "extern fn cirka_os_kill(i64, i64) -> i64\n\
+                 fn main() -> i64 {{\nentry:\n  let r = extern cirka_os_kill({pid}, {sig})\n  \
+                 ret r\n}}\n"
+            ),
+            "cirka_os_kill",
+        );
+    }
+}
+
+/// Threads need a native build.
+#[test]
+fn threads_need_a_native_build() {
+    needs_native_build(
+        "extern fn cirka_thread_spawn(ptr) -> ptr\n\
+         fn main() -> i64 {\nentry:\n  let t = extern cirka_thread_spawn(\"x\")\n  drop t\n  \
+         ret 0\n}\n",
+        "cirka_thread_spawn",
+    );
+}
+
+/// So do a C function of no loaded library and a signature beyond 16
+/// stack words.
+#[test]
+fn foreign_calls_beyond_the_dynamic_path_need_a_native_build() {
+    needs_native_build(
+        "extern fn no_such_function_xyz(i64) -> i64 as c(i64) -> i64\n\
+         fn main() -> i64 {\nentry:\n  let r = extern no_such_function_xyz(1)\n  ret r\n}\n",
+        "no_such_function_xyz",
+    );
+    let n = 23;
+    let src = format!(
+        "extern fn labs({}) -> i64 as c({}) -> i64\n\
+         fn main() -> i64 {{\nentry:\n  let r = extern labs({})\n  ret r\n}}\n",
+        vec!["i64"; n].join(", "),
+        vec!["i64"; n].join(", "),
+        vec!["1"; n].join(", "),
+    );
+    needs_native_build(&src, "labs");
+}
+
+/// After `cirka_os_chdir`, C would use the host's working directory: a C
+/// call needs a native build then, and works before.
+#[test]
+fn c_after_chdir_needs_a_native_build() {
+    let labs = "extern fn labs(i64) -> i64 as c(i64) -> i64\n";
+    let m = module(&format!(
+        "{labs}fn main() -> i64 {{\nentry:\n  let x = extern labs(-3)\n  ret x\n}}\n"
+    ));
+    for mode in MODES {
+        let r = execute::<&str>(&m, mode, &[], Io::Captured(b""), u64::MAX).unwrap();
+        assert_eq!(r.exit_code, 3);
+    }
+    if std::env::current_dir().ok().as_deref() == Some(std::path::Path::new("/")) {
+        return;
+    }
+    needs_native_build(
+        &format!(
+            "{labs}extern fn cirka_os_chdir(ptr) -> i64\n\
+             fn main() -> i64 {{\nentry:\n  let r = extern cirka_os_chdir(\"/\")\n  \
+             let x = extern labs(-3)\n  let s = prim add(r, x)\n  ret s\n}}\n"
+        ),
+        "labs",
+    );
+}
+
+/// The host name is the kernel's.
+#[test]
+fn the_host_name_is_the_kernels() {
+    let want = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    let m = module(
+        r#"
+extern fn cirka_os_hostname() -> ptr
+extern fn cirka_write_bytes(ptr) -> void
+
+fn main() -> i64 {
+entry:
+  let h = extern cirka_os_hostname()
+  let _ = extern cirka_write_bytes(h)
+  drop h
+  ret 0
+}
+"#,
+    );
+    for mode in MODES {
+        let r = execute::<&str>(&m, mode, &[], Io::Captured(b""), u64::MAX).unwrap();
+        assert_eq!(r.stdout, want.trim_end_matches('\n'), "{mode:?}");
+    }
 }

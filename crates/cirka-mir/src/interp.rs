@@ -118,6 +118,10 @@ pub struct Streams {
     pub stdin: Box<dyn std::io::Read + Send>,
     pub stdout: Box<dyn std::io::Write + Send>,
     pub stderr: Box<dyn std::io::Write + Send>,
+    /// Whether stdin, stdout and stderr are terminals: the buffering modes
+    /// of aCHC's handles start as the native runtime's (`cirka_std_mode`:
+    /// line for a terminal, else block; none for stderr).
+    pub terminal: [bool; 3],
 }
 
 /// Where the standard streams of a run go.
@@ -164,6 +168,9 @@ impl RunMode {
 /// The size of the native runtime's stdout buffer: a streamed run writes
 /// the output out when this much is pending (`io.rs` of `cirka-runtime`).
 const OUT_BUF: usize = 1 << 16;
+
+/// The `errno` of a write whose reader is gone.
+const EPIPE: i64 = 32;
 
 /// A runtime error detected by the interpreter (memory safety violation).
 #[derive(Debug)]
@@ -314,6 +321,18 @@ pub struct Interp<'m> {
     /// the interpreter lacks): the run ends with this message instead of
     /// a memory fault.
     unsupported: Option<String>,
+    /// The pipes that collect what children write to the streams they
+    /// inherit (`os.rs`).
+    collectors: Vec<os::Collector>,
+    /// Whether a write found its reader gone (`EPIPE`): the native runtime
+    /// does not ignore `SIGPIPE`, so the program ends by signal 13 after
+    /// the runtime function that wrote.
+    broken: bool,
+    /// In a captured run: how much of `out` the native runtime would have
+    /// written out by now, and the length of `err` at the last runtime
+    /// function (a write to stderr flushes stdout).
+    out_mark: usize,
+    err_seen: usize,
 }
 
 const STATIC: i64 = 0;
@@ -362,6 +381,10 @@ impl<'m> Interp<'m> {
             os_result: [0; 6],
             children: HashMap::new(),
             unsupported: None,
+            collectors: Vec::new(),
+            broken: false,
+            out_mark: 0,
+            err_seen: 0,
         }
     }
 
@@ -378,6 +401,15 @@ impl<'m> Interp<'m> {
         Exit::Fault(Fault(msg))
     }
 
+    /// Whether the program changed its working directory away from the
+    /// process's (`cirka_os_chdir`), which C still uses.
+    fn cwd_moved(&self) -> bool {
+        let Some(d) = &self.cwd else {
+            return false;
+        };
+        std::env::current_dir().ok().as_ref() != Some(d)
+    }
+
     // ---- streamed I/O (06-ir.md §2.7) ----
 
     /// Writes the pending stdout out (a streamed run), as the native
@@ -387,9 +419,12 @@ impl<'m> Interp<'m> {
         if let Some(io) = self.io.as_mut()
             && !self.out.is_empty()
         {
-            // The native runtime ignores failed writes too.
-            let _ = io.stdout.write_all(&self.out);
-            let _ = io.stdout.flush();
+            // The native runtime ignores failed writes, but a reader that
+            // is gone ends it by `SIGPIPE`.
+            let r = io.stdout.write_all(&self.out).and_then(|()| io.stdout.flush());
+            if r.is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) {
+                self.broken = true;
+            }
             self.out.clear();
         }
     }
@@ -404,8 +439,10 @@ impl<'m> Interp<'m> {
         }
         self.flush_out();
         if let Some(io) = self.io.as_mut() {
-            let _ = io.stderr.write_all(&self.err);
-            let _ = io.stderr.flush();
+            let r = io.stderr.write_all(&self.err).and_then(|()| io.stderr.flush());
+            if r.is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) {
+                self.broken = true;
+            }
             self.err.clear();
         }
     }
@@ -417,23 +454,43 @@ impl<'m> Interp<'m> {
     /// aCHC's handles (`how & 1`, an unbuffered handle, a newline on a
     /// line-buffered one) and before stderr; a newline alone does not
     /// flush it (`io.rs`).
+    ///
+    /// A captured run only marks how much of `out` would be written out
+    /// (`out_mark`): an end by `SIGPIPE` loses the rest, as natively.
     fn pump(&mut self, name: &str, a: &[Val]) {
         if self.io.is_none() {
+            if self.err.len() != self.err_seen
+                || self.out.len() - self.out_mark >= OUT_BUF
+                || self.flushes(name, a)
+            {
+                self.out_mark = self.out.len();
+            }
+            self.err_seen = self.err.len();
             return;
         }
+        // What children wrote meanwhile shows as it comes.
+        if !self.collectors.is_empty() {
+            self.drain_collectors();
+        }
+        let flush = self.flushes(name, a);
+        self.flush_err();
+        if flush || self.out.len() >= OUT_BUF {
+            self.flush_out();
+        }
+    }
+
+    /// Whether the runtime function `name` with the arguments `a` flushes
+    /// stdout natively (besides a full buffer and a write to stderr).
+    fn flushes(&self, name: &str, a: &[Val]) -> bool {
         let arg = |i: usize| a.get(i).map_or(0, |v| v.int());
         let line_flush = |mode: i64, c: i64| mode == 0 || (mode == 1 && c == 10);
-        let flush = match name {
+        match name {
             "cirka_flush" => true,
             "cirka_fd_write" => arg(0) == 1,
             "cirka_put_commit" | "cirka_put_word" => arg(0) == 1 && arg(3) & 1 != 0,
             "cirka_put_char" => arg(0) == 1 && line_flush(arg(1), arg(2)),
             "cirka_std_put_char" => arg(0) == 1 && line_flush(self.std_mode[1], arg(1)),
             _ => false,
-        };
-        self.flush_err();
-        if flush || self.out.len() >= OUT_BUF {
-            self.flush_out();
         }
     }
 
@@ -760,6 +817,7 @@ impl<'m> Interp<'m> {
         let code = match self.exit_code(r, &mut orderly) {
             Ok(c) => c,
             Err(Fault(f)) => {
+                self.finish_children();
                 self.flush_err();
                 self.flush_out();
                 if let Some(msg) = self.unsupported.take() {
@@ -777,9 +835,18 @@ impl<'m> Interp<'m> {
             return Err("memory fault in the cycle collector".into());
         }
         let leaked = self.count_leaks();
-        // A streamed run writes out the rest, as the runtime's exit does.
+        // What children wrote to the streams they inherit, and in a
+        // streamed run the rest of the output, as the runtime's exit
+        // writes it; a reader that is gone ends the program by `SIGPIPE`.
+        self.finish_children();
         self.flush_err();
         self.flush_out();
+        let code = if self.broken {
+            orderly = false;
+            signal_status(13)
+        } else {
+            code
+        };
         Ok(RunResult {
             stdout: String::from_utf8_lossy(&self.out).into_owned(),
             stderr: String::from_utf8_lossy(&self.err).into_owned(),
@@ -1387,6 +1454,14 @@ impl<'m> Interp<'m> {
             (ExternKind::Call, None) => {
                 let r = self.external(&d.name, vals);
                 self.pump(&d.name, vals);
+                // The program ends where it is, as natively by the signal
+                // (live objects are not leaks then).
+                if self.broken {
+                    self.broken = false;
+                    // The signal loses what stdout still buffers.
+                    self.out.truncate(self.out_mark);
+                    return Err(Exit::Signal(13));
+                }
                 match r {
                     // The runtime's byte operations report a range
                     // out of bounds as a catchable error.
@@ -1409,6 +1484,15 @@ impl<'m> Interp<'m> {
                 ));
             }
             (_, None) => return fault(format!("extern {} without a C signature", d.name)),
+            // C sees the process's working directory, which the program's
+            // is no longer (06-ir.md §2.7): a relative path would reach the
+            // host's files.
+            (_, Some(_)) if self.cwd_moved() => {
+                return Err(self.unsupported(
+                    &d.name,
+                    "after `cirka_os_chdir`, C would use the working directory of the process                      that runs the interpreter",
+                ));
+            }
             (kind, Some(sig)) => {
                 let a: Vec<crate::ffi::Arg> = vals
                     .iter()
@@ -2352,8 +2436,9 @@ impl<'m> Interp<'m> {
                 Ok(Val::I(self.obj(p)?.fields.len() as i64))
             }
             // The interpreter runs one thread (05-runtime.md §9.7).
-            "cirka_thread_spawn" | "cirka_thread_join" => Err(Exit::Panic(
-                "threads are not supported by the MIR interpreter".into(),
+            "cirka_thread_spawn" | "cirka_thread_join" => Err(self.unsupported(
+                name,
+                "the interpreter and the VM run on one thread",
             )),
             "cirka_thread_id" | "cirka_cpu_count" => Ok(Val::I(1)),
             "cirka_thread_yield" => Ok(Val::I(0)),
@@ -2499,12 +2584,16 @@ impl Interp<'_> {
                 self.err.extend_from_slice(d);
                 0
             }
-            _ => match self.files.get_mut(&fd) {
-                None => -9,
-                Some(f) => f
-                    .write_all(d)
-                    .map_or_else(|e| -i64::from(e.raw_os_error().unwrap_or(5)), |_| 0),
-            },
+            _ => {
+                let r = match self.files.get_mut(&fd) {
+                    None => -9,
+                    Some(f) => f
+                        .write_all(d)
+                        .map_or_else(|e| -i64::from(e.raw_os_error().unwrap_or(5)), |_| 0),
+                };
+                self.broken |= r == -EPIPE;
+                r
+            }
         }
     }
 
@@ -2696,7 +2785,7 @@ impl Interp<'_> {
             "cirka_fd_write" => (|| {
                 let fd = a[0].int();
                 let b = self.bytes(a[1])?.clone();
-                Ok(Val::I(match fd {
+                let r = match fd {
                     1 => {
                         self.out.extend_from_slice(&b);
                         0
@@ -2709,7 +2798,10 @@ impl Interp<'_> {
                         None => -9,
                         Some(f) => f.write_all(&b).map_or_else(|e| -os(&e), |_| 0),
                     },
-                }))
+                };
+                // Natively `SIGPIPE` ends the program (05-runtime.md §7).
+                self.broken |= r == -EPIPE;
+                Ok(Val::I(r))
             })(),
             "cirka_fd_close" => Ok(Val::I(match self.files.remove(&a[0].int()) {
                 Some(_) => 0,
@@ -2991,7 +3083,11 @@ pub fn execute<A: AsRef<[u8]> + Sync>(
                 let mut it = Interp::new(m).with_args(args);
                 match io {
                     Io::Captured(stdin) => it.stdin = stdin.to_vec(),
-                    Io::Streamed(st) => it.io = Some(st),
+                    Io::Streamed(st) => {
+                        let mode = |tty: bool| if tty { 1 } else { 2 };
+                        it.std_mode = [mode(st.terminal[0]), mode(st.terminal[1]), 0];
+                        it.io = Some(st);
+                    }
                 }
                 it.fuel = fuel;
                 if let Some(p) = prog {

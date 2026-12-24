@@ -151,10 +151,16 @@ fn main() -> ExitCode {
             }
         }
         "exec" => {
+            use std::io::IsTerminal;
             let io = cirka_mir::Io::Streamed(cirka_mir::Streams {
                 stdin: Box::new(std::io::stdin()),
                 stdout: Box::new(std::io::stdout()),
                 stderr: Box::new(std::io::stderr()),
+                terminal: [
+                    std::io::stdin().is_terminal(),
+                    std::io::stdout().is_terminal(),
+                    std::io::stderr().is_terminal(),
+                ],
             });
             match cirka_mir::execute(&m, mode, prog_args.as_slice(), io, u64::MAX) {
                 Ok(r) => ExitCode::from(r.exit_code as u8),
