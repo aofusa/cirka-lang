@@ -7,17 +7,23 @@
 //! - Both are reference counted and thread-safe: the first init sets the
 //!   runtime up, the last shutdown tears it down, and init may start it
 //!   again afterwards, any number of times. A shutdown without an init is
-//!   a no-op that returns -1.
+//!   a no-op that returns [`NOT_INITIALIZED`]; one on a thread the runtime
+//!   started (a C callback on a Cirka thread or a pool worker) a no-op
+//!   that returns [`ON_RUNTIME_THREAD`].
 //! - The set-up makes the process multithreaded at once (`become_mt`):
 //!   the host may call Cirka code from any of its threads, which the
 //!   runtime cannot see being created. A host thread calls Cirka code only
 //!   after an init that happens before it; calling `cirka_rt_init` itself
 //!   suffices (the count is under a lock).
-//! - The tear-down waits for the threads the Cirka code started, stops the
-//!   thread pool, flushes the standard output and reports the statistics
-//!   and (debug flavour, `CIRKA_LEAK_CHECK=1`) the leaks, as the exit of an
-//!   executable does; then it returns instead of ending the process. The
-//!   heap, the evaluated CAFs and the TLS blocks stay for the next init.
+//! - The tear-down flushes the standard output and reports the statistics,
+//!   as the exit of an executable does, then returns instead of ending the
+//!   process. When no thread the Cirka code started still runs, it also
+//!   stops the thread pool and (debug flavour, `CIRKA_LEAK_CHECK=1`)
+//!   reports the leaks, and returns [`OK`]. Otherwise it waits for nothing
+//!   (as `start::finish`): the pool and the leak report are left alone,
+//!   since those threads use any object, and it returns
+//!   [`THREADS_RUNNING`]. The heap, the evaluated CAFs and the TLS blocks
+//!   stay for the next init.
 //! - No signal handler is installed and no thread with a big stack is
 //!   started: Cirka code runs on the caller's stack. The fatal paths
 //!   (`io::fatal`, a panic of the runtime, an uncaught Cirka exception)
@@ -26,6 +32,18 @@
 use crate::Global;
 use crate::sync::Mutex;
 use core::ffi::c_int;
+
+/// The results of `cirka_rt_init` and `cirka_rt_shutdown`
+/// (`include/cirka_lib.h`: `CIRKA_RT_*`).
+pub const OK: c_int = 0;
+/// A shutdown without an init: nothing done.
+pub const NOT_INITIALIZED: c_int = -1;
+/// A shutdown on a thread the runtime started: nothing done.
+pub const ON_RUNTIME_THREAD: c_int = -2;
+/// The last shutdown while threads the Cirka code started still run: the
+/// count is 0 and the output flushed, but the thread pool still runs and
+/// no leak report was made.
+pub const THREADS_RUNNING: c_int = 1;
 
 /// The number of users of the runtime (inits not yet shut down), under a
 /// lock that also orders the set-up and tear-down before every later init
@@ -43,7 +61,7 @@ impl Lifecycle {
         }
     }
 
-    /// One more user; the first runs `setup`. Returns 0.
+    /// One more user; the first runs `setup`. Returns [`OK`].
     pub(crate) fn init(&self, setup: impl FnOnce()) -> c_int {
         let _g = self.lock.lock();
         // SAFETY: the count under the lock.
@@ -52,25 +70,26 @@ impl Lifecycle {
             setup();
         }
         *n += 1;
-        0
+        OK
     }
 
-    /// One user fewer; the last runs `teardown`. Returns 0, or -1 without
-    /// doing anything when there is no user.
-    pub(crate) fn shutdown(&self, teardown: impl FnOnce()) -> c_int {
+    /// One user fewer; the last runs `teardown` and returns its result.
+    /// Returns [`OK`], or [`NOT_INITIALIZED`] without doing anything when
+    /// there is no user.
+    pub(crate) fn shutdown(&self, teardown: impl FnOnce() -> c_int) -> c_int {
         let _g = self.lock.lock();
         // SAFETY: the count under the lock.
         let n = unsafe { self.count.get() };
         match *n {
-            0 => -1,
+            0 => NOT_INITIALIZED,
             1 => {
-                teardown();
+                let r = teardown();
                 *n = 0;
-                0
+                r
             }
             _ => {
                 *n -= 1;
-                0
+                OK
             }
         }
     }
@@ -95,7 +114,7 @@ unsafe extern "C" {
     fn cirka_module_init();
 }
 
-/// Starts using the runtime (the first call sets it up). Returns 0.
+/// Starts using the runtime (the first call sets it up). Returns [`OK`].
 #[cfg(cirka_lib)]
 #[unsafe(no_mangle)]
 pub extern "C" fn cirka_rt_init() -> c_int {
@@ -103,11 +122,26 @@ pub extern "C" fn cirka_rt_init() -> c_int {
 }
 
 /// Stops using the runtime (the last call tears it down and returns).
-/// Returns 0, or -1 when the runtime is not initialized.
+/// Returns [`OK`], [`THREADS_RUNNING`], [`NOT_INITIALIZED`] or
+/// [`ON_RUNTIME_THREAD`].
 #[cfg(cirka_lib)]
 #[unsafe(no_mangle)]
 pub extern "C" fn cirka_rt_shutdown() -> c_int {
+    // A thread the runtime started is counted in `thread::running` and
+    // runs on the runtime's state: it cannot tear the runtime down.
+    if on_runtime_thread() {
+        return ON_RUNTIME_THREAD;
+    }
     RUNTIME.shutdown(teardown)
+}
+
+/// Whether the calling thread is one the runtime started (`spawn`, the
+/// thread pool): those set their stack bounds (`thread::enter_thread`),
+/// which a host thread's block leaves at 0 (05-runtime.md §9.2).
+#[cfg(cirka_lib)]
+fn on_runtime_thread() -> bool {
+    // SAFETY: the calling thread's own block.
+    unsafe { (*crate::tls::tls()).stack_lo != 0 }
 }
 
 /// The set-up of the first init: multithreaded from the start (a host
@@ -123,24 +157,27 @@ fn setup() {
 }
 
 /// The tear-down of the last shutdown: the end of an executable
-/// (`start::finish`) without the end of the process.
+/// (`start::finish`) without the end of the process. It does not wait
+/// for the threads the Cirka code started (one may never end): while one
+/// runs, the pool and the leak report are left alone.
 #[cfg(cirka_lib)]
-fn teardown() {
-    let mut spins = 0;
-    while crate::thread::running() > 0 {
-        crate::sync::backoff(&mut spins);
-    }
-    crate::evloop::stop_pool();
+fn teardown() -> c_int {
     crate::thread::wait_finishing();
+    let idle = crate::thread::running() == 0;
+    if idle {
+        crate::evloop::stop_pool();
+    }
     crate::io::flush();
     crate::cycles::finish();
-    report();
+    report(idle);
+    if idle { OK } else { THREADS_RUNNING }
 }
 
-/// The statistics (`CIRKA_STATS=1`) and the leak report (debug flavour,
+/// The statistics (`CIRKA_STATS=1`) and, when no thread of the runtime
+/// runs (`leak_check`), the leak report (debug flavour,
 /// `CIRKA_LEAK_CHECK=1`) of a tear-down, as `start::finish` prints them.
 #[cfg(cirka_lib)]
-fn report() {
+fn report(leak_check: bool) {
     use crate::{alloc, io, sys};
     if matches!(sys::env(c"CIRKA_STATS"), Some(b"1")) {
         let s = alloc::total_stats();
@@ -156,9 +193,12 @@ fn report() {
         io::ewrite_u64(s.array_copies);
         io::ewrite(b"\n");
     }
-    if cfg!(feature = "debug-rt") && matches!(sys::env(c"CIRKA_LEAK_CHECK"), Some(b"1")) {
-        // SAFETY: no thread of the runtime runs (waited for above); the
-        // host calls no Cirka code during the last shutdown.
+    if leak_check
+        && cfg!(feature = "debug-rt")
+        && matches!(sys::env(c"CIRKA_LEAK_CHECK"), Some(b"1"))
+    {
+        // SAFETY: no thread of the runtime runs (`leak_check`); the host
+        // calls no Cirka code during the last shutdown.
         let n = unsafe {
             crate::debug::clear_marks();
             crate::debug::leak_report(crate::start::caf_roots(), true)
@@ -173,7 +213,7 @@ fn report() {
 
 #[cfg(test)]
 mod tests {
-    use super::Lifecycle;
+    use super::{Lifecycle, NOT_INITIALIZED, OK, ON_RUNTIME_THREAD, THREADS_RUNNING};
     use std::cell::Cell;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -184,8 +224,11 @@ mod tests {
         let l = Lifecycle::new();
         let (ups, downs) = (Cell::new(0), Cell::new(0));
         let up = || ups.set(ups.get() + 1);
-        let down = || downs.set(downs.get() + 1);
-        assert_eq!(l.shutdown(down), -1);
+        let down = || {
+            downs.set(downs.get() + 1);
+            OK
+        };
+        assert_eq!(l.shutdown(down), NOT_INITIALIZED);
         assert_eq!(downs.get(), 0);
         for cycle in 1..=3 {
             assert_eq!(l.init(up), 0);
@@ -197,8 +240,52 @@ mod tests {
             assert_eq!((downs.get(), l.count()), (cycle - 1, 1));
             assert_eq!(l.shutdown(down), 0);
             assert_eq!((downs.get(), l.count()), (cycle, 0));
-            assert_eq!(l.shutdown(down), -1);
+            assert_eq!(l.shutdown(down), NOT_INITIALIZED);
             assert_eq!((ups.get(), downs.get()), (cycle, cycle));
+        }
+    }
+
+    /// The last shutdown returns what the tear-down returns
+    /// ([`THREADS_RUNNING`] while threads of the runtime run), and the
+    /// count is 0 all the same: the next init sets up again.
+    #[test]
+    fn the_last_shutdown_returns_the_teardowns_result() {
+        let l = Lifecycle::new();
+        let ups = Cell::new(0);
+        let up = || ups.set(ups.get() + 1);
+        assert_eq!(l.init(up), OK);
+        assert_eq!(l.init(up), OK);
+        assert_eq!(l.shutdown(|| -> i32 { unreachable!() }), OK);
+        assert_eq!(l.shutdown(|| THREADS_RUNNING), THREADS_RUNNING);
+        assert_eq!(l.count(), 0);
+        assert_eq!(l.shutdown(|| OK), NOT_INITIALIZED);
+        assert_eq!(l.init(up), OK);
+        assert_eq!(ups.get(), 2);
+        assert_eq!(l.shutdown(|| OK), OK);
+    }
+
+    /// The codes of `include/cirka_lib.h` are those of this module.
+    #[test]
+    fn header_codes_are_the_modules() {
+        let h = include_str!("../include/cirka_lib.h");
+        for (name, v) in [
+            ("OK", OK),
+            ("NOT_INITIALIZED", NOT_INITIALIZED),
+            ("ON_RUNTIME_THREAD", ON_RUNTIME_THREAD),
+            ("THREADS_RUNNING", THREADS_RUNNING),
+        ] {
+            let line = h
+                .lines()
+                .find(|l| l.starts_with(&format!("#define CIRKA_RT_{name} ")))
+                .unwrap_or_else(|| panic!("CIRKA_RT_{name} is not in cirka_lib.h"));
+            let n: i32 = line
+                .split_whitespace()
+                .last()
+                .unwrap()
+                .trim_matches(|c| c == '(' || c == ')')
+                .parse()
+                .unwrap();
+            assert_eq!(n, v, "{name}");
         }
     }
 
@@ -218,6 +305,7 @@ mod tests {
         let down = || {
             assert!(UP.swap(false, Ordering::SeqCst), "torn down twice");
             DOWNS.fetch_add(1, Ordering::SeqCst);
+            OK
         };
         std::thread::scope(|s| {
             for _ in 0..8 {
