@@ -6,6 +6,9 @@ const USAGE: &str =
     "usage: cirka <build|run|check|test> [options] FILE.cirka | DIR (with cirka.toml) | FILE.core
   --dump=rn,tt also writes the resolved program and the elaborated TT
   --time-passes prints how long each stage takes
+  --target=TRIPLE generates code for x86_64-unknown-linux-gnu (the default, or CIRKA_TARGET),
+       x86_64-apple-darwin, aarch64-apple-darwin or x86_64-pc-windows-msvc; for now the
+       others than the default build with --emit=llvm only
   --error-format=human|json writes the diagnostics as text (default) or as JSON lines on stderr
   --extern-items=all also checks the items of extern blocks that the program does not use
   --syntax=legacy|v2 chooses the syntax of the program's own modules, over `syntax` in its

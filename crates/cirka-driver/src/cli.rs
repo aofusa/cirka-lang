@@ -12,6 +12,7 @@
 //! flags: -O0|-O1|-O2  --release (= -O2)  --runtime=release|debug|tsan
 //!        --dump=core,core-opt,mir,mir-opt,llvm (+ frontend stages)  --build-dir=DIR
 //!        --emit=llvm|exe  -l<lib> / -L<dir> / -Wl,<args> (passed to the linker)
+//!        --target=TRIPLE | --target TRIPLE (over CIRKA_TARGET; ADR-242)
 //!        --unwind (the unwinding mode's code without a `catch`: measurements)
 //!        --error-format=human|json (diagnostics as text or JSON lines)
 //!        --NAME=VALUE (other options, checked by the frontend)
@@ -133,6 +134,14 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--unwind" => opts.unwind = true,
             "--emit=llvm" => emit_llvm = true,
             "--emit=exe" => emit_llvm = false,
+            "--target" => {
+                opts.target = Some(parse_target(
+                    it.next().ok_or("`--target` needs a target triple")?,
+                )?)
+            }
+            s if s.starts_with("--target=") => {
+                opts.target = Some(parse_target(&s["--target=".len()..])?)
+            }
             "-o" => output = Some(PathBuf::from(it.next().ok_or("`-o` needs a file name")?)),
             "--" => prog_args.extend(it.by_ref().cloned()),
             s if s.starts_with("--dump=") => {
@@ -223,6 +232,12 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         interp,
         watch,
     })
+}
+
+/// The target of `--target=<triple>` (ADR-242): one of the table of
+/// `cirka_codegen_llvm::target`, else an error that lists them.
+fn parse_target(triple: &str) -> Result<&'static cirka_codegen_llvm::Target, String> {
+    cirka_codegen_llvm::target::lookup(triple).map_err(|e| format!("--target: {e}"))
 }
 
 /// Stack of the compiling thread: the compilers recurse over deeply nested
@@ -540,6 +555,76 @@ mod tests {
 
     fn args(s: &str) -> Result<Args, String> {
         parse_args(&s.split_whitespace().map(String::from).collect::<Vec<_>>())
+    }
+
+    /// `--target <triple>` and `--target=<triple>` choose a target of the
+    /// table (ADR-242); without them `Options::target` is `None`
+    /// (`CIRKA_TARGET`). An unknown triple, or none, is an error that
+    /// lists the supported targets.
+    #[test]
+    fn target_option() {
+        let triple = |a: &Args| a.opts.target.map(|t| t.triple);
+        assert_eq!(triple(&args("build Main.cirka").unwrap()), None);
+        for t in &cirka_codegen_llvm::target::TARGETS {
+            let a = args(&format!(
+                "build --emit=llvm --target={} Main.cirka",
+                t.triple
+            ))
+            .unwrap();
+            assert_eq!(triple(&a), Some(t.triple));
+            assert_eq!(a.file, PathBuf::from("Main.cirka"));
+            let a = args(&format!("build --target {} Main.cirka", t.triple)).unwrap();
+            assert_eq!(triple(&a), Some(t.triple));
+            assert!(a.opts.frontend_flags.is_empty());
+        }
+        // The last one wins, as with the other options.
+        let a = args("build --target=x86_64-apple-darwin --target aarch64-apple-darwin M.cirka");
+        assert_eq!(triple(&a.unwrap()), Some("aarch64-apple-darwin"));
+        let e = args("build --target=riscv64gc-unknown-linux-gnu Main.cirka").unwrap_err();
+        assert!(
+            e.starts_with("--target: unknown target `riscv64gc-unknown-linux-gnu`"),
+            "{e}"
+        );
+        for t in &cirka_codegen_llvm::target::TARGETS {
+            assert!(e.contains(t.triple), "{e}");
+        }
+        assert!(
+            args("build --target=")
+                .unwrap_err()
+                .contains("unknown target ``")
+        );
+        assert_eq!(
+            args("build Main.cirka --target").unwrap_err(),
+            "`--target` needs a target triple"
+        );
+    }
+
+    /// A build for a target other than x86_64-unknown-linux-gnu cannot
+    /// link yet (the runtime runs on Linux only): the error says so and
+    /// points to `--emit=llvm`.
+    #[test]
+    fn other_targets_do_not_link_yet() {
+        use cirka_codegen_llvm::target::{default_target, find};
+        assert_eq!(pipeline::check_linkable(default_target()), Ok(()));
+        for t in [
+            "x86_64-apple-darwin",
+            "aarch64-apple-darwin",
+            "x86_64-pc-windows-msvc",
+        ] {
+            let e = pipeline::check_linkable(find(t).unwrap()).unwrap_err();
+            assert!(e.contains(&format!("`{t}`")), "{e}");
+            assert!(e.contains("--emit=llvm"), "{e}");
+        }
+        let cfg = |t: &str| Config {
+            target: t.to_string(),
+            ..Config::default()
+        };
+        assert_eq!(
+            pipeline::configured_target(&cfg("x86_64-pc-windows-msvc")).map(|t| t.triple),
+            Ok("x86_64-pc-windows-msvc")
+        );
+        let e = pipeline::configured_target(&cfg("i686-pc-windows-msvc")).unwrap_err();
+        assert!(e.starts_with("CIRKA_TARGET: unknown target"), "{e}");
     }
 
     #[test]

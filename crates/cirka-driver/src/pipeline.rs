@@ -101,6 +101,9 @@ pub struct Options {
     /// ([`Output::llvm`] is empty) unless `--dump=llvm` asks for it
     /// (FEAT-0309).
     pub skip_llvm: bool,
+    /// `--target=<triple>`: the target of the code (ADR-242). `None`:
+    /// `CIRKA_TARGET`, else x86_64-unknown-linux-gnu ([`Options::target`]).
+    pub target: Option<&'static cirka_codegen_llvm::Target>,
 }
 
 impl Options {
@@ -119,8 +122,47 @@ impl Options {
             unwind: false,
             error_format: ErrorFormat::Human,
             skip_llvm: false,
+            target: None,
         }
     }
+
+    /// The target of the code: `--target`, else `CIRKA_TARGET`, else
+    /// x86_64-unknown-linux-gnu (ADR-242). An unknown `CIRKA_TARGET` is an
+    /// error that lists the supported targets.
+    pub fn target(&self) -> Result<&'static cirka_codegen_llvm::Target, String> {
+        match self.target {
+            Some(t) => Ok(t),
+            None => configured_target(&Config::from_env()),
+        }
+    }
+}
+
+/// The target `CIRKA_TARGET` names (`Config::target`).
+pub fn configured_target(cfg: &Config) -> Result<&'static cirka_codegen_llvm::Target, String> {
+    cirka_codegen_llvm::target::lookup(&cfg.target).map_err(|e| format!("CIRKA_TARGET: {e}"))
+}
+
+/// The diagnostics of the features of a program that the code generator
+/// does not support for its target yet (FEAT-0053, FEAT-0054).
+fn unsupported(us: Vec<cirka_codegen_llvm::Unsupported>) -> Vec<Diagnostic> {
+    us.iter()
+        .map(|u| Diagnostic::error(u.to_string()))
+        .collect()
+}
+
+/// The error of a build that would link for a target other than
+/// x86_64-unknown-linux-gnu: the runtime runs on Linux only until it is
+/// ported (FEAT-0053, FEAT-0054); the LLVM IR can be made
+/// (`--emit=llvm`).
+pub fn check_linkable(target: &cirka_codegen_llvm::Target) -> Result<(), String> {
+    if target.is_default() {
+        return Ok(());
+    }
+    Err(format!(
+        "cannot link for target `{target}` yet: the runtime runs on \
+         x86_64-unknown-linux-gnu only (FEAT-0053, FEAT-0054); \
+         `--emit=llvm` writes the LLVM IR for it"
+    ))
 }
 
 /// Stage times kept in the process ([`Options::timings`]), in the order
@@ -333,22 +375,33 @@ pub fn compile_core(
     let llvm = if opts.skip_llvm && !opts.dumps.contains(&Stage::Llvm) {
         String::new()
     } else {
+        let target = opts.target().map_err(|e| vec![Diagnostic::error(e)])?;
         timed(opts, "LLVM IR", || {
-            cirka_codegen_llvm::emit(
+            cirka_codegen_llvm::emit_for(
                 &m,
                 cirka_codegen_llvm::Options {
                     unwind: opts.unwind,
                     ..opts.runtime.codegen_options()
                 },
+                target,
             )
         })
+        .map_err(unsupported)?
     };
     dump(opts, Stage::Llvm, name, || llvm.clone())?;
     Ok(Output { mir: m, llvm })
 }
 
-/// Links the LLVM IR of `out` into `exe`.
+/// Links the LLVM IR of `out` into `exe`, for the target of `opts`
+/// (which must be x86_64-unknown-linux-gnu for now: [`check_linkable`]).
 pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<(), Vec<Diagnostic>> {
+    let target = opts.target().map_err(|e| vec![Diagnostic::error(e)])?;
+    check_linkable(target).map_err(|e| vec![Diagnostic::error(e)])?;
+    // clang gets the triple of the IR (`--target` over `CIRKA_TARGET`).
+    let cfg = &Config {
+        target: target.triple.to_string(),
+        ..cfg.clone()
+    };
     let nopts = NativeOptions {
         opt_level: opts.opt_level.min(3),
         runtime: opts.runtime,

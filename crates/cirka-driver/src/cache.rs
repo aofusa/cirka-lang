@@ -12,7 +12,7 @@
 //! its size, modification time, mode and inode (a file the loader could
 //! not read may become readable), the options that change the result,
 //! the working directory, the environment variables of the verifier and
-//! the solver it would run (its path, size, modification time). A change
+//! of the target (`CIRKA_TARGET`) and the solver it would run (its path, size, modification time). A change
 //! in any of them is a miss. Packages (a directory or a manifest), dumps,
 //! failed compiles, main files or roots whose paths are not UTF-8 and
 //! roots with more than 20,000 directory entries are never cached. At
@@ -254,7 +254,10 @@ impl FrontendCache {
             return None;
         }
         let cwd = std::env::current_dir().ok()?;
-        let env: Vec<Option<String>> = VERIFIER_ENV.iter().map(|k| std::env::var(k).ok()).collect();
+        let mut env: Vec<Option<String>> =
+            VERIFIER_ENV.iter().map(|k| std::env::var(k).ok()).collect();
+        // The target of the LLVM IR when `--target` is not given.
+        env.push(std::env::var(TARGET_ENV).ok());
         Some(key_text(&cwd, file, opts, &env, &solver_identity()))
     }
 }
@@ -262,8 +265,13 @@ impl FrontendCache {
 /// The environment variables the verifier reads.
 const VERIFIER_ENV: [&str; 3] = ["CIRKA_Z3", "CIRKA_VERIFY_TIMEOUT", "CIRKA_VERIFY_RLIMIT"];
 
+/// The environment variable of the target without `--target`
+/// (`Options::target`, ADR-242).
+const TARGET_ENV: &str = "CIRKA_TARGET";
+
 /// The text of a key: the working directory, the main file, the options
-/// that change the result, the values of [`VERIFIER_ENV`] and the solver.
+/// that change the result, the values of [`VERIFIER_ENV`] and
+/// [`TARGET_ENV`], and the solver.
 fn key_text(
     cwd: &Path,
     file: &Path,
@@ -281,6 +289,7 @@ fn key_text(
         build_dir,
         unwind,
         skip_llvm,
+        target,
         // A compile with dumps is not cached (`FrontendCache::key`).
         dumps: _,
         frontend_dumps: _,
@@ -291,9 +300,11 @@ fn key_text(
         timings: _,
         error_format: _,
     } = opts;
+    // The LLVM IR names its target (ADR-242).
+    let target = target.map(|t| t.triple);
     format!(
         "{cwd:?}\0{file:?}\0{tests:?}\0{opt_level}\0{frontend_flags:?}\0{runtime:?}\0\
-         {unwind}\0{skip_llvm}\0{build_dir:?}\0{env:?}\0{solver:?}"
+         {unwind}\0{skip_llvm}\0{build_dir:?}\0{env:?}\0{solver:?}\0{target:?}"
     )
 }
 
@@ -577,6 +588,15 @@ mod tests {
             with(&|o| o.build_dir = PathBuf::from("/elsewhere")),
             with(&|o| o.unwind = true),
             with(&|o| o.skip_llvm = true),
+            with(&|o| o.target = cirka_codegen_llvm::target::find("x86_64-apple-darwin")),
+            with(&|o| o.target = cirka_codegen_llvm::target::find("x86_64-unknown-linux-gnu")),
+            key_text(
+                cwd,
+                file,
+                &opts,
+                &[None, None, None, Some("x86_64-pc-windows-msvc".to_string())],
+                &None,
+            ),
             with(&|o| {
                 o.opt_level = 0;
                 o.unwind = true;
