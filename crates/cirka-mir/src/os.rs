@@ -122,11 +122,7 @@ impl Interp<'_> {
     }
 
     /// 0, or `-errno` from `f` on the path of `v`.
-    fn status(
-        &mut self,
-        v: Val,
-        f: impl FnOnce(PathBuf) -> std::io::Result<()>,
-    ) -> R<Val> {
+    fn status(&mut self, v: Val, f: impl FnOnce(PathBuf) -> std::io::Result<()>) -> R<Val> {
         let r = match self.path_of(v)? {
             Err(e) => e,
             Ok(p) => f(p).map_or_else(|e| neg(&e), |()| 0),

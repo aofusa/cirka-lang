@@ -76,7 +76,13 @@ pub fn run_with_args<A: AsRef<[u8]> + Sync>(
     stdin: &[u8],
     fuel: u64,
 ) -> Result<RunResult, String> {
-    super::execute(m, super::RunMode::Fast, args, super::Io::Captured(stdin), fuel)
+    super::execute(
+        m,
+        super::RunMode::Fast,
+        args,
+        super::Io::Captured(stdin),
+        fuel,
+    )
 }
 
 /// Makes the machine `it` run the bytecode `prog`: every call of a

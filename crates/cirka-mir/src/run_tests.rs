@@ -129,8 +129,14 @@ fn prompts_reach_the_writer_before_the_read() {
     let m = module(DIALOG);
     for mode in MODES {
         let log = Log::default();
-        let r = execute::<&str>(&m, mode, &[], streams(&[b"ann\n", b"bob\n"], &log), u64::MAX)
-            .unwrap();
+        let r = execute::<&str>(
+            &m,
+            mode,
+            &[],
+            streams(&[b"ann\n", b"bob\n"], &log),
+            u64::MAX,
+        )
+        .unwrap();
         let events = std::mem::take(&mut *log.lock().unwrap());
         assert_eq!(
             events,
@@ -165,8 +171,14 @@ fn a_cut_character_is_read_whole() {
     );
     for mode in MODES {
         let log = Log::default();
-        let r = execute::<&str>(&m, mode, &[], streams(&[b"\xE3\x81", b"\x82\n"], &log), u64::MAX)
-            .unwrap();
+        let r = execute::<&str>(
+            &m,
+            mode,
+            &[],
+            streams(&[b"\xE3\x81", b"\x82\n"], &log),
+            u64::MAX,
+        )
+        .unwrap();
         assert_eq!(r.exit_code, 0);
         let events = std::mem::take(&mut *log.lock().unwrap());
         assert_eq!(
