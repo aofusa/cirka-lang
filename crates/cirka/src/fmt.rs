@@ -664,7 +664,7 @@ impl Loader for Imports<'_> {
 
 /// Adds the `*.cirka` files under `dir` to `out`, without `_build`,
 /// `target`, hidden directories and symbolic links.
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+pub(crate) fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for e in std::fs::read_dir(dir)? {
         let e = e?;
         let name = e.file_name();
@@ -685,14 +685,14 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 /// Replaces the file at `path` (that of a symbolic link) with `text` at
 /// once: a temporary file in its directory, with its permissions, renamed
 /// over it.
-fn write_at_once(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_at_once(path: &Path, text: &str) -> std::io::Result<()> {
     let target = std::fs::canonicalize(path)?;
     let dir = target.parent().unwrap_or(Path::new("."));
     let name = target
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let tmp = dir.join(format!(".{name}.{}.fmt", std::process::id()));
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     let written = (|| {
         let mut f = std::fs::OpenOptions::new()
             .write(true)

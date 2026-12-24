@@ -31,7 +31,7 @@ CirkaLang のソースを静的に調べ、未使用の定義や冗長な書き�
   - 自明な、または重複した `refined` / `requires`
   - 不要な括弧
   - 冗長な `do`
-- [ ] CLI (P2A-L2)
+- [x] CLI (P2A-L2)
   - `cirka lint [--fix] [--error-format=human|json] <file|pkg>`
   - `lib/cirkalang/` と `bench/` のソースに適用して確かめる
 
@@ -75,3 +75,20 @@ Phase 2A Lane B。外部クレートは使わない。
     - minor 1 件: 宣言の中の `allow(…)`。nit 1 件: 依存の表。
     - 7e4bf37・be5c574・9ee3564 で直した。確認のレビューの nit (古い説明) と clippy の指摘は 6e13a33 で直した。
   - 受け入れ条件の印は、P2A-L2 (CLI と標準ライブラリ・ベンチへの適用) の後に付ける。
+
+### P2A-L2 (CLI の仕上げ)
+
+- 設計: [cirkalang/lint.md](../../design/cirkalang/lint.md) §6〜§8、ADR-194〜196。
+- `cirka lint [--fix] [--syntax=…] [--error-format=…] FILES...` (`crates/cirka/src/lint.rs`):
+  - 引数はファイルかディレクトリ (`*.cirka` を再帰、ソート順。`cirka fmt` の `walk` を共有)。
+  - `--fix`: 安全な修正を書く。原子的 (一時ファイルの改名・権限を引き継ぐ・変わらなければ書かない)。誤りのあるファイルは書かない。
+    書く前に直したテキストを名前解決と推敲で読み直し (安全網)、誤りが出たら何も書かず内部の誤りとして報告する。ラウンドを繰り返すので冪等。
+    残った警告を出す。
+  - `lib/cirkalang` のファイルは `LIBRARY_SYNTAX`・ルートはライブラリだけで読む (`--syntax=` と周りの `cirka.toml` に左右されない)。
+  - ファイルごとにソースの対応表を作り直す。
+- JSON は変えない。当てはめ方を lint.md §7 に書き、テストで確かめる (規則は `code`、水準は `severity`、編集は `suggestions`)。
+- テスト: `crates/cirka/tests/lint_cli.rs` (`--fix` の書き込み・冪等・残る警告・誤りのあるファイル・権限・ディレクトリ・使い方の誤り・
+  JSON の 1 回での当てはめが `--fix` と同じ・ライブラリのモジュール)、`crates/cirka/tests/lint_sweep.rs` (`lib/cirkalang` と `bench/` の警告 0・
+  `tests/cirkalang/` でパニック 0)、`crates/cirka/src/lint.rs` の引数の解析、`tests/support/mod.rs` の JSON の読み取り器。
+- 残り: `lint_sweep.rs` の `KEPT` の表は空で始めた。最初の CI の警告を 1 つずつ読んで、偽陽性はルールを直し、真陽性はソースを直すか表に残す。
+  受け入れ条件の印は CI の後に付ける。

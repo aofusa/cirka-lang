@@ -1,7 +1,7 @@
 # CirkaLang の Linter (`cirkalang-lint`・`cirka lint`)
 
 - チケット: FEAT-0310 (Phase 2A の Lane B。P2A-L1 が基盤と最初のルール、P2A-L1b が追加のルール、P2A-L2 が CLI の仕上げ)
-- 設計判断: ADR-190〜193 ([00-overview.md](../00-overview.md))
+- 設計判断: ADR-190〜196 ([00-overview.md](../00-overview.md))
 - 位置づけ: [01-architecture.md](../01-architecture.md) のクレート `cirkalang-lint` と CLI `cirka lint`
 
 Linter は、コンパイルは通るが意図と違いそうな書き方を警告する。AI エージェントが 1 ターンで直せるように、安全に直せる警告には
@@ -95,11 +95,62 @@ Linter は、コンパイルは通るが意図と違いそうな書き方を警�
 ## 6. `cirka lint`
 
 ```
-cirka lint [--syntax=legacy|v2] [--error-format=human|json] FILES...
+cirka lint [--fix] [--syntax=legacy|v2] [--error-format=human|json] FILES...
 ```
 
+- 引数はファイルかディレクトリ。ディレクトリは、その下のすべての `*.cirka` を再帰して、ソートした順に読む (`cirka fmt` と同じ歩き方:
+  `_build`・`target`・隠しディレクトリ・シンボリックリンクは歩かない)。同じファイルを 2 回指定しても 1 回だけ読む。存在しない引数は
+  読めないという誤り (終了コード 1)。ファイルのない空のディレクトリは誤りではない。
 - ファイルはコンパイラと同じに読む: 構文は `--syntax=`、なければ最も近い `cirka.toml`、なければ既定 (v2)。import はパッケージ
   (またはモジュールのディレクトリ) とライブラリから。
+- **標準ライブラリのモジュール** (`lib/cirkalang` の下のファイル) は、コンパイラが読むとおりに読む: 構文は `LIBRARY_SYNTAX`
+  (`--syntax=` や周りの `cirka.toml` に左右されない)、ルートはライブラリだけ。これで `cirka lint lib/cirkalang` がほかのモジュールと同じに動く。
+  (ライブラリの場所は `CIRKA_LIB_DIR`、なければ実行ファイルの隣、なければリポジトリの `lib/cirkalang`。)
 - 警告は `cirka check` と同じ形で出す (JSON では警告ごとに `suggestions`)。誤りのあるファイルは Linter を走らせず誤りを出す。
+  ファイルごとにソースの対応表を作り直す (ディレクトリ全体で Prelude を読み込み続けて大きくならないように)。
 - 終了コード: 警告だけなら 0、誤りがあれば 1、使い方の誤りは 2。
-- `--fix`・パッケージ全体・標準ライブラリへの適用は P2A-L2 で加える。
+
+### `--fix`
+
+- 安全な修正 (警告の `suggestions`。§5) をファイルに書き、残った警告を指定の形式 (`--error-format`) で出す。書いたファイルは標準出力に
+  `fixed: FILE (N fixes)` と 1 行出す。
+- 誤りのあるファイルは Linter を走らせないので書かない。ほかのファイルは続ける (終了コードは 1)。
+- 書き方は原子的: 同じディレクトリの一時ファイルに書き、元のファイルの権限をつけて、改名で置き換える (`cirka fmt` と同じ。
+  シンボリックリンクはリンク先を置き換える)。テキストが変わらないときは何も書かない (更新時刻も変わらない)。
+- **安全網**: 修正を当てはめたテキストを、書く前に名前解決と推敲でもう一度読む。誤りが出たら、そのファイルには何も書かず、
+  Linter の内部の誤りとして報告する (`cirka lint: internal error: the fixes for FILE would leave errors in it`、終了コード 1)。
+  §5 の規則 (改名・import の削除が意味を変えない) が守られていれば起きないので、起きたら Linter のバグである。
+- **ラウンド**: 修正を当てはめたら、そのテキストの警告を計算し直して、もう直すものがなくなるまで繰り返す (最大 8 回)。安全網で
+  読み直した結果がそのまま次のラウンドの入力になる。直した結果に新しく直せる警告が現れても、1 回の `--fix` で終わるので、
+  もう一度 `--fix` を走らせても何も変わらない (冪等)。
+- 残る警告は直したテキストの位置で出す。
+
+## 7. JSON の修正案を 1 回で当てはめる
+
+`--error-format=json` の 1 行 (`"type":"diagnostic"`) が 1 つの警告で、AI エージェントはその修正案をすべて 1 回で当てはめて、
+`--fix` と同じテキストを得る。
+
+- 警告の規則は `code` (`W1401`〜。§3 の表、`RULES`)。水準は `severity` (`"warning"`)。位置は主なラベル (`"primary":true`) の
+  `file`・`line`・`col`・`byte_start`・`byte_end`。`notes` にも規則の名前がある (`unused-import` …)。
+- 修正は警告の `suggestions` すべて。各編集は `file`・`byte_start`・`byte_end`・`replacement`: ファイルの先頭からのバイトの範囲を
+  `replacement` に置き換える。範囲は元のテキストのもので、文字の境界にある。
+- 当てはめ方: (1) 修正のある警告を、編集の最初の位置の順に並べる。(2) すでに取った警告の編集と重なる (バイトを共有する、または
+  同じ位置に挿入する) 編集を持つ警告は取らない。(3) 取った警告の編集をまとめて、`byte_start` の大きい方から小さい方へ順に当てはめる
+  (後ろから置き換えれば、前の編集の位置が動かない)。`--fix` の 1 ラウンド目と同じである。`--fix` は書く前に構文解析も確かめる
+  (§5) が、Linter の修正はそれが通るものだけを出すので、結果は変わらない。
+- 1 回の `--fix` はラウンドを繰り返すので、1 回目の出力の修正を当てはめた後に、新しく直せる警告が現れたら、`cirka lint` をもう一度
+  走らせて同じことを繰り返す。
+- テスト: `crates/cirka/tests/lint_cli.rs` の `the_json_edits_apply_in_one_step_like_fix` が、小さな JSON の読み取り器
+  (`tests/support/mod.rs`) で出力を読み、全編集を 1 回で当てはめて、コピーへの `--fix` と同じテキストになることを確かめる。
+
+## 8. 標準ライブラリとベンチマークへの適用
+
+- `crates/cirka/tests/lint_sweep.rs` の `the_libraries_and_benchmarks_have_no_warnings` が、`lib/cirkalang` のすべてのファイルと
+  `bench/` の CirkaLang のソースに `cirka lint --error-format=json` をかけ、誤りも警告も出ないことを確かめる。警告が許されるのは
+  `KEPT` の表にあるものだけ (真陽性で、理由を 1 行で書く。表の項目が出なくなったら失敗する)。
+  - 偽陽性: ルールを直し、回帰テストを足す。
+  - ライブラリの真陽性: 直すのが純粋な掃除 (未使用の import・局所の束縛) なら、ソースを直す。そうでなければ表に残す。
+  - ベンチマークの真陽性: 過去の報告と比べるソースなので、自明に安全な修正でなければ表に残す。
+- `lint_never_panics_on_the_test_programs` が、`tests/cirkalang/` のすべてのファイルに `cirka lint` をかけ、パニック (終了コード 101・
+  `panicked`・`internal compiler error`) がないことを確かめる。誤りと警告は構わない。ディレクトリごと (ヘッダの `-- syntax:` ごと)
+  に 1 回走らせ、落ちたらファイルごとに走らせ直して名前を出す。
