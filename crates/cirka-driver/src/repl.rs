@@ -597,11 +597,15 @@ pub struct Session<'l> {
     out_tty: bool,
 }
 
-/// Maps the span `sp` of the generated module `module` to the input it
-/// comes from, when it does.
+/// Maps the span `sp` of the generated module `module` (with the text
+/// `text`) to the input it comes from, when it does. A span that starts
+/// in the wrap text just before an input, on the line where the input
+/// starts, and reaches into it (the parentheses that `wrap` adds belong
+/// to the expression's span) maps to the input from its start.
 fn map_span(
     sp: Span,
     module: FileId,
+    text: &str,
     segs: &[Segment],
     files: &HashMap<usize, (FileId, usize)>,
 ) -> Span {
@@ -609,8 +613,23 @@ fn map_span(
         return sp;
     }
     let (start, end) = (sp.start as usize, sp.end as usize);
-    let Some(s) = segs.iter().find(|s| (s.start..=s.end).contains(&start)) else {
-        return sp;
+    let (s, start) = match segs.iter().find(|s| (s.start..=s.end).contains(&start)) {
+        Some(s) => (s, start),
+        None => {
+            let next = segs
+                .iter()
+                .filter(|s| s.start > start)
+                .min_by_key(|s| s.start);
+            let Some(s) = next else {
+                return sp;
+            };
+            let same_line = text.get(start..s.start).is_some_and(|g| !g.contains('\n'));
+            let one_input = !segs.iter().any(|o| o.start > s.start && o.start < end);
+            if !(same_line && one_input && end > s.start) {
+                return sp;
+            }
+            (s, s.start)
+        }
     };
     let Some(&(id, pad)) = files.get(&s.input) else {
         return sp;
@@ -749,10 +768,10 @@ impl<'l> Session<'l> {
         let mut result = self.lang.compile(&mut sm, &req);
         let fix = |d: &mut Diagnostic| {
             for l in &mut d.labels {
-                l.span = map_span(l.span, module, &m.segments, &files);
+                l.span = map_span(l.span, module, &m.text, &m.segments, &files);
             }
             for s in &mut d.suggestions {
-                s.span = map_span(s.span, module, &m.segments, &files);
+                s.span = map_span(s.span, module, &m.text, &m.segments, &files);
             }
         };
         match &mut result {
@@ -1533,7 +1552,10 @@ mod tests {
             offset: 3,
         }];
         let files: HashMap<usize, (FileId, usize)> = [(0, (input, 4))].into_iter().collect();
-        let map = |s: u32, e: u32| map_span(Span::new(module, s, e), module, &segs, &files);
+        // A newline at 0, the wrap's text up to the `(` at 9 (as in
+        // `it = (`), the input at 10..20 and `)` after it.
+        let text = &format!("\n{}(0123456789\n)\n", "g".repeat(8));
+        let map = |s: u32, e: u32| map_span(Span::new(module, s, e), module, text, &segs, &files);
         assert_eq!(map(12, 15), Span::new(input, 9, 12));
         // Cut at the end of the input; a span at its end stays there.
         assert_eq!(map(18, 25), Span::new(input, 15, 17));
@@ -1541,7 +1563,15 @@ mod tests {
         // Generated code and other files stay as they are.
         assert_eq!(map(2, 4), Span::new(module, 2, 4));
         let other = Span::new(FileId(1), 12, 15);
-        assert_eq!(map_span(other, module, &segs, &files), other);
+        assert_eq!(map_span(other, module, text, &segs, &files), other);
+        // A parenthesised expression: its span starts at the `(` of the
+        // wrap, one byte before the input, and reaches past its end.
+        assert_eq!(map(9, 21), Span::new(input, 7, 17));
+        assert_eq!(map(9, 15), Span::new(input, 7, 12));
+        // A span of the whole module, or one that does not reach into the
+        // input, is not mapped.
+        assert_eq!(map(0, 21), Span::new(module, 0, 21));
+        assert_eq!(map(8, 10), Span::new(module, 8, 10));
     }
 
     #[test]

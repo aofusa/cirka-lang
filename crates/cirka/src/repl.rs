@@ -292,14 +292,23 @@ impl Language for Cirka {
     }
 
     fn wrap(&self, how: Wrap) -> (String, String) {
+        // The library's `print` and `pure` are named through `Prelude`
+        // (always importable qualified), so that a definition of the
+        // session with the same name cannot capture them.
         let (before, after) = match how {
-            Wrap::Unit => ("fn main() -> IO () { pure () }\n".to_string(), ""),
+            Wrap::Unit => ("fn main() -> IO () { Prelude.pure () }\n".to_string(), ""),
             Wrap::Probe | Wrap::Force => (
                 format!("fn main() -> IO () do {{ let {PROBE} = ("),
-                "\n); pure () }\n",
+                "\n); Prelude.pure () }\n",
             ),
-            Wrap::Show => ("fn main() -> IO () { print (".to_string(), "\n) }\n"),
-            Wrap::Run => ("fn main() -> IO () do { (".to_string(), "\n); pure () }\n"),
+            Wrap::Show => (
+                "fn main() -> IO () { Prelude.print (".to_string(),
+                "\n) }\n",
+            ),
+            Wrap::Run => (
+                "fn main() -> IO () do { (".to_string(),
+                "\n); Prelude.pure () }\n",
+            ),
         };
         (before, after.to_string())
     }
