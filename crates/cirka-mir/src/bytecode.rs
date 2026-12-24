@@ -519,7 +519,7 @@ pub fn compile(m: &Module) -> Result<Program, String> {
     Ok(c.prog)
 }
 
-impl<'m> Compiler<'m> {
+impl Compiler<'_> {
     fn func(&self, name: &str) -> Result<u32, String> {
         self.funcs
             .get(name)
