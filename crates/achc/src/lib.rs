@@ -166,7 +166,7 @@ pub fn compile(
     })?;
     // The whole program, the base library included, is linted in debug
     // builds; every build lints what runs, after `Core cleanups` (ADR-214).
-    if cfg!(debug_assertions) {
+    if cirka_driver::pipeline::build_frontend_lints().whole_program {
         timed(opts, "Core lint (whole program)", || {
             achc_desugar::lint(&out.program)
         })?;

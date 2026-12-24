@@ -236,6 +236,32 @@ fn write_file(p: &Path, text: &str) -> Result<(), Vec<Diagnostic>> {
     })
 }
 
+/// Where the Core a front end made is linted (ADR-214). A failure is an
+/// ICE.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrontendLints {
+    /// The whole program, the libraries included, by the front end right
+    /// after making it (`Core lint (whole program)`).
+    pub whole_program: bool,
+    /// What can run, by [`compile_core`] after `Core cleanups`
+    /// (`Core lint (after cleanups)`).
+    pub after_cleanups: bool,
+}
+
+/// [`FrontendLints`] of a build with or without `debug_assertions`: a
+/// debug build lints both, a release build only what can run.
+pub fn frontend_lints(debug_assertions: bool) -> FrontendLints {
+    FrontendLints {
+        whole_program: debug_assertions,
+        after_cleanups: true,
+    }
+}
+
+/// [`frontend_lints`] of this build.
+pub fn build_frontend_lints() -> FrontendLints {
+    frontend_lints(cfg!(debug_assertions))
+}
+
 /// Core → LLVM IR. `user_core` is true when the Core came from a `.core`
 /// file: it is linted here (Lint errors are user errors). A frontend lints
 /// the Core it produces itself (a failure is an ICE), so it is not linted
@@ -263,7 +289,7 @@ pub fn compile_core(
     .map_err(|e| vec![to_ice(e)])?;
     // A frontend lints its whole Core in debug builds only; what runs is
     // linted here in every build (ADR-214). A failure is an ICE.
-    if !user_core {
+    if !user_core && build_frontend_lints().after_cleanups {
         let errs = timed(opts, "Core lint (after cleanups)", || {
             cirka_core::lint::lint_program(&p)
         });
@@ -376,5 +402,55 @@ mod tests {
         assert!(t.take().is_empty());
         report_time(&opts, "elsewhere", 0.5);
         assert_eq!(t.take(), [("elsewhere".to_string(), 0.5)]);
+    }
+
+    /// ADR-214: a debug build lints the front end's whole Core and what
+    /// can run; a release build only what can run.
+    #[test]
+    fn frontend_core_lints_by_build() {
+        assert_eq!(
+            frontend_lints(true),
+            FrontendLints {
+                whole_program: true,
+                after_cleanups: true,
+            }
+        );
+        assert_eq!(
+            frontend_lints(false),
+            FrontendLints {
+                whole_program: false,
+                after_cleanups: true,
+            }
+        );
+        assert_eq!(
+            build_frontend_lints(),
+            frontend_lints(cfg!(debug_assertions))
+        );
+    }
+
+    /// The Core of a front end is linted right after `Core cleanups`, in
+    /// every build; a `.core` input before them instead.
+    #[test]
+    fn frontend_core_is_linted_after_cleanups() {
+        let stages = |user_core: bool| {
+            let p = cirka_core::parse_program(cirka_diagnostics::FileId(0), "(def main Int# 7)")
+                .unwrap();
+            let mut opts = Options::new("lints");
+            opts.skip_llvm = true;
+            opts.opt_level = 0;
+            let t = Timings::new();
+            opts.timings = Some(t.clone());
+            compile_core(p, "lints", &opts, user_core).unwrap();
+            t.take()
+                .into_iter()
+                .map(|(s, _)| s)
+                .take(2)
+                .collect::<Vec<String>>()
+        };
+        assert_eq!(
+            stages(false),
+            ["Core cleanups", "Core lint (after cleanups)"]
+        );
+        assert_eq!(stages(true), ["Core lint", "Core cleanups"]);
     }
 }
