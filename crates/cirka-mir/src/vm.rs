@@ -15,7 +15,7 @@
 //! This module is a child of `interp` so that it shares the machine's
 //! private parts; `cirka_mir::vm` names it.
 
-use super::{Exit, Interp, Payload, R, Rets, RunResult, Step, Val, fault};
+use super::{Exit, Interp, Obj, Payload, R, Rets, RunResult, Step, Val, fault};
 use crate::bytecode::{self, ArmKey, ConstVal, NONE, Num, Op, Program, Reg};
 use crate::ir::*;
 use std::rc::Rc;
@@ -25,6 +25,9 @@ use std::rc::Rc;
 pub struct Image {
     prog: Program,
     inits: Vec<Vec<Val>>,
+    /// Per function: its constant registers and their values (what a tail
+    /// call into it writes into the frame it reuses).
+    consts: Vec<Vec<(usize, Val)>>,
 }
 
 /// Puts the constants of `prog` in initial frames: static strings,
@@ -33,6 +36,7 @@ fn link(it: &mut Interp<'_>, prog: Program) -> Result<Image, String> {
     let strings: Vec<u32> = prog.strings.iter().map(|s| it.string(s)).collect();
     let mut globals: Vec<Option<u32>> = vec![None; prog.globals.len()];
     let mut inits = Vec::with_capacity(prog.funcs.len());
+    let mut consts = Vec::with_capacity(prog.funcs.len());
     for f in &prog.funcs {
         let mut init = vec![Val::I(0); f.nregs as usize];
         for (r, c) in &f.consts {
@@ -58,9 +62,19 @@ fn link(it: &mut Interp<'_>, prog: Program) -> Result<Image, String> {
                 }
             };
         }
+        consts.push(
+            f.consts
+                .iter()
+                .map(|(r, _)| (*r as usize, init[*r as usize]))
+                .collect(),
+        );
         inits.push(init);
     }
-    Ok(Image { prog, inits })
+    Ok(Image {
+        prog,
+        inits,
+        consts,
+    })
 }
 
 /// Compiles and runs `main` on the VM, on a thread with a large stack (as
@@ -170,21 +184,36 @@ impl Interp<'_> {
         let callee = &img.prog.funcs[g as usize];
         let nb = self.regs.len();
         self.regs.extend_from_slice(&img.inits[g as usize]);
-        for k in 0..n as usize {
-            let v = self.regs[base + f.pool[args as usize + k] as usize];
-            self.regs[nb + callee.params[k] as usize] = v;
+        let pool = &f.pool[args as usize..(args + n) as usize];
+        for (&p, &r) in callee.params.iter().zip(pool) {
+            let v = self.regs[base + r as usize];
+            self.regs[nb + p as usize] = v;
         }
         let r = self.exec(img, g as usize, nb);
         self.regs.truncate(nb);
         r
     }
 
-    /// Replaces the frame at `base` with one of `g` whose parameters are
-    /// the values in `vm_tmp` (a tail call).
-    fn vm_reframe(&mut self, img: &Image, g: usize, base: usize) {
+    /// Replaces the frame of function `from` at `base` with one of `g`
+    /// whose parameters are the values in `vm_tmp` (a tail call).
+    ///
+    /// The frame is reused, not copied from `g`'s initial frame: only its
+    /// size changes, and the constant registers of `g` are written unless
+    /// `g` is `from` (constant registers are never written otherwise). The
+    /// other registers keep what the previous call left, which the code
+    /// never reads: verified MIR defines a variable before it uses it,
+    /// and the cleanup sets of exceptions name only variables that hold
+    /// references (FEAT-1035; a tail call of a large function copied its
+    /// whole initial frame on every iteration).
+    fn vm_reframe(&mut self, img: &Image, from: usize, g: usize, base: usize) {
         let tmp = std::mem::take(&mut self.vm_tmp);
-        self.regs.truncate(base);
-        self.regs.extend_from_slice(&img.inits[g]);
+        if g != from {
+            let nregs = img.prog.funcs[g].nregs as usize;
+            self.regs.resize(base + nregs, Val::I(0));
+            for &(r, v) in &img.consts[g] {
+                self.regs[base + r] = v;
+            }
+        }
         for (p, v) in img.prog.funcs[g].params.iter().zip(&tmp) {
             self.regs[base + *p as usize] = *v;
         }
@@ -307,13 +336,24 @@ impl Interp<'_> {
                     for k in 0..n as usize {
                         buf[k] = self.reg(base, f.pool[args as usize + k]);
                     }
-                    let r = self.prim(prim, &buf[..n as usize]);
+                    let r = match self.vm_fast_prim(prim, &buf) {
+                        Some(r) => r,
+                        None => self.prim(prim, &buf[..n as usize]),
+                    };
                     self.put(base, dst, r)
                 }
                 Op::Alloc { dst, ctor, args, n } => {
                     let c = img.prog.ctors[ctor as usize];
-                    let vals = self.vals(f, base, args, n);
-                    let p = self.alloc(kind::CON, c.tag, vals, Payload::Con, c.size as usize);
+                    let p = self.vm_alloc(
+                        f,
+                        base,
+                        args,
+                        n,
+                        kind::CON,
+                        c.tag,
+                        Payload::Con,
+                        c.size as usize,
+                    );
                     self.set_reg(base, dst, Val::P(p));
                     Ok(())
                 }
@@ -324,8 +364,7 @@ impl Interp<'_> {
                     args,
                     n,
                 } => {
-                    let vals = self.vals(f, base, args, n);
-                    let r = self.vm_alloc_reuse(img, ctor, self.reg(base, tok), vals);
+                    let r = self.vm_alloc_reuse(img, f, base, ctor, self.reg(base, tok), args, n);
                     self.put(base, dst, r)
                 }
                 Op::Proj {
@@ -409,13 +448,15 @@ impl Interp<'_> {
                     })
                 }
                 Op::MkClosure { dst, func, args, n } => {
-                    let vals = self.vals(f, base, args, n);
                     let arity = self.m.funcs[func as usize].params.len() - n as usize;
                     let size = 16 + 8 * n as usize;
-                    let p = self.alloc(
+                    let p = self.vm_alloc(
+                        f,
+                        base,
+                        args,
+                        n,
                         kind::FUN,
                         arity as u32,
-                        vals,
                         Payload::Code(func as usize),
                         size,
                     );
@@ -423,12 +464,20 @@ impl Interp<'_> {
                     Ok(())
                 }
                 Op::MkThunk { dst, func, args, n } => {
-                    let vals = self.vals(f, base, args, n);
                     // As the interpreter: with exceptions, a thunk without
                     // captures has room for the one it may keep.
                     let min = if self.unwinding { 24 } else { 16 };
                     let size = (16 + 8 * n as usize).max(min);
-                    let p = self.alloc(kind::THUNK, 0, vals, Payload::Code(func as usize), size);
+                    let p = self.vm_alloc(
+                        f,
+                        base,
+                        args,
+                        n,
+                        kind::THUNK,
+                        0,
+                        Payload::Code(func as usize),
+                        size,
+                    );
                     self.set_reg(base, dst, Val::P(p));
                     Ok(())
                 }
@@ -472,7 +521,7 @@ impl Interp<'_> {
                 Op::TailCall { func, args, n } => {
                     self.tick()?;
                     self.load_tmp(f, base, args, n);
-                    self.vm_reframe(img, func as usize, base);
+                    self.vm_reframe(img, fi, func as usize, base);
                     fi = func as usize;
                     f = &img.prog.funcs[fi];
                     pc = 0;
@@ -485,7 +534,7 @@ impl Interp<'_> {
                     match self.vm_tail_apply(c, vals)? {
                         Flow::Ret(r) => return Ok(r),
                         Flow::Tail(g) => {
-                            self.vm_reframe(img, g, base);
+                            self.vm_reframe(img, fi, g, base);
                             fi = g;
                             f = &img.prog.funcs[fi];
                             pc = 0;
@@ -505,30 +554,254 @@ impl Interp<'_> {
         }
     }
 
+    /// A new object (the interpreter's `alloc`, with the same counts)
+    /// whose fields are the operand list `args..args+n` of `f`. A freed
+    /// slot is used again with the buffer its last object had for its
+    /// fields, so that an allocation in a steady state calls no allocator.
+    fn vm_alloc(
+        &mut self,
+        f: &bytecode::Func,
+        base: usize,
+        args: u32,
+        n: u32,
+        kind: u8,
+        tag: u32,
+        payload: Payload,
+        size: usize,
+    ) -> u32 {
+        self.stats.allocs += 1;
+        self.live += 1;
+        self.stats.max_live = self.stats.max_live.max(self.live);
+        let pool = &f.pool[args as usize..(args + n) as usize];
+        let regs = &self.regs;
+        if let Some(p) = self.free_slots.pop() {
+            let o = &mut self.heap[p as usize];
+            o.rc = 1;
+            o.kind = kind;
+            o.tag = tag;
+            o.fields.clear();
+            o.fields.extend(pool.iter().map(|&r| regs[base + r as usize]));
+            o.payload = payload;
+            o.freed = false;
+            o.size = size;
+            return p;
+        }
+        let fields = pool.iter().map(|&r| regs[base + r as usize]).collect();
+        self.heap.push(Obj {
+            rc: 1,
+            kind,
+            tag,
+            fields,
+            payload,
+            freed: false,
+            size,
+        });
+        self.heap.len() as u32 - 1
+    }
+
     /// `alloc .. reuse tok` (the interpreter's rule: the token's memory
-    /// when there is one, else a new object).
-    fn vm_alloc_reuse(&mut self, img: &Image, ctor: u32, tok: Val, vals: Vec<Val>) -> R<Val> {
+    /// when there is one, else a new object), with the fields from the
+    /// operand list `args..args+n` of `f`.
+    fn vm_alloc_reuse(
+        &mut self,
+        img: &Image,
+        f: &bytecode::Func,
+        base: usize,
+        ctor: u32,
+        tok: Val,
+        args: u32,
+        n: u32,
+    ) -> R<Val> {
         let c = img.prog.ctors[ctor as usize];
         if let Val::P(t) = tok {
-            let o = self.obj_mut(t)?;
+            if self.heap[t as usize].freed {
+                return fault(format!("use after free of object #{t}"));
+            }
+            let pool = &f.pool[args as usize..(args + n) as usize];
+            let regs = &self.regs;
+            let o = &mut self.heap[t as usize];
             if o.size != c.size as usize {
                 return fault("reuse token size mismatch");
             }
             o.rc = 1;
             o.kind = kind::CON;
             o.tag = c.tag;
-            o.fields = vals;
+            o.fields.clear();
+            o.fields.extend(pool.iter().map(|&r| regs[base + r as usize]));
             o.payload = Payload::Con;
             self.stats.reuses += 1;
             return Ok(Val::P(t));
         }
-        Ok(Val::P(self.alloc(
+        Ok(Val::P(self.vm_alloc(
+            f,
+            base,
+            args,
+            n,
             kind::CON,
             c.tag,
-            vals,
             Payload::Con,
             c.size as usize,
         )))
+    }
+
+    /// The common primitives on arrays, byte strings and integers without
+    /// the general path (`prim`): their result when every check passes,
+    /// before anything changes; otherwise `None`, and `prim` does the
+    /// primitive and reports its failure as always (FEAT-1035).
+    fn vm_fast_prim(&mut self, p: Prim, a: &[Val; 3]) -> Option<R<Val>> {
+        use Prim::*;
+        let ptr = match a[0] {
+            Val::P(x) => x as usize,
+            _ => usize::MAX,
+        };
+        match p {
+            Div | DivNz if a[1].int() != 0 => {
+                Some(Ok(Val::I(a[0].int().wrapping_div(a[1].int()))))
+            }
+            Rem | RemNz if a[1].int() != 0 => {
+                Some(Ok(Val::I(a[0].int().wrapping_rem(a[1].int()))))
+            }
+            PtrEq => Some(Ok(Val::I((a[0] == a[1]) as i64))),
+            IsUnique => {
+                let o = self.heap.get(ptr)?;
+                if o.freed {
+                    return None;
+                }
+                Some(Ok(Val::I((o.rc == 1) as i64)))
+            }
+            BytesGetI64 | BytesGetI64Unchecked | BytesGetF64 | BytesGetF64Unchecked => {
+                let o = self.heap.get(ptr)?;
+                if o.freed {
+                    return None;
+                }
+                let Payload::Bytes(bs) = &o.payload else {
+                    return None;
+                };
+                let k = a[1].int();
+                if k < 0 || k as usize >= bs.len() / 8 {
+                    return None;
+                }
+                let at = 8 * k as usize;
+                let w = i64::from_le_bytes(<[u8; 8]>::try_from(&bs[at..at + 8]).ok()?);
+                Some(Ok(if matches!(p, BytesGetI64 | BytesGetI64Unchecked) {
+                    Val::I(w)
+                } else {
+                    Val::F(f64::from_bits(w as u64))
+                }))
+            }
+            BytesSetI64
+            | BytesSetF64
+            | BytesSetI64Shared
+            | BytesSetF64Shared
+            | BytesSetI64Unchecked
+            | BytesSetF64Unchecked
+            | BytesSetI64SharedUnchecked
+            | BytesSetF64SharedUnchecked => {
+                let shared_ok = matches!(
+                    p,
+                    BytesSetI64Shared
+                        | BytesSetF64Shared
+                        | BytesSetI64SharedUnchecked
+                        | BytesSetF64SharedUnchecked
+                );
+                let w = if matches!(
+                    p,
+                    BytesSetI64
+                        | BytesSetI64Shared
+                        | BytesSetI64Unchecked
+                        | BytesSetI64SharedUnchecked
+                ) {
+                    a[2].int()
+                } else {
+                    a[2].float().to_bits() as i64
+                };
+                let o = self.heap.get_mut(ptr)?;
+                if o.freed || (o.rc != 1 && !shared_ok) {
+                    return None;
+                }
+                let k = a[1].int();
+                let Payload::Bytes(bs) = &mut o.payload else {
+                    return None;
+                };
+                if k < 0 || k as usize >= bs.len() / 8 {
+                    return None;
+                }
+                let at = 8 * k as usize;
+                bs[at..at + 8].copy_from_slice(&w.to_le_bytes());
+                Some(Ok(Val::I(0)))
+            }
+            BytesGet | BytesGetUnchecked => {
+                let o = self.heap.get(ptr)?;
+                if o.freed {
+                    return None;
+                }
+                let Payload::Bytes(bs) = &o.payload else {
+                    return None;
+                };
+                let k = a[1].int();
+                if k < 0 || k as usize >= bs.len() {
+                    return None;
+                }
+                Some(Ok(Val::I(bs[k as usize] as i64)))
+            }
+            BytesSet | BytesSetUnchecked => {
+                let o = self.heap.get_mut(ptr)?;
+                if o.freed || o.rc != 1 {
+                    return None;
+                }
+                let k = a[1].int();
+                let Payload::Bytes(bs) = &mut o.payload else {
+                    return None;
+                };
+                if k < 0 || k as usize >= bs.len() {
+                    return None;
+                }
+                bs[k as usize] = a[2].int() as u8;
+                Some(Ok(Val::I(0)))
+            }
+            BytesLen => {
+                let o = self.heap.get(ptr)?;
+                if o.freed {
+                    return None;
+                }
+                let Payload::Bytes(bs) = &o.payload else {
+                    return None;
+                };
+                Some(Ok(Val::I(bs.len() as i64)))
+            }
+            ArrayLen => {
+                let o = self.heap.get(ptr)?;
+                if o.freed {
+                    return None;
+                }
+                Some(Ok(Val::I(o.fields.len() as i64)))
+            }
+            ArrayGet | ArrayGetUnchecked => {
+                let o = self.heap.get(ptr)?;
+                if o.freed {
+                    return None;
+                }
+                let k = a[1].int();
+                if k < 0 || k as usize >= o.fields.len() {
+                    return None;
+                }
+                Some(Ok(o.fields[k as usize]))
+            }
+            ArraySet | ArraySetShared | ArraySetUnchecked | ArraySetSharedUnchecked => {
+                let shared_ok = matches!(p, ArraySetShared | ArraySetSharedUnchecked);
+                let o = self.heap.get_mut(ptr)?;
+                if o.freed || (o.rc != 1 && !shared_ok) {
+                    return None;
+                }
+                let k = a[1].int();
+                if k < 0 || k as usize >= o.fields.len() {
+                    return None;
+                }
+                let old = std::mem::replace(&mut o.fields[k as usize], a[2]);
+                Some(self.drop_val(old).map(|()| Val::I(0)))
+            }
+            _ => None,
+        }
     }
 
     fn vm_proj(&self, img: &Image, obj: Val, ctor: u32, field: u32) -> R<Val> {
@@ -572,10 +845,13 @@ impl Interp<'_> {
             return Ok(Val::Null);
         };
         if self.obj(p)?.rc == 1 {
-            let fields = std::mem::take(&mut self.heap[p as usize].fields);
-            for fv in fields {
+            let mut fields = std::mem::take(&mut self.heap[p as usize].fields);
+            for &fv in &fields {
                 self.drop_val(fv)?;
             }
+            // The token keeps the buffer (empty) for `alloc .. reuse`.
+            fields.clear();
+            self.heap[p as usize].fields = fields;
             self.rc_ops += 1;
             Ok(Val::P(p))
         } else {
@@ -743,6 +1019,198 @@ entry:
         assert_eq!(it.stats.allocs, 10000);
         assert!(it.heap.len() < 16, "{} heap slots", it.heap.len());
         assert!(it.regs.is_empty());
+    }
+
+    /// Runs `src` on the interpreter and on the VM: the same output, exit
+    /// code, counts and leaks, or the same error. Returns the VM's run.
+    fn same_run(src: &str) -> Result<RunResult, String> {
+        let m = module(src);
+        let a = super::super::run(&m, b"", u64::MAX);
+        let b = run(&m, b"", u64::MAX);
+        match (&a, &b) {
+            (Ok(a), Ok(b)) => {
+                assert_eq!(a.stdout, b.stdout);
+                assert_eq!(a.stderr, b.stderr);
+                assert_eq!(a.exit_code, b.exit_code);
+                assert_eq!(a.leaked, b.leaked);
+                assert_eq!(a.orderly, b.orderly);
+                let counts = |r: &RunResult| {
+                    (
+                        r.stats.allocs,
+                        r.stats.frees,
+                        r.stats.reuses,
+                        r.stats.max_live,
+                    )
+                };
+                assert_eq!(counts(a), counts(b));
+            }
+            (Err(x), Err(y)) => assert_eq!(x, y),
+            _ => panic!("interpreter {a:?}, vm {b:?}"),
+        }
+        b
+    }
+
+    /// Tail calls between functions of different frame sizes and
+    /// constants reuse the frame (FEAT-1035): the constants of the callee
+    /// are in place, whichever function ran in the frame before.
+    #[test]
+    fn tail_calls_between_frames() {
+        let r = same_run(
+            r#"
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn even(n: i64, acc: i64) -> i64 {
+entry:
+  let c = prim eq(n, 0)
+  switch c { 1 => done, default => more }
+done:
+  ret acc
+more:
+  let n1 = prim sub(n, 1)
+  let a1 = prim add(acc, 3)
+  tailcall odd(n1, a1)
+}
+
+fn odd(n: i64, acc: i64) -> i64 {
+entry:
+  let c = prim eq(n, 0)
+  switch c { 1 => done, default => more }
+done:
+  let r = prim mul(acc, 1000)
+  ret r
+more:
+  let n1 = prim sub(n, 1)
+  let x = prim mul(acc, 7)
+  let y = prim rem(x, 1000003)
+  let z = prim add(y, 11)
+  let w = prim div(z, 1)
+  tailcall even(n1, w)
+}
+
+fn main() -> i64 {
+entry:
+  let a = call even(1001, 5)
+  let _ = extern cirka_write_i64(a)
+  let _ = extern cirka_write_char(10)
+  let b = call even(1000, 5)
+  let _ = extern cirka_write_i64(b)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+"#,
+        )
+        .unwrap();
+        assert_eq!(r.exit_code, 0);
+        assert_eq!(r.stdout.lines().count(), 2, "{}", r.stdout);
+    }
+
+    /// The primitives the VM does without `prim` give the interpreter's
+    /// results, and the interpreter's errors when a check fails.
+    #[test]
+    fn fast_primitives() {
+        let r = same_run(
+            r#"
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn main() -> i64 {
+entry:
+  let s = prim bytes_new(16)
+  let _ = prim bytes_set_f64(s, 1, 2.5)
+  let x = prim bytes_get_f64(s, 1)
+  let y = prim fmul(x, 4.0)
+  let i = prim f64_to_i64(y)
+  let _ = extern cirka_write_i64(i)
+  let _ = extern cirka_write_char(10)
+  let _ = prim bytes_set_i64(s, 0, 47)
+  let j = prim bytes_get_i64(s, 0)
+  let q = prim div(j, 5)
+  let k = prim rem(j, 5)
+  let _ = extern cirka_write_i64(q)
+  let _ = extern cirka_write_i64(k)
+  let _ = extern cirka_write_char(10)
+  let _ = prim bytes_set(s, 3, 7)
+  let b = prim bytes_get(s, 3)
+  let l = prim bytes_len(s)
+  let _ = extern cirka_write_i64(b)
+  let _ = extern cirka_write_i64(l)
+  let _ = extern cirka_write_char(10)
+  drop s
+  let z = alloc Int.I(1)
+  let a = prim array_new(3, z)
+  let e = alloc Int.I(9)
+  let _ = prim array_set(a, 2, e)
+  let g = prim array_get(a, 2)
+  let v = proj g Int.I.v
+  let n = prim array_len(a)
+  let u = prim is_unique(a)
+  let _ = extern cirka_write_i64(v)
+  let _ = extern cirka_write_i64(n)
+  let _ = extern cirka_write_i64(u)
+  let _ = extern cirka_write_char(10)
+  drop a
+  ret 0
+}
+"#,
+        )
+        .unwrap();
+        assert_eq!(r.stdout, "10\n92\n716\n931\n");
+        assert_eq!(r.leaked, 0);
+        for bad in [
+            "let s = prim bytes_new(16)\n  let x = prim bytes_get_f64(s, 2)\n  drop s",
+            "let s = prim bytes_new(16)\n  let _ = prim bytes_set_i64(s, -1, 3)\n  drop s",
+            "let s = prim bytes_new(4)\n  let x = prim bytes_get(s, 4)\n  drop s",
+            "let s = prim bytes_new(8)\n  dup s\n  let _ = prim bytes_set_f64(s, 0, 1.0)\n  drop s\n  drop s",
+            "let x = prim div(7, 0)",
+            "let x = prim rem(7, 0)",
+        ] {
+            let src = format!("fn main() -> i64 {{\nentry:\n  {bad}\n  ret 0\n}}\n");
+            let r = same_run(&src);
+            assert!(!matches!(&r, Ok(r) if r.exit_code == 0), "{src}: {r:?}");
+        }
+    }
+
+    /// Freed objects give their slot and the buffer of their fields to
+    /// the next objects; dropping a shared object frees nothing.
+    #[test]
+    fn freed_slots_keep_their_buffers() {
+        let r = same_run(
+            r#"
+type Pair { P = 0 { a: ptr, b: ptr } }
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn main() -> i64 {
+entry:
+  let x = alloc Int.I(4)
+  dup x
+  let p = alloc Pair.P(x, x)
+  dup p
+  drop p
+  let t = drop_reuse p
+  let a = alloc Int.I(6)
+  let b = alloc Int.I(7)
+  let q = alloc Pair.P(a, b) reuse t
+  let qa = proj q Pair.P.a
+  let w = proj qa Int.I.v
+  drop q
+  let y = alloc Int.I(5)
+  let v = proj y Int.I.v
+  drop y
+  let _ = extern cirka_write_i64(w)
+  let _ = extern cirka_write_char(10)
+  let _ = extern cirka_write_i64(v)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+"#,
+        )
+        .unwrap();
+        assert_eq!(r.stdout, "6\n5\n");
+        assert_eq!((r.stats.allocs, r.stats.reuses, r.leaked), (5, 1, 0));
     }
 
     /// The fuel stops a loop that never ends.

@@ -707,7 +707,7 @@ fn vm_profile() {
             );
         };
         let arg = match arg {
-            Some(a) if a.is_empty() => panic!("CIRKA_VM_PROFILE: empty argument in {item:?}"),
+            Some("") => panic!("CIRKA_VM_PROFILE: empty argument in {item:?}"),
             Some(a) => a,
             None => *default_arg,
         };

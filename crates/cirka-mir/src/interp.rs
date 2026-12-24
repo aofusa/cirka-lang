@@ -301,6 +301,9 @@ pub struct Interp<'m> {
     recycle: bool,
     /// The freed slots that `alloc` uses again when `recycle` is set.
     free_slots: Vec<u32>,
+    /// The work list of `drop_val`, kept between calls so that freeing an
+    /// object allocates nothing (FEAT-1035).
+    drop_work: Vec<u32>,
     /// The streams of a streamed run (`Io::Streamed`): `out` and `err`
     /// then hold only what is not written out yet, and `stdin` what was
     /// read ahead.
@@ -375,6 +378,7 @@ impl<'m> Interp<'m> {
             vm_tmp: Vec::new(),
             recycle: false,
             free_slots: Vec::new(),
+            drop_work: Vec::new(),
             io: None,
             stdin_end: false,
             cwd: None,
@@ -772,7 +776,31 @@ impl<'m> Interp<'m> {
     fn drop_val(&mut self, v: Val) -> R<()> {
         let Val::P(p) = v else { return Ok(()) };
         self.rc_ops += 1;
-        let mut work = vec![p];
+        // A static or shared object only loses a reference: no work list.
+        let o = &mut self.heap[p as usize];
+        if o.freed {
+            return fault(format!("double free of object #{p}"));
+        }
+        if o.rc == STATIC {
+            return Ok(());
+        }
+        if o.rc > 1 {
+            o.rc -= 1;
+            return Ok(());
+        }
+        let mut work = std::mem::take(&mut self.drop_work);
+        work.clear();
+        work.push(p);
+        let r = self.drop_list(&mut work);
+        self.drop_work = work;
+        r
+    }
+
+    /// Releases a reference to each object of `work` and frees the objects
+    /// whose count reaches 0, their fields in turn. When freed slots are
+    /// used again (the VM), a freed object keeps the buffer of its fields
+    /// for the next object of the slot.
+    fn drop_list(&mut self, work: &mut Vec<u32>) -> R<()> {
         while let Some(p) = work.pop() {
             let o = &mut self.heap[p as usize];
             if o.freed {
@@ -786,15 +814,20 @@ impl<'m> Interp<'m> {
                 continue;
             }
             o.freed = true;
-            let fields = std::mem::take(&mut o.fields);
             self.live -= 1;
             self.stats.frees += 1;
             if self.recycle {
+                for f in o.fields.drain(..) {
+                    if let Val::P(c) = f {
+                        work.push(c);
+                    }
+                }
                 self.free_slots.push(p);
-            }
-            for f in fields {
-                if let Val::P(c) = f {
-                    work.push(c);
+            } else {
+                for f in std::mem::take(&mut o.fields) {
+                    if let Val::P(c) = f {
+                        work.push(c);
+                    }
                 }
             }
         }
