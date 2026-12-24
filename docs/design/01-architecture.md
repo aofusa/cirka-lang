@@ -80,7 +80,8 @@ MIR には **インタプリタ** (`cirka-mir::interp`) を用意し、コード
 | `cirkalang-check` | lib | 全域性・終了性・部分集合型の証明義務 (SMT) | cirkalang-elab, smt |
 | `cirkalang-lower` | lib | 消去と TT → 共通 Core | cirkalang-elab, core |
 | `cirkalang-fmt` | lib | v2 の構文の正規の整形と legacy → v2 の変換 (`cirka fmt`・`cirka fmt --to-v2`、FEAT-0306、ADR-165〜167)。コメントなどの表層は `cirkalang-syntax` の `parse_with_surface` から受け取る。変換は legacy のモジュールを名前解決し (自動で束縛された型変数)、推敲して種を知る | cirkalang-syntax, cirkalang-resolve, cirkalang-elab |
-| `cirka` | bin | CLI (`cirka.toml`。`cirka fmt`・`cirka bindgen` を含む) | 上記 + driver、cirkalang-fmt |
+| `cirkalang-lint` | lib | Linter (`cirka lint`、FEAT-0310、ADR-190〜193、[cirkalang/lint.md](cirkalang/lint.md))。誤りのないモジュールの名前解決の結果を読み、未使用の import・局所の束縛・非公開の定義と隠す変数を警告する。安全な修正案 (`suggestions`) とその適用 (`apply_fixes`)、`-- cirka-lint: allow(…)` による抑止 | cirkalang-syntax, cirkalang-resolve, cirkalang-elab (cirkalang-check まで許す) |
+| `cirka` | bin | CLI (`cirka.toml`。`cirka fmt`・`cirka lint`・`cirka bindgen` を含む) | 上記 + driver、cirkalang-fmt、cirkalang-lint |
 
 **構文のモードとライブラリ** (FEAT-0307、ADR-169): 構文は `cirkalang-syntax` の `Syntax` (`Legacy`・`V2`) で、モジュールごとに 1 つ。既定は
 `Syntax::DEFAULT` (v2) の 1 か所で決め、`cirka`・`cirka fmt`・`cirka bindgen` の既定、`cirkalang-resolve` の `Options` の既定が使う。
@@ -90,7 +91,8 @@ ADR-162・178)。そのため、ライブラリを v2 にしても Core・MIR・
 
 **依存方向の規則**: 共通基盤のクレートはフロントエンド (`achc-*` / `cirkalang-*`) に依存しない。
 aCHC と CirkaLang のフロントエンドは互いに依存しない (整形器の口は上のとおり関数を渡す)。`cirka fmt` はパイプラインの途中で止まる: 整形は構文解析まで、
-`--to-v2` は名前解決と推敲まで (検査・lowering は行わない)。
+`--to-v2` は名前解決と推敲まで (検査・lowering は行わない)。`cirka lint` も名前解決と推敲までで止まる。`cirkalang-lint` はフロントエンドだけに依存し
+(`tests/workspace.rs` の `LINT_DEPS`)、使ってよいのは `cirka` と `cirkalang-lsp` だけ (`LINT_USERS`)。
 
 ## 4. 主要データ構造の方針
 
@@ -142,6 +144,7 @@ cirka build [--release] [-o out]            # cirka.toml に従う
 cirka run [file.cirka] [-- args...]
 cirka check                                 # 型検査・所有権・全域性・証明 (コード生成しない。ソース内のテストも検査)
 cirka test [--filter=s] [path]              # ソース内のテストをテストごとに別プロセスで実行 (12-cirkalang.md §11)
+cirka lint [--syntax=legacy|v2] FILES...    # Linter の警告 (cirkalang/lint.md。--error-format=json では修正案つき。警告だけなら終了コード 0)
 cirka bindgen header.h -o foo.cirka         # C ヘッダから extern 宣言を生成 (--syntax=legacy|v2 で構文を選ぶ。既定はコンパイラの既定の構文 (v2)。v2 の出力は `cirka fmt` の形に整形する)
 cirka --version                             # 例: CirkaLang v0.0.1
 ```
