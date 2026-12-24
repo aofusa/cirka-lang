@@ -25,7 +25,7 @@ data Pair(a : Type, b : Type) -> Type { MkPair a b; }   -- 型の引数を持つ
 | 書き方 | 意味 |
 |--------|------|
 | `[implicit a : Type]` | 型変数 `a`。呼び出しの引数の型から自動で決まる (実行時には存在しない) |
-| `[implicit n : _]` | 種 (`a` の型) を推論する型変数 |
+| `[implicit n : _]` | 種 (`n` の型) を推論する型変数 |
 | `[Show a]` | 制約 (インスタンスの引数)。`a` に `Show` のインスタンスが要る |
 | `[implicit a : Type, Show a]` | 組み合わせる。コンマで区切る |
 
@@ -232,7 +232,7 @@ dog!
 ## 4. `deriving`
 
 `deriving (Eq, Ord, Show)` は、データ型のインスタンスを自動で作ります。`deriving` は型の頭 (構築子のブロックの前) に書きます。
-`Drop` と `Release` も導出できます ([03-ownership-and-borrowing.md](03-ownership-and-borrowing.md))。
+線形な型 (`-> LType` の型) では、`Drop` と `Release` も導出できます (共有できる型に書くと `E1258`。[03-ownership-and-borrowing.md](03-ownership-and-borrowing.md))。
 
 ```cirka
 module Main;

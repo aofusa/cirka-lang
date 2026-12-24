@@ -88,11 +88,18 @@ fn main() -> IO () do {
 }
 ```
 
+```output
+3.0000000000000004
+(0.00000000000000005551115123125783, -3)
+```
+
+glibc の `cbrt` は正しく丸められないので、27 の立方根は 3.0000000000000004 になります。`fma` は 1 回しか丸めないので、`0.1 * 10.0 - 1.0` が 0 にならず、小さな値が残ります。
+
 ## 2. C から CirkaLang の関数を呼ぶ: コールバック
 
 C が関数のポインタを受け取るとき、CirkaLang の関数を `"wrapper"` の関数で `FunPtr` に包んで渡します。
 `FunPtr` は、使い終わったら `freeFunPtr` で解放します (解放しないとリークで、`cirka test` では失敗します)。
-クロージャも `callback` で包んで渡せ、`Callback` を解放すれば、包んだ `FunPtr` も解放されます。
+`"wrapper"` の関数はクロージャも包めます。解放を忘れないためには、`callback (mkIntFn f)` で線形な `Callback` にし、`callbackPtr` で C に渡すポインタを取り出します。`Callback` は `Release` で `freeFunPtr` されます。
 
 次は、C の標準ライブラリの `qsort` に、CirkaLang の比較関数を渡す例です。
 
@@ -128,7 +135,7 @@ fn main() -> IO () do {
 [MkCInt (-1), MkCInt 3, MkCInt 4, MkCInt 5, MkCInt 9]
 ```
 
-コールバックはネイティブ実行だけで動きます。
+コールバックは、ランタイムの知っているスレッドから呼ばれなければなりません。コールバックの中のパニックはプロセスを終えます (spec-v0.0.6.md §1.5)。
 
 ## 3. 構造体・共用体・列挙・定数
 
@@ -163,13 +170,18 @@ cirka bindgen --allowlist='vk*' --link=vulkan vulkan_core.h -o vulkan.cirka -- -
 | `--syntax=legacy\|v2` | 出力の構文 (既定は v2) |
 | `-- …` | 以降を clang の引数にする |
 
-aCHC の `achc bindgen` は、同じ入力から Haskell の FFI の宣言を作ります ([../achc/01-hs-and-chs.md](../achc/01-hs-and-chs.md))。
+aCHC の `achc bindgen [options] HEADER.h [-o FILE.hs]` は、同じ入力から Haskell の `foreign import` の宣言を作ります (`--extern` で `extern "C"` のブロック)。
 
 ## 5. 安全性の注意
 
-- C の関数の中は、コンパイラは検査しません。型 (`extern` の宣言) が実際の C の関数と合っていることは、利用者が責任を持ちます。
-- `Ptr a` の読み書き (`peek`・`poke`・`mallocBytes`・`freeBytes`) は、`Foreign` のライブラリの関数にまとめてあります。
-  `unsafe` に当たる操作は、このライブラリと実行時の内部だけです。
+CirkaLang に `unsafe` の印はありませんが、C との境界は検査されません。検査されないのは、次の 2 つです。
+
+- C の関数の中と、`extern` の宣言。宣言の型・純粋かどうか (`IO` を付けるか) が実際の C の関数と合っていることは、利用者が責任を持ちます。
+- `Ptr a` の読み書きと確保・解放 (`peek`・`poke`・`peekInt32`・`mallocBytes`・`freeBytes`・`withArray` など) と `freeFunPtr`。`Foreign` にまとめてありますが、コンパイラも実行時も検査しません (C と同じ)。
+  解放した後の読み書き・二重の解放・範囲の外の読み書き・`freeFunPtr` の後に C からコールバックを呼ぶことは、メモリ安全を壊します。
+  こうした操作は小さな関数に閉じ込め、`Release` を持つ線形な型で包んでください。
+
+この 2 つを使わないコードは、メモリ安全です。
 
 ## 次の章
 

@@ -19,7 +19,7 @@ docker compose run --rm dev    # コンテナの中のシェル
 
 ```sh
 cargo build                    # target/debug/cirka と target/debug/achc ができる
-scripts/build-runtime.sh       # ランタイム (libcirka_rt.a) を作る。足りなければ実行時に自動で作る
+scripts/build-runtime.sh       # ランタイム (libcirka_rt.a) を作る。`cirka run`・`build` の前に 1 度必要 (ほかの場所に置いたら CIRKA_RUNTIME_DIR で指す)
 ```
 
 以降の例では、`cirka` と書いた所は `target/debug/cirka` (リリース版なら `target/release/cirka`) のことです。パスを通しておくと楽です。
@@ -69,7 +69,7 @@ cirka lint hello.cirka               # 警告 (使わない import・変数な�
 | `cirka run` | コンパイルして実行します。終了コードはプログラムのものです |
 | `cirka build` | 実行ファイルを作ります (`-o` で名前を決めます)。`--emit=llvm` で LLVM IR を出します |
 | `cirka check` | 実行しないで、型・所有権・全域性・証明 (Z3) の検査をします。ソースの中の `test` も検査します |
-| `cirka test` | `test` と `tests { … }` をテストごとに別のプロセスで実行します (`--filter=S` で名前に `S` を含むものだけ) |
+| `cirka test` | `test "名前" { … }` の宣言を、テストごとに別のプロセスで実行します (`tests { … }` の中の宣言はテストのビルドにだけあります。`--filter=S` で名前に `S` を含むものだけ) |
 | `cirka fmt` | 整形します。`--check` は書き換えずに差があるファイルを挙げ、`--stdout` は結果を標準出力に出します。`--to-v2` は legacy を v2 に変えます ([syntax/legacy-vs-v2.md](syntax/legacy-vs-v2.md)) |
 | `cirka lint` | 警告を出します。`--fix` で安全な修正だけを書き込みます。FILES はファイルかディレクトリです |
 | `cirka bindgen` | C のヘッダから `extern` の宣言を作ります ([book/06](book/06-ffi-and-interop.md)) |
@@ -111,8 +111,7 @@ hello/
 ├── cirka.toml
 └── src/
     ├── Main.cirka        # 入口 (module Main)
-    └── Util/
-        └── Strings.cirka # module Util.Strings (パッケージ名の下に置かれる)
+    └── Strings.cirka     # module Strings
 ```
 
 ```toml
@@ -129,6 +128,7 @@ util = { path = "../util" }
 - `name` と `edition` は必須です。`edition` は `"0.1.0"` と完全に一致しなければなりません。
 - `src/Main.cirka` がないパッケージはライブラリです。`check` と `test` は使えますが、`build` と `run` はできません。
 - `import` できるのは、自分のパッケージ・`[dependencies]` に書いたパッケージ・付属のライブラリだけです。
+- 依存するパッケージのモジュールは、そのパッケージ名のパスカルケースの名前空間の下に置きます (`util` の `src/Util/Strings.cirka` は `Util.Strings`)。自分のパッケージのモジュールには名前空間がありません。
 
 ```sh
 cirka run hello/               # パッケージを実行する
@@ -137,7 +137,7 @@ cirka check hello/cirka.toml   # cirka.toml を渡してもよい
 
 ## 6. aCHC のコマンド
 
-aCHC は、Haskell のプログラムを GC なしで動かします。`achc` は `cirka` と同じ形のコマンドです。
+aCHC は、Haskell のプログラムを GC なしで動かします。`achc` のコマンドは `build`・`run`・`check` (と `bindgen`) で、オプションは `cirka` と共通です。
 
 ```sh
 achc run Main.hs               # コンパイルして実行する

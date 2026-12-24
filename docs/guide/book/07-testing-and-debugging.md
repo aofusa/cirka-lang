@@ -12,7 +12,7 @@
 - 失敗は、`assert` の失敗・`panic`・0 でない終了コード・**リーク** (テストが解放しなかったオブジェクト) です。
 - 通ったテストの出力は隠れ、失敗したテストの出力だけが表示されます。
 - `tests { … }` は、テストのための関数 (`fn`) とテストをまとめるブロックです。`private` な関数もテストできます。
-- 使えるアサーションは `assert 条件 "メッセージ"` と `assertEqInt 実際 期待` です。
+- 使えるアサーションは `assert 条件 "メッセージ"`・`assertEqInt 実際 期待`・`assertEq 実際 期待` (`Eq` と `Show` を持つ型) です。失敗は `panic` になり、テストが失敗します。
 - `main` のないモジュールもテストできます。
 
 ```cirka
@@ -317,7 +317,7 @@ CIRKA_LEAK_CHECK=1 cirka run --runtime=debug prog.cirka    # 終了時に残っ�
 CIRKA_ALLOC=system valgrind --error-exitcode=1 ./prog      # malloc/free に切り替えて valgrind にかける
 ```
 
-リークの原因は、ほとんどの場合、`Release` を持つ線形な値を使い忘れたこと (`W0308`)、`FunPtr` を `freeFunPtr` で解放しなかったこと、
+リークの原因は、ほとんどの場合、終了処理を持つ線形な値を捕らえたクロージャ・部分適用・動作を使わなかったこと (`W0308`)、`FunPtr` を `freeFunPtr` で解放しなかったこと、
 (aCHC では) 循環するデータです。
 
 ## 4. 診断を読む・機械で読む

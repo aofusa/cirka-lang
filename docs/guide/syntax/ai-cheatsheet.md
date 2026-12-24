@@ -74,7 +74,7 @@ fn main() -> IO () do {
 | 書き方 | 意味 | 章 |
 |--------|------|----|
 | `erased x : A` (`[implicit a : K]`) | 多重度 0。実行時に存在しない | [03](../book/03-ownership-and-borrowing.md) |
-| `lin x : A` | ちょうど 1 回使う | [03](../book/03-ownership-and-borrowing.md) |
+| `lin x : A` | 多くて 1 回使う | [03](../book/03-ownership-and-borrowing.md) |
 | `many x : A` (何も書かない) | 何回でも使える | [03](../book/03-ownership-and-borrowing.md) |
 | `Unique a` / `freeze u` / `unique x` | 一意な値 (その場更新)・共有できる値に戻す・一意にする | [03](../book/03-ownership-and-borrowing.md) |
 | `data B -> LType { … }` | 線形な型 | [03](../book/03-ownership-and-borrowing.md) |

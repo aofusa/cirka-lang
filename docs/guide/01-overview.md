@@ -17,9 +17,9 @@ CirkaLang は、次の 3 つを同時に目指す言語です。
 | 特徴 | 内容 | 詳しくは |
 |------|------|----------|
 | GC がない | 実行時にトレーシング GC を持ちません。メモリは所有権 (線形・一意)・精密な参照カウント (Perceus)・リージョンで管理します | [book/03](book/03-ownership-and-borrowing.md) |
-| 所有権と借用 | `lin` (ちょうど 1 回使う)・`Unique` (一意な値)・`borrow` (一時的に貸す) で、メモリ安全をコンパイル時に確かめます | [book/03](book/03-ownership-and-borrowing.md) |
+| 所有権と借用 | `lin` (多くて 1 回使う)・`Unique` (一意な値)・`borrow` (一時的に貸す) で、メモリ安全をコンパイル時に確かめます | [book/03](book/03-ownership-and-borrowing.md) |
 | QTT の依存型 | 型が値に依存できます。型と証明の変数は多重度 0 (`erased`) で、実行時には存在しません | [book/04](book/04-dependent-types-and-proofs.md) |
-| 実行時の費用のない証明 | 証明・述語・洗練は消去されるので、証明を書いても生成されるコードは遅くなりません | [book/04](book/04-dependent-types-and-proofs.md) |
+| 実行時の費用のない証明 | 証明・述語・洗練は消去されるので、すべての義務を示したプログラムの生成コードは、証明のない同じプログラムと同じです (Z3 が決められなかった義務 (`W0503`) だけは実行時に検査します) | [book/04](book/04-dependent-types-and-proofs.md) |
 | 洗練型と SMT | `refined(x : Int \| x > 0)` や `requires`・`ensures` を、SMT ソルバ Z3 が自動で示します。示せなければ反例を出します | [book/04](book/04-dependent-types-and-proofs.md) |
 | 副作用は型に出る | `IO`・能力 (`Cap k`)・効果 (`Eff es a`)・セッション型で、副作用を型で表します | [book/05](book/05-effects-caps-sessions.md) |
 | LLVM で速い | LLVM で機械語を作ります。抽象はゼロコストにし、型・所有権・証明から分かる事実を最適化に使うことが目標です | |

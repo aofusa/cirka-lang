@@ -122,7 +122,7 @@ fn main(fs : Cap FileSystem) -> IO () do {
 ```
 
 ```sh
-printf 'the quick brown fox\njumps over\n\n' | cirka run wc.cirka
+printf 'the quick brown fox\njumps over\n\nthe lazy dog\n' | cirka run wc.cirka
 ```
 
 ```text
