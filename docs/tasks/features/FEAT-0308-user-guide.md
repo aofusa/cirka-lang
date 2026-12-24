@@ -52,7 +52,8 @@ docs/guide/
 ```
 
 - [x] `docs/guide/` の実行できるコードのブロック (v2・legacy・`.chs`) を取り出して検証する doctest を作り、CI に入れる
-  (`cirka check`・`cirka run --interp`・`achc check`) (P2A-D2 で作り、P2A-D3 で `--interp` に切り替えた。CI: 記入予定)
+  (`cirka check`・`cirka run --interp`・`achc check`) (P2A-D2 で作り、P2A-D3 で `--interp` に切り替えた。CI: D2 は統合の run 51629908939 でガイド 92 ブロック成功、
+  D3 は run 51644876216・51647636508 で 97 ブロック成功)
 
 ## 受け入れ条件
 
@@ -60,10 +61,11 @@ docs/guide/
   ドキュメントが `docs/guide/` に揃い、`tests/workspace.rs` の `doc_links_resolve` が通る
 - [x] `docs/guide/` の実行できるコードのブロック (v2・legacy・`.chs`) を自動で取り出して `cirka check` / `cirka run --interp` /
   `achc check` で検証する doctest が CI に入っていて、ドキュメントと実装が食い違わない (完全なプログラムは `--interp` とネイティブの両方で実行する。
-  `--interp` が動かせない 3 ブロックは `,native`。CI: 記入予定)
+  `--interp` が動かせない 3 ブロックは `,native`。CI: run 51647636508 (eeda0ae) で 97 ブロック成功。`,native` の 3 ブロックと REPL の記録 5 つを含む)
 - [x] Rust の利用者向けの所有権と借用の対比表、legacy と v2 の対比表、aCHC の拡張の例、証明 (`refined`・`requires`・`ensures`・
   `===`・`rewrite`) の動く例が揃っている
-- [x] テストを追加し `scripts/ci.sh` が通る (CI: 記入予定)
+- [x] テストを追加し `scripts/ci.sh` が通る (CI: run 51647636508 (eeda0ae。lint・unit・misc・cirkalang-rest) がすべて成功。
+  全ジョブは feat/phase2a への統合の CI で確かめる)
 
 ## メモ
 
