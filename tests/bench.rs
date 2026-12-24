@@ -583,3 +583,356 @@ fn vm_speed() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// The `cirka-mir` binary of the workspace (`crates/cirka-driver`), built
+/// in the profile of this test, as `cli_bins` builds `achc` and `cirka`.
+fn cirka_mir_bin() -> PathBuf {
+    let release = !cfg!(debug_assertions);
+    let mut cmd = std::process::Command::new(env!("CARGO"));
+    cmd.args(["build", "-q", "-p", "cirka-driver", "--bin", "cirka-mir"]);
+    if release {
+        cmd.arg("--release");
+    }
+    let st = cmd.current_dir(repo_root()).status().unwrap();
+    assert!(st.success(), "building cirka-mir failed");
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo_root().join("target"));
+    let target = if target.is_relative() {
+        repo_root().join(target)
+    } else {
+        target
+    };
+    target
+        .join(if release { "release" } else { "debug" })
+        .join("cirka-mir")
+}
+
+/// Whether `cmd --version` runs.
+fn tool_runs(cmd: &str) -> bool {
+    std::process::Command::new(cmd)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// The summary and the first `n` functions of a `callgrind_annotate`
+/// report (the lines after the `file:function` header).
+fn annotate_top(report: &str, n: usize) -> String {
+    let lines: Vec<&str> = report.lines().collect();
+    let Some(h) = lines.iter().position(|l| l.contains("file:function")) else {
+        return lines
+            .iter()
+            .take(n + 20)
+            .map(|l| format!("{l}\n"))
+            .collect();
+    };
+    let mut out = String::new();
+    if let Some(t) = lines.iter().find(|l| l.contains("PROGRAM TOTALS")) {
+        out.push_str(t);
+        out.push('\n');
+    }
+    out.push_str(lines[h]);
+    out.push('\n');
+    let shown = lines[h + 1..]
+        .iter()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with("----"))
+        .take(n);
+    for l in shown {
+        // Long (generic) Rust names are cut for the report.
+        let l: String = l.chars().take(220).collect();
+        out.push_str(&l);
+        out.push('\n');
+    }
+    out
+}
+
+/// The `n` source lines with the highest counts in the auto-annotated
+/// sources of a `callgrind_annotate --auto=yes` report, among the files
+/// whose path ends with one of `files`: count, file name, line number and
+/// text. The report gives each file as `-- Auto-annotated source: <path>`
+/// and each run of lines after `-- line <n> ----`; a line is a count (or
+/// `.`), perhaps a percentage in parentheses, then the source.
+fn hot_lines(report: &str, files: &[&str], n: usize) -> String {
+    let mut found: Vec<(u64, String, usize, String)> = Vec::new();
+    let mut file: Option<String> = None;
+    let mut line = 1usize;
+    for l in report.lines() {
+        if let Some(path) = l.strip_prefix("-- Auto-annotated source:") {
+            let path = path.trim();
+            file = files
+                .iter()
+                .any(|f| path.ends_with(f))
+                .then(|| path.rsplit('/').next().unwrap_or(path).to_string());
+            line = 1;
+            continue;
+        }
+        if let Some(rest) = l.strip_prefix("-- line ") {
+            if let Some(k) = rest.split_whitespace().next().and_then(|k| k.parse().ok()) {
+                line = k;
+            }
+            continue;
+        }
+        if l.starts_with("--") {
+            continue;
+        }
+        let Some(name) = &file else {
+            continue;
+        };
+        let t = l.trim_start();
+        let (count, rest) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
+        let value = if count == "." {
+            Some(0)
+        } else if !count.is_empty() && count.chars().all(|c| c.is_ascii_digit() || c == ',') {
+            count.replace(',', "").parse::<u64>().ok()
+        } else {
+            None
+        };
+        let Some(value) = value else {
+            continue;
+        };
+        let mut text = rest.trim_start();
+        if text.starts_with('(')
+            && let Some(end) = text.find("%)")
+        {
+            text = text[end + 2..].trim_start();
+        }
+        if value > 0 {
+            let text: String = text.chars().take(110).collect();
+            found.push((value, name.clone(), line, text));
+        }
+        line += 1;
+    }
+    found.sort_by_key(|e| std::cmp::Reverse(e.0));
+    found
+        .iter()
+        .take(n)
+        .map(|(c, f, l, t)| format!("{c:>14}  {f}:{l}  {t}\n"))
+        .collect()
+}
+
+/// The instruction total (`Ir`) of a callgrind output file: its
+/// `summary:` (or `totals:`) line.
+fn callgrind_total(cg: &Path) -> Result<u64, String> {
+    let text = std::fs::read_to_string(cg).map_err(|e| format!("read {}: {e}", cg.display()))?;
+    text.lines()
+        .find_map(|l| {
+            l.strip_prefix("summary:")
+                .or_else(|| l.strip_prefix("totals:"))
+        })
+        .and_then(|v| v.split_whitespace().next())
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| format!("no instruction total in {}", cg.display()))
+}
+
+/// Profiles the programs of `vm_speed` under callgrind, one program and
+/// mode at a time (FEAT-1035, 10-testing.md §5): each is compiled to MIR at
+/// -O2, written with the MIR printer to the work directory and run by
+/// `cirka-mir exec --mode=<mode>` under `valgrind --tool=callgrind`, in
+/// each mode. The test prints a table of the instruction totals per mode
+/// and their ratio (Safe / Fast), which, unlike times, a noisy machine
+/// does not change; then, for the Fast mode, the top 40 functions of
+/// `callgrind_annotate` by own cost (`--inclusive=no`) and by cost with
+/// callees (`--inclusive=yes`). Run:
+/// `cargo test --release --test bench -- --ignored --nocapture vm_profile`.
+/// Without valgrind (or `callgrind_annotate`) it says so and passes.
+///
+/// - `CIRKA_VM_PROFILE`: the programs, as `binary-trees,n-body=50000`
+///   (default `mandelbrot,binary-trees,n-body`; without `=`, the argument
+///   of `vm_speed`);
+/// - `CIRKA_VM_PROFILE_MODES`: the modes, `fast,safe` by default (`fast`
+///   alone skips the slow interpreter runs);
+/// - `CIRKA_VALGRIND_BIN`: the valgrind command.
+#[test]
+#[ignore]
+fn vm_profile() {
+    use cirka_mir::interp::RunMode;
+    cirka_testkit::init();
+    let valgrind = std::env::var("CIRKA_VALGRIND_BIN")
+        .ok()
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "valgrind".into());
+    if !tool_runs(&valgrind) {
+        println!("vm_profile: skipped, `{valgrind} --version` does not run (no valgrind)");
+        return;
+    }
+    // Its `--version` may exit with a failure status: only its start counts.
+    if std::process::Command::new("callgrind_annotate")
+        .arg("--help")
+        .output()
+        .is_err()
+    {
+        println!("vm_profile: skipped, `callgrind_annotate` cannot be started");
+        return;
+    }
+    let mut modes: Vec<RunMode> = Vec::new();
+    let mode_spec = std::env::var("CIRKA_VM_PROFILE_MODES")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "fast,safe".into());
+    for m in mode_spec.split(',').filter(|m| !m.trim().is_empty()) {
+        match RunMode::parse(m.trim()) {
+            Some(mode) if !modes.contains(&mode) => modes.push(mode),
+            Some(_) => {}
+            None => panic!("CIRKA_VM_PROFILE_MODES: unknown mode {m:?} (fast or safe)"),
+        }
+    }
+    let known: Vec<&str> = VM_SPEED_PROGRAMS.iter().map(|(n, _)| *n).collect();
+    let spec = std::env::var("CIRKA_VM_PROFILE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "mandelbrot,binary-trees,n-body".into());
+    let mut programs: Vec<(String, String)> = Vec::new();
+    for item in spec.split(',').filter(|s| !s.trim().is_empty()) {
+        let (name, arg) = match item.split_once('=') {
+            Some((n, a)) => (n.trim(), Some(a.trim())),
+            None => (item.trim(), None),
+        };
+        let Some((_, default_arg)) = VM_SPEED_PROGRAMS.iter().find(|(n, _)| *n == name) else {
+            panic!(
+                "CIRKA_VM_PROFILE: unknown program {name:?} (known programs: {})",
+                known.join(", ")
+            );
+        };
+        let arg = match arg {
+            Some("") => panic!("CIRKA_VM_PROFILE: empty argument in {item:?}"),
+            Some(a) => a,
+            None => *default_arg,
+        };
+        programs.push((name.to_string(), arg.to_string()));
+    }
+    let bin = cirka_mir_bin();
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    let mut failed = Vec::new();
+    let mut table = format!(
+        "## vm_profile: instruction totals (callgrind Ir, {profile} build)\n\n\
+         | program | argument | Safe (interpreter) | Fast (VM) | ratio (Safe / Fast) |\n\
+         |---|---|---|---|---|\n"
+    );
+    let mut details = String::new();
+    for (name, arg) in &programs {
+        let one = |mode: RunMode, details: &mut String| -> Result<u64, String> {
+            let path = repo_root().join("bench").join(name).join("main.cirka");
+            let case = format!("vm-profile-{name}");
+            let dir = cirka_testkit::work_dir("bench", &case);
+            // The compiler needs the large stack of the other tests.
+            let text = std::thread::scope(|s| {
+                std::thread::Builder::new()
+                    .stack_size(cirka_testkit::COMPILER_STACK)
+                    .spawn_scoped(s, || {
+                        compile_mir(&case, &path).map(|m| cirka_mir::print_module(&m))
+                    })
+                    .unwrap()
+                    .join()
+                    .unwrap()
+            })?;
+            let mir = dir.join(format!("{name}.mir"));
+            std::fs::write(&mir, text).map_err(|e| format!("write {}: {e}", mir.display()))?;
+            let cg = dir.join(format!("cg-{}.out", mode.name()));
+            let _ = std::fs::remove_file(&cg);
+            let out = std::process::Command::new(&valgrind)
+                .arg("-q")
+                .arg("--tool=callgrind")
+                .arg(format!("--callgrind-out-file={}", cg.display()))
+                .arg(&bin)
+                .arg("exec")
+                .arg(format!("--mode={}", mode.name()))
+                .arg(mir)
+                .arg("--")
+                .arg(arg)
+                .output()
+                .map_err(|e| format!("cannot run {valgrind}: {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "cirka-mir exec --mode={} under callgrind failed ({}):\n{}{}",
+                    mode.name(),
+                    out.status,
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                ));
+            }
+            let total = callgrind_total(&cg)?;
+            if mode != RunMode::Fast {
+                return Ok(total);
+            }
+            details.push_str(&format!(
+                "## vm_profile: {name} {arg}, mode fast ({profile} build)\n\n"
+            ));
+            for inclusive in ["no", "yes"] {
+                let a = std::process::Command::new("callgrind_annotate")
+                    .arg(format!("--inclusive={inclusive}"))
+                    .arg("--threshold=100")
+                    .arg("--auto=no")
+                    .arg(&cg)
+                    .output()
+                    .map_err(|e| format!("cannot run callgrind_annotate: {e}"))?;
+                if !a.status.success() {
+                    return Err(format!(
+                        "callgrind_annotate --inclusive={inclusive} failed:\n{}",
+                        String::from_utf8_lossy(&a.stderr)
+                    ));
+                }
+                details.push_str(&format!(
+                    "### callgrind_annotate --inclusive={inclusive} (top 40)\n\n```\n{}```\n\n",
+                    annotate_top(&String::from_utf8_lossy(&a.stdout), 40)
+                ));
+            }
+            // The hottest source lines of the VM, the compiler of the
+            // bytecode and the machine (code inlined into `exec` counts at
+            // its own line).
+            let a = std::process::Command::new("callgrind_annotate")
+                .arg("--inclusive=no")
+                .arg("--threshold=100")
+                .arg("--auto=yes")
+                .arg(format!("--include={}", repo_root().display()))
+                .arg(&cg)
+                .output()
+                .map_err(|e| format!("cannot run callgrind_annotate: {e}"))?;
+            if !a.status.success() {
+                return Err(format!(
+                    "callgrind_annotate --auto=yes failed:\n{}",
+                    String::from_utf8_lossy(&a.stderr)
+                ));
+            }
+            details.push_str(&format!(
+                "### hottest lines of vm.rs, bytecode.rs and interp.rs (own cost, top 30)\n\n```\n{}```\n\n",
+                hot_lines(
+                    &String::from_utf8_lossy(&a.stdout),
+                    &[
+                        "cirka-mir/src/vm.rs",
+                        "cirka-mir/src/bytecode.rs",
+                        "cirka-mir/src/interp.rs"
+                    ],
+                    30
+                )
+            ));
+            Ok(total)
+        };
+        let mut totals: [Option<u64>; 2] = [None, None];
+        for &mode in &modes {
+            match one(mode, &mut details) {
+                Ok(t) => totals[(mode == RunMode::Fast) as usize] = Some(t),
+                Err(e) => failed.push(format!("{name} {arg} {}: {e}", mode.name())),
+            }
+        }
+        let cell = |t: Option<u64>| match t {
+            Some(t) => t.to_string(),
+            None => "-".to_string(),
+        };
+        let ratio = match totals {
+            [Some(s), Some(f)] if f > 0 => format!("{:.2}", s as f64 / f as f64),
+            _ => "-".to_string(),
+        };
+        table.push_str(&format!(
+            "| {name} | {arg} | {} | {} | {ratio} |\n",
+            cell(totals[0]),
+            cell(totals[1])
+        ));
+    }
+    println!("{table}\n{details}");
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
