@@ -174,7 +174,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1032](features/FEAT-1032-unwinding-mode-cost.md) | アンワインドの様式の費用 (サンクの入口のフレーム、`invoke` と landing pad) を減らす | todo | P2 | 0040 |
 | [FEAT-1033](features/FEAT-1033-exception-code-size.md) | 例外を使うプログラムのコードを小さくする (ハンドラの中へのインライン化、例外の型ごとのコード) | todo | P2 | 0145, 1032 |
 | [FEAT-1034](features/FEAT-1034-reuse-through-joins.md) | 再利用のトークンを `switch` の選択肢の合流ブロックへ渡す | done | P1 | 0022, 0079 |
-| [FEAT-1035](features/FEAT-1035-mir-bytecode-vm.md) | 共通 MIR の高速なバイトコード VM とストリーミング I/O | todo | P1 | 0307 |
+| [FEAT-1035](features/FEAT-1035-mir-bytecode-vm.md) | 共通 MIR の高速なバイトコード VM とストリーミング I/O | in-progress | P1 | 0307 |
 | [FEAT-1036](features/FEAT-1036-github-ci.md) | GitHub Actions の CI (`ci/**` ブランチ、Docker、ビルド 1 回・テスト分割) | done | P0 | 0004 |
 
 
@@ -371,6 +371,8 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0307](features/FEAT-0307-cl-v010-migration-release.md) | v0.1.0 構文: 健全性の修正・ライブラリとテストの v2 への移行・v0.1.0 への版上げ (Phase 1-4) | done | P1 | 0303, 0306 |
 | [FEAT-0308](features/FEAT-0308-user-guide.md) | 利用者向けのドキュメント (`docs/guide/`) | todo | P1 | 0307, 0309 |
 | [FEAT-0309](features/FEAT-0309-interp-repl-module-cache.md) | `cirka` / `achc` のビルドなしの実行 (`--interp`)・REPL・モジュールのキャッシュ | todo | P1 | 1035, 0307 |
+| [FEAT-0310](features/FEAT-0310-cirkalang-lint.md) | CirkaLang の Linter (`cirkalang-lint` と `cirka lint`) | in-progress | P1 | 0307 |
+| [FEAT-0311](features/FEAT-0311-cirkalang-lsp.md) | CirkaLang の Language Server (`cirkalang-lsp` と `cirka lsp`) | todo | P1 | 0307, 0310 |
 
 ## バグチケット
 
