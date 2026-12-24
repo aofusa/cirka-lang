@@ -3,7 +3,7 @@
 //! the source runs it again. `CIRKA_WATCH_RUNS=2` stops the watch after
 //! the second run, so the tests end by themselves; every wait is bounded.
 
-use cirka_testkit::{exit_code, run_with_stdin, work_dir};
+use cirka_testkit::{exit_code, run_with_stdin_timeout, work_dir};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -169,7 +169,7 @@ fn watch_needs_interp() {
     ] {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_cirka"));
         cmd.args(&args).arg(&file).current_dir(&dir);
-        let out = run_with_stdin(cmd, None).unwrap();
+        let out = run_with_stdin_timeout(cmd, None, WAIT).unwrap();
         assert_eq!(out.code, 2, "{args:?}: {}", out.stderr);
         assert!(
             out.stderr
@@ -178,4 +178,88 @@ fn watch_needs_interp() {
             out.stderr
         );
     }
+}
+
+/// A module that the front end read is watched too: a change of it alone
+/// runs the program again.
+#[test]
+fn a_change_of_an_imported_module_runs_again() {
+    let dir = fresh_dir("module-src");
+    let main = dir.join("Main.cirka");
+    let helper = dir.join("Helper.cirka");
+    std::fs::write(
+        &helper,
+        "module Helper;\n\nfn word() -> String { \"one\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &main,
+        "import Helper;\n\nfn main() -> IO () { putStrLn word }\n",
+    )
+    .unwrap();
+    let cwd = fresh_dir("module-cwd");
+    let w = Watch::start(
+        &["run", "--interp", "--watch", main.to_str().unwrap()],
+        &cwd,
+    );
+    assert_eq!(w.line(), "one");
+    std::fs::write(
+        &helper,
+        "module Helper;\n\nfn word() -> String { \"second\" }\n",
+    )
+    .unwrap();
+    assert_eq!(w.line(), "second");
+    let (code, rest, err) = w.finish();
+    assert_eq!((code, rest.as_str(), err.as_str()), (0, "", SEPARATOR));
+}
+
+/// With `--error-format=json` the separator is a record, and each run has
+/// its summary.
+#[test]
+fn the_json_separator_is_a_record() {
+    let dir = fresh_dir("json-src");
+    let file = dir.join("Main.cirka");
+    std::fs::write(&file, "fn main() -> IO () { putStrLn \"one\" }\n").unwrap();
+    let cwd = fresh_dir("json-cwd");
+    let w = Watch::start(
+        &[
+            "run",
+            "--interp",
+            "--watch",
+            "--error-format=json",
+            file.to_str().unwrap(),
+        ],
+        &cwd,
+    );
+    assert_eq!(w.line(), "one");
+    std::fs::write(&file, "fn main() -> IO () { putStrLn \"second\" }\n").unwrap();
+    assert_eq!(w.line(), "second");
+    let (code, rest, err) = w.finish();
+    assert_eq!((code, rest.as_str()), (0, ""));
+    assert!(
+        err.contains("{\"type\":\"watch\",\"event\":\"rerun\"}\n"),
+        "{err}"
+    );
+    assert_eq!(err.matches("\"type\":\"summary\"").count(), 2, "{err}");
+}
+
+/// The manifest of a package directory is watched (and the sources in it).
+#[test]
+fn a_package_directory_is_watched() {
+    let dir = fresh_dir("package-src");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("cirka.toml"),
+        "[package]\nname = \"watched\"\nedition = \"0.1.0\"\nsyntax = \"v2\"\n",
+    )
+    .unwrap();
+    let main = dir.join("src").join("Main.cirka");
+    std::fs::write(&main, "fn main() -> IO () { putStrLn \"one\" }\n").unwrap();
+    let cwd = fresh_dir("package-cwd");
+    let w = Watch::start(&["run", "--interp", "--watch", dir.to_str().unwrap()], &cwd);
+    assert_eq!(w.line(), "one");
+    std::fs::write(&main, "fn main() -> IO () { putStrLn \"second\" }\n").unwrap();
+    assert_eq!(w.line(), "second");
+    let (code, rest, err) = w.finish();
+    assert_eq!((code, rest.as_str(), err.as_str()), (0, "", SEPARATOR));
 }

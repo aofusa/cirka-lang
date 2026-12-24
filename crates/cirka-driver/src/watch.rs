@@ -4,8 +4,11 @@
 //! watch waits until they are stable for one poll, then checks and runs
 //! again. The files are those the front end read (the names of the
 //! source map's files), the input file itself, and for a package the
-//! manifest of its directory. Errors do not stop the watch. The standard
-//! library only: no notification API of the system.
+//! manifest of its directory. The times of the files of the run before
+//! are taken before the front end reads them again, so a save during a
+//! run is seen; a file that did not exist (a module that was not found)
+//! is not watched until a run reads it. Errors do not stop the watch. The
+//! standard library only: no notification API of the system.
 //!
 //! [`RUNS_VAR`] (`CIRKA_WATCH_RUNS=N`) stops it after `N` runs, with the
 //! exit status of the last: the tests end by themselves with it.
@@ -90,18 +93,25 @@ pub fn watch(
 ) -> ExitCode {
     let limit = parse_runs(std::env::var(RUNS_VAR).ok().as_deref());
     let mut runs = 0u64;
+    let mut known: Vec<PathBuf> = Vec::new();
     loop {
-        let mut files: Vec<(PathBuf, Stamp)> = inputs(&args.file)
+        // The input and the files of the last run, stamped before the front
+        // end reads them: the others are added when it is done.
+        let mut files: Vec<(PathBuf, Stamp)> = Vec::new();
+        for p in inputs(&args.file)
             .into_iter()
-            .map(|p| {
+            .chain(std::mem::take(&mut known))
+        {
+            if !files.iter().any(|(q, _)| *q == p) {
                 let s = stamp(&p);
-                (p, s)
-            })
-            .collect();
+                files.push((p, s));
+            }
+        }
         let mut em = Emitter::new(format);
         let code = compile_and_run(tool, usage, frontend, args, &mut em, &mut files);
         em.finish();
         let _ = std::io::Write::flush(&mut std::io::stdout());
+        known = files.iter().map(|(p, _)| p.clone()).collect();
         runs += 1;
         if limit.is_some_and(|n| runs >= n) {
             return code;

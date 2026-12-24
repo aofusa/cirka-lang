@@ -270,8 +270,9 @@ fn main_inner(tool: &'static str, usage: &str, frontend: Frontend) -> ExitCode {
 
 /// The work of [`main_inner`] for the arguments `args`: the report goes
 /// to `em`, whose summary (JSON) is written before the program or the
-/// tests run. The files the front end read are added to `sources` with
-/// their times when it is done (before the program runs), for `--watch`.
+/// tests run. The files the front end read that are not in `sources` yet
+/// are added with their times when it is done (before the program runs),
+/// for `--watch`; those in it were stamped before the front end started.
 pub(crate) fn compile_and_run(
     tool: &'static str,
     usage: &str,
