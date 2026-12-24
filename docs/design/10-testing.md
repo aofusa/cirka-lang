@@ -378,7 +378,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
   | aCHC の実行テスト | `tests/achc/run/**` | `achc_run`: `-- flags:`・`-- opt-levels:`、既定は -O0 と -O2、`-- skip-backend: interp` は全レベル |
   | aCHC の差分テスト | `tests/achc/diff/**` | `achc_diff`: 同じ、既定は -O2 だけ (GHC は要らない) |
   | CirkaLang のパッケージ | `tests/cirkalang/packages/<ケース>` | `cirkalang_packages`: `<ケース>/app` を `compile_package`、-O2。拒否されるケースは `IRHASH-SKIP` |
-  | ベンチマーク | `bench/*/{main,direct,server}.cirka`・`bench/*/{own.chs,plain.hs}` | `bench/run.sh` の `cirka build -O2`・`achc build -O2` (CLI の既定、ファイル名の語幹を名前にする、リリースのランタイム) |
+  | ベンチマーク | `bench/*/{main,direct,server}.cirka`・`bench/*/{own.chs,plain.hs}` | `bench/run.sh` の `cirka build -O2`・`achc build -O2` (CLI の既定、ファイル名の語幹を名前にする、リリースのランタイム)。`bench/http-server/server.cirka` は `bench/run.sh` が作らず `tests/bench.rs` がデバッグのランタイムで作るが、ゲートは他と同じくリリース・-O2 で出す |
 
   実行テストのプログラムは、最後のレベルのリリース用ランタイムの IR (ラベルは相対パスのまま)、デバッグ用ランタイム (`#debug`)、`-- tsan: 1` なら ThreadSanitizer (`#tsan`) を出す。
   インタプリタで動かせないプログラムは、スイートがネイティブで全レベルを作るので、前のレベルは `#O<n>` が付く。ベンチマークはリリースのランタイムだけ。

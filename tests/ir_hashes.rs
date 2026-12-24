@@ -32,6 +32,9 @@
 //! - `bench/*/{main,direct,server}.cirka`, `bench/*/{own.chs,plain.hs}`: what
 //!   `bench/run.sh` builds (`cirka build -O2`, `achc build -O2`: the CLI's
 //!   front end options, the file stem as the name, the release runtime).
+//!   `bench/http-server/server.cirka` is the exception: bench/run.sh does
+//!   not build it, tests/bench.rs builds it with the debug runtime, and the
+//!   gate hashes it like the others (release, -O2).
 //!
 //! A suite program has the labels `<path>` (the release runtime at its last
 //! level), `<path>#debug` (the debug runtime), `<path>#tsan` (with the
@@ -514,7 +517,11 @@ fn ir_hashes() {
         .iter()
         .filter(|(_, l)| l.starts_with("IRHASH-SKIP "))
         .count();
-    let all: String = lines.iter().map(|(_, l)| format!("{l}\n")).collect();
+    let all = lines.iter().fold(String::new(), |mut all, (_, l)| {
+        all.push_str(l);
+        all.push('\n');
+        all
+    });
     // One write, after a newline: the lines are read from a log, where the
     // first one would follow libtest's `test ir_hashes ... `.
     println!(
