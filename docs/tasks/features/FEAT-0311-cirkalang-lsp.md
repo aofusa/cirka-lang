@@ -1,6 +1,6 @@
 # FEAT-0311: CirkaLang の Language Server (`cirkalang-lsp` と `cirka lsp`)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2 第二段階 (CirkaLang v0.1.0 以降)
 - 優先度: P1
@@ -34,9 +34,15 @@
 
 ## 受け入れ条件
 
-- [ ] 不完全な入力・不正な UTF-8・切り詰められたソースでパニックしない
-- [ ] stdio 経由の JSON-RPC の自動の統合テストが通る
-- [ ] テストを追加し `scripts/ci.sh` が通る (CI で確認する)
+- [x] 不完全な入力・不正な UTF-8・切り詰められたソースでパニックしない
+      (根拠: `json.rs` の `invalid_utf8_is_an_error`・`never_panics_on_truncated_or_corrupted_input`、`transport.rs` の
+      `truncated_input_is_the_end`、`analysis.rs` の `truncated_sources_do_not_panic`、`server.rs` の
+      `invalid_utf8_in_a_document_is_a_parse_error`・`invalid_messages_get_the_standard_errors`・
+      `requests_with_positions_inside_a_surrogate_pair_do_not_panic`。P2A-S1 と P2A-S2 のレビューでパニックは見つからなかった)
+- [x] stdio 経由の JSON-RPC の自動の統合テストが通る (根拠: `crates/cirka/tests/lsp_stdio.rs` の 8 件。run 51598289086)
+- [x] テストを追加し `scripts/ci.sh` が通る (CI で確認する)
+      (根拠: P2A-S2 の最後の全ジョブの run 51598289086 (29ccf53)。cargo のテスト 1150 件が成功・失敗 0・無視 4、ハーネス
+      2508 件が成功・失敗 0・スキップ 20。CI は `scripts/ci.sh` と同じ段を Docker のイメージで走らせる)
 
 ## メモ
 
@@ -136,3 +142,25 @@ Phase 2A Lane C。FEAT-0310 のリントが入ってから、診断とコード�
   (以前は型の文字が構成子名で始まるかで決めたので、`C : C …` と書いた型を誤読した)。`origin` が `Source` でないデータ、構成子の範囲の
   文字が構成子名でないもの (trait の辞書・effect) は型を作らない。テスト: 書かれた型 (`C : T`)・関数型の引数の括弧・legacy の構成子。
   文書は、legacy の前置の演算子の節 (`(<+>) x y = …`) も索引に入らないこと、`_`・`<error>` の記録を捨てることを足した。
+
+### P2A-S2 の確認 (CI とレビュー、2026-12-24)
+
+- CI:
+  - run 51582993250 (8b8b52d。最初の bless。書式・clippy・単体・misc・cirkalang の段): 最初のコンパイルで通り、cirkalang-lsp 55 件・
+    lsp_stdio 8 件・cirkalang-elab 116 件が成功。clippy の 1 件 (`redundant_guards`) をラウンド 2 で、rustfmt の 3 ファイルを 8c87ab1 で直した;
+  - run 51588111031 (061eefb。ラウンド 2 の bless): clippy は通った。cirkalang-lsp は 64 件が成功し、1 件 (推敲できない文書の構成子の
+    hover に型がない) が落ちた。ラウンド 3 で直した;
+  - run 51594238954 (f002922。ラウンド 3 の bless): すべて成功し、期待出力と書式の差分はない。cirkalang-lsp 70 件・lsp_stdio 8 件・
+    cirkalang-elab 117 件;
+  - 全ジョブの run 51597032046 (5ce1272。lint を先にする CI (FEAT-1037) を取り込んだ後): cargo のテスト 1149 件が成功・失敗 0・無視 4、
+    ハーネス 2508 件が成功・失敗 0・スキップ 20;
+  - 全ジョブの run 51598289086 (29ccf53、この単位の最後): cargo のテスト 1150 件が成功・失敗 0・無視 4、ハーネス 2508 件が成功・失敗 0・
+    スキップ 20。cirkalang-lsp 71 件・lsp_stdio 8 件・cirkalang-elab 117 件。
+- レビュー (読むだけ):
+  - 最初のレビュー (2 つの観点と反証): blocker と major はなし。minor・low・nit の 11 件をラウンド 2 で直した。2 件は設計として残す
+    (`source.fixAll` と `cirka lint --fix` の関係 (lsp.md §11)、クラッシュの後に整形を断ること (§10))。
+  - 2 回目 (確認): 11 件とも解消し、パニックや古い範囲もない。残り (テストの不足の minor、low 2 件、nit 2 件) をラウンド 3 で直した。
+  - 3 回目 (確認): すべて解消した。low 2 件 (自分の名前で始まる型を書いた構成子・生成された構成子のソースの型) と nit 3 件を
+    P2A-S2b (29ccf53) で直した。名前と型が同じ構成子は名前の重複 (E1103) で推敲の前に止まるので、前者は範囲で判定する形に改めた。
+  - 4 回目 (確認、主セッション): 29ccf53 の差分を読み、範囲の判定と生成された構成子の除外が正しいこと、テストが既存の補助を使うことを確かめた。
+- 受け入れ条件をすべて満たしたので、このチケットを done にする。
