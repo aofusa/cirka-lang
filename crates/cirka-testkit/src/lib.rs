@@ -660,8 +660,15 @@ pub fn run_with_stdin_timeout(
     });
     let deadline = Instant::now() + limit;
     let status = loop {
-        if let Some(s) = child.try_wait()? {
-            break s;
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => {}
+            Err(e) => {
+                // The process is not left running.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
