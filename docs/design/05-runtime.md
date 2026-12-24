@@ -363,16 +363,19 @@ dup するのと、例外を捕まえたスレッドがその参照を drop す�
 (`crates/cirka-runtime/include/cirka_lib.h`、`src/library.rs`)。
 
 ```c
-int cirka_rt_init(void);      /* CIRKA_RT_OK (0) */
+int cirka_rt_init(void);      /* CIRKA_RT_OK (0)・CIRKA_RT_ON_RUNTIME_THREAD (-2) */
 int cirka_rt_shutdown(void);  /* CIRKA_RT_OK (0)・CIRKA_RT_THREADS_RUNNING (1)・
                                  CIRKA_RT_NOT_INITIALIZED (-1)・CIRKA_RT_ON_RUNTIME_THREAD (-2) */
 ```
 
 - **参照カウント**: 2 つとも、ロックの中の数で数える。スレッド安全で、何度呼んでもよい。最初の init が準備をし、
   最後の shutdown (数が 0 に戻る) が後始末をする。初期化されていないときの shutdown は何もせずに -1 を返す。
-  ランタイムが起動したスレッド (`spawn` のスレッド・スレッドプール。C のコールバックの中など) からの shutdown は、何もせずに -2 を返す。
-  そのスレッドは `thread::running` に数えられ、ランタイムの状態を使っているため。見分けは TLS ブロックのスタックの範囲で行う
-  (ランタイムが起動したスレッドだけが `thread::enter_thread` で設定し、ホストのスレッドでは 0 のまま)。
+  ランタイムが起動したスレッド (`spawn` のスレッド・スレッドプール。C のコールバックの中など) からの init と shutdown は、どちらも
+  何もせず (数も変えず) に -2 を返す。そのスレッドは `thread::running` に数えられ、ランタイムの状態を使っているので、後始末はできない。
+  初期化済みのランタイムの中で動いているので、init も要らない。init だけが成功すると、C の関数の中の init と shutdown の組が
+  呼ぶたびに数を 1 つ残し、ホストの最後の shutdown が後始末をしなくなる。shutdown が 1 を返した後 (数は 0、Cirka のスレッドが動いている)
+  にそのスレッドが init すると、初期化をやり直してしまう。見分けは TLS ブロックの `runtime_thread` で行う (ランタイムが起動したスレッド
+  (`main` のスレッド・`thread::enter_thread`) だけが 1 にし、ホストのスレッドでは 0 のまま。生成コードが読まない最後の欄)。
   後始末の後の init はもう一度準備をする (何度でも繰り返せる)。
 - **準備**: プロセスを MT にし (`become_mt`、§9)、生成コードの `cirka_module_init` を呼ぶ。`cirka_module_init` は `cirka_main` が
   `main` の前にすること (捕まらなかった例外のフックの登録・アンワインドの様式・循環回収) をする。MT にするのは、ホストが自分の
