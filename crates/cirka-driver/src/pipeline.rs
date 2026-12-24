@@ -437,7 +437,6 @@ mod tests {
                 .unwrap();
             let mut opts = Options::new("lints");
             opts.skip_llvm = true;
-            opts.opt_level = 0;
             let t = Timings::new();
             opts.timings = Some(t.clone());
             compile_core(p, "lints", &opts, user_core).unwrap();
