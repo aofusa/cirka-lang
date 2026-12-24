@@ -20,6 +20,8 @@ Phase 2B/2C はコード生成器とドライバを変える (ライブラリの
 - [x] 先頭 20 プログラム (スイートごと) を 2 回コンパイルして、IR の決定性を確かめる
 - [x] `tests/Cargo.toml` と `scripts/ci-plan.py` の `misc` に登録する
 - [x] 10-testing.md §6.2 に、ゲートの説明と CI の制御行と比べ方を書く。ADR-257 を 00-overview.md に足す
+- [x] 第 2 ラウンド: 1 行目が libtest の接頭辞に続く問題 (先頭に改行を出す。比べ方は `grep -a -o 'IRHASH.*'`)、全バリアントの 2 回のコンパイル (2 回目は逆順)、差のあるラベルをすべて挙げる
+- [x] 第 2 ラウンド: `tests/achc/diff/**`・`tests/cirkalang/packages/**`・`bench/` の CirkaLang と aCHC のプログラムを加える
 - [ ] CI で動かして、行数と `IRHASH-SKIP` の内訳を記録する (本流のセッション)
 
 ## 受け入れ条件
@@ -27,7 +29,7 @@ Phase 2B/2C はコード生成器とドライバを変える (ライブラリの
 - [x] 実行テストと同じ構文・フラグ・最適化レベル・ランタイムで、全プログラムの IR を出す (CirkaLang の全版と `tests/achc/run/**`)
 - [ ] `ci-shards: misc` と `ci-filter: --release -- --ignored --test-threads=1 ir_hashes` で CI が動かし、`IRHASH-TOTAL` が出る
 - [ ] 同じコミットの 2 回の実行で、`IRHASH` の全行が一致する
-- [x] テストを追加し `scripts/ci.sh` が通る (通常の実行では `ir_hashes` は無視され、単体テスト 3 件が動く)
+- [ ] テストを追加し `scripts/ci.sh` が通る (lint を含む全体の実行が通るまで、チェックを入れない。通常の実行では `ir_hashes` は無視され、単体テストが動く)
 
 ## メモ
 
@@ -36,3 +38,9 @@ Phase 2B/2C はコード生成器とドライバを変える (ライブラリの
   `clang` とリンクは動かさないので、ランタイムのビルドは要らない。
 - 範囲外: 手書きの MIR・Core のテスト (`tests/mir/`・`tests/core/`)、診断のテスト、`-O0`・`-O1` のネイティブビルド、`--unwind` と `--emit=lib`。
   ライブラリの出力 (P2B-1) の IR は、別のオプションなので、このゲートの対象外 (実行ファイルの IR だけが変わらないことを確かめる)。
+- 第 1 ラウンドの基準 (CI 51684781838、`ci-shards: misc`、`ci-filter: --release -- --ignored --test-threads=1 ir_hashes`): `IRHASH-TOTAL 243 0 0f2464c886ce8de5`、`IRHASH-SKIP` なし。
+  fmt と clippy は動かさなかった。独立のレビューで、範囲が実行テストと一致する (243 プログラム、494 バリアント)・ハッシュするのは実行ファイルの経路の `emit` の出力そのもの・CI の配線が正しい、と確かめた。
+  第 1 ラウンドのコードのハッシュは第 2 ラウンドのものと比べられない (行が増え、ラベルの集合が変わる)。第 2 ラウンドのコードで、基準を同じ SHA で 2 回取る。
+- 範囲 (10-testing.md §6.2): `clang` のコマンドライン・リンク・ランタイムは見えない。手書きの MIR (`bench/*/mir*`) は入れていない。
+- 大域の状態: IR に届きうるのは `cirka-core` の `NEXT_TYVAR` (`TyVar::fresh`。`TyVar` の順序は名前の次に番号で、`cpr.rs`・`opt.rs`・`ty.rs` の置換が使う) と、`HashMap` の反復の順序。
+  `cirka-codegen-llvm` の `strings`・`panics`・`statics`・`funcs` は引くだけで、番号は挿入順 (`@str.<個数>`) なので、コード生成そのものには見つからなかった。Core と MIR の最適化のパスは全部は調べていない。確認は 2 回目の逆順のコンパイルに任せる。
