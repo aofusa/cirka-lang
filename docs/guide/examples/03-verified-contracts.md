@@ -254,7 +254,7 @@ fn main() -> IO () {
 ## 証明は実行時の費用がない
 
 `erased` の証明を持つ関数は、証明を取り除いた関数と、同じコードに最適化されます ([../book/04-dependent-types-and-proofs.md](../book/04-dependent-types-and-proofs.md) の §2)。
-契約を実行時に検査したいときは、`--contracts=check` を付けます。
+Z3 で示せない契約を、エラーにせず実行時に検査したいときは `--contracts=check` を付けます (示せた契約は検査しません。評価で `False` になる義務と、消去される位置の義務は `check` でも `E0501` です)。
 
 ---
 
