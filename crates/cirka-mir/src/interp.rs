@@ -127,13 +127,22 @@ pub enum RunError {
         stdout: Option<String>,
         stderr: Option<String>,
     },
-    /// A library the program links (`-l`) cannot be loaded: an error of
-    /// the environment (the message names the library).
+    /// A library that the program's `extern` blocks link cannot be
+    /// loaded: an error of the environment (the message names the
+    /// library).
     Library(String),
     /// The program recursed deeper than the machine's stack allows
     /// (native code: `stack overflow`, exit status 2). The output before
     /// it, when the run kept it (captured; empty when streamed).
     StackOverflow { stdout: String, stderr: String },
+    /// The host refused the memory the program asked for (`malloc` of a C
+    /// string failed): native code says `out of memory` and exits with 2.
+    /// The output before it, when the run kept it.
+    OutOfMemory { stdout: String, stderr: String },
+    /// The thread of the run cannot be created (the stack size, from
+    /// `CIRKA_STACK_SIZE`, is more than the host gives): native code says
+    /// `cannot create the main thread` and exits with 2.
+    Thread(String),
     /// The machine itself failed: malformed MIR (an unknown function, a
     /// wrong operand), no `main`, a panic of the host.
     Internal(String),
@@ -142,9 +151,11 @@ pub enum RunError {
 impl std::fmt::Display for RunError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            RunError::Unsupported(m) | RunError::Library(m) | RunError::Internal(m) => {
-                f.write_str(m)
-            }
+            RunError::Unsupported(m)
+            | RunError::Library(m)
+            | RunError::Thread(m)
+            | RunError::Internal(m) => f.write_str(m),
+            RunError::OutOfMemory { .. } => f.write_str("out of memory"),
             RunError::Fault { what, stdout, .. } => {
                 write!(f, "memory fault: {what}")?;
                 match stdout {
@@ -202,6 +213,9 @@ fn parse_size(s: &str) -> Option<usize> {
 fn stack_margin(size: usize) -> usize {
     (64 << 20).min(size / 4)
 }
+
+/// The fault of a failed `malloc` (`RunError::OutOfMemory`).
+const OUT_OF_MEMORY: &str = "malloc failed";
 
 /// Whether the fault message `msg` is a memory error of the program (use
 /// after free, double free, a null pointer given to C) and not an error
@@ -1037,6 +1051,12 @@ impl<'m> Interp<'m> {
                 }
                 if let Some(msg) = self.unsupported.take() {
                     return Err(RunError::Unsupported(msg));
+                }
+                if f == OUT_OF_MEMORY {
+                    return Err(RunError::OutOfMemory {
+                        stdout: text(&self.out),
+                        stderr: text(&self.err),
+                    });
                 }
                 if !is_memory_error(&f) {
                     return Err(RunError::Internal(f));
@@ -3094,7 +3114,7 @@ impl Interp<'_> {
                     &[crate::ffi::Arg::I(b.len() as i64)],
                 ) {
                     Ok(crate::ffi::Ret::I(p)) => p,
-                    _ => return fault("malloc failed"),
+                    _ => return fault(OUT_OF_MEMORY),
                 };
                 for (i, x) in b.iter().enumerate() {
                     crate::ffi::mem_write(p + i as i64, 1, i64::from(*x)).or_else(fault)?;
@@ -3299,7 +3319,9 @@ pub fn execute<A: AsRef<[u8]> + Sync>(
     io: Io<'_>,
     fuel: u64,
 ) -> Result<RunResult, String> {
-    execute_with(m, mode, args, io, fuel, None).map_err(String::from)
+    // The in-process runs of the tests do not read `CIRKA_STACK_SIZE`
+    // (a `.env` of a developer would change them): the default size.
+    execute_with_stack(m, mode, args, io, fuel, None, RUN_STACK).map_err(String::from)
 }
 
 /// [`execute`] with a typed error and the program's name (FEAT-0309):
@@ -3342,7 +3364,7 @@ pub fn execute_with_stack<A: AsRef<[u8]> + Sync>(
         RunMode::Safe => "interpreter",
     };
     std::thread::scope(|s| {
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .stack_size(stack)
             .spawn_scoped(s, move || {
                 // The address of a local at the top of the stack.
@@ -3364,10 +3386,18 @@ pub fn execute_with_stack<A: AsRef<[u8]> + Sync>(
                     vm::attach(&mut it, p).map_err(RunError::Internal)?;
                 }
                 it.run_main()
-            })
-            .expect("spawn the thread of the run")
-            .join()
-            .unwrap_or_else(|_| Err(RunError::Internal(format!("{what} panicked"))))
+            });
+        match spawned {
+            Ok(h) => h
+                .join()
+                .unwrap_or_else(|_| Err(RunError::Internal(format!("{what} panicked")))),
+            // The size may come from the user (`CIRKA_STACK_SIZE`): the
+            // host can refuse it.
+            Err(e) => Err(RunError::Thread(format!(
+                "cannot create the thread of the run (a stack of {stack} bytes, \
+                 `CIRKA_STACK_SIZE`): {e}"
+            ))),
+        }
     })
 }
 
