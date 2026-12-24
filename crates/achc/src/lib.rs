@@ -7,6 +7,7 @@
 //! (renamed main module) and `--dump=tc` (typed program).
 
 pub mod package;
+pub mod repl;
 
 use cirka_core::Program;
 use cirka_diagnostics::{Diagnostic, SourceMap};
@@ -116,7 +117,6 @@ pub fn compile(
         ))]
     })?;
     let fopts = frontend_options(opts).map_err(|d| vec![d])?;
-    let ownership = fopts.ownership;
     let chs = main_file.extension().is_some_and(|e| e == "chs");
     let id = sm.add(main_file.display().to_string(), src.clone());
     let mut loader = achc_rename::FsLoader {
@@ -130,6 +130,19 @@ pub fn compile(
         &mut loader,
         &achc_rename::Options::default(),
     )?;
+    compile_renamed(sm, &rn, fopts, opts, name)
+}
+
+/// [`compile`] after renaming: type inference, desugaring and `--cycles=`
+/// (also for the module that `achc repl` generates).
+pub fn compile_renamed(
+    sm: &SourceMap,
+    rn: &achc_rename::Program,
+    fopts: FrontendOptions,
+    opts: &Options,
+    name: &str,
+) -> Result<Compiled, Vec<Diagnostic>> {
+    let ownership = fopts.ownership;
     if let Some(m) = rn.modules.last() {
         dump_frontend(opts, "rn", name, "rn", || {
             achc_syntax::print::print_module(&m.ast)
@@ -137,7 +150,7 @@ pub fn compile(
     }
     let lib = lib_dir();
     let tp = achc_typeck::typecheck_in(
-        &rn,
+        rn,
         Some(sm),
         &|f| std::path::Path::new(f).starts_with(&lib),
         ownership,
