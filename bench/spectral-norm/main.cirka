@@ -57,7 +57,7 @@ fn main() -> IO () do {
   argc <- argCount;
   arg <- if (argc > 0) { getArg 0 } else { pure "100" };
   let n = parseInt arg;
-  match power 10 (U.generate n (\i => 1.0)) {
+  match power 10 (U.generate n (\_i => 1.0)) {
     (u, v) => putStrLn (fixed9 (sqrt (dot2 0 u v 0.0 /. dot2 0 v v 0.0)));
   }
 }

@@ -90,5 +90,13 @@ Phase 2A Lane B。外部クレートは使わない。
 - テスト: `crates/cirka/tests/lint_cli.rs` (`--fix` の書き込み・冪等・残る警告・誤りのあるファイル・権限・ディレクトリ・使い方の誤り・
   JSON の 1 回での当てはめが `--fix` と同じ・ライブラリのモジュール)、`crates/cirka/tests/lint_sweep.rs` (`lib/cirkalang` と `bench/` の警告 0・
   `tests/cirkalang/` でパニック 0)、`crates/cirka/src/lint.rs` の引数の解析、`tests/support/mod.rs` の JSON の読み取り器。
-- 残り: `lint_sweep.rs` の `KEPT` の表は空で始めた。最初の CI の警告を 1 つずつ読んで、偽陽性はルールを直し、真陽性はソースを直すか表に残す。
-  受け入れ条件の印は CI の後に付ける。
+- 最初の CI (run 51546701073) で `lib/cirkalang` と `bench/` に 100 件の警告 (W1402 90・W1404 10) が出た。1 件ずつ読んで分けた:
+  - 偽陽性 (ルールを直した。回帰テストは `crates/cirkalang-lint/src/tests.rs`):
+    - W1402 が多重度 0 (`erased`) の束縛子を報告していた (ケイパビリティの引数)。
+    - W1404 が資源を渡していく書き方を報告していた: ラムダの仮引数 (`accept l (\l, r => …)`)、`b <- offer c; match b { Left c => … }`、
+      隠される変数が未使用で W1402 が報告済みのもの (Vulkan の `done <- …; done <- …`)。
+  - 真陽性: ライブラリとベンチマークの束縛子の名前を `_x` にした (名前だけの掃除。コードは変わらない)。`KEPT` の表は空のまま。
+- レビューの指摘を直した: 重複の判定を正規のパスで、`write_at_once` を最初から元の権限で作り読み取り専用を拒む (`cirka fmt` も)、書く前に
+  ファイルが変わっていないか確かめる、`apply_fixes` の並びを最小の編集の位置にする、sweep のファイルを 1 つずつ名指しする、
+  `tests/cirkalang/` の写しに `--fix` をかけて内部の誤りがなく 2 回目が何も変えないことを確かめる。
+- 受け入れ条件の印は CI の後に付ける。

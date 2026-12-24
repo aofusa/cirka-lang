@@ -190,7 +190,7 @@ private fn bracketWith[implicit h : Type, implicit a : Type](
     Err e => pure (Err e);
     Ok h => do {
       r <- k h;
-      done <- free h;
+      _done <- free h;
       pure r
     };
   }
@@ -352,7 +352,7 @@ private fn replaceExit[implicit s : _](ds : RefIn s (List (IO ())), act : IO ())
 private fn dropFirst[implicit a : Type](x0 : List a) -> List a {
   match x0 {
     Nil => Nil;
-    x :: xs => xs;
+    _x :: xs => xs;
   }
 }
 
@@ -371,7 +371,7 @@ private fn runGpu[implicit s : _, implicit a : Type](
   ds <- newRefIn arena Nil;
   r <- runVk (open o ds >>= k);
   acts <- readRefIn ds;
-  done <- liftRIO (mapM_ (\act => act) acts);
+  _done <- liftRIO (mapM_ (\act => act) acts);
   pure r
 }
 
@@ -510,7 +510,7 @@ private fn queueFamilies(
 private data Props { MkProps Int String String; }
 
 private fn propsAt(d : C.VkPhysicalDevice, p : Ptr C.VkPhysicalDeviceProperties) -> IO Props do {
-  done <- C.vkGetPhysicalDeviceProperties d p;
+  _done <- C.vkGetPhysicalDeviceProperties d p;
   t <- peek (C.VkPhysicalDeviceProperties.ptr_deviceType p);
   name <- peekCString (castPtr (C.VkPhysicalDeviceProperties.ptr_deviceName p));
   pure (MkProps (rank (typeCode t)) name (kindName (typeCode t)))
@@ -781,7 +781,7 @@ private fn allocBuffer[implicit e : Type, implicit s : _, Storable e](
   call "vkBindBufferMemory" (C.vkBindBufferMemory dev b mem 0);
   ptr <- created "vkMapMemory" (\pp => C.vkMapMemory dev mem 0 C.VK_WHOLE_SIZE 0 pp);
   replaceExit (exits g) (unmapDestroyBuffer dev b mem);
-  done <- io (memset ptr 0 (MkCSize bytes));
+  _done <- io (memset ptr 0 (MkCSize bytes));
   pure (MkBuffer b (castPtr ptr) n)
 }
 
@@ -825,7 +825,7 @@ private fn readOpen(path : String, f : Ptr ()) -> IO (Result VkError Shader) do 
   } else {
     bracketBytes n (\p => readWords path f n p)
   };
-  done <- fclose f;
+  _done <- fclose f;
   pure r
 }
 
@@ -842,7 +842,7 @@ private fn fileLength(f : Ptr ()) -> IO Int do {
 private fn bracketBytes[implicit b : Type](n : Int, k : Ptr CUInt -> IO b) -> IO b do {
   p <- mallocBytes n;
   r <- k p;
-  done <- freeBytes p;
+  _done <- freeBytes p;
   pure r
 }
 
@@ -1197,7 +1197,7 @@ private fn updateAndRun[implicit s : _](
   y : Int,
   z : Int
 ) -> IO (Result VkError ()) do {
-  done <-
+  _done <-
     withArray
       (map bufferInfoOf args)
       (\pInfos =>
@@ -1227,8 +1227,8 @@ private fn record(
       beginInfo
       (\pInfo => callIO "vkBeginCommandBuffer" (C.vkBeginCommandBuffer cmd pInfo)))
     (\_ => do {
-      done <- C.vkCmdBindPipeline cmd C.VK_PIPELINE_BIND_POINT_COMPUTE pl;
-      done <-
+      _done <- C.vkCmdBindPipeline cmd C.VK_PIPELINE_BIND_POINT_COMPUTE pl;
+      _done <-
         withValue
           set
           (\pSet =>
@@ -1241,9 +1241,9 @@ private fn record(
               pSet
               0
               nullPtr);
-      done <- pushConstants cmd layout pushes;
-      done <- C.vkCmdDispatch cmd (MkCUInt x) (MkCUInt y) (MkCUInt z);
-      done <-
+      _done <- pushConstants cmd layout pushes;
+      _done <- C.vkCmdDispatch cmd (MkCUInt x) (MkCUInt y) (MkCUInt z);
+      _done <-
         withValue
           toHost
           (\pBarrier =>

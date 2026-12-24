@@ -683,10 +683,19 @@ pub(crate) fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 }
 
 /// Replaces the file at `path` (that of a symbolic link) with `text` at
-/// once: a temporary file in its directory, with its permissions, renamed
-/// over it.
+/// once: a temporary file in its directory, created with the permissions
+/// of the file (so that the text is never readable by more than the file
+/// was), renamed over it. A read-only file is not replaced.
 pub(crate) fn write_at_once(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let target = std::fs::canonicalize(path)?;
+    let permissions = std::fs::metadata(&target)?.permissions();
+    if permissions.readonly() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the file is read-only",
+        ));
+    }
     let dir = target.parent().unwrap_or(Path::new("."));
     let name = target
         .file_name()
@@ -697,10 +706,12 @@ pub(crate) fn write_at_once(path: &Path, text: &str) -> std::io::Result<()> {
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(permissions.mode() & 0o777)
             .open(&tmp)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
-        std::fs::set_permissions(&tmp, std::fs::metadata(&target)?.permissions())?;
+        // The mode given to `open` is cut by the umask: set it exactly.
+        std::fs::set_permissions(&tmp, permissions)?;
         std::fs::rename(&tmp, &target)
     })();
     if written.is_err() {
@@ -798,6 +809,22 @@ mod tests {
         );
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
         assert_eq!(left.len(), 2, "no temporary file is left");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_read_only_file_is_not_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("cirka-fmt-readonly-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("m.cirka");
+        std::fs::write(&p, "old").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let e = write_at_once(&p, "new").unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "old");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -58,26 +58,26 @@ fn command(prog : String, as : List String) -> Command {
 
 fn setStdin(s : Stdio, x1 : Command) -> Command {
   match x1 {
-    MkCommand p as i o e m => MkCommand p as s o e m;
+    MkCommand p as _i o e m => MkCommand p as s o e m;
   }
 }
 
 fn setStdout(s : Stdio, x1 : Command) -> Command {
   match x1 {
-    MkCommand p as i o e m => MkCommand p as i s e m;
+    MkCommand p as i _o e m => MkCommand p as i s e m;
   }
 }
 
 fn setStderr(s : Stdio, x1 : Command) -> Command {
   match x1 {
-    MkCommand p as i o e m => MkCommand p as i o s m;
+    MkCommand p as i o _e m => MkCommand p as i o s m;
   }
 }
 
 -- The child's error goes where its output goes.
 fn mergeErrors(x0 : Command) -> Command {
   match x0 {
-    MkCommand p as i o e m => MkCommand p as i o Inherit True;
+    MkCommand p as i o _e _m => MkCommand p as i o Inherit True;
   }
 }
 
@@ -101,7 +101,7 @@ data Child -> LType {
 
 impl Release Child {
   fn release(c) do {
-    r <- wait c;
+    _r <- wait c;
     pure ()
   }
 }
@@ -226,7 +226,7 @@ data Output { MkOutput ExitStatus String String; }
 -- all of its input just loses the rest.
 fn output(erased cap : Cap Process, x1 : Command, input : String) -> IO (Result IOError Output) {
   match x1 {
-    MkCommand p as i o e m => do {
+    MkCommand p as _i _o _e m => do {
       pid <- cirka_os_spawn (argv p as) (flags Piped Piped (if (m) { Inherit } else { Piped }) m);
       if (pid < 0) { pure (Err (MkIOError (0 - pid))) } else { collect pid input }
     };

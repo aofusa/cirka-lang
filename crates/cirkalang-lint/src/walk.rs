@@ -17,6 +17,7 @@ use cirkalang_resolve::rast::{
     Alt, Clause, ConBody, Expr, ExprKind, GName, Item, LetBind, Module, Origin, Pat, PatKind,
     Program, Stmt,
 };
+use cirkalang_resolve::rast::Mult;
 use std::collections::{HashMap, HashSet};
 
 /// What binds a local variable.
@@ -46,6 +47,10 @@ pub(crate) struct Binder {
     /// in a declaration of the source, and not starting with `_`.
     pub reportable: bool,
     pub used: bool,
+    /// Declared with multiplicity 0 (`erased`, `0`): it has no use at run
+    /// time by design (a capability, a proof), so it is never reported as
+    /// unused.
+    pub erased: bool,
 }
 
 /// A reportable variable that hides an earlier reportable one.
@@ -90,7 +95,9 @@ pub(crate) fn walk(program: &Program, module: &Module, src: &str, file: FileId) 
         current: None,
         reporting: false,
         sig_locals: HashSet::new(),
-        fresh: HashMap::new(),
+        origins: HashMap::new(),
+        lam_context: None,
+        erased_cols: Vec::new(),
         con_fields: HashMap::new(),
     };
     for it in &module.items {
@@ -165,9 +172,17 @@ struct Walker<'a> {
     /// The locals that the signature of the definition being walked uses:
     /// a parameter of the same name is used by its type or contract.
     sig_locals: HashSet<String>,
-    /// The expression of each variable that resolution makes for
-    /// `p <- e` in a `do` block: the scrutinee of the `case` on `p`.
-    fresh: HashMap<String, &'a Expr>,
+    /// The expression of each variable bound by `x <- e` (and the variable
+    /// that resolution makes for `p <- e`) or `let x = e`: what a `case`
+    /// on the variable takes apart.
+    origins: HashMap<String, &'a Expr>,
+    /// What the lambda that is walked next is an argument of: the function
+    /// and the other arguments of its application. A parameter of the
+    /// lambda that hides a variable they use replaces it.
+    lam_context: Option<Vec<&'a Expr>>,
+    /// Which of the explicit parameters of the signature have multiplicity
+    /// 0 (the patterns of a clause are the explicit parameters, in order).
+    erased_cols: Vec<bool>,
     /// The field types of each constructor of the module: those of the
     /// dictionary of a trait are the signatures of its methods.
     con_fields: HashMap<GName, Vec<&'a Expr>>,
@@ -187,9 +202,11 @@ impl<'a> Walker<'a> {
                 }
                 self.sig_locals = sig;
                 self.expr(&d.sig);
+                self.erased_cols = erased_columns(&d.sig);
                 for c in &d.clauses {
                     self.clause(c);
                 }
+                self.erased_cols.clear();
                 self.sig_locals.clear();
             }
             Item::Data(d) => {
@@ -255,9 +272,11 @@ impl<'a> Walker<'a> {
                         None => false,
                     };
                     self.sig_locals = locals;
+                    self.erased_cols = sig.map(|s| erased_columns(s)).unwrap_or_default();
                     for c in cs {
                         self.clause(c);
                     }
+                    self.erased_cols.clear();
                     self.sig_locals.clear();
                 }
             }
@@ -283,13 +302,15 @@ impl<'a> Walker<'a> {
         self.current = None;
         self.reporting = false;
         self.scope.clear();
-        self.fresh.clear();
+        self.origins.clear();
+        self.lam_context = None;
     }
 
     fn clause(&mut self, c: &'a Clause) {
         let base = self.scope.len();
-        for p in &c.pats {
-            self.pat(p, BinderKind::Pattern, &[]);
+        for (k, p) in c.pats.iter().enumerate() {
+            let erased = self.erased_cols.get(k).copied().unwrap_or(false);
+            self.pat(p, BinderKind::Pattern, &[], erased);
         }
         self.expr(&c.rhs);
         if let Some(m) = &c.measure {
@@ -298,29 +319,29 @@ impl<'a> Walker<'a> {
         self.scope.truncate(base);
     }
 
-    fn alt(&mut self, a: &'a Alt, source: &'a Expr) {
+    fn alt(&mut self, a: &'a Alt, sources: &[&'a Expr]) {
         let base = self.scope.len();
-        self.pat(&a.pat, BinderKind::Pattern, &[source]);
+        self.pat(&a.pat, BinderKind::Pattern, sources, false);
         self.expr(&a.rhs);
         self.scope.truncate(base);
     }
 
-    fn pat(&mut self, p: &'a Pat, kind: BinderKind, sources: &[&'a Expr]) {
+    fn pat(&mut self, p: &'a Pat, kind: BinderKind, sources: &[&'a Expr], erased: bool) {
         if stack::exhausted() {
             self.out.truncated = true;
             return;
         }
         match &p.kind {
-            PatKind::Var(x) => self.bind(x, p.span, kind, sources),
+            PatKind::Var(x) => self.bind(x, p.span, kind, sources, erased),
             PatKind::Con(g, ps) => {
                 self.use_global(*g);
                 for q in ps {
-                    self.pat(q, kind, sources);
+                    self.pat(q, kind, sources, erased);
                 }
             }
             PatKind::Tuple(ps) | PatKind::List(ps) => {
                 for q in ps {
-                    self.pat(q, kind, sources);
+                    self.pat(q, kind, sources, erased);
                 }
             }
             PatKind::Wild | PatKind::Lit(..) | PatKind::Unit => {}
@@ -337,7 +358,9 @@ impl<'a> Walker<'a> {
             if let Some(t) = &b.ty {
                 sources.push(t);
             }
-            self.bind(&b.name, b.span, BinderKind::Let, &sources);
+            let erased = b.mult == Some(Mult::Zero);
+            self.origins.insert(b.name.clone(), &b.rhs);
+            self.bind(&b.name, b.span, BinderKind::Let, &sources, erased);
         }
     }
 
@@ -355,11 +378,13 @@ impl<'a> Walker<'a> {
             | ExprKind::Type
             | ExprKind::LType
             | ExprKind::Unit => {}
-            ExprKind::App(a, b) | ExprKind::Ann(a, b) | ExprKind::Rewrite(a, b) => {
+            ExprKind::App(..) => self.app(e),
+            ExprKind::Ann(a, b) | ExprKind::Rewrite(a, b) => {
                 self.expr(a);
                 self.expr(b);
             }
             ExprKind::Lam(bs, body) => {
+                let context = self.lam_context.take().unwrap_or_default();
                 let base = self.scope.len();
                 let kind = if self.written_lambda(e.span) {
                     BinderKind::Lambda
@@ -371,7 +396,8 @@ impl<'a> Walker<'a> {
                         self.expr(t);
                     }
                     if let Some(x) = &b.name {
-                        self.bind(x, b.span, kind, &[]);
+                        let erased = b.mult == Some(Mult::Zero);
+                        self.bind(x, b.span, kind, &context, erased);
                     }
                 }
                 self.expr(body);
@@ -385,9 +411,9 @@ impl<'a> Walker<'a> {
             }
             ExprKind::Case(s, alts) | ExprKind::With(s, alts) => {
                 self.expr(s);
-                let source = self.source_of(s);
+                let sources = self.sources_of(s);
                 for a in alts {
-                    self.alt(a, source);
+                    self.alt(a, &sources);
                 }
             }
             ExprKind::If(c, t, f) => {
@@ -401,17 +427,16 @@ impl<'a> Walker<'a> {
                     match s {
                         Stmt::Bind(x, sp, rhs) => {
                             self.expr(rhs);
-                            if x.contains('$') {
-                                self.fresh.insert(x.clone(), rhs);
-                            }
-                            self.bind(x, *sp, BinderKind::Bind, &[rhs]);
+                            self.origins.insert(x.clone(), rhs);
+                            self.bind(x, *sp, BinderKind::Bind, &[rhs], false);
                         }
                         Stmt::Let(bs) => self.let_binds(bs),
                         Stmt::Expr(x) => self.expr(x),
                         Stmt::Try(x, rhs, _) => {
                             self.expr(rhs);
                             if let Some((n, sp)) = x {
-                                self.bind(n, *sp, BinderKind::Bind, &[rhs]);
+                                self.origins.insert(n.clone(), rhs);
+                                self.bind(n, *sp, BinderKind::Bind, &[rhs], false);
                             }
                         }
                     }
@@ -428,7 +453,7 @@ impl<'a> Walker<'a> {
                 self.expr(dom);
                 let base = self.scope.len();
                 if let Some(x) = name {
-                    self.bind(x, *name_span, BinderKind::Other, &[]);
+                    self.bind(x, *name_span, BinderKind::Other, &[], false);
                 }
                 self.expr(cod);
                 self.scope.truncate(base);
@@ -441,12 +466,47 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// What a `case` on `s` takes apart: for the variable of `p <- e`,
-    /// `e`.
-    fn source_of(&self, s: &'a Expr) -> &'a Expr {
-        match &s.kind {
-            ExprKind::Local(x) => self.fresh.get(x).copied().unwrap_or(s),
-            _ => s,
+    /// What a `case` on `s` takes apart: `s`, and, when it is a variable
+    /// bound by `x <- e` or `let x = e`, `e` (and so on: `b <- offer c;
+    /// match b { Left c => … }` makes the `c` of the pattern from the `c`
+    /// of `offer c`).
+    fn sources_of(&self, s: &'a Expr) -> Vec<&'a Expr> {
+        let mut out = vec![s];
+        let mut cur = s;
+        for _ in 0..8 {
+            let ExprKind::Local(x) = &cur.kind else { break };
+            let Some(e) = self.origins.get(x).copied() else {
+                break;
+            };
+            out.push(e);
+            cur = e;
+        }
+        out
+    }
+
+    /// An application `f a b …`: a lambda among the arguments is made
+    /// with the function and the other arguments (`accept l (\l, r => …)`).
+    fn app(&mut self, e: &'a Expr) {
+        let mut args: Vec<&'a Expr> = Vec::new();
+        let mut head = e;
+        while let ExprKind::App(f, x) = &head.kind {
+            args.push(&**x);
+            head = &**f;
+        }
+        args.reverse();
+        self.expr(head);
+        for (i, &a) in args.iter().enumerate() {
+            if matches!(a.kind, ExprKind::Lam(..)) {
+                let mut others = vec![head];
+                for (j, &x) in args.iter().enumerate() {
+                    if j != i {
+                        others.push(x);
+                    }
+                }
+                self.lam_context = Some(others);
+            }
+            self.expr(a);
+            self.lam_context = None;
         }
     }
 
@@ -475,7 +535,14 @@ impl<'a> Walker<'a> {
     /// Brings the variable `name` at `span` into scope. `sources` are what
     /// its value is made from: a variable that hides one that they use
     /// (`let x = f x`) replaces it, and is not reported as shadowing.
-    fn bind(&mut self, name: &str, span: Span, kind: BinderKind, sources: &[&'a Expr]) {
+    fn bind(
+        &mut self,
+        name: &str,
+        span: Span,
+        kind: BinderKind,
+        sources: &[&'a Expr],
+        erased: bool,
+    ) {
         let reportable = kind != BinderKind::Other && self.reporting && self.written(name, span);
         // A parameter that the signature uses (a dependent type, a
         // contract) is used.
@@ -508,6 +575,7 @@ impl<'a> Walker<'a> {
             kind,
             reportable,
             used,
+            erased,
         });
         self.scope.push(id);
     }
@@ -535,4 +603,25 @@ impl<'a> Walker<'a> {
             self.out.names.insert(name.clone());
         }
     }
+}
+
+/// Which of the explicit parameters in the Pi chain of `sig` have
+/// multiplicity 0: the patterns of a clause are those parameters, in
+/// order.
+fn erased_columns(sig: &Expr) -> Vec<bool> {
+    let mut out = Vec::new();
+    let mut e = sig;
+    while let ExprKind::Pi {
+        mult,
+        implicit,
+        cod,
+        ..
+    } = &e.kind
+    {
+        if !*implicit {
+            out.push(*mult == Some(Mult::Zero));
+        }
+        e = cod;
+    }
+    out
 }

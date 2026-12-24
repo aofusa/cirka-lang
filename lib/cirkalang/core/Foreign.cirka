@@ -764,7 +764,7 @@ fn withUArrayPtr[implicit a : Type, implicit b : Type](
   k : Ptr a -> IO b
 ) -> IO b do {
   r <- k (MkPtr (primUArrayAddr arr));
-  done <- primUArrayTouch arr;
+  _done <- primUArrayTouch arr;
   pure r
 }
 
@@ -792,6 +792,6 @@ private fn writeUArrayWith[implicit a : Type, implicit b : Type](
   k : Ptr a -> IO b
 ) -> IO (UArray a, b) do {
   r <- k (MkPtr (primUArrayAddr u));
-  done <- primUArrayTouch u;
+  _done <- primUArrayTouch u;
   pure (u, r)
 }

@@ -34,9 +34,14 @@ pub fn apply_fixes(syntax: Syntax, file: FileId, src: &str, diags: &[Diagnostic]
     let mut candidates: Vec<usize> = (0..diags.len())
         .filter(|&i| fixable(&diags[i], file, src))
         .collect();
+    // By the first edit of a fix (its smallest position), as lint.md
+    // section 7 tells an agent.
     candidates.sort_by_key(|&i| {
-        let s = diags[i].suggestions[0].span;
-        (s.start, s.end)
+        diags[i]
+            .suggestions
+            .iter()
+            .map(|s| (s.span.start, s.span.end))
+            .min()
     });
     let mut chosen: Vec<usize> = Vec::new();
     for &i in &candidates {

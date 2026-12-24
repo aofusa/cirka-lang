@@ -534,3 +534,71 @@ fn analyze_lints_only_programs_without_errors() {
     let errs = run("main : IO ()\nmain = 1\n").expect_err("a type error");
     assert!(errs.iter().any(Diagnostic::is_error), "{errs:?}");
 }
+
+#[test]
+fn erased_parameters_are_never_unused() {
+    // A capability or a proof is required, not used (multiplicity 0).
+    let l = v2("module Main;\n\
+                fn f(erased a : Int, n : Int) -> Int { n }\n\
+                fn g(a : Int, n : Int) -> Int { n }\n");
+    assert_eq!(l.found(), [("W1402", "a")]);
+    assert!(l.diags[0].labels[0].span.start > l.src.find("fn g").unwrap() as u32);
+    let l = legacy(
+        "module Main\n\nf : (0 a : Int) -> Int -> Int\nf a n = n\n\ng : (a : Int) -> Int -> Int\ng a n = n\n",
+    );
+    assert_eq!(l.found(), [("W1402", "a")]);
+    assert!(l.diags[0].labels[0].span.start > l.src.find("g a n").unwrap() as u32);
+    // The variables of a pattern in an erased column too, and a variable
+    // that is not a parameter is not erased.
+    let l = legacy(
+        "module Main\n\nf : (0 p : Pair Int Int) -> Int -> Int\nf (MkPair a b) n = n\n\ng : Pair Int Int -> Int\ng (MkPair a b) = a\n",
+    );
+    assert_eq!(l.found(), [("W1402", "b")]);
+}
+
+#[test]
+fn a_variable_that_takes_over_the_hidden_one_is_not_shadowing() {
+    // (i) a do statement made from the hidden variable.
+    let l = v2("module Main;\n\
+                fn f(n : Int) -> IO () do { x <- pure n; x <- pure (x + 1); printInt x }\n");
+    assert!(l.diags.is_empty(), "{:?}", l.found());
+    // (ii) a lambda that is an argument of an application that uses it.
+    let l = v2("module Main;\n\
+                fn k(x : Int, f : Int -> IO ()) -> IO () { f x }\n\
+                fn g(x : Int) -> IO () { k x (\\x => printInt x) }\n\
+                fn h(x : Int) -> IO () { k 1 (\\y => printInt y) >> k x (\\x => printInt 0) }\n");
+    // `\x => printInt 0` leaves its `x` unused, which is reported alone.
+    assert_eq!(l.found(), [("W1402", "x")]);
+    // (iii) a pattern of a match on what uses it, also through a variable.
+    let l = v2("module Main;\n\
+                fn f(a : Int) -> Int { match (MkPair a 1) { MkPair a b => a + b; } }\n\
+                fn g(a : Int) -> Int { let p = MkPair a 1; match p { MkPair a b => a + b; } }\n");
+    assert!(l.diags.is_empty(), "{:?}", l.found());
+    // The legacy syntax too.
+    let l = legacy(
+        "module Main\n\nk : Int -> (Int -> IO ()) -> IO ()\nk x f = f x\n\ng : Int -> IO ()\ng x = k x (\\x => printInt x)\n",
+    );
+    assert!(l.diags.is_empty(), "{:?}", l.found());
+}
+
+#[test]
+fn shadowing_that_does_not_take_over_is_still_reported() {
+    // The lambda's application does not use `x`; `x` is used after it.
+    let l = v2("module Main;\n\
+                fn k(x : Int, f : Int -> IO ()) -> IO () { f x }\n\
+                fn g(x : Int) -> IO () { k 1 (\\x => printInt x) >> printInt x }\n");
+    assert_eq!(l.found(), [("W1404", "x")]);
+    // The match is on something that does not use `a`.
+    let l = v2("module Main;\n\
+                fn f(a : Int, p : Pair Int Int) -> Int { match p { MkPair a b => a + b; } }\n\
+                fn g(a : Int) -> Int { let k = 1; let k = a; k }\n");
+    assert_eq!(l.found(), [("W1404", "a"), ("W1404", "k")]);
+}
+
+#[test]
+fn an_unused_hidden_variable_is_reported_once() {
+    // The first `k` is unused (W1402): hiding it adds nothing.
+    let l = v2("module Main;\n\
+                fn f(n : Int) -> Int { let k = 1; let k = n; n }\n");
+    assert_eq!(l.found(), [("W1402", "k"), ("W1402", "k")]);
+}

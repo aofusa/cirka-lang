@@ -160,8 +160,16 @@ fn inputs(files: &[PathBuf], em: &mut Emitter) -> Vec<PathBuf> {
         }
     }
     let mut seen = HashSet::new();
-    out.retain(|p| seen.insert(std::path::absolute(p).unwrap_or_else(|_| p.clone())));
+    out.retain(|p| seen.insert(identity(p)));
     out
+}
+
+/// What names a file once: its canonical path (`..` and symbolic links
+/// resolved), else its absolute path.
+fn identity(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p)
+        .or_else(|_| std::path::absolute(p))
+        .unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// How a file is read: its syntax, and where its imports come from.
@@ -254,6 +262,7 @@ fn lint_file(path: &Path, flag: Option<Syntax>, fix: bool, em: &mut Emitter) -> 
         }
     };
     let config = Config::default();
+    let original = text.clone();
     let mut text = text;
     let mut fixes = 0;
     if fix {
@@ -287,6 +296,12 @@ fn lint_file(path: &Path, flag: Option<Syntax>, fix: bool, em: &mut Emitter) -> 
     }
     let warnings = cirkalang_lint::lint(&cur.input(&sm), &config);
     if fixes > 0 {
+        // A save made while the rounds ran (by an editor or an agent) must
+        // not be lost: the file is written only if it is as it was read.
+        if let Err(e) = unchanged_since(path, &original) {
+            em.tool_error(TOOL, &format!("cannot write {name}: {e}"), &[], &[]);
+            return false;
+        }
         if let Err(e) = crate::fmt::write_at_once(path, &text) {
             em.tool_error(TOOL, &format!("cannot write {name}: {e}"), &[], &[]);
             return false;
@@ -298,6 +313,16 @@ fn lint_file(path: &Path, flag: Option<Syntax>, fix: bool, em: &mut Emitter) -> 
     }
     em.emit_all(&warnings, &sm);
     true
+}
+
+/// Whether the file at `path` still holds `original`, the text that was
+/// linted; the error says why not.
+fn unchanged_since(path: &Path, original: &str) -> Result<(), String> {
+    match std::fs::read_to_string(path) {
+        Ok(now) if now == original => Ok(()),
+        Ok(_) => Err("it changed while it was being linted".to_string()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// The most rounds of fixes for one file.
@@ -328,6 +353,40 @@ mod tests {
 
     fn args(xs: &[&str]) -> Result<Args, String> {
         parse_args(&xs.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_file_that_changed_is_not_written() {
+        let dir = std::env::temp_dir().join(format!("cirka-lint-changed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("m.cirka");
+        std::fs::write(&p, "one").unwrap();
+        assert_eq!(unchanged_since(&p, "one"), Ok(()));
+        std::fs::write(&p, "two").unwrap();
+        let e = unchanged_since(&p, "one").unwrap_err();
+        assert_eq!(e, "it changed while it was being linted");
+        assert!(unchanged_since(&dir.join("gone.cirka"), "one").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_same_file_under_other_names_is_one_input() {
+        let dir = std::env::temp_dir().join(format!("cirka-lint-same-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("pkg")).unwrap();
+        let p = dir.join("pkg/a.cirka");
+        std::fs::write(&p, "").unwrap();
+        std::os::unix::fs::symlink(&p, dir.join("link.cirka")).unwrap();
+        let mut em = Emitter::buffered(ErrorFormat::Human, cirka_diagnostics::Style::Plain);
+        let files = [
+            dir.join("pkg"),
+            dir.join("pkg/../pkg/a.cirka"),
+            dir.join("link.cirka"),
+        ];
+        assert_eq!(inputs(&files, &mut em), [dir.join("pkg/a.cirka")]);
+        assert_eq!(em.error_count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

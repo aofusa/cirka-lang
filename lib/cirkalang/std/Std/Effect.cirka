@@ -31,7 +31,7 @@ impl[erased es : _] Functor (Eff es) {
 }
 
 impl[erased es : _] Monad (Eff es) {
-  fn pure(x) { primEffWrap (\ev => pure x) }
+  fn pure(x) { primEffWrap (\_ev => pure x) }
   fn (>>=)(m, k) { primEffWrap (\ev => primEffRun m ev >>= \x => primEffRun (k x) ev) }
 }
 
@@ -65,7 +65,7 @@ fn perform[implicit e : Type, implicit es : _, implicit a : Type, Has e es](
 ) -> Eff es a { primEffWrap (\ev => op (evidence ev)) }
 
 -- An `IO` action in a computation.
-fn liftIO[implicit a : Type, implicit es : _](m : IO a) -> Eff es a { primEffWrap (\ev => m) }
+fn liftIO[implicit a : Type, implicit es : _](m : IO a) -> Eff es a { primEffWrap (\_ev => m) }
 
 -- Runs `m` with the handler `h` of the effect `e`.
 fn handle[implicit e : Type, implicit es : _, implicit a : Type](
