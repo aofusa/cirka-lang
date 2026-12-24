@@ -196,7 +196,7 @@ impl Setup {
 /// Whether the file at `path` is a module of the libraries
 /// (`lib/cirkalang`): the compiler reads it in [`LIBRARY_SYNTAX`] with
 /// only the libraries as roots, whatever package or flag is around it.
-fn in_library(path: &Path) -> bool {
+pub(crate) fn in_library(path: &Path) -> bool {
     let file = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let lib = std::fs::canonicalize(crate::lib_dir()).unwrap_or_else(|_| crate::lib_dir());
     file.starts_with(&lib)

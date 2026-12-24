@@ -1,4 +1,4 @@
-use crate::{Checked, Contracts, check, check_with, insert_checks};
+use crate::{Checked, Contracts, check, check_with, check_without_solver, insert_checks};
 use cirka_diagnostics::SourceMap;
 use cirkalang_elab::tt::{Global, Mult, Program, Term};
 use cirkalang_resolve::{MemLoader, Options, Syntax, resolve_program};
@@ -1014,4 +1014,69 @@ fn counterexamples_leave_out_unfolded_definitions_by_notation() {
     assert!(!unfolded("rematch n", V2));
     assert!(!unfolded("f rematch n", V2));
     assert!(!unfolded("lowercase n", V2));
+}
+
+/// The checks of `src` without the solver ([`check_without_solver`]).
+fn without_solver(src: &str) -> Vec<String> {
+    let mut files: HashMap<String, String> = HashMap::new();
+    files.insert("Prelude".into(), PRELUDE.into());
+    let mut sm = SourceMap::new();
+    let id = sm.add("Main.cirka", src.to_string());
+    let mut loader = MemLoader(files);
+    let rp = resolve_program(&mut sm, id, src, &mut loader, &legacy())
+        .unwrap_or_else(|e| panic!("{:?}", e.iter().map(|d| &d.message).collect::<Vec<_>>()));
+    let el = cirkalang_elab::elaborate(&rp);
+    let Some(prog) = el.program else {
+        panic!(
+            "elaboration failed: {:?}",
+            el.diags.iter().map(|d| &d.message).collect::<Vec<_>>()
+        );
+    };
+    messages(&check_without_solver(&rp, &prog, &HashSet::new()))
+}
+
+/// Without the solver (a language server while a document is edited,
+/// FEAT-0311): what needs no solver is reported as with it; refinements
+/// are not checked; a recursion that only Z3 could show to terminate (on
+/// an `Int` or `Nat` parameter) is taken as terminating.
+#[test]
+fn checks_without_the_solver() {
+    let partial = "module Main\n\
+                   partial\n\
+                   pred : Nat -> Nat\n\
+                   pred (S n) = n\n\
+                   total\n\
+                   two : Nat -> Nat\n\
+                   two n = pred (pred n)\n";
+    assert_eq!(
+        without_solver(partial),
+        ["E0504: `two` is declared `total` but is not total"]
+    );
+    let no_int = "module Main\n\
+                  total\n\
+                  spin : String -> Int\n\
+                  spin s = spin s\n";
+    assert_eq!(
+        without_solver(no_int),
+        ["E0502: cannot show that `spin` terminates"]
+    );
+    let int = "module Main\n\
+               total\n\
+               up : Int -> Int\n\
+               up n = up (n + 1)\n";
+    assert!(without_solver(int).is_empty());
+    let refined = "module Main\n\
+                   clamp : (lo : Int) -> (hi : Int) -> {0 r : {u : () | primLeInt lo hi}} -> (x : Int) -> Int\n\
+                   clamp lo hi x = x\n\
+                   good : (a : Int) -> (b : Int) -> {0 r : {u : () | primLeInt a b}} -> Int\n\
+                   good a b = clamp a b 0\n\
+                   bad : Int\n\
+                   bad = clamp 5 1 0\n";
+    assert!(without_solver(refined).is_empty());
+    let (_, c) = checked_in(refined, Contracts::Verify);
+    assert!(
+        messages(&c).iter().any(|m| m.starts_with("E0501")),
+        "{:?}",
+        messages(&c)
+    );
 }

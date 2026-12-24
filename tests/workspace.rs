@@ -59,20 +59,39 @@ const LINT_DEPS: &[&str] = &[
 /// The crates that may use the linter: the CLI, and a language server.
 const LINT_USERS: &[&str] = &["cirka", "cirkalang-lsp"];
 
+/// The crates that may use the formatter: the CLI, and the language server
+/// (`textDocument/formatting`, FEAT-0311).
+const FMT_USERS: &[&str] = &["cirka", "cirkalang-lsp"];
+
+/// What the language server of CirkaLang may use: the front end, the
+/// formatter and the linter (FEAT-0311, 01-architecture.md §3).
+const LSP_DEPS: &[&str] = &[
+    "cirka-diagnostics",
+    "cirkalang-syntax",
+    "cirkalang-resolve",
+    "cirkalang-elab",
+    "cirkalang-check",
+    "cirkalang-fmt",
+    "cirkalang-lint",
+];
+
 /// Shared crates must not depend on either front end, and the two front
 /// ends must not depend on each other (01-architecture.md §3). Only the
-/// CLI `cirka` uses the formatter, which uses only the front end; only the
-/// CLI and a language server use the linter, which uses only the front
-/// end too.
+/// CLI `cirka` and the language server use the formatter, which uses only
+/// the front end; only they use the linter, which uses only the front end
+/// too. Only the CLI uses the language server, which uses only the front
+/// end, the formatter and the linter.
 #[test]
 fn dependency_direction() {
-    let lint = root().join("crates/cirkalang-lint/Cargo.toml");
-    assert!(lint.is_file(), "{} is missing", lint.display());
-    assert!(
-        !deps_of("cirkalang-lint").is_empty(),
-        "no dependencies read from {}",
-        lint.display()
-    );
+    for krate in ["cirkalang-lint", "cirkalang-lsp"] {
+        let toml = root().join("crates").join(krate).join("Cargo.toml");
+        assert!(toml.is_file(), "{} is missing", toml.display());
+        assert!(
+            !deps_of(krate).is_empty(),
+            "no dependencies read from {}",
+            toml.display()
+        );
+    }
     for entry in std::fs::read_dir(root().join("crates")).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
         let deps = deps_of(&name);
@@ -86,7 +105,10 @@ fn dependency_direction() {
                 assert!(!d.starts_with("cirkalang"), "{name} must not depend on {d}");
             }
             if d == "cirkalang-fmt" {
-                assert_eq!(name, "cirka", "{name} must not depend on {d}");
+                assert!(
+                    FMT_USERS.contains(&name.as_str()),
+                    "{name} must not depend on {d}"
+                );
             }
             if name == "cirkalang-fmt" {
                 assert!(
@@ -103,6 +125,15 @@ fn dependency_direction() {
             if name == "cirkalang-lint" {
                 assert!(
                     LINT_DEPS.contains(&d.as_str()),
+                    "{name} must not depend on {d}"
+                );
+            }
+            if d == "cirkalang-lsp" {
+                assert_eq!(name, "cirka", "{name} must not depend on {d}");
+            }
+            if name == "cirkalang-lsp" {
+                assert!(
+                    LSP_DEPS.contains(&d.as_str()),
                     "{name} must not depend on {d}"
                 );
             }

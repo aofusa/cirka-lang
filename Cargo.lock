@@ -67,6 +67,7 @@ dependencies = [
  "cirkalang-fmt",
  "cirkalang-lint",
  "cirkalang-lower",
+ "cirkalang-lsp",
  "cirkalang-resolve",
  "cirkalang-syntax",
 ]
@@ -211,6 +212,18 @@ dependencies = [
  "cirka-diagnostics",
  "cirkalang-elab",
  "cirkalang-resolve",
+]
+
+[[package]]
+name = "cirkalang-lsp"
+version = "0.1.0"
+dependencies = [
+ "cirka-diagnostics",
+ "cirkalang-check",
+ "cirkalang-elab",
+ "cirkalang-lint",
+ "cirkalang-resolve",
+ "cirkalang-syntax",
 ]
 
 [[package]]
