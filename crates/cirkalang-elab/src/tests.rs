@@ -5005,3 +5005,38 @@ fn probe_stack_cut_keeps_its_error() {
     assert!(failed, "{cs:?}");
     assert!(cs.iter().any(|c| c.starts_with("E1220")), "{cs:?}");
 }
+
+/// The language server asks for the types of the binders of the source
+/// (FEAT-0311): a parameter, a `let` whose type is inferred and a lambda
+/// parameter whose type is solved later. Asking changes no result.
+#[test]
+fn records_the_types_of_binders_on_request() {
+    let src = "module Main\n\
+               f : Int -> Int\n\
+               f x = let y = x + 1 in y\n\
+               g : Int -> Int\n\
+               g = \\z => negate z\n";
+    let mut files: HashMap<String, String> = HashMap::new();
+    files.insert("Prelude".into(), PRELUDE.into());
+    let mut sm = SourceMap::new();
+    let id = sm.add("Main.cirka", src.to_string());
+    let opts = Options {
+        syntax: cirkalang_resolve::Syntax::Legacy,
+        ..Default::default()
+    };
+    let rp = resolve_program(&mut sm, id, src, &mut MemLoader(files), &opts).unwrap();
+    let plain = elaborate_in(&rp, &sm, false);
+    let (rec, binders) = elaborate_recording(&rp, &sm);
+    assert_eq!(plain.program.is_some(), rec.program.is_some());
+    assert_eq!(codes(&plain), codes(&rec));
+    let ty = |name: &str, at: &str| {
+        let start = src.find(at).unwrap() as u32;
+        binders
+            .iter()
+            .find(|b| b.name == name && b.span.file == id && b.span.start == start)
+            .map(|b| b.ty.clone())
+    };
+    assert_eq!(ty("x", "x = let"), Some("Int".to_string()));
+    assert_eq!(ty("y", "y = x"), Some("Int".to_string()));
+    assert_eq!(ty("z", "z =>"), Some("Int".to_string()));
+}
