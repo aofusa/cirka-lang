@@ -411,3 +411,370 @@ fn exit_codes_follow_lsp() {
     assert_eq!(out.code, 2);
     assert_eq!(out.stdout, "");
 }
+
+// ---------------------------------------------------------------------
+// The requests of the editor (P2A-S2)
+
+fn request(id: i64, method: &str, params: &str) -> String {
+    format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{params}}}"#)
+}
+
+/// The `textDocument` of a request, with other members of its params.
+fn params(u: &str, rest: &str) -> String {
+    let sep = if rest.is_empty() { "" } else { "," };
+    format!(r#"{{"textDocument":{{"uri":{}}}{sep}{rest}}}"#, js(u))
+}
+
+/// The position of `needle` in `text`, `plus` UTF-16 units on, as JSON.
+fn at(text: &str, needle: &str, plus: usize) -> String {
+    let off = text.find(needle).unwrap();
+    let before = &text[..off];
+    let line = before.matches('\n').count();
+    let start = before.rfind('\n').map_or(0, |i| i + 1);
+    let col = text[start..off].encode_utf16().count() + plus;
+    format!(r#"{{"line":{line},"character":{col}}}"#)
+}
+
+fn position(text: &str, needle: &str, plus: usize) -> String {
+    format!(r#""position":{}"#, at(text, needle, plus))
+}
+
+/// The response with `id`.
+fn response(ms: &[Json], id: usize) -> &Json {
+    ms.iter()
+        .find(|m| m.get("id").and_then(Json::usize) == Some(id) && method(m).is_none())
+        .unwrap_or_else(|| panic!("no response {id}: {ms:?}"))
+}
+
+/// The `value` of a hover result.
+fn hover_value(r: &Json) -> &str {
+    r.get("result")
+        .and_then(|r| r.get("contents"))
+        .and_then(|c| c.get("value"))
+        .and_then(Json::str)
+        .unwrap_or_else(|| panic!("not a hover: {r:?}"))
+}
+
+/// `text` with the text edits `edits` applied (positions in UTF-16).
+fn apply_edits(text: &str, edits: &[Json]) -> String {
+    let offset = |p: &Json| -> usize {
+        let line = p.get("line").and_then(Json::usize).unwrap();
+        let ch = p.get("character").and_then(Json::usize).unwrap();
+        let mut start = 0;
+        for _ in 0..line {
+            start += text[start..].find('\n').unwrap() + 1;
+        }
+        let (mut units, mut off) = (0, start);
+        for c in text[start..].chars() {
+            if units >= ch || c == '\n' {
+                break;
+            }
+            units += c.len_utf16();
+            off += c.len_utf8();
+        }
+        off
+    };
+    let mut spans: Vec<(usize, usize, String)> = edits
+        .iter()
+        .map(|e| {
+            let r = e.get("range").unwrap();
+            (
+                offset(r.get("start").unwrap()),
+                offset(r.get("end").unwrap()),
+                e.get("newText").and_then(Json::str).unwrap().to_string(),
+            )
+        })
+        .collect();
+    spans.sort();
+    let mut out = text.to_string();
+    for (a, b, new) in spans.into_iter().rev() {
+        out.replace_range(a..b, &new);
+    }
+    out
+}
+
+/// The text of the edits of a code action.
+fn apply_action(text: &str, action: &Json) -> String {
+    match action.get("edit").and_then(|e| e.get("changes")) {
+        Some(Json::Obj(kv)) => apply_edits(text, kv[0].1.arr()),
+        other => panic!("not an edit: {other:?}"),
+    }
+}
+
+/// A server on the files of `dir` (with `docs` opened), asked `requests`;
+/// the messages.
+fn session(dir: &Path, docs: &[(&Path, &str)], requests: &[String]) -> Vec<Json> {
+    let mut bodies = vec![INIT.to_string(), INITIALIZED.to_string()];
+    for (path, text) in docs {
+        bodies.push(did_open(&uri(path), 1, text));
+    }
+    bodies.extend(requests.iter().cloned());
+    bodies.push(SHUTDOWN.to_string());
+    bodies.push(EXIT.to_string());
+    let refs: Vec<&[u8]> = bodies.iter().map(|b| b.as_bytes()).collect();
+    let out = lsp(dir, &frames(&refs));
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    messages(&out.stdout)
+}
+
+/// A v2 module that uses a function of another module, and has `lin`,
+/// `erased` and `requires`.
+const EDITOR: &str = "module Main;\n\n\
+    import Util;\n\n\
+    data Buf -> LType {\n  MkBuf : Int -> Buf;\n}\n\n\
+    fn consume(lin b : Buf) -> Int { match b { MkBuf n => n; } }\n\n\
+    fn pick(erased n : Int, k : Int) -> Int { k }\n\n\
+    fn clamp(lo : Int, hi : Int, x : Int) -> Int requires (lo <= hi) { x }\n\n\
+    fn main() -> IO () { printInt (clamp 1 5 (pick 0 (consume (MkBuf (twice 3))))) }\n";
+
+const TWICE: &str = "module Util;\n\nfn twice(n : Int) -> Int { n + n }\n";
+
+#[test]
+fn hover_definition_and_symbols_in_the_v2_syntax() {
+    let d = dir("editor-v2");
+    let main = d.join("Main.cirka");
+    let util = d.join("Util.cirka");
+    std::fs::write(&main, EDITOR).unwrap();
+    std::fs::write(&util, TWICE).unwrap();
+    let u = uri(&main);
+    let reqs = [
+        request(10, "textDocument/hover", &params(&u, &position(EDITOR, "clamp 1", 1))),
+        request(11, "textDocument/hover", &params(&u, &position(EDITOR, "consume(", 2))),
+        request(12, "textDocument/hover", &params(&u, &position(EDITOR, "pick(", 2))),
+        request(13, "textDocument/hover", &params(&u, &position(EDITOR, "{ x }", 2))),
+        request(14, "textDocument/hover", &params(&u, &position(EDITOR, "fn pick", 2))),
+        request(15, "textDocument/definition", &params(&u, &position(EDITOR, "twice 3", 1))),
+        request(16, "textDocument/definition", &params(&u, &position(EDITOR, "{ x }", 2))),
+        request(17, "textDocument/definition", &params(&u, &position(EDITOR, "clamp 1", 0))),
+        request(18, "textDocument/documentSymbol", &params(&u, "")),
+    ];
+    let ms = session(&d, &[(main.as_path(), EDITOR)], &reqs);
+    // `requires`, `lin` and `erased` as the v2 syntax writes them.
+    let clamp = hover_value(response(&ms, 10));
+    assert!(clamp.starts_with("```cirka\nclamp : "), "{clamp}");
+    assert!(clamp.contains("requires"), "{clamp}");
+    assert!(clamp.contains("lo <= hi"), "{clamp}");
+    assert!(hover_value(response(&ms, 11)).contains("(lin b : Buf) -> Int"));
+    assert!(hover_value(response(&ms, 12)).contains("(erased n : Int)"));
+    assert!(hover_value(response(&ms, 13)).contains("x : Int"));
+    assert_eq!(response(&ms, 14).get("result"), Some(&Json::Null));
+    // The definition in another module: its file, and the name there.
+    let found = response(&ms, 15).get("result").unwrap();
+    let lib = uri(&std::fs::canonicalize(&util).unwrap());
+    assert_eq!(found.get("uri").and_then(Json::str), Some(lib.as_str()));
+    let range = found.get("range").unwrap();
+    let line = |k: &str| {
+        range
+            .get(k)
+            .and_then(|p| p.get("line"))
+            .and_then(Json::usize)
+    };
+    let character = |k: &str| {
+        range
+            .get(k)
+            .and_then(|p| p.get("character"))
+            .and_then(Json::usize)
+    };
+    assert_eq!((line("start"), character("start")), (Some(2), Some(3)));
+    assert_eq!((line("end"), character("end")), (Some(2), Some(8)));
+    // A local variable goes to its binder, in this document.
+    let local = response(&ms, 16).get("result").unwrap();
+    assert_eq!(local.get("uri").and_then(Json::str), Some(u.as_str()));
+    let here = response(&ms, 17).get("result").unwrap();
+    assert_eq!(here.get("uri").and_then(Json::str), Some(u.as_str()));
+    // The symbols: the data type with its constructor, and the functions.
+    let names: Vec<&str> = response(&ms, 18)
+        .get("result")
+        .unwrap()
+        .arr()
+        .iter()
+        .filter_map(|s| s.get("name").and_then(Json::str))
+        .collect();
+    assert_eq!(names, ["Buf", "consume", "pick", "clamp", "main"]);
+    let buf = &response(&ms, 18).get("result").unwrap().arr()[0];
+    let kids: Vec<&str> = buf
+        .get("children")
+        .unwrap()
+        .arr()
+        .iter()
+        .filter_map(|s| s.get("name").and_then(Json::str))
+        .collect();
+    assert_eq!(kids, ["MkBuf"]);
+}
+
+#[test]
+fn hover_definition_and_formatting_in_the_legacy_syntax() {
+    let d = dir("editor-legacy");
+    let text = "module Main\n\ntwice : Int -> Int\ntwice n = n + n\n\nmain : IO ()\nmain = printInt (twice 2)\n";
+    let toml = "[package]\nname = \"app\"\nedition = \"0.1.0\"\nsyntax = \"legacy\"\n";
+    std::fs::write(d.join("cirka.toml"), toml).unwrap();
+    std::fs::create_dir_all(d.join("src")).unwrap();
+    let main = d.join("src/Main.cirka");
+    std::fs::write(&main, text).unwrap();
+    let u = uri(&main);
+    let reqs = [
+        request(10, "textDocument/hover", &params(&u, &position(text, "twice 2", 1))),
+        request(11, "textDocument/definition", &params(&u, &position(text, "twice 2", 0))),
+        request(12, "textDocument/documentSymbol", &params(&u, "")),
+        request(13, "textDocument/formatting", &params(&u, "")),
+    ];
+    let ms = session(&d, &[(main.as_path(), text)], &reqs);
+    let hover = hover_value(response(&ms, 10));
+    assert!(hover.contains("twice : Int -> Int"), "{hover}");
+    let def = response(&ms, 11).get("result").unwrap();
+    assert_eq!(def.get("uri").and_then(Json::str), Some(u.as_str()));
+    let line = def
+        .get("range")
+        .and_then(|r| r.get("start"))
+        .and_then(|p| p.get("line"))
+        .and_then(Json::usize);
+    assert!(matches!(line, Some(2) | Some(3)), "{def:?}");
+    let names: Vec<&str> = response(&ms, 12)
+        .get("result")
+        .unwrap()
+        .arr()
+        .iter()
+        .filter_map(|s| s.get("name").and_then(Json::str))
+        .collect();
+    assert_eq!(names, ["twice", "main"]);
+    // The legacy syntax is not formatted: a failed request, no edit.
+    let fmt = response(&ms, 13);
+    assert_eq!(error_code(fmt), Some(-32803.0), "{fmt:?}");
+    assert!(fmt.get("result").is_none());
+}
+
+#[test]
+fn formatting_changes_the_text_or_fails_without_an_edit() {
+    let d = dir("editor-format");
+    let messy = "module Main;\n\n\n\nfn main() -> IO ()   { printInt   1 }\n";
+    let main = d.join("Main.cirka");
+    let bad = d.join("Bad.cirka");
+    std::fs::write(&main, messy).unwrap();
+    let broken = "module Bad;\n\nfn f( {\n";
+    std::fs::write(&bad, broken).unwrap();
+    let reqs = [
+        request(10, "textDocument/formatting", &params(&uri(&main), "")),
+        request(11, "textDocument/formatting", &params(&uri(&bad), "")),
+    ];
+    let ms = session(
+        &d,
+        &[(main.as_path(), messy), (bad.as_path(), broken)],
+        &reqs,
+    );
+    let edits = response(&ms, 10).get("result").unwrap().arr();
+    assert_eq!(edits.len(), 1, "{ms:?}");
+    let formatted = apply_edits(messy, edits);
+    assert_ne!(formatted, messy);
+    // The same text as `cirka fmt` writes.
+    let copy = d.join("Copy.cirka");
+    std::fs::write(&copy, messy).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cirka"));
+    cmd.arg("fmt").arg("Copy.cirka").current_dir(&d);
+    let out = run_with_stdin(cmd, None).unwrap();
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), formatted);
+    // A text with a syntax error: an error answer, and no edit.
+    let failed = response(&ms, 11);
+    assert_eq!(error_code(failed), Some(-32803.0), "{failed:?}");
+    assert!(failed.get("result").is_none());
+    let message = failed
+        .get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(Json::str)
+        .unwrap();
+    assert!(message.starts_with("cannot format: "), "{message}");
+}
+
+/// Three fixable warnings (an unused import, parameter and local), as in
+/// the `cirka lint --fix` tests.
+const FIXABLE: &str = "module Main;\n\
+\n\
+import Util;\n\
+\n\
+fn f(x : Int, y : Int) -> Int { x }\n\
+\n\
+fn g(n : Int) -> Int { let k = n + 1; n }\n\
+\n\
+fn main() -> IO () { printInt (f 1 2 + g 3) }\n";
+
+#[test]
+fn code_actions_give_what_lint_fix_gives() {
+    let d = dir("editor-actions");
+    let main = d.join("Main.cirka");
+    std::fs::write(&main, FIXABLE).unwrap();
+    std::fs::write(d.join("Util.cirka"), "module Util;\n\nfn one() -> Int { 1 }\n").unwrap();
+    // What `cirka lint --fix` makes of the same files.
+    let copy = dir("editor-actions-copy");
+    std::fs::write(copy.join("Main.cirka"), FIXABLE).unwrap();
+    std::fs::write(copy.join("Util.cirka"), "module Util;\n\nfn one() -> Int { 1 }\n").unwrap();
+    let fixed = support::lint_in(&copy, &["--fix", "Main.cirka"]);
+    assert_eq!(fixed.code, 0, "{}", fixed.stderr);
+    let by_lint = std::fs::read_to_string(copy.join("Main.cirka")).unwrap();
+    assert_ne!(by_lint, FIXABLE);
+    let u = uri(&main);
+    let whole = r#""range":{"start":{"line":0,"character":0},"end":{"line":9,"character":0}}"#;
+    let y_start = at(FIXABLE, "y :", 0);
+    let y_end = at(FIXABLE, "y :", 1);
+    let on_y = format!(r#""range":{{"start":{y_start},"end":{y_end}}}"#);
+    let ctx = |only: &str| format!(r#""context":{{"diagnostics":[]{only}}}"#);
+    let reqs = [
+        request(
+            10,
+            "textDocument/codeAction",
+            &params(&u, &format!(r#"{whole},{}"#, ctx(r#","only":["source.fixAll"]"#))),
+        ),
+        request(
+            11,
+            "textDocument/codeAction",
+            &params(&u, &format!(r#"{on_y},{}"#, ctx(""))),
+        ),
+    ];
+    let ms = session(&d, &[(main.as_path(), FIXABLE)], &reqs);
+    // `source.fixAll` is the text of `cirka lint --fix`.
+    let all = response(&ms, 10).get("result").unwrap().arr();
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(
+        all[0].get("kind").and_then(Json::str),
+        Some("source.fixAll")
+    );
+    assert_eq!(apply_action(FIXABLE, &all[0]), by_lint);
+    // The quick fix on the unused parameter: preferred, and only its
+    // rename.
+    let quick = response(&ms, 11).get("result").unwrap().arr();
+    let fix = quick
+        .iter()
+        .find(|a| a.get("kind").and_then(Json::str) == Some("quickfix"))
+        .unwrap_or_else(|| panic!("no quick fix: {quick:?}"));
+    assert_eq!(fix.get("isPreferred"), Some(&Json::Bool(true)));
+    assert_eq!(
+        apply_action(FIXABLE, fix),
+        FIXABLE.replace("y : Int", "_y : Int")
+    );
+}
+
+#[test]
+fn the_capabilities_advertise_the_editor_requests() {
+    let d = dir("editor-caps");
+    let ms = session(&d, &[], &[]);
+    let caps = response(&ms, 1)
+        .get("result")
+        .and_then(|r| r.get("capabilities"))
+        .unwrap();
+    for k in [
+        "hoverProvider",
+        "definitionProvider",
+        "documentSymbolProvider",
+        "documentFormattingProvider",
+    ] {
+        assert_eq!(caps.get(k), Some(&Json::Bool(true)), "{k}");
+    }
+    let kinds: Vec<&str> = caps
+        .get("codeActionProvider")
+        .and_then(|c| c.get("codeActionKinds"))
+        .unwrap()
+        .arr()
+        .iter()
+        .filter_map(Json::str)
+        .collect();
+    assert_eq!(kinds, ["quickfix", "source.fixAll"]);
+}

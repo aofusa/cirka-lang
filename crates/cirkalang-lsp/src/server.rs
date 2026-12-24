@@ -4,6 +4,7 @@
 
 use crate::analysis::{self, Depth, Host, Report};
 use crate::crash::{self, Marker};
+use crate::features;
 use crate::json::{self, Value};
 use crate::position::{LineIndex, Position, Range, path_to_uri, uri_to_path};
 use crate::transport::{self, Frame};
@@ -11,6 +12,7 @@ use cirka_diagnostics::{Diagnostic, Severity, Span};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 /// The error codes of JSON-RPC 2.0 and of LSP.
 pub mod code {
@@ -21,6 +23,10 @@ pub mod code {
     pub const INTERNAL_ERROR: i64 = -32603;
     /// A request before `initialize` (LSP).
     pub const SERVER_NOT_INITIALIZED: i64 = -32002;
+    /// A request that the server understood but cannot do for this
+    /// document, with the reason in its message (LSP): formatting a text
+    /// with a syntax error.
+    pub const REQUEST_FAILED: i64 = -32803;
 }
 
 /// The name of the server in `initialize` and in its logs.
@@ -45,6 +51,11 @@ struct Document {
     /// The verification diagnostics of the last full check that are still
     /// valid: their positions are in the text that has not changed since.
     verification: Vec<Kept>,
+    /// The analysis of `text`, for the requests of the editor. `None`
+    /// until the text is analyzed, and after an analysis that the crash
+    /// marker skipped. Set by [`Server::publish`], cleared when the text
+    /// changes.
+    analysis: Option<Rc<Report>>,
 }
 
 /// A diagnostic of the verification, as published, and the end of what it
@@ -71,6 +82,10 @@ impl RpcError {
 
     fn params(message: impl Into<String>) -> RpcError {
         RpcError::new(code::INVALID_PARAMS, message)
+    }
+
+    fn failed(message: impl Into<String>) -> RpcError {
+        RpcError::new(code::REQUEST_FAILED, message)
     }
 }
 
@@ -301,6 +316,11 @@ impl<'h, W: Write> Server<'h, W> {
                 self.state = State::ShutDown;
                 Ok(Value::Null)
             }
+            "textDocument/hover" => self.hover(params),
+            "textDocument/definition" => self.definition(params),
+            "textDocument/documentSymbol" => self.document_symbol(params),
+            "textDocument/formatting" => self.formatting(params),
+            "textDocument/codeAction" => self.code_action(params),
             _ => Err(RpcError::new(
                 code::METHOD_NOT_FOUND,
                 format!("unknown method `{method}`"),
@@ -346,6 +366,7 @@ impl<'h, W: Write> Server<'h, W> {
                 text: text.to_string(),
                 version,
                 verification: Vec::new(),
+                analysis: None,
             },
         );
         self.publish(uri, Depth::Save);
@@ -379,6 +400,7 @@ impl<'h, W: Write> Server<'h, W> {
                 .count();
             open.verification.retain(|k| k.end <= same);
             open.text = text;
+            open.analysis = None;
             open.version = version.or(open.version);
         }
         self.publish(uri, Depth::Edit);
@@ -394,6 +416,7 @@ impl<'h, W: Write> Server<'h, W> {
         // The server asks for no text; a client that sends it is right.
         if let Some(text) = params.get("text").and_then(Value::as_str) {
             open.text = text.to_string();
+            open.analysis = None;
         }
         self.publish(uri, Depth::Save);
         Ok(())
@@ -425,25 +448,16 @@ impl<'h, W: Write> Server<'h, W> {
         let version = doc.version;
         let marker = Marker::new(uri, &doc.text);
         let crashed = self.crashed.contains(&marker);
-        let (mut diags, kept) = if crashed {
-            (vec![crash_diagnostic()], None)
+        let (mut diags, kept, report) = if crashed {
+            (vec![crash_diagnostic()], None, None)
         } else {
-            if let Some(dir) = &self.state_dir {
-                marker.write(dir, self.pid);
-            }
-            let path = uri_to_path(uri);
-            let name = match &path {
-                Some(p) => p.display().to_string(),
-                None => uri.to_string(),
-            };
-            let report = analysis::analyze(self.host, &name, path.as_deref(), &doc.text, depth);
-            if let Some(dir) = &self.state_dir {
-                Marker::clear(dir, self.pid);
-            }
+            let report = self.analyze_marked(uri, &doc.text, depth);
             let kept = (depth == Depth::Save).then(|| kept_diagnostics(&report, uri));
-            (lsp_diagnostics(&report, &report.diags, uri), kept)
+            let diags = lsp_diagnostics(&report, &report.diags, uri);
+            (diags, kept, Some(Rc::new(report)))
         };
         if let Some(doc) = self.docs.get_mut(uri) {
+            doc.analysis = report;
             if let Some(k) = kept {
                 doc.verification = k;
             }
@@ -458,6 +472,184 @@ impl<'h, W: Write> Server<'h, W> {
         }
         params.push(("diagnostics", Value::Array(diags)));
         self.notify("textDocument/publishDiagnostics", Value::object(params));
+    }
+}
+
+impl<W: Write> Server<'_, W> {
+    /// Analyzes `text`, the text of the document `uri`, with the crash
+    /// marker around the analysis (lsp.md section 6).
+    fn analyze_marked(&self, uri: &str, text: &str, depth: Depth) -> Report {
+        let marker = Marker::new(uri, text);
+        if let Some(dir) = &self.state_dir {
+            marker.write(dir, self.pid);
+        }
+        let path = uri_to_path(uri);
+        let name = match &path {
+            Some(p) => p.display().to_string(),
+            None => uri.to_string(),
+        };
+        let report = analysis::analyze(self.host, &name, path.as_deref(), text, depth);
+        if let Some(dir) = &self.state_dir {
+            Marker::clear(dir, self.pid);
+        }
+        report
+    }
+
+    /// The open document of a request, and its URI.
+    fn open_document<'a>(
+        &'a self,
+        params: &'a Value,
+    ) -> Result<(&'a str, &'a Document), RpcError> {
+        let uri = string(text_document(params)?, "uri")?;
+        match self.docs.get(uri) {
+            Some(d) => Ok((uri, d)),
+            None => Err(RpcError::params(format!("`{uri}` is not open"))),
+        }
+    }
+
+    /// `textDocument/hover` (lsp.md section 8).
+    fn hover(&self, params: &Value) -> Result<Value, RpcError> {
+        let (_, doc) = self.open_document(params)?;
+        let pos = position(params.get("position"))?;
+        let Some(report) = current(doc) else {
+            return Ok(Value::Null);
+        };
+        let off = LineIndex::new(&doc.text).offset(&doc.text, pos);
+        Ok(features::hover(report, off))
+    }
+
+    /// `textDocument/definition` (lsp.md section 8).
+    fn definition(&self, params: &Value) -> Result<Value, RpcError> {
+        let (uri, doc) = self.open_document(params)?;
+        let pos = position(params.get("position"))?;
+        let Some(report) = current(doc) else {
+            return Ok(Value::Null);
+        };
+        let off = LineIndex::new(&doc.text).offset(&doc.text, pos);
+        Ok(features::definition(report, uri, off))
+    }
+
+    /// `textDocument/documentSymbol` (lsp.md section 9).
+    fn document_symbol(&self, params: &Value) -> Result<Value, RpcError> {
+        let (_, doc) = self.open_document(params)?;
+        Ok(match current(doc) {
+            Some(report) => features::document_symbols(report),
+            None => Value::Null,
+        })
+    }
+
+    /// `textDocument/formatting` (lsp.md section 10).
+    fn formatting(&self, params: &Value) -> Result<Value, RpcError> {
+        let (uri, doc) = self.open_document(params)?;
+        let marker = Marker::new(uri, &doc.text);
+        if self.crashed.contains(&marker) {
+            return Err(RpcError::failed(
+                "cannot format: the analysis of this text did not finish last time",
+            ));
+        }
+        let path = uri_to_path(uri);
+        let syntax = match self.host.project(path.as_deref()) {
+            Ok(p) => p.syntax(),
+            Err(d) => return Err(RpcError::failed(format!("cannot format: {}", d.message))),
+        };
+        if let Some(dir) = &self.state_dir {
+            marker.write(dir, self.pid);
+        }
+        let result = features::format(syntax, &doc.text);
+        if let Some(dir) = &self.state_dir {
+            Marker::clear(dir, self.pid);
+        }
+        result.map_err(RpcError::failed)
+    }
+
+    /// `textDocument/codeAction` (lsp.md section 11).
+    fn code_action(&self, params: &Value) -> Result<Value, RpcError> {
+        let (uri, doc) = self.open_document(params)?;
+        let range = params
+            .get("range")
+            .ok_or_else(|| RpcError::params("`range` must be an object"))?;
+        let start = position(range.get("start"))?;
+        let end = position(range.get("end"))?;
+        let only: Option<Vec<&str>> = params
+            .get("context")
+            .and_then(|c| c.get("only"))
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect());
+        let Some(report) = current(doc) else {
+            return Ok(Value::Array(Vec::new()));
+        };
+        let lx = LineIndex::new(&doc.text);
+        let from = lx.offset(&doc.text, start);
+        let to = lx.offset(&doc.text, end).max(from);
+        let mut actions = Vec::new();
+        if wants(only.as_deref(), "quickfix") {
+            actions.extend(features::quick_fixes(report, uri, from, to));
+        }
+        if wants(only.as_deref(), "source.fixAll")
+            && let Some(fixed) = self.fix_all(uri, &doc.text, report)
+        {
+            actions.push(features::fix_all_action(uri, &doc.text, &fixed));
+        }
+        Ok(Value::Array(actions))
+    }
+
+    /// `text` with every safe fix of the linter applied, as `cirka lint
+    /// --fix` does: round after round, each analyzed again, until nothing
+    /// is left to fix. `None` when there is nothing to fix, or when a round
+    /// leaves an error (nothing is offered then, as the command writes
+    /// nothing).
+    fn fix_all(&self, uri: &str, text: &str, first: &Report) -> Option<String> {
+        const ROUNDS: usize = 8;
+        let mut text = text.to_string();
+        let original = text.clone();
+        let mut later: Option<Report> = None;
+        for _ in 0..ROUNDS {
+            let report: &Report = later.as_ref().unwrap_or(first);
+            if report.diags.iter().any(Diagnostic::is_error) {
+                return None;
+            }
+            let fixed = cirkalang_lint::apply_fixes(report.syntax, report.file, &text, &report.diags);
+            if fixed.text == text {
+                break;
+            }
+            text = fixed.text;
+            if self.crashed.contains(&Marker::new(uri, &text)) {
+                return None;
+            }
+            later = Some(self.analyze_marked(uri, &text, Depth::Edit));
+        }
+        let last: &Report = later.as_ref().unwrap_or(first);
+        if text == original || last.diags.iter().any(Diagnostic::is_error) {
+            return None;
+        }
+        Some(text)
+    }
+}
+
+/// The analysis of the text of `doc`, when it is of the text it holds now:
+/// a request never uses places of an older text against a newer one.
+fn current(doc: &Document) -> Option<&Report> {
+    let report = doc.analysis.as_deref()?;
+    let same = report
+        .sm
+        .get(report.file)
+        .is_some_and(|f| f.text == doc.text);
+    same.then_some(report)
+}
+
+/// Whether the client wants the action kind `kind`: it filters with the
+/// kinds `only` (a kind matches itself and the kinds under it, `source`
+/// matches `source.fixAll`).
+fn wants(only: Option<&[&str]>, kind: &str) -> bool {
+    match only {
+        None => true,
+        Some(kinds) if kinds.is_empty() => true,
+        Some(kinds) => kinds.iter().any(|k| {
+            kind == *k
+                || kind
+                    .strip_prefix(*k)
+                    .is_some_and(|rest| rest.starts_with('.'))
+        }),
     }
 }
 
@@ -476,6 +668,17 @@ fn initialize_result() -> Value {
                         ("change", Value::from(1i64)),
                         ("save", Value::object([("includeText", Value::from(false))])),
                     ]),
+                ),
+                ("hoverProvider", Value::from(true)),
+                ("definitionProvider", Value::from(true)),
+                ("documentSymbolProvider", Value::from(true)),
+                ("documentFormattingProvider", Value::from(true)),
+                (
+                    "codeActionProvider",
+                    Value::object([(
+                        "codeActionKinds",
+                        Value::Array(vec![Value::from("quickfix"), Value::from("source.fixAll")]),
+                    )]),
                 ),
             ]),
         ),
@@ -538,7 +741,7 @@ fn severity(s: Severity) -> i64 {
     }
 }
 
-fn range_value(r: Range) -> Value {
+pub(crate) fn range_value(r: Range) -> Value {
     let p = |p: Position| {
         Value::object([
             ("line", Value::from(p.line)),
@@ -610,7 +813,7 @@ fn kept_diagnostics(report: &Report, uri: &str) -> Vec<Kept> {
 /// document `uri`. A diagnostic whose primary label is in another file (an
 /// imported module) or that has no label is put at the start of the
 /// document, with where it is in its message.
-fn lsp_diagnostics(report: &Report, diags: &[Diagnostic], uri: &str) -> Vec<Value> {
+pub(crate) fn lsp_diagnostics(report: &Report, diags: &[Diagnostic], uri: &str) -> Vec<Value> {
     let index = report
         .sm
         .get(report.file)
@@ -1148,5 +1351,446 @@ mod tests {
         assert_eq!(out.len(), 3, "{out:?}");
         assert_eq!(error_code(&out[1]), Some(code::PARSE_ERROR));
         assert_eq!(out[1].get("id"), Some(&Value::Null));
+    }
+
+    fn request(id: i64, method: &str, params: Value) -> Vec<u8> {
+        Value::object([
+            ("jsonrpc", Value::from("2.0")),
+            ("id", Value::from(id)),
+            ("method", Value::from(method)),
+            ("params", params),
+        ])
+        .to_string()
+        .into_bytes()
+    }
+
+    fn pos_value(p: Position) -> Value {
+        Value::object([
+            ("line", Value::from(p.line)),
+            ("character", Value::from(p.character)),
+        ])
+    }
+
+    /// The position of the first `needle` in `text`, `plus` UTF-16 units
+    /// further.
+    fn at(text: &str, needle: &str, plus: u32) -> Value {
+        let off = text.find(needle).unwrap();
+        let p = LineIndex::new(text).position(text, off);
+        pos_value(Position::new(p.line, p.character + plus))
+    }
+
+    /// The range of `needle` in `text`.
+    fn range_of(text: &str, needle: &str) -> Value {
+        let a = text.find(needle).unwrap();
+        let lx = LineIndex::new(text);
+        range_value(lx.range(text, a, a + needle.len()))
+    }
+
+    /// Opens `text` as the document `uri` and sends one request about it
+    /// to a server reading documents as `host` does: the response.
+    fn ask_with(
+        host: &dyn Host,
+        uri: &str,
+        text: &str,
+        method: &str,
+        extra: Vec<(&str, Value)>,
+    ) -> Value {
+        let open = notification(
+            "textDocument/didOpen",
+            Value::object([("textDocument", doc(uri, Some(1), Some(text)))]),
+        );
+        let mut params = vec![("textDocument", doc(uri, None, None))];
+        params.extend(extra);
+        let req = request(7, method, Value::object(params));
+        let (out, _) = session_with(host, &[INIT, open.as_slice(), req.as_slice()]);
+        out.into_iter()
+            .find(|m| m.get("id") == Some(&Value::Number("7".into())))
+            .expect("a response")
+    }
+
+    fn ask(text: &str, method: &str, extra: Vec<(&str, Value)>) -> Value {
+        ask_with(&TestHost, URI, text, method, extra)
+    }
+
+    fn result(v: &Value) -> &Value {
+        v.get("result")
+            .unwrap_or_else(|| panic!("an error answer: {v:?}"))
+    }
+
+    fn hover_text(v: &Value) -> String {
+        result(v)
+            .get("contents")
+            .and_then(|c| c.get("value"))
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("no hover: {v:?}"))
+            .to_string()
+    }
+
+    const EDIT_SRC: &str = "module Main;\n\n\
+        data Buf -> LType {\n  MkBuf : Int -> Buf;\n}\n\n\
+        fn consume(lin b : Buf) -> Int { match b { MkBuf n => n; } }\n\n\
+        fn pick(erased n : Int, k : Int) -> Int { k }\n\n\
+        fn clamp(lo : Int, hi : Int, x : Int) -> Int requires (lo <= hi) { x }\n\n\
+        fn main() -> IO () { printInt (clamp 1 5 (pick 0 3)) }\n";
+
+    #[test]
+    fn hover_shows_the_signature_and_the_type_of_a_local() {
+        let hover = |needle: &str, plus: u32| {
+            let params = vec![("position", at(EDIT_SRC, needle, plus))];
+            ask(EDIT_SRC, "textDocument/hover", params)
+        };
+        // A use of a function with a precondition, and its definition.
+        let at_use = hover_text(&hover("clamp 1", 1));
+        assert!(at_use.starts_with("```cirka\nclamp : "), "{at_use}");
+        assert!(at_use.contains("requires"), "{at_use}");
+        assert!(at_use.contains("*function* in `Main`"), "{at_use}");
+        let at_def = hover_text(&hover("clamp(", 0));
+        assert_eq!(at_def, at_use);
+        // `lin` and `erased` as the v2 syntax writes them.
+        assert!(hover_text(&hover("consume(", 2)).contains("lin b : Buf"));
+        assert!(hover_text(&hover("pick(", 2)).contains("erased n : Int"));
+        // A constructor, and the data type.
+        let con = hover_text(&hover("MkBuf n", 1));
+        assert!(con.contains("MkBuf : Int -> Buf"), "{con}");
+        assert!(con.contains("*constructor*"), "{con}");
+        // A parameter at its use: its type, and the range of the name.
+        let r = hover("{ x }", 2);
+        assert!(hover_text(&r).contains("x : Int"), "{r:?}");
+        assert!(hover_text(&r).contains("*local variable*"), "{r:?}");
+        let name = result(&r).get("range").unwrap();
+        assert_eq!(name, &range_of_use(EDIT_SRC, "{ x }", 2, 1));
+        // Not a name; past the end of a line; past the end of the text.
+        assert_eq!(result(&hover("fn pick", 2)), &Value::Null);
+        let far = vec![("position", pos_value(Position::new(2, 500)))];
+        assert_eq!(
+            result(&ask(EDIT_SRC, "textDocument/hover", far)),
+            &Value::Null
+        );
+        let far = vec![("position", pos_value(Position::new(999, 0)))];
+        assert_eq!(
+            result(&ask(EDIT_SRC, "textDocument/hover", far)),
+            &Value::Null
+        );
+    }
+
+    /// The range of `len` units from `needle` plus `plus`.
+    fn range_of_use(text: &str, needle: &str, plus: usize, len: usize) -> Value {
+        let a = text.find(needle).unwrap() + plus;
+        range_value(LineIndex::new(text).range(text, a, a + len))
+    }
+
+    #[test]
+    fn requests_with_positions_inside_a_surrogate_pair_do_not_panic() {
+        let text = "module Main;\n\nfn main() -> IO () { let _s = \"あ𝄞\"; printInt 1 }\n";
+        let start = text.find('𝄞').unwrap();
+        let p = LineIndex::new(text).position(text, start);
+        let inside = pos_value(Position::new(p.line, p.character + 1));
+        for method in ["textDocument/hover", "textDocument/definition"] {
+            let r = ask(text, method, vec![("position", inside.clone())]);
+            assert_eq!(result(&r), &Value::Null, "{method}");
+        }
+        let range = Value::object([("start", inside.clone()), ("end", inside)]);
+        let ctx = Value::object([("diagnostics", Value::Array(Vec::new()))]);
+        let r = ask(
+            text,
+            "textDocument/codeAction",
+            vec![("range", range), ("context", ctx)],
+        );
+        assert_eq!(result(&r), &Value::Array(Vec::new()));
+    }
+
+    #[test]
+    fn definition_goes_to_the_binder_or_the_definition() {
+        let at_def = |needle: &str, plus: u32| {
+            let params = vec![("position", at(EDIT_SRC, needle, plus))];
+            let r = ask(EDIT_SRC, "textDocument/definition", params);
+            result(&r).clone()
+        };
+        let loc = |range: Value| {
+            Value::object([("uri", Value::from(URI)), ("range", range)])
+        };
+        // A function: the name in its declaration.
+        let want = range_of_use(EDIT_SRC, "fn clamp(", 3, "clamp".len());
+        assert_eq!(at_def("clamp 1", 0), loc(want.clone()));
+        assert_eq!(at_def("clamp(", 1), loc(want));
+        // A constructor in a pattern: the constructor in its type.
+        let want = range_of_use(EDIT_SRC, "MkBuf : Int", 0, "MkBuf".len());
+        assert_eq!(at_def("MkBuf n", 2), loc(want));
+        // A parameter at its use: its binder.
+        let want = range_of_use(EDIT_SRC, "x : Int) -> Int requires", 0, 1);
+        assert_eq!(at_def("{ x }", 2), loc(want));
+        // A pattern variable at its use.
+        let want = range_of_use(EDIT_SRC, "MkBuf n =>", 6, 1);
+        assert_eq!(at_def("n; }", 0), loc(want));
+        // Not on a name.
+        assert_eq!(at_def("fn pick", 2), Value::Null);
+    }
+
+    #[test]
+    fn definition_goes_into_an_imported_module() {
+        let dir = temp_dir("definition");
+        let lib = dir.join("Lib.cirka");
+        let main = dir.join("Main.cirka");
+        let lib_text = "module Lib;\n\nfn helper(n : Int) -> Int { n }\n";
+        let main_text =
+            "module Main;\n\nimport Lib;\n\nfn main() -> IO () { printInt (helper 1) }\n";
+        std::fs::write(&lib, lib_text).unwrap();
+        std::fs::write(&main, main_text).unwrap();
+        let uri = path_to_uri(&main.display().to_string());
+        let params = vec![("position", at(main_text, "helper 1", 2))];
+        let r = ask_with(&TestHost, &uri, main_text, "textDocument/definition", params);
+        let loc = result(&r);
+        let found = loc
+            .get("uri")
+            .and_then(Value::as_str)
+            .and_then(uri_to_path)
+            .and_then(|p| std::fs::canonicalize(p).ok());
+        assert_eq!(found, std::fs::canonicalize(&lib).ok(), "{r:?}");
+        assert_eq!(
+            loc.get("range"),
+            Some(&range_of_use(lib_text, "fn helper", 3, "helper".len()))
+        );
+        // The hover on the use shows the signature of the other module.
+        let params = vec![("position", at(main_text, "helper 1", 2))];
+        let r = ask_with(&TestHost, &uri, main_text, "textDocument/hover", params);
+        assert!(hover_text(&r).contains("helper : Int -> Int"), "{r:?}");
+        assert!(hover_text(&r).contains("in `Lib`"), "{r:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn symbols_are_the_declarations_in_a_tree() {
+        let text = "module Main;\n\n\
+            data Color { Red; Green; }\n\n\
+            data Shape { Circle Int; Square Int; }\n\n\
+            trait Area(a : Type) { fn area(a) -> Int; }\n\n\
+            impl Area Shape { fn area(s) { match s { Circle r => r; Square w => w; } } }\n\n\
+            fn double(n : Int) -> Int { n + n }\n\n\
+            fn main() -> IO () { printInt (double 2) }\n";
+        let r = ask(text, "textDocument/documentSymbol", Vec::new());
+        let syms = result(&r).as_array().unwrap();
+        let name = |s: &Value| s.get("name").and_then(Value::as_str).unwrap().to_string();
+        let kind = |s: &Value| s.get("kind").and_then(Value::as_i64).unwrap();
+        let kids = |s: &Value| -> Vec<(String, i64)> {
+            s.get("children")
+                .and_then(Value::as_array)
+                .map(|c| c.iter().map(|k| (name(k), kind(k))).collect())
+                .unwrap_or_default()
+        };
+        let top: Vec<(String, i64)> = syms.iter().map(|s| (name(s), kind(s))).collect();
+        assert_eq!(
+            top,
+            [
+                ("Color".to_string(), 10),
+                ("Shape".to_string(), 23),
+                ("Area".to_string(), 11),
+                ("impl Area Shape".to_string(), 19),
+                ("double".to_string(), 12),
+                ("main".to_string(), 12),
+            ]
+        );
+        assert_eq!(
+            kids(&syms[0]),
+            [("Red".to_string(), 22), ("Green".to_string(), 22)]
+        );
+        assert_eq!(
+            kids(&syms[1]),
+            [("Circle".to_string(), 9), ("Square".to_string(), 9)]
+        );
+        assert_eq!(kids(&syms[2]), [("area".to_string(), 6)]);
+        assert_eq!(kids(&syms[3]), [("area".to_string(), 6)]);
+        // The range is the whole declaration, the selection its name.
+        let double = &syms[4];
+        let name_range = range_of_use(text, "fn double", 3, "double".len());
+        assert_eq!(double.get("selectionRange"), Some(&name_range));
+        let whole = range_of(text, "fn double(n : Int) -> Int { n + n }");
+        assert_eq!(double.get("range"), Some(&whole));
+        // Every selection is inside its range.
+        fn inside(s: &Value) -> bool {
+            let at = |v: &Value, k: &str| {
+                let q = v.get(k).unwrap();
+                (
+                    q.get("line").and_then(Value::as_u32).unwrap(),
+                    q.get("character").and_then(Value::as_u32).unwrap(),
+                )
+            };
+            let (r, sel) = (s.get("range").unwrap(), s.get("selectionRange").unwrap());
+            at(r, "start") <= at(sel, "start")
+                && at(sel, "end") <= at(r, "end")
+                && s.get("children")
+                    .and_then(Value::as_array)
+                    .is_none_or(|c| c.iter().all(inside))
+        }
+        assert!(syms.iter().all(inside), "{r:?}");
+        // A document with an error still has its symbols.
+        let broken = text.replace("n + n", "n + zzz");
+        let r = ask(&broken, "textDocument/documentSymbol", Vec::new());
+        assert_eq!(result(&r).as_array().map(<[Value]>::len), Some(6));
+    }
+
+    #[test]
+    fn formatting_replaces_the_text_or_fails_whole() {
+        let messy = "module Main;\n\n\n\nfn main() -> IO ()   { printInt   1 }\n";
+        let r = ask(messy, "textDocument/formatting", Vec::new());
+        let edits = result(&r).as_array().unwrap();
+        assert_eq!(edits.len(), 1, "{r:?}");
+        // One edit over the whole text.
+        let whole = range_of(messy, messy);
+        assert_eq!(edits[0].get("range"), Some(&whole));
+        let formatted = edits[0].get("newText").and_then(Value::as_str).unwrap();
+        assert_ne!(formatted, messy);
+        // Formatted text is left alone.
+        let r = ask(formatted, "textDocument/formatting", Vec::new());
+        assert_eq!(result(&r), &Value::Array(Vec::new()));
+        // A syntax error: an error answer, no edit.
+        let r = ask("module Main;\n\nfn f( {\n", "textDocument/formatting", Vec::new());
+        assert_eq!(error_code(&r), Some(code::REQUEST_FAILED), "{r:?}");
+        assert!(r.get("result").is_none());
+        let msg = r.get("error").and_then(|e| e.get("message")).and_then(Value::as_str);
+        assert!(msg.is_some_and(|m| m.starts_with("cannot format: ")), "{r:?}");
+        // The legacy syntax is not formatted.
+        let legacy = "module Main\n\nmain : IO ()\nmain = printInt 1\n";
+        let r = ask_with(
+            &TestHost,
+            "file:///nowhere/legacy/Main.cirka",
+            legacy,
+            "textDocument/formatting",
+            Vec::new(),
+        );
+        assert_eq!(error_code(&r), Some(code::REQUEST_FAILED), "{r:?}");
+    }
+
+    const UNUSED: &str =
+        "module Main;\n\nfn f(x : Int, y : Int) -> Int { x }\n\nfn main() -> IO () { printInt (f 1 2) }\n";
+
+    fn code_action_params(text: &str, needle: &str, only: Option<&str>) -> Vec<(&'static str, Value)> {
+        let a = at(text, needle, 0);
+        let b = at(text, needle, needle.chars().count() as u32);
+        let mut ctx = vec![("diagnostics", Value::Array(Vec::new()))];
+        if let Some(k) = only {
+            ctx.push(("only", Value::Array(vec![Value::from(k)])));
+        }
+        vec![
+            ("range", Value::object([("start", a), ("end", b)])),
+            ("context", Value::object(ctx)),
+        ]
+    }
+
+    #[test]
+    fn code_actions_apply_the_suggestions() {
+        let actions = |needle: &str, only: Option<&str>| {
+            let r = ask(
+                UNUSED,
+                "textDocument/codeAction",
+                code_action_params(UNUSED, needle, only),
+            );
+            result(&r).as_array().unwrap().to_vec()
+        };
+        // The unused parameter: a preferred quick fix (a safe fix of the
+        // linter) that renames it.
+        let got = actions("y :", None);
+        let fix = got
+            .iter()
+            .find(|a| a.get("kind").and_then(Value::as_str) == Some("quickfix"))
+            .unwrap_or_else(|| panic!("no quick fix: {got:?}"));
+        assert_eq!(fix.get("isPreferred"), Some(&Value::Bool(true)));
+        assert!(
+            fix.get("diagnostics")
+                .and_then(Value::as_array)
+                .is_some_and(|d| d.len() == 1)
+        );
+        let fixed = crate::features::tests::apply(UNUSED, fix);
+        assert_eq!(fixed, UNUSED.replace("y : Int", "_y : Int"));
+        // `source.fixAll` gives the same text as `cirka lint --fix`.
+        let all = actions("main", Some("source.fixAll"));
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_eq!(all[0].get("kind").and_then(Value::as_str), Some("source.fixAll"));
+        assert_eq!(
+            crate::features::tests::apply(UNUSED, &all[0]),
+            UNUSED.replace("y : Int", "_y : Int")
+        );
+        // Only the kinds asked for; a range that touches no diagnostic.
+        assert!(actions("y :", Some("refactor")).is_empty());
+        assert!(
+            actions("fn main", Some("quickfix")).is_empty(),
+            "no diagnostic there"
+        );
+        // A text without anything to fix has no `source.fixAll`.
+        let clean = UNUSED.replace("y : Int", "_y : Int");
+        let r = ask(
+            &clean,
+            "textDocument/codeAction",
+            code_action_params(&clean, "main", Some("source.fixAll")),
+        );
+        assert_eq!(result(&r), &Value::Array(Vec::new()));
+    }
+
+    #[test]
+    fn the_editor_requests_need_an_open_document_and_their_parameters() {
+        let none = Value::object([("uri", Value::from("untitled:none"))]);
+        let p = pos_value(Position::new(0, 0));
+        let range = Value::object([("start", p.clone()), ("end", p.clone())]);
+        let cases = [
+            ("textDocument/hover", vec![("position", p.clone())]),
+            ("textDocument/definition", vec![("position", p.clone())]),
+            ("textDocument/documentSymbol", vec![]),
+            ("textDocument/formatting", vec![]),
+            ("textDocument/codeAction", vec![("range", range)]),
+        ];
+        for (method, extra) in cases {
+            let mut params = vec![("textDocument", none.clone())];
+            params.extend(extra);
+            let req = request(7, method, Value::object(params));
+            let (out, _) = session(&[INIT, req.as_slice()]);
+            assert_eq!(error_code(&out[1]), Some(code::INVALID_PARAMS), "{method}: {out:?}");
+        }
+        // An open document, but no position.
+        let r = ask(EDIT_SRC, "textDocument/hover", Vec::new());
+        assert_eq!(error_code(&r), Some(code::INVALID_PARAMS), "{r:?}");
+        let r = ask(EDIT_SRC, "textDocument/codeAction", Vec::new());
+        assert_eq!(error_code(&r), Some(code::INVALID_PARAMS), "{r:?}");
+    }
+
+    #[test]
+    fn the_capabilities_name_the_requests_that_work() {
+        let (out, _) = session(&[INIT]);
+        let caps = out[0].get("result").and_then(|r| r.get("capabilities")).unwrap();
+        for k in [
+            "hoverProvider",
+            "definitionProvider",
+            "documentSymbolProvider",
+            "documentFormattingProvider",
+        ] {
+            assert_eq!(caps.get(k), Some(&Value::Bool(true)), "{k}");
+        }
+        let kinds = caps
+            .get("codeActionProvider")
+            .and_then(|c| c.get("codeActionKinds"))
+            .and_then(Value::as_array)
+            .unwrap();
+        assert_eq!(kinds.len(), 2);
+    }
+
+    /// A text whose analysis stopped a server has no analysis: the
+    /// requests that need one answer `null`, and formatting fails.
+    #[test]
+    fn a_text_that_was_not_analyzed_has_no_answers() {
+        let dir = temp_dir("editor-crash");
+        let text = EDIT_SRC;
+        let host = DirHost(dir.clone());
+        // A server reads the markers it finds, and removes them: one for
+        // each server.
+        let stopped = || Marker::new(URI, text).write(&dir, u32::MAX);
+        stopped();
+        let hover = vec![("position", at(text, "clamp 1", 1))];
+        let r = ask_with(&host, URI, text, "textDocument/hover", hover);
+        assert_eq!(result(&r), &Value::Null);
+        stopped();
+        let r = ask_with(&host, URI, text, "textDocument/documentSymbol", Vec::new());
+        assert_eq!(result(&r), &Value::Null);
+        stopped();
+        let r = ask_with(&host, URI, text, "textDocument/formatting", Vec::new());
+        assert_eq!(error_code(&r), Some(code::REQUEST_FAILED), "{r:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
