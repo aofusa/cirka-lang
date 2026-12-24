@@ -8,12 +8,16 @@
 //!   eval/apply helpers `cirka_apply_1..8` are emitted into every module.
 
 mod ffi;
+pub mod target;
+#[cfg(test)]
+mod target_tests;
 
 use cirka_mir::ExternKind;
 use cirka_mir::ir::*;
 use cirka_mir::unwind::Held;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
+pub use target::Target;
 
 /// Code generation options.
 #[derive(Clone, Copy, Debug, Default)]
@@ -71,6 +75,50 @@ fn ret_llty(f: &Function) -> String {
 const ARG_GPRS: usize = 6;
 const ARG_XMMS: usize = 8;
 
+/// The argument registers of the `tailcc` convention of a target, as the
+/// unwinding mode counts them (BUG-0065, ADR-243). LLVM's `tailcc` takes
+/// the registers of the target's C convention.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ArgRegs {
+    /// Integer (and pointer) registers.
+    gprs: usize,
+    /// Floating-point registers (unused when `shared`).
+    fprs: usize,
+    /// Whether integers and floats share the argument slots, by position
+    /// (Microsoft x64: RCX, RDX, R8, R9 or XMM0–3).
+    shared: bool,
+}
+
+impl ArgRegs {
+    /// x86-64 System V: RDI, RSI, RDX, RCX, R8, R9 and XMM0–7.
+    const SYSV: ArgRegs = ArgRegs {
+        gprs: ARG_GPRS,
+        fprs: ARG_XMMS,
+        shared: false,
+    };
+
+    /// The registers of the target `t`. AAPCS64 has X0–7 and V0–7 (the
+    /// address of a result in memory goes in X8, so counting it as an
+    /// argument, as [`arg_places_in`] does, is only conservative);
+    /// Microsoft x64 has four slots, the first taken by the address of a
+    /// result in memory.
+    fn of(t: &Target) -> ArgRegs {
+        match t.c_abi {
+            target::CAbi::SysV64 => ArgRegs::SYSV,
+            target::CAbi::DarwinAarch64 => ArgRegs {
+                gprs: 8,
+                fprs: 8,
+                shared: false,
+            },
+            target::CAbi::Win64 => ArgRegs {
+                gprs: 4,
+                fprs: 0,
+                shared: true,
+            },
+        }
+    }
+}
+
 /// Whether LLVM returns a value of the LLVM type `ret` in memory, at an
 /// address it passes as a hidden first argument (in RDI): a struct of more
 /// results than its return registers hold. Counted conservatively (two
@@ -92,13 +140,17 @@ fn returns_in_memory(ret: &str) -> bool {
 /// tail call to a function with more or fewer of them moves the return
 /// address (`tailcc` callees pop their arguments), and the unwinder,
 /// which finds the caller's frame from it, reads a wrong one.
-fn arg_places(tys: &[&str], ret: &str) -> Vec<Option<usize>> {
-    let mut gprs = ARG_GPRS - returns_in_memory(ret) as usize;
-    let mut xmms = ARG_XMMS;
+fn arg_places_in(regs: ArgRegs, tys: &[&str], ret: &str) -> Vec<Option<usize>> {
+    let mut gprs = regs.gprs - returns_in_memory(ret) as usize;
+    let mut fprs = regs.fprs;
     let mut next = 0;
     tys.iter()
         .map(|t| {
-            let free = if *t == "double" { &mut xmms } else { &mut gprs };
+            let free = if *t == "double" && !regs.shared {
+                &mut fprs
+            } else {
+                &mut gprs
+            };
             if *free > 0 {
                 *free -= 1;
                 None
@@ -115,11 +167,17 @@ fn ty_of(a: &str) -> &str {
     a.split_once(' ').map_or(a, |(t, _)| t)
 }
 
+/// [`arg_places_in`] for x86-64 System V (the tests).
+#[cfg(test)]
+fn arg_places(tys: &[&str], ret: &str) -> Vec<Option<usize>> {
+    arg_places_in(ArgRegs::SYSV, tys, ret)
+}
+
 /// Whether a `tailcc` function returning `ret` takes some of the arguments
 /// `args` (`"ty x"`) in the overflow area.
-fn overflows(args: &[String], ret: &str) -> bool {
+fn overflows(regs: ArgRegs, args: &[String], ret: &str) -> bool {
     let tys: Vec<&str> = args.iter().map(|a| ty_of(a)).collect();
-    arg_places(&tys, ret).iter().any(Option::is_some)
+    arg_places_in(regs, &tys, ret).iter().any(Option::is_some)
 }
 
 /// The arguments (`"ty value"`) of a `tailcc` call of a function returning
@@ -127,12 +185,17 @@ fn overflows(args: &[String], ret: &str) -> bool {
 /// the overflow area, with temporaries named after `tmp` (lines, without
 /// the indentation), the list of those passed in registers, and the number
 /// of words of the area used. The stores immediately precede the call.
-pub(crate) fn split_args(args: &[String], ret: &str, tmp: &str) -> (Vec<String>, String, usize) {
+pub(crate) fn split_args(
+    arg_regs: ArgRegs,
+    args: &[String],
+    ret: &str,
+    tmp: &str,
+) -> (Vec<String>, String, usize) {
     let tys: Vec<&str> = args.iter().map(|a| ty_of(a)).collect();
     let mut stores = Vec::new();
     let mut regs = Vec::new();
     let mut words = 0;
-    for (a, place) in args.iter().zip(arg_places(&tys, ret)) {
+    for (a, place) in args.iter().zip(arg_places_in(arg_regs, &tys, ret)) {
         let Some(k) = place else {
             regs.push(a.as_str());
             continue;
@@ -158,12 +221,12 @@ pub(crate) fn split_args(args: &[String], ret: &str, tmp: &str) -> (Vec<String>,
 /// the loads of the others from the overflow area (lines, without the
 /// indentation: the first instructions of the function, before a call can
 /// reuse the area), and the number of words of the area used.
-fn split_params(params: &[String], ret: &str) -> (String, Vec<String>, usize) {
+fn split_params(arg_regs: ArgRegs, params: &[String], ret: &str) -> (String, Vec<String>, usize) {
     let tys: Vec<&str> = params.iter().map(|p| ty_of(p)).collect();
     let mut loads = Vec::new();
     let mut regs = Vec::new();
     let mut words = 0;
-    for (p, place) in params.iter().zip(arg_places(&tys, ret)) {
+    for (p, place) in params.iter().zip(arg_places_in(arg_regs, &tys, ret)) {
         let Some(k) = place else {
             regs.push(p.as_str());
             continue;
@@ -307,6 +370,10 @@ const ABORT_DECLS: &[&str] = &["void @cirka_raise_abort(ptr) cold noreturn nounw
 struct Gen<'m> {
     m: &'m Module,
     opts: Options,
+    /// The target (`--target`, ADR-242).
+    target: &'static Target,
+    /// The argument registers of its `tailcc` convention.
+    regs: ArgRegs,
     out: String,
     globals: String,
     strings: HashMap<Vec<u8>, String>,
@@ -341,11 +408,113 @@ const TBAA_FIELD: &str = ", !tbaa !6";
 /// Elements of arrays and byte arrays (after the length word).
 const TBAA_ELEM: &str = ", !tbaa !8";
 
-/// Generates the LLVM IR text of a whole program.
+/// Generates the LLVM IR text of a whole program for the default target
+/// (x86_64-unknown-linux-gnu).
 pub fn emit(m: &Module, opts: Options) -> String {
+    generate(m, opts, target::default_target())
+}
+
+/// A feature of a program that the code generator cannot generate for a
+/// target yet (FEAT-0053, FEAT-0054): the program is rejected rather than
+/// compiled to wrong code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unsupported {
+    /// The triple of the target.
+    pub target: &'static str,
+    /// What is not supported, and where.
+    pub feature: String,
+}
+
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "target `{}`: {} is not supported yet",
+            self.target, self.feature
+        )
+    }
+}
+
+/// The features of `m` that the code generator cannot generate for the
+/// target `t` yet (07-backend.md §6): none for x86_64-unknown-linux-gnu.
+/// - C structs and unions passed or returned by value, except on x86-64
+///   System V: the FFI lowers them as System V classifies them, which
+///   Microsoft x64 and AAPCS64 do not.
+/// - C callbacks on AArch64: the runtime's callback stubs pass the
+///   environment in R10 (x86-64), and the `nest` register of AArch64 is
+///   X18, which Apple's platform reserves.
+/// - Caught exceptions (the unwinding mode) on Windows: the runtime
+///   unwinds with the Itanium ABI (`_Unwind_RaiseException`), not SEH.
+pub fn check_target(m: &Module, opts: Options, t: &'static Target) -> Vec<Unsupported> {
+    let mut out = Vec::new();
+    let mut unsupported = |feature: String| {
+        out.push(Unsupported {
+            target: t.triple,
+            feature,
+        })
+    };
+    for e in &m.externs {
+        let Some(sig) = &e.c_sig else { continue };
+        let agg = sig.ret.is_agg() || sig.params.iter().any(|p| p.is_agg());
+        if agg && t.c_abi != target::CAbi::SysV64 {
+            unsupported(format!(
+                "extern `{}`: a C struct or union passed or returned by value \
+                 (the {} C convention)",
+                e.name,
+                t.c_abi.name()
+            ));
+        }
+        if matches!(e.kind, ExternKind::Callback(_)) && t.arch == target::Arch::Aarch64 {
+            unsupported(format!(
+                "extern `{}`: a C callback (AArch64 callback stubs)",
+                e.name
+            ));
+        }
+    }
+    if t.os == target::Os::Windows && (m.catches() || opts.unwind) {
+        unsupported(
+            "catching exceptions (the unwinding mode of `catch` or `--unwind`, \
+             which needs Windows unwinding)"
+                .to_string(),
+        );
+    }
+    out
+}
+
+/// Generates the LLVM IR text of a whole program for the target `t`, or
+/// the features of the program it does not support yet
+/// ([`check_target`]). For x86_64-unknown-linux-gnu the text is that of
+/// [`emit`].
+pub fn emit_for(m: &Module, opts: Options, t: &'static Target) -> Result<String, Vec<Unsupported>> {
+    let errs = check_target(m, opts, t);
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+    Ok(generate(m, opts, t))
+}
+
+/// The lines that name the target at the top of the module. Those of
+/// x86_64-unknown-linux-gnu are the triple alone, as before targets
+/// (clang supplies the data layout); the others also give the data
+/// layout, which clang checks against its own.
+fn target_lines(t: &Target) -> String {
+    if t.is_default() {
+        format!("target triple = \"{}\"\n\n", t.triple)
+    } else {
+        format!(
+            "target datalayout = \"{}\"\ntarget triple = \"{}\"\n\n",
+            t.data_layout, t.triple
+        )
+    }
+}
+
+/// [`emit`] for the target `target`, whose features the caller checked.
+fn generate(m: &Module, opts: Options, target: &'static Target) -> String {
     let mut g = Gen {
         m,
         opts,
+        target,
+        regs: ArgRegs::of(target),
         out: String::new(),
         globals: String::new(),
         strings: HashMap::new(),
@@ -381,7 +550,9 @@ pub fn emit(m: &Module, opts: Options) -> String {
                 continue;
             }
             let decl = match (&e.kind, &e.c_sig) {
-                (ExternKind::Call, Some(c)) if !addr => ffi::declaration(m.ctypes(), sym, c),
+                (ExternKind::Call, Some(c)) if !addr => {
+                    ffi::declaration(m.ctypes(), target.c_abi, sym, c)
+                }
                 (ExternKind::Call, None) if !addr => {
                     let params: Vec<&str> = e.params.iter().map(|p| llty(p.0)).collect();
                     format!(
@@ -390,7 +561,9 @@ pub fn emit(m: &Module, opts: Options) -> String {
                         params.join(", ")
                     )
                 }
-                (ExternKind::Addr, Some(c)) if addr => ffi::declaration(m.ctypes(), sym, c),
+                (ExternKind::Addr, Some(c)) if addr => {
+                    ffi::declaration(m.ctypes(), target.c_abi, sym, c)
+                }
                 (ExternKind::Addr, None) if addr => format!("@{sym} = external global i8"),
                 _ => continue,
             };
@@ -405,6 +578,7 @@ pub fn emit(m: &Module, opts: Options) -> String {
             let hf = g.funcs[h.as_str()];
             let (t, words) = ffi::trampoline(
                 m.ctypes(),
+                target,
                 &e.name,
                 sig,
                 &mangle(h),
@@ -437,7 +611,7 @@ pub fn emit(m: &Module, opts: Options) -> String {
 
     let mut s = String::new();
     s.push_str("; generated by cirka-codegen-llvm\n");
-    s.push_str("target triple = \"x86_64-unknown-linux-gnu\"\n\n");
+    s.push_str(&target_lines(target));
     for (_, d) in RUNTIME_DECLS {
         let _ = writeln!(s, "declare {d}");
     }
@@ -661,11 +835,11 @@ impl<'m> Gen<'m> {
     /// those past the registers into the overflow area (`split_args`,
     /// BUG-0065). Returns the arguments of the call.
     fn pass_args(&mut self, c: &mut FnCtx<'_>, args: &[String], ret: &str) -> String {
-        if !self.unwinding || !overflows(args, ret) {
+        if !self.unwinding || !overflows(self.regs, args, ret) {
             return args.join(", ");
         }
         let tmp = c.t();
-        let (stores, regs, words) = split_args(args, ret, &tmp);
+        let (stores, regs, words) = split_args(self.regs, args, ret, &tmp);
         for l in &stores {
             c.line(l);
         }
@@ -681,7 +855,7 @@ impl<'m> Gen<'m> {
         if !self.unwinding {
             return (params.join(", "), String::new());
         }
-        let (regs, loads, words) = split_params(params, ret);
+        let (regs, loads, words) = split_params(self.regs, params, ret);
         self.xargs = self.xargs.max(words);
         (regs, indented(&loads))
     }
@@ -689,10 +863,10 @@ impl<'m> Gen<'m> {
     /// [`Self::pass_args`] for the stubs and helpers written as text: the
     /// stores as indented lines, and the arguments of the call.
     fn pass_args_text(&mut self, args: &[String], ret: &str, tmp: &str) -> (String, String) {
-        if !self.unwinding || !overflows(args, ret) {
+        if !self.unwinding || !overflows(self.regs, args, ret) {
             return (String::new(), args.join(", "));
         }
-        let (stores, regs, words) = split_args(args, ret, tmp);
+        let (stores, regs, words) = split_args(self.regs, args, ret, tmp);
         self.xargs = self.xargs.max(words);
         (indented(&stores), regs)
     }
@@ -2278,13 +2452,23 @@ impl<'m> Gen<'m> {
             format!("@{}", d.symbol())
         };
         let mut lines = Vec::new();
+        let abi = self.target.c_abi;
         let defined = {
             let mut fresh = || c.t();
             let mut e = ffi::Emit {
                 lines: &mut lines,
                 fresh: &mut fresh,
             };
-            ffi::call(self.m.ctypes(), &mut e, dst, &callee, sig, dynamic, &ops)
+            ffi::call(
+                self.m.ctypes(),
+                abi,
+                &mut e,
+                dst,
+                &callee,
+                sig,
+                dynamic,
+                &ops,
+            )
         };
         for l in &lines {
             c.line(l);
