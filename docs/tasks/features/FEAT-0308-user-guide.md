@@ -1,6 +1,6 @@
 # FEAT-0308: 利用者向けのドキュメント (`docs/guide/`)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2 第二段階 (CirkaLang v0.1.0 以降)
 - 優先度: P1
@@ -185,4 +185,5 @@ docs/guide/
   (`Session::run` の `Err`。これらは emitter を通らず標準エラー出力に直接書かれる)。回帰テスト `a_session_counts_a_stack_overflow`
   (このテストのバイナリを子プロセスで `CIRKA_STACK_SIZE=1M` にして動かす)。本文: `achc test` は「未対応と診断される」、`native` の例は 3 つ、
   `MVar` の `read` と `Chan` の受信。
-
+- 統合 (主セッション): `feat/phase2a` へのマージは c3fdae1。統合の CI run 51649330440 (c3fdae1) と run 51650186089 (61d9106、全単位の統合) は、
+  全 13 ジョブが成功した (ガイド 97 ブロック)。受け入れ条件がそろったので done にした。
