@@ -580,7 +580,8 @@ impl Interp<'_> {
             o.kind = kind;
             o.tag = tag;
             o.fields.clear();
-            o.fields.extend(pool.iter().map(|&r| regs[base + r as usize]));
+            o.fields
+                .extend(pool.iter().map(|&r| regs[base + r as usize]));
             o.payload = payload;
             o.freed = false;
             o.size = size;
@@ -627,7 +628,8 @@ impl Interp<'_> {
             o.kind = kind::CON;
             o.tag = c.tag;
             o.fields.clear();
-            o.fields.extend(pool.iter().map(|&r| regs[base + r as usize]));
+            o.fields
+                .extend(pool.iter().map(|&r| regs[base + r as usize]));
             o.payload = Payload::Con;
             self.stats.reuses += 1;
             return Ok(Val::P(t));
@@ -655,12 +657,8 @@ impl Interp<'_> {
             _ => usize::MAX,
         };
         match p {
-            Div | DivNz if a[1].int() != 0 => {
-                Some(Ok(Val::I(a[0].int().wrapping_div(a[1].int()))))
-            }
-            Rem | RemNz if a[1].int() != 0 => {
-                Some(Ok(Val::I(a[0].int().wrapping_rem(a[1].int()))))
-            }
+            Div | DivNz if a[1].int() != 0 => Some(Ok(Val::I(a[0].int().wrapping_div(a[1].int())))),
+            Rem | RemNz if a[1].int() != 0 => Some(Ok(Val::I(a[0].int().wrapping_rem(a[1].int())))),
             PtrEq => Some(Ok(Val::I((a[0] == a[1]) as i64))),
             IsUnique => {
                 let o = self.heap.get(ptr)?;
