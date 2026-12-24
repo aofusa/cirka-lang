@@ -68,7 +68,11 @@ const CONTRACTS: &str = "\ninfix 4 >\n\nprim primGtInt : Int -> Int -> Bool\npri
 
 /// The library modules of the tests: name, syntax and text.
 const LIB: (&str, Syntax, &str) = ("Lib", Syntax::V2, "module Lib;\nfn one() -> Int { 1 }\n");
-const OTHER: (&str, Syntax, &str) = ("Other", Syntax::V2, "module Other;\nfn two() -> Int { 2 }\n");
+const OTHER: (&str, Syntax, &str) = (
+    "Other",
+    Syntax::V2,
+    "module Other;\nfn two() -> Int { 2 }\n",
+);
 const INST: (&str, Syntax, &str) = (
     "Inst",
     Syntax::V2,
@@ -208,9 +212,7 @@ fn the_rules_have_distinct_names_and_codes_in_the_lint_range() {
     for (i, r) in RULES.iter().enumerate() {
         assert!(r.code.starts_with("W14") && r.code.len() == 5, "{r:?}");
         assert!(
-            r.name
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c == '-'),
+            r.name.chars().all(|c| c.is_ascii_lowercase() || c == '-'),
             "{r:?}"
         );
         for s in &RULES[i + 1..] {
@@ -240,7 +242,9 @@ fn unused_locals_in_the_v2_syntax() {
 
 #[test]
 fn unused_locals_in_the_legacy_syntax() {
-    let l = legacy("module Main\n\nf : Int -> Int -> Int\nf x y = x\n\ng : Int -> Int\ng n = let k = n + 1 in n\n");
+    let l = legacy(
+        "module Main\n\nf : Int -> Int -> Int\nf x y = x\n\ng : Int -> Int\ng n = let k = n + 1 in n\n",
+    );
     assert_eq!(l.found(), [("W1402", "y"), ("W1402", "k")]);
 }
 
@@ -332,7 +336,13 @@ fn unused_private_definitions() {
 #[test]
 fn unused_imports() {
     let src = "module Main;\nimport Lib;\nimport Other;\nimport Inst;\nfn main() -> IO () { printInt one }\n";
-    let l = lint_with(Syntax::V2, PRELUDE, &[LIB, OTHER, INST], src, &Config::default());
+    let l = lint_with(
+        Syntax::V2,
+        PRELUDE,
+        &[LIB, OTHER, INST],
+        src,
+        &Config::default(),
+    );
     // `Inst` has an instance: removing it could change the program.
     assert_eq!(l.found(), [("W1401", "import Other")]);
     assert_eq!(
@@ -346,7 +356,13 @@ fn unused_imports() {
     // `Fix` and `Keep` are each safe to remove, not both: only one is
     // reported, and the fixed text still has the fixity.
     let src = "module Main;\nimport Ops;\nimport Fix;\nimport Keep;\nfn main() -> IO () { printInt (10 +++ 3 +++ 2) }\n";
-    let l = lint_with(Syntax::V2, PRELUDE, &[OPS, FIX, KEEP], src, &Config::default());
+    let l = lint_with(
+        Syntax::V2,
+        PRELUDE,
+        &[OPS, FIX, KEEP],
+        src,
+        &Config::default(),
+    );
     assert_eq!(l.found(), [("W1401", "import Fix")]);
     assert_eq!(
         l.fixed(),
@@ -354,7 +370,13 @@ fn unused_imports() {
     );
     // The legacy syntax, importing a module of the v2 syntax.
     let src = "module Main\n\nimport Lib\nimport Other\n\nmain : IO ()\nmain = printInt one\n";
-    let l = lint_with(Syntax::Legacy, PRELUDE, &[LIB, OTHER], src, &Config::default());
+    let l = lint_with(
+        Syntax::Legacy,
+        PRELUDE,
+        &[LIB, OTHER],
+        src,
+        &Config::default(),
+    );
     assert_eq!(l.found(), [("W1401", "import Other")]);
     assert_eq!(
         l.fixed(),
@@ -383,10 +405,14 @@ fn comments_turn_rules_off() {
                 fn f(n : Int) -> Int {\n  -- cirka-lint: allow(unused-local)\n  let k = n + 1;\n  n\n}\n\
                 fn g(x : Int, y : Int) -> Int { x }\n");
     assert_eq!(l.found(), [("W1402", "y")]);
-    let l = v2("module Main;\n-- cirka-lint: allow-file(W1402) the parameters are for the API\nfn f(x : Int, y : Int) -> Int { x }\n");
+    let l = v2(
+        "module Main;\n-- cirka-lint: allow-file(W1402) the parameters are for the API\nfn f(x : Int, y : Int) -> Int { x }\n",
+    );
     assert!(l.diags.is_empty(), "{:?}", l.found());
     // A function of the legacy syntax is its signature and equations.
-    let l = legacy("module Main\n\n-- cirka-lint: allow(unused-local)\nf : Int -> Int -> Int\nf x y = x\n\ng : Int -> Int -> Int\ng x y = x\n");
+    let l = legacy(
+        "module Main\n\n-- cirka-lint: allow(unused-local)\nf : Int -> Int -> Int\nf x y = x\n\ng : Int -> Int -> Int\ng x y = x\n",
+    );
     assert_eq!(l.found(), [("W1402", "y")]);
     assert!(l.diags[0].labels[0].span.start > l.src.find("g x y").unwrap() as u32);
 }
@@ -402,7 +428,10 @@ fn comments_that_cannot_be_read() {
         Some(Ok((true, vec!["all"])))
     );
     assert_eq!(crate::suppress::parse_for_test(" a comment"), None);
-    assert_eq!(crate::suppress::parse_for_test(" cirka-linter: allow(x)"), None);
+    assert_eq!(
+        crate::suppress::parse_for_test(" cirka-linter: allow(x)"),
+        None
+    );
     assert!(matches!(
         crate::suppress::parse_for_test(" cirka-lint allow(unused-local)"),
         Some(Err(_))
@@ -420,7 +449,9 @@ fn comments_that_cannot_be_read() {
         Some(Err("unknown nothing".to_string()))
     );
     // `allow` after code on its line, and with nothing after it.
-    let l = v2("module Main;\nfn f(x : Int) -> Int { x } -- cirka-lint: allow(all)\n-- cirka-lint: allow(all)\n");
+    let l = v2(
+        "module Main;\nfn f(x : Int) -> Int { x } -- cirka-lint: allow(all)\n-- cirka-lint: allow(all)\n",
+    );
     assert_eq!(
         l.found(),
         [

@@ -21,7 +21,8 @@ use std::process::ExitCode;
 /// The name of the command in its messages.
 const TOOL: &str = "cirka lint";
 
-pub const USAGE: &str = "usage: cirka lint [--syntax=legacy|v2] [--error-format=human|json] FILES...
+pub const USAGE: &str =
+    "usage: cirka lint [--syntax=legacy|v2] [--error-format=human|json] FILES...
   reports the warnings of the linter for each file; a file with errors is not linted, and its
   errors are reported (exit code: 0 with only warnings, 1 with errors)
   --syntax=legacy|v2 the syntax of the files, over `syntax` in their cirka.toml (default:
@@ -170,7 +171,14 @@ mod tests {
 
     #[test]
     fn parses_the_options() {
-        let a = args(&["--syntax=legacy", "--error-format=json", "a.cirka", "--", "-b.cirka"]).unwrap();
+        let a = args(&[
+            "--syntax=legacy",
+            "--error-format=json",
+            "a.cirka",
+            "--",
+            "-b.cirka",
+        ])
+        .unwrap();
         assert_eq!(a.syntax, Some(Syntax::Legacy));
         assert_eq!(
             a.files,

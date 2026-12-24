@@ -142,9 +142,8 @@ pub(crate) fn each_local(e: &Expr, f: &mut dyn FnMut(&str)) -> bool {
 }
 
 fn lets_each_local(bs: &[LetBind], f: &mut dyn FnMut(&str)) -> bool {
-    bs.iter().all(|b| {
-        b.ty.as_ref().is_none_or(|t| each_local(t, f)) && each_local(&b.rhs, f)
-    })
+    bs.iter()
+        .all(|b| b.ty.as_ref().is_none_or(|t| each_local(t, f)) && each_local(&b.rhs, f))
 }
 
 struct Walker<'a> {
@@ -250,11 +249,9 @@ impl<'a> Walker<'a> {
                     let sig = fields.as_ref().and_then(|f| f.get(t.supers.len() + k));
                     let mut locals = HashSet::new();
                     self.reporting = match sig {
-                        Some(sig) => {
-                            each_local(sig, &mut |x| {
-                                locals.insert(x.to_string());
-                            })
-                        }
+                        Some(sig) => each_local(sig, &mut |x| {
+                            locals.insert(x.to_string());
+                        }),
                         None => false,
                     };
                     self.sig_locals = locals;

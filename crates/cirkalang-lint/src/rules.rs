@@ -2,9 +2,7 @@
 //! of the module found ([`crate::walk`]) and adds its warnings.
 
 use crate::walk::{BinderKind, Walk};
-use crate::{
-    Input, SHADOWING, UNUSED_IMPORT, UNUSED_LOCAL, UNUSED_PRIVATE, rast, with_rule_note,
-};
+use crate::{Input, SHADOWING, UNUSED_IMPORT, UNUSED_LOCAL, UNUSED_PRIVATE, rast, with_rule_note};
 use cirka_diagnostics::{Diagnostic, FileId, Span};
 use cirkalang_syntax::Syntax;
 use cirkalang_syntax::ast::{Decl, DeclKind};
@@ -48,10 +46,8 @@ pub(crate) fn unused_locals(cx: &Cx, out: &mut Vec<Diagnostic>) {
         d = if taken {
             d.with_help("remove it, or start its name with `_` if it is unused on purpose")
         } else {
-            d.with_help(format!(
-                "if it is unused on purpose, name it `{renamed}`"
-            ))
-            .with_suggestion(b.span, renamed)
+            d.with_help(format!("if it is unused on purpose, name it `{renamed}`"))
+                .with_suggestion(b.span, renamed)
         };
         out.push(with_rule_note(d, &UNUSED_LOCAL));
     }
@@ -66,11 +62,14 @@ pub(crate) fn shadowing(cx: &Cx, out: &mut Vec<Diagnostic>) {
     for s in &w.shadows {
         let b = &w.binders[s.binder];
         let e = &w.binders[s.earlier];
-        let d = Diagnostic::warning(format!("`{}` hides an earlier variable of the same name", b.name))
-            .with_code(SHADOWING.code)
-            .with_label(b.span, "this variable hides the earlier one")
-            .with_secondary(e.span, format!("the earlier `{}`", e.name))
-            .with_help("rename one of them");
+        let d = Diagnostic::warning(format!(
+            "`{}` hides an earlier variable of the same name",
+            b.name
+        ))
+        .with_code(SHADOWING.code)
+        .with_label(b.span, "this variable hides the earlier one")
+        .with_secondary(e.span, format!("the earlier `{}`", e.name))
+        .with_help("rename one of them");
         out.push(with_rule_note(d, &SHADOWING));
     }
 }
@@ -111,9 +110,7 @@ fn names_at(src: &str, file: FileId, span: Span, name: &str) -> bool {
         return false;
     }
     match src.get(span.start as usize..span.end as usize) {
-        Some(t) => {
-            t == name || t.strip_prefix('(').and_then(|t| t.strip_suffix(')')) == Some(name)
-        }
+        Some(t) => t == name || t.strip_prefix('(').and_then(|t| t.strip_suffix(')')) == Some(name),
         None => false,
     }
 }
@@ -167,9 +164,7 @@ pub(crate) fn unused_imports(cx: &Cx, out: &mut Vec<Diagnostic>) {
             .with_code(UNUSED_IMPORT.code)
             .with_label(i.span, "unused import");
         d = match whole_line(cx.src, i.span) {
-            Some(line) => d
-                .with_help("remove the import")
-                .with_suggestion(line, ""),
+            Some(line) => d.with_help("remove the import").with_suggestion(line, ""),
             None => d.with_help("remove the import"),
         };
         out.push(with_rule_note(d, &UNUSED_IMPORT));
@@ -250,7 +245,8 @@ impl Graph {
                     if any_decl(&ast.decls, &|d| matches!(d.kind, DeclKind::Effect(_))) {
                         implicit.push(cirkalang_syntax::effect::MODULE.to_string());
                     }
-                    let fixity = any_decl(&ast.decls, &|d| matches!(d.kind, DeclKind::Fixity { .. }));
+                    let fixity =
+                        any_decl(&ast.decls, &|d| matches!(d.kind, DeclKind::Fixity { .. }));
                     Node {
                         explicit: ast.imports.iter().map(|i| i.path.join(".")).collect(),
                         implicit,

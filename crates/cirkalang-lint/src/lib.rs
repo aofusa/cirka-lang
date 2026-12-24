@@ -201,7 +201,9 @@ pub fn analyze(
     loader: &mut dyn Loader,
 ) -> Result<Analysis, Vec<Diagnostic>> {
     let Some(text) = sm.get(file).map(|f| f.text.clone()) else {
-        return Err(vec![Diagnostic::ice("the file to lint is not in the source map")]);
+        return Err(vec![Diagnostic::ice(
+            "the file to lint is not in the source map",
+        )]);
     };
     let opts = cirkalang_resolve::Options {
         tests: TestMode::Check,
