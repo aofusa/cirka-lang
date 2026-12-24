@@ -302,8 +302,7 @@ test result: FAILED. 1 passed; 1 failed; 0 filtered out
 }
 
 /// What cannot run without a native build fails the test with the
-/// diagnostic, in both modes (the callbacks of leak.cirka); a leak itself
-/// is covered by the unit tests of the driver and the aCHC run test.
+/// diagnostic, in both modes (the callbacks of leak.cirka).
 #[test]
 fn test_interp_fails_a_test_that_needs_a_native_build() {
     for interp in MODES {
@@ -495,4 +494,127 @@ fn run_interp_ends_the_json_report_after_the_run() {
         "{}",
         out.stderr
     );
+}
+
+/// `CIRKA_STACK_SIZE` is the stack of the run: the deep recursion that
+/// ends with the default size overflows a stack of 1M.
+#[test]
+fn run_interp_reads_the_stack_size_from_the_environment() {
+    let file = source(
+        "deep_small_stack",
+        "module Main;
+
+fn sumTo(n : Int) -> Int { if (n == 0) { 0 } else { n + sumTo (n - 1) } }
+
+fn main() -> IO () { printInt (sumTo 10000) }
+",
+    );
+    for interp in MODES {
+        let out = cirka_env(
+            &["run", interp, file.to_str().unwrap()],
+            None,
+            &[("CIRKA_STACK_SIZE", "1M")],
+        );
+        assert_eq!(
+            (out.code, out.stdout.as_str(), out.stderr.as_str()),
+            (2, "", "stack overflow\n"),
+            "{interp}"
+        );
+    }
+}
+
+/// A stack that the host refuses ends the run with a diagnostic (exit
+/// 2, as native code's `cannot create the main thread`), not a panic.
+#[test]
+fn run_interp_reports_a_stack_the_host_refuses() {
+    let file = source(
+        "refused_stack",
+        "module Main;\n\nfn main() -> IO () { putStrLn \"hi\" }\n",
+    );
+    for interp in MODES {
+        let out = cirka_env(
+            &["run", interp, file.to_str().unwrap()],
+            None,
+            &[("CIRKA_STACK_SIZE", "1000000G")],
+        );
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{interp}");
+        assert!(
+            out.stderr
+                .starts_with("cirka: cannot create the thread of the run")
+                && !out.stderr.contains("panicked"),
+            "{interp}: {}",
+            out.stderr
+        );
+    }
+}
+
+/// A library that the program links and the host does not have is an
+/// error of the environment: exit 1 and a diagnostic naming the library.
+#[test]
+fn run_interp_names_a_library_it_cannot_load() {
+    let file = source(
+        "no_library",
+        "module Main;
+
+extern \"C\" link \"cirka_nosuch\" {
+  fn cirka_nosuch_add(Int, Int) -> Int;
+}
+
+fn main() -> IO () { printInt (cirka_nosuch_add 1 2) }
+",
+    );
+    for interp in MODES {
+        let out = cirka(&["run", interp, file.to_str().unwrap()], None);
+        assert_eq!((out.code, out.stdout.as_str()), (1, ""), "{interp}");
+        assert!(
+            out.stderr.starts_with("cirka: ") && out.stderr.contains("cirka_nosuch"),
+            "{interp}: {}",
+            out.stderr
+        );
+    }
+}
+
+/// A test that leaves a cycle of reference counts alive (a value in the
+/// `MVar` that holds it) fails with the leak report, in both modes.
+#[test]
+fn test_interp_fails_a_test_that_leaks() {
+    let file = source(
+        "leaky_tests",
+        "module Main;
+
+import Std.Thread;
+
+data Node { MkNode (MVar Node); }
+
+fn main() -> IO () { putStrLn \"unused\" }
+
+test \"a cycle through an MVar leaks\" do {
+  m <- newEmptyMVar;
+  putMVar m (MkNode m)
+}
+
+test \"a test that does not leak\" { assert (1 == 1) \"one\" }
+",
+    );
+    for interp in MODES {
+        let out = cirka(&["test", interp, file.to_str().unwrap()], None);
+        assert_eq!(out.code, 1, "{interp}: {}{}", out.stdout, out.stderr);
+        assert!(
+            out.stdout
+                .contains("test Main \"a cycle through an MVar leaks\" ... FAILED"),
+            "{interp}: {}",
+            out.stdout
+        );
+        assert!(
+            out.stdout.contains("objects leaked"),
+            "{interp}: {}",
+            out.stdout
+        );
+        assert!(
+            out.stdout
+                .contains("test Main \"a test that does not leak\" ... ok"),
+            "{interp}: {}",
+            out.stdout
+        );
+    }
 }

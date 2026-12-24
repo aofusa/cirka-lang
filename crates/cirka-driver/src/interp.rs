@@ -16,10 +16,12 @@ use std::process::ExitCode;
 /// memory error the debug runtime found (`io::fatal(msg, 3)`), 1 for what
 /// needs a native build and for a library that cannot be loaded (as a
 /// failed link is), and 101 when the machine itself failed (an internal
-/// error of the compiler).
+/// error of the compiler). Running out of memory and not getting the
+/// thread of the run end with 2, as native code does (`out of memory`,
+/// `cannot create the main thread`).
 fn error_status(e: &RunError) -> u8 {
     match e {
-        RunError::StackOverflow { .. } => 2,
+        RunError::StackOverflow { .. } | RunError::OutOfMemory { .. } | RunError::Thread(_) => 2,
         RunError::Fault { .. } => 3,
         RunError::Unsupported(_) | RunError::Library(_) => 1,
         RunError::Internal(_) => 101,
@@ -32,8 +34,21 @@ fn error_status(e: &RunError) -> u8 {
 fn error_stderr(e: &RunError) -> Option<String> {
     match e {
         RunError::StackOverflow { .. } => Some("stack overflow\n".to_string()),
+        RunError::OutOfMemory { .. } => Some("out of memory\n".to_string()),
         RunError::Fault { what, .. } => Some(format!("cirka debug runtime: {what}\n")),
-        RunError::Unsupported(_) | RunError::Library(_) | RunError::Internal(_) => None,
+        RunError::Unsupported(_)
+        | RunError::Library(_)
+        | RunError::Thread(_)
+        | RunError::Internal(_) => None,
+    }
+}
+
+/// The diagnostic of the tool for an error that native code has no text
+/// for. An internal error says so, as the compiler's own do.
+fn error_message(e: &RunError) -> String {
+    match e {
+        RunError::Internal(m) => format!("internal compiler error: {m}"),
+        _ => e.to_string(),
     }
 }
 
@@ -45,7 +60,7 @@ fn report_error(tool: &str, e: &RunError, em: &mut Emitter) -> u8 {
         Some(text) => {
             let _ = write!(std::io::stderr(), "{text}");
         }
-        None => em.tool_error(tool, &e.to_string(), &[], &[]),
+        None => em.tool_error(tool, &error_message(e), &[], &[]),
     }
     error_status(e)
 }
@@ -124,14 +139,16 @@ fn test_detail(r: Result<RunResult, RunError>) -> Option<String> {
         }
         Err(e) => {
             let (stdout, stderr) = match &e {
-                RunError::StackOverflow { stdout, stderr } => (stdout.clone(), stderr.clone()),
+                RunError::StackOverflow { stdout, stderr }
+                | RunError::OutOfMemory { stdout, stderr } => (stdout.clone(), stderr.clone()),
                 RunError::Fault { stdout, stderr, .. } => (
                     stdout.clone().unwrap_or_default(),
                     stderr.clone().unwrap_or_default(),
                 ),
-                RunError::Unsupported(m) | RunError::Library(m) | RunError::Internal(m) => {
-                    return Some(format!("{m}\n"));
-                }
+                RunError::Unsupported(_)
+                | RunError::Library(_)
+                | RunError::Thread(_)
+                | RunError::Internal(_) => return Some(format!("{}\n", error_message(&e))),
             };
             let stderr = format!("{stderr}{}", error_stderr(&e).unwrap_or_default());
             test_failure(Some(error_status(&e).into()), &stdout, &stderr)
@@ -158,7 +175,12 @@ pub fn run_tests(
             return ExitCode::from(1);
         }
         Err(e) => {
-            em.tool_error(tool, &format!("cannot list the tests: {e}"), &[], &[]);
+            em.tool_error(
+                tool,
+                &format!("cannot list the tests: {}", error_message(&e)),
+                &[],
+                &[],
+            );
             return ExitCode::from(error_status(&e));
         }
     };
@@ -353,23 +375,55 @@ mod tests {
         }
     }
 
-    /// A function that is not there is an error of the machine (malformed
-    /// MIR), not a memory error of the program.
+    /// A module with no `main` is an error of the machine, not a memory
+    /// error of the program (the parser rejects the other malformed MIR,
+    /// such as a call of a function that is not there, before a run).
     #[test]
     fn malformed_mir_is_an_internal_error() {
-        let src = "fn main() -> i64 { entry: let r = call nosuch() ret r }";
+        let src = "fn other() -> i64 { entry: ret 0 }";
         let m = cirka_mir::parse(FileId(0), src).unwrap();
         for mode in [RunMode::Safe, RunMode::Fast] {
             let e = cirka_mir::execute_with::<&str>(&m, mode, &[], Io::Captured(&[]), 1000, None)
                 .unwrap_err();
             assert!(matches!(e, RunError::Internal(_)), "{mode:?}: {e}");
             assert_eq!(error_status(&e), 101, "{mode:?}");
+            assert_eq!(
+                error_message(&e),
+                "internal compiler error: no `main` function",
+                "{mode:?}"
+            );
+        }
+    }
+
+    /// A stack that the host refuses (`CIRKA_STACK_SIZE` is the user's) is
+    /// an error of the run, as native code's `cannot create the main
+    /// thread`, not a panic.
+    #[test]
+    fn a_stack_the_host_refuses_is_an_error_not_a_panic() {
+        let m = cirka_mir::parse(FileId(0), "fn main() -> i64 { entry: ret 0 }").unwrap();
+        for mode in [RunMode::Safe, RunMode::Fast] {
+            let e = cirka_mir::execute_with_stack::<&str>(
+                &m,
+                mode,
+                &[],
+                Io::Captured(&[]),
+                u64::MAX,
+                None,
+                1 << 60,
+            )
+            .unwrap_err();
+            let RunError::Thread(msg) = &e else {
+                panic!("{mode:?}: {e}");
+            };
+            assert!(msg.contains("cannot create the thread of the run"), "{msg}");
+            assert!(msg.contains("CIRKA_STACK_SIZE"), "{msg}");
+            assert_eq!(error_status(&e), 2, "{mode:?}");
         }
     }
 
     /// A test that leaves an object alive fails with the leak report, in
-    /// both modes, through the machine (a source test that leaks needs a C
-    /// callback, which only a native build runs).
+    /// both modes, through the machine (the source version is the CLI test
+    /// `test_interp_fails_a_test_that_leaks`).
     #[test]
     fn a_test_that_leaks_fails_in_both_modes() {
         let src = "type B { B = 0 { v: i64 } }\n\
