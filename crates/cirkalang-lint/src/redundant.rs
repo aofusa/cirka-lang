@@ -832,12 +832,7 @@ impl<'a> Scan<'a> {
         if let Some(n) = toks.get(j + 1) {
             let closer = matches!(
                 n.tok,
-                Tok::RParen
-                    | Tok::RBracket
-                    | Tok::RBrace
-                    | Tok::Comma
-                    | Tok::Semi
-                    | Tok::Eof
+                Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::Comma | Tok::Semi | Tok::Eof
             );
             let glued = n.span.start == toks[j].span.end;
             if (glued && !closer) || matches!(n.tok, Tok::Arrow | Tok::FatArrow) {

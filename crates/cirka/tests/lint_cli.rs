@@ -391,7 +391,9 @@ fn fix_removes_the_redundant_forms_and_keeps_the_program_valid() {
     codes.sort();
     assert_eq!(
         codes,
-        ["W1405", "W1406", "W1406", "W1407", "W1407", "W1407", "W1408"],
+        [
+            "W1405", "W1406", "W1406", "W1407", "W1407", "W1407", "W1408"
+        ],
         "{}",
         report.stderr
     );
@@ -440,6 +442,14 @@ twice x = id1 x + 1\n\
 main : IO ()\n\
 main =\n  printInt (twice 3)\n"
     );
-    let again = lint_in(&d, &["--syntax=legacy", "--error-format=json", "Main.cirka"]);
-    assert_eq!(Report::parse(&again.stderr).summary, Some((0, 0)), "{}", again.stderr);
+    let again = lint_in(
+        &d,
+        &["--syntax=legacy", "--error-format=json", "Main.cirka"],
+    );
+    assert_eq!(
+        Report::parse(&again.stderr).summary,
+        Some((0, 0)),
+        "{}",
+        again.stderr
+    );
 }

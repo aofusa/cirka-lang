@@ -648,7 +648,13 @@ fn contracts_prelude() -> String {
 }
 
 fn contracts_v2(src: &str) -> Linted {
-    lint_with(Syntax::V2, &contracts_prelude(), &[], src, &Config::default())
+    lint_with(
+        Syntax::V2,
+        &contracts_prelude(),
+        &[],
+        src,
+        &Config::default(),
+    )
 }
 
 #[test]
@@ -726,7 +732,10 @@ fn a_trivial_refinement_and_a_repeated_one_are_only_reported() {
          fn c(refined(x : Int | x > 0), y : Int) -> Int requires (y > 0) { x + y }\n\
          fn d(refined(x : Int | x > 0)) -> Int requires (x > 1) { x }\n",
     );
-    assert_eq!(l.found(), [("W1406", "True"), ("W1406", "requires (x > 0)")]);
+    assert_eq!(
+        l.found(),
+        [("W1406", "True"), ("W1406", "requires (x > 0)")]
+    );
     assert!(l.diags.iter().all(|d| d.suggestions.is_empty()));
     assert_eq!(l.fixed(), l.src);
 }
