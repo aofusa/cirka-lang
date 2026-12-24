@@ -18,7 +18,7 @@
 
 ## 作業内容
 
-- [ ] 次の構成でドキュメントを書く
+- [x] 次の構成でドキュメントを書く
 
 ```text
 docs/guide/
@@ -51,18 +51,21 @@ docs/guide/
     └── 04-effects-and-sessions.md
 ```
 
-- [ ] `docs/guide/` の実行できるコードのブロック (v2・legacy・`.chs`) を取り出して検証する doctest を作り、CI に入れる
-  (`cirka check`・`cirka run --interp`・`achc check`)
+- [x] `docs/guide/` の実行できるコードのブロック (v2・legacy・`.chs`) を取り出して検証する doctest を作り、CI に入れる
+  (`cirka check`・`cirka run --interp`・`achc check`) (P2A-D2 で作り、P2A-D3 で `--interp` に切り替えた。CI: D2 は統合の run 51629908939 でガイド 92 ブロック成功、
+  D3 は run 51644876216・51647636508 で 97 ブロック成功)
 
 ## 受け入れ条件
 
 - [x] mdBook などの静的なサイトの生成ツールを使わず、`README.md` から相対リンクでたどる素の Markdown だけで、上の構成の
   ドキュメントが `docs/guide/` に揃い、`tests/workspace.rs` の `doc_links_resolve` が通る
-- [ ] `docs/guide/` の実行できるコードのブロック (v2・legacy・`.chs`) を自動で取り出して `cirka check` / `cirka run --interp` /
-  `achc check` で検証する doctest が CI に入っていて、ドキュメントと実装が食い違わない
+- [x] `docs/guide/` の実行できるコードのブロック (v2・legacy・`.chs`) を自動で取り出して `cirka check` / `cirka run --interp` /
+  `achc check` で検証する doctest が CI に入っていて、ドキュメントと実装が食い違わない (完全なプログラムは `--interp` とネイティブの両方で実行する。
+  `--interp` が動かせない 3 ブロックは `,native`。CI: run 51647636508 (eeda0ae) で 97 ブロック成功。`,native` の 3 ブロックと REPL の記録 5 つを含む)
 - [x] Rust の利用者向けの所有権と借用の対比表、legacy と v2 の対比表、aCHC の拡張の例、証明 (`refined`・`requires`・`ensures`・
   `===`・`rewrite`) の動く例が揃っている
-- [ ] テストを追加し `scripts/ci.sh` が通る
+- [x] テストを追加し `scripts/ci.sh` が通る (CI: run 51647636508 (eeda0ae。lint・unit・misc・cirkalang-rest) がすべて成功。
+  全ジョブは feat/phase2a への統合の CI で確かめる)
 
 ## メモ
 
@@ -147,3 +150,39 @@ docs/guide/
   すべて直し、確認のレビューを 2 回 (blocker・major 0) 行った。
 - 残り (P2A-D3): `--interp`・REPL・`--watch` の節 (FEAT-0309 の後) と、doctest の実行を `cirka run --interp` に切り替えること (ADR-223)。
   そのため、作業内容の 2 項目と受け入れ条件の 2 つ目・4 つ目は、まだチェックしない。
+
+### P2A-D3
+
+最後の単位。`--interp`・REPL・`--watch` の節を書き、doctest の実行を `--interp` に切り替えた。ここでもビルドはしていない (確認は CI)。
+
+- ガイドの本文:
+  - `02-quickstart.md` §3 (`cirka run --interp[=fast|safe]`・`cirka test --interp`・`--watch`・`cirka repl` をコマンドの一覧・表・短い使い分けの文に。ネイティブとの違いは数語と、設計書へのリンク) と §6 (`achc run --interp`・`--watch`・`achc repl`。`achc` には `test` がない)。
+  - `book/07-testing-and-debugging.md` に「6. インタプリタと REPL」を足した。モード (`fast`・`safe` が足すもの)・組めないオプション・`--watch` (見るファイル・誤りで止まらない・Ctrl-C と `CIRKA_WATCH_RUNS`)・
+    REPL (入力の種類・複数行と `:{ … :}`・定義の置き換え・予約された名前 `it`・`main`・`Show` のない値の `<value> : T`・コマンド `:type :check :verify :load :reload :stats :help :quit`・オプション)・
+    ネイティブとの違い (動かせないもの・リークの報告・再帰の深さ・シグナル・メモリの誤り・速さ・`summary`)。主張はすべて `01-architecture.md` §5 と `repl.rs`・`interp.rs`・`watch.rs`・`cli.rs`・`main.rs` の USAGE と照らして書いた。
+  - `achc/01-hs-and-chs.md`・`syntax/ai-cheatsheet.md`・`README.md` に短い案内を足した。
+- doctest の切り替え (ADR-223 の行を改め、ADR-224 を足した):
+  - `run_program` は、完全なプログラムを (1) `cirka_driver::interp::capture` (`cirka run --interp` の `execute_with` の、出力をためる形。既定のモード `fast`) で動かし、終了コード 0・`leak_line` なし・`output` と完全に一致を確かめ、
+    (2) 従来どおりネイティブ (`check_native_linked`) で動かす。ネイティブの実行は全ブロックで残した。`output` がなければ `--interp` の出力がネイティブの基準 (今のガイドに `output` のない完全なプログラムはない)。
+    確保・解放の回数をインタプリタと比べることはやめた (基準が VM になり、`output` のあるブロックはもとから比べていなかったため。ネイティブ同士は比べる)。
+  - 属性 `,native` (`Mode::Native`): `--interp` が `Unsupported` を返すブロックに付ける。`--interp` の実行を「`Unsupported` で拒否されること」の確認にし、動いたら失敗 (印を正確に保つ)、別の誤りで終わっても失敗にした。
+    付け忘れは「`,native` を付ける」と案内する失敗。`output` が必須。今の `,native` は 3 ブロック: `book/05` と `examples/04` のセッション型 (`S.connect` のスレッド)、`book/06` の `qsort` (C のコールバック)。
+    (`--interp` が `Unsupported` で実行を終えるのは最初の対象の呼び出しに来たところなので、途中で別の形に終わる心配は少ないと見て、動いたら失敗の検査を入れた。CI で食い違えば、検査を外す。)
+  - REPL の記録を検査する: `cirka-driver` の `repl.rs` に `Out` (`Arc<Mutex<dyn Write + Send>>`)・`run_session` を足し (`<tool> repl` の `session` が標準の入出力で呼ぶ)、セッションの標準出力と評価するプログラムの標準出力を `Out` に書くようにした。
+    診断・リークの報告は標準エラー出力のまま。ブロック `cirka-repl`・`achc-repl`: `> `・`| ` の行が入力、ほかの行が期待する標準出力 (空行は無視)。比べるのは全体の並びで、入力ごとの対応は見ない。
+    ガイドの記録は 5 つ (`cirka-repl` が README に 1・book/07 に 3、`achc-repl` が quickstart に 1)。`:load` が要る例とエラーの出力は `text`・文章にした (検査しない)。
+  - テスト: `tests/guide.rs` の単体テスト (`native` の情報文字列と不正な組み合わせ・記録の情報文字列・`native` と記録の項目・`transcript` の分け方)、`crates/cirka/tests/repl_cli.rs` の `a_session_runs_in_process_on_the_given_streams`。
+    ブロックごとのケースは doctest 自身 (`native` の 3 ブロックと記録 5 つが新しい)。
+- 設計書: ADR-223 を改め (切り替え済み・`,native`)、ADR-224 (記録) を足した。`10-testing.md` §1.1 と `docs/guide/README.md` の規約の表を更新した。
+- 要 bless のテストはない (期待出力はすべて手で書いた。`output` と記録は既存のテストの出力から写した)。
+- 確信が薄い所 (CI で見る): `,native` のブロックの `--interp` が本当に `Unsupported` で終わること。`fast` が `output` のブロックと全ブロックで一致すること。`achc-repl` の記録 (`data T = A | B deriving Show` の後の `B`)。
+  `Mutex` つきの `Out` を介した出力が、今までの標準出力への直接の書き込みと同じ順に出ること (`<tool> repl` の既存の統合テストが見る)。
+- round 2 (レビューの指摘): 記録の検査を強めた。`run_session_counted` が、セッションが報告した誤り (診断・ツールの誤り・終了コードが 0 でない実行) の数を返し、0 でなければ記録を失敗にする (`,errors` のような印は、誤りを見せる記録がないので足さない)。
+  `:{` が閉じていない記録と、最後の入力が続いたままの記録も失敗にする (`finished`)。README に、空行と `> `・`| ` で始まる出力の行は書けないと明記した。`native` の失敗の案内は「info string に `,native` を足す」にした。
+  本文: `MVar` の待ちは `--interp` でも動き、止まる場合は `panic` で終わる (book/07・`06-ir.md`)。`native` の例は 3 つを除く、`CIRKA_STACK_SIZE` の既定は `--interp` のもの、`achc repl` の複数行、`achc test` がないこと。
+  修正しない: 各ケースの VM の 1 GiB のスタック (`interp::capture` は `CIRKA_STACK_SIZE` を読むので、1 行では変えられない。CI の実行も同じ)。要 bless のテストはない。
+- round 2 の確認のレビュー (blocker・major 0) の指摘は主セッションが直した: 機械の stack overflow・メモリの誤り・fault で終わった実行も数える
+  (`Session::run` の `Err`。これらは emitter を通らず標準エラー出力に直接書かれる)。回帰テスト `a_session_counts_a_stack_overflow`
+  (このテストのバイナリを子プロセスで `CIRKA_STACK_SIZE=1M` にして動かす)。本文: `achc test` は「未対応と診断される」、`native` の例は 3 つ、
+  `MVar` の `read` と `Chan` の受信。
+

@@ -114,12 +114,15 @@ fn main() -> IO () do {
 | `cirka run f.cirka [-- args]` | 実行 |
 | `cirka check f.cirka` | 検査 (型・所有権・全域性・証明) |
 | `cirka test f.cirka [--filter=S]` | `test` の実行 |
+| `cirka run --interp[=fast\|safe] f.cirka` | ビルドなしで実行 (`safe` は解放後の使用・リークを調べる)。`test` にも付く。`--watch` で保存のたびにやり直す |
+| `cirka repl [f.cirka]` | 対話的な REPL (`:type`・`:check`・`:load`・`:reload`・`:stats`・`:help`・`:quit`、`:{ … :}` で複数行) |
 | `cirka fmt [--check] [--to-v2] f.cirka` | 整形・legacy から v2 への変換 |
 | `cirka lint [--fix] f.cirka` | 警告 |
 | `cirka build f.cirka -o out` | 実行ファイル |
 | `--error-format=json` | 診断を JSON の行で (修正案つき) |
 | `--contracts=verify\|check\|off` | 契約の扱い |
 | `achc run Main.hs` | aCHC で Haskell を実行 |
+| `achc run --interp Main.hs`・`achc repl` | aCHC のビルドなしの実行・REPL |
 
 ## 診断のコードの早見表
 

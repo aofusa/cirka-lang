@@ -57,6 +57,9 @@ achc run fact.hs
 achc check fact.hs        # 型と所有権の検査だけ
 ```
 
+ネイティブの実行ファイルを作らずに動かすには `achc run --interp fact.hs` (保存するたびに動かし直すなら `--watch` を足す)、式を 1 つずつ試すには `achc repl` を使います
+(`.hs` の宣言と式を読みます。使い方と違いは [../book/07-testing-and-debugging.md](../book/07-testing-and-debugging.md) の「インタプリタと REPL」、会話の例は [../02-quickstart.md](../02-quickstart.md) にあります)。
+
 遅延評価は、そのまま動きます (サンクも参照カウントで解放されます)。
 
 ### GHC との主な違い

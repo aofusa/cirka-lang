@@ -25,7 +25,7 @@ Rust の [The Book](https://doc.rust-lang.org/book/) と [Rust by Example](https
 ## 目次 (順に読む順序)
 
 1. [01-overview.md](01-overview.md): 概要と言語の特徴
-2. [02-quickstart.md](02-quickstart.md): すぐに始める (Docker・Hello World・`cirka` と `achc` のコマンド・`cirka.toml`)
+2. [02-quickstart.md](02-quickstart.md): すぐに始める (Docker・Hello World・`cirka` と `achc` のコマンド・`--interp`・REPL・`cirka.toml`)
 3. The CirkaLang Book
    1. [book/01-basics.md](book/01-basics.md): 基本の構文 (`fn`・型・`match`・`do`・モジュール・エラーの扱い)
    2. [book/02-data-and-traits.md](book/02-data-and-traits.md): 代数的データ型・暗黙の引数・トレイト
@@ -33,7 +33,7 @@ Rust の [The Book](https://doc.rust-lang.org/book/) と [Rust by Example](https
    4. [book/04-dependent-types-and-proofs.md](book/04-dependent-types-and-proofs.md): 依存型・証明・洗練型・契約
    5. [book/05-effects-caps-sessions.md](book/05-effects-caps-sessions.md): 能力・効果・セッション型
    6. [book/06-ffi-and-interop.md](book/06-ffi-and-interop.md): C との連携
-   7. [book/07-testing-and-debugging.md](book/07-testing-and-debugging.md): テストとデバッグ
+   7. [book/07-testing-and-debugging.md](book/07-testing-and-debugging.md): テストとデバッグ (インタプリタ `--interp`・`--watch`・REPL を含む)
 4. 構文
    1. [syntax/legacy-vs-v2.md](syntax/legacy-vs-v2.md): legacy (v0.0.x) と v2 (v0.1.0) の対比と移行
    2. [syntax/ai-cheatsheet.md](syntax/ai-cheatsheet.md): 早見表
@@ -59,6 +59,8 @@ Rust の [The Book](https://doc.rust-lang.org/book/) と [Rust by Example](https
 | `cirka-legacy` | legacy の構文 (v0.0.x) の CirkaLang |
 | `chs` | aCHC の Cirka モードのファイル (`.chs`) |
 | `hs` | aCHC の Haskell モードのファイル (`.hs`) |
+| `cirka-repl` | `cirka repl` の会話の記録 (下の「REPL の記録」)。入力を流し込んで、標準出力を比べます |
+| `achc-repl` | `achc repl` の会話の記録 |
 
 `sh`・`text`・`toml`・`json`・`rust`・`c`・`diff`・`yaml`・`markdown` のブロックは検査しません。
 すべてのブロックに言語を書きます。ここにない名前 (綴りの誤りを含む)・言語のないブロック・`cirka check` のように語が 2 つ以上の情報文字列は、テストの失敗になります。
@@ -67,7 +69,8 @@ Rust の [The Book](https://doc.rust-lang.org/book/) と [Rust by Example](https
 
 | 属性 | 意味 |
 |------|------|
-| なし | 完全なプログラム (`main` のあるモジュール)。検査して実行し、終了コード 0・リーク 0 で終わること。直後に情報文字列 `output` のブロックがあれば、標準出力がそれと一致すること |
+| なし | 完全なプログラム (`main` のあるモジュール)。検査して、`--interp` (ビルドなしの実行) と、ネイティブの 2 通りで実行し、どちらも終了コード 0・リーク 0 で終わること。直後に情報文字列 `output` のブロックがあれば、どちらの標準出力もそれと一致すること |
+| `,native` | 完全なプログラムのうち、ネイティブの機械語が要るもの (スレッド・イベントループ・`Std.Net`・C のコールバック。`--interp` が動かせないもの)。ネイティブだけで実行します。`--interp` で動いてしまう例に付けると失敗するので、印は正確に保たれます。標準出力を決めるので、直後の `output` のブロックが必要です |
 | `,check` | 検査だけして実行しない。`main` のないモジュールや、入力・ファイル・ネットワーク・引数が要るプログラム。ただし aCHC (`hs`・`chs`) のブロックには `main` が要ります (`main` がないと E0606) |
 | `,fail=E1234` | `cirka check` (`achc check`) が拒否すること。`=` の後は期待する診断のエラーのコード (`E`。警告の `W` は不可) で、必ず書きます (コードのない `,fail` はテストの失敗です)。検査器が捕まえる誤り (所有権・証明の失敗) を見せるのに使う |
 | `,ignore` | 検査しない。同じ節の近くに完全な例がある断片と、擬似コードだけ |
@@ -85,6 +88,19 @@ fn main() -> IO () do {
 
 ```output
 Hello, CirkaLang!
+```
+
+**REPL の記録** (`cirka-repl`・`achc-repl`): 端末で REPL を動かしたときと同じ形で書きます。プロンプト `> ` で始まる行が入力で、`:{` と `:}` の間のように入力が続く行は `| ` で始めます。それ以外の行は、REPL が標準出力に書くはずの出力です。
+doctest は入力の行を `cirka repl` (`achc repl`) の 1 回のセッションに流し込み、標準出力が出力の行と (並びも含めて) 一致するかを比べます。
+入力ごとの対応は見ず、全体の並びだけを比べます。診断 (標準エラー出力) は比べないので、記録には載せません。空行は無視します。出力の行を `> ` や `| ` で始めてはいけません。
+このため、記録は空行の出力 (`print ""` など) と、`> ` や `| ` で始まる出力の行を書けません。そういう出力を見せたいときは、完全なプログラムと `output` のブロックで書きます。
+記録は、セッションが誤りを 1 つでも報告する (検査に通らない入力・知らないコマンド・終了コードが 0 でない実行) と失敗します。誤りを見せる記録は書けません。誤りの例は、`fail=E…` のブロックと本文で見せます。
+また、`:{` を `:}` で閉じていない記録と、最後の入力が括弧の閉じ忘れや行末の `=` で続いたままの記録も失敗します (空の入力 `>` で終えれば、続きの入力を終えられます)。
+
+```cirka-repl
+> fn double(x : Int) -> Int { x * 2 }
+> double 21
+42
 ```
 
 実装の側の取り決め (取り出しの規則と CI の仕事) は [10-testing.md](../design/10-testing.md) の §1.1 にあります。

@@ -332,6 +332,110 @@ fn quit_and_the_end_of_the_input_leave_with_zero() {
     );
 }
 
+/// `run_session` is what `cirka repl` runs, with the streams given
+/// (ADR-224): the output of the session is the buffer, nothing is written
+/// to the process's stdout, and `:quit` ends the session.
+#[test]
+fn a_session_runs_in_process_on_the_given_streams() {
+    use cirka_driver::repl::{self, Out};
+    use std::sync::{Arc, Mutex};
+    let mut args = repl::parse_args("cirka", &[]).unwrap();
+    args.opts.build_dir = fresh_dir("in-process");
+    let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let out: Out = buf.clone();
+    let input =
+        "fn f(x : Int) -> Int { x + 1 }\nf 1\n:{\nfn g() -> Int {\n  f 2\n}\n:}\ng\n:quit\n9\n";
+    let status = repl::run_session(
+        &cirka::repl::Cirka,
+        args,
+        input.as_bytes(),
+        false,
+        out,
+        false,
+    );
+    assert_eq!(status, 0);
+    let got = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert_eq!(got, "2\n3\n");
+}
+
+/// `run_session_counted` also says how many errors the session reported
+/// (the user guide's doctest fails a transcript that reports one): a bad
+/// input and an unknown command count, the output does not.
+#[test]
+fn a_session_counts_the_errors_it_reports() {
+    use cirka_driver::repl::{self, Out};
+    use std::sync::{Arc, Mutex};
+    let count = |name: &str, input: &str| {
+        let mut args = repl::parse_args("cirka", &[]).unwrap();
+        args.opts.build_dir = fresh_dir(name);
+        let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let out: Out = buf.clone();
+        let r = repl::run_session_counted(
+            &cirka::repl::Cirka,
+            args,
+            input.as_bytes(),
+            false,
+            out,
+            false,
+        );
+        assert_eq!(r.0, 0);
+        r.1
+    };
+    assert_eq!(count("count-ok", "1 + 1\nfn f() -> Int { 1 }\nf\n"), 0);
+    assert!(count("count-bad-input", "1 + 1\nnosuchname + 1\n") > 0);
+    assert!(count("count-bad-command", ":nosuchcommand\n") > 0);
+}
+
+/// A run that overflows the machine's stack counts too: the session writes
+/// `stack overflow` to the standard error directly, not through the
+/// emitter. The session runs in a child process (this test binary running
+/// only `stack_overflow_child`), so that `CIRKA_STACK_SIZE`, which the
+/// machine reads from the environment, can make the stack small.
+#[test]
+fn a_session_counts_a_stack_overflow() {
+    let exe = std::env::current_exe().unwrap();
+    let out = Command::new(exe)
+        .args(["--exact", "stack_overflow_child"])
+        .env("CIRKA_REPL_STACK_CHILD", "1")
+        .env("CIRKA_STACK_SIZE", "1M")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+    assert!(stderr.contains("stack overflow"), "{stdout}{stderr}");
+}
+
+/// Run by `a_session_counts_a_stack_overflow` in a child process with a
+/// stack of 1M: a deep recursion overflows it (one error, nothing printed),
+/// and the next input still runs.
+#[test]
+fn stack_overflow_child() {
+    use cirka_driver::repl::{self, Out};
+    use std::sync::{Arc, Mutex};
+    if std::env::var_os("CIRKA_REPL_STACK_CHILD").is_none() {
+        return;
+    }
+    let mut args = repl::parse_args("cirka", &[]).unwrap();
+    args.opts.build_dir = fresh_dir("count-stack-overflow");
+    let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let out: Out = buf.clone();
+    let input = "fn sumTo(n : Int) -> Int { if (n == 0) { 0 } else { n + sumTo (n - 1) } }\n\
+                 sumTo 10000\n\
+                 1 + 1\n";
+    let r = repl::run_session_counted(
+        &cirka::repl::Cirka,
+        args,
+        input.as_bytes(),
+        false,
+        out,
+        false,
+    );
+    assert_eq!(r, (0, 1));
+    assert_eq!(String::from_utf8_lossy(&buf.lock().unwrap()), "2\n");
+}
+
 #[test]
 fn blocks_and_check() {
     let out = repl(

@@ -32,6 +32,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The name of the generated module in the source map: only a diagnostic
 /// about generated code shows it.
@@ -40,6 +41,36 @@ pub const SESSION_NAME: &str = "<repl session>";
 /// The name of every input in the source map. Its lines are those of the
 /// standard input (`<repl>:3:5` is line 3, column 5).
 pub const INPUT_NAME: &str = "<repl>";
+
+/// Where a session writes its standard output: the process's stdout for
+/// `<tool> repl`, a buffer for [`run_session`] (the user guide's doctest
+/// feeds transcripts to a session and compares what it prints). The
+/// program of an evaluation writes to it too.
+pub type Out = Arc<Mutex<dyn Write + Send>>;
+
+/// The standard output of the process, as an [`Out`].
+pub fn stdout_out() -> Out {
+    Arc::new(Mutex::new(std::io::stdout()))
+}
+
+/// A handle to an [`Out`] that the machine writes the program's output to.
+struct Shared(Out);
+
+impl Write for Shared {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .flush()
+    }
+}
 
 /// What an input is, as the language reads it. Ranges are byte ranges of
 /// the input's text.
@@ -561,6 +592,12 @@ pub struct Session<'l> {
     base: Option<Base>,
     last: Option<LastRun>,
     em: Emitter,
+    /// Where the standard output goes, and whether it is a terminal.
+    out: Out,
+    out_tty: bool,
+    /// How many runs ended with a nonzero exit code (a `panic` or an
+    /// `exit`: the program writes its message itself, not the emitter).
+    failed_runs: usize,
 }
 
 /// Maps the span `sp` of the generated module `module` (with the text
@@ -607,6 +644,25 @@ fn map_span(
 
 impl<'l> Session<'l> {
     pub fn new(lang: &'l dyn Language, opts: Options, mode: RunMode) -> Session<'l> {
+        Session::with_output(
+            lang,
+            opts,
+            mode,
+            stdout_out(),
+            std::io::stdout().is_terminal(),
+        )
+    }
+
+    /// A session whose standard output is `out` (`out_tty`: whether it is a
+    /// terminal, which the program's buffering depends on). Diagnostics
+    /// still go to stderr.
+    pub fn with_output(
+        lang: &'l dyn Language,
+        opts: Options,
+        mode: RunMode,
+        out: Out,
+        out_tty: bool,
+    ) -> Session<'l> {
         let em = Emitter::new(opts.error_format);
         Session {
             lang,
@@ -618,7 +674,25 @@ impl<'l> Session<'l> {
             base: None,
             last: None,
             em,
+            out,
+            out_tty,
+            failed_runs: 0,
         }
+    }
+
+    /// Writes a line to the standard output of the session.
+    fn say(&self, line: std::fmt::Arguments<'_>) {
+        let mut o = self.out.lock().unwrap_or_else(PoisonError::into_inner);
+        // A reader that is gone is not an error here.
+        let _ = writeln!(o, "{line}");
+    }
+
+    fn flush_out(&self) {
+        let _ = self
+            .out
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .flush();
     }
 
     /// The module of the session: its imports and definitions (without
@@ -988,7 +1062,7 @@ impl<'l> Session<'l> {
                 if let Some(p) = c.program
                     && self.run(p, &pcx, &opts)
                 {
-                    println!("<value> : {ty}");
+                    self.say(format_args!("<value> : {ty}"));
                 }
             }
             Err(_) => self.report(&cx, &shown_errors, false),
@@ -1008,17 +1082,13 @@ impl<'l> Session<'l> {
         };
         let io = Io::Streamed(Streams {
             stdin: Box::new(std::io::empty()),
-            stdout: Box::new(std::io::stdout()),
+            stdout: Box::new(Shared(self.out.clone())),
             stderr: Box::new(std::io::stderr()),
-            terminal: [
-                false,
-                std::io::stdout().is_terminal(),
-                std::io::stderr().is_terminal(),
-            ],
+            terminal: [false, self.out_tty, std::io::stderr().is_terminal()],
         });
         let no_args: &[&str] = &[];
         let r = cirka_mir::execute_with(&out.mir, self.mode, no_args, io, u64::MAX, Some("repl"));
-        let _ = std::io::stdout().flush();
+        self.flush_out();
         match r {
             Ok(r) => {
                 self.last = Some(LastRun {
@@ -1033,11 +1103,18 @@ impl<'l> Session<'l> {
                 {
                     eprint!("{l}");
                 }
+                if r.exit_code != 0 {
+                    self.failed_runs += 1;
+                }
                 r.exit_code == 0
             }
             Err(e) => {
                 let tool = self.lang.tool();
                 interp::report_error(tool, &e, &mut self.em);
+                // Its exit status is not 0. A stack overflow or a memory
+                // error is written to the standard error directly, not
+                // through the emitter, so only this counts it.
+                self.failed_runs += 1;
                 false
             }
         }
@@ -1049,7 +1126,7 @@ impl<'l> Session<'l> {
             Command::Type(r) => {
                 if let Some(ty) = self.type_of(idx, r.clone()) {
                     let expr = text.get(r).unwrap_or("").trim().to_string();
-                    println!("{}", self.lang.type_line(&expr, &ty));
+                    self.say(format_args!("{}", self.lang.type_line(&expr, &ty)));
                 }
             }
             Command::Check => self.check(false),
@@ -1057,13 +1134,13 @@ impl<'l> Session<'l> {
             Command::Load(path) => self.load(Path::new(&path)),
             Command::Reload => self.reload(),
             Command::Stats => match self.last {
-                Some(l) => println!(
+                Some(l) => self.say(format_args!(
                     "allocations: {}\nfrees: {}\nmost live: {}\nleaked: {}\nsteps: {}",
                     l.allocs, l.frees, l.max_live, l.leaked, l.steps
-                ),
-                None => println!("no evaluation yet"),
+                )),
+                None => self.say(format_args!("no evaluation yet")),
             },
-            Command::Help => println!("{HELP}"),
+            Command::Help => self.say(format_args!("{HELP}")),
             Command::Missing(c) => self.tool_error(&format!("`{c}` needs an argument"), &[]),
             Command::Extra(c) => self.tool_error(&format!("`{c}` takes no argument"), &[]),
             Command::Unknown(c) => self.tool_error(
@@ -1107,7 +1184,7 @@ impl<'l> Session<'l> {
                     None => true,
                 };
                 if ok {
-                    println!("ok");
+                    self.say(format_args!("ok"));
                 }
             }
             Err(ds) => self.report(&cx, &ds, true),
@@ -1311,19 +1388,60 @@ fn repl(lang: &dyn Language, usage: &str, args: &[String], format: ErrorFormat) 
 
 fn session(lang: &dyn Language, a: ReplArgs) -> ExitCode {
     let tty = std::io::stdin().is_terminal();
-    let mut s = Session::new(lang, a.opts, a.mode);
-    if tty {
-        println!("{}", lang.banner());
+    let stdin = std::io::stdin();
+    ExitCode::from(run_session(
+        lang,
+        a,
+        stdin.lock(),
+        tty,
+        stdout_out(),
+        std::io::stdout().is_terminal(),
+    ))
+}
+
+/// Runs a session on the inputs read from `input`, writing its standard
+/// output to `out` (`out_tty`: whether that is a terminal). With `prompt`
+/// (a terminal), the banner and the prompts are written to the process's
+/// stdout. Returns the exit status: 0 at `:quit` and at the end of the
+/// input, 1 when the options or the libraries do not check. This is what
+/// `<tool> repl` does, with the streams given: the user guide's doctest
+/// runs the transcripts of its pages with it (ADR-224).
+pub fn run_session<R: BufRead>(
+    lang: &dyn Language,
+    a: ReplArgs,
+    input: R,
+    prompt: bool,
+    out: Out,
+    out_tty: bool,
+) -> u8 {
+    run_session_counted(lang, a, input, prompt, out, out_tty).0
+}
+
+/// [`run_session`], and how many errors the session reported (to the
+/// standard error: diagnostics and tool errors) plus how many runs did not
+/// end with exit code 0 (a stack overflow, a memory error or a fault of the
+/// machine included). Notes and warnings are not counted. The user guide's
+/// doctest fails a transcript that reports one.
+pub fn run_session_counted<R: BufRead>(
+    lang: &dyn Language,
+    a: ReplArgs,
+    input: R,
+    prompt: bool,
+    out: Out,
+    out_tty: bool,
+) -> (u8, usize) {
+    let mut s = Session::with_output(lang, a.opts, a.mode, out, out_tty);
+    if prompt {
+        s.say(format_args!("{}", lang.banner()));
     }
     if !s.start() {
         s.em.finish();
-        return ExitCode::from(1);
+        return (1, s.em.error_count() + s.failed_runs);
     }
     if let Some(f) = &a.file {
         s.load(f);
     }
-    let stdin = std::io::stdin();
-    let mut reader = Reader::new(stdin.lock(), tty, lang.line_comment());
+    let mut reader = Reader::new(input, prompt, lang.line_comment());
     while let Some((line, text)) = reader.next_input() {
         let idx = s.inputs.len();
         s.inputs.push(Text { line, text });
@@ -1331,13 +1449,13 @@ fn session(lang: &dyn Language, a: ReplArgs) -> ExitCode {
         // reported it, and the workspace builds with `panic = "abort"`, so
         // there is nothing to recover.
         let flow = s.input(idx);
-        let _ = std::io::stdout().flush();
+        s.flush_out();
         if flow == Flow::Quit {
             break;
         }
     }
     s.em.finish();
-    ExitCode::SUCCESS
+    (0, s.em.error_count() + s.failed_runs)
 }
 
 #[cfg(test)]

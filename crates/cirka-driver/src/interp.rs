@@ -47,7 +47,7 @@ fn error_stderr(e: &RunError) -> Option<String> {
 
 /// The diagnostic of the tool for an error that native code has no text
 /// for. An internal error says so, as the compiler's own do.
-fn error_message(e: &RunError) -> String {
+pub fn error_message(e: &RunError) -> String {
     match e {
         RunError::Internal(m) => format!("internal compiler error: {m}"),
         _ => e.to_string(),
@@ -74,7 +74,7 @@ pub(crate) fn report_error(tool: &str, e: &RunError, em: &mut Emitter) -> u8 {
 /// leaves out of a failure's detail (they are not leaks, 05-runtime.md
 /// §6.1): so does this, reporting only when the program exited with 0 or
 /// ended in order (`main` returned, or an uncaught exception unwound).
-pub(crate) fn leak_line(r: &RunResult) -> Option<String> {
+pub fn leak_line(r: &RunResult) -> Option<String> {
     (r.leaked != 0 && (r.exit_code == 0 || r.orderly))
         .then(|| format!("cirka: {} objects leaked\n", r.leaked))
 }
@@ -125,8 +125,18 @@ pub fn run_program(
     ExitCode::from(status)
 }
 
-/// Runs the program once with `args`, its input empty, keeping the output.
-fn capture(m: &Module, mode: RunMode, args: &[String], prog: &str) -> Result<RunResult, RunError> {
+/// Runs the program once with `args`, its input empty, keeping the output
+/// in the result. This is the run of [`run_program`] (the same
+/// `execute_with`, no limit of fuel, the program's name `prog`) with the
+/// output kept instead of written: `run_tests` runs each test with it, and
+/// the user guide's doctest runs its programs with it (ADR-223), applying
+/// the rules of the run to the result ([`leak_line`], [`error_message`]).
+pub fn capture(
+    m: &Module,
+    mode: RunMode,
+    args: &[String],
+    prog: &str,
+) -> Result<RunResult, RunError> {
     cirka_mir::execute_with(m, mode, args, Io::Captured(&[]), u64::MAX, Some(prog))
 }
 

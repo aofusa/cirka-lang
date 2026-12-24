@@ -267,7 +267,7 @@ fn main() -> IO () {
 
 次は、クライアントが足し算をサーバに頼み、やめるまで繰り返すプログラムです。
 
-```cirka
+```cirka,native
 -- Session types (spec-v0.0.7.md §3): a client asks a server for sums
 -- until it quits. The protocol is a loop with a choice in it; the server
 -- writes out the dual protocol, which is checked against `S.dual adder`.
@@ -329,6 +329,9 @@ fn main() -> IO () do {
 (21, 3)
 (0, 0)
 ```
+
+`S.connect` は 2 つのスレッドを使うので、このプログラムは `cirka run --interp` では動かず、ネイティブで実行します
+([07-testing-and-debugging.md](07-testing-and-debugging.md) の「インタプリタと REPL」)。
 
 手順を外れた操作は、型の誤りで拒否されます。
 
