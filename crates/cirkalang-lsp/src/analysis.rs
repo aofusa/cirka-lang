@@ -6,7 +6,7 @@ use cirkalang_elab::{BinderType, tt};
 use cirkalang_lint::{Analysis, Config};
 use cirkalang_resolve::{Loader, Syntax, TestMode, rast};
 use cirkalang_syntax::ast;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// What the server needs from the command that runs it: how a document is
@@ -80,7 +80,7 @@ pub struct Front {
     pub tt: Option<tt::Program>,
     /// The types of the binders of the document (also from a program that
     /// does not elaborate), from the elaborator's opt-in record.
-    pub binders: Vec<BinderType>,
+    pub binders: HashMap<Span, BinderType>,
 }
 
 /// The diagnostics of the document `text` named `name` (at `path`, if it
@@ -165,8 +165,9 @@ fn run(
     let Some(program) = front.program.as_ref() else {
         return (Vec::new(), Vec::new());
     };
-    let (el, binders) = cirkalang_elab::elaborate_recording(program, sm);
-    front.binders = binders;
+    let (el, binders) = cirkalang_elab::elaborate_recording(program, sm, file);
+    // The last record of a place: the elaborator may bind a name twice.
+    front.binders = binders.into_iter().map(|b| (b.span, b)).collect();
     let (errors, mut out): (Vec<Diagnostic>, Vec<Diagnostic>) =
         el.diags.into_iter().partition(Diagnostic::is_error);
     let tt = match el.program {

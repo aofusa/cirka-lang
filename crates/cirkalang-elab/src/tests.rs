@@ -5026,7 +5026,7 @@ fn records_the_types_of_binders_on_request() {
     };
     let rp = resolve_program(&mut sm, id, src, &mut MemLoader(files), &opts).unwrap();
     let plain = elaborate_in(&rp, &sm, false);
-    let (rec, binders) = elaborate_recording(&rp, &sm);
+    let (rec, binders) = elaborate_recording(&rp, &sm, id);
     assert_eq!(plain.program.is_some(), rec.program.is_some());
     assert_eq!(codes(&plain), codes(&rec));
     let ty = |name: &str, at: &str| {

@@ -317,6 +317,7 @@ impl<'a> Walker<'a> {
                 self.expr(&d.sig);
                 let doms = explicit_domains(&d.sig);
                 for c in &d.clauses {
+                    self.clause_head(d.name, c.span);
                     self.clause(c, &doms);
                 }
             }
@@ -359,6 +360,29 @@ impl<'a> Walker<'a> {
                 self.scope.truncate(base);
             }
         }
+    }
+
+    /// The name of the function at the start of a clause, in the syntax
+    /// that writes each clause with it (`twice n = …`): a place of the
+    /// definition as the signature's name is.
+    fn clause_head(&mut self, g: GName, span: Span) {
+        let program: &'a rast::Program = self.program;
+        let Some(info) = program.globals.get(g.0 as usize) else {
+            return;
+        };
+        if info.name.contains('$') {
+            return;
+        }
+        let Some(len) = self.slice(span).and_then(|s| prefix_len(s, &info.name)) else {
+            return;
+        };
+        let start = span.start as usize;
+        self.occs.push(Occ {
+            start,
+            end: start + len,
+            target: Target::Global(g),
+            def: true,
+        });
     }
 
     fn data(&mut self, d: &rast::Data) {

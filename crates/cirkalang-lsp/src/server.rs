@@ -507,7 +507,7 @@ impl<W: Write> Server<'_, W> {
     /// `textDocument/hover` (lsp.md section 8).
     fn hover(&self, params: &Value) -> Result<Value, RpcError> {
         let (_, doc) = self.open_document(params)?;
-        let pos = position(params.get("position"))?;
+        let pos = position(params.get("position"), "position")?;
         let Some(report) = current(doc) else {
             return Ok(Value::Null);
         };
@@ -518,7 +518,7 @@ impl<W: Write> Server<'_, W> {
     /// `textDocument/definition` (lsp.md section 8).
     fn definition(&self, params: &Value) -> Result<Value, RpcError> {
         let (uri, doc) = self.open_document(params)?;
-        let pos = position(params.get("position"))?;
+        let pos = position(params.get("position"), "position")?;
         let Some(report) = current(doc) else {
             return Ok(Value::Null);
         };
@@ -565,8 +565,8 @@ impl<W: Write> Server<'_, W> {
         let range = params
             .get("range")
             .ok_or_else(|| RpcError::params("`range` must be an object"))?;
-        let start = position(range.get("start"))?;
-        let end = position(range.get("end"))?;
+        let start = position(range.get("start"), "start")?;
+        let end = position(range.get("end"), "end")?;
         let only: Option<Vec<&str>> = params
             .get("context")
             .and_then(|c| c.get("only"))
@@ -582,7 +582,16 @@ impl<W: Write> Server<'_, W> {
         if wants(only.as_deref(), "quickfix") {
             actions.extend(features::quick_fixes(report, uri, from, to));
         }
-        if wants(only.as_deref(), "source.fixAll")
+        // `source.fixAll` analyzes the text again for each round of fixes:
+        // only when it is asked for (an editor asks for the actions of
+        // every cursor move, with no `only`, and does not show it then).
+        let invoked = params
+            .get("context")
+            .and_then(|c| c.get("triggerKind"))
+            .and_then(Value::as_i64)
+            == Some(1);
+        if (only.is_some() || invoked)
+            && wants(only.as_deref(), "source.fixAll")
             && let Some(fixed) = self.fix_all(uri, &doc.text, report)
         {
             actions.push(features::fix_all_action(uri, &doc.text, &fixed));
@@ -641,7 +650,7 @@ fn current(doc: &Document) -> Option<&Report> {
 fn wants(only: Option<&[&str]>, kind: &str) -> bool {
     match only {
         None => true,
-        Some(kinds) if kinds.is_empty() => true,
+        Some([]) => true,
         Some(kinds) => kinds.iter().any(|k| {
             kind == *k
                 || kind
@@ -703,8 +712,8 @@ fn string<'a>(v: &'a Value, key: &str) -> Result<&'a str, RpcError> {
         .ok_or_else(|| RpcError::params(format!("`{key}` must be a string")))
 }
 
-fn position(v: Option<&Value>) -> Result<Position, RpcError> {
-    let v = v.ok_or_else(|| RpcError::params("a range needs `start` and `end`"))?;
+fn position(v: Option<&Value>, what: &str) -> Result<Position, RpcError> {
+    let v = v.ok_or_else(|| RpcError::params(format!("`{what}` must be a position")))?;
     let n = |k: &str| {
         v.get(k)
             .and_then(Value::as_u32)
@@ -720,8 +729,8 @@ fn apply_change(text: &mut String, change: &Value) -> Result<(), RpcError> {
     match change.get("range") {
         None | Some(Value::Null) => *text = new.to_string(),
         Some(r) => {
-            let start = position(r.get("start"))?;
-            let end = position(r.get("end"))?;
+            let start = position(r.get("start"), "start")?;
+            let end = position(r.get("end"), "end")?;
             let ix = LineIndex::new(text);
             let a = ix.offset(text, start);
             let b = ix.offset(text, end).max(a);
@@ -1447,7 +1456,10 @@ mod tests {
         // `lin` and `erased` as the v2 syntax writes them.
         assert!(hover_text(&hover("consume(", 2)).contains("lin b : Buf"));
         assert!(hover_text(&hover("pick(", 2)).contains("erased n : Int"));
-        // A constructor, and the data type.
+        // The data type, and a constructor.
+        let data = hover_text(&hover("Buf -> LType", 1));
+        assert!(data.contains("Buf : LType"), "{data}");
+        assert!(data.contains("*data type*"), "{data}");
         let con = hover_text(&hover("MkBuf n", 1));
         assert!(con.contains("MkBuf : Int -> Buf"), "{con}");
         assert!(con.contains("*constructor*"), "{con}");
@@ -1817,5 +1829,214 @@ mod tests {
         let r = ask_with(&host, URI, text, "textDocument/formatting", Vec::new());
         assert_eq!(error_code(&r), Some(code::REQUEST_FAILED), "{r:?}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hover_on_a_let_needs_the_type_the_elaborator_inferred() {
+        let text = "module Main;\n\nfn f(x : Int) -> Int { let y = x + 1; y }\n\n\
+                    fn main() -> IO () { printInt (f 1) }\n";
+        for (needle, plus) in [("y = x", 0), ("; y }", 2)] {
+            let r = ask(
+                text,
+                "textDocument/hover",
+                vec![("position", at(text, needle, plus))],
+            );
+            let h = hover_text(&r);
+            assert!(h.contains("y : Int"), "{needle}: {h}");
+        }
+    }
+
+    #[test]
+    fn hover_falls_back_to_the_source_when_the_program_does_not_elaborate() {
+        let text = format!("{EDIT_SRC}\nfn bad() -> Int {{ \"s\" }}\n");
+        let hover = |needle: &str, plus: u32| {
+            let params = vec![("position", at(&text, needle, plus))];
+            hover_text(&ask(&text, "textDocument/hover", params))
+        };
+        let f = hover("clamp 1", 1);
+        assert!(f.starts_with("```cirka\nclamp : "), "{f}");
+        assert!(f.contains("lo : Int"), "{f}");
+        // A constructor shows its type, not its whole declaration.
+        let con = hover("MkBuf n", 1);
+        assert!(con.contains("MkBuf : Int -> Buf"), "{con}");
+        assert!(!con.contains("MkBuf : MkBuf"), "{con}");
+        // A parameter, from its written type.
+        assert!(hover("{ x }", 2).contains("x : Int"));
+    }
+
+    #[test]
+    fn definition_goes_into_the_libraries() {
+        let params = vec![("position", at(EDIT_SRC, "printInt", 2))];
+        let r = ask(EDIT_SRC, "textDocument/definition", params);
+        let uri = result(&r)
+            .get("uri")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("no location: {r:?}"));
+        assert!(uri.starts_with("file://"), "{uri}");
+        assert!(uri.contains("/lib/cirkalang/"), "{uri}");
+        assert!(uri.ends_with(".cirka"), "{uri}");
+    }
+
+    /// A request after a change is about the new text.
+    #[test]
+    fn requests_after_a_change_use_the_new_text() {
+        let moved = format!("-- a comment\n\n{EDIT_SRC}");
+        let open = notification(
+            "textDocument/didOpen",
+            Value::object([("textDocument", doc(URI, Some(1), Some(EDIT_SRC)))]),
+        );
+        let change = change_to(URI, 2, &moved);
+        let hover = |id: i64, text: &str| {
+            let p = Value::object([
+                ("textDocument", doc(URI, None, None)),
+                ("position", at(text, "clamp 1", 1)),
+            ]);
+            request(id, "textDocument/hover", p)
+        };
+        let new_pos = hover(7, &moved);
+        let old_pos = hover(8, EDIT_SRC);
+        let (out, _) = session(&[
+            INIT,
+            open.as_slice(),
+            change.as_slice(),
+            new_pos.as_slice(),
+            old_pos.as_slice(),
+        ]);
+        let answer = |id: &str| {
+            out.iter()
+                .find(|m| m.get("id") == Some(&Value::Number(id.into())))
+                .unwrap()
+        };
+        assert!(hover_text(answer("7")).starts_with("```cirka\nclamp : "));
+        // The old position is two lines up in the new text: not `clamp`.
+        let old = answer("8").get("result").unwrap();
+        let text = old
+            .get("contents")
+            .and_then(|c| c.get("value"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        assert!(!text.contains("clamp"), "{old:?}");
+    }
+
+    #[test]
+    fn a_compiler_suggestion_is_a_quick_fix_that_is_not_preferred() {
+        let text = "module Main;\n\n\
+                    fn main() -> IO () { if (true) { printInt 1 } else { printInt 2 } }\n";
+        let a = at(text, "true", 0);
+        let b = at(text, "true", 4);
+        let params = vec![
+            ("range", Value::object([("start", a), ("end", b)])),
+            (
+                "context",
+                Value::object([("diagnostics", Value::Array(Vec::new()))]),
+            ),
+        ];
+        let r = ask(text, "textDocument/codeAction", params);
+        let actions = result(&r).as_array().unwrap();
+        let fix = actions
+            .iter()
+            .find(|a| a.get("kind").and_then(Value::as_str) == Some("quickfix"))
+            .unwrap_or_else(|| panic!("no quick fix: {actions:?}"));
+        assert_eq!(fix.get("isPreferred"), None, "{fix:?}");
+        let fixed = crate::features::tests::apply(text, fix);
+        assert_eq!(fixed, text.replace("(true)", "(True)"));
+        // No `source.fixAll` for a request that does not ask for it, nor
+        // for one of a text with an error.
+        assert!(actions.iter().all(|a| a.get("kind") != Some(&Value::from("source.fixAll"))));
+    }
+
+    #[test]
+    fn code_actions_in_the_legacy_syntax() {
+        let text = "module Main\n\nf : Int -> Int -> Int\nf x y = x\n\nmain : IO ()\nmain = printInt (f 1 2)\n";
+        let params = code_action_params(text, "y = x", None);
+        let r = ask_with(
+            &TestHost,
+            "file:///nowhere/legacy/Main.cirka",
+            text,
+            "textDocument/codeAction",
+            params,
+        );
+        let actions = result(&r).as_array().unwrap();
+        let fix = actions
+            .iter()
+            .find(|a| a.get("kind").and_then(Value::as_str) == Some("quickfix"))
+            .unwrap_or_else(|| panic!("no quick fix: {actions:?}"));
+        assert_eq!(fix.get("isPreferred"), Some(&Value::Bool(true)));
+        assert_eq!(
+            crate::features::tests::apply(text, fix),
+            text.replace("f x y = x", "f x _y = x")
+        );
+    }
+
+    /// `source.fixAll` is computed when asked for: by its kind, or when the
+    /// editor invoked the actions (`triggerKind` 1).
+    #[test]
+    fn fix_all_is_computed_only_when_it_is_asked_for() {
+        let with = |ctx: Vec<(&'static str, Value)>| {
+            let mut params = code_action_params(UNUSED, "main", None);
+            params.pop();
+            params.push(("context", Value::object(ctx)));
+            let r = ask(UNUSED, "textDocument/codeAction", params);
+            result(&r)
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|a| a.get("kind").and_then(Value::as_str).map(str::to_string))
+                .collect::<Vec<String>>()
+        };
+        let none = Value::Array(Vec::new());
+        let automatic = with(vec![
+            ("diagnostics", none.clone()),
+            ("triggerKind", Value::from(2i64)),
+        ]);
+        assert!(automatic.is_empty(), "{automatic:?}");
+        let invoked = with(vec![
+            ("diagnostics", none.clone()),
+            ("triggerKind", Value::from(1i64)),
+        ]);
+        assert_eq!(invoked, ["source.fixAll"]);
+        let kind = with(vec![
+            ("diagnostics", none),
+            ("only", Value::Array(vec![Value::from("source")])),
+        ]);
+        assert_eq!(kind, ["source.fixAll"]);
+    }
+
+    #[test]
+    fn symbols_of_an_extern_record_have_their_fields() {
+        let text = "module Main\n\nimport Foreign\n\nextern \"C\" where\n  struct Pt where\n    x : CInt\n    y : CInt\n";
+        let r = ask_with(
+            &TestHost,
+            "file:///nowhere/legacy/Main.cirka",
+            text,
+            "textDocument/documentSymbol",
+            Vec::new(),
+        );
+        let syms = result(&r).as_array().unwrap();
+        let name = |s: &Value| s.get("name").and_then(Value::as_str).unwrap().to_string();
+        let block = syms
+            .iter()
+            .find(|s| name(s) == "extern \"C\"")
+            .unwrap_or_else(|| panic!("no extern block: {r:?}"));
+        let pt = &block.get("children").unwrap().as_array().unwrap()[0];
+        assert_eq!((name(pt), pt.get("kind").and_then(Value::as_i64)), ("Pt".to_string(), Some(23)));
+        let fields: Vec<(String, i64)> = pt
+            .get("children")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .map(|f| (name(f), f.get("kind").and_then(Value::as_i64).unwrap()))
+            .collect();
+        assert_eq!(fields, [("x".to_string(), 8), ("y".to_string(), 8)]);
+    }
+
+    #[test]
+    fn a_missing_position_is_named() {
+        let r = ask(EDIT_SRC, "textDocument/hover", Vec::new());
+        let msg = r
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(Value::as_str);
+        assert_eq!(msg, Some("`position` must be a position"));
     }
 }

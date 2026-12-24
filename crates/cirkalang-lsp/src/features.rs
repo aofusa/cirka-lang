@@ -79,7 +79,7 @@ fn hover_global(report: &Report, g: GName) -> Option<String> {
     } else {
         Notation::Legacy
     };
-    let shown = if notation == Notation::V2 && is_operator_name(&info.name) {
+    let shown = if is_operator_name(&info.name) {
         format!("({})", info.name)
     } else {
         info.name.clone()
@@ -148,6 +148,18 @@ fn source_signature(report: &Report, g: GName) -> Option<String> {
     if s.is_empty() {
         return None;
     }
+    // A constructor's place is its whole declaration (`C : T`, `C a b`):
+    // only the type after the name is a signature.
+    let s = match program.globals.get(g.0 as usize) {
+        Some(info) if info.kind == GKind::Con => {
+            let rest = s.strip_prefix(info.name.as_str())?.trim_start();
+            rest.strip_prefix(':')?.trim()
+        }
+        _ => s,
+    };
+    if s.is_empty() {
+        return None;
+    }
     let mut out: String = s.chars().take(MAX_SIGNATURE).collect();
     if s.chars().count() > MAX_SIGNATURE {
         out.push('…');
@@ -161,11 +173,13 @@ fn hover_local(report: &Report, b: &index::Binder) -> Option<String> {
     } else {
         Notation::Legacy
     };
+    // What the elaborator recorded (the last time it bound the name here),
+    // unless it knows nothing of the type.
     let known = report
         .front
         .binders
-        .iter()
-        .find(|r| r.span == b.span && r.name == b.name && !r.ty.contains("<error>"));
+        .get(&b.span)
+        .filter(|r| r.name == b.name && !r.ty.contains("<error>") && r.ty.trim() != "_");
     let line = match known {
         Some(r) => {
             let mult = if r.mult == tt::Mult::Many {
@@ -284,8 +298,10 @@ const OPERATOR: i64 = 25;
 /// hierarchical. They come from the syntax tree, so that a document with
 /// errors still has its symbols (as far as it parses).
 pub fn document_symbols(report: &Report) -> Value {
+    // No syntax tree: the document could not be read as a project (its
+    // `cirka.toml` does not load).
     let (Some(module), Some(file)) = (&report.front.module, report.sm.get(report.file)) else {
-        return Value::Array(Vec::new());
+        return Value::Null;
     };
     let mut syms = Vec::new();
     decl_syms(&file.text, report.file, &module.decls, false, &mut syms);
@@ -619,6 +635,16 @@ pub fn fix_all_action(uri: &str, old: &str, new: &str) -> Value {
     while s > 0 && !(old.is_char_boundary(old.len() - s) && new.is_char_boundary(new.len() - s)) {
         s -= 1;
     }
+    // Neither end is between the `\r` and the `\n` of a line end: a client
+    // reads such a position as the end of the line before the `\r`.
+    let ob = old.as_bytes();
+    if p > 0 && ob[p - 1] == b'\r' && ob.get(p) == Some(&b'\n') {
+        p -= 1;
+    }
+    let end = old.len() - s;
+    if s > 0 && end > 0 && ob[end - 1] == b'\r' && ob[end] == b'\n' {
+        s -= 1;
+    }
     let lx = LineIndex::new(old);
     let range = lx.range(old, p, old.len() - s);
     let edit = text_edit(range, &new[p..new.len() - s]);
@@ -719,5 +745,21 @@ pub(crate) mod tests {
             "module Main;\n\nfn main() -> IO () { printInt 1 }\n",
         );
         assert!(ok.is_ok(), "{ok:?}");
+    }
+
+    #[test]
+    fn fix_all_does_not_split_a_crlf() {
+        // The common end starts at the `\n` of a `\r\n`, or the common
+        // start ends at the `\r`: the edit would start or end inside the
+        // line end, where a position has no place.
+        for (o, n) in [
+            ("x\r\ny", "z\ny"),
+            ("a\r\nb", "a\nb"),
+            ("a\r\nb\r\nc", "a\r\nQ\r\nc"),
+            ("a\rb", "a\r\nb"),
+        ] {
+            let action = fix_all_action("file:///x", o, n);
+            assert_eq!(apply(o, &action), n, "{o:?} -> {n:?}");
+        }
     }
 }

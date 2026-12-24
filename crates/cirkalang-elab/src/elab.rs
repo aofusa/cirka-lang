@@ -486,7 +486,7 @@ pub struct Elab<'r> {
     /// The binders of the program with the places they are written at and
     /// their types, when asked for ([`Elab::record_binders`]); `None`
     /// (the default) costs nothing.
-    binder_log: RefCell<Option<Vec<BinderRec>>>,
+    binder_log: RefCell<Option<(cirka_diagnostics::FileId, Vec<BinderRec>)>>,
 }
 
 fn sp(e: &rast::Expr) -> Span {
@@ -648,19 +648,19 @@ impl<'r> Elab<'r> {
         }
     }
 
-    /// Records the type of every binder that has a place in the source
-    /// (for the language server, FEAT-0311): read with
+    /// Records the type of every binder written in the file `file` (for
+    /// the language server, FEAT-0311): read with
     /// [`Elab::binder_types`] after [`Elab::run`]. It changes nothing the
     /// elaborator computes.
-    pub fn record_binders(&mut self) {
-        *self.binder_log.borrow_mut() = Some(Vec::new());
+    pub fn record_binders(&mut self, file: cirka_diagnostics::FileId) {
+        *self.binder_log.borrow_mut() = Some((file, Vec::new()));
     }
 
     /// The recorded binders, with their types printed in the notation of
     /// their file. Empty unless [`Elab::record_binders`] was called.
     pub fn binder_types(&self) -> Vec<crate::BinderType> {
         let log = self.binder_log.borrow();
-        let Some(log) = log.as_ref() else {
+        let Some((_, log)) = log.as_ref() else {
             return Vec::new();
         };
         let ev = self.ev();
@@ -853,7 +853,8 @@ impl<'r> Elab<'r> {
     ) -> u32 {
         let l = cx.lvl();
         if !span.is_dummy()
-            && let Some(log) = self.binder_log.borrow_mut().as_mut()
+            && let Some((file, log)) = self.binder_log.borrow_mut().as_mut()
+            && span.file == *file
         {
             log.push(BinderRec {
                 span,

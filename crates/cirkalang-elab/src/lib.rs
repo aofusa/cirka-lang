@@ -52,11 +52,15 @@ pub fn elaborate_in(rp: &rast::Program, sm: &SourceMap, every_extern_item: bool)
     elaborate_from(rp, Some(sm), every_extern_item)
 }
 
-/// [`elaborate_in`] that also gives the type of every binder of the source
-/// (`BinderType`), also when the program has errors: for hovers. The
-/// program and the diagnostics are those of [`elaborate_in`].
-pub fn elaborate_recording(rp: &rast::Program, sm: &SourceMap) -> (Elaborated, Vec<BinderType>) {
-    elaborate_core(rp, Some(sm), false, true)
+/// [`elaborate_in`] that also gives the type of every binder written in
+/// the file `file` (`BinderType`), also when the program has errors: for
+/// hovers. The program and the diagnostics are those of [`elaborate_in`].
+pub fn elaborate_recording(
+    rp: &rast::Program,
+    sm: &SourceMap,
+    file: cirka_diagnostics::FileId,
+) -> (Elaborated, Vec<BinderType>) {
+    elaborate_core(rp, Some(sm), false, Some(file))
 }
 
 fn elaborate_from(
@@ -64,20 +68,20 @@ fn elaborate_from(
     sm: Option<&SourceMap>,
     every_extern_item: bool,
 ) -> Elaborated {
-    elaborate_core(rp, sm, every_extern_item, false).0
+    elaborate_core(rp, sm, every_extern_item, None).0
 }
 
 fn elaborate_core(
     rp: &rast::Program,
     sm: Option<&SourceMap>,
     every_extern_item: bool,
-    record: bool,
+    record: Option<cirka_diagnostics::FileId>,
 ) -> (Elaborated, Vec<BinderType>) {
     let mut e = elab::Elab::new(rp);
     e.sources = sm;
     e.every_extern_item = every_extern_item;
-    if record {
-        e.record_binders();
+    if let Some(file) = record {
+        e.record_binders(file);
     }
     e.run();
     let binders = e.binder_types();
