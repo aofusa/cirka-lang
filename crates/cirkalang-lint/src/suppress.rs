@@ -28,7 +28,7 @@ impl Allowed {
     /// Whether `d`, a warning of `r`, is turned off.
     pub(crate) fn silences(&self, r: &Rule, d: &Diagnostic) -> bool {
         let names = |ns: &[&'static str]| ns.iter().any(|n| *n == "all" || *n == r.name);
-        if names(&self.file) {
+        if names(self.file.as_slice()) {
             return true;
         }
         let Some(at) = d.primary_span() else {
@@ -36,7 +36,7 @@ impl Allowed {
         };
         self.ranges
             .iter()
-            .any(|(s, e, ns)| *s <= at.start && at.start <= *e && names(ns))
+            .any(|(s, e, ns)| *s <= at.start && at.start <= *e && names(ns.as_slice()))
     }
 }
 
