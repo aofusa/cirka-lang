@@ -1,0 +1,105 @@
+# syntax=docker/dockerfile:1
+# The toolchain for Windows (x86_64-pc-windows-msvc), cross-built on Linux
+# with cargo-xwin (FEAT-0054, ADR-252, docs/design/15-gpu-and-remote.md §3.2).
+#
+# Built by scripts/build-cross.sh windows, never run: a Windows binary does
+# not run in a Linux container. The last stage `artifact` holds only the
+# files, which the script copies out with `docker create` and `docker cp`
+# (`--output type=local` fails on snap Docker with `lchownat: operation not
+# permitted`).
+#
+# Stages, as in the Dockerfiles of veil-proxy:
+#   tool-builder  cargo-xwin, the Rust toolchain of rust-toolchain.toml with
+#                 the Windows target
+#   cacher        builds a stub crate once, which downloads Microsoft's CRT
+#                 and Windows SDK (about 1 GB) into /xwin-cache. The layer
+#                 depends on this file and rust-toolchain.toml only, so a
+#                 change of the sources does not download them again
+#   builder       builds cirka.exe and achc.exe (and, when asked, the runtime)
+#   artifact      FROM scratch: /cirka.exe /achc.exe [/rt/<triple>/cirka_rt.lib]
+#
+# The workspace has no external crates (only std), so there are no
+# dependencies to build before the sources, which is what the cacher stage
+# does in veil-proxy. The CRT and SDK download is its job here.
+#
+# +crt-static: the C runtime is linked in, so the .exe imports no
+# VCRUNTIME140.dll (not on a bare Windows). scripts/check-cross-artifacts.py
+# checks the import table.
+#
+# Licenses: xwin downloads the Microsoft Visual C++ CRT and the Windows SDK
+# from Microsoft's servers and uses them under Microsoft's terms (cargo-xwin
+# accepts the license on the user's behalf, the same as veil-proxy's image).
+# The files stay in the build cache; they are not in the artifact.
+
+# ==========================================
+# 1. Tool stage
+# ==========================================
+# The same pin as veil-proxy's docker/Dockerfile.windows.
+FROM messense/cargo-xwin:latest@sha256:9856b895265d4966f212228ba64802cf89337e2a2a537aa2533c1b8784cbc81b AS tool-builder
+
+WORKDIR /app
+
+# The toolchain and target of the repository: the channel is read from
+# rust-toolchain.toml, so that there is one place to change it. rustup does
+# not install a pinned toolchain by itself (rustup 1.28 and later).
+COPY rust-toolchain.toml /tmp/rust-toolchain.toml
+RUN channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' /tmp/rust-toolchain.toml)" \
+    && test -n "${channel}" \
+    && rustup toolchain install "${channel}" --profile minimal --target x86_64-pc-windows-msvc \
+    && rm /tmp/rust-toolchain.toml
+
+# cargo-xwin adds this variable to its own flags (as in veil-proxy).
+ENV XWIN_CACHE_DIR=/xwin-cache \
+    CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static" \
+    CARGO_INCREMENTAL=0
+
+# ==========================================
+# 2. The CRT and the Windows SDK
+# ==========================================
+FROM tool-builder AS cacher
+
+WORKDIR /stub
+COPY rust-toolchain.toml /stub/rust-toolchain.toml
+RUN cargo init --name stub --vcs none . \
+    && cargo xwin build --release --target x86_64-pc-windows-msvc \
+    && mkdir -p /xwin-cache
+
+# ==========================================
+# 3. The toolchain
+# ==========================================
+FROM tool-builder AS builder
+
+# The runtime library `cirka_rt.lib` (the staticlib of crates/cirka-runtime)
+# builds only after the runtime is ported to Windows (FEAT-0054, P2C-2 round
+# 2). Until then this stays 0: pass `--build-arg BUILD_RUNTIME=1`
+# (scripts/build-cross.sh windows --runtime) when the port is merged. The
+# flags of the runtime are the ones of scripts/build-runtime.sh for the
+# target; set RUNTIME_RUSTFLAGS to them (empty: the target's flags above).
+ARG BUILD_RUNTIME=0
+ARG RUNTIME_RUSTFLAGS=""
+
+COPY --from=cacher /xwin-cache /xwin-cache
+COPY . /app
+
+# `-p cirka -p achc`: only the compilers. The workspace also holds the
+# runtime (a staticlib) and the test crate, which this stage does not need.
+RUN cargo xwin build --release --locked --target x86_64-pc-windows-msvc -p cirka -p achc \
+    && mkdir -p /out \
+    && cp target/x86_64-pc-windows-msvc/release/cirka.exe target/x86_64-pc-windows-msvc/release/achc.exe /out/
+
+# Disabled until the runtime builds for Windows (see the ARG above).
+RUN if [ "${BUILD_RUNTIME}" = 1 ]; then \
+        if [ -n "${RUNTIME_RUSTFLAGS}" ]; then export RUSTFLAGS="${RUNTIME_RUSTFLAGS}"; fi \
+        && cargo xwin build --release --locked --target x86_64-pc-windows-msvc -p cirka-runtime \
+        && mkdir -p /out/rt/x86_64-pc-windows-msvc \
+        && cp target/x86_64-pc-windows-msvc/release/cirka_rt.lib /out/rt/x86_64-pc-windows-msvc/; \
+    fi
+
+# ==========================================
+# 4. The files
+# ==========================================
+# `docker create` needs an ENTRYPOINT on a scratch image (the container is
+# never started).
+FROM scratch AS artifact
+COPY --from=builder /out/ /
+ENTRYPOINT ["/cirka.exe"]

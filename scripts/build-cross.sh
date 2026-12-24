@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Builds the toolchain (cirka, achc) for Windows or macOS in Docker and copies
+# it out (FEAT-0053, FEAT-0054, ADR-252, docs/design/15-gpu-and-remote.md
+# §3.2). Run on the host (Docker is needed; not inside the dev container).
+#
+#   scripts/build-cross.sh <windows|macos> [--out DIR] [--runtime]
+#
+#   windows   docker/Dockerfile.windows (cargo-xwin):
+#             cirka.exe achc.exe
+#   macos     docker/Dockerfile.macos (cargo-zigbuild, universal2):
+#             cirka achc
+#   --out     where the files go (default docs/artifacts/cross/<os>/, not
+#             in git)
+#   --runtime also build the runtime library (rt/<triple>/cirka_rt.lib or
+#             libcirka_rt.a); the stage is disabled in the Dockerfiles until
+#             the runtime builds for the target (FEAT-0053/0054, P2C-2)
+#
+# `docker build --target artifact`, then `docker create`, `docker cp` and
+# `docker rm`: `--output type=local` fails on snap Docker (`lchownat:
+# operation not permitted`). The image this run tags is removed at the end;
+# nothing else is pruned or removed (the build cache and the other images
+# are the user's).
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+
+usage() {
+    echo "usage: scripts/build-cross.sh <windows|macos> [--out DIR] [--runtime]" >&2
+}
+
+os=""
+out=""
+runtime=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        windows | macos)
+            [ -z "$os" ] || { usage; exit 2; }
+            os="$1"
+            ;;
+        --out)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            out="$2"
+            shift
+            ;;
+        --out=*) out="${1#--out=}" ;;
+        --runtime) runtime=1 ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "build-cross: unknown argument: $1" >&2
+            usage
+            exit 2
+            ;;
+    esac
+    shift
+done
+[ -n "$os" ] || { usage; exit 2; }
+[ -n "$out" ] || out="$root/docs/artifacts/cross/$os"
+
+case "$os" in
+    windows) files=(cirka.exe achc.exe) ;;
+    macos) files=(cirka achc) ;;
+esac
+
+export DOCKER_BUILDKIT=1
+tag="cirka-cross-$os:$$"
+cid=""
+cleanup() {
+    if [ -n "$cid" ]; then
+        docker rm "$cid" >/dev/null 2>&1 || true
+    fi
+    docker rmi "$tag" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+echo "==> docker build docker/Dockerfile.$os (target artifact)"
+docker build \
+    -f "docker/Dockerfile.$os" \
+    --target artifact \
+    --build-arg "BUILD_RUNTIME=$runtime" \
+    -t "$tag" \
+    "$root"
+
+# The files of an older run are replaced, not mixed with the new ones. Only
+# the files this script makes are removed: DIR may be a directory of the
+# user's.
+mkdir -p "$out"
+for f in "${files[@]}"; do
+    rm -f "${out:?}/$f"
+done
+rm -rf "${out:?}/rt"
+cid="$(docker create "$tag")"
+for f in "${files[@]}"; do
+    docker cp "$cid:/$f" "$out/$f"
+done
+if [ "$runtime" = 1 ]; then
+    docker cp "$cid:/rt" "$out/rt"
+fi
+
+echo "==> $out"
+ls -l "$out"
