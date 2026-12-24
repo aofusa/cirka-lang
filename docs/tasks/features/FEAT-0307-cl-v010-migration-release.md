@@ -1,6 +1,6 @@
 # FEAT-0307: v0.1.0 構文: 健全性の修正・ライブラリとテストの v2 への移行・v0.1.0 への版上げ (Phase 1-4)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2 第二段階 (CirkaLang v0.1.0 以降)
 - 優先度: P1
@@ -35,21 +35,24 @@ Phase 1-3 のレビュー (Antigravity) の Phase 1-4 の指示に従う。
 - [x] 項目 2: §9.1 の未決事項 8・9・10・12・19・22・23・25・27〜32・34・35 と FEAT-0300 のメモ (BUG-0050 の終了コード) を確定し、
       ADR の表と §9.1 に記録する。18・26・33 は v0.1.X に送り、`spec-v0.1.0.md` の対象外に書く
       (根拠: ADR-151〜ADR-179 (00-overview.md)、12-cirkalang.md §9.1 の設計判断 34〜45、spec-v0.1.0.md §10・§11)
-- [ ] 項目 3: v2 への移行と既定の切替
+- [x] 項目 3: v2 への移行と既定の切替
   - [x] 標準ライブラリ (28 ファイル) を v2 に書き換える。`vulkan/Vulkan/Sys.cirka` は `cirka bindgen --syntax=v2` で作り直し、
         legacy の版と宣言と型が一致することを確かめる。残りは `cirka fmt --to-v2` で変換する。`LIBRARY_SYNTAX` を v2 にする
         (根拠: 625295b。メモ「項目 3: ライブラリの v2 移行」。`Vulkan/Sys.cirka` は 30,826 行、宣言と型の一致は `bindgen_system_headers`)
   - [x] 既定の構文 (`Syntax::DEFAULT`) を v2 にする。`cirka.toml` の `edition = "0.1.0"` と `syntax = "legacy"` を確かめる (根拠: c7ded8c (M3)、0a92550 (V1、`edition = "0.1.0"` の検査と案内)。下の「既定の構文の切り替え (M3)」)
-  - [ ] ベンチ (13 題材) を v2 に書き換え、出力の一致と `main` との `-O2` の LLVM IR を比べる
+  - [x] ベンチ (13 題材) を v2 に書き換え、出力の一致と `main` との `-O2` の LLVM IR を比べる
+        (根拠: 7e20677 の 13 題材のゲート (bench-report.md「CirkaLang v0.1.0」)で、出力は全行で `main` と一致し、`-O2` の LLVM IR の差分は全行で 0 行)
   - [x] legacy のテストは legacy の構文の明示で残し、主なテストとパッケージのテストを v2 に移す (根拠: 下の「テストの変換 (M4)」)
-- [ ] 項目 4: 版を 0.1.0 に上げる。`spec-v0.1.0.md`、`tests/workspace.rs`、`CHANGELOG.md`、`bench-report.md`、チケットの同期
-- [ ] 項目 5: 性能
+- [x] 項目 4: 版を 0.1.0 に上げる。`spec-v0.1.0.md`、`tests/workspace.rs`、`CHANGELOG.md`、`bench-report.md`、チケットの同期
+- [x] 項目 5: 性能
   - [x] BUG-0111・BUG-0112・BUG-0113 を評価し、安全で効果の大きいものは直して前後を計測する
         (根拠: BUG-0111 は e9c36de で直し、前後を計測した (メモ「BUG-0111」)。BUG-0112・BUG-0113 は直さず v0.1.X に送った (メモ「項目 5: BUG-0112・BUG-0113 の評価」))
-  - [ ] 13 題材の `-O2` のベンチ (Docker のリリースビルドで `main` と交互に 3 回以上)。対 `main` の時間の比 ≤ 1.05
+  - [x] 13 題材の `-O2` のベンチ (Docker のリリースビルドで `main` と交互に 3 回以上)。対 `main` の時間の比 ≤ 1.05
         (超えた題材は LLVM IR の差分 0 行か callgrind の命令数の比 ≤ 1.02 で示す)、G3 の維持、出力の一致とリーク 0
-  - [ ] v2 で作り直した `Vulkan/Sys.cirka` (約 2 万行) の `cirka check` (none / use) を `main` と比べる (≤ 1.10)。
+        (根拠: 7e20677 の 13 題材のゲート (bench-report.md「CirkaLang v0.1.0」)。6 回の交互で、時間の比の最大は 1.322 (string-split) で、1.05 を超えた 4 題材は IR の差分 0 行・callgrind の比 1.0000〜1.0002 で通った。G3 は 13 題材すべてで満たした (届かなかった 4 行は 12 回の再計測で満たした)。出力は一致、リークは 0。計測中、ほかの VM が動いていた (時間の比にはばらつきが乗る)。最後のコミット bb451a2 との差は推敲器だけで、671 件の比較で生成物は同じ)
+  - [x] v2 で作り直した `Vulkan/Sys.cirka` (約 2 万行) の `cirka check` (none / use) を `main` と比べる (≤ 1.10)。
         `cirka fmt --check` の時間とピーク RSS を記録する (未決事項 32 の根拠)
+        (根拠: bb451a2 で none 1.070・use 1.025 (限度 1.10)、use の callgrind 1.026。最初の計測 (7e20677) は use 1.177 で落ち、BUG-0126 で直した。`cirka fmt --check` は 1.359 秒、ピーク RSS 79 MB。bench-report.md「`Vulkan/Sys.cirka` のゲート」)
 
 ## 受け入れ条件
 
@@ -61,9 +64,10 @@ Phase 1-3 のレビュー (Antigravity) の Phase 1-4 の指示に従う。
       (根拠: M4 で残した legacy のソース 152 が `-- syntax: legacy` の印で CI の run 51035248357 (7e20677、試験の 9 ジョブを含む全 13 ジョブが成功。cargo のテスト 1007・ハーネス 2466 件、失敗 0) で通る)
 - [x] `cirka --version` が `CirkaLang v0.1.0` を表示し、`spec-v0.1.0.md` が `tests/workspace.rs` の検査を通る
       (根拠: `tests/workspace.rs` の `versions` (`starts_with("CirkaLang v0.1.")`) と仕様の検査が CI の run 51035248357 (7e20677、試験の 9 ジョブを含む全 13 ジョブが成功。cargo のテスト 1007・ハーネス 2466 件、失敗 0) で通る。版上げは 0a92550 (V1))
-- [ ] 13 題材のベンチのゲートと `Vulkan/Sys.cirka` のゲートを通る
+- [x] 13 題材のベンチのゲートと `Vulkan/Sys.cirka` のゲートを通る
+      (根拠: 13 題材はすべて通った (時間の比の最大 1.322 は IR の差分 0 行で通過)。Vulkan は none 1.070・use 1.025 で ≤ 1.10。bench-report.md「CirkaLang v0.1.0」)
 - [x] テストを追加し `scripts/ci.sh` が通る
-      (根拠: `scripts/ci.sh` の段階を分けた GitHub CI (FEAT-1036。ローカルの Docker と件数が一致することを確かめて切り替えた) の CI の run 51035248357 (7e20677、試験の 9 ジョブを含む全 13 ジョブが成功。cargo のテスト 1007・ハーネス 2466 件、失敗 0)。fmt・clippy、TSan・Vulkan・OpenBLAS・Z3 の試験が走った)
+      (根拠 (最終): GitHub CI の run 51152652665 (bb451a2、全ジョブが成功。ハーネス 2466 件が成功・失敗 0・スキップ 15、cargo のテスト 1016 件が成功・失敗 0・無視 4)。7e20677 は下のとおり。`scripts/ci.sh` の段階を分けた GitHub CI (FEAT-1036。ローカルの Docker と件数が一致することを確かめて切り替えた) の CI の run 51035248357 (7e20677、試験の 9 ジョブを含む全 13 ジョブが成功。cargo のテスト 1007・ハーネス 2466 件、失敗 0)。fmt・clippy、TSan・Vulkan・OpenBLAS・Z3 の試験が走った)
 
 ## メモ
 
@@ -925,6 +929,6 @@ BUG-0111 を直した (下)。
 - BUG-0113 (`whnf_params` が積の合流 `UTup` の欄を評価済みと見なさない): 費用は、検索 1 回ごとにタグの判定 1 つと分岐 1 つ、関数が 3 つ増えること。その経路は、D12 の前より
   すでに速い (FEAT-0306 のメモ: `string_search_paths` で確保 −24.7%、CPU 時間 −6.8%)。直すときは、評価済みでない欄を評価済みと見なさないよう解析を慎重に変える必要がある。
 - どちらも共通基盤の Core の解析・簡約 (`crates/cirka-core`、aCHC も使う) を変える。v2 への移行の最中に入れると、移行の前後の性能と IR の差の出どころが分からなくなる。
-- 13 題材の `main` とのゲート (bench-report.md「CirkaLang v0.1.0」) は、2 つを直さなくても `main` から後退していないことを確かめる。結果: <!-- BENCH-FINAL: 13 題材のゲートの結果 (BUG-0112・BUG-0113 を直さなくても後退なし) -->
+- 13 題材の `main` とのゲート (bench-report.md「CirkaLang v0.1.0」) は、2 つを直さなくても `main` から後退していないことを確かめる。結果: 13 題材のゲート (7e20677 で計測) はすべて通り、出力は全行で `main` と一致し、LLVM IR の差分は全行で 0 行だった。直さなくても `main` から後退していない。
 
 spec-v0.1.0.md の対象外 (§11 の「Core の簡約」) と既知の制限 (§12) に書いてある。

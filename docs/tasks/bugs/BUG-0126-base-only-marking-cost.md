@@ -1,6 +1,6 @@
 # BUG-0126: 基の型だけを取るメタ変数の印付けが値を何度も複写し、Vulkan のゲートで推敲が 1.6 倍遅い
 
-- 状態: in-progress
+- 状態: done
 - 重大度: major
 - 発見箇所: FEAT-0307 の Phase 1-4 のゲート (項目 5、Vulkan の `cirka check`)、7e20677
 - 関連: BUG-0081, FEAT-0307, FEAT-0306, FEAT-0255
@@ -67,7 +67,11 @@ BUG-0081 (87f9888) の基の型だけを取るメタ変数 (base-only) の印付
 - [x] 修正
 - [x] 独立した健全性のレビュー (c85577a)
 - [x] callgrind で HEAD/main が 1.05 以下 (Vulkan の `use` の検査、親が測る): 1.025 (legacy)・1.026 (v2)
-- [ ] FEAT-0307 項目 5 の Vulkan のゲートが通る (親が測る)
+- [x] FEAT-0307 項目 5 の Vulkan のゲートが通る
+      (根拠: bb451a2 の `cirka check` の時間の比 (v2 / `main`、3 回の交互の中央値) は none 1.070・use 1.025 で、限度 1.10 以下。use の callgrind の命令数の比は
+      1.026 (legacy も 1.026、10,664,743,239 と 10,665,182,756 に対し `main` は 10,394,317,788 Ir)。7e20677 の最初の計測は use 1.177 で落ち、callgrind は 1.190 だった。
+      計測中、ほかの VM が同じ計算機で動いていたため時間の比にはばらつきが乗るが、判定は負荷で変わらない callgrind の比にも支えられている。
+      bb451a2 と 7e20677 の生成物の同一性の確認 (671 件が同じ、違いは 0)。bench-report.md「`Vulkan/Sys.cirka` のゲート」)
 
 ## メモ
 
@@ -159,7 +163,7 @@ base-only のメタ変数が解かれれば解に印が付く) は、解を書�
 
 ### 残り
 
-- FEAT-0307 項目 5 の Vulkan のゲート (実時間) は、feat/cl-v010-syntax への合流の後に親が測る。
+- FEAT-0307 項目 5 の Vulkan のゲート (実時間) は、feat/cl-v010-syntax への合流の後に測り、通った (修正の項の最後の項目)。
 - 小さな新しいコスト (`Cxt::clone` 39 M、`Ev::unalias` 15 M、`Ev::refinement` 13 M、
   `Elab::iterate_variances` 12 M、`Ev::refinements` 10 M、合わせて約 0.09 G Ir、main の 0.9%) は直していない。
   `refinements` の先頭の `force(ty.clone())` は所有した値を返すために要る複写で、明らかに省けるものでは

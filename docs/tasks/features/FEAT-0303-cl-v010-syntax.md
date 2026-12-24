@@ -1,6 +1,6 @@
 # FEAT-0303: CirkaLang v0.1.0 の AI-First 構文 (表層構文の刷新)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2 第二段階 (CirkaLang v0.1.0 以降)
 - 優先度: P1
@@ -27,14 +27,17 @@ v2 の `requires` を関数全体の事前条件に)。v0.1.0 への版上げ (�
       §9.1 の未決事項の確定 (FEAT-0305)
 - [x] Phase 1-3: 健全性の修正 (BUG-0074)・AI 向けの診断の強化と JSON の出力・`cirkalang-fmt` と `cirka fmt --to-v2`・
       `cirka bindgen` の v2 の出力・`cirka test --syntax=v2` の結合テスト (FEAT-0306)。既存の題材の書き換えは Phase 1-4
-- [ ] Phase 1-4: 健全性の修正 (BUG-0080..0082)・ライブラリとテストの v2 への移行・v0.1.0 への版上げ (既定を v2 に、`spec-v0.1.0.md`、
+- [x] Phase 1-4: 健全性の修正 (BUG-0080..0082)・ライブラリとテストの v2 への移行・v0.1.0 への版上げ (既定を v2 に、`spec-v0.1.0.md`、
       `tests/workspace.rs`、CHANGELOG) (FEAT-0307)
 
 ## 受け入れ条件
 
-- [ ] 既存の題材 (parse・run・fail) を v2 の構文で書いたものが同じ結果になる
-- [ ] 移行の間、旧構文 (legacy) のテストが変わらず通る
-- [ ] テストを追加し `scripts/ci.sh` が通る
+- [x] 既存の題材 (parse・run・fail) を v2 の構文で書いたものが同じ結果になる
+      (根拠: 書き直しの前後で bench の 14 本と run の 134 テストの `-O2` の LLVM IR が同じ (差 0 行。FEAT-0307)。13 題材は `main` と出力が一致し IR の差分 0 行 (bench-report.md「CirkaLang v0.1.0」)。GitHub CI の run 51152652665 (bb451a2、全ジョブが成功。ハーネス 2466 件が成功・失敗 0・スキップ 15、cargo のテスト 1016 件が成功・失敗 0・無視 4)で run・fail・verify が通る)
+- [x] 移行の間、旧構文 (legacy) のテストが変わらず通る
+      (根拠: `-- syntax: legacy` の印を付けて残した legacy のテストが、GitHub CI の run 51152652665 (bb451a2、全ジョブが成功。ハーネス 2466 件が成功・失敗 0・スキップ 15、cargo のテスト 1016 件が成功・失敗 0・無視 4)で通る)
+- [x] テストを追加し `scripts/ci.sh` が通る
+      (根拠: GitHub CI の run 51152652665 (bb451a2、全ジョブが成功。ハーネス 2466 件が成功・失敗 0・スキップ 15、cargo のテスト 1016 件が成功・失敗 0・無視 4)。fmt・clippy を含む)
 
 ## メモ
 
@@ -103,5 +106,4 @@ v2 の `requires` を関数全体の事前条件に)。v0.1.0 への版上げ (�
 - Phase 1-4 (FEAT-0307) で legacy にも及んだ変更 (BUG-0072・BUG-0073・BUG-0075・BUG-0080〜BUG-0082・BUG-0114・BUG-0117・BUG-0120・BUG-0121・
   未決事項 25・29 など) と、既定の構文・`edition`・ライブラリ・`cirka bindgen` の既定の出力の変更は、v0.1.0 の CHANGELOG に書いた (Phase 1-2・1-3 のメモの
   項目もそこに統合した)。
-- 未完了 (チェックを付けていない): Phase 1-4 は FEAT-0307 が `in-progress` (版上げ・テストの移行・ゲート・`scripts/ci.sh`)。受け入れ条件の 3 つも、その結果と
-  Phase 1-4 のレビューに依る。
+- 完了: Phase 1-4 は FEAT-0307 が done になり、受け入れ条件の 3 つにも根拠を付けた。

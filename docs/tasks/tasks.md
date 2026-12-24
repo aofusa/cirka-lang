@@ -364,11 +364,11 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0300](features/FEAT-0300-cl-v010-design.md) | 第一段階の評価と CirkaLang v0.1.0 仕様 | in-progress | P1 | 0132, 0263 |
 | [FEAT-0301](features/FEAT-0301-cl-stdlib-design.md) | CirkaLang 標準ライブラリ設計 | todo | P2 | 0300 |
 | [FEAT-0302](features/FEAT-0302-cl-panic-unwind.md) | panic のアンワインドと Drop / Release の実行 (CirkaLang v0.1.0) | todo | P1 | 0040, 0300 |
-| [FEAT-0303](features/FEAT-0303-cl-v010-syntax.md) | CirkaLang v0.1.0 の AI-First 構文 (表層構文の刷新) | in-progress | P1 | 0263 |
+| [FEAT-0303](features/FEAT-0303-cl-v010-syntax.md) | CirkaLang v0.1.0 の AI-First 構文 (表層構文の刷新) | done | P1 | 0263 |
 | [FEAT-0304](features/FEAT-0304-cl-v010-parser-base.md) | v0.1.0 構文: 構文モードの切替・字句・レイアウトのバイパス・v2 パーサの基盤 (Phase 1-1) | done | P1 | 0303 |
 | [FEAT-0305](features/FEAT-0305-cl-v010-resolve-elab-contracts.md) | v0.1.0 構文: 名前解決・推敲・契約・文法の確定 (Phase 1-2) | done | P1 | 0303, 0304 |
 | [FEAT-0306](features/FEAT-0306-cl-v010-diagnostics-fmt.md) | v0.1.0 構文: 健全性の修正・AI 向けの診断・`cirka fmt --to-v2`・bindgen の v2 出力 (Phase 1-3) | done | P1 | 0303, 0305 |
-| [FEAT-0307](features/FEAT-0307-cl-v010-migration-release.md) | v0.1.0 構文: 健全性の修正・ライブラリとテストの v2 への移行・v0.1.0 への版上げ (Phase 1-4) | in-progress | P1 | 0303, 0306 |
+| [FEAT-0307](features/FEAT-0307-cl-v010-migration-release.md) | v0.1.0 構文: 健全性の修正・ライブラリとテストの v2 への移行・v0.1.0 への版上げ (Phase 1-4) | done | P1 | 0303, 0306 |
 | [FEAT-0308](features/FEAT-0308-user-guide.md) | 利用者向けのドキュメント (`docs/guide/`) | todo | P1 | 0307, 0309 |
 | [FEAT-0309](features/FEAT-0309-interp-repl-module-cache.md) | `cirka` / `achc` のビルドなしの実行 (`--interp`)・REPL・モジュールのキャッシュ | todo | P1 | 1035, 0307 |
 
@@ -475,7 +475,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0122](bugs/BUG-0122-v2-diagnostics-legacy-wording.md) | v2 のファイルの診断の文と案内に legacy の書き方 (多重度の数字など) が残る | done | minor | FEAT-0307, FEAT-0306 |
 | [BUG-0123](bugs/BUG-0123-show-string-invalid-utf8.md) | Prelude の `show` が、UTF-8 でない文字列で範囲の外を読み、別のバイトを書く | todo | minor | BUG-0111 |
 | [BUG-0124](bugs/BUG-0124-erased-match-reported-twice.md) | 消去された変数での場合分けが、同じ位置で E0304 を 2 回報告する | todo | minor | BUG-0122 |
-| [BUG-0126](bugs/BUG-0126-base-only-marking-cost.md) | 基の型だけを取るメタ変数の印付けが値を何度も複写し、Vulkan のゲートで推敲が 1.6 倍遅い | in-progress | major | BUG-0081, FEAT-0307, FEAT-0306, FEAT-0255 |
+| [BUG-0126](bugs/BUG-0126-base-only-marking-cost.md) | 基の型だけを取るメタ変数の印付けが値を何度も複写し、Vulkan のゲートで推敲が 1.6 倍遅い | done | major | BUG-0081, FEAT-0307, FEAT-0306, FEAT-0255 |
 | [BUG-0127](bugs/BUG-0127-probe-out-of-fuel-silences-errors.md) | 組の型かどうかを調べる試しの推論が燃料を使い切ると、その定義の残りの誤りが報告されない | done | major | BUG-0069, BUG-0070, BUG-0081 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
