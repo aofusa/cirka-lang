@@ -18,7 +18,7 @@
 
 ## 1. `.hs`: Haskell を GC なしで動かす
 
-普通の Haskell のプログラムが、そのまま動きます。メモリは、参照カウント (Perceus) で管理され、GC はありません。
+Haskell 2010 と対応する拡張で書かれ、付属の `cirka-base` だけを使う Haskell のプログラムが、そのまま動きます (違いは下の表)。メモリは、参照カウント (Perceus) で管理され、GC はありません。
 
 ```hs
 -- Factorials with explicit recursion, an accumulator and a fold.
@@ -63,7 +63,7 @@ achc check fact.hs        # 型と所有権の検査だけ
 
 | 項目 | aCHC |
 |------|------|
-| メモリの回収 | 参照カウント。循環するデータ (`let xs = 1 : xs`) は回収できずリークするので、コンパイル時に警告 `W0401` を出す |
+| メモリの回収 | 参照カウント。循環するデータ (`let xs = 1 : xs`) は既定では回収できずリークするので、コンパイル時に警告 `W0401` を出す (`--cycles=collect` または `achc.toml` の `cycles = "collect"` で、実行時に回収する。`error` でエラーにする) |
 | `performGC`・`Weak` | `performGC` は何もしない。`Weak` は参照カウントに基づく |
 | 非同期例外 (`throwTo`・`timeout`・`killThread`) | 非対応 |
 | `Control.Exception`・`System.IO` のハンドル | 対応 |
@@ -74,7 +74,7 @@ achc check fact.hs        # 型と所有権の検査だけ
 
 ## 2. `.hs` で使える拡張
 
-後期の拡張 (H5) として、型システムの拡張が動きます。いずれも、GHC と同じ書き方です。
+後期の拡張 (H5) として、型システムの拡張が動きます。前期からの `LinearTypes` などと合わせて、次のものが使えます (書き方は GHC と同じ。`LinearTypes` には aCHC の追加 `%0` があります)。
 
 - `LinearTypes` (`%1 ->`、多重度の多相 `%m ->`)
 - `GADTs`・`ExistentialQuantification`・`RankNTypes`
@@ -249,7 +249,6 @@ Pair "one" 1
 ```hs
 {-# LANGUAGE LinearTypes #-}
 {-# LANGUAGE KindSignatures #-}
--- ghc: skip
 -- Linear-only types (FEAT-0121): Unique, a user-declared `LType`, the kind
 -- of a data type with a linear-only field, U-Arg and linear binders.
 module Main where
@@ -315,7 +314,6 @@ main = do
 ```hs
 {-# LANGUAGE LinearTypes #-}
 {-# LANGUAGE KindSignatures #-}
--- ghc: skip
 -- RAII with Drop / Release (FEAT-0122): `release` is inserted at the end of
 -- the IO block, in reverse binding order; `drop` where a value is left
 -- unused (Unique has an implicit Drop).
@@ -385,8 +383,6 @@ release main
 ```hs
 {-# LANGUAGE LinearTypes #-}
 {-# LANGUAGE RankNTypes #-}
--- ghc: skip
--- max-array-copies: 0
 -- Borrows (FEAT-0124): reading through a shared borrow, writing in place
 -- through an exclusive one, nested borrows; the owner comes back unchanged
 -- in identity (no copy). A shareable result is returned in `Ur`.
@@ -604,7 +600,7 @@ main = return ()
 | リークだけに関わるもの (`E0302` 使っていない線形値、`E0304` `Release` だけの値を純粋な文脈で捨てた) | 報告しない | 警告 | エラー |
 | メモリ安全に関わるもの (`E0301`・`E0303`・`E0310`・`E0320`) | エラー | エラー | エラー |
 
-- 消費されない線形値も、参照カウントで解放されます。リークだけの診断を緩めても、メモリ安全は損なわれません。
+- 消費されない線形値も、メモリは参照カウントで解放されます (`Release` の資源は閉じられずに残ります)。リークだけの診断を緩めても、メモリ安全は損なわれません。
 - 二重使用・線形専用値の無制限な束縛・借用の脱出は、どの水準でも緩めません。
 - `.chs` と `CirkaOwnership` つきのモジュールは、常に `strict` です。診断は、モジュールごとに決まります。
 
@@ -631,7 +627,7 @@ cycles = "warn"           # warn | error | collect
 ```
 
 ```sh
-achc build            # achc.toml に従ってビルドする
+achc build .          # achc.toml のあるディレクトリを渡すと、それに従ってビルドする
 ```
 
 ## 8. 範囲

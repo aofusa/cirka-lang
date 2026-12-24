@@ -8,7 +8,7 @@ CirkaLang には、2 つの表層構文があります。
 - **legacy** (v0.0.x の構文): Haskell に似た、字下げで構造を決める構文。v0.0.7 までのソースを読むために残してあります。
 
 2 つの構文は同じ AST を作ります。型検査以降は構文を知らないので、同じ意味のプログラムは同じコードになります。
-**意味 (型システム・評価・メモリ管理) は変わりません**。変わるのは書き方と、診断の言葉遣いだけです。
+**意味 (型システム・評価・メモリ管理) は変わりません**。変わるのは書き方と、診断の言葉遣い、名前解決の 2 点 (型の中の宣言していない型変数の扱いと、`impl` の変数の多重度。§3 を参照) だけです。
 
 ## 1. 構文の選び方
 
@@ -44,10 +44,10 @@ CirkaLang には、2 つの表層構文があります。
 | 多重度 | `(0 x : A)`・`(1 x : A)`・`(ω x : A)` | `(erased x : A)`・`(lin x : A)`・`(many x : A)` |
 | 洗練型 | `{x : A \| p}` | `refined(x : A \| p)` |
 | 命題の等式 | `a = b` | `a === b` |
-| 事前条件 | `requires d /= 0` (シグネチャの後) | `requires (p)` (関数の頭)。仮引数の `refined(d : Int \| d /= 0)` にもなる |
+| 事前条件 | `requires d /= 0` (シグネチャの後。最後の明示的な仮引数の洗練) | 同じ意味は仮引数の `refined(d : Int \| d /= 0)`。v2 の `requires (p)` (関数の頭) は関数全体の事前条件で、別の機能 |
 | 事後条件 | `ensures \r => q` | `ensures (r => q)` |
 | 尺度 | 節の後の `decreasing m` | `decreasing (m)` (関数の頭) |
-| 借用 | `borrow x (\r, a => e)` | `borrow x as a in r { e }` |
+| 借用 | `borrow x (\r, a => e)`・糖衣 `borrow x as a in e` (`in` の後は本体) | `borrow x as a in r { e }` (`in` の後は領域の名前) |
 | C の関数 | `extern "C" link "m" where "sym" f : A -> R` | `extern "C" link "m" { fn f(A) -> R = "sym"; }` |
 | 演算子の宣言 | `infixl 6 <+>` | `infixl 6 <+>;` |
 | コメント | `--` と `{- … -}` | `--` だけ |
@@ -313,7 +313,7 @@ fn main() -> IO () {
 
 ### `impl` の変数 (`many`・`implicit`・`erased`)
 
-型の値 (`n : Int`) を `impl` が実行時に使うときは、v2 では `many` と書きます。`implicit` は消去されるからです。
+値を表す変数 (`n : Int` のように、種が値の型の変数) を `impl` が実行時に使うときは、v2 では `many` と書きます。`implicit` は消去されるからです。
 
 legacy:
 
