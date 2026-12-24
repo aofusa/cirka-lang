@@ -1,6 +1,6 @@
 # FEAT-0310: CirkaLang の Linter (`cirkalang-lint` と `cirka lint`)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2 第二段階 (CirkaLang v0.1.0 以降)
 - 優先度: P1
@@ -42,7 +42,9 @@ CirkaLang のソースを静的に調べ、未使用の定義や冗長な書き�
       すべてでパニック 0 と `--fix` の冪等を確かめる。全ジョブの run 51556820295 で通った。L1b の後も CI で確かめ続ける)
 - [x] JSON の出力の修正案を、1 回の操作で適用できる
       (根拠: `lint_cli.rs` の、JSON の編集を 1 回で当てた結果が `--fix` と同じになるテスト。手順は lint.md §7)
-- [ ] テストを追加し `scripts/ci.sh` が通る (CI で確認する)
+- [x] テストを追加し `scripts/ci.sh` が通る (CI で確認する)
+      (根拠: P2A-L1b の最後の全ジョブの run 51575931852 (5f7b084)。cargo のテスト 1089 件が成功・失敗 0・無視 4、
+      ハーネス 2508 件が成功・失敗 0・スキップ 20。CI は `scripts/ci.sh` と同じ段を Docker のイメージで走らせる)
 
 ## メモ
 
@@ -152,3 +154,24 @@ Phase 2A Lane B。外部クレートは使わない。
   小さな Prelude (`PRELUDE` + `CONTRACTS`) は、`requires` の前提 `{0 requires$ : {u$ : () | p}}` と洗練を推敲器が扱うのに要る宣言を持たない。ライブラリの Prelude
   (`lib/cirkalang/core/Prelude.cirka`、`include_str!`) の上で `fixed_and_analyzed_in(REAL, …)` で確かめるようにした (`cirkalang-lower` のテストと同じ手)。
 - `analyze_in` は推敲の誤りを描画して返し、`assert_analyzes` が失敗の文に載せる。legacy の括弧の修正のテストも `fixed_and_analyzed` にした。
+
+#### 確認 (P2A-L1b の完了、2026-12-24)
+
+- CI:
+  - run 51565607960 (3afcc2c。書式・clippy・単体): ビルドは通り、cirkalang-lint 35 件・lint_cli 11 件・lint_sweep 3 件 (lib と bench の警告 0) が成功。
+    clippy の 2 件はラウンド 2 で直した;
+  - run 51569449189 (8df9c51。cirkalang の段も): clippy は通り、cirkalang-run 145 件・verify-pass 25 件・verify-fail 34 件が成功。cirkalang-lint は
+    39 件が成功し、3 件 (契約のテストの型) が落ちた。ラウンド 3 で直した;
+  - run 51572775101 (5f7b084。書式・clippy・単体): すべて成功し、書式の差分もない。cirkalang-lint 42 件・lint_cli 11 件・lint_sweep 3 件;
+  - 全ジョブの run 51575931852 (5f7b084、この単位の最後): cargo のテスト 1089 件が成功・失敗 0・無視 4、ハーネス 2508 件が成功・
+    失敗 0・スキップ 20。
+- レビュー (読むだけ):
+  - 最初のレビュー (2 つの観点と反証):
+    - blocker 2 件: legacy の桁をずらす修正 (W1408 の `do` の削除・W1407 の括弧の削除。P2A-L1 の W1402 の改名も同じ);
+    - minor: `((a) : Type) -> a`・テスト・文書;
+    - nit 1 件: `requires (True)` の削除で後ろの節が接する。
+    - 網羅の観点の major は、反証で nit になった。
+  - 2 回目 (確認): 指摘はすべて解消した。
+    - nit 1 件 (1 行のブロックで慎重すぎる) は残す。
+    - minor 1 件 (修正のテストの 1 つが推敲で読み直していない) をラウンド 3 で直した。主セッションが差分と run 51572775101 で確かめた。
+- 受け入れ条件をすべて満たしたので、このチケットを done にする。
