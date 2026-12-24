@@ -130,6 +130,48 @@ pub enum Op {
         a: Reg,
         b: Reg,
     },
+    // f64 arithmetic and comparisons (FEAT-1035: through `Bin`, each was a
+    // second dispatch on the primitive and both readings of each operand).
+    AddF {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    SubF {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    MulF {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    DivF {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    LtF {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    LeF {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    GtF {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
+    GeF {
+        dst: Reg,
+        a: Reg,
+        b: Reg,
+    },
     /// Another binary primitive that cannot fail ([`pure_binary`]).
     Bin {
         prim: Prim,
@@ -461,6 +503,11 @@ struct FnState {
     loc: (u32, u32),
     /// Instructions whose targets are block indices still (to patch).
     jumps: Vec<usize>,
+    /// The index of the function in `Module::funcs`.
+    fi: u32,
+    /// Whether a tail call of the function itself may become a jump to
+    /// the entry (its entry block has no parameters).
+    self_loop: bool,
 }
 
 impl FnState {
@@ -606,6 +653,8 @@ impl Compiler<'_> {
         let nvars = f.var_names.len();
         let mut st = FnState {
             tokens: vec![false; nvars],
+            fi: self.func(&f.name)?,
+            self_loop: f.blocks.first().is_some_and(|b| b.params.is_empty()),
             ..FnState::default()
         };
         st.out.nregs = nvars as u32;
@@ -686,16 +735,14 @@ impl Compiler<'_> {
                     && vars.iter().zip(os).all(|(v, o)| o.var() == Some(*v)) =>
             {
                 let g = self.func(func)?;
-                let (args, n) = self.call_args(st, g, args);
-                st.emit(Op::TailCall { func: g, args, n });
+                self.tail_call(st, g, args);
                 Ok(true)
             }
             (Instr::Let { var: Some(r), rhs }, Terminator::Ret(Operand::Var(rv))) if r == rv => {
                 match rhs {
                     Rhs::Call { func, args } => {
                         let g = self.func(func)?;
-                        let (args, n) = self.call_args(st, g, args);
-                        st.emit(Op::TailCall { func: g, args, n });
+                        self.tail_call(st, g, args);
                         Ok(true)
                     }
                     Rhs::Apply { clo, args } => {
@@ -712,6 +759,39 @@ impl Compiler<'_> {
             }
             _ => Ok(false),
         }
+    }
+
+    /// A tail call of `g` with the operands `os`. A call of the function
+    /// itself with all its parameters becomes a loop: the parallel moves of
+    /// the arguments to the parameters, the variables of `Func::reset`
+    /// back to 0, and a jump to the entry. That is the interpreter's new
+    /// frame for every register a path may read before writing it (see
+    /// `vm_push`), and a jump takes fuel as a call does (FEAT-1035).
+    fn tail_call(&mut self, st: &mut FnState, g: u32, os: &[Operand]) {
+        let np = st.out.params.len();
+        if st.self_loop && g == st.fi && os.len() >= np {
+            let srcs: Vec<Reg> = os[..np].iter().map(|o| self.operand(st, o)).collect();
+            let moves: Vec<(Reg, Reg)> = st
+                .out
+                .params
+                .iter()
+                .copied()
+                .zip(srcs)
+                .filter(|(d, s)| d != s)
+                .collect();
+            emit_moves(st, &moves);
+            if !st.out.reset.is_empty() {
+                let zero = self.const_reg(st, ConstVal::Int(0));
+                for r in st.out.reset.clone() {
+                    st.emit(Op::Mov { dst: r, src: zero });
+                }
+            }
+            st.jumps.push(st.out.code.len());
+            st.emit(Op::Jump { target: 0 });
+            return;
+        }
+        let (args, n) = self.call_args(st, g, os);
+        st.emit(Op::TailCall { func: g, args, n });
     }
 
     fn instr(&mut self, st: &mut FnState, ins: &Instr) -> Result<(), String> {
@@ -903,6 +983,14 @@ impl Compiler<'_> {
                 Prim::Le => Op::LeI { dst, a, b },
                 Prim::Gt => Op::GtI { dst, a, b },
                 Prim::Ge => Op::GeI { dst, a, b },
+                Prim::FAdd => Op::AddF { dst, a, b },
+                Prim::FSub => Op::SubF { dst, a, b },
+                Prim::FMul => Op::MulF { dst, a, b },
+                Prim::FDiv => Op::DivF { dst, a, b },
+                Prim::FLt => Op::LtF { dst, a, b },
+                Prim::FLe => Op::LeF { dst, a, b },
+                Prim::FGt => Op::GtF { dst, a, b },
+                Prim::FGe => Op::GeF { dst, a, b },
                 prim => Op::Bin { prim, dst, a, b },
             });
             return Ok(());
@@ -981,8 +1069,7 @@ impl Compiler<'_> {
             }
             Terminator::TailCall { func, args } => {
                 let g = self.func(func)?;
-                let (args, n) = self.call_args(st, g, args);
-                st.emit(Op::TailCall { func: g, args, n });
+                self.tail_call(st, g, args);
             }
             Terminator::Panic(msg) => {
                 let k = self.prog.msgs.len() as u32;
@@ -998,26 +1085,33 @@ impl Compiler<'_> {
 
 /// The variables of `f` that some path may read before it defines them,
 /// by a forward analysis of the variables defined on every path (the
-/// parameters at the entry, a block's parameters at its start, and what
-/// each instruction defines). The verifier lets such a variable through
-/// when its count is 0 on every path into a join (BUG-0147); the
-/// interpreter then reads the 0 of a new frame. Unreachable blocks read
-/// nothing.
+/// parameters at the entry, what each instruction defines, and a block's
+/// parameters on the `jump`s to it: only a `jump` writes them, and the
+/// verifier lets the default target of a `switch` have parameters). The
+/// verifier lets such a variable through when its count is 0 on every
+/// path into a join (BUG-0147); the interpreter then reads the 0 of a new
+/// frame. Unreachable blocks read nothing. The sets are bit sets, one word
+/// per 64 variables.
 pub fn maybe_undefined(sigs: &Sigs, f: &Function) -> Vec<Reg> {
     let nvars = f.var_names.len();
     let nb = f.blocks.len();
     if nb == 0 {
         return Vec::new();
     }
-    fn set(d: &mut [bool], v: Var) {
-        if let Some(x) = d.get_mut(v.0 as usize) {
-            *x = true;
+    let words = nvars.div_ceil(64);
+    fn set(d: &mut [u64], v: Var) {
+        let i = v.0 as usize;
+        if let Some(w) = d.get_mut(i / 64) {
+            *w |= 1u64 << (i % 64);
         }
+    }
+    fn has(d: &[u64], i: usize) -> bool {
+        d.get(i / 64).is_some_and(|&w| w & (1u64 << (i % 64)) != 0)
     }
     // Per block: the variables defined on every path to its start (None
     // while no path has reached it).
-    let mut at: Vec<Option<Vec<bool>>> = vec![None; nb];
-    let mut entry = vec![false; nvars];
+    let mut at: Vec<Option<Vec<u64>>> = vec![None; nb];
+    let mut entry = vec![0u64; words];
     for p in &f.params {
         set(&mut entry, p.var);
     }
@@ -1036,20 +1130,24 @@ pub fn maybe_undefined(sigs: &Sigs, f: &Function) -> Vec<Reg> {
                 set(&mut d, *v);
             }
         }
+        let jump = matches!(blk.term, Terminator::Jump(..));
         for t in blk.term.successors() {
             let t = t.0 as usize;
             if t >= nb {
                 continue;
             }
             let mut td = d.clone();
-            for v in &f.blocks[t].params {
-                set(&mut td, *v);
+            if jump {
+                for v in &f.blocks[t].params {
+                    set(&mut td, *v);
+                }
             }
             if let Some(cur) = &mut at[t] {
                 let mut changed = false;
                 for (c, n) in cur.iter_mut().zip(&td) {
-                    if *c && !*n {
-                        *c = false;
+                    let both = *c & *n;
+                    if both != *c {
+                        *c = both;
                         changed = true;
                     }
                 }
@@ -1062,11 +1160,11 @@ pub fn maybe_undefined(sigs: &Sigs, f: &Function) -> Vec<Reg> {
             }
         }
     }
-    let mut reset = vec![false; nvars];
-    let mut read = |d: &[bool], v: Var| {
+    let mut reset = vec![0u64; words];
+    let mut read = |d: &[u64], v: Var| {
         let i = v.0 as usize;
-        if i < nvars && !d[i] {
-            reset[i] = true;
+        if i < nvars && !has(d, i) {
+            set(&mut reset, v);
         }
     };
     for (b, blk) in f.blocks.iter().enumerate() {
@@ -1088,7 +1186,7 @@ pub fn maybe_undefined(sigs: &Sigs, f: &Function) -> Vec<Reg> {
     }
     let params: Vec<Reg> = f.params.iter().map(|p| p.var.0).collect();
     (0..nvars as Reg)
-        .filter(|&r| reset[r as usize] && !params.contains(&r))
+        .filter(|&r| has(&reset, r as usize) && !params.contains(&r))
         .collect()
 }
 
@@ -1347,6 +1445,34 @@ entry:
         let x = f.var_names.iter().position(|v| v == "x").unwrap() as Reg;
         assert_eq!(func(&m, &p, "f").reset, vec![x]);
         assert!(func(&m, &p, "main").reset.is_empty());
+    }
+
+    /// A block parameter is defined on a `jump` to the block, not on the
+    /// edge from a `switch`'s default (BUG-0147); a tail call of the
+    /// function itself becomes moves, the reset and a jump to the entry.
+    #[test]
+    fn switch_default_parameters_and_self_tail_calls() {
+        let (m, p) = compiled(
+            "fn f(n: i64, acc: i64) -> i64 {\nentry:\n  let c = prim eq(n, 0)\n  switch c { 1 => s, default => a }\na:\n  let x0 = prim mul(n, 10)\n  jump j(x0)\ns:\n  switch c { 0 => a, default => j }\nj(x: i64):\n  let r = prim add(acc, x)\n  let z = prim eq(n, 0)\n  switch z { 1 => out, default => again }\nout:\n  ret r\nagain:\n  let n1 = prim sub(n, 1)\n  tailcall f(n1, r)\n}\nfn main() -> i64 {\nentry:\n  let a = call f(1, 0)\n  ret a\n}\n",
+        );
+        let src = &m.funcs[m.func_index()["f"]];
+        let x = src.var_names.iter().position(|v| v == "x").unwrap() as Reg;
+        let f = func(&m, &p, "f");
+        assert_eq!(f.reset, vec![x]);
+        assert!(!f.code.iter().any(|o| matches!(o, Op::TailCall { .. })));
+        let back = f
+            .code
+            .iter()
+            .rposition(|o| matches!(o, Op::Jump { target: 0 }))
+            .expect("a jump to the entry");
+        assert!(
+            matches!(f.code[back - 1], Op::Mov { dst, .. } if dst == x),
+            "{:?}",
+            f.code
+        );
+        // `main` calls another function: a real tail call.
+        let main = func(&m, &p, "main");
+        assert!(matches!(main.code[..], [Op::TailCall { n: 2, .. }]));
     }
 
     /// Names resolve to indices; an unknown function is an error.

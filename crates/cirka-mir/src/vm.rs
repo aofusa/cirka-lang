@@ -21,21 +21,18 @@ use crate::ir::*;
 use std::rc::Rc;
 
 /// A program compiled and linked to a machine: the bytecode and, per
-/// function, its initial frame (constants in their registers).
+/// function, its constant registers and their values (what a new frame
+/// gets, with the parameters and `Func::reset`).
 pub struct Image {
     prog: Program,
-    inits: Vec<Vec<Val>>,
-    /// Per function: its constant registers and their values (what a tail
-    /// call into it writes into the frame it reuses).
     consts: Vec<Vec<(usize, Val)>>,
 }
 
-/// Puts the constants of `prog` in initial frames: static strings,
-/// constructors without fields and the objects of globals, made once.
+/// Links the constants of `prog` to values: static strings, constructors
+/// without fields and the objects of globals, made once.
 fn link(it: &mut Interp<'_>, prog: Program) -> Result<Image, String> {
     let strings: Vec<u32> = prog.strings.iter().map(|s| it.string(s)).collect();
     let mut globals: Vec<Option<u32>> = vec![None; prog.globals.len()];
-    let mut inits = Vec::with_capacity(prog.funcs.len());
     let mut consts = Vec::with_capacity(prog.funcs.len());
     for f in &prog.funcs {
         let mut init = vec![Val::I(0); f.nregs as usize];
@@ -68,13 +65,8 @@ fn link(it: &mut Interp<'_>, prog: Program) -> Result<Image, String> {
                 .map(|(r, _)| (*r as usize, init[*r as usize]))
                 .collect(),
         );
-        inits.push(init);
     }
-    Ok(Image {
-        prog,
-        inits,
-        consts,
-    })
+    Ok(Image { prog, consts })
 }
 
 /// Compiles and runs `main` on the VM, on a thread with a large stack (as
@@ -116,52 +108,25 @@ enum Flow {
     Tail(usize),
 }
 
-/// The size of a frame's register window: the most registers a function
-/// may have on the VM ([`fits`]). The register file always extends at
-/// least this far past the base of every active frame, so that a frame's
-/// registers are a fixed-size array indexed by a masked register number,
-/// which needs no bounds check (FEAT-1035, round 2 of P2A-VM4).
-const WINDOW: usize = 1 << 16;
-
-/// Whether every function of `prog` fits the register window; otherwise
-/// `execute` runs the program on the interpreter.
-pub(super) fn fits(prog: &Program) -> bool {
-    prog.funcs.iter().all(|f| f.nregs as usize <= WINDOW)
-}
-
-/// The register window of the frame at `base`: one range check for all
-/// the register accesses of an instruction.
-#[inline(always)]
-fn window(regs: &mut [Val], base: usize) -> &mut [Val; WINDOW] {
-    (&mut regs[base..base + WINDOW])
-        .try_into()
-        .expect("register window")
-}
-
-/// [`window`] for reading.
-#[inline(always)]
-fn window_ref(regs: &[Val], base: usize) -> &[Val; WINDOW] {
-    (&regs[base..base + WINDOW])
-        .try_into()
-        .expect("register window")
-}
-
-/// A register's index in a window. The mask changes nothing (no function
-/// that runs on the VM has more registers than the window) and lets the
-/// compiler drop the bounds check.
-#[inline(always)]
-fn ix(r: Reg) -> usize {
-    r as usize & (WINDOW - 1)
-}
-
 impl Interp<'_> {
+    /// Register `r` of the frame at `base`, the top frame (`vm_top` is its
+    /// end; above it lie old frames, so a register number past the frame,
+    /// a compiler bug, is caught in debug builds only).
     #[inline(always)]
     fn reg(&self, base: usize, r: Reg) -> Val {
+        debug_assert!(
+            base + (r as usize) < self.vm_top,
+            "register {r} past the frame"
+        );
         self.regs[base + r as usize]
     }
 
     #[inline(always)]
     fn set_reg(&mut self, base: usize, r: Reg, v: Val) {
+        debug_assert!(
+            base + (r as usize) < self.vm_top,
+            "register {r} past the frame"
+        );
         self.regs[base + r as usize] = v;
     }
 
@@ -173,10 +138,9 @@ impl Interp<'_> {
 
     /// The values of the operand list `args..args+n` of `f`.
     fn vals(&self, f: &bytecode::Func, base: usize, args: u32, n: u32) -> Vec<Val> {
-        let w = window_ref(&self.regs, base);
         f.pool[args as usize..(args + n) as usize]
             .iter()
-            .map(|&r| w[ix(r)])
+            .map(|&r| self.reg(base, r))
             .collect()
     }
 
@@ -199,28 +163,43 @@ impl Interp<'_> {
     pub(super) fn vm_enter(&mut self, img: &Image, fi: usize, args: Vec<Val>) -> R<Rets> {
         self.tick()?;
         let base = self.vm_push(img, fi);
-        let w = window(&mut self.regs, base);
         for (p, a) in img.prog.funcs[fi].params.iter().zip(args) {
-            w[ix(*p)] = a;
+            self.regs[base + *p as usize] = a;
         }
         let r = self.exec(img, fi, base);
         self.vm_top = base;
         r
     }
 
-    /// Puts a new frame of function `fi` (its initial frame) on top of the
-    /// register file and returns its base. The file keeps a window's worth
-    /// of registers past the base (`WINDOW`); the caller pops the frame by
-    /// setting `vm_top` back to the base.
-    #[inline(always)]
+    /// Puts a frame of function `fi` on top of the register file (at
+    /// `vm_top`) and returns its base; the caller writes the parameters
+    /// and pops the frame by setting `vm_top` back to the base.
+    ///
+    /// Only the constant registers and the variables that some path may
+    /// read before defining them (`Func::reset`, set to 0 as the
+    /// interpreter's new frame has them) are written, not the whole frame:
+    /// the other registers hold what older frames left there, and no path
+    /// reads them before writing them. That is what `maybe_undefined`
+    /// computes for the variables; the scratch registers of parallel moves
+    /// and the register of unused results are written before they are read,
+    /// and the cleanup sets of exceptions name only variables that hold
+    /// references, which the verifier requires on every path into a join
+    /// (FEAT-1035: copying the whole initial frame was a `memcpy` per call).
+    #[inline]
     fn vm_push(&mut self, img: &Image, fi: usize) -> usize {
         let base = self.vm_top;
-        let init = &img.inits[fi];
-        if self.regs.len() < base + WINDOW {
-            self.regs.resize(base + WINDOW, Val::I(0));
+        let f = &img.prog.funcs[fi];
+        let top = base + f.nregs as usize;
+        if self.regs.len() < top {
+            self.regs.resize(top, Val::I(0));
         }
-        self.regs[base..base + init.len()].copy_from_slice(init);
-        self.vm_top = base + init.len();
+        for &(r, v) in &img.consts[fi] {
+            self.regs[base + r] = v;
+        }
+        for &r in &f.reset {
+            self.regs[base + r as usize] = Val::I(0);
+        }
+        self.vm_top = top;
         base
     }
 
@@ -239,13 +218,9 @@ impl Interp<'_> {
         let callee = &img.prog.funcs[g as usize];
         let nb = self.vm_push(img, g as usize);
         let pool = &f.pool[args as usize..(args + n) as usize];
-        // The caller's frame lies below the callee's: split there, so that
-        // each side is one window (or slice) with one range check.
-        let (lo, hi) = self.regs.split_at_mut(nb);
-        let caller = &lo[base..];
-        let w: &mut [Val; WINDOW] = (&mut hi[..WINDOW]).try_into().expect("register window");
         for (&p, &r) in callee.params.iter().zip(pool) {
-            w[ix(p)] = caller[r as usize];
+            let v = self.regs[base + r as usize];
+            self.regs[nb + p as usize] = v;
         }
         let r = self.exec(img, g as usize, nb);
         self.vm_top = nb;
@@ -268,19 +243,21 @@ impl Interp<'_> {
     fn vm_reframe(&mut self, img: &Image, from: usize, g: usize, base: usize) {
         let tmp = std::mem::take(&mut self.vm_tmp);
         let gf = &img.prog.funcs[g];
-        // The window past `base` exists already (the frame being replaced).
-        let w = window(&mut self.regs, base);
         if g != from {
-            self.vm_top = base + gf.nregs as usize;
+            let top = base + gf.nregs as usize;
+            if self.regs.len() < top {
+                self.regs.resize(top, Val::I(0));
+            }
+            self.vm_top = top;
             for &(r, v) in &img.consts[g] {
-                w[r & (WINDOW - 1)] = v;
+                self.regs[base + r] = v;
             }
         }
         for &r in &gf.reset {
-            w[ix(r)] = Val::I(0);
+            self.regs[base + r as usize] = Val::I(0);
         }
         for (p, v) in gf.params.iter().zip(&tmp) {
-            w[ix(*p)] = *v;
+            self.regs[base + *p as usize] = *v;
         }
         self.vm_tmp = tmp;
     }
@@ -289,11 +266,10 @@ impl Interp<'_> {
     fn load_tmp(&mut self, f: &bytecode::Func, base: usize, args: u32, n: u32) {
         let mut tmp = std::mem::take(&mut self.vm_tmp);
         tmp.clear();
-        let w = window_ref(&self.regs, base);
         tmp.extend(
             f.pool[args as usize..(args + n) as usize]
                 .iter()
-                .map(|&r| w[ix(r)]),
+                .map(|&r| self.regs[base + r as usize]),
         );
         self.vm_tmp = tmp;
     }
@@ -321,79 +297,126 @@ impl Interp<'_> {
             pc += 1;
             let r: R<()> = match op {
                 Op::Mov { dst, src } => {
-                    let w = window(&mut self.regs, base);
-                    w[ix(dst)] = w[ix(src)];
+                    let v = self.reg(base, src);
+                    self.set_reg(base, dst, v);
                     Ok(())
                 }
                 Op::AddI { dst, a, b } => {
-                    let w = window(&mut self.regs, base);
-                    w[ix(dst)] = Val::I(w[ix(a)].int().wrapping_add(w[ix(b)].int()));
+                    let v = self
+                        .reg(base, a)
+                        .int()
+                        .wrapping_add(self.reg(base, b).int());
+                    self.set_reg(base, dst, Val::I(v));
                     Ok(())
                 }
                 Op::SubI { dst, a, b } => {
-                    let w = window(&mut self.regs, base);
-                    w[ix(dst)] = Val::I(w[ix(a)].int().wrapping_sub(w[ix(b)].int()));
+                    let v = self
+                        .reg(base, a)
+                        .int()
+                        .wrapping_sub(self.reg(base, b).int());
+                    self.set_reg(base, dst, Val::I(v));
                     Ok(())
                 }
                 Op::MulI { dst, a, b } => {
-                    let w = window(&mut self.regs, base);
-                    w[ix(dst)] = Val::I(w[ix(a)].int().wrapping_mul(w[ix(b)].int()));
+                    let v = self
+                        .reg(base, a)
+                        .int()
+                        .wrapping_mul(self.reg(base, b).int());
+                    self.set_reg(base, dst, Val::I(v));
                     Ok(())
                 }
                 Op::EqI { dst, a, b } => {
-                    let w = window(&mut self.regs, base);
-                    w[ix(dst)] = Val::I((w[ix(a)].int() == w[ix(b)].int()) as i64);
+                    let v = self.reg(base, a).int() == self.reg(base, b).int();
+                    self.set_reg(base, dst, Val::I(v as i64));
                     Ok(())
                 }
                 Op::NeI { dst, a, b } => {
-                    let w = window(&mut self.regs, base);
-                    w[ix(dst)] = Val::I((w[ix(a)].int() != w[ix(b)].int()) as i64);
+                    let v = self.reg(base, a).int() != self.reg(base, b).int();
+                    self.set_reg(base, dst, Val::I(v as i64));
                     Ok(())
                 }
                 Op::LtI { dst, a, b } => {
-                    let w = window(&mut self.regs, base);
-                    w[ix(dst)] = Val::I((w[ix(a)].int() < w[ix(b)].int()) as i64);
+                    let v = self.reg(base, a).int() < self.reg(base, b).int();
+                    self.set_reg(base, dst, Val::I(v as i64));
                     Ok(())
                 }
                 Op::LeI { dst, a, b } => {
-                    let w = window(&mut self.regs, base);
-                    w[ix(dst)] = Val::I((w[ix(a)].int() <= w[ix(b)].int()) as i64);
+                    let v = self.reg(base, a).int() <= self.reg(base, b).int();
+                    self.set_reg(base, dst, Val::I(v as i64));
                     Ok(())
                 }
                 Op::GtI { dst, a, b } => {
-                    let w = window(&mut self.regs, base);
-                    w[ix(dst)] = Val::I((w[ix(a)].int() > w[ix(b)].int()) as i64);
+                    let v = self.reg(base, a).int() > self.reg(base, b).int();
+                    self.set_reg(base, dst, Val::I(v as i64));
                     Ok(())
                 }
                 Op::GeI { dst, a, b } => {
-                    let w = window(&mut self.regs, base);
-                    w[ix(dst)] = Val::I((w[ix(a)].int() >= w[ix(b)].int()) as i64);
+                    let v = self.reg(base, a).int() >= self.reg(base, b).int();
+                    self.set_reg(base, dst, Val::I(v as i64));
+                    Ok(())
+                }
+                Op::AddF { dst, a, b } => {
+                    let v = self.reg(base, a).float() + self.reg(base, b).float();
+                    self.set_reg(base, dst, Val::F(v));
+                    Ok(())
+                }
+                Op::SubF { dst, a, b } => {
+                    let v = self.reg(base, a).float() - self.reg(base, b).float();
+                    self.set_reg(base, dst, Val::F(v));
+                    Ok(())
+                }
+                Op::MulF { dst, a, b } => {
+                    let v = self.reg(base, a).float() * self.reg(base, b).float();
+                    self.set_reg(base, dst, Val::F(v));
+                    Ok(())
+                }
+                Op::DivF { dst, a, b } => {
+                    let v = self.reg(base, a).float() / self.reg(base, b).float();
+                    self.set_reg(base, dst, Val::F(v));
+                    Ok(())
+                }
+                Op::LtF { dst, a, b } => {
+                    let v = self.reg(base, a).float() < self.reg(base, b).float();
+                    self.set_reg(base, dst, Val::I(v as i64));
+                    Ok(())
+                }
+                Op::LeF { dst, a, b } => {
+                    let v = self.reg(base, a).float() <= self.reg(base, b).float();
+                    self.set_reg(base, dst, Val::I(v as i64));
+                    Ok(())
+                }
+                Op::GtF { dst, a, b } => {
+                    let v = self.reg(base, a).float() > self.reg(base, b).float();
+                    self.set_reg(base, dst, Val::I(v as i64));
+                    Ok(())
+                }
+                Op::GeF { dst, a, b } => {
+                    let v = self.reg(base, a).float() >= self.reg(base, b).float();
+                    self.set_reg(base, dst, Val::I(v as i64));
                     Ok(())
                 }
                 Op::Bin { prim, dst, a, b } => {
-                    let w = window(&mut self.regs, base);
-                    let (x, y) = (w[ix(a)], w[ix(b)]);
-                    w[ix(dst)] = num(bytecode::eval_binary(
+                    let (x, y) = (self.reg(base, a), self.reg(base, b));
+                    let v = num(bytecode::eval_binary(
                         prim,
                         x.int(),
                         y.int(),
                         x.float(),
                         y.float(),
                     ));
+                    self.set_reg(base, dst, v);
                     Ok(())
                 }
                 Op::Un { prim, dst, a } => {
-                    let w = window(&mut self.regs, base);
-                    let x = w[ix(a)];
-                    w[ix(dst)] = num(bytecode::eval_unary(prim, x.int(), x.float()));
+                    let x = self.reg(base, a);
+                    let v = num(bytecode::eval_unary(prim, x.int(), x.float()));
+                    self.set_reg(base, dst, v);
                     Ok(())
                 }
                 Op::Prim { prim, dst, args, n } => {
                     let mut buf = [Val::I(0); 3];
-                    let w = window_ref(&self.regs, base);
-                    let pool = &f.pool[args as usize..(args + n) as usize];
-                    for (b, &r) in buf.iter_mut().zip(pool) {
-                        *b = w[ix(r)];
+                    for k in 0..n as usize {
+                        buf[k] = self.reg(base, f.pool[args as usize + k]);
                     }
                     let r = match self.vm_fast_prim(prim, &buf) {
                         Some(r) => r,
@@ -632,7 +655,7 @@ impl Interp<'_> {
         self.live += 1;
         self.stats.max_live = self.stats.max_live.max(self.live);
         let pool = &f.pool[args as usize..(args + n) as usize];
-        let w = window_ref(&self.regs, base);
+        let regs = &self.regs;
         if let Some(p) = self.free_slots.pop() {
             let o = &mut self.heap[p as usize];
             o.rc = 1;
@@ -645,13 +668,14 @@ impl Interp<'_> {
             } else {
                 o.fields.clear();
             }
-            o.fields.extend(pool.iter().map(|&r| w[ix(r)]));
+            o.fields
+                .extend(pool.iter().map(|&r| regs[base + r as usize]));
             o.payload = payload;
             o.freed = false;
             o.size = size;
             return p;
         }
-        let fields = pool.iter().map(|&r| w[ix(r)]).collect();
+        let fields = pool.iter().map(|&r| regs[base + r as usize]).collect();
         self.heap.push(Obj {
             rc: 1,
             kind,
@@ -683,7 +707,7 @@ impl Interp<'_> {
                 return fault(format!("use after free of object #{t}"));
             }
             let pool = &f.pool[args as usize..(args + n) as usize];
-            let w = window_ref(&self.regs, base);
+            let regs = &self.regs;
             let o = &mut self.heap[t as usize];
             if o.size != c.size as usize {
                 return fault("reuse token size mismatch");
@@ -692,7 +716,8 @@ impl Interp<'_> {
             o.kind = kind::CON;
             o.tag = c.tag;
             o.fields.clear();
-            o.fields.extend(pool.iter().map(|&r| w[ix(r)]));
+            o.fields
+                .extend(pool.iter().map(|&r| regs[base + r as usize]));
             o.payload = Payload::Con;
             self.stats.reuses += 1;
             return Ok(Val::P(t));
@@ -1446,52 +1471,197 @@ entry:
         assert_eq!((r.stats.allocs, r.stats.reuses, r.leaked), (5, 1, 0));
     }
 
-    /// Deep recursion grows the register file past the window of every
-    /// frame; closures and thunks (calls from the machine) push their
-    /// frames on top of the caller's (FEAT-1035, ADR-233).
+    /// A block parameter that only a `jump` writes is not defined on the
+    /// edge from a `switch`'s default (the verifier lets that target have
+    /// parameters, BUG-0147): after a tail call it reads 0 as in the
+    /// interpreter.
     #[test]
-    fn register_windows_on_deep_recursion() {
+    fn switch_default_into_a_block_with_parameters() {
         let r = same_run(
             r#"
 extern fn cirka_write_i64(i64) -> void
 
-fn sum(n: i64) -> i64 {
+fn f(n: i64, acc: i64) -> i64 {
 entry:
   let c = prim eq(n, 0)
-  switch c { 1 => done, default => more }
-done:
-  ret 0
-more:
-  let n1 = prim sub(n, 1)
-  let s = call sum(n1)
-  let r = prim add(s, n)
+  switch c { 1 => s, default => a }
+a:
+  let x0 = prim mul(n, 10)
+  jump j(x0)
+s:
+  let d = prim eq(n, 0)
+  switch d { 0 => k, default => j }
+k:
+  ret acc
+j(x: i64):
+  let r = prim add(acc, x)
+  let z = prim eq(n, 0)
+  switch z { 1 => out, default => again }
+out:
   ret r
+again:
+  let n1 = prim sub(n, 1)
+  tailcall f(n1, r)
 }
 
 fn main() -> i64 {
 entry:
-  let a = call sum(20000)
+  let a = call f(1, 0)
   let _ = extern cirka_write_i64(a)
   ret 0
 }
 "#,
         )
         .unwrap();
-        assert_eq!(r.stdout, "200010000");
+        assert_eq!(r.stdout, "10");
     }
 
-    /// A function with more registers than the window does not fit: the
-    /// program then runs on the interpreter.
+    /// Deep recursion grows the register file; a new frame lies where
+    /// older frames left values, and a tail call into a function with more
+    /// registers (`g != from`) reaches them: the variables a path may read
+    /// before defining them still read 0.
     #[test]
-    fn functions_larger_than_the_window_do_not_fit() {
-        let mut p = Program::default();
-        p.funcs.push(bytecode::Func {
-            nregs: WINDOW as u32,
-            ..bytecode::Func::default()
-        });
-        assert!(fits(&p));
-        p.funcs[0].nregs += 1;
-        assert!(!fits(&p));
+    fn frames_over_old_registers() {
+        let r = same_run(
+            r#"
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn deep(n: i64) -> i64 {
+entry:
+  let c = prim eq(n, 0)
+  switch c { 1 => done, default => more }
+done:
+  ret 0
+more:
+  let a = prim mul(n, 1000)
+  let b = prim add(a, 7)
+  let d = prim add(b, a)
+  let n1 = prim sub(n, 1)
+  let s = call deep(n1)
+  let r = prim add(s, d)
+  ret r
+}
+
+fn small(n: i64) -> i64 {
+entry:
+  tailcall big(n, 1)
+}
+
+fn big(n: i64, acc: i64) -> i64 {
+entry:
+  let c = prim eq(n, 0)
+  switch c { 1 => skip, default => def }
+def:
+  let x = prim mul(n, 10)
+  jump j
+skip:
+  jump j
+j:
+  let y = prim add(acc, x)
+  let p = prim mul(y, 3)
+  let q = prim sub(p, acc)
+  ret q
+}
+
+fn main() -> i64 {
+entry:
+  let a = call deep(20000)
+  let _ = extern cirka_write_i64(a)
+  let _ = extern cirka_write_char(10)
+  let b = call small(0)
+  let _ = extern cirka_write_i64(b)
+  let _ = extern cirka_write_char(10)
+  let e = call small(4)
+  let _ = extern cirka_write_i64(e)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+"#,
+        )
+        .unwrap();
+        assert_eq!(r.stdout.lines().nth(1), Some("2"));
+        assert_eq!(r.stdout.lines().nth(2), Some("122"));
+    }
+
+    /// `let r = apply c(..); ret r` of a closure reuses the frame
+    /// (`TailApply`, then `vm_reframe`).
+    #[test]
+    fn tail_apply_reuses_the_frame() {
+        let r = same_run(
+            r#"
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+
+fn step(k: ptr @owned, x: ptr @owned) -> ptr {
+entry:
+  let a = proj k Int.I.v
+  let b = proj x Int.I.v
+  drop k
+  drop x
+  let c = prim eq(b, 0)
+  switch c { 1 => done, default => more }
+done:
+  let r1 = alloc Int.I(a)
+  ret r1
+more:
+  let s = prim add(a, b)
+  let b1 = prim sub(b, 1)
+  let k1 = alloc Int.I(s)
+  let x1 = alloc Int.I(b1)
+  let f = mkclosure step(k1)
+  let r2 = apply f(x1)
+  ret r2
+}
+
+fn main() -> i64 {
+entry:
+  let k = alloc Int.I(0)
+  let x = alloc Int.I(100)
+  let r = call step(k, x)
+  let v = proj r Int.I.v
+  drop r
+  let _ = extern cirka_write_i64(v)
+  ret 0
+}
+"#,
+        )
+        .unwrap();
+        assert_eq!(r.stdout, "5050");
+        assert_eq!(r.leaked, 0);
+    }
+
+    /// A large field buffer is not kept in a free slot (`KEEP_FIELDS`): a
+    /// dropped array gives its buffer back, and a slot freed through a
+    /// reuse token (which keeps the buffer) gets a new small one when a
+    /// small object takes it (the branch in `vm_alloc`).
+    #[test]
+    fn large_field_buffers_are_not_kept() {
+        let r = same_run(
+            r#"
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+
+fn main() -> i64 {
+entry:
+  let z = alloc Int.I(3)
+  let a = prim array_new(100, z)
+  drop a
+  let z2 = alloc Int.I(4)
+  let b = prim array_new(100, z2)
+  let tok = drop_reuse b
+  drop tok
+  let y = alloc Int.I(5)
+  let v = proj y Int.I.v
+  drop y
+  let _ = extern cirka_write_i64(v)
+  ret 0
+}
+"#,
+        )
+        .unwrap();
+        assert_eq!(r.stdout, "5");
+        assert_eq!(r.leaked, 0);
     }
 
     /// The fuel stops a loop that never ends.
