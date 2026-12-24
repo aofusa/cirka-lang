@@ -214,7 +214,8 @@ fn stack_margin(size: usize) -> usize {
     (64 << 20).min(size / 4)
 }
 
-/// The fault of a failed `malloc` (`RunError::OutOfMemory`).
+/// The fault of a `malloc` that failed or returned NULL
+/// (`RunError::OutOfMemory`).
 const OUT_OF_MEMORY: &str = "malloc failed";
 
 /// Whether the fault message `msg` is a memory error of the program (use
@@ -3113,7 +3114,7 @@ impl Interp<'_> {
                     &cirka_core::CSig::scalars(&[crate::CTy::U64], crate::CTy::Ptr),
                     &[crate::ffi::Arg::I(b.len() as i64)],
                 ) {
-                    Ok(crate::ffi::Ret::I(p)) => p,
+                    Ok(crate::ffi::Ret::I(p)) if p != 0 => p,
                     _ => return fault(OUT_OF_MEMORY),
                 };
                 for (i, x) in b.iter().enumerate() {

@@ -16,12 +16,14 @@ use std::process::ExitCode;
 /// memory error the debug runtime found (`io::fatal(msg, 3)`), 1 for what
 /// needs a native build and for a library that cannot be loaded (as a
 /// failed link is), and 101 when the machine itself failed (an internal
-/// error of the compiler). Running out of memory and not getting the
-/// thread of the run end with 2, as native code does (`out of memory`,
-/// `cannot create the main thread`).
+/// error of the compiler). Not getting the thread of the run ends with 2
+/// (`cannot create the main thread`), and running out of memory for a C
+/// string with 251, as native `cirka_cstring_new` does
+/// (`io::fatal(b"out of memory", 251)`).
 fn error_status(e: &RunError) -> u8 {
     match e {
-        RunError::StackOverflow { .. } | RunError::OutOfMemory { .. } | RunError::Thread(_) => 2,
+        RunError::StackOverflow { .. } | RunError::Thread(_) => 2,
+        RunError::OutOfMemory { .. } => 251,
         RunError::Fault { .. } => 3,
         RunError::Unsupported(_) | RunError::Library(_) => 1,
         RunError::Internal(_) => 101,
@@ -306,6 +308,14 @@ mod tests {
         // link would be.
         assert_eq!(error_status(&RunError::Library("cannot load".into())), 1);
         assert_eq!(error_status(&RunError::Internal("VM panicked".into())), 101);
+        // A C string that cannot be allocated ends as native
+        // `cirka_cstring_new` does.
+        let oom = RunError::OutOfMemory {
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        assert_eq!(error_status(&oom), 251);
+        assert_eq!(error_stderr(&oom).as_deref(), Some("out of memory\n"));
         assert_eq!(
             error_stderr(&fault).as_deref(),
             Some("cirka debug runtime: x\n")

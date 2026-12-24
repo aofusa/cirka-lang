@@ -219,7 +219,7 @@ C のライブラリは `-l<名前>`・`-L<ディレクトリ>`・`-Wl,<引数>`
     ビルドを案内する診断 (`` `名前` cannot be called without a native build: …; build the program natively ``) を出して終了コード 1。
   - `Library` (`extern` の `link` が名指すライブラリを読み込めない。環境の誤り): ライブラリの名前を含む診断を出して終了コード 1 (リンクの失敗と同じ)。
     ライブラリは動的ローダの既定の探索 (`LD_LIBRARY_PATH` など) だけで探す。`-L` は `--interp` では使えない。
-  - `OutOfMemory` (C の文字列の `malloc` が失敗した): 標準エラーに `out of memory` を書いて終了コード 2 (ネイティブの `io::fatal(b"out of memory", 2)`)。
+  - `OutOfMemory` (C の文字列の `malloc` が失敗した): 標準エラーに `out of memory` を書いて終了コード 251 (ネイティブの `cirka_cstring_new` の `io::fatal(b"out of memory", 251)`。`malloc` がヌルを返したときも同じ)。
   - `Thread` (`CIRKA_STACK_SIZE` が大きすぎるなどで、実行のスレッドを作れない): `cannot create the thread of the run (…)` の診断を出して終了コード 2
     (ネイティブの `cannot create the main thread`)。パニックしない。
   - `Internal` (機械そのものの失敗: 不正な MIR・ホストのパニック・`main` がない): `internal compiler error: …` の診断 (コンパイラ自身の内部の誤りと同じ前置き) を出して終了コード 101。
