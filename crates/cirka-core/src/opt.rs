@@ -361,9 +361,11 @@ fn simplify_rounds(p: &mut Program, st: &mut Stats, next: &mut u32) -> Result<()
             {
                 continue;
             }
-            let old = p.binds[i].expr.clone();
+            // The binding stays in place while the simplifier works on a
+            // copy (it only reads the program): one copy, not two.
             let mut occ = HashMap::new();
-            occ_analyze(&old, &mut occ);
+            occ_analyze(&p.binds[i].expr, &mut occ);
+            let work = p.binds[i].expr.clone();
             let mut s = Simp {
                 p,
                 inl: &inl,
@@ -379,17 +381,17 @@ fn simplify_rounds(p: &mut Program, st: &mut Stats, next: &mut u32) -> Result<()
                 st: Stats::default(),
                 copies: 0,
             };
-            let new = s.expr(old.clone());
+            let new = s.expr(work);
             *next = s.next;
             if !s.changed {
                 let mut gs = Vec::new();
-                globals_in(&old, &mut gs);
+                globals_in(&p.binds[i].expr, &mut gs);
                 stable.insert(p.binds[i].name.clone(), gs);
                 continue;
             }
             stable.remove(&p.binds[i].name);
             let local = s.st;
-            p.binds[i].expr = new;
+            let old = std::mem::replace(&mut p.binds[i].expr, new);
             let errs = lint::lint_bind_in(p, &ix, i);
             if errs.is_empty() {
                 changed = true;
