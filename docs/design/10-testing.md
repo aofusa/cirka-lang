@@ -179,6 +179,21 @@ bench/binary-trees/
   - 実行: `cargo test --release --test bench -- --ignored --nocapture vm_profile`。
   - 環境変数: `CIRKA_VM_PROFILE` (`binary-trees,n-body=50000` のようにプログラムと引数。既定は `mandelbrot,binary-trees,n-body`。`=` がなければ `vm_speed` の引数)、
     `CIRKA_VM_PROFILE_MODES` (既定は `fast,safe`。`fast` だけにすると遅いインタプリタの実行を省く)、`CIRKA_VALGRIND_BIN` (valgrind のコマンド)。
+- 編集から実行までの時間 (FEAT-0309): `tests/bench.rs` の `edit_run` (`#[ignore]`) が、編集と実行の繰り返しを真似る。
+  - 対象は 4 つ: CirkaLang の 1 行のプログラム (`cirka-small`)、標準ライブラリの `Std.*` をいくつかと自前のモジュールを 1 つ読むもの (`cirka-std`)、
+    aCHC の同じ 2 つ (`achc-small`・`achc-base`。base の mtl などと自前のモジュール)。作業ディレクトリは `_build/test-work/bench/edit-run-<name>/`。
+  - 各プログラムを 1 回コンパイルして実行し (冷えた回)、主ファイルだけを書き換えて (`edit <n>` を出す) 5 回繰り返す (温まった回)。ほかのファイルは変えない。
+  - 同じプロセスの中: フロントエンド (`cirka::frontend`・`achc::frontend`)・`compile_core` (LLVM IR なし)・VM を `run --interp` と同じ順で動かし、
+    `Options::timings` で `--time-passes` の段階の時間を受け取る。加えて、フロントエンドの合計・構文解析だけ (コンパイルの後に全ファイルを解析し直して計る。
+    名前解決は読み込みながら解析するので、段階では分けていない)・Core から検証済みの MIR までの合計・バイトコード変換だけ・実行 (変換を含む) を出す。
+  - 1 回ごとに別のプロセス: `cirka run --interp --time-passes` と `cirka run --time-passes` (ネイティブ。`-O2` で LLVM とリンク) を交互に、順も交互にし、
+    出した段階の時間とコマンド全体の壁時計の時間を記録する。冷えた回の前は `_build` を消す (SMT のキャッシュも空になる)。温まった回は残す。
+    計らない `--version` を先に 1 回実行し、その起動時間も 5 回の中央値で出す。
+  - 表: 先頭に要約 (プログラムごとに、同じプロセスの冷えた回と温まった回、`run --interp` の冷えた回と温まった回、ネイティブの温まった回、その比)、
+    続けてプログラムごとに段階の表 (冷えた回は 1 回の値、温まった回は中央値 (最小 - 最大)。ms)。
+  - 同じ編集の出力は、同じプロセス・`run --interp`・`run` のすべてで一致し、編集の印を含まなければ失敗する。速度の assert はない。
+  - 実行: `cargo test --release --test bench -- --ignored --nocapture edit_run`。`achc` と `cirka` はテストと同じプロファイルで `cargo build` する。
+    `CIRKA_BENCH_OUT` があれば報告をそのファイルにも書く。
 - v0.0.4 以降は、証明付きコードと証明なしコードの性能が同じであること (消去の確認) も計測する。
 
 ## 6. CI スクリプト (`scripts/ci.sh`)

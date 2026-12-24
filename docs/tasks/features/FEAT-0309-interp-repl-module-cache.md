@@ -75,3 +75,18 @@ FEAT-1035 のバイトコード VM を `cirka` と `achc` から使い、ビル�
   溢れの試験は `16M` で動かす (`execute_with_stack`)。`check_stack` は `cirka_diagnostics::stack` を使わない理由をコメントに書いた (呼び出しごとの費用と半分という予算)。
 - ためる実行のメモリの誤りは、それまでの標準エラーも残す。リークするテストは、ソースでは C のコールバックなしに作れないので、手で書いた MIR で両方のモードの
   詳細を確かめた (ドライバの単体テスト)。ネイティブとの違いの一覧は 01-architecture.md §5 に全部書いた。
+
+### P2A-I2 第 1 ラウンド (計測を先に)
+
+- 段階の時間: 既存の `--time-passes` を広げた (01-architecture.md §5)。aCHC のフロントエンドに `parse and rename`・`type inference`・`desugar to Core` を足し、
+  CirkaLang の `totality and refinements` の中で Z3 を待った時間を `SMT solver (part of totality and refinements)` として出す (`cirka-smt` の `stats`)。
+  プロセスの中で同じ時間を受け取れるように `pipeline::Options::timings` (`Timings`) を足した。`--time-passes` の出力の形は変えていない。
+- 計測: `tests/bench.rs` の `edit_run` (`#[ignore]`、10-testing.md §5)。CI では `ci-filter: --release -- --ignored edit_run`。
+- コードを読んで見込んだ費用の中心 (数字は CI の結果で確かめる):
+  - フロントエンドはプログラム全体を毎回やり直す。1 行のプログラムでも、CirkaLang は Prelude (約 1,200 行) を、aCHC は Prelude から Cirka.Base (約 2,400 行) を
+    構文解析・名前解決・推敲 (aCHC は型推論) する。`Std.*` (合わせて約 2,300 行) や mtl のモジュールを読むと、その分だけ増える。ここがいちばん重いと見込む。
+  - `totality and refinements`: ライブラリの証明の責務は信頼するので検査しないが、検査する対象があると `Solver::from_env` が毎回 `z3 -version` のプロセスを 1 つ起こす。
+    プログラムの責務の問い合わせはディスクのキャッシュ (`_build/<name>/verify/`) が 2 回目から答える。
+  - `Core cleanups` が使わないライブラリのコードを落とすので、Core の最適化・MIR・Perceus・検証器・バイトコード変換は、使うコードの量に比例し、小さいと見込む。
+  - ネイティブの `run` は LLVM (`-O2`) とリンクが大部分を占める。
+- 第 2 ラウンド (キャッシュ) は CI の数字を見てから始める。

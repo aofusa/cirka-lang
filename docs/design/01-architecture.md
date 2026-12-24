@@ -164,6 +164,13 @@ cirka --version                             # 例: CirkaLang v0.0.1
 `--time-passes` (段階ごとの時間を標準エラーに表示する)。
 
 両 CLI に共通: `--time-passes` は CLI の引数処理 (`cirka-driver`) が受け取り、フロントエンドと Core 以降の各段階の時間を表示する。
+段階は、CirkaLang が `parse and resolve` (構文解析は名前解決が読み込みながら行うので分けない)・`elaborate`・`totality and refinements`
+(その中で Z3 のプロセスを待った時間を `SMT solver (part of totality and refinements)` として別に出す。`cirka-smt` の `stats` はプロセス全体の
+累計なので、並行するコンパイルの分も混ざる)・`lower to Core`、aCHC が `parse and rename`・`type inference`・`desugar to Core`、
+両方に共通で `frontend (total)`・`Core cleanups`・`Core optimizations` (`-O0` では `IO actions`)・`Core to MIR`・`Perceus`・`MIR verifier`・
+`LLVM IR` (`--interp` では作らない)・`LLVM and linking`。`--interp` の実行 (バイトコードへの変換を含む) は段階に含めない (実行の時間はプログラムによるので)。
+同じ時間を、プロセスの中で受け取ることもできる: `pipeline::Options::timings` に `Timings` を入れると、各段階の (名前, 秒) をその順に記録する
+(`--time-passes` と同じ `pipeline::timed`・`report_time` が書く)。`tests/bench.rs` の `edit_run` がこれで編集から実行までの時間を段階ごとに計る (FEAT-0309、10-testing.md §5)。
 `--unwind` (`cirka-mir` にもある) は、`catch` のないプログラムにもアンワインドの様式のコードを作る (その費用の計測と試験のため。07-backend.md §2、FEAT-0040)。
 `check` はコード生成しないので、`-O` を明示しなければ Core を最適化しない (Core から LLVM IR までは作り、検証器を通す。FEAT-0255)。
 `--error-format=human|json` (FEAT-0306、ADR-161) は診断の形式を選ぶ。`json` では標準エラーに 1 行 1 レコードの JSON を書く:
