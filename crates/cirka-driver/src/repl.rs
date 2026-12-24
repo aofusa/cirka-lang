@@ -47,9 +47,11 @@ pub const INPUT_NAME: &str = "<repl>";
 pub enum Input {
     /// An import: it goes after the header, before the definitions.
     Import { text: Range<usize> },
-    /// A declaration. A later definition with the same `name` replaces it.
+    /// One or more declarations. A later definition that defines one of
+    /// the same `names` replaces it (all of it). `names` is empty for a
+    /// declaration without a name (an instance), which nothing replaces.
     Definition {
-        name: Option<String>,
+        names: Vec<String>,
         text: Range<usize>,
     },
     /// A value `name` whose type is `ty`, or the type of `expr` when it is
@@ -71,6 +73,10 @@ pub enum Wrap {
     /// Binds the expression to the language's probe variable, whose type
     /// the front end gives back ([`Want::Type`]).
     Probe,
+    /// Binds the expression to the probe variable and forces it, so that
+    /// an expression that fails or does not end does so (a value that has
+    /// no way to be shown is evaluated with this).
+    Force,
     /// Prints the expression's value.
     Show,
     /// Runs the expression, an action, and drops its result.
@@ -128,8 +134,15 @@ pub trait Language: Sync {
     }
     /// What the (complete) input is.
     fn classify(&self, input: &str) -> Input;
-    /// The start of the module: its name and the import of the base.
-    fn header(&self, base: Option<&Base>) -> String;
+    /// The start of the module: its name and the import of the base. The
+    /// session defines the names in `hidden`: they hide those of the
+    /// base and the Prelude.
+    fn header(&self, base: Option<&Base>, hidden: &[String]) -> String;
+    /// The names that the generated module defines itself: no input may
+    /// define them.
+    fn reserved(&self) -> &'static [&'static str] {
+        &["it", "main"]
+    }
     /// The text before and after the expression in the generated `main`
     /// (for [`Wrap::Unit`], the whole `main` is before).
     fn wrap(&self, how: Wrap) -> (String, String);
@@ -158,16 +171,43 @@ fn is_symbol(c: char) -> bool {
     "!#$%&*+./<=>?@\\^|-~:".contains(c)
 }
 
-/// Whether the input `text` goes on on the next line: a `(`, `[` or `{`
-/// is still open (outside strings, characters and comments), or its last
-/// character (outside comments) is `=`.
-pub fn continues(text: &str, comment: &str) -> bool {
+/// What [`scan`] finds in a text.
+struct Scan {
+    /// The brackets still open at the end.
+    depth: i64,
+    /// The last character that is not a blank (outside comments).
+    last: Option<char>,
+    /// The byte offset of each line and the open brackets there.
+    starts: Vec<(usize, i64)>,
+}
+
+/// Reads `text` as the languages' inputs are read: brackets in strings,
+/// characters and comments do not count.
+fn scan(text: &str, comment: &str) -> Scan {
     let cs: Vec<char> = text.chars().collect();
+    let offs: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
     let com: Vec<char> = comment.chars().collect();
+    let mut lines = std::iter::once(0)
+        .chain(
+            cs.iter()
+                .enumerate()
+                .filter(|(_, c)| **c == '\n')
+                .map(|(i, _)| i + 1),
+        )
+        .filter(|&p| p < cs.len())
+        .peekable();
+    let mut starts = Vec::new();
     let mut depth: i64 = 0;
     let mut last: Option<char> = None;
     let mut i = 0;
     while i < cs.len() {
+        while let Some(&p) = lines.peek() {
+            if p > i {
+                break;
+            }
+            starts.push((offs[p], depth));
+            lines.next();
+        }
         let c = cs[i];
         if c == '"' {
             i += 1;
@@ -225,7 +265,29 @@ pub fn continues(text: &str, comment: &str) -> bool {
         }
         i += 1;
     }
-    depth > 0 || last == Some('=')
+    for p in lines {
+        starts.push((offs[p], depth));
+    }
+    Scan {
+        depth,
+        last,
+        starts,
+    }
+}
+
+/// Whether the input `text` goes on on the next line: a `(`, `[` or `{`
+/// is still open (outside strings, characters and comments), or its last
+/// character (outside comments) is `=`.
+pub fn continues(text: &str, comment: &str) -> bool {
+    let s = scan(text, comment);
+    s.depth > 0 || s.last == Some('=')
+}
+
+/// The byte offset of each line of `text` and how many brackets are open
+/// there: the languages find the declarations of a multi-line input by
+/// the lines that start at depth 0 without a blank.
+pub fn line_starts(text: &str, comment: &str) -> Vec<(usize, i64)> {
+    scan(text, comment).starts
 }
 
 /// Reads the inputs of the loop from `r`, one at a time
@@ -390,11 +452,30 @@ struct Part {
     input: usize,
     range: Range<usize>,
     after: String,
+    /// The names it defines (a definition).
+    names: Vec<String>,
 }
 
-struct Def {
-    name: Option<String>,
-    part: Part,
+impl Part {
+    /// Source text without generated text around it.
+    fn plain(input: usize, range: Range<usize>, names: Vec<String>) -> Part {
+        Part {
+            before: String::new(),
+            input,
+            range,
+            after: "\n".to_string(),
+            names,
+        }
+    }
+}
+
+/// `a`, `b`: the names in backquotes.
+fn quoted(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|n| format!("`{n}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Where a part of the generated module comes from.
@@ -476,7 +557,7 @@ pub struct Session<'l> {
     mode: RunMode,
     inputs: Vec<Text>,
     imports: Vec<Part>,
-    defs: Vec<Def>,
+    defs: Vec<Part>,
     base: Option<Base>,
     last: Option<LastRun>,
     em: Emitter,
@@ -532,14 +613,23 @@ impl<'l> Session<'l> {
         wrap: Wrap,
         expr: Option<(usize, Range<usize>)>,
     ) -> Module {
+        let mut hidden: Vec<String> = Vec::new();
+        for (i, d) in self.defs.iter().enumerate() {
+            if !skip.contains(&i) {
+                hidden.extend(d.names.iter().cloned());
+            }
+        }
+        hidden.extend(def.iter().flat_map(|p| p.names.iter().cloned()));
+        hidden.sort();
+        hidden.dedup();
         let mut b = Builder::default();
-        b.generated(&self.lang.header(self.base.as_ref()));
+        b.generated(&self.lang.header(self.base.as_ref(), &hidden));
         for p in self.imports.iter().chain(import) {
             b.part(&self.inputs, p);
         }
         for (i, d) in self.defs.iter().enumerate() {
             if !skip.contains(&i) {
-                b.part(&self.inputs, &d.part);
+                b.part(&self.inputs, d);
             }
         }
         if let Some(p) = def {
@@ -637,16 +727,17 @@ impl<'l> Session<'l> {
         }
         match self.lang.classify(&text) {
             Input::Import { text } => self.import(idx, text),
-            Input::Definition { name, text } => {
-                let part = Part {
-                    before: String::new(),
-                    input: idx,
-                    range: text,
-                    after: "\n".to_string(),
-                };
-                self.define(part, name);
+            Input::Definition { names, text } => {
+                if self.refuse_reserved(&names) {
+                    return Flow::Go;
+                }
+                self.define(Part::plain(idx, text, names), None);
             }
             Input::Let { name, ty, expr } => {
+                if self.refuse_reserved(std::slice::from_ref(&name)) {
+                    return Flow::Go;
+                }
+                let written = ty.is_some();
                 let ty = match ty {
                     Some(t) => t,
                     None => match self.type_of(idx, expr.clone()) {
@@ -660,23 +751,44 @@ impl<'l> Session<'l> {
                     input: idx,
                     range: expr,
                     after,
+                    names: vec![name.clone()],
                 };
-                self.define(part, Some(name));
+                self.define(part, (!written).then_some((name.as_str(), ty.as_str())));
             }
             Input::Expression { expr } => self.evaluate(idx, expr),
         }
         Flow::Go
     }
 
-    fn import(&mut self, idx: usize, text: Range<usize>) {
-        let part = Part {
-            before: String::new(),
-            input: idx,
-            range: text,
-            after: "\n".to_string(),
+    /// The options of a compilation that only checks: the tests of the
+    /// source are checked too, so that what the session keeps checks as
+    /// `:check` checks it.
+    fn checking(&self) -> Options {
+        let mut o = self.opts.clone();
+        o.tests = SourceTests::Check;
+        o
+    }
+
+    /// Whether `names` has a name that the generated module defines (it
+    /// is then reported, and the input is not handled).
+    fn refuse_reserved(&mut self, names: &[String]) -> bool {
+        let reserved = self.lang.reserved();
+        let Some(n) = names.iter().find(|n| reserved.contains(&n.as_str())) else {
+            return false;
         };
+        let help = format!("choose another name: {} are made by the repl", {
+            let all: Vec<String> = reserved.iter().map(|r| r.to_string()).collect();
+            quoted(&all)
+        });
+        self.tool_error(&format!("`{n}` cannot be defined in the repl"), &[&help]);
+        true
+    }
+
+    fn import(&mut self, idx: usize, text: Range<usize>) {
+        let part = Part::plain(idx, text, Vec::new());
         let m = self.module(Some(&part), &[], None, Wrap::Unit, None);
-        let (cx, result) = self.compile(&m, Want::Program, &self.opts, Some(idx));
+        let opts = self.checking();
+        let (cx, result) = self.compile(&m, Want::Program, &opts, Some(idx));
         match result {
             Ok(c) => {
                 self.report(&cx, &c.warnings, false);
@@ -686,47 +798,60 @@ impl<'l> Session<'l> {
         }
     }
 
-    /// Adds the definition `part`. It replaces the definitions of the same
-    /// name. When it replaces one, the definitions that no longer check
-    /// with it (their errors are theirs) are removed too, with a note
-    /// (ADR-217). A definition with errors of its own is not added.
-    fn define(&mut self, part: Part, name: Option<String>) {
-        let replaced: Vec<usize> = match &name {
-            Some(n) => self
-                .defs
-                .iter()
-                .enumerate()
-                .filter(|(_, d)| d.name.as_deref() == Some(n.as_str()))
-                .map(|(i, _)| i)
-                .collect(),
-            None => Vec::new(),
-        };
+    /// Adds the definition `part`. It replaces the definitions that
+    /// define a name of the same. When it replaces one, the definitions
+    /// that no longer check with it (their errors are theirs) are removed
+    /// too, with a note (ADR-217), and so is what a replaced input defined
+    /// besides (with a note). A definition with errors of its own is not
+    /// added. `inferred` is the name and the type of a `let` whose type
+    /// was inferred: when the text of the type is not valid source, it is
+    /// said so, instead of an error in generated code.
+    fn define(&mut self, part: Part, inferred: Option<(&str, &str)>) {
+        let replaced: Vec<usize> = self
+            .defs
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.names.iter().any(|n| part.names.contains(n)))
+            .map(|(i, _)| i)
+            .collect();
+        let opts = self.checking();
         let mut skip = replaced.clone();
         loop {
             let m = self.module(None, &skip, Some(&part), Wrap::Unit, None);
-            let (cx, result) = self.compile(&m, Want::Program, &self.opts, Some(part.input));
+            let (cx, result) = self.compile(&m, Want::Program, &opts, Some(part.input));
             let ds = match result {
                 Ok(c) => {
                     self.report(&cx, &c.warnings, false);
-                    for &i in skip.iter().filter(|i| !replaced.contains(i)) {
+                    for &i in &skip {
                         let d = &self.defs[i];
-                        let what = match &d.name {
-                            Some(n) => format!("`{n}` (line {})", self.inputs[d.part.input].line),
-                            None => {
-                                format!("the definition of line {}", self.inputs[d.part.input].line)
+                        let what = self.describe(d);
+                        let text = if replaced.contains(&i) {
+                            let others: Vec<String> = d
+                                .names
+                                .iter()
+                                .filter(|n| !part.names.contains(n))
+                                .cloned()
+                                .collect();
+                            if others.is_empty() {
+                                continue;
                             }
+                            let verb = if others.len() == 1 { "is" } else { "are" };
+                            format!(
+                                "{what} is replaced: the same input defined {}, which {verb} \
+                                 removed too",
+                                quoted(&others)
+                            )
+                        } else {
+                            format!("{what} is removed: it does not check with the new definition")
                         };
-                        let note = Diagnostic::new(
-                            Severity::Note,
-                            format!("{what} is removed: it does not check with the new definition"),
-                        );
+                        let note = Diagnostic::new(Severity::Note, text);
                         self.em.emit(&note, &cx.sm);
                     }
                     skip.sort_unstable();
                     for i in skip.into_iter().rev() {
                         self.defs.remove(i);
                     }
-                    self.defs.push(Def { name, part });
+                    self.defs.push(part);
                     return;
                 }
                 Err(ds) => ds,
@@ -745,16 +870,40 @@ impl<'l> Session<'l> {
                         !skip.contains(i)
                             && ds
                                 .iter()
-                                .any(|e| in_file(e, cx.files.get(&d.part.input).copied()))
+                                .any(|e| in_file(e, cx.files.get(&d.input).copied()))
                     })
                     .map(|(i, _)| i)
                     .collect()
             };
             if broken.is_empty() {
+                if let Some((name, ty)) = inferred
+                    && !own
+                    && ds.iter().any(|d| in_file(d, Some(cx.module)))
+                {
+                    self.tool_error(
+                        &format!(
+                            "the inferred type `{ty}` of `{name}` cannot be written as a type"
+                        ),
+                        &[&format!(
+                            "write the type yourself: `let {name} : TYPE = ...`"
+                        )],
+                    );
+                    return;
+                }
                 self.report(&cx, &ds, false);
                 return;
             }
             skip.extend(broken);
+        }
+    }
+
+    /// `a`, `b` (line 3): a definition, for a note.
+    fn describe(&self, d: &Part) -> String {
+        let line = self.inputs[d.input].line;
+        if d.names.is_empty() {
+            format!("the definition of line {line}")
+        } else {
+            format!("{} (line {line})", quoted(&d.names))
         }
     }
 
@@ -796,7 +945,8 @@ impl<'l> Session<'l> {
             Ok(c) => {
                 self.report(&cx, &c.warnings, false);
                 if let Some(p) = c.program {
-                    self.run(p, &cx);
+                    let opts = self.opts.clone();
+                    self.run(p, &cx, &opts);
                 }
                 return;
             }
@@ -806,14 +956,18 @@ impl<'l> Session<'l> {
                 return;
             }
         };
-        // No way to show it: evaluate it bound to the probe variable.
-        let m = self.module(None, &[], None, Wrap::Probe, Some((idx, expr)));
-        let (pcx, result) = self.compile(&m, Want::Program, &self.opts, Some(idx));
+        // No way to show it: evaluate it bound to the probe variable, which
+        // the module forces. Not optimized, so that nothing that evaluates
+        // it is removed as dead code.
+        let mut opts = self.opts.clone();
+        opts.opt_level = 0;
+        let m = self.module(None, &[], None, Wrap::Force, Some((idx, expr)));
+        let (pcx, result) = self.compile(&m, Want::Program, &opts, Some(idx));
         match result {
             Ok(c) => {
                 self.report(&pcx, &c.warnings, false);
                 if let Some(p) = c.program
-                    && self.run(p, &pcx)
+                    && self.run(p, &pcx, &opts)
                 {
                     println!("<value> : {ty}");
                 }
@@ -822,10 +976,11 @@ impl<'l> Session<'l> {
         }
     }
 
-    /// Runs `main` of `p` on the machine of `--interp`, with an empty
-    /// input and the real stdout and stderr. Whether it ended with 0.
-    fn run(&mut self, p: Program, cx: &Ctx) -> bool {
-        let out = match pipeline::compile_core(p, "repl", &self.opts, false) {
+    /// Runs `main` of `p` (compiled with `opts`) on the machine of
+    /// `--interp`, with an empty input and the real stdout and stderr.
+    /// Whether it ended with 0.
+    fn run(&mut self, p: Program, cx: &Ctx, opts: &Options) -> bool {
+        let out = match pipeline::compile_core(p, "repl", opts, false) {
             Ok(o) => o,
             Err(ds) => {
                 self.report(cx, &ds, true);
@@ -966,7 +1121,8 @@ impl<'l> Session<'l> {
         let old_imports = std::mem::take(&mut self.imports);
         let old_defs = std::mem::take(&mut self.defs);
         let m = self.module(None, &[], None, Wrap::Unit, None);
-        let (cx, result) = self.compile(&m, Want::Program, &self.opts, None);
+        let opts = self.checking();
+        let (cx, result) = self.compile(&m, Want::Program, &opts, None);
         match result {
             Ok(c) => self.report(&cx, &c.warnings, true),
             Err(ds) => {
@@ -1005,7 +1161,8 @@ impl<'l> Session<'l> {
             text,
         });
         let m = self.module(None, &[], None, Wrap::Unit, None);
-        let (cx, result) = self.compile(&m, Want::Program, &self.opts, None);
+        let opts = self.checking();
+        let (cx, result) = self.compile(&m, Want::Program, &opts, None);
         match result {
             Ok(c) => self.report(&cx, &c.warnings, true),
             Err(ds) => {
@@ -1019,7 +1176,8 @@ impl<'l> Session<'l> {
     /// has no errors.
     fn start(&mut self) -> bool {
         let m = self.module(None, &[], None, Wrap::Unit, None);
-        let (cx, result) = self.compile(&m, Want::Program, &self.opts, None);
+        let opts = self.checking();
+        let (cx, result) = self.compile(&m, Want::Program, &opts, None);
         match result {
             Ok(_) => true,
             Err(ds) => {
@@ -1068,6 +1226,19 @@ pub fn parse_args(tool: &str, args: &[String]) -> Result<ReplArgs, String> {
                 opts.error_format = ErrorFormat::from_name(v)
                     .ok_or_else(|| cirka_diagnostics::json::unknown_format(v))?;
             }
+            // Options of `build` and of native runs: the repl builds nothing.
+            s if [
+                "--runtime=",
+                "--build-dir=",
+                "--dump=",
+                "--emit=",
+                "--filter=",
+            ]
+            .iter()
+            .any(|p| s.starts_with(p)) =>
+            {
+                return Err(format!("`{s}` is not an option of `repl`"));
+            }
             // Front end options are checked by the front end.
             s if s.starts_with("--") && s.contains('=') => opts.frontend_flags.push(s.to_string()),
             s if s.starts_with('-') => return Err(format!("unknown option `{s}` of `repl`")),
@@ -1084,8 +1255,9 @@ pub fn parse_args(tool: &str, args: &[String]) -> Result<ReplArgs, String> {
 
 /// Entry point of `<tool> repl` (`args` after `repl`): reads inputs from
 /// stdin until `:quit` or its end, and ends with 0 (2 for a usage error,
-/// 1 when the options or the libraries do not check, 101 after an
-/// internal error of the compiler).
+/// 1 when the options or the libraries do not check). An internal error
+/// of the compiler is reported by the panic hook and ends the process (the
+/// workspace builds with `panic = "abort"`).
 pub fn main(lang: &dyn Language, usage: &str, args: &[String]) -> ExitCode {
     let format = cirka_diagnostics::json::error_format_in(args);
     cirka_diagnostics::install_ice_hook_with(lang.tool(), format);
@@ -1096,6 +1268,7 @@ pub fn main(lang: &dyn Language, usage: &str, args: &[String]) -> ExitCode {
                 cirka_diagnostics::stack::set_budget(STACK_SIZE);
                 repl(lang, usage, args, format)
             })
+            // Only a build that unwinds can fail to join.
             .map(|h| h.join().unwrap_or(ExitCode::from(101)))
             .unwrap_or_else(|_| repl(lang, usage, args, format))
     })
@@ -1132,26 +1305,20 @@ fn session(lang: &dyn Language, a: ReplArgs) -> ExitCode {
     }
     let stdin = std::io::stdin();
     let mut reader = Reader::new(stdin.lock(), tty, lang.line_comment());
-    let mut ice = false;
     while let Some((line, text)) = reader.next_input() {
         let idx = s.inputs.len();
         s.inputs.push(Text { line, text });
-        // An internal error ends the input, not the session (the hook has
-        // reported it).
-        let flow = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.input(idx)));
+        // An internal error of the compiler ends the process: the hook has
+        // reported it, and the workspace builds with `panic = "abort"`, so
+        // there is nothing to recover.
+        let flow = s.input(idx);
         let _ = std::io::stdout().flush();
-        match flow {
-            Ok(Flow::Quit) => break,
-            Ok(Flow::Go) => {}
-            Err(_) => ice = true,
+        if flow == Flow::Quit {
+            break;
         }
     }
     s.em.finish();
-    if ice {
-        ExitCode::from(101)
-    } else {
-        ExitCode::SUCCESS
-    }
+    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
@@ -1184,6 +1351,18 @@ mod tests {
         assert!(continues("x ==\n", "--"));
         // A closing bracket too many ends it.
         assert!(!continues(")\n", "--"));
+    }
+
+    #[test]
+    fn lines_start_at_their_depth() {
+        let t = "fn a() {\n  1\n}\nfn b() {}\n";
+        assert_eq!(line_starts(t, "--"), vec![(0, 0), (9, 1), (13, 1), (15, 0)]);
+        // A bracket in a string or a comment does not count.
+        assert_eq!(
+            line_starts("x = \"(\"\ny -- (\nz\n", "--"),
+            vec![(0, 0), (8, 0), (15, 0)]
+        );
+        assert!(line_starts("", "--").is_empty());
     }
 
     #[test]
@@ -1292,5 +1471,14 @@ mod tests {
         assert!(parse_args("cirka", &args("--bogus")).is_err());
         assert!(parse_args("cirka", &args("A B")).is_err());
         assert!(parse_args("cirka", &args("--interp=slow")).is_err());
+        // Options of `build` and of native runs.
+        for o in [
+            "--runtime=debug",
+            "--build-dir=x",
+            "--dump=tt",
+            "--emit=llvm",
+        ] {
+            assert!(parse_args("cirka", &args(o)).is_err(), "{o}");
+        }
     }
 }

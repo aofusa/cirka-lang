@@ -89,6 +89,90 @@ fn trimmed(input: &str, part: &str) -> Range<usize> {
     start..start + t.len()
 }
 
+/// The names in a list of at most one name (none for an empty name).
+fn names_of(name: &str) -> Vec<String> {
+    if name.is_empty() {
+        Vec::new()
+    } else {
+        vec![name.to_string()]
+    }
+}
+
+/// The names of the declarations in a `mutual { ... }` block (`rest` is
+/// the text after `mutual`): those at depth 1, and one after the `{` on
+/// the first line.
+fn mutual_names(rest: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |ns: Vec<String>| {
+        for n in ns {
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    };
+    if let Some(i) = rest.find('{')
+        && !rest[..i].contains('\n')
+    {
+        add(declared(&rest[i + 1..]).unwrap_or_default());
+    }
+    for (off, depth) in repl::line_starts(rest, "--") {
+        if depth == 1 {
+            add(declared(&rest[off..]).unwrap_or_default());
+        }
+    }
+    out
+}
+
+/// The names that the declaration at the start of `s` defines (none for
+/// an instance or a test), or `None` when `s` does not start with a
+/// declaration: by its first word, after the modifiers.
+fn declared(s: &str) -> Option<Vec<String>> {
+    let mut rest = s;
+    loop {
+        let (w, r) = word(rest);
+        if MODIFIERS.contains(&w) {
+            rest = r;
+            continue;
+        }
+        return match w {
+            "fn" => {
+                let r = r.trim_start();
+                Some(match r.strip_prefix('(') {
+                    // An operator: `fn (<+>)(...)`.
+                    Some(op) => names_of(op.split(')').next().unwrap_or("").trim()),
+                    None => names_of(word(r).0),
+                })
+            }
+            "data" | "trait" | "effect" => Some(names_of(word(r).0)),
+            "impl" | "extern" | "infix" | "infixl" | "infixr" | "prim" | "module" => {
+                Some(Vec::new())
+            }
+            "mutual" => Some(mutual_names(r)),
+            "test" if r.trim_start().starts_with('"') => Some(Vec::new()),
+            "tests" if r.trim_start().starts_with('{') => Some(Vec::new()),
+            _ => None,
+        };
+    }
+}
+
+/// Every name that the input defines: those of its first declaration and
+/// of the declarations that start a line without a blank outside
+/// brackets (a `:{ ... :}` block of several).
+fn declared_names(input: &str) -> Vec<String> {
+    let mut names = declared(input).unwrap_or_default();
+    for (off, depth) in repl::line_starts(input, "--") {
+        if depth != 0 || !input[off..].starts_with(|c: char| !c.is_whitespace()) {
+            continue;
+        }
+        for n in declared(&input[off..]).unwrap_or_default() {
+            if !names.contains(&n) {
+                names.push(n);
+            }
+        }
+    }
+    names
+}
+
 /// What an input of the v2 syntax is: by its first word (after the
 /// modifiers of a declaration).
 pub fn classify(input: &str) -> Input {
@@ -105,26 +189,8 @@ pub fn classify(input: &str) -> Input {
         rest = r;
         break w;
     };
-    let named = |name: &str| Input::Definition {
-        name: (!name.is_empty()).then(|| name.to_string()),
-        text: all.clone(),
-    };
     match first {
         "import" if !modified => Input::Import { text: all },
-        "fn" => {
-            let r = rest.trim_start();
-            match r.strip_prefix('(') {
-                // An operator: `fn (<+>)(…)`.
-                Some(op) => named(op.split(')').next().unwrap_or("").trim()),
-                None => named(word(r).0),
-            }
-        }
-        "data" | "trait" | "effect" => named(word(rest).0),
-        "impl" | "extern" | "infix" | "infixl" | "infixr" | "prim" | "module" | "mutual" => {
-            named("")
-        }
-        "test" if rest.trim_start().starts_with('"') => named(""),
-        "tests" if rest.trim_start().starts_with('{') => named(""),
         "let" if !modified => {
             let (w, r) = word(rest);
             let (name, r) = if ["erased", "lin", "many"].contains(&w) {
@@ -150,6 +216,10 @@ pub fn classify(input: &str) -> Input {
                 expr: trimmed(input, &r[eq + 1..]),
             }
         }
+        _ if declared(input).is_some() => Input::Definition {
+            names: declared_names(input),
+            text: all,
+        },
         _ => Input::Expression { expr: all },
     }
 }
@@ -212,7 +282,9 @@ impl Language for Cirka {
         classify(input)
     }
 
-    fn header(&self, base: Option<&Base>) -> String {
+    fn header(&self, base: Option<&Base>, _hidden: &[String]) -> String {
+        // The session's own definitions hide those of the base: the
+        // resolver prefers the names of the module to those it imports.
         match base {
             Some(b) => format!("module {ROOT};\nimport {};\n", b.module),
             None => format!("module {ROOT};\n"),
@@ -222,7 +294,7 @@ impl Language for Cirka {
     fn wrap(&self, how: Wrap) -> (String, String) {
         let (before, after) = match how {
             Wrap::Unit => ("fn main() -> IO () { pure () }\n".to_string(), ""),
-            Wrap::Probe => (
+            Wrap::Probe | Wrap::Force => (
                 format!("fn main() -> IO () do {{ let {PROBE} = ("),
                 "\n); pure () }\n",
             ),
@@ -350,25 +422,37 @@ mod tests {
     #[test]
     fn definitions_are_told_from_expressions() {
         let def = |s: &str| match classify(s) {
-            Input::Definition { name, text: r } => (name, text(s, r).to_string()),
+            Input::Definition { names, text: r } => (names, text(s, r).to_string()),
             other => panic!("{s:?}: {other:?}"),
         };
+        let names = |s: &str| def(s).0;
         assert_eq!(
             def("fn f(x : Int) -> Int { x + 1 }\n"),
-            (Some("f".into()), "fn f(x : Int) -> Int { x + 1 }".into())
+            (
+                vec!["f".to_string()],
+                "fn f(x : Int) -> Int { x + 1 }".into()
+            )
         );
-        assert_eq!(def("total fn g() -> Int { 1 };").0, Some("g".into()));
+        assert_eq!(names("total fn g() -> Int { 1 };"), ["g"]);
+        assert_eq!(names("fn (<+>)(a : Int, b : Int) -> Int { a }"), ["<+>"]);
+        assert_eq!(names("data Shape { Circle Int; }"), ["Shape"]);
+        assert_eq!(names("trait Size(a) { fn size(x : a) -> Int; }"), ["Size"]);
+        assert!(names("impl Show Shape { fn show(s) { \"s\" } }").is_empty());
+        assert!(names("test \"one\" { pure () }").is_empty());
+        assert!(names("tests {\n  test \"in\" { pure () }\n}").is_empty());
+        // An input of several declarations defines all their names (those
+        // that start a line outside brackets).
         assert_eq!(
-            def("fn (<+>)(a : Int, b : Int) -> Int { a }").0,
-            Some("<+>".into())
+            names("fn a() -> Int { 1 }\nfn b() -> Int {\n  2\n}\ndata T { A; }\n"),
+            ["a", "b", "T"]
         );
-        assert_eq!(def("data Shape { Circle Int; }").0, Some("Shape".into()));
         assert_eq!(
-            def("trait Size(a) { fn size(x : a) -> Int; }").0,
-            Some("Size".into())
+            names(
+                "mutual {\n  fn even(n : Int) -> Bool { odd n }\n  fn odd(n : Int) -> Bool { even n }\n}\n"
+            ),
+            ["even", "odd"]
         );
-        assert_eq!(def("impl Show Shape { fn show(s) { \"s\" } }").0, None);
-        assert_eq!(def("test \"one\" { pure () }").0, None);
+        assert_eq!(names("mutual { fn p() -> Int { 1 } }"), ["p"]);
         match classify("  import Std.Effect;\n") {
             Input::Import { text: r } => {
                 assert_eq!(&"  import Std.Effect;\n"[r], "import Std.Effect")
