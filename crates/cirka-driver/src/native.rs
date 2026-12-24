@@ -398,7 +398,7 @@ impl RuntimeKind {
     /// Where `scripts/build-runtime.sh` puts the library flavour of this
     /// runtime, and its subdirectory of `CIRKA_RUNTIME_DIR` (ADR-236). The
     /// ThreadSanitizer runtime has none.
-    fn pic_dirs(self) -> Option<(&'static str, &'static str)> {
+    pub(crate) fn pic_dirs(self) -> Option<(&'static str, &'static str)> {
         match self {
             RuntimeKind::Release => Some(("target/rt-pic", "pic")),
             RuntimeKind::Debug => Some(("target/rt-pic-debug", "pic-debug")),

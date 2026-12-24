@@ -387,7 +387,12 @@ pub fn host_link_note(cfg: &Config, out: &Output, opts: &Options, lib: &Path) ->
         crate::native::Emit::Obj => flags.push(
             crate::native::find_pic_runtime(cfg, opts.runtime)
                 .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| "<target/rt-pic/release/libcirka_rt.a>".to_string()),
+                .unwrap_or_else(|_| {
+                    // Not built yet: where `scripts/build-runtime.sh` puts
+                    // the flavour (the debug one for `--runtime=debug`).
+                    let (target, _) = opts.runtime.pic_dirs().unwrap_or(("target/rt-pic", "pic"));
+                    format!("<{target}/release/libcirka_rt.a>")
+                }),
         ),
         crate::native::Emit::Staticlib => {}
         _ => return None,
@@ -438,7 +443,8 @@ mod tests {
 
     /// The note of `--emit=staticlib` names what the host's link needs:
     /// libm first, the archive, the program's linker arguments, libm and
-    /// pthread (ADR-236, BUG-0154); none for the other outputs but `obj`.
+    /// pthread (ADR-236, BUG-0154); that of `obj` also the runtime of its
+    /// flavour; none for the other outputs.
     #[test]
     fn host_link_note_of_a_staticlib() {
         let p =
@@ -462,6 +468,19 @@ mod tests {
             host_link_note(&cfg, &out, &opts, lib).as_deref(),
             Some("link the host with: -lm libnote.a -L/opt/z -lz -lm -lpthread")
         );
+        // `obj` also names the runtime's library flavour of `--runtime=`,
+        // built or not.
+        opts.emit = crate::native::Emit::Obj;
+        for (kind, debug) in [(RuntimeKind::Release, false), (RuntimeKind::Debug, true)] {
+            opts.runtime = kind;
+            let note = host_link_note(&cfg, &out, &opts, lib).unwrap();
+            assert!(
+                note.starts_with("link the host with: -lm libnote.a "),
+                "{note}"
+            );
+            assert_eq!(note.contains("pic-debug"), debug, "{note}");
+            assert!(note.ends_with(" -L/opt/z -lz -lm -lpthread"), "{note}");
+        }
     }
 
     /// ADR-214: a debug build lints the front end's whole Core and what
