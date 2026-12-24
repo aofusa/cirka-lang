@@ -1,6 +1,6 @@
 # FEAT-0311: CirkaLang の Language Server (`cirkalang-lsp` と `cirka lsp`)
 
-- 状態: todo
+- 状態: in-progress
 - トラック: 第二段階
 - マイルストーン: P2 第二段階 (CirkaLang v0.1.0 以降)
 - 優先度: P1
