@@ -639,12 +639,14 @@ fn reap(mut running: Vec<std::process::Child>, mut pipes: Vec<Collector>) {
     // holds blocks no other.
     while !running.is_empty() || !pipes.is_empty() {
         let mut read = false;
-        pipes.retain_mut(|c| loop {
-            match c.file.read(&mut buf) {
-                Ok(0) => break false,
-                Ok(_) => read = true,
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                Err(e) => break e.kind() == ErrorKind::WouldBlock,
+        pipes.retain_mut(|c| {
+            loop {
+                match c.file.read(&mut buf) {
+                    Ok(0) => break false,
+                    Ok(_) => read = true,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    Err(e) => break e.kind() == ErrorKind::WouldBlock,
+                }
             }
         });
         running.retain_mut(|p| !matches!(p.try_wait(), Ok(Some(_)) | Err(_)));

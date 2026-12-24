@@ -101,8 +101,14 @@ fn streams_with(input: &[&[u8]], log: &Log, terminal: [bool; 3], gone: bool) -> 
 /// The events of a streamed run of `m` in `mode` with `input`.
 fn events_of(m: &Module, mode: RunMode, input: &[&[u8]], terminal: [bool; 3]) -> Vec<Event> {
     let log = Log::default();
-    let r = execute::<&str>(m, mode, &[], streams_with(input, &log, terminal, false), u64::MAX)
-        .unwrap();
+    let r = execute::<&str>(
+        m,
+        mode,
+        &[],
+        streams_with(input, &log, terminal, false),
+        u64::MAX,
+    )
+    .unwrap();
     assert_eq!(r.exit_code, 0, "{mode:?}");
     std::mem::take(&mut *log.lock().unwrap())
 }
@@ -471,8 +477,14 @@ entry:
     );
     for mode in MODES {
         let log = Log::default();
-        let r = execute::<&str>(&m, mode, &[], streams_with(&[], &log, [false; 3], true), u64::MAX)
-            .unwrap();
+        let r = execute::<&str>(
+            &m,
+            mode,
+            &[],
+            streams_with(&[], &log, [false; 3], true),
+            u64::MAX,
+        )
+        .unwrap();
         assert_eq!(r.exit_code, 141, "{mode:?}");
         assert!(!r.orderly);
     }
@@ -507,7 +519,11 @@ entry:
     );
     for mode in MODES {
         let r = execute::<&str>(&m, mode, &[], Io::Captured(b""), u64::MAX).unwrap();
-        assert_eq!((r.stdout.as_str(), r.exit_code), ("before\n", 141), "{mode:?}");
+        assert_eq!(
+            (r.stdout.as_str(), r.exit_code),
+            ("before\n", 141),
+            "{mode:?}"
+        );
         assert!(!r.orderly);
     }
 }
@@ -577,7 +593,13 @@ entry:
 #[test]
 fn kill_never_reaches_the_host() {
     let own = i64::from(std::process::id());
-    for (pid, sig) in [(0, 15), (-1, 0), (4294967295, 0), (4294967296 + own, 0), (own, 0)] {
+    for (pid, sig) in [
+        (0, 15),
+        (-1, 0),
+        (4294967295, 0),
+        (4294967296 + own, 0),
+        (own, 0),
+    ] {
         needs_native_build(
             &format!(
                 "extern fn cirka_os_kill(i64, i64) -> i64\n\

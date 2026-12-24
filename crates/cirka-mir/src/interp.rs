@@ -421,7 +421,10 @@ impl<'m> Interp<'m> {
         {
             // The native runtime ignores failed writes, but a reader that
             // is gone ends it by `SIGPIPE`.
-            let r = io.stdout.write_all(&self.out).and_then(|()| io.stdout.flush());
+            let r = io
+                .stdout
+                .write_all(&self.out)
+                .and_then(|()| io.stdout.flush());
             if r.is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) {
                 self.broken = true;
             }
@@ -439,7 +442,10 @@ impl<'m> Interp<'m> {
         }
         self.flush_out();
         if let Some(io) = self.io.as_mut() {
-            let r = io.stderr.write_all(&self.err).and_then(|()| io.stderr.flush());
+            let r = io
+                .stderr
+                .write_all(&self.err)
+                .and_then(|()| io.stderr.flush());
             if r.is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) {
                 self.broken = true;
             }
@@ -2445,10 +2451,9 @@ impl<'m> Interp<'m> {
                 Ok(Val::I(self.obj(p)?.fields.len() as i64))
             }
             // The interpreter runs one thread (05-runtime.md §9.7).
-            "cirka_thread_spawn" | "cirka_thread_join" => Err(self.unsupported(
-                name,
-                "the interpreter and the VM run on one thread",
-            )),
+            "cirka_thread_spawn" | "cirka_thread_join" => {
+                Err(self.unsupported(name, "the interpreter and the VM run on one thread"))
+            }
             "cirka_thread_id" | "cirka_cpu_count" => Ok(Val::I(1)),
             "cirka_thread_yield" => Ok(Val::I(0)),
             // Byte string operations of the support library (FEAT-0095).

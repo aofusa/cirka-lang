@@ -44,7 +44,11 @@ pub fn set_nonblocking(fd: std::os::fd::BorrowedFd<'_>, on: bool) -> std::io::Re
     if fl < 0 {
         return Err(std::io::Error::last_os_error());
     }
-    let fl = if on { fl | O_NONBLOCK } else { fl & !O_NONBLOCK };
+    let fl = if on {
+        fl | O_NONBLOCK
+    } else {
+        fl & !O_NONBLOCK
+    };
     // SAFETY: as above; F_SETFL takes the flags as an `int`.
     if unsafe { fcntl(fd, F_SETFL, fl) } < 0 {
         return Err(std::io::Error::last_os_error());
