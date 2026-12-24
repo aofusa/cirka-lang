@@ -155,3 +155,38 @@ it = 5
     );
     assert_eq!(out.code, 0);
 }
+
+/// The constructors, fields and methods of a declaration are session
+/// names too: they win over the Prelude's without an ambiguity error, and
+/// the generated `main` still uses the library's `print` and `seq` when
+/// the session defines names like them.
+#[test]
+fn constructors_fields_and_library_names_of_the_session() {
+    let out = achc_repl(
+        "data O = Nothing | Just2 { print :: Int }
+Nothing
+print (Just2 7)
+seq a b = 99
+42
+data U = U
+U
+class Sized a where { return :: a -> Int }
+instance Sized Bool where { return _ = 5 }
+return True
+putStrLn \"done\"
+data R = R { it :: Int }
+",
+    );
+    assert_eq!(
+        out.stdout, "<value> : O\n7\n42\n<value> : U\n5\ndone\n",
+        "{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr
+            .contains("achc: `it` cannot be defined in the repl\n"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(out.code, 0);
+}

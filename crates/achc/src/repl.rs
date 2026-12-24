@@ -15,6 +15,13 @@ use std::path::{Path, PathBuf};
 /// The variable that the probe binds the expression to.
 const PROBE: &str = "it";
 
+/// The alias that the generated `main` reaches the library's `print`,
+/// `return`, `seq`, `fmap` and `const` by: a session definition of the
+/// same name cannot capture them. It is `Cirka.Base`, where they are
+/// defined: an import of `Prelude` itself (even a qualified one) would
+/// turn off the implicit `Prelude`.
+const LIB: &str = "ReplPrelude";
+
 /// The name a loaded module `Main` is imported by.
 pub const BASE_MAIN: &str = "ReplBase";
 
@@ -214,11 +221,150 @@ fn sig_names(s: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// The parts of `s` between the `sep`s outside brackets.
+fn split_top(s: &str, sep: char) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i64;
+    let mut from = 0;
+    for (at, c) in s.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            c if c == sep && depth == 0 => {
+                out.push(&s[from..at]);
+                from = at + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[from..]);
+    out
+}
+
+/// Whether `w` is a name that starts with a capital letter.
+fn is_con(w: &str) -> bool {
+    w.starts_with(char::is_uppercase) && w.chars().all(is_ident_char)
+}
+
+/// The constructors and the fields that the alternatives `alts` (the text
+/// after the `=` of a `data` or `newtype`) define. Constructor operators
+/// (`a :+: b`) cannot be named in a `hiding` list and are left out.
+fn constructor_names(alts: &str) -> Vec<String> {
+    let alts = match top_pos(alts, "deriving") {
+        Some(p) => &alts[..p],
+        None => alts,
+    };
+    let mut out = Vec::new();
+    for alt in split_top(alts, '|') {
+        let alt = match top_pos(alt, "=>") {
+            Some(p) => &alt[p + 2..],
+            None => alt,
+        };
+        let mut ts = tokens(alt);
+        // `forall a b. C a b`: the quantifier is no part of it.
+        if ts.first().is_some_and(|t| t == "forall")
+            && let Some(dot) = ts.iter().position(|t| t.ends_with('.'))
+        {
+            ts.drain(..=dot);
+        }
+        if ts.iter().any(|t| t.starts_with(':') || t.starts_with('`')) {
+            continue;
+        }
+        let Some(first) = ts.first().map(|t| t.trim_start_matches('!')) else {
+            continue;
+        };
+        if is_con(first) {
+            out.push(first.to_string());
+        }
+        for t in &ts {
+            let Some(fields) = t
+                .strip_prefix('{')
+                .and_then(|f| f.strip_suffix('}'))
+                .filter(|_| ts.len() > 1)
+            else {
+                continue;
+            };
+            for f in split_top(fields, ',') {
+                let name = f.split("::").next().unwrap_or("").trim();
+                if is_var(name) && name.chars().all(is_ident_char) {
+                    out.push(name.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The lines of the `where` block `body` that start at its own indent
+/// (the first line is the rest of the `where` line).
+fn block_lines(body: &str) -> Vec<&str> {
+    let mut lines = body.split('\n');
+    let first = lines.next().unwrap_or("");
+    let rest: Vec<&str> = lines.filter(|l| !l.trim().is_empty()).collect();
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let m = rest.iter().map(|l| indent(l)).min().unwrap_or(0);
+    let mut out: Vec<&str> = rest.into_iter().filter(|l| indent(l) == m).collect();
+    if !first.trim().is_empty() {
+        out.insert(0, first);
+    }
+    out
+}
+
+/// The names that a `data`, `newtype` or `class` declaration (without its
+/// first word) defines: the type or class, then its constructors, fields
+/// and methods.
+fn type_names(rest: &str) -> Vec<String> {
+    let eq = top_pos(rest, "=");
+    let wh = top_pos(rest, "where");
+    let head_end = [eq, wh].into_iter().flatten().min().unwrap_or(rest.len());
+    let head = &rest[..head_end];
+    let head = match top_pos(head, "=>") {
+        Some(p) => &head[p + 2..],
+        None => head,
+    };
+    let (w, r) = word(head);
+    let name = if ["family", "instance"].contains(&w) {
+        word(r).0
+    } else {
+        w
+    };
+    let mut out = Vec::new();
+    if !name.is_empty() {
+        out.push(name.to_string());
+    }
+    if let Some(p) = eq.filter(|&p| wh.is_none_or(|w| p < w)) {
+        out.extend(constructor_names(&rest[p + 1..]));
+    } else if let Some(p) = wh {
+        // A class has methods, a GADT-style `data` has constructors.
+        let body = rest[p + "where".len()..].trim();
+        let lines = match body.strip_prefix('{').and_then(|b| b.strip_suffix('}')) {
+            // Explicit braces: the declarations are split by `;`.
+            Some(inner) => split_top(inner, ';'),
+            None => block_lines(body),
+        };
+        for l in lines {
+            if let Some(names) = sig_names(l) {
+                out.extend(names);
+            } else if let Some(at) = top_pos(l, "::") {
+                out.extend(
+                    split_top(&l[..at], ',')
+                        .into_iter()
+                        .map(str::trim)
+                        .filter(|n| is_con(n))
+                        .map(String::from),
+                );
+            }
+        }
+    }
+    out
+}
+
 /// The names that the declaration `chunk` defines.
 fn chunk_names(chunk: &str) -> Vec<String> {
     let (first, rest) = word(chunk);
     match first {
-        "data" | "newtype" | "type" | "class" => {
+        "data" | "newtype" | "class" => type_names(rest),
+        "type" => {
             let (w, r) = word(rest);
             let name = if ["family", "instance"].contains(&w) {
                 word(r).0
@@ -371,6 +517,7 @@ impl Language for Haskell {
         if !hidden.is_empty() {
             h.push_str(&format!("import Prelude{hiding}\n"));
         }
+        h.push_str(&format!("import qualified Cirka.Base as {LIB}\n"));
         if let Some(b) = base {
             h.push_str(&format!("import {}{hiding}\n", b.module));
         }
@@ -380,22 +527,22 @@ impl Language for Haskell {
     fn wrap(&self, how: Wrap) -> (String, String) {
         // The expression starts on the line of `main`; the lines after it
         // are indented, so that the layout goes on.
-        let unit = "main :: IO ()\nmain = return ()\n";
+        let unit = format!("main :: IO ()\nmain = {LIB}.return ()\n");
         match how {
-            Wrap::Unit => (unit.to_string(), String::new()),
+            Wrap::Unit => (unit, String::new()),
             Wrap::Probe => (format!("{PROBE} = ("), format!("\n  )\n{unit}")),
             // Forced to its head normal form: `it` is used by `main`.
             Wrap::Force => (
                 format!("{PROBE} = ("),
-                format!("\n  )\nmain :: IO ()\nmain = {PROBE} `seq` return ()\n"),
+                format!("\n  )\nmain :: IO ()\nmain = {LIB}.seq {PROBE} ({LIB}.return ())\n"),
             ),
             Wrap::Show => (
-                "main :: IO ()\nmain = print (".to_string(),
+                format!("main :: IO ()\nmain = {LIB}.print ("),
                 "\n  )\n".to_string(),
             ),
             Wrap::Run => (
-                "main :: IO ()\nmain = (".to_string(),
-                "\n  ) >> return ()\n".to_string(),
+                format!("main :: IO ()\nmain = {LIB}.fmap ({LIB}.const ()) ("),
+                "\n  )\n".to_string(),
             ),
         }
     }
@@ -504,7 +651,10 @@ mod tests {
             (vec!["double".to_string()], "double x = x * 2".into())
         );
         assert_eq!(names("f :: Int -> Int; f x = x\n"), ["f"]);
-        assert_eq!(names("data Shape = Circle Int | Rect Int Int"), ["Shape"]);
+        assert_eq!(
+            names("data Shape = Circle Int | Rect Int Int"),
+            ["Shape", "Circle", "Rect"]
+        );
         assert!(names("instance Show T where show _ = \"T\"").is_empty());
         assert_eq!(def("let y = 3"), (vec!["y".to_string()], "y = 3".into()));
         assert_eq!(names("f x | x > 0 = 1"), ["f"]);
@@ -547,8 +697,33 @@ mod tests {
             names(
                 "triple :: Int -> Int\ntriple x = x * 3\ndata T = A\nclass C a where\n  m :: a\n"
             ),
-            ["triple", "T", "C"]
+            ["triple", "T", "A", "C", "m"]
         );
+    }
+
+    #[test]
+    fn constructors_fields_and_methods_are_named() {
+        let names = |s: &str| match classify(s) {
+            Input::Definition { names, .. } => names,
+            other => panic!("{s:?}: {other:?}"),
+        };
+        assert_eq!(
+            names("data P = P { px, py :: Int, pn :: (Int, Int) } | Q !Int deriving Show"),
+            ["P", "px", "py", "pn", "Q"]
+        );
+        assert_eq!(names("newtype N = MkN { unN :: Int }"), ["N", "MkN", "unN"]);
+        assert_eq!(names("data E = forall a. Show a => MkE a"), ["E", "MkE"]);
+        assert_eq!(names("data V = Int :+: Int | W"), ["V", "W"]);
+        assert_eq!(
+            names("data G a where\n  GI :: Int -> G Int\n  GA, GB :: G Bool"),
+            ["G", "GI", "GA", "GB"]
+        );
+        assert_eq!(
+            names("class Eq a => C a where\n  m, (<?>) :: a -> a\n  m x = x\n  d :: a"),
+            ["C", "m", "<?>", "d"]
+        );
+        assert_eq!(names("class D a where { dm :: a }"), ["D", "dm"]);
+        assert_eq!(names("data Empty"), ["Empty"]);
     }
 
     #[test]
@@ -558,13 +733,22 @@ mod tests {
             module: "A".into(),
             text: String::new(),
         };
-        assert_eq!(Haskell.header(None, &[]), "module Main where\n");
+        assert_eq!(
+            Haskell.header(None, &[]),
+            "module Main where\nimport qualified Cirka.Base as ReplPrelude\n"
+        );
         assert_eq!(
             Haskell.header(Some(&b), &["f".into(), "<+>".into()]),
-            "module Main where\nimport Prelude hiding (f, (<+>))\nimport A hiding (f, (<+>))\n"
+            "module Main where\nimport Prelude hiding (f, (<+>))\n\
+             import qualified Cirka.Base as ReplPrelude\nimport A hiding (f, (<+>))\n"
         );
         // The value that has no `Show` is forced.
-        assert!(Haskell.wrap(Wrap::Force).1.contains("it `seq` return ()"));
+        assert!(
+            Haskell
+                .wrap(Wrap::Force)
+                .1
+                .contains("ReplPrelude.seq it (ReplPrelude.return ())")
+        );
     }
 
     #[test]

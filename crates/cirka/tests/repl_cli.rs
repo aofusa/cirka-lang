@@ -447,6 +447,25 @@ b
     assert_eq!(out.code, 0);
 }
 
+/// A definition of the session named like a function that the generated
+/// `main` uses does not capture it: values are still shown by the
+/// library's `print`, and actions end with the library's `pure`.
+#[test]
+fn definitions_named_print_and_pure_do_not_capture_the_probe() {
+    let out = repl(
+        &[],
+        "fn print() -> Int { 5 }
+fn pure() -> Int { 6 }
+print
+pure
+7
+Prelude.print (8)
+",
+    );
+    assert_eq!(out.stdout, "5\n6\n7\n8\n", "{}", out.stderr);
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""));
+}
+
 /// The names of the generated `main` and probe cannot be defined.
 #[test]
 fn names_of_the_session_are_refused() {
