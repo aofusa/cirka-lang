@@ -1309,20 +1309,20 @@ fn edit_case(
     };
     // The outputs of each edit, by who ran it; they must agree.
     let mut outputs: Vec<Vec<(&str, String)>> = vec![Vec::new(); EDIT_RUNS + 1];
-    // In this process: the first compile is cold, the edits are warm.
-    // One cache for the whole loop, as `--watch` and the REPL keep one.
+    // In this process: the first compile, then the edits (warm). One
+    // cache for the whole loop, as `--watch` and the REPL keep one.
     let build_in = dir.join("_build-in-process");
     let mut cache = cirka_driver::cache::FrontendCache::new(match case.lang {
         Lang::Cirka => cirka::cache_spec(),
         Lang::Achc => achc::cache_spec(),
     });
-    let (mut in_cold, mut in_warm) = (Vec::new(), Vec::new());
+    let (mut in_first, mut in_warm) = (Vec::new(), Vec::new());
     for (n, outs) in outputs.iter_mut().enumerate() {
         write(n)?;
         let (st, out) = edit_run_in_process(case, &dir, &build_in, &mut cache, 2)?;
         outs.push(("in process", out));
         if n == 0 {
-            in_cold.push(st);
+            in_first.push(st);
         } else {
             in_warm.push(st);
         }
@@ -1402,14 +1402,16 @@ fn edit_case(
     let mut section = format!(
         "### {} ({} files, `{tool}`)\n\n\
          In this process (the frontend, `compile_core` without LLVM IR and the VM, as \
-         `run --interp` does them, through one `FrontendCache`): cold is the first compile, \
-         warm the {EDIT_RUNS} edits of the main file after it (each a miss), unchanged \
-         {EDIT_RUNS} runs without an edit (each a hit).\n\n",
+         `run --interp` does them, through one `FrontendCache`): first is the first compile \
+         of the program in this process (one run; after the first program, the work done \
+         once per process, such as reading aCHC's `prims.core`, is already done), warm the \
+         {EDIT_RUNS} edits of the main file after it (each a miss), unchanged {EDIT_RUNS} \
+         runs without an edit (each a hit).\n\n",
         case.name,
         case.files.len()
     );
     section.push_str(&stage_table(&[
-        ("cold", &in_cold[..]),
+        ("first", &in_first[..]),
         ("warm: median (min - max)", &in_warm[..]),
         ("unchanged (cache hit)", &in_hit[..]),
     ]));
@@ -1436,13 +1438,14 @@ fn edit_case(
     let row = format!(
         "| {} | {} | {} | {} | {} | {} | {} | {ratio} |\n",
         case.name,
-        cell(stage_median(&in_cold, EDIT_TO_RUN)),
+        cell(stage_median(&in_first, EDIT_TO_RUN)),
         cell(in_warm_ms),
         cell(stage_median(&in_hit, EDIT_TO_RUN)),
         cell(stage_median(&i_cold, WALL)),
         cell(i_warm_ms),
         cell(n_warm_ms),
     );
+    let _ = std::fs::remove_dir_all(&dir);
     Ok((section, row))
 }
 
@@ -1461,13 +1464,14 @@ fn edit_run() {
     cirka_testkit::init();
     let bins = build_in_profile(&["-p", "achc", "-p", "cirka"]);
     let mut failed = Vec::new();
-    // Without the runtime only `--interp` is measured.
-    let native = match cirka_driver::native::ensure_runtime_built() {
-        Ok(()) => true,
-        Err(e) => {
-            failed.push(format!("no native runs: {e}"));
-            false
-        }
+    // Without the runtime only `--interp` is measured; the report says
+    // why.
+    let (native, native_note) = match cirka_driver::native::ensure_runtime_built() {
+        Ok(()) => (true, String::new()),
+        Err(e) => (
+            false,
+            format!("no native runs (the runtime cannot be built: {e})\n\n"),
+        ),
     };
     let profile = if cfg!(debug_assertions) {
         "debug"
@@ -1475,9 +1479,10 @@ fn edit_run() {
         "release"
     };
     let mut report = format!(
-        "## edit_run\n\nprofile: {profile}, edits after the cold run: {EDIT_RUNS}, times in ms \
-         (warm: median (min - max) of the edits)\n\n\
-         | program | in process cold | in process warm | in process unchanged (cache hit) \
+        "## edit_run\n\nprofile: {profile}, edits after the first run: {EDIT_RUNS}, times in ms \
+         (this summary: medians; the tables below give the minimum and maximum too)\n\n\
+         {native_note}\
+         | program | in process first | in process warm | in process unchanged (cache hit) \
          | `run --interp` cold | `run --interp` warm | `run` (native) warm \
          | native / `--interp` (warm) |\n\
          |---|---|---|---|---|---|---|---|\n"
@@ -1595,6 +1600,7 @@ fn level_edit_runs(case: &EditCase) -> Result<String, String> {
         let core =
             stage_median(&warm, "Core optimizations").or_else(|| stage_median(&warm, "IO actions"));
         core_cells.push_str(&format!(" {} |", cell(core)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
     row.push_str(&core_cells);
     row.push('\n');
@@ -1657,11 +1663,10 @@ fn interp_levels() {
                     let one = || -> Result<String, String> {
                         let mut mods = Vec::new();
                         for level in INTERP_LEVELS {
-                            mods.push(compile_mir_at(
-                                &format!("interp-levels-{name}-O{level}"),
-                                &path,
-                                level,
-                            )?);
+                            let work = format!("interp-levels-{name}-O{level}");
+                            mods.push(compile_mir_at(&work, &path, level)?);
+                            let _ =
+                                std::fs::remove_dir_all(cirka_testkit::work_dir("bench", &work));
                         }
                         let mut times = vec![Vec::new(); mods.len()];
                         let mut want: Option<(String, i32)> = None;
@@ -1811,25 +1816,8 @@ fn frontend_profile() {
                     annotate_top(&String::from_utf8_lossy(&a.stdout), 25)
                 ));
             }
-            // Who allocates: the callers of `malloc` (inclusive cost).
-            let a = std::process::Command::new("callgrind_annotate")
-                .arg("--tree=caller")
-                .arg("--inclusive=yes")
-                .arg("--threshold=100")
-                .arg("--auto=no")
-                .arg(&cg)
-                .output()
-                .map_err(|e| format!("cannot run callgrind_annotate: {e}"))?;
-            if !a.status.success() {
-                return Err(format!(
-                    "callgrind_annotate --tree=caller failed:\n{}",
-                    String::from_utf8_lossy(&a.stderr)
-                ));
-            }
-            s.push_str(&format!(
-                "#### callers of `malloc`\n\n```\n{}```\n\n",
-                callers_of(&String::from_utf8_lossy(&a.stdout), "malloc", 40)
-            ));
+            // The work directory holds the callgrind output (tens of MB).
+            let _ = std::fs::remove_dir_all(&dir);
             Ok(s)
         };
         match one() {
@@ -1844,33 +1832,4 @@ fn frontend_profile() {
         std::fs::write(&out, &report).unwrap();
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
-}
-
-/// The block of `function` in a `callgrind_annotate --tree=caller` report
-/// (its callers, `<` lines, then its own line marked `*`), at most `n`
-/// lines of its callers, the heaviest first as the report orders them.
-fn callers_of(report: &str, function: &str, n: usize) -> String {
-    let blocks: Vec<&str> = report.split("\n\n").collect();
-    let own = |l: &str| {
-        l.contains('*')
-            && (l.contains(&format!(":{function} "))
-                || l.trim_end().ends_with(&format!(":{function}")))
-    };
-    let Some(block) = blocks.iter().find(|b| b.lines().any(own)) else {
-        return format!("(no block of `{function}` in the report)\n");
-    };
-    let mut lines: Vec<&str> = block.lines().filter(|l| !l.trim().is_empty()).collect();
-    let own_line = lines.iter().position(|l| own(l));
-    let own_text = own_line.map(|i| lines.remove(i));
-    let mut out = String::new();
-    if let Some(t) = own_text {
-        out.push_str(t);
-        out.push('\n');
-    }
-    for l in lines.into_iter().take(n) {
-        let l: String = l.chars().take(220).collect();
-        out.push_str(&l);
-        out.push('\n');
-    }
-    out
 }
