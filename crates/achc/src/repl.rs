@@ -267,6 +267,14 @@ fn constructor_names(alts: &str) -> Vec<String> {
         {
             ts.drain(..=dot);
         }
+        // `P{x :: Int}`: a record written without a blank is two words.
+        let ts: Vec<String> = ts
+            .into_iter()
+            .flat_map(|t| match t.find('{') {
+                Some(at) if at > 0 => vec![t[..at].to_string(), t[at..].to_string()],
+                _ => vec![t],
+            })
+            .collect();
         if ts.iter().any(|t| t.starts_with(':') || t.starts_with('`')) {
             continue;
         }
@@ -284,12 +292,73 @@ fn constructor_names(alts: &str) -> Vec<String> {
             else {
                 continue;
             };
-            for f in split_top(fields, ',') {
-                let name = f.split("::").next().unwrap_or("").trim();
-                if is_var(name) && name.chars().all(is_ident_char) {
-                    out.push(name.to_string());
+            out.extend(field_names(fields));
+        }
+    }
+    out
+}
+
+/// The names of the record fields `fields` (the text in the braces).
+fn field_names(fields: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for f in split_top(fields, ',') {
+        let name = f.split("::").next().unwrap_or("").trim();
+        if is_var(name) && name.chars().all(is_ident_char) {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+/// Where the `--` line comment of `line` starts: a run of two or more
+/// dashes, outside a string, that is no part of an operator (as in
+/// Haskell, `-->` and `|--` are operators).
+fn comment_start(line: &str) -> Option<usize> {
+    let b = line.as_bytes();
+    let mut in_string = false;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if in_string {
+            if c == b'\\' {
+                i += 2;
+                continue;
+            }
+            if c == b'"' {
+                in_string = false;
+            }
+        } else if c == b'"' {
+            in_string = true;
+        } else if c == b'-' && b.get(i + 1) == Some(&b'-') {
+            let mut j = i;
+            while b.get(j) == Some(&b'-') {
+                j += 1;
+            }
+            let before = line[..i].chars().next_back();
+            let after = line[j..].chars().next();
+            if !before.is_some_and(is_symbol) && !after.is_some_and(is_symbol) {
+                return Some(i);
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// `s` without its `--` line comments.
+fn strip_line_comments(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for l in s.split_inclusive('\n') {
+        match comment_start(l) {
+            Some(at) => {
+                out.push_str(&l[..at]);
+                if l.ends_with('\n') {
+                    out.push('\n');
                 }
             }
+            None => out.push_str(l),
         }
     }
     out
@@ -353,6 +422,16 @@ fn type_names(rest: &str) -> Vec<String> {
                         .filter(|n| is_con(n))
                         .map(String::from),
                 );
+                // `C :: { f :: Int } -> T`: the fields of a record GADT
+                // constructor.
+                let after = tokens(&l[at + 2..]);
+                if let Some(fields) = after
+                    .first()
+                    .and_then(|g| g.strip_prefix('{'))
+                    .and_then(|g| g.strip_suffix('}'))
+                {
+                    out.extend(field_names(fields));
+                }
             }
         }
     }
@@ -363,7 +442,8 @@ fn type_names(rest: &str) -> Vec<String> {
 fn chunk_names(chunk: &str) -> Vec<String> {
     let (first, rest) = word(chunk);
     match first {
-        "data" | "newtype" | "class" => type_names(rest),
+        // A comment could look like more alternatives or declarations.
+        "data" | "newtype" | "class" => type_names(&strip_line_comments(rest)),
         "type" => {
             let (w, r) = word(rest);
             let name = if ["family", "instance"].contains(&w) {
@@ -724,6 +804,35 @@ mod tests {
         );
         assert_eq!(names("class D a where { dm :: a }"), ["D", "dm"]);
         assert_eq!(names("data Empty"), ["Empty"]);
+        // A record without a blank before its brace.
+        assert_eq!(names("data R = R{rx::Int, ry :: Int}"), ["R", "rx", "ry"]);
+        // A comment is no part of the declaration; `-->` is an operator.
+        assert_eq!(
+            names("data T = A | B -- | C, or Int :+: D"),
+            ["T", "A", "B"]
+        );
+        assert_eq!(names("data W = Int :--> Int | X"), ["W", "X"]);
+        assert_eq!(
+            names("class K a where\n  -- , Kx :: a\n  km :: a"),
+            ["K", "km"]
+        );
+        // The fields of a record GADT constructor.
+        assert_eq!(
+            names("data Q where\n  MkQ :: { qf, qg :: Int } -> Q"),
+            ["Q", "MkQ", "qf", "qg"]
+        );
+    }
+
+    #[test]
+    fn line_comments_are_told_from_operators() {
+        assert_eq!(comment_start("a -- b"), Some(2));
+        assert_eq!(comment_start("a --- b"), Some(2));
+        assert_eq!(comment_start("--"), Some(0));
+        assert_eq!(comment_start("a --> b"), None);
+        assert_eq!(comment_start("a |-- b"), None);
+        assert_eq!(comment_start("f \"--\" x"), None);
+        assert_eq!(comment_start("f \"a\\\"--\" -- c"), Some(10));
+        assert_eq!(strip_line_comments("A -- x\n| B"), "A \n| B");
     }
 
     #[test]

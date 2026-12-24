@@ -126,3 +126,6 @@ FEAT-1035 のバイトコード VM を `cirka` と `achc` から使い、ビル�
 - aCHC の名前の数え方に、`data`・`newtype` のコンストラクタとフィールド、`class` のメソッド、GADT 形式のコンストラクタを足した (`hiding` に入る。`it`・`main` は拒否)。
 - `cirka_testkit::run_with_stdin_timeout` は `try_wait` の誤りでも子を殺して待つ。文書: `:load`・`:reload` がテストの通らないファイルを拒むこと、
   置き換えが名前のない宣言 (`impl`・`instance`) も一緒に消すこと、`hiding` のモジュール名。
+- 確認のレビュー (blocker・major 0) の低い指摘 3 件は主セッションが直した: 空白のないレコード (`P{px :: Int}`) のコンストラクタとフィールド、
+  `data`・`class` の行の `--` の注釈 (Haskell と同じく `-->` などの演算子は注釈ではない)、GADT のレコード形式のコンストラクタ
+  (`C :: { f :: Int } -> T`) のフィールド。単体テストを足した。
