@@ -176,6 +176,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1034](features/FEAT-1034-reuse-through-joins.md) | 再利用のトークンを `switch` の選択肢の合流ブロックへ渡す | done | P1 | 0022, 0079 |
 | [FEAT-1035](features/FEAT-1035-mir-bytecode-vm.md) | 共通 MIR の高速なバイトコード VM とストリーミング I/O | todo | P1 | 0307 |
 | [FEAT-1036](features/FEAT-1036-github-ci.md) | GitHub Actions の CI (`ci/**` ブランチ、Docker、ビルド 1 回・テスト分割) | done | P0 | 0004 |
+| [FEAT-1037](features/FEAT-1037-ci-lint-first.md) | CI の書式と clippy を先に検査し、失敗を早く止める | in-progress | P1 | 1036 |
 
 
 ## aCHC
