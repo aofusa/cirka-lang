@@ -171,7 +171,7 @@ cirka --version                             # 例: CirkaLang v0.0.1
 `LLVM IR` (`--interp` では作らない)・`LLVM and linking`。`--interp` の実行 (バイトコードへの変換を含む) は段階に含めない (実行の時間はプログラムによるので)。
 `Core optimizations` の中は、パスごと (後に続く単純化を含む) に `Core opt: <パス>` として出す (`cirka_core::opt::optimize_reporting`)。
 フロントエンドの Core 全体 (ライブラリを含む) の Core Lint はデバッグビルドだけで `Core lint (whole program)` として行い、どのビルドでも
-`Core cleanups` の後に実行されるものだけを `Core lint (after cleanups)` で検査する (ADR-214)。
+`Core cleanups` の後に実行されるものだけを `Core lint (after cleanups)` で検査する (ADR-214。判断は `pipeline::frontend_lints` の 1 か所)。
 同じ時間を、プロセスの中で受け取ることもできる: `pipeline::Options::timings` に `Timings` を入れると、各段階の (名前, 秒) をその順に記録する
 (`--time-passes` と同じ `pipeline::timed`・`report_time` が書く)。`tests/bench.rs` の `edit_run` がこれで編集から実行までの時間を段階ごとに計る (FEAT-0309、10-testing.md §5)。
 `--unwind` (`cirka-mir` にもある) は、`catch` のないプログラムにもアンワインドの様式のコードを作る (その費用の計測と試験のため。07-backend.md §2、FEAT-0040)。
@@ -269,16 +269,27 @@ C のライブラリは `-l<名前>`・`-L<ディレクトリ>`・`-Wl,<引数>`
 
 - **使い方**: `FrontendCache::new(spec)` (`spec` はフロントエンドが渡す `FrontendSpec`: `cirka::cache_spec()`・`achc::cache_spec()`)、
   `cache.compile(&mut sm, file, &opts)` が `Option<Result<Compiled, Vec<Diagnostic>>>` を返す (`None` はフロントエンドが扱わないファイル)。
-  `Compiled` は警告と `pipeline::Output` (検証済みの MIR。`skip_llvm` でなければ LLVM IR も)。`sm` は結果の警告と誤りが指すソースの表になる。
-  中身はフロントエンドと `compile_core` を CLI と同じ順で動かしたもの。ほかに `stats()` (`hits`・`misses`・`uncached`) と `clear()`。
-- **何を持つか**: 成功したコンパイルの結果をまるごと (ソースの表・警告・MIR)。鍵ごとに最後の 1 つ。
+  `Compiled` は警告と `pipeline::Output` (検証済みの MIR。`skip_llvm` でなければ LLVM IR も)。`sm` は当たりでも外れでも、そのコンパイルのソースの表
+  (結果の警告と誤りが指すもの) に置き換わる。呼び出し側が入れていたものは捨てるので、1 つの表を持ち続ける REPL・`--watch` でも表は育たず、
+  古いソースが次のコンパイルの入力になることもない。中身はフロントエンドと `compile_core` を CLI と同じ順で動かしたもの。
+  ほかに `stats()` (`hits`・`misses`・`uncached`)・`len()`・`clear()`。
+- **何を持つか**: 成功したコンパイルの結果をまるごと (ソースの表・警告・MIR)。鍵ごとに最後の 1 つで、全部で 8 つまで (最も前に使ったものから捨てる)。
 - **鍵**: 作業ディレクトリ、主ファイルのパス、結果を変えるオプション (`tests`・`opt_level`・フロントエンドのフラグ (`--syntax=`・`--contracts=`・
-  `--ownership=` など)・`runtime`・`unwind`・`skip_llvm`・`build_dir`)、検証器の環境変数 (`CIRKA_Z3`・`CIRKA_VERIFY_TIMEOUT`・`CIRKA_VERIFY_RLIMIT`)。
+  `--ownership=` など)・`runtime`・`unwind`・`skip_llvm`・`build_dir`)、検証器の環境変数 (`CIRKA_Z3`・`CIRKA_VERIFY_TIMEOUT`・`CIRKA_VERIFY_RLIMIT`)、
+  検証器が動かすソルバー (`CIRKA_Z3` か、`PATH` で見つかる `z3` のパス・大きさ・更新時刻・inode)。鍵は `Options` をすべて名指しで分解して作るので、
+  新しいフィールドは鍵に入れるか外すかを決めるまでコンパイルできない (外しているのは `link_args`・`time_passes`・`timings`・`error_format`。
+  `--dump=` があるときは持たない)。
 - **無効になる条件**: 前のコンパイルが読んだソースのファイルのどれかの中身が違う、またはモジュールを探すディレクトリ (`FrontendSpec::roots`:
-  主ファイルのディレクトリとライブラリ) の下のソースのファイル (`module_exts` の拡張子。`_build`・`target`・隠しディレクトリは除く) の一覧が違う
-  (新しいファイルがライブラリのモジュールを隠しうる)。どれかが違えば、全部をコンパイルし直す。
+  主ファイルのディレクトリとライブラリ) の下のモジュールのファイルの一覧か、そのどれかの大きさ・更新時刻・モード・inode が違う。
+  一覧に入るのは、名前がモジュール名の形 (大文字で始まる識別子) のディレクトリだけを下りて見つけた、`<モジュール名>.<拡張子>` (`module_exts`) のファイル。
+  `_build`・`target`・`node_modules`・隠しディレクトリには下りず、エディタのロックファイル (`.#Main.cirka`) も入らない。新しいファイルはライブラリの
+  モジュールを隠しうる。大きさなどを比べるのは、ローダが読めなかったファイル (文字コード・権限・切れたリンク。ローダは次のルートのモジュールを使う)
+  が読めるようになったことを見るため。どれかが違えば、全部をコンパイルし直す。
 - **持たないもの**: パッケージ (ディレクトリと `cirka.toml`・`achc.toml`)、`--dump=` があるとき、失敗したコンパイル (その鍵の古い結果も捨てる)、
-  ルートの下のファイルかディレクトリが 20,000 を超えるとき。
+  主ファイルかルートのパスが UTF-8 でないとき、読んだソースが記録した名前 (`Path::display`) で開けないとき (その間に消えたなど)、
+  ルートの下を歩くときに読むディレクトリの項目 (モジュールのファイルでないものも数える) が 20,000 を超えるとき。
+- **見逃すもの**: 読めなかったモジュールのファイルが、大きさ・更新時刻・モード・inode を変えずに読めるようになったとき (親のディレクトリの権限を変えた
+  ときなど)。ソルバーが、同じパスで大きさと更新時刻と inode を変えずに置き換わったとき。
 - **どこにあるか**: `cirka-driver` (共通基盤)。フロントエンドについては `FrontendSpec` (コールバック・拡張子・ルート) だけを知る (AGENTS.md §1 の原則 6)。
 - **限界**: 両方のフロントエンドはプログラム全体を一度に検査するので (推敲・型推論が段階ごとに全モジュールを通る)、編集したのが主ファイルだけでも、
   変わっていないモジュールの結果は使えない。それにはモジュールを 1 つずつ検査するフロントエンドが要る (ADR-213、FEAT-0312)。
