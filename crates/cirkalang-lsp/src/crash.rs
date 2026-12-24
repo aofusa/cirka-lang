@@ -178,7 +178,7 @@ mod tests {
         a.write(&dir, 1);
         b.write(&dir, 2);
         let alive_2 = |p: u32| p == 2;
-        assert_eq!(Marker::take_left(&dir, 9, &alive_2), [a.clone()]);
+        assert_eq!(Marker::take_left(&dir, 9, &alive_2), std::slice::from_ref(&a));
         assert!(!dir.join(format!("{PREFIX}1")).exists());
         assert!(dir.join(format!("{PREFIX}2")).exists());
         assert!(Marker::take_left(&dir, 9, &alive_2).is_empty());

@@ -134,7 +134,16 @@ impl<'h, W: Write> Server<'h, W> {
     /// directory the server runs without markers.
     pub fn new(host: &'h dyn Host, out: W) -> Server<'h, W> {
         let pid = std::process::id();
-        let state_dir = host.state_dir().filter(|d| crash::prepare(d));
+        let state_dir = host.state_dir().filter(|d| {
+            let usable = crash::prepare(d);
+            if !usable {
+                log(&format!(
+                    "{} is not a private directory; running without crash markers",
+                    d.display()
+                ));
+            }
+            usable
+        });
         let crashed = match &state_dir {
             Some(dir) => Marker::take_left(dir, pid, &crash::alive),
             None => Vec::new(),

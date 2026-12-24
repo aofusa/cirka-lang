@@ -79,25 +79,43 @@ fn is_token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
-/// The value of the last `Content-Length` field in `line`, in any case,
-/// with blanks allowed before its colon. The name counts only where a
-/// field name can start: at the start of the line or after a character
-/// that cannot be in a name (the end of the content of a message that ran
-/// into this line), so `X-Content-Length` is another field.
+/// The value of the `Content-Length` field in `line`, in any case, with
+/// blanks allowed before its colon. A line that starts with a field name
+/// (`token OWS :`) is that one field, so a name in its value does not
+/// count. Otherwise the last name where a field name can start counts: at
+/// the start of the line or after a character that cannot be in a name
+/// (the end of the content of a message that ran into this line), so
+/// `X-Content-Length` is another field.
 fn content_length(line: &[u8]) -> Option<&[u8]> {
     let lower = line.to_ascii_lowercase();
-    let n = CONTENT_LENGTH.len();
+    let name = line.iter().take_while(|&&b| is_token(b)).count();
+    let blanks = line[name..]
+        .iter()
+        .take_while(|&&b| b == b' ' || b == b'\t')
+        .count();
+    if name > 0 && line.get(name + blanks) == Some(&b':') {
+        if name == CONTENT_LENGTH.len() && lower.starts_with(CONTENT_LENGTH) {
+            return field_value(line, 0);
+        }
+        return None;
+    }
     (0..line.len()).rev().find_map(|at| {
         if !lower[at..].starts_with(CONTENT_LENGTH) || (at > 0 && is_token(line[at - 1])) {
             return None;
         }
-        let rest = &line[at + n..];
-        let blanks = rest
-            .iter()
-            .take_while(|&&b| b == b' ' || b == b'\t')
-            .count();
-        rest[blanks..].strip_prefix(b":")
+        field_value(line, at)
     })
+}
+
+/// The value of a `Content-Length` name at `at` in `line`: what follows
+/// its colon, with blanks allowed before the colon.
+fn field_value(line: &[u8], at: usize) -> Option<&[u8]> {
+    let rest = &line[at + CONTENT_LENGTH.len()..];
+    let blanks = rest
+        .iter()
+        .take_while(|&&b| b == b' ' || b == b'\t')
+        .count();
+    rest[blanks..].strip_prefix(b":")
 }
 
 /// Reads the next message from `r`.
@@ -330,6 +348,11 @@ mod tests {
         assert_eq!(content_length(b"aContent-Length: 1"), None);
         assert_eq!(content_length(b"Content-Lengthy: 1"), None);
         assert_eq!(content_length(b" Content-Length: 1"), Some(&b" 1"[..]));
+        // A field whose value mentions the name is that other field.
+        let input = b"Content-Length: 2\r\nX-Note: see Content-Length: 99\r\n\r\n[]";
+        assert_eq!(frames(input), [msg("[]"), Frame::Eof]);
+        assert_eq!(content_length(b"X-Note: see Content-Length: 99"), None);
+        assert_eq!(content_length(b"Content-Length\t: 7"), Some(&b" 7"[..]));
     }
 
     #[test]
