@@ -124,9 +124,22 @@ scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカル�
   実行の前に `~/.cargo/bin` (Windows は `%USERPROFILE%\.cargo\bin`) と、macOS では Homebrew の `bin` を `PATH` に足す。
 - `build` と `run` は、出力を作業ディレクトリの `_remote/<build|run>-<時刻>.log` に残しながら端末にも出す。終了コードは実行したコマンドのものになる
   (Windows では成功か失敗かだけ)。Windows の `build`・`run` は、コマンドが終わってからログを端末に出す (途中は何も出ない)。`run` は引数をそのまま単語として渡す (シェルの構文は使えない。必要なら `sh -c '...'` を引数にする)。
-- `fetch` は `_remote/` の中身を `docs/artifacts/remote/<mac|win>/` にコピーする。macOS は `rsync -rt --exclude=/in/` で、遠隔のシンボリックリンクは持ち込まない。
-  Windows は `_remote/` の中に `in/` を除いた `cirka-fetch.tar` を作って `scp` で受け、遠隔の tar を消し、こちらで一時ディレクトリに展開して (シンボリックリンクは消してから) `cp -R` する。
-  `_remote/in/` (`put` の入力) は戻さない。遠隔の書き込みは `<WORKDIR>/_remote` の中だけ、こちらの書き込みは `docs/artifacts/remote/<mac|win>/` の中だけ。失敗は終了コード 1 (`fetch` は ssh・scp の状態を通さない)。遠隔のホストは利用者自身のもので、tar の中身は信頼する。
+- `fetch` は `_remote/` の中身を `docs/artifacts/remote/<mac|win>/` にコピーする。`_remote/` の直下の `in/` (`put` の入力)・`rustup/`・`cargo/` (下の Rust の状態。数百 MB) は戻さない。
+  macOS は `rsync -rt --exclude=/in/ --exclude=/rustup/ --exclude=/cargo/` で、遠隔のシンボリックリンクは持ち込まない。
+  Windows は作業ディレクトリの直下 (`_remote/` の中ではない。中に作ると tar が自分自身を含む) に `cirka-fetch.tar` を `tar -cf cirka-fetch.tar -C _remote --exclude=./in --exclude=./rustup --exclude=./cargo .` で作り、`scp` で受け、遠隔の tar を消す (消せなければ標準エラーに警告)。
+  メンバーは `./<名前>` なので `--exclude=./in` は先頭から照合される (bsdtar は、パターンをメンバー名の先頭から、`/` の境まで照合する。`./in/...` は除かれ、`./input` や `./a/in` は残る)。
+  こちらでは展開の前に `tar -tvf` で調べ、通常のファイルとディレクトリだけで、相対パスで `..` を含まないときに限り展開して `cp -R` する (それ以外は終了コード 1)。
+  遠隔の書き込みは `<WORKDIR>` の直下の tar と `_remote` の中だけ、こちらの書き込みは `docs/artifacts/remote/<mac|win>/` の中だけ。失敗は終了コード 1 (`fetch` は ssh・scp の状態を通さない)。遠隔のホストは利用者自身のものだが、tar の中身は検査してから使う。
+- **ホストで起きることはすべて作業ディレクトリの中に収める。ツールチェーンと cargo のキャッシュも含む** (ADR-240)。
+  `rust-toolchain.toml` が版を固定していると、rustup のプロキシ (`cargo` など) は、その版がなければ最初の使用で自動的にインストールする
+  (ホストの既定が `stable` で同じ版でも、名前が違えば別に入れる)。環境変数なしだと、これが利用者の rustup のホームに入る。2026-12-24 の実機で `win run cargo --version` がこれを起こし、主セッションが消して確かめた (作業ディレクトリの外を変えてはならない規則への違反)。
+  そこで `build` と `run` は、最初に `RUSTUP_HOME=<WORKDIR>/_remote/rustup` と `CARGO_HOME=<WORKDIR>/_remote/cargo` を設定する (macOS はスクリプトの中で `export`、Windows は `set NAME=値&&`。Windows の値はホーム (`%USERPROFILE%`) と検査済みの WORKDIR だけから作る)。
+  `PATH` には rustup のプロキシのために `~/.cargo/bin` を残す (プロキシは `RUSTUP_HOME` に従う)。
+  `build` と、Rust のツール (`cargo`・`rustc`・`rustdoc`・`rustfmt`・`rustup`・`cargo-*`) を実行する `run` は、作業ディレクトリに `rust-toolchain.toml` (または `rust-toolchain`) があれば、利用者のコマンドの前に引数なしの `rustup toolchain install` で固定された版を `_remote/rustup` に入れる (自動インストールに頼らない)。
+  初回は `toolchain: installing the pinned toolchain under _remote/rustup (first time only)` を出す。**初回のビルドは固定された版を `_remote/rustup` にダウンロードする (数百 MB)**。それ以外の `run` (`uname` や `ver` など) は何も入れない。
+  `rustup self ...` と `rustup default ...` は実行せず、利用者の `~/.rustup` と `~/.cargo` は (プロキシを読むほかは) 触らない。
+  `check` はホームで動き、ツールチェーンのファイルが効かないので、`RUSTUP_AUTO_INSTALL=0` を設定して、何もインストールできないようにする (`RUSTUP_HOME` は設定しない)。
+  実機で確かめるには、ホスト自身の rustup のホームの `toolchains` ディレクトリの一覧を、実行の前後に読むだけ (`dir` や `ls`) で比べる。
 - `check` の Windows の空きは、`dir` の出力が言語に依存するので PowerShell の `(Get-Item .).PSDrive.Free` (バイト数) で出す。作業ディレクトリのあるドライブ (まだ無ければホームのドライブ)。
   cmd.exe の `if ... else (...) & ...` は `else` の後ろがすべて else の枝に入るので、`if` 全体を `(...)` で囲み、後続の `echo` と PowerShell が必ず動くようにする。
 - `put <ファイル...>`: ローカルの通常のファイル (シンボリックリンクと `.env`・`.env.*` は不可) を、基本名だけで `_remote/in/` へ送る (無ければ作る)。

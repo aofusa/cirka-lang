@@ -30,8 +30,16 @@ case "$name" in
         mkdir -p "$FAKE_DIR/payload/in"
         echo log > "$FAKE_DIR/payload/x.log"
         echo big > "$FAKE_DIR/payload/in/big"
-        ln -sf /etc/passwd "$FAKE_DIR/payload/link"
-        tar -cf "${last}cirka-fetch.tar" -C "$FAKE_DIR/payload" .
+        mkdir -p "$FAKE_DIR/payload/rustup" "$FAKE_DIR/payload/cargo" "$FAKE_DIR/payload/deep/in"
+        echo tc > "$FAKE_DIR/payload/rustup/f"
+        echo reg > "$FAKE_DIR/payload/cargo/g"
+        echo kept > "$FAKE_DIR/payload/deep/in/k"
+        extra=()
+        case "${FAKE_PAYLOAD:-ok}" in
+          link) ln -sf /etc/passwd "$FAKE_DIR/payload/link" ;;
+          dotdot) extra=(-P --transform 's,^\./x\.log$,../x.log,') ;;
+        esac
+        tar -cf "${last}cirka-fetch.tar" "${extra[@]}" -C "$FAKE_DIR/payload" .
         ;;
     esac
     ;;
@@ -700,7 +708,13 @@ fn fetch_writes_only_under_the_artifacts_directory() {
         let after = sb.tree();
         let prefix = format!("docs/artifacts/remote/{side}/");
         let new: Vec<&String> = after.difference(&before).collect();
-        assert_eq!(new, [&format!("{prefix}x.log")], "{side}");
+        if side == "mac" {
+            assert_eq!(new, [&format!("{prefix}x.log")], "{side}");
+        } else {
+            // in/, rustup/ and cargo/ are not brought back; a deeper in/ is kept.
+            let want = [format!("{prefix}x.log"), format!("{prefix}deep/in/k")];
+            assert_eq!(new, [&want[1], &want[0]], "{side}");
+        }
         assert!(
             before.is_subset(&after),
             "nothing is removed or changed: {side}"
@@ -712,7 +726,9 @@ fn fetch_writes_only_under_the_artifacts_directory() {
             assert_eq!(calls[0].name, "rsync");
             // Remote symlinks are not kept, and the inputs of `put` are not brought back.
             assert!(args.iter().any(|a| a == "-rt"), "{args:?}");
-            assert!(args.iter().any(|a| a == "--exclude=/in/"), "{args:?}");
+            for ex in ["--exclude=/in/", "--exclude=/rustup/", "--exclude=/cargo/"] {
+                assert!(args.iter().any(|a| a == ex), "{ex}: {args:?}");
+            }
             assert!(!args.iter().any(|a| a == "-a"), "{args:?}");
             assert_eq!(args[args.len() - 2], "fake-mac-host:work/proj/_remote/");
             assert!(args[args.len() - 1].ends_with(&prefix), "{args:?}");
@@ -721,20 +737,202 @@ fn fetch_writes_only_under_the_artifacts_directory() {
             assert_eq!(names(&calls), ["ssh", "scp", "ssh"], "{side}");
             assert_eq!(
                 args.last().unwrap(),
-                "cmd /c \"cd /d work\\proj\\_remote && tar -cf cirka-fetch.tar --exclude=in .\""
+                "cmd /c \"cd /d work\\proj && tar -cf cirka-fetch.tar -C _remote --exclude=./in --exclude=./rustup --exclude=./cargo .\""
             );
             let scp = &calls[1].args;
             assert!(!scp.iter().any(|a| a == "-r"), "{scp:?}");
             assert_eq!(
                 scp[scp.len() - 2],
-                "fake-win-host:work/proj/_remote/cirka-fetch.tar"
+                "fake-win-host:work/proj/cirka-fetch.tar"
             );
             assert_eq!(
                 calls[2].args.last().unwrap(),
-                "cmd /c \"cd /d work\\proj\\_remote && del cirka-fetch.tar\""
+                "cmd /c \"cd /d work\\proj && del cirka-fetch.tar\""
             );
         }
         assert_eq!(sb.leftovers(), 0, "{side}");
+    }
+}
+
+#[test]
+fn fetch_refuses_an_archive_with_links_or_parent_paths() {
+    for payload in ["link", "dotdot"] {
+        let sb = Sandbox::new(&format!("fetch_bad_{payload}"));
+        let before = sb.tree();
+        let out = sb
+            .command(&["win", "fetch"])
+            .env("FAKE_PAYLOAD", payload)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{payload}");
+        assert!(
+            text(&out.stderr).contains("refused the archive"),
+            "{payload}: {}",
+            text(&out.stderr)
+        );
+        assert_eq!(sb.tree(), before, "nothing is written: {payload}");
+        // The archive is removed on the host even so.
+        assert_eq!(names(&sb.calls()), ["ssh", "scp", "ssh"], "{payload}");
+        assert_eq!(sb.leftovers(), 0, "{payload}");
+    }
+}
+
+#[test]
+fn tar_guard() {
+    let sb = Sandbox::new("tar_guard");
+    let dir = sb.fake.join("tars");
+    let src = dir.join("src");
+    fs::create_dir_all(src.join("sub")).unwrap();
+    fs::write(src.join("a.log"), "a").unwrap();
+    fs::write(src.join("sub/b.log"), "b").unwrap();
+    std::os::unix::fs::symlink("a.log", src.join("link")).unwrap();
+    let tar = |name: &str, extra: &[&str], files: &[&str]| -> String {
+        let path = dir.join(name);
+        let out = Command::new("tar")
+            .arg("-cf")
+            .arg(&path)
+            .args(extra)
+            .arg("-C")
+            .arg(&src)
+            .args(files)
+            .output()
+            .unwrap();
+        assert!(ok(&out), "tar {name}: {}", text(&out.stderr));
+        path.display().to_string()
+    };
+    let good = tar("good.tar", &[], &["a.log", "sub"]);
+    assert_eq!(guard("rr_tar_problem", &[&good]).0, Some(0));
+    let link = tar("link.tar", &[], &["a.log", "link"]);
+    assert_eq!(guard("rr_tar_problem", &[&link]).0, Some(1));
+    let dotdot = tar(
+        "dotdot.tar",
+        &["-P", "--transform", "s,^a\\.log$,../a.log,"],
+        &["a.log"],
+    );
+    assert_eq!(guard("rr_tar_problem", &[&dotdot]).0, Some(1));
+    let abs = tar(
+        "abs.tar",
+        &["-P", "--transform", "s,^a\\.log$,/tmp/a.log,"],
+        &["a.log"],
+    );
+    assert_eq!(guard("rr_tar_problem", &[&abs]).0, Some(1));
+    let missing = dir.join("missing.tar").display().to_string();
+    assert_eq!(guard("rr_tar_problem", &[&missing]).0, Some(1));
+}
+
+#[test]
+fn toolchain_guard() {
+    for (kind, cmd, want) in [
+        ("build", "cargo", 0),
+        ("run", "cargo", 0),
+        ("run", "/usr/bin/cargo", 0),
+        ("run", "C:\\x\\cargo.exe", 0),
+        ("run", "rustc", 0),
+        ("run", "rustup", 0),
+        ("run", "cargo-fmt", 0),
+        ("run", "echo", 1),
+        ("run", "ver", 1),
+        ("run", "uname", 1),
+        ("run", "./target/debug/x", 1),
+        ("run", "cargo2", 1),
+    ] {
+        assert_eq!(
+            guard("rr_wants_toolchain", &[kind, cmd]).0,
+            Some(want),
+            "{kind} {cmd}"
+        );
+    }
+}
+
+#[test]
+fn rust_state_stays_in_the_work_directory() {
+    let sb = Sandbox::new("rust_state");
+    for args in [
+        &["mac", "check"][..],
+        &["mac", "build"],
+        &["mac", "run", "echo", "x"],
+        &["mac", "run", "cargo", "--version"],
+        &["win", "check"],
+        &["win", "build"],
+        &["win", "run", "ver"],
+        &["win", "run", "cargo", "--version"],
+    ] {
+        let out = sb.run(args);
+        assert!(ok(&out), "{args:?}: {}", text(&out.stderr));
+    }
+    let calls = sb.calls();
+    assert_eq!(calls.len(), 8);
+    let pos = |lines: &[String], what: &str| lines.iter().position(|l| l.contains(what));
+
+    // check never installs a toolchain and sets no state directory.
+    let mac_check = &calls[0].stdin;
+    assert!(mac_check.contains(&"RUSTUP_AUTO_INSTALL=0; export RUSTUP_AUTO_INSTALL".to_string()));
+    assert!(pos(mac_check, "RUSTUP_HOME").is_none() && pos(mac_check, "CARGO_HOME").is_none());
+    assert!(pos(mac_check, "rustup toolchain").is_none());
+    let win_check = calls[4].args.last().unwrap();
+    assert!(
+        win_check.starts_with("cmd /c \"set RUSTUP_AUTO_INSTALL=0&& set PATH="),
+        "{win_check}"
+    );
+    assert!(!win_check.contains("RUSTUP_HOME") && !win_check.contains("CARGO_HOME"));
+    assert!(!win_check.contains("toolchain"));
+
+    // build and run set both directories under _remote/ before anything else.
+    let env_line =
+        "RUSTUP_HOME=\"$PWD/_remote/rustup\"; CARGO_HOME=\"$PWD/_remote/cargo\"".to_string();
+    for (i, installs) in [(1, true), (2, false), (3, true)] {
+        let lines = &calls[i].stdin;
+        let at = lines
+            .iter()
+            .position(|l| *l == env_line)
+            .unwrap_or_else(|| panic!("{lines:?}"));
+        assert!(at > pos(lines, "cd \"$W\"").unwrap(), "{lines:?}");
+        assert!(at > pos(lines, "mkdir -p _remote").unwrap());
+        assert_eq!(lines[at + 1], "export RUSTUP_HOME CARGO_HOME");
+        let tee = pos(lines, "| tee").unwrap();
+        match pos(lines, "rustup toolchain install") {
+            Some(t) => {
+                assert!(installs, "{lines:?}");
+                assert!(at < t && t < tee, "{lines:?}");
+                assert!(pos(lines, "first time only").is_some());
+                assert!(pos(lines, "rust-toolchain").is_some());
+            }
+            None => assert!(!installs, "{lines:?}"),
+        }
+        assert!(at < tee);
+    }
+    let state = "%USERPROFILE%\\work\\proj\\_remote";
+    let want_start = format!(
+        "cmd /c \"set RUSTUP_HOME={state}\\rustup&& set CARGO_HOME={state}\\cargo&& set PATH="
+    );
+    for (i, installs) in [(5, true), (6, false), (7, true)] {
+        let line = calls[i].args.last().unwrap();
+        assert!(line.starts_with(&want_start), "{line}");
+        assert_eq!(
+            line.contains("rustup toolchain install"),
+            installs,
+            "{line}"
+        );
+        if installs {
+            assert!(
+                line.contains("(if exist rust-toolchain.toml ((if not exist _remote\\rustup\\toolchains echo toolchain:"),
+                "{line}"
+            );
+        }
+    }
+    // The other Windows commands do not touch it at all.
+    let sb = Sandbox::new("rust_state_other");
+    for cmd in [&["sync"][..], &["fetch"]] {
+        let mut args = vec!["win"];
+        args.extend_from_slice(cmd);
+        assert!(ok(&sb.run(&args)));
+    }
+    for c in sb.calls() {
+        let all = c.args.join(" ");
+        assert!(
+            !all.contains("RUSTUP") && !all.contains("CARGO_HOME"),
+            "{all}"
+        );
     }
 }
 

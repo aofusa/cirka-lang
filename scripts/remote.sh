@@ -17,7 +17,11 @@
 # WORKDIR is `~/<path>` (or `<path>`): a directory relative to the remote home,
 # where ssh and scp start. `~` is never expanded locally. Nothing outside it is
 # changed; the only removals are the fixed names `cirka-sync.tar` (Windows
-# sync) inside it. The default shell of the Windows OpenSSH server may be
+# sync) and `cirka-fetch.tar` (Windows fetch), both in its root. Toolchains
+# and cargo caches stay inside it too: `build` and `run` set RUSTUP_HOME and
+# CARGO_HOME to _remote/rustup and _remote/cargo (the first cargo run
+# downloads the pinned toolchain there, several hundred MB), and `check` sets
+# RUSTUP_AUTO_INSTALL=0. The default shell of the Windows OpenSSH server may be
 # cmd.exe or PowerShell (`check` prints the registry value; empty means
 # cmd.exe): every Windows line is `cmd /c "<line>"` and is built to mean the
 # same under both, so arguments are limited to letters, digits and
@@ -47,6 +51,9 @@ RR_RSH="ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30"
 # The PATH of a non-interactive session lacks the usual tool directories.
 RR_MAC_PRELUDE='PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH'
 RR_WIN_PRELUDE='set PATH=%USERPROFILE%\.cargo\bin;%PATH%&& '
+# check runs in the home directory, where no toolchain file applies: it must never install one.
+RR_WIN_CHECK_PRELUDE='set RUSTUP_AUTO_INSTALL=0&& set PATH=%USERPROFILE%\.cargo\bin;%PATH%&& '
+RR_MAC_CHECK_PRELUDE='RUSTUP_AUTO_INSTALL=0; export RUSTUP_AUTO_INSTALL'
 RR_DRY=0
 RR_TMP=""
 
@@ -265,6 +272,7 @@ rr_check() {
   if [ "$RR_SIDE" = mac ]; then
     {
       printf '%s\n' "$RR_MAC_PRELUDE"
+      printf '%s\n' "$RR_MAC_CHECK_PRELUDE"
       printf 'W=%s\n' "$(rr_sq "$RR_REL")"
       cat <<'EOS'
 uname -srm
@@ -284,7 +292,7 @@ EOS
     # No quotes inside, so the whole line stays in the quotes of the outer cmd.exe. The free
     # space comes from PowerShell (bytes), because `dir` prints its summary in the language of
     # the system. It is the drive of the work directory (or of the home before the first sync).
-    rr_ssh_cmd "${RR_WIN_PRELUDE}ver & echo sshd default shell, empty means cmd.exe: & reg query HKLM\\SOFTWARE\\OpenSSH /v DefaultShell 2>nul & cargo --version & rustc --version & clang --version & git --version & tar --version & (if exist $w\\ (echo workdir: present & cd /d $w) else (echo workdir: absent)) & echo free bytes: & powershell -NoProfile -Command (Get-Item .).PSDrive.Free"
+    rr_ssh_cmd "${RR_WIN_CHECK_PRELUDE}ver & echo sshd default shell, empty means cmd.exe: & reg query HKLM\\SOFTWARE\\OpenSSH /v DefaultShell 2>nul & cargo --version & rustc --version & clang --version & git --version & tar --version & (if exist $w\\ (echo workdir: present & cd /d $w) else (echo workdir: absent)) & echo free bytes: & powershell -NoProfile -Command (Get-Item .).PSDrive.Free"
   fi
 }
 
@@ -317,9 +325,25 @@ rr_sync() {
   echo "sync: done"
 }
 
+# Does this command need the pinned toolchain? `build` always; `run` when the command is a Rust
+# tool (a cargo or rustup proxy would otherwise install it on its own, as a side effect).
+rr_wants_toolchain() {
+  local kind="$1" b="${2##*/}"
+  [ "$kind" = build ] && return 0
+  b="${b##*\\}"
+  case "$b" in
+    cargo | cargo.exe | cargo-* | rustc | rustc.exe | rustdoc | rustdoc.exe | rustfmt | rustfmt.exe | rustup | rustup.exe) return 0 ;;
+  esac
+  return 1
+}
+
 # $1: log kind (build|run); the rest: the command and its arguments.
+# Rust state stays in the work directory (RUSTUP_HOME, CARGO_HOME in _remote/): the rustup
+# proxies install the toolchain that rust-toolchain.toml pins on first use, and without these
+# variables that would be the user's own rustup home (an incident of 2026-12-24, FEAT-0052).
 rr_logged() {
-  local kind="$1" log w a words="" part
+  local kind="$1" log w a words="" part tc=0
+  if rr_wants_toolchain "$kind" "$2"; then tc=1; fi
   shift
   log="$RR_LOG_DIR/$kind-$RR_STAMP.log"
   if [ "$RR_SIDE" = mac ]; then
@@ -332,8 +356,20 @@ rr_logged() {
 set -e
 cd "$W"
 mkdir -p _remote
-set -o pipefail
+RUSTUP_HOME="$PWD/_remote/rustup"; CARGO_HOME="$PWD/_remote/cargo"
+export RUSTUP_HOME CARGO_HOME
 EOS
+      if [ "$tc" = 1 ]; then
+        cat <<'EOS'
+if [ -f rust-toolchain.toml ] || [ -f rust-toolchain ]; then
+  if [ ! -d "$RUSTUP_HOME/toolchains" ]; then
+    echo "toolchain: installing the pinned toolchain under _remote/rustup (first time only)"
+  fi
+  rustup toolchain install
+fi
+EOS
+      fi
+      echo 'set -o pipefail'
       printf '{%s; } 2>&1 | tee "$L"\n' "$words"
     } | rr_ssh_sh
   else
@@ -342,8 +378,11 @@ EOS
       part="$(rr_wq "$a")" || rr_die "Windows: an argument is empty or has a character that cmd.exe or PowerShell would interpret (only letters, digits and . _ / : = , + @ \\ - are passed)"
       words="$words $part"
     done
-    local wlog="${log//\//\\}"
-    rr_ssh_cmd "${RR_WIN_PRELUDE}cd /d $w && (if not exist $RR_LOG_DIR mkdir $RR_LOG_DIR) && (($words) > $wlog 2>&1 && type $wlog || (type $wlog & exit /b 1))"
+    local wlog="${log//\//\\}" state="%USERPROFILE%\\$w\\$RR_LOG_DIR" install=""
+    if [ "$tc" = 1 ]; then
+      install=" && (if exist rust-toolchain.toml ((if not exist $RR_LOG_DIR\\rustup\\toolchains echo toolchain: installing the pinned toolchain under $RR_LOG_DIR/rustup, first time only) & rustup toolchain install))"
+    fi
+    rr_ssh_cmd "set RUSTUP_HOME=$state\\rustup&& set CARGO_HOME=$state\\cargo&& ${RR_WIN_PRELUDE}cd /d $w && (if not exist $RR_LOG_DIR mkdir $RR_LOG_DIR)$install && (($words) > $wlog 2>&1 && type $wlog || (type $wlog & exit /b 1))"
   fi
   echo "log: $log (in the work directory of $RR_SIDE; fetch copies it)"
 }
@@ -362,31 +401,58 @@ rr_fetch() {
   if [ "$RR_DRY" != 1 ]; then mkdir -p "$out"; fi
   if [ "$RR_SIDE" = mac ]; then
     # -rt, not -a: remote symlinks are skipped, so nothing linked from the host lands here.
-    rr_exec rsync -rt --exclude=/in/ -e "$RR_RSH" "$RR_HOST:$RR_REL/$RR_LOG_DIR/" "$out/" \
+    rr_exec rsync -rt --exclude=/in/ --exclude=/rustup/ --exclude=/cargo/ -e "$RR_RSH" "$RR_HOST:$RR_REL/$RR_LOG_DIR/" "$out/" \
       || rr_die "fetch failed (is there a $RR_LOG_DIR directory? run a build or a run first)"
   else
-    # A tar of _remote/ without in/ is made inside it, copied, and removed there (so the inputs
-    # of `put` are not downloaded). All remote writes stay in <WORKDIR>/_remote.
+    # A tar of _remote/ is made in the work directory (not inside _remote/, or it would archive
+    # itself), copied, and removed there. The top-level in/ (the inputs of `put`), rustup/ and
+    # cargo/ (the toolchain and the cargo caches, hundreds of MB) are left out. The members are
+    # named ./<name>, so `--exclude=./in` is anchored: bsdtar matches a pattern against the
+    # member name from its start (the pattern needs the leading ./) and up to a / (libarchive's
+    # pathmatch with NO_ANCHOR_END), so it also covers ./in/..., but not ./input or ./a/in.
     rr_tmpdir
-    local stage="$RR_TMP/stage" w="${RR_REL//\//\\}" rc=0 msg
+    local stage="$RR_TMP/stage" w="${RR_REL//\//\\}" rc=0 msg prob
     msg="fetch failed (is there a $RR_LOG_DIR directory? run a build or a run first)"
     if [ "$RR_DRY" != 1 ]; then mkdir -p "$stage/x"; fi
-    rr_ssh_cmd "cd /d $w\\$RR_LOG_DIR && tar -cf $RR_FETCH_TAR --exclude=in ." || rr_die "$msg"
-    rr_exec scp -q "${RR_SSH_OPTS[@]}" "$RR_HOST:$RR_REL/$RR_LOG_DIR/$RR_FETCH_TAR" "$stage/" || rc=$?
-    rr_ssh_cmd "cd /d $w\\$RR_LOG_DIR && del $RR_FETCH_TAR" || true
+    rr_ssh_cmd "cd /d $w && tar -cf $RR_FETCH_TAR -C $RR_LOG_DIR --exclude=./in --exclude=./rustup --exclude=./cargo ." || rr_die "$msg"
+    rr_exec scp -q "${RR_SSH_OPTS[@]}" "$RR_HOST:$RR_REL/$RR_FETCH_TAR" "$stage/" || rc=$?
+    rr_ssh_cmd "cd /d $w && del $RR_FETCH_TAR" \
+      || echo "remote.sh: warning: could not remove $RR_FETCH_TAR in the work directory of $RR_SIDE" >&2
     if [ "$rc" != 0 ]; then rr_die "$msg"; fi
     if [ "$RR_DRY" = 1 ]; then
+      echo "+ tar -tvf $stage/$RR_FETCH_TAR   (refused unless every member is a regular file or a directory with a relative path)"
       echo "+ tar -xf $stage/$RR_FETCH_TAR -C $stage/x"
-      echo "+ cp -R $stage/x/. $out/   (without symbolic links and without in/)"
+      echo "+ cp -R $stage/x/. $out/"
     else
+      prob="$(rr_tar_problem "$stage/$RR_FETCH_TAR")" || rr_die "fetch refused the archive: it $prob"
       tar -xf "$stage/$RR_FETCH_TAR" -C "$stage/x" || rr_die "fetch failed (cannot unpack the archive)"
-      # Nothing linked from the host is copied; the inputs of `put` are not brought back.
-      find "$stage/x" -type l -delete
-      rm -rf -- "${stage:?}/x/in"
+      # Belt and braces, in case the remote tar did not leave these out.
+      rm -rf -- "${stage:?}/x/in" "${stage:?}/x/rustup" "${stage:?}/x/cargo"
       cp -R "$stage/x/." "$out/"
     fi
   fi
   echo "fetch: $RR_SIDE -> docs/artifacts/remote/$RR_SIDE/"
+}
+
+# Prints why a tar archive from the host is refused, returns 1; returns 0 when every member is a
+# regular file or a directory (no links, devices) with a relative path and no .. component.
+rr_tar_problem() {
+  local f="$1" types names line p
+  types="$(tar -tvf "$f" 2>/dev/null)" || { echo "cannot be listed"; return 1; }
+  names="$(tar -tf "$f" 2>/dev/null)" || { echo "cannot be listed"; return 1; }
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    case "${line:0:1}" in
+      - | d) ;;
+      *) echo "has a member that is not a regular file or a directory"; return 1 ;;
+    esac
+  done <<<"$types"
+  while IFS= read -r p; do
+    case "$p" in
+      /* | .. | ../* | */../* | */..) echo "has an absolute path or a .. component"; return 1 ;;
+    esac
+  done <<<"$names"
+  return 0
 }
 
 # Why a local file name (the base name) cannot go to the remote side; empty output when it can.

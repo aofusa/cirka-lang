@@ -36,7 +36,7 @@
   Windows は `ver`・cargo/rustc 1.99.1・git・bsdtar 3.8.9 が出て、clang は入っていない。`sync` は両方で成功した (追跡 3902 ファイル。macOS 24 秒、Windows 59 秒)。同期のあとの `check` は "workdir: present"。
   macOS のディスクは 95% 使用済みで、空きは約 10 GB。
 - 実機で分かったこと (ラウンド 2 で直した): 日本語の Windows では `dir` の要約に "bytes free" が出ず空きの行が消えた (PowerShell に変更)、
-  cmd.exe のメッセージは CP932 で返る (`chcp 65001` を試す。効くかは実機で確かめる)。
+  cmd.exe のメッセージは CP932 で返る (`chcp` は ssh 越しには効かないと分かり、ラウンド 3 で外した)。
 - レビューの指摘 (ラウンド 2 で直した): Windows の `run`・`build` の引数が外側の cmd.exe で引用の外に出る問題 (`& | < > ( )` を拒否)、終了コードの説明、`ServerAliveInterval`、
   macOS の `fetch` が遠隔のシンボリックリンクを持ち込む問題 (`rsync -rt`)、一時ディレクトリを INT・TERM でも消す。
 - `put <ファイル...>` を追加した (クロスビルドしたバイナリを `_remote/in/` へ送る。P2C-4 の遠隔の動作確認用)。
@@ -46,5 +46,14 @@
   `chcp 65001` は ssh 越しには効かず (cmd.exe のメッセージは CP932 のまま)、`&&` で後続の門にもなっていた。
 - ラウンド 3 で直した: Windows の行をどちらのシェルでも同じ意味にした (引数は英数字と `. _ / : = , + @ \ -` だけ・内側の `"` と `$` とバッククォートなし。全 Windows コマンドの行で検査)、`if` 全体を括弧で囲み空きの行を必ず出す、`chcp` を外した、
   Windows の `fetch` は `in/` を除いた tar を作って受ける、`put` が Windows のデバイス名を拒否する、`fetch` の失敗の終了コードの説明を直した。
-- 状態は、主セッションが CI のあと `win check` を再実行して閉じるまで `in-progress` のまま。残りの受け入れ条件はまだ付けない。
+- ラウンド 3 の実機の結果 (2026-12-24、主セッション): `win check` の空きの行は動いた (`free bytes:` と数字)。DefaultShell の行も出た。cmd.exe のメッセージは CP932 のまま。
+  `$x` と空白を含む引数は、ローカルで終了コード 1 で拒否され、何も送られなかった。`win put` のあとの `win fetch` で `in/` は戻らなかった。
+  ただし **fetch の tar が自分自身を含んでいた** (`_remote/` の中に作ったため。bsdtar は終了コード 0 で、`cirka-fetch.tar` が回収先に入った)。
+- **事故 (作業ディレクトリの外への書き込み)**: `win run cargo --version` が、作業ディレクトリの `rust-toolchain.toml` が固定した版を、利用者の rustup のホームに自動インストールした
+  (ホストの既定の名前は `stable` で版は同じだが、名前が違うため)。AGENTS.md の「作業ディレクトリの外を変更しない」に反する。主セッションが取り除き、`dir` で元の状態に戻ったことを確かめた。
+  以後の rustup・cargo の呼び出しも同じことを起こし、`rustup toolchain list` のような rustup の副コマンドでも起きる。
+- ラウンド 4 で直した: `build`・`run` は `RUSTUP_HOME`・`CARGO_HOME` を `<WORKDIR>/_remote/` の中に設定し、固定された版を明示的にそこへ入れる (cargo などを実行するときだけ)。`check` は `RUSTUP_AUTO_INSTALL=0`。
+  `fetch` の tar は作業ディレクトリの直下に作り、`./in`・`./rustup`・`./cargo` を先頭から照合して除き、展開の前に `tar -tvf` で調べる。`del` の失敗は警告にする。ヘッダに両方の tar の削除を書いた。
+  初回のビルドは固定された版を `_remote/rustup` にダウンロードする (数百 MB)。
+- 状態は、主セッションが CI のあと `win check` などを再実行して閉じるまで `in-progress` のまま。残りの受け入れ条件はまだ付けない。
 
