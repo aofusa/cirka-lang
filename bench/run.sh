@@ -22,6 +22,19 @@ mkdir -p "$out" "$bin"
 cargo build -q --release -p cirka-driver -p achc -p cirka
 scripts/build-runtime.sh
 runs="${CIRKA_BENCH_RUNS:-5}"
+# A CirkaLang program that does not build is reported with the errors of
+# the compiler, and the script fails at the end: its row is not left out
+# of the table without a word.
+failed=()
+cirka_build() { # SRC OUT
+  if target/release/cirka build -O2 -o "$2" "$1" 2>"$2.log"; then
+    return 0
+  fi
+  echo "bench/run.sh: \`cirka build -O2 $1\` failed, so its row is missing:" >&2
+  cat "$2.log" >&2
+  failed+=("$1")
+  return 1
+}
 names=("$@")
 if [ ${#names[@]} -eq 0 ]; then
   for d in bench/*/; do names+=("$(basename "$d")"); done
@@ -39,10 +52,10 @@ for name in "${names[@]}"; do
     target/release/cirka-mir build --perceus -O2 -o "$bin/$name-mir-perceus" "$dir/mir-perceus/main.mir"
     cmds+=(-n mir-perceus "$bin/$name-mir-perceus $args")
   fi
-  if [ -f "$dir/main.cirka" ] && target/release/cirka build -O2 -o "$bin/$name-cirka" "$dir/main.cirka" 2>/dev/null; then
+  if [ -f "$dir/main.cirka" ] && cirka_build "$dir/main.cirka" "$bin/$name-cirka"; then
     cmds+=(-n cirka "$bin/$name-cirka $args")
   fi
-  if [ -f "$dir/direct.cirka" ] && target/release/cirka build -O2 -o "$bin/$name-cirka-direct" "$dir/direct.cirka" 2>/dev/null; then
+  if [ -f "$dir/direct.cirka" ] && cirka_build "$dir/direct.cirka" "$bin/$name-cirka-direct"; then
     cmds+=(-n cirka-direct "$bin/$name-cirka-direct $args")
   fi
   if [ -f "$dir/own.chs" ] && target/release/achc build -O2 -o "$bin/$name-chs" "$dir/own.chs" 2>/dev/null; then
@@ -79,3 +92,7 @@ print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)' $cmd)
     echo "max RSS $label: ${rss} KiB" | tee -a "$out/$name.md"
   done
 done
+if [ ${#failed[@]} -gt 0 ]; then
+  echo "bench/run.sh: not built: ${failed[*]}" >&2
+  exit 1
+fi

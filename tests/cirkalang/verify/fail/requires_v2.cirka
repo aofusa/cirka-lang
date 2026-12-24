@@ -1,0 +1,26 @@
+-- syntax: v2
+-- Preconditions (`requires`, FEAT-0305) that Z3 cannot prove where the
+-- functions are applied: a call and a partial application (E0501 with
+-- a counterexample; each condition leaves one), and a body that needs
+-- more than its precondition.
+module Main;
+
+fn clamp(lo : Int, hi : Int, x : Int) -> Int requires (lo <= hi) {
+  if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+
+fn useClamp(n : Int) -> Int {
+  if (n == 1) { clamp n 0 n } else { 0 }
+}
+
+fn clampAll(lo : Int, xs : List Int) -> List Int {
+  if (lo == 2) { map (clamp lo 0) xs } else { xs }
+}
+
+fn share(x : Int) -> Int requires (x >= 0) {
+  if (x <= 0) { divNZ 100 x } else { 1 }
+}
+
+fn main() -> IO () {
+  printInt (useClamp 0)
+}

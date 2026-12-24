@@ -1,0 +1,7 @@
+error[E0304]: erased variable `n` is used at runtime
+  --> tests/cirkalang/fail/type/impl_erased_value_legacy.cirka:12:13
+   |
+12 |   width _ = n
+   |             ^
+   = note: variables of multiplicity 0 do not exist at runtime
+   = help: declare it in the `impl` to pass it at run time: `impl {n : Int} -> …`

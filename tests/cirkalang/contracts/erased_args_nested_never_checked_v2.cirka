@@ -1,0 +1,15 @@
+-- syntax: v2
+-- erased_args_nested_never_checked.cirka in the v2 syntax (BUG-0075): a
+-- mark in the predicate of a check that never runs cannot be checked at
+-- run time either.
+module Main;
+
+fn g(k : Int, x : Int) -> Int requires (k > 0) { x }
+
+fn f(m : Int, x : Int) -> Int requires (g m x > 0) { x }
+
+data Tag(n : Int) { MkTag; }
+
+fn useT(a : Int) -> Tag (f a a) { MkTag }
+
+fn main() -> IO () { printInt 1 }

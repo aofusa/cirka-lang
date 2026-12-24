@@ -58,14 +58,14 @@ MIR には **インタプリタ** (`cirka-mir::interp`) を用意し、コード
 | クレート | 種別 | 役割 | 主な依存 |
 |----------|------|------|----------|
 | **共通基盤** | | | |
-| `cirka-diagnostics` | lib | ソース位置 (`Span`, `FileId`)、診断の構築と表示 | |
+| `cirka-diagnostics` | lib | ソース位置 (`Span`, `FileId`)、診断の構築と表示 (人向けと JSON Lines。`json`、FEAT-0306) | |
 | `cirka-core` | lib | 共通 Core・Core Lint・プリティプリンタ・最適化パス | diagnostics |
 | `cirka-mir` | lib | MIR・テキスト形式・Core→MIR・Perceus・検証器・インタプリタ | core |
 | `cirka-codegen-llvm` | lib | MIR → LLVM IR テキスト | mir |
 | `cirka-runtime` | staticlib (`#![no_std]`) | オブジェクト表現・RC・アロケータ・サンク・I/O・スレッド・起動 | `libc` のみ |
 | `cirka-bigint` | lib (`#![no_std]`) | 多倍長整数の演算 (加減乗除・10 進変換・`f64` との正確な変換)。確保をせず呼び出し側のバッファに書く。ランタイムと MIR インタプリタが共有 | なし |
 | `cirka-smt` | lib | SMT-LIB2 生成・Z3 呼び出し・キャッシュ・反例 | diagnostics |
-| `cirka-bindgen` | lib | libclang (実行時に読み込む) による C ヘッダ取り込みと、aCHC / CirkaLang のプリンタ。`achc bindgen` / `cirka bindgen` の本体 | core (レイアウトの確認) |
+| `cirka-bindgen` | lib | libclang (実行時に読み込む) による C ヘッダ取り込みと、aCHC / CirkaLang のプリンタ (CirkaLang は legacy と v2 の構文。v2 の構文は自前の `Syntax` で選び、CirkaLang のクレートに依存しない。FEAT-0306)。v2 の出力の整形は CLI の口 `cli::main_with_format(…, format_v2)` で受け取る関数が行い、`cirka` の `main` が `cirkalang-fmt` の `cirka::format_bindgen_v2` を渡す (FEAT-0307、ADR-179。共通基盤が整形器に依存しないため)。`achc bindgen` / `cirka bindgen` の本体 | core (レイアウトの確認)、diagnostics (`--error-format`) |
 | `cirka-driver` | lib | Core 以降のパイプライン実行・外部ツール起動・`_build/`・`.env` 設定 | core, mir, codegen |
 | **aCHC** | | | |
 | `achc-syntax` | lib | Haskell のトークン・レイアウト・AST・パーサ | diagnostics |
@@ -76,13 +76,21 @@ MIR には **インタプリタ** (`cirka-mir::interp`) を用意し、コード
 | **CirkaLang** | | | |
 | `cirkalang-syntax` | lib | トークン・レイアウト・AST・パーサ | diagnostics |
 | `cirkalang-resolve` | lib | モジュール・名前解決 | cirkalang-syntax |
-| `cirkalang-elab` | lib | TT の定義・正規化・双方向型検査・単一化・TT Lint | cirkalang-resolve |
+| `cirkalang-elab` | lib | TT の定義・正規化・双方向型検査・単一化・TT Lint・関数の値の強制子 (`elab/coerce.rs`)・型を実行時に使う所 (適用・`let`・`case`) の検査 (`elab/runtime_types.rs`) | cirkalang-resolve |
 | `cirkalang-check` | lib | 全域性・終了性・部分集合型の証明義務 (SMT) | cirkalang-elab, smt |
 | `cirkalang-lower` | lib | 消去と TT → 共通 Core | cirkalang-elab, core |
-| `cirka` | bin | CLI (`cirka.toml`) | 上記 + driver |
+| `cirkalang-fmt` | lib | v2 の構文の正規の整形と legacy → v2 の変換 (`cirka fmt`・`cirka fmt --to-v2`、FEAT-0306、ADR-165〜167)。コメントなどの表層は `cirkalang-syntax` の `parse_with_surface` から受け取る。変換は legacy のモジュールを名前解決し (自動で束縛された型変数)、推敲して種を知る | cirkalang-syntax, cirkalang-resolve, cirkalang-elab |
+| `cirka` | bin | CLI (`cirka.toml`。`cirka fmt`・`cirka bindgen` を含む) | 上記 + driver、cirkalang-fmt |
+
+**構文のモードとライブラリ** (FEAT-0307、ADR-169): 構文は `cirkalang-syntax` の `Syntax` (`Legacy`・`V2`) で、モジュールごとに 1 つ。既定は
+`Syntax::DEFAULT` (v2) の 1 か所で決め、`cirka`・`cirka fmt`・`cirka bindgen` の既定、`cirkalang-resolve` の `Options` の既定が使う。
+ライブラリ (`lib/cirkalang/`) はプログラムの構文によらず `cirkalang-resolve` の `LIBRARY_SYNTAX` (v2) で読むので、legacy のプログラムも v2 の
+ライブラリを import する。2 つの構文は同じ AST を作り、推敲以降の段は構文を知らない (診断の文言と型の表記だけが、指すファイルの構文に従う。
+ADR-162・178)。そのため、ライブラリを v2 にしても Core・MIR・LLVM IR は変わらない (bench と run テストの `-O2` の LLVM IR で確かめた)。
 
 **依存方向の規則**: 共通基盤のクレートはフロントエンド (`achc-*` / `cirkalang-*`) に依存しない。
-aCHC と CirkaLang のフロントエンドは互いに依存しない。
+aCHC と CirkaLang のフロントエンドは互いに依存しない (整形器の口は上のとおり関数を渡す)。`cirka fmt` はパイプラインの途中で止まる: 整形は構文解析まで、
+`--to-v2` は名前解決と推敲まで (検査・lowering は行わない)。
 
 ## 4. 主要データ構造の方針
 
@@ -134,17 +142,38 @@ cirka build [--release] [-o out]            # cirka.toml に従う
 cirka run [file.cirka] [-- args...]
 cirka check                                 # 型検査・所有権・全域性・証明 (コード生成しない。ソース内のテストも検査)
 cirka test [--filter=s] [path]              # ソース内のテストをテストごとに別プロセスで実行 (12-cirkalang.md §11)
-cirka bindgen header.h -o foo.cirka         # C ヘッダから extern 宣言を生成
+cirka bindgen header.h -o foo.cirka         # C ヘッダから extern 宣言を生成 (--syntax=legacy|v2 で構文を選ぶ。既定はコンパイラの既定の構文 (v2)。v2 の出力は `cirka fmt` の形に整形する)
 cirka --version                             # 例: CirkaLang v0.0.1
 ```
 
 フラグ: `-O0|-O1|-O2`、`--runtime=release|debug`、`--contracts=off|check|verify`、`--emit=llvm|obj|exe`、
 `--extern-items=used|all` (extern ブロックから展開した項目を使うものだけ検査するか、すべて検査するか。spec-v0.0.6.md §1.10)、
+`--syntax=legacy|v2` (プログラム自身のモジュールの表層構文。既定は v2。ビルドするパッケージの `cirka.toml` の `syntax` より優先し、依存する
+パッケージとライブラリには効かない。12-cirkalang.md §9.1、FEAT-0304、FEAT-0307)、
 `--time-passes` (段階ごとの時間を標準エラーに表示する)。
 
 両 CLI に共通: `--time-passes` は CLI の引数処理 (`cirka-driver`) が受け取り、フロントエンドと Core 以降の各段階の時間を表示する。
 `--unwind` (`cirka-mir` にもある) は、`catch` のないプログラムにもアンワインドの様式のコードを作る (その費用の計測と試験のため。07-backend.md §2、FEAT-0040)。
 `check` はコード生成しないので、`-O` を明示しなければ Core を最適化しない (Core から LLVM IR までは作り、検証器を通す。FEAT-0255)。
+`--error-format=human|json` (FEAT-0306、ADR-161) は診断の形式を選ぶ。`json` では標準エラーに 1 行 1 レコードの JSON を書く:
+
+```
+{"type":"diagnostic","code":"E1101","severity":"error","message":"`nat` is not defined",
+ "labels":[{"file":"Main.cirka","line":6,"col":15,"end_line":6,"end_col":18,"byte_start":188,"byte_end":191,
+            "message":"not in scope","primary":true}],"notes":[],"help":["did you mean `Nat`?"],"suggestions":[]}
+{"type":"timing","stage":"frontend (total)","seconds":0.015310}
+{"type":"summary","errors":1,"warnings":0}
+```
+
+(1 つのレコードは 1 行。ここでは折り返した。) `severity` は `error`・`warning`・`note`・`ice` (内部エラー。パスが報告する
+ものはエラーに数え、ほかの診断と同じく後に `summary` が続く。パニックのフックが書くものだけは `summary` が続かない)。`labels` の位置は人向けの表示の `-->` と同じ (行・列は 1 から、列は Unicode のスカラー値で数え、
+タブも 1。終わりは含まない) で、ファイルのない範囲のラベルは省く。`suggestions` は正確な編集 (`file` から `byte_end` までの
+範囲と `replacement`) だけで、同じ診断の編集を全部当てはめると 1 つの修正になる。ツール自身のエラー (使い方の誤り・書けない
+ファイル) はラベルのない診断で、使い方は `help` に入る。`summary` は報告の最後に 1 回書き、`run`・`test` ではプログラム・テストを
+動かす前に書く (その後の標準エラーはプログラムのもの)。形式は引数を解析する前に読む (`--` より前の最後の正しい値) ので、
+使い方の誤りとパニックもその形式になる。値が `human`・`json` でないときは人向けに報告する。`bindgen` では clang の
+`FILE:LINE:COL` を持つエラーにその位置のラベルを付ける。読む側は知らない項目とレコードの種類を無視する (項目は加えるだけ)。
+
 `run` は作った実行ファイルの終了コードで終わる。プログラムがシグナルで終わったときは、シェルと同じく 128 + シグナル番号で終わる
 (aCHC の `exitWith (ExitFailure (-n))` など。`cirka-mir run` も同じで、MIR インタプリタの終了コードと一致する。05-runtime.md §7、BUG-0050)。
 C のライブラリは `-l<名前>`・`-L<ディレクトリ>`・`-Wl,<引数>` (例: `-Wl,-rpath,<ディレクトリ>`) でリンクする。これらは順にリンカ (clang) へ渡る (FEAT-0047)。
@@ -154,7 +183,8 @@ C のライブラリは `-l<名前>`・`-L<ディレクトリ>`・`-Wl,<引数>`
 [package]
 name = "hello"
 version = "0.1.0"
-edition = "0.0.2"          # 対象とする CirkaLang の版 (プロトタイプ間の非互換を検出するため)
+edition = "0.1.0"          # 対象とする CirkaLang の版 (完全一致。版間の非互換を検出するため)
+syntax = "v2"              # 省略可: legacy | v2。このパッケージのソースの構文 (既定 v2。v0.0.7 の構文のソースは "legacy"。12-cirkalang.md §9.1)
 
 [dependencies]
 util = { path = "../util" }  # パス依存。モジュールは名前空間 `Util` の下 (spec-v0.0.2.md §4)

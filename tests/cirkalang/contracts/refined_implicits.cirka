@@ -1,0 +1,30 @@
+-- syntax: legacy
+-- The refinements of implicit arguments cost nothing once they are proved
+-- (BUG-0117): this program compiles to the MIR and the LLVM IR of
+-- refined_implicits_none.cirka, which has none, with `--contracts=off`,
+-- `verify` and `check` (where an unproved one would be checked,
+-- refined_implicits_check.cirka).
+module Main
+
+data Tagged (n : Int) (a : Type) = MkTagged a
+
+tag : (n : Int) -> Tagged n Char
+tag n = MkTagged 'y'
+
+pickF : {0 n : {x : Int | x > 0}} -> Tagged n Char -> (d : {y : Int | y == n}) -> Int
+pickF t d = d * 2
+
+width : {ω n : {k : Int | k > 0}} -> Tagged n Char -> Int
+width t = 3
+
+usePick : Int -> Int
+usePick n = if n > 0 then pickF (tag n) n else 0
+
+useWidth : Int -> Int
+useWidth n = if n > 0 then width (tag n) else 1
+
+main : IO ()
+main = do
+  n <- readInt
+  printInt (usePick n)
+  printInt (useWidth n)

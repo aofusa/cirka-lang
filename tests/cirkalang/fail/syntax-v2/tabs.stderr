@@ -1,0 +1,7 @@
+error[E1001]: tabs are not allowed in the v2 syntax
+ --> tabs.cirka:4:1
+  |
+4 | 	"a	b"		-- c	d
+  | ^^^^ tab
+  = note: the file has 3 more runs of tabs
+  = help: indent with spaces; in a literal, write `\t`

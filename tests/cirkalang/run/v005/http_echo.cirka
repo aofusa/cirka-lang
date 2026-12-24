@@ -10,175 +10,284 @@
 -- Without arguments the program serves on a free port, sends itself
 -- requests (pipelined, split across writes, malformed, and 50
 -- connections at once), prints the responses and stops the loop.
-module Main
+module Main;
 
-import Std.Async
-import Std.Net
-import Std.Env (args)
-import Std.Thread (MVar, newMVar, takeMVar, putMVar)
-import Data.String as S
+import Std.Async;
+import Std.Net;
+import Std.Env (args);
+import Std.Thread (MVar, newMVar, takeMVar, putMVar);
+import Data.String as S;
 
 -- ---- the server ----
 
 -- A request: method, path, body, and whether the client asked to close
 -- the connection after the response.
-data Request = MkRequest String String String Bool
+data Request { MkRequest String String String Bool; }
 
 -- What the bytes received so far hold.
-data Parse = Need | Bad | Got Request String
+data Parse { Need; Bad; Got Request String; }
 
 -- The length of the body and whether to close, from the header lines.
-data Headers = MkHeaders Int Bool
+data Headers { MkHeaders Int Bool; }
 
 -- Parses the first request in `buf`.
-parse : String -> Parse
-parse buf = case S.indexOf (S.toStr buf) "\r\n\r\n" of
-  Nothing => if strLength buf > 65536 then Bad else Need
-  Just i => parseHead (S.splitOn "\r\n" (S.take i (S.toStr buf))) (S.drop (i + 4) (S.toStr buf))
+fn parse(buf : String) -> Parse {
+  match S.indexOf (S.toStr buf) "\r\n\r\n" {
+    Nothing => if (strLength buf > 65536) { Bad } else { Need };
+    Just i => parseHead (S.splitOn "\r\n" (S.take i (S.toStr buf))) (S.drop (i + 4) (S.toStr buf));
+  }
+}
 
-parseHead : List S.Str -> S.Str -> Parse
-parseHead [] rest = Bad
-parseHead (line :: hs) rest = case S.splitOn " " line of
-  (m :: p :: v :: []) => if S.startsWith v "HTTP/1." then withHeaders (S.fromStr m) (S.fromStr p) (headers hs (MkHeaders 0 False)) rest else Bad
-  _ => Bad
+fn parseHead(x0 : List S.Str, rest : S.Str) -> Parse {
+  match x0 {
+    [] => Bad;
+    line :: hs => match S.splitOn " " line {
+      m :: p :: v :: [] => if (S.startsWith v "HTTP/1.") {
+        withHeaders (S.fromStr m) (S.fromStr p) (headers hs (MkHeaders 0 False)) rest
+      } else {
+        Bad
+      };
+      _ => Bad;
+    };
+  }
+}
 
-withHeaders : String -> String -> Maybe Headers -> S.Str -> Parse
-withHeaders m p Nothing rest = Bad
-withHeaders m p (Just (MkHeaders n closing)) rest =
-  if S.length rest < n then Need
-  else Got (MkRequest m p (S.fromStr (S.take n rest)) closing) (S.fromStr (S.drop n rest))
+fn withHeaders(m : String, p : String, x2 : Maybe Headers, rest : S.Str) -> Parse {
+  match x2 {
+    Nothing => Bad;
+    Just (MkHeaders n closing) => if (S.length rest < n) {
+      Need
+    } else {
+      Got (MkRequest m p (S.fromStr (S.take n rest)) closing) (S.fromStr (S.drop n rest))
+    };
+  }
+}
 
 -- Reads `Content-Length` and `Connection: close` (names in any case).
-headers : List S.Str -> Headers -> Maybe Headers
-headers [] h = Just h
-headers (line :: rest) (MkHeaders n c) = case S.indexOfChar line ':' of
-  Nothing => Nothing
-  Just k =>
-    let name = S.toLower (S.take k line) in
-    let value = S.trim (S.drop (k + 1) line) in
-    if name == "content-length" then (case S.toInt value of
-      Just len => if len < 0 then Nothing else headers rest (MkHeaders len c)
-      Nothing => Nothing)
-    else if name == "connection" then headers rest (MkHeaders n (S.toLower value == "close"))
-    else headers rest (MkHeaders n c)
+fn headers(x0 : List S.Str, h : Headers) -> Maybe Headers {
+  match (x0, h) {
+    ([], h) => Just h;
+    (line :: rest, MkHeaders n c) => match S.indexOfChar line ':' {
+      Nothing => Nothing;
+      Just k => {
+        let name = S.toLower (S.take k line);
+        let value = S.trim (S.drop (k + 1) line);
+        if (name == "content-length") {
+          match S.toInt value {
+            Just len => if (len < 0) { Nothing } else { headers rest (MkHeaders len c) };
+            Nothing => Nothing;
+          }
+        } else if (name == "connection") {
+          headers rest (MkHeaders n (S.toLower value == "close"))
+        } else {
+          headers rest (MkHeaders n c)
+        }
+      };
+    };
+  }
+}
 
-response : Request -> String
-response (MkRequest m p body closing) =
-  let text = if body == "" then m ++ " " ++ p else body in
-  "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: " ++ show (strLength text)
-    ++ (if closing then "\r\nConnection: close" else "") ++ "\r\n\r\n" ++ text
+fn response(x0 : Request) -> String {
+  match x0 {
+    MkRequest m p body closing => {
+      let text = if (body == "") { m ++ " " ++ p } else { body };
+      "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: "
+        ++ show (strLength text)
+        ++ (if (closing) { "\r\nConnection: close" } else { "" })
+        ++ "\r\n\r\n"
+        ++ text
+    };
+  }
+}
 
-badRequest : String
-badRequest = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+fn badRequest() -> String {
+  "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+}
 
-closes : Request -> Bool
-closes (MkRequest _ _ _ c) = c
+fn closes(x0 : Request) -> Bool {
+  match x0 {
+    MkRequest _ _ _ c => c;
+  }
+}
 
 -- Serves the requests of one connection; `buf` holds the bytes received
 -- and not yet answered.
-serveConn : (1 s : TcpStream) -> String -> IO ()
-serveConn s buf = case parse buf of
-  Need => recvTimeout s 65536 10000 (\s, r => case r of
-    Ok d => if d == "" then close s else serveConn s (buf ++ d)
-    Err e => close s)
-  Bad => sendAll s badRequest (\s, w => close s)
-  Got req rest => sendAll s (response req) (\s, w => case w of
-    Ok _ => if closes req then close s else serveConn s rest
-    Err e => close s)
+fn serveConn(lin s : TcpStream, buf : String) -> IO () {
+  match parse buf {
+    Need =>
+      recvTimeout s 65536 10000 (\s, r => match r {
+        Ok d => if (d == "") { close s } else { serveConn s (buf ++ d) };
+        Err e => close s;
+      });
+    Bad => sendAll s badRequest (\s, w => close s);
+    Got req rest =>
+      sendAll s (response req) (\s, w => match w {
+        Ok _ => if (closes req) { close s } else { serveConn s rest };
+        Err e => close s;
+      });
+  }
+}
 
-server : (1 l : TcpListener) -> IO ()
-server l = serve l (\s => serveConn s "")
+fn server(lin l : TcpListener) -> IO () { serve l (\s => serveConn s "") }
 
 -- ---- the self-test ----
 
-say : String -> IO ()
-say s = putStr (s ++ "\n")
+fn say(s : String) -> IO () { putStr (s ++ "\n") }
 
 -- The response, one line per line of HTTP.
-showResponse : String -> String
-showResponse r = S.intercalate "\n" (map S.fromStr (S.splitOn "\r\n" (S.toStr r)))
+fn showResponse(r : String) -> String {
+  S.intercalate "\n" (map S.fromStr (S.splitOn "\r\n" (S.toStr r)))
+}
 
 -- Reads until the end of the stream.
-readAll : (1 s : TcpStream) -> String -> (1 k : (1 s : TcpStream) -> String -> IO ()) -> IO ()
-readAll s acc k = recv s 65536 (\s, r => case r of
-  Ok d => if d == "" then k s acc else readAll s (acc ++ d) k
-  Err e => k s acc)
+fn readAll(
+  lin s : TcpStream,
+  acc : String,
+  lin k : (lin s : TcpStream) -> String -> IO ()
+) -> IO () {
+  recv s 65536 (\s, r => match r {
+    Ok d => if (d == "") { k s acc } else { readAll s (acc ++ d) k };
+    Err e => k s acc;
+  })
+}
 
 -- Connects, sends the parts (the later ones 20 ms apart), reads the
 -- responses until the server closes, and passes them to `k`.
-exchange : (0 net : Cap Network) -> Int -> List String -> (1 k : String -> IO ()) -> IO ()
-exchange net port parts k = connect net "127.0.0.1" port (\c => case c of
-  Ok s => sendParts s parts (\s => readAll s "" (\s, got => do
-    close s
-    k got))
-  Err e => k ("connect failed: " ++ show e))
+fn exchange(
+  erased net : Cap Network,
+  port : Int,
+  parts : List String,
+  lin k : String -> IO ()
+) -> IO () {
+  connect net "127.0.0.1" port (\c => match c {
+    Ok s =>
+      sendParts
+        s
+        parts
+        (\s =>
+          readAll s "" (\s, got => do {
+            close s;
+            k got
+          }));
+    Err e => k ("connect failed: " ++ show e);
+  })
+}
 
-sendParts : (1 s : TcpStream) -> List String -> (1 k : (1 s : TcpStream) -> IO ()) -> IO ()
-sendParts s [] k = k s
-sendParts s (p :: ps) k = sendAll s p (\s, w => if isNil ps then k s else after 20 (sendParts s ps k))
+fn sendParts(lin s : TcpStream, x1 : List String, lin k : (lin s : TcpStream) -> IO ()) -> IO () {
+  match x1 {
+    [] => k s;
+    p :: ps => sendAll s p (\s, w => if (isNil ps) { k s } else { after 20 (sendParts s ps k) });
+  }
+}
 
-isNil : List a -> Bool
-isNil [] = True
-isNil _ = False
+fn isNil[implicit a : Type](x0 : List a) -> Bool {
+  match x0 {
+    [] => True;
+    _ => False;
+  }
+}
 
 -- One keep-alive request per connection, then a closing one. `ok`
 -- counts the connections whose responses were right, `left` those not
 -- done yet: the last one prints the count and stops the loop.
-concurrent : (0 net : Cap Network) -> MVar Int -> MVar Int -> Int -> Int -> IO ()
-concurrent net ok left port i = exchange net port [get ("/c" ++ show i) False ++ get "/last" True] (\got => do
-  n <- takeMVar ok
-  let right = got == expected ("GET /c" ++ show i) False ++ expected "GET /last" True
-  putMVar ok (if right then n + 1 else n)
-  m <- takeMVar left
-  putMVar left (m - 1)
-  if m == 1 then finish ok else pure ())
+fn concurrent(
+  erased net : Cap Network,
+  ok : MVar Int,
+  left : MVar Int,
+  port : Int,
+  i : Int
+) -> IO () {
+  exchange net port [get ("/c" ++ show i) False ++ get "/last" True] (\got => do {
+    n <- takeMVar ok;
+    let right = got == expected ("GET /c" ++ show i) False ++ expected "GET /last" True;
+    putMVar ok (if (right) { n + 1 } else { n });
+    m <- takeMVar left;
+    putMVar left (m - 1);
+    if (m == 1) { finish ok } else { pure () }
+  })
+}
 
-finish : MVar Int -> IO ()
-finish ok = do
-  n <- takeMVar ok
-  say ("-- concurrent: " ++ show n ++ " of 50 right")
+fn finish(ok : MVar Int) -> IO () do {
+  n <- takeMVar ok;
+  say ("-- concurrent: " ++ show n ++ " of 50 right");
   stopLoop
+}
 
-get : String -> Bool -> String
-get path closing = "GET " ++ path ++ " HTTP/1.1\r\nHost: localhost\r\n" ++ (if closing then "Connection: close\r\n" else "") ++ "\r\n"
+fn get(path : String, closing : Bool) -> String {
+  "GET "
+    ++ path
+    ++ " HTTP/1.1\r\nHost: localhost\r\n"
+    ++ (if (closing) { "Connection: close\r\n" } else { "" })
+    ++ "\r\n"
+}
 
-expected : String -> Bool -> String
-expected text closing = response (MkRequest "" "" text closing)
+fn expected(text : String, closing : Bool) -> String { response (MkRequest "" "" text closing) }
 
-startAll : (0 net : Cap Network) -> MVar Int -> MVar Int -> Int -> Int -> IO ()
-startAll net ok left port i = if i == 50 then pure () else do
-  concurrent net ok left port i
-  startAll net ok left port (i + 1)
+fn startAll(
+  erased net : Cap Network,
+  ok : MVar Int,
+  left : MVar Int,
+  port : Int,
+  i : Int
+) -> IO () {
+  if (i == 50) {
+    pure ()
+  } else do {
+    concurrent net ok left port i;
+    startAll net ok left port (i + 1)
+  }
+}
 
-selfTest : (0 net : Cap Network) -> Int -> IO ()
-selfTest net port =
-  exchange net port ["POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nhelloGET /path?q=1 HTTP/1.1\r\nConnection: close\r\n\r\n"] (\got => do
-    say "-- pipelined"
-    say (showResponse got)
-    exchange net port ["POST /split HTTP/1.1\r\nContent-Length: 11\r\nconnection: Close\r\n\r\nhello", " world"] (\got2 => do
-      say "-- split"
-      say (showResponse got2)
-      exchange net port ["NONSENSE\r\n\r\n"] (\got3 => do
-        say "-- malformed"
-        say (showResponse got3)
-        ok <- newMVar 0
-        left <- newMVar 50
-        startAll net ok left port 0)))
+fn selfTest(erased net : Cap Network, port : Int) -> IO () {
+  exchange
+    net
+    port
+    [
+      "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nhelloGET /path?q=1 HTTP/1.1\r\nConnection: close\r\n\r\n"
+    ]
+    (\got => do {
+      say "-- pipelined";
+      say (showResponse got);
+      exchange
+        net
+        port
+        ["POST /split HTTP/1.1\r\nContent-Length: 11\r\nconnection: Close\r\n\r\nhello", " world"]
+        (\got2 => do {
+          say "-- split";
+          say (showResponse got2);
+          exchange net port ["NONSENSE\r\n\r\n"] (\got3 => do {
+            say "-- malformed";
+            say (showResponse got3);
+            ok <- newMVar 0;
+            left <- newMVar 50;
+            startAll net ok left port 0
+          })
+        })
+    })
+}
 
-main : Cap Network -> IO ()
-main net = do
-  as <- args
-  case as of
-    (p :: _) => runLoop (do
-      r <- listen net "127.0.0.1" (parseInt p)
-      case r of
-        Ok l => server l
-        Err e => say ("listen failed: " ++ show e))
-    [] => runLoop (do
-      r <- listen net "127.0.0.1" 0
-      case r of
-        Ok l => do
-          (l, port) <- listenerPort l
-          server l
-          selfTest net port
-        Err e => say ("listen failed: " ++ show e))
+fn main(net : Cap Network) -> IO () do {
+  as <- args;
+  match as {
+    p :: _ =>
+      runLoop (do {
+        r <- listen net "127.0.0.1" (parseInt p);
+        match r {
+          Ok l => server l;
+          Err e => say ("listen failed: " ++ show e);
+        }
+      });
+    [] =>
+      runLoop (do {
+        r <- listen net "127.0.0.1" 0;
+        match r {
+          Ok l => do {
+            (l, port) <- listenerPort l;
+            server l;
+            selfTest net port
+          };
+          Err e => say ("listen failed: " ++ show e);
+        }
+      });
+  }
+}

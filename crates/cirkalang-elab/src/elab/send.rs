@@ -55,9 +55,10 @@ fn no(why: impl Into<String>) -> Result<(), SendNo> {
 }
 
 impl<'r> Elab<'r> {
-    /// Whether `ty` (in `cx`) is `Send`.
-    pub(super) fn send_check(&self, cx: &Cxt, ty: &Val) -> Result<(), SendNo> {
-        self.send_go(cx, ty, &mut Vec::new())
+    /// Whether `ty` (in `cx`) is `Send`. Why not is told for a diagnostic
+    /// at `at`.
+    pub(super) fn send_check(&self, cx: &Cxt, ty: &Val, at: Span) -> Result<(), SendNo> {
+        self.send_go(cx, ty, &mut Vec::new(), at)
     }
 
     fn send_go(
@@ -65,6 +66,7 @@ impl<'r> Elab<'r> {
         cx: &Cxt,
         ty: &Val,
         visiting: &mut Vec<(GName, Vec<Val>)>,
+        at: Span,
     ) -> Result<(), SendNo> {
         let w = self.whnf(ty);
         match &w {
@@ -72,7 +74,7 @@ impl<'r> Elab<'r> {
             Val::Neutral(Head::Var(l), _) if *l >= UNKNOWN => {
                 no("the type of a field is not known from the type (an existential type)")
             }
-            Val::Neutral(Head::Var(_), _) => self.send_var(cx, &w),
+            Val::Neutral(Head::Var(_), _) => self.send_var(cx, &w, at),
             Val::Neutral(Head::Global(g), sp) => match self.prog.prim_of(*g) {
                 Some(Prim::ThreadBound) => {
                     no("`ThreadBound` marks a value that only its thread may use")
@@ -88,13 +90,16 @@ impl<'r> Elab<'r> {
                     let mut stuck = false;
                     for e in sp {
                         let Elim::App(a, _) = e else {
-                            return no(format!("`{}` cannot be checked", self.show_send(cx, &w)));
+                            return no(format!(
+                                "`{}` cannot be checked",
+                                self.show_send(at, cx, &w)
+                            ));
                         };
                         let Val::Pi(_, _, _, dom, c) = self.whnf(&k) else {
                             break;
                         };
                         if matches!(self.whnf(&dom), Val::Type | Val::LType) {
-                            match self.send_go(cx, a, visiting) {
+                            match self.send_go(cx, a, visiting, at) {
                                 Ok(()) => {}
                                 Err(SendNo::Stuck) => stuck = true,
                                 Err(e) => return Err(e),
@@ -105,9 +110,12 @@ impl<'r> Elab<'r> {
                     if stuck { Err(SendNo::Stuck) } else { Ok(()) }
                 }
                 // An opaque definition or an `extern` function.
-                None => no(format!("`{}` cannot be checked", self.show_send(cx, &w))),
+                None => no(format!(
+                    "`{}` cannot be checked",
+                    self.show_send(at, cx, &w)
+                )),
             },
-            Val::Data(d, args) => self.send_data(cx, *d, args, visiting),
+            Val::Data(d, args) => self.send_data(cx, *d, args, visiting, at),
             Val::Type
             | Val::LType
             | Val::Pi(..)
@@ -120,7 +128,7 @@ impl<'r> Elab<'r> {
 
     /// A type variable of the context (maybe applied): `Send` from a
     /// constraint in scope.
-    fn send_var(&self, cx: &Cxt, t: &Val) -> Result<(), SendNo> {
+    fn send_var(&self, cx: &Cxt, t: &Val, at: Span) -> Result<(), SendNo> {
         let Some(tr) = self.prog.builtins.send_trait else {
             return Ok(());
         };
@@ -140,7 +148,7 @@ impl<'r> Elab<'r> {
         if stuck {
             return Err(SendNo::Stuck);
         }
-        let name = self.show_send(cx, t);
+        let name = self.show_send(at, cx, t);
         Err(SendNo::No {
             why: format!("the type variable `{name}` has no `Send` constraint"),
             path: Vec::new(),
@@ -154,6 +162,7 @@ impl<'r> Elab<'r> {
         d: GName,
         args: &[(Val, Icit)],
         visiting: &mut Vec<(GName, Vec<Val>)>,
+        at: Span,
     ) -> Result<(), SendNo> {
         let argv: Vec<Val> = args.iter().map(|a| a.0.clone()).collect();
         let mut nested = 0;
@@ -198,7 +207,7 @@ impl<'r> Elab<'r> {
                 let erased_unknown = m == Mult::Zero
                     && matches!(self.whnf(&a), Val::Neutral(Head::Var(l), _) if l >= UNKNOWN);
                 if !erased_unknown {
-                    match self.send_go(cx, &a, visiting) {
+                    match self.send_go(cx, &a, visiting, at) {
                         Ok(()) => {}
                         Err(SendNo::Stuck) => res = Err(SendNo::Stuck),
                         Err(SendNo::No { why, mut path, var }) => {
@@ -318,13 +327,13 @@ impl<'r> Elab<'r> {
         }
     }
 
-    /// A type for a message. Unknown values (which quote outside the
-    /// context) are not shown.
-    fn show_send(&self, cx: &Cxt, v: &Val) -> String {
+    /// A type for a message of a diagnostic at `at`. Unknown values
+    /// (which quote outside the context) are not shown.
+    fn show_send(&self, at: Span, cx: &Cxt, v: &Val) -> String {
         if self.mentions_unknown(v) {
             return "a type of a field".into();
         }
-        self.show(cx, v)
+        self.show(at, cx, v)
     }
 
     fn mentions_unknown(&self, v: &Val) -> bool {
@@ -355,10 +364,10 @@ impl<'r> Elab<'r> {
             span,
             format!(
                 "`{}` cannot be sent to another thread (it is not `Send`)",
-                self.show(cx, t)
+                self.show(span, cx, t)
             ),
         );
-        if let Err(SendNo::No { why, path, var }) = self.send_check(cx, t) {
+        if let Err(SendNo::No { why, path, var }) = self.send_check(cx, t, span) {
             // The fields from the innermost one (a few: a type that nests
             // itself gives long paths).
             let mut shown: Vec<&str> = path.iter().map(String::as_str).take(3).collect();

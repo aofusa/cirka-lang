@@ -5,7 +5,8 @@
 //! [package]
 //! name = "app"
 //! version = "0.1.0"
-//! edition = "0.0.7"
+//! edition = "0.1.0"
+//! syntax = "v2"        # optional: "legacy" or "v2" (FEAT-0304)
 //!
 //! [dependencies]
 //! util = { path = "../util" }
@@ -20,8 +21,8 @@
 //! `key = { path = "string" }`, comments).
 
 use crate::EDITION;
-use cirka_diagnostics::{Diagnostic, FileId, SourceMap};
-use cirkalang_resolve::Loader;
+use cirka_diagnostics::{Diagnostic, SourceMap};
+use cirkalang_resolve::{Chooser, LIBRARY_SYNTAX, Loader, Source, Syntax};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -37,6 +38,10 @@ pub struct Package {
     pub root: PathBuf,
     pub name: String,
     pub edition: String,
+    /// The syntax of its sources, if it declares one (otherwise
+    /// [`Syntax::DEFAULT`]). `--syntax=` overrides it for the package being
+    /// built, not for its dependencies ([`Workspace::root_syntax`]).
+    pub syntax: Option<Syntax>,
     pub dependencies: Vec<Dependency>,
 }
 
@@ -80,6 +85,7 @@ impl Package {
         let mut section = String::new();
         let mut name = None;
         let mut edition = None;
+        let mut syntax = None;
         let mut dependencies: Vec<Dependency> = Vec::new();
         for (i, line) in text.lines().enumerate() {
             let l = line.split('#').next().unwrap_or("").trim();
@@ -116,6 +122,12 @@ impl Package {
             match (section.as_str(), k) {
                 ("package", "name") => name = Some(v.to_string()),
                 ("package", "edition") => edition = Some(v.to_string()),
+                ("package", "syntax") => {
+                    syntax = Some(Syntax::from_name(v).ok_or(format!(
+                        "line {}: unknown syntax `{v}` (use `legacy` or `v2`)",
+                        i + 1
+                    ))?);
+                }
                 // Recorded for the package's users; not interpreted yet.
                 ("package", "version") => {}
                 ("package", k) => return Err(format!("line {}: unknown key `{k}`", i + 1)),
@@ -126,13 +138,16 @@ impl Package {
         let edition = edition.ok_or("missing `edition` in `[package]`")?;
         if edition != EDITION {
             return Err(format!(
-                "edition `{edition}` is not supported (this compiler implements `{EDITION}`)"
+                "edition `{edition}` is not supported (this compiler implements `{EDITION}`)\n\
+                 help: set `edition = \"{EDITION}\"`; if the sources are in the v0.0.7 \
+                 syntax, also add `syntax = \"legacy\"`"
             ));
         }
         Ok(Package {
             root,
             name,
             edition,
+            syntax,
             dependencies,
         })
     }
@@ -288,8 +303,23 @@ impl Workspace {
         self.members.get_key_value(first).map(|(k, _)| k.as_str())
     }
 
-    pub fn loader(&self, libs: Vec<PathBuf>) -> PackageLoader<'_> {
-        PackageLoader { w: self, libs }
+    /// The syntax of the modules of the root package: `flag`
+    /// (`--syntax=`) overrides the `syntax` its `cirka.toml` declares, as
+    /// `--ownership=` overrides `achc.toml`. The dependencies keep theirs
+    /// (FEAT-0304).
+    pub fn root_syntax(&self, flag: Option<Syntax>) -> Syntax {
+        flag.or(self.root.syntax).unwrap_or_default()
+    }
+
+    /// The loader of the modules of the workspace and of the libraries
+    /// `libs`; `root_syntax` is that of the root package
+    /// ([`Self::root_syntax`]).
+    pub fn loader(&self, libs: Vec<PathBuf>, root_syntax: Syntax) -> PackageLoader<'_> {
+        PackageLoader {
+            w: self,
+            libs,
+            root_syntax,
+        }
     }
 }
 
@@ -297,14 +327,18 @@ fn canonical(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
 }
 
-/// Finds the modules of a package and of the packages it depends on.
+/// Finds the modules of a package and of the packages it depends on, each
+/// in the syntax of its package; those of the libraries in
+/// [`LIBRARY_SYNTAX`].
 pub struct PackageLoader<'w> {
     w: &'w Workspace,
     libs: Vec<PathBuf>,
+    /// The syntax of the root package's modules.
+    root_syntax: Syntax,
 }
 
 impl PackageLoader<'_> {
-    fn read(sm: &mut SourceMap, root: &Path, path: &[String]) -> Option<(FileId, String)> {
+    fn file(root: &Path, path: &[String]) -> PathBuf {
         let mut p = root.to_path_buf();
         for (i, seg) in path.iter().enumerate() {
             if i + 1 == path.len() {
@@ -313,21 +347,42 @@ impl PackageLoader<'_> {
                 p.push(seg);
             }
         }
+        p
+    }
+
+    /// Module `path` under `root`, in `syntax`, which `chooser` chose.
+    fn read(
+        sm: &mut SourceMap,
+        root: &Path,
+        path: &[String],
+        syntax: Syntax,
+        chooser: Chooser,
+    ) -> Option<Source> {
+        let p = Self::file(root, path);
         let text = std::fs::read_to_string(&p).ok()?;
-        let id = sm.add(p.display().to_string(), text.clone());
-        Some((id, text))
+        let file = sm.add(p.display().to_string(), text.clone());
+        Some(Source {
+            file,
+            text,
+            syntax: Some((syntax, chooser)),
+        })
     }
 }
 
 impl Loader for PackageLoader<'_> {
-    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<(FileId, String)> {
+    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<Source> {
         if let Some(m) = path.first().and_then(|f| self.w.members.get(f)) {
-            return Self::read(sm, &m.package.src_dir(), path);
+            let syntax = m.package.syntax.unwrap_or_default();
+            let chooser = Chooser::Package(m.package.name.clone());
+            return Self::read(sm, &m.package.src_dir(), path, syntax, chooser);
         }
-        if let Some(found) = Self::read(sm, &self.w.root.src_dir(), path) {
+        let root = self.w.root.src_dir();
+        if let Some(found) = Self::read(sm, &root, path, self.root_syntax, Chooser::Program) {
             return Some(found);
         }
-        self.libs.iter().find_map(|r| Self::read(sm, r, path))
+        self.libs
+            .iter()
+            .find_map(|r| Self::read(sm, r, path, LIBRARY_SYNTAX, Chooser::Compiler))
     }
 
     fn forbidden(&self, path: &[String], importer: &str) -> Option<String> {
@@ -383,7 +438,7 @@ mod tests {
     #[test]
     fn parses_package() {
         let p = Package::parse(
-            "# a package\n[package]\nname = \"hello\"\nversion = \"0.1.0\"\nedition = \"0.0.7\"\n",
+            "# a package\n[package]\nname = \"hello\"\nversion = \"0.1.0\"\nedition = \"0.1.0\"\n",
             PathBuf::from("x"),
         )
         .unwrap();
@@ -398,10 +453,19 @@ mod tests {
             .contains("not supported")
         );
         assert!(
-            Package::parse("[package]\nedition = \"0.0.7\"\n", PathBuf::new())
+            Package::parse("[package]\nedition = \"0.1.0\"\n", PathBuf::new())
                 .unwrap_err()
                 .contains("name")
         );
+        // The edition of v0.0.7 is rejected with the way to migrate.
+        let e = Package::parse(
+            "[package]\nname = \"a\"\nedition = \"0.0.7\"\n",
+            PathBuf::new(),
+        )
+        .unwrap_err();
+        assert!(e.contains("implements `0.1.0`"), "{e}");
+        assert!(e.contains("edition = \"0.1.0\""), "{e}");
+        assert!(e.contains("syntax = \"legacy\""), "{e}");
         // The edition of the previous prototype is not accepted either.
         assert!(
             Package::parse(
@@ -416,7 +480,7 @@ mod tests {
     #[test]
     fn parses_dependencies() {
         let p = Package::parse(
-            "[package]\nname = \"app\"\nedition = \"0.0.7\"\n\
+            "[package]\nname = \"app\"\nedition = \"0.1.0\"\n\
              [dependencies]\nutil = { path = \"../util\" }\n",
             PathBuf::from("x"),
         )
@@ -430,9 +494,91 @@ mod tests {
             "util = { path = 1 }",
         ] {
             let text =
-                format!("[package]\nname = \"a\"\nedition = \"0.0.7\"\n[dependencies]\n{bad}\n");
+                format!("[package]\nname = \"a\"\nedition = \"0.1.0\"\n[dependencies]\n{bad}\n");
             assert!(Package::parse(&text, PathBuf::new()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn parses_the_syntax() {
+        let parse = |extra: &str| {
+            Package::parse(
+                &format!("[package]\nname = \"a\"\nedition = \"0.1.0\"\n{extra}"),
+                PathBuf::new(),
+            )
+        };
+        assert_eq!(parse("").unwrap().syntax, None);
+        assert_eq!(parse("syntax = \"v2\"\n").unwrap().syntax, Some(Syntax::V2));
+        assert_eq!(
+            parse("syntax = \"legacy\"\n").unwrap().syntax,
+            Some(Syntax::Legacy)
+        );
+        let e = parse("syntax = \"v3\"\n").unwrap_err();
+        assert_eq!(e, "line 4: unknown syntax `v3` (use `legacy` or `v2`)");
+    }
+
+    #[test]
+    fn loader_tells_the_syntax_of_each_package() {
+        let dir = std::env::temp_dir().join(format!("cirka-pkg-syntax-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let write = |p: &str, text: &str| {
+            let p = dir.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let toml = |name: &str, more: &str| {
+            format!("[package]\nname = \"{name}\"\nedition = \"0.1.0\"\n{more}")
+        };
+        write(
+            "app/cirka.toml",
+            &toml(
+                "app",
+                "syntax = \"v2\"\n[dependencies]\nutil = { path = \"../util\" }\nold = { path = \"../old\" }\n",
+            ),
+        );
+        write("app/src/Main.cirka", "");
+        write("util/cirka.toml", &toml("util", ""));
+        write("util/src/Util/A.cirka", "");
+        write("old/cirka.toml", &toml("old", "syntax = \"legacy\"\n"));
+        write("old/src/Old.cirka", "");
+        write("lib/Prelude.cirka", "");
+        let w = Workspace::load(&dir.join("app")).unwrap();
+        let syntax_of = |flag: Option<Syntax>, module: &str| -> Option<Syntax> {
+            let path: Vec<String> = module.split('.').map(String::from).collect();
+            let mut l = w.loader(vec![dir.join("lib")], w.root_syntax(flag));
+            l.load(&mut SourceMap::new(), &path)
+                .and_then(|s| s.syntax)
+                .map(|(s, _)| s)
+        };
+        assert_eq!(w.root_syntax(None), Syntax::V2);
+        assert_eq!(syntax_of(None, "Main"), Some(Syntax::V2));
+        assert_eq!(syntax_of(None, "Util.A"), Some(Syntax::DEFAULT));
+        assert_eq!(syntax_of(None, "Old"), Some(Syntax::Legacy));
+        assert_eq!(syntax_of(None, "Prelude"), Some(LIBRARY_SYNTAX));
+        assert_eq!(syntax_of(None, "Missing"), None);
+        // `--syntax=` overrides the syntax of the root package, and only
+        // its: the dependencies keep theirs, or the default.
+        for flag in Syntax::ALL {
+            assert_eq!(w.root_syntax(Some(flag)), flag);
+            assert_eq!(syntax_of(Some(flag), "Main"), Some(flag));
+            assert_eq!(syntax_of(Some(flag), "Util.A"), Some(Syntax::DEFAULT));
+            assert_eq!(syntax_of(Some(flag), "Old"), Some(Syntax::Legacy));
+            assert_eq!(syntax_of(Some(flag), "Prelude"), Some(LIBRARY_SYNTAX));
+        }
+        // Who chose it, for E1011 (FEAT-0306): `--syntax=` or the root
+        // package's `cirka.toml`, a dependency's, or the compiler.
+        let chooser_of = |module: &str| -> Option<Chooser> {
+            let path: Vec<String> = module.split('.').map(String::from).collect();
+            let mut l = w.loader(vec![dir.join("lib")], w.root_syntax(None));
+            l.load(&mut SourceMap::new(), &path)
+                .and_then(|s| s.syntax)
+                .map(|(_, c)| c)
+        };
+        assert_eq!(chooser_of("Main"), Some(Chooser::Program));
+        assert_eq!(chooser_of("Util.A"), Some(Chooser::Package("util".into())));
+        assert_eq!(chooser_of("Old"), Some(Chooser::Package("old".into())));
+        assert_eq!(chooser_of("Prelude"), Some(Chooser::Compiler));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

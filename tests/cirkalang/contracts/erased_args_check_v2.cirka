@@ -1,0 +1,27 @@
+-- syntax: v2
+-- erased_args_check.cirka in the v2 syntax (BUG-0075): with
+-- `--contracts=check`, a refinement of an erased argument of an
+-- application that is not proved is checked before the application. (A
+-- precondition, `requires`, is requires_v2_check.cirka.) Each fails
+-- alone: with 1 the first, with 25 the second, with 3 the inner layer,
+-- with 17 the outer one.
+module Main;
+
+fn pick(x : Int, erased n : refined(m : Nat | x > 0)) -> Int { 1 }
+
+fn half(erased n : refined(k : Int | k > 0), x : Int) -> Int { x }
+
+fn digit() -> Type { refined(d : Int | d >= 0) }
+
+fn smallDigit() -> Type { refined(d : digit | d < 10) }
+
+fn ghostDigit(erased d : smallDigit, x : Int) -> Int { x }
+
+fn main() -> IO () {
+  do {
+    n <- readInt;
+    printInt (pick (n - 1) Z);
+    printInt (half (20 - n) 2);
+    printInt (ghostDigit (n - 5) 3);
+  }
+}

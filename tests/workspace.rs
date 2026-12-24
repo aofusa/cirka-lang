@@ -30,8 +30,18 @@ fn deps_of(krate: &str) -> Vec<String> {
     out
 }
 
+/// What the formatter of CirkaLang may use: the front end up to
+/// elaboration (FEAT-0306, 01-architecture.md §3).
+const FMT_DEPS: &[&str] = &[
+    "cirka-diagnostics",
+    "cirkalang-syntax",
+    "cirkalang-resolve",
+    "cirkalang-elab",
+];
+
 /// Shared crates must not depend on either front end, and the two front
-/// ends must not depend on each other (01-architecture.md §3).
+/// ends must not depend on each other (01-architecture.md §3). Only the
+/// CLI `cirka` uses the formatter, which uses only the front end.
 #[test]
 fn dependency_direction() {
     for entry in std::fs::read_dir(root().join("crates")).unwrap() {
@@ -45,6 +55,15 @@ fn dependency_direction() {
             }
             if !is_cl {
                 assert!(!d.starts_with("cirkalang"), "{name} must not depend on {d}");
+            }
+            if d == "cirkalang-fmt" {
+                assert_eq!(name, "cirka", "{name} must not depend on {d}");
+            }
+            if name == "cirkalang-fmt" {
+                assert!(
+                    FMT_DEPS.contains(&d.as_str()),
+                    "{name} must not depend on {d}"
+                );
             }
         }
     }
@@ -68,7 +87,7 @@ fn run_bin(name: &str, args: &[&str]) -> String {
 #[test]
 fn versions() {
     let v = run_bin("cirka", &["--version"]);
-    assert!(v.starts_with("CirkaLang v0.0."), "{v}");
+    assert!(v.starts_with("CirkaLang v0.1."), "{v}");
     let v = run_bin("achc", &["--version"]);
     assert!(v.starts_with("aCHC "), "{v}");
 }

@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- `impl` variables with a declared sort and the borrow sugar
 -- (spec-v0.0.3.md §2.2, §2.4).
 module Main

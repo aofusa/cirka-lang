@@ -1,0 +1,15 @@
+-- syntax: v2
+-- requires: z3
+-- Every error here has an exact edit (FEAT-0306): made all at once, the
+-- edits give a program that compiles (`cirkalang_suggestions_fix_the_errors`).
+-- The result of `ensures`: named with `=>`, without a type, and by a
+-- binder when the predicate uses it without one.
+module Main;
+
+fn next(x : Int) -> Int ensures (r -> r == x + 1) { x + 1 }
+
+fn same(x : Int) -> Int ensures ((r : Int) => r == x) { x }
+
+fn keep(x : Int) -> Int ensures ((\y => y == result) x && result == x) { x }
+
+fn main() -> IO () { printInt (next (same (keep 1))) }

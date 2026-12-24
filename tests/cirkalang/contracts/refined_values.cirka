@@ -1,0 +1,60 @@
+module Main;
+
+-- Refinements cost nothing (FEAT-0306): this program compiles to the MIR
+-- and the LLVM IR of refined_values_none.cirka, the same program without
+-- refinements, line for line, at -O0 and -O2, with `--contracts=off` and,
+-- once Z3 proves them, with `verify` and `check`. That holds for function
+-- values used at types with other refinements too.
+fn safeDiv(n : Int, refined(d : Int | d /= 0)) -> Int { n + d }
+
+fn keep(n : Int) -> List refined(d : Int | d /= 0) { if (n /= 0) { [n] } else { [] } }
+
+fn apply(f : refined(d : Int | d > 0) -> Int, x : Int) -> Int { if (x > 0) { f x } else { 0 } }
+
+-- A refinement written through a type alias, assumed and proved
+-- (BUG-0082).
+fn nz() -> Type { refined(d : Int | d /= 0) }
+
+fn nonZero(x : Int) -> nz { if (x /= 0) { x } else { 1 } }
+
+fn twice(d : nz) -> Int { safeDiv d d }
+
+-- Refinements inside the arguments of `List` and `IO`, forgotten, and
+-- added by checking the value given to `pure` (BUG-0080).
+fn count(xs : List Int) -> Int { sum xs }
+
+fn readNZ(n : Int) -> IO nz { pure (nonZero n) }
+
+fn asInt(m : IO nz) -> IO Int { m }
+
+-- A refinement at a contravariant place (`Pred nz`): the predicate on
+-- any `Int` that `always n` makes is used there as it is, and `n` is not
+-- checked (BUG-0080).
+data Pred(a) { MkPred (a -> Bool); }
+
+fn holds[implicit a : Type](x0 : Pred a, x : a) -> Bool {
+  match x0 {
+    MkPred p => p x;
+  }
+}
+
+fn always[implicit a : Type](x : a) -> Pred a { MkPred (\y => True) }
+
+fn anyNZ(n : Int) -> Pred nz { always n }
+
+-- The result of a function with a trait constraint is a value of the base
+-- type, shown to have the refinement where it is needed (BUG-0081).
+fn divSum(ys : List nz) -> Int { let s = sum ys; if (s /= 0) { safeDiv 10 s } else { 0 } }
+
+fn main() -> IO () do {
+  n <- readInt;
+  printInt (sum (map (safeDiv 10) (keep n)));
+  printInt (apply (safeDiv 10) n);
+  printInt (sum (map (safeDiv 1) [1, 2]));
+  printInt (twice (nonZero n));
+  printInt (count (keep n));
+  r <- asInt (readNZ n);
+  printInt r;
+  printInt (if (holds (anyNZ n) (nonZero n)) { 1 } else { 0 });
+  printInt (divSum (keep n))
+}

@@ -1,9 +1,7 @@
 -- Import lists (spec-v0.0.2.md §7.1): the listed names exist and are
 -- public, and only they are visible unqualified.
-import Lib (x, nothing, hidden)
+import Lib (x, nothing, hidden);
 
-f : Lib.T
-f = x
+fn f() -> Lib.T { x }
 
-g : T
-g = hidden
+fn g() -> T { hidden }

@@ -1,0 +1,11 @@
+-- syntax: v2
+-- A function whose precondition names a parameter is a value only with
+-- that parameter (FEAT-0305): `safeDiv 10` would divide unchecked. The
+-- fix is a lambda, `\d => safeDiv 10 d`, whose application proves it.
+module Main;
+
+fn safeDiv(n : Int, d : Int) -> Int requires (d /= 0) { n / d }
+
+fn main() -> IO () {
+  printInt (sum (map (safeDiv 10) [1, 2]))
+}

@@ -1,0 +1,41 @@
+error[E1002]: a `fn` declares one function
+ --> multi_names.cirka:6:9
+  |
+6 |   fn put, replace(s) -> ();
+  |         ^ a second name
+  = help: declare each with its own `fn`: `fn put(s) -> (); fn replace(s) -> ();`
+error[E1005]: a parameter names one variable
+ --> multi_names.cirka:9:8
+  |
+9 | fn add(x y : Int) -> Int { x + y }
+  |        ^^^ write one name per parameter
+  = help: give each its type: `(x : Int, y : Int)`
+error[E1002]: expected `:`, found `b`
+  --> multi_names.cirka:11:20
+   |
+11 | fn pair[implicit a b : Type](x : a, y : b) -> (a, b) { (x, y) }
+   |                    ^ expected `:`
+   = help: each implicit parameter has its own binder: `[implicit a : Type, implicit b : Type]`
+error[E1002]: a binder names one variable in the v2 syntax
+  --> multi_names.cirka:13:14
+   |
+13 | fn apply(f : (x y : Int) -> Int) -> Int { f 1 2 }
+   |              ^ write `(x : Int) -> (y : Int) -> Int`
+error[E1002]: expected `)`, found `,`
+  --> multi_names.cirka:15:23
+   |
+15 | fn apply2(f : (x : Int, y : Int) -> Int) -> Int { f 1 2 }
+   |                       ^ expected `)`
+   = help: a function type takes one parameter at a time: `(x : Int) -> (y : Int) -> Int`
+error[E1005]: a parameter names one variable
+  --> multi_names.cirka:17:17
+   |
+17 | fn first(erased a b : Type, x : a, y : b) -> a { x }
+   |                 ^^^ write one name per parameter
+   = help: give each its type: `(erased a : Type, erased b : Type)`
+error[E1002]: expected `)`, found `,`
+  --> multi_names.cirka:19:27
+   |
+19 | fn apply3(f : (lin x : Int, y : Int) -> Int) -> Int { f 1 2 }
+   |                           ^ expected `)`
+   = help: a function type takes one parameter at a time: `(lin x : Int) -> (y : Int) -> Int`

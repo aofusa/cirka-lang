@@ -1,0 +1,11 @@
+running 2 tests
+test Main "a freed callback leaks nothing" ... ok
+test Main "a callback that is never freed leaks its closure" ... FAILED
+
+failures:
+
+---- Main "a callback that is never freed leaks its closure" ----
+cirka: leaked object #4 kind=1 tag=1 size=16
+cirka: 1 objects leaked
+
+test result: FAILED. 1 passed; 1 failed; 0 filtered out

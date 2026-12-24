@@ -1,0 +1,14 @@
+-- syntax: v2
+-- measure_preconditions.cirka in the v2 syntax (open item 25): a measure
+-- that does not decrease still fails where the preconditions hold.
+module Main;
+
+total fn same(n : Int) -> Int requires (n >= 0) {
+  if (n == 0) { 0 } else { same n }
+}
+
+total fn up(n : Int) -> Int requires (n >= 0) decreasing (n) {
+  if (n > 100) { n } else { up (n + 1) }
+}
+
+fn main() -> IO () { pure () }

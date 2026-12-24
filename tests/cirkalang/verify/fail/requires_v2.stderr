@@ -1,0 +1,21 @@
+error[E0501]: cannot prove the precondition of `Main.clamp`: `n <= 0`
+  --> tests/cirkalang/verify/fail/requires_v2.cirka:13:17
+   |
+13 |   if (n == 1) { clamp n 0 n } else { 0 }
+   |                 ^^^^^^^^^ in `Main.useClamp`
+   = note: counterexample: n = 1
+   = help: check the arguments, add a condition (`if`), or require it of the caller (`requires`)
+error[E0501]: cannot prove the precondition of `Main.clamp`: `lo <= 0`
+  --> tests/cirkalang/verify/fail/requires_v2.cirka:17:22
+   |
+17 |   if (lo == 2) { map (clamp lo 0) xs } else { xs }
+   |                      ^^^^^^^^^^^^ in `Main.clampAll`
+   = note: counterexample: lo = 2
+   = help: check the arguments, add a condition (`if`), or require it of the caller (`requires`)
+error[E0501]: cannot prove the refinement `x /= 0`
+  --> tests/cirkalang/verify/fail/requires_v2.cirka:21:27
+   |
+21 |   if (x <= 0) { divNZ 100 x } else { 1 }
+   |                           ^ in `Main.share`
+   = note: counterexample: x = 0
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from

@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- Instances with a context, nested and recursive.

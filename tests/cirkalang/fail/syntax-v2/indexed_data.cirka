@@ -1,0 +1,10 @@
+-- Under a sort with indices, a constructor with fields has no known
+-- result: each needs its type (E1002), shown in the help.
+module Main;
+
+data Vect(a : Type) -> (erased n : Nat) -> Type {
+  VNil;
+  VCons a (Vect a n);
+}
+
+data Tagged -> (t : Tag) -> Type { (:+) Int Int; }

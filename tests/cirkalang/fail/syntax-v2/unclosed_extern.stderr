@@ -1,0 +1,8 @@
+error[E1002]: expected `}`, found keyword `fn`
+ --> unclosed_extern.cirka:2:1
+  |
+1 | extern "C" { fn puts(Ptr CChar) -> IO CInt;
+  |            - this block is not closed
+2 | fn a() -> Int { 1 }
+  | ^^ expected `}`
+  = help: an `extern` block holds declarations without bodies: close it with `}` before `fn a`

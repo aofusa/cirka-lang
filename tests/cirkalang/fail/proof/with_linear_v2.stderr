@@ -1,0 +1,13 @@
+error[E1252]: `with` needs a shareable value
+ --> tests/cirkalang/fail/proof/with_linear_v2.cirka:9:8
+  |
+9 |   with t { MkToken => 1; }
+  |        ^
+  = note: its type `Token` is linear
+  = help: use `match` for linear values
+error[E0303]: linear variable `t` is used more than once
+ --> tests/cirkalang/fail/proof/with_linear_v2.cirka:9:8
+  |
+9 |   with t { MkToken => 1; }
+  |        ^
+  = help: use it only once, or make it shareable with `freeze`

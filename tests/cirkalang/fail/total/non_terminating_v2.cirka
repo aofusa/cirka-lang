@@ -1,0 +1,14 @@
+-- syntax: v2
+-- A `total` function whose recursion the checker cannot show to end: the
+-- help writes the measure in the header of the v2 syntax (FEAT-0306).
+module Main;
+
+total fn collatz(n : Nat) -> Nat {
+  match n {
+    Z => Z;
+    S Z => S Z;
+    S (S m) => collatz (S (S (S m)));
+  }
+}
+
+fn main() -> IO () { pure () }

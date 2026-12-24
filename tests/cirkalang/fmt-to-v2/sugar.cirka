@@ -1,0 +1,41 @@
+-- `cirka fmt --to-v2` (FEAT-0306, ADR-167): every expression in the one
+-- form of the v2 syntax. Comments are kept, as line comments, and tabs
+-- are spaces (in literals, escapes).
+module Main
+
+infixl 6 <+>
+
+{- An operator,
+   defined infix. -}
+(<+>) : Int -> Int -> Int
+a <+> b = a + b * 2
+
+-- Two names of one type, and a binder of two names.
+f, g : (x, y : Int) -> Int
+f x y = let h a _ = a in let k = 1 in h x k + y
+g x y = case compare x y of
+  LT => y
+  _ => x
+
+classify : Int -> String
+classify x = if x < 0 then "negative" else if x == 0 then "zero" else "positive"
+
+positive : {x : Int | x > 0}
+positive = 1
+
+num : Type
+num = Int
+
+-- The type of a binder of two names is read outside it: the first name
+-- is renamed so that the type of the second is still the global `num`.
+sumNum : (num, other : num) -> Int
+sumNum a b = a + b
+
+main : IO ()
+main = do
+  let a = 1
+  let b = 2
+  n <- readInt -- from stdin
+  printInt (f a b + g a b + n <+> positive + sumNum 1 2)	-- after a tab
+  putStrLn "a	b"
+  putStrLn (classify n)

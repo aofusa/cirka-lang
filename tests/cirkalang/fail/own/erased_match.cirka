@@ -1,0 +1,11 @@
+-- syntax: legacy
+-- A match on an erased variable (E0304, BUG-0122).
+module Main
+
+bad : (0 n : Nat) -> Int
+bad n = case n of
+  Z => 0
+  S _ => 1
+
+main : IO ()
+main = pure ()

@@ -1,0 +1,60 @@
+module Main;
+
+-- refined_values.cirka without its refinements: the same program, line
+-- for line, which the refinements of refined_values.cirka must leave as
+-- it is (FEAT-0306).
+--
+--
+fn safeDiv(n : Int, d : Int) -> Int { n + d }
+
+fn keep(n : Int) -> List Int { if (n /= 0) { [n] } else { [] } }
+
+fn apply(f : Int -> Int, x : Int) -> Int { if (x > 0) { f x } else { 0 } }
+
+-- A type alias of `Int`.
+--
+fn nz() -> Type { Int }
+
+fn nonZero(x : Int) -> nz { if (x /= 0) { x } else { 1 } }
+
+fn twice(d : nz) -> Int { safeDiv d d }
+
+-- The same functions on `Int`.
+--
+fn count(xs : List Int) -> Int { sum xs }
+
+fn readNZ(n : Int) -> IO nz { pure (nonZero n) }
+
+fn asInt(m : IO nz) -> IO Int { m }
+
+-- The same predicate on `Int`.
+--
+--
+data Pred(a) { MkPred (a -> Bool); }
+
+fn holds[implicit a : Type](x0 : Pred a, x : a) -> Bool {
+  match x0 {
+    MkPred p => p x;
+  }
+}
+
+fn always[implicit a : Type](x : a) -> Pred a { MkPred (\y => True) }
+
+fn anyNZ(n : Int) -> Pred nz { always n }
+
+-- The same function on `Int`.
+--
+fn divSum(ys : List nz) -> Int { let s = sum ys; if (s /= 0) { safeDiv 10 s } else { 0 } }
+
+fn main() -> IO () do {
+  n <- readInt;
+  printInt (sum (map (safeDiv 10) (keep n)));
+  printInt (apply (safeDiv 10) n);
+  printInt (sum (map (safeDiv 1) [1, 2]));
+  printInt (twice (nonZero n));
+  printInt (count (keep n));
+  r <- asInt (readNZ n);
+  printInt r;
+  printInt (if (holds (anyNZ n) (nonZero n)) { 1 } else { 0 });
+  printInt (divSum (keep n))
+}

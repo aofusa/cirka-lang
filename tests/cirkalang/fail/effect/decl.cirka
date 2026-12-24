@@ -1,22 +1,24 @@
 -- An effect contains only the signatures of its operations, whose
 -- arguments are plain values, each named once (spec-v0.0.7.md §2.2).
-module Main
+module Main;
 
-import Std.Effect
+import Std.Effect;
 
-effect Bad where
-  op : Int -> Int
-  op x = x + 1
+effect Bad {
+  fn op(x : Int) -> Int { x + 1 }
+}
 
-effect Twice where
-  go : Int -> ()
-  go : String -> ()
+effect Twice {
+  fn go(Int) -> ();
+  fn go(String) -> ();
+}
 
-effect Implicit where
-  pick : {a : Type} -> a -> a
+effect Implicit {
+  fn pick[implicit a : Type](a) -> a;
+}
 
-effect Linear where
-  consume : (1 x : Int) -> ()
+effect Linear {
+  fn consume(lin x : Int) -> ();
+}
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

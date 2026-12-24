@@ -1,0 +1,25 @@
+module Main;
+
+-- Values checked against the parameter type of a function that only a
+-- refinement solves (review of FEAT-0306). None of it holds.
+
+fn compose[implicit b : Type, implicit c : Type, implicit a : Type](
+  f : b -> c,
+  g : a -> b,
+  x : a
+) -> c { f (g x) }
+
+-- The result of a lambda whose parameter type is not known: it is checked
+-- against the refinement, under what is known of the parameter.
+fn composed() -> Int { (divNZ 10 . \x => x - 1) 1 }
+
+fn composed2(n : Int) -> Int { compose (divNZ 10) (\x => x + 1) n }
+
+-- Checked before the function is: the type variable of `-` takes the
+-- type without the refinement (its result is not known to have it), and
+-- the use of `divNZ 10` must show the refinement.
+fn flipped() -> Int { sum (flip map [1 - 1] (divNZ 10)) }
+
+fn inner() -> Int { sum (map (divNZ 10) (map (\x => x - 1) [1, 2])) }
+
+fn main() -> IO () { printInt 0 }

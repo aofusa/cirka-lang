@@ -1,0 +1,17 @@
+error[E1123]: signature cycle: `lo` -> `hi` -> `lo`
+  --> tests/cirkalang/fail/refine/signature_cycle_tuple_v2.cirka:8:49
+   |
+ 8 | fn lo(x : Int) -> Int ensures (\r => { let p = (hi x, 0); fst p > r }) { x - 1 }
+   |                                                 ^^ the type of `lo` uses `hi`
+...
+10 | fn hi(x : Int) -> Int ensures (\r => r > lo x) { x + 1 }
+   |                                          -- the type of `hi` uses `lo`
+   = note: a function's type is checked after the types of the functions that it uses, wherever they are declared, so the types of functions cannot use each other
+   = help: remove one of the uses, e.g. state the property as a separate lemma
+error[E1123]: the type of `fact` uses `fact` itself
+  --> tests/cirkalang/fail/refine/signature_cycle_tuple_v2.cirka:12:51
+   |
+12 | fn fact(n : Int) -> Int ensures (\r => { let p = (fact 0, 1); r >= fst p }) {
+   |                                                   ^^^^ used in its own type
+   = note: a function's type is checked before the uses of the function, so it cannot use the function itself
+   = help: remove the use, e.g. state the property as a separate lemma

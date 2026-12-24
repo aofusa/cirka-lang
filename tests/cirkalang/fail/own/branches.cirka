@@ -1,15 +1,13 @@
-module Main
+module Main;
 
-data Token : LType where
-  MkToken : (1 h : Unique Int) -> Token
+data Token -> LType {
+  MkToken : (lin h : Unique Int) -> Token;
+}
 
-data Handle : LType where
+data Handle -> LType {}
 
-close : (1 h : Handle) -> Int
-close h = case h of {}
+fn close(lin h : Handle) -> Int { match h {} }
 
-use : (1 h : Handle) -> Bool -> Int
-use h b = if b then close h else 0
+fn use(lin h : Handle, b : Bool) -> Int { if (b) { close h } else { 0 } }
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

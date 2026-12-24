@@ -1,0 +1,49 @@
+-- syntax: legacy
+module Main
+
+-- A refinement written through a type alias is checked where a value is
+-- checked against the alias (BUG-0082), also through an alias of an alias
+-- (`nz2`), in a refinement of an alias (`small`: both refinements) and in
+-- the parameter of the functions of a list (`hs`). Each value below is
+-- refuted by evaluation. Before, the alias was not unfolded there: none of
+-- them was checked, and `g xs` divided by zero (with `--contracts=check`
+-- too).
+nz : Type
+nz = {d : Int | d /= 0}
+
+nz2 : Type
+nz2 = nz
+
+small : Type
+small = {x : nz | x < 10}
+
+x : nz
+x = 0
+
+y : nz2
+y = 0
+
+z : small
+z = 0
+
+w : small
+w = 10
+
+f : nz -> Int
+f d = d
+
+xs : List nz
+xs = [0]
+
+g : List ({d : Int | d /= 0}) -> Int
+g ds = sum (map (divNZ 10) ds)
+
+hs : List (nz -> Int)
+hs = [divNZ 10]
+
+main : IO ()
+main = do
+  printInt (f 0)
+  printInt (g xs)
+  printInt (sum (map (\h => h 0) hs))
+  printInt (x + y + z + w)

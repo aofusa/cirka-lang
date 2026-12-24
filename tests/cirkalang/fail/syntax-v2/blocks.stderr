@@ -1,0 +1,44 @@
+error[E1002]: a block ends with its value
+ --> blocks.cirka:2:17
+  |
+2 | fn f() -> Int { }
+  |                 ^ expected an expression before `}`
+error[E1002]: the value of a block is its last item
+ --> blocks.cirka:4:20
+  |
+4 | fn g() -> Int { 1; 2 }
+  |                    ^ after the value of the block
+  = help: the other items are `let` bindings; sequence actions in `do { … }`
+error[E1002]: expected `;` or `}`, found `,`
+ --> blocks.cirka:6:18
+  |
+6 | fn h() -> Int { 1, 2 }
+  |                  ^ expected `;` or `}`
+  = help: the items of a block are separated by `;`
+error[E1002]: expected `;` or `}`, found `<-`
+ --> blocks.cirka:8:19
+  |
+8 | fn i() -> Int { x <- g; x }
+  |                   ^^ expected `;` or `}`
+  = help: bind the results of actions in a `do { … }` block
+error[E1002]: expected `=`, found `y`
+  --> blocks.cirka:10:23
+   |
+10 | fn j() -> Int { let f y = y; f 1 }
+   |                       ^ expected `=`
+   = help: `let` binds a variable; write a local function as `let f = \x => e;`
+error[E1002]: expected an expression, found `;`
+  --> blocks.cirka:12:29
+   |
+12 | fn k() -> IO () { do { a <- ; b <- g; c <- ; pure () } }
+   |                             ^ expected an expression
+error[E1002]: expected an expression, found `;`
+  --> blocks.cirka:12:44
+   |
+12 | fn k() -> IO () { do { a <- ; b <- g; c <- ; pure () } }
+   |                                            ^ expected an expression
+error[E1002]: expected a declaration, found `}`
+  --> blocks.cirka:13:1
+   |
+13 | }
+   | ^ expected a declaration

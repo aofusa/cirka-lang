@@ -1,0 +1,18 @@
+error[E1002]: the constructor `VNil` of an indexed data type needs a type
+ --> indexed_data.cirka:6:3
+  |
+6 |   VNil;
+  |   ^^^^ a constructor without a type
+  = help: an indexed data type needs constructor types: `VNil : Vect a …;`
+error[E1002]: the constructor `VCons` of an indexed data type needs a type
+ --> indexed_data.cirka:7:3
+  |
+7 |   VCons a (Vect a n);
+  |   ^^^^^ a constructor without a type
+  = help: an indexed data type needs constructor types: `VCons : a -> Vect a n -> Vect a …;`
+error[E1002]: the constructor `(:+)` of an indexed data type needs a type
+  --> indexed_data.cirka:10:36
+   |
+10 | data Tagged -> (t : Tag) -> Type { (:+) Int Int; }
+   |                                    ^^^^ a constructor without a type
+   = help: an indexed data type needs constructor types: `(:+) : Int -> Int -> Tagged …;`

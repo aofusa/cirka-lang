@@ -1,0 +1,12 @@
+error[E0501]: the precondition `5 <= 1` does not hold
+  --> tests/cirkalang/fail/refine/precondition_callee_v2.cirka:13:15
+   |
+13 |     printInt (id clamp 5 1 3);
+   |               ^^^^^^^^^^^^ in `Main.main`
+   = note: it evaluates to `False`
+error[E0501]: the precondition `7 <= 2` does not hold
+  --> tests/cirkalang/fail/refine/precondition_callee_v2.cirka:15:15
+   |
+15 |     printInt (f 7 2 3)
+   |               ^^^^^ in `Main.main`
+   = note: it evaluates to `False`

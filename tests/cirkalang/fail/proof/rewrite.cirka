@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- E1250: `rewrite` with something that is not an equality.

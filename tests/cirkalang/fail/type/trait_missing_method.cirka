@@ -1,11 +1,12 @@
-module Main
+module Main;
 
-trait T a where
-  one : a -> Int
-  two : a -> Int
+trait T(a) {
+  fn one(a) -> Int;
+  fn two(a) -> Int;
+}
 
-impl T Bool where
-  one _ = 1
+impl T Bool {
+  fn one(_) { 1 }
+}
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

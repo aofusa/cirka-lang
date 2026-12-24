@@ -1,0 +1,38 @@
+-- syntax: v2
+-- trait_results.cirka in the v2 syntax (BUG-0081): the results of `sum`
+-- and `g` are values of the base type. None of the refinements holds.
+module Main;
+
+import Data.Array as A;
+
+fn nz() -> Type { refined(d : Int | d /= 0) }
+
+fn nz2() -> Type { nz }
+
+fn direct(ys : List (refined(d : Int | d /= 0))) -> Int { divNZ 10 (sum ys) }
+
+fn alias(ys : List nz) -> Int { divNZ 10 (sum ys) }
+
+fn aliasOfAlias(ys : List nz2) -> Int { divNZ 10 (sum ys) }
+
+fn g[implicit a : Type, Num a](xs : List a) -> List a { map (\x => x - 4) xs }
+
+fn nested(ys : List nz) -> Int {
+  match g ys {
+    Nil => 0;
+    y :: _ => divNZ 10 y;
+  }
+}
+
+fn indexSum(arr : A.Array Int, xs : List (refined(i : Int | 0 <= i && i < A.size arr))) -> Int {
+  A.index arr (sum xs)
+}
+
+fn main() -> IO () {
+  do {
+    printInt (direct [1, -1]);
+    printInt (alias [2, -2]);
+    printInt (aliasOfAlias [3, -3]);
+    printInt (nested [4]);
+  }
+}

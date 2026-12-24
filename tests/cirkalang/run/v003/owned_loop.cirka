@@ -1,23 +1,39 @@
 -- borrow_loop.cirka with the array threaded by hand.
-import Data.Array.Unboxed as U
+import Data.Array.Unboxed as U;
 
-sink : (1 u : Unique (U.UArray Int)) -> Int -> Int -> (Unique (U.UArray Int), Int)
-sink u j k = if j <= 0 then (u, k) else case U.read u (j - 1) of
-  (u, MkUr x) => case U.read u j of
-    (u, MkUr y) => if x <= y then (u, k) else sink (U.swap u (j - 1) j) (j - 1) (k + 1)
+fn sink(lin u : Unique (U.UArray Int), j : Int, k : Int) -> (Unique (U.UArray Int), Int) {
+  if (j <= 0) {
+    (u, k)
+  } else {
+    match U.read u (j - 1) {
+      (u, MkUr x) => match U.read u j {
+        (u, MkUr y) => if (x <= y) { (u, k) } else { sink (U.swap u (j - 1) j) (j - 1) (k + 1) };
+      };
+    }
+  }
+}
 
-outer : (1 u : Unique (U.UArray Int)) -> Int -> Int -> Int -> (Unique (U.UArray Int), Int)
-outer u i n k = if i >= n then (u, k) else case sink u i 0 of
-  (u, s) => outer u (i + 1) n (k + s)
+fn outer(lin u : Unique (U.UArray Int), i : Int, n : Int, k : Int) -> (Unique (U.UArray Int), Int) {
+  if (i >= n) {
+    (u, k)
+  } else {
+    match sink u i 0 {
+      (u, s) => outer u (i + 1) n (k + s);
+    }
+  }
+}
 
-fill : (1 u : Unique (U.UArray Int)) -> Int -> Int -> Unique (U.UArray Int)
-fill u i n = if i >= n then u else fill (U.write u i ((i * 7919) % 1009)) (i + 1) n
+fn fill(lin u : Unique (U.UArray Int), i : Int, n : Int) -> Unique (U.UArray Int) {
+  if (i >= n) { u } else { fill (U.write u i ((i * 7919) % 1009)) (i + 1) n }
+}
 
-main : IO ()
-main = do
-  let n = 300
-  case outer (fill (U.zeros n) 0 n) 1 n 0 of
-    (u, swaps) => do
-      print swaps
-      let v = freeze u
+fn main() -> IO () do {
+  let n = 300;
+  match outer (fill (U.zeros n) 0 n) 1 n 0 {
+    (u, swaps) => do {
+      print swaps;
+      let v = freeze u;
       print [U.get v 0, U.get v 1, U.get v 150, U.get v 299]
+    };
+  }
+}

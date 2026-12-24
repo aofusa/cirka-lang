@@ -4,7 +4,7 @@
 //! under what the path to the call has learnt. The obligations are decided
 //! by Z3. `Int` is treated as the mathematical integers.
 
-use crate::walk::{Cond, Facts, SelfCall, Sort};
+use crate::walk::{Assume, Cond, Facts, SelfCall, Sort};
 use cirka_smt::{Expr, Outcome, Query, Solver};
 use cirkalang_elab::eval::Ev;
 use cirkalang_elab::tt::*;
@@ -29,13 +29,19 @@ pub enum Failure {
 }
 
 /// Translation of values to SMT terms. Unknown values become opaque
-/// variables (`t$n`); calls of functions with a refined result add the
-/// refinement of the result as a hypothesis.
+/// variables (`~tn`, [`INTERNAL`]); calls of functions with a refined result
+/// add the refinement of the result as a hypothesis.
 pub(crate) struct Tr<'a> {
     pub ev: &'a Ev<'a>,
     pub prog: &'a Program,
     pub sorts: &'a HashMap<u32, Sort>,
     pub names: &'a HashMap<u32, String>,
+    /// The types of the variables (by level, [`Facts::var_types`]).
+    var_types: &'a HashMap<u32, Val>,
+    /// The calls of variables that are made where the value of the
+    /// obligation is computed ([`Tr::run_time_calls`]): only those stand
+    /// for their results ([`Tr::stand_in`]).
+    run_time: HashSet<String>,
     pub nat_vars: BTreeSet<String>,
     pub opaque: HashMap<String, String>,
     /// Hypotheses learnt from refined results.
@@ -55,17 +61,21 @@ pub(crate) struct Tr<'a> {
     calls: HashMap<String, Option<Expr>>,
 }
 
-/// Unique SMT names for the variables of a definition.
+/// Unique SMT names for the variables of a definition. The first variable
+/// of a name (the lowest level: a parameter, before the binders of the
+/// predicates walked in the body, such as the `n` of `requires n >= 0` at
+/// a recursive call) keeps it; the others get their level.
 pub(crate) fn smt_names(facts: &Facts) -> HashMap<u32, String> {
-    let mut count: HashMap<&str, usize> = HashMap::new();
-    for n in facts.names.values() {
-        *count.entry(n.as_str()).or_default() += 1;
+    let mut first: HashMap<&str, u32> = HashMap::new();
+    for (l, n) in &facts.names {
+        let f = first.entry(n.as_str()).or_insert(*l);
+        *f = (*f).min(*l);
     }
     facts
         .names
         .iter()
         .map(|(l, n)| {
-            let ok = count.get(n.as_str()) == Some(&1)
+            let ok = first.get(n.as_str()) == Some(l)
                 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                 && !n.starts_with(|c: char| c.is_ascii_digit());
             (*l, if ok { n.clone() } else { format!("{n}${l}") })
@@ -74,16 +84,14 @@ pub(crate) fn smt_names(facts: &Facts) -> HashMap<u32, String> {
 }
 
 impl<'a> Tr<'a> {
-    pub fn new(
-        ev: &'a Ev<'a>,
-        sorts: &'a HashMap<u32, Sort>,
-        names: &'a HashMap<u32, String>,
-    ) -> Tr<'a> {
+    pub fn new(ev: &'a Ev<'a>, facts: &'a Facts, names: &'a HashMap<u32, String>) -> Tr<'a> {
         Tr {
             ev,
             prog: ev.prog,
-            sorts,
+            sorts: &facts.sorts,
             names,
+            var_types: &facts.var_types,
+            run_time: HashSet::new(),
             nat_vars: BTreeSet::new(),
             opaque: HashMap::new(),
             extra: Vec::new(),
@@ -115,7 +123,8 @@ impl<'a> Tr<'a> {
     fn var_name(&self, l: u32) -> String {
         match self.names.get(&l) {
             Some(n) => n.clone(),
-            None => format!("v{l}"),
+            // A stand-in ([`Tr::stand_in`]).
+            None => format!("{INTERNAL}v{l}"),
         }
     }
 
@@ -125,17 +134,16 @@ impl<'a> Tr<'a> {
 
     /// An opaque value, shown in counterexamples as `shown` when given.
     fn opaque_shown(&mut self, v: &Val, s: cirka_smt::Sort, shown: Option<&Val>) -> Expr {
-        let refine = self.prog.builtins.refine;
         let key = format!(
             "{:?}{:?}",
             s,
-            strip_refine(&self.ev.quote(100_000, v), refine)
+            strip_refine(&self.ev.quote(100_000, v), &self.prog.builtins)
         );
         let n = self.opaque.len();
         let name = self
             .opaque
             .entry(key)
-            .or_insert_with(|| format!("t${n}"))
+            .or_insert_with(|| format!("{INTERNAL}t{n}"))
             .clone();
         match shown {
             Some(shown) => {
@@ -173,11 +181,10 @@ impl<'a> Tr<'a> {
                     && sp.iter().all(|e| matches!(e, Elim::App(..)))
                     && matches!(self.prog.get(*g), Global::Def { body: Some(_), .. }) =>
             {
-                let refine = self.prog.builtins.refine;
                 let k = format!(
                     "{:?}{:?}",
                     want,
-                    strip_refine(&self.ev.quote(100_000, &v), refine)
+                    strip_refine(&self.ev.quote(100_000, &v), &self.prog.builtins)
                 );
                 match self.calls.get(&k) {
                     Some(Some(e)) => return e.clone(),
@@ -222,6 +229,16 @@ impl<'a> Tr<'a> {
                     _ => {}
                 }
             }
+            // A call of a variable (a function given as an argument) that
+            // is made where the value is computed: opaque, with the
+            // refinements of its result type (open item 29).
+            (Val::Neutral(Head::Var(_), sp), _)
+                if !sp.is_empty() && sp.iter().all(|e| matches!(e, Elim::App(..))) =>
+            {
+                if let Some(x) = self.stand_in(&v, depth) {
+                    return self.tr(&x, want, depth + 1);
+                }
+            }
             (Val::Neutral(Head::Global(g), sp), _)
                 if sp.iter().all(|e| matches!(e, Elim::App(..))) =>
             {
@@ -240,6 +257,19 @@ impl<'a> Tr<'a> {
                         && let Some(Elim::App(x, _)) = sp.last()
                     {
                         return self.tr(x, want, depth);
+                    }
+                    // A coerced function value is the value.
+                    if *prim == Prim::Coerce
+                        && sp.len() >= 4
+                        && let Elim::App(f, _) = &sp[3]
+                    {
+                        let mut v = f.clone();
+                        for e in &sp[4..] {
+                            if let Elim::App(x, i) = e {
+                                v = self.ev.apply(v, x.clone(), *i);
+                            }
+                        }
+                        return self.tr(&v, want, depth);
                     }
                     if let Some(e) = self.prim(*prim, sp, want, depth) {
                         return e;
@@ -472,19 +502,18 @@ impl<'a> Tr<'a> {
         }
         let key = format!(
             "{:?}",
-            strip_refine(&self.ev.quote(100_000, scrut), self.prog.builtins.refine)
+            strip_refine(&self.ev.quote(100_000, scrut), &self.prog.builtins)
         );
         if !self.records.insert(key) {
             return;
         }
         let mut e = env.clone();
         for ((_, _, ty), p) in fields.iter().zip(projs) {
-            let mut t = self.ev.eval(&e, ty);
-            while let Some((a, pred)) = crate::walk::subset_parts(self.prog, self.ev, &t) {
+            let t = self.ev.eval(&e, ty);
+            for (_, pred) in crate::walk::subset_layers(self.ev, &t) {
                 let holds = self.ev.apply(pred, p.clone(), Icit::Expl);
                 let h = self.boolean(&holds, d + 1);
                 self.extra.push(h);
-                t = a;
             }
             e.push(p.clone());
         }
@@ -493,22 +522,41 @@ impl<'a> Tr<'a> {
     /// A call `v` of a function with a refined result, seen through the
     /// fields of the result: a variable stands for the result, with the
     /// refinements as hypotheses. (Matching on the call itself would
-    /// unfold the function.)
+    /// unfold the function.) The function is a global, or a variable (a
+    /// function given as an argument, whose type is known) when the call is
+    /// made where the value of the obligation is computed (open item 29,
+    /// [`Tr::run_time_calls`]).
     pub fn stand_in(&mut self, v: &Val, depth: u32) -> Option<Val> {
-        let Val::Neutral(Head::Global(g), sp) = v else {
+        let Val::Neutral(h, sp) = v else {
+            return None;
+        };
+        // A variable that is not applied is not a call.
+        if matches!(h, Head::Var(_)) && sp.is_empty() {
+            return None;
+        }
+        let key = self.call_key(v);
+        self.stand_in_keyed(v, key, depth)
+    }
+
+    /// [`Tr::stand_in`] for a call whose key is known.
+    fn stand_in_keyed(&mut self, v: &Val, key: String, depth: u32) -> Option<Val> {
+        let Val::Neutral(h, sp) = v else {
             return None;
         };
         if depth >= 24 || !sp.iter().all(|e| matches!(e, Elim::App(..))) {
             return None;
         }
-        let key = format!(
-            "{:?}",
-            strip_refine(&self.ev.quote(100_000, v), self.prog.builtins.refine)
-        );
         if let Some(x) = self.stand_ins.get(&key) {
             return Some(x.clone());
         }
-        let ps = crate::walk::result_refinements(self.prog, self.ev, *g, sp);
+        let ps = match h {
+            Head::Global(g) => crate::walk::result_refinements(self.prog, self.ev, *g, sp),
+            Head::Var(l) if !sp.is_empty() && self.run_time.contains(&key) => {
+                let ty = self.var_types.get(l)?;
+                crate::walk::applied_refinements(self.ev, ty.clone(), sp)
+            }
+            _ => return None,
+        };
         if ps.is_empty() {
             return None;
         }
@@ -523,6 +571,106 @@ impl<'a> Tr<'a> {
             self.extra.push(h);
         }
         Some(x)
+    }
+
+    /// The key of the call `v` among the stand-ins: the call without its
+    /// marks, so that the same call checked at different places is one.
+    fn call_key(&self, v: &Val) -> String {
+        format!(
+            "{:?}",
+            strip_refine(&self.ev.quote(100_000, v), &self.prog.builtins)
+        )
+    }
+
+    /// The calls of variables (functions given as arguments) in `v`, a
+    /// value computed where its obligation is checked, that are made when
+    /// it is computed (not those in its erased arguments): their results
+    /// have the refinements of the result types of the variables (open item
+    /// 29), as those of globals do. Not a call that is not made (in an
+    /// erased argument, a type or a predicate): the function may not
+    /// return, and its type would then give a false fact. (A global in an
+    /// erased value must be total, BUG-0033; a variable cannot be known to
+    /// be.)
+    pub fn run_time_calls(&mut self, v: &Val, depth: u32) {
+        if depth > 8 {
+            return;
+        }
+        let v = self.ev.force(v.clone());
+        let (ty, args): (Option<Val>, Vec<Val>) = match &v {
+            Val::Neutral(h, sp) if sp.iter().all(|e| matches!(e, Elim::App(..))) => {
+                let ty = match h {
+                    Head::Var(l) => {
+                        if !sp.is_empty() {
+                            let key = self.call_key(&v);
+                            self.run_time.insert(key.clone());
+                            self.stand_in_keyed(&v, key, depth);
+                        }
+                        self.var_types.get(l).cloned()
+                    }
+                    Head::Global(g) => self.prog.type_of(*g).map(|t| self.ev.eval(&Vec::new(), t)),
+                    _ => None,
+                };
+                let args = sp
+                    .iter()
+                    .filter_map(|e| match e {
+                        Elim::App(a, _) => Some(a.clone()),
+                        Elim::Case(..) => None,
+                    })
+                    .collect();
+                (ty, args)
+            }
+            Val::Con(c, args) => (
+                self.prog.type_of(*c).map(|t| self.ev.eval(&Vec::new(), t)),
+                args.clone(),
+            ),
+            _ => return,
+        };
+        // The arguments that the type of the function does not erase.
+        let mut ty = ty;
+        for a in args {
+            let Some(t) = ty.take() else {
+                return;
+            };
+            self.ev.fuel.set(10_000);
+            match self.ev.whnf(t) {
+                Val::Pi(_, m, _, _, c) => {
+                    if m != Mult::Zero {
+                        self.run_time_calls(&a, depth + 1);
+                    }
+                    ty = Some(self.ev.inst(&c, a));
+                }
+                _ => return,
+            }
+        }
+    }
+
+    /// What the binders in scope tell ([`Assume`]), as hypotheses.
+    pub fn assumptions(&mut self, assumed: &[Assume]) -> Vec<Expr> {
+        let mut hyps = Vec::new();
+        for a in assumed {
+            match a {
+                Assume::Holds(h) => hyps.push(self.boolean(h, 0)),
+                Assume::Fact(Val::Data(g, args))
+                    if Some(*g) == self.prog.builtins.equal && args.len() == 3 =>
+                {
+                    let a = self.ev.whnf(args[0].0.clone());
+                    let bool_ty =
+                        matches!(a, Val::Data(d, _) if Some(d) == self.prog.builtins.bool_);
+                    if bool_ty {
+                        let (x, y) = (self.boolean(&args[1].0, 0), self.boolean(&args[2].0, 0));
+                        hyps.push(Expr::eq(x, y));
+                    } else {
+                        let (x, y) = (self.int(&args[1].0, 0), self.int(&args[2].0, 0));
+                        hyps.push(Expr::eq(x, y));
+                    }
+                }
+                Assume::Fact(Val::Data(_, args)) if args.len() == 1 => {
+                    hyps.push(self.boolean(&args[0].0, 0));
+                }
+                Assume::Fact(_) => {}
+            }
+        }
+        hyps
     }
 
     /// `size (f a)` where `f` is total and its result is refined
@@ -652,74 +800,165 @@ impl<'a> Tr<'a> {
     }
 }
 
-/// Checks the obligations of `m` at every self-call.
+/// Checks the obligations of `m` at every self-call: first under what the
+/// path to each call has learnt, as for any function. Where that fails, the
+/// refinements of the parameters (its preconditions among them) may be
+/// assumed too (open item 25), but only when every recursive call meets
+/// them under the same assumptions: then every call, by induction from the
+/// first, which proves them or checks them at run time before the function
+/// runs, has parameters that have them. A recursive call whose arguments
+/// were only checked at run time (`--contracts=check`, W0507, or W0503)
+/// would not do: the function may be a proof that is never run (E0506).
 pub fn check(ev: &Ev, solver: &Solver, facts: &Facts, m: &Measure) -> Result<(), Failure> {
     let names = &smt_names(facts);
     let np = match m {
         Measure::Given(g) => g.nparams,
         Measure::Param(i) => i + 1,
     };
-    if facts.nparams < np {
+    if facts.nparams < np || facts.self_calls.iter().any(|c| c.args.len() < np) {
         return Err(Failure::Partial);
     }
-    let params: Vec<Val> = (0..np as u32).map(Val::var).collect();
-    let nat = match m {
-        Measure::Given(g) => g.nat,
-        Measure::Param(i) => facts.sorts.get(&(*i as u32)) == Some(&Sort::Nat),
+    let at =
+        |call: &SelfCall, assumed: usize| decreases(ev, solver, facts, names, m, call, assumed);
+    let Some(failure) = facts.self_calls.iter().find_map(|c| at(c, 0).err()) else {
+        return Ok(());
     };
-    for SelfCall { args, conds } in &facts.self_calls {
-        if args.len() < np {
-            return Err(Failure::Partial);
-        }
-        let mut tr = Tr::new(ev, &facts.sorts, names);
-        let (old, new) = match m {
-            Measure::Given(g) => {
-                let o = ev.eval(&params, &g.term);
-                let n = ev.eval(&args[..np], &g.term);
-                (tr.int(&o, 0), tr.int(&n, 0))
-            }
-            Measure::Param(i) => (tr.int(&params[*i], 0), tr.int(&args[*i], 0)),
-        };
-        let mut hyps: Vec<Expr> = conds.iter().filter_map(|c| tr.cond(c)).collect();
-        let mut goal = vec![Expr::lt(new, old.clone())];
-        if !nat {
-            goal.push(Expr::le(Expr::Int(0), old));
-        }
-        hyps.extend(tr.var_hyps());
-        let mut q = Query {
-            hyps,
-            goal: Some(Expr::and(goal)),
-        };
-        tr.bound_ints(&mut q);
-        match solver.prove(&q) {
-            Ok(Outcome::Valid) => {}
-            Ok(Outcome::Invalid(model)) => {
-                let model = model
-                    .into_iter()
-                    .filter(|(k, _)| !k.starts_with("t$"))
-                    .collect();
-                return Err(Failure::Counterexample(model));
-            }
-            Ok(Outcome::Unknown(why)) => return Err(Failure::Unknown(why)),
-            Err(e) => return Err(Failure::Unknown(e)),
+    // The parameters every recursive call is applied to.
+    let k = facts
+        .self_calls
+        .iter()
+        .map(|c| c.args.len())
+        .min()
+        .unwrap_or(0)
+        .min(facts.param_types.len());
+    let params: Vec<Val> = (0..k as u32).map(Val::var).collect();
+    if param_refinements(ev, facts, &params).is_empty() {
+        return Err(failure);
+    }
+    for call in &facts.self_calls {
+        at(call, k)?;
+        if !meets(ev, solver, facts, names, call, k) {
+            return Err(failure);
         }
     }
     Ok(())
 }
 
+/// Whether `m` decreases at `call`, the refinements of the first `assumed`
+/// parameters assumed.
+fn decreases(
+    ev: &Ev,
+    solver: &Solver,
+    facts: &Facts,
+    names: &HashMap<u32, String>,
+    m: &Measure,
+    call: &SelfCall,
+    assumed: usize,
+) -> Result<(), Failure> {
+    let np = match m {
+        Measure::Given(g) => g.nparams,
+        Measure::Param(i) => i + 1,
+    };
+    let nat = match m {
+        Measure::Given(g) => g.nat,
+        Measure::Param(i) => facts.sorts.get(&(*i as u32)) == Some(&Sort::Nat),
+    };
+    let params: Vec<Val> = (0..np.max(assumed) as u32).map(Val::var).collect();
+    let mut tr = Tr::new(ev, facts, names);
+    let (old, new) = match m {
+        Measure::Given(g) => {
+            let o = ev.eval(&params[..np], &g.term);
+            let n = ev.eval(&call.args[..np], &g.term);
+            (tr.int(&o, 0), tr.int(&n, 0))
+        }
+        Measure::Param(i) => (tr.int(&params[*i], 0), tr.int(&call.args[*i], 0)),
+    };
+    let mut hyps: Vec<Expr> = call.conds.iter().filter_map(|c| tr.cond(c)).collect();
+    for h in param_refinements(ev, facts, &params[..assumed]) {
+        hyps.push(tr.boolean(&h, 0));
+    }
+    let mut goal = vec![Expr::lt(new, old.clone())];
+    if !nat {
+        goal.push(Expr::le(Expr::Int(0), old));
+    }
+    hyps.extend(tr.var_hyps());
+    let mut q = Query {
+        hyps,
+        goal: Some(Expr::and(goal)),
+    };
+    tr.bound_ints(&mut q);
+    match solver.prove(&q) {
+        Ok(Outcome::Valid) => Ok(()),
+        Ok(Outcome::Invalid(model)) => {
+            let model = model
+                .into_iter()
+                .filter(|(k, _)| !k.starts_with(INTERNAL))
+                .collect();
+            Err(Failure::Counterexample(model))
+        }
+        Ok(Outcome::Unknown(why)) => Err(Failure::Unknown(why)),
+        Err(e) => Err(Failure::Unknown(e)),
+    }
+}
+
+/// Whether the arguments of `call` have the refinements of the first `k`
+/// parameters, where the parameters have them.
+fn meets(
+    ev: &Ev,
+    solver: &Solver,
+    facts: &Facts,
+    names: &HashMap<u32, String>,
+    call: &SelfCall,
+    k: usize,
+) -> bool {
+    let params: Vec<Val> = (0..k as u32).map(Val::var).collect();
+    let mut tr = Tr::new(ev, facts, names);
+    let mut hyps: Vec<Expr> = call.conds.iter().filter_map(|c| tr.cond(c)).collect();
+    for h in param_refinements(ev, facts, &params) {
+        hyps.push(tr.boolean(&h, 0));
+    }
+    let goal: Vec<Expr> = param_refinements(ev, facts, &call.args[..k])
+        .iter()
+        .map(|h| tr.boolean(h, 0))
+        .collect();
+    hyps.extend(tr.var_hyps());
+    let mut q = Query {
+        hyps,
+        goal: Some(Expr::and(goal)),
+    };
+    tr.bound_ints(&mut q);
+    matches!(solver.prove(&q), Ok(Outcome::Valid))
+}
+
+/// What the refinements of the first `args.len()` parameters say of
+/// `args` (each layer, as [`crate::walk::Walker`] assumes them of the
+/// parameters).
+fn param_refinements(ev: &Ev, facts: &Facts, args: &[Val]) -> Vec<Val> {
+    let mut out = Vec::new();
+    for (i, ty) in facts.param_types.iter().take(args.len()).enumerate() {
+        ev.fuel.set(10_000);
+        let tv = ev.eval(&args[..i], ty);
+        for (_, p) in crate::walk::subset_layers(ev, &tv) {
+            out.push(ev.apply(p, args[i].clone(), Icit::Expl));
+        }
+    }
+    out
+}
+
 /// The term without its refinement marks (`primRefine {a} p site e` is
-/// `e`), so that the same value checked at different places is the same
-/// SMT term.
-pub(crate) fn strip_refine(t: &Term, refine: Option<GName>) -> Term {
-    let go = |t: &Term| std::rc::Rc::new(strip_refine(t, refine));
+/// `e`) and coercions (`primCoerce {a} {b} w e` is `e`), so that the same
+/// value checked at different places is the same SMT term.
+pub(crate) fn strip_refine(t: &Term, b: &Builtins) -> Term {
+    let refine = b.refine;
+    let go = |t: &Term| std::rc::Rc::new(strip_refine(t, b));
     match t {
         Term::App(f, a, i) => {
             if let Term::App(f2, _, _) = f.as_ref()
                 && let Term::App(f3, _, _) = f2.as_ref()
                 && let Term::App(h, _, _) = f3.as_ref()
-                && matches!(h.as_ref(), Term::Global(g) if Some(*g) == refine)
+                && matches!(h.as_ref(), Term::Global(g) if Some(*g) == refine || Some(*g) == b.coerce)
             {
-                return strip_refine(a, refine);
+                return strip_refine(a, b);
             }
             Term::App(go(f), go(a), *i)
         }
@@ -727,15 +966,13 @@ pub(crate) fn strip_refine(t: &Term, refine: Option<GName>) -> Term {
         Term::Let(x, m, ty, v, b) => Term::Let(x.clone(), *m, ty.clone(), go(v), go(b)),
         Term::Case(c) => {
             let mut c2 = c.as_ref().clone();
-            c2.scrut = strip_refine(&c.scrut, refine);
+            c2.scrut = strip_refine(&c.scrut, b);
             for a in &mut c2.alts {
                 match a {
-                    Alt::Con { body, .. } | Alt::Lit { body, .. } => {
-                        *body = strip_refine(body, refine)
-                    }
+                    Alt::Con { body, .. } | Alt::Lit { body, .. } => *body = strip_refine(body, b),
                 }
             }
-            c2.default = c.default.as_ref().map(|d| strip_refine(d, refine));
+            c2.default = c.default.as_ref().map(|d| strip_refine(d, b));
             Term::Case(std::rc::Rc::new(c2))
         }
         _ => t.clone(),
@@ -744,6 +981,11 @@ pub(crate) fn strip_refine(t: &Term, refine: Option<GName>) -> Term {
 
 /// The levels of the variables that stand for refined results.
 const STAND_IN_LEVEL: u32 = 90_000;
+
+/// The start of the SMT names of opaque values and stand-ins, which no
+/// variable's name ([`smt_names`]) has: a variable `t` bound again at
+/// level 3 is `t$3`, which was the name of the fourth opaque value too.
+const INTERNAL: &str = "~";
 
 /// Field `i` of `n` of a value of a one-constructor type, as a stuck match
 /// on it (the same value wherever it is built, so the same SMT variable).

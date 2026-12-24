@@ -1,0 +1,17 @@
+-- syntax: legacy
+-- A function given where a function with a refined result is expected
+-- must have it (ADR-157): the results of `neg` and of the lambda are
+-- checked where they are given, so that the result of a call of the
+-- parameter can have it (open item 29, verify/pass/function_results).
+module Main
+
+neg : Int -> Int
+neg x = 0 - x
+
+apply : (Int -> {r : Int | r > 0}) -> Int -> Int
+apply g x = divNZ 100 (g x)
+
+main : IO ()
+main = do
+  printInt (apply neg 5)
+  printInt (apply (\x => x - 1) 4)

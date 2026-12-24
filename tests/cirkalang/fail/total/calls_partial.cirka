@@ -1,16 +1,13 @@
-module Main
+module Main;
 
-partial
-pred : Nat -> Nat
-pred (S n) = n
+partial fn pred(x0 : Nat) -> Nat {
+  match x0 {
+    S n => n;
+  }
+}
 
-total
-twoLess : Nat -> Nat
-twoLess n = pred (pred n)
+total fn twoLess(n : Nat) -> Nat { pred (pred n) }
 
-total
-shout : String -> String
-shout s = if s == "" then panic "empty" else s ++ "!"
+total fn shout(s : String) -> String { if (s == "") { panic "empty" } else { s ++ "!" } }
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

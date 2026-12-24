@@ -1,5 +1,7 @@
 //! Shared helpers for the integration tests.
 
+pub mod diag_json;
+
 use cirka_testkit::{Case, Outcome, repo_root};
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -25,6 +27,18 @@ pub fn cli_bins() -> &'static (PathBuf, PathBuf) {
         let dir = target.join("debug");
         (dir.join("achc"), dir.join("cirka"))
     })
+}
+
+/// The flag `--syntax=<name>` that the header `-- syntax: <name>` of the
+/// CirkaLang source at `path` asks for, if it has one (FEAT-0307). `cirka`
+/// reads no headers: a test that passes a source to it passes this flag
+/// too, so that the source is read in the syntax it is written in, not in
+/// the default syntax of the compiler.
+pub fn syntax_flag(path: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    cirka_testkit::Header::parse(&text)
+        .get("syntax")
+        .map(|s| format!("--syntax={s}"))
 }
 
 /// Parses `cirka-stats: allocs=N frees=M ...` from stderr.

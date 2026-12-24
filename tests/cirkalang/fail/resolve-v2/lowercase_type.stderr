@@ -1,0 +1,8 @@
+error[E1101]: `nat` is not defined
+ --> tests/cirkalang/fail/resolve-v2/lowercase_type.cirka:6:15
+  |
+6 | fn addTwo(n : nat) -> nat { S (S n) }
+  |               ^^^ not in scope
+  |                       --- also used here
+  = help: did you mean `Nat`?
+  = help: if `nat` is a type variable, declare it: `fn addTwo[implicit nat : Type](…)`

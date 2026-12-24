@@ -1,0 +1,19 @@
+module Main;
+
+import OldLib;
+import NewLib;
+import NewLib.Shapes;
+
+-- The app's own module, in the syntax of the app.
+import Helpers;
+
+fn main() -> IO () {
+  do {
+    putStrLn (OldLib.shout "hello");
+    printInt (sumSquares [1, 2, 3]);
+    printInt (NewLib.doubled 21);
+    printInt (area (Rect 2 3));
+    printInt (NewLib.Shapes.first (MkDuo 7 "seven"));
+    putStrLn Helpers.greeting
+  }
+}

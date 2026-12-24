@@ -1,9 +1,7 @@
-module Main
+module Main;
 
-data Token : LType where
+data Token -> LType {}
 
-forget : (1 t : Token) -> Int
-forget t = 0
+fn forget(lin t : Token) -> Int { 0 }
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

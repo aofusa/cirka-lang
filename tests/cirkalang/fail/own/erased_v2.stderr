@@ -1,0 +1,7 @@
+error[E0304]: erased variable `n` is used at runtime
+ --> tests/cirkalang/fail/own/erased_v2.cirka:6:33
+  |
+6 | fn bad(erased n : Int) -> Int { n + 1 }
+  |                                 ^
+  = note: `erased` variables do not exist at runtime
+  = help: give the binder `many` (the default) or `lin` instead of `erased`

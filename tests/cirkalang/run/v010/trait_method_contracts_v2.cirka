@@ -1,0 +1,38 @@
+-- syntax: v2
+-- requires: z3
+-- trait_method_contracts.cirka in the v2 syntax (BUG-0073): refinements
+-- in the signature of a method that use only primitives are contracts. A
+-- method has no `requires` (E1008): a refined parameter says it.
+module Main;
+
+trait Sized(a : Type) {
+  fn sz(x : a, refined(k : Int | primLeInt 1 k)) -> refined(r : Int | primLeInt 1 r);
+  fn scale(x : a, refined(k : Int | primLeInt 1 k)) -> Int;
+  fn atLeastOne(x : a) -> Int ensures (r => primLeInt 1 r);
+}
+
+impl Sized Int {
+  fn sz(x, k) { k }
+  fn scale(x, k) { divNZ (100 * x) k }
+  fn atLeastOne(x) { if (x >= 1) { x } else { 1 } }
+}
+
+impl Sized Bool {
+  fn sz(b, k) { if (b) { k } else { 1 } }
+  fn scale(b, k) { divNZ 60 k }
+  fn atLeastOne(b) { if (b) { 2 } else { 1 } }
+}
+
+-- `n` meets the precondition of `sz`, whose result is not 0.
+fn useSz(n : Int) -> Int { if (n > 0) { divNZ 100 (sz 3 n) } else { 0 } }
+
+fn main() -> IO () {
+  do {
+    printInt (useSz 4);
+    printInt (sz True 7);
+    printInt (scale 6 4);
+    printInt (scale False 3);
+    printInt (divNZ 10 (atLeastOne (0 - 5)));
+    printInt (divNZ 10 (atLeastOne True));
+  }
+}

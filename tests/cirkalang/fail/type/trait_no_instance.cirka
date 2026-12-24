@@ -1,6 +1,5 @@
-module Main
+module Main;
 
-data Opaque = MkOpaque
+data Opaque { MkOpaque; }
 
-main : IO ()
-main = putStrLn (show MkOpaque)
+fn main() -> IO () { putStrLn (show MkOpaque) }

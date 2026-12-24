@@ -21,8 +21,13 @@ services:
       - target-cache:/work/target
     working_dir: /work
     # Generous stack limit: compiled Haskell programs may recurse deeply.
+    # The limits of open files are Docker's defaults, written out so that
+    # scripts/ci-docker.sh (GitHub Actions) can use the same ones.
     ulimits:
       stack: -1
+      nofile:
+        soft: 1024
+        hard: 524288
     # Docker's default seccomp profile plus one rule allowing
     # personality(ADDR_NO_RANDOMIZE), with which ThreadSanitizer re-executes
     # itself with ASLR disabled (docker/README.md, FEAT-0084).

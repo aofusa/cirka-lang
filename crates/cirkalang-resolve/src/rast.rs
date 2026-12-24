@@ -39,6 +39,33 @@ impl GlobalInfo {
     }
 }
 
+/// The names that a type of a legacy module binds implicitly
+/// (spec-v0.0.1.md §4.5), when they are recorded
+/// ([`crate::Options::record_auto_bound`], FEAT-0306): `cirka fmt --to-v2`
+/// declares them, which the v2 syntax requires.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoBound {
+    /// The type that binds them: a signature, the type of a constructor or
+    /// the sort of a data type; or the head of an `impl`.
+    pub site: Span,
+    pub kind: AutoBoundSite,
+    /// The global whose type it is (`None` for the methods of a trait and
+    /// for an `impl`).
+    pub global: Option<GName>,
+    /// In the order of their first use, with its position.
+    pub names: Vec<(String, Span)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoBoundSite {
+    /// The type of a function, constructor, primitive, extern function or
+    /// method, or the sort of a data type: implicit arguments in front.
+    Signature,
+    /// The head (and the constraints) of an `impl`: its variables after
+    /// the declared ones.
+    ImplHead,
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Program {
     pub globals: Vec<GlobalInfo>,
@@ -49,6 +76,9 @@ pub struct Program {
     /// The tests of all modules, in dependency order (empty unless tests
     /// are kept: 12-cirkalang.md §11).
     pub tests: Vec<Test>,
+    /// The names that the types of the legacy modules bind implicitly, in
+    /// the order of the source (empty unless they are recorded).
+    pub auto_bound: Vec<AutoBound>,
 }
 
 /// A `test "name" = e` declaration, defined as the private global `def`.
@@ -81,6 +111,9 @@ pub struct Module {
     pub name: String,
     pub file: FileId,
     pub items: Vec<Item>,
+    /// The syntax of its file: later stages choose the wording of their
+    /// helps by it, never what they accept (FEAT-0306, ADR-162).
+    pub syntax: cirkalang_syntax::Syntax,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -153,15 +186,28 @@ pub struct TraitMethod {
     pub span: Span,
 }
 
+/// A variable of an `impl`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImplVar {
+    pub name: String,
+    pub span: Span,
+    /// The declared sort (`impl {a : LType} ->`). `None`: inferred.
+    pub kind: Option<Expr>,
+    /// The declared multiplicity (`impl[erased n : Nat]`; `implicit` is 0
+    /// in a v2 module). `None` (the legacy syntax): by the sort, 0 for a
+    /// type and ω for a declared value (spec-v0.0.6.md §1.2).
+    pub mult: Option<Mult>,
+}
+
 /// `impl [ctx =>] Trait args where ...`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Impl {
     /// The dictionary.
     pub name: GName,
-    /// Variables of the head, implicitly bound.
-    pub vars: Vec<(String, Span)>,
-    /// The declared sorts of the first variables (`impl {a : LType} ->`).
-    pub kinds: Vec<Expr>,
+    /// Variables of the head, implicit arguments of the dictionary: the
+    /// declared ones, then (in a legacy module) the other lower-case names
+    /// of the head and the context, in the order of their first use.
+    pub vars: Vec<ImplVar>,
     pub context: Vec<Expr>,
     /// The trait applied to its arguments.
     pub head: Expr,
@@ -333,8 +379,14 @@ pub enum PatKind {
 /// Calls `f` with every global that `e` names, constructors in patterns
 /// included.
 pub fn globals_in_expr(e: &Expr, f: &mut dyn FnMut(GName)) {
+    global_uses_in_expr(e, &mut |g, _| f(g));
+}
+
+/// [`globals_in_expr`] with the place of each use, in the order of the
+/// source.
+pub fn global_uses_in_expr(e: &Expr, f: &mut dyn FnMut(GName, Span)) {
     match &e.kind {
-        ExprKind::Global(g) => f(*g),
+        ExprKind::Global(g) => f(*g, e.span),
         ExprKind::Local(_)
         | ExprKind::Lit(_)
         | ExprKind::Hole(_)
@@ -343,74 +395,79 @@ pub fn globals_in_expr(e: &Expr, f: &mut dyn FnMut(GName)) {
         | ExprKind::LType
         | ExprKind::Unit => {}
         ExprKind::App(a, b) | ExprKind::Ann(a, b) | ExprKind::Rewrite(a, b) => {
-            globals_in_expr(a, f);
-            globals_in_expr(b, f);
+            global_uses_in_expr(a, f);
+            global_uses_in_expr(b, f);
         }
         ExprKind::Lam(bs, b) => {
             for t in bs.iter().filter_map(|b| b.ty.as_ref()) {
-                globals_in_expr(t, f);
+                global_uses_in_expr(t, f);
             }
-            globals_in_expr(b, f);
+            global_uses_in_expr(b, f);
         }
         ExprKind::Let(bs, b) => {
-            globals_in_lets(bs, f);
-            globals_in_expr(b, f);
+            global_uses_in_lets(bs, f);
+            global_uses_in_expr(b, f);
         }
         ExprKind::Case(s, alts) | ExprKind::With(s, alts) => {
-            globals_in_expr(s, f);
+            global_uses_in_expr(s, f);
             for a in alts {
-                globals_in_pat(&a.pat, f);
-                globals_in_expr(&a.rhs, f);
+                global_uses_in_pat(&a.pat, f);
+                global_uses_in_expr(&a.rhs, f);
             }
         }
         ExprKind::If(c, t, e) => {
-            globals_in_expr(c, f);
-            globals_in_expr(t, f);
-            globals_in_expr(e, f);
+            global_uses_in_expr(c, f);
+            global_uses_in_expr(t, f);
+            global_uses_in_expr(e, f);
         }
         ExprKind::Do(ss) => {
             for s in ss {
                 match s {
                     Stmt::Bind(_, _, x) | Stmt::Expr(x) | Stmt::Try(_, x, _) => {
-                        globals_in_expr(x, f)
+                        global_uses_in_expr(x, f)
                     }
-                    Stmt::Let(bs) => globals_in_lets(bs, f),
+                    Stmt::Let(bs) => global_uses_in_lets(bs, f),
                 }
             }
         }
         ExprKind::Pi { dom, cod, .. } => {
-            globals_in_expr(dom, f);
-            globals_in_expr(cod, f);
+            global_uses_in_expr(dom, f);
+            global_uses_in_expr(cod, f);
         }
         ExprKind::Tuple(xs) | ExprKind::List(xs) => {
             for x in xs {
-                globals_in_expr(x, f);
+                global_uses_in_expr(x, f);
             }
         }
     }
 }
 
-fn globals_in_lets(bs: &[LetBind], f: &mut dyn FnMut(GName)) {
+fn global_uses_in_lets(bs: &[LetBind], f: &mut dyn FnMut(GName, Span)) {
     for b in bs {
         if let Some(t) = &b.ty {
-            globals_in_expr(t, f);
+            global_uses_in_expr(t, f);
         }
-        globals_in_expr(&b.rhs, f);
+        global_uses_in_expr(&b.rhs, f);
     }
 }
 
 /// Calls `f` with the constructors of `p`.
 pub fn globals_in_pat(p: &Pat, f: &mut dyn FnMut(GName)) {
+    global_uses_in_pat(p, &mut |g, _| f(g));
+}
+
+/// [`globals_in_pat`] with the place of each use (the pattern).
+fn global_uses_in_pat(p: &Pat, f: &mut dyn FnMut(GName, Span)) {
     match &p.kind {
         PatKind::Con(c, ps) => {
-            f(*c);
+            f(*c, p.span);
             for p in ps {
-                globals_in_pat(p, f);
+                global_uses_in_pat(p, f);
             }
         }
         PatKind::Tuple(ps) | PatKind::List(ps) => {
             for p in ps {
-                globals_in_pat(p, f);
+                global_uses_in_pat(p, f);
             }
         }
         PatKind::Var(_) | PatKind::Wild | PatKind::Lit(..) | PatKind::Unit => {}

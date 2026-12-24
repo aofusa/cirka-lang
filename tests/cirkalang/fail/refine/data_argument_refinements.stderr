@@ -1,0 +1,62 @@
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/data_argument_refinements.cirka:16:10
+   |
+16 | g xs = f xs
+   |          ^^
+   = note: expected `List {d : Int | d /= 0}`
+   = note:    found `List Int`
+   = note: a refinement inside the argument of `List` cannot be added without checking the elements
+   = help: check the elements one by one: `map` over the list a function whose result has the refinement, or take the list apart with `case`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/data_argument_refinements.cirka:26:32
+   |
+26 | use ys = divNZ 100 (choose pos ys)
+   |                                ^^
+   = note: expected `List {r : Int | r > 0}`
+   = note:    found `List Int`
+   = note: a refinement inside the argument of `List` cannot be added without checking the elements
+   = note: the refined type there is what a type variable was solved to before this value was checked: by an earlier value, or by the type that the result is used at
+   = help: if the refinement is not wanted there, give the refined value a type without it, `(e : T)`, or give first the value without it
+   = help: check the elements one by one: `map` over the list a function whose result has the refinement, or take the list apart with `case`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/data_argument_refinements.cirka:29:11
+   |
+29 | asPos m = m
+   |           ^
+   = note: expected `IO {r : Int | r > 0}`
+   = note:    found `IO Int`
+   = note: a refinement inside the argument of `IO` cannot be added without checking the result
+   = help: check the result: bind it, `x <- m`, and give it back with `pure x`, which checks it against the refinement
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/data_argument_refinements.cirka:34:12
+   |
+34 | anyInt p = p
+   |            ^
+   = note: expected `Pred Int`
+   = note:    found `Pred {d : Int | d /= 0}`
+   = note: `Pred` takes in values of its argument (it is contravariant there): a refinement inside the argument cannot be forgotten
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/data_argument_refinements.cirka:39:11
+   |
+39 | addTo e = e
+   |           ^
+   = note: expected `Endo {d : Int | d /= 0}`
+   = note:    found `Endo Int`
+   = note: `Endo` is invariant in its argument (values of it may go both in and out): the refinements inside the argument must be the same
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/data_argument_refinements.cirka:42:12
+   |
+42 | forget e = e
+   |            ^
+   = note: expected `Endo Int`
+   = note:    found `Endo {d : Int | d /= 0}`
+   = note: `Endo` is invariant in its argument (values of it may go both in and out): the refinements inside the argument must be the same
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/data_argument_refinements.cirka:45:12
+   |
+45 | firsts m = m
+   |            ^
+   = note: expected `Maybe (List {d : Int | d /= 0})`
+   = note:    found `Maybe (List Int)`
+   = note: a refinement inside the argument of `List` cannot be added without checking the elements
+   = help: check the elements one by one: `map` over the list a function whose result has the refinement, or take the list apart with `case`

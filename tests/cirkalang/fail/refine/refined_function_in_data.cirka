@@ -1,0 +1,14 @@
+module Main;
+
+-- The function types inside other types must have the same refinements
+-- (FEAT-0306): a list of functions whose parameter is refined is not a
+-- list of functions that take any `Int`. A function value takes other
+-- refinements only where it is checked against a function type, not where
+-- a type variable stands for its type (the argument of `pure`).
+fn fs() -> List (refined(d : Int | d /= 0) -> Int) { [divNZ 10, divNZ 20] }
+
+fn gs() -> List (Int -> Int) { fs }
+
+fn k() -> IO (Int -> Int) { pure (divNZ 10) }
+
+fn main() -> IO () { printInt (sum (map (\g => g 0) gs)) }

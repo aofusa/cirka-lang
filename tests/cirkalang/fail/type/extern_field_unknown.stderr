@@ -1,0 +1,5 @@
+error[E1101]: `Foo` is not defined
+ --> tests/cirkalang/fail/type/extern_field_unknown.cirka:8:9
+  |
+8 |     a : Foo
+  |         ^^^ not in scope

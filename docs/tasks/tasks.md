@@ -16,12 +16,12 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | 共通基盤 | M1 バックエンド基盤 | 7 / 7 |
 | 共通基盤 | M2 Perceus | 3 / 3 |
 | 共通基盤 | M3 共通 Core と Core→MIR | 4 / 4 |
-| 共通基盤 | SX 共通基盤の拡張 (各トラックの必要に応じて) | 79 / 94 |
+| 共通基盤 | SX 共通基盤の拡張 (各トラックの必要に応じて) | 81 / 97 |
 | aCHC | H1 Haskell 最小フロントエンド | 6 / 6 |
 | aCHC | H2 Haskell 実用化 (スコープ縮小版) | 10 / 10 |
-| aCHC | H3 所有権拡張 (.chs) | 9 / 10 |
+| aCHC | H3 所有権拡張 (.chs) | 10 / 10 |
 | aCHC | H4 FFI 拡張と評価 | 2 / 2 |
-| aCHC | H5 高度な型システム (CirkaLang v0.0.4 の後) | 3 / 13 |
+| aCHC | H5 高度な型システム (CirkaLang v0.0.4 の後) | 12 / 14 |
 | aCHC | H6 依存型と検証 (CirkaLang v0.0.4 の後) | 0 / 5 |
 | aCHC | H7 効果・能力・セッション型 (CirkaLang v0.0.7 の後) | 0 / 5 |
 | CirkaLang | CirkaLang v0.0.1 最小の正格言語・所有権・ネイティブ | 8 / 8 |
@@ -32,7 +32,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | CirkaLang | CirkaLang v0.0.6 Vulkan compute・数値計算 | 8 / 8 |
 | CirkaLang | CirkaLang v0.0.7 効果・能力・セッション型 | 4 / 4 |
 | CirkaLang | CX 遠隔環境での GUI 検証 (任意) | 0 / 1 |
-| 第二段階 | P2 第二段階 (CirkaLang v0.1.0 以降) | 0 / 3 |
+| 第二段階 | P2 第二段階 (CirkaLang v0.1.0 以降) | 3 / 10 |
 
 ## 共通基盤
 
@@ -174,6 +174,8 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1032](features/FEAT-1032-unwinding-mode-cost.md) | アンワインドの様式の費用 (サンクの入口のフレーム、`invoke` と landing pad) を減らす | todo | P2 | 0040 |
 | [FEAT-1033](features/FEAT-1033-exception-code-size.md) | 例外を使うプログラムのコードを小さくする (ハンドラの中へのインライン化、例外の型ごとのコード) | todo | P2 | 0145, 1032 |
 | [FEAT-1034](features/FEAT-1034-reuse-through-joins.md) | 再利用のトークンを `switch` の選択肢の合流ブロックへ渡す | done | P1 | 0022, 0079 |
+| [FEAT-1035](features/FEAT-1035-mir-bytecode-vm.md) | 共通 MIR の高速なバイトコード VM とストリーミング I/O | todo | P1 | 0307 |
+| [FEAT-1036](features/FEAT-1036-github-ci.md) | GitHub Actions の CI (`ci/**` ブランチ、Docker、ビルド 1 回・テスト分割) | done | P0 | 0004 |
 
 
 ## aCHC
@@ -359,9 +361,16 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 
 | ID | タイトル | 状態 | 優先度 | 依存 |
 |---|---|---|---|---|
-| [FEAT-0300](features/FEAT-0300-cl-v010-design.md) | 第一段階の評価と CirkaLang v0.1.0 仕様 | todo | P1 | 0132, 0263 |
+| [FEAT-0300](features/FEAT-0300-cl-v010-design.md) | 第一段階の評価と CirkaLang v0.1.0 仕様 | done | P1 | 0132, 0263 |
 | [FEAT-0301](features/FEAT-0301-cl-stdlib-design.md) | CirkaLang 標準ライブラリ設計 | todo | P2 | 0300 |
 | [FEAT-0302](features/FEAT-0302-cl-panic-unwind.md) | panic のアンワインドと Drop / Release の実行 (CirkaLang v0.1.0) | todo | P1 | 0040, 0300 |
+| [FEAT-0303](features/FEAT-0303-cl-v010-syntax.md) | CirkaLang v0.1.0 の AI-First 構文 (表層構文の刷新) | done | P1 | 0263 |
+| [FEAT-0304](features/FEAT-0304-cl-v010-parser-base.md) | v0.1.0 構文: 構文モードの切替・字句・レイアウトのバイパス・v2 パーサの基盤 (Phase 1-1) | done | P1 | 0303 |
+| [FEAT-0305](features/FEAT-0305-cl-v010-resolve-elab-contracts.md) | v0.1.0 構文: 名前解決・推敲・契約・文法の確定 (Phase 1-2) | done | P1 | 0303, 0304 |
+| [FEAT-0306](features/FEAT-0306-cl-v010-diagnostics-fmt.md) | v0.1.0 構文: 健全性の修正・AI 向けの診断・`cirka fmt --to-v2`・bindgen の v2 出力 (Phase 1-3) | done | P1 | 0303, 0305 |
+| [FEAT-0307](features/FEAT-0307-cl-v010-migration-release.md) | v0.1.0 構文: 健全性の修正・ライブラリとテストの v2 への移行・v0.1.0 への版上げ (Phase 1-4) | done | P1 | 0303, 0306 |
+| [FEAT-0308](features/FEAT-0308-user-guide.md) | 利用者向けのドキュメント (`docs/guide/`) | todo | P1 | 0307, 0309 |
+| [FEAT-0309](features/FEAT-0309-interp-repl-module-cache.md) | `cirka` / `achc` のビルドなしの実行 (`--interp`)・REPL・モジュールのキャッシュ | todo | P1 | 1035, 0307 |
 
 ## バグチケット
 
@@ -435,7 +444,38 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0066](bugs/BUG-0066-z3-tests-without-requires.md) | Z3 で証明する CirkaLang の実行テスト 2 つが Z3 のない環境で飛ばされずに失敗する | done | minor | BUG-0061 |
 | [BUG-0067](bugs/BUG-0067-io-caf-keeps-actions.md) | `IO` の CAF (`main` など) が実行した動作の連鎖を保持してメモリを使い切る | done | major | BUG-0063 |
 | [BUG-0068](bugs/BUG-0068-surrogate-literals.md) | 文字・文字列のリテラルにサロゲートを書けない | done | minor | BUG-0062 |
+| [BUG-0069](bugs/BUG-0069-long-expressions-cirkalang.md) | 長い式の推敲と Core への変換が超線形で、深い式で CirkaLang のコンパイラが異常終了する | todo | major | FEAT-0304, BUG-0070 |
 | [BUG-0070](bugs/BUG-0070-long-expressions-achc.md) | aCHC で長い式の Core → MIR が超線形で、深い式でコンパイラが異常終了する | done | minor | BUG-0069 |
 | [BUG-0071](bugs/BUG-0071-long-expressions-core-analyses.md) | -O2 の正格性解析と効果の解析が長い式で二乗の時間になる | todo | minor | BUG-0070 |
+| [BUG-0072](bugs/BUG-0072-impl-wildcard-sort-ice.md) | `impl` の変数の種を `_` と宣言すると、型の変数が多重度 ω になる | done | major | FEAT-0305, FEAT-0250 |
+| [BUG-0073](bugs/BUG-0073-trait-method-contracts.md) | `trait` のメソッドと `effect` の操作の契約・部分集合型が内部エラーか誤った診断になる | done | major | FEAT-0305, FEAT-0233, FEAT-0210, FEAT-0261 |
+| [BUG-0074](bugs/BUG-0074-refined-functions-as-values.md) | 洗練された仮引数を持つ関数を洗練のない関数の値として使うと、証明義務が生まれない | done | critical | FEAT-0305, FEAT-0306, FEAT-0232, FEAT-0233, FEAT-0234, BUG-0080, BUG-0081 |
+| [BUG-0075](bugs/BUG-0075-erased-refinement-checks-dropped.md) | `--contracts=check` が消去される引数の洗練を W0507 で「実行時に検査する」と言いながら検査しない | done | major | FEAT-0305, FEAT-0233, FEAT-0234 |
+| [BUG-0076](bugs/BUG-0076-types-passed-at-runtime.md) | 種が型の変数の仮引数を多重度 ω にして型で使うと、Core Lint の内部エラーになる | done | major | FEAT-0305, FEAT-0306, BUG-0072 |
+| [BUG-0080](bugs/BUG-0080-refinements-in-data-arguments.md) | データ型と `IO` の引数の中の洗練型が比べられず、洗練のない値が洗練された値として通る | done | critical | BUG-0074, BUG-0081, FEAT-0306, FEAT-0232 |
+| [BUG-0081](bugs/BUG-0081-refined-trait-polymorphic-results.md) | トレイトで多相な関数を洗練型で具体化すると、結果も洗練された値として扱われる | done | critical | BUG-0074, BUG-0080, FEAT-0306, FEAT-0232, FEAT-0210 |
+| [BUG-0082](bugs/BUG-0082-refinement-aliases-ignored.md) | 型の別名で書いた洗練型が、値の検査にも仮定にも使われない | done | critical | BUG-0074, BUG-0080, FEAT-0306, FEAT-0232 |
+| [BUG-0083](bugs/BUG-0083-applied-lambda-result-type.md) | 注釈のないラムダをその場で適用すると、結果の型が「expected `Int`, found `Int`」の不一致になる | done | minor | FEAT-0306, BUG-0076, BUG-0088 |
+| [BUG-0084](bugs/BUG-0084-bindgen-uncompilable-names.md) | `cirka bindgen` がコンパイルできない CirkaLang を出力する C の名前と型がある | done | minor | FEAT-0306, FEAT-0048, FEAT-0250 |
+| [BUG-0085](bugs/BUG-0085-extern-field-diagnostics-repeated.md) | extern の構造体のフィールドの未定義の型が、同じ所に 5 回報告される | done | minor | FEAT-0306, FEAT-0250 |
+| [BUG-0086](bugs/BUG-0086-bindgen-libclang-of-cirka-clang.md) | `CIRKA_LLVM_VERSION` の LLVM がないと、`CIRKA_CLANG` の LLVM の libclang があっても bindgen が libclang を読み込めない | done | minor | FEAT-0306, FEAT-0048, FEAT-1000 |
+| [BUG-0087](bugs/BUG-0087-achc-bindgen-names.md) | `achc bindgen` が `$`・ASCII 以外の文字・`_` の後の数字で始まる C の名前で、aCHC がコンパイルできない Haskell を出力する | todo | minor | FEAT-0306, FEAT-0048, FEAT-0130, BUG-0084 |
+| [BUG-0088](bugs/BUG-0088-nested-lambda-parameter-types.md) | 注釈のない入れ子のラムダをその場で適用すると、内側の仮引数の型が解けない | todo | minor | BUG-0083, FEAT-0306 |
+| [BUG-0089](bugs/BUG-0089-legacy-parser-binder-retries.md) | legacy の構文解析が、入れ子の `(x : (y : …))` に指数的な時間をかける | todo | minor | BUG-0069, FEAT-0306 |
+| [BUG-0110](bugs/BUG-0110-to-v2-deep-nesting-quadratic.md) | `cirka fmt --to-v2` が、数千段の入れ子の legacy の宣言で、E1012 を出すまでに段数の 2 乗の時間とメモリを使う | todo | minor | FEAT-0306, BUG-0069, BUG-0089 |
+| [BUG-0111](bugs/BUG-0111-show-string-list-quadratic.md) | Prelude の `show` (String と List) が、出力の長さの 2 乗の時間を使う | done | minor | FEAT-0306 |
+| [BUG-0112](bugs/BUG-0112-let-tail-var-not-reduced.md) | Core の簡約が `let x = e in x` を、`e` が構成子・静的な値・未評価の変数のとき `e` にしない | todo | minor | FEAT-0306, FEAT-0254 |
+| [BUG-0113](bugs/BUG-0113-whnf-params-utup-fields.md) | Core の `whnf_params` が、積の合流 (UTup) の欄を評価済みと見なさない | todo | minor | FEAT-0306, FEAT-1009, BUG-0112 |
+| [BUG-0114](bugs/BUG-0114-instance-resolution-drops-refinements.md) | インスタンスの解決が洗練型を基の型として照合し、洗練された実装が洗練のない目標に答える | done | critical | BUG-0081, BUG-0121, BUG-0080, FEAT-0307 |
+| [BUG-0115](bugs/BUG-0115-lambda-before-argument-takes-base-type.md) | 引数より先に推敲するラムダの仮引数が基の型になり、洗練を保つ関数の本体を示せない | todo | minor | BUG-0081, BUG-0080, FEAT-0306, FEAT-0307 |
+| [BUG-0116](bugs/BUG-0116-growing-type-loop-runs-out-of-fuel-slowly.md) | 引数が育つ型の計算の無限ループが、燃料切れ (E1220) を報告するまでに 150 秒を超える | todo | minor | BUG-0114, FEAT-0307 |
+| [BUG-0117](bugs/BUG-0117-refined-implicit-arguments-unchecked.md) | 単一化で解いた暗黙の引数の洗練が、呼び出しの所で証明も検査もされない | done | major | FEAT-0307, BUG-0121, BUG-0075, FEAT-0305 |
+| [BUG-0120](bugs/BUG-0120-runtime-implicit-from-erased-variable-ice.md) | 実行時に渡す暗黙引数を消去された変数から推論すると TT Lint の内部エラーになる | done | major | FEAT-0307, FEAT-0305, BUG-0076 |
+| [BUG-0121](bugs/BUG-0121-impl-variable-refinement-unchecked.md) | `impl` の変数の種の精緻化 (部分集合型) が、インスタンスを使う所で証明も検査もされない | done | major | FEAT-0307, FEAT-0305, FEAT-0234 |
+| [BUG-0122](bugs/BUG-0122-v2-diagnostics-legacy-wording.md) | v2 のファイルの診断の文と案内に legacy の書き方 (多重度の数字など) が残る | done | minor | FEAT-0307, FEAT-0306 |
+| [BUG-0123](bugs/BUG-0123-show-string-invalid-utf8.md) | Prelude の `show` が、UTF-8 でない文字列で範囲の外を読み、別のバイトを書く | todo | minor | BUG-0111 |
+| [BUG-0124](bugs/BUG-0124-erased-match-reported-twice.md) | 消去された変数での場合分けが、同じ位置で E0304 を 2 回報告する | todo | minor | BUG-0122 |
+| [BUG-0126](bugs/BUG-0126-base-only-marking-cost.md) | 基の型だけを取るメタ変数の印付けが値を何度も複写し、Vulkan のゲートで推敲が 1.6 倍遅い | done | major | BUG-0081, FEAT-0307, FEAT-0306, FEAT-0255 |
+| [BUG-0127](bugs/BUG-0127-probe-out-of-fuel-silences-errors.md) | 組の型かどうかを調べる試しの推論が燃料を使い切ると、その定義の残りの誤りが報告されない | done | major | BUG-0069, BUG-0070, BUG-0081 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

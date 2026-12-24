@@ -1,0 +1,33 @@
+-- Clauses that a v2 `fn` cannot write (E1012).
+module Main
+
+late : Int -> {a : Type} -> a -> a
+late _ y = y
+
+twice : Int -> Int
+twice x = x
+twice y = y + 1
+
+uneven : Int -> Int -> Int
+uneven x y = x
+uneven x = \y => y
+
+total
+count : List Int -> Int
+count [] = 0
+count (_ :: xs) = 1 + count xs decreasing xs
+
+-- Also when the parameter has its name: `xs` is the tail here.
+total
+size : (xs : List Int) -> Int
+size [] = 0
+size (_ :: xs) = 1 + size xs decreasing xs
+
+-- The parameter of `s` is `h`, which the measure binds itself.
+total
+hold : (h : Int) -> Int -> Int
+hold 0 k = k
+hold s h = if s < 0 then h else hold (s - 1) h decreasing (let h = s in h)
+
+main : IO ()
+main = printInt (late 1 2 + twice 3 + uneven 4 5 + count [6] + size [7] + hold 3 4)

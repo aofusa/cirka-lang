@@ -1,0 +1,22 @@
+error[E1003]: a declaration cannot appear inside a block
+ --> local_fn.cirka:5:3
+  |
+4 | fn f() -> Int {
+  |               - in this block
+5 |   fn g(x : Int) -> Int { x }
+  |   ^^ a declaration
+  = help: write a local function as `let f = \(x : A) => e;`, or declare it with `fn` at the top level
+error[E1003]: a declaration cannot appear inside a block
+  --> local_fn.cirka:11:5
+   |
+10 |   do {
+   |      - in this block
+11 |     fn helper(x : Int) -> Int { x };
+   |     ^^ a declaration
+   = help: write a local function as `let f = \(x : A) => e;`, or declare it with `fn` at the top level
+error[E1002]: expected an expression, found keyword `fn`
+  --> local_fn.cirka:17:11
+   |
+17 |   let g = fn(x : Int) -> Int { x };
+   |           ^^ expected an expression
+   = help: a local function is a lambda: `\x => e`

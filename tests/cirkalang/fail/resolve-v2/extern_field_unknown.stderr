@@ -1,0 +1,5 @@
+error[E1101]: `Foo` is not defined
+ --> tests/cirkalang/fail/resolve-v2/extern_field_unknown.cirka:7:18
+  |
+7 |   struct S { a : Foo; }
+  |                  ^^^ not in scope

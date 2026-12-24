@@ -1,4 +1,3 @@
-module Util.Helpers
+module Util.Helpers;
 
-bang : String
-bang = "!"
+fn bang() -> String { "!" }

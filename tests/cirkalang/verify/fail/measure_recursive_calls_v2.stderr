@@ -1,0 +1,42 @@
+error[E0501]: cannot prove the refinement `(n - 2) >= 0`
+ --> tests/cirkalang/verify/fail/measure_recursive_calls_v2.cirka:8:34
+  |
+8 |   if (n == 0) { 0 } else { fall (n - 2) }
+  |                                  ^^^^^ in `Main.fall`
+  = note: counterexample: n = 1
+  = help: check the value, add a condition (`if`), or refine the type of what it is computed from
+error[E0501]: cannot prove the refinement `(n - 1) >= 0`
+  --> tests/cirkalang/verify/fail/measure_recursive_calls_v2.cirka:11:56
+   |
+11 | fn boom(n : refined(k : Int | k >= 0)) -> Void { boom (n - 1) }
+   |                                                        ^^^^^ in `Main.boom`
+   = note: counterexample: n = 0
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from
+error[E0501]: cannot prove the refinement `(k - 1) >= 0`
+  --> tests/cirkalang/verify/fail/measure_recursive_calls_v2.cirka:18:3
+   |
+18 |   spin (is (k - 1)) (k - 1)
+   |   ^^^^ in `Main.spin`
+   = note: counterexample: k = 0, n = 0
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from
+error[E0502]: cannot show that `fall` terminates
+ --> tests/cirkalang/verify/fail/measure_recursive_calls_v2.cirka:7:10
+  |
+7 | total fn fall(n : refined(k : Int | k >= 0)) -> Int {
+  |          ^^^^ declared `total`
+  = note: no argument becomes structurally smaller along its recursive calls
+  = help: give a measure that decreases, after the result type in the header: `fn fall(…) -> R decreasing (e) { … }` (spec-v0.0.4.md §1.3)
+error[E0506]: the proof `boom` is not total
+  --> tests/cirkalang/verify/fail/measure_recursive_calls_v2.cirka:11:4
+   |
+11 | fn boom(n : refined(k : Int | k >= 0)) -> Void { boom (n - 1) }
+   |    ^^^^ a proof (its result is an equality or `Void`)
+   = note: `boom` may not terminate
+   = help: a proof must terminate on every argument (spec-v0.0.4.md §2.4)
+error[E0506]: the proof `spin` is not total
+  --> tests/cirkalang/verify/fail/measure_recursive_calls_v2.cirka:17:4
+   |
+17 | fn spin[implicit n : refined(x : Int | x >= 0)](t : Is n, k : refined(y : Int | y == n)) -> Void {
+   |    ^^^^ a proof (its result is an equality or `Void`)
+   = note: `spin` may not terminate
+   = help: a proof must terminate on every argument (spec-v0.0.4.md §2.4)

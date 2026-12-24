@@ -1,0 +1,67 @@
+-- syntax: legacy
+module Main
+
+import Data.Array as A
+
+-- Function values used at types whose parameters have fewer refinements,
+-- or whose results have more (BUG-0074): each use must show what the
+-- value requires of its arguments, and what its new type promises of its
+-- results. None of it holds here.
+
+-- `map` gives `divNZ 10` any `Int`.
+divAll : List Int -> List Int
+divAll xs = map (divNZ 10) xs
+
+-- `map` gives `A.index arr` any index.
+getAll : A.Array Int -> List Int -> List Int
+getAll arr is = map (A.index arr) is
+
+-- A precondition (`requires`) refines the parameter it names.
+safeDiv : (n : Int) -> (d : Int) -> Int
+  requires d /= 0
+safeDiv n d = n + d
+
+safeDivAll : List Int -> List Int
+safeDivAll ds = map (safeDiv 10) ds
+
+-- A type variable of the function the value is given to (`a`), which
+-- the list decides.
+pick : (a -> b) -> List a -> Maybe a
+pick g Nil = Nothing
+pick g (x :: _) = Just x
+
+first : List Int -> Int
+first xs = case pick (divNZ 10) xs of
+  Nothing => 0
+  Just d => d
+
+-- A lambda whose parameter is refined.
+lambda : List Int -> List Int
+lambda xs = map (\(d : {d : Int | d /= 0}) => divNZ 10 d) xs
+
+-- A definition with a type.
+annotated : Int -> Int
+annotated d = let k : Int -> Int = divNZ 10 in k d
+
+-- A result type that promises more than the value's.
+neg : Int -> Int
+neg x = 0 - x
+
+total
+pos : Int -> {r : Int | r > 0}
+pos = neg
+
+-- A refinement in the type of a parameter of the value's type, which the
+-- value does not know of: `app0` gives `0` to the function it is given.
+app0 : (Int -> Int) -> Int
+app0 f = f 0
+
+nested : ({d : Int | d /= 0} -> Int) -> Int
+nested = app0
+
+-- A function value that is a variable.
+useF : ({d : Int | d /= 0} -> Int) -> List Int -> List Int
+useF f xs = map f xs
+
+main : IO ()
+main = printInt 0

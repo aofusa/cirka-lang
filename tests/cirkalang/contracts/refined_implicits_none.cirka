@@ -1,0 +1,26 @@
+-- syntax: legacy
+-- refined_implicits.cirka without refinements (BUG-0117).
+module Main
+
+data Tagged (n : Int) (a : Type) = MkTagged a
+
+tag : (n : Int) -> Tagged n Char
+tag n = MkTagged 'y'
+
+pickF : {0 n : Int} -> Tagged n Char -> (d : Int) -> Int
+pickF t d = d * 2
+
+width : {ω n : Int} -> Tagged n Char -> Int
+width t = 3
+
+usePick : Int -> Int
+usePick n = if n > 0 then pickF (tag n) n else 0
+
+useWidth : Int -> Int
+useWidth n = if n > 0 then width (tag n) else 1
+
+main : IO ()
+main = do
+  n <- readInt
+  printInt (usePick n)
+  printInt (useWidth n)

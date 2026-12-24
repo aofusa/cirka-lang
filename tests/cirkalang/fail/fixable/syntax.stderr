@@ -1,0 +1,98 @@
+error[E1001]: block comments are not part of the v2 syntax
+ --> tests/cirkalang/fail/fixable/syntax.cirka:8:1
+  |
+8 | {- A block comment. -}
+  | ^^^^^^^^^^^^^^^^^^^^^^ a block comment
+  = help: a comment starts with `--` and runs to the end of the line: `-- A block comment.`
+error[E1002]: expected `:`, found `::`
+ --> tests/cirkalang/fail/fixable/syntax.cirka:9:10
+  |
+9 | fn inc(x :: Int) -> Int { x + 1 }
+  |          ^^ a type annotation has one `:`
+  = help: write `x : Int`
+error[E1002]: expected a declaration, found `//`
+  --> tests/cirkalang/fail/fixable/syntax.cirka:11:1
+   |
+11 | // A line comment of C.
+   | ^^ expected a declaration
+   = help: a comment starts with `--` and runs to the end of the line: `-- A line comment of C.`
+error[E1002]: expected `=`, found `::`
+  --> tests/cirkalang/fail/fixable/syntax.cirka:15:9
+   |
+15 |   let y :: Int = x;
+   |         ^^ expected `=`
+   = help: a type annotation has one `:`: `let y : Int = …;`
+error[E1002]: expected `)`, found `=`
+  --> tests/cirkalang/fail/fixable/syntax.cirka:16:9
+   |
+16 |   if (y = 0) { 0 } else { 1 }
+   |         ^ expected `)`
+   = help: compare values with `==`: `y == 0`
+error[E1002]: expected `=>`, found `->`
+  --> tests/cirkalang/fail/fixable/syntax.cirka:21:8
+   |
+21 |     [] -> 0;
+   |        ^^ expected `=>`
+22 |     y : ys -> y;
+   |            -- also here
+   = help: an alternative is `pattern => expression;`: `[] => 0;`
+error[E1002]: expected `=>`, found `:`
+  --> tests/cirkalang/fail/fixable/syntax.cirka:22:7
+   |
+22 |     y : ys -> y;
+   |       ^ expected `=>`
+   = help: the list constructor is `::`: `y :: ys => …`
+error[E1002]: expected `=>`, found `->`
+  --> tests/cirkalang/fail/fixable/syntax.cirka:26:46
+   |
+26 | fn bump(xs : List Int) -> List Int { map (\x -> x + 1) xs }
+   |                                              ^^ expected `=>`
+   = help: a lambda is `\x => e`: `\x => x + 1`
+error[E1002]: expected an expression, found `|`
+  --> tests/cirkalang/fail/fixable/syntax.cirka:28:45
+   |
+28 | fn double(xs : List Int) -> List Int { map (|x| x * 2) xs }
+   |                                             ^ expected an expression
+   = help: a lambda is `\x => e`: `\x => x * 2`
+error[E1002]: expected an expression, found `!`
+  --> tests/cirkalang/fail/fixable/syntax.cirka:30:31
+   |
+30 | fn nonZero(x : Int) -> Bool { !isZero x }
+   |                               ^ expected an expression
+   = help: negation is `not`: `not (isZero x)`
+error[E1002]: expected an expression, found `!`
+  --> tests/cirkalang/fail/fixable/syntax.cirka:32:29
+   |
+32 | fn flip(b : Bool) -> Bool { !b }
+   |                             ^ expected an expression
+   = help: negation is `not`: `not b`
+error[E1002]: expected `)` or `,`, found `>`
+  --> tests/cirkalang/fail/fixable/syntax.cirka:34:29
+   |
+34 | fn count(xs : List<Maybe Int>) -> Int { length xs }
+   |                             ^ expected `)` or `,`
+   = help: type arguments follow the type, without `<…>`: `List (Maybe Int)`
+error[E1002]: expected `)` or `,`, found `>`
+  --> tests/cirkalang/fail/fixable/syntax.cirka:36:37
+   |
+36 | fn pairs(p : Either<String, List Int>) -> Int { 0 }
+   |                                     ^ expected `)` or `,`
+   = help: type arguments follow the type, without `<…>`: `Either String (List Int)`
+error[E1002]: expected an expression, found `&`
+  --> tests/cirkalang/fail/fixable/syntax.cirka:39:12
+   |
+39 |   let ys = &xs;
+   |            ^ expected an expression
+   = help: values are passed as they are: `xs`; to lend a value, `borrow xs as b { … }`
+error[E1001]: `ω` is not part of the v2 syntax
+  --> tests/cirkalang/fail/fixable/syntax.cirka:43:10
+   |
+43 | fn twice(ω x : Int) -> Int { x + x }
+   |          ^ `ω`
+   = help: write `many` for the unrestricted multiplicity
+error[E1002]: expected `{` or `;`, found `=`
+  --> tests/cirkalang/fail/fixable/syntax.cirka:45:23
+   |
+45 | fn same(n : Int) -> n = n { Refl }
+   |                       ^ expected `{` or `;`
+   = help: propositional equality is `===`; `=` only defines and binds

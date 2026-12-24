@@ -1,0 +1,7 @@
+error[E1121]: `>` cannot be used in this type
+  --> tests/cirkalang/fail/type/trait_method_refinement.cirka:10:16
+   |
+10 |     requires k > 0
+   |                ^ the type of `>` is not known here
+   = note: the types of constructors, trait methods and effect operations are checked before functions and trait methods can be used in types
+   = help: only the types of functions and the refinements of the fields of a constructor (`invariant`) may use functions and trait methods

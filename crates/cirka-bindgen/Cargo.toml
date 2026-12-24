@@ -9,3 +9,4 @@ workspace = true
 
 [dependencies]
 cirka-core.workspace = true
+cirka-diagnostics.workspace = true

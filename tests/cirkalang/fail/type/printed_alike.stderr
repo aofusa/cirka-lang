@@ -1,0 +1,9 @@
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/type/printed_alike.cirka:15:28
+   |
+15 | main = printInt (if isJust (Prelude.Just 1) then 1 else 0)
+   |                            ^^^^^^^^^^^^^^^^
+   = note: expected `Maybe Int`
+   = note:    found `Maybe Int`
+   = note: the types are printed alike but are not the same: types of the same name from two modules, or a part of one that is not known here
+   = help: give the expression a type, `(e : T)`, or the parameters of its lambdas, `\(x : T) => …`, to find where the types part

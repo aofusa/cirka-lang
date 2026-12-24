@@ -1,0 +1,20 @@
+-- syntax: v2
+-- The instance for `Tagged n Char` takes `n` at run time (`many`), but
+-- `widthOf` erases it (`implicit`, as in every function): the help says
+-- `many`, in the words of the v2 syntax (open item 19 of 12-cirkalang.md
+-- §9.1).
+module Main;
+
+data Tagged(n : Int, a : Type) { MkTagged a; }
+
+trait Width(a : Type) {
+  fn width(a) -> Int;
+}
+
+impl[many n : Int, implicit a : Type] Width (Tagged n a) {
+  fn width(_) { n }
+}
+
+fn widthOf[implicit n : Int](t : Tagged n Char) -> Int { width t }
+
+fn main() -> IO () { print (widthOf (MkTagged 'y' : Tagged 9 Char)) }

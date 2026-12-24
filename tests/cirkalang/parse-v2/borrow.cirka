@@ -1,0 +1,14 @@
+-- The borrow sugar (spec-v0.0.3.md §2.2): `borrow x as a { e }` is
+-- `borrow x (\_, a => e)`.
+module Main;
+
+fn f(x : A) -> B { borrow x as a { g a } }
+
+fn h(x : A) -> IO B {
+  borrowIO x as a {
+    do {
+      y <- g a;
+      pure y
+    }
+  }
+}

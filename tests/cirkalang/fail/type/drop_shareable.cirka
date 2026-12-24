@@ -1,10 +1,14 @@
 -- `Drop` and `Release` are for linear types: a shareable value is used any
 -- number of times (spec-v0.0.2.md §5.3).
 
-data Counter = MkCounter Int
+data Counter { MkCounter Int; }
 
-impl Drop Counter where
-  drop (MkCounter _) = MkUnit
+impl Drop Counter {
+  fn drop(x0) {
+    match x0 {
+      MkCounter _ => MkUnit;
+    }
+  }
+}
 
-main : IO ()
-main = putStrLn "x"
+fn main() -> IO () { putStrLn "x" }

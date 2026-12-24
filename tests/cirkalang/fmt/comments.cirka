@@ -1,0 +1,88 @@
+-- Comments stay where they are written (FEAT-0306): before declarations,
+-- at the ends of lines, in expressions and blocks, before a closing
+-- brace and at the end of the file. One empty line between declarations
+-- is kept, more are one. A comment at the end of the line of an item of
+-- a list, of a parameter or of a branch stays there, and a line has one
+-- comment at most: two comments never become one.
+module Comments;
+import Data.List (
+  map, -- the map
+  filter -- the filter
+);
+
+
+-- Two empty lines above become one.
+fn a() -> Int { 1 } -- after a body
+
+fn b(x : Int) -> Int {
+  -- before a statement
+  let y = x + 1;   -- after a statement
+
+  -- after an empty line
+  y
+  -- before the closing brace
+}
+
+fn c(x : Int) -> Int
+  requires (x > 0) -- why
+  -- between the contracts
+  ensures (r => r > 0)
+{ x }
+
+fn d() -> Int {
+  g 1 -- one
+    2 -- two
+}
+
+fn e(x : Maybe Int) -> Int {
+  match x {
+    -- the first case
+    Just n => n; -- a number
+    Nothing => 0 -- nothing
+  }
+}
+
+extern "C" {
+  -- the sine
+  fn sin(Double) -> Double;
+  type FILE; -- opaque
+}
+
+data T {
+  A; -- a
+  -- b
+  B
+}
+
+fn f(
+  x : Int, -- the x
+  y : Int -- the y
+) -> Int { x + y }
+
+fn g() -> List Int {
+  let ys = [
+    1, -- one
+    2 -- two
+  ]; -- the list
+  ys
+}
+
+fn h(c : Bool) -> Int {
+  if (c) { 1 } -- then
+  else { 2 } -- else
+}
+
+fn i(x : Int) -> Int
+  requires (x > 0)
+  -- before the body
+{ -- at its start
+  x
+}
+
+fn j(x : Int) -> Int {
+  let y = {
+    x + 1 -- plus
+  }; -- y
+  y
+}
+-- At the end of the file.

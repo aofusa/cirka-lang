@@ -1,0 +1,115 @@
+-- syntax: legacy
+module Main
+
+import Std.Effect
+
+-- Refinements never choose instances (BUG-0114): instances are chosen by
+-- base types, so an `impl` for a refined type would be chosen for every
+-- value of the base type, and a constraint on a refined type would be met
+-- by an instance for the base type, whose methods make values that are
+-- not checked against the refinement. A refinement in the head or in a
+-- constraint of an `impl`, in a constraint written in a type (also of
+-- `Has`), and in a supertrait is E1263: written directly, through a type
+-- alias or an alias of it, or inside an argument. So is a constraint that
+-- a refined type reaches through an explicit argument (`late ys`, `useAt
+-- {d : Int | d /= 0}`), where the instance for the base type is chosen. A
+-- refinement written in a constraint of a method is reported where it is
+-- written, not again where the method is used (`pick 1`). A type alias
+-- cannot be used in the head of an `impl` or in a supertrait at all
+-- (E1121, before the bodies).
+
+nz : Type
+nz = {d : Int | d /= 0}
+
+nz2 : Type
+nz2 = nz
+
+trait Consume t where
+  consume : t -> Int
+
+-- Chosen for `consume 0`, which divided by zero (the first reproduction
+-- of the ticket).
+impl Consume ({d : Int | d /= 0}) where
+  consume d = divNZ 10 d
+
+trait Dflt t where
+  dflt : t
+
+impl Dflt (List Int) where
+  dflt = 0 :: Nil
+
+-- Met by `impl Dflt (List Int)`, whose `0` was taken for a value that is
+-- not 0 (the second reproduction). `dflt` is a value of the base type
+-- (E1200).
+firstNZ : Dflt (List ({d : Int | d /= 0})) => List ({d : Int | d /= 0})
+firstNZ = dflt
+
+-- Through an alias of an alias.
+dfltNZ : Dflt (List nz2) => Int
+dfltNZ = 1
+
+-- Met by the handler of `Reader Int` that `runReader 0` gives.
+asked : Has (Reader nz) es => Eff es Int
+asked = ask
+
+askedDirect : Has (Reader ({d : Int | d /= 0})) es => Eff es Int
+askedDirect = ask
+
+data Box a = MkBox a
+
+impl Consume (Box ({d : Int | d /= 0})) where
+  consume b = 1
+
+data Cell a = MkCell a
+
+impl Consume (Cell nz2) where
+  consume c = 3
+
+data Wrap a = MkWrap a
+
+impl Consume (List ({d : Int | d /= 0})) => Consume (Wrap a) where
+  consume w = 2
+
+-- A supertrait is elaborated before functions and trait methods can be
+-- used in types (E1121): its refinements use neither.
+trait Consume (List ({b : Bool | b})) => Picky t where
+  picky : t -> Int
+
+impl Consume (List Int) where
+  consume xs = 0
+
+late : (x : a) -> Consume a => Int
+late x = consume x
+
+useLate : List nz -> Int
+useLate ys = late ys
+
+useAt : (t : Type) -> (x : t) -> Consume t => Int
+useAt t x = consume x
+
+useAtNZ : Int
+useAtNZ = useAt ({d : Int | d /= 0}) 5
+
+-- Met by `impl Dflt (List Bool)` where `pick` is used. The types of trait
+-- methods are elaborated before functions and trait methods can be used
+-- in types (E1121): this refinement uses neither.
+impl Dflt (List Bool) where
+  dflt = True :: Nil
+
+trait Pick t where
+  pick : Dflt (List ({b : Bool | b})) => t -> Int
+
+impl Pick Int where
+  pick x = x
+
+usePick : Int
+usePick = pick 1
+
+main : IO ()
+main = do
+  printInt (consume 0)
+  r <- runEff (runReader 0 asked)
+  printInt r
+  case firstNZ of
+    Nil => printInt 1
+    (d :: _) => printInt (divNZ 10 d)

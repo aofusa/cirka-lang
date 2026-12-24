@@ -6,30 +6,37 @@
 -- buffer as it grows: each `append` that may grow it passes the fields of
 -- the builder to a join point (FEAT-1009) instead of allocating one; a
 -- record or two builders per line would be thousands more.
-import Data.String as S
-import Data.String (Str, Builder, toStr)
+import Data.String as S;
+import Data.String (Str, Builder, toStr);
 
-data Count = MkCount Int Int Int
+data Count { MkCount Int Int Int; }
 
 -- "w<i> x\n"
-lines : (1 b : Builder) -> Int -> Int -> Builder
-lines b i n =
-  if i >= n then b
-  else lines (S.append (S.appendInt (S.append b "w") i) " x\n") (i + 1) n
+fn lines(lin b : Builder, i : Int, n : Int) -> Builder {
+  if (i >= n) { b } else { lines (S.append (S.appendInt (S.append b "w") i) " x\n") (i + 1) n }
+}
 
 -- lines, words, lines with a 7
-step : Count -> Str -> Count
-step (MkCount l w m) line =
-  let k = S.foldWords (\c, x => c + 1) 0 line in
-  if S.contains line "7"
-  then MkCount (l + 1) (w + k) (m + 1)
-  else MkCount (l + 1) (w + k) m
+fn step(x0 : Count, line : Str) -> Count {
+  match x0 {
+    MkCount l w m => {
+      let k = S.foldWords (\c, x => c + 1) 0 line;
+      if (S.contains line "7") {
+        MkCount (l + 1) (w + k) (m + 1)
+      } else {
+        MkCount (l + 1) (w + k) m
+      }
+    };
+  }
+}
 
-main : IO ()
-main = do
-  let s = S.build (lines (S.builder 0) 0 1000)
-  case S.foldLines step (MkCount 0 0 0) (toStr s) of
-    MkCount l w m => do
-      printInt l
-      printInt w
+fn main() -> IO () do {
+  let s = S.build (lines (S.builder 0) 0 1000);
+  match S.foldLines step (MkCount 0 0 0) (toStr s) {
+    MkCount l w m => do {
+      printInt l;
+      printInt w;
       printInt m
+    };
+  }
+}

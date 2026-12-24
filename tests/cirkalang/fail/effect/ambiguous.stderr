@@ -1,14 +1,14 @@
 error[E1254]: cannot tell whether the effect `State Int` is `f`
-  --> tests/cirkalang/fail/effect/ambiguous.cirka:10:9
-   |
-10 | under = get
-   |         ^^^
-   = note: `f` comes first in the effects `f :: es`: if it is `State Int`, its handler is the one used
-   = help: add `Has (State Int) (f :: es)` to the constraints of the signature
+ --> tests/cirkalang/fail/effect/ambiguous.cirka:9:88
+  |
+9 | fn under[implicit es : _, implicit f : _, Has (State Int) es]() -> Eff (f :: es) Int { get }
+  |                                                                                        ^^^
+  = note: `f` comes first in the effects `f :: es`: if it is `State Int`, its handler is the one used
+  = help: add `Has (State Int) (f :: es)` to the constraints of the signature
 error[E1254]: cannot tell whether the effect `State Int` is `f`
-  --> tests/cirkalang/fail/effect/ambiguous.cirka:14:9
+  --> tests/cirkalang/fail/effect/ambiguous.cirka:12:81
    |
-14 | after = get
-   |         ^^^
+12 | fn after[implicit f : _, implicit es : _]() -> Eff (f :: State Int :: es) Int { get }
+   |                                                                                 ^^^
    = note: `f` comes first in the effects `f :: (State Int :: es)`: if it is `State Int`, its handler is the one used
    = help: add `Has (State Int) (f :: (State Int :: es))` to the constraints of the signature

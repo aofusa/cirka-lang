@@ -1,0 +1,12 @@
+error[E1002]: expected a function name, found keyword `total`
+ --> keyword_names.cirka:3:4
+  |
+3 | fn total(xs : List Int) -> Int { sum xs }
+  |    ^^^^^ expected a function name
+  = help: `total` is a keyword of the v2 syntax: choose another name (for example `totalOf`)
+error[E1002]: expected a variable name, found keyword `match`
+ --> keyword_names.cirka:6:7
+  |
+6 |   let match = x + 1;
+  |       ^^^^^ expected a variable name
+  = help: `match` is a keyword of the v2 syntax: choose another name (for example `matchOf`)

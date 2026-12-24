@@ -1,0 +1,14 @@
+error[E0304]: erased variable `n` is used at runtime
+ --> tests/cirkalang/fail/own/erased_match_v2.cirka:7:5
+  |
+7 |     Z => 0;
+  |     ^
+  = note: `erased` variables do not exist at runtime
+  = help: give the binder `many` (the default) or `lin` instead of `erased`
+error[E0304]: cannot match on the erased variable `n`
+ --> tests/cirkalang/fail/own/erased_match_v2.cirka:7:5
+  |
+7 |     Z => 0;
+  |     ^
+  = note: `erased` variables do not exist at runtime
+  = help: give the binder `many` (the default) or `lin` instead of `erased`

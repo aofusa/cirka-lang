@@ -7,71 +7,77 @@
 -- included (graphs), and are still freed with the region. Handles are
 -- only used in `RIO r`, which only `withRegion` runs; `r` is bound by
 -- `withRegion`, so neither a handle nor an action using it can leave it.
-module Data.Region
+module Data.Region;
 
-import Data.Borrow (Region)
+import Data.Borrow (Region);
 
 -- The arena of region `r`.
-prim Arena : Region -> Type
+prim Arena : Region -> Type;
 -- Actions inside region `r` (an `IO` action that may use its handles).
-prim RIO : Region -> Type -> Type
+prim RIO : Region -> Type -> Type;
 -- An immutable value stored in region `r`.
-prim In : Region -> Type -> Type
+prim In : Region -> Type -> Type;
 -- A mutable reference stored in region `r`.
-prim RefIn : Region -> Type -> Type
+prim RefIn : Region -> Type -> Type;
 
-private prim primRegion : Region
-private prim primRegionNew : {r : Region} -> IO (Arena r)
-private prim primRegionFree : {r : Region} -> Arena r -> IO ()
-private prim primRegionCell : {r : Region} -> {a : Type} -> Arena r -> a -> IO Int
-private prim primRegionGet : {a : Type} -> Int -> IO a
-private prim primRegionSet : {a : Type} -> Int -> a -> IO ()
-private prim primRIO : {r : Region} -> {a : Type} -> IO a -> RIO r a
-private prim primRunRIO : {r : Region} -> {a : Type} -> RIO r a -> IO a
-private prim primIn : {r : Region} -> {a : Type} -> Int -> In r a
-private prim primInCell : {r : Region} -> {a : Type} -> In r a -> Int
-private prim primRefIn : {r : Region} -> {a : Type} -> Int -> RefIn r a
-private prim primRefCell : {r : Region} -> {a : Type} -> RefIn r a -> Int
+private prim primRegion : Region;
+private prim primRegionNew : [implicit r : Region] -> IO (Arena r);
+private prim primRegionFree : [implicit r : Region] -> Arena r -> IO ();
+private prim primRegionCell : [implicit r : Region, implicit a : Type] -> Arena r -> a -> IO Int;
+private prim primRegionGet : [implicit a : Type] -> Int -> IO a;
+private prim primRegionSet : [implicit a : Type] -> Int -> a -> IO ();
+private prim primRIO : [implicit r : Region, implicit a : Type] -> IO a -> RIO r a;
+private prim primRunRIO : [implicit r : Region, implicit a : Type] -> RIO r a -> IO a;
+private prim primIn : [implicit r : Region, implicit a : Type] -> Int -> In r a;
+private prim primInCell : [implicit r : Region, implicit a : Type] -> In r a -> Int;
+private prim primRefIn : [implicit r : Region, implicit a : Type] -> Int -> RefIn r a;
+private prim primRefCell : [implicit r : Region, implicit a : Type] -> RefIn r a -> Int;
 
 -- Runs `f` in a fresh region, then frees the region and everything it
 -- holds (its values are dropped; values still used elsewhere stay alive).
-withRegion : ((0 r : Region) -> Arena r -> RIO r a) -> IO a
-withRegion f = do
-  reg <- primRegionNew
-  x <- primRunRIO (f primRegion reg)
-  done <- primRegionFree reg
+fn withRegion[implicit a : Type](f : (erased r : Region) -> Arena r -> RIO r a) -> IO a do {
+  reg <- primRegionNew;
+  x <- primRunRIO (f primRegion reg);
+  done <- primRegionFree reg;
   pure x
+}
 
 -- Stores `x` in the region.
-allocIn : Arena r -> a -> RIO r (In r a)
-allocIn reg x = primRIO (fmap primIn (primRegionCell reg x))
+fn allocIn[implicit r : _, implicit a : Type](reg : Arena r, x : a) -> RIO r (In r a) {
+  primRIO (fmap primIn (primRegionCell reg x))
+}
 
 -- The value stored by `allocIn`.
-readIn : In r a -> RIO r a
-readIn h = primRIO (primRegionGet (primInCell h))
+fn readIn[implicit r : _, implicit a : Type](h : In r a) -> RIO r a {
+  primRIO (primRegionGet (primInCell h))
+}
 
 -- A mutable reference in the region, holding `x`.
-newRefIn : Arena r -> a -> RIO r (RefIn r a)
-newRefIn reg x = primRIO (fmap primRefIn (primRegionCell reg x))
+fn newRefIn[implicit r : _, implicit a : Type](reg : Arena r, x : a) -> RIO r (RefIn r a) {
+  primRIO (fmap primRefIn (primRegionCell reg x))
+}
 
-readRefIn : RefIn r a -> RIO r a
-readRefIn h = primRIO (primRegionGet (primRefCell h))
+fn readRefIn[implicit r : _, implicit a : Type](h : RefIn r a) -> RIO r a {
+  primRIO (primRegionGet (primRefCell h))
+}
 
-writeRefIn : RefIn r a -> a -> RIO r ()
-writeRefIn h x = primRIO (primRegionSet (primRefCell h) x)
+fn writeRefIn[implicit r : _, implicit a : Type](h : RefIn r a, x : a) -> RIO r () {
+  primRIO (primRegionSet (primRefCell h) x)
+}
 
-modifyRefIn : RefIn r a -> (a -> a) -> RIO r ()
-modifyRefIn h f = do
-  x <- readRefIn h
+fn modifyRefIn[implicit r : _, implicit a : Type](h : RefIn r a, f : a -> a) -> RIO r () do {
+  x <- readRefIn h;
   writeRefIn h (f x)
+}
 
 -- Runs an `IO` action inside a region.
-liftRIO : IO a -> RIO r a
-liftRIO m = primRIO m
+fn liftRIO[implicit a : Type, implicit r : _](m : IO a) -> RIO r a { primRIO m }
 
-impl Functor (RIO r) where
-  fmap f m = primRIO (fmap f (primRunRIO m))
+impl[erased r : _] Functor (RIO r) {
+  fn fmap(f, m) { primRIO (fmap f (primRunRIO m)) }
+}
 
-impl Monad (RIO r) where
-  pure x = primRIO (pure x)
-  m >>= k = primRIO (primRunRIO m >>= \x => primRunRIO (k x))
+impl[erased r : _] Monad (RIO r) {
+  fn pure(x) { primRIO (pure x) }
+  fn (>>=)(m, k) { primRIO (primRunRIO m >>= \x => primRunRIO (k x)) }
+}

@@ -1,0 +1,20 @@
+error[E1005]: `total` must be followed by a function
+ --> modifiers.cirka:1:1
+  |
+1 | total data T { A; }
+  | ^^^^^ write `fn …` after it
+error[E1005]: `private` repeats a modifier
+ --> modifiers.cirka:3:9
+  |
+3 | private private fn f() -> Int { 1 }
+  |         ^^^^^^^ a function has one totality and is private or trusted at most once
+error[E1005]: `trusted` must be followed by a function
+ --> modifiers.cirka:5:1
+  |
+5 | trusted impl Show Int { }
+  | ^^^^^^^ write `fn …` after it
+error[E1005]: `partial` repeats a modifier
+ --> modifiers.cirka:7:10
+  |
+7 | covering partial fn g() -> Int { 1 }
+  |          ^^^^^^^ a function has one totality and is private or trusted at most once

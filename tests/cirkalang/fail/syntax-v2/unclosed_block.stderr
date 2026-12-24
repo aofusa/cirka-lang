@@ -1,0 +1,8 @@
+error[E1002]: expected `}`, found keyword `fn`
+ --> unclosed_block.cirka:6:1
+  |
+2 |   match x {
+  |           - this block is not closed
+...
+6 | fn g() -> Int { 3 }
+  | ^^ expected `}`

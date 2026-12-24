@@ -1,0 +1,17 @@
+error[E1211]: hole `?todo`
+ --> tests/cirkalang/fail/type/printed_notation_legacy.cirka:7:12
+  |
+7 | goal n k = ?todo
+  |            ^^^^^
+  = note: goal: (1 t : Int) -> {m : Int | m < n} -> {a : Type} -> {ω _ : Eq a} -> (x : a) -> (y : a) -> Equal x y -> Int
+  = note:   ω n : Int
+  = note:   0 k : Int
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/type/printed_notation_legacy.cirka:13:17
+   |
+13 | main = printInt small
+   |                 ^^^^^
+   = note: expected `Int`
+   = note:    found `{m : Int | m < 10} -> (0 k : Int) -> Int`
+   = note: expected (unfolded) `Int`
+   = note:    found (unfolded) `Int -> (0 k : Int) -> Int`

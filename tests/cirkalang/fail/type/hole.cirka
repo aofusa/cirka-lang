@@ -1,7 +1,5 @@
-module Main
+module Main;
 
-f : Int -> (Int, Bool)
-f n = ?todo
+fn f(n : Int) -> (Int, Bool) { ?todo }
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

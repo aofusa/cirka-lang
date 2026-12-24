@@ -1,7 +1,7 @@
 error[E1200]: type mismatch
- --> tests/cirkalang/fail/type/region_escape.cirka:6:31
+ --> tests/cirkalang/fail/type/region_escape.cirka:5:31
   |
-6 |   h <- withRegion (\r, reg => newRefIn reg (1 : Int))
+5 |   h <- withRegion (\r, reg => newRefIn reg (1 : Int));
   |                               ^^^^^^^^^^^^^^^^^^^^^^
   = note: expected `RIO r _`
   = note:    found `RIO r (RefIn r Int)`

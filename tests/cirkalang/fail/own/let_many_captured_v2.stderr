@@ -1,0 +1,7 @@
+error[E0303]: linear variable `u` is captured by a `many` let binding
+ --> tests/cirkalang/fail/own/let_many_captured_v2.cirka:7:41
+  |
+7 |   let many f = \(y : Int) => y + freeze u;
+  |                                         ^
+  = note: it may be evaluated more than once, so `u` could be used more than once
+  = help: use the closure linearly, or pass the value as an argument

@@ -1,0 +1,12 @@
+-- syntax: v2
+-- Types do not exist at run time (BUG-0076): a type given to a parameter
+-- of a function of the libraries that has no name (the fields of `::`,
+-- the `_` of `const`) gets the help about the call in the words of the
+-- program's syntax, as the legacy program of `type_at_runtime.cirka` gets
+-- it in its own (ADR-162, FEAT-0307).
+module Main;
+
+fn main() -> IO () do {
+  printInt (const 1 Int);
+  printInt (length [Int])
+}

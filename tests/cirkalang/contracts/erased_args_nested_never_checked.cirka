@@ -1,0 +1,23 @@
+-- syntax: legacy
+-- With `--contracts=check`, a mark in the predicate of a check that never
+-- runs cannot be checked at run time either (BUG-0075): the precondition
+-- of `g`, which that of `f` uses, in a type (`useT`), where the
+-- precondition of `f` is not checked. Both are E0501, the
+-- inner one saying that it is in a predicate that is not checked.
+module Main
+
+g : (k : Int) -> (x : Int) -> Int
+  requires k > 0
+g k x = x
+
+f : (m : Int) -> (x : Int) -> Int
+  requires g m x > 0
+f m x = x
+
+data Tag (n : Int) = MkTag
+
+useT : (a : Int) -> Tag (f a a)
+useT a = MkTag
+
+main : IO ()
+main = printInt 1

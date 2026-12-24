@@ -1,0 +1,3 @@
+(module Main)
+(effect Counter () (sig (tick) (-> Int ())))
+(private effect State ((s : Type)) (sig (get) s) (sig (put) (-> s ())) (sig (replace) (-> s ())))

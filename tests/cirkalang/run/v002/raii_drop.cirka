@@ -2,33 +2,36 @@
 -- rest of the path that does not use the value; in an action, `Drop` is
 -- preferred to `Release`.
 
-data Buf : LType where
-  MkBuf : Int -> Buf
+data Buf -> LType {
+  MkBuf : Int -> Buf;
+}
 
-impl Drop Buf where
-  drop (MkBuf _) = MkUnit
+impl Drop Buf {
+  fn drop(x0) {
+    match x0 {
+      MkBuf _ => MkUnit;
+    }
+  }
+}
 
 -- Dropped before the rest of the path (the function keeps its arity).
-ignore : (1 b : Buf) -> Int -> Int
-ignore b n = n * 2
+fn ignore(lin b : Buf, n : Int) -> Int { n * 2 }
 
-pick : Bool -> (1 b : Buf) -> Int
-pick c b = if c then (case b of MkBuf n => n) else 0
+fn pick(c : Bool, lin b : Buf) -> Int { if (c) { match b { MkBuf n => n; } } else { 0 } }
 
 -- A let binding that is not used.
-letUnused : Int -> Int
-letUnused n = let b = MkBuf n in n + 1
+fn letUnused(n : Int) -> Int { let b = MkBuf n; n + 1 }
 
 -- In an action, dropped at the end (Drop is preferred over Release).
-act : IO ()
-act = do
-  b <- pure1 (MkBuf 3)
+fn act() -> IO () do {
+  b <- pure1 (MkBuf 3);
   putStrLn "act"
+}
 
-main : IO ()
-main = do
-  printInt (ignore (MkBuf 1) 5)
-  printInt (pick True (MkBuf 7))
-  printInt (pick False (MkBuf 7))
-  printInt (letUnused 4)
+fn main() -> IO () do {
+  printInt (ignore (MkBuf 1) 5);
+  printInt (pick True (MkBuf 7));
+  printInt (pick False (MkBuf 7));
+  printInt (letUnused 4);
   act
+}

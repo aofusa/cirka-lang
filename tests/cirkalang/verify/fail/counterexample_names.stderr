@@ -1,0 +1,7 @@
+error[E0501]: cannot prove the refinement `rematch n > 0`
+  --> tests/cirkalang/verify/fail/counterexample_names.cirka:13:23
+   |
+13 | apply rematch n = pos (rematch n)
+   |                       ^^^^^^^^^^^ in `Main.apply`
+   = note: counterexample: rematch n = 0
+   = help: check the value, add a condition (`if`), or refine the type of what it is computed from

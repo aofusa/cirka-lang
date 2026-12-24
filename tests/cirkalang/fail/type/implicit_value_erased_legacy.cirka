@@ -1,0 +1,21 @@
+-- syntax: legacy
+-- An implicit argument that a function takes at run time (`{ω k : Int}`)
+-- and that is inferred from an erased variable (one that the signature
+-- binds) uses the variable at run time (E0304, as a use by name). Before,
+-- TT Lint reported an internal error.
+data Tagged (n : Int) (a : Type) = MkTagged a
+
+trait Width a where
+  width : a -> Int
+
+impl {n : Int} -> Width (Tagged n a) where
+  width _ = n
+
+widthOf : {ω k : Int} -> Tagged k Char -> Int
+widthOf t = width t
+
+measure : Tagged n Char -> Int
+measure t = widthOf t
+
+main : IO ()
+main = print (measure (MkTagged 'x' : Tagged 3 Char))

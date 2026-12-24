@@ -1,0 +1,7 @@
+total data T { A; }
+
+private private fn f() -> Int { 1 }
+
+trusted impl Show Int { }
+
+covering partial fn g() -> Int { 1 }

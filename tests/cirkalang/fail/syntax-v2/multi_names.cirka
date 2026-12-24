@@ -1,0 +1,23 @@
+-- One name per `fn` and per binder (FEAT-0306): `fn put, replace(…)`,
+-- `(x y : A)` and `[implicit a b : Type]` declare each name on its own.
+-- The rewrites keep the multiplicity of each name.
+effect State(s : Type) {
+  fn get() -> s;
+  fn put, replace(s) -> ();
+}
+
+fn add(x y : Int) -> Int { x + y }
+
+fn pair[implicit a b : Type](x : a, y : b) -> (a, b) { (x, y) }
+
+fn apply(f : (x y : Int) -> Int) -> Int { f 1 2 }
+
+fn apply2(f : (x : Int, y : Int) -> Int) -> Int { f 1 2 }
+
+fn first(erased a b : Type, x : a, y : b) -> a { x }
+
+fn apply3(f : (lin x : Int, y : Int) -> Int) -> Int { f 1 2 }
+
+fn main() -> IO () do {
+  printInt (add 1 2);
+}

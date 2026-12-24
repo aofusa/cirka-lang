@@ -1,0 +1,9 @@
+-- `=` where a value is compared (FEAT-0306): values are compared with
+-- `==`; in a type, propositional equality is `===`.
+fn f(x : Int) -> Int requires (x = 0) { x }
+
+fn g(x : Int) -> Int {
+  if (x = 1) { 2 } else { 3 }
+}
+
+fn plusZero(n : Nat) -> plus n Z = n { Refl }

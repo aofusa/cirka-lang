@@ -1,0 +1,7 @@
+error[E1200]: `main` must have type `IO ()`, after the capabilities it receives
+ --> tests/cirkalang/fail/cap/main_type_v2.cirka:6:4
+  |
+6 | fn main(fs : Cap FileSystem, n : Int) -> IO () { pure () }
+  |    ^^^^
+  = note: its type is `Cap FileSystem -> Int -> IO Unit`
+  = help: write `fn main() -> IO ()`, or `fn main(fs : Cap FileSystem, net : Cap Network) -> IO ()` to receive capabilities (spec-v0.1.0.md §4.13)

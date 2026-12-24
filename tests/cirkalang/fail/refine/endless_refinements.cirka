@@ -1,0 +1,14 @@
+-- syntax: legacy
+module Main
+
+-- A type alias whose refinements do not end (BUG-0082): refinements are
+-- found by unfolding type aliases, a layer at a time, which would not end
+-- here. E1220 at the alias, also with a parameter.
+t : Type
+t = {x : t | True}
+
+u : Int -> Type
+u n = {x : u (n + 1) | True}
+
+main : IO ()
+main = printInt 0

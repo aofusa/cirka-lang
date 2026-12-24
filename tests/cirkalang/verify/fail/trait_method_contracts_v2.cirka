@@ -1,0 +1,28 @@
+-- syntax: v2
+-- trait_method_contracts.cirka in the v2 syntax (BUG-0073): the contracts
+-- of methods that do not hold.
+module Main;
+
+trait Sized(a : Type) {
+  fn sz(x : a, refined(k : Int | primLeInt 1 k)) -> refined(r : Int | primLeInt 1 r);
+  fn scale(x : a, refined(k : Int | primLeInt 1 k)) -> Int;
+  fn atLeastOne(x : a) -> Int ensures (r => primLeInt 1 r);
+}
+
+impl Sized Int {
+  fn sz(x, k) { k }
+  fn scale(x, k) { divNZ x k }
+  fn atLeastOne(x) { 1 }
+}
+
+impl Sized Bool {
+  fn sz(b, k) { 0 - k }
+  fn scale(b, k) { k }
+  fn atLeastOne(b) { if (b) { 1 } else { 0 } }
+}
+
+fn bad() -> Int { sz 3 0 }
+
+fn unproved(n : Int) -> Int { sz 3 n + scale 2 n }
+
+fn main() -> IO () { printInt bad }

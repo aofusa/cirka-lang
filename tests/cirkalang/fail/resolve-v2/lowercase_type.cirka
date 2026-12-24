@@ -1,0 +1,8 @@
+-- syntax: v2
+-- A lower-case name that a type does not declare is an error in the v2
+-- syntax, not an implicit argument (FEAT-0305): `nat` written for `Nat`.
+module Main;
+
+fn addTwo(n : nat) -> nat { S (S n) }
+
+fn main() -> IO () { printInt (natToInt (addTwo Z)) }

@@ -1,0 +1,13 @@
+-- syntax: v2
+-- type_variable_order.cirka in the v2 syntax (BUG-0080).
+module Main;
+
+fn nzs() -> List (refined(d : Int | d /= 0)) { [1, 2] }
+
+fn ints() -> List Int { [0] }
+
+fn joined() -> List Int { append nzs ints }
+
+fn picked(c : Bool) -> Int { length (if (c) { ints } else { nzs }) }
+
+fn main() -> IO () { printInt (length joined + picked True) }

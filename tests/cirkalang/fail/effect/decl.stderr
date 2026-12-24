@@ -1,20 +1,20 @@
 error[E1122]: an effect may contain only the signatures of its operations
- --> tests/cirkalang/fail/effect/decl.cirka:9:3
+ --> tests/cirkalang/fail/effect/decl.cirka:8:3
   |
-9 |   op x = x + 1
-  |   ^^^^^^^^^^^^ not allowed in an `effect` block
+8 |   fn op(x : Int) -> Int { x + 1 }
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ not allowed in an `effect` block
 error[E1122]: the operation `go` is declared twice
-  --> tests/cirkalang/fail/effect/decl.cirka:13:3
+  --> tests/cirkalang/fail/effect/decl.cirka:13:6
    |
-13 |   go : String -> ()
-   |   ^^ already an operation of this effect
+13 |   fn go(String) -> ();
+   |      ^^ already an operation of this effect
 error[E1122]: the arguments of an operation are plain values
-  --> tests/cirkalang/fail/effect/decl.cirka:16:15
+  --> tests/cirkalang/fail/effect/decl.cirka:17:24
    |
-16 |   pick : {a : Type} -> a -> a
-   |               ^^^^ write `A -> B`: no implicit, dependent or linear arguments
+17 |   fn pick[implicit a : Type](a) -> a;
+   |                        ^^^^ an argument of an operation has no multiplicity, refinement or implicit parameter: `fn op(x : A, y : B) -> R;`
 error[E1122]: the arguments of an operation are plain values
-  --> tests/cirkalang/fail/effect/decl.cirka:19:20
+  --> tests/cirkalang/fail/effect/decl.cirka:21:22
    |
-19 |   consume : (1 x : Int) -> ()
-   |                    ^^^ write `A -> B`: no implicit, dependent or linear arguments
+21 |   fn consume(lin x : Int) -> ();
+   |                      ^^^ an argument of an operation has no multiplicity, refinement or implicit parameter: `fn op(x : A, y : B) -> R;`

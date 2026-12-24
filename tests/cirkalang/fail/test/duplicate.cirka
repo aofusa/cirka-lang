@@ -1,7 +1,7 @@
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }
 
-test "same" = pure ()
+test "same" { pure () }
 
-tests where
-  test "same" = pure ()
+tests {
+  test "same" { pure () }
+}

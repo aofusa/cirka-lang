@@ -1,0 +1,8 @@
+-- A keyword of the v2 syntax used as a name (FEAT-0306): the help names
+-- another, and the declaration is read on.
+fn total(xs : List Int) -> Int { sum xs }
+
+fn f(x : Int) -> Int {
+  let match = x + 1;
+  x
+}

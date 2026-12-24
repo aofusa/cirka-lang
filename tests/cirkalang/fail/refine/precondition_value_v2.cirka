@@ -1,0 +1,24 @@
+-- syntax: v2
+-- A function with a precondition used where another type is wanted
+-- (FEAT-0305): the help (a lambda that gives the parameters that the
+-- precondition names) only where the precondition is what differs, not
+-- where a string is wanted or the parameter has another type.
+module Main;
+
+fn clamp(lo : Int, hi : Int, x : Int) -> Int requires (lo <= hi) {
+  if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+
+fn safeDiv(n : Int, d : Int) -> Int requires (d /= 0) { n / d }
+
+fn onBool(f : Bool -> Int) -> Int { f True }
+
+fn onInt(f : Int -> Int) -> Int { f 2 }
+
+fn main() -> IO () {
+  do {
+    putStrLn clamp;
+    printInt (onBool (safeDiv 10));
+    printInt (onInt (safeDiv 10))
+  }
+}

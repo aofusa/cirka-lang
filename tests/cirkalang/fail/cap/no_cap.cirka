@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- An operation that reaches outside the program needs its capability
 -- (spec-v0.0.7.md §1.3): a function that receives none cannot read a file,
 -- and another kind of capability does not do.

@@ -1,0 +1,33 @@
+module Main;
+
+import Data.Array as A;
+
+-- With `--contracts=check`, the checks of function values whose
+-- refinements mention their earlier parameters (review of FEAT-0306):
+-- each checks the parameter it names. Input 1 passes them all, and each
+-- of 2, 3 and 4 breaks one.
+
+-- The refinement of the third parameter is about the second, `d`.
+fn g(n : Int, d : Int, refined(x : Int | d /= 0)) -> Int { divNZ n d }
+
+fn app3(h : refined(n : Int | n /= 0) -> Int -> Int -> Int, k : Int) -> Int { h 100 k 7 }
+
+-- An index and its array, given unapplied.
+fn lookup2(get : A.Array Int -> Int -> Int, arr : A.Array Int, i : Int) -> Int { get arr i }
+
+-- A precondition (`requires`) about the earlier parameters.
+fn clamp(lo : Int, hi : Int, refined(x : Int | lo <= hi)) -> Int {
+  if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+
+fn apply3(h : Int -> Int -> Int -> Int, hi : Int) -> Int { h 0 hi 5 }
+
+-- `bad` when the input is `k`, `good` otherwise.
+fn pick(n : Int, k : Int, bad : Int, good : Int) -> Int { if (n == k) { bad } else { good } }
+
+fn main() -> IO () do {
+  n <- readInt;
+  printInt (app3 g (pick n 2 0 4));
+  printInt (lookup2 A.index (A.fromList [1, 2, 3]) (pick n 3 3 2));
+  printInt (apply3 clamp (pick n 4 (-1) 10))
+}

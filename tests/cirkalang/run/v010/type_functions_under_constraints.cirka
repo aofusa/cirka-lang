@@ -1,0 +1,35 @@
+-- syntax: legacy
+module Main
+
+-- A type computed by a recursive function on types (`tuple (S n)` unfolds
+-- to `Pair Int (tuple n)`, stuck on `n`) has no refinement when the
+-- clauses of the function give none: they name only the function itself
+-- and types without refinements (review of BUG-0081 and BUG-0114). Before,
+-- any definition of a type named in a match stuck on a variable counted
+-- as a refinement: the constraint `Count (tuple n)` was E1263, and `count
+-- t` an E1200 (the type that the constraint of `count` is about takes no
+-- refinement).
+
+tuple : Nat -> Type
+tuple Z = Unit
+tuple (S n) = Pair Int (tuple n)
+
+trait Count t where
+  count : t -> Int
+
+impl Count Unit where
+  count u = 0
+
+impl Count (Pair a b) where
+  count p = 2
+
+describe : (n : Nat) -> (t : tuple n) -> Count (tuple n) => Int
+describe n t = 1
+
+size : (n : Nat) -> tuple (S n) -> Int
+size n t = count t
+
+main : IO ()
+main = do
+  printInt (describe (S Z) (MkPair 7 MkUnit))
+  printInt (size Z (MkPair 7 MkUnit))

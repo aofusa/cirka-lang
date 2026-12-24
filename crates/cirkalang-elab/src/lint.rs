@@ -77,9 +77,11 @@ impl<'a> Lint<'a> {
         self.errs.borrow_mut().push(m);
     }
 
+    /// `v` for an internal error, in the notation of the program (as in
+    /// `--dump=tt`).
     fn show(&self, cx: &Cx, v: &Val) -> String {
         let t = self.ev().quote(cx.lvl(), v);
-        print_term(self.p, &mut cx.names.clone(), &t)
+        print_term(self.p, &mut cx.names.clone(), &t, self.p.notation())
     }
 
     fn ty_val(&self, cx: &Cx, l: u32) -> Val {

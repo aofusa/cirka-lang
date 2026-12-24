@@ -1,14 +1,19 @@
 -- A counter that only counts up: its constructor is private, so other
 -- modules make counters with `start` and `tick` (spec-v0.0.6.md §2).
-module Counter
+module Counter;
 
-data Counter = private MkCounter Int deriving (Eq, Show)
+data Counter deriving (Eq, Show) { private MkCounter Int; }
 
-start : Counter
-start = MkCounter 0
+fn start() -> Counter { MkCounter 0 }
 
-tick : Counter -> Counter
-tick (MkCounter n) = MkCounter (n + 1)
+fn tick(x0 : Counter) -> Counter {
+  match x0 {
+    MkCounter n => MkCounter (n + 1);
+  }
+}
 
-value : Counter -> Int
-value (MkCounter n) = n
+fn value(x0 : Counter) -> Int {
+  match x0 {
+    MkCounter n => n;
+  }
+}

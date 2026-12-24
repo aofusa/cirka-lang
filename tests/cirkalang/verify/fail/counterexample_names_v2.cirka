@@ -1,0 +1,14 @@
+-- syntax: v2
+-- counterexample_names.cirka in the v2 syntax: the v2 notation tells an
+-- unfolded definition by the keyword `match`, so a name that ends in it
+-- (`rematch n`) or that has `case` in it (`lowercase n`) is shown (open
+-- item 34 of 12-cirkalang.md §9.1).
+module Main;
+
+fn pos(refined(x : Int | x > 0)) -> Int { x }
+
+fn apply(rematch : Int -> Int, n : Int) -> Int { pos (rematch n) }
+
+fn applyLower(lowercase : Int -> Int, n : Int) -> Int { pos (lowercase n) }
+
+fn main() -> IO () { printInt (apply (\x => x + 1) 1 + applyLower (\x => x + 1) 1) }

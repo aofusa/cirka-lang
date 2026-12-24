@@ -1,7 +1,7 @@
 error[E1211]: hole `?todo`
- --> tests/cirkalang/fail/type/hole.cirka:4:7
+ --> tests/cirkalang/fail/type/hole.cirka:3:32
   |
-4 | f n = ?todo
-  |       ^^^^^
+3 | fn f(n : Int) -> (Int, Bool) { ?todo }
+  |                                ^^^^^
   = note: goal: Pair Int Bool
-  = note:   ω n : Int
+  = note:   many n : Int

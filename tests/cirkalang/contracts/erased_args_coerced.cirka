@@ -1,0 +1,16 @@
+-- syntax: legacy
+-- With `--contracts=check`, the refinement of an erased argument that is
+-- not proved is checked before the application also when the function
+-- applied is a coerced value (an annotation that changes a refinement of
+-- its type, `primCoerce`, BUG-0075). Before, W0507 said that it was
+-- checked at run time, but the check stayed in the argument, which
+-- lowering drops, and the program ran on. With 11 the check fails.
+module Main
+
+half : (0 n : {k : Int | k > 0}) -> (x : Int) -> Int
+half n x = x
+
+main : IO ()
+main = do
+  n <- readInt
+  printInt ((half : (0 m : {k : Int | k > 1}) -> Int -> Int) (12 - n) 4)

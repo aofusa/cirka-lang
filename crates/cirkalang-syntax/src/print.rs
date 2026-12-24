@@ -3,6 +3,56 @@
 use crate::ast::*;
 use std::fmt::Write;
 
+/// The whole AST of a module (its `Debug` form) without its source
+/// positions: two parses of a program have the same structure when they
+/// build the same AST wherever its parts are (the v2 syntax and the legacy
+/// one, FEAT-0304). Unlike [`print_module`], it shows every field.
+pub fn structure(m: &Module) -> String {
+    // `ConDecl::from_fields` says how the v2 source wrote the type of a
+    // constructor (as its fields, `C a b;`), which the legacy syntax
+    // writes only as a type: the two syntaxes give the same structure.
+    erase_spans(&format!("{m:#?}"))
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("from_fields: "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Any part of the AST without its source positions, on one line: what
+/// `cirka fmt` compares declaration by declaration (FEAT-0306). Unlike
+/// [`structure`], it keeps `ConDecl::from_fields`: the formatter writes a
+/// constructor in the form of its source, and a text of the other form is
+/// not the same module to it.
+pub fn structure_compact<T: std::fmt::Debug>(x: &T) -> String {
+    erase_spans(&format!("{x:?}"))
+}
+
+/// Replaces each `Span { … }` of a `Debug` form by `Span`.
+fn erase_spans(s: &str) -> String {
+    const SPAN: &str = "Span {";
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find(SPAN) {
+        let after = &rest[i + SPAN.len()..];
+        // A span has no braces inside: its fields are numbers.
+        let is_span = after.trim_start().starts_with("file: FileId(");
+        let end = after.find('}').filter(|_| is_span);
+        out.push_str(&rest[..i]);
+        match end {
+            Some(j) => {
+                out.push_str("Span");
+                rest = &after[j + 1..];
+            }
+            None => {
+                out.push_str(SPAN);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn print_module(m: &Module) -> String {
     let mut s = String::new();
     if let Some((n, _)) = &m.name {
@@ -152,7 +202,10 @@ fn decl(d: &Decl) -> String {
             let vars: String = i
                 .binders
                 .iter()
-                .map(|(n, _, k)| format!("{{{n} : {}}} ", expr(k)))
+                .map(|v| match &v.kind {
+                    Some(k) => format!("{{{}{} : {}}} ", mult(&v.mult), v.name, expr(k)),
+                    None => format!("{{{}{}}} ", mult(&v.mult), v.name),
+                })
                 .collect();
             format!(
                 "({p}impl {vars}({}) {} {})",

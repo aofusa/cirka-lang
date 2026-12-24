@@ -1,0 +1,23 @@
+-- syntax: legacy
+module Main
+
+-- The first value given for a type variable decides it (BUG-0080): `nzs`
+-- makes the element type of `append` the refined one, which `ints` does
+-- not have; a note says so (`append ints nzs` is a `List Int`). The
+-- branches of `if` are checked `else` first (the order of the constructors
+-- of `Bool`: `if c then nzs else ints` is a `List Int`), against a type
+-- with the solution put in, without the note.
+nzs : List ({d : Int | d /= 0})
+nzs = [1, 2]
+
+ints : List Int
+ints = [0]
+
+joined : List Int
+joined = append nzs ints
+
+picked : Bool -> Int
+picked c = length (if c then ints else nzs)
+
+main : IO ()
+main = printInt (length joined + picked True)

@@ -1,80 +1,81 @@
-module Main
+module Main;
 
 -- Refinement types proved by Z3 (spec-v0.0.4.md §3): bounds, non-zero
 -- divisors, sorted lists, and a fact proved by induction.
 
-import Data.Array as A
+import Data.Array as A;
 
 -- Division by a value proved non-zero.
-safeDiv : Int -> {d : Int | d /= 0} -> Int
-safeDiv n d = n / d
+fn safeDiv(n : Int, refined(d : Int | d /= 0)) -> Int { n / d }
 
-average : List Int -> Int
-average xs = if length xs == 0 then 0 else safeDiv (sum xs) (length xs)
+fn average(xs : List Int) -> Int { if (length xs == 0) { 0 } else { safeDiv (sum xs) (length xs) } }
 
 -- A result greater than the argument. `Int` wraps (BUG-0018): `n + 1`
 -- is not greater than `n` for the largest `Int`, so `n` is bounded.
-total
-succPos : {n : Int | n < 1000000} -> {r : Int | r > n}
-succPos n = n + 1
+total fn succPos(refined(n : Int | n < 1000000)) -> refined(r : Int | r > n) { n + 1 }
 
-total
-absPlus : {n : Int | -1000000 < n && n < 1000000} -> {r : Int | r >= 1}
-absPlus n = if n < 0 then 1 - n else n + 1
+total fn absPlus(refined(n : Int | -1000000 < n && n < 1000000)) -> refined(r : Int | r >= 1) {
+  if (n < 0) { 1 - n } else { n + 1 }
+}
 
 -- Indexing proved in bounds.
-sumFrom : A.Array Int -> Int -> Int -> Int
-sumFrom arr i acc = if i < 0 || i >= A.size arr then acc else sumFrom arr (i + 1) (acc + A.index arr i)
+fn sumFrom(arr : A.Array Int, i : Int, acc : Int) -> Int {
+  if (i < 0 || i >= A.size arr) { acc } else { sumFrom arr (i + 1) (acc + A.index arr i) }
+}
 
-sumArr : A.Array Int -> Int
-sumArr arr = sumFrom arr 0 0
+fn sumArr(arr : A.Array Int) -> Int { sumFrom arr 0 0 }
 
 -- Sorted pairs and triples.
-total
-sorted : List Int -> Bool
-sorted [] = True
-sorted [_] = True
-sorted (x :: y :: rest) = x <= y && sorted (y :: rest)
+total fn sorted(x0 : List Int) -> Bool {
+  match x0 {
+    [] => True;
+    [_] => True;
+    x :: y :: rest => x <= y && sorted (y :: rest);
+  }
+}
 
-total
-sort2 : Int -> Int -> {xs : List Int | sorted xs}
-sort2 a b = if a <= b then [a, b] else [b, a]
+total fn sort2(a : Int, b : Int) -> refined(xs : List Int | sorted xs) {
+  if (a <= b) { [a, b] } else { [b, a] }
+}
 
-total
-lo : (a : Int) -> (b : Int) -> {r : Int | r <= a && r <= b}
-lo a b = if a <= b then a else b
+total fn lo(a : Int, b : Int) -> refined(r : Int | r <= a && r <= b) {
+  if (a <= b) { a } else { b }
+}
 
 -- Induction.
-total
-parity : Nat -> Int
-parity Z = 0
-parity (S k) = 1 - parity k
+total fn parity(x0 : Nat) -> Int {
+  match x0 {
+    Z => 0;
+    S k => 1 - parity k;
+  }
+}
 
 -- Z3 cannot see that `parity n` is 0 or 1 (it needs induction): prove it
 -- by induction, with the refined result of the recursive call as a fact.
 -- (`fib n >= 0` would be false: `fib 93` wraps.)
-total
-parityBit : (n : Nat) -> {u : () | 0 <= parity n && parity n <= 1}
-parityBit Z = ()
-parityBit (S k) =
-  let ih = parityBit k
-  in ()
+total fn parityBit(n : Nat) -> refined(u : () | 0 <= parity n && parity n <= 1) {
+  match n {
+    Z => ();
+    S k => {
+      let ih = parityBit k;
+      ()
+    };
+  }
+}
 
 -- A proof given as an argument.
-divParity : Int -> (n : Nat) -> Int
-divParity x n = let p = parityBit n in safeDiv x (parity n + 1)
+fn divParity(x : Int, n : Nat) -> Int { let p = parityBit n; safeDiv x (parity n + 1) }
 
 -- `So` facts.
-divSo : Int -> (d : Int) -> So (d > 0) -> Int
-divSo x d _ = safeDiv x d
+fn divSo(x : Int, d : Int, _ : So (d > 0)) -> Int { safeDiv x d }
 
-main : IO ()
-main = do
-  printInt (average [1, 2, 3, 6])
-  printInt (succPos 41)
-  printInt (absPlus (-5))
-  printInt (sumArr (A.fromList [1, 2, 3]))
-  printInt (sum (sort2 5 3))
-  printInt (lo 3 (succPos 7))
-  printInt (divParity 100 (S (S (S Z))))
+fn main() -> IO () do {
+  printInt (average [1, 2, 3, 6]);
+  printInt (succPos 41);
+  printInt (absPlus (-5));
+  printInt (sumArr (A.fromList [1, 2, 3]));
+  printInt (sum (sort2 5 3));
+  printInt (lo 3 (succPos 7));
+  printInt (divParity 100 (S (S (S Z))));
   printInt (divSo 10 2 Oh)
+}

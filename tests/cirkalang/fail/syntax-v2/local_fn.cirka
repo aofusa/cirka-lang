@@ -1,0 +1,21 @@
+-- A declaration inside a block whose braces balance is misplaced (E1003):
+-- it is skipped and the block read on. A `}` is missing only where the
+-- braces do not balance.
+fn f() -> Int {
+  fn g(x : Int) -> Int { x }
+  g 1
+}
+
+fn main() -> IO () {
+  do {
+    fn helper(x : Int) -> Int { x };
+    pure ()
+  }
+}
+
+fn h() -> Int {
+  let g = fn(x : Int) -> Int { x };
+  g 1
+}
+
+fn k() -> Int { 2 }

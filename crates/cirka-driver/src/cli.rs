@@ -10,6 +10,7 @@
 //!        --dump=core,core-opt,mir,mir-opt,llvm (+ frontend stages)  --build-dir=DIR
 //!        --emit=llvm|exe  -l<lib> / -L<dir> / -Wl,<args> (passed to the linker)
 //!        --unwind (the unwinding mode's code without a `catch`: measurements)
+//!        --error-format=human|json (diagnostics as text or JSON lines)
 //!        --NAME=VALUE (other options, checked by the frontend)
 //! ```
 
@@ -17,14 +18,25 @@ use crate::Config;
 use crate::native::RuntimeKind;
 use crate::pipeline::{self, Options, SourceTests, Stage};
 use cirka_core::Program;
-use cirka_diagnostics::{Diagnostic, SourceMap, Style, render};
+use cirka_diagnostics::json::{Emitter, ErrorFormat};
+use cirka_diagnostics::{Diagnostic, SourceMap};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+/// What a frontend gives the driver for a program without errors: its
+/// Core and the warnings, which the driver reports (in the format of
+/// `--error-format`).
+pub struct FrontendOutput {
+    pub program: Program,
+    pub warnings: Vec<Diagnostic>,
+}
+
 /// A frontend turns a source file into Core. It returns `None` when it does
-/// not handle the file's extension.
+/// not handle the file's extension. Errors come with the warnings found
+/// before them.
 pub type Frontend<'a> = &'a (
-        dyn Fn(&mut SourceMap, &Path, &Options) -> Option<Result<Program, Vec<Diagnostic>>> + Sync
+        dyn Fn(&mut SourceMap, &Path, &Options) -> Option<Result<FrontendOutput, Vec<Diagnostic>>>
+            + Sync
     );
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -93,6 +105,11 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                 filter = Some(s["--filter=".len()..].to_string())
             }
             "--time-passes" => opts.time_passes = true,
+            s if s.starts_with("--error-format=") => {
+                let v = &s["--error-format=".len()..];
+                opts.error_format = ErrorFormat::from_name(v)
+                    .ok_or_else(|| cirka_diagnostics::json::unknown_format(v))?;
+            }
             "--unwind" => opts.unwind = true,
             "--emit=llvm" => emit_llvm = true,
             "--emit=exe" => emit_llvm = false,
@@ -184,21 +201,32 @@ pub fn main(tool: &'static str, usage: &str, frontend: Frontend) -> ExitCode {
 }
 
 fn main_inner(tool: &'static str, usage: &str, frontend: Frontend) -> ExitCode {
-    cirka_diagnostics::install_ice_hook(tool);
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let args = match parse_args(&argv) {
+    let format = cirka_diagnostics::json::error_format_in(&argv);
+    cirka_diagnostics::install_ice_hook_with(tool, format);
+    let mut em = Emitter::new(format);
+    let code = compile_and_run(tool, usage, frontend, &argv, &mut em);
+    em.finish();
+    code
+}
+
+/// The work of [`main_inner`]: the report goes to `em`, whose summary
+/// (JSON) is written before the program or the tests run.
+fn compile_and_run(
+    tool: &'static str,
+    usage: &str,
+    frontend: Frontend,
+    argv: &[String],
+    em: &mut Emitter,
+) -> ExitCode {
+    let args = match parse_args(argv) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("{tool}: {e}\n{usage}");
+            em.tool_error(tool, &e, &[], &[usage]);
             return ExitCode::from(2);
         }
     };
     let mut sm = SourceMap::new();
-    let report = |sm: &SourceMap, ds: &[Diagnostic]| {
-        for d in ds {
-            eprint!("{}", render(d, sm, Style::for_stderr()));
-        }
-    };
     let stem = args
         .file
         .file_stem()
@@ -207,11 +235,11 @@ fn main_inner(tool: &'static str, usage: &str, frontend: Frontend) -> ExitCode {
         .to_string();
     let is_core = args.file.extension().is_some_and(|e| e == "core");
     if is_core && let Some(st) = args.opts.frontend_dumps.iter().find(|s| *s != "all") {
-        eprintln!("{tool}: unknown dump stage `{st}`\n{usage}");
+        em.tool_error(tool, &format!("unknown dump stage `{st}`"), &[], &[usage]);
         return ExitCode::from(2);
     }
     if is_core && let Some(f) = args.opts.frontend_flags.first() {
-        eprintln!("{tool}: unknown option `{f}`\n{usage}");
+        em.tool_error(tool, &format!("unknown option `{f}`"), &[], &[usage]);
         return ExitCode::from(2);
     }
     let program = if is_core {
@@ -220,9 +248,19 @@ fn main_inner(tool: &'static str, usage: &str, frontend: Frontend) -> ExitCode {
         match pipeline::timed(&args.opts, "frontend (total)", || {
             frontend(&mut sm, &args.file, &args.opts)
         }) {
-            Some(r) => r,
+            // The warnings are reported when the frontend is done, as
+            // before the driver reported them.
+            Some(r) => r.map(|out| {
+                em.emit_all(&out.warnings, &sm);
+                out.program
+            }),
             None => {
-                eprintln!("{tool}: unsupported input file `{}`", args.file.display());
+                em.tool_error(
+                    tool,
+                    &format!("unsupported input file `{}`", args.file.display()),
+                    &[],
+                    &[],
+                );
                 return ExitCode::from(2);
             }
         }
@@ -230,14 +268,14 @@ fn main_inner(tool: &'static str, usage: &str, frontend: Frontend) -> ExitCode {
     let program = match program {
         Ok(p) => p,
         Err(ds) => {
-            report(&sm, &ds);
+            em.emit_all(&ds, &sm);
             return ExitCode::from(1);
         }
     };
     let out = match pipeline::compile_core(program, &stem, &args.opts, is_core) {
         Ok(o) => o,
         Err(ds) => {
-            report(&sm, &ds);
+            em.emit_all(&ds, &sm);
             return ExitCode::from(1);
         }
     };
@@ -250,7 +288,12 @@ fn main_inner(tool: &'static str, usage: &str, frontend: Frontend) -> ExitCode {
             .clone()
             .unwrap_or_else(|| PathBuf::from(format!("{stem}.ll")));
         if let Err(e) = std::fs::write(&p, &out.llvm) {
-            eprintln!("{tool}: cannot write {}: {e}", p.display());
+            em.tool_error(
+                tool,
+                &format!("cannot write {}: {e}", p.display()),
+                &[],
+                &[],
+            );
             return ExitCode::from(1);
         }
         return ExitCode::SUCCESS;
@@ -262,27 +305,34 @@ fn main_inner(tool: &'static str, usage: &str, frontend: Frontend) -> ExitCode {
         (None, _) => args.opts.build_dir.join(&stem),
     };
     if let Err(ds) = pipeline::link(&cfg, &out, &args.opts, &exe) {
-        report(&sm, &ds);
+        em.emit_all(&ds, &sm);
         return ExitCode::from(1);
     }
     if args.command == Command::Build {
         return ExitCode::SUCCESS;
     }
     if args.command == Command::Test {
-        return run_tests(tool, &exe, args.filter.as_deref());
+        return run_tests(tool, &exe, args.filter.as_deref(), em);
     }
     let exe = if exe.is_relative() && exe.parent().is_none_or(|p| p.as_os_str().is_empty()) {
         Path::new(".").join(&exe)
     } else {
         exe
     };
+    // The report ends before the program writes to stderr.
+    em.finish();
     match std::process::Command::new(&exe)
         .args(&args.prog_args)
         .status()
     {
         Ok(st) => ExitCode::from(program_status(st)),
         Err(e) => {
-            eprintln!("{tool}: cannot run {}: {e}", exe.display());
+            em.tool_error(
+                tool,
+                &format!("cannot run {}: {e}", exe.display()),
+                &[],
+                &[],
+            );
             ExitCode::from(1)
         }
     }
@@ -303,8 +353,9 @@ pub fn program_status(st: std::process::ExitStatus) -> u8 {
 
 /// Runs the tests of a test executable (`exe --list`, then `exe N` for
 /// each test in its own process, with the leak check on) and prints the
-/// results like `cargo test`.
-fn run_tests(tool: &str, exe: &Path, filter: Option<&str>) -> ExitCode {
+/// results like `cargo test` (on stdout). The report of `em` ends before
+/// the tests run.
+fn run_tests(tool: &str, exe: &Path, filter: Option<&str>, em: &mut Emitter) -> ExitCode {
     let exe = if exe.is_relative() {
         Path::new(".").join(exe)
     } else {
@@ -313,18 +364,25 @@ fn run_tests(tool: &str, exe: &Path, filter: Option<&str>) -> ExitCode {
     let list = match std::process::Command::new(&exe).arg("--list").output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         Ok(o) => {
-            eprintln!(
-                "{tool}: cannot list the tests of {}\n{}",
-                exe.display(),
-                String::from_utf8_lossy(&o.stderr)
+            em.tool_error(
+                tool,
+                &format!("cannot list the tests of {}", exe.display()),
+                &[&String::from_utf8_lossy(&o.stderr)],
+                &[],
             );
             return ExitCode::from(1);
         }
         Err(e) => {
-            eprintln!("{tool}: cannot run {}: {e}", exe.display());
+            em.tool_error(
+                tool,
+                &format!("cannot run {}: {e}", exe.display()),
+                &[],
+                &[],
+            );
             return ExitCode::from(1);
         }
     };
+    em.finish();
     let tests: Vec<(usize, &str, &str)> = list
         .lines()
         .enumerate()
@@ -513,6 +571,34 @@ mod tests {
                 .time_passes
         );
         assert!(!args("check Main.cirka").unwrap().opts.time_passes);
+    }
+
+    /// `--error-format=` is the driver's (not passed to the frontend), for
+    /// every command; its value is checked (FEAT-0306).
+    #[test]
+    fn error_format_is_a_driver_flag() {
+        for cmd in ["build", "run", "check", "test"] {
+            let a = args(&format!("{cmd} --error-format=json Main.cirka")).unwrap();
+            assert_eq!(a.opts.error_format, ErrorFormat::Json, "{cmd}");
+            assert!(a.opts.frontend_flags.is_empty(), "{cmd}");
+        }
+        assert_eq!(
+            args("check Main.cirka").unwrap().opts.error_format,
+            ErrorFormat::Human
+        );
+        assert_eq!(
+            args("check --error-format=json --error-format=human Main.cirka")
+                .unwrap()
+                .opts
+                .error_format,
+            ErrorFormat::Human
+        );
+        let e = args("check --error-format=xml Main.cirka").unwrap_err();
+        assert_eq!(e, "unknown error format `xml` (expected `human` or `json`)");
+        // After `--`, the arguments are the program's.
+        let a = args("run Main.cirka -- --error-format=json").unwrap();
+        assert_eq!(a.opts.error_format, ErrorFormat::Human);
+        assert_eq!(a.prog_args, ["--error-format=json"]);
     }
 
     #[test]

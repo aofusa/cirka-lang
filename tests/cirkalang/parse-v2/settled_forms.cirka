@@ -1,0 +1,52 @@
+-- same-ast-as: parse/settled_forms.cirka
+-- The forms of the v2 syntax settled in Phase 1-2 (FEAT-0305,
+-- 12-cirkalang.md §9.1): the last item of a block of declarations without
+-- its `;`, the names of the arguments of an effect operation (labels), a
+-- body that is one `do` without the block around it, a borrow that names
+-- its region and `ensures (r => …)`.
+module Main;
+
+data Shape { Circle Int; Rect Int Int }
+
+trait Describe(a : Type) { fn describe(a) -> String }
+
+effect Counter {
+  fn tick(n : Int) -> ();
+  fn reset() -> ()
+}
+
+extern "C" {
+  fn labs(Int) -> Int;
+  enum K : CInt { A = 0; B = 1 }
+  struct P { x : CInt; y : CInt }
+}
+
+fn main() -> IO () do {
+  x <- readInt;
+  report x
+}
+
+fn report(x : Int) -> IO () {
+  if (x > 0) do { printInt x } else do { putStrLn "none" }
+}
+
+test "reads" do {
+  x <- readInt;
+  report x
+}
+
+fn k(lin x : A) -> (A, B) { borrow x as a in r { g a r } }
+
+fn kIO(lin x : A) -> IO1 (A, B) {
+  borrowIO x as a in r do {
+    y <- g a r;
+    pure y
+  }
+}
+
+fn clamp(lo : Int, x : Int) -> Int
+  ensures (r => r >= lo)
+  ensures (atLeast lo)
+{
+  if (x < lo) { lo } else { x }
+}

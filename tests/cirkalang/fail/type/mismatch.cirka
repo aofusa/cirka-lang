@@ -1,7 +1,5 @@
-module Main
+module Main;
 
-f : Int -> Bool
-f x = x + 1
+fn f(x : Int) -> Bool { x + 1 }
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

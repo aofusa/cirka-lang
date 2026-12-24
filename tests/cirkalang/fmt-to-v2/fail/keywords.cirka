@@ -1,0 +1,22 @@
+-- A name that the v2 syntax reserves cannot be converted (E1012): it is
+-- renamed in the legacy source first. The keywords, `===` (propositional
+-- equality) and the operators that hold `/*` or `*/` (ADR-164).
+module Main
+
+match : Int -> Int
+match x = x
+
+infix 4 ===
+(===) : Int -> Int -> Bool
+x === y = x == y
+
+infixl 6 */
+(*/) : Int -> Int -> Int
+x */ y = x * y
+
+infixl 6 </*>
+(</*>) : Int -> Int -> Int
+x </*> y = x * y
+
+main : IO ()
+main = printInt (if 1 === 1 then match 1 else 2 */ 3 </*> 4)

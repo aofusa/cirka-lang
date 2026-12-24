@@ -1,0 +1,28 @@
+-- syntax: legacy
+-- The refinements of the parameters are assumed where a measure is checked
+-- (open item 25) only when every recursive call meets them too: a call
+-- whose argument is checked only at run time (`--contracts=check`, W0507)
+-- would not do, since a proof is never run, nor would an implicit argument
+-- (cirkalang.rs compiles this with `check` too). `fall` and `boom` give
+-- `n - 2` and `n - 1`, which may be negative, and so may the implicit
+-- argument of `spin`. Before, all three were total, and `boom 5` and
+-- `spin (is 5) 5` proofs of `Void`.
+module Main
+
+total
+fall : (n : {k : Int | k >= 0}) -> Int
+fall n = if n == 0 then 0 else fall (n - 2)
+
+boom : (n : {k : Int | k >= 0}) -> Void
+boom n = boom (n - 1)
+
+data Is (n : Int) = MkIs
+
+is : (n : Int) -> Is n
+is n = MkIs
+
+spin : {0 n : {x : Int | x >= 0}} -> Is n -> (k : {y : Int | y == n}) -> Void
+spin t k = spin (is (k - 1)) (k - 1)
+
+main : IO ()
+main = printInt (fall 4)

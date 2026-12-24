@@ -27,8 +27,28 @@ pub(super) struct Pending {
     pub goal: Goal,
     pub span: Span,
     /// Created in an erased value of a definition body that starts at
-    /// this level (BUG-0033): the instance is used as evidence.
+    /// this level (BUG-0033): the instance is used as evidence. `None` at
+    /// run time and in types ([`Elab::in_erased_value`]), whose instances
+    /// are no evidence.
     pub erased: Option<u32>,
+    /// Created at multiplicity 0: in a type or in an erased value (also
+    /// outside definition bodies, unlike `erased`), or in a definition that
+    /// is a type. The refinement marks that the solution gets (a literal
+    /// whose refined type is known later) are then not checked at run time
+    /// ([`RefineSite::erased`]), unless `hoist`.
+    pub zero_mult: bool,
+    /// Created for an erased argument of an application (a literal), with
+    /// whether the application runs (`Elab::direct_now`): the marks that
+    /// the solution gets are checked before the application
+    /// ([`RefineSite::hoist`], BUG-0075).
+    pub hoist: Option<bool>,
+    /// The global applied here whose type has this constraint (for the
+    /// notes of E1200, BUG-0081), and, when it is applied to implicit
+    /// arguments only, the index of the constraint among the parameters of
+    /// its type: a refinement in the goal is then written in that type, and
+    /// reported there (E1263, BUG-0114; [`Elab::refined_goal`]).
+    pub head: Option<GName>,
+    pub written: Option<u32>,
 }
 
 pub(super) enum Search {
@@ -122,8 +142,20 @@ impl<'r> Elab<'r> {
             }
             any |= progress;
             // Effects are improved before literals are defaulted: the
-            // state of `n <- get; put (n + 1)` comes from the row.
-            if !progress && !(finish && (self.improve_effects() || self.default_literals())) {
+            // state of `n <- get; put (n + 1)` comes from the row. Refined
+            // defaults come before the literals' (`map (divNZ 10) [1, 2]`
+            // checks its literals against the refinement), and so do the
+            // late values that they decide (`[1 - 1]` takes the base type,
+            // which may not be `Int`). Coercions are decided last, when
+            // every meta that can be is solved (`coerce.rs`).
+            if !progress
+                && !(finish
+                    && (self.improve_effects()
+                        || self.default_refinements()
+                        || self.link_late_values(false)
+                        || self.default_literals()
+                        || self.decide_coercions()))
+            {
                 break;
             }
         }
@@ -132,6 +164,8 @@ impl<'r> Elab<'r> {
                 self.report_stuck(&p);
             }
             self.check_shareable();
+            self.check_runtime_type_args();
+            self.check_runtime_implicits();
         }
         any
     }
@@ -157,34 +191,98 @@ impl<'r> Elab<'r> {
     fn try_solve(&self, p: &Pending) -> bool {
         match &p.goal {
             Goal::Int { n, neg, ty } => {
-                let wty = self.whnf(ty);
+                // The refinements of the type that the literal turned out to
+                // have are checked like those of a literal checked against
+                // them at once (`check_refined`): `g (id [0])` with
+                // `g : List {d : Int | d /= 0} -> Int` (BUG-0074). Outermost
+                // first; `whnf` would drop them.
+                // Also written through a type alias (BUG-0082).
+                let (refinements, base) = self.ev().refinements(ty);
+                self.check_fuel(p.span);
+                let wty = self.whnf(&base);
                 if matches!(wty, Val::Neutral(Head::Meta(_), _)) {
                     return false;
                 }
                 let mut cx = p.cx.clone();
-                let t = self.check_int(&mut cx, *n, *neg, &wty, p.span);
+                let mut t = self.check_int(&mut cx, *n, *neg, &wty, p.span);
+                if let Some(refine) = self.prog.builtins.refine {
+                    for (b, pred) in refinements.into_iter().rev() {
+                        let site = self.refine_site(
+                            p.span,
+                            false,
+                            None,
+                            p.zero_mult && p.hoist != Some(true),
+                            p.hoist.is_some(),
+                        );
+                        t = self.refine_mark(&cx, refine, &b, &pred, site, t);
+                    }
+                }
                 self.assign(p, &t);
                 true
             }
             Goal::Instance(goal) => match self.search(&p.cx, goal, 0) {
+                // No instance is chosen for a refined type (BUG-0114): the
+                // search compares base types, and found one for the base
+                // type.
+                Search::Found(_)
+                    if self.refined_goal(&p.cx, goal, p.span, p.head.zip(p.written)) =>
+                {
+                    self.assign(p, &Term::Error);
+                    true
+                }
                 Search::Found(t) => {
                     // An instance may take a value at run time (a variable
-                    // declared `{n : Int}`); it cannot come from an erased
-                    // variable.
-                    if let Some(x) = self.erased_runtime_var(&p.cx, &t) {
+                    // declared `{n : Int}`); it cannot be a type (`many a :
+                    // k` with `k` = `Type`, FEAT-0305) nor come from an
+                    // erased variable.
+                    if let Some((x, ty)) = self.runtime_type_arg(&p.cx, &t) {
+                        // Worded in the syntax of the `impl` (FEAT-0306).
+                        let v2 = match super::runtime_types::head_global(&t) {
+                            Some(g) => self.declared_in_v2(g),
+                            None => self.in_v2(p.span),
+                        };
+                        let help = if v2 {
+                            format!(
+                                "declare `{x}` with multiplicity 0 in the `impl` (`erased {x} : …`)"
+                            )
+                        } else {
+                            format!(
+                                "declare `{x}` with multiplicity 0 in the `impl` (`{{0 {x} : …}}`)"
+                            )
+                        };
+                        self.report(
+                            self.error(
+                                "E1240",
+                                p.span,
+                                format!(
+                                    "a type is passed at runtime by the instance for `{}`",
+                                    self.show(p.span, &p.cx, goal)
+                                ),
+                            )
+                            .with_note(format!(
+                                "the implementation takes `{x}` at run time, and here `{x}` is \
+                                 the type `{}`; types do not exist at runtime",
+                                self.show(p.span, &p.cx, &ty)
+                            ))
+                            .with_help(help),
+                        );
+                        self.assign(p, &Term::Error);
+                        return true;
+                    }
+                    if let Some(l) = self.erased_runtime_var(&p.cx, &t) {
+                        let x = &p.cx.names[l as usize];
+                        let help = self.bind_many_help(&p.cx, l, p.span);
                         self.report(
                             self.error(
                                 "E0304",
                                 p.span,
                                 format!(
                                     "erased variable `{x}` is used at runtime by the instance for `{}`",
-                                    self.show(&p.cx, goal)
+                                    self.show(p.span, &p.cx, goal)
                                 ),
                             )
                             .with_note("the implementation takes this value at run time")
-                            .with_help(format!(
-                                "bind `{x}` with multiplicity ω (`{{ω {x} : ...}}` for an implicit argument)"
-                            )),
+                            .with_help(help),
                         );
                         self.assign(p, &Term::Error);
                         return true;
@@ -211,7 +309,7 @@ impl<'r> Elab<'r> {
                             self.report(self.send_error(&p.cx, &args[0].0, p.span));
                         }
                         Val::Data(tr, args) if Some(tr) == has && args.len() == 2 => {
-                            let e = self.show(&p.cx, &args[0].0);
+                            let e = self.show(p.span, &p.cx, &args[0].0);
                             let ep = if e.contains(' ') {
                                 format!("({e})")
                             } else {
@@ -225,7 +323,7 @@ impl<'r> Elab<'r> {
                                 )
                                 .with_note(format!(
                                     "the effects here are `{}`",
-                                    self.show(&p.cx, &args[1].0)
+                                    self.show(p.span, &p.cx, &args[1].0)
                                 ))
                                 .with_help(format!(
                                     "install a handler of `{e}` around the computation \
@@ -238,7 +336,7 @@ impl<'r> Elab<'r> {
                             self.error(
                                 "E1253",
                                 p.span,
-                                format!("no instance for `{}`", self.show(&p.cx, goal)),
+                                format!("no instance for `{}`", self.show(p.span, &p.cx, goal)),
                             )
                             .with_help("add an `impl`, or a constraint to the signature"),
                         ),
@@ -282,7 +380,7 @@ impl<'r> Elab<'r> {
                     p.span,
                     format!(
                         "the instance for `{}` of the caller is used in an erased position",
-                        self.show(&p.cx, goal)
+                        self.show(p.span, &p.cx, goal)
                     ),
                 )
                 .with_note(
@@ -301,9 +399,9 @@ impl<'r> Elab<'r> {
             .extend(gs.into_iter().map(|g| (g, p.span)));
     }
 
-    /// An erased variable of `cx` that the dictionary `t` passes at run
-    /// time (to a binder of multiplicity other than 0).
-    fn erased_runtime_var(&self, cx: &Cxt, t: &Term) -> Option<Name> {
+    /// An erased variable of `cx` (its level) that the dictionary `t`
+    /// passes at run time (to a binder of multiplicity other than 0).
+    fn erased_runtime_var(&self, cx: &Cxt, t: &Term) -> Option<u32> {
         let mut args = Vec::new();
         let mut h = t;
         while let Term::App(f, a, _) = h {
@@ -314,8 +412,7 @@ impl<'r> Elab<'r> {
         match h {
             Term::Var(i) if args.is_empty() => {
                 let l = cx.lvl().checked_sub(1 + i)?;
-                (cx.mults.get(l as usize) == Some(&Mult::Zero))
-                    .then(|| cx.names[l as usize].clone())
+                (cx.mults.get(l as usize) == Some(&Mult::Zero)).then_some(l)
             }
             Term::Global(g) => {
                 let mut v = self.global_type(*g)?;
@@ -336,6 +433,43 @@ impl<'r> Elab<'r> {
         }
     }
 
+    /// A variable of an implementation that the dictionary `t` passes at
+    /// run time (to a binder of multiplicity other than 0) although its
+    /// argument is a type (`impl[implicit k : Type, many a : k]` used at
+    /// `k` = `Type`): the variable and the type. (A variable passed at run
+    /// time is declared `many`, or with a sort that is the type of a value
+    /// whatever the variables before it: `impl_sig`, BUG-0072.)
+    fn runtime_type_arg(&self, cx: &Cxt, t: &Term) -> Option<(Name, Val)> {
+        let mut args = Vec::new();
+        let mut h = t;
+        while let Term::App(f, a, _) = h {
+            args.push(&**a);
+            h = f;
+        }
+        args.reverse();
+        let Term::Global(g) = h else {
+            return None;
+        };
+        let mut v = self.global_type(*g)?;
+        for a in args {
+            let Val::Pi(x, m, _, d, c) = self.whnf(&v) else {
+                return None;
+            };
+            let av = self.eval(cx, a);
+            if m != Mult::Zero {
+                if self.is_sort(cx.lvl(), &d) {
+                    return Some((x, av));
+                }
+                // A dictionary passed to the context.
+                if let Some(r) = self.runtime_type_arg(cx, a) {
+                    return Some(r);
+                }
+            }
+            v = self.ev().inst(&c, av);
+        }
+        None
+    }
+
     fn assign(&self, p: &Pending, t: &Term) {
         let (Term::Meta(m) | Term::InsertedMeta(m, _)) = &p.meta else {
             return;
@@ -350,7 +484,7 @@ impl<'r> Elab<'r> {
             self.report(
                 Diagnostic::ice(format!(
                     "the solution of a constraint escapes its scope: `{}`",
-                    self.show(&p.cx, &v)
+                    self.show(p.span, &p.cx, &v)
                 ))
                 .with_label(p.span, ""),
             );
@@ -377,7 +511,7 @@ impl<'r> Elab<'r> {
                     p.span,
                     format!(
                         "cannot determine which instance of `{}` to use",
-                        self.show(&p.cx, goal)
+                        self.show(p.span, &p.cx, goal)
                     ),
                 )
                 .with_help("add a type annotation")
@@ -418,8 +552,8 @@ impl<'r> Elab<'r> {
                 Rel::Apart => r = self.whnf(&args[args.len() - 1]),
                 Rel::Same => return None,
                 Rel::Unknown => {
-                    let es = self.show(&p.cx, e);
-                    let fs = self.show(&p.cx, f);
+                    let es = self.show(p.span, &p.cx, e);
+                    let fs = self.show(p.span, &p.cx, f);
                     let paren = |s: &str| {
                         if s.contains(' ') {
                             format!("({s})")
@@ -436,12 +570,12 @@ impl<'r> Elab<'r> {
                         .with_note(format!(
                             "`{fs}` comes first in the effects `{}`: if it is `{es}`, its \
                              handler is the one used",
-                            self.show(&p.cx, row)
+                            self.show(p.span, &p.cx, row)
                         ))
                         .with_help(format!(
                             "add `Has {} {}` to the constraints of the signature",
                             paren(&es),
-                            paren(&self.show(&p.cx, row))
+                            paren(&self.show(p.span, &p.cx, row))
                         )),
                     );
                 }
@@ -470,7 +604,8 @@ impl<'r> Elab<'r> {
             let Some((t, _)) = gargs.first() else {
                 return Search::NotFound;
             };
-            return match self.send_check(cx, t) {
+            // (Why not is not reported here.)
+            return match self.send_check(cx, t, Span::DUMMY) {
                 Ok(()) => Search::Found(self.send_dict(tr, &self.quote(cx, t))),
                 Err(SendNo::Stuck) => Search::Stuck,
                 Err(SendNo::No { .. }) => Search::NotFound,
@@ -1068,6 +1203,37 @@ impl<'r> Elab<'r> {
         });
         let nsup = t.supers.len();
         let mut super_traits = Vec::new();
+        // The supertraits as written (the first fields of the dictionary),
+        // in the context of the parameters: no refinement in them
+        // (BUG-0114).
+        let rp = self.rp;
+        let super_exprs: Vec<&rast::Expr> = rp
+            .modules
+            .iter()
+            .flat_map(|m| &m.items)
+            .find_map(|it| match it {
+                rast::Item::Data(d) if d.name == t.name => d.cons.first(),
+                _ => None,
+            })
+            .map(|c| {
+                let mut out = Vec::new();
+                if let rast::ConBody::Sig(sig) = &c.body {
+                    let mut e = sig;
+                    while let ExprKind::Pi { dom, cod, .. } = &e.kind
+                        && out.len() < nsup
+                    {
+                        out.push(&**dom);
+                        e = cod;
+                    }
+                }
+                out
+            })
+            .unwrap_or_default();
+        let mut pcx = Cxt::default();
+        for (x, k) in &params {
+            let kv = self.eval(&pcx, k);
+            self.push(&mut pcx, x, Mult::Zero, &kv, None, t.span, Some(&**x));
+        }
         let sels: Vec<GName> = t
             .supers
             .iter()
@@ -1111,6 +1277,9 @@ impl<'r> Elab<'r> {
                             self.prog.short_name(t.name)
                         ),
                     )),
+                }
+                if let Some(e) = super_exprs.get(j) {
+                    self.record_instance_type(&pcx, &ftys[j], e, InstanceSite::Supertrait);
                 }
             }
             let fields: Vec<(Name, Mult, Term)> = ftys
@@ -1166,10 +1335,7 @@ impl<'r> Elab<'r> {
                     Rc::new(ty),
                 );
             }
-            self.prog.globals[sel.0 as usize] = Global::Def {
-                ty: ty.clone(),
-                body: Some(body),
-            };
+            self.define(*sel, ty.clone(), Some(body));
             self.prog.order.push(*sel);
             if j >= nsup
                 && let Some((dm, _)) = &t.methods[j - nsup].default
@@ -1255,10 +1421,7 @@ impl<'r> Elab<'r> {
             } else {
                 body
             };
-            self.prog.globals[dm.0 as usize] = Global::Def {
-                ty,
-                body: ok.then_some(body),
-            };
+            self.define(*dm, ty, ok.then_some(body));
             self.prog.order.push(*dm);
         }
     }
@@ -1275,23 +1438,48 @@ impl<'r> Elab<'r> {
         self.ltype_vars.set(over_ltype);
         let mut cx = Cxt::default();
         let mut binders: Vec<(Name, Mult, Term)> = Vec::new();
-        for (j, (n, sp)) in i.vars.iter().enumerate() {
-            let k = match i.kinds.get(j) {
+        // The variables declared to be passed at run time, with their
+        // positions in `binders` and their sorts: checked once the head is
+        // known, which solves a sort written `_`.
+        let mut runtime: Vec<(usize, &rast::ImplVar, Val)> = Vec::new();
+        // The variables declared with a sort but no multiplicity (the
+        // legacy `{n : K}`; the resolver gives every variable of a v2
+        // module one), with their positions in `binders`, the levels of
+        // the variables before them and their sorts: their multiplicities
+        // follow the sorts once the metas of the `impl` are solved
+        // (BUG-0072). Until then they are 0, which the head and the
+        // context, checked as types, do not see.
+        let mut by_sort: Vec<(usize, u32, Val)> = Vec::new();
+        for v in &i.vars {
+            let k = match &v.kind {
                 Some(k) => self.check_type(&mut cx, k),
-                None => self.fresh_meta(&cx, *sp),
+                None => self.fresh_meta(&cx, v.span),
             };
             let kv = self.eval(&cx, &k);
-            // A variable declared with the type of a value (`{n : Int}`)
-            // is passed at run time: the methods may use it
-            // (`impl {n : Int} -> Storable a => Storable (CArray n a)`,
-            // spec-v0.0.6.md §1.2). Types are erased.
-            let m = if i.kinds.get(j).is_some() && !self.is_sort(cx.lvl(), &kv) {
-                Mult::Many
-            } else {
-                Mult::Zero
+            // The value of the variable is matched from the type that the
+            // instance is chosen for: a refinement of it would not be
+            // checked (BUG-0121).
+            if let Some(e) = &v.kind {
+                self.record_instance_type(&cx, &kv, e, InstanceSite::ImplVar);
+            }
+            let m = match v.mult {
+                // `impl[erased n : Nat]`, `impl[many n : Int]` (FEAT-0305).
+                Some(m) => {
+                    let m = super::conv_mult(m);
+                    if m != Mult::Zero {
+                        runtime.push((binders.len(), v, kv.clone()));
+                    }
+                    m
+                }
+                None => {
+                    if v.kind.is_some() {
+                        by_sort.push((binders.len(), cx.lvl(), kv.clone()));
+                    }
+                    Mult::Zero
+                }
             };
-            binders.push((n.as_str().into(), m, k));
-            self.push(&mut cx, n, m, &kv, None, *sp, Some(n));
+            binders.push((v.name.as_str().into(), m, k));
+            self.push(&mut cx, &v.name, m, &kv, None, v.span, Some(&v.name));
         }
         for c in &i.context {
             let t = self.check_type(&mut cx, c);
@@ -1299,10 +1487,39 @@ impl<'r> Elab<'r> {
             if self.trait_of(&tv).is_none() && !matches!(self.whnf(&tv), Val::Error) {
                 self.report(self.error("E1250", c.span, "a constraint must be a trait"));
             }
+            self.record_instance_type(&cx, &tv, c, InstanceSite::ImplContext);
             binders.push(("_".into(), Mult::Many, t));
             self.push(&mut cx, "_", Mult::Many, &tv, None, c.span, None);
         }
         let head = self.check_type(&mut cx, &i.head);
+        // Refinements do not choose instances (BUG-0114).
+        let hv = self.eval(&cx, &head);
+        self.record_instance_type(&cx, &hv, &i.head, InstanceSite::ImplHead);
+        // A type cannot be passed at run time (`many a : Type`, or
+        // `many a : _` with `a` a type in the head). The variable is erased
+        // then, so that the uses of the instance are not reported too.
+        for (j, v, kv) in runtime {
+            if self.is_sort(cx.lvl(), &kv) {
+                let s = self.show(v.span, &cx, &kv);
+                self.report(
+                    self.error("E1240", v.span, "a type is passed at runtime")
+                        .with_note("types do not exist at runtime")
+                        .with_help(if self.in_v2(v.span) {
+                            format!(
+                                "declare it `implicit {x} : {s}` or `erased {x} : {s}`",
+                                x = v.name
+                            )
+                        } else {
+                            // Not reached from legacy sources, where an
+                            // `impl` variable takes its multiplicity from
+                            // its sort (0 for a sort) and the head cannot
+                            // write one; the text is legacy all the same.
+                            format!("declare it `{{0 {x} : {s}}}`", x = v.name)
+                        }),
+                );
+                binders[j].1 = Mult::Zero;
+            }
+        }
         self.ltype_vars.set(false);
         // A finalizer runs once per value, so only linear types can have
         // one (shared values are freed by reference counting).
@@ -1319,7 +1536,7 @@ impl<'r> Elab<'r> {
                     format!(
                         "`{}` can only be implemented for linear types, but `{}` is shareable",
                         self.prog.short_name(i.trait_),
-                        self.show(&cx, t)
+                        self.show(i.head.span, &cx, t)
                     ),
                 )
                 .with_note("shared values are freed by reference counting and have no finalizer")
@@ -1327,12 +1544,18 @@ impl<'r> Elab<'r> {
             );
         }
         if Some(i.trait_) == b.has_trait && self.rp.info(i.name).module != EFFECT_MODULE {
+            // The v2 syntax writes constraints in brackets only (open item
+            // 8 of 12-cirkalang.md §9.1).
+            let help = if self.in_v2(i.head.span) {
+                "install a handler with `handle`, or add `Has E es` to the brackets of the \
+                 signature (`fn f[…, Has E es](…)`)"
+            } else {
+                "install a handler with `handle`, or add `Has E es =>` to the signature"
+            };
             self.report(
                 self.error("E1259", i.head.span, "`Has` cannot be implemented")
                     .with_note("the compiler finds an effect in a row from the shape of the row")
-                    .with_help(
-                        "install a handler with `handle`, or add `Has E es =>` to the signature",
-                    ),
+                    .with_help(help),
             );
         }
         if Some(i.trait_) == b.send_trait {
@@ -1347,11 +1570,30 @@ impl<'r> Elab<'r> {
                     ),
             );
         }
+        self.solve_pending(true);
+        // A variable declared with the type of a value (`{n : Int}`, or
+        // `{n : _}` in the head `Tagged n a`) is passed at run time: the
+        // methods may use it (`impl {n : Int} -> Storable a => Storable
+        // (CArray n a)`, spec-v0.0.6.md §1.2). Types are erased, and so is
+        // a variable whose sort is an earlier variable (`{a : _}` in the
+        // head `P k a`), which is a type when that one is `Type`: like an
+        // implicit argument of a function (FEAT-0305). Decided once the
+        // metas are solved: the head solves most sorts written `_`, the
+        // default of a literal others (`Int` for `{n : _}` in the head
+        // `Val (n = 3)`; review of FEAT-0307). A sort that is still unknown
+        // is reported by `zonk` (E1210).
+        for (j, base, kv) in by_sort {
+            if !self.is_sort(cx.lvl(), &kv)
+                && !self.may_become_sort(base, cx.lvl(), &kv)
+                && !matches!(self.whnf(&kv), Val::Neutral(Head::Meta(_), _))
+            {
+                binders[j].1 = Mult::Many;
+            }
+        }
         let mut ty = head;
         for (x, m, a) in binders.into_iter().rev() {
             ty = Term::Pi(x, m, Icit::Impl, Rc::new(a), Rc::new(ty));
         }
-        self.solve_pending(true);
         let ty = self.zonk(0, &ty);
         let (nvars, nctx) = (i.vars.len(), i.context.len());
         // Every variable must be determined by the head.
@@ -1361,13 +1603,13 @@ impl<'r> Elab<'r> {
                 h = b;
             }
         }
-        for (k, (n, sp)) in i.vars.iter().enumerate() {
+        for (k, v) in i.vars.iter().enumerate() {
             if !term_mentions(h, (nvars + nctx - 1 - k) as u32) {
                 self.report(
                     self.error(
                         "E1256",
-                        *sp,
-                        format!("`{n}` does not occur in the head of the `impl`"),
+                        v.span,
+                        format!("`{}` does not occur in the head of the `impl`", v.name),
                     )
                     .with_note("instances are selected by matching their head"),
                 );
@@ -1528,6 +1770,57 @@ impl<'r> Elab<'r> {
         }
     }
 
+    /// How to declare the variable `v` of the `impl` at `at` (bound after
+    /// those of `cx`, of multiplicity `m` and sort `sort`) so that it is
+    /// passed at run time, when it is erased and its sort is the type of a
+    /// value, worded in the syntax of the `impl` (open item 19 of
+    /// 12-cirkalang.md §9.1): the help of E0304 for a method that uses it
+    /// at run time, and the declaration alone, for the helps of later
+    /// stages ([`Program::impl_var_decls`]).
+    fn runtime_var_help(
+        &self,
+        cx: &Cxt,
+        v: &rast::ImplVar,
+        m: Mult,
+        sort: &Val,
+        at: Span,
+    ) -> Option<(String, String)> {
+        let lvl = cx.lvl();
+        if m != Mult::Zero
+            || self.is_sort(lvl, sort)
+            || self.may_become_sort(lvl, lvl, sort)
+            || matches!(self.whnf(sort), Val::Neutral(Head::Meta(_), _) | Val::Error)
+        {
+            return None;
+        }
+        let x = &v.name;
+        // The sort as it is written, else (also for `_`) as it was solved.
+        // A refined sort (written, or through an alias) is not declared
+        // as it is: a refinement cannot be in the sort of an `impl`
+        // variable (E1263, BUG-0121), so the base type is suggested.
+        let (layers, base) = self.ev().refinements(sort);
+        let written = v
+            .kind
+            .as_ref()
+            .filter(|k| !matches!(k.kind, rast::ExprKind::Wildcard));
+        let s = match written.and_then(|k| self.snippet(k.span)) {
+            _ if !layers.is_empty() => self.show(at, cx, &base),
+            Some(s) => s.to_string(),
+            None => self.show(at, cx, sort),
+        };
+        Some(if self.in_v2(at) {
+            let decl = format!("declare it `many {x} : {s}` in the `impl`");
+            (format!("{decl} to pass it at run time"), decl)
+        } else {
+            (
+                format!(
+                    "declare it in the `impl` to pass it at run time: `impl {{{x} : {s}}} -> …`"
+                ),
+                format!("declare it in the `impl` (`impl {{{x} : {s}}} -> …`)"),
+            )
+        })
+    }
+
     /// Method definitions and the dictionary of an instance.
     pub(super) fn impl_body(&mut self, i: &rast::Impl) {
         let name = self.prog.name(i.name).to_string();
@@ -1543,11 +1836,22 @@ impl<'r> Elab<'r> {
         let mut binders = Vec::new();
         let mut v = self.ev().eval(&Vec::new(), &dty);
         let nbind = i.vars.len() + i.context.len();
+        // How to pass each variable at run time, for a method that uses
+        // an erased one, and how to declare it so, for the checks of the
+        // methods (by the positions of their leading lambdas, which bind
+        // the variables first).
+        let mut helps = Vec::new();
+        let mut decls = Vec::new();
         for k in 0..nbind {
             let Val::Pi(x, m, ic, a, c) = self.whnf(&v) else {
                 return;
             };
-            let src = i.vars.get(k).map(|s| s.0.as_str());
+            if let Some(var) = i.vars.get(k) {
+                let help = self.runtime_var_help(&cx, var, m, &a, i.span);
+                decls.push(help.as_ref().map(|h| h.1.clone()));
+                helps.push(help.map(|h| h.0));
+            }
+            let src = i.vars.get(k).map(|v| v.name.as_str());
             let l = self.push(&mut cx, &x, m, &a, None, i.span, src);
             binders.push((x, m, ic, self.ev().quote(l, &a)));
             v = self.ev().inst(&c, Val::var(l));
@@ -1576,6 +1880,7 @@ impl<'r> Elab<'r> {
             })
         };
         // The methods.
+        *self.impl_var_helps.borrow_mut() = Some((i.span, helps));
         for (j, m) in i.methods.iter().enumerate() {
             let fty = &ftys[nsup + j];
             self.begin(self.prog.name(m.def).to_string());
@@ -1620,12 +1925,13 @@ impl<'r> Elab<'r> {
                 body
             };
             let ok = self.error_count() == m_before;
-            self.prog.globals[m.def.0 as usize] = Global::Def {
-                ty,
-                body: ok.then_some(body),
-            };
+            self.define(m.def, ty, ok.then_some(body));
             self.prog.order.push(m.def);
+            if decls.iter().any(Option::is_some) {
+                self.prog.impl_var_decls.insert(m.def, decls.clone());
+            }
         }
+        *self.impl_var_helps.borrow_mut() = None;
         // The dictionary: supertraits, then methods.
         self.begin(name);
         let mut body = Term::Global(info.con);
@@ -1640,7 +1946,7 @@ impl<'r> Elab<'r> {
                         self.error(
                             "E1253",
                             i.span,
-                            format!("no instance for `{}`", self.show(&cx, goal)),
+                            format!("no instance for `{}`", self.show(i.span, &cx, goal)),
                         )
                         .with_note("it is a supertrait of the trait being implemented"),
                     );
@@ -1663,10 +1969,7 @@ impl<'r> Elab<'r> {
         }
         let ok = self.error_count() == before;
         let body = wrap_lams(binders, body);
-        self.prog.globals[i.name.0 as usize] = Global::Def {
-            ty: dty,
-            body: ok.then_some(body),
-        };
+        self.define(i.name, dty, ok.then_some(body));
         self.prog.order.push(i.name);
     }
 }

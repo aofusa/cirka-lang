@@ -1,0 +1,14 @@
+-- syntax: v2
+-- Diagnostics print terms in the notation of the file of their primary
+-- label (open item 34 of 12-cirkalang.md §9.1): here in the v2 notation
+-- (`refined(…)`, `erased`, `lin`, `many`, `[implicit …]`, `===`).
+-- printed_notation_legacy.cirka is this program in the legacy syntax.
+module Main;
+
+fn goal(n : Int, erased k : Int) -> (lin t : Int) -> refined(m : Int | m < n) -> [implicit a : Type, Eq a] -> (x : a) -> (y : a) -> (x === y) -> Int {
+  ?todo
+}
+
+fn small(refined(m : Int | m < 10), erased k : Int) -> Int { m }
+
+fn main() -> IO () { printInt small }

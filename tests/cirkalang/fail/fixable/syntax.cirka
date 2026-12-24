@@ -1,0 +1,52 @@
+-- syntax: v2
+-- Every error here has an exact edit (FEAT-0306): made all at once, the
+-- edits give a program that compiles (`cirkalang_suggestions_fix_the_errors`).
+-- Forms of other languages and of the legacy syntax that the lexer and
+-- the parser read.
+module Main;
+
+{- A block comment. -}
+fn inc(x :: Int) -> Int { x + 1 }
+
+// A line comment of C.
+fn isZero(x : Int) -> Bool { x == 0 }
+
+fn sign(x : Int) -> Int {
+  let y :: Int = x;
+  if (y = 0) { 0 } else { 1 }
+}
+
+fn first(xs : List Int) -> Int {
+  match xs {
+    [] -> 0;
+    y : ys -> y;
+  }
+}
+
+fn bump(xs : List Int) -> List Int { map (\x -> x + 1) xs }
+
+fn double(xs : List Int) -> List Int { map (|x| x * 2) xs }
+
+fn nonZero(x : Int) -> Bool { !isZero x }
+
+fn flip(b : Bool) -> Bool { !b }
+
+fn count(xs : List<Maybe Int>) -> Int { length xs }
+
+fn pairs(p : Either<String, List Int>) -> Int { 0 }
+
+fn size(xs : List Int) -> Int {
+  let ys = &xs;
+  length ys
+}
+
+fn twice(ω x : Int) -> Int { x + x }
+
+fn same(n : Int) -> n = n { Refl }
+
+fn main() -> IO () do {
+  printInt (inc (sign (first [1, 2])));
+  printInt (length (bump (double [1, 2])));
+  printInt (if (nonZero 3 && flip False) { count [Just 1] } else { size [1] });
+  printInt (twice (pairs (Left "a")));
+}

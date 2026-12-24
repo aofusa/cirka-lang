@@ -1,0 +1,25 @@
+-- Traits and their implementations: the methods of an `impl` have no
+-- types, which come from the trait.
+module Main;
+
+trait Show(a : Type) {
+  fn show(a) -> String;
+  fn showList(xs : List a) -> String { concatMap show xs }
+}
+
+trait Ord[Eq a](a : Type) { fn compare(a, a) -> Ordering; }
+
+impl Show Int { fn show(n) { showInt n } }
+
+impl[implicit a : Type, Show a] Show (List a) {
+  fn show(xs) { showList xs }
+}
+
+impl[implicit a : LType, implicit b : Type] Show (T a b) { fn show(_) { "T" } }
+
+-- The variables of an `impl` are `implicit` (multiplicity 0, as in a
+-- function), `erased`, or `many` to pass them at run time (FEAT-0305,
+-- open item 19 of 12-cirkalang.md §9.1).
+impl[implicit a : Type, erased n : Nat, Show a] Show (Vect a n) { fn show(_) { "V" } }
+
+impl[many n : Int, implicit a : Type, Storable a] Storable (CArray n a) { fn size(_) { n } }

@@ -1,0 +1,40 @@
+-- syntax: v2
+-- data_argument_refinements.cirka in the v2 syntax (BUG-0080): the helps
+-- name `match` where the legacy ones name `case`.
+module Main;
+
+fn f(xs : List (refined(d : Int | d /= 0))) -> Int {
+  match xs {
+    Nil => 0;
+    d :: _ => divNZ 10 d;
+  }
+}
+
+fn g(xs : List Int) -> Int { f xs }
+
+fn pos(x : Int) -> refined(r : Int | r > 0) { if (x > 0) { 1 } else { 2 } }
+
+fn choose[implicit a : Type](h : Int -> a, xs : List a) -> a {
+  match xs {
+    Nil => h 0;
+    y :: _ => y;
+  }
+}
+
+fn use(ys : List Int) -> Int { divNZ 100 (choose pos ys) }
+
+fn asPos(m : IO Int) -> IO (refined(r : Int | r > 0)) { m }
+
+data Pred(a : Type) -> Type { MkPred (a -> Bool); }
+
+fn anyInt(p : Pred (refined(d : Int | d /= 0))) -> Pred Int { p }
+
+data Endo(a : Type) -> Type { MkEndo (a -> a); }
+
+fn addTo(e : Endo Int) -> Endo (refined(d : Int | d /= 0)) { e }
+
+fn forget(e : Endo (refined(d : Int | d /= 0))) -> Endo Int { e }
+
+fn firsts(m : Maybe (List Int)) -> Maybe (List (refined(d : Int | d /= 0))) { m }
+
+fn main() -> IO () { printInt (g [1] + use [1]) }

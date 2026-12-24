@@ -1,0 +1,18 @@
+-- syntax: v2
+-- refined_function_alias.cirka in the v2 syntax (BUG-0082): a function
+-- type whose refinement is written through a type alias is the function
+-- type of the refinement it unfolds to (`hs = gs`), and one with another
+-- refinement is another type (`ks = gs`).
+module Main;
+
+fn nz() -> Type { refined(d : Int | d /= 0) }
+
+fn pos() -> Type { refined(d : Int | d > 0) }
+
+fn gs() -> List (refined(d : Int | d /= 0) -> Int) { [divNZ 10] }
+
+fn hs() -> List (nz -> Int) { gs }
+
+fn ks() -> List (pos -> Int) { gs }
+
+fn main() -> IO () { printInt (sum (map (\h => h 1) hs)) }

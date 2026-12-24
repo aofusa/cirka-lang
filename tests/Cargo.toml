@@ -16,6 +16,7 @@ path = "lib.rs"
 cirka-core.workspace = true
 cirkalang-syntax.workspace = true
 cirkalang-resolve.workspace = true
+cirkalang-fmt.workspace = true
 cirka-testkit.workspace = true
 cirka-diagnostics.workspace = true
 cirka-mir.workspace = true

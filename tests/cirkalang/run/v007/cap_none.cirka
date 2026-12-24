@@ -1,10 +1,13 @@
 -- `cap_erased.cirka` without the capability (spec-v0.0.7.md §1.6).
-module Main
+module Main;
 
-countdown : Int -> IO ()
-countdown n = if n == 0 then putStrLn "done" else do
-  printInt n
-  countdown (n - 1)
+fn countdown(n : Int) -> IO () {
+  if (n == 0) {
+    putStrLn "done"
+  } else do {
+    printInt n;
+    countdown (n - 1)
+  }
+}
 
-main : IO ()
-main = countdown 3
+fn main() -> IO () { countdown 3 }

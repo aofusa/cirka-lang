@@ -1,0 +1,42 @@
+error[E0501]: the refinement `(1 - 1) /= 0` does not hold
+  --> tests/cirkalang/fail/refine/late_values.cirka:26:35
+   |
+26 | difference = sum (map (divNZ 10) [1 - 1])
+   |                                   ^^^^^ in `Main.difference`
+   = note: it evaluates to `False`
+error[E0501]: the refinement `zero /= 0` does not hold
+  --> tests/cirkalang/fail/refine/late_values.cirka:29:31
+   |
+29 | method = sum (map (divNZ 10) [zero])
+   |                               ^^^^ in `Main.method`
+   = note: it evaluates to `False`
+error[E0501]: the refinement `(sum (1 :: (-1 :: Nil))) /= 0` does not hold
+  --> tests/cirkalang/fail/refine/late_values.cirka:32:32
+   |
+32 | summed = sum (map (divNZ 100) [sum [1, -1]])
+   |                                ^^^^^^^^^^^ in `Main.summed`
+   = note: it evaluates to `False`
+error[E0501]: the refinement `(sub5 5) /= 0` does not hold
+  --> tests/cirkalang/fail/refine/late_values.cirka:35:27
+   |
+35 | helper = apply (divNZ 10) (sub5 5)
+   |                           ^^^^^^^^ in `Main.helper`
+   = note: it evaluates to `False`
+error[E0501]: the refinement `(5 - 5) /= 0` does not hold
+  --> tests/cirkalang/fail/refine/late_values.cirka:39:30
+   |
+39 | mixed = sum (map (divNZ 10) [5 - 5, ok]) + sum (map (divNZ 10) [ok, 5 - 5])
+   |                              ^^^^^ in `Main.mixed`
+   = note: it evaluates to `False`
+error[E0501]: the refinement `(5 - 5) /= 0` does not hold
+  --> tests/cirkalang/fail/refine/late_values.cirka:39:69
+   |
+39 | mixed = sum (map (divNZ 10) [5 - 5, ok]) + sum (map (divNZ 10) [ok, 5 - 5])
+   |                                                                     ^^^^^ in `Main.mixed`
+   = note: it evaluates to `False`
+error[E0501]: the refinement `False` does not hold
+  --> tests/cirkalang/fail/refine/late_values.cirka:42:57
+   |
+42 | outside = sum (map (A.index (A.fromList [10, 20, 30])) [1 - 2])
+   |                                                         ^^^^^ in `Main.outside`
+   = note: it evaluates to `False`

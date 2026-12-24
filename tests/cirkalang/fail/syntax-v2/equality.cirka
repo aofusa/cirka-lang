@@ -1,0 +1,9 @@
+-- `===` is propositional equality, a type: not a comparison of values,
+-- not chained; `=` only defines and binds.
+fn f(x : Int) -> Int { if (x === 1) { 1 } else { 2 } }
+
+fn g(n : Nat) -> n = n { Refl }
+
+fn h(a : Int, b : Int, c : Int) -> Type { a === b === c }
+
+fn k(n : Nat, p : n = n) -> Int { 1 }

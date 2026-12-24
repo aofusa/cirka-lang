@@ -3,8 +3,9 @@
 //! with pattern-unification of metavariables.
 
 use crate::tt::*;
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// Metavariable solutions.
@@ -13,6 +14,24 @@ pub struct Metas {
     pub sol: RefCell<Vec<Option<Val>>>,
     /// Metas made by pruning another one: new → the pruned one.
     pub pruned_from: RefCell<HashMap<MetaId, MetaId>>,
+    /// The base-only metas (BUG-0081): those that a trait constraint is
+    /// about (the `a` of `Num a` where a function with that constraint is
+    /// applied), and the metas in their solutions. Instances are chosen by
+    /// base types, and a method makes values of the type without checking
+    /// any refinement (`x - x`, `fromInt 0`): such a meta is solved by a
+    /// type without refinements ([`Ev::solve`]), so that the result of
+    /// `sum ys` with `ys : List {d : Int | d /= 0}` is an `Int`, not a
+    /// refined value that would be trusted.
+    pub base_only: RefCell<HashSet<MetaId>>,
+    /// The solved metas whose solution [`Ev::mark_base_only`] has walked to
+    /// the end (BUG-0126). Walking it again marks nothing new: a solution
+    /// never changes, the unsolved metas in it were marked base-only, and
+    /// those of them solved since had their solutions walked when they were
+    /// solved ([`Ev::solve`]). The same holds of the solution applied to
+    /// variables: its value has the parts of the solution instantiated with
+    /// fresh variables, or fewer (a match that the variables select an
+    /// alternative of was walked with all of them).
+    pub base_marked: RefCell<HashSet<MetaId>>,
 }
 
 impl Metas {
@@ -35,6 +54,53 @@ impl Metas {
     pub fn get(&self, m: MetaId) -> Option<Val> {
         self.sol.borrow().get(m as usize).cloned().flatten()
     }
+
+    /// Whether `m` is solved ([`Metas::get`] without copying the solution).
+    pub fn is_solved(&self, m: MetaId) -> bool {
+        matches!(self.sol.borrow().get(m as usize), Some(Some(_)))
+    }
+
+    /// Whether `m` is base-only ([`Metas::base_only`]).
+    pub fn is_base_only(&self, m: MetaId) -> bool {
+        self.base_only.borrow().contains(&m)
+    }
+}
+
+/// Whether `v` is a variable without eliminations.
+fn is_bare_var(v: &Val) -> bool {
+    matches!(v, Val::Neutral(Head::Var(_), sp) if sp.is_empty())
+}
+
+/// The environment in which [`Ev::mark_term`] walks a term: that of a
+/// closure, borrowed, and the fresh variables bound under it.
+struct WalkEnv<'a> {
+    base: &'a [Val],
+    extra: Vec<Val>,
+}
+
+impl WalkEnv<'_> {
+    fn len(&self) -> usize {
+        self.base.len() + self.extra.len()
+    }
+
+    /// The value at level `l` (counted from the start of the environment).
+    fn at(&self, l: usize) -> Option<&Val> {
+        match l.checked_sub(self.base.len()) {
+            None => self.base.get(l),
+            Some(k) => self.extra.get(k),
+        }
+    }
+
+    /// The value of the de Bruijn index `i` (`None` where [`Ev::eval`]
+    /// gives an error).
+    fn var(&self, i: u32) -> Option<&Val> {
+        let l = self.len().checked_sub(1 + i as usize)?;
+        self.at(l)
+    }
+
+    fn to_vec(&self) -> Env {
+        self.base.iter().chain(&self.extra).cloned().collect()
+    }
 }
 
 /// How `quote_with` unfolds definitions.
@@ -48,11 +114,29 @@ enum Unfold {
 /// Default evaluation budget per definition (spec §4.1).
 pub const FUEL: u64 = 1_000_000;
 
+/// The most refinements, one inside another, that a type is searched for
+/// ([`Ev::refinements`]), and that unfolding a type alias may give at its
+/// definition (more is an alias that refines itself without end, E1220).
+pub const REFINEMENT_DEPTH: usize = 64;
+
 pub struct Ev<'a> {
     pub prog: &'a Program,
     pub metas: &'a Metas,
     pub fuel: &'a Cell<u64>,
     pub out_of_fuel: &'a Cell<bool>,
+    /// Refinements are compared where they are inside other types: those
+    /// of the parameter and result types of function types exactly (`{d :
+    /// Int | d /= 0} -> Int` is not `Int -> Int`, FEAT-0306), those inside
+    /// the arguments of data types and primitive type formers by the
+    /// variance of the argument in [`Ev::sub`] (`List {d : Int | d /= 0}`
+    /// is a `List Int`, not the other way round, BUG-0080) and exactly in
+    /// [`Ev::unify`] (data and neutral arguments, constructor arguments,
+    /// the bodies of lambdas, the first-order approximation). Set for the
+    /// elaborator, which coerces a function value where it is used at a
+    /// type with other refinements (12-cirkalang.md §9.1); not for Lint,
+    /// lowering and the checker, which see elaborated programs, where
+    /// `subsetOf a p` is `a`.
+    pub strict_refinements: bool,
 }
 
 #[derive(Debug)]
@@ -74,7 +158,14 @@ impl<'a> Ev<'a> {
             metas,
             fuel,
             out_of_fuel,
+            strict_refinements: false,
         }
+    }
+
+    /// The same evaluator with [`Ev::strict_refinements`].
+    pub fn with_strict_refinements(mut self) -> Self {
+        self.strict_refinements = true;
+        self
     }
 
     fn tick(&self) -> bool {
@@ -341,7 +432,46 @@ impl<'a> Ev<'a> {
         }
     }
 
+    /// [`Ev::force`] of a borrowed value, copied only when a solved meta is
+    /// at its head: anything else forces to itself. A copy of a value is
+    /// deep (its spine, its arguments), and the checks that only look at
+    /// the head of a type are on the hot path of elaboration.
+    pub fn force_ref<'v>(&self, v: &'v Val) -> Cow<'v, Val> {
+        match v {
+            Val::Neutral(Head::Meta(m), _) if self.metas.is_solved(*m) => {
+                Cow::Owned(self.force(v.clone()))
+            }
+            _ => Cow::Borrowed(v),
+        }
+    }
+
+    /// [`Ev::whnf`] of a borrowed value, copied only when a solved meta is
+    /// at its head or a definition or a primitive at its head unfolds: a
+    /// value already in weak head normal form (`Int`, `IO a`, a variable,
+    /// a function type) is not (see [`Ev::force_ref`]).
+    pub fn whnf_ref<'v>(&self, v: &'v Val) -> Cow<'v, Val> {
+        let v = self.force_ref(v);
+        match self.unfold(&v) {
+            None => v,
+            Some(u) => Cow::Owned(self.whnf(u)),
+        }
+    }
+
     fn prim_reduce(&self, p: Prim, sp: &[Elim]) -> Option<Val> {
+        // A coerced function value is the value: `primCoerce {a} {b} w f x…`
+        // is `f x…` (its arguments are not evaluated).
+        if p == Prim::Coerce {
+            return match sp {
+                [
+                    Elim::App(..),
+                    Elim::App(..),
+                    Elim::App(..),
+                    Elim::App(f, _),
+                    rest @ ..,
+                ] => Some(self.apply_elims(f.clone(), rest.to_vec())),
+                _ => None,
+            };
+        }
         // Only these primitives reduce. The others stay stuck whatever
         // their arguments, which are then not evaluated: evaluating them
         // can be long (the loop that fills a unique array whose size a
@@ -398,6 +528,619 @@ impl<'a> Ev<'a> {
 
     fn prog_builtins(&self) -> Option<(GName, GName)> {
         Some((self.prog.builtins.true_?, self.prog.builtins.false_?))
+    }
+
+    /// The base type `a` and the predicate `p` of the refinement type
+    /// `subsetOf a p` (`{x : a | p x}`, spec-v0.0.4.md §3): metas are
+    /// forced and type aliases unfolded ([`Ev::unalias`]), so that a
+    /// refinement written through an alias (`nz : Type; nz = {d : Int | d
+    /// /= 0}`) is found wherever refinements are searched: where values are
+    /// checked, assumed and coerced, and by the strict comparison
+    /// (BUG-0082). `subsetOf` itself is not unfolded (that reduces it to
+    /// `a`).
+    pub fn refinement(&self, v: &Val) -> Option<(Val, Val)> {
+        // A chain of refinements through aliases may be long (`t n`
+        // unfolding to `{x : t (n - 1) | ...}`): it is followed one layer
+        // per call, by recursion in the callers. A deep one is not followed
+        // past the stack budget of the front end (BUG-0070), as running out
+        // of fuel (E1220).
+        if cirka_diagnostics::stack::exhausted() {
+            self.out_of_fuel.set(true);
+            return None;
+        }
+        let v = self.unalias(v);
+        let Val::Neutral(Head::Global(g), sp) = v.as_ref() else {
+            return None;
+        };
+        if Some(*g) != self.prog.builtins.subset_of {
+            return None;
+        }
+        match sp.as_slice() {
+            [Elim::App(a, _), Elim::App(p, _)] => Some((a.clone(), p.clone())),
+            _ => None,
+        }
+    }
+
+    /// The refinements of `ty`, outermost first (`(base, predicate)` of
+    /// each layer, [`Ev::refinement`]), and the type under them. At most
+    /// [`REFINEMENT_DEPTH`] layers: a type alias that refines itself
+    /// without end (`t Z = {x : t Z | p}`) runs out of fuel there (E1220),
+    /// instead of filling memory.
+    pub fn refinements(&self, ty: &Val) -> (Vec<(Val, Val)>, Val) {
+        let mut layers = Vec::new();
+        let mut base = self.force(ty.clone());
+        while let Some((b, pred)) = self.refinement(&base) {
+            if layers.len() == REFINEMENT_DEPTH {
+                self.out_of_fuel.set(true);
+                break;
+            }
+            layers.push((b.clone(), pred));
+            base = self.force(b);
+        }
+        (layers, base)
+    }
+
+    /// `v` with solved metas forced and the type aliases at its head
+    /// unfolded ([`Ev::is_alias`]) until something else is there: a
+    /// refinement (`subsetOf a p`), a data type, a primitive type, a
+    /// function type, a variable, or a computation stuck on a variable.
+    /// Bounded by the fuel, as `whnf` is: an alias that does not end
+    /// (`t : Type; t = t`) runs out of it (E1220). A value whose head is
+    /// not an alias is not copied.
+    pub fn unalias<'v>(&self, v: &'v Val) -> Cow<'v, Val> {
+        let mut v = self.force_ref(v);
+        loop {
+            let u = match v.as_ref() {
+                Val::Neutral(Head::Global(g), sp) if self.is_alias(*g, sp) => self.unfold(&v),
+                _ => None,
+            };
+            match u {
+                Some(u) => v = Cow::Owned(self.force(u)),
+                None => return v,
+            }
+        }
+    }
+
+    /// Whether `g` applied to `sp` is a type alias: a definition with a
+    /// body whose type, applied to these arguments, is `Type` or `LType`
+    /// (`nz : Type`, or `bounded : Int -> Type` applied to one argument).
+    /// Never a primitive: `subsetOf a p` is the refinement itself, and the
+    /// other primitive types do not reduce.
+    pub fn is_alias(&self, g: GName, sp: &[Elim]) -> bool {
+        let Global::Def { ty, body: Some(_) } = self.prog.get(g) else {
+            return false;
+        };
+        // Most definitions are functions on values: those whose types end
+        // in a data type or a primitive type are told apart without
+        // evaluating their types.
+        let mut end = ty;
+        while let Term::Pi(_, _, _, _, b) = end {
+            end = b;
+        }
+        while let Term::App(f, _, _) = end {
+            end = f;
+        }
+        if let Term::Global(h) = end
+            && matches!(self.prog.get(*h), Global::Data { .. } | Global::Prim { .. })
+        {
+            return false;
+        }
+        let mut t = self.eval(&Vec::new(), ty);
+        for e in sp {
+            let Elim::App(a, _) = e else {
+                return false;
+            };
+            match self.whnf(t) {
+                Val::Pi(_, _, _, _, c) => t = self.inst_owned(c, a.clone()),
+                _ => return false,
+            }
+        }
+        matches!(self.whnf(t), Val::Type | Val::LType)
+    }
+
+    // ---- base-only metas (BUG-0081) ----
+
+    /// Whether `v` is an unsolved base-only meta, applied to arguments or
+    /// not ([`Metas::base_only`]).
+    pub fn is_base_only(&self, v: &Val) -> bool {
+        matches!(self.force_ref(v).as_ref(),
+            Val::Neutral(Head::Meta(m), _) if self.metas.is_base_only(*m))
+    }
+
+    /// Makes every unsolved meta in `v` (at level `lvl`) base-only
+    /// ([`Metas::base_only`]): those of the goal of a trait constraint, and
+    /// those in the solution of a base-only meta. Solved metas are looked
+    /// through. Past the stack budget of the front end, the metas deeper in
+    /// `v` would stay free to take refined types: the evaluation is then out
+    /// of fuel (E1220), as for the other walks over types.
+    ///
+    /// The walk marks the metas of the value that `v` forces to, and of the
+    /// bodies of its function types and lambdas instantiated with a fresh
+    /// variable. It reads `v` in place (BUG-0126): a closure's body is
+    /// walked as a term in its environment ([`Ev::mark_term`]), evaluated
+    /// only where evaluating could drop a part of it, and the solution of a
+    /// meta is walked once ([`Metas::base_marked`]).
+    pub fn mark_base_only(&self, lvl: u32, v: &Val) {
+        if cirka_diagnostics::stack::exhausted() {
+            self.out_of_fuel.set(true);
+            return;
+        }
+        match v {
+            Val::Neutral(Head::Meta(m), sp) if self.metas.is_solved(*m) => {
+                if sp.is_empty() {
+                    self.mark_solution(lvl, *m);
+                    return;
+                }
+                // A walked solution applied to variables gives nothing new
+                // ([`Metas::base_marked`]). Applied to other arguments, it
+                // may drop some of them, or select one alternative of a
+                // match: the value is walked.
+                let vars = sp
+                    .iter()
+                    .all(|e| matches!(e, Elim::App(a, _) if is_bare_var(a)));
+                if vars && self.solution_marked(*m) {
+                    return;
+                }
+                let f = self.force(v.clone());
+                self.mark_base_only(lvl, &f);
+            }
+            Val::Neutral(h, sp) => {
+                if let Head::Meta(m) = h {
+                    self.metas.base_only.borrow_mut().insert(*m);
+                }
+                for e in sp {
+                    match e {
+                        Elim::App(a, _) => self.mark_base_only(lvl, a),
+                        Elim::Case(env, c) => {
+                            for a in env {
+                                self.mark_base_only(lvl, a);
+                            }
+                            // The metas in the alternatives of the match.
+                            case_any(c, &mut |t| {
+                                if let Term::Meta(m) | Term::InsertedMeta(m, _) = t {
+                                    self.mark_meta(lvl, *m);
+                                }
+                                false
+                            });
+                        }
+                    }
+                }
+            }
+            Val::Data(_, args) => {
+                for (a, _) in args {
+                    self.mark_base_only(lvl, a);
+                }
+            }
+            Val::Con(_, args) => {
+                for a in args {
+                    self.mark_base_only(lvl, a);
+                }
+            }
+            Val::Pi(_, _, _, a, c) | Val::Lam(_, _, _, a, c) => {
+                self.mark_base_only(lvl, a);
+                let mut env = WalkEnv {
+                    base: &c.env,
+                    extra: vec![Val::var(lvl)],
+                };
+                self.mark_term(&mut env, lvl + 1, &c.body);
+            }
+            _ => {}
+        }
+    }
+
+    /// [`Ev::mark_base_only`] of the meta `m` alone (not applied).
+    fn mark_meta(&self, lvl: u32, m: MetaId) {
+        if self.metas.is_solved(m) {
+            self.mark_solution(lvl, m);
+        } else {
+            self.metas.base_only.borrow_mut().insert(m);
+        }
+    }
+
+    /// Whether the solution of `m` has been walked ([`Metas::base_marked`]).
+    fn solution_marked(&self, m: MetaId) -> bool {
+        self.metas.base_marked.borrow().contains(&m)
+    }
+
+    /// [`Ev::mark_base_only`] of the solution of the solved meta `m`, once
+    /// ([`Metas::base_marked`]). A solution is closed: the level does not
+    /// change what is marked.
+    fn mark_solution(&self, lvl: u32, m: MetaId) {
+        if self.solution_marked(m) {
+            return;
+        }
+        let Some(s) = self.metas.get(m) else {
+            return;
+        };
+        self.mark_base_only(lvl, &s);
+        // A walk stopped at the stack budget marked only a part.
+        if !self.out_of_fuel.get() {
+            self.metas.base_marked.borrow_mut().insert(m);
+        }
+    }
+
+    /// [`Ev::mark_base_only`] of the value of `t` in `env` (at level
+    /// `lvl`), without evaluating `t` where its value keeps every part of
+    /// it: binders, variables, globals, unsolved metas and applications of
+    /// those that only add to a spine. A function type or a lambda is
+    /// walked as its value would be, its body in `env` extended with a
+    /// fresh variable. The rest (a match, a `let`, the application of a
+    /// lambda or of a solved meta, which may drop a part of their
+    /// arguments or alternatives) is evaluated and its value walked. So
+    /// the metas marked are those of the value.
+    fn mark_term(&self, env: &mut WalkEnv<'_>, lvl: u32, t: &Term) {
+        if cirka_diagnostics::stack::exhausted() {
+            self.out_of_fuel.set(true);
+            return;
+        }
+        // A chain of binders (a solution `\x0 .. xk. t` over the variables
+        // of the context of its meta) extends one environment.
+        let pushed = env.extra.len();
+        let mut lvl = lvl;
+        let mut t = t;
+        while let Term::Pi(_, _, _, a, b) | Term::Lam(_, _, _, a, b) = t {
+            self.mark_term(env, lvl, a);
+            env.extra.push(Val::var(lvl));
+            lvl += 1;
+            t = &**b;
+        }
+        match t {
+            Term::Var(i) => {
+                if let Some(v) = env.var(*i) {
+                    self.mark_base_only(lvl, v);
+                }
+            }
+            Term::Global(_) | Term::Type | Term::LType | Term::Lit(_) | Term::Error => {}
+            Term::Meta(m) => self.mark_meta(lvl, *m),
+            Term::InsertedMeta(m, mask) => {
+                // The arguments that `eval` applies the meta to.
+                let args: Vec<&Val> = mask
+                    .iter()
+                    .enumerate()
+                    .filter(|&(l, bound)| *bound && l < env.len())
+                    .filter_map(|(l, _)| env.at(l))
+                    .collect();
+                if !self.metas.is_solved(*m) {
+                    self.metas.base_only.borrow_mut().insert(*m);
+                    for a in args {
+                        self.mark_base_only(lvl, a);
+                    }
+                } else if self.solution_marked(*m) && args.into_iter().all(is_bare_var) {
+                    // A walked solution applied to variables: nothing new
+                    // ([`Metas::base_marked`]).
+                } else {
+                    self.mark_evaluated(env, lvl, t);
+                }
+            }
+            Term::App(..) => {
+                let mut head = t;
+                let mut args = Vec::new();
+                while let Term::App(f, a, _) = head {
+                    args.push(&**a);
+                    head = &**f;
+                }
+                if self.keeps_arguments(env, head) {
+                    self.mark_term(env, lvl, head);
+                    for a in args {
+                        self.mark_term(env, lvl, a);
+                    }
+                } else if !self.marked_on_vars(env, head, &args) {
+                    self.mark_evaluated(env, lvl, t);
+                }
+            }
+            // (A function type or a lambda is not reached here: the binders
+            // are walked above.)
+            Term::Pi(..) | Term::Lam(..) | Term::Let(..) | Term::Case(..) => {
+                self.mark_evaluated(env, lvl, t)
+            }
+        }
+        env.extra.truncate(pushed);
+    }
+
+    /// Whether applying the value of `head` in `env` adds the arguments to
+    /// a spine and drops nothing ([`Ev::apply`]): a global (a constructor, a
+    /// data type or a neutral), an unsolved meta, or a variable bound to a
+    /// neutral without a solved meta at its head, a constructor or a data
+    /// type.
+    fn keeps_arguments(&self, env: &WalkEnv<'_>, head: &Term) -> bool {
+        match head {
+            Term::Global(_) => true,
+            Term::Meta(m) => !self.metas.is_solved(*m),
+            Term::Var(i) => match env.var(*i) {
+                Some(Val::Neutral(Head::Meta(m), _)) => !self.metas.is_solved(*m),
+                Some(Val::Neutral(..) | Val::Con(..) | Val::Data(..)) => true,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether `head` applied to `args` is a walked solution
+    /// ([`Metas::base_marked`]) applied to variables of `env` bound to
+    /// variables: its value has nothing more to mark.
+    fn marked_on_vars(&self, env: &WalkEnv<'_>, head: &Term, args: &[&Term]) -> bool {
+        let var = |a: &&Term| matches!(a, Term::Var(i) if env.var(*i).is_some_and(is_bare_var));
+        matches!(head, Term::Meta(m) if self.solution_marked(*m)) && args.iter().all(var)
+    }
+
+    /// [`Ev::mark_base_only`] of the value of `t` in `env`.
+    fn mark_evaluated(&self, env: &WalkEnv<'_>, lvl: u32, t: &Term) {
+        let v = self.eval(&env.to_vec(), t);
+        self.mark_base_only(lvl, &v);
+    }
+
+    /// After `m` is solved: the metas in the solution of a base-only meta
+    /// are base-only too.
+    fn propagate_base_only(&self, m: MetaId) {
+        if self.metas.is_base_only(m) {
+            self.mark_solution(0, m);
+        }
+    }
+
+    /// Whether `v` (at level `lvl`) has a refinement anywhere: `subsetOf a
+    /// p`, also written through a type alias ([`Ev::unalias`]), in it, in
+    /// the arguments of type formers, constructors and neutrals, in function
+    /// types and in the bodies of lambdas. A function on types not applied
+    /// to all its parameters (`nzOf` in `Wrap nzOf`, with `nzOf a = {d :
+    /// Int | d /= 0}`) has one when its body gives one: instance search
+    /// applies it (a constraint `Dflt (f Int)` of `impl Dflt (Wrap f)`). A
+    /// match stuck on a variable has one when its environment has one or its
+    /// alternatives may give one ([`Ev::gives_refinement`]). An unsolved
+    /// meta has none. Past the stack budget of the front end, the answer is
+    /// yes (and the evaluation is out of fuel, E1220).
+    pub fn refined_anywhere(&self, lvl: u32, v: &Val) -> bool {
+        if cirka_diagnostics::stack::exhausted() {
+            self.out_of_fuel.set(true);
+            return true;
+        }
+        let v = self.unalias(v);
+        match v.as_ref() {
+            Val::Neutral(h, sp) => {
+                if matches!(h, Head::Global(g) if Some(*g) == self.prog.builtins.subset_of) {
+                    return true;
+                }
+                if let Some(f) = self.type_function_value(&v) {
+                    return self.refined_anywhere(lvl, &f);
+                }
+                sp.iter().any(|e| match e {
+                    Elim::App(a, _) => self.refined_anywhere(lvl, a),
+                    Elim::Case(env, c) => self.case_refined(lvl, env, c),
+                })
+            }
+            Val::Data(_, args) => args.iter().any(|(a, _)| self.refined_anywhere(lvl, a)),
+            Val::Con(_, args) => args.iter().any(|a| self.refined_anywhere(lvl, a)),
+            Val::Pi(_, _, _, a, c) | Val::Lam(_, _, _, a, c) => {
+                self.refined_anywhere(lvl, a)
+                    || self.refined_anywhere(lvl + 1, &self.inst(c, Val::var(lvl)))
+            }
+            Val::Type | Val::LType | Val::Lit(_) | Val::Error => false,
+        }
+    }
+
+    /// The value of `v` when it is a definition of a function on types
+    /// ([`Ev::type_valued`]) applied to fewer arguments than make it a type
+    /// (which [`Ev::unalias`] unfolds): the function, `\a => {d : Int | d /=
+    /// 0}` for `nzOf`. `None` for anything else.
+    fn type_function_value(&self, v: &Val) -> Option<Val> {
+        let Val::Neutral(Head::Global(g), sp) = v else {
+            return None;
+        };
+        if !matches!(self.prog.get(*g), Global::Def { body: Some(_), .. })
+            || !self.type_valued(*g)
+            || !sp.iter().all(|e| matches!(e, Elim::App(..)))
+        {
+            return None;
+        }
+        self.unfold(v)
+    }
+
+    /// Whether a match stuck on a neutral, with the environment `env`, may
+    /// give a refinement ([`Ev::refined_anywhere`]): its environment has
+    /// one, or its alternatives name a global that gives one
+    /// ([`Ev::gives_refinement`]).
+    fn case_refined(&self, lvl: u32, env: &Env, c: &Rc<Case>) -> bool {
+        if env.iter().any(|a| self.refined_anywhere(lvl, a)) {
+            return true;
+        }
+        let mut seen = HashSet::new();
+        term_any(
+            &Term::Case(c.clone()),
+            &mut |t| matches!(t, Term::Global(g) if self.gives_refinement_in(*g, &mut seen)),
+        )
+    }
+
+    /// Whether the global `g`, named in a type, may give a refinement:
+    /// `subsetOf` (`{x : A | p}`), or a definition of a type
+    /// ([`Ev::type_valued`]) whose body names a global that does. A
+    /// definition that only names itself and types without refinements
+    /// does not (`tuple (S n) = Pair Int (tuple n)`). Read from the bodies
+    /// as written, without evaluating them. Past the stack budget of the
+    /// front end, the answer is yes (and the evaluation is out of fuel,
+    /// E1220).
+    pub fn gives_refinement(&self, g: GName) -> bool {
+        self.gives_refinement_in(g, &mut HashSet::new())
+    }
+
+    /// [`Ev::gives_refinement`], with the definitions already looked at in
+    /// `seen` (each body is read once: one that gives a refinement ends the
+    /// search).
+    fn gives_refinement_in(&self, g: GName, seen: &mut HashSet<GName>) -> bool {
+        if Some(g) == self.prog.builtins.subset_of {
+            return true;
+        }
+        if !seen.insert(g) {
+            return false;
+        }
+        if cirka_diagnostics::stack::exhausted() {
+            self.out_of_fuel.set(true);
+            return true;
+        }
+        match self.prog.get(g) {
+            Global::Def { body: Some(b), .. } if self.type_valued(g) => term_any(
+                b,
+                &mut |t| matches!(t, Term::Global(h) if self.gives_refinement_in(*h, seen)),
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether `g` is a definition whose value, applied to all its
+    /// parameters, is a type: a type alias (`nz : Type`, `bounded : Int ->
+    /// Type`), whose body may be a refinement.
+    pub fn type_valued(&self, g: GName) -> bool {
+        let Global::Def { ty, .. } = self.prog.get(g) else {
+            return false;
+        };
+        let mut end = ty;
+        while let Term::Pi(_, _, _, _, b) = end {
+            end = b;
+        }
+        matches!(end, Term::Type | Term::LType)
+    }
+
+    /// The first refinement in `v` that [`Ev::refined_anywhere`] finds, as
+    /// `subsetOf a p` (type aliases unfolded), outside function types and
+    /// lambdas, for the diagnostics.
+    pub fn first_refinement(&self, v: &Val) -> Option<Val> {
+        if cirka_diagnostics::stack::exhausted() {
+            return None;
+        }
+        let v = self.unalias(v);
+        let subset = self.prog.builtins.subset_of;
+        if matches!(v.as_ref(), Val::Neutral(Head::Global(g), _) if Some(*g) == subset) {
+            return Some(v.into_owned());
+        }
+        match v.as_ref() {
+            Val::Neutral(_, sp) => sp.iter().find_map(|e| match e {
+                Elim::App(a, _) => self.first_refinement(a),
+                Elim::Case(..) => None,
+            }),
+            Val::Data(_, args) => args.iter().find_map(|(a, _)| self.first_refinement(a)),
+            Val::Con(_, args) => args.iter().find_map(|a| self.first_refinement(a)),
+            _ => None,
+        }
+    }
+
+    /// `v` (at level `lvl`) without refinements, for a base-only meta
+    /// ([`Metas::base_only`]) to take. With `everywhere`, every refinement
+    /// is left out, type aliases unfolded where they give one: the default
+    /// of such a meta (`coerce.rs`). Otherwise only those that [`Ev::sub`]
+    /// may forget where a value of type `v` is used as a value of the
+    /// result: the refinement of the type itself and those inside the
+    /// covariant arguments of type formers (`List {d : Int | d /= 0}` gives
+    /// `List Int`). `None` when a refinement is elsewhere (inside an
+    /// invariant or contravariant argument, a function type, a function on
+    /// types or a stuck match), where the type without it would not be one
+    /// that a value of type `v` is.
+    pub fn strip_refinements(&self, lvl: u32, v: &Val, everywhere: bool) -> Option<Val> {
+        self.strip(lvl, v, Variance::Co, everywhere)
+    }
+
+    fn strip(&self, lvl: u32, v: &Val, pol: Variance, all: bool) -> Option<Val> {
+        if !self.refined_anywhere(lvl, v) {
+            return Some(v.clone());
+        }
+        if cirka_diagnostics::stack::exhausted() {
+            return None;
+        }
+        let v = self.unalias(v);
+        if let Some((base, _)) = self.refinement(&v) {
+            if !all && pol != Variance::Co {
+                return None;
+            }
+            return self.strip(lvl, &base, pol, all);
+        }
+        let arg = |a: &Val, inner: Variance| {
+            let pol = if all { Variance::Co } else { pol.then(inner) };
+            self.strip(lvl, a, pol, all)
+        };
+        Some(match v.as_ref() {
+            Val::Data(d, args) => {
+                let mut out = Vec::with_capacity(args.len());
+                for (k, (a, i)) in args.iter().enumerate() {
+                    out.push((arg(a, self.prog.variance(*d, k))?, *i));
+                }
+                Val::Data(*d, out)
+            }
+            Val::Neutral(h, sp) => {
+                // A function on types whose body gives a refinement: where
+                // it is applied is not known here.
+                if let Some(f) = self.type_function_value(&v) {
+                    return if all {
+                        self.strip(lvl, &f, pol, all)
+                    } else {
+                        None
+                    };
+                }
+                let former = match h {
+                    Head::Global(g) if self.prog.is_prim_type(*g) => Some(*g),
+                    _ => None,
+                };
+                let mut out = Vec::with_capacity(sp.len());
+                for (k, e) in sp.iter().enumerate() {
+                    out.push(match e {
+                        Elim::App(a, i) => {
+                            let inner = former.map_or(Variance::Inv, |g| self.prog.variance(g, k));
+                            Elim::App(arg(a, inner)?, *i)
+                        }
+                        Elim::Case(env, c) if !self.case_refined(lvl, env, c) => e.clone(),
+                        Elim::Case(..) => return None,
+                    });
+                }
+                Val::Neutral(h.clone(), out)
+            }
+            Val::Con(c, args) => {
+                let mut out = Vec::with_capacity(args.len());
+                for a in args {
+                    out.push(arg(a, Variance::Inv)?);
+                }
+                Val::Con(*c, out)
+            }
+            Val::Pi(x, m, i, a, c) | Val::Lam(x, m, i, a, c) if all => {
+                let a = Rc::new(self.strip(lvl, a, Variance::Co, true)?);
+                let b = self.strip(lvl + 1, &self.inst(c, Val::var(lvl)), Variance::Co, true)?;
+                // The body read back under the binder, in an environment
+                // of the variables of the context.
+                let c = Closure {
+                    env: (0..lvl).map(Val::var).collect(),
+                    body: Rc::new(self.quote(lvl + 1, &b)),
+                };
+                if matches!(v.as_ref(), Val::Pi(..)) {
+                    Val::Pi(x.clone(), *m, *i, a, c)
+                } else {
+                    Val::Lam(x.clone(), *m, *i, a, c)
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// The predicate `p` of a precondition: the type `{u : () | p}`
+    /// (`subsetOf () p`, not reduced) of an erased implicit parameter,
+    /// which `requires` declares in the v2 syntax (12-cirkalang.md §9.1).
+    pub fn precondition(&self, m: Mult, i: Icit, dom: &Val) -> Option<Val> {
+        if m != Mult::Zero || i != Icit::Impl {
+            return None;
+        }
+        let b = &self.prog.builtins;
+        let (sub, unit) = (b.subset_of?, b.unit?);
+        // Asked of the erased implicit parameters of every function type
+        // compared: nothing is copied but the predicate found.
+        let dom = self.force_ref(dom);
+        let Val::Neutral(Head::Global(g), spine) = dom.as_ref() else {
+            return None;
+        };
+        let [Elim::App(a, _), Elim::App(p, _)] = spine.as_slice() else {
+            return None;
+        };
+        if *g != sub {
+            return None;
+        }
+        let is_unit = matches!(
+            self.whnf_ref(a).as_ref(),
+            Val::Data(d, ps) if *d == unit && ps.is_empty()
+        );
+        is_unit.then(|| p.clone())
     }
 
     // ---- quoting ----
@@ -497,13 +1240,24 @@ impl<'a> Ev<'a> {
                 Rc::new(self.quote_with(lvl, a, unfold)),
                 Rc::new(self.quote_with(lvl + 1, &self.inst(c, Val::var(lvl)), unfold)),
             ),
-            Val::Pi(x, m, i, a, c) => Term::Pi(
-                x.clone(),
-                *m,
-                *i,
-                Rc::new(self.quote_with(lvl, a, unfold)),
-                Rc::new(self.quote_with(lvl + 1, &self.inst(c, Val::var(lvl)), unfold)),
-            ),
+            Val::Pi(x, m, i, a, c) => {
+                // A precondition is read back as written: `subsetOf () p`
+                // would reduce to `()`, which unification does not take
+                // for it (a goal of `with` or `rewrite` keeps it, and a
+                // mismatch shows it unfolded).
+                let dom = if self.precondition(*m, *i, a).is_some() {
+                    Unfold::No
+                } else {
+                    unfold
+                };
+                Term::Pi(
+                    x.clone(),
+                    *m,
+                    *i,
+                    Rc::new(self.quote_with(lvl, a, dom)),
+                    Rc::new(self.quote_with(lvl + 1, &self.inst(c, Val::var(lvl)), unfold)),
+                )
+            }
             Val::Type => Term::Type,
             Val::LType => Term::LType,
             Val::Lit(l) => Term::Lit(l.clone()),
@@ -557,9 +1311,12 @@ impl<'a> Ev<'a> {
 
     /// Subsumption: `actual` can be used where `expected` is wanted
     /// (spec-v0.0.2.md §5.1). `Type ⊑ LType`, function types are
-    /// contravariant in their domains, and everything else is unified. An
-    /// unsolved meta checked against `LType` is taken to be `Type` (type
-    /// variables are shareable by default) unless `ltype_default`.
+    /// contravariant in their domains, and everything else is unified.
+    /// With [`Ev::strict_refinements`], the arguments of a data type or a
+    /// primitive type former are compared by their variance
+    /// ([`Ev::sub_args`], BUG-0080). An unsolved meta checked against
+    /// `LType` is taken to be `Type` (type variables are shareable by
+    /// default) unless `ltype_default`.
     pub fn sub(
         &self,
         lvl: u32,
@@ -567,36 +1324,345 @@ impl<'a> Ev<'a> {
         actual: &Val,
         ltype_default: bool,
     ) -> Result<(), UnifyError> {
-        let e = self.force(expected.clone());
-        let a = self.force(actual.clone());
-        match (&e, &a) {
+        let e = self.force_ref(expected);
+        let a = self.force_ref(actual);
+        match (e.as_ref(), a.as_ref()) {
             (Val::LType, Val::Type) => Ok(()),
             (Val::LType, Val::Neutral(Head::Meta(_), _)) if !ltype_default => {
                 self.unify(lvl, &Val::Type, &a)
             }
             (Val::Pi(_, m1, i1, d1, c1), Val::Pi(_, m2, i2, d2, c2)) if m1 == m2 && i1 == i2 => {
-                self.sub(lvl, d2, d1, ltype_default)?;
+                match self.unify_preconditions(lvl, *m1, *i1, d1, d2) {
+                    Some(r) => r?,
+                    None => self.sub_part(lvl, d2, d1, ltype_default)?,
+                }
                 let x = Val::var(lvl);
-                self.sub(
+                self.sub_part(
                     lvl + 1,
                     &self.inst(c1, x.clone()),
                     &self.inst(c2, x),
                     ltype_default,
                 )
             }
+            _ if self.strict_refinements => self.sub_args(lvl, &e, &a, ltype_default),
             _ => self.unify(lvl, &e, &a),
         }
     }
 
+    /// [`Ev::sub`] of two types that are not both function types, with
+    /// [`Ev::strict_refinements`] (BUG-0080). The arguments of the same
+    /// type former are compared by its variance ([`Program::variance`],
+    /// [`Ev::sub_arg`]). A meta applied to arguments against a type former
+    /// applied to some is solved as [`Ev::unify`] solves it, with its last
+    /// argument compared by variance too ([`Ev::sub_flex`]). A type alias
+    /// is unfolded when that gives types to compare so (`MyList {d : Int |
+    /// d /= 0}` is a `List {d : Int | d /= 0}`). Anything else is unified.
+    fn sub_args(&self, lvl: u32, e: &Val, a: &Val, ltype_default: bool) -> Result<(), UnifyError> {
+        match (e, a) {
+            (Val::Data(d1, xs), Val::Data(d2, ys)) if d1 == d2 && xs.len() == ys.len() => {
+                for (k, ((x, _), (y, _))) in xs.iter().zip(ys).enumerate() {
+                    self.sub_arg(lvl, self.prog.variance(*d1, k), x, y, ltype_default)?;
+                }
+                Ok(())
+            }
+            (Val::Neutral(Head::Global(g1), s1), Val::Neutral(Head::Global(g2), s2))
+                if g1 == g2 && self.prog.is_prim_type(*g1) && s1.len() == s2.len() =>
+            {
+                for (k, (x, y)) in s1.iter().zip(s2).enumerate() {
+                    match (x, y) {
+                        (Elim::App(x, _), Elim::App(y, _)) => {
+                            let v = self.prog.variance(*g1, k);
+                            self.sub_arg(lvl, v, x, y, ltype_default)?
+                        }
+                        _ => return Err(UnifyError::Mismatch),
+                    }
+                }
+                Ok(())
+            }
+            (Val::Neutral(Head::Meta(m), sp), r) if self.former_applied(r) => {
+                self.sub_flex(lvl, *m, sp, r, true, ltype_default)
+            }
+            (r, Val::Neutral(Head::Meta(m), sp)) if self.former_applied(r) => {
+                self.sub_flex(lvl, *m, sp, r, false, ltype_default)
+            }
+            _ => {
+                // A type alias, unfolded, may be a type former to compare
+                // by variance, also against a meta applied to arguments
+                // (`myIO (List Int)` against `?m (List nz)`, as `IO (List
+                // Int)` is). Otherwise the unifier unfolds definitions as
+                // it needs to: a type function applied to a meta (`F ?a =?
+                // F Int`) is solved by its arguments, not by its body stuck
+                // on the meta.
+                if self.aliased(e) || self.aliased(a) {
+                    let (ue, ua) = (self.unalias(e), self.unalias(a));
+                    if self.rigid_type(&ue) && self.rigid_type(&ua) {
+                        return self.sub(lvl, &ue, &ua, ltype_default);
+                    }
+                    match (ue.as_ref(), ua.as_ref()) {
+                        (Val::Neutral(Head::Meta(m), sp), r)
+                            if self.former_applied(r)
+                                && (applied(sp) || self.metas.is_base_only(*m)) =>
+                        {
+                            return self.sub_flex(lvl, *m, sp, r, true, ltype_default);
+                        }
+                        (r, Val::Neutral(Head::Meta(m), sp))
+                            if self.former_applied(r) && applied(sp) =>
+                        {
+                            return self.sub_flex(lvl, *m, sp, r, false, ltype_default);
+                        }
+                        _ => {}
+                    }
+                }
+                self.unify(lvl, e, a)
+            }
+        }
+    }
+
+    /// Whether `v` is a type alias applied to its arguments
+    /// ([`Ev::is_alias`]).
+    fn aliased(&self, v: &Val) -> bool {
+        matches!(v, Val::Neutral(Head::Global(g), sp) if self.is_alias(*g, sp))
+    }
+
+    /// Whether `v` is a type whose shape [`Ev::sub`] compares: a sort, a
+    /// function type, or a type former applied to arguments.
+    fn rigid_type(&self, v: &Val) -> bool {
+        match v {
+            Val::Type | Val::LType | Val::Pi(..) | Val::Data(..) => true,
+            Val::Neutral(Head::Global(g), _) => self.prog.is_prim_type(*g),
+            _ => false,
+        }
+    }
+
+    /// Whether `v` is a type former applied to arguments, whose variance
+    /// [`Ev::sub_args`] knows.
+    fn former_applied(&self, v: &Val) -> bool {
+        match v {
+            Val::Data(_, args) => !args.is_empty(),
+            Val::Neutral(Head::Global(g), sp) => {
+                self.prog.is_prim_type(*g) && matches!(sp.last(), Some(Elim::App(..)))
+            }
+            _ => false,
+        }
+    }
+
+    /// `?m sp` against `rigid`, a type former applied to arguments, where
+    /// `?m sp` is the expected type when `flex_expected` (BUG-0080). Solved
+    /// by pattern unification, as [`Ev::unify`] solves it, or else
+    /// first-order (as [`Ev::first_order`]: `?m := IO` for `?m Int`
+    /// against `IO {r : Int | r > 0}`), with the last arguments compared
+    /// by the variance of the type former instead of exactly: `pure (pos
+    /// 3)` is an `IO Int`. A base-only meta ([`Metas::base_only`]) that is
+    /// the expected type takes the type without the refinements that may
+    /// be forgotten there ([`Ev::strip_refinements`]): `?a` against `List
+    /// {d : Int | d /= 0}` is `List Int` (BUG-0081); as the type found, it
+    /// takes no refinement ([`Ev::solve`]).
+    fn sub_flex(
+        &self,
+        lvl: u32,
+        m: MetaId,
+        sp: &[Elim],
+        rigid: &Val,
+        flex_expected: bool,
+        ltype_default: bool,
+    ) -> Result<(), UnifyError> {
+        let strip = flex_expected && self.metas.is_base_only(m);
+        let solved = if strip {
+            match self.strip_refinements(lvl, rigid, false) {
+                Some(r) => self.solve(lvl, m, sp, &r),
+                None if self.is_pattern(sp) => Err(UnifyError::Mismatch),
+                None => Err(UnifyError::Meta),
+            }
+        } else {
+            self.solve(lvl, m, sp, rigid)
+        };
+        match solved {
+            Ok(()) => return Ok(()),
+            // A base-only meta that pattern unification would solve, but
+            // not with a refined type: no first-order approximation
+            // ([`Ev::solve`]).
+            Err(UnifyError::Mismatch) => return Err(UnifyError::Mismatch),
+            Err(UnifyError::Meta) => {}
+        }
+        let Some((Elim::App(x, _), init)) = sp.split_last() else {
+            return Err(UnifyError::Meta);
+        };
+        let (g, f, y, k) = match rigid {
+            Val::Data(d, args) => {
+                let Some(((y, _), rest)) = args.split_last() else {
+                    return Err(UnifyError::Meta);
+                };
+                (*d, Val::Data(*d, rest.to_vec()), y, rest.len())
+            }
+            Val::Neutral(Head::Global(g), s) => {
+                let Some((Elim::App(y, _), rest)) = s.split_last() else {
+                    return Err(UnifyError::Meta);
+                };
+                let f = Val::Neutral(Head::Global(*g), rest.to_vec());
+                (*g, f, y, rest.len())
+            }
+            _ => return Err(UnifyError::Meta),
+        };
+        let f = if strip {
+            self.strip_refinements(lvl, &f, false)
+                .ok_or(UnifyError::Mismatch)?
+        } else {
+            f
+        };
+        self.unify(lvl, &Val::Neutral(Head::Meta(m), init.to_vec()), &f)?;
+        let v = self.prog.variance(g, k);
+        if flex_expected {
+            self.sub_arg(lvl, v, x, y, ltype_default)
+        } else {
+            self.sub_arg(lvl, v, y, x, ltype_default)
+        }
+    }
+
+    /// [`Ev::sub`] on the arguments `expected` and `actual` of a type
+    /// former, at a place of variance `v` (BUG-0080): at a covariant one as
+    /// [`Ev::sub_co`], at a contravariant one the other way round, and at
+    /// an invariant one exactly ([`Ev::unify_part`]).
+    fn sub_arg(
+        &self,
+        lvl: u32,
+        v: Variance,
+        expected: &Val,
+        actual: &Val,
+        ltype_default: bool,
+    ) -> Result<(), UnifyError> {
+        match v {
+            Variance::Co => self.sub_co(lvl, expected, actual, ltype_default),
+            Variance::Contra => self.sub_co(lvl, actual, expected, ltype_default),
+            Variance::Inv => self.unify_part(lvl, expected, actual),
+        }
+    }
+
+    /// [`Ev::sub`] at a covariant place (BUG-0080): the refinement of
+    /// `actual` may be forgotten (a `{d : Int | d /= 0}` is an `Int`), but
+    /// none added (an `Int` used as a `{d : Int | d /= 0}` would need a
+    /// check of each value there), except by a meta, which takes a refined
+    /// type as it is: a base-only one ([`Metas::base_only`]) takes the base
+    /// type instead, forgetting the refinement (BUG-0081). Two refinements
+    /// have the same predicate, on bases compared the same way: that one
+    /// predicate implies another is not proved here.
+    fn sub_co(
+        &self,
+        lvl: u32,
+        expected: &Val,
+        actual: &Val,
+        ltype_default: bool,
+    ) -> Result<(), UnifyError> {
+        let (e, a) = (self.force_ref(expected), self.force_ref(actual));
+        match (self.refinement(&e), self.refinement(&a)) {
+            (Some((eb, p)), Some((ab, q))) => {
+                self.sub_co(lvl, &eb, &ab, ltype_default)?;
+                self.unify(lvl, &p, &q)
+            }
+            (None, Some((ab, _))) => match e.as_ref() {
+                Val::Neutral(Head::Meta(m), _) if !self.metas.is_base_only(*m) => {
+                    self.unify(lvl, &e, &a)
+                }
+                _ => self.sub_co(lvl, &e, &ab, ltype_default),
+            },
+            (Some(_), None) => self.unify_refined(lvl, &e, &a, false),
+            (None, None) => self.sub(lvl, &e, &a, ltype_default),
+        }
+    }
+
+    /// [`Ev::sub`] on the parameter or result types of two function types:
+    /// with [`Ev::strict_refinements`], their refinements must be the same
+    /// ([`Ev::unify_part`]).
+    fn sub_part(
+        &self,
+        lvl: u32,
+        expected: &Val,
+        actual: &Val,
+        ltype_default: bool,
+    ) -> Result<(), UnifyError> {
+        if !self.strict_refinements {
+            return self.sub(lvl, expected, actual, ltype_default);
+        }
+        let (e, a) = (self.force_ref(expected), self.force_ref(actual));
+        match (self.refinement(&e), self.refinement(&a)) {
+            (Some((eb, p)), Some((ab, q))) => {
+                self.sub_part(lvl, &eb, &ab, ltype_default)?;
+                self.unify(lvl, &p, &q)
+            }
+            (None, None) => self.sub(lvl, &e, &a, ltype_default),
+            _ => self.unify_part(lvl, &e, &a),
+        }
+    }
+
+    /// [`Ev::unify`] on two parts of types where refinements are compared
+    /// exactly: the parameter or result types of two function types, the
+    /// arguments of data types, constructors and neutrals (`IO`, a type
+    /// variable applied), the bodies of lambdas, the last arguments of the
+    /// first-order approximation, and the invariant arguments compared by
+    /// [`Ev::sub_arg`]. With [`Ev::strict_refinements`], their refinements
+    /// must be the same. A meta takes a refined type as it is; a refinement
+    /// on one side only is a mismatch. A refinement written through a type alias
+    /// is the refinement it unfolds to ([`Ev::refinement`]): `nz -> Int`
+    /// is `{d : Int | d /= 0} -> Int` (BUG-0082; before, an alias was not
+    /// unfolded here, because the refinements written through one were not
+    /// seen where values were checked against them).
+    fn unify_part(&self, lvl: u32, x: &Val, y: &Val) -> Result<(), UnifyError> {
+        if !self.strict_refinements {
+            return self.unify(lvl, x, y);
+        }
+        let (x, y) = (self.force_ref(x), self.force_ref(y));
+        match (self.refinement(&x), self.refinement(&y)) {
+            (Some((a, p)), Some((b, q))) => {
+                self.unify_part(lvl, &a, &b)?;
+                self.unify(lvl, &p, &q)
+            }
+            (None, None) => self.unify(lvl, &x, &y),
+            (Some(_), None) => self.unify_refined(lvl, &x, &y, false),
+            (None, Some(_)) => self.unify_refined(lvl, &y, &x, true),
+        }
+    }
+
+    /// `refined =? other` ([`Ev::unify_part`]; `other =? refined` when
+    /// `flipped`), where only `refined` is a refinement type: a meta takes
+    /// it, but a base-only one ([`Metas::base_only`]) does not (BUG-0081).
+    fn unify_refined(
+        &self,
+        lvl: u32,
+        refined: &Val,
+        other: &Val,
+        flipped: bool,
+    ) -> Result<(), UnifyError> {
+        let (x, y) = if flipped {
+            (other, refined)
+        } else {
+            (refined, other)
+        };
+        match other {
+            Val::Neutral(Head::Meta(m), _) if self.metas.is_base_only(*m) => {
+                Err(UnifyError::Mismatch)
+            }
+            Val::Neutral(Head::Meta(_), _) | Val::Error => self.unify(lvl, x, y),
+            _ => Err(UnifyError::Mismatch),
+        }
+    }
+
     pub fn unify(&self, lvl: u32, a: &Val, b: &Val) -> Result<(), UnifyError> {
-        let a = self.force(a.clone());
-        let b = self.force(b.clone());
+        let a = self.force_ref(a);
+        let b = self.force_ref(b);
         match self.unify_shallow(lvl, &a, &b) {
             Ok(()) => Ok(()),
             Err(e) => {
-                // Unfold definitions and try again.
-                let ua = self.unfold(&a);
-                let ub = self.unfold(&b);
+                // Unfold definitions and try again: of two definitions, the
+                // higher one alone (lazy delta reduction, as in Lean and
+                // Coq). With `double n = twice n`, `double ?n =? twice n`
+                // becomes `twice ?n =? twice n`, which solves `?n := n`;
+                // unfolding both would compare two matches stuck on `?n`
+                // and `n` (FEAT-0305: whether `twice` was defined then
+                // depended on the order of the declarations).
+                let (ua, ub) = match (self.height(&a), self.height(&b)) {
+                    (Some(x), Some(y)) if x > y => (self.unfold(&a), None),
+                    (Some(x), Some(y)) if x < y => (None, self.unfold(&b)),
+                    _ => (self.unfold(&a), self.unfold(&b)),
+                };
                 match (ua, ub) {
                     (None, None) => Err(e),
                     (Some(x), None) => self.unify(lvl, &x, &b),
@@ -604,6 +1670,18 @@ impl<'a> Ev<'a> {
                     (Some(x), Some(y)) => self.unify(lvl, &x, &y),
                 }
             }
+        }
+    }
+
+    /// The height of the definition at the head of `v`, when it has a body
+    /// (`Program::heights`).
+    fn height(&self, v: &Val) -> Option<u32> {
+        match v {
+            Val::Neutral(Head::Global(g), _) => match self.prog.get(*g) {
+                Global::Def { body: Some(_), .. } => Some(self.prog.height(*g)),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -615,11 +1693,11 @@ impl<'a> Ev<'a> {
             (Lit(x), Lit(y)) if x == y => Ok(()),
             (Lam(_, _, _, _, c1), Lam(_, _, _, _, c2)) => {
                 let x = Val::var(lvl);
-                self.unify(lvl + 1, &self.inst(c1, x.clone()), &self.inst(c2, x))
+                self.unify_part(lvl + 1, &self.inst(c1, x.clone()), &self.inst(c2, x))
             }
             (Lam(_, _, i, _, c), f) | (f, Lam(_, _, i, _, c)) => {
                 let x = Val::var(lvl);
-                self.unify(
+                self.unify_part(
                     lvl + 1,
                     &self.inst(c, x.clone()),
                     &self.apply(f.clone(), x, *i),
@@ -629,19 +1707,30 @@ impl<'a> Ev<'a> {
                 if m1 != m2 || i1 != i2 {
                     return Err(UnifyError::Mismatch);
                 }
-                self.unify(lvl, a1, a2)?;
+                match self.unify_preconditions(lvl, *m1, *i1, a1, a2) {
+                    Some(r) => r?,
+                    None => self.unify_part(lvl, a1, a2)?,
+                }
                 let x = Val::var(lvl);
-                self.unify(lvl + 1, &self.inst(c1, x.clone()), &self.inst(c2, x))
+                self.unify_part(lvl + 1, &self.inst(c1, x.clone()), &self.inst(c2, x))
             }
+            // A constructor at the type level (in an index) may hold a
+            // type, as a parameter (`MkProxy {nz}`): with
+            // `strict_refinements`, its refinements are the same too
+            // (BUG-0080).
             (Con(c1, a1), Con(c2, a2)) if c1 == c2 && a1.len() == a2.len() => {
                 for (x, y) in a1.iter().zip(a2) {
-                    self.unify(lvl, x, y)?;
+                    self.unify_part(lvl, x, y)?;
                 }
                 Ok(())
             }
+            // With `strict_refinements`, the refinements in the arguments
+            // of a data type are the same (`unify_part`, BUG-0080): `List
+            // {d : Int | d /= 0}` is not `List Int` (`sub` lets one be
+            // forgotten where the variance allows).
             (Data(d1, a1), Data(d2, a2)) if d1 == d2 && a1.len() == a2.len() => {
                 for ((x, _), (y, _)) in a1.iter().zip(a2) {
-                    self.unify(lvl, x, y)?;
+                    self.unify_part(lvl, x, y)?;
                 }
                 Ok(())
             }
@@ -661,12 +1750,46 @@ impl<'a> Ev<'a> {
                     .or_else(|_| self.solve(lvl, second, ss, rhs_s))
                     .or_else(|_| self.first_order(lvl, first, sf, rhs_f))
             }
-            (Neutral(Head::Meta(m), sp), t) | (t, Neutral(Head::Meta(m), sp)) => self
-                .solve(lvl, *m, sp, t)
-                .or_else(|_| self.first_order(lvl, *m, sp, t)),
+            (Neutral(Head::Meta(m), sp), t) | (t, Neutral(Head::Meta(m), sp)) => {
+                match self.solve(lvl, *m, sp, t) {
+                    // A base-only meta and a refined type (BUG-0081).
+                    Err(UnifyError::Mismatch) => Err(UnifyError::Mismatch),
+                    Err(UnifyError::Meta) => self.first_order(lvl, *m, sp, t),
+                    Ok(()) => Ok(()),
+                }
+            }
             (Neutral(h1, s1), Neutral(h2, s2)) if h1 == h2 => self.unify_spines(lvl, s1, s2),
             _ => Err(UnifyError::Mismatch),
         }
+    }
+
+    /// The types `d1` and `d2` of two parameters with multiplicity `m`
+    /// and plicity `i`, when one is a precondition ([`Ev::precondition`]):
+    /// the same precondition. `subsetOf () p` reduces to `()`, which would
+    /// make any two preconditions the same (and a precondition the same
+    /// as none): a function that assumes more would be used where one that
+    /// assumes less is wanted, unchecked (12-cirkalang.md §9.1). The
+    /// predicates are unified instead, and a precondition is the same only
+    /// as a precondition or a type not known yet. `None` when neither is a
+    /// precondition.
+    fn unify_preconditions(
+        &self,
+        lvl: u32,
+        m: Mult,
+        i: Icit,
+        d1: &Val,
+        d2: &Val,
+    ) -> Option<Result<(), UnifyError>> {
+        let other = match (self.precondition(m, i, d1), self.precondition(m, i, d2)) {
+            (None, None) => return None,
+            (Some(p), Some(q)) => return Some(self.unify(lvl, &p, &q)),
+            (Some(_), None) => d2,
+            (None, Some(_)) => d1,
+        };
+        Some(match self.force_ref(other).as_ref() {
+            Val::Neutral(Head::Meta(_), _) | Val::Error => self.unify(lvl, d1, d2),
+            _ => Err(UnifyError::Mismatch),
+        })
     }
 
     fn unify_spines(&self, lvl: u32, s1: &[Elim], s2: &[Elim]) -> Result<(), UnifyError> {
@@ -675,7 +1798,7 @@ impl<'a> Ev<'a> {
         }
         for (x, y) in s1.iter().zip(s2) {
             match (x, y) {
-                (Elim::App(a, _), Elim::App(b, _)) => self.unify(lvl, a, b)?,
+                (Elim::App(a, _), Elim::App(b, _)) => self.unify_part(lvl, a, b)?,
                 (Elim::Case(e1, c1), Elim::Case(e2, c2)) => {
                     let t1 = self.quote_case(lvl, Term::Error, e1, c1, Unfold::No);
                     let t2 = self.quote_case(lvl, Term::Error, e2, c2, Unfold::No);
@@ -691,7 +1814,8 @@ impl<'a> Ev<'a> {
 
     /// `?m sp a =? h args b` outside the pattern fragment: the first-order
     /// approximation `?m sp =? h args`, `a =? b` (a type constructor
-    /// variable applied to an unknown argument, `?m ?a =? IO Unit`).
+    /// variable applied to an unknown argument, `?m ?a =? IO Unit`), with
+    /// the refinements of `a` and `b` the same ([`Ev::unify_part`]).
     fn first_order(&self, lvl: u32, m: MetaId, sp: &[Elim], rhs: &Val) -> Result<(), UnifyError> {
         let Some((Elim::App(a, _), init)) = sp.split_last() else {
             return Err(UnifyError::Meta);
@@ -713,10 +1837,22 @@ impl<'a> Ev<'a> {
             _ => return Err(UnifyError::Meta),
         };
         self.unify(lvl, &Val::Neutral(Head::Meta(m), init.to_vec()), &f)?;
-        self.unify(lvl, a, &b)
+        self.unify_part(lvl, a, &b)
     }
 
-    /// Solves `?m sp =? rhs` by pattern unification.
+    /// Solves `?m sp =? rhs` by pattern unification (`Err(Meta)` when `sp`
+    /// is not a pattern or the occurs or scope check fails). A base-only
+    /// meta ([`Metas::base_only`], BUG-0081) is not solved by a type with a
+    /// refinement anywhere (`Err(Mismatch)`, the only mismatch it gives,
+    /// after which the first-order approximation is not tried: it would
+    /// take the type former for the meta applied to variables, `?a xs :=
+    /// List` for `?a xs =? List {d : Int | d /= 0}`). [`Ev::unify`] then
+    /// compares the base type of a refinement at the top (`?a := Int` for
+    /// `{d : Int | d /= 0}`), and [`Ev::sub`] gives it the type without the
+    /// refinements that it may forget ([`Ev::sub_flex`], [`Ev::sub_co`]);
+    /// where a refinement is compared exactly (inside an invariant
+    /// argument), that is a mismatch. The metas in the solution of a
+    /// base-only meta are base-only too.
     fn solve(&self, lvl: u32, m: MetaId, sp: &[Elim], rhs: &Val) -> Result<(), UnifyError> {
         let mut ren: HashMap<u32, u32> = HashMap::new();
         let mut icits = Vec::new();
@@ -733,6 +1869,9 @@ impl<'a> Ev<'a> {
                 _ => return Err(UnifyError::Meta),
             }
         }
+        if self.metas.is_base_only(m) && self.refined_anywhere(lvl, rhs) {
+            return Err(UnifyError::Mismatch);
+        }
         let dom = ren.len() as u32;
         let body = self.rename(m, dom, lvl, &ren, rhs)?;
         let mut t = body;
@@ -747,7 +1886,19 @@ impl<'a> Ev<'a> {
         }
         let v = self.eval(&Vec::new(), &t);
         self.metas.sol.borrow_mut()[m as usize] = Some(v);
+        self.propagate_base_only(m);
         Ok(())
+    }
+
+    /// Whether the spine `sp` is a pattern ([`Ev::solve`]): distinct
+    /// variables.
+    fn is_pattern(&self, sp: &[Elim]) -> bool {
+        let mut seen = HashSet::new();
+        sp.iter().all(|e| match e {
+            Elim::App(a, _) => matches!(self.force(a.clone()),
+                Val::Neutral(Head::Var(x), s) if s.is_empty() && seen.insert(x)),
+            Elim::Case(..) => false,
+        })
     }
 
     /// `?m2 x1 .. xn` where some `xi` are out of the solution's scope and
@@ -797,6 +1948,7 @@ impl<'a> Ev<'a> {
         }
         let v = self.eval(&Vec::new(), &body);
         self.metas.sol.borrow_mut()[m2 as usize] = Some(v);
+        self.propagate_base_only(m2);
         let mut t = Term::Meta(m3);
         for (x, i) in &vars {
             if let Some(y) = ren.get(x) {
@@ -875,6 +2027,7 @@ impl<'a> Ev<'a> {
         }
         let v = self.eval(&Vec::new(), &body);
         self.metas.sol.borrow_mut()[m as usize] = Some(v);
+        self.propagate_base_only(m);
     }
 
     /// Renames `v` (at level `cod`) into the solution context of `dom`
@@ -1040,6 +2193,12 @@ impl<'a> Ev<'a> {
             default,
         })
     }
+}
+
+/// Whether the spine `sp` applies its head to arguments: not empty, and
+/// with no `case` on it (`?m (List nz)`, not a computation stuck on `?m`).
+fn applied(sp: &[Elim]) -> bool {
+    !sp.is_empty() && sp.iter().all(|e| matches!(e, Elim::App(..)))
 }
 
 /// Structural equality of quoted cases (names ignored).

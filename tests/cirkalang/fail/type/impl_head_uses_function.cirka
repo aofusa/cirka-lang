@@ -1,0 +1,26 @@
+module Main;
+
+-- The heads of implementations are checked before the types of functions,
+-- so they cannot use a function, wherever it is declared (E1121).
+
+data Vect -> (erased n : Nat) -> (a : Type) -> Type {
+  VNil : [implicit a : _] -> Vect Z a;
+  VCons : [implicit a : _, implicit n : _] -> a -> Vect n a -> Vect (S n) a;
+}
+
+trait Size(a) {
+  fn size(a) -> Int;
+}
+
+impl Size (Vect (double Z) Int) {
+  fn size(_) { 0 }
+}
+
+fn double(x0 : Nat) -> Nat {
+  match x0 {
+    Z => Z;
+    S k => S (S (double k));
+  }
+}
+
+fn main() -> IO () { printInt 1 }

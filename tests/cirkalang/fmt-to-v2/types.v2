@@ -1,0 +1,49 @@
+-- `cirka fmt --to-v2` (FEAT-0306, ADR-167): the type variables that the
+-- legacy syntax binds implicitly are declared with their sorts, the
+-- variables of an `impl` are erased, and `requires` is the refinement of
+-- its parameter.
+module Main;
+
+data Box(a : LType) { MkBox a; }
+
+data Window -> Type {
+  MkWindow : (lo : Int) -> (hi : Int) -> Window invariant (0 <= lo && lo <= hi);
+}
+
+fn pair[implicit a : Type, implicit b : Type](x : a, y : b) -> (a, b) { (x, y) }
+
+fn unbox[implicit a : LType](lin b : Box a) -> a {
+  match b {
+    MkBox x => x;
+  }
+}
+
+trait Sized(a) {
+  fn size(a) -> Int;
+}
+
+impl[erased a : _] Sized (Box a) {
+  fn size(_) { 1 }
+}
+
+fn divide(n : Int, refined(d : Int | d /= 0)) -> Int { n / d }
+
+-- An unnamed parameter is named for its refinement.
+fn first(a : Int, refined(x1 : Int | True)) -> Int { a }
+
+fn width(x0 : Window) -> Int {
+  match x0 {
+    MkWindow lo hi => hi - lo;
+  }
+}
+
+fn collapse(w : Window) -> Window ensures (r => width r <= width w) {
+  match w {
+    MkWindow lo hi => MkWindow hi hi;
+  }
+}
+
+fn main() -> IO () {
+  printInt
+    (size (MkBox 3) + fst (pair 1 2) + divide 6 3 + first 1 2 + width (collapse (MkWindow 1 2)))
+}

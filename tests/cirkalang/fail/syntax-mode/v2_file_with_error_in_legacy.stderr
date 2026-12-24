@@ -1,0 +1,17 @@
+error[E1002]: expected end of the declaration, found `;`
+ --> tests/cirkalang/fail/syntax-mode/v2_file_with_error_in_legacy.cirka:5:12
+  |
+5 | module Main;
+  |            ^ expected end of the declaration
+  = note: this file looks like the v2 syntax (`module Main;` on line 5), but it is read in the legacy syntax
+  = help: if it is, compile it with `--syntax=v2`, or set `syntax = "v2"` under `[package]` in its `cirka.toml`
+error[E1002]: expected `)`, found `:`
+ --> tests/cirkalang/fail/syntax-mode/v2_file_with_error_in_legacy.cirka:7:12
+  |
+7 | fn twice(x : Int) -> Int {
+  |            ^ expected `)`
+error[E1002]: expected a pattern or `=`, found `->`
+  --> tests/cirkalang/fail/syntax-mode/v2_file_with_error_in_legacy.cirka:11:11
+   |
+11 | fn main() -> IO () do {
+   |           ^^ expected a pattern or `=`

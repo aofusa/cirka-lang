@@ -1,0 +1,54 @@
+-- syntax: v2
+-- The functions that an implementation uses compute with the functions
+-- declared after them (FEAT-0305; `impl_uses_later_functions.cirka` in
+-- the legacy syntax): `vappend` computes with `plus` in its body and `two`
+-- in the type of a `let`, both before `plus`.
+module Main;
+
+data Vect(a : Type) -> (erased n : Nat) -> Type {
+  VNil : Vect a Z;
+  VCons : [implicit n : Nat] -> a -> Vect a n -> Vect a (S n);
+}
+
+total fn vappend[implicit a : Type, implicit n : Nat, implicit m : Nat](xs : Vect a n, ys : Vect a m) -> Vect a (plus n m) {
+  match xs {
+    VNil => ys;
+    VCons x rest => VCons x (vappend rest ys);
+  }
+}
+
+fn vlen[implicit a : Type, implicit n : Nat](xs : Vect a n) -> Int {
+  match xs {
+    VNil => 0;
+    VCons _ rest => 1 + vlen rest;
+  }
+}
+
+fn two() -> Int {
+  let v : Vect Int (plus (S Z) (S Z)) = VCons 1 (VCons 2 VNil);
+  vlen v
+}
+
+total fn plus(n : Nat, m : Nat) -> Nat {
+  match n {
+    Z => m;
+    S k => S (plus k m);
+  }
+}
+
+trait Size(a : Type) {
+  fn size(x : a) -> Int;
+}
+
+impl Size Int {
+  fn size(x) { helper x + vlen (vappend (VCons x VNil) VNil) + two }
+}
+
+fn helper(x : Int) -> Int { x + 1 }
+
+fn main() -> IO () {
+  do {
+    printInt (size 7);
+    printInt (vlen (vappend (VCons 1 VNil) (VCons 2 VNil)));
+  }
+}

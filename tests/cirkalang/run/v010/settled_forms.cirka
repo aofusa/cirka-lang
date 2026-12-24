@@ -1,0 +1,86 @@
+-- syntax: v2
+-- same-cost-as: settled_forms_legacy.cirka
+-- The forms of the v2 syntax settled in Phase 1-2 (FEAT-0305,
+-- 12-cirkalang.md §9.1) run as the same program in the legacy syntax
+-- (settled_forms_legacy.cirka): the last item of a block of declarations
+-- without its `;`, the names of the arguments of an effect operation
+-- (labels), a body that is one `do` without the block around it, a
+-- borrow that names its region and `ensures (r => …)`.
+module Main;
+
+import Data.Array as A;
+import Data.Borrow;
+import Std.Effect;
+
+data Shape { Circle Int; Rect Int Int }
+
+trait Describe(a : Type) {
+  fn describe(x : a) -> String
+}
+
+impl Describe Shape {
+  fn describe(s) {
+    match s {
+      Circle _ => "circle";
+      Rect _ _ => "rectangle"
+    }
+  }
+}
+
+fn launch(n : Int) -> IO () {
+  if (n == 0) { putStrLn "liftoff" } else do {
+    printInt n;
+    launch (n - 1)
+  }
+}
+
+fn sumFrom[implicit r : Region](a : Ref (Unique (A.Array Int)) r, i : Int, n : Int, acc : Int) -> Borrow (Unique (A.Array Int)) r Int {
+  if (i >= n) { pure acc } else do {
+    x <- A.readB a i;
+    sumFrom a (i + 1) n (acc + x)
+  }
+}
+
+-- The region is named to give an operation its type.
+fn sumAll(lin arr : Unique (A.Array Int)) -> (Unique (A.Array Int), Int) {
+  borrow arr as a in r do {
+    n <- (A.lengthB a : Borrow (Unique (A.Array Int)) r Int);
+    sumFrom a 0 n 0
+  }
+}
+
+-- The sum and the size of the array, which the borrow gives back.
+fn sumAndSize(xs : List Int) -> Int {
+  match sumAll (A.fromListU xs) {
+    (b, s) => s * 10 + A.size (freeze b)
+  }
+}
+
+-- `r` names the result; the contract holds by evaluation.
+fn answer() -> Int ensures (r => r == 42) { 6 * 7 }
+
+-- The name of the argument is a label: `tick : Int -> ()`.
+effect Counter {
+  fn tick(by : Int) -> ()
+}
+
+fn countdown[implicit es : List Type, Has Counter es](n : Int) -> Eff es () {
+  if (n == 0) { pure () } else do {
+    tick n;
+    countdown (n - 1)
+  }
+}
+
+fn counting[implicit es : List Type, implicit a : Type, Has (State Int) es](m : Eff (Counter :: es) a) -> Eff es a {
+  handleWith (\cx => MkCounter (\n => runIn cx (modify (\s => s + n)))) m
+}
+
+fn main() -> IO () do {
+  putStrLn (describe (Rect 1 1));
+  putStrLn (describe (Circle 2));
+  launch 3;
+  printInt (sumAndSize [10, 20, 30]);
+  printInt answer;
+  r <- runEff (runState 0 (counting (countdown 10)));
+  printInt (snd r)
+}

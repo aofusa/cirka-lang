@@ -44,6 +44,44 @@ impl Mult {
             Mult::Many => "ω",
         }
     }
+
+    /// The name of the multiplicity in the notation `n`: `0`, `1`, `ω` in
+    /// the legacy syntax, the keywords `erased`, `lin`, `many` in the v2
+    /// syntax.
+    pub fn name_in(self, n: Notation) -> &'static str {
+        match (n, self) {
+            (Notation::Legacy, m) => m.name(),
+            (Notation::V2, Mult::Zero) => "erased",
+            (Notation::V2, Mult::One) => "lin",
+            (Notation::V2, Mult::Many) => "many",
+        }
+    }
+}
+
+/// The notation in which terms are printed: that of one of the two
+/// syntaxes (open item 34 of 12-cirkalang.md §9.1). Diagnostics print
+/// terms in the notation of the file of their primary label (the rule of
+/// their helps, ADR-162), and `--dump=tt` in that of the program
+/// ([`Program::notation_of`], [`Program::notation`]). The v2 notation uses
+/// the forms of the v2 syntax wherever it has one; the forms that no
+/// syntax can write are the same in both: a precondition in a function
+/// type, `{requires p} -> B`, and an implicit lambda, `\{x} => e`. A
+/// pattern binds its fields as each syntax does, plus one display-only
+/// mark in braces: the legacy notation marks an erased field, `C {n} x`;
+/// the v2 one binds an erased field as any other, `C n x` (its
+/// multiplicity follows from the match), and marks an implicit field,
+/// which no pattern writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Notation {
+    /// `{x : A | p}`, `{a : Type} ->`, `{ω _ : Show a} ->`, `(0 x : A)
+    /// ->`, `(1 x : A) ->`, `Equal x y`, `let x = v in e`, `case e of { P
+    /// => a; … }`.
+    #[default]
+    Legacy,
+    /// `refined(x : A | p)`, `[implicit a : Type, Show a] ->`, `(erased x
+    /// : A) ->`, `(lin x : A) ->`, `x === y`, `{ let erased x = v; e }`,
+    /// `match e { y :: ys => a; … }`, an operator as a value `(+)`.
+    V2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -342,6 +380,11 @@ pub enum Prim {
     Refine,
     /// `subsetOf a p = a`: the refinement type `{x : a | p x}`.
     Subset,
+    /// `primCoerce {a} {b} w f = f`: the function value `f`, used at a
+    /// type `b` whose function types have other refinements than its type
+    /// `a` (12-cirkalang.md §9.1). The erased `w` is `f` eta-expanded, with
+    /// the marks (`primRefine`) of what the use must show.
+    Coerce,
     /// Operations whose check a proof makes unnecessary (spec-v0.0.4.md
     /// §5): used only by library functions whose arguments are refined.
     ArrayIndexProved,
@@ -553,6 +596,7 @@ impl Prim {
         ("primRewrite", Prim::Rewrite),
         ("primRefine", Prim::Refine),
         ("subsetOf", Prim::Subset),
+        ("primCoerce", Prim::Coerce),
         ("primArrayIndexProved", Prim::ArrayIndexProved),
         ("primArrayReadProved", Prim::ArrayReadProved),
         ("primArrayWriteProved", Prim::ArrayWriteProved),
@@ -701,6 +745,63 @@ impl Prim {
                 | Prim::Handle
         )
     }
+
+    /// The variance of the `k`th argument of this type former (BUG-0080).
+    /// Covariant where the prim operations only take values of the argument
+    /// out: the result of an action (`IO`, `IO1`, and of `RIO r` and `Eff
+    /// es`), a thunk (`Lazy`), a thread (`Thread`, whose `join` gives its
+    /// result), the elements of a shared read-only array (`Array`: an
+    /// update needs a `Unique (Array a)`, and `thaw` copies an array that
+    /// is shared), and a unique value (`Unique`, which nothing else refers
+    /// to). Invariant elsewhere: mutable cells and channels (`MVar`,
+    /// `Chan`, `Cell`, `Ref`, `In`, `RefIn`, `Borrow`), regions and effect
+    /// lists, `UArray`.
+    pub fn variance(self, k: usize) -> Variance {
+        match (self, k) {
+            (Prim::IO | Prim::IO1 | Prim::Lazy | Prim::Array | Prim::Unique | Prim::Thread, 0)
+            | (Prim::RIO | Prim::Eff, 1) => Variance::Co,
+            _ => Variance::Inv,
+        }
+    }
+}
+
+/// How a type former's type changes with one of its arguments (BUG-0080):
+/// where a refinement inside the argument may be forgotten or added
+/// (`Ev::sub`, with `Ev::strict_refinements`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Variance {
+    /// The values of the argument are only taken out (fields, results of
+    /// actions): `List {d : Int | d /= 0}` is a `List Int`, a refinement
+    /// may be forgotten there but not added.
+    Co,
+    /// The values of the argument are only given (the parameters of
+    /// functions): a refinement may be added there but not forgotten.
+    Contra,
+    /// Both, or not known (indices, mutable cells, the argument of a type
+    /// variable): the refinements must be the same.
+    Inv,
+}
+
+impl Variance {
+    /// The variance of a place of variance `inner` inside a place of
+    /// variance `self`.
+    pub fn then(self, inner: Variance) -> Variance {
+        match self {
+            Variance::Co => inner,
+            Variance::Contra => inner.flip(),
+            Variance::Inv => Variance::Inv,
+        }
+    }
+
+    /// The variance of the parameter of a function type at a place of
+    /// variance `self`.
+    pub fn flip(self) -> Variance {
+        match self {
+            Variance::Co => Variance::Contra,
+            Variance::Contra => Variance::Co,
+            Variance::Inv => Variance::Inv,
+        }
+    }
 }
 
 /// The module of effects (spec-v0.0.7.md §2): its `Has` is solved by the
@@ -753,6 +854,32 @@ pub struct Program {
     /// (definitions, data types, functions, implementations and their
     /// methods, FEAT-0255): not lowered.
     pub unused: HashSet<GName>,
+    /// The height of each definition with a body, indexed like `globals`:
+    /// one more than the greatest height of the definitions that its body
+    /// names (those defined before it), 0 for the other globals. Of two
+    /// definitions that do not match, unification unfolds the higher one
+    /// first (`Ev::unify`).
+    pub heights: Vec<u32>,
+    /// The methods of the `impl`s with erased variables that hold values
+    /// (their sorts are the types of values): by the position of each
+    /// variable (the leading lambdas of the method), how to declare it to
+    /// pass it at run time, in the syntax of the `impl` ("declare it `many
+    /// n : Int` in the `impl`"), for the helps of later stages (a check at
+    /// run time that would use it, `cirkalang-check`; open item 19 of
+    /// 12-cirkalang.md §9.1).
+    pub impl_var_decls: HashMap<GName, Vec<Option<String>>>,
+    /// The files in the v2 syntax: the helps of later stages are worded in
+    /// the syntax of the file they point to (FEAT-0306, ADR-162), and the
+    /// terms that their diagnostics print are in its notation
+    /// ([`Program::notation_of`]).
+    pub v2_files: HashSet<cirka_diagnostics::FileId>,
+    /// The variance of each parameter of each data type (BUG-0080), from
+    /// the types of its constructors (`elab/variance.rs`). Read with
+    /// [`Program::variance`].
+    pub variances: HashMap<GName, Vec<Variance>>,
+    /// The file of the root module (the last module, which imports the
+    /// others): the program is in its syntax ([`Program::notation`]).
+    pub root_file: Option<cirka_diagnostics::FileId>,
 }
 
 /// A place where a value must satisfy a refinement.
@@ -761,6 +888,64 @@ pub struct RefineSite {
     pub span: Span,
     /// The definition it is in.
     pub def: String,
+    /// The site proves a precondition: an application that reaches an
+    /// erased implicit parameter of type `{u : () | p}` (`requires` in the
+    /// v2 syntax, 12-cirkalang.md §9.1). `false` for a value checked
+    /// against a refinement type.
+    pub precondition: bool,
+    /// The function whose precondition it is: the head of the application,
+    /// a function by name whose own type has the parameter. `None` when
+    /// the parameter comes from elsewhere (a local function, or the result
+    /// of `id` in `id clamp 5 1 3`), and for a refinement.
+    pub callee: Option<String>,
+    /// The check never runs where it is (unless in the predicate of a check
+    /// that runs): the marked value (for a precondition, the application)
+    /// is erased, in a type, an erased `let`, a definition that is a type,
+    /// or inside an erased argument, or it is an erased argument of an
+    /// application that is erased. Lowering drops it, and with it a
+    /// check: one that is not proved is E0501 (BUG-0075).
+    pub erased: bool,
+    /// The marked value is an erased argument of an application (`f a`
+    /// with `f : (0 n : {k : Int | k > 0}) -> …`, or a precondition of
+    /// it), not a value inside one (BUG-0075). Lowering drops the
+    /// argument: where the check runs (the application runs, or it is in
+    /// the predicate of a check that runs), it runs before the
+    /// application, in a strict `let` (`refine::insert`), so its predicate
+    /// and its value must not use an erased variable (E0501).
+    pub hoist: bool,
+    /// The refinement is one that a function value must meet where it is
+    /// used at a function type without it (a mark in the wrapper of
+    /// `primCoerce`).
+    pub coerced: Option<Coerced>,
+}
+
+/// A refinement that a function value must meet where it is used at a
+/// function type without it (`map (divNZ 10) xs`, 12-cirkalang.md §9.1):
+/// where it is in the type of the value, for the diagnostics and the
+/// message of the run-time check.
+#[derive(Clone, Debug)]
+pub struct Coerced {
+    /// The parameter of the value's type that has the refinement: its
+    /// name, or `None` when it has none (or for the result).
+    pub param: Option<String>,
+    /// The refinement is that of the value's result (its type promises it).
+    pub result: bool,
+    /// Deeper than the parameters and the result of the value's type (in
+    /// the type of a parameter that is itself a function).
+    pub nested: bool,
+    pub function: CoercedFn,
+    /// The type the value is used at, printed.
+    pub used_as: String,
+}
+
+/// The function value of a [`Coerced`] refinement.
+#[derive(Clone, Debug)]
+pub enum CoercedFn {
+    /// A function named by a global (applied or not): its name.
+    Global(String),
+    Lambda,
+    /// A local or another value.
+    Value,
 }
 
 /// A termination measure (spec-v0.0.4.md §1.3): a term of type `Int` or
@@ -867,6 +1052,9 @@ pub struct Builtins {
     pub subset_of: Option<GName>,
     /// `primRefine {a} p site x`: `x` checked against `{y : a | p y}`.
     pub refine: Option<GName>,
+    /// `primCoerce {a} {b} w f`: the function value `f` used at a type with
+    /// other refinements ([`Prim::Coerce`]).
+    pub coerce: Option<GName>,
     // Threads (spec-v0.0.5.md §1).
     pub send_trait: Option<GName>,
     /// `Cap` and `Capability` (spec-v0.0.7.md §1).
@@ -916,16 +1104,63 @@ impl Program {
             _ => None,
         }
     }
+
+    /// The height of `g` (`heights`).
+    pub fn height(&self, g: GName) -> u32 {
+        self.heights.get(g.0 as usize).copied().unwrap_or(0)
+    }
+
+    /// The variance of the `k`th argument of the type former `g`
+    /// (BUG-0080): of a data type, `variances`; of a primitive type,
+    /// [`Prim::variance`]. Invariant where it is not known (an index).
+    pub fn variance(&self, g: GName, k: usize) -> Variance {
+        match self.get(g) {
+            Global::Prim { prim, .. } => prim.variance(k),
+            _ => self
+                .variances
+                .get(&g)
+                .and_then(|v| v.get(k).copied())
+                .unwrap_or(Variance::Inv),
+        }
+    }
+
+    /// Whether `g` is a primitive type former (`IO`, `Int`).
+    pub fn is_prim_type(&self, g: GName) -> bool {
+        self.prim_of(g).is_some_and(Prim::is_type)
+    }
+
+    /// The notation of the syntax of the file `file`: a diagnostic prints
+    /// terms in that of the file of its primary label (open item 34 of
+    /// 12-cirkalang.md §9.1). A place in no file (`Span::DUMMY`) is in
+    /// that of the program ([`Program::notation`]), in every stage.
+    pub fn notation_of(&self, file: cirka_diagnostics::FileId) -> Notation {
+        if file == cirka_diagnostics::Span::DUMMY.file {
+            self.notation()
+        } else if self.v2_files.contains(&file) {
+            Notation::V2
+        } else {
+            Notation::Legacy
+        }
+    }
+
+    /// The notation of the syntax of the program, that of its root module
+    /// (`--dump=tt`, [`print_program`]).
+    pub fn notation(&self) -> Notation {
+        match self.root_file {
+            Some(f) if self.v2_files.contains(&f) => Notation::V2,
+            _ => Notation::Legacy,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------
 // Printing
 
-/// Prints a term with `names` giving the names of the variables in scope
-/// (outermost first).
-pub fn print_term(p: &Program, names: &mut Vec<Name>, t: &Term) -> String {
+/// Prints a term in the notation `n`, with `names` giving the names of
+/// the variables in scope (outermost first).
+pub fn print_term(p: &Program, names: &mut Vec<Name>, t: &Term, n: Notation) -> String {
     let mut s = String::new();
-    pt(p, names, t, 0, &mut s);
+    pt(p, n, names, t, 0, &mut s);
     s
 }
 
@@ -942,30 +1177,58 @@ fn fresh_name(names: &[Name], x: &Name) -> Name {
     cand
 }
 
-fn mult_prefix(m: Mult) -> &'static str {
-    match m {
-        Mult::Zero => "0 ",
-        Mult::One => "1 ",
-        Mult::Many => "",
+/// The multiplicity of an explicit binder: `(0 x : A)`, `(erased x : A)`.
+fn mult_prefix(m: Mult, n: Notation) -> &'static str {
+    match (n, m) {
+        (_, Mult::Many) => "",
+        (Notation::Legacy, Mult::Zero) => "0 ",
+        (Notation::Legacy, Mult::One) => "1 ",
+        (Notation::V2, Mult::Zero) => "erased ",
+        (Notation::V2, Mult::One) => "lin ",
     }
 }
 
+/// `x` is the name of an operator (`+`, `::`), not of a function or a
+/// constructor: it is written infix, and in parentheses as a value.
+fn is_operator(x: &str) -> bool {
+    x.starts_with(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\''))
+}
+
+/// `a` is a constraint: a trait applied to arguments (the type of an
+/// instance argument, `[C a] ->` in the v2 notation).
+fn is_constraint(p: &Program, a: &Term) -> bool {
+    let mut h = a;
+    while let Term::App(f, _, _) = h {
+        h = f;
+    }
+    matches!(h, Term::Global(g) if p.traits.contains_key(g))
+}
+
 // Precedence: 0 = top (lambda, pi, let), 1 = application spine, 2 = atom.
-fn pt(p: &Program, names: &mut Vec<Name>, t: &Term, prec: u8, s: &mut String) {
+// In the v2 notation, a block and a `match` are operands (in parentheses
+// only at 2).
+fn pt(p: &Program, n: Notation, names: &mut Vec<Name>, t: &Term, prec: u8, s: &mut String) {
     let paren = |s: &mut String, open: bool| {
         if open {
             s.push('(');
         }
     };
+    let v2 = n == Notation::V2;
     match t {
         Term::Var(i) => {
-            let n = names.len() as i64 - 1 - *i as i64;
-            match names.get(n as usize) {
-                Some(x) if n >= 0 => s.push_str(x),
+            let k = names.len() as i64 - 1 - *i as i64;
+            match names.get(k as usize) {
+                Some(x) if k >= 0 => s.push_str(x),
                 _ => {
                     let _ = write!(s, "#{i}");
                 }
             }
+        }
+        // An operator that is not applied to its two operands is a value,
+        // `(+)` in the v2 notation (where `- 10` and `(/ 1)` mean other
+        // things).
+        Term::Global(g) if v2 && is_operator(p.short_name(*g)) => {
+            let _ = write!(s, "({})", p.short_name(*g));
         }
         Term::Global(g) => s.push_str(p.short_name(*g)),
         Term::Type => s.push_str("Type"),
@@ -987,8 +1250,30 @@ fn pt(p: &Program, names: &mut Vec<Name>, t: &Term, prec: u8, s: &mut String) {
                 h = f;
             }
             args.reverse();
+            // A refinement type (spec-v0.0.4.md §3): `subsetOf A (\x => p)`
+            // is printed as written, `{x : A | p}`, `refined(x : A | p)` in
+            // the v2 notation.
+            if let Term::Global(g) = h
+                && p.builtins.subset_of == Some(*g)
+                && let [(a, Icit::Expl), (pred, Icit::Expl)] = args.as_slice()
+                && let Term::Lam(x, _, _, _, body) = &***pred
+            {
+                let x2 = fresh_name(names, x);
+                if v2 {
+                    let _ = write!(s, "refined({x2} : ");
+                } else {
+                    let _ = write!(s, "{{{x2} : ");
+                }
+                pt(p, n, names, a, 0, s);
+                s.push_str(" | ");
+                names.push(x2);
+                pt(p, n, names, body, 0, s);
+                names.pop();
+                s.push(if v2 { ')' } else { '}' });
+                return;
+            }
             if args.iter().all(|(_, i)| *i == Icit::Impl) {
-                pt(p, names, h, prec, s);
+                pt(p, n, names, h, prec, s);
                 return;
             }
             // An operator applied to its two operands is printed infix
@@ -999,14 +1284,28 @@ fn pt(p: &Program, names: &mut Vec<Name>, t: &Term, prec: u8, s: &mut String) {
                 .filter(|(_, i)| *i == Icit::Expl)
                 .map(|(a, _)| &***a)
                 .collect();
-            if let (Term::Global(g), [l, r]) = (h, explicit.as_slice())
-                && p.short_name(*g)
-                    .starts_with(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\''))
+            // Propositional equality, `x === y` in the v2 notation (which
+            // binds less tightly than the operators).
+            if v2
+                && let (Term::Global(g), [l, r]) = (h, explicit.as_slice())
+                && p.builtins.equal == Some(*g)
             {
                 paren(s, prec > 0);
-                pt(p, names, l, 1, s);
+                pt(p, n, names, l, 1, s);
+                s.push_str(" === ");
+                pt(p, n, names, r, 1, s);
+                if prec > 0 {
+                    s.push(')');
+                }
+                return;
+            }
+            if let (Term::Global(g), [l, r]) = (h, explicit.as_slice())
+                && is_operator(p.short_name(*g))
+            {
+                paren(s, prec > 0);
+                pt(p, n, names, l, 1, s);
                 let _ = write!(s, " {} ", p.short_name(*g));
-                pt(p, names, r, 1, s);
+                pt(p, n, names, r, 1, s);
                 if prec > 0 {
                     s.push(')');
                 }
@@ -1014,15 +1313,77 @@ fn pt(p: &Program, names: &mut Vec<Name>, t: &Term, prec: u8, s: &mut String) {
             }
             paren(s, prec > 1);
             // Hide implicit arguments in the printed form.
-            pt(p, names, h, 2, s);
+            pt(p, n, names, h, 2, s);
             for (a, i) in args {
                 if i == Icit::Impl {
                     continue;
                 }
                 s.push(' ');
-                pt(p, names, a, 2, s);
+                pt(p, n, names, a, 2, s);
             }
             if prec > 1 {
+                s.push(')');
+            }
+        }
+        // A precondition (`requires p` in the v2 syntax, 12-cirkalang.md
+        // §9.1): `{requires p} -> B`, and `{requires …} -> B` once its type
+        // is unfolded. No syntax writes it in a type, so the v2 notation
+        // prints it alike.
+        Term::Pi(x, Mult::Zero, Icit::Impl, a, b) if x.as_ref() == "requires$" => {
+            paren(s, prec > 0);
+            s.push_str("{requires ");
+            match a.as_ref() {
+                Term::App(f, pred, _)
+                    if matches!(f.as_ref(), Term::App(h, _, _)
+                        if matches!(h.as_ref(), Term::Global(g) if p.builtins.subset_of == Some(*g)))
+                        && let Term::Lam(u, _, _, _, body) = pred.as_ref() =>
+                {
+                    names.push(u.clone());
+                    pt(p, n, names, body, 0, s);
+                    names.pop();
+                }
+                _ => s.push('…'),
+            }
+            s.push_str("} -> ");
+            names.push(x.clone());
+            pt(p, n, names, b, 0, s);
+            names.pop();
+            if prec > 0 {
+                s.push(')');
+            }
+        }
+        // The implicit binders of the v2 notation, in one pair of brackets:
+        // `[implicit a : Type, Show a, many n : Int] -> B`. An instance
+        // argument is its constraint (when the rest does not use it).
+        Term::Pi(x, _, Icit::Impl, _, _) if v2 && x.as_ref() != "requires$" => {
+            paren(s, prec > 0);
+            s.push('[');
+            let base = names.len();
+            let mut t = t;
+            while let Term::Pi(x, m, Icit::Impl, a, b) = t
+                && x.as_ref() != "requires$"
+            {
+                if names.len() > base {
+                    s.push_str(", ");
+                }
+                let x2 = fresh_name(names, x);
+                if *m == Mult::Many && !term_mentions(b, 0) && is_constraint(p, a) {
+                    pt(p, n, names, a, 1, s);
+                } else {
+                    let word = match m {
+                        Mult::Zero => "implicit",
+                        m => m.name_in(n),
+                    };
+                    let _ = write!(s, "{word} {x2} : ");
+                    pt(p, n, names, a, 0, s);
+                }
+                names.push(x2);
+                t = b;
+            }
+            s.push_str("] -> ");
+            pt(p, n, names, t, 0, s);
+            names.truncate(base);
+            if prec > 0 {
                 s.push(')');
             }
         }
@@ -1033,21 +1394,21 @@ fn pt(p: &Program, names: &mut Vec<Name>, t: &Term, prec: u8, s: &mut String) {
             match (i, dependent || *m != Mult::Many) {
                 (Icit::Impl, _) => {
                     let _ = write!(s, "{{{}{x2} : ", mult_prefix_impl(*m));
-                    pt(p, names, a, 0, s);
+                    pt(p, n, names, a, 0, s);
                     s.push_str("} -> ");
                 }
                 (Icit::Expl, true) => {
-                    let _ = write!(s, "({}{x2} : ", mult_prefix(*m));
-                    pt(p, names, a, 0, s);
+                    let _ = write!(s, "({}{x2} : ", mult_prefix(*m, n));
+                    pt(p, n, names, a, 0, s);
                     s.push_str(") -> ");
                 }
                 (Icit::Expl, false) => {
-                    pt(p, names, a, 1, s);
+                    pt(p, n, names, a, 1, s);
                     s.push_str(" -> ");
                 }
             }
             names.push(x2);
-            pt(p, names, b, 0, s);
+            pt(p, n, names, b, 0, s);
             names.pop();
             if prec > 0 {
                 s.push(')');
@@ -1062,9 +1423,32 @@ fn pt(p: &Program, names: &mut Vec<Name>, t: &Term, prec: u8, s: &mut String) {
                 let _ = write!(s, "\\{x2} => ");
             }
             names.push(x2);
-            pt(p, names, b, 0, s);
+            pt(p, n, names, b, 0, s);
             names.pop();
             if prec > 0 {
+                s.push(')');
+            }
+        }
+        // A `let` of the v2 notation is a block, with the `let`s that
+        // follow it: `{ let x = v; let erased y = w; e }` (with the
+        // multiplicity, as for a binder: `let lin x = v;`).
+        Term::Let(..) if v2 => {
+            paren(s, prec > 1);
+            s.push_str("{ ");
+            let base = names.len();
+            let mut t = t;
+            while let Term::Let(x, m, _, v, b) = t {
+                let x2 = fresh_name(names, x);
+                let _ = write!(s, "let {}{x2} = ", mult_prefix(*m, n));
+                pt(p, n, names, v, 0, s);
+                s.push_str("; ");
+                names.push(x2);
+                t = b;
+            }
+            pt(p, n, names, t, 0, s);
+            names.truncate(base);
+            s.push_str(" }");
+            if prec > 1 {
                 s.push(')');
             }
         }
@@ -1072,56 +1456,98 @@ fn pt(p: &Program, names: &mut Vec<Name>, t: &Term, prec: u8, s: &mut String) {
             paren(s, prec > 0);
             let x2 = fresh_name(names, x);
             let _ = write!(s, "let {x2} = ");
-            pt(p, names, v, 0, s);
+            pt(p, n, names, v, 0, s);
             s.push_str(" in ");
             names.push(x2);
-            pt(p, names, b, 0, s);
+            pt(p, n, names, b, 0, s);
             names.pop();
             if prec > 0 {
                 s.push(')');
             }
         }
+        // `case e of { P => a; … }`, `match e { P => a; … }` in the v2
+        // notation.
         Term::Case(c) => {
-            paren(s, prec > 0);
-            s.push_str("case ");
-            pt(p, names, &c.scrut, 0, s);
-            s.push_str(" of {");
+            let open = if v2 { prec > 1 } else { prec > 0 };
+            paren(s, open);
+            if v2 {
+                s.push_str("match ");
+                pt(p, n, names, &c.scrut, 1, s);
+                s.push_str(" {");
+            } else {
+                s.push_str("case ");
+                pt(p, n, names, &c.scrut, 0, s);
+                s.push_str(" of {");
+            }
             for (k, a) in c.alts.iter().enumerate() {
                 if k > 0 {
                     s.push(';');
                 }
                 s.push(' ');
                 match a {
+                    // The legacy notation marks an erased field, `S {k}`.
+                    // The v2 one binds the fields as v2 patterns do: an
+                    // erased field as any other (`S k`: its multiplicity
+                    // follows from the match), and the two fields of an
+                    // operator infix (`y :: ys`). An implicit field, which
+                    // no pattern writes, is in braces there (display-only,
+                    // as an implicit lambda).
                     Alt::Con {
                         con, fields, body, ..
                     } => {
-                        s.push_str(p.short_name(*con));
+                        let cn = p.short_name(*con);
+                        let icits = match p.get(*con) {
+                            Global::Con { field_icits, .. } => field_icits.as_slice(),
+                            _ => &[],
+                        };
                         let base = names.len();
-                        for (x, m, _) in fields {
+                        // Each field's name, and whether it is in braces.
+                        let mut bound = Vec::with_capacity(fields.len());
+                        for (j, (x, m, _)) in fields.iter().enumerate() {
                             let x2 = fresh_name(names, x);
-                            if *m == Mult::Zero {
-                                let _ = write!(s, " {{{x2}}}");
+                            let braced = if v2 {
+                                icits.get(j) == Some(&Icit::Impl)
                             } else {
-                                let _ = write!(s, " {x2}");
-                            }
+                                *m == Mult::Zero
+                            };
+                            bound.push((x2.clone(), braced));
                             names.push(x2);
                         }
+                        match bound.as_slice() {
+                            [(l, false), (r, false)] if v2 && is_operator(cn) => {
+                                let _ = write!(s, "{l} {cn} {r}");
+                            }
+                            _ => {
+                                if v2 && is_operator(cn) {
+                                    let _ = write!(s, "({cn})");
+                                } else {
+                                    s.push_str(cn);
+                                }
+                                for (x2, braced) in &bound {
+                                    if *braced {
+                                        let _ = write!(s, " {{{x2}}}");
+                                    } else {
+                                        let _ = write!(s, " {x2}");
+                                    }
+                                }
+                            }
+                        }
                         s.push_str(" => ");
-                        pt(p, names, body, 0, s);
+                        pt(p, n, names, body, 0, s);
                         names.truncate(base);
                     }
                     Alt::Lit { lit, body } => {
                         let _ = write!(s, "{lit} => ");
-                        pt(p, names, body, 0, s);
+                        pt(p, n, names, body, 0, s);
                     }
                 }
             }
             if let Some(d) = &c.default {
                 s.push_str("; _ => ");
-                pt(p, names, d, 0, s);
+                pt(p, n, names, d, 0, s);
             }
             s.push_str(" }");
-            if prec > 0 {
+            if open {
                 s.push(')');
             }
         }
@@ -1167,6 +1593,50 @@ pub fn term_mentions(t: &Term, i: u32) -> bool {
                 })
         }
     }
+}
+
+/// Whether `f` holds of `t` or of a term inside it (the walk stops at the
+/// first such term).
+pub fn term_any(t: &Term, f: &mut impl FnMut(&Term) -> bool) -> bool {
+    if f(t) {
+        return true;
+    }
+    match t {
+        Term::Pi(_, _, _, a, b) | Term::Lam(_, _, _, a, b) | Term::App(a, b, _) => {
+            term_any(a, f) || term_any(b, f)
+        }
+        Term::Let(_, _, a, v, b) => term_any(a, f) || term_any(v, f) || term_any(b, f),
+        Term::Case(c) => case_any(c, f),
+        Term::Var(_)
+        | Term::Global(_)
+        | Term::Type
+        | Term::LType
+        | Term::Lit(_)
+        | Term::Meta(_)
+        | Term::InsertedMeta(..)
+        | Term::Error => false,
+    }
+}
+
+/// [`term_any`] of the terms of the match `c` (its scrutinee, return type,
+/// alternatives and default), without the match itself.
+pub fn case_any(c: &Case, f: &mut impl FnMut(&Term) -> bool) -> bool {
+    term_any(&c.scrut, f)
+        || term_any(&c.ret, f)
+        || c.default.as_ref().is_some_and(|d| term_any(d, f))
+        || c.alts.iter().any(|a| match a {
+            Alt::Con {
+                fields,
+                refine,
+                body,
+                ..
+            } => {
+                fields.iter().any(|(_, _, t)| term_any(t, f))
+                    || refine.iter().any(|(_, t)| term_any(t, f))
+                    || term_any(body, f)
+            }
+            Alt::Lit { body, .. } => term_any(body, f),
+        })
 }
 
 /// Shifts the variables of `t` with index `>= cutoff` by `by` (for moving
@@ -1233,31 +1703,37 @@ pub fn shift(t: &Term, cutoff: u32, by: u32) -> Term {
     }
 }
 
-/// Prints a definition body for dumps (`--dump=tt`).
+/// Prints the definitions for dumps (`--dump=tt`), in the notation of the
+/// program ([`Program::notation`]).
 pub fn print_program(p: &Program) -> String {
+    let n = p.notation();
     let mut s = String::new();
     for g in &p.order {
         let name = p.name(*g).to_string();
         match p.get(*g) {
             Global::Def { ty, body } => {
-                let _ = writeln!(s, "{name} : {}", print_term(p, &mut Vec::new(), ty));
+                let _ = writeln!(s, "{name} : {}", print_term(p, &mut Vec::new(), ty, n));
                 if let Some(b) = body {
-                    let _ = writeln!(s, "{name} = {}", print_term(p, &mut Vec::new(), b));
+                    let _ = writeln!(s, "{name} = {}", print_term(p, &mut Vec::new(), b, n));
                 }
             }
             Global::Data { ty, univ, .. } => {
                 let _ = writeln!(
                     s,
                     "data {name} : {} ({:?})",
-                    print_term(p, &mut Vec::new(), ty),
+                    print_term(p, &mut Vec::new(), ty, n),
                     univ
                 );
             }
             Global::Con { ty, .. } => {
-                let _ = writeln!(s, "  con {name} : {}", print_term(p, &mut Vec::new(), ty));
+                let _ = writeln!(
+                    s,
+                    "  con {name} : {}",
+                    print_term(p, &mut Vec::new(), ty, n)
+                );
             }
             Global::Prim { ty, .. } => {
-                let _ = writeln!(s, "prim {name} : {}", print_term(p, &mut Vec::new(), ty));
+                let _ = writeln!(s, "prim {name} : {}", print_term(p, &mut Vec::new(), ty, n));
             }
             Global::Extern { ty, abi, info } => {
                 let sym = match (&info.symbol, info.call) {
@@ -1268,13 +1744,13 @@ pub fn print_program(p: &Program) -> String {
                     (None, _) => String::new(),
                 };
                 let var = match info.variadic {
-                    Some(n) => format!(" (variadic {n})"),
+                    Some(k) => format!(" (variadic {k})"),
                     None => String::new(),
                 };
                 let _ = writeln!(
                     s,
                     "extern {abi:?}{sym}{var} {name} : {}",
-                    print_term(p, &mut Vec::new(), ty)
+                    print_term(p, &mut Vec::new(), ty, n)
                 );
             }
             Global::Missing => {}

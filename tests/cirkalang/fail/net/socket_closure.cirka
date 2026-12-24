@@ -1,17 +1,24 @@
 -- The handler of `serve` runs once per connection: it cannot capture a
 -- socket, which would be used by each run (spec-v0.0.5.md §2.3, E0305).
-module Main
+module Main;
 
-import Std.Async
-import Std.Net
+import Std.Async;
+import Std.Net;
 
-main : Cap Network -> IO ()
-main net = runLoop (do
-  r <- listen net "127.0.0.1" 0
-  case r of
-    Ok l => connect net "127.0.0.1" 80 (\c => case c of
-      Ok s => serve l (\conn => do
-        close conn
-        close s)
-      Err e => closeListener l)
-    Err e => pure ())
+fn main(net : Cap Network) -> IO () {
+  runLoop (do {
+    r <- listen net "127.0.0.1" 0;
+    match r {
+      Ok l =>
+        connect net "127.0.0.1" 80 (\c => match c {
+          Ok s =>
+            serve l (\conn => do {
+              close conn;
+              close s
+            });
+          Err e => closeListener l;
+        });
+      Err e => pure ();
+    }
+  })
+}

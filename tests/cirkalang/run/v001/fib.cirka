@@ -1,17 +1,23 @@
-module Main
+module Main;
 
-fib : Int -> Int
-fib 0 = 0
-fib 1 = 1
-fib n = fib (n - 1) + fib (n - 2)
+fn fib(n : Int) -> Int {
+  match n {
+    0 => 0;
+    1 => 1;
+    n => fib (n - 1) + fib (n - 2);
+  }
+}
 
-fibNat : Nat -> Nat
-fibNat Z = Z
-fibNat (S Z) = S Z
-fibNat (S (S n)) = plus (fibNat (S n)) (fibNat n)
+fn fibNat(x0 : Nat) -> Nat {
+  match x0 {
+    Z => Z;
+    S Z => S Z;
+    S (S n) => plus (fibNat (S n)) (fibNat n);
+  }
+}
 
-main : IO ()
-main = do
-  printInt (fib 25)
-  printInt (natToInt (fibNat 15))
+fn main() -> IO () do {
+  printInt (fib 25);
+  printInt (natToInt (fibNat 15));
   mapM_ (\n => printInt (fib n)) (range 0 10)
+}

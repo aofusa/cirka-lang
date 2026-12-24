@@ -227,23 +227,53 @@ pub struct Clang {
     api: Api,
 }
 
-/// The process's libclang, loaded on first use. `path` is `CIRKA_LIBCLANG`
-/// (empty: search the usual names for LLVM `version`).
-pub fn load(path: Option<&str>, version: &str) -> Result<&'static Clang, String> {
+/// The libclangs to try, in order: `path` (`CIRKA_LIBCLANG`) alone when
+/// it is given; else the usual names for LLVM `version`
+/// (`CIRKA_LLVM_VERSION`), then those of the LLVM of the clang whose
+/// resource directory (`<prefix>/lib/clang/<major>`) is `resource_dir`
+/// (`CIRKA_CLANG`, whose built-in headers bindgen uses: a host whose clang
+/// is not of `version` still finds its libclang, BUG-0086), then any.
+fn candidates(path: Option<&str>, version: &str, resource_dir: Option<&str>) -> Vec<String> {
+    if let Some(p) = path.filter(|p| !p.is_empty()) {
+        return vec![p.to_string()];
+    }
+    let mut c = vec![
+        format!("libclang-{version}.so.{version}"),
+        format!("libclang-{version}.so.1"),
+        format!("libclang-{version}.so"),
+        format!("/usr/lib/llvm-{version}/lib/libclang.so.1"),
+    ];
+    let dir = resource_dir.map(Path::new);
+    if let Some(major) = dir.and_then(Path::file_name).and_then(|m| m.to_str())
+        && let Some(lib) = dir.and_then(Path::parent).and_then(Path::parent)
+    {
+        for name in [
+            format!("libclang-{major}.so.{major}"),
+            format!("libclang-{major}.so.1"),
+            "libclang.so.1".to_string(),
+            "libclang.so".to_string(),
+        ] {
+            let p = lib.join(name).display().to_string();
+            if !c.contains(&p) {
+                c.push(p);
+            }
+        }
+    }
+    c.extend(["libclang.so.1".to_string(), "libclang.so".to_string()]);
+    c
+}
+
+/// The process's libclang, loaded on first use from the first of the
+/// [`candidates`] that loads.
+pub fn load(
+    path: Option<&str>,
+    version: &str,
+    resource_dir: Option<&str>,
+) -> Result<&'static Clang, String> {
     static CLANG: OnceLock<Result<Clang, String>> = OnceLock::new();
     CLANG
         .get_or_init(|| {
-            let candidates: Vec<String> = match path {
-                Some(p) if !p.is_empty() => vec![p.to_string()],
-                _ => vec![
-                    format!("libclang-{version}.so.{version}"),
-                    format!("libclang-{version}.so.1"),
-                    format!("libclang-{version}.so"),
-                    format!("/usr/lib/llvm-{version}/lib/libclang.so.1"),
-                    "libclang.so.1".to_string(),
-                    "libclang.so".to_string(),
-                ],
-            };
+            let candidates = candidates(path, version, resource_dir);
             let mut last = String::new();
             for c in &candidates {
                 let Ok(name) = CString::new(c.as_str()) else {
@@ -763,5 +793,55 @@ impl<'u> Type<'u> {
         let n = CString::new(name).ok()?;
         // SAFETY: as in `canonical`; the name is NUL-terminated.
         u64::try_from(unsafe { (self.api.clang_Type_getOffsetOf)(self.raw, n.as_ptr()) }).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `CIRKA_LIBCLANG` alone when given; else the libclang of
+    /// `CIRKA_LLVM_VERSION`, then that of the LLVM of `CIRKA_CLANG`
+    /// (BUG-0086), then any.
+    #[test]
+    fn libclang_candidates() {
+        assert_eq!(
+            candidates(
+                Some("/x/libclang.so"),
+                "23",
+                Some("/usr/lib/llvm-18/lib/clang/18")
+            ),
+            ["/x/libclang.so"]
+        );
+        let generic = ["libclang.so.1", "libclang.so"];
+        let v23 = [
+            "libclang-23.so.23",
+            "libclang-23.so.1",
+            "libclang-23.so",
+            "/usr/lib/llvm-23/lib/libclang.so.1",
+        ];
+        let without_clang: Vec<&str> = v23.iter().chain(&generic).copied().collect();
+        assert_eq!(candidates(Some(""), "23", None), without_clang);
+        assert_eq!(candidates(None, "23", None), without_clang);
+        // A host with LLVM 18 (`CIRKA_CLANG=clang`) and the default
+        // `CIRKA_LLVM_VERSION`.
+        let llvm18 = [
+            "/usr/lib/llvm-18/lib/libclang-18.so.18",
+            "/usr/lib/llvm-18/lib/libclang-18.so.1",
+            "/usr/lib/llvm-18/lib/libclang.so.1",
+            "/usr/lib/llvm-18/lib/libclang.so",
+        ];
+        let with_clang: Vec<&str> = v23.iter().chain(&llvm18).chain(&generic).copied().collect();
+        assert_eq!(
+            candidates(None, "23", Some("/usr/lib/llvm-18/lib/clang/18")),
+            with_clang
+        );
+        // The clang of `CIRKA_LLVM_VERSION`: nothing is tried twice.
+        let c = candidates(None, "23", Some("/usr/lib/llvm-23/lib/clang/23"));
+        assert_eq!(c.len(), v23.len() + 3 + generic.len(), "{c:?}");
+        assert!(
+            c.contains(&"/usr/lib/llvm-23/lib/libclang.so".to_string()),
+            "{c:?}"
+        );
     }
 }

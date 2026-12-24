@@ -1,0 +1,26 @@
+-- syntax: v2
+-- data_argument_marks.cirka in the v2 syntax (BUG-0080). Each value is
+-- refuted by evaluation.
+module Main;
+
+fn readZero() -> IO (refined(r : Int | r > 0)) { pure 0 }
+
+fn pos(x : Int) -> refined(r : Int | r > 0) { if (x > 0) { 1 } else { 2 } }
+
+fn choose[implicit a : Type](h : Int -> a, xs : List a) -> a {
+  match xs {
+    Nil => h 0;
+    y :: _ => y;
+  }
+}
+
+fn zeros() -> List (refined(d : Int | d /= 0)) { map (\_ => 0) [1, 2] }
+
+fn main() -> IO () {
+  do {
+    r <- readZero;
+    printInt r;
+    printInt (choose pos [0]);
+    printInt (sum zeros);
+  }
+}

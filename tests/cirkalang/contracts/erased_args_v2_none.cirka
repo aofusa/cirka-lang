@@ -1,0 +1,27 @@
+-- syntax: v2
+-- erased_args_v2.cirka without refinements (BUG-0075).
+module Main;
+
+fn pick(x : Int, erased n : Nat) -> Int { x + 1 }
+
+fn half(erased n : Int, x : Int) -> Int { x * 2 }
+
+fn ghostDigit(erased d : Int, x : Int) -> Int { x + 3 }
+
+fn usePick(n : Int) -> Int { if (n > 0) { pick n Z } else { 0 } }
+
+fn useHalf(n : Int) -> Int { if (n > 0) { half n n } else { 0 } }
+
+fn useDigit(n : Int) -> Int {
+  if (n >= 0) { if (n < 10) { ghostDigit n n } else { 1 } } else { 2 }
+}
+
+fn main() -> IO () {
+  do {
+    n <- readInt;
+    printInt (usePick n);
+    printInt (useHalf n);
+    printInt (useDigit n);
+    printInt (half 4 n);
+  }
+}

@@ -1,0 +1,18 @@
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/refined_function_in_data.cirka:10:32
+   |
+10 | fn gs() -> List (Int -> Int) { fs }
+   |                                ^^
+   = note: expected `List (Int -> Int)`
+   = note:    found `List (refined(d : Int | d /= 0) -> Int)`
+   = note: the types differ only in the refinements of a function type inside them, which must be the same there
+   = help: write the same refinements in both types: a function value takes other refinements only where it is checked against a function type, not inside another type (a list, `IO`, a data type) nor where a type variable stands for its type
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/refined_function_in_data.cirka:12:29
+   |
+12 | fn k() -> IO (Int -> Int) { pure (divNZ 10) }
+   |                             ^^^^^^^^^^^^^^^
+   = note: expected `IO (Int -> Int)`
+   = note:    found `IO (refined(d : Int | d /= 0) -> Int)`
+   = note: the types differ only in the refinements of a function type inside them, which must be the same there
+   = help: write the same refinements in both types: a function value takes other refinements only where it is checked against a function type, not inside another type (a list, `IO`, a data type) nor where a type variable stands for its type

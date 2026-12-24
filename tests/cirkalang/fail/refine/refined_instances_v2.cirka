@@ -1,0 +1,84 @@
+-- syntax: v2
+-- refined_instances.cirka in the v2 syntax (BUG-0114): a refinement in a
+-- type that chooses an instance is E1263.
+module Main;
+
+import Std.Effect;
+
+fn nz() -> Type { refined(d : Int | d /= 0) }
+
+fn nz2() -> Type { nz }
+
+trait Consume(t : Type) { fn consume(t) -> Int; }
+
+impl Consume (refined(d : Int | d /= 0)) {
+  fn consume(d) { divNZ 10 d }
+}
+
+trait Dflt(t : Type) { fn dflt() -> t; }
+
+impl Dflt (List Int) {
+  fn dflt() { [0] }
+}
+
+fn firstNZ[Dflt (List (refined(d : Int | d /= 0)))]() -> List (refined(d : Int | d /= 0)) { dflt }
+
+fn dfltNZ[Dflt (List nz2)]() -> Int { 1 }
+
+fn asked[implicit es : List Type, Has (Reader nz) es]() -> Eff es Int { ask }
+
+fn askedDirect[implicit es : List Type, Has (Reader (refined(d : Int | d /= 0))) es]() -> Eff es Int { ask }
+
+data Box(a : Type) { MkBox a; }
+
+impl Consume (Box (refined(d : Int | d /= 0))) {
+  fn consume(b) { 1 }
+}
+
+data Cell(a : Type) { MkCell a; }
+
+impl Consume (Cell nz2) {
+  fn consume(c) { 3 }
+}
+
+data Wrap(a : Type) { MkWrap a; }
+
+impl[implicit a : Type, Consume (List (refined(d : Int | d /= 0)))] Consume (Wrap a) {
+  fn consume(w) { 2 }
+}
+
+trait Picky[Consume (List (refined(b : Bool | b)))](t : Type) { fn picky(t) -> Int; }
+
+impl Consume (List Int) {
+  fn consume(xs) { 0 }
+}
+
+fn late[implicit a : Type](x : a) -> [Consume a] -> Int { consume x }
+
+fn useLate(ys : List nz) -> Int { late ys }
+
+fn useAt(erased t : Type, x : t) -> [Consume t] -> Int { consume x }
+
+fn useAtNZ() -> Int { useAt (refined(d : Int | d /= 0)) 5 }
+
+impl Dflt (List Bool) {
+  fn dflt() { [True] }
+}
+
+trait Pick(t : Type) { fn pick[Dflt (List (refined(b : Bool | b)))](t) -> Int; }
+
+impl Pick Int { fn pick(x) { x } }
+
+fn usePick() -> Int { pick 1 }
+
+fn main() -> IO () {
+  do {
+    printInt (consume 0);
+    r <- runEff (runReader 0 asked);
+    printInt r;
+    match firstNZ {
+      Nil => printInt 1;
+      d :: _ => printInt (divNZ 10 d);
+    }
+  }
+}

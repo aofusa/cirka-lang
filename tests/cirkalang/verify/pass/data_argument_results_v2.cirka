@@ -1,0 +1,19 @@
+-- syntax: v2
+-- data_argument_results.cirka in the v2 syntax (BUG-0080).
+module Main;
+
+fn readPos(n : Int) -> IO (refined(r : Int | r > 0)) {
+  if (n >= 0 && n < 100) { pure (n + 1) } else { pure 1 }
+}
+
+fn nonZeros(xs : List Int) -> List (refined(d : Int | d /= 0)) {
+  map (\x => if (x /= 0) { x } else { 1 }) xs
+}
+
+fn main() -> IO () {
+  do {
+    r <- readPos 5;
+    printInt (divNZ 96 r);
+    printInt (sum (map (divNZ 60) (nonZeros [0, 2, 3])));
+  }
+}

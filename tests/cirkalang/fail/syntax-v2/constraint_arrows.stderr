@@ -1,0 +1,18 @@
+error[E1002]: constraints are written in brackets in the v2 syntax
+  --> constraint_arrows.cirka:10:16
+   |
+10 | fn showAll(f : Show a => a -> String, xs : List a) -> List String { map f xs }
+   |                ^^^^^^^^^ a constraint before `=>`
+   = help: write it in brackets: `[Show a] -> a -> String`
+error[E1002]: constraints are written in brackets in the v2 syntax
+  --> constraint_arrows.cirka:12:13
+   |
+12 | fn both(f : (Eq a, Show a) => a -> String) -> Int { 1 }
+   |             ^^^^^^^^^^^^^^^^^ constraints before `=>`
+   = help: write them in brackets: `[Eq a, Show a] -> a -> String`
+error[E1002]: constraints are written in brackets in the v2 syntax
+  --> constraint_arrows.cirka:14:12
+   |
+14 | fn ask(m : (Has (State Int) es) => Eff es Int) -> Int { 1 }
+   |            ^^^^^^^^^^^^^^^^^^^^^^^ a constraint before `=>`
+   = help: write it in brackets: `[Has (State Int) es] -> Eff es Int`

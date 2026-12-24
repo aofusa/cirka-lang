@@ -1,9 +1,10 @@
-module Main
+module Main;
 
 -- Without `partial`, missing cases are still an error.
-total
-pred : Nat -> Nat
-pred (S n) = n
+total fn pred(x0 : Nat) -> Nat {
+  match x0 {
+    S n => n;
+  }
+}
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

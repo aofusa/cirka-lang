@@ -3,22 +3,39 @@
 //!
 //! The result ([`rast::Program`]) has every name resolved to a local or a
 //! global, operator sequences associated by fixity, sections and
-//! `let f x = e` desugared, and auto-bound implicit arguments of
-//! signatures made explicit.
+//! `let f x = e` desugared, and the auto-bound implicit arguments of the
+//! signatures of legacy modules made explicit. In a module in the v2
+//! syntax, a lower-case name that a type uses without declaring it is an
+//! error ([`Syntax::binds_free_names`], FEAT-0305).
 
+mod hints;
 pub mod rast;
 
-use cirka_diagnostics::{Diagnostic, FileId, SourceMap, Span};
+use cirka_diagnostics::{Diagnostic, FileId, Label, SourceMap, Span};
 use cirkalang_syntax::ast;
 use cirkalang_syntax::testing::CAPABILITIES;
+pub use cirkalang_syntax::{Chooser, Syntax};
 use rast::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+/// The source of a module, found by a [`Loader`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub file: FileId,
+    pub text: String,
+    /// Its surface syntax and who chose it, when the loader knows them:
+    /// the libraries and the packages that the program depends on keep
+    /// theirs whatever the program uses. `None`: the syntax of the program
+    /// ([`Options::syntax`]).
+    pub syntax: Option<(Syntax, Chooser)>,
+}
+
 /// Finds module sources.
 pub trait Loader {
-    /// Loads module `path` (e.g. `["Core", "List"]`), adding it to `sm`.
-    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<(FileId, String)>;
+    /// Loads module `path` (e.g. `["Core", "List"]`), adding it to `sm`:
+    /// its text and syntax come from the same file.
+    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<Source>;
 
     /// Why module `importer` may not import `path`, if it may not (a
     /// package that does not depend on the owner of `path`).
@@ -32,25 +49,45 @@ pub trait Loader {
     }
 }
 
-/// Loads `A/B.cirka` from the first root that has it.
+/// The syntax of the libraries in `lib/cirkalang` (FEAT-0304): the v2
+/// syntax, in which they are written since Phase 1-4 of 12-cirkalang.md
+/// §9.1 (FEAT-0307). A program reads them in it whatever its own syntax.
+pub const LIBRARY_SYNTAX: Syntax = Syntax::V2;
+
+/// Loads `A/B.cirka` from the first root that has it. The first
+/// `own_roots` roots hold the program's modules, in the syntax of the
+/// program; the others are libraries, in [`LIBRARY_SYNTAX`].
 pub struct FsLoader {
     pub roots: Vec<PathBuf>,
+    pub own_roots: usize,
+}
+
+impl FsLoader {
+    /// The file of module `path` under `root`.
+    fn file(root: &Path, path: &[String]) -> PathBuf {
+        let mut p = root.to_path_buf();
+        for (i, seg) in path.iter().enumerate() {
+            if i + 1 == path.len() {
+                p.push(format!("{seg}.cirka"));
+            } else {
+                p.push(seg);
+            }
+        }
+        p
+    }
 }
 
 impl Loader for FsLoader {
-    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<(FileId, String)> {
-        for r in &self.roots {
-            let mut p = r.clone();
-            for (i, seg) in path.iter().enumerate() {
-                if i + 1 == path.len() {
-                    p.push(format!("{seg}.cirka"));
-                } else {
-                    p.push(seg);
-                }
-            }
+    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<Source> {
+        for (i, r) in self.roots.iter().enumerate() {
+            let p = Self::file(r, path);
             if let Ok(text) = std::fs::read_to_string(&p) {
-                let id = sm.add(p.display().to_string(), text.clone());
-                return Some((id, text));
+                let file = sm.add(p.display().to_string(), text.clone());
+                return Some(Source {
+                    file,
+                    text,
+                    syntax: (i >= self.own_roots).then_some((LIBRARY_SYNTAX, Chooser::Compiler)),
+                });
             }
         }
         None
@@ -61,11 +98,15 @@ impl Loader for FsLoader {
 pub struct MemLoader(pub HashMap<String, String>);
 
 impl Loader for MemLoader {
-    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<(FileId, String)> {
+    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<Source> {
         let name = path.join(".");
         let text = self.0.get(&name)?.clone();
-        let id = sm.add(format!("{}.cirka", path.join("/")), text.clone());
-        Some((id, text))
+        let file = sm.add(format!("{}.cirka", path.join("/")), text.clone());
+        Some(Source {
+            file,
+            text,
+            syntax: None,
+        })
     }
 }
 
@@ -86,6 +127,13 @@ pub struct Options {
     /// Import `Prelude` implicitly (when it can be found).
     pub prelude: bool,
     pub tests: TestMode,
+    /// The surface syntax of the program's modules (FEAT-0304); a
+    /// [`Loader`] may say otherwise for the modules it loads.
+    pub syntax: Syntax,
+    /// Record the names that the types of the legacy modules written in
+    /// the source bind implicitly ([`rast::Program::auto_bound`],
+    /// FEAT-0306). Off when compiling.
+    pub record_auto_bound: bool,
 }
 
 impl Default for Options {
@@ -93,6 +141,8 @@ impl Default for Options {
         Options {
             prelude: true,
             tests: TestMode::Strip,
+            syntax: Syntax::DEFAULT,
+            record_auto_bound: false,
         }
     }
 }
@@ -113,8 +163,9 @@ pub fn resolve_program(
         visiting: Vec::new(),
         tests: opts.tests,
         test_decls: HashMap::new(),
+        syntax: opts.syntax,
     };
-    let (m, errs) = cirkalang_syntax::parse(root, root_text);
+    let (m, errs) = cirkalang_syntax::parse_with(opts.syntax, root, root_text);
     st.errs.extend(errs);
     let root_name = m
         .name
@@ -125,11 +176,21 @@ pub fn resolve_program(
         let mut probe = SourceMap::new();
         loader.load(&mut probe, &["Prelude".to_string()]).is_some()
     };
-    st.add_module(sm, loader, root_name.clone(), root, m, has_prelude, None);
+    st.add_module(
+        sm,
+        loader,
+        root_name.clone(),
+        root,
+        m,
+        opts.syntax,
+        has_prelude,
+        None,
+    );
     if st.errs.iter().any(|e| e.is_error()) {
         return Err(st.errs);
     }
     let mut r = Resolver::new(&st);
+    r.record_auto_bound = opts.record_auto_bound;
     r.declare_all();
     r.collect_fixities();
     let mut prog = Program {
@@ -137,6 +198,7 @@ pub fn resolve_program(
         modules: Vec::new(),
         main: None,
         tests: Vec::new(),
+        auto_bound: Vec::new(),
     };
     for name in st.order.clone() {
         let m = r.module(&name);
@@ -156,6 +218,7 @@ pub fn resolve_program(
         r.test_main(&mut prog, &root_name);
     }
     let rerrs = std::mem::take(&mut r.errs);
+    prog.auto_bound = std::mem::take(&mut r.auto_bound);
     drop(r);
     let mut errs = st.errs;
     errs.extend(rerrs);
@@ -166,7 +229,8 @@ pub fn resolve_program(
 }
 
 /// Convenience: reads `main_file`, uses its directory and `lib_roots` as
-/// source roots.
+/// source roots. The modules of its directory are in the syntax of
+/// `opts`; those of `lib_roots` in [`LIBRARY_SYNTAX`].
 pub fn resolve_file(
     sm: &mut SourceMap,
     main_file: &Path,
@@ -180,7 +244,11 @@ pub fn resolve_file(
             .unwrap_or_default(),
     ];
     roots.extend(lib_roots.iter().cloned());
-    resolve_main(sm, main_file, &mut FsLoader { roots }, opts)
+    let mut loader = FsLoader {
+        roots,
+        own_roots: 1,
+    };
+    resolve_main(sm, main_file, &mut loader, opts)
 }
 
 /// Reads `main_file` and resolves it with its imports from `loader`.
@@ -206,6 +274,10 @@ pub fn resolve_main(
 struct Loaded {
     file: FileId,
     ast: ast::Module,
+    /// Whether the unbound lower-case names of its types are implicit
+    /// arguments (legacy) or errors (v2): [`Syntax::binds_free_names`].
+    binds_free_names: bool,
+    syntax: Syntax,
     /// Modules whose names are visible unqualified (including the implicit
     /// Prelude).
     imports: Vec<String>,
@@ -226,6 +298,8 @@ struct State {
     tests: TestMode,
     /// Per module: its tests and the names defined only for tests.
     test_decls: HashMap<String, cirkalang_syntax::testing::Expanded>,
+    /// The syntax of the modules whose loader does not tell theirs.
+    syntax: Syntax,
 }
 
 impl State {
@@ -237,6 +311,7 @@ impl State {
         name: String,
         file: FileId,
         mut m: ast::Module,
+        syntax: Syntax,
         prelude: bool,
         expected: Option<Span>,
     ) {
@@ -361,10 +436,21 @@ impl State {
                 continue;
             }
             match loader.load(sm, &path) {
-                Some((fid, text)) => {
-                    let (sub, errs) = cirkalang_syntax::parse(fid, &text);
+                Some(src) => {
+                    let (syntax, chooser) = src.syntax.unwrap_or((self.syntax, Chooser::Program));
+                    let (sub, errs) =
+                        cirkalang_syntax::parse_chosen(syntax, &chooser, src.file, &src.text);
                     self.errs.extend(errs);
-                    self.add_module(sm, loader, imp.clone(), fid, sub, prelude, Some(*sp));
+                    self.add_module(
+                        sm,
+                        loader,
+                        imp.clone(),
+                        src.file,
+                        sub,
+                        syntax,
+                        prelude,
+                        Some(*sp),
+                    );
                 }
                 None => {
                     let mut d = Diagnostic::error(format!("module `{imp}` not found"))
@@ -386,6 +472,8 @@ impl State {
             Loaded {
                 file,
                 ast: m,
+                binds_free_names: syntax.binds_free_names(),
+                syntax,
                 imports: unqualified,
                 aliases,
                 qualified,
@@ -416,6 +504,78 @@ const DEFAULT_FIXITY: Fixity = Fixity {
     prec: 9,
 };
 
+/// What becomes of the unbound lower-case names of the type being
+/// resolved (a signature, the head of an `impl`).
+enum Free {
+    /// Legacy modules: they are implicit arguments, collected in the order
+    /// of their first use (spec-v0.0.1.md §4.5).
+    Bind(Vec<(String, Span)>),
+    /// v2 modules (FEAT-0305): they are not declared, an error (E1101)
+    /// once per name of the declaration: the names reported so far, with
+    /// the index of their diagnostic, which later uses add a label to.
+    Report(Site, Vec<(String, usize)>),
+}
+
+/// Where a type of a v2 module is: the help for a name that it does not
+/// declare shows how to declare it there.
+#[derive(Clone)]
+enum Site {
+    /// The type of a function (a `fn`, the method of a trait, an extern
+    /// function): its brackets.
+    Fn(String),
+    /// A type of its own (a constructor, the sort of `data`, a `prim`):
+    /// a binder in front of it.
+    Type,
+    /// A type expanded from an extern block (a constant, an accessor of a
+    /// field), which has no type variables: no help.
+    Extern,
+    /// The brackets, the constraints or the head of an `impl`: its
+    /// brackets.
+    Impl,
+    /// A field of a constructor written as its fields (`MkBox a b;`) in
+    /// the data type `data` with the parameters `params` (FEAT-0306).
+    Field { data: String, params: bool },
+}
+
+impl Site {
+    /// How to declare type variable `x` here.
+    fn help(&self, x: &str) -> Option<String> {
+        let how = match self {
+            Site::Fn(f) => {
+                let f = if f.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+                    f.clone()
+                } else {
+                    format!("({f})")
+                };
+                format!("declare it: `fn {f}[implicit {x} : Type](…)`")
+            }
+            Site::Type => {
+                format!("declare it in front of the type: `[implicit {x} : Type] -> …`")
+            }
+            Site::Impl => format!("declare it: `impl[implicit {x} : Type] …`"),
+            Site::Field { data, params } => {
+                let before = if *params { "…, " } else { "" };
+                format!("make it a parameter of the type: `data {data}({before}{x} : Type) …`")
+            }
+            Site::Extern => return None,
+        };
+        Some(format!("if `{x}` is a type variable, {how}"))
+    }
+}
+
+/// The predicate `p` of `ensures (p)` that is not a function of the result
+/// (`ensures (result > x)`, v2, FEAT-0306): its first undefined name that
+/// is not applied is the result, to name with a binder.
+struct EnsuresPred {
+    /// Where `p` starts, for the binder to insert.
+    at: Span,
+    /// The names of `p` that are applied (`isSorted` in `isSorted r`) or
+    /// are operators: functions, not the result.
+    applied: Vec<Span>,
+    /// The name read as the result and the index of its error, once found.
+    result: Option<(String, usize)>,
+}
+
 struct Resolver<'s> {
     st: &'s State,
     globals: Vec<GlobalInfo>,
@@ -425,11 +585,27 @@ struct Resolver<'s> {
     // Per-module state.
     cur: String,
     locals: Vec<String>,
-    /// Collect unbound lower-case names instead of reporting them.
-    auto_bind: Option<Vec<(String, Span)>>,
+    /// Whether the current module binds the unbound lower-case names of
+    /// its types ([`Syntax::binds_free_names`]).
+    binds_free: bool,
+    /// While a type is resolved: its unbound lower-case names.
+    free: Option<Free>,
     fresh: u32,
     /// Per trait: its methods (name, selector).
     traits: HashMap<GName, Vec<(String, GName)>>,
+    /// While the predicate of `ensures (p)` that is not a function of the
+    /// result is resolved (`ensures (result > x)`, v2, FEAT-0306).
+    ensures_pred: Option<EnsuresPred>,
+    /// The operators `&` written before their right operand, apart from
+    /// their left one (`length &xs`): the `&` of Rust, whose deletion is
+    /// exact (FEAT-0306).
+    prefix_amps: HashSet<Span>,
+    /// [`Options::record_auto_bound`], and what it records.
+    record_auto_bound: bool,
+    auto_bound: Vec<AutoBound>,
+    /// The origin of the declaration being resolved: only those of the
+    /// source are recorded.
+    origin: ast::Origin,
 }
 
 impl<'s> Resolver<'s> {
@@ -633,9 +809,15 @@ impl<'s> Resolver<'s> {
             errs: Vec::new(),
             cur: String::new(),
             locals: Vec::new(),
-            auto_bind: None,
+            binds_free: true,
+            free: None,
             fresh: 0,
             traits: HashMap::new(),
+            ensures_pred: None,
+            prefix_amps: HashSet::new(),
+            record_auto_bound: false,
+            auto_bound: Vec::new(),
+            origin: ast::Origin::Source,
         }
     }
 
@@ -956,42 +1138,184 @@ impl<'s> Resolver<'s> {
         )
     }
 
+    /// The module imported without qualification that has `q` as a private
+    /// name, such as a `private` constructor (spec-v0.0.6.md §2).
+    fn private_owner(&self, q: &ast::QName) -> Option<String> {
+        if !q.module.is_empty() {
+            return None;
+        }
+        let loaded = &self.st.loaded[&self.cur];
+        loaded
+            .imports
+            .iter()
+            .chain(
+                loaded
+                    .only
+                    .iter()
+                    .filter(|(_, ns)| ns.iter().any(|(n, _)| *n == q.name))
+                    .map(|(m, _)| m),
+            )
+            .find(|m| {
+                self.tables
+                    .get(*m)
+                    .and_then(|t| t.own.get(&q.name))
+                    .is_some_and(|g| self.globals[g.0 as usize].private)
+            })
+            .cloned()
+    }
+
+    /// E1106 for a private name of an unqualified import: whether `q` is
+    /// one.
+    fn private_name(&mut self, q: &ast::QName, span: Span) -> bool {
+        let Some(m) = self.private_owner(q) else {
+            return false;
+        };
+        self.errs.push(
+            Diagnostic::error(format!("`{m}.{}` is private", q.name))
+                .with_code("E1106")
+                .with_label(span, format!("declared `private` in `{m}`")),
+        );
+        true
+    }
+
     fn unknown(&mut self, q: &ast::QName, span: Span) {
-        // A private name of a module imported without qualification, such
-        // as a `private` constructor (spec-v0.0.6.md §2).
-        if q.module.is_empty() {
-            let loaded = &self.st.loaded[&self.cur];
-            let owner = loaded
-                .imports
-                .iter()
-                .chain(
-                    loaded
-                        .only
-                        .iter()
-                        .filter(|(_, ns)| ns.iter().any(|(n, _)| *n == q.name))
-                        .map(|(m, _)| m),
-                )
-                .find(|m| {
-                    self.tables
-                        .get(*m)
-                        .and_then(|t| t.own.get(&q.name))
-                        .is_some_and(|g| self.globals[g.0 as usize].private)
-                })
-                .cloned();
-            if let Some(m) = owner {
-                self.errs.push(
-                    Diagnostic::error(format!("`{m}.{}` is private", q.name))
-                        .with_code("E1106")
-                        .with_label(span, format!("declared `private` in `{m}`")),
-                );
-                return;
+        if self.private_name(q, span) {
+            return;
+        }
+        let mut d = Diagnostic::error(format!("`{q}` is not defined"))
+            .with_code("E1101")
+            .with_label(span, "not in scope");
+        // `&` is the borrow of Rust only before an operand (`length &xs`):
+        // `x & 1` is not, and deleting it there would not fix it.
+        if q.module.is_empty() && (q.name != "&" || self.prefix_amps.contains(&span)) {
+            d = with_foreign_hint(d, &q.name, span);
+        }
+        self.errs.push(d);
+    }
+
+    /// A lower-case name that a type of a v2 module uses without declaring
+    /// it (FEAT-0305): E1101 once per name and declaration, the later uses
+    /// as labels, with how to declare it.
+    fn undeclared(&mut self, q: &ast::QName, span: Span) {
+        if self.private_name(q, span) {
+            return;
+        }
+        let Some(Free::Report(site, seen)) = &self.free else {
+            return self.unknown(q, span);
+        };
+        if let Some(&(_, i)) = seen.iter().find(|(n, _)| *n == q.name) {
+            also_used_here(&mut self.errs[i], span);
+            // `i32` three times: the edit for each.
+            if let Some((_, Some(by))) = hints::foreign_name(&q.name) {
+                let d = std::mem::replace(&mut self.errs[i], Diagnostic::error(""));
+                self.errs[i] = d.with_suggestion(span, by);
+            }
+            return;
+        }
+        // A type expanded twice from the same source (the operations of an
+        // effect and the fields of its handlers, the accessors of a field
+        // of an extern struct): reported once.
+        if self
+            .errs
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E1101") && d.primary_span() == Some(span))
+        {
+            return;
+        }
+        // `ensures (result > x)`: the result is named by a binder. Reported
+        // once, with the other uses of the name in the predicate as labels.
+        if let Some(e) = &mut self.ensures_pred
+            && !e.applied.contains(&span)
+        {
+            match &e.result {
+                Some((r, i)) if *r == q.name => {
+                    also_used_here(&mut self.errs[*i], span);
+                    return;
+                }
+                Some(_) => {}
+                None => {
+                    let n = &q.name;
+                    e.result = Some((n.clone(), self.errs.len()));
+                    self.errs.push(
+                        Diagnostic::error(format!("`{n}` is not defined"))
+                            .with_code("E1101")
+                            .with_label(span, "not in scope")
+                            .with_help(format!(
+                                "`ensures` names the result with a binder: `ensures ({n} => …)`"
+                            ))
+                            .with_suggestion(
+                                Span::new(e.at.file, e.at.start, e.at.start),
+                                format!("{n} => "),
+                            ),
+                    );
+                    return;
+                }
             }
         }
-        self.errs.push(
-            Diagnostic::error(format!("`{q}` is not defined"))
-                .with_code("E1101")
-                .with_label(span, "not in scope"),
-        );
+        let site_help = site.help(&q.name);
+        let mut d = Diagnostic::error(format!("`{}` is not defined", q.name))
+            .with_code("E1101")
+            .with_label(span, "not in scope");
+        if hints::foreign_name(&q.name).is_some() {
+            // `i32`: the type it stands for, not a type variable.
+            d = with_foreign_hint(d, &q.name, span);
+        } else {
+            if let Some(t) = self.similar_type(&q.name) {
+                d = d.with_help(format!("did you mean `{t}`?"));
+            }
+            if let Some(h) = site_help {
+                d = d.with_help(h);
+            }
+        }
+        let i = self.errs.len();
+        self.errs.push(d);
+        if let Some(Free::Report(_, seen)) = &mut self.free {
+            seen.push((q.name.clone(), i));
+        }
+    }
+
+    /// The type in scope whose name is `n` but for case (`Nat` for `nat`),
+    /// if there is one and only one and `n` has two characters or more.
+    fn similar_type(&self, n: &str) -> Option<String> {
+        if n.chars().count() < 2 {
+            return None;
+        }
+        let is_type = |g: GName| {
+            let info = &self.globals[g.0 as usize];
+            matches!(info.kind, GKind::Data | GKind::Prim)
+                && info.name.starts_with(|c: char| c.is_uppercase())
+                && info.name.eq_ignore_ascii_case(n)
+        };
+        let loaded = &self.st.loaded[&self.cur];
+        let mut found: Vec<GName> = Vec::new();
+        let mut add = |g: Option<GName>| {
+            if let Some(g) = g.filter(|g| is_type(*g))
+                && !found.contains(&g)
+            {
+                found.push(g);
+            }
+        };
+        for m in std::iter::once(&self.cur).chain(&loaded.imports) {
+            let Some(t) = self.tables.get(m) else {
+                continue;
+            };
+            for name in t.own.keys() {
+                if name.eq_ignore_ascii_case(n) {
+                    add(self.visible(m, name));
+                }
+            }
+        }
+        for (m, ns) in &loaded.only {
+            for (name, _) in ns {
+                if name.eq_ignore_ascii_case(n) {
+                    add(self.visible(m, name));
+                }
+            }
+        }
+        match found[..] {
+            [g] => Some(self.globals[g.0 as usize].name.clone()),
+            _ => None,
+        }
     }
 
     fn resolve_name(&mut self, q: &ast::QName, span: Span) -> ExprKind {
@@ -1005,19 +1329,89 @@ impl<'s> Resolver<'s> {
                 if self.errs.len() == before {
                     let lower = q.module.is_empty()
                         && q.name.starts_with(|c: char| c.is_lowercase() || c == '_');
-                    if lower && let Some(ab) = &mut self.auto_bind {
-                        if !ab.iter().any(|(n, _)| *n == q.name) {
-                            ab.push((q.name.clone(), span));
+                    match &mut self.free {
+                        Some(Free::Bind(bound)) if lower => {
+                            if !bound.iter().any(|(n, _)| *n == q.name) {
+                                bound.push((q.name.clone(), span));
+                            }
+                            return ExprKind::Local(q.name.clone());
                         }
-                        return ExprKind::Local(q.name.clone());
+                        Some(Free::Report(..)) if lower => self.undeclared(q, span),
+                        _ => self.unknown(q, span),
                     }
-                    self.unknown(q, span);
                 }
                 ExprKind::Wildcard
             }
         }
     }
 
+    /// `xs => body` (an expression at `span`): the lambda `\\xs => body`,
+    /// reported once (E1101 for the first name).
+    fn lambda_without_backslash(
+        &mut self,
+        xs: Vec<(String, Span)>,
+        body: &ast::Expr,
+        span: Span,
+    ) -> Expr {
+        let shown = xs
+            .iter()
+            .map(|(x, _)| x.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (first, at) = (&xs[0].0, xs[0].1);
+        let mut d = Diagnostic::error(format!("`{first}` is not defined"))
+            .with_code("E1101")
+            .with_label(at, "not in scope")
+            .with_help(format!("a lambda starts with `\\`: `\\{shown} => …`"));
+        // `x => e`: the `\\` goes before `x`. (`(x, y) => e` also drops
+        // its parentheses, whose end is not known here.)
+        if xs.len() == 1 && (at.end - at.start) as usize == first.len() {
+            d = d.with_suggestion(Span::new(at.file, at.start, at.start), "\\");
+        }
+        self.errs.push(d);
+        let base = self.locals.len();
+        self.locals.extend(xs.iter().map(|(x, _)| x.clone()));
+        let body = self.expr(body);
+        self.locals.truncate(base);
+        let bs = xs
+            .into_iter()
+            .map(|(x, sp)| LamBinder {
+                name: Some(x),
+                span: sp,
+                mult: None,
+                ty: None,
+            })
+            .collect();
+        Expr {
+            kind: ExprKind::Lam(bs, Box::new(body)),
+            span,
+        }
+    }
+
+    /// `x` or `(x, y)`, bare lower-case names that are all undefined: the
+    /// binders of a lambda written without `\\`.
+    fn lambda_names(&mut self, e: &ast::Expr) -> Option<Vec<(String, Span)>> {
+        let one = |r: &mut Self, e: &ast::Expr| match &e.kind {
+            ast::ExprKind::Var(q)
+                if q.module.is_empty()
+                    && q.name.starts_with(|c: char| c.is_lowercase() || c == '_')
+                    && !r.locals.contains(&q.name) =>
+            {
+                let before = r.errs.len();
+                let g = r.lookup_global(q, e.span);
+                r.errs.truncate(before);
+                g.is_none().then(|| (q.name.clone(), e.span))
+            }
+            _ => None,
+        };
+        match &e.kind {
+            ast::ExprKind::Tuple(es) => es.iter().map(|x| one(self, x)).collect(),
+            _ => one(self, e).map(|x| vec![x]),
+        }
+    }
+
+    /// A name no source name is: it has a `$`. (The elaborator knows the
+    /// value of `p <- e` in a `do` block by its name `bind$N`.)
     fn fresh_name(&mut self, base: &str) -> String {
         self.fresh += 1;
         format!("{base}${}", self.fresh)
@@ -1027,6 +1421,7 @@ impl<'s> Resolver<'s> {
 
     fn module(&mut self, name: &str) -> Module {
         self.cur = name.to_string();
+        self.binds_free = self.st.loaded[name].binds_free_names;
         // The names of import lists exist and are public.
         for (m, ns) in self.st.loaded[name].only.clone() {
             if !self.tables.contains_key(&m) {
@@ -1055,6 +1450,7 @@ impl<'s> Resolver<'s> {
         let mut impls = 0;
         let decls = loaded.ast.decls.clone();
         for d in &decls {
+            self.origin = d.origin;
             match &d.kind {
                 ast::DeclKind::Sig {
                     names,
@@ -1062,7 +1458,12 @@ impl<'s> Resolver<'s> {
                     totality,
                     trusted,
                 } => {
-                    let sig = self.signature(ty);
+                    let site = match (d.origin, names.first()) {
+                        (ast::Origin::Source, Some((n, _))) => Site::Fn(n.clone()),
+                        _ => Site::Extern,
+                    };
+                    let of = names.first().map(|(n, _)| self.tables[name].own[n]);
+                    let sig = self.signature(ty, site, of);
                     for (n, sp) in names {
                         let g = self.tables[name].own[n];
                         if def_index.contains_key(n) {
@@ -1116,13 +1517,13 @@ impl<'s> Resolver<'s> {
                 }
                 ast::DeclKind::Prim { name: n, ty, .. } => {
                     let g = self.tables[name].own[n];
-                    let t = self.signature(ty);
+                    let t = self.signature(ty, Site::Type, Some(g));
                     items.push(Item::Prim(g, t));
                 }
                 ast::DeclKind::Extern(b) => {
                     for sig in &b.sigs {
                         let g = self.tables[name].own[&sig.name];
-                        let t = self.signature(&sig.ty);
+                        let t = self.signature(&sig.ty, Site::Fn(sig.name.clone()), Some(g));
                         items.push(Item::Extern(ExternFn {
                             name: g,
                             ty: t,
@@ -1173,15 +1574,28 @@ impl<'s> Resolver<'s> {
             name: name.to_string(),
             file: loaded.file,
             items,
+            syntax: loaded.syntax,
         }
     }
 
-    /// A type signature: unbound lower-case names become implicit
-    /// arguments `{x : _}` (multiplicity 0) in front.
-    fn signature(&mut self, ty: &ast::Expr) -> Expr {
-        let saved = self.auto_bind.replace(Vec::new());
+    /// A type signature, at `site`, of the global `of`. In a legacy
+    /// module, unbound lower-case names become implicit arguments
+    /// `{x : _}` (multiplicity 0) in front; in a v2 module, they are
+    /// reported (E1101).
+    fn signature(&mut self, ty: &ast::Expr, site: Site, of: Option<GName>) -> Expr {
+        if !self.binds_free {
+            let saved = self.free.replace(Free::Report(site, Vec::new()));
+            let t = self.expr(ty);
+            self.free = saved;
+            return t;
+        }
+        let saved = self.free.replace(Free::Bind(Vec::new()));
         let t = self.expr(ty);
-        let bound = std::mem::replace(&mut self.auto_bind, saved).unwrap_or_default();
+        let bound = match std::mem::replace(&mut self.free, saved) {
+            Some(Free::Bind(bound)) => bound,
+            _ => Vec::new(),
+        };
+        self.record(ty.span, AutoBoundSite::Signature, of, &bound);
         bound.into_iter().rev().fold(t, |acc, (n, sp)| Expr {
             span: acc.span,
             kind: ExprKind::Pi {
@@ -1196,6 +1610,25 @@ impl<'s> Resolver<'s> {
                 cod: Box::new(acc),
             },
         })
+    }
+
+    /// Records the names `names` that the type at `site` binds implicitly
+    /// ([`Options::record_auto_bound`]), for a declaration of the source.
+    fn record(
+        &mut self,
+        site: Span,
+        kind: AutoBoundSite,
+        global: Option<GName>,
+        names: &[(String, Span)],
+    ) {
+        if self.record_auto_bound && self.origin == ast::Origin::Source && !names.is_empty() {
+            self.auto_bound.push(AutoBound {
+                site,
+                kind,
+                global,
+                names: names.to_vec(),
+            });
+        }
     }
 
     fn data(&mut self, dd: &ast::DataDecl, span: Span) -> Data {
@@ -1214,12 +1647,29 @@ impl<'s> Resolver<'s> {
                 self.locals.push(n.clone());
             }
         }
-        let sig = dd.sig.as_ref().map(|t| self.signature(t));
+        let sig = dd
+            .sig
+            .as_ref()
+            .map(|t| self.signature(t, Site::Type, Some(name)));
+        let field = Site::Field {
+            data: dd.name.clone(),
+            params: !dd.params.is_empty(),
+        };
         let mut cons = Vec::new();
         for c in &dd.cons {
             let g = self.tables[&self.cur].own[&c.name];
             let body = match &c.body {
-                ast::ConBody::Sig(t) => ConBody::Sig(self.signature(t)),
+                // The type that the v2 parser makes of `C a b;` (FEAT-0306).
+                ast::ConBody::Sig(t) if c.from_fields => {
+                    ConBody::Sig(self.signature(t, field.clone(), Some(g)))
+                }
+                ast::ConBody::Sig(t) => ConBody::Sig(self.signature(t, Site::Type, Some(g))),
+                ast::ConBody::Fields(fs) if !self.binds_free => {
+                    let saved = self.free.replace(Free::Report(field.clone(), Vec::new()));
+                    let fs = fs.iter().map(|f| self.expr(f)).collect();
+                    self.free = saved;
+                    ConBody::Fields(fs)
+                }
                 ast::ConBody::Fields(fs) => {
                     ConBody::Fields(fs.iter().map(|f| self.expr(f)).collect())
                 }
@@ -1272,7 +1722,10 @@ impl<'s> Resolver<'s> {
         let mut methods: Vec<TraitMethod> = Vec::new();
         for it in &t.items {
             if let ast::DeclKind::Sig { names, ty, .. } = &it.kind {
-                let sig = self.signature(ty);
+                let site = names
+                    .first()
+                    .map_or(Site::Type, |(n, _)| Site::Fn(n.clone()));
+                let sig = self.signature(ty, site, None);
                 for (n, sp) in names {
                     fields.push(sig.clone());
                     methods.push(TraitMethod {
@@ -1383,16 +1836,11 @@ impl<'s> Resolver<'s> {
     }
 
     fn impl_(&mut self, i: &ast::ImplDecl, k: usize, span: Span) -> Option<Impl> {
-        let kinds: Vec<Expr> = i.binders.iter().map(|(_, _, k)| self.expr(k)).collect();
-        let declared: Vec<(String, Span)> = i
-            .binders
-            .iter()
-            .map(|(n, sp, _)| (n.clone(), *sp))
-            .collect();
-        let saved = self.auto_bind.replace(declared);
-        let head = self.expr(&i.head);
-        let context: Vec<Expr> = i.context.iter().map(|c| self.expr(c)).collect();
-        let vars = std::mem::replace(&mut self.auto_bind, saved).unwrap_or_default();
+        let (vars, head, context) = if self.binds_free {
+            self.impl_head_legacy(i)
+        } else {
+            self.impl_head_v2(i)
+        };
         let mut h = &head;
         while let ExprKind::App(f, _) = &h.kind {
             h = f;
@@ -1415,7 +1863,7 @@ impl<'s> Resolver<'s> {
         let name = self.declare(&cur, &format!("impl${tname}${k}"), GKind::Def, span, true);
         let trait_methods = self.traits[&tr].clone();
         let base = self.locals.len();
-        self.locals.extend(vars.iter().map(|v| v.0.clone()));
+        self.locals.extend(vars.iter().map(|v| v.name.clone()));
         let mut methods: Vec<ImplMethod> = trait_methods
             .iter()
             .map(|(n, m)| ImplMethod {
@@ -1458,7 +1906,6 @@ impl<'s> Resolver<'s> {
         Some(Impl {
             name,
             vars,
-            kinds,
             context,
             head,
             trait_: tr,
@@ -1466,6 +1913,94 @@ impl<'s> Resolver<'s> {
             span,
             origin: Origin::Source,
         })
+    }
+
+    /// The variables, head and context of an `impl` of a legacy module:
+    /// the sorts do not see the variables, and the other lower-case names
+    /// of the head and the context are variables too, after the declared
+    /// ones (spec-v0.0.3.md §2.4). A declared variable is only a name that
+    /// is not found otherwise, except those of a derived instance (with no
+    /// sort), which are the parameters of the type even if a global has
+    /// the same name (`data Box id = MkBox id deriving (Show)`), as in the
+    /// v2 syntax and in the operations of an `effect` (FEAT-0305).
+    fn impl_head_legacy(&mut self, i: &ast::ImplDecl) -> (Vec<ImplVar>, Expr, Vec<Expr>) {
+        let kinds: Vec<Option<Expr>> = i
+            .binders
+            .iter()
+            .map(|b| b.kind.as_ref().map(|k| self.expr(k)))
+            .collect();
+        let declared: Vec<(String, Span)> =
+            i.binders.iter().map(|b| (b.name.clone(), b.span)).collect();
+        let saved = self.free.replace(Free::Bind(declared));
+        let base = self.locals.len();
+        self.locals.extend(
+            i.binders
+                .iter()
+                .filter(|b| b.kind.is_none())
+                .map(|b| b.name.clone()),
+        );
+        let head = self.expr(&i.head);
+        let context: Vec<Expr> = i.context.iter().map(|c| self.expr(c)).collect();
+        self.locals.truncate(base);
+        let names = match std::mem::replace(&mut self.free, saved) {
+            Some(Free::Bind(names)) => names,
+            _ => Vec::new(),
+        };
+        let declared = i.binders.len().min(names.len());
+        self.record(
+            i.head.span,
+            AutoBoundSite::ImplHead,
+            None,
+            &names[declared..],
+        );
+        // The declared variables come first, in order.
+        let mut kinds = kinds.into_iter();
+        let mut mults = i.binders.iter().map(|b| b.mult);
+        let vars = names
+            .into_iter()
+            .map(|(name, span)| ImplVar {
+                name,
+                span,
+                kind: kinds.next().flatten(),
+                mult: mults.next().flatten(),
+            })
+            .collect();
+        (vars, head, context)
+    }
+
+    /// The variables, head and context of an `impl` of a v2 module
+    /// (FEAT-0305): each declared variable is in scope in the later sorts,
+    /// the constraints and the head, which use no other variables (E1101).
+    /// An `implicit` variable has multiplicity 0, as an implicit parameter
+    /// of a function has; one that the methods use at run time is declared
+    /// `many` (open item 19 of 12-cirkalang.md §9.1). The AST keeps no
+    /// multiplicity for `implicit`, so that `cirka fmt` writes it back.
+    /// The variables of a derived instance (without sorts) are 0 too, as
+    /// in the legacy syntax.
+    fn impl_head_v2(&mut self, i: &ast::ImplDecl) -> (Vec<ImplVar>, Expr, Vec<Expr>) {
+        let saved = self.free.replace(Free::Report(Site::Impl, Vec::new()));
+        let base = self.locals.len();
+        let mut vars = Vec::new();
+        for b in &i.binders {
+            let kind = b.kind.as_ref().map(|k| self.expr(k));
+            self.locals.push(b.name.clone());
+            let mult = match kind {
+                Some(_) => Some(b.mult.unwrap_or(Mult::Zero)),
+                None => b.mult,
+            };
+            vars.push(ImplVar {
+                name: b.name.clone(),
+                span: b.span,
+                kind,
+                mult,
+            });
+        }
+        // In the order of the source: the brackets, then the head.
+        let context: Vec<Expr> = i.context.iter().map(|c| self.expr(c)).collect();
+        let head = self.expr(&i.head);
+        self.locals.truncate(base);
+        self.free = saved;
+        (vars, head, context)
     }
 
     fn clause(
@@ -1688,6 +2223,9 @@ impl<'s> Resolver<'s> {
             ast::ExprKind::LType => ExprKind::LType,
             ast::ExprKind::Unit => ExprKind::Unit,
             ast::ExprKind::App(f, a) => {
+                if let (Some(e), ast::ExprKind::Var(_)) = (&mut self.ensures_pred, &f.kind) {
+                    e.applied.push(f.span);
+                }
                 ExprKind::App(Box::new(self.expr(f)), Box::new(self.expr(a)))
             }
             ast::ExprKind::Lam(bs, body) => {
@@ -1749,9 +2287,13 @@ impl<'s> Resolver<'s> {
                     }
                     None => {
                         self.errs.push(
-                            Diagnostic::error("`=` needs the Prelude's `Equal`")
-                                .with_code("E1101")
-                                .with_label(span, "equality is not available here"),
+                            Diagnostic::error(if self.binds_free {
+                                "`=` needs the Prelude's `Equal`"
+                            } else {
+                                "`===` needs the Prelude's `Equal`"
+                            })
+                            .with_code("E1101")
+                            .with_label(span, "equality is not available here"),
                         );
                         ExprKind::Wildcard
                     }
@@ -1776,9 +2318,31 @@ impl<'s> Resolver<'s> {
                     };
                 };
                 let dom = self.expr(a);
+                let base = self.locals.len();
                 self.locals.push(x.clone());
+                // `ensures (p)` with a `p` that is not a function of the
+                // result (`refine_result`): its first undefined name is the
+                // result (v2, FEAT-0306).
+                let ensures = if x == "result$"
+                    && !self.binds_free
+                    && let ast::ExprKind::App(q, _) = &pred.kind
+                    && !matches!(q.kind, ast::ExprKind::Lam(..))
+                {
+                    Some(EnsuresPred {
+                        at: q.span,
+                        applied: Vec::new(),
+                        result: None,
+                    })
+                } else {
+                    None
+                };
+                let inner = ensures.is_some();
+                let outer = ensures.and_then(|e| self.ensures_pred.replace(e));
                 let body = self.expr(pred);
-                self.locals.pop();
+                if inner {
+                    self.ensures_pred = outer;
+                }
+                self.locals.truncate(base);
                 let lam = Expr {
                     kind: ExprKind::Lam(
                         vec![LamBinder {
@@ -1881,6 +2445,32 @@ impl<'s> Resolver<'s> {
                 dom,
                 cod,
             } => {
+                // `x => e` and `(x, y) => e` in an expression, the names
+                // undefined: a lambda without its `\\` (FEAT-0306). The
+                // parser makes one arrow of each item of `(x, y)`, each
+                // starting where the tuple does (`x => y => e` are two).
+                if *implicit && names.is_empty() && self.free.is_none() {
+                    let mut doms = vec![dom.as_ref()];
+                    let mut body = cod.as_ref();
+                    while let ast::ExprKind::Pi {
+                        implicit: true,
+                        names: ns,
+                        dom: d,
+                        cod: c,
+                        ..
+                    } = &body.kind
+                        && ns.is_empty()
+                        && body.span.start <= dom.span.start
+                    {
+                        doms.push(d);
+                        body = c;
+                    }
+                    let xs: Option<Vec<Vec<(String, Span)>>> =
+                        doms.iter().map(|d| self.lambda_names(d)).collect();
+                    if let Some(xs) = xs.map(|v| v.concat()) {
+                        return self.lambda_without_backslash(xs, body, span);
+                    }
+                }
                 let dom = self.expr(dom);
                 if names.is_empty() {
                     let cod = self.expr(cod);
@@ -1980,7 +2570,14 @@ impl<'s> Resolver<'s> {
                         _ => self.errs.push(
                             Diagnostic::error("arguments of a local function must be variables")
                                 .with_code("E1108")
-                                .with_label(a.span, "use `case` to match on this argument"),
+                                .with_label(
+                                    a.span,
+                                    if self.binds_free {
+                                        "use `case` to match on this argument"
+                                    } else {
+                                        "use `match` to match on this argument"
+                                    },
+                                ),
                         ),
                     }
                 }
@@ -2005,6 +2602,9 @@ impl<'s> Resolver<'s> {
     }
 
     fn op_expr(&mut self, o: &ast::OpRef) -> Expr {
+        if let Some(e) = &mut self.ensures_pred {
+            e.applied.push(o.span);
+        }
         Expr {
             kind: self.resolve_name(&o.name, o.span),
             span: o.span,
@@ -2022,6 +2622,13 @@ impl<'s> Resolver<'s> {
         for (i, e) in operands.iter().enumerate() {
             if i > 0 {
                 let o = ops[i - 1].clone();
+                if o.name.module.is_empty()
+                    && o.name.name == "&"
+                    && operands[i - 1].span.end < o.span.start
+                    && o.span.end == e.span.start
+                {
+                    self.prefix_amps.insert(o.span);
+                }
                 let f = self.fixity_of(&o.name.name);
                 items.push(Either::R((o, f)));
             }
@@ -2081,6 +2688,27 @@ fn err_expr(span: Span) -> Expr {
     Expr {
         kind: ExprKind::Wildcard,
         span,
+    }
+}
+
+/// `span` as a label "also used here" of `d`, once.
+fn also_used_here(d: &mut Diagnostic, span: Span) {
+    if !d.labels.iter().any(|l| l.span == span) {
+        d.labels.push(Label {
+            span,
+            message: "also used here".into(),
+            primary: false,
+        });
+    }
+}
+
+/// `d` (E1101 for the name `n` at `span`) with the hint for a name of
+/// another language, if `n` is one (FEAT-0306).
+fn with_foreign_hint(d: Diagnostic, n: &str, span: Span) -> Diagnostic {
+    match hints::foreign_name(n) {
+        Some((help, Some(by))) => d.with_help(help).with_suggestion(span, by),
+        Some((help, None)) => d.with_help(help),
+        None => d,
     }
 }
 

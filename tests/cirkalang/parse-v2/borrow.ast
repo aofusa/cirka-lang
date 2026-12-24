@@ -1,0 +1,5 @@
+(module Main)
+(sig (f) (-> (x : A) B))
+(def f (x) (borrow x (\ (_ a) (g a))))
+(sig (h) (-> (x : A) (IO B)))
+(def h (x) (borrowIO x (\ (_ a) (do (y <- (g a)) (pure y)))))

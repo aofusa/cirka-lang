@@ -1,0 +1,16 @@
+-- syntax: legacy
+module Main
+
+-- The annotation of a lambda's parameter is compared with the parameter
+-- type where the lambda is used, whose values the callers give (BUG-0080).
+-- A mismatch shows that type as the expected one and the annotation as the
+-- one found, also for a refinement inside the argument of `List`, which
+-- the values given to the lambda would not be checked against.
+plain : Int -> Int
+plain = \(x : Bool) => 0
+
+annotated : List Int -> Int
+annotated = \(xs : List ({d : Int | d /= 0})) => length xs
+
+main : IO ()
+main = printInt (plain 1 + annotated [1])

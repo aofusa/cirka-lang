@@ -1,0 +1,30 @@
+-- syntax: v2
+-- function_results.cirka in the v2 syntax (open item 29): the result of a
+-- call of a function given as an argument has the refinements of its
+-- result type.
+module Main;
+
+fn pos(x : Int) -> refined(r : Int | r > 0) { if (x > 0) { x } else { 1 } }
+
+fn atLeast(n : Int) -> refined(r : Int | r >= n) { n }
+
+fn apply(g : Int -> refined(r : Int | r > 0), x : Int) -> Int { divNZ 100 (g x) }
+
+fn viaLet(g : Int -> refined(r : Int | r > 0), x : Int) -> Int {
+  let y = g x;
+  divNZ 100 y
+}
+
+fn inside(g : Int -> refined(r : Int | r > 0), x : Int) -> Int { divNZ 100 (g x + 1) }
+
+fn above(g : (n : Int) -> refined(r : Int | r >= n)) -> Int { divNZ 100 (g 1) }
+
+fn main() -> IO () {
+  do {
+    printInt (apply pos 5);
+    printInt (viaLet pos 0);
+    printInt (inside pos 25);
+    printInt (apply (\x => if (x > 9) { x } else { 10 }) 4);
+    printInt (above atLeast);
+  }
+}

@@ -1,0 +1,7 @@
+error[E0501]: cannot prove the refinement `g 3 /= 0`
+ --> tests/cirkalang/verify/fail/shadowed_opaques.cirka:9:112
+  |
+9 | f t g m = case m of { Just t => if t /= 0 then (if g 0 == 0 then (if g 1 == 0 then (if g 2 == 0 then divNZ 100 (g 3) else 0) else 0) else 0) else 0; Nothing => 0 }
+  |                                                                                                                ^^^^^ in `Main.f`
+  = note: counterexample: t = -1, g 3 = 0, g 0 = 0, g 1 = 0, g 2 = 0
+  = help: check the value, add a condition (`if`), or refine the type of what it is computed from

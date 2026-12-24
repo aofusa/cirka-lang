@@ -1,0 +1,41 @@
+-- syntax: legacy
+-- requires: z3
+-- Refinements in the signature of a method of a trait that use only
+-- primitives are contracts, as for a function (BUG-0073): the callers
+-- prove those of the parameters (a refined parameter, `requires`), each
+-- implementation assumes them and proves those of the result (a refined
+-- result, `ensures`), which the callers assume. What does not hold is in
+-- verify/fail/trait_method_contracts.cirka. (A refinement that uses a
+-- function or a trait method, such as `>`, is E1121:
+-- fail/type/trait_method_refinement.cirka.)
+module Main
+
+trait Sized a where
+  sz : a -> {k : Int | primLeInt 1 k} -> {r : Int | primLeInt 1 r}
+  scale : (x : a) -> (k : Int) -> Int
+    requires primLeInt 1 k
+  atLeastOne : (x : a) -> Int
+    ensures \r => primLeInt 1 r
+
+impl Sized Int where
+  sz x k = k
+  scale x k = divNZ (100 * x) k
+  atLeastOne x = if x >= 1 then x else 1
+
+impl Sized Bool where
+  sz b k = if b then k else 1
+  scale b k = divNZ 60 k
+  atLeastOne b = if b then 2 else 1
+
+-- `n` meets the precondition of `sz`, whose result is not 0.
+useSz : Int -> Int
+useSz n = if n > 0 then divNZ 100 (sz 3 n) else 0
+
+main : IO ()
+main = do
+  printInt (useSz 4)
+  printInt (sz True 7)
+  printInt (scale 6 4)
+  printInt (scale False 3)
+  printInt (divNZ 10 (atLeastOne (0 - 5)))
+  printInt (divNZ 10 (atLeastOne True))

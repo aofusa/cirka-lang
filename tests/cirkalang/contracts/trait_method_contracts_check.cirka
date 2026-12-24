@@ -1,0 +1,28 @@
+-- syntax: legacy
+-- With `--contracts=check`, what is not proved of the refinements of a
+-- method that use only primitives is checked at run time (BUG-0073): the
+-- arguments at the calls (`sz 3 n`, `scale 100 (n - 10)`), and the result
+-- in the implementation (`sz False`). Input 20 meets them all; 0 breaks
+-- the first argument, 5 the result of `sz False`, and 10 the argument of
+-- `scale`.
+module Main
+
+trait Sized a where
+  sz : a -> {k : Int | primLeInt 1 k} -> {r : Int | primLeInt 1 r}
+  scale : (x : a) -> (k : Int) -> Int
+    requires primLeInt 1 k
+
+impl Sized Int where
+  sz x k = k
+  scale x k = divNZ x k
+
+impl Sized Bool where
+  sz b k = if b then k else k - 5
+  scale b k = k
+
+main : IO ()
+main = do
+  n <- readInt
+  printInt (sz 3 n)
+  printInt (sz False (n - 3))
+  printInt (scale 100 (n - 10))

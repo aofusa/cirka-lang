@@ -1,0 +1,9 @@
+-- syntax: v2
+-- A value checked against the parameter type of a function that only a
+-- refinement solves, whose own type is not known then, in the v2 syntax
+-- (review of FEAT-0306): it is checked against the refinement.
+module Main;
+
+fn safeDiv(n : Int, refined(d : Int | d /= 0)) -> Int { n + d }
+
+fn main() -> IO () { printInt (sum (map (safeDiv 10) [3 - 3])) }

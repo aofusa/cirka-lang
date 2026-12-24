@@ -1,0 +1,15 @@
+-- A missing `;` is reported where it goes: at the end of the item.
+import Data.List
+fn f() -> Int {
+  let x = 1
+  let y = 2;
+  x + y
+}
+
+-- The last item of a block of declarations needs no `;` (FEAT-0305).
+extern "C" {
+  fn p(Int) -> Int
+  fn q(Int) -> Int
+}
+
+data T { A; B }

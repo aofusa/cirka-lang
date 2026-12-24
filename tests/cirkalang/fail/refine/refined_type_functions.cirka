@@ -1,0 +1,47 @@
+-- syntax: legacy
+module Main
+
+-- A function on types that is not applied to all its parameters has the
+-- refinements of its body (review of BUG-0114): `Wrap nzOf` is a refined
+-- type, as `nzOf Int` is `{d : Int | d /= 0}`. Before, `dflt` at `Wrap
+-- nzOf` chose `impl Dflt (Wrap f)`, whose constraint `Dflt (f Int)` became
+-- `Dflt Int`, and the literal `0` chose `impl Num (Wrap f)` the same way:
+-- `MkWrap 0` was taken for a value whose field is not 0, and `divNZ 10 x`
+-- divided by zero with `verify` and `check`. Now the type that the
+-- constraint of `dflt` is about takes no such type (E1200), the literal
+-- does not choose an instance for it (E1263), and neither does a
+-- constraint written with it (E1263).
+
+trait Dflt t where
+  dflt : t
+
+impl Dflt Int where
+  dflt = 0
+
+data Wrap (f : Type -> Type) = MkWrap (f Int)
+
+impl {f : Type -> Type} -> Dflt (f Int) => Dflt (Wrap f) where
+  dflt = MkWrap dflt
+
+impl {f : Type -> Type} -> Num (f Int) => Num (Wrap f) where
+  a + b = a
+  a - b = a
+  a * b = a
+  negate a = a
+  fromInt n = MkWrap (fromInt n)
+
+nzOf : Type -> Type
+nzOf _ = {d : Int | d /= 0}
+
+w : Wrap nzOf
+w = dflt
+
+lit : Wrap nzOf
+lit = 0
+
+useW : Dflt (Wrap nzOf) => Int
+useW = 1
+
+main : IO ()
+main = case w of
+  MkWrap x => printInt (divNZ 10 x)

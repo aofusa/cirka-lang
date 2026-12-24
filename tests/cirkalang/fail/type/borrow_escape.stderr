@@ -1,8 +1,8 @@
 error[E1200]: type mismatch
- --> tests/cirkalang/fail/type/borrow_escape.cirka:9:27
+ --> tests/cirkalang/fail/type/borrow_escape.cirka:8:28
   |
-9 |   case borrow arr as a in pure a of
-  |                           ^^^^^^
+8 |   match (borrow arr as a { pure a }) {
+  |                            ^^^^^^
   = note: expected `Borrow (Unique (UArray Int)) r _`
   = note:    found `Borrow (Unique (UArray Int)) r (Ref (Unique (UArray Int)) r)`
   = note: the region `r` exists only inside the borrow or `withRegion` that binds it, so neither a reference into it nor a computation in it can be the result

@@ -1,0 +1,18 @@
+-- syntax: v2
+-- `ensures` names the result with a binder (FEAT-0306): a predicate that
+-- uses an undefined name for it is one error, with the binder to insert.
+fn next(x : Int) -> Int ensures (result > x) { x + 1 }
+
+fn same(x : Int) -> Int ensures (r => r == x) { x }
+
+-- The other uses of the name, in a lambda too, are labels of that error;
+-- an applied name is a function, not the result.
+fn below(xs : List Int) -> Int ensures (length (filter (\y => y <= result) xs) > 0 && result > 0) { 1 }
+
+fn sorted(xs : List Int) -> List Int ensures (isSorted result) { xs }
+
+-- A lambda starts with `\` (FEAT-0306): `x => e` in an expression, with
+-- `x` undefined, is one error.
+fn incAll(xs : List Int) -> List Int { map (x => x + 1) xs }
+
+fn addAll(xs : List (Int, Int)) -> List Int { map ((a, b) => a + b) xs }

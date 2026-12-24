@@ -1,0 +1,88 @@
+-- syntax: v2
+-- Preconditions cost nothing (FEAT-0305): this program compiles to the
+-- MIR and the LLVM IR of requires_v2_none.cirka, which is this program
+-- without its `requires` (line for line), with `--contracts=off` and,
+-- once they are proved, with `verify`.
+module Main;
+
+fn clamp(lo : Int, hi : Int, x : Int) -> Int
+  requires (lo <= hi)
+{
+  if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+
+-- The parameters named in another order.
+fn above(lo : Int, x : Int) -> Int
+  requires (x > lo)
+{
+  x - lo
+}
+
+total fn cap() -> Int { 4 }
+
+-- Without parameters.
+fn limit() -> Int
+  requires (cap > 0)
+{
+  100 - cap
+}
+
+-- The last parameter erased, or linear.
+fn pick(x : Int, erased n : Nat) -> Int
+  requires (x > 0)
+{
+  x
+}
+
+fn keep(n : Int, lin s : String) -> String
+  requires (n >= 0)
+{
+  s
+}
+
+-- Recursion passes the proof, which the termination check skips. (`k`
+-- is passed as it is: `Int` wraps, so `k + 1 >= 0` does not follow from
+-- `k >= 0`, BUG-0018.)
+total fn count(xs : List Int, k : Int) -> Int
+  requires (k >= 0)
+{
+  match xs { Nil => k; _ :: rest => count rest k + 1; }
+}
+
+-- A refinement written through a type alias, proved under the
+-- precondition (BUG-0082).
+fn nz() -> Type { refined(d : Int | d /= 0) }
+
+fn keepNZ(d : nz) -> Int { d }
+
+fn viaAlias(x : Int) -> Int
+  requires (x > 0)
+{
+  keepNZ x
+}
+
+-- A value given to `pure` where an `IO` of a refinement is expected,
+-- proved under the precondition (BUG-0080).
+fn readNZ(x : Int) -> IO nz
+  requires (x > 0)
+{
+  pure x
+}
+
+fn main() -> IO () {
+  do {
+    n <- readInt;
+    printInt (clamp 0 10 n);
+    printInt (sum (map (clamp 0 10) [n, 20]));
+    printInt limit;
+    printInt (pick 3 Z);
+    putStrLn (keep 1 "kept");
+    printInt (count [n, 2] 0);
+    printInt (above 1 5);
+    -- Proved by Z3 under the condition.
+    if (n >= 10) { printInt (clamp 10 n 5) } else { printInt 0 };
+    printInt (viaAlias 3);
+    r <- readNZ 4;
+    printInt r
+  }
+}

@@ -1,0 +1,17 @@
+module Main;
+
+-- BUG-0073: a refinement or a contract of a trait method cannot use a
+-- function either, wherever it is declared: the types of trait methods
+-- are checked before the types of functions (E1121).
+
+fn isPos(k : Int) -> Bool { k > 0 }
+
+trait Sized(a : Type) {
+  fn sz(x : a, refined(k : Int | isPos k)) -> Int;
+}
+
+impl Sized Int {
+  fn sz(x, k) { x + k }
+}
+
+fn main() -> IO () { printInt (sz 3 1) }

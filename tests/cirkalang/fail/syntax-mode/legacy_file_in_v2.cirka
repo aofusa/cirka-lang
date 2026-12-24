@@ -1,0 +1,10 @@
+-- syntax: v2
+-- A file in the legacy syntax read in the v2 syntax is one E1011
+-- (FEAT-0306).
+module Main
+
+twice : Int -> Int
+twice x = x + x
+
+main : IO ()
+main = printInt (twice 21)

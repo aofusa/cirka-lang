@@ -1,0 +1,13 @@
+-- A block is `let` bindings followed by its value.
+fn f() -> Int { }
+
+fn g() -> Int { 1; 2 }
+
+fn h() -> Int { 1, 2 }
+
+fn i() -> Int { x <- g; x }
+
+fn j() -> Int { let f y = y; f 1 }
+
+fn k() -> IO () { do { a <- ; b <- g; c <- ; pure () } }
+}

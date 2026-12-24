@@ -5,73 +5,67 @@
 -- C's (IEEE 754 double precision): `log 0.0` is minus infinity and
 -- `asin 2.0` is NaN; they never end the program. `sqrt`, `abs` and
 -- `truncate` are in the Prelude.
-module Std.Math
+module Std.Math;
 
-extern "C" link "m" where
-  sin : Float -> Float
-  cos : Float -> Float
-  tan : Float -> Float
-  asin : Float -> Float
-  acos : Float -> Float
-  atan : Float -> Float
+extern "C" link "m" {
+  fn sin(Float) -> Float;
+  fn cos(Float) -> Float;
+  fn tan(Float) -> Float;
+  fn asin(Float) -> Float;
+  fn acos(Float) -> Float;
+  fn atan(Float) -> Float;
   -- The angle of the point (x, y): `atan2 y x`, from -pi to pi.
-  atan2 : Float -> Float -> Float
-  sinh : Float -> Float
-  cosh : Float -> Float
-  tanh : Float -> Float
-  asinh : Float -> Float
-  acosh : Float -> Float
-  atanh : Float -> Float
-  exp : Float -> Float
-  exp2 : Float -> Float
+  fn atan2(Float, Float) -> Float;
+  fn sinh(Float) -> Float;
+  fn cosh(Float) -> Float;
+  fn tanh(Float) -> Float;
+  fn asinh(Float) -> Float;
+  fn acosh(Float) -> Float;
+  fn atanh(Float) -> Float;
+  fn exp(Float) -> Float;
+  fn exp2(Float) -> Float;
   -- `exp x - 1`, precise for small `x`.
-  expm1 : Float -> Float
-  log : Float -> Float
-  log2 : Float -> Float
-  log10 : Float -> Float
+  fn expm1(Float) -> Float;
+  fn log(Float) -> Float;
+  fn log2(Float) -> Float;
+  fn log10(Float) -> Float;
   -- `log (1 + x)`, precise for small `x`.
-  log1p : Float -> Float
-  pow : Float -> Float -> Float
-  cbrt : Float -> Float
+  fn log1p(Float) -> Float;
+  fn pow(Float, Float) -> Float;
+  fn cbrt(Float) -> Float;
   -- `sqrt (x * x + y * y)` without overflow.
-  hypot : Float -> Float -> Float
-  floor : Float -> Float
-  ceil : Float -> Float
+  fn hypot(Float, Float) -> Float;
+  fn floor(Float) -> Float;
+  fn ceil(Float) -> Float;
   -- To the nearest integer, halves away from zero.
-  round : Float -> Float
+  fn round(Float) -> Float;
   -- Towards zero (`truncate` gives an `Int`).
-  trunc : Float -> Float
+  fn trunc(Float) -> Float;
   -- The remainder of `x / y` with the sign of `x`.
-  fmod : Float -> Float -> Float
+  fn fmod(Float, Float) -> Float;
   -- `x * y + z` rounded once.
-  fma : Float -> Float -> Float -> Float
+  fn fma(Float, Float, Float) -> Float;
   -- `x` with the sign of `y`.
-  copysign : Float -> Float -> Float
-  fmin : Float -> Float -> Float
-  fmax : Float -> Float -> Float
+  fn copysign(Float, Float) -> Float;
+  fn fmin(Float, Float) -> Float;
+  fn fmax(Float, Float) -> Float;
+}
 
 -- The ratio of a circle's circumference to its diameter.
-pi : Float
-pi = 3.141592653589793
+fn pi() -> Float { 3.141592653589793 }
 
 -- Euler's number, `exp 1.0`.
-euler : Float
-euler = 2.718281828459045
+fn euler() -> Float { 2.718281828459045 }
 
 -- Positive infinity.
-infinity : Float
-infinity = 1.0 / 0.0
+fn infinity() -> Float { 1.0 / 0.0 }
 
 -- Not a number (`0.0 / 0.0`).
-nan : Float
-nan = 0.0 / 0.0
+fn nan() -> Float { 0.0 / 0.0 }
 
-isNaN : Float -> Bool
-isNaN x = x /= x
+fn isNaN(x : Float) -> Bool { x /= x }
 
-isInfinite : Float -> Bool
-isInfinite x = x == infinity || x == negate infinity
+fn isInfinite(x : Float) -> Bool { x == infinity || x == negate infinity }
 
 -- Neither NaN nor infinite.
-isFinite : Float -> Bool
-isFinite x = not (isNaN x) && not (isInfinite x)
+fn isFinite(x : Float) -> Bool { not (isNaN x) && not (isInfinite x) }

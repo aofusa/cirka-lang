@@ -1,0 +1,7 @@
+error[E1240]: a type is passed at runtime
+  --> tests/cirkalang/fail/type/impl_many_wildcard.cirka:10:11
+   |
+10 | impl[many a : _, Show a] Show (Box a) {
+   |           ^
+   = note: types do not exist at runtime
+   = help: declare it `implicit a : Type` or `erased a : Type`

@@ -44,6 +44,18 @@ impl std::fmt::Display for QName {
     }
 }
 
+/// The names that the parsers give to what a contract binds, which no
+/// source can write (`$`): the erased implicit parameter of a v2
+/// precondition `requires (p)` (`{0 requires$ : {u$ : () | p}}`, ADR-156),
+/// also the variable of the refinement that the legacy `requires p` and
+/// `invariant p` put on an unnamed parameter; the variable of that
+/// precondition's refinement; and the result that `ensures` refines
+/// (`{result$ : R | q result$}`). `cirka fmt` prints them back as
+/// contracts (FEAT-0306).
+pub const REQUIRES_VAR: &str = "requires$";
+pub const UNIT_VAR: &str = "u$";
+pub const RESULT_VAR: &str = "result$";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mult {
     Zero,
@@ -276,13 +288,30 @@ pub struct EffectDecl {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImplDecl {
-    /// Declared variables `{a : LType} ->` (spec-v0.0.3.md §2.4).
-    pub binders: Vec<(String, Span, Expr)>,
+    /// Declared variables, in order: `{a : LType} ->` (spec-v0.0.3.md
+    /// §2.4), `impl[implicit a : Type, erased n : Nat]` (FEAT-0305).
+    pub binders: Vec<ImplVar>,
     pub context: Vec<Expr>,
     /// `Trait arg1 ... argn`.
     pub head: Expr,
     /// `Clause` declarations.
     pub items: Vec<Decl>,
+}
+
+/// A variable that an `impl` declares.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImplVar {
+    pub name: String,
+    pub span: Span,
+    /// `erased` (0) or `many` (ω), only in the v2 syntax. `None`: `implicit`
+    /// in the v2 syntax, which is 0 (the resolver says so); in the legacy
+    /// syntax, by its sort, 0 for a type and ω for a value (spec-v0.0.6.md
+    /// §1.2).
+    pub mult: Option<Mult>,
+    /// Its sort. `None`: inferred, with multiplicity 0 (the variables of a
+    /// derived instance, like those that the legacy syntax binds
+    /// implicitly).
+    pub kind: Option<Expr>,
 }
 
 /// `(π x y : A)` in a data declaration's parameter list.
@@ -315,6 +344,11 @@ pub struct ConDecl {
     pub body: ConBody,
     /// `private`: only usable in its module (spec-v0.0.6.md §2).
     pub private: bool,
+    /// The type of the v2 constructor written as its fields (`MkBox a b;`),
+    /// which the parser makes (FEAT-0306): the help for an undefined name
+    /// says how to make it a parameter, and `cirka fmt` writes the
+    /// constructor as its fields again. It does not change the meaning.
+    pub from_fields: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

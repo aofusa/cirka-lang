@@ -1,6 +1,6 @@
 error[E1009]: `sized` is trusted outside the libraries
  --> tests/cirkalang/fail/type/trusted_outside_library.cirka:6:1
   |
-6 | trusted
+6 | trusted fn sized(n : Int) -> A.Array Int ensures (r => A.size r == n) { A.fromList [1] }
   | ^^^^^^^ only `lib/cirkalang` may assume what it does not prove
   = help: prove the contract, or check it at run time (`--contracts=check`)

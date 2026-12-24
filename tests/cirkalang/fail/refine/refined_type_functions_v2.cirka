@@ -1,0 +1,34 @@
+-- syntax: v2
+-- refined_type_functions.cirka in the v2 syntax (review of BUG-0114): `Wrap
+-- nzOf` is a refined type, which no instance is chosen for.
+module Main;
+
+trait Dflt(t : Type) { fn dflt() -> t; }
+
+impl Dflt Int { fn dflt() { 0 } }
+
+data Wrap(f : Type -> Type) { MkWrap (f Int); }
+
+impl[implicit f : Type -> Type, Dflt (f Int)] Dflt (Wrap f) { fn dflt() { MkWrap dflt } }
+
+impl[implicit f : Type -> Type, Num (f Int)] Num (Wrap f) {
+  fn (+)(a, b) { a }
+  fn (-)(a, b) { a }
+  fn (*)(a, b) { a }
+  fn negate(a) { a }
+  fn fromInt(n) { MkWrap (fromInt n) }
+}
+
+fn nzOf(a : Type) -> Type { refined(d : Int | d /= 0) }
+
+fn w() -> Wrap nzOf { dflt }
+
+fn lit() -> Wrap nzOf { 0 }
+
+fn useW[Dflt (Wrap nzOf)]() -> Int { 1 }
+
+fn main() -> IO () {
+  match w {
+    MkWrap x => printInt (divNZ 10 x);
+  }
+}

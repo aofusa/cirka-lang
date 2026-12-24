@@ -1,0 +1,4 @@
+module Main;
+
+-- A file of the v2 syntax is formatted, not converted (E1011).
+fn main() -> IO () { putStrLn "v2" }

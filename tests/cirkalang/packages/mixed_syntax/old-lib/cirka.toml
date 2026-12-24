@@ -1,0 +1,6 @@
+# In the legacy syntax (its `syntax` key), whatever `--syntax=` says for
+# the package being built.
+[package]
+name = "old-lib"
+edition = "0.1.0"
+syntax = "legacy"

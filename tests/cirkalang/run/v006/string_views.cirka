@@ -7,66 +7,79 @@
 -- so the loops stay loops over a string the compiler does not know (the
 -- length of a literal is a constant, FEAT-0097, and a loop over it would
 -- be unrolled, FEAT-0094).
-module Main
+module Main;
 
-import Data.String as S
-import Data.String (Str, toStr)
-import Std.IO as IO
+import Data.String as S;
+import Data.String (Str, toStr);
+import Std.IO as IO;
 
 -- The sum of the bytes from `k`.
-sumBytes : (v : Str) -> (k : Int) -> Int -> Int
-  requires 0 <= k
-sumBytes v k acc = if k >= S.length v then acc else sumBytes v (k + 1) (acc + S.index v k)
+fn sumBytes(v : Str, k : Int, refined(acc : Int | 0 <= k)) -> Int {
+  if (k >= S.length v) { acc } else { sumBytes v (k + 1) (acc + S.index v k) }
+}
 
 -- The same bytes from both ends.
-palindrome : (v : Str) -> (lo : Int) -> (hi : Int) -> Bool
-  requires 0 <= lo && hi < S.length v
-palindrome v lo hi =
-  if lo >= hi then True
-  else if S.index v lo == S.index v hi then palindrome v (lo + 1) (hi - 1)
-  else False
+fn palindrome(v : Str, lo : Int, refined(hi : Int | 0 <= lo && hi < S.length v)) -> Bool {
+  if (lo >= hi) {
+    True
+  } else if (S.index v lo == S.index v hi) {
+    palindrome v (lo + 1) (hi - 1)
+  } else {
+    False
+  }
+}
 
-isPalindrome : Str -> Bool
-isPalindrome v = palindrome v 0 (S.length v - 1)
+fn isPalindrome(v : Str) -> Bool { palindrome v 0 (S.length v - 1) }
 
-digit : Int -> Int
-digit b = b - 48
+fn digit(b : Int) -> Int { b - 48 }
 
 -- The year of a date "yyyy-mm-dd": its first four bytes.
-year : Str -> Maybe Int
-year v =
-  if S.length v < 4 then Nothing
-  else
-    let y = S.take 4 v in
-    Just (digit (S.index y 0) * 1000 + digit (S.index y 1) * 100 + digit (S.index y 2) * 10 + digit (S.index y 3))
+fn year(v : Str) -> Maybe Int {
+  if (S.length v < 4) {
+    Nothing
+  } else {
+    let y = S.take 4 v;
+    Just
+      (digit (S.index y 0)
+        * 1000
+        + digit (S.index y 1)
+        * 100
+        + digit (S.index y 2)
+        * 10
+        + digit (S.index y 3))
+  }
+}
 
 -- The day: bytes 8 and 9.
-day : Str -> Maybe Int
-day v =
-  if S.length v < 10 then Nothing
-  else
-    let d = S.slice v 8 10 in
+fn day(v : Str) -> Maybe Int {
+  if (S.length v < 10) {
+    Nothing
+  } else {
+    let d = S.slice v 8 10;
     Just (digit (S.index d 0) * 10 + digit (S.index d 1))
+  }
+}
 
 -- The byte `k` after the first `n`.
-afterPrefix : (n : Int) -> (k : Int) -> (v : Str) -> Int
-  requires 0 <= n && 0 <= k && k < S.length v - n
-afterPrefix n k v = S.index (S.drop n v) k
+fn afterPrefix(n : Int, k : Int, refined(v : Str | 0 <= n && 0 <= k && k < S.length v - n)) -> Int {
+  S.index (S.drop n v) k
+}
 
-views : Str -> IO ()
-views text = do
-  printInt (sumBytes text 0 0)
-  print (map isPalindrome (S.words text))
-  let date = S.slice text 14 24
-  print (S.fromStr date, year date, day date)
-  print (year (S.take 3 date), day (S.drop 1 date))
-  let w = S.drop 8 text
-  print (S.fromStr w, if 3 < S.length w - 2 then afterPrefix 2 3 w else 0)
+fn views(text : Str) -> IO () do {
+  printInt (sumBytes text 0 0);
+  print (map isPalindrome (S.words text));
+  let date = S.slice text 14 24;
+  print (S.fromStr date, year date, day date);
+  print (year (S.take 3 date), day (S.drop 1 date));
+  let w = S.drop 8 text;
+  print (S.fromStr w, if (3 < S.length w - 2) { afterPrefix 2 3 w } else { 0 });
   print (S.byteAt text 2, S.length (S.slice text 26 100), S.length (S.take (negate 1) text))
+}
 
-main : IO ()
-main = do
-  line <- IO.getLine
-  case line of
-    Nothing => putStrLn "no input"
-    Just s => views (toStr s)
+fn main() -> IO () do {
+  line <- IO.getLine;
+  match line {
+    Nothing => putStrLn "no input";
+    Just s => views (toStr s);
+  }
+}

@@ -1,0 +1,7 @@
+running 4 tests
+test Main "data types and traits" ... ok
+test Main "a match on a tuple of lists" ... ok
+test Main "a borrow gives the array back" ... ok
+test Main "an effect handled with state" ... ok
+
+test result: ok. 4 passed; 0 failed; 0 filtered out

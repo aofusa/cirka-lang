@@ -1,15 +1,14 @@
-module Main
+module Main;
 
 -- `b` may be negative, so it is not a measure.
-total
-gcd : Int -> Int -> Int
-gcd a 0 = a
-gcd a b = gcd b (a % b) decreasing b
+total fn gcd(a : Int, b : Int) -> Int decreasing (b) {
+  match b {
+    0 => a;
+    b => gcd b (a % b);
+  }
+}
 
 -- Nothing decreases.
-total
-grow : Int -> Int
-grow n = if n >= 100 then n else grow (n - 1)
+total fn grow(n : Int) -> Int { if (n >= 100) { n } else { grow (n - 1) } }
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

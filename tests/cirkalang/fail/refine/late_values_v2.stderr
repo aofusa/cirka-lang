@@ -1,0 +1,6 @@
+error[E0501]: the refinement `(3 - 3) /= 0` does not hold
+ --> tests/cirkalang/fail/refine/late_values_v2.cirka:9:55
+  |
+9 | fn main() -> IO () { printInt (sum (map (safeDiv 10) [3 - 3])) }
+  |                                                       ^^^^^ in `Main.main`
+  = note: it evaluates to `False`

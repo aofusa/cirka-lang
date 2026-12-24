@@ -1,0 +1,13 @@
+module Main;
+
+-- `===` binds looser than operators and tighter than `->`.
+fn plusZero(n : Nat, p : plus n Z + 0 === n) -> n === n { rewrite p { Refl } }
+
+fn f(xs : List Int) -> Either (null xs === True) (null xs === False) {
+  with null xs {
+    True => Left Refl;
+    False => Right Refl;
+  }
+}
+
+fn g() -> Int { let x : Int = 1; x }

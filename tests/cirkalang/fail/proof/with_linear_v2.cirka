@@ -1,0 +1,12 @@
+-- syntax: v2
+-- proof/with_linear.cirka in the v2 syntax (BUG-0122): E1252 says
+-- `match`.
+module Main;
+
+data Token -> LType { MkToken; }
+
+fn consume(lin t : Token) -> Int {
+  with t { MkToken => 1; }
+}
+
+fn main() -> IO () { pure () }

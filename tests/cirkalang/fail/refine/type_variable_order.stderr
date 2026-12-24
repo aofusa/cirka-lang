@@ -1,0 +1,20 @@
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/type_variable_order.cirka:17:21
+   |
+17 | joined = append nzs ints
+   |                     ^^^^
+   = note: expected `List {d : Int | d /= 0}`
+   = note:    found `List Int`
+   = note: a refinement inside the argument of `List` cannot be added without checking the elements
+   = note: the refined type there is what a type variable was solved to before this value was checked: by an earlier value, or by the type that the result is used at
+   = help: if the refinement is not wanted there, give the refined value a type without it, `(e : T)`, or give first the value without it
+   = help: check the elements one by one: `map` over the list a function whose result has the refinement, or take the list apart with `case`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/type_variable_order.cirka:20:30
+   |
+20 | picked c = length (if c then ints else nzs)
+   |                              ^^^^
+   = note: expected `List {d : Int | d /= 0}`
+   = note:    found `List Int`
+   = note: a refinement inside the argument of `List` cannot be added without checking the elements
+   = help: check the elements one by one: `map` over the list a function whose result has the refinement, or take the list apart with `case`

@@ -1,0 +1,44 @@
+-- syntax: legacy
+module Main
+
+import Std.Thread
+
+-- `Send` follows from the structure of the type (spec-v0.0.5.md §1.1): no
+-- instance is chosen and it has no methods, so the type that it is about
+-- keeps its refinements (review of BUG-0081). `MVar`, `Chan` and `Mutex`
+-- of refined values are made with `newMVar`, `newEmptyMVar`, `newChan`
+-- and `newMutex`, and every value put into them is checked against the
+-- refinement (here proved). Before, the type of `Send a` was base-only like
+-- that of any trait constraint, and these were E1200 (the containers are
+-- invariant).
+
+nz : Type
+nz = {d : Int | d /= 0}
+
+takeDiv : MVar nz -> IO ()
+takeDiv m = do
+  d <- takeMVar m
+  printInt (divNZ 100 d)
+
+recvDiv : Chan nz -> IO ()
+recvDiv c = do
+  d <- recv c
+  printInt (divNZ 100 d)
+
+readDiv : Mutex nz -> IO ()
+readDiv x = do
+  d <- readMutex x
+  printInt (divNZ 100 d)
+
+main : IO ()
+main = do
+  m <- newMVar 5
+  takeDiv m
+  e <- newEmptyMVar
+  putMVar e 4
+  takeDiv e
+  c <- newChan
+  send c 2
+  recvDiv c
+  x <- newMutex 10
+  readDiv x

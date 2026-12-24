@@ -1,13 +1,15 @@
-module Main
+module Main;
 
-trait T a where
-  t : a -> Int
+trait T(a) {
+  fn t(a) -> Int;
+}
 
-impl T Int where
-  t _ = 1
+impl T Int {
+  fn t(_) { 1 }
+}
 
-impl T a where
-  t _ = 2
+impl[erased a : _] T a {
+  fn t(_) { 2 }
+}
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

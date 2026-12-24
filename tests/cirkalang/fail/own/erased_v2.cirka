@@ -1,0 +1,8 @@
+-- syntax: v2
+-- own/erased.cirka in the v2 syntax (BUG-0122): the note and the help of
+-- E0304 name `erased`, `many` and `lin`, not multiplicities.
+module Main;
+
+fn bad(erased n : Int) -> Int { n + 1 }
+
+fn main() -> IO () { pure () }

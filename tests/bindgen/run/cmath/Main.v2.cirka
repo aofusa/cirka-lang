@@ -1,0 +1,22 @@
+-- syntax: v2
+-- Main.cirka in the v2 syntax (FEAT-0306), with the module Cmath that
+-- `cirka bindgen --syntax=v2 cmath.h` writes: it prints what Main.cirka
+-- prints with the legacy module.
+module Main;
+
+import Foreign;
+import Cmath;
+
+fn main() -> IO () do {
+  print (fromCDouble (Cmath.sqrt (MkCDouble 2.0)));
+  print (fromCDouble (Cmath.pow (MkCDouble 2.0) (MkCDouble 10.0)));
+  print (fromCDouble (Cmath.floor (MkCDouble (0.0 - 1.5))));
+  x <- ldexp (MkCDouble 1.0) (MkCInt 10);
+  print (fromCDouble x);
+  e <- mallocBytes 4;
+  m <- frexp (MkCDouble 8.0) e;
+  k <- peekInt32 e 0;
+  freeBytes e;
+  print (fromCDouble m);
+  print k
+}

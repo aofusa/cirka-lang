@@ -1,0 +1,27 @@
+-- syntax: legacy
+-- A measure decreases where the preconditions of the function and the
+-- refinements of its parameters hold (open item 25): `n >= 0` and `n /= 0`
+-- make `n` a measure of `count`, given (`steps`) or found, as they make
+-- the precondition of the recursive call hold. A measure that does not
+-- decrease still fails (verify/fail/measure_preconditions).
+module Main
+
+total
+count : (n : Int) -> Int
+  requires n >= 0
+count n = if n == 0 then 0 else 1 + count (n - 1)
+
+total
+down : {n : Int | n >= 0} -> Int
+down n = if n == 0 then 0 else 2 + down (n - 1)
+
+total
+steps : (n : Int) -> Int -> Int
+  requires n >= 0
+steps n acc = if n == 0 then acc else steps (n - 1) (acc + 3) decreasing n
+
+main : IO ()
+main = do
+  printInt (count 5)
+  printInt (down 3)
+  printInt (steps 4 0)

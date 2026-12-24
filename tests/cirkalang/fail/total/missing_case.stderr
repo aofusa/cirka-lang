@@ -1,7 +1,7 @@
 error[E1230]: patterns are not exhaustive
- --> tests/cirkalang/fail/total/missing_case.cirka:5:1
+ --> tests/cirkalang/fail/total/missing_case.cirka:5:3
   |
-5 | pred : Nat -> Nat
-  | ^^^^
-  = note: missing case: `pred Z`
-  = help: add a clause for the missing case (use `panic` for impossible cases), or declare the function `partial`
+5 |   match x0 {
+  |   ^^^^^^^^^^
+  = note: missing case: `Z`
+  = help: add an alternative for it, `Z => …;` (use `panic` if it cannot happen), or declare the function `partial`: `partial fn pred(…)`

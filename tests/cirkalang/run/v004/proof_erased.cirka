@@ -1,33 +1,33 @@
-module Main
+module Main;
 
 -- With proofs (spec-v0.0.4.md §2.4): the generated code is the same as
 -- proof_none.cirka, which has none.
 
-data Box : (0 n : Nat) -> Type where
-  MkBox : Int -> Box n
+data Box -> (erased n : Nat) -> Type {
+  MkBox : [implicit n : _] -> Int -> Box n;
+}
 
-total
-plusZ : (n : Nat) -> plus n Z = n
-plusZ Z = Refl
-plusZ (S k) = cong S (plusZ k)
+total fn plusZ(n : Nat) -> plus n Z === n {
+  match n {
+    Z => Refl;
+    S k => cong S (plusZ k);
+  }
+}
 
-grow : (0 n : Nat) -> Box (plus n Z) -> Box n
-grow n b = rewrite sym (plusZ n) in b
+fn grow(erased n : Nat, b : Box (plus n Z)) -> Box n { rewrite sym (plusZ n) { b } }
 
-total
-nonZero : Int -> Bool
-nonZero d = not (primEqInt d 0)
+total fn nonZero(d : Int) -> Bool { not (primEqInt d 0) }
 
 -- The divisor is not zero.
-safeDiv : Int -> (d : Int) -> (0 prf : So (nonZero d)) -> Int
-safeDiv n d prf = n / d
+fn safeDiv(n : Int, d : Int, erased prf : So (nonZero d)) -> Int { n / d }
 
 -- A refinement (spec-v0.0.4.md §3), decided by evaluation here.
-twice : {x : Int | x > 0} -> Int
-twice x = x + x
+fn twice(refined(x : Int | x > 0)) -> Int { x + x }
 
-unbox : Box n -> Int
-unbox (MkBox x) = x
+fn unbox[implicit n : _](x0 : Box n) -> Int {
+  match x0 {
+    MkBox x => x;
+  }
+}
 
-main : IO ()
-main = printInt (unbox (grow (S Z) (MkBox (safeDiv (twice 42) 2 Oh))))
+fn main() -> IO () { printInt (unbox (grow (S Z) (MkBox (safeDiv (twice 42) 2 Oh)))) }

@@ -420,7 +420,7 @@ impl Elab<'_> {
             )
             .with_note(format!(
                 "its type `{}` has a `Release` implementation but no `Drop` implementation",
-                self.show(cx, xty)
+                self.show(span, cx, xty)
             ))
             .with_help("use it on every path, or release it explicitly in an action with `release`")
         } else {
@@ -431,7 +431,7 @@ impl Elab<'_> {
             )
             .with_note(format!(
                 "its type `{}` has no `Drop` or `Release` implementation",
-                self.show(cx, xty)
+                self.show(span, cx, xty)
             ))
             .with_help("consume it by pattern matching or by passing it to a function")
         };

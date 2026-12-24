@@ -1,0 +1,97 @@
+-- syntax: v2
+-- v2-only: v2 desugarings (data/trait/impl blocks, multi-column match, named-region borrow)
+-- Every test runs with the leak check (`CIRKA_LEAK_CHECK=1`), so a test that
+-- passes freed what it allocated (FEAT-0306): lists and closures, a match
+-- on a tuple of variables, a unique array read through a borrow that names
+-- its region, and an effect whose operation has a labelled argument.
+module Main;
+
+import Data.Array as A;
+import Data.Borrow;
+import Std.Effect;
+
+data Shape { Circle Int; Rect Int Int; }
+
+trait Describe(a : Type) {
+  fn describe(x : a) -> String;
+}
+
+impl Describe Shape {
+  fn describe(s) {
+    match s {
+      Circle _ => "circle";
+      Rect _ _ => "rectangle";
+    }
+  }
+}
+
+fn zipWith[implicit a : Type, implicit b : Type, implicit c : Type](
+  f : a -> b -> c,
+  xs : List a,
+  ys : List b
+) -> List c {
+  match (xs, ys) {
+    (x :: xt, y :: yt) => f x y :: zipWith f xt yt;
+    _ => Nil;
+  }
+}
+
+fn sumFrom[implicit r : Region](
+  a : Ref (Unique (A.Array Int)) r,
+  i : Int,
+  n : Int,
+  acc : Int
+) -> Borrow (Unique (A.Array Int)) r Int {
+  if (i >= n) {
+    pure acc
+  } else do {
+    x <- A.readB a i;
+    sumFrom a (i + 1) n (acc + x)
+  }
+}
+
+fn sumAll(lin arr : Unique (A.Array Int)) -> (Unique (A.Array Int), Int) {
+  borrow arr as a in r do {
+    n <- (A.lengthB a : Borrow (Unique (A.Array Int)) r Int);
+    sumFrom a 0 n 0
+  }
+}
+
+effect Counter {
+  fn tick(by : Int) -> ();
+}
+
+fn countdown[implicit es : List Type, Has Counter es](n : Int) -> Eff es () {
+  if (n == 0) {
+    pure ()
+  } else do {
+    tick n;
+    countdown (n - 1)
+  }
+}
+
+fn counting[implicit es : List Type, implicit a : Type, Has (State Int) es](
+  m : Eff (Counter :: es) a
+) -> Eff es a {
+  handleWith (\cx => MkCounter (\n => runIn cx (modify (\s => s + n)))) m
+}
+
+test "data types and traits" do {
+  let shapes = [Circle 1, Rect 2 3];
+  assert (map describe shapes == ["circle", "rectangle"]) "describe"
+}
+
+test "a match on a tuple of lists" {
+  assertEqInt (sum (zipWith (\x, y => x * y) [1, 2, 3] [4, 5, 6, 7])) 32
+}
+
+test "a borrow gives the array back" {
+  match sumAll (A.fromListU [10, 20, 30]) {
+    (b, s) => assertEqInt (s * 10 + A.size (freeze b)) 603;
+  }
+}
+
+test "an effect handled with state" do {
+  r <- runEff (runState 0 (counting (countdown 10)));
+  assertEqInt (snd r) 55
+}

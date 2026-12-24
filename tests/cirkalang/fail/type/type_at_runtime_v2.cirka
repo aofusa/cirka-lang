@@ -1,0 +1,10 @@
+-- syntax: v2
+-- Types do not exist at run time (BUG-0076): an implicit parameter given
+-- at run time (`many`) whose sort is a variable cannot be given a type.
+module Main;
+
+data P(k : Type, a : k) { MkP; }
+
+fn f[implicit k : Type, many a : k](p : P k a) -> Int { 1 }
+
+fn main() -> IO () { printInt (f (MkP : P Type Int)) }

@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A cyclic graph in a region (spec-v0.0.3.md §3): nodes refer to each
 -- other through handles, which are not reference counted, and the whole
 -- graph is freed when `withRegion` ends (no leak, no cycle collector).

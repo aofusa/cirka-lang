@@ -1,5 +1,5 @@
-error[E1004]: `mutual` is not supported in CirkaLang v0.0.7
- --> reserved.cirka:1:1
+error[E1004]: `mutual` is not supported in CirkaLang v0.1.0
+ --> reserved.cirka:2:1
   |
-1 | mutual
+2 | mutual
   | ^^^^^^ reserved for a later version

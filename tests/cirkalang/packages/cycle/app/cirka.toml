@@ -1,6 +1,6 @@
 [package]
 name = "app"
-edition = "0.0.7"
+edition = "0.1.0"
 
 [dependencies]
 lib-a = { path = "../lib-a" }

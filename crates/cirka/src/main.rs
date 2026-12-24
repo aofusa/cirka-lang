@@ -6,9 +6,15 @@ const USAGE: &str =
     "usage: cirka <build|run|check|test> [options] FILE.cirka | DIR (with cirka.toml) | FILE.core
   --dump=rn,tt also writes the resolved program and the elaborated TT
   --time-passes prints how long each stage takes
+  --error-format=human|json writes the diagnostics as text (default) or as JSON lines on stderr
   --extern-items=all also checks the items of extern blocks that the program does not use
+  --syntax=legacy|v2 chooses the syntax of the program's own modules, over `syntax` in its
+       cirka.toml (default: that key, else v2); dependencies keep theirs
   test [--filter=S] runs the `test` declarations, each in its own process
-       cirka bindgen [options] HEADER.h [-o FILE.cirka] (extern declarations for a C header)";
+       cirka bindgen [options] HEADER.h [-o FILE.cirka] (extern declarations for a C header,
+       in the syntax of --syntax=legacy|v2, default v2 as for programs)
+       cirka fmt [--check] [--stdout] [--to-v2] [FILES...] (writes the v2 syntax in its canonical
+       form; --to-v2 converts the legacy syntax to it)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -16,8 +22,20 @@ fn main() -> ExitCode {
         println!("CirkaLang v{}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
+    if args.first().is_some_and(|a| a == "fmt") {
+        return cirka::fmt::main(&args[1..]);
+    }
     if args.first().is_some_and(|a| a == "bindgen") {
-        return cirka_bindgen::cli::main("cirka", &args[1..], cirka_bindgen::Lang::Cirka);
+        // Without `--syntax=`, the compiler's default syntax (FEAT-0306);
+        // the v2 syntax in the canonical form of `cirka fmt` (open item 32
+        // of 12-cirkalang.md §9.1).
+        return cirka_bindgen::cli::main_with_format(
+            "cirka",
+            &args[1..],
+            cirka_bindgen::Lang::Cirka,
+            cirka::bindgen_syntax(),
+            Some(cirka::format_bindgen_v2),
+        );
     }
     cirka_driver::cli::main("cirka", USAGE, &cirka::frontend)
 }

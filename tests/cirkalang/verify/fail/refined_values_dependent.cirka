@@ -1,0 +1,36 @@
+module Main;
+
+import Data.Array as A;
+
+-- Function values whose refinements mention their earlier parameters,
+-- used at types without them (review of FEAT-0306): each use must show
+-- the refinement about the parameter it names. None of it holds here.
+
+-- The refinement of the third parameter is about the second, `d` (the
+-- type it is used at refines the first).
+fn g(n : Int, d : Int, refined(x : Int | d /= 0)) -> Int { divNZ n d }
+
+fn app3(h : refined(n : Int | n /= 0) -> Int -> Int -> Int, k : Int) -> Int { h 5 k 7 }
+
+fn third(k : Int) -> Int { app3 g k }
+
+-- An index and its array, given unapplied.
+fn lookup2(get : A.Array Int -> Int -> Int, arr : A.Array Int, i : Int) -> Int { get arr i }
+
+fn firstOf(arr : A.Array Int) -> Int { lookup2 A.index arr 0 }
+
+-- A precondition (`requires`) about the earlier parameters.
+fn clamp(lo : Int, hi : Int, refined(x : Int | lo <= hi)) -> Int {
+  if (x < lo) { lo } else if (x > hi) { hi } else { x }
+}
+
+fn apply3(h : Int -> Int -> Int -> Int) -> Int { h 0 10 5 }
+
+fn clamped() -> Int { apply3 clamp }
+
+-- A result about the parameter.
+fn neg(x : Int) -> Int { 0 - x }
+
+total fn above() -> (x : Int) -> refined(r : Int | r > x) { neg }
+
+fn main() -> IO () { printInt 0 }

@@ -1,0 +1,78 @@
+-- syntax: legacy
+module Main
+
+-- Refinements inside the arguments of data types and `IO` (BUG-0080): a
+-- refinement is forgotten where the values are taken out (`List`, `Maybe`,
+-- `IO`), added where values are given (`Pred`, contravariant), and added
+-- inside `List` and `IO` by checking the values one by one: the elements
+-- of a list literal, and the value given to `pure`. The type variable `a`
+-- of `choose`, which the refined result of `pos` gives, is the refined
+-- type, which the literal's elements are checked against. `always n` is a
+-- `Pred Int` used as a `Pred nz` as it is (`n` is not checked),
+-- `append ints nzs` is a `List Int` (the first value decides the type
+-- variable: `append nzs ints` is E1200, fail/refine/type_variable_order),
+-- and `pure nzs` is a `myIO (List Int)`, through an alias of `IO`.
+nzs : List ({d : Int | d /= 0})
+nzs = [1, 2, 3]
+
+sumAll : List Int -> Int
+sumAll xs = sum xs
+
+orZero : Maybe Int -> Int
+orZero Nothing = 0
+orZero (Just x) = x
+
+nzMaybe : Maybe ({d : Int | d /= 0})
+nzMaybe = Just 4
+
+readNZ : IO ({d : Int | d /= 0})
+readNZ = pure 5
+
+readAny : IO Int
+readAny = readNZ
+
+data Pred a = MkPred (a -> Bool)
+
+holds : Pred a -> a -> Bool
+holds (MkPred p) x = p x
+
+big : Pred Int
+big = MkPred (\x => x > 10)
+
+bigNZ : Pred ({d : Int | d /= 0})
+bigNZ = big
+
+pos : Int -> {r : Int | r > 0}
+pos x = if x > 0 then 1 else 2
+
+choose : (Int -> a) -> List a -> a
+choose h Nil = h 0
+choose h (y :: _) = y
+
+always : a -> Pred a
+always x = MkPred (\y => True)
+
+anyNZ : Int -> Pred ({d : Int | d /= 0})
+anyNZ n = always n
+
+ints : List Int
+ints = [0, 5]
+
+myIO : Type -> Type
+myIO a = IO a
+
+readInts : myIO (List Int)
+readInts = pure nzs
+
+main : IO ()
+main = do
+  printInt (sumAll nzs)
+  printInt (orZero nzMaybe)
+  n <- readAny
+  printInt n
+  printInt (if holds bigNZ 30 then 1 else 0)
+  printInt (divNZ 100 (choose pos [1, 2]))
+  printInt (if holds (anyNZ 0) 7 then 1 else 0)
+  printInt (length (append ints nzs))
+  ys <- readInts
+  printInt (length ys)

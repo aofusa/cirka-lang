@@ -1,0 +1,18 @@
+error[E1002]: expected `)`, found `=`
+ --> predicate_equals.cirka:3:34
+  |
+3 | fn f(x : Int) -> Int requires (x = 0) { x }
+  |                                  ^ expected `)`
+  = help: compare values with `==`: `x == 0`
+error[E1002]: expected `)`, found `=`
+ --> predicate_equals.cirka:6:9
+  |
+6 |   if (x = 1) { 2 } else { 3 }
+  |         ^ expected `)`
+  = help: compare values with `==`: `x == 1`
+error[E1002]: expected `{` or `;`, found `=`
+ --> predicate_equals.cirka:9:34
+  |
+9 | fn plusZero(n : Nat) -> plus n Z = n { Refl }
+  |                                  ^ expected `{` or `;`
+  = help: propositional equality is `===`; `=` only defines and binds

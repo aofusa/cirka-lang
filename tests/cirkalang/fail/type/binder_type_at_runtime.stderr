@@ -1,0 +1,7 @@
+error[E1240]: a type is passed at runtime
+ --> tests/cirkalang/fail/type/binder_type_at_runtime.cirka:6:9
+  |
+6 | g : ((ω a : Type) -> a -> a) -> Int
+  |         ^
+  = note: types do not exist at runtime
+  = help: give the binder multiplicity 0 (or leave it out)

@@ -1,21 +1,21 @@
-module Main
+module Main;
 
 -- proof_erased.cirka without its proofs.
 
-data Box : (0 n : Nat) -> Type where
-  MkBox : Int -> Box n
+data Box -> (erased n : Nat) -> Type {
+  MkBox : [implicit n : _] -> Int -> Box n;
+}
 
-grow : (0 n : Nat) -> Box n -> Box n
-grow n b = b
+fn grow(erased n : Nat, b : Box n) -> Box n { b }
 
-safeDiv : Int -> Int -> Int
-safeDiv n d = n / d
+fn safeDiv(n : Int, d : Int) -> Int { n / d }
 
-twice : Int -> Int
-twice x = x + x
+fn twice(x : Int) -> Int { x + x }
 
-unbox : Box n -> Int
-unbox (MkBox x) = x
+fn unbox[implicit n : _](x0 : Box n) -> Int {
+  match x0 {
+    MkBox x => x;
+  }
+}
 
-main : IO ()
-main = printInt (unbox (grow (S Z) (MkBox (safeDiv (twice 42) 2))))
+fn main() -> IO () { printInt (unbox (grow (S Z) (MkBox (safeDiv (twice 42) 2)))) }

@@ -4,19 +4,26 @@
 -- and the dictionary of `Has` are specialized away, and the handler is
 -- inlined into the loop (effect_direct.cirka calls the same code
 -- directly): no more allocations, instructions or reference counts.
-module Main
+module Main;
 
-import Std.Effect
+import Std.Effect;
 
-effect Sink where
-  emit : Int -> ()
+effect Sink {
+  fn emit(Int) -> ();
+}
 
-loop : Has Sink es => Int -> Int -> Eff es Int
-loop i acc = if i == 0 then pure acc else do
-  emit i
-  loop (i - 1) (acc + i)
+fn loop[implicit es : _, Has Sink es](i : Int, acc : Int) -> Eff es Int {
+  if (i == 0) {
+    pure acc
+  } else do {
+    emit i;
+    loop (i - 1) (acc + i)
+  }
+}
 
-main : IO ()
-main = do
-  r <- runEff (handle (MkSink (\x => if x % 25000 == 0 then print x else pure ())) (loop 100000 0))
+fn main() -> IO () do {
+  r <-
+    runEff
+      (handle (MkSink (\x => if (x % 25000 == 0) { print x } else { pure () })) (loop 100000 0));
   print r
+}

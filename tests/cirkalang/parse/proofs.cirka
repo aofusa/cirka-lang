@@ -1,3 +1,4 @@
+-- syntax: legacy
 module Main
 
 -- `=` binds looser than operators and tighter than `->`.

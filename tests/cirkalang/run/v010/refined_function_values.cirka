@@ -1,0 +1,29 @@
+-- syntax: legacy
+module Main
+
+import Data.Array as A
+
+-- Function values used at types with other refinements (BUG-0074), which
+-- they meet without Z3: the refinements agree, or evaluate to `True`.
+
+-- The literals get the refinement of the parameter of `divNZ 10`.
+lits : List Int
+lits = map (divNZ 10) [1, 2]
+
+refinedElems : List ({d : Int | d /= 0}) -> List Int
+refinedElems ys = map (divNZ 10) ys
+
+-- A precondition (`requires`) on parameters given here (`0 <= 10`).
+clamp : (lo : Int) -> (hi : Int) -> (x : Int) -> Int
+  requires lo <= hi
+clamp lo hi x = if x < lo then lo else if x > hi then hi else x
+
+sq : (n : Int) -> {i : Int | 0 <= i && i < n} -> Int
+sq n i = i * i
+
+main : IO ()
+main = do
+  printInt (sum lits)
+  printInt (sum (refinedElems [5, -5]))
+  printInt (sum (map (clamp 0 10) [20, -3]))
+  printInt (A.size (A.generate 4 (sq 4)))

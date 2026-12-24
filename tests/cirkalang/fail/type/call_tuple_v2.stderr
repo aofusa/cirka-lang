@@ -1,0 +1,74 @@
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/type/call_tuple_v2.cirka:29:18
+   |
+29 |     printInt (add(1, 2));
+   |                  ^^^^^^ one argument: a tuple
+   = note: expected `Int`
+   = note:    found `Pair Int Int`
+   = note: `add(1, 2)` applies `add` to one tuple; a function takes its arguments one at a time
+   = help: apply it to each argument in turn: `add 1 2`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/type/call_tuple_v2.cirka:30:34
+   |
+30 |     printInt (add3(1, 2 + 3, add3(-1, length [1], 3)));
+   |                                  ^^^^^^^^^^^^^^^^^^^ one argument: a tuple
+   = note: expected `Int`
+   = note:    found `Pair Int (Pair Int Int)`
+   = note: `add3(-1, length [1], 3)` applies `add3` to one tuple; a function takes its arguments one at a time
+   = help: apply it to each argument in turn: `add3 (-1) (length [1]) 3`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/type/call_tuple_v2.cirka:30:19
+   |
+30 |     printInt (add3(1, 2 + 3, add3(-1, length [1], 3)));
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ one argument: a tuple
+   = note: expected `Int`
+   = note:    found `Pair Int (Pair Int Int)`
+   = note: `add3(1, 2 + 3, add3(-1, length [1], 3))` applies `add3` to one tuple; a function takes its arguments one at a time
+   = help: apply it to each argument in turn: `add3 1 (2 + 3) (add3 (-1) (length [1]) 3)`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/type/call_tuple_v2.cirka:31:22
+   |
+31 |     printInt (add(1, True));
+   |                      ^^^^
+   = note: expected `Int`
+   = note:    found `Bool`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/type/call_tuple_v2.cirka:31:18
+   |
+31 |     printInt (add(1, True));
+   |                  ^^^^^^^^^ one argument: a tuple
+   = note: expected `Int`
+   = note: `add(1, True)` applies `add` to one tuple; a function takes its arguments one at a time
+   = help: apply it to each argument in turn: `add 1 True`
+error[E1204]: too many arguments, or a value that is not a function is applied
+  --> tests/cirkalang/fail/type/call_tuple_v2.cirka:33:19
+   |
+33 |     printInt (zero());
+   |               ---- this has type `Int`
+   |                   ^^
+   = help: `zero` takes no arguments: write `zero`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/type/call_tuple_v2.cirka:35:17
+   |
+35 |     printInt (h3(1, Type, Int));
+   |                 ^^^^^^^^^^^^^^ one argument: a tuple
+   = note: expected `Int`
+   = note:    found `Pair Int (Pair Type Type)`
+   = note: `h3(1, Type, Int)` applies `h3` to one tuple; a function takes its arguments one at a time
+   = help: apply it to each argument in turn: `h3 1 Type Int`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/type/call_tuple_v2.cirka:36:22
+   |
+36 |     printInt (applyF(safeDiv 10, 5));
+   |                      ^^^^^^^^^^
+   = note: expected `Int -> Int`
+   = note:    found `(d : Int) -> {requires d /= 0} -> Int`
+   = help: `safeDiv 10` is a value only once `d`, which its precondition `d /= 0` names, is given: take `d` with a lambda, `\d => safeDiv 10 d` (12-cirkalang.md §9.1)
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/type/call_tuple_v2.cirka:36:21
+   |
+36 |     printInt (applyF(safeDiv 10, 5));
+   |                     ^^^^^^^^^^^^^^^ one argument: a tuple
+   = note: expected `Int -> Int`
+   = note: `applyF(safeDiv 10, 5)` applies `applyF` to one tuple; a function takes its arguments one at a time
+   = help: apply it to each argument in turn: `applyF (safeDiv 10) 5`

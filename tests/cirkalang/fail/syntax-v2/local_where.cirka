@@ -1,0 +1,14 @@
+-- A local `where` (FEAT-0306): the v2 syntax binds local values with
+-- `let` at the start of the body.
+fn scale(x : Int) -> Int {
+  y + 1
+} where {
+  let y = x;
+}
+
+fn g(x : Int) -> Int {
+  y * 2
+  where y = x + 1
+}
+
+fn h(x : Int) -> Int { x }

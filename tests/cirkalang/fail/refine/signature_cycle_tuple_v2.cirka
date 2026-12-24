@@ -1,0 +1,18 @@
+-- syntax: v2
+-- Signature cycles whose first use is in a tuple that is inferred
+-- (FEAT-0305; `signature_cycle_tuple.cirka` in the legacy syntax): the
+-- elaborator checks such a tuple twice and drops the diagnostics of the
+-- first check. The cycles are reported all the same (E1123).
+module Main;
+
+fn lo(x : Int) -> Int ensures (\r => { let p = (hi x, 0); fst p > r }) { x - 1 }
+
+fn hi(x : Int) -> Int ensures (\r => r > lo x) { x + 1 }
+
+fn fact(n : Int) -> Int ensures (\r => { let p = (fact 0, 1); r >= fst p }) {
+  if (n <= 1) { 1 } else { n * fact (n - 1) }
+}
+
+fn main() -> IO () {
+  printInt (lo 1)
+}

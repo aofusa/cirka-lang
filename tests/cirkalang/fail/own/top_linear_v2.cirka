@@ -1,0 +1,14 @@
+-- syntax: v2
+-- own/top_linear.cirka in the v2 syntax (BUG-0122): the help makes the
+-- value a function in the form of the v2 syntax.
+module Main;
+
+data Tok -> LType { MkTok Int; }
+
+fn consume(lin t : Tok) -> Int {
+  match t { MkTok n => n; }
+}
+
+fn tok() -> Tok { MkTok 5 }
+
+fn main() -> IO () { printInt (consume tok + consume tok) }

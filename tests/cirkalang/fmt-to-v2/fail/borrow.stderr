@@ -1,0 +1,6 @@
+error[E1012]: `borrow` is used as a function here, which the v2 syntax writes only as `borrow x as a [in r] { … }`
+ --> tests/cirkalang/fmt-to-v2/fail/borrow.cirka:7:18
+  |
+7 | lend x = let f = borrow in (x, 0)
+  |                  ^^^^^^ used as a function
+  = help: pass a lambda `\r, a => …`, or call `Data.Borrow.borrow` by its qualified name

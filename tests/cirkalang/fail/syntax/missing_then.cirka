@@ -1,1 +1,2 @@
+-- syntax: legacy
 f x = if x printInt 1 else printInt 2

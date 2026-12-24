@@ -1,0 +1,49 @@
+-- syntax: legacy
+module Main
+
+import Data.Array as A
+
+-- With `--contracts=check`, the results of functions with a trait
+-- constraint, used where a refinement is needed, are checked at run time
+-- (BUG-0081): before, the refinement of the elements of the list was
+-- trusted for them, and `divNZ` divided by zero. The lists are made from
+-- the input: 7 passes every check, and each of 1, 2, 3, 4 and 9 breaks
+-- one.
+
+nz : Type
+nz = {d : Int | d /= 0}
+
+nz2 : Type
+nz2 = nz
+
+direct : List ({d : Int | d /= 0}) -> Int
+direct ys = divNZ 10 (sum ys)
+
+alias : List nz -> Int
+alias ys = divNZ 10 (sum ys)
+
+aliasOfAlias : List nz2 -> Int
+aliasOfAlias ys = divNZ 10 (sum ys)
+
+g : Num a => List a -> List a
+g xs = map (\x => x - 4) xs
+
+nested : List nz -> Int
+nested ys = case g ys of
+  Nil => 0
+  (y :: _) => divNZ 10 y
+
+indexSum : (arr : A.Array Int) -> List ({i : Int | 0 <= i && i < A.size arr}) -> Int
+indexSum arr xs = A.index arr (sum xs)
+
+nonZero : Int -> nz
+nonZero x = if x /= 0 then x else 1
+
+main : IO ()
+main = do
+  n <- readInt
+  printInt (direct [nonZero n, -1])
+  printInt (alias [nonZero n, -2])
+  printInt (aliasOfAlias [nonZero n, -3])
+  printInt (nested [nonZero n])
+  printInt (indexSum (A.fromList [10, 20, 30]) [n - 7, 1])

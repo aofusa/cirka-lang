@@ -1,0 +1,12 @@
+error[E0501]: the refinement `0 > 0` does not hold
+  --> tests/cirkalang/verify/fail/refined_implicits_v2.cirka:16:15
+   |
+16 |     printInt (pickF (MkTagged 'y' : Tagged 0 Char) 0);
+   |               ^^^^^ in `Main.main`
+   = note: it evaluates to `False`
+error[E0501]: the refinement `(0 - 2) > 0` does not hold
+  --> tests/cirkalang/verify/fail/refined_implicits_v2.cirka:17:15
+   |
+17 |     printInt (width (MkTagged 'y' : Tagged (0 - 2) Char));
+   |               ^^^^^ in `Main.main`
+   = note: it evaluates to `False`

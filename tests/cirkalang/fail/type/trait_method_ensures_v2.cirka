@@ -1,0 +1,14 @@
+-- syntax: v2
+-- trait_method_ensures.cirka in the v2 syntax (BUG-0073): E1121 for `>` in
+-- the `ensures` of a trait method, without an E1200 for its predicate.
+module Main;
+
+trait Sized(a : Type) {
+  fn sz(x : a, k : Int) -> Int ensures (r => r > 0);
+}
+
+impl Sized Int {
+  fn sz(x, k) { x + k }
+}
+
+fn main() -> IO () { printInt (sz 3 1) }

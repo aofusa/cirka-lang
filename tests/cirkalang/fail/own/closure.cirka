@@ -1,10 +1,7 @@
-module Main
+module Main;
 
-applyTwice : (Int -> Int) -> Int
-applyTwice f = f (f 0)
+fn applyTwice(f : Int -> Int) -> Int { f (f 0) }
 
-leak : (1 u : Unique Int) -> Int
-leak u = applyTwice (\x => x + freeze u)
+fn leak(lin u : Unique Int) -> Int { applyTwice (\x => x + freeze u) }
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

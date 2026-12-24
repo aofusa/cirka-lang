@@ -1,0 +1,16 @@
+-- syntax: v2
+-- The missing case of a match on a tuple of variables is shown as a tuple
+-- (FEAT-0305): each variable is matched like a clause's argument.
+module Main;
+
+data Color { Red; Green; Blue; }
+
+fn mix(c : Color, d : Color) -> Int {
+  match (c, d) {
+    (Red, Red) => 0;
+    (Green, _) => 1;
+    (Blue, _) => 2;
+  }
+}
+
+fn main() -> IO () { do { printInt (mix Red Red); } }

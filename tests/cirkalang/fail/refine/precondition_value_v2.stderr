@@ -1,0 +1,22 @@
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/precondition_value_v2.cirka:20:14
+   |
+20 |     putStrLn clamp;
+   |              ^^^^^
+   = note: expected `String`
+   = note:    found `(lo : Int) -> (hi : Int) -> {requires lo <= hi} -> Int -> Int`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/precondition_value_v2.cirka:21:22
+   |
+21 |     printInt (onBool (safeDiv 10));
+   |                      ^^^^^^^^^^^^
+   = note: expected `Bool -> Int`
+   = note:    found `(d : Int) -> {requires d /= 0} -> Int`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/precondition_value_v2.cirka:22:21
+   |
+22 |     printInt (onInt (safeDiv 10))
+   |                     ^^^^^^^^^^^^
+   = note: expected `Int -> Int`
+   = note:    found `(d : Int) -> {requires d /= 0} -> Int`
+   = help: `safeDiv 10` is a value only once `d`, which its precondition `d /= 0` names, is given: take `d` with a lambda, `\d => safeDiv 10 d` (12-cirkalang.md §9.1)

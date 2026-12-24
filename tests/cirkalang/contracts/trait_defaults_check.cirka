@@ -1,0 +1,27 @@
+-- syntax: legacy
+module Main
+
+-- With `--contracts=check`, `divNZ 10`, used at `Int -> Int` where the
+-- type variable `a` gets the base type (BUG-0081, open item 30;
+-- verify/fail/trait_defaults.cirka), checks its argument at run time: in
+-- `both`, `a` gets `Int` by default (`fromInt n` is of type `a`); in
+-- `sumBoth`, the result of the lambda (`d * 2 : Int`) gives it `Int`. The
+-- value read, `n`, goes to `both` and `n - 1` to `sumBoth`: 5 passes, 0
+-- breaks the check in `viaBoth`, and 1 the one in `viaSumBoth`.
+both : (a -> b) -> (a -> c) -> a -> (b, c)
+both f h x = (f x, h x)
+
+sumBoth : (a -> Int) -> (a -> Int) -> a -> Int
+sumBoth f h x = f x + h x
+
+viaBoth : Int -> Int
+viaBoth n = fst (both (divNZ 10) (\d => d * 2) (fromInt n))
+
+viaSumBoth : Int -> Int
+viaSumBoth n = sumBoth (divNZ 10) (\d => d * 2) (fromInt n)
+
+main : IO ()
+main = do
+  n <- readInt
+  printInt (viaBoth n)
+  printInt (viaSumBoth (n - 1))

@@ -1,0 +1,44 @@
+-- syntax: legacy
+module Main
+
+-- With `--contracts=check`, a refinement that uses an erased variable of
+-- the caller at run time cannot be checked then (E0501, FEAT-0305).
+-- Choosing a branch by an erased value uses it: lowering runs the first
+-- branch of a match on an erased value, so the check would test that
+-- branch whatever the value.
+
+-- The argument must be nonzero when `strict` holds.
+pick : (0 strict : Bool) -> {x : Int | if strict then x /= 0 else True} -> Int
+pick strict x = x
+
+use : (0 s : Bool) -> Int -> Int
+use s a = pick s a
+
+pickNat : (0 n : Nat) -> {x : Int | case n of { Z => True; S _ => x > 5 }} -> Int
+pickNat n x = x
+
+useNat : (0 k : Nat) -> Int -> Int
+useNat k a = pickNat k a
+
+-- The refinement of `g`'s argument, which the refinement of `f`'s uses,
+-- is checked with it, in `useF`: on the erased `i`.
+g : (0 k : Int) -> {x : Int | k > 0} -> Int
+g k x = x
+
+f : (0 m : Int) -> {x : Int | g m x > 0} -> Int
+f m x = x
+
+useF : (0 i : Int) -> Int -> Int
+useF i a = f i a
+
+-- A function value whose parameter's refinement uses an erased variable,
+-- used where any `Int` is given (review of FEAT-0306): its wrapper would
+-- check the refinement on the erased `m`.
+below : (0 m : Int) -> {i : Int | i < m} -> Int
+below m i = i
+
+useAll : (0 m : Int) -> List Int -> List Int
+useAll m xs = map (below m) xs
+
+main : IO ()
+main = printInt (use True 1 + useNat (S Z) 7 + useF 1 2 + sum (useAll 5 [1, 2]))

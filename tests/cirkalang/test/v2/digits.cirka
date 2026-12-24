@@ -1,0 +1,37 @@
+-- syntax: v2
+-- Tests in the source file in the v2 syntax (FEAT-0306; digits.cirka in
+-- the legacy syntax): `cirka test --syntax=v2` runs each test in its own
+-- process with the leak check on; panics and non-zero exits fail a test.
+module Main;
+
+fn digits(n : Int) -> List Int {
+  if (n < 10) { [n] } else { append (digits (n / 10)) [n % 10] }
+}
+
+private fn square(x : Int) -> Int { x * x }
+
+fn main() -> IO () { printInt (length (digits 1203)) }
+
+test "digits returns each decimal digit" do {
+  assertEqInt (length (digits 1203)) 4;
+  assert (sum (digits 1203) == 6) "sum"
+}
+
+tests {
+  fn sample() -> List Int { [1, 2, 3] }
+
+  test "private functions can be tested" {
+    assert (square 7 == 49 && sum sample == 6) "square"
+  }
+
+  test "a failed assertion fails the test" { assertEqInt (square 2) 5 }
+
+  test "a panic fails the test" { panic "boom" }
+
+  test "a non-zero exit fails the test" do {
+    putStrLn "exiting";
+    exit 3
+  }
+
+  test "output of a passing test is hidden" { putStrLn "hidden" }
+}

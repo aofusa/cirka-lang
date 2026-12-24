@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- The module Cmath is written by `cirka bindgen cmath.h` (the C library's
 -- math.h): functions declared pure and an output parameter. Its names
 -- `sqrt` and `floor` are also in the Prelude, so they are qualified.

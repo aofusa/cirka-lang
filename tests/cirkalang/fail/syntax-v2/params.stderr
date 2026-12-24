@@ -1,0 +1,34 @@
+error[E1005]: the parameter `x` needs a type
+ --> params.cirka:2:6
+  |
+2 | fn f(x, y : Int) -> Int { x }
+  |      ^ write `x : A`
+  = help: each parameter has its own type: `(x : A, y : B)`
+error[E1005]: a parameter of a function with a body needs a name
+ --> params.cirka:4:6
+  |
+4 | fn g(Int) -> Int { 1 }
+  |      ^^^ a type without a name
+  = help: write `x : A`, or `_ : A` when it is not used
+error[E1005]: `h` needs a type
+ --> params.cirka:6:4
+  |
+6 | fn h(x : Int) { x }
+  |    ^ write `fn name(x : A) -> R`
+  = help: only the methods of an `impl` are written without types
+error[E1002]: an implicit parameter starts with `implicit`
+ --> params.cirka:8:6
+  |
+8 | fn i[a : Type](x : a) -> a { x }
+  |      ^ write `implicit x : A` (or `erased x : A`)
+error[E1002]: a binder names one variable in the v2 syntax
+  --> params.cirka:10:18
+   |
+10 | fn j() -> Type { (x, y : A) -> B }
+   |                  ^ write `(x : A) -> (y : A) -> B`
+error[E1002]: expected `(`, found `->`
+  --> params.cirka:12:6
+   |
+12 | fn k -> Int { 1 }
+   |      ^^ expected `(`
+   = help: a function without parameters is `fn name() -> R { … }`

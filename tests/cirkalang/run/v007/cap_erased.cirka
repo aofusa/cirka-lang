@@ -2,12 +2,15 @@
 -- erased capability through a recursive function and to the library;
 -- `cap_none.cirka` is the same program without it. Both compile to the
 -- same MIR at -O2 (tests/cirkalang.rs).
-module Main
+module Main;
 
-countdown : (0 c : Cap Clock) -> Int -> IO ()
-countdown c n = if n == 0 then putStrLn "done" else do
-  printInt n
-  countdown c (n - 1)
+fn countdown(erased c : Cap Clock, n : Int) -> IO () {
+  if (n == 0) {
+    putStrLn "done"
+  } else do {
+    printInt n;
+    countdown c (n - 1)
+  }
+}
 
-main : (0 c : Cap Clock) -> IO ()
-main c = countdown c 3
+fn main(erased c : Cap Clock) -> IO () { countdown c 3 }

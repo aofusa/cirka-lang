@@ -1,0 +1,21 @@
+-- syntax: legacy
+module Main
+
+-- Types do not exist at run time (BUG-0076): a type given to a parameter
+-- of multiplicity other than 0 is an error where it is given, also when
+-- the parameter's type is a variable that is given a sort there.
+h : (k : Type) -> (a : k) -> Int
+h _ _ = 1
+
+ty : Bool -> Type
+ty b = if b then Int else Bool
+
+xs : List Type
+xs = [Int]
+
+main : IO ()
+main = do
+  printInt (h Type Int)
+  printInt (const 1 Int)
+  printInt (length [ty True])
+  printInt (length xs)

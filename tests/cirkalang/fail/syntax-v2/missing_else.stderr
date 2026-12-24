@@ -1,0 +1,6 @@
+error[E1002]: expected `else`, found `}`
+ --> missing_else.cirka:3:1
+  |
+3 | }
+  | ^ expected `else`
+  = help: an `if` has an `else` branch: `if (c) { … } else { … }`

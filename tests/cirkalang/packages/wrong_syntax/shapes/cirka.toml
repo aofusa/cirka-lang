@@ -1,0 +1,7 @@
+# The upgrade case of v0.1.0: a dependency written in the legacy syntax that
+# does not say so is read in the default syntax (v2), and E1011 tells to set
+# `syntax = "legacy"` in this file, which `--syntax=` does not reach
+# (FEAT-0306, FEAT-0307).
+[package]
+name = "shapes"
+edition = "0.1.0"

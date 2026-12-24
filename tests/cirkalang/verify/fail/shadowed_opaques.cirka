@@ -1,0 +1,12 @@
+-- syntax: legacy
+-- The SMT names of opaque values are apart from those of variables: the
+-- pattern variable `t` (level 3, `t$3`, as it shadows the parameter `t`)
+-- was the same SMT constant as the fourth opaque value, `g 3`, so `t /= 0`
+-- proved `g 3 /= 0` (and `g 2 == 0` with `t /= 0` anything else).
+module Main
+
+f : (t : Int) -> (g : Int -> Int) -> (m : Maybe Int) -> Int
+f t g m = case m of { Just t => if t /= 0 then (if g 0 == 0 then (if g 1 == 0 then (if g 2 == 0 then divNZ 100 (g 3) else 0) else 0) else 0) else 0; Nothing => 0 }
+
+main : IO ()
+main = printInt (f 0 (\x => 0) (Just 5))

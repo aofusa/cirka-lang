@@ -1,10 +1,11 @@
-module Main
+module Main;
 
-trait B a => A a where
-  a : a -> Int
+trait A[B a](a) {
+  fn a(a) -> Int;
+}
 
-trait A a => B a where
-  b : a -> Int
+trait B[A a](a) {
+  fn b(a) -> Int;
+}
 
-main : IO ()
-main = pure ()
+fn main() -> IO () { pure () }

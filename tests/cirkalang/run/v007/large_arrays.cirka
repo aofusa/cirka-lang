@@ -5,17 +5,17 @@
 -- huge pages. The values do not change: a generated array, a copy of it
 -- (`thawS` of an array still used) with one element written, and their
 -- sums in order.
-import Data.Array.Unboxed as U
+import Data.Array.Unboxed as U;
 
-sumFrom : (k : Int) -> (u : U.UArray Float) -> Float -> Float
-  requires 0 <= k
-sumFrom k u s = if k >= U.size u then s else sumFrom (k + 1) u (s +. U.index u k)
+fn sumFrom(k : Int, u : U.UArray Float, refined(s : Float | 0 <= k)) -> Float {
+  if (k >= U.size u) { s } else { sumFrom (k + 1) u (s +. U.index u k) }
+}
 
-main : IO ()
-main = do
-  let n = 700000
-  let a = U.generate n (\i => toFloat (i % 1000))
-  let b = U.freezeS (U.writeS (U.thawS n a) 5 1.5)
-  printFloat (sumFrom 0 a 0.0)
-  printFloat (sumFrom 0 b 0.0)
+fn main() -> IO () do {
+  let n = 700000;
+  let a = U.generate n (\i => toFloat (i % 1000));
+  let b = U.freezeS (U.writeS (U.thawS n a) 5 1.5);
+  printFloat (sumFrom 0 a 0.0);
+  printFloat (sumFrom 0 b 0.0);
   printInt (U.size b)
+}

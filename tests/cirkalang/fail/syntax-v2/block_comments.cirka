@@ -1,0 +1,31 @@
+-- Block comments of the legacy syntax and of C are one error each with
+-- the line comments that replace them (FEAT-0306), and the rest of the
+-- file is read: `/*` and `*/` are reserved for this.
+{- a comment -}
+fn one() -> Int { 1 }
+
+/* a C comment */
+fn two() -> Int {
+  /*
+   * Over lines,
+   *   indented.
+   */
+  2
+}
+
+{- outer {- nested -} and an unbalanced " quote -}
+fn three() -> Int {-3}
+
+/* it's "quoted */
+fn four() -> Int { 4 }
+
+// a line comment of C
+fn five() -> Int {
+  // inside a block
+  5
+}
+
+-- A block whose `-}` only a later string shows stays a block.
+fn neg(x : Int) -> Int {-x}
+
+fn six() -> IO () { putStrLn "a -} b" }

@@ -1,0 +1,15 @@
+-- `::` and `:` (FEAT-0306): a type annotation has one `:`, the list
+-- constructor is `::`.
+fn f(x :: Int) -> Int { x }
+
+fn g(x : Int) -> Int {
+  let y :: Int = x;
+  y
+}
+
+fn h(xs : List Int) -> Int {
+  match xs {
+    [] => 0;
+    y : ys => y;
+  }
+}

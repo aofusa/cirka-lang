@@ -1,3 +1,4 @@
+-- syntax: legacy
 -- A capability cannot be forged with a run-time function either
 -- (spec-v0.0.7.md §1.5): the call in the erased position is never made,
 -- so the function may panic or loop (E0507).

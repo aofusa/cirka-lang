@@ -1,7 +1,7 @@
 //! Shared driver tests (FEAT-0032): both CLIs (`achc` and `cirka`) compile
 //! Core input through the same pipeline and give the same results.
 
-use cirka_testkit::{Outcome, discover, repo_root, run_suite};
+use cirka_testkit::{Case, Outcome, discover, repo_root, run_suite};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -171,9 +171,22 @@ fn check_and_dump() {
     assert!(u.stderr.contains("unknown command"));
 }
 
-/// `cirka test` on tests/cirkalang/test/*.cirka (FEAT-0216): each test runs
-/// in its own process; the report is `.stdout` and the exit code
-/// `.exitcode` (default 0). `--filter=` selects tests by name.
+/// The report of `cirka test` on the package `new-lib` of the v2 syntax.
+const NEW_LIB_REPORT: &str = "running 2 tests
+test NewLib \"sumSquares adds the squares\" ... ok
+test NewLib.Shapes \"the area of a rectangle\" ... ok
+
+test result: ok. 2 passed; 0 failed; 0 filtered out
+";
+
+/// `cirka test` on tests/cirkalang/test/**/*.cirka (FEAT-0216): each test
+/// runs in its own process, with the leak check (a test that leaves
+/// objects alive fails: `leak`); the report is `.stdout` and the exit code
+/// `.exitcode` (default 0). `--filter=` selects tests by name. The
+/// headers `-- syntax:` and `-- flags:` are flags of `cirka test`. The
+/// files of `v2/` are in the v2 syntax and report what their legacy twins
+/// report ([`twin_agrees`], FEAT-0306). A package in the v2 syntax is
+/// tested too.
 #[test]
 fn cirka_source_tests() {
     cirka_testkit::init();
@@ -186,7 +199,21 @@ fn cirka_source_tests() {
         let bd = format!("--build-dir={}", work.display());
         let dir = c.path.parent().unwrap();
         let file = c.path.file_name().unwrap().to_str().unwrap();
-        let out = run(cirka, &["test", &bd, file], dir);
+        let mut flags: Vec<String> = c
+            .header
+            .get("syntax")
+            .map(|s| format!("--syntax={s}"))
+            .into_iter()
+            .collect();
+        flags.extend(c.header.flags());
+        let test = |more: &[&str]| {
+            let mut args = vec!["test", bd.as_str()];
+            args.extend(flags.iter().map(String::as_str));
+            args.extend(more);
+            args.push(file);
+            run(cirka, &args, dir)
+        };
+        let out = test(&[]);
         let want: i32 = std::fs::read_to_string(c.sibling("exitcode"))
             .map(|s| s.trim().parse().unwrap())
             .unwrap_or(0);
@@ -199,13 +226,28 @@ fn cirka_source_tests() {
         if let Err(e) = cirka_testkit::check_expect(&c.sibling("stdout"), &out.stdout) {
             return Outcome::Fail(e);
         }
+        if let Err(e) = twin_agrees(c) {
+            return Outcome::Fail(e);
+        }
         // Filtering, and the same file still builds and runs as a program.
-        let f = run(cirka, &["test", &bd, "--filter=twice", file], dir);
+        let f = test(&["--filter=twice"]);
         if !f.stdout.contains("filtered out") || f.code != 0 && want == 0 {
             return Outcome::Fail(format!("--filter: {}{}", f.stdout, f.stderr));
         }
         Outcome::Pass
     });
+    // A package in the v2 syntax (`syntax = "v2"` in its cirka.toml): its
+    // tests run natively without `--syntax=` (FEAT-0306).
+    let pkg = repo_root().join("tests/cirkalang/packages/mixed_syntax/new-lib");
+    let work = cirka_testkit::work_dir("cirka-test", "new-lib");
+    let bd = format!("--build-dir={}", work.display());
+    let out = run(cirka, &["test", &bd, pkg.to_str().unwrap()], &work);
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert!(
+        out.stdout == NEW_LIB_REPORT,
+        "cirka test new-lib:\n{}",
+        cirka_testkit::line_diff(NEW_LIB_REPORT, &out.stdout)
+    );
     // Haskell sources have no tests in source files.
     let hs = repo_root().join("tests/achc/run/h1/fact.hs");
     let work = cirka_testkit::work_dir("cirka-test", "achc");
@@ -213,6 +255,167 @@ fn cirka_source_tests() {
     let out = run(achc, &["test", &bd, hs.to_str().unwrap()], &work);
     assert_eq!(out.code, 1, "{}", out.stderr);
     assert!(out.stderr.contains("not supported"), "{}", out.stderr);
+}
+
+/// A program that writes to stderr and prints how many arguments it has.
+const ARGS_PROG: &str = "import Std.Env as Env
+import Std.IO as IO
+
+main : IO ()
+main = do
+  as <- Env.args
+  IO.ePutStrLn \"from the program\"
+  print (Prelude.length as)
+";
+
+/// With `--error-format=json` (FEAT-0306, ADR-161), the report ends with
+/// its summary before the program or the tests run: what they write to
+/// stderr comes after it, and an `--error-format=json` after `--` is the
+/// program's. aCHC reports an error of the pipeline as a record.
+#[test]
+fn json_report_ends_before_the_program() {
+    use cirka_diagnostics::json::summary_json;
+    use cirka_integration::diag_json::{Value, check_stream};
+    cirka_testkit::init();
+    cirka_driver::native::ensure_runtime_built().unwrap();
+    let (achc, cirka) = cirka_integration::cli_bins();
+    let work = cirka_testkit::work_dir("driver-json", "prog");
+    std::fs::write(work.join("Prog.cirka"), ARGS_PROG).unwrap();
+    let bd = format!("--build-dir={}", work.display());
+    // `ARGS_PROG` is in the legacy syntax.
+    let legacy = "--syntax=legacy";
+    let plain = run(cirka, &["run", legacy, &bd, "Prog.cirka"], &work);
+    assert_eq!(plain.code, 0, "{}", plain.stderr);
+    assert_eq!(plain.stderr, "from the program\n");
+    let n: usize = plain.stdout.trim().parse().unwrap();
+    let json = run(
+        cirka,
+        &[
+            "run",
+            "--error-format=json",
+            legacy,
+            &bd,
+            "Prog.cirka",
+            "--",
+            "--error-format=json",
+        ],
+        &work,
+    );
+    assert_eq!(json.code, 0, "{}", json.stderr);
+    assert_eq!(
+        json.stderr,
+        format!("{}\nfrom the program\n", summary_json(0, 0))
+    );
+    assert_eq!(json.stdout, format!("{}\n", n + 1));
+    // `cirka test`: the summary, then the results on stdout.
+    let pkg = repo_root().join("tests/cirkalang/packages/mixed_syntax/new-lib");
+    let out = run(
+        cirka,
+        &["test", "--error-format=json", &bd, pkg.to_str().unwrap()],
+        &work,
+    );
+    assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
+    assert_eq!(out.stderr, format!("{}\n", summary_json(0, 0)));
+    assert!(
+        out.stdout == NEW_LIB_REPORT,
+        "{}",
+        cirka_testkit::line_diff(NEW_LIB_REPORT, &out.stdout)
+    );
+    // aCHC: Haskell sources have no tests in source files.
+    let hs = repo_root().join("tests/achc/run/h1/fact.hs");
+    let out = run(
+        achc,
+        &["test", "--error-format=json", &bd, hs.to_str().unwrap()],
+        &work,
+    );
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    let records = check_stream(&out.stderr, false).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(records.len(), 2, "{}", out.stderr);
+    assert!(
+        records[0]
+            .get("message")
+            .and_then(Value::str)
+            .is_some_and(|m| m.contains("not supported")),
+        "{}",
+        out.stderr
+    );
+}
+
+/// A test file of `v2/` has the header `-- syntax: v2` and reports what
+/// its legacy twin of the same name reports: the same `.stdout` and the
+/// same `.exitcode` (FEAT-0306). One without a twin says why in its header
+/// (`-- v2-only: why`): a comparison is not skipped silently. (A report
+/// that prints a term differs: the message of a failed run-time check
+/// prints its refinement in the notation of the syntax of its file, open
+/// item 34 of 12-cirkalang.md §9.1, so one whose predicate has an `if`, a
+/// `match` or a `let` is not the same in the two syntaxes. Twins keep
+/// such contracts out of their reports; a test that needs one is
+/// `-- v2-only:`, saying so.)
+fn twin_agrees(c: &Case) -> Result<(), String> {
+    let Some(stem) = c.name.strip_prefix("v2/") else {
+        return Ok(());
+    };
+    if c.header.get("syntax") != Some("v2") {
+        return Err(format!("v2/{stem}.cirka needs the header `-- syntax: v2`"));
+    }
+    let twin = repo_root().join(format!("tests/cirkalang/test/{stem}.cirka"));
+    match (twin.exists(), c.header.get("v2-only")) {
+        (false, Some(_)) => Ok(()),
+        (true, Some(_)) => Err(format!(
+            "v2/{stem}.cirka has the legacy twin {stem}.cirka: drop `-- v2-only:`"
+        )),
+        (false, None) => Err(format!(
+            "v2/{stem}.cirka has no legacy twin {stem}.cirka: write one, or say why not with \
+             `-- v2-only: why`"
+        )),
+        (true, None) => {
+            for ext in ["stdout", "exitcode"] {
+                let read = |p: std::path::PathBuf| std::fs::read_to_string(p).ok();
+                if read(c.sibling(ext)) != read(twin.with_extension(ext)) {
+                    return Err(format!(
+                        "v2/{stem}.{ext} differs from {stem}.{ext}: a v2 twin reports what its \
+                         legacy program reports"
+                    ));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// [`twin_agrees`] fails a v2 file without the header or without a twin,
+/// and one whose report differs from its twin's.
+#[test]
+fn v2_test_twins_are_checked() {
+    let dir = repo_root().join("tests/cirkalang/test");
+    let case = |name: &str, src: &str| Case {
+        path: dir.join(format!("{name}.cirka")),
+        name: name.into(),
+        header: cirka_testkit::Header::parse(src),
+    };
+    assert_eq!(twin_agrees(&case("digits", "-- x\n")), Ok(()));
+    assert_eq!(twin_agrees(&case("v2/digits", "-- syntax: v2\n")), Ok(()));
+    let e = twin_agrees(&case("v2/digits", "-- a v2 test\n")).unwrap_err();
+    assert!(e.contains("-- syntax: v2"), "{e}");
+    let e = twin_agrees(&case("v2/nothing", "-- syntax: v2\n")).unwrap_err();
+    assert!(e.contains("no legacy twin"), "{e}");
+    assert_eq!(
+        twin_agrees(&case("v2/nothing", "-- syntax: v2\n-- v2-only: why\n")),
+        Ok(())
+    );
+    let e = twin_agrees(&case("v2/digits", "-- syntax: v2\n-- v2-only: why\n")).unwrap_err();
+    assert!(e.contains("drop `-- v2-only:`"), "{e}");
+    // `v2/caps` has its own expectations: those of `digits` differ.
+    let e = twin_agrees(&Case {
+        path: dir.join("v2/caps.cirka"),
+        name: "v2/digits".into(),
+        header: cirka_testkit::Header::parse("-- syntax: v2\n"),
+    })
+    .unwrap_err();
+    assert!(
+        e.contains("v2/digits.stdout differs from digits.stdout"),
+        "{e}"
+    );
 }
 
 /// The output of a tool run on `path` (it must succeed).
@@ -241,14 +444,11 @@ fn runtime_symbols_are_not_reached_through_the_got() {
     let exe = work.join("net_recv_empty");
     let src = repo_root().join("tests/cirkalang/run/v007/net_recv_empty.cirka");
     let bd = format!("--build-dir={}", work.display());
-    let args = [
-        "build",
-        "-O2",
-        &bd,
-        "-o",
-        exe.to_str().unwrap(),
-        src.to_str().unwrap(),
-    ];
+    // In the syntax of its header (FEAT-0307).
+    let syntax = cirka_integration::syntax_flag(&src);
+    let mut args: Vec<&str> = vec!["build", "-O2", &bd, "-o", exe.to_str().unwrap()];
+    args.extend(syntax.as_deref());
+    args.push(src.to_str().unwrap());
     let out = run(cirka, &args, &work);
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
     // The statics and C entry points of the runtime's object
@@ -328,14 +528,11 @@ fn hot_runtime_functions_are_linked_together() {
     let exe = work.join("net_recv_empty");
     let src = repo_root().join("tests/cirkalang/run/v007/net_recv_empty.cirka");
     let bd = format!("--build-dir={}", work.display());
-    let args = [
-        "build",
-        "-O2",
-        &bd,
-        "-o",
-        exe.to_str().unwrap(),
-        src.to_str().unwrap(),
-    ];
+    // In the syntax of its header (FEAT-0307).
+    let syntax = cirka_integration::syntax_flag(&src);
+    let mut args: Vec<&str> = vec!["build", "-O2", &bd, "-o", exe.to_str().unwrap()];
+    args.extend(syntax.as_deref());
+    args.push(src.to_str().unwrap());
     let out = run(cirka, &args, &work);
     assert_eq!(out.code, 0, "{}{}", out.stdout, out.stderr);
     let nm = Command::new("nm")

@@ -1,53 +1,63 @@
 -- Files (spec-v0.0.2.md §8.3): whole-file functions, errors as values,
 -- and an open `File` that is closed when it is dropped.
-import Std.Fs as Fs
-import Std.IO as IO
-import Std.Process as P
+import Std.Fs as Fs;
+import Std.IO as IO;
+import Std.Process as P;
 
 -- Reads the first `n` bytes and leaves the file to `Release`.
-firstBytes : (0 fs : Cap FileSystem) -> String -> Int -> IO ()
-firstBytes fs path n = do
-  r <- Fs.openRead fs path
-  case r of
-    Err e => print e
-    Ok f => do
-      p <- Fs.read f n
-      case p of
-        (f, Ok s) => putStrLn ("first: " ++ show s)
-        (f, Err e) => print e
+fn firstBytes(erased fs : Cap FileSystem, path : String, n : Int) -> IO () do {
+  r <- Fs.openRead fs path;
+  match r {
+    Err e => print e;
+    Ok f => do {
+      p <- Fs.read f n;
+      match p {
+        (f, Ok s) => putStrLn ("first: " ++ show s);
+        (f, Err e) => print e;
+      }
+    };
+  }
+}
 
 -- Writes through a `File` and closes it explicitly.
-writeLines : (0 fs : Cap FileSystem) -> String -> IO ()
-writeLines fs path = do
-  r <- Fs.create fs path
-  case r of
-    Err e => print e
-    Ok f => do
-      p <- Fs.write f "one\ntwo\n"
-      case p of
-        (f, w) => do
-          c <- Fs.close f
+fn writeLines(erased fs : Cap FileSystem, path : String) -> IO () do {
+  r <- Fs.create fs path;
+  match r {
+    Err e => print e;
+    Ok f => do {
+      p <- Fs.write f "one\ntwo\n";
+      match p {
+        (f, w) => do {
+          c <- Fs.close f;
           print (isOk w && isOk c)
+        };
+      }
+    };
+  }
+}
 
-main : Cap FileSystem -> IO ()
-main fs = do
-  pid <- P.processId
-  let path = "/tmp/cirka-std-fs-" ++ show pid ++ ".txt"
-  writeLines fs path
-  a <- Fs.appendFile fs path "three\n"
-  print (isOk a)
-  r <- Fs.readFile fs path
-  case r of
-    Ok s => putStr s
-    Err e => print e
-  firstBytes fs path 5
-  d <- Fs.removeFile fs path
-  print (isOk d)
-  m <- Fs.readFile fs path
-  case m of
-    Ok s => putStr s
-    Err e => do
-      print (IO.errorCode e)
+fn main(fs : Cap FileSystem) -> IO () do {
+  pid <- P.processId;
+  let path = "/tmp/cirka-std-fs-" ++ show pid ++ ".txt";
+  writeLines fs path;
+  a <- Fs.appendFile fs path "three\n";
+  print (isOk a);
+  r <- Fs.readFile fs path;
+  match r {
+    Ok s => putStr s;
+    Err e => print e;
+  };
+  firstBytes fs path 5;
+  d <- Fs.removeFile fs path;
+  print (isOk d);
+  m <- Fs.readFile fs path;
+  match m {
+    Ok s => putStr s;
+    Err e => do {
+      print (IO.errorCode e);
       putStrLn (IO.message e)
-  w <- Fs.writeFile fs "/nonexistent-dir/x" "x"
+    };
+  };
+  w <- Fs.writeFile fs "/nonexistent-dir/x" "x";
   print w
+}

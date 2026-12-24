@@ -1,0 +1,17 @@
+-- syntax: v2
+-- refined_implicits_never_checked.cirka in the v2 syntax (BUG-0117).
+module Main;
+
+data Tagged(n : Int, a : Type) { MkTagged(a); }
+
+fn tag(erased n : Int) -> Tagged n Char { MkTagged 'y' }
+
+fn ghost[implicit n : refined(x : Int | x > 0)](t : Tagged n Char) -> Int { 1 }
+
+fn useE(erased m : Int) -> Int { ghost (tag m) }
+
+data Tag(n : Int) { MkTag; }
+
+fn useT(a : Int) -> Tag (ghost (tag a)) { MkTag }
+
+fn main() -> IO () { printInt (useE 1) }

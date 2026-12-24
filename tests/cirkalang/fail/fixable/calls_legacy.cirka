@@ -1,0 +1,16 @@
+-- syntax: legacy
+-- Every error here has an exact edit (FEAT-0306): made all at once, the
+-- edits give a program that compiles (`cirkalang_suggestions_fix_the_errors`).
+-- Calls written as in other languages, in the legacy syntax.
+module Main
+
+add : Int -> Int -> Int
+add x y = x + y
+
+h3 : Int -> (0 k : Type) -> (0 a : k) -> Int
+h3 n _ _ = n
+
+main : IO ()
+main = do
+  printInt (add(1, add(2, 3)))
+  printInt (h3(1, Type, Int))

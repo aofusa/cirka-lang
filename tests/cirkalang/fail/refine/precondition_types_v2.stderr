@@ -1,0 +1,18 @@
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/precondition_types_v2.cirka:15:31
+   |
+15 |     printInt ((if (n > 100) { strong } else { weak }) 1 1 3);
+   |                               ^^^^^^
+   = note: expected `(lo : Int) -> (hi : Int) -> {requires lo <= hi} -> Int -> Int`
+   = note:    found `(lo : Int) -> (hi : Int) -> {requires lo < hi} -> Int -> Int`
+   = note: functions with different preconditions have different types
+   = help: `strong` requires `lo < hi` where `lo <= hi` is expected: a function value carries its precondition in its type; take the parameters with a lambda, `\lo, hi, x => strong lo hi x`
+error[E1200]: type mismatch
+  --> tests/cirkalang/fail/refine/precondition_types_v2.cirka:16:18
+   |
+16 |     match [weak, strong] {
+   |                  ^^^^^^
+   = note: expected `(lo : Int) -> (hi : Int) -> {requires lo <= hi} -> Int -> Int`
+   = note:    found `(lo : Int) -> (hi : Int) -> {requires lo < hi} -> Int -> Int`
+   = note: functions with different preconditions have different types
+   = help: `strong` requires `lo < hi` where `lo <= hi` is expected: a function value carries its precondition in its type; take the parameters with a lambda, `\lo, hi, x => strong lo hi x`

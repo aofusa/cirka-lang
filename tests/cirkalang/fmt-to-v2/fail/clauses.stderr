@@ -1,0 +1,36 @@
+error[E1012]: an implicit parameter after an explicit one cannot be written in a v2 `fn` header
+ --> tests/cirkalang/fmt-to-v2/fail/clauses.cirka:4:15
+  |
+4 | late : Int -> {a : Type} -> a -> a
+  |               ^^^^^^^^^^^^^^^^^^^^ implicit parameter after an explicit one
+  = help: move it before the explicit parameters in the legacy signature
+error[E1012]: the clauses of `twice` after the first are never used
+ --> tests/cirkalang/fmt-to-v2/fail/clauses.cirka:9:1
+  |
+9 | twice y = y + 1
+  | ^^^^^ never used
+  = help: remove them
+error[E1012]: the clauses of `uneven` have different numbers of arguments
+  --> tests/cirkalang/fmt-to-v2/fail/clauses.cirka:13:1
+   |
+13 | uneven x = \y => y
+   | ^^^^^^ 1 argument here, 2 in the first clause
+   = help: give every clause the same number of arguments
+error[E1012]: the measure of `count` uses `xs`, which a pattern of its clause binds
+  --> tests/cirkalang/fmt-to-v2/fail/clauses.cirka:18:43
+   |
+18 | count (_ :: xs) = 1 + count xs decreasing xs
+   |                                           ^^ this measure
+   = help: measure the parameters of the function
+error[E1012]: the measure of `size` uses `xs`, which a pattern of its clause binds
+  --> tests/cirkalang/fmt-to-v2/fail/clauses.cirka:24:41
+   |
+24 | size (_ :: xs) = 1 + size xs decreasing xs
+   |                                         ^^ this measure
+   = help: measure the parameters of the function
+error[E1012]: the measure of `hold` cannot name the parameter `h`: it binds `h` itself
+  --> tests/cirkalang/fmt-to-v2/fail/clauses.cirka:30:59
+   |
+30 | hold s h = if s < 0 then h else hold (s - 1) h decreasing (let h = s in h)
+   |                                                           ^^^^^^^^^^^^^^^^ this measure
+   = help: rename the variable that the measure binds

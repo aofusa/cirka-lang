@@ -1,0 +1,9 @@
+-- same-ast-as: parse/extern.cirka
+extern "C" {
+  fn labs(Int) -> Int;
+  fn getpid() -> IO CInt;
+}
+
+private extern "cirka" link "c" {
+  fn cirka_errno() -> IO Int;
+}

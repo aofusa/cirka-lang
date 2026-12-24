@@ -85,6 +85,31 @@ fn lexical_errors_are_reported() {
 }
 
 #[test]
+fn columns_count_characters_and_tabs() {
+    let (t, _) = lex(FileId(0), "a\tb c\n  d\te ω f");
+    let cols: Vec<(u32, u32)> = t.iter().map(|t| (t.line, t.col)).collect();
+    assert_eq!(
+        cols,
+        [
+            (1, 1),
+            (1, 9),
+            (1, 11),
+            (2, 3),
+            (2, 9),
+            (2, 11),
+            (2, 13),
+            (3, 0)
+        ]
+    );
+    // A long line is lexed in linear time (the column of each token goes
+    // on from the previous one).
+    let long = "x + ".repeat(200_000);
+    let (t, e) = lex(FileId(0), &long);
+    assert!(e.is_empty());
+    assert_eq!(t[t.len() - 2].col, 799_999); // the last `+`
+}
+
+#[test]
 fn layout_inserts_braces() {
     assert_eq!(
         layout_str("f = do\n  a\n  b\ng = 1"),
@@ -317,4 +342,73 @@ fn parses_extern_declarations() {
             "E1002: expected a literal, found `y`",
         ]
     );
+}
+
+/// An operation of an `effect` has no precondition (BUG-0073): `requires`
+/// is E1008 at its keyword, with the message of the v2 syntax (before, its
+/// predicate was elaborated as a type: E1121, which did not say why). A
+/// function keeps its `requires`.
+#[test]
+fn effect_operations_have_no_preconditions() {
+    let (_, errs) = parse(
+        FileId(0),
+        "effect Sink where\n  emit : Int -> ()\n    requires 1 > 2\n",
+    );
+    let ms: Vec<String> = errs
+        .iter()
+        .map(|e| format!("{}: {}", e.code.as_deref().unwrap_or(""), e.message))
+        .collect();
+    assert_eq!(
+        ms,
+        ["E1008: an operation of an `effect` has no precondition"]
+    );
+    let (_, v2) = parse_v2(
+        FileId(0),
+        "effect Sink { fn emit(Int) -> () requires (1 > 2); }\n",
+    );
+    assert_eq!(v2.len(), 1, "{v2:?}");
+    assert_eq!(errs[0].message, v2[0].message);
+    assert_eq!(errs[0].labels[0].message, v2[0].labels[0].message);
+    assert_eq!(errs[0].help, v2[0].help);
+    let (start, end) = (errs[0].labels[0].span.start, errs[0].labels[0].span.end);
+    assert_eq!(end - start, "requires".len() as u32);
+    parse_ok("f : (n : Int) -> Int\n  requires n > 0\nf n = n\n");
+    // One error for each operation, however many `requires` it has, as in
+    // the v2 syntax (review of Unit S3).
+    let (_, errs) = parse(
+        FileId(0),
+        "effect Sink where\n  emit : Int -> ()\n    requires 1 > 2\n    requires 2 > 3\n  \
+         other : Int -> ()\n    requires 1 > 2\n",
+    );
+    let codes: Vec<_> = errs.iter().map(|e| e.code.as_deref()).collect();
+    assert_eq!(codes, [Some("E1008"), Some("E1008")], "{errs:?}");
+    assert_ne!(errs[0].labels[0].span, errs[1].labels[0].span);
+}
+
+#[test]
+fn effect_operations_declare_their_variables() {
+    // FEAT-0305: the operations bind the parameters of the effect and the
+    // row themselves, in the order and at the positions where the legacy
+    // syntax bound them implicitly (the v2 syntax does not).
+    let src = "effect State (s : Type) where\n  get : s\n  put : s -> ()\n";
+    let (mut m, errs) = parse(FileId(0), src);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert!(effect::expand(&mut m));
+    let out = print::print_module(&m);
+    assert!(
+        out.contains("(sig (get) (-> {0 s : _} (-> {0 es : _} "),
+        "{out}"
+    );
+    assert!(
+        out.contains("(sig (put) (-> {0 s : _} (-> {0 es : _} "),
+        "{out}"
+    );
+    // The v2 syntax expands to the same declarations.
+    let (mut m2, errs) = parse_v2(
+        FileId(0),
+        "effect State(s : Type) {\n  fn get() -> s;\n  fn put(s) -> ();\n}\n",
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+    assert!(effect::expand(&mut m2));
+    assert_eq!(print::print_module(&m2), out);
 }

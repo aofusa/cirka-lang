@@ -1,0 +1,26 @@
+-- syntax: v2
+-- A type may use the functions declared after it, but the types of
+-- functions cannot use each other (FEAT-0305): the contract of `lo` uses
+-- `hi`, whose contract uses `lo` (E1123, once for the cycle). A function's
+-- type cannot use the function itself either (`fact`).
+module Main;
+
+fn lo(x : Int) -> Int ensures (\r => r < hi x) { x - 1 }
+
+fn hi(x : Int) -> Int ensures (\r => r > lo x) { x + 1 }
+
+fn fact(n : Int) -> Int ensures (\r => r == fact n) {
+  if (n <= 1) { 1 } else { n * fact (n - 1) }
+}
+
+-- Not a cycle: mutual recursion in bodies, and a type that uses one of the
+-- functions.
+total fn isEven(n : Nat) -> Bool { match n { Z => True; S k => isOdd k; } }
+
+total fn isOdd(n : Nat) -> Bool { match n { Z => False; S k => isEven k; } }
+
+fn evenOnly(n : refined(k : Nat | isEven k)) -> Nat { n }
+
+fn main() -> IO () {
+  printInt (lo 1)
+}

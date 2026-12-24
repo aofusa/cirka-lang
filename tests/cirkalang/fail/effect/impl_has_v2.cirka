@@ -1,0 +1,18 @@
+-- syntax: v2
+-- `Has` is solved by the compiler from the shape of the row (spec-v0.0.7.md
+-- §2.3): it cannot be implemented. The help writes the constraint in
+-- brackets, the only form of the v2 syntax (open item 8 of
+-- 12-cirkalang.md §9.1).
+module Main;
+
+import Std.Effect;
+
+effect Counter {
+  fn tick(by : Int) -> ()
+}
+
+impl Has Counter Nil {
+  fn evidence(h) { MkCounter (\n => pure ()) }
+}
+
+fn main() -> IO () { pure () }

@@ -1,0 +1,7 @@
+error[E1002]: expected `}`, found keyword `fn`
+ --> unclosed_data.cirka:2:1
+  |
+1 | data Color { Red; Green;
+  |            - this block is not closed
+2 | fn a() -> Int { 1 }
+  | ^^ expected `}`

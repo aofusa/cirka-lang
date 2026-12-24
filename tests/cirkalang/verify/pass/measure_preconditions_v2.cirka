@@ -1,0 +1,25 @@
+-- syntax: v2
+-- measure_preconditions.cirka in the v2 syntax (open item 25): a measure
+-- decreases where the preconditions of the function and the refinements
+-- of its parameters hold.
+module Main;
+
+total fn count(n : Int) -> Int requires (n >= 0) {
+  if (n == 0) { 0 } else { 1 + count (n - 1) }
+}
+
+total fn down(n : refined(k : Int | k >= 0)) -> Int {
+  if (n == 0) { 0 } else { 2 + down (n - 1) }
+}
+
+total fn steps(n : Int, acc : Int) -> Int requires (n >= 0) decreasing (n) {
+  if (n == 0) { acc } else { steps (n - 1) (acc + 3) }
+}
+
+fn main() -> IO () {
+  do {
+    printInt (count 5);
+    printInt (down 3);
+    printInt (steps 4 0);
+  }
+}

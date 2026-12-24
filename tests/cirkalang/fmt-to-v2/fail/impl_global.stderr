@@ -1,0 +1,6 @@
+error[E1012]: the variable `n` of this `impl` is also a global name used in its head
+  --> tests/cirkalang/fmt-to-v2/fail/impl_global.cirka:13:7
+   |
+13 | impl {n : Int} -> Width (Tagged n a) where
+   |       ^ the legacy syntax reads the global there
+   = help: rename the variable

@@ -1,0 +1,52 @@
+error[E1005]: `import` takes no modifiers
+ --> other_languages.cirka:3:1
+  |
+3 | private import Data.List;
+  | ^^^^^^^ remove `private`
+  = help: write `import M;`: the names it imports are never visible outside the module
+error[E1002]: expected a function name, found `(`
+ --> other_languages.cirka:5:4
+  |
+5 | fn (x : Int) -> Int { x }
+  |    ^ expected a function name
+  = help: declare a function as `fn name(x : A) -> R { … }`; a function without a name is a lambda: `\(x : A) => e`
+error[E1002]: bindings are immutable in the v2 syntax
+ --> other_languages.cirka:8:7
+  |
+8 |   let mut x = 1;
+  |       ^^^ there is no `let mut`
+  = help: write `let x = e;`, and bind a new name for a new value
+error[E1002]: expected `{`, found `=>`
+  --> other_languages.cirka:12:13
+   |
+12 | impl Show a => Show (List a) {
+   |             ^^ expected `{`
+   = help: the constraints of an `impl` are written in brackets: `impl[implicit a : Type, Show a] Show (List a) { … }`
+error[E1002]: `struct` declares a C type, only in an `extern` block
+  --> other_languages.cirka:16:1
+   |
+16 | struct Point { x : Int; y : Int; }
+   | ^^^^^^ not a declaration of the program
+   = help: declare a data type with `data`: `data Point { MkPoint A B; }`
+error[E1002]: `enum` declares a C type, only in an `extern` block
+  --> other_languages.cirka:18:1
+   |
+18 | enum Color { Red; Green; }
+   | ^^^^ not a declaration of the program
+   = help: declare a data type with `data`: `data Color { A; B; }`
+error[E1002]: `union` declares a C type, only in an `extern` block
+  --> other_languages.cirka:20:1
+   |
+20 | union U { i : Int; }
+   | ^^^^^ not a declaration of the program
+   = help: declare a data type with `data`: `data U { A Int; B Bool; }`
+error[E1002]: expected a parameter after `,`, found `)`
+  --> other_languages.cirka:22:22
+   |
+22 | fn g(x : Int, y : Int,) -> Int { x }
+   |                      ^ remove the trailing `,`
+error[E1002]: expected a parameter after `,`, found `)`
+  --> other_languages.cirka:24:16
+   |
+24 | data T(a : Type,) { C a; }
+   |                ^ remove the trailing `,`

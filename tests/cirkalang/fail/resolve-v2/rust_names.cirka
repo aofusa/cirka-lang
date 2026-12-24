@@ -1,0 +1,36 @@
+-- syntax: v2
+-- Names of other languages (FEAT-0306): the help names what CirkaLang
+-- writes instead, and the edit when it is exact. In a type, `i32` is not a
+-- type variable to declare.
+fn width(x : i32) -> Int { x }
+
+fn add(x : i32, y : i32) -> i32 { x + y }
+
+fn flags(b : u8) -> Int { 0 }
+
+fn ratio(x : f64) -> Float { x }
+
+fn text(s : str) -> String { s }
+
+fn yes() -> Bool { true }
+
+fn some(x : Int) -> Maybe Int { Some x }
+
+fn none() -> Maybe Int { None }
+
+fn count(xs : List Int) -> Int { len xs }
+
+fn twice(x : Int) -> Int { return x + x }
+
+fn differ(x : Int) -> Bool { x != 0 }
+
+fn sumOf(xs : List Int) -> Int { length &xs }
+
+-- `&` between operands is not a borrow: no hint.
+fn low(x : Int) -> Int { x & 1 }
+
+fn bump(x : Int) -> Int { x += 1 }
+
+fn main() -> IO () do {
+  println "hi";
+}
