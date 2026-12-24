@@ -786,7 +786,7 @@ extern "C" link "m" {
 bench の CirkaLang 14 本と run テスト 134 本の `-O2` の LLVM IR は 148 ファイルすべて同じ (差 0 行)。洗練の厳密な比較・変位・別名の展開を加えても、全ライブラリを
 import するプログラムの `cirka check` は +1.2% (5 回ずつの交互の中央値 1.384 s と 1.400 s。測定のばらつきの中)。`Vulkan/Sys.cirka` (v2、30,826 行) を
 import するプログラムの `cirka check` と、`cirka fmt --check` の時間は §8.4。13 題材の `-O2` のベンチの `main` (v0.0.7) との比は
-[bench-report.md](../bench-report.md) の「CirkaLang v0.1.0」。 <!-- BENCH-FINAL -->
+[bench-report.md](../bench-report.md) の「CirkaLang v0.1.0」。時間の比の最大は 1.322 で、13 題材はすべてゲートを通った。
 
 ## 7. 診断
 

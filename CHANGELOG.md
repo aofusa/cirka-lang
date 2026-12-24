@@ -315,17 +315,17 @@ ADR-170〜ADR-177。
 
 ### 性能 ([bench-report.md](docs/design/bench-report.md) の「CirkaLang v0.1.0」)
 
-- 13 題材の -O2: v2 で書いた v0.1.0 のプログラムと、legacy で書いた `main` のプログラムの交互の比較 (Docker のリリースビルド、3 回以上): <!-- BENCH-FINAL: 13 題材の時間の比の最大と、ゲートを通ったこと (超えた題材があれば、その題材の LLVM IR の差分の行数か callgrind の命令数の比)。出力の一致とリーク 0 -->
+- 13 題材の -O2: v2 で書いた v0.1.0 のプログラムと、legacy で書いた `main` のプログラムの交互の比較 (Docker のリリースビルド、3 回以上): 時間の比の最大は 1.322 (string-split) で、13 題材すべてがゲートを通った。時間の比が 1.05 を超えた 4 題材 (array-sort・cli-grep・session・string-split) は LLVM IR の差分 0 行、callgrind の命令数の比 1.0000〜1.0002 で、差は計測のばらつき。出力は全行で `main` と一致し、リークは 0。計測中、ほかの VM が同じ計算機で動いていたため、時間の比にはばらつきが乗る。計測は 7e20677 で、最後のコミットとの差は推敲器だけで、生成されるコードは同じ (671 件の比較で差 0)
   (FEAT-0307 のゲート: 時間の比 ≤ 1.05。超えた題材は LLVM IR の差分 0 行か callgrind の命令数の比 ≤ 1.02 で示す。出力の一致とリーク 0)。
   13 題材のうち fannkuch-redux には CirkaLang の版がなく、aCHC の `own.chs` (両方の木で同じファイル) と Rust の比較になる。
-- 各題材の Rust との比 (Rust=1) と G3 (Rust の 1.5 倍以内) の維持: <!-- BENCH-FINAL: 各題材の Rust との比と、G3 を満たした題材の数 -->。HTTP サーバ: <!-- BENCH-FINAL: 16 接続のスループットの main との比と Rust との比 -->。
+- 各題材の Rust との比 (Rust=1) と G3 (Rust の 1.5 倍以内) の維持: 13 題材のすべてで G3 を満たした (Rust との比は 0.139〜1.077。array-sort・mandelbrot・n-body・http-server の 1 接続は 12 回の再計測の値)。HTTP サーバ: 16 接続で `main` との比 1.012、Rust との比 0.999 (要求/s、大きいほうが速い)。
 - Prelude の `show` (BUG-0111) の前後: 再現手順の 120,000 B は 1,571.6 → 7.3 ms (確保 240,006 → 6 回)、`run/v006/string_views` の 300 KB は
-  12,128.5 → 33.4 ms、前は終わらなかった 10.5 MB は 1.1 秒 (Docker、-O2、最小)。長い文字列の `print` の `main` との比: <!-- BENCH-FINAL: 長い文字列の print の main との比 -->。
+  12,128.5 → 33.4 ms、前は終わらなかった 10.5 MB は 1.1 秒 (Docker、-O2、最小)。長い文字列の `print` の `main` との比: v0.1.0 / `main` は 30,000 B で 0.082、120,000 B で 0.008、300,000 B で 0.002 (出力は同じ)。
 - BUG-0112・BUG-0113 (Core の簡約の候補) は評価して直さず、v0.1.X に送った。どちらも小さく、D12 (FEAT-0306) の後の `string_search_paths` は D12 の前より
-  確保が 24.7%、CPU 時間が 6.8% 少ない。上の 13 題材のゲートは、直さなくても `main` から後退していないことの確認になる: <!-- BENCH-FINAL: 13 題材のゲートの結果 (BUG-0112・BUG-0113 を直さなくても後退なし) -->。
+  確保が 24.7%、CPU 時間が 6.8% 少ない。上の 13 題材のゲートは、直さなくても `main` から後退していないことの確認になる: 13 題材はすべてゲートを通り、LLVM IR の差分は 0 行で、直さなくても後退していない。
 - v2 で作り直した `Vulkan.Sys` (30,826 行) を import するプログラムの `cirka check` (none: import だけ・use) の `main` との比 (≤ 1.10):
-  <!-- BENCH-FINAL: none・use の時間の比と callgrind の命令数の比 -->。その `cirka fmt --check` の時間とピーク RSS: <!-- BENCH-FINAL: cirka fmt の check の時間とピーク RSS -->。
-  `cirka bindgen --syntax=v2` の生成と整形の時間: <!-- BENCH-FINAL: cirka bindgen の v2 の出力の生成と整形の時間とピーク RSS -->。
+  none の時間の比 1.070、use の時間の比 1.025、use の callgrind の命令数の比 1.026 (none の callgrind は未計測)。計測中、ほかの VM が動いていたので、時間の比にはばらつきが乗る。最初の計測 (use 1.177) は BUG-0126 で直した。その `cirka fmt --check` の時間とピーク RSS: 1.359 秒、ピーク RSS 79 MB。
+  `cirka bindgen --syntax=v2` の生成と整形の時間: 生成 2.450 秒 (legacy は 3.229 秒)、出力の整形 1.138 秒。
 - FEAT-0306 の計測 (Docker のリリースビルド): bindgen で生成した `Vulkan.Sys` を import するプログラムの `cirka check` は、v2 の出力と legacy
   の出力で同じ量の仕事をする (callgrind の命令数の比 none 1.0000・use 1.0001、3 回の中央値の時間の比 none 1.003・use 0.962)。全体の命令数は main
   (571d7e5) より none で 0.44%、use で 0.38% 少ない (推敲器だけは依存の順の推敲 (ADR-155) の分、none で main より 3.0% 多い)。
