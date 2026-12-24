@@ -9,6 +9,13 @@ use crate::ir::*;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+/// The bytecode VM (06-ir.md §2.6, FEAT-1035): a child of this module, so
+/// that it shares the machine (heap, object model, reference counting,
+/// eval/apply, exceptions and runtime functions) and replaces only the
+/// execution of function bodies.
+#[path = "vm.rs"]
+pub mod vm;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Val {
     I(i64),
@@ -213,6 +220,19 @@ pub struct Interp<'m> {
     /// Whether the uncaught-exception hook runs: an exception it raises
     /// is reported as in a program without a hook (05-runtime.md §6.5).
     in_hook: bool,
+    /// The bytecode of the program when the VM runs it (`vm::run`): every
+    /// call of a function then runs its bytecode.
+    vm: Option<std::rc::Rc<vm::Image>>,
+    /// The VM's registers: the frames of the active calls, one after the
+    /// other.
+    regs: Vec<Val>,
+    /// Scratch values of the VM (the arguments of a tail call or extern).
+    vm_tmp: Vec<Val>,
+    /// Whether freed slots of the heap are used again (the VM): then a use
+    /// after free is no longer always detected.
+    recycle: bool,
+    /// The freed slots that `alloc` uses again when `recycle` is set.
+    free_slots: Vec<u32>,
 }
 
 const STATIC: i64 = 0;
@@ -250,6 +270,11 @@ impl<'m> Interp<'m> {
             raises: crate::unwind::may_raise(m),
             cleanups: vec![None; m.funcs.len()],
             in_hook: false,
+            vm: None,
+            regs: Vec::new(),
+            vm_tmp: Vec::new(),
+            recycle: false,
+            free_slots: Vec::new(),
         }
     }
 
@@ -371,7 +396,7 @@ impl<'m> Interp<'m> {
         self.stats.allocs += 1;
         self.live += 1;
         self.stats.max_live = self.stats.max_live.max(self.live);
-        self.heap.push(Obj {
+        let o = Obj {
             rc: 1,
             kind,
             tag,
@@ -379,7 +404,12 @@ impl<'m> Interp<'m> {
             payload,
             freed: false,
             size,
-        });
+        };
+        if let Some(p) = self.free_slots.pop() {
+            self.heap[p as usize] = o;
+            return p;
+        }
+        self.heap.push(o);
         self.heap.len() as u32 - 1
     }
 
@@ -483,9 +513,12 @@ impl<'m> Interp<'m> {
                 continue;
             }
             o.freed = true;
+            let fields = std::mem::take(&mut o.fields);
             self.live -= 1;
             self.stats.frees += 1;
-            let fields = std::mem::take(&mut o.fields);
+            if self.recycle {
+                self.free_slots.push(p);
+            }
             for f in fields {
                 if let Val::P(c) = f {
                     work.push(c);
@@ -510,6 +543,9 @@ impl<'m> Interp<'m> {
         o.fields.clear();
         self.live -= 1;
         self.stats.frees += 1;
+        if self.recycle {
+            self.free_slots.push(p);
+        }
     }
 
     /// Runs `main` (no parameters, returns the exit code as i64).
@@ -772,6 +808,9 @@ impl<'m> Interp<'m> {
 
     /// Runs a function; it returns one value or several (FEAT-0065).
     fn call_rets(&mut self, fi: usize, args: Vec<Val>) -> R<Rets> {
+        if let Some(img) = self.vm.clone() {
+            return self.vm_enter(&img, fi, args);
+        }
         let m = self.m;
         let mut cur = fi;
         let mut f = &m.funcs[fi];
@@ -1119,62 +1158,69 @@ impl<'m> Interp<'m> {
                 }
             }
             Rhs::Extern { func, args } => {
-                use cirka_core::ExternKind;
                 let vals = self.operands(frame, args);
                 let Some(d) = m.extern_decl(func) else {
                     return fault(format!("undeclared extern {func}"));
                 };
-                match (&d.kind, &d.c_sig) {
-                    (ExternKind::Call, None) => match self.external(func, &vals) {
-                        // The runtime's byte operations report a range
-                        // out of bounds as a catchable error.
-                        Err(Exit::Panic(msg)) if d.raises() => {
-                            return Err(self.error(&msg, false));
-                        }
-                        r => r?,
-                    },
-                    (ExternKind::Addr, _) => match crate::ffi::symbol(d.symbol()) {
-                        Ok(a) => Val::I(a),
-                        Err(e) => return fault(e),
-                    },
-                    (ExternKind::Callback(_), _) => {
-                        return fault(
-                            "C callbacks are not available in the interpreter (run the native program)",
-                        );
-                    }
-                    (_, None) => return fault(format!("extern {func} without a C signature")),
-                    (kind, Some(sig)) => {
-                        let a: Vec<crate::ffi::Arg> = vals
-                            .iter()
-                            .zip(&d.params)
-                            .map(|(v, (t, _))| {
-                                if *t == Ty::F64 {
-                                    crate::ffi::Arg::F(v.float())
-                                } else {
-                                    crate::ffi::Arg::I(v.int())
-                                }
-                            })
-                            .collect();
-                        let ct = m.ctypes();
-                        // The C function sees and leaves the thread's
-                        // `errno` as in a native program (`cirka_errno`).
-                        crate::ffi::set_errno(self.errno);
-                        let r = if *kind == ExternKind::Dynamic {
-                            let f = vals.first().map_or(0, |v| v.int());
-                            crate::ffi::call_at(f, func, ct, sig, &a[1..])
-                        } else {
-                            crate::ffi::call(d.symbol(), ct, sig, &a)
-                        };
-                        self.errno = crate::ffi::errno();
-                        match r {
-                            Ok(crate::ffi::Ret::I(i)) => Val::I(i),
-                            Ok(crate::ffi::Ret::F(x)) => Val::F(x),
-                            Err(e) => return fault(e),
-                        }
-                    }
-                }
+                self.call_extern(d, &vals)?
             }
             Rhs::Global(g) => Val::P(self.global(g)?),
+        })
+    }
+
+    /// Calls the extern `d` with `vals` (the interpreter's runtime
+    /// functions, an address, or a C function through the FFI).
+    fn call_extern(&mut self, d: &ExternDecl, vals: &[Val]) -> R<Val> {
+        use cirka_core::ExternKind;
+        let m = self.m;
+        Ok(match (&d.kind, &d.c_sig) {
+            (ExternKind::Call, None) => match self.external(&d.name, vals) {
+                // The runtime's byte operations report a range
+                // out of bounds as a catchable error.
+                Err(Exit::Panic(msg)) if d.raises() => {
+                    return Err(self.error(&msg, false));
+                }
+                r => r?,
+            },
+            (ExternKind::Addr, _) => match crate::ffi::symbol(d.symbol()) {
+                Ok(a) => Val::I(a),
+                Err(e) => return fault(e),
+            },
+            (ExternKind::Callback(_), _) => {
+                return fault(
+                    "C callbacks are not available in the interpreter (run the native program)",
+                );
+            }
+            (_, None) => return fault(format!("extern {} without a C signature", d.name)),
+            (kind, Some(sig)) => {
+                let a: Vec<crate::ffi::Arg> = vals
+                    .iter()
+                    .zip(&d.params)
+                    .map(|(v, (t, _))| {
+                        if *t == Ty::F64 {
+                            crate::ffi::Arg::F(v.float())
+                        } else {
+                            crate::ffi::Arg::I(v.int())
+                        }
+                    })
+                    .collect();
+                let ct = m.ctypes();
+                // The C function sees and leaves the thread's
+                // `errno` as in a native program (`cirka_errno`).
+                crate::ffi::set_errno(self.errno);
+                let r = if *kind == ExternKind::Dynamic {
+                    let f = vals.first().map_or(0, |v| v.int());
+                    crate::ffi::call_at(f, &d.name, ct, sig, &a[1..])
+                } else {
+                    crate::ffi::call(d.symbol(), ct, sig, &a)
+                };
+                self.errno = crate::ffi::errno();
+                match r {
+                    Ok(crate::ffi::Ret::I(i)) => Val::I(i),
+                    Ok(crate::ffi::Ret::F(x)) => Val::F(x),
+                    Err(e) => return fault(e),
+                }
+            }
         })
     }
 
@@ -2638,6 +2684,18 @@ fn token_vars(f: &Function) -> Vec<bool> {
     t
 }
 
+/// Loads the C libraries of the program, as linking would (08-ffi.md
+/// §7.3); the C library's own parts are in the interpreter already (and
+/// their `.so` files are linker scripts).
+fn load_libs(m: &Module) -> Result<(), String> {
+    for l in &m.libs {
+        if !matches!(l.as_str(), "c" | "m" | "pthread" | "dl" | "rt") {
+            crate::ffi::load_library(std::path::Path::new(&format!("lib{l}.so")))?;
+        }
+    }
+    Ok(())
+}
+
 /// Runs `main` on a thread with a large stack (deep non-tail recursion).
 pub fn run(m: &Module, stdin: &[u8], fuel: u64) -> Result<RunResult, String> {
     run_with_args::<&str>(m, &[], stdin, fuel)
@@ -2650,14 +2708,7 @@ pub fn run_with_args<A: AsRef<[u8]> + Sync>(
     stdin: &[u8],
     fuel: u64,
 ) -> Result<RunResult, String> {
-    // The C libraries of the program, as linking would (08-ffi.md §7.3);
-    // the C library's own parts are in the interpreter already (and their
-    // `.so` files are linker scripts).
-    for l in &m.libs {
-        if !matches!(l.as_str(), "c" | "m" | "pthread" | "dl" | "rt") {
-            crate::ffi::load_library(std::path::Path::new(&format!("lib{l}.so")))?;
-        }
-    }
+    load_libs(m)?;
     std::thread::scope(|s| {
         std::thread::Builder::new()
             .stack_size(1 << 30)

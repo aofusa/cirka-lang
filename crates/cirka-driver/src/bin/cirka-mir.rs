@@ -3,6 +3,7 @@
 //! ```text
 //! cirka-mir check foo.mir             # parse + verify
 //! cirka-mir interp foo.mir            # run on the reference interpreter
+//! cirka-mir vm foo.mir                # run on the bytecode VM
 //! cirka-mir run [--debug-rt] [-O0..3] foo.mir [-- args]   # native
 //! cirka-mir build [-O0..3] [-o out] foo.mir                 # native executable
 //! cirka-mir emit-llvm foo.mir         # print LLVM IR
@@ -24,7 +25,7 @@ fn main() -> ExitCode {
         Some((c, r)) => (c.as_str(), r),
         None => {
             eprintln!(
-                "usage: cirka-mir <check|interp|run|build|emit-llvm|emit-mir> [options] file.mir [-- args]"
+                "usage: cirka-mir <check|interp|vm|run|build|emit-llvm|emit-mir> [options] file.mir [-- args]"
             );
             return ExitCode::from(2);
         }
@@ -109,21 +110,32 @@ fn main() -> ExitCode {
             print!("{}", cirka_mir::print_module(&m));
             ExitCode::SUCCESS
         }
-        "interp" => match cirka_mir::interp::run(&m, &[], u64::MAX) {
-            Ok(r) => {
-                print!("{}", r.stdout);
-                eprint!("{}", r.stderr);
-                eprintln!(
-                    "cirka-mir: allocs={} frees={} reuses={} leaked={}",
-                    r.stats.allocs, r.stats.frees, r.stats.reuses, r.leaked
-                );
-                ExitCode::from(r.exit_code as u8)
+        "interp" | "vm" => {
+            let run: fn(
+                &cirka_mir::Module,
+                &[u8],
+                u64,
+            ) -> Result<cirka_mir::interp::RunResult, String> = if cmd == "vm" {
+                cirka_mir::vm::run
+            } else {
+                cirka_mir::interp::run
+            };
+            match run(&m, &[], u64::MAX) {
+                Ok(r) => {
+                    print!("{}", r.stdout);
+                    eprint!("{}", r.stderr);
+                    eprintln!(
+                        "cirka-mir: allocs={} frees={} reuses={} leaked={}",
+                        r.stats.allocs, r.stats.frees, r.stats.reuses, r.leaked
+                    );
+                    ExitCode::from(r.exit_code as u8)
+                }
+                Err(e) => {
+                    eprintln!("cirka-mir: {e}");
+                    ExitCode::from(101)
+                }
             }
-            Err(e) => {
-                eprintln!("cirka-mir: {e}");
-                ExitCode::from(101)
-            }
-        },
+        }
         "emit-llvm" => {
             print!("{}", cirka_codegen_llvm::emit(&m, opts.codegen_options()));
             ExitCode::SUCCESS
