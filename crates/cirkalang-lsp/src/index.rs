@@ -141,7 +141,7 @@ fn is_symbol_char(c: char) -> bool {
 
 /// The length of `name` when `s` starts with it as a whole name (not as
 /// the start of a longer one).
-fn prefix_len(s: &str, name: &str) -> Option<usize> {
+pub(crate) fn prefix_len(s: &str, name: &str) -> Option<usize> {
     let rest = s.strip_prefix(name)?;
     if name.is_empty() {
         return None;

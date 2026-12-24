@@ -590,7 +590,8 @@ impl<W: Write> Server<'_, W> {
             .and_then(|c| c.get("triggerKind"))
             .and_then(Value::as_i64)
             == Some(1);
-        if (only.is_some() || invoked)
+        let filtered = only.as_deref().is_some_and(|k| !k.is_empty());
+        if (filtered || invoked)
             && wants(only.as_deref(), "source.fixAll")
             && let Some(fixed) = self.fix_all(uri, &doc.text, report)
         {
@@ -1942,7 +1943,11 @@ mod tests {
         assert_eq!(fixed, text.replace("(true)", "(True)"));
         // No `source.fixAll` for a request that does not ask for it, nor
         // for one of a text with an error.
-        assert!(actions.iter().all(|a| a.get("kind") != Some(&Value::from("source.fixAll"))));
+        assert!(
+            actions
+                .iter()
+                .all(|a| a.get("kind") != Some(&Value::from("source.fixAll")))
+        );
     }
 
     #[test]
@@ -2019,7 +2024,10 @@ mod tests {
             .find(|s| name(s) == "extern \"C\"")
             .unwrap_or_else(|| panic!("no extern block: {r:?}"));
         let pt = &block.get("children").unwrap().as_array().unwrap()[0];
-        assert_eq!((name(pt), pt.get("kind").and_then(Value::as_i64)), ("Pt".to_string(), Some(23)));
+        assert_eq!(
+            (name(pt), pt.get("kind").and_then(Value::as_i64)),
+            ("Pt".to_string(), Some(23))
+        );
         let fields: Vec<(String, i64)> = pt
             .get("children")
             .and_then(Value::as_array)
@@ -2038,5 +2046,101 @@ mod tests {
             .and_then(|e| e.get("message"))
             .and_then(Value::as_str);
         assert_eq!(msg, Some("`position` must be a position"));
+    }
+
+    #[test]
+    fn the_source_fallback_gives_each_constructor_its_type() {
+        let text = "module Main;\n\n\
+            data Color { Red; Green; }\n\n\
+            data Pair2(a : Type, b : Type) { MkPair2 a b; }\n\n\
+            fn bad() -> Int { \"s\" }\n";
+        let hover = |needle: &str| {
+            let params = vec![("position", at(text, needle, 1))];
+            hover_text(&ask(text, "textDocument/hover", params))
+        };
+        // No fields: the data type. Two fields: them, then the data type.
+        let red = hover("Red;");
+        assert!(red.contains("Red : Color"), "{red}");
+        let pair = hover("MkPair2 a b");
+        assert!(pair.contains("MkPair2 : a -> b -> Pair2 a b"), "{pair}");
+    }
+
+    #[test]
+    fn a_clause_head_is_a_name_in_the_legacy_syntax() {
+        let text = "module Main\n\ntwice : Int -> Int\ntwice n = n + n\n\nmain : IO ()\nmain = printInt (twice 2)\n";
+        let uri = "file:///nowhere/legacy/Main.cirka";
+        let at_head = || vec![("position", at(text, "twice n", 1))];
+        let r = ask_with(&TestHost, uri, text, "textDocument/hover", at_head());
+        assert!(hover_text(&r).contains("twice : Int -> Int"), "{r:?}");
+        let r = ask_with(&TestHost, uri, text, "textDocument/definition", at_head());
+        let line = result(&r)
+            .get("range")
+            .and_then(|r| r.get("start"))
+            .and_then(|p| p.get("line"))
+            .and_then(Value::as_u32);
+        assert!(matches!(line, Some(2) | Some(3)), "{r:?}");
+    }
+
+    /// The clause of an operator is written `x <+> y = …`, which starts
+    /// with an argument: its head is not a place of the name (lsp.md
+    /// section 8). The signature and the uses are.
+    #[test]
+    fn a_legacy_operator_has_no_clause_head() {
+        let text = "module Main\n\ninfixl 6 <+>\n\n(<+>) : Int -> Int -> Int\nx <+> y = x + y\n\nmain : IO ()\nmain = printInt (1 <+> 2)\n";
+        let uri = "file:///nowhere/legacy/Main.cirka";
+        let on = |needle: &str, method: &str| {
+            let params = vec![("position", at(text, needle, 1))];
+            ask_with(&TestHost, uri, text, method, params)
+        };
+        let r = on("<+> 2", "textDocument/hover");
+        assert!(
+            hover_text(&r).contains("(<+>) : Int -> Int -> Int"),
+            "{r:?}"
+        );
+        let r = on("<+> 2", "textDocument/definition");
+        assert!(result(&r).get("range").is_some(), "{r:?}");
+        let r = on("<+> y =", "textDocument/hover");
+        assert_eq!(result(&r), &Value::Null, "the head of the clause");
+    }
+
+    #[test]
+    fn a_document_that_cannot_be_read_as_a_project_has_no_symbols() {
+        let r = ask_with(
+            &TestHost,
+            "file:///nowhere/bad-project.cirka",
+            EDIT_SRC,
+            "textDocument/documentSymbol",
+            Vec::new(),
+        );
+        assert_eq!(result(&r), &Value::Null, "{r:?}");
+    }
+
+    /// An empty `only` is no filter.
+    #[test]
+    fn an_empty_only_asks_for_nothing_in_particular() {
+        let params = vec![
+            (
+                "range",
+                Value::object([
+                    ("start", at(UNUSED, "y :", 0)),
+                    ("end", at(UNUSED, "y :", 1)),
+                ]),
+            ),
+            (
+                "context",
+                Value::object([
+                    ("diagnostics", Value::Array(Vec::new())),
+                    ("only", Value::Array(Vec::new())),
+                ]),
+            ),
+        ];
+        let r = ask(UNUSED, "textDocument/codeAction", params);
+        let kinds: Vec<&str> = result(&r)
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|a| a.get("kind").and_then(Value::as_str))
+            .collect();
+        assert_eq!(kinds, ["quickfix"]);
     }
 }

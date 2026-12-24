@@ -5040,3 +5040,34 @@ fn records_the_types_of_binders_on_request() {
     assert_eq!(ty("y", "y = x"), Some("Int".to_string()));
     assert_eq!(ty("z", "z =>"), Some("Int".to_string()));
 }
+
+/// Only the binders of the file that is asked for are recorded, not those
+/// of the Prelude or the other modules (the language server never reads
+/// them).
+#[test]
+fn records_the_binders_of_one_file_only() {
+    let src = "module Main\n\
+               f : Int -> Int\n\
+               f x = x\n";
+    let mut files: HashMap<String, String> = HashMap::new();
+    files.insert("Prelude".into(), PRELUDE.into());
+    let mut sm = SourceMap::new();
+    let id = sm.add("Main.cirka", src.to_string());
+    let opts = Options {
+        syntax: cirkalang_resolve::Syntax::Legacy,
+        ..Default::default()
+    };
+    let rp = resolve_program(&mut sm, id, src, &mut MemLoader(files), &opts).unwrap();
+    let (_, main) = elaborate_recording(&rp, &sm, id);
+    assert!(main.iter().any(|b| b.name == "x"));
+    assert!(main.iter().all(|b| b.span.file == id), "{main:?}");
+    // The Prelude is the other file: it has binders too, and they are
+    // recorded when it is the one asked for.
+    let prelude = (0u32..8)
+        .map(cirka_diagnostics::FileId)
+        .find(|f| *f != id && sm.get(*f).is_some())
+        .unwrap();
+    let (_, other) = elaborate_recording(&rp, &sm, prelude);
+    assert!(!other.is_empty());
+    assert!(other.iter().all(|b| b.span.file == prelude), "{other:?}");
+}

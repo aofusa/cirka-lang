@@ -112,10 +112,76 @@ fn hover_global(report: &Report, g: GName) -> Option<String> {
     Some(md)
 }
 
+/// The text of `span` in whichever file of the analysis it is in.
+fn source_text(report: &Report, span: Span) -> Option<&str> {
+    if span.is_dummy() {
+        return None;
+    }
+    let f = report.sm.get(span.file)?;
+    f.text.get(span.start as usize..span.end as usize)
+}
+
+/// `text` as one operand of an arrow: in parentheses when it has several
+/// words.
+fn operand(text: &str) -> String {
+    let t = text.trim();
+    if t.contains(char::is_whitespace) && !t.starts_with('(') {
+        format!("({t})")
+    } else {
+        t.to_string()
+    }
+}
+
+/// The type of the constructor `c` of `d` from its declaration: its
+/// fields, then the data type applied to its parameters (`Int -> Buf`,
+/// `a -> List a -> List a`); a constructor without fields has the data
+/// type alone.
+fn constructor_type(report: &Report, d: &rast::Data, c: &rast::Con) -> Option<String> {
+    let program = report.front.program.as_ref()?;
+    let mut head = program.globals.get(d.name.0 as usize)?.name.clone();
+    for p in &d.params {
+        head.push(' ');
+        head.push_str(&p.name);
+    }
+    let name = program.globals.get(c.name.0 as usize)?.name.as_str();
+    let arrows = |fields: Vec<&str>| {
+        let mut parts: Vec<String> = fields.into_iter().map(operand).collect();
+        parts.push(head.clone());
+        parts.join(" -> ")
+    };
+    match &c.body {
+        rast::ConBody::Fields(fs) => {
+            let texts: Option<Vec<&str>> = fs.iter().map(|f| source_text(report, f.span)).collect();
+            Some(arrows(texts?))
+        }
+        rast::ConBody::Sig(e) => {
+            let written = source_text(report, e.span)?.trim();
+            if index::prefix_len(written, name).is_none() {
+                // The type as written (`C : T`).
+                return (!written.is_empty()).then(|| written.to_string());
+            }
+            // `C a b;` read as a type: its fields are the domains.
+            let mut fields = Vec::new();
+            let mut t = e;
+            while let rast::ExprKind::Pi {
+                implicit, dom, cod, ..
+            } = &t.kind
+            {
+                if !*implicit {
+                    fields.push(source_text(report, dom.span)?);
+                }
+                t = cod;
+            }
+            Some(arrows(fields))
+        }
+    }
+}
+
 /// The signature of `g` as it is written in its module.
 fn source_signature(report: &Report, g: GName) -> Option<String> {
     let program = report.front.program.as_ref()?;
     let mut found: Option<Span> = None;
+    let mut written: Option<String> = None;
     'modules: for m in &program.modules {
         for it in &m.items {
             match it {
@@ -128,40 +194,27 @@ fn source_signature(report: &Report, g: GName) -> Option<String> {
                     }
                     for c in &d.cons {
                         if c.name == g {
-                            found = Some(c.span);
+                            written = constructor_type(report, d, c);
                         }
                     }
                 }
                 _ => {}
             }
-            if found.is_some() {
+            if found.is_some() || written.is_some() {
                 break 'modules;
             }
         }
     }
-    let span = found?;
-    if span.is_dummy() {
-        return None;
-    }
-    let f = report.sm.get(span.file)?;
-    let s = f.text.get(span.start as usize..span.end as usize)?.trim();
-    if s.is_empty() {
-        return None;
-    }
-    // A constructor's place is its whole declaration (`C : T`, `C a b`):
-    // only the type after the name is a signature.
-    let s = match program.globals.get(g.0 as usize) {
-        Some(info) if info.kind == GKind::Con => {
-            let rest = s.strip_prefix(info.name.as_str())?.trim_start();
-            rest.strip_prefix(':')?.trim()
-        }
-        _ => s,
+    let text = match (written, found) {
+        (Some(t), _) => t,
+        (None, Some(span)) => source_text(report, span)?.trim().to_string(),
+        (None, None) => return None,
     };
-    if s.is_empty() {
+    if text.is_empty() {
         return None;
     }
-    let mut out: String = s.chars().take(MAX_SIGNATURE).collect();
-    if s.chars().count() > MAX_SIGNATURE {
+    let mut out: String = text.chars().take(MAX_SIGNATURE).collect();
+    if text.chars().count() > MAX_SIGNATURE {
         out.push('…');
     }
     Some(out)
@@ -751,14 +804,29 @@ pub(crate) mod tests {
     fn fix_all_does_not_split_a_crlf() {
         // The common end starts at the `\n` of a `\r\n`, or the common
         // start ends at the `\r`: the edit would start or end inside the
-        // line end, where a position has no place.
-        for (o, n) in [
-            ("x\r\ny", "z\ny"),
-            ("a\r\nb", "a\nb"),
-            ("a\r\nb\r\nc", "a\r\nQ\r\nc"),
-            ("a\rb", "a\r\nb"),
-        ] {
+        // line end, where a position has no place. Each case has the range
+        // that the edit must have, (line, character) to (line, character).
+        let cases = [
+            ("x\r\ny", "z\ny", (0, 0), (1, 0)),
+            ("a\r\nb", "a\nb", (0, 1), (1, 0)),
+            ("a\r\nb\r\nc", "a\r\nQ\r\nc", (1, 0), (1, 1)),
+            ("a\rb", "a\r\nb", (1, 0), (1, 0)),
+        ];
+        for (o, n, start, end) in cases {
             let action = fix_all_action("file:///x", o, n);
+            let edits = match action.get("edit").and_then(|e| e.get("changes")) {
+                Some(Value::Object(ms)) => ms[0].1.as_array().unwrap().to_vec(),
+                _ => panic!("no edit"),
+            };
+            let r = edits[0].get("range").unwrap();
+            let at = |k: &str| {
+                let p = r.get(k).unwrap();
+                (
+                    p.get("line").and_then(Value::as_u32).unwrap(),
+                    p.get("character").and_then(Value::as_u32).unwrap(),
+                )
+            };
+            assert_eq!((at("start"), at("end")), (start, end), "{o:?} -> {n:?}");
             assert_eq!(apply(o, &action), n, "{o:?} -> {n:?}");
         }
     }

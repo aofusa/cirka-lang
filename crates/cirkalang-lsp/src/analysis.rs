@@ -167,7 +167,13 @@ fn run(
     };
     let (el, binders) = cirkalang_elab::elaborate_recording(program, sm, file);
     // The last record of a place: the elaborator may bind a name twice.
-    front.binders = binders.into_iter().map(|b| (b.span, b)).collect();
+    // (A name `_` binds nothing, and a type with an error says nothing: the
+    // record before it, if there is one, stays.)
+    front.binders = binders
+        .into_iter()
+        .filter(|b| b.name != "_" && !b.ty.contains("<error>"))
+        .map(|b| (b.span, b))
+        .collect();
     let (errors, mut out): (Vec<Diagnostic>, Vec<Diagnostic>) =
         el.diags.into_iter().partition(Diagnostic::is_error);
     let tt = match el.program {
