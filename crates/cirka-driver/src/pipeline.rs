@@ -87,6 +87,10 @@ pub struct Options {
     pub link_args: Vec<String>,
     /// `--time-passes`: print how long each stage takes (stderr).
     pub time_passes: bool,
+    /// Where the stage times are also kept, in the process, for a caller
+    /// that measures the stages itself (the edit-run benchmark,
+    /// FEAT-0309). `None` (the CLI): only `time_passes` prints them.
+    pub timings: Option<Timings>,
     /// `--unwind`: the unwinding mode's code also without a `catch`
     /// (measuring its cost and testing it, 07-backend.md §2).
     pub unwind: bool,
@@ -111,6 +115,7 @@ impl Options {
             build_dir: PathBuf::from("_build").join(name),
             link_args: Vec::new(),
             time_passes: false,
+            timings: None,
             unwind: false,
             error_format: ErrorFormat::Human,
             skip_llvm: false,
@@ -118,19 +123,57 @@ impl Options {
     }
 }
 
-/// Runs the stage `what`; with `--time-passes`, prints how long it took
-/// to stderr (a `timing` record with `--error-format=json`).
-pub fn timed<T>(opts: &Options, what: &str, f: impl FnOnce() -> T) -> T {
-    if !opts.time_passes {
-        return f();
+/// Stage times kept in the process ([`Options::timings`]), in the order
+/// the stages ended: what `--time-passes` prints, for a caller that reads
+/// them (FEAT-0309). Clones share one record.
+#[derive(Clone, Debug, Default)]
+pub struct Timings(std::sync::Arc<std::sync::Mutex<Vec<(String, f64)>>>);
+
+impl Timings {
+    pub fn new() -> Timings {
+        Timings::default()
     }
-    let start = std::time::Instant::now();
-    let r = f();
-    let secs = start.elapsed().as_secs_f64();
+
+    /// Adds that the stage `stage` took `seconds`.
+    pub fn record(&self, stage: &str, seconds: f64) {
+        if let Ok(mut v) = self.0.lock() {
+            v.push((stage.to_string(), seconds));
+        }
+    }
+
+    /// The stages recorded so far (stage, seconds), emptying the record.
+    pub fn take(&self) -> Vec<(String, f64)> {
+        self.0
+            .lock()
+            .map(|mut v| std::mem::take(&mut *v))
+            .unwrap_or_default()
+    }
+}
+
+/// Reports that the stage `what` took `secs` seconds: with
+/// `--time-passes`, on stderr (a `timing` record with
+/// `--error-format=json`); in [`Options::timings`] when it is set.
+pub fn report_time(opts: &Options, what: &str, secs: f64) {
+    if let Some(t) = &opts.timings {
+        t.record(what, secs);
+    }
+    if !opts.time_passes {
+        return;
+    }
     match opts.error_format {
         ErrorFormat::Human => eprintln!("time: {secs:>9.3} s  {what}"),
         ErrorFormat::Json => eprintln!("{}", cirka_diagnostics::json::timing_json(what, secs)),
     }
+}
+
+/// Runs the stage `what` and reports how long it took ([`report_time`]).
+pub fn timed<T>(opts: &Options, what: &str, f: impl FnOnce() -> T) -> T {
+    if !opts.time_passes && opts.timings.is_none() {
+        return f();
+    }
+    let start = std::time::Instant::now();
+    let r = f();
+    report_time(opts, what, start.elapsed().as_secs_f64());
     r
 }
 
@@ -274,4 +317,38 @@ pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<()
         link_ir(cfg, &out.llvm, &opts.build_dir, exe, &nopts)
     })
     .map_err(|e| vec![Diagnostic::error(e)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Options::timings` keeps the stage times without `--time-passes`,
+    /// in the order the stages ran, and clones of it share the record.
+    #[test]
+    fn stage_times_are_kept_in_the_process() {
+        let p =
+            cirka_core::parse_program(cirka_diagnostics::FileId(0), "(def main Int# 7)").unwrap();
+        let mut opts = Options::new("timings");
+        opts.skip_llvm = true;
+        let t = Timings::new();
+        opts.timings = Some(t.clone());
+        let out = compile_core(p, "timings", &opts, true).unwrap();
+        assert!(out.llvm.is_empty());
+        let stages: Vec<String> = t.take().into_iter().map(|(s, _)| s).collect();
+        assert_eq!(
+            stages,
+            [
+                "Core lint",
+                "Core cleanups",
+                "Core optimizations",
+                "Core to MIR",
+                "Perceus",
+                "MIR verifier"
+            ]
+        );
+        assert!(t.take().is_empty());
+        report_time(&opts, "elsewhere", 0.5);
+        assert_eq!(t.take(), [("elsewhere".to_string(), 0.5)]);
+    }
 }

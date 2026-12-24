@@ -23,6 +23,60 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+/// The time this process waited for `z3` processes, in nanoseconds.
+static SOLVER_NANOS: AtomicU64 = AtomicU64::new(0);
+/// How many `z3` processes ran.
+static SOLVER_RUNS: AtomicU64 = AtomicU64::new(0);
+/// How many queries the cache answered.
+static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
+
+/// What the solver cost this process so far, in all its threads
+/// ([`stats`]): `--time-passes` reports the difference over a stage
+/// (FEAT-0309).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Time spent waiting for `z3` processes (the version check of
+    /// [`Solver::from_env`] and the queries), in nanoseconds.
+    pub nanos: u64,
+    /// How many `z3` processes ran.
+    pub processes: u64,
+    /// How many queries the cache (`Solver::cache`) answered.
+    pub cache_hits: u64,
+}
+
+impl Stats {
+    /// What was spent after `before` was taken.
+    pub fn since(self, before: Stats) -> Stats {
+        Stats {
+            nanos: self.nanos.saturating_sub(before.nanos),
+            processes: self.processes.saturating_sub(before.processes),
+            cache_hits: self.cache_hits.saturating_sub(before.cache_hits),
+        }
+    }
+
+    pub fn seconds(self) -> f64 {
+        self.nanos as f64 / 1e9
+    }
+}
+
+/// The solver's cost so far in this process.
+pub fn stats() -> Stats {
+    Stats {
+        nanos: SOLVER_NANOS.load(Ordering::Relaxed),
+        processes: SOLVER_RUNS.load(Ordering::Relaxed),
+        cache_hits: CACHE_HITS.load(Ordering::Relaxed),
+    }
+}
+
+/// Counts a `z3` process that started at `start` and has ended.
+fn count_process(start: Instant) {
+    let nanos = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    SOLVER_NANOS.fetch_add(nanos, Ordering::Relaxed);
+    SOLVER_RUNS.fetch_add(1, Ordering::Relaxed);
+}
 
 /// The sort of a variable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -382,12 +436,14 @@ impl Solver {
         };
         let timeout_ms = num("CIRKA_VERIFY_TIMEOUT", DEFAULT_TIMEOUT_MS);
         let rlimit = num("CIRKA_VERIFY_RLIMIT", DEFAULT_RLIMIT);
+        let start = Instant::now();
         let ok = Command::new(&program)
             .arg("-version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|s| s.success());
+        count_process(start);
         ok.then_some(Solver {
             program,
             timeout_ms,
@@ -416,9 +472,13 @@ impl Solver {
             && key == script
             && let Some(o) = Outcome::decode(answer)
         {
+            CACHE_HITS.fetch_add(1, Ordering::Relaxed);
             return Ok(o);
         }
-        let o = self.run(&script)?;
+        let start = Instant::now();
+        let o = self.run(&script);
+        count_process(start);
+        let o = o?;
         if let Some(f) = &file
             && !matches!(o, Outcome::Unknown(_))
         {
@@ -1029,5 +1089,41 @@ mod tests {
             q.script()
                 .starts_with("(push)\n(declare-fun len (Int) Int)\n(declare-const xs Int)\n")
         );
+    }
+
+    /// [`stats`] counts the queries the cache answers and the `z3`
+    /// processes that ran, even those that failed (FEAT-0309). Other
+    /// tests run in parallel, so only lower bounds are checked.
+    #[test]
+    fn the_solver_cost_is_counted() {
+        let dir = std::env::temp_dir().join(format!("cirka-smt-stats-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Solver {
+            program: "/nonexistent/z3".into(),
+            timeout_ms: 1000,
+            rlimit: 0,
+            cache: Some(dir.clone()),
+        };
+        let q = Query {
+            hyps: vec![],
+            goal: Some(Expr::le(Expr::int_var("x"), Expr::int_var("x"))),
+        };
+        let script = q.script();
+        std::fs::write(
+            dir.join(format!("{:016x}.smt2.out", fnv1a(&script))),
+            format!("{script}\n;; answer\n{}", Outcome::Valid.encode()),
+        )
+        .unwrap();
+        let before = stats();
+        assert_eq!(s.prove(&q), Ok(Outcome::Valid));
+        let after = stats().since(before);
+        assert!(after.cache_hits >= 1, "{after:?}");
+        let other = Query {
+            hyps: vec![],
+            goal: Some(Expr::lt(Expr::int_var("y"), Expr::Int(0))),
+        };
+        assert!(s.prove(&other).is_err());
+        assert!(stats().since(before).processes >= 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

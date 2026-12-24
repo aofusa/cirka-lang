@@ -587,14 +587,20 @@ fn vm_speed() {
 /// The `cirka-mir` binary of the workspace (`crates/cirka-driver`), built
 /// in the profile of this test, as `cli_bins` builds `achc` and `cirka`.
 fn cirka_mir_bin() -> PathBuf {
+    build_in_profile(&["-p", "cirka-driver", "--bin", "cirka-mir"]).join("cirka-mir")
+}
+
+/// Runs `cargo build -q <args>` in the profile of this test and returns
+/// the directory of the binaries of that profile.
+fn build_in_profile(args: &[&str]) -> PathBuf {
     let release = !cfg!(debug_assertions);
     let mut cmd = std::process::Command::new(env!("CARGO"));
-    cmd.args(["build", "-q", "-p", "cirka-driver", "--bin", "cirka-mir"]);
+    cmd.arg("build").arg("-q").args(args);
     if release {
         cmd.arg("--release");
     }
     let st = cmd.current_dir(repo_root()).status().unwrap();
-    assert!(st.success(), "building cirka-mir failed");
+    assert!(st.success(), "cargo build {args:?} failed");
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| repo_root().join("target"));
@@ -603,9 +609,7 @@ fn cirka_mir_bin() -> PathBuf {
     } else {
         target
     };
-    target
-        .join(if release { "release" } else { "debug" })
-        .join("cirka-mir")
+    target.join(if release { "release" } else { "debug" })
 }
 
 /// Whether `cmd --version` runs.
@@ -934,5 +938,557 @@ fn vm_profile() {
         ));
     }
     println!("{table}\n{details}");
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+// ---------------------------------------------------------------------
+// The edit-run loop (FEAT-0309)
+
+/// The frontend of an `edit_run` program.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lang {
+    Cirka,
+    Achc,
+}
+
+/// A program of `edit_run`: its files (name, text). The first is the main
+/// file; each edit writes `edit <n>` where it says `EDIT`. The others are
+/// written once and never change (unchanged dependency modules).
+struct EditCase {
+    name: &'static str,
+    lang: Lang,
+    files: &'static [(&'static str, &'static str)],
+}
+
+/// A program that imports several modules of the standard library and
+/// one module of its own.
+const EDIT_CIRKA_STD: &str = "module Main;
+
+import Std.Math;
+import Std.Env as Env;
+import Std.Time as T;
+import Std.Fs as Fs;
+import Std.Process (processId);
+import Util;
+
+fn r3(x : Float) -> Float { round (x * 1000.0) / 1000.0 }
+
+fn main(env : Cap Environment, clk : Cap Clock) -> IO () do {
+  as <- Env.args;
+  print (Prelude.length as);
+  v <- Env.getEnv env \"CIRKA_EDIT_RUN_SURELY_UNSET_VARIABLE\";
+  print v;
+  t0 <- T.monotonic clk;
+  t1 <- T.monotonic clk;
+  print (t1 >= t0);
+  print (r3 (sqrt 2.0));
+  putStrLn (greet \"EDIT\")
+}
+";
+
+const EDIT_CIRKA_UTIL: &str = "module Util;
+
+fn greet(s : String) -> String { \"hello, \" ++ s }
+";
+
+/// The same for aCHC: several modules of the base library (the mtl ones
+/// re-export more) and one of its own.
+const EDIT_ACHC_BASE: &str = "module Main where
+
+import Control.Monad.State
+import Data.Char (toUpper)
+import Data.List (nub, sort)
+import Data.Maybe (fromMaybe)
+import System.Environment (getArgs)
+import Util (greet)
+
+main :: IO ()
+main = do
+  args <- getArgs
+  print (length args)
+  print (sort (nub [3, 1, 2, 3 :: Int]))
+  putStrLn (map toUpper \"abc\")
+  print (fromMaybe 0 (Just (5 :: Int)))
+  forM_ [1, 2 :: Int] print
+  print (evalState (modify (+ 1) >> get) (41 :: Int))
+  putStrLn (greet \"EDIT\")
+";
+
+const EDIT_ACHC_UTIL: &str = "module Util (greet) where
+
+greet :: String -> String
+greet s = \"hello, \" ++ s
+";
+
+const EDIT_CASES: &[EditCase] = &[
+    EditCase {
+        name: "cirka-small",
+        lang: Lang::Cirka,
+        files: &[(
+            "Main.cirka",
+            "module Main;\n\nfn main() -> IO () do {\n  putStrLn \"hello, EDIT\"\n}\n",
+        )],
+    },
+    EditCase {
+        name: "cirka-std",
+        lang: Lang::Cirka,
+        files: &[
+            ("Main.cirka", EDIT_CIRKA_STD),
+            ("Util.cirka", EDIT_CIRKA_UTIL),
+        ],
+    },
+    EditCase {
+        name: "achc-small",
+        lang: Lang::Achc,
+        files: &[(
+            "Main.hs",
+            "main :: IO ()\nmain = putStrLn \"hello, EDIT\"\n",
+        )],
+    },
+    EditCase {
+        name: "achc-base",
+        lang: Lang::Achc,
+        files: &[("Main.hs", EDIT_ACHC_BASE), ("Util.hs", EDIT_ACHC_UTIL)],
+    },
+];
+
+/// The edits after the first (cold) compile.
+const EDIT_RUNS: usize = 5;
+
+/// Stage times of one run (stage, seconds), in the order they ended; a
+/// stage may come more than once (its times add up).
+type Stages = Vec<(String, f64)>;
+
+/// The stage of the whole edit-to-run time in this process.
+const EDIT_TO_RUN: &str = "edit to run (frontend + Core to MIR + execution)";
+/// The stage of the wall time of a whole command.
+const WALL: &str = "wall time of the command";
+
+/// How long parsing every source file of `sm` takes alone: the frontends
+/// time parsing together with name resolution, which loads the imported
+/// modules as it goes. (Re-measured after the compile, so the files are
+/// in memory.)
+fn reparse(sm: &SourceMap) -> std::time::Duration {
+    use cirka_diagnostics::FileId;
+    let t = std::time::Instant::now();
+    let mut i = 0;
+    while let Some(f) = sm.get(FileId(i)) {
+        let id = FileId(i);
+        if f.name.ends_with(".cirka") {
+            let _ = cirkalang_syntax::parse_with(cirkalang_syntax::Syntax::V2, id, &f.text);
+        } else if f.name.ends_with(".chs") {
+            let _ = achc_syntax::parse_with(id, &f.text, achc_syntax::CHS_EXTENSIONS);
+        } else if f.name.ends_with(".hs") {
+            let _ = achc_syntax::parse(id, &f.text);
+        }
+        i += 1;
+    }
+    t.elapsed()
+}
+
+/// Compiles and runs the main file of `case` in `dir` in this process, as
+/// `run --interp` does (the frontend, `compile_core` without LLVM IR, the
+/// VM), with `build` as the build directory. Returns the stage times:
+/// those of `--time-passes` (`Options::timings`), the totals, parsing
+/// alone, the bytecode translation alone and the execution; and the
+/// program's output.
+fn edit_run_in_process(
+    case: &EditCase,
+    dir: &Path,
+    build: &Path,
+) -> Result<(Stages, String), String> {
+    use cirka_driver::pipeline::{Options, Timings, compile_core};
+    use cirka_mir::interp::{Io, RunMode, execute};
+    let render_all = |sm: &SourceMap, ds: &[cirka_diagnostics::Diagnostic]| {
+        ds.iter()
+            .map(|d| render(d, sm, Style::Plain))
+            .collect::<String>()
+    };
+    let main = dir.join(case.files[0].0);
+    let mut opts = Options::new("Main");
+    opts.build_dir = build.to_path_buf();
+    opts.skip_llvm = true;
+    let timings = Timings::new();
+    opts.timings = Some(timings.clone());
+    let mut sm = SourceMap::new();
+    let t = std::time::Instant::now();
+    let fe = match case.lang {
+        Lang::Cirka => cirka::frontend(&mut sm, &main, &opts),
+        Lang::Achc => achc::frontend(&mut sm, &main, &opts),
+    };
+    let frontend = t.elapsed();
+    let fe = fe.ok_or("the frontend does not take the file")?;
+    let program = fe.map_err(|ds| render_all(&sm, &ds))?.program;
+    let mut stages = timings.take();
+    stages.push(("frontend (total)".into(), frontend.as_secs_f64()));
+    stages.push((
+        "parsing alone (re-measured, part of the frontend)".into(),
+        reparse(&sm).as_secs_f64(),
+    ));
+    let t = std::time::Instant::now();
+    let out = compile_core(program, "Main", &opts, false).map_err(|ds| render_all(&sm, &ds))?;
+    let backend = t.elapsed();
+    stages.extend(timings.take());
+    stages.push(("Core to verified MIR (total)".into(), backend.as_secs_f64()));
+    let t = std::time::Instant::now();
+    let _ = cirka_mir::bytecode::compile(&out.mir)?;
+    stages.push((
+        "bytecode translation alone (part of the execution)".into(),
+        t.elapsed().as_secs_f64(),
+    ));
+    let no_args: [&str; 0] = [];
+    let t = std::time::Instant::now();
+    let r = execute(
+        &out.mir,
+        RunMode::Fast,
+        &no_args,
+        Io::Captured(b""),
+        u64::MAX,
+    )?;
+    let run = t.elapsed();
+    stages.push((
+        "execution (VM, with the translation)".into(),
+        run.as_secs_f64(),
+    ));
+    stages.push((EDIT_TO_RUN.into(), (frontend + backend + run).as_secs_f64()));
+    if r.exit_code != 0 || r.leaked != 0 {
+        return Err(format!(
+            "exit {} leaked {}\n{}{}",
+            r.exit_code, r.leaked, r.stdout, r.stderr
+        ));
+    }
+    Ok((stages, r.stdout))
+}
+
+/// A line of `--time-passes` (`time:     0.012 s  stage`) as (stage,
+/// seconds).
+fn parse_time_line(l: &str) -> Option<(String, f64)> {
+    let (secs, stage) = l.strip_prefix("time:")?.trim_start().split_once(" s  ")?;
+    Some((stage.to_string(), secs.trim().parse().ok()?))
+}
+
+/// `<bin> run [--interp] --time-passes <main file>` in `dir`: the stage
+/// times it printed and the wall time of the command, and the program's
+/// output.
+fn edit_run_cli(
+    bin: &Path,
+    interp: bool,
+    case: &EditCase,
+    dir: &Path,
+) -> Result<(Stages, String), String> {
+    let mut cmd = std::process::Command::new(bin);
+    cmd.arg("run");
+    if interp {
+        cmd.arg("--interp");
+    }
+    cmd.arg("--time-passes")
+        .arg(case.files[0].0)
+        .current_dir(dir)
+        .env("NO_COLOR", "1");
+    let t = std::time::Instant::now();
+    let out = cmd
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
+    let wall = t.elapsed();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        return Err(format!(
+            "`{} run{}` ended with {}:\n{stderr}",
+            bin.display(),
+            if interp { " --interp" } else { "" },
+            out.status
+        ));
+    }
+    let mut stages: Stages = stderr.lines().filter_map(parse_time_line).collect();
+    stages.push((WALL.into(), wall.as_secs_f64()));
+    Ok((stages, String::from_utf8_lossy(&out.stdout).into_owned()))
+}
+
+/// The median of (non-empty) samples.
+fn median_f64(v: &[f64]) -> f64 {
+    let mut s = v.to_vec();
+    s.sort_by(f64::total_cmp);
+    let n = s.len();
+    if n % 2 == 1 {
+        s[n / 2]
+    } else {
+        (s[n / 2 - 1] + s[n / 2]) / 2.0
+    }
+}
+
+/// The time of `stage` in one run (the sum when it comes more than once).
+fn stage_time(run: &[(String, f64)], stage: &str) -> Option<f64> {
+    let v: Vec<f64> = run
+        .iter()
+        .filter(|(s, _)| s == stage)
+        .map(|(_, t)| *t)
+        .collect();
+    (!v.is_empty()).then(|| v.iter().sum())
+}
+
+/// A cell of a table: the time of one run, or the median (min - max) of
+/// several, in ms.
+fn time_cell(v: &[f64]) -> String {
+    let ms = |x: f64| format!("{:.1}", x * 1000.0);
+    match v {
+        [] => "-".to_string(),
+        [x] => ms(*x),
+        _ => {
+            let min = v.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            format!("{} ({} - {})", ms(median_f64(v)), ms(min), ms(max))
+        }
+    }
+}
+
+/// A table with a row per stage (in the order they first come) and a
+/// column per group of runs.
+fn stage_table(cols: &[(&str, &[Stages])]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for (_, runs) in cols {
+        for run in *runs {
+            for (n, _) in run {
+                if !names.contains(&n.as_str()) {
+                    names.push(n);
+                }
+            }
+        }
+    }
+    let mut s = String::from("| stage |");
+    for (h, _) in cols {
+        s.push_str(&format!(" {h} |"));
+    }
+    s.push_str("\n|---|");
+    for _ in cols {
+        s.push_str("---|");
+    }
+    s.push('\n');
+    for n in names {
+        s.push_str(&format!("| {n} |"));
+        for (_, runs) in cols {
+            let v: Vec<f64> = runs.iter().filter_map(|r| stage_time(r, n)).collect();
+            s.push_str(&format!(" {} |", time_cell(&v)));
+        }
+        s.push('\n');
+    }
+    s
+}
+
+/// The median of `stage` over `runs`, in ms.
+fn stage_median(runs: &[Stages], stage: &str) -> Option<f64> {
+    let v: Vec<f64> = runs.iter().filter_map(|r| stage_time(r, stage)).collect();
+    (!v.is_empty()).then(|| median_f64(&v) * 1000.0)
+}
+
+/// Measures one program of `edit_run`: its section of the report and its
+/// row of the summary. A wrong output is added to `failed`; an error that
+/// stops the measurement is returned.
+fn edit_case(
+    case: &EditCase,
+    bin: &Path,
+    native: bool,
+    failed: &mut Vec<String>,
+) -> Result<(String, String), String> {
+    let dir = cirka_testkit::work_dir("bench", &format!("edit-run-{}", case.name));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // Writes the files for edit `n` and returns its marker.
+    let write = |n: usize| -> Result<String, String> {
+        let marker = format!("edit {n}");
+        for (i, (file, text)) in case.files.iter().enumerate() {
+            let written = if i == 0 {
+                std::fs::write(dir.join(file), text.replace("EDIT", &marker))
+            } else if n == 0 {
+                std::fs::write(dir.join(file), text)
+            } else {
+                Ok(())
+            };
+            written.map_err(|e| format!("cannot write {file}: {e}"))?;
+        }
+        Ok(marker)
+    };
+    // The outputs of each edit, by who ran it; they must agree.
+    let mut outputs: Vec<Vec<(&str, String)>> = vec![Vec::new(); EDIT_RUNS + 1];
+    // In this process: the first compile is cold, the edits are warm.
+    let build_in = dir.join("_build-in-process");
+    let (mut in_cold, mut in_warm) = (Vec::new(), Vec::new());
+    for (n, outs) in outputs.iter_mut().enumerate() {
+        write(n)?;
+        let (st, out) = edit_run_in_process(case, &dir, &build_in)?;
+        outs.push(("in process", out));
+        if n == 0 {
+            in_cold.push(st);
+        } else {
+            in_warm.push(st);
+        }
+    }
+    // One process per run. The first run of each command starts from an
+    // empty build directory (the SMT cache too); the edits keep it. One
+    // untimed `--version` first; `--interp` and the native build
+    // alternate, the order too.
+    let _ = std::process::Command::new(bin).arg("--version").output();
+    let (mut i_cold, mut i_warm, mut n_cold, mut n_warm) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for (n, outs) in outputs.iter_mut().enumerate() {
+        write(n)?;
+        let order: &[bool] = match (native, n % 2) {
+            (false, _) => &[true],
+            (true, 0) => &[true, false],
+            (true, _) => &[false, true],
+        };
+        for &interp in order {
+            if n == 0 {
+                let _ = std::fs::remove_dir_all(dir.join("_build"));
+            }
+            let (st, out) = edit_run_cli(bin, interp, case, &dir)?;
+            outs.push((if interp { "run --interp" } else { "run" }, out));
+            match (interp, n) {
+                (true, 0) => i_cold.push(st),
+                (true, _) => i_warm.push(st),
+                (false, 0) => n_cold.push(st),
+                (false, _) => n_warm.push(st),
+            }
+        }
+    }
+    for (n, outs) in outputs.iter().enumerate() {
+        let marker = format!("hello, edit {n}");
+        let (first, want) = &outs[0];
+        if !want.lines().any(|l| l == marker) {
+            failed.push(format!(
+                "{} edit {n}: `{marker}` not printed ({first}):\n{want}",
+                case.name
+            ));
+        }
+        for (who, out) in &outs[1..] {
+            if out != want {
+                failed.push(format!(
+                    "{} edit {n}: {who} printed differently from {first}:\n{}",
+                    case.name,
+                    cirka_testkit::line_diff(want, out)
+                ));
+            }
+        }
+    }
+    // The start-up of the command alone.
+    let mut startup = Vec::new();
+    for _ in 0..EDIT_RUNS {
+        let t = std::time::Instant::now();
+        let _ = std::process::Command::new(bin).arg("--version").output();
+        startup.push(t.elapsed().as_secs_f64());
+    }
+    let tool = match case.lang {
+        Lang::Cirka => "cirka",
+        Lang::Achc => "achc",
+    };
+    let mut section = format!(
+        "### {} ({} files, `{tool}`)\n\n\
+         In this process (the frontend, `compile_core` without LLVM IR and the VM, as \
+         `run --interp` does them): cold is the first compile, warm the {EDIT_RUNS} edits \
+         of the main file after it.\n\n",
+        case.name,
+        case.files.len()
+    );
+    section.push_str(&stage_table(&[
+        ("cold", &in_cold[..]),
+        ("warm: median (min - max)", &in_warm[..]),
+    ]));
+    section.push_str(&format!(
+        "\nOne process per run (`{tool} run --interp` and `{tool} run` with `--time-passes`; \
+         the stages it prints and the wall time). Start-up of `{tool} --version`: {} ms.\n\n",
+        time_cell(&startup)
+    ));
+    section.push_str(&stage_table(&[
+        ("--interp cold", &i_cold[..]),
+        ("--interp warm", &i_warm[..]),
+        ("native cold", &n_cold[..]),
+        ("native warm", &n_warm[..]),
+    ]));
+    section.push('\n');
+    let cell = |x: Option<f64>| x.map_or_else(|| "-".to_string(), |x| format!("{x:.1}"));
+    let in_warm_ms = stage_median(&in_warm, EDIT_TO_RUN);
+    let i_warm_ms = stage_median(&i_warm, WALL);
+    let n_warm_ms = stage_median(&n_warm, WALL);
+    let ratio = match (n_warm_ms, i_warm_ms) {
+        (Some(n), Some(i)) if i > 0.0 => format!("{:.1}", n / i),
+        _ => "-".to_string(),
+    };
+    let row = format!(
+        "| {} | {} | {} | {} | {} | {} | {ratio} |\n",
+        case.name,
+        cell(stage_median(&in_cold, EDIT_TO_RUN)),
+        cell(in_warm_ms),
+        cell(stage_median(&i_cold, WALL)),
+        cell(i_warm_ms),
+        cell(n_warm_ms),
+    );
+    Ok((section, row))
+}
+
+/// The edit-run loop (FEAT-0309, 10-testing.md §5): each program is
+/// compiled and run, then its main file is edited and it is compiled and
+/// run again, `EDIT_RUNS` times; in this process (the stages of
+/// `--time-passes` through `Options::timings`, plus the translation and
+/// the execution) and through the commands (`run --interp` and the
+/// native `run`, one process each). The outputs of an edit must agree
+/// and show the edit. Run:
+/// `cargo test --release --test bench -- --ignored --nocapture edit_run`.
+/// No assertion on speed.
+#[test]
+#[ignore]
+fn edit_run() {
+    cirka_testkit::init();
+    let bins = build_in_profile(&["-p", "achc", "-p", "cirka"]);
+    let mut failed = Vec::new();
+    // Without the runtime only `--interp` is measured.
+    let native = match cirka_driver::native::ensure_runtime_built() {
+        Ok(()) => true,
+        Err(e) => {
+            failed.push(format!("no native runs: {e}"));
+            false
+        }
+    };
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    let mut report = format!(
+        "## edit_run\n\nprofile: {profile}, edits after the cold run: {EDIT_RUNS}, times in ms \
+         (warm: median (min - max) of the edits)\n\n\
+         | program | in process cold | in process warm | `run --interp` cold | \
+         `run --interp` warm | `run` (native) warm | native / `--interp` (warm) |\n\
+         |---|---|---|---|---|---|---|\n"
+    );
+    let mut sections = String::new();
+    std::thread::scope(|s| {
+        let h = std::thread::Builder::new()
+            .stack_size(cirka_testkit::COMPILER_STACK)
+            .spawn_scoped(s, || {
+                for case in EDIT_CASES {
+                    let bin = bins.join(match case.lang {
+                        Lang::Cirka => "cirka",
+                        Lang::Achc => "achc",
+                    });
+                    match edit_case(case, &bin, native, &mut failed) {
+                        Ok((section, row)) => {
+                            report.push_str(&row);
+                            sections.push_str(&section);
+                            sections.push('\n');
+                        }
+                        Err(e) => failed.push(format!("{}: {e}", case.name)),
+                    }
+                }
+            })
+            .unwrap();
+        h.join().unwrap();
+    });
+    report.push('\n');
+    report.push_str(&sections);
+    println!("{report}");
+    if let Ok(out) = std::env::var("CIRKA_BENCH_OUT")
+        && !out.is_empty()
+    {
+        std::fs::write(&out, &report).unwrap();
+    }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

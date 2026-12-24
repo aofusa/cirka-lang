@@ -11,7 +11,7 @@ pub mod package;
 use cirka_core::Program;
 use cirka_diagnostics::{Diagnostic, SourceMap};
 use cirka_driver::cli::FrontendOutput;
-use cirka_driver::pipeline::{Options, dump_frontend};
+use cirka_driver::pipeline::{Options, dump_frontend, timed};
 use std::path::{Path, PathBuf};
 
 /// Frontend stages accepted by `--dump=`.
@@ -122,26 +122,30 @@ pub fn compile(
     let mut loader = achc_rename::FsLoader {
         roots: roots.to_vec(),
     };
-    let rn = achc_rename::rename_program(
-        sm,
-        id,
-        &src,
-        chs,
-        &mut loader,
-        &achc_rename::Options::default(),
-    )?;
+    let rn = timed(opts, "parse and rename", || {
+        achc_rename::rename_program(
+            sm,
+            id,
+            &src,
+            chs,
+            &mut loader,
+            &achc_rename::Options::default(),
+        )
+    })?;
     if let Some(m) = rn.modules.last() {
         dump_frontend(opts, "rn", name, "rn", || {
             achc_syntax::print::print_module(&m.ast)
         })?;
     }
     let lib = lib_dir();
-    let tp = achc_typeck::typecheck_in(
-        &rn,
-        Some(sm),
-        &|f| std::path::Path::new(f).starts_with(&lib),
-        ownership,
-    )?;
+    let tp = timed(opts, "type inference", || {
+        achc_typeck::typecheck_in(
+            &rn,
+            Some(&*sm),
+            &|f| std::path::Path::new(f).starts_with(&lib),
+            ownership,
+        )
+    })?;
     dump_frontend(opts, "tc", name, "tc", || {
         achc_typeck::tast::print_program(&tp)
     })?;
@@ -157,7 +161,7 @@ pub fn compile(
                 .with_help("define `main :: IO ()`"),
         ]);
     }
-    let mut out = achc_desugar::desugar(&tp)?;
+    let mut out = timed(opts, "desugar to Core", || achc_desugar::desugar(&tp))?;
     // Recursive value bindings (W0401) under `--cycles=`.
     let is_w0401 = |d: &Diagnostic| d.code.as_deref() == Some("W0401");
     match fopts.cycles {

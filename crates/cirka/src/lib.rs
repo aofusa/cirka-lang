@@ -14,7 +14,7 @@ pub mod package;
 use cirka_core::Program;
 use cirka_diagnostics::{Diagnostic, SourceMap};
 use cirka_driver::cli::FrontendOutput;
-use cirka_driver::pipeline::{Options, SourceTests, dump_frontend, timed};
+use cirka_driver::pipeline::{Options, SourceTests, dump_frontend, report_time, timed};
 use cirkalang_resolve::rast;
 use cirkalang_resolve::{Syntax, TestMode};
 use std::collections::HashSet;
@@ -415,6 +415,10 @@ fn frontend_flags(opts: &Options) -> Result<Flags, Diagnostic> {
     Ok(flags)
 }
 
+/// The stage name of the time spent in `z3` processes during the stage
+/// "totality and refinements" (part of it, not after it).
+pub const SOLVER_STAGE: &str = "SMT solver (part of totality and refinements)";
+
 fn compile_resolved(
     sm: &SourceMap,
     rp: rast::Program,
@@ -451,6 +455,7 @@ fn compile_resolved(
     } else {
         libs.clone()
     };
+    let solver_before = cirka_smt::stats();
     let checked = timed(opts, "totality and refinements", || {
         cirkalang_check::check_with(
             &rp,
@@ -460,6 +465,9 @@ fn compile_resolved(
             &verified,
         )
     });
+    // The part of it spent waiting for Z3 (FEAT-0309).
+    let solver = cirka_smt::stats().since(solver_before);
+    report_time(opts, SOLVER_STAGE, solver.seconds());
     let (errors, more): (Vec<Diagnostic>, Vec<Diagnostic>) =
         checked.diags.into_iter().partition(|d| d.is_error());
     let mut warnings = warnings;
