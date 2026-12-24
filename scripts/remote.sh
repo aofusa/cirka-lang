@@ -19,9 +19,11 @@
 # changed; the only removals are the fixed names `cirka-sync.tar` (Windows
 # sync) and `cirka-fetch.tar` (Windows fetch), both in its root. Toolchains
 # and cargo caches stay inside it too: `build` and `run` set RUSTUP_HOME and
-# CARGO_HOME to _remote/rustup and _remote/cargo (the first cargo run
-# downloads the pinned toolchain there, several hundred MB), and `check` sets
-# RUSTUP_AUTO_INSTALL=0. The default shell of the Windows OpenSSH server may be
+# CARGO_HOME to _remote/rustup and _remote/cargo, install the toolchain that
+# rust-toolchain.toml pins there when its cargo is missing (the first time:
+# several hundred MB; rustup 1.28 or later), put that toolchain's own bin
+# directory first in PATH (the rustup proxies refuse to run with this
+# CARGO_HOME) and set RUSTUP_AUTO_INSTALL=0; `check` sets only the latter. The default shell of the Windows OpenSSH server may be
 # cmd.exe or PowerShell (`check` prints the registry value; empty means
 # cmd.exe): every Windows line is `cmd /c "<line>"` and is built to mean the
 # same under both, so arguments are limited to letters, digits and
@@ -50,7 +52,6 @@ RR_SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30)
 RR_RSH="ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30"
 # The PATH of a non-interactive session lacks the usual tool directories.
 RR_MAC_PRELUDE='PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH'
-RR_WIN_PRELUDE='set PATH=%USERPROFILE%\.cargo\bin;%PATH%&& '
 # check runs in the home directory, where no toolchain file applies: it must never install one.
 RR_WIN_CHECK_PRELUDE='set RUSTUP_AUTO_INSTALL=0&& set PATH=%USERPROFILE%\.cargo\bin;%PATH%&& '
 RR_MAC_CHECK_PRELUDE='RUSTUP_AUTO_INSTALL=0; export RUSTUP_AUTO_INSTALL'
@@ -337,15 +338,42 @@ rr_wants_toolchain() {
   return 1
 }
 
+# The `channel = "..."` of a rust-toolchain.toml (the first one), unvalidated; empty when there is none.
+rr_read_channel() {
+  [ -f "$1" ] || return 0
+  sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | head -n 1
+}
+
+# Why a channel cannot be used in a path and in a command line; returns 1 then. It is built
+# into remote lines (also Windows ones, which cmd.exe and PowerShell both read), so only
+# [0-9A-Za-z._-] is accepted, and not a leading dash or dot.
+rr_channel_problem() {
+  case "$1" in
+    '') echo "is empty"; return 1 ;;
+    -* | .*) echo "starts with a dash or a dot"; return 1 ;;
+    *[!0-9A-Za-z._-]*) echo "has a character that is not allowed (letters, digits, . _ - only)"; return 1 ;;
+  esac
+  return 0
+}
+
 # $1: log kind (build|run); the rest: the command and its arguments.
-# Rust state stays in the work directory (RUSTUP_HOME, CARGO_HOME in _remote/): the rustup
-# proxies install the toolchain that rust-toolchain.toml pins on first use, and without these
-# variables that would be the user's own rustup home (an incident of 2026-12-24, FEAT-0052).
+# Rust state stays in the work directory (RUSTUP_HOME, CARGO_HOME in _remote/). A rustup proxy
+# (cargo, rustc in ~/.cargo/bin) installs the toolchain that rust-toolchain.toml pins on first
+# use, which without these variables would be the user's own rustup home (an incident of
+# 2026-12-24, FEAT-0052); and with CARGO_HOME elsewhere a proxy refuses to run ("rustup is not
+# installed at ..."). So the toolchain's own bin directory comes first in PATH, the proxies are
+# not used, and RUSTUP_AUTO_INSTALL=0 stops a stray one from installing anything.
 rr_logged() {
-  local kind="$1" log w a words="" part tc=0
+  local kind="$1" log w a words="" part tc=0 ch prob
   if rr_wants_toolchain "$kind" "$2"; then tc=1; fi
   shift
   log="$RR_LOG_DIR/$kind-$RR_STAMP.log"
+  ch="$(rr_read_channel rust-toolchain.toml)"
+  if [ -n "$ch" ]; then
+    prob="$(rr_channel_problem "$ch")" || rr_die "rust-toolchain.toml: the channel $prob"
+  elif [ "$tc" = 1 ]; then
+    rr_die "rust-toolchain.toml with a channel = \"...\" line is needed to find the pinned toolchain"
+  fi
   if [ "$RR_SIDE" = mac ]; then
     for a in "$@"; do words="$words $(rr_sq "$a")"; done
     {
@@ -358,19 +386,28 @@ cd "$W"
 mkdir -p _remote
 RUSTUP_HOME="$PWD/_remote/rustup"; CARGO_HOME="$PWD/_remote/cargo"
 export RUSTUP_HOME CARGO_HOME
+RUSTUP_AUTO_INSTALL=0; export RUSTUP_AUTO_INSTALL
 EOS
+      if [ -n "$ch" ]; then
+        printf 'CH=%s\n' "$(rr_sq "$ch")"
+        cat <<'EOS'
+case "$(uname -m)" in arm64 | aarch64) T=aarch64-apple-darwin ;; x86_64) T=x86_64-apple-darwin ;; *) echo "toolchain: unsupported CPU" >&2; exit 1 ;; esac
+TB="$RUSTUP_HOME/toolchains/$CH-$T/bin"
+PATH="$TB:$PATH"; export PATH
+EOS
+      fi
+      echo 'set -o pipefail'
+      echo '{'
       if [ "$tc" = 1 ]; then
         cat <<'EOS'
-if [ -f rust-toolchain.toml ] || [ -f rust-toolchain ]; then
-  if [ ! -d "$RUSTUP_HOME/toolchains" ]; then
-    echo "toolchain: installing the pinned toolchain under _remote/rustup (first time only)"
-  fi
+if [ ! -x "$TB/cargo" ]; then
+  if [ ! -f rust-toolchain.toml ]; then echo "toolchain: rust-toolchain.toml is missing (run sync first)" >&2; exit 1; fi
+  echo "toolchain: installing the pinned toolchain under _remote/rustup (first time only)"
   rustup toolchain install
 fi
 EOS
       fi
-      echo 'set -o pipefail'
-      printf '{%s; } 2>&1 | tee "$L"\n' "$words"
+      printf '%s; } 2>&1 | tee "$L"\n' "${words# }"
     } | rr_ssh_sh
   else
     w="${RR_REL//\//\\}"
@@ -378,11 +415,18 @@ EOS
       part="$(rr_wq "$a")" || rr_die "Windows: an argument is empty or has a character that cmd.exe or PowerShell would interpret (only letters, digits and . _ / : = , + @ \\ - are passed)"
       words="$words $part"
     done
-    local wlog="${log//\//\\}" state="%USERPROFILE%\\$w\\$RR_LOG_DIR" install=""
-    if [ "$tc" = 1 ]; then
-      install=" && (if exist rust-toolchain.toml ((if not exist $RR_LOG_DIR\\rustup\\toolchains echo toolchain: installing the pinned toolchain under $RR_LOG_DIR/rustup, first time only) & rustup toolchain install))"
+    # Windows (x86-64 only; ARM64 is not supported yet). Only the validated WORKDIR and channel
+    # and fixed text go into the line, so it means the same to cmd.exe and PowerShell.
+    local wlog="${log//\//\\}" state="%USERPROFILE%\\$w\\$RR_LOG_DIR" install="" path rel_tb
+    path="%USERPROFILE%\\.cargo\\bin;%PATH%"
+    if [ -n "$ch" ]; then
+      rel_tb="$RR_LOG_DIR\\rustup\\toolchains\\$ch-x86_64-pc-windows-msvc\\bin"
+      path="$state\\rustup\\toolchains\\$ch-x86_64-pc-windows-msvc\\bin;$path"
     fi
-    rr_ssh_cmd "set RUSTUP_HOME=$state\\rustup&& set CARGO_HOME=$state\\cargo&& ${RR_WIN_PRELUDE}cd /d $w && (if not exist $RR_LOG_DIR mkdir $RR_LOG_DIR)$install && (($words) > $wlog 2>&1 && type $wlog || (type $wlog & exit /b 1))"
+    if [ "$tc" = 1 ]; then
+      install=" && (if not exist $rel_tb\\cargo.exe (if exist rust-toolchain.toml ((echo toolchain: installing the pinned toolchain under $RR_LOG_DIR/rustup, first time only) & rustup toolchain install)))"
+    fi
+    rr_ssh_cmd "set RUSTUP_HOME=$state\\rustup&& set CARGO_HOME=$state\\cargo&& set RUSTUP_AUTO_INSTALL=0&& set PATH=$path&& cd /d $w && (if not exist $RR_LOG_DIR mkdir $RR_LOG_DIR)$install && (($words) > $wlog 2>&1 && type $wlog || (type $wlog & exit /b 1))"
   fi
   echo "log: $log (in the work directory of $RR_SIDE; fetch copies it)"
 }
@@ -414,8 +458,11 @@ rr_fetch() {
     local stage="$RR_TMP/stage" w="${RR_REL//\//\\}" rc=0 msg prob
     msg="fetch failed (is there a $RR_LOG_DIR directory? run a build or a run first)"
     if [ "$RR_DRY" != 1 ]; then mkdir -p "$stage/x"; fi
-    rr_ssh_cmd "cd /d $w && tar -cf $RR_FETCH_TAR -C $RR_LOG_DIR --exclude=./in --exclude=./rustup --exclude=./cargo ." || rr_die "$msg"
-    rr_exec scp -q "${RR_SSH_OPTS[@]}" "$RR_HOST:$RR_REL/$RR_FETCH_TAR" "$stage/" || rc=$?
+    rr_ssh_cmd "cd /d $w && tar -cf $RR_FETCH_TAR -C $RR_LOG_DIR --exclude=./in --exclude=./rustup --exclude=./cargo ." || rc=$?
+    if [ "$rc" = 0 ]; then
+      rr_exec scp -q "${RR_SSH_OPTS[@]}" "$RR_HOST:$RR_REL/$RR_FETCH_TAR" "$stage/" || rc=$?
+    fi
+    # Removed in every case, also when the archive is partial.
     rr_ssh_cmd "cd /d $w && del $RR_FETCH_TAR" \
       || echo "remote.sh: warning: could not remove $RR_FETCH_TAR in the work directory of $RR_SIDE" >&2
     if [ "$rc" != 0 ]; then rr_die "$msg"; fi

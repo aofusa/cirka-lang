@@ -134,10 +134,15 @@ scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカル�
   `rust-toolchain.toml` が版を固定していると、rustup のプロキシ (`cargo` など) は、その版がなければ最初の使用で自動的にインストールする
   (ホストの既定が `stable` で同じ版でも、名前が違えば別に入れる)。環境変数なしだと、これが利用者の rustup のホームに入る。2026-12-24 の実機で `win run cargo --version` がこれを起こし、主セッションが消して確かめた (作業ディレクトリの外を変えてはならない規則への違反)。
   そこで `build` と `run` は、最初に `RUSTUP_HOME=<WORKDIR>/_remote/rustup` と `CARGO_HOME=<WORKDIR>/_remote/cargo` を設定する (macOS はスクリプトの中で `export`、Windows は `set NAME=値&&`。Windows の値はホーム (`%USERPROFILE%`) と検査済みの WORKDIR だけから作る)。
-  `PATH` には rustup のプロキシのために `~/.cargo/bin` を残す (プロキシは `RUSTUP_HOME` に従う)。
-  `build` と、Rust のツール (`cargo`・`rustc`・`rustdoc`・`rustfmt`・`rustup`・`cargo-*`) を実行する `run` は、作業ディレクトリに `rust-toolchain.toml` (または `rust-toolchain`) があれば、利用者のコマンドの前に引数なしの `rustup toolchain install` で固定された版を `_remote/rustup` に入れる (自動インストールに頼らない)。
-  初回は `toolchain: installing the pinned toolchain under _remote/rustup (first time only)` を出す。**初回のビルドは固定された版を `_remote/rustup` にダウンロードする (数百 MB)**。それ以外の `run` (`uname` や `ver` など) は何も入れない。
-  `rustup self ...` と `rustup default ...` は実行せず、利用者の `~/.rustup` と `~/.cargo` は (プロキシを読むほかは) 触らない。
+  ただし、環境変数を変えると rustup のプロキシ (`~/.cargo/bin` の `cargo.exe` など) は `error: rustup is not installed at '<WORKDIR>\_remote\cargo'` で動かなくなる (2026-12-24 の実機。プロキシは `CARGO_HOME` が自分のインストール先と違うと拒否する)。
+  そこで **プロキシを使わず、ツールチェーン自身の `bin` を `PATH` の先頭に置く**: `<WORKDIR>/_remote/rustup/toolchains/<channel>-<ホストの triple>/bin` (続けて `~/.cargo/bin` (`rustup` 自身のため) と元の `PATH`)。
+  `<channel>` はこちらの `rust-toolchain.toml` の `channel = "..."` から読み、`[0-9A-Za-z._-]+` (先頭は `-` と `.` 以外) だけを受け付ける (それ以外は終了コード 1、何も送らない)。
+  triple は、macOS が遠隔の `uname -m` (`arm64` は aarch64-apple-darwin、`x86_64` は x86_64-apple-darwin)、Windows は x86_64-pc-windows-msvc 固定 (ARM64 の Windows は未対応)。
+  `build` と、Rust のツール (`cargo`・`rustc`・`rustdoc`・`rustfmt`・`rustup`・`cargo-*`) を実行する `run` は、そのツールチェーンの `cargo` が無いときだけ、引数なしの `rustup toolchain install` (rustup 1.28 以降が必要。固定された版を入れる) を利用者のコマンドの前に実行する。
+  2 回目からはネットワークに触れない。初回は `toolchain: installing the pinned toolchain under _remote/rustup (first time only)` を出す (macOS ではログにも入る)。
+  **初回のビルドは固定された版を `_remote/rustup` にダウンロードする (数百 MB)**。それ以外の `run` (`uname` や `ver` など) は何も入れない。
+  `build` と `run` は `RUSTUP_AUTO_INSTALL=0` も設定し、迷い込んだプロキシが何かをインストールしないようにする。
+  `rustup self ...` と `rustup default ...` は実行せず、利用者の `~/.rustup` と `~/.cargo` は (`rustup` を呼ぶほかは) 触らない。
   `check` はホームで動き、ツールチェーンのファイルが効かないので、`RUSTUP_AUTO_INSTALL=0` を設定して、何もインストールできないようにする (`RUSTUP_HOME` は設定しない)。
   実機で確かめるには、ホスト自身の rustup のホームの `toolchains` ディレクトリの一覧を、実行の前後に読むだけ (`dir` や `ls`) で比べる。
 - `check` の Windows の空きは、`dir` の出力が言語に依存するので PowerShell の `(Get-Item .).PSDrive.Free` (バイト数) で出す。作業ディレクトリのあるドライブ (まだ無ければホームのドライブ)。

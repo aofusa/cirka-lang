@@ -55,5 +55,12 @@
 - ラウンド 4 で直した: `build`・`run` は `RUSTUP_HOME`・`CARGO_HOME` を `<WORKDIR>/_remote/` の中に設定し、固定された版を明示的にそこへ入れる (cargo などを実行するときだけ)。`check` は `RUSTUP_AUTO_INSTALL=0`。
   `fetch` の tar は作業ディレクトリの直下に作り、`./in`・`./rustup`・`./cargo` を先頭から照合して除き、展開の前に `tar -tvf` で調べる。`del` の失敗は警告にする。ヘッダに両方の tar の削除を書いた。
   初回のビルドは固定された版を `_remote/rustup` にダウンロードする (数百 MB)。
+- ラウンド 4 の実機の結果 (2026-12-24、主セッション): 隔離は効いた。ホスト自身の `.rustup`・`.rustup\toolchains`・`.rustup\update-hashes`・`.cargo` の一覧と `settings.toml` の時刻は、`win run cargo --version` の前後で同じだった。
+  引数なしの `rustup toolchain install` は動き (rustup 1.28 以降)、固定された版が `<WORKDIR>\_remote\rustup` に入った (ダウンロードを含めて 54 秒)。
+  ただしコマンドは終了コード 1 で失敗した: `error: rustup is not installed at '<WORKDIR>\_remote\cargo'`。ユーザーの `.cargo\bin` の `cargo.exe` (rustup のプロキシ) は、`CARGO_HOME` が自分のインストール先以外を指すと動かない。
+  fetch の tar の `--exclude=./in --exclude=./rustup --exclude=./cargo` は、実機の bsdtar 3.8.9 で先頭から照合されることを確かめた (`in/`・`rustup/`・`cargo/` のメンバーは出ない)。
+- ラウンド 5 で直した: `build`・`run` はプロキシを使わず、ツールチェーン自身の `bin` (`_remote/rustup/toolchains/<channel>-<triple>/bin`) を `PATH` の先頭に置く。チャンネルは `rust-toolchain.toml` から読んで `[0-9A-Za-z._-]+` に限る。
+  インストールはそのツールチェーンの cargo が無いときだけ。`build`・`run` は `RUSTUP_AUTO_INSTALL=0` も設定する。macOS のインストールの出力もログに入る。
+  `fetch` は、tar の作成か転送が失敗したときも、作業ディレクトリの部分的な `cirka-fetch.tar` を消す。
 - 状態は、主セッションが CI のあと `win check` などを再実行して閉じるまで `in-progress` のまま。残りの受け入れ条件はまだ付けない。
 

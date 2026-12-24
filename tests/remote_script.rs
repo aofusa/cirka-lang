@@ -21,7 +21,11 @@ name="$(basename "$0")"
 if [ ! -t 0 ]; then tr '\0' '\n' | sed 's/^/IN\t/' >> "$FAKE_LOG"; fi
 last="${!#}"
 case "$name" in
+  ssh) case "$*" in *"tar -cf"*) if [ -n "${FAKE_TAR_FAIL:-}" ]; then exit 1; fi ;; esac ;;
+esac
+case "$name" in
   scp)
+    if [ -n "${FAKE_SCP_FAIL:-}" ]; then exit 1; fi
     for a in "$@"; do
       case "$a" in *.tar) if [ -f "$a" ]; then cp "$a" "$FAKE_DIR/sent.tar"; fi ;; esac
     done
@@ -107,6 +111,7 @@ impl Sandbox {
             ),
             ("README.md", "readme\n"),
             ("docs/a.md", "doc\n"),
+            ("rust-toolchain.toml", "[toolchain]\nchannel = \"1.99.1\"\n"),
             ("sp ace.txt", "a name with a space\n"),
             (".env", "CIRKA_REMOTE_MAC_HOST=never-read\n"),
             ("ignored.txt", "ignored\n"),
@@ -235,6 +240,7 @@ fn tracked() -> BTreeSet<String> {
         ".gitignore",
         "README.md",
         "docs/a.md",
+        "rust-toolchain.toml",
         "scripts/env.sh",
         "scripts/remote.sh",
         "sp ace.txt",
@@ -845,6 +851,109 @@ fn toolchain_guard() {
 }
 
 #[test]
+fn channel_guard() {
+    for ch in ["1.99.1", "stable", "nightly-2026-01-01", "1.99", "a_b.c-d"] {
+        assert_eq!(guard("rr_channel_problem", &[ch]).0, Some(0), "{ch}");
+    }
+    for ch in [
+        "", "a b", "a&b", "$x", "$(id)", "-x", ".x", "a;b", "a\"b", "a'b", "a|b", "a`b", "a%b",
+        "\u{e9}", "a\nb", "a/b", "a\\b",
+    ] {
+        assert_eq!(guard("rr_channel_problem", &[ch]).0, Some(1), "{ch:?}");
+    }
+}
+
+#[test]
+fn a_crafted_toolchain_file_is_refused() {
+    let sb = Sandbox::new("crafted_channel");
+    let toml = sb.repo.join("rust-toolchain.toml");
+    for ch in ["1.99.1&calc", "a b", "$x", "1.0\\x", "-x", "a;b"] {
+        fs::write(&toml, format!("[toolchain]\nchannel = \"{ch}\"\n")).unwrap();
+        for args in [
+            &["mac", "build"][..],
+            &["win", "build"],
+            &["mac", "run", "echo", "x"],
+            &["win", "run", "ver"],
+        ] {
+            let out = sb.run(args);
+            assert_eq!(out.status.code(), Some(1), "{ch:?} {args:?}");
+            assert!(
+                text(&out.stderr).contains("channel"),
+                "{}",
+                text(&out.stderr)
+            );
+        }
+    }
+    // No channel at all: only the commands that need the toolchain are refused.
+    fs::write(&toml, "[toolchain]\ncomponents = [\"clippy\"]\n").unwrap();
+    for args in [&["mac", "build"][..], &["win", "run", "cargo", "--version"]] {
+        assert_eq!(sb.run(args).status.code(), Some(1), "{args:?}");
+    }
+    assert!(
+        sb.calls().is_empty(),
+        "nothing is invoked for a refused file"
+    );
+    for args in [&["mac", "run", "echo", "x"][..], &["win", "run", "ver"]] {
+        assert!(ok(&sb.run(args)), "{args:?}");
+    }
+    assert_eq!(sb.calls().len(), 2);
+}
+
+#[test]
+fn dry_run_shows_the_toolchain_setup() {
+    let sb = Sandbox::new("dry_toolchain");
+    for side in ["mac", "win"] {
+        let out = sb.run(&["--dry-run", side, "build"]);
+        assert!(ok(&out), "{side}: {}", text(&out.stderr));
+        let so = text(&out.stdout);
+        for want in [
+            "RUSTUP_AUTO_INSTALL=0",
+            "RUSTUP_HOME",
+            "CARGO_HOME",
+            "toolchains",
+            "1.99.1",
+        ] {
+            assert!(so.contains(want), "{side}: {want}: {so}");
+        }
+        assert!(
+            so.contains("cargo.exe") || so.contains("$TB/cargo"),
+            "{side}: {so}"
+        );
+        assert!(
+            so.contains("rustup toolchain install") || so.contains("rustup\\ toolchain\\ install"),
+            "{side}: {so}"
+        );
+    }
+    assert!(sb.calls().is_empty());
+}
+
+#[test]
+fn a_failed_fetch_removes_the_partial_archive_on_the_host() {
+    for (var, expected) in [
+        ("FAKE_TAR_FAIL", vec!["ssh", "ssh"]),
+        ("FAKE_SCP_FAIL", vec!["ssh", "scp", "ssh"]),
+    ] {
+        let sb = Sandbox::new(&format!("fetch_fail_{var}"));
+        let before = sb.tree();
+        let out = sb
+            .command(&["win", "fetch"])
+            .env(var, "1")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{var}");
+        let calls = sb.calls();
+        assert_eq!(names(&calls), expected, "{var}");
+        assert_eq!(
+            calls.last().unwrap().args.last().unwrap(),
+            "cmd /c \"cd /d work\\proj && del cirka-fetch.tar\"",
+            "{var}"
+        );
+        assert_eq!(sb.tree(), before, "{var}");
+        assert_eq!(sb.leftovers(), 0, "{var}");
+    }
+}
+
+#[test]
 fn rust_state_stays_in_the_work_directory() {
     let sb = Sandbox::new("rust_state");
     for args in [
@@ -900,10 +1009,33 @@ fn rust_state_stays_in_the_work_directory() {
             None => assert!(!installs, "{lines:?}"),
         }
         assert!(at < tee);
+        // The toolchain's own bin directory comes first in PATH, the proxies are not used, and
+        // a stray proxy cannot install anything.
+        let auto = pos(lines, "RUSTUP_AUTO_INSTALL=0; export RUSTUP_AUTO_INSTALL").unwrap();
+        let ch = pos(lines, "CH='1.99.1'").unwrap();
+        let tb = pos(lines, "TB=\"$RUSTUP_HOME/toolchains/$CH-$T/bin\"").unwrap();
+        let path = pos(lines, "PATH=\"$TB:$PATH\"; export PATH").unwrap();
+        assert!(
+            at < auto && auto < ch && ch < tb && tb < path && path < tee,
+            "{lines:?}"
+        );
+        assert!(
+            pos(lines, "aarch64-apple-darwin").is_some()
+                && pos(lines, "x86_64-apple-darwin").is_some()
+        );
+        // The install runs only while the toolchain's cargo is missing.
+        assert_eq!(
+            pos(lines, "if [ ! -x \"$TB/cargo\" ]; then").is_some(),
+            installs,
+            "{lines:?}"
+        );
+        if installs {
+            assert!(path < pos(lines, "if [ ! -x").unwrap());
+        }
     }
     let state = "%USERPROFILE%\\work\\proj\\_remote";
     let want_start = format!(
-        "cmd /c \"set RUSTUP_HOME={state}\\rustup&& set CARGO_HOME={state}\\cargo&& set PATH="
+        "cmd /c \"set RUSTUP_HOME={state}\\rustup&& set CARGO_HOME={state}\\cargo&& set RUSTUP_AUTO_INSTALL=0&& set PATH={state}\\rustup\\toolchains\\1.99.1-x86_64-pc-windows-msvc\\bin;%USERPROFILE%\\.cargo\\bin;%PATH%&& "
     );
     for (i, installs) in [(5, true), (6, false), (7, true)] {
         let line = calls[i].args.last().unwrap();
@@ -915,7 +1047,7 @@ fn rust_state_stays_in_the_work_directory() {
         );
         if installs {
             assert!(
-                line.contains("(if exist rust-toolchain.toml ((if not exist _remote\\rustup\\toolchains echo toolchain:"),
+                line.contains("(if not exist _remote\\rustup\\toolchains\\1.99.1-x86_64-pc-windows-msvc\\bin\\cargo.exe (if exist rust-toolchain.toml ((echo toolchain:"),
                 "{line}"
             );
         }
@@ -995,18 +1127,18 @@ fn build_and_run_log_inside_the_work_directory() {
     assert!(run.contains(&"cd \"$W\"".to_string()));
     assert!(run.contains(&"W='work/proj'".to_string()));
     assert!(
-        run.contains(&"{ 'echo' 'a b' 'it'\\''s'; } 2>&1 | tee \"$L\"".to_string()),
+        run.contains(&"'echo' 'a b' 'it'\\''s'; } 2>&1 | tee \"$L\"".to_string()),
         "{run:?}"
     );
     let build = &calls[1].stdin;
     assert!(
-        build.contains(&"{ 'cargo' 'build' '--workspace'; } 2>&1 | tee \"$L\"".to_string()),
+        build.contains(&"'cargo' 'build' '--workspace'; } 2>&1 | tee \"$L\"".to_string()),
         "{build:?}"
     );
     assert!(build.contains(&format!("L='_remote/build-{STAMP}.log'")));
     let build2 = &calls[2].stdin;
     assert!(
-        build2.contains(&"{ 'cargo' 'build' '--release' '-p' 'x'; } 2>&1 | tee \"$L\"".to_string()),
+        build2.contains(&"'cargo' 'build' '--release' '-p' 'x'; } 2>&1 | tee \"$L\"".to_string()),
         "{build2:?}"
     );
 
