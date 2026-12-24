@@ -28,18 +28,35 @@ lint がビルドの後に始まるため、失敗が分かるまでに 6〜10 �
 - [x] `.github/workflows/ci.yml`: `fmt` (最初。落ちたら以降を止める) と `clippy` (build と並べて。直前のビルドのキャッシュを読むだけで
   保存しない) のジョブ。`build` (`lint` だけの実行では動かない)・`test`・`report` の条件
 - [x] 10-testing.md §6.1 に順序と規則を書く
-- [ ] 主セッションの push の道具で、push の前に `cargo fmt --all --check` を確かめ、`ci-filter` の `--nocapture` を拒む
-- [ ] 書式の誤り・clippy の誤り・正常の 3 通りを CI で流し、想定どおりに止まるか進むかを確かめる
+- [x] 主セッションの push の道具で、push の前に `cargo fmt --all --check` を確かめ、`ci-filter` の `--nocapture` を拒む
+- [x] 書式の誤り・clippy の誤り・正常の 3 通りを CI で流し、想定どおりに止まるか進むかを確かめる
 - [ ] 作業中の枝 (Phase 2A の統合と各レーン) に取り込む
 
 ## 受け入れ条件
 
-- [ ] 書式の誤りの実行は `fmt` で止まり、`clippy`・`build`・テスト・`report` が動かない
-- [ ] clippy の誤りの実行は `fmt` が通り、`clippy` が落ち、テストと `report` が動かない
-- [ ] 正常な実行は `fmt` → `clippy` と `build` → テスト → `report` と進み、成功する。ジョブの件数と結果の照合は前と同じ
+- [x] 書式の誤りの実行は `fmt` で止まり、`clippy`・`build`・テスト・`report` が動かない (run 51591071519)
+- [x] clippy の誤りの実行は `fmt` が通り、`clippy` が落ち、テストと `report` が動かない (run 51591476365)
+- [x] 正常な実行は `fmt` → `clippy` と `build` → テスト → `report` と進み、成功する。ジョブの件数と結果の照合は前と同じ (run 51593129463)
 - [ ] bless モードと `ci-shards` で lint を外した実行の動きが前と同じ
 - [ ] 適用から約 24 時間後に、`expect red` を除く失敗の回数と原因を、適用の前と比べて所有者に報告する
 
 ## メモ
 
 - ADR の行は足さない (FEAT-1036 と同じく、CI の設計は 10-testing.md §6.1 に書く)。
+
+### 3 通りの確認 (2026-12-24)
+
+- どれも main d151e22 の上の 6a28e0a・73f744a で、`ci/lane-s` で流した。誤りは `crates/cirka/src/main.rs` に足した:
+  - 書式の誤り (run 51591071519、b675be3、expect red): `fmt` が push の 1 分 43 秒後に落ち、`clippy`・`build`・テスト・`report` は
+    動かなかった;
+  - clippy の誤り (run 51591476365、79112b5、expect red): `fmt` は通り、`clippy` が push の 4 分 21 秒後に `len_zero` で落ちた。
+    並べて動いた `build` は成功し、テストと `report` は動かなかった;
+  - 正常 (run 51593129463、73f744a、`ci-shards: lint,unit`): `fmt` → `clippy` と `build` → `test (unit)` → `report` と進み、成功した。
+    unit のテストバイナリ 47 本・成功 719 件・失敗 0・無視 0 は、同じコードの run 51530234744 (main d151e22) と一致した。
+- 変更の前は、lint の結果が分かるのは push の約 10 分後だった (7〜8 分のビルドの後の `lint` のジョブ。例: run 51579552911・
+  51588111031)。
+- 全ジョブの実行では `build` が `fmt` の後に始まるので約 1 分遅れるが、テストの表から `lint` が外れて 1 枠空く。全体の時間は、
+  適用後の全ジョブの実行で確かめる。
+- 失敗の集計 (適用の前と後で同じ方法にする): `ci/**` の完了した実行のうち件名に `expect red` を含まないものを数え、失敗を最初の
+  原因で分ける: 書式・clippy (`lint` の中のコンパイルの誤りを含む)・ビルドのコンパイルの誤り・`ci-filter` の `--nocapture` の重複・
+  テスト・そのほか。
