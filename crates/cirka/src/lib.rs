@@ -8,6 +8,7 @@
 
 pub mod fmt;
 pub mod lint;
+pub mod lsp;
 pub mod package;
 
 use cirka_core::Program;

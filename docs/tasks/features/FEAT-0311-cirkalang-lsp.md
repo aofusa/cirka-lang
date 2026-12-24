@@ -5,7 +5,7 @@
 - マイルストーン: P2 第二段階 (CirkaLang v0.1.0 以降)
 - 優先度: P1
 - 依存: FEAT-0307, FEAT-0310
-- 設計: [01-architecture.md](../../design/01-architecture.md), [12-cirkalang.md](../../design/12-cirkalang.md)
+- 設計: [01-architecture.md](../../design/01-architecture.md), [12-cirkalang.md](../../design/12-cirkalang.md), [cirkalang/lsp.md](../../design/cirkalang/lsp.md) (ADR-200〜204)
 
 ## 概要
 
@@ -16,11 +16,11 @@
 
 ## 作業内容
 
-- [ ] クレート `crates/cirkalang-lsp` を作る
+- [x] クレート `crates/cirkalang-lsp` を作る
   - 使ってよいのはフロントエンドのクレートと `cirkalang-fmt`・`cirkalang-lint`。共通基盤のクレートは LSP に依存しない
   - `tests/workspace.rs` の `dependency_direction` に `LSP_DEPS` を追加し、`01-architecture.md` を更新する
   - JSON-RPC 2.0 を stdio 上で、`cirka-diagnostics` の JSON の基盤を使って自前で実装する。外部クレートは使わない
-- [ ] 基盤と診断 (P2A-S1)
+- [x] 基盤と診断 (P2A-S1)
   - `initialize` / `initialized` / `shutdown` / `exit`
   - `textDocument/didOpen` / `didChange` / `didSave` / `didClose`
   - `textDocument/publishDiagnostics` (構文・名前解決・型・検証・リントの診断をまとめる)
@@ -30,7 +30,7 @@
   - `textDocument/documentSymbol`
   - `textDocument/formatting` (`cirkalang-fmt`)
   - `textDocument/codeAction` (診断の `suggestions` から)
-- [ ] CLI: `cirka lsp`
+- [x] CLI: `cirka lsp`
 
 ## 受け入れ条件
 
@@ -41,3 +41,18 @@
 ## メモ
 
 Phase 2A Lane C。FEAT-0310 のリントが入ってから、診断とコードアクションに接続する。
+
+### P2A-S1 (2026-12-24)
+
+- クレート `cirkalang-lsp` を作った。`json` (値・パーサ・ライタ)、`transport` (`Content-Length` の枠)、`position` (バイトの位置と
+  UTF-16 の位置、`file:` URI)、`analysis` (文書の診断)、`server` (JSON-RPC 2.0 とライフサイクル)。外部クレートは使わない。
+- 文書の読み方は口 `Host`/`Project` で受け取り、`cirka lsp` (`crates/cirka/src/lsp.rs`) が `cirka lint` と同じ読み方で実装した
+  (ADR-200)。
+- `tests/workspace.rs` に `LSP_DEPS` と `FMT_USERS` を足した。P2A-S2 の整形のため、`cirkalang-lsp` は `cirkalang-fmt` に
+  依存してよい (まだ依存していない)。
+- 診断は段の順で、検査 (全域性・洗練型・契約。Z3 を呼びうる) は `didSave` のときだけ走らせる (ADR-203)。位置は UTF-16 だけを
+  申告する (ADR-204)。
+- テスト: 単体テスト (JSON・枠・位置・URI・ライフサイクル・診断・切り詰めたソースのすべての接頭辞) と、`cirka lsp` を起動する
+  統合テスト `crates/cirka/tests/lsp_stdio.rs` (E1101 の UTF-16 の範囲、修正で空、壊れた入力、終了コード)。
+- 受け入れ条件の 3 つは、CI でテストが通ってから印を付ける。
+- 残り (P2A-S2): hover・definition・documentSymbol・formatting・codeAction。
