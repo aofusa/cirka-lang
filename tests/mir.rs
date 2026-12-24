@@ -1,5 +1,5 @@
 //! MIR tests: verifier failures (`tests/mir/fail`) and execution
-//! (`tests/mir/*.mir`) on the interpreter and natively.
+//! (`tests/mir/*.mir`) on the interpreter, the bytecode VM and natively.
 
 use cirka_diagnostics::FileId;
 use cirka_testkit::{Outcome, check_expect, discover, repo_root, run_suite};
@@ -80,6 +80,94 @@ fn mir_run_interpreter() {
         }
         Outcome::Pass
     });
+}
+
+/// The bytecode VM (FEAT-1035, 06-ir.md §2.6): every run test and Perceus
+/// test gives the interpreter's output, exit code and leaks, and the same
+/// allocation, free and reuse counts. The interpreter is the reference, so
+/// what it cannot run (`skip-backend: interp`: threads, the event loop,
+/// 10^8 calls) is skipped here too.
+#[test]
+fn mir_run_vm() {
+    let root = repo_root();
+    let mut cases = discover(&root.join("tests/mir/run"), &["mir"]);
+    cases.extend(discover(&root.join("tests/mir/perceus"), &["mir"]));
+    assert!(!cases.is_empty());
+    run_suite("mir-run-vm", &cases, |c| {
+        match c.header.get("skip-backend") {
+            Some("interp") => return Outcome::Skip("skip-backend: interp (no reference)".into()),
+            Some("vm") => return Outcome::Skip("skip-backend: vm".into()),
+            _ => {}
+        }
+        let mut m = match cirka_mir::parse(FileId(0), &c.source()) {
+            Ok(m) => m,
+            Err(e) => return Outcome::Fail(format!("parse error: {}", e.message)),
+        };
+        if c.path.parent().is_some_and(|d| d.ends_with("perceus")) {
+            perceus_pipeline(c, &mut m);
+        }
+        let errs = cirka_mir::verify::verify_module(&m);
+        if !errs.is_empty() {
+            return Outcome::Fail(cirka_mir::verify::render_errors(&errs));
+        }
+        let stdin = std::fs::read(c.sibling("stdin")).unwrap_or_default();
+        let reference = match cirka_mir::interp::run(&m, &stdin, u64::MAX) {
+            Ok(r) => r,
+            Err(e) => return Outcome::Fail(format!("interpreter: {e}")),
+        };
+        let r = match cirka_mir::vm::run(&m, &stdin, u64::MAX) {
+            Ok(r) => r,
+            Err(e) => return Outcome::Fail(format!("vm: {e}")),
+        };
+        if let Err(e) = same_run(&reference, &r) {
+            return Outcome::Fail(e);
+        }
+        match check_expect(&c.sibling("stdout"), &r.stdout) {
+            Ok(()) => Outcome::Pass,
+            Err(e) => Outcome::Fail(e),
+        }
+    });
+}
+
+/// Whether the VM's run `vm` matches the interpreter's `interp`: output,
+/// exit code, leaks and the allocation counts.
+fn same_run(
+    interp: &cirka_mir::interp::RunResult,
+    vm: &cirka_mir::interp::RunResult,
+) -> Result<(), String> {
+    let (a, b) = (&interp.stats, &vm.stats);
+    let pairs = [
+        ("allocs", a.allocs, b.allocs),
+        ("frees", a.frees, b.frees),
+        ("reuses", a.reuses, b.reuses),
+        ("max_live", a.max_live, b.max_live),
+        ("array_copies", a.array_copies, b.array_copies),
+        ("leaked", interp.leaked, vm.leaked),
+    ];
+    for (what, x, y) in pairs {
+        if x != y {
+            return Err(format!("{what}: interpreter {x}, vm {y}"));
+        }
+    }
+    if interp.stdout != vm.stdout {
+        return Err(format!(
+            "stdout differs\ninterpreter:\n{}\nvm:\n{}",
+            interp.stdout, vm.stdout
+        ));
+    }
+    if interp.stderr != vm.stderr {
+        return Err(format!(
+            "stderr differs\ninterpreter:\n{}\nvm:\n{}",
+            interp.stderr, vm.stderr
+        ));
+    }
+    if interp.exit_code != vm.exit_code || interp.orderly != vm.orderly {
+        return Err(format!(
+            "exit: interpreter {} (orderly {}), vm {} (orderly {})",
+            interp.exit_code, interp.orderly, vm.exit_code, vm.orderly
+        ));
+    }
+    Ok(())
 }
 
 #[test]
@@ -213,6 +301,9 @@ fn check_binary_trees(src: &str, perceus: bool) {
     let r = cirka_mir::interp::run_with_args(&m, &["6"], b"", u64::MAX).unwrap();
     assert_eq!(r.exit_code, 0, "{}", r.stderr);
     assert_eq!(r.leaked, 0);
+    // The bytecode VM runs it the same way (FEAT-1035).
+    let v = cirka_mir::vm::run_with_args(&m, &["6"], b"", u64::MAX).unwrap();
+    same_run(&r, &v).unwrap();
     let expected = "\
 stretch tree of depth 7\t check: 255
 64\t trees of depth 4\t check: 1984

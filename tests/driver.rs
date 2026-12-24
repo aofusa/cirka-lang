@@ -600,3 +600,278 @@ fn hot_runtime_functions_are_linked_together() {
         "{others:?} among the hot functions:\n{text}"
     );
 }
+
+/// The files of a program for [`check_frontend_cache`]: the main file says
+/// `greet "WORD"`, the module `Util` defines `greet` as `"PREFIX" ++ s`
+/// and has a construct that warns.
+struct CacheProgram {
+    main: (&'static str, &'static str),
+    util: (&'static str, &'static str),
+    /// A file with the front end's extension that nothing imports.
+    extra: &'static str,
+    /// A front-end flag that does not change the result.
+    flag: &'static str,
+    /// The main file that also imports a library module (with `WORD`).
+    main_with_library: &'static str,
+    /// A file in the main file's directory that hides that library
+    /// module: its path, a newline, a text that does not compile.
+    shadow: &'static str,
+}
+
+/// One compile through `cache` with a new source map; see
+/// [`cached_compile_in`].
+fn cached_compile(
+    cache: &mut cirka_driver::cache::FrontendCache,
+    main: &std::path::Path,
+    opts: &cirka_driver::pipeline::Options,
+) -> Result<(String, String, String), String> {
+    cached_compile_in(cache, &mut cirka_diagnostics::SourceMap::new(), main, opts)
+}
+
+/// One compile through `cache` with the source map `sm`: the printed MIR,
+/// the output of the VM and the rendered warnings; or the rendered errors.
+fn cached_compile_in(
+    cache: &mut cirka_driver::cache::FrontendCache,
+    sm: &mut cirka_diagnostics::SourceMap,
+    main: &std::path::Path,
+    opts: &cirka_driver::pipeline::Options,
+) -> Result<(String, String, String), String> {
+    use cirka_diagnostics::{SourceMap, Style, render};
+    let render_all = |sm: &SourceMap, ds: &[cirka_diagnostics::Diagnostic]| {
+        ds.iter()
+            .map(|d| render(d, sm, Style::Plain))
+            .collect::<String>()
+    };
+    let c = match cache
+        .compile(sm, main, opts)
+        .expect("the front end takes the file")
+    {
+        Ok(c) => c,
+        Err(ds) => return Err(render_all(&*sm, &ds)),
+    };
+    let no_args: [&str; 0] = [];
+    let r = cirka_mir::interp::execute(
+        &c.output.mir,
+        cirka_mir::interp::RunMode::Fast,
+        &no_args,
+        cirka_mir::interp::Io::Captured(b""),
+        u64::MAX,
+    )?;
+    Ok((
+        cirka_mir::print_module(&c.output.mir),
+        r.stdout,
+        render_all(&*sm, &c.warnings),
+    ))
+}
+
+/// The number of sources in `sm`.
+fn source_count(sm: &cirka_diagnostics::SourceMap) -> u32 {
+    let mut n = 0;
+    while sm.get(cirka_diagnostics::FileId(n)).is_some() {
+        n += 1;
+    }
+    n
+}
+
+/// The in-process cache of compiles (FEAT-0309, ADR-213): an unchanged
+/// program is a hit equal to a cold compile, warnings included; one
+/// source map kept across an edit still hits afterwards and does not
+/// grow; editing the main file or a module it imports, adding a source
+/// file under its directory, a file that hides a library module, deleting
+/// an imported module, changing one or two options or a front-end flag is
+/// a miss with the new result (or the new error); a failed compile is not
+/// kept and drops the result it replaces; after the edits are undone, the
+/// compile equals the first one. The working directory, the verifier's
+/// variables and the solver are in the key too: the unit tests of
+/// `cirka_driver::cache` vary them (changing them here would race with
+/// the other tests of the process).
+fn check_frontend_cache(spec: cirka_driver::cache::FrontendSpec, case: &str, p: &CacheProgram) {
+    use cirka_driver::cache::{CacheStats, FrontendCache};
+    let dir = cirka_testkit::work_dir("driver", case);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let main = dir.join(p.main.0);
+    let util = dir.join(p.util.0);
+    let write = |word: &str, prefix: &str| {
+        std::fs::write(&main, p.main.1.replace("WORD", word)).unwrap();
+        std::fs::write(&util, p.util.1.replace("PREFIX", prefix)).unwrap();
+    };
+    let mut opts = cirka_driver::pipeline::Options::new("Main");
+    opts.build_dir = dir.join("_build");
+    opts.skip_llvm = true;
+    let stats = |hits, misses, uncached| CacheStats {
+        hits,
+        misses,
+        uncached,
+    };
+    let mut cache = FrontendCache::new(spec);
+    write("one", "hello, ");
+    let first = cached_compile(&mut cache, &main, &opts).unwrap();
+    assert_eq!(first.1, "hello, one\n");
+    assert!(!first.2.is_empty(), "no warning: {}", first.2);
+    assert_eq!(cache.stats(), stats(0, 1, 0));
+    // Unchanged: a hit, equal to a cold compile, with the same warnings.
+    assert_eq!(cached_compile(&mut cache, &main, &opts).unwrap(), first);
+    assert_eq!(cache.stats(), stats(1, 1, 0));
+    let cold = cached_compile(&mut FrontendCache::new(spec), &main, &opts).unwrap();
+    assert_eq!(cold, first);
+    // One source map kept across compiles, as the REPL and `--watch` may
+    // keep it: an edit is a miss, the next compile a hit again, and the
+    // map holds the sources of one compile only.
+    let mut sm = cirka_diagnostics::SourceMap::new();
+    assert_eq!(
+        cached_compile_in(&mut cache, &mut sm, &main, &opts).unwrap(),
+        first
+    );
+    let n = source_count(&sm);
+    write("two", "hello, ");
+    let r = cached_compile_in(&mut cache, &mut sm, &main, &opts).unwrap();
+    assert_eq!(r.1, "hello, two\n");
+    assert_eq!(source_count(&sm), n);
+    assert_eq!(
+        cached_compile_in(&mut cache, &mut sm, &main, &opts).unwrap(),
+        r
+    );
+    assert_eq!(source_count(&sm), n);
+    assert_eq!(cache.stats(), stats(3, 2, 0));
+    // The imported module.
+    write("two", "hi, ");
+    let r = cached_compile(&mut cache, &main, &opts).unwrap();
+    assert_eq!(r.1, "hi, two\n");
+    assert_eq!(cache.stats(), stats(3, 3, 0));
+    // A new source file may hide a module: a miss.
+    let (extra_name, extra_text) = p.extra.split_once('\n').unwrap();
+    let extra = dir.join(extra_name);
+    std::fs::write(&extra, extra_text).unwrap();
+    assert_eq!(cached_compile(&mut cache, &main, &opts).unwrap(), r);
+    assert_eq!(cache.stats(), stats(3, 4, 0));
+    // The options and the front-end flags are part of the key; each key
+    // keeps its own result, also one with two options changed.
+    let mut o0 = opts.clone();
+    o0.opt_level = 0;
+    let r0 = cached_compile(&mut cache, &main, &o0).unwrap();
+    assert_eq!(r0.1, "hi, two\n");
+    assert_eq!(cache.stats(), stats(3, 5, 0));
+    assert_eq!(cached_compile(&mut cache, &main, &opts).unwrap(), r);
+    assert_eq!(cache.stats(), stats(4, 5, 0));
+    let mut flagged = opts.clone();
+    flagged.frontend_flags.push(p.flag.to_string());
+    assert_eq!(cached_compile(&mut cache, &main, &flagged).unwrap(), r);
+    assert_eq!(cache.stats(), stats(4, 6, 0));
+    let mut o0_elsewhere = o0.clone();
+    o0_elsewhere.build_dir = dir.join("_build-elsewhere");
+    assert_eq!(
+        cached_compile(&mut cache, &main, &o0_elsewhere).unwrap(),
+        r0
+    );
+    assert_eq!(cache.stats(), stats(4, 7, 0));
+    assert_eq!(cached_compile(&mut cache, &main, &o0).unwrap(), r0);
+    assert_eq!(cache.stats(), stats(5, 7, 0));
+    assert_eq!(cache.len(), 4);
+    // A file in the main file's directory that hides a library module
+    // the program imports: the error it causes, then the library again.
+    std::fs::write(&main, p.main_with_library.replace("WORD", "two")).unwrap();
+    let with_library = cached_compile(&mut cache, &main, &opts).unwrap();
+    assert_eq!(with_library.1, "hi, two\n");
+    assert_eq!(cache.stats(), stats(5, 8, 0));
+    let (shadow_name, shadow_text) = p.shadow.split_once('\n').unwrap();
+    let shadow = dir.join(shadow_name);
+    std::fs::create_dir_all(shadow.parent().unwrap()).unwrap();
+    std::fs::write(&shadow, shadow_text).unwrap();
+    assert!(cached_compile(&mut cache, &main, &opts).is_err());
+    assert_eq!(cache.stats(), stats(5, 8, 1));
+    std::fs::remove_dir_all(shadow.parent().unwrap()).unwrap();
+    assert_eq!(
+        cached_compile(&mut cache, &main, &opts).unwrap(),
+        with_library
+    );
+    assert_eq!(cache.stats(), stats(5, 9, 1));
+    // A deleted import: the error, then the module back.
+    write("two", "hi, ");
+    std::fs::remove_file(&util).unwrap();
+    assert!(cached_compile(&mut cache, &main, &opts).is_err());
+    assert_eq!(cache.stats(), stats(5, 9, 2));
+    write("two", "hi, ");
+    assert_eq!(cached_compile(&mut cache, &main, &opts).unwrap(), r);
+    assert_eq!(cache.stats(), stats(5, 10, 2));
+    assert_eq!(cache.len(), 4);
+    // A failed compile drops the result it replaces, and is not kept: the
+    // same failure again is compiled again.
+    std::fs::write(&main, "this is not a program\n").unwrap();
+    assert!(cached_compile(&mut cache, &main, &opts).is_err());
+    assert_eq!(cache.stats(), stats(5, 10, 3));
+    assert_eq!(cache.len(), 3);
+    assert!(cached_compile(&mut cache, &main, &opts).is_err());
+    assert_eq!(cache.stats(), stats(5, 10, 4));
+    assert_eq!(cache.len(), 3);
+    // The edits undone: the same as the first compile.
+    std::fs::remove_file(&extra).unwrap();
+    write("one", "hello, ");
+    assert_eq!(cached_compile(&mut cache, &main, &opts).unwrap(), first);
+    assert_eq!(cache.stats(), stats(5, 11, 4));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Runs `f` on a thread with the stack of the compilers.
+fn on_compiler_stack(f: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(cirka_testkit::COMPILER_STACK)
+        .spawn(f)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn frontend_cache_cirkalang() {
+    on_compiler_stack(|| {
+        check_frontend_cache(
+            cirka::cache_spec(),
+            "cache-cirkalang",
+            &CacheProgram {
+                main: (
+                    "Main.cirka",
+                    "module Main;\n\nimport Util;\n\nfn main() -> IO () do {\n  putStrLn (greet \"WORD\")\n}\n",
+                ),
+                util: (
+                    "Util.cirka",
+                    "module Util;\n\nfn greet(s : String) -> String { \"PREFIX\" ++ s }\n\n\
+                     -- Never matched: a warning (W1231).\n\
+                     fn pick(b : Bool) -> Int {\n  match b {\n    _ => 1;\n    True => 2;\n  }\n}\n",
+                ),
+                extra: "Extra.cirka\nmodule Extra;\n\nfn unused() -> Int { 1 }\n",
+                flag: "--syntax=v2",
+                main_with_library: "module Main;\n\nimport Util;\nimport Data.Lazy;\n\n\
+                                    fn main() -> IO () do {\n  putStrLn (greet \"WORD\")\n}\n",
+                shadow: "Data/Lazy.cirka\nmodule Data.Lazy;\n\nthis does not compile\n",
+            },
+        )
+    });
+}
+
+#[test]
+fn frontend_cache_achc() {
+    on_compiler_stack(|| {
+        check_frontend_cache(
+            achc::cache_spec(),
+            "cache-achc",
+            &CacheProgram {
+                main: (
+                    "Main.hs",
+                    "module Main where\n\nimport Util (greet)\n\nmain :: IO ()\nmain = putStrLn (greet \"WORD\")\n",
+                ),
+                util: (
+                    "Util.hs",
+                    "module Util (greet) where\n\ngreet :: String -> String\ngreet s = \"PREFIX\" ++ s\n\n\
+                     -- A field left out: a warning (W0617).\n\
+                     data R = R { rf :: Int, rg :: Int }\n\nr :: R\nr = R { rf = 1 }\n",
+                ),
+                extra: "Extra.hs\nmodule Extra where\n\nunused :: Int\nunused = 1\n",
+                flag: "--ownership=warn",
+                main_with_library: "module Main where\n\nimport Util (greet)\nimport Data.Function ()\n\n\
+                                    main :: IO ()\nmain = putStrLn (greet \"WORD\")\n",
+                shadow: "Data/Function.hs\nmodule Data.Function where\n\nthis does not compile =\n",
+            },
+        )
+    });
+}

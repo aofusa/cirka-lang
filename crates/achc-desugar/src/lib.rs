@@ -38,9 +38,22 @@ pub struct Output {
 /// Translates a type-checked program to Core. The result passes Core Lint
 /// (a failure is an internal compiler error).
 pub fn desugar(p: &tast::Program) -> Result<Output, Vec<Diagnostic>> {
-    let prims = match c::parse_program(cirka_diagnostics::FileId(u32::MAX), PRIMS) {
-        Ok(p) => p,
-        Err(e) => return Err(vec![Diagnostic::ice(format!("prims.core: {}", e.message))]),
+    let out = desugar_unlinted(p)?;
+    lint(&out.program)?;
+    Ok(out)
+}
+
+/// [`desugar`] without Core Lint of the whole program (library included):
+/// a caller that lints the part that runs (the driver lints the Core
+/// after `Core cleanups`, FEAT-0309, ADR-214) or lints it with [`lint`].
+pub fn desugar_unlinted(p: &tast::Program) -> Result<Output, Vec<Diagnostic>> {
+    // The primitives are parsed once per process.
+    static PRIMS_CORE: std::sync::OnceLock<Result<c::Program, String>> = std::sync::OnceLock::new();
+    let prims = match PRIMS_CORE.get_or_init(|| {
+        c::parse_program(cirka_diagnostics::FileId(u32::MAX), PRIMS).map_err(|e| e.message)
+    }) {
+        Ok(p) => p.clone(),
+        Err(e) => return Err(vec![Diagnostic::ice(format!("prims.core: {e}"))]),
     };
     let mut d = Ds::new(p, prims.max_id() + 1);
     let mut prog = d.program(p, prims);
@@ -49,19 +62,24 @@ pub fn desugar(p: &tast::Program) -> Result<Output, Vec<Diagnostic>> {
     }
     // Remove primitives the program does not use.
     prune(&mut prog);
-    let errs = c::lint::lint_program(&prog);
-    if !errs.is_empty() {
-        return Err(errs
-            .into_iter()
-            .map(|e| Diagnostic::ice(format!("Core Lint after desugaring: {}", e.message)))
-            .collect());
-    }
     let mut warnings = p.warnings.clone();
     warnings.extend(d.warnings);
     Ok(Output {
         program: prog,
         warnings,
     })
+}
+
+/// Core Lint of a desugared program; a failure is an internal error.
+pub fn lint(prog: &c::Program) -> Result<(), Vec<Diagnostic>> {
+    let errs = c::lint::lint_program(prog);
+    if errs.is_empty() {
+        return Ok(());
+    }
+    Err(errs
+        .into_iter()
+        .map(|e| Diagnostic::ice(format!("Core Lint after desugaring: {}", e.message)))
+        .collect())
 }
 
 #[derive(Clone)]
@@ -106,6 +124,12 @@ struct Row<'a> {
 struct Ds {
     next: u32,
     locals: HashMap<String, c::Id>,
+    /// The match scopes open around the current expression: while one is
+    /// open, each binding of `locals` logs the value it replaced in
+    /// `locals_undo`, and closing the scope puts them back (instead of a
+    /// copy of the whole map per match, which grows with the program).
+    match_scopes: usize,
+    locals_undo: Vec<(String, Option<c::Id>)>,
     tyvars: HashMap<String, c::TyVar>,
     tuples: BTreeSet<usize>,
     cons: HashMap<String, ConMeta>,
@@ -225,6 +249,8 @@ impl Ds {
         let mut d = Ds {
             next,
             locals: HashMap::new(),
+            match_scopes: 0,
+            locals_undo: Vec::new(),
             tyvars: HashMap::new(),
             tuples: BTreeSet::new(),
             cons: HashMap::new(),
@@ -353,8 +379,40 @@ impl Ds {
 
     fn bind_local(&mut self, name: &str) -> c::Id {
         let i = self.id(name);
-        self.locals.insert(name.to_string(), i.clone());
+        self.set_local(name.to_string(), i.clone());
         i
+    }
+
+    /// Binds the local `name` to `id` (logged while a match scope is open).
+    fn set_local(&mut self, name: String, id: c::Id) {
+        if self.match_scopes == 0 {
+            self.locals.insert(name, id);
+        } else {
+            let old = self.locals.insert(name.clone(), id);
+            self.locals_undo.push((name, old));
+        }
+    }
+
+    /// Opens a match scope: its bindings of locals end with it.
+    fn open_match_scope(&mut self) -> usize {
+        self.match_scopes += 1;
+        self.locals_undo.len()
+    }
+
+    /// Closes the match scope opened at `mark`: `locals` is again what it
+    /// was when the scope was opened.
+    fn close_match_scope(&mut self, mark: usize) {
+        for (name, old) in self.locals_undo.drain(mark..).rev() {
+            match old {
+                Some(i) => {
+                    self.locals.insert(name, i);
+                }
+                None => {
+                    self.locals.remove(&name);
+                }
+            }
+        }
+        self.match_scopes -= 1;
     }
 
     fn tv(&mut self, n: &str) -> c::TyVar {
@@ -985,9 +1043,9 @@ impl Ds {
                     .collect();
                 // Pattern variables are scoped to the match (a pattern
                 // binding's selectors reuse the bound names).
-                let saved = self.locals.clone();
+                let mark = self.open_match_scope();
                 let e = self.top_match(cols, cls, t, fail);
-                self.locals = saved;
+                self.close_match_scope(mark);
                 e
             }
             tast::Expr::Error(m, t) => {
@@ -1379,11 +1437,11 @@ impl Ds {
     fn normalize(&mut self, p: Pat, col: &Col, lets: &mut Vec<(c::Binder, c::Expr)>) -> Pat {
         match p {
             Pat::Var(x, t) => {
-                self.locals.insert(x, col.0.clone());
+                self.set_local(x, col.0.clone());
                 Pat::Wild(t)
             }
             Pat::As(x, _, q) => {
-                self.locals.insert(x, col.0.clone());
+                self.set_local(x, col.0.clone());
                 self.normalize(*q, col, lets)
             }
             Pat::Lazy(q, text) => {
@@ -1430,7 +1488,7 @@ impl Ds {
                 // Each selector re-binds all the pattern's variables to its
                 // own fields; the variables finally refer to the lets.
                 for (v, i) in bound {
-                    self.locals.insert(v, i);
+                    self.set_local(v, i);
                 }
                 Pat::Wild(col.1.clone())
             }

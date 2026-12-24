@@ -42,19 +42,19 @@ fn step(buf : S.Str, out : String) -> Step {
 fn serveConn(lin s : TcpStream, buf : String) -> IO () {
   recv s 65536 (\s, r => match r {
     Ok d => if (d == "") { close s } else { answer s (buf ++ d) };
-    Err e => close s;
+    Err _e => close s;
   })
 }
 
 fn answer(lin s : TcpStream, buf : String) -> IO () {
   match step (S.toStr buf) "" {
-    Bad => sendAll s badRequest (\s, w => close s);
+    Bad => sendAll s badRequest (\s, _w => close s);
     Reply out rest => if (out == "") {
       serveConn s rest
     } else {
       sendAll s out (\s, w => match w {
         Ok _ => serveConn s rest;
-        Err e => close s;
+        Err _e => close s;
       })
     };
   }

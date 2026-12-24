@@ -104,6 +104,33 @@ pub fn optimize(p: &mut Program) -> Result<(), Diagnostic> {
 
 /// Runs the optimization pipeline and reports what it did.
 pub fn optimize_with_stats(p: &mut Program) -> Result<Stats, Diagnostic> {
+    optimize_reporting(p, &mut |_: &str, _: f64| {})
+}
+
+/// The time since the last lap, reported to `report` under a pass name.
+struct Laps<'a> {
+    last: std::time::Instant,
+    report: &'a mut dyn FnMut(&str, f64),
+}
+
+impl Laps<'_> {
+    fn lap(&mut self, pass: &str) {
+        let now = std::time::Instant::now();
+        (self.report)(pass, (now - self.last).as_secs_f64());
+        self.last = now;
+    }
+}
+
+/// [`optimize_with_stats`] that also reports how long each pass took,
+/// with the simplifier rounds that follow it (`--time-passes`, FEAT-0309).
+pub fn optimize_reporting(
+    p: &mut Program,
+    report: &mut dyn FnMut(&str, f64),
+) -> Result<Stats, Diagnostic> {
+    let mut laps = Laps {
+        last: std::time::Instant::now(),
+        report,
+    };
     // Libraries are large; optimize only what `main` can reach.
     let mut st = Stats {
         removed_globals: dce_globals(p),
@@ -117,6 +144,7 @@ pub fn optimize_with_stats(p: &mut Program) -> Result<Stats, Diagnostic> {
         b.expr = freshen(&b.expr, &mut next);
     }
     lint_all(p, "uniquify")?;
+    laps.lap("dead globals and uniquify");
     let unpacked = crate::unpack::unpack_strict_fields(p, &mut next);
     if unpacked > 0 {
         st.unpacked_fields += unpacked;
@@ -126,7 +154,9 @@ pub fn optimize_with_stats(p: &mut Program) -> Result<Stats, Diagnostic> {
     if st.dict_fields > 0 {
         lint_all(p, "dict-fields")?;
     }
+    laps.lap("unpack and dictionary fields");
     simplify_rounds(p, &mut st, &mut next)?;
+    laps.lap("simplifier");
     // What the simplifier inlined at its only call is dead now. Only the
     // fields of dictionaries have been made globals so far, and they go
     // with their dictionaries: no later pass makes the name of a removed
@@ -138,12 +168,14 @@ pub fn optimize_with_stats(p: &mut Program) -> Result<Stats, Diagnostic> {
         lint_all(p, "io-arity")?;
         simplify_rounds(p, &mut st, &mut next)?;
     }
+    laps.lap("dead globals and IO arity");
     // Local loops become top-level functions the analyses below reach.
     st.lifted = crate::strict::lambda_lift(p, &mut next);
     if st.lifted > 0 {
         lint_all(p, "lambda-lift")?;
         simplify_rounds(p, &mut st, &mut next)?;
     }
+    laps.lap("lambda lifting");
     // Overloaded functions called with known dictionaries; each round
     // reaches the calls exposed by the last, among them the uses of the
     // dictionaries that specialized instances with a context have become
@@ -163,6 +195,7 @@ pub fn optimize_with_stats(p: &mut Program) -> Result<Stats, Diagnostic> {
             simplify_rounds(p, &mut st, &mut next)?;
         }
     }
+    laps.lap("specialization");
     // Recursive functions called with known functions for parameters they
     // pass along unchanged (FEAT-0061); a second round reaches the calls in
     // the copies.
@@ -188,6 +221,7 @@ pub fn optimize_with_stats(p: &mut Program) -> Result<Stats, Diagnostic> {
             simplify_rounds(p, &mut st, &mut next)?;
         }
     }
+    laps.lap("function arguments");
     // Worker/wrapper splits strict functions over boxed numbers; the
     // simplifier then inlines the wrappers and removes the boxes.
     let split = crate::ww::worker_wrapper(p, &mut next);
@@ -196,6 +230,7 @@ pub fn optimize_with_stats(p: &mut Program) -> Result<Stats, Diagnostic> {
         lint_all(p, "worker-wrapper")?;
         simplify_rounds(p, &mut st, &mut next)?;
     }
+    laps.lap("worker/wrapper");
     // Functions returning a constructed product return its fields
     // (FEAT-0065); the inlined wrappers meet the cases at the call sites.
     st.product_results = crate::cpr::product_results(p, &mut next);
@@ -211,11 +246,13 @@ pub fn optimize_with_stats(p: &mut Program) -> Result<Stats, Diagnostic> {
             simplify_rounds(p, &mut st, &mut next)?;
         }
     }
+    laps.lap("product results");
     st.strictified = crate::strict::strictify(p, &mut next);
     if st.strictified > 0 {
         lint_all(p, "strictify")?;
         simplify_rounds(p, &mut st, &mut next)?;
     }
+    laps.lap("strictify");
     // Copies scrutinized in their alternative become strict; a second
     // round then sinks what only the other alternatives still use. The
     // simplifier runs after any change, also when float-in only made
@@ -229,6 +266,7 @@ pub fn optimize_with_stats(p: &mut Program) -> Result<Stats, Diagnostic> {
         lint_all(p, "float-in")?;
         simplify_rounds(p, &mut st, &mut next)?;
     }
+    laps.lap("float-in");
     // Cheap bindings, arguments and fields that cannot fail are evaluated
     // now instead of becoming thunks (FEAT-0083); after float-in, so that
     // only the paths using them pay.
@@ -237,6 +275,7 @@ pub fn optimize_with_stats(p: &mut Program) -> Result<Stats, Diagnostic> {
         lint_all(p, "speculate")?;
         simplify_rounds(p, &mut st, &mut next)?;
     }
+    laps.lap("speculation");
     // The passes above evaluate lazily bound arguments early, which makes
     // them values: unbox the parameters that only now are always passed
     // evaluated (FEAT-0068).
@@ -246,6 +285,7 @@ pub fn optimize_with_stats(p: &mut Program) -> Result<Stats, Diagnostic> {
         lint_all(p, "worker-wrapper")?;
         simplify_rounds(p, &mut st, &mut next)?;
     }
+    laps.lap("worker/wrapper (again)");
     // Products that branches build and a case takes apart right away pass
     // their fields to a join point instead of being allocated (FEAT-1009).
     st.product_joins = crate::join::product_joins(p, &mut next);
@@ -253,6 +293,7 @@ pub fn optimize_with_stats(p: &mut Program) -> Result<Stats, Diagnostic> {
         lint_all(p, "join")?;
         simplify_rounds(p, &mut st, &mut next)?;
     }
+    laps.lap("product joins");
     // Loops whose `Int#` parameters start from literals and end on literal
     // bounds run the same way every time: copied per tuple of literals,
     // they become straight-line code (FEAT-0094).
@@ -261,6 +302,7 @@ pub fn optimize_with_stats(p: &mut Program) -> Result<Stats, Diagnostic> {
         lint_all(p, "unroll")?;
         simplify_rounds(p, &mut st, &mut next)?;
     }
+    laps.lap("unrolling");
     st.unique_checks = crate::uniq::redundant_unique(p);
     if st.unique_checks > 0 {
         lint_all(p, "uniq")?;
@@ -273,6 +315,7 @@ pub fn optimize_with_stats(p: &mut Program) -> Result<Stats, Diagnostic> {
     }
     st.removed_globals += dce_globals(p);
     lint_all(p, "dce")?;
+    laps.lap("unique checks, statics and dead globals");
     Ok(st)
 }
 
@@ -318,9 +361,11 @@ fn simplify_rounds(p: &mut Program, st: &mut Stats, next: &mut u32) -> Result<()
             {
                 continue;
             }
-            let old = p.binds[i].expr.clone();
+            // The binding stays in place while the simplifier works on a
+            // copy (it only reads the program): one copy, not two.
             let mut occ = HashMap::new();
-            occ_analyze(&old, &mut occ);
+            occ_analyze(&p.binds[i].expr, &mut occ);
+            let work = p.binds[i].expr.clone();
             let mut s = Simp {
                 p,
                 inl: &inl,
@@ -336,17 +381,17 @@ fn simplify_rounds(p: &mut Program, st: &mut Stats, next: &mut u32) -> Result<()
                 st: Stats::default(),
                 copies: 0,
             };
-            let new = s.expr(old.clone());
+            let new = s.expr(work);
             *next = s.next;
             if !s.changed {
                 let mut gs = Vec::new();
-                globals_in(&old, &mut gs);
+                globals_in(&p.binds[i].expr, &mut gs);
                 stable.insert(p.binds[i].name.clone(), gs);
                 continue;
             }
             stable.remove(&p.binds[i].name);
             let local = s.st;
-            p.binds[i].expr = new;
+            let old = std::mem::replace(&mut p.binds[i].expr, new);
             let errs = lint::lint_bind_in(p, &ix, i);
             if errs.is_empty() {
                 changed = true;

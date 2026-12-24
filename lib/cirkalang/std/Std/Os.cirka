@@ -277,7 +277,7 @@ fn nextSignal(lin s : Signals, lin k : (lin s : Signals) -> Result IOError Int -
 fn closeSignals(lin s : Signals) -> IO () {
   match s {
     MkSignals h => do {
-      r <- cirka_handle_close h;
+      _r <- cirka_handle_close h;
       pure ()
     };
   }
@@ -286,7 +286,7 @@ fn closeSignals(lin s : Signals) -> IO () {
 -- Waits on the loop until `h` can be read, then runs `go` with 0 or the
 -- error number of a watch that failed.
 private fn waitRead(h : Handle, lin go : Int -> IO ()) -> IO () do {
-  r <- cirka_async_watch h 1 (0 - 1) (readyThen go);
+  _r <- cirka_async_watch h 1 (0 - 1) (readyThen go);
   pure ()
 }
 

@@ -2,6 +2,7 @@
 //! (FEAT-0201; the v2 syntax: FEAT-0304).
 
 use cirka_diagnostics::{SourceMap, Style, render};
+use cirka_integration::compile_cirka_with;
 use cirka_integration::diag_json::check_in_process;
 use cirka_testkit::{Outcome, check_expect, discover, repo_root, run_suite};
 
@@ -962,49 +963,6 @@ fn compile_cirka(path: &std::path::Path) -> Result<(cirka_core::Program, String)
     compile_cirka_with(path, cirka_driver::pipeline::SourceTests::Strip, &[])
 }
 
-/// [`compile_cirka`] with `flags`. Without `--syntax=` among them, the
-/// program is read in the syntax that the header `-- syntax:` of its file
-/// names ([`cirka_integration::syntax_flag`]), else in the default syntax
-/// (FEAT-0307).
-fn compile_cirka_with(
-    path: &std::path::Path,
-    tests: cirka_driver::pipeline::SourceTests,
-    flags: &[&str],
-) -> Result<(cirka_core::Program, String), String> {
-    let mut sm = SourceMap::new();
-    let mut roots = vec![path.parent().unwrap().to_path_buf()];
-    roots.extend(cirka::lib_roots());
-    let mut opts = cirka_driver::pipeline::Options::new("test");
-    opts.tests = tests;
-    opts.frontend_flags = flags.iter().map(|f| f.to_string()).collect();
-    if !flags.iter().any(|f| f.starts_with("--syntax=")) {
-        opts.frontend_flags
-            .extend(cirka_integration::syntax_flag(path));
-    }
-    let name = path.file_stem().unwrap().to_string_lossy().to_string();
-    opts.build_dir = cirka_testkit::work_dir("cirkalang-compile", &name);
-    // Every diagnostic's JSON is checked too ([`check_in_process`],
-    // FEAT-0306): a failure fails the test.
-    let render_diags = |sm: &SourceMap, ds: &[cirka_diagnostics::Diagnostic]| {
-        let root = repo_root().display().to_string() + "/";
-        let human = ds
-            .iter()
-            .map(|d| render(d, sm, Style::Plain))
-            .collect::<String>()
-            .replace(&root, "");
-        check_in_process(ds, sm)
-            .map(|()| human.clone())
-            .map_err(|e| format!("{human}\nJSON: {e}"))
-    };
-    match cirka::compile(&mut sm, path, &roots, &opts, &name) {
-        Ok(c) => {
-            let w = render_diags(&sm, &c.warnings)?;
-            Ok((c.core, w))
-        }
-        Err(ds) => Err(render_diags(&sm, &ds).unwrap_or_else(|e| e)),
-    }
-}
-
 /// Compiles the program of a test case in the syntax that its header
 /// names: `-- syntax: v2` is `--syntax=v2` (FEAT-0304) and `-- syntax:
 /// legacy` is `--syntax=legacy`; without the header, the default syntax
@@ -1219,6 +1177,10 @@ fn cirkalang_run() {
             // an uncaught exception unwound (FEAT-0040).
             if r.leaked != 0 && (want_code == 0 || r.orderly) {
                 return Outcome::Fail(format!("-O{level}: {} objects leaked", r.leaked));
+            }
+            // `cirka run --interp` (FEAT-0309): the VM does the same.
+            if let Err(e) = cirka_integration::check_vm_agrees(&out.mir, &stdin, &r) {
+                return Outcome::Fail(format!("-O{level}: {e}"));
             }
             reference = Some((out.mir, r));
         }

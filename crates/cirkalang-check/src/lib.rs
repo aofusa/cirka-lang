@@ -124,6 +124,32 @@ pub fn check_with(
     contracts: Contracts,
     verified: &HashSet<String>,
 ) -> Checked {
+    check_impl(rp, prog, cache, contracts, verified, true)
+}
+
+/// The checks that need no SMT solver, for a language server while a
+/// document is edited (FEAT-0311, ADR-203): [`check_with`] with
+/// [`Contracts::Off`] (refinements and contracts are not checked), and a
+/// directly recursive definition that only Z3 could show to terminate (it
+/// has a measure, or an `Int` / `Nat` parameter) is taken as terminating.
+/// No external program runs, and nothing is reported that the solver
+/// could still prove: what the solver decides is left to [`check_with`].
+pub fn check_without_solver(
+    rp: &rast::Program,
+    prog: &Program,
+    verified: &HashSet<String>,
+) -> Checked {
+    check_impl(rp, prog, None, Contracts::Off, verified, false)
+}
+
+fn check_impl(
+    rp: &rast::Program,
+    prog: &Program,
+    cache: Option<PathBuf>,
+    contracts: Contracts,
+    verified: &HashSet<String>,
+    use_solver: bool,
+) -> Checked {
     let mut wanted: Vec<GName> = prog
         .totality
         .iter()
@@ -155,10 +181,15 @@ pub fn check_with(
         facts: HashMap::new(),
         status: HashMap::new(),
         positive: HashMap::new(),
-        solver: Solver::from_env().map(|s| match cache {
-            Some(d) => s.with_cache(d),
-            None => s,
-        }),
+        solver: if use_solver {
+            Solver::from_env().map(|s| match cache {
+                Some(d) => s.with_cache(d),
+                None => s,
+            })
+        } else {
+            None
+        },
+        assume_measures: !use_solver,
     };
     let mut diags = Vec::new();
     let mut unproved = Vec::new();
@@ -375,6 +406,9 @@ struct Totality_<'a> {
     status: HashMap<GName, Option<Why>>,
     positive: HashMap<GName, bool>,
     solver: Option<Solver>,
+    /// Without a solver on purpose ([`check_without_solver`]): what only
+    /// the solver could decide is taken as decided.
+    assume_measures: bool,
 }
 
 impl Totality_<'_> {
@@ -672,6 +706,15 @@ impl Totality_<'_> {
         let facts = &self.facts[&f];
         let given = self.prog.measures.get(&f);
         let Some(solver) = &self.solver else {
+            if self.assume_measures {
+                let int_param = (0..facts.nparams)
+                    .any(|i| matches!(facts.sorts.get(&(i as u32)), Some(Sort::Int | Sort::Nat)));
+                return if given.is_some() || int_param {
+                    Ok(())
+                } else {
+                    Err(None)
+                };
+            }
             return Err(given.map(|_| {
                 "the measure cannot be checked: Z3 was not found (set `CIRKA_Z3`)".to_string()
             }));

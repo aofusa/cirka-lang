@@ -101,7 +101,7 @@ total fn lteSucc[implicit n : _, implicit m : _](x0 : LTE n m) -> LTE n (S m) {
 total fn isLTE(n : Nat, m : Nat) -> Dec (LTE n m) {
   match (n, m) {
     (Z, m) => Yes LTEZero;
-    (S k, Z) => No (\p => match p {});
+    (S _k, Z) => No (\p => match p {});
     (S k, S j) => match isLTE k j {
       Yes p => Yes (LTESucc p);
       No c =>

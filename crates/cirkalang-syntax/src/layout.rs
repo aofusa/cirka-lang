@@ -184,6 +184,18 @@ fn close_in_bracket(
     }
 }
 
+/// Whether `t` is a keyword after which a block opens at the column of
+/// the next token (`where`, `do`, `of`, `let`); `Some(true)` for `let`.
+/// The linter reads it to tell the edits that would move the column of a
+/// block's first token.
+pub fn opens_block(t: &Tok) -> Option<bool> {
+    match t {
+        Tok::Kw(Kw::Where | Kw::Do | Kw::Of) => Some(false),
+        Tok::Kw(Kw::Let) => Some(true),
+        _ => None,
+    }
+}
+
 fn push_tok(
     out: &mut Vec<Token>,
     stack: &mut Vec<Ctx>,
@@ -191,9 +203,10 @@ fn push_tok(
     pending: &mut Option<bool>,
     t: Token,
 ) {
+    if let Some(is_let) = opens_block(&t.tok) {
+        *pending = Some(is_let);
+    }
     match &t.tok {
-        Tok::Kw(Kw::Where | Kw::Do | Kw::Of) => *pending = Some(false),
-        Tok::Kw(Kw::Let) => *pending = Some(true),
         Tok::Kw(k @ (Kw::If | Kw::Case)) => stack.push(Ctx::Marker(*k)),
         Tok::LParen | Tok::LBracket => *depth += 1,
         Tok::RParen | Tok::RBracket => *depth = depth.saturating_sub(1),

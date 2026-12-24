@@ -3,6 +3,8 @@
 //! ```text
 //! cirka-mir check foo.mir             # parse + verify
 //! cirka-mir interp foo.mir            # run on the reference interpreter
+//! cirka-mir vm foo.mir                # run on the bytecode VM
+//! cirka-mir exec [--mode=fast|safe] foo.mir [-- args]   # streamed, without a build
 //! cirka-mir run [--debug-rt] [-O0..3] foo.mir [-- args]   # native
 //! cirka-mir build [-O0..3] [-o out] foo.mir                 # native executable
 //! cirka-mir emit-llvm foo.mir         # print LLVM IR
@@ -11,6 +13,11 @@
 //!
 //! `--perceus` runs the Perceus pipeline (borrow inference, dup/drop
 //! insertion, reuse, fusion) on functions without reference counting first.
+//!
+//! `interp` and `vm` keep the output and print it with the allocation
+//! counts at the end; `exec` streams the standard streams as the program
+//! reads and writes them (interactive programs), on the VM (`fast`, the
+//! default) or the reference interpreter (`safe`) (06-ir.md §2.7).
 
 use cirka_diagnostics::{SourceMap, Style, render};
 use cirka_driver::Config;
@@ -24,7 +31,7 @@ fn main() -> ExitCode {
         Some((c, r)) => (c.as_str(), r),
         None => {
             eprintln!(
-                "usage: cirka-mir <check|interp|run|build|emit-llvm|emit-mir> [options] file.mir [-- args]"
+                "usage: cirka-mir <check|interp|vm|exec|run|build|emit-llvm|emit-mir> [options] file.mir [-- args]"
             );
             return ExitCode::from(2);
         }
@@ -34,8 +41,19 @@ fn main() -> ExitCode {
     let mut prog_args = Vec::new();
     let mut output: Option<String> = None;
     let mut perceus = false;
+    let mut mode = cirka_mir::RunMode::default();
     let mut it = rest.iter();
     while let Some(a) = it.next() {
+        if let Some(name) = a.strip_prefix("--mode=") {
+            match cirka_mir::RunMode::parse(name) {
+                Some(m) => mode = m,
+                None => {
+                    eprintln!("cirka-mir: unknown mode `{name}` (fast or safe)");
+                    return ExitCode::from(2);
+                }
+            }
+            continue;
+        }
         match a.as_str() {
             "--debug-rt" | "--runtime=debug" => opts.runtime = RuntimeKind::Debug,
             "--runtime=release" => opts.runtime = RuntimeKind::Release,
@@ -109,21 +127,50 @@ fn main() -> ExitCode {
             print!("{}", cirka_mir::print_module(&m));
             ExitCode::SUCCESS
         }
-        "interp" => match cirka_mir::interp::run(&m, &[], u64::MAX) {
-            Ok(r) => {
-                print!("{}", r.stdout);
-                eprint!("{}", r.stderr);
-                eprintln!(
-                    "cirka-mir: allocs={} frees={} reuses={} leaked={}",
-                    r.stats.allocs, r.stats.frees, r.stats.reuses, r.leaked
-                );
-                ExitCode::from(r.exit_code as u8)
+        "interp" | "vm" => {
+            let mode = if cmd == "vm" {
+                cirka_mir::RunMode::Fast
+            } else {
+                cirka_mir::RunMode::Safe
+            };
+            let io = cirka_mir::Io::Captured(&[]);
+            match cirka_mir::execute(&m, mode, prog_args.as_slice(), io, u64::MAX) {
+                Ok(r) => {
+                    print!("{}", r.stdout);
+                    eprint!("{}", r.stderr);
+                    eprintln!(
+                        "cirka-mir: allocs={} frees={} reuses={} leaked={}",
+                        r.stats.allocs, r.stats.frees, r.stats.reuses, r.leaked
+                    );
+                    ExitCode::from(r.exit_code as u8)
+                }
+                Err(e) => {
+                    eprintln!("cirka-mir: {e}");
+                    ExitCode::from(101)
+                }
             }
-            Err(e) => {
-                eprintln!("cirka-mir: {e}");
-                ExitCode::from(101)
+        }
+        "exec" => {
+            use std::io::IsTerminal;
+            let io = cirka_mir::Io::Streamed(cirka_mir::Streams {
+                stdin: Box::new(std::io::stdin()),
+                stdout: Box::new(std::io::stdout()),
+                stderr: Box::new(std::io::stderr()),
+                terminal: [
+                    std::io::stdin().is_terminal(),
+                    std::io::stdout().is_terminal(),
+                    std::io::stderr().is_terminal(),
+                ],
+            });
+            // As `--interp`, the stack of the run follows CIRKA_STACK_SIZE.
+            match cirka_mir::execute_with(&m, mode, prog_args.as_slice(), io, u64::MAX, None) {
+                Ok(r) => ExitCode::from(r.exit_code as u8),
+                Err(e) => {
+                    eprintln!("cirka-mir: {e}");
+                    ExitCode::from(101)
+                }
             }
-        },
+        }
         "emit-llvm" => {
             print!("{}", cirka_codegen_llvm::emit(&m, opts.codegen_options()));
             ExitCode::SUCCESS

@@ -9,6 +9,9 @@ fn root() -> PathBuf {
         .to_path_buf()
 }
 
+/// The crates that `krate` depends on, in every table of dependencies:
+/// `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`,
+/// `[target.….dependencies]` and `[dependencies.name]`.
 fn deps_of(krate: &str) -> Vec<String> {
     let text =
         std::fs::read_to_string(root().join("crates").join(krate).join("Cargo.toml")).unwrap();
@@ -16,8 +19,12 @@ fn deps_of(krate: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.lines() {
         let line = line.trim();
-        if line.starts_with('[') {
-            in_deps = line == "[dependencies]";
+        if let Some(header) = line.strip_prefix('[') {
+            let header = header.trim_end_matches(']').trim();
+            in_deps = header.ends_with("dependencies");
+            if !in_deps && let Some((_, name)) = header.rsplit_once("dependencies.") {
+                out.push(name.trim().to_string());
+            }
             continue;
         }
         if in_deps && let Some((name, _)) = line.split_once(['.', '=']) {
@@ -39,11 +46,52 @@ const FMT_DEPS: &[&str] = &[
     "cirkalang-elab",
 ];
 
+/// What the linter of CirkaLang may use: the front end up to the checker
+/// (FEAT-0310, 01-architecture.md §3).
+const LINT_DEPS: &[&str] = &[
+    "cirka-diagnostics",
+    "cirkalang-syntax",
+    "cirkalang-resolve",
+    "cirkalang-elab",
+    "cirkalang-check",
+];
+
+/// The crates that may use the linter: the CLI, and a language server.
+const LINT_USERS: &[&str] = &["cirka", "cirkalang-lsp"];
+
+/// The crates that may use the formatter: the CLI, and the language server
+/// (`textDocument/formatting`, FEAT-0311).
+const FMT_USERS: &[&str] = &["cirka", "cirkalang-lsp"];
+
+/// What the language server of CirkaLang may use: the front end, the
+/// formatter and the linter (FEAT-0311, 01-architecture.md §3).
+const LSP_DEPS: &[&str] = &[
+    "cirka-diagnostics",
+    "cirkalang-syntax",
+    "cirkalang-resolve",
+    "cirkalang-elab",
+    "cirkalang-check",
+    "cirkalang-fmt",
+    "cirkalang-lint",
+];
+
 /// Shared crates must not depend on either front end, and the two front
 /// ends must not depend on each other (01-architecture.md §3). Only the
-/// CLI `cirka` uses the formatter, which uses only the front end.
+/// CLI `cirka` and the language server use the formatter, which uses only
+/// the front end; only they use the linter, which uses only the front end
+/// too. Only the CLI uses the language server, which uses only the front
+/// end, the formatter and the linter.
 #[test]
 fn dependency_direction() {
+    for krate in ["cirkalang-lint", "cirkalang-lsp"] {
+        let toml = root().join("crates").join(krate).join("Cargo.toml");
+        assert!(toml.is_file(), "{} is missing", toml.display());
+        assert!(
+            !deps_of(krate).is_empty(),
+            "no dependencies read from {}",
+            toml.display()
+        );
+    }
     for entry in std::fs::read_dir(root().join("crates")).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
         let deps = deps_of(&name);
@@ -57,11 +105,35 @@ fn dependency_direction() {
                 assert!(!d.starts_with("cirkalang"), "{name} must not depend on {d}");
             }
             if d == "cirkalang-fmt" {
-                assert_eq!(name, "cirka", "{name} must not depend on {d}");
+                assert!(
+                    FMT_USERS.contains(&name.as_str()),
+                    "{name} must not depend on {d}"
+                );
             }
             if name == "cirkalang-fmt" {
                 assert!(
                     FMT_DEPS.contains(&d.as_str()),
+                    "{name} must not depend on {d}"
+                );
+            }
+            if d == "cirkalang-lint" {
+                assert!(
+                    LINT_USERS.contains(&name.as_str()),
+                    "{name} must not depend on {d}"
+                );
+            }
+            if name == "cirkalang-lint" {
+                assert!(
+                    LINT_DEPS.contains(&d.as_str()),
+                    "{name} must not depend on {d}"
+                );
+            }
+            if d == "cirkalang-lsp" {
+                assert_eq!(name, "cirka", "{name} must not depend on {d}");
+            }
+            if name == "cirkalang-lsp" {
+                assert!(
+                    LSP_DEPS.contains(&d.as_str()),
                     "{name} must not depend on {d}"
                 );
             }
@@ -130,11 +202,18 @@ fn cirkalang_spec_for_current_version() {
     assert!(text.contains("対象外"), "spec lacks the out-of-scope list");
 }
 
-/// Relative links in the documents under docs/ (design, tasks) and the top
-/// level point at files that exist (FEAT-0132: the evaluation report and
-/// the design documents cite each other and the tickets).
+/// Relative links in the documents under docs/ (design, tasks, guide) and
+/// the top level point at files that exist (FEAT-0132: the evaluation
+/// report and the design documents cite each other and the tickets), and a
+/// link to a heading (`page.md#anchor`, `#anchor`) points at a heading that
+/// exists, under the anchor that GitHub gives it (FEAT-0308). The text of
+/// fenced code blocks and of inline code spans is not read: `](x)` in code
+/// is not a link. A page that the reader cannot read right (a fence that is
+/// never closed, a fence in a block quote) fails too, so that no text is
+/// hidden from the check without a report.
 #[test]
 fn doc_links_resolve() {
+    use cirka_integration::markdown;
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
             let p = e.path();
@@ -154,27 +233,64 @@ fn doc_links_resolve() {
     let mut broken = Vec::new();
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap();
-        let mut rest = text.as_str();
-        while let Some(i) = rest.find("](") {
-            rest = &rest[i + 2..];
-            let Some(j) = rest.find(')') else { break };
-            let target = &rest[..j];
-            rest = &rest[j..];
-            let path = target.split('#').next().unwrap();
-            if path.is_empty()
-                || path.contains("://")
-                || path.starts_with("mailto:")
-                || path.contains(' ')
-            {
-                continue;
-            }
-            if !f.parent().unwrap().join(path).exists() {
-                broken.push(format!(
-                    "{}: {target}",
-                    f.strip_prefix(root()).unwrap().display()
-                ));
-            }
+        broken.extend(markdown::broken_links(f, &text, &root()));
+        let shown = f.strip_prefix(root()).unwrap().display().to_string();
+        for fence in markdown::fences(&text).iter().filter(|x| !x.closed) {
+            broken.push(format!(
+                "{shown}:{}: code fence is never closed",
+                fence.line
+            ));
+        }
+        for line in markdown::quoted_fences(&text) {
+            broken.push(format!("{shown}:{line}: code fence in a block quote"));
         }
     }
     assert!(broken.is_empty(), "broken links:\n{}", broken.join("\n"));
+}
+
+/// BUG-0151: with `--nocapture`, libtest's result word and a harness summary
+/// can share a line; scripts/test-counts.py must still count the summary.
+#[test]
+fn test_counts_reads_summaries_after_a_result_word() {
+    let log = "\
+     Running tests/harness_selftest.rs (target/debug/deps/harness_selftest-0123456789abcdef)
+
+running 3 tests
+test limits_child ... ok[harness-selftest] 2 passed, 0 failed, 0 skipped
+test other ... [achc-run] 3 passed, 0 failed, 2 skipped
+ok
+[core] 4 passed, 0 failed, 0 skipped
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+";
+    let path = std::env::temp_dir().join(format!("cirka-test-counts-{}.log", std::process::id()));
+    std::fs::write(&path, log).unwrap();
+    let out = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(root().join("scripts/test-counts.py"))
+        .arg(&path)
+        .output()
+        .expect("python3 runs scripts/test-counts.py");
+    let _ = std::fs::remove_file(&path);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("@harness-cases\t9\t0\t2\n"), "{stdout}");
+}
+
+/// The reader of fenced code blocks that the link check uses skips the
+/// blocks: a link in prose is read, the same text in code is not.
+#[test]
+fn doc_link_check_skips_code_blocks() {
+    use cirka_integration::markdown;
+    let text =
+        "see [a](a.md)\n\n```cirka\ntrait T[C a](a)\n```\n\n~~~\n[x](y.md)\n~~~\n[b](b.md#top)\n";
+    let prose = markdown::without_fences(text);
+    let links: Vec<&str> = prose
+        .match_indices("](")
+        .map(|(i, _)| prose[i + 2..].split(')').next().unwrap())
+        .collect();
+    assert_eq!(links, ["a.md", "b.md#top"]);
 }

@@ -320,6 +320,6 @@ private fn sized[implicit a : Type](n : Int, lin u : Unique (Array a)) -> Sized 
   }
 }
 
-private fn tooLarge[implicit a : Type, implicit b : LType](lin u : Unique (Array a)) -> b {
+private fn tooLarge[implicit a : Type, implicit b : LType](lin _u : Unique (Array a)) -> b {
   panic "Data.Array: the array is too large"
 }

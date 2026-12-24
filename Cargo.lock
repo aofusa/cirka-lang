@@ -14,6 +14,7 @@ dependencies = [
  "cirka-core",
  "cirka-diagnostics",
  "cirka-driver",
+ "cirka-testkit",
 ]
 
 [[package]]
@@ -61,11 +62,14 @@ dependencies = [
  "cirka-core",
  "cirka-diagnostics",
  "cirka-driver",
+ "cirka-smt",
  "cirka-testkit",
  "cirkalang-check",
  "cirkalang-elab",
  "cirkalang-fmt",
+ "cirkalang-lint",
  "cirkalang-lower",
+ "cirkalang-lsp",
  "cirkalang-resolve",
  "cirkalang-syntax",
 ]
@@ -193,6 +197,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cirkalang-lint"
+version = "0.1.0"
+dependencies = [
+ "cirka-diagnostics",
+ "cirkalang-elab",
+ "cirkalang-resolve",
+ "cirkalang-syntax",
+]
+
+[[package]]
 name = "cirkalang-lower"
 version = "0.1.0"
 dependencies = [
@@ -200,6 +214,19 @@ dependencies = [
  "cirka-diagnostics",
  "cirkalang-elab",
  "cirkalang-resolve",
+]
+
+[[package]]
+name = "cirkalang-lsp"
+version = "0.1.0"
+dependencies = [
+ "cirka-diagnostics",
+ "cirkalang-check",
+ "cirkalang-elab",
+ "cirkalang-fmt",
+ "cirkalang-lint",
+ "cirkalang-resolve",
+ "cirkalang-syntax",
 ]
 
 [[package]]

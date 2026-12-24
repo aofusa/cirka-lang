@@ -94,7 +94,7 @@ fn write[implicit a : Type](lin v : Vec a, i : Int, x : a) -> Vec a {
   }
 }
 
-private fn outOfBounds[implicit a : Type, implicit b : LType](lin v : Vec a, what : String) -> b {
+private fn outOfBounds[implicit a : Type, implicit b : LType](lin _v : Vec a, what : String) -> b {
   panic (what ++ ": index out of bounds")
 }
 
@@ -140,7 +140,7 @@ fn toArray[implicit a : Type](lin v : Vec a) -> A.Array a {
 }
 
 private fn dropThen[implicit a : Type, implicit b : Type](
-  lin arr : Unique (A.Array a),
+  lin _arr : Unique (A.Array a),
   y : b
 ) -> b { y }
 

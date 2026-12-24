@@ -9,6 +9,19 @@ use crate::ir::*;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+/// The bytecode VM (06-ir.md §2.6, FEAT-1035): a child of this module, so
+/// that it shares the machine (heap, object model, reference counting,
+/// eval/apply, exceptions and runtime functions) and replaces only the
+/// execution of function bodies.
+#[path = "vm.rs"]
+pub mod vm;
+
+/// The operating system layer of the standard library (directories,
+/// metadata, the working directory, child processes; FEAT-1035), a child
+/// of this module as `vm` is.
+#[path = "os.rs"]
+mod os;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Val {
     I(i64),
@@ -96,6 +109,186 @@ pub struct RunResult {
     /// happens (05-runtime.md §6.1): then live objects are not leaks.
     pub orderly: bool,
 }
+
+/// Why a run ended without an exit code (FEAT-0309): what [`execute_with`]
+/// returns instead of a [`RunResult`]. The text of each is what
+/// [`execute`] gives as its error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunError {
+    /// The program needs what only a native build has (a thread, the event
+    /// loop, a C callback, ...): the message names the native build.
+    Unsupported(String),
+    /// A memory error of the program that the machine detected (use after
+    /// free, double free, a null pointer given to C). `stdout` and `stderr`
+    /// are the output so far when the run kept its output (a captured
+    /// run); a streamed run has written it already.
+    Fault {
+        what: String,
+        stdout: Option<String>,
+        stderr: Option<String>,
+    },
+    /// A library that the program's `extern` blocks link cannot be
+    /// loaded: an error of the environment (the message names the
+    /// library).
+    Library(String),
+    /// The program recursed deeper than the machine's stack allows
+    /// (native code: `stack overflow`, exit status 2). The output before
+    /// it, when the run kept it (captured; empty when streamed).
+    StackOverflow { stdout: String, stderr: String },
+    /// The host refused the memory the program asked for (`malloc` of a C
+    /// string failed): native code says `out of memory` and exits with 2.
+    /// The output before it, when the run kept it.
+    OutOfMemory { stdout: String, stderr: String },
+    /// The thread of the run cannot be created (the stack size, from
+    /// `CIRKA_STACK_SIZE`, is more than the host gives): native code says
+    /// `cannot create the main thread` and exits with 2.
+    Thread(String),
+    /// The machine itself failed: malformed MIR (an unknown function, a
+    /// wrong operand), no `main`, a panic of the host.
+    Internal(String),
+}
+
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RunError::Unsupported(m)
+            | RunError::Library(m)
+            | RunError::Thread(m)
+            | RunError::Internal(m) => f.write_str(m),
+            RunError::OutOfMemory { .. } => f.write_str("out of memory"),
+            RunError::Fault { what, stdout, .. } => {
+                write!(f, "memory fault: {what}")?;
+                match stdout {
+                    Some(out) => write!(f, "\nstdout so far:\n{out}"),
+                    None => Ok(()),
+                }
+            }
+            RunError::StackOverflow { .. } => f.write_str("stack overflow"),
+        }
+    }
+}
+
+impl std::error::Error for RunError {}
+
+impl From<RunError> for String {
+    fn from(e: RunError) -> String {
+        e.to_string()
+    }
+}
+
+/// The default size of the stack of the thread that runs a program: twice
+/// the native runtime's (512M), as the machine's frames are larger.
+/// `CIRKA_STACK_SIZE` sets it, as it does for a native program.
+const RUN_STACK: usize = 1 << 30;
+
+/// The stack size of a run: `CIRKA_STACK_SIZE` (a number with an optional
+/// `k`, `m` or `g`, as the native runtime reads it, at least 1M), else
+/// [`RUN_STACK`].
+fn run_stack_size() -> usize {
+    std::env::var("CIRKA_STACK_SIZE")
+        .ok()
+        .and_then(|v| parse_size(&v))
+        .unwrap_or(RUN_STACK)
+        .max(1 << 20)
+}
+
+/// A size such as `512M` (the native runtime's `parse_size`).
+fn parse_size(s: &str) -> Option<usize> {
+    let (digits, mult) = match s.as_bytes().last()? {
+        b'k' | b'K' => (&s[..s.len() - 1], 1usize << 10),
+        b'm' | b'M' => (&s[..s.len() - 1], 1 << 20),
+        b'g' | b'G' => (&s[..s.len() - 1], 1 << 30),
+        _ => (s, 1),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<usize>().ok()?.checked_mul(mult)
+}
+
+/// What is left unused of a stack of `size` bytes when the program
+/// recurses too deep: the machine stops that far from its end
+/// (`Interp::check_stack`), so that what a call does between two checks
+/// (runtime functions, the clean-up after the error) still fits.
+fn stack_margin(size: usize) -> usize {
+    (64 << 20).min(size / 4)
+}
+
+/// The fault of a `malloc` that failed or returned NULL
+/// (`RunError::OutOfMemory`).
+const OUT_OF_MEMORY: &str = "malloc failed";
+
+/// Whether the fault message `msg` is a memory error of the program (use
+/// after free, double free, a null pointer given to C) and not an error
+/// of the machine (malformed MIR).
+fn is_memory_error(msg: &str) -> bool {
+    msg.starts_with("use after free")
+        || msg.starts_with("double free")
+        || msg.starts_with("cycle root")
+        || crate::ffi::is_memory_error(msg)
+}
+
+/// The standard streams of a streamed run (06-ir.md §2.7, FEAT-1035):
+/// the program reads its input from `stdin` as it asks for it and writes
+/// its output to `stdout` and `stderr` as the native runtime would, for
+/// interactive programs and the REPL.
+pub struct Streams {
+    pub stdin: Box<dyn std::io::Read + Send>,
+    pub stdout: Box<dyn std::io::Write + Send>,
+    pub stderr: Box<dyn std::io::Write + Send>,
+    /// Whether stdin, stdout and stderr are terminals: the buffering modes
+    /// of aCHC's handles start as the native runtime's (`cirka_std_mode`:
+    /// line for a terminal, else block; none for stderr).
+    pub terminal: [bool; 3],
+}
+
+/// Where the standard streams of a run go.
+pub enum Io<'a> {
+    /// The input is these bytes, and the output is kept in the
+    /// [`RunResult`] (the tests compare it).
+    Captured(&'a [u8]),
+    /// Streamed: the output reaches the writers when the native runtime
+    /// would write it, and the [`RunResult`]'s `stdout` and `stderr` are
+    /// empty.
+    Streamed(Streams),
+}
+
+/// How a program runs without a native build (06-ir.md §2.7, FEAT-1035).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RunMode {
+    /// The bytecode VM (`vm`): fast; freed heap slots are used again, so a
+    /// use after free is not always detected.
+    #[default]
+    Fast,
+    /// The reference interpreter: every check (use after free, double
+    /// free, leaks, allocation counts).
+    Safe,
+}
+
+impl RunMode {
+    /// The mode named `s` (`fast` or `safe`).
+    pub fn parse(s: &str) -> Option<RunMode> {
+        match s {
+            "fast" => Some(RunMode::Fast),
+            "safe" => Some(RunMode::Safe),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RunMode::Fast => "fast",
+            RunMode::Safe => "safe",
+        }
+    }
+}
+
+/// The size of the native runtime's stdout buffer: a streamed run writes
+/// the output out when this much is pending (`io.rs` of `cirka-runtime`).
+const OUT_BUF: usize = 1 << 16;
+
+/// The `errno` of a write whose reader is gone.
+const EPIPE: i64 = 32;
 
 /// A runtime error detected by the interpreter (memory safety violation).
 #[derive(Debug)]
@@ -213,9 +406,73 @@ pub struct Interp<'m> {
     /// Whether the uncaught-exception hook runs: an exception it raises
     /// is reported as in a program without a hook (05-runtime.md §6.5).
     in_hook: bool,
+    /// The bytecode of the program when the VM runs it (`vm::run`): every
+    /// call of a function then runs its bytecode.
+    vm: Option<std::rc::Rc<vm::Image>>,
+    /// The VM's registers: the frames of the active calls, one after the
+    /// other, up to `vm_top`; past it, what older frames left.
+    regs: Vec<Val>,
+    /// The end of the top frame of the VM in `regs`.
+    vm_top: usize,
+    /// Scratch values of the VM (the arguments of a tail call or extern).
+    vm_tmp: Vec<Val>,
+    /// Whether freed slots of the heap are used again (the VM): then a use
+    /// after free is no longer always detected.
+    recycle: bool,
+    /// The freed slots that `alloc` uses again when `recycle` is set.
+    free_slots: Vec<u32>,
+    /// The work list of `drop_val`, kept between calls so that freeing an
+    /// object allocates nothing (FEAT-1035).
+    drop_work: Vec<u32>,
+    /// The streams of a streamed run (`Io::Streamed`): `out` and `err`
+    /// then hold only what is not written out yet, and `stdin` what was
+    /// read ahead.
+    io: Option<Streams>,
+    /// Whether the streamed input has ended (or failed).
+    stdin_end: bool,
+    /// The program's working directory once it changed it
+    /// (`cirka_os_chdir`): the interpreter keeps it for itself, so that
+    /// the process that runs it (the test harness, the REPL) keeps its own.
+    cwd: Option<std::path::PathBuf>,
+    /// The extra results of the last call of the operating system layer
+    /// (`cirka_os_result`).
+    os_result: [i64; 6],
+    /// The child processes started by `cirka_os_spawn` and not waited
+    /// for, by process id.
+    children: HashMap<i64, os::Child>,
+    /// Why the program cannot run here (a C callback, a runtime function
+    /// the interpreter lacks): the run ends with this message instead of
+    /// a memory fault.
+    unsupported: Option<String>,
+    /// The pipes that collect what children write to the streams they
+    /// inherit (`os.rs`).
+    collectors: Vec<os::Collector>,
+    /// Whether a write found its reader gone (`EPIPE`): the native runtime
+    /// does not ignore `SIGPIPE`, so the program ends by signal 13 after
+    /// the runtime function that wrote.
+    broken: bool,
+    /// In a captured run: how much of `out` the native runtime would have
+    /// written out by now, and the length of `err` at the last runtime
+    /// function (a write to stderr flushes stdout).
+    out_mark: usize,
+    err_seen: usize,
+    /// The program's name (`<prog>: <message>` for uncaught errors, and
+    /// `getProgName`); `None`: `panic` and `prog` (FEAT-0309).
+    prog_name: Option<String>,
+    /// The lowest address of the host stack the run may reach (0: no
+    /// limit): below it the run ends with a stack overflow.
+    stack_limit: usize,
+    /// Whether the run ended because of `stack_limit`.
+    overflow: bool,
 }
 
 const STATIC: i64 = 0;
+
+/// The largest buffer of fields (in values) that a freed slot keeps for
+/// the next object of the slot when slots are used again (the VM): a
+/// larger one (an array's) is given back, so that a small object does not
+/// hold it for its whole life (FEAT-1035).
+const KEEP_FIELDS: usize = 16;
 
 /// Initial number of cycle collector roots that triggers a collection
 /// (the same as the native runtime).
@@ -250,7 +507,223 @@ impl<'m> Interp<'m> {
             raises: crate::unwind::may_raise(m),
             cleanups: vec![None; m.funcs.len()],
             in_hook: false,
+            vm: None,
+            regs: Vec::new(),
+            vm_top: 0,
+            vm_tmp: Vec::new(),
+            recycle: false,
+            free_slots: Vec::new(),
+            drop_work: Vec::new(),
+            io: None,
+            stdin_end: false,
+            cwd: None,
+            os_result: [0; 6],
+            children: HashMap::new(),
+            unsupported: None,
+            collectors: Vec::new(),
+            broken: false,
+            out_mark: 0,
+            err_seen: 0,
+            prog_name: None,
+            stack_limit: 0,
+            overflow: false,
         }
+    }
+
+    /// Ends the run with a stack overflow when the host stack is used up
+    /// to `stack_limit`: every call that recurses on the host stack
+    /// (`call_rets`, the VM's `vm_call`) comes here first. The address of a
+    /// local stands for the stack pointer.
+    ///
+    /// This is not `cirka_diagnostics::stack`, which the compilers use: its
+    /// budget is a thread-local and half of the stack, and the check sits
+    /// in the call path of every function of a program, where a field
+    /// compared with an address is cheaper; the run also needs the margin
+    /// of [`stack_margin`] and a flag that tells the overflow from other
+    /// faults.
+    #[inline(always)]
+    fn check_stack(&mut self) -> R<()> {
+        let here = 0u8;
+        if (std::ptr::addr_of!(here) as usize) < self.stack_limit {
+            return self.stack_overflow();
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn stack_overflow(&mut self) -> R<()> {
+        self.overflow = true;
+        Err(Exit::Fault(Fault("stack overflow".into())))
+    }
+
+    /// What uncaught errors are written after: `<prog>` natively, `panic`
+    /// when the program has no name.
+    fn error_prefix(&self) -> &str {
+        self.prog_name.as_deref().unwrap_or("panic")
+    }
+
+    /// Ends the run because the program needs what only a native build
+    /// has: `what` (an extern) cannot be called here, for the reason `why`.
+    fn unsupported(&mut self, what: &str, why: &str) -> Exit {
+        let msg = format!(
+            "`{what}` cannot be called without a native build: {why}; \
+             build the program natively (`cirka build` / `achc build`)"
+        );
+        if self.unsupported.is_none() {
+            self.unsupported = Some(msg.clone());
+        }
+        Exit::Fault(Fault(msg))
+    }
+
+    /// Whether the program changed its working directory away from the
+    /// process's (`cirka_os_chdir`), which C still uses.
+    fn cwd_moved(&self) -> bool {
+        let Some(d) = &self.cwd else {
+            return false;
+        };
+        std::env::current_dir().ok().as_ref() != Some(d)
+    }
+
+    // ---- streamed I/O (06-ir.md §2.7) ----
+
+    /// Writes the pending stdout out (a streamed run), as the native
+    /// runtime flushes its buffer.
+    fn flush_out(&mut self) {
+        use std::io::Write;
+        if let Some(io) = self.io.as_mut()
+            && !self.out.is_empty()
+        {
+            // The native runtime ignores failed writes, but a reader that
+            // is gone ends it by `SIGPIPE`.
+            let r = io
+                .stdout
+                .write_all(&self.out)
+                .and_then(|()| io.stdout.flush());
+            if r.is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) {
+                self.broken = true;
+            }
+            self.out.clear();
+        }
+    }
+
+    /// Writes the pending stderr out after the pending stdout (a streamed
+    /// run): the native stderr is not buffered, and writing to it flushes
+    /// stdout first.
+    fn flush_err(&mut self) {
+        use std::io::Write;
+        if self.io.is_none() || self.err.is_empty() {
+            return;
+        }
+        self.flush_out();
+        if let Some(io) = self.io.as_mut() {
+            let r = io
+                .stderr
+                .write_all(&self.err)
+                .and_then(|()| io.stderr.flush());
+            if r.is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) {
+                self.broken = true;
+            }
+            self.err.clear();
+        }
+    }
+
+    /// After the runtime function `name` (arguments `a`) in a streamed
+    /// run: writes out what the native runtime would have written by now.
+    /// Stdout is flushed when its buffer fills, by `cirka_flush`, by a
+    /// write to descriptor 1 (`cirka_fd_write`), by the flushing writes of
+    /// aCHC's handles (`how & 1`, an unbuffered handle, a newline on a
+    /// line-buffered one) and before stderr; a newline alone does not
+    /// flush it (`io.rs`).
+    ///
+    /// A captured run only marks how much of `out` would be written out
+    /// (`out_mark`): an end by `SIGPIPE` loses the rest, as natively.
+    fn pump(&mut self, name: &str, a: &[Val]) {
+        if self.io.is_none() {
+            if self.err.len() != self.err_seen
+                || self.out.len() - self.out_mark >= OUT_BUF
+                || self.flushes(name, a)
+            {
+                // What children wrote meanwhile comes before the flush.
+                if !self.collectors.is_empty() {
+                    self.drain_collectors();
+                }
+                self.out_mark = self.out.len();
+            }
+            self.err_seen = self.err.len();
+            return;
+        }
+        let flush = self.flushes(name, a) || self.out.len() >= OUT_BUF;
+        // Children's output is read at the flush points only (and by waits
+        // and the end of the run), not after every runtime call.
+        if !self.collectors.is_empty() && (flush || !self.err.is_empty()) {
+            self.drain_collectors();
+        }
+        self.flush_err();
+        if flush {
+            self.flush_out();
+        }
+    }
+
+    /// Whether the runtime function `name` with the arguments `a` flushes
+    /// stdout natively (besides a full buffer and a write to stderr).
+    fn flushes(&self, name: &str, a: &[Val]) -> bool {
+        let arg = |i: usize| a.get(i).map_or(0, |v| v.int());
+        let line_flush = |mode: i64, c: i64| mode == 0 || (mode == 1 && c == 10);
+        match name {
+            "cirka_flush" => true,
+            "cirka_fd_write" => arg(0) == 1,
+            "cirka_put_commit" | "cirka_put_word" => arg(0) == 1 && arg(3) & 1 != 0,
+            "cirka_put_char" => arg(0) == 1 && line_flush(arg(1), arg(2)),
+            "cirka_std_put_char" => arg(0) == 1 && line_flush(self.std_mode[1], arg(1)),
+            _ => false,
+        }
+    }
+
+    /// Reads more of the streamed input after the unread bytes: false at
+    /// its end (and always when the input is captured). Stdout is flushed
+    /// first, as the native runtime does before it reads, so that a prompt
+    /// is out before the program waits for the answer.
+    fn more_stdin(&mut self) -> bool {
+        use std::io::Read;
+        if self.io.is_none() || self.stdin_end {
+            return false;
+        }
+        if !self.collectors.is_empty() {
+            self.drain_collectors();
+        }
+        self.flush_out();
+        if self.stdin_pos > 0 {
+            self.stdin.drain(..self.stdin_pos);
+            self.stdin_pos = 0;
+        }
+        let Some(io) = self.io.as_mut() else {
+            return false;
+        };
+        let old = self.stdin.len();
+        self.stdin.resize(old + OUT_BUF, 0);
+        let n = loop {
+            match io.stdin.read(&mut self.stdin[old..]) {
+                Ok(n) => break n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break 0,
+            }
+        };
+        self.stdin.truncate(old + n);
+        if n == 0 {
+            self.stdin_end = true;
+        }
+        n > 0
+    }
+
+    /// Reads the streamed input until `n` bytes are unread or it ends.
+    fn want_stdin(&mut self, n: usize) {
+        while self.stdin.len() - self.stdin_pos < n && self.more_stdin() {}
+    }
+
+    /// Reads the streamed input until a whole line is unread or it ends.
+    fn want_line(&mut self) {
+        while !self.stdin[self.stdin_pos..].contains(&b'\n') && self.more_stdin() {}
     }
 
     /// A catchable error with message `msg`: an exception when the program
@@ -371,7 +844,7 @@ impl<'m> Interp<'m> {
         self.stats.allocs += 1;
         self.live += 1;
         self.stats.max_live = self.stats.max_live.max(self.live);
-        self.heap.push(Obj {
+        let o = Obj {
             rc: 1,
             kind,
             tag,
@@ -379,7 +852,12 @@ impl<'m> Interp<'m> {
             payload,
             freed: false,
             size,
-        });
+        };
+        if let Some(p) = self.free_slots.pop() {
+            self.heap[p as usize] = o;
+            return p;
+        }
+        self.heap.push(o);
         self.heap.len() as u32 - 1
     }
 
@@ -469,7 +947,31 @@ impl<'m> Interp<'m> {
     fn drop_val(&mut self, v: Val) -> R<()> {
         let Val::P(p) = v else { return Ok(()) };
         self.rc_ops += 1;
-        let mut work = vec![p];
+        // A static or shared object only loses a reference: no work list.
+        let o = &mut self.heap[p as usize];
+        if o.freed {
+            return fault(format!("double free of object #{p}"));
+        }
+        if o.rc == STATIC {
+            return Ok(());
+        }
+        if o.rc > 1 {
+            o.rc -= 1;
+            return Ok(());
+        }
+        let mut work = std::mem::take(&mut self.drop_work);
+        work.clear();
+        work.push(p);
+        let r = self.drop_list(&mut work);
+        self.drop_work = work;
+        r
+    }
+
+    /// Releases a reference to each object of `work` and frees the objects
+    /// whose count reaches 0, their fields in turn. When freed slots are
+    /// used again (the VM), a freed object keeps the buffer of its fields
+    /// for the next object of the slot.
+    fn drop_list(&mut self, work: &mut Vec<u32>) -> R<()> {
         while let Some(p) = work.pop() {
             let o = &mut self.heap[p as usize];
             if o.freed {
@@ -485,11 +987,21 @@ impl<'m> Interp<'m> {
             o.freed = true;
             self.live -= 1;
             self.stats.frees += 1;
-            let fields = std::mem::take(&mut o.fields);
-            for f in fields {
-                if let Val::P(c) = f {
-                    work.push(c);
+            if self.recycle && o.fields.capacity() <= KEEP_FIELDS {
+                for f in o.fields.drain(..) {
+                    if let Val::P(c) = f {
+                        work.push(c);
+                    }
                 }
+            } else {
+                for f in std::mem::take(&mut o.fields) {
+                    if let Val::P(c) = f {
+                        work.push(c);
+                    }
+                }
+            }
+            if self.recycle {
+                self.free_slots.push(p);
             }
         }
         Ok(())
@@ -510,30 +1022,73 @@ impl<'m> Interp<'m> {
         o.fields.clear();
         self.live -= 1;
         self.stats.frees += 1;
+        if self.recycle {
+            self.free_slots.push(p);
+        }
     }
 
     /// Runs `main` (no parameters, returns the exit code as i64).
-    pub fn run_main(mut self) -> Result<RunResult, String> {
+    pub fn run_main(mut self) -> Result<RunResult, RunError> {
         let r = match self.funcs.get("main") {
-            None => return Err("no `main` function".into()),
+            None => return Err(RunError::Internal("no `main` function".into())),
             Some(&i) => self.call(i, vec![]),
         };
         let mut orderly = true;
         let code = match self.exit_code(r, &mut orderly) {
             Ok(c) => c,
             Err(Fault(f)) => {
-                return Err(format!(
-                    "memory fault: {f}\nstdout so far:\n{}",
-                    String::from_utf8_lossy(&self.out)
-                ));
+                self.finish_children();
+                self.flush_err();
+                self.flush_out();
+                // A streamed run has written its output out; a captured
+                // one still holds it.
+                let kept = self.io.is_none();
+                let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+                if self.overflow {
+                    return Err(RunError::StackOverflow {
+                        stdout: text(&self.out),
+                        stderr: text(&self.err),
+                    });
+                }
+                if let Some(msg) = self.unsupported.take() {
+                    return Err(RunError::Unsupported(msg));
+                }
+                if f == OUT_OF_MEMORY {
+                    return Err(RunError::OutOfMemory {
+                        stdout: text(&self.out),
+                        stderr: text(&self.err),
+                    });
+                }
+                if !is_memory_error(&f) {
+                    return Err(RunError::Internal(f));
+                }
+                return Err(RunError::Fault {
+                    what: f,
+                    stdout: kept.then(|| text(&self.out)),
+                    stderr: kept.then(|| text(&self.err)),
+                });
             }
         };
         if self.m.collect_cycles
             && (self.collect_cycles().is_err() || self.release_cycle_roots().is_err())
         {
-            return Err("memory fault in the cycle collector".into());
+            return Err(RunError::Internal(
+                "memory fault in the cycle collector".into(),
+            ));
         }
         let leaked = self.count_leaks();
+        // What children wrote to the streams they inherit, and in a
+        // streamed run the rest of the output, as the runtime's exit
+        // writes it; a reader that is gone ends the program by `SIGPIPE`.
+        self.finish_children();
+        self.flush_err();
+        self.flush_out();
+        let code = if self.broken {
+            orderly = false;
+            signal_status(13)
+        } else {
+            code
+        };
         Ok(RunResult {
             stdout: String::from_utf8_lossy(&self.out).into_owned(),
             stderr: String::from_utf8_lossy(&self.err).into_owned(),
@@ -565,8 +1120,8 @@ impl<'m> Interp<'m> {
             }
             Err(Exit::Panic(msg)) => {
                 *orderly = false;
-                self.err
-                    .extend_from_slice(format!("panic: {msg}\n").as_bytes());
+                let line = format!("{}: {msg}\n", self.error_prefix());
+                self.err.extend_from_slice(line.as_bytes());
                 Ok(1)
             }
             Err(Exit::Abort(e)) => {
@@ -596,8 +1151,8 @@ impl<'m> Interp<'m> {
         };
         let Some(hi) = hook else {
             let msg = self.exception_message(e).map_err(faulted)?;
-            self.err
-                .extend_from_slice(format!("panic: {msg}\n").as_bytes());
+            let line = format!("{}: {msg}\n", self.error_prefix());
+            self.err.extend_from_slice(line.as_bytes());
             self.drop_val(e).map_err(faulted)?;
             return Ok(1);
         };
@@ -772,6 +1327,10 @@ impl<'m> Interp<'m> {
 
     /// Runs a function; it returns one value or several (FEAT-0065).
     fn call_rets(&mut self, fi: usize, args: Vec<Val>) -> R<Rets> {
+        self.check_stack()?;
+        if let Some(img) = self.vm.clone() {
+            return self.vm_enter(&img, fi, args);
+        }
         let m = self.m;
         let mut cur = fi;
         let mut f = &m.funcs[fi];
@@ -1119,62 +1678,97 @@ impl<'m> Interp<'m> {
                 }
             }
             Rhs::Extern { func, args } => {
-                use cirka_core::ExternKind;
                 let vals = self.operands(frame, args);
                 let Some(d) = m.extern_decl(func) else {
                     return fault(format!("undeclared extern {func}"));
                 };
-                match (&d.kind, &d.c_sig) {
-                    (ExternKind::Call, None) => match self.external(func, &vals) {
-                        // The runtime's byte operations report a range
-                        // out of bounds as a catchable error.
-                        Err(Exit::Panic(msg)) if d.raises() => {
-                            return Err(self.error(&msg, false));
-                        }
-                        r => r?,
-                    },
-                    (ExternKind::Addr, _) => match crate::ffi::symbol(d.symbol()) {
-                        Ok(a) => Val::I(a),
-                        Err(e) => return fault(e),
-                    },
-                    (ExternKind::Callback(_), _) => {
-                        return fault(
-                            "C callbacks are not available in the interpreter (run the native program)",
-                        );
-                    }
-                    (_, None) => return fault(format!("extern {func} without a C signature")),
-                    (kind, Some(sig)) => {
-                        let a: Vec<crate::ffi::Arg> = vals
-                            .iter()
-                            .zip(&d.params)
-                            .map(|(v, (t, _))| {
-                                if *t == Ty::F64 {
-                                    crate::ffi::Arg::F(v.float())
-                                } else {
-                                    crate::ffi::Arg::I(v.int())
-                                }
-                            })
-                            .collect();
-                        let ct = m.ctypes();
-                        // The C function sees and leaves the thread's
-                        // `errno` as in a native program (`cirka_errno`).
-                        crate::ffi::set_errno(self.errno);
-                        let r = if *kind == ExternKind::Dynamic {
-                            let f = vals.first().map_or(0, |v| v.int());
-                            crate::ffi::call_at(f, func, ct, sig, &a[1..])
-                        } else {
-                            crate::ffi::call(d.symbol(), ct, sig, &a)
-                        };
-                        self.errno = crate::ffi::errno();
-                        match r {
-                            Ok(crate::ffi::Ret::I(i)) => Val::I(i),
-                            Ok(crate::ffi::Ret::F(x)) => Val::F(x),
-                            Err(e) => return fault(e),
-                        }
-                    }
-                }
+                self.call_extern(d, &vals)?
             }
             Rhs::Global(g) => Val::P(self.global(g)?),
+        })
+    }
+
+    /// Calls the extern `d` with `vals` (the interpreter's runtime
+    /// functions, an address, or a C function through the FFI).
+    fn call_extern(&mut self, d: &ExternDecl, vals: &[Val]) -> R<Val> {
+        use cirka_core::ExternKind;
+        let m = self.m;
+        Ok(match (&d.kind, &d.c_sig) {
+            (ExternKind::Call, None) => {
+                let r = self.external(&d.name, vals);
+                self.pump(&d.name, vals);
+                // The program ends where it is, as natively by the signal
+                // (live objects are not leaks then).
+                if self.broken {
+                    self.broken = false;
+                    // The signal loses what stdout still buffers.
+                    self.out.truncate(self.out_mark);
+                    return Err(Exit::Signal(13));
+                }
+                match r {
+                    // The runtime's byte operations report a range
+                    // out of bounds as a catchable error.
+                    Err(Exit::Panic(msg)) if d.raises() => {
+                        return Err(self.error(&msg, false));
+                    }
+                    r => r?,
+                }
+            }
+            (ExternKind::Addr, _) => match crate::ffi::symbol(d.symbol()) {
+                Ok(a) => Val::I(a),
+                Err(e) => return Err(self.unsupported(&d.name, &e)),
+            },
+            // C would have to call back into the interpreter, which has no
+            // code to give it (06-ir.md §2.7).
+            (ExternKind::Callback(_), _) => {
+                return Err(self.unsupported(
+                    &d.name,
+                    "C callbacks are not available in the interpreter and the VM",
+                ));
+            }
+            (_, None) => return fault(format!("extern {} without a C signature", d.name)),
+            // C sees the process's working directory, which the program's
+            // is no longer (06-ir.md §2.7): a relative path would reach the
+            // host's files.
+            (_, Some(_)) if self.cwd_moved() => {
+                return Err(self.unsupported(
+                    &d.name,
+                    "after `cirka_os_chdir`, C would use the working directory of the process \
+                     that runs the interpreter",
+                ));
+            }
+            (kind, Some(sig)) => {
+                let a: Vec<crate::ffi::Arg> = vals
+                    .iter()
+                    .zip(&d.params)
+                    .map(|(v, (t, _))| {
+                        if *t == Ty::F64 {
+                            crate::ffi::Arg::F(v.float())
+                        } else {
+                            crate::ffi::Arg::I(v.int())
+                        }
+                    })
+                    .collect();
+                let ct = m.ctypes();
+                // The C function sees and leaves the thread's
+                // `errno` as in a native program (`cirka_errno`).
+                crate::ffi::set_errno(self.errno);
+                let r = if *kind == ExternKind::Dynamic {
+                    let f = vals.first().map_or(0, |v| v.int());
+                    crate::ffi::call_at(f, &d.name, ct, sig, &a[1..])
+                } else {
+                    crate::ffi::call(d.symbol(), ct, sig, &a)
+                };
+                self.errno = crate::ffi::errno();
+                match r {
+                    Ok(crate::ffi::Ret::I(i)) => Val::I(i),
+                    Ok(crate::ffi::Ret::F(x)) => Val::F(x),
+                    // A null pointer is the program's error, as natively.
+                    Err(e) if crate::ffi::is_memory_error(&e) => return fault(e),
+                    // A signature or symbol the dynamic path cannot reach.
+                    Err(e) => return Err(self.unsupported(&d.name, &e)),
+                }
+            }
         })
     }
 
@@ -1730,6 +2324,9 @@ impl<'m> Interp<'m> {
         if let Some(r) = self.std_extern(name, a) {
             return r;
         }
+        if let Some(r) = self.os_extern(name, a) {
+            return r;
+        }
         let unit = Val::I(0);
         match name {
             "cirka_write_i64" => {
@@ -1762,7 +2359,8 @@ impl<'m> Interp<'m> {
             // errors (05-runtime.md §6.5).
             "cirka_report_error" => {
                 let b = message_text(self.bytes(a[0])?);
-                self.err.extend_from_slice(b"panic: ");
+                let prefix = format!("{}: ", self.error_prefix());
+                self.err.extend_from_slice(prefix.as_bytes());
                 self.err.extend_from_slice(&b);
                 self.err.push(b'\n');
                 Ok(unit)
@@ -1843,10 +2441,14 @@ impl<'m> Interp<'m> {
             "cirka_flush" => Ok(unit),
             "cirka_exit" => Err(Exit::Code(a[0].int())),
             "cirka_exit_signal" => Err(Exit::Signal(a[0].int())),
-            "cirka_peek_byte" => Ok(Val::I(
-                self.stdin.get(self.stdin_pos).map_or(-1, |b| *b as i64),
-            )),
+            "cirka_peek_byte" => {
+                self.want_stdin(1);
+                Ok(Val::I(
+                    self.stdin.get(self.stdin_pos).map_or(-1, |b| *b as i64),
+                ))
+            }
             "cirka_read_byte" => {
+                self.want_stdin(1);
                 let r = match self.stdin.get(self.stdin_pos) {
                     Some(b) => {
                         self.stdin_pos += 1;
@@ -1859,6 +2461,15 @@ impl<'m> Interp<'m> {
             // The text of stdin for the Haskell handles (BUG-0061), as the
             // runtime's: a malformed sequence stays unread.
             "cirka_read_char" => {
+                // A streamed input is read until the character is whole.
+                self.want_stdin(1);
+                while self.stdin.len() > self.stdin_pos
+                    && matches!(
+                        utf8::first(&self.stdin[self.stdin_pos..]),
+                        utf8::Seq::Short(_)
+                    )
+                    && self.more_stdin()
+                {}
                 let rest = &self.stdin[self.stdin_pos..];
                 Ok(Val::I(match rest.first() {
                     None => -1,
@@ -1872,6 +2483,7 @@ impl<'m> Interp<'m> {
                 }))
             }
             "cirka_read_text_line" => {
+                self.want_line();
                 let rest = &self.stdin[self.stdin_pos..];
                 let mut i = 0;
                 let line = loop {
@@ -1920,7 +2532,12 @@ impl<'m> Interp<'m> {
             }
             "cirka_prog_name" => {
                 // GHC's test binaries are named `prog` too.
-                let b = b"prog".to_vec();
+                let b = self
+                    .prog_name
+                    .as_deref()
+                    .unwrap_or("prog")
+                    .as_bytes()
+                    .to_vec();
                 Ok(Val::P(self.alloc(
                     kind::BYTES,
                     0,
@@ -2069,9 +2686,9 @@ impl<'m> Interp<'m> {
                 Ok(Val::I(self.obj(p)?.fields.len() as i64))
             }
             // The interpreter runs one thread (05-runtime.md §9.7).
-            "cirka_thread_spawn" | "cirka_thread_join" => Err(Exit::Panic(
-                "threads are not supported by the MIR interpreter".into(),
-            )),
+            "cirka_thread_spawn" | "cirka_thread_join" => {
+                Err(self.unsupported(name, "the interpreter and the VM run on one thread"))
+            }
             "cirka_thread_id" | "cirka_cpu_count" => Ok(Val::I(1)),
             "cirka_thread_yield" => Ok(Val::I(0)),
             // Byte string operations of the support library (FEAT-0095).
@@ -2185,8 +2802,9 @@ impl<'m> Interp<'m> {
                 let b = message_text(self.bytes(a[0])?);
                 Err(Exit::Panic(String::from_utf8_lossy(&b).into_owned()))
             }
-            _ => fault(format!(
-                "extern `{name}` is not available in the interpreter"
+            _ => Err(self.unsupported(
+                name,
+                "the interpreter and the VM do not have this runtime function",
             )),
         }
     }
@@ -2215,12 +2833,16 @@ impl Interp<'_> {
                 self.err.extend_from_slice(d);
                 0
             }
-            _ => match self.files.get_mut(&fd) {
-                None => -9,
-                Some(f) => f
-                    .write_all(d)
-                    .map_or_else(|e| -i64::from(e.raw_os_error().unwrap_or(5)), |_| 0),
-            },
+            _ => {
+                let r = match self.files.get_mut(&fd) {
+                    None => -9,
+                    Some(f) => f
+                        .write_all(d)
+                        .map_or_else(|e| -i64::from(e.raw_os_error().unwrap_or(5)), |_| 0),
+                };
+                self.broken |= r == -EPIPE;
+                r
+            }
         }
     }
 
@@ -2237,7 +2859,7 @@ impl Interp<'_> {
                 Ok(self.bytes_from(t))
             }
             "cirka_fs_open" => (|| {
-                let path = String::from_utf8_lossy(self.bytes(a[0])?).into_owned();
+                let path = self.c_path(a[0])?;
                 let mut o = std::fs::OpenOptions::new();
                 match a[1].int() {
                     0 => o.read(true),
@@ -2257,7 +2879,7 @@ impl Interp<'_> {
                 }))
             })(),
             "cirka_fs_remove" => (|| {
-                let path = String::from_utf8_lossy(self.bytes(a[0])?).into_owned();
+                let path = self.c_path(a[0])?;
                 Ok(Val::I(
                     std::fs::remove_file(&path).map_or_else(|e| -os(&e), |_| 0),
                 ))
@@ -2266,6 +2888,14 @@ impl Interp<'_> {
                 let (fd, max) = (a[0].int(), a[1].int());
                 let mut buf = Vec::new();
                 let r = if fd == 0 {
+                    // A streamed input, as the runtime's `stdin_read`: one
+                    // read for a bounded request with nothing read ahead,
+                    // else up to the end.
+                    if max < 0 {
+                        while self.more_stdin() {}
+                    } else if max > 0 {
+                        self.want_stdin(1);
+                    }
                     let rest = &self.stdin[self.stdin_pos..];
                     let n = if max < 0 {
                         rest.len()
@@ -2404,7 +3034,7 @@ impl Interp<'_> {
             "cirka_fd_write" => (|| {
                 let fd = a[0].int();
                 let b = self.bytes(a[1])?.clone();
-                Ok(Val::I(match fd {
+                let r = match fd {
                     1 => {
                         self.out.extend_from_slice(&b);
                         0
@@ -2417,14 +3047,21 @@ impl Interp<'_> {
                         None => -9,
                         Some(f) => f.write_all(&b).map_or_else(|e| -os(&e), |_| 0),
                     },
-                }))
+                };
+                // Natively `SIGPIPE` ends the program (05-runtime.md §7).
+                self.broken |= r == -EPIPE;
+                Ok(Val::I(r))
             })(),
             "cirka_fd_close" => Ok(Val::I(match self.files.remove(&a[0].int()) {
                 Some(_) => 0,
                 None => -9,
             })),
-            "cirka_stdin_eof" => Ok(Val::I(i64::from(self.stdin_pos >= self.stdin.len()))),
+            "cirka_stdin_eof" => {
+                self.want_stdin(1);
+                Ok(Val::I(i64::from(self.stdin_pos >= self.stdin.len())))
+            }
             "cirka_read_line" => {
+                self.want_line();
                 let rest = &self.stdin[self.stdin_pos..];
                 let n = rest.iter().position(|&b| b == 10).unwrap_or(rest.len());
                 let mut line = rest[..n].to_vec();
@@ -2477,8 +3114,8 @@ impl Interp<'_> {
                     &cirka_core::CSig::scalars(&[crate::CTy::U64], crate::CTy::Ptr),
                     &[crate::ffi::Arg::I(b.len() as i64)],
                 ) {
-                    Ok(crate::ffi::Ret::I(p)) => p,
-                    _ => return fault("malloc failed"),
+                    Ok(crate::ffi::Ret::I(p)) if p != 0 => p,
+                    _ => return fault(OUT_OF_MEMORY),
                 };
                 for (i, x) in b.iter().enumerate() {
                     crate::ffi::mem_write(p + i as i64, 1, i64::from(*x)).or_else(fault)?;
@@ -2638,7 +3275,20 @@ fn token_vars(f: &Function) -> Vec<bool> {
     t
 }
 
-/// Runs `main` on a thread with a large stack (deep non-tail recursion).
+/// Loads the C libraries of the program, as linking would (08-ffi.md
+/// §7.3); the C library's own parts are in the interpreter already (and
+/// their `.so` files are linker scripts).
+fn load_libs(m: &Module) -> Result<(), String> {
+    for l in &m.libs {
+        if !matches!(l.as_str(), "c" | "m" | "pthread" | "dl" | "rt") {
+            crate::ffi::load_library(std::path::Path::new(&format!("lib{l}.so")))?;
+        }
+    }
+    Ok(())
+}
+
+/// Runs `main` on the reference interpreter, on a thread with a large
+/// stack (deep non-tail recursion).
 pub fn run(m: &Module, stdin: &[u8], fuel: u64) -> Result<RunResult, String> {
     run_with_args::<&str>(m, &[], stdin, fuel)
 }
@@ -2650,25 +3300,105 @@ pub fn run_with_args<A: AsRef<[u8]> + Sync>(
     stdin: &[u8],
     fuel: u64,
 ) -> Result<RunResult, String> {
-    // The C libraries of the program, as linking would (08-ffi.md §7.3);
-    // the C library's own parts are in the interpreter already (and their
-    // `.so` files are linker scripts).
-    for l in &m.libs {
-        if !matches!(l.as_str(), "c" | "m" | "pthread" | "dl" | "rt") {
-            crate::ffi::load_library(std::path::Path::new(&format!("lib{l}.so")))?;
-        }
-    }
+    execute(m, RunMode::Safe, args, Io::Captured(stdin), fuel)
+}
+
+/// Runs `main` without a native build (06-ir.md §2.7, FEAT-1035): on the
+/// bytecode VM (`RunMode::Fast`) or the reference interpreter
+/// (`RunMode::Safe`), with the standard streams `io` (captured, or
+/// streamed as the program reads and writes), the program arguments `args`
+/// and at most `fuel` steps. The one entry point of both modes: `run`,
+/// `vm::run` and the `cirka-mir` command use it.
+///
+/// The module must pass the verifier (`verify::verify_module`), as every
+/// build checks it: the two modes agree only on verified MIR (for
+/// example, the VM reuses the frame of a tail call, 06-ir.md §2.6).
+pub fn execute<A: AsRef<[u8]> + Sync>(
+    m: &Module,
+    mode: RunMode,
+    args: &[A],
+    io: Io<'_>,
+    fuel: u64,
+) -> Result<RunResult, String> {
+    // The in-process runs of the tests do not read `CIRKA_STACK_SIZE`
+    // (a `.env` of a developer would change them): the default size.
+    execute_with_stack(m, mode, args, io, fuel, None, RUN_STACK).map_err(String::from)
+}
+
+/// [`execute`] with a typed error and the program's name (FEAT-0309):
+/// uncaught errors are written as `<prog_name>: <message>` and
+/// `getProgName` returns it, as a native program does with its file name;
+/// `None` keeps `panic: ` and `prog`. A program that recurses too deep
+/// ends with [`RunError::StackOverflow`] (the thread's stack is
+/// `CIRKA_STACK_SIZE`, default 1 GiB, of which all but 64 MiB, or a
+/// quarter of a small stack, may be used).
+pub fn execute_with<A: AsRef<[u8]> + Sync>(
+    m: &Module,
+    mode: RunMode,
+    args: &[A],
+    io: Io<'_>,
+    fuel: u64,
+    prog_name: Option<&str>,
+) -> Result<RunResult, RunError> {
+    execute_with_stack(m, mode, args, io, fuel, prog_name, run_stack_size())
+}
+
+/// [`execute_with`] on a thread whose stack has `stack` bytes (the default
+/// is `CIRKA_STACK_SIZE`, else 1 GiB): the program ends with a stack
+/// overflow when it has used all but [`stack_margin`] of it.
+pub fn execute_with_stack<A: AsRef<[u8]> + Sync>(
+    m: &Module,
+    mode: RunMode,
+    args: &[A],
+    io: Io<'_>,
+    fuel: u64,
+    prog_name: Option<&str>,
+    stack: usize,
+) -> Result<RunResult, RunError> {
+    let prog = match mode {
+        RunMode::Fast => Some(crate::bytecode::compile(m).map_err(RunError::Internal)?),
+        RunMode::Safe => None,
+    };
+    load_libs(m).map_err(RunError::Library)?;
+    let what = match mode {
+        RunMode::Fast => "VM",
+        RunMode::Safe => "interpreter",
+    };
     std::thread::scope(|s| {
-        std::thread::Builder::new()
-            .stack_size(1 << 30)
-            .spawn_scoped(s, || {
-                let mut it = Interp::new(m).with_stdin(stdin).with_args(args);
+        let spawned = std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn_scoped(s, move || {
+                // The address of a local at the top of the stack.
+                let top = 0u8;
+                let top = std::ptr::addr_of!(top) as usize;
+                let mut it = Interp::new(m).with_args(args);
+                it.stack_limit = top.saturating_sub(stack - stack_margin(stack));
+                it.prog_name = prog_name.map(str::to_string);
+                match io {
+                    Io::Captured(stdin) => it.stdin = stdin.to_vec(),
+                    Io::Streamed(st) => {
+                        let mode = |tty: bool| if tty { 1 } else { 2 };
+                        it.std_mode = [mode(st.terminal[0]), mode(st.terminal[1]), 0];
+                        it.io = Some(st);
+                    }
+                }
                 it.fuel = fuel;
+                if let Some(p) = prog {
+                    vm::attach(&mut it, p).map_err(RunError::Internal)?;
+                }
                 it.run_main()
-            })
-            .expect("spawn interpreter thread")
-            .join()
-            .unwrap_or_else(|_| Err("interpreter panicked".into()))
+            });
+        match spawned {
+            Ok(h) => h
+                .join()
+                .unwrap_or_else(|_| Err(RunError::Internal(format!("{what} panicked")))),
+            // The size may come from the user (`CIRKA_STACK_SIZE`): the
+            // host can refuse it.
+            Err(e) => Err(RunError::Thread(format!(
+                "cannot create the thread of the run (a stack of {stack} bytes, \
+                 `CIRKA_STACK_SIZE`): {e}"
+            ))),
+        }
     })
 }
 
@@ -2711,3 +3441,9 @@ mod read_text_tests {
         assert!(c[0].ends_with(b"\xF0"));
     }
 }
+
+/// Streamed runs, the two modes, the operating system layer and the
+/// diagnostic of what needs a native build (FEAT-1035).
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod run_tests;

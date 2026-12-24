@@ -42,6 +42,8 @@ cirkalang-elab = { path = "crates/cirkalang-elab" }
 cirkalang-check = { path = "crates/cirkalang-check" }
 cirkalang-lower = { path = "crates/cirkalang-lower" }
 cirkalang-fmt = { path = "crates/cirkalang-fmt" }
+cirkalang-lint = { path = "crates/cirkalang-lint" }
+cirkalang-lsp = { path = "crates/cirkalang-lsp" }
 cirka = { path = "crates/cirka" }
 achc = { path = "crates/achc" }
 

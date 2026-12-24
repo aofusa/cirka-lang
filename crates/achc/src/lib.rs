@@ -7,11 +7,12 @@
 //! (renamed main module) and `--dump=tc` (typed program).
 
 pub mod package;
+pub mod repl;
 
 use cirka_core::Program;
 use cirka_diagnostics::{Diagnostic, SourceMap};
 use cirka_driver::cli::FrontendOutput;
-use cirka_driver::pipeline::{Options, dump_frontend};
+use cirka_driver::pipeline::{Options, dump_frontend, timed};
 use std::path::{Path, PathBuf};
 
 /// Frontend stages accepted by `--dump=`.
@@ -116,32 +117,48 @@ pub fn compile(
         ))]
     })?;
     let fopts = frontend_options(opts).map_err(|d| vec![d])?;
-    let ownership = fopts.ownership;
     let chs = main_file.extension().is_some_and(|e| e == "chs");
     let id = sm.add(main_file.display().to_string(), src.clone());
     let mut loader = achc_rename::FsLoader {
         roots: roots.to_vec(),
     };
-    let rn = achc_rename::rename_program(
-        sm,
-        id,
-        &src,
-        chs,
-        &mut loader,
-        &achc_rename::Options::default(),
-    )?;
+    let rn = timed(opts, "parse and rename", || {
+        achc_rename::rename_program(
+            sm,
+            id,
+            &src,
+            chs,
+            &mut loader,
+            &achc_rename::Options::default(),
+        )
+    })?;
+    compile_renamed(sm, &rn, fopts, opts, name)
+}
+
+/// [`compile`] after renaming: type inference, desugaring and `--cycles=`
+/// (also for the module that `achc repl` generates).
+pub fn compile_renamed(
+    sm: &SourceMap,
+    rn: &achc_rename::Program,
+    fopts: FrontendOptions,
+    opts: &Options,
+    name: &str,
+) -> Result<Compiled, Vec<Diagnostic>> {
+    let ownership = fopts.ownership;
     if let Some(m) = rn.modules.last() {
         dump_frontend(opts, "rn", name, "rn", || {
             achc_syntax::print::print_module(&m.ast)
         })?;
     }
     let lib = lib_dir();
-    let tp = achc_typeck::typecheck_in(
-        &rn,
-        Some(sm),
-        &|f| std::path::Path::new(f).starts_with(&lib),
-        ownership,
-    )?;
+    let tp = timed(opts, "type inference", || {
+        achc_typeck::typecheck_in(
+            rn,
+            Some(sm),
+            &|f| std::path::Path::new(f).starts_with(&lib),
+            ownership,
+        )
+    })?;
     dump_frontend(opts, "tc", name, "tc", || {
         achc_typeck::tast::print_program(&tp)
     })?;
@@ -157,7 +174,16 @@ pub fn compile(
                 .with_help("define `main :: IO ()`"),
         ]);
     }
-    let mut out = achc_desugar::desugar(&tp)?;
+    let mut out = timed(opts, "desugar to Core", || {
+        achc_desugar::desugar_unlinted(&tp)
+    })?;
+    // The whole program, the base library included, is linted in debug
+    // builds; every build lints what runs, after `Core cleanups` (ADR-214).
+    if cirka_driver::pipeline::build_frontend_lints().whole_program {
+        timed(opts, "Core lint (whole program)", || {
+            achc_desugar::lint(&out.program)
+        })?;
+    }
     // Recursive value bindings (W0401) under `--cycles=`.
     let is_w0401 = |d: &Diagnostic| d.code.as_deref() == Some("W0401");
     match fopts.cycles {
@@ -184,6 +210,23 @@ pub fn compile(
         core: out.program,
         warnings: out.warnings,
     })
+}
+
+/// What the driver's in-process cache of compiles needs of this front end
+/// (`cirka_driver::cache`, FEAT-0309, ADR-213): a `.hs` or `.chs` main
+/// file looks up its modules in its own directory, then in [`lib_dir`].
+pub fn cache_spec() -> cirka_driver::cache::FrontendSpec {
+    fn roots(main: &Path) -> Vec<PathBuf> {
+        vec![
+            main.parent().map(Path::to_path_buf).unwrap_or_default(),
+            lib_dir(),
+        ]
+    }
+    cirka_driver::cache::FrontendSpec {
+        frontend,
+        module_exts: &["hs", "chs"],
+        roots,
+    }
 }
 
 /// The frontend callback of `cirka_driver::cli::main`: the driver reports

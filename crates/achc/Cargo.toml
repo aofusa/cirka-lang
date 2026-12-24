@@ -16,3 +16,6 @@ achc-desugar.workspace = true
 cirka-driver.workspace = true
 cirka-core.workspace = true
 cirka-bindgen.workspace = true
+
+[dev-dependencies]
+cirka-testkit.workspace = true

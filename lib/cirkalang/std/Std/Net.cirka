@@ -70,7 +70,7 @@ private fn err(e : Int) -> IOError { MkIOError e }
 -- write), for at most `ms` milliseconds if `ms` >= 0, then runs `go` with
 -- 0, or with the error number (the timeout, or a watch that failed).
 private fn waitFor(h : Handle, ev : Int, ms : Int, lin go : Int -> IO ()) -> IO () do {
-  r <- cirka_async_watch h ev ms (readyThen go);
+  _r <- cirka_async_watch h ev ms (readyThen go);
   pure ()
 }
 
@@ -164,7 +164,7 @@ fn serve(lin l : TcpListener, handler : (lin s : TcpStream) -> IO ()) -> IO () {
       handler s;
       serve l handler
     };
-    Err e => after 10 (serve l handler);
+    Err _e => after 10 (serve l handler);
   })
 }
 
@@ -172,7 +172,7 @@ fn serve(lin l : TcpListener, handler : (lin s : TcpStream) -> IO ()) -> IO () {
 fn closeListener(lin l : TcpListener) -> IO () {
   match l {
     MkTcpListener h => do {
-      r <- cirka_handle_close h;
+      _r <- cirka_handle_close h;
       pure ()
     };
   }
@@ -338,7 +338,7 @@ fn shutdownWrite(lin s : TcpStream) -> IO1 TcpStream {
   match s {
     MkTcpStream h => do {
       fd <- cirka_handle_fd h;
-      r <- cirka_net_shutdown fd 1;
+      _r <- cirka_net_shutdown fd 1;
       pure1 (MkTcpStream h)
     };
   }
@@ -349,7 +349,7 @@ fn setNodelay(lin s : TcpStream, on : Bool) -> IO1 TcpStream {
   match s {
     MkTcpStream h => do {
       fd <- cirka_handle_fd h;
-      r <- cirka_net_set_nodelay fd (if (on) { 1 } else { 0 });
+      _r <- cirka_net_set_nodelay fd (if (on) { 1 } else { 0 });
       pure1 (MkTcpStream h)
     };
   }
@@ -359,7 +359,7 @@ fn setNodelay(lin s : TcpStream, on : Bool) -> IO1 TcpStream {
 fn close(lin s : TcpStream) -> IO () {
   match s {
     MkTcpStream h => do {
-      r <- cirka_handle_close h;
+      _r <- cirka_handle_close h;
       pure ()
     };
   }
@@ -501,7 +501,7 @@ private fn received(
 fn closeUdp(lin u : UdpSocket) -> IO () {
   match u {
     MkUdpSocket h => do {
-      r <- cirka_handle_close h;
+      _r <- cirka_handle_close h;
       pure ()
     };
   }

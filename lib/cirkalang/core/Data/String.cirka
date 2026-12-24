@@ -106,7 +106,7 @@ fn byteAt(x0 : Str, k : Int) -> Int {
 -- The byte at index `k` (0..255), proved in bounds: no bounds check.
 fn index(v : Str, refined(k : Int | 0 <= k && k < length v)) -> Int {
   match v {
-    MkStr s i j => byteIn s (i + k);
+    MkStr s i _j => byteIn s (i + k);
   }
 }
 
@@ -572,7 +572,7 @@ fn builder(cap : Int) -> Builder {
 -- The text built: the buffer cut to the bytes written, in place.
 fn build(lin b : Builder) -> String {
   match b {
-    MkBuilder buf n cap => freeze (primStrResize buf n);
+    MkBuilder buf n _cap => freeze (primStrResize buf n);
   }
 }
 

@@ -1,0 +1,95 @@
+// Child processes of the runtime (Std.Process, FEAT-1035): pipes for the
+// three streams, a missing program, a child that a signal ends, the error
+// merged into the output (2>&1) and output that the child inherits, with
+// the same results on the interpreter, the VM and natively. The
+// interpreter collects what a child writes to the streams it inherits and
+// adds it to the program's output when the program waits for the child:
+// the program flushes its output before such a child, as natively the
+// child writes past the program's buffer.
+extern fn cirka_write_bytes(ptr) -> void
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+extern fn cirka_flush() -> void
+extern fn cirka_os_spawn(ptr, i64) -> i64
+extern fn cirka_os_result(i64) -> i64
+extern fn cirka_os_wait(i64, i64) -> i64
+extern fn cirka_os_kill(i64, i64) -> i64
+extern fn cirka_os_communicate(i64, i64, i64, ptr) -> ptr
+extern fn cirka_fd_read(i64, i64) -> ptr
+extern fn cirka_fd_close(i64) -> i64
+
+// Writes `x` and a space.
+fn show(x: i64) -> i64 {
+entry:
+  let _ = extern cirka_write_i64(x)
+  let _ = extern cirka_write_char(32)
+  ret 0
+}
+
+fn nl() -> i64 {
+entry:
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+fn main() -> i64 {
+entry:
+  // Pipes for the input, output and error (1 + 4 + 16).
+  let pid = extern cirka_os_spawn("sh\0-c\0read x; echo out $x; echo err >&2; exit 3", 21)
+  let up = prim gt(pid, 0)
+  let _ = call show(up)
+  let i = extern cirka_os_result(0)
+  let o = extern cirka_os_result(1)
+  let e = extern cirka_os_result(2)
+  let r = extern cirka_os_communicate(i, o, e, "in\n")
+  let n = extern cirka_os_result(0)
+  let _ = call show(n)
+  let _ = call nl()
+  let _ = extern cirka_write_bytes(r)
+  drop r
+  let w = extern cirka_os_wait(pid, 0)
+  let code = extern cirka_os_result(0)
+  let sig = extern cirka_os_result(1)
+  let w2 = extern cirka_os_wait(pid, 0)
+  let _ = call show(w)
+  let _ = call show(code)
+  let _ = call show(sig)
+  let _ = call show(w2)
+  let _ = call nl()
+  // A missing program; a child (input and output to /dev/null, 2 + 8)
+  // still running, then ended by SIGTERM.
+  let m = extern cirka_os_spawn("/no/such/program", 0)
+  let s = extern cirka_os_spawn("sleep\010", 10)
+  let running = extern cirka_os_wait(s, 1)
+  let k = extern cirka_os_kill(s, 15)
+  let ws = extern cirka_os_wait(s, 0)
+  let sc = extern cirka_os_result(0)
+  let ss = extern cirka_os_result(1)
+  let _ = call show(m)
+  let _ = call show(running)
+  let _ = call show(k)
+  let _ = call show(ws)
+  let _ = call show(sc)
+  let _ = call show(ss)
+  let _ = call nl()
+  // The output to a pipe, with the error merged into it (4 + 64).
+  let q = extern cirka_os_spawn("sh\0-c\0echo one; echo two >&2", 68)
+  let qo = extern cirka_os_result(1)
+  let qd = extern cirka_fd_read(qo, -1)
+  let _ = extern cirka_write_bytes(qd)
+  drop qd
+  let qc = extern cirka_fd_close(qo)
+  let wq = extern cirka_os_wait(q, 0)
+  let qx = extern cirka_os_result(0)
+  let _ = call show(qc)
+  let _ = call show(wq)
+  let _ = call show(qx)
+  let _ = call nl()
+  // Output that the child inherits.
+  let _ = extern cirka_flush()
+  let h = extern cirka_os_spawn("echo\0inherited", 0)
+  let wh = extern cirka_os_wait(h, 0)
+  let _ = call show(wh)
+  let _ = call nl()
+  ret 0
+}

@@ -20,6 +20,19 @@ pub struct Elaborated {
     pub diags: Vec<Diagnostic>,
 }
 
+/// A binder written in the source and its type as the elaborator knows it
+/// (inferred or written), printed in the notation of its file: what
+/// [`elaborate_recording`] returns for the language server (FEAT-0311).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BinderType {
+    /// The place of the binder (its name, or its pattern).
+    pub span: cirka_diagnostics::Span,
+    pub name: String,
+    pub mult: tt::Mult,
+    /// Its type; a part that is not known is `_`.
+    pub ty: String,
+}
+
 /// Elaborates and type checks a resolved program. In debug builds the
 /// result is re-checked by the TT Lint.
 pub fn elaborate(rp: &rast::Program) -> Elaborated {
@@ -39,22 +52,47 @@ pub fn elaborate_in(rp: &rast::Program, sm: &SourceMap, every_extern_item: bool)
     elaborate_from(rp, Some(sm), every_extern_item)
 }
 
+/// [`elaborate_in`] that also gives the type of every binder written in
+/// the file `file` (`BinderType`), also when the program has errors: for
+/// hovers. The program and the diagnostics are those of [`elaborate_in`].
+pub fn elaborate_recording(
+    rp: &rast::Program,
+    sm: &SourceMap,
+    file: cirka_diagnostics::FileId,
+) -> (Elaborated, Vec<BinderType>) {
+    elaborate_core(rp, Some(sm), false, Some(file))
+}
+
 fn elaborate_from(
     rp: &rast::Program,
     sm: Option<&SourceMap>,
     every_extern_item: bool,
 ) -> Elaborated {
+    elaborate_core(rp, sm, every_extern_item, None).0
+}
+
+fn elaborate_core(
+    rp: &rast::Program,
+    sm: Option<&SourceMap>,
+    every_extern_item: bool,
+    record: Option<cirka_diagnostics::FileId>,
+) -> (Elaborated, Vec<BinderType>) {
     let mut e = elab::Elab::new(rp);
     e.sources = sm;
     e.every_extern_item = every_extern_item;
+    if let Some(file) = record {
+        e.record_binders(file);
+    }
     e.run();
+    let binders = e.binder_types();
     let mut diags = e.diags.take();
     cirka_diagnostics::dedup(&mut diags);
     if diags.iter().any(|d| d.is_error()) {
-        return Elaborated {
+        let out = Elaborated {
             program: None,
             diags,
         };
+        return (out, binders);
     }
     let mut prog = e.prog;
     prog.refine_sites = e.sites.take();
@@ -65,13 +103,15 @@ fn elaborate_from(
         for m in errs {
             diags.push(Diagnostic::ice(format!("TT Lint: {m}")));
         }
-        return Elaborated {
+        let out = Elaborated {
             program: None,
             diags,
         };
+        return (out, binders);
     }
-    Elaborated {
+    let out = Elaborated {
         program: Some(prog),
         diags,
-    }
+    };
+    (out, binders)
 }

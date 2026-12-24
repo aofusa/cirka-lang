@@ -1,6 +1,7 @@
 //! Shared helpers for the integration tests.
 
 pub mod diag_json;
+pub mod markdown;
 
 use cirka_testkit::{Case, Outcome, repo_root};
 use std::path::PathBuf;
@@ -39,6 +40,50 @@ pub fn syntax_flag(path: &std::path::Path) -> Option<String> {
     cirka_testkit::Header::parse(&text)
         .get("syntax")
         .map(|s| format!("--syntax={s}"))
+}
+
+/// Compiles a CirkaLang program to Core with the frontend of `cirka`, with
+/// `flags`. Without `--syntax=` among them, the program is read in the
+/// syntax that the header `-- syntax:` of its file names ([`syntax_flag`]),
+/// else in the default syntax (FEAT-0307). The result is the Core and the
+/// rendered warnings, or the rendered diagnostics; the JSON of every
+/// diagnostic is checked too ([`diag_json::check_in_process`], FEAT-0306):
+/// a failure of that check is part of the error.
+pub fn compile_cirka_with(
+    path: &std::path::Path,
+    tests: cirka_driver::pipeline::SourceTests,
+    flags: &[&str],
+) -> Result<(cirka_core::Program, String), String> {
+    use cirka_diagnostics::{Diagnostic, SourceMap, Style, render};
+    let mut sm = SourceMap::new();
+    let mut roots = vec![path.parent().unwrap().to_path_buf()];
+    roots.extend(cirka::lib_roots());
+    let mut opts = cirka_driver::pipeline::Options::new("test");
+    opts.tests = tests;
+    opts.frontend_flags = flags.iter().map(|f| f.to_string()).collect();
+    if !flags.iter().any(|f| f.starts_with("--syntax=")) {
+        opts.frontend_flags.extend(syntax_flag(path));
+    }
+    let name = path.file_stem().unwrap().to_string_lossy().to_string();
+    opts.build_dir = cirka_testkit::work_dir("cirkalang-compile", &name);
+    let render_diags = |sm: &SourceMap, ds: &[Diagnostic]| {
+        let root = repo_root().display().to_string() + "/";
+        let human = ds
+            .iter()
+            .map(|d| render(d, sm, Style::Plain))
+            .collect::<String>()
+            .replace(&root, "");
+        diag_json::check_in_process(ds, sm)
+            .map(|()| human.clone())
+            .map_err(|e| format!("{human}\nJSON: {e}"))
+    };
+    match cirka::compile(&mut sm, path, &roots, &opts, &name) {
+        Ok(c) => {
+            let w = render_diags(&sm, &c.warnings)?;
+            Ok((c.core, w))
+        }
+        Err(ds) => Err(render_diags(&sm, &ds).unwrap_or_else(|e| e)),
+    }
 }
 
 /// Parses `cirka-stats: allocs=N frees=M ...` from stderr.
@@ -81,6 +126,45 @@ fn check_limits(c: &Case, name: &str, stderr: &str) -> Result<(), String> {
             Some(n) if n <= limit => {}
             n => return Err(format!("[{name}] {key} = {n:?}, more than {h}: {limit}")),
         }
+    }
+    Ok(())
+}
+
+/// `--interp` (FEAT-0309): the bytecode VM (`RunMode::Fast`) prints what the
+/// reference interpreter printed (`r`), writes the same to stderr and exits
+/// with the same code, and it leaves as many objects alive (`leaked`) after
+/// an orderly end or not (`orderly`). The program must be one the interpreter
+/// ran.
+pub fn check_vm_agrees(
+    m: &cirka_mir::Module,
+    stdin: &[u8],
+    r: &cirka_mir::interp::RunResult,
+) -> Result<(), String> {
+    let v = cirka_mir::vm::run(m, stdin, u64::MAX).map_err(|e| format!("VM: {e}"))?;
+    if v.stdout != r.stdout {
+        return Err(format!(
+            "VM: stdout differs from the interpreter's:\n{}",
+            cirka_testkit::line_diff(&r.stdout, &v.stdout)
+        ));
+    }
+    if v.stderr != r.stderr {
+        return Err(format!(
+            "VM: stderr differs from the interpreter's:\n{}",
+            cirka_testkit::line_diff(&r.stderr, &v.stderr)
+        ));
+    }
+    if v.exit_code != r.exit_code {
+        return Err(format!(
+            "VM: exit code {} (the interpreter's: {})",
+            v.exit_code, r.exit_code
+        ));
+    }
+    // The leak report and the failure of a test depend on these two.
+    if (v.leaked, v.orderly) != (r.leaked, r.orderly) {
+        return Err(format!(
+            "VM: {} objects leaked, orderly end: {} (the interpreter's: {}, {})",
+            v.leaked, v.orderly, r.leaked, r.orderly
+        ));
     }
     Ok(())
 }
