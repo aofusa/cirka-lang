@@ -173,7 +173,8 @@ bench/binary-trees/
     `valgrind --tool=callgrind cirka-mir exec --mode=<mode> <file> -- <arg>` で実行する。`cirka-mir` はテストと同じプロファイルで `cargo build` する。
   - 先に、命令数 (callgrind の Ir) の表を出す: プログラムごとに Safe と Fast の合計と比 (Safe / Fast)。時間と違って、混んだ計算機でも変わらないので、
     実行の間の比較はこちらで行う。
-  - 続けて、Fast のときだけ `callgrind_annotate` の `--inclusive=no` (自分のコスト) と `--inclusive=yes` (呼び出し先を含む) の上位 40 関数を出す。
+  - 続けて、Fast のときだけ `callgrind_annotate` の `--inclusive=no` (自分のコスト) と `--inclusive=yes` (呼び出し先を含む) の上位 40 関数と、
+    `--auto=yes` の注釈から `vm.rs`・`bytecode.rs`・`interp.rs` のいちばん重い 30 行 (数・ファイル・行番号・本文) を出す。
     valgrind か `callgrind_annotate` がなければ、そう出して成功する。
   - 実行: `cargo test --release --test bench -- --ignored --nocapture vm_profile`。
   - 環境変数: `CIRKA_VM_PROFILE` (`binary-trees,n-body=50000` のようにプログラムと引数。既定は `mandelbrot,binary-trees,n-body`。`=` がなければ `vm_speed` の引数)、

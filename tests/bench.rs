@@ -647,6 +647,70 @@ fn annotate_top(report: &str, n: usize) -> String {
     out
 }
 
+/// The `n` source lines with the highest counts in the auto-annotated
+/// sources of a `callgrind_annotate --auto=yes` report, among the files
+/// whose path ends with one of `files`: count, file name, line number and
+/// text. The report gives each file as `-- Auto-annotated source: <path>`
+/// and each run of lines after `-- line <n> ----`; a line is a count (or
+/// `.`), perhaps a percentage in parentheses, then the source.
+fn hot_lines(report: &str, files: &[&str], n: usize) -> String {
+    let mut found: Vec<(u64, String, usize, String)> = Vec::new();
+    let mut file: Option<String> = None;
+    let mut line = 1usize;
+    for l in report.lines() {
+        if let Some(path) = l.strip_prefix("-- Auto-annotated source:") {
+            let path = path.trim();
+            file = files
+                .iter()
+                .any(|f| path.ends_with(f))
+                .then(|| path.rsplit('/').next().unwrap_or(path).to_string());
+            line = 1;
+            continue;
+        }
+        if let Some(rest) = l.strip_prefix("-- line ") {
+            if let Some(k) = rest.split_whitespace().next().and_then(|k| k.parse().ok()) {
+                line = k;
+            }
+            continue;
+        }
+        if l.starts_with("--") {
+            continue;
+        }
+        let Some(name) = &file else {
+            continue;
+        };
+        let t = l.trim_start();
+        let (count, rest) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
+        let value = if count == "." {
+            Some(0)
+        } else if !count.is_empty() && count.chars().all(|c| c.is_ascii_digit() || c == ',') {
+            count.replace(',', "").parse::<u64>().ok()
+        } else {
+            None
+        };
+        let Some(value) = value else {
+            continue;
+        };
+        let mut text = rest.trim_start();
+        if text.starts_with('(')
+            && let Some(end) = text.find("%)")
+        {
+            text = text[end + 2..].trim_start();
+        }
+        if value > 0 {
+            let text: String = text.chars().take(110).collect();
+            found.push((value, name.clone(), line, text));
+        }
+        line += 1;
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found
+        .iter()
+        .take(n)
+        .map(|(c, f, l, t)| format!("{c:>14}  {f}:{l}  {t}\n"))
+        .collect()
+}
+
 /// The instruction total (`Ir`) of a callgrind output file: its
 /// `summary:` (or `totals:`) line.
 fn callgrind_total(cg: &Path) -> Result<u64, String> {
@@ -817,6 +881,35 @@ fn vm_profile() {
                     annotate_top(&String::from_utf8_lossy(&a.stdout), 40)
                 ));
             }
+            // The hottest source lines of the VM, the compiler of the
+            // bytecode and the machine (code inlined into `exec` counts at
+            // its own line).
+            let a = std::process::Command::new("callgrind_annotate")
+                .arg("--inclusive=no")
+                .arg("--threshold=100")
+                .arg("--auto=yes")
+                .arg(format!("--include={}", repo_root().display()))
+                .arg(&cg)
+                .output()
+                .map_err(|e| format!("cannot run callgrind_annotate: {e}"))?;
+            if !a.status.success() {
+                return Err(format!(
+                    "callgrind_annotate --auto=yes failed:\n{}",
+                    String::from_utf8_lossy(&a.stderr)
+                ));
+            }
+            details.push_str(&format!(
+                "### hottest lines of vm.rs, bytecode.rs and interp.rs (own cost, top 30)\n\n```\n{}```\n\n",
+                hot_lines(
+                    &String::from_utf8_lossy(&a.stdout),
+                    &[
+                        "cirka-mir/src/vm.rs",
+                        "cirka-mir/src/bytecode.rs",
+                        "cirka-mir/src/interp.rs"
+                    ],
+                    30
+                )
+            ));
             Ok(total)
         };
         let mut totals: [Option<u64>; 2] = [None, None];
