@@ -1,6 +1,6 @@
 # FEAT-0308: 利用者向けのドキュメント (`docs/guide/`)
 
-- 状態: todo
+- 状態: in-progress
 - トラック: 第二段階
 - マイルストーン: P2 第二段階 (CirkaLang v0.1.0 以降)
 - 優先度: P1
@@ -70,3 +70,16 @@ docs/guide/
   - doctest がコードのブロックの構文を知る方法を決める (例: 情報文字列 `cirka`・`cirka-legacy`・`chs`・`hs`、実行しない例の印)。
   - `--interp` (FEAT-0309) ができるまでは、doctest は `cirka run` (ネイティブ) で実行できる。
   - 実際のホスト名・ssh の別名・パスは書かない (AGENTS.md §4)。遠隔の検証は変数名 (`CIRKA_REMOTE_*`) だけで説明する。
+
+### P2A-D1
+
+- 書いたもの: `docs/guide/` の `README.md`・`01-overview.md`・`02-quickstart.md`・`book/01`〜`07`・`syntax/legacy-vs-v2.md`・`syntax/ai-cheatsheet.md`・
+  `achc/01-hs-and-chs.md`・`examples/01`〜`04`。コードのブロックは、通っているテスト (`tests/cirkalang/run`・`test/v2`・`verify`・`fail`・`fmt-to-v2`、
+  `tests/achc/run`) から写して作った。設計書に計画があってもテストのない機能 (aCHC の H6 以降、`Data.Lazy` の詳細、スレッド・非同期・ネットワーク・Vulkan など) は載せていない。
+- インタプリタと REPL (`cirka run --interp`・`cirka test --interp`・`cirka repl`・`achc repl`・`--watch`、FEAT-0309) の節は、まだない。
+  後の単位が `02-quickstart.md`・`book/07-testing-and-debugging.md`・`syntax/ai-cheatsheet.md`・`README.md` に足す。
+  そのため、作業内容の 1 つ目のチェックは付けない。2 つ目 (doctest と CI) は P2A-D2 の仕事。
+- コードのブロックの規則 (ADR-220): 情報文字列で言語 (`cirka` = v2・`cirka-legacy`・`chs`・`hs`)、コンマの後で扱い (なし = 検査して実行・`check`・`fail[=Exxxx]`・`ignore`)、
+  直後の `output` のブロックは標準出力の期待値。`sh`・`toml`・`text` などは検査しない。読者向けの説明は `docs/guide/README.md`、実装側の規則は
+  [10-testing.md](../../design/10-testing.md) の §1.1。
+- ブロックの中の `](` は、`doc_links_resolve` が相対リンクとして読む。空白のない `](x)` を書かない (例: `trait Greet[Named a](a : Type)`)。
