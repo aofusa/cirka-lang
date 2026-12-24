@@ -358,6 +358,34 @@ fn a_session_runs_in_process_on_the_given_streams() {
     assert_eq!(got, "2\n3\n");
 }
 
+/// `run_session_counted` also says how many errors the session reported
+/// (the user guide's doctest fails a transcript that reports one): a bad
+/// input and an unknown command count, the output does not.
+#[test]
+fn a_session_counts_the_errors_it_reports() {
+    use cirka_driver::repl::{self, Out};
+    use std::sync::{Arc, Mutex};
+    let count = |name: &str, input: &str| {
+        let mut args = repl::parse_args("cirka", &[]).unwrap();
+        args.opts.build_dir = fresh_dir(name);
+        let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let out: Out = buf.clone();
+        let r = repl::run_session_counted(
+            &cirka::repl::Cirka,
+            args,
+            input.as_bytes(),
+            false,
+            out,
+            false,
+        );
+        assert_eq!(r.0, 0);
+        r.1
+    };
+    assert_eq!(count("count-ok", "1 + 1\nfn f() -> Int { 1 }\nf\n"), 0);
+    assert!(count("count-bad-input", "1 + 1\nnosuchname + 1\n") > 0);
+    assert!(count("count-bad-command", ":nosuchcommand\n") > 0);
+}
+
 #[test]
 fn blocks_and_check() {
     let out = repl(

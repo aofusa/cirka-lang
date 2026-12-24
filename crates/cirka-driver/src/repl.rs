@@ -595,6 +595,9 @@ pub struct Session<'l> {
     /// Where the standard output goes, and whether it is a terminal.
     out: Out,
     out_tty: bool,
+    /// How many runs ended with a nonzero exit code (a `panic` or an
+    /// `exit`: the program writes its message itself, not the emitter).
+    failed_runs: usize,
 }
 
 /// Maps the span `sp` of the generated module `module` (with the text
@@ -673,6 +676,7 @@ impl<'l> Session<'l> {
             em,
             out,
             out_tty,
+            failed_runs: 0,
         }
     }
 
@@ -1099,6 +1103,9 @@ impl<'l> Session<'l> {
                 {
                     eprint!("{l}");
                 }
+                if r.exit_code != 0 {
+                    self.failed_runs += 1;
+                }
                 r.exit_code == 0
             }
             Err(e) => {
@@ -1403,13 +1410,27 @@ pub fn run_session<R: BufRead>(
     out: Out,
     out_tty: bool,
 ) -> u8 {
+    run_session_counted(lang, a, input, prompt, out, out_tty).0
+}
+
+/// [`run_session`], and how many errors the session reported (to the
+/// standard error: diagnostics and tool errors) plus how many runs ended
+/// with a nonzero exit code (notes and warnings are not counted). The user guide's doctest fails a transcript that reports one.
+pub fn run_session_counted<R: BufRead>(
+    lang: &dyn Language,
+    a: ReplArgs,
+    input: R,
+    prompt: bool,
+    out: Out,
+    out_tty: bool,
+) -> (u8, usize) {
     let mut s = Session::with_output(lang, a.opts, a.mode, out, out_tty);
     if prompt {
         s.say(format_args!("{}", lang.banner()));
     }
     if !s.start() {
         s.em.finish();
-        return 1;
+        return (1, s.em.error_count() + s.failed_runs);
     }
     if let Some(f) = &a.file {
         s.load(f);
@@ -1428,7 +1449,7 @@ pub fn run_session<R: BufRead>(
         }
     }
     s.em.finish();
-    0
+    (0, s.em.error_count() + s.failed_runs)
 }
 
 #[cfg(test)]

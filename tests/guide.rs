@@ -32,7 +32,10 @@
 //! the lines that start with the prompt `> ` (or `| ` for the lines that
 //! go on) are fed to the session of `cirka repl` or `achc repl` in this
 //! process, and everything else in the block is the standard output that
-//! the session must print, in order.
+//! the session must print, in order. The session must report no error
+//! (`run_session_counted`), and the transcript must be finished (every `:{`
+//! closed, the last input not open). A blank output line, and an output
+//! line that starts with `> ` or `| `, cannot be written.
 //!
 //! Every fence has a language. Besides the four languages, the two
 //! transcripts and `output`, the unchecked ones in [`UNCHECKED`] are allowed; any other tag, an
@@ -571,8 +574,8 @@ fn run_program(
         match interp {
             Err(cirka_mir::RunError::Unsupported(why)) => {
                 return Outcome::Fail(format!(
-                    "`--interp` cannot run the block: {why}\nif it needs native code, mark it \
-                     `native` (`cirka,native`)"
+                    "`--interp` cannot run the block: {why}\nif it needs native code, add \
+                     `,native` to the info string (`cirka,native`, `chs,native`, …)"
                 ));
             }
             Err(e) => {
@@ -664,6 +667,39 @@ fn transcript(text: &str) -> Result<(String, String), String> {
     Ok((input, output))
 }
 
+/// Whether the input of a transcript is finished: every `:{` is closed by
+/// a `:}`, and the last input does not go on (an open bracket, or a last
+/// character `=`, by the rule of the reader) unless a blank input ends it.
+/// At the end of the input the reader would take such an input as it is,
+/// so a truncated transcript would pass without this.
+fn finished(input: &str, comment: &'static str) -> Result<(), String> {
+    let mut open = false;
+    for l in input.lines() {
+        match l.trim() {
+            ":{" if !open => open = true,
+            ":}" if open => open = false,
+            _ => {}
+        }
+    }
+    if open {
+        return Err("the transcript has a `:{` that no `:}` closes".into());
+    }
+    let last = input.lines().last().unwrap_or("");
+    if last.trim().is_empty() || last.trim() == ":}" {
+        return Ok(());
+    }
+    let mut reader = repl::Reader::new(input.as_bytes(), false, comment);
+    let last_input = std::iter::from_fn(|| reader.next_input()).last();
+    match last_input {
+        Some((_, text)) if repl::continues(&text, comment) => Err(format!(
+            "the last input of the transcript is not finished (an open bracket or a trailing \
+             `=`): {}",
+            text.trim_end()
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Feeds a transcript to a session of `cirka repl` or `achc repl` in this
 /// process (`repl::run_session`, which `<tool> repl` runs with the
 /// standard streams), and compares the standard output of the session
@@ -678,6 +714,9 @@ fn run_transcript(tool: ReplTool, c: &Case, text: &str) -> Outcome {
         ReplTool::Cirka => &cirka::repl::Cirka,
         ReplTool::Achc => &achc::repl::Haskell,
     };
+    if let Err(e) = finished(&input, lang.line_comment()) {
+        return Outcome::Fail(e);
+    }
     let name = match tool {
         ReplTool::Cirka => "cirka",
         ReplTool::Achc => "achc",
@@ -690,11 +729,21 @@ fn run_transcript(tool: ReplTool, c: &Case, text: &str) -> Outcome {
     args.opts.build_dir = cirka_testkit::work_dir("guide-repl", &stem_of(&c.name));
     let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
     let out: repl::Out = buf.clone();
-    let status = repl::run_session(lang, args, input.as_bytes(), false, out, false);
+    let (status, errors) =
+        repl::run_session_counted(lang, args, input.as_bytes(), false, out, false);
     let got =
         String::from_utf8_lossy(&buf.lock().unwrap_or_else(PoisonError::into_inner)).into_owned();
     if status != 0 {
         return Outcome::Fail(format!("the session ended with the status {status}"));
+    }
+    // The guide shows no error on purpose in a transcript (the diagnostics
+    // are on the standard error and are not compared), so an input that is
+    // rejected or a run that fails is a mistake of the transcript.
+    if errors != 0 {
+        return Outcome::Fail(format!(
+            "the session reported {errors} error(s) (see the standard error of the test run): a \
+             transcript of the guide must not show one"
+        ));
     }
     if got != want {
         return Outcome::Fail(format!(
@@ -1116,6 +1165,18 @@ I
         assert!(transcript("").is_err());
         let (input, output) = transcript("> 1\n>2\n").unwrap();
         assert_eq!((input.as_str(), output.as_str()), ("1\n", ">2\n"));
+    }
+
+    #[test]
+    fn a_truncated_transcript_is_not_finished() {
+        assert!(finished("1 + 2\n", "--").is_ok());
+        assert!(finished(":{\nfn g() -> Int {\n  2\n}\n:}\ng\n", "--").is_ok());
+        // A blank input ends an input that goes on, as it does for a user.
+        assert!(finished("f (1,\n\n", "--").is_ok());
+        // A block that is not closed, and an input that is still open.
+        assert!(finished(":{\nfn g() -> Int { 2 }\n", "--").is_err());
+        assert!(finished("1\nfn g() -> Int {\n  2\n", "--").is_err());
+        assert!(finished("let x =\n", "--").is_err());
     }
 
     #[test]
