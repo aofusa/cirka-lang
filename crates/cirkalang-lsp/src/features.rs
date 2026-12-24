@@ -56,7 +56,10 @@ pub fn hover(report: &Report, off: usize) -> Value {
                 ("value", Value::from(body)),
             ]),
         ),
-        ("range", range_value(lx.range(&file.text, occ.start, occ.end))),
+        (
+            "range",
+            range_value(lx.range(&file.text, occ.start, occ.end)),
+        ),
     ])
 }
 
@@ -287,11 +290,7 @@ pub fn document_symbols(report: &Report) -> Value {
     let mut syms = Vec::new();
     decl_syms(&file.text, report.file, &module.decls, false, &mut syms);
     let lx = LineIndex::new(&file.text);
-    Value::Array(
-        syms.iter()
-            .map(|s| sym_value(s, &file.text, &lx))
-            .collect(),
-    )
+    Value::Array(syms.iter().map(|s| sym_value(s, &file.text, &lx)).collect())
 }
 
 fn sym_value(s: &Sym, text: &str, lx: &LineIndex) -> Value {
@@ -481,8 +480,9 @@ fn extern_item(it: &ast::ExternItem) -> Sym {
 /// does not format; no partial edit is ever returned.
 pub fn format(syntax: Syntax, text: &str) -> Result<Value, String> {
     if syntax != Syntax::V2 {
-        return Err("the legacy syntax is not formatted; convert it with `cirka fmt --to-v2`"
-            .to_string());
+        return Err(
+            "the legacy syntax is not formatted; convert it with `cirka fmt --to-v2`".to_string(),
+        );
     }
     let mut sm = SourceMap::new();
     let file = sm.add("document", text);
@@ -574,14 +574,10 @@ pub fn quick_fixes(report: &Report, uri: &str, from: usize, to: usize) -> Vec<Va
         };
         // The linter's own check of a safe fix: it applies, and the text
         // still parses.
-        let safe = !cirkalang_lint::apply_fixes(
-            report.syntax,
-            report.file,
-            text,
-            std::slice::from_ref(d),
-        )
-        .applied
-        .is_empty();
+        let safe =
+            !cirkalang_lint::apply_fixes(report.syntax, report.file, text, std::slice::from_ref(d))
+                .applied
+                .is_empty();
         let first_line = d.message.lines().next().unwrap_or("");
         let mut fields = vec![
             ("title", Value::from(format!("Fix: {first_line}"))),
@@ -663,7 +659,10 @@ pub(crate) mod tests {
                 (
                     lx.offset(text, at("start")),
                     lx.offset(text, at("end")),
-                    e.get("newText").and_then(Value::as_str).unwrap().to_string(),
+                    e.get("newText")
+                        .and_then(Value::as_str)
+                        .unwrap()
+                        .to_string(),
                 )
             })
             .collect();
@@ -701,7 +700,11 @@ pub(crate) mod tests {
             ("𝄞a", "𝄞𝄞a"),
             ("abc", "abc"),
         ] {
-            assert_eq!(apply(o, &fix_all_action("file:///x", o, n)), n, "{o:?} {n:?}");
+            assert_eq!(
+                apply(o, &fix_all_action("file:///x", o, n)),
+                n,
+                "{o:?} {n:?}"
+            );
         }
     }
 
@@ -711,7 +714,10 @@ pub(crate) mod tests {
         assert!(e.contains("legacy"), "{e}");
         let e = format(Syntax::V2, "module Main;\n\nfn f( {\n").unwrap_err();
         assert!(e.starts_with("cannot format: "), "{e}");
-        let ok = format(Syntax::V2, "module Main;\n\nfn main() -> IO () { printInt 1 }\n");
+        let ok = format(
+            Syntax::V2,
+            "module Main;\n\nfn main() -> IO () { printInt 1 }\n",
+        );
         assert!(ok.is_ok(), "{ok:?}");
     }
 }

@@ -538,14 +538,46 @@ fn hover_definition_and_symbols_in_the_v2_syntax() {
     std::fs::write(&util, TWICE).unwrap();
     let u = uri(&main);
     let reqs = [
-        request(10, "textDocument/hover", &params(&u, &position(EDITOR, "clamp 1", 1))),
-        request(11, "textDocument/hover", &params(&u, &position(EDITOR, "consume(", 2))),
-        request(12, "textDocument/hover", &params(&u, &position(EDITOR, "pick(", 2))),
-        request(13, "textDocument/hover", &params(&u, &position(EDITOR, "{ x }", 2))),
-        request(14, "textDocument/hover", &params(&u, &position(EDITOR, "fn pick", 2))),
-        request(15, "textDocument/definition", &params(&u, &position(EDITOR, "twice 3", 1))),
-        request(16, "textDocument/definition", &params(&u, &position(EDITOR, "{ x }", 2))),
-        request(17, "textDocument/definition", &params(&u, &position(EDITOR, "clamp 1", 0))),
+        request(
+            10,
+            "textDocument/hover",
+            &params(&u, &position(EDITOR, "clamp 1", 1)),
+        ),
+        request(
+            11,
+            "textDocument/hover",
+            &params(&u, &position(EDITOR, "consume(", 2)),
+        ),
+        request(
+            12,
+            "textDocument/hover",
+            &params(&u, &position(EDITOR, "pick(", 2)),
+        ),
+        request(
+            13,
+            "textDocument/hover",
+            &params(&u, &position(EDITOR, "{ x }", 2)),
+        ),
+        request(
+            14,
+            "textDocument/hover",
+            &params(&u, &position(EDITOR, "fn pick", 2)),
+        ),
+        request(
+            15,
+            "textDocument/definition",
+            &params(&u, &position(EDITOR, "twice 3", 1)),
+        ),
+        request(
+            16,
+            "textDocument/definition",
+            &params(&u, &position(EDITOR, "{ x }", 2)),
+        ),
+        request(
+            17,
+            "textDocument/definition",
+            &params(&u, &position(EDITOR, "clamp 1", 0)),
+        ),
         request(18, "textDocument/documentSymbol", &params(&u, "")),
     ];
     let ms = session(&d, &[(main.as_path(), EDITOR)], &reqs);
@@ -613,8 +645,16 @@ fn hover_definition_and_formatting_in_the_legacy_syntax() {
     std::fs::write(&main, text).unwrap();
     let u = uri(&main);
     let reqs = [
-        request(10, "textDocument/hover", &params(&u, &position(text, "twice 2", 1))),
-        request(11, "textDocument/definition", &params(&u, &position(text, "twice 2", 0))),
+        request(
+            10,
+            "textDocument/hover",
+            &params(&u, &position(text, "twice 2", 1)),
+        ),
+        request(
+            11,
+            "textDocument/definition",
+            &params(&u, &position(text, "twice 2", 0)),
+        ),
         request(12, "textDocument/documentSymbol", &params(&u, "")),
         request(13, "textDocument/formatting", &params(&u, "")),
     ];
@@ -702,11 +742,19 @@ fn code_actions_give_what_lint_fix_gives() {
     let d = dir("editor-actions");
     let main = d.join("Main.cirka");
     std::fs::write(&main, FIXABLE).unwrap();
-    std::fs::write(d.join("Util.cirka"), "module Util;\n\nfn one() -> Int { 1 }\n").unwrap();
+    std::fs::write(
+        d.join("Util.cirka"),
+        "module Util;\n\nfn one() -> Int { 1 }\n",
+    )
+    .unwrap();
     // What `cirka lint --fix` makes of the same files.
     let copy = dir("editor-actions-copy");
     std::fs::write(copy.join("Main.cirka"), FIXABLE).unwrap();
-    std::fs::write(copy.join("Util.cirka"), "module Util;\n\nfn one() -> Int { 1 }\n").unwrap();
+    std::fs::write(
+        copy.join("Util.cirka"),
+        "module Util;\n\nfn one() -> Int { 1 }\n",
+    )
+    .unwrap();
     let fixed = support::lint_in(&copy, &["--fix", "Main.cirka"]);
     assert_eq!(fixed.code, 0, "{}", fixed.stderr);
     let by_lint = std::fs::read_to_string(copy.join("Main.cirka")).unwrap();
@@ -721,7 +769,10 @@ fn code_actions_give_what_lint_fix_gives() {
         request(
             10,
             "textDocument/codeAction",
-            &params(&u, &format!(r#"{whole},{}"#, ctx(r#","only":["source.fixAll"]"#))),
+            &params(
+                &u,
+                &format!(r#"{whole},{}"#, ctx(r#","only":["source.fixAll"]"#)),
+            ),
         ),
         request(
             11,

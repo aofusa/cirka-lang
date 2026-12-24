@@ -496,10 +496,7 @@ impl<W: Write> Server<'_, W> {
     }
 
     /// The open document of a request, and its URI.
-    fn open_document<'a>(
-        &'a self,
-        params: &'a Value,
-    ) -> Result<(&'a str, &'a Document), RpcError> {
+    fn open_document<'a>(&'a self, params: &'a Value) -> Result<(&'a str, &'a Document), RpcError> {
         let uri = string(text_document(params)?, "uri")?;
         match self.docs.get(uri) {
             Some(d) => Ok((uri, d)),
@@ -608,7 +605,8 @@ impl<W: Write> Server<'_, W> {
             if report.diags.iter().any(Diagnostic::is_error) {
                 return None;
             }
-            let fixed = cirkalang_lint::apply_fixes(report.syntax, report.file, &text, &report.diags);
+            let fixed =
+                cirkalang_lint::apply_fixes(report.syntax, report.file, &text, &report.diags);
             if fixed.text == text {
                 break;
             }
@@ -1506,9 +1504,7 @@ mod tests {
             let r = ask(EDIT_SRC, "textDocument/definition", params);
             result(&r).clone()
         };
-        let loc = |range: Value| {
-            Value::object([("uri", Value::from(URI)), ("range", range)])
-        };
+        let loc = |range: Value| Value::object([("uri", Value::from(URI)), ("range", range)]);
         // A function: the name in its declaration.
         let want = range_of_use(EDIT_SRC, "fn clamp(", 3, "clamp".len());
         assert_eq!(at_def("clamp 1", 0), loc(want.clone()));
@@ -1538,7 +1534,13 @@ mod tests {
         std::fs::write(&main, main_text).unwrap();
         let uri = path_to_uri(&main.display().to_string());
         let params = vec![("position", at(main_text, "helper 1", 2))];
-        let r = ask_with(&TestHost, &uri, main_text, "textDocument/definition", params);
+        let r = ask_with(
+            &TestHost,
+            &uri,
+            main_text,
+            "textDocument/definition",
+            params,
+        );
         let loc = result(&r);
         let found = loc
             .get("uri")
@@ -1643,11 +1645,21 @@ mod tests {
         let r = ask(formatted, "textDocument/formatting", Vec::new());
         assert_eq!(result(&r), &Value::Array(Vec::new()));
         // A syntax error: an error answer, no edit.
-        let r = ask("module Main;\n\nfn f( {\n", "textDocument/formatting", Vec::new());
+        let r = ask(
+            "module Main;\n\nfn f( {\n",
+            "textDocument/formatting",
+            Vec::new(),
+        );
         assert_eq!(error_code(&r), Some(code::REQUEST_FAILED), "{r:?}");
         assert!(r.get("result").is_none());
-        let msg = r.get("error").and_then(|e| e.get("message")).and_then(Value::as_str);
-        assert!(msg.is_some_and(|m| m.starts_with("cannot format: ")), "{r:?}");
+        let msg = r
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(Value::as_str);
+        assert!(
+            msg.is_some_and(|m| m.starts_with("cannot format: ")),
+            "{r:?}"
+        );
         // The legacy syntax is not formatted.
         let legacy = "module Main\n\nmain : IO ()\nmain = printInt 1\n";
         let r = ask_with(
@@ -1660,10 +1672,13 @@ mod tests {
         assert_eq!(error_code(&r), Some(code::REQUEST_FAILED), "{r:?}");
     }
 
-    const UNUSED: &str =
-        "module Main;\n\nfn f(x : Int, y : Int) -> Int { x }\n\nfn main() -> IO () { printInt (f 1 2) }\n";
+    const UNUSED: &str = "module Main;\n\nfn f(x : Int, y : Int) -> Int { x }\n\nfn main() -> IO () { printInt (f 1 2) }\n";
 
-    fn code_action_params(text: &str, needle: &str, only: Option<&str>) -> Vec<(&'static str, Value)> {
+    fn code_action_params(
+        text: &str,
+        needle: &str,
+        only: Option<&str>,
+    ) -> Vec<(&'static str, Value)> {
         let a = at(text, needle, 0);
         let b = at(text, needle, needle.chars().count() as u32);
         let mut ctx = vec![("diagnostics", Value::Array(Vec::new()))];
@@ -1704,7 +1719,10 @@ mod tests {
         // `source.fixAll` gives the same text as `cirka lint --fix`.
         let all = actions("main", Some("source.fixAll"));
         assert_eq!(all.len(), 1, "{all:?}");
-        assert_eq!(all[0].get("kind").and_then(Value::as_str), Some("source.fixAll"));
+        assert_eq!(
+            all[0].get("kind").and_then(Value::as_str),
+            Some("source.fixAll")
+        );
         assert_eq!(
             crate::features::tests::apply(UNUSED, &all[0]),
             UNUSED.replace("y : Int", "_y : Int")
@@ -1742,7 +1760,11 @@ mod tests {
             params.extend(extra);
             let req = request(7, method, Value::object(params));
             let (out, _) = session(&[INIT, req.as_slice()]);
-            assert_eq!(error_code(&out[1]), Some(code::INVALID_PARAMS), "{method}: {out:?}");
+            assert_eq!(
+                error_code(&out[1]),
+                Some(code::INVALID_PARAMS),
+                "{method}: {out:?}"
+            );
         }
         // An open document, but no position.
         let r = ask(EDIT_SRC, "textDocument/hover", Vec::new());
@@ -1754,7 +1776,10 @@ mod tests {
     #[test]
     fn the_capabilities_name_the_requests_that_work() {
         let (out, _) = session(&[INIT]);
-        let caps = out[0].get("result").and_then(|r| r.get("capabilities")).unwrap();
+        let caps = out[0]
+            .get("result")
+            .and_then(|r| r.get("capabilities"))
+            .unwrap();
         for k in [
             "hoverProvider",
             "definitionProvider",
