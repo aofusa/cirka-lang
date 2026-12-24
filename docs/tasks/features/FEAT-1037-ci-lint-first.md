@@ -30,14 +30,17 @@ lint がビルドの後に始まるため、失敗が分かるまでに 6〜10 �
 - [x] 10-testing.md §6.1 に順序と規則を書く
 - [x] 主セッションの push の道具で、push の前に `cargo fmt --all --check` を確かめ、`ci-filter` の `--nocapture` を拒む
 - [x] 書式の誤り・clippy の誤り・正常の 3 通りを CI で流し、想定どおりに止まるか進むかを確かめる
-- [ ] 作業中の枝 (Phase 2A の統合と各レーン) に取り込む
+- [x] 作業中の枝 (Phase 2A の統合と各レーン) に取り込む
+      (根拠: 2026-12-24 13:31 UTC に `feat/phase2a`・`feat/p2a-vm`・`feat/p2a-lsp` へマージした。その後のレーン
+      (`feat/p2a-interp`・`feat/p2a-guide`) は、これを含む統合の枝から分けた)
 
 ## 受け入れ条件
 
 - [x] 書式の誤りの実行は `fmt` で止まり、`clippy`・`build`・テスト・`report` が動かない (run 51591071519)
 - [x] clippy の誤りの実行は `fmt` が通り、`clippy` が落ち、テストと `report` が動かない (run 51591476365)
 - [x] 正常な実行は `fmt` → `clippy` と `build` → テスト → `report` と進み、成功する。ジョブの件数と結果の照合は前と同じ (run 51593129463)
-- [ ] bless モードと `ci-shards` で lint を外した実行の動きが前と同じ
+- [x] bless モードと `ci-shards` で lint を外した実行の動きが前と同じ
+      (根拠: bless の run 51600880474 と、`ci-shards: misc` の run 51604036151。下の「bless と lint を外した実行」)
 - [ ] 適用から約 24 時間後に、`expect red` を除く失敗の回数と原因を、適用の前と比べて所有者に報告する
 
 ## メモ
@@ -60,3 +63,17 @@ lint がビルドの後に始まるため、失敗が分かるまでに 6〜10 �
 - 失敗の集計 (適用の前と後で同じ方法にする): `ci/**` の完了した実行のうち件名に `expect red` を含まないものを数え、失敗を最初の
   原因で分ける: 書式・clippy (`lint` の中のコンパイルの誤りを含む)・ビルドのコンパイルの誤り・`ci-filter` の `--nocapture` の重複・
   テスト・そのほか。
+
+### bless と lint を外した実行 (2026-12-24)
+
+- bless (run 51600880474、`feat/p2a-vm` の 6e660cc の上の空のコミット 9cba3da): `fmt` と `clippy` は飛ばされ、`lint` は前と同じく
+  ビルドの後のテストのジョブ (`fmt-fix` と `clippy`) として動いた。`lint` は clippy の `unnecessary_sort_by` で落ち (前の流れと
+  同じく、ほかのテストのジョブと `report` は動いた)、ほかの 4 つのテストのジョブは成功した。
+- `ci-shards: misc` (run 51604036151、`feat/p2a-vm` の 7463912): `fmt` と `clippy` は飛ばされ、`build` → `test (misc)` →
+  `report` と進んで成功した。
+
+### 全ジョブの実行の時間
+
+- 適用の後の全ジョブの実行: run 51597032046 (`feat/p2a-lsp` の 5ce1272) は 15 ジョブで 22.5 分 (`fmt` 1 分 13 秒、`clippy` 3 分
+  25 秒は 7 分 25 秒の `build` と並んで動いた)。run 51602869915 (`feat/phase2a` の 6c6b084) は 19.8 分。
+- 適用の前の同じ規模の実行は 21.8 分と 20.3 分で、全体の時間はほぼ変わらない。
