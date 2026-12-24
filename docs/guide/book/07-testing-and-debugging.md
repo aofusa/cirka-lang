@@ -488,8 +488,8 @@ no evaluation yet
 
 - **動かせないもの**: スレッドの作成と待ち合わせ・イベントループ・`Std.Net`・`Std.Os` のシグナルとメモリに写したファイル・C のコールバック (`"wrapper"`)。
   使うと、そこで実行を終え、「`名前` cannot be called without a native build: …」という診断を出して終了コード 1 になります。ネイティブでビルドして動かしてください。
-  このガイドの `native` の例 ([05](05-effects-caps-sessions.md) のセッション型・[06](06-ffi-and-interop.md) の `qsort`) がこれです。
-  `MVar` の `take`・`put` は動きます。待っても起こす相手がいない (スレッドがない) ので、待つ場面になると、ネイティブが何も起こせないときと同じに、`thread blocked indefinitely in an MVar operation` の `panic` で終わります。この場合は「native build」の診断にはなりません。
+  このガイドの `native` の 3 つの例 ([05](05-effects-caps-sessions.md) と [例 04](../examples/04-effects-and-sessions.md) のセッション型・[06](06-ffi-and-interop.md) の `qsort`) がこれです。
+  `MVar` の `take`・`read`・`put` と `Chan` の受信は動きます。待っても起こす相手がいない (スレッドがない) ので、待つ場面になると、ネイティブが何も起こせないときと同じに、`thread blocked indefinitely in an MVar operation` の `panic` で終わります。この場合は「native build」の診断にはなりません。
 - **リークの報告**: ネイティブのデバッグ用ランタイムは、漏れたオブジェクトごとの行も出しますが、`--interp` は件数の 1 行 (`cirka: N objects leaked`) だけです。
   `panic`・`exit` で止まった場所のオブジェクトは、数えません。リリース用のランタイムの `cirka run` は何も報告しませんが、`--interp=safe` は報告します。
 - **再帰の深さ**: 機械のフレームはネイティブより大きいので、同じ再帰でも、溢れる深さはネイティブより浅くなります (深さはモードとコンパイラのビルドでも変わります)。溢れると、

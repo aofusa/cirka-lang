@@ -386,6 +386,56 @@ fn a_session_counts_the_errors_it_reports() {
     assert!(count("count-bad-command", ":nosuchcommand\n") > 0);
 }
 
+/// A run that overflows the machine's stack counts too: the session writes
+/// `stack overflow` to the standard error directly, not through the
+/// emitter. The session runs in a child process (this test binary running
+/// only `stack_overflow_child`), so that `CIRKA_STACK_SIZE`, which the
+/// machine reads from the environment, can make the stack small.
+#[test]
+fn a_session_counts_a_stack_overflow() {
+    let exe = std::env::current_exe().unwrap();
+    let out = Command::new(exe)
+        .args(["--exact", "stack_overflow_child"])
+        .env("CIRKA_REPL_STACK_CHILD", "1")
+        .env("CIRKA_STACK_SIZE", "1M")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+    assert!(stderr.contains("stack overflow"), "{stdout}{stderr}");
+}
+
+/// Run by `a_session_counts_a_stack_overflow` in a child process with a
+/// stack of 1M: a deep recursion overflows it (one error, nothing printed),
+/// and the next input still runs.
+#[test]
+fn stack_overflow_child() {
+    use cirka_driver::repl::{self, Out};
+    use std::sync::{Arc, Mutex};
+    if std::env::var_os("CIRKA_REPL_STACK_CHILD").is_none() {
+        return;
+    }
+    let mut args = repl::parse_args("cirka", &[]).unwrap();
+    args.opts.build_dir = fresh_dir("count-stack-overflow");
+    let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let out: Out = buf.clone();
+    let input = "fn sumTo(n : Int) -> Int { if (n == 0) { 0 } else { n + sumTo (n - 1) } }\n\
+                 sumTo 10000\n\
+                 1 + 1\n";
+    let r = repl::run_session_counted(
+        &cirka::repl::Cirka,
+        args,
+        input.as_bytes(),
+        false,
+        out,
+        false,
+    );
+    assert_eq!(r, (0, 1));
+    assert_eq!(String::from_utf8_lossy(&buf.lock().unwrap()), "2\n");
+}
+
 #[test]
 fn blocks_and_check() {
     let out = repl(

@@ -1111,6 +1111,10 @@ impl<'l> Session<'l> {
             Err(e) => {
                 let tool = self.lang.tool();
                 interp::report_error(tool, &e, &mut self.em);
+                // Its exit status is not 0. A stack overflow or a memory
+                // error is written to the standard error directly, not
+                // through the emitter, so only this counts it.
+                self.failed_runs += 1;
                 false
             }
         }
@@ -1414,8 +1418,10 @@ pub fn run_session<R: BufRead>(
 }
 
 /// [`run_session`], and how many errors the session reported (to the
-/// standard error: diagnostics and tool errors) plus how many runs ended
-/// with a nonzero exit code (notes and warnings are not counted). The user guide's doctest fails a transcript that reports one.
+/// standard error: diagnostics and tool errors) plus how many runs did not
+/// end with exit code 0 (a stack overflow, a memory error or a fault of the
+/// machine included). Notes and warnings are not counted. The user guide's
+/// doctest fails a transcript that reports one.
 pub fn run_session_counted<R: BufRead>(
     lang: &dyn Language,
     a: ReplArgs,

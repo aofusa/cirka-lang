@@ -179,4 +179,8 @@ docs/guide/
   `:{` が閉じていない記録と、最後の入力が続いたままの記録も失敗にする (`finished`)。README に、空行と `> `・`| ` で始まる出力の行は書けないと明記した。`native` の失敗の案内は「info string に `,native` を足す」にした。
   本文: `MVar` の待ちは `--interp` でも動き、止まる場合は `panic` で終わる (book/07・`06-ir.md`)。`native` の例は 3 つを除く、`CIRKA_STACK_SIZE` の既定は `--interp` のもの、`achc repl` の複数行、`achc test` がないこと。
   修正しない: 各ケースの VM の 1 GiB のスタック (`interp::capture` は `CIRKA_STACK_SIZE` を読むので、1 行では変えられない。CI の実行も同じ)。要 bless のテストはない。
+- round 2 の確認のレビュー (blocker・major 0) の指摘は主セッションが直した: 機械の stack overflow・メモリの誤り・fault で終わった実行も数える
+  (`Session::run` の `Err`。これらは emitter を通らず標準エラー出力に直接書かれる)。回帰テスト `a_session_counts_a_stack_overflow`
+  (このテストのバイナリを子プロセスで `CIRKA_STACK_SIZE=1M` にして動かす)。本文: `achc test` は「未対応と診断される」、`native` の例は 3 つ、
+  `MVar` の `read` と `Chan` の受信。
 
