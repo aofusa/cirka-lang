@@ -9,6 +9,9 @@ fn root() -> PathBuf {
         .to_path_buf()
 }
 
+/// The crates that `krate` depends on, in every table of dependencies:
+/// `[dependencies]`, `[dev-dependencies]`, `[build-dependencies]`,
+/// `[target.….dependencies]` and `[dependencies.name]`.
 fn deps_of(krate: &str) -> Vec<String> {
     let text =
         std::fs::read_to_string(root().join("crates").join(krate).join("Cargo.toml")).unwrap();
@@ -16,8 +19,12 @@ fn deps_of(krate: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.lines() {
         let line = line.trim();
-        if line.starts_with('[') {
-            in_deps = line == "[dependencies]";
+        if let Some(header) = line.strip_prefix('[') {
+            let header = header.trim_end_matches(']').trim();
+            in_deps = header.ends_with("dependencies");
+            if !in_deps && let Some((_, name)) = header.rsplit_once("dependencies.") {
+                out.push(name.trim().to_string());
+            }
             continue;
         }
         if in_deps && let Some((name, _)) = line.split_once(['.', '=']) {
@@ -39,11 +46,33 @@ const FMT_DEPS: &[&str] = &[
     "cirkalang-elab",
 ];
 
+/// What the linter of CirkaLang may use: the front end up to the checker
+/// (FEAT-0310, 01-architecture.md §3).
+const LINT_DEPS: &[&str] = &[
+    "cirka-diagnostics",
+    "cirkalang-syntax",
+    "cirkalang-resolve",
+    "cirkalang-elab",
+    "cirkalang-check",
+];
+
+/// The crates that may use the linter: the CLI, and a language server.
+const LINT_USERS: &[&str] = &["cirka", "cirkalang-lsp"];
+
 /// Shared crates must not depend on either front end, and the two front
 /// ends must not depend on each other (01-architecture.md §3). Only the
-/// CLI `cirka` uses the formatter, which uses only the front end.
+/// CLI `cirka` uses the formatter, which uses only the front end; only the
+/// CLI and a language server use the linter, which uses only the front
+/// end too.
 #[test]
 fn dependency_direction() {
+    let lint = root().join("crates/cirkalang-lint/Cargo.toml");
+    assert!(lint.is_file(), "{} is missing", lint.display());
+    assert!(
+        !deps_of("cirkalang-lint").is_empty(),
+        "no dependencies read from {}",
+        lint.display()
+    );
     for entry in std::fs::read_dir(root().join("crates")).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
         let deps = deps_of(&name);
@@ -62,6 +91,18 @@ fn dependency_direction() {
             if name == "cirkalang-fmt" {
                 assert!(
                     FMT_DEPS.contains(&d.as_str()),
+                    "{name} must not depend on {d}"
+                );
+            }
+            if d == "cirkalang-lint" {
+                assert!(
+                    LINT_USERS.contains(&name.as_str()),
+                    "{name} must not depend on {d}"
+                );
+            }
+            if name == "cirkalang-lint" {
+                assert!(
+                    LINT_DEPS.contains(&d.as_str()),
                     "{name} must not depend on {d}"
                 );
             }

@@ -5,7 +5,7 @@
 - マイルストーン: P2 第二段階 (CirkaLang v0.1.0 以降)
 - 優先度: P1
 - 依存: FEAT-0307
-- 設計: [01-architecture.md](../../design/01-architecture.md), [12-cirkalang.md](../../design/12-cirkalang.md)
+- 設計: [cirkalang/lint.md](../../design/cirkalang/lint.md) (ADR-190〜193), [01-architecture.md](../../design/01-architecture.md), [12-cirkalang.md](../../design/12-cirkalang.md)
 
 ## 概要
 
@@ -16,12 +16,12 @@ CirkaLang のソースを静的に調べ、未使用の定義や冗長な書き�
 
 ## 作業内容
 
-- [ ] クレート `crates/cirkalang-lint` を作る
+- [x] クレート `crates/cirkalang-lint` を作る
   - 依存してよいのは `cirka-diagnostics`・`cirkalang-syntax`・`cirkalang-resolve`・`cirkalang-elab`・`cirkalang-check` だけ。外部クレートは使わない
   - `tests/workspace.rs` の `dependency_direction` に `LINT_DEPS` を追加し、`01-architecture.md` を更新する
-- [ ] 基盤 (P2A-L1)
+- [x] 基盤 (P2A-L1)
   - ルール・コード・修正案 (`suggestions`)・修正の適用 (fix engine)・警告の抑止の仕組み
-- [ ] 初期のルール (P2A-L1)
+- [x] 初期のルール (P2A-L1)
   - 未使用の import
   - 未使用のローカル束縛
   - 未使用の非公開定義
@@ -44,3 +44,34 @@ CirkaLang のソースを静的に調べ、未使用の定義や冗長な書き�
 ## メモ
 
 Phase 2A Lane B。外部クレートは使わない。
+
+### P2A-L1 (基盤と最初のルール)
+
+- 設計は [cirkalang/lint.md](../../design/cirkalang/lint.md) に置き、`01-architecture.md` から参照する (12-cirkalang.md は大きいので分けた)。ADR-190〜193。
+- API: `analyze` (テストを残した名前解決と推敲。誤りがあれば誤りを返す) → `lint(&Input, &Config)` → `apply_fixes`。ルールは名前解決の結果 (`rast`) を読み、
+  import とコメントは `parse_with_surface` の AST と表層から読む。`cirkalang-check` は使わない (Z3 が要る。依存は許してある)。
+- コードは `W1400`〜`W1499`: W1400 `lint-comment`、W1401 `unused-import`、W1402 `unused-local`、W1403 `unused-private`、W1404 `shadowing`。既定はすべて警告。
+- 修正案は W1401 (import だけの行を消す) と W1402 (`_x` に改名。`_x` を指す使用があれば付けない) だけ。
+- 偽陽性を避ける仕組み: 使用は有効範囲の同じ名前の束縛子をすべて使用済みにする、報告する束縛子はソースにその名前で書いたものだけ、
+  仮引数はシグネチャ (依存型・`requires`・`ensures`) が使えば使用、インスタンス・結合の宣言・テストを持つモジュールが外れる import は報告しない、
+  値を置き換える束縛 (`let x = f x`) は shadowing にしない。
+- 抑止: `-- cirka-lint: allow(rule, …)` (次の項目) と `-- cirka-lint: allow-file(rule, …)`。
+- `cirka lint [--syntax=…] [--error-format=…] FILES...` を最小の形で加えた (`crates/cirka/src/lint.rs`)。`--fix`・パッケージ・標準ライブラリへの適用は P2A-L2。
+- テスト: `crates/cirkalang-lint/src/tests.rs` (ルールごとの陽性・陰性、両方の構文、抑止、設定、修正の適用、`analyze`)、`rules.rs` の単体テスト、
+  `crates/cirka/src/lint.rs` の引数の解析、`tests/workspace.rs` の `LINT_DEPS`・`LINT_USERS`。
+- レビューを受けて直した点:
+  - トレイトの既定のメソッドの仮引数は、辞書の構成子の欄にあるシグネチャで使用を判断する。
+  - `_x` という束縛子がモジュールにあれば、`_x` への改名を付けない。
+  - W1401 はまとめて決める。すべて消しても一部だけ消しても、プログラムは変わらない。
+  - 宣言の中に書いた `allow(…)` は、その宣言に効く。
+  - `tests/workspace.rs` は、依存のすべての表を読む。
+- 確認 (P2A-L1 の完了、2026-12-24):
+  - CI:
+    - run 51535217465 (7b81972。lint・unit・misc・cirkalang-rest で、書式だけが落ちた);
+    - run 51539193953 (9ee3564。書式を直す実行で、clippy が `sliced_string_as_bytes` を 1 つ指摘した。unit・misc・cirkalang-rest は通った);
+    - 全ジョブの run 51541914933 (6e13a33): cargo のテスト 1034 件が成功・失敗 0・無視 4、ハーネス 2466 件が成功・失敗 0・スキップ 15。
+  - レビュー (読むだけ、2 つの観点と反証):
+    - blocker 3 件: トレイトの既定のメソッドのシグネチャ、`_x` の二重の束縛 (E1109)、import の同時の削除で結合の宣言が外れる (出力が 9 から 5 に変わる)。
+    - minor 1 件: 宣言の中の `allow(…)`。nit 1 件: 依存の表。
+    - 7e4bf37・be5c574・9ee3564 で直した。確認のレビューの nit (古い説明) と clippy の指摘は 6e13a33 で直した。
+  - 受け入れ条件の印は、P2A-L2 (CLI と標準ライブラリ・ベンチへの適用) の後に付ける。

@@ -15,6 +15,7 @@ cirkalang-elab.workspace = true
 cirkalang-check.workspace = true
 cirkalang-lower.workspace = true
 cirkalang-fmt.workspace = true
+cirkalang-lint.workspace = true
 cirka-driver.workspace = true
 cirka-core.workspace = true
 cirka-bindgen.workspace = true

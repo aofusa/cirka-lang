@@ -562,7 +562,7 @@ pub fn to_v2_module(
 
 /// The workspace of the package of the file at `path` (stdin: the current
 /// directory), if it is in one (the nearest `cirka.toml`).
-fn workspace_of(path: Option<&Path>) -> Result<Option<Workspace>, Diagnostic> {
+pub(crate) fn workspace_of(path: Option<&Path>) -> Result<Option<Workspace>, Diagnostic> {
     let start = match path {
         Some(p) => std::path::absolute(p)
             .ok()
@@ -583,7 +583,10 @@ fn workspace_of(path: Option<&Path>) -> Result<Option<Workspace>, Diagnostic> {
 /// its module name `A.B`), and the libraries; a library module, the
 /// libraries alone. Stdin: the current directory. With the number of the
 /// roots that are not libraries (the first ones).
-fn module_roots(path: Option<&Path>, m: &cirkalang_syntax::ast::Module) -> (Vec<PathBuf>, usize) {
+pub(crate) fn module_roots(
+    path: Option<&Path>,
+    m: &cirkalang_syntax::ast::Module,
+) -> (Vec<PathBuf>, usize) {
     let libs = crate::lib_roots();
     let Some(path) = path else {
         let cwd = std::env::current_dir().unwrap_or_default();

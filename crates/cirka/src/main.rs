@@ -14,7 +14,9 @@ const USAGE: &str =
        cirka bindgen [options] HEADER.h [-o FILE.cirka] (extern declarations for a C header,
        in the syntax of --syntax=legacy|v2, default v2 as for programs)
        cirka fmt [--check] [--stdout] [--to-v2] [FILES...] (writes the v2 syntax in its canonical
-       form; --to-v2 converts the legacy syntax to it)";
+       form; --to-v2 converts the legacy syntax to it)
+       cirka lint [--syntax=legacy|v2] FILES... (the warnings of the linter for the files, with
+       --error-format=human|json)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -24,6 +26,9 @@ fn main() -> ExitCode {
     }
     if args.first().is_some_and(|a| a == "fmt") {
         return cirka::fmt::main(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "lint") {
+        return cirka::lint::main(&args[1..]);
     }
     if args.first().is_some_and(|a| a == "bindgen") {
         // Without `--syntax=`, the compiler's default syntax (FEAT-0306);
