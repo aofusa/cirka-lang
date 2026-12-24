@@ -134,6 +134,21 @@ FEAT-1035 のバイトコード VM を `cirka` と `achc` から使い、ビル�
   `--runtime=` など `build` のオプションは `repl` の使い方の誤り (2)。知らない `--NAME=VALUE` は `run` と同じくフロントエンドの誤り (1) のまま。
   USAGE と文書に `-O3`・`--release`・`--time-passes` を追加。試験の名前 `every_interp_mode_is_accepted`。
 
+### P2A-I3 第 3 ラウンド
+
+- 第 2 ラウンドの CI (run 51631013558) で cirka の `repl_cli` 2 件 (置き換えと `:reload` の位置) が落ちた。原因は `map_span`: CirkaLang の `wrap` が式の前に足す `(` から
+  始まる範囲 (括弧つきの式の範囲) を、入力の区間が 1 バイト後から始まるため入力に戻せなかった。同じ行で入力の直前の生成テキストから始まり、入力に届く範囲は
+  入力の先頭から始まる範囲に直す (複数の入力や、モジュール全体の範囲は戻さない)。単体テストを足した。aCHC の `it = (` も同じ形で、同じ関数で戻る。
+- 生成する `main` が使うライブラリの名前を修飾した: CirkaLang は `Prelude.print`・`Prelude.pure` (リゾルバは修飾した `Prelude` を常に受け付ける)、aCHC は
+  `import qualified Cirka.Base as ReplPrelude` (`Prelude` の import は暗黙の Prelude を無効にするので使わない)。`print` などを定義した後も、値は
+  ライブラリの関数で表示される (両言語に試験)。
+- aCHC の名前の数え方に、`data`・`newtype` のコンストラクタとフィールド、`class` のメソッド、GADT 形式のコンストラクタを足した (`hiding` に入る。`it`・`main` は拒否)。
+- `cirka_testkit::run_with_stdin_timeout` は `try_wait` の誤りでも子を殺して待つ。文書: `:load`・`:reload` がテストの通らないファイルを拒むこと、
+  置き換えが名前のない宣言 (`impl`・`instance`) も一緒に消すこと、`hiding` のモジュール名。
+- 確認のレビュー (blocker・major 0) の低い指摘 3 件は主セッションが直した: 空白のないレコード (`P{px :: Int}`) のコンストラクタとフィールド、
+  `data`・`class` の行の `--` の注釈 (Haskell と同じく `-->` などの演算子は注釈ではない)、GADT のレコード形式のコンストラクタ
+  (`C :: { f :: Int } -> T`) のフィールド。単体テストを足した。
+
 ### P2A-I3 の確認 (CI とレビュー、2026-12-24、主セッション)
 
 - CI の記録:
@@ -145,3 +160,5 @@ FEAT-1035 のバイトコード VM を `cirka` と `achc` から使い、ビル�
 - レビュー: 3 回。1 回目 (Opus の正しさと Sonnet の試験・文書、反証の検証) の major 1 (検査されない `test` のブロックが残る) と minor 11 を
   2 回目で直した。2 回目と 3 回目の確認 (Sonnet) は blocker・major 0。3 回目の低い指摘 3 件 (空白のないレコード・`--` の注釈・GADT の
   レコードのフィールド) は主セッションが ee4ea29 で直した。
+- 統合: 最初の統合 (14cbf9c) は、worktree の HEAD が 96dc4fa で外れていた (後のコミットが枝に載らなかった) ため、ラウンド 2 までしか
+  入っていなかった。2 回目の統合でラウンド 3 と ee4ea29 を入れた。
