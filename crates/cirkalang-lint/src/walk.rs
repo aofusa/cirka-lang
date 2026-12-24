@@ -13,11 +13,11 @@
 
 use cirka_diagnostics::stack;
 use cirka_diagnostics::{FileId, Span};
+use cirkalang_resolve::rast::Mult;
 use cirkalang_resolve::rast::{
     Alt, Clause, ConBody, Expr, ExprKind, GName, Item, LetBind, Module, Origin, Pat, PatKind,
     Program, Stmt,
 };
-use cirkalang_resolve::rast::Mult;
 use std::collections::{HashMap, HashSet};
 
 /// What binds a local variable.

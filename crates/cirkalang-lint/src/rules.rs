@@ -32,7 +32,11 @@ pub(crate) fn unused_locals(cx: &Cx, out: &mut Vec<Diagnostic>) {
     if w.truncated {
         return;
     }
-    for b in w.binders.iter().filter(|b| b.reportable && !b.used && !b.erased) {
+    for b in w
+        .binders
+        .iter()
+        .filter(|b| b.reportable && !b.used && !b.erased)
+    {
         let what = match b.kind {
             BinderKind::Pattern | BinderKind::Lambda => "variable",
             BinderKind::Let | BinderKind::Bind | BinderKind::Other => "binding",

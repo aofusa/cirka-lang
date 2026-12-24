@@ -824,7 +824,11 @@ mod tests {
         let e = write_at_once(&p, "new").unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "old");
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no temporary file"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

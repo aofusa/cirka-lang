@@ -274,10 +274,18 @@ fn fix_is_safe_and_idempotent_on_the_test_programs() {
             let mut found = Vec::new();
             if crashed(&out) {
                 let err: String = out.stderr.chars().take(600).collect();
-                found.push(format!("--fix in {} (exit code {}): {err}", dir.display(), out.code));
+                found.push(format!(
+                    "--fix in {} (exit code {}): {err}",
+                    dir.display(),
+                    out.code
+                ));
             }
             if again && out.stdout.contains("fixed:") {
-                found.push(format!("a second --fix changed files in {}: {}", dir.display(), out.stdout));
+                found.push(format!(
+                    "a second --fix changed files in {}: {}",
+                    dir.display(),
+                    out.stdout
+                ));
             }
             problems.lock().unwrap().extend(found);
         });
@@ -294,7 +302,10 @@ fn fix_is_safe_and_idempotent_on_the_test_programs() {
     }
     problems.sort();
     problems.dedup();
-    let fixed = first.iter().filter(|(f, t)| before.get(*f) != Some(*t)).count();
+    let fixed = first
+        .iter()
+        .filter(|(f, t)| before.get(*f) != Some(*t))
+        .count();
     assert!(
         problems.is_empty(),
         "{} problems ({fixed} files fixed by the first run):\n{}",
