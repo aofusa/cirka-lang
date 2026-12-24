@@ -74,3 +74,7 @@ path = "bindgen.rs"
 [[test]]
 name = "guide"
 path = "guide.rs"
+
+[[test]]
+name = "ir_hashes"
+path = "ir_hashes.rs"

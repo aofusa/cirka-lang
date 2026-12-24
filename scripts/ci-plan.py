@@ -76,6 +76,9 @@ SHARDS = {
             "test achc_compat",
             "test bench",
             "test bindgen",
+            # An ignored test: it only runs with the control lines of
+            # 10-testing.md §6.2 (FEAT-1042).
+            "test ir_hashes",
         ],
     ),
 }

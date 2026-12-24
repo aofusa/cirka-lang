@@ -364,6 +364,45 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 - **レーン**: 並行する作業はそれぞれのブランチ `ci/lane-<名前>` (`ci/lane-s`・`ci/lane-d` など) に push する。`concurrency` は ref ごとなので、push が取り消すのは同じブランチの古い実行だけで、別のレーンの実行は取り消さない。このリポジトリの GitHub の枠は全体で同時に 6 ジョブなので、レーンのブランチのテストのジョブは同時に 3 つ (2 つのレーンが並んで動く)、ほかの `ci/**` ブランチ (`ci/run` など) は 6 つにする (`ci-parallel: <1-6>` で変えられる。3 つのレーンを並べるときは 2)。
 - **キャッシュの制約**: キャッシュはブランチごとに分かれ (別の `ci/**` ブランチのキャッシュは読めない)、リポジトリ全体で 10 GB までで古いものから消える。イメージの tarball と `target/` が主な使用量である。
 
+### 6.2 LLVM IR の同一性のゲート (`ir_hashes`, FEAT-1042, ADR-257)
+
+コード生成器やドライバを変える作業 (ライブラリの出力、ターゲットの三つ組など) は、「実行ファイルのビルドの LLVM IR はバイト単位で変わらない」ことを受け入れ条件にする。
+レビューとテストだけでは全プログラムについて確かめられないので、全実行テストの IR のハッシュを、統合の前のブランチと統合の結果で取って比べる。
+
+- **何をするか**: `tests/ir_hashes.rs` の `ir_hashes` (`#[ignore]`。通常の実行では動かない) が、CirkaLang の実行テスト (`tests/cirkalang/run/**` の全版) と aCHC の実行テスト (`tests/achc/run/**`) の全プログラムを、
+  そのテストのスイートと同じ構文・`-- flags:`・`-- opt-levels:`・`-- skip-backend: interp`・`-- tsan: 1` で Core までコンパイルし、`compile_core` が作る LLVM IR (`clang` に渡すテキスト) を FNV-1a 64 でハッシュして 1 行ずつ出す。
+  各プログラムは、最後の最適化レベルのリリース用ランタイムの IR (ラベルは相対パスのまま)、デバッグ用ランタイム (`#debug`)、`-- tsan: 1` なら ThreadSanitizer (`#tsan`) を出す。
+  インタプリタで動かせないプログラムは、スイートがネイティブで全レベルを作るので、前のレベルは `#O<n>` が付く。
+- **出力** (標準出力、ラベルの順):
+
+  ```text
+  IRHASH <相対パス>[#O<n>][#debug|#tsan] <バイト数> <16 桁の 16 進数>
+  IRHASH-SKIP <ラベル> <理由>           (IR にできないプログラム。黙って落とさない)
+  IRHASH-TOTAL <プログラム数> <スキップ数> <上の全行のハッシュ>
+  ```
+
+- **正規化**: リポジトリの絶対パス (`<root>/`) だけを除く。ほかは何も変えない (バイト列のまま)。
+- **決定性の確認**: 各スイートの先頭 20 プログラムを 2 回コンパイルし、IR が違えば名前と最初の違いのバイト位置を付けて失敗にする。
+- **CI での動かし方**: 先頭コミットのメッセージに次の 2 行を書く (`ci-filter` に `--nocapture` は書かない。ジョブが付ける)。
+
+  ```text
+  ci-shards: misc
+  ci-filter: --release -- --ignored --test-threads=1 ir_hashes
+  ```
+
+  `ir_hashes` は `misc` ジョブの `test ir_hashes` で動く (ほかのバイナリは、フィルターに合うテストがないので何も動かさない)。
+  `CIRKA_TEST_FILTER=<パスの一部>` は環境変数なので CI のフィルターでは渡せないが、手元・コンテナでは使える。
+- **2 つの実行の比べ方**: 基準 (統合の前) と候補 (統合の結果) のログから `IRHASH` の行だけを取って比べる。差が出た行が、IR が変わったプログラム。
+
+  ```sh
+  grep '^IRHASH' base.log > base.txt
+  grep '^IRHASH' candidate.log > candidate.txt
+  diff base.txt candidate.txt
+  ```
+
+  `IRHASH-TOTAL` の最後のハッシュが同じなら、全行が同じ。
+- **範囲外**: 実行しないテスト (`tests/mir/`・`tests/core/` の手書き IR)、診断のテスト、`-O0`・`-O1` のネイティブビルド (実行テストがネイティブでは作らないもの)、`--unwind` と `--emit=lib` など実行テストにないオプション。
+
 ## 7. 遠隔環境での GUI 検証 (任意)
 
 - Docker 内では GUI を扱わない (ADR-028)。ウィンドウを使う検証は、利用者が `.env` に設定した macOS / Windows のホストで `scripts/remote.sh` を使って手動で行う ([15-gpu-and-remote.md](15-gpu-and-remote.md), FEAT-0052, 0290)。
