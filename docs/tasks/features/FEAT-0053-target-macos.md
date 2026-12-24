@@ -54,3 +54,16 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
 - CI の掃引 (`run_tests_compile_to_objects_for_each_target`) は、`tests/cirkalang/run`・`tests/achc/run`・`tests/core/run` の各プログラムの
   MIR を一度作り、ターゲットごとに `emit_for` の IR を `clang --target=<triple> -Wno-override-module -O1 -c` でオブジェクトにする。
   件数 (オブジェクト・拒否) は CI のログの `[targets-sweep]` の行に出る。
+
+### 第 1 段の修正 (2026-12-24、P2C-2 の 1b 回目)
+
+- aarch64-apple-darwin のすべての関数に `"frame-pointer"="non-leaf"` を付けた (Apple の arm64 の ABI は X29 に有効なフレーム
+  レコードを求める。clang と同じ)。
+- ADR-242 の根拠を直した: clang は IR の入力ではモジュールのデータレイアウトを対象のもので上書きするので、表の誤りは
+  `data_layouts_are_those_of_clang` だけが見つける。
+- `CIRKA_TARGET` は既定のトリプルの別の綴り (`x86_64-pc-linux-gnu`・`x86_64-linux-gnu`・`x86_64-unknown-linux`) を受け付ける。
+  表にないものは誤りのまま。
+- 既定のターゲットの IR を見本のモジュール 5 つ (`crates/cirka-codegen-llvm/tests/golden/*.ll`) で固定した。ファイルは CI の bless で作る。
+- 掃引は、aarch64-apple-darwin でデバッグのランタイムとアンワインドのモード (`--runtime=debug --unwind`) の IR もオブジェクトにする。
+- `Unsupported` の診断は、プログラムの誤りではなくこのターゲットでのコード生成の制限だと明記する (MIR には位置がない)。
+  `addr` (アドレスだけ) の `extern` は、集成体の署名でも拒まない (呼び出しを作らない)。

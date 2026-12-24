@@ -46,3 +46,20 @@ PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。ア
 - キャッシュのキー: これまでターゲットはキー (`cache.rs::key_text`) になかった。IR はコード生成の固定のトリプルで、`CIRKA_TARGET` は
   キャッシュの後 (リンク) でしか読まれなかったので、潜在的な不具合ではなかった。この作業で IR がターゲットを名指すようになったため、
   `Options::target` と `CIRKA_TARGET` の値をキーに入れた。
+
+### 第 1 段の修正 (2026-12-24、P2C-2 の 1b 回目)
+
+- CI (run 51677996279) で、Windows のオブジェクトが run テストの 258 件で clang-23 の `fatal error: error in backend: Can't handle
+  guaranteed tail call under win64 yet` で落ちた。Microsoft x64 の `tailcc` はレジスタが 4 つしかなく、5 つ以上の引数を取る関数は
+  スタック引数を取る。それより少ない引数の関数からの `musttail` は戻りアドレスを動かす必要があり、LLVM の X86 はそれを
+  Win64 で生成できない。Microsoft x64 では、4 つを超える引数をいつもスレッドの領域 (`@cirka.xargs`) で渡すようにした (ADR-243)。
+  どの `tailcc` 関数もスタック引数を取らない (シャドウ領域だけ)。直接・間接・クロージャの呼び出し、`cirka_apply_N`、
+  コールバックのトランポリンはすべて同じ経路 (`pass_args`・`take_params`・`split_args`) を通る。macOS の 2 つのターゲットでは
+  落ちたものはなかった。
+- すべての関数に `uwtable` を付けた (葉でない関数には .pdata・.xdata が要る。clang と同じ)。
+- リンクの段 (P2C-3) に残す制限:
+  - C のデータの `extern` (`@sym = external global`) に `dllimport` を付けていない。MSVC の link.exe は DLL のデータを自動では
+    取り込めない。DLL のデータを使うには `dllimport` (`__imp_` 経由) が要る。
+  - `tests/core/run/c_ffi.core` は `labs` を `i64` で宣言しているが、Windows の `long` は 32 ビット。オブジェクトには影響しないが、
+    リンクして動かすときは `i32` の宣言が要る (`cirka-bindgen` もホストの型の大きさで読む)。
+- `run --interp --target=…` は誤りにした (`--interp` はこの機械で実行するので、ターゲットは無視されていた)。

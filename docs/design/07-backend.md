@@ -125,11 +125,14 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module out.ll -lm <runtime
 | `x86_64-pc-windows-msvc` | COFF | Windows / x86-64 | Microsoft x64 | `a.exe` / `a.lib` / `a.dll` |
 
 - 選び方: `--target=<triple>` (または `--target <triple>`) が `CIRKA_TARGET` より優先し、どちらもなければ既定のトリプル。表にない
-  トリプルは、使えるトリプルを並べた誤りにする (`CIRKA_TARGET` の誤りも同じ)。ターゲットは `pipeline::Options::target` に持ち、
+  トリプルは、使えるトリプルを並べた誤りにする (`CIRKA_TARGET` の誤りも同じ)。既定のトリプルの別の綴り (`x86_64-pc-linux-gnu`・
+  `x86_64-linux-gnu`・`x86_64-unknown-linux`) は既定のトリプルとして受け付ける。`--interp` (この機械で実行する) とは併用できない。ターゲットは `pipeline::Options::target` に持ち、
   コンパイルのキャッシュのキー (`cache.rs::key_text`) にも入れる (IR がターゲットを名指すため)。
 - IR の先頭: 既定のターゲットは、これまでどおり `target triple` の 1 行だけを出す (データレイアウトは clang が与える)。生成する
-  テキストはターゲットの導入の前とバイト単位で同じで、単体テストが確かめる。ほかのターゲットは `target datalayout` と
-  `target triple` を出す。clang は IR のデータレイアウトが自分のものと違えばエラーにするので、表の誤りはコンパイルで分かる。
+  テキストはターゲットの導入の前とバイト単位で同じで、単体テストと見本のモジュールの IR のファイル
+  (`crates/cirka-codegen-llvm/tests/golden/*.ll`、`CIRKA_BLESS=1` で書く) が確かめる。ほかのターゲットは `target datalayout` と
+  `target triple` を出す (IR だけを渡されても対象が分かる)。clang は IR の入力ではモジュールのデータレイアウトを対象のもので
+  上書きするので、表の誤りはコンパイルでは分からない。`tests/targets.rs` の比較 (次項) だけが見つける。
 - データレイアウトは LLVM の `llvm/lib/TargetParser/TargetDataLayout.cpp` (`computeX86DataLayout`・`computeAArch64DataLayout`)
   のもの。`tests/targets.rs` が `clang --target=<triple> -S -emit-llvm -x c /dev/null -o -` の出力と比べる。
 - 確かめた点:
@@ -137,9 +140,15 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module out.ll -lm <runtime
   - `hidden`: 宣言は `@cirka_tls_block` だけ。COFF には可視性がなく、LLVM は無視する。TLS の宣言 (`localexec`) は変えない。
     Mach-O と COFF でもオブジェクトにはなる (Mach-O は TLV、COFF は `_tls_index` の方式に LLVM が下ろす) が、リンクには移植した
     ランタイムが要る。
-  - `tailcc` の引数のレジスタ (アンワインドのモードで、レジスタに乗らない引数をスレッドの領域 `@cirka.xargs` に置く、BUG-0065):
-    ターゲットごとに数える (ADR-243)。System V は整数 6・浮動小数点 8、AArch64 は 8・8、Microsoft x64 は型によらず位置で 4 つ。
-    メモリに返す結果のアドレスは 1 つ数える (AArch64 では X8 に渡るので、数え過ぎで安全側)。
+  - `tailcc` の引数のレジスタ (レジスタに乗らない引数をスレッドの領域 `@cirka.xargs` に置く、BUG-0065): ターゲットごとに数える
+    (ADR-243)。System V は整数 6・浮動小数点 8、AArch64 は 8・8、Microsoft x64 は型によらず位置で 4 つ。メモリに返す結果の
+    アドレスは 1 つ数える (AArch64 では X8 に渡るので、数え過ぎで安全側)。領域を使うのはアンワインドのモードと、Microsoft x64 では
+    いつも。Microsoft x64 の LLVM は、戻りアドレスを動かす保証付きの末尾呼び出し (呼び出し元より多くのスタック引数を取る関数への
+    `musttail`) を生成できない (`Can't handle guaranteed tail call under win64 yet`)。領域を使えば、どの `tailcc` 関数もスタック引数を
+    取らない (32 バイトのシャドウ領域だけ)。
+  - 関数の属性: Microsoft x64 では、葉でない関数にアンワインドの表 (.pdata・.xdata) が要るので、すべての関数に `uwtable` を付ける。
+    Apple の AArch64 では、ABI が X29 のフレームレコードを求めるので `"frame-pointer"="non-leaf"` を付ける (どちらも clang と同じ)。
+    ほかのターゲットには付けない。
   - C の小さな整数 (`i8`・`i16`): System V と Apple の AArch64 は `signext`/`zeroext` を付ける。Microsoft x64 では付けない
     (呼ばれた側の結果の上位ビットは不定。結果は生成コードが自分で拡張する)。
 - まだ正しく生成できない機能は、誤ったコードにせずに、ターゲットと機能を名指す診断で止める (`check_target`、ADR-244):
