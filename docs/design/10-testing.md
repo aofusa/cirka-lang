@@ -168,6 +168,13 @@ bench/binary-trees/
   - 実行: `cargo test --release --test bench -- --ignored --nocapture vm_speed` (Docker のコンテナ内でも同じ)。デバッグビルドでは遅く、表の先頭に profile を出す。
   - 環境変数: `CIRKA_VM_BENCH_RUNS` (回数。既定 3。1〜2 は 3 になる。整数でない値・0・負の値はエラー)、`CIRKA_VM_BENCH_ARGS` (`binary-trees=16,mandelbrot=300` のように引数を上書き。`=` のない項目と未知のプログラム名はエラーで、既知の名前を示す)、
     `CIRKA_BENCH_OUT` (報告をこのファイルにも書く)。
+- VM のプロファイル (FEAT-1035): `tests/bench.rs` の `vm_profile` (`#[ignore]`) が、`vm_speed` のプログラムを 1 つずつ、1 つのモードで callgrind にかける。
+  - 各プログラムを `-O2` で MIR にし、MIR の印字器で作業ディレクトリ (`_build/test-work/bench/vm-profile-<name>/`) に書き、
+    `valgrind --tool=callgrind cirka-mir exec --mode=<mode> <file> -- <arg>` で実行する。`cirka-mir` はテストと同じプロファイルで `cargo build` する。
+  - `callgrind_annotate` の `--inclusive=no` (自分のコスト) と `--inclusive=yes` (呼び出し先を含む) の上位 40 関数を出す。valgrind か `callgrind_annotate` がなければ、そう出して成功する。
+  - 実行: `cargo test --release --test bench -- --ignored --nocapture vm_profile`。
+  - 環境変数: `CIRKA_VM_PROFILE` (`binary-trees,n-body=50000` のようにプログラムと引数。既定は `binary-trees,n-body`。`=` がなければ `vm_speed` の引数)、
+    `CIRKA_VM_PROFILE_MODE` (`fast` (既定、VM) か `safe`)、`CIRKA_VALGRIND_BIN` (valgrind のコマンド)。
 - v0.0.4 以降は、証明付きコードと証明なしコードの性能が同じであること (消去の確認) も計測する。
 
 ## 6. CI スクリプト (`scripts/ci.sh`)
