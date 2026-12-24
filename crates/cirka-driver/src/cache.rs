@@ -675,9 +675,9 @@ mod tests {
         let mut cache = FrontendCache::new(spec(&["core"]));
         let mut sm = SourceMap::new();
         sm.add("the caller's", "text");
+        let main_name = main.display().to_string();
         let only_main = |sm: &SourceMap| {
-            sm.get(FileId(0)).map(|f| f.name.clone()) == Some(main.display().to_string())
-                && sm.get(FileId(1)).is_none()
+            sm.get(FileId(0)).is_some_and(|f| f.name == main_name) && sm.get(FileId(1)).is_none()
         };
         assert!(cache.compile(&mut sm, &main, &opts).unwrap().is_ok());
         assert!(only_main(&sm));
