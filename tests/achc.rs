@@ -543,6 +543,10 @@ fn run_programs(suite: &str, sub: &str, default_levels: &[u8]) {
             if r.leaked != 0 && r.orderly && !expect_leak {
                 return Outcome::Fail(format!("-O{level}: {} objects leaked", r.leaked));
             }
+            // `achc run --interp` (FEAT-0309): the VM does the same.
+            if let Err(e) = cirka_integration::check_vm_agrees(&out.mir, &stdin, &r) {
+                return Outcome::Fail(format!("-O{level}: {e}"));
+            }
             reference = Some((out.mir, r));
         }
         let Some((m, r)) = reference else {

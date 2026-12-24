@@ -93,6 +93,10 @@ pub struct Options {
     /// `--error-format=human|json`: diagnostics (and `--time-passes`) as
     /// text or as JSON lines on stderr (FEAT-0306, ADR-161).
     pub error_format: ErrorFormat,
+    /// `--interp`: the program runs on the MIR, so no LLVM IR is made
+    /// ([`Output::llvm`] is empty) unless `--dump=llvm` asks for it
+    /// (FEAT-0309).
+    pub skip_llvm: bool,
 }
 
 impl Options {
@@ -109,6 +113,7 @@ impl Options {
             time_passes: false,
             unwind: false,
             error_format: ErrorFormat::Human,
+            skip_llvm: false,
         }
     }
 }
@@ -132,6 +137,7 @@ pub fn timed<T>(opts: &Options, what: &str, f: impl FnOnce() -> T) -> T {
 /// Result of a successful compilation.
 pub struct Output {
     pub mir: cirka_mir::Module,
+    /// Empty when the options skip it (`Options::skip_llvm`).
     pub llvm: String,
 }
 
@@ -234,15 +240,19 @@ pub fn compile_core(
     if !errs.is_empty() {
         return Err(errs.into_iter().map(to_ice).collect());
     }
-    let llvm = timed(opts, "LLVM IR", || {
-        cirka_codegen_llvm::emit(
-            &m,
-            cirka_codegen_llvm::Options {
-                unwind: opts.unwind,
-                ..opts.runtime.codegen_options()
-            },
-        )
-    });
+    let llvm = if opts.skip_llvm && !opts.dumps.contains(&Stage::Llvm) {
+        String::new()
+    } else {
+        timed(opts, "LLVM IR", || {
+            cirka_codegen_llvm::emit(
+                &m,
+                cirka_codegen_llvm::Options {
+                    unwind: opts.unwind,
+                    ..opts.runtime.codegen_options()
+                },
+            )
+        })
+    };
     dump(opts, Stage::Llvm, name, || llvm.clone())?;
     Ok(Output { mir: m, llvm })
 }

@@ -3,6 +3,7 @@
 
 pub mod cli;
 pub mod config;
+pub mod interp;
 pub mod native;
 pub mod pipeline;
 

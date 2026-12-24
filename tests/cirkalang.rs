@@ -1178,6 +1178,10 @@ fn cirkalang_run() {
             if r.leaked != 0 && (want_code == 0 || r.orderly) {
                 return Outcome::Fail(format!("-O{level}: {} objects leaked", r.leaked));
             }
+            // `cirka run --interp` (FEAT-0309): the VM does the same.
+            if let Err(e) = cirka_integration::check_vm_agrees(&out.mir, &stdin, &r) {
+                return Outcome::Fail(format!("-O{level}: {e}"));
+            }
             reference = Some((out.mir, r));
         }
         let (m, r) = reference.unwrap();

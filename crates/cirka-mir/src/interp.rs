@@ -110,6 +110,124 @@ pub struct RunResult {
     pub orderly: bool,
 }
 
+/// Why a run ended without an exit code (FEAT-0309): what [`execute_with`]
+/// returns instead of a [`RunResult`]. The text of each is what
+/// [`execute`] gives as its error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunError {
+    /// The program needs what only a native build has (a thread, the event
+    /// loop, a C callback, ...): the message names the native build.
+    Unsupported(String),
+    /// A memory error of the program that the machine detected (use after
+    /// free, double free, a null pointer given to C). `stdout` and `stderr`
+    /// are the output so far when the run kept its output (a captured
+    /// run); a streamed run has written it already.
+    Fault {
+        what: String,
+        stdout: Option<String>,
+        stderr: Option<String>,
+    },
+    /// A library that the program's `extern` blocks link cannot be
+    /// loaded: an error of the environment (the message names the
+    /// library).
+    Library(String),
+    /// The program recursed deeper than the machine's stack allows
+    /// (native code: `stack overflow`, exit status 2). The output before
+    /// it, when the run kept it (captured; empty when streamed).
+    StackOverflow { stdout: String, stderr: String },
+    /// The host refused the memory the program asked for (`malloc` of a C
+    /// string failed): native code says `out of memory` and exits with 2.
+    /// The output before it, when the run kept it.
+    OutOfMemory { stdout: String, stderr: String },
+    /// The thread of the run cannot be created (the stack size, from
+    /// `CIRKA_STACK_SIZE`, is more than the host gives): native code says
+    /// `cannot create the main thread` and exits with 2.
+    Thread(String),
+    /// The machine itself failed: malformed MIR (an unknown function, a
+    /// wrong operand), no `main`, a panic of the host.
+    Internal(String),
+}
+
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RunError::Unsupported(m)
+            | RunError::Library(m)
+            | RunError::Thread(m)
+            | RunError::Internal(m) => f.write_str(m),
+            RunError::OutOfMemory { .. } => f.write_str("out of memory"),
+            RunError::Fault { what, stdout, .. } => {
+                write!(f, "memory fault: {what}")?;
+                match stdout {
+                    Some(out) => write!(f, "\nstdout so far:\n{out}"),
+                    None => Ok(()),
+                }
+            }
+            RunError::StackOverflow { .. } => f.write_str("stack overflow"),
+        }
+    }
+}
+
+impl std::error::Error for RunError {}
+
+impl From<RunError> for String {
+    fn from(e: RunError) -> String {
+        e.to_string()
+    }
+}
+
+/// The default size of the stack of the thread that runs a program: twice
+/// the native runtime's (512M), as the machine's frames are larger.
+/// `CIRKA_STACK_SIZE` sets it, as it does for a native program.
+const RUN_STACK: usize = 1 << 30;
+
+/// The stack size of a run: `CIRKA_STACK_SIZE` (a number with an optional
+/// `k`, `m` or `g`, as the native runtime reads it, at least 1M), else
+/// [`RUN_STACK`].
+fn run_stack_size() -> usize {
+    std::env::var("CIRKA_STACK_SIZE")
+        .ok()
+        .and_then(|v| parse_size(&v))
+        .unwrap_or(RUN_STACK)
+        .max(1 << 20)
+}
+
+/// A size such as `512M` (the native runtime's `parse_size`).
+fn parse_size(s: &str) -> Option<usize> {
+    let (digits, mult) = match s.as_bytes().last()? {
+        b'k' | b'K' => (&s[..s.len() - 1], 1usize << 10),
+        b'm' | b'M' => (&s[..s.len() - 1], 1 << 20),
+        b'g' | b'G' => (&s[..s.len() - 1], 1 << 30),
+        _ => (s, 1),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<usize>().ok()?.checked_mul(mult)
+}
+
+/// What is left unused of a stack of `size` bytes when the program
+/// recurses too deep: the machine stops that far from its end
+/// (`Interp::check_stack`), so that what a call does between two checks
+/// (runtime functions, the clean-up after the error) still fits.
+fn stack_margin(size: usize) -> usize {
+    (64 << 20).min(size / 4)
+}
+
+/// The fault of a `malloc` that failed or returned NULL
+/// (`RunError::OutOfMemory`).
+const OUT_OF_MEMORY: &str = "malloc failed";
+
+/// Whether the fault message `msg` is a memory error of the program (use
+/// after free, double free, a null pointer given to C) and not an error
+/// of the machine (malformed MIR).
+fn is_memory_error(msg: &str) -> bool {
+    msg.starts_with("use after free")
+        || msg.starts_with("double free")
+        || msg.starts_with("cycle root")
+        || crate::ffi::is_memory_error(msg)
+}
+
 /// The standard streams of a streamed run (06-ir.md §2.7, FEAT-1035):
 /// the program reads its input from `stdin` as it asks for it and writes
 /// its output to `stdout` and `stderr` as the native runtime would, for
@@ -338,6 +456,14 @@ pub struct Interp<'m> {
     /// function (a write to stderr flushes stdout).
     out_mark: usize,
     err_seen: usize,
+    /// The program's name (`<prog>: <message>` for uncaught errors, and
+    /// `getProgName`); `None`: `panic` and `prog` (FEAT-0309).
+    prog_name: Option<String>,
+    /// The lowest address of the host stack the run may reach (0: no
+    /// limit): below it the run ends with a stack overflow.
+    stack_limit: usize,
+    /// Whether the run ended because of `stack_limit`.
+    overflow: bool,
 }
 
 const STATIC: i64 = 0;
@@ -398,7 +524,43 @@ impl<'m> Interp<'m> {
             broken: false,
             out_mark: 0,
             err_seen: 0,
+            prog_name: None,
+            stack_limit: 0,
+            overflow: false,
         }
+    }
+
+    /// Ends the run with a stack overflow when the host stack is used up
+    /// to `stack_limit`: every call that recurses on the host stack
+    /// (`call_rets`, the VM's `vm_call`) comes here first. The address of a
+    /// local stands for the stack pointer.
+    ///
+    /// This is not `cirka_diagnostics::stack`, which the compilers use: its
+    /// budget is a thread-local and half of the stack, and the check sits
+    /// in the call path of every function of a program, where a field
+    /// compared with an address is cheaper; the run also needs the margin
+    /// of [`stack_margin`] and a flag that tells the overflow from other
+    /// faults.
+    #[inline(always)]
+    fn check_stack(&mut self) -> R<()> {
+        let here = 0u8;
+        if (std::ptr::addr_of!(here) as usize) < self.stack_limit {
+            return self.stack_overflow();
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn stack_overflow(&mut self) -> R<()> {
+        self.overflow = true;
+        Err(Exit::Fault(Fault("stack overflow".into())))
+    }
+
+    /// What uncaught errors are written after: `<prog>` natively, `panic`
+    /// when the program has no name.
+    fn error_prefix(&self) -> &str {
+        self.prog_name.as_deref().unwrap_or("panic")
     }
 
     /// Ends the run because the program needs what only a native build
@@ -866,9 +1028,9 @@ impl<'m> Interp<'m> {
     }
 
     /// Runs `main` (no parameters, returns the exit code as i64).
-    pub fn run_main(mut self) -> Result<RunResult, String> {
+    pub fn run_main(mut self) -> Result<RunResult, RunError> {
         let r = match self.funcs.get("main") {
-            None => return Err("no `main` function".into()),
+            None => return Err(RunError::Internal("no `main` function".into())),
             Some(&i) => self.call(i, vec![]),
         };
         let mut orderly = true;
@@ -878,19 +1040,41 @@ impl<'m> Interp<'m> {
                 self.finish_children();
                 self.flush_err();
                 self.flush_out();
-                if let Some(msg) = self.unsupported.take() {
-                    return Err(msg);
+                // A streamed run has written its output out; a captured
+                // one still holds it.
+                let kept = self.io.is_none();
+                let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+                if self.overflow {
+                    return Err(RunError::StackOverflow {
+                        stdout: text(&self.out),
+                        stderr: text(&self.err),
+                    });
                 }
-                return Err(format!(
-                    "memory fault: {f}\nstdout so far:\n{}",
-                    String::from_utf8_lossy(&self.out)
-                ));
+                if let Some(msg) = self.unsupported.take() {
+                    return Err(RunError::Unsupported(msg));
+                }
+                if f == OUT_OF_MEMORY {
+                    return Err(RunError::OutOfMemory {
+                        stdout: text(&self.out),
+                        stderr: text(&self.err),
+                    });
+                }
+                if !is_memory_error(&f) {
+                    return Err(RunError::Internal(f));
+                }
+                return Err(RunError::Fault {
+                    what: f,
+                    stdout: kept.then(|| text(&self.out)),
+                    stderr: kept.then(|| text(&self.err)),
+                });
             }
         };
         if self.m.collect_cycles
             && (self.collect_cycles().is_err() || self.release_cycle_roots().is_err())
         {
-            return Err("memory fault in the cycle collector".into());
+            return Err(RunError::Internal(
+                "memory fault in the cycle collector".into(),
+            ));
         }
         let leaked = self.count_leaks();
         // What children wrote to the streams they inherit, and in a
@@ -936,8 +1120,8 @@ impl<'m> Interp<'m> {
             }
             Err(Exit::Panic(msg)) => {
                 *orderly = false;
-                self.err
-                    .extend_from_slice(format!("panic: {msg}\n").as_bytes());
+                let line = format!("{}: {msg}\n", self.error_prefix());
+                self.err.extend_from_slice(line.as_bytes());
                 Ok(1)
             }
             Err(Exit::Abort(e)) => {
@@ -967,8 +1151,8 @@ impl<'m> Interp<'m> {
         };
         let Some(hi) = hook else {
             let msg = self.exception_message(e).map_err(faulted)?;
-            self.err
-                .extend_from_slice(format!("panic: {msg}\n").as_bytes());
+            let line = format!("{}: {msg}\n", self.error_prefix());
+            self.err.extend_from_slice(line.as_bytes());
             self.drop_val(e).map_err(faulted)?;
             return Ok(1);
         };
@@ -1143,6 +1327,7 @@ impl<'m> Interp<'m> {
 
     /// Runs a function; it returns one value or several (FEAT-0065).
     fn call_rets(&mut self, fi: usize, args: Vec<Val>) -> R<Rets> {
+        self.check_stack()?;
         if let Some(img) = self.vm.clone() {
             return self.vm_enter(&img, fi, args);
         }
@@ -2174,7 +2359,8 @@ impl<'m> Interp<'m> {
             // errors (05-runtime.md §6.5).
             "cirka_report_error" => {
                 let b = message_text(self.bytes(a[0])?);
-                self.err.extend_from_slice(b"panic: ");
+                let prefix = format!("{}: ", self.error_prefix());
+                self.err.extend_from_slice(prefix.as_bytes());
                 self.err.extend_from_slice(&b);
                 self.err.push(b'\n');
                 Ok(unit)
@@ -2346,7 +2532,12 @@ impl<'m> Interp<'m> {
             }
             "cirka_prog_name" => {
                 // GHC's test binaries are named `prog` too.
-                let b = b"prog".to_vec();
+                let b = self
+                    .prog_name
+                    .as_deref()
+                    .unwrap_or("prog")
+                    .as_bytes()
+                    .to_vec();
                 Ok(Val::P(self.alloc(
                     kind::BYTES,
                     0,
@@ -2923,8 +3114,8 @@ impl Interp<'_> {
                     &cirka_core::CSig::scalars(&[crate::CTy::U64], crate::CTy::Ptr),
                     &[crate::ffi::Arg::I(b.len() as i64)],
                 ) {
-                    Ok(crate::ffi::Ret::I(p)) => p,
-                    _ => return fault("malloc failed"),
+                    Ok(crate::ffi::Ret::I(p)) if p != 0 => p,
+                    _ => return fault(OUT_OF_MEMORY),
                 };
                 for (i, x) in b.iter().enumerate() {
                     crate::ffi::mem_write(p + i as i64, 1, i64::from(*x)).or_else(fault)?;
@@ -3129,20 +3320,60 @@ pub fn execute<A: AsRef<[u8]> + Sync>(
     io: Io<'_>,
     fuel: u64,
 ) -> Result<RunResult, String> {
+    // The in-process runs of the tests do not read `CIRKA_STACK_SIZE`
+    // (a `.env` of a developer would change them): the default size.
+    execute_with_stack(m, mode, args, io, fuel, None, RUN_STACK).map_err(String::from)
+}
+
+/// [`execute`] with a typed error and the program's name (FEAT-0309):
+/// uncaught errors are written as `<prog_name>: <message>` and
+/// `getProgName` returns it, as a native program does with its file name;
+/// `None` keeps `panic: ` and `prog`. A program that recurses too deep
+/// ends with [`RunError::StackOverflow`] (the thread's stack is
+/// `CIRKA_STACK_SIZE`, default 1 GiB, of which all but 64 MiB, or a
+/// quarter of a small stack, may be used).
+pub fn execute_with<A: AsRef<[u8]> + Sync>(
+    m: &Module,
+    mode: RunMode,
+    args: &[A],
+    io: Io<'_>,
+    fuel: u64,
+    prog_name: Option<&str>,
+) -> Result<RunResult, RunError> {
+    execute_with_stack(m, mode, args, io, fuel, prog_name, run_stack_size())
+}
+
+/// [`execute_with`] on a thread whose stack has `stack` bytes (the default
+/// is `CIRKA_STACK_SIZE`, else 1 GiB): the program ends with a stack
+/// overflow when it has used all but [`stack_margin`] of it.
+pub fn execute_with_stack<A: AsRef<[u8]> + Sync>(
+    m: &Module,
+    mode: RunMode,
+    args: &[A],
+    io: Io<'_>,
+    fuel: u64,
+    prog_name: Option<&str>,
+    stack: usize,
+) -> Result<RunResult, RunError> {
     let prog = match mode {
-        RunMode::Fast => Some(crate::bytecode::compile(m)?),
+        RunMode::Fast => Some(crate::bytecode::compile(m).map_err(RunError::Internal)?),
         RunMode::Safe => None,
     };
-    load_libs(m)?;
+    load_libs(m).map_err(RunError::Library)?;
     let what = match mode {
         RunMode::Fast => "VM",
         RunMode::Safe => "interpreter",
     };
     std::thread::scope(|s| {
-        std::thread::Builder::new()
-            .stack_size(1 << 30)
+        let spawned = std::thread::Builder::new()
+            .stack_size(stack)
             .spawn_scoped(s, move || {
+                // The address of a local at the top of the stack.
+                let top = 0u8;
+                let top = std::ptr::addr_of!(top) as usize;
                 let mut it = Interp::new(m).with_args(args);
+                it.stack_limit = top.saturating_sub(stack - stack_margin(stack));
+                it.prog_name = prog_name.map(str::to_string);
                 match io {
                     Io::Captured(stdin) => it.stdin = stdin.to_vec(),
                     Io::Streamed(st) => {
@@ -3153,13 +3384,21 @@ pub fn execute<A: AsRef<[u8]> + Sync>(
                 }
                 it.fuel = fuel;
                 if let Some(p) = prog {
-                    vm::attach(&mut it, p)?;
+                    vm::attach(&mut it, p).map_err(RunError::Internal)?;
                 }
                 it.run_main()
-            })
-            .expect("spawn the thread of the run")
-            .join()
-            .unwrap_or_else(|_| Err(format!("{what} panicked")))
+            });
+        match spawned {
+            Ok(h) => h
+                .join()
+                .unwrap_or_else(|_| Err(RunError::Internal(format!("{what} panicked")))),
+            // The size may come from the user (`CIRKA_STACK_SIZE`): the
+            // host can refuse it.
+            Err(e) => Err(RunError::Thread(format!(
+                "cannot create the thread of the run (a stack of {stack} bytes, \
+                 `CIRKA_STACK_SIZE`): {e}"
+            ))),
+        }
     })
 }
 

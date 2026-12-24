@@ -162,7 +162,8 @@ fn main() -> ExitCode {
                     std::io::stderr().is_terminal(),
                 ],
             });
-            match cirka_mir::execute(&m, mode, prog_args.as_slice(), io, u64::MAX) {
+            // As `--interp`, the stack of the run follows CIRKA_STACK_SIZE.
+            match cirka_mir::execute_with(&m, mode, prog_args.as_slice(), io, u64::MAX, None) {
                 Ok(r) => ExitCode::from(r.exit_code as u8),
                 Err(e) => {
                     eprintln!("cirka-mir: {e}");
