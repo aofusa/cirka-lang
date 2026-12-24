@@ -43,6 +43,21 @@ printf '\xfe\xffEND\n' | ./q_show | od -c               # 入力の EN が出力
       バイト): `tests/cirkalang/run/v010/show_invalid_utf8` (v2。入力は `.stdin`)
 - [x] 修正: `lib/cirkalang/core/Prelude.cirka` の `utf8Len`・`utf8At` (と `utf8Tail`・`byteIn`・`utf8Bytes`)
 
+## 確認
+
+- CI: 期待出力を更新する run 51169062478 (74efac7・8d34bcd の上) で、cirkalang-run・cirkalang-rest・misc・unit・lint が成功した。
+  変わった期待出力は新しいテストの `.stdout` だけ (760 バイト、15 行)。その sha256 は、Python の `decode('utf-8', 'replace')` と
+  `show` の書き方から求めた値と一致した。試験の run 51172298421 (0be036e) では cirkalang-run (339 件が成功、失敗 0) と runtime が
+  成功した。aCHC のジョブは、変更が CirkaLang の Prelude だけなので走らせていない。
+- 独立したレビュー (読むだけ): 指摘なし。確かめたこと:
+  - 大きさを数える `shownSize` と書く `writeShown` が同じ `utf8Len` で進む (460 万のモデルの入力で確かめた)。
+  - 読み書きは範囲を検査する `BytesGet`・`BytesSet` になる。
+  - 1〜2 バイトのすべての入力と、3〜5 バイトの境界の並びで、Python と同じ出力になる。
+  - 正しい UTF-8 の出力は前と同じで、仕事は線形。
+  - テストは bb451a2 で失敗する。
+- 重大度は minor のまま。前のコードでも読み出しは範囲を検査するので、範囲の外は読まずに異常終了した (index out of bounds)。
+- 正しい UTF-8 の文字列の `show` の時間の前後の比較は、計算機が静かなときに Docker で測る (未計測)。
+
 ## メモ
 
 - Prelude で `utf8Len` と `utf8At` を使うのは `show` (`shownSize`・`writeShown`) だけ。`Data.String` の `chars` は
