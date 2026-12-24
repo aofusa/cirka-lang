@@ -5,18 +5,24 @@
 - マイルストーン: SX 共通基盤の拡張 (各トラックの必要に応じて)
 - 優先度: P2
 - 依存: FEAT-0052, FEAT-0045
-- 設計: [15-gpu-and-remote.md](../../design/15-gpu-and-remote.md)
+- 設計: [15-gpu-and-remote.md](../../design/15-gpu-and-remote.md) §3.2, [07-backend.md](../../design/07-backend.md) §6
 
 ## 概要
 
-Mach-O 出力とランタイムの POSIX 移植 (kqueue)。遠隔ホスト上でネイティブにビルドする。
+Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの POSIX 移植 (kqueue)。Phase 2C でクロスコンパイルに切り替えた
+(ADR-245): (1) Linux 上でのオブジェクトのクロスコンパイルと CI での確認 (第 1 段、本チケット)、(2) ランタイムの OS 層 (第 2 段、
+本チケット)、(3) Docker でのツールチェーンのクロスビルド (P2C-3)、(4) 遠隔ホストでの実行の確認 (P2C-4)。
 
 ## 作業内容
 
-- [ ] ターゲットトリプルの切り替え (ホストの CPU に合わせる)
-- [ ] ランタイムの OS 抽象化層
+- [x] ターゲットの表 (`cirka-codegen-llvm` の `target.rs`、ADR-242) と `--target=<triple>` / `--target <triple>` (`CIRKA_TARGET` より優先)
+- [x] IR の `target datalayout` と `target triple` (既定のターゲットの IR は変えない)
+- [x] Mach-O のオブジェクトのクロスコンパイル (x86-64・AArch64) と CI でのヘッダの確認 (`tests/targets.rs`)
+- [x] AArch64 の `tailcc` の引数のレジスタ (ADR-243)、生成できない機能の診断 (ADR-244)
+- [ ] ランタイムの OS 抽象化層 (`sys/{linux,macos,windows}`、第 2 段)
 - [ ] kqueue
-- [ ] 遠隔でのテスト実行
+- [ ] Docker でのツールチェーンのクロスビルドとリンク (P2C-3)
+- [ ] 遠隔でのテスト実行 (P2C-4)
 
 ## 受け入れ条件
 
@@ -25,3 +31,26 @@ Mach-O 出力とランタイムの POSIX 移植 (kqueue)。遠隔ホスト上で
 
 ## メモ
 
+### 第 1 段: オブジェクトのクロスコンパイル (2026-12-24、P2C-2 の 1 回目)
+
+- ターゲットの表は 4 つ: x86_64-unknown-linux-gnu (既定)・x86_64-apple-darwin・aarch64-apple-darwin・x86_64-pc-windows-msvc。
+  データレイアウトは LLVM の `llvm/lib/TargetParser/TargetDataLayout.cpp` から写し、`tests/targets.rs` の
+  `data_layouts_are_those_of_clang` が clang の出力と比べる。
+- 既定のターゲットの IR はバイト単位で変えない (単体テスト `linux_ir_is_unchanged`)。x86_64-apple-darwin の IR は先頭の 2 行のほかは
+  Linux と同じ (`intel_macos_code_is_that_of_linux`)。
+- x86_64-apple-darwin は System V なので、Linux で生成できるものはすべて生成できる (CI の掃引で拒否 0 件を確かめる)。
+- aarch64-apple-darwin の制限 (診断で止める):
+  - C の構造体・共用体の値渡しと値返し (FFI は System V の分類で下ろしている。AAPCS64 では HFA、16 バイトを超えるものの参照渡し、
+    `sret` の X8 が違う)。
+  - C のコールバック (ランタイムのスタブは R10 で環境を渡す。AArch64 の `nest` のレジスタ X18 は Apple が予約している)。
+- Apple の AArch64 では、小さな整数の引数を呼ぶ側が 32 ビットに拡張する。`signext`/`zeroext` は System V と同じく付ける。
+- TLS の宣言 (`@cirka_tls_block`、`localexec`) は変えていない。Mach-O でもオブジェクトにはなる (LLVM が TLV に下ろす) が、
+  リンクには第 2 段のランタイムが要る。既定以外のターゲットのリンクは誤りにした (`pipeline::check_linkable`)。
+- `cirka-bindgen` は C ヘッダをホスト (Linux) の型の大きさで読む。macOS では `long` も 64 ビットなので差はないが、
+  ターゲットを渡すのは第 2 段以降。
+- キャッシュのキー: これまでターゲットはキー (`cache.rs::key_text`) になかった。IR はコード生成の固定のトリプルで、`CIRKA_TARGET` は
+  キャッシュの後 (リンク) でしか読まれなかったので、潜在的な不具合ではなかった。この作業で IR がターゲットを名指すようになったため、
+  `Options::target` と `CIRKA_TARGET` の値をキーに入れた。
+- CI の掃引 (`run_tests_compile_to_objects_for_each_target`) は、`tests/cirkalang/run`・`tests/achc/run`・`tests/core/run` の各プログラムの
+  MIR を一度作り、ターゲットごとに `emit_for` の IR を `clang --target=<triple> -Wno-override-module -O1 -c` でオブジェクトにする。
+  件数 (オブジェクト・拒否) は CI のログの `[targets-sweep]` の行に出る。

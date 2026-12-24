@@ -58,16 +58,26 @@ API と規則の詳細は [spec-v0.0.6.md](cirkalang/spec-v0.0.6.md) §3。
 
 ### 3.2 前提: ターゲットの移植
 
-aCHC / CirkaLang は x86_64 Linux 向けのコードしか生成しないため、GUI を遠隔で検証するには対象 OS への移植が必要になる。
+aCHC / CirkaLang のランタイムは x86_64 Linux でしか動かないため、GUI を遠隔で検証するには対象 OS への移植が必要になる。
+コード生成は `--target` で macOS と Windows のオブジェクトを出せる ([07-backend.md](07-backend.md) §6、ADR-242)。
 
 | 対象 | 必要な作業 | チケット |
 |------|------------|----------|
 | macOS | Mach-O 出力・ターゲットトリプル (ホストの CPU に合わせる)、ランタイムの POSIX 移植 (`mmap`・pthread はそのまま、epoll の代わりに kqueue)、Vulkan は MoltenVK (Vulkan SDK) | FEAT-0053 |
 | Windows | PE/COFF 出力 (x86_64-pc-windows-msvc を第一候補)、ランタイムの Win32 移植 (`VirtualAlloc`・スレッド・コンソール I/O・スタックサイズ)、アンワインドは SEH (当面 abort) | FEAT-0054 |
 
-- **ビルドは遠隔ホスト上でネイティブに行う** (ソースを同期し、遠隔ホストの Rust と clang/LLVM でコンパイラとランタイムをビルドする)。
-  macOS 向けの Docker からのクロスビルドは SDK とリンカの問題で現実的でないため。
-- 遠隔ホストに必要なもの: Rust、clang/LLVM、Vulkan SDK (macOS は MoltenVK を含む)、GLFW (ウィンドウ作成)。
+- **移植はクロスコンパイルで進める** (Phase 2C、ADR-245)。遠隔ホストでのネイティブのビルドはやめ、遠隔ホストは実行の確認だけに使う。
+  1. **Linux 上でのオブジェクトのクロスコンパイル** (FEAT-0053・FEAT-0054 の第 1 段): `cirka build --emit=llvm --target=<triple>` (`achc` も同じ) で
+     対象の LLVM IR を書き、`clang --target=<triple> -c` でオブジェクトにする。CI (`tests/targets.rs`) が run テストのプログラムで
+     Mach-O (x86-64・AArch64) と COFF (x86-64) のオブジェクトを作り、ヘッダを確かめる。まだ生成できない機能 (System V 以外での
+     C の構造体の値渡し、AArch64 でのコールバック、Windows での例外の捕捉) は診断で止める。既定以外のターゲットのリンクは、
+     ランタイムの移植まで誤りにする。
+  2. **ランタイムの OS 層** (同じチケットの第 2 段): `sys/{linux,macos,windows}` に分け、TLS・コールバックのスタブ・スタックの切り替え・
+     イベントループ (kqueue、IOCP または `WSAPoll`) を移植する。ライブラリ向けの TLS の取り決め (FEAT-1040 の作業) の後に行う。
+  3. **Docker でのツールチェーンのクロスビルド** (P2C-3): ランタイムとリンクに要るもの (SDK・リンカ) を Docker で用意する。詳細はその作業で書く。
+  4. **遠隔ホストでの実行の確認** (P2C-4、`scripts/remote.sh`): クロスビルドした実行ファイルを送って動かす。
+- 遠隔ホストに必要なもの: Vulkan SDK (macOS は MoltenVK を含む)、GLFW (ウィンドウ作成)。Rust と clang/LLVM は、クロスビルドが揃うまでの
+  確認に使う場合だけ要る。
 
 ### 3.3 手順 (`scripts/remote.sh`、FEAT-0052)
 

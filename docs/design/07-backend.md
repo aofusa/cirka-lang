@@ -111,3 +111,47 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module out.ll -lm <runtime
 ## 5. デバッグ情報
 
 第一段階後半で DWARF の行情報を出力する (`-g`)。MIR の各命令は Core/ソースの `Span` を保持しているため、それを `!dbg` に変換する。
+
+## 6. ターゲット (FEAT-0053、FEAT-0054、ADR-242〜244)
+
+コード生成が知るターゲットは、`cirka-codegen-llvm` の `target.rs` の表 1 か所にまとめる。ドライバ (`--target`・`CIRKA_TARGET`)、
+コード生成、テストはこの表を読む。
+
+| トリプル | オブジェクト | OS / CPU | C の呼び出し規約 | 実行ファイル / 静的 / 動的ライブラリの名前 |
+|----------|--------------|----------|------------------|--------------------------------------------|
+| `x86_64-unknown-linux-gnu` (既定) | ELF | Linux / x86-64 | x86-64 System V | `a` / `liba.a` / `liba.so` |
+| `x86_64-apple-darwin` | Mach-O | macOS / x86-64 | x86-64 System V | `a` / `liba.a` / `liba.dylib` |
+| `aarch64-apple-darwin` | Mach-O | macOS / AArch64 | Apple の AArch64 (AAPCS64 の変形) | `a` / `liba.a` / `liba.dylib` |
+| `x86_64-pc-windows-msvc` | COFF | Windows / x86-64 | Microsoft x64 | `a.exe` / `a.lib` / `a.dll` |
+
+- 選び方: `--target=<triple>` (または `--target <triple>`) が `CIRKA_TARGET` より優先し、どちらもなければ既定のトリプル。表にない
+  トリプルは、使えるトリプルを並べた誤りにする (`CIRKA_TARGET` の誤りも同じ)。ターゲットは `pipeline::Options::target` に持ち、
+  コンパイルのキャッシュのキー (`cache.rs::key_text`) にも入れる (IR がターゲットを名指すため)。
+- IR の先頭: 既定のターゲットは、これまでどおり `target triple` の 1 行だけを出す (データレイアウトは clang が与える)。生成する
+  テキストはターゲットの導入の前とバイト単位で同じで、単体テストが確かめる。ほかのターゲットは `target datalayout` と
+  `target triple` を出す。clang は IR のデータレイアウトが自分のものと違えばエラーにするので、表の誤りはコンパイルで分かる。
+- データレイアウトは LLVM の `llvm/lib/TargetParser/TargetDataLayout.cpp` (`computeX86DataLayout`・`computeAArch64DataLayout`)
+  のもの。`tests/targets.rs` が `clang --target=<triple> -S -emit-llvm -x c /dev/null -o -` の出力と比べる。
+- 確かめた点:
+  - 節の名前: 生成コードは節を名指さない。`hot` 属性の置き場所 (ELF の `.text.hot.`) は LLVM がオブジェクトの形式ごとに決める。
+  - `hidden`: 宣言は `@cirka_tls_block` だけ。COFF には可視性がなく、LLVM は無視する。TLS の宣言 (`localexec`) は変えない。
+    Mach-O と COFF でもオブジェクトにはなる (Mach-O は TLV、COFF は `_tls_index` の方式に LLVM が下ろす) が、リンクには移植した
+    ランタイムが要る。
+  - `tailcc` の引数のレジスタ (アンワインドのモードで、レジスタに乗らない引数をスレッドの領域 `@cirka.xargs` に置く、BUG-0065):
+    ターゲットごとに数える (ADR-243)。System V は整数 6・浮動小数点 8、AArch64 は 8・8、Microsoft x64 は型によらず位置で 4 つ。
+    メモリに返す結果のアドレスは 1 つ数える (AArch64 では X8 に渡るので、数え過ぎで安全側)。
+  - C の小さな整数 (`i8`・`i16`): System V と Apple の AArch64 は `signext`/`zeroext` を付ける。Microsoft x64 では付けない
+    (呼ばれた側の結果の上位ビットは不定。結果は生成コードが自分で拡張する)。
+- まだ正しく生成できない機能は、誤ったコードにせずに、ターゲットと機能を名指す診断で止める (`check_target`、ADR-244):
+  - System V 以外 (Microsoft x64・Apple の AArch64) での、C の構造体・共用体の値渡しと値返し。FFI は System V の分類
+    (レジスタに分ける・`byval`・`sret`) で下ろしており、Microsoft x64 (8 バイトを超えるものは参照渡し) と AAPCS64 (HFA・16 バイトを
+    超えるものは参照渡し・`sret` は X8) では違う。
+  - AArch64 での C のコールバック。ランタイムのコールバックのスタブは環境を R10 (x86-64 の `nest` のレジスタ) で渡す。AArch64 の
+    `nest` のレジスタは X18 で、Apple のプラットフォームが予約している。
+  - Windows での例外の捕捉 (アンワインドのモード: `catch`、または `--unwind`)。ランタイムは Itanium の ABI
+    (`_Unwind_RaiseException`) で巻き戻し、SEH には対応していない。捕捉しない例外 (中断) はそのまま使える。
+- リンク: 既定のターゲット以外のリンクは、ランタイムが移植されるまで、ターゲットを名指す誤りにする (`pipeline::check_linkable`)。
+  `--emit=llvm` で IR を書き、`clang --target=<triple> -c` でオブジェクトにできる。CI (`tests/targets.rs`) は、`tests/cirkalang/run`・
+  `tests/achc/run`・`tests/core/run` のプログラムを各ターゲットの IR にし、オブジェクトにして、ヘッダの形式と CPU を確かめる。
+- 移植は 3 段階で進める ([15-gpu-and-remote.md](15-gpu-and-remote.md) §3.2): (1) Linux 上でのオブジェクトのクロスコンパイル (本節)、
+  (2) ランタイムの OS 層 (`sys/{linux,macos,windows}`) と Docker でのツールチェーンのクロスビルド、(3) 遠隔ホストでの実行の確認。
