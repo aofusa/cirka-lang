@@ -16,7 +16,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | 共通基盤 | M1 バックエンド基盤 | 7 / 7 |
 | 共通基盤 | M2 Perceus | 3 / 3 |
 | 共通基盤 | M3 共通 Core と Core→MIR | 4 / 4 |
-| 共通基盤 | SX 共通基盤の拡張 (各トラックの必要に応じて) | 82 / 100 |
+| 共通基盤 | SX 共通基盤の拡張 (各トラックの必要に応じて) | 82 / 102 |
 | aCHC | H1 Haskell 最小フロントエンド | 6 / 6 |
 | aCHC | H2 Haskell 実用化 (スコープ縮小版) | 10 / 10 |
 | aCHC | H3 所有権拡張 (.chs) | 10 / 10 |
@@ -32,7 +32,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | CirkaLang | CirkaLang v0.0.6 Vulkan compute・数値計算 | 8 / 8 |
 | CirkaLang | CirkaLang v0.0.7 効果・能力・セッション型 | 4 / 4 |
 | CirkaLang | CX 遠隔環境での GUI 検証 (任意) | 0 / 1 |
-| 第二段階 | P2 第二段階 (CirkaLang v0.1.0 以降) | 8 / 12 |
+| 第二段階 | P2 第二段階 (CirkaLang v0.1.0 以降) | 8 / 13 |
 
 ## 共通基盤
 
@@ -91,9 +91,9 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0049](features/FEAT-0049-region-arena.md) | リージョン用アリーナのランタイム | done | P2 | 0031 |
 | [FEAT-0050](features/FEAT-0050-smt-infra.md) | SMT 連携基盤 (cirka-smt) | done | P1 | 0005 |
 | [FEAT-0051](features/FEAT-0051-allocator-tuning.md) | アロケータの改善 | todo | P2 | 0043 |
-| [FEAT-0052](features/FEAT-0052-remote-scripts.md) | 遠隔検証スクリプト (scripts/remote.sh) | todo | P2 | 0002 |
-| [FEAT-0053](features/FEAT-0053-target-macos.md) | macOS ターゲットへの移植 | todo | P2 | 0052, 0045 |
-| [FEAT-0054](features/FEAT-0054-target-windows.md) | Windows ターゲットへの移植 | todo | P2 | 0052, 0045 |
+| [FEAT-0052](features/FEAT-0052-remote-scripts.md) | 遠隔検証スクリプト (scripts/remote.sh) | in-progress | P2 | 0002 |
+| [FEAT-0053](features/FEAT-0053-target-macos.md) | macOS ターゲットへの移植 | in-progress | P2 | 0052, 0045 |
+| [FEAT-0054](features/FEAT-0054-target-windows.md) | Windows ターゲットへの移植 | in-progress | P2 | 0052, 0045 |
 | [FEAT-0055](features/FEAT-0055-list-fusion.md) | リスト融合 (foldr/build) | todo | P2 | 0112 |
 | [FEAT-0056](features/FEAT-0056-ww-call-by-value-local.md) | worker/wrapper の拡張 (値渡しの引数・局所関数) | done | P1 | 0041 |
 | [FEAT-0057](features/FEAT-0057-io-result-unboxing.md) | IO の結果の unboxing (bind を通る値の箱を消す) | done | P2 | BUG-0011 |
@@ -179,6 +179,8 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1037](features/FEAT-1037-ci-lint-first.md) | CI の書式と clippy を先に検査し、失敗を早く止める | in-progress | P1 | 1036 |
 | [FEAT-1038](features/FEAT-1038-vm-own-heap.md) | VM 専用のヒープと型のないレジスタで、参照インタプリタの 10 倍を目指す | todo | P2 | 1035 |
 | [FEAT-1039](features/FEAT-1039-vm-remaining-cases.md) | ビルドなしの実行で残る `tests/mir/` の 5 件 (スレッド・イベントループ・`Std.Net`・深い相互の末尾呼び出し) | todo | P2 | 1035, 0309 |
+| [FEAT-1040](features/FEAT-1040-library-outputs-and-pic-runtime.md) | ライブラリの出力 (`--emit=obj\|staticlib\|cdylib`)・PIC のランタイム・ランタイムの初期化と終了の C API | in-progress | P1 | 0047, 1026 |
+| [FEAT-1041](features/FEAT-1041-bidirectional-ffi-examples.md) | 双方向 FFI のサンプル (`examples/ffi/`) と自動テスト、C との呼び出しの費用の計測 | todo | P1 | 1040, 0313 |
 
 
 ## aCHC
@@ -377,6 +379,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0310](features/FEAT-0310-cirkalang-lint.md) | CirkaLang の Linter (`cirkalang-lint` と `cirka lint`) | done | P1 | 0307 |
 | [FEAT-0311](features/FEAT-0311-cirkalang-lsp.md) | CirkaLang の Language Server (`cirkalang-lsp` と `cirka lsp`) | done | P1 | 0307, 0310 |
 | [FEAT-0312](features/FEAT-0312-per-module-checking-cache.md) | モジュールごとの検査とモジュールごとのコンパイルのキャッシュ | todo | P2 | 0309 |
+| [FEAT-0313](features/FEAT-0313-cl-export-c-functions.md) | CirkaLang の `export "C" fn` (C から呼べる関数)・C の ABI の検査・C ヘッダの生成 | todo | P1 | 1040, 0307 |
 
 ## バグチケット
 
