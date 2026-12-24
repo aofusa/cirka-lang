@@ -644,6 +644,7 @@ extern "C" fn main_thread(_arg: *mut c_void) -> *mut c_void {
     unsafe {
         let t = &mut *tls::tls();
         t.id = 1;
+        t.runtime_thread = 1;
         t.stack_hi = &local as *const u8 as usize;
         t.stack_lo = t.stack_hi.saturating_sub(STARTUP.get().stack_size);
         sys::pthread_sigmask(

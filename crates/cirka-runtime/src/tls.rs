@@ -77,6 +77,11 @@ pub struct Tls {
     pub os: [i64; 6],
     /// The exception being raised and the pending one (FEAT-0040).
     pub exc: crate::exception::ExcState,
+    /// 1 on a thread the runtime started (the thread running `main`, a
+    /// `spawn` thread, a pool worker), 0 on a host's thread (a library's
+    /// `cirka_rt_init` and `cirka_rt_shutdown` refuse such threads,
+    /// ADR-238). Last: the generated code does not read it.
+    pub runtime_thread: u64,
 }
 
 const TLS_SIZE: usize = core::mem::size_of::<Tls>();

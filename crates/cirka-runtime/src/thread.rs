@@ -199,6 +199,7 @@ pub(crate) unsafe fn enter_thread(id: u64, stack: usize, local: *const u8) -> *m
     unsafe {
         let t = &mut *tls::tls();
         t.id = id;
+        t.runtime_thread = 1;
         t.stack_hi = local as usize;
         t.stack_lo = t.stack_hi.saturating_sub(stack);
         crate::start::install_alt_stack()

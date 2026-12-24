@@ -7,9 +7,10 @@
 //! - Both are reference counted and thread-safe: the first init sets the
 //!   runtime up, the last shutdown tears it down, and init may start it
 //!   again afterwards, any number of times. A shutdown without an init is
-//!   a no-op that returns [`NOT_INITIALIZED`]; one on a thread the runtime
-//!   started (a C callback on a Cirka thread or a pool worker) a no-op
-//!   that returns [`ON_RUNTIME_THREAD`].
+//!   a no-op that returns [`NOT_INITIALIZED`]. On a thread the runtime
+//!   started (a C callback on a Cirka thread or a pool worker), both are
+//!   no-ops that return [`ON_RUNTIME_THREAD`]: such a thread already runs
+//!   inside an initialized runtime.
 //! - The set-up makes the process multithreaded at once (`become_mt`):
 //!   the host may call Cirka code from any of its threads, which the
 //!   runtime cannot see being created. A host thread calls Cirka code only
@@ -61,8 +62,14 @@ impl Lifecycle {
         }
     }
 
-    /// One more user; the first runs `setup`. Returns [`OK`].
-    pub(crate) fn init(&self, setup: impl FnOnce()) -> c_int {
+    /// One more user; the first runs `setup`. Returns [`OK`], or
+    /// [`ON_RUNTIME_THREAD`] without doing anything on a thread the
+    /// runtime started (`runtime_thread`): it already runs inside an
+    /// initialized runtime, and its shutdown could not end the use.
+    pub(crate) fn init(&self, runtime_thread: bool, setup: impl FnOnce()) -> c_int {
+        if runtime_thread {
+            return ON_RUNTIME_THREAD;
+        }
         let _g = self.lock.lock();
         // SAFETY: the count under the lock.
         let n = unsafe { self.count.get() };
@@ -74,9 +81,15 @@ impl Lifecycle {
     }
 
     /// One user fewer; the last runs `teardown` and returns its result.
-    /// Returns [`OK`], or [`NOT_INITIALIZED`] without doing anything when
-    /// there is no user.
-    pub(crate) fn shutdown(&self, teardown: impl FnOnce() -> c_int) -> c_int {
+    /// Returns [`OK`], or without doing anything [`ON_RUNTIME_THREAD`] on
+    /// a thread the runtime started (`runtime_thread`: it is counted in
+    /// `thread::running` and runs on the runtime's state, so it cannot
+    /// tear the runtime down) and [`NOT_INITIALIZED`] when there is no
+    /// user.
+    pub(crate) fn shutdown(&self, runtime_thread: bool, teardown: impl FnOnce() -> c_int) -> c_int {
+        if runtime_thread {
+            return ON_RUNTIME_THREAD;
+        }
         let _g = self.lock.lock();
         // SAFETY: the count under the lock.
         let n = unsafe { self.count.get() };
@@ -114,11 +127,12 @@ unsafe extern "C" {
     fn cirka_module_init();
 }
 
-/// Starts using the runtime (the first call sets it up). Returns [`OK`].
+/// Starts using the runtime (the first call sets it up). Returns [`OK`],
+/// or [`ON_RUNTIME_THREAD`].
 #[cfg(cirka_lib)]
 #[unsafe(no_mangle)]
 pub extern "C" fn cirka_rt_init() -> c_int {
-    RUNTIME.init(setup)
+    RUNTIME.init(on_runtime_thread(), setup)
 }
 
 /// Stops using the runtime (the last call tears it down and returns).
@@ -127,21 +141,16 @@ pub extern "C" fn cirka_rt_init() -> c_int {
 #[cfg(cirka_lib)]
 #[unsafe(no_mangle)]
 pub extern "C" fn cirka_rt_shutdown() -> c_int {
-    // A thread the runtime started is counted in `thread::running` and
-    // runs on the runtime's state: it cannot tear the runtime down.
-    if on_runtime_thread() {
-        return ON_RUNTIME_THREAD;
-    }
-    RUNTIME.shutdown(teardown)
+    RUNTIME.shutdown(on_runtime_thread(), teardown)
 }
 
 /// Whether the calling thread is one the runtime started (`spawn`, the
-/// thread pool): those set their stack bounds (`thread::enter_thread`),
-/// which a host thread's block leaves at 0 (05-runtime.md §9.2).
+/// thread pool): `Tls::runtime_thread`, which a host thread's block
+/// leaves at 0.
 #[cfg(cirka_lib)]
 fn on_runtime_thread() -> bool {
     // SAFETY: the calling thread's own block.
-    unsafe { (*crate::tls::tls()).stack_lo != 0 }
+    unsafe { (*crate::tls::tls()).runtime_thread != 0 }
 }
 
 /// The set-up of the first init: multithreaded from the start (a host
@@ -228,19 +237,19 @@ mod tests {
             downs.set(downs.get() + 1);
             OK
         };
-        assert_eq!(l.shutdown(down), NOT_INITIALIZED);
+        assert_eq!(l.shutdown(false, down), NOT_INITIALIZED);
         assert_eq!(downs.get(), 0);
         for cycle in 1..=3 {
-            assert_eq!(l.init(up), 0);
-            assert_eq!(l.init(up), 0);
-            assert_eq!(l.init(up), 0);
+            assert_eq!(l.init(false, up), 0);
+            assert_eq!(l.init(false, up), 0);
+            assert_eq!(l.init(false, up), 0);
             assert_eq!((ups.get(), l.count()), (cycle, 3));
-            assert_eq!(l.shutdown(down), 0);
-            assert_eq!(l.shutdown(down), 0);
+            assert_eq!(l.shutdown(false, down), 0);
+            assert_eq!(l.shutdown(false, down), 0);
             assert_eq!((downs.get(), l.count()), (cycle - 1, 1));
-            assert_eq!(l.shutdown(down), 0);
+            assert_eq!(l.shutdown(false, down), 0);
             assert_eq!((downs.get(), l.count()), (cycle, 0));
-            assert_eq!(l.shutdown(down), NOT_INITIALIZED);
+            assert_eq!(l.shutdown(false, down), NOT_INITIALIZED);
             assert_eq!((ups.get(), downs.get()), (cycle, cycle));
         }
     }
@@ -253,15 +262,40 @@ mod tests {
         let l = Lifecycle::new();
         let ups = Cell::new(0);
         let up = || ups.set(ups.get() + 1);
-        assert_eq!(l.init(up), OK);
-        assert_eq!(l.init(up), OK);
-        assert_eq!(l.shutdown(|| -> i32 { unreachable!() }), OK);
-        assert_eq!(l.shutdown(|| THREADS_RUNNING), THREADS_RUNNING);
+        assert_eq!(l.init(false, up), OK);
+        assert_eq!(l.init(false, up), OK);
+        assert_eq!(l.shutdown(false, || -> i32 { unreachable!() }), OK);
+        assert_eq!(l.shutdown(false, || THREADS_RUNNING), THREADS_RUNNING);
         assert_eq!(l.count(), 0);
-        assert_eq!(l.shutdown(|| OK), NOT_INITIALIZED);
-        assert_eq!(l.init(up), OK);
+        assert_eq!(l.shutdown(false, || OK), NOT_INITIALIZED);
+        assert_eq!(l.init(false, up), OK);
         assert_eq!(ups.get(), 2);
-        assert_eq!(l.shutdown(|| OK), OK);
+        assert_eq!(l.shutdown(false, || OK), OK);
+    }
+
+    /// On a thread the runtime started, init and shutdown do nothing and
+    /// return [`ON_RUNTIME_THREAD`], whatever the count: a pair of them
+    /// there leaves the host's count as it was.
+    #[test]
+    fn runtime_threads_neither_init_nor_shut_down() {
+        let l = Lifecycle::new();
+        let ups = Cell::new(0);
+        let up = || ups.set(ups.get() + 1);
+        let never = || -> i32 { unreachable!() };
+        assert_eq!(l.init(true, || unreachable!()), ON_RUNTIME_THREAD);
+        assert_eq!(l.shutdown(true, never), ON_RUNTIME_THREAD);
+        assert_eq!((l.count(), ups.get()), (0, 0));
+        assert_eq!(l.init(false, up), OK);
+        for _ in 0..3 {
+            assert_eq!(l.init(true, up), ON_RUNTIME_THREAD);
+            assert_eq!(l.shutdown(true, never), ON_RUNTIME_THREAD);
+        }
+        assert_eq!((l.count(), ups.get()), (1, 1));
+        assert_eq!(l.shutdown(false, || THREADS_RUNNING), THREADS_RUNNING);
+        // After a shutdown that left Cirka threads running, one of them
+        // does not set the runtime up again.
+        assert_eq!(l.init(true, || unreachable!()), ON_RUNTIME_THREAD);
+        assert_eq!((l.count(), ups.get()), (0, 1));
     }
 
     /// The codes of `include/cirka_lib.h` are those of this module.
@@ -282,7 +316,7 @@ mod tests {
                 .split_whitespace()
                 .last()
                 .unwrap()
-                .trim_matches(|c| c == '(' || c == ')')
+                .trim_matches(['(', ')'])
                 .parse()
                 .unwrap();
             assert_eq!(n, v, "{name}");
@@ -311,9 +345,9 @@ mod tests {
             for _ in 0..8 {
                 s.spawn(move || {
                     for _ in 0..500 {
-                        assert_eq!(L.init(up), 0);
+                        assert_eq!(L.init(false, up), 0);
                         assert!(UP.load(Ordering::SeqCst), "used before the set-up");
-                        assert_eq!(L.shutdown(down), 0);
+                        assert_eq!(L.shutdown(false, down), 0);
                     }
                 });
             }

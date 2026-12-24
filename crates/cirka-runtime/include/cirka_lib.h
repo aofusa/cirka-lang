@@ -14,8 +14,10 @@ extern "C" {
 #define CIRKA_RT_OK 0
 /* A shutdown without an init: nothing done. */
 #define CIRKA_RT_NOT_INITIALIZED (-1)
-/* A shutdown on a thread the Cirka runtime started (a C callback on a
- * Cirka thread or a pool worker): nothing done. */
+/* An init or a shutdown on a thread the Cirka runtime started (a C
+ * callback on a Cirka thread or a pool worker): nothing done, the count
+ * unchanged. Such a thread already runs inside an initialized runtime and
+ * needs neither. */
 #define CIRKA_RT_ON_RUNTIME_THREAD (-2)
 /* The last shutdown while threads the Cirka code started still run: the
  * runtime counts as shut down and the output is flushed, but the thread
@@ -27,7 +29,8 @@ extern "C" {
  * counted and thread-safe: match every call with one cirka_rt_shutdown.
  * A thread calls Cirka code only after an init that happens before it;
  * calling cirka_rt_init itself suffices. Cirka code runs on the caller's
- * stack, and the runtime installs no signal handler. Returns CIRKA_RT_OK. */
+ * stack, and the runtime installs no signal handler. Returns CIRKA_RT_OK,
+ * or CIRKA_RT_ON_RUNTIME_THREAD. */
 int cirka_rt_init(void);
 
 /* Stops using the Cirka runtime. The last call (the count back to 0)
