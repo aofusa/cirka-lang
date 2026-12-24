@@ -76,6 +76,7 @@ SHARDS = {
             "test achc_compat",
             "test bench",
             "test bindgen",
+            "test remote_script",
         ],
     ),
 }

@@ -74,3 +74,7 @@ path = "bindgen.rs"
 [[test]]
 name = "guide"
 path = "guide.rs"
+
+[[test]]
+name = "remote_script"
+path = "remote_script.rs"

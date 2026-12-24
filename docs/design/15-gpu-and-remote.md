@@ -72,16 +72,57 @@ aCHC / CirkaLang は x86_64 Linux 向けのコードしか生成しないため�
 ### 3.3 手順 (`scripts/remote.sh`、FEAT-0052)
 
 ```
-scripts/remote.sh <mac|win> check   # 接続と前提ツールの確認
-scripts/remote.sh <mac|win> sync    # git 管理下のファイルだけを作業ディレクトリへ同期 (.env・target は送らない)
-scripts/remote.sh <mac|win> build   # 遠隔でビルド
-scripts/remote.sh <mac|win> run <sample>   # 遠隔でサンプルを実行
-scripts/remote.sh <mac|win> fetch   # ログ・画像を docs/artifacts/remote/<mac|win>/ に回収
+scripts/remote.sh [--dry-run] <mac|win> check              # 接続・ツールの版・作業ディレクトリの空き (何も変えない)
+scripts/remote.sh [--dry-run] <mac|win> sync               # git 管理下のファイルだけを作業ディレクトリへ同期
+scripts/remote.sh [--dry-run] <mac|win> build [cargo の引数]  # 遠隔で cargo build (既定は --workspace)
+scripts/remote.sh [--dry-run] <mac|win> run <コマンド...>    # 作業ディレクトリの中でコマンドを実行
+scripts/remote.sh [--dry-run] <mac|win> fetch              # ログ・画像を docs/artifacts/remote/<mac|win>/ に回収
 ```
 
-- スクリプトは `.env` から接続先と作業ディレクトリを読む。ホスト側 (`~/.ssh/config` の別名と鍵) で実行する (コンテナ内からではない)。
-- 同期は macOS では `rsync`、Windows では OpenSSH の `scp` + `tar` を使う (Windows には rsync がない場合が多い)。
-- 作業ディレクトリの外は変更しない。遠隔での削除は作業ディレクトリ内に限る。
+- ホスト側 (`~/.ssh/config` の別名と鍵があるところ) で実行する。コンテナ内からではない。bash で書かれ、`set -euo pipefail` で動く。
+- 接続先と作業ディレクトリは `scripts/env.sh` を通して `.env` の `CIRKA_REMOTE_*` から読む。すでに環境にある値が優先される。
+  テスト用に `CIRKA_ENV_FILE=<ファイル>` で `.env` の代わりに読むファイルを指せる (`.env.sample` に書いてある)。
+  指したファイルが無ければエラーにする。
+- 選んだ側の `HOST` か `WORKDIR` が空なら、`skip: CIRKA_REMOTE_MAC_HOST is empty` のように 1 行だけ出して終了コード 0 で終わる (何も呼ばない)。
+- エラーの文言に変数の値は出さない (側の名前と変数名だけ)。`--dry-run` は ssh・rsync・scp の各コマンドを実行せずに表示する
+  (端末への表示なので値が出る。CI のテストは偽の値を使う)。
+- 終了コードは、成功・スキップが 0、失敗が 1、使い方の誤りが 2。
+- `ssh` と `scp` は `-o BatchMode=yes -o ConnectTimeout=15` で呼ぶ (パスフレーズの入力で止まらない。鍵は ssh-agent か鍵なしで使えること)。
+
+#### 作業ディレクトリ (`WORKDIR`) の規則
+
+- 形は `~/<dir>[/<dir>...]` (または先頭の `~/` なしの相対パス)。**遠隔のホームからの相対パス**で、ssh・scp はホームで始まるので、`~/` を外してそのまま使う。
+  `~` はこちらで展開しない。
+- 次は拒否する (終了コード 1、何も呼ばない): 空 (これはスキップ)・`/`・`~`・`~/`、絶対パス (ホームの外)、`~user/`、
+  `.` と `..` の要素、空の要素 (`//`)、`-` で始まる要素、ホーム直下の隠しディレクトリ (`~/.ssh` など)、
+  英数字・`.`・`_`・`-`・`/` 以外の文字 (空白・改行・引用符・`$`・バッククォート・`;`・`&`・`|`・`*`・`\`・ドライブ文字の `:` など)。
+- 遠隔のパスは `WORKDIR` + 固定の相対名 (`_remote/`、`cirka-sync.tar`) だけで作る。遠隔のコマンドの引数は引用符で囲み (macOS は `'...'`、Windows は `"..."`)、
+  cmd.exe に安全に渡せない文字 (`"`・`%`・`!`・`^`・改行) を含む引数は拒否する。
+- 削除は、作業ディレクトリの中の固定の名前 (Windows の同期の `cirka-sync.tar`) だけ。計算したパスに `rm -rf` しない。
+  ホスト名 (`HOST`) も、`-` で始まるものや英数字・`.`・`_`・`@`・`-` 以外を含むものは拒否する。
+
+#### 同期 (`sync`)
+
+- 送るのは `git ls-files -z` の一覧だけ。`.env`・`target/`・`_build/`・`docs/artifacts/` は送らない。一覧に `.env` (`.env.*` のうち `.env.sample` 以外) があれば、拒否して何も呼ばない。
+  作業ツリーで消してあってまだコミットしていないファイルは送らない。内容は作業ツリーの現在のもの (未コミットの変更を含む)。
+- macOS: 先に ssh で作業ディレクトリを作り (`mkdir -p`)、`rsync -a --files-from=- --from0 ./ <host>:<WORKDIR>/` で送る。
+- Windows: 一覧から tar をこちらで作り (`tar --null --no-recursion -T - -cf`)、`scp` で作業ディレクトリへ送り、遠隔で `tar -xf` で展開して tar を `del` する。
+- **古いファイルは消さない** (ADR-240)。`rsync --delete` は `--files-from` と組み合わせると余分なファイルを消さず、tar の展開も上書きだけなので、
+  git から消えたファイルは遠隔に残る。消えたファイルが問題になるとき (テストの探索で拾われるなど) は、利用者が遠隔の作業ディレクトリを手で消してから `sync` し直す。
+
+#### 実行・ビルド・回収
+
+- 遠隔のコマンドは、macOS では `ssh <host> sh -s` の標準入力へ送る短いスクリプトで、Windows では `ssh <host> cmd /c "..."` の 1 行で実行する (Windows の OpenSSH の既定のシェルは cmd.exe のことも PowerShell のこともあるので、`cmd /c` を明示する。ADR-240)。
+  実行の前に `~/.cargo/bin` (Windows は `%USERPROFILE%\.cargo\bin`) と、macOS では Homebrew の `bin` を `PATH` に足す。
+- `build` と `run` は、出力を作業ディレクトリの `_remote/<build|run>-<時刻>.log` に残しながら端末にも出す。終了コードは実行したコマンドのものになる
+  (Windows では成功か失敗かだけ)。`run` は引数をそのまま単語として渡す (シェルの構文は使えない。必要なら `sh -c '...'` を引数にする)。
+- `fetch` は `_remote/` の中身を `docs/artifacts/remote/<mac|win>/` にコピーする (macOS は `rsync`、Windows は `scp -r` を一時ディレクトリに受けて `cp -R`)。書くのはこのディレクトリの中だけ。
+
+#### テスト
+
+`tests/remote_script.rs` (`misc` の区画)。本物の `.env` は読まず、どこにも接続しない。一時的な git リポジトリ (追跡されるファイル・無視される `.env` と `target/`) に、
+偽の `ssh`・`rsync`・`scp` (引数と標準入力を記録する) を `PATH` の先頭に置き、偽の環境ファイル (`CIRKA_ENV_FILE`) で `remote.sh` を実行する (ADR-241)。
+ガードは `remote.sh` を `source` して関数を直接呼び、1 つずつ検査する。
 
 ### 3.4 GUI の検証方法
 
