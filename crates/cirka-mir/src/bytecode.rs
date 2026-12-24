@@ -977,25 +977,62 @@ impl Compiler<'_> {
     }
 }
 
-/// The moves of a jump to its target's parameters, which happen at once:
-/// in order when no destination is also a source, else through scratch
-/// registers.
+/// The moves of a jump to its target's parameters, which happen at once
+/// (the destinations are distinct). A move goes when no pending move
+/// still reads its destination; the moves left then form cycles, and each
+/// cycle goes through one scratch register. Linear in the number of moves.
 fn emit_moves(st: &mut FnState, moves: &[(Reg, Reg)]) {
-    let clash = moves
-        .iter()
-        .any(|(d, _)| moves.iter().any(|(_, s)| s == d));
-    if !clash {
-        for &(dst, src) in moves {
-            st.emit(Op::Mov { dst, src });
+    // Per register: the pending moves that read it, and the move writing it.
+    let mut readers: HashMap<Reg, Vec<usize>> = HashMap::new();
+    let mut writer: HashMap<Reg, usize> = HashMap::new();
+    for (i, &(d, s)) in moves.iter().enumerate() {
+        readers.entry(s).or_default().push(i);
+        writer.insert(d, i);
+    }
+    let mut uses: HashMap<Reg, usize> = readers.iter().map(|(r, v)| (*r, v.len())).collect();
+    let mut src: Vec<Reg> = moves.iter().map(|m| m.1).collect();
+    let mut done = vec![false; moves.len()];
+    let mut ready: Vec<usize> = (0..moves.len())
+        .filter(|&i| !uses.contains_key(&moves[i].0))
+        .collect();
+    let mut left = moves.len();
+    let mut next = 0;
+    while left > 0 {
+        while let Some(i) = ready.pop() {
+            let (dst, s) = (moves[i].0, src[i]);
+            st.emit(Op::Mov { dst, src: s });
+            done[i] = true;
+            left -= 1;
+            if let Some(u) = uses.get_mut(&s) {
+                *u -= 1;
+                if *u == 0
+                    && let Some(&w) = writer.get(&s)
+                    && !done[w]
+                {
+                    ready.push(w);
+                }
+            }
         }
-        return;
-    }
-    let temps: Vec<Reg> = (0..moves.len()).map(|i| st.temp(i)).collect();
-    for (&(_, src), &t) in moves.iter().zip(&temps) {
-        st.emit(Op::Mov { dst: t, src });
-    }
-    for (&(dst, _), &t) in moves.iter().zip(&temps) {
-        st.emit(Op::Mov { dst, src: t });
+        if left == 0 {
+            break;
+        }
+        // Only cycles are left: each pending destination has exactly one
+        // pending reader. Save one destination and let its reader read the
+        // copy; the cycle then unwinds before the scratch is needed again.
+        while done[next] {
+            next += 1;
+        }
+        let d = moves[next].0;
+        let t = st.temp(0);
+        st.emit(Op::Mov { dst: t, src: d });
+        for &i in readers.get(&d).map_or(&[][..], |v| &v[..]) {
+            if !done[i] {
+                src[i] = t;
+            }
+        }
+        uses.insert(d, 0);
+        uses.insert(t, 1);
+        ready.push(next);
     }
 }
 
@@ -1121,17 +1158,67 @@ entry:
             .iter()
             .rposition(|o| matches!(o, Op::Jump { .. }))
             .unwrap();
-        // x, y <- y, x through two scratch registers (j1 -> j does not
-        // clash, but the whole jump moves at once).
-        let moves: Vec<(Reg, Reg)> = g.code[back - 6..back]
+        // loop(y, x, j1): j <- j1 directly, and the swap of x and y through
+        // one scratch register.
+        let moves: Vec<(Reg, Reg)> = g.code[back - 4..back]
             .iter()
             .map(|o| match o {
                 Op::Mov { dst, src } => (*dst, *src),
                 o => panic!("{o:?}"),
             })
             .collect();
-        assert!(moves[..3].iter().all(|(d, _)| *d >= nvars));
-        assert!(moves[3..].iter().all(|(d, s)| *d < nvars && *s >= nvars));
+        assert!(matches!(g.code[back - 5], Op::SubI { .. }), "{:?}", g.code);
+        assert_eq!(moves.iter().filter(|(d, _)| *d >= nvars).count(), 1);
+        assert_eq!(moves.iter().filter(|(_, s)| *s >= nvars).count(), 1);
+        let Terminator::Jump(to, args) = &src.blocks[2].term else {
+            panic!("{:?}", src.blocks[2].term)
+        };
+        let params = &src.blocks[to.0 as usize].params;
+        let after = simulate(g.nregs, &g.code[back - 4..back]);
+        for (p, a) in params.iter().zip(args) {
+            let a = a.var().unwrap();
+            assert_eq!(after[p.0 as usize], a.0 as usize, "{:?}", g.code);
+        }
+    }
+
+    /// Runs the moves in `code` on registers that start out holding their
+    /// own index.
+    fn simulate(nregs: u32, code: &[Op]) -> Vec<usize> {
+        let mut r: Vec<usize> = (0..nregs as usize).collect();
+        for op in code {
+            if let Op::Mov { dst, src } = op {
+                r[*dst as usize] = r[*src as usize];
+            }
+        }
+        r
+    }
+
+    /// Parallel moves with two cycles, a chain and a fan-out happen at
+    /// once, with one scratch register.
+    #[test]
+    fn parallel_moves_break_cycles() {
+        let mut st = FnState::default();
+        st.out.nregs = 10;
+        // (0 1) and (2 3 4) are cycles; 5 <- 0 reads a cycle member; 6 <- 7
+        // and 7 <- 8 make a chain.
+        let moves = [
+            (0, 1),
+            (1, 0),
+            (2, 3),
+            (3, 4),
+            (4, 2),
+            (5, 0),
+            (6, 7),
+            (7, 8),
+        ];
+        emit_moves(&mut st, &moves);
+        assert_eq!(st.temps.len(), 1);
+        // Each move once, plus one save per cycle.
+        assert_eq!(st.out.code.len(), moves.len() + 2);
+        let after = simulate(st.out.nregs, &st.out.code);
+        for (d, s) in moves {
+            assert_eq!(after[d as usize], s as usize, "{:?}", st.out.code);
+        }
     }
 
     /// Names resolve to indices; an unknown function is an error.

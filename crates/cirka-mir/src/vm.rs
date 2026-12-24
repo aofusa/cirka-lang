@@ -128,8 +128,10 @@ impl Interp<'_> {
             .collect()
     }
 
-    /// One unit of fuel for a jump or a call (the VM does not count every
-    /// instruction).
+    /// One unit of fuel: taken by every function entry (a direct call, a
+    /// tail call, and every call the machine makes: closures, thunks, the
+    /// hook), jump, switch and `apply`. The VM does not count every
+    /// instruction, but a loop that never ends passes one of these.
     #[inline(always)]
     fn tick(&mut self) -> R<()> {
         if self.fuel == 0 {
@@ -143,6 +145,7 @@ impl Interp<'_> {
     /// Runs function `fi` of the image with `args` (every call the machine
     /// makes when the VM runs: `main`, closures, thunks, the hook).
     pub(super) fn vm_enter(&mut self, img: &Image, fi: usize, args: Vec<Val>) -> R<Rets> {
+        self.tick()?;
         let base = self.regs.len();
         self.regs.extend_from_slice(&img.inits[fi]);
         for (p, a) in img.prog.funcs[fi].params.iter().zip(args) {
@@ -462,6 +465,7 @@ impl Interp<'_> {
                     narms,
                     default,
                 } => {
+                    self.tick()?;
                     let next = self.vm_switch(f, self.reg(base, scrut), arms, narms, default)?;
                     pc = next as usize;
                     continue;
@@ -760,5 +764,34 @@ entry:
         let r = run(&m, b"", 1000).unwrap();
         assert_eq!(r.exit_code, 1);
         assert!(r.stderr.contains("fuel exhausted"), "{}", r.stderr);
+    }
+
+    /// Runs `src` with little fuel on the interpreter and the VM: both stop
+    /// cleanly because the fuel ran out (perhaps at different points).
+    fn both_run_out(src: &str) {
+        let m = module(src);
+        let a = super::super::run(&m, b"", 1000).unwrap();
+        let b = run(&m, b"", 1000).unwrap();
+        for r in [&a, &b] {
+            assert_eq!(r.exit_code, 1);
+            assert!(!r.orderly);
+            assert!(r.stderr.contains("fuel exhausted"), "{}", r.stderr);
+        }
+    }
+
+    /// A loop whose back edge is a switch takes fuel.
+    #[test]
+    fn fuel_on_switch_loop() {
+        both_run_out(
+            "fn main() -> i64 {\nentry:\n  jump spin\nspin:\n  let c = prim add(1, 0)\n  switch c { 1 => spin, default => spin }\n}\n",
+        );
+    }
+
+    /// Recursion through `force` (the machine's calls) takes fuel.
+    #[test]
+    fn fuel_on_force_recursion() {
+        both_run_out(
+            "fn t() -> ptr {\nentry:\n  let x = mkthunk t()\n  let r = force x\n  ret r\n}\nfn main() -> i64 {\nentry:\n  let r = call t()\n  drop r\n  ret 0\n}\n",
+        );
     }
 }
