@@ -1,6 +1,6 @@
 # BUG-0151: `scripts/test-counts.py` が libtest の結果の語に続いたハーネスの要約を数え落とす
 
-- 状態: in-progress
+- 状態: done
 - 重大度: minor
 - 発見箇所: GitHub CI の run 51606733527 (`feat/p2a-vm` の ff3ecdc) の `report`
 - 関連: FEAT-1036, FEAT-1037
@@ -38,3 +38,5 @@ python3 -I scripts/test-counts.py glued.log    # @harness-cases 0 0 0 (2 0 0 が
 ## メモ
 
 - 数え落としは集計だけの誤りで、テストの結果と `--expect` の照合 (cargo のテストの数) には影響しない。
+- CI: run 51611998606 (6b4575a、`ci-shards: lint,misc`) で書式・clippy・`misc` が通り、`test_counts_reads_summaries_after_a_result_word` が
+  通った。直した集計は、run 51606733527 のログを 2518 件と数える (直す前は 2516 件)。
