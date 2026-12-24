@@ -973,7 +973,9 @@ fn a_legacy_fix_on_a_line_without_a_later_block_is_kept() {
         "module Main\n\ng : Int -> Int\ng n = let _k = n + 1 in n\n"
     );
     // A block that opens on the next line is not moved by an edit here.
-    let l = legacy("module Main\n\nf : Int -> Int -> Int\nf a = \\x => case True of\n  True => a\n  False => a\n");
+    let l = legacy(
+        "module Main\n\nf : Int -> Int -> Int\nf a = \\x => case True of\n  True => a\n  False => a\n",
+    );
     assert_eq!(l.found(), [("W1402", "x")]);
     assert_eq!(
         fixed_and_analyzed(&l),
@@ -1063,7 +1065,8 @@ fn parentheses_around_a_type_and_a_hole_are_reported() {
         "module Main;\nfn t(erased _a : Type) -> Int { 0 }\n"
     );
     // A hole does not elaborate: only the text is checked.
-    let l = v2("module Main;\nfn id1(x : Int) -> Int { x }\nfn h(n : Int) -> Int { id1 (?h) + n }\n");
+    let l =
+        v2("module Main;\nfn id1(x : Int) -> Int { x }\nfn h(n : Int) -> Int { id1 (?h) + n }\n");
     assert_eq!(l.found(), [("W1407", "(?h)")]);
     assert_eq!(
         l.fixed(),
