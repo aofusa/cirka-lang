@@ -91,23 +91,12 @@ impl Host for CirkaHost {
         }))
     }
 
-    /// The crash marker of a server (lsp.md section 6): in a directory of
-    /// the user under the temporary directory, one for each workspace (the
-    /// directory the editor starts the server in).
+    /// The directory of the crash markers (lsp.md section 6): one for each
+    /// workspace (the directory the editor starts the server in), under
+    /// `$XDG_RUNTIME_DIR`, else the cache directory of the user.
     fn state_dir(&self) -> Option<PathBuf> {
-        let user: String = std::env::var("USER")
-            .or_else(|_| std::env::var("LOGNAME"))
-            .unwrap_or_default()
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-            .collect();
         let root = std::env::current_dir().ok()?;
-        let key = cirkalang_lsp::crash::hash(&root.display().to_string());
-        Some(
-            std::env::temp_dir()
-                .join(format!("cirka-lsp-{user}"))
-                .join(format!("{key:016x}")),
-        )
+        cirkalang_lsp::crash::state_dir(&|k| std::env::var(k).ok(), &root)
     }
 }
 

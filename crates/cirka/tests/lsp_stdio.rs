@@ -66,11 +66,31 @@ fn frames(bodies: &[&[u8]]) -> Vec<u8> {
     bodies.iter().flat_map(|&b| frame(b)).collect()
 }
 
-/// Runs `cirka lsp` in `dir` with `input` on stdin.
+/// Runs `cirka lsp` in `dir` with `input` on stdin, with its crash
+/// markers under `dir` (lsp.md section 6). A server that ends normally
+/// leaves no marker.
 fn lsp(dir: &Path, input: &[u8]) -> RunOutput {
+    let run = dir.join(".run");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cirka"));
-    cmd.arg("lsp").current_dir(dir).env("NO_COLOR", "1");
-    run_with_stdin(cmd, Some(input)).unwrap()
+    cmd.arg("lsp")
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .env("XDG_RUNTIME_DIR", &run);
+    let out = run_with_stdin(cmd, Some(input)).unwrap();
+    assert_eq!(markers(&run), Vec::<String>::new());
+    out
+}
+
+/// The files in the marker directories under `run`.
+fn markers(run: &Path) -> Vec<String> {
+    let Ok(dirs) = std::fs::read_dir(run.join("cirka-lsp")) else {
+        return Vec::new();
+    };
+    dirs.flatten()
+        .filter_map(|d| std::fs::read_dir(d.path()).ok())
+        .flat_map(|files| files.flatten())
+        .map(|f| f.file_name().to_string_lossy().into_owned())
+        .collect()
 }
 
 /// The messages on stdout. Everything on it must be a framed message.

@@ -3,7 +3,7 @@
 //! it and writes what it answers, in order.
 
 use crate::analysis::{self, Depth, Host, Report};
-use crate::crash::Marker;
+use crate::crash::{self, Marker};
 use crate::json::{self, Value};
 use crate::position::{LineIndex, Position, Range, path_to_uri, uri_to_path};
 use crate::transport::{self, Frame};
@@ -82,10 +82,12 @@ pub struct Server<'h, W: Write> {
     docs: HashMap<String, Document>,
     /// Set when `out` cannot be written: the client is gone.
     broken: bool,
-    /// The directory of the crash marker.
+    /// The directory of the crash markers, made private to the user.
     state_dir: Option<PathBuf>,
-    /// The text whose analysis stopped an earlier server.
-    crashed: Option<Marker>,
+    /// The pid of this server, in the name of its marker.
+    pid: u32,
+    /// The texts whose analysis did not finish in servers that stopped.
+    crashed: Vec<Marker>,
 }
 
 /// Runs the server until `exit` or the end of `input`, and returns the
@@ -127,12 +129,17 @@ fn valid_id(msg: &Value) -> Value {
 }
 
 impl<'h, W: Write> Server<'h, W> {
-    /// A server for `host`. A crash marker left in the directory of the
-    /// host is read (and removed).
+    /// A server for `host`. The crash markers that stopped servers left in
+    /// the directory of the host are read (and removed); without a usable
+    /// directory the server runs without markers.
     pub fn new(host: &'h dyn Host, out: W) -> Server<'h, W> {
-        let state_dir = host.state_dir();
-        let crashed = state_dir.as_deref().and_then(Marker::take);
-        if let Some(m) = &crashed {
+        let pid = std::process::id();
+        let state_dir = host.state_dir().filter(|d| crash::prepare(d));
+        let crashed = match &state_dir {
+            Some(dir) => Marker::take_left(dir, pid, &crash::alive),
+            None => Vec::new(),
+        };
+        for m in &crashed {
             log(&format!(
                 "an earlier server stopped while it analyzed {}; that text is not analyzed again",
                 m.uri
@@ -145,6 +152,7 @@ impl<'h, W: Write> Server<'h, W> {
             docs: HashMap::new(),
             broken: false,
             state_dir,
+            pid,
             crashed,
         }
     }
@@ -407,12 +415,12 @@ impl<'h, W: Write> Server<'h, W> {
         };
         let version = doc.version;
         let marker = Marker::new(uri, &doc.text);
-        let crashed = self.crashed.as_ref() == Some(&marker);
+        let crashed = self.crashed.contains(&marker);
         let (mut diags, kept) = if crashed {
             (vec![crash_diagnostic()], None)
         } else {
             if let Some(dir) = &self.state_dir {
-                marker.write(dir);
+                marker.write(dir, self.pid);
             }
             let path = uri_to_path(uri);
             let name = match &path {
@@ -421,7 +429,7 @@ impl<'h, W: Write> Server<'h, W> {
             };
             let report = analysis::analyze(self.host, &name, path.as_deref(), &doc.text, depth);
             if let Some(dir) = &self.state_dir {
-                Marker::clear(dir);
+                Marker::clear(dir, self.pid);
             }
             let kept = (depth == Depth::Save).then(|| kept_diagnostics(&report, uri));
             (lsp_diagnostics(&report, &report.diags, uri), kept)
@@ -558,9 +566,10 @@ fn crash_diagnostic() -> Value {
         (
             "message",
             Value::from(
-                "the analysis of this text stopped the language server earlier, so it is not \
-                 analyzed again until the text changes\n\
-                 note: this is an internal error of cirka lsp; please report it with the file",
+                "the analysis of this text did not finish last time (the language server \
+                 crashed or was stopped), so it is not analyzed now; edit the text to analyze \
+                 it again\n\
+                 note: if the server crashed, please report it with the file",
             ),
         ),
     ])
@@ -1077,18 +1086,26 @@ mod tests {
         let d = std::env::temp_dir().join(format!("cirka-lsp-{case}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
+        // A marker directory must be private to the user.
+        std::fs::set_permissions(&d, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
         d
     }
 
-    /// A server that finds the marker of a text whose analysis stopped an
-    /// earlier server does not analyze that text, and analyzes a changed
-    /// one; the marker is gone after a normal analysis.
+    /// A server that finds the marker of a text whose analysis did not
+    /// finish in a stopped server does not analyze that text, and analyzes
+    /// a changed one; its own marker is gone after a normal analysis. The
+    /// marker of a running server is left alone.
     #[test]
     fn a_text_that_stopped_the_server_is_not_analyzed_again() {
         let dir = temp_dir("crash");
         let text = "module Main;\n\nfn main() -> IO () { printInt zzz }\n";
-        // What a server that stopped in the middle of the analysis leaves.
-        Marker::new(URI, text).write(&dir);
+        let other = "module Main;\n\nfn main() -> IO () { printInt qqq }\n";
+        // What a server that stopped in the middle of the analysis leaves
+        // (no process has the pid u32::MAX), and the marker of a running
+        // server (pid 1) in the same workspace.
+        Marker::new(URI, text).write(&dir, u32::MAX);
+        Marker::new(URI, other).write(&dir, 1);
         let host = DirHost(dir.clone());
         let open = notification(
             "textDocument/didOpen",
@@ -1099,9 +1116,12 @@ mod tests {
         assert_eq!(out.len(), 3, "{out:?}");
         let crash = diagnostics_of(&out[1]);
         assert_eq!(crash, [(String::new(), Range::default())]);
-        assert!(out[1].to_string().contains("stopped the language server"));
+        assert!(out[1].to_string().contains("did not finish last time"));
         assert_eq!(diagnostics_of(&out[2])[0].0, "E1101");
-        assert!(!dir.join(crate::crash::FILE).exists());
+        let marker = |pid: u32| dir.join(format!("{}{pid}", crash::PREFIX));
+        assert!(!marker(u32::MAX).exists());
+        assert!(!marker(std::process::id()).exists());
+        assert!(marker(1).exists());
         // Another server analyzes the first text: there is no marker now.
         let (out, _) = session_with(&host, &[INIT, open.as_slice()]);
         assert_eq!(diagnostics_of(&out[1])[0].0, "E1101");
