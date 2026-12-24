@@ -15,8 +15,8 @@
 //!   non-blocking pipe (`Collector`). A thread per pipe keeps reading it,
 //!   so that it never fills while the program is blocked elsewhere, and
 //!   the interpreter hands what it holds to the program's output at each
-//!   `cirka_os_wait`, at the flush points and at the end of the run. A child that inherits the
-//!   standard input reads nothing (`/dev/null`).
+//!   `cirka_os_wait`, at the flush points and at the end of the run. A
+//!   child that inherits the standard input reads nothing (`/dev/null`).
 
 use super::{Interp, R, Val, fault};
 use std::fs::File;
