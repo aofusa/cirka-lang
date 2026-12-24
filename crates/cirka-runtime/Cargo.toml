@@ -6,9 +6,10 @@ license.workspace = true
 
 [lib]
 name = "cirka_rt"
-# Only linked into executables as `libcirka_rt.a`. Without an rlib, the
-# runtime exports only its C entry points: its statics are internal, which
-# it reaches directly (FEAT-1026).
+# Linked into executables as `libcirka_rt.a`, and in its library flavours
+# into libraries (ADR-236). Without an rlib, the runtime exports only its C
+# entry points: its statics are internal, which it reaches directly
+# (FEAT-1026).
 crate-type = ["staticlib"]
 doctest = false
 
@@ -19,7 +20,9 @@ debug-rt = []
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 # The ThreadSanitizer flavour (scripts/build-runtime.sh): libc's I/O calls.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(cirka_tsan)"] }
+# The library flavours (`cirka_lib`, ADR-236): no `main`, the C API of
+# init and shutdown, the thread block through the generated module.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(cirka_tsan)", "cfg(cirka_lib)"] }
 
 [dependencies]
 cirka-bigint = { path = "../cirka-bigint" }

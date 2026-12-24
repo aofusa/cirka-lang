@@ -636,7 +636,7 @@ fn install_segv_handler() {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, cirka_lib)))]
 extern "C" fn main_thread(_arg: *mut c_void) -> *mut c_void {
     let local = 0u8;
     // SAFETY: this thread's TLS block; start-up data written before any
@@ -665,7 +665,7 @@ extern "C" fn main_thread(_arg: *mut c_void) -> *mut c_void {
 ///
 /// # Safety
 /// Called by the C runtime with valid `argc`/`argv`.
-#[cfg(not(test))]
+#[cfg(not(any(test, cirka_lib)))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
     // SAFETY: argv comes from the C runtime.
