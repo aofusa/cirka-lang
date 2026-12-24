@@ -315,7 +315,7 @@ ADR-170〜ADR-177。
 
 ### 性能 ([bench-report.md](docs/design/bench-report.md) の「CirkaLang v0.1.0」)
 
-- 13 題材の -O2: v2 で書いた v0.1.0 のプログラムと、legacy で書いた `main` のプログラムの交互の比較 (Docker のリリースビルド、3 回以上): 時間の比の最大は 1.322 (string-split) で、13 題材すべてがゲートを通った。時間の比が 1.05 を超えた 4 題材 (array-sort・cli-grep・session・string-split) は LLVM IR の差分 0 行、callgrind の命令数の比 1.0000〜1.0002 で、差は計測のばらつき。出力は全行で `main` と一致し、リークは 0。計測中、ほかの VM が同じ計算機で動いていたため、時間の比にはばらつきが乗る。計測は 7e20677 で、最後のコミットとの差は推敲器だけで、生成されるコードは同じ (671 件の比較で差 0)
+- 13 題材の -O2: v2 で書いた v0.1.0 のプログラムと、legacy で書いた `main` のプログラムの交互の比較 (Docker のリリースビルド、3 回以上): 時間の比の最大は 1.322 (string-split) で、13 題材すべてがゲートを通った。時間の比が 1.05 を超えた 4 題材 (array-sort・cli-grep・session・string-split) は LLVM IR の差分 0 行、callgrind の命令数の比 1.0000〜1.0002 で、差は計測のばらつき。時間を測った行は出力が `main` と一致し、リークは 0 (http-server は要求/s だけを比べる)。計測中、ほかの VM が同じ計算機で動いていたため、時間の比にはばらつきが乗る。計測は 7e20677 で、最後のコミットとの差は推敲器だけで、生成されるコードは同じ (671 件の比較で差 0)
   (FEAT-0307 のゲート: 時間の比 ≤ 1.05。超えた題材は LLVM IR の差分 0 行か callgrind の命令数の比 ≤ 1.02 で示す。出力の一致とリーク 0)。
   13 題材のうち fannkuch-redux には CirkaLang の版がなく、aCHC の `own.chs` (両方の木で同じファイル) と Rust の比較になる。
 - 各題材の Rust との比 (Rust=1) と G3 (Rust の 1.5 倍以内) の維持: 13 題材のすべてで G3 を満たした (Rust との比は 0.139〜1.077。array-sort・mandelbrot・n-body・http-server の 1 接続は 12 回の再計測の値)。HTTP サーバ: 16 接続で `main` との比 1.012、Rust との比 0.999 (要求/s、大きいほうが速い)。

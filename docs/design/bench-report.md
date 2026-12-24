@@ -972,10 +972,10 @@ session・spectral-norm・stencil・string-split)。effects と session は `dir
   fannkuch-redux は aCHC の `own.chs` を `main` の `achc` と HEAD の `achc` で作った比較 (出力は同じ、リーク 0、IR の差分 0 行)。
   時間の比が 1.05 を超えた 4 題材 (array-sort 1.121・cli-grep 1.220・session `main` 版 1.115・string-split 1.322) は、LLVM IR の差分が 0 行で、
   callgrind の命令数の比が 1.0000〜1.0002 (session 以外は同じ命令数) なので、時間の差は計測のばらつきである。時間の比の最大は string-split の 1.322 で、
-  交互の組ごとの中央値は 1.006。13 題材はすべてゲートを通った。出力は全行で `main` と一致し、リークは 0。
+  交互の組ごとの中央値は 1.006。13 題材はすべてゲートを通った。時間を測った行は出力が `main` と一致し、リークは 0 (http-server は要求/s だけを比べる)。
 - 計測の条件: 計測中、同じ計算機でほかのプロジェクトの VM が動いていた (G3 の再計測では 339 回の採取のうち 338 回、Vulkan のゲートでは 19 回すべてで確認。
   13 題材のゲートでは採取していない)。`main` と v0.1.0 は交互に計測したので同じ負荷を受けたが、時間の比にはばらつきが乗る。判定は、負荷で変わらない
-  証拠にも支えられている: 13 題材は LLVM IR の差分 0 行と全行の出力の一致、Vulkan の use は callgrind の命令数の比。
+  証拠にも支えられている: 時間を測った行 (http-server を除く) の LLVM IR の差分 0 行と出力の一致、Vulkan の use は callgrind の命令数の比。
 - コミット: 計測は 7e20677 で行った。最後のコミット (bb451a2) との差は推敲器だけ (BUG-0126・BUG-0127) で、CirkaLang の run・verify・fail のテストと bench の 14 本の
   終了コード・診断・Core・最適化後の MIR・LLVM IR (-O0 と -O2) を 7e20677 と比べて 671 件すべて同じだった。生成されるコードが同じなので、13 題材のゲートは bb451a2 にも成り立つ。
 - 書き直しだけの差: 14 の CirkaLang のソースは `cirka fmt --to-v2` で変換し、同じコンパイラで変換の前後の `-O2` の LLVM IR を比べて、14 のすべてで
