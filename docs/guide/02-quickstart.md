@@ -60,6 +60,10 @@ cirka run hello.cirka -- a b         # `--` の後ろはプログラムの引数
 cirka build hello.cirka -o hello     # 実行ファイルを作る (-O0 -O1 -O2 / --release)
 cirka check hello.cirka              # 検査だけ (型・所有権・全域性・証明)。コードは作らない
 cirka test hello.cirka               # ソースの中の test を実行する (book/07)
+cirka run --interp hello.cirka       # ビルドなしで実行する (VM)。--interp=safe は参照インタプリタ
+cirka test --interp hello.cirka      # ビルドなしで test を実行する
+cirka run --interp --watch hello.cirka   # 保存するたびに検査して実行し直す
+cirka repl                           # 対話的に定義を足し、式を評価する
 cirka fmt hello.cirka                # v2 の正準の形に整形する
 cirka lint hello.cirka               # 警告 (使わない import・変数など)
 ```
@@ -70,6 +74,10 @@ cirka lint hello.cirka               # 警告 (使わない import・変数な�
 | `cirka build` | 実行ファイルを作ります (`-o` で名前を決めます)。`--emit=llvm` で LLVM IR を出します |
 | `cirka check` | 実行しないで、型・所有権・全域性・証明 (Z3) の検査をします。ソースの中の `test` も検査します |
 | `cirka test` | `test "名前" { … }` の宣言を、テストごとに別のプロセスで実行します (`tests { … }` の中の宣言はテストのビルドにだけあります。`--filter=S` で名前に `S` を含むものだけ) |
+| `cirka run --interp` | 実行ファイルを作らずに実行します (LLVM IR を作らず、リンクもしません)。`--interp` は `--interp=fast` (バイトコードの VM) と同じで、`--interp=safe` は参照インタプリタです。`safe` は解放後の使用・二重解放を調べ、リークを必ず報告します。`build`・`check`・`-o`・`--emit=llvm`・`-l`・`-L`・`-Wl,`・`--runtime=`・`--unwind` とは組めません |
+| `cirka test --interp` | `test` を、テストごとのプロセスを作らずに同じ機械で実行します。報告と終了コードは `cirka test` と同じです |
+| `--watch` (`run`・`test` の `--interp` と) | ソースのファイルが変わるたびに、検査と実行をやり直します。誤りがあっても止まらず、Ctrl-C で終わります |
+| `cirka repl` | 標準入力から定義・式・コマンド (`:type`・`:load` など) を読んで評価します。v2 の構文だけを読みます。`[FILE]` を渡すと最初に `:load` します |
 | `cirka fmt` | 整形します。`--check` は書き換えずに差があるファイルを挙げ、`--stdout` は結果を標準出力に出します。`--to-v2` は legacy を v2 に変えます ([syntax/legacy-vs-v2.md](syntax/legacy-vs-v2.md)) |
 | `cirka lint` | 警告を出します。`--fix` で安全な修正だけを書き込みます。FILES はファイルかディレクトリです |
 | `cirka bindgen` | C のヘッダから `extern` の宣言を作ります ([book/06](book/06-ffi-and-interop.md)) |
@@ -86,6 +94,11 @@ cirka lint hello.cirka               # 警告 (使わない import・変数な�
 | `--contracts=verify\|check\|off` | 契約と洗練型の扱い ([book/04](book/04-dependent-types-and-proofs.md)) |
 | `--dump=rn,tt` | 名前解決後の形と、推敲した TT を出す (共通の段は `core`・`mir`・`llvm` など) |
 | `--time-passes` | 各段階の時間を出す |
+
+編集して実行するだけなら、`--interp` が早道です。ネイティブの実行ファイルを作る手間 (LLVM とリンク) がなく、保存するたびに `--watch` で実行し直せます。
+式を 1 つずつ試すなら `cirka repl` です。出力はネイティブと同じですが、スレッド・イベントループ・`Std.Net`・C のコールバックは動かせず、
+再帰の深さの上限・リークの報告・シグナルで終わったときの扱いが少し違います (ほかの違いと詳細は [book/07-testing-and-debugging.md](book/07-testing-and-debugging.md) の「インタプリタと REPL」、
+設計は [01-architecture.md](../design/01-architecture.md) の「ビルドなしの実行」)。
 
 ## 4. 誤りを見る
 
@@ -143,6 +156,9 @@ aCHC は、Haskell のプログラムを GC なしで動かします。`achc` �
 achc run Main.hs               # コンパイルして実行する
 achc check Main.hs             # 型と所有権の検査だけ
 achc build Main.hs -o main     # 実行ファイルを作る
+achc run --interp Main.hs      # ビルドなしで実行する (--interp=safe もある)
+achc run --interp --watch Main.hs   # 保存するたびに検査して実行し直す
+achc repl                      # 対話的に宣言を足し、式を評価する
 ```
 
 ```hs
@@ -157,6 +173,21 @@ Hello from aCHC
 - `.hs` は Haskell モード、`.chs` は Cirka モードです ([achc/01-hs-and-chs.md](achc/01-hs-and-chs.md))。
 - パッケージは `achc.toml` で指定します (`[package]` の `name`・`main`・`source-dirs`、`[compiler]` の `ownership` など)。
 - 所有権の診断の水準は `--ownership=off|warn|strict` で選びます (既定は `warn`)。
+- `achc run --interp`・`--watch`・`achc repl` は `cirka` と同じ働きです ([book/07-testing-and-debugging.md](book/07-testing-and-debugging.md) の「インタプリタと REPL」)。
+  `achc` には `test` がないので、`--interp` と `--watch` は `run` だけに付けます。`achc repl` では、`:verify` は使えません。
+
+`achc repl` の会話の例です (`>` の行が入力、それ以外は出力です。このページの記録も doctest が検査します)。
+
+```achc-repl
+> double x = x * 2
+> double 21
+42
+> data T = A | B deriving Show
+> B
+B
+> putStrLn "hi"
+hi
+```
 
 ## 7. 次に読むもの
 

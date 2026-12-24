@@ -25,7 +25,7 @@ Rust の [The Book](https://doc.rust-lang.org/book/) と [Rust by Example](https
 ## 目次 (順に読む順序)
 
 1. [01-overview.md](01-overview.md): 概要と言語の特徴
-2. [02-quickstart.md](02-quickstart.md): すぐに始める (Docker・Hello World・`cirka` と `achc` のコマンド・`cirka.toml`)
+2. [02-quickstart.md](02-quickstart.md): すぐに始める (Docker・Hello World・`cirka` と `achc` のコマンド・`--interp`・REPL・`cirka.toml`)
 3. The CirkaLang Book
    1. [book/01-basics.md](book/01-basics.md): 基本の構文 (`fn`・型・`match`・`do`・モジュール・エラーの扱い)
    2. [book/02-data-and-traits.md](book/02-data-and-traits.md): 代数的データ型・暗黙の引数・トレイト
@@ -33,7 +33,7 @@ Rust の [The Book](https://doc.rust-lang.org/book/) と [Rust by Example](https
    4. [book/04-dependent-types-and-proofs.md](book/04-dependent-types-and-proofs.md): 依存型・証明・洗練型・契約
    5. [book/05-effects-caps-sessions.md](book/05-effects-caps-sessions.md): 能力・効果・セッション型
    6. [book/06-ffi-and-interop.md](book/06-ffi-and-interop.md): C との連携
-   7. [book/07-testing-and-debugging.md](book/07-testing-and-debugging.md): テストとデバッグ
+   7. [book/07-testing-and-debugging.md](book/07-testing-and-debugging.md): テストとデバッグ (インタプリタ `--interp`・`--watch`・REPL を含む)
 4. 構文
    1. [syntax/legacy-vs-v2.md](syntax/legacy-vs-v2.md): legacy (v0.0.x) と v2 (v0.1.0) の対比と移行
    2. [syntax/ai-cheatsheet.md](syntax/ai-cheatsheet.md): 早見表

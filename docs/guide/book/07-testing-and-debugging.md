@@ -2,7 +2,7 @@
 
 [目次 (README)](../README.md) | 前: [06-ffi-and-interop.md](06-ffi-and-interop.md) | 次: [../syntax/legacy-vs-v2.md](../syntax/legacy-vs-v2.md)
 
-この章では、ソースの中にテストを書く方法と、リークや誤りを調べる方法を学びます。
+この章では、ソースの中にテストを書く方法と、リークや誤りを調べる方法、ビルドなしで動かすインタプリタ (`--interp`) と REPL の使い方を学びます。
 
 ## 1. ソースの中のテスト: `test` と `tests`
 
@@ -353,6 +353,154 @@ Linter の警告には、使わない `import` (`W1401`)・使わない局所の
 到達しない分岐 (`W1405`)・意味のない契約 (`W1406`)・余分な括弧 (`W1407`)・余分な `do` (`W1408`) があります。
 
 エディタには、Language Server を使います (`cirka lsp --stdio`)。
+
+## 6. インタプリタと REPL
+
+ここまでの `cirka run`・`cirka test` は、プログラムをネイティブの実行ファイルにしてから動かします。`--interp` を付けると、実行ファイルを作らずに、
+同じ MIR を機械 (VM かインタプリタ) で動かします。LLVM IR は作らず、リンクもプロセスの起動もしません。型と証明は MIR の前に消えているので、動かすのも消した後のコードです。
+`-O0`・`-O1`・`-O2`・`--error-format=`・`--contracts=` などは、`--interp` なしと同じに使えます。`--` より後は、プログラムの引数です。
+
+```sh
+cirka run --interp hello.cirka               # VM (既定) で動かす
+cirka run --interp=safe hello.cirka          # 参照インタプリタで動かす
+cirka test --interp digits.cirka             # test をテストごとのプロセスなしで動かす
+cirka test --interp --filter=private digits.cirka
+cirka run --interp hello.cirka -- a b        # `--` の後ろはプログラムの引数
+```
+
+| モード | 動かすもの | 向いている場面 |
+|--------|------------|----------------|
+| `--interp` (`--interp=fast`) | バイトコードの VM | ふつうの実行・編集中の確認 |
+| `--interp=safe` | 参照インタプリタ | 解放後の使用・二重解放・リークを調べるとき (遅い) |
+
+`safe` は、メモリの誤りを必ず調べ、リークを必ず標準エラー出力に報告します (`cirka: N objects leaked`)。`fast` は、`CIRKA_LEAK_CHECK=1` のときだけリークを報告し、
+解放した枠を使い回すので、解放後の使用を必ずは見つけません。`cirka test --interp` は、どちらのモードでもリークを調べ、リークのあるテストを失敗にします。
+終了コードと `cirka test` の報告の形 (`running N tests`・`test … ok`・`test result: …`) は、ネイティブと同じです。
+
+`--interp` は、何も作らないコマンドやネイティブのためのオプションとは組めません (使い方の誤りで、終了コードは 2): `build`・`check`・`-o`・`--emit=llvm`・`-l`・`-L`・`-Wl,`・`--runtime=`・`--unwind`。
+
+このガイドの完全なプログラムは、`--interp` とネイティブの両方で動かして、同じ出力になることを確かめてあります。
+
+### ファイルを監視する: `--watch`
+
+```sh
+cirka run --interp --watch hello.cirka
+cirka test --interp --watch digits.cirka
+achc run --interp --watch Main.hs
+```
+
+`--watch` は、`--interp` を付けた `run` と `test` だけで使えます (ほかは使い方の誤りです)。実行が終わると、約 200 ms ごとにソースのファイルを調べ、
+変わったら (保存が終わるのを待ってから) 検査と実行をやり直します。実行の間には、標準エラー出力に `--- cirka: a source file changed, running again ---` を 1 行書きます
+(`--error-format=json` では `{"type":"watch","event":"rerun"}`)。
+
+- 見るのは、入力のファイル・フロントエンドが読んだ `import` 先のファイル (付属のライブラリも含む)、パッケージなら `cirka.toml` (aCHC は `achc.toml`) です。
+- 誤り (診断・失敗したテスト・プログラムの終了コード) では止まりません。直して保存すれば、もう一度動きます。
+- 終わるには Ctrl-C を押します。`CIRKA_WATCH_RUNS=N` を付けると、N 回目の実行の後に、その実行の終了コードで終わります (スクリプトやテスト向けです)。
+
+### 対話的に動かす: `cirka repl`
+
+`cirka repl` は、標準入力から入力を読み、定義を足し、式を評価します。プログラムは `--interp` と同じ機械で動き、`--interp=safe` も選べます。
+v2 の構文だけを読みます。`cirka repl Shapes.cirka` のように `FILE` を渡すと、最初にそのファイルを読み込みます。
+
+```sh
+cirka repl                          # 端末では `> ` のプロンプトが出る
+cirka repl --interp=safe
+cirka repl Shapes.cirka             # 最初に :load する
+printf 'fn f(x : Int) -> Int { x + 1 }\nf 1\n' | cirka repl   # パイプでは、バナーもプロンプトもない
+```
+
+次の会話は、`>` の行が入力で、それ以外が出力です (入力が続く行は `| ` で始めます)。この記録は、doctest が `cirka repl` のセッションに入力を流して、出力を検査しています。
+
+```cirka-repl
+> fn double(x : Int) -> Int { x * 2 }
+> let n = double 21
+> n
+42
+> double n
+84
+> putStrLn "hello"
+hello
+> :type double 3
+double 3 : Int
+```
+
+- **定義と式**: `fn`・`data`・`trait`・`impl`・`effect`・`extern`・`test "…"` (前に `private`・`total` など) は定義、`import` は import、`let x = e` (`let x : T = e`) は値、それ以外は式です。
+  式の型が `IO …` なら実行して結果を捨て、そうでなければ値を表示します。値は、`Show` があれば `print` と同じに表示し、なければ評価だけして `<value> : T` と表示します。
+- **複数の行**: 入力は行の終わりで終わります。ただし、`(`・`[`・`{` が閉じていない間と、行の最後が `=` のときは、次の行に続きます (閉じ忘れたときは、空行で抜けます)。
+  `:{` から `:}` までの行は、1 つの入力です。
+- **定義の置き換え**: 同じ名前の定義を入力すると、前の定義 (を定義した入力ごと) が置き換わります。新しい定義のもとで検査を通らなくなった定義は取り除かれ、標準エラー出力に
+  ``note: `g` (line 2) is removed: it does not check with the new definition`` のような注記が出ます。誤りのある定義は足されず、セッションはそのままです。
+- **予約された名前**: `it` と `main` は REPL が生成するモジュールの名前なので、定義できません (``cirka: `it` cannot be defined in the repl``)。
+- **誤り**: 診断は標準エラー出力に出て、ループは続きます。位置は標準入力の行を指します (`<repl>:3:5` は 3 行目の 5 列目)。出力が標準出力、診断が標準エラー出力なので、パイプで分けられます。
+
+```cirka-repl
+> :{
+| fn sumTo(n : Int) -> Int {
+|   if (n == 0) { 0 } else { n + sumTo (n - 1) }
+| }
+| :}
+> sumTo 4
+10
+> fn f(x : Int) -> Int { x + 1 }
+> fn g(x : Int) -> Int { f x * 10 }
+> g 1
+20
+> fn f(x : Int) -> Int { x + 2 }
+> g 1
+30
+> data Shape { Circle Int; }
+> Circle 1
+<value> : Shape
+> :check
+ok
+```
+
+コマンドは 1 行で、`:` で始まります。
+
+| コマンド | 内容 |
+|----------|------|
+| `:type EXPR` (`:t`) | 式の型を `式 : 型` の形で表示します |
+| `:check` | セッションを `cirka check` と同じに検査します (ソースの `test` も検査します)。誤りがなければ `ok` と表示します |
+| `:verify` | 契約を `verify` にして `:check` します (Z3 が要ります) |
+| `:load FILE` (`:l`) | ファイルを基にします。それまでの import と定義は捨てます。検査を通らなければ、セッションはそのままです |
+| `:reload` (`:r`) | 基のファイルを読み直します。定義は残ります。通らなければ前のテキストのままです |
+| `:stats` | 最後の評価の確保数・解放数・同時に生きていた最大数・リーク・ステップ数を表示します (評価の前は `no evaluation yet`) |
+| `:help` | コマンドの一覧を表示します |
+| `:quit` (`:q`) | 終わります (入力の終わりも同じです)。終了コードは 0 です |
+
+```cirka-repl
+> :stats
+no evaluation yet
+> 1 + 1
+2
+```
+
+セッションが定義した名前は、`:load` したモジュールの同じ名前を隠します。`:load` した後にファイルを書き換えたら、`:reload` で読み直します。
+`cirka repl` が受け付けるオプションは、`-O0`・`-O1`・`-O2` (`-O3` と `--release` は `-O2` と同じ)・`--interp[=fast|safe]`・`--time-passes`・`--error-format=`・`--NAME=VALUE` (フロントエンドのオプション。`--contracts=check` など) です。
+`build` やネイティブの実行のオプション (`--runtime=`・`--build-dir=`・`--dump=`・`--emit=`・`-o`・`-l` など) は、使い方の誤り (終了コード 2) です。
+
+`achc repl` も同じ形です。`:verify` は使えません。宣言は Haskell の形で、式は 1 行に書きます。`:load` するファイルには `module NAME where` のヘッダが要ります。
+([../achc/01-hs-and-chs.md](../achc/01-hs-and-chs.md) の例と、[../02-quickstart.md](../02-quickstart.md) の「aCHC のコマンド」を見てください。)
+
+### ネイティブとの違い
+
+`--interp` と REPL の出力・終了コードは、ほとんどの場合ネイティブと同じです。使う前に知っておくとよい違いは次のとおりです。
+
+- **動かせないもの**: スレッド・`MVar` の待ち・イベントループ・`Std.Net`・`Std.Os` のシグナルとメモリに写したファイル・C のコールバック (`"wrapper"`)。
+  使うと、そこで実行を終え、「`名前` cannot be called without a native build: …」という診断を出して終了コード 1 になります。ネイティブでビルドして動かしてください。
+  このガイドの `native` の例 ([05](05-effects-caps-sessions.md) のセッション型・[06](06-ffi-and-interop.md) の `qsort`) がこれです。
+- **リークの報告**: ネイティブのデバッグ用ランタイムは、漏れたオブジェクトごとの行も出しますが、`--interp` は件数の 1 行 (`cirka: N objects leaked`) だけです。
+  `panic`・`exit` で止まった場所のオブジェクトは、数えません。リリース用のランタイムの `cirka run` は何も報告しませんが、`--interp=safe` は報告します。
+- **再帰の深さ**: 機械のフレームはネイティブより大きいので、同じ再帰でも、溢れる深さはネイティブより浅くなります (深さはモードとコンパイラのビルドでも変わります)。溢れると、
+  それまでの出力を書いて、標準エラー出力に `stack overflow` を出し、終了コード 2 で終わります (ネイティブも同じです)。スタックの大きさは `CIRKA_STACK_SIZE` (`512m`・`2g` など。既定は 1 GiB) です。
+- **シグナル**: シグナルで終わったプログラムは、`128 + 番号` の終了コードで終わります (ネイティブの `run` もそうです)。ただしテストでは、ネイティブは `terminated by a signal` と報告しますが、
+  `--interp` は `exit code 128+N` と報告します。
+- **メモリの誤り**: 機械が見つけた誤りは、`cirka debug runtime: …` を標準エラー出力に書いて終了コード 3 で終わります。文言はネイティブのデバッグ用ランタイムとは違い、
+  `fast` は解放後の使用を必ずは見つけません (`safe` で調べます)。
+- **速さ**: ネイティブより遅いので、ベンチマークには使いません。
+- **診断の `summary`**: `--error-format=json` の `summary` の行は、`run --interp` ではプログラム自身の標準エラー出力の後に出ます (ネイティブの `run` は前に出ます)。
+
+違いの完全な一覧は、設計書の [01-architecture.md](../../design/01-architecture.md) の「ビルドなしの実行」にあります。
 
 ## 次の章
 
