@@ -120,6 +120,21 @@ fn flag_allowed(lang: Lang, flag: &str) -> bool {
     allowed.contains(&flag)
 }
 
+/// The `-- flags:` of the leading comments of an aCHC block, which the
+/// front end reads like the flags of a run test. They follow the same
+/// allowlist as `flags=` ([`flag_allowed`]); else the block fails, so that a
+/// comment cannot switch a check off (`-- flags: --ownership=off`).
+fn header_flags(lang: Lang, header: &Header) -> Result<Vec<String>, String> {
+    let flags = header.flags();
+    match flags.iter().find(|f| !flag_allowed(lang, f)) {
+        Some(f) => Err(format!(
+            "the header flag `{f}` is not one that a block of this language may pass \
+             (the same flags as `flags=`)"
+        )),
+        None => Ok(flags),
+    }
+}
+
 /// Whether `code` is the code of an error such as `E0302` (the check looks
 /// for `error[E0302]`, so a warning code cannot be expected).
 fn is_code(code: &str) -> bool {
@@ -409,7 +424,7 @@ fn front_end(
             let mut sm = SourceMap::new();
             let mut opts = cirka_driver::pipeline::Options::new(&src.stem);
             opts.tests = tests;
-            opts.frontend_flags = src.header.flags();
+            opts.frontend_flags = header_flags(lang, &src.header)?;
             opts.frontend_flags.extend(flags.iter().cloned());
             opts.build_dir = cirka_testkit::work_dir("guide-compile", &src.stem);
             let roots = vec![src.path.parent().unwrap().to_path_buf(), achc::lib_dir()];
@@ -661,6 +676,31 @@ mod tests {
         ] {
             assert!(matches!(parse_info(bad), Info::Invalid(_)), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn header_flags_follow_the_same_allowlist() {
+        let ok = Header::parse("-- flags: --ownership=strict --cycles=collect\nmain = 1\n");
+        assert_eq!(
+            header_flags(Lang::Hs, &ok),
+            Ok(vec![
+                "--ownership=strict".to_string(),
+                "--cycles=collect".to_string()
+            ])
+        );
+        for bad in [
+            "-- flags: --ownership=off\n",
+            "-- flags: --ownership=strict --ownership=off\n",
+            "-- flags: -O2\n",
+            "-- flags: --contracts=check\n",
+        ] {
+            let h = Header::parse(bad);
+            assert!(header_flags(Lang::Chs, &h).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            header_flags(Lang::Hs, &Header::parse("main = 1\n")),
+            Ok(vec![])
+        );
     }
 
     #[test]

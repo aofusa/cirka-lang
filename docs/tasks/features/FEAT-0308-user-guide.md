@@ -130,3 +130,4 @@ docs/guide/
 - `achc/01-hs-and-chs.md` の 3 つの `.hs` の例から、ハーネスの先頭の行 (`-- ghc: skip`・`-- max-array-copies: 0`) を除いた。
 - 受け入れ条件の 1 つ目 (構成と `doc_links_resolve`) と 3 つ目 (表と例) にチェックを付けた。2 つ目 (doctest) は CI の結果を待つ。
 - round 3 (確認の校閲 2 回目): `achc` の `%1` の説明・`book/03` と早見表の「実行時の費用」・概要の `unsafe`・`lin` の 2 回使い・`LType` の導出・クイックスタートの `cirka test`・`achc` のオプション・`cbrt` の出力の前提を直した。`flags=` は値も許可リストにした (`--contracts=check|verify` など。`off` は渡せない)。`fail=` は `E` のコードだけ。`quoted_fences` も BOM を読み飛ばす。spec-v0.0.4.md §4.3 の `off` と `verify` の文に、§5 の関数を使わないときという条件を足した。
+- round 4: aCHC のブロックの先頭のコメントの `-- flags:` も `flags=` と同じ許可リストに通す (`header_flags`。単体テストつき。README と 10-testing に書いた)。spec-v0.0.4 §4.3 と book/04 の `off` と `verify` の文に「すべての義務を示したとき」を足した。README の `,fail=` の行に「エラーの `E` のコードだけ」を足した。10-testing の読み取りの限界の文は、CI で分かることだけにした。
