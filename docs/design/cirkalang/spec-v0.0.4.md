@@ -337,7 +337,7 @@ data Range : Type where
 
 - `check` の実行時検査は Prelude の `checkContract p msg x = if p x then x else panic msg` である。
   述語の中で多重度 0 の変数を使う義務は実行時に検査できない (v0.0.4 の制限)。
-- `off` と `verify` で生成コードは同じで、契約のない同じプログラムとも同じである (テストで確かめる)。
+- `off` と `verify` で生成コードは同じで、契約のない同じプログラムとも同じである (すべての義務を示したとき、かつ §5 の、証明に頼って検査を除く関数を使わないとき。示せず W0503 になった義務は、`verify` では実行時の検査になり、`off` では生成されない。テストで確かめる)。
 - 知らないモードは誤り (`unknown contracts mode`)。
 
 | コード | 内容 |

@@ -22,7 +22,7 @@
 #                                         optimized
 #   scripts/ci.sh test <binary> [cargo args] [-- libtest args]
 #                                         one integration test binary of
-#                                         tests/ (core, mir, achc, ...)
+#                                         tests/ (core, mir, achc, guide, ...)
 #   scripts/ci.sh build                   compile everything the tests use
 #   scripts/ci.sh list                    list the tests of the binaries
 #   scripts/ci.sh fresh                   report what would be recompiled

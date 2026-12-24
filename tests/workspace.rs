@@ -202,11 +202,18 @@ fn cirkalang_spec_for_current_version() {
     assert!(text.contains("対象外"), "spec lacks the out-of-scope list");
 }
 
-/// Relative links in the documents under docs/ (design, tasks) and the top
-/// level point at files that exist (FEAT-0132: the evaluation report and
-/// the design documents cite each other and the tickets).
+/// Relative links in the documents under docs/ (design, tasks, guide) and
+/// the top level point at files that exist (FEAT-0132: the evaluation
+/// report and the design documents cite each other and the tickets), and a
+/// link to a heading (`page.md#anchor`, `#anchor`) points at a heading that
+/// exists, under the anchor that GitHub gives it (FEAT-0308). The text of
+/// fenced code blocks and of inline code spans is not read: `](x)` in code
+/// is not a link. A page that the reader cannot read right (a fence that is
+/// never closed, a fence in a block quote) fails too, so that no text is
+/// hidden from the check without a report.
 #[test]
 fn doc_links_resolve() {
+    use cirka_integration::markdown;
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in std::fs::read_dir(dir).unwrap().flatten() {
             let p = e.path();
@@ -226,26 +233,16 @@ fn doc_links_resolve() {
     let mut broken = Vec::new();
     for f in &files {
         let text = std::fs::read_to_string(f).unwrap();
-        let mut rest = text.as_str();
-        while let Some(i) = rest.find("](") {
-            rest = &rest[i + 2..];
-            let Some(j) = rest.find(')') else { break };
-            let target = &rest[..j];
-            rest = &rest[j..];
-            let path = target.split('#').next().unwrap();
-            if path.is_empty()
-                || path.contains("://")
-                || path.starts_with("mailto:")
-                || path.contains(' ')
-            {
-                continue;
-            }
-            if !f.parent().unwrap().join(path).exists() {
-                broken.push(format!(
-                    "{}: {target}",
-                    f.strip_prefix(root()).unwrap().display()
-                ));
-            }
+        broken.extend(markdown::broken_links(f, &text, &root()));
+        let shown = f.strip_prefix(root()).unwrap().display().to_string();
+        for fence in markdown::fences(&text).iter().filter(|x| !x.closed) {
+            broken.push(format!(
+                "{shown}:{}: code fence is never closed",
+                fence.line
+            ));
+        }
+        for line in markdown::quoted_fences(&text) {
+            broken.push(format!("{shown}:{line}: code fence in a block quote"));
         }
     }
     assert!(broken.is_empty(), "broken links:\n{}", broken.join("\n"));
@@ -281,4 +278,19 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(stdout.contains("@harness-cases\t9\t0\t2\n"), "{stdout}");
+}
+
+/// The reader of fenced code blocks that the link check uses skips the
+/// blocks: a link in prose is read, the same text in code is not.
+#[test]
+fn doc_link_check_skips_code_blocks() {
+    use cirka_integration::markdown;
+    let text =
+        "see [a](a.md)\n\n```cirka\ntrait T[C a](a)\n```\n\n~~~\n[x](y.md)\n~~~\n[b](b.md#top)\n";
+    let prose = markdown::without_fences(text);
+    let links: Vec<&str> = prose
+        .match_indices("](")
+        .map(|(i, _)| prose[i + 2..].split(')').next().unwrap())
+        .collect();
+    assert_eq!(links, ["a.md", "b.md#top"]);
 }

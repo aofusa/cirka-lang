@@ -49,7 +49,8 @@ SHARDS = {
         60,
         [CHECKS, "test achc -- --exact --skip achc_run --skip achc_diff"],
     ),
-    # cirkalang: 43 test functions.
+    # cirkalang: 43 test functions. The guide's doctest (FEAT-0308, about a
+    # minute for the full programs) is in `cirkalang-rest`, the shorter one.
     "cirkalang-run": (
         75,
         [CHECKS, "test cirkalang -- --exact cirkalang_run cirkalang_type_errors"],
@@ -59,6 +60,7 @@ SHARDS = {
         [
             CHECKS,
             "test cirkalang -- --exact --skip cirkalang_run --skip cirkalang_type_errors",
+            "test guide",
         ],
     ),
     # The other binaries of tests/ (a few minutes each).
