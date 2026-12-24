@@ -45,9 +45,11 @@ RESULT = re.compile(
 # The harness's summary of a suite: `[achc-run] 237 passed, 0 failed, 3 skipped`.
 CASES = re.compile(r"^\[[^\]]+\] (\d+) passed, (\d+) failed, (\d+) skipped\s*$")
 LIST_TEST = re.compile(r": (test|benchmark)$")
-# libtest writes `test NAME ... ` and the result word separately, so with
-# `--nocapture` a line of the harness can follow that prefix on one line.
-TEST_PREFIX = re.compile(r"^test \S+ \.\.\. (?P<rest>\[.*)$")
+# libtest writes `test NAME ... `, the result word and the newline separately,
+# so with `--nocapture` a line of the harness can follow that prefix on one
+# line, before or after the result word (`test x ... ok[suite] 2 passed, ...`,
+# BUG-0151).
+TEST_PREFIX = re.compile(r"^test \S+ \.\.\. (?:[A-Za-z]+)?(?P<rest>\[.*)$")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
