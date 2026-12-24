@@ -345,6 +345,23 @@ impl Fmt<'_> {
             self.em.emit(&d, &self.sm);
             return;
         }
+        if !self.args.stdout {
+            // All or nothing: every target must be writable before the
+            // first is written.
+            let mut refused = false;
+            for (p, name, _) in &done {
+                if let Err(e) = check_writable(p) {
+                    self.error(format!("cannot write {name}: {e}"));
+                    refused = true;
+                }
+            }
+            if refused {
+                let d = Diagnostic::new(Severity::Note, "no file was written")
+                    .with_help("make the files above writable, then run the command again");
+                self.em.emit(&d, &self.sm);
+                return;
+            }
+        }
         let mut wrote = false;
         for (p, name, out) in done {
             if self.args.stdout {
@@ -682,6 +699,27 @@ pub(crate) fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Whether the file at `path` may be written by this user: it has a
+/// write permission bit, and opening it for writing (without changing it)
+/// works. `--to-v2` checks every target with it before it writes any.
+pub(crate) fn check_writable(path: &Path) -> std::io::Result<()> {
+    let target = std::fs::canonicalize(path)?;
+    if std::fs::metadata(&target)?.permissions().readonly() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "the file is read-only",
+        ));
+    }
+    // Not truncating: the file is not changed.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&target)
+        .map(drop)
+        .map_err(|e| {
+            std::io::Error::new(e.kind(), format!("the file cannot be written ({e})"))
+        })
+}
+
 /// Replaces the file at `path` (that of a symbolic link) with `text` at
 /// once: a temporary file in its directory, created with the permissions
 /// of the file (so that the text is never readable by more than the file
@@ -689,13 +727,8 @@ pub(crate) fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 pub(crate) fn write_at_once(path: &Path, text: &str) -> std::io::Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let target = std::fs::canonicalize(path)?;
+    check_writable(&target)?;
     let permissions = std::fs::metadata(&target)?.permissions();
-    if permissions.readonly() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "the file is read-only",
-        ));
-    }
     let dir = target.parent().unwrap_or(Path::new("."));
     let name = target
         .file_name()
@@ -829,6 +862,23 @@ mod tests {
             1,
             "no temporary file"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn check_writable_refuses_a_read_only_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("cirka-fmt-writable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("m.cirka");
+        std::fs::write(&p, "text").unwrap();
+        assert!(check_writable(&p).is_ok());
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let e = check_writable(&p).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(check_writable(&dir.join("gone.cirka")).is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "text");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

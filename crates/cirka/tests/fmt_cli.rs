@@ -395,6 +395,28 @@ fn fmt_to_v2_is_two_phase() {
 }
 
 #[test]
+fn fmt_to_v2_writes_all_or_none_when_a_file_is_read_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dir("to-v2-read-only");
+    let lib = write(&d, "Lib.cirka", LIB);
+    let main = write(&d, "Main.cirka", MAIN);
+    std::fs::set_permissions(&main, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let out = fmt(&d, &["--to-v2", "."]);
+    assert_eq!((out.code, out.stdout.as_str()), (1, ""), "{}", out.stderr);
+    for want in ["cannot write ./Main.cirka", "no file was written"] {
+        assert!(out.stderr.contains(want), "{want}\n{}", out.stderr);
+    }
+    assert_eq!(read(&lib), LIB, "Lib.cirka is not written either");
+    assert_eq!(read(&main), MAIN);
+    // Once the file can be written, the same command converts both.
+    std::fs::set_permissions(&main, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let out = fmt(&d, &["--to-v2", "."]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(read(&lib), LIB_V2);
+    assert_eq!(read(&main), MAIN_V2);
+}
+
+#[test]
 fn fmt_to_v2_reads_the_imports_converted_before() {
     // A program converted one file at a time: `Main` imports `Lib`, which
     // is in the v2 syntax once it is converted. In a directory, and in a

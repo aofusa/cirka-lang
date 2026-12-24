@@ -174,8 +174,9 @@ struct Walker<'a> {
     sig_locals: HashSet<String>,
     /// The expression of each variable bound by `x <- e` (and the variable
     /// that resolution makes for `p <- e`) or `let x = e`: what a `case`
-    /// on the variable takes apart.
-    origins: HashMap<String, &'a Expr>,
+    /// on the variable takes apart. Keyed by the binder (not its name), so
+    /// that another variable of the name never gets it.
+    origins: HashMap<usize, &'a Expr>,
     /// What the lambda that is walked next is an argument of: the function
     /// and the other arguments of its application. A parameter of the
     /// lambda that hides a variable they use replaces it.
@@ -293,9 +294,16 @@ impl<'a> Walker<'a> {
                 }
                 self.expr(&i.head);
                 for m in &i.methods {
+                    // The patterns of a method are the explicit parameters
+                    // of the trait's signature of it.
+                    self.erased_cols = self
+                        .trait_method_sig(i.trait_, m.method)
+                        .map(erased_columns)
+                        .unwrap_or_default();
                     for c in &m.clauses {
                         self.clause(c);
                     }
+                    self.erased_cols.clear();
                 }
             }
         }
@@ -332,7 +340,9 @@ impl<'a> Walker<'a> {
             return;
         }
         match &p.kind {
-            PatKind::Var(x) => self.bind(x, p.span, kind, sources, erased),
+            PatKind::Var(x) => {
+                self.bind(x, p.span, kind, sources, erased);
+            }
             PatKind::Con(g, ps) => {
                 self.use_global(*g);
                 for q in ps {
@@ -359,8 +369,8 @@ impl<'a> Walker<'a> {
                 sources.push(t);
             }
             let erased = b.mult == Some(Mult::Zero);
-            self.origins.insert(b.name.clone(), &b.rhs);
-            self.bind(&b.name, b.span, BinderKind::Let, &sources, erased);
+            let id = self.bind(&b.name, b.span, BinderKind::Let, &sources, erased);
+            self.origins.insert(id, &b.rhs);
         }
     }
 
@@ -427,16 +437,16 @@ impl<'a> Walker<'a> {
                     match s {
                         Stmt::Bind(x, sp, rhs) => {
                             self.expr(rhs);
-                            self.origins.insert(x.clone(), rhs);
-                            self.bind(x, *sp, BinderKind::Bind, &[rhs], false);
+                            let id = self.bind(x, *sp, BinderKind::Bind, &[rhs], false);
+                            self.origins.insert(id, rhs);
                         }
                         Stmt::Let(bs) => self.let_binds(bs),
                         Stmt::Expr(x) => self.expr(x),
                         Stmt::Try(x, rhs, _) => {
                             self.expr(rhs);
                             if let Some((n, sp)) = x {
-                                self.origins.insert(n.clone(), rhs);
-                                self.bind(n, *sp, BinderKind::Bind, &[rhs], false);
+                                let id = self.bind(n, *sp, BinderKind::Bind, &[rhs], false);
+                                self.origins.insert(id, rhs);
                             }
                         }
                     }
@@ -475,7 +485,16 @@ impl<'a> Walker<'a> {
         let mut cur = s;
         for _ in 0..8 {
             let ExprKind::Local(x) = &cur.kind else { break };
-            let Some(e) = self.origins.get(x).copied() else {
+            // The variable that `x` means here: the innermost in scope.
+            let Some(&id) = self
+                .scope
+                .iter()
+                .rev()
+                .find(|&&i| self.out.binders[i].name == *x)
+            else {
+                break;
+            };
+            let Some(e) = self.origins.get(&id).copied() else {
                 break;
             };
             out.push(e);
@@ -507,6 +526,43 @@ impl<'a> Walker<'a> {
             }
             self.expr(a);
             self.lam_context = None;
+        }
+    }
+
+    /// The signature of the method `method` of the trait `trait_`, from
+    /// the field of the trait's dictionary (the supertraits come first,
+    /// then the methods): the trait may be in another module.
+    fn trait_method_sig(&self, trait_: GName, method: GName) -> Option<&'a Expr> {
+        let program: &'a Program = self.program;
+        let t = program.modules.iter().find_map(|m| {
+            m.items.iter().find_map(|it| match it {
+                Item::Trait(t) if t.name == trait_ => Some(t),
+                _ => None,
+            })
+        })?;
+        let k = t.methods.iter().position(|m| m.name == method)?;
+        let con = program.modules.iter().find_map(|m| {
+            m.items.iter().find_map(|it| match it {
+                Item::Data(d) => d.cons.iter().find(|c| c.name == t.dict_con),
+                _ => None,
+            })
+        })?;
+        let n = t.supers.len() + k;
+        match &con.body {
+            ConBody::Fields(ts) => ts.get(n),
+            ConBody::Sig(sig) => {
+                let mut e = sig;
+                for _ in 0..n {
+                    let ExprKind::Pi { cod, .. } = &e.kind else {
+                        return None;
+                    };
+                    e = cod;
+                }
+                match &e.kind {
+                    ExprKind::Pi { dom, .. } => Some(&**dom),
+                    _ => None,
+                }
+            }
         }
     }
 
@@ -542,7 +598,7 @@ impl<'a> Walker<'a> {
         kind: BinderKind,
         sources: &[&'a Expr],
         erased: bool,
-    ) {
+    ) -> usize {
         let reportable = kind != BinderKind::Other && self.reporting && self.written(name, span);
         // A parameter that the signature uses (a dependent type, a
         // contract) is used.
@@ -578,6 +634,7 @@ impl<'a> Walker<'a> {
             erased,
         });
         self.scope.push(id);
+        id
     }
 
     fn use_local(&mut self, x: &str) {

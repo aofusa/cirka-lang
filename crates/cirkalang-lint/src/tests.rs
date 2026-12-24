@@ -602,3 +602,22 @@ fn an_unused_hidden_variable_is_reported_once() {
                 fn f(n : Int) -> Int { let k = 1; let k = n; n }\n");
     assert_eq!(l.found(), [("W1402", "k"), ("W1402", "k")]);
 }
+
+#[test]
+fn the_methods_of_an_impl_follow_the_trait_signature_for_erased_parameters() {
+    let l = legacy(
+        "module Main\n\ntrait Tr a where\n  m : (0 n : Int) -> a -> Int\n\nimpl Tr Int where\n  m n x = x\n\n\
+         trait Tr2 a where\n  m2 : Int -> a -> Int\n\nimpl Tr2 Int where\n  m2 n x = x\n",
+    );
+    assert_eq!(l.found(), [("W1402", "n")]);
+    assert!(l.diags[0].labels[0].span.start > l.src.find("m2 n x").unwrap() as u32);
+}
+
+#[test]
+fn an_older_origin_of_a_name_does_not_silence_another_variable() {
+    // The `x` of the `let` is made from `c`; the `x` of the `match` is the
+    // parameter, so the pattern `c` hides `c` without taking it over.
+    let l = v2("module Main;\n\
+                fn f(c : Int, b : Bool, x : Int) -> Int {\n  if (b) { let x = c; x } else { match x { c => c; } }\n}\n");
+    assert_eq!(l.found(), [("W1404", "x"), ("W1404", "c")]);
+}
