@@ -801,8 +801,7 @@ mod tests {
                     since = Instant::now();
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    if since.elapsed() >= Duration::from_millis(300)
-                        && pipe.lock().buf.len() >= cap
+                    if since.elapsed() >= Duration::from_millis(300) && pipe.lock().buf.len() >= cap
                     {
                         break;
                     }
