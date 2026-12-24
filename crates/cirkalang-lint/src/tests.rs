@@ -1,0 +1,453 @@
+use crate::*;
+use cirka_diagnostics::{Diagnostic, FileId, SourceMap, Span};
+use cirkalang_resolve::{Chooser, Loader, Options, Source, Syntax, TestMode, resolve_program};
+use std::collections::HashMap;
+
+/// The Prelude of the elaborator's tests (it elaborates), in the legacy
+/// syntax.
+const PRELUDE: &str = r#"module Prelude
+
+infixl 6 +, -
+infixr 5 ::
+infix 4 ==
+infixl 1 >>=, >>
+
+prim Int : Type
+prim UInt : Type
+prim Float : Type
+prim Char : Type
+prim String : Type
+prim IO : Type -> Type
+prim Unique : Type -> LType
+
+data Bool = False | True
+data Unit = MkUnit
+data Nat = Z | S Nat
+data Pair a b = MkPair a b
+data List a = Nil | a :: List a
+
+prim primAddInt : Int -> Int -> Int
+prim primSubInt : Int -> Int -> Int
+prim primEqInt : Int -> Int -> Bool
+prim primPure : a -> IO a
+prim primBind : IO a -> (a -> IO b) -> IO b
+prim printInt : Int -> IO ()
+prim unique : a -> Unique a
+prim freeze : (1 u : Unique a) -> a
+
+trait Drop (a : LType) where
+  drop : (1 x : a) -> ()
+
+prim dropFree : {a : LType} -> (1 x : a) -> ()
+
+pure : a -> IO a
+pure x = primPure x
+
+negate : Int -> Int
+negate x = primSubInt 0 x
+
+(+) : Int -> Int -> Int
+x + y = primAddInt x y
+
+(-) : Int -> Int -> Int
+x - y = primSubInt x y
+
+(==) : Int -> Int -> Bool
+x == y = primEqInt x y
+
+(>>=) : IO a -> (a -> IO b) -> IO b
+m >>= f = primBind m f
+
+(>>) : IO a -> IO b -> IO b
+m >> k = primBind m (\_ => k)
+"#;
+
+/// What the resolver needs besides [`PRELUDE`] for contracts: refinements
+/// and `>` (only resolved, not elaborated).
+const CONTRACTS: &str = "\ninfix 4 >\n\nprim primGtInt : Int -> Int -> Bool\nprim subsetOf : (a : Type) -> (a -> Bool) -> Type\n\n(>) : Int -> Int -> Bool\nx > y = primGtInt x y\n";
+
+/// The library modules of the tests: name, syntax and text.
+const LIB: (&str, Syntax, &str) = ("Lib", Syntax::V2, "module Lib;\nfn one() -> Int { 1 }\n");
+const OTHER: (&str, Syntax, &str) = ("Other", Syntax::V2, "module Other;\nfn two() -> Int { 2 }\n");
+const INST: (&str, Syntax, &str) = (
+    "Inst",
+    Syntax::V2,
+    "module Inst;\ntrait Sh(t : Type) {\n  fn sh(t) -> Int;\n}\nimpl Sh Int {\n  fn sh(_) { 1 }\n}\n",
+);
+const WRAP: (&str, Syntax, &str) = (
+    "Wrap",
+    Syntax::V2,
+    "module Wrap;\nimport Inst;\nfn three() -> Int { sh 3 }\n",
+);
+
+/// Loads the modules of a test from memory, each in its syntax.
+struct Libs(HashMap<String, (String, Syntax)>);
+
+impl Libs {
+    fn new(prelude: &str, libs: &[(&str, Syntax, &str)]) -> Libs {
+        let mut files = HashMap::new();
+        files.insert("Prelude".to_string(), (prelude.to_string(), Syntax::Legacy));
+        for (name, syntax, text) in libs {
+            files.insert(name.to_string(), (text.to_string(), *syntax));
+        }
+        Libs(files)
+    }
+}
+
+impl Loader for Libs {
+    fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<Source> {
+        let (text, syntax) = self.0.get(&path.join("."))?.clone();
+        let file = sm.add(format!("{}.cirka", path.join("/")), text.clone());
+        Some(Source {
+            file,
+            text,
+            syntax: Some((syntax, Chooser::Compiler)),
+        })
+    }
+}
+
+/// The warnings of a module.
+struct Linted {
+    src: String,
+    file: FileId,
+    syntax: Syntax,
+    diags: Vec<Diagnostic>,
+}
+
+impl Linted {
+    /// Each warning as its code and the text of its primary label.
+    fn found(&self) -> Vec<(&str, &str)> {
+        self.diags
+            .iter()
+            .map(|d| {
+                let sp = d.primary_span().expect("a label");
+                (
+                    d.code.as_deref().unwrap_or(""),
+                    &self.src[sp.start as usize..sp.end as usize],
+                )
+            })
+            .collect()
+    }
+
+    /// The text after the fixes.
+    fn fixed(&self) -> String {
+        apply_fixes(self.syntax, self.file, &self.src, &self.diags).text
+    }
+}
+
+/// Lints `src` (the module `Main`, in `syntax`) with `libs`, resolved
+/// only, with `config`.
+fn lint_with(
+    syntax: Syntax,
+    prelude: &str,
+    libs: &[(&str, Syntax, &str)],
+    src: &str,
+    config: &Config,
+) -> Linted {
+    let mut sm = SourceMap::new();
+    let file = sm.add("Main.cirka", src.to_string());
+    let opts = Options {
+        tests: TestMode::Check,
+        syntax,
+        ..Default::default()
+    };
+    let program = match resolve_program(&mut sm, file, src, &mut Libs::new(prelude, libs), &opts) {
+        Ok(p) => p,
+        Err(e) => panic!(
+            "resolve errors: {:?}",
+            e.iter().map(|d| &d.message).collect::<Vec<_>>()
+        ),
+    };
+    let (ast, surface, errs) = cirkalang_syntax::parse_with_surface(syntax, file, src);
+    assert!(errs.is_empty(), "{errs:?}");
+    let input = Input {
+        sm: &sm,
+        file,
+        syntax,
+        ast: &ast,
+        surface: &surface,
+        program: &program,
+    };
+    let diags = lint(&input, config);
+    for d in &diags {
+        assert!(rule_of(d).is_some(), "{d:?}");
+        assert_eq!(d.severity, cirka_diagnostics::Severity::Warning);
+    }
+    Linted {
+        src: src.to_string(),
+        file,
+        syntax,
+        diags,
+    }
+}
+
+fn v2(src: &str) -> Linted {
+    lint_with(Syntax::V2, PRELUDE, &[], src, &Config::default())
+}
+
+fn legacy(src: &str) -> Linted {
+    lint_with(Syntax::Legacy, PRELUDE, &[], src, &Config::default())
+}
+
+#[test]
+fn the_rules_have_distinct_names_and_codes_in_the_lint_range() {
+    for (i, r) in RULES.iter().enumerate() {
+        assert!(r.code.starts_with("W14") && r.code.len() == 5, "{r:?}");
+        assert!(
+            r.name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c == '-'),
+            "{r:?}"
+        );
+        for s in &RULES[i + 1..] {
+            assert!(r.name != s.name && r.code != s.code, "{r:?} {s:?}");
+        }
+        assert_eq!(rule(r.name), Some(r));
+        assert_eq!(rule(r.code), Some(r));
+    }
+    assert_eq!(rule("no-such-rule"), None);
+}
+
+#[test]
+fn unused_locals_in_the_v2_syntax() {
+    let l = v2("module Main;\n\
+                fn f(x : Int, y : Int) -> Int { x }\n\
+                fn g(n : Int) -> Int { let k = n + 1; n }\n\
+                fn h(n : Int, _m : Int) -> Int { let _k = n; n }\n");
+    assert_eq!(l.found(), [("W1402", "y"), ("W1402", "k")]);
+    assert_eq!(
+        l.fixed(),
+        "module Main;\n\
+         fn f(x : Int, _y : Int) -> Int { x }\n\
+         fn g(n : Int) -> Int { let _k = n + 1; n }\n\
+         fn h(n : Int, _m : Int) -> Int { let _k = n; n }\n"
+    );
+}
+
+#[test]
+fn unused_locals_in_the_legacy_syntax() {
+    let l = legacy("module Main\n\nf : Int -> Int -> Int\nf x y = x\n\ng : Int -> Int\ng n = let k = n + 1 in n\n");
+    assert_eq!(l.found(), [("W1402", "y"), ("W1402", "k")]);
+}
+
+#[test]
+fn unused_pattern_and_lambda_variables() {
+    let l = v2("module Main;\n\
+                fn f(xs : List Int) -> Int {\n  match xs {\n    Nil => 0;\n    y :: rest => y;\n  }\n}\n\
+                fn g(n : Int) -> Int { (\\a => n) 1 }\n");
+    assert_eq!(l.found(), [("W1402", "rest"), ("W1402", "a")]);
+}
+
+#[test]
+fn uses_in_types_and_contracts_count() {
+    // An erased parameter used only by the types, in both syntaxes.
+    let l = v2("module Main;\nfn idT(erased a : Type, x : a) -> a { x }\n");
+    assert!(l.diags.is_empty(), "{:?}", l.found());
+    let l = legacy("module Main\n\nidT : (0 a : Type) -> a -> a\nidT a x = x\n");
+    assert!(l.diags.is_empty(), "{:?}", l.found());
+    // A parameter used only by the precondition.
+    let prelude = format!("{PRELUDE}{CONTRACTS}");
+    let l = lint_with(
+        Syntax::V2,
+        &prelude,
+        &[],
+        "module Main;\nfn dec(x : Int, y : Int) -> Int requires (y > 0) { x }\n",
+        &Config::default(),
+    );
+    assert!(l.diags.is_empty(), "{:?}", l.found());
+}
+
+#[test]
+fn no_rename_to_a_name_in_use() {
+    let l = v2("module Main;\nfn f(_y : Int, y : Int) -> Int { _y }\n");
+    assert_eq!(l.found(), [("W1402", "y")]);
+    assert!(l.diags[0].suggestions.is_empty());
+}
+
+#[test]
+fn shadowing_but_not_replacing() {
+    let l = v2("module Main;\n\
+                fn f(x : Int) -> Int { (\\x => x) 1 }\n\
+                fn g(x : Int) -> Int { let x = x + 1; x }\n\
+                fn h(xs : List Int, y : Int) -> Int {\n  match xs {\n    Nil => y;\n    y :: _ => y + 0;\n  }\n}\n\
+                fn k(xs : List Int) -> Int {\n  match xs {\n    Nil => 0;\n    _ :: xs => k xs;\n  }\n}\n");
+    assert_eq!(l.found(), [("W1404", "x"), ("W1404", "y")]);
+    // The second label is the earlier variable.
+    let d = &l.diags[0];
+    let earlier = d.labels.iter().find(|l| !l.primary).expect("a label");
+    assert_eq!(earlier.span.start, l.src.find("f(x").unwrap() as u32 + 2);
+    assert!(d.suggestions.is_empty());
+}
+
+#[test]
+fn unused_private_definitions() {
+    let l = v2("module Main;\n\
+                private fn helper(x : Int) -> Int { x }\n\
+                private fn used(x : Int) -> Int { x }\n\
+                private fn rec(x : Int) -> Int { rec x }\n\
+                fn exported(x : Int) -> Int { x }\n\
+                fn main() -> IO () { printInt (used 1) }\n");
+    assert_eq!(l.found(), [("W1403", "helper"), ("W1403", "rec")]);
+    assert!(l.diags.iter().all(|d| d.suggestions.is_empty()));
+}
+
+#[test]
+fn unused_imports() {
+    let src = "module Main;\nimport Lib;\nimport Other;\nimport Inst;\nfn main() -> IO () { printInt one }\n";
+    let l = lint_with(Syntax::V2, PRELUDE, &[LIB, OTHER, INST], src, &Config::default());
+    // `Inst` has an instance: removing it could change the program.
+    assert_eq!(l.found(), [("W1401", "import Other")]);
+    assert_eq!(
+        l.fixed(),
+        "module Main;\nimport Lib;\nimport Inst;\nfn main() -> IO () { printInt one }\n"
+    );
+    // An instance that another import brings in too.
+    let src = "module Main;\nimport Inst;\nimport Wrap;\nfn main() -> IO () { printInt three }\n";
+    let l = lint_with(Syntax::V2, PRELUDE, &[INST, WRAP], src, &Config::default());
+    assert_eq!(l.found(), [("W1401", "import Inst")]);
+    // The legacy syntax, importing a module of the v2 syntax.
+    let src = "module Main\n\nimport Lib\nimport Other\n\nmain : IO ()\nmain = printInt one\n";
+    let l = lint_with(Syntax::Legacy, PRELUDE, &[LIB, OTHER], src, &Config::default());
+    assert_eq!(l.found(), [("W1401", "import Other")]);
+    assert_eq!(
+        l.fixed(),
+        "module Main\n\nimport Lib\n\nmain : IO ()\nmain = printInt one\n"
+    );
+}
+
+#[test]
+fn comments_turn_rules_off() {
+    let l = v2("module Main;\n\
+                -- cirka-lint: allow(unused-local)\n\
+                fn f(x : Int, y : Int) -> Int { x }\n\
+                fn g(x : Int, y : Int) -> Int { x }\n\
+                -- cirka-lint: allow(no-such-rule)\n\
+                fn h(x : Int) -> Int { x }\n");
+    assert_eq!(
+        l.found(),
+        [
+            ("W1402", "y"),
+            ("W1400", "-- cirka-lint: allow(no-such-rule)")
+        ]
+    );
+    assert!(l.diags[0].labels[0].span.start > l.src.find("fn g").unwrap() as u32);
+    let l = v2("module Main;\n-- cirka-lint: allow-file(W1402) the parameters are for the API\nfn f(x : Int, y : Int) -> Int { x }\n");
+    assert!(l.diags.is_empty(), "{:?}", l.found());
+    // A function of the legacy syntax is its signature and equations.
+    let l = legacy("module Main\n\n-- cirka-lint: allow(unused-local)\nf : Int -> Int -> Int\nf x y = x\n\ng : Int -> Int -> Int\ng x y = x\n");
+    assert_eq!(l.found(), [("W1402", "y")]);
+    assert!(l.diags[0].labels[0].span.start > l.src.find("g x y").unwrap() as u32);
+}
+
+#[test]
+fn comments_that_cannot_be_read() {
+    assert_eq!(
+        crate::suppress::parse_for_test(" cirka-lint: allow(unused-local, W1404) why"),
+        Some(Ok((false, vec!["unused-local", "shadowing"])))
+    );
+    assert_eq!(
+        crate::suppress::parse_for_test(" cirka-lint: allow-file(all)"),
+        Some(Ok((true, vec!["all"])))
+    );
+    assert_eq!(crate::suppress::parse_for_test(" a comment"), None);
+    assert_eq!(crate::suppress::parse_for_test(" cirka-linter: allow(x)"), None);
+    assert!(matches!(
+        crate::suppress::parse_for_test(" cirka-lint allow(unused-local)"),
+        Some(Err(_))
+    ));
+    assert!(matches!(
+        crate::suppress::parse_for_test(" cirka-lint: deny(unused-local)"),
+        Some(Err(_))
+    ));
+    assert!(matches!(
+        crate::suppress::parse_for_test(" cirka-lint: allow(unused-local"),
+        Some(Err(_))
+    ));
+    assert_eq!(
+        crate::suppress::parse_for_test(" cirka-lint: allow(nothing)"),
+        Some(Err("unknown nothing".to_string()))
+    );
+    // `allow` after code on its line, and with nothing after it.
+    let l = v2("module Main;\nfn f(x : Int) -> Int { x } -- cirka-lint: allow(all)\n-- cirka-lint: allow(all)\n");
+    assert_eq!(
+        l.found(),
+        [
+            ("W1400", "-- cirka-lint: allow(all)"),
+            ("W1400", "-- cirka-lint: allow(all)")
+        ]
+    );
+}
+
+#[test]
+fn config_turns_rules_off() {
+    let mut config = Config::default();
+    assert!(config.set("unused-local", Level::Allow));
+    assert!(!config.set("no-such-rule", Level::Allow));
+    assert_eq!(config.level(&UNUSED_LOCAL), Level::Allow);
+    assert_eq!(config.level(&SHADOWING), Level::Warn);
+    let l = lint_with(
+        Syntax::V2,
+        PRELUDE,
+        &[],
+        "module Main;\nfn f(x : Int, y : Int) -> Int { (\\x => x) y }\nfn g(z : Int) -> Int { 1 }\n",
+        &config,
+    );
+    assert_eq!(l.found(), [("W1404", "x")]);
+}
+
+/// A warning of `rule` with the edits `edits` (byte ranges of file 0).
+fn warning(code: &str, edits: &[(u32, u32, &str)]) -> Diagnostic {
+    let f = FileId(0);
+    let mut d = Diagnostic::warning("w")
+        .with_code(code)
+        .with_label(Span::new(f, edits[0].0, edits[0].1), "");
+    for (s, e, r) in edits {
+        d = d.with_suggestion(Span::new(f, *s, *e), *r);
+    }
+    d
+}
+
+#[test]
+fn fixes_do_not_overlap_and_keep_the_text_parsing() {
+    let f = FileId(0);
+    let src = "module Main;\nfn f(x : Int) -> Int { x }\n";
+    let at = |s: &str| src.find(s).unwrap() as u32;
+    let x = at("x :");
+    let ds = vec![
+        // Renames `x`, then a fix that overlaps it.
+        warning("W1402", &[(x, x + 1, "_x")]),
+        warning("W1402", &[(x, x + 3, "y")]),
+        // A fix that would not parse: dropped.
+        warning("W1402", &[(at("{"), at("{") + 1, "")]),
+        // The compiler's suggestions are not the linter's.
+        warning("E1101", &[(at("Int {"), at("Int {") + 3, "Nat")]),
+    ];
+    let fixed = apply_fixes(Syntax::V2, f, src, &ds);
+    assert_eq!(fixed.text, "module Main;\nfn f(_x : Int) -> Int { x }\n");
+    assert_eq!(fixed.applied, [0]);
+    assert!(parses(Syntax::V2, f, &fixed.text));
+    // A text that does not parse is not changed.
+    let bad = "fn f( -> Int { 1 }";
+    let fixed = apply_fixes(Syntax::V2, f, bad, &[warning("W1402", &[(0, 2, "")])]);
+    assert_eq!(fixed.text, bad);
+    assert!(fixed.applied.is_empty());
+}
+
+#[test]
+fn analyze_lints_only_programs_without_errors() {
+    let run = |src: &str| {
+        let mut sm = SourceMap::new();
+        let file = sm.add("Main.cirka", src.to_string());
+        let mut libs = Libs::new(PRELUDE, &[]);
+        let a = analyze(&mut sm, file, Syntax::Legacy, &mut libs)?;
+        Ok::<Vec<Diagnostic>, Vec<Diagnostic>>(lint(&a.input(&sm), &Config::default()))
+    };
+    let src = "main : IO ()\nmain = printInt (let k : Int = 1 in 2)\n";
+    let ds = run(src).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(ds.len(), 1, "{ds:?}");
+    assert_eq!(ds[0].code.as_deref(), Some("W1402"));
+    let sp = ds[0].primary_span().unwrap();
+    assert_eq!(&src[sp.start as usize..sp.end as usize], "k");
+    let errs = run("main : IO ()\nmain = 1\n").expect_err("a type error");
+    assert!(errs.iter().any(Diagnostic::is_error), "{errs:?}");
+}

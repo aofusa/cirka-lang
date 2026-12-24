@@ -39,9 +39,24 @@ const FMT_DEPS: &[&str] = &[
     "cirkalang-elab",
 ];
 
+/// What the linter of CirkaLang may use: the front end up to the checker
+/// (FEAT-0310, 01-architecture.md §3).
+const LINT_DEPS: &[&str] = &[
+    "cirka-diagnostics",
+    "cirkalang-syntax",
+    "cirkalang-resolve",
+    "cirkalang-elab",
+    "cirkalang-check",
+];
+
+/// The crates that may use the linter: the CLI, and a language server.
+const LINT_USERS: &[&str] = &["cirka", "cirkalang-lsp"];
+
 /// Shared crates must not depend on either front end, and the two front
 /// ends must not depend on each other (01-architecture.md §3). Only the
-/// CLI `cirka` uses the formatter, which uses only the front end.
+/// CLI `cirka` uses the formatter, which uses only the front end; only the
+/// CLI and a language server use the linter, which uses only the front
+/// end too.
 #[test]
 fn dependency_direction() {
     for entry in std::fs::read_dir(root().join("crates")).unwrap() {
@@ -62,6 +77,18 @@ fn dependency_direction() {
             if name == "cirkalang-fmt" {
                 assert!(
                     FMT_DEPS.contains(&d.as_str()),
+                    "{name} must not depend on {d}"
+                );
+            }
+            if d == "cirkalang-lint" {
+                assert!(
+                    LINT_USERS.contains(&name.as_str()),
+                    "{name} must not depend on {d}"
+                );
+            }
+            if name == "cirkalang-lint" {
+                assert!(
+                    LINT_DEPS.contains(&d.as_str()),
                     "{name} must not depend on {d}"
                 );
             }

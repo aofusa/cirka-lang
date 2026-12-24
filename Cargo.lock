@@ -193,6 +193,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cirkalang-lint"
+version = "0.1.0"
+dependencies = [
+ "cirka-diagnostics",
+ "cirkalang-elab",
+ "cirkalang-resolve",
+ "cirkalang-syntax",
+]
+
+[[package]]
 name = "cirkalang-lower"
 version = "0.1.0"
 dependencies = [
