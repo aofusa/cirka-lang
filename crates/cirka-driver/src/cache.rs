@@ -86,7 +86,7 @@ struct Entry {
 
 /// The module files under the roots (sorted by path), each with its
 /// [`Stamp`] (`None`: its metadata cannot be read, as for a dangling
-/// link).
+/// link), and the directories that cannot be listed, with theirs.
 type Listing = Vec<(PathBuf, Option<Stamp>)>;
 
 /// What changes when a file is rewritten, replaced or made readable. The
@@ -171,7 +171,8 @@ impl FrontendCache {
     /// the one the warnings and errors refer to. What the caller had put
     /// in it is dropped, so a caller that keeps one `SourceMap` across
     /// compiles (the REPL, `--watch`) does not make it grow, and its old
-    /// sources never become inputs of a later compile.
+    /// sources never become inputs of a later compile. When the front end
+    /// does not take the file (`None`), `sm` is left empty.
     pub fn compile(
         &mut self,
         sm: &mut SourceMap,
@@ -306,24 +307,30 @@ fn utf8_paths(file: &Path, roots: &[PathBuf]) -> bool {
 }
 
 /// The solver the verifier would run (`cirka_smt::Solver::from_env`:
-/// `CIRKA_Z3`, else `z3` looked up through `PATH`), with its size,
-/// modification time and inode: installing, replacing or removing it is
-/// a miss. `None`: none is found (or `CIRKA_Z3` is empty).
+/// `CIRKA_Z3`, else the first executable `z3` in `PATH`), with its size,
+/// modification time, mode and inode: installing, replacing or removing
+/// it is a miss. `None`: none is found (or `CIRKA_Z3` is empty).
 fn solver_identity() -> Option<(PathBuf, Stamp)> {
-    let program = match std::env::var_os("CIRKA_Z3") {
-        Some(s) if s.is_empty() => return None,
-        Some(s) => PathBuf::from(s),
-        None => PathBuf::from("z3"),
+    use std::os::unix::fs::PermissionsExt;
+    // Read as `Solver::from_env` reads it: a value that is not UTF-8
+    // counts as unset.
+    let program = match std::env::var("CIRKA_Z3") {
+        Ok(s) if s.is_empty() => return None,
+        Ok(s) => PathBuf::from(s),
+        Err(_) => PathBuf::from("z3"),
     };
     // A name without a `/` is looked up through `PATH`, as
-    // `std::process::Command` does.
+    // `std::process::Command` does: the first file that can be run.
     let path = if program.components().count() > 1 {
         program
     } else {
         let dirs = std::env::var_os("PATH")?;
         std::env::split_paths(&dirs)
             .map(|d| d.join(&program))
-            .find(|p| p.is_file())?
+            .find(|p| {
+                std::fs::metadata(p)
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })?
     };
     let m = std::fs::metadata(&path).ok()?;
     Some((path, stamp(&m)))
@@ -393,8 +400,10 @@ fn is_module_name(s: &str) -> bool {
 /// The module files under the roots of `file`: the files named
 /// `<Module>.<ext>` with an extension of the front end, in directories
 /// whose names are module names (others, such as `_build`, `target`,
-/// `node_modules` or hidden ones, hold no module). `None` when the walk
-/// reads more than `limit` directory entries.
+/// `node_modules` or hidden ones, hold no module). A directory that cannot
+/// be listed is recorded itself, with its stamp (`None` for a root that
+/// does not exist). `None` when the walk reads more than `limit` directory
+/// entries.
 fn listing(spec: &FrontendSpec, file: &Path, limit: usize) -> Option<Listing> {
     let mut out: Listing = Vec::new();
     let mut stack: Vec<PathBuf> = (spec.roots)(file)
@@ -412,6 +421,13 @@ fn listing(spec: &FrontendSpec, file: &Path, limit: usize) -> Option<Listing> {
     let mut entries = 0;
     while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else {
+            // A directory without read permission may still be searched,
+            // so a loader can open a module in it by its path. Its own
+            // stamp stands for its entries: adding or removing one changes
+            // its modification time. A root that does not exist is
+            // recorded with `None`, so creating it is a miss.
+            let st = std::fs::metadata(&dir).ok().map(|m| stamp(&m));
+            out.push((dir, st));
             continue;
         };
         for ent in rd.flatten() {
@@ -581,8 +597,14 @@ mod tests {
     fn only_utf8_paths_are_cached() {
         let bad = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/caf\xe9"));
         let good = PathBuf::from("/tmp/lib");
-        assert!(utf8_paths(Path::new("/tmp/Main.cirka"), &[good.clone()]));
-        assert!(!utf8_paths(&bad.join("Main.cirka"), &[good.clone()]));
+        assert!(utf8_paths(
+            Path::new("/tmp/Main.cirka"),
+            std::slice::from_ref(&good)
+        ));
+        assert!(!utf8_paths(
+            &bad.join("Main.cirka"),
+            std::slice::from_ref(&good)
+        ));
         assert!(!utf8_paths(
             Path::new("/tmp/Main.cirka"),
             &[good, bad.to_path_buf()]
@@ -661,6 +683,45 @@ mod tests {
         std::fs::set_permissions(&y, std::fs::Permissions::from_mode(0o000)).unwrap();
         assert_ne!(listing(&spec, &main, 8).unwrap(), l);
         std::fs::set_permissions(&y, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A directory that cannot be listed is recorded with its own stamp,
+    /// so a module file added to it is a miss (as root, the directory is
+    /// listed anyway, and the walk sees the file). A root that does not
+    /// exist is recorded with `None`, so creating it is a miss.
+    #[test]
+    fn unlistable_directories_and_missing_roots() {
+        use std::os::unix::fs::PermissionsExt;
+        fn roots(main: &Path) -> Vec<PathBuf> {
+            let dir = main.parent().map(Path::to_path_buf).unwrap_or_default();
+            vec![dir.clone(), dir.join("lib")]
+        }
+        let dir = fresh("unlistable");
+        let main = dir.join("Main.cirka");
+        std::fs::write(&main, "x").unwrap();
+        let sub = dir.join("Data");
+        std::fs::create_dir(&sub).unwrap();
+        let spec = FrontendSpec {
+            roots,
+            ..spec(&["cirka"])
+        };
+        let missing = listing(&spec, &main, 8).unwrap();
+        assert!(missing.contains(&(dir.join("lib"), None)));
+        std::fs::create_dir(dir.join("lib")).unwrap();
+        assert_ne!(listing(&spec, &main, 8).unwrap(), missing);
+        // Long ago, so that adding a file surely changes the time.
+        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30);
+        std::fs::File::open(&sub)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let before = listing(&spec, &main, 8).unwrap();
+        std::fs::write(sub.join("Lazy.cirka"), "x").unwrap();
+        let after = listing(&spec, &main, 8).unwrap();
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_ne!(before, after);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

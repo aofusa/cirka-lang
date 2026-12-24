@@ -1291,6 +1291,7 @@ fn edit_case(
 ) -> Result<(String, String), String> {
     let dir = cirka_testkit::work_dir("bench", &format!("edit-run-{}", case.name));
     let _ = std::fs::remove_dir_all(&dir);
+    let failures_before = failed.len();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // Writes the files for edit `n` and returns its marker.
     let write = |n: usize| -> Result<String, String> {
@@ -1445,7 +1446,10 @@ fn edit_case(
         cell(i_warm_ms),
         cell(n_warm_ms),
     );
-    let _ = std::fs::remove_dir_all(&dir);
+    // Kept when this case failed: its files explain the failure.
+    if failed.len() == failures_before {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     Ok((section, row))
 }
 
