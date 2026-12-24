@@ -10,7 +10,12 @@
  * threads. These symbols are not exported by a `cdylib`.
  *
  * With the argument `leak` (static link only), it keeps one object, which
- * the debug runtime's leak report (CIRKA_LEAK_CHECK=1) must report. */
+ * the debug runtime's leak report (CIRKA_LEAK_CHECK=1) must report.
+ *
+ * It calls `floor` itself on a value the compiler cannot know, so that the
+ * host's link (`-lm` before the Cirka object or archive, BUG-0154) has a
+ * libm call of the host to resolve. */
+#include <math.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -85,6 +90,11 @@ static int on_second_thread(void *arg) {
 }
 
 int main(int argc, char **argv) {
+    /* The host's own libm call (BUG-0154): argc + 0.5 rounds down to argc. */
+    if (floor((double)argc + 0.5) != (double)argc) {
+        puts("floor from libm is wrong");
+        return 1;
+    }
 #ifdef CIRKA_STATIC
     struct seen mine = {NULL, 0}, other = {NULL, 0};
     if (argc > 1 && strcmp(argv[1], "leak") == 0) {

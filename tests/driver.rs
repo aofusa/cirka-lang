@@ -1036,8 +1036,12 @@ fn library_outputs_link_into_a_c_host() {
             let run_host = |exe: &Path, args: &[&str], stats: bool| {
                 let mut cmd = Command::new(exe);
                 cmd.args(args);
+                // Only the runs that ask for statistics print them, whatever
+                // the environment of the test.
                 if stats {
                     cmd.env("CIRKA_STATS", "1");
+                } else {
+                    cmd.env_remove("CIRKA_STATS");
                 }
                 let out = run_cmd(cmd, &format!("{what}: {} {args:?}", exe.display()));
                 assert_eq!(out.stdout, "ok\n", "{what}: {}", exe.display());
