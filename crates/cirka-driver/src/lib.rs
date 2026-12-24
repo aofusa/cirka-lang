@@ -1,6 +1,7 @@
 //! cirka-driver: the shared pipeline from common Core to an executable,
 //! used by both `achc` and `cirka`.
 
+pub mod cache;
 pub mod cli;
 pub mod config;
 pub mod interp;

@@ -498,8 +498,33 @@ fn compile_resolved(
                 .with_help(help),
         ]);
     }
-    let core = timed(opts, "lower to Core", || cirkalang_lower::lower(&tt))?;
+    let core = timed(opts, "lower to Core", || {
+        cirkalang_lower::lower_unlinted(&tt)
+    })?;
+    // The whole program, libraries included, is linted in debug builds;
+    // every build lints what runs, after `Core cleanups` (ADR-214).
+    if cfg!(debug_assertions) {
+        timed(opts, "Core lint (whole program)", || {
+            cirkalang_lower::lint(&core)
+        })?;
+    }
     Ok(Compiled { core, warnings })
+}
+
+/// What the driver's in-process cache of compiles needs of this front end
+/// (`cirka_driver::cache`, FEAT-0309, ADR-213): a `.cirka` main file looks
+/// up its modules in its own directory, then in [`lib_roots`].
+pub fn cache_spec() -> cirka_driver::cache::FrontendSpec {
+    fn roots(main: &Path) -> Vec<PathBuf> {
+        let mut v = vec![main.parent().map(Path::to_path_buf).unwrap_or_default()];
+        v.extend(lib_roots());
+        v
+    }
+    cirka_driver::cache::FrontendSpec {
+        frontend,
+        module_exts: &["cirka"],
+        roots,
+    }
 }
 
 /// The frontend callback of `cirka_driver::cli::main`: the driver reports

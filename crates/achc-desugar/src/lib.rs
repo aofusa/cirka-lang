@@ -38,9 +38,22 @@ pub struct Output {
 /// Translates a type-checked program to Core. The result passes Core Lint
 /// (a failure is an internal compiler error).
 pub fn desugar(p: &tast::Program) -> Result<Output, Vec<Diagnostic>> {
-    let prims = match c::parse_program(cirka_diagnostics::FileId(u32::MAX), PRIMS) {
-        Ok(p) => p,
-        Err(e) => return Err(vec![Diagnostic::ice(format!("prims.core: {}", e.message))]),
+    let out = desugar_unlinted(p)?;
+    lint(&out.program)?;
+    Ok(out)
+}
+
+/// [`desugar`] without Core Lint of the whole program (library included):
+/// a caller that lints the part that runs (the driver lints the Core
+/// after `Core cleanups`, FEAT-0309, ADR-214) or lints it with [`lint`].
+pub fn desugar_unlinted(p: &tast::Program) -> Result<Output, Vec<Diagnostic>> {
+    // The primitives are parsed once per process.
+    static PRIMS_CORE: std::sync::OnceLock<Result<c::Program, String>> = std::sync::OnceLock::new();
+    let prims = match PRIMS_CORE.get_or_init(|| {
+        c::parse_program(cirka_diagnostics::FileId(u32::MAX), PRIMS).map_err(|e| e.message)
+    }) {
+        Ok(p) => p.clone(),
+        Err(e) => return Err(vec![Diagnostic::ice(format!("prims.core: {e}"))]),
     };
     let mut d = Ds::new(p, prims.max_id() + 1);
     let mut prog = d.program(p, prims);
@@ -49,19 +62,24 @@ pub fn desugar(p: &tast::Program) -> Result<Output, Vec<Diagnostic>> {
     }
     // Remove primitives the program does not use.
     prune(&mut prog);
-    let errs = c::lint::lint_program(&prog);
-    if !errs.is_empty() {
-        return Err(errs
-            .into_iter()
-            .map(|e| Diagnostic::ice(format!("Core Lint after desugaring: {}", e.message)))
-            .collect());
-    }
     let mut warnings = p.warnings.clone();
     warnings.extend(d.warnings);
     Ok(Output {
         program: prog,
         warnings,
     })
+}
+
+/// Core Lint of a desugared program; a failure is an internal error.
+pub fn lint(prog: &c::Program) -> Result<(), Vec<Diagnostic>> {
+    let errs = c::lint::lint_program(prog);
+    if errs.is_empty() {
+        return Ok(());
+    }
+    Err(errs
+        .into_iter()
+        .map(|e| Diagnostic::ice(format!("Core Lint after desugaring: {}", e.message)))
+        .collect())
 }
 
 #[derive(Clone)]

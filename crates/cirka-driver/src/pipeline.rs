@@ -178,6 +178,7 @@ pub fn timed<T>(opts: &Options, what: &str, f: impl FnOnce() -> T) -> T {
 }
 
 /// Result of a successful compilation.
+#[derive(Clone)]
 pub struct Output {
     pub mir: cirka_mir::Module,
     /// Empty when the options skip it (`Options::skip_llvm`).
@@ -260,9 +261,29 @@ pub fn compile_core(
         cirka_core::opt::resolve_cleanups(&mut p)
     })
     .map_err(|e| vec![to_ice(e)])?;
+    // A frontend lints its whole Core in debug builds only; what runs is
+    // linted here in every build (ADR-214). A failure is an ICE.
+    if !user_core {
+        let errs = timed(opts, "Core lint (after cleanups)", || {
+            cirka_core::lint::lint_program(&p)
+        });
+        if !errs.is_empty() {
+            return Err(errs
+                .into_iter()
+                .map(|d| Diagnostic::ice(format!("Core Lint after cleanups: {}", d.message)))
+                .collect());
+        }
+    }
     if opts.opt_level > 0 {
         timed(opts, "Core optimizations", || {
-            cirka_core::opt::optimize(&mut p)
+            if opts.time_passes || opts.timings.is_some() {
+                cirka_core::opt::optimize_reporting(&mut p, &mut |pass: &str, secs: f64| {
+                    report_time(opts, &format!("Core opt: {pass}"), secs)
+                })
+                .map(|_| ())
+            } else {
+                cirka_core::opt::optimize(&mut p)
+            }
         })
         .map_err(|e| vec![to_ice(e)])?;
     } else {
@@ -335,7 +356,12 @@ mod tests {
         opts.timings = Some(t.clone());
         let out = compile_core(p, "timings", &opts, true).unwrap();
         assert!(out.llvm.is_empty());
-        let stages: Vec<String> = t.take().into_iter().map(|(s, _)| s).collect();
+        let stages: Vec<String> = t
+            .take()
+            .into_iter()
+            .map(|(s, _)| s)
+            .filter(|s| !s.starts_with("Core opt: "))
+            .collect();
         assert_eq!(
             stages,
             [

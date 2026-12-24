@@ -1060,7 +1060,7 @@ const EDIT_RUNS: usize = 5;
 type Stages = Vec<(String, f64)>;
 
 /// The stage of the whole edit-to-run time in this process.
-const EDIT_TO_RUN: &str = "edit to run (frontend + Core to MIR + execution)";
+const EDIT_TO_RUN: &str = "edit to run (compile + execution)";
 /// The stage of the wall time of a whole command.
 const WALL: &str = "wall time of the command";
 
@@ -1088,16 +1088,18 @@ fn reparse(sm: &SourceMap) -> std::time::Duration {
 
 /// Compiles and runs the main file of `case` in `dir` in this process, as
 /// `run --interp` does (the frontend, `compile_core` without LLVM IR, the
-/// VM), with `build` as the build directory. Returns the stage times:
-/// those of `--time-passes` (`Options::timings`), the totals, parsing
-/// alone, the bytecode translation alone and the execution; and the
-/// program's output.
+/// VM), through `cache` (FEAT-0309, ADR-213), with `build` as the build
+/// directory. Returns the stage times: those of `--time-passes`
+/// (`Options::timings`; the frontend's and `compile_core`'s only on a
+/// miss), the whole compile, parsing alone, the bytecode translation alone
+/// and the execution; and the program's output.
 fn edit_run_in_process(
     case: &EditCase,
     dir: &Path,
     build: &Path,
+    cache: &mut cirka_driver::cache::FrontendCache,
 ) -> Result<(Stages, String), String> {
-    use cirka_driver::pipeline::{Options, Timings, compile_core};
+    use cirka_driver::pipeline::{Options, Timings};
     use cirka_mir::interp::{Io, RunMode, execute};
     let render_all = |sm: &SourceMap, ds: &[cirka_diagnostics::Diagnostic]| {
         ds.iter()
@@ -1112,45 +1114,36 @@ fn edit_run_in_process(
     opts.timings = Some(timings.clone());
     let mut sm = SourceMap::new();
     let t = std::time::Instant::now();
-    let fe = match case.lang {
-        Lang::Cirka => cirka::frontend(&mut sm, &main, &opts),
-        Lang::Achc => achc::frontend(&mut sm, &main, &opts),
-    };
-    let frontend = t.elapsed();
-    let fe = fe.ok_or("the frontend does not take the file")?;
-    let program = fe.map_err(|ds| render_all(&sm, &ds))?.program;
+    let c = cache
+        .compile(&mut sm, &main, &opts)
+        .ok_or("the frontend does not take the file")?
+        .map_err(|ds| render_all(&sm, &ds))?;
+    let compile = t.elapsed();
     let mut stages = timings.take();
-    stages.push(("frontend (total)".into(), frontend.as_secs_f64()));
+    stages.push((
+        "compile (cache check, frontend, Core to verified MIR)".into(),
+        compile.as_secs_f64(),
+    ));
     stages.push((
         "parsing alone (re-measured, part of the frontend)".into(),
         reparse(&sm).as_secs_f64(),
     ));
+    let mir = &c.output.mir;
     let t = std::time::Instant::now();
-    let out = compile_core(program, "Main", &opts, false).map_err(|ds| render_all(&sm, &ds))?;
-    let backend = t.elapsed();
-    stages.extend(timings.take());
-    stages.push(("Core to verified MIR (total)".into(), backend.as_secs_f64()));
-    let t = std::time::Instant::now();
-    let _ = cirka_mir::bytecode::compile(&out.mir)?;
+    let _ = cirka_mir::bytecode::compile(mir)?;
     stages.push((
         "bytecode translation alone (part of the execution)".into(),
         t.elapsed().as_secs_f64(),
     ));
     let no_args: [&str; 0] = [];
     let t = std::time::Instant::now();
-    let r = execute(
-        &out.mir,
-        RunMode::Fast,
-        &no_args,
-        Io::Captured(b""),
-        u64::MAX,
-    )?;
+    let r = execute(mir, RunMode::Fast, &no_args, Io::Captured(b""), u64::MAX)?;
     let run = t.elapsed();
     stages.push((
         "execution (VM, with the translation)".into(),
         run.as_secs_f64(),
     ));
-    stages.push((EDIT_TO_RUN.into(), (frontend + backend + run).as_secs_f64()));
+    stages.push((EDIT_TO_RUN.into(), (compile + run).as_secs_f64()));
     if r.exit_code != 0 || r.leaked != 0 {
         return Err(format!(
             "exit {} leaked {}\n{}{}",
@@ -1310,17 +1303,36 @@ fn edit_case(
     // The outputs of each edit, by who ran it; they must agree.
     let mut outputs: Vec<Vec<(&str, String)>> = vec![Vec::new(); EDIT_RUNS + 1];
     // In this process: the first compile is cold, the edits are warm.
+    // One cache for the whole loop, as `--watch` and the REPL keep one.
     let build_in = dir.join("_build-in-process");
+    let mut cache = cirka_driver::cache::FrontendCache::new(match case.lang {
+        Lang::Cirka => cirka::cache_spec(),
+        Lang::Achc => achc::cache_spec(),
+    });
     let (mut in_cold, mut in_warm) = (Vec::new(), Vec::new());
     for (n, outs) in outputs.iter_mut().enumerate() {
         write(n)?;
-        let (st, out) = edit_run_in_process(case, &dir, &build_in)?;
+        let (st, out) = edit_run_in_process(case, &dir, &build_in, &mut cache)?;
         outs.push(("in process", out));
         if n == 0 {
             in_cold.push(st);
         } else {
             in_warm.push(st);
         }
+    }
+    // Run again without an edit: the cache answers.
+    let mut in_hit = Vec::new();
+    for _ in 0..EDIT_RUNS {
+        let (st, out) = edit_run_in_process(case, &dir, &build_in, &mut cache)?;
+        outputs[EDIT_RUNS].push(("in process, unchanged", out));
+        in_hit.push(st);
+    }
+    let cache_stats = cache.stats();
+    if cache_stats.hits != EDIT_RUNS as u64 {
+        failed.push(format!(
+            "{}: the cache answered {} of the {EDIT_RUNS} unchanged runs ({cache_stats:?})",
+            case.name, cache_stats.hits
+        ));
     }
     // One process per run. The first run of each command starts from an
     // empty build directory (the SMT cache too); the edits keep it. One
@@ -1383,14 +1395,16 @@ fn edit_case(
     let mut section = format!(
         "### {} ({} files, `{tool}`)\n\n\
          In this process (the frontend, `compile_core` without LLVM IR and the VM, as \
-         `run --interp` does them): cold is the first compile, warm the {EDIT_RUNS} edits \
-         of the main file after it.\n\n",
+         `run --interp` does them, through one `FrontendCache`): cold is the first compile, \
+         warm the {EDIT_RUNS} edits of the main file after it (each a miss), unchanged \
+         {EDIT_RUNS} runs without an edit (each a hit).\n\n",
         case.name,
         case.files.len()
     );
     section.push_str(&stage_table(&[
         ("cold", &in_cold[..]),
         ("warm: median (min - max)", &in_warm[..]),
+        ("unchanged (cache hit)", &in_hit[..]),
     ]));
     section.push_str(&format!(
         "\nOne process per run (`{tool} run --interp` and `{tool} run` with `--time-passes`; \
@@ -1413,10 +1427,11 @@ fn edit_case(
         _ => "-".to_string(),
     };
     let row = format!(
-        "| {} | {} | {} | {} | {} | {} | {ratio} |\n",
+        "| {} | {} | {} | {} | {} | {} | {} | {ratio} |\n",
         case.name,
         cell(stage_median(&in_cold, EDIT_TO_RUN)),
         cell(in_warm_ms),
+        cell(stage_median(&in_hit, EDIT_TO_RUN)),
         cell(stage_median(&i_cold, WALL)),
         cell(i_warm_ms),
         cell(n_warm_ms),
@@ -1455,9 +1470,10 @@ fn edit_run() {
     let mut report = format!(
         "## edit_run\n\nprofile: {profile}, edits after the cold run: {EDIT_RUNS}, times in ms \
          (warm: median (min - max) of the edits)\n\n\
-         | program | in process cold | in process warm | `run --interp` cold | \
-         `run --interp` warm | `run` (native) warm | native / `--interp` (warm) |\n\
-         |---|---|---|---|---|---|---|\n"
+         | program | in process cold | in process warm | in process unchanged (cache hit) \
+         | `run --interp` cold | `run --interp` warm | `run` (native) warm \
+         | native / `--interp` (warm) |\n\
+         |---|---|---|---|---|---|---|---|\n"
     );
     let mut sections = String::new();
     std::thread::scope(|s| {
