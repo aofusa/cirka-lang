@@ -11,6 +11,8 @@ const USAGE: &str =
   --syntax=legacy|v2 chooses the syntax of the program's own modules, over `syntax` in its
        cirka.toml (default: that key, else v2); dependencies keep theirs
   test [--filter=S] runs the `test` declarations, each in its own process
+  build --emit=obj|staticlib|cdylib makes a library for C (FILE.o, libFILE.a, libFILE.so) with the
+       runtime's cirka_rt_init / cirka_rt_shutdown (cirka_lib.h); release or debug runtime
        cirka bindgen [options] HEADER.h [-o FILE.cirka] (extern declarations for a C header,
        in the syntax of --syntax=legacy|v2, default v2 as for programs)
        cirka fmt [--check] [--stdout] [--to-v2] [FILES...] (writes the v2 syntax in its canonical
@@ -24,7 +26,8 @@ const USAGE: &str =
        the commands)
   run|test --interp[=fast|safe] runs the program or the tests without a build, on the bytecode VM
        (fast, default) or the reference interpreter (safe: every memory check, reports leaks);
-       not with build, check, -o, --emit=llvm, -l, -L, -Wl, --runtime= or --unwind
+       not with build, check, -o, --emit=llvm|obj|staticlib|cdylib, -l, -L, -Wl, --runtime= or
+       --unwind
   run|test --interp --watch checks and runs again each time a source file changes";
 
 fn main() -> ExitCode {

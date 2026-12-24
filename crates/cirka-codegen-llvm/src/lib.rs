@@ -26,6 +26,13 @@ pub struct Options {
     /// Generate the unwinding mode's code also without a `catch apply`
     /// (`--unwind`: measuring its cost and testing it, 07-backend.md §2).
     pub unwind: bool,
+    /// Library mode (`--emit=obj|staticlib|cdylib`, ADR-236, ADR-237): no
+    /// `cirka_main` (a `main` function is an ordinary internal function),
+    /// the module's set-up in `cirka_module_init`, the entries the runtime
+    /// calls hidden, and the thread-local data read with a model that a
+    /// shared object allows, the runtime's block also through
+    /// `cirka_tls_addr`.
+    pub library: bool,
 }
 
 /// Mangles a MIR function name into an LLVM global name.
@@ -457,15 +464,18 @@ pub fn emit(m: &Module, opts: Options) -> String {
     // undefined symbol without the TLS type, which GNU ld rejects against
     // the runtime's definition (BUG-0044).
     if g.uses_tls {
-        s.push_str(
-            "@cirka_tls_block = external hidden thread_local(localexec) global [0 x i8], align 64\n",
-        );
+        s.push_str(if opts.library {
+            LIBRARY_TLS_BLOCK
+        } else {
+            "@cirka_tls_block = external hidden thread_local(localexec) global [0 x i8], align 64\n"
+        });
     }
     // The arguments of `tailcc` calls past the registers (BUG-0065).
     if g.xargs > 0 {
         let _ = writeln!(
             s,
-            "@cirka.xargs = internal thread_local(localexec) global [{} x i64] zeroinitializer, align 8",
+            "@cirka.xargs = internal thread_local({}) global [{} x i64] zeroinitializer, align 8",
+            tls_model(opts),
             g.xargs
         );
     }
@@ -474,6 +484,22 @@ pub fn emit(m: &Module, opts: Options) -> String {
     s.push('\n');
     s.push_str(&g.out);
     s
+}
+
+/// The runtime's thread block in library mode (ADR-237): local-dynamic,
+/// which a shared object allows (local-exec does not); the runtime's own
+/// definition stays in its `.tbss`.
+const LIBRARY_TLS_BLOCK: &str =
+    "@cirka_tls_block = external hidden thread_local(localdynamic) global [0 x i8], align 64\n";
+
+/// The TLS model of the module's own thread-local data: local-exec in an
+/// executable, local-dynamic in a library (ADR-237).
+fn tls_model(opts: Options) -> &'static str {
+    if opts.library {
+        "localdynamic"
+    } else {
+        "localexec"
+    }
 }
 
 /// Emission state of one function body.
@@ -3079,14 +3105,19 @@ impl<'m> Gen<'m> {
             .filter(|g| !self.static_globals.contains_key(&g.name))
             .map(|g| format!("ptr @\"g.{}\"", g.name))
             .collect();
+        // Hidden in a library: the runtime linked with it reaches them,
+        // and nothing outside does (ADR-236).
+        let vis = if self.opts.library { "hidden " } else { "" };
         let _ = writeln!(
             self.globals,
-            "@cirka_caf_roots = global [{} x ptr] [{}], align 8\n@cirka_caf_count = global i64 {}",
+            "@cirka_caf_roots = {vis}global [{} x ptr] [{}], align 8\n@cirka_caf_count = {vis}global i64 {}",
             roots.len(),
             roots.join(", "),
             roots.len()
         );
-        if let Some(main) = self.funcs.get("main") {
+        if self.opts.library {
+            self.library_entry();
+        } else if let Some(main) = self.funcs.get("main") {
             let ret = main.ret;
             // An exception nothing caught stops at `cirka_main`, after every
             // frame cleaned up: it is reported and the exit code is 1
@@ -3168,8 +3199,9 @@ impl<'m> Gen<'m> {
             // An exception nothing caught in a thread, a callback of the
             // event loop or a job of the pool ends the process (05-runtime.md
             // §6.3): the runtime's frames are not unwound.
-            self.out.push_str(
-                "define ptr @cirka_call_1(ptr %f, ptr %a) hot #0 personality ptr @cirka_personality {\nentry:\n  %r = invoke tailcc ptr @cirka_apply_1(ptr %f, ptr %a) to label %ok unwind label %uncaught\nok:\n  ret ptr %r\nuncaught:\n  %lp = landingpad { ptr, i32 } catch ptr null\n  %ue = extractvalue { ptr, i32 } %lp, 0\n  call void @cirka_uncaught_exit(ptr %ue)\n  unreachable\n}\n",
+            let _ = writeln!(
+                self.out,
+                "define {vis}ptr @cirka_call_1(ptr %f, ptr %a) hot #0 personality ptr @cirka_personality {{\nentry:\n  %r = invoke tailcc ptr @cirka_apply_1(ptr %f, ptr %a) to label %ok unwind label %uncaught\nok:\n  ret ptr %r\nuncaught:\n  %lp = landingpad {{ ptr, i32 }} catch ptr null\n  %ue = extractvalue {{ ptr, i32 }} %lp, 0\n  call void @cirka_uncaught_exit(ptr %ue)\n  unreachable\n}}",
             );
             // Raising (07-backend.md §2): the runtime puts the value in the
             // thread's exception state, and the unwinder runs the landing
@@ -3184,8 +3216,9 @@ impl<'m> Gen<'m> {
                 "  call void @cirka.raise(ptr %v)\n  unreachable\n}\n",
             ));
         } else {
-            self.out.push_str(
-                "define ptr @cirka_call_1(ptr %f, ptr %a) hot #0 {\nentry:\n  %r = call tailcc ptr @cirka_apply_1(ptr %f, ptr %a)\n  ret ptr %r\n}\n",
+            let _ = writeln!(
+                self.out,
+                "define {vis}ptr @cirka_call_1(ptr %f, ptr %a) hot #0 {{\nentry:\n  %r = call tailcc ptr @cirka_apply_1(ptr %f, ptr %a)\n  ret ptr %r\n}}",
             );
         }
         let ts = if self.opts.tsan {
@@ -3227,6 +3260,43 @@ impl<'m> Gen<'m> {
     /// raises and does not catch stops here (the runtime's Rust frames are
     /// not unwound) and is reported without the hook
     /// (`cirka_uncaught_nested`), with exit code 1.
+    /// The entries of a library (ADR-236..238) in place of `cirka_main`:
+    /// `cirka_module_init`, which the runtime's first `cirka_rt_init` calls,
+    /// does what `cirka_main` does before `main` (the uncaught-exception
+    /// hook, the unwinding mode, the cycle collector); `cirka_tls_addr` gives
+    /// the runtime the calling thread's block, which a library's runtime
+    /// does not address itself (ADR-237). Both are hidden: only the runtime
+    /// linked into the same object calls them.
+    fn library_entry(&mut self) {
+        let m = self.m;
+        let hook = m
+            .uncaught_hook
+            .as_deref()
+            .and_then(|h| self.funcs.get(h).copied());
+        self.out
+            .push_str("define hidden void @cirka_module_init() nounwind {\nentry:\n");
+        if hook.is_some() {
+            self.out
+                .push_str("  call void @cirka_exception_hook(ptr @cirka.uncaught_hook)\n");
+        }
+        if self.unwinding {
+            self.out.push_str("  call void @cirka_exception_enable()\n");
+        }
+        if m.collect_cycles {
+            self.out.push_str("  call void @cirka_cycles_enable()\n");
+        }
+        self.out.push_str("  ret void\n}\n");
+        self.uses_tls = true;
+        self.out.push_str(concat!(
+            "define hidden ptr @cirka_tls_addr() nounwind {\nentry:\n",
+            "  %p = call ptr @llvm.threadlocal.address.p0(ptr @cirka_tls_block)\n",
+            "  ret ptr %p\n}\n",
+        ));
+        if let Some(h) = hook {
+            self.uncaught_hook_entry(h);
+        }
+    }
+
     fn uncaught_hook_entry(&mut self, h: &Function) {
         let call = format!("tailcc i64 {}(ptr %v)", mangle(&h.name));
         let drop = if h.params.first().is_some_and(|p| p.own == Own::Borrowed) {
@@ -4914,5 +4984,171 @@ entry:
         let ir = emit(&m, Options::default());
         assert_eq!(params(def(&ir, "eight").lines().next().unwrap()), 8, "{ir}");
         assert!(!ir.contains("@cirka.xargs"), "{ir}");
+    }
+
+    /// Library mode (ADR-236, ADR-237): no `cirka_main` (`main` is an
+    /// ordinary internal function); the module's set-up, the address of
+    /// the thread block, `cirka_call_1` and the CAF table are hidden; the
+    /// thread-local data is local-dynamic, never local-exec.
+    #[test]
+    fn library_mode_has_hidden_entries_and_no_cirka_main() {
+        let src = r"
+fn f(x: i64) -> i64 {
+entry:
+  ret x
+}
+
+fn main() -> i64 {
+entry:
+  let r = call f(3)
+  ret r
+}
+";
+        let m = cirka_mir::parse::parse(cirka_diagnostics::FileId(0), src).unwrap();
+        let lib = Options {
+            library: true,
+            ..Options::default()
+        };
+        let ir = emit(&m, lib);
+        let external: Vec<&str> = ir
+            .lines()
+            .filter(|l| l.starts_with("define ") && !l.starts_with("define internal "))
+            .collect();
+        assert_eq!(
+            external,
+            vec![
+                "define hidden void @cirka_module_init() nounwind {",
+                "define hidden ptr @cirka_tls_addr() nounwind {",
+                "define hidden ptr @cirka_call_1(ptr %f, ptr %a) hot #0 {"
+            ],
+            "{ir}"
+        );
+        assert!(!ir.contains("@cirka_main"), "{ir}");
+        assert!(
+            ir.contains("define internal tailcc i64 @\"_C4main\"("),
+            "{ir}"
+        );
+        assert!(
+            ir.contains(
+                "@cirka_tls_block = external hidden thread_local(localdynamic) global [0 x i8], align 64\n"
+            ),
+            "{ir}"
+        );
+        assert!(!ir.contains("localexec"), "{ir}");
+        assert!(
+            ir.contains(concat!(
+                "define hidden ptr @cirka_tls_addr() nounwind {\nentry:\n",
+                "  %p = call ptr @llvm.threadlocal.address.p0(ptr @cirka_tls_block)\n",
+                "  ret ptr %p\n}\n"
+            )),
+            "{ir}"
+        );
+        assert!(
+            ir.contains(
+                "@cirka_caf_roots = hidden global [0 x ptr] [], align 8\n@cirka_caf_count = hidden global i64 0\n"
+            ),
+            "{ir}"
+        );
+        // Nothing to set up in this module.
+        assert!(
+            ir.contains(
+                "define hidden void @cirka_module_init() nounwind {\nentry:\n  ret void\n}\n"
+            ),
+            "{ir}"
+        );
+        // The debug runtime's code reads no block itself, but the runtime
+        // does, through `cirka_tls_addr`: the block is declared.
+        let debug = emit(
+            &m,
+            Options {
+                debug_rt: true,
+                ..lib
+            },
+        );
+        assert!(
+            debug.contains("define hidden ptr @cirka_tls_addr()"),
+            "{debug}"
+        );
+        assert!(
+            debug.contains("@cirka_tls_block = external hidden thread_local(localdynamic)"),
+            "{debug}"
+        );
+    }
+
+    /// A library's `cirka_module_init` does what `cirka_main` does before
+    /// `main` (ADR-238): the hook first, then the unwinding mode; the
+    /// module's own thread-local area is local-dynamic too.
+    #[test]
+    fn library_module_init_sets_up_what_cirka_main_does() {
+        let catch_main = "  let u = alloc Int.I(0)\n  let f = mkclosure quot(5)\n  let (st, v) = catch apply f(u)\n  drop v\n  ret st";
+        let m = hook_module(catch_main, "owned", false);
+        let lib = Options {
+            library: true,
+            ..Options::default()
+        };
+        let ir = emit(&m, lib);
+        assert!(
+            ir.contains(concat!(
+                "define hidden void @cirka_module_init() nounwind {\nentry:\n",
+                "  call void @cirka_exception_hook(ptr @cirka.uncaught_hook)\n",
+                "  call void @cirka_exception_enable()\n",
+                "  ret void\n}\n"
+            )),
+            "{ir}"
+        );
+        assert!(
+            ir.contains("define internal i64 @cirka.uncaught_hook(ptr %v)"),
+            "{ir}"
+        );
+        assert!(
+            ir.contains("define hidden ptr @cirka_call_1(ptr %f, ptr %a) hot #0 personality ptr @cirka_personality {"),
+            "{ir}"
+        );
+        assert!(!ir.contains("@cirka_main"), "{ir}");
+        assert!(!ir.contains("localexec"), "{ir}");
+    }
+
+    /// The executable's IR does not change with library mode off (ADR-236):
+    /// the lines that library mode changes keep their text, and nothing
+    /// else is hidden.
+    #[test]
+    fn executable_ir_keeps_its_text_without_library_mode() {
+        let src = "fn main() -> i64 {
+entry:
+  ret 7
+}
+";
+        let m = cirka_mir::parse::parse(cirka_diagnostics::FileId(0), src).unwrap();
+        let ir = emit(&m, Options::default());
+        assert_eq!(
+            ir,
+            emit(
+                &m,
+                Options {
+                    library: false,
+                    ..Options::default()
+                }
+            )
+        );
+        assert!(
+            ir.contains(
+                "@cirka_caf_roots = global [0 x ptr] [], align 8\n@cirka_caf_count = global i64 0\n"
+            ),
+            "{ir}"
+        );
+        assert!(
+            ir.contains("define ptr @cirka_call_1(ptr %f, ptr %a) hot #0 {\nentry:\n  %r = call tailcc ptr @cirka_apply_1(ptr %f, ptr %a)\n  ret ptr %r\n}\nattributes #0 = { nounwind }\n"),
+            "{ir}"
+        );
+        assert!(!ir.contains("hidden"), "{ir}");
+        assert!(!ir.contains("cirka_module_init"), "{ir}");
+        assert!(!ir.contains("cirka_tls_addr"), "{ir}");
+        let catch_main = "  let u = alloc Int.I(0)\n  let f = mkclosure quot(5)\n  let (st, v) = catch apply f(u)\n  drop v\n  ret st";
+        let ir = emit(&hook_module(catch_main, "owned", false), Options::default());
+        assert!(
+            ir.contains("define ptr @cirka_call_1(ptr %f, ptr %a) hot #0 personality ptr @cirka_personality {\nentry:\n  %r = invoke tailcc ptr @cirka_apply_1(ptr %f, ptr %a) to label %ok unwind label %uncaught\nok:\n  ret ptr %r\nuncaught:\n  %lp = landingpad { ptr, i32 } catch ptr null\n  %ue = extractvalue { ptr, i32 } %lp, 0\n  call void @cirka_uncaught_exit(ptr %ue)\n  unreachable\n}\ndefine internal void @cirka.raise(ptr %v)"),
+            "{ir}"
+        );
+        assert!(ir.contains("define i64 @cirka_main()"), "{ir}");
     }
 }

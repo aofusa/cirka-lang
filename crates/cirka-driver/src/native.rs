@@ -25,6 +25,7 @@ impl RuntimeKind {
             debug_rt: self == RuntimeKind::Debug,
             tsan: self == RuntimeKind::Tsan,
             unwind: false,
+            library: false,
         }
     }
 
@@ -327,9 +328,286 @@ pub fn verify_ir(cfg: &Config, ir_path: &Path) -> Result<(), String> {
     }
 }
 
+/// What `build` makes (`--emit=`, ADR-236): an executable, the LLVM IR,
+/// or a library: an object (`obj`), an archive with the runtime
+/// (`staticlib`) or a shared object (`cdylib`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Emit {
+    #[default]
+    Exe,
+    Llvm,
+    Obj,
+    Staticlib,
+    Cdylib,
+}
+
+impl Emit {
+    pub const ALL: [Emit; 5] = [
+        Emit::Exe,
+        Emit::Llvm,
+        Emit::Obj,
+        Emit::Staticlib,
+        Emit::Cdylib,
+    ];
+
+    /// The value of `--emit=`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Emit::Exe => "exe",
+            Emit::Llvm => "llvm",
+            Emit::Obj => "obj",
+            Emit::Staticlib => "staticlib",
+            Emit::Cdylib => "cdylib",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Emit> {
+        Emit::ALL.into_iter().find(|e| e.name() == s)
+    }
+
+    /// A library: compiled in library mode, with the library flavour of
+    /// the runtime (ADR-236).
+    pub fn is_library(self) -> bool {
+        matches!(self, Emit::Obj | Emit::Staticlib | Emit::Cdylib)
+    }
+
+    /// The output of `build` without `-o`, in the working directory:
+    /// `<stem>`, `<stem>.ll`, `<stem>.o`, `lib<stem>.a`, `lib<stem>.so`.
+    pub fn default_output(self, stem: &str) -> PathBuf {
+        PathBuf::from(match self {
+            Emit::Exe => stem.to_string(),
+            Emit::Llvm => format!("{stem}.ll"),
+            Emit::Obj => format!("{stem}.o"),
+            Emit::Staticlib => format!("lib{stem}.a"),
+            Emit::Cdylib => format!("lib{stem}.so"),
+        })
+    }
+}
+
+/// The C API of a library's runtime (`include/cirka_lib.h`, ADR-238): the
+/// only dynamic symbols of a `cdylib` (ADR-236).
+pub const LIBRARY_API: [&str; 2] = ["cirka_rt_init", "cirka_rt_shutdown"];
+
+/// The `RUSTFLAGS` of the library flavours of the runtime (ADR-236):
+/// position-independent code for shared objects, without `main`, with the
+/// C API of init and shutdown and the thread block read through the
+/// generated module (`--cfg cirka_lib`, ADR-237).
+const PIC_RUSTFLAGS: &str = "-C relocation-model=pic --cfg cirka_lib";
+
+impl RuntimeKind {
+    /// Where `scripts/build-runtime.sh` puts the library flavour of this
+    /// runtime, and its subdirectory of `CIRKA_RUNTIME_DIR` (ADR-236). The
+    /// ThreadSanitizer runtime has none.
+    fn pic_dirs(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            RuntimeKind::Release => Some(("target/rt-pic", "pic")),
+            RuntimeKind::Debug => Some(("target/rt-pic-debug", "pic-debug")),
+            RuntimeKind::Tsan => None,
+        }
+    }
+}
+
+/// Locates the library flavour of the runtime `kind` (ADR-236), as
+/// [`find_runtime`] does the executable's: `$CIRKA_RUNTIME_DIR/pic` and
+/// `pic-debug`, else `target/rt-pic/release` and
+/// `target/rt-pic-debug/release` from the executable or the source tree.
+pub fn find_pic_runtime(cfg: &Config, kind: RuntimeKind) -> Result<PathBuf, String> {
+    let (target, sub) = kind
+        .pic_dirs()
+        .ok_or("libraries have no ThreadSanitizer runtime (`--runtime=tsan`)")?;
+    if let Some(dir) = &cfg.runtime_dir {
+        let p = dir.join(sub).join("libcirka_rt.a");
+        return if p.exists() {
+            Ok(p)
+        } else {
+            Err(format!("runtime library not found: {}", p.display()))
+        };
+    }
+    let rel = format!("{target}/release/libcirka_rt.a");
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        roots.extend(exe.ancestors().map(Path::to_path_buf));
+    }
+    roots.push(workspace_root());
+    roots
+        .into_iter()
+        .map(|r| r.join(&rel))
+        .find(|p| p.exists())
+        .ok_or_else(|| {
+            format!(
+                "runtime library `{rel}` not found; run scripts/build-runtime.sh or set CIRKA_RUNTIME_DIR"
+            )
+        })
+}
+
+/// Builds the release and debug library flavours of the runtime if they
+/// are missing (tests; the CI script builds them up front).
+pub fn ensure_pic_runtime_built() -> Result<(), String> {
+    static ONCE: std::sync::Mutex<Option<Result<(), String>>> = std::sync::Mutex::new(None);
+    let mut g = ONCE.lock().unwrap();
+    if let Some(r) = &*g {
+        return r.clone();
+    }
+    let r = build_pic_runtime(RuntimeKind::Release)
+        .and_then(|()| build_pic_runtime(RuntimeKind::Debug));
+    *g = Some(r.clone());
+    r
+}
+
+/// Builds one library flavour of the runtime as `scripts/build-runtime.sh`
+/// does (the same flags).
+fn build_pic_runtime(kind: RuntimeKind) -> Result<(), String> {
+    let (target, _) = kind
+        .pic_dirs()
+        .ok_or("libraries have no ThreadSanitizer runtime")?;
+    let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    cmd.current_dir(workspace_root())
+        .args([
+            "build",
+            "-q",
+            "-p",
+            "cirka-runtime",
+            "--release",
+            "--target-dir",
+            target,
+        ])
+        .env("RUSTFLAGS", PIC_RUSTFLAGS);
+    if kind == RuntimeKind::Debug {
+        cmd.args(["--features", "debug-rt"]);
+    }
+    match cmd.output() {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) => Err(format!(
+            "building the runtime failed:\n{}",
+            String::from_utf8_lossy(&o.stderr)
+        )),
+        Err(e) => Err(format!("cannot run cargo: {e}")),
+    }
+}
+
+/// The arguments of `clang` that compile a library's module: those of an
+/// executable (`link_ir`), and position-independent code (`-fPIC`).
+fn library_clang_args(cfg: &Config, opts: &NativeOptions) -> Vec<String> {
+    let mut args = llvm_opt_args(opts.opt_level);
+    args.extend([
+        format!("--target={}", cfg.target),
+        "-Wno-override-module".to_string(),
+        "-fPIC".to_string(),
+    ]);
+    args
+}
+
+/// The version script of a `cdylib` (ADR-236): only the runtime's C API is
+/// dynamic. The runtime's other symbols and the module's are local, so
+/// two Cirka libraries in one process do not clash.
+pub fn version_script() -> String {
+    let mut s = String::from("{\n  global:\n");
+    for f in LIBRARY_API {
+        s.push_str(&format!("    {f};\n"));
+    }
+    s.push_str("  local:\n    *;\n};\n");
+    s
+}
+
+/// Runs a tool and reports its standard error when it fails.
+fn run_tool(mut cmd: Command, tool: &str) -> Result<(), String> {
+    let out = cmd
+        .output()
+        .map_err(|e| format!("cannot run {tool}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{tool} failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(())
+}
+
+/// Compiles the LLVM IR text of a module made in library mode (ADR-236)
+/// into `out`:
+///
+/// - `obj`: the module's object (`clang -c -fPIC`), which the user links
+///   with the library flavour of the runtime;
+/// - `staticlib`: one archive with the module's object and the runtime's
+///   (a copy of the runtime's archive, then `$CIRKA_AR qs`), so that
+///   `cc main.c lib<stem>.a -lm -lpthread` links;
+/// - `cdylib`: a shared object with the runtime, whose only dynamic
+///   symbols are [`LIBRARY_API`] (a version script), named by its file name
+///   (`-soname`).
+pub fn link_library(
+    cfg: &Config,
+    ir: &str,
+    work: &Path,
+    out: &Path,
+    emit: Emit,
+    opts: &NativeOptions,
+) -> Result<(), String> {
+    std::fs::create_dir_all(work).map_err(|e| format!("cannot create {}: {e}", work.display()))?;
+    let ll = work.join("out.ll");
+    std::fs::write(&ll, ir).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
+    let compile = |obj: &Path| {
+        let mut cmd = Command::new(&cfg.clang);
+        cmd.args(library_clang_args(cfg, opts))
+            .arg("-c")
+            .arg(&ll)
+            .arg("-o")
+            .arg(obj);
+        run_tool(cmd, &cfg.clang)
+    };
+    match emit {
+        Emit::Obj => compile(out),
+        Emit::Staticlib => {
+            let rt = find_pic_runtime(cfg, opts.runtime)?;
+            // The member's name: that of the archive, which no member of
+            // the runtime has.
+            let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
+            let obj = work.join(format!("{stem}.o"));
+            compile(&obj)?;
+            std::fs::copy(&rt, out)
+                .map_err(|e| format!("cannot copy {} to {}: {e}", rt.display(), out.display()))?;
+            let mut cmd = Command::new(&cfg.ar);
+            cmd.arg("qs").arg(out).arg(&obj);
+            run_tool(cmd, &cfg.ar)
+        }
+        Emit::Cdylib => {
+            let rt = find_pic_runtime(cfg, opts.runtime)?;
+            let map = work.join("exports.map");
+            std::fs::write(&map, version_script())
+                .map_err(|e| format!("cannot write {}: {e}", map.display()))?;
+            let soname = out
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let mut cmd = Command::new(&cfg.clang);
+            // libm before the runtime, as for an executable (BUG-0028). The
+            // API is kept although the module does not call it.
+            cmd.args(library_clang_args(cfg, opts))
+                .arg("-shared")
+                .arg(&ll)
+                .arg("-lm")
+                .arg(&rt)
+                .args(&opts.link_args)
+                .args(["-lm", "-lpthread", "-Wl,--gc-sections"])
+                .arg(format!("-Wl,--version-script={}", map.display()))
+                .args(LIBRARY_API.iter().map(|f| format!("-Wl,--undefined={f}")))
+                .arg(format!("-Wl,-soname,{soname}"))
+                .arg("-o")
+                .arg(out);
+            run_tool(cmd, &cfg.clang)
+        }
+        Emit::Exe | Emit::Llvm => Err(format!(
+            "internal compiler error: `--emit={}` is not a library",
+            emit.name()
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{RUNTIME_RUSTFLAGS, TSAN_RUSTFLAGS, llvm_opt_args, llvm_opt_level, workspace_root};
+    use super::{
+        Emit, PIC_RUSTFLAGS, RUNTIME_RUSTFLAGS, TSAN_RUSTFLAGS, llvm_opt_args, llvm_opt_level,
+        version_script, workspace_root,
+    };
 
     /// The driver builds the runtime with the flags of
     /// scripts/build-runtime.sh: otherwise each would rebuild the runtime
@@ -347,6 +625,42 @@ mod tests {
             "{script}"
         );
         assert_eq!(script.matches("RUSTFLAGS=\"$pie").count(), 3, "{script}");
+        // The library flavours, release and debug (ADR-236).
+        assert!(
+            script.contains(&format!("pic=\"{PIC_RUSTFLAGS}\"")),
+            "{script}"
+        );
+        assert_eq!(script.matches("RUSTFLAGS=\"$pic\"").count(), 2, "{script}");
+        assert!(script.contains("--target-dir target/rt-pic\n"), "{script}");
+        assert!(
+            script.contains("--features debug-rt --target-dir target/rt-pic-debug\n"),
+            "{script}"
+        );
+    }
+
+    /// The outputs of `--emit=` and their names without `-o` (ADR-236).
+    #[test]
+    fn emit_kinds_and_default_outputs() {
+        for e in Emit::ALL {
+            assert_eq!(Emit::from_name(e.name()), Some(e));
+        }
+        assert_eq!(Emit::from_name("dylib"), None);
+        let names: Vec<String> = Emit::ALL
+            .iter()
+            .map(|e| e.default_output("foo").display().to_string())
+            .collect();
+        assert_eq!(names, ["foo", "foo.ll", "foo.o", "libfoo.a", "libfoo.so"]);
+        let libs: Vec<bool> = Emit::ALL.iter().map(|e| e.is_library()).collect();
+        assert_eq!(libs, [false, false, true, true, true]);
+    }
+
+    /// A `cdylib` exports the runtime's C API only (ADR-236).
+    #[test]
+    fn cdylib_exports_only_the_runtime_api() {
+        assert_eq!(
+            version_script(),
+            "{\n  global:\n    cirka_rt_init;\n    cirka_rt_shutdown;\n  local:\n    *;\n};\n"
+        );
     }
 
     #[test]

@@ -281,6 +281,7 @@ fn key_text(
         build_dir,
         unwind,
         skip_llvm,
+        emit,
         // A compile with dumps is not cached (`FrontendCache::key`).
         dumps: _,
         frontend_dumps: _,
@@ -291,9 +292,11 @@ fn key_text(
         timings: _,
         error_format: _,
     } = opts;
+    // Only a library's code differs (ADR-236): `exe` and `llvm` share it.
+    let library = emit.is_library();
     format!(
         "{cwd:?}\0{file:?}\0{tests:?}\0{opt_level}\0{frontend_flags:?}\0{runtime:?}\0\
-         {unwind}\0{skip_llvm}\0{build_dir:?}\0{env:?}\0{solver:?}"
+         {unwind}\0{skip_llvm}\0{library}\0{build_dir:?}\0{env:?}\0{solver:?}"
     )
 }
 
@@ -577,6 +580,7 @@ mod tests {
             with(&|o| o.build_dir = PathBuf::from("/elsewhere")),
             with(&|o| o.unwind = true),
             with(&|o| o.skip_llvm = true),
+            with(&|o| o.emit = crate::native::Emit::Cdylib),
             with(&|o| {
                 o.opt_level = 0;
                 o.unwind = true;
@@ -589,8 +593,14 @@ mod tests {
             o.time_passes = true;
             o.timings = Some(Timings::new());
             o.error_format = cirka_diagnostics::json::ErrorFormat::Json;
+            o.emit = crate::native::Emit::Llvm;
         });
         assert_eq!(same, base);
+        // The libraries share their code.
+        assert_eq!(
+            with(&|o| o.emit = crate::native::Emit::Obj),
+            with(&|o| o.emit = crate::native::Emit::Staticlib)
+        );
     }
 
     #[test]

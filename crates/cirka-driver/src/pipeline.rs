@@ -101,6 +101,9 @@ pub struct Options {
     /// ([`Output::llvm`] is empty) unless `--dump=llvm` asks for it
     /// (FEAT-0309).
     pub skip_llvm: bool,
+    /// `--emit=`: what `build` makes. A library (`obj`, `staticlib`,
+    /// `cdylib`) is compiled in library mode (ADR-236).
+    pub emit: crate::native::Emit,
 }
 
 impl Options {
@@ -119,6 +122,7 @@ impl Options {
             unwind: false,
             error_format: ErrorFormat::Human,
             skip_llvm: false,
+            emit: crate::native::Emit::Exe,
         }
     }
 }
@@ -338,6 +342,7 @@ pub fn compile_core(
                 &m,
                 cirka_codegen_llvm::Options {
                     unwind: opts.unwind,
+                    library: opts.emit.is_library(),
                     ..opts.runtime.codegen_options()
                 },
             )
@@ -347,7 +352,8 @@ pub fn compile_core(
     Ok(Output { mir: m, llvm })
 }
 
-/// Links the LLVM IR of `out` into `exe`.
+/// Links the LLVM IR of `out` into `exe`, or into the library of
+/// `opts.emit` (ADR-236).
 pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<(), Vec<Diagnostic>> {
     let nopts = NativeOptions {
         opt_level: opts.opt_level.min(3),
@@ -361,7 +367,11 @@ pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<()
         unwind: opts.unwind,
     };
     timed(opts, "LLVM and linking", || {
-        link_ir(cfg, &out.llvm, &opts.build_dir, exe, &nopts)
+        if opts.emit.is_library() {
+            crate::native::link_library(cfg, &out.llvm, &opts.build_dir, exe, opts.emit, &nopts)
+        } else {
+            link_ir(cfg, &out.llvm, &opts.build_dir, exe, &nopts)
+        }
     })
     .map_err(|e| vec![Diagnostic::error(e)])
 }

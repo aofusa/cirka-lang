@@ -1625,6 +1625,9 @@ mod tests {
             "--build-dir=x",
             "--dump=tt",
             "--emit=llvm",
+            "--emit=obj",
+            "--emit=staticlib",
+            "--emit=cdylib",
         ] {
             assert!(parse_args("cirka", &args(o)).is_err(), "{o}");
         }
