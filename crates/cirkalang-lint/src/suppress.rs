@@ -3,7 +3,8 @@
 //!
 //! - `-- cirka-lint: allow(rule, …)` on its own line: for the next item
 //!   (an import or a top-level declaration; in the legacy syntax, a
-//!   function with its signature and all its equations).
+//!   function with its signature and all its equations). Inside an item,
+//!   for that item: never for one after it.
 //! - `-- cirka-lint: allow-file(rule, …)` anywhere: for the file.
 //!
 //! A rule is named by its name or its code; `all` names every rule. Text
@@ -135,7 +136,11 @@ pub(crate) fn collect(input: &Input, src: &str) -> (Allowed, Vec<Diagnostic>) {
                     ));
                     continue;
                 }
-                match items.iter().find(|(s, _)| *s >= c.span.end) {
+                // The item it is inside, else the next one.
+                let inside = items
+                    .iter()
+                    .find(|(s, e)| *s < c.span.start && c.span.end <= *e);
+                match inside.or_else(|| items.iter().find(|(s, _)| *s >= c.span.end)) {
                     Some(&(s, e)) => allowed.ranges.push((s, e, names)),
                     None => out.push(bad("no definition follows it".to_string())),
                 }

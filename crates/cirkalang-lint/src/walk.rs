@@ -91,6 +91,7 @@ pub(crate) fn walk(program: &Program, module: &Module, src: &str, file: FileId) 
         reporting: false,
         sig_locals: HashSet::new(),
         fresh: HashMap::new(),
+        con_fields: HashMap::new(),
     };
     for it in &module.items {
         w.item(it);
@@ -168,6 +169,9 @@ struct Walker<'a> {
     /// The expression of each variable that resolution makes for
     /// `p <- e` in a `do` block: the scrutinee of the `case` on `p`.
     fresh: HashMap<String, &'a Expr>,
+    /// The field types of each constructor of the module: those of the
+    /// dictionary of a trait are the signatures of its methods.
+    con_fields: HashMap<GName, Vec<&'a Expr>>,
 }
 
 impl<'a> Walker<'a> {
@@ -201,14 +205,24 @@ impl<'a> Walker<'a> {
                     self.expr(s);
                 }
                 for c in &d.cons {
+                    let mut fields = Vec::new();
                     match &c.body {
-                        ConBody::Sig(t) => self.expr(t),
+                        ConBody::Sig(t) => {
+                            let mut e = t;
+                            while let ExprKind::Pi { dom, cod, .. } = &e.kind {
+                                fields.push(&**dom);
+                                e = &**cod;
+                            }
+                            self.expr(t);
+                        }
                         ConBody::Fields(ts) => {
                             for t in ts {
+                                fields.push(t);
                                 self.expr(t);
                             }
                         }
                     }
+                    self.con_fields.insert(c.name, fields);
                 }
             }
             Item::Prim(g, t) => {
@@ -224,13 +238,30 @@ impl<'a> Walker<'a> {
             Item::CRecord(_) => {}
             Item::Trait(t) => {
                 self.current = None;
-                self.reporting = true;
-                for m in &t.methods {
-                    if let Some((_, cs)) = &m.default {
-                        for c in cs {
-                            self.clause(c);
+                // The fields of the dictionary are the supertraits, then
+                // the methods: the field of a method is its signature,
+                // whose uses of a parameter make it used. Without its
+                // field, nothing of the method is reported.
+                let fields = self.con_fields.get(&t.dict_con).cloned();
+                for (k, m) in t.methods.iter().enumerate() {
+                    let Some((_, cs)) = &m.default else {
+                        continue;
+                    };
+                    let sig = fields.as_ref().and_then(|f| f.get(t.supers.len() + k));
+                    let mut locals = HashSet::new();
+                    self.reporting = match sig {
+                        Some(sig) => {
+                            each_local(sig, &mut |x| {
+                                locals.insert(x.to_string());
+                            })
                         }
+                        None => false,
+                    };
+                    self.sig_locals = locals;
+                    for c in cs {
+                        self.clause(c);
                     }
+                    self.sig_locals.clear();
                 }
             }
             Item::Impl(i) => {

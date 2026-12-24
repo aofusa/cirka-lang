@@ -80,6 +80,20 @@ const WRAP: (&str, Syntax, &str) = (
     "module Wrap;\nimport Inst;\nfn three() -> Int { sh 3 }\n",
 );
 
+/// A fixity declaration, which changes how every module reads `+++`,
+/// and a module that brings it in too.
+const OPS: (&str, Syntax, &str) = (
+    "Ops",
+    Syntax::V2,
+    "module Ops;\nfn (+++)(a : Int, b : Int) -> Int { a - b }\n",
+);
+const FIX: (&str, Syntax, &str) = ("Fix", Syntax::V2, "module Fix;\ninfixr 5 +++;\n");
+const KEEP: (&str, Syntax, &str) = (
+    "Keep",
+    Syntax::V2,
+    "module Keep;\nimport Fix;\nfn four() -> Int { 4 }\n",
+);
+
 /// Loads the modules of a test from memory, each in its syntax.
 struct Libs(HashMap<String, (String, Syntax)>);
 
@@ -213,14 +227,14 @@ fn unused_locals_in_the_v2_syntax() {
     let l = v2("module Main;\n\
                 fn f(x : Int, y : Int) -> Int { x }\n\
                 fn g(n : Int) -> Int { let k = n + 1; n }\n\
-                fn h(n : Int, _m : Int) -> Int { let _k = n; n }\n");
+                fn h(n : Int, _m : Int) -> Int { let _j = n; n }\n");
     assert_eq!(l.found(), [("W1402", "y"), ("W1402", "k")]);
     assert_eq!(
         l.fixed(),
         "module Main;\n\
          fn f(x : Int, _y : Int) -> Int { x }\n\
          fn g(n : Int) -> Int { let _k = n + 1; n }\n\
-         fn h(n : Int, _m : Int) -> Int { let _k = n; n }\n"
+         fn h(n : Int, _m : Int) -> Int { let _j = n; n }\n"
     );
 }
 
@@ -258,10 +272,34 @@ fn uses_in_types_and_contracts_count() {
 }
 
 #[test]
+fn uses_in_the_signatures_of_default_methods_count() {
+    // The type of a later parameter.
+    let l = v2("module Main;\n\
+                trait Pick(a : Type) {\n  fn pick(t : Type, x : t, y : Int) -> Int { 0 }\n}\n");
+    assert_eq!(l.found(), [("W1402", "x"), ("W1402", "y")]);
+    // A postcondition.
+    let prelude = format!("{PRELUDE}{CONTRACTS}");
+    let l = lint_with(
+        Syntax::V2,
+        &prelude,
+        &[],
+        "module Main;\n\
+         trait Up(a : Type) {\n  fn up(x : Int, y : Int) -> Int ensures (r => r > y) { x }\n}\n",
+        &Config::default(),
+    );
+    assert!(l.diags.is_empty(), "{:?}", l.found());
+}
+
+#[test]
 fn no_rename_to_a_name_in_use() {
     let l = v2("module Main;\nfn f(_y : Int, y : Int) -> Int { _y }\n");
     assert_eq!(l.found(), [("W1402", "y")]);
     assert!(l.diags[0].suggestions.is_empty());
+    // Nor to the name of another variable, used or not.
+    let l = v2("module Main;\nfn f(x : Int, _x : Int) -> Int { 0 }\n");
+    assert_eq!(l.found(), [("W1402", "x")]);
+    assert!(l.diags[0].suggestions.is_empty());
+    assert_eq!(l.fixed(), l.src);
 }
 
 #[test]
@@ -305,6 +343,15 @@ fn unused_imports() {
     let src = "module Main;\nimport Inst;\nimport Wrap;\nfn main() -> IO () { printInt three }\n";
     let l = lint_with(Syntax::V2, PRELUDE, &[INST, WRAP], src, &Config::default());
     assert_eq!(l.found(), [("W1401", "import Inst")]);
+    // `Fix` and `Keep` are each safe to remove, not both: only one is
+    // reported, and the fixed text still has the fixity.
+    let src = "module Main;\nimport Ops;\nimport Fix;\nimport Keep;\nfn main() -> IO () { printInt (10 +++ 3 +++ 2) }\n";
+    let l = lint_with(Syntax::V2, PRELUDE, &[OPS, FIX, KEEP], src, &Config::default());
+    assert_eq!(l.found(), [("W1401", "import Fix")]);
+    assert_eq!(
+        l.fixed(),
+        "module Main;\nimport Ops;\nimport Keep;\nfn main() -> IO () { printInt (10 +++ 3 +++ 2) }\n"
+    );
     // The legacy syntax, importing a module of the v2 syntax.
     let src = "module Main\n\nimport Lib\nimport Other\n\nmain : IO ()\nmain = printInt one\n";
     let l = lint_with(Syntax::Legacy, PRELUDE, &[LIB, OTHER], src, &Config::default());
@@ -331,6 +378,11 @@ fn comments_turn_rules_off() {
         ]
     );
     assert!(l.diags[0].labels[0].span.start > l.src.find("fn g").unwrap() as u32);
+    // Inside a definition: for that definition, not the next one.
+    let l = v2("module Main;\n\
+                fn f(n : Int) -> Int {\n  -- cirka-lint: allow(unused-local)\n  let k = n + 1;\n  n\n}\n\
+                fn g(x : Int, y : Int) -> Int { x }\n");
+    assert_eq!(l.found(), [("W1402", "y")]);
     let l = v2("module Main;\n-- cirka-lint: allow-file(W1402) the parameters are for the API\nfn f(x : Int, y : Int) -> Int { x }\n");
     assert!(l.diags.is_empty(), "{:?}", l.found());
     // A function of the legacy syntax is its signature and equations.

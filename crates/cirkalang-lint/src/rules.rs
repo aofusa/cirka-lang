@@ -42,7 +42,10 @@ pub(crate) fn unused_locals(cx: &Cx, out: &mut Vec<Diagnostic>) {
         let mut d = Diagnostic::warning(format!("unused {what} `{}`", b.name))
             .with_code(UNUSED_LOCAL.code)
             .with_label(b.span, "never used");
-        d = if w.names.contains(&renamed) {
+        // Not to a name in use, nor to that of another variable of the
+        // module: the rename must not make two variables of one name.
+        let taken = w.names.contains(&renamed) || w.binders.iter().any(|o| o.name == renamed);
+        d = if taken {
             d.with_help("remove it, or start its name with `_` if it is unused on purpose")
         } else {
             d.with_help(format!(
@@ -119,8 +122,11 @@ fn names_at(src: &str, file: FileId, span: Span, name: &str) -> bool {
 /// uses nothing, when removing it cannot change the program: the module,
 /// and the modules that only it brings in, have no instances, fixity
 /// declarations or tests. An explicit import of the Prelude, and a module
-/// imported twice, are not reported. The fix deletes the line of the
-/// import when the import is alone on it.
+/// imported twice, are not reported. The imports reported are decided
+/// together: removing all of them, or any of them, cannot change the
+/// program (an import that only another unused import keeps safe is not
+/// reported with it). The fix deletes the line of the import when the
+/// import is alone on it.
 pub(crate) fn unused_imports(cx: &Cx, out: &mut Vec<Diagnostic>) {
     let w = cx.walk;
     if w.truncated {
@@ -138,6 +144,8 @@ pub(crate) fn unused_imports(cx: &Cx, out: &mut Vec<Diagnostic>) {
         .map(|g| program.info(*g).module.as_str())
         .collect();
     let mut graph: Option<Graph> = None;
+    // The imports reported so far, which a fix may remove together.
+    let mut removed: Vec<String> = Vec::new();
     for i in imports {
         let m = i.path.join(".");
         if m == "Prelude"
@@ -150,7 +158,9 @@ pub(crate) fn unused_imports(cx: &Cx, out: &mut Vec<Diagnostic>) {
             continue;
         }
         let g = graph.get_or_insert_with(|| Graph::new(cx.input));
-        if g.removal_changes_program(&cx.module.name, &m, imports) {
+        removed.push(m.clone());
+        if g.removal_changes_program(&cx.module.name, &removed, imports) {
+            removed.pop();
             continue;
         }
         let mut d = Diagnostic::warning(format!("nothing from `{m}` is used"))
@@ -258,27 +268,30 @@ impl Graph {
         Graph { nodes, prelude }
     }
 
-    /// Whether removing the import of `m` from `root` (whose imports are
-    /// `imports`) takes out of the program a module that changes it.
-    /// The modules that `m` brings in are over-approximated (all the
-    /// implicit imports), those that stay are under-approximated (only the
-    /// implicit imports of the Prelude): when unsure, it changes it.
+    /// Whether removing the imports of `removed` from `root` (whose
+    /// imports are `imports`) takes out of the program a module that
+    /// changes it. The modules that `removed` brings in are
+    /// over-approximated (all the implicit imports), those that stay are
+    /// under-approximated (only the implicit imports of the Prelude): when
+    /// unsure, it changes it. Removing fewer imports takes out fewer
+    /// modules: when removing all of `removed` does not change the
+    /// program, removing some of them does not either.
     fn removal_changes_program(
         &self,
         root: &str,
-        m: &str,
+        removed: &[String],
         imports: &[cirkalang_syntax::ast::Import],
     ) -> bool {
         let mut stay_roots: Vec<String> = imports
             .iter()
             .map(|i| i.path.join("."))
-            .filter(|p| p != m)
+            .filter(|p| !removed.contains(p))
             .collect();
         if self.prelude && root != "Prelude" {
             stay_roots.push("Prelude".to_string());
         }
         let stay = self.reach(stay_roots, false);
-        let brought = self.reach(vec![m.to_string()], true);
+        let brought = self.reach(removed.to_vec(), true);
         brought
             .iter()
             .any(|x| !stay.contains(x) && self.nodes.get(x).is_none_or(|n| n.changes))
