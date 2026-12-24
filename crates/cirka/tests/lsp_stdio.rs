@@ -136,7 +136,12 @@ fn diagnostics(m: &Json) -> Vec<(String, [usize; 4])> {
         .iter()
         .map(|d| {
             let r = d.get("range").unwrap();
-            let at = |p: &str, k: &str| r.get(p).and_then(|p| p.get(k)).and_then(Json::usize).unwrap();
+            let at = |p: &str, k: &str| {
+                r.get(p)
+                    .and_then(|p| p.get(k))
+                    .and_then(Json::usize)
+                    .unwrap()
+            };
             (
                 d.get("code").and_then(Json::str).unwrap_or("").to_string(),
                 [
@@ -172,22 +177,39 @@ fn diagnostics_follow_the_edits() {
     assert_eq!(ms.len(), 4, "{ms:?}\n{}", out.stderr);
     // initialize: the capabilities.
     assert_eq!(ms[0].get("id").and_then(Json::usize), Some(1));
-    let caps = ms[0].get("result").and_then(|r| r.get("capabilities")).unwrap();
-    assert_eq!(caps.get("positionEncoding").and_then(Json::str), Some("utf-16"));
+    let caps = ms[0]
+        .get("result")
+        .and_then(|r| r.get("capabilities"))
+        .unwrap();
+    assert_eq!(
+        caps.get("positionEncoding").and_then(Json::str),
+        Some("utf-16")
+    );
     let sync = caps.get("textDocumentSync").unwrap();
     assert_eq!(sync.get("change").and_then(Json::usize), Some(1));
     assert_eq!(sync.get("openClose"), Some(&Json::Bool(true)));
     // didOpen: the error, in UTF-16 units.
     assert_eq!(
-        ms[1].get("params").and_then(|p| p.get("uri")).and_then(Json::str),
+        ms[1]
+            .get("params")
+            .and_then(|p| p.get("uri"))
+            .and_then(Json::str),
         Some(u.as_str())
     );
     assert_eq!(
-        ms[1].get("params").and_then(|p| p.get("version")).and_then(Json::usize),
+        ms[1]
+            .get("params")
+            .and_then(|p| p.get("version"))
+            .and_then(Json::usize),
         Some(1)
     );
     assert_eq!(diagnostics(&ms[1]), [("E1101".to_string(), [2, 46, 2, 49])]);
-    let diag = &ms[1].get("params").unwrap().get("diagnostics").unwrap().arr()[0];
+    let diag = &ms[1]
+        .get("params")
+        .unwrap()
+        .get("diagnostics")
+        .unwrap()
+        .arr()[0];
     assert_eq!(diag.get("severity").and_then(Json::usize), Some(1));
     assert!(
         diag.get("message")
@@ -198,7 +220,10 @@ fn diagnostics_follow_the_edits() {
     // didChange fixes it.
     assert!(diagnostics(&ms[2]).is_empty(), "{:?}", ms[2]);
     assert_eq!(
-        ms[2].get("params").and_then(|p| p.get("version")).and_then(Json::usize),
+        ms[2]
+            .get("params")
+            .and_then(|p| p.get("version"))
+            .and_then(Json::usize),
         Some(2)
     );
     // shutdown.
@@ -279,7 +304,11 @@ fn never_panics_on_bad_input() {
     assert!(diagnostics(last).is_empty(), "{last:?}");
     assert!(diagnostics(published[0]).iter().all(|(_, r)| r[0] <= 1));
     assert!(out.stderr.contains("not open"), "{}", out.stderr);
-    assert!(out.stderr.contains("without Content-Length"), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("without Content-Length"),
+        "{}",
+        out.stderr
+    );
 }
 
 #[test]
@@ -307,7 +336,10 @@ fn exit_codes_follow_lsp() {
     let ms = messages(&out.stdout);
     assert_eq!(error_code(&ms[2]), Some(-32600.0));
     // Arguments.
-    let out = lsp(&d, &frames(&[INIT.as_bytes(), SHUTDOWN.as_bytes(), EXIT.as_bytes()]));
+    let out = lsp(
+        &d,
+        &frames(&[INIT.as_bytes(), SHUTDOWN.as_bytes(), EXIT.as_bytes()]),
+    );
     assert_eq!(out.code, 0);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_cirka"));
     cmd.args(["lsp", "--bogus"]).current_dir(&d);

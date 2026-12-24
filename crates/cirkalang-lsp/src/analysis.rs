@@ -140,7 +140,10 @@ fn run(
         program,
         warnings: Vec::new(),
     };
-    out.extend(cirkalang_lint::lint(&analysis.input(sm), &Config::default()));
+    out.extend(cirkalang_lint::lint(
+        &analysis.input(sm),
+        &Config::default(),
+    ));
     out
 }
 
@@ -238,7 +241,13 @@ pub(crate) mod tests {
                    fn f(t : T) -> Int {\n  match t { A => 0; B n => n + 1; }\n}\n\n\
                    fn main() -> IO () { let s = \"é\"; printInt (f (B 2)) }\n";
         for (i, _) in src.char_indices() {
-            let _ = analyze(&TestHost, "/nowhere/Main.cirka", None, &src[..i], Depth::Edit);
+            let _ = analyze(
+                &TestHost,
+                "/nowhere/Main.cirka",
+                None,
+                &src[..i],
+                Depth::Edit,
+            );
         }
     }
 }

@@ -252,15 +252,30 @@ mod tests {
         assert_eq!(ix.offset(text, pos(7, 0)), text.len());
         assert_eq!(ix.offset("", pos(0, 5)), 0);
         assert_eq!(LineIndex::new("").position("", 3), pos(0, 0));
-        assert_eq!(ix.range(text, 5, 1), Range { start: pos(0, 3), end: pos(0, 3) });
-        assert_eq!(ix.range(text, 1, 5), Range { start: pos(0, 1), end: pos(0, 3) });
+        assert_eq!(
+            ix.range(text, 5, 1),
+            Range {
+                start: pos(0, 3),
+                end: pos(0, 3)
+            }
+        );
+        assert_eq!(
+            ix.range(text, 1, 5),
+            Range {
+                start: pos(0, 1),
+                end: pos(0, 3)
+            }
+        );
     }
 
     #[test]
     fn file_uris_and_paths() {
         let p = |u: &str| uri_to_path(u).map(|p| p.display().to_string());
         assert_eq!(p("file:///a/b.cirka").as_deref(), Some("/a/b.cirka"));
-        assert_eq!(p("file:///a/b%20c%E3%81%82.cirka").as_deref(), Some("/a/b cあ.cirka"));
+        assert_eq!(
+            p("file:///a/b%20c%E3%81%82.cirka").as_deref(),
+            Some("/a/b cあ.cirka")
+        );
         assert_eq!(p("file://localhost/x").as_deref(), Some("/x"));
         assert_eq!(p("file:///c%3A/x?q#f").as_deref(), Some("/c:/x"));
         assert_eq!(p("file://host/x"), None);

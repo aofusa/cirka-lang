@@ -202,7 +202,10 @@ mod tests {
         let input = b"no colon\r\n\r\n";
         assert_eq!(
             frames(input),
-            [Frame::Invalid("a header line is not `Name: value`".into()), Frame::Eof]
+            [
+                Frame::Invalid("a header line is not `Name: value`".into()),
+                Frame::Eof
+            ]
         );
         let input = b"X: \xff\xfe\r\nContent-Length: 0\r\n\r\n";
         assert_eq!(frames(input), [msg(""), Frame::Eof]);

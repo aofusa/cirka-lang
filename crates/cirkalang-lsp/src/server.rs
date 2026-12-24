@@ -244,7 +244,9 @@ impl<'h, W: Write> Server<'h, W> {
                     ));
                 }
                 if !params.is_object() {
-                    return Err(RpcError::params("the params of `initialize` must be an object"));
+                    return Err(RpcError::params(
+                        "the params of `initialize` must be an object",
+                    ));
                 }
                 self.state = State::Running;
                 Ok(initialize_result())
@@ -392,10 +394,7 @@ fn initialize_result() -> Value {
                         ("openClose", Value::from(true)),
                         // 1: Full (each change is the whole text).
                         ("change", Value::from(1i64)),
-                        (
-                            "save",
-                            Value::object([("includeText", Value::from(false))]),
-                        ),
+                        ("save", Value::object([("includeText", Value::from(false))])),
                     ]),
                 ),
             ]),
@@ -492,11 +491,21 @@ fn location(report: &Report, uri: &str, span: Span) -> Option<(String, Range)> {
 /// imported module) or that has no label is put at the start of the
 /// document, with where it is in its message.
 fn lsp_diagnostics(report: &Report, uri: &str) -> Vec<Value> {
-    let index = report.sm.get(report.file).map(|f| (LineIndex::new(&f.text), &f.text));
+    let index = report
+        .sm
+        .get(report.file)
+        .map(|f| (LineIndex::new(&f.text), &f.text));
     report
         .diags
         .iter()
-        .map(|d| lsp_diagnostic(d, report, uri, index.as_ref().map(|(ix, t)| (ix, t.as_str()))))
+        .map(|d| {
+            lsp_diagnostic(
+                d,
+                report,
+                uri,
+                index.as_ref().map(|(ix, t)| (ix, t.as_str())),
+            )
+        })
         .collect()
 }
 
@@ -587,7 +596,8 @@ mod tests {
         (out, exit)
     }
 
-    const INIT: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#;
+    const INIT: &[u8] =
+        br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#;
     const INITIALIZED: &[u8] = br#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#;
     const SHUTDOWN: &[u8] = br#"{"jsonrpc":"2.0","id":"s","method":"shutdown"}"#;
     const EXIT: &[u8] = br#"{"jsonrpc":"2.0","method":"exit"}"#;
@@ -602,8 +612,14 @@ mod tests {
         assert_eq!(exit, Some(0));
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].get("id"), Some(&Value::Number("1".into())));
-        let caps = out[0].get("result").and_then(|r| r.get("capabilities")).unwrap();
-        assert_eq!(caps.get("positionEncoding").and_then(Value::as_str), Some("utf-16"));
+        let caps = out[0]
+            .get("result")
+            .and_then(|r| r.get("capabilities"))
+            .unwrap();
+        assert_eq!(
+            caps.get("positionEncoding").and_then(Value::as_str),
+            Some("utf-16")
+        );
         let sync = caps.get("textDocumentSync").unwrap();
         assert_eq!(sync.get("change").and_then(Value::as_i64), Some(1));
         assert_eq!(out[1].get("id").and_then(Value::as_str), Some("s"));
@@ -690,7 +706,10 @@ mod tests {
             .map(|d| {
                 let r = d.get("range").unwrap();
                 (
-                    d.get("code").and_then(Value::as_str).unwrap_or("").to_string(),
+                    d.get("code")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
                     Range {
                         start: pos(r.get("start").unwrap()),
                         end: pos(r.get("end").unwrap()),
@@ -765,14 +784,20 @@ mod tests {
         };
         assert_eq!(diagnostics_of(&out[1]), [("E1101".to_string(), zzz)]);
         assert_eq!(
-            out[1].get("params").and_then(|p| p.get("version")).and_then(Value::as_i64),
+            out[1]
+                .get("params")
+                .and_then(|p| p.get("version"))
+                .and_then(Value::as_i64),
             Some(1)
         );
         for o in &out[2..] {
             assert!(diagnostics_of(o).is_empty(), "{o}");
         }
         assert_eq!(
-            out[2].get("params").and_then(|p| p.get("version")).and_then(Value::as_i64),
+            out[2]
+                .get("params")
+                .and_then(|p| p.get("version"))
+                .and_then(Value::as_i64),
             Some(2)
         );
     }
@@ -783,17 +808,27 @@ mod tests {
             "textDocument/didOpen",
             Value::object([(
                 "textDocument",
-                doc(URI, Some(1), Some("module Main;\n\nfn main() -> IO () { printInt 1 }\n")),
+                doc(
+                    URI,
+                    Some(1),
+                    Some("module Main;\n\nfn main() -> IO () { printInt 1 }\n"),
+                ),
             )]),
         );
         let range = Value::object([
             (
                 "start",
-                Value::object([("line", Value::from(2u32)), ("character", Value::from(30u32))]),
+                Value::object([
+                    ("line", Value::from(2u32)),
+                    ("character", Value::from(30u32)),
+                ]),
             ),
             (
                 "end",
-                Value::object([("line", Value::from(2u32)), ("character", Value::from(31u32))]),
+                Value::object([
+                    ("line", Value::from(2u32)),
+                    ("character", Value::from(31u32)),
+                ]),
             ),
         ]);
         let change = notification(
@@ -857,9 +892,6 @@ mod tests {
         ]);
         assert_eq!(exit, Some(0));
         assert_eq!(out.len(), 3, "{out:?}");
-        assert_eq!(
-            diagnostics_of(&out[1]),
-            [(String::new(), Range::default())]
-        );
+        assert_eq!(diagnostics_of(&out[1]), [(String::new(), Range::default())]);
     }
 }

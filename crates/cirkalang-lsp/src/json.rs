@@ -532,7 +532,9 @@ mod tests {
         for ok in ["0", "-0", "1", "123", "1.5", "1e5", "1E-5", "-0.0e+0"] {
             assert_eq!(p(ok), Value::Number(ok.into()), "{ok}");
         }
-        for b in ["01", "-", "+1", "1.", ".5", "1e", "1e+", "0x1", "--1", "1.e3"] {
+        for b in [
+            "01", "-", "+1", "1.", ".5", "1e", "1e+", "0x1", "--1", "1.e3",
+        ] {
             bad(b.as_bytes());
         }
         assert_eq!(p("9223372036854775807").as_i64(), Some(i64::MAX));
@@ -609,7 +611,10 @@ mod tests {
             ("u", Value::from(7u32)),
             ("b", Value::from(true)),
             ("z", Value::Null),
-            ("a", Value::from(vec![Value::from(1u32), Value::Object(vec![])])),
+            (
+                "a",
+                Value::from(vec![Value::from(1u32), Value::Object(vec![])]),
+            ),
         ]);
         let text = v.to_string();
         assert_eq!(
