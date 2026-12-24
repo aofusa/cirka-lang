@@ -332,6 +332,32 @@ fn quit_and_the_end_of_the_input_leave_with_zero() {
     );
 }
 
+/// `run_session` is what `cirka repl` runs, with the streams given
+/// (ADR-224): the output of the session is the buffer, nothing is written
+/// to the process's stdout, and `:quit` ends the session.
+#[test]
+fn a_session_runs_in_process_on_the_given_streams() {
+    use cirka_driver::repl::{self, Out};
+    use std::sync::{Arc, Mutex};
+    let mut args = repl::parse_args("cirka", &[]).unwrap();
+    args.opts.build_dir = fresh_dir("in-process");
+    let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let out: Out = buf.clone();
+    let input =
+        "fn f(x : Int) -> Int { x + 1 }\nf 1\n:{\nfn g() -> Int {\n  f 2\n}\n:}\ng\n:quit\n9\n";
+    let status = repl::run_session(
+        &cirka::repl::Cirka,
+        args,
+        input.as_bytes(),
+        false,
+        out,
+        false,
+    );
+    assert_eq!(status, 0);
+    let got = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert_eq!(got, "2\n3\n");
+}
+
 #[test]
 fn blocks_and_check() {
     let out = repl(

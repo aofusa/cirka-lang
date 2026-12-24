@@ -103,7 +103,7 @@ C が関数のポインタを受け取るとき、CirkaLang の関数を `"wrapp
 
 次は、C の標準ライブラリの `qsort` に、CirkaLang の比較関数を渡す例です。
 
-```cirka
+```cirka,native
 import Foreign;
 
 extern "C" {
@@ -134,6 +134,9 @@ fn main() -> IO () do {
 ```output
 [MkCInt (-1), MkCInt 3, MkCInt 4, MkCInt 5, MkCInt 9]
 ```
+
+C から呼ばれるコールバックは機械語が要るので、この例は `cirka run --interp` では動かず、ネイティブで実行します
+([07-testing-and-debugging.md](07-testing-and-debugging.md) の「インタプリタと REPL」)。
 
 コールバックは、ランタイムの知っているスレッドから呼ばれなければなりません。コールバックの中のパニックはプロセスを終えます (spec-v0.0.6.md §1.5)。
 
