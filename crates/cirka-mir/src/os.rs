@@ -1,0 +1,505 @@
+//! The operating system layer of the standard library in the interpreter
+//! and the VM (FEAT-1035, 06-ir.md §2.7): directories and metadata
+//! (`Std.Fs`), the working directory (`Std.Env`), the host name and child
+//! processes (`Std.Process`), with the results and error codes (`-errno`,
+//! `errno`, `cirka_os_result`) of `os.rs` in `cirka-runtime`.
+//!
+//! Only the standard library is used. Two things differ from a native
+//! program, so that the process that runs the interpreter (the test
+//! harness, the REPL) is not changed:
+//! - the working directory is the interpreter's own (`Interp::cwd`): a
+//!   relative path is taken from it, and `cirka_os_chdir` changes only it;
+//! - a child cannot write to the program's standard output or error,
+//!   which the interpreter keeps or streams itself: what a child writes to
+//!   a stream it inherits is collected and joins the program's output when
+//!   the program waits for it. A child that inherits the standard input
+//!   reads nothing (`/dev/null`).
+
+use super::{Interp, R, Val, fault};
+use std::fs::File;
+use std::os::fd::OwnedFd;
+use std::path::PathBuf;
+
+const ESRCH: i64 = 3;
+const EIO: i32 = 5;
+const ECHILD: i64 = 10;
+const ENOTDIR: i64 = 20;
+const EINVAL: i64 = 22;
+
+/// The `-errno` of an I/O error.
+fn neg(e: &std::io::Error) -> i64 {
+    -i64::from(e.raw_os_error().unwrap_or(EIO))
+}
+
+/// How a standard stream of a child is connected: two bits per stream
+/// (input, output, error) of the `flags` of `cirka_os_spawn`.
+const INHERIT: i64 = 0;
+const PIPE: i64 = 1;
+const NULL: i64 = 2;
+/// Flag: the child's error goes where its output goes.
+const ERR_TO_OUT: i64 = 64;
+
+/// A child process that the program has not waited for: the process and
+/// the threads that collect what it writes to the output and error it
+/// inherits.
+pub(super) struct Child {
+    proc: std::process::Child,
+    out: Option<std::thread::JoinHandle<Vec<u8>>>,
+    err: Option<std::thread::JoinHandle<Vec<u8>>>,
+}
+
+/// The child's end of one of its standard streams.
+enum End {
+    Fd(OwnedFd),
+    Null,
+}
+
+impl End {
+    fn stdio(self) -> std::process::Stdio {
+        match self {
+            End::Fd(fd) => std::process::Stdio::from(fd),
+            End::Null => std::process::Stdio::null(),
+        }
+    }
+}
+
+/// All that `f` gives until its end (a failure ends it too).
+fn read_all(mut f: File) -> Vec<u8> {
+    use std::io::Read;
+    let mut v = Vec::new();
+    let _ = f.read_to_end(&mut v);
+    v
+}
+
+/// The names in the directory `p`, each followed by a NUL.
+fn list(p: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut names = Vec::new();
+    for e in std::fs::read_dir(p)? {
+        names.extend_from_slice(e?.file_name().as_bytes());
+        names.push(0);
+    }
+    Ok(names)
+}
+
+impl Interp<'_> {
+    /// The path of the program's string `v`, taken from the program's
+    /// working directory when it is relative: `Err(-EINVAL)` if it
+    /// contains a NUL (the runtime's `CBuf::of`).
+    fn path_of(&self, v: Val) -> R<Result<PathBuf, i64>> {
+        let b = self.bytes(v)?;
+        if b.contains(&0) {
+            return Ok(Err(-EINVAL));
+        }
+        Ok(Ok(self.resolve(b)))
+    }
+
+    /// The path of the program's string `v` as C sees it (up to a NUL),
+    /// taken from the program's working directory when it is relative
+    /// (`cirka_fs_open`, `cirka_fs_remove`).
+    pub(super) fn c_path(&self, v: Val) -> R<PathBuf> {
+        let b = self.bytes(v)?;
+        let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+        Ok(self.resolve(&b[..n]))
+    }
+
+    fn resolve(&self, b: &[u8]) -> PathBuf {
+        use std::os::unix::ffi::OsStrExt;
+        let p = std::path::Path::new(std::ffi::OsStr::from_bytes(b));
+        match &self.cwd {
+            // An empty path stays empty (ENOENT), as in C.
+            Some(d) if !b.is_empty() && p.is_relative() => d.join(p),
+            _ => p.to_path_buf(),
+        }
+    }
+
+    /// `r`, with `errno` set when it is `-errno`.
+    fn failed(&mut self, r: i64) -> i64 {
+        if r < 0 {
+            self.errno = -r;
+        }
+        r
+    }
+
+    /// 0, or `-errno` from `f` on the path of `v`.
+    fn status(
+        &mut self,
+        v: Val,
+        f: impl FnOnce(PathBuf) -> std::io::Result<()>,
+    ) -> R<Val> {
+        let r = match self.path_of(v)? {
+            Err(e) => e,
+            Ok(p) => f(p).map_or_else(|e| neg(&e), |()| 0),
+        };
+        Ok(Val::I(self.failed(r)))
+    }
+
+    /// A descriptor of the interpreter for `f`: the lowest free one from
+    /// 3, as the kernel gives them.
+    fn new_fd(&mut self, f: File) -> i64 {
+        let fd = (3..).find(|n| !self.files.contains_key(n)).unwrap_or(3);
+        self.files.insert(fd, f);
+        fd
+    }
+
+    /// The runtime functions of `os.rs` that the interpreter has; `None`
+    /// for other names.
+    pub(super) fn os_extern(&mut self, name: &str, a: &[Val]) -> Option<R<Val>> {
+        Some(match name {
+            "cirka_os_result" => Ok(Val::I(match usize::try_from(a[0].int()) {
+                Ok(i) if i < self.os_result.len() => self.os_result[i],
+                _ => 0,
+            })),
+            "cirka_fs_list" => self.fs_list(a[0]),
+            "cirka_fs_stat" => self.fs_stat(a[0], a[1].int()),
+            "cirka_fs_mkdir" => {
+                use std::os::unix::fs::DirBuilderExt;
+                let mode = a[1].int() as u32;
+                self.status(a[0], |p| std::fs::DirBuilder::new().mode(mode).create(p))
+            }
+            "cirka_fs_rmdir" => self.status(a[0], std::fs::remove_dir),
+            "cirka_fs_rename" => self.fs_rename(a[0], a[1]),
+            "cirka_os_getcwd" => self.getcwd(),
+            "cirka_os_chdir" => self.chdir(a[0]),
+            "cirka_os_hostname" => self.hostname(),
+            "cirka_os_spawn" => self.spawn(a[0], a[1].int()),
+            "cirka_os_wait" => self.wait(a[0].int(), a[1].int()),
+            "cirka_os_kill" => self.kill(a[0].int(), a[1].int()),
+            "cirka_os_communicate" => self.communicate(a),
+            _ => return None,
+        })
+    }
+
+    // ---- directories, metadata, the working directory ----
+
+    /// `cirka_fs_list`: the names, each followed by a NUL, with `errno` 0;
+    /// empty with `errno` set.
+    fn fs_list(&mut self, v: Val) -> R<Val> {
+        let (names, e) = match self.path_of(v)? {
+            Err(e) => (Vec::new(), -e),
+            Ok(p) => match list(&p) {
+                Ok(n) => (n, 0),
+                Err(e) => (Vec::new(), -neg(&e)),
+            },
+        };
+        self.errno = e;
+        Ok(self.bytes_from(names))
+    }
+
+    /// `cirka_fs_stat`: 0 with the size, kind, permissions and modification
+    /// time as the results 0 to 3, or `-errno`.
+    fn fs_stat(&mut self, v: Val, follow: i64) -> R<Val> {
+        use std::os::unix::fs::MetadataExt;
+        let r = match self.path_of(v)? {
+            Err(e) => e,
+            Ok(p) => {
+                let m = if follow != 0 {
+                    std::fs::metadata(&p)
+                } else {
+                    std::fs::symlink_metadata(&p)
+                };
+                match m {
+                    Err(e) => neg(&e),
+                    Ok(m) => {
+                        let t = m.file_type();
+                        let kind = if t.is_file() {
+                            1
+                        } else if t.is_dir() {
+                            2
+                        } else if t.is_symlink() {
+                            3
+                        } else {
+                            0
+                        };
+                        self.os_result[..4].copy_from_slice(&[
+                            m.size() as i64,
+                            kind,
+                            i64::from(m.mode() & 0o7777),
+                            m.mtime(),
+                        ]);
+                        0
+                    }
+                }
+            }
+        };
+        Ok(Val::I(self.failed(r)))
+    }
+
+    /// `cirka_fs_rename`: 0 or `-errno`.
+    fn fs_rename(&mut self, from: Val, to: Val) -> R<Val> {
+        let r = match (self.path_of(from)?, self.path_of(to)?) {
+            (Ok(f), Ok(t)) => std::fs::rename(f, t).map_or_else(|e| neg(&e), |()| 0),
+            (Err(e), _) | (_, Err(e)) => e,
+        };
+        Ok(Val::I(self.failed(r)))
+    }
+
+    /// `cirka_os_getcwd`: the program's working directory, with `errno` 0;
+    /// empty with `errno` set.
+    fn getcwd(&mut self) -> R<Val> {
+        use std::os::unix::ffi::OsStrExt;
+        let d = match &self.cwd {
+            Some(d) => Ok(d.clone()),
+            None => std::env::current_dir(),
+        };
+        let b = match d {
+            Ok(d) => {
+                self.errno = 0;
+                d.as_os_str().as_bytes().to_vec()
+            }
+            Err(e) => {
+                self.errno = -neg(&e);
+                Vec::new()
+            }
+        };
+        Ok(self.bytes_from(b))
+    }
+
+    /// `cirka_os_chdir`: changes the program's working directory (not the
+    /// process's): 0 or `-errno`. The directory is kept as `getcwd(3)`
+    /// would give it, without symbolic links. Unlike chdir(2), the search
+    /// permission is not checked.
+    fn chdir(&mut self, v: Val) -> R<Val> {
+        let r = match self.path_of(v)? {
+            Err(e) => e,
+            Ok(p) => match std::fs::canonicalize(&p) {
+                Err(e) => neg(&e),
+                Ok(d) if !d.is_dir() => -ENOTDIR,
+                Ok(d) => {
+                    self.cwd = Some(d);
+                    0
+                }
+            },
+        };
+        Ok(Val::I(self.failed(r)))
+    }
+
+    /// `cirka_os_hostname`: the host name (the kernel's, as
+    /// gethostname(2) gives it), with `errno` 0; empty with `errno` set.
+    fn hostname(&mut self) -> R<Val> {
+        let b = match std::fs::read("/proc/sys/kernel/hostname") {
+            Ok(mut b) => {
+                if b.last() == Some(&b'\n') {
+                    b.pop();
+                }
+                self.errno = 0;
+                b
+            }
+            Err(e) => {
+                self.errno = -neg(&e);
+                Vec::new()
+            }
+        };
+        Ok(self.bytes_from(b))
+    }
+
+    // ---- child processes ----
+
+    /// `cirka_os_spawn`: starts the program `argv` (the program and its
+    /// arguments, each ended by a NUL; looked up in `PATH`) with the
+    /// streams of `flags`. The process id, or `-errno`; the program's ends
+    /// of the pipes are the results 0 to 2 (-1 for a stream without one).
+    /// Rust's `Command` starts the child, as `posix_spawnp` does natively,
+    /// with an empty signal mask, the default action for `SIGPIPE`, this
+    /// process's environment, and close-on-exec descriptors.
+    fn spawn(&mut self, argv: Val, flags: i64) -> R<Val> {
+        use std::os::unix::ffi::OsStrExt;
+        let parts: Vec<std::ffi::OsString> = {
+            let b = self.bytes(argv)?;
+            let body = b.strip_suffix(&[0]).unwrap_or(b);
+            if body.is_empty() {
+                return Ok(Val::I(self.failed(-EINVAL)));
+            }
+            body.split(|&c| c == 0)
+                .map(|s| std::ffi::OsStr::from_bytes(s).to_os_string())
+                .collect()
+        };
+        // The program's ends: its pipes, and the pipes that collect what
+        // the child writes to the streams it inherits.
+        let mut mine: [Option<File>; 3] = [None, None, None];
+        let mut collect: [Option<File>; 3] = [None, None, None];
+        let mut ends = [End::Null, End::Null, End::Null];
+        for (i, end) in ends.iter_mut().enumerate() {
+            let bits = (flags >> (2 * i)) & 3;
+            *end = match bits {
+                NULL => End::Null,
+                INHERIT if i == 0 => End::Null,
+                PIPE | INHERIT => {
+                    let (r, w) = match std::io::pipe() {
+                        Ok(p) => p,
+                        Err(e) => return Ok(Val::I(self.failed(neg(&e)))),
+                    };
+                    // The child reads its input from the read end and
+                    // writes its output to the write end.
+                    let (ours, theirs) = if i == 0 {
+                        (OwnedFd::from(w), OwnedFd::from(r))
+                    } else {
+                        (OwnedFd::from(r), OwnedFd::from(w))
+                    };
+                    if bits == PIPE {
+                        mine[i] = Some(File::from(ours));
+                    } else {
+                        collect[i] = Some(File::from(ours));
+                    }
+                    End::Fd(theirs)
+                }
+                _ => return Ok(Val::I(self.failed(-EINVAL))),
+            };
+        }
+        if flags & ERR_TO_OUT != 0 {
+            ends[2] = match &ends[1] {
+                End::Null => End::Null,
+                End::Fd(fd) => match fd.try_clone() {
+                    Ok(fd) => End::Fd(fd),
+                    Err(e) => return Ok(Val::I(self.failed(neg(&e)))),
+                },
+            };
+        }
+        let [e0, e1, e2] = ends;
+        let mut cmd = std::process::Command::new(&parts[0]);
+        cmd.args(&parts[1..])
+            .stdin(e0.stdio())
+            .stdout(e1.stdio())
+            .stderr(e2.stdio());
+        if let Some(d) = &self.cwd {
+            cmd.current_dir(d);
+        }
+        let started = cmd.spawn();
+        // Closes the child's ends here.
+        drop(cmd);
+        let proc = match started {
+            Ok(p) => p,
+            Err(e) => return Ok(Val::I(self.failed(neg(&e)))),
+        };
+        let pid = i64::from(proc.id());
+        let gather = |f: Option<File>| f.map(|f| std::thread::spawn(move || read_all(f)));
+        let [_, c1, c2] = collect;
+        self.children.insert(
+            pid,
+            Child {
+                proc,
+                out: gather(c1),
+                err: gather(c2),
+            },
+        );
+        for (i, f) in mine.into_iter().enumerate() {
+            let fd = match f {
+                Some(f) => self.new_fd(f),
+                None => -1,
+            };
+            self.os_result[i] = fd;
+        }
+        Ok(Val::I(pid))
+    }
+
+    /// `cirka_os_wait`: waits for the child `pid` to end (with `nohang`,
+    /// only looks): 0 when it ended (its exit code, or -1 after a signal,
+    /// and the signal are the results 0 and 1), 1 if it is still running,
+    /// or `-errno` (`-ECHILD` for no child of the program). What the child
+    /// wrote to the streams it inherited joins the program's output.
+    fn wait(&mut self, pid: i64, nohang: i64) -> R<Val> {
+        use std::os::unix::process::ExitStatusExt;
+        let st = match self.children.get_mut(&pid) {
+            None => None,
+            Some(c) if nohang != 0 => Some(c.proc.try_wait().map(|s| s.ok_or(()))),
+            Some(c) => Some(c.proc.wait().map(Ok)),
+        };
+        let Some(st) = st else {
+            return Ok(Val::I(self.failed(-ECHILD)));
+        };
+        let st = match st {
+            Ok(Ok(s)) => s,
+            Ok(Err(())) => return Ok(Val::I(1)),
+            Err(e) => return Ok(Val::I(self.failed(neg(&e)))),
+        };
+        if let Some(c) = self.children.remove(&pid) {
+            if let Some(h) = c.out {
+                let b = h.join().unwrap_or_default();
+                self.out.extend_from_slice(&b);
+            }
+            if let Some(h) = c.err {
+                let b = h.join().unwrap_or_default();
+                self.err.extend_from_slice(&b);
+            }
+        }
+        match st.signal() {
+            Some(sig) => {
+                self.os_result[0] = -1;
+                self.os_result[1] = i64::from(sig);
+            }
+            None => {
+                self.os_result[0] = i64::from(st.code().unwrap_or(0));
+                self.os_result[1] = 0;
+            }
+        }
+        Ok(Val::I(0))
+    }
+
+    /// `cirka_os_kill`: sends the signal `sig` to the process `pid`: 0 or
+    /// `-errno`. A signal to the process that runs the interpreter, or to
+    /// a group of processes, would reach the test harness or the REPL as
+    /// well: it needs a native build.
+    fn kill(&mut self, pid: i64, sig: i64) -> R<Val> {
+        if pid <= 0 || pid == i64::from(std::process::id()) {
+            return Err(self.unsupported(
+                "cirka_os_kill",
+                "a signal to this process or to a process group would reach the process \
+                 that runs the interpreter",
+            ));
+        }
+        let sig_ty =
+            cirka_core::CSig::scalars(&[crate::CTy::I32, crate::CTy::I32], crate::CTy::I32);
+        let r = crate::ffi::call(
+            "kill",
+            cirka_core::CTypes(&[]),
+            &sig_ty,
+            &[crate::ffi::Arg::I(pid), crate::ffi::Arg::I(sig)],
+        );
+        let r = match r {
+            Ok(crate::ffi::Ret::I(0)) => 0,
+            Ok(_) => match crate::ffi::errno() {
+                0 => -ESRCH,
+                e => -e,
+            },
+            Err(e) => return fault(e),
+        };
+        Ok(Val::I(self.failed(r)))
+    }
+
+    /// `cirka_os_communicate(inp, out, err, input)`: writes `input` to the
+    /// descriptor `inp` (then closes it) while reading `out` and `err` to
+    /// their ends (-1 for a stream that is not used), without waiting on
+    /// one pipe while the child waits on another; closes them. What `out`
+    /// gave followed by what `err` gave, the length of the first part as
+    /// result 0. A child that stops reading its input does not end the
+    /// program: the rest of the input is dropped (Rust ignores `SIGPIPE`).
+    fn communicate(&mut self, a: &[Val]) -> R<Val> {
+        use std::io::Write;
+        let input = self.bytes(a[3])?.clone();
+        let mut take = |v: Val| match v.int() {
+            fd if fd >= 0 => self.files.remove(&fd),
+            _ => None,
+        };
+        let (inp, out, err) = (take(a[0]), take(a[1]), take(a[2]));
+        let (o, e) = std::thread::scope(|s| {
+            let hw = inp.map(|mut f| {
+                s.spawn(move || {
+                    let _ = f.write_all(&input);
+                })
+            });
+            let ho = out.map(|f| s.spawn(move || read_all(f)));
+            let he = err.map(|f| s.spawn(move || read_all(f)));
+            let o = ho.map(|h| h.join().unwrap_or_default()).unwrap_or_default();
+            let e = he.map(|h| h.join().unwrap_or_default()).unwrap_or_default();
+            if let Some(h) = hw {
+                let _ = h.join();
+            }
+            (o, e)
+        });
+        self.os_result[0] = o.len() as i64;
+        self.errno = 0;
+        let mut all = o;
+        all.extend_from_slice(&e);
+        Ok(self.bytes_from(all))
+    }
+}

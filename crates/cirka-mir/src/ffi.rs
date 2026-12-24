@@ -141,7 +141,7 @@ pub fn call_at(
     args: &[Arg],
 ) -> Result<Ret, String> {
     if f == 0 {
-        return Err(format!("call of a null function pointer (`{name}`)"));
+        return Err(format!("{NULL_CALL} (`{name}`)"));
     }
     let (passes, ret) = ct
         .assign(&sig.params, &sig.ret)
@@ -419,12 +419,24 @@ pub fn mem_write_f(addr: i64, kind: i64, val: f64) -> Result<(), String> {
     }
 }
 
+const NULL_DEREF: &str = "null pointer dereference";
+const NULL_CALL: &str = "call of a null function pointer";
+
 fn check(addr: i64) -> Result<(), String> {
     if addr == 0 {
-        Err("null pointer dereference".into())
+        Err(NULL_DEREF.into())
     } else {
         Ok(())
     }
+}
+
+/// Whether the error `e` of [`call`] or [`call_at`] is the program's own
+/// error (a null pointer, which crashes a native program too). The others
+/// are what this path cannot do (a symbol of no loaded library, too many
+/// arguments on the stack, a type it cannot pass): a native build can
+/// (06-ir.md §2.7).
+pub fn is_memory_error(e: &str) -> bool {
+    e.starts_with(NULL_DEREF) || e.starts_with(NULL_CALL)
 }
 
 #[cfg(test)]
@@ -433,6 +445,22 @@ mod tests {
 
     fn sc(ps: &[CTy], r: CTy) -> CSig {
         CSig::scalars(ps, r)
+    }
+
+    /// A null pointer is the program's error; the rest needs a native
+    /// build.
+    #[test]
+    fn memory_errors_are_told_apart() {
+        let ct = CTypes(&[]);
+        let e = call_at(0, "f", ct, &sc(&[], CTy::Void), &[]).unwrap_err();
+        assert!(is_memory_error(&e), "{e}");
+        let e = call("no_such_function_xyz", ct, &sc(&[], CTy::Void), &[]).unwrap_err();
+        assert!(!is_memory_error(&e), "{e}");
+        let many = vec![CTy::I64; MAX_INT_ARGS + STACK_WORDS + 1];
+        let args = vec![Arg::I(0); many.len()];
+        let e = call("labs", ct, &sc(&many, CTy::I64), &args).unwrap_err();
+        assert!(!is_memory_error(&e), "{e}");
+        assert!(is_memory_error(&mem_read(0, 1).unwrap_err()));
     }
 
     #[test]
