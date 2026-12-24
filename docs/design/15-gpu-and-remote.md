@@ -86,7 +86,7 @@ aCHC / CirkaLang は x86_64 Linux 向けのコードしか生成しないため�
 | `docker/Dockerfile.windows` | `messense/cargo-xwin` (ダイジェストで固定)。ステージは `tool-builder` → `cacher` → `builder` → `artifact` (`FROM scratch`)。`cacher` は空のクレートを 1 度ビルドして、CRT と SDK を `/xwin-cache` に取得する (ソースを変えても取り直さない)。成果物は `cirka.exe`・`achc.exe` |
 | `docker/Dockerfile.macos` | `messense/cargo-zigbuild` (ダイジェストで固定)。同じステージ。`cacher` は zig のキャッシュを温める。成果物は universal2 の `cirka`・`achc` |
 | `scripts/build-cross.sh <windows\|macos> [--out DIR] [--runtime]` | `docker build --target artifact` の後、`docker create`・`docker cp`・`docker rm` で取り出す (`--output type=local` は snap 版 Docker で `lchownat` が失敗するため)。このスクリプトが付けたタグのイメージだけを消す (prune はしない)。既定の出力先は `docs/artifacts/cross/<os>/` (git 管理外) |
-| `scripts/check-cross-artifacts.py` | 成果物の検査 (標準ライブラリだけの Python)。PE は machine 0x8664・コンソール・`VCRUNTIME`・`MSVCP`・`api-ms-win-crt-*` の import がないこと。Mach-O は fat の x86_64 + arm64 (または 1 つの 64 ビットのスライス) の実行ファイルであること |
+| `scripts/check-cross-artifacts.py` | 成果物の検査 (標準ライブラリだけの Python)。PE は machine 0x8664・コンソール・`VCRUNTIME`・`MSVCP`・`api-ms-win-crt-*` の import がないこと。Mach-O は fat の x86_64 + arm64 (または 1 つの 64 ビットのスライス) の実行ファイルで、arm64 のスライスにコード署名 (`LC_CODE_SIGNATURE`) があること |
 
 - Rust のバージョンは `rust-toolchain.toml` の `channel` から読む (Dockerfile に書き写さない)。
 - ツールチェーンのクレートは標準ライブラリだけを使う (外部のクレートがない) ので、依存だけを先にビルドする `cacher` の本来の役割はない。このため `cacher` は、取得に時間のかかる CRT / SDK と zig のキャッシュを担う。
@@ -107,8 +107,8 @@ aCHC / CirkaLang は x86_64 Linux 向けのコードしか生成しないため�
 | `check`・`fmt`・`lint`・`lsp`・REPL | 動く | 動く | 動く (LSP のクラッシュの印は `%LOCALAPPDATA%` の下、ファイルの権限ビットは使わない) |
 | `run --interp` の出力・算術・データ型・文字列・ファイル (記述子) | 動く | 動く | 動く |
 | インタプリタの C 関数呼び出し (`extern`) | x86-64 System V | x86-64 は動く。arm64 は報告 (BUG-0166) | 報告 |
-| インタプリタのディレクトリ・作業ディレクトリ・ホスト名・子プロセス (`Std.Fs` の一部・`Std.Process`) | 動く | 動く | 報告 (BUG-0165) |
-| 乱数・環境変数 | `/dev/urandom`・`environ` | 同じ | `std` の乱数・UTF-8 に直した環境変数 |
+| インタプリタのディレクトリ・作業ディレクトリ・ホスト名・子プロセス (`Std.Fs` の一部・`Std.Process`) | 動く | 動く (`EAGAIN`・ホスト名 (`gethostname`)・エラーの文 (`strerror_r`) は macOS の値。残りは BUG-0169) | 報告 (BUG-0165) |
+| 乱数・環境変数 | `/dev/urandom`・`environ` | 同じ | システムの乱数 (`BCryptGenRandom`)・UTF-8 に直した環境変数 |
 | `bindgen` (libclang の動的な読み込み) | 動く | `libclang.dylib` を探す | 報告 |
 | ネイティブの実行ファイル (`run`・`build`) | 動く | ランタイムの移植後 (FEAT-0053) | ランタイムの移植後 (FEAT-0054) |
 

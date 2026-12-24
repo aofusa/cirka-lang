@@ -489,5 +489,8 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0128](bugs/BUG-0128-core-opt-slow-on-deep-expressions.md) | -O2 の Core の最適化が、深い式で長くかかる (`+` の 20,000 項で 323 s) | todo | minor | BUG-0069, BUG-0129 |
 | [BUG-0129](bugs/BUG-0129-core-to-mir-cost-on-long-lists.md) | 長いリストのリテラルで、Core から MIR への変換の時間とメモリが大きい (40,000 要素で 7.1 GB) | todo | major | BUG-0069, BUG-0128 |
 | [BUG-0151](bugs/BUG-0151-test-counts-glued-summary.md) | `scripts/test-counts.py` が libtest の結果の語に続いたハーネスの要約を数え落とす | done | minor | FEAT-1036, FEAT-1037 |
+| [BUG-0165](bugs/BUG-0165-interp-os-layer-unsupported-on-windows.md) | Windows のインタプリタは OS 層 (ディレクトリ・子プロセス) を使えない | todo | minor | FEAT-0054, FEAT-1035 |
+| [BUG-0166](bugs/BUG-0166-interp-foreign-calls-need-x86-64-unix.md) | arm64 と Windows のインタプリタは C の関数を呼べない | todo | minor | FEAT-0053, FEAT-0054, FEAT-1035 |
+| [BUG-0169](bugs/BUG-0169-interp-os-layer-macos-unverified.md) | インタプリタの OS 層は macOS 向けに整えたが、動かして確かめていない部分が残る | todo | minor | FEAT-0053, FEAT-1035 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
