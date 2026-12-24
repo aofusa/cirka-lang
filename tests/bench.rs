@@ -336,3 +336,250 @@ fn http_server() {
         with_server(&rust, http_exchange).unwrap();
     }
 }
+
+/// The programs of `vm_speed` and their default arguments: larger than the
+/// `check` argument and far below `args` (the native comparison), for about
+/// one to three seconds on the interpreter in a release build.
+/// `CIRKA_VM_BENCH_ARGS="binary-trees=16,mandelbrot=300"` overrides them.
+const VM_SPEED_PROGRAMS: &[(&str, &str)] = &[
+    ("mandelbrot", "400"),
+    ("spectral-norm", "250"),
+    ("n-body", "100000"),
+    ("binary-search", "64"),
+    ("binary-trees", "14"),
+    ("array-sort", "200000"),
+];
+
+/// The median of the (non-empty) samples.
+fn median(v: &[std::time::Duration]) -> std::time::Duration {
+    let mut s = v.to_vec();
+    s.sort();
+    let n = s.len();
+    if n % 2 == 1 {
+        s[n / 2]
+    } else {
+        (s[n / 2 - 1] + s[n / 2]) / 2
+    }
+}
+
+fn ms(d: std::time::Duration) -> String {
+    format!("{:.2}", d.as_secs_f64() * 1000.0)
+}
+
+/// Compiles a benchmark source to MIR at -O2 (not timed).
+fn compile_mir(name: &str, path: &Path) -> Result<cirka_mir::ir::Module, String> {
+    let core = compile(path)?;
+    let mut opts = cirka_driver::pipeline::Options::new(name);
+    opts.opt_level = 2;
+    opts.build_dir = cirka_testkit::work_dir("bench", name);
+    let out = cirka_driver::pipeline::compile_core(core, name, &opts, false)
+        .map_err(|ds| ds[0].message.clone())?;
+    Ok(out.mir)
+}
+
+/// One timed `execute`; the run must exit 0 without leaks.
+fn timed_run(
+    m: &cirka_mir::ir::Module,
+    mode: cirka_mir::interp::RunMode,
+    arg: &str,
+) -> Result<(std::time::Duration, String, i32), String> {
+    let t = std::time::Instant::now();
+    let r = cirka_mir::interp::execute(
+        m,
+        mode,
+        &[arg],
+        cirka_mir::interp::Io::Captured(b""),
+        u64::MAX,
+    )?;
+    let d = t.elapsed();
+    if r.exit_code != 0 || r.leaked != 0 {
+        return Err(format!(
+            "{mode:?}: exit {} leaked {}\n{}{}",
+            r.exit_code, r.leaked, r.stdout, r.stderr
+        ));
+    }
+    Ok((d, r.stdout, r.exit_code))
+}
+
+/// Measures the bytecode VM (`RunMode::Fast`) against the reference
+/// interpreter (`RunMode::Safe`) in one process (FEAT-1035, 10-testing.md
+/// §5). Only the execution is timed, not the compilation to MIR. Run:
+/// `cargo test --release --test bench -- --ignored --nocapture vm_speed`.
+/// No assertion on speed; a mismatch of the outputs fails.
+#[test]
+#[ignore]
+fn vm_speed() {
+    use cirka_mir::interp::RunMode;
+    cirka_testkit::init();
+    let runs = match std::env::var("CIRKA_VM_BENCH_RUNS") {
+        Err(_) => 3,
+        Ok(v) => match v.trim().parse::<usize>() {
+            Ok(n) if n >= 1 => n.max(3),
+            _ => panic!("CIRKA_VM_BENCH_RUNS must be an integer of at least 3 (got {v:?})"),
+        },
+    };
+    let known: Vec<&str> = VM_SPEED_PROGRAMS.iter().map(|(n, _)| *n).collect();
+    let mut overrides: Vec<(String, String)> = Vec::new();
+    for kv in std::env::var("CIRKA_VM_BENCH_ARGS")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|kv| !kv.trim().is_empty())
+    {
+        let Some((k, v)) = kv.split_once('=') else {
+            panic!(
+                "CIRKA_VM_BENCH_ARGS: entry {kv:?} is not name=argument (known programs: {})",
+                known.join(", ")
+            );
+        };
+        let (k, v) = (k.trim(), v.trim());
+        if !known.contains(&k) || v.is_empty() {
+            panic!(
+                "CIRKA_VM_BENCH_ARGS: bad entry {kv:?} (known programs: {})",
+                known.join(", ")
+            );
+        }
+        overrides.push((k.to_string(), v.to_string()));
+    }
+    let mut report = String::new();
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    report.push_str(&format!(
+        "## vm_speed\n\nprofile: {profile}, runs per mode: {runs}, times in ms (execution only, \
+         the compilation to MIR is not timed; one untimed warm-up pair first; Safe and Fast alternate, the order too)\n\n"
+    ));
+    report.push_str(
+        "| program | argument | interpreter median | VM median | ratio (interp / VM) \
+         | interpreter min / max | VM min / max |\n|---|---|---|---|---|---|---|\n",
+    );
+    let mut startup = String::new();
+    let mut failed = Vec::new();
+    std::thread::scope(|s| {
+        let h = std::thread::Builder::new()
+            .stack_size(cirka_testkit::COMPILER_STACK)
+            .spawn_scoped(s, || {
+                for (name, default_arg) in VM_SPEED_PROGRAMS {
+                    let arg = overrides
+                        .iter()
+                        .find(|(k, _)| k == name)
+                        .map_or(*default_arg, |(_, v)| v.as_str());
+                    let path = repo_root().join("bench").join(name).join("main.cirka");
+                    let one = || -> Result<String, String> {
+                        let m = compile_mir(&format!("vm-speed-{name}"), &path)?;
+                        let (mut safe, mut fast) = (Vec::new(), Vec::new());
+                        let mut want: Option<(String, i32)> = None;
+                        // One untimed warm-up pair, then the timed pairs with
+                        // the order alternating.
+                        for i in 0..=runs {
+                            let order = if i % 2 == 0 {
+                                [RunMode::Safe, RunMode::Fast]
+                            } else {
+                                [RunMode::Fast, RunMode::Safe]
+                            };
+                            for mode in order {
+                                let (d, out, code) = timed_run(&m, mode, arg)?;
+                                match &want {
+                                    None => want = Some((out, code)),
+                                    Some((o, c)) if *o == out && *c == code => {}
+                                    Some((o, _)) => {
+                                        return Err(format!(
+                                            "{mode:?} printed differently:\n{}",
+                                            cirka_testkit::line_diff(o, &out)
+                                        ));
+                                    }
+                                }
+                                if i == 0 {
+                                    continue;
+                                }
+                                match mode {
+                                    RunMode::Safe => safe.push(d),
+                                    RunMode::Fast => fast.push(d),
+                                }
+                            }
+                        }
+                        let (ms_, mf) = (median(&safe), median(&fast));
+                        let mm = |v: &[std::time::Duration]| {
+                            format!(
+                                "{} / {}",
+                                ms(*v.iter().min().unwrap()),
+                                ms(*v.iter().max().unwrap())
+                            )
+                        };
+                        Ok(format!(
+                            "| {name} | {arg} | {} | {} | {:.2} | {} | {} |\n",
+                            ms(ms_),
+                            ms(mf),
+                            ms_.as_secs_f64() / mf.as_secs_f64().max(1e-9),
+                            mm(&safe),
+                            mm(&fast)
+                        ))
+                    };
+                    match one() {
+                        Ok(row) => report.push_str(&row),
+                        Err(e) => failed.push(format!("{name} {arg}: {e}")),
+                    }
+                }
+                // Start-up: a program that prints one line.
+                let dir = cirka_testkit::work_dir("bench", "vm-speed-startup");
+                let src = dir.join("main.cirka");
+                std::fs::write(
+                    &src,
+                    "module Main;\n\nfn main() -> IO () do {\n  putStrLn \"hello\"\n}\n",
+                )
+                .unwrap();
+                match compile_mir("vm-speed-startup", &src) {
+                    Err(e) => failed.push(format!("start-up program: {e}")),
+                    Ok(m) => {
+                        let n = 10.max(runs);
+                        let mut fast = Vec::new();
+                        let mut safe = Vec::new();
+                        let mut trans = Vec::new();
+                        for _ in 0..n {
+                            let t = std::time::Instant::now();
+                            let p = cirka_mir::bytecode::compile(&m);
+                            trans.push(t.elapsed());
+                            if let Err(e) = p {
+                                failed.push(format!("start-up translation: {e}"));
+                            }
+                            for mode in [RunMode::Fast, RunMode::Safe] {
+                                match timed_run(&m, mode, "") {
+                                    Ok((d, out, _)) if out == "hello\n" => match mode {
+                                        RunMode::Fast => fast.push(d),
+                                        RunMode::Safe => safe.push(d),
+                                    },
+                                    Ok((_, out, _)) => {
+                                        failed.push(format!("start-up program printed {out:?}"))
+                                    }
+                                    Err(e) => failed.push(format!("start-up program: {e}")),
+                                }
+                            }
+                        }
+                        if !fast.is_empty() && !safe.is_empty() && !trans.is_empty() {
+                            startup = format!(
+                                "\n### start-up (a program printing one line, {n} runs, \
+                                 target: under 50 ms)\n\n\
+                                 - execute(Fast) median: {} ms (includes the translation)\n\
+                                 - bytecode translation alone, median: {} ms\n\
+                                 - execute(Safe) median: {} ms\n",
+                                ms(median(&fast)),
+                                ms(median(&trans)),
+                                ms(median(&safe))
+                            );
+                        }
+                    }
+                }
+            })
+            .unwrap();
+        h.join().unwrap();
+    });
+    report.push_str(&startup);
+    println!("{report}");
+    if let Ok(out) = std::env::var("CIRKA_BENCH_OUT")
+        && !out.is_empty()
+    {
+        std::fs::write(&out, &report).unwrap();
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
