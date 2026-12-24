@@ -17,16 +17,20 @@
 # WORKDIR is `~/<path>` (or `<path>`): a directory relative to the remote home,
 # where ssh and scp start. `~` is never expanded locally. Nothing outside it is
 # changed; the only removals are the fixed names `cirka-sync.tar` (Windows
-# sync) inside it. On Windows the default shell of the OpenSSH server must be
-# cmd.exe (`check` prints the registry value; empty means cmd.exe). Windows
-# `build` and `run` print their log only when the command ends. Test
-# overrides (never needed otherwise):
+# sync) inside it. The default shell of the Windows OpenSSH server may be
+# cmd.exe or PowerShell (`check` prints the registry value; empty means
+# cmd.exe): every Windows line is `cmd /c "<line>"` and is built to mean the
+# same under both, so arguments are limited to letters, digits and
+# `. _ / : = , + @ \ -`. cmd.exe's own messages arrive in the code page of the
+# host; they are passed through unchanged. Windows `build` and `run` print
+# their log only when the command ends. Test overrides (never needed otherwise):
 #   CIRKA_ENV_FILE=<file>   read this file instead of .env
 #   CIRKA_REMOTE_STAMP=<s>  the time stamp in the names of the logs
 #
-# Exit status: 0 done or skipped, 1 a check of this script failed, 2 wrong
-# usage. Any other status comes from ssh (255: no connection), rsync or scp,
-# or from the remote command of `run` and `build` (Windows: only 0 or 1).
+# Exit status: 0 done or skipped, 1 a check or a failed step of this script
+# (the guards, a failed `fetch`), 2 wrong usage. The status of a failed ssh
+# (255: no connection), rsync or scp in the other commands, and of the remote
+# command of `run` and `build` (Windows: only 0 or 1), is passed through.
 
 set -euo pipefail
 
@@ -37,11 +41,12 @@ LC_ALL=C
 RR_LOG_DIR=_remote
 RR_IN_DIR=_remote/in
 RR_TAR=cirka-sync.tar
+RR_FETCH_TAR=cirka-fetch.tar
 RR_SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30)
 RR_RSH="ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30"
 # The PATH of a non-interactive session lacks the usual tool directories.
 RR_MAC_PRELUDE='PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH'
-RR_WIN_PRELUDE='chcp 65001>nul&& set PATH=%USERPROFILE%\.cargo\bin;%PATH%&& '
+RR_WIN_PRELUDE='set PATH=%USERPROFILE%\.cargo\bin;%PATH%&& '
 RR_DRY=0
 RR_TMP=""
 
@@ -123,21 +128,18 @@ rr_sq() {
   printf "'%s'" "${s//$q/$esc}"
 }
 
-# A word for cmd.exe: bare when it is made of safe characters, else in double quotes.
-# Returns 1 for a character that cannot be passed safely: the line goes through two cmd.exe
-# (the SSH default shell and `cmd /c`), and a quoted argument flips the quote state of the
-# outer one, so `& | < > ( )` would act there even inside "..."; also " % ! ^, newline, a final \.
+# A word for the Windows command line, or return 1. The line is `cmd /c "<line>"`, run by the
+# SSH default shell, which is cmd.exe or PowerShell (PowerShell expands `$x` and `$(...)` inside
+# the outer quotes, treats a backtick as an escape and ends the string at an inner quote; the
+# outer cmd.exe flips its quote state at every quote, so `& | < > ( )` would act there). So an
+# argument is passed only when it is made of letters, digits and `. _ / : = , + @ \ -`: no
+# quote is ever added, and nothing is left for either shell to interpret.
 rr_wq() {
   local s="$1"
   case "$s" in
-    '') printf '""'; return 0 ;;
-    *[\"%!^\&\|\<\>\(\)$'\n'$'\r']*) return 1 ;;
-    *[!A-Za-z0-9_./:=,+@\\-]*)
-      case "$s" in *\\) return 1 ;; esac
-      printf '"%s"' "$s"
-      ;;
-    *) printf '%s' "$s" ;;
+    '' | *[!A-Za-z0-9_./:=,+@\\-]*) return 1 ;;
   esac
+  printf '%s' "$s"
 }
 
 # Is this tracked path an environment file (`.env`, `.env.*` except the samples)?
@@ -282,7 +284,7 @@ EOS
     # No quotes inside, so the whole line stays in the quotes of the outer cmd.exe. The free
     # space comes from PowerShell (bytes), because `dir` prints its summary in the language of
     # the system. It is the drive of the work directory (or of the home before the first sync).
-    rr_ssh_cmd "${RR_WIN_PRELUDE}ver & echo default shell of sshd, empty = cmd.exe: & reg query HKLM\\SOFTWARE\\OpenSSH /v DefaultShell 2>nul & cargo --version & rustc --version & clang --version & git --version & tar --version & if exist $w\\ (echo workdir: present & cd /d $w) else (echo workdir: absent) & echo free bytes: & powershell -NoProfile -Command (Get-Item .).PSDrive.Free"
+    rr_ssh_cmd "${RR_WIN_PRELUDE}ver & echo sshd default shell, empty means cmd.exe: & reg query HKLM\\SOFTWARE\\OpenSSH /v DefaultShell 2>nul & cargo --version & rustc --version & clang --version & git --version & tar --version & (if exist $w\\ (echo workdir: present & cd /d $w) else (echo workdir: absent)) & echo free bytes: & powershell -NoProfile -Command (Get-Item .).PSDrive.Free"
   fi
 }
 
@@ -337,7 +339,7 @@ EOS
   else
     w="${RR_REL//\//\\}"
     for a in "$@"; do
-      part="$(rr_wq "$a")" || rr_die "an argument has a character that cannot be passed to cmd.exe safely (one of \" % ! ^ & | < > ( ) or a newline)"
+      part="$(rr_wq "$a")" || rr_die "Windows: an argument is empty or has a character that cmd.exe or PowerShell would interpret (only letters, digits and . _ / : = , + @ \\ - are passed)"
       words="$words $part"
     done
     local wlog="${log//\//\\}"
@@ -363,18 +365,25 @@ rr_fetch() {
     rr_exec rsync -rt --exclude=/in/ -e "$RR_RSH" "$RR_HOST:$RR_REL/$RR_LOG_DIR/" "$out/" \
       || rr_die "fetch failed (is there a $RR_LOG_DIR directory? run a build or a run first)"
   else
+    # A tar of _remote/ without in/ is made inside it, copied, and removed there (so the inputs
+    # of `put` are not downloaded). All remote writes stay in <WORKDIR>/_remote.
     rr_tmpdir
-    local stage="$RR_TMP/stage"
-    if [ "$RR_DRY" != 1 ]; then mkdir -p "$stage"; fi
-    rr_exec scp -q -r "${RR_SSH_OPTS[@]}" "$RR_HOST:$RR_REL/$RR_LOG_DIR" "$stage/" \
-      || rr_die "fetch failed (is there a $RR_LOG_DIR directory? run a build or a run first)"
-    # The inputs of `put` are not brought back.
+    local stage="$RR_TMP/stage" w="${RR_REL//\//\\}" rc=0 msg
+    msg="fetch failed (is there a $RR_LOG_DIR directory? run a build or a run first)"
+    if [ "$RR_DRY" != 1 ]; then mkdir -p "$stage/x"; fi
+    rr_ssh_cmd "cd /d $w\\$RR_LOG_DIR && tar -cf $RR_FETCH_TAR --exclude=in ." || rr_die "$msg"
+    rr_exec scp -q "${RR_SSH_OPTS[@]}" "$RR_HOST:$RR_REL/$RR_LOG_DIR/$RR_FETCH_TAR" "$stage/" || rc=$?
+    rr_ssh_cmd "cd /d $w\\$RR_LOG_DIR && del $RR_FETCH_TAR" || true
+    if [ "$rc" != 0 ]; then rr_die "$msg"; fi
     if [ "$RR_DRY" = 1 ]; then
-      echo "+ rm -rf $stage/$RR_LOG_DIR/in"
-      echo "+ cp -R $stage/$RR_LOG_DIR/. $out/"
+      echo "+ tar -xf $stage/$RR_FETCH_TAR -C $stage/x"
+      echo "+ cp -R $stage/x/. $out/   (without symbolic links and without in/)"
     else
-      rm -rf -- "${stage:?}/$RR_LOG_DIR/in"
-      cp -R "$stage/$RR_LOG_DIR/." "$out/"
+      tar -xf "$stage/$RR_FETCH_TAR" -C "$stage/x" || rr_die "fetch failed (cannot unpack the archive)"
+      # Nothing linked from the host is copied; the inputs of `put` are not brought back.
+      find "$stage/x" -type l -delete
+      rm -rf -- "${stage:?}/x/in"
+      cp -R "$stage/x/." "$out/"
     fi
   fi
   echo "fetch: $RR_SIDE -> docs/artifacts/remote/$RR_SIDE/"
@@ -388,6 +397,13 @@ rr_put_name_problem() {
     -*) echo "starts with a dash"; return 1 ;;
     .env | .env.*) echo "is an environment file"; return 1 ;;
     *[!A-Za-z0-9._-]*) echo "has a character that is not allowed (letters, digits, . _ - only)"; return 1 ;;
+    *.) echo "ends with a dot"; return 1 ;;
+  esac
+  # A Windows device name (with or without an extension), so that a file can go to either side.
+  local stem
+  stem="$(printf '%s' "${b%%.*}" | tr 'a-z' 'A-Z')"
+  case "$stem" in
+    CON | PRN | AUX | NUL | COM[1-9] | LPT[1-9]) echo "is a Windows device name"; return 1 ;;
   esac
   return 0
 }

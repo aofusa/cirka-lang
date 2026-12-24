@@ -26,7 +26,13 @@ case "$name" in
       case "$a" in *.tar) if [ -f "$a" ]; then cp "$a" "$FAKE_DIR/sent.tar"; fi ;; esac
     done
     case " $* " in
-      *" -r "*) mkdir -p "${last}_remote/in"; echo log > "${last}_remote/x.log"; echo big > "${last}_remote/in/big" ;;
+      *cirka-fetch.tar*)
+        mkdir -p "$FAKE_DIR/payload/in"
+        echo log > "$FAKE_DIR/payload/x.log"
+        echo big > "$FAKE_DIR/payload/in/big"
+        ln -sf /etc/passwd "$FAKE_DIR/payload/link"
+        tar -cf "${last}cirka-fetch.tar" -C "$FAKE_DIR/payload" .
+        ;;
     esac
     ;;
   rsync)
@@ -325,21 +331,47 @@ fn host_guard() {
 fn quoting() {
     assert_eq!(guard("rr_sq", &["a b'c"]).1, "'a b'\\''c'");
     assert_eq!(guard("rr_sq", &["x"]).1, "'x'");
-    for (arg, want) in [
-        ("abc", "abc"),
-        ("a b", "\"a b\""),
-        ("x=y,z", "x=y,z"),
-        ("C:\\x\\y", "C:\\x\\y"),
-        ("a;b", "\"a;b\""),
-        ("", "\"\""),
+    // Windows: an argument is passed as it is, or refused. No quote is ever added.
+    for arg in [
+        "abc",
+        "x=y,z",
+        "C:\\x\\y",
+        "--features=a,b",
+        "-p",
+        "a/b.c_d+e@f",
     ] {
         let (code, out) = guard("rr_wq", &[arg]);
-        assert_eq!((code, out.as_str()), (Some(0), want), "{arg:?}");
+        assert_eq!((code, out.as_str()), (Some(0), arg), "{arg:?}");
     }
-    // `& | < > ( )` act in the outer cmd.exe even inside "...", so they are refused.
+    // Both shells would interpret these: PowerShell `$` and the backtick, a space (it would
+    // need quotes), `& | < > ( )` for the outer cmd.exe, and the rest; also non-ASCII.
     for arg in [
-        "a\"b", "a%b", "a!b", "a^b", "a\nb", "a b\\", "a&b", "a b&c", "x>y", "x<y", "a|b", "a(b",
-        "a)b", "(a)",
+        "",
+        "a b",
+        "a\tb",
+        "a\"b",
+        "a'b",
+        "a%b",
+        "a!b",
+        "a^b",
+        "a\nb",
+        "a\rb",
+        "a&b",
+        "a b&c",
+        "x>y",
+        "x<y",
+        "a|b",
+        "a(b",
+        "a)b",
+        "(a)",
+        "a;b",
+        "$x",
+        "$(id)",
+        "a`b",
+        "a*b",
+        "\u{e9}",
+        "\u{2018}x\u{2019}",
+        "\u{201c}x\u{201d}",
     ] {
         assert_eq!(guard("rr_wq", &[arg]).0, Some(1), "{arg:?}");
     }
@@ -433,7 +465,7 @@ fn dry_run_invokes_nothing() {
         &["check"],
         &["sync"],
         &["build", "--release"],
-        &["run", "echo", "a b"],
+        &["run", "echo", "a,b"],
         &["fetch"],
     ];
     for side in ["mac", "win"] {
@@ -674,9 +706,9 @@ fn fetch_writes_only_under_the_artifacts_directory() {
             "nothing is removed or changed: {side}"
         );
         let calls = sb.calls();
-        assert_eq!(calls.len(), 1, "{side}");
         let args = &calls[0].args;
         if side == "mac" {
+            assert_eq!(calls.len(), 1, "{side}");
             assert_eq!(calls[0].name, "rsync");
             // Remote symlinks are not kept, and the inputs of `put` are not brought back.
             assert!(args.iter().any(|a| a == "-rt"), "{args:?}");
@@ -685,9 +717,22 @@ fn fetch_writes_only_under_the_artifacts_directory() {
             assert_eq!(args[args.len() - 2], "fake-mac-host:work/proj/_remote/");
             assert!(args[args.len() - 1].ends_with(&prefix), "{args:?}");
         } else {
-            assert_eq!(calls[0].name, "scp");
-            assert!(args.iter().any(|a| a == "-r"));
-            assert_eq!(args[args.len() - 2], "fake-win-host:work/proj/_remote");
+            // A tar of _remote/ without in/ is made there, copied and removed there.
+            assert_eq!(names(&calls), ["ssh", "scp", "ssh"], "{side}");
+            assert_eq!(
+                args.last().unwrap(),
+                "cmd /c \"cd /d work\\proj\\_remote && tar -cf cirka-fetch.tar --exclude=in .\""
+            );
+            let scp = &calls[1].args;
+            assert!(!scp.iter().any(|a| a == "-r"), "{scp:?}");
+            assert_eq!(
+                scp[scp.len() - 2],
+                "fake-win-host:work/proj/_remote/cirka-fetch.tar"
+            );
+            assert_eq!(
+                calls[2].args.last().unwrap(),
+                "cmd /c \"cd /d work\\proj\\_remote && del cirka-fetch.tar\""
+            );
         }
         assert_eq!(sb.leftovers(), 0, "{side}");
     }
@@ -724,6 +769,8 @@ fn check_changes_nothing() {
         "reg query",
         "Get-Item",
         "PSDrive.Free",
+        // The whole `if` is closed before the free space, or the else branch swallows it.
+        "(if exist work\\proj\\ (echo workdir: present & cd /d work\\proj) else (echo workdir: absent)) & echo free bytes: & powershell",
     ] {
         assert!(win.contains(tool), "{tool}: {win}");
     }
@@ -767,7 +814,7 @@ fn build_and_run_log_inside_the_work_directory() {
 
     // Windows: one cmd.exe command line, through an explicit `cmd /c`.
     let sb = Sandbox::new("run_win");
-    let out = sb.run(&["win", "run", "cargo", "test", "a b"]);
+    let out = sb.run(&["win", "run", "cargo", "test", "x=y"]);
     assert!(ok(&out), "{}", text(&out.stderr));
     let calls = sb.calls();
     assert_eq!(names(&calls), ["ssh"]);
@@ -777,7 +824,7 @@ fn build_and_run_log_inside_the_work_directory() {
         "{line}"
     );
     assert!(line.contains("cd /d work\\proj"), "{line}");
-    assert!(line.contains("cargo test \"a b\""), "{line}");
+    assert!(line.contains("cargo test x=y"), "{line}");
     assert!(
         line.contains(&format!("_remote\\run-{STAMP}.log")),
         "{line}"
@@ -786,7 +833,22 @@ fn build_and_run_log_inside_the_work_directory() {
     // An argument that cmd.exe cannot be given safely is refused before anything runs.
     let sb = Sandbox::new("run_win_bad");
     for bad in [
-        "a\"b", "%PATH%", "a^b", "a&b", "x>y", "a|b", "(", "a)", "a b&c", "x<y",
+        "a\"b",
+        "%PATH%",
+        "a^b",
+        "a&b",
+        "x>y",
+        "a|b",
+        "(",
+        "a)",
+        "a b&c",
+        "x<y",
+        "a b",
+        "$x",
+        "$(id)",
+        "a`b",
+        "\u{e9}",
+        "\u{201c}x",
     ] {
         for cmd in [&["run", "echo"][..], &["build"]] {
             let mut args = vec!["win"];
@@ -799,9 +861,81 @@ fn build_and_run_log_inside_the_work_directory() {
     assert!(sb.calls().is_empty());
 }
 
+/// Every command line that goes to the Windows host is `cmd /c "<line>"`, whose meaning must be
+/// the same under cmd.exe and PowerShell 7 (the sshd default shell is one of them): ASCII only,
+/// no inner quote, no `$` and no backtick (PowerShell would expand or escape).
+fn assert_same_under_both_shells(line: &str) {
+    assert!(
+        line.starts_with("cmd /c \"") && line.ends_with('"'),
+        "not a cmd /c line: {line}"
+    );
+    let inner = &line["cmd /c \"".len()..line.len() - 1];
+    for bad in ['"', '$', '`', '\'', '\n', '\r'] {
+        assert!(!inner.contains(bad), "{bad:?} in: {line}");
+    }
+    assert!(line.is_ascii(), "non-ASCII in: {line}");
+}
+
+#[test]
+fn windows_lines_mean_the_same_under_cmd_and_powershell() {
+    let sb = Sandbox::new("win_lines");
+    let files = put_files(&sb, &["tool.exe"]);
+    let cmds: Vec<Vec<&str>> = vec![
+        vec!["check"],
+        vec!["sync"],
+        vec!["build"],
+        vec!["build", "--release", "-p", "x=y,z"],
+        vec!["run", "cargo", "--version"],
+        vec!["run", "C:\\a\\b.exe", "-x", "a/b"],
+        vec!["fetch"],
+        vec!["put", files[0].as_str()],
+    ];
+    for cmd in &cmds {
+        let mut args = vec!["win"];
+        args.extend_from_slice(cmd);
+        let out = sb.run(&args);
+        assert!(ok(&out), "{args:?}: {}", text(&out.stderr));
+    }
+    let calls = sb.calls();
+    let lines: Vec<&String> = calls
+        .iter()
+        .filter(|c| c.name == "ssh")
+        .map(|c| c.args.last().unwrap())
+        .collect();
+    assert!(lines.len() >= 10, "{lines:?}");
+    for line in lines {
+        assert_same_under_both_shells(line);
+    }
+
+    // The dry run prints the same lines (shell-escaped by `printf %q`: the two outer quotes
+    // are the only `\"`, and nothing needs `$` or a backtick).
+    for cmd in &cmds {
+        let mut args = vec!["--dry-run", "win"];
+        args.extend_from_slice(cmd);
+        let out = sb.run(&args);
+        assert!(ok(&out), "{args:?}: {}", text(&out.stderr));
+        for line in text(&out.stdout).lines().filter(|l| l.starts_with("+ ssh")) {
+            assert_eq!(line.matches("\\\"").count(), 2, "{line}");
+            assert!(!line.contains('$') && !line.contains('`'), "{line}");
+            assert!(line.is_ascii(), "{line}");
+        }
+    }
+}
+
 #[test]
 fn put_name_guard() {
-    for name in ["hello", "a.bin", "app-v1_2.exe", "x"] {
+    for name in [
+        "hello",
+        "a.bin",
+        "app-v1_2.exe",
+        "x",
+        "console.txt",
+        "com10",
+        "com0",
+        "nul-x",
+        "lpt",
+        "con_x.bin",
+    ] {
         assert_eq!(guard("rr_put_name_problem", &[name]).0, Some(0), "{name}");
     }
     for name in [
@@ -818,6 +952,16 @@ fn put_name_guard() {
         "a\nb",
         "a:b",
         "a*b",
+        "CON",
+        "con.txt",
+        "Nul.bin",
+        "aux",
+        "PRN.x.y",
+        "COM1",
+        "com9.exe",
+        "LPT1",
+        "lpt9.a",
+        "a.",
     ] {
         assert_eq!(guard("rr_put_name_problem", &[name]).0, Some(1), "{name:?}");
     }
