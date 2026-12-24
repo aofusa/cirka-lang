@@ -305,10 +305,7 @@ pub(crate) mod tests {
         let r = analyze(&TestHost, "/nowhere/Main.cirka", None, pre, Depth::Save);
         assert!(r.diags.is_empty());
         let at = pre.find("clamp 5").unwrap() as u32;
-        assert_eq!(
-            r.verification[0].primary_span().map(|s| s.start),
-            Some(at)
-        );
+        assert_eq!(r.verification[0].primary_span().map(|s| s.start), Some(at));
     }
 
     #[test]

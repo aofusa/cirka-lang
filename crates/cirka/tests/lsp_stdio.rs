@@ -238,7 +238,10 @@ fn diagnostics_follow_the_edits() {
     assert!(diagnostics(&ms[4]).is_empty(), "{:?}", ms[4]);
     assert_eq!(version(&ms[4]), None);
     assert_eq!(
-        ms[4].get("params").and_then(|p| p.get("uri")).and_then(Json::str),
+        ms[4]
+            .get("params")
+            .and_then(|p| p.get("uri"))
+            .and_then(Json::str),
         Some(u.as_str())
     );
     // shutdown.
@@ -357,7 +360,11 @@ fn exit_codes_follow_lsp() {
     // A header with a length that is not a number: its content runs into
     // the next header, and the next messages are still answered.
     let mut input = b"Content-Length: x\r\n\r\n{}".to_vec();
-    input.extend(frames(&[INIT.as_bytes(), SHUTDOWN.as_bytes(), EXIT.as_bytes()]));
+    input.extend(frames(&[
+        INIT.as_bytes(),
+        SHUTDOWN.as_bytes(),
+        EXIT.as_bytes(),
+    ]));
     let out = lsp(&d, &input);
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert_eq!(messages(&out.stdout).len(), 2, "{}", out.stderr);

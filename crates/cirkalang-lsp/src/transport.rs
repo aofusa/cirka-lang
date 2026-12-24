@@ -118,7 +118,9 @@ pub fn read_frame(r: &mut impl BufRead) -> io::Result<Frame> {
             }
             continue;
         }
-        let field = std::str::from_utf8(&line).ok().and_then(|l| l.split_once(':'));
+        let field = std::str::from_utf8(&line)
+            .ok()
+            .and_then(|l| l.split_once(':'));
         if field.is_none() {
             problem = Some("a header line is not `Name: value`".to_string());
         }
