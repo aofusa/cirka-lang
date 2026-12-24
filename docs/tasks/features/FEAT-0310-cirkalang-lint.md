@@ -59,3 +59,9 @@ Phase 2A Lane B。外部クレートは使わない。
 - `cirka lint [--syntax=…] [--error-format=…] FILES...` を最小の形で加えた (`crates/cirka/src/lint.rs`)。`--fix`・パッケージ・標準ライブラリへの適用は P2A-L2。
 - テスト: `crates/cirkalang-lint/src/tests.rs` (ルールごとの陽性・陰性、両方の構文、抑止、設定、修正の適用、`analyze`)、`rules.rs` の単体テスト、
   `crates/cirka/src/lint.rs` の引数の解析、`tests/workspace.rs` の `LINT_DEPS`・`LINT_USERS`。
+- レビューを受けて直した点:
+  - トレイトの既定のメソッドの仮引数は、辞書の構成子の欄にあるシグネチャで使用を判断する。
+  - `_x` という束縛子がモジュールにあれば、`_x` への改名を付けない。
+  - W1401 はまとめて決める。すべて消しても一部だけ消しても、プログラムは変わらない。
+  - 宣言の中に書いた `allow(…)` は、その宣言に効く。
+  - `tests/workspace.rs` は、依存のすべての表を読む。
