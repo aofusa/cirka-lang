@@ -921,7 +921,12 @@ fn run_cmd(mut cmd: Command, what: &str) -> cirka_testkit::RunOutput {
 /// (`tests/driver/library/host.c`) linked with each of them (the object
 /// with the library flavour of the runtime, the shared object through an
 /// rpath) initializes and shuts the runtime down several times, also from
-/// a second thread, with no leak report.
+/// a second thread, with nothing on stderr. The static links also allocate
+/// and release objects and read the thread block (`cirka_tls_addr`) on
+/// both threads, `CIRKA_STATS=1` counts their allocations, and an object
+/// kept on purpose is reported by the debug runtime's leak check. (The
+/// shared object's thread block is reached only through exports, in round
+/// 2.)
 #[test]
 fn library_outputs_link_into_a_c_host() {
     cirka_testkit::init();
@@ -996,26 +1001,31 @@ fn library_outputs_link_into_a_c_host() {
             dynamic.sort();
             assert_eq!(dynamic, ["cirka_rt_init", "cirka_rt_shutdown"], "{what}");
 
-            // The C host, linked three ways.
+            // The C host, linked three ways; libm before the Cirka object
+            // or archive (BUG-0154). The static links also use the thread
+            // block from both threads (`-DCIRKA_STATIC`).
             let pic_rt = cirka_driver::native::find_pic_runtime(&cfg, kind).unwrap();
-            let link = |name: &str, inputs: &[String]| {
+            let link = |name: &str, static_link: bool, inputs: &[String]| {
                 let exe = work.join(name);
                 let mut cmd = Command::new(&cfg.clang);
                 cmd.args(["-O2", "-Wall", "-Werror"])
                     .arg(&include)
+                    .args(static_link.then_some("-DCIRKA_STATIC"))
                     .arg(&host)
                     .args(inputs)
                     .args(["-lm", "-lpthread", "-o"])
                     .arg(&exe);
                 run_cmd(cmd, &format!("{what}: linking {name}"));
-                exe
+                (exe, static_link)
             };
             let s = |p: &Path| p.display().to_string();
+            let lm = || "-lm".to_string();
             let hosts = [
-                link("host-obj", &[s(&obj), s(&pic_rt)]),
-                link("host-staticlib", &[s(&archive)]),
+                link("host-obj", true, &[lm(), s(&obj), s(&pic_rt)]),
+                link("host-staticlib", true, &[lm(), s(&archive)]),
                 link(
                     "host-cdylib",
+                    false,
                     &[
                         format!("-L{}", so_dir.display()),
                         "-lanswer".to_string(),
@@ -1023,15 +1033,51 @@ fn library_outputs_link_into_a_c_host() {
                     ],
                 ),
             ];
-            for exe in hosts {
-                let out = run_cmd(Command::new(&exe), &format!("{what}: {}", exe.display()));
+            let run_host = |exe: &Path, args: &[&str], stats: bool| {
+                let mut cmd = Command::new(exe);
+                cmd.args(args);
+                if stats {
+                    cmd.env("CIRKA_STATS", "1");
+                }
+                let out = run_cmd(cmd, &format!("{what}: {} {args:?}", exe.display()));
                 assert_eq!(out.stdout, "ok\n", "{what}: {}", exe.display());
-                assert!(
-                    !out.stderr.contains("leaked"),
-                    "{what}: {}: {}",
-                    exe.display(),
-                    out.stderr
-                );
+                out
+            };
+            for (exe, static_link) in hosts {
+                let name = exe.display();
+                // The leak check (debug runtime) finds nothing, and nothing
+                // else is written.
+                let out = run_host(&exe, &[], false);
+                assert_eq!(out.stderr, "", "{what}: {name}");
+                // Each last shutdown prints the statistics; the static
+                // hosts allocated.
+                let out = run_host(&exe, &[], true);
+                let allocs: Vec<u64> = out
+                    .stderr
+                    .lines()
+                    .filter_map(|l| l.strip_prefix("cirka-stats: allocs="))
+                    .map(|l| l.split(' ').next().unwrap().parse().unwrap())
+                    .collect();
+                assert!(!allocs.is_empty(), "{what}: {name}: {}", out.stderr);
+                if static_link {
+                    assert!(
+                        allocs.iter().any(|&n| n > 0),
+                        "{what}: {name}: {}",
+                        out.stderr
+                    );
+                    // An object kept on purpose: the debug runtime's leak
+                    // report sees it, so the check above is live.
+                    let out = run_host(&exe, &["leak"], false);
+                    if kind == cirka_driver::native::RuntimeKind::Debug {
+                        assert!(
+                            out.stderr.contains("cirka: 1 objects leaked\n"),
+                            "{what}: {name}: {}",
+                            out.stderr
+                        );
+                    } else {
+                        assert_eq!(out.stderr, "", "{what}: {name}");
+                    }
+                }
             }
         }
     }
