@@ -70,14 +70,31 @@ fn read_line(r: &mut impl BufRead) -> io::Result<Line> {
     Ok(Line::Text(line))
 }
 
-/// The name of the length field, in lower case, with its colon.
-const CONTENT_LENGTH: &[u8] = b"content-length:";
+/// The name of the length field, in lower case.
+const CONTENT_LENGTH: &[u8] = b"content-length";
 
-/// Where the last `key` (lower case ASCII) is in `line`, in any case.
-fn rfind_ignore_case(line: &[u8], key: &[u8]) -> Option<usize> {
-    line.to_ascii_lowercase()
-        .windows(key.len())
-        .rposition(|w| w == key)
+/// Whether `b` may be in the name of a header field (a `token` of
+/// RFC 7230).
+fn is_token(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+/// The value of the last `Content-Length` field in `line`, in any case,
+/// with blanks allowed before its colon. The name counts only where a
+/// field name can start: at the start of the line or after a character
+/// that cannot be in a name (the end of the content of a message that ran
+/// into this line), so `X-Content-Length` is another field.
+fn content_length(line: &[u8]) -> Option<&[u8]> {
+    let lower = line.to_ascii_lowercase();
+    let n = CONTENT_LENGTH.len();
+    (0..line.len()).rev().find_map(|at| {
+        if !lower[at..].starts_with(CONTENT_LENGTH) || (at > 0 && is_token(line[at - 1])) {
+            return None;
+        }
+        let rest = &line[at + n..];
+        let blanks = rest.iter().take_while(|&&b| b == b' ' || b == b'\t').count();
+        rest[blanks..].strip_prefix(b":")
+    })
 }
 
 /// Reads the next message from `r`.
@@ -103,11 +120,12 @@ pub fn read_frame(r: &mut impl BufRead) -> io::Result<Frame> {
             break;
         }
         fields += 1;
-        // The last `Content-Length:` of the line, wherever it is: after a
-        // header without a usable length, the content of that message runs
-        // into the next header line, and the next message is still found.
-        if let Some(at) = rfind_ignore_case(&line, CONTENT_LENGTH) {
-            let value = String::from_utf8_lossy(&line[at + CONTENT_LENGTH.len()..]);
+        // The last `Content-Length:` of the line, also after other bytes:
+        // after a header without a usable length, the content of that
+        // message runs into the next header line, and the next message is
+        // still found.
+        if let Some(value) = content_length(&line) {
+            let value = String::from_utf8_lossy(value);
             let value = value.trim();
             match value.parse::<usize>() {
                 Ok(n) => length = Some(n),
@@ -281,6 +299,33 @@ mod tests {
                 Frame::Eof
             ]
         );
+    }
+
+    /// `Content-Length` is a field only where a field name starts.
+    #[test]
+    fn the_length_field_is_found_by_its_whole_name() {
+        // Another field whose name ends in `Content-Length`.
+        let input = b"Content-Length: 2\r\nX-Content-Length: 99\r\n\r\n{}Content-Length: 1\r\n\r\n1";
+        assert_eq!(frames(input), [msg("{}"), msg("1"), Frame::Eof]);
+        // Blanks before the colon.
+        let input = b"Content-Length : 2\r\n\r\n[]  content-length\t:1\r\n\r\n3";
+        assert_eq!(frames(input), [msg("[]"), msg("3"), Frame::Eof]);
+        // The content of a message without a length runs into the next
+        // header, which is still read; a name inside a word is not one.
+        let input = b"Content-Type: y\r\n\r\n{\"a\":1}Content-Length: 2\r\n\r\n{}";
+        assert_eq!(
+            frames(input),
+            [
+                Frame::Invalid("a header without Content-Length".into()),
+                msg("{}"),
+                Frame::Eof
+            ]
+        );
+        let input = b"Content-Length: 1\r\nXContent-Length: 5\r\n\r\n4";
+        assert_eq!(frames(input), [msg("4"), Frame::Eof]);
+        assert_eq!(content_length(b"aContent-Length: 1"), None);
+        assert_eq!(content_length(b"Content-Lengthy: 1"), None);
+        assert_eq!(content_length(b" Content-Length: 1"), Some(&b" 1"[..]));
     }
 
     #[test]
