@@ -195,6 +195,13 @@ bench/binary-trees/
   - 同じ編集の出力は、同じプロセス・`run --interp`・`run` のすべてで一致し、編集の印を含まなければ失敗する。速度の assert はない。
   - 実行: `cargo test --release --test bench -- --ignored --nocapture edit_run`。`achc` と `cirka` はテストと同じプロファイルで `cargo build` する。
     `CIRKA_BENCH_OUT` があれば報告をそのファイルにも書く。
+- `--interp` の最適化の段階 (FEAT-0309): `tests/bench.rs` の `interp_levels` (`#[ignore]`) が、`-O0` と `-O2` で、`edit_run` の 4 つのプログラムの
+  温まった編集から実行までの時間 (同じプロセス、キャッシュを通す) と、`vm_speed` のプログラムの VM での実行時間 (3 回の中央値。計らない暖機の 1 巡を先に、
+  段階と順は交互) を比べる。`-O1` は Core では `-O2` と同じ (`opt_level > 0` で最適化する) ので計らない。段階の間で出力が違えば失敗する。
+  実行: `cargo test --release --test bench -- --ignored --nocapture interp_levels`。
+- フロントエンドのプロファイル (FEAT-0309): `tests/bench.rs` の `frontend_profile` (`#[ignore]`) が、テストと同じプロファイルの `cirka run --interp` (`cirka-std`) と
+  `achc run --interp` (`achc-small`) を callgrind にかけ (Z3 の子プロセスは追わない)、`callgrind_annotate` の自分のコストと呼び出し先を含むコストの上位 25 関数を出す。
+  valgrind か `callgrind_annotate` がなければ、そう出して成功する。実行: `cargo test --release --test bench -- --ignored --nocapture frontend_profile`。
 - v0.0.4 以降は、証明付きコードと証明なしコードの性能が同じであること (消去の確認) も計測する。
 
 ## 6. CI スクリプト (`scripts/ci.sh`)

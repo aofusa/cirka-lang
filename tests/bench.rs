@@ -368,9 +368,14 @@ fn ms(d: std::time::Duration) -> String {
 
 /// Compiles a benchmark source to MIR at -O2 (not timed).
 fn compile_mir(name: &str, path: &Path) -> Result<cirka_mir::ir::Module, String> {
+    compile_mir_at(name, path, 2)
+}
+
+/// Compiles a benchmark source to MIR at the level `opt_level`.
+fn compile_mir_at(name: &str, path: &Path, opt_level: u8) -> Result<cirka_mir::ir::Module, String> {
     let core = compile(path)?;
     let mut opts = cirka_driver::pipeline::Options::new(name);
-    opts.opt_level = 2;
+    opts.opt_level = opt_level;
     opts.build_dir = cirka_testkit::work_dir("bench", name);
     let out = cirka_driver::pipeline::compile_core(core, name, &opts, false)
         .map_err(|ds| ds[0].message.clone())?;
@@ -1098,6 +1103,7 @@ fn edit_run_in_process(
     dir: &Path,
     build: &Path,
     cache: &mut cirka_driver::cache::FrontendCache,
+    opt_level: u8,
 ) -> Result<(Stages, String), String> {
     use cirka_driver::pipeline::{Options, Timings};
     use cirka_mir::interp::{Io, RunMode, execute};
@@ -1110,6 +1116,7 @@ fn edit_run_in_process(
     let mut opts = Options::new("Main");
     opts.build_dir = build.to_path_buf();
     opts.skip_llvm = true;
+    opts.opt_level = opt_level;
     let timings = Timings::new();
     opts.timings = Some(timings.clone());
     let mut sm = SourceMap::new();
@@ -1312,7 +1319,7 @@ fn edit_case(
     let (mut in_cold, mut in_warm) = (Vec::new(), Vec::new());
     for (n, outs) in outputs.iter_mut().enumerate() {
         write(n)?;
-        let (st, out) = edit_run_in_process(case, &dir, &build_in, &mut cache)?;
+        let (st, out) = edit_run_in_process(case, &dir, &build_in, &mut cache, 2)?;
         outs.push(("in process", out));
         if n == 0 {
             in_cold.push(st);
@@ -1323,7 +1330,7 @@ fn edit_case(
     // Run again without an edit: the cache answers.
     let mut in_hit = Vec::new();
     for _ in 0..EDIT_RUNS {
-        let (st, out) = edit_run_in_process(case, &dir, &build_in, &mut cache)?;
+        let (st, out) = edit_run_in_process(case, &dir, &build_in, &mut cache, 2)?;
         outputs[EDIT_RUNS].push(("in process, unchanged", out));
         in_hit.push(st);
     }
@@ -1500,6 +1507,317 @@ fn edit_run() {
     });
     report.push('\n');
     report.push_str(&sections);
+    println!("{report}");
+    if let Ok(out) = std::env::var("CIRKA_BENCH_OUT")
+        && !out.is_empty()
+    {
+        std::fs::write(&out, &report).unwrap();
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+// ---------------------------------------------------------------------
+// The optimization level of `--interp` and a profile of the front ends
+// (FEAT-0309, round 3: measurements only)
+
+/// The levels `interp_levels` compares. -O1 runs the same Core pipeline as
+/// -O2 (`compile_core` optimizes when `opt_level > 0`; the levels differ
+/// only in clang's level, which `--interp` does not use), so `--interp` at
+/// -O1 is -O2.
+const INTERP_LEVELS: [u8; 2] = [0, 2];
+
+/// Writes the files of `case` for edit `n` into `dir` (the main file with
+/// `edit <n>`; the others at the first edit only).
+fn write_edit(case: &EditCase, dir: &Path, n: usize) -> Result<(), String> {
+    for (i, (file, text)) in case.files.iter().enumerate() {
+        let written = if i == 0 {
+            std::fs::write(dir.join(file), text.replace("EDIT", &format!("edit {n}")))
+        } else if n == 0 {
+            std::fs::write(dir.join(file), text)
+        } else {
+            Ok(())
+        };
+        written.map_err(|e| format!("cannot write {file}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// A fresh, empty work directory of the bench.
+fn fresh_dir(case: &str) -> Result<PathBuf, String> {
+    let dir = cirka_testkit::work_dir("bench", case);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+/// The edit-run loop of `case` at each of [`INTERP_LEVELS`], in this
+/// process through a `FrontendCache` (as `edit_run`): its row of the
+/// table. The outputs of an edit must agree between the levels.
+fn level_edit_runs(case: &EditCase) -> Result<String, String> {
+    let mut row = format!("| {} |", case.name);
+    let mut core_cells = String::new();
+    let mut first: Vec<String> = Vec::new();
+    for level in INTERP_LEVELS {
+        let dir = fresh_dir(&format!("interp-levels-{}-O{level}", case.name))?;
+        let build = dir.join("_build-in-process");
+        let mut cache = cirka_driver::cache::FrontendCache::new(match case.lang {
+            Lang::Cirka => cirka::cache_spec(),
+            Lang::Achc => achc::cache_spec(),
+        });
+        let mut warm = Vec::new();
+        for n in 0..=EDIT_RUNS {
+            write_edit(case, &dir, n)?;
+            let (st, out) = edit_run_in_process(case, &dir, &build, &mut cache, level)?;
+            let marker = format!("hello, edit {n}");
+            if !out.lines().any(|l| l == marker) {
+                return Err(format!(
+                    "-O{level} edit {n}: `{marker}` not printed:\n{out}"
+                ));
+            }
+            match first.get(n) {
+                None => first.push(out),
+                Some(want) if *want == out => {}
+                Some(want) => {
+                    return Err(format!(
+                        "-O{level} edit {n} printed differently from -O{}:\n{}",
+                        INTERP_LEVELS[0],
+                        cirka_testkit::line_diff(want, &out)
+                    ));
+                }
+            }
+            if n > 0 {
+                warm.push(st);
+            }
+        }
+        let cell = |x: Option<f64>| x.map_or_else(|| "-".to_string(), |x| format!("{x:.1}"));
+        row.push_str(&format!(" {} |", cell(stage_median(&warm, EDIT_TO_RUN))));
+        // -O0 has no optimizations, only the state token of IO actions.
+        let core =
+            stage_median(&warm, "Core optimizations").or_else(|| stage_median(&warm, "IO actions"));
+        core_cells.push_str(&format!(" {} |", cell(core)));
+    }
+    row.push_str(&core_cells);
+    row.push('\n');
+    Ok(row)
+}
+
+/// The trade-off of the optimization level of `--interp` (FEAT-0309):
+/// the warm edit-to-run time of the `edit_run` programs, and the run time
+/// on the VM of the `vm_speed` programs, at each of [`INTERP_LEVELS`].
+/// The outputs must agree between the levels. Run:
+/// `cargo test --release --test bench -- --ignored --nocapture interp_levels`.
+/// No assertion on speed.
+#[test]
+#[ignore]
+fn interp_levels() {
+    use cirka_mir::interp::RunMode;
+    cirka_testkit::init();
+    let runs = 3;
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    let levels: Vec<String> = INTERP_LEVELS.iter().map(|l| format!("-O{l}")).collect();
+    let mut report = format!(
+        "## interp_levels\n\nprofile: {profile}, levels: {} (-O1 runs the Core pipeline of -O2), \
+         times in ms\n\n### Warm edit to run (in process, through the cache; median of the \
+         {EDIT_RUNS} edits)\n\n| program |{}{}\n|---|{}\n",
+        levels.join(", "),
+        levels
+            .iter()
+            .map(|l| format!(" {l} edit to run |"))
+            .collect::<String>(),
+        levels
+            .iter()
+            .map(|l| format!(" {l} Core optimizations (-O0: IO actions) |"))
+            .collect::<String>(),
+        "---|".repeat(2 * levels.len()),
+    );
+    let mut failed = Vec::new();
+    std::thread::scope(|s| {
+        let h = std::thread::Builder::new()
+            .stack_size(cirka_testkit::COMPILER_STACK)
+            .spawn_scoped(s, || {
+                for case in EDIT_CASES {
+                    match level_edit_runs(case) {
+                        Ok(row) => report.push_str(&row),
+                        Err(e) => failed.push(format!("{}: {e}", case.name)),
+                    }
+                }
+                report.push_str(&format!(
+                    "\n### Run time on the VM (execution only, median of {runs}; one untimed \
+                     warm-up round first; the levels alternate, the order too)\n\n\
+                     | program | argument |{} ratio (-O0 / -O2) |\n|---|---|{}---|\n",
+                    levels.iter().map(|l| format!(" {l} |")).collect::<String>(),
+                    "---|".repeat(levels.len()),
+                ));
+                for (name, arg) in VM_SPEED_PROGRAMS {
+                    let path = repo_root().join("bench").join(name).join("main.cirka");
+                    let one = || -> Result<String, String> {
+                        let mut mods = Vec::new();
+                        for level in INTERP_LEVELS {
+                            mods.push(compile_mir_at(
+                                &format!("interp-levels-{name}-O{level}"),
+                                &path,
+                                level,
+                            )?);
+                        }
+                        let mut times = vec![Vec::new(); mods.len()];
+                        let mut want: Option<(String, i32)> = None;
+                        for i in 0..=runs {
+                            let mut order: Vec<usize> = (0..mods.len()).collect();
+                            if i % 2 == 1 {
+                                order.reverse();
+                            }
+                            for k in order {
+                                let (d, out, code) = timed_run(&mods[k], RunMode::Fast, arg)?;
+                                match &want {
+                                    None => want = Some((out, code)),
+                                    Some((o, c)) if *o == out && *c == code => {}
+                                    Some((o, _)) => {
+                                        return Err(format!(
+                                            "-O{} printed differently:\n{}",
+                                            INTERP_LEVELS[k],
+                                            cirka_testkit::line_diff(o, &out)
+                                        ));
+                                    }
+                                }
+                                if i > 0 {
+                                    times[k].push(d);
+                                }
+                            }
+                        }
+                        let medians: Vec<std::time::Duration> =
+                            times.iter().map(|t| median(t.as_slice())).collect();
+                        let ratio = medians[0].as_secs_f64()
+                            / medians[medians.len() - 1].as_secs_f64().max(1e-9);
+                        Ok(format!(
+                            "| {name} | {arg} |{} {ratio:.2} |\n",
+                            medians
+                                .iter()
+                                .map(|m| format!(" {} |", ms(*m)))
+                                .collect::<String>()
+                        ))
+                    };
+                    match one() {
+                        Ok(row) => report.push_str(&row),
+                        Err(e) => failed.push(format!("{name} {arg}: {e}")),
+                    }
+                }
+            })
+            .unwrap();
+        h.join().unwrap();
+    });
+    println!("{report}");
+    if let Ok(out) = std::env::var("CIRKA_BENCH_OUT")
+        && !out.is_empty()
+    {
+        std::fs::write(&out, &report).unwrap();
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A profile of the front ends (FEAT-0309): callgrind on
+/// `cirka run --interp` of the `edit_run` program `cirka-std` and on
+/// `achc run --interp` of `achc-small` (the front end and `compile_core`
+/// at -O2; the run itself is trivial, and the Z3 processes are not
+/// traced), built in the profile of this test; `callgrind_annotate`'s top
+/// 25 functions by self cost and by inclusive cost. Without valgrind or
+/// `callgrind_annotate` it says so and passes. Run:
+/// `cargo test --release --test bench -- --ignored --nocapture frontend_profile`.
+#[test]
+#[ignore]
+fn frontend_profile() {
+    cirka_testkit::init();
+    let valgrind = std::env::var("CIRKA_VALGRIND_BIN")
+        .ok()
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "valgrind".into());
+    if !tool_runs(&valgrind) {
+        println!("frontend_profile: skipped, `{valgrind} --version` does not run (no valgrind)");
+        return;
+    }
+    if std::process::Command::new("callgrind_annotate")
+        .arg("--help")
+        .output()
+        .is_err()
+    {
+        println!("frontend_profile: skipped, `callgrind_annotate` cannot be started");
+        return;
+    }
+    let bins = build_in_profile(&["-p", "achc", "-p", "cirka"]);
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    let mut report = format!("## frontend_profile ({profile} build, callgrind Ir)\n\n");
+    let mut failed = Vec::new();
+    for (case_name, tool) in [("cirka-std", "cirka"), ("achc-small", "achc")] {
+        let Some(case) = EDIT_CASES.iter().find(|c| c.name == case_name) else {
+            failed.push(format!("no edit_run program {case_name}"));
+            continue;
+        };
+        let one = || -> Result<String, String> {
+            let dir = fresh_dir(&format!("frontend-profile-{case_name}"))?;
+            write_edit(case, &dir, 0)?;
+            let cg = dir.join("callgrind.out");
+            let out = std::process::Command::new(&valgrind)
+                .arg("--tool=callgrind")
+                .arg(format!("--callgrind-out-file={}", cg.display()))
+                .arg(bins.join(tool))
+                .args(["run", "--interp", case.files[0].0])
+                .current_dir(&dir)
+                .env("NO_COLOR", "1")
+                // The thread of the run reserves less under valgrind.
+                .env("CIRKA_STACK_SIZE", "256M")
+                .output()
+                .map_err(|e| format!("cannot run {valgrind}: {e}"))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr);
+                let tail: Vec<&str> = err.lines().rev().take(30).collect();
+                return Err(format!(
+                    "`{tool} run --interp` under callgrind ended with {}:\n{}",
+                    out.status,
+                    tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+                ));
+            }
+            let mut s = format!(
+                "### {case_name}: `{tool} run --interp {}`\n\n",
+                case.files[0].0
+            );
+            for inclusive in ["no", "yes"] {
+                let a = std::process::Command::new("callgrind_annotate")
+                    .arg(format!("--inclusive={inclusive}"))
+                    .arg("--threshold=100")
+                    .arg("--auto=no")
+                    .arg(&cg)
+                    .output()
+                    .map_err(|e| format!("cannot run callgrind_annotate: {e}"))?;
+                if !a.status.success() {
+                    return Err(format!(
+                        "callgrind_annotate --inclusive={inclusive} failed:\n{}",
+                        String::from_utf8_lossy(&a.stderr)
+                    ));
+                }
+                let what = if inclusive == "no" {
+                    "self cost"
+                } else {
+                    "inclusive cost"
+                };
+                s.push_str(&format!(
+                    "#### top 25 by {what}\n\n```\n{}```\n\n",
+                    annotate_top(&String::from_utf8_lossy(&a.stdout), 25)
+                ));
+            }
+            Ok(s)
+        };
+        match one() {
+            Ok(s) => report.push_str(&s),
+            Err(e) => failed.push(format!("{case_name}: {e}")),
+        }
+    }
     println!("{report}");
     if let Ok(out) = std::env::var("CIRKA_BENCH_OUT")
         && !out.is_empty()

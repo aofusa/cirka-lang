@@ -117,3 +117,10 @@ FEAT-1035 のバイトコード VM を `cirka` と `achc` から使い、ビル�
 - 試験: `tests/driver.rs` の `frontend_cache_cirkalang`・`frontend_cache_achc` (変わらなければ当たりで冷えた回と同じ MIR・出力・警告、主ファイル・
   import したモジュールの編集・新しいソースのファイル・`-O0`・フロントエンドのフラグはどれも外れで新しい結果、失敗は持たない、編集を戻すと最初と同じ)。
   `crates/cirka-driver/src/pipeline.rs` の単体テストは `Core opt:` を除いて段階の順を確かめる。
+
+### P2A-I2 第 3 ラウンド (計測だけ)
+
+- 第 2 ラウンドの CI: 全体の実行 run 51626546087 は全部通った。計測 run 51628655366 の温まった編集から実行まで (ms): cirka-small 30.0・cirka-std 157.7・
+  achc-small 177.8・achc-base 486.7。キャッシュの当たりは 0.3〜1.5。ADR-214 で CirkaLang の Core への変換が約 35 %、aCHC の脱糖が約 40 % 縮んだ。
+- 追加した計測 (10-testing.md §5): `interp_levels` (`-O0` と `-O2` の編集から実行までと VM での実行時間)、`frontend_profile` (callgrind の上位 25 関数)。
+  CI では `ci-filter: --release -- --ignored interp_levels` と `ci-filter: --release -- --ignored frontend_profile`。動作は変えていない。
