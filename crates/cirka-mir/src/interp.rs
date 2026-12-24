@@ -292,8 +292,11 @@ pub struct Interp<'m> {
     /// call of a function then runs its bytecode.
     vm: Option<std::rc::Rc<vm::Image>>,
     /// The VM's registers: the frames of the active calls, one after the
-    /// other.
+    /// other, up to `vm_top`, and at least a register window past it
+    /// (`vm::WINDOW`).
     regs: Vec<Val>,
+    /// The end of the top frame of the VM in `regs`.
+    vm_top: usize,
     /// Scratch values of the VM (the arguments of a tail call or extern).
     vm_tmp: Vec<Val>,
     /// Whether freed slots of the heap are used again (the VM): then a use
@@ -381,6 +384,7 @@ impl<'m> Interp<'m> {
             in_hook: false,
             vm: None,
             regs: Vec::new(),
+            vm_top: 0,
             vm_tmp: Vec::new(),
             recycle: false,
             free_slots: Vec::new(),
@@ -3126,8 +3130,10 @@ pub fn execute<A: AsRef<[u8]> + Sync>(
     io: Io<'_>,
     fuel: u64,
 ) -> Result<RunResult, String> {
+    // A program with a function larger than the VM's register window (far
+    // beyond what compilers produce) runs on the interpreter.
     let prog = match mode {
-        RunMode::Fast => Some(crate::bytecode::compile(m)?),
+        RunMode::Fast => Some(crate::bytecode::compile(m)?).filter(vm::fits),
         RunMode::Safe => None,
     };
     load_libs(m)?;
