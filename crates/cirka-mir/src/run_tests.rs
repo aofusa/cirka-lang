@@ -528,6 +528,168 @@ entry:
     }
 }
 
+/// Runs `f` on a thread of its own; a run that takes more than `secs`
+/// seconds hangs.
+fn within<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
+    use std::sync::mpsc::RecvTimeoutError;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(secs)) {
+        Ok(v) => v,
+        Err(RecvTimeoutError::Timeout) => panic!("the run hangs"),
+        Err(RecvTimeoutError::Disconnected) => panic!("the run failed"),
+    }
+}
+
+/// What reached stdout and stderr in `events`, each joined.
+fn joined(events: &[Event]) -> (Vec<u8>, Vec<u8>) {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    for e in events {
+        match e {
+            Event::Out(b) => out.extend_from_slice(b),
+            Event::Err(b) => err.extend_from_slice(b),
+            Event::Read(_) => {}
+        }
+    }
+    (out, err)
+}
+
+/// A child writes more than a pipe holds to the stderr it inherits while
+/// the program reads the child's stdout to its end: natively the child
+/// writes to the terminal, so neither waits for the other.
+#[test]
+fn a_child_does_not_stop_while_the_program_reads_its_output() {
+    const SRC: &str = r#"
+extern fn cirka_write_bytes(ptr) -> void
+extern fn cirka_os_spawn(ptr, i64) -> i64
+extern fn cirka_os_result(i64) -> i64
+extern fn cirka_os_wait(i64, i64) -> i64
+extern fn cirka_fd_read(i64, i64) -> ptr
+extern fn cirka_fd_close(i64) -> i64
+
+fn main() -> i64 {
+entry:
+  let pid = extern cirka_os_spawn("sh\0-c\0for i in $(seq 20); do head -c 8192 /dev/zero >&2; echo $i; done", 4)
+  let o = extern cirka_os_result(1)
+  let d = extern cirka_fd_read(o, -1)
+  let _ = extern cirka_write_bytes(d)
+  drop d
+  let _ = extern cirka_fd_close(o)
+  let w = extern cirka_os_wait(pid, 0)
+  let c = extern cirka_os_result(0)
+  let s = prim add(w, c)
+  ret s
+}
+"#;
+    let want: String = (1..=20).map(|i| format!("{i}\n")).collect();
+    for mode in MODES {
+        let (code, events) = within(60, move || {
+            let log = Log::default();
+            let m = module(SRC);
+            let r = execute::<&str>(&m, mode, &[], streams(&[], &log), u64::MAX).unwrap();
+            (r.exit_code, std::mem::take(&mut *log.lock().unwrap()))
+        });
+        let (out, err) = joined(&events);
+        assert_eq!(code, 0, "{mode:?}");
+        assert_eq!(String::from_utf8(out).unwrap(), want, "{mode:?}");
+        assert_eq!(err.len(), 20 * 8192, "{mode:?}");
+        assert!(err.iter().all(|&b| b == 0), "{mode:?}");
+    }
+}
+
+/// An input that answers after a while, with its end.
+struct Late;
+
+impl std::io::Read for Late {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        Ok(0)
+    }
+}
+
+/// A child writes more than a pipe holds to the stderr it inherits while
+/// the program waits for its own input: the child ends meanwhile.
+#[test]
+fn a_child_does_not_stop_while_the_program_reads_its_input() {
+    const SRC: &str = r#"
+extern fn cirka_os_spawn(ptr, i64) -> i64
+extern fn cirka_os_wait(i64, i64) -> i64
+extern fn cirka_fd_read(i64, i64) -> ptr
+
+fn main() -> i64 {
+entry:
+  let pid = extern cirka_os_spawn("sh\0-c\0head -c 200000 /dev/zero >&2", 0)
+  let d = extern cirka_fd_read(0, -1)
+  drop d
+  let w = extern cirka_os_wait(pid, 1)
+  ret w
+}
+"#;
+    for mode in MODES {
+        let (code, events) = within(60, move || {
+            let log = Log::default();
+            let io = Io::Streamed(Streams {
+                stdin: Box::new(Late),
+                stdout: Box::new(Record {
+                    log: log.clone(),
+                    err: false,
+                    gone: false,
+                }),
+                stderr: Box::new(Record {
+                    log: log.clone(),
+                    err: true,
+                    gone: false,
+                }),
+                terminal: [false; 3],
+            });
+            let r = execute::<&str>(&module(SRC), mode, &[], io, u64::MAX).unwrap();
+            (r.exit_code, std::mem::take(&mut *log.lock().unwrap()))
+        });
+        // 1: the child was still running, stopped on a full pipe.
+        assert_eq!(code, 0, "{mode:?}");
+        assert_eq!(joined(&events).1.len(), 200000, "{mode:?}");
+    }
+}
+
+/// What a child wrote to the stderr it inherits comes before what the
+/// program writes to stderr after it, though both are read at once.
+#[test]
+fn a_childs_stderr_comes_before_the_programs_later_stderr() {
+    let m = module(
+        r#"
+extern fn cirka_os_spawn(ptr, i64) -> i64
+extern fn cirka_os_result(i64) -> i64
+extern fn cirka_os_wait(i64, i64) -> i64
+extern fn cirka_fd_read(i64, i64) -> ptr
+extern fn cirka_fd_write(i64, ptr) -> i64
+extern fn cirka_fd_close(i64) -> i64
+
+fn main() -> i64 {
+entry:
+  let pid = extern cirka_os_spawn("sh\0-c\0echo c >&2; echo x", 4)
+  let o = extern cirka_os_result(1)
+  let d = extern cirka_fd_read(o, -1)
+  drop d
+  let _ = extern cirka_fd_close(o)
+  let r = extern cirka_fd_write(2, "A\n")
+  let w = extern cirka_os_wait(pid, 0)
+  let s = prim add(r, w)
+  ret s
+}
+"#,
+    );
+    for mode in MODES {
+        let r = execute::<&str>(&m, mode, &[], Io::Captured(b""), u64::MAX).unwrap();
+        assert_eq!((r.stderr.as_str(), r.exit_code), ("c\nA\n", 0), "{mode:?}");
+        let log = Log::default();
+        execute::<&str>(&m, mode, &[], streams(&[], &log), u64::MAX).unwrap();
+        let err = joined(&log.lock().unwrap()).1;
+        assert_eq!(err, b"c\nA\n", "{mode:?}");
+    }
+}
+
 /// A child writes its inherited stdout itself: what it wrote is out before
 /// what the program still buffers, and an end by `SIGPIPE` keeps it.
 #[test]

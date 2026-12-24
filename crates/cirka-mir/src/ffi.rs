@@ -25,6 +25,39 @@ unsafe extern "C" {
     fn dlerror() -> *const c_char;
     fn __errno_location() -> *mut c_int;
     fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+    fn poll(fds: *mut PollFd, nfds: std::ffi::c_ulong, timeout: c_int) -> c_int;
+}
+
+/// C's `struct pollfd`.
+#[repr(C)]
+struct PollFd {
+    fd: c_int,
+    events: i16,
+    revents: i16,
+}
+
+const POLLIN: i16 = 1;
+
+/// Waits up to `ms` milliseconds (-1: without a limit) until `fd` has
+/// data to read or has lost its last writer (`poll`). A signal ends the
+/// wait early, as the limit does.
+pub fn wait_readable(fd: std::os::fd::BorrowedFd<'_>, ms: i32) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let mut p = PollFd {
+        fd: fd.as_raw_fd(),
+        events: POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `p` is one initialized `pollfd` that lives through the call
+    // (`nfds` is 1), and `fd` is a live descriptor (it is borrowed); poll
+    // writes only `p.revents`.
+    if unsafe { poll(&mut p, 1, ms) } < 0 {
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+    Ok(())
 }
 
 const F_GETFL: c_int = 3;
@@ -490,6 +523,22 @@ mod tests {
         w.write_all(b"hi").unwrap();
         assert_eq!(r.read(&mut b).unwrap(), 2);
         assert_eq!(&b[..2], b"hi");
+    }
+
+    /// A wait for data ends at the limit, when data comes, and when the
+    /// last writer is gone.
+    #[test]
+    fn readable_waits_for_data_or_the_end() {
+        use std::io::Write;
+        use std::os::fd::AsFd;
+        let (r, mut w) = std::io::pipe().unwrap();
+        let t = std::time::Instant::now();
+        wait_readable(r.as_fd(), 50).unwrap();
+        assert!(t.elapsed() >= std::time::Duration::from_millis(40));
+        w.write_all(b"x").unwrap();
+        wait_readable(r.as_fd(), -1).unwrap();
+        drop(w);
+        wait_readable(r.as_fd(), -1).unwrap();
     }
 
     /// A null pointer is the program's error; the rest needs a native
