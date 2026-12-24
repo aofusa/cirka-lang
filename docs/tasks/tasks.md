@@ -484,5 +484,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0127](bugs/BUG-0127-probe-out-of-fuel-silences-errors.md) | 組の型かどうかを調べる試しの推論が燃料を使い切ると、その定義の残りの誤りが報告されない | done | major | BUG-0069, BUG-0070, BUG-0081 |
 | [BUG-0128](bugs/BUG-0128-core-opt-slow-on-deep-expressions.md) | -O2 の Core の最適化が、深い式で長くかかる (`+` の 20,000 項で 323 s) | todo | minor | BUG-0069, BUG-0129 |
 | [BUG-0129](bugs/BUG-0129-core-to-mir-cost-on-long-lists.md) | 長いリストのリテラルで、Core から MIR への変換の時間とメモリが大きい (40,000 要素で 7.1 GB) | todo | major | BUG-0069, BUG-0128 |
+| [BUG-0151](bugs/BUG-0151-test-counts-glued-summary.md) | `scripts/test-counts.py` が libtest の結果の語に続いたハーネスの要約を数え落とす | done | minor | FEAT-1036, FEAT-1037 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

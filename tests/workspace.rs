@@ -250,3 +250,35 @@ fn doc_links_resolve() {
     }
     assert!(broken.is_empty(), "broken links:\n{}", broken.join("\n"));
 }
+
+/// BUG-0151: with `--nocapture`, libtest's result word and a harness summary
+/// can share a line; scripts/test-counts.py must still count the summary.
+#[test]
+fn test_counts_reads_summaries_after_a_result_word() {
+    let log = "\
+     Running tests/harness_selftest.rs (target/debug/deps/harness_selftest-0123456789abcdef)
+
+running 3 tests
+test limits_child ... ok[harness-selftest] 2 passed, 0 failed, 0 skipped
+test other ... [achc-run] 3 passed, 0 failed, 2 skipped
+ok
+[core] 4 passed, 0 failed, 0 skipped
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+";
+    let path = std::env::temp_dir().join(format!("cirka-test-counts-{}.log", std::process::id()));
+    std::fs::write(&path, log).unwrap();
+    let out = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(root().join("scripts/test-counts.py"))
+        .arg(&path)
+        .output()
+        .expect("python3 runs scripts/test-counts.py");
+    let _ = std::fs::remove_file(&path);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("@harness-cases\t9\t0\t2\n"), "{stdout}");
+}
