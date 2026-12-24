@@ -649,7 +649,13 @@ impl Compiler<'_> {
         Ok(st.out)
     }
 
-    fn block(&mut self, f: &Function, st: &mut FnState, bi: usize, b: &Block) -> Result<(), String> {
+    fn block(
+        &mut self,
+        f: &Function,
+        st: &mut FnState,
+        bi: usize,
+        b: &Block,
+    ) -> Result<(), String> {
         let n = b.instrs.len();
         for (ii, ins) in b.instrs.iter().enumerate() {
             st.loc = (bi as u32, ii as u32);
@@ -763,8 +769,7 @@ impl Compiler<'_> {
             }
             Rhs::Prim(p, args) => self.prim(st, dst, *p, args)?,
             Rhs::Alloc { ctor, args, reuse } => {
-                if m
-                    .types
+                if m.types
                     .get(ctor.ty as usize)
                     .and_then(|t| t.ctors.get(ctor.ctor as usize))
                     .is_some_and(|d| d.fields.is_empty())
@@ -870,7 +875,13 @@ impl Compiler<'_> {
 
     /// Instruction selection for primitives: the hot integer operations
     /// inline, the other pure ones by kind, the rest through the machine.
-    fn prim(&mut self, st: &mut FnState, dst: Reg, p: Prim, args: &[Operand]) -> Result<(), String> {
+    fn prim(
+        &mut self,
+        st: &mut FnState,
+        dst: Reg,
+        p: Prim,
+        args: &[Operand],
+    ) -> Result<(), String> {
         if args.len() == 2 && pure_binary(p) {
             let a = self.operand(st, &args[0]);
             let b = self.operand(st, &args[1]);
@@ -1242,17 +1253,23 @@ entry:
         );
         let f = func(&m, &p, "main");
         assert!(matches!(f.code[0], Op::Mov { .. }));
-        assert!(f
-            .consts
-            .iter()
-            .any(|(_, c)| matches!(c, ConstVal::Fieldless(_))));
+        assert!(
+            f.consts
+                .iter()
+                .any(|(_, c)| matches!(c, ConstVal::Fieldless(_)))
+        );
         assert_eq!(p.ctors.len(), 1);
         assert_eq!(p.ctors[0].tag, 1);
         assert_eq!(p.ctors[0].size, 24);
-        assert!(f
-            .code
-            .iter()
-            .any(|o| matches!(o, Op::Extern { dst: NONE, ext: 0, n: 1, .. })));
+        assert!(f.code.iter().any(|o| matches!(
+            o,
+            Op::Extern {
+                dst: NONE,
+                ext: 0,
+                n: 1,
+                ..
+            }
+        )));
 
         let mut bad = crate::parse(
             FileId(0),

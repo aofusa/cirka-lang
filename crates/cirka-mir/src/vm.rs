@@ -232,17 +232,26 @@ impl Interp<'_> {
                     Ok(())
                 }
                 Op::AddI { dst, a, b } => {
-                    let v = self.reg(base, a).int().wrapping_add(self.reg(base, b).int());
+                    let v = self
+                        .reg(base, a)
+                        .int()
+                        .wrapping_add(self.reg(base, b).int());
                     self.set_reg(base, dst, Val::I(v));
                     Ok(())
                 }
                 Op::SubI { dst, a, b } => {
-                    let v = self.reg(base, a).int().wrapping_sub(self.reg(base, b).int());
+                    let v = self
+                        .reg(base, a)
+                        .int()
+                        .wrapping_sub(self.reg(base, b).int());
                     self.set_reg(base, dst, Val::I(v));
                     Ok(())
                 }
                 Op::MulI { dst, a, b } => {
-                    let v = self.reg(base, a).int().wrapping_mul(self.reg(base, b).int());
+                    let v = self
+                        .reg(base, a)
+                        .int()
+                        .wrapping_mul(self.reg(base, b).int());
                     self.set_reg(base, dst, Val::I(v));
                     Ok(())
                 }
@@ -344,21 +353,18 @@ impl Interp<'_> {
                     let r = self.force(self.reg(base, src));
                     self.put(base, dst, r)
                 }
-                Op::Call {
-                    dst,
-                    func,
-                    args,
-                    n,
-                } => match self.vm_call(img, f, base, func, args, n) {
-                    Ok(Rets::One(v)) => {
-                        self.set_reg(base, dst, v);
-                        Ok(())
+                Op::Call { dst, func, args, n } => {
+                    match self.vm_call(img, f, base, func, args, n) {
+                        Ok(Rets::One(v)) => {
+                            self.set_reg(base, dst, v);
+                            Ok(())
+                        }
+                        Ok(Rets::Many(_)) => {
+                            fault("a call of a function with multiple results needs `let (..)`")
+                        }
+                        Err(e) => Err(e),
                     }
-                    Ok(Rets::Many(_)) => {
-                        fault("a call of a function with multiple results needs `let (..)`")
-                    }
-                    Err(e) => Err(e),
-                },
+                }
                 Op::CallMulti {
                     dsts,
                     nd,
@@ -403,12 +409,7 @@ impl Interp<'_> {
                         self.set_reg(base, v, x);
                     })
                 }
-                Op::MkClosure {
-                    dst,
-                    func,
-                    args,
-                    n,
-                } => {
+                Op::MkClosure { dst, func, args, n } => {
                     let vals = self.vals(f, base, args, n);
                     let arity = self.m.funcs[func as usize].params.len() - n as usize;
                     let size = 16 + 8 * n as usize;
@@ -422,12 +423,7 @@ impl Interp<'_> {
                     self.set_reg(base, dst, Val::P(p));
                     Ok(())
                 }
-                Op::MkThunk {
-                    dst,
-                    func,
-                    args,
-                    n,
-                } => {
+                Op::MkThunk { dst, func, args, n } => {
                     let vals = self.vals(f, base, args, n);
                     // As the interpreter: with exceptions, a thunk without
                     // captures has room for the one it may keep.
@@ -591,14 +587,7 @@ impl Interp<'_> {
 
     /// The target of a switch on `v` (as the interpreter: by tag for an
     /// object, by value otherwise).
-    fn vm_switch(
-        &self,
-        f: &bytecode::Func,
-        v: Val,
-        arms: u32,
-        narms: u32,
-        default: u32,
-    ) -> R<u32> {
+    fn vm_switch(&self, f: &bytecode::Func, v: Val, arms: u32, narms: u32, default: u32) -> R<u32> {
         let arms = &f.arms[arms as usize..(arms + narms) as usize];
         let found = match v {
             Val::P(p) => {
