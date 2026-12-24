@@ -292,8 +292,10 @@ pub struct Interp<'m> {
     /// call of a function then runs its bytecode.
     vm: Option<std::rc::Rc<vm::Image>>,
     /// The VM's registers: the frames of the active calls, one after the
-    /// other.
+    /// other, up to `vm_top`; past it, what older frames left.
     regs: Vec<Val>,
+    /// The end of the top frame of the VM in `regs`.
+    vm_top: usize,
     /// Scratch values of the VM (the arguments of a tail call or extern).
     vm_tmp: Vec<Val>,
     /// Whether freed slots of the heap are used again (the VM): then a use
@@ -301,6 +303,9 @@ pub struct Interp<'m> {
     recycle: bool,
     /// The freed slots that `alloc` uses again when `recycle` is set.
     free_slots: Vec<u32>,
+    /// The work list of `drop_val`, kept between calls so that freeing an
+    /// object allocates nothing (FEAT-1035).
+    drop_work: Vec<u32>,
     /// The streams of a streamed run (`Io::Streamed`): `out` and `err`
     /// then hold only what is not written out yet, and `stdin` what was
     /// read ahead.
@@ -337,6 +342,12 @@ pub struct Interp<'m> {
 
 const STATIC: i64 = 0;
 
+/// The largest buffer of fields (in values) that a freed slot keeps for
+/// the next object of the slot when slots are used again (the VM): a
+/// larger one (an array's) is given back, so that a small object does not
+/// hold it for its whole life (FEAT-1035).
+const KEEP_FIELDS: usize = 16;
+
 /// Initial number of cycle collector roots that triggers a collection
 /// (the same as the native runtime).
 const CYCLE_BUFFER: usize = 1024;
@@ -372,9 +383,11 @@ impl<'m> Interp<'m> {
             in_hook: false,
             vm: None,
             regs: Vec::new(),
+            vm_top: 0,
             vm_tmp: Vec::new(),
             recycle: false,
             free_slots: Vec::new(),
+            drop_work: Vec::new(),
             io: None,
             stdin_end: false,
             cwd: None,
@@ -772,7 +785,31 @@ impl<'m> Interp<'m> {
     fn drop_val(&mut self, v: Val) -> R<()> {
         let Val::P(p) = v else { return Ok(()) };
         self.rc_ops += 1;
-        let mut work = vec![p];
+        // A static or shared object only loses a reference: no work list.
+        let o = &mut self.heap[p as usize];
+        if o.freed {
+            return fault(format!("double free of object #{p}"));
+        }
+        if o.rc == STATIC {
+            return Ok(());
+        }
+        if o.rc > 1 {
+            o.rc -= 1;
+            return Ok(());
+        }
+        let mut work = std::mem::take(&mut self.drop_work);
+        work.clear();
+        work.push(p);
+        let r = self.drop_list(&mut work);
+        self.drop_work = work;
+        r
+    }
+
+    /// Releases a reference to each object of `work` and frees the objects
+    /// whose count reaches 0, their fields in turn. When freed slots are
+    /// used again (the VM), a freed object keeps the buffer of its fields
+    /// for the next object of the slot.
+    fn drop_list(&mut self, work: &mut Vec<u32>) -> R<()> {
         while let Some(p) = work.pop() {
             let o = &mut self.heap[p as usize];
             if o.freed {
@@ -786,16 +823,23 @@ impl<'m> Interp<'m> {
                 continue;
             }
             o.freed = true;
-            let fields = std::mem::take(&mut o.fields);
             self.live -= 1;
             self.stats.frees += 1;
+            if self.recycle && o.fields.capacity() <= KEEP_FIELDS {
+                for f in o.fields.drain(..) {
+                    if let Val::P(c) = f {
+                        work.push(c);
+                    }
+                }
+            } else {
+                for f in std::mem::take(&mut o.fields) {
+                    if let Val::P(c) = f {
+                        work.push(c);
+                    }
+                }
+            }
             if self.recycle {
                 self.free_slots.push(p);
-            }
-            for f in fields {
-                if let Val::P(c) = f {
-                    work.push(c);
-                }
             }
         }
         Ok(())
@@ -3074,6 +3118,10 @@ pub fn run_with_args<A: AsRef<[u8]> + Sync>(
 /// streamed as the program reads and writes), the program arguments `args`
 /// and at most `fuel` steps. The one entry point of both modes: `run`,
 /// `vm::run` and the `cirka-mir` command use it.
+///
+/// The module must pass the verifier (`verify::verify_module`), as every
+/// build checks it: the two modes agree only on verified MIR (for
+/// example, the VM reuses the frame of a tail call, 06-ir.md §2.6).
 pub fn execute<A: AsRef<[u8]> + Sync>(
     m: &Module,
     mode: RunMode,
