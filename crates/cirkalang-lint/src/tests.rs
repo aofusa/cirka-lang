@@ -624,41 +624,61 @@ fn an_older_origin_of_a_name_does_not_silence_another_variable() {
 
 // ---- the rules that read the syntax (W1405..W1408, `redundant.rs`) ----
 
-/// Whether `src` (the module `Main`) resolves and elaborates without
-/// errors, in `syntax`, over the Prelude `prelude`.
-fn analyzes_in(prelude: &str, syntax: Syntax, src: &str) -> bool {
+/// The Prelude of the library, in the v2 syntax: the programs with
+/// contracts elaborate over it (the elaborator needs what it declares
+/// around `subsetOf`, `primRefine` and `primCoerce`, which the small
+/// Prelude of these tests does not have).
+const REAL_PRELUDE: &str = include_str!("../../../lib/cirkalang/core/Prelude.cirka");
+
+/// A Prelude of the tests: its text and the syntax it is in.
+type Prel<'a> = (&'a str, Syntax);
+
+const MINI: Prel = (PRELUDE, Syntax::Legacy);
+const REAL: Prel = (REAL_PRELUDE, Syntax::V2);
+
+/// Resolves and elaborates `src` (the module `Main`, in `syntax`) over
+/// `prelude`: the errors, rendered, when there are any.
+fn analyze_in(prelude: Prel, syntax: Syntax, src: &str) -> Result<(), String> {
     let mut sm = SourceMap::new();
     let file = sm.add("Main.cirka", src.to_string());
-    let mut libs = Libs::new(prelude, &[]);
-    analyze(&mut sm, file, syntax, &mut libs).is_ok()
+    let mut libs = Libs(HashMap::from([(
+        "Prelude".to_string(),
+        (prelude.0.to_string(), prelude.1),
+    )]));
+    match analyze(&mut sm, file, syntax, &mut libs) {
+        Ok(_) => Ok(()),
+        Err(ds) => Err(ds
+            .iter()
+            .map(|d| cirka_diagnostics::render(d, &sm, cirka_diagnostics::Style::Plain))
+            .collect::<Vec<_>>()
+            .join("\n")),
+    }
+}
+
+/// `src` must resolve and elaborate (the linter reads only such programs).
+fn assert_analyzes(prelude: Prel, syntax: Syntax, src: &str) {
+    if let Err(e) = analyze_in(prelude, syntax, src) {
+        panic!("the program does not analyze:\n{src}\n{e}");
+    }
 }
 
 /// The text after the fixes of `l`; the program and the fixed text must
 /// both resolve and elaborate over `prelude`.
-fn fixed_and_analyzed_in(prelude: &str, l: &Linted) -> String {
-    assert!(
-        analyzes_in(prelude, l.syntax, &l.src),
-        "the program:\n{}",
-        l.src
-    );
+fn fixed_and_analyzed_in(prelude: Prel, l: &Linted) -> String {
+    assert_analyzes(prelude, l.syntax, &l.src);
     let fixed = l.fixed();
-    assert!(
-        analyzes_in(prelude, l.syntax, &fixed),
-        "the fixed program:\n{fixed}"
-    );
+    assert_analyzes(prelude, l.syntax, &fixed);
     fixed
 }
 
 fn fixed_and_analyzed(l: &Linted) -> String {
-    fixed_and_analyzed_in(PRELUDE, l)
+    fixed_and_analyzed_in(MINI, l)
 }
 
-/// The Prelude with what the contracts need, also to elaborate (the
-/// elaborator's tests use the same).
+/// The Prelude with what the contracts need to resolve (they are linted
+/// over it; `fixed_and_analyzed_in(REAL, …)` elaborates them).
 fn contracts_prelude() -> String {
-    format!(
-        "{PRELUDE}{CONTRACTS}\nprim primRefine : {{a : Type}} -> (0 p : a -> Bool) -> (0 site : Int) -> a -> a\n"
-    )
+    format!("{PRELUDE}{CONTRACTS}")
 }
 
 fn contracts_v2(src: &str) -> Linted {
@@ -725,7 +745,7 @@ fn requires_of_true_and_a_repeated_requires_are_deleted() {
     // The second `requires (x > 0)` of `b`, not the first.
     let second = l.src.find("requires (x > 0) { x }").unwrap() as u32;
     assert_eq!(l.diags[1].primary_span().unwrap().start, second);
-    let fixed = fixed_and_analyzed_in(&contracts_prelude(), &l);
+    let fixed = fixed_and_analyzed_in(REAL, &l);
     assert_eq!(
         fixed,
         "module Main;\n\
@@ -765,7 +785,7 @@ fn contracts_of_the_legacy_syntax() {
     );
     assert_eq!(l.found(), [("W1406", "requires True"), ("W1406", "True")]);
     assert_eq!(
-        fixed_and_analyzed_in(&contracts_prelude(), &l),
+        fixed_and_analyzed_in(REAL, &l),
         "module Main\n\nf : Int -> Int\nf x = x\n\ng : {x : Int | True} -> Int\ng x = x\n"
     );
 }
@@ -824,7 +844,7 @@ fn unneeded_parentheses_in_the_legacy_syntax() {
     );
     // The comment would go with the parentheses: no fix for that one.
     assert!(l.diags[2].suggestions.is_empty());
-    let fixed = l.fixed();
+    let fixed = fixed_and_analyzed(&l);
     assert_eq!(
         fixed,
         "module Main\n\nid1 : Int -> Int\nid1 x = x\n\nf : Int -> Int\nf x = id1 x + 1\n\n\
@@ -933,7 +953,7 @@ fn a_legacy_fix_that_moves_a_layout_block_is_dropped() {
     assert_eq!(l.found(), [("W1408", "do")]);
     assert!(l.diags[0].suggestions.is_empty());
     assert_eq!(l.fixed(), src);
-    assert!(analyzes_in(PRELUDE, Syntax::Legacy, &src), "{src}");
+    assert_analyzes(MINI, Syntax::Legacy, &src);
     // W1407: deleting the parentheses moves the first alternative.
     let src = format!(
         "module Main\n\nf : List Int -> Int\nf m = case (m) of Nil => 0\n{}y :: _ => y\n",
@@ -943,7 +963,7 @@ fn a_legacy_fix_that_moves_a_layout_block_is_dropped() {
     assert_eq!(l.found(), [("W1407", "(m)")]);
     assert!(l.diags[0].suggestions.is_empty());
     assert_eq!(l.fixed(), src);
-    assert!(analyzes_in(PRELUDE, Syntax::Legacy, &src), "{src}");
+    assert_analyzes(MINI, Syntax::Legacy, &src);
     // W1402: the rename `x` to `_x` moves it too.
     let src = format!(
         "module Main\n\nf : Int -> Int -> Int\nf a = \\x => case True of True => a\n{}False => a\n",
@@ -953,7 +973,7 @@ fn a_legacy_fix_that_moves_a_layout_block_is_dropped() {
     assert_eq!(l.found(), [("W1402", "x")]);
     assert!(l.diags[0].suggestions.is_empty());
     assert_eq!(l.fixed(), src);
-    assert!(analyzes_in(PRELUDE, Syntax::Legacy, &src), "{src}");
+    assert_analyzes(MINI, Syntax::Legacy, &src);
 }
 
 #[test]
@@ -1006,7 +1026,7 @@ fn repeated_requires_in_the_legacy_syntax_and_around_comments() {
     );
     assert_eq!(l.found(), [("W1406", "requires x > 0")]);
     assert_eq!(
-        fixed_and_analyzed_in(&prelude, &l),
+        fixed_and_analyzed_in(REAL, &l),
         "module Main\n\nf : (x : Int) -> Int\n  requires x > 0\nf x = x\n"
     );
     // On the line of the signature.
@@ -1019,7 +1039,7 @@ fn repeated_requires_in_the_legacy_syntax_and_around_comments() {
     );
     assert_eq!(l.found(), [("W1406", "requires x > 0")]);
     assert_eq!(
-        fixed_and_analyzed_in(&prelude, &l),
+        fixed_and_analyzed_in(REAL, &l),
         "module Main\n\nf : (x : Int) -> Int requires x > 0\nf x = x\n"
     );
     // A comment between two clauses stays.
@@ -1029,7 +1049,7 @@ fn repeated_requires_in_the_legacy_syntax_and_around_comments() {
     );
     assert_eq!(l.found(), [("W1406", "requires (x > 0)")]);
     assert_eq!(
-        fixed_and_analyzed_in(&prelude, &l),
+        fixed_and_analyzed_in(REAL, &l),
         "module Main;\n\
          fn c(x : Int) -> Int\n  requires (x > 0)\n  -- the same again\n{\n  x\n}\n"
     );
@@ -1039,7 +1059,7 @@ fn repeated_requires_in_the_legacy_syntax_and_around_comments() {
     );
     assert_eq!(l.found(), [("W1406", "requires (True)")]);
     assert_eq!(
-        fixed_and_analyzed_in(&prelude, &l),
+        fixed_and_analyzed_in(REAL, &l),
         "module Main;\nfn f(x : Int) -> Int ensures (r => r > 0) { x }\n"
     );
 }

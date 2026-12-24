@@ -145,3 +145,10 @@ Phase 2A Lane B。外部クレートは使わない。
 - 足したテスト: legacy の 3 規則の桁、1 行で修正が残る例、穴の `if`・legacy の同じ枝、legacy の重複 `requires`・シグネチャの行・間のコメント・接した節、括弧の負例と `(Type)`・`(?h)`、
   `match`・`let`・`test` の `do`。修正はすべて推敲で読み直す (`fixed_and_analyzed`)。
 - 条件が変数の `if c then e else e` は報告しない (ADR-197): 枝ごとに洗練された証明が要ることがある。
+
+#### ラウンド 3 (テストの型)
+
+- CI (run 51569449189): 3 件の契約のテストが、元のプログラムが小さな Prelude の上で推敲を通らず落ちた (`lint_with` は名前解決だけで、`analyze` は推敲まで読む)。
+  小さな Prelude (`PRELUDE` + `CONTRACTS`) は、`requires` の前提 `{0 requires$ : {u$ : () | p}}` と洗練を推敲器が扱うのに要る宣言を持たない。ライブラリの Prelude
+  (`lib/cirkalang/core/Prelude.cirka`、`include_str!`) の上で `fixed_and_analyzed_in(REAL, …)` で確かめるようにした (`cirkalang-lower` のテストと同じ手)。
+- `analyze_in` は推敲の誤りを描画して返し、`assert_analyzes` が失敗の文に載せる。legacy の括弧の修正のテストも `fixed_and_analyzed` にした。
