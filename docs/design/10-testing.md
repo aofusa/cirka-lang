@@ -162,10 +162,11 @@ bench/binary-trees/
   - 対象は mandelbrot・spectral-norm・n-body・fannkuch-redux・binary-trees・array-sort の `main.cirka`。`check` より大きく `args` よりずっと小さい引数で、
     リリースビルドのインタプリタで 1〜3 秒を狙う。
   - 計るのは `execute` の実行だけ (MIR への変換は 1 回で、計らない)。`Fast` の時間にはバイトコードへの変換を含む。
+    各プログラムは、計らない暖機の 1 組を先に実行し、計る組は Safe→Fast と Fast→Safe を交互にする (先に走るほうが冷えた状態を負わないように)。中央値は偶数回なら中央の 2 値の平均。
     両モードの標準出力・終了コード (0)・リーク 0 が全回で一致しなければ失敗する。速度の assert はない。
   - 起動時間: 1 行を出すだけのプログラムで `execute(Fast)`・バイトコード変換だけ・`execute(Safe)` の中央値を 10 回以上で出す (目標は 50 ms 未満)。
   - 実行: `cargo test --release --test bench -- --ignored --nocapture vm_speed` (Docker のコンテナ内でも同じ)。デバッグビルドでは遅く、表の先頭に profile を出す。
-  - 環境変数: `CIRKA_VM_BENCH_RUNS` (回数。既定 3、3 未満にはならない)、`CIRKA_VM_BENCH_ARGS` (`binary-trees=16,mandelbrot=300` のように引数を上書き)、
+  - 環境変数: `CIRKA_VM_BENCH_RUNS` (回数。既定 3。1〜2 は 3 になる。整数でない値・0・負の値はエラー)、`CIRKA_VM_BENCH_ARGS` (`binary-trees=16,mandelbrot=300` のように引数を上書き。`=` のない項目と未知のプログラム名はエラーで、既知の名前を示す)、
     `CIRKA_BENCH_OUT` (報告をこのファイルにも書く)。
 - v0.0.4 以降は、証明付きコードと証明なしコードの性能が同じであること (消去の確認) も計測する。
 

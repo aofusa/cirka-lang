@@ -354,7 +354,12 @@ const VM_SPEED_PROGRAMS: &[(&str, &str)] = &[
 fn median(v: &[std::time::Duration]) -> std::time::Duration {
     let mut s = v.to_vec();
     s.sort();
-    s[s.len() / 2]
+    let n = s.len();
+    if n % 2 == 1 {
+        s[n / 2]
+    } else {
+        (s[n / 2 - 1] + s[n / 2]) / 2
+    }
 }
 
 fn ms(d: std::time::Duration) -> String {
@@ -406,22 +411,40 @@ fn timed_run(
 fn vm_speed() {
     use cirka_mir::interp::RunMode;
     cirka_testkit::init();
-    let runs = std::env::var("CIRKA_VM_BENCH_RUNS")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .unwrap_or(3)
-        .max(3);
-    let overrides: Vec<(String, String)> = std::env::var("CIRKA_VM_BENCH_ARGS")
+    let runs = match std::env::var("CIRKA_VM_BENCH_RUNS") {
+        Err(_) => 3,
+        Ok(v) => match v.trim().parse::<usize>() {
+            Ok(n) if n >= 1 => n.max(3),
+            _ => panic!("CIRKA_VM_BENCH_RUNS must be an integer of at least 3 (got {v:?})"),
+        },
+    };
+    let known: Vec<&str> = VM_SPEED_PROGRAMS.iter().map(|(n, _)| *n).collect();
+    let mut overrides: Vec<(String, String)> = Vec::new();
+    for kv in std::env::var("CIRKA_VM_BENCH_ARGS")
         .unwrap_or_default()
         .split(',')
-        .filter_map(|kv| kv.split_once('='))
-        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        .collect();
+        .filter(|kv| !kv.trim().is_empty())
+    {
+        let Some((k, v)) = kv.split_once('=') else {
+            panic!(
+                "CIRKA_VM_BENCH_ARGS: entry {kv:?} is not name=argument (known programs: {})",
+                known.join(", ")
+            );
+        };
+        let (k, v) = (k.trim(), v.trim());
+        if !known.contains(&k) || v.is_empty() {
+            panic!(
+                "CIRKA_VM_BENCH_ARGS: bad entry {kv:?} (known programs: {})",
+                known.join(", ")
+            );
+        }
+        overrides.push((k.to_string(), v.to_string()));
+    }
     let mut report = String::new();
     let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
     report.push_str(&format!(
         "## vm_speed\n\nprofile: {profile}, runs per mode: {runs}, times in ms (execution only, \
-         the compilation to MIR is not timed; Safe and Fast alternate)\n\n"
+         the compilation to MIR is not timed; one untimed warm-up pair first; Safe and Fast alternate, the order too)\n\n"
     ));
     report.push_str(
         "| program | argument | interpreter median | VM median | ratio (interp / VM) \
@@ -443,8 +466,15 @@ fn vm_speed() {
                         let m = compile_mir(&format!("vm-speed-{name}"), &path)?;
                         let (mut safe, mut fast) = (Vec::new(), Vec::new());
                         let mut want: Option<(String, i32)> = None;
-                        for _ in 0..runs {
-                            for mode in [RunMode::Safe, RunMode::Fast] {
+                        // One untimed warm-up pair, then the timed pairs with
+                        // the order alternating.
+                        for i in 0..=runs {
+                            let order = if i % 2 == 0 {
+                                [RunMode::Safe, RunMode::Fast]
+                            } else {
+                                [RunMode::Fast, RunMode::Safe]
+                            };
+                            for mode in order {
                                 let (d, out, code) = timed_run(&m, mode, arg)?;
                                 match &want {
                                     None => want = Some((out, code)),
@@ -455,6 +485,9 @@ fn vm_speed() {
                                             cirka_testkit::line_diff(o, &out)
                                         ));
                                     }
+                                }
+                                if i == 0 {
+                                    continue;
                                 }
                                 match mode {
                                     RunMode::Safe => safe.push(d),
