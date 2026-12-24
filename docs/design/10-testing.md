@@ -346,7 +346,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 | `runtime` | `env-checks`、`cirka-runtime` の単体テスト (debug・最適化) | 数分 |
 | `achc-run` / `achc-diff` / `achc-rest` | `tests/achc.rs` を関数名で分割 (`achc_run`、`achc_diff`、残り) | ローカルで 39 分かかる 1 つを 3 つに |
 | `cirkalang-run` / `cirkalang-rest` | `tests/cirkalang.rs` を分割 (`cirkalang_run` と `cirkalang_type_errors`、残り)。`cirkalang-rest` は `tests/guide.rs` (ガイドの doctest、§1.1) も動かす | ローカルで 19 分以上 |
-| `misc` | `core`・`mir`・`driver`・`harness_selftest`・`workspace`・`achc_compat`・`bench`・`bindgen` | 15〜20 分 |
+| `misc` | `core`・`mir`・`driver`・`harness_selftest`・`workspace`・`achc_compat`・`bench`・`bindgen`・`cross_build` | 15〜20 分 |
 
   分割した最後のジョブは `--skip` で「そのほか全部」を動かすので、テスト関数は必ずどれか 1 つに入る。さらに `report` ジョブが `scripts/ci.sh list` (`--list`) の件数と各ジョブの合計を照合し、どのジョブにも入らない (または 2 つに入る) テストがあれば失敗にする。
 - **lint を先に (FEAT-1037)**: test モードで `lint` を選んだ実行 (何も書かない実行を含む) では、lint はテストの表から外れ、次の順に動く。
@@ -364,9 +364,32 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 - **レーン**: 並行する作業はそれぞれのブランチ `ci/lane-<名前>` (`ci/lane-s`・`ci/lane-d` など) に push する。`concurrency` は ref ごとなので、push が取り消すのは同じブランチの古い実行だけで、別のレーンの実行は取り消さない。このリポジトリの GitHub の枠は全体で同時に 6 ジョブなので、レーンのブランチのテストのジョブは同時に 3 つ (2 つのレーンが並んで動く)、ほかの `ci/**` ブランチ (`ci/run` など) は 6 つにする (`ci-parallel: <1-6>` で変えられる。3 つのレーンを並べるときは 2)。
 - **キャッシュの制約**: キャッシュはブランチごとに分かれ (別の `ci/**` ブランチのキャッシュは読めない)、リポジトリ全体で 10 GB までで古いものから消える。イメージの tarball と `target/` が主な使用量である。
 
+### 6.2 クロスビルドのジョブ (`ci-cross`、FEAT-0053・FEAT-0054、ADR-252〜254)
+
+Windows と macOS 向けのツールチェーン (`cirka`・`achc`) を Docker でクロスビルドし、成果物を検査する。**先頭コミットのメッセージに制御行があるときだけ動く。通常の実行にはこのジョブはなく、ジョブの数も変わらない。**
+
+```
+ci-cross: windows,macos      # または windows / macos / all
+ci-shards: misc              # テストを減らして、全体を小さく保つ (任意)
+```
+
+- ジョブ `cross` (1 システムに 1 つ。行列は `plan` の出力 `cross_matrix`):
+  1. `scripts/ci-host.sh free-disk` でディスクを空ける。
+  2. `scripts/build-cross.sh <os> --out $RUNNER_TEMP/cross/<os>` (Docker のビルド。SDK の取得とビルドで 30 分ほど、上限は 90 分)。
+  3. `python3 -I scripts/check-cross-artifacts.py <os> <ディレクトリ>` で成果物を検査する。
+     - Windows: `cirka.exe`・`achc.exe` が PE で、machine が 0x8664、PE32+、コンソール (サブシステム 3)、import に `VCRUNTIME`・`MSVCP`・`api-ms-win-crt-*` がない (C ランタイムは静的)。
+     - macOS: `cirka`・`achc` が Mach-O の実行ファイルで、fat (x86_64 と arm64 の 2 つのスライス)。
+     - `rt/<triple>/` があれば、ランタイムのアーカイブが空でないこと。
+  4. 成果物 `cross-<os>` と、ログ `cross-logs-<os>` を 7 日間保存する。検査の結果はジョブの要約にも書く。
+- **枠**: リポジトリ全体で同時に 6 ジョブまで、レーンのブランチは 3 つ (§6.1)。クロスのジョブは 1 度に 1 つだけ動き、`ci-cross` があるとき `plan` はテストの行列の並列を 1 つ減らす (`ci-parallel` を書けばその値のまま)。`ci-shards: none` は、テストと lint とイメージを省き、クロスのジョブだけを動かす (`ci-cross` が必須。`none` だけでは何も動かないので `plan` が失敗にする)。クロスのジョブはテストのイメージもキャッシュも使わない。
+- **ローカル**: `scripts/build-cross.sh <windows|macos>` を Docker のあるホストで動かし (開発コンテナの中ではない)、`scripts/check-cross-artifacts.py` で検査する。出力は `docs/artifacts/cross/<os>/` (git 管理外)。ビルドの後に消すのは、このスクリプトが付けたタグのイメージだけである。
+- **テスト**: `tests/cross_build.rs` (`misc`)。Dockerfile の構成と固定、スクリプトの動き (偽の `docker` で、呼び出しの並びと後始末を確かめる)、`plan` の出力 (`ci-cross` あり・なし・`ci-shards: none`)、検査スクリプト (テストの中で作った PE と Mach-O のファイル) を、Docker なしで確かめる。Docker のビルドそのものは、このジョブが確かめる。
+- 実行ファイルを動かすスモークテスト (`cirka --version`・`check`・`run --interp`) は、遠隔ホスト (`scripts/remote.sh`、§7) で行う。CI・リリース条件には含めない。
+
 ## 7. 遠隔環境での GUI 検証 (任意)
 
 - Docker 内では GUI を扱わない (ADR-028)。ウィンドウを使う検証は、利用者が `.env` に設定した macOS / Windows のホストで `scripts/remote.sh` を使って手動で行う ([15-gpu-and-remote.md](15-gpu-and-remote.md), FEAT-0052, 0290)。
 - 接続先・作業ディレクトリは `.env` の `CIRKA_REMOTE_*` からのみ読む (ADR-029)。値が空なら何もしない。
+- 遠隔ホストで動かす `cirka`・`achc` は、Docker でクロスビルドしたもの (§6.2、ADR-252、[15-gpu-and-remote.md](15-gpu-and-remote.md) §3.2)。遠隔ホストでビルドしない。
 - 判定はオフスクリーン描画の画像比較と検証レイヤーのログ。ログ・画像は `docs/artifacts/remote/<mac|win>/` に回収し、結論だけをチケットに記録する。
 - CI・リリース条件には含めない。

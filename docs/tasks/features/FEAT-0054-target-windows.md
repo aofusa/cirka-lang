@@ -9,13 +9,16 @@
 
 ## 概要
 
-PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。アンワインドは当面 abort。
+PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。アンワインドは当面 abort。ツールチェーンは Docker でクロスビルドし (cargo-xwin、`+crt-static`)、遠隔ホストには実行ファイルを置く (ADR-252)。
 
 ## 作業内容
 
-- [ ] ターゲットの切り替えとリンク
-- [ ] VirtualAlloc・スレッド・コンソール I/O・スタックサイズ
-- [ ] 遠隔でのテスト実行
+- [ ] ターゲットの切り替えとリンク — P2C-2
+- [ ] VirtualAlloc・スレッド・コンソール I/O・スタックサイズ — P2C-2 の 2 回目
+- [x] コンパイラ (`cirka`・`achc`) が Windows でビルドでき、`--version`・`check`・`run --interp` が動くように、Unix 専用のコードを整理する (ADR-253、P2C-3)
+- [x] `docker/Dockerfile.windows` (cargo-xwin、`+crt-static`)・`scripts/build-cross.sh`・`scripts/check-cross-artifacts.py` (P2C-3)
+- [x] CI のクロスビルドのジョブ (制御行 `ci-cross`、ADR-254、P2C-3)
+- [ ] 遠隔でのテスト実行 — P2C-4 (`scripts/remote.sh`)
 
 ## 受け入れ条件
 
@@ -23,4 +26,12 @@ PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。ア
 - [ ] テストを追加し `scripts/ci.sh` が通る
 
 ## メモ
+
+### P2C-3: クロスビルド (ADR-252〜254)
+
+- ビルドの方法を改めた。Windows ホストにはクロスビルドした `cirka.exe`・`achc.exe` を置く (ホストに clang も Rust も要らない)。理由は [15-gpu-and-remote.md](../../design/15-gpu-and-remote.md) §3.2。
+- `+crt-static` で C ランタイムを静的にリンクし、`VCRUNTIME140.dll` に依存しない。`scripts/check-cross-artifacts.py` が import の表を見て確かめる。
+- `docker/Dockerfile.windows` のランタイムのステージ (`cirka_rt.lib`) は `BUILD_RUNTIME=0` で無効にしてある。P2C-2 の 2 回目の後、`scripts/build-cross.sh windows --runtime` で有効にし、フラグ (`RUNTIME_RUSTFLAGS`) を合わせる。
+- Windows で動かないもの (実行時に「対応していない」と報告する): インタプリタの C 関数の呼び出しと OS 層 (ディレクトリ・作業ディレクトリ・ホスト名・子プロセス、BUG-0165)、`bindgen` の libclang。ネイティブの実行ファイルは、ランタイムの移植と、clang のあるホストでのリンクが要る (ホストに clang がない)。
+- CI の初回のクロスビルド (Docker のビルド) は、まだ確かめていない。最初の実行の結果で、この項目を更新する。
 
