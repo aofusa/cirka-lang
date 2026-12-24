@@ -85,6 +85,36 @@ fn check_limits(c: &Case, name: &str, stderr: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `--interp` (FEAT-0309): the bytecode VM (`RunMode::Fast`) prints what the
+/// reference interpreter printed (`r`), writes the same to stderr and exits
+/// with the same code. The program must be one the interpreter ran.
+pub fn check_vm_agrees(
+    m: &cirka_mir::Module,
+    stdin: &[u8],
+    r: &cirka_mir::interp::RunResult,
+) -> Result<(), String> {
+    let v = cirka_mir::vm::run(m, stdin, u64::MAX).map_err(|e| format!("VM: {e}"))?;
+    if v.stdout != r.stdout {
+        return Err(format!(
+            "VM: stdout differs from the interpreter's:\n{}",
+            cirka_testkit::line_diff(&r.stdout, &v.stdout)
+        ));
+    }
+    if v.stderr != r.stderr {
+        return Err(format!(
+            "VM: stderr differs from the interpreter's:\n{}",
+            cirka_testkit::line_diff(&r.stderr, &v.stderr)
+        ));
+    }
+    if v.exit_code != r.exit_code {
+        return Err(format!(
+            "VM: exit code {} (the interpreter's: {})",
+            v.exit_code, r.exit_code
+        ));
+    }
+    Ok(())
+}
+
 /// The `-- max-rc-ops: N` header (FEAT-0092): the reference count operations
 /// (`dup`, `drop` and the fields dropped with an object) of the interpreter's
 /// run of the -O2 program.

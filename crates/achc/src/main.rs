@@ -7,6 +7,8 @@ const USAGE: &str =
        achc bindgen [options] HEADER.h [-o FILE.hs] (Haskell FFI imports for a C header)
   --dump=rn,tc also writes the renamed main module and the typed program
   --time-passes prints how long each stage takes
+  run --interp[=fast|safe] runs the program without a build, on the bytecode VM (fast, default) or
+       the reference interpreter (safe: every memory check, reports leaks); not with -o or --emit=llvm
   --error-format=human|json writes the diagnostics as text (default) or as JSON lines on stderr";
 
 fn main() -> ExitCode {

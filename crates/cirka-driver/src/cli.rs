@@ -4,8 +4,10 @@
 //! ```text
 //! <tool> build [-o out] [flags] FILE
 //! <tool> run [flags] FILE [-- args...]
+//! <tool> run --interp[=fast|safe] [flags] FILE [-- args...]   (no build, 06-ir.md §2.7)
 //! <tool> check [flags] FILE
 //! <tool> test [flags] [--filter=S] FILE   (frontends with tests in sources)
+//!                                          (also with --interp[=fast|safe])
 //! flags: -O0|-O1|-O2  --release (= -O2)  --runtime=release|debug|tsan
 //!        --dump=core,core-opt,mir,mir-opt,llvm (+ frontend stages)  --build-dir=DIR
 //!        --emit=llvm|exe  -l<lib> / -L<dir> / -Wl,<args> (passed to the linker)
@@ -20,6 +22,7 @@ use crate::pipeline::{self, Options, SourceTests, Stage};
 use cirka_core::Program;
 use cirka_diagnostics::json::{Emitter, ErrorFormat};
 use cirka_diagnostics::{Diagnostic, SourceMap};
+use cirka_mir::RunMode;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -57,6 +60,9 @@ pub struct Args {
     pub opts: Options,
     /// `test --filter=S`: run only the tests whose name contains `S`.
     pub filter: Option<String>,
+    /// `run` and `test` with `--interp[=fast|safe]`: run the MIR on the
+    /// bytecode VM or the reference interpreter, with no link (FEAT-0309).
+    pub interp: Option<RunMode>,
 }
 
 /// Parses the common arguments (after the tool name).
@@ -76,6 +82,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut opts = Options::new("out");
     let mut build_dir = None;
     let mut filter = None;
+    let mut interp = None;
     let mut runtime_set = false;
     let mut opt_set = false;
     let mut it = rest.iter();
@@ -105,6 +112,13 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                 filter = Some(s["--filter=".len()..].to_string())
             }
             "--time-passes" => opts.time_passes = true,
+            "--interp" => interp = Some(RunMode::Fast),
+            s if s.starts_with("--interp=") => {
+                let v = &s["--interp=".len()..];
+                interp = Some(RunMode::parse(v).ok_or_else(|| {
+                    format!("unknown interpreter mode `{v}` (expected `fast` or `safe`)")
+                })?);
+            }
             s if s.starts_with("--error-format=") => {
                 let v = &s["--error-format=".len()..];
                 opts.error_format = ErrorFormat::from_name(v)
@@ -146,6 +160,18 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             }
         }
     }
+    if interp.is_some() {
+        if !matches!(command, Command::Run | Command::Test) {
+            return Err(format!(
+                "`--interp` is an option of `run` and `test`, not of `{cmd}`"
+            ));
+        }
+        if output.is_some() || emit_llvm {
+            return Err(
+                "`--interp` builds nothing: it cannot be used with `-o` or `--emit=llvm`".into(),
+            );
+        }
+    }
     let file = file.ok_or("no input file")?;
     let stem = file
         .file_stem()
@@ -153,6 +179,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         .unwrap_or("out")
         .to_string();
     opts.build_dir = build_dir.unwrap_or_else(|| PathBuf::from("_build").join(&stem));
+    // The program runs on the MIR: no LLVM IR is made (unless dumped).
+    opts.skip_llvm = interp.is_some();
     opts.tests = match command {
         Command::Check => SourceTests::Check,
         Command::Test => SourceTests::Run,
@@ -175,6 +203,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         emit_llvm,
         opts,
         filter,
+        interp,
     })
 }
 
@@ -281,6 +310,14 @@ fn compile_and_run(
     };
     if args.command == Command::Check {
         return ExitCode::SUCCESS;
+    }
+    if let Some(mode) = args.interp {
+        // `run` and `test` only (`parse_args`): no link, no process.
+        return if args.command == Command::Test {
+            crate::interp::run_tests(tool, &out.mir, mode, args.filter.as_deref(), em)
+        } else {
+            crate::interp::run_program(tool, &out.mir, mode, &args.prog_args, em)
+        };
     }
     if args.emit_llvm {
         let p = args
@@ -435,7 +472,7 @@ fn run_tests(tool: &str, exe: &Path, filter: Option<&str>, em: &mut Emitter) -> 
 
 /// Why a test run failed (its output), or `None` when it passed: it must
 /// exit with 0 (`code` is `None` for a signal) and leak nothing.
-fn test_failure(code: Option<i32>, stdout: &str, stderr: &str) -> Option<String> {
+pub(crate) fn test_failure(code: Option<i32>, stdout: &str, stderr: &str) -> Option<String> {
     let leaked = stderr.contains(" objects leaked");
     if code == Some(0) && !leaked {
         return None;
@@ -599,6 +636,42 @@ mod tests {
         let a = args("run Main.cirka -- --error-format=json").unwrap();
         assert_eq!(a.opts.error_format, ErrorFormat::Human);
         assert_eq!(a.prog_args, ["--error-format=json"]);
+    }
+
+    /// `--interp[=fast|safe]` belongs to `run` and `test` (FEAT-0309).
+    #[test]
+    fn interp_is_an_option_of_run_and_test() {
+        assert_eq!(args("run Main.cirka").unwrap().interp, None);
+        let a = args("run --interp Main.cirka -- x").unwrap();
+        assert_eq!(a.interp, Some(RunMode::Fast));
+        assert!(a.opts.skip_llvm);
+        assert_eq!(a.prog_args, ["x"]);
+        assert_eq!(
+            args("run --interp=fast Main.cirka").unwrap().interp,
+            Some(RunMode::Fast)
+        );
+        assert_eq!(
+            args("run --interp=safe Main.cirka").unwrap().interp,
+            Some(RunMode::Safe)
+        );
+        let a = args("test --interp=safe --filter=a Main.cirka").unwrap();
+        assert_eq!(a.interp, Some(RunMode::Safe));
+        assert_eq!(a.filter.as_deref(), Some("a"));
+        // Not the program's option, and nothing is skipped without it.
+        let a = args("run Main.cirka -- --interp=safe").unwrap();
+        assert_eq!((a.interp, a.opts.skip_llvm), (None, false));
+        assert_eq!(
+            args("run --interp=slow Main.cirka").unwrap_err(),
+            "unknown interpreter mode `slow` (expected `fast` or `safe`)"
+        );
+        for cmd in ["build", "check"] {
+            let e = args(&format!("{cmd} --interp Main.cirka")).unwrap_err();
+            assert!(e.contains("option of `run` and `test`"), "{cmd}: {e}");
+        }
+        for flags in ["-o out", "--emit=llvm"] {
+            let e = args(&format!("run --interp {flags} Main.cirka")).unwrap_err();
+            assert!(e.contains("`-o` or `--emit=llvm`"), "{flags}: {e}");
+        }
     }
 
     #[test]
