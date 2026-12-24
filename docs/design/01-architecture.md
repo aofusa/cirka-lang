@@ -288,24 +288,28 @@ C のライブラリは `-l<名前>`・`-L<ディレクトリ>`・`-Wl,<引数>`
 - **定義**: 定義を足したモジュールがフロントエンドの検査を通れば足し、誤りがあれば足さずに誤りを示す (セッションは元のまま)。
   定義・import・`:load`・`:reload` は、ソースの `test` も検査する (`check` と同じ。実行する式は検査しない)。壊れた `test "…" { … }` は足さずに誤りを示すので、
   足したものは後の `:check`・`:verify` を壊さない。
-  1 つの入力が定義する名前は全部数える (`:{ … :}` の中の最上位の宣言、`mutual { … }` の中の宣言、aCHC の `f, g :: T`・`data` と `class` など)。
+  1 つの入力が定義する名前は全部数える (`:{ … :}` の中の最上位の宣言、`mutual { … }` の中の宣言、aCHC の `f, g :: T`・`data` と `class` など。aCHC は型・クラスの名前に加えて、`data`・`newtype` のコンストラクタとフィールド、`class` のメソッド、GADT 形式のコンストラクタも数え、`hiding` に並べる。
+  演算子のコンストラクタ (`a :+: b`) は `hiding` に書けないので数えない)。
   新しい定義は、同じ名前を 1 つでも定義する入力を、その入力ごと置き換える。置き換えられた入力がほかの名前も定義していたら、
-  `note: `a`, `b` (line 2) is replaced: the same input defined `b`, which is removed too` と知らせる (その名前も消える)。名前のない宣言 (`impl`・`instance` など) は置き換えられない。
+  `note: `a`, `b` (line 2) is replaced: the same input defined `b`, which is removed too` と知らせる (その名前も消える)。名前のない宣言 (`impl`・`instance` など) は名前で置き換えられないが、置き換えられる入力の中にあれば、入力ごと一緒に消える (`note` には名前のあるものだけを並べる)。
   置き換えたとき、新しい定義のもとで検査を通らなくなった定義 (誤りの主な位置がその定義の中にあるもの) は取り除き、
   `note: `g` (line 2) is removed: it does not check with the new definition` と知らせる (取り除いた後にもう一度検査する)。
-  `it` と `main` は生成するモジュールの名前なので、定義できない (`cirka: `it` cannot be defined in the repl`。どちらの言語も同じ)。
+  `it` と `main` は生成するモジュールの名前なので、定義できない (`cirka: `it` cannot be defined in the repl`。どちらの言語も同じ。aCHC は型のフィールドやメソッドの名前でも同じ)。
+  生成する `main` が使うライブラリの関数 (`print`・`pure`・`return`・`seq`・`fmap`・`const`) は、セッションの同名の定義に取られないよう、修飾した名前で呼ぶ
+  (CirkaLang は `Prelude.print`・`Prelude.pure`、aCHC は `import qualified Cirka.Base as ReplPrelude` の `ReplPrelude.print` など。`Prelude` 自身を修飾して import すると暗黙の Prelude が無効になるので、定義の場所の `Cirka.Base` を使う)。
   セッションが定義した名前は、`:load` したモジュールや Prelude の同じ名前を隠す (CirkaLang は名前の解決が自分のモジュールを先に見る。aCHC は生成したヘッダが
-  `import Prelude hiding (…)`・`import Base hiding (…)` に定義した名前を並べる。輸出していない名前を hiding に書いてもよい)。CirkaLang の `let x = e` は、
+  `import Prelude hiding (…)` と、`:load` したモジュール自身の名前での `import <モジュール名> hiding (…)` に、定義した名前を並べる。輸出していない名前を hiding に書いてもよい)。CirkaLang の `let x = e` は、
   `e` の型 (書いてなければ推論した型) で `fn x() -> T { e }` にする (最初に使うときに 1 回だけ評価する値)。推論した型の文字列がソースとして読めないとき
   (自由な型変数や未解決のメタ変数が残るとき) は、生成したコードの誤りではなく、入力への誤り「the inferred type … cannot be written as a type」と、型を書く助言を出す。
 - **式**: まず式を探り (probe) の変数に束縛した `main` (CirkaLang は `let it = (e);`、aCHC は最上位の `it = (e)`) を型まで検査し、推論した型を得る。
   型が `IO …` なら実行して結果を捨てる。そうでなければ `print (e)` で表示する。`print` が検査を通らない (`Show` がない) ときは、探りの変数を強制する
-  モジュールを実行して、終わったら `<value> : T` を表示する。強制は、aCHC は ``it `seq` return ()`` (head normal form まで)、CirkaLang は最適化なし (`-O0`) で動かす
+  モジュールを実行して、終わったら `<value> : T` を表示する。強制は、aCHC は ``ReplPrelude.seq it (ReplPrelude.return ())`` (head normal form まで)、CirkaLang は最適化なし (`-O0`) で動かす
   (不要な束縛として消されないため)。式が失敗する・終わらないときは、`<value> : T` を表示せずにそのとおりになる。プログラムの入力は空 (REPL の標準入力を読まない)、出力は本物の stdout・stderr。
 - **コマンド** (1 行): `:type e` (`:t`。推論した型を `e : T`、aCHC は `e :: T`)、`:check` (`check` と同じ: ソースのテストも検査し、最適化しない。誤りがなければ `ok`)、
   `:verify` (`--contracts=verify` を足した `:check`。Z3 がなければ `cirka check` と同じ診断。aCHC にはまだない)、`:load FILE` (`:l`。ファイルを基にし、import と定義を捨てる。
   検査を通らなければ元のまま)、`:reload` (`:r`。基のファイルを読み直し、定義は残す。通らなければ前のテキストのまま)、`:stats` (最後の評価の確保数・解放数・
   同時に生きていた最大数・リーク・ステップ数)、`:help`、`:quit` (`:q`)。知らないコマンドは誤りを示して続ける。
+  `:load`・`:reload` は、ファイルの `test` の検査が通らないときも (定義と同じく、ソースの `test` も検査する) 誤りを示し、そのファイルを基にしない。
 - **入力の終わり**: 行の終わりで終わる。ただし、文字列・文字・コメントの外で `(`・`[`・`{` が閉じていないとき、またはコメントを除いた最後の文字が `=` のときは
   次の行に続く。続いている入力は空行で終わる (閉じ忘れから抜けるため)。`:{` と `:}` の間の行は 1 つの入力。コマンドと空行は 1 行で終わる (空行は何もしない)。
 - **診断**: いつもどおり `cirka-diagnostics` で標準エラーに書く (`--error-format=json` も同じ)。各入力はソースマップの中の自分のファイル `<repl>` で、

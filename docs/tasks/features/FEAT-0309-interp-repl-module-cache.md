@@ -114,3 +114,15 @@ FEAT-1035 のバイトコード VM を `cirka` と `achc` から使い、ビル�
 - 低・nit: 監視は前の実行のファイルをフロントエンドの前に記録する (見つからなかったモジュールは見ない。文書に書いた)。`let x = e` の型が文字列として読めないときは入力への誤り。
   `--runtime=` など `build` のオプションは `repl` の使い方の誤り (2)。知らない `--NAME=VALUE` は `run` と同じくフロントエンドの誤り (1) のまま。
   USAGE と文書に `-O3`・`--release`・`--time-passes` を追加。試験の名前 `every_interp_mode_is_accepted`。
+
+### P2A-I3 第 3 ラウンド
+
+- 第 2 ラウンドの CI (run 51631013558) で cirka の `repl_cli` 2 件 (置き換えと `:reload` の位置) が落ちた。原因は `map_span`: CirkaLang の `wrap` が式の前に足す `(` から
+  始まる範囲 (括弧つきの式の範囲) を、入力の区間が 1 バイト後から始まるため入力に戻せなかった。同じ行で入力の直前の生成テキストから始まり、入力に届く範囲は
+  入力の先頭から始まる範囲に直す (複数の入力や、モジュール全体の範囲は戻さない)。単体テストを足した。aCHC の `it = (` も同じ形で、同じ関数で戻る。
+- 生成する `main` が使うライブラリの名前を修飾した: CirkaLang は `Prelude.print`・`Prelude.pure` (リゾルバは修飾した `Prelude` を常に受け付ける)、aCHC は
+  `import qualified Cirka.Base as ReplPrelude` (`Prelude` の import は暗黙の Prelude を無効にするので使わない)。`print` などを定義した後も、値は
+  ライブラリの関数で表示される (両言語に試験)。
+- aCHC の名前の数え方に、`data`・`newtype` のコンストラクタとフィールド、`class` のメソッド、GADT 形式のコンストラクタを足した (`hiding` に入る。`it`・`main` は拒否)。
+- `cirka_testkit::run_with_stdin_timeout` は `try_wait` の誤りでも子を殺して待つ。文書: `:load`・`:reload` がテストの通らないファイルを拒むこと、
+  置き換えが名前のない宣言 (`impl`・`instance`) も一緒に消すこと、`hiding` のモジュール名。
