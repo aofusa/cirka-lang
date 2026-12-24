@@ -1,12 +1,12 @@
 # CirkaLang の Language Server (`cirkalang-lsp`・`cirka lsp`)
 
 - チケット: FEAT-0311 (Phase 2A の Lane C。P2A-S1 が基盤と診断、P2A-S2 がエディタ支援)
-- 設計判断: ADR-200〜204 ([00-overview.md](../00-overview.md))
+- 設計判断: ADR-200〜209 ([00-overview.md](../00-overview.md))
 - 位置づけ: [01-architecture.md](../01-architecture.md) のクレート `cirkalang-lsp` と CLI `cirka lsp`
 
 エディタから CirkaLang の診断を見られるように、Language Server Protocol (LSP) のサーバを用意する。
-P2A-S1 では、通信の基盤・ライフサイクル・文書の同期・診断の配信を作る。ホバー・定義へのジャンプ・文書の記号・整形・
-コードアクションは P2A-S2 で加える。
+P2A-S1 では、通信の基盤・ライフサイクル・文書の同期・診断の配信を作った。P2A-S2 では、ホバー・定義へのジャンプ・
+文書の記号・整形・コードアクションを加える (§8〜§12)。
 
 ## 1. 位置
 
@@ -43,7 +43,7 @@ P2A-S1 では、通信の基盤・ライフサイクル・文書の同期・診�
 
 | メッセージ | 種類 | 扱い |
 |------------|------|------|
-| `initialize` | 要求 | 能力を返す: `positionEncoding: "utf-16"`、`textDocumentSync: {openClose: true, change: 1 (Full), save: {includeText: false}}`、`serverInfo` |
+| `initialize` | 要求 | 能力を返す: `positionEncoding: "utf-16"`、`textDocumentSync: {openClose: true, change: 1 (Full), save: {includeText: false}}`、`hoverProvider`・`definitionProvider`・`documentSymbolProvider`・`documentFormattingProvider` (すべて `true`)、`codeActionProvider: {codeActionKinds: ["quickfix", "source.fixAll"]}`、`serverInfo`。動くものだけを申告する |
 | `initialized` | 通知 | 何もしない |
 | `shutdown` | 要求 | `null` を返し、以後の要求は `InvalidRequest` |
 | `exit` | 通知 | 終了する。終了コードは `shutdown` の後なら 0、前なら 1 (入力が終わったときも同じ) |
@@ -52,6 +52,11 @@ P2A-S1 では、通信の基盤・ライフサイクル・文書の同期・診�
 | `textDocument/didSave` | 通知 | 完全な検査まで含めて診断を配信する (§4)。テキストが付いていればそれを使う |
 | `textDocument/didClose` | 通知 | 文書を捨て、空の診断を配信する |
 | `$/cancelRequest` など `$/` の通知 | 通知 | 無視する |
+| `textDocument/hover` | 要求 | 名前の型・署名を返す (§8) |
+| `textDocument/definition` | 要求 | 名前の定義の場所を返す (§8) |
+| `textDocument/documentSymbol` | 要求 | 宣言の木を返す (§9) |
+| `textDocument/formatting` | 要求 | `cirkalang-fmt` で整形する (§10) |
+| `textDocument/codeAction` | 要求 | 診断の提案から修正を返す (§11) |
 
 誤りの応答のコード:
 
@@ -60,8 +65,9 @@ P2A-S1 では、通信の基盤・ライフサイクル・文書の同期・診�
 | -32700 | ParseError | 内容が JSON でない (不正な UTF-8 を含む)。id は `null` |
 | -32600 | InvalidRequest | オブジェクトでない、`jsonrpc` が `"2.0"` でない、`method` がない・文字列でない、id が数・文字列でない、`initialize` が 2 回目、`shutdown` の後の要求 |
 | -32601 | MethodNotFound | 知らない要求 |
-| -32602 | InvalidParams | `initialize` の `params` がオブジェクトでない |
+| -32602 | InvalidParams | `initialize` の `params` がオブジェクトでない。エディタの要求で、開いていない文書・位置や範囲のない `params` (§8) |
 | -32002 | ServerNotInitialized | `initialize` の前の要求 |
+| -32803 | RequestFailed | 整形できない文書の `textDocument/formatting` (§10) |
 
 - 通知には応答しない。`initialize` の前と `shutdown` の後の通知は (`exit` を除き) 捨てる。知らない通知、引数の型の誤った通知、
   開いていない文書への `didChange`・`didSave`・`didClose` は、記録して無視する。
@@ -156,3 +162,120 @@ P2A-S1 では、通信の基盤・ライフサイクル・文書の同期・診�
   `cirka lsp` の読み方で完全な検査)・`didClose` で空になること・各配信の `version`・`shutdown` と `exit` の終了コード。
   壊れた入力を混ぜても応答が続き、標準出力がメッセージだけであること。目印は `XDG_RUNTIME_DIR` でテストの作業ディレクトリの下に
   置き、普通に終わったサーバが目印を残さないことも確かめる。
+- P2A-S2 の単体テスト (`server.rs` の `tests`、`features.rs`、`index.rs`):
+  - hover: 関数の署名と `requires`・`lin`・`erased`・構成子・引数の型と範囲、名前でない位置・行末の先・テキストの先・
+    サロゲートの対の中。
+  - definition: 関数・構成子・引数・パターンの変数、import したモジュールのファイル (`file:` URI と範囲)。
+  - documentSymbol: `data`・trait・impl・関数の木と種類、範囲の中の選択範囲、誤りのある文書。
+  - formatting: 全体の置き換えの 1 つの編集、整形済みは `[]`、構文の誤りと legacy は -32803 で `result` なし。
+  - codeAction: 未使用の引数の提案が `isPreferred` で、適用すると `_y`、`source.fixAll` が同じ結果、`only`・範囲の絞り込み。
+  - 開いていない文書・位置のない `params` は InvalidParams、解析のない文書の答え、能力の申告。
+  - 推敲器の記録 (`cirkalang-elab` の `records_the_types_of_binders_on_request`): 記録しても結果と診断が変わらない。
+- P2A-S2 の統合テスト (`lsp_stdio.rs`): v2 の文書 (`lin`・`erased`・`requires` の hover、別のモジュールへの definition、
+  documentSymbol)、legacy の文書 (パッケージの `syntax = "legacy"`)、整形が `cirka fmt` と同じ文字列で構文の誤りは編集なし、
+  `source.fixAll` を適用した文書が `cirka lint --fix` の結果と同じ、能力の申告。
+
+## 8. 名前の要求: hover と definition
+
+エディタの要求は、文書の最新の解析 (診断を配信したときに作ったもの) から答える (ADR-205)。解析は文書ごとに 1 つ持ち、
+テキストが変わると捨てる。要求のときは、解析の元のテキストが今のテキストと同じことを確かめ、違えば使わない。
+
+- 位置は S1 の変換 (§5) でバイトの位置にする。範囲外・サロゲートの対の間でもパニックしない。
+- `params` に `position` (hover・definition) や `range` (codeAction) がなければ InvalidParams。
+- 開いていない文書は、5 つの要求のどれでも InvalidParams (`` `uri` is not open ``)。
+- 解析のない文書 (§6 のクラッシュの目印で解析を飛ばした) は、hover・definition・documentSymbol が `null`、codeAction が `[]`、
+  formatting が RequestFailed。
+
+名前の索引 (`index`、ADR-206) は、解決済みプログラム (`cirkalang-resolve` の `rast`) を歩いて作る。
+
+- 大域の使用は `ExprKind::Global` と構成子の場所、定義は `GlobalInfo` の場所 (構成子は宣言の先頭の名前だけに狭める)。
+- 局所変数は解決器が名前の文字列でしか持たないので、解決器と同じ規則で範囲を保ち、使用を束縛に結ぶ。束縛は節の引数・
+  ラムダ・`let`・`do` の束縛・`match` の腕・`Pi` の束縛・`data` のパラメータ・`impl` の変数。
+- 場所の文字がその名前に読めるものだけを使う。解決器が作った式 (導出された impl の本体) や、結べない使用は答えに入れない:
+  誤った場所を答えるより、答えない方がよい。
+- 位置が名前の中か、名前の終わりにあれば (カーソルが名前の直後)、その名前。重なれば短い名前。
+- 限り: 中置の構成子パターン (`x :: xs` の `::`) と、修飾された構成子パターンの名前は索引に入らない。`let` は順に束縛する
+  (解決器と同じで、再帰しない)。
+
+### hover (ADR-207)
+
+結果は `{contents: {kind: "markdown", value}, range}`。`range` は名前の範囲。`value` は `cirka` のコードブロックと、種類の行。
+
+- **大域の名前** (関数・構成子・型・trait・プリミティブ): ```` ```cirka\nname : 型\n``` ```` と `*function* in `Module``。型は推敲済みの
+  プログラムの型を、**文書の構文の記法で**印字したもの (`tt::print_term`)。v2 では `lin`・`erased`・`refined(x : A | p)`・
+  `{requires p}`、legacy では `1`・`0`・`{x : A | p}`。`ensures` は結果の洗練型として出る。推敲に失敗した文書では、ソースの
+  署名の文字 (最大 400 文字)。
+- **局所変数**: ```` ```cirka\nx : 型\n``` ```` と `*local variable*`。型は推敲器の記録 (推論した型を含む) で、多重度が 1 か 0 なら
+  `lin x : T` (v2)・`1 x : T` (legacy) の形。記録がなければ、書かれた型 (引数なら署名の対応する引数の型、`let` や
+  ラムダの注釈)。どちらもなければ `null`。
+- `null`: 名前の上でない、名前の索引にない、局所変数の型が分からない。
+
+局所変数の型は、推敲器の opt-in の記録 (`cirkalang_elab::elaborate_recording`) で得る。`Elab::push` が束縛するたびに
+(場所・名前・多重度・型の値) を覚え、推敲の後 (メタが解かれてから) 文書の記法で印字する。既定では記録しない
+(`binder_log` が `None`)。記録しても、推敲の結果・診断は変わらない。推敲に失敗したプログラムにも記録がある。
+
+### definition
+
+結果は `Location` (`{uri, range}`) か `null`。
+
+- 大域の名前: その定義の名前の範囲。同じ文書なら文書の URI、import したモジュールならそのファイルの `file:` URI (ライブラリ
+  `lib/cirkalang` の中のファイルも)。ファイルが存在しなければ (メモリ上だけのモジュール) `null`。
+- 局所変数: その束縛 (同じ文書)。束縛の上でも、その束縛を返す。
+- `null`: 名前の上でない、名前の索引にない、定義の場所がない。
+
+## 9. documentSymbol
+
+`DocumentSymbol[]` (階層)。構文木 (`cirkalang-syntax`) から作るので、構文に誤りがあっても読めた所までの記号がある。
+`range` は宣言全体 (関数は署名から本体の終わりまで)、`selectionRange` は名前。選択範囲は必ず範囲の中にある。
+
+| 宣言 | 種類 (`SymbolKind`) | 子 |
+|------|---------------------|----|
+| 関数・プリミティブ・値 (署名と節は 1 つ) | Function (12)。演算子は Operator (25)。trait・impl・effect の中は Method (6) | なし |
+| `data` | 構成子がすべて引数なしなら Enum (10)、そうでなければ Struct (23) | 構成子: EnumMember (22) か Constructor (9) |
+| `trait` | Interface (11) | メソッド |
+| `impl` | Object (19)。名前は `impl ` と頭 (`impl Show Int`) | メソッド |
+| `effect` | Interface (11) | 操作 |
+| `test "name"` | Function (12) | なし |
+| `tests where { … }` | Namespace (3) | その中の宣言 |
+| `extern "C" where { … }` | Namespace (3) | 関数 (Function)、型・定数・列挙・struct (Class・Constant・Enum・Struct)、struct の欄 (Field) |
+
+- 構文にフィールド名のあるレコードは `extern` の `struct`・`union` だけ。ほかの `data` の構成子の引数に名前はない。
+- 結果の `null`: 解析がない文書 (§8)。`[]`: 宣言のない文書。
+
+## 10. formatting (ADR-208)
+
+`cirkalang-fmt` の `format_v2` を、文書の今のテキストに、文書の構文 (`Project::syntax`: 近くの `cirka.toml`、なければ
+`Syntax::DEFAULT`) で走らせる。`cirka fmt` と同じ整形器・同じ構文の選び方。
+
+- 結果: すでに整形されていれば `[]`。そうでなければ、文書全体 (先頭から終わりまで) を置き換える **1 つ**の `TextEdit`。
+- 失敗は RequestFailed (-32803) の誤りの応答で、`result` を持たない。**部分の編集は返さない**。短い文を返す:
+  - 構文の誤り: `cannot format: <誤りの文> (at 行:列)`。`format_v2` の内部の誤り (印字したものが元と違う) も同じ形。
+  - legacy の文書: `the legacy syntax is not formatted; convert it with `cirka fmt --to-v2``。
+  - `cirka.toml` が読めない: `cannot format: <その誤り>`。
+  - 解析を飛ばした文書 (§6): `cannot format: the analysis of this text did not finish last time`。
+- 整形も解析と同じく、クラッシュの目印を前後に置く (§6)。
+
+## 11. codeAction (ADR-209)
+
+`CodeAction[]`。`context.only` があれば、種類が一致する (`source` は `source.fixAll` に一致する) 行動だけを返す。
+
+- **`quickfix`**: 診断のうち、提案 (`Diagnostic::suggestions`) があり、主なラベル (なければ最初のラベル) が要求の範囲に触れる
+  (端が接するのも含む) ものごとに 1 つ。リントの警告とコンパイラの提案の両方。
+  - `edit.changes[文書の URI]` に、提案の編集を `TextEdit` にしたもの。提案のどれかが文書の外・文字の途中なら、その診断の
+    行動は出さない。`diagnostics` にその診断を入れる。`title` は `Fix: <診断の最初の行>`。
+  - **`isPreferred: true`** は Linter の安全な修正 (`cirkalang_lint::apply_fixes` が単独で適用でき、結果がまだ構文として読める
+    もの) だけ。コンパイラの提案には付けない。
+  - 診断は文書の最新の解析のもの。完全な検査の診断 (検証の診断) の提案は出さない (位置が古くなりうる)。
+- **`source.fixAll`**: `cirka lint --fix` と同じ結果にする 1 つ。安全な修正を適用し、そのテキストを解析し直し、直すものが
+  なくなるまで (最大 8 回) 繰り返す。解析のどこかに誤りがあれば出さない (コマンドも書かない)。直すものがなければ出さない。
+  編集は変わった範囲だけの 1 つの `TextEdit` (前後の共通の部分は含まない)。文書の解析は走らせ直すので、各回のテキストも
+  クラッシュの目印を置く (§6)。
+- `[]`: 該当する診断がない、解析がない文書、`only` が合わない。
+- 限り: 検査 (`check_without_solver`) に誤りがある文書は Linter が走らないので、その文書に `source.fixAll` はない。
+
+## 12. 要求の限りと範囲外
+
+- 範囲外: references・rename・completion・semantic tokens・workspace symbols・signature help・範囲つきの整形・
+  差分の同期 (Full だけ)。
+- 要求は 1 本のスレッドで順に処理する (§6)。長い要求の取り消し (`$/cancelRequest`) は無視する。
+- 名前の索引は要求ごとに解決済みプログラムから作る (キャッシュしない)。
