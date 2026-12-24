@@ -5,7 +5,8 @@
 #   scripts/remote.sh [--dry-run] <mac|win> sync           copy the git-tracked files into WORKDIR
 #   scripts/remote.sh [--dry-run] <mac|win> build [args]   `cargo build` (default `--workspace`) in WORKDIR
 #   scripts/remote.sh [--dry-run] <mac|win> run <cmd...>   run a command in WORKDIR, log to _remote/
-#   scripts/remote.sh [--dry-run] <mac|win> fetch          copy _remote/ to docs/artifacts/remote/<side>/
+#   scripts/remote.sh [--dry-run] <mac|win> fetch          copy _remote/ (not _remote/in/) to docs/artifacts/remote/<side>/
+#   scripts/remote.sh [--dry-run] <mac|win> put <file...>  copy local files into WORKDIR's _remote/in/
 #
 # Run it on the host (where the ssh configuration and keys are), not in the
 # container. The connection and the directory come only from the variables
@@ -16,24 +17,31 @@
 # WORKDIR is `~/<path>` (or `<path>`): a directory relative to the remote home,
 # where ssh and scp start. `~` is never expanded locally. Nothing outside it is
 # changed; the only removals are the fixed names `cirka-sync.tar` (Windows
-# sync) inside it. Test overrides (never needed otherwise):
+# sync) inside it. On Windows the default shell of the OpenSSH server must be
+# cmd.exe (`check` prints the registry value; empty means cmd.exe). Windows
+# `build` and `run` print their log only when the command ends. Test
+# overrides (never needed otherwise):
 #   CIRKA_ENV_FILE=<file>   read this file instead of .env
 #   CIRKA_REMOTE_STAMP=<s>  the time stamp in the names of the logs
 #
-# Exit status: 0 done or skipped, 1 failed, 2 wrong usage.
+# Exit status: 0 done or skipped, 1 a check of this script failed, 2 wrong
+# usage. Any other status comes from ssh (255: no connection), rsync or scp,
+# or from the remote command of `run` and `build` (Windows: only 0 or 1).
 
 set -euo pipefail
 
-# Character classes below are ASCII ranges; not exported, so ssh never sends it.
+# Makes the character ranges below ASCII. (When the caller had exported
+# LC_ALL, the new value is exported too, which is harmless.)
 LC_ALL=C
 
 RR_LOG_DIR=_remote
+RR_IN_DIR=_remote/in
 RR_TAR=cirka-sync.tar
-RR_SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15)
-RR_RSH="ssh -o BatchMode=yes -o ConnectTimeout=15"
+RR_SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30)
+RR_RSH="ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30"
 # The PATH of a non-interactive session lacks the usual tool directories.
 RR_MAC_PRELUDE='PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH'
-RR_WIN_PRELUDE='set PATH=%USERPROFILE%\.cargo\bin;%PATH%&& '
+RR_WIN_PRELUDE='chcp 65001>nul&& set PATH=%USERPROFILE%\.cargo\bin;%PATH%&& '
 RR_DRY=0
 RR_TMP=""
 
@@ -116,12 +124,14 @@ rr_sq() {
 }
 
 # A word for cmd.exe: bare when it is made of safe characters, else in double quotes.
-# Returns 1 for a character that cannot be quoted safely (" % ! ^, newline, a final \).
+# Returns 1 for a character that cannot be passed safely: the line goes through two cmd.exe
+# (the SSH default shell and `cmd /c`), and a quoted argument flips the quote state of the
+# outer one, so `& | < > ( )` would act there even inside "..."; also " % ! ^, newline, a final \.
 rr_wq() {
   local s="$1"
   case "$s" in
     '') printf '""'; return 0 ;;
-    *[\"%!^$'\n'$'\r']*) return 1 ;;
+    *[\"%!^\&\|\<\>\(\)$'\n'$'\r']*) return 1 ;;
     *[!A-Za-z0-9_./:=,+@\\-]*)
       case "$s" in *\\) return 1 ;; esac
       printf '"%s"' "$s"
@@ -175,7 +185,7 @@ rr_existing_only() {
 rr_usage() {
   cat >&2 <<'EOF'
 usage: scripts/remote.sh [--dry-run] <mac|win> <command> [args...]
-commands: check | sync | build [cargo args] | run <cmd...> | fetch
+commands: check | sync | build [cargo args] | run <cmd...> | fetch | put <file...>
 EOF
 }
 
@@ -226,6 +236,8 @@ rr_tmpdir() {
   [ -n "$RR_TMP" ] && return 0
   RR_TMP="$(mktemp -d "${TMPDIR:-/tmp}/cirka-remote.XXXXXX")" || rr_die "cannot create a temporary directory"
   trap rr_cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 }
 
 # The tracked files to send: $RR_TMP/files.lst (NUL-separated); sets RR_COUNT.
@@ -267,7 +279,10 @@ EOS
     } | rr_ssh_sh
   else
     local w="${RR_REL//\//\\}"
-    rr_ssh_cmd "${RR_WIN_PRELUDE}ver & cargo --version & rustc --version & clang --version & git --version & tar --version & if exist $w\\ (echo workdir: present & dir /-c $w | findstr /c:\"bytes free\") else (echo workdir: absent)"
+    # No quotes inside, so the whole line stays in the quotes of the outer cmd.exe. The free
+    # space comes from PowerShell (bytes), because `dir` prints its summary in the language of
+    # the system. It is the drive of the work directory (or of the home before the first sync).
+    rr_ssh_cmd "${RR_WIN_PRELUDE}ver & echo default shell of sshd, empty = cmd.exe: & reg query HKLM\\SOFTWARE\\OpenSSH /v DefaultShell 2>nul & cargo --version & rustc --version & clang --version & git --version & tar --version & if exist $w\\ (echo workdir: present & cd /d $w) else (echo workdir: absent) & echo free bytes: & powershell -NoProfile -Command (Get-Item .).PSDrive.Free"
   fi
 }
 
@@ -322,7 +337,7 @@ EOS
   else
     w="${RR_REL//\//\\}"
     for a in "$@"; do
-      part="$(rr_wq "$a")" || rr_die "an argument has a character that cannot be passed to cmd.exe safely (\" % ! ^ or a newline)"
+      part="$(rr_wq "$a")" || rr_die "an argument has a character that cannot be passed to cmd.exe safely (one of \" % ! ^ & | < > ( ) or a newline)"
       words="$words $part"
     done
     local wlog="${log//\//\\}"
@@ -344,7 +359,8 @@ rr_fetch() {
   local out="$CIRKA_ROOT/docs/artifacts/remote/$RR_SIDE"
   if [ "$RR_DRY" != 1 ]; then mkdir -p "$out"; fi
   if [ "$RR_SIDE" = mac ]; then
-    rr_exec rsync -a -e "$RR_RSH" "$RR_HOST:$RR_REL/$RR_LOG_DIR/" "$out/" \
+    # -rt, not -a: remote symlinks are skipped, so nothing linked from the host lands here.
+    rr_exec rsync -rt --exclude=/in/ -e "$RR_RSH" "$RR_HOST:$RR_REL/$RR_LOG_DIR/" "$out/" \
       || rr_die "fetch failed (is there a $RR_LOG_DIR directory? run a build or a run first)"
   else
     rr_tmpdir
@@ -352,13 +368,57 @@ rr_fetch() {
     if [ "$RR_DRY" != 1 ]; then mkdir -p "$stage"; fi
     rr_exec scp -q -r "${RR_SSH_OPTS[@]}" "$RR_HOST:$RR_REL/$RR_LOG_DIR" "$stage/" \
       || rr_die "fetch failed (is there a $RR_LOG_DIR directory? run a build or a run first)"
+    # The inputs of `put` are not brought back.
     if [ "$RR_DRY" = 1 ]; then
+      echo "+ rm -rf $stage/$RR_LOG_DIR/in"
       echo "+ cp -R $stage/$RR_LOG_DIR/. $out/"
     else
+      rm -rf -- "${stage:?}/$RR_LOG_DIR/in"
       cp -R "$stage/$RR_LOG_DIR/." "$out/"
     fi
   fi
   echo "fetch: $RR_SIDE -> docs/artifacts/remote/$RR_SIDE/"
+}
+
+# Why a local file name (the base name) cannot go to the remote side; empty output when it can.
+rr_put_name_problem() {
+  local b="$1"
+  if [ -z "$b" ]; then echo "is empty"; return 1; fi
+  case "$b" in
+    -*) echo "starts with a dash"; return 1 ;;
+    .env | .env.*) echo "is an environment file"; return 1 ;;
+    *[!A-Za-z0-9._-]*) echo "has a character that is not allowed (letters, digits, . _ - only)"; return 1 ;;
+  esac
+  return 0
+}
+
+# Copies local regular files, by base name, into <WORKDIR>/_remote/in/ (nothing else is written).
+rr_put() {
+  local f base prob seen=" " files=()
+  for f in "$@"; do
+    base="${f##*/}"
+    prob="$(rr_put_name_problem "$base")" || rr_die "put: a file name $prob"
+    if [ ! -f "$f" ] || [ -L "$f" ]; then rr_die "put: an argument is not a regular file"; fi
+    case "$seen" in *" $base "*) rr_die "put: two files have the same base name" ;; esac
+    seen="$seen$base "
+    # A path like host:x would be read as a remote one by rsync and scp.
+    case "$f" in /* | ./*) ;; *) f="./$f" ;; esac
+    files+=("$f")
+  done
+  local dest="$RR_HOST:$RR_REL/$RR_IN_DIR/"
+  if [ "$RR_SIDE" = mac ]; then
+    {
+      printf 'W=%s\n' "$(rr_sq "$RR_REL")"
+      echo 'mkdir -p "$W/_remote/in"'
+    } | rr_ssh_sh
+    # -p keeps the executable bit.
+    rr_exec rsync -tp -e "$RR_RSH" "${files[@]}" "$dest"
+  else
+    local w="${RR_REL//\//\\}"
+    rr_ssh_cmd "if not exist $w\\${RR_IN_DIR//\//\\}\\ mkdir $w\\${RR_IN_DIR//\//\\}"
+    rr_exec scp -q "${RR_SSH_OPTS[@]}" "${files[@]}" "$dest"
+  fi
+  echo "put: ${#files[@]} file(s) -> $RR_SIDE:$RR_IN_DIR/"
 }
 
 # ---- main -------------------------------------------------------------------------------------
@@ -386,7 +446,7 @@ rr_main() {
   case "$cmd" in
     check | sync | fetch) if [ $# -ne 0 ]; then rr_usage; return 2; fi ;;
     build) ;;
-    run) if [ $# -eq 0 ]; then rr_usage; return 2; fi ;;
+    run | put) if [ $# -eq 0 ]; then rr_usage; return 2; fi ;;
     *) rr_usage; return 2 ;;
   esac
 
@@ -413,6 +473,7 @@ rr_main() {
     build) rr_build "$@" ;;
     run) rr_run "$@" ;;
     fetch) rr_fetch ;;
+    put) rr_put "$@" ;;
   esac
 }
 

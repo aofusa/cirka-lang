@@ -35,7 +35,7 @@
 | OS 層 | ランタイムの単体テスト (`os.rs`、ヘッダの宣言)、`tests/cirkalang/run/v005/os_tool.cirka` | CirkaLang (v0.0.5〜、FEAT-0242) | 子プロセス (パイプ・終了コード・シグナルでの終了・ないプログラム)、シグナル (ブロックと待ち、プロセスへ送ったシグナルをループで受け取る)、メモリマップ、ディレクトリの操作が期待どおりで、リーク 0。作業は `/tmp` の新しいディレクトリで行い後片付けする (05-runtime.md §11.6) |
 | Vulkan compute | `tests/cirkalang/run/v0.0.6/vulkan/` | CirkaLang (v0.0.6〜) | lavapipe 上で CPU 計算と一致、検証レイヤーのエラー・警告 0 (Vulkan がなければスキップ) |
 | 遠隔 GUI (任意) | `scripts/remote.sh` で手動実行 | macOS / Windows | CI には含めない。結果は `docs/artifacts/remote/` に置き、結論をチケットに記録 (§7)。スクリプト自体は `tests/remote_script.rs` が検査する (下の行) |
-| 遠隔スクリプト | `tests/remote_script.rs` (偽の `ssh`・`rsync`・`scp`・環境ファイルと一時的な git リポジトリ) | 共通基盤 (FEAT-0052、ADR-241) | 変数が空ならスキップ・`--dry-run` は何も呼ばない・同期は追跡されるファイルだけ (`.env`・`target/` は送らない。macOS は rsync の一覧、Windows は tar の中身)・作業ディレクトリの規則 (絶対パス・`..`・空白・引用符・`$`・`;` などは拒否して何も呼ばない)・`fetch` は `docs/artifacts/remote/<側>/` にだけ書く・`check` は何も変えない・リポジトリのファイルにホスト名・IP・ホームのパスがない。本物のホストへの接続は含まない |
+| 遠隔スクリプト | `tests/remote_script.rs` (偽の `ssh`・`rsync`・`scp`・環境ファイルと一時的な git リポジトリ) | 共通基盤 (FEAT-0052、ADR-241) | 変数が空ならスキップ・`--dry-run` は何も呼ばない・同期は追跡されるファイルだけ (`.env`・`target/` は送らない。macOS は rsync の一覧、Windows は tar の中身)・作業ディレクトリの規則 (絶対パス・`..`・空白・引用符・`$`・`;` などは拒否して何も呼ばない)・`fetch` は `docs/artifacts/remote/<側>/` にだけ書く・`put` は普通のファイルだけを `_remote/in/` へ送る (`.env`・シンボリックリンク・空白や `;` を含む名前は拒否)・Windows に渡せない引数 (`& \| < > ( )` など) は拒否する・`check` は何も変えない・リポジトリのファイルにホスト名・IP・ホームのパスがない。本物のホストへの接続は含まない |
 | 性能 | `bench/` | 全部 | hyperfine で比較し記録 |
 | ファズ | `fuzz/` (cargo-fuzz、後半) | 両パーサ・型検査 | パニックしない |
 

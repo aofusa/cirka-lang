@@ -76,7 +76,8 @@ scripts/remote.sh [--dry-run] <mac|win> check              # 接続・ツール�
 scripts/remote.sh [--dry-run] <mac|win> sync               # git 管理下のファイルだけを作業ディレクトリへ同期
 scripts/remote.sh [--dry-run] <mac|win> build [cargo の引数]  # 遠隔で cargo build (既定は --workspace)
 scripts/remote.sh [--dry-run] <mac|win> run <コマンド...>    # 作業ディレクトリの中でコマンドを実行
-scripts/remote.sh [--dry-run] <mac|win> fetch              # ログ・画像を docs/artifacts/remote/<mac|win>/ に回収
+scripts/remote.sh [--dry-run] <mac|win> fetch              # ログ・画像を docs/artifacts/remote/<mac|win>/ に回収 (_remote/in/ は除く)
+scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカルのファイルを作業ディレクトリの _remote/in/ へ送る
 ```
 
 - ホスト側 (`~/.ssh/config` の別名と鍵があるところ) で実行する。コンテナ内からではない。bash で書かれ、`set -euo pipefail` で動く。
@@ -86,8 +87,9 @@ scripts/remote.sh [--dry-run] <mac|win> fetch              # ログ・画像を 
 - 選んだ側の `HOST` か `WORKDIR` が空なら、`skip: CIRKA_REMOTE_MAC_HOST is empty` のように 1 行だけ出して終了コード 0 で終わる (何も呼ばない)。
 - エラーの文言に変数の値は出さない (側の名前と変数名だけ)。`--dry-run` は ssh・rsync・scp の各コマンドを実行せずに表示する
   (端末への表示なので値が出る。CI のテストは偽の値を使う)。
-- 終了コードは、成功・スキップが 0、失敗が 1、使い方の誤りが 2。
-- `ssh` と `scp` は `-o BatchMode=yes -o ConnectTimeout=15` で呼ぶ (パスフレーズの入力で止まらない。鍵は ssh-agent か鍵なしで使えること)。
+- 終了コードは、成功・スキップが 0、スクリプト自身の検査 (ガード・一覧・引数) の失敗が 1、使い方の誤りが 2。
+  それ以外は ssh・rsync・scp の終了コード (接続できないときの 255 など) か、`run`・`build` で実行した遠隔のコマンドのものがそのまま出る。
+- `ssh` と `scp` は `-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30` で呼ぶ (パスフレーズの入力で止まらない。鍵は ssh-agent か鍵なしで使えること。長い待ちで接続が切れにくい)。
 
 #### 作業ディレクトリ (`WORKDIR`) の規則
 
@@ -97,7 +99,8 @@ scripts/remote.sh [--dry-run] <mac|win> fetch              # ログ・画像を 
   `.` と `..` の要素、空の要素 (`//`)、`-` で始まる要素、ホーム直下の隠しディレクトリ (`~/.ssh` など)、
   英数字・`.`・`_`・`-`・`/` 以外の文字 (空白・改行・引用符・`$`・バッククォート・`;`・`&`・`|`・`*`・`\`・ドライブ文字の `:` など)。
 - 遠隔のパスは `WORKDIR` + 固定の相対名 (`_remote/`、`cirka-sync.tar`) だけで作る。遠隔のコマンドの引数は引用符で囲み (macOS は `'...'`、Windows は `"..."`)、
-  cmd.exe に安全に渡せない文字 (`"`・`%`・`!`・`^`・改行) を含む引数は拒否する。
+  cmd.exe に安全に渡せない文字 (`"`・`%`・`!`・`^`・`&`・`|`・`<`・`>`・`(`・`)`・改行) を含む引数は拒否する
+  (Windows の行は外側の cmd.exe と `cmd /c` の 2 つを通り、引用した引数は外側の引用符の状態を反転させるので、`"..."` の中でも `& | < > ( )` が外側で効くため)。
 - 削除は、作業ディレクトリの中の固定の名前 (Windows の同期の `cirka-sync.tar`) だけ。計算したパスに `rm -rf` しない。
   ホスト名 (`HOST`) も、`-` で始まるものや英数字・`.`・`_`・`@`・`-` 以外を含むものは拒否する。
 
@@ -112,11 +115,17 @@ scripts/remote.sh [--dry-run] <mac|win> fetch              # ログ・画像を 
 
 #### 実行・ビルド・回収
 
-- 遠隔のコマンドは、macOS では `ssh <host> sh -s` の標準入力へ送る短いスクリプトで、Windows では `ssh <host> cmd /c "..."` の 1 行で実行する (Windows の OpenSSH の既定のシェルは cmd.exe のことも PowerShell のこともあるので、`cmd /c` を明示する。ADR-240)。
+- 遠隔のコマンドは、macOS では `ssh <host> sh -s` の標準入力へ送る短いスクリプトで、Windows では `ssh <host> cmd /c "..."` の 1 行で実行する (**Windows の OpenSSH の既定のシェルは cmd.exe であること**が前提。PowerShell では `"` と `$` の扱いが違い、この形は動かない。`check` はレジストリの `DefaultShell` を表示する。空なら cmd.exe。ADR-240)。
+  Windows の実行の前に `chcp 65001` で出力を UTF-8 にする (日本語の Windows では cmd.exe のメッセージが CP932 で返るため。効かないときは実機で確かめて外す)。
   実行の前に `~/.cargo/bin` (Windows は `%USERPROFILE%\.cargo\bin`) と、macOS では Homebrew の `bin` を `PATH` に足す。
 - `build` と `run` は、出力を作業ディレクトリの `_remote/<build|run>-<時刻>.log` に残しながら端末にも出す。終了コードは実行したコマンドのものになる
-  (Windows では成功か失敗かだけ)。`run` は引数をそのまま単語として渡す (シェルの構文は使えない。必要なら `sh -c '...'` を引数にする)。
-- `fetch` は `_remote/` の中身を `docs/artifacts/remote/<mac|win>/` にコピーする (macOS は `rsync`、Windows は `scp -r` を一時ディレクトリに受けて `cp -R`)。書くのはこのディレクトリの中だけ。
+  (Windows では成功か失敗かだけ)。Windows の `build`・`run` は、コマンドが終わってからログを端末に出す (途中は何も出ない)。`run` は引数をそのまま単語として渡す (シェルの構文は使えない。必要なら `sh -c '...'` を引数にする)。
+- `fetch` は `_remote/` の中身を `docs/artifacts/remote/<mac|win>/` にコピーする (macOS は `rsync -rt` で、遠隔のシンボリックリンクは持ち込まない。Windows は `scp -r` を一時ディレクトリに受けて `cp -R`)。
+  `_remote/in/` (`put` の入力) は戻さない。書くのはこのディレクトリの中だけ。
+- `check` の Windows の空きは、`dir` の出力が言語に依存するので PowerShell の `(Get-Item .).PSDrive.Free` (バイト数) で出す。作業ディレクトリのあるドライブ (まだ無ければホームのドライブ)。
+- `put <ファイル...>`: ローカルの通常のファイル (シンボリックリンクと `.env`・`.env.*` は不可) を、基本名だけで `_remote/in/` へ送る (無ければ作る)。
+  基本名は英数字・`.`・`_`・`-` だけで、`-` で始まらず、重複しない。ほかの場所には書かない。追跡されないクロスビルドのバイナリ (`docs/artifacts/cross/<os>/`) を送るために使う。
+  macOS は `rsync -tp` (実行権限を保つ)、Windows は `scp`。相対パスは `./` を付けて渡す (`host:path` と読まれない)。
 
 #### テスト
 

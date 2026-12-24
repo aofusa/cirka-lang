@@ -25,7 +25,9 @@ case "$name" in
     for a in "$@"; do
       case "$a" in *.tar) if [ -f "$a" ]; then cp "$a" "$FAKE_DIR/sent.tar"; fi ;; esac
     done
-    case " $* " in *" -r "*) mkdir -p "${last}_remote"; echo log > "${last}_remote/x.log" ;; esac
+    case " $* " in
+      *" -r "*) mkdir -p "${last}_remote/in"; echo log > "${last}_remote/x.log"; echo big > "${last}_remote/in/big" ;;
+    esac
     ;;
   rsync)
     case "$last" in *:*) ;; *) echo log > "${last}x.log" ;; esac
@@ -328,13 +330,17 @@ fn quoting() {
         ("a b", "\"a b\""),
         ("x=y,z", "x=y,z"),
         ("C:\\x\\y", "C:\\x\\y"),
-        ("a&b", "\"a&b\""),
+        ("a;b", "\"a;b\""),
         ("", "\"\""),
     ] {
         let (code, out) = guard("rr_wq", &[arg]);
         assert_eq!((code, out.as_str()), (Some(0), want), "{arg:?}");
     }
-    for arg in ["a\"b", "a%b", "a!b", "a^b", "a\nb", "a b\\"] {
+    // `& | < > ( )` act in the outer cmd.exe even inside "...", so they are refused.
+    for arg in [
+        "a\"b", "a%b", "a!b", "a^b", "a\nb", "a b\\", "a&b", "a b&c", "x>y", "x<y", "a|b", "a(b",
+        "a)b", "(a)",
+    ] {
         assert_eq!(guard("rr_wq", &[arg]).0, Some(1), "{arg:?}");
     }
 }
@@ -463,13 +469,14 @@ fn dry_run_invokes_nothing() {
 #[test]
 fn usage_errors() {
     let sb = Sandbox::new("usage");
-    let cases: [&[&str]; 7] = [
+    let cases: [&[&str]; 8] = [
         &[],
         &["mac"],
         &["linux", "check"],
         &["mac", "frobnicate"],
         &["mac", "run"],
         &["mac", "sync", "extra"],
+        &["mac", "put"],
         &["--bogus", "mac", "check"],
     ];
     for args in cases {
@@ -497,6 +504,13 @@ fn mac_sync_sends_tracked_files_only() {
     assert!(calls[0].stdin.contains(&"mkdir -p \"$W\"".to_string()));
 
     let rsync = &calls[1];
+    assert!(calls[0].args.iter().any(|a| a == "ServerAliveInterval=30"));
+    assert!(
+        rsync
+            .args
+            .iter()
+            .any(|a| a.contains("ServerAliveInterval=30"))
+    );
     for want in ["-a", "--files-from=-", "--from0"] {
         assert!(
             rsync.args.iter().any(|a| a == want),
@@ -664,6 +678,10 @@ fn fetch_writes_only_under_the_artifacts_directory() {
         let args = &calls[0].args;
         if side == "mac" {
             assert_eq!(calls[0].name, "rsync");
+            // Remote symlinks are not kept, and the inputs of `put` are not brought back.
+            assert!(args.iter().any(|a| a == "-rt"), "{args:?}");
+            assert!(args.iter().any(|a| a == "--exclude=/in/"), "{args:?}");
+            assert!(!args.iter().any(|a| a == "-a"), "{args:?}");
             assert_eq!(args[args.len() - 2], "fake-mac-host:work/proj/_remote/");
             assert!(args[args.len() - 1].ends_with(&prefix), "{args:?}");
         } else {
@@ -703,7 +721,9 @@ fn check_changes_nothing() {
         "rustc --version",
         "clang --version",
         "git --version",
-        "bytes free",
+        "reg query",
+        "Get-Item",
+        "PSDrive.Free",
     ] {
         assert!(win.contains(tool), "{tool}: {win}");
     }
@@ -765,11 +785,153 @@ fn build_and_run_log_inside_the_work_directory() {
 
     // An argument that cmd.exe cannot be given safely is refused before anything runs.
     let sb = Sandbox::new("run_win_bad");
-    for bad in ["a\"b", "%PATH%", "a^b"] {
-        let out = sb.run(&["win", "run", "echo", bad]);
-        assert_eq!(out.status.code(), Some(1), "{bad}");
+    for bad in [
+        "a\"b", "%PATH%", "a^b", "a&b", "x>y", "a|b", "(", "a)", "a b&c", "x<y",
+    ] {
+        for cmd in [&["run", "echo"][..], &["build"]] {
+            let mut args = vec!["win"];
+            args.extend_from_slice(cmd);
+            args.push(bad);
+            let out = sb.run(&args);
+            assert_eq!(out.status.code(), Some(1), "{args:?}");
+        }
     }
     assert!(sb.calls().is_empty());
+}
+
+#[test]
+fn put_name_guard() {
+    for name in ["hello", "a.bin", "app-v1_2.exe", "x"] {
+        assert_eq!(guard("rr_put_name_problem", &[name]).0, Some(0), "{name}");
+    }
+    for name in [
+        "",
+        "-x",
+        ".env",
+        ".env.local",
+        ".env.sample",
+        "a b",
+        "a;b",
+        "a$b",
+        "a\"b",
+        "a'b",
+        "a\nb",
+        "a:b",
+        "a*b",
+    ] {
+        assert_eq!(guard("rr_put_name_problem", &[name]).0, Some(1), "{name:?}");
+    }
+}
+
+/// Untracked files to send, in a directory outside the repository.
+fn put_files(sb: &Sandbox, names: &[&str]) -> Vec<String> {
+    let dir = sb.fake.join("cross");
+    fs::create_dir_all(&dir).unwrap();
+    names
+        .iter()
+        .map(|n| {
+            fs::write(dir.join(n), "binary\n").unwrap();
+            dir.join(n).display().to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn put_copies_files_into_the_inputs_directory() {
+    let sb = Sandbox::new("put_mac");
+    let before = sb.tree();
+    let files = put_files(&sb, &["hello", "a.bin"]);
+    let out = sb.run(&["mac", "put", &files[0], &files[1]]);
+    assert!(ok(&out), "{}", text(&out.stderr));
+    let calls = sb.calls();
+    assert_eq!(names(&calls), ["ssh", "rsync"]);
+    assert!(calls[0].stdin.contains(&"W='work/proj'".to_string()));
+    assert!(
+        calls[0]
+            .stdin
+            .contains(&"mkdir -p \"$W/_remote/in\"".to_string())
+    );
+    let args = &calls[1].args;
+    let n = args.len();
+    assert_eq!(args[n - 1], "fake-mac-host:work/proj/_remote/in/");
+    assert_eq!(args[n - 3..n - 1], files[..]);
+    assert!(args.iter().any(|a| a == "-tp"), "{args:?}");
+    assert_eq!(sb.tree(), before, "nothing is written in the repository");
+
+    let sb = Sandbox::new("put_win");
+    let files = put_files(&sb, &["hello.exe"]);
+    let out = sb.run(&["win", "put", &files[0]]);
+    assert!(ok(&out), "{}", text(&out.stderr));
+    let calls = sb.calls();
+    assert_eq!(names(&calls), ["ssh", "scp"]);
+    assert_eq!(
+        calls[0].args.last().unwrap(),
+        "cmd /c \"if not exist work\\proj\\_remote\\in\\ mkdir work\\proj\\_remote\\in\""
+    );
+    let args = &calls[1].args;
+    assert_eq!(args[args.len() - 1], "fake-win-host:work/proj/_remote/in/");
+    assert_eq!(args[args.len() - 2], files[0]);
+
+    // A relative path is passed as ./path, so that it is never read as host:path.
+    let sb = Sandbox::new("put_rel");
+    put_files(&sb, &["rel.bin"]);
+    let out = sb
+        .command(&["mac", "put", "../fake/cross/rel.bin"])
+        .output()
+        .unwrap();
+    assert!(ok(&out), "{}", text(&out.stderr));
+    let calls = sb.calls();
+    let args = &calls[1].args;
+    assert_eq!(args[args.len() - 2], "./../fake/cross/rel.bin");
+
+    // A dry run prints and invokes nothing.
+    let sb = Sandbox::new("put_dry");
+    let files = put_files(&sb, &["hello"]);
+    for side in ["mac", "win"] {
+        let out = sb.run(&["--dry-run", side, "put", &files[0]]);
+        assert!(ok(&out), "{}", text(&out.stderr));
+        assert!(
+            text(&out.stdout).contains("_remote/in/"),
+            "{}",
+            text(&out.stdout)
+        );
+    }
+    assert!(sb.calls().is_empty());
+}
+
+#[test]
+fn put_refuses_what_is_not_a_plain_file() {
+    let sb = Sandbox::new("put_bad");
+    let dir = sb.fake.join("cross");
+    let good = put_files(&sb, &["good", ".env", ".env.local", "-dash", "a b", "a;b"]);
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    std::os::unix::fs::symlink("good", dir.join("link")).unwrap();
+    fs::create_dir_all(dir.join("other")).unwrap();
+    fs::write(dir.join("other/good"), "x").unwrap();
+    let path = |n: &str| dir.join(n).display().to_string();
+    for (what, args) in [
+        (".env", vec![path(".env")]),
+        (".env.*", vec![path(".env.local")]),
+        ("dash", vec![path("-dash")]),
+        ("space", vec![path("a b")]),
+        ("semicolon", vec![path("a;b")]),
+        ("directory", vec![path("sub")]),
+        ("symlink", vec![path("link")]),
+        ("missing", vec![path("missing")]),
+        ("one bad among good", vec![good[0].clone(), path(".env")]),
+        ("same base name", vec![good[0].clone(), path("other/good")]),
+    ] {
+        for side in ["mac", "win"] {
+            let mut argv: Vec<&str> = vec![side, "put"];
+            argv.extend(args.iter().map(String::as_str));
+            let out = sb.run(&argv);
+            assert_eq!(out.status.code(), Some(1), "{side}: {what}");
+        }
+    }
+    assert!(
+        sb.calls().is_empty(),
+        "nothing is invoked for a refused file"
+    );
 }
 
 #[test]

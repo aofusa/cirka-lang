@@ -22,7 +22,7 @@
 
 ## 受け入れ条件
 
-- [ ] 両ホストで check と sync が動く (利用者の環境で確認)
+- [x] 両ホストで check と sync が動く (利用者の環境で確認。2026-12-24)
 - [x] リポジトリ内に実際のホスト名・パスが含まれないことを確認 (`repository_files_name_no_host_or_path` は変数名以外の形を検査する。本物の値との照合は、コミット前の走査で行った)
 - [ ] テストを追加し `scripts/ci.sh` が通る (テストは追加した。CI の結果待ち)
 
@@ -32,5 +32,13 @@
 - 同期は追加と上書きだけ (ADR-240)。git から消したファイルが遠隔に残って困るときは、遠隔の作業ディレクトリを手で消してから `sync` し直す。
 - 遠隔のコマンドの形 (特に Windows の `cmd /c "..."` の引用と、`tar`・`scp` の相対パス) は、実際のホストでしか確かめられない。
   利用者の環境で `scripts/remote.sh <mac|win> check` → `sync` の順に実行し、その結果をここに記録する (状態は `done` にしない)。
-- 状態は、利用者の環境での確認が済むまで `in-progress` のまま。
+- 実機の結果 (2026-12-24、主セッション): `check` は両方で成功した。macOS は uname・cargo/rustc 1.99.1・Apple clang 17・git が出て、同期の前は "workdir: absent"。
+  Windows は `ver`・cargo/rustc 1.99.1・git・bsdtar 3.8.9 が出て、clang は入っていない。`sync` は両方で成功した (追跡 3902 ファイル。macOS 24 秒、Windows 59 秒)。同期のあとの `check` は "workdir: present"。
+  macOS のディスクは 95% 使用済みで、空きは約 10 GB。
+- 実機で分かったこと (ラウンド 2 で直した): 日本語の Windows では `dir` の要約に "bytes free" が出ず空きの行が消えた (PowerShell に変更)、
+  cmd.exe のメッセージは CP932 で返る (`chcp 65001` を試す。効くかは実機で確かめる)。
+- レビューの指摘 (ラウンド 2 で直した): Windows の `run`・`build` の引数が外側の cmd.exe で引用の外に出る問題 (`& | < > ( )` を拒否)、終了コードの説明、`ServerAliveInterval`、
+  macOS の `fetch` が遠隔のシンボリックリンクを持ち込む問題 (`rsync -rt`)、一時ディレクトリを INT・TERM でも消す。
+- `put <ファイル...>` を追加した (クロスビルドしたバイナリを `_remote/in/` へ送る。P2C-4 の遠隔の動作確認用)。
+- 状態は、主セッションが CI のあとに閉じるまで `in-progress` のまま。
 
