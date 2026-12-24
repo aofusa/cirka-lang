@@ -2053,6 +2053,8 @@ mod tests {
         let text = "module Main;\n\n\
             data Color { Red; Green; }\n\n\
             data Pair2(a : Type, b : Type) { MkPair2 a b; }\n\n\
+            data Two(a : Type) -> Type { MkTwo : a -> a -> Two a; }\n\n\
+            data Endo(a : Type) -> Type { MkEndo (a -> a); }\n\n\
             fn bad() -> Int { \"s\" }\n";
         let hover = |needle: &str| {
             let params = vec![("position", at(text, needle, 1))];
@@ -2063,6 +2065,25 @@ mod tests {
         assert!(red.contains("Red : Color"), "{red}");
         let pair = hover("MkPair2 a b");
         assert!(pair.contains("MkPair2 : a -> b -> Pair2 a b"), "{pair}");
+        // A written type is printed as written.
+        let two = hover("MkTwo :");
+        assert!(two.contains("MkTwo : a -> a -> Two a"), "{two}");
+        // A field of a function type is in parentheses.
+        let endo = hover("MkEndo (");
+        assert!(endo.contains("MkEndo : (a -> a) -> Endo a"), "{endo}");
+    }
+
+    #[test]
+    fn the_source_fallback_reads_a_legacy_constructor() {
+        let text = "module Main\n\ndata Handler = MkHandler String (Int -> Int)\n\nbad : Int\nbad = \"s\"\n";
+        let uri = "file:///nowhere/legacy/Main.cirka";
+        let params = vec![("position", at(text, "MkHandler", 1))];
+        let r = ask_with(&TestHost, uri, text, "textDocument/hover", params);
+        let h = hover_text(&r);
+        assert!(
+            h.contains("MkHandler : String -> (Int -> Int) -> Handler"),
+            "{h}"
+        );
     }
 
     #[test]

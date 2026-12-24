@@ -137,6 +137,10 @@ fn operand(text: &str) -> String {
 /// `a -> List a -> List a`); a constructor without fields has the data
 /// type alone.
 fn constructor_type(report: &Report, d: &rast::Data, c: &rast::Con) -> Option<String> {
+    // Generated data (extern blocks) has no declaration to read.
+    if d.origin != rast::Origin::Source {
+        return None;
+    }
     let program = report.front.program.as_ref()?;
     let mut head = program.globals.get(d.name.0 as usize)?.name.clone();
     for p in &d.params {
@@ -144,6 +148,17 @@ fn constructor_type(report: &Report, d: &rast::Data, c: &rast::Con) -> Option<St
         head.push_str(&p.name);
     }
     let name = program.globals.get(c.name.0 as usize)?.name.as_str();
+    // The span of a written constructor is its name. The dictionary of a
+    // trait and the constructor of an effect carry the span of the
+    // declaration they come from instead: they have no declaration of
+    // their own.
+    let at_name = source_text(report, c.span)?
+        .trim()
+        .trim_start_matches('(')
+        .trim_end_matches(')');
+    if at_name != name {
+        return None;
+    }
     let arrows = |fields: Vec<&str>| {
         let mut parts: Vec<String> = fields.into_iter().map(operand).collect();
         parts.push(head.clone());
@@ -156,7 +171,11 @@ fn constructor_type(report: &Report, d: &rast::Data, c: &rast::Con) -> Option<St
         }
         rast::ConBody::Sig(e) => {
             let written = source_text(report, e.span)?.trim();
-            if index::prefix_len(written, name).is_none() {
+            // The parser builds the type of `C a b;` from the fields and
+            // the constructor's name, so its span starts at the name. A
+            // written type (`C : T`) starts after the colon.
+            let from_fields = e.span.file == c.span.file && e.span.start <= c.span.start;
+            if !from_fields {
                 // The type as written (`C : T`).
                 return (!written.is_empty()).then(|| written.to_string());
             }
