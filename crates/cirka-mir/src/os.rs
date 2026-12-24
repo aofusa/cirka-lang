@@ -67,6 +67,9 @@ pub(super) struct Collector {
 struct Pipe {
     file: File,
     held: Mutex<Held>,
+    /// Its thread stops reading while the buffer holds this much
+    /// (`BUF_CAP`).
+    cap: usize,
 }
 
 #[derive(Default)]
@@ -85,18 +88,26 @@ struct Held {
 /// default), so a drain reads all that was in the pipe when it began.
 const READ_MAX: usize = 4 << 20;
 
+/// How much a collecting pipe's thread keeps for the program at most:
+/// beyond it, the pipe fills and its writers wait as on a full pipe until
+/// the program reaches a drain point, instead of the host's memory filling
+/// (natively they write to the terminal; `yes >&2` while the program
+/// reads elsewhere).
+const BUF_CAP: usize = 64 << 20;
+
 impl Pipe {
     fn lock(&self) -> MutexGuard<'_, Held> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Reads what the pipe holds now (up to `READ_MAX`) into `h`; marks
-    /// its end. Whether it read anything.
-    fn read_now(&self, h: &mut Held) -> bool {
+    /// Reads what the pipe holds now (up to `READ_MAX`, and while the
+    /// buffer holds less than `cap` unless the bytes are dropped) into
+    /// `h`; marks its end. Whether it read anything.
+    fn read_now(&self, h: &mut Held, cap: usize) -> bool {
         use std::io::{ErrorKind, Read};
         let mut chunk = [0u8; 16384];
         let mut total = 0;
-        while !h.ended && total < READ_MAX {
+        while !h.ended && total < READ_MAX && (h.dropped || h.buf.len() < cap) {
             match (&self.file).read(&mut chunk) {
                 Ok(0) => h.ended = true,
                 Ok(n) => {
@@ -119,12 +130,18 @@ impl Pipe {
 /// the program does something else (reads, writes or waits elsewhere).
 fn read_on(p: Arc<Pipe>) {
     loop {
-        {
+        let full = {
             let mut h = p.lock();
-            p.read_now(&mut h);
+            p.read_now(&mut h, p.cap);
             if h.ended {
                 return;
             }
+            !h.dropped && h.buf.len() >= p.cap
+        };
+        if full {
+            // The pipe fills meanwhile; a drain point empties the buffer.
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            continue;
         }
         // Until there is data or no writer is left (level-triggered, so
         // nothing is missed; the limit only bounds a lost wakeup).
@@ -474,6 +491,7 @@ impl Interp<'_> {
             let pipe = Arc::new(Pipe {
                 file,
                 held: Mutex::default(),
+                cap: BUF_CAP,
             });
             let p = pipe.clone();
             let reader = std::thread::Builder::new()
@@ -555,8 +573,11 @@ impl Interp<'_> {
             let err = c.err;
             let (got, ended) = {
                 let mut h = c.pipe.lock();
-                c.pipe.read_now(&mut h);
-                (std::mem::take(&mut h.buf), h.ended)
+                // The buffer first: the pipe is read past a full one.
+                let mut got = std::mem::take(&mut h.buf);
+                c.pipe.read_now(&mut h, usize::MAX);
+                got.append(&mut h.buf);
+                (got, h.ended)
             };
             if !got.is_empty() {
                 any = true;
@@ -748,7 +769,7 @@ fn reap(mut running: Vec<std::process::Child>, mut pipes: Vec<Arc<Pipe>>) {
         let mut read = false;
         pipes.retain(|p| {
             let mut h = p.lock();
-            read |= p.read_now(&mut h);
+            read |= p.read_now(&mut h, usize::MAX);
             !h.ended
         });
         running.retain_mut(|p| !matches!(p.try_wait(), Ok(Some(_)) | Err(_)));
@@ -758,5 +779,68 @@ fn reap(mut running: Vec<std::process::Child>, mut pipes: Vec<Arc<Pipe>>) {
             std::thread::sleep(pause);
             pause = (pause * 2).min(std::time::Duration::from_secs(1));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// Writes to `w` until `pipe`'s buffer holds `cap` and the writer has
+    /// waited for 300 ms in a row (or `limit` is written, or 20 s pass):
+    /// how much it wrote.
+    fn fill(w: &mut impl std::io::Write, pipe: &Pipe, cap: usize, limit: usize) -> usize {
+        let chunk = [b'y'; 4096];
+        let (start, mut since) = (Instant::now(), Instant::now());
+        let mut total = 0;
+        while total < limit && start.elapsed() < Duration::from_secs(20) {
+            match w.write(&chunk) {
+                Ok(n) => {
+                    total += n;
+                    since = Instant::now();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if since.elapsed() >= Duration::from_millis(300)
+                        && pipe.lock().buf.len() >= cap
+                    {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+        total
+    }
+
+    /// A collecting pipe's thread stops reading at the cap, so that the
+    /// writer waits as on a full pipe, and reads on once the buffer is
+    /// taken.
+    #[test]
+    fn a_full_buffer_stops_the_reading() {
+        const CAP: usize = 100_000;
+        const LIMIT: usize = 8 << 20;
+        let (r, mut w) = std::io::pipe().unwrap();
+        crate::ffi::set_nonblocking(r.as_fd(), true).unwrap();
+        crate::ffi::set_nonblocking(w.as_fd(), true).unwrap();
+        let pipe = Arc::new(Pipe {
+            file: File::from(OwnedFd::from(r)),
+            held: Mutex::default(),
+            cap: CAP,
+        });
+        let p = pipe.clone();
+        std::thread::spawn(move || read_on(p));
+        // The buffer and what the pipe holds, not all that is written.
+        let first = fill(&mut w, &pipe, CAP, LIMIT);
+        assert!((CAP..LIMIT).contains(&first), "{first}");
+        let held = std::mem::take(&mut pipe.lock().buf);
+        assert!((CAP..CAP + 16384).contains(&held.len()), "{}", held.len());
+        assert!(first >= held.len(), "{first}");
+        let again = fill(&mut w, &pipe, CAP, LIMIT);
+        assert!((1..LIMIT).contains(&again), "{again}");
+        // The thread ends at the pipe's end.
+        pipe.lock().dropped = true;
+        drop(w);
     }
 }

@@ -604,7 +604,7 @@ struct Late;
 
 impl std::io::Read for Late {
     fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        std::thread::sleep(std::time::Duration::from_secs(10));
         Ok(0)
     }
 }
