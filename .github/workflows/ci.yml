@@ -26,7 +26,9 @@
 #                            (to re-run one failing test): test names and
 #                            libtest flags, or `<cargo args> -- <libtest args>`;
 #                            e.g. `ci-shards: achc-run` and
-#                            `ci-filter: achc_run --exact`
+#                            `ci-filter: achc_run --exact`. Do not write
+#                            --nocapture: the test jobs pass it themselves
+#                            (the plan drops a filter's own)
 #
 # Without control lines every test job runs, unfiltered, and the report job
 # checks that each test function of tests/ ran in exactly one shard.
@@ -39,11 +41,19 @@
 # such as ci/run runs 6. Each branch keeps its own caches.
 #
 # Jobs: plan (reads the control lines) -> image (the Docker image, cached by
-# the hash of the Dockerfile) -> build (compiles everything; caches target/)
-# -> test (a matrix of at most 6 jobs at a time; restores target/, never
-# recompiles) -> report (totals, the check of the shards, summary). Every
-# job's log and normalized counts (scripts/test-counts.py) are uploaded as
-# artifacts for 7 days and written to the job summary.
+# the hash of the Dockerfile) -> fmt (`cargo fmt --check`; when it fails,
+# nothing else runs) -> clippy (beside the build; reads the lane's last
+# build cache, saves none) and build (compiles everything; caches target/;
+# not when only lint was selected) -> test (a matrix of at
+# most 6 jobs at a time; restores target/, never recompiles; starts only when
+# fmt, clippy and build passed) -> report (totals, the check of the shards,
+# summary). fmt and clippy are the lint of a test-mode run (FEAT-1037): in
+# bless mode lint stays a job of the test matrix after the build (it formats
+# the sources for patch-lint), and a run whose ci-shards leave lint out has
+# neither. At most 3 jobs of a run are at work at once on a lane (clippy and
+# build are 2), so two lanes stay within the 6. Every job's log and
+# normalized counts (scripts/test-counts.py) are uploaded as artifacts for 7
+# days and written to the job summary.
 name: ci
 
 on:
@@ -74,6 +84,8 @@ jobs:
       bless: ${{ steps.plan.outputs.bless }}
       full: ${{ steps.plan.outputs.full }}
       parallel: ${{ steps.plan.outputs.parallel }}
+      early: ${{ steps.plan.outputs.early }}
+      tests: ${{ steps.plan.outputs.tests }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - id: plan
@@ -112,8 +124,98 @@ jobs:
           path: ${{ runner.temp }}/image.tar.zst
           key: docker-image-v1-${{ steps.ids.outputs.uid }}-${{ hashFiles('Dockerfile') }}
 
-  build:
+  # The lint of a test-mode run, first: a formatting error ends the run here,
+  # a minute or two after the push, before anything is compiled.
+  fmt:
     needs: [plan, image]
+    if: needs.plan.outputs.early == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - id: ids
+        run: echo "uid=$(id -u)" >> "$GITHUB_OUTPUT"
+      # The image (about 7 GB) and its tarball fit in the space a runner
+      # leaves; without target/ this job frees disk only when that is short.
+      - name: Prepare the runner
+        run: |
+          avail=$(df --output=avail -BG / | tail -1 | tr -dc 0-9)
+          if [ "$avail" -lt 12 ]; then scripts/ci-host.sh free-disk; fi
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+      - name: Restore the image
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/image.tar.zst
+          key: docker-image-v1-${{ steps.ids.outputs.uid }}-${{ hashFiles('Dockerfile') }}
+          fail-on-cache-miss: true
+      - name: Load the image
+        run: scripts/ci-docker.sh load "$RUNNER_TEMP/image.tar.zst" && rm -f "$RUNNER_TEMP/image.tar.zst"
+      - name: cargo fmt --check
+        run: set -o pipefail; scripts/ci-docker.sh run scripts/ci.sh fmt 2>&1 | tee "$RUNNER_TEMP/ci-logs/fmt.log"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: logs-fmt
+          path: ${{ runner.temp }}/ci-logs
+          retention-days: 7
+
+  # Beside the build, so that a clippy error is known without waiting for it.
+  # It reads the lane's last build cache (the registry, build scripts and
+  # proc macros) and saves nothing: the repository's caches are near their
+  # 10 GB limit, and clippy of the workspace takes a minute or two anyway.
+  clippy:
+    needs: [plan, image, fmt]
+    if: ${{ !cancelled() && needs.plan.outputs.early == '1' && needs.fmt.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      # The whole history: scripts/ci-mtime.py needs the commit times.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - id: ids
+        run: echo "uid=$(id -u)" >> "$GITHUB_OUTPUT"
+      - name: Free disk space
+        run: |
+          scripts/ci-host.sh free-disk
+          mkdir -p "$HOME/.cache/cirka-ci/registry" "$RUNNER_TEMP/ci-logs"
+      - name: Restore the image
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/image.tar.zst
+          key: docker-image-v1-${{ steps.ids.outputs.uid }}-${{ hashFiles('Dockerfile') }}
+          fail-on-cache-miss: true
+      - name: Load the image
+        run: scripts/ci-docker.sh load "$RUNNER_TEMP/image.tar.zst" && rm -f "$RUNNER_TEMP/image.tar.zst"
+      - name: Restore the last build's target/ and the cargo registry
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            target
+            ~/.cache/cirka-ci/registry
+          key: target-v1-${{ steps.ids.outputs.uid }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Dockerfile') }}-${{ github.sha }}
+          restore-keys: |
+            target-v1-${{ steps.ids.outputs.uid }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Dockerfile') }}-
+      - name: Restore the file times
+        run: python3 -I scripts/ci-mtime.py
+      - name: cargo clippy
+        run: set -o pipefail; scripts/ci-docker.sh run scripts/ci.sh clippy 2>&1 | tee "$RUNNER_TEMP/ci-logs/clippy.log"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: logs-clippy
+          path: ${{ runner.temp }}/ci-logs
+          retention-days: 7
+
+  build:
+    needs: [plan, image, fmt]
+    # After fmt when it runs (a formatting error ends the run), at once when
+    # it is skipped (bless mode, or a run without lint). Not when only lint
+    # was selected: no test job needs it.
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.image.result == 'success'
+      && needs.plan.outputs.tests == '1'
+      && (needs.fmt.result == 'success' || needs.fmt.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -165,7 +267,12 @@ jobs:
 
   test:
     name: test (${{ matrix.name }})
-    needs: [plan, image, build]
+    needs: [plan, image, build, clippy]
+    # Only when the lint passed: clippy succeeded, or did not run (bless mode,
+    # or a run without lint); fmt's success is in build's.
+    if: >-
+      ${{ !cancelled() && needs.plan.outputs.tests == '1' && needs.build.result == 'success'
+      && (needs.clippy.result == 'success' || needs.clippy.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
@@ -275,8 +382,9 @@ jobs:
 
   report:
     needs: [plan, build, test]
-    # Also when a shard failed: the totals say what ran.
-    if: always() && needs.build.result == 'success'
+    # Also when a shard failed: the totals say what ran. Not when no test job
+    # ran (a lint error, or only lint selected).
+    if: always() && needs.build.result == 'success' && needs.test.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
