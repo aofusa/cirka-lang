@@ -441,7 +441,11 @@ fn vm_speed() {
         overrides.push((k.to_string(), v.to_string()));
     }
     let mut report = String::new();
-    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
     report.push_str(&format!(
         "## vm_speed\n\nprofile: {profile}, runs per mode: {runs}, times in ms (execution only, \
          the compilation to MIR is not timed; one untimed warm-up pair first; Safe and Fast alternate, the order too)\n\n"
@@ -497,7 +501,11 @@ fn vm_speed() {
                         }
                         let (ms_, mf) = (median(&safe), median(&fast));
                         let mm = |v: &[std::time::Duration]| {
-                            format!("{} / {}", ms(*v.iter().min().unwrap()), ms(*v.iter().max().unwrap()))
+                            format!(
+                                "{} / {}",
+                                ms(*v.iter().min().unwrap()),
+                                ms(*v.iter().max().unwrap())
+                            )
                         };
                         Ok(format!(
                             "| {name} | {arg} | {} | {} | {:.2} | {} | {} |\n",
@@ -541,9 +549,9 @@ fn vm_speed() {
                                         RunMode::Fast => fast.push(d),
                                         RunMode::Safe => safe.push(d),
                                     },
-                                    Ok((_, out, _)) => failed.push(format!(
-                                        "start-up program printed {out:?}"
-                                    )),
+                                    Ok((_, out, _)) => {
+                                        failed.push(format!("start-up program printed {out:?}"))
+                                    }
                                     Err(e) => failed.push(format!("start-up program: {e}")),
                                 }
                             }
