@@ -107,6 +107,7 @@
 - 対話するコマンドの試験 (FEAT-0309): `crates/cirka/tests/repl_cli.rs`・`crates/achc/tests/repl_cli.rs` は REPL の標準入力をパイプにして
   (プロンプトが出ない) 標準出力と標準エラーを比べる。`crates/cirka/tests/watch_cli.rs` は `CIRKA_WATCH_RUNS=2` で `--watch` を 2 回の実行で
   止め、出力の行を待ってからファイルを書き換える。どの待ちも 60 秒で打ち切り、残ったプロセスは止める (壊れたループが CI を止めない)。
+  標準入力を流し込む試験は `cirka_testkit::run_with_stdin_timeout` で、動いている間に入力を書く試験とウォッチの試験は自分の待ちで、それぞれ打ち切る。
 - CirkaLang のテストは版ごとのディレクトリに置き、古い版のテストも原則として通し続ける。
   版の変更で意図的に壊す場合は、リリースチケットと CHANGELOG に記録してテストを更新する。
 

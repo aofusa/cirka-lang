@@ -5,9 +5,9 @@ use std::process::ExitCode;
 const USAGE: &str =
     "usage: achc <build|run|check> [options] FILE.hs | FILE.chs | DIR (with achc.toml) | FILE.core
        achc bindgen [options] HEADER.h [-o FILE.hs] (Haskell FFI imports for a C header)
-       achc repl [--interp[=fast|safe]] [-O0|-O1|-O2] [--NAME=VALUE] [FILE.hs] (reads
-       declarations, expressions and commands such as :type, :load and :quit on stdin;
-       :help lists the commands)
+       achc repl [--interp[=fast|safe]] [-O0|-O1|-O2|-O3|--release] [--time-passes]
+       [--error-format=human|json] [--NAME=VALUE] [FILE.hs] (reads declarations, expressions and
+       commands such as :type, :load and :quit on stdin; :help lists the commands)
   --dump=rn,tc also writes the renamed main module and the typed program
   --time-passes prints how long each stage takes
   --error-format=human|json writes the diagnostics as text (default) or as JSON lines on stderr

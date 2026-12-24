@@ -95,3 +95,22 @@ FEAT-1035 のバイトコード VM を `cirka` と `achc` から使い、ビル�
 - 試験: `crates/cirka/tests/repl_cli.rs` (定義・評価・置き換え・`:type`・`:load`/`:reload`・`:stats`・不正な入力・終わり・ブロックと `:check`・使い方の誤り)、
   `crates/achc/tests/repl_cli.rs`、`crates/cirka/tests/watch_cli.rs` (`run` と `test` の再実行・誤りの後も続くこと・使い方の誤り)、ドライバの単体テスト
   (入力の終わり・コマンドの解析・位置の対応・オプション・監視の回数と変更の検出)。作業内容の REPL と監視・受け入れ条件の 3 番目は CI が通ってから印を付ける。
+
+### P2A-I3 第 2 ラウンド (レビューの指摘)
+
+- 第 1 ラウンドは CI が通った (REPL の試験 cirka 11・achc 2、監視 4、ドライバの単体テスト)。独立のレビューの重大 1・軽微 11 などを直した。
+- 重大: `test "…" { … }`・`tests { … }` の入力は検査されずに残り、後の `:check`・`:verify` を壊した。定義・import・`:load`・`:reload` はソースのテストも検査してから足す
+  (`SourceTests::Check`。実行する式は今までどおり)。試験: 壊れた `test` は診断つきで拒否され、後の `:check` が通る。
+- `panic = "abort"` なので `catch_unwind` は何も捕まえない。回復のコード (`catch_unwind`・`ice`・終了コード 101) を消し、ICE はパニックフックが報告してプロセスが終わると
+  01-architecture.md §5 と ADR-217 に書いた。
+- 待ちの上限: `cirka_testkit::run_with_stdin_timeout` (60 秒で殺して失敗) を REPL の試験と `watch_needs_interp` に使う。
+- aCHC の入力の分類: `read "5" :: Int` のような式を宣言にしない (`::` の前が名前の並びだけのとき宣言)。中置の定義は演算子の名前で数える。
+  `it`・`main` は両言語で定義を拒否する (メッセージと文書)。セッションの定義は読んだファイルと Prelude の同じ名前を隠す (`import … hiding (…)` を生成)。
+- 1 つの入力が定義する名前は全部数え、重なる入力を入力ごと置き換える。置き換えでほかの名前が消えるときは `note`。
+- `Show` のない値は探りの変数を強制してから `<value> : T` (aCHC は `seq`、CirkaLang は `-O0`)。
+- 足りなかった試験: `Show` のない値、`:verify`・`:help`、`:reload` (読んだファイルなし・壊れた新しいテキスト)、`:load` が定義を捨てること、legacy のファイル、
+  `FILE` の引数、JSON の診断、終わっていない入力。achc は `:check`・`:stats`・`:reload`・`let` の誤り・構文の誤り・中置の定義・隠すこと。
+  `--watch` は読んだモジュール・JSON の区切り・パッケージのディレクトリ・`achc run --watch`。
+- 低・nit: 監視は前の実行のファイルをフロントエンドの前に記録する (見つからなかったモジュールは見ない。文書に書いた)。`let x = e` の型が文字列として読めないときは入力への誤り。
+  `--runtime=` など `build` のオプションは `repl` の使い方の誤り (2)。知らない `--NAME=VALUE` は `run` と同じくフロントエンドの誤り (1) のまま。
+  USAGE と文書に `-O3`・`--release`・`--time-passes` を追加。試験の名前 `every_interp_mode_is_accepted`。
