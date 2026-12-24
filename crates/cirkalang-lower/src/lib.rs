@@ -949,12 +949,7 @@ impl<'a> Lower<'a> {
                     else {
                         continue;
                     };
-                    // The alternative extends and refines `cx` itself, which
-                    // is put back after it (`restore`): no copy per
-                    // alternative.
-                    let base = cx.env.len();
-                    let mut saved = Vec::new();
-                    let bcx = &mut *cx;
+                    let mut bcx = cx.clone();
                     let (cname, runtime, ftys, data) = {
                         let cs = self.cons.borrow();
                         let i = &cs[con];
@@ -978,16 +973,15 @@ impl<'a> Lower<'a> {
                             fi += 1;
                             let id = self.id(x);
                             binders.push(c::Binder::new(id.clone(), c::Mult::Many, t.clone()));
-                            let l = self.push(bcx, &fv, None, None, Some((id, t)));
+                            let l = self.push(&mut bcx, &fv, None, None, Some((id, t)));
                             fvars.push(Val::var(l));
                         } else {
-                            let l = self.push(bcx, &fv, None, None, None);
+                            let l = self.push(&mut bcx, &fv, None, None, None);
                             fvars.push(Val::var(l));
                         }
                     }
-                    self.refine(bcx, refine, sl, args, *con, fvars, &mut saved);
-                    let (be, _) = self.expr(bcx, body, Some(&res));
-                    self.restore(cx, base, saved);
+                    self.refine(&mut bcx, refine, sl, args, *con, fvars);
+                    let (be, _) = self.expr(&mut bcx, body, Some(&res));
                     alts.push(c::Alt {
                         con: c::AltCon::Con(cname, binders),
                         rhs: be,
@@ -1006,9 +1000,6 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// Refines the context of a case alternative; the values it replaces
-    /// go to `saved` (for [`Lower::restore`]).
-    #[allow(clippy::too_many_arguments)]
     fn refine(
         &self,
         bcx: &mut Cx,
@@ -1017,12 +1008,11 @@ impl<'a> Lower<'a> {
         args: &[(Val, Icit)],
         con: GName,
         fvars: Vec<Val>,
-        saved: &mut Vec<(usize, Val)>,
     ) {
         for (ix, t) in refine {
             let l = bcx.lvl() - 1 - ix;
             let v = self.ev().eval(&bcx.env, t);
-            saved.push((l as usize, std::mem::replace(&mut bcx.env[l as usize], v)));
+            bcx.env[l as usize] = v;
         }
         let np = match self.p.get(con) {
             Global::Con { nparams, .. } => *nparams,
@@ -1030,26 +1020,7 @@ impl<'a> Lower<'a> {
         };
         let mut cargs: Vec<Val> = args.iter().take(np).map(|a| a.0.clone()).collect();
         cargs.extend(fvars);
-        saved.push((
-            sl as usize,
-            std::mem::replace(&mut bcx.env[sl as usize], Val::Con(con, cargs)),
-        ));
-    }
-
-    /// Puts the context of a case alternative back as it was before it:
-    /// the entries pushed after the first `base` are dropped, and the
-    /// refined entries below get their old values back (in reverse order,
-    /// so an entry refined twice gets its first value).
-    fn restore(&self, cx: &mut Cx, base: usize, saved: Vec<(usize, Val)>) {
-        cx.env.truncate(base);
-        cx.tys.truncate(base);
-        cx.tvs.truncate(base);
-        cx.vars.truncate(base);
-        for (i, v) in saved.into_iter().rev() {
-            if i < base {
-                cx.env[i] = v;
-            }
-        }
+        bcx.env[sl as usize] = Val::Con(con, cargs);
     }
 
     fn erased_case(
@@ -1068,23 +1039,19 @@ impl<'a> Lower<'a> {
                     refine,
                     body,
                 } => {
-                    let base = cx.env.len();
-                    let mut saved = Vec::new();
-                    let bcx = &mut *cx;
+                    let mut bcx = cx.clone();
                     let mut fvars = Vec::new();
                     for (_, _, fty) in fields {
                         let fv = self.ev().eval(&bcx.env, fty);
-                        let l = self.push(bcx, &fv, None, None, None);
+                        let l = self.push(&mut bcx, &fv, None, None, None);
                         fvars.push(Val::var(l));
                     }
                     let args = match sty {
                         Val::Data(_, a) => a.clone(),
                         _ => Vec::new(),
                     };
-                    self.refine(bcx, refine, sl, &args, *con, fvars, &mut saved);
-                    let r = self.expr(bcx, body, Some(res));
-                    self.restore(cx, base, saved);
-                    return r;
+                    self.refine(&mut bcx, refine, sl, &args, *con, fvars);
+                    return self.expr(&mut bcx, body, Some(res));
                 }
                 Alt::Lit { body, .. } => return self.expr(cx, body, Some(res)),
             }
@@ -1110,11 +1077,9 @@ impl<'a> Lower<'a> {
         let mut branches = Vec::new();
         for alt in &k.alts {
             if let Alt::Lit { lit, body } = alt {
-                // `expr` leaves `cx` as it found it: only the refined entry
-                // is put back (no copy of the context per alternative).
-                let old = std::mem::replace(&mut cx.env[sl as usize], Val::Lit(lit.clone()));
-                let (be, _) = self.expr(cx, body, Some(res));
-                cx.env[sl as usize] = old;
+                let mut bcx = cx.clone();
+                bcx.env[sl as usize] = Val::Lit(lit.clone());
+                let (be, _) = self.expr(&mut bcx, body, Some(res));
                 branches.push((lit.clone(), be));
             }
         }
