@@ -14,7 +14,9 @@ has no redistributable package. The delay-load table is read too.
 
 macos: DIR/cirka and DIR/achc are Mach-O executables: a fat file with an
 x86_64 and an arm64 slice (universal2, the default), or one 64-bit slice of
-the architecture given.
+the architecture given. Every arm64 slice must carry a code signature (an
+LC_CODE_SIGNATURE load command; the linker signs ad hoc): arm64 macOS kills
+unsigned code when it starts. The x86_64 slices need none.
 
 Both: DIR/rt/<triple>/ (the runtime, built only with --runtime) holds an
 archive that is not empty (`!<arch>`).
@@ -47,6 +49,8 @@ FAT_MAGIC_64 = 0xCAFEBABF
 CPU_X86_64 = 0x01000007
 CPU_ARM64 = 0x0100000C
 MH_EXECUTE = 2
+LC_CODE_SIGNATURE = 0x1D
+MAX_LOAD_COMMANDS = 4096
 CPU_NAMES = {CPU_X86_64: "x86_64", CPU_ARM64: "arm64"}
 ARCH_CPUS = {
     "universal2": {CPU_X86_64, CPU_ARM64},
@@ -155,10 +159,31 @@ def check_pe(path):
 
 
 def macho_slice(data, off):
-    """(cputype, filetype) of the 64-bit Mach-O header at `off`."""
+    """(cputype, filetype, whether it has LC_CODE_SIGNATURE) of the 64-bit
+    Mach-O header at `off`. The load commands are walked within the sizes
+    the header gives, and within the file."""
     if u32(data, off) != MACH_MAGIC_64:
         raise Bad(f"slice at {off:#x} is not a 64-bit Mach-O (magic {u32(data, off):#x})")
-    return u32(data, off + 4), u32(data, off + 12)
+    ncmds = u32(data, off + 16)
+    sizeofcmds = u32(data, off + 20)
+    if ncmds > MAX_LOAD_COMMANDS:
+        raise Bad(f"slice at {off:#x} has {ncmds} load commands")
+    pos = off + 32
+    end = pos + sizeofcmds
+    if end > len(data):
+        raise Bad(f"slice at {off:#x}: the load commands end after the file")
+    signed = False
+    for _ in range(ncmds):
+        if pos + 8 > end:
+            raise Bad(f"slice at {off:#x}: the load commands are cut short")
+        cmd = u32(data, pos)
+        size = u32(data, pos + 4)
+        if size < 8 or pos + size > end:
+            raise Bad(f"slice at {off:#x}: a load command of size {size} at {pos:#x}")
+        if cmd == LC_CODE_SIGNATURE:
+            signed = True
+        pos += size
+    return u32(data, off + 4), u32(data, off + 12), signed
 
 
 def check_macho(path, arch):
@@ -181,35 +206,43 @@ def check_macho(path, arch):
             else:
                 off = u32(data, e + 8, ">")
             slices.append((cpu, macho_slice(data, off)))
-        for cpu, (inner, _) in slices:
+        for cpu, (inner, _, _) in slices:
             if cpu != inner:
                 raise Bad(f"fat entry for cpu {cpu:#x} holds a slice for cpu {inner:#x}")
-        kinds = [(cpu, ftype) for cpu, (_, ftype) in slices]
+        kinds = [(cpu, ftype, signed) for cpu, (_, ftype, signed) in slices]
     elif u32(data, 0) == MACH_MAGIC_64:
         kinds = [macho_slice(data, 0)]
     else:
         raise Bad(f"not a Mach-O file (magic {u32(data, 0):#x})")
-    cpus = {c for c, _ in kinds}
+    cpus = {c for c, _, _ in kinds}
     want = ARCH_CPUS[arch]
     if cpus != want:
         have = ", ".join(sorted(CPU_NAMES.get(c, hex(c)) for c in cpus))
         need = ", ".join(sorted(CPU_NAMES[c] for c in want))
         raise Bad(f"architectures {have}, expected {need} ({arch})")
-    for cpu, ftype in kinds:
+    for cpu, ftype, signed in kinds:
         if ftype != MH_EXECUTE:
             raise Bad(f"{CPU_NAMES.get(cpu, hex(cpu))} slice has file type {ftype}, expected {MH_EXECUTE} (executable)")
+        if cpu == CPU_ARM64 and not signed:
+            raise Bad("the arm64 slice has no code signature (LC_CODE_SIGNATURE): arm64 macOS does not run unsigned code")
     shape = "fat" if magic_be in (FAT_MAGIC, FAT_MAGIC_64) else "thin"
-    return f"Mach-O {shape} executable: " + ", ".join(sorted(CPU_NAMES[c] for c in cpus))
+    sig = ", arm64 signed" if CPU_ARM64 in cpus else ""
+    return f"Mach-O {shape} executable: " + ", ".join(sorted(CPU_NAMES[c] for c in cpus)) + sig
 
 
 def check_archives(root):
     """The runtime archives under root/rt (when there are any)."""
     results = []
     rt = os.path.join(root, "rt")
-    if not os.path.isdir(rt):
+    if not os.path.lexists(rt):
         return results
+    if not os.path.isdir(rt):
+        return [(rt, "not a directory (expected rt/<triple>/)", None)]
     for triple in sorted(os.listdir(rt)):
         d = os.path.join(rt, triple)
+        if not os.path.isdir(d):
+            results.append((d, "not a directory (expected rt/<triple>/)", None))
+            continue
         for name in sorted(os.listdir(d)):
             path = os.path.join(d, name)
             try:

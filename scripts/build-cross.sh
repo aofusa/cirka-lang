@@ -65,6 +65,11 @@ case "$os" in
     macos) files=(cirka achc) ;;
 esac
 
+# The Rust version is written once, in rust-toolchain.toml; the Dockerfiles
+# install it, pin it and check it (ARG RUST_CHANNEL).
+channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
+[ -n "$channel" ] || { echo "build-cross: no channel in rust-toolchain.toml" >&2; exit 1; }
+
 export DOCKER_BUILDKIT=1
 tag="cirka-cross-$os:$$"
 cid=""
@@ -80,18 +85,21 @@ echo "==> docker build docker/Dockerfile.$os (target artifact)"
 docker build \
     -f "docker/Dockerfile.$os" \
     --target artifact \
+    --build-arg "RUST_CHANNEL=$channel" \
     --build-arg "BUILD_RUNTIME=$runtime" \
     -t "$tag" \
     "$root"
 
 # The files of an older run are replaced, not mixed with the new ones. Only
-# the files this script makes are removed: DIR may be a directory of the
-# user's.
+# the files this script is about to write are removed (`rt/` only with
+# --runtime): DIR may be a directory of the user's.
 mkdir -p "$out"
 for f in "${files[@]}"; do
     rm -f "${out:?}/$f"
 done
-rm -rf "${out:?}/rt"
+if [ "$runtime" = 1 ]; then
+    rm -rf "${out:?}/rt"
+fi
 cid="$(docker create "$tag")"
 for f in "${files[@]}"; do
     docker cp "$cid:/$f" "$out/$f"

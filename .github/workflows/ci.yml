@@ -433,11 +433,15 @@ jobs:
           set -o pipefail
           python3 -I scripts/check-cross-artifacts.py "$TARGET_OS" "$RUNNER_TEMP/cross/$TARGET_OS" \
             2>&1 | tee "$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log"
+      # Also when the check fails: its FAIL lines are what the summary is for.
+      - name: Summary
+        if: always()
+        run: |
           {
             echo "### cross ($TARGET_OS)"
             echo '```'
-            cat "$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log"
-            ls -l "$RUNNER_TEMP/cross/$TARGET_OS"
+            cat "$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log" 2>/dev/null || true
+            ls -l "$RUNNER_TEMP/cross/$TARGET_OS" 2>/dev/null || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

@@ -24,8 +24,10 @@ Dockerfile (FEAT-0053、FEAT-0054、ADR-252)。開発用コンテナ (`compose.y
 
 - ベースイメージは `messense/cargo-xwin`・`messense/cargo-zigbuild` で、ダイジェストで固定している (利用者の veil-proxy と同じ)。更新するときは両方の Dockerfile と `tests/cross_build.rs` が見る固定 (`@sha256:` の 64 桁) を直す。
 - ステージは `tool-builder` → `cacher` → `builder` → `artifact` (`FROM scratch`)。`cacher` は Microsoft の CRT・Windows SDK (Windows) と zig のキャッシュ (macOS) を取得する。ソースの変更ではやり直さない。
-- ビルドの引数 `BUILD_RUNTIME` (既定 0) を 1 にすると、ランタイム (`cirka_rt.lib`・`libcirka_rt.a`) も作る。ランタイムの移植が終わるまで無効にしておく。
-- Rust のバージョンは `rust-toolchain.toml` から読む。コンテキストは `.dockerignore` (`target/`・`_build/`・`docs/artifacts/`・`.env`・`.git/` を除く)。
+- ビルドの引数 `BUILD_RUNTIME` (既定 0) を 1 にすると、ランタイム (`cirka_rt.lib`・`libcirka_rt.a`) も作る。**ランタイムは、移植 (FEAT-0053・FEAT-0054、P2C-2 の 2 回目) が入るまで、CI でもビルドも検査もしない** (`--runtime` を付けない)。
+- Rust のバージョンは `rust-toolchain.toml` から読む。`scripts/build-cross.sh` が `RUST_CHANNEL` として渡し、Dockerfile がそれを入れて `RUSTUP_TOOLCHAIN` に固定し、`rustc --version` が違えばビルドを失敗させる (ベースイメージの環境変数で別のコンパイラが使われないように)。
+- Windows のリンクは `/ignore:4099` を付ける (CRT のライブラリに PDB がなく、`lld-link` が LNK4099 を大量に出して本物の警告を埋めるため)。
+- 成果物の検査 (`scripts/check-cross-artifacts.py`): macOS の arm64 のスライスにはコード署名 (`LC_CODE_SIGNATURE`) が要る。コンテキストは `.dockerignore` (`target/`・`_build/`・`docs/artifacts/`・`.env`・`.git/` を除く)。
 - Docker のあるホストで動かす (開発用コンテナの中ではない)。出力は `docs/artifacts/cross/<os>/` (git 管理外)。
 - CI では `ci-cross:` の制御行があるときだけ動く ([10-testing.md](../docs/design/10-testing.md) §6.2)。
 - 詳細とライセンス (Microsoft の CRT・SDK、Apple の SDK) は [15-gpu-and-remote.md](../docs/design/15-gpu-and-remote.md) §3.2。

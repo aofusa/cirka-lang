@@ -10,10 +10,10 @@
 #
 # Stages, as in the Dockerfiles of veil-proxy:
 #   tool-builder  cargo-xwin, the Rust toolchain of rust-toolchain.toml with
-#                 the Windows target
+#                 the Windows target (pinned and asserted, see below)
 #   cacher        builds a stub crate once, which downloads Microsoft's CRT
 #                 and Windows SDK (about 1 GB) into /xwin-cache. The layer
-#                 depends on this file and rust-toolchain.toml only, so a
+#                 depends on this file and the Rust channel only, so a
 #                 change of the sources does not download them again
 #   builder       builds cirka.exe and achc.exe (and, when asked, the runtime)
 #   artifact      FROM scratch: /cirka.exe /achc.exe [/rt/<triple>/cirka_rt.lib]
@@ -39,18 +39,27 @@ FROM messense/cargo-xwin:latest@sha256:9856b895265d4966f212228ba64802cf89337e2a2
 
 WORKDIR /app
 
-# The toolchain and target of the repository: the channel is read from
-# rust-toolchain.toml, so that there is one place to change it. rustup does
-# not install a pinned toolchain by itself (rustup 1.28 and later).
-COPY rust-toolchain.toml /tmp/rust-toolchain.toml
-RUN channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' /tmp/rust-toolchain.toml)" \
-    && test -n "${channel}" \
-    && rustup toolchain install "${channel}" --profile minimal --target x86_64-pc-windows-msvc \
-    && rm /tmp/rust-toolchain.toml
+# The toolchain of the repository. The channel is the one of
+# rust-toolchain.toml, which scripts/build-cross.sh reads and passes, so that
+# there is one place to change it. rustup does not install a pinned toolchain
+# by itself (rustup 1.28 and later). RUSTUP_TOOLCHAIN is set to it: an
+# environment variable of the base image would otherwise override the file
+# and build with another compiler. The build fails unless `rustc` is the
+# pinned version.
+ARG RUST_CHANNEL=
+RUN test -n "${RUST_CHANNEL}" \
+    || { echo "pass --build-arg RUST_CHANNEL=<channel of rust-toolchain.toml> (scripts/build-cross.sh does)" >&2; exit 1; } \
+    && rustup toolchain install "${RUST_CHANNEL}" --profile minimal --target x86_64-pc-windows-msvc
+ENV RUSTUP_TOOLCHAIN=${RUST_CHANNEL}
+RUN rustc --version | grep -q "^rustc ${RUST_CHANNEL} " \
+    || { echo "rustc is not ${RUST_CHANNEL}: $(rustc --version)" >&2; exit 1; }
 
 # cargo-xwin adds this variable to its own flags (as in veil-proxy).
+# /ignore:4099: lld-link warns LNK4099 for every object of the CRT libraries
+# ("Cannot use debug info for libcmt.lib(...)"), because they ship without
+# their PDB files; the block of warnings buries real ones.
 ENV XWIN_CACHE_DIR=/xwin-cache \
-    CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static" \
+    CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/ignore:4099" \
     CARGO_INCREMENTAL=0
 
 # ==========================================
@@ -59,7 +68,6 @@ ENV XWIN_CACHE_DIR=/xwin-cache \
 FROM tool-builder AS cacher
 
 WORKDIR /stub
-COPY rust-toolchain.toml /stub/rust-toolchain.toml
 RUN cargo init --name stub --vcs none . \
     && cargo xwin build --release --target x86_64-pc-windows-msvc \
     && mkdir -p /xwin-cache
@@ -75,6 +83,8 @@ FROM tool-builder AS builder
 # (scripts/build-cross.sh windows --runtime) when the port is merged. The
 # flags of the runtime are the ones of scripts/build-runtime.sh for the
 # target; set RUNTIME_RUSTFLAGS to them (empty: the target's flags above).
+# RUSTFLAGS replaces the target's flags above (+crt-static, /ignore:4099):
+# harmless for a staticlib, which is not linked here.
 ARG BUILD_RUNTIME=0
 ARG RUNTIME_RUSTFLAGS=""
 

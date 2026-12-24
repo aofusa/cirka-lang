@@ -21,14 +21,31 @@ fn read(rel: &str) -> String {
     std::fs::read_to_string(root().join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
 }
 
-/// A fresh, empty directory for one use (the tests run in parallel).
-fn fresh(name: &str) -> PathBuf {
+/// A fresh, empty directory for one use (the tests run in parallel), which
+/// is removed when the guard is dropped.
+struct Tmp(PathBuf);
+
+impl std::ops::Deref for Tmp {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fresh(name: &str) -> Tmp {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let d = std::env::temp_dir().join(format!("cirka-cross-{name}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d
+    Tmp(d)
 }
 
 // ---- the Dockerfiles ----
@@ -88,6 +105,9 @@ fn dockerfiles_have_the_stages_and_pins() {
 fn the_windows_build_links_the_c_runtime_statically() {
     let text = read("docker/Dockerfile.windows");
     assert!(text.contains("target-feature=+crt-static"));
+    // The CRT libraries ship without PDBs: LNK4099 for each would bury the
+    // real warnings.
+    assert!(text.contains("link-arg=/ignore:4099"));
     assert!(text.contains("x86_64-pc-windows-msvc"));
     assert!(text.contains("cargo xwin build"));
     assert!(text.contains("COPY --from=cacher /xwin-cache /xwin-cache"));
@@ -102,10 +122,12 @@ fn the_macos_build_is_universal2() {
     assert!(text.contains("cargo zigbuild"));
 }
 
-/// The Rust version is not written twice: the Dockerfiles read the channel
-/// of rust-toolchain.toml.
+/// The Rust version is not written twice: `build-cross.sh` reads the
+/// channel of rust-toolchain.toml and passes it, the Dockerfiles install it,
+/// pin it with `RUSTUP_TOOLCHAIN` (a variable of the base image would
+/// override the file) and fail unless `rustc` is that version.
 #[test]
-fn the_dockerfiles_take_the_rust_version_from_the_toolchain_file() {
+fn the_toolchain_is_pinned_and_asserted_from_the_toolchain_file() {
     let toolchain = read("rust-toolchain.toml");
     let channel = toolchain
         .lines()
@@ -113,10 +135,21 @@ fn the_dockerfiles_take_the_rust_version_from_the_toolchain_file() {
         .and_then(|l| l.split('"').nth(1))
         .expect("a channel in rust-toolchain.toml")
         .to_string();
+    let script = read("scripts/build-cross.sh");
+    assert!(script.contains("rust-toolchain.toml"));
+    assert!(script.contains(r#"--build-arg "RUST_CHANNEL=$channel""#));
     for file in ["docker/Dockerfile.windows", "docker/Dockerfile.macos"] {
         let text = read(file);
-        assert!(text.contains("COPY rust-toolchain.toml"), "{file}");
-        assert!(text.contains("rustup toolchain install"), "{file}");
+        assert!(text.contains("ARG RUST_CHANNEL="), "{file}");
+        assert!(
+            text.contains("rustup toolchain install \"${RUST_CHANNEL}\""),
+            "{file}"
+        );
+        assert!(
+            text.contains("ENV RUSTUP_TOOLCHAIN=${RUST_CHANNEL}"),
+            "{file}"
+        );
+        assert!(text.contains("rustc --version | grep -q"), "{file}");
         let code: String = text
             .lines()
             .filter(|l| !l.trim_start().starts_with('#'))
@@ -150,7 +183,7 @@ struct Run {
 /// Runs `scripts/build-cross.sh <args>` with a `docker` that logs its
 /// arguments, answers `create` with an id and makes the files `cp` copies.
 /// `fail_build` makes `docker build` fail.
-fn build_cross(name: &str, args: &[&str], fail_build: bool) -> (Run, PathBuf) {
+fn build_cross(name: &str, args: &[&str], fail_build: bool) -> Run {
     let dir = fresh(name);
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -193,14 +226,11 @@ esac
         .lines()
         .map(str::to_string)
         .collect();
-    (
-        Run {
-            code: out.status.code().unwrap_or(-1),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-            calls,
-        },
-        dir,
-    )
+    Run {
+        code: out.status.code().unwrap_or(-1),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        calls,
+    }
 }
 
 fn first_word(call: &str) -> &str {
@@ -213,8 +243,9 @@ fn build_cross_builds_copies_and_removes_its_own_image() {
         ("windows", ["cirka.exe", "achc.exe"]),
         ("macos", ["cirka", "achc"]),
     ] {
-        let out = fresh(&format!("run-{os}")).join("out");
-        let (run, _) = build_cross(
+        let tmp = fresh(&format!("run-{os}"));
+        let out = tmp.join("out");
+        let run = build_cross(
             &format!("script-{os}"),
             &[os, "--out", out.to_str().unwrap()],
             false,
@@ -234,6 +265,7 @@ fn build_cross_builds_copies_and_removes_its_own_image() {
         );
         assert!(build.contains("--target artifact"), "{build}");
         assert!(build.contains("--build-arg BUILD_RUNTIME=0"), "{build}");
+        assert!(build.contains("--build-arg RUST_CHANNEL="), "{build}");
         let tag = build
             .split_whitespace()
             .skip_while(|w| *w != "-t")
@@ -268,8 +300,9 @@ fn build_cross_defaults_to_the_ignored_artifacts_directory() {
 
 #[test]
 fn build_cross_runtime_passes_the_argument_and_copies_the_archives() {
-    let out = fresh("runtime-out").join("out");
-    let (run, _) = build_cross(
+    let tmp = fresh("runtime-out");
+    let out = tmp.join("out");
+    let run = build_cross(
         "script-rt",
         &["macos", "--runtime", "--out", out.to_str().unwrap()],
         false,
@@ -288,13 +321,53 @@ fn build_cross_runtime_passes_the_argument_and_copies_the_archives() {
     assert!(out.join("rt").is_dir());
 }
 
+/// Only what the script writes is replaced: an `rt/` of the user's in DIR
+/// stays without `--runtime`, and the old files of the same names go.
+#[test]
+fn build_cross_deletes_only_what_it_writes() {
+    let tmp = fresh("keep-out");
+    let out = tmp.join("out");
+    std::fs::create_dir_all(out.join("rt")).unwrap();
+    std::fs::write(out.join("rt/mine.txt"), "mine").unwrap();
+    std::fs::write(out.join("notes.txt"), "mine").unwrap();
+    std::fs::write(out.join("cirka"), "old").unwrap();
+    let run = build_cross(
+        "script-keep",
+        &["macos", "--out", out.to_str().unwrap()],
+        false,
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        std::fs::read_to_string(out.join("rt/mine.txt")).unwrap(),
+        "mine"
+    );
+    assert_eq!(
+        std::fs::read_to_string(out.join("notes.txt")).unwrap(),
+        "mine"
+    );
+    assert_eq!(
+        std::fs::read_to_string(out.join("cirka")).unwrap(),
+        "x",
+        "replaced"
+    );
+    // With --runtime the `rt/` is the script's to replace.
+    let run = build_cross(
+        "script-keep-rt",
+        &["macos", "--runtime", "--out", out.to_str().unwrap()],
+        false,
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(!out.join("rt/mine.txt").exists());
+}
+
 /// A failed build leaves no image behind and never copies anything; and
 /// nothing but this run's container and tag is removed (the fake docker
 /// refuses any other command).
 #[test]
 fn build_cross_cleans_up_after_a_failed_build() {
-    let out = fresh("fail-out").join("out");
-    let (run, _) = build_cross(
+    let tmp = fresh("fail-out");
+    let out = tmp.join("out");
+    let run = build_cross(
         "script-fail",
         &["windows", "--out", out.to_str().unwrap()],
         true,
@@ -314,7 +387,7 @@ fn build_cross_refuses_bad_arguments_without_calling_docker() {
         &["windows", "--bogus"],
         &["windows", "--out"],
     ] {
-        let (run, _) = build_cross("script-bad", args, false);
+        let run = build_cross("script-bad", args, false);
         assert_eq!(run.code, 2, "{args:?}: {}", run.stderr);
         assert!(run.calls.is_empty(), "{args:?}: {:?}", run.calls);
         assert!(run.stderr.contains("usage"), "{args:?}: {}", run.stderr);
@@ -492,15 +565,23 @@ const CPU_X86_64: u32 = 0x0100_0007;
 const CPU_ARM64: u32 = 0x0100_000C;
 
 /// A 64-bit Mach-O header of `ftype` (2: executable) for each cpu, in a
-/// fat file when `fat`.
-fn macho(cpus: &[u32], fat: bool, ftype: u32) -> Vec<u8> {
+/// fat file when `fat`. An arm64 slice has an `LC_CODE_SIGNATURE` load
+/// command when `signed` (the other slices never do: x86_64 needs none).
+fn macho(cpus: &[u32], fat: bool, ftype: u32, signed: bool) -> Vec<u8> {
     let thin = |v: &mut [u8], at: usize, cpu: u32| {
         put32(v, at, 0xFEED_FACF);
         put32(v, at + 4, cpu);
         put32(v, at + 12, ftype);
+        if signed && cpu == CPU_ARM64 {
+            // One load command of 16 bytes after the 32-byte header.
+            put32(v, at + 16, 1);
+            put32(v, at + 20, 16);
+            put32(v, at + 32, 0x1D);
+            put32(v, at + 36, 16);
+        }
     };
     if !fat {
-        let mut v = vec![0u8; 32];
+        let mut v = vec![0u8; 48];
         thin(&mut v, 0, cpus[0]);
         return v;
     }
@@ -595,7 +676,7 @@ fn the_checker_rejects_the_wrong_machine_subsystem_and_c_runtime_dlls() {
 #[test]
 fn the_checker_reads_the_architectures_of_a_mach_o_file() {
     let d = fresh("macho");
-    let fat = macho(&[CPU_X86_64, CPU_ARM64], true, 2);
+    let fat = macho(&[CPU_X86_64, CPU_ARM64], true, 2, true);
     write_all(&d, &[("cirka", fat.clone()), ("achc", fat)]);
     let (code, out) = check("macos", &d, &[]);
     assert_eq!(code, 0, "{out}");
@@ -605,7 +686,7 @@ fn the_checker_reads_the_architectures_of_a_mach_o_file() {
     );
     // Universal2 is the default: a thin arm64 file is not it, but it is the
     // thin file that `--arch aarch64` asks for.
-    let thin = macho(&[CPU_ARM64], false, 2);
+    let thin = macho(&[CPU_ARM64], false, 2, true);
     write_all(&d, &[("cirka", thin.clone()), ("achc", thin)]);
     let (code, out) = check("macos", &d, &[]);
     assert_eq!(code, 1, "{out}");
@@ -618,8 +699,8 @@ fn the_checker_reads_the_architectures_of_a_mach_o_file() {
     write_all(
         &d,
         &[
-            ("cirka", macho(&[CPU_ARM64], true, 2)),
-            ("achc", macho(&[CPU_X86_64, CPU_ARM64], true, 6)),
+            ("cirka", macho(&[CPU_ARM64], true, 2, true)),
+            ("achc", macho(&[CPU_X86_64, CPU_ARM64], true, 6, true)),
         ],
     );
     let (code, out) = check("macos", &d, &[]);
@@ -629,6 +710,50 @@ fn the_checker_reads_the_architectures_of_a_mach_o_file() {
     let (code, out) = check("macos", &d, &[]);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("not a Mach-O"), "{out}");
+}
+
+/// arm64 macOS kills unsigned code: every arm64 slice needs a code
+/// signature (the linker signs ad hoc), the x86_64 slice does not.
+#[test]
+fn the_checker_requires_a_code_signature_on_arm64_slices_only() {
+    let d = fresh("macho-sig");
+    let both = [CPU_X86_64, CPU_ARM64];
+    write_all(
+        &d,
+        &[
+            ("cirka", macho(&both, true, 2, false)),
+            ("achc", macho(&both, true, 2, true)),
+        ],
+    );
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("FAIL") && out.contains("cirka:") && out.contains("no code signature"),
+        "{out}"
+    );
+    assert!(out.contains("ok") && out.contains("arm64 signed"), "{out}");
+    // A thin x86_64 file needs none.
+    write_all(
+        &d,
+        &[
+            ("cirka", macho(&[CPU_X86_64], false, 2, false)),
+            ("achc", macho(&[CPU_X86_64], false, 2, false)),
+        ],
+    );
+    let (code, out) = check("macos", &d, &["--arch", "x86_64"]);
+    assert_eq!(code, 0, "{out}");
+    // The walk of the load commands is bounded by the sizes in the header:
+    // a command that runs past them, or too many, is a failure, not a hang.
+    let mut cut = macho(&[CPU_ARM64], false, 2, true);
+    cut[36..40].copy_from_slice(&0x7FFF_0000u32.to_le_bytes());
+    let mut many = macho(&[CPU_ARM64], false, 2, true);
+    many[16..20].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+    for (bad, why) in [(cut, "a load command of size"), (many, "load commands")] {
+        write_all(&d, &[("cirka", bad.clone()), ("achc", bad)]);
+        let (code, out) = check("macos", &d, &["--arch", "aarch64"]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(out.contains("FAIL") && out.contains(why), "{why}: {out}");
+    }
 }
 
 #[test]
@@ -648,4 +773,19 @@ fn the_checker_looks_at_the_runtime_archives_when_there_are_any() {
     let (code, out) = check("windows", &d, &[]);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("not an archive"), "{out}");
+    // A file where a directory belongs is a FAIL line, not a traceback.
+    std::fs::remove_dir_all(d.join("rt")).unwrap();
+    std::fs::write(d.join("rt"), b"x").unwrap();
+    let (code, out) = check("windows", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("FAIL") && !out.contains("Traceback"), "{out}");
+    std::fs::remove_file(d.join("rt")).unwrap();
+    std::fs::create_dir_all(d.join("rt")).unwrap();
+    std::fs::write(d.join("rt/stray"), b"x").unwrap();
+    let (code, out) = check("windows", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("not a directory") && !out.contains("Traceback"),
+        "{out}"
+    );
 }

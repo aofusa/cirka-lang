@@ -16,7 +16,7 @@
 #   cacher        builds a stub crate once, which fills zig's cache with the
 #                 C runtime pieces zig builds per target (compiler-rt, libc
 #                 stubs). The layer depends on this file and
-#                 rust-toolchain.toml only
+#                 the Rust channel only
 #   builder       builds cirka and achc as universal2 (cargo-zigbuild builds
 #                 both architectures and joins them with lipo) and, when
 #                 asked, the runtime for each architecture
@@ -38,15 +38,21 @@ FROM messense/cargo-zigbuild:latest@sha256:eb5578cfc06e070a09deb7b5852474bd128a4
 
 WORKDIR /app
 
-# The toolchain and targets of the repository: the channel is read from
-# rust-toolchain.toml, so that there is one place to change it. rustup does
-# not install a pinned toolchain by itself (rustup 1.28 and later).
-COPY rust-toolchain.toml /tmp/rust-toolchain.toml
-RUN channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' /tmp/rust-toolchain.toml)" \
-    && test -n "${channel}" \
-    && rustup toolchain install "${channel}" --profile minimal \
-        --target aarch64-apple-darwin --target x86_64-apple-darwin \
-    && rm /tmp/rust-toolchain.toml
+# The toolchain of the repository. The channel is the one of
+# rust-toolchain.toml, which scripts/build-cross.sh reads and passes, so that
+# there is one place to change it. rustup does not install a pinned toolchain
+# by itself (rustup 1.28 and later). RUSTUP_TOOLCHAIN is set to it: an
+# environment variable of the base image would otherwise override the file
+# and build with another compiler. The build fails unless `rustc` is the
+# pinned version.
+ARG RUST_CHANNEL=
+RUN test -n "${RUST_CHANNEL}" \
+    || { echo "pass --build-arg RUST_CHANNEL=<channel of rust-toolchain.toml> (scripts/build-cross.sh does)" >&2; exit 1; } \
+    && rustup toolchain install "${RUST_CHANNEL}" --profile minimal \
+        --target aarch64-apple-darwin --target x86_64-apple-darwin
+ENV RUSTUP_TOOLCHAIN=${RUST_CHANNEL}
+RUN rustc --version | grep -q "^rustc ${RUST_CHANNEL} " \
+    || { echo "rustc is not ${RUST_CHANNEL}: $(rustc --version)" >&2; exit 1; }
 
 ENV ZIG_GLOBAL_CACHE_DIR=/zig-cache \
     CARGO_INCREMENTAL=0
@@ -57,7 +63,6 @@ ENV ZIG_GLOBAL_CACHE_DIR=/zig-cache \
 FROM tool-builder AS cacher
 
 WORKDIR /stub
-COPY rust-toolchain.toml /stub/rust-toolchain.toml
 RUN cargo init --name stub --vcs none . \
     && cargo zigbuild --release --target universal2-apple-darwin \
     && mkdir -p /zig-cache
@@ -72,7 +77,8 @@ FROM tool-builder AS builder
 # 2). Until then this stays 0: pass `--build-arg BUILD_RUNTIME=1`
 # (scripts/build-cross.sh macos --runtime) when the port is merged. The
 # flags of the runtime are the ones of scripts/build-runtime.sh for the
-# target; set RUNTIME_RUSTFLAGS to them (empty: none).
+# target; set RUNTIME_RUSTFLAGS to them (empty: none). RUSTFLAGS replaces
+# any target flags; harmless for a staticlib, which is not linked here.
 ARG BUILD_RUNTIME=0
 ARG RUNTIME_RUSTFLAGS=""
 
