@@ -122,8 +122,8 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module out.ll -lm <runtime
 - スレッドローカルな領域は local-exec にしない。ランタイムのブロックは local-dynamic で宣言し、その番地を返す
   `define hidden ptr @cirka_tls_addr()` を定義する。ランタイムはこの関数でブロックを読む (ADR-237、05-runtime.md §9.2)。
   `@cirka.xargs` も local-dynamic にする。
-- 実行ファイル (`--emit=exe`) の IR は変えない。単体テスト (`executable_ir_keeps_its_text_without_library_mode`) が、
-  ライブラリ様式で変わる行の実行ファイルでの文字列を固定する。
+- 実行ファイル (`--emit=exe`) の IR は変えない。単体テスト (`executable_ir_keeps_the_lines_library_mode_changes`) が、
+  ライブラリ様式で変わる行の実行ファイルでの文字列を固定する (残りは P2C-2 の実行ファイルの IR の基準のファイルが固定する)。
 
 ライブラリはランタイムのライブラリ用の様式 (`target/rt-pic`・`target/rt-pic-debug`。`CIRKA_RUNTIME_DIR` なら `pic/`・`pic-debug/`) と組み合わせる。
 この様式は `-C relocation-model=pic --cfg cirka_lib` で作り、C の `main` を持たない (`scripts/build-runtime.sh`)。
@@ -141,14 +141,19 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -shared out.l
     -Wl,--undefined=cirka_rt_init -Wl,--undefined=cirka_rt_shutdown -Wl,-soname,lib<stem>.so -o lib<stem>.so
 ```
 
-- `staticlib` は `cc main.c lib<stem>.a -lm -lpthread` でリンクできる。アーカイブの書き込みは `CIRKA_AR` (`llvm-ar`) で行う。
+- `staticlib` は `cc main.c -lm lib<stem>.a -lm -lpthread` でリンクできる。アーカイブの書き込みは `CIRKA_AR` (`llvm-ar`) で行う。
+  `obj` は `cc main.c -lm <stem>.o <runtime-pic>/libcirka_rt.a -lm -lpthread`。どちらも `-lm` を Cirka のオブジェクト・アーカイブの
+  前にも置く (BUG-0154)。
+- `obj` と `staticlib` は、プログラムの C のライブラリ (`extern` の `link`・`achc.toml` の `[link]`) と、コマンド行の `-l`・`-L`・`-Wl,`
+  をリンクしない (ホストのリンクで渡す)。`build` は、ホストのリンクに要る引数を注意 (`note: link the host with: ...`) として出す
+  (`pipeline::host_link_note`)。`cdylib` はこれらをリンクする。
 - `cdylib` のバージョンスクリプトは `{ global: cirka_rt_init; cirka_rt_shutdown; local: *; };`。ランタイムとモジュールの
   ほかの記号は局所的になるので、1 つのプロセスに 2 つの Cirka の共有ライブラリを読み込んでも衝突しない。
   `--undefined` は、モジュールが API を参照しなくてもアーカイブから取り出させ、`--gc-sections` から守る。
   第 2 ラウンドで書き出した関数 (export) も動的な記号に加える。
 - 1 つの実行ファイルにリンクできる Cirka の静的なライブラリ (`obj`・`staticlib`) は 1 つまで (ランタイムの記号が重なる)。
-- `staticlib` の中では、モジュールの数学関数の呼び出しが、同じアーカイブの compiler-builtins の弱い記号に解決されうる
-  (BUG-0028 と同じ問題。[BUG-0154](../tasks/bugs/BUG-0154-staticlib-math-from-compiler-builtins.md))。
+- `obj` と `staticlib` では、モジュールとホストの数学関数の呼び出しが、ランタイムのアーカイブの compiler-builtins の弱い記号に
+  解決されうる (BUG-0028 と同じ問題。[BUG-0154](../tasks/bugs/BUG-0154-staticlib-math-from-compiler-builtins.md))。`-lm` を前に置けば避けられる。
 - 共有ライブラリの `dlclose` はまだ扱わない (止めたスレッドプールのスレッドが、最後の数命令を実行中かもしれない)。
 
 ## 5. デバッグ情報

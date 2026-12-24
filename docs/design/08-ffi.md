@@ -448,12 +448,18 @@ int main(void) {
 
 ```sh
 cirka build --emit=staticlib -o libanswer.a answer.cirka
-cc -Icrates/cirka-runtime/include main.c libanswer.a -lm -lpthread
+cc -Icrates/cirka-runtime/include main.c -lm libanswer.a -lm -lpthread
 cirka build --emit=cdylib -o libanswer.so answer.cirka
 cc -Icrates/cirka-runtime/include main.c -L. -lanswer -Wl,-rpath,. -lpthread
 ```
 
+- 静的なリンク (`obj`・`staticlib`) では `-lm` を Cirka のオブジェクト・アーカイブの前にも置く。後ろだけだと、数学関数が
+  ランタイムのアーカイブの compiler-builtins の弱い記号に解決されうる (BUG-0154)。
+- `obj`・`staticlib` は、プログラムの C のライブラリ (`extern` の `link` など) とコマンド行の `-l`・`-L`・`-Wl,` をリンクしない。
+  ホストのリンクで渡す。`build` が `note: link the host with: ...` で、要る引数を並べて出す。`cdylib` はこれらをリンクする。
 - 共有ライブラリの動的な記号は、ランタイムの API (と第 2 ラウンドで書き出す関数) だけ。
+- `cirka_rt_shutdown` の結果: 0 (成功)、1 (Cirka のコードが起動したスレッドがまだ動いている。待たずに戻り、リークは報告しない)、
+  -1 (初期化されていない)、-2 (ランタイムが起動したスレッドから呼んだ)。どれも `cirka_lib.h` の `CIRKA_RT_*`。
 - Cirka のコードは呼び出し側のスタックで動き、ランタイムはシグナルハンドラを入れない。
 - この段階では、致命的な誤り (ランタイムの内部の誤り・捕まらなかった Cirka の例外) はプロセスを終える。
 
