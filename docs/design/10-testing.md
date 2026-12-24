@@ -104,6 +104,9 @@
   止められない。ハーネスは見張りのスレッドを置き、1 ケースが `CIRKA_TEST_CASE_TIMEOUT` 秒 (既定 1800) を超えるか、テストのプロセスの
   実メモリ (`VmRSS`) が `CIRKA_TEST_MAX_RSS_MB` (既定は機械のメモリ (コンテナでは cgroup の上限 `memory.max` が小さければそれ) の 4 分の 3) を超えたら、走っているケースの名前と超えた上限を標準エラーに書いて
   プロセスを失敗 (終了コード 1) で終える。`scripts/memcheck.sh` (valgrind) では時間の上限を 10 倍にする。
+- 対話するコマンドの試験 (FEAT-0309): `crates/cirka/tests/repl_cli.rs`・`crates/achc/tests/repl_cli.rs` は REPL の標準入力をパイプにして
+  (プロンプトが出ない) 標準出力と標準エラーを比べる。`crates/cirka/tests/watch_cli.rs` は `CIRKA_WATCH_RUNS=2` で `--watch` を 2 回の実行で
+  止め、出力の行を待ってからファイルを書き換える。どの待ちも 60 秒で打ち切り、残ったプロセスは止める (壊れたループが CI を止めない)。
 - CirkaLang のテストは版ごとのディレクトリに置き、古い版のテストも原則として通し続ける。
   版の変更で意図的に壊す場合は、リリースチケットと CHANGELOG に記録してテストを更新する。
 

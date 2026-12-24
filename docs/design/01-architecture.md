@@ -120,6 +120,8 @@ aCHC と CirkaLang のフロントエンドは互いに依存しない (整形�
 achc build [--release] [-o out] [Main.hs]   # achc.toml があればそれに従う
 achc run Main.hs [-- args...]
 achc run --interp[=fast|safe] Main.hs [-- args...]   # ビルドなしで VM・インタプリタで実行 (後述、FEAT-0309)
+achc run --interp --watch Main.hs           # 保存するたびに検査と実行をやり直す
+achc repl [--interp[=fast|safe]] [Mod.hs]   # 対話的な REPL (後述「REPL」)
 achc check Main.hs                          # 型・所有権検査のみ
 achc verify Main.hs                         # (後期 H6) 洗練型・契約の検証 (FEAT-0151, 0152)
 ```
@@ -151,6 +153,8 @@ cirka run --interp[=fast|safe] [file.cirka] [-- args...]   # ビルドなしの�
 cirka check                                 # 型検査・所有権・全域性・証明 (コード生成しない。ソース内のテストも検査)
 cirka test [--filter=s] [path]              # ソース内のテストをテストごとに別プロセスで実行 (12-cirkalang.md §11)
 cirka test --interp[=fast|safe] [--filter=s] [path]   # 同じテストをビルドなしで、プロセスを作らずに実行
+cirka run|test --interp --watch [path]      # ソースを保存するたびに検査と実行をやり直す (後述、FEAT-0309)
+cirka repl [--interp[=fast|safe]] [file.cirka]       # 対話的な REPL (v2 の構文。後述「REPL」、FEAT-0309)
 cirka lint [--fix] [--syntax=legacy|v2] FILES...    # Linter の警告 (cirkalang/lint.md。FILES はファイルかディレクトリ。--error-format=json では修正案つき、--fix で安全な修正を書く。警告だけなら終了コード 0)
 cirka lsp [--stdio]                         # Language Server (cirkalang/lsp.md。stdin と stdout で LSP を話す。標準出力にはメッセージだけを書く)
 cirka bindgen header.h -o foo.cirka         # C ヘッダから extern 宣言を生成 (--syntax=legacy|v2 で構文を選ぶ。既定はコンパイラの既定の構文 (v2)。v2 の出力は `cirka fmt` の形に整形する)
@@ -247,6 +251,58 @@ C のライブラリは `-l<名前>`・`-L<ディレクトリ>`・`-Wl,<引数>`
   6. 動かせないもの (上の `Unsupported`)。ライブラリは動的ローダの既定の探索だけで探す (`-L`・`-Wl,-rpath` は使えない)。
   7. 診断の報告の終わり (`--error-format=json` の `summary`) は、プログラム自身の標準エラーの後に来る。
   8. 速さ (ネイティブより遅い。P2A-I2 とキャッシュは別)。
+
+#### ファイルの監視 (`--watch`、FEAT-0309、ADR-219)
+
+`run --interp --watch` と `test --interp --watch` は、実行が終わると、ソースのファイルの更新時刻と長さを標準ライブラリだけで約 200 ms ごとに読み
+(`cirka-driver` の `watch.rs`。OS の通知の API は使わない)、変わったら、1 回の読み取りの間変わらなくなるのを待ってから、検査と実行をやり直す。
+
+- **見るファイル**: フロントエンドが読んだファイル (`SourceMap` のファイルのうちディスクにあるもの。ライブラリも含む)、入力のファイル、パッケージなら
+  そのディレクトリの `cirka.toml`・`achc.toml`。時刻はフロントエンドが終わったとき (プログラムが動く前) に記録するので、出力を見てから保存した変更を逃さない。
+- **実行の間**: 標準エラーに `--- <tool>: a source file changed, running again ---` を 1 行書く (`--error-format=json` では `{"type":"watch","event":"rerun"}`)。
+  実行ごとに 1 つの報告で、JSON では実行ごとに `summary` が来る。誤り (診断・失敗したテスト・プログラムの終了コード) では止まらない。
+- **使える組み合わせ**: `--interp` を付けた `run` と `test` だけ。`build`・`check` や `--interp` のない `run`・`test` では使い方の誤り (終了コード 2)。
+- **止める**: 普段は Ctrl-C まで続く。`CIRKA_WATCH_RUNS=N` (`.env.sample`。空か 0 なら止めない) なら N 回目の実行の後に、その実行の終了コードで終わる。
+  試験 (`crates/cirka/tests/watch_cli.rs`) はこれで自分で終わり、待ちはすべて 60 秒で打ち切る。
+
+#### REPL (`cirka repl`・`achc repl`、FEAT-0309、ADR-217・218)
+
+`<tool> repl [--interp[=fast|safe]] [-O0|-O1|-O2] [--error-format=…] [--NAME=VALUE] [FILE]` は標準入力から入力を読み、定義を足し、式を評価する。
+`FILE` を渡すと最初に `:load` する。プログラムは `--interp` と同じく MIR を VM (既定) かインタプリタで動かし、LLVM IR は作らない。検査が書くファイルは
+一時ディレクトリ (`<tool>-repl-<pid>`) に置き、終わりに消す。共通のループ・コマンド・セッションは `cirka-driver` の `repl.rs`、言語ごとの部分は
+`Language` (`crates/cirka/src/repl.rs`・`crates/achc/src/repl.rs`) にある (共通基盤はフロントエンドに依存しない。AGENTS.md の原則 6)。
+
+- **セッション**: 入力をテキストのまま持つ: `:load` したファイル (読んだときのテキスト)、import、定義。入力のたびに、それらから 1 つのモジュールを生成して
+  全体をコンパイルする: 言語のヘッダ (CirkaLang は `module ReplSession;`、aCHC は `module Main where`) と読んだファイルの import、import、定義、
+  生成した `main`。差分のコンパイルはしないので、古い結果が残ることはない (速さは P2A-I2 のキャッシュで補う)。フロントエンドを呼ぶのは
+  `Session::compile` の 1 か所だけ。
+- **入力の種類**: 言語が最初の語で分ける。CirkaLang: `fn`・`data`・`trait`・`effect`・`impl`・`extern`・`test "…"` など (前に `private`・`total` など) は定義、
+  `import` は import、`let x = e` (`let x : T = e`) は値、ほかは式。aCHC: `data`・`newtype`・`type`・`class`・`instance` などと、最上位に `=` か `::` のある入力は宣言、
+  `let x = e` (`in` のないもの) は束縛 `x = e`、ほかは式。
+- **定義**: 定義を足したモジュールがフロントエンドの検査を通れば足し、誤りがあれば足さずに誤りを示す (セッションは元のまま)。同じ名前の定義は置き換える。
+  置き換えたとき、新しい定義のもとで検査を通らなくなった定義 (誤りの主な位置がその定義の中にあるもの) は取り除き、
+  `note: `g` (line 2) is removed: it does not check with the new definition` と知らせる (取り除いた後にもう一度検査する)。CirkaLang の `let x = e` は、
+  `e` の型 (書いてなければ推論した型) で `fn x() -> T { e }` にする (最初に使うときに 1 回だけ評価する値)。
+- **式**: まず式を探り (probe) の変数に束縛した `main` (CirkaLang は `let it = (e);`、aCHC は最上位の `it = (e)`) を型まで検査し、推論した型を得る。
+  型が `IO …` なら実行して結果を捨てる。そうでなければ `print (e)` で表示する。`print` が検査を通らない (`Show` がない) ときは、探りのモジュールを
+  実行して `<value> : T` を表示する。プログラムの入力は空 (REPL の標準入力を読まない)、出力は本物の stdout・stderr。
+- **コマンド** (1 行): `:type e` (`:t`。推論した型を `e : T`、aCHC は `e :: T`)、`:check` (`check` と同じ: ソースのテストも検査し、最適化しない。誤りがなければ `ok`)、
+  `:verify` (`--contracts=verify` を足した `:check`。Z3 がなければ `cirka check` と同じ診断。aCHC にはまだない)、`:load FILE` (`:l`。ファイルを基にし、import と定義を捨てる。
+  検査を通らなければ元のまま)、`:reload` (`:r`。基のファイルを読み直し、定義は残す。通らなければ前のテキストのまま)、`:stats` (最後の評価の確保数・解放数・
+  同時に生きていた最大数・リーク・ステップ数)、`:help`、`:quit` (`:q`)。知らないコマンドは誤りを示して続ける。
+- **入力の終わり**: 行の終わりで終わる。ただし、文字列・文字・コメントの外で `(`・`[`・`{` が閉じていないとき、またはコメントを除いた最後の文字が `=` のときは
+  次の行に続く。続いている入力は空行で終わる (閉じ忘れから抜けるため)。`:{` と `:}` の間の行は 1 つの入力。コマンドと空行は 1 行で終わる (空行は何もしない)。
+- **診断**: いつもどおり `cirka-diagnostics` で標準エラーに書く (`--error-format=json` も同じ)。各入力はソースマップの中の自分のファイル `<repl>` で、
+  標準入力の行の位置に置く (前を空行で埋める) ので、位置は `<repl>:3:5` (3 行目の 5 列目) になる。生成したモジュールの位置は入力に戻す。
+  生成したコードだけを指す警告は出さない。警告は今の入力のものだけを出す (`:load`・`:reload`・`:check`・`:verify` ではすべて)。
+- **プロンプト**: 標準入力が端末のときだけ、標準出力にバナーとプロンプト (`> `、続きは `| `) を書く。パイプでは書かないので、試験の出力は決まる。行の編集と履歴はない。
+- **終了コード**: `:quit` と入力の終わりで 0。オプションの誤りは 2、オプションやライブラリが検査を通らないときは 1。入力がコンパイラの内部の誤り (パニック) を起こしたら、
+  ICE を報告してその入力だけを捨てて続け、終わりに 101 で終わる。
+- **構文**: CirkaLang の REPL は v2 だけを読む。`:load` したファイルは自分の構文のまま読む (`--syntax=` がなければ、v2 で読めず legacy で読めるファイルは legacy)。
+  そのディレクトリのほかのモジュールも同じ構文で読む。
+- **制限**: CirkaLang の REPL のモジュール名は `ReplSession` なので、その名前のモジュールは `:load` できない。セッションの `main` は生成するので、`fn main` の定義は
+  重複の誤りになる。aCHC はヘッダのないファイルを `:load` できない (`module NAME where` が要る)。`module Main` のファイルは `ReplBase` という名前で読む
+  (ヘッダの名前だけを書き換える)。輸出の並びがあれば、REPL から見えるのもその名前だけ。aCHC の式は 1 行で書く (`:{ :}` の中でも、2 行目からは字下げする)。
 
 ```toml
 # cirka.toml

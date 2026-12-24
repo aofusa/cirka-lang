@@ -82,3 +82,16 @@ FEAT-1035 のバイトコード VM を `cirka` と `achc` から使い、ビル�
   内部の誤りは `internal compiler error:` の前置き。`execute` (試験のプロセス内の実行) は `CIRKA_STACK_SIZE` を読まず、既定の 1 GiB に固定した。
 - 訂正: 前のラウンドの「ソースではリークするテストが作れない」は誤りだった。aCHC の `h3/cycles_warn.hs` はサイクルでリークし、CirkaLang も `MVar` のサイクルで
   リークするテストを書ける (`cirka test --interp` の試験を足した)。
+
+### P2A-I3 (REPL と `--watch`)
+
+- 設計は [01-architecture.md](../../design/01-architecture.md) §5「REPL」「ファイルの監視」と ADR-217〜219。共通のループ・コマンド・セッションは
+  `crates/cirka-driver/src/repl.rs`、言語ごとの部分は `Language` を実装する `crates/cirka/src/repl.rs` と `crates/achc/src/repl.rs`。監視は `crates/cirka-driver/src/watch.rs`。
+- セッションは入力をテキストで持ち、入力のたびに生成した 1 つのモジュールを全体でコンパイルする。フロントエンドを呼ぶのは `Session::compile` だけで、
+  P2A-I2 のキャッシュはここに差し込む。定義の置き換えで検査を通らなくなった定義は取り除いて知らせる。式は探りの変数で型を得て、`IO` は実行、ほかは `print`、
+  `Show` がなければ `<value> : T`。
+- 未決事項 (legacy の構文): REPL の入力は v2 だけ。`:load` したファイルは自分の構文のまま読む (ADR-218)。
+- `--watch` は `--interp` の `run`・`test` だけ。止める回数は `CIRKA_WATCH_RUNS` (`.env.sample`)。
+- 試験: `crates/cirka/tests/repl_cli.rs` (定義・評価・置き換え・`:type`・`:load`/`:reload`・`:stats`・不正な入力・終わり・ブロックと `:check`・使い方の誤り)、
+  `crates/achc/tests/repl_cli.rs`、`crates/cirka/tests/watch_cli.rs` (`run` と `test` の再実行・誤りの後も続くこと・使い方の誤り)、ドライバの単体テスト
+  (入力の終わり・コマンドの解析・位置の対応・オプション・監視の回数と変更の検出)。作業内容の REPL と監視・受け入れ条件の 3 番目は CI が通ってから印を付ける。
