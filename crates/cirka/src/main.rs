@@ -7,8 +7,8 @@ const USAGE: &str =
   --dump=rn,tt also writes the resolved program and the elaborated TT
   --time-passes prints how long each stage takes
   --target=TRIPLE generates code for x86_64-unknown-linux-gnu (the default, or CIRKA_TARGET),
-       x86_64-apple-darwin, aarch64-apple-darwin or x86_64-pc-windows-msvc; for now the
-       others than the default build with --emit=llvm only
+       x86_64-apple-darwin, aarch64-apple-darwin or x86_64-pc-windows-msvc; for now only the
+       default links, and the other targets need --emit=llvm
   --error-format=human|json writes the diagnostics as text (default) or as JSON lines on stderr
   --extern-items=all also checks the items of extern blocks that the program does not use
   --syntax=legacy|v2 chooses the syntax of the program's own modules, over `syntax` in its
@@ -27,7 +27,7 @@ const USAGE: &str =
        the commands)
   run|test --interp[=fast|safe] runs the program or the tests without a build, on the bytecode VM
        (fast, default) or the reference interpreter (safe: every memory check, reports leaks);
-       not with build, check, -o, --emit=llvm, -l, -L, -Wl, --runtime= or --unwind
+       not with build, check, -o, --emit=llvm, --target, -l, -L, -Wl, --runtime= or --unwind
   run|test --interp --watch checks and runs again each time a source file changes";
 
 fn main() -> ExitCode {

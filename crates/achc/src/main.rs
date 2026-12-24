@@ -11,12 +11,12 @@ const USAGE: &str =
   --dump=rn,tc also writes the renamed main module and the typed program
   --time-passes prints how long each stage takes
   --target=TRIPLE generates code for x86_64-unknown-linux-gnu (the default, or CIRKA_TARGET),
-       x86_64-apple-darwin, aarch64-apple-darwin or x86_64-pc-windows-msvc; for now the
-       others than the default build with --emit=llvm only
+       x86_64-apple-darwin, aarch64-apple-darwin or x86_64-pc-windows-msvc; for now only the
+       default links, and the other targets need --emit=llvm
   --error-format=human|json writes the diagnostics as text (default) or as JSON lines on stderr
   run --interp[=fast|safe] runs the program without a build, on the bytecode VM (fast, default) or
        the reference interpreter (safe: every memory check, reports leaks);
-       not with -o, --emit=llvm, -l, -L, -Wl, --runtime= or --unwind
+       not with -o, --emit=llvm, --target, -l, -L, -Wl, --runtime= or --unwind
   run --interp --watch checks and runs again each time a source file changes";
 
 fn main() -> ExitCode {

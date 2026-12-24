@@ -194,6 +194,9 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                     .into(),
             );
         }
+        if opts.target.is_some() {
+            return Err(interp_target_error());
+        }
     }
     if watch && (interp.is_none() || !matches!(command, Command::Run | Command::Test)) {
         return Err("`--watch` is an option of `run --interp` and `test --interp`".into());
@@ -232,6 +235,12 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         interp,
         watch,
     })
+}
+
+/// The error of `--interp` with `--target`: the program runs on this
+/// machine, so another target would be ignored.
+fn interp_target_error() -> String {
+    "`--interp` runs the program on this machine: it cannot be used with `--target`".into()
 }
 
 /// The target of `--target=<triple>` (ADR-242): one of the table of
@@ -597,6 +606,13 @@ mod tests {
             args("build Main.cirka --target").unwrap_err(),
             "`--target` needs a target triple"
         );
+        // `--interp` runs on this machine.
+        for cmd in ["run", "test"] {
+            let e = args(&format!(
+                "{cmd} --interp --target=aarch64-apple-darwin M.cirka"
+            ));
+            assert_eq!(e.unwrap_err(), interp_target_error());
+        }
     }
 
     /// A build for a target other than x86_64-unknown-linux-gnu cannot

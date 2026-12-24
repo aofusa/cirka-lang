@@ -12,8 +12,8 @@
 //! its size, modification time, mode and inode (a file the loader could
 //! not read may become readable), the options that change the result,
 //! the working directory, the environment variables of the verifier and
-//! of the target (`CIRKA_TARGET`) and the solver it would run (its path, size, modification time). A change
-//! in any of them is a miss. Packages (a directory or a manifest), dumps,
+//! of the target (`CIRKA_TARGET`) and the solver it would run (its path,
+//! size, modification time). A change in any of them is a miss. Packages (a directory or a manifest), dumps,
 //! failed compiles, main files or roots whose paths are not UTF-8 and
 //! roots with more than 20,000 directory entries are never cached. At
 //! most 8 results are kept.
