@@ -5,7 +5,7 @@
 - マイルストーン: P2 第二段階 (CirkaLang v0.1.0 以降)
 - 優先度: P1
 - 依存: FEAT-0307
-- 設計: [cirkalang/lint.md](../../design/cirkalang/lint.md) (ADR-190〜193), [01-architecture.md](../../design/01-architecture.md), [12-cirkalang.md](../../design/12-cirkalang.md)
+- 設計: [cirkalang/lint.md](../../design/cirkalang/lint.md) (ADR-190〜199), [01-architecture.md](../../design/01-architecture.md), [12-cirkalang.md](../../design/12-cirkalang.md)
 
 ## 概要
 
@@ -26,7 +26,7 @@ CirkaLang のソースを静的に調べ、未使用の定義や冗長な書き�
   - 未使用のローカル束縛
   - 未使用の非公開定義
   - 変数のシャドウイング
-- [ ] 追加のルール (P2A-L1b)
+- [x] 追加のルール (P2A-L1b)
   - 到達できない分岐と冗長なパターン
   - 自明な、または重複した `refined` / `requires`
   - 不要な括弧
@@ -117,3 +117,20 @@ Phase 2A Lane B。外部クレートは使わない。
     - 2 回目 (確認) は medium 1 件 (sweep の写しが残る・何も書かなくても通る) と low 4 件。
     - 3 回目 (確認) は指摘なし。
   - 受け入れ条件の 3 つ目 (`scripts/ci.sh`) の印は、P2A-L1b の後に付ける。
+
+### P2A-L1b (追加のルール)
+
+- 設計: [cirkalang/lint.md](../../design/cirkalang/lint.md) §3.1、ADR-197〜199。コードは W1405 `unreachable-branch`・W1406 `trivial-contract`・
+  W1407 `unneeded-parens`・W1408 `redundant-do` (`crates/cirkalang-lint/src/redundant.rs`)。既定はすべて警告。
+- 4 つとも名前解決の結果ではなく、構文解析の AST と字句 (`Surface::tokens`) を読む。AST には括弧の節がない (括弧で囲んだ式は括弧の span を持つ) ので、
+  括弧・`do`・`if`・`requires` は字句の位置で確かめ、ソースに書いてあるものだけを報告する。
+- 調べたこと (コンパイラの W1231): 照合のコンパイル (`warn_unused`) が、`match`・`case`・`do` の束縛の選択肢と関数の節のうち先の選択肢に覆われるものを警告する。
+  Linter はそこに何も足さず、照合が見ない `if` だけを扱う (リテラルの条件・同じ 2 つの枝。報告だけ)。
+- 修正案を付けるのは、意味を変えないと分かる 3 つ: `requires (True)` と重複した `requires` の削除、不要な括弧の削除、型が分かっている所の `do` の削除
+  (理由は lint.md §3.1・§5)。`if` の動かない枝・同じ枝・洗練の `| True`・仮引数の洗練を繰り返す `requires` は報告だけ。
+- 「型が分かっている所」は、関数の節 (シグネチャがある) とテストの本体、およびそこにある `if` の枝・`match` の選択肢・`let` の本体。ラムダの本体・引数・
+  演算子のオペランド・`do` の途中の文は含めない (推敲器が型を推論する所で、`do { e }` と `e` の経路が違う)。
+- テスト: `crates/cirkalang-lint/src/tests.rs` (4 つのルールの陽性・陰性、両方の構文、修正後の推敲、抑止と設定)、`crates/cirka/tests/lint_cli.rs`
+  (`--fix` が本物の Prelude で 4 つの修正を当て、冪等で、書く前の読み直しを通る。v2 と legacy)。lib と bench の掃引 (`lint_sweep.rs`) は変えない
+  (警告 0 のまま)。`tests/cirkalang/` の `--fix` の掃引は、`fmt/expressions.cirka` (括弧)・`fmt-to-v2/types.cirka` (`requires True`) などに修正を当てる。
+- 確認は CI で行う (この環境ではビルドしない)。結果は P2A-L1b の完了の報告に書く。
