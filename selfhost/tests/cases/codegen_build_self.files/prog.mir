@@ -1,0 +1,50 @@
+// Mutual tail calls: `even` and `odd` call each other in tail position,
+// 1,000,001 times.
+type Bool { False = 0 {}, True = 1 {} }
+extern fn cirka_write_bytes(ptr) -> void
+
+fn even(n: i64) -> ptr {
+entry:
+  let z = prim eq(n, 0)
+  switch z { 0 => more, default => yes }
+yes:
+  let t = alloc Bool.True()
+  ret t
+more:
+  let m = prim sub(n, 1)
+  tailcall odd(m)
+}
+
+fn odd(n: i64) -> ptr {
+entry:
+  let z = prim eq(n, 0)
+  switch z { 0 => more, default => no }
+no:
+  let f = alloc Bool.False()
+  ret f
+more:
+  let m = prim sub(n, 1)
+  tailcall even(m)
+}
+
+fn say(b: ptr @owned) -> i64 {
+entry:
+  switch b { Bool.False => f, Bool.True => t }
+f:
+  drop b
+  let _ = extern cirka_write_bytes("false\n")
+  ret 0
+t:
+  drop b
+  let _ = extern cirka_write_bytes("true\n")
+  ret 0
+}
+
+fn main() -> i64 {
+entry:
+  let a = call even(1000001)
+  let _ = call say(a)
+  let b = call odd(777)
+  let _ = call say(b)
+  ret 0
+}
