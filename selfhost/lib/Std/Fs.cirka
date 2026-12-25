@@ -1,0 +1,44 @@
+-- Files, the part of Std.Fs (lib/cirkalang/std/Std/Fs.cirka) that the
+-- selfhost compiler uses (17-selfhost.md §2.1): whole files.
+--
+-- The operations that name files take the capability `Cap FileSystem`.
+module Std.Fs;
+
+import Std.IO (IOError, MkIOError, checked);
+
+private extern "cirka" {
+  fn cirka_errno() -> IO Int;
+  fn cirka_fs_open(String, Int) -> IO Int;
+  fn cirka_fd_read(Int, Int) -> IO String;
+  fn cirka_fd_write(Int, String) -> IO Int;
+  fn cirka_fd_close(Int) -> IO Int;
+}
+
+-- The contents of the file at `path`.
+fn readFile(erased fs : Cap FileSystem, path : String) -> IO (Result IOError String) do {
+  fd <- cirka_fs_open path 0;
+  if (fd < 0) { pure (Err (MkIOError (0 - fd))) } else { readClose fd }
+}
+
+private fn readClose(fd : Int) -> IO (Result IOError String) do {
+  s <- cirka_fd_read fd (0 - 1);
+  e <- cirka_errno;
+  _done <- cirka_fd_close fd;
+  pure (if (e /= 0) { Err (MkIOError e) } else { Ok s })
+}
+
+-- Writes `s` to the file at `path` (creating or truncating it).
+fn writeFile(erased fs : Cap FileSystem, path : String, s : String) -> IO (Result IOError ()) {
+  writeMode path 1 s
+}
+
+private fn writeMode(path : String, mode : Int, s : String) -> IO (Result IOError ()) do {
+  fd <- cirka_fs_open path mode;
+  if (fd < 0) { pure (Err (MkIOError (0 - fd))) } else { writeClose fd s }
+}
+
+private fn writeClose(fd : Int, s : String) -> IO (Result IOError ()) do {
+  r <- cirka_fd_write fd s;
+  c <- cirka_fd_close fd;
+  pure (if (r < 0) { checked r } else { checked c })
+}

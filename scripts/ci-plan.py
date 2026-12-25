@@ -105,6 +105,9 @@ SHARDS = {
             "test achc_compat",
             "test bench",
             "test bindgen",
+            # The library of the selfhost compiler (FEAT-0314). It moves into
+            # the `apps` shard when that shard (FEAT-0326) is merged.
+            "test selfhost",
             "test cross_build",
             "test targets",
             "test remote_script",

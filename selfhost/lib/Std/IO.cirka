@@ -1,0 +1,49 @@
+-- Standard streams and operating system errors, the part of Std.IO
+-- (lib/cirkalang/std/Std/IO.cirka) that the selfhost compiler uses
+-- (17-selfhost.md §2.1).
+--
+-- Errors are values: a failing operation returns `Err` with the error
+-- number of the operating system (`errno`), never ends the program.
+module Std.IO;
+
+private extern "cirka" {
+  fn cirka_errno() -> IO Int;
+  fn cirka_strerror(Int) -> String;
+  fn cirka_fd_read(Int, Int) -> IO String;
+  fn cirka_fd_write(Int, String) -> IO Int;
+}
+
+-- An error of the operating system: its error number (`errno`).
+data IOError { MkIOError Int; }
+
+-- The error number.
+fn errorCode(x0 : IOError) -> Int {
+  match x0 {
+    MkIOError e => e;
+  }
+}
+
+-- A description of the error (`No such file or directory`).
+fn message(x0 : IOError) -> String {
+  match x0 {
+    MkIOError e => cirka_strerror e;
+  }
+}
+
+-- `Ok ()` for a result `r >= 0`, else the error `-r`.
+fn checked(r : Int) -> Result IOError () { if (r < 0) { Err (MkIOError (0 - r)) } else { Ok () } }
+
+-- All of standard input that is left.
+fn getContents() -> IO (Result IOError String) do {
+  s <- cirka_fd_read 0 (0 - 1);
+  e <- cirka_errno;
+  pure (if (e /= 0) { Err (MkIOError e) } else { Ok s })
+}
+
+-- Writes to standard error (standard output is flushed first).
+fn ePutStr(s : String) -> IO () do {
+  _done <- cirka_fd_write 2 s;
+  pure ()
+}
+
+fn ePutStrLn(s : String) -> IO () { ePutStr (s ++ "\n") }
