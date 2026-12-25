@@ -314,14 +314,18 @@ const COMMAND_LIMIT: Duration = Duration::from_secs(600);
 
 /// `cirka build` of the selfhost compiler: the executable `cirkas`. It is
 /// built once per test binary, since the tests run in parallel and share
-/// the executable.
+/// the executable. A failed build is kept too, so that it is reported
+/// once, not built again by each test.
 fn build_selfhost() -> PathBuf {
-    static CIRKAS: OnceLock<PathBuf> = OnceLock::new();
-    CIRKAS.get_or_init(build_selfhost_once).clone()
+    static CIRKAS: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    CIRKAS
+        .get_or_init(build_selfhost_once)
+        .clone()
+        .unwrap_or_else(|e| panic!("{e}"))
 }
 
-fn build_selfhost_once() -> PathBuf {
-    cirka_driver::native::ensure_runtime_built().unwrap();
+fn build_selfhost_once() -> Result<PathBuf, String> {
+    cirka_driver::native::ensure_runtime_built()?;
     let (_, cirka) = cirka_integration::cli_bins();
     let out = cirka_testkit::work_dir("selfhost", "build");
     let exe = out.join("cirkas");
@@ -337,15 +341,15 @@ fn build_selfhost_once() -> PathBuf {
         .arg("-o")
         .arg(&exe)
         .arg(repo_root().join("selfhost"));
-    let r = cirka_testkit::run_with_stdin_timeout(cmd, None, COMMAND_LIMIT).unwrap();
-    assert!(
-        r.code == 0 && exe.is_file(),
-        "cirka build selfhost exited with {}:\n{}{}",
-        r.code,
-        r.stdout,
-        r.stderr
-    );
-    exe
+    let r = cirka_testkit::run_with_stdin_timeout(cmd, None, COMMAND_LIMIT)
+        .map_err(|e| format!("cirka build selfhost: {e}"))?;
+    if r.code != 0 || !exe.is_file() {
+        return Err(format!(
+            "cirka build selfhost exited with {}:\n{}{}",
+            r.code, r.stdout, r.stderr
+        ));
+    }
+    Ok(exe)
 }
 
 /// The oracle of the selfhost's Perceus (FEAT-0316, 17-selfhost.md §6):
@@ -726,7 +730,7 @@ fn run_native(
         .arg(src)
         .arg("--")
         .args(&exp.args);
-    let r = cirka_testkit::run_with_stdin_timeout(cmd, Some(&exp.stdin), limit)
+    let r = cirka_testkit::run_group_with_timeout(cmd, Some(&exp.stdin), limit)
         .map_err(|e| format!("cannot run {}: {e}", cirkas.display()))?;
     if r.stderr.contains("objects leaked") {
         return Err(format!("the program leaks:\n{}", r.stderr));
@@ -813,7 +817,7 @@ fn stage1_build_of_a_type_error_writes_nothing() {
         .arg("-o")
         .arg(&exe)
         .arg(repo_root().join("selfhost/tests/inputs/check/err_compare.cirka"));
-    let r = cirka_testkit::run_with_stdin_timeout(cmd, None, COMMAND_LIMIT).unwrap();
+    let r = cirka_testkit::run_group_with_timeout(cmd, None, COMMAND_LIMIT).unwrap();
     assert_eq!(r.code, 1, "cirkas build of a type error:\n{}", r.stderr);
     assert!(
         r.stderr
@@ -840,7 +844,7 @@ fn emit_selfhost_ll(cirkas: &Path, out: &Path, limit: Duration) -> Result<Vec<u8
         .arg("-o")
         .arg(out)
         .arg(repo_root().join("selfhost"));
-    let r = cirka_testkit::run_with_stdin_timeout(cmd, None, limit)
+    let r = cirka_testkit::run_group_with_timeout(cmd, None, limit)
         .map_err(|e| format!("cannot run {}: {e}", cirkas.display()))?;
     if r.code != 0 {
         return Err(format!(
@@ -857,7 +861,8 @@ fn emit_selfhost_ll(cirkas: &Path, out: &Path, limit: Duration) -> Result<Vec<u8
 /// The bootstrap (17-selfhost.md §10.2): Stage 1 builds the selfhost into
 /// Stage 2 with the release runtime; Stage 2 runs the common tests with the
 /// same results as Stage 1; and Stage 1 and Stage 2, the same source
-/// program, give byte-identical LLVM IR for the selfhost. The time of each
+/// program, give byte-identical LLVM IR for the selfhost (Stage 1's from
+/// its `build`, Stage 2's from `emit-ll`). The time of each
 /// step is printed.
 #[test]
 fn stage1_compiles_the_selfhost() {
@@ -895,7 +900,9 @@ fn stage1_compiles_the_selfhost() {
         .arg(&stage2)
         .arg(repo_root().join("selfhost"));
     let t = Instant::now();
-    let r = cirka_testkit::run_with_stdin_timeout(cmd, None, remaining(deadline).unwrap())
+    let limit = remaining(deadline)
+        .expect("the build of Stage 1 used up the time; none is left to build Stage 2");
+    let r = cirka_testkit::run_group_with_timeout(cmd, None, limit)
         .unwrap_or_else(|e| panic!("Stage 1 build of the selfhost: {e}"));
     step("Stage 1 builds Stage 2", t);
     assert!(
@@ -911,19 +918,22 @@ fn stage1_compiles_the_selfhost() {
     step("Stage 2 runs the common tests", t);
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 
+    // Stage 1's LLVM IR of the selfhost is the file that its `build` wrote
+    // beside Stage 2 (`OUT.ll`, the same text as its `emit-ll`), so Stage 1
+    // does not compile the selfhost a second time.
+    let ll1_path = work.join("cirkas.ll");
+    let ll1 = std::fs::read(&ll1_path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", ll1_path.display()));
     let t = Instant::now();
-    let limit = remaining(deadline).expect("no time left for emit-ll");
-    let ll1 = emit_selfhost_ll(&stage1, &work.join("stage1.ll"), limit).unwrap();
-    step("Stage 1 emit-ll of the selfhost", t);
-    let t = Instant::now();
-    let limit = remaining(deadline).expect("no time left for emit-ll");
-    let ll2 = emit_selfhost_ll(&stage2, &work.join("stage2.ll"), limit).unwrap();
+    let limit = remaining(deadline).expect("no time left for Stage 2's emit-ll");
+    let ll2_path = work.join("stage2.ll");
+    let ll2 = emit_selfhost_ll(&stage2, &ll2_path, limit).unwrap_or_else(|e| panic!("{e}"));
     step("Stage 2 emit-ll of the selfhost", t);
     assert!(
         ll1 == ll2,
         "the LLVM IR of Stage 1 ({}) and Stage 2 ({}) differ",
-        work.join("stage1.ll").display(),
-        work.join("stage2.ll").display()
+        ll1_path.display(),
+        ll2_path.display()
     );
     step("total", start);
     eprintln!(
