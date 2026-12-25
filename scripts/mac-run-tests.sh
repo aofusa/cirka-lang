@@ -376,6 +376,13 @@ while IFS= read -r line || [ -n "$line" ]; do
     trim "$line"
     entry=$trimmed
     [ -n "$entry" ] || continue
+    # The filter comes first: a run of a few programs reports only them.
+    if [ -n "$filter" ]; then
+        case $entry in
+            *"$filter"*) ;;
+            *) continue ;;
+        esac
+    fi
     # An entry is a path under tests/cirkalang/run, without `.cirka`: no
     # space, quote or other character that the commands could not take as
     # one word.
@@ -385,12 +392,6 @@ while IFS= read -r line || [ -n "$line" ]; do
             continue
             ;;
     esac
-    if [ -n "$filter" ]; then
-        case $entry in
-            *"$filter"*) ;;
-            *) continue ;;
-        esac
-    fi
     run_program "$entry" release
     run_program "$entry" debug
 done <"$list"

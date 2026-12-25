@@ -14,9 +14,9 @@
 # Left out (each category, with the programs of it):
 # - What codegen refuses for AArch64 (`check_target`: C callbacks, and C
 #   structs by value on any target but x86-64 System V), since the runner
-#   may run on an arm64 Mac: v006/extern_callbacks, extern_records,
-#   many_params. They also have C helpers (`<name>.c`, compiled for Linux
-#   by the harness).
+#   may run on an arm64 Mac: v006/extern_callbacks, v006/extern_records,
+#   v006/many_params. They also have C helpers (`<name>.c`, compiled for
+#   Linux by the harness).
 # - Paths under /tmp or /proc (a program with files writes outside the
 #   work directory, which the hosts' rule forbids): v002/std_fs, tool_wc;
 #   v003/borrow_file, do_patterns; v007/builder_resize, capabilities,

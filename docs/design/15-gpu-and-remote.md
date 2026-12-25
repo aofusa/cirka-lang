@@ -189,7 +189,7 @@ scripts/build-cross.sh macos --runtime     # 出力は docs/artifacts/cross/maco
     ELF・COFF がないこと。目次 (`__.SYMDEF`・`__.SYMDEF SORTED`・`__.SYMDEF_64`。ld64 が要る) があり、ランタイムの入口 `_main`・`_cirka_panic` を
     載せていること (別のものを作ったビルドや、小さなオブジェクト 1 つのアーカイブを通さない)。4 つがそろっていること。
 - 一覧 `tests/cirkalang/macos-smoke.txt`: run テストの 59 のプログラム。Windows の一覧 (30) を含み、Windows にないソケット (TCP・UDP、
-  `127.0.0.1` のポート 0)・イベントループ (kqueue)・セッションのチャネルと、配列・文字列・C の呼び出し (libc、システムの zlib) を足す。
+  ループバックのアドレスのポート 0)・イベントループ (kqueue)・セッションのチャネルと、配列・文字列・C の呼び出し (libc、システムの zlib) を足す。
   外すもの (分類とプログラム名はファイルの先頭に書く): AArch64 で codegen が断るもの (C のコールバック、構造体の値渡し。実行する Mac が
   arm64 のことがあるため)、`/tmp` や `/proc` に書くもの (プロセスとシグナルの `v005/os_tool` を含む。ホストの規則で作業ディレクトリの外に
   書かない)、Z3 や OpenBLAS・Vulkan を要るもの、フロントエンドだけの試験。プロセスとシグナルは、ランタイムの単体テスト (`os::tests`・
@@ -213,9 +213,9 @@ scripts/build-cross.sh macos --runtime     # 出力は docs/artifacts/cross/maco
   - 結果: `<WORK>/results/<name>.build.out`・`.build.err`・`.stdout`・`.stderr`・`.exit` と `summary.tsv` (名前・終了コード・pass/fail/skip・理由)。
     通ったプログラムの `bin/`・`build/`・`runs/` の中身は消す。最後に `mac-run-tests: N run: P passed, F failed, S skipped` を出し、失敗があれば終了コード 1、
     使い方の誤り・道具がないときは 2。
-  - 一覧の項目に空白・引用符・`..` があれば、その項目を失敗にする (Windows のランナーの引数の規則と同じ)。作業ディレクトリは
+  - 一覧の項目に空白・引用符・`..` があれば、その項目を失敗にする (Windows のランナーの引数の規則と同じ)。フィルタがあれば、合う項目だけを確かめて動かす。作業ディレクトリは
     `<チェックアウト>/_remote/` の下だけ。読み書きするのは作業ディレクトリ・成果物のディレクトリ (`cirka` の実行ビットだけ)・チェックアウトだけで、
-    何も入れず、ネットワークを使わない。プログラムは `127.0.0.1` だけに触れる。
+    何も入れず、ネットワークを使わない。プログラムはループバックのアドレスだけに触れる。
 
 Mac の実行 (ホストで。パスは作業ディレクトリからの相対):
 
