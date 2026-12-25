@@ -180,7 +180,11 @@ fn pickupIndexAt(ps : List Pickup, x : Int, y : Int) -> Int { pickupIndexFrom ps
 fn pickupIndexFrom(ps : List Pickup, x : Int, y : Int, i : Int) -> Int {
   match ps {
     Nil => -1;
-    p :: rest => if (pickupX p == x && pickupY p == y) { i } else { pickupIndexFrom rest x y (i + 1) };
+    p :: rest => if (pickupX p == x && pickupY p == y) {
+      i
+    } else {
+      pickupIndexFrom rest x y (i + 1)
+    };
   }
 }
 
@@ -364,13 +368,7 @@ fn addMonster(fl : Floor, kind : Int, x : Int, y : Int, acc : List Monster) -> L
 
 -- Up to `k` monsters in rooms other than the room of the start (a monster that would
 -- stand on the stairs or on another monster is left out), and the state.
-fn placeMonsters(
-  fl : Floor,
-  n : Int,
-  k : Int,
-  s : Int,
-  acc : List Monster
-) -> (List Monster, Int) {
+fn placeMonsters(fl : Floor, n : Int, k : Int, s : Int, acc : List Monster) -> (List Monster, Int) {
   if (k <= 0) {
     (acc, s)
   } else {
@@ -451,15 +449,16 @@ fn populate(fl : Floor, n : Int, armed : Bool) -> (List Monster, List Pickup) {
 fn newGame(seed : Int, floors : Int, armed : Bool) -> Game {
   let fl = generateFloor seed 1 (floors <= 1);
   match populate fl 1 armed {
-    (ms, ps) => explore
-      (MkGame
-        (initialSlots seed floors armed (startXOf fl) (startYOf fl))
-        [0]
-        fl
-        (fill (length (tilesOf fl)) 0)
-        ms
-        ps
-        Nil);
+    (ms, ps) =>
+      explore
+        (MkGame
+          (initialSlots seed floors armed (startXOf fl) (startYOf fl))
+          [0]
+          fl
+          (fill (length (tilesOf fl)) 0)
+          ms
+          ps
+          Nil);
   }
 }
 
@@ -545,7 +544,8 @@ fn visibleAt(g : Game, x : Int, y : Int) -> Bool {
 fn markList(g : Game, w : Int, old : List Int, i : Int) -> List Int {
   match old {
     Nil => Nil;
-    o :: rest => (if (o == 1 || visibleAt g (i % w) (i / w)) { 1 } else { 0 }) :: markList g w rest (i + 1);
+    o :: rest =>
+      (if (o == 1 || visibleAt g (i % w) (i / w)) { 1 } else { 0 }) :: markList g w rest (i + 1);
   }
 }
 
@@ -594,10 +594,11 @@ fn heroAttack(g : Game, i : Int) -> Game {
       say (putS g sRng r1) ("You miss the " ++ name ++ ".")
     } else {
       match roll r1 3 {
-        (sp, r2) => hitMonster
-          (putS g sRng r2)
-          i
-          (damageOf (heroAtk g) (monsterDef (mKind (nthMonster (monstersOf g) i))) (sp - 1));
+        (sp, r2) =>
+          hitMonster
+            (putS g sRng r2)
+            i
+            (damageOf (heroAtk g) (monsterDef (mKind (nthMonster (monstersOf g) i))) (sp - 1));
       }
     };
   }
@@ -624,7 +625,11 @@ fn monsterHits(g : Game, i : Int) -> Game {
       match roll r1 3 {
         (sp, r2) => {
           let dmg = damageOf (monsterAtk kind) (heroDef g) (sp - 1);
-          hurtHero (putS g sRng r2) dmg kind ("The " ++ name ++ " hits you for " ++ showInt dmg ++ ".")
+          hurtHero
+            (putS g sRng r2)
+            dmg
+            kind
+            ("The " ++ name ++ " hits you for " ++ showInt dmg ++ ".")
         };
       }
     };
@@ -642,7 +647,8 @@ fn dirY(e : Int) -> Int { e % 3 - 1 }
 -- Whether a monster can step to a place: a walkable tile with nobody on it.
 fn cellFree(g : Game, x : Int, y : Int) -> Bool {
   walkable (tileAt (floorOf g) x y)
-    && monsterIndexAt (monstersOf g) x y < 0
+    && monsterIndexAt (monstersOf g) x y
+    < 0
     && not (x == getS g sX && y == getS g sY)
 }
 
@@ -838,7 +844,9 @@ fn useItem(g : Game, item : Int) -> Game {
       (withExplored g (fill (length (tilesOf (floorOf g))) 1))
       "The chart unrolls and shows the whole floor."
   } else {
-    say (withMonsters g (sleepAll (monstersOf g))) "The hush bell rings; every monster on the floor falls asleep."
+    say
+      (withMonsters g (sleepAll (monstersOf g)))
+      "The hush bell rings; every monster on the floor falls asleep."
   }
 }
 
@@ -931,9 +939,11 @@ tests {
   fn monstersSound(g : Game, ms : List Monster, i : Int) -> Bool {
     match ms {
       Nil => True;
-      m :: rest => walkable (tileAt (floorOf g) (mX m) (mY m))
-        && monsterIndexAt (monstersOf g) (mX m) (mY m) == i
-        && monstersSound g rest (i + 1);
+      m :: rest =>
+        walkable (tileAt (floorOf g) (mX m) (mY m))
+          && monsterIndexAt (monstersOf g) (mX m) (mY m)
+          == i
+          && monstersSound g rest (i + 1);
     }
   }
 
@@ -1203,18 +1213,22 @@ tests {
   fn itemsSound(fl : Floor, ps : List Pickup) -> Bool {
     match ps {
       Nil => True;
-      p :: rest => tileAt fl (pickupX p) (pickupY p) == 1
-        && not (pickupX p == startXOf fl && pickupY p == startYOf fl)
-        && itemsSound fl rest;
+      p :: rest =>
+        tileAt fl (pickupX p) (pickupY p)
+          == 1
+          && not (pickupX p == startXOf fl && pickupY p == startYOf fl)
+          && itemsSound fl rest;
     }
   }
 
   fn monstersFloor(fl : Floor, ms : List Monster) -> Bool {
     match ms {
       Nil => True;
-      m :: rest => tileAt fl (mX m) (mY m) == 1
-        && not (mX m == startXOf fl && mY m == startYOf fl)
-        && monstersFloor fl rest;
+      m :: rest =>
+        tileAt fl (mX m) (mY m)
+          == 1
+          && not (mX m == startXOf fl && mY m == startYOf fl)
+          && monstersFloor fl rest;
     }
   }
 

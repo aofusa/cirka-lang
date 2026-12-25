@@ -164,10 +164,8 @@ fn genRooms(i : Int, s : Int, acc : List Room) -> (List Room, Int) {
           let h = hr + 3;
           match roll s2 (14 - w) {
             (ox, s3) => match roll s3 (6 - h) {
-              (oy, s4) => genRooms
-                (i + 1)
-                s4
-                (MkRoom (i % 3 * 15 + 1 + ox) (i / 3 * 7 + 1 + oy) w h :: acc);
+              (oy, s4) =>
+                genRooms (i + 1) s4 (MkRoom (i % 3 * 15 + 1 + ox) (i / 3 * 7 + 1 + oy) w h :: acc);
             };
           }
         };
@@ -196,7 +194,11 @@ fn crossing(visited : List Int, edges : List Int) -> List Int {
     e :: rest => {
       let a = contains visited (e / 10);
       let b = contains visited (e % 10);
-      if ((a && not b) || (b && not a)) { e :: crossing visited rest } else { crossing visited rest }
+      if ((a && not b) || (b && not a)) {
+        e :: crossing visited rest
+      } else {
+        crossing visited rest
+      }
     };
   }
 }
@@ -222,7 +224,10 @@ fn growTree(visited : List Int, s : Int, chosen : List Int) -> (List Int, Int) {
 fn edgeSegs(rooms : List Room, e : Int) -> List Seg {
   let ra = nthRoom rooms (e / 10);
   let rb = nthRoom rooms (e % 10);
-  [MkSeg (roomCx ra) (roomCy ra) (roomCx rb) (roomCy ra), MkSeg (roomCx rb) (roomCy ra) (roomCx rb) (roomCy rb)]
+  [
+    MkSeg (roomCx ra) (roomCy ra) (roomCx rb) (roomCy ra),
+    MkSeg (roomCx rb) (roomCy ra) (roomCx rb) (roomCy rb)
+  ]
 }
 
 fn allSegs(rooms : List Room, edges : List Int) -> List Seg {
@@ -261,11 +266,7 @@ fn buildTiles(rooms : List Room, segs : List Seg, i : Int, acc : List Int) -> Li
   if (i < 0) {
     acc
   } else {
-    buildTiles
-      rooms
-      segs
-      (i - 1)
-      (tileFor rooms segs (i % mapWidth) (i / mapWidth) :: acc)
+    buildTiles rooms segs (i - 1) (tileFor rooms segs (i % mapWidth) (i / mapWidth) :: acc)
   }
 }
 
@@ -330,11 +331,10 @@ fn countWalkable(tiles : List Int) -> Int {
 
 -- The number of walkable tiles that can be reached from the start.
 fn reachableCount(f : Floor) -> Int {
-  let seen = floodFill
-    (widthOf f)
-    (tilesOf f)
-    (fill (length (tilesOf f)) 0)
-    [startYOf f * widthOf f + startXOf f];
+  let seen =
+    floodFill (widthOf f) (tilesOf f) (fill (length (tilesOf f)) 0) [
+      startYOf f * widthOf f + startXOf f
+    ];
   sum seen
 }
 
@@ -450,7 +450,10 @@ tests {
     assert (roomsOkay f) "nine rooms";
     assert (walkable (tileAt f (startXOf f) (startYOf f))) "start";
     assertEqInt (tileAt f (exitXOf f) (exitYOf f)) 3;
-    assert (roomIndexAt (roomsOf f) (startXOf f) (startYOf f) 0 /= roomIndexAt (roomsOf f) (exitXOf f) (exitYOf f) 0) "rooms"
+    assert
+      (roomIndexAt (roomsOf f) (startXOf f) (startYOf f) 0
+        /= roomIndexAt (roomsOf f) (exitXOf f) (exitYOf f) 0)
+      "rooms"
   }
 
   test "the last floor has the heart" do {

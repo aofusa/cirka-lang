@@ -15,14 +15,7 @@ fn heartRows() -> List String { ["#######", "#@...*#", "#######"] }
 
 -- A room with a moss slug next to the hero, a bread loaf, a chalk dagger and stairs down.
 fn arenaRows() -> List String {
-  [
-    "###########",
-    "#.........#",
-    "#.@s..%/..#",
-    "#.........#",
-    "#.......>.#",
-    "###########"
-  ]
+  ["###########", "#.........#", "#.@s..%/..#", "#.........#", "#.......>.#", "###########"]
 }
 
 -- A lamp wraith next to the hero, with nothing to help.

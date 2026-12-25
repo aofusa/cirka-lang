@@ -146,7 +146,11 @@ fn loop(g : Game, dump : Bool) -> IO Game do {
 
 fn playGame(seed : Int, floors : Int, armed : Bool, dump : Bool, scen : String) -> IO Int do {
   let g0 = startGame seed floors armed scen;
-  if (dump) { pure () } else { putStr (titleText ++ ". Type help for the keys.\n" ++ screenText g0) };
+  if (dump) {
+    pure ()
+  } else {
+    putStr (titleText ++ ". Type help for the keys.\n" ++ screenText g0)
+  };
   g <- loop g0 dump;
   if (dump) { putStr (screenText g) } else { pure () };
   pure 0
@@ -176,7 +180,13 @@ fn main() -> IO () do {
 
 tests {
   test "options are read" do {
-    match parseArgs ["--seed", "42", "--floors", "3", "--no-monsters", "--dump-screen"] 1 5 True False "" {
+    match parseArgs
+      ["--seed", "42", "--floors", "3", "--no-monsters", "--dump-screen"]
+      1
+      5
+      True
+      False
+      "" {
       Run seed floors armed dump scen => do {
         assertEqInt seed 42;
         assertEqInt floors 3;

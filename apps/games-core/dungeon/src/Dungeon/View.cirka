@@ -122,15 +122,16 @@ fn killerText(k : Int) -> String {
 
 -- What the end of a finished game says (empty while the game is on).
 fn summaryText(g : Game) -> String {
-  let numbers = "Floor "
-    ++ showInt (getS g sFloor)
-    ++ ", turns "
-    ++ showInt (getS g sTurn)
-    ++ ", level "
-    ++ showInt (getS g sLevel)
-    ++ ", kills "
-    ++ showInt (getS g sKills)
-    ++ ".\n";
+  let numbers =
+    "Floor "
+      ++ showInt (getS g sFloor)
+      ++ ", turns "
+      ++ showInt (getS g sTurn)
+      ++ ", level "
+      ++ showInt (getS g sLevel)
+      ++ ", kills "
+      ++ showInt (getS g sKills)
+      ++ ".\n";
   if (getS g sStatus == 1) {
     if (getS g sKiller == 0 - 1) {
       "Game over: you starved to death.\n" ++ numbers
@@ -146,20 +147,22 @@ fn summaryText(g : Game) -> String {
 
 -- The messages, the map, the status line and, when the game is over, the summary.
 fn screenText(g : Game) -> String {
-  messagesText g
-    ++ mapText g
-    ++ statusLine g
-    ++ "\n"
-    ++ (if (getS g sStatus == 0) { "" } else { "\n" ++ summaryText g })
+  messagesText g ++ mapText g ++ statusLine g ++ "\n" ++ if (getS g sStatus == 0) {
+    ""
+  } else {
+    "\n" ++ summaryText g
+  }
 }
 
 fn packLine(items : List Int, i : Int) -> String {
   match items {
     Nil => "";
-    item :: rest => showInt i
-      ++ ") "
-      ++ itemName item
-      ++ (if (length rest == 0) { "" } else { ", " ++ packLine rest (i + 1) });
+    item :: rest =>
+      showInt i ++ ") " ++ itemName item ++ if (length rest == 0) {
+        ""
+      } else {
+        ", " ++ packLine rest (i + 1)
+      };
   }
 }
 
@@ -212,15 +215,26 @@ tests {
   }
 
   test "a map in view is drawn as it is written" do {
-    assert (mapText (gameFromText ["#####", "#@.s#", "#####"] 1 2 True) == "#####\n#@.s#\n#####\n") "monster";
-    assert (mapText (gameFromText ["#####", "#@%>#", "#####"] 1 2 True) == "#####\n#@%>#\n#####\n") "item";
-    assert (mapText (gameFromText ["#######", "#@./|*#", "#######"] 1 2 True) == "#######\n#@./|*#\n#######\n") "items"
+    assert
+      (mapText (gameFromText ["#####", "#@.s#", "#####"] 1 2 True) == "#####\n#@.s#\n#####\n")
+      "monster";
+    assert
+      (mapText (gameFromText ["#####", "#@%>#", "#####"] 1 2 True) == "#####\n#@%>#\n#####\n")
+      "item";
+    assert
+      (mapText (gameFromText ["#######", "#@./|*#", "#######"] 1 2 True)
+        == "#######\n#@./|*#\n#######\n")
+      "items"
   }
 
   test "the status line shows the numbers of the hero" do {
     let g = gameFromText ["#####", "#@..#", "#####"] 1 2 False;
-    assert (statusLine g == "Floor 1/2  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 300 (Fed)  Turn 0") "line";
-    assert (hungerWord 101 == "Fed" && hungerWord 100 == "Hungry" && hungerWord 30 == "Weak") "words";
+    assert
+      (statusLine g == "Floor 1/2  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 300 (Fed)  Turn 0")
+      "line";
+    assert
+      (hungerWord 101 == "Fed" && hungerWord 100 == "Hungry" && hungerWord 30 == "Weak")
+      "words";
     assert (hungerWord 0 == "Starving") "starving"
   }
 
@@ -243,22 +257,43 @@ tests {
 
   test "the messages of the turn are shown above the map" do {
     let g = play (gameFromText ["#####", "#@..#", "#####"] 1 2 False) (Walk 0 (0 - 1));
-    assert (screenText g == "You bump into the rock.\n#####\n#@..#\n#####\nFloor 1/2  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 300 (Fed)  Turn 0\n") "screen"
+    assert
+      (screenText g
+        == "You bump into the rock.\n#####\n#@..#\n#####\nFloor 1/2  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 300 (Fed)  Turn 0\n")
+      "screen"
   }
 
   test "the summary tells how the game ended" do {
-    let dead = putS (putS (putS (gameFromText ["#####", "#@..#", "#####"] 1 2 False) sStatus 1) sKiller 3) sTurn 40;
-    assert (summaryText dead == "Game over: you were slain by the bone crab.\nFloor 1, turns 40, level 1, kills 0.\n") "slain";
+    let dead =
+      putS
+        (putS (putS (gameFromText ["#####", "#@..#", "#####"] 1 2 False) sStatus 1) sKiller 3)
+        sTurn
+        40;
+    assert
+      (summaryText dead
+        == "Game over: you were slain by the bone crab.\nFloor 1, turns 40, level 1, kills 0.\n")
+      "slain";
     let hungry = putS dead sKiller (0 - 1);
-    assert (summaryText hungry == "Game over: you starved to death.\nFloor 1, turns 40, level 1, kills 0.\n") "starved";
+    assert
+      (summaryText hungry
+        == "Game over: you starved to death.\nFloor 1, turns 40, level 1, kills 0.\n")
+      "starved";
     let won = putS dead sStatus 2;
-    assert (summaryText won == "You win! The Lantern Heart is yours.\nFloor 1, turns 40, level 1, kills 0.\n") "won";
+    assert
+      (summaryText won
+        == "You win! The Lantern Heart is yours.\nFloor 1, turns 40, level 1, kills 0.\n")
+      "won";
     assert (summaryText (gameFromText ["#####", "#@..#", "#####"] 1 2 False) == "") "playing"
   }
 
   test "the pack is listed with what is wielded and worn" do {
     let g = withPack (newGame 1 2 False) [0, 5];
-    assert (inventoryText g == "Pack (2/8): 1) bread loaf, 2) tin plate. Wielding: nothing. Wearing: nothing.") "text";
-    assert (inventoryText (withPack g Nil) == "Pack (0/8): empty. Wielding: nothing. Wearing: nothing.") "empty"
+    assert
+      (inventoryText g
+        == "Pack (2/8): 1) bread loaf, 2) tin plate. Wielding: nothing. Wearing: nothing.")
+      "text";
+    assert
+      (inventoryText (withPack g Nil) == "Pack (0/8): empty. Wielding: nothing. Wearing: nothing.")
+      "empty"
   }
 }
