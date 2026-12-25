@@ -69,3 +69,16 @@ Phase 2B の 2 番目の単位 (P2B-2) である。
     (`class` と `x'` の欄、2 種の typedef の衝突、2 つのモジュールの `struct Pt`、共有される typedef と `long` の検査)、ヘッダの単体テスト
     `header_spells_records_and_scalars` (packed・`FunPtr` の欄・入れ子の配列・`CBool`・符号なしの型)。`header.cirka` に名前の順と依存の順が
     違う構造体 (`Frame` が後の `Size` を持つ) を足した。`export_funptr.stderr` と `header_api.h` は CI の bless で作る。
+- 2026-12-25 (P2B-2 第 6 回): 続くレビューの指摘を直した。
+  - 書き出しの記号もヘッダの名前の規則で確かめる (E1278、記号の位置)。E1274 は C の規則だけなので、`"class"`・`"size_t"` が通っていた。
+  - インクルードガードを `CIRKA_EXPORT_<名前>_H` にした。`lib.h`・`rt.h` が `cirka_lib.h`・`cirka_rt.h` のガードと重なり、ホストから
+    `cirka_rt_init` が消えていた。読み込むヘッダの名前 (`NULL`・`INT64_MAX`・`UINT8_C`・`SIZE_MAX`・`int_least8_t`・`CIRKA_`・`cirka_rt_`
+    で始まるもの) を形の規則で予約した。仮引数の代わりの名前 `p{i}` がほかと重なれば `_` を足す。
+  - 深さ: 推敲 (E1277) とヘッダの `spell` が同じ数え方 (関数ポインタ・構造体か共用体・ポインタ・配列・包む型を 1 段) と同じ上限
+    `EXPORT_TYPE_DEPTH` (16、`tt.rs`) を使い、推敲は上限で拒む (安全側)。8 段の入れ子の `FunPtr` (以前は `spell` が 1 段に 2 つ数えて ICE)
+    はヘッダに書け、18 の構造体の連なりは E1277。自分へのポインタを持つ包む型は、ポインタを通る循環なら最初の所で確かめる。
+  - E1277 のラベル: 重なっていた「the function」をやめ、関数ポインタを持つ欄を副ラベルで指し、たどった道を注記に書く。
+  - `Ptr (FunPtr f)` の `f` も `--emit-header` なしで確かめる規則を 08-ffi.md §10.2 と spec-v0.1.1.md §1.2 に書いた (書き出しは未リリース)。
+  - テスト: `emit_header_names_and_clashes` に `header_symbols.cirka` (E1278)・`header_deep_chain.cirka` (E1277)・`header_deep.cirka`
+    (8 段がヘッダに書ける) を足し、`fail/type/export_funptr` に結果・共用体の欄・配列の要素・入れ子の `FunPtr` を足した。ヘッダの単体テストに
+    ガード (`lib.h`・`rt.h`)・名前の形・仮引数の名前を足した。`export_funptr.stderr` と `header_api.h` は CI の bless で作り直す。
