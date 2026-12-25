@@ -74,6 +74,13 @@ static POOL: Global<[*mut u8; CLASSES]> = Global::new([core::ptr::null_mut(); CL
 /// `POOL` and `TOTALS`.
 static HEAP_LOCK: SpinLock = SpinLock::new();
 
+/// Holds [`HEAP_LOCK`] for a test that forks while other threads run, so
+/// that the child does not find it held by a thread it lacks (FEAT-0053).
+#[cfg(test)]
+pub(crate) fn lock_heap_for_fork() -> crate::sync::SpinGuard<'static> {
+    HEAP_LOCK.lock()
+}
+
 /// Allocation statistics (printed with `CIRKA_STATS=1`), counted per thread.
 /// `repr(C)`: it is a field of the thread's block (`tls::Heap`), whose
 /// address the generated module returns through an `extern "C"`

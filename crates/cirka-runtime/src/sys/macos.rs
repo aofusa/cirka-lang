@@ -760,6 +760,13 @@ const SA_RESTART: c_int = 0x0002;
 /// the watches of [`watch_ignored`] and [`set_signal_action`].
 static ACTIONS: crate::sync::SpinLock = crate::sync::SpinLock::new();
 
+/// Holds [`ACTIONS`] for a test that forks while other threads run, so
+/// that the child does not find it held by a thread it lacks (FEAT-0053).
+#[cfg(test)]
+pub fn lock_signal_actions() -> crate::sync::SpinGuard<'static> {
+    ACTIONS.lock()
+}
+
 /// Per signal, the number of watches of a signal of [`DEFAULT_IGNORED`]
 /// ([`watch_ignored`]).
 static KEEP_COUNT: [core::sync::atomic::AtomicU32; 32] =

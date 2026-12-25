@@ -1118,7 +1118,6 @@ mod tests {
     #[test]
     fn a_closed_standard_stream_is_not_inherited() {
         unsafe extern "C" {
-            fn fork() -> i32;
             fn _exit(code: i32) -> !;
             fn alarm(secs: u32) -> u32;
             fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
@@ -1126,7 +1125,7 @@ mod tests {
         let _g = crate::test_lock();
         // SAFETY: the child runs only this code and ends with _exit.
         unsafe {
-            let pid = fork();
+            let pid = fork_with_runtime_locks();
             assert!(pid >= 0);
             if pid == 0 {
                 alarm(20);
@@ -1149,26 +1148,68 @@ mod tests {
     /// `SIGCHLD` of the OS.
     const CHLD: i64 = if cfg!(target_os = "macos") { 20 } else { 17 };
 
+    /// `fork` with the runtime's locks held, so that the child finds none
+    /// of them held by a thread of the harness that it lacks: tests that
+    /// do not take the test lock (threads, UTF-8, libraries) take the heap
+    /// lock when their threads start and end, and the child would spin on
+    /// it until `alarm` ends it (round 2a-6 of FEAT-0053). The locks the
+    /// child's code can take, always in this order: the signal actions
+    /// (`ACTIONS`, macOS), the debug runtime's list of objects (`LOCK`,
+    /// `debug-rt`), the heap (`HEAP_LOCK`). No runtime code takes one of
+    /// them inside another, so the fixed order cannot deadlock. Parent and
+    /// child each release them, in the reverse order, when the guards go.
+    /// Thread-local state needs no lock: the child's only thread is the
+    /// caller.
+    ///
+    /// # Safety
+    /// As `fork(2)` in a process with other threads: the child runs only
+    /// code that takes no other lock, and ends with `_exit`.
+    unsafe fn fork_with_runtime_locks() -> i32 {
+        unsafe extern "C" {
+            fn fork() -> i32;
+        }
+        #[cfg(target_os = "macos")]
+        let _actions = sys::lock_signal_actions();
+        #[cfg(feature = "debug-rt")]
+        let _debug = crate::debug::lock_for_fork();
+        let _heap = crate::alloc::lock_heap_for_fork();
+        // SAFETY: guaranteed by the caller.
+        unsafe { fork() }
+    }
+
     /// Runs `f` in a forked child, whose only thread is this one, so that
     /// a signal sent to the process (`kill(getpid(), s)`) can stay blocked
     /// and pending there: no thread of the test harness takes it. The child
-    /// ends with 0 when `f` returns and 1 when it panics; `alarm` ends a
-    /// child that hangs. Call it with the test lock held.
+    /// ends with 0 when `f` returns and 1 when it panics, after writing the
+    /// panic's message straight to descriptor 2 (the harness's capture of
+    /// the output is lost with the child); `alarm` ends a child that hangs.
+    /// Call it with the test lock held.
     fn in_child(what: &str, f: impl FnOnce()) {
         unsafe extern "C" {
-            fn fork() -> i32;
             fn _exit(code: i32) -> !;
             fn alarm(secs: u32) -> u32;
             fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
         }
         // SAFETY: the child runs only `f` and ends with _exit.
         unsafe {
-            let pid = fork();
+            let pid = fork_with_runtime_locks();
             assert!(pid >= 0);
             if pid == 0 {
                 alarm(20);
-                let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_ok();
-                _exit(if ok { 0 } else { 1 });
+                if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+                    let msg = if let Some(m) = p.downcast_ref::<&str>() {
+                        *m
+                    } else if let Some(m) = p.downcast_ref::<String>() {
+                        m.as_str()
+                    } else {
+                        "a panic whose payload is not a string"
+                    };
+                    for part in [what, ": the child panicked: ", msg, "\n"] {
+                        sys::write(2, part.as_ptr().cast(), part.len());
+                    }
+                    _exit(1);
+                }
+                _exit(0);
             }
             let mut status = 0;
             assert_eq!(waitpid(pid, &mut status, 0), pid);
@@ -1273,6 +1314,32 @@ mod tests {
             assert_eq!(cirka_os_signal_action(13, 1), 0);
             assert_eq!(cirka_os_signal_action(13, 0), 0);
         });
+    }
+
+    /// Linux: a signal raised on this thread (`raise`, directed to the
+    /// thread) after the descriptor starts is read through the descriptor,
+    /// and the read takes it. The tests above send to the process from a
+    /// forked child, which macOS's kqueue needs (ADR-269); this one keeps
+    /// the thread-directed case on Linux (round 2a-6 of FEAT-0053).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_signal_raised_after_the_start_is_read_on_linux() {
+        let _g = crate::test_lock();
+        let usr2 = 1i64 << (USR2 - 1);
+        let fd = cirka_os_signalfd(usr2);
+        assert!(fd >= 0);
+        let h = crate::net::cirka_fd_handle(fd);
+        // SAFETY: a live descriptor object, dropped at the end.
+        unsafe {
+            assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+            assert_eq!(cirka_os_raise(USR2), 0);
+            assert!(pending_here(USR2), "blocked and pending");
+            assert_eq!(cirka_os_signalfd_read(h), USR2);
+            assert!(!pending_here(USR2), "taken by the read");
+            assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+            cirka_drop(h);
+        }
+        assert_eq!(cirka_os_signal_mask(1, usr2), 0);
     }
 
     /// A signal pending on this thread when the descriptor starts is read
@@ -1561,7 +1628,6 @@ mod tests {
     #[test]
     fn a_signal_sent_to_the_process_reaches_a_waiting_thread() {
         unsafe extern "C" {
-            fn fork() -> i32;
             fn _exit(code: i32) -> !;
             fn alarm(secs: u32) -> u32;
             fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
@@ -1570,7 +1636,7 @@ mod tests {
         let usr1 = 1i64 << (USR1 - 1);
         // SAFETY: the child runs only this code and ends with _exit.
         unsafe {
-            let pid = fork();
+            let pid = fork_with_runtime_locks();
             assert!(pid >= 0);
             if pid == 0 {
                 alarm(20);
