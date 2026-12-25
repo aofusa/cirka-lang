@@ -63,3 +63,18 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3A 
 - この単位でも、ビルドとテストは CI だけで行った。
 - CI で測った時間 (Stage 0 による Stage 1 のビルド、Stage 1 による Stage 2 のビルド、Stage 2 の共通のテスト、Stage 1・Stage 2 の `emit-ll`): まだない。CI の結果を受けて書く。
 - 残り: CI での確認と、自分自身のコンパイルで見つかる誤りの修正。受け入れ条件の確認。
+
+### 2026-12-25 2 番目の単位の 2 回目 (レビューの指摘)
+
+- feat/p3a-perceus (Perceus の 2 回目: `let _` の結果、ブロックの順に依らない型、`MirCheck` の `jump` の規則、`checkInput`) をマージした。
+  ソースの入力も `perceusChecked` を通し、Perceus の前後のどちらの違反も内部の誤り (終了コード 3) にする。
+- 古い場合 `codegen_usage_source` を消した (`src_build_no_lib` が同じことを確かめる)。
+- コマンドに合わない指定 (`--lib` と `--mir`、`emit-*` の `--clang` など、`run` の `-o`、`run` 以外の `--` の後の引数、ソースの `--perceus`) を
+  使い方の誤りにした。場合 `src_emit_ll_clang`・`src_lib_and_mir`・`src_run_output`。
+- `build -o` の比較は `.` の部分と重なった `/` を除いてから (場合 `codegen_build_self_dot`)。リンクが失敗したら LLVM IR のファイルを消す
+  (セルフホストのライブラリに `Std.Fs.removeFile` を足した。本物と同じ関数)。
+- `tests/selfhost.rs`: セルフホストのビルドの失敗を 1 回だけ報告する (`OnceLock<Result<…>>`)。Stage 1 の IR は `build` が書いた `cirkas.ll` を使い、
+  Stage 1 で 2 回コンパイルしない。時間切れのときは理由を出す。`cirka-testkit` に `run_group_with_timeout` を足した (プロセスグループごと止める。
+  `run_with_stdin_timeout` は変えていない)。
+- 場合 `mir_tail_or` (`||`・`&&` の右の呼び出しが `tailcall` になる MIR。bless で期待する出力を作る)。
+- 覆われない組の値を Stage 0 と同じ形で書く (`(Just _, _)`。場合 `mir_err_tuple`・`mir_err_tuple_cons`)。最初の誤りの順の違いを §9 に書いた。
