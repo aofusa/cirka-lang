@@ -446,9 +446,19 @@ fn file_list_filter() {
         "_remote",
         "docs/artifacts",
         "targetx",
+        // Without regard to case, as on a case-insensitive host.
+        "Target/x",
+        "_REMOTE/synced.lst",
+        "Docs/Artifacts/x",
+        "_Build/y",
+        "TARGET",
+        "Targetx/y",
     ]);
     assert_eq!(code, Some(0));
-    assert_eq!(out, "a.rs\n.env.sample\nsp ace\nt/target/keep\ntargetx\n");
+    assert_eq!(
+        out,
+        "a.rs\n.env.sample\nsp ace\nt/target/keep\ntargetx\nTargetx/y\n"
+    );
     for bad in [".env", "x/.env", ".env.local"] {
         let (code, _, err) = filter(&["a.rs", bad]);
         assert_eq!(code, Some(1), "{bad}");

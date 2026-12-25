@@ -110,7 +110,7 @@ scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカル�
 
 #### 同期 (`sync`)
 
-- 送るのは `git ls-files -z` の一覧だけ。`.env`・`target/`・`_build/`・`docs/artifacts/` は送らない。一覧に `.env` (`.env.*` のうち `.env.sample` 以外) があれば、拒否して何も呼ばない。
+- 送るのは `git ls-files -z` の一覧だけ。`.env`・`target/`・`_build/`・`docs/artifacts/`・`_remote/` は送らない (この 4 つは大文字小文字を区別せずに比べる。大文字小文字を区別しないホストでは `Target/x` も `target/x` で、`_REMOTE/synced.lst` は同期の状態だから)。一覧に `.env` (`.env.*` のうち `.env.sample` 以外) があれば、拒否して何も呼ばない。
   作業ツリーで消してあってまだコミットしていないファイルは送らない。内容は作業ツリーの現在のもの (未コミットの変更を含む)。
 - macOS: 先に ssh で作業ディレクトリを作り (`mkdir -p`)、`rsync -a --files-from=- --from0 ./ <host>:<WORKDIR>/` で送る。
 - Windows: 一覧から tar をこちらで作り (`tar --null --no-recursion -T - -cf`)、`scp` で作業ディレクトリへ送り、遠隔で `tar -xf` で展開して tar を `del` する。
@@ -121,6 +121,7 @@ scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカル�
     こちらで「古い一覧にあって今回は送らないパス」を求める。送るパスと大文字小文字だけが違うパスは消さない (macOS と Windows のファイルシステムは既定で大文字小文字を区別しないので、消すと送ったばかりのファイルが消える)。
   - 次の古いパスは **消さずに残し**、`sync: kept ... Remove it in the work directory by hand if it is stale` と出す (ADR-272): 下の検査に外れるもの全部と、ASCII 以外のバイトを含むもの (上の大文字小文字の比較は ASCII だけで、ホストは別の Unicode の正規形で持つことがあるので、送ったばかりのファイルの別名かもしれない) と、
     `~` と数字を含むもの (Windows の 8.3 形式の短い名前 `PROGRA~1` などは、別のファイルの別名かもしれない)。
+    残したパスは `_remote/synced.lst` に残り、毎回の `sync` が報告する。手で消した後は、その行も `_remote/synced.lst` から消す (スクリプトは遠隔のファイルがまだあるかを確かめない)。
   - 消すパスは、すべてこちらで検査する: 相対パス、空・`.`・`..` の要素がない、`-` で始まらない、バックスラッシュと制御文字がない、`_remote/`・`target/`・`_build/`・`.git/` の下でない (大文字小文字を区別せずに比べる)、
     `docs/artifacts/` の下でない (こちらのエージェントの成果物で送らないもの。これも大文字小文字を区別せずに比べる。大文字小文字を区別しないホストでは、追跡された `Docs/Artifacts/x` は生成された `docs/artifacts/x` と同じファイルだから)、
     要素に Windows のデバイス名 (`CON`・`PRN`・`AUX`・`NUL`・`COM1`〜`COM9`・`LPT1`〜`LPT9`、大文字小文字を問わず、拡張子つきも) がない (両方の側)。
