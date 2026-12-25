@@ -4,13 +4,13 @@
 import Foreign;
 
 extern "C" {
-  fn abs(CInt) -> CInt;
+  fn host_scale(CInt) -> CInt;
 }
 
 export "C" = "twice" fn one(x : CInt) -> CInt { x }
 
 export "C" = "twice" fn two(x : CInt) -> CInt { x }
 
-export "C" = "abs" fn myAbs(x : CInt) -> CInt { x }
+export "C" = "host_scale" fn myScale(x : CInt) -> CInt { x }
 
 fn main() -> IO () { pure () }

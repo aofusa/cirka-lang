@@ -2,9 +2,24 @@
 -- Functions exported to C (FEAT-0313, spec-v0.1.1.md, tests/driver.rs):
 -- built as a library, called by `host.c` from two threads; `boom` panics,
 -- which must abort with the export's message instead of returning to C.
+-- `outer` calls C, which calls the export `inner` (nested exports); a
+-- panic names the export it leaves. `on_thread` calls C on a thread the
+-- runtime started, where `cirka_rt_init` answers -2 and exports still run.
 module Main;
 
 import Foreign;
+import Std.Thread;
+
+extern "C" {
+  fn host_reenter(Int) -> IO Int;
+  fn host_on_runtime_thread(Int) -> IO Int;
+}
+
+-- One run-time field and an erased one: allowed as a result (C cannot
+-- forge a value it only receives).
+data Tagged -> Type {
+  MkTagged : (erased t : Nat) -> Int -> Tagged;
+}
 
 export "C" fn add(a : Int, b : Int) -> Int { a + b }
 
@@ -16,5 +31,23 @@ export "C" fn half(x : Float) -> Float { x / 2.0 }
 export "C" = "sum_squares" fn sumSquares(n : Int) -> IO Int { pure (sum [n * n, n + 1, 2]) }
 
 export "C" fn boom(x : Int) -> Int { panic "boom" }
+
+export "C" fn tagged(x : Int) -> Tagged { MkTagged Z (x + 1) }
+
+export "C" fn inner(n : Int) -> Int { if (n < 0) { panic "inner" } else { n * 10 } }
+
+export "C" fn outer(n : Int) -> IO Int {
+  do {
+    r <- host_reenter n;
+    if (r == 0) { panic "outer" } else { pure (r + 1) };
+  }
+}
+
+export "C" = "on_thread" fn onThread(n : Int) -> IO Int {
+  do {
+    t <- spawn (host_on_runtime_thread n);
+    join t;
+  }
+}
 
 fn main() -> IO () { printInt (add 1 2) }

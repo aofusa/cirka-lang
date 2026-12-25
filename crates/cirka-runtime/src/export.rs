@@ -15,8 +15,13 @@
 //!   (`cirka_raise_abort`, `start::panic_msg`) see the thread's export
 //!   ([`current`]). Both print `cirka: uncaught exception in exported
 //!   function <sym>: <text>` and abort ([`abort_uncaught`]).
-//! - A host thread needs nothing more on its first call: its thread block
-//!   starts at zero and gets its number on first use (05-runtime.md §7.1).
+//! - In a library, a host thread needs no set-up of its own: its thread
+//!   block starts at zero and gets its number on first use (05-runtime.md
+//!   §7.1). It has no stack bounds and no alternate signal stack, though,
+//!   so a stack overflow there is the host's crash, not the runtime's
+//!   report. In an executable, only the runtime's threads run exported
+//!   functions: `cirka_export_enter` aborts with a message on another
+//!   thread (ADR-249).
 
 use crate::{io, tls};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -62,7 +67,18 @@ pub unsafe extern "C" fn cirka_export_enter(sym: *const u8) -> *const u8 {
     if t.runtime_thread == 0 && !READY.load(Ordering::Acquire) {
         // SAFETY: guaranteed by the caller.
         let name = unsafe { c_bytes(sym) };
-        io::fatal_abort(&[b"cirka: ", name, b" was called before cirka_rt_init"]);
+        if cfg!(cirka_lib) {
+            io::fatal_abort(&[b"cirka: ", name, b" was called before cirka_rt_init"]);
+        }
+        // An executable runs Cirka code on its own threads only: a thread
+        // that C started there is not set up for it (no stack bounds, the
+        // runtime still single-threaded), ADR-249.
+        io::fatal_abort(&[
+            b"cirka: ",
+            name,
+            b" was called on a thread that the Cirka runtime did not start \
+              (an executable runs exported functions on its own threads only)",
+        ]);
     }
     core::mem::replace(&mut t.export, sym)
 }

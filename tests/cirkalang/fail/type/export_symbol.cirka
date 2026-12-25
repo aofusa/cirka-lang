@@ -1,6 +1,7 @@
 -- syntax: v2
 -- The symbol of an export is a C identifier that neither the runtime nor C
--- reserves (spec-v0.1.1.md §1.1, E1274).
+-- reserves, and not a name of the C library, of a POSIX function the
+-- runtime calls or of the generated code (spec-v0.1.1.md §1.1, E1274).
 import Foreign;
 
 export "C" = "not-a-name" fn a(x : CInt) -> CInt { x }
@@ -12,5 +13,15 @@ export "C" fn main2(x : CInt) -> CInt { x }
 export "C" = "main" fn c(x : CInt) -> CInt { x }
 
 export "C" = "__hidden" fn d(x : CInt) -> CInt { x }
+
+export "C" = "_start" fn e(x : CInt) -> CInt { x }
+
+export "C" = "malloc" fn f(x : CInt) -> CInt { x }
+
+export "C" = "write" fn g(x : CInt) -> CInt { x }
+
+export "C" = "memchr" fn h(x : CInt) -> CInt { x }
+
+export "C" = "int" fn i(x : CInt) -> CInt { x }
 
 fn main() -> IO () { pure () }

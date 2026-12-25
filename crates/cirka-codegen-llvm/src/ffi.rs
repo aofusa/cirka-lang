@@ -270,17 +270,6 @@ pub(crate) fn call(
     }
 }
 
-/// The trampoline `@"cb.<name>"` of a callback: a C function receiving
-/// the environment in `r10` (`nest`) from the runtime's stub, calling the
-/// handler `handler` (a `tailcc` MIR function taking the environment,
-/// the result's address for an aggregate result, and the Core values of
-/// the C arguments). `dup_env`: the handler owns its environment, and the
-/// stub keeps its own reference. `catches`: the handler may raise, and an
-/// exception it raises cannot unwind into C: the trampoline catches it and
-/// ends the process (`cirka_uncaught_exit`, 05-runtime.md §6.3).
-/// `overflow`: the program unwinds exceptions, and the handler takes its
-/// arguments past the registers in the overflow area (`split_args`,
-/// BUG-0065). Returns the definition and the words of the area it uses.
 /// What a C entry of the generated code is (08-ffi.md §7.2, §10).
 pub(crate) enum Entry<'a> {
     /// The trampoline of a callback (`:callback h` of the extern `name`):
@@ -304,6 +293,19 @@ pub(crate) fn export_name(symbol: &str) -> String {
     )
 }
 
+/// A C entry of the generated code (`entry`): the trampoline
+/// `@"cb.<name>"` of a callback, a C function receiving the environment in
+/// `r10` (`nest`) from the runtime's stub, or the C function of an export
+/// (without the environment). It calls the handler `handler` (a `tailcc`
+/// MIR function taking the environment of a callback, the result's address
+/// for an aggregate result, and the Core values of the C arguments).
+/// `catches`: the handler may raise, and an exception it raises cannot
+/// unwind into C: the entry catches it and ends the process
+/// (`cirka_uncaught_exit`, 05-runtime.md §6.3; `cirka_export_uncaught` for
+/// an export). `overflow`: the program unwinds exceptions, and the handler
+/// takes its arguments past the registers in the overflow area
+/// (`split_args`, BUG-0065). Returns the definition and the words of the
+/// area it uses.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn trampoline(
     ct: CTypes<'_>,

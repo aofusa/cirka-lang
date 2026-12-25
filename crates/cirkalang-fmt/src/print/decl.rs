@@ -233,8 +233,9 @@ impl Printer<'_> {
             Item::Fn(sig, clause, None) => self.fn_decl(sig, *clause, effect),
             Item::Fn(sig, clause, Some(x)) => {
                 let head = match &x.kind {
+                    // The symbol as written, with its escapes.
                     DeclKind::Export(e) => match &e.symbol {
-                        Some((s, _)) => format!("export \"C\" = \"{s}\" "),
+                        Some((_, sp)) => format!("export \"C\" = {} ", self.literal(*sp, false)),
                         None => "export \"C\" ".to_string(),
                     },
                     _ => String::new(),

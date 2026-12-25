@@ -8,6 +8,7 @@
 //! syntax, a lower-case name that a type uses without declaring it is an
 //! error ([`Syntax::binds_free_names`], FEAT-0305).
 
+mod c_names;
 mod hints;
 pub mod rast;
 
@@ -1587,7 +1588,8 @@ impl<'s> Resolver<'s> {
     }
 
     /// The export `e` of module `name` (spec-v0.1.1.md §1): its symbol is a
-    /// C identifier that neither the runtime nor C reserves (E1274). The
+    /// C identifier that neither the runtime nor C reserves, and not a name
+    /// of the C library or of the generated code (`c_names`, E1274). The
     /// types are checked by the elaborator, the symbols of the whole
     /// program by the elaborator (`check_exports`).
     fn export(&mut self, name: &str, e: &ast::ExportDecl, span: Span) -> Option<Export> {
@@ -1615,12 +1617,16 @@ impl<'s> Resolver<'s> {
                 "the symbol `main` cannot be exported".to_string(),
                 "it is the entry of a C program (and of a Cirka executable)",
             ))
-        } else if sym.starts_with("__")
-            || (sym.starts_with('_') && sym[1..].starts_with(|c: char| c.is_ascii_uppercase()))
-        {
+        } else if sym.starts_with('_') {
             Some((
                 format!("the symbol `{sym}` is reserved by C"),
-                "C reserves identifiers starting with `__` or `_` and an upper-case letter",
+                "C reserves the identifiers starting with `_` at file scope (C11 §7.1.3)",
+            ))
+        } else if let Some(what) = c_names::reserved(sym, &cirka_codegen_llvm::module_symbols()) {
+            Some((
+                format!("the symbol `{sym}` is {what}"),
+                "an exported function would replace it for the whole program, also for the C \
+                 library and the runtime",
             ))
         } else {
             None

@@ -382,3 +382,11 @@ fn an_empty_module() {
     check("-- only a comment\n", "-- only a comment\n");
     check("module M;\n\n\n", "module M;\n");
 }
+
+/// `export "C"` is printed before its function, and its symbol as written,
+/// escapes too (the resolver reports a symbol that is not a C identifier).
+#[test]
+fn export_symbols_keep_their_escapes() {
+    fixed("export \"C\" fn add(a : Int, b : Int) -> Int { a + b }\n");
+    fixed("export \"C\" = \"a\\\"b\\\\c\" fn f(x : Int) -> Int { x }\n");
+}

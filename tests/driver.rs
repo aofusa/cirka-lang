@@ -918,11 +918,13 @@ fn run_cmd(mut cmd: Command, what: &str) -> cirka_testkit::RunOutput {
 /// with the release and the debug runtime, linked with a C host
 /// (`tests/driver/exports/host.c`). The `cdylib`'s dynamic symbols are the
 /// runtime's API and the exports. The host calls the exports (integers,
-/// `CInt`, `Float`, an action that allocates) from two threads with the
-/// leak check on, and nothing is written to stderr. An export called
-/// before `cirka_rt_init`, and one that panics, abort with their messages
-/// instead of running Cirka code on an uninitialized runtime or returning
-/// into C.
+/// `CInt`, `Float`, an action that allocates, a wrapper with an erased
+/// field as a result, nested exports through C, and C called on a thread
+/// the runtime started, where `cirka_rt_init` answers -2) from two threads
+/// with the leak check on, and nothing is written to stderr. An export
+/// called before `cirka_rt_init`, and one that panics (also the inner or
+/// the outer one of nested exports), abort with their messages instead of
+/// running Cirka code on an uninitialized runtime or returning into C.
 #[test]
 fn exports_are_called_from_a_c_host() {
     cirka_testkit::init();
@@ -967,7 +969,11 @@ fn exports_are_called_from_a_c_host() {
                 "cirka_rt_init",
                 "cirka_rt_shutdown",
                 "half",
+                "inner",
+                "on_thread",
+                "outer",
                 "sum_squares",
+                "tagged",
                 "twice"
             ],
             "{rt}"
@@ -995,6 +1001,8 @@ fn exports_are_called_from_a_c_host() {
                     format!("-L{}", so_dir.display()),
                     "-lexports".to_string(),
                     format!("-Wl,-rpath,{}", so_dir.display()),
+                    // The library calls the host's `host_reenter`.
+                    "-rdynamic".to_string(),
                 ],
             ),
         ];
@@ -1010,6 +1018,15 @@ fn exports_are_called_from_a_c_host() {
                 (
                     "boom",
                     "cirka: uncaught exception in exported function boom: boom\n",
+                ),
+                // Nested exports: the message names the export it leaves.
+                (
+                    "inner",
+                    "cirka: uncaught exception in exported function inner: inner\n",
+                ),
+                (
+                    "outer",
+                    "cirka: uncaught exception in exported function outer: outer\n",
                 ),
             ] {
                 let mut cmd = Command::new(&exe);
@@ -1032,6 +1049,183 @@ fn exports_are_called_from_a_c_host() {
             }
         }
     }
+}
+
+/// Runs `exe arg`, which must abort (not exit with a code of the
+/// program) with nothing on stdout and stderr ending with `msg`.
+fn expect_abort(exe: &Path, arg: Option<&str>, msg: &str) {
+    let mut cmd = Command::new(exe);
+    cmd.args(arg).env("CIRKA_LEAK_CHECK", "1");
+    let what = format!("{} {}", exe.display(), arg.unwrap_or(""));
+    let out = cirka_testkit::run_with_stdin(cmd, None)
+        .unwrap_or_else(|e| panic!("cannot run {what}: {e}"));
+    assert!(
+        out.code != 0 && out.code != 1,
+        "{what}: {} {}",
+        out.code,
+        out.stderr
+    );
+    assert_eq!(out.stdout, "", "{what}");
+    assert!(out.stderr.ends_with(msg), "{what}: {}", out.stderr);
+}
+
+/// Exports whose handlers raise (FEAT-0313, ADR-248): CirkaLang has no
+/// `raise`, so the handlers are Core, with `Program::exports` set by hand,
+/// built as a `staticlib` and linked with `tests/driver/exports/core_host.c`.
+/// Without unwinding, `raise` reaches `cirka_raise_abort`, which sees the
+/// thread's export; with `--unwind`, the entry's catch-all pad calls
+/// `cirka_export_uncaught`, also for a handler whose own `catch` handles
+/// one exception and not the next. Each prints the export's message and
+/// aborts.
+#[test]
+fn raising_exports_abort_instead_of_unwinding_into_c() {
+    use cirka_core::{CSig, CTy, Export};
+    cirka_testkit::init();
+    cirka_driver::native::ensure_pic_runtime_built().unwrap();
+    let cfg = cirka_driver::Config::from_env();
+    let dir = repo_root().join("tests/driver/exports");
+    let include = format!(
+        "-I{}",
+        repo_root().join("crates/cirka-runtime/include").display()
+    );
+    let base = "(data Int () (I# Int#))
+        (def check (-> Int# Int)
+          (lam ((n Int#))
+            (case (prim lt n 0) (s Int#) Int
+              (0 (con I# () n))
+              (_ (prim raise (Int) (cast (con I# () n) Any))))))
+        (def raise_h (-> Int# Int#)
+          (lam ((n Int#)) (case (check n) (r Int) Int# ((I# v) v))))
+        (def main Int# 0)";
+    let guard = "(def guard_h (-> Int# Int#)
+          (lam ((n Int#))
+            (case (prim lt 100 n) (s Int#) Int#
+              (0 (let! (r Int (prim catch (Int) (lam ((w Unit#)) (check n))
+                                 (lam ((e Any) (w2 Unit#)) (con I# () (prim neg 1)))
+                                 unit))
+                   (case r (t Int) Int# ((I# v) v))))
+              (_ (case (check (prim neg n)) (r Int) Int# ((I# v) v))))))";
+    let sig = CSig::scalars(&[CTy::I64], CTy::I64);
+    let export = |h: &str| Export {
+        symbol: h.to_string(),
+        handler: h.to_string(),
+        c_sig: sig.clone(),
+    };
+    for unwind in [false, true] {
+        let mode = if unwind { "unwind" } else { "plain" };
+        let src = if unwind {
+            format!("{base}\n{guard}")
+        } else {
+            base.to_string()
+        };
+        let mut p = cirka_core::parse_program(cirka_diagnostics::FileId(0), &src).unwrap();
+        p.exports.push(export("raise_h"));
+        if unwind {
+            p.exports.push(export("guard_h"));
+        }
+        let mut m = cirka_mir::lower::lower_program(&p)
+            .unwrap_or_else(|e| panic!("{mode}: {}", cirka_core::lint::render_errors(&e)));
+        cirka_mir::perceus::run(&mut m);
+        let errs = cirka_mir::verify::verify_module(&m);
+        assert!(
+            errs.is_empty(),
+            "{mode}: {}",
+            cirka_mir::verify::render_errors(&errs)
+        );
+        assert_eq!(m.catches(), unwind, "{mode}");
+        let nopts = cirka_driver::native::NativeOptions {
+            runtime: cirka_driver::native::RuntimeKind::Debug,
+            unwind,
+            ..Default::default()
+        };
+        let ir = cirka_codegen_llvm::emit(
+            &m,
+            cirka_codegen_llvm::Options {
+                library: true,
+                ..nopts.codegen_options()
+            },
+        );
+        assert_eq!(
+            ir.contains("call void @cirka_export_uncaught("),
+            unwind,
+            "{mode}: {ir}"
+        );
+        let work = cirka_testkit::work_dir("driver-exports-raise", mode);
+        let archive = work.join("libraising.a");
+        let symbols: Vec<String> = m.exports.iter().map(|x| x.symbol.clone()).collect();
+        cirka_driver::native::link_library(
+            &cfg,
+            &ir,
+            &work.join("build"),
+            &archive,
+            cirka_driver::native::Emit::Staticlib,
+            &nopts,
+            &symbols,
+        )
+        .unwrap_or_else(|e| panic!("{mode}: {e}"));
+        let exe = work.join("host");
+        let mut cmd = Command::new(&cfg.clang);
+        cmd.args(["-O2", "-Wall", "-Werror"])
+            .args(unwind.then_some("-DWITH_GUARD"))
+            .arg(&include)
+            .arg(dir.join("core_host.c"))
+            .arg(&archive)
+            .args(["-lm", "-lpthread", "-o"])
+            .arg(&exe);
+        run_cmd(cmd, &format!("{mode}: linking the host"));
+        let out = run_cmd(Command::new(&exe), &format!("{mode}: host"));
+        assert_eq!(out.stdout, "ok\n", "{mode}");
+        assert_eq!(out.stderr, "", "{mode}");
+        expect_abort(
+            &exe,
+            Some("raise"),
+            "cirka: uncaught exception in exported function raise_h: uncaught exception\n",
+        );
+        if unwind {
+            expect_abort(
+                &exe,
+                Some("guard"),
+                "cirka: uncaught exception in exported function guard_h: uncaught exception\n",
+            );
+        }
+    }
+}
+
+/// An executable runs exported functions on its own threads only (FEAT-0313,
+/// ADR-249): `tests/driver/exports/exe.cirka` calls C
+/// (`tests/driver/exports/exe_host.c`, linked with `-Wl,`), which calls the
+/// export on a thread it started. The call aborts with a message instead of
+/// running Cirka code on a thread the runtime did not set up.
+#[test]
+fn exports_on_a_c_thread_of_an_executable_abort() {
+    cirka_testkit::init();
+    let cfg = cirka_driver::Config::from_env();
+    let (_, cirka) = cirka_integration::cli_bins();
+    let dir = repo_root().join("tests/driver/exports");
+    let work = cirka_testkit::work_dir("driver-exports-exe", "thread");
+    let obj = work.join("exe_host.o");
+    let mut cmd = Command::new(&cfg.clang);
+    cmd.args(["-O2", "-Wall", "-Werror", "-c"])
+        .arg(dir.join("exe_host.c"))
+        .arg("-o")
+        .arg(&obj);
+    run_cmd(cmd, "compiling exe_host.c");
+    let exe = work.join("exe");
+    let mut cmd = Command::new(cirka);
+    cmd.current_dir(&work)
+        .arg("build")
+        .arg(format!("--build-dir={}", work.join("build").display()))
+        .arg(format!("-Wl,{}", obj.display()))
+        .arg("-o")
+        .arg(&exe)
+        .arg(dir.join("exe.cirka"));
+    run_cmd(cmd, "cirka build exe.cirka");
+    expect_abort(
+        &exe,
+        None,
+        "cirka: add was called on a thread that the Cirka runtime did not start \
+         (an executable runs exported functions on its own threads only)\n",
+    );
 }
 
 /// Library outputs (FEAT-1040, ADR-236..238): `build --emit=obj`,

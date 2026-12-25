@@ -233,6 +233,7 @@ dependencies = [
 name = "cirkalang-resolve"
 version = "0.1.0"
 dependencies = [
+ "cirka-codegen-llvm",
  "cirka-diagnostics",
  "cirkalang-syntax",
 ]

@@ -6295,7 +6295,9 @@ impl<'r> Elab<'r> {
             let v = self.ev().eval(&Vec::new(), &ty);
             let shape = self.extern_shape(&v);
             match info.call {
-                ExternCall::Call => self.check_extern_call(span, abi, &shape, info.variadic),
+                ExternCall::Call => {
+                    self.check_extern_call(span, abi, &shape, info.variadic, false);
+                }
                 ExternCall::Dynamic => {
                     // `FunPtr F -> F`.
                     let f = shape
@@ -6311,7 +6313,7 @@ impl<'r> Elab<'r> {
                         Some(_) => {
                             let rest = self.extern_rest(&v, 1).unwrap().0;
                             let inner = self.extern_shape(&rest);
-                            self.check_extern_call(span, abi, &inner, info.variadic);
+                            self.check_extern_call(span, abi, &inner, info.variadic, false);
                         }
                         None => self.report(
                             self.error(
@@ -6347,7 +6349,7 @@ impl<'r> Elab<'r> {
                         self.report(self.error("E1273", span, "a callback cannot be variadic"));
                     } else {
                         let inner = self.extern_shape(&shape.params[0].0);
-                        self.check_extern_call(span, abi, &inner, None);
+                        self.check_extern_call(span, abi, &inner, None, false);
                     }
                 }
                 ExternCall::Addr => {
@@ -6439,9 +6441,36 @@ impl<'r> Elab<'r> {
                 continue;
             }
             let shape = self.extern_shape(&v);
-            let before = self.diags.borrow().len();
-            self.check_extern_call(e.symbol_span, Abi::C, &shape, None);
-            if self.diags.borrow().len() == before {
+            // An explicit flag, not the count of diagnostics: a muted one
+            // must not leave an invalid export for the lowering.
+            let mut valid = true;
+            for (a, l) in &shape.params {
+                if self.forgeable_wrapper(a, 0) {
+                    let t = self.show_val(e.symbol_span, *l, a);
+                    self.report(
+                        self.error(
+                            "E1275",
+                            e.symbol_span,
+                            format!("an exported function cannot take `{t}` from C"),
+                        )
+                        .with_secondary(self.rp.info(e.def).span, "the function")
+                        .with_note(
+                            "its constructor also holds erased proofs or a refined field, \
+                             and C could pass a value that breaks them",
+                        )
+                        .with_help(
+                            "take the wrapped value and build the type inside the function, \
+                             where its invariant is checked (a result of this type is allowed)",
+                        ),
+                    );
+                    valid = false;
+                    break;
+                }
+            }
+            if valid && !self.check_extern_call(e.symbol_span, Abi::C, &shape, None, true) {
+                valid = false;
+            }
+            if valid {
                 self.prog.exports.push(ExportInfo {
                     def: e.def,
                     symbol: e.symbol.clone(),
@@ -6563,13 +6592,17 @@ impl<'r> Elab<'r> {
 
     /// The parameters and result of a function called through the
     /// boundary, and the variadic part.
+    ///
+    /// `export`: the function is exported to C (`check_exports`), for the
+    /// wording. Returns whether no error was reported.
     fn check_extern_call(
         &self,
         span: Span,
         abi: Abi,
         shape: &ExternShape,
         variadic: Option<usize>,
-    ) {
+        export: bool,
+    ) -> bool {
         let record = |v: &Val| {
             abi == Abi::C
                 && matches!(self.whnf(v), Val::Data(d, _) if self.prog.c_records.contains_key(&d))
@@ -6600,7 +6633,11 @@ impl<'r> Elab<'r> {
                     span,
                     format!("`{t}` cannot be passed to or from {what}"),
                 )
-                .with_note(if abi == Abi::C {
+                .with_note(if export {
+                    "exported functions take and return `Int`, `UInt`, `Float`, `Char`, `Bool`, \
+                     the C types of `Foreign`, types wrapping one of them, and the structs, \
+                     unions and enums of extern blocks (and `()` as a result)"
+                } else if abi == Abi::C {
                     "extern functions take and return `Int`, `UInt`, `Float`, `Char`, `Bool`, \
                      the C types of `Foreign`, types wrapping one of them, and the structs, \
                      unions and enums of extern blocks (and `()` as a result)"
@@ -6610,12 +6647,12 @@ impl<'r> Elab<'r> {
                      (and `()` as a result), and take functions and actions"
                 }),
             );
-            return;
+            return false;
         }
         // The variadic part: the types after the default argument
         // promotions (spec-v0.0.6.md §1.4).
         let Some(fixed) = variadic else {
-            return;
+            return true;
         };
         for (a, l) in shape.params.iter().skip(fixed) {
             let msg = match self.c_value(a, 0) {
@@ -6641,9 +6678,10 @@ impl<'r> Elab<'r> {
                          (C promotes them), and a pointer for a struct",
                     ),
                 );
-                return;
+                return false;
             }
         }
+        true
     }
 
     /// The C type of a value of type `ty`, for the fields of structs and
@@ -6897,6 +6935,58 @@ impl<'r> Elab<'r> {
                 fields.len() == 1 && self.extern_scalar(&fields[0], abi, depth + 1)
             }
             _ => false,
+        }
+    }
+
+    /// Whether a value of type `ty` received from C could break an
+    /// invariant (spec-v0.1.1.md §1.2, E1275): a data type wrapping one
+    /// value whose constructor also has erased fields (proofs about it) or
+    /// refines its field, at any depth of wrapping.
+    fn forgeable_wrapper(&self, ty: &Val, depth: u32) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        let Val::Data(d, args) = self.whnf(ty) else {
+            return false;
+        };
+        if Some(d) == self.prog.builtins.bool_ || self.prog.c_records.contains_key(&d) {
+            return false;
+        }
+        let Global::Data { cons, nparams, .. } = self.prog.get(d).clone() else {
+            return false;
+        };
+        if cons.len() != 1 {
+            return false;
+        }
+        let Some(cty) = self.prog.type_of(cons[0]) else {
+            return false;
+        };
+        let mut v = self.ev().eval(&Vec::new(), cty);
+        for (a, _) in args.iter().take(nparams) {
+            match self.whnf(&v) {
+                Val::Pi(_, _, _, _, clo) => v = self.ev().inst(&clo, a.clone()),
+                _ => return false,
+            }
+        }
+        let mut erased = false;
+        let mut field = None;
+        let mut l = 0;
+        while let Val::Pi(_, m, _, a, clo) = self.whnf(&v) {
+            if m == Mult::Zero {
+                erased = true;
+            } else {
+                field = Some(a);
+            }
+            v = self.ev().inst(&clo, Val::var(l));
+            l += 1;
+        }
+        match field {
+            Some(f) => {
+                erased
+                    || !self.ev().refinements(&f).0.is_empty()
+                    || self.forgeable_wrapper(&f, depth + 1)
+            }
+            None => erased,
         }
     }
 
