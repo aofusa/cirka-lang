@@ -14,15 +14,33 @@ use std::process::{Command, Output, Stdio};
 const STAMP: &str = "20260101T000000Z";
 
 /// The fake `ssh`, `rsync` and `scp`: record the call, then imitate the files that a real
-/// transfer would leave (the tar that `scp` was given, the files that a fetch brings).
+/// transfer would leave (the tar that `scp` was given, the files that a fetch brings) and what
+/// the host prints when sync reads the list of the previous sync (`$FAKE_DIR/synced.lst`, after a
+/// line that a shell startup file could print; Windows lines end in CR LF).
 const FAKE: &str = r#"#!/bin/bash
 name="$(basename "$0")"
 { printf 'CALL\t%s' "$name"; for a in "$@"; do printf '\t%s' "$a"; done; printf '\n'; } >> "$FAKE_LOG"
-if [ ! -t 0 ]; then tr '\0' '\n' | sed 's/^/IN\t/' >> "$FAKE_LOG"; fi
+stdin_copy="$FAKE_DIR/stdin.$$"
+: > "$stdin_copy"
+if [ ! -t 0 ]; then
+  cat > "$stdin_copy"
+  tr '\0' '\n' < "$stdin_copy" | sed 's/^/IN\t/' >> "$FAKE_LOG"
+fi
 last="${!#}"
 case "$name" in
-  ssh) case "$*" in *"tar -cf"*) if [ -n "${FAKE_TAR_FAIL:-}" ]; then exit 1; fi ;; esac ;;
+  ssh)
+    case "$*" in *"tar -cf"*) if [ -n "${FAKE_TAR_FAIL:-}" ]; then rm -f "$stdin_copy"; exit 1; fi ;; esac
+    if grep -q 'cirka-synced-list' "$stdin_copy" || [[ "$*" == *cirka-synced-list* ]]; then
+      echo "a line that a shell startup file printed"
+      if [ -f "$FAKE_DIR/synced.lst" ]; then
+        echo "cirka-synced-list: present"; cat "$FAKE_DIR/synced.lst"
+      else
+        echo "cirka-synced-list: none"
+      fi | if [[ "$*" == *"cmd /c"* ]]; then sed 's/$/\r/'; else cat; fi
+    fi
+    ;;
 esac
+rm -f "$stdin_copy"
 case "$name" in
   scp)
     if [ -n "${FAKE_SCP_FAIL:-}" ]; then exit 1; fi
@@ -35,6 +53,8 @@ case "$name" in
         echo log > "$FAKE_DIR/payload/x.log"
         echo big > "$FAKE_DIR/payload/in/big"
         mkdir -p "$FAKE_DIR/payload/rustup" "$FAKE_DIR/payload/cargo" "$FAKE_DIR/payload/deep/in"
+        mkdir -p "$FAKE_DIR/payload/tmp"
+        echo tmp > "$FAKE_DIR/payload/tmp/t"
         echo tc > "$FAKE_DIR/payload/rustup/f"
         echo reg > "$FAKE_DIR/payload/cargo/g"
         echo kept > "$FAKE_DIR/payload/deep/in/k"
@@ -538,10 +558,24 @@ fn mac_sync_sends_tracked_files_only() {
     let out = sb.run(&["mac", "sync"]);
     assert!(ok(&out), "{}", text(&out.stderr));
     let calls = sb.calls();
-    assert_eq!(names(&calls), ["ssh", "rsync"]);
+    assert_eq!(names(&calls), ["ssh", "rsync", "ssh"]);
+    assert!(
+        text(&out.stdout).contains("the first sync of this work directory"),
+        "{}",
+        text(&out.stdout)
+    );
 
-    // The directory is made inside the home, by a fixed script on stdin.
+    // The directory is made inside the home, by a fixed script on stdin, which also prints the
+    // list of the previous sync.
     assert_eq!(calls[0].args.last().map(String::as_str), Some("-s"));
+    assert!(
+        calls[0]
+            .stdin
+            .iter()
+            .any(|l| l.contains("cat \"$W/_remote/synced.lst\"")),
+        "{:?}",
+        calls[0].stdin
+    );
     assert!(
         calls[0].stdin.contains(&"W='work/proj'".to_string()),
         "{:?}",
@@ -577,7 +611,42 @@ fn mac_sync_sends_tracked_files_only() {
     for never in [".env", "ignored.txt", "target/t.bin"] {
         assert!(!sent.contains(never), "{never} is not sent");
     }
+    // The first sync removes nothing and keeps the list of the files it sent.
+    let (removed, listed) = mac_removal(&calls[2]);
+    assert!(removed.is_empty(), "{removed:?}");
+    assert_eq!(listed, tracked());
     assert_eq!(sb.leftovers(), 0);
+}
+
+/// The paths that the removal script of macOS sync removes, and the list that it keeps.
+fn mac_removal(call: &Call) -> (Vec<String>, BTreeSet<String>) {
+    let lines = &call.stdin;
+    assert_eq!(call.args.last().map(String::as_str), Some("-s"));
+    assert!(lines.contains(&"W='work/proj'".to_string()), "{lines:?}");
+    let cd = lines.iter().position(|l| l == "cd \"$W\"").unwrap();
+    assert!(lines[..cd].contains(&"set -e".to_string()), "{lines:?}");
+    let removed: Vec<String> = lines
+        .iter()
+        .filter_map(|l| l.strip_prefix("rr_rm '"))
+        .map(|l| l.strip_suffix('\'').unwrap().to_string())
+        .collect();
+    let start = lines
+        .iter()
+        .position(|l| l == "cat > _remote/synced.new <<'CIRKA_SYNCED_LIST_END'")
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    let end = start
+        + 1
+        + lines[start + 1..]
+            .iter()
+            .position(|l| l == "CIRKA_SYNCED_LIST_END")
+            .unwrap();
+    assert_eq!(
+        lines[end + 1..],
+        ["mv -f _remote/synced.new _remote/synced.lst".to_string()]
+    );
+    let last_rm = lines.iter().rposition(|l| l.starts_with("rr_rm '"));
+    assert!(last_rm.is_none_or(|i| i < start), "{lines:?}");
+    (removed, lines[start + 1..end].iter().cloned().collect())
 }
 
 #[test]
@@ -587,16 +656,15 @@ fn win_sync_builds_a_tar_of_the_tracked_files() {
     assert!(ok(&out), "{}", text(&out.stderr));
     let calls = sb.calls();
     assert_eq!(names(&calls), ["ssh", "scp", "ssh"]);
+    assert!(
+        text(&out.stdout).contains("the first sync of this work directory"),
+        "{}",
+        text(&out.stdout)
+    );
 
     let cmd_of = |c: &Call| c.args.last().cloned().unwrap();
-    assert_eq!(
-        cmd_of(&calls[0]),
-        "cmd /c \"if not exist work\\proj\\ mkdir work\\proj\""
-    );
-    assert_eq!(
-        cmd_of(&calls[2]),
-        "cmd /c \"cd /d work\\proj && tar -xf cirka-sync.tar && del cirka-sync.tar\""
-    );
+    assert_eq!(cmd_of(&calls[0]), WIN_READ_LIST);
+    assert_eq!(cmd_of(&calls[2]), WIN_UNPACK);
     assert_eq!(cmd_of(&calls[1]), "fake-win-host:work/proj/cirka-sync.tar");
 
     let listing = Command::new("tar")
@@ -607,9 +675,42 @@ fn win_sync_builds_a_tar_of_the_tracked_files() {
     assert!(ok(&listing), "{}", text(&listing.stderr));
     let in_tar: Vec<String> = text(&listing.stdout).lines().map(str::to_string).collect();
     let set: BTreeSet<String> = in_tar.iter().cloned().collect();
-    assert_eq!(set, tracked());
+    let mut want = tracked();
+    want.extend(WIN_SYNC_FILES.iter().map(|f| f.to_string()));
+    assert_eq!(set, want);
     assert_eq!(in_tar.len(), set.len(), "no duplicates and no directories");
+    // The first sync removes nothing and keeps the list of the files it sent.
+    assert_eq!(member(&sb, "_remote/sync-remove.lst"), "");
+    let listed: BTreeSet<String> = member(&sb, "_remote/synced.new")
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(listed, tracked());
     assert_eq!(sb.leftovers(), 0, "the local tar is removed");
+}
+
+/// The command that makes the Windows work directory and prints the previous sync's list.
+const WIN_READ_LIST: &str = "cmd /c \"(if not exist work\\proj\\ mkdir work\\proj) && (if exist work\\proj\\_remote\\synced.lst (echo cirka-synced-list: present& type work\\proj\\_remote\\synced.lst) else (echo cirka-synced-list: none))\"";
+/// The command that unpacks the Windows tar and removes the files of the previous sync.
+const WIN_UNPACK: &str = "cmd /c \"cd /d work\\proj && tar -xf cirka-sync.tar && del cirka-sync.tar && call _remote\\cirka-sync.cmd\"";
+/// The files that Windows sync adds to its tar, besides the tracked ones.
+const WIN_SYNC_FILES: [&str; 4] = [
+    "_remote/synced.new",
+    "_remote/sync-remove.lst",
+    "_remote/cirka-sync.cmd",
+    "_remote/cirka-toolchain.cmd",
+];
+
+/// A member of the tar that the last Windows sync sent.
+fn member(sb: &Sandbox, name: &str) -> String {
+    let out = Command::new("tar")
+        .arg("-xOf")
+        .arg(sb.fake.join("sent.tar"))
+        .arg(name)
+        .output()
+        .unwrap();
+    assert!(ok(&out), "{name}: {}", text(&out.stderr));
+    text(&out.stdout)
 }
 
 #[test]
@@ -717,7 +818,7 @@ fn fetch_writes_only_under_the_artifacts_directory() {
         if side == "mac" {
             assert_eq!(new, [&format!("{prefix}x.log")], "{side}");
         } else {
-            // in/, rustup/ and cargo/ are not brought back; a deeper in/ is kept.
+            // in/, rustup/, cargo/ and tmp/ are not brought back; a deeper in/ is kept.
             let want = [format!("{prefix}x.log"), format!("{prefix}deep/in/k")];
             assert_eq!(new, [&want[1], &want[0]], "{side}");
         }
@@ -732,7 +833,12 @@ fn fetch_writes_only_under_the_artifacts_directory() {
             assert_eq!(calls[0].name, "rsync");
             // Remote symlinks are not kept, and the inputs of `put` are not brought back.
             assert!(args.iter().any(|a| a == "-rt"), "{args:?}");
-            for ex in ["--exclude=/in/", "--exclude=/rustup/", "--exclude=/cargo/"] {
+            for ex in [
+                "--exclude=/in/",
+                "--exclude=/rustup/",
+                "--exclude=/cargo/",
+                "--exclude=/tmp/",
+            ] {
                 assert!(args.iter().any(|a| a == ex), "{ex}: {args:?}");
             }
             assert!(!args.iter().any(|a| a == "-a"), "{args:?}");
@@ -743,7 +849,7 @@ fn fetch_writes_only_under_the_artifacts_directory() {
             assert_eq!(names(&calls), ["ssh", "scp", "ssh"], "{side}");
             assert_eq!(
                 args.last().unwrap(),
-                "cmd /c \"cd /d work\\proj && tar -cf cirka-fetch.tar -C _remote --exclude=./in --exclude=./rustup --exclude=./cargo .\""
+                "cmd /c \"cd /d work\\proj && tar -cf cirka-fetch.tar -C _remote --exclude=./in --exclude=./rustup --exclude=./cargo --exclude=./tmp .\""
             );
             let scp = &calls[1].args;
             assert!(!scp.iter().any(|a| a == "-r"), "{scp:?}");
@@ -920,7 +1026,7 @@ fn dry_run_shows_the_toolchain_setup() {
             "{side}: {so}"
         );
         assert!(
-            so.contains("rustup toolchain install") || so.contains("rustup\\ toolchain\\ install"),
+            so.contains("\"$R\" toolchain install") || so.contains("cirka-toolchain.cmd\\ 1.99.1"),
             "{side}: {so}"
         );
     }
@@ -977,14 +1083,15 @@ fn rust_state_stays_in_the_work_directory() {
     let mac_check = &calls[0].stdin;
     assert!(mac_check.contains(&"RUSTUP_AUTO_INSTALL=0; export RUSTUP_AUTO_INSTALL".to_string()));
     assert!(pos(mac_check, "RUSTUP_HOME").is_none() && pos(mac_check, "CARGO_HOME").is_none());
-    assert!(pos(mac_check, "rustup toolchain").is_none());
+    assert!(pos(mac_check, "toolchain install").is_none());
+    assert!(pos(mac_check, "\"$R\"").is_none());
     let win_check = calls[4].args.last().unwrap();
     assert!(
         win_check.starts_with("cmd /c \"set RUSTUP_AUTO_INSTALL=0&& set PATH="),
         "{win_check}"
     );
     assert!(!win_check.contains("RUSTUP_HOME") && !win_check.contains("CARGO_HOME"));
-    assert!(!win_check.contains("toolchain"));
+    assert!(!win_check.contains("toolchain install") && !win_check.contains("rustup"));
 
     // build and run set both directories under _remote/ before anything else.
     let env_line =
@@ -999,7 +1106,7 @@ fn rust_state_stays_in_the_work_directory() {
         assert!(at > pos(lines, "mkdir -p _remote").unwrap());
         assert_eq!(lines[at + 1], "export RUSTUP_HOME CARGO_HOME");
         let tee = pos(lines, "| tee").unwrap();
-        match pos(lines, "rustup toolchain install") {
+        match pos(lines, "\"$R\" toolchain install") {
             Some(t) => {
                 assert!(installs, "{lines:?}");
                 assert!(at < t && t < tee, "{lines:?}");
@@ -1009,12 +1116,12 @@ fn rust_state_stays_in_the_work_directory() {
             None => assert!(!installs, "{lines:?}"),
         }
         assert!(at < tee);
-        // The toolchain's own bin directory comes first in PATH, the proxies are not used, and
-        // a stray proxy cannot install anything.
+        // The toolchain's own bin directory and the private rustup come first in PATH, the
+        // proxies are not used, and a stray proxy cannot install anything.
         let auto = pos(lines, "RUSTUP_AUTO_INSTALL=0; export RUSTUP_AUTO_INSTALL").unwrap();
         let ch = pos(lines, "CH='1.99.1'").unwrap();
         let tb = pos(lines, "TB=\"$RUSTUP_HOME/toolchains/$CH-$T/bin\"").unwrap();
-        let path = pos(lines, "PATH=\"$TB:$PATH\"; export PATH").unwrap();
+        let path = pos(lines, "PATH=\"$TB:$CARGO_HOME/bin:$PATH\"; export PATH").unwrap();
         assert!(
             at < auto && auto < ch && ch < tb && tb < path && path < tee,
             "{lines:?}"
@@ -1035,22 +1142,20 @@ fn rust_state_stays_in_the_work_directory() {
     }
     let state = "%USERPROFILE%\\work\\proj\\_remote";
     let want_start = format!(
-        "cmd /c \"set RUSTUP_HOME={state}\\rustup&& set CARGO_HOME={state}\\cargo&& set RUSTUP_AUTO_INSTALL=0&& set PATH={state}\\rustup\\toolchains\\1.99.1-x86_64-pc-windows-msvc\\bin;%USERPROFILE%\\.cargo\\bin;%PATH%&& "
+        "cmd /c \"set RUSTUP_HOME={state}\\rustup&& set CARGO_HOME={state}\\cargo&& set TEMP={state}\\tmp&& set TMP={state}\\tmp&& set RUSTUP_AUTO_INSTALL=0&& set PATH={state}\\rustup\\toolchains\\1.99.1-x86_64-pc-windows-msvc\\bin;{state}\\cargo\\bin;{WIN_PATH_REST}&& cd /d work\\proj && (if not exist _remote\\tmp mkdir _remote\\tmp)"
     );
     for (i, installs) in [(5, true), (6, false), (7, true)] {
         let line = calls[i].args.last().unwrap();
         assert!(line.starts_with(&want_start), "{line}");
-        assert_eq!(
-            line.contains("rustup toolchain install"),
-            installs,
-            "{line}"
-        );
+        assert_eq!(line.contains("cirka-toolchain.cmd"), installs, "{line}");
         if installs {
             assert!(
-                line.contains("(if not exist _remote\\rustup\\toolchains\\1.99.1-x86_64-pc-windows-msvc\\bin\\cargo.exe (if exist rust-toolchain.toml ((echo toolchain:"),
+                line.contains(" && (if not exist _remote\\rustup\\toolchains\\1.99.1-x86_64-pc-windows-msvc\\bin\\cargo.exe (if exist rust-toolchain.toml (if exist _remote\\cirka-toolchain.cmd (call _remote\\cirka-toolchain.cmd 1.99.1) else (echo toolchain: _remote\\cirka-toolchain.cmd is missing. Run sync first. & exit /b 1)))) && (("),
                 "{line}"
             );
         }
+        // rustup is never run by its name (only the private one, from the batch file).
+        assert!(!line.contains(" rustup"), "{line}");
     }
     // The other Windows commands do not touch it at all.
     let sb = Sandbox::new("rust_state_other");
@@ -1092,8 +1197,7 @@ fn check_changes_nothing() {
     assert!(win.starts_with("cmd /c \""), "{win}");
     for tool in [
         "ver",
-        "cargo --version",
-        "rustc --version",
+        "(if exist work\\proj\\_remote\\rustup\\toolchains\\1.99.1-x86_64-pc-windows-msvc\\bin\\cargo.exe (work\\proj\\_remote\\rustup\\toolchains\\1.99.1-x86_64-pc-windows-msvc\\bin\\cargo.exe --version & work\\proj\\_remote\\rustup\\toolchains\\1.99.1-x86_64-pc-windows-msvc\\bin\\rustc.exe --version) else (echo cargo and rustc: no toolchain under _remote yet))",
         "clang --version",
         "git --version",
         "reg query",
@@ -1107,7 +1211,42 @@ fn check_changes_nothing() {
     for word in ["mkdir", "del ", "rmdir", "move", "copy", "> "] {
         assert!(!win.contains(word), "{word}: {win}");
     }
+    // No proxy runs: cargo and rustc are those of the private toolchain, when it is there.
+    assert!(
+        !win.contains("& cargo --version") && !win.contains("& rustc --version"),
+        "{win}"
+    );
+    for want in [
+        "TB=\"$W/_remote/rustup/toolchains/$CH-$T/bin\"",
+        "  \"$TB/cargo\" --version 2>&1 | head -n 1",
+        "  \"$TB/rustc\" --version 2>&1 | head -n 1",
+        "  echo \"cargo and rustc: no toolchain under _remote yet\"",
+        "for t in clang git; do",
+    ] {
+        assert!(calls[0].stdin.contains(&want.to_string()), "{want}: {mac}");
+    }
+    assert!(!mac.contains("for t in cargo"), "{mac}");
+    // Without a usable channel, check says so and still runs.
+    fs::write(sb.repo.join("rust-toolchain.toml"), "[toolchain]\n").unwrap();
+    for side in ["mac", "win"] {
+        assert!(ok(&sb.run(&[side, "check"])), "{side}");
+    }
+    let calls = sb.calls();
+    assert!(calls[2].stdin.contains(&"CH=''".to_string()));
+    assert!(
+        calls[3]
+            .args
+            .last()
+            .unwrap()
+            .contains("& echo cargo and rustc: rust-toolchain.toml has no usable channel &"),
+        "{:?}",
+        calls[3].args
+    );
 }
+
+/// What follows the private directories in the Windows PATH of build, run and check: the
+/// inherited PATH, with every `\.cargo\bin` entry pointed at a directory that does not exist.
+const WIN_PATH_REST: &str = "%PATH:\\.cargo\\bin=\\.cargo\\bin\\cirka-remote-unused%";
 
 #[test]
 fn build_and_run_log_inside_the_work_directory() {
@@ -1406,6 +1545,437 @@ fn put_refuses_what_is_not_a_plain_file() {
         sb.calls().is_empty(),
         "nothing is invoked for a refused file"
     );
+}
+
+#[test]
+fn remove_path_guard() {
+    for p in [
+        "a.rs",
+        "old/gone.rs",
+        "docs/x (1).md",
+        "sp ace.txt",
+        ".gitignore",
+        "a/.b/c",
+        "a/-b",
+        "target2/x",
+        "x/target/y",
+        "_remotex/y",
+        "docs/artifactsx",
+    ] {
+        for side in ["mac", "win"] {
+            assert_eq!(
+                guard("rr_remove_path_problem", &[side, p]).0,
+                Some(0),
+                "{side} {p}"
+            );
+        }
+    }
+    for p in [
+        "",
+        "/etc/passwd",
+        "-rf",
+        "../x",
+        "a/../../b",
+        "a/..",
+        "./a",
+        "a/./b",
+        "a//b",
+        "a/",
+        "a\\b",
+        "a\\..\\..\\b",
+        "a\tb",
+        "a\u{1b}b",
+        "_remote",
+        "_remote/in/a",
+        "_REMOTE/x",
+        "target/debug/x",
+        "Target/x",
+        "_build/y",
+        "docs/artifacts/x",
+        ".git/config",
+    ] {
+        for side in ["mac", "win"] {
+            let (code, why) = guard("rr_remove_path_problem", &[side, p]);
+            assert_eq!(code, Some(1), "{side} {p:?}");
+            assert!(!why.is_empty(), "{side} {p:?}");
+        }
+    }
+    // Names that Windows cannot have (del would read * and ? as wildcards).
+    for p in [
+        "a:b",
+        "C:x",
+        "a*b",
+        "a?b",
+        "a\"b",
+        "a<b",
+        "a>b",
+        "a|b",
+        "x.",
+        "d./x",
+        "x ",
+        "\u{e9}.txt",
+    ] {
+        assert_eq!(
+            guard("rr_remove_path_problem", &["win", p]).0,
+            Some(1),
+            "{p:?}"
+        );
+    }
+    for p in ["a:b", "a*b", "x.", "\u{e9}.txt"] {
+        assert_eq!(
+            guard("rr_remove_path_problem", &["mac", p]).0,
+            Some(0),
+            "{p:?}"
+        );
+    }
+}
+
+/// The list of a previous sync: what is tracked now, plus `extra`.
+fn old_list(sb: &Sandbox, extra: &[&str]) {
+    let mut lines: Vec<String> = tracked().into_iter().collect();
+    lines.extend(extra.iter().map(|s| s.to_string()));
+    fs::write(sb.fake.join("synced.lst"), lines.join("\n") + "\n").unwrap();
+}
+
+#[test]
+fn sync_removes_what_the_previous_sync_copied() {
+    // Gone from git: removed. A path that differs from a sent one only in case, a duplicate and
+    // an empty line: not removed twice, or at all (both hosts ignore case).
+    let extra = [
+        "old/gone.rs",
+        "README.MD",
+        "",
+        "docs/x (1).md",
+        "old/gone.rs",
+        "it's.txt",
+    ];
+    let sb = Sandbox::new("sync_remove_mac");
+    old_list(&sb, &extra);
+    let out = sb.run(&["mac", "sync"]);
+    assert!(ok(&out), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("sync: removing 3 file(s) that the previous sync copied"),
+        "{}",
+        text(&out.stdout)
+    );
+    let calls = sb.calls();
+    assert_eq!(names(&calls), ["ssh", "rsync", "ssh"]);
+    let (removed, listed) = mac_removal(&calls[2]);
+    assert_eq!(
+        removed,
+        ["old/gone.rs", "docs/x (1).md", "it'\\''s.txt"],
+        "in the order of the old list, quoted for sh"
+    );
+    assert_eq!(listed, tracked());
+    // A removal is a file only: a directory, or a path under a link, is kept.
+    let script = calls[2].stdin.join("\n");
+    for want in [
+        "if [ -L \"$d\" ]; then",
+        "if [ -d \"$1\" ] && [ ! -L \"$1\" ]; then",
+        "rm -f -- \"$1\"",
+    ] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+    assert!(
+        !script.contains("rm -r") && !script.contains("rmdir"),
+        "{script}"
+    );
+    assert_eq!(sb.leftovers(), 0);
+
+    // Nothing to remove.
+    let sb = Sandbox::new("sync_remove_mac_none");
+    old_list(&sb, &["README.md"]);
+    let out = sb.run(&["mac", "sync"]);
+    assert!(ok(&out), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("sync: no file of the previous sync is to be removed"));
+    assert!(mac_removal(&sb.calls()[2]).0.is_empty());
+
+    // Windows: the paths go in the tar, with backslashes and CR LF, for the batch file that the
+    // unpacking command calls. The old list arrives with CR LF too.
+    let sb = Sandbox::new("sync_remove_win");
+    old_list(&sb, &extra);
+    let out = sb.run(&["win", "sync"]);
+    assert!(ok(&out), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("sync: removing 3 file(s)"),
+        "{}",
+        text(&out.stdout)
+    );
+    let calls = sb.calls();
+    assert_eq!(names(&calls), ["ssh", "scp", "ssh"]);
+    assert_eq!(calls[0].args.last().unwrap(), WIN_READ_LIST);
+    assert_eq!(calls[2].args.last().unwrap(), WIN_UNPACK);
+    assert_eq!(
+        member(&sb, "_remote/sync-remove.lst"),
+        "old\\gone.rs\r\ndocs\\x (1).md\r\nit's.txt\r\n"
+    );
+    let batch = member(&sb, "_remote/cirka-sync.cmd");
+    assert!(batch.lines().all(|l| l.ends_with('\r')), "CR LF: {batch:?}");
+    for want in [
+        "for /f \"usebackq eol=| delims=\" %%p in (\"_remote\\sync-remove.lst\") do (",
+        "  if exist \"%%p\\\" (",
+        "  ) else if exist \"%%p\" (",
+        "    del /f /q /a \"%%p\" && echo sync: removed %%p",
+        "move /y \"_remote\\synced.new\" \"_remote\\synced.lst\" >nul",
+    ] {
+        assert!(batch.contains(&format!("{want}\r\n")), "{want}: {batch}");
+    }
+    assert!(
+        !batch.contains("rmdir") && !batch.contains("rd "),
+        "{batch}"
+    );
+    assert_eq!(sb.leftovers(), 0);
+}
+
+#[test]
+fn sync_refuses_a_bad_old_list() {
+    let both = [
+        "../outside",
+        "a/../../b",
+        "/etc/passwd",
+        "-rf",
+        "_remote/in/a",
+        "_REMOTE/x",
+        "target/debug/x",
+        "_build/y",
+        "docs/artifacts/z",
+        ".git/config",
+        "a//b",
+        "./a",
+        "a\\..\\b",
+    ];
+    let win_only = ["a:b", "a*b", "x.", "\u{e9}.txt"];
+    for side in ["mac", "win"] {
+        let bad: Vec<&str> = if side == "win" {
+            both.iter().chain(win_only.iter()).copied().collect()
+        } else {
+            both.to_vec()
+        };
+        for p in bad {
+            let sb = Sandbox::new(&format!("sync_bad_{side}"));
+            old_list(&sb, &["old/fine.rs", p]);
+            let before = sb.tree();
+            let out = sb.run(&[side, "sync"]);
+            assert_eq!(out.status.code(), Some(1), "{side} {p:?}");
+            let err = text(&out.stderr);
+            assert!(
+                err.contains("refusing to remove anything"),
+                "{side} {p:?}: {err}"
+            );
+            // Only the list was read: nothing is copied and nothing is removed.
+            assert_eq!(names(&sb.calls()), ["ssh"], "{side} {p:?}");
+            assert_eq!(sb.tree(), before, "{side} {p:?}");
+            assert_eq!(sb.leftovers(), 0, "{side} {p:?}");
+        }
+    }
+}
+
+#[test]
+fn a_tracked_path_with_a_line_break_stops_the_sync() {
+    let sb = Sandbox::new("line_break");
+    fs::write(sb.repo.join("a\nb"), "x\n").unwrap();
+    sb.git(&["add", "-A"]);
+    for side in ["mac", "win"] {
+        let out = sb.run(&[side, "sync"]);
+        assert_eq!(out.status.code(), Some(1), "{side}");
+        assert!(
+            text(&out.stderr).contains("line break"),
+            "{}",
+            text(&out.stderr)
+        );
+    }
+    assert!(sb.calls().is_empty());
+    assert_eq!(sb.leftovers(), 0);
+}
+
+#[test]
+fn the_private_rustup_is_downloaded_and_checked() {
+    let sb = Sandbox::new("private_rustup");
+    let out = sb.run(&["mac", "build"]);
+    assert!(ok(&out), "{}", text(&out.stderr));
+    let calls = sb.calls();
+    let lines = &calls[0].stdin;
+    let at = |what: &str| {
+        lines
+            .iter()
+            .position(|l| l.trim_start() == what)
+            .unwrap_or_else(|| panic!("{what}: {lines:?}"))
+    };
+    let order = [
+        "if [ ! -x \"$TB/cargo\" ]; then",
+        "R=\"$CARGO_HOME/bin/rustup\"",
+        "if [ ! -x \"$R\" ]; then",
+        "U=\"https://static.rust-lang.org/rustup/dist/$T/rustup-init\"",
+        "curl -q --proto '=https' --tlsv1.2 -fsSL -o _remote/rustup-init \"$U\"",
+        "curl -q --proto '=https' --tlsv1.2 -fsSL -o _remote/rustup-init.sha256 \"$U.sha256\"",
+        "WANT=\"$(awk 'NR == 1 { print $1 }' _remote/rustup-init.sha256)\"",
+        "GOT=\"$(shasum -a 256 _remote/rustup-init | awk '{ print $1 }')\"",
+        "if [ -z \"$WANT\" ] || [ \"$WANT\" != \"$GOT\" ]; then",
+        "rm -f _remote/rustup-init _remote/rustup-init.sha256",
+        "exit 1",
+        "mkdir -p \"$CARGO_HOME/bin\"",
+        "mv -f _remote/rustup-init \"$R\"",
+        "\"$R\" set auto-self-update disable",
+        "\"$R\" toolchain install",
+        "if [ ! -x \"$TB/cargo\" ]; then echo \"toolchain: the install did not produce the cargo of $CH-$T\" >&2; exit 1; fi",
+        "'cargo' 'build' '--workspace'; } 2>&1 | tee \"$L\"",
+    ];
+    let pos: Vec<usize> = order.iter().map(|&w| at(w)).collect();
+    assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}: {lines:?}");
+    // The installer of rustup-init is never run, and rustup is never found by its name.
+    for l in lines {
+        let t = l.trim_start();
+        assert!(
+            !t.contains("--no-modify-path") && !t.contains("rustup-init -y"),
+            "{l}"
+        );
+        assert!(!t.starts_with("rustup "), "{l}");
+    }
+
+    // Windows: the same steps, in the batch file that sync writes (CR LF).
+    let sb = Sandbox::new("private_rustup_win");
+    assert!(ok(&sb.run(&["win", "sync"])));
+    let batch = member(&sb, "_remote/cirka-toolchain.cmd");
+    assert!(batch.lines().all(|l| l.ends_with('\r')), "CR LF: {batch:?}");
+    let lines: Vec<&str> = batch.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let at = |what: &str| {
+        lines
+            .iter()
+            .position(|l| *l == what)
+            .unwrap_or_else(|| panic!("{what}: {lines:?}"))
+    };
+    let order = [
+        "set \"CH=%~1\"",
+        "set \"U=https://static.rust-lang.org/rustup/dist/%T%/rustup-init.exe\"",
+        "set \"R=%CARGO_HOME%\\bin\\rustup.exe\"",
+        "if exist \"%R%\" goto toolchain",
+        "curl.exe -q --proto =https --tlsv1.2 -fsSL -o \"_remote\\rustup-init.exe\" \"%U%\" || exit /b 1",
+        "curl.exe -q --proto =https --tlsv1.2 -fsSL -o \"_remote\\rustup-init.exe.sha256\" \"%U%.sha256\" || exit /b 1",
+        "for /f \"usebackq tokens=1\" %%h in (\"_remote\\rustup-init.exe.sha256\") do if not defined WANT set \"WANT=%%h\"",
+        "for /f \"usebackq delims=\" %%h in (`powershell -NoProfile -Command \"(Get-FileHash -Algorithm SHA256 -LiteralPath '_remote\\rustup-init.exe').Hash\"`) do set \"GOT=%%h\"",
+        "if not defined WANT goto badsum",
+        "if not defined GOT goto badsum",
+        "if /i not \"%WANT%\"==\"%GOT%\" goto badsum",
+        "move /y \"_remote\\rustup-init.exe\" \"%R%\" >nul || exit /b 1",
+        ":toolchain",
+        "\"%R%\" set auto-self-update disable || exit /b 1",
+        "\"%R%\" toolchain install || exit /b 1",
+        "exit /b 0",
+        ":badsum",
+        "del /f /q \"_remote\\rustup-init.exe\" \"_remote\\rustup-init.exe.sha256\"",
+        "exit /b 1",
+    ];
+    let pos: Vec<usize> = order.iter().map(|&w| at(w)).collect();
+    assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}: {lines:?}");
+    assert!(
+        !batch.contains("--no-modify-path") && !batch.contains("rustup-init.exe -y"),
+        "{batch}"
+    );
+    // The same text comes from the function, so the line of build and run calls what sync wrote.
+    let (_, from_fn) = guard("rr_win_toolchain_cmd", &[]);
+    assert_eq!(batch.replace('\r', ""), from_fn);
+}
+
+#[test]
+fn no_cargo_bin_of_the_owner_in_path() {
+    let sb = Sandbox::new("owner_path");
+    for args in [
+        &["mac", "check"][..],
+        &["mac", "build"],
+        &["mac", "run", "echo", "x"],
+        &["win", "check"],
+        &["win", "build"],
+        &["win", "run", "ver"],
+    ] {
+        assert!(ok(&sb.run(args)), "{args:?}");
+    }
+    let calls = sb.calls();
+    let filter = "for d in $PATH; do case \"$d\" in \"\" | */.cargo/bin | */.cargo/bin/) ;; *) P=\"${P:+$P:}$d\" ;; esac; done";
+    let mac_path = "PATH=\"${P:+$P:}/opt/homebrew/bin:/usr/local/bin\"; export PATH";
+    for c in &calls[..3] {
+        let lines = &c.stdin;
+        assert_eq!(lines[1], filter, "{lines:?}");
+        assert_eq!(lines[3], mac_path, "{lines:?}");
+        for l in lines {
+            assert!(
+                !l.contains("$HOME/.cargo") && !l.contains("~/.cargo"),
+                "{l}"
+            );
+        }
+    }
+    // build and run: the private directories go before everything else.
+    for c in &calls[1..3] {
+        let p = c
+            .stdin
+            .iter()
+            .position(|l| l == "PATH=\"$TB:$CARGO_HOME/bin:$PATH\"; export PATH")
+            .unwrap();
+        assert!(p > 3, "{:?}", c.stdin);
+    }
+    for c in &calls[3..] {
+        let line = c.args.last().unwrap();
+        assert!(!line.contains("%USERPROFILE%\\.cargo"), "{line}");
+        assert!(line.contains(&format!("{WIN_PATH_REST}&& ")), "{line}");
+        // The only `.cargo\bin` is the one that the expansion replaces.
+        assert_eq!(line.matches(".cargo\\bin").count(), 2, "{line}");
+        assert_same_under_both_shells(line);
+    }
+
+    // The Mac filter, run here: every entry that ends in .cargo/bin goes, the rest stays in order.
+    let script = format!("{}\nprintf '%s' \"$PATH\"", calls[0].stdin[..4].join("\n"));
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(script)
+        .env(
+            "PATH",
+            "/u/.cargo/bin:/usr/bin::/bin:/x/.cargo/bin/:/y/cargo/bin:~/.cargo/bin",
+        )
+        .output()
+        .unwrap();
+    assert_eq!(
+        text(&out.stdout),
+        "/usr/bin:/bin:/y/cargo/bin:/opt/homebrew/bin:/usr/local/bin"
+    );
+}
+
+#[test]
+fn temporary_files_stay_in_the_work_directory() {
+    let sb = Sandbox::new("tmp");
+    for args in [
+        &["mac", "build"][..],
+        &["mac", "run", "echo", "x"],
+        &["win", "build"],
+        &["win", "run", "ver"],
+        &["mac", "check"],
+        &["win", "check"],
+    ] {
+        assert!(ok(&sb.run(args)), "{args:?}");
+    }
+    let calls = sb.calls();
+    for c in &calls[..2] {
+        let lines = &c.stdin;
+        let at = |w: &str| lines.iter().position(|l| l == w).unwrap();
+        let cd = at("cd \"$W\"");
+        let mk = at("mkdir -p _remote/tmp");
+        let tmp = at("TMPDIR=\"$PWD/_remote/tmp\"; export TMPDIR");
+        let tee = lines.iter().position(|l| l.contains("| tee")).unwrap();
+        assert!(cd < mk && mk < tmp && tmp < tee, "{lines:?}");
+    }
+    let tmp = "%USERPROFILE%\\work\\proj\\_remote\\tmp";
+    for c in &calls[2..4] {
+        let line = c.args.last().unwrap();
+        assert!(
+            line.contains(&format!("&& set TEMP={tmp}&& set TMP={tmp}&& ")),
+            "{line}"
+        );
+        assert!(
+            line.contains("&& cd /d work\\proj && (if not exist _remote\\tmp mkdir _remote\\tmp)"),
+            "{line}"
+        );
+    }
+    // check changes nothing, not even the temporary directory.
+    assert!(!calls[4].stdin.join("\n").contains("TMPDIR"));
+    assert!(!calls[5].args.last().unwrap().contains("TEMP"));
 }
 
 #[test]

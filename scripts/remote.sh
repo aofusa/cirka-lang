@@ -2,10 +2,11 @@
 # Remote checks on a macOS / Windows host (FEAT-0052, docs/design/15-gpu-and-remote.md §3.3).
 #
 #   scripts/remote.sh [--dry-run] <mac|win> check          tools and free space (changes nothing)
-#   scripts/remote.sh [--dry-run] <mac|win> sync           copy the git-tracked files into WORKDIR
+#   scripts/remote.sh [--dry-run] <mac|win> sync           copy the git-tracked files into WORKDIR,
+#                                                          remove those of the previous sync that are gone
 #   scripts/remote.sh [--dry-run] <mac|win> build [args]   `cargo build` (default `--workspace`) in WORKDIR
 #   scripts/remote.sh [--dry-run] <mac|win> run <cmd...>   run a command in WORKDIR, log to _remote/
-#   scripts/remote.sh [--dry-run] <mac|win> fetch          copy _remote/ (not _remote/in/) to docs/artifacts/remote/<side>/
+#   scripts/remote.sh [--dry-run] <mac|win> fetch          copy _remote/ (not in/ rustup/ cargo/ tmp/) to docs/artifacts/remote/<side>/
 #   scripts/remote.sh [--dry-run] <mac|win> put <file...>  copy local files into WORKDIR's _remote/in/
 #
 # Run it on the host (where the ssh configuration and keys are), not in the
@@ -16,20 +17,31 @@
 #
 # WORKDIR is `~/<path>` (or `<path>`): a directory relative to the remote home,
 # where ssh and scp start. `~` is never expanded locally. Nothing outside it is
-# changed; the only removals are the fixed names `cirka-sync.tar` (Windows
-# sync) and `cirka-fetch.tar` (Windows fetch), both in its root. Toolchains
-# and cargo caches stay inside it too: `build` and `run` set RUSTUP_HOME and
-# CARGO_HOME to _remote/rustup and _remote/cargo, install the toolchain that
-# rust-toolchain.toml pins there when its cargo is missing (the first time:
-# several hundred MB; rustup 1.28 or later), put that toolchain's own bin
-# directory first in PATH (the rustup proxies refuse to run with this
-# CARGO_HOME) and set RUSTUP_AUTO_INSTALL=0; `check` sets only the latter. The default shell of the Windows OpenSSH server may be
+# changed. The removals are: the fixed names `cirka-sync.tar` (Windows sync)
+# and `cirka-fetch.tar` (Windows fetch) in its root; files under _remote/ that
+# this script wrote (the download of rustup-init, the lists of sync); and the
+# files that the previous sync copied and this one does not (the list in
+# _remote/synced.lst; each path is checked first, files only, never a
+# directory). Toolchains and cargo caches stay inside it too: `build` and `run`
+# set RUSTUP_HOME and CARGO_HOME to _remote/rustup and _remote/cargo, TMPDIR
+# (Windows: TEMP and TMP) to _remote/tmp, drop every `.cargo/bin` (the owner's
+# rustup and its proxies) from PATH and put the pinned toolchain's own bin
+# directory and _remote/cargo/bin first, and set RUSTUP_AUTO_INSTALL=0. When
+# that toolchain's cargo is missing, they install it with a private rustup:
+# rustup-init for the host, downloaded from static.rust-lang.org into _remote/,
+# checked against its published SHA-256 and copied to _remote/cargo/bin/rustup
+# (its installer is not run; the first time: several hundred MB). No command
+# names the owner's rustup. Programs that `run` starts can still write anywhere
+# the host lets them (/tmp included): do not run tests that write outside the
+# work directory on the hosts. The default shell of the Windows OpenSSH server may be
 # cmd.exe or PowerShell (`check` prints the registry value; empty means
 # cmd.exe): every Windows line is `cmd /c "<line>"` and is built to mean the
 # same under both, so arguments are limited to letters, digits and
-# `. _ / : = , + @ \ -`. cmd.exe's own messages arrive in the code page of the
-# host; they are passed through unchanged. Windows `build` and `run` print
-# their log only when the command ends. Test overrides (never needed otherwise):
+# `. _ / : = , + @ \ -`. What needs quotes there is in two batch files that
+# sync writes to _remote/ (cirka-sync.cmd, cirka-toolchain.cmd). cmd.exe's own
+# messages arrive in the code page of the host; they are passed through
+# unchanged. Windows `build` and `run` print their log only when the command
+# ends. Test overrides (never needed otherwise):
 #   CIRKA_ENV_FILE=<file>   read this file instead of .env
 #   CIRKA_REMOTE_STAMP=<s>  the time stamp in the names of the logs
 #
@@ -50,11 +62,25 @@ RR_TAR=cirka-sync.tar
 RR_FETCH_TAR=cirka-fetch.tar
 RR_SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30)
 RR_RSH="ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30"
-# The PATH of a non-interactive session lacks the usual tool directories.
-RR_MAC_PRELUDE='PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH'
+# The PATH of a non-interactive session lacks the usual tool directories, and the owner's shell
+# startup files may have put ~/.cargo/bin (the owner's rustup and its proxies) in it. Every entry
+# that ends in .cargo/bin is dropped (BUG-0176, BUG-0177). Homebrew's directories are appended,
+# after the system ones, for the tools that only Homebrew provides (an LLVM's clang for the run
+# tests of the macOS port, the Vulkan SDK's tools); build and run put the private Rust
+# directories before all of them, so a Homebrew cargo never shadows them.
+RR_MAC_PRELUDE='P=; OIFS=$IFS; IFS=:; set -f
+for d in $PATH; do case "$d" in "" | */.cargo/bin | */.cargo/bin/) ;; *) P="${P:+$P:}$d" ;; esac; done
+set +f; IFS=$OIFS
+PATH="${P:+$P:}/opt/homebrew/bin:/usr/local/bin"; export PATH'
+# The same for Windows, in one cmd.exe expansion (no quotes, no `!`): every PATH entry that has
+# `\.cargo\bin` (case-insensitive; rustup-init adds %USERPROFILE%\.cargo\bin to the user's PATH)
+# is pointed at a subdirectory that does not exist, so nothing is found there.
+RR_WIN_PATH='%PATH:\.cargo\bin=\.cargo\bin\cirka-remote-unused%'
 # check runs in the home directory, where no toolchain file applies: it must never install one.
-RR_WIN_CHECK_PRELUDE='set RUSTUP_AUTO_INSTALL=0&& set PATH=%USERPROFILE%\.cargo\bin;%PATH%&& '
+RR_WIN_CHECK_PRELUDE="set RUSTUP_AUTO_INSTALL=0&& set PATH=$RR_WIN_PATH&& "
 RR_MAC_CHECK_PRELUDE='RUSTUP_AUTO_INSTALL=0; export RUSTUP_AUTO_INSTALL'
+# The last line of the list of paths that macOS sync sends in a here-document.
+RR_LIST_END=CIRKA_SYNCED_LIST_END
 RR_DRY=0
 RR_TMP=""
 
@@ -190,12 +216,92 @@ rr_existing_only() {
   done
 }
 
+# Prints why a path of the previous sync's list (_remote/synced.lst, read from the host) cannot be
+# removed there, and returns 1; returns 0 when it can. $1 is the side (mac|win). A path is removed
+# only when it is relative, has no empty, `.` or `..` component, no backslash and no control
+# character, does not start with `-`, and is not under _remote/, target/, _build/, docs/artifacts/
+# or .git/ (compared without case: the file systems of both hosts ignore it). For Windows it also
+# has none of `: * ? " < > |`, only ASCII, and no component that ends in a dot or a space.
+rr_remove_path_problem() {
+  local side="$1" p="$2" rest comp
+  if [ -z "$p" ]; then echo "is empty"; return 1; fi
+  case "$p" in
+    /*) echo "is an absolute path"; return 1 ;;
+    -*) echo "starts with a dash"; return 1 ;;
+    *\\*) echo "has a backslash"; return 1 ;;
+    *[[:cntrl:]]*) echo "has a control character"; return 1 ;;
+  esac
+  case "${p,,}/" in
+    _remote/* | target/* | _build/* | docs/artifacts/* | .git/*)
+      echo "is under _remote/, target/, _build/, docs/artifacts/ or .git/"
+      return 1
+      ;;
+  esac
+  if [ "$side" = win ]; then
+    case "$p" in
+      *[*?:\"\<\>\|]*) echo "has a character that Windows does not allow in a name"; return 1 ;;
+      *[!\ -~]*) echo "is not ASCII"; return 1 ;;
+    esac
+  fi
+  rest="$p"
+  while :; do
+    comp="${rest%%/*}"
+    case "$comp" in
+      '' | . | ..) echo "has an empty, . or .. component"; return 1 ;;
+    esac
+    if [ "$side" = win ]; then
+      case "$comp" in *. | *' ') echo "has a component that ends in a dot or a space"; return 1 ;; esac
+    fi
+    [ "$rest" = "$comp" ] && break
+    rest="${rest#*/}"
+  done
+  return 0
+}
+
+# $1: the paths that this sync sends (NUL-separated); $2: the paths of the previous sync (one per
+# line). Prints, one per line and in the order of $2, the old paths that are not sent now. A path
+# is kept when it differs from a sent one only in case (both hosts ignore case by default).
+rr_removals() {
+  local f k
+  local -A sent=() seen=()
+  while IFS= read -r -d '' f; do sent["k:${f,,}"]=1; done <"$1"
+  while IFS= read -r f || [ -n "$f" ]; do
+    [ -n "$f" ] || continue
+    k="k:${f,,}"
+    if [ -n "${sent[$k]:-}" ] || [ -n "${seen[$k]:-}" ]; then continue; fi
+    seen[$k]=1
+    printf '%s\n' "$f"
+  done <"$2"
+}
+
+# stdin: what the host printed for the previous sync's list (see rr_sync); writes the paths to $1,
+# one per line, and prints `present` or `none`; prints nothing when the marker is missing.
+rr_parse_old_list() {
+  local line state=""
+  : >"$1"
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    if [ -z "$state" ]; then
+      case "$line" in
+        'cirka-synced-list: present'*) state=present ;;
+        'cirka-synced-list: none'*) state=none ;;
+      esac
+    elif [ "$state" = present ] && [ -n "$line" ]; then
+      printf '%s\n' "$line" >>"$1"
+    fi
+  done
+  printf '%s' "$state"
+}
+
 # ---- helpers ----------------------------------------------------------------------------------
 
 rr_usage() {
   cat >&2 <<'EOF'
 usage: scripts/remote.sh [--dry-run] <mac|win> <command> [args...]
 commands: check | sync | build [cargo args] | run <cmd...> | fetch | put <file...>
+build and run keep rustup, cargo and the temporary files under WORKDIR/_remote, but the programs
+that run starts can still write anywhere the host lets them (/tmp included): do not run tests that
+write outside the work directory on the hosts.
 EOF
 }
 
@@ -237,8 +343,9 @@ rr_ssh_cmd() {
 
 rr_cleanup() {
   [ -n "$RR_TMP" ] || return 0
-  rm -f -- "$RR_TMP/all.lst" "$RR_TMP/filt.lst" "$RR_TMP/files.lst" "$RR_TMP/$RR_TAR"
-  rm -rf -- "$RR_TMP/stage"
+  rm -f -- "$RR_TMP/all.lst" "$RR_TMP/filt.lst" "$RR_TMP/files.lst" "$RR_TMP/$RR_TAR" \
+    "$RR_TMP/old.lst" "$RR_TMP/remove.lst"
+  rm -rf -- "$RR_TMP/stage" "$RR_TMP/sync"
   rmdir -- "$RR_TMP" 2>/dev/null || true
 }
 
@@ -259,6 +366,11 @@ rr_make_list() {
   rr_existing_only <"$RR_TMP/filt.lst" >"$RR_TMP/files.lst"
   RR_COUNT="$(tr -cd '\0' <"$RR_TMP/files.lst" | wc -c | tr -d ' ')"
   [ "$RR_COUNT" -gt 0 ] || rr_die "no tracked files to send"
+  # The list is kept on the host one path per line (_remote/synced.lst), and cmd.exe cannot
+  # read a name with a line break.
+  if [ "$(tr -cd '\n\r' <"$RR_TMP/files.lst" | wc -c | tr -d ' ')" != 0 ]; then
+    rr_die "refusing to sync: a tracked path has a line break"
+  fi
   # Belt and braces: the list that is sent has no environment file.
   local listing
   listing="$(tr '\0' '\n' <"$RR_TMP/files.lst")"
@@ -269,15 +381,37 @@ rr_make_list() {
 
 # ---- commands ---------------------------------------------------------------------------------
 
+# The channel of rust-toolchain.toml when it can be used in a remote line; empty otherwise.
+rr_usable_channel() {
+  local ch
+  ch="$(rr_read_channel rust-toolchain.toml)"
+  if rr_channel_problem "$ch" >/dev/null; then printf '%s' "$ch"; fi
+}
+
+# check runs no rustup and no proxy: the versions of cargo and rustc are those of the private
+# toolchain under _remote/rustup, when it is there (BUG-0176).
 rr_check() {
+  local ch
+  ch="$(rr_usable_channel)"
   if [ "$RR_SIDE" = mac ]; then
     {
       printf '%s\n' "$RR_MAC_PRELUDE"
       printf '%s\n' "$RR_MAC_CHECK_PRELUDE"
       printf 'W=%s\n' "$(rr_sq "$RR_REL")"
+      printf 'CH=%s\n' "$(rr_sq "$ch")"
       cat <<'EOS'
 uname -srm
-for t in cargo rustc clang git; do
+case "$(uname -m)" in arm64 | aarch64) T=aarch64-apple-darwin ;; x86_64) T=x86_64-apple-darwin ;; *) T= ;; esac
+TB="$W/_remote/rustup/toolchains/$CH-$T/bin"
+if [ -z "$CH" ]; then
+  echo "cargo and rustc: rust-toolchain.toml has no usable channel"
+elif [ -n "$T" ] && [ -x "$TB/cargo" ]; then
+  "$TB/cargo" --version 2>&1 | head -n 1
+  "$TB/rustc" --version 2>&1 | head -n 1
+else
+  echo "cargo and rustc: no toolchain under _remote yet"
+fi
+for t in clang git; do
   if command -v "$t" >/dev/null 2>&1; then "$t" --version 2>&1 | head -n 1; else echo "$t: not found"; fi
 done
 if [ -d "$W" ]; then
@@ -289,39 +423,216 @@ fi
 EOS
     } | rr_ssh_sh
   else
-    local w="${RR_REL//\//\\}"
+    local w="${RR_REL//\//\\}" tc tb
+    if [ -n "$ch" ]; then
+      tb="$w\\$RR_LOG_DIR\\rustup\\toolchains\\$ch-x86_64-pc-windows-msvc\\bin"
+      tc="(if exist $tb\\cargo.exe ($tb\\cargo.exe --version & $tb\\rustc.exe --version) else (echo cargo and rustc: no toolchain under $RR_LOG_DIR yet))"
+    else
+      tc="echo cargo and rustc: rust-toolchain.toml has no usable channel"
+    fi
     # No quotes inside, so the whole line stays in the quotes of the outer cmd.exe. The free
     # space comes from PowerShell (bytes), because `dir` prints its summary in the language of
     # the system. It is the drive of the work directory (or of the home before the first sync).
-    rr_ssh_cmd "${RR_WIN_CHECK_PRELUDE}ver & echo sshd default shell, empty means cmd.exe: & reg query HKLM\\SOFTWARE\\OpenSSH /v DefaultShell 2>nul & cargo --version & rustc --version & clang --version & git --version & tar --version & (if exist $w\\ (echo workdir: present & cd /d $w) else (echo workdir: absent)) & echo free bytes: & powershell -NoProfile -Command (Get-Item .).PSDrive.Free"
+    rr_ssh_cmd "${RR_WIN_CHECK_PRELUDE}ver & echo sshd default shell, empty means cmd.exe: & reg query HKLM\\SOFTWARE\\OpenSSH /v DefaultShell 2>nul & $tc & clang --version & git --version & tar --version & (if exist $w\\ (echo workdir: present & cd /d $w) else (echo workdir: absent)) & echo free bytes: & powershell -NoProfile -Command (Get-Item .).PSDrive.Free"
   fi
 }
 
+# The batch file that Windows sync runs after it unpacks the files: it removes the files of
+# _remote\sync-remove.lst (the old paths that are not sent now, checked here by
+# rr_remove_path_problem, with backslashes) and keeps the new list as _remote\synced.lst. A
+# directory (a path that became one) is kept. The FOR variable is expanded after the line is
+# parsed, so `& ( ) %` in a name are not interpreted.
+rr_win_sync_cmd() {
+  cat <<'EOS'
+@echo off
+rem Written by scripts/remote.sh (sync); run there after the files are unpacked. BUG-0178.
+rem Removes the files of the previous sync that this one did not send, then keeps the new list.
+setlocal
+for /f "usebackq eol=| delims=" %%p in ("_remote\sync-remove.lst") do (
+  if exist "%%p\" (
+    echo sync: kept %%p, it is a directory now
+  ) else if exist "%%p" (
+    del /f /q /a "%%p" && echo sync: removed %%p
+  )
+)
+del /f /q "_remote\sync-remove.lst"
+move /y "_remote\synced.new" "_remote\synced.lst" >nul
+EOS
+}
+
+# The batch file that Windows build and run call when the pinned toolchain's cargo is missing
+# ($1: the channel, checked by rr_channel_problem; RUSTUP_HOME and CARGO_HOME are set by the
+# line). It downloads rustup-init.exe with curl.exe, checks it against the published SHA-256
+# (PowerShell's Get-FileHash) and copies it to %CARGO_HOME%\bin\rustup.exe, without running its
+# installer: on Windows the installer also writes an uninstall entry for rustup to the registry,
+# outside the work directory. rustup.exe then installs the toolchain that rust-toolchain.toml
+# pins under %RUSTUP_HOME%. A rustup that is already there is used as it is.
+rr_win_toolchain_cmd() {
+  cat <<'EOS'
+@echo off
+rem Written by scripts/remote.sh (sync); called by build and run when the toolchain is missing.
+rem Installs a private rustup and the pinned toolchain under _remote. BUG-0176.
+setlocal
+set "CH=%~1"
+set "T=x86_64-pc-windows-msvc"
+set "U=https://static.rust-lang.org/rustup/dist/%T%/rustup-init.exe"
+if "%CH%"=="" (echo toolchain: no channel was given 1>&2 & exit /b 1)
+if not defined RUSTUP_HOME (echo toolchain: RUSTUP_HOME is not set 1>&2 & exit /b 1)
+if not defined CARGO_HOME (echo toolchain: CARGO_HOME is not set 1>&2 & exit /b 1)
+set "R=%CARGO_HOME%\bin\rustup.exe"
+if exist "%R%" goto toolchain
+echo toolchain: downloading rustup-init.exe into _remote, first time only
+curl.exe -q --proto =https --tlsv1.2 -fsSL -o "_remote\rustup-init.exe" "%U%" || exit /b 1
+curl.exe -q --proto =https --tlsv1.2 -fsSL -o "_remote\rustup-init.exe.sha256" "%U%.sha256" || exit /b 1
+set "WANT="
+for /f "usebackq tokens=1" %%h in ("_remote\rustup-init.exe.sha256") do if not defined WANT set "WANT=%%h"
+set "GOT="
+for /f "usebackq delims=" %%h in (`powershell -NoProfile -Command "(Get-FileHash -Algorithm SHA256 -LiteralPath '_remote\rustup-init.exe').Hash"`) do set "GOT=%%h"
+if not defined WANT goto badsum
+if not defined GOT goto badsum
+if /i not "%WANT%"=="%GOT%" goto badsum
+echo toolchain: rustup-init.exe matches its published SHA-256
+if not exist "%CARGO_HOME%\bin\" mkdir "%CARGO_HOME%\bin"
+move /y "_remote\rustup-init.exe" "%R%" >nul || exit /b 1
+del /f /q "_remote\rustup-init.exe.sha256"
+:toolchain
+"%R%" set auto-self-update disable || exit /b 1
+echo toolchain: installing the pinned toolchain under _remote/rustup, first time only
+"%R%" toolchain install || exit /b 1
+if not exist "%RUSTUP_HOME%\toolchains\%CH%-%T%\bin\cargo.exe" (echo toolchain: the install did not produce the cargo of %CH%-%T% 1>&2 & exit /b 1)
+exit /b 0
+:badsum
+echo toolchain: the SHA-256 of rustup-init.exe does not match the published one, so it is not run 1>&2
+del /f /q "_remote\rustup-init.exe" "_remote\rustup-init.exe.sha256"
+exit /b 1
+EOS
+}
+
+# Reads the list of the previous sync from the host, checks the old paths that are not sent now,
+# and writes them to $RR_TMP/remove.lst; sets RR_OLD (present|none|unknown) and RR_NREMOVE. The
+# same remote command makes the work directory. A dry run reads nothing (RR_OLD=unknown).
+rr_sync_read_old() {
+  local out p prob w="${RR_REL//\//\\}"
+  RR_NREMOVE=0
+  : >"$RR_TMP/remove.lst"
+  if [ "$RR_SIDE" = mac ]; then
+    local script
+    script="$(
+      printf 'W=%s\n' "$(rr_sq "$RR_REL")"
+      echo 'mkdir -p "$W"'
+      echo 'if [ -f "$W/_remote/synced.lst" ]; then echo "cirka-synced-list: present"; cat "$W/_remote/synced.lst"; else echo "cirka-synced-list: none"; fi'
+    )"
+    if [ "$RR_DRY" = 1 ]; then
+      printf '%s\n' "$script" | rr_ssh_sh
+    else
+      out="$(printf '%s\n' "$script" | rr_ssh_sh)"
+    fi
+  else
+    local line="(if not exist $w\\ mkdir $w) && (if exist $w\\$RR_LOG_DIR\\synced.lst (echo cirka-synced-list: present& type $w\\$RR_LOG_DIR\\synced.lst) else (echo cirka-synced-list: none))"
+    if [ "$RR_DRY" = 1 ]; then
+      rr_ssh_cmd "$line"
+    else
+      out="$(rr_ssh_cmd "$line")"
+    fi
+  fi
+  if [ "$RR_DRY" = 1 ]; then
+    RR_OLD=unknown
+    return 0
+  fi
+  RR_OLD="$(printf '%s\n' "$out" | rr_parse_old_list "$RR_TMP/old.lst")"
+  case "$RR_OLD" in
+    present | none) ;;
+    *) rr_die "sync: could not read the list of the previous sync on $RR_SIDE" ;;
+  esac
+  [ "$RR_OLD" = present ] || return 0
+  rr_removals "$RR_TMP/files.lst" "$RR_TMP/old.lst" >"$RR_TMP/remove.lst"
+  while IFS= read -r p; do
+    prob="$(rr_remove_path_problem "$RR_SIDE" "$p")" \
+      || rr_die "sync: refusing to remove anything: a path in $RR_LOG_DIR/synced.lst on $RR_SIDE $prob ($(printf '%q' "$p")); nothing was copied. Remove that file in the work directory to start over (the next sync then removes nothing)"
+    RR_NREMOVE=$((RR_NREMOVE + 1))
+  done <"$RR_TMP/remove.lst"
+}
+
+rr_sync_report_old() {
+  case "$RR_OLD" in
+    none) echo "sync: the first sync of this work directory (no $RR_LOG_DIR/synced.lst there): nothing is removed" ;;
+    unknown) echo "sync: (dry run: the list of the previous sync is not read, so the files to remove are not known)" ;;
+    *)
+      if [ "$RR_NREMOVE" = 0 ]; then
+        echo "sync: no file of the previous sync is to be removed"
+      else
+        echo "sync: removing $RR_NREMOVE file(s) that the previous sync copied and this one does not"
+      fi
+      ;;
+  esac
+}
+
+# Copies the tracked files, then removes those of the previous sync that are not sent now (files
+# only, each path checked by rr_remove_path_problem; nothing is removed when one fails), and keeps
+# the list of the files sent as _remote/synced.lst for the next sync (BUG-0178).
 rr_sync() {
   rr_make_list
   echo "sync: $RR_COUNT tracked files -> $RR_SIDE"
+  local stage="$RR_TMP/sync"
+  if [ "$RR_DRY" != 1 ]; then
+    mkdir -p "$stage/$RR_LOG_DIR"
+    tr '\0' '\n' <"$RR_TMP/files.lst" >"$stage/$RR_LOG_DIR/synced.new"
+  fi
+  rr_sync_read_old
+  rr_sync_report_old
   if [ "$RR_SIDE" = mac ]; then
-    {
-      printf 'W=%s\n' "$(rr_sq "$RR_REL")"
-      echo 'mkdir -p "$W"'
-    } | rr_ssh_sh
+    if grep -qx -- "$RR_LIST_END" "$stage/$RR_LOG_DIR/synced.new" 2>/dev/null; then
+      rr_die "refusing to sync: a tracked path is named $RR_LIST_END"
+    fi
     if [ "$RR_DRY" = 1 ]; then
       rr_show rsync -a --files-from=- --from0 -e "$RR_RSH" ./ "$RR_HOST:$RR_REL/"
       echo "  (the list of $RR_COUNT files is read from stdin)"
     else
       rsync -a --files-from=- --from0 -e "$RR_RSH" ./ "$RR_HOST:$RR_REL/" <"$RR_TMP/files.lst"
     fi
+    {
+      printf 'W=%s\n' "$(rr_sq "$RR_REL")"
+      cat <<'EOS'
+set -e
+cd "$W"
+mkdir -p _remote
+rr_rm() {
+  d="$1"
+  while :; do
+    case "$d" in */*) d="${d%/*}" ;; *) break ;; esac
+    if [ -L "$d" ]; then printf 'sync: kept %s, a parent directory is a link\n' "$1"; return 0; fi
+  done
+  if [ -d "$1" ] && [ ! -L "$1" ]; then printf 'sync: kept %s, it is a directory now\n' "$1"; return 0; fi
+  if [ -e "$1" ] || [ -L "$1" ]; then rm -f -- "$1"; printf 'sync: removed %s\n' "$1"; fi
+}
+EOS
+      local p
+      while IFS= read -r p; do printf 'rr_rm %s\n' "$(rr_sq "$p")"; done <"$RR_TMP/remove.lst"
+      printf "cat > _remote/synced.new <<'%s'\n" "$RR_LIST_END"
+      if [ "$RR_DRY" = 1 ]; then
+        echo "(the $RR_COUNT paths that are sent, one per line)"
+      else
+        cat "$stage/$RR_LOG_DIR/synced.new"
+      fi
+      printf '%s\n' "$RR_LIST_END"
+      echo 'mv -f _remote/synced.new _remote/synced.lst'
+    } | rr_ssh_sh
   else
-    local w="${RR_REL//\//\\}" tar="$RR_TMP/$RR_TAR"
+    local w="${RR_REL//\//\\}" tar="$RR_TMP/$RR_TAR" s="$stage/$RR_LOG_DIR"
     if [ "$RR_DRY" = 1 ]; then
       rr_show tar --null --no-recursion -T - -cf "$tar"
       echo "  (the list of $RR_COUNT files is read from stdin)"
     else
+      sed 's|/|\\|g; s/$/\r/' "$RR_TMP/remove.lst" >"$s/sync-remove.lst"
+      rr_win_sync_cmd | sed 's/$/\r/' >"$s/cirka-sync.cmd"
+      rr_win_toolchain_cmd | sed 's/$/\r/' >"$s/cirka-toolchain.cmd"
       tar --null --no-recursion -T - -cf "$tar" <"$RR_TMP/files.lst"
     fi
-    rr_ssh_cmd "if not exist $w\\ mkdir $w"
+    # The new list, the old paths to remove and the two batch files go to _remote/ in the same tar.
+    rr_exec tar -rf "$tar" -C "$stage" "$RR_LOG_DIR/synced.new" "$RR_LOG_DIR/sync-remove.lst" \
+      "$RR_LOG_DIR/cirka-sync.cmd" "$RR_LOG_DIR/cirka-toolchain.cmd"
     rr_exec scp -q "${RR_SSH_OPTS[@]}" "$tar" "$RR_HOST:$RR_REL/$RR_TAR"
-    rr_ssh_cmd "cd /d $w && tar -xf $RR_TAR && del $RR_TAR"
+    rr_ssh_cmd "cd /d $w && tar -xf $RR_TAR && del $RR_TAR && call $RR_LOG_DIR\\cirka-sync.cmd"
   fi
   echo "sync: done"
 }
@@ -357,12 +668,15 @@ rr_channel_problem() {
 }
 
 # $1: log kind (build|run); the rest: the command and its arguments.
-# Rust state stays in the work directory (RUSTUP_HOME, CARGO_HOME in _remote/). A rustup proxy
-# (cargo, rustc in ~/.cargo/bin) installs the toolchain that rust-toolchain.toml pins on first
-# use, which without these variables would be the user's own rustup home (an incident of
-# 2026-12-24, FEAT-0052); and with CARGO_HOME elsewhere a proxy refuses to run ("rustup is not
-# installed at ..."). So the toolchain's own bin directory comes first in PATH, the proxies are
-# not used, and RUSTUP_AUTO_INSTALL=0 stops a stray one from installing anything.
+# Rust state stays in the work directory (RUSTUP_HOME, CARGO_HOME in _remote/), and so do the
+# temporary files of cargo, rustc, the linker and the C compiler (TMPDIR; Windows TEMP and TMP in
+# _remote/tmp). A rustup proxy installs the toolchain that rust-toolchain.toml pins on first use,
+# which without these variables would be the user's own rustup home (an incident of 2026-12-24,
+# FEAT-0052); with CARGO_HOME elsewhere the owner's proxies and rustup refuse to run, and the
+# owner's rustup still touched its own directory before it did (BUG-0176). So no `.cargo/bin` of
+# the owner is in PATH, the toolchain's own bin directory and the private _remote/cargo/bin come
+# first, rustup is only ever the private one (by its path), and RUSTUP_AUTO_INSTALL=0 stops a
+# stray proxy from installing anything.
 rr_logged() {
   local kind="$1" log w a words="" part tc=0 ch prob
   if rr_wants_toolchain "$kind" "$2"; then tc=1; fi
@@ -383,27 +697,53 @@ rr_logged() {
       cat <<'EOS'
 set -e
 cd "$W"
-mkdir -p _remote
+mkdir -p _remote/tmp
 RUSTUP_HOME="$PWD/_remote/rustup"; CARGO_HOME="$PWD/_remote/cargo"
 export RUSTUP_HOME CARGO_HOME
 RUSTUP_AUTO_INSTALL=0; export RUSTUP_AUTO_INSTALL
+TMPDIR="$PWD/_remote/tmp"; export TMPDIR
 EOS
       if [ -n "$ch" ]; then
         printf 'CH=%s\n' "$(rr_sq "$ch")"
         cat <<'EOS'
 case "$(uname -m)" in arm64 | aarch64) T=aarch64-apple-darwin ;; x86_64) T=x86_64-apple-darwin ;; *) echo "toolchain: unsupported CPU" >&2; exit 1 ;; esac
 TB="$RUSTUP_HOME/toolchains/$CH-$T/bin"
-PATH="$TB:$PATH"; export PATH
+PATH="$TB:$CARGO_HOME/bin:$PATH"; export PATH
 EOS
+      else
+        echo 'PATH="$CARGO_HOME/bin:$PATH"; export PATH'
       fi
       echo 'set -o pipefail'
       echo '{'
       if [ "$tc" = 1 ]; then
+        # rustup-init is copied, not run as an installer, so that macOS and Windows do the same
+        # (the Windows installer writes to the registry); `rustup` is the same binary.
         cat <<'EOS'
 if [ ! -x "$TB/cargo" ]; then
   if [ ! -f rust-toolchain.toml ]; then echo "toolchain: rust-toolchain.toml is missing (run sync first)" >&2; exit 1; fi
+  R="$CARGO_HOME/bin/rustup"
+  if [ ! -x "$R" ]; then
+    echo "toolchain: downloading rustup-init into _remote (first time only)"
+    U="https://static.rust-lang.org/rustup/dist/$T/rustup-init"
+    curl -q --proto '=https' --tlsv1.2 -fsSL -o _remote/rustup-init "$U"
+    curl -q --proto '=https' --tlsv1.2 -fsSL -o _remote/rustup-init.sha256 "$U.sha256"
+    WANT="$(awk 'NR == 1 { print $1 }' _remote/rustup-init.sha256)"
+    GOT="$(shasum -a 256 _remote/rustup-init | awk '{ print $1 }')"
+    if [ -z "$WANT" ] || [ "$WANT" != "$GOT" ]; then
+      echo "toolchain: the SHA-256 of rustup-init does not match the published one, so it is not run" >&2
+      rm -f _remote/rustup-init _remote/rustup-init.sha256
+      exit 1
+    fi
+    echo "toolchain: rustup-init matches its published SHA-256"
+    mkdir -p "$CARGO_HOME/bin"
+    chmod 755 _remote/rustup-init
+    mv -f _remote/rustup-init "$R"
+    rm -f _remote/rustup-init.sha256
+  fi
+  "$R" set auto-self-update disable
   echo "toolchain: installing the pinned toolchain under _remote/rustup (first time only)"
-  rustup toolchain install
+  "$R" toolchain install
+  if [ ! -x "$TB/cargo" ]; then echo "toolchain: the install did not produce the cargo of $CH-$T" >&2; exit 1; fi
 fi
 EOS
       fi
@@ -416,17 +756,19 @@ EOS
       words="$words $part"
     done
     # Windows (x86-64 only; ARM64 is not supported yet). Only the validated WORKDIR and channel
-    # and fixed text go into the line, so it means the same to cmd.exe and PowerShell.
+    # and fixed text go into the line, so it means the same to cmd.exe and PowerShell. The install
+    # is in _remote\cirka-toolchain.cmd, which sync writes (rr_win_toolchain_cmd).
     local wlog="${log//\//\\}" state="%USERPROFILE%\\$w\\$RR_LOG_DIR" install="" path rel_tb
-    path="%USERPROFILE%\\.cargo\\bin;%PATH%"
+    local tcmd="$RR_LOG_DIR\\cirka-toolchain.cmd"
+    path="$state\\cargo\\bin;$RR_WIN_PATH"
     if [ -n "$ch" ]; then
       rel_tb="$RR_LOG_DIR\\rustup\\toolchains\\$ch-x86_64-pc-windows-msvc\\bin"
       path="$state\\rustup\\toolchains\\$ch-x86_64-pc-windows-msvc\\bin;$path"
     fi
     if [ "$tc" = 1 ]; then
-      install=" && (if not exist $rel_tb\\cargo.exe (if exist rust-toolchain.toml ((echo toolchain: installing the pinned toolchain under $RR_LOG_DIR/rustup, first time only) & rustup toolchain install)))"
+      install=" && (if not exist $rel_tb\\cargo.exe (if exist rust-toolchain.toml (if exist $tcmd (call $tcmd $ch) else (echo toolchain: $tcmd is missing. Run sync first. & exit /b 1))))"
     fi
-    rr_ssh_cmd "set RUSTUP_HOME=$state\\rustup&& set CARGO_HOME=$state\\cargo&& set RUSTUP_AUTO_INSTALL=0&& set PATH=$path&& cd /d $w && (if not exist $RR_LOG_DIR mkdir $RR_LOG_DIR)$install && (($words) > $wlog 2>&1 && type $wlog || (type $wlog & exit /b 1))"
+    rr_ssh_cmd "set RUSTUP_HOME=$state\\rustup&& set CARGO_HOME=$state\\cargo&& set TEMP=$state\\tmp&& set TMP=$state\\tmp&& set RUSTUP_AUTO_INSTALL=0&& set PATH=$path&& cd /d $w && (if not exist $RR_LOG_DIR\\tmp mkdir $RR_LOG_DIR\\tmp)$install && (($words) > $wlog 2>&1 && type $wlog || (type $wlog & exit /b 1))"
   fi
   echo "log: $log (in the work directory of $RR_SIDE; fetch copies it)"
 }
@@ -445,12 +787,13 @@ rr_fetch() {
   if [ "$RR_DRY" != 1 ]; then mkdir -p "$out"; fi
   if [ "$RR_SIDE" = mac ]; then
     # -rt, not -a: remote symlinks are skipped, so nothing linked from the host lands here.
-    rr_exec rsync -rt --exclude=/in/ --exclude=/rustup/ --exclude=/cargo/ -e "$RR_RSH" "$RR_HOST:$RR_REL/$RR_LOG_DIR/" "$out/" \
+    rr_exec rsync -rt --exclude=/in/ --exclude=/rustup/ --exclude=/cargo/ --exclude=/tmp/ -e "$RR_RSH" "$RR_HOST:$RR_REL/$RR_LOG_DIR/" "$out/" \
       || rr_die "fetch failed (is there a $RR_LOG_DIR directory? run a build or a run first)"
   else
     # A tar of _remote/ is made in the work directory (not inside _remote/, or it would archive
     # itself), copied, and removed there. The top-level in/ (the inputs of `put`), rustup/ and
-    # cargo/ (the toolchain and the cargo caches, hundreds of MB) are left out. The members are
+    # cargo/ (the toolchain and the cargo caches, hundreds of MB) and tmp/ (the temporary files of
+    # build and run) are left out. The members are
     # named ./<name>, so `--exclude=./in` is anchored: bsdtar matches a pattern against the
     # member name from its start (the pattern needs the leading ./) and up to a / (libarchive's
     # pathmatch with NO_ANCHOR_END), so it also covers ./in/..., but not ./input or ./a/in.
@@ -458,7 +801,7 @@ rr_fetch() {
     local stage="$RR_TMP/stage" w="${RR_REL//\//\\}" rc=0 msg prob
     msg="fetch failed (is there a $RR_LOG_DIR directory? run a build or a run first)"
     if [ "$RR_DRY" != 1 ]; then mkdir -p "$stage/x"; fi
-    rr_ssh_cmd "cd /d $w && tar -cf $RR_FETCH_TAR -C $RR_LOG_DIR --exclude=./in --exclude=./rustup --exclude=./cargo ." || rc=$?
+    rr_ssh_cmd "cd /d $w && tar -cf $RR_FETCH_TAR -C $RR_LOG_DIR --exclude=./in --exclude=./rustup --exclude=./cargo --exclude=./tmp ." || rc=$?
     if [ "$rc" = 0 ]; then
       rr_exec scp -q "${RR_SSH_OPTS[@]}" "$RR_HOST:$RR_REL/$RR_FETCH_TAR" "$stage/" || rc=$?
     fi
@@ -474,7 +817,7 @@ rr_fetch() {
       prob="$(rr_tar_problem "$stage/$RR_FETCH_TAR")" || rr_die "fetch refused the archive: it $prob"
       tar -xf "$stage/$RR_FETCH_TAR" -C "$stage/x" || rr_die "fetch failed (cannot unpack the archive)"
       # Belt and braces, in case the remote tar did not leave these out.
-      rm -rf -- "${stage:?}/x/in" "${stage:?}/x/rustup" "${stage:?}/x/cargo"
+      rm -rf -- "${stage:?}/x/in" "${stage:?}/x/rustup" "${stage:?}/x/cargo" "${stage:?}/x/tmp"
       cp -R "$stage/x/." "$out/"
     fi
   fi

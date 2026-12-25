@@ -1,0 +1,46 @@
+# BUG-0178: remote.sh の sync が git から消えたファイルを遠隔に残す
+
+- 状態: in-progress
+- 重大度: major
+- 発見箇所: FEAT-0052 の実機の確認 (2026-12-25、macOS のランタイムのビルド)
+- 関連: FEAT-0052, BUG-0176, BUG-0177
+
+## 現象
+
+`sync` は追跡されたファイルをコピーするだけで、前の `sync` がコピーして今は追跡されていないファイルを消さない (ADR-240 の旧方針)。
+`sys/mod.rs` に移る前の `crates/cirka-runtime/src/sys.rs` が macOS に残り、ランタイムのビルドが E0761 (同じモジュールのファイルが 2 つ) で失敗した。
+
+## 再現手順
+
+```sh
+scripts/remote.sh mac sync
+git mv a.rs b.rs && git commit -m x
+scripts/remote.sh mac sync    # 遠隔に a.rs が残る
+```
+
+## 期待される動作
+
+`sync` は、前の `sync` がコピーして今回は送らないファイルを消す。それ以外は消さない。
+
+## 原因
+
+同期した一覧を残していなかったので、消してよいファイルが分からなかった。
+
+## 修正
+
+- [x] 回帰テストを追加 (`tests/remote_script.rs`: `sync_removes_what_the_previous_sync_copied`・`sync_refuses_a_bad_old_list`・`remove_path_guard`・`a_tracked_path_with_a_line_break_stops_the_sync`・`mac_sync_sends_tracked_files_only`・`win_sync_builds_a_tar_of_the_tracked_files`)
+- [x] 修正 (`scripts/remote.sh`)
+  - 毎回の `sync` は送ったパスの一覧を遠隔の `_remote/synced.lst` に残す。
+  - 次の `sync` は、作業ディレクトリを作るのと同じ遠隔のコマンドで古い一覧を読み、こちらで「古い一覧にあって今回は送らないパス」を求める。送るパスと大文字小文字だけが違うパスは消さない (両方のホストのファイルシステムは既定で大文字小文字を区別しない)。
+  - 消すパスはすべて検査する: 相対パス、空・`.`・`..` の要素がない、`-` で始まらない、バックスラッシュと制御文字がない、`_remote/`・`target/`・`_build/`・`docs/artifacts/`・`.git/` の下でない (大文字小文字を区別しない)。
+    Windows はさらに `: * ? " < > |` と非 ASCII がなく、要素が `.` か空白で終わらない。1 つでも外れたら、何もコピーせず何も消さずに終了コード 1 で止まる (遠隔の `_remote/synced.lst` を消せば、次は初回として扱う)。
+  - 初回 (一覧がない) は何も消さず、そう出力する。
+  - 消すのはコピーのあと。ファイルだけを消し、ディレクトリになったパスと、親がシンボリックリンクのパス (macOS) は残す。
+  - macOS は、消すパスと新しい一覧を 1 つの `ssh <host> sh -s` のスクリプトで送る。Windows は、消すパス (`_remote/sync-remove.lst`、`\` 区切り・CR LF) と新しい一覧と 2 つのバッチファイルを同期の tar に入れ、展開のコマンドの最後で `_remote\cirka-sync.cmd` を `call` する。
+  - 一覧は 1 行 1 パスなので、改行を含むパスが追跡されていれば `sync` を拒否する。
+
+## メモ
+
+- ADR-240 の「同期は追加と上書きだけ」を、この修正で変えた (00-overview.md の ADR-240 の行と 15 §3.3 を更新した)。
+- ファイルを消したあとに空になったディレクトリは残る。
+- 残り: CI と、実機で名前を変えたファイルを挟んで 2 回 `sync` する確認 (FEAT-0052 のラウンド 6)。
