@@ -70,6 +70,7 @@ const RESERVED_NAMES: &[&str] = &[
     "int8_t",
     "intptr_t",
     "long",
+    "max_align_t",
     "mutable",
     "namespace",
     "new",
@@ -175,21 +176,51 @@ fn param_list(params: &[String]) -> String {
     }
 }
 
+/// Whether the headers that the header includes define or reserve `s`,
+/// by the patterns of their names:
+/// - the macros of `<stdint.h>` and `<stddef.h>`: `NULL`, `INT…`/`UINT…`
+///   ending in `_MIN`, `_MAX` or `_C` (`INT64_MAX`, `UINT8_C`, C11
+///   §7.31.10), and the limits `PTRDIFF_`, `SIZE_`, `SIG_ATOMIC_`,
+///   `WCHAR_` and `WINT_` with `MIN` or `MAX`;
+/// - the type names of `<stdint.h>`: `int…_t` and `uint…_t` (C11
+///   §7.31.10, `int_least8_t`, `uintmax_t`);
+/// - the names of `cirka_lib.h`: its macros (`CIRKA_RT_OK`, its guard)
+///   start with `CIRKA_`, its functions with `cirka_rt_`. The guards of
+///   the generated headers (`CIRKA_EXPORT_…`) start with `CIRKA_` too.
+fn reserved_by_pattern(s: &str) -> bool {
+    let int_macro = (s.starts_with("INT") || s.starts_with("UINT"))
+        && (s.ends_with("_MIN") || s.ends_with("_MAX") || s.ends_with("_C"));
+    let limit = ["PTRDIFF_", "SIZE_", "SIG_ATOMIC_", "WCHAR_", "WINT_"]
+        .iter()
+        .any(|p| s.strip_prefix(p).is_some_and(|r| r == "MIN" || r == "MAX"));
+    let int_type = (s.starts_with("int") || s.starts_with("uint")) && s.ends_with("_t");
+    s == "NULL"
+        || int_macro
+        || limit
+        || int_type
+        || s.starts_with("CIRKA_")
+        || s.starts_with("cirka_rt_")
+}
+
 /// Whether `s` can name a parameter in C and C++: an identifier that does
-/// not start with `_` (reserved, C11 §7.1.3) and is no keyword.
+/// not start with `_` (reserved, C11 §7.1.3), is no keyword, and is no
+/// name of the headers that the header includes.
 fn usable_name(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_alphabetic())
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         && !RESERVED_NAMES.contains(&s)
+        && !reserved_by_pattern(s)
 }
 
 /// The include guard of a header written to a file named `file`:
-/// `CIRKA_` and its name in upper case, with one `_` for each run of what
-/// is not a letter or a digit (`api.h` is `CIRKA_API_H`). The prefix keeps
-/// it apart from the guards of the user's headers and from the names C
-/// reserves (`E[A-Z]…`, `_[A-Z]…`, `__`).
+/// `CIRKA_EXPORT_` and its name in upper case, with one `_` for each run
+/// of what is not a letter or a digit (`api.h` is `CIRKA_EXPORT_API_H`).
+/// The prefix keeps it apart from the guards of the user's headers, from
+/// those of the runtime's headers (`cirka_lib.h` is `CIRKA_LIB_H`, so a
+/// header named `lib.h` with the guard `CIRKA_LIB_H` would hide it), and
+/// from the names C reserves (`E[A-Z]…`, `_[A-Z]…`, `__`).
 pub(crate) fn guard_of(file: &str) -> String {
-    let mut g = String::from("CIRKA");
+    let mut g = String::from("CIRKA_EXPORT");
     let mut sep = true;
     for c in file.chars() {
         if c.is_ascii_alphanumeric() {
@@ -202,10 +233,35 @@ pub(crate) fn guard_of(file: &str) -> String {
             sep = true;
         }
     }
-    if g == "CIRKA" {
+    if g == "CIRKA_EXPORT" {
         g.push_str("_HEADER");
     }
     g
+}
+
+/// The C names of parameters named `names`: each usable name, the first
+/// time it comes; `p{i}` for the others, with `_` added until it differs
+/// from every other name (`(p1, class)` is `(p1, p1_)`).
+fn param_names<'a>(names: impl Iterator<Item = Option<&'a str>>) -> Vec<String> {
+    let mut kept: Vec<Option<String>> = Vec::new();
+    for n in names {
+        let keep = n.filter(|n| usable_name(n) && !kept.iter().flatten().any(|k| k == n));
+        kept.push(keep.map(str::to_string));
+    }
+    let mut used: BTreeSet<String> = kept.iter().flatten().cloned().collect();
+    kept.into_iter()
+        .enumerate()
+        .map(|(i, n)| {
+            n.unwrap_or_else(|| {
+                let mut name = format!("p{i}");
+                while used.contains(&name) {
+                    name.push('_');
+                }
+                used.insert(name.clone());
+                name
+            })
+        })
+        .collect()
 }
 
 /// Puts `g` in `order` after the structs and unions it holds by value.
@@ -231,6 +287,9 @@ fn record_order(
 fn name_error(what: &str, name: &str, span: Span) -> Diagnostic {
     let why = if RESERVED_NAMES.contains(&name) {
         "it is a keyword or a standard name of C or C++"
+    } else if reserved_by_pattern(name) {
+        "the headers that the C header includes (`<stdint.h>`, `<stddef.h>`, \
+         `cirka_lib.h`) define or reserve it"
     } else if name.starts_with('_') {
         "C reserves the names that start with `_`"
     } else {
@@ -583,18 +642,11 @@ impl Lower<'_> {
         let ty = self.p.type_of(x.def)?;
         let tv = self.ev().eval(&Vec::new(), ty);
         let (params, ret) = self.signature(&tv, &x.symbol, sp, 0)?;
-        let mut used: Vec<String> = Vec::new();
+        let names = param_names(params.iter().map(|(n, _)| n.as_deref()));
         let params: Vec<String> = params
-            .into_iter()
-            .enumerate()
-            .map(|(i, (name, t))| {
-                let name = match name {
-                    Some(n) if usable_name(&n) && !used.contains(&n) => n,
-                    _ => format!("p{i}"),
-                };
-                used.push(name.clone());
-                declarator(&t, &name)
-            })
+            .iter()
+            .zip(&names)
+            .map(|((_, t), name)| declarator(t, name))
             .collect();
         Some(format!(
             "{};",
@@ -732,13 +784,16 @@ mod tests {
 
     #[test]
     fn spelling_helpers() {
-        assert_eq!(guard_of("api.h"), "CIRKA_API_H");
-        assert_eq!(guard_of("exports.h"), "CIRKA_EXPORTS_H");
-        assert_eq!(guard_of("my-lib.v2.h"), "CIRKA_MY_LIB_V2_H");
-        assert_eq!(guard_of("2d.h"), "CIRKA_2D_H");
-        assert_eq!(guard_of("_x.h"), "CIRKA_X_H");
-        assert_eq!(guard_of("a__b.h"), "CIRKA_A_B_H");
-        assert_eq!(guard_of("--"), "CIRKA_HEADER");
+        assert_eq!(guard_of("api.h"), "CIRKA_EXPORT_API_H");
+        assert_eq!(guard_of("exports.h"), "CIRKA_EXPORT_EXPORTS_H");
+        assert_eq!(guard_of("my-lib.v2.h"), "CIRKA_EXPORT_MY_LIB_V2_H");
+        assert_eq!(guard_of("2d.h"), "CIRKA_EXPORT_2D_H");
+        assert_eq!(guard_of("_x.h"), "CIRKA_EXPORT_X_H");
+        assert_eq!(guard_of("a__b.h"), "CIRKA_EXPORT_A_B_H");
+        assert_eq!(guard_of("--"), "CIRKA_EXPORT_HEADER");
+        // Not the guards of the runtime's headers (`cirka_lib.h`, `cirka_rt.h`).
+        assert_eq!(guard_of("lib.h"), "CIRKA_EXPORT_LIB_H");
+        assert_eq!(guard_of("rt.h"), "CIRKA_EXPORT_RT_H");
         assert_eq!(declarator("int", "x"), "int x");
         assert_eq!(declarator("struct Pt *", "p"), "struct Pt *p");
         assert_eq!(pointer("char"), "char *");
@@ -755,5 +810,60 @@ mod tests {
         ] {
             assert!(!usable_name(bad), "{bad}");
         }
+        // The names of the included headers, by pattern.
+        for bad in [
+            "NULL",
+            "INT64_MAX",
+            "INT8_MIN",
+            "UINT8_C",
+            "INTMAX_C",
+            "UINT_LEAST16_MAX",
+            "INTPTR_MIN",
+            "PTRDIFF_MIN",
+            "SIZE_MAX",
+            "SIG_ATOMIC_MAX",
+            "WCHAR_MIN",
+            "WINT_MAX",
+            "int_least8_t",
+            "uint_fast32_t",
+            "intmax_t",
+            "max_align_t",
+            "CIRKA_LIB_H",
+            "CIRKA_RT_OK",
+            "CIRKA_EXPORT_API_H",
+            "cirka_rt_init",
+            "cirka_rt_shutdown",
+        ] {
+            assert!(
+                reserved_by_pattern(bad) || RESERVED_NAMES.contains(&bad),
+                "{bad}"
+            );
+            assert!(!usable_name(bad), "{bad}");
+        }
+        for ok in [
+            "Null",
+            "INT",
+            "INTERVAL",
+            "MINT_MAX",
+            "SIZE",
+            "SIZE_LIMIT",
+            "integer",
+            "uint",
+            "cirka",
+            "cirka_init",
+            "Cirka_x",
+        ] {
+            assert!(usable_name(ok), "{ok}");
+        }
+        // The fallback names of parameters are unique.
+        let names = |ns: &[Option<&str>]| param_names(ns.iter().copied());
+        assert_eq!(names(&[Some("p1"), Some("class")]), ["p1", "p1_"]);
+        assert_eq!(names(&[Some("class"), Some("p0")]), ["p0_", "p0"]);
+        assert_eq!(names(&[Some("x"), Some("x")]), ["x", "p1"]);
+        assert_eq!(
+            names(&[None, Some("p0"), Some("p0_")]),
+            ["p0__", "p0", "p0_"]
+        );
+        assert_eq!(names(&[]), Vec::<String>::new());
     }
 }

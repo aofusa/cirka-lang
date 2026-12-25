@@ -1497,7 +1497,7 @@ fn emit_header_names_and_clashes() {
         "{header}"
     );
     assert!(header.contains("sizeof(long) == 8"), "{header}");
-    assert!(header.contains("#ifndef CIRKA_API_H"), "{header}");
+    assert!(header.contains("#ifndef CIRKA_EXPORT_API_H"), "{header}");
 }
 
 /// An executable runs exported functions on its own threads only (FEAT-0313,
