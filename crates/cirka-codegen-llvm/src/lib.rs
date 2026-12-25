@@ -136,9 +136,12 @@ impl ArgRegs {
 /// in memory by LLVM: a result that the return registers cannot hold goes
 /// through an explicit `sret` parameter ([`needs_sret`]), whose function
 /// returns `void` and whose pointer is counted as an ordinary argument.
-/// What this still counts is a struct of three integer results (`{ i64,
-/// i64, i64 }`), which LLVM returns in RAX, RDX and RCX: one register fewer
-/// for its arguments in the overflow mode, which is harmless.
+/// The count does not depend on the target, so what it still counts are
+/// structs that LLVM returns in registers: on x86-64 one of three integer
+/// results (`{ i64, i64, i64 }`, in RAX, RDX and RCX), on AArch64 any of
+/// three to eight integer or floating-point results (X0–7, V0–7). Each
+/// costs its function one argument register in the overflow mode, which
+/// is harmless.
 fn returns_in_memory(ret: &str) -> bool {
     let Some(fields) = ret.strip_prefix('{').and_then(|r| r.strip_suffix('}')) else {
         return false;
