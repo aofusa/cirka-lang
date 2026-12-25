@@ -41,11 +41,11 @@ GUI (Phase 5A) を待たずに、標準ライブラリ (`Std.Os`・`Std.Fs`・`S
 
 | 項目 | 内容 |
 |---|---|
-| `<プロジェクト>#fmt` | `cirka fmt --check` を `src/` に。差があれば整形が要るファイルの差分を示す。テストの入力 (`tests/` の下) は、わざと誤ったものがあるので検査しない |
+| `<プロジェクト>#fmt` | `cirka fmt --check` を `src/` に、`lib/` があればそれにも (セルフホスト自身のライブラリ `selfhost/lib/`、ADR-294。Stage 0 が読まず Prelude の名前を定義するので Linter は通さず、整形だけを検査する)。差があれば整形が要るファイルの差分を示す。テストの入力 (`tests/` の下) は、わざと誤ったものがあるので検査しない |
 | `<プロジェクト>#lint` | `cirka lint --error-format=json` を `src/` に。要約の誤り 0・警告 0 を求める (警告だけでは終了コードが 0 なので、数を読む) |
 | `<プロジェクト>#test` | ソースに `test` があるときだけ `cirka test`。各テストが別のプロセスでリーク検査つきで動く |
 | `<プロジェクト>#build` | app を debug ランタイムでビルドする。valgrind のケースがあり、valgrind が入っていれば release ランタイムでもビルドする |
-| `<プロジェクト>#cases` | `tests/cases/` に、`.args` のない `.stdout` など、持ち主のないファイルや知らない拡張子がないこと |
+| `<プロジェクト>#cases` | `tests/cases/` に、`.args` のない `.stdout` など、持ち主のないファイルや知らない拡張子がないこと。`.setup`・`.files` はディレクトリ、ほかは普通のファイルであること |
 | `<プロジェクト>/<ケース>` | app のケース。下に書く |
 
 #### ケース
@@ -61,16 +61,17 @@ GUI (Phase 5A) を待たずに、標準ライブラリ (`Std.Os`・`Std.Fs`・`S
 | `<名前>.environ` | 足す環境変数。1 行に `KEY=VALUE` |
 | `<名前>.setup/` | 実行の前に作業ディレクトリへ写すディレクトリ (実行権限も写る) |
 | `<名前>.files/` | 実行の後に作業ディレクトリにあるべきファイル。同じ相対パスのファイルを、バイト単位で比べる (ほかのファイルは見ない) |
-| `<名前>.opts` | `key: value` の行。`timeout: <秒>` (既定 60)、`memcheck: skip` |
+| `<名前>.opts` | `key: value` の行。`timeout: <秒>` (既定 60)、`memcheck: skip`、`signal: ok` (シグナルで終わってよい。下を見よ) |
 
 - 各ケースは新しい作業ディレクトリ (`_build/test-work/apps/` の下) をカレントディレクトリにして動く。環境は空にしてから `PATH=/usr/local/bin:/usr/bin:/bin`・`HOME=<作業ディレクトリ>`・`LANG=C.UTF-8`・`TERM=dumb`・`CIRKA_LEAK_CHECK=1` と `.environ` だけを置く。
-- 引数・`.environ` の値・`.setup/` のファイル名の `${PROJECT}`・`${REPO}`・`${WORK}` は、プロジェクト・リポジトリ・作業ディレクトリの絶対パスになる。標準出力・標準エラー・`.files/` の中のそれらのパスは、比べる前にこの印へ戻す (期待のファイルにマシンのパスを書かない)。
+- 引数・`.environ` の値・`.setup/` のファイル名の `${PROJECT}`・`${REPO}`・`${WORK}` は、プロジェクト・リポジトリ・作業ディレクトリの絶対パスになる。`${RUNTIME_DIR}` はアプリがリンクするランタイムのディレクトリ (`CIRKA_RUNTIME_DIR` の形: 直下に release の `libcirka_rt.a`、`debug/` の下に debug のもの。`CIRKA_RUNTIME_DIR` がなければ、見つけたライブラリを写したディレクトリ)、`${CLANG}` はビルドが使う clang (`CIRKA_CLANG`、なければ `clang`)。セルフホストのコンパイラが clang を自分で動かすケースで使う。標準出力・標準エラー・`.files/` の中のそれらのパスは、比べる前にこの印へ戻す (期待のファイルにマシンのパスを書かない)。戻すのは、パス全体と一致するものだけ (`/work` で `/workspace` の前半は戻さない。`.` の後に英数字が続かなければ `.` はパスの終わり)。`${CLANG}` が `clang` のように絶対パスでなければ戻さない。
 - app は `--runtime=debug` で 1 回ビルドする (プロジェクトの全ケースが同じ実行ファイル)。標準エラーに `objects leaked` の行があればケースは失敗する。`.stderr` に何を書いても、bless でも同じである。
-- 既定では、同じケースを release ランタイムのプログラムで `CIRKA_ALLOC=system` + valgrind (`valgrind_command`) でも 1 回動かし、valgrind のエラー 0 と、終了コード・標準出力が debug の実行と同じことを求める。時間のかかるケースは `memcheck: skip` にする。valgrind が入っていなければ、この確認だけを飛ばしてスキップの行を出す。
+- 既定では、同じケースを release ランタイムのプログラムで `CIRKA_ALLOC=system` + valgrind (`valgrind_command`) でも 1 回動かし、valgrind のエラー 0 (終了コードに関わらず、`==PID==` の行があれば失敗。`Warning:` は除く) と、終了コード・標準出力が debug の実行と同じことを求める。時間のかかるケースは `memcheck: skip` にする。valgrind が入っていなければ、この確認だけを飛ばして `memcheck skipped` のスキップの行を出す (CI はこの行を禁止している)。
+- シグナルで終わったプログラム (スタックあふれ・不正なアクセスなどの異常終了。終了コードが 128 以上) は失敗にし、bless しない。シグナルでの終了を期待するケースだけ、`.opts` に `signal: ok` と書く (valgrind は異常終了を報告するので `memcheck: skip` も要る)。
 - タイムアウトを超えたケースは、プロセスを止めて失敗にする (valgrind の実行は 5 倍まで待つ)。
 
-**リーク検査の注意**: リークは debug ランタイムがプログラムの終わりに数える。`exit` と `Std.Process.exitWith` は、それを数えずにプログラムを終える。成功の経路は `main` から返るようにして、`exit` はエラーの終了にだけ使う。
-スレッドが動いたままならリーク検査は飛ばされ (`leak check skipped` が標準エラーに出る)、その行は `.stderr` の比較に入る。
+**リーク検査の注意**: リークは debug ランタイムがプログラムの終わりに数える。`main` から返るときも、`exit`・`Std.Process.exitWith`・panic で終わるときも数える (ランタイムの `exit_sequence`)。`exit` の時点で呼び出し元に生きているオブジェクトもリークとして報告されるので、`exit` は `main` の最後に 1 回だけ、ほかの値をすべて解放した状態で呼ぶ (エラーの経路も同じ。`ok` の見本の `fail` がその形である)。
+スレッドが動いたままだとリーク検査が飛ばされ、`cirka: leak check skipped: N threads still running` が標準エラーに出る。何も確かめていないので、これもリークと同じく失敗にする (bless もしない)。終わる前にスレッドを join する。
 
 #### bless
 
@@ -91,7 +92,7 @@ GUI (Phase 5A) を待たずに、標準ライブラリ (`Std.Os`・`Std.Fs`・`S
 - `bad_format` (整形の違反)・`bad_lint` (使わない局所変数の W1402)・`bad_stdout` (出力と終了コードの違い。bless で直る)・`leak` (コールバックを解放せず、`objects leaked` が出る): それぞれ 1 つの項目だけが、期待した理由で失敗する。
 - ケースの規則 (引数・標準入力・環境・`.setup/`・`.files/`・プレースホルダ・終了コード・リーク・bless・タイムアウト) は、アプリの代わりの shell スクリプトでも確かめる。
 
-実行は `scripts/ci.sh test apps` (Docker の中)。GitHub の CI では `ci-shards: apps` で、このシャードだけが動く。
+実行は `scripts/ci.sh test apps` (Docker の中)。GitHub の CI では `ci-shards: lint,apps` で、整形・clippy とこのシャードだけが動く (`ci-shards: apps` だけでは fmt と clippy が動かず、書式の違反が後の実行まで見つからない)。
 Linux 以外 (macOS・Windows) では、アプリが POSIX の呼び出しを使うので、テストはスキップの行を出して通る。
 
 ## 2. シェル (`apps/shell/`)

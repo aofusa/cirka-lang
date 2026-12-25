@@ -351,7 +351,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 | `achc-run` / `achc-diff` / `achc-rest` | `tests/achc.rs` を関数名で分割 (`achc_run`、`achc_diff`、残り) | ローカルで 39 分かかる 1 つを 3 つに |
 | `cirkalang-run` / `cirkalang-rest` | `tests/cirkalang.rs` を分割 (`cirkalang_run` と `cirkalang_type_errors`、残り)。`cirkalang-rest` は `tests/guide.rs` (ガイドの doctest、§1.1) も動かす | ローカルで 19 分以上 |
 | `misc` | `core`・`mir`・`driver`・`harness_selftest`・`workspace`・`achc_compat`・`bench`・`bindgen`・`cross_build`・`ffi_examples` | 15〜20 分 |
-| `apps` | `tests/apps.rs` (`apps/` と `selfhost/` のプロジェクトの検査と、そのハーネスの自己テスト。FEAT-0326、ADR-292)。タイムアウトは 60 分。Phase 3 の単位は `ci-shards: apps` でこれだけを動かせる | プロジェクトの数による (見本だけなら数分) |
+| `apps` | `tests/apps.rs` (`apps/` と `selfhost/` のプロジェクトの検査と、そのハーネスの自己テスト。FEAT-0326、ADR-292)。タイムアウトは 60 分。Phase 3 の単位は `ci-shards: lint,apps` で、先に走る fmt・clippy とこれだけを動かせる (`apps` だけでは fmt と clippy が動かない) | プロジェクトの数による (見本だけなら数分) |
 
   分割した最後のジョブは `--skip` で「そのほか全部」を動かすので、テスト関数は必ずどれか 1 つに入る。さらに `report` ジョブが `scripts/ci.sh list` (`--list`) の件数と各ジョブの合計を照合し、どのジョブにも入らない (または 2 つに入る) テストがあれば失敗にする。
 - **lint を先に (FEAT-1037)**: test モードで `lint` を選んだ実行 (何も書かない実行を含む) では、lint はテストの表から外れ、次の順に動く。

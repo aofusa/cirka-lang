@@ -38,3 +38,11 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の共�
 - bless が要る期待のファイル: なし (見本の期待はすべて手で書いた。`bad_stdout` は bless の動きを確かめるために、自己テストが作業ディレクトリの写しを bless する)。
 - Windows・macOS: テストの一覧 (`ci-cross: windows-tests`、Mac の一覧) は CirkaLang のプログラムで、cargo のテストバイナリを作らないので、新しいテストバイナリで変わらない。テスト自体は Linux 以外でスキップの行を出して通る (`[apps] skipped …`)。
 - 後続の単位へ: `selfhost/` の入口は、契約どおり `src/Main.cirka` (`module Main`) でなければ app と見なされない (ファイル名の大文字・小文字で、`src/main.cirka` はライブラリ扱い)。
+- 修正の回 (CI 実行 51813668231 とレビューの後):
+  - `apps_harness_machinery` に `src/Main.cirka` (空) を足した (app でないとケースの検査が早く返っていた)。
+  - リークの注記を直した: `exit`・panic も終了時にリークを数える (`exit` は `main` の最後に 1 回、ほかをすべて解放して呼ぶ)。`cirka: leak check skipped` もリークと同じく失敗 (bless しない)。
+  - シグナルで終わったプログラム (終了コード 128 以上) は、`.opts` の `signal: ok` がなければ失敗で bless しない。valgrind は終了コードに関わらず `==PID==` の行 (`Warning:` を除く) があれば失敗。`VALGRIND_LIB` は valgrind の実行にだけ渡す。
+  - プレースホルダ `${RUNTIME_DIR}` (`CIRKA_RUNTIME_DIR` の形のディレクトリ) と `${CLANG}`。戻すのはパス全体と一致するものだけ (`/work` で `/workspace` を壊さない)。
+  - `lib/` があれば `cirka fmt --check` (bless では整形)。`#cases` はファイルとディレクトリの種類の違いを拒否する。
+  - CI の禁止スキップに `memcheck skipped` を足した。ドキュメントは `ci-shards: lint,apps`。
+  - bless の実行では、自己テストが見本 (`bad_format` 以外) の `src/` を整形する。

@@ -472,7 +472,8 @@ jobs:
           log="$RUNNER_TEMP/ci-logs/$SHARD.log"
           [ -f "$log" ] || exit 0
           # The configurations CI requires must not be skipped by the harness.
-          forbid='ThreadSanitizer|tsan|vulkan|glslc|openblas|lapacke|CIRKA_Z3'
+          # `memcheck skipped`: the apps harness runs valgrind (tests/apps.rs).
+          forbid='ThreadSanitizer|tsan|vulkan|glslc|openblas|lapacke|CIRKA_Z3|memcheck skipped'
           rc=0
           python3 -I scripts/test-counts.py --forbid-skip "$forbid" \
             --json "$RUNNER_TEMP/ci-logs/$SHARD.counts.json" \

@@ -55,7 +55,7 @@ empty one.
 The shard `apps` (FEAT-0326) runs `tests/apps.rs`: the build, the formatting,
 the Linter and the cases of the projects under `apps/` and `selfhost/`, and
 the self-test of that harness. A run that wants only these says
-`ci-shards: apps`.
+`ci-shards: lint,apps` (`apps` alone skips fmt and clippy).
 
 Every test function of an integration binary runs in exactly one shard:
 a binary split by test names has a last shard that runs "all the others"
