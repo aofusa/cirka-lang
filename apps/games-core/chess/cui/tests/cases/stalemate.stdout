@@ -1,0 +1,36 @@
+Chess: type help for the commands.
+8 r n b q k b n r
+7 p p p p p p p p
+6 . . . . . . . .
+5 . . . . . . . .
+4 . . . . . . . .
+3 . . . . . . . .
+2 P P P P P P P P
+1 R N B Q K B N R
+  a b c d e f g h
+White to move.
+Position set.
+8 . . . . . . . k
+7 . . . . . Q . .
+6 . . . . . . K .
+5 . . . . . . . .
+4 . . . . . . . .
+3 . . . . . . . .
+2 . . . . . . . .
+1 . . . . . . . .
+  a b c d e f g h
+Stalemate. The game is drawn.
+No legal moves.
+The game is over. Use undo, new or setup.
+Not a FEN. Usage: setup FEN
+8 . . . . . . . k
+7 . . . . . Q . .
+6 . . . . . . K .
+5 . . . . . . . .
+4 . . . . . . . .
+3 . . . . . . . .
+2 . . . . . . . .
+1 . . . . . . . .
+  a b c d e f g h
+Stalemate. The game is drawn.
+Bye.

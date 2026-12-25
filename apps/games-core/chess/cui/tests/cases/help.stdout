@@ -1,0 +1,37 @@
+Chess: type help for the commands.
+8 r n b q k b n r
+7 p p p p p p p p
+6 . . . . . . . .
+5 . . . . . . . .
+4 . . . . . . . .
+3 . . . . . . . .
+2 P P P P P P P P
+1 R N B Q K B N R
+  a b c d e f g h
+White to move.
+Commands:
+  e2e4, e7e8q  play a move (coordinate notation); the computer answers
+  moves        list the legal moves
+  board        show the board
+  fen          show the position as a FEN
+  setup FEN    set up a position
+  go           let the computer move now
+  undo         take back the last move
+  depth N      set the search depth of the computer, 1 to 4
+  perft N      count the positions N plies ahead, 0 to 4
+  new          start a new game
+  quit         leave
+Search depth is 1.
+Usage: depth N (1 to 4)
+Usage: depth N (1 to 4)
+8 r n b q k b n r
+7 p p p p p p p p
+6 . . . . . . . .
+5 . . . . . . . .
+4 . . . . . . . .
+3 . . . . . . . .
+2 P P P P P P P P
+1 R N B Q K B N R
+  a b c d e f g h
+White to move.
+Bye.

@@ -111,7 +111,10 @@ fn humanMove(g : Game, w : List Int) -> Reply {
   let pos = posOf g;
   let m = parseMove w;
   if (m < 0) {
-    MkReply g ("Not a move: " ++ stringOfCodes w ++ ". Moves look like e2e4 or e7e8q; type help.\n") True
+    MkReply
+      g
+      ("Not a move: " ++ stringOfCodes w ++ ". Moves look like e2e4 or e7e8q; type help.\n")
+      True
   } else if (gameStatus pos /= 0) {
     gameOver g
   } else if (isLegal pos m) {

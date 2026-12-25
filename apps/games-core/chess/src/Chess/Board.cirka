@@ -226,7 +226,9 @@ fn numberFrom(cs : List Int, acc : Int) -> Int {
 -- ---- boards ----
 
 -- The writes `(square, piece)` applied in order to a copy of the board.
-fn setSquares(b : UArray Int, ws : List (Int, Int)) -> UArray Int { freeze (writeAll (U.thaw b) ws) }
+fn setSquares(b : UArray Int, ws : List (Int, Int)) -> UArray Int {
+  freeze (writeAll (U.thaw b) ws)
+}
 
 fn writeAll(lin u : Unique (UArray Int), ws : List (Int, Int)) -> Unique (UArray Int) {
   match ws {
@@ -441,7 +443,10 @@ fn rightsFen(rights : Int) -> String {
   if (rights == 0) {
     "-"
   } else {
-    rightLetter rights 1 "K" ++ rightLetter rights 2 "Q" ++ rightLetter rights 4 "k" ++ rightLetter rights 8 "q"
+    rightLetter rights 1 "K"
+      ++ rightLetter rights 2 "Q"
+      ++ rightLetter rights 4 "k"
+      ++ rightLetter rights 8 "q"
   }
 }
 

@@ -191,11 +191,9 @@ fn drawStock(g : Game) -> Outcome {
       Nil => Refused "There are no cards to draw.";
       w => Moved (withStockWaste g (reverse w) Nil);
     };
-    s => Moved
-      (withStockWaste
-        g
-        (dropN (drawOf g) s)
-        (append (reverse (takeN (drawOf g) s)) (wasteOf g)));
+    s =>
+      Moved
+        (withStockWaste g (dropN (drawOf g) s) (append (reverse (takeN (drawOf g) s)) (wasteOf g)));
   }
 }
 
@@ -238,7 +236,13 @@ fn tableauToFoundation(g : Game, i : Int) -> Outcome {
       Nil => Refused "That pile has no face-up card.";
       c :: more => if (fitsFoundation (foundationsOf g) c) {
         let np = turnOver (MkPile (downOf p) more);
-        Moved (MkGame (stockOf g) (wasteOf g) (raised (foundationsOf g) (suitOf c)) (setPile (tableauOf g) i np) (drawOf g))
+        Moved
+          (MkGame
+            (stockOf g)
+            (wasteOf g)
+            (raised (foundationsOf g) (suitOf c))
+            (setPile (tableauOf g) i np)
+            (drawOf g))
       } else {
         Refused "That card does not fit on a foundation."
       };
@@ -352,7 +356,9 @@ fn pilesCards(ps : List Pile) -> List Int {
 fn fingerprint(g : Game) -> List Int {
   append
     (stockOf g)
-    (0 - 3 :: append (wasteOf g) (0 - 3 :: append (foundationsOf g) (0 - 3 :: pilesCards (tableauOf g))))
+    (0
+      - 3
+      :: append (wasteOf g) (0 - 3 :: append (foundationsOf g) (0 - 3 :: pilesCards (tableauOf g))))
 }
 
 tests {
@@ -402,20 +408,21 @@ tests {
 
   -- The deck that deals the cards 0 to 51 so that they can all be moved to the
   -- foundations in order: pile i holds the cards from i * (i + 1) / 2 on, top first.
-  fn blockRev(start : Int, count : Int) -> List Int { reverse (takeN count (dropN start sortedDeck)) }
+  fn blockRev(start : Int, count : Int) -> List Int {
+    reverse (takeN count (dropN start sortedDeck))
+  }
 
   fn winDeck() -> List Int {
-    concat
-      [
-        blockRev 0 1,
-        blockRev 1 2,
-        blockRev 3 3,
-        blockRev 6 4,
-        blockRev 10 5,
-        blockRev 15 6,
-        blockRev 21 7,
-        dropN 28 sortedDeck
-      ]
+    concat [
+      blockRev 0 1,
+      blockRev 1 2,
+      blockRev 3 3,
+      blockRev 6 4,
+      blockRev 10 5,
+      blockRev 15 6,
+      blockRev 21 7,
+      dropN 28 sortedDeck
+    ]
   }
 
   fn copies(n : Int, m : Move) -> List Move { if (n <= 0) { Nil } else { m :: copies (n - 1) m } }
@@ -425,17 +432,16 @@ tests {
   }
 
   fn winMoves() -> List Move {
-    concat
-      [
-        copies 1 (TableauToFoundation 0),
-        copies 2 (TableauToFoundation 1),
-        copies 3 (TableauToFoundation 2),
-        copies 4 (TableauToFoundation 3),
-        copies 5 (TableauToFoundation 4),
-        copies 6 (TableauToFoundation 5),
-        copies 7 (TableauToFoundation 6),
-        drawAndFile 24
-      ]
+    concat [
+      copies 1 (TableauToFoundation 0),
+      copies 2 (TableauToFoundation 1),
+      copies 3 (TableauToFoundation 2),
+      copies 4 (TableauToFoundation 3),
+      copies 5 (TableauToFoundation 4),
+      copies 6 (TableauToFoundation 5),
+      copies 7 (TableauToFoundation 6),
+      drawAndFile 24
+    ]
   }
 
   fn playAll(s : Session, ms : List Move) -> Maybe Session {
@@ -507,16 +513,24 @@ tests {
   }
 
   test "there is nothing to draw from an empty stock and waste" do {
-    assertEq (reason (applyMove (tableauGame (piles2 emptyPile emptyPile)) DrawStock)) "There are no cards to draw."
+    assertEq
+      (reason (applyMove (tableauGame (piles2 emptyPile emptyPile)) DrawStock))
+      "There are no cards to draw."
   }
 
   test "the waste goes to a foundation when it fits" do {
     let g = wasteGame [0, 26] (piles2 emptyPile emptyPile);
     let moved = gameOf (applyMove g WasteToFoundation) g;
     assert (sameInts (foundationsOf moved) [1, 0, 0, 0] && sameInts (wasteOf moved) [26]) "moved";
-    assertEq (verdict (applyMove (wasteGame [26] (piles2 emptyPile emptyPile)) WasteToFoundation)) "ok";
-    assertEq (verdict (applyMove (wasteGame [1] (piles2 emptyPile emptyPile)) WasteToFoundation)) "no";
-    assertEq (verdict (applyMove (wasteGame Nil (piles2 emptyPile emptyPile)) WasteToFoundation)) "no"
+    assertEq
+      (verdict (applyMove (wasteGame [26] (piles2 emptyPile emptyPile)) WasteToFoundation))
+      "ok";
+    assertEq
+      (verdict (applyMove (wasteGame [1] (piles2 emptyPile emptyPile)) WasteToFoundation))
+      "no";
+    assertEq
+      (verdict (applyMove (wasteGame Nil (piles2 emptyPile emptyPile)) WasteToFoundation))
+      "no"
   }
 
   test "the waste goes onto a pile in alternating colours, a king onto an empty pile" do {
@@ -525,8 +539,12 @@ tests {
     let moved = gameOf (applyMove g (WasteToTableau 0)) g;
     assert (sameInts (upAt moved 0) [30, 45]) "six of hearts on seven of spades";
     assertEq (verdict (applyMove g (WasteToTableau 1))) "no";
-    assertEq (verdict (applyMove (wasteGame [38] (piles2 emptyPile seven)) (WasteToTableau 0))) "ok";
-    assertEq (verdict (applyMove (wasteGame [50] (piles2 emptyPile seven)) (WasteToTableau 0))) "no";
+    assertEq
+      (verdict (applyMove (wasteGame [38] (piles2 emptyPile seven)) (WasteToTableau 0)))
+      "ok";
+    assertEq
+      (verdict (applyMove (wasteGame [50] (piles2 emptyPile seven)) (WasteToTableau 0)))
+      "no";
     assertEq (verdict (applyMove g (WasteToTableau 7))) "no";
     assertEq (verdict (applyMove g (WasteToTableau (0 - 1)))) "no";
     assertEq (reason (applyMove g (WasteToTableau 7))) "There is no such pile."
@@ -538,7 +556,10 @@ tests {
     assert (sameInts (foundationsOf moved) [1, 0, 0, 0]) "foundation";
     assert (sameInts (upAt moved 0) [8]) "turned over";
     assertEqInt (length (downAt moved 0)) 0;
-    assertEq (verdict (applyMove (tableauGame (piles2 (MkPile Nil [1]) emptyPile)) (TableauToFoundation 0))) "no";
+    assertEq
+      (verdict
+        (applyMove (tableauGame (piles2 (MkPile Nil [1]) emptyPile)) (TableauToFoundation 0)))
+      "no";
     assertEq (verdict (applyMove g (TableauToFoundation 1))) "no"
   }
 
@@ -573,7 +594,9 @@ tests {
 
   test "a game is won when all four foundations are full" do {
     assert (won (MkGame Nil Nil [13, 13, 13, 13] (piles2 emptyPile emptyPile) 1)) "full";
-    assert (not (won (MkGame Nil Nil [13, 13, 13, 12] (piles2 emptyPile emptyPile) 1))) "one card short"
+    assert
+      (not (won (MkGame Nil Nil [13, 13, 13, 12] (piles2 emptyPile emptyPile) 1)))
+      "one card short"
   }
 
   test "the winning deck is a deck" do { assert (isDeck winDeck) "a deck" }
@@ -587,7 +610,9 @@ tests {
         assertEqInt (movesMade done) 76;
         let back = undoAll done;
         assertEqInt (movesMade back) 0;
-        assert (sameInts (fingerprint (currentOf back)) (fingerprint (currentOf start))) "back at the start"
+        assert
+          (sameInts (fingerprint (currentOf back)) (fingerprint (currentOf start)))
+          "back at the start"
       };
     }
   }
@@ -604,7 +629,8 @@ tests {
         assertEqInt (movesMade s1) 1;
         match undoMove s1 {
           Nothing => panic "one move to take back";
-          Just s0 => assert (sameInts (fingerprint (currentOf s0)) (fingerprint (currentOf s))) "undone";
+          Just s0 =>
+            assert (sameInts (fingerprint (currentOf s0)) (fingerprint (currentOf s))) "undone";
         }
       };
     };

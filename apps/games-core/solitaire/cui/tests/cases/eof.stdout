@@ -1,0 +1,19 @@
+Solitaire: type help for the commands.
+Stock: 24  Waste: ..
+Foundations: C=..  D=..  H=..  S=..
+1: 5C
+2: ## AC
+3: ## ## 6D
+4: ## ## ## KD
+5: ## ## ## ## 7S
+6: ## ## ## ## ## 9D
+7: ## ## ## ## ## ## KS
+Stock: 23  Waste: 5H (1)
+Foundations: C=..  D=..  H=..  S=..
+1: 5C
+2: ## AC
+3: ## ## 6D
+4: ## ## ## KD
+5: ## ## ## ## 7S
+6: ## ## ## ## ## 9D
+7: ## ## ## ## ## ## KS

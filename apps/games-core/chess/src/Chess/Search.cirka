@@ -182,6 +182,8 @@ tests {
   }
 
   test "a drawn position by the fifty-move rule scores zero" do {
-    assertEqInt (negamax (expectPosition "4k3/8/8/8/8/8/8/4K2Q w - - 100 80") 2 (0 - infinity) infinity 0) 0
+    assertEqInt
+      (negamax (expectPosition "4k3/8/8/8/8/8/8/4K2Q w - - 100 80") 2 (0 - infinity) infinity 0)
+      0
   }
 }

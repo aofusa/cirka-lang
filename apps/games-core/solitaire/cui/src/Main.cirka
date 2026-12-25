@@ -74,7 +74,11 @@ fn foundationText(fs : List Int, suit : Int) -> String {
   } else {
     let h = nthOr fs suit;
     let top = if (h == 0) { ".." } else { cardName (mkCard suit h) };
-    suitName suit ++ "=" ++ top ++ (if (suit == 3) { "" } else { "  " }) ++ foundationText fs (suit + 1)
+    suitName suit
+      ++ "="
+      ++ top
+      ++ (if (suit == 3) { "" } else { "  " })
+      ++ foundationText fs (suit + 1)
   }
 }
 
@@ -198,14 +202,20 @@ fn dealt(g : Game, seed : Int) -> Reply {
   let s = newSession g;
   MkReply
     s
-    ("New game (seed " ++ showInt seed ++ ", draw " ++ showInt (drawOf g) ++ ").\n" ++ showSession s)
+    ("New game (seed "
+      ++ showInt seed
+      ++ ", draw "
+      ++ showInt (drawOf g)
+      ++ ").\n"
+      ++ showSession s)
     True
 }
 
 -- `deck` and the cards after it.
 fn loadDeck(s : Session, args : List (List Int)) -> Reply {
   match parseCards args {
-    Nothing => MkReply s "Not a deck: give the 52 cards once each, for example AC 2C ... KS.\n" True;
+    Nothing =>
+      MkReply s "Not a deck: give the 52 cards once each, for example AC 2C ... KS.\n" True;
     Just cards => if (isDeck cards) {
       let s2 = newSession (dealDeck cards (drawOf (currentOf s)));
       MkReply s2 ("Deck dealt.\n" ++ showSession s2) True
@@ -232,7 +242,8 @@ fn command(s : Session, w : List Int, args : List (List Int)) -> Reply {
     match parseCommand w args {
       Mv m => doMove s m;
       Usage u => MkReply s (u ++ "\n") True;
-      Unknown => MkReply s ("Unknown command: " ++ S.fromChars (map chr w) ++ ". Type help.\n") True;
+      Unknown =>
+        MkReply s ("Unknown command: " ++ S.fromChars (map chr w) ++ ". Type help.\n") True;
     }
   }
 }
