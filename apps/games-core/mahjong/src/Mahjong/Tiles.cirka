@@ -1,0 +1,469 @@
+module Mahjong.Tiles;
+
+-- Tiles, the wall and small helpers of Japanese mahjong (FEAT-0323). No rules
+-- and no input or output here, so that a GUI can call the whole library.
+--
+-- A tile kind is an `Int` from 0 to 33: 0 to 8 are the characters 1m to 9m,
+-- 9 to 17 the circles 1p to 9p, 18 to 26 the bamboo 1s to 9s, 27 to 30 the
+-- winds E S W N, and 31 to 33 the dragons Wh (white), Gr (green) and Rd
+-- (red). There are four tiles of each kind (136 in all) and no red fives.
+-- A hand is a list of kinds; "counts" are a list of 34 numbers, one per kind.
+
+fn isHonor(k : Int) -> Bool { k >= 27 }
+
+-- 0 characters, 1 circles, 2 bamboo, 3 honours.
+fn suitOf(k : Int) -> Int { k / 9 }
+
+-- The number 1 to 9 of a numbered tile.
+fn numberOf(k : Int) -> Int { k % 9 + 1 }
+
+fn isTerminal(k : Int) -> Bool { k < 27 && (k % 9 == 0 || k % 9 == 8) }
+
+-- Terminals and honours.
+fn isOrphan(k : Int) -> Bool { isHonor k || isTerminal k }
+
+fn isSimple(k : Int) -> Bool { not (isOrphan k) }
+
+fn isWind(k : Int) -> Bool { k >= 27 && k <= 30 }
+
+fn isDragon(k : Int) -> Bool { k >= 31 }
+
+-- The name of a tile: `5m`, `3p`, `9s`, `E`, `S`, `W`, `N`, `Wh`, `Gr`, `Rd`.
+fn tileName(k : Int) -> String {
+  if (k < 27) {
+    showInt (numberOf k) ++ showChar (chr (primStrIndex "mps" (suitOf k)))
+  } else {
+    match k {
+      27 => "E";
+      28 => "S";
+      29 => "W";
+      30 => "N";
+      31 => "Wh";
+      32 => "Gr";
+      _ => "Rd";
+    }
+  }
+}
+
+-- ---- reading tiles ----
+
+fn parseWind(c : Int) -> Int {
+  match c {
+    69 => 27;
+    83 => 28;
+    87 => 29;
+    78 => 30;
+    _ => -1;
+  }
+}
+
+fn parseNumbered(digit : Int, suit : Int) -> Int {
+  let base = suitBase suit;
+  if (base < 0 || base == 27) { -1 } else { base + digit - 49 }
+}
+
+fn parseDragon(a : Int, b : Int) -> Int {
+  if (a == 87 && b == 104) {
+    31
+  } else if (a == 71 && b == 114) {
+    32
+  } else if (a == 82 && b == 100) {
+    33
+  } else {
+    -1
+  }
+}
+
+-- The kind of a name written as character codes (`5m`, `E`, `Rd`), or -1.
+fn parseTile(cs : List Int) -> Int {
+  match cs {
+    a :: Nil => parseWind a;
+    a :: b :: Nil => if (a >= 49 && a <= 57) { parseNumbered a b } else { parseDragon a b };
+    _ => -1;
+  }
+}
+
+-- The kinds of a list of words, or `Nothing` when a word is not a tile.
+fn parseTiles(words : List (List Int)) -> Maybe (List Int) {
+  match words {
+    Nil => Just Nil;
+    w :: rest => tileThen (parseTile w) rest;
+  }
+}
+
+fn tileThen(k : Int, rest : List (List Int)) -> Maybe (List Int) {
+  if (k < 0) {
+    Nothing
+  } else {
+    match parseTiles rest {
+      Nothing => Nothing;
+      Just ks => Just (k :: ks);
+    }
+  }
+}
+
+-- The base kind of a compact suit letter: `m` 0, `p` 9, `s` 18, `z` (honours) 27, or -1.
+fn suitBase(c : Int) -> Int {
+  match c {
+    109 => 0;
+    112 => 9;
+    115 => 18;
+    122 => 27;
+    _ => -1;
+  }
+}
+
+-- Whether every digit (0 to 8 for the digit 1 to 9) fits the suit with this base.
+fn digitsFit(base : Int, digits : List Int) -> Bool {
+  foldl (\ok, d => ok && d <= (if (base == 27) { 6 } else { 8 })) True digits
+}
+
+-- Compact notation: digits followed by a suit letter, `123m456p789s11z`
+-- (`z` are the honours 1 to 7: E S W N Wh Gr Rd). Blanks are skipped. The
+-- result is `Nothing` for any other character or a digit with no suit.
+fn compactTiles(s : String) -> Maybe (List Int) { compactFrom (bytesOf s) Nil Nil }
+
+fn compactFrom(cs : List Int, pend : List Int, acc : List Int) -> Maybe (List Int) {
+  match cs {
+    Nil => match pend {
+      Nil => Just (reverse acc);
+      _ => Nothing;
+    };
+    c :: rest => if (c >= 49 && c <= 57) {
+      compactFrom rest ((c - 49) :: pend) acc
+    } else if (c == 32) {
+      compactFrom rest pend acc
+    } else {
+      compactFlush (suitBase c) rest pend acc
+    };
+  }
+}
+
+fn compactFlush(base : Int, rest : List Int, pend : List Int, acc : List Int) -> Maybe (List Int) {
+  if (base < 0 || length pend == 0 || not (digitsFit base pend)) {
+    Nothing
+  } else {
+    compactFrom rest Nil (foldl (\a, d => (base + d) :: a) acc (reverse pend))
+  }
+}
+
+-- The kinds of a compact string; the empty list when it is not one.
+fn tilesOf(s : String) -> List Int { fromMaybe Nil (compactTiles s) }
+
+-- ---- showing tiles ----
+
+fn tilesText(ks : List Int) -> String {
+  match ks {
+    Nil => "";
+    k :: Nil => tileName k;
+    k :: rest => tileName k ++ " " ++ tilesText rest;
+  }
+}
+
+-- A name padded with blanks on the left to three columns.
+fn pad3(s : String) -> String { if (strLength s >= 3) { s } else { " " ++ pad3 s } }
+
+-- ---- lists ----
+
+fn replicateInt(n : Int, v : Int) -> List Int {
+  if (n <= 0) { Nil } else { v :: replicateInt (n - 1) v }
+}
+
+fn takeN(n : Int, xs : List Int) -> List Int {
+  if (n <= 0) {
+    Nil
+  } else {
+    match xs {
+      Nil => Nil;
+      x :: rest => x :: takeN (n - 1) rest;
+    }
+  }
+}
+
+fn dropN(n : Int, xs : List Int) -> List Int {
+  if (n <= 0) {
+    xs
+  } else {
+    match xs {
+      Nil => Nil;
+      _ :: rest => dropN (n - 1) rest;
+    }
+  }
+}
+
+-- The `i`-th element (from 0), or `d` when the list is shorter.
+fn nthOr(xs : List Int, i : Int, d : Int) -> Int {
+  match xs {
+    Nil => d;
+    x :: rest => if (i == 0) { x } else { nthOr rest (i - 1) d };
+  }
+}
+
+-- The list with its `i`-th element replaced.
+fn setNth(xs : List Int, i : Int, v : Int) -> List Int {
+  match xs {
+    Nil => Nil;
+    x :: rest => if (i == 0) { v :: rest } else { x :: setNth rest (i - 1) v };
+  }
+}
+
+-- The list without its `i`-th element.
+fn removeNth(xs : List Int, i : Int) -> List Int {
+  match xs {
+    Nil => Nil;
+    x :: rest => if (i == 0) { rest } else { x :: removeNth rest (i - 1) };
+  }
+}
+
+-- The list without the first element equal to `v` (unchanged when there is none).
+fn removeOne(v : Int, xs : List Int) -> List Int {
+  match xs {
+    Nil => Nil;
+    x :: rest => if (x == v) { rest } else { x :: removeOne v rest };
+  }
+}
+
+-- The list without its last element.
+fn dropLast(xs : List Int) -> List Int { reverse (dropN 1 (reverse xs)) }
+
+fn countOf(v : Int, xs : List Int) -> Int {
+  match xs {
+    Nil => 0;
+    x :: rest => if (x == v) { 1 + countOf v rest } else { countOf v rest };
+  }
+}
+
+fn sameInts(xs : List Int, ys : List Int) -> Bool {
+  match xs {
+    Nil => match ys {
+      Nil => True;
+      _ => False;
+    };
+    x :: xt => match ys {
+      Nil => False;
+      y :: yt => if (x == y) { sameInts xt yt } else { False };
+    };
+  }
+}
+
+fn insertSorted(v : Int, xs : List Int) -> List Int {
+  match xs {
+    Nil => v :: Nil;
+    x :: rest => if (v <= x) { v :: xs } else { x :: insertSorted v rest };
+  }
+}
+
+fn sortInts(xs : List Int) -> List Int { foldl (\acc, x => insertSorted x acc) Nil xs }
+
+-- ---- counts ----
+
+fn zeroCounts() -> List Int { replicateInt 34 0 }
+
+-- The counts with `d` added to the count of kind `k`.
+fn addAt(cs : List Int, k : Int, d : Int) -> List Int { setNth cs k (nthOr cs k 0 + d) }
+
+fn countsOf(tiles : List Int) -> List Int { foldl (\cs, k => addAt cs k 1) zeroCounts tiles }
+
+-- ---- the wall ----
+
+-- All 136 tiles in order.
+fn allTiles() -> List Int { concatMap (\k => k :: k :: k :: k :: Nil) (range 0 33) }
+
+-- Whether the list holds each of the 34 kinds exactly four times.
+fn isWall(ks : List Int) -> Bool {
+  if (length ks == 136) { foldl (\ok, c => ok && c == 4) True (countsOf ks) } else { False }
+}
+
+-- The next state of the generator (a linear congruential generator, 31 bits).
+fn nextSeed(s : Int) -> Int { (s * 1103515245 + 12345) % 2147483648 }
+
+fn normSeed(seed : Int) -> Int { (seed % 2147483648 + 2147483648) % 2147483648 }
+
+-- Takes a tile out of the pool at a position drawn from the generator (the
+-- high bits of its state), until the pool is empty.
+fn shuffleList(pool : List Int, s : Int, acc : List Int) -> List Int {
+  match pool {
+    Nil => acc;
+    _ => {
+      let s2 = nextSeed s;
+      let j = s2 / 65536 % length pool;
+      shuffleList (removeNth pool j) s2 (nthOr pool j 0 :: acc)
+    };
+  }
+}
+
+-- The wall for a seed: the same seed always gives the same 136 tiles.
+fn wallForSeed(seed : Int) -> List Int { shuffleList allTiles (normSeed seed) Nil }
+
+-- The pool without the tiles of the prefix, or `Nothing` when the prefix uses a tile more often
+-- than it exists.
+fn removeAll(prefix : List Int, pool : List Int) -> Maybe (List Int) {
+  match prefix {
+    Nil => Just pool;
+    k :: rest => if (countOf k pool == 0) { Nothing } else { removeAll rest (removeOne k pool) };
+  }
+}
+
+-- A wall that starts with the given tiles (in draw order, the deal first); the
+-- other tiles follow in the order of the seed. `Nothing` when the prefix is
+-- not possible.
+fn wallWithPrefix(seed : Int, prefix : List Int) -> Maybe (List Int) {
+  match removeAll prefix allTiles {
+    Nothing => Nothing;
+    Just pool => Just (append prefix (shuffleList pool (normSeed seed) Nil));
+  }
+}
+
+-- ---- text ----
+
+fn bytesOf(s : String) -> List Int { bytesFrom s (strLength s - 1) Nil }
+
+fn bytesFrom(s : String, i : Int, acc : List Int) -> List Int {
+  if (i < 0) { acc } else { bytesFrom s (i - 1) (primStrIndex s i :: acc) }
+}
+
+-- The words of a list of character codes (separated by blanks).
+fn splitFields(cs : List Int) -> List (List Int) { splitFrom cs Nil Nil }
+
+fn splitFrom(cs : List Int, cur : List Int, acc : List (List Int)) -> List (List Int) {
+  match cs {
+    Nil => reverse (pushField cur acc);
+    c :: rest => if (c == 32 || c == 9 || c == 13) {
+      splitFrom rest Nil (pushField cur acc)
+    } else {
+      splitFrom rest (c :: cur) acc
+    };
+  }
+}
+
+fn pushField(cur : List Int, acc : List (List Int)) -> List (List Int) {
+  match cur {
+    Nil => acc;
+    _ => reverse cur :: acc;
+  }
+}
+
+-- The number written in decimal digits, or -1.
+fn parseNumber(cs : List Int) -> Int {
+  match cs {
+    Nil => -1;
+    _ => numberFrom cs 0;
+  }
+}
+
+fn numberFrom(cs : List Int, acc : Int) -> Int {
+  match cs {
+    Nil => acc;
+    c :: rest => if (c >= 48 && c <= 57) { numberFrom rest (acc * 10 + c - 48) } else { -1 };
+  }
+}
+
+fn stringOfCodes(cs : List Int) -> String {
+  match cs {
+    Nil => "";
+    c :: rest => showChar (chr c) ++ stringOfCodes rest;
+  }
+}
+
+tests {
+  fn roundTrips(k : Int, n : Int) -> Int {
+    if (k >= 34) {
+      n
+    } else if (parseTile (bytesOf (tileName k)) == k) {
+      roundTrips (k + 1) (n + 1)
+    } else {
+      roundTrips (k + 1) n
+    }
+  }
+
+  test "tiles are named by number and suit" do {
+    assertEq (tileName 0) "1m";
+    assertEq (tileName 8) "9m";
+    assertEq (tileName 13) "5p";
+    assertEq (tileName 26) "9s";
+    assertEq (tileName 27) "E";
+    assertEq (tileName 30) "N";
+    assertEq (tileName 31) "Wh";
+    assertEq (tileName 32) "Gr";
+    assertEq (tileName 33) "Rd"
+  }
+
+  test "every tile is read back from its name" do {
+    assertEqInt (roundTrips 0 0) 34;
+    assertEqInt (parseTile (bytesOf "0m")) (0 - 1);
+    assertEqInt (parseTile (bytesOf "5x")) (0 - 1);
+    assertEqInt (parseTile (bytesOf "Xx")) (0 - 1);
+    assertEqInt (parseTile (bytesOf "e")) (0 - 1);
+    assertEqInt (parseTile (bytesOf "")) (0 - 1)
+  }
+
+  test "kinds of tiles" do {
+    assert (isTerminal 0) "1m";
+    assert (isTerminal 17) "9p";
+    assert (not (isTerminal 1)) "2m";
+    assert (isOrphan 27) "East";
+    assert (isSimple 13) "5p";
+    assert (isDragon 31) "Wh";
+    assert (isWind 30) "North";
+    assert (not (isWind 31)) "dragon";
+    assertEqInt (suitOf 20) 2;
+    assertEqInt (numberOf 20) 3
+  }
+
+  test "compact notation" do {
+    assertEq (tilesText (tilesOf "123m456p789s11z")) "1m 2m 3m 4p 5p 6p 7s 8s 9s E E";
+    assertEq (tilesText (tilesOf "1m 9p 7z")) "1m 9p Rd";
+    assertEq (tilesText (tilesOf "11122m")) "1m 1m 1m 2m 2m";
+    assert (isNothing (compactTiles "12")) "digits without a suit";
+    assert (isNothing (compactTiles "8z")) "no eighth honour";
+    assert (isNothing (compactTiles "0m")) "no zero";
+    assert (isNothing (compactTiles "1q")) "bad suit";
+    assertEqInt (length (tilesOf "")) 0
+  }
+
+  test "words are read as tiles" do {
+    assert (isNothing (parseTiles (splitFields (bytesOf "1m foo")))) "not a tile";
+    match parseTiles (splitFields (bytesOf "1m  E Rd 9s")) {
+      Nothing => panic "the tiles do not parse";
+      Just ks => assertEq (tilesText ks) "1m E Rd 9s";
+    }
+  }
+
+  test "a wall has each tile four times" do {
+    assert (isWall allTiles) "ordered";
+    assert (isWall (wallForSeed 7)) "seed 7";
+    assert (isWall (wallForSeed (0 - 5))) "negative seed";
+    assert (not (isWall (takeN 135 allTiles))) "135 tiles";
+    assert (not (isWall (0 :: takeN 135 allTiles))) "a tile five times"
+  }
+
+  test "the same seed gives the same wall and other seeds other walls" do {
+    assert (sameInts (wallForSeed 42) (wallForSeed 42)) "same seed";
+    assert (not (sameInts (wallForSeed 42) (wallForSeed 43))) "other seed";
+    assert (not (sameInts (wallForSeed 1) allTiles)) "shuffled"
+  }
+
+  test "a wall can start with chosen tiles" do {
+    assert (isNothing (wallWithPrefix 3 (tilesOf "1m1m1m1m1m"))) "a fifth tile";
+    match wallWithPrefix 3 (tilesOf "1m1m1m1m5p") {
+      Nothing => panic "the prefix is possible";
+      Just w => do {
+        assert (isWall w) "a wall";
+        assertEq (tilesText (takeN 5 w)) "1m 1m 1m 1m 5p"
+      };
+    }
+  }
+
+  test "list helpers" do {
+    assertEqInt (nthOr (1 :: 2 :: 3 :: Nil) 1 0) 2;
+    assertEqInt (nthOr (1 :: Nil) 5 9) 9;
+    assert (sameInts (setNth (1 :: 2 :: Nil) 1 7) (1 :: 7 :: Nil)) "setNth";
+    assert (sameInts (removeOne 2 (1 :: 2 :: 2 :: Nil)) (1 :: 2 :: Nil)) "removeOne";
+    assert (sameInts (sortInts (3 :: 1 :: 2 :: 1 :: Nil)) (1 :: 1 :: 2 :: 3 :: Nil)) "sort";
+    assert (sameInts (dropLast (1 :: 2 :: 3 :: Nil)) (1 :: 2 :: Nil)) "dropLast";
+    assertEqInt (countOf 1 (countsOf (tilesOf "11m2p"))) 1;
+    assertEqInt (nthOr (countsOf (tilesOf "11m2p")) 0 0) 2;
+    assertEqInt (parseNumber (bytesOf "123")) 123;
+    assertEqInt (parseNumber (bytesOf "12x")) (0 - 1)
+  }
+}

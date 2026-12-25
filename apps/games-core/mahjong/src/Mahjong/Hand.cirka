@@ -1,0 +1,220 @@
+module Mahjong.Hand;
+
+-- The shanten number of a hand (FEAT-0323): how many tiles away from a
+-- complete hand, -1 for a complete hand, 0 for tenpai (one tile away).
+--
+-- The general form (four sets and a pair) is searched suit by suit. For one
+-- suit, `suitTab` gives for every number of sets `m` (0 to 4) the most
+-- partial sets (pairs and two-tile runs) that can go with them. The four
+-- tables (three numbered suits, the honours) are combined with a small
+-- table `dp` whose index is `head * 5 + sets` (`head` 1 when a pair was
+-- taken as the head) and whose value is the most partial sets. Then
+--
+--   shanten = 8 - 2 * sets - min partial (4 - sets) - head
+--
+-- over the entries of `dp`. Seven pairs and thirteen orphans (closed hands
+-- only) have their own formulas; `shantenOf` takes the least of the three.
+import Mahjong.Tiles;
+
+-- A value for "this combination cannot be made".
+fn impossible() -> Int { -99 }
+
+fn emptyTab() -> List Int { replicateInt 5 impossible }
+
+-- The table with `t` partial sets for `m` sets, if that is better than what it has.
+fn recordTab(tab : List Int, m : Int, t : Int) -> List Int {
+  if (m > 4) { tab } else { setNth tab m (max t (nthOr tab m impossible)) }
+}
+
+-- Whether the tiles `i + 1` and `i + 2` are both free.
+fn canRun(cs : List Int, i : Int) -> Bool { nthOr cs (i + 1) 0 > 0 && nthOr cs (i + 2) 0 > 0 }
+
+-- The counts without the run `i`, `i + 1`, `i + 2`.
+fn takeRun(cs : List Int, i : Int) -> List Int {
+  addAt (addAt (addAt cs i (0 - 1)) (i + 1) (0 - 1)) (i + 2) (0 - 1)
+}
+
+-- Searches the sets and partial sets of one suit from the position `i`:
+-- `m` sets and `t` partial sets are taken so far, `run` says whether runs
+-- exist in this suit (not for the honours).
+fn scan(cs : List Int, i : Int, m : Int, t : Int, run : Bool, tab : List Int) -> List Int {
+  if (m > 4 || i >= length cs) {
+    recordTab tab m t
+  } else if (nthOr cs i 0 == 0) {
+    scan cs (i + 1) m t run tab
+  } else {
+    branches cs i m t run tab
+  }
+}
+
+-- The ways to use the free tile at `i`: in a triplet, a run, a pair, a
+-- two-tile run, a gap run, or not at all.
+fn branches(cs : List Int, i : Int, m : Int, t : Int, run : Bool, tab : List Int) -> List Int {
+  let c = nthOr cs i 0;
+  let tab1 = if (c >= 3) { scan (addAt cs i (0 - 3)) i (m + 1) t run tab } else { tab };
+  let tab2 = if (run && canRun cs i) { scan (takeRun cs i) i (m + 1) t run tab1 } else { tab1 };
+  let tab3 = if (c >= 2) { scan (addAt cs i (0 - 2)) i m (t + 1) run tab2 } else { tab2 };
+  let tab4 = if (run && nthOr cs (i + 1) 0 > 0) {
+    scan (addAt (addAt cs i (0 - 1)) (i + 1) (0 - 1)) i m (t + 1) run tab3
+  } else {
+    tab3
+  };
+  let tab5 = if (run && nthOr cs (i + 2) 0 > 0) {
+    scan (addAt (addAt cs i (0 - 1)) (i + 2) (0 - 1)) i m (t + 1) run tab4
+  } else {
+    tab4
+  };
+  scan (addAt cs i (0 - 1)) i m t run tab5
+}
+
+-- The table of one suit.
+fn suitTab(cs : List Int, run : Bool) -> List Int { scan cs 0 0 0 run emptyTab }
+
+fn mergeTab(a : List Int, b : List Int) -> List Int {
+  match a {
+    Nil => Nil;
+    x :: xs => match b {
+      Nil => Nil;
+      y :: ys => max x y :: mergeTab xs ys;
+    };
+  }
+}
+
+-- The table of one suit when one of its pairs is taken as the head.
+fn headTab(cs : List Int, run : Bool) -> List Int {
+  foldl (\tab, i => headStep cs i run tab) emptyTab (range 0 (length cs - 1))
+}
+
+fn headStep(cs : List Int, i : Int, run : Bool, tab : List Int) -> List Int {
+  if (nthOr cs i 0 >= 2) {
+    mergeTab tab (scan (addAt cs i (0 - 2)) 0 0 0 run emptyTab)
+  } else {
+    tab
+  }
+}
+
+fn joinVal(a : Int, b : Int) -> Int { if (a < 0 || b < 0) { impossible } else { a + b } }
+
+-- The best value for the entry `h`, `m` of the table that follows a suit.
+fn viaSets(dp : List Int, tab : List Int, head : List Int, h : Int, m : Int, j : Int) -> Int {
+  let plain = joinVal (nthOr dp (h * 5 + m - j) impossible) (nthOr tab j impossible);
+  if (h == 1) {
+    max plain (joinVal (nthOr dp (m - j) impossible) (nthOr head j impossible))
+  } else {
+    plain
+  }
+}
+
+fn entryAfter(dp : List Int, tab : List Int, head : List Int, ix : Int) -> Int {
+  let h = ix / 5;
+  let m = ix % 5;
+  foldl (\best, j => max best (viaSets dp tab head h m j)) impossible (range 0 m)
+}
+
+-- The table `dp` after one more suit.
+fn combine(dp : List Int, tab : List Int, head : List Int) -> List Int {
+  map (\ix => entryAfter dp tab head ix) (range 0 9)
+}
+
+-- `sets` melds are already made (called melds).
+fn startDp(sets : Int) -> List Int { setNth (replicateInt 10 impossible) sets 0 }
+
+fn suitStep(dp : List Int, cs : List Int, run : Bool) -> List Int {
+  combine dp (suitTab cs run) (headTab cs run)
+}
+
+fn entryShanten(dp : List Int, ix : Int) -> Int {
+  let t = nthOr dp ix impossible;
+  if (t < 0) { 99 } else { 8 - 2 * (ix % 5) - min t (4 - ix % 5) - ix / 5 }
+}
+
+-- The shanten number of the general form; `melds` is the number of called melds.
+fn generalShanten(cs : List Int, melds : Int) -> Int {
+  let dp1 = suitStep (startDp melds) (takeN 9 cs) True;
+  let dp2 = suitStep dp1 (takeN 9 (dropN 9 cs)) True;
+  let dp3 = suitStep dp2 (takeN 9 (dropN 18 cs)) True;
+  let dp4 = suitStep dp3 (takeN 7 (dropN 27 cs)) False;
+  foldl (\best, ix => min best (entryShanten dp4 ix)) 99 (range 0 9)
+}
+
+-- ---- seven pairs and thirteen orphans ----
+
+fn countKinds(cs : List Int, least : Int) -> Int {
+  foldl (\n, c => if (c >= least) { n + 1 } else { n }) 0 cs
+}
+
+fn chiitoiShanten(cs : List Int) -> Int {
+  let kinds = countKinds cs 1;
+  6 - countKinds cs 2 + (if (kinds < 7) { 7 - kinds } else { 0 })
+}
+
+fn orphanKinds() -> List Int { filter isOrphan (range 0 33) }
+
+fn kokushiShanten(cs : List Int) -> Int {
+  let kinds = foldl (\n, k => if (nthOr cs k 0 >= 1) { n + 1 } else { n }) 0 orphanKinds;
+  let pair = foldl (\found, k => found || nthOr cs k 0 >= 2) False orphanKinds;
+  13 - kinds - (if (pair) { 1 } else { 0 })
+}
+
+-- ---- the shanten number of a hand ----
+
+-- The shanten number of the closed tiles `tiles` (with `melds` called melds
+-- beside them): the least of the general form, seven pairs and thirteen
+-- orphans (the last two only without called melds).
+fn shantenOf(tiles : List Int, melds : Int) -> Int {
+  let cs = countsOf tiles;
+  let general = generalShanten cs melds;
+  if (melds > 0) { general } else { min general (min (chiitoiShanten cs) (kokushiShanten cs)) }
+}
+
+tests {
+  -- The shanten number of a hand in compact notation.
+  fn sh(hand : String) -> Int { shantenOf (tilesOf hand) 0 }
+
+  fn shMelds(hand : String, melds : Int) -> Int { shantenOf (tilesOf hand) melds }
+
+  test "a complete hand is -1" do {
+    assertEqInt (sh "123m456m789m123p11z") (0 - 1);
+    assertEqInt (sh "111m222m333m444m55m") (0 - 1);
+    assertEqInt (sh "11m22m33m44m55m66m77m") (0 - 1);
+    assertEqInt (sh "19m19p19s1234567z1m") (0 - 1);
+    assertEqInt (sh "112233m445566p77s") (0 - 1);
+    assertEqInt (sh "234567888m123p44p") (0 - 1)
+  }
+
+  test "tenpai is 0" do {
+    assertEqInt (sh "123m456m789m12p11z") 0;
+    assertEqInt (sh "123m456m789m13p11z") 0;
+    assertEqInt (sh "123m456m789m111p2z") 0;
+    assertEqInt (sh "11m22m33m44m55m66m7m") 0;
+    assertEqInt (sh "19m19p19s123456z1m") 0;
+    assertEqInt (sh "19m19p19s1234567z") 0;
+    assertEqInt (sh "1112345678999m") 0
+  }
+
+  test "shanten of the general form" do {
+    assertEqInt (sh "123m456m789m1p2p5s6z") 1;
+    assertEqInt (sh "123m456m79m12p135s") 2;
+    assertEqInt (sh "123m456m12p12s135z") 2;
+    assertEqInt (sh "1m3m5m7m9m2p4p6p8p1s3s5s7s") 4;
+    assertEqInt (sh "135m147p258s1234z") 6
+  }
+
+  test "seven pairs and thirteen orphans count in the minimum" do {
+    assertEqInt (sh "11m33m55m77m99m2p4p6p") 1;
+    assertEqInt (sh "19m19p19s12345z1m") 1;
+    assertEqInt (sh "19m19p19s12345z55m") 2
+  }
+
+  test "called melds are counted as sets" do {
+    assertEqInt (shMelds "123m45m11z" 2) 0;
+    assertEqInt (shMelds "123m4m5p11z" 2) 1;
+    assertEqInt (shMelds "123m456m789m1z" 1) 0;
+    assertEqInt (shMelds "123m456m11z" 2) (0 - 1)
+  }
+
+  test "many tiles of one suit" do {
+    assertEqInt (sh "1m1m1m2m2m2m3m3m3m4m4m4m5m") 0;
+    assertEqInt (sh "11223344556677p") (0 - 1)
+  }
+}
