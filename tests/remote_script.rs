@@ -1091,7 +1091,18 @@ fn rust_state_stays_in_the_work_directory() {
         "{win_check}"
     );
     assert!(!win_check.contains("RUSTUP_HOME") && !win_check.contains("CARGO_HOME"));
-    assert!(!win_check.contains("toolchain install") && !win_check.contains("rustup"));
+    assert!(!win_check.contains("toolchain install") && !win_check.contains("cirka-toolchain"));
+    assert!(
+        !win_check.contains("rustup ")
+            && !win_check.contains("rustup.exe")
+            && !win_check.contains("rustup-init"),
+        "{win_check}"
+    );
+    assert!(
+        win_check.contains("\\rustup\\toolchains\\")
+            && win_check.contains("-x86_64-pc-windows-msvc\\bin\\cargo.exe --version"),
+        "{win_check}"
+    );
 
     // build and run set both directories under _remote/ before anything else.
     let env_line =
@@ -1710,7 +1721,7 @@ fn sync_removes_what_the_previous_sync_copied() {
         "old\\gone.rs\r\ndocs\\x (1).md\r\nit's.txt\r\n"
     );
     let batch = member(&sb, "_remote/cirka-sync.cmd");
-    assert!(batch.lines().all(|l| l.ends_with('\r')), "CR LF: {batch:?}");
+    assert!(crlf_only(&batch), "CR LF: {batch:?}");
     for want in [
         "for /f \"usebackq eol=| delims=\" %%p in (\"_remote\\sync-remove.lst\") do (",
         "  if exist \"%%p\\\" (",
@@ -1836,7 +1847,7 @@ fn the_private_rustup_is_downloaded_and_checked() {
     let sb = Sandbox::new("private_rustup_win");
     assert!(ok(&sb.run(&["win", "sync"])));
     let batch = member(&sb, "_remote/cirka-toolchain.cmd");
-    assert!(batch.lines().all(|l| l.ends_with('\r')), "CR LF: {batch:?}");
+    assert!(crlf_only(&batch), "CR LF: {batch:?}");
     let lines: Vec<&str> = batch.lines().map(|l| l.trim_end_matches('\r')).collect();
     let at = |what: &str| {
         lines
@@ -2049,4 +2060,10 @@ fn has_user_at_host(line: &str) -> bool {
                     .is_some_and(|c| c.is_ascii_alphanumeric())
         })
     })
+}
+
+/// Whether every line of `s` ends with CR LF: no LF without a CR before it, no CR alone, and
+/// a CR LF at the end. (`str::lines` drops the CR of a CR LF, so it cannot tell.)
+fn crlf_only(s: &str) -> bool {
+    s.ends_with("\r\n") && !s.replace("\r\n", "").contains(['\r', '\n'])
 }
