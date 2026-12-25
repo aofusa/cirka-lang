@@ -517,13 +517,17 @@ pub extern "C" fn cirka_os_signal_action(sig: i64, action: i64) -> i64 {
     if sig == i64::from(SIGSEGV) || sig == i64::from(SIGBUS) || !(0..=1).contains(&action) {
         return -i64::from(EINVAL);
     }
-    let act = sys::sigaction_t::new(action as usize, 0);
-    // SAFETY: a valid action (SIG_DFL or SIG_IGN).
-    if unsafe { sys::sigaction(sig as c_int, &act, core::ptr::null_mut()) } < 0 {
-        neg_errno()
-    } else {
-        0
-    }
+    // SAFETY: a valid action (SIG_DFL or SIG_IGN). macOS sets it under
+    // the lock of the signal descriptor's takes (ADR-276).
+    #[cfg(target_os = "macos")]
+    let r = unsafe { sys::set_signal_action(sig as c_int, action as usize) };
+    #[cfg(not(target_os = "macos"))]
+    let r = {
+        let act = sys::sigaction_t::new(action as usize, 0);
+        // SAFETY: a valid action (SIG_DFL or SIG_IGN).
+        unsafe { sys::sigaction(sig as c_int, &act, core::ptr::null_mut()) }
+    };
+    if r < 0 { neg_errno() } else { 0 }
 }
 
 /// Sends the signal `sig` to the calling thread: 0 or `-errno`.
@@ -1112,80 +1116,256 @@ mod tests {
     /// succeeds and the child lacks it, as on Linux (macOS's
     /// `posix_spawn_file_actions_addinherit_np` on a closed descriptor
     /// would fail the spawn with EBADF; review item D of FEAT-0053).
+    /// Descriptor 0 is closed in a forked child only, so that the tests
+    /// running beside this one keep it; `alarm` ends a child that hangs.
     #[test]
     fn a_closed_standard_stream_is_not_inherited() {
         unsafe extern "C" {
-            fn dup(fd: i32) -> i32;
-            fn dup2(fd: i32, to: i32) -> i32;
+            fn _exit(code: i32) -> !;
+            fn alarm(secs: u32) -> u32;
+            fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
         }
         let _g = crate::test_lock();
-        // SAFETY: descriptor 0 is put back before the lock is released.
+        // SAFETY: the child runs only this code and ends with _exit.
         unsafe {
-            let saved = dup(0);
-            assert!(saved > 0);
-            sys::close(0);
-            let pid = with_str(b"true", |a| cirka_os_spawn(a, 0));
-            assert_eq!(dup2(saved, 0), 0);
-            sys::close(saved);
-            assert!(pid > 0, "spawn: {pid}");
-            assert_eq!(cirka_os_wait(pid, 0), 0);
+            let pid = fork_with_runtime_locks();
+            assert!(pid >= 0);
+            if pid == 0 {
+                alarm(20);
+                sys::close(0);
+                let child = with_str(b"true", |a| cirka_os_spawn(a, 0));
+                if child <= 0 {
+                    _exit(10);
+                }
+                _exit(if cirka_os_wait(child, 0) == 0 { 0 } else { 11 });
+            }
+            let mut status = 0;
+            assert_eq!(waitpid(pid, &mut status, 0), pid);
+            assert_eq!(status, 0, "child status {status:#x} (10 spawn, 11 wait)");
         }
     }
 
     /// `SIGUSR1` and `SIGUSR2` of the OS (BUG-0160).
     const USR1: i64 = sys::SIGUSR1 as i64;
     const USR2: i64 = sys::SIGUSR2 as i64;
+    /// `SIGCHLD` of the OS.
+    const CHLD: i64 = if cfg!(target_os = "macos") { 20 } else { 17 };
 
-    /// Sends `SIGUSR2` so that the descriptor of `cirka_os_signalfd` sees
-    /// it. Linux's reads the signals pending for the thread, so `raise`
-    /// does. macOS's kqueue sees only those sent to the process (ADR-269),
-    /// which may go to any thread of the test harness: they are ignored
-    /// until the read ([`usr2_read`]), and `EVFILT_SIGNAL` still reports
-    /// them; the read takes no pending instance of an ignored signal
-    /// (ADR-273).
-    fn send_usr2() {
-        if cfg!(target_os = "macos") {
-            assert_eq!(cirka_os_signal_action(USR2, 1), 0);
-            assert_eq!(cirka_os_kill(i64::from(std::process::id()), USR2), 0);
-        } else {
-            assert_eq!(cirka_os_raise(USR2), 0);
+    /// `fork` with the runtime's locks held, so that the child finds none
+    /// of them held by a thread of the harness that it lacks: tests that
+    /// do not take the test lock (threads, UTF-8, libraries) take the heap
+    /// lock when their threads start and end, and the child would spin on
+    /// it until `alarm` ends it (round 2a-6 of FEAT-0053). The locks the
+    /// child's code can take, always in this order: the signal actions
+    /// (`ACTIONS`, macOS), the debug runtime's list of objects (`LOCK`,
+    /// `debug-rt`), the heap (`HEAP_LOCK`). No runtime code takes one of
+    /// them inside another, so the fixed order cannot deadlock. Parent and
+    /// child each release them, in the reverse order, when the guards go.
+    /// Thread-local state needs no lock: the child's only thread is the
+    /// caller.
+    ///
+    /// # Safety
+    /// As `fork(2)` in a process with other threads: the child runs only
+    /// code that takes no other lock, and ends with `_exit`.
+    unsafe fn fork_with_runtime_locks() -> i32 {
+        unsafe extern "C" {
+            fn fork() -> i32;
+        }
+        #[cfg(target_os = "macos")]
+        let _actions = sys::lock_signal_actions();
+        #[cfg(feature = "debug-rt")]
+        let _debug = crate::debug::lock_for_fork();
+        let _heap = crate::alloc::lock_heap_for_fork();
+        // SAFETY: guaranteed by the caller.
+        unsafe { fork() }
+    }
+
+    /// Runs `f` in a forked child, whose only thread is this one, so that
+    /// a signal sent to the process (`kill(getpid(), s)`) can stay blocked
+    /// and pending there: no thread of the test harness takes it. The child
+    /// ends with 0 when `f` returns and 1 when it panics, after writing the
+    /// panic's message straight to descriptor 2 (the harness's capture of
+    /// the output is lost with the child); `alarm` ends a child that hangs.
+    /// Call it with the test lock held.
+    fn in_child(what: &str, f: impl FnOnce()) {
+        unsafe extern "C" {
+            fn _exit(code: i32) -> !;
+            fn alarm(secs: u32) -> u32;
+            fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+        }
+        // SAFETY: the child runs only `f` and ends with _exit.
+        unsafe {
+            let pid = fork_with_runtime_locks();
+            assert!(pid >= 0);
+            if pid == 0 {
+                alarm(20);
+                if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+                    let msg = if let Some(m) = p.downcast_ref::<&str>() {
+                        *m
+                    } else if let Some(m) = p.downcast_ref::<String>() {
+                        m.as_str()
+                    } else {
+                        "a panic whose payload is not a string"
+                    };
+                    for part in [what, ": the child panicked: ", msg, "\n"] {
+                        sys::write(2, part.as_ptr().cast(), part.len());
+                    }
+                    _exit(1);
+                }
+                _exit(0);
+            }
+            let mut status = 0;
+            assert_eq!(waitpid(pid, &mut status, 0), pid);
+            assert_eq!(status, 0, "{what}: child status {status:#x}");
         }
     }
 
-    /// After the read of what [`send_usr2`] sent: the default action again.
-    fn usr2_read() {
-        if cfg!(target_os = "macos") {
-            assert_eq!(cirka_os_signal_action(USR2, 0), 0);
+    /// Children watched through `SIGCHLD` on a signal descriptor, which a
+    /// second thread reads without a pause while the children end: every
+    /// `waitpid` gets its own child's status (`true` 0, `false` 1). On
+    /// macOS each read that finds a report takes the signal, and for a
+    /// moment sets its action to `SIG_DFL`. The first form set `SIG_IGN`,
+    /// which makes XNU reap a child that ends in that moment, and its wait
+    /// failed with ECHILD (round 2a-5 of FEAT-0053, ADR-276). The test
+    /// makes many such moments meet many exits (rounds of children ended
+    /// at once, a reader that never sleeps), so it catches that mistake
+    /// with a good chance. It cannot prove the moment safe: the moment is
+    /// a few microseconds, and a run where no exit falls into it passes
+    /// either way. On Linux it checks that the descriptor leaves the waits
+    /// alone.
+    #[test]
+    fn children_watched_through_sigchld_are_all_waited_for() {
+        let _g = crate::test_lock();
+        in_child("sigchld", || {
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let chld = 1i64 << (CHLD - 1);
+            let fd = cirka_os_signalfd(chld);
+            assert!(fd >= 0);
+            let h = crate::net::cirka_fd_handle(fd);
+            let addr = h as usize;
+            let stop = Arc::new(AtomicBool::new(false));
+            // The reader starts with SIGCHLD blocked, as this thread.
+            let reader = {
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    let mut reports = 0u64;
+                    while !stop.load(Ordering::Relaxed) {
+                        // SAFETY: the descriptor object outlives the thread.
+                        let got = unsafe { cirka_os_signalfd_read(addr as Obj) };
+                        assert!(got == CHLD || got == -i64::from(EAGAIN), "read {got}");
+                        if got == CHLD {
+                            reports += 1;
+                        }
+                    }
+                    reports
+                })
+            };
+            for round in 0..10 {
+                let mut pids = [0i64; 32];
+                for (i, p) in pids.iter_mut().enumerate() {
+                    let prog: &[u8] = if i % 2 == 0 { b"true" } else { b"false" };
+                    // SAFETY: a string made here.
+                    *p = with_str(prog, |a| unsafe { cirka_os_spawn(a, 0) });
+                    assert!(*p > 0, "spawn {}", *p);
+                }
+                for (i, &p) in pids.iter().enumerate() {
+                    let r = cirka_os_wait(p, 0);
+                    assert_eq!(r, 0, "round {round}: the wait of child {i} gave {r}");
+                    assert_eq!(
+                        cirka_os_result(0),
+                        (i % 2) as i64,
+                        "round {round}: the status of child {i}"
+                    );
+                }
+            }
+            stop.store(true, Ordering::Relaxed);
+            let reports = reader.join().expect("the reader");
+            // SAFETY: a live descriptor object, dropped here.
+            let last = unsafe { cirka_os_signalfd_read(h) };
+            assert!(reports > 0 || last == CHLD, "SIGCHLD reported");
+            // SAFETY: a live descriptor object, dropped here.
+            unsafe { cirka_drop(h) };
+        });
+    }
+
+    /// Sends `SIGUSR2` to the process (`kill(getpid(), s)`), as macOS's
+    /// kqueue sees only those (ADR-269). Called in a child of
+    /// [`in_child`], where the signal stays blocked and pending until a
+    /// read takes it: it is not ignored meanwhile, which left the read
+    /// nothing to take (finding 3 of round 2a-5 of FEAT-0053).
+    fn send_usr2() {
+        assert_eq!(cirka_os_kill(i64::from(std::process::id()), USR2), 0);
+    }
+
+    /// Whether `sig` is pending for the calling thread (`sigpending`;
+    /// XNU shows only the caller's, BUG-0181).
+    fn pending_here(sig: i64) -> bool {
+        unsafe extern "C" {
+            fn sigpending(set: *mut sys::sigset_t) -> i32;
         }
+        let mut set = sys::sigset_t::EMPTY;
+        // SAFETY: a valid out pointer.
+        assert_eq!(unsafe { sigpending(&mut set) }, 0);
+        set.contains(sig as c_int)
     }
 
     #[test]
     fn signals_waited_for_and_read_from_a_descriptor() {
         let _g = crate::test_lock();
-        let usr1 = 1i64 << (USR1 - 1);
+        in_child("signals", || {
+            let usr1 = 1i64 << (USR1 - 1);
+            let usr2 = 1i64 << (USR2 - 1);
+            assert_eq!(cirka_os_signal_mask(0, usr1), 0);
+            assert_eq!(cirka_os_signal_wait(usr1, 0), -i64::from(EAGAIN));
+            assert_eq!(cirka_os_raise(USR1), 0);
+            assert_eq!(cirka_os_signal_wait(usr1, 1000), USR1);
+            assert_eq!(cirka_os_signal_wait(usr1, 30), -i64::from(EAGAIN));
+            assert_eq!(cirka_os_signal_mask(1, usr1), 0);
+            let fd = cirka_os_signalfd(usr2);
+            assert!(fd >= 0);
+            let h = crate::net::cirka_fd_handle(fd);
+            // SAFETY: a live descriptor object, dropped at the end.
+            unsafe {
+                assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+                send_usr2();
+                assert!(pending_here(USR2), "blocked and pending");
+                assert_eq!(cirka_os_signalfd_read(h), USR2);
+                assert!(!pending_here(USR2), "taken by the read");
+                assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+                cirka_drop(h);
+            }
+            assert_eq!(cirka_os_signal_mask(1, usr2), 0);
+            assert_eq!(cirka_os_signal_action(11, 1), -i64::from(EINVAL));
+            assert_eq!(cirka_os_signal_action(13, 1), 0);
+            assert_eq!(cirka_os_signal_action(13, 0), 0);
+        });
+    }
+
+    /// Linux: a signal raised on this thread (`raise`, directed to the
+    /// thread) after the descriptor starts is read through the descriptor,
+    /// and the read takes it. The tests above send to the process from a
+    /// forked child, which macOS's kqueue needs (ADR-269); this one keeps
+    /// the thread-directed case on Linux (round 2a-6 of FEAT-0053).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_signal_raised_after_the_start_is_read_on_linux() {
+        let _g = crate::test_lock();
         let usr2 = 1i64 << (USR2 - 1);
-        assert_eq!(cirka_os_signal_mask(0, usr1), 0);
-        assert_eq!(cirka_os_signal_wait(usr1, 0), -i64::from(EAGAIN));
-        assert_eq!(cirka_os_raise(USR1), 0);
-        assert_eq!(cirka_os_signal_wait(usr1, 1000), USR1);
-        assert_eq!(cirka_os_signal_wait(usr1, 30), -i64::from(EAGAIN));
-        assert_eq!(cirka_os_signal_mask(1, usr1), 0);
         let fd = cirka_os_signalfd(usr2);
         assert!(fd >= 0);
         let h = crate::net::cirka_fd_handle(fd);
         // SAFETY: a live descriptor object, dropped at the end.
         unsafe {
             assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
-            send_usr2();
+            assert_eq!(cirka_os_raise(USR2), 0);
+            assert!(pending_here(USR2), "blocked and pending");
             assert_eq!(cirka_os_signalfd_read(h), USR2);
+            assert!(!pending_here(USR2), "taken by the read");
             assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
-            usr2_read();
             cirka_drop(h);
         }
         assert_eq!(cirka_os_signal_mask(1, usr2), 0);
-        assert_eq!(cirka_os_signal_action(11, 1), -i64::from(EINVAL));
-        assert_eq!(cirka_os_signal_action(13, 1), 0);
-        assert_eq!(cirka_os_signal_action(13, 0), 0);
     }
 
     /// A signal pending on this thread when the descriptor starts is read
@@ -1215,6 +1395,257 @@ mod tests {
         assert_eq!(cirka_os_signal_mask(1, usr2), 0);
     }
 
+    /// Two sends of a signal before a read are one report, as on Linux,
+    /// and a send after a read is reported again: macOS keeps the signal's
+    /// `EVFILT_SIGNAL` knote, and its read takes the pending instances
+    /// without waiting (minor 2 of round 2a-4, ADR-276). The signal stays
+    /// blocked and pending until the read (finding 3 of round 2a-5).
+    #[test]
+    fn a_signal_sent_twice_is_read_once_and_again_after_the_read() {
+        let _g = crate::test_lock();
+        in_child("two sends", || {
+            let usr2 = 1i64 << (USR2 - 1);
+            let fd = cirka_os_signalfd(usr2);
+            assert!(fd >= 0);
+            let h = crate::net::cirka_fd_handle(fd);
+            // SAFETY: a live descriptor object, dropped at the end.
+            unsafe {
+                send_usr2();
+                send_usr2();
+                assert!(pending_here(USR2), "blocked and pending");
+                assert_eq!(cirka_os_signalfd_read(h), USR2);
+                assert!(!pending_here(USR2), "taken by the read");
+                assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+                send_usr2();
+                assert_eq!(cirka_os_signalfd_read(h), USR2);
+                assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+                cirka_drop(h);
+            }
+            assert_eq!(
+                cirka_os_signal_wait(usr2, 0),
+                -i64::from(EAGAIN),
+                "none left"
+            );
+            assert_eq!(cirka_os_signal_mask(1, usr2), 0);
+        });
+    }
+
+    /// A signal pending at the start is read, and a send after that read is
+    /// read again: on macOS the read of the pending signal no longer
+    /// removes the signal's knote, which lost a later send (minor 2 of
+    /// round 2a-4). The kqueue is made before the look at the pending
+    /// signals (minor 1).
+    #[test]
+    fn a_signal_pending_at_the_start_then_sent_is_read_twice() {
+        let _g = crate::test_lock();
+        in_child("pending, read, then sent", || {
+            let usr2 = 1i64 << (USR2 - 1);
+            assert_eq!(cirka_os_signal_mask(0, usr2), 0);
+            assert_eq!(cirka_os_raise(USR2), 0);
+            let fd = cirka_os_signalfd(usr2);
+            assert!(fd >= 0);
+            let h = crate::net::cirka_fd_handle(fd);
+            // SAFETY: a live descriptor object, dropped at the end.
+            unsafe {
+                assert_eq!(cirka_os_signalfd_read(h), USR2);
+                assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+                send_usr2();
+                assert_eq!(cirka_os_signalfd_read(h), USR2);
+                assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+                cirka_drop(h);
+            }
+            assert_eq!(
+                cirka_os_signal_wait(usr2, 0),
+                -i64::from(EAGAIN),
+                "none left"
+            );
+            assert_eq!(cirka_os_signal_mask(1, usr2), 0);
+        });
+    }
+
+    /// How many times [`record`] ran.
+    static RECORDED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+    /// A handler that counts the signals that act.
+    extern "C" fn record(_sig: c_int) {
+        RECORDED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A signal pending at the start and sent again before the first read:
+    /// the first read takes both, so nothing acts once the signal is
+    /// unblocked, as on Linux, where the two are one pending signal. On
+    /// macOS the read of the report of the pending signal took nothing,
+    /// and the second instance ran the program's action (finding 2 of
+    /// round 2a-5). macOS may report the send once more (ADR-276).
+    #[test]
+    fn a_signal_pending_at_the_start_and_sent_again_is_taken_by_the_first_read() {
+        use core::sync::atomic::Ordering::Relaxed;
+        let _g = crate::test_lock();
+        in_child("pending, sent, then read", || {
+            let usr2 = 1i64 << (USR2 - 1);
+            assert_eq!(cirka_os_signal_mask(0, usr2), 0);
+            let act = sys::sigaction_t::new(record as *const () as usize, 0);
+            // SAFETY: a handler that only counts.
+            let r = unsafe { sys::sigaction(USR2 as c_int, &act, core::ptr::null_mut()) };
+            assert_eq!(r, 0);
+            send_usr2();
+            let fd = cirka_os_signalfd(usr2);
+            assert!(fd >= 0);
+            let h = crate::net::cirka_fd_handle(fd);
+            send_usr2();
+            // SAFETY: a live descriptor object, dropped at the end.
+            unsafe {
+                assert_eq!(cirka_os_signalfd_read(h), USR2);
+                assert!(!pending_here(USR2), "taken by the first read");
+                assert_eq!(cirka_os_signal_mask(1, usr2), 0);
+                assert_eq!(RECORDED.load(Relaxed), 0, "nothing left to act");
+                let again = cirka_os_signalfd_read(h);
+                assert!(
+                    again == -i64::from(EAGAIN) || (cfg!(target_os = "macos") && again == USR2),
+                    "the second read gave {again}"
+                );
+                assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+                cirka_drop(h);
+            }
+            assert_eq!(RECORDED.load(Relaxed), 0);
+        });
+    }
+
+    /// A signal sent to the process while every thread blocks it stays
+    /// pending until a read on another thread takes it; afterwards no
+    /// thread shows it pending. XNU keeps it pending on the sender, the
+    /// only thread then (BUG-0181), and the take clears it on every thread
+    /// (finding 3 of round 2a-5).
+    #[test]
+    fn a_read_takes_a_signal_pending_on_another_thread() {
+        let _g = crate::test_lock();
+        in_child("another thread", || {
+            let usr2 = 1i64 << (USR2 - 1);
+            let fd = cirka_os_signalfd(usr2);
+            assert!(fd >= 0);
+            let h = crate::net::cirka_fd_handle(fd);
+            send_usr2();
+            let here_before = pending_here(USR2);
+            let addr = h as usize;
+            // The reader starts with the signal blocked, as this thread.
+            let reader = std::thread::spawn(move || {
+                let there_before = pending_here(USR2);
+                // SAFETY: the descriptor object outlives the thread.
+                let got = unsafe { cirka_os_signalfd_read(addr as Obj) };
+                (there_before, got, pending_here(USR2))
+            });
+            let (there_before, got, there_after) = reader.join().expect("the reader");
+            assert!(here_before || there_before, "pending on a thread");
+            assert_eq!(got, USR2);
+            assert!(!there_after, "not pending on the reader");
+            assert!(!pending_here(USR2), "not pending on the sender");
+            // SAFETY: a live descriptor object, dropped here.
+            unsafe {
+                assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+                cirka_drop(h);
+            }
+            assert_eq!(cirka_os_signal_mask(1, usr2), 0);
+        });
+    }
+
+    /// Waits for a signal go on while a handler runs on the waiting
+    /// thread: the timed one until its time passes, the other until the
+    /// signal comes. On macOS a watch of SIGWINCH installs a no-op handler
+    /// (ADR-276), which ends a wait with EINTR on a thread that does not
+    /// block SIGWINCH, and Darwin's `sigwait` turns EINTR into 0 with no
+    /// signal (finding 4 of round 2a-5). On Linux SIGWINCH is ignored.
+    #[test]
+    fn signal_waits_go_on_while_a_handler_runs() {
+        const WINCH: i64 = 28;
+        // The same signature as the declaration in exception.rs: clippy
+        // refuses two declarations of one C function that differ.
+        unsafe extern "C" {
+            fn pthread_self() -> crate::sys::pthread_t;
+            fn pthread_kill(t: crate::sys::pthread_t, sig: i32) -> i32;
+        }
+        let _g = crate::test_lock();
+        in_child("waits and a handler", || {
+            use std::time::{Duration, Instant};
+            let usr1 = 1i64 << (USR1 - 1);
+            let winch = 1i64 << (WINCH - 1);
+            assert_eq!(cirka_os_signal_mask(0, usr1), 0);
+            // Watches SIGWINCH (macOS installs the no-op handler).
+            let fd = cirka_os_signalfd(winch);
+            assert!(fd >= 0);
+            let h = crate::net::cirka_fd_handle(fd);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let waiter = std::thread::spawn(move || {
+                // SIGWINCH acts on this thread only.
+                assert_eq!(cirka_os_signal_mask(1, winch), 0);
+                // SAFETY: plain call.
+                let _ = tx.send(unsafe { pthread_self() });
+                let start = Instant::now();
+                let timed = cirka_os_signal_wait(usr1, 300);
+                let elapsed = start.elapsed();
+                (timed, elapsed, cirka_os_signal_wait(usr1, -1))
+            });
+            let t = rx.recv().expect("the waiter");
+            let start = Instant::now();
+            while !waiter.is_finished() {
+                // SAFETY: the thread is not joined yet.
+                unsafe {
+                    pthread_kill(t, WINCH as i32);
+                    if start.elapsed() > Duration::from_millis(1500) {
+                        pthread_kill(t, USR1 as i32);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let (timed, elapsed, untimed) = waiter.join().expect("the waiter");
+            assert_eq!(timed, -i64::from(EAGAIN), "the timed wait");
+            assert!(
+                elapsed >= Duration::from_millis(250),
+                "ended after {elapsed:?}"
+            );
+            assert_eq!(untimed, USR1, "the wait without a time limit");
+            // SAFETY: a live descriptor object, dropped here.
+            unsafe { cirka_drop(h) };
+        });
+    }
+
+    /// A blocked signal ignored by default (SIGWINCH, 28 on Linux and
+    /// macOS) stays pending while a signal descriptor watches it, as on
+    /// Linux: XNU discards such a signal under `SIG_DFL` even while it is
+    /// blocked, so macOS installs a no-op handler for the watch, and puts
+    /// `SIG_DFL` back when the descriptor is closed (minor 4 of round 2a-4,
+    /// ADR-276).
+    #[test]
+    fn a_watched_signal_ignored_by_default_stays_pending() {
+        const WINCH: i64 = 28;
+        let _g = crate::test_lock();
+        let winch = 1i64 << (WINCH - 1);
+        let handler = || {
+            // SAFETY: `old` is written by sigaction; no action is set.
+            unsafe {
+                let mut old: sys::sigaction_t = core::mem::zeroed();
+                assert_eq!(
+                    sys::sigaction(WINCH as c_int, core::ptr::null(), &mut old),
+                    0
+                );
+                old.sa_sigaction
+            }
+        };
+        assert_eq!(handler(), 0, "SIG_DFL before");
+        let fd = cirka_os_signalfd(winch);
+        assert!(fd >= 0);
+        let h = crate::net::cirka_fd_handle(fd);
+        assert_eq!(handler() != 0, cfg!(target_os = "macos"));
+        assert_eq!(cirka_os_raise(WINCH), 0);
+        assert_eq!(cirka_os_signal_wait(winch, 1000), WINCH, "kept pending");
+        // SAFETY: a live descriptor object, dropped here.
+        unsafe {
+            assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
+            cirka_drop(h);
+        }
+        assert_eq!(handler(), 0, "SIG_DFL again");
+        assert_eq!(cirka_os_signal_mask(1, winch), 0);
+    }
+
     /// A thread other than the sender waits for a signal sent to the
     /// process (`kill(getpid(), s)`). XNU keeps pending signals per thread
     /// and its `sigpending` shows only the caller's, so the wait must not
@@ -1225,7 +1656,6 @@ mod tests {
     #[test]
     fn a_signal_sent_to_the_process_reaches_a_waiting_thread() {
         unsafe extern "C" {
-            fn fork() -> i32;
             fn _exit(code: i32) -> !;
             fn alarm(secs: u32) -> u32;
             fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
@@ -1234,17 +1664,29 @@ mod tests {
         let usr1 = 1i64 << (USR1 - 1);
         // SAFETY: the child runs only this code and ends with _exit.
         unsafe {
-            let pid = fork();
+            let pid = fork_with_runtime_locks();
             assert!(pid >= 0);
             if pid == 0 {
                 alarm(20);
                 if cirka_os_signal_mask(0, usr1) != 0 {
                     _exit(10);
                 }
-                let waiter = std::thread::spawn(move || cirka_os_signal_wait(usr1, 10_000));
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                if cirka_os_kill(i64::from(std::process::id()), USR1) != 0 {
-                    _exit(11);
+                // The waiter says when it starts to wait; the signal is
+                // sent again until the wait ends, so that no sleep has to
+                // outlast the making of the waiter's kqueue.
+                let (started_tx, started_rx) = std::sync::mpsc::channel();
+                let waiter = std::thread::spawn(move || {
+                    let _ = started_tx.send(());
+                    cirka_os_signal_wait(usr1, 10_000)
+                });
+                if started_rx.recv().is_err() {
+                    _exit(13);
+                }
+                while !waiter.is_finished() {
+                    if cirka_os_kill(i64::from(std::process::id()), USR1) != 0 {
+                        _exit(11);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 let got = waiter.join().unwrap_or(-1);
                 _exit(if got == USR1 { 0 } else { 12 });
@@ -1253,7 +1695,7 @@ mod tests {
             assert_eq!(waitpid(pid, &mut status, 0), pid);
             assert_eq!(
                 status, 0,
-                "child status {status:#x} (10 mask, 11 kill, 12 wait)"
+                "child status {status:#x} (10 mask, 11 kill, 12 wait, 13 start)"
             );
         }
     }

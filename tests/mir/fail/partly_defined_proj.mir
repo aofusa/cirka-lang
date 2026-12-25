@@ -1,0 +1,18 @@
+type Pair { Pair = 0 { a: ptr, b: ptr } }
+type Box { Box = 0 { v: i64 } }
+fn f(p: ptr @borrowed, n: i64) -> i64 {
+entry:
+  switch n { 0 => skip, default => def }
+def:
+  let a = proj p Pair.Pair.a
+  jump j
+skip:
+  jump j
+j:
+  let v = proj a Box.Box.v
+  ret v
+}
+fn main() -> i64 {
+entry:
+  ret 0
+}

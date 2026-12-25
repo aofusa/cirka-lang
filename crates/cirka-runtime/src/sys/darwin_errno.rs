@@ -24,16 +24,17 @@ use core::ffi::c_int;
 
 /// Linux's error numbers of Darwin's 36 to 106; 0 where Linux has none,
 /// or where another Darwin number already has Linux's (the map must be
-/// one-to-one): Darwin's `ENOTSUP` (45) gives way to `EOPNOTSUPP` (102),
-/// both Linux's 95, and `ENOATTR` (93) to `ENODATA` (96), both Linux's 61.
+/// one-to-one): Darwin's `EOPNOTSUPP` (102) gives way to `ENOTSUP` (45),
+/// both Linux's 95, since the file APIs return `ENOTSUP` (round 2a-4,
+/// ADR-277), and `ENOATTR` (93) to `ENODATA` (96), both Linux's 61.
 const DARWIN_TO_LINUX: [u8; 71] = [
-    115, 114, 88, 89, 90, 91, 92, 93, 94, 0, // 36 EINPROGRESS .. 45 ENOTSUP
+    115, 114, 88, 89, 90, 91, 92, 93, 94, 95, // 36 EINPROGRESS .. 45 ENOTSUP
     96, 97, 98, 99, 100, 101, 102, 103, 104, 105, // 46 EPFNOSUPPORT .. 55 ENOBUFS
     106, 107, 108, 109, 110, 111, 40, 36, 112, 113, // 56 EISCONN .. 65 EHOSTUNREACH
     39, 0, 87, 122, 116, 66, 0, 0, 0, 0, // 66 ENOTEMPTY .. 75 EPROGMISMATCH
     0, 37, 38, 0, 0, 0, 0, 0, 75, 0, // 76 EPROCUNAVAIL .. 85 EBADEXEC
     0, 0, 0, 125, 43, 42, 84, 0, 74, 72, // 86 EBADARCH .. 95 EMULTIHOP
-    61, 67, 63, 60, 71, 62, 95, 0, 131, 130, // 96 ENODATA .. 105 EOWNERDEAD
+    61, 67, 63, 60, 71, 62, 0, 0, 131, 130, // 96 ENODATA .. 105 EOWNERDEAD
     0,   // 106 EQFULL
 ];
 
@@ -182,26 +183,27 @@ mod tests {
             // gave 67 (EPROCLIM), so every success that set errno to 0
             // read back as error 1067 (BUG-0171, std_stdin).
             (0, 0),
-            (1, 1),     // EPERM
-            (2, 2),     // ENOENT
-            (9, 9),     // EBADF
-            (35, 11),   // EAGAIN
-            (11, 35),   // EDEADLK
-            (36, 115),  // EINPROGRESS
-            (32, 32),   // EPIPE
-            (54, 104),  // ECONNRESET
-            (57, 107),  // ENOTCONN
-            (60, 110),  // ETIMEDOUT
-            (61, 111),  // ECONNREFUSED
-            (48, 98),   // EADDRINUSE
-            (62, 40),   // ELOOP
-            (63, 36),   // ENAMETOOLONG
-            (66, 39),   // ENOTEMPTY
-            (78, 38),   // ENOSYS
-            (102, 95),  // EOPNOTSUPP
-            (96, 61),   // ENODATA
-            (45, 1045), // ENOTSUP: Linux's 95 is EOPNOTSUPP's
-            (67, 1067), // EPROCLIM
+            (1, 1),      // EPERM
+            (2, 2),      // ENOENT
+            (9, 9),      // EBADF
+            (35, 11),    // EAGAIN
+            (11, 35),    // EDEADLK
+            (36, 115),   // EINPROGRESS
+            (32, 32),    // EPIPE
+            (54, 104),   // ECONNRESET
+            (57, 107),   // ENOTCONN
+            (60, 110),   // ETIMEDOUT
+            (61, 111),   // ECONNREFUSED
+            (48, 98),    // EADDRINUSE
+            (62, 40),    // ELOOP
+            (63, 36),    // ENAMETOOLONG
+            (66, 39),    // ENOTEMPTY
+            (78, 38),    // ENOSYS
+            (45, 95),    // ENOTSUP, what the file APIs return
+            (96, 61),    // ENODATA
+            (102, 1102), // EOPNOTSUPP: Linux's 95 is ENOTSUP's
+            (93, 1093),  // ENOATTR: Linux's 61 is ENODATA's
+            (67, 1067),  // EPROCLIM
             (9999, 9999),
         ] {
             assert_eq!(to_linux(darwin), linux, "{darwin}");

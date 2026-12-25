@@ -767,7 +767,7 @@ libc の関数を包み、ライブラリが `Result` にしやすい形で返�
 - CirkaLang の実行テスト `tests/cirkalang/run/v005/os_tool.cirka` (spec-v0.0.5.md §3.6) は、プロセスへ送ったシグナルをループで受ける前に
   スレッドプールを起動しておく。最初のスレッドかプールのスレッドがシグナルをブロックしていなければ、`SIGUSR2` でプロセスが終わる。
 
-## 12. プラットフォーム層 (FEAT-0053・FEAT-0054、ADR-258〜262・ADR-268〜270・ADR-273〜275・ADR-278〜280・ADR-282)
+## 12. プラットフォーム層 (FEAT-0053・FEAT-0054、ADR-258〜262・ADR-268〜270・ADR-273〜280・ADR-282)
 
 ランタイムのうち OS を知るのは `src/sys/` だけにする (ADR-258)。ランタイムは C ライブラリにだけ依存する。
 
@@ -794,7 +794,7 @@ libc の関数を包み、ライブラリが `Result` にしやすい形で返�
   errno を値で返す呼び出し (`SO_ERROR`、`posix_spawnp`) で `linux_errno`/`os_errno` を通す。macOS の 1〜34 は 11 (EDEADLK) を除いて同じで、
   11 と 35 (EAGAIN) を入れ替え、36〜106 は表で写す。Linux にない errno は `1000 + n`。写しはすべての値の置換 (`sys/darwin_errno.rs`、ADR-273) で、
   `set_errno(v)` の後の `errno()` はどの値でも `v` になる (OS にない値や 9999 のような番兵も)。一対一にするため、Linux の 95 は macOS の
-  `EOPNOTSUPP` (102)、61 は `ENODATA` (96) に当て、`ENOTSUP` (45)・`ENOATTR` (93) は `1045`・`1093` になる。`errno_text.rs` (Linux の文) とライブラリの
+  `ENOTSUP` (45。ファイルの API が返すもの。ADR-277)、61 は `ENODATA` (96) に当て、`EOPNOTSUPP` (102)・`ENOATTR` (93) は `1102`・`1093` になる。`errno_text.rs` (Linux の文) とライブラリの
   errno の定数はそのまま使える。生成コードが `cirka_errno` を `TLS_ERRNO_AT` から直接読むのは Linux だけで、ほかの OS では呼ぶ (ADR-268)。
   だからプログラムが `cirka_errno` で見る errno は、C の関数 (FFI) を呼んだ後でもどの OS でも Linux の番号になる。OS の番号のままなのは、
   C のコードが自分で読む `errno` だけ。
@@ -821,25 +821,46 @@ libc の関数を包み、ライブラリが `Result` にしやすい形で返�
   ソケット (`S_IFSOCK`、`tcp_poll`): 相手の FIN は `RDHUP` (読める)、自分の `shutdown(SHUT_WR)` は何も変えない (epoll は `OUT` を出し続ける)、
   両方の向きが終わったら `HUP` (フィルタは自分の向きしか出さないので、見た終わりを `kind` に覚える。書きのフィルタを先に登録するのは、
   登録の時点で両方が終わっていれば書きの終わりが先に報告されるようにするため)、`EV_EOF` の `fflags` (`so_error`: リセット・接続の拒否) は `ERR`。
-  通常のファイルとディレクトリは epoll と同じく `EPERM` で断る。`/dev/null` は Linux では `EPERM`、macOS では Mac の結果で決める (テスト
-  `dev_null_is_refused_or_ready_at_once`)。`dispatch` の不変条件 (`ERR`・`HUP` は両方の向きを準備済みにして `EV_ERROR` を報告、
+  通常のファイル・ディレクトリ・ブロック装置は epoll と同じく `EPERM` で断る (`poll` がない)。XNU の kqueue は自分のフィルタのない文字装置
+  (`/dev/null`・`/dev/zero`) を `EINVAL` で断るので、それも epoll と同じ `EPERM` にする (Linux の epoll も `/dev/null` を `EPERM` で断る。
+  テスト `dev_null_is_refused_as_by_epoll`)。XNU の `fstat` は kqueue を `S_IFIFO` と報告するので、kqueue はパイプとして読む (読めるになるだけなので害はない)。`dispatch` の不変条件 (`ERR`・`HUP` は両方の向きを準備済みにして `EV_ERROR` を報告、
   `RDHUP`・`PRI` は `sticky` だけ) はそのまま。起こしの `NOTE_TRIGGER` は受け箱の `data` を載せる (`EV_ADD` なしの変更も `udata` を書くため)。kqueue は記述子を閉じるとそのフィルタを消す (epoll と同じ)。番号の再利用は
   登録の番号 (`Slot::ident`) が見分ける (前のまま)。
 - シグナル (ADR-269): `cirka_os_signalfd` は集合のシグナルを `EVFILT_SIGNAL` で報告する kqueue を返す (`sys::signalfd`)。シグナルは
   Linux と同じくブロックしたままで、動作 (disposition) は変えない。だから子は既定のマスクと動作で始まる (`POSIX_SPAWN_SETSIGMASK`)。
   `EVFILT_SIGNAL` はブロックされたシグナルの送信も記録する。読み (`sys::signalfd_read`) は報告を 1 つ待たずに取り (なければ EAGAIN)、
   その保留を取る (Linux の読みが保留を取るのと同じ。外さないとブロックを外したときに動く)。XNU は保留のシグナルをスレッドごとに持ち、
-  `sigpending` は呼んだスレッドのものしか見せない (BUG-0181) ので、`sigpending` では決めない。XNU の `sigwait` はプロセスのどのスレッドの
-  保留も取る (bsd/kern/kern_sig.c の `__sigwait` が `p_uthlist` をたどる) ので、報告されたシグナル `s` は `{s}` の `sigwait` で取る
-  (ADR-273)。ただし送られたときに XNU が捨てたもの (`SIG_IGN`、既定で無視する SIGURG・SIGCHLD・SIGIO・SIGWINCH・SIGINFO の `SIG_DFL`)
-  は保留にないので取らない (`EVFILT_SIGNAL` は捨てたものも報告する)。作る前から呼んだスレッドに保留のシグナルは、一度だけの `EVFILT_USER`
-  の事象で報告させる (送り直すと別のスレッドに 2 つ目が保留になりうる)。その事象と後の送信の報告が同じ 1 つの保留に重なったときは、
-  読みがもう一方の報告を消す。
-  限界 (Linux と違うところ): (1) 同じシグナルを別のスレッドの `sigwait` が間に取ると、報告を読んだ `sigwait` は次の送信まで待つ。
-  (2) 送ったときに無視していて、読むまでに無視をやめたシグナルは保留にないので、読みの `sigwait` は次の送信まで待つ。
-  (3) 待ちや記述子を始める前にプロセスへ送られ、別のスレッドに保留のシグナルは見えない (呼んだスレッドのものだけを見る)。
-  どれも XNU の `sigpending` が呼んだスレッドのものしか見せず、待たずに保留を確かめる方法がないため。専用のシグナルのスレッドで
-  (3) は消せるが、プロセスへのシグナルは XNU がブロックしていない最初のスレッドへ配るので、すべてのスレッドが同じマスクを持つことが要る。ループはこの kqueue の記述子をほかの記述子と同じく読みで待つ。
+  `sigpending` は呼んだスレッドのものしか見せない (BUG-0181) ので、`sigpending` では決めない。報告されたシグナル `s` は、動作を一度
+  無視するものにしてすぐ戻して取る (ADR-276): XNU は動作が無視するものになったシグナルの保留をすべてのスレッドから消す (bsd/kern/kern_sig.c の
+  `setsigvec` と `clear_procsiglist`。POSIX の求めるとおり)。既定で無視するシグナル (SIGURG・SIGCHLD・SIGIO・SIGWINCH・SIGINFO) と
+  SIGCONT は `SIG_DFL` にし、ほかは `SIG_IGN` にする (`SIG_DFL` では既定で終わるシグナルがプロセスを終わらせる)。SIGCHLD を `SIG_IGN` に
+  すると XNU は `P_NOCLDWAIT` を立て、その間に終わった子をシステムが刈り取り (`kern_exit.c`)、`waitpid` が ECHILD になって終わりの状態が
+  失われるため (2a-5)。SIGCHLD の旗 (`SA_NOCLDSTOP`・`SA_NOCLDWAIT`) は元の動作のままにし、もう `SIG_IGN` のものは取るものがないので触らない。取るのは待たないので、保留がなくても (別の待ちが取った、送ったときに無視していた)
+  止まらない。間に送られたものは捨てられて kqueue が報告するので、取る前に送られたのと同じになる。動作の変更はランタイムの中で 1 つの錠で順に行う
+  (`cirka_os_signal_action` も。取りの戻しが新しい動作の上に古いものを戻さない)。
+  作る前から呼んだスレッドに保留のシグナルは、kqueue を作った後に `sigpending` で見つけ、その場で取って、一度だけの `EVFILT_USER` の事象で
+  報告させる (送り直すと別のスレッドに 2 つ目が保留になりうる。kqueue が先なので、間に送られたものも失わない)。この報告の読みも
+  シグナルを取る (開始の後の送信が 2 つ目を保留にしているかもしれない。取りは待たない。2a-5)。シグナルの `EVFILT_SIGNAL` の
+  knote は消さない (消すと、その間の送信の報告が失われる)。送信の報告を読んだときは、同じシグナルのまだ読んでいない開始時の報告を消す
+  (Linux では開始時の保留と読みまでの送信は 1 つ)。読みまでの何回かの送信は 1 つの報告になる (`EV_CLEAR`。Linux と同じ)。
+  既定で無視する SIGURG・SIGCHLD・SIGIO・SIGWINCH・SIGINFO を `SIG_DFL` のまま送ると、XNU はブロックしていても捨てる (`p_sigignore`)。
+  Linux はブロックしたものを保留に残すので、ランタイムが見ている間 (待ちの間と、記述子を閉じるまで) は何もしないハンドラ (`SA_RESTART`) を
+  `SIG_DFL` の代わりに入れ、最後の見張りが終わったら、まだそのハンドラなら `SIG_DFL` に戻す (記述子を閉じるところで `sys::fd_closing` を呼ぶ。
+  Linux では何もしない)。だから `SIG_DFL` のシグナルの素の `sigwait` も止まらない。見ている間にプログラムが `SIG_DFL` にしても、このハンドラを
+  入れる。見張りの前からあるスレッドはそのシグナルをブロックしていないことがあり、そこでハンドラが動くと、`SA_RESTART` でも kevent・poll・
+  nanosleep は EINTR で戻る。ランタイムの待ちはどれもやり直す: ループの kevent はその回をやり直して時間を計り直し、時間付きのシグナルの待ちは
+  残りを計り直す。`sigwait` は Darwin の libc が EINTR をシグナルなしの 0 にするので、それもやり直す。`communicate` の poll・`waitpid`・
+  読み書きもやり直す (読み書きは `SA_RESTART` で再開される)。
+  限界 (Linux と違うところ): (1) 待ちや記述子を始める前にプロセスへ送られ、別のスレッドに保留のシグナルは見えない (呼んだスレッドのものだけを見る)。
+  XNU の `sigpending` が呼んだスレッドのものしか見せないため。(2) 開始時の報告を読んだ後に届いた、それより前の送信の報告は、もう一度の読みに
+  なる (Linux では 2 つが 1 つにまとまる。2 つ目の読みは、1 つ目が取った後なので取るものがない。報告は減らないし、止まらない)。(3) 見張りが始まる前に送られた、既定で無視するシグナルは XNU が捨てている。
+  (4) 読みの取りは、別のスレッドへ `raise`・`pthread_kill` で送られて保留のもの (kqueue は報告しない) も消す。たとえばスレッド B が SIGUSR2 を
+  ブロックして `pthread_kill(B, SIGUSR2)` を受けた後に読みが取ると、B の後の `sigwait` はそれを見ない。Linux の読みは呼んだスレッドと
+  プロセスの保留だけを取り、B のものは残る。開始時の報告の読みも送信の報告の読みも同じ (2a-6)。(5) もう `SIG_IGN` でブロックされた
+  SIGCONT は、XNU では保留に残ることがある (取りは `SIG_IGN` のものに触らない)。Linux の読みはそれを取る。ブロックを外すと捨てられるので
+  害はない (2a-6)。
+  前の版の限界 (別のスレッドの `sigwait` が間に取ると読みが止まる、送ったときだけ無視していたものの読みが止まる) は、待たずに取るのでなくなった。
+  専用のシグナルのスレッドで (1) は消せるが、プロセスへのシグナルは XNU がブロックしていない最初のスレッドへ配るので、すべてのスレッドが同じマスクを持つことが要る。ループはこの kqueue の記述子をほかの記述子と同じく読みで待つ。
   違い: kqueue はプロセスへ送られたシグナルだけを報告する (スレッドへの `raise`・`pthread_kill` は報告しない)。子の待ちは `waitpid` のまま
   (`cirka_os_wait`。kqueue は要らない)。
 - macOS のソケット: `MSG_NOSIGNAL` がないので、ランタイムが作るソケットに `SO_NOSIGPIPE` を付け、`cirka_fd_handle` もソケットに付ける

@@ -867,6 +867,7 @@ mod tests {
     /// then reported another counterexample. Here Z3 runs again at the
     /// lowest priority on a CPU kept busy (about 70 times slower than
     /// alone) and must give the same answer.
+    #[cfg(unix)]
     #[test]
     fn z3_answers_do_not_depend_on_load() {
         let Some(s) = Solver::from_env() else {

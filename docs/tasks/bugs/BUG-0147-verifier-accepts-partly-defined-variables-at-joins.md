@@ -1,6 +1,6 @@
 # BUG-0147: MIR の検証器が、合流で一部の経路だけが定義する数 0 の変数を通す
 
-- 状態: todo
+- 状態: done
 - 重大度: major
 - 発見箇所: FEAT-1035 (P2A-VM4) の 1 回目の変更 fb13df3 のレビュー (2026-12-24)
 - 関連: FEAT-1035
@@ -66,11 +66,29 @@ VM の回帰テストは `vm.rs` の `switch_default_into_a_block_with_parameter
 
 ## 修正
 
-- [ ] 回帰テストを追加 (上の MIR と、借りた値の形)
-- [ ] 修正 (合流で定義の集合の共通部分を取り、狭まったらブロックを処理し直す。または集合が違えば誤りにする。
+- [x] 回帰テストを追加 (上の MIR と、借りた値の形)
+- [x] 修正 (合流で定義の集合の共通部分を取り、狭まったらブロックを処理し直す。または集合が違えば誤りにする。
       `switch` の既定の行き先にもブロックの引数を禁じる)
 
 ## メモ
 
 - フロントエンドが下ろす MIR は let の有効範囲に従うので、この形を作らない。手で書いた MIR か、下ろし方の誤りでだけ起こる。
 - VM の回帰テストは `vm.rs` の `tail_call_resets_maybe_undefined_variables`。
+- 修正 (fix/bug-0147):
+  - 合流の入口の状態を、入る経路の定義の集合の共通部分にした。ブロックは逆後順に処理し、状態が狭まったときだけ処理し直す
+    (戻りの辺。普通のループでは狭まらないので 1 回で済む)。所有の数の比較は従来どおり。
+  - 合流で落とした変数を使うと、``use of `x`, which is not defined on every path into block `j` (not on the path from block `skip`)``
+    と、変数・合流のブロック・定義しない経路の前のブロックを示す。
+  - `switch` の既定の行き先にもブロックの引数を禁じた。
+  - テスト: `tests/mir/fail/partly_defined_{join,proj,loop,block_arg}.mir` (期待の stderr は bless で作る)、
+    `crates/cirka-mir/src/tests.rs` の `partly_defined_variables_at_joins`・`fully_defined_variables_at_joins`・
+    `switch_default_targets_have_no_parameters`。
+  - VM の回帰テスト (`vm.rs` の 3 つと `bytecode.rs` の 1 つ) は、検証器が拒むことを確かめてから、これまでどおり実行する
+    (`same_run_rejected`)。VM の `bytecode::maybe_undefined` は多重の防御として残す。
+- CI: bless の実行 51711003116 (cargo 1207/0/8、ハーネス 2621/0/20)。新しい 4 つの期待の stderr と、`branch_mismatch.stderr` の
+  2 つの文の順 (逆後順の処理で、合流の食い違いが先、それが起こすリークが後。文は変わらない) を取り込んだ。
+- レビュー (2026-12-25、独立、読むだけ): 健全で、作業の列は止まり (状態は狭まるだけ)、フロントエンドが下ろす MIR を誤って拒む例は
+  見つからなかった。`case` の選択肢はブロックの引数で合流し、Perceus の辺のブロックと `bounds`・`uniq` の `switch` の行き先は
+  引数を取らない。残した細かい点 (直していない):
+  - `verify.rs` の `switch` を訪れるたびに `f.predecessors()` を計算し直す (前からあった。処理し直しでその回数が増える)。
+  - 診断のための `partial` の表が、辺ごとに写される。

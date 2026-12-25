@@ -12,12 +12,16 @@
 PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。アンワインドは当面 abort。Phase 2C でクロスコンパイルに切り替えた
 (ADR-245): (1) Linux 上でのオブジェクトのクロスコンパイルと CI での確認 (第 1 段、本チケット)、(2) ランタイムの OS 層 (第 2 段、
 本チケット)、(3) Docker でのツールチェーンのクロスビルド (P2C-3)、(4) 遠隔ホストでの実行の確認 (P2C-4)。
+ツールチェーンは Docker でクロスビルドし (cargo-xwin、`+crt-static`)、遠隔ホストには実行ファイルを置く (ADR-252)。
 
 ## 作業内容
 
 - [x] ターゲットの切り替え (`--target=x86_64-pc-windows-msvc`、ターゲットの表、ADR-242)
 - [x] COFF のオブジェクトのクロスコンパイルと CI でのヘッダの確認 (`tests/targets.rs`)
 - [x] Microsoft x64 の `tailcc` の引数のレジスタ (ADR-243)、C の小さな整数の扱い、生成できない機能の診断 (ADR-244)
+- [x] コンパイラ (`cirka`・`achc`) が Windows でビルドでき、`--version`・`check`・`run --interp` が動くように、Unix 専用のコードを整理する (ADR-253、P2C-3)
+- [x] `docker/Dockerfile.windows` (cargo-xwin、`+crt-static`)・`scripts/build-cross.sh`・`scripts/check-cross-artifacts.py` (P2C-3)
+- [x] CI のクロスビルドのジョブ (制御行 `ci-cross`、ADR-254、P2C-3)
 - [ ] リンク (P2C-3 の Docker のツールチェーン)
 - [x] VirtualAlloc・スレッド・コンソール I/O・スタックサイズ (ランタイムの OS 層、第 2 段の 1。動かしての確認は第 2 段の 2)
 - [ ] ソケット・イベントループ・プロセス・シグナル (FEAT-1043)
@@ -66,6 +70,15 @@ PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。ア
   - `tests/core/run/c_ffi.core` は `labs` を `i64` で宣言しているが、Windows の `long` は 32 ビット。オブジェクトには影響しないが、
     リンクして動かすときは `i32` の宣言が要る (`cirka-bindgen` もホストの型の大きさで読む)。
 - `run --interp --target=…` は誤りにした (`--interp` はこの機械で実行するので、ターゲットは無視されていた)。
+
+### P2C-3: クロスビルド (ADR-252〜254)
+
+- ビルドの方法を改めた。Windows ホストにはクロスビルドした `cirka.exe`・`achc.exe` を置く (ホストに clang も Rust も要らない)。理由は [15-gpu-and-remote.md](../../design/15-gpu-and-remote.md) §3.2。
+- `+crt-static` で C ランタイムを静的にリンクし、`VCRUNTIME140.dll` に依存しない。`scripts/check-cross-artifacts.py` が import の表を見て確かめる。
+- `docker/Dockerfile.windows` のランタイムのステージ (`cirka_rt.lib`) は `BUILD_RUNTIME=0` で無効にしてある。P2C-2 の 2 回目の後、`scripts/build-cross.sh windows --runtime` で有効にし、フラグ (`RUNTIME_RUSTFLAGS`) を合わせる。
+- Windows で動かないもの (実行時に「対応していない」と報告する): インタプリタの C 関数の呼び出しと OS 層 (ディレクトリ・作業ディレクトリ・ホスト名・子プロセス、BUG-0165)、`bindgen` の libclang。ネイティブの実行ファイルは、ランタイムの移植と、clang のあるホストでのリンクが要る (ホストに clang がない)。
+- CI の結果 (実行 51682607236): クロスビルドは通り、`cirka.exe`・`achc.exe` は x86-64 のコンソールの PE で、C ランタイムの DLL を import しない。リンクの LNK4099 の警告は `/ignore:4099` で消す。
+- **ランタイムのライブラリは、CI でまだビルドも検査もしない** (`--runtime` を付けない)。P2C-2 の 2 回目 (macOS は 2a、Windows は 2b) でランタイムの移植が入ってから有効にする。
 
 ### 第 2 段の 1: ランタイムの OS 層 (2026-12-25、P2C-2 の 2b-1 回目)
 

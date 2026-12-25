@@ -76,6 +76,10 @@ name = "guide"
 path = "guide.rs"
 
 [[test]]
+name = "cross_build"
+path = "cross_build.rs"
+
+[[test]]
 name = "targets"
 path = "targets.rs"
 

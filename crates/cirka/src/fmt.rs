@@ -632,10 +632,7 @@ pub(crate) fn module_roots(
 fn loader<'w>(w: Option<&'w Workspace>, roots: &[PathBuf], own: usize) -> Box<dyn Loader + 'w> {
     let inner: Box<dyn Loader + 'w> = match w {
         Some(w) => Box::new(w.loader(crate::lib_roots(), Syntax::Legacy)),
-        None => Box::new(FsLoader {
-            roots: roots.to_vec(),
-            own_roots: own,
-        }),
+        None => Box::new(FsLoader::new(roots.to_vec(), own)),
     };
     Box::new(Imports(inner))
 }
@@ -676,6 +673,10 @@ impl Loader for Imports<'_> {
 
     fn not_found_hint(&self, path: &[String]) -> Option<String> {
         self.0.not_found_hint(path)
+    }
+
+    fn key(&self, sm: &SourceMap, file: FileId) -> Option<PathBuf> {
+        self.0.key(sm, file)
     }
 }
 
@@ -723,6 +724,7 @@ pub(crate) fn check_writable(path: &Path) -> std::io::Result<()> {
 /// of the file (so that the text is never readable by more than the file
 /// was), renamed over it. A read-only file is not replaced.
 pub(crate) fn write_at_once(path: &Path, text: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let target = std::fs::canonicalize(path)?;
     check_writable(&target)?;
@@ -734,11 +736,11 @@ pub(crate) fn write_at_once(path: &Path, text: &str) -> std::io::Result<()> {
         .unwrap_or_default();
     let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     let written = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(permissions.mode() & 0o777)
-            .open(&tmp)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(permissions.mode() & 0o777);
+        let mut f = options.open(&tmp)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
         // The mode given to `open` is cut by the umask: set it exactly.
@@ -790,6 +792,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn walks_directories_for_cirka_files() {
         let dir = std::env::temp_dir().join(format!("cirka-fmt-walk-{}", std::process::id()));
@@ -819,6 +822,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn writes_a_file_at_once_with_its_permissions() {
         use std::os::unix::fs::PermissionsExt;
@@ -843,6 +847,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_read_only_file_is_not_replaced() {
         use std::os::unix::fs::PermissionsExt;
@@ -863,6 +868,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn check_writable_refuses_a_read_only_file() {
         use std::os::unix::fs::PermissionsExt;

@@ -314,6 +314,7 @@ pub unsafe extern "C" fn cirka_fd_write(fd: i64, data: Obj) -> i64 {
 /// Closes `fd`: 0, or `-errno`.
 #[unsafe(no_mangle)]
 pub extern "C" fn cirka_fd_close(fd: i64) -> i64 {
+    sys::fd_closing(fd as i32);
     // SAFETY: closing a descriptor has no memory effects.
     let r = unsafe { sys::close(fd as i32) };
     if r < 0 { -i64::from(errno()) } else { 0 }

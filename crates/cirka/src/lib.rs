@@ -29,7 +29,9 @@ pub const DUMPS: &[&str] = &["rn", "tt"];
 
 /// Directory of the CirkaLang libraries: `CIRKA_LIB_DIR`, else
 /// `../lib/cirkalang` next to the executable's directory (installed
-/// layout), else the repository's `lib/cirkalang`.
+/// layout), else the repository's `lib/cirkalang` (the source tree the
+/// compiler was built from, else the checkout it runs in or from: the
+/// executable's or the current directory's ancestors).
 pub fn lib_dir() -> PathBuf {
     if let Ok(d) = std::env::var("CIRKA_LIB_DIR")
         && !d.is_empty()
@@ -40,11 +42,20 @@ pub fn lib_dir() -> PathBuf {
         && let Some(bin) = exe.parent()
     {
         let cand = bin.join("../lib/cirkalang");
-        if cand.join("core/Prelude.cirka").exists() {
+        if cirka_diagnostics::exact_case::ExactCase::new()
+            .find(&cand, &["core", "Prelude.cirka"])
+            .is_some()
+        {
             return cand;
         }
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirkalang")
+    let built = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirkalang");
+    if built.join("core/Prelude.cirka").exists() {
+        return built;
+    }
+    // Not built here (a cross build): the libraries of the checkout the
+    // compiler runs in or from.
+    cirka_driver::config::dir_in_checkout("lib/cirkalang", "core/Prelude.cirka").unwrap_or(built)
 }
 
 /// Source roots of the libraries.
@@ -200,7 +211,7 @@ pub fn compile_with_library_dirs(
         roots.extend(libs.iter().cloned());
         let own_roots = roots.len();
         roots.extend(lib_roots());
-        let mut loader = cirkalang_resolve::FsLoader { roots, own_roots };
+        let mut loader = cirkalang_resolve::FsLoader::new(roots, own_roots);
         let rp = timed(opts, "parse and resolve", || {
             cirkalang_resolve::resolve_main(sm, main_file, &mut loader, &ropts)
         })?;

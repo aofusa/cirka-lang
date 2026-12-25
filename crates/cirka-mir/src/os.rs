@@ -27,7 +27,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 const ESRCH: i64 = 3;
 const EIO: i32 = 5;
 const ECHILD: i64 = 10;
+/// `EAGAIN` of the host's C library (Linux 11, macOS 35).
+#[cfg(not(target_os = "macos"))]
 const EAGAIN: i64 = 11;
+#[cfg(target_os = "macos")]
+const EAGAIN: i64 = 35;
 const ENOTDIR: i64 = 20;
 const EINVAL: i64 = 22;
 
@@ -386,11 +390,18 @@ impl Interp<'_> {
     /// `cirka_os_hostname`: the host name (the kernel's, as
     /// gethostname(2) gives it), with `errno` 0; empty with `errno` set.
     fn hostname(&mut self) -> R<Val> {
-        let b = match std::fs::read("/proc/sys/kernel/hostname") {
-            Ok(mut b) => {
-                if b.last() == Some(&b'\n') {
-                    b.pop();
-                }
+        // Linux: the kernel's file; macOS has no /proc: `gethostname`.
+        #[cfg(not(target_os = "macos"))]
+        let name = std::fs::read("/proc/sys/kernel/hostname").map(|mut b| {
+            if b.last() == Some(&b'\n') {
+                b.pop();
+            }
+            b
+        });
+        #[cfg(target_os = "macos")]
+        let name = crate::ffi::hostname();
+        let b = match name {
+            Ok(b) => {
                 self.errno = 0;
                 b
             }
@@ -666,11 +677,13 @@ impl Interp<'_> {
     fn kill(&mut self, pid: i64, sig: i64) -> R<Val> {
         // C's `pid_t` is 32 bits: the native runtime passes `pid as c_int`,
         // so the guard looks at what `kill` would see. On Linux a thread
-        // id of this process names the whole process too.
+        // id of this process names the whole process too (macOS thread ids
+        // are not process ids, and it has no /proc).
         let p = pid as i32;
         if p <= 0
             || i64::from(p) == i64::from(std::process::id())
-            || std::path::Path::new(&format!("/proc/self/task/{p}")).exists()
+            || (cfg!(target_os = "linux")
+                && std::path::Path::new(&format!("/proc/self/task/{p}")).exists())
         {
             return Err(self.unsupported(
                 "cirka_os_kill",

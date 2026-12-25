@@ -102,6 +102,7 @@ struct Stamp {
     ino: u64,
 }
 
+#[cfg(unix)]
 fn stamp(m: &std::fs::Metadata) -> Stamp {
     use std::os::unix::fs::MetadataExt;
     Stamp {
@@ -109,6 +110,25 @@ fn stamp(m: &std::fs::Metadata) -> Stamp {
         mtime: (m.mtime(), m.mtime_nsec()),
         mode: m.mode(),
         ino: m.ino(),
+    }
+}
+
+/// Without mode bits and inodes: the read-only attribute stands for the
+/// mode, and the inode is 0.
+#[cfg(not(unix))]
+fn stamp(m: &std::fs::Metadata) -> Stamp {
+    let mtime = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or((0, 0), |d| {
+            (d.as_secs() as i64, i64::from(d.subsec_nanos()))
+        });
+    Stamp {
+        len: m.len(),
+        mtime,
+        mode: u32::from(m.permissions().readonly()),
+        ino: 0,
     }
 }
 
@@ -325,6 +345,7 @@ fn utf8_paths(file: &Path, roots: &[PathBuf]) -> bool {
 /// modification time, mode and inode: installing, replacing or removing
 /// it is a miss. `None`: none is found (or `CIRKA_Z3` is empty).
 fn solver_identity() -> Option<(PathBuf, Stamp)> {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     // Read as `Solver::from_env` reads it: a value that is not UTF-8
     // counts as unset.
@@ -339,12 +360,21 @@ fn solver_identity() -> Option<(PathBuf, Stamp)> {
         program
     } else {
         let dirs = std::env::var_os("PATH")?;
+        #[cfg(unix)]
+        let runnable = |m: &std::fs::Metadata| m.permissions().mode() & 0o111 != 0;
+        // No mode bits: a file named `z3.exe` is the solver.
+        #[cfg(not(unix))]
+        let runnable = |_: &std::fs::Metadata| true;
         std::env::split_paths(&dirs)
             .map(|d| d.join(&program))
-            .find(|p| {
-                std::fs::metadata(p)
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            })?
+            .map(|p| {
+                if cfg!(windows) && p.extension().is_none() {
+                    p.with_extension("exe")
+                } else {
+                    p
+                }
+            })
+            .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && runnable(&m)))?
     };
     let m = std::fs::metadata(&path).ok()?;
     Some((path, stamp(&m)))
@@ -473,7 +503,7 @@ fn listing(spec: &FrontendSpec, file: &Path, limit: usize) -> Option<Listing> {
     Some(out)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::ffi::OsStrExt;

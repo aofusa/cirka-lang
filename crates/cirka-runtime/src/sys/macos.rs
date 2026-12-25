@@ -724,20 +724,28 @@ fn pending_of(set: &sigset_t) -> Option<c_int> {
 /// Takes one signal of `set` with `sigwait`: the signal, or `-1` with
 /// `errno`. XNU's `sigwait` takes a signal of `set` pending on any thread
 /// of the process (`__sigwait` in bsd/kern/kern_sig.c scans `p_uthlist`),
-/// and waits only if none is.
+/// and waits only if none is. A handler that ran meanwhile (the no-op one
+/// of [`watch_ignored`] on a thread that does not block the signal, for
+/// one) ends the wait with EINTR, which Darwin's `sigwait` turns into 0
+/// with no signal: the wait is made again (round 2a-5).
 ///
 /// # Safety
 /// The signals of `set` blocked in the calling thread.
 pub unsafe fn sigwait_one(set: &sigset_t) -> c_int {
-    let mut sig: c_int = 0;
-    // SAFETY: valid pointers.
-    let r = unsafe { sigwait(set, &mut sig) };
-    if r != 0 {
-        // SAFETY: this thread's errno.
-        unsafe { *errno_location() = r };
-        return -1;
+    loop {
+        let mut sig: c_int = 0;
+        // SAFETY: valid pointers.
+        let r = unsafe { sigwait(set, &mut sig) };
+        if r == 4 || (r == 0 && sig == 0) {
+            continue; // EINTR
+        }
+        if r != 0 {
+            // SAFETY: this thread's errno.
+            unsafe { *errno_location() = r };
+            return -1;
+        }
+        return sig;
     }
-    sig
 }
 
 /// Darwin's signals whose default action is to ignore them (`sigprop` of
@@ -745,40 +753,229 @@ pub unsafe fn sigwait_one(set: &sigset_t) -> c_int {
 /// which XNU keeps pending).
 const DEFAULT_IGNORED: u32 = (1 << 15) | (1 << 19) | (1 << 22) | (1 << 27) | (1 << 28);
 
-/// Whether XNU discards `sig` when it is sent, instead of keeping it
-/// pending: its action is `SIG_IGN`, or `SIG_DFL` for a signal ignored by
-/// default (`p_sigignore`). `EVFILT_SIGNAL` reports it all the same.
-fn discarded(sig: c_int) -> bool {
-    // SAFETY: `old` is written by sigaction; no action is set.
-    let handler = unsafe {
-        let mut old: sigaction_t = core::mem::zeroed();
-        if super::sigaction(sig, core::ptr::null(), &mut old) < 0 {
-            return false;
-        }
-        old.sa_sigaction
-    };
-    handler == 1
-        || (handler == 0 && (1..32).contains(&sig) && DEFAULT_IGNORED & (1 << (sig - 1)) != 0)
+/// `SA_RESTART` (`sys/signal.h`).
+const SA_RESTART: c_int = 0x0002;
+
+/// Serializes the runtime's changes of signal actions: [`take_reported`],
+/// the watches of [`watch_ignored`] and [`set_signal_action`].
+static ACTIONS: crate::sync::SpinLock = crate::sync::SpinLock::new();
+
+/// Holds [`ACTIONS`] for a test that forks while other threads run, so
+/// that the child does not find it held by a thread it lacks (FEAT-0053).
+#[cfg(test)]
+pub fn lock_signal_actions() -> crate::sync::SpinGuard<'static> {
+    ACTIONS.lock()
 }
 
-/// Takes the pending instance of `sig`, which a kqueue reported as sent to
-/// the process (`EVFILT_SIGNAL`), so that it does not act once unblocked,
-/// as a read of Linux's signal descriptor takes it: with `sigwait` on
-/// `{sig}`, which finds it on whichever thread holds it, unless XNU
-/// discarded it ([`discarded`]). The decision never rests on `sigpending`
-/// (BUG-0181, ADR-273). It waits only if another thread took the signal in
-/// between, which only another waiter for it does (05-runtime.md §12).
+/// Per signal, the number of watches of a signal of [`DEFAULT_IGNORED`]
+/// ([`watch_ignored`]).
+static KEEP_COUNT: [core::sync::atomic::AtomicU32; 32] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; 32];
+
+/// The signals whose `SIG_DFL` [`keep_pending`] stands in for.
+static KEEP_INSTALLED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The no-op handler that stands in for `SIG_DFL` of a watched signal
+/// ignored by default: XNU discards such a signal when it is sent, even
+/// while it is blocked (`p_sigignore`), where Linux keeps a blocked one
+/// pending. It runs on a thread that does not block the signal (one made
+/// before the watch, for one), and then does nothing; a wait it ends with
+/// EINTR is made again (round 2a-5).
+extern "C" fn keep_pending(_sig: c_int) {}
+
+/// Starts a watch of the signals of `set`, so that XNU keeps those ignored
+/// by default pending, as Linux keeps them while they are blocked: the
+/// first watch of one whose action is `SIG_DFL` installs [`keep_pending`]
+/// (`SA_RESTART`) (05-runtime.md §12, ADR-276). Returns the signals it
+/// counted, for [`unwatch_ignored`].
+fn watch_ignored(set: &sigset_t) -> u32 {
+    use core::sync::atomic::Ordering::Relaxed;
+    let mask = set.bits & DEFAULT_IGNORED;
+    if mask == 0 {
+        return 0;
+    }
+    let _g = ACTIONS.lock();
+    for sig in 1..32 {
+        let bit = 1u32 << (sig - 1);
+        if mask & bit == 0 || KEEP_COUNT[sig as usize].fetch_add(1, Relaxed) != 0 {
+            continue;
+        }
+        // SAFETY: `old` is written by sigaction; the action installed is a
+        // handler that does nothing.
+        unsafe {
+            let mut old: sigaction_t = core::mem::zeroed();
+            if super::sigaction(sig, core::ptr::null(), &mut old) == 0 && old.sa_sigaction == 0 {
+                let act = sigaction_t::new(keep_pending as *const () as usize, SA_RESTART);
+                if super::sigaction(sig, &act, core::ptr::null_mut()) == 0 {
+                    KEEP_INSTALLED.fetch_or(bit, Relaxed);
+                }
+            }
+        }
+    }
+    mask
+}
+
+/// `cirka_os_signal_action` on macOS: sets the action of `sig` to
+/// `handler` (`SIG_DFL` 0 or `SIG_IGN` 1) under the lock of the runtime's
+/// changes of actions ([`ACTIONS`]), so that a take ([`take_reported`])
+/// cannot put the old action back over the new one. `SIG_DFL` of a
+/// watched signal ignored by default installs [`keep_pending`] in its
+/// place, as the watch did ([`watch_ignored`]), and the last watch puts
+/// `SIG_DFL` back. 0, or `-1` with `errno`.
+///
+/// # Safety
+/// `handler` must be `SIG_DFL` or `SIG_IGN`.
+pub unsafe fn set_signal_action(sig: c_int, handler: usize) -> c_int {
+    use core::sync::atomic::Ordering::Relaxed;
+    let _g = ACTIONS.lock();
+    let bit = if (1..32).contains(&sig) {
+        1u32 << (sig - 1)
+    } else {
+        0
+    };
+    let keep =
+        handler == 0 && bit & DEFAULT_IGNORED != 0 && KEEP_COUNT[sig as usize].load(Relaxed) != 0;
+    let act = if keep {
+        sigaction_t::new(keep_pending as *const () as usize, SA_RESTART)
+    } else {
+        sigaction_t::new(handler, 0)
+    };
+    // SAFETY: guaranteed by the caller.
+    let r = unsafe { super::sigaction(sig, &act, core::ptr::null_mut()) };
+    if r == 0 && bit != 0 {
+        if keep {
+            KEEP_INSTALLED.fetch_or(bit, Relaxed);
+        } else {
+            KEEP_INSTALLED.fetch_and(!bit, Relaxed);
+        }
+    }
+    r
+}
+
+/// Ends the watches that [`watch_ignored`] returned `mask` for: the last
+/// watch of a signal puts `SIG_DFL` back where [`keep_pending`] still
+/// stands in for it.
+fn unwatch_ignored(mask: u32) {
+    use core::sync::atomic::Ordering::Relaxed;
+    if mask == 0 {
+        return;
+    }
+    let _g = ACTIONS.lock();
+    for sig in 1..32 {
+        let bit = 1u32 << (sig - 1);
+        if mask & bit == 0 || KEEP_COUNT[sig as usize].fetch_sub(1, Relaxed) != 1 {
+            continue;
+        }
+        if KEEP_INSTALLED.fetch_and(!bit, Relaxed) & bit == 0 {
+            continue;
+        }
+        // SAFETY: `old` is written by sigaction; `SIG_DFL` is put back only
+        // over the runtime's own handler.
+        unsafe {
+            let mut old: sigaction_t = core::mem::zeroed();
+            if super::sigaction(sig, core::ptr::null(), &mut old) == 0
+                && old.sa_sigaction == keep_pending as *const () as usize
+            {
+                let dfl = sigaction_t::new(0, 0);
+                super::sigaction(sig, &dfl, core::ptr::null_mut());
+            }
+        }
+    }
+}
+
+/// The signal descriptors ([`signalfd`]) that watch a signal ignored by
+/// default: the kqueue in the high half, the signals of
+/// [`watch_ignored`] in the low half; 0 is a free entry. [`fd_closing`]
+/// ends their watches.
+static WATCHING_FDS: [core::sync::atomic::AtomicU64; 64] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 64];
+
+/// Records that the signal descriptor `kq` holds the watches `mask`. With
+/// no free entry the watches are kept for good (the no-op handler stays).
+fn remember_watches(kq: c_int, mask: u32) {
+    use core::sync::atomic::Ordering::AcqRel;
+    if mask == 0 {
+        return;
+    }
+    let word = ((kq as u64) << 32) | u64::from(mask);
+    for e in &WATCHING_FDS {
+        if e.compare_exchange(0, word, AcqRel, core::sync::atomic::Ordering::Relaxed)
+            .is_ok()
+        {
+            return;
+        }
+    }
+}
+
+/// Called before the runtime closes the descriptor `fd` (`net.rs`): when it
+/// is a signal descriptor that watches signals ignored by default, their
+/// watches end ([`unwatch_ignored`]).
+pub fn fd_closing(fd: c_int) {
+    use core::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
+    if fd < 0 {
+        return;
+    }
+    for e in &WATCHING_FDS {
+        let w = e.load(Acquire);
+        if w != 0 && (w >> 32) as c_int == fd && e.compare_exchange(w, 0, AcqRel, Relaxed).is_ok() {
+            unwatch_ignored(w as u32);
+            return;
+        }
+    }
+}
+
+/// `SA_NOCLDSTOP` and `SA_NOCLDWAIT` (`sys/signal.h`): the flags of an
+/// action that XNU reads for `SIGCHLD` only.
+const SA_NOCLDSTOP: c_int = 0x0008;
+const SA_NOCLDWAIT: c_int = 0x0020;
+
+/// The signals that [`take_reported`] takes with `SIG_DFL` rather than
+/// `SIG_IGN`: those whose default action is to ignore them
+/// ([`DEFAULT_IGNORED`]), and SIGCONT. For them `SIG_DFL` discards the
+/// pending instances too (`sigprop` `SA_IGNORE`), and kills nothing.
+/// `SIG_IGN` on SIGCHLD would set `P_NOCLDWAIT` (`setsigvec`), and a child
+/// that ends meanwhile would be reaped by the system (`kern_exit.c`): its
+/// `waitpid` would fail with ECHILD (round 2a-5, ADR-276).
+const TAKE_WITH_DFL: u32 = DEFAULT_IGNORED | (1 << 18);
+
+/// Takes the pending instances of `sig`, which a kqueue reported as sent to
+/// the process (`EVFILT_SIGNAL`), so that they do not act once unblocked,
+/// as a read of Linux's signal descriptor takes its pending signal. XNU
+/// discards the pending instances of a signal, on every thread, when its
+/// action becomes one that ignores it (`setsigvec` and `clear_procsiglist`
+/// in bsd/kern/kern_sig.c, as POSIX asks), so the action is set to one and
+/// put back at once: `SIG_DFL` for the signals of [`TAKE_WITH_DFL`],
+/// `SIG_IGN` for the others, which `SIG_DFL` would let kill the process.
+/// The `SIGCHLD` flags stay as they were, so that `P_NOCLDWAIT` does not
+/// change. A signal whose action is already `SIG_IGN` has no pending
+/// instance, and is left alone. It never waits, and needs no `sigpending`,
+/// which shows only the calling thread's signals (BUG-0181, ADR-276). A
+/// signal sent in between is discarded and reported by the kqueue, as if
+/// it were sent before the take.
 ///
 /// # Safety
 /// `sig` blocked in the calling thread.
 unsafe fn take_reported(sig: c_int) {
-    if discarded(sig) {
+    if !(1..32).contains(&sig) {
         return;
     }
-    let mut one = sigset_t::EMPTY;
-    one.add(sig);
-    // SAFETY: guaranteed by the caller.
-    unsafe { sigwait_one(&one) };
+    let handler = if TAKE_WITH_DFL & (1u32 << (sig - 1)) != 0 {
+        0
+    } else {
+        1
+    };
+    let _g = ACTIONS.lock();
+    // SAFETY: `old` is written by sigaction and put back as it was.
+    unsafe {
+        let mut old: sigaction_t = core::mem::zeroed();
+        if super::sigaction(sig, core::ptr::null(), &mut old) != 0 || old.sa_sigaction == 1 {
+            return;
+        }
+        let tmp = sigaction_t::new(handler, old.sa_flags & (SA_NOCLDSTOP | SA_NOCLDWAIT));
+        if super::sigaction(sig, &tmp, core::ptr::null_mut()) == 0 {
+            super::sigaction(sig, &old, core::ptr::null_mut());
+        }
+    }
 }
 
 /// Nanoseconds of the monotonic clock.
@@ -836,7 +1033,9 @@ pub unsafe fn signal_kqueue(set: &sigset_t) -> c_int {
 /// With a time limit, a kqueue reports the signals of `set` sent from
 /// before the first look at the calling thread's pending ones; a reported
 /// signal is taken with [`take_reported`]. No wait without a time limit
-/// stands in for one with it (ADR-269, ADR-273).
+/// stands in for one with it (ADR-269, ADR-273). While it waits, the
+/// signals of `set` ignored by default stay pending ([`watch_ignored`]):
+/// a plain `sigwait` would never see them otherwise.
 ///
 /// # Safety
 /// Valid pointers; the signals of `set` blocked in the calling thread.
@@ -848,11 +1047,15 @@ pub unsafe fn sigtimedwait(
     // SAFETY: guaranteed by the caller.
     unsafe {
         let set = &*set;
+        let watched = watch_ignored(set);
         let sig = if timeout.is_null() {
             sigwait_one(set)
         } else {
             timed_wait(set, &*timeout)
         };
+        let e = *errno_location();
+        unwatch_ignored(watched);
+        *errno_location() = e;
         if sig > 0 && !info.is_null() {
             (*info).si_signo = sig;
         }
@@ -929,10 +1132,16 @@ const PENDING_IDENT: usize = 0x5100;
 /// Linux's `signalfd` for what the runtime asks of it (`os.rs`): a kqueue
 /// that reports the signals of `mask` sent to the process
 /// ([`signal_kqueue`]), read with [`signalfd_read`]. The signals stay
-/// blocked, as with Linux's. A signal already pending on the calling thread
-/// when it starts is reported by a one-shot `EVFILT_USER` event of the
-/// kqueue: no signal is sent again, which could leave a second instance
-/// pending on another thread (review item E). The descriptor, or `-1` with
+/// blocked, as with Linux's, and those ignored by default stay pending
+/// until the descriptor is closed ([`watch_ignored`], [`fd_closing`]).
+///
+/// A signal already pending on the calling thread when it starts is taken
+/// at once ([`take_reported`]) and reported by a one-shot `EVFILT_USER`
+/// event of the kqueue: no signal is sent again, which could leave a
+/// second instance pending on another thread (review item E). The kqueue
+/// is made before the look at the pending signals, so that a signal sent
+/// in between is not lost: it is reported twice then, and the read drops
+/// the second report ([`signalfd_read`]). The descriptor, or `-1` with
 /// `errno`.
 ///
 /// # Safety
@@ -941,18 +1150,23 @@ pub unsafe fn signalfd(_fd: c_int, mask: *const sigset_t, _flags: c_int) -> c_in
     // SAFETY: guaranteed by the caller; the new kqueue is ours.
     unsafe {
         let set = &*mask;
+        let watched = watch_ignored(set);
+        let kq = signal_kqueue(set);
+        if kq < 0 {
+            let e = *errno_location();
+            unwatch_ignored(watched);
+            *errno_location() = e;
+            return -1;
+        }
         let mut pending = sigset_t::EMPTY;
         if sigpending(&mut pending) < 0 {
             pending = sigset_t::EMPTY;
-        }
-        let kq = signal_kqueue(set);
-        if kq < 0 {
-            return -1;
         }
         let mut ch = [kevent_t::EMPTY; 31];
         let mut n = 0;
         for sig in 1..32 {
             if set.contains(sig) && pending.contains(sig) {
+                take_reported(sig);
                 ch[n] = kevent_t::new(
                     PENDING_IDENT + sig as usize,
                     EVFILT_USER,
@@ -967,18 +1181,24 @@ pub unsafe fn signalfd(_fd: c_int, mask: *const sigset_t, _flags: c_int) -> c_in
         if n > 0 {
             kevent_apply(kq, &mut ch[..n], &mut out[..n]);
         }
+        remember_watches(kq, watched);
         kq
     }
 }
 
 /// Takes one signal that the kqueue `kq` of [`signalfd`] reported, without
 /// waiting: the signal, or `-1` with `errno` (`EAGAIN` when there is
-/// none). Its pending instance is taken too ([`take_reported`]), as a read
-/// of Linux's descriptor takes it. Two sends of the same signal before a
-/// read are one, as on Linux. A signal pending at the start and sent again
-/// before the first read gives two events for one instance: the other one
-/// is dropped (its knote is deleted, and the signal's added again), so
-/// that the second read does not wait.
+/// none). Every read takes the signal's pending instances
+/// ([`take_reported`]), as a read of Linux's descriptor takes its pending
+/// signal: also the read of the report of a signal pending at the start,
+/// which [`signalfd`] took then, since a send after the start may have
+/// left another instance pending (round 2a-5). Sends of a signal before a
+/// read are one report, as on Linux (`EV_CLEAR`). The signal's
+/// `EVFILT_SIGNAL` knote is never removed, so no later send loses its
+/// report. The read of a send drops the unread report of the same signal
+/// pending at the start, which it accounts for: on Linux that pending
+/// signal and the sends before the read are one. Read in the other order,
+/// the two are two reads, where Linux has one (ADR-276).
 ///
 /// # Safety
 /// `kq` must be a kqueue of [`signalfd`].
@@ -1007,18 +1227,17 @@ pub unsafe fn signalfd_read(kq: c_int) -> c_int {
             return -1;
         }
         take_reported(sig);
-        let user = kevent_t::new(PENDING_IDENT + sig as usize, EVFILT_USER, EV_DELETE, 0, 0);
-        let mut ch = if ev.filter == EVFILT_USER {
-            [
-                kevent_t::new(sig as usize, EVFILT_SIGNAL, EV_DELETE, 0, 0),
-                kevent_t::new(sig as usize, EVFILT_SIGNAL, EV_ADD | EV_CLEAR, 0, 0),
-            ]
-        } else {
-            [user, user]
-        };
-        let mut out = [kevent_t::EMPTY; 2];
-        let k = if ev.filter == EVFILT_USER { 2 } else { 1 };
-        kevent_apply(kq, &mut ch[..k], &mut out[..k]);
+        if ev.filter == EVFILT_SIGNAL {
+            let mut ch = [kevent_t::new(
+                PENDING_IDENT + sig as usize,
+                EVFILT_USER,
+                EV_DELETE,
+                0,
+                0,
+            )];
+            let mut out = [kevent_t::EMPTY; 1];
+            kevent_apply(kq, &mut ch, &mut out);
+        }
         sig
     }
 }

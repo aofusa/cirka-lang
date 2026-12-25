@@ -12,6 +12,7 @@
 Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの POSIX 移植 (kqueue)。Phase 2C でクロスコンパイルに切り替えた
 (ADR-245): (1) Linux 上でのオブジェクトのクロスコンパイルと CI での確認 (第 1 段、本チケット)、(2) ランタイムの OS 層 (第 2 段、
 本チケット)、(3) Docker でのツールチェーンのクロスビルド (P2C-3)、(4) 遠隔ホストでの実行の確認 (P2C-4)。
+ツールチェーンは Docker でクロスビルドし (cargo-zigbuild、universal2)、遠隔ホストには実行ファイルを置く (ADR-252)。
 
 ## 作業内容
 
@@ -26,8 +27,11 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
 - [x] CI で macOS の 2 つのターゲット向けにランタイムをコンパイル (clippy・release・debug、`scripts/ci.sh runtime-targets`)
 - [x] kqueue のバックエンド (イベントループの登録・再武装・待ち・スレッド間の起こし。`EVFILT_USER`、`EV_CLEAR`。`poller.rs`、ADR-270)
 - [x] signalfd の代わり (`EVFILT_SIGNAL`)、時間の限りのある `sigtimedwait` (ADR-269)。子の待ちは `waitpid` のままで足りる
-- [ ] macOS での単体テストの全体 (evloop・net・os のテストは macOS でも動かす。exception と tests.rs の生の I/O・`copy_bytes` は Linux だけ。Mac での結果待ち)
-- [ ] Docker でのツールチェーンのクロスビルドとリンク (P2C-3)
+- [x] macOS での単体テストの全体 (evloop・net・os のテストは macOS でも動かす。exception と tests.rs の生の I/O・`copy_bytes` は Linux だけ)。Mac での確認 5 (2026-12-25、2a-5 回目の時点) で 110 通過・0 失敗・1 無視
+- [x] コンパイラ (`cirka`・`achc`) が macOS (x86_64・arm64) でビルドでき、`--version`・`check`・`run --interp` が動くように、Unix 専用のコードを整理する (ADR-253、P2C-3)
+- [x] `docker/Dockerfile.macos` (cargo-zigbuild、universal2)・`scripts/build-cross.sh`・`scripts/check-cross-artifacts.py` (P2C-3)
+- [x] CI のクロスビルドのジョブ (制御行 `ci-cross`、ADR-254、P2C-3)
+- [ ] Docker でのランタイム (`libcirka_rt.a`) のビルド (`docker/Dockerfile.macos` の `BUILD_RUNTIME`、`scripts/build-cross.sh macos --runtime`)
 - [ ] 遠隔でのテスト実行 (P2C-4)
 
 ## 受け入れ条件
@@ -73,6 +77,15 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
 - 掃引は、aarch64-apple-darwin でデバッグのランタイムとアンワインドのモード (`--runtime=debug --unwind`) の IR もオブジェクトにする。
 - `Unsupported` の診断は、プログラムの誤りではなくこのターゲットでのコード生成の制限だと明記する (MIR には位置がない)。
   `addr` (アドレスだけ) の `extern` は、集成体の署名でも拒まない (呼び出しを作らない)。
+
+### P2C-3: クロスビルド (ADR-252〜254)
+
+- ビルドの方法を改めた。macOS ホストでネイティブにビルドせず、Docker で cargo-zigbuild を使って universal2 の `cirka`・`achc` を作る。ホストには実行ファイルと、`scripts/remote.sh` が同期した `lib/` を置く。理由と代わりの手段は [15-gpu-and-remote.md](../../design/15-gpu-and-remote.md) §3.2。
+- `docker/Dockerfile.macos` のランタイムのステージ (`libcirka_rt.a`) は `BUILD_RUNTIME=0` で無効にしてある。P2C-2 の 2 回目 (ランタイムの移植) の後、`scripts/build-cross.sh macos --runtime` で有効にし、フラグ (`RUNTIME_RUSTFLAGS`) を `scripts/build-runtime.sh` に合わせる。
+- 標準ライブラリの場所は、ビルドしたソースの場所がなければ、実行ファイルと現在のディレクトリの祖先から `lib/cirkalang`・`lib/cirka-base` を探す (`cirka_driver::config::dir_in_checkout`)。`CIRKA_LIB_DIR`・`ACHC_LIB_DIR` で指定もできる。
+- macOS で動かないもの: arm64 のインタプリタの C 関数の呼び出し (BUG-0166)。インタプリタの OS 層は macOS の値に直したが、動かして確かめていない部分が残る (BUG-0169)。ランタイムの移植が終わるまで、ネイティブの実行ファイル (`run`・`build`) も動かない。
+- CI の結果 (実行 51682607236): クロスビルドは通り、`cirka`・`achc` は fat の Mach-O (arm64・x86_64)。arm64 のスライスは Zig のリンカが ad hoc に署名する。`scripts/check-cross-artifacts.py` は arm64 のスライスの `LC_CODE_SIGNATURE` を要求する。
+- **ランタイムのライブラリは、CI でまだビルドも検査もしない** (`--runtime` を付けない)。P2C-2 の 2 回目 (macOS は 2a、Windows は 2b) でランタイムの移植が入ってから有効にする。
 
 ### 第 2 段 (2026-12-25、P2C-2 の 2a 回目): プラットフォーム層と macOS の核
 
@@ -135,3 +148,55 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
   dev_null_is_refused_or_ready_at_once}`、`os::tests::{a_signal_sent_to_the_process_reaches_a_waiting_thread,
   a_signal_pending_at_the_start_is_read_once, a_closed_standard_stream_is_not_inherited, signals_waited_for_and_read_from_a_descriptor}`、
   `tls::tests::errno_reads_back_what_was_set`、実行テストの v002/std_stdin・v002/vec・v005/net_tcp・v007/net_recv_empty・v006/libm_link。
+
+### 第 4 段 (2026-12-25、P2C-2 の 2a-4 回目): 追いのレビューと Mac での 3 回目の実行の修正
+
+- libm_link (BUG-0182): 12 桁に丸めると glibc の `3.0000000000000004` と compiler-builtins の写しの `3` が同じに出て、BUG-0028 の
+  回帰を Linux でも見逃した。元の文と Linux の `.stdout` に戻し、CirkaLang の実行テストに OS ごとの期待の出力 `<名前>.<os>.stdout`
+  (`.exitcode`) を加えた (`Case::expect_file`、10-testing.md §1)。`libm_link.macos.stdout` は Apple の `3`。Mac の手順も同じ規則で読む。
+- シグナル (ADR-276、BUG-0181、レビューの小 1・2・4): kqueue を作ってから開始時の保留を見る。報告されたシグナルは動作を一度 `SIG_IGN`
+  にして戻して取る (待たない)。knote は消さない。既定で無視するシグナルは見ている間だけ何もしないハンドラを入れる。
+- errno (ADR-277、BUG-0170、小 3): Darwin の `ENOTSUP` (45) を Linux の 95 に、`EOPNOTSUPP` (102) を 1102 にした。
+- `/dev/null` (BUG-0180): 指示は「Linux の epoll は `/dev/null` を受け付ける」としていたが、Linux の epoll は `EPERM` で断る
+  (テストは前から Linux で `EPERM` を求めて通っている)。Linux に合わせるという決定に従い、kqueue の `EINVAL` を `EPERM` にした。
+  いつも準備済みの見張りにはしていない。
+- データグラム (BUG-0180): ランタイムに `MSG_TRUNC` などの大きさの調べはない。XNU のループバックで遅れて届くと見て、テストが `poll` で待つ。
+- extern_nullable (BUG-0182): `setvbuf` で全バッファにした。
+- 細かい指摘: 標準の流れを閉じるテストは子でだけ閉じる。fork のテストは眠りに頼らない。テストの guard は走っているコールバックを数え、
+  テストの後のコールバックの失敗を次のテストが黙って消さない。`poller.rs` の kqueue の種類の注。
+- Mac で見るテスト: `os::tests::{a_signal_sent_twice_is_read_once_and_again_after_the_read,
+  a_signal_pending_at_the_start_then_sent_is_read_twice, a_watched_signal_ignored_by_default_stays_pending,
+  a_signal_pending_at_the_start_is_read_once, a_signal_sent_to_the_process_reaches_a_waiting_thread,
+  a_closed_standard_stream_is_not_inherited, signals_waited_for_and_read_from_a_descriptor}`、
+  `evloop::tests::dev_null_is_refused_as_by_epoll`、`net::tests::datagrams_and_their_sender`、`sys::darwin_errno::tests`、
+  実行テストの v006/libm_link (`.macos.stdout`) と aCHC の h4/extern_nullable。
+
+### 第 5 段 (2026-12-25、P2C-2 の 2a-5 回目): 追いのレビューのシグナルの指摘
+
+- 大: 取りの一時の `SIG_IGN` で、XNU が SIGCHLD の子を刈り取った (`P_NOCLDWAIT`)。既定で無視するシグナルと SIGCONT は `SIG_DFL` で取る
+  (ADR-276)。SIGCHLD の旗は元のまま。もう `SIG_IGN` のものは触らない。
+- 小: 開始時の `EVFILT_USER` の報告の読みも取る。SIGUSR2 のテストは fork した子で、ブロックして保留のまま読む (前は無視していて、
+  取りが試されていなかった)。別のスレッドに保留のものを読みが取るテストを加えた。
+- 小: 何もしないハンドラで EINTR になる待ち。`sigwait_one` をやり直すようにした (Darwin の `sigwait` は EINTR をシグナルなしの 0 にする)。
+  ほかの待ちは前からやり直していた。`cirka_os_signal_action` は取りと同じ錠で変える。Linux の道は変えていない。
+- Mac で見るテスト: `os::tests::{children_watched_through_sigchld_are_all_waited_for,
+  a_signal_pending_at_the_start_and_sent_again_is_taken_by_the_first_read, a_read_takes_a_signal_pending_on_another_thread,
+  signal_waits_go_on_while_a_handler_runs, signals_waited_for_and_read_from_a_descriptor,
+  a_signal_sent_twice_is_read_once_and_again_after_the_read, a_signal_pending_at_the_start_then_sent_is_read_twice}`。
+
+### 第 6 段 (2026-12-25、P2C-2 の 2a-6 回目): macOS の clippy と追いのレビューの小と細
+
+- clippy: 使っていない `getpid` の宣言を消した (x86_64-apple-darwin の `-D warnings` が dead code で止まった)。ほかに macOS だけの
+  コードで使われない項目はない。
+- 小: fork した子のテストは、ランタイムの錠を持ったまま fork する (`fork_with_runtime_locks`)。順はシグナルの動作の錠 (`ACTIONS`、macOS)、
+  デバッグランタイムの一覧の錠 (`LOCK`、`debug-rt`)、ヒープの錠 (`HEAP_LOCK`)。どれもほかの錠の中では取らないので、決まった順で
+  止まらない。親と子がそれぞれ外す。前はテストの錠を取らないテストのスレッドがヒープの錠を持つ間に fork すると、子が `alarm` まで回った。
+  子が panic したら、その文を記述子 2 に直接書いて `_exit(1)` する (前はハーネスの捕まえた出力と一緒に失われた)。
+  `a_closed_standard_stream_is_not_inherited` と `a_signal_sent_to_the_process_reaches_a_waiting_thread` も同じ fork にした。
+- 小: Linux だけのテスト `a_signal_raised_after_the_start_is_read_on_linux` を戻した (開始の後に `raise` したスレッドへのシグナルを
+  記述子で読む。どのテストも fork した子で `kill` するようになって、これを試すものがなくなっていた)。
+- 小・細: 読みの取りが別のスレッドへの `raise`・`pthread_kill` の保留も消すこと、`SIG_IGN` でブロックされた SIGCONT が XNU で保留に
+  残ることを 05 §12 の限界に書いた。SIGCHLD のテストは読み手のスレッドが休まず読む間に 10 回 32 個の子を終わらせ、`true` と `false` の
+  状態をそれぞれの `waitpid` で見る。`keep_pending` の古い注釈 (「動かない」) を直した。
+- ランタイムの Linux の道は変えていない。変えた Linux のテスト: `children_watched_through_sigchld_are_all_waited_for` (書き直し)、
+  `a_closed_standard_stream_is_not_inherited` と `in_child` を使うテスト (fork の仕方)、`a_signal_raised_after_the_start_is_read_on_linux` (新規)。
