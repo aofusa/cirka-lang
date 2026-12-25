@@ -9,11 +9,23 @@
 #   AR     an archiver (default ar)   OUT  the directory for what is built
 #   RUNTIME  release or debug (default debug: the leak check needs it)
 set -eu
+# The script runs in its own directory, so what the caller gave as a relative
+# path is made absolute first. A bare command name (clang) stays for PATH.
+abs_cmd() {
+    case $1 in
+    /*) printf '%s\n' "$1" ;;
+    */*) printf '%s\n' "$PWD/$1" ;;
+    *) printf '%s\n' "$1" ;;
+    esac
+}
 : "${CIRKA:?set CIRKA}" "${CC:?set CC}" "${OUT:?set OUT}"
 AR=${AR:-ar}
 RUNTIME=${RUNTIME:-debug}
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
+CIRKA=$(abs_cmd "$CIRKA")
+CC=$(abs_cmd "$CC")
+AR=$(abs_cmd "$AR")
 cd "$(dirname "$0")"
 
 # 1. The C library, as a static archive.

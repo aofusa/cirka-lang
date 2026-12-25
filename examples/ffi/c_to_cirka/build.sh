@@ -12,10 +12,22 @@
 #   RUNTIME        release or debug (default debug: the leak check of
 #                  CIRKA_LEAK_CHECK=1 needs the debug runtime)
 set -eu
+# The script runs in its own directory, so what the caller gave as a relative
+# path is made absolute first. A bare command name (clang) stays for PATH.
+abs_cmd() {
+    case $1 in
+    /*) printf '%s\n' "$1" ;;
+    */*) printf '%s\n' "$PWD/$1" ;;
+    *) printf '%s\n' "$1" ;;
+    esac
+}
 : "${CIRKA:?set CIRKA}" "${CC:?set CC}" "${CIRKA_INCLUDE:?set CIRKA_INCLUDE}" "${OUT:?set OUT}"
 RUNTIME=${RUNTIME:-debug}
 mkdir -p "$OUT/shared"
 OUT=$(cd "$OUT" && pwd)
+CIRKA=$(abs_cmd "$CIRKA")
+CC=$(abs_cmd "$CC")
+CIRKA_INCLUDE=$(cd "$CIRKA_INCLUDE" && pwd)
 cd "$(dirname "$0")"
 
 # 1. The library as a static archive (with the runtime) and its C header.

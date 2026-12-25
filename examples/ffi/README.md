@@ -13,13 +13,13 @@ Phase 2B の双方向 FFI のサンプル (FEAT-1041、`docs/design/08-ffi.md` �
 
 ## 動かし方
 
-各ディレクトリの `build.sh` が、利用者の打つコマンドを並べたもの。次の変数から場所を読む (スクリプトの先頭に説明がある)。
+各ディレクトリの `build.sh` が、利用者の打つコマンドを並べたもの。次の変数から場所を読む (スクリプトの先頭に説明がある)。相対パスでもよい (スクリプトが自分のディレクトリへ移る前に、絶対パスにする。`clang` のような名前だけの指定は `PATH` から探す)。
 
 | 変数 | 内容 |
 |------|------|
 | `CIRKA` | `cirka` の実行ファイル |
 | `CC` | C コンパイラ (clang) |
-| `CIRKA_INCLUDE` | `cirka_lib.h` のあるディレクトリ (`crates/cirka-runtime/include`、絶対パス) |
+| `CIRKA_INCLUDE` | `cirka_lib.h` のあるディレクトリ (`crates/cirka-runtime/include`) |
 | `OUT` | できたものの置き場 (`cirka` のビルドのディレクトリもここに置く) |
 | `RUNTIME` | `debug` (既定。`CIRKA_LEAK_CHECK=1` のリーク検査にはこれが要る) か `release` |
 

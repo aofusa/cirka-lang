@@ -14,20 +14,22 @@ CirkaLang が確保したメモリは C へ渡さない。バッファはすべ�
 
 ## ビルドと実行
 
-`build.sh` は変数 `CIRKA` (`cirka`)・`CC` (C コンパイラ)・`CIRKA_INCLUDE` (`crates/cirka-runtime/include`、絶対パス)・`OUT` (出力先) を読む。
+`build.sh` は変数 `CIRKA` (`cirka`)・`CC` (C コンパイラ)・`CIRKA_INCLUDE` (`crates/cirka-runtime/include`)・`OUT` (出力先) を読む。
 
 ```sh
-CIRKA=target/debug/cirka CC=clang CIRKA_INCLUDE=$PWD/crates/cirka-runtime/include OUT=/tmp/ffi \
+CIRKA=target/debug/cirka CC=clang CIRKA_INCLUDE=crates/cirka-runtime/include OUT=/tmp/ffi \
     examples/ffi/c_to_cirka/build.sh
 CIRKA_LEAK_CHECK=1 /tmp/ffi/main_static
 CIRKA_LEAK_CHECK=1 /tmp/ffi/main_shared
 CIRKA_LEAK_CHECK=1 /tmp/ffi/panic_main      # abort する
 ```
 
-`build.sh` の中身は、次の 3 つ。
+`build.sh` の中身は、次の 5 つ (順に)。
 
-- `cirka build --emit=staticlib --emit-header demo.h -o libdemo.a demo.cirka`: 静的ライブラリ (ランタイムを含む) と C のヘッダ。
-- `cirka build --emit=cdylib -o libdemo.so demo.cirka`: 共有ライブラリ。
-- `cc main.c -lm libdemo.a -lm -lpthread`: 静的なリンクは `-lm` をアーカイブの前にも置く (BUG-0154)。共有ライブラリは `-L. -ldemo -Wl,-rpath,.`。
+1. `cirka build --emit=staticlib --emit-header demo.h -o libdemo.a demo.cirka`: 静的ライブラリ (ランタイムを含む) と C のヘッダ。
+2. `cirka build --emit=cdylib -o shared/libdemo.so demo.cirka`: 共有ライブラリ (アーカイブと別のディレクトリに置く)。
+3. `cc main.c -lm libdemo.a -lm -lpthread -o main_static`: 静的なリンクは `-lm` をアーカイブの前にも置く (BUG-0154)。
+4. `cc main.c -Lshared -ldemo -Wl,-rpath,shared -o main_shared`: 共有ライブラリへのリンク。
+5. panic の境界: `panic.cirka` を `--emit=staticlib` で作り、`panic_main.c` をリンクして `panic_main` を作る。
 
 リークの検査には、デバッグ用のランタイム (`--runtime=debug`、`build.sh` の既定) が要る。リリース用のランタイムは `RUNTIME=release` で選ぶ。

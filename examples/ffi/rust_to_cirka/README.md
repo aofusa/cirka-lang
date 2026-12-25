@@ -20,7 +20,7 @@ CIRKA_LEAK_CHECK=1 /tmp/ffi/target/release/rust_to_cirka
 ```
 
 - `cirka build --emit=cdylib --emit-header demo.h -o libdemo.so ../c_to_cirka/demo.cirka`: 共有ライブラリとヘッダ。
-- `CIRKA_FFI_LIB_DIR=<OUT> cargo build --offline --release --target-dir <OUT>/target`: Rust のプログラム。
+- `CIRKA_FFI_LIB_DIR=<OUT> cargo build --offline --locked --release --target-dir <OUT>/target`: Rust のプログラム。
 
-リポジトリの `rust-toolchain.toml` がこのディレクトリにも効くので、同じ版の Rust でビルドされる。
+`--locked` なので、コミット済みの `Cargo.lock` は書き換わらない。cargo は変数 `CARGO` (既定は `cargo`) のもの。テストは外側の `cargo test` と同じ cargo を渡すので、同じ版の Rust でビルドされる。
 テストは、外側の `cargo test` が設定した `CARGO_TARGET_DIR` などを消してから `build.sh` を動かす。

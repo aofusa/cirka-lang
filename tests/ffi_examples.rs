@@ -33,32 +33,62 @@ fn work(case: &str) -> PathBuf {
     cirka_testkit::work_dir("ffi-examples", case)
 }
 
+/// The runtime of the examples: the debug one, which the leak check needs.
+const DEBUG: &str = "debug";
+
 /// Runs `build.sh` of the example `name` with `OUT` set to `out`.
 fn build_example(name: &str, out: &Path) -> Result<(), String> {
-    build_in(&example_dir(name), name, out)
+    build_in(&example_dir(name), name, out, DEBUG)
 }
 
 /// Runs the `build.sh` in `dir` with `OUT` set to `out`, and the variables
-/// that its header comment lists.
-fn build_in(dir: &Path, what: &str, out: &Path) -> Result<(), String> {
+/// that its header comment lists. `runtime` (`RUNTIME`) is always set, so
+/// that a `RUNTIME` of the outer environment cannot change what is built.
+fn build_in(dir: &Path, what: &str, out: &Path, runtime: &str) -> Result<(), String> {
+    run_build(dir, what, out, runtime, false)
+}
+
+/// Like `build_in`, but from the directory `/` and with `CIRKA`,
+/// `CIRKA_INCLUDE` and `OUT` as paths relative to it (the absolute path
+/// without its leading `/`). The scripts must make these absolute before
+/// they change into their own directory; a user types relative paths.
+fn build_in_relative(dir: &Path, what: &str, out: &Path, runtime: &str) -> Result<(), String> {
+    run_build(dir, what, out, runtime, true)
+}
+
+fn run_build(
+    dir: &Path,
+    what: &str,
+    out: &Path,
+    runtime: &str,
+    relative: bool,
+) -> Result<(), String> {
     let cfg = cirka_driver::Config::from_env();
     let (_, cirka) = cirka_integration::cli_bins();
+    let include = repo_root().join("crates/cirka-runtime/include");
+    let path = |p: &Path| -> PathBuf {
+        if relative {
+            p.strip_prefix("/").unwrap_or(p).to_path_buf()
+        } else {
+            p.to_path_buf()
+        }
+    };
     let mut cmd = Command::new("sh");
     cmd.arg(dir.join("build.sh"))
-        .current_dir(out)
-        .env("CIRKA", cirka)
+        .current_dir(if relative { Path::new("/") } else { out })
+        .env("CIRKA", path(cirka))
         .env("CC", &cfg.clang)
         .env("AR", &cfg.ar)
-        .env(
-            "CIRKA_INCLUDE",
-            repo_root().join("crates/cirka-runtime/include"),
-        )
-        .env("OUT", out);
+        .env("CIRKA_INCLUDE", path(&include))
+        .env("OUT", path(out))
+        .env("RUNTIME", runtime);
     clean_cargo_env(&mut cmd);
-    let r = run_with_stdin(cmd, None).map_err(|e| format!("cannot run {what}/build.sh: {e}"))?;
+    let how = if relative { " (relative paths)" } else { "" };
+    let r =
+        run_with_stdin(cmd, None).map_err(|e| format!("cannot run {what}/build.sh{how}: {e}"))?;
     if r.code != 0 {
         return Err(format!(
-            "{what}/build.sh exited with {}:\n{}{}",
+            "{what}/build.sh{how} exited with {}:\n{}{}",
             r.code, r.stdout, r.stderr
         ));
     }
@@ -67,28 +97,40 @@ fn build_in(dir: &Path, what: &str, out: &Path) -> Result<(), String> {
 
 /// Removes what the `cargo test` that runs this test sets for itself, so
 /// that a `cargo build` of an example (rust_to_cirka) is its own build: the
-/// target directory of the outer build and the variables about its package
-/// would else leak into it. `CARGO` (the path of cargo), `CARGO_HOME` and
-/// the toolchain stay, so that the repository's rust-toolchain.toml still
-/// decides which one builds.
+/// target directory of the outer build, its flags and wrappers, and the
+/// variables about its package would else leak into it. `CARGO` (the path of
+/// cargo), `CARGO_HOME`, `RUSTUP_HOME` and `RUSTUP_TOOLCHAIN` stay. The
+/// script runs the outer cargo (`CARGO=${CARGO:-cargo}`), so the nested build
+/// uses the same cargo, and so the same toolchain, as the outer build;
+/// rust-toolchain.toml is not consulted for it (the repository's file chose
+/// the toolchain of the outer build).
 fn clean_cargo_env(cmd: &mut Command) {
-    const PREFIXES: [&str; 5] = [
+    // `CARGO_BUILD_*` covers `CARGO_BUILD_TARGET` (it would move the binary
+    // out of target/release/) and `CARGO_BUILD_TARGET_DIR`; `CARGO_TARGET_*`
+    // covers `CARGO_TARGET_DIR` and the settings of a target triple.
+    const PREFIXES: [&str; 7] = [
         "CARGO_PKG_",
         "CARGO_MANIFEST_",
         "CARGO_CRATE_",
         "CARGO_BIN_",
         "CARGO_PRIMARY_",
+        "CARGO_BUILD_",
+        "CARGO_TARGET_",
     ];
-    const NAMES: [&str; 5] = [
-        "CARGO_TARGET_DIR",
-        "CARGO_BUILD_TARGET_DIR",
+    const NAMES: [&str; 7] = [
+        "RUSTFLAGS",
+        "RUSTDOCFLAGS",
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
         "CARGO_ENCODED_RUSTFLAGS",
+        "CARGO_ENCODED_RUSTDOCFLAGS",
         "CARGO_MAKEFLAGS",
-        "CARGO_BUILD_BUILD_DIR",
     ];
-    for (k, _) in std::env::vars() {
-        if NAMES.contains(&k.as_str()) || PREFIXES.iter().any(|p| k.starts_with(p)) {
-            cmd.env_remove(k);
+    for (k, _) in std::env::vars_os() {
+        // A name that is not UTF-8 cannot be one of the above.
+        let Some(name) = k.to_str() else { continue };
+        if NAMES.contains(&name) || PREFIXES.iter().any(|p| name.starts_with(p)) {
+            cmd.env_remove(name);
         }
     }
 }
@@ -164,15 +206,20 @@ fn c_to_cirka() -> CaseResult {
     Ok(None)
 }
 
-/// The static link of `c_to_cirka` under valgrind with the system
-/// allocator: no memory error.
+/// The static link of `c_to_cirka` with the release runtime under valgrind
+/// and `CIRKA_ALLOC=system`: no memory error. The release runtime has its own
+/// allocator (the debug one always uses `malloc`), and `CIRKA_ALLOC=system`
+/// only changes that one. It has no leak check (`CIRKA_LEAK_CHECK` is the
+/// debug runtime's), so valgrind's error check is what this case adds. The
+/// build uses relative paths, from `/` (the regression test of the scripts'
+/// relative paths).
 fn c_to_cirka_valgrind() -> CaseResult {
     let bin = valgrind_bin();
     if !tool_runs(&bin) {
         return Ok(Some(format!("{bin} (CIRKA_VALGRIND_BIN) is not installed")));
     }
     let out = work("c_to_cirka_valgrind");
-    build_example("c_to_cirka", &out)?;
+    build_in_relative(&example_dir("c_to_cirka"), "c_to_cirka", &out, "release")?;
     let mut cmd = valgrind_command(&out.join("main_static"));
     cmd.env("CIRKA_ALLOC", "system");
     let r = run_program(cmd, "valgrind main_static")?;
@@ -244,7 +291,7 @@ fn python_to_cirka() -> CaseResult {
 /// times (ns per call) are for `bench/ffi/run.sh`; they are not checked.
 fn ffi_bench_allocations() -> CaseResult {
     let out = work("ffi_bench");
-    build_in(&repo_root().join("bench/ffi"), "bench/ffi", &out)?;
+    build_in(&repo_root().join("bench/ffi"), "bench/ffi", &out, "release")?;
     for prog in ["driver", "cirka_to_c"] {
         let mut counts = Vec::new();
         for n in ["1000", "2000"] {
