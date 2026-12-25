@@ -1,4 +1,4 @@
-# CirkaLang v0.1.1 言語仕様 (v0.1.0 との差分)
+# CirkaLang v0.1.1 言語仕様 (v0.1.0 からの差分)
 
 - 版: v0.1.1 (開発中の表示は `v0.1.1-dev`)。v0.1.0 のリリースの後に足した言語の追加を、v0.1.0 に対する差分として書く。
 - チケット: FEAT-0313 (C から呼べる関数の書き出し、Phase 2B の P2B-2)。設計判断は [00-overview.md](../00-overview.md) の ADR-247〜ADR-251。
@@ -84,3 +84,9 @@ export "C" = "demo_scale" fn scale(p : Ptr Point, k : Float) -> IO () { … }
 | E1276 | C の記号の衝突 (同じ記号の 2 つの `export`、extern の関数の記号と同じ記号) |
 
 E1270 (境界を越えられない型) と E1007 (知らない呼び出し規約) は、`export` にも使う。
+
+## 5. 対象外
+
+- aCHC の `foreign export` (Haskell の側の書き出し)。
+- C 以外の呼び出し規約での書き出し、可変長引数の関数の書き出し。
+- 版のタグ `cirkalang-v0.1.1` (v0.1.N のタグは所有者の確認の後に打つ。ADR-251)。
