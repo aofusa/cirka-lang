@@ -61,13 +61,13 @@ GUI (Phase 5A) を待たずに、標準ライブラリ (`Std.Os`・`Std.Fs`・`S
 | `<名前>.environ` | 足す環境変数。1 行に `KEY=VALUE` |
 | `<名前>.setup/` | 実行の前に作業ディレクトリへ写すディレクトリ (実行権限も写る) |
 | `<名前>.files/` | 実行の後に作業ディレクトリにあるべきファイル。同じ相対パスのファイルを、バイト単位で比べる (ほかのファイルは見ない) |
-| `<名前>.opts` | `key: value` の行。`timeout: <秒>` (既定 60)、`memcheck: skip`、`signal: ok` (シグナルで終わってよい。下を見よ) |
+| `<名前>.opts` | `key: value` の行。`timeout: <秒>` (既定 60)、`memcheck: skip`、`signal: ok` (異常終了してよい。下を見よ) |
 
 - 各ケースは新しい作業ディレクトリ (`_build/test-work/apps/` の下) をカレントディレクトリにして動く。環境は空にしてから `PATH=/usr/local/bin:/usr/bin:/bin`・`HOME=<作業ディレクトリ>`・`LANG=C.UTF-8`・`TERM=dumb`・`CIRKA_LEAK_CHECK=1` と `.environ` だけを置く。
-- 引数・`.environ` の値・`.setup/` のファイル名の `${PROJECT}`・`${REPO}`・`${WORK}` は、プロジェクト・リポジトリ・作業ディレクトリの絶対パスになる。`${RUNTIME_DIR}` はアプリがリンクするランタイムのディレクトリ (`CIRKA_RUNTIME_DIR` の形: 直下に release の `libcirka_rt.a`、`debug/` の下に debug のもの。`CIRKA_RUNTIME_DIR` がなければ、見つけたライブラリを写したディレクトリ)、`${CLANG}` はビルドが使う clang (`CIRKA_CLANG`、なければ `clang`)。セルフホストのコンパイラが clang を自分で動かすケースで使う。標準出力・標準エラー・`.files/` の中のそれらのパスは、比べる前にこの印へ戻す (期待のファイルにマシンのパスを書かない)。戻すのは、パス全体と一致するものだけ (`/work` で `/workspace` の前半は戻さない。`.` の後に英数字が続かなければ `.` はパスの終わり)。`${CLANG}` が `clang` のように絶対パスでなければ戻さない。
+- 引数・`.environ` の値・`.setup/` のファイル名の `${PROJECT}`・`${REPO}`・`${WORK}` は、プロジェクト・リポジトリ・作業ディレクトリの絶対パスになる。`${RUNTIME_DIR}` はアプリがリンクするランタイムのディレクトリ (`CIRKA_RUNTIME_DIR` の形: 直下に release の `libcirka_rt.a`、`debug/` の下に debug のもの。`CIRKA_RUNTIME_DIR` がなければ、見つけたライブラリを写したディレクトリ)、`${CLANG}` はビルドが使う clang (`CIRKA_CLANG`、なければ `clang`) を、ハーネス自身の `PATH` から探した絶対パス (ケースの `PATH` は短く、clang を含まないことがある。見つからなければ `${CLANG}` を使うケースが、そう書いて失敗する)。セルフホストのコンパイラが clang を自分で動かすケースで使う。標準出力・標準エラー・`.files/` の中のそれらのパスは、比べる前にこの印へ戻す (期待のファイルにマシンのパスを書かない)。戻すのは、パス全体と一致するものだけ (`/work` で `/workspace` の前半は戻さない。`.` の後に英数字が続かなければ `.` はパスの終わり)。絶対パスでない clang は戻さない。
 - app は `--runtime=debug` で 1 回ビルドする (プロジェクトの全ケースが同じ実行ファイル)。標準エラーに `objects leaked` の行があればケースは失敗する。`.stderr` に何を書いても、bless でも同じである。
-- 既定では、同じケースを release ランタイムのプログラムで `CIRKA_ALLOC=system` + valgrind (`valgrind_command`) でも 1 回動かし、valgrind のエラー 0 (終了コードに関わらず、`==PID==` の行があれば失敗。`Warning:` は除く) と、終了コード・標準出力が debug の実行と同じことを求める。時間のかかるケースは `memcheck: skip` にする。valgrind が入っていなければ、この確認だけを飛ばして `memcheck skipped` のスキップの行を出す (CI はこの行を禁止している)。
-- シグナルで終わったプログラム (スタックあふれ・不正なアクセスなどの異常終了。終了コードが 128 以上) は失敗にし、bless しない。シグナルでの終了を期待するケースだけ、`.opts` に `signal: ok` と書く (valgrind は異常終了を報告するので `memcheck: skip` も要る)。
+- 既定では、同じケースを release ランタイムのプログラムで `CIRKA_ALLOC=system` + valgrind (`valgrind_command`) でも 1 回動かし、valgrind のエラー 0 (`-q` なしで動かし、`ERROR SUMMARY: N errors` の N を読む。シグナルで死んでも要約は出る。要約がなければ失敗。警告とその続きの行は誤りに数えない) と、終了コード・標準出力が debug の実行と同じことを求める。時間のかかるケースは `memcheck: skip` にする。valgrind が入っていなければ、この確認だけを飛ばして `memcheck skipped` のスキップの行を出す (CI はこの行を禁止している)。
+- 異常終了 (クラッシュ) は失敗にし、bless しない。クラッシュは 2 つある。(1) シグナルで死んだ (`ExitStatus::signal()` が値を持つ。`exit 255` のような 128 以上の終了コードは、プログラムが返したただのコードでクラッシュではない)。(2) ランタイムが続けられずに終えた旨を標準エラーに 1 行で書いた (`stack overflow` (終了コード 2)・`segmentation fault`・`out of memory`・`internal error: …`・`cirka debug runtime: …`・`cannot create a thread` など、`io::fatal` のメッセージ。ランタイムが自分で `_exit` するので、シグナルにならない)。異常終了を期待するケースだけ、`.opts` に `signal: ok` と書く (valgrind は異常終了を誤りと数えるので `memcheck: skip` も要る)。
 - タイムアウトを超えたケースは、プロセスを止めて失敗にする (valgrind の実行は 5 倍まで待つ)。
 
 **リーク検査の注意**: リークは debug ランタイムがプログラムの終わりに数える。`main` から返るときも、`exit`・`Std.Process.exitWith`・panic で終わるときも数える (ランタイムの `exit_sequence`)。`exit` の時点で呼び出し元に生きているオブジェクトもリークとして報告されるので、`exit` は `main` の最後に 1 回だけ、ほかの値をすべて解放した状態で呼ぶ (エラーの経路も同じ。`ok` の見本の `fail` がその形である)。

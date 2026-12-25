@@ -24,12 +24,12 @@
 //! found as projects).
 
 use cirka_testkit::{
-    Case, Header, Outcome, RunOutput, bless, check_expect_with, line_diff, repo_root, run_suite,
-    run_with_stdin_timeout, save_failure, valgrind_command, valgrind_errors, work_dir,
+    Case, Header, Outcome, RunOutput, VALGRIND_ERROR_CODE, bless, check_expect_with, exit_code,
+    line_diff, repo_root, run_suite, run_with_stdin_timeout, save_failure, work_dir,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -350,8 +350,13 @@ struct Paths {
     /// The directory with `libcirka_rt.a` (release) and
     /// `debug/libcirka_rt.a`, as `CIRKA_RUNTIME_DIR` names it.
     runtime_dir: String,
-    /// The `clang` of the builds (`CIRKA_CLANG`, else `clang`).
-    clang: String,
+    /// The `clang` of the builds (`CIRKA_CLANG`, else `clang`) as an
+    /// absolute path, found in the harness's own `PATH`: a case's `PATH` is
+    /// shorter, and the program must still find the compiler. `None` when it
+    /// is not found (`clang_err` says so; a case that names `${CLANG}`
+    /// fails with it).
+    clang: Option<String>,
+    clang_err: String,
 }
 
 /// The directory of the runtime libraries that programs link against, in
@@ -391,22 +396,47 @@ impl Paths {
                 .map(|p| p.to_string_lossy().into_owned())
                 .map_err(|e| format!("cannot resolve {}: {e}", p.display()))
         };
+        let name = cirka_driver::Config::from_env().clang;
+        let (clang, clang_err) =
+            match resolve_command(&name, &std::env::var_os("PATH").unwrap_or_default()) {
+                Some(p) => (Some(p.to_string_lossy().into_owned()), String::new()),
+                None => (
+                    None,
+                    format!(
+                        "${{CLANG}}: `{name}` (CIRKA_CLANG, else the default) is not found in PATH"
+                    ),
+                ),
+            };
         Ok(Paths {
             project: canon(&project.dir)?,
             repo: canon(&repo_root())?,
             work: canon(work)?,
             runtime_dir: canon(&runtime_dir()?)?,
-            clang: cirka_driver::Config::from_env().clang,
+            clang,
+            clang_err,
         })
+    }
+
+    /// The placeholder `${CLANG}` in `text` needs a `clang` that was found.
+    fn need_clang(&self, text: &str) -> Result<(), String> {
+        if self.clang.is_none() && text.contains("${CLANG}") {
+            Err(self.clang_err.clone())
+        } else {
+            Ok(())
+        }
     }
 
     /// The placeholders of an argument, a value or a name, as paths.
     fn expand(&self, s: &str) -> String {
-        s.replace("${PROJECT}", &self.project)
+        let out = s
+            .replace("${PROJECT}", &self.project)
             .replace("${REPO}", &self.repo)
             .replace("${WORK}", &self.work)
-            .replace("${RUNTIME_DIR}", &self.runtime_dir)
-            .replace("${CLANG}", &self.clang)
+            .replace("${RUNTIME_DIR}", &self.runtime_dir);
+        match &self.clang {
+            Some(c) => out.replace("${CLANG}", c),
+            None => out,
+        }
     }
 
     /// The paths of a run's output, as placeholders. Only a whole path
@@ -421,8 +451,10 @@ impl Paths {
             (&self.repo, "${REPO}"),
             (&self.runtime_dir, "${RUNTIME_DIR}"),
         ];
-        if self.clang.starts_with('/') {
-            pairs.push((&self.clang, "${CLANG}"));
+        if let Some(c) = &self.clang
+            && c.starts_with('/')
+        {
+            pairs.push((c, "${CLANG}"));
         }
         pairs.sort_by_key(|(p, _)| std::cmp::Reverse(p.len()));
         let mut out = s.to_string();
@@ -433,6 +465,30 @@ impl Paths {
         }
         out
     }
+}
+
+/// The command `name` as an absolute path: itself when it has a `/`, else
+/// the first executable file of that name in a directory of `path` (an
+/// absolute one).
+fn resolve_command(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    fn executable(p: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        }
+        #[cfg(not(unix))]
+        {
+            p.is_file()
+        }
+    }
+    if name.contains('/') {
+        return std::path::absolute(name).ok().filter(|p| executable(p));
+    }
+    std::env::split_paths(path)
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join(name))
+        .find(|p| executable(p))
 }
 
 /// Whether `c` can be part of a file name.
@@ -487,6 +543,7 @@ fn load_spec(cases: &Path, name: &str, paths: &Paths) -> Result<CaseSpec, String
     let file = |ext: &str| cases.join(format!("{name}.{ext}"));
     let args_text =
         read_optional(&file("args"))?.ok_or_else(|| format!("{name}.args is missing"))?;
+    paths.need_clang(&args_text)?;
     let args: Vec<String> = parse_args_file(&args_text)
         .iter()
         .map(|a| paths.expand(a))
@@ -497,11 +554,14 @@ fn load_spec(cases: &Path, name: &str, paths: &Paths) -> Result<CaseSpec, String
         Err(e) => return Err(format!("cannot read {name}.stdin: {e}")),
     };
     let environ = match read_optional(&file("environ"))? {
-        Some(t) => parse_environ(&t)
-            .map_err(|e| format!("{name}.environ: {e}"))?
-            .into_iter()
-            .map(|(k, v)| (k, paths.expand(&v)))
-            .collect(),
+        Some(t) => {
+            paths.need_clang(&t)?;
+            parse_environ(&t)
+                .map_err(|e| format!("{name}.environ: {e}"))?
+                .into_iter()
+                .map(|(k, v)| (k, paths.expand(&v)))
+                .collect()
+        }
         None => Vec::new(),
     };
     let options = match read_optional(&file("opts"))? {
@@ -631,8 +691,93 @@ fn prepare(cmd: &mut Command, spec: &CaseSpec, work: &Path) {
     }
 }
 
-fn run_limited(cmd: Command, stdin: Option<&[u8]>, secs: u64) -> Result<RunOutput, String> {
-    run_with_stdin_timeout(cmd, stdin, Duration::from_secs(secs)).map_err(|e| {
+/// A finished process: its output, and the signal that ended it, if one did.
+/// (An exit code of 128 and above is only a code; a signal is not.)
+struct Ended {
+    out: RunOutput,
+    signal: Option<i32>,
+}
+
+#[cfg(unix)]
+fn signal_of(status: std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal()
+}
+
+#[cfg(not(unix))]
+fn signal_of(_status: std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
+/// Like `run_with_stdin_timeout`, but it also tells the signal that ended
+/// the process. A process that has not ended after `limit` is killed, and
+/// the result is an error of kind `TimedOut`.
+fn run_process(mut cmd: Command, stdin: Option<&[u8]>, limit: Duration) -> std::io::Result<Ended> {
+    use std::io::{Read, Write};
+    cmd.stdin(if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    if let Some(data) = stdin {
+        let mut si = child.stdin.take().unwrap();
+        let data = data.to_vec();
+        std::thread::spawn(move || {
+            let _ = si.write_all(&data);
+        });
+    }
+    // The pipes are read while the process runs, so that a full pipe
+    // cannot block it.
+    let mut out = child.stdout.take().unwrap();
+    let mut err = child.stderr.take().unwrap();
+    let read_out = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = out.read_to_end(&mut v);
+        v
+    });
+    let read_err = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = err.read_to_end(&mut v);
+        v
+    });
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => {}
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("the process did not end in {limit:?}"),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let stdout = read_out.join().unwrap_or_default();
+    let stderr = read_err.join().unwrap_or_default();
+    Ok(Ended {
+        out: RunOutput {
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            code: exit_code(status),
+        },
+        signal: signal_of(status),
+    })
+}
+
+fn run_limited(cmd: Command, stdin: Option<&[u8]>, secs: u64) -> Result<Ended, String> {
+    run_process(cmd, stdin, Duration::from_secs(secs)).map_err(|e| {
         if e.kind() == std::io::ErrorKind::TimedOut {
             format!("timed out after {secs} s (`timeout: <seconds>` in <case>.opts changes it)")
         } else {
@@ -651,35 +796,96 @@ fn leak_report(stderr: &str) -> Option<&str> {
         .find(|l| l.contains("objects leaked") || l.contains("leak check skipped"))
 }
 
-/// The errors that valgrind reported (`==PID== ...` lines of `-q` output),
-/// whatever the exit code is: a program that valgrind watched die of a
-/// signal (a bad access) exits by that signal, not with its error code.
-fn valgrind_report(r: &RunOutput) -> Option<String> {
-    let lines: Vec<&str> = r
-        .stderr
+/// The messages with which the runtime ends a program that cannot go on
+/// (`io::fatal`, the handlers of `SIGSEGV` and of a stack overflow): each
+/// is a whole line on standard error, and the exit status that follows
+/// (2, 3, 251 or 139) is no mark of a crash. The first such line is one of
+/// these, or starts with one of the prefixes.
+const FATAL_LINES: [&str; 18] = [
+    "stack overflow",
+    "segmentation fault",
+    "out of memory",
+    "out of memory (region exhausted)",
+    "cannot create the main thread",
+    "cannot create a thread",
+    "cannot create an epoll instance",
+    "cannot create an eventfd",
+    "cannot watch the eventfd",
+    "not an event loop",
+    "not an event loop remote",
+    "no event loop is running on this thread",
+    "not a descriptor object",
+    "not a mapping object",
+    "cirka: getrandom failed",
+    "cirka runtime: internal error",
+    "too many live C callbacks (at most 4096)",
+    "cirka_loop_run called from a callback of the same loop",
+];
+const FATAL_PREFIXES: [&str; 5] = [
+    "internal error: ",
+    "cirka debug runtime: ",
+    "cirka_callback_free: ",
+    "cirka_fd_handle: ",
+    "cirka: out of memory in ",
+];
+
+/// The line of a fatal error of the runtime (see [`FATAL_LINES`]).
+fn runtime_fatal(stderr: &str) -> Option<&str> {
+    stderr
         .lines()
-        .filter(|l| {
-            l.strip_prefix("==")
-                .and_then(|rest| rest.split_once("=="))
-                .is_some_and(|(pid, text)| {
-                    !pid.is_empty()
-                        && pid.chars().all(|c| c.is_ascii_digit())
-                        // A warning (an unknown system call, say) is no error.
-                        && !text.trim_start().starts_with("Warning:")
-                })
-        })
-        .collect();
-    if !lines.is_empty() {
-        return Some(lines.join("\n"));
-    }
-    valgrind_errors(r).map(str::to_string)
+        .find(|l| FATAL_LINES.contains(l) || FATAL_PREFIXES.iter().any(|p| l.starts_with(p)))
 }
 
-/// A program that ended by a signal (a crash: a stack overflow, a bad
-/// access) has an exit code of 128 + the signal. That is a failure, and
-/// never blessed, unless the case says `signal: ok`.
-fn signal_death(code: i32) -> bool {
-    code >= 128
+/// Why the program crashed (it was killed by a signal, or the runtime
+/// reported a fatal error), if it did. That fails the case, and is never
+/// blessed, unless the case says `signal: ok`.
+fn crash_of(e: &Ended) -> Option<String> {
+    if let Some(sig) = e.signal {
+        return Some(format!("the program was killed by signal {sig}"));
+    }
+    runtime_fatal(&e.out.stderr)
+        .map(|l| format!("the runtime ended the program with a fatal error: `{l}`"))
+}
+
+/// A run of the release program under valgrind (memcheck, not quiet, so
+/// that the summary is printed even when the program dies by a signal).
+/// `--error-exitcode` makes a normal exit with errors fail too. The shell
+/// raises the soft limit of open descriptors to the hard one first (see
+/// `cirka_testkit::valgrind_command`).
+fn valgrind_run(exe: &Path) -> Command {
+    let mut cmd = Command::new("sh");
+    cmd.args([
+        "-c",
+        r#"ulimit -S -n "$(ulimit -H -n)" 2>/dev/null; exec "$@""#,
+        "sh",
+    ])
+    .arg(valgrind_bin())
+    .arg(format!("--error-exitcode={VALGRIND_ERROR_CODE}"))
+    .arg("--leak-check=no")
+    .arg(exe);
+    cmd
+}
+
+/// The number of errors in valgrind's `ERROR SUMMARY: N errors ...` line.
+fn valgrind_error_count(stderr: &str) -> Option<usize> {
+    const MARK: &str = "ERROR SUMMARY:";
+    let line = stderr.lines().find(|l| l.contains(MARK))?;
+    let rest = &line[line.find(MARK)? + MARK.len()..];
+    rest.trim_start()
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// Why a run under valgrind failed: errors in its summary (warnings and
+/// their continuation lines are no errors), or no summary.
+fn valgrind_problem(stderr: &str) -> Option<String> {
+    match valgrind_error_count(stderr) {
+        Some(0) => None,
+        Some(n) => Some(format!("{n} errors:\n{stderr}")),
+        None => Some(format!("no ERROR SUMMARY:\n{stderr}")),
+    }
 }
 
 /// Compares the bytes of an expected file; in bless mode writes them.
@@ -771,11 +977,11 @@ fn check_case(project: &Project, builds: &Builds, name: &str, bless: bool) -> Ca
     let spec = load_spec(&cases, name, &paths)?;
     let mut cmd = Command::new(exe);
     prepare(&mut cmd, &spec, &work);
-    let raw = run_limited(cmd, spec.stdin.as_deref(), spec.options.timeout)?;
+    let ended = run_limited(cmd, spec.stdin.as_deref(), spec.options.timeout)?;
     let out = RunOutput {
-        stdout: paths.collapse(&raw.stdout),
-        stderr: paths.collapse(&raw.stderr),
-        code: raw.code,
+        stdout: paths.collapse(&ended.out.stdout),
+        stderr: paths.collapse(&ended.out.stderr),
+        code: ended.out.code,
     };
     let artifacts = vec![
         ("stdout".to_string(), out.stdout.clone()),
@@ -793,10 +999,12 @@ fn check_case(project: &Project, builds: &Builds, name: &str, bless: bool) -> Ca
             out.stderr
         )));
     }
-    if signal_death(out.code) && !spec.options.signal_ok {
+    if let Some(why) = crash_of(&ended)
+        && !spec.options.signal_ok
+    {
         return Err(fail(format!(
-            "the program ended with {}: by a signal (a crash), which is never blessed (`signal: ok` \
-             in <case>.opts allows it):\n{}",
+            "{why} (exit code {}): a crash is never blessed (`signal: ok` in <case>.opts allows \
+             it):\n{}",
             out.code, out.stderr
         )));
     }
@@ -848,7 +1056,7 @@ fn check_case(project: &Project, builds: &Builds, name: &str, bless: bool) -> Ca
         .release()
         .map_err(|_| format!("the release build fails (see {}#build)", project.label))?;
     let (work, paths) = start_fresh(&work_raw, &setup, project)?;
-    let mut cmd = valgrind_command(&release);
+    let mut cmd = valgrind_run(&release);
     prepare(&mut cmd, &spec, &work);
     cmd.env("CIRKA_ALLOC", "system");
     // valgrind of a private installation finds its files through this.
@@ -856,10 +1064,10 @@ fn check_case(project: &Project, builds: &Builds, name: &str, bless: bool) -> Ca
         cmd.env("VALGRIND_LIB", lib);
     }
     let secs = spec.options.timeout * MEMCHECK_FACTOR;
-    let r = run_limited(cmd, spec.stdin.as_deref(), secs)?;
-    if let Some(report) = valgrind_report(&r) {
+    let r = run_limited(cmd, spec.stdin.as_deref(), secs)?.out;
+    if let Some(report) = valgrind_problem(&r.stderr) {
         return Err(fail(format!(
-            "valgrind (release runtime, CIRKA_ALLOC=system) reported errors:\n{report}"
+            "valgrind (release runtime, CIRKA_ALLOC=system) reported {report}"
         )));
     }
     let stdout = paths.collapse(&r.stdout);
@@ -1277,7 +1485,8 @@ fn apps_harness_units() {
         repo: "/r".into(),
         work: "/r/_build/w".into(),
         runtime_dir: "/r/target/rt".into(),
-        clang: "/usr/bin/clang".into(),
+        clang: Some("/usr/bin/clang".into()),
+        clang_err: String::new(),
     };
     assert_eq!(
         paths.expand("${WORK}/a:${PROJECT}/b:${REPO}/c"),
@@ -1307,7 +1516,7 @@ fn apps_harness_units() {
     );
     // A `clang` that is no path is not put back.
     let bare = Paths {
-        clang: "clang".into(),
+        clang: Some("clang".into()),
         ..paths.clone()
     };
     assert_eq!(bare.collapse("clang /r"), "clang ${REPO}");
@@ -1326,27 +1535,79 @@ fn apps_harness_units() {
         Some("cirka: leak check skipped: 2 threads still running")
     );
 
-    let vg = |stderr: &str, code: i32| RunOutput {
-        stdout: String::new(),
-        stderr: stderr.to_string(),
-        code,
-    };
-    // An error counts whatever the exit code is (a signal death too).
-    let err = "==123== Invalid read of size 8\n==123==    at 0x1: f\n";
-    assert!(
-        valgrind_report(&vg(err, 139))
-            .unwrap()
-            .contains("Invalid read")
-    );
-    assert!(valgrind_report(&vg(err, 0)).is_some());
+    // valgrind: the errors of the summary count; a warning, with its
+    // continuation lines, does not.
+    let clean = "==1== Memcheck, a memory error detector\n\
+                 ==1== Warning: set address range perms: large range\n\
+                 ==1==    This could cause spurious value errors\n\
+                 valgrind: WARNING: unhandled amd64-linux syscall: 1000\n\
+                 ==1== to suppress, use: --max-stackframe=1 or greater\n\
+                 ==1== ERROR SUMMARY: 0 errors from 0 contexts (suppressed: 0 from 0)\n";
+    assert_eq!(valgrind_problem(clean), None);
+    let bad = "==1== Invalid read of size 8\n==1== ERROR SUMMARY: 3 errors from 2 contexts\n";
+    assert!(valgrind_problem(bad).unwrap().starts_with("3 errors:"));
+    assert_eq!(valgrind_error_count(bad), Some(3));
+    assert_eq!(valgrind_error_count("a == b\n"), None);
+    assert!(valgrind_problem("").unwrap().contains("no ERROR SUMMARY"));
+
+    // The runtime's fatal messages are whole lines.
+    for l in [
+        "stack overflow",
+        "segmentation fault",
+        "out of memory",
+        "internal error: an exception could not be unwound",
+        "cirka debug runtime: double free or corrupted object",
+        "cirka_callback_free: C callback freed twice",
+    ] {
+        assert_eq!(runtime_fatal(&format!("x\n{l}\ny\n")), Some(l), "{l}");
+    }
     assert_eq!(
-        valgrind_report(&vg("==123== Warning: unknown call\n", 0)),
+        runtime_fatal("a stack overflow in the test\nout of memory?\n"),
         None
     );
-    assert_eq!(valgrind_report(&vg("a == b\n", 0)), None);
-    assert_eq!(valgrind_report(&vg("", 0)), None);
-    assert_eq!(valgrind_report(&vg("x\n", 97)), None);
-    assert!(signal_death(139) && signal_death(128) && !signal_death(127) && !signal_death(0));
+    assert_eq!(runtime_fatal("cirka: error: bad input\n"), None);
+    // A signal is a crash, an exit code of 128 and above is a code.
+    let ended = |signal: Option<i32>, code: i32, stderr: &str| Ended {
+        out: RunOutput {
+            stdout: String::new(),
+            stderr: stderr.to_string(),
+            code,
+        },
+        signal,
+    };
+    assert!(
+        crash_of(&ended(Some(11), 139, ""))
+            .unwrap()
+            .contains("signal 11")
+    );
+    assert_eq!(crash_of(&ended(None, 255, "usage: x\n")), None);
+    assert_eq!(crash_of(&ended(None, 139, "")), None);
+    assert!(
+        crash_of(&ended(None, 2, "stack overflow\n"))
+            .unwrap()
+            .contains("fatal error")
+    );
+
+    // `${CLANG}`: the command is found by path, in absolute form.
+    let sh = resolve_command(
+        "sh",
+        std::ffi::OsStr::new("relative:/nonexistent:/usr/bin:/bin"),
+    )
+    .unwrap();
+    assert!(sh.is_absolute() && sh.ends_with("sh"), "{sh:?}");
+    assert_eq!(
+        resolve_command("no-such-command-xyz", std::ffi::OsStr::new("/usr/bin:/bin")),
+        None
+    );
+    assert_eq!(resolve_command("sh", std::ffi::OsStr::new("")), None);
+    let none = Paths {
+        clang: None,
+        clang_err: "no clang".into(),
+        ..paths.clone()
+    };
+    assert_eq!(none.need_clang("${CLANG}").unwrap_err(), "no clang");
+    assert_eq!(none.need_clang("${WORK}"), Ok(()));
+    assert_eq!(paths.need_clang("${CLANG}"), Ok(()));
     let o = parse_opts("signal: ok\n").unwrap();
     assert!(o.signal_ok && o.memcheck);
     assert!(parse_opts("signal: yes").is_err());
@@ -1457,6 +1718,14 @@ fn apps_harness_selftest() {
     }
     assert!(project_has_tests(&ok), "ok has a test");
     let builds = Builds::new(&ok);
+    // A bless run writes the expected files of `ok` from the run.
+    if bless() {
+        for n in &names {
+            if let Err(f) = check_case(&ok, &builds, n, true) {
+                problems.push(format!("ok/{n}: cannot bless: {}", f.msg));
+            }
+        }
+    }
     if let Err(e) = check_build(&ok, &builds) {
         problems.push(format!("ok: the build should pass: {e}"));
     }
@@ -1583,7 +1852,7 @@ fn apps_harness_machinery() {
     );
     write(
         "echo.args",
-        "one\n${WORK}/two\n${RUNTIME_DIR}/libcirka_rt.a\n",
+        "one\n${WORK}/two\n${RUNTIME_DIR}/libcirka_rt.a\n${CLANG}\n",
     );
     write("echo.stdin", "in\n");
     write("echo.environ", "FOO=${PROJECT}/foo\n");
@@ -1591,7 +1860,7 @@ fn apps_harness_machinery() {
     write("echo.files/out.txt", "${WORK}\n");
     write("echo.exitcode", "3\n");
     write("echo.opts", "memcheck: skip\n");
-    let stdout = "in\none\n${WORK}/two\n${RUNTIME_DIR}/libcirka_rt.a\nseed\n${WORK}\ndumb\nC.UTF-8\n1\nunset\n";
+    let stdout = "in\none\n${WORK}/two\n${RUNTIME_DIR}/libcirka_rt.a\n${CLANG}\nseed\n${WORK}\ndumb\nC.UTF-8\n1\nunset\n";
     write("echo.stdout", stdout);
     write("echo.stderr", "${PROJECT}/foo\n");
     let builds = Builds::fixed(&project, &app);
@@ -1704,7 +1973,10 @@ fn apps_harness_machinery() {
     let builds = Builds::fixed(&project, &crash);
     for bless in [false, true] {
         let v = verdict(&check_case(&project, &builds, "crash", bless));
-        assert!(v.contains("by a signal") && v.contains("139"), "{v}");
+        assert!(
+            v.contains("killed by signal 11") && v.contains("never blessed"),
+            "{v}"
+        );
     }
     assert!(!dir.join("tests/cases/crash.exitcode").exists());
     write("crash.opts", "memcheck: skip\nsignal: ok\n");
@@ -1719,6 +1991,45 @@ fn apps_harness_machinery() {
     );
     assert_eq!(
         verdict(&check_case(&project, &builds, "crash", false)),
+        "pass"
+    );
+
+    // The runtime's fatal message is a crash too, though its exit status
+    // (2) is no signal's: never blessed, unless the case allows it.
+    let fatal = script(
+        "fatal.sh",
+        "echo before\necho 'stack overflow' >&2\nexit 2\n",
+    );
+    write("fatal.args", "");
+    write("fatal.opts", "memcheck: skip\n");
+    write("fatal.stdout", "before\n");
+    let builds = Builds::fixed(&project, &fatal);
+    for bless in [false, true] {
+        let v = verdict(&check_case(&project, &builds, "fatal", bless));
+        assert!(v.contains("fatal error: `stack overflow`"), "{v}");
+    }
+    assert!(!dir.join("tests/cases/fatal.exitcode").exists());
+    assert!(!dir.join("tests/cases/fatal.stderr").exists());
+    write("fatal.opts", "memcheck: skip\nsignal: ok\n");
+    assert_eq!(
+        verdict(&check_case(&project, &builds, "fatal", true)),
+        "pass"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("tests/cases/fatal.exitcode")).unwrap(),
+        "2\n"
+    );
+
+    // An exit code of 128 and above that the program returns on purpose
+    // (255 for usage) is only a code: no `signal: ok` is needed.
+    let usage = script("usage.sh", "echo usage >&2\nexit 255\n");
+    write("usage.args", "");
+    write("usage.opts", "memcheck: skip\n");
+    write("usage.stderr", "usage\n");
+    write("usage.exitcode", "255\n");
+    let builds = Builds::fixed(&project, &usage);
+    assert_eq!(
+        verdict(&check_case(&project, &builds, "usage", false)),
         "pass"
     );
 

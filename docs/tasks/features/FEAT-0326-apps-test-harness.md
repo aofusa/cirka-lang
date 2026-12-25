@@ -46,3 +46,8 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の共�
   - `lib/` があれば `cirka fmt --check` (bless では整形)。`#cases` はファイルとディレクトリの種類の違いを拒否する。
   - CI の禁止スキップに `memcheck skipped` を足した。ドキュメントは `ci-shards: lint,apps`。
   - bless の実行では、自己テストが見本 (`bad_format` 以外) の `src/` を整形する。
+- 修正の回 2 (2 回目のレビュー):
+  - 異常終了の判定を直した: シグナルで死んだ (`ExitStatus::signal()`) か、ランタイムの致命的なメッセージ (`stack overflow` (終了コード 2)・`segmentation fault`・`out of memory`・`internal error: …` など。`io::fatal`) が標準エラーにあれば失敗で、bless しない。128 以上の終了コードはただのコード。許すのは `.opts` の `signal: ok`。
+  - `${CLANG}` はハーネスの `PATH` から探した絶対パス。見つからなければ、使うケースだけが明確なメッセージで失敗する。
+  - valgrind は `-q` なしで動かし、`ERROR SUMMARY: N errors` を読む (警告の続きの行で失敗しない)。
+  - bless の実行で、`ok` の見本の期待のファイルも書く。
