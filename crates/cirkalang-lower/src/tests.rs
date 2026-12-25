@@ -149,10 +149,7 @@ fn header_of(src: &str) -> String {
         ..Default::default()
     };
     let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirkalang/core");
-    let mut loader = cirkalang_resolve::FsLoader {
-        roots: vec![core],
-        own_roots: 0,
-    };
+    let mut loader = cirkalang_resolve::FsLoader::new(vec![core], 0);
     let rp = resolve_program(&mut sm, id, src, &mut loader, &opts).unwrap_or_else(|e| {
         panic!(
             "resolve: {:?}",
