@@ -574,7 +574,7 @@ tests {
     assertEq (play "7k/8/8/8/8/8/p7/4K3 b - - 0 1" "a2a1q") "7k/8/8/8/8/8/8/q3K3 w - - 0 2"
   }
 
-  test "a black pawn promotes with a capture" do {
+  test "a black pawn promotes with a capture" {
     assertEq (play "4k3/8/8/8/8/8/p7/1R2K3 b - - 0 1" "a2b1q") "4k3/8/8/8/8/8/8/1q2K3 w - - 0 2"
   }
 

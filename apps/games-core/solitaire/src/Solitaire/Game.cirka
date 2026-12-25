@@ -512,7 +512,7 @@ tests {
     assertEqInt (nthOr (wasteOf g) 0) 51
   }
 
-  test "there is nothing to draw from an empty stock and waste" do {
+  test "there is nothing to draw from an empty stock and waste" {
     assertEq
       (reason (applyMove (tableauGame (piles2 emptyPile emptyPile)) DrawStock))
       "There are no cards to draw."
@@ -535,9 +535,9 @@ tests {
 
   test "the waste goes onto a pile in alternating colours, a king onto an empty pile" do {
     let seven = MkPile Nil [45];
-    let g = wasteGame [30] (piles2 seven (MkPile Nil [19]));
+    let g = wasteGame [31] (piles2 seven (MkPile Nil [19]));
     let moved = gameOf (applyMove g (WasteToTableau 0)) g;
-    assert (sameInts (upAt moved 0) [30, 45]) "six of hearts on seven of spades";
+    assert (sameInts (upAt moved 0) [31, 45]) "six of hearts on seven of spades";
     assertEq (verdict (applyMove g (WasteToTableau 1))) "no";
     assertEq
       (verdict (applyMove (wasteGame [38] (piles2 emptyPile seven)) (WasteToTableau 0)))
@@ -599,7 +599,7 @@ tests {
       "one card short"
   }
 
-  test "the winning deck is a deck" do { assert (isDeck winDeck) "a deck" }
+  test "the winning deck is a deck" { assert (isDeck winDeck) "a deck" }
 
   test "a whole game is won and every move can be taken back" do {
     let start = newSession (dealDeck winDeck 1);

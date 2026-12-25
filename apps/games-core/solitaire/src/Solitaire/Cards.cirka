@@ -258,7 +258,7 @@ tests {
     assertEq (cardName 51) "KS"
   }
 
-  test "every card is read back from its name" do {
+  test "every card is read back from its name" {
     assertEqInt (nameRoundTrips 0 0) 52
   }
 
@@ -285,7 +285,7 @@ tests {
     assert (sameInts (deckForSeed (0 - 5)) (deckForSeed (0 - 5))) "negative seed"
   }
 
-  test "a deck is read from card names" do {
+  test "a deck is read from card names" {
     match parseDeck (bytesOf (deckText sortedDeck)) {
       Nothing => panic "the deck does not parse";
       Just cards => assert (sameInts cards sortedDeck) "same deck";
