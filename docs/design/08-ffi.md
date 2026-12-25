@@ -513,7 +513,7 @@ int apply_twice(apply_twice_arg0_fn f, int x);
 void pt_reset(struct Pt *p);
 ```
 
-- **枠**: 生成したことの注記、ファイル名から作るインクルードガード (`api.h` は `API_H`)、`<stddef.h>`・`<stdint.h>`・`"cirka_lib.h"`、
+- **枠**: 生成したことの注記、ファイル名から作るインクルードガード (`api.h` は `CIRKA_API_H`)、`<stddef.h>`・`<stdint.h>`・`"cirka_lib.h"`、
   `__cplusplus` での `extern "C"`。C11 と C++17 で `-Wall -Wextra -Werror -pedantic` のまま読める。
 - **型**: 書き出しの境界の型 (lowering の `extern_pass` と同じ規則) を C の名前で書く。
 

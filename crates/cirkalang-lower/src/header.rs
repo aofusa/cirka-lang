@@ -13,8 +13,9 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-/// The keywords of C11 and C++17, and the lower-case macros of the headers
-/// the header includes: not used as parameter names.
+/// The keywords of C11 and C++20, the lower-case macros of the headers the
+/// header includes, and the standard type names it relies on: not used as
+/// names in the header.
 const RESERVED_NAMES: &[&str] = &[
     "alignas",
     "alignof",
@@ -31,11 +32,18 @@ const RESERVED_NAMES: &[&str] = &[
     "char",
     "char16_t",
     "char32_t",
+    "char8_t",
     "class",
+    "co_await",
+    "co_return",
+    "co_yield",
     "compl",
+    "concept",
     "const",
     "const_cast",
+    "consteval",
     "constexpr",
+    "constinit",
     "continue",
     "decltype",
     "default",
@@ -56,6 +64,11 @@ const RESERVED_NAMES: &[&str] = &[
     "if",
     "inline",
     "int",
+    "int16_t",
+    "int32_t",
+    "int64_t",
+    "int8_t",
+    "intptr_t",
     "long",
     "mutable",
     "namespace",
@@ -70,13 +83,16 @@ const RESERVED_NAMES: &[&str] = &[
     "or_eq",
     "private",
     "protected",
+    "ptrdiff_t",
     "public",
     "register",
     "reinterpret_cast",
+    "requires",
     "restrict",
     "return",
     "short",
     "signed",
+    "size_t",
     "sizeof",
     "static",
     "static_assert",
@@ -92,6 +108,11 @@ const RESERVED_NAMES: &[&str] = &[
     "typedef",
     "typeid",
     "typename",
+    "uint16_t",
+    "uint32_t",
+    "uint64_t",
+    "uint8_t",
+    "uintptr_t",
     "union",
     "unsigned",
     "using",
@@ -162,24 +183,47 @@ fn usable_name(s: &str) -> bool {
         && !RESERVED_NAMES.contains(&s)
 }
 
-/// The include guard of a header written to a file named `file`: its name
-/// in upper case, with `_` for what is not a letter or a digit
-/// (`exports.h` is `EXPORTS_H`).
+/// The include guard of a header written to a file named `file`:
+/// `CIRKA_` and its name in upper case, with one `_` for each run of what
+/// is not a letter or a digit (`api.h` is `CIRKA_API_H`). The prefix keeps
+/// it apart from the guards of the user's headers and from the names C
+/// reserves (`E[A-Z]…`, `_[A-Z]…`, `__`).
 pub(crate) fn guard_of(file: &str) -> String {
-    let mut g: String = file
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_uppercase()
-            } else {
-                '_'
+    let mut g = String::from("CIRKA");
+    let mut sep = true;
+    for c in file.chars() {
+        if c.is_ascii_alphanumeric() {
+            if sep {
+                g.push('_');
+                sep = false;
             }
-        })
-        .collect();
-    if !g.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        g.insert_str(0, "CIRKA_HEADER_");
+            g.push(c.to_ascii_uppercase());
+        } else {
+            sep = true;
+        }
+    }
+    if g == "CIRKA" {
+        g.push_str("_HEADER");
     }
     g
+}
+
+/// Puts `g` in `order` after the structs and unions it holds by value.
+fn record_order(
+    g: GName,
+    deps: &BTreeMap<GName, Vec<GName>>,
+    done: &mut BTreeSet<GName>,
+    order: &mut Vec<GName>,
+) {
+    if !done.insert(g) {
+        return;
+    }
+    if let Some(ds) = deps.get(&g) {
+        for d in ds {
+            record_order(*d, deps, done, order);
+        }
+    }
+    order.push(g);
 }
 
 /// What spelling the signatures gathers.
@@ -245,7 +289,7 @@ impl Lower<'_> {
         let mut order = Vec::new();
         let mut done = BTreeSet::new();
         for g in &by_name {
-            self.record_order(*g, &deps, &mut done, &mut order);
+            record_order(*g, &deps, &mut done, &mut order);
         }
         let errs: Vec<String> = self.errs.borrow().clone();
         if !errs.is_empty() {
@@ -318,25 +362,6 @@ impl Lower<'_> {
         let union = self.p.c_records.get(&g).is_some_and(|r| r.union);
         let kw = if union { "union" } else { "struct" };
         format!("{kw} {}", self.p.short_name(g))
-    }
-
-    /// Puts `g` in `order` after the structs and unions it holds by value.
-    fn record_order(
-        &self,
-        g: GName,
-        deps: &BTreeMap<GName, Vec<GName>>,
-        done: &mut BTreeSet<GName>,
-        order: &mut Vec<GName>,
-    ) {
-        if !done.insert(g) {
-            return;
-        }
-        if let Some(ds) = deps.get(&g) {
-            for d in ds {
-                self.record_order(*d, deps, done, order);
-            }
-        }
-        order.push(g);
     }
 
     /// The fields of the struct or union `g` as C declarations, and the
@@ -554,10 +579,13 @@ mod tests {
 
     #[test]
     fn spelling_helpers() {
-        assert_eq!(guard_of("exports.h"), "EXPORTS_H");
-        assert_eq!(guard_of("my-lib.v2.h"), "MY_LIB_V2_H");
-        assert_eq!(guard_of("2d.h"), "CIRKA_HEADER_2D_H");
-        assert_eq!(guard_of("_x.h"), "CIRKA_HEADER__X_H");
+        assert_eq!(guard_of("api.h"), "CIRKA_API_H");
+        assert_eq!(guard_of("exports.h"), "CIRKA_EXPORTS_H");
+        assert_eq!(guard_of("my-lib.v2.h"), "CIRKA_MY_LIB_V2_H");
+        assert_eq!(guard_of("2d.h"), "CIRKA_2D_H");
+        assert_eq!(guard_of("_x.h"), "CIRKA_X_H");
+        assert_eq!(guard_of("a__b.h"), "CIRKA_A_B_H");
+        assert_eq!(guard_of("--"), "CIRKA_HEADER");
         assert_eq!(declarator("int", "x"), "int x");
         assert_eq!(declarator("struct Pt *", "p"), "struct Pt *p");
         assert_eq!(pointer("char"), "char *");
@@ -568,7 +596,10 @@ mod tests {
         for ok in ["a", "count", "x2", "out_len"] {
             assert!(usable_name(ok), "{ok}");
         }
-        for bad in ["_x", "class", "int", "x'", "", "2x", "offsetof"] {
+        for bad in [
+            "_x", "class", "int", "x'", "", "2x", "offsetof", "size_t", "uint8_t", "requires",
+            "co_await",
+        ] {
             assert!(!usable_name(bad), "{bad}");
         }
     }
