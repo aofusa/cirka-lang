@@ -184,6 +184,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1042](features/FEAT-1042-llvm-ir-identity-gate.md) | LLVM IR の同一性のゲート (実行ファイルの IR のハッシュを出す `ir_hashes`) | done | P1 | 1040 |
 | [FEAT-1043](features/FEAT-1043-windows-io-layer.md) | Windows の I/O 層 (ソケット・イベントループ・プロセス・シグナル) | todo | P2 | 0054 |
 | [FEAT-1044](features/FEAT-1044-windows-allocator-region.md) | Windows での割り当て器の領域 (予約して、伸びるにつれてコミットする) | todo | P2 | 0054 |
+| [FEAT-1045](features/FEAT-1045-c-long-on-llp64.md) | LLP64 (Windows) の C の `long` を 32 ビットで扱う | todo | P2 | BUG-0200, 0054 |
 
 
 ## aCHC
@@ -508,5 +509,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0193](bugs/BUG-0193-core-to-mir-cost-on-deep-case-chains.md) | 深い `case` の鎖や、関数を要素に持つ長いリストで、Core から MIR への変換が 2 乗の仕事をする (枝ごとの環境の写し・`predecessors()`・`RetWalk`・`lifted_env`) | todo | minor | BUG-0069, BUG-0129 |
 | [BUG-0194](bugs/BUG-0194-export-type-checks-leftovers.md) | 書き出す関数の型の検査とヘッダの細かい残り (深さの数え方・型引数のある自己参照・名前) | todo | minor | FEAT-0313 |
 | [BUG-0195](bugs/BUG-0195-staticlib-into-rust-host-duplicate-lang-items.md) | Cirka の静的なライブラリを Rust のプログラムにリンクすると、ランタイムの `rust_begin_unwind`・`rust_eh_personality` が std とぶつかる | todo | minor | FEAT-1040, FEAT-1041, BUG-0154 |
+| [BUG-0200](bugs/BUG-0200-c-long-on-llp64-windows.md) | Windows (LLP64) で C の `long` を 64 ビットで渡す (対応するまで拒む) | done | major | FEAT-0054, FEAT-0313 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
