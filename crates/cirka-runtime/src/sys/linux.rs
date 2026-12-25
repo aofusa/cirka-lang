@@ -534,6 +534,8 @@ pub const SIGILL: c_int = 4;
 pub const SIGTRAP: c_int = 5;
 pub const SIGFPE: c_int = 8;
 pub const SIGPIPE: c_int = 13;
+pub const SIGUSR1: c_int = 10;
+pub const SIGUSR2: c_int = 12;
 pub const SIGSYS: c_int = 31;
 
 /// The type of `sa_family` in the socket addresses.

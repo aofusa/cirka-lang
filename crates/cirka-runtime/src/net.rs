@@ -471,6 +471,26 @@ pub extern "C" fn cirka_fd_handle(fd: i64) -> Obj {
     if !(0..=i64::from(i32::MAX)).contains(&fd) {
         io::fatal(b"cirka_fd_handle: not a descriptor", 2);
     }
+    // macOS has no MSG_NOSIGNAL: a socket the runtime did not make (an
+    // inherited one, a `socketpair`, one from C) gets SO_NOSIGPIPE here, so
+    // that a send to a closed peer is EPIPE as on Linux. Not a socket:
+    // ENOTSOCK, ignored (`errno` is kept).
+    #[cfg(target_os = "macos")]
+    {
+        let one: c_int = 1;
+        let e = crate::tls::errno();
+        // SAFETY: a plain call on the caller's descriptor.
+        unsafe {
+            sys::setsockopt(
+                fd as c_int,
+                sys::SOL_SOCKET,
+                sys::SO_NOSIGPIPE,
+                &one as *const c_int as *const c_void,
+                4,
+            )
+        };
+        crate::tls::set_errno(e);
+    }
     let w = fd as usize | (fresh_ident() as usize) << 32;
     foreign(w as *mut c_void, handle_finalize)
 }
@@ -966,8 +986,8 @@ mod limit_tests {
     }
 }
 
-// Linux only until the macOS port covers what they use (FEAT-0053).
-#[cfg(all(test, target_os = "linux"))]
+// On Linux and macOS (the kqueue backend, ADR-270).
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::evloop::*;

@@ -1692,8 +1692,8 @@ pub(crate) fn stop_pool() {
     }
 }
 
-// Linux only until the macOS port covers what they use (FEAT-0053).
-#[cfg(all(test, target_os = "linux"))]
+// On Linux and macOS (the kqueue backend, ADR-270).
+#[cfg(test)]
 mod tests {
     //! Callbacks are test "closures" (see `thread::cirka_call_1`): they
     //! find their state in statics, under the test lock.

@@ -1019,7 +1019,7 @@ pub extern "C" fn cirka_os_hostname() -> Obj {
 const _: i32 = EPIPE;
 
 // Linux only until the macOS port covers what they use (FEAT-0053).
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::io::bytes_of;
@@ -1101,15 +1101,35 @@ mod tests {
         }
     }
 
+    /// `SIGUSR1` and `SIGUSR2` of the OS (BUG-0160).
+    const USR1: i64 = sys::SIGUSR1 as i64;
+    const USR2: i64 = sys::SIGUSR2 as i64;
+
+    /// Sends `SIGUSR2` so that the descriptor of `cirka_os_signalfd` sees
+    /// it. Linux's reads the signals pending for the thread, so `raise`
+    /// does. macOS's kqueue sees only those sent to the process (ADR-269),
+    /// which may go to any thread of the test harness: they are ignored
+    /// meanwhile, and `EVFILT_SIGNAL` still reports them.
+    fn send_usr2() {
+        if cfg!(target_os = "macos") {
+            assert_eq!(cirka_os_signal_action(USR2, 1), 0);
+            assert_eq!(cirka_os_kill(i64::from(std::process::id()), USR2), 0);
+            assert_eq!(cirka_os_signal_action(USR2, 0), 0);
+        } else {
+            assert_eq!(cirka_os_raise(USR2), 0);
+        }
+    }
+
     #[test]
     fn signals_waited_for_and_read_from_a_descriptor() {
         let _g = crate::test_lock();
-        let usr1 = 1i64 << (10 - 1);
-        let usr2 = 1i64 << (12 - 1);
+        let usr1 = 1i64 << (USR1 - 1);
+        let usr2 = 1i64 << (USR2 - 1);
         assert_eq!(cirka_os_signal_mask(0, usr1), 0);
         assert_eq!(cirka_os_signal_wait(usr1, 0), -i64::from(EAGAIN));
-        assert_eq!(cirka_os_raise(10), 0);
-        assert_eq!(cirka_os_signal_wait(usr1, 1000), 10);
+        assert_eq!(cirka_os_raise(USR1), 0);
+        assert_eq!(cirka_os_signal_wait(usr1, 1000), USR1);
+        assert_eq!(cirka_os_signal_wait(usr1, 30), -i64::from(EAGAIN));
         assert_eq!(cirka_os_signal_mask(1, usr1), 0);
         let fd = cirka_os_signalfd(usr2);
         assert!(fd >= 0);
@@ -1117,8 +1137,9 @@ mod tests {
         // SAFETY: a live descriptor object, dropped at the end.
         unsafe {
             assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
-            assert_eq!(cirka_os_raise(12), 0);
-            assert_eq!(cirka_os_signalfd_read(h), 12);
+            send_usr2();
+            assert_eq!(cirka_os_signalfd_read(h), USR2);
+            assert_eq!(cirka_os_signalfd_read(h), -i64::from(EAGAIN));
             cirka_drop(h);
         }
         assert_eq!(cirka_os_signal_mask(1, usr2), 0);
@@ -1139,14 +1160,14 @@ mod tests {
             canary: u64,
         }
         const CANARY: u64 = 0x5a5a_5a5a_5a5a_5a5a;
-        let usr1 = 1i64 << (10 - 1);
+        let usr1 = 1i64 << (USR1 - 1);
         let set = sigset(usr1);
         let zero = sys::timespec {
             tv_sec: 0,
             tv_nsec: 0,
         };
         assert_eq!(cirka_os_signal_mask(0, usr1), 0);
-        assert_eq!(cirka_os_raise(10), 0);
+        assert_eq!(cirka_os_raise(USR1), 0);
         // SAFETY: a zeroed information buffer followed by the canary.
         let (r, canary) = unsafe {
             let mut g: Guarded = core::mem::zeroed();
@@ -1155,7 +1176,7 @@ mod tests {
             (r, core::ptr::read_volatile(&g.canary))
         };
         assert_eq!(cirka_os_signal_mask(1, usr1), 0);
-        assert_eq!(r, 10);
+        assert_eq!(r, USR1 as i32);
         assert_eq!(canary, CANARY);
     }
 
