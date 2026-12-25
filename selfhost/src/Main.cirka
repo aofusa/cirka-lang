@@ -72,7 +72,7 @@ private fn help() -> IO Int do {
   putStrLn "  check    [--types] --lib DIR FILE|DIR...  check the types (--types prints them)";
   putStrLn "  build    [--lib DIR] [-o OUT] FILE|DIR";
   putStrLn "  run      [--lib DIR] FILE|DIR [-- ARGS...]";
-  putStrLn "  emit-mir --lib DIR [-o OUT] FILE|DIR  print the MIR before Perceus";
+  putStrLn "  emit-mir [--lib DIR] [--perceus] [-o OUT] FILE|DIR";
   putStrLn "  emit-ll  [--lib DIR] [-o OUT] FILE|DIR";
   putStrLn "  lex      [--check] FILE...         print the tokens";
   putStrLn "  parse    [--check] FILE...         print the syntax tree";
