@@ -66,16 +66,20 @@ fn stages(dockerfile: &str) -> Vec<(String, String)> {
 
 #[test]
 fn dockerfiles_have_the_stages_and_pins() {
-    for (file, base, want) in [
+    // The packages of the compilers: macOS builds one per universal2 run
+    // (BUG-0203).
+    for (file, base, want, packages) in [
         (
             "docker/Dockerfile.windows",
             "messense/cargo-xwin",
             &["tool-builder", "cacher", "builder", "tests", "artifact"][..],
+            "-p cirka -p achc",
         ),
         (
             "docker/Dockerfile.macos",
             "messense/cargo-zigbuild",
             &["tool-builder", "cacher", "builder", "artifact"][..],
+            "-p \"$p\"",
         ),
     ] {
         let text = read(file);
@@ -100,7 +104,7 @@ fn dockerfiles_have_the_stages_and_pins() {
         );
         // The runtime is built only when asked (`--runtime`).
         assert!(text.contains("ARG BUILD_RUNTIME=0"), "{file}");
-        assert!(text.contains("-p cirka -p achc"), "{file}");
+        assert!(text.contains(packages), "{file}");
         assert!(text.contains("--locked"), "{file}");
     }
 }
@@ -213,6 +217,40 @@ fn the_macos_build_is_universal2() {
     assert!(text.contains("--target aarch64-apple-darwin"));
     assert!(text.contains("--target x86_64-apple-darwin"));
     assert!(text.contains("cargo zigbuild"));
+    // One package per universal2 run: one run of both paired the slices of
+    // the two binaries by the order they were built (BUG-0203).
+    assert!(text.contains("for p in cirka achc; do"));
+    assert!(!text.contains("-p cirka -p achc"));
+}
+
+/// The macOS runtime stage builds the four archives (two architectures,
+/// release and debug) with the flags of `build-runtime.sh --target` and
+/// lays them out as the driver looks for them (ADR-286).
+#[test]
+fn the_macos_image_builds_the_runtime_for_both_architectures_and_flavours() {
+    let text = read("docker/Dockerfile.macos");
+    for want in [
+        "ARG BUILD_RUNTIME=0",
+        "if [ \"${BUILD_RUNTIME}\" = 1 ]; then",
+        "for t in aarch64-apple-darwin x86_64-apple-darwin; do",
+        "--features debug-rt",
+        "export RUSTFLAGS=\"\"",
+        "--target-dir \"target/rt-$t\"",
+        "--target-dir \"target/rt-debug-$t\"",
+        "/out/rt/$t/libcirka_rt.a",
+        "/out/rt/$t/debug/libcirka_rt.a",
+    ] {
+        assert!(text.contains(want), "Dockerfile.macos lacks {want:?}");
+    }
+    // The flags are those of the script for another target: none.
+    let script = read("scripts/build-runtime.sh");
+    assert!(
+        script.contains("plain=\"\""),
+        "build-runtime.sh changed its flags"
+    );
+    assert!(script.contains(
+        "RUSTFLAGS=\"$plain\" cargo build -q -p cirka-runtime --release --target \"$t\""
+    ));
 }
 
 /// The Rust version is not written twice: `build-cross.sh` reads the
@@ -680,6 +718,41 @@ fn ci_cross_windows_tests_asks_for_the_test_binaries() {
     assert!(ci.contains("flags+=(--tests)"));
     assert!(ci.contains("name: cross-${{ matrix.os }}-tests"));
     assert!(ci.contains("windows-tests"));
+}
+
+/// `ci-cross: macos-runtime` asks for the macOS build with the runtime
+/// (ADR-286): one entry for macOS with `runtime`, not `tests`; `all` does
+/// not include it, and it replaces `macos` when both are named.
+#[test]
+fn ci_cross_macos_runtime_asks_for_the_runtime_archives() {
+    let p = plan("ci-cross: macos-runtime\nci-shards: none", "ci/run").unwrap();
+    assert_eq!(p["cross"], "macos-runtime");
+    assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["macos"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "runtime"), ["1"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "tests"), ["0"]);
+    assert!(
+        p["cross_matrix"].contains("\"timeout\":120"),
+        "{}",
+        p["cross_matrix"]
+    );
+    let p = plan("ci-cross: macos, macos-runtime, windows-tests", "ci/run").unwrap();
+    assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["macos", "windows"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "runtime"), ["1", "0"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "tests"), ["0", "1"]);
+    let p = plan("ci-cross: all", "ci/run").unwrap();
+    assert_eq!(matrix_names(&p["cross_matrix"], "runtime"), ["0", "0"]);
+    // Two cross builds (macos-runtime and windows-tests) with `none`
+    // run side by side up to the lane's limit; with the tests, one.
+    let p = plan(
+        "ci-cross: macos-runtime,windows-tests\nci-shards: none",
+        "ci/lane-x",
+    )
+    .unwrap();
+    assert_eq!(p["cross_parallel"], "2");
+    let ci = read(".github/workflows/ci.yml");
+    assert!(ci.contains("CROSS_RUNTIME: ${{ matrix.runtime }}"));
+    assert!(ci.contains("flags+=(--runtime)"));
+    assert!(ci.contains("macos-runtime"));
 }
 
 #[test]
@@ -1271,6 +1344,43 @@ fn the_checker_rejects_the_wrong_machine_subsystem_and_c_runtime_dlls() {
     assert!(out.contains("FAIL") && out.contains("achc.exe"), "{out}");
 }
 
+/// A universal2 compiler whose slice holds the other compiler's usage text
+/// is the other program: one universal2 build of both had swapped their
+/// arm64 slices, so that `cirka` ran achc on an arm64 Mac (BUG-0203).
+#[test]
+fn the_checker_finds_a_slice_of_the_other_compiler() {
+    let d = fresh("macho-swap");
+    // The usage text in the arm64 slice (at 0x2000, after its header and
+    // load command), with the fat entry's size made to cover it.
+    let with_usage = |text: &[u8]| {
+        let mut v = macho(&[CPU_X86_64, CPU_ARM64], true, 2, true);
+        v[0x2000 + 64..0x2000 + 64 + text.len()].copy_from_slice(text);
+        put32_be(&mut v, 8 + 20 + 12, 0x1000);
+        v
+    };
+    write_all(
+        &d,
+        &[
+            ("cirka", with_usage(b"usage: cirka <build|run")),
+            ("achc", with_usage(b"usage: achc <build|run")),
+        ],
+    );
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    write_all(
+        &d,
+        &[
+            ("cirka", with_usage(b"usage: achc <build|run")),
+            ("achc", with_usage(b"usage: cirka <build|run")),
+        ],
+    );
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("the arm64 slice of cirka is achc"), "{out}");
+    assert!(out.contains("the arm64 slice of achc is cirka"), "{out}");
+    assert!(!out.contains("Traceback"), "{out}");
+}
+
 #[test]
 fn the_checker_reads_the_architectures_of_a_mach_o_file() {
     let d = fresh("macho");
@@ -1443,6 +1553,173 @@ fn the_checker_looks_at_the_runtime_archives_when_there_are_any() {
     );
 }
 
+/// A Darwin archive as rustc writes a staticlib for macOS: BSD long names
+/// `#1/N` (the name, padded with NULs, comes first in the payload), the
+/// table of contents `__.SYMDEF SORTED` with the runtime's entry points,
+/// then Mach-O objects of `cpu`.
+fn darwin_archive(cpu: u32, member: &[u8]) -> Vec<u8> {
+    darwin_archive_listing(cpu, member, &["_main", "_cirka_panic"])
+}
+
+/// [`darwin_archive`] whose table of contents lists `names`: the size of
+/// the entries, the entries (name offset, member offset), the size of the
+/// strings, the strings (32-bit little-endian, as LLVM writes it).
+fn darwin_archive_listing(cpu: u32, member: &[u8], names: &[&str]) -> Vec<u8> {
+    let mut entries = Vec::new();
+    let mut strings = Vec::new();
+    for name in names {
+        entries.extend_from_slice(&(strings.len() as u32).to_le_bytes());
+        entries.extend_from_slice(&8u32.to_le_bytes());
+        strings.extend_from_slice(name.as_bytes());
+        strings.push(0);
+    }
+    let mut table = (entries.len() as u32).to_le_bytes().to_vec();
+    table.extend_from_slice(&entries);
+    table.extend_from_slice(&(strings.len() as u32).to_le_bytes());
+    table.extend_from_slice(&strings);
+    while !table.len().is_multiple_of(8) {
+        table.push(0);
+    }
+    let bsd = |name: &str, payload: &[u8]| {
+        let mut raw = name.as_bytes().to_vec();
+        raw.push(0);
+        while !raw.len().is_multiple_of(8) {
+            raw.push(0);
+        }
+        let header = format!("#1/{}", raw.len());
+        raw.extend_from_slice(payload);
+        ar_member(&header, &raw)
+    };
+    let mut object = vec![0u8; 64];
+    put32(&mut object, 0, 0xFEED_FACF);
+    put32(&mut object, 4, cpu);
+    put32(&mut object, 12, 1);
+    let mut lib = b"!<arch>\n".to_vec();
+    lib.extend(bsd("__.SYMDEF SORTED", &table));
+    lib.extend(bsd("cirka_rt-0123456789abcdef.rcgu.o", &object));
+    lib.extend(bsd("second.o", member));
+    lib
+}
+
+/// The macOS runtime archives (ADR-286): Mach-O objects of the triple's
+/// CPU, no ELF or COFF member; `--runtime` requires both triples with
+/// both flavours.
+#[test]
+fn the_checker_reads_the_macos_runtime_archives() {
+    let d = fresh("rt-mac");
+    let cli = macho(&[CPU_X86_64, CPU_ARM64], true, 2, true);
+    write_all(&d, &[("cirka", cli.clone()), ("achc", cli)]);
+    let mut object = vec![0u8; 64];
+    put32(&mut object, 0, 0xFEED_FACF);
+    put32(&mut object, 12, 1);
+    let arm = {
+        let mut o = object.clone();
+        put32(&mut o, 4, CPU_ARM64);
+        o
+    };
+    let intel = {
+        let mut o = object.clone();
+        put32(&mut o, 4, CPU_X86_64);
+        o
+    };
+    for (triple, cpu, member) in [
+        ("aarch64-apple-darwin", CPU_ARM64, &arm),
+        ("x86_64-apple-darwin", CPU_X86_64, &intel),
+    ] {
+        std::fs::create_dir_all(d.join(format!("rt/{triple}/debug"))).unwrap();
+        for sub in ["", "debug/"] {
+            std::fs::write(
+                d.join(format!("rt/{triple}/{sub}libcirka_rt.a")),
+                darwin_archive(cpu, member),
+            )
+            .unwrap();
+        }
+    }
+    let (code, out) = check("macos", &d, &["--runtime"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("2 Mach-O objects for arm64"), "{out}");
+    assert!(out.contains("2 Mach-O objects for x86_64"), "{out}");
+    assert!(out.contains("debug/libcirka_rt.a"), "{out}");
+    // Without --runtime, the same files are checked and pass.
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    // An x86-64 object in the arm64 archive, an ELF member and a COFF
+    // member (from a wrong build), an executable, a cut name, a file that
+    // is not the runtime.
+    let arm_lib = d.join("rt/aarch64-apple-darwin/debug/libcirka_rt.a");
+    let mut elf = vec![0u8; 64];
+    elf[..4].copy_from_slice(b"\x7fELF");
+    let mut coff = vec![0u8; 64];
+    coff[..2].copy_from_slice(&0x8664u16.to_le_bytes());
+    let mut exec = arm.clone();
+    put32(&mut exec, 12, 2);
+    for (member, why) in [
+        (&intel, "expected arm64"),
+        (&elf, "an ELF object"),
+        (&coff, "a COFF object"),
+        (&exec, "expected 1 (object)"),
+    ] {
+        std::fs::write(&arm_lib, darwin_archive(CPU_ARM64, member)).unwrap();
+        let (code, out) = check("macos", &d, &["--runtime"]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(out.contains("FAIL") && out.contains(why), "{why}: {out}");
+        assert!(!out.contains("Traceback"), "{out}");
+    }
+    // A table of contents without the runtime's entry points (an archive
+    // of something else), and none at all (ld64 cannot link it).
+    std::fs::write(
+        &arm_lib,
+        darwin_archive_listing(CPU_ARM64, &arm, &["_other"]),
+    )
+    .unwrap();
+    let (code, out) = check("macos", &d, &["--runtime"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("lacks _main, _cirka_panic: not the runtime"),
+        "{out}"
+    );
+    let mut bare = b"!<arch>\n".to_vec();
+    bare.extend(ar_member("a.o/", &arm));
+    bare.extend(ar_member("b.o/", &arm));
+    std::fs::write(&arm_lib, bare).unwrap();
+    let (code, out) = check("macos", &d, &["--runtime"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("no table of contents"), "{out}");
+    let mut cut = darwin_archive(CPU_ARM64, &arm);
+    cut.truncate(cut.len() - 30);
+    std::fs::write(&arm_lib, cut).unwrap();
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("runs past the end"), "{out}");
+    std::fs::write(&arm_lib, darwin_archive(CPU_ARM64, &arm)).unwrap();
+    // --runtime asks for all four archives.
+    std::fs::remove_file(d.join("rt/x86_64-apple-darwin/debug/libcirka_rt.a")).unwrap();
+    let (code, out) = check("macos", &d, &["--runtime"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("x86_64-apple-darwin/debug/libcirka_rt.a: missing"),
+        "{out}"
+    );
+    let (code, _) = check("macos", &d, &[]);
+    assert_eq!(
+        code, 0,
+        "without --runtime a missing flavour is not asked for"
+    );
+    // A file in rt/<triple>/ that is not the runtime is refused.
+    std::fs::write(d.join("rt/aarch64-apple-darwin/stray.a"), b"!<arch>\n").unwrap();
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("unexpected file"), "{out}");
+    // `--runtime` with no rt/ at all.
+    std::fs::remove_dir_all(d.join("rt")).unwrap();
+    let (code, out) = check("macos", &d, &["--runtime"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("the runtime was asked for"), "{out}");
+    // And it is for macos only.
+    let (code, _) = check("windows", &d, &["--runtime"]);
+    assert_eq!(code, 2);
+}
+
 /// `--tests`: the manifest of tests-win names files that exist, and each
 /// .exe under tests-win/bin is an x86-64 console PE without the C runtime
 /// DLLs, the debug CRTs among them (ADR-284).
@@ -1566,4 +1843,447 @@ fn the_windows_runner_redirects_to_files_and_stays_in_its_directory() {
     // The manifest's columns are the ones build-win-tests.sh writes.
     let build = read("scripts/build-win-tests.sh");
     assert!(build.contains(r"printf '# name\texecutable\tstdout\texitcode\tstdin\targs\n'"));
+}
+
+// ---- the macOS programs and their runner (ADR-286) ----
+
+/// The program list of the Mac's tests: 40 to 60 programs of
+/// tests/cirkalang/run that exist, have an expected output (the harness's
+/// `<name>.macos.stdout` or `<name>.stdout`), and use nothing that a Mac
+/// run here cannot do (`/tmp`, `-- requires:`, C helpers, the programs that
+/// codegen refuses on AArch64). It holds every program of the Windows list
+/// and the programs of sockets and the event loop that Windows lacks.
+#[test]
+fn the_macos_program_list_names_portable_run_tests() {
+    fn entries(file: &str) -> Vec<String> {
+        read(file)
+            .lines()
+            .map(|l| l.split('#').next().unwrap().trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    }
+    let list = entries("tests/cirkalang/macos-smoke.txt");
+    assert!((40..=60).contains(&list.len()), "{} programs", list.len());
+    let run = root().join("tests/cirkalang/run");
+    for e in &list {
+        let src = std::fs::read_to_string(run.join(format!("{e}.cirka")))
+            .unwrap_or_else(|err| panic!("{e}: {err}"));
+        assert!(run.join(format!("{e}.stdout")).is_file(), "{e}: no .stdout");
+        assert!(!run.join(format!("{e}.c")).exists(), "{e}: a C helper");
+        for bad in [
+            "/tmp",
+            "/proc",
+            "Std.Process",
+            "Std.Os",
+            "-- requires:",
+            "-- runtime-env:",
+        ] {
+            assert!(!src.contains(bad), "{e} uses {bad}");
+        }
+    }
+    let mut sorted = list.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), list.len(), "an entry is listed twice");
+    // What the Windows list runs, the Mac's does too, and sockets, the
+    // event loop and the session channels are added.
+    for e in entries("tests/cirkalang/windows-smoke.txt") {
+        assert!(list.contains(&e), "{e} is in the Windows list only");
+    }
+    for e in [
+        "v005/async",
+        "v005/async_task",
+        "v005/http_echo",
+        "v005/net_tcp",
+        "v005/net_udp",
+        "v007/net_recv_empty",
+        "v007/session",
+        "v007/session_fork",
+    ] {
+        assert!(list.iter().any(|l| l == e), "{e} is not in the list");
+    }
+    // The C callbacks and structs by value are refused for AArch64, and
+    // the programs of files, processes and signals write under /tmp.
+    for e in [
+        "v006/extern_callbacks",
+        "v006/extern_records",
+        "v006/many_params",
+        "v005/os_tool",
+        "v002/std_fs",
+    ] {
+        assert!(
+            !list.iter().any(|l| l == e),
+            "{e} must stay out of the list"
+        );
+        assert!(
+            read("tests/cirkalang/macos-smoke.txt").contains(e),
+            "the header must say why {e} is left out"
+        );
+    }
+}
+
+/// The runner works with the shell of macOS (bash 3.2 as `sh`): no feature
+/// of newer bash or of GNU tools, and it parses with `sh` and `bash
+/// --posix`.
+#[test]
+fn the_macos_runner_is_posix_sh_and_stays_in_its_directory() {
+    let sh = read("scripts/mac-run-tests.sh");
+    assert!(sh.starts_with("#!/bin/sh\n"));
+    let code: String = sh
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for refused in [
+        "[[",
+        "declare ",
+        "typeset ",
+        "local ",
+        "mapfile",
+        "readarray",
+        "<<",
+        "<(",
+        ",,}",
+        "^^}",
+        "${!",
+        "date -d",
+        "sed -i",
+        "stat -c",
+        "readlink -f",
+        " timeout ",
+        "xargs -r",
+        "curl",
+        "wget",
+        "brew ",
+        "rm -rf /",
+        "$HOME",
+        "~/",
+    ] {
+        assert!(!code.contains(refused), "mac-run-tests.sh uses {refused:?}");
+    }
+    for want in [
+        "uname -m",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin",
+        "CIRKA_CLANG",
+        "CIRKA_RUNTIME_DIR=$rt",
+        "CIRKA_LIB_DIR=$root/lib/cirkalang",
+        "alarm $t",
+        "kill 9",
+        "cmp -s",
+        "CIRKA_LEAK_CHECK=1 CIRKA_STATS=1",
+        "a limit of the code generator",
+        "objects leaked|cirka debug runtime|leak check skipped",
+        "is not supported on macOS yet",
+        "\"$root\"/_remote/?*",
+        "mac-run-tests: $total run: $passed passed, $failed failed, $skipped skipped",
+    ] {
+        assert!(sh.contains(want), "mac-run-tests.sh lacks {want:?}");
+    }
+    for shell in ["sh", "bash"] {
+        let mut cmd = Command::new(shell);
+        if shell == "bash" {
+            cmd.arg("--posix");
+        }
+        let r = cmd
+            .arg("-n")
+            .arg(root().join("scripts/mac-run-tests.sh"))
+            .output();
+        let Ok(r) = r else { continue };
+        assert!(
+            r.status.success(),
+            "{shell} -n: {}",
+            String::from_utf8_lossy(&r.stderr)
+        );
+    }
+    // The message the skip and the failures look for are the runtime's and
+    // codegen's.
+    let sys = read("crates/cirka-runtime/src/sys/mod.rs");
+    assert!(sys.contains("pub const OS_NAME: &str = \"macOS\";"));
+    assert!(sys.contains("b\" is not supported on \""));
+    let codegen = read("crates/cirka-codegen-llvm/src/lib.rs");
+    assert!(codegen.contains("(a limit of the code generator"));
+}
+
+fn put(dir: &Path, rel: &str, text: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+fn make_executable(p: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A `cirka` that builds a shell script in place of a program: it prints
+/// `<program>.prog` and what it reads, and exits with `<program>.rc`.
+const FAKE_CIRKA: &str = r##"#!/bin/sh
+if [ "$1" = --version ]; then echo "CirkaLang vfake"; exit 0; fi
+[ "$1" = build ] || exit 9
+shift
+out=; src=; rt=; syn=
+while [ $# -gt 0 ]; do
+    case $1 in
+        -o) out=$2; shift ;;
+        --runtime=*) rt=${1#--runtime=} ;;
+        --syntax=*) syn=${1#--syntax=} ;;
+        --build-dir=*) ;;
+        *) src=$1 ;;
+    esac
+    shift
+done
+echo "build ${src##*/} rt=$rt syn=$syn cwd=$PWD rtdir=$CIRKA_RUNTIME_DIR clang=$CIRKA_CLANG lib=$CIRKA_LIB_DIR tmp=$TMPDIR" >> "$TMPDIR/fake.log"
+case $src in
+    *refused*) echo "error: target t: extern x is not supported yet (a limit of the code generator for this target, not an error in the program)" >&2; exit 1 ;;
+    *broken*) echo "error[E0001]: bad program" >&2; exit 1 ;;
+esac
+base=${src%.cirka}
+{
+    echo '#!/bin/sh'
+    echo 'echo "env $CIRKA_LEAK_CHECK $CIRKA_STATS" >&2'
+    case $src in
+        *leaky* | *panics*) if [ "$rt" = debug ]; then echo 'echo "cirka: 3 objects leaked" >&2'; fi ;;
+        *hang*) echo '(sleep 3; : > "$TMPDIR/late") & exec sleep 30' ;;
+    esac
+    echo 'cat'
+    echo "cat '$base.prog' 2>/dev/null"
+    echo "exit \$(cat '$base.rc' 2>/dev/null || echo 0)"
+} > "$out"
+chmod +x "$out"
+"##;
+
+/// A checkout in a temporary directory for the runner: the runner (with its
+/// check for macOS and its time limit of 60 s replaced, so that it runs
+/// here and the test of the limit is short), a list of programs and the
+/// artifact `cross-macos` with the fake `cirka`.
+fn mac_checkout(name: &str) -> Tmp {
+    let co = fresh(name);
+    let script = read("scripts/mac-run-tests.sh");
+    let check = "[ \"$(uname -s)\" = Darwin ] || die \"this runs on macOS only\"";
+    assert!(script.contains(check));
+    assert!(script.contains("with_timeout 60 env"));
+    let script = script
+        .replace(check, "true")
+        .replace("with_timeout 60 env", "with_timeout 2 env");
+    put(&co, "scripts/mac-run-tests.sh", &script);
+    std::fs::create_dir_all(co.join("lib/cirkalang")).unwrap();
+    let programs: [(&str, &[(&str, &str)]); 12] = [
+        (
+            "ok",
+            &[
+                ("cirka", "-- syntax: legacy\nmain\n"),
+                ("prog", "hello\n"),
+                ("stdout", "hello\n"),
+            ],
+        ),
+        (
+            "differ",
+            &[("cirka", "x\n"), ("prog", "left\n"), ("stdout", "right\n")],
+        ),
+        (
+            "code",
+            &[("cirka", "x\n"), ("rc", "3\n"), ("exitcode", "3\n")],
+        ),
+        ("code2", &[("cirka", "x\n"), ("rc", "1\n")]),
+        (
+            "osdep",
+            &[
+                ("cirka", "x\n"),
+                ("prog", "mac\n"),
+                ("stdout", "linux\n"),
+                ("macos.stdout", "mac\n"),
+            ],
+        ),
+        (
+            "stdin",
+            &[("cirka", "x\n"), ("stdin", "in\n"), ("stdout", "in\n")],
+        ),
+        ("refused", &[("cirka", "x\n")]),
+        ("broken", &[("cirka", "x\n")]),
+        (
+            "leaky",
+            &[("cirka", "x\n"), ("prog", "x\n"), ("stdout", "x\n")],
+        ),
+        // Ends with 1 (as `panic` does) and reports objects alive: not a
+        // leak, as in the harness.
+        (
+            "panics",
+            &[("cirka", "x\n"), ("rc", "1\n"), ("exitcode", "1\n")],
+        ),
+        ("needs", &[("cirka", "-- requires: z3\nx\n")]),
+        ("hang", &[("cirka", "x\n")]),
+    ];
+    for (name, files) in programs {
+        for (ext, text) in files {
+            put(&co, &format!("tests/cirkalang/run/v1/{name}.{ext}"), text);
+        }
+    }
+    put(
+        &co,
+        "tests/list.txt",
+        "# a comment\nv1/ok\nv1/differ # trailing\nv1/code\nv1/code2\nv1/osdep\nv1/stdin\n\
+         v1/refused\nv1/broken\nv1/leaky\nv1/panics\nv1/needs\nv1/hang\nv1/missing\nv1/bad name\n\
+         ../x\nv1/q'uote\n",
+    );
+    for t in ["aarch64-apple-darwin", "x86_64-apple-darwin"] {
+        put(&co, &format!("art/rt/{t}/libcirka_rt.a"), "!<arch>\n");
+        put(&co, &format!("art/rt/{t}/debug/libcirka_rt.a"), "!<arch>\n");
+    }
+    put(&co, "art/cirka", FAKE_CIRKA);
+    make_executable(&co.join("art/cirka"));
+    put(&co, "bin/clang", "#!/bin/sh\necho \"fake clang 1.0\"\n");
+    make_executable(&co.join("bin/clang"));
+    co
+}
+
+/// Runs the runner of `co` with `args`: status, stdout, stderr.
+fn mac_run(co: &Path, args: &[&str]) -> (i32, String, String) {
+    let r = Command::new("sh")
+        .arg("scripts/mac-run-tests.sh")
+        .args(args)
+        .current_dir(co)
+        .env("CIRKA_CLANG", co.join("bin/clang"))
+        .output()
+        .unwrap();
+    (
+        r.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&r.stdout).into_owned(),
+        String::from_utf8_lossy(&r.stderr).into_owned(),
+    )
+}
+
+/// The runner builds each program with both runtimes, compares the output
+/// bytes and the exit code, skips what codegen refuses, fails a leak
+/// report, a bad entry and a timeout, and writes only into its directory
+/// (checked with a fake `cirka` and `clang`, under `sh` of this host).
+#[test]
+fn the_macos_runner_builds_runs_compares_and_counts() {
+    let co = mac_checkout("mac-runner");
+    let (code, out, err) = mac_run(&co, &["_remote/t/", "art", "tests/list.txt"]);
+    assert_eq!(code, 1, "{out}\n{err}");
+    for want in [
+        "pass  v1_ok (0)\n",
+        "pass  v1_ok-debug (0)\n",
+        "fail  v1_differ (0): stdout differs from tests/cirkalang/run/v1/differ.stdout\n",
+        "pass  v1_code (3)\n",
+        "fail  v1_code2 (1): exit code 1 (expected 0)\n",
+        "pass  v1_osdep (0)\n",
+        "pass  v1_stdin (0)\n",
+        "skip  v1_refused (build): error: target t: extern x is not supported yet",
+        "fail  v1_broken (build): build failed with exit code 1: error[E0001]: bad program\n",
+        "pass  v1_leaky (0)\n",
+        "fail  v1_leaky-debug (0): runtime report: cirka: 3 objects leaked\n",
+        "pass  v1_panics (1)\n",
+        "pass  v1_panics-debug (1)\n",
+        "fail  v1_needs (none): the program has a -- requires:",
+        "fail  v1_hang (142): exit code 142 (timed out) (expected 0)\n",
+        "fail  v1_missing (none): the list names v1/missing, but ",
+        "fail  v1/bad name (none): bad entry in the list",
+        "fail  ../x (none): bad entry in the list",
+        "fail  v1/q'uote (none): bad entry in the list",
+        "mac-run-tests: 29 run: 11 passed, 16 failed, 2 skipped (results in ",
+    ] {
+        assert!(out.contains(want), "no {want:?} in\n{out}\n{err}");
+    }
+    // The watchdog killed the process group of `v1_hang`: the child that
+    // the program started does not write its file a second after the
+    // time limit (the debug run of the program took 2 s more).
+    assert!(
+        !co.join("_remote/t/tmp/late").exists(),
+        "a child of the program that timed out kept running"
+    );
+    assert!(out.contains("mac-run-tests: target "), "{out}");
+    assert!(out.contains("CirkaLang vfake"), "{out}");
+    assert!(out.contains("fake clang 1.0"), "{out}");
+    // Where things are: the results, the log of the fake `cirka` (the
+    // arguments and the environment it was given), and nothing left of the
+    // programs that passed.
+    let work = co.join("_remote/t");
+    let summary = std::fs::read_to_string(work.join("results/summary.tsv")).unwrap();
+    assert!(summary.starts_with("name\texit\tresult\treason\n"));
+    assert_eq!(summary.lines().count(), 30, "{summary}");
+    assert!(work.join("results/v1_ok.stdout").is_file());
+    assert_eq!(
+        std::fs::read_to_string(work.join("results/v1_stdin.stdout")).unwrap(),
+        "in\n"
+    );
+    assert!(
+        std::fs::read_to_string(work.join("results/v1_ok.stderr"))
+            .unwrap()
+            .contains("env 1 1"),
+        "CIRKA_LEAK_CHECK and CIRKA_STATS"
+    );
+    assert!(!work.join("bin/v1_ok").exists());
+    assert!(work.join("bin/v1_differ").exists());
+    let real = co.canonicalize().unwrap();
+    let log = std::fs::read_to_string(work.join("tmp/fake.log")).unwrap();
+    let work_real = work.canonicalize().unwrap();
+    let triple = if std::env::consts::ARCH == "aarch64" {
+        "aarch64-apple-darwin"
+    } else {
+        "x86_64-apple-darwin"
+    };
+    for want in [
+        "build ok.cirka rt=release syn=legacy ".to_string(),
+        "build ok.cirka rt=debug syn=legacy ".to_string(),
+        "build differ.cirka rt=release syn= ".to_string(),
+        format!("cwd={} ", work_real.display()),
+        format!("rtdir={}/art/rt/{triple} ", real.display()),
+        format!("clang={}/bin/clang ", co.display()),
+        format!("lib={}/lib/cirkalang ", real.display()),
+        format!("tmp={}/tmp\n", work_real.display()),
+    ] {
+        assert!(log.contains(&want), "no {want:?} in\n{log}");
+    }
+    // A filter, and the exit status 0 when everything passes.
+    let (code, out, err) = mac_run(&co, &["_remote/f", "art", "tests/list.txt", "v1/ok"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(out.contains("mac-run-tests: 2 run: 2 passed, 0 failed, 0 skipped"));
+    let (code, _, err) = mac_run(&co, &["_remote/f", "art", "tests/list.txt", "nomatch"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("nothing ran"), "{err}");
+}
+
+/// The runner refuses a work directory outside `_remote/`, a list outside
+/// the checkout and an artifact without the runtime, before it builds.
+#[test]
+fn the_macos_runner_refuses_paths_outside_its_directories() {
+    let co = mac_checkout("mac-runner-guards");
+    let other = fresh("mac-runner-other");
+    put(&other, "list.txt", "v1/ok\n");
+    let outside_work = other.join("work");
+    let outside_list = other.join("list.txt");
+    let cases: [(Vec<&str>, &str); 6] = [
+        (
+            vec![outside_work.to_str().unwrap(), "art", "tests/list.txt"],
+            "must be a directory under",
+        ),
+        (
+            vec!["_remote", "art", "tests/list.txt"],
+            "must be a directory under",
+        ),
+        (vec!["_remote/a/../b", "art", "tests/list.txt"], "has '..'"),
+        (
+            vec!["_remote/t", "art", outside_list.to_str().unwrap()],
+            "must be a file of the checkout",
+        ),
+        (
+            vec!["_remote/t", "no-such-dir", "tests/list.txt"],
+            "no artifact directory",
+        ),
+        (vec!["_remote/t", "art"], "usage:"),
+    ];
+    for (args, why) in cases {
+        let (code, out, err) = mac_run(&co, &args);
+        assert_eq!(code, 2, "{args:?}: {out}\n{err}");
+        assert!(err.contains(why), "{args:?}: {err}");
+        assert!(!out.contains("pass "), "{args:?}: {out}");
+    }
+    assert!(!other.join("work").exists(), "nothing is made outside");
+    std::fs::remove_file(co.join("art/rt/x86_64-apple-darwin/debug/libcirka_rt.a")).unwrap();
+    std::fs::remove_file(co.join("art/rt/aarch64-apple-darwin/debug/libcirka_rt.a")).unwrap();
+    let (code, _, err) = mac_run(&co, &["_remote/t", "art", "tests/list.txt"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("debug/libcirka_rt.a"), "{err}");
 }

@@ -4,7 +4,7 @@
 library only; nothing is executed.
 
     python3 -I scripts/check-cross-artifacts.py windows DIR [--tests]
-    python3 -I scripts/check-cross-artifacts.py macos DIR [--arch universal2|x86_64|aarch64]
+    python3 -I scripts/check-cross-artifacts.py macos DIR [--arch universal2|x86_64|aarch64] [--runtime]
     python3 -I scripts/check-cross-artifacts.py --self-test
 
 windows: DIR/cirka.exe and DIR/achc.exe are PE files for x86-64 (machine
@@ -26,10 +26,18 @@ DIR/tests-win/bin is checked as above: an x86-64 console PE that imports no
 C runtime DLL (VCRUNTIME140, MSVCP140, the debug CRTs `*d.dll`); KERNEL32,
 bcrypt and the other system DLLs are fine.
 
-Both: DIR/rt/<triple>/ (the runtime, built only with --runtime; Windows
-also has DIR/rt/<triple>/debug/) holds archives that are not empty
-(`!<arch>`). A `.lib` archive (Windows) must hold COFF objects for x86-64
-(machine 0x8664) and nothing for another machine.
+Both: DIR/rt/<triple>/ (the runtime, built only with --runtime; also
+DIR/rt/<triple>/debug/) holds archives that are not empty (`!<arch>`). A
+`.lib` archive (Windows) must hold COFF objects for x86-64 (machine 0x8664)
+and nothing for another machine. For macos each archive is named
+`libcirka_rt.a` in rt/aarch64-apple-darwin or rt/x86_64-apple-darwin and
+holds 64-bit Mach-O object members (file type MH_OBJECT) of that triple's
+CPU (arm64 0x0100000C, x86_64 0x01000007) and no ELF or COFF member (BSD
+`ar` names `#1/N` are read), and a table of contents (`__.SYMDEF`,
+`__.SYMDEF SORTED` or `__.SYMDEF_64`, which ld64 needs) that lists the
+runtime's entry points `_main` and `_cirka_panic`. macos --runtime
+(ADR-286) requires both triples with both flavours, release and debug:
+rt/<triple>/libcirka_rt.a and rt/<triple>/debug/libcirka_rt.a.
 
 Exit status 0 when everything is as expected; else 1, with a line `FAIL`
 for each problem.
@@ -90,12 +98,30 @@ CPU_ARM64 = 0x0100000C
 MH_EXECUTE = 2
 LC_CODE_SIGNATURE = 0x1D
 MAX_LOAD_COMMANDS = 4096
+MH_OBJECT = 1
 CPU_NAMES = {CPU_X86_64: "x86_64", CPU_ARM64: "arm64"}
+# The runtime archives of macOS: the directory rt/<triple> -> the CPU of
+# the objects inside.
+MACOS_TRIPLES = {
+    "aarch64-apple-darwin": CPU_ARM64,
+    "x86_64-apple-darwin": CPU_X86_64,
+}
+MACOS_ARCHIVE = "libcirka_rt.a"
+# What the table of contents of a macOS runtime archive must list: the C
+# entry point (start.rs, the executable flavour) and the runtime's panic,
+# which every program can call. An archive without them is not the runtime.
+MACOS_RUNTIME_SYMBOLS = ("_main", "_cirka_panic")
+
 ARCH_CPUS = {
     "universal2": {CPU_X86_64, CPU_ARM64},
     "x86_64": {CPU_X86_64},
     "aarch64": {CPU_ARM64},
 }
+# The first words of each compiler's usage text (crates/cirka/src/main.rs,
+# crates/achc/src/main.rs). A slice of one that holds the other's text is
+# the other program: one universal2 build of both paired their slices by
+# the order they were built (BUG-0203).
+USAGE_MARKS = {"cirka": b"usage: cirka <", "achc": b"usage: achc <"}
 
 
 class Bad(Exception):
@@ -221,6 +247,18 @@ def macho_slice(data, off):
     return u32(data, off + 4), u32(data, off + 12), signed
 
 
+def program_problem(name, cpu, piece):
+    """Why the slice `piece` (for `cpu`) of the compiler `name` is not that
+    compiler: it holds the other compiler's usage text. None when it does
+    not, and for a name that is neither."""
+    if name not in USAGE_MARKS:
+        return None
+    for other, mark in USAGE_MARKS.items():
+        if other != name and mark in piece:
+            return f"the {CPU_NAMES.get(cpu, hex(cpu))} slice of {name} is {other} (it holds {other}'s usage text)"
+    return None
+
+
 def check_macho(path, arch):
     data = read(path)
     if len(data) < 8:
@@ -233,20 +271,23 @@ def check_macho(path, arch):
         if not 0 < n < 32:
             raise Bad(f"fat header with {n} architectures")
         size = 32 if wide else 20
+        pieces = []
         for i in range(n):
             e = 8 + size * i
             cpu = u32(data, e, ">")
             if wide:
-                off = struct.unpack_from(">Q", data, e + 8)[0]
+                off, length = struct.unpack_from(">QQ", data, e + 8)
             else:
-                off = u32(data, e + 8, ">")
+                off, length = u32(data, e + 8, ">"), u32(data, e + 12, ">")
             slices.append((cpu, macho_slice(data, off)))
+            pieces.append((cpu, data[off : off + length]))
         for cpu, (inner, _, _) in slices:
             if cpu != inner:
                 raise Bad(f"fat entry for cpu {cpu:#x} holds a slice for cpu {inner:#x}")
         kinds = [(cpu, ftype, signed) for cpu, (_, ftype, signed) in slices]
     elif u32(data, 0) == MACH_MAGIC_64:
         kinds = [macho_slice(data, 0)]
+        pieces = [(kinds[0][0], data)]
     else:
         raise Bad(f"not a Mach-O file (magic {u32(data, 0):#x})")
     cpus = {c for c, _, _ in kinds}
@@ -260,6 +301,10 @@ def check_macho(path, arch):
             raise Bad(f"{CPU_NAMES.get(cpu, hex(cpu))} slice has file type {ftype}, expected {MH_EXECUTE} (executable)")
         if cpu == CPU_ARM64 and not signed:
             raise Bad("the arm64 slice has no code signature (LC_CODE_SIGNATURE): arm64 macOS does not run unsigned code")
+    for cpu, piece in pieces:
+        problem = program_problem(os.path.basename(path), cpu, piece)
+        if problem:
+            raise Bad(problem)
     shape = "fat" if magic_be in (FAT_MAGIC, FAT_MAGIC_64) else "thin"
     sig = ", arm64 signed" if CPU_ARM64 in cpus else ""
     return f"Mach-O {shape} executable: " + ", ".join(sorted(CPU_NAMES[c] for c in cpus)) + sig
@@ -287,6 +332,20 @@ def archive_members(data):
         members.append((name, data[start : start + size]))
         pos = start + size + (size & 1)
     return members
+
+
+def bsd_member(name, payload):
+    """(name, payload) with a BSD long name `#1/N` resolved: the name is the
+    first N bytes of the payload (padded with NULs)."""
+    if name.startswith("#1/"):
+        try:
+            n = int(name[3:])
+        except ValueError:
+            raise Bad(f"bad BSD member name {name!r}")
+        if n < 0 or n > len(payload):
+            raise Bad(f"BSD member name {name!r} is longer than its member")
+        return payload[:n].split(b"\0", 1)[0].decode("ascii", "replace"), payload[n:]
+    return name, payload
 
 
 def coff_machine(payload):
@@ -320,27 +379,119 @@ def check_coff_archive(data):
     return len(machines)
 
 
-def check_archive(path):
+def object_kind(payload):
+    """What an archive member is, for a message: ELF, COFF, Mach-O of
+    another kind, or the first bytes."""
+    if payload[:4] == b"\x7fELF":
+        return "an ELF object"
+    if payload[:4] == b"\0\0\xff\xff" or (
+        len(payload) >= 2 and struct.unpack_from("<H", payload, 0)[0] in (0x8664, 0xAA64, 0x014C)
+    ):
+        return "a COFF object"
+    if payload[:4] == b"BC\xc0\xde":
+        return "LLVM bitcode"
+    return "something that is not a 64-bit Mach-O object (starts " + payload[:4].hex() + ")"
+
+
+def symdef_names(name, payload):
+    """The names in a BSD table of contents: `__.SYMDEF` or `__.SYMDEF
+    SORTED` (32-bit fields) or `__.SYMDEF_64` (64-bit), little-endian as
+    LLVM's archive writer (rustc's) and Apple's ranlib write them: the size
+    in bytes of the entries, the entries (offset of the name in the strings,
+    offset of the member), the size of the strings, the NUL-terminated
+    strings (then padding)."""
+    width = 8 if name.startswith("__.SYMDEF_64") else 4
+    fmt = "<Q" if width == 8 else "<I"
+    if len(payload) < width:
+        raise Bad(f"table of contents {name!r} is cut")
+    (size,) = struct.unpack_from(fmt, payload, 0)
+    if size % (2 * width) or width + size + width > len(payload):
+        raise Bad(f"table of contents {name!r} is malformed (entries of {size} bytes)")
+    (strsize,) = struct.unpack_from(fmt, payload, width + size)
+    start = width + size + width
+    if start + strsize > len(payload):
+        raise Bad(f"table of contents {name!r} is malformed (strings of {strsize} bytes)")
+    strings = payload[start : start + strsize]
+    names = set()
+    for i in range(size // (2 * width)):
+        (strx,) = struct.unpack_from(fmt, payload, width + i * 2 * width)
+        if strx >= strsize:
+            raise Bad(f"table of contents {name!r} has a name outside its strings")
+        names.add(strings[strx:].split(b"\0", 1)[0].decode("ascii", "replace"))
+    return names
+
+
+def check_macho_archive(data, cpu):
+    """The object members of a Darwin archive are all 64-bit Mach-O objects
+    of `cpu`, and its table of contents (`__.SYMDEF*`, read by
+    [`symdef_names`]) lists [`MACOS_RUNTIME_SYMBOLS`]; the GNU linker members
+    are skipped. Returns the number of objects."""
+    count = 0
+    symbols = None
+    for raw_name, raw in archive_members(data):
+        name, payload = bsd_member(raw_name, raw)
+        if name.startswith("__.SYMDEF"):
+            symbols = (symbols or set()) | symdef_names(name, payload)
+            continue
+        if name in ("/", "//") or name.startswith("/<"):
+            continue
+        if len(payload) < 32:
+            raise Bad(f"member {name!r} is too short for a Mach-O header")
+        if u32(payload, 0) != MACH_MAGIC_64:
+            raise Bad(f"member {name!r} is {object_kind(payload)}, expected a 64-bit Mach-O object")
+        member_cpu = u32(payload, 4)
+        if member_cpu != cpu:
+            raise Bad(
+                f"member {name!r} is for cpu {CPU_NAMES.get(member_cpu, hex(member_cpu))}, "
+                f"expected {CPU_NAMES[cpu]}"
+            )
+        ftype = u32(payload, 12)
+        if ftype != MH_OBJECT:
+            raise Bad(f"member {name!r} has file type {ftype}, expected {MH_OBJECT} (object)")
+        count += 1
+    if not count:
+        raise Bad("no object member")
+    if symbols is None:
+        raise Bad("no table of contents (`__.SYMDEF`): ld64 cannot link the archive")
+    missing = [s for s in MACOS_RUNTIME_SYMBOLS if s not in symbols]
+    if missing:
+        raise Bad(
+            f"the table of contents ({len(symbols)} names) lacks {', '.join(missing)}: not the runtime"
+        )
+    return count
+
+
+def check_archive(path, triple=None):
+    if triple in MACOS_TRIPLES and os.path.basename(path) != MACOS_ARCHIVE:
+        raise Bad(f"unexpected file (the runtime is named {MACOS_ARCHIVE})")
     data = read(path)
     if not data.startswith(b"!<arch>\n"):
         raise Bad("not an archive (no `!<arch>` header)")
     if len(data) < 100:
         raise Bad("an empty archive")
+    if triple in MACOS_TRIPLES:
+        cpu = MACOS_TRIPLES[triple]
+        n = check_macho_archive(data, cpu)
+        return f"archive, {len(data)} bytes, {n} Mach-O objects for {CPU_NAMES[cpu]}"
     if path.endswith(".lib"):
         n = check_coff_archive(data)
         return f"archive, {len(data)} bytes, {n} COFF members for x86-64"
     return f"archive, {len(data)} bytes"
 
 
-def check_archives(root):
-    """The runtime archives under root/rt (when there are any)."""
+def check_archives(root, require_macos=False):
+    """The runtime archives under root/rt (when there are any). With
+    `require_macos`, both macOS triples must have both flavours."""
     results = []
     rt = os.path.join(root, "rt")
     if not os.path.lexists(rt):
+        if require_macos:
+            results.append((rt, "no rt/ (the runtime was asked for)", None))
         return results
     if not os.path.isdir(rt):
         return [(rt, "not a directory (expected rt/<triple>/)", None)]
-    for triple in sorted(os.listdir(rt)):
+    triples = sorted(os.listdir(rt))
+    for triple in triples:
         d = os.path.join(rt, triple)
         if not os.path.isdir(d):
             results.append((d, "not a directory (expected rt/<triple>/)", None))
@@ -350,9 +501,15 @@ def check_archives(root):
             for name in sorted(names):
                 path = os.path.join(sub, name)
                 try:
-                    results.append((path, None, check_archive(path)))
+                    results.append((path, None, check_archive(path, triple)))
                 except Bad as e:
                     results.append((path, str(e), None))
+    if require_macos:
+        for triple in MACOS_TRIPLES:
+            for rel in (MACOS_ARCHIVE, os.path.join("debug", MACOS_ARCHIVE)):
+                path = os.path.join(rt, triple, rel)
+                if not os.path.isfile(path):
+                    results.append((path, "missing (the runtime was asked for)", None))
     return results
 
 
@@ -443,6 +600,79 @@ def self_test():
         None,
     )
     expect("refused DLL named", "VCRUNTIME140_1.dll" in (crt_problem(["KERNEL32.dll", "VCRUNTIME140_1.dll"]) or ""), True)
+
+    def ar(members):
+        out = b"!<arch>\n"
+        for name, payload in members:
+            out += (
+                f"{name:<16}{0:<12}{0:<6}{0:<6}{644:<8}{len(payload):<10}`\n".encode()
+                + payload
+                + (b"\n" if len(payload) % 2 else b"")
+            )
+        return out
+
+    def macho_object(cpu, ftype=MH_OBJECT):
+        return struct.pack("<IIIIIIII", MACH_MAGIC_64, cpu, 0, ftype, 0, 0, 0, 0) + b"\0" * 16
+
+    def bsd(name, payload):
+        # A BSD long name: `#1/N`, the name (padded to 8) before the payload.
+        raw = name.encode() + b"\0"
+        raw += b"\0" * (-len(raw) % 8)
+        return (f"#1/{len(raw)}", raw + payload)
+
+    def macos_archive(members):
+        try:
+            return check_macho_archive(ar(members), CPU_ARM64)
+        except Bad as e:
+            return str(e)
+
+    def symdef(names, name="__.SYMDEF SORTED", width=4):
+        # The size of the entries, the entries (name offset, member offset),
+        # the size of the strings, the strings, padding.
+        fmt = "<Q" if width == 8 else "<I"
+        entries = strings = b""
+        for n in names:
+            entries += struct.pack(fmt, len(strings)) + struct.pack(fmt, 8)
+            strings += n.encode() + b"\0"
+        table = struct.pack(fmt, len(entries)) + entries + struct.pack(fmt, len(strings)) + strings
+        return bsd(name, table + b"\0" * (-len(table) % 8))
+
+    expect("cirka's slice", program_problem("cirka", CPU_ARM64, b"..usage: cirka <build|run"), None)
+    got = program_problem("cirka", CPU_ARM64, b"..usage: achc <build|run")
+    expect("achc's slice in cirka", got, "the arm64 slice of cirka is achc (it holds achc's usage text)")
+    got = program_problem("achc", CPU_X86_64, b"usage: cirka <")
+    expect("cirka's slice in achc", got, "the x86_64 slice of achc is cirka (it holds cirka's usage text)")
+    expect("no usage text", program_problem("achc", CPU_ARM64, b"plain"), None)
+    expect("another file", program_problem("other", CPU_ARM64, b"usage: cirka <"), None)
+
+    arm = macho_object(CPU_ARM64)
+    sym = symdef(["_cirka_force", "_main", "_cirka_panic"])
+    expect("arm64 archive", macos_archive([sym, bsd("a.o", arm), bsd("b.o", arm)]), 2)
+    expect("short names", macos_archive([sym, ("a.o/", arm)]), 1)
+    got = macos_archive([symdef(list(MACOS_RUNTIME_SYMBOLS), "__.SYMDEF_64", 8), bsd("a.o", arm)])
+    expect("64-bit table of contents", got, 1)
+    got = macos_archive([symdef(list(MACOS_RUNTIME_SYMBOLS), "__.SYMDEF"), bsd("a.o", arm)])
+    expect("unsorted table of contents", got, 1)
+    got = macos_archive([bsd("a.o", arm)])
+    expect("no table of contents", "no table of contents" in got, True)
+    got = macos_archive([symdef(["_main", "_other"]), bsd("a.o", arm)])
+    expect("not the runtime", "lacks _cirka_panic: not the runtime" in got, True)
+    got = macos_archive([bsd("__.SYMDEF", struct.pack("<I", 64)), bsd("a.o", arm)])
+    expect("a cut table of contents", "is malformed" in got, True)
+    got = macos_archive([bsd("__.SYMDEF", struct.pack("<III", 8, 99, 0) + b"\0" * 4), bsd("a.o", arm)])
+    expect("a name outside the strings", "outside its strings" in got, True)
+    got = macos_archive([sym, bsd("a.o", macho_object(CPU_X86_64))])
+    expect("x86_64 object in an arm64 archive", "expected arm64" in got, True)
+    got = macos_archive([sym, bsd("a.o", b"\x7fELF" + b"\0" * 40)])
+    expect("ELF member", "an ELF object" in got, True)
+    got = macos_archive([sym, bsd("a.o", struct.pack("<HH", 0xAA64, 3) + b"\0" * 40)])
+    expect("COFF member", "a COFF object" in got, True)
+    got = macos_archive([sym, bsd("a.o", macho_object(CPU_ARM64, 2))])
+    expect("an executable member", "expected 1 (object)" in got, True)
+    got = macos_archive([sym])
+    expect("no object", got, "no object member")
+    got = macos_archive([("#1/99", b"short")])
+    expect("a name longer than the member", "longer than its member" in got, True)
     if not failed:
         print("ok   self-test")
     return failed
@@ -456,9 +686,14 @@ def main(argv):
     ap.add_argument("dir")
     ap.add_argument("--arch", choices=sorted(ARCH_CPUS), default="universal2")
     ap.add_argument("--tests", action="store_true", help="also DIR/tests-win (windows)")
+    ap.add_argument(
+        "--runtime", action="store_true", help="macos: require rt/<triple>/ with both flavours"
+    )
     args = ap.parse_args(argv)
     if args.tests and args.os != "windows":
         ap.error("--tests is for windows only")
+    if args.runtime and args.os != "macos":
+        ap.error("--runtime is for macos only")
     if args.os == "windows":
         files = [("cirka.exe", check_pe), ("achc.exe", check_pe)]
     else:
@@ -472,7 +707,7 @@ def main(argv):
             failed += 1
             print(f"FAIL {path}: {e}")
     extra = check_tests(args.dir) if args.tests else []
-    for path, err, ok in check_archives(args.dir) + extra:
+    for path, err, ok in check_archives(args.dir, args.runtime) + extra:
         if err:
             failed += 1
             print(f"FAIL {path}: {err}")

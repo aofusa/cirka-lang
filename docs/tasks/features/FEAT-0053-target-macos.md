@@ -200,3 +200,48 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
   状態をそれぞれの `waitpid` で見る。`keep_pending` の古い注釈 (「動かない」) を直した。
 - ランタイムの Linux の道は変えていない。変えた Linux のテスト: `children_watched_through_sigchld_are_all_waited_for` (書き直し)、
   `a_closed_standard_stream_is_not_inherited` と `in_child` を使うテスト (fork の仕方)、`a_signal_raised_after_the_start_is_read_on_linux` (新規)。
+
+### 第 7 段 (2026-12-25、P2C-2 の 2b 回目): Docker のランタイムと、Mac のテストの一覧とランナー (ADR-286)
+
+- 判断 (ADR-286): Mac は Docker でクロスビルドしたツールチェーン (universal2 の `cirka`・`achc` と、同じビルドのランタイムのアーカイブ) で、
+  Apple の clang を使って **Mac の上でネイティブにビルドして** 動かす。Mac で Rust はビルドしない。Apple の clang が読めない IR は、
+  失敗にして報告する (飛ばさない)。飛ばすのは codegen が AArch64 で断るもの (`check_target`) だけ。
+- Docker のランタイム: `docker/Dockerfile.macos` の `BUILD_RUNTIME` のステージを有効にした (`scripts/build-cross.sh macos --runtime`)。
+  aarch64-apple-darwin と x86_64-apple-darwin のそれぞれで release と debug (`--features debug-rt`) を、`scripts/build-runtime.sh --target` と同じフラグ
+  (空。`RUSTFLAGS=""`) で、別々のターゲットのディレクトリに作り、`rt/<triple>/libcirka_rt.a` と `rt/<triple>/debug/libcirka_rt.a` に置く
+  (ドライバが `$CIRKA_RUNTIME_DIR/libcirka_rt.a` と `debug/` を探す配置)。使われていなかった `RUNTIME_RUSTFLAGS` の引数はなくした。
+- 検査: `check-cross-artifacts.py` は macOS のアーカイブの各メンバーを読む (BSD の `ar` の `#1/N` の名前。目次 `__.SYMDEF*` はレビューの後で読むようにした)。
+  64 ビットの Mach-O のオブジェクト (`MH_OBJECT`) で、CPU が triple のもの (arm64 0x0100000C、x86_64 0x01000007)、ELF・COFF・ビットコードがないこと。
+  `--runtime` は 2 つの triple の release と debug の 4 つを求める。`--self-test` にも足した。
+- CI: **制御行は `ci-cross: macos-runtime`** (`all` に入らない。`macos` と並べると `macos-runtime` の 1 つだけ。上限 120 分。`ci-cross: macos` は
+  ツールチェーンだけで、前と同じ)。行列に `runtime` の列を足し、ジョブが `--runtime` を build-cross.sh と検査に渡す。ジョブの数の規則は変えていない
+  (クロスのジョブは 1 つ。レーンあたり 3 まで)。成果物は `cross-macos` (`rt/` を含む)。`plan` の出力の変更に合わせ、`tests/cross_build.rs` を足した。
+- 一覧 `tests/cirkalang/macos-smoke.txt`: 59 のプログラム。Windows の 30 に、ソケット・イベントループ (`v005/async`・`async_task`・`http_echo`・`net_tcp`・
+  `net_udp`、`v007/net_recv_empty`)、セッション (`v007/session`・`session_fork`)、配列・文字列・C の呼び出し (libc の `v002/ffi_libc`、システムの zlib の
+  `v006/zlib`、`storable`・`uarray_ptr`・`io_after_case`) などを足した。プロセスとシグナルの run テストは `v005/os_tool` だけで、`/tmp` に書くので
+  入れていない (ランタイムの単体テストが Mac で動かす)。外した分類とプログラム名はファイルの先頭に書いた。期待する出力は、ハーネスと同じく
+  `<名前>.macos.stdout` を先に読む (`v006/libm_link` に既にある)。
+- ランナー `scripts/mac-run-tests.sh` (POSIX sh): 15-gpu-and-remote.md §3.2.5。各プログラムを release と debug でビルドして動かし、バイトごとに比べ、
+  デバッグのランタイムの漏れの報告を失敗にする。ビルドの失敗は失敗、`check_target` の診断だけ飛ばし。結果は `<WORK>/results/`。時間の上限は perl の監視
+  (SIGKILL)。`tests/cross_build.rs` が、Linux の `sh` で偽の `cirka`・`clang` を使って動かし、数え方・飛ばし・失敗・タイムアウト・ガードを確かめる。
+- 確かめていないこと (Mac の結果で見る): Docker での `cargo zigbuild` の staticlib のビルド (zig が C の部分を作るので、CI の `macos-runtime` で見る)、
+  Rust の staticlib のメンバーの名前の形 (`#1/N`) が検査の読みと合うこと、Apple の clang が生成する IR を全部読むこと、`-lz` のリンク (zlib)、
+  `v006/storable`・`v007/string_search_paths`・`v005/http_echo` の Mac での結果、`perl` の監視が Mac で働くこと。
+- Mac の実行の手順 (主セッションが行う): 15-gpu-and-remote.md §3.2.5 の最後の 5 行。「Docker でのランタイム (`libcirka_rt.a`) のビルド」の印は、
+  CI が `ci-cross: macos-runtime` で作った後に付ける。「遠隔でのテスト実行」と受け入れ条件は Mac の結果の後に付ける。
+- 2026-12-25 第 2b ラウンドの独立レビュー: 阻むものはなし。大 1 件と小 1 件を直した。
+  - 大: ランナーが、終了コードが 0 でないプログラム (`v001/panic`・`v001/exit`・`v002/array_bounds`) の漏れの報告を失敗にしていた。
+    ハーネスは `want_code == 0 || orderly` のときだけ漏れを見て、解釈器なしでは終了コード 0 だけを orderly とする (tests/cirkalang.rs)。
+    ランナーも、期待する終了コードが 0 のときだけ見る。
+  - 小: 監視は直接の子だけを止めていた。ビルドが時間切れになると clang・ld が残る。子を自分のプロセスグループで動かし、グループごと止める
+    (監視が HUP・INT・TERM を受けたときも)。
+  - `tests/cross_build.rs` に、終了コード 1 で漏れを報告するプログラム (通る) と、時間切れのプログラムの子が残らないことの試験を足した。
+    ホストの `sh` (dash) と `bash --posix` で、偽の `cirka` と同じ手順を動かして確かめた (29 件: 11 通過・16 失敗・2 飛ばし、子は残らない)。
+  - 小: アーカイブの検査は、オブジェクトが 1 つでも通っていた。目次 (`__.SYMDEF`・`__.SYMDEF SORTED`・`__.SYMDEF_64`、LLVM と Apple の ranlib の
+    リトルエンディアンの形) を読み、ランタイムの入口 `_main`・`_cirka_panic` があることを求める (目次のないアーカイブは ld64 がリンクできない)。
+    自己試験と `tests/cross_build.rs` に、目次のないもの・入口のないもの・切れた目次の場合を足した。本物のアーカイブでの確かめは CI の
+    `macos-runtime` (検査が落ちても成果物は上がる)。
+- 2026-12-25 Mac での初の実行 (第 2b ラウンド、arm64、CI の実行 51766663532 の成果物、ランナーとリストは bf22954a): 118 のビルドが
+  すべて `achc: unsupported input file` で失敗した (0 通過)。universal2 の `cirka` と `achc` の arm64 のスライスが入れ替わっていた (BUG-0203)。
+  `Dockerfile.macos` を 1 回 1 パッケージにし、検査にスライスのプログラムの確認を足した。CI で作り直した成果物で Mac の実行をやり直す。
+  - 同じ成果物で、新しい目次の検査は 4 つのアーカイブを通した (rustc は `__.SYMDEF` を書き、1388 の名前に `_main`・`_cirka_panic` がある)。

@@ -14,8 +14,10 @@
 #   --runtime also build the runtime library: for windows
 #             rt/x86_64-pc-windows-msvc/cirka_rt.lib and .../debug/cirka_rt.lib
 #             (release and debug, the layout CIRKA_RUNTIME_DIR takes,
-#             07-backend.md §4.2); for macos rt/<triple>/libcirka_rt.a
-#             (FEAT-0053/0054)
+#             07-backend.md §4.2); for macos rt/<triple>/libcirka_rt.a and
+#             rt/<triple>/debug/libcirka_rt.a for aarch64-apple-darwin and
+#             x86_64-apple-darwin (set CIRKA_RUNTIME_DIR=rt/<triple> on the
+#             Mac; scripts/mac-run-tests.sh, ADR-286; FEAT-0053/0054)
 #   --tests   windows only, implies --runtime: also the Windows test binaries
 #             tests-win/ (bin/*.exe, expected/, stdin/, manifest.tsv), linked
 #             in Docker with the Linux cirka, clang and lld-link of the dev
