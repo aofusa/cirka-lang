@@ -112,4 +112,4 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
   evloop・net・os のテストのモジュールを macOS でも動かす (os のテストはシグナルの番号を `sys` から取る)。
 - 確かめきれていないこと (Mac の結果で見る): kqueue の記述子を別の kqueue の `EVFILT_READ` で待てること (シグナルの記述子)、
   `EV_ADD` が登録済みのフィルタの今の状態を報告すること (問い直し)、`EVFILT_WRITE` を持たない記述子の `EV_RECEIPT` の結果。
-- 残り: レビューの 5 (スレッドのブロックの整列) は Mac の `cargo test -p cirka-runtime` の結果を待つ。
+- レビューの 5 (スレッドのブロックの整列): Mac の結果を待たずに直した (Linux 以外では `align_of::<Tls>()` を確かめる。どちらの結果でも成り立つ)。
