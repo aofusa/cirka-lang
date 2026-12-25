@@ -1,6 +1,6 @@
 # BUG-0250: 型検査が、テストのブロックの閉じた計算を実行して、メモリを使い尽くす
 
-- 状態: todo
+- 状態: in-progress
 - 重大度: major
 - 発見箇所: FEAT-0325 (ダンジョン) の CI (games-1、fcab32a5) (2026-12-25)
 - 関連: FEAT-0325, BUG-0214, BUG-0116, spec-v0.1.0.md §4.1 (燃料)
@@ -37,7 +37,7 @@ cirka build apps/games-core/dungeon/cui # 通る
 閉じた引数の呼び出しの検査の費用は、開いた引数の同じ呼び出しと変わらない。評価が要る所では、時間もメモリも燃料で抑えられ、
 燃料が尽きれば E1220 になる。
 
-## 原因 (推定。修正の単位で確かめる)
+## 原因 (推定の時点の記述。確かめた仕組みはメモ)
 
 - `cirkalang-elab` の評価器 (`eval.rs`) の `case` は、大域の定義を頭に持つ被検査項を `whnf` で簡約する (`not (primEqInt 2 0)` のため)。
   `unfold` は定義の展開 1 回に燃料を 1 使い、燃料は定義ごとに 1,000,000 (spec §4.1)。
@@ -46,9 +46,42 @@ cirka build apps/games-core/dungeon/cui # 通る
 
 ## 修正
 
-- [ ] 回帰テストを追加
-- [ ] 修正
+- [x] 回帰テストを追加
+- [x] 修正
 
 ## メモ
 
-- 診断の実行 diag-3 (燃料を 50,000 にした木) の結果を、修正の単位に渡す。
+- 診断の実行 diag-3 (燃料を 50,000 にした木) でも、ダンジョンのライブラリと CUI の `cirka lint`・`cirka test` はメモリの上限で止められ、
+  E1220 は出なかった。燃料は膨張を抑えていない。
+- 確かめた仕組み (コードを読んで。実行では確かめていない):
+  - `Ev::case` は、被検査項が大域定義かプリミティブを頭に持てば、評価のどこでも `whnf` で簡約していた。だから、型が依存しない項を評価する所で
+    閉じた引数の呼び出しの場合分けに出会うと、プログラムを走らせた。
+  - 型が依存しない項を評価する所: 推敲器の `elab_let` (`let` の値)・`elab_case` (被検査項)・`?` の `r$try`。引数は依存型のときだけ評価する
+    (`infer_app` の `term_mentions`)。TT Lint (デバッグビルドで推敲の後に必ず走る。CI のテストと apps のハーネスの `cirka`) は、すべての適用の引数と
+    すべての `let` の値を評価する。`raii.rs` の終了処理の挿入も引数を評価する。検査器 (`cirkalang-check` の `walk.rs`、全域性の事実) は、
+    すべての呼び出しの引数を NbE で評価し、`whnf` のたびに燃料を 10,000 に戻す。止まった場合分けの読み戻しは選択肢の本体を評価する。
+  - ダンジョンで当たる所: `a && b` と `a || b` は推敲器が `if` にする (`short_circuit`)。`Dungeon/Game.cirka` のテスト「a new game is filled …」の
+    `assert (n >= 1 && n <= 3) "monsters"` (`n = length (monstersOf g)`、`g = newGame 9 5 True`) と `assert (length (pickupsOf g) >= 3 && …)` で、
+    TT Lint が `assert` の引数を評価すると、`n >= 1` の場合分けが `newGame` を走らせる。`cirka test` では検査器の歩きも同じ引数を評価する。
+    名前解決は、テストを残すモードでは読み込んだ作業域のモジュールすべてのテストを残すので、CUI の `cirka lint` も `Dungeon.Game` のテストを推敲する。
+  - 燃料が効かない理由: 要求された評価は名前呼び (call-by-name) で、値を共有せずに写す (`Val` の複製は深く、閉包は環境を写し、引数は評価されないまま
+    渡る)。`putS g k v = withSlots g (setAt (slotsOf g) k v)` は `g` を 2 回使うので、展開 1 回ごとに値の大きさが倍になりうる。展開の回数が少なくても
+    メモリは指数的に増える。この残りは BUG-0251 にした。
+- 設計 (ADR-322): 展開 (`Ev::unfold`) の外の評価は、大域を頭に持つ被検査項の場合分けを簡約せずに止まったまま残す (`Ev::case_in_eval`)。展開の中
+  (`Ev` の `demand` が 0 より大きい間) は以前と同じに簡約するので、型の計算は変わらない。止まった場合分けは、頭を展開した後に背骨の消去子と一緒に
+  適用する (`prim_reduce` は場合分けの前までを引数にする)。洗練の探索 (`unalias`) と `sub` の別名の展開 (`aliased`) は、背骨に場合分けを持つ大域の
+  中立値も展開する。公開の `Ev::case` (検査器の翻訳) は今までどおり簡約する。止まった場合分けの環境は `Rc` で共有する (`let` の連なりで倍々に
+  ならないように)。選ばなかった案: どこでも遅延 (展開の中の共有と燃料の使い方が変わる)、`let` の値だけ遅延 (引数の中が残る)、別の小さな予算での
+  投機的な簡約 (予算の内でもメモリが指数的に増えうる)。
+- 変更したファイル: `crates/cirkalang-elab/src/eval.rs` (`demand`・`case_in_eval`・`select`・`unfold`・`prim_reduce`・`unalias`・`aliased`・`has_case`)、
+  `crates/cirkalang-elab/src/tt.rs` (`Elim::Case` の環境を `Rc<Env>` に)、`crates/cirkalang-check/src/measure.rs` と `crates/cirkalang-elab/src/tests.rs`
+  (その型の変更)、spec-v0.1.0.md §4.1、12-cirkalang.md §4、00-overview.md (ADR-322)。
+- テスト:
+  - `cirkalang-elab` の `closed_calls_are_not_run_by_the_checker`: 10^7 回の繰り返しを閉じた引数で `let`・`case` の被検査項・`if` の条件
+    (`main` と他の定義) に書いて受け付け、その本体の評価が燃料を使わないこと、`whnf` が止まった場合分けを簡約することを確かめる。修正の前は
+    `let` の値の評価が繰り返しを走らせた (E1220)。
+  - `cirkalang-elab` の `closed_computations_in_types_are_computed`: 約 2,000 回の展開が要る閉じた計算に依存する型 (型の関数と、型の中の `if`) が
+    検査でき、型の中の閉じた `if` が選ぶ洗練に印が付き、終わらない計算の型が E1220 になる。
+  - `tests/cirkalang/test/v2/closed_calls.cirka` (`cirka test`、v2 だけ): 10^7 回の繰り返しと 10^6 要素のリストを、テストと `main` の `let`・`match`・
+    `if`・`&&` に閉じた引数で書く。期待出力は手で書いた。`cirka fmt` の書式は手で合わせたので、違えば書式の bless が要る。
+
