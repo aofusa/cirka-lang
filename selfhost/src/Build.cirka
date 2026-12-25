@@ -1,14 +1,20 @@
--- The commands that compile to native code (17-selfhost.md §9): `emit-ll`,
--- `build` and `run`. Until the lowering to MIR exists (FEAT-0316) they
--- take MIR text (`--mir FILE`), which `MirRead` reads.
+-- The commands that compile to native code (17-selfhost.md §9): `emit-mir`,
+-- `emit-ll`, `build` and `run`. Until the lowering to MIR exists (FEAT-0316)
+-- they take MIR text (`--mir FILE`), which `MirRead` reads. With
+-- `--perceus` the input has no `dup`/`drop` and Perceus inserts them;
+-- without it the input already has them. Either way `MirCheck` checks the
+-- ownership before anything is printed or generated.
 module Build;
 
 import Std.Fs (readFile, writeFile);
 import Std.IO (ePutStr, message);
 import Codegen (emitModule);
-import Diag (render);
+import Diag (Diag, MkDiag, render);
 import Link (link, runProgram, runtimeLib);
+import Mir (Module, mirName, printModule);
+import MirCheck (checkModule);
 import MirRead (readMir);
+import Perceus (perceus);
 import Text (byteAt, memberStr, substr);
 
 -- `MkOpts options inputs args`: the options (`(name, value)`, the last
@@ -16,8 +22,8 @@ import Text (byteAt, memberStr, substr);
 -- after `--`.
 data Opts { MkOpts (List (String, String)) (List String) (List String); }
 
--- Runs `cmd` (`emit-ll`, `build` or `run`) with the arguments `rest`; the
--- result is the exit code.
+-- Runs `cmd` (`emit-mir`, `emit-ll`, `build` or `run`) with the arguments
+-- `rest`; the result is the exit code.
 fn buildCommand(erased fs : Cap FileSystem, erased p : Cap Process, cmd : String, rest : List String) -> IO Int {
   match parseOpts rest Nil Nil {
     Err msg => usage msg;
@@ -55,8 +61,8 @@ private fn parseOpts(items : List String, opts : List (String, String), inputs :
         Nil => Err ("`" ++ a ++ "` needs a value");
         v :: more => parseOpts more ((a, v) :: opts) inputs;
       }
-    } else if (a == "--mir") {
-      parseOpts rest (("--mir", "") :: opts) inputs
+    } else if (a == "--mir" || a == "--perceus") {
+      parseOpts rest ((a, "") :: opts) inputs
     } else if (a == "--runtime=debug" || a == "--runtime=release") {
       parseOpts rest (("--runtime", substr a 10 (strLength a)) :: opts) inputs
     } else if (isOptionText a) {
@@ -86,7 +92,7 @@ private fn hasOpt(name : String, o : Opts) -> Bool { isJust (optValue name o) }
 
 -- What is missing from the command line of `cmd`.
 private fn optionProblem(cmd : String, o : Opts) -> Maybe String {
-  if (cmd == "emit-ll") {
+  if (cmd == "emit-ll" || cmd == "emit-mir") {
     Nothing
   } else if (not (hasOpt "--runtime-dir" o)) {
     Just ("`" ++ cmd ++ "` needs `--runtime-dir DIR`")
@@ -130,11 +136,92 @@ private fn compileFile(erased fs : Cap FileSystem, erased p : Cap Process, cmd :
     Err e => failure (path ++ ": error: cannot read the file: " ++ message e);
     Ok src => match readMir src {
       Err d => failure (render path d);
-      Ok m => match emitModule m {
-        Err msg => failure (path ++ ": error: " ++ msg);
-        Ok ll => afterEmit fs p cmd path ll o;
-      };
+      Ok m => checked fs p cmd path src m o;
     };
+  }
+}
+
+-- The module after Perceus (with `--perceus`) and the checker. A violation
+-- after Perceus is an internal error (exit code 3); in an input that
+-- already has `dup`/`drop` it is the input's error, at the function.
+-- `emit-mir` without `--perceus` prints the input as it is.
+private fn checked(
+  erased fs : Cap FileSystem,
+  erased p : Cap Process,
+  cmd : String,
+  path : String,
+  src : String,
+  m : Module,
+  o : Opts
+) -> IO Int {
+  if (hasOpt "--perceus" o) {
+    let m2 = perceus m;
+    match checkModule m2 {
+      Just (_, msg) => internalError msg;
+      Nothing => lowered fs p cmd path m2 o;
+    }
+  } else if (cmd == "emit-mir") {
+    lowered fs p cmd path m o
+  } else {
+    match checkModule m {
+      Just (f, msg) => failure (render path (functionDiag src f msg));
+      Nothing => lowered fs p cmd path m o;
+    }
+  }
+}
+
+private fn internalError(msg : String) -> IO Int do {
+  ePutStr ("cirkas: internal error: " ++ msg ++ "\n");
+  pure 3
+}
+
+-- `emit-mir` prints the module; the others generate the LLVM IR.
+private fn lowered(erased fs : Cap FileSystem, erased p : Cap Process, cmd : String, path : String, m : Module, o : Opts) -> IO Int {
+  if (cmd == "emit-mir") {
+    output fs (printModule m) o
+  } else {
+    match emitModule m {
+      Err msg => failure (path ++ ": error: " ++ msg);
+      Ok ll => afterEmit fs p cmd path ll o;
+    }
+  }
+}
+
+-- `text` written to `-o OUT`, or to standard output.
+private fn output(erased fs : Cap FileSystem, text : String, o : Opts) -> IO Int {
+  match optValue "-o" o {
+    Nothing => printed text;
+    Just out => writeOut fs out text;
+  }
+}
+
+-- A diagnostic at the function `f` of the MIR text: at its name on the
+-- line that starts with `fn f(` (as `MirRead` places the errors of a
+-- function), or at the start of the text.
+private fn functionDiag(src : String, f : String, msg : String) -> Diag { findHead src ("fn " ++ mirName f ++ "(") (strLength src) 0 1 msg }
+
+private fn findHead(src : String, head : String, n : Int, k : Int, line : Int, msg : String) -> Diag {
+  if (k >= n) {
+    MkDiag 0 1 1 msg
+  } else if (startsAt src head n k) {
+    MkDiag (k + 3) line 4 msg
+  } else {
+    findHead src head n (nextLine src n k) (line + 1) msg
+  }
+}
+
+private fn startsAt(src : String, head : String, n : Int, k : Int) -> Bool {
+  if (k + strLength head > n) { False } else { substr src k (k + strLength head) == head }
+}
+
+-- The offset after the end of the line at `k`.
+private fn nextLine(src : String, n : Int, k : Int) -> Int {
+  if (k >= n) {
+    n
+  } else if (byteAt src k == 10) {
+    k + 1
+  } else {
+    nextLine src n (k + 1)
   }
 }
 
@@ -147,10 +234,7 @@ private fn afterEmit(
   o : Opts
 ) -> IO Int {
   match cmd {
-    "emit-ll" => match optValue "-o" o {
-      Nothing => printed ll;
-      Just out => writeOut fs out ll;
-    };
+    "emit-ll" => output fs ll o;
     "build" => match optValue "-o" o {
       Nothing => usage "`build` needs `-o OUT`";
       Just out => buildTo fs p ll (llPath o out) out o;

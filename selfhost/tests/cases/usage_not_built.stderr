@@ -1,1 +1,1 @@
-cirkas: the command `emit-mir` is not implemented yet
+cirkas: `emit-mir` of a source program needs the lowering to MIR, which is not implemented yet (give MIR with `--mir`)
