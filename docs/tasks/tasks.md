@@ -385,7 +385,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0311](features/FEAT-0311-cirkalang-lsp.md) | CirkaLang の Language Server (`cirkalang-lsp` と `cirka lsp`) | done | P1 | 0307, 0310 |
 | [FEAT-0312](features/FEAT-0312-per-module-checking-cache.md) | モジュールごとの検査とモジュールごとのコンパイルのキャッシュ | todo | P2 | 0309 |
 | [FEAT-0313](features/FEAT-0313-cl-export-c-functions.md) | CirkaLang の `export "C" fn` (C から呼べる関数)・C の ABI の検査・C ヘッダの生成 | done | P1 | 1040, 0307 |
-| [FEAT-0314](features/FEAT-0314-selfhost-design-frontend.md) | セルフホストコンパイラの設計・字句解析・構文解析・名前解決 (Phase 3A-1) | todo | P1 | 0307, 0326 |
+| [FEAT-0314](features/FEAT-0314-selfhost-design-frontend.md) | セルフホストコンパイラの設計・字句解析・構文解析・名前解決 (Phase 3A-1) | in-progress | P1 | 0307, 0326 |
 | [FEAT-0315](features/FEAT-0315-selfhost-typecheck.md) | セルフホストコンパイラの型検査 (Phase 3A-2a) | todo | P1 | 0314 |
 | [FEAT-0316](features/FEAT-0316-selfhost-lower-perceus.md) | セルフホストコンパイラの Core・MIR への降下と Perceus (Phase 3A-2b) | todo | P1 | 0315 |
 | [FEAT-0317](features/FEAT-0317-selfhost-codegen-self-compile.md) | セルフホストコンパイラの LLVM IR の生成・リンク・自分自身のコンパイル (Phase 3A-2c) | todo | P1 | 0316, 1040 |
@@ -397,7 +397,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0323](features/FEAT-0323-games-mahjong.md) | 麻雀のコア (`apps/games-core/mahjong/`) (Phase 3B-3) | todo | P1 | 0326 |
 | [FEAT-0324](features/FEAT-0324-games-solitaire.md) | ソリティア (クロンダイク) のコア (`apps/games-core/solitaire/`) (Phase 3B-3) | todo | P1 | 0326 |
 | [FEAT-0325](features/FEAT-0325-games-dungeon.md) | 2D のダンジョン探索 (ローグライク) のコア (`apps/games-core/dungeon/`) (Phase 3B-3) | todo | P1 | 0326 |
-| [FEAT-0326](features/FEAT-0326-apps-test-harness.md) | `apps/` と `selfhost/` のテストの仕組み (ビルド・整形と Linter の検査・リークの検査) と CI | todo | P0 | 1036, 0310, 0307 |
+| [FEAT-0326](features/FEAT-0326-apps-test-harness.md) | `apps/` と `selfhost/` のテストの仕組み (ビルド・整形と Linter の検査・リークの検査) と CI | in-progress | P0 | 1036, 0310, 0307 |
 | [FEAT-0327](features/FEAT-0327-phase3-integration.md) | Phase 3 の統合・最終の検証・報告 | todo | P1 | 0314, 0315, 0316, 0317, 0318, 0319, 0320, 0321, 0322, 0323, 0324, 0325, 0326 |
 
 ## バグチケット
