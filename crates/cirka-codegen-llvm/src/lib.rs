@@ -127,13 +127,18 @@ impl ArgRegs {
     }
 }
 
-/// Whether LLVM returns a value of the LLVM type `ret` in memory, at an
-/// address it passes as a hidden first argument (in RDI): a struct of more
-/// results than its return registers hold. Counted conservatively (two
-/// integer and two floating-point registers): a parameter that needlessly
-/// goes to the overflow area is only slower. The generated functions never
-/// return such a struct: one of more results takes an explicit `sret`
-/// parameter instead ([`needs_sret`], BUG-0213), counted as an argument.
+/// Whether LLVM may return a value of the LLVM type `ret` in memory, at an
+/// address it passes as a hidden first argument (in RDI), which takes an
+/// argument register. Counted conservatively (more than two integer or two
+/// floating-point results), so that both sides of a call place the
+/// arguments alike: a parameter that needlessly goes to the overflow area
+/// is only slower. Since BUG-0213 no generated function is in fact returned
+/// in memory by LLVM: a result that the return registers cannot hold goes
+/// through an explicit `sret` parameter ([`needs_sret`]), whose function
+/// returns `void` and whose pointer is counted as an ordinary argument.
+/// What this still counts is a struct of three integer results (`{ i64,
+/// i64, i64 }`), which LLVM returns in RAX, RDX and RCX: one register fewer
+/// for its arguments in the overflow mode, which is harmless.
 fn returns_in_memory(ret: &str) -> bool {
     let Some(fields) = ret.strip_prefix('{').and_then(|r| r.strip_suffix('}')) else {
         return false;
