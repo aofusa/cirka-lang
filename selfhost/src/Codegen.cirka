@@ -1085,7 +1085,7 @@ tests {
     assert (fst (slotOfField fs "c") == 3) "c"
   }
 
-  test "a module without main is an error" do {
+  test "a module without main is an error" {
     assert (isErr (emitModule (MkModule Nil Nil Nil))) "no main"
   }
 

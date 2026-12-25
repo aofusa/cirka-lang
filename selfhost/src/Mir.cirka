@@ -341,7 +341,7 @@ tests {
     assert (mirName "1x" == "`1x`" && mirName "" == "``") "start"
   }
 
-  test "a small module prints as cirka-mir prints it" do {
+  test "a small module prints as cirka-mir prints it" {
     let m = MkModule
       [MkTypeDef "Int" [MkCtor "I" 0 [MkField "v" TI64]], MkTypeDef "B" [MkCtor "F" 0 Nil, MkCtor "T" 1 Nil]]
       [MkExtern "cirka_write_i64" [TI64] Nothing]
