@@ -1,0 +1,264 @@
+module Dungeon.View;
+
+-- The text of the dungeon game (FEAT-0325): the map as the hero sees it, the
+-- status line, the summary of a finished game and the help. A GUI draws
+-- from the same state; this module is for text terminals.
+import Data.String as S;
+import Dungeon.Game;
+import Dungeon.Map;
+import Dungeon.Util;
+
+fn titleText() -> String { "Candlecrypt: the Lantern Heart" }
+
+-- The character code of a tile of the map: the hero `@`, a monster or an item in view,
+-- else the explored tile (a tile that is not in view now is drawn with a different
+-- character) or a blank.
+fn tileCode(t : Int, seen : Bool) -> Int {
+  if (t == 0) {
+    35
+  } else if (t == 1) {
+    if (seen) { 46 } else { 44 }
+  } else if (t == 2) {
+    if (seen) { 58 } else { 59 }
+  } else if (t == 3) {
+    62
+  } else {
+    42
+  }
+}
+
+fn cellCode(g : Game, x : Int, y : Int) -> Int {
+  if (x == getS g sX && y == getS g sY) {
+    64
+  } else {
+    let seen = visibleAt g x y;
+    let mi = monsterIndexAt (monstersOf g) x y;
+    let pi = pickupIndexAt (pickupsOf g) x y;
+    if (seen && mi >= 0) {
+      at monsterGlyphs (mKind (nthMonster (monstersOf g) mi))
+    } else if (seen && pi >= 0) {
+      at itemGlyphs (pickupItem (nthPickup (pickupsOf g) pi))
+    } else if (at (exploredOf g) (y * widthOf (floorOf g) + x) == 1) {
+      tileCode (tileAt (floorOf g) x y) seen
+    } else {
+      32
+    }
+  }
+}
+
+fn rowCodes(g : Game, y : Int, x : Int, w : Int) -> List Int {
+  if (x >= w) { Nil } else { cellCode g x y :: rowCodes g y (x + 1) w }
+}
+
+fn rowText(cs : List Int) -> String {
+  S.fromChars (map chr (reverse (dropBlanks (reverse cs))))
+}
+
+fn mapRows(g : Game, y : Int, h : Int, w : Int) -> String {
+  if (y >= h) {
+    ""
+  } else {
+    rowText (rowCodes g y 0 w) ++ "\n" ++ mapRows g (y + 1) h w
+  }
+}
+
+-- The map, one line for each row (without blanks at the end of a line).
+fn mapText(g : Game) -> String {
+  mapRows g 0 (heightOf (floorOf g)) (widthOf (floorOf g))
+}
+
+fn hungerWord(f : Int) -> String {
+  if (f > 100) {
+    "Fed"
+  } else if (f > 30) {
+    "Hungry"
+  } else if (f > 0) {
+    "Weak"
+  } else {
+    "Starving"
+  }
+}
+
+fn statusLine(g : Game) -> String {
+  "Floor "
+    ++ showInt (getS g sFloor)
+    ++ "/"
+    ++ showInt (getS g sFloors)
+    ++ "  HP "
+    ++ showInt (getS g sHp)
+    ++ "/"
+    ++ showInt (getS g sMaxHp)
+    ++ "  Lv "
+    ++ showInt (getS g sLevel)
+    ++ "  Xp "
+    ++ showInt (getS g sXp)
+    ++ "/"
+    ++ showInt (getS g sLevel * 10)
+    ++ "  Atk "
+    ++ showInt (heroAtk g)
+    ++ "  Def "
+    ++ showInt (heroDef g)
+    ++ "  Food "
+    ++ showInt (getS g sFood)
+    ++ " ("
+    ++ hungerWord (getS g sFood)
+    ++ ")  Turn "
+    ++ showInt (getS g sTurn)
+}
+
+-- The messages, the oldest first, each on a line.
+fn messagesText(g : Game) -> String { linesOf (reverse (logOf g)) }
+
+fn linesOf(ms : List String) -> String {
+  match ms {
+    Nil => "";
+    m :: rest => m ++ "\n" ++ linesOf rest;
+  }
+}
+
+fn killerText(k : Int) -> String {
+  if (k == 0 - 1) { "hunger" } else if (k >= 0) { "the " ++ monsterName k } else { "nothing" }
+}
+
+-- What the end of a finished game says (empty while the game is on).
+fn summaryText(g : Game) -> String {
+  let numbers = "Floor "
+    ++ showInt (getS g sFloor)
+    ++ ", turns "
+    ++ showInt (getS g sTurn)
+    ++ ", level "
+    ++ showInt (getS g sLevel)
+    ++ ", kills "
+    ++ showInt (getS g sKills)
+    ++ ".\n";
+  if (getS g sStatus == 1) {
+    if (getS g sKiller == 0 - 1) {
+      "Game over: you starved to death.\n" ++ numbers
+    } else {
+      "Game over: you were slain by " ++ killerText (getS g sKiller) ++ ".\n" ++ numbers
+    }
+  } else if (getS g sStatus == 2) {
+    "You win! The Lantern Heart is yours.\n" ++ numbers
+  } else {
+    ""
+  }
+}
+
+-- The messages, the map, the status line and, when the game is over, the summary.
+fn screenText(g : Game) -> String {
+  messagesText g
+    ++ mapText g
+    ++ statusLine g
+    ++ "\n"
+    ++ (if (getS g sStatus == 0) { "" } else { "\n" ++ summaryText g })
+}
+
+fn packLine(items : List Int, i : Int) -> String {
+  match items {
+    Nil => "";
+    item :: rest => showInt i
+      ++ ") "
+      ++ itemName item
+      ++ (if (length rest == 0) { "" } else { ", " ++ packLine rest (i + 1) });
+  }
+}
+
+fn carriedName(item : Int) -> String { if (item < 0) { "nothing" } else { itemName item } }
+
+-- The pack and what the hero wields and wears, as one message.
+fn inventoryText(g : Game) -> String {
+  let n = length (packOf g);
+  "Pack ("
+    ++ showInt n
+    ++ "/"
+    ++ showInt packLimit
+    ++ "): "
+    ++ (if (n == 0) { "empty" } else { packLine (packOf g) 1 })
+    ++ ". Wielding: "
+    ++ carriedName (getS g sWeapon)
+    ++ ". Wearing: "
+    ++ carriedName (getS g sArmour)
+    ++ "."
+}
+
+fn helpText() -> String {
+  titleText
+    ++ "\n"
+    ++ "Find the stairs on each floor and take the Lantern Heart on the last one.\n"
+    ++ "Type keys on a line (a line may hold many) or a word:\n"
+    ++ "  h j k l      walk or attack: west, south, north, east\n"
+    ++ "  y u b n      walk or attack: north-west, north-east, south-west, south-east\n"
+    ++ "  . or s       rest for a turn\n"
+    ++ "  ,            pick up the item here\n"
+    ++ "  a1 .. a9     use the item in that slot of the pack (eat, drink, wield, wear, read, ring)\n"
+    ++ "  d1 .. d9     drop the item in that slot\n"
+    ++ "  >            go down the stairs\n"
+    ++ "  i            list the pack\n"
+    ++ "  help or ?    this text\n"
+    ++ "  quit or q    leave\n"
+    ++ "Map: @ you, # rock, . floor, : corridor, > stairs, * the Lantern Heart\n"
+    ++ "  (a tile out of sight is drawn , or ; and a blank has not been seen)\n"
+    ++ "Monsters: s moss slug, r ash rat, m dusk moth, c bone crab, w lamp wraith\n"
+    ++ "Items: % bread loaf, ! mender's tonic, / chalk dagger, | bell hammer,\n"
+    ++ "  [ quilted coat, ] tin plate, ? surveyor's chart, ~ hush bell\n"
+}
+
+tests {
+  fn countCode(code : Int, cs : List Int) -> Int {
+    match cs {
+      Nil => 0;
+      c :: rest => if (c == code) { 1 + countCode code rest } else { countCode code rest };
+    }
+  }
+
+  test "a map in view is drawn as it is written" do {
+    assert (mapText (gameFromText ["#####", "#@.s#", "#####"] 1 2 True) == "#####\n#@.s#\n#####\n") "monster";
+    assert (mapText (gameFromText ["#####", "#@%>#", "#####"] 1 2 True) == "#####\n#@%>#\n#####\n") "item";
+    assert (mapText (gameFromText ["#######", "#@./|*#", "#######"] 1 2 True) == "#######\n#@./|*#\n#######\n") "items"
+  }
+
+  test "the status line shows the numbers of the hero" do {
+    let g = gameFromText ["#####", "#@..#", "#####"] 1 2 False;
+    assert (statusLine g == "Floor 1/2  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 300 (Fed)  Turn 0") "line";
+    assert (hungerWord 101 == "Fed" && hungerWord 100 == "Hungry" && hungerWord 30 == "Weak") "words";
+    assert (hungerWord 0 == "Starving") "starving"
+  }
+
+  test "a generated floor is 21 lines with one hero" do {
+    let g = newGame 4 3 True;
+    let cs = bytesOf (mapText g);
+    assertEqInt (countCode 10 cs) 21;
+    assertEqInt (countCode 64 cs) 1;
+    assertEqInt (countCode 62 cs) 0
+  }
+
+  test "tiles out of sight are remembered with other characters" do {
+    let g = play (withPack (newGame 4 3 False) [6]) (Apply 1);
+    let cs = bytesOf (mapText g);
+    assert (countCode 44 cs > 0) "remembered floor";
+    assert (countCode 59 cs > 0) "remembered corridor";
+    assertEqInt (countCode 62 cs) 1;
+    assertEqInt (countCode 64 cs) 1
+  }
+
+  test "the messages of the turn are shown above the map" do {
+    let g = play (gameFromText ["#####", "#@..#", "#####"] 1 2 False) (Walk 0 (0 - 1));
+    assert (screenText g == "You bump into the rock.\n#####\n#@..#\n#####\nFloor 1/2  HP 20/20  Lv 1  Xp 0/10  Atk 3  Def 0  Food 300 (Fed)  Turn 0\n") "screen"
+  }
+
+  test "the summary tells how the game ended" do {
+    let dead = putS (putS (putS (gameFromText ["#####", "#@..#", "#####"] 1 2 False) sStatus 1) sKiller 3) sTurn 40;
+    assert (summaryText dead == "Game over: you were slain by the bone crab.\nFloor 1, turns 40, level 1, kills 0.\n") "slain";
+    let hungry = putS dead sKiller (0 - 1);
+    assert (summaryText hungry == "Game over: you starved to death.\nFloor 1, turns 40, level 1, kills 0.\n") "starved";
+    let won = putS dead sStatus 2;
+    assert (summaryText won == "You win! The Lantern Heart is yours.\nFloor 1, turns 40, level 1, kills 0.\n") "won";
+    assert (summaryText (gameFromText ["#####", "#@..#", "#####"] 1 2 False) == "") "playing"
+  }
+
+  test "the pack is listed with what is wielded and worn" do {
+    let g = withPack (newGame 1 2 False) [0, 5];
+    assert (inventoryText g == "Pack (2/8): 1) bread loaf, 2) tin plate. Wielding: nothing. Wearing: nothing.") "text";
+    assert (inventoryText (withPack g Nil) == "Pack (0/8): empty. Wielding: nothing. Wearing: nothing.") "empty"
+  }
+}

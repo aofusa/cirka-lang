@@ -321,7 +321,7 @@ fn damageOf(atk : Int, def : Int, spread : Int) -> Int { max 1 (atk - def + spre
 
 fn boolInt(b : Bool) -> Int { if (b) { 1 } else { 0 } }
 
-fn initialSlots(seed : Int, floors : Int, on : Bool, sx : Int, sy : Int) -> List Int {
+fn initialSlots(seed : Int, floors : Int, armed : Bool, sx : Int, sy : Int) -> List Int {
   [
     sx,
     sy,
@@ -340,7 +340,7 @@ fn initialSlots(seed : Int, floors : Int, on : Bool, sx : Int, sy : Int) -> List
     0 - 2,
     seed,
     floors,
-    boolInt on
+    boolInt armed
   ]
 }
 
@@ -425,8 +425,8 @@ fn placeItems(fl : Floor, k : Int, s : Int, acc : List Pickup) -> (List Pickup, 
 }
 
 -- The monsters and items of floor `n`, from the state the map left.
-fn populate(fl : Floor, n : Int, on : Bool) -> (List Monster, List Pickup) {
-  let count = if (on) { 2 + n } else { 0 };
+fn populate(fl : Floor, n : Int, armed : Bool) -> (List Monster, List Pickup) {
+  let count = if (armed) { 2 + n } else { 0 };
   match placeMonsters fl n count (spareOf fl) Nil {
     (ms, s1) => match placeItems fl 5 s1 Nil {
       (ps, _) => (ms, ps);
@@ -437,12 +437,12 @@ fn populate(fl : Floor, n : Int, on : Bool) -> (List Monster, List Pickup) {
 -- ---- new games ----
 
 -- A new game: the hero on floor 1 with a bread loaf.
-fn newGame(seed : Int, floors : Int, on : Bool) -> Game {
+fn newGame(seed : Int, floors : Int, armed : Bool) -> Game {
   let fl = generateFloor seed 1 (floors <= 1);
-  match populate fl 1 on {
+  match populate fl 1 armed {
     (ms, ps) => explore
       (MkGame
-        (initialSlots seed floors on (startXOf fl) (startYOf fl))
+        (initialSlots seed floors armed (startXOf fl) (startYOf fl))
         [0]
         fl
         (fill (length (tilesOf fl)) 0)
@@ -497,15 +497,15 @@ fn textPickups(rows : List String, y : Int) -> List Pickup {
 -- A game on a map written as text (see `floorFromText`): `@` is the hero, the letters
 -- `s r m c w` are monsters and the characters `% ! / | [ ] ? ~` are items. The pack is empty.
 -- The floors after the first one are generated from the seed.
-fn gameFromText(rows : List String, seed : Int, floors : Int, on : Bool) -> Game {
+fn gameFromText(rows : List String, seed : Int, floors : Int, armed : Bool) -> Game {
   let fl = floorFromText rows;
   explore
     (MkGame
-      (initialSlots seed floors on (startXOf fl) (startYOf fl))
+      (initialSlots seed floors armed (startXOf fl) (startYOf fl))
       Nil
       fl
       (fill (length (tilesOf fl)) 0)
-      (if (on) { textMonsters rows 0 } else { Nil })
+      (if (armed) { textMonsters rows 0 } else { Nil })
       (textPickups rows 0)
       Nil)
 }

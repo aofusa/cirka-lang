@@ -1,0 +1,142 @@
+module Dungeon.Keys;
+
+-- The keys of the dungeon game (FEAT-0325): a string of keys, one byte each,
+-- becomes a series of actions. No input or output here.
+import Dungeon.Game;
+import Dungeon.Map;
+import Dungeon.Util;
+import Dungeon.View;
+
+-- The keys that walk (h j k l y u b n) and the steps they take.
+fn dirKeys() -> List Int { [104, 106, 107, 108, 121, 117, 98, 110] }
+
+fn dirDx() -> List Int { [0 - 1, 0, 0, 1, 0 - 1, 1, 0 - 1, 1] }
+
+fn dirDy() -> List Int { [0, 1, 0 - 1, 0, 0 - 1, 0 - 1, 1, 1] }
+
+fn unknownKey(c : Int) -> String {
+  if (c >= 33 && c <= 126) {
+    "Unknown key '" ++ showChar (chr c) ++ "'. Type help."
+  } else {
+    "Unknown byte " ++ showInt c ++ ". Type help."
+  }
+}
+
+-- Does the actions of the keys in order, until they are used up or the game is over.
+fn runKeys(g : Game, cs : List Int) -> Game {
+  match cs {
+    Nil => g;
+    c :: rest => if (status g /= 0) { g } else { keyStep g c rest };
+  }
+}
+
+fn keyStep(g : Game, c : Int, rest : List Int) -> Game {
+  let k = indexOfCode dirKeys c 0;
+  if (k >= 0) {
+    runKeys (play g (Walk (at dirDx k) (at dirDy k))) rest
+  } else if (c == 46 || c == 115) {
+    runKeys (play g Rest) rest
+  } else if (c == 44) {
+    runKeys (play g Grab) rest
+  } else if (c == 62) {
+    runKeys (play g Descend) rest
+  } else if (c == 105) {
+    runKeys (say g (inventoryText g)) rest
+  } else if (c == 97 || c == 100) {
+    slotKey g c rest
+  } else if (c == 32 || c == 9 || c == 13) {
+    runKeys g rest
+  } else {
+    runKeys (say g (unknownKey c)) rest
+  }
+}
+
+-- `a` or `d` and the digit of a slot after it.
+fn slotKey(g : Game, c : Int, rest : List Int) -> Game {
+  match rest {
+    Nil => say g "Name the slot, for example a1 or d2.";
+    d :: more => if (d >= 49 && d <= 57) {
+      runKeys (play g (if (c == 97) { Apply (d - 48) } else { Toss (d - 48) })) more
+    } else {
+      runKeys (say g "Name the slot, for example a1 or d2.") rest
+    };
+  }
+}
+
+tests {
+  fn plainRoom() -> List String { ["#######", "#@....#", "#.....#", "#######"] }
+
+  test "keys walk, rest and bump" do {
+    let g0 = gameFromText plainRoom 1 2 False;
+    let g1 = runKeys g0 (bytesOf "ll.");
+    assertEqInt (getS g1 sX) 3;
+    assertEqInt (getS g1 sTurn) 3;
+    let g2 = runKeys g0 (bytesOf "nu");
+    assertEqInt (getS g2 sX) 3;
+    assertEqInt (getS g2 sY) 1;
+    let g3 = runKeys g0 (bytesOf "jhk");
+    assertEqInt (getS g3 sY) 1;
+    assertEqInt (getS g3 sX) 1
+  }
+
+  test "all eight directions step the right way" do {
+    let g0 = gameFromText ["#####", "#...#", "#.@.#", "#...#", "#####"] 1 2 False;
+    assertEqInt (getS (runKeys g0 (bytesOf "y")) sX) 1;
+    assertEqInt (getS (runKeys g0 (bytesOf "y")) sY) 1;
+    assertEqInt (getS (runKeys g0 (bytesOf "u")) sX) 3;
+    assertEqInt (getS (runKeys g0 (bytesOf "u")) sY) 1;
+    assertEqInt (getS (runKeys g0 (bytesOf "b")) sX) 1;
+    assertEqInt (getS (runKeys g0 (bytesOf "b")) sY) 3;
+    assertEqInt (getS (runKeys g0 (bytesOf "n")) sX) 3;
+    assertEqInt (getS (runKeys g0 (bytesOf "n")) sY) 3;
+    assertEqInt (getS (runKeys g0 (bytesOf "k")) sY) 1;
+    assertEqInt (getS (runKeys g0 (bytesOf "j")) sY) 3;
+    assertEqInt (getS (runKeys g0 (bytesOf "h")) sX) 1;
+    assertEqInt (getS (runKeys g0 (bytesOf "l")) sX) 3
+  }
+
+  test "blanks are ignored and unknown keys are told" do {
+    let g0 = gameFromText plainRoom 1 2 False;
+    assertEqInt (getS (runKeys g0 (bytesOf " l  l ")) sX) 3;
+    let g1 = runKeys g0 (bytesOf "x");
+    assertEqInt (getS g1 sTurn) 0;
+    match logOf g1 {
+      m :: _ => assert (m == "Unknown key 'x'. Type help.") "message";
+      Nil => panic "no message";
+    }
+  }
+
+  test "slots are named by a digit after a or d" do {
+    let g0 = withPack (gameFromText plainRoom 1 2 False) [0, 2];
+    let g1 = runKeys g0 (bytesOf "a2");
+    assertEqInt (getS g1 sWeapon) 2;
+    assertEqInt (length (packOf g1)) 1;
+    let g2 = runKeys g0 (bytesOf "d1");
+    assertEqInt (length (packOf g2)) 1;
+    assertEqInt (length (pickupsOf g2)) 1;
+    let g3 = runKeys g0 (bytesOf "a");
+    assertEqInt (getS g3 sTurn) 0;
+    let g4 = runKeys g0 (bytesOf "ax");
+    assertEqInt (getS g4 sTurn) 0;
+    let g5 = runKeys g0 (bytesOf "a9");
+    assertEqInt (length (packOf g5)) 2
+  }
+
+  test "the keys stop when the game is over" do {
+    let g = runKeys (gameFromText ["#####", "#@.*#", "#####"] 1 1 False) (bytesOf "lllll");
+    assertEqInt (status g) 2;
+    assertEqInt (getS g sX) 3
+  }
+
+  test "a key list tells the pack and bytes that are not keys" do {
+    let g0 = withPack (gameFromText plainRoom 1 2 False) [1];
+    let g1 = runKeys g0 [105, 200];
+    match logOf g1 {
+      m :: n :: _ => do {
+        assert (n == "Pack (1/8): 1) mender's tonic. Wielding: nothing. Wearing: nothing.") "pack";
+        assert (m == "Unknown byte 200. Type help.") "byte"
+      };
+      _ => panic "messages";
+    }
+  }
+}
