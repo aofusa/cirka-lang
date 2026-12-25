@@ -632,10 +632,7 @@ pub(crate) fn module_roots(
 fn loader<'w>(w: Option<&'w Workspace>, roots: &[PathBuf], own: usize) -> Box<dyn Loader + 'w> {
     let inner: Box<dyn Loader + 'w> = match w {
         Some(w) => Box::new(w.loader(crate::lib_roots(), Syntax::Legacy)),
-        None => Box::new(FsLoader {
-            roots: roots.to_vec(),
-            own_roots: own,
-        }),
+        None => Box::new(FsLoader::new(roots.to_vec(), own)),
     };
     Box::new(Imports(inner))
 }
@@ -676,6 +673,10 @@ impl Loader for Imports<'_> {
 
     fn not_found_hint(&self, path: &[String]) -> Option<String> {
         self.0.not_found_hint(path)
+    }
+
+    fn key(&self, sm: &SourceMap, file: FileId) -> Option<PathBuf> {
+        self.0.key(sm, file)
     }
 }
 

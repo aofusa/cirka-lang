@@ -42,7 +42,10 @@ pub fn lib_dir() -> PathBuf {
         && let Some(bin) = exe.parent()
     {
         let cand = bin.join("../lib/cirkalang");
-        if cand.join("core/Prelude.cirka").exists() {
+        if cirka_diagnostics::exact_case::ExactCase::new()
+            .find(&cand, &["core", "Prelude.cirka"])
+            .is_some()
+        {
             return cand;
         }
     }
@@ -208,7 +211,7 @@ pub fn compile_with_library_dirs(
         roots.extend(libs.iter().cloned());
         let own_roots = roots.len();
         roots.extend(lib_roots());
-        let mut loader = cirkalang_resolve::FsLoader { roots, own_roots };
+        let mut loader = cirkalang_resolve::FsLoader::new(roots, own_roots);
         let rp = timed(opts, "parse and resolve", || {
             cirkalang_resolve::resolve_main(sm, main_file, &mut loader, &ropts)
         })?;

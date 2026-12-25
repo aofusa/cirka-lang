@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 
+pub mod exact_case;
 pub mod json;
 pub mod stack;
 

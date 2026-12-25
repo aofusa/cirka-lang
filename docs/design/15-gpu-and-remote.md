@@ -118,6 +118,12 @@ aCHC / CirkaLang は x86_64 Linux 向けのコードしか生成しないため�
 - 指定がなければ、実行ファイルの隣の `../lib/cirkalang` (`../lib/cirka-base`)、ビルドしたときのソースの場所 (Docker でビルドした実行ファイルでは存在しない)、の順に探し、最後に、実行ファイルのディレクトリと現在のディレクトリのそれぞれの祖先を順にたどって `lib/cirkalang` (`lib/cirka-base`) を探す。
 - `scripts/remote.sh` で同期した作業ディレクトリは checkout なので、その中 (例: `docs/artifacts/cross/windows/cirka.exe` に置いた実行ファイル、または作業ディレクトリでの起動) なら、環境変数なしで標準ライブラリが見つかる。
 
+**モジュールのファイル名の大文字と小文字** (BUG-0179)
+
+- macOS (APFS) と Windows (NTFS) のファイルシステムは、既定で大文字と小文字を区別しない。両フロントエンドはモジュールのファイルを
+  大文字と小文字まで完全に一致する名前でだけ探す (`read_dir` の一覧と比べる) ので、`prelude.hs` や `linalg.cirka` が隣にあっても
+  `Prelude`・`Linalg` を隠さない。Linux の CI では起きないので、`cirka_diagnostics::exact_case::FoldCaseFs` で模して試験する。
+
 ### 3.3 手順 (`scripts/remote.sh`、FEAT-0052)
 
 ```

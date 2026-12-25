@@ -16,6 +16,7 @@ mod rename;
 mod scope;
 
 use achc_syntax::ast;
+use cirka_diagnostics::exact_case::{ExactCase, FileSystem, RealFs};
 use cirka_diagnostics::{Diagnostic, FileId, SourceMap, Span};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -30,26 +31,63 @@ pub trait Loader {
     /// Loads module `name` (e.g. `Data.List`), adding it to `sm`. Returns
     /// the file, its text and whether it is a `.chs` file.
     fn load(&mut self, sm: &mut SourceMap, name: &str) -> Option<(FileId, String, bool)>;
+
+    /// The identity of file `file` of `sm` (its canonical path), when it
+    /// has one: a file reached twice is an import cycle (BUG-0179).
+    fn key(&self, _sm: &SourceMap, _file: FileId) -> Option<PathBuf> {
+        None
+    }
 }
 
-/// Loads `A/B.hs` (or `A/B.chs`) from the first root that has it.
-pub struct FsLoader {
+/// Loads `A/B.hs` (or `A/B.chs`) from the first root that has it. The
+/// path matches the module name in exact case on every file system
+/// (BUG-0179): `prelude.hs` is not module `Prelude`.
+pub struct FsLoader<F = RealFs> {
     pub roots: Vec<PathBuf>,
+    files: ExactCase<F>,
 }
 
-impl Loader for FsLoader {
+impl FsLoader<RealFs> {
+    /// A loader of the real file system (one per compilation: it caches
+    /// the listings of the directories).
+    pub fn new(roots: Vec<PathBuf>) -> FsLoader<RealFs> {
+        FsLoader::with_fs(roots, RealFs)
+    }
+}
+
+impl<F: FileSystem> FsLoader<F> {
+    /// A loader whose lookups go through `fs` (the tests simulate a
+    /// case-insensitive file system).
+    pub fn with_fs(roots: Vec<PathBuf>, fs: F) -> FsLoader<F> {
+        FsLoader {
+            roots,
+            files: ExactCase::with_fs(fs),
+        }
+    }
+}
+
+impl<F: FileSystem> Loader for FsLoader<F> {
     fn load(&mut self, sm: &mut SourceMap, name: &str) -> Option<(FileId, String, bool)> {
-        let rel: PathBuf = name.split('.').collect();
+        let mut rel: Vec<String> = name.split('.').map(str::to_string).collect();
+        let last = rel.pop()?;
         for r in &self.roots {
             for (ext, chs) in [("hs", false), ("chs", true)] {
-                let p = r.join(&rel).with_extension(ext);
-                if let Ok(src) = std::fs::read_to_string(&p) {
+                rel.push(format!("{last}.{ext}"));
+                let found = self.files.find(r, &rel);
+                rel.pop();
+                if let Some(p) = found
+                    && let Ok(src) = std::fs::read_to_string(&p)
+                {
                     let id = sm.add(p.display().to_string(), src.clone());
                     return Some((id, src, chs));
                 }
             }
         }
         None
+    }
+
+    fn key(&self, sm: &SourceMap, file: FileId) -> Option<PathBuf> {
+        std::fs::canonicalize(&sm.get(file)?.name).ok()
     }
 }
 
@@ -145,6 +183,54 @@ pub(crate) fn err(code: &str, span: Span, msg: impl Into<String>) -> Diagnostic 
     Diagnostic::error(msg).with_code(code).with_label(span, "")
 }
 
+/// The error for the file of module `prev`, reached again as module `n`
+/// by an import in module `from`. It is an import cycle when `prev` is
+/// `from` or a module that imports it (through `importer`, the module that
+/// first imported each module); otherwise the file is merely loaded twice,
+/// under two names (BUG-0179).
+fn file_reached_again(
+    span: Span,
+    n: &str,
+    fname: &str,
+    prev: &str,
+    from: &str,
+    importer: &HashMap<String, String>,
+) -> Diagnostic {
+    let mut chain = vec![from];
+    let mut cur = from;
+    while cur != prev {
+        let Some(up) = importer.get(cur) else { break };
+        chain.push(up.as_str());
+        cur = up.as_str();
+    }
+    if cur == prev {
+        chain.reverse();
+        return err(
+            "E0201",
+            span,
+            format!("import cycle: {} -> {n}", chain.join(" -> ")),
+        )
+        .with_note(format!(
+            "module `{n}` is the file `{fname}` of module `{prev}`, which is still being loaded"
+        ));
+    }
+    let first = match importer.get(prev) {
+        Some(by) => format!("the file was first loaded as module `{prev}`, imported by `{by}`"),
+        None => format!("the file was first loaded as module `{prev}`"),
+    };
+    err(
+        "E0201",
+        span,
+        format!(
+            "file `{fname}` is already loaded as module `{prev}` and cannot also be module `{n}`"
+        ),
+    )
+    .with_note(first)
+    .with_help(
+        "one file is one module: reach it under one name, with one search root that contains it",
+    )
+}
+
 struct Parsed {
     name: String,
     file: FileId,
@@ -166,23 +252,67 @@ pub fn rename_program(
     let mut order_hint = Vec::new();
     let main_mod = parse_one(main, src, chs, opts, &mut errs);
     let main_name = main_mod.name.clone();
+    // The loaded files by identity, with the module each one is. A file
+    // reached again under another name is rejected (BUG-0179): it would be
+    // a second copy of the module, with types of its own. It is an import
+    // cycle when the chain of imports returns to a module still being
+    // loaded; a file that declares another module is not loaded further.
+    // Either would otherwise be loaded again and again.
+    let mut files: HashMap<PathBuf, String> = HashMap::new();
+    if let Some(k) = loader.key(sm, main) {
+        files.insert(k, main_name.clone());
+    }
+    // Per module: the module that first imported it (the chain of imports).
+    let mut importer: HashMap<String, String> = HashMap::new();
+    let mut rejected: HashSet<String> = HashSet::new();
     let mut queue = vec![main_mod];
     while let Some(m) = queue.pop() {
         for imp in &m.ast.imports {
             let n = &imp.module.name;
-            if parsed.contains_key(n) || queue.iter().any(|q| &q.name == n) || n == &m.name {
+            if parsed.contains_key(n)
+                || rejected.contains(n)
+                || queue.iter().any(|q| &q.name == n)
+                || n == &m.name
+            {
                 continue;
             }
             match loader.load(sm, n) {
                 Some((id, text, chs)) => {
+                    let fname = sm.get(id).map(|f| f.name.clone()).unwrap_or_default();
+                    if let Some(k) = loader.key(sm, id) {
+                        if let Some(prev) = files.get(&k) {
+                            errs.push(file_reached_again(
+                                imp.module.span,
+                                n,
+                                &fname,
+                                prev,
+                                &m.name,
+                                &importer,
+                            ));
+                            rejected.insert(n.clone());
+                            continue;
+                        }
+                        files.insert(k, n.clone());
+                    }
                     let pm = parse_one(id, &text, chs, opts, &mut errs);
                     if pm.name != *n {
-                        errs.push(err(
-                            "E0201",
-                            pm.ast.name.as_ref().map(|i| i.span).unwrap_or(pm.ast.span),
-                            format!("file for module `{n}` declares module `{}`", pm.name),
-                        ));
+                        errs.push(
+                            err(
+                                "E0201",
+                                pm.ast.name.as_ref().map(|i| i.span).unwrap_or(pm.ast.span),
+                                format!(
+                                    "file `{fname}` for module `{n}` declares module `{}`",
+                                    pm.name
+                                ),
+                            )
+                            .with_help(
+                                "a module's file has its name in exact case: `A.B` is `A/B.hs` under a search root",
+                            ),
+                        );
+                        rejected.insert(n.clone());
+                        continue;
                     }
+                    importer.insert(n.clone(), m.name.clone());
                     queue.push(pm);
                 }
                 None => errs.push(

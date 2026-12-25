@@ -962,10 +962,7 @@ fn fs_loader_reads_libraries_in_their_syntax() {
     ] {
         std::fs::write(p, text).unwrap();
     }
-    let mut loader = FsLoader {
-        roots: vec![own.clone(), lib],
-        own_roots: 1,
-    };
+    let mut loader = FsLoader::new(vec![own.clone(), lib], 1);
     let mut sm = SourceMap::new();
     let mut load = |s: &str| -> Option<(String, Option<(Syntax, Chooser)>)> {
         let path: Vec<String> = s.split('.').map(String::from).collect();
@@ -1184,4 +1181,142 @@ fn local_function_pattern_arguments_are_worded_in_the_syntax_of_the_file() {
     )
     .unwrap_err();
     assert!(e.contains("E1108"), "{e}");
+}
+
+/// A fresh directory with the files `files` (relative path, text).
+fn tree(files: &[(&str, &str)]) -> PathBuf {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "cirka-resolve-fs-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (f, text) in files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, text).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn module_files_match_in_exact_case() {
+    // BUG-0179: on a case-insensitive file system (simulated), the
+    // program's `linalg.cirka` would be found for the library's `Linalg`
+    // (and `data/list.cirka` for `Data.List`); they are not those modules.
+    use cirka_diagnostics::exact_case::{FileSystem, FoldCaseFs};
+    let own = tree(&[
+        ("linalg.cirka", "module Main;\n"),
+        ("data/list.cirka", "module Main;\n"),
+    ]);
+    let lib = tree(&[
+        ("Linalg.cirka", "module Linalg;\n"),
+        ("Data/List.cirka", "module Data.List;\n"),
+    ]);
+    assert!(FoldCaseFs.is_file(&own.join("Linalg.cirka")));
+    assert!(FoldCaseFs.is_file(&own.join("Data/List.cirka")));
+    fn found<F: FileSystem>(l: &mut FsLoader<F>, name: &str) -> Option<PathBuf> {
+        let mut sm = SourceMap::new();
+        let path: Vec<String> = name.split('.').map(String::from).collect();
+        let src = l.load(&mut sm, &path)?;
+        Some(PathBuf::from(&sm.file(src.file).name))
+    }
+    let mut l = FsLoader::with_fs(vec![own.clone(), lib.clone()], 1, FoldCaseFs);
+    assert_eq!(found(&mut l, "Linalg"), Some(lib.join("Linalg.cirka")));
+    assert_eq!(
+        found(&mut l, "Data.List"),
+        Some(lib.join("Data/List.cirka"))
+    );
+    assert_eq!(found(&mut l, "Missing"), None);
+    // A local module in exact case still comes before the library.
+    let local = tree(&[("Linalg.cirka", "module Linalg;\n")]);
+    let mut l = FsLoader::with_fs(vec![local.clone(), lib.clone()], 1, FoldCaseFs);
+    assert_eq!(found(&mut l, "Linalg"), Some(local.join("Linalg.cirka")));
+    let mut l = FsLoader::new(vec![own.clone(), lib.clone()], 1);
+    assert_eq!(found(&mut l, "Linalg"), Some(lib.join("Linalg.cirka")));
+    for d in [own, lib, local] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// The diagnostics (code, message, first note) of the program whose main
+/// file is `main`, with the source roots `roots`.
+fn resolve_files(
+    main: &Path,
+    roots: Vec<PathBuf>,
+) -> Vec<(Option<String>, String, Option<String>)> {
+    let mut sm = SourceMap::new();
+    let mut l = FsLoader::new(roots, 1);
+    let errs = resolve_main(&mut sm, main, &mut l, &legacy()).unwrap_err();
+    errs.iter()
+        .map(|e| (e.code.clone(), e.message.clone(), e.notes.first().cloned()))
+        .collect()
+}
+
+#[test]
+fn a_file_that_imports_itself_is_an_import_cycle() {
+    // BUG-0179: `App.cirka` is the main module and imports `App`, its own
+    // file: one cycle through the file, not `App -> App` on a second copy.
+    let dir = tree(&[("App.cirka", "import App\nf : Int\nf = 1\n")]);
+    let main = dir.join("App.cirka");
+    let note = format!(
+        "module `App` is the file `{}` of module `Main`, which is still being loaded",
+        main.display()
+    );
+    assert_eq!(
+        resolve_files(&main, vec![dir.clone()]),
+        [(
+            Some("E1105".to_string()),
+            "import cycle: Main -> App".to_string(),
+            Some(note)
+        )]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_reached_again_through_another_file_is_an_import_cycle() {
+    // BUG-0179: `Start.cirka` (the main module) imports `Helper`, which
+    // imports `Start`: the file of the main module under another name.
+    let dir = tree(&[
+        ("Start.cirka", "import Helper\nf : Int\nf = 1\n"),
+        ("Helper.cirka", "import Start\ng : Int\ng = 2\n"),
+    ]);
+    let found = resolve_files(&dir.join("Start.cirka"), vec![dir.clone()]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0.as_deref(), Some("E1105"));
+    assert_eq!(found[0].1, "import cycle: Main -> Helper -> Start");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_reached_under_two_names_is_not_a_cycle() {
+    // BUG-0179: with the source roots `App` and its parent, `Util.cirka`
+    // is both module `Util` and module `App.Util`: one file is one
+    // module, and nothing imports itself.
+    let dir = tree(&[
+        (
+            "App/Main.cirka",
+            "import Util\nimport App.Util\nf : Int\nf = 1\n",
+        ),
+        ("App/Util.cirka", "u : Int\nu = 1\n"),
+    ]);
+    let found = resolve_files(
+        &dir.join("App/Main.cirka"),
+        vec![dir.join("App"), dir.clone()],
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0.as_deref(), Some("E1105"));
+    let want = format!(
+        "file `{}` is already loaded as module `Util` and cannot also be module `App.Util`",
+        dir.join("App/Util.cirka").display()
+    );
+    assert_eq!(found[0].1, want);
+    assert_eq!(
+        found[0].2.as_deref(),
+        Some("the file was first loaded as module `Util`, imported by `Main`")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
