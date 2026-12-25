@@ -1,0 +1,8 @@
+run
+--mir
+--runtime-dir
+${RUNTIME_DIR}
+--runtime=debug
+--clang
+${CLANG}
+${PROJECT}/tests/inputs/mir/arith.mir

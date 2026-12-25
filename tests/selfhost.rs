@@ -1,7 +1,8 @@
 //! The library of the selfhost compiler (FEAT-0314, docs/design/17-selfhost.md
 //! §2): `selfhost/lib/Prelude.names` is the list of the real Prelude's public
 //! names, and the modules of `selfhost/lib/` only define names that the real
-//! library defines too.
+//! library defines too. The MIR inputs of the code generator's cases
+//! (FEAT-0317) agree with the Rust MIR tools.
 
 use cirka_diagnostics::FileId;
 use cirka_testkit::repo_root;
@@ -130,4 +131,81 @@ fn selfhost_library_reads_with_the_real_parser_and_defines_real_names() {
             rel.display()
         );
     }
+}
+
+/// The oracle of the code generator's cases (FEAT-0317, 17-selfhost.md §5):
+/// every hand-written MIR input that a `codegen_*` case runs passes the Rust
+/// ownership verifier (`cirka-mir check`), and the Rust interpreter
+/// (`cirka-mir interp`) prints the case's expected standard output, ends
+/// with its exit code and, when it returns, leaks nothing. So the inputs and
+/// the expectations are right independently of the selfhost compiler.
+#[test]
+fn codegen_cases_agree_with_the_rust_mir_tools() {
+    let project = repo_root().join("selfhost");
+    let project_text = project.to_str().unwrap().to_string();
+    let mut cases: Vec<PathBuf> = std::fs::read_dir(project.join("tests/cases"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.extension().is_some_and(|x| x == "args")
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("codegen_"))
+        })
+        .collect();
+    cases.sort();
+    let mut checked = 0;
+    for case in &cases {
+        let text = std::fs::read_to_string(case).unwrap();
+        let args: Vec<&str> = text.lines().collect();
+        if args.first() != Some(&"run") {
+            continue;
+        }
+        let none: &[&str] = &[];
+        let (options, program_args) = match args.iter().position(|a| *a == "--") {
+            Some(i) => (&args[..i], &args[i + 1..]),
+            None => (&args[..], none),
+        };
+        let Some(input) = options.iter().find(|a| a.ends_with(".mir")) else {
+            panic!("{}: no `.mir` input", case.display());
+        };
+        let path = PathBuf::from(input.replace("${PROJECT}", &project_text));
+        let src =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let m = cirka_mir::parse(FileId(0), &src)
+            .unwrap_or_else(|d| panic!("{}: {}", path.display(), d.message));
+        let errs = cirka_mir::verify::verify_module(&m);
+        let messages: Vec<&str> = errs.iter().map(|d| d.message.as_str()).collect();
+        assert!(
+            errs.is_empty(),
+            "{} fails `cirka-mir check`: {messages:?}",
+            path.display()
+        );
+        let r = cirka_mir::interp::run_with_args(&m, program_args, b"", u64::MAX)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let expected = |ext: &str| std::fs::read_to_string(case.with_extension(ext)).ok();
+        assert_eq!(
+            r.stdout,
+            expected("stdout").unwrap_or_default(),
+            "{}: the standard output of `cirka-mir interp`",
+            path.display()
+        );
+        let code: i32 = expected("exitcode")
+            .map(|c| c.trim().parse().unwrap())
+            .unwrap_or(0);
+        assert_eq!(
+            r.exit_code,
+            code,
+            "{}: the exit code of `cirka-mir interp`",
+            path.display()
+        );
+        assert!(
+            !r.orderly || r.leaked == 0,
+            "{}: `cirka-mir interp` leaked {} objects",
+            path.display(),
+            r.leaked
+        );
+        checked += 1;
+    }
+    assert!(checked >= 6, "only {checked} codegen cases were checked");
 }

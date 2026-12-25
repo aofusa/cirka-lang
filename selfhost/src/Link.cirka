@@ -1,0 +1,63 @@
+-- Linking with clang and running the program (17-selfhost.md §4.3),
+-- through `Std.Process.run`. The places of the tools come from the command
+-- line, never from the environment.
+module Link;
+
+import Std.IO (IOError, message);
+import Std.Process (ExitStatus, Exited, Signaled, command, run);
+
+-- The runtime library in `dir` (as the test harness's `${RUNTIME_DIR}`):
+-- the release one at `dir/libcirka_rt.a`, the debug one (with the leak
+-- check) at `dir/debug/libcirka_rt.a`.
+fn runtimeLib(dir : String, debug : Bool) -> String {
+  if (debug) { dir ++ "/debug/libcirka_rt.a" } else { dir ++ "/libcirka_rt.a" }
+}
+
+-- The arguments of clang that link the LLVM IR file `ll` with the runtime
+-- library `lib` into `out` (the command of Stage 0, 07-backend.md §4).
+fn clangArgs(ll : String, lib : String, out : String) -> List String {
+  [
+    "-O2",
+    "--target=x86_64-unknown-linux-gnu",
+    "-Wno-override-module",
+    ll,
+    lib,
+    "-lm",
+    "-lpthread",
+    "-Wl,--gc-sections",
+    "-o",
+    out
+  ]
+}
+
+-- Links `ll` with `lib` into `out` with the clang command `clang`; the
+-- result is the error, if any.
+fn link(erased p : Cap Process, clang : String, ll : String, lib : String, out : String) -> IO (Maybe String) do {
+  r <- run p (command clang (clangArgs ll lib out));
+  pure (linkError clang r)
+}
+
+private fn linkError(clang : String, r : Result IOError ExitStatus) -> Maybe String {
+  match r {
+    Err e => Just ("cannot run `" ++ clang ++ "`: " ++ message e);
+    Ok (Exited 0) => Nothing;
+    Ok (Exited c) => Just ("`" ++ clang ++ "` failed with exit code " ++ showInt c);
+    Ok (Signaled s) => Just ("`" ++ clang ++ "` was ended by the signal " ++ showInt s);
+  }
+}
+
+-- Runs the program `exe` with the arguments `xs`, its standard streams
+-- those of this process. The result is its exit code (128 + the signal
+-- when a signal ended it), or why it could not start.
+fn runProgram(erased p : Cap Process, exe : String, xs : List String) -> IO (Result String Int) do {
+  r <- run p (command exe xs);
+  pure (exitCodeOf exe r)
+}
+
+private fn exitCodeOf(exe : String, r : Result IOError ExitStatus) -> Result String Int {
+  match r {
+    Err e => Err ("cannot run `" ++ exe ++ "`: " ++ message e);
+    Ok (Exited c) => Ok c;
+    Ok (Signaled s) => Ok (128 + s);
+  }
+}

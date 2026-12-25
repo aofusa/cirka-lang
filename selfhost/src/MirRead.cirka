@@ -283,11 +283,11 @@ private fn isWord(w : String, ts : List MTok) -> Bool {
   }
 }
 
-private fn sym(s : String, ts : List MTok) -> P () {
+private fn pSym(s : String, ts : List MTok) -> P () {
   if (isSym s ts) { POk () (rest1 ts) } else { expected ("`" ++ s ++ "`") ts }
 }
 
-private fn word(w : String, ts : List MTok) -> P () {
+private fn pWord(w : String, ts : List MTok) -> P () {
   if (isWord w ts) { POk () (rest1 ts) } else { expected ("`" ++ w ++ "`") ts }
 }
 
@@ -307,7 +307,7 @@ private fn pInt(ts : List MTok) -> P Int {
 
 -- `open item, ..., item close` (a comma may end the items).
 private fn commaList[implicit a : Type](open : String, close : String, item : List MTok -> P a, ts : List MTok) -> P (List a) {
-  bindP (sym open ts) (\_, ts1 => items close item ts1 Nil)
+  bindP (pSym open ts) (\_, ts1 => items close item ts1 Nil)
 }
 
 private fn items[implicit a : Type](close : String, item : List MTok -> P a, ts : List MTok, acc : List a) -> P (List a) {
@@ -317,7 +317,7 @@ private fn items[implicit a : Type](close : String, item : List MTok -> P a, ts 
     bindP (item ts) (\x, ts1 => if (isSym "," ts1) {
       items close item (rest1 ts1) (x :: acc)
     } else {
-      bindP (sym close ts1) (\_, ts2 => POk (reverse (x :: acc)) ts2)
+      bindP (pSym close ts1) (\_, ts2 => POk (reverse (x :: acc)) ts2)
     })
   }
 }
@@ -380,7 +380,7 @@ private fn pTypeDef(tys : List TypeDef, ts : List MTok) -> P TypeDef {
 }
 
 private fn pCtor(ts : List MTok) -> P Ctor {
-  bindP (pName ts) (\c, ts1 => bindP (sym "=" ts1) (\_, ts2 => bindP (pTag ts2) (\tag, ts3 => bindP (commaList "{" "}" pField ts3) (\fs, ts4 => POk (MkCtor c tag fs) ts4))))
+  bindP (pName ts) (\c, ts1 => bindP (pSym "=" ts1) (\_, ts2 => bindP (pTag ts2) (\tag, ts3 => bindP (commaList "{" "}" pField ts3) (\fs, ts4 => POk (MkCtor c tag fs) ts4))))
 }
 
 private fn pTag(ts : List MTok) -> P Int {
@@ -388,12 +388,12 @@ private fn pTag(ts : List MTok) -> P Int {
 }
 
 private fn pField(ts : List MTok) -> P Field {
-  bindP (pName ts) (\f, ts1 => bindP (sym ":" ts1) (\_, ts2 => bindP (pTy ts2) (\t, ts3 => POk (MkField f t) ts3)))
+  bindP (pName ts) (\f, ts1 => bindP (pSym ":" ts1) (\_, ts2 => bindP (pTy ts2) (\t, ts3 => POk (MkField f t) ts3)))
 }
 
 -- `extern fn f(ptr, i64) -> void`, after `extern`.
 private fn pExtern(ts : List MTok) -> P Extern {
-  bindP (word "fn" ts) (\_, ts1 => bindP (pName ts1) (\f, ts2 => bindP (commaList "(" ")" pExternParam ts2) (\ps, ts3 => bindP (sym "->" ts3) (\_, ts4 => pExternResult f ps ts4))))
+  bindP (pWord "fn" ts) (\_, ts1 => bindP (pName ts1) (\f, ts2 => bindP (commaList "(" ")" pExternParam ts2) (\ps, ts3 => bindP (pSym "->" ts3) (\_, ts4 => pExternResult f ps ts4))))
 }
 
 private fn pExternParam(ts : List MTok) -> P Ty {
@@ -424,19 +424,19 @@ private fn externEnd(e : Extern, ts : List MTok) -> P Extern {
 
 -- `fn f(x: ptr @owned, n: i64) -> ptr { blocks }`, after `fn`.
 private fn pFunction(tys : List TypeDef, ts : List MTok) -> P Function {
-  bindP (pName ts) (\f, ts1 => bindP (commaList "(" ")" pParam ts1) (\ps, ts2 => bindP (sym "->" ts2) (\_, ts3 => pFunctionRest tys f ps ts3)))
+  bindP (pName ts) (\f, ts1 => bindP (commaList "(" ")" pParam ts1) (\ps, ts2 => bindP (pSym "->" ts2) (\_, ts3 => pFunctionRest tys f ps ts3)))
 }
 
 private fn pFunctionRest(tys : List TypeDef, f : String, ps : List (String, Ty), ts : List MTok) -> P Function {
   if (isSym "(" ts) {
     unsupported "a tuple of results" ts
   } else {
-    bindP (pTy ts) (\r, ts1 => bindP (sym "{" ts1) (\_, ts2 => bindP (pBlocks tys ts2 Nil) (\bs, ts3 => POk (MkFunction f ps r bs) ts3)))
+    bindP (pTy ts) (\r, ts1 => bindP (pSym "{" ts1) (\_, ts2 => bindP (pBlocks tys ts2 Nil) (\bs, ts3 => POk (MkFunction f ps r bs) ts3)))
   }
 }
 
 private fn pParam(ts : List MTok) -> P (String, Ty) {
-  bindP (pName ts) (\x, ts1 => bindP (sym ":" ts1) (\_, ts2 => bindP (pTy ts2) (\t, ts3 => pOwn x t ts3)))
+  bindP (pName ts) (\x, ts1 => bindP (pSym ":" ts1) (\_, ts2 => bindP (pTy ts2) (\t, ts3 => pOwn x t ts3)))
 }
 
 private fn pOwn(x : String, t : Ty, ts : List MTok) -> P (String, Ty) {
@@ -462,7 +462,7 @@ private fn pBlocks(tys : List TypeDef, ts : List MTok, acc : List Block) -> P (L
 }
 
 private fn pBlock(tys : List TypeDef, ts : List MTok) -> P Block {
-  bindP (pName ts) (\l, ts1 => bindP (pBlockParams ts1) (\ps, ts2 => bindP (sym ":" ts2) (\_, ts3 => pInstrs tys l ps ts3 Nil)))
+  bindP (pName ts) (\l, ts1 => bindP (pBlockParams ts1) (\ps, ts2 => bindP (pSym ":" ts2) (\_, ts3 => pInstrs tys l ps ts3 Nil)))
 }
 
 private fn pBlockParams(ts : List MTok) -> P (List (String, Ty)) {
@@ -470,7 +470,7 @@ private fn pBlockParams(ts : List MTok) -> P (List (String, Ty)) {
 }
 
 private fn pBlockParam(ts : List MTok) -> P (String, Ty) {
-  bindP (pName ts) (\x, ts1 => bindP (sym ":" ts1) (\_, ts2 => bindP (pTy ts2) (\t, ts3 => POk (x, t) ts3)))
+  bindP (pName ts) (\x, ts1 => bindP (pSym ":" ts1) (\_, ts2 => bindP (pTy ts2) (\t, ts3 => POk (x, t) ts3)))
 }
 
 private fn pInstrs(
@@ -497,7 +497,7 @@ private fn pLet(tys : List TypeDef, ts : List MTok) -> P Instr {
     bindP (pName ts) (\x, ts1 => if (isSym ":" ts1) {
       unsupported "a type on `let`" ts1
     } else {
-      bindP (sym "=" ts1) (\_, ts2 => bindP (pRhs tys ts2) (\rhs, ts3 => POk (ILet x rhs) ts3))
+      bindP (pSym "=" ts1) (\_, ts2 => bindP (pRhs tys ts2) (\rhs, ts3 => POk (ILet x rhs) ts3))
     })
   }
 }
@@ -699,7 +699,7 @@ private fn pArm(tys : List TypeDef, ts : List MTok) -> P Arm {
   }
 }
 
-private fn armTarget(ts : List MTok) -> P String { bindP (sym "=>" ts) (\_, ts1 => pName ts1) }
+private fn armTarget(ts : List MTok) -> P String { bindP (pSym "=>" ts) (\_, ts1 => pName ts1) }
 
 -- ---- the whole text ----
 

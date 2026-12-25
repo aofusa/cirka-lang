@@ -16,27 +16,31 @@ import Parser (parseModule, parseResult);
 import Resolve (MkProblem, Resolved, resolveProgram, showProgram);
 import Text (memberStr);
 import Typecheck (checkProgram, showChecked);
+import Build (buildCommand);
 
-fn main(fs : Cap FileSystem) -> IO () do {
+fn main(fs : Cap FileSystem, p : Cap Process) -> IO () do {
   argv <- args;
-  code <- command fs argv;
+  code <- command fs p argv;
   if (code == 0) { pure () } else { exit code }
 }
 
 -- Runs the command line `argv` and gives the exit code.
-fn command(erased fs : Cap FileSystem, argv : List String) -> IO Int {
+fn command(erased fs : Cap FileSystem, erased p : Cap Process, argv : List String) -> IO Int {
   match argv {
     Nil => usageError "no command given";
-    cmd :: rest => dispatch fs cmd rest;
+    cmd :: rest => dispatch fs p cmd rest;
   }
 }
 
-private fn dispatch(erased fs : Cap FileSystem, cmd : String, rest : List String) -> IO Int {
+private fn dispatch(erased fs : Cap FileSystem, erased p : Cap Process, cmd : String, rest : List String) -> IO Int {
   match cmd {
     "lex" => fileCommand fs Tokens rest;
     "parse" => fileCommand fs Tree rest;
     "resolve" => programCommand fs Resolving rest;
     "check" => programCommand fs Checking rest;
+    "emit-ll" => buildCommand fs p cmd rest;
+    "build" => buildCommand fs p cmd rest;
+    "run" => buildCommand fs p cmd rest;
     "help" => help;
     "--help" => help;
     _ => other cmd;
@@ -45,7 +49,7 @@ private fn dispatch(erased fs : Cap FileSystem, cmd : String, rest : List String
 
 -- A command of the plan that is not built yet, or an unknown one.
 private fn other(cmd : String) -> IO Int {
-  if (memberStr cmd ["build", "run", "emit-mir", "emit-ll"]) {
+  if (memberStr cmd ["emit-mir"]) {
     notBuilt cmd
   } else {
     usageError ("unknown command `" ++ cmd ++ "`")
@@ -67,10 +71,10 @@ private fn help() -> IO Int do {
   putStrLn "";
   putStrLn "commands:";
   putStrLn "  check    [--types] --lib DIR FILE|DIR...  check the types (--types prints them)";
-  putStrLn "  build    [--lib DIR] [-o OUT] FILE|DIR";
-  putStrLn "  run      [--lib DIR] FILE|DIR [-- ARGS...]";
+  putStrLn "  build    --mir --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] -o OUT FILE";
+  putStrLn "  run      --mir --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] FILE [-- ARGS...]";
   putStrLn "  emit-mir [--lib DIR] [--perceus] [-o OUT] FILE|DIR";
-  putStrLn "  emit-ll  [--lib DIR] [-o OUT] FILE|DIR";
+  putStrLn "  emit-ll  --mir [-o OUT] FILE";
   putStrLn "  lex      [--check] FILE...         print the tokens";
   putStrLn "  parse    [--check] FILE...         print the syntax tree";
   putStrLn "  resolve  [--check] --lib DIR FILE|DIR...  print the resolved names";
