@@ -35,7 +35,7 @@ export "C" = "demo_scale" fn scale(p : Ptr Point, k : Float) -> IO () { … }
   次のものは使えない (E1274): `cirka_` で始まるもの (ランタイムの記号)、`main`、`_` で始まるもの (C11 §7.1.3 でファイル有効範囲の識別子として予約)、
   C のキーワード、C の標準ライブラリの名前 (C11 附属書 B)、ランタイムが呼ぶ POSIX の関数 (`write` など)、生成コードが自分で宣言か定義する記号
   (`memcmp`・`memchr` など)。ライブラリがこれらを定義すると、プロセス全体で C ライブラリの関数を置き換え、ランタイム自身の呼び出しも変わる。
-  一覧は `cirkalang-resolve` の `c_names.rs` に一か所だけ置く (生成コードの記号は `cirka_codegen_llvm::module_symbols` から取る)。
+  一覧は `cirkalang-resolve` の `c_names.rs` に一か所だけ置く (生成コードの記号は `GENERATED_SYMBOLS` に手で写し、`tests/workspace.rs` が `cirka_codegen_llvm::module_symbols` と照合する)。
   ほかにホストが定義する名前との衝突は、C と同じく利用者の責任とする。
 - `export` はトップレベルの関数 1 つにだけ付く。`tests` などのブロックの中、`fn` でない宣言の前は E1274。
 - プログラム全体で、1 つの記号は 1 つの関数を指す: 2 つの `export` が同じ記号を持つこと、`export` の記号がプログラムの extern の関数

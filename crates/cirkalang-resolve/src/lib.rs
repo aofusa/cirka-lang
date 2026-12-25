@@ -12,6 +12,7 @@ mod c_names;
 mod hints;
 pub mod rast;
 
+pub use c_names::GENERATED_SYMBOLS;
 use cirka_diagnostics::{Diagnostic, FileId, Label, SourceMap, Span};
 use cirkalang_syntax::ast;
 use cirkalang_syntax::testing::CAPABILITIES;
@@ -1622,7 +1623,7 @@ impl<'s> Resolver<'s> {
                 format!("the symbol `{sym}` is reserved by C"),
                 "C reserves the identifiers starting with `_` at file scope (C11 §7.1.3)",
             ))
-        } else if let Some(what) = c_names::reserved(sym, &cirka_codegen_llvm::module_symbols()) {
+        } else if let Some(what) = c_names::reserved(sym) {
             Some((
                 format!("the symbol `{sym}` is {what}"),
                 "an exported function would replace it for the whole program, also for the C \

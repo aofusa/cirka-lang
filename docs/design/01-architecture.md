@@ -76,7 +76,7 @@ MIR には **インタプリタ** (`cirka-mir::interp`) を用意し、コード
 | `achc` | bin | CLI (`achc.toml`) | 上記 + driver |
 | **CirkaLang** | | | |
 | `cirkalang-syntax` | lib | トークン・レイアウト・AST・パーサ | diagnostics |
-| `cirkalang-resolve` | lib | モジュール・名前解決 | cirkalang-syntax |
+| `cirkalang-resolve` | lib | モジュール・名前解決。`export "C" fn` の記号の検査 (E1274) が使う、生成するモジュールの C の記号の一覧 (`GENERATED_SYMBOLS`) は手で写して持ち、`tests/workspace.rs` の `generated_symbols_match` が codegen の `module_symbols()` と照合する (FEAT-0313) | cirkalang-syntax |
 | `cirkalang-elab` | lib | TT の定義・正規化・双方向型検査・単一化・TT Lint・関数の値の強制子 (`elab/coerce.rs`)・型を実行時に使う所 (適用・`let`・`case`) の検査 (`elab/runtime_types.rs`) | cirkalang-resolve |
 | `cirkalang-check` | lib | 全域性・終了性・部分集合型の証明義務 (SMT)。ソルバを使わない検査 (`check_without_solver`、言語サーバの編集中の診断。ADR-203) も持つ | cirkalang-elab, smt |
 | `cirkalang-lower` | lib | 消去と TT → 共通 Core | cirkalang-elab, core |
@@ -97,6 +97,10 @@ aCHC と CirkaLang のフロントエンドは互いに依存しない (整形�
 (`tests/workspace.rs` の `LINT_DEPS`)、使ってよいのは `cirka` と `cirkalang-lsp` だけ (`LINT_USERS`)。整形器を使ってよいのも
 `cirka` と `cirkalang-lsp` だけ (`FMT_USERS`)。`cirkalang-lsp` はフロントエンド・整形器・Linter だけに依存し (`LSP_DEPS`)、使ってよいのは
 `cirka` だけ。
+CirkaLang のフロントエンド (検査器まで) と、それだけで作る道具 (`cirkalang-syntax`・`-resolve`・`-elab`・`-check`・`-fmt`・`-lint`・`-lsp`) は、
+`cirka-codegen-llvm`・`cirka-driver`・`cirka-runtime` に、直接にも他のクレートを通しても依存しない (`tests/workspace.rs` の
+`front_end_does_not_reach_the_back_end`。ワークスペースのクレートの依存を推移的にたどる。たどった先のクレートの dev-dependencies は数えない)。
+コード生成器を直しても、フロントエンドを作り直さないためである (FEAT-0313)。
 
 ## 4. 主要データ構造の方針
 

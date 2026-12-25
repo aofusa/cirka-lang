@@ -336,6 +336,9 @@ const MODULE_DEFS: &[&str] = &[
 /// (`memcmp`, `memchr`), the unwinder's and its own (LLVM's intrinsics
 /// are not C symbols). The front ends refuse to export a function by one
 /// of them (spec-v0.1.1.md §1.1, E1274): the module would define it twice.
+/// The resolver keeps a copy (`cirkalang_resolve::GENERATED_SYMBOLS`), so
+/// that the front end does not depend on this crate; a test in
+/// tests/workspace.rs keeps the two in step.
 pub fn module_symbols() -> Vec<&'static str> {
     fn named(decl: &'static str) -> Option<&'static str> {
         let rest = &decl[decl.find('@')? + 1..];

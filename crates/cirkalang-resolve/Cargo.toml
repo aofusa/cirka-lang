@@ -8,6 +8,5 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-cirka-codegen-llvm.workspace = true
 cirka-diagnostics.workspace = true
 cirkalang-syntax.workspace = true

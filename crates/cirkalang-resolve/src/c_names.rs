@@ -510,11 +510,63 @@ const RUNTIME_CALLS: &[&str] = &[
     "write",
 ];
 
+/// The C symbols that a generated module declares or defines: the
+/// runtime's functions it calls, those of the C library it calls inline,
+/// the unwinder's and its own. A copy of `cirka_codegen_llvm::module_symbols`
+/// kept by hand, so that the front end does not depend on the code
+/// generator (01-architecture.md §3); the test `generated_symbols_match`
+/// of tests/workspace.rs keeps the two in step. Sorted by bytes, for
+/// [`slice::binary_search`].
+pub const GENERATED_SYMBOLS: &[&str] = &[
+    "_Unwind_RaiseException",
+    "cirka_alloc",
+    "cirka_array_new",
+    "cirka_array_unique",
+    "cirka_bytes_new",
+    "cirka_bytes_resize",
+    "cirka_bytes_unique",
+    "cirka_call_1",
+    "cirka_callback_new",
+    "cirka_cycle_candidate",
+    "cirka_cycles_enable",
+    "cirka_dec_ref_slow",
+    "cirka_drop",
+    "cirka_drop_reuse",
+    "cirka_dup",
+    "cirka_exception_begin",
+    "cirka_exception_enable",
+    "cirka_exception_fatal",
+    "cirka_exception_hook",
+    "cirka_exception_pend",
+    "cirka_exception_pending",
+    "cirka_exception_take",
+    "cirka_exception_take_pending",
+    "cirka_export_enter",
+    "cirka_export_leave",
+    "cirka_export_uncaught",
+    "cirka_force",
+    "cirka_free_object",
+    "cirka_free_raw",
+    "cirka_main",
+    "cirka_mark_shared",
+    "cirka_mk_pap",
+    "cirka_module_init",
+    "cirka_panic",
+    "cirka_personality",
+    "cirka_raise_abort",
+    "cirka_tls_addr",
+    "cirka_tls_block",
+    "cirka_uncaught",
+    "cirka_uncaught_exit",
+    "cirka_uncaught_nested",
+    "memchr",
+    "memcmp",
+];
+
 /// Why the C identifier `sym` cannot be the symbol of an export, besides
 /// the `cirka_` prefix and a leading `_` (checked before): `None` when it
-/// can. `module` holds the symbols the generated module declares or
-/// defines (`cirka_codegen_llvm::module_symbols`).
-pub(crate) fn reserved(sym: &str, module: &[&str]) -> Option<&'static str> {
+/// can.
+pub(crate) fn reserved(sym: &str) -> Option<&'static str> {
     let suffixed = |base: &[&str]| {
         base.iter().any(|b| {
             sym.strip_prefix(b)
@@ -523,7 +575,7 @@ pub(crate) fn reserved(sym: &str, module: &[&str]) -> Option<&'static str> {
     };
     if KEYWORDS.contains(&sym) {
         Some("a keyword of C")
-    } else if module.contains(&sym) {
+    } else if GENERATED_SYMBOLS.binary_search(&sym).is_ok() {
         Some("a symbol that the generated code itself declares or defines")
     } else if LIBRARY.contains(&sym) || suffixed(MATH) || suffixed(COMPLEX) {
         Some("a name of the C standard library (C11 Annex B)")
@@ -536,18 +588,35 @@ pub(crate) fn reserved(sym: &str, module: &[&str]) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::reserved;
+    use super::{GENERATED_SYMBOLS, reserved};
 
     #[test]
     fn reserved_names() {
-        let module = ["memcmp", "cirka_alloc"];
         for s in [
-            "int", "while", "malloc", "write", "abort", "sinf", "cabsl", "stdout", "memcmp",
+            "int",
+            "while",
+            "malloc",
+            "write",
+            "abort",
+            "sinf",
+            "cabsl",
+            "stdout",
+            "memcmp",
+            "cirka_alloc",
         ] {
-            assert!(reserved(s, &module).is_some(), "{s}");
+            assert!(reserved(s).is_some(), "{s}");
         }
         for s in ["add", "demo_scale", "total", "sinh2", "writer", "main2"] {
-            assert_eq!(reserved(s, &module), None, "{s}");
+            assert_eq!(reserved(s), None, "{s}");
         }
+    }
+
+    /// `reserved` searches the list by halves: it must stay sorted.
+    #[test]
+    fn generated_symbols_are_sorted() {
+        assert!(
+            GENERATED_SYMBOLS.windows(2).all(|w| w[0] < w[1]),
+            "GENERATED_SYMBOLS is not sorted"
+        );
     }
 }
