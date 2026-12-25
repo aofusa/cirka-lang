@@ -268,12 +268,21 @@ pub fn link_ir(
     // functions of Rust's compiler-builtins (`cbrt`, `fma`, `floor`, ...),
     // which would otherwise be taken for the program's calls instead of the
     // C library's (BUG-0028).
+    // ld64 (macOS) has `-dead_strip` for GNU ld's `--gc-sections`, and
+    // takes `-lm` and `-lpthread` as libSystem (ADR-262).
+    let macos = cirka_codegen_llvm::target::lookup(&cfg.target)
+        .is_ok_and(|t| t.os == cirka_codegen_llvm::target::Os::MacOs);
+    let gc = if macos {
+        "-Wl,-dead_strip"
+    } else {
+        "-Wl,--gc-sections"
+    };
     let out = cmd
         .arg(&ll)
         .arg("-lm")
         .arg(&rt)
         .args(&opts.link_args)
-        .args(["-lm", "-lpthread", "-Wl,--gc-sections", "-o"])
+        .args(["-lm", "-lpthread", gc, "-o"])
         .arg(exe)
         .output()
         .map_err(|e| format!("cannot run {}: {e}", cfg.clang))?;

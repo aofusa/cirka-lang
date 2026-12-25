@@ -43,7 +43,10 @@ impl Default for Config {
             llc: "llc".into(),
             ar: "llvm-ar".into(),
             nm: "llvm-nm".into(),
-            target: "x86_64-unknown-linux-gnu".into(),
+            // The machine's own target (ADR-262).
+            target: cirka_codegen_llvm::target::host_target()
+                .map_or("x86_64-unknown-linux-gnu", |t| t.triple)
+                .into(),
             runtime_dir: None,
             z3: None,
             verify_timeout_ms: 60_000,

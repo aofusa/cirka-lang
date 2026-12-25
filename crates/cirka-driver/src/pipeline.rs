@@ -154,11 +154,11 @@ fn unsupported(us: Vec<cirka_codegen_llvm::Unsupported>) -> Vec<Diagnostic> {
         .collect()
 }
 
-/// Whether a program can be linked for `target`: there is a runtime
-/// built for it. Only x86_64-unknown-linux-gnu has one; the runtime port
-/// (FEAT-0053, FEAT-0054) adds the targets it supports here.
+/// Whether a program can be linked for `target`: the target of this
+/// machine (`host_target`, ADR-262), whose runtime and C library are here.
+/// Cross-linking needs a runtime and an SDK of the target: not yet.
 fn linkable(target: &cirka_codegen_llvm::Target) -> bool {
-    target.is_default()
+    cirka_codegen_llvm::target::host_target().is_some_and(|h| h.triple == target.triple)
 }
 
 /// The error of a build that would link for a target without a runtime
@@ -169,9 +169,10 @@ pub fn check_linkable(target: &cirka_codegen_llvm::Target) -> Result<(), String>
         return Ok(());
     }
     Err(format!(
-        "cannot link for target `{target}` yet: there is no runtime to link with \
-         for it (FEAT-0053, FEAT-0054); `--emit=llvm` and `--emit=obj` make its \
-         code without linking"
+        "cannot link for target `{target}` yet: programs link only for the target \
+         of this machine ({host}; FEAT-0053, FEAT-0054); `--emit=llvm` and \
+         `--emit=obj` make its code without linking",
+        host = cirka_codegen_llvm::target::host_target().map_or("none", |h| h.triple)
     ))
 }
 

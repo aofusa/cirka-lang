@@ -142,6 +142,31 @@ pub fn default_target() -> &'static Target {
     &TARGETS[0]
 }
 
+/// The table's target of the machine the compiler runs on (its OS and
+/// architecture, `cfg!`), if it has one: the target of a build without
+/// `--target` or `CIRKA_TARGET`, and the only one that links (ADR-262).
+/// Unlike [`default_target`], which fixes the IR's reference text, it
+/// depends on the host.
+pub fn host_target() -> Option<&'static Target> {
+    let os = if cfg!(target_os = "linux") {
+        Os::Linux
+    } else if cfg!(target_os = "macos") {
+        Os::MacOs
+    } else if cfg!(windows) {
+        Os::Windows
+    } else {
+        return None;
+    };
+    let arch = if cfg!(target_arch = "x86_64") {
+        Arch::X86_64
+    } else if cfg!(target_arch = "aarch64") {
+        Arch::Aarch64
+    } else {
+        return None;
+    };
+    TARGETS.iter().find(|t| t.os == os && t.arch == arch)
+}
+
 /// The target of the triple `triple`, if it is supported.
 pub fn find(triple: &str) -> Option<&'static Target> {
     TARGETS.iter().find(|t| t.triple == triple)
@@ -208,6 +233,27 @@ impl Target {
 impl fmt::Display for Target {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.triple)
+    }
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+
+    /// The host's target is the table's entry of its OS and architecture.
+    #[test]
+    fn host_target_is_the_machines() {
+        let h = host_target().map(|t| t.triple);
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert_eq!(h, Some("x86_64-unknown-linux-gnu"));
+            assert!(host_target().unwrap().is_default());
+        }
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            assert_eq!(h, Some("aarch64-apple-darwin"));
+        }
+        if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+            assert_eq!(h, Some("x86_64-apple-darwin"));
+        }
     }
 }
 

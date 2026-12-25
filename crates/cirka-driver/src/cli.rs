@@ -649,15 +649,18 @@ mod tests {
     /// points to `--emit=llvm`.
     #[test]
     fn other_targets_do_not_link_yet() {
-        use cirka_codegen_llvm::target::{default_target, find};
-        assert_eq!(pipeline::check_linkable(default_target()), Ok(()));
-        for t in [
-            "x86_64-apple-darwin",
-            "aarch64-apple-darwin",
-            "x86_64-pc-windows-msvc",
-        ] {
-            let e = pipeline::check_linkable(find(t).unwrap()).unwrap_err();
-            assert!(e.contains(&format!("`{t}`")), "{e}");
+        use cirka_codegen_llvm::target::{TARGETS, host_target};
+        // Only the machine's own target links (ADR-262).
+        let host = host_target().map(|h| h.triple);
+        for t in &TARGETS {
+            let r = pipeline::check_linkable(t);
+            if Some(t.triple) == host {
+                assert_eq!(r, Ok(()));
+                continue;
+            }
+            let e = r.unwrap_err();
+            assert!(e.contains(&format!("`{}`", t.triple)), "{e}");
+            assert!(e.contains("only for the target of this machine"), "{e}");
             assert!(e.contains("`--emit=llvm` and `--emit=obj`"), "{e}");
         }
         let cfg = |t: &str| Config {
