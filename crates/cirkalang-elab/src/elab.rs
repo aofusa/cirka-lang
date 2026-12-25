@@ -532,6 +532,7 @@ impl<'r> Elab<'r> {
             variances: HashMap::new(),
             // The modules come after those they import: the root is last.
             root_file: rp.modules.last().map(|m| m.file),
+            exports: Vec::new(),
         };
         let f = |n: &str| rp.find("Prelude", n);
         prog.builtins = Builtins {
@@ -5486,6 +5487,8 @@ impl<'r> Elab<'r> {
             }
         }
         order::in_item_order(&mut self.diags.borrow_mut(), mark, &added);
+        // The functions exported to C, now that their types are known.
+        self.check_exports();
         // Constructors with invariants (refined fields, spec-v0.0.4.md §4):
         // their predicates use functions and traits, known only now.
         for it in &items {
@@ -6364,6 +6367,125 @@ impl<'r> Elab<'r> {
                     }
                 }
             }
+        }
+    }
+
+    /// The functions exported to C (`export "C" fn`, spec-v0.1.1.md §1):
+    /// their C symbols are unique in the program and are not the symbols
+    /// of its extern functions (E1276); their types have no implicit,
+    /// erased or linear parameters (E1275), and their parameters and
+    /// result cross the boundary as those of an extern function (E1270).
+    /// Those that pass go to `Program::exports`.
+    fn check_exports(&mut self) {
+        let rp = self.rp;
+        if rp.modules.iter().all(|m| m.exports.is_empty()) {
+            return;
+        }
+        // The symbols that the extern functions of the program call or
+        // refer to.
+        let mut imported: HashMap<String, GName> = HashMap::new();
+        for i in 0..self.prog.globals.len() as u32 {
+            let g = GName(i);
+            if let Global::Extern {
+                abi: Abi::C, info, ..
+            } = self.prog.get(g)
+                && matches!(info.call, ExternCall::Call | ExternCall::Addr)
+            {
+                let sym = info
+                    .symbol
+                    .clone()
+                    .unwrap_or_else(|| self.prog.short_name(g).to_string());
+                imported.entry(sym).or_insert(g);
+            }
+        }
+        let mut seen: HashMap<String, Span> = HashMap::new();
+        for e in rp.modules.iter().flat_map(|m| m.exports.iter()) {
+            if let Some(first) = seen.get(&e.symbol) {
+                self.report(
+                    self.error(
+                        "E1276",
+                        e.symbol_span,
+                        format!("the symbol `{}` is exported twice", e.symbol),
+                    )
+                    .with_secondary(*first, "first exported here")
+                    .with_help("give one of them another symbol with `export \"C\" = \"symbol\"`"),
+                );
+                continue;
+            }
+            seen.insert(e.symbol.clone(), e.symbol_span);
+            if let Some(&x) = imported.get(&e.symbol) {
+                self.report(
+                    self.error(
+                        "E1276",
+                        e.symbol_span,
+                        format!(
+                            "the exported symbol `{}` is also the symbol of an extern function",
+                            e.symbol
+                        ),
+                    )
+                    .with_secondary(self.rp.info(x).span, "declared here")
+                    .with_note("one C symbol names one function of the program"),
+                );
+                continue;
+            }
+            let Some(ty) = self.prog.type_of(e.def).cloned() else {
+                continue;
+            };
+            if !matches!(self.prog.get(e.def), Global::Def { .. }) {
+                continue;
+            }
+            let v = self.ev().eval(&Vec::new(), &ty);
+            if !self.export_params_ok(e, &v) {
+                continue;
+            }
+            let shape = self.extern_shape(&v);
+            let before = self.diags.borrow().len();
+            self.check_extern_call(e.symbol_span, Abi::C, &shape, None);
+            if self.diags.borrow().len() == before {
+                self.prog.exports.push(ExportInfo {
+                    def: e.def,
+                    symbol: e.symbol.clone(),
+                });
+            }
+        }
+    }
+
+    /// The parameters of an exported function: only explicit ones of
+    /// multiplicity ω (E1275). C passes no types, and cannot keep the
+    /// promises of erased and linear parameters.
+    fn export_params_ok(&self, e: &rast::Export, v: &Val) -> bool {
+        let mut v = v.clone();
+        let mut l = 0;
+        loop {
+            let (why, help) = match self.whnf(&v) {
+                Val::Pi(_, _, Icit::Impl, _, _) => (
+                    "an exported function cannot have type parameters or implicit parameters \
+                     (nor `requires`)",
+                    "C passes values only: export a function of concrete types, which may call \
+                     a generic one",
+                ),
+                Val::Pi(_, Mult::Zero, Icit::Expl, _, _) => (
+                    "an exported function cannot have erased parameters",
+                    "C cannot pass a value that does not exist at run time: remove `erased`",
+                ),
+                Val::Pi(_, Mult::One, Icit::Expl, _, _) => (
+                    "an exported function cannot have linear parameters",
+                    "C cannot keep the promise of a linear parameter: take the value as `many` \
+                     and make it linear inside",
+                ),
+                Val::Pi(_, _, Icit::Expl, _, clo) => {
+                    v = self.ev().inst(&clo, Val::var(l));
+                    l += 1;
+                    continue;
+                }
+                _ => return true,
+            };
+            self.report(
+                self.error("E1275", e.symbol_span, why)
+                    .with_secondary(self.rp.info(e.def).span, "the function")
+                    .with_help(help),
+            );
+            return false;
         }
     }
 

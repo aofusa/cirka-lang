@@ -1,0 +1,12 @@
+-- syntax: v2
+-- C passes values only (spec-v0.1.1.md §1.2): an exported function has no
+-- type parameters, implicit, erased or linear parameters (E1275).
+import Foreign;
+
+export "C" fn generic[implicit a : Type](x : CInt) -> CInt { x }
+
+export "C" fn erasedArg(erased n : Int, x : CInt) -> CInt { x }
+
+export "C" fn linearArg(lin x : CInt) -> CInt { x }
+
+fn main() -> IO () { pure () }

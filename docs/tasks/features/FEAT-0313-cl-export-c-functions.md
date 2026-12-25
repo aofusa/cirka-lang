@@ -1,6 +1,6 @@
 # FEAT-0313: CirkaLang の `export "C" fn` (C から呼べる関数)・C の ABI の検査・C ヘッダの生成
 
-- 状態: todo
+- 状態: in-progress
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1

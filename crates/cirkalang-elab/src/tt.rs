@@ -880,6 +880,19 @@ pub struct Program {
     /// The file of the root module (the last module, which imports the
     /// others): the program is in its syntax ([`Program::notation`]).
     pub root_file: Option<cirka_diagnostics::FileId>,
+    /// The functions exported to C that passed their checks
+    /// (`export "C" fn`, spec-v0.1.1.md §1), in the order of the modules.
+    pub exports: Vec<ExportInfo>,
+}
+
+/// A function exported to C (spec-v0.1.1.md §1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportInfo {
+    /// The definition, whose type is checked: no implicit, erased or linear
+    /// parameters, and parameters and result that cross the boundary.
+    pub def: GName,
+    /// The C symbol.
+    pub symbol: String,
 }
 
 /// A place where a value must satisfy a refinement.

@@ -920,7 +920,8 @@ impl<'s> Resolver<'s> {
                     | ast::DeclKind::Test { .. }
                     | ast::DeclKind::Tests(_)
                     | ast::DeclKind::Effect(_)
-                    | ast::DeclKind::Impl(_) => {}
+                    | ast::DeclKind::Impl(_)
+                    | ast::DeclKind::Export(_) => {}
                 }
             }
         }
@@ -1448,6 +1449,7 @@ impl<'s> Resolver<'s> {
         let mut defs: Vec<Def> = Vec::new();
         let mut def_index: HashMap<String, usize> = HashMap::new();
         let mut impls = 0;
+        let mut exports = Vec::new();
         let decls = loaded.ast.decls.clone();
         for d in &decls {
             self.origin = d.origin;
@@ -1552,6 +1554,11 @@ impl<'s> Resolver<'s> {
                         items.push(Item::Impl(it));
                     }
                 }
+                ast::DeclKind::Export(e) => {
+                    if let Some(x) = self.export(name, e, d.span) {
+                        exports.push(x);
+                    }
+                }
                 // Tests and effects are expanded when the module is loaded.
                 ast::DeclKind::Fixity { .. }
                 | ast::DeclKind::Test { .. }
@@ -1574,8 +1581,66 @@ impl<'s> Resolver<'s> {
             name: name.to_string(),
             file: loaded.file,
             items,
+            exports,
             syntax: loaded.syntax,
         }
+    }
+
+    /// The export `e` of module `name` (spec-v0.1.1.md §1): its symbol is a
+    /// C identifier that neither the runtime nor C reserves (E1274). The
+    /// types are checked by the elaborator, the symbols of the whole
+    /// program by the elaborator (`check_exports`).
+    fn export(&mut self, name: &str, e: &ast::ExportDecl, span: Span) -> Option<Export> {
+        // The parser puts the export before its function.
+        let def = *self.tables[name].own.get(&e.name)?;
+        let sym = e.symbol();
+        let sp = e.symbol_span();
+        let c_ident = sym
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && sym.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let why = if !c_ident {
+            Some((
+                format!("`{sym}` is not the name of a C symbol"),
+                "a C identifier: letters, digits and `_`, not starting with a digit",
+            ))
+        } else if sym.starts_with("cirka_") {
+            Some((
+                format!("the symbol `{sym}` is reserved for the runtime"),
+                "symbols starting with `cirka_` belong to the Cirka runtime",
+            ))
+        } else if sym == "main" {
+            Some((
+                "the symbol `main` cannot be exported".to_string(),
+                "it is the entry of a C program (and of a Cirka executable)",
+            ))
+        } else if sym.starts_with("__")
+            || (sym.starts_with('_') && sym[1..].starts_with(|c: char| c.is_ascii_uppercase()))
+        {
+            Some((
+                format!("the symbol `{sym}` is reserved by C"),
+                "C reserves identifiers starting with `__` or `_` and an upper-case letter",
+            ))
+        } else {
+            None
+        };
+        if let Some((msg, note)) = why {
+            self.errs.push(
+                Diagnostic::error(msg)
+                    .with_code("E1274")
+                    .with_label(sp, "the C symbol of this export")
+                    .with_note(note)
+                    .with_help("give another symbol with `export \"C\" = \"symbol\" fn …`"),
+            );
+            return None;
+        }
+        Some(Export {
+            def,
+            symbol: sym.to_string(),
+            symbol_span: sp,
+            span,
+        })
     }
 
     /// A type signature, at `site`, of the global `of`. In a legacy

@@ -1,0 +1,12 @@
+-- syntax: v2
+-- An exported function takes and returns what an extern function does
+-- (spec-v0.1.1.md §1.2): E1270 otherwise.
+import Foreign;
+
+export "C" fn bad1(xs : List Int) -> CInt { MkCInt 0 }
+
+export "C" = "bad_two" fn bad2(x : CInt) -> String { "no" }
+
+export "C" fn ok(x : CInt) -> IO () { pure () }
+
+fn main() -> IO () { pure () }

@@ -1,0 +1,16 @@
+-- syntax: v2
+-- The symbol of an export is a C identifier that neither the runtime nor C
+-- reserves (spec-v0.1.1.md §1.1, E1274).
+import Foreign;
+
+export "C" = "not-a-name" fn a(x : CInt) -> CInt { x }
+
+export "C" = "cirka_mine" fn b(x : CInt) -> CInt { x }
+
+export "C" fn main2(x : CInt) -> CInt { x }
+
+export "C" = "main" fn c(x : CInt) -> CInt { x }
+
+export "C" = "__hidden" fn d(x : CInt) -> CInt { x }
+
+fn main() -> IO () { pure () }

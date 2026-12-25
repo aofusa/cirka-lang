@@ -1,0 +1,12 @@
+-- syntax: v2
+-- `export` takes the calling convention "C" and exports a top-level
+-- function (spec-v0.1.1.md §1.1): E1007, E1274.
+import Foreign;
+
+export "Rust" fn f(x : CInt) -> CInt { x }
+
+tests {
+  export "C" fn g(x : CInt) -> CInt { x }
+}
+
+fn main() -> IO () { pure () }

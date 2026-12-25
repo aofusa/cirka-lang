@@ -146,6 +146,10 @@ fn decl(d: &Decl) -> String {
             let ds: Vec<String> = ds.iter().map(decl).collect();
             format!("({p}tests {})", ds.join(" "))
         }
+        DeclKind::Export(e) => match &e.symbol {
+            Some((sym, _)) => format!("(export {} {sym:?})", e.name),
+            None => format!("(export {})", e.name),
+        },
         DeclKind::Extern(b) => {
             let abi = match b.abi {
                 crate::ast::Abi::C => "C",

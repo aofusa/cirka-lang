@@ -362,6 +362,7 @@ impl<'a> Scan<'a> {
                     self.expr(body, true);
                 }
                 DeclKind::Tests(inner) => self.decls(inner, false),
+                DeclKind::Export(_) => {}
                 DeclKind::Extern(b) => {
                     for s in &b.sigs {
                         self.expr(&s.ty, false);
