@@ -559,3 +559,55 @@ fn main() -> IO () { pure () }
     assert!(h.contains(expected), "no `{expected}` in:\n{h}");
     assert_eq!(h.matches("typedef ").count(), 2, "{h}");
 }
+
+/// A match stuck on a run-time variable, read back into the argument of an
+/// instance (`many n : Int`), matches on an expression (`k < 5`), not on a
+/// variable: lowering binds the scrutinee first instead of stopping with an
+/// internal error (BUG-0253). A nested match, in an alternative and in the
+/// scrutinee, is lowered the same way.
+#[test]
+fn match_on_an_expression_binds_the_scrutinee() {
+    let el = elab_v2(
+        r#"module Main;
+
+data Tagged(n : Int, a : Type) { MkTagged a; }
+
+trait Width(a : Type) {
+  fn width(a) -> Int;
+}
+
+impl[many n : Int, implicit a : Type] Width (Tagged n a) {
+  fn width(_) { n }
+}
+
+fn f(k : Int) -> Int {
+  width (MkTagged True : Tagged (if (k < 5) { 1 } else { 2 }) Bool)
+}
+
+fn g(k : Int) -> Int {
+  width (MkTagged True : Tagged (if (k < 5 && k > 1) { if (k < 3) { 1 } else { 2 } } else { 3 }) Bool)
+}
+
+fn main() -> IO () { pure () }
+"#,
+    );
+    let p = el.program.unwrap_or_else(|| {
+        panic!(
+            "elab: {:?}",
+            el.diags
+                .iter()
+                .map(|d| format!("{:?} {}", d.code, d.message))
+                .collect::<Vec<_>>()
+        )
+    });
+    let prog = lower_unlinted(&p).unwrap_or_else(|e| {
+        panic!(
+            "lower: {:?}",
+            e.iter().map(|d| &d.message).collect::<Vec<_>>()
+        )
+    });
+    for f in ["Main.f", "Main.g"] {
+        let b = c::print::print_bind(prog.bind(f).unwrap());
+        assert!(!b.contains("internal error"), "{b}");
+    }
+}
