@@ -541,7 +541,7 @@ impl<'p> Lowerer<'p> {
         }
         let mut ww_work = 0;
         let evaluated = core::ww::whnf_params_counted(p, &mut ww_work);
-        self.multi_whnf = core::ww::whnf_results(p);
+        self.multi_whnf = core::ww::whnf_results_with(p, &evaluated);
         self.work.set(self.work.get() + ww_work);
         for b in &p.binds {
             let (params, body) = lam_chain(&b.expr);

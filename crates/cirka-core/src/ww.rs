@@ -1003,7 +1003,15 @@ fn safe(p: &Program, e: &Expr, env: &HashSet<u32>) -> bool {
 /// greatest fixed point; anything else in return position makes every
 /// result unknown. Results of unboxed types are always evaluated.
 pub fn whnf_results(p: &Program) -> HashMap<String, Vec<bool>> {
-    let params = whnf_params(p);
+    whnf_results_with(p, &whnf_params(p))
+}
+
+/// [`whnf_results`] given the [`whnf_params`] of `p`, for a caller that
+/// has them already.
+pub fn whnf_results_with(
+    p: &Program,
+    params: &HashMap<String, Vec<bool>>,
+) -> HashMap<String, Vec<bool>> {
     let spec = Spec::new(p);
     let mut res: HashMap<String, Vec<bool>> = HashMap::new();
     for b in &p.binds {
