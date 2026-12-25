@@ -4261,7 +4261,7 @@ fn base_only_reference(ev: &eval::Ev<'_>, lvl: u32, v: &tt::Val, out: &mut HashS
                 match e {
                     Elim::App(a, _) => base_only_reference(ev, lvl, a, out),
                     Elim::Case(env, c) => {
-                        for a in env {
+                        for a in env.iter() {
                             base_only_reference(ev, lvl, a, out);
                         }
                         tt::term_any(&Term::Case(c.clone()), &mut |t| {
@@ -5263,4 +5263,310 @@ fn export_check_reuses_a_stacked_pass_only_at_its_stack() {
     assert!(too_deep_for_export(&e), "{:?}", codes(&e));
     let e = elab_core_v2(&outer_cycle_tower_src("FunPtr (W -> CInt)"));
     assert!(e.program.is_some(), "{:?}", codes(&e));
+}
+
+/// A loop that counts `n` down to 0, in the legacy syntax with
+/// [`PRELUDE`] (BUG-0250).
+const SPIN: &str = "spin : Int -> Int -> Int\n\
+                    spin n acc = if n == 0 then acc else spin (n - 1) (acc + 1)\n";
+
+/// The checker runs no computation that no type depends on (BUG-0250): a
+/// loop of 10^7 steps applied to closed arguments in a `let`, in the
+/// scrutinee of a match and in the condition of an `if`, in `main` and in
+/// other definitions, is checked as quickly as with open arguments.
+/// Before, evaluating the value of the `let` reduced the match on the
+/// call until the fuel ran out (E1220), and the tests of a game ran the
+/// game until the memory ran out. Evaluating such a definition now leaves
+/// the match stuck and uses no fuel; `whnf` still reduces it.
+#[test]
+fn closed_calls_are_not_run_by_the_checker() {
+    let p = ok(&format!(
+        "module Main\n\
+         {SPIN}\
+         inLet : Int\n\
+         inLet = let a = spin 10000000 0 in let b = (if spin 10000000 0 == a then 1 else 2) in a + b\n\
+         inMatch : IO ()\n\
+         inMatch = case spin 10000000 0 == 0 of\n\
+         \x20 True => printInt inLet\n\
+         \x20 False => printInt 0\n\
+         main : IO ()\n\
+         main = if spin 10000000 0 == 0 then printInt 1 else inMatch\n\
+         small : Int\n\
+         small = if spin 3 0 == 3 then 1 else 2\n"
+    ));
+    let body = |name: &str| {
+        let g = p.names.iter().position(|n| n == name).expect(name);
+        match p.get(tt::GName(g as u32)) {
+            tt::Global::Def { body: Some(b), .. } => b.clone(),
+            _ => panic!("{name} is not a definition"),
+        }
+    };
+    let metas = eval::Metas::default();
+    let fuel = std::cell::Cell::new(eval::FUEL);
+    let out_of_fuel = std::cell::Cell::new(false);
+    let ev = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel);
+    for name in ["Main.inLet", "Main.inMatch", "Main.main", "Main.small"] {
+        let v = ev.eval(&[], &body(name));
+        assert!(matches!(v, tt::Val::Neutral(..)), "{name}: {v:?}");
+        assert_eq!(fuel.get(), eval::FUEL, "{name} was run");
+    }
+    // Demanded, the match stuck on a closed call is reduced.
+    let v = ev.whnf(ev.eval(&[], &body("Main.small")));
+    assert!(matches!(v, tt::Val::Lit(tt::Lit::Int(1))), "{v:?}");
+    assert!(fuel.get() < eval::FUEL);
+    assert!(!out_of_fuel.get());
+    // Read back, it is selected too (round 4): the terms read back go into
+    // the program, where lowering takes matches only on variables.
+    let t = ev.quote(0, &ev.eval(&[], &body("Main.small")));
+    assert!(matches!(t, tt::Term::Lit(tt::Lit::Int(1))), "{t:?}");
+}
+
+/// A type that depends on a closed computation is still computed where
+/// it is checked (BUG-0250): about 2,000 unfoldings here, through a
+/// function on types and through a match in the type itself. A refinement
+/// that such a match chooses is still found, so the value is marked for
+/// the verifier. A type whose computation does not end is still E1220,
+/// also through a match in the type.
+#[test]
+fn closed_computations_in_types_are_computed() {
+    let (e, _) = elab_with(
+        &refine_prelude(),
+        &format!(
+            "module Main\n\
+             {SPIN}\
+             sel : Bool -> Type\n\
+             sel True = Int\n\
+             sel False = Bool\n\
+             x : sel (spin 60 0 == 60)\n\
+             x = 5\n\
+             y : (if spin 60 0 == 60 then Int else Bool)\n\
+             y = 7\n\
+             small : (if spin 3 0 == 3 then {{d : Int | primLeInt d 9}} else Bool)\n\
+             small = 5\n"
+        ),
+    );
+    assert!(e.diags.is_empty(), "{:?}", codes(&e));
+    let p = e.program.expect("elaborated");
+    assert!(
+        p.refine_sites.iter().any(|s| s.def == "Main.small"),
+        "the refinement of `small` was not found"
+    );
+    let src = "module Main\n\
+               loopB : Bool -> Bool\n\
+               loopB b = loopB b\n\
+               w : (if loopB True then Int else Bool)\n\
+               w = 5\n";
+    let (failed, cs) = std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let (e, _) = elab(src);
+            (e.program.is_none(), codes(&e))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(failed, "{cs:?}");
+    assert!(cs.iter().any(|c| c.starts_with("E1220")), "{cs:?}");
+}
+
+/// [`PRELUDE`] with `&&` (which the elaborator makes an `if`) and
+/// propositional equality, for the comparisons of matches (BUG-0250).
+fn conversion_prelude() -> String {
+    format!(
+        "{}\n\
+         (&&) : Bool -> Bool -> Bool\n\
+         True && b = b\n\
+         False && _ = False\n\
+         data Equal : {{a : Type}} -> (0 x : a) -> (0 y : a) -> Type where\n  \
+         Refl : {{0 x : a}} -> Equal x x\n",
+        PRELUDE.replacen("infix 4 ==\n", "infix 4 ==\ninfixr 3 &&\n", 1)
+    )
+}
+
+/// Two matches stuck on one variable are compared by their alternatives,
+/// read back as they read before matches on closed calls were left stuck
+/// (BUG-0250, round 2): the closed `if` and the closed `&&` inside an
+/// alternative are selected. Read with no unfolding, they stayed, and
+/// `prf` was E1200. Also through a type written in place, and with a
+/// variable in the alternative that the closed `if` drops (`pick`). A
+/// precondition chosen by a closed `if` is still a precondition, proved
+/// where the function is used (it had become a meta: E1210). Its other
+/// branch is `Unit`: the `if` is checked against a fresh meta, with its
+/// alternatives in the order of the constructors, `False` first, so `()`
+/// there met the meta first and was the value (the match had type
+/// `Unit`).
+#[test]
+fn stuck_matches_compare_by_their_selected_alternatives() {
+    let (e, _) = elab_with(
+        &format!(
+            "{}{}",
+            conversion_prelude(),
+            "prim primLeInt : Int -> Int -> Bool\n\
+            prim subsetOf : (a : Type) -> (a -> Bool) -> Type\n\
+            prim primRefine : {a : Type} -> (0 p : a -> Bool) -> (0 site : Int) -> a -> a\n"
+        ),
+        "module Main\n\
+         f : Bool -> Int\n\
+         f b = if b then (if primEqInt 1 1 then 5 else 6) else 0\n\
+         g : Bool -> Int\n\
+         g b = if b then 5 else 0\n\
+         prf : (b : Bool) -> Equal (f b) (g b)\n\
+         prf = \\b => Refl\n\
+         inPlace : (b : Bool) -> Equal (if b then (if primEqInt 1 1 then 5 else 6) else 0) (g b)\n\
+         inPlace = \\b => Refl\n\
+         h : Bool -> Bool\n\
+         h b = if b then (primEqInt 1 1 && primEqInt 2 2) else False\n\
+         k : Bool -> Bool\n\
+         k b = if b then primEqInt 2 2 else False\n\
+         prfAnd : (b : Bool) -> Equal (h b) (k b)\n\
+         prfAnd = \\b => Refl\n\
+         pick : Int -> Bool -> Int\n\
+         pick y b = if b then (if primEqInt 1 1 then 5 else y) else 0\n\
+         solved : (y : Int) -> (b : Bool) -> Equal (pick y b) (g b)\n\
+         solved = \\y => \\b => Refl\n\
+         limit : {0 r : (if primEqInt 1 1 then {u : () | primLeInt 1 2} else Unit)} -> Int\n\
+         limit = 3\n\
+         use : Int\n\
+         use = limit\n",
+    );
+    assert!(e.diags.is_empty(), "{:?}", codes(&e));
+    let p = e.program.expect("elaborated");
+    assert!(
+        p.refine_sites
+            .iter()
+            .any(|s| s.def == "Main.use" && s.precondition),
+        "the precondition of `limit` was not proved in `use`"
+    );
+}
+
+/// The steps of `rewrite` and `with` ([`eval::Ev::normalize_folded`])
+/// start from the alternative that a match left stuck on a closed call
+/// selects (BUG-0250, round 2): here the match on `primEqInt n 0`, not the
+/// closed match on `primEqInt 1 1` around it.
+#[test]
+fn folded_normal_forms_select_stuck_closed_matches() {
+    let p = ok("module Main\n\
+                wrap : Int -> Int\n\
+                wrap n = if primEqInt 1 1 then (if primEqInt n 0 then 1 else 2) else 3\n");
+    let g = global(&p, "Main.wrap");
+    let mut body: &tt::Term = match p.get(g) {
+        tt::Global::Def { body: Some(b), .. } => b,
+        _ => panic!("wrap is not a definition"),
+    };
+    while let tt::Term::Lam(_, _, _, _, b) = body {
+        body = &**b;
+    }
+    let metas = eval::Metas::default();
+    let fuel = std::cell::Cell::new(eval::FUEL);
+    let out_of_fuel = std::cell::Cell::new(false);
+    let ev = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel);
+    let v = ev.eval(&[tt::Val::var(0)], body);
+    let t = ev.normalize_folded(1, &v);
+    match &t {
+        tt::Term::Case(c) => assert!(format!("{:?}", c.scrut).contains("Var(0)"), "{t:?}"),
+        _ => panic!("{t:?}"),
+    }
+}
+
+/// Two equal types with a match left stuck on one closed call are compared
+/// by selecting it (BUG-0250, round 3): the alternative that the call does
+/// not select is not evaluated, as it was not before matches were left
+/// stuck. Here that alternative runs `sumN` on 2^32 (`p2 (p2 5)`), or
+/// never ends (`loopB`); compared by their alternatives, the two types
+/// were E1220.
+#[test]
+fn unselected_alternatives_are_not_evaluated() {
+    let inner = [
+        "if primEqInt (sumN (p2 (p2 (S (S (S (S (S Z)))))))) 0 then Int else Bool",
+        "if loopB True then Int else Bool",
+    ];
+    for inner in inner {
+        let src = format!(
+            "module Main\n\
+             dbl : Nat -> Nat\n\
+             dbl Z = Z\n\
+             dbl (S k) = S (S (dbl k))\n\
+             p2 : Nat -> Nat\n\
+             p2 Z = S Z\n\
+             p2 (S k) = dbl (p2 k)\n\
+             sumN : Nat -> Int\n\
+             sumN Z = 0\n\
+             sumN (S k) = primAddInt 1 (sumN k)\n\
+             loopB : Bool -> Bool\n\
+             loopB b = loopB b\n\
+             xs : List (List (if primEqInt 1 1 then Int else ({inner})))\n\
+             xs = Nil\n\
+             f : List (List (if primEqInt 1 1 then Int else ({inner}))) -> Int\n\
+             f ys = 0\n\
+             use : Int\n\
+             use = f xs\n"
+        );
+        let cs = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let (e, _) = elab(&src);
+                codes(&e)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(cs.is_empty(), "{inner}: {cs:?}");
+    }
+}
+
+/// A meta solved with a value that holds a match left stuck on a closed
+/// call is solved with the alternative selected (BUG-0250, round 2): the
+/// implicit `n` of `fixed`, outside the binder `x`, takes `MkPair 5 0`.
+/// Read back with the match, the alternative not selected mentions `x`,
+/// which `n` cannot, and `n` was not solved.
+#[test]
+fn meta_solutions_select_stuck_closed_matches() {
+    let (e, _) = elab_with(
+        &conversion_prelude(),
+        "module Main\n\
+         fixed : {n : Pair Int Int} -> ((x : Int) -> Equal n (MkPair (if primEqInt 1 1 then 5 else x) 0)) -> Int\n\
+         fixed p = 0\n\
+         useFixed : Int\n\
+         useFixed = fixed (\\x => Refl)\n",
+    );
+    assert!(e.diags.is_empty(), "{:?}", codes(&e));
+}
+
+/// The program read back from values has no match on a closed call
+/// (BUG-0250, round 4): an instance's variable `many n : Int` takes
+/// `2 + 5`, stuck while the instance of `+` is not known (BUG-0026), and
+/// read back after it is known, its match on that instance (a closed call)
+/// left stuck by evaluation is selected. Kept, lowering stopped with an
+/// internal error (a match on a non-variable). The program of
+/// run/v006/impl_value_expr.cirka.
+#[test]
+fn programs_have_no_matches_on_closed_calls() {
+    let e = elab_core_v2(
+        "data Tagged(n : Int, a : Type) { MkTagged a; }\n\
+         trait Width(a) { fn width(a) -> Int; }\n\
+         impl[many n : Int, erased a : _] Width (Tagged n a) { fn width(_) { n } }\n\
+         fn main() -> IO () do {\n\
+         \x20 print (width (MkTagged True : Tagged (2 + 5) Bool));\n\
+         \x20 print (width (MkTagged 'c' : Tagged (3 * 4 - 2) Char))\n\
+         }\n",
+    );
+    let p = e
+        .program
+        .as_ref()
+        .unwrap_or_else(|| panic!("{:?}", codes(&e)));
+    let mut checked = 0;
+    for g in (0..p.names.len() as u32).map(tt::GName) {
+        if !p.name(g).starts_with("Main.") {
+            continue;
+        }
+        if let tt::Global::Def { body: Some(b), .. } = p.get(g) {
+            checked += 1;
+            let closed = tt::term_any(
+                b,
+                &mut |t| matches!(t, tt::Term::Case(c) if !matches!(c.scrut, tt::Term::Var(_))),
+            );
+            assert!(!closed, "a match on a non-variable in `{}`", p.name(g));
+        }
+    }
+    assert!(checked >= 2, "{checked} definitions of `Main`");
 }

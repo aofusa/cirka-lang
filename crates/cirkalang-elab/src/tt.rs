@@ -186,8 +186,11 @@ pub enum Head {
 #[derive(Clone, Debug)]
 pub enum Elim {
     App(Val, Icit),
-    /// A case stuck on the neutral (branches evaluated in `env`).
-    Case(Env, Rc<Case>),
+    /// A case stuck on the neutral (branches evaluated in `env`). The
+    /// environment is shared (BUG-0250): a value holding a stuck match is
+    /// copied into the environment of the next one, and copying it whole
+    /// each time would double the size of a chain of `let`s of matches.
+    Case(Rc<Env>, Rc<Case>),
 }
 
 #[derive(Clone, Debug)]
