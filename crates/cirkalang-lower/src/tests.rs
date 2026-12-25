@@ -334,14 +334,15 @@ fn main() -> IO () { pure () }
 
 /// The source of the review's input (BUG-0194, item 6): a wrapper `X` of a
 /// function pointer whose parameter points to a struct `R`, whose field
-/// holds `X` again (through `W`), and whose result is `levels` nested
-/// function pointers.
+/// holds `X` again (through a pointer), and whose result is `levels`
+/// nested function pointers. The field is `Ptr X`, not a wrapper of `X`
+/// held by value: a struct's fields need `Eq`, `Show` and `Storable`
+/// (E1253), which `Ptr a` has and a wrapper declared here does not.
 fn record_cycle_src(levels: usize) -> String {
     format!(
         "module Main;\n\nimport Foreign;\n\n\
          data X {{ MkX (FunPtr (Ptr R -> {})); }}\n\n\
-         data W {{ MkW X; }}\n\n\
-         extern \"C\" {{\n  struct R {{ f : W }}\n}}\n\n\
+         extern \"C\" {{\n  struct R {{ f : Ptr X }}\n}}\n\n\
          export \"C\" fn e(x : X) -> CInt {{ MkCInt 0 }}\n\n\
          fn main() -> IO () {{ pure () }}\n",
         nested_fun_ptr(levels)
@@ -350,17 +351,18 @@ fn record_cycle_src(levels: usize) -> String {
 
 /// The fields of a struct are judged as the C header spells them (BUG-0194,
 /// item 6): from level 0, with no cycle frame from outside the struct. The
-/// header spells `R.f` by itself: `W` at level 0, `X` at 1, its function
-/// pointer at 2, and that function pointer's parameter and result at 3. So
-/// a result of 13 nested function pointers puts its innermost `CInt` at
-/// level 3 + 13 = 16: accepted, and the header is written. With 14 it is at
-/// 17: E1277, not an internal error ("no C type for the field `R.f`"). The
-/// check used to keep the frame of `X` from the parameter, skip `X` inside
-/// `R.f` as a cycle, and so measure only the parameter's path.
+/// header spells `R.f` by itself: the pointer at level 0, `X` at 1, its
+/// function pointer at 2, and that function pointer's parameter and result
+/// at 3. So a result of 13 nested function pointers puts its innermost
+/// `CInt` at level 3 + 13 = 16: accepted, and the header is written. With
+/// 14 it is at 17: E1277 (the header would have written the pointee as
+/// `void`, wrongly). The check used to keep the frame of `X` from the
+/// parameter, skip `X` inside `R.f` as a cycle, and so measure only the
+/// parameter's path.
 #[test]
 fn export_record_fields_start_again_at_level_zero() {
     let h = header_of(&record_cycle_src(13));
-    assert!(h.contains("struct R {\n    R_f_fn f;\n};"), "{h}");
+    assert!(h.contains("struct R {\n    R_f_fn *f;\n};"), "{h}");
     assert!(h.contains("int e(e_arg0_fn x);"), "{h}");
     let errs = elab_errors(&record_cycle_src(14));
     assert!(
