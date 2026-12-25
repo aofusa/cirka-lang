@@ -1432,7 +1432,15 @@ fn check_changes_nothing() {
     let calls = sb.calls();
     assert_eq!(names(&calls), ["ssh", "ssh"]);
     let mac = calls[0].stdin.join("\n");
-    for tool in ["uname", "cargo", "rustc", "clang", "git", "df -k"] {
+    for tool in [
+        "uname",
+        "cargo",
+        "rustc",
+        "clang",
+        "git",
+        "df -k",
+        "xcode-select -p",
+    ] {
         assert!(mac.contains(tool), "{tool}: {mac}");
     }
     for line in &calls[0].stdin {
@@ -1450,16 +1458,23 @@ fn check_changes_nothing() {
         "clang --version",
         "git --version",
         "reg query",
-        "Get-Item",
-        "PSDrive.Free",
-        // The whole `if` is closed before the free space, or the else branch swallows it.
-        "(if exist work\\proj\\ (echo workdir: present & cd /d work\\proj) else (echo workdir: absent)) & echo free bytes: & powershell",
+        // The whole `if` is closed before the free space, or the else branch swallows it. The free
+        // space is the last line of `dir`, which is printed as it is (its words depend on the
+        // language of the system).
+        "(if exist work\\proj\\ (echo workdir: present & cd /d work\\proj) else (echo workdir: absent)) & echo free space is on the last line of dir: & dir /-c /a:d\"",
     ] {
         assert!(win.contains(tool), "{tool}: {win}");
     }
     for word in ["mkdir", "del ", "rmdir", "move", "copy", "> "] {
         assert!(!win.contains(word), "{word}: {win}");
     }
+    // No PowerShell, whose first use writes caches under %LOCALAPPDATA%, and no `for /f` over a
+    // command, which would start a cmd.exe without /d.
+    let lower = win.to_ascii_lowercase();
+    assert!(
+        !lower.contains("powershell") && !lower.contains("pwsh") && !lower.contains("for /f"),
+        "{win}"
+    );
     // No proxy runs: cargo and rustc are those of the private toolchain, when it is there.
     assert!(
         !win.contains("& cargo --version") && !win.contains("& rustc --version"),
@@ -1470,11 +1485,37 @@ fn check_changes_nothing() {
         "  \"$TB/cargo\" --version 2>&1 | head -n 1",
         "  \"$TB/rustc\" --version 2>&1 | head -n 1",
         "  echo \"cargo and rustc: no toolchain under _remote yet\"",
+        "DEV=\"$(xcode-select -p 2>/dev/null)\" || DEV=",
         "for t in clang git; do",
+        "  for c in \"$DEV/usr/bin/$t\" \"$DEV/Toolchains/XcodeDefault.xctoolchain/usr/bin/$t\"; do",
+        "  if [ -n \"$X\" ]; then \"$X\" --version 2>&1 | head -n 1; else echo \"$t: not found under the developer directory\"; fi",
     ] {
         assert!(calls[0].stdin.contains(&want.to_string()), "{want}: {mac}");
     }
     assert!(!mac.contains("for t in cargo"), "{mac}");
+    // No shim of /usr/bin (clang, git, cc, xcrun run xcrun, which may write its cache outside the
+    // work directory): the tools are found by path under the developer directory, never by name.
+    assert!(
+        !mac.contains("command -v") && !mac.contains("xcrun") && !mac.contains("/usr/bin/cc"),
+        "{mac}"
+    );
+    for line in &calls[0].stdin {
+        for shim in ["/usr/bin/clang", "/usr/bin/git"] {
+            if line.contains(shim) {
+                assert!(line.contains(&format!("$DEV{shim}")), "{line}");
+            }
+        }
+        // The loop header and the messages name the tools; no other line has one as a word.
+        if line.starts_with("for t in ") || line.contains("echo") {
+            continue;
+        }
+        let words: Vec<&str> = line
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '/' || c == '-'))
+            .collect();
+        for tool in ["clang", "git", "cc", "xcrun"] {
+            assert!(!words.contains(&tool), "{tool}: {line}");
+        }
+    }
     // Without a usable channel, check says so and still runs.
     fs::write(sb.repo.join("rust-toolchain.toml"), "[toolchain]\n").unwrap();
     for side in ["mac", "win"] {
@@ -1621,8 +1662,27 @@ fn windows_lines_mean_the_same_under_cmd_and_powershell() {
         .map(|c| c.args.last().unwrap())
         .collect();
     assert!(lines.len() >= 10, "{lines:?}");
-    for line in lines {
+    for line in &lines {
         assert_same_under_both_shells(line);
+        // Nothing starts PowerShell (its first use writes caches under %LOCALAPPDATA%), and no
+        // `for /f` runs a command (that would start a cmd.exe with its AutoRun).
+        let lower = line.to_ascii_lowercase();
+        assert!(
+            !lower.contains("powershell") && !lower.contains("pwsh"),
+            "{line}"
+        );
+        assert!(!lower.contains("for /f"), "{line}");
+    }
+    for name in ["_remote/cirka-sync.cmd", "_remote/cirka-toolchain.cmd"] {
+        let lower = member(&sb, name).to_ascii_lowercase();
+        assert!(
+            !lower.contains("powershell") && !lower.contains("pwsh"),
+            "{name}"
+        );
+        // In the batch files a `for /f` reads a file (usebackq and a quoted name), never a command.
+        for l in lower.lines().filter(|l| l.contains("for /f")) {
+            assert!(l.contains("usebackq") && !l.contains("('"), "{name}: {l}");
+        }
     }
 
     // The dry run prints the same lines (shell-escaped by `printf %q`: the two outer quotes

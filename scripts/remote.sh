@@ -443,7 +443,10 @@ rr_usable_channel() {
 }
 
 # check runs no rustup and no proxy: the versions of cargo and rustc are those of the private
-# toolchain under _remote/rustup, when it is there (BUG-0176).
+# toolchain under _remote/rustup, when it is there (BUG-0176). On macOS, clang and git are the real
+# binaries under the developer directory (`xcode-select -p` only reads a link), never the shims
+# in /usr/bin, which run xcrun and may write its cache outside the work directory; when the
+# directory has none, check says so (BUG-0177).
 rr_check() {
   local ch
   ch="$(rr_usable_channel)"
@@ -465,8 +468,13 @@ elif [ -n "$T" ] && [ -x "$TB/cargo" ]; then
 else
   echo "cargo and rustc: no toolchain under _remote yet"
 fi
+DEV="$(xcode-select -p 2>/dev/null)" || DEV=
 for t in clang git; do
-  if command -v "$t" >/dev/null 2>&1; then "$t" --version 2>&1 | head -n 1; else echo "$t: not found"; fi
+  X=
+  for c in "$DEV/usr/bin/$t" "$DEV/Toolchains/XcodeDefault.xctoolchain/usr/bin/$t"; do
+    if [ -n "$DEV" ] && [ -x "$c" ]; then X="$c"; break; fi
+  done
+  if [ -n "$X" ]; then "$X" --version 2>&1 | head -n 1; else echo "$t: not found under the developer directory"; fi
 done
 if [ -d "$W" ]; then
   echo "workdir: present"
@@ -485,9 +493,11 @@ EOS
       tc="echo cargo and rustc: rust-toolchain.toml has no usable channel"
     fi
     # No quotes inside, so the whole line stays in the quotes of the outer cmd.exe. The free
-    # space comes from PowerShell (bytes), because `dir` prints its summary in the language of
-    # the system. It is the drive of the work directory (or of the home before the first sync).
-    rr_ssh_cmd "${RR_WIN_CHECK_PRELUDE}ver & echo sshd default shell, empty means cmd.exe: & reg query HKLM\\SOFTWARE\\OpenSSH /v DefaultShell 2>nul & $tc & clang --version & git --version & tar --version & (if exist $w\\ (echo workdir: present & cd /d $w) else (echo workdir: absent)) & echo free bytes: & powershell -NoProfile -Command (Get-Item .).PSDrive.Free"
+    # space is the last line of `dir` (in bytes: /-c), which is printed as it is, because its
+    # wording depends on the language of the system. It is the drive of the work directory (or of
+    # the home before the first sync). Nothing starts PowerShell, whose first use writes caches
+    # under %LOCALAPPDATA%.
+    rr_ssh_cmd "${RR_WIN_CHECK_PRELUDE}ver & echo sshd default shell, empty means cmd.exe: & reg query HKLM\\SOFTWARE\\OpenSSH /v DefaultShell 2>nul & $tc & clang --version & git --version & tar --version & (if exist $w\\ (echo workdir: present & cd /d $w) else (echo workdir: absent)) & echo free space is on the last line of dir: & dir /-c /a:d"
   fi
 }
 
