@@ -11,7 +11,7 @@ Rust のコンパイラ `cirka` を **Stage 0** と呼ぶ。Stage 0 が `selfhos
 セルフホストは Stage 0 を置き換えない。v2 の部分集合だけを受け付け、検証 (依存型・洗練型・全域性) はしない。
 目的は、言語とライブラリと共通基盤 (ランタイム・MIR の形式) を、大きな実用のプログラムで試すことである。
 
-設計判断は [00-overview.md](00-overview.md) の ADR-293〜ADR-299、ADR-313・ADR-314、ADR-323〜ADR-326、ADR-329〜ADR-340、ADR-342 と ADR-347・ADR-348。
+設計判断は [00-overview.md](00-overview.md) の ADR-293〜ADR-299、ADR-313・ADR-314、ADR-323〜ADR-326、ADR-329〜ADR-340、ADR-342〜ADR-344 と ADR-347・ADR-348。
 
 ## 1. 受け付ける言語 (ADR-293)
 
@@ -524,10 +524,10 @@ Rust の `cirka-mir` (`check`・`interp`・`build --perceus`) は、このテキ
 
 ```
 cirkas check    [--types] --lib DIR FILE|DIR...    (型検査。--types は型の出力)
-cirkas build    [--lib DIR] [--mir] [--perceus] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] -o OUT FILE|DIR
-cirkas run      [--lib DIR] [--mir] [--perceus] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] FILE|DIR [-- ARGS…]
-cirkas emit-mir [--lib DIR] [--mir] [--perceus] [-o OUT] FILE|DIR
-cirkas emit-ll  [--lib DIR] [--mir] [--perceus] [-o OUT] FILE|DIR
+cirkas build    --lib DIR|--mir [--perceus] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] -o OUT FILE|DIR
+cirkas run      --lib DIR|--mir [--perceus] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] FILE|DIR [-- ARGS…]
+cirkas emit-mir --lib DIR|--mir [--perceus] [-o OUT] FILE|DIR
+cirkas emit-ll  --lib DIR|--mir [--perceus] [-o OUT] FILE|DIR
 cirkas lex      [--check] FILE…         (トークンの出力。--check は誤りだけ)
 cirkas parse    [--check] FILE…         (AST の出力)
 cirkas resolve  [--check] --lib DIR FILE|DIR...   (名前解決の結果の出力。--check は誤りだけ)
@@ -547,13 +547,16 @@ cirkas resolve  [--check] --lib DIR FILE|DIR...   (名前解決の結果の出�
   (拡張子のない `prog`、`prog.ll`) は、入力の名前に `.out` を足す (`prog.out`)。入力を上書きしないため (ADR-348)。
   シグナルで終われば 128 + シグナルの番号。
 - `build -o OUT` は、`OUT` か `OUT.ll` (`--build-dir` のときはその中の `.ll`) が入力のパスと同じ文字列なら、使い方の誤りにする (終了コード 2)。
-- `--mir` を付けると、入力は 1 つの MIR のテキストのファイル (§5、ADR-329)。降ろす段 (FEAT-0316) ができるまでは `emit-ll`・`build`・`run` は
-  `--mir` だけを受け付け、ソースの入力は「まだ作っていない段」(終了コード 2) にする。`emit-ll` は `-o` がなければ標準出力に書く。
+- `emit-mir`・`emit-ll`・`build`・`run` の入力は、ソースのプログラム (`--lib DIR` と 1 つの `FILE` か `DIR`) か、`--mir` の MIR のテキストの
+  ファイル 1 つ (ADR-343)。ソースの入力は、名前解決・型検査・`requireMain` (`main` のないモジュールは誤り)、`ToMir`・Perceus・`MirCheck`、
+  LLVM IR の生成・リンクの順に通る。どこかの段の誤りは §8.2 の形で報告して終了コード 1 で、出力のファイルは書かない。Perceus の後の
+  `MirCheck` の違反は内部の誤り (終了コード 3)。`--lib` も `--mir` もないときは使い方の誤り (``` `build` needs `--lib DIR` ```、終了コード 2)。
+- `--mir` を付けると、入力は 1 つの MIR のテキストのファイル (§5、ADR-329)。手で書いたテストの入力のために残す。`emit-ll` は `-o` がなければ標準出力に書く。
 - `emit-mir --mir FILE` は読んだ MIR をそのまま出し、`emit-mir --mir --perceus FILE` は `dup`/`drop` のない MIR (`ToMir` の出力の形) に
   Perceus をかけ、`MirCheck` を通した MIR を出す (`-o` がなければ標準出力。ADR-339)。
 - `emit-ll`・`build`・`run` の `--mir` に `--perceus` を付けると、LLVM IR の生成の前に入力に Perceus をかける。付けなければ入力は
-  `dup`/`drop` を持つ MIR で、`MirCheck` の違反は入力の誤りになる (§6)。
-- `emit-mir` は `--lib` を必須とし (ないときは使い方の誤り)、入力を 1 つ取る。名前解決と型検査と `main` の有無の確認を通してから降ろし、`-o` があれば
+  `dup`/`drop` を持つ MIR で、`MirCheck` の違反は入力の誤りになる (§6)。ソースの入力には `--perceus` がなくても必ず Perceus をかける。
+- ソースの `emit-mir` は、名前解決と型検査と `main` の有無の確認を通してから降ろし、`-o` があれば
   そのファイルに、なければ標準出力に出す。降ろす段の誤り (覆われない `match`) は §8.2 の形で、最初に誤りのあるモジュールの
   トップレベルの関数ごとに最初のものを、書かれた順に報告して終了コード 1。`--perceus` を付けると、降ろした MIR に Perceus をかけ、
   `MirCheck` を通してから出す (`--mir` の入力と同じ)。
@@ -567,12 +570,20 @@ cirkas resolve  [--check] --lib DIR FILE|DIR...   (名前解決の結果の出�
 | 段ごとのテスト | `selfhost/tests/cases/` | トークン・AST・名前解決・型の出力と、各段の誤りの診断 (18-apps.md §1.2 の形式。引数で `${PROJECT}/tests/inputs/…` を渡す) | Stage 0 でビルドしたセルフホスト (CI) |
 | 単体テスト | `selfhost/src` の `tests { … }` と `test "…"` | `Map` (挿入・検索・順序・平衡)、演算子の結合 (`Resolve`) | `cirka test selfhost` |
 | 自分自身の読み込み | 同 | `selfhost/src` と `selfhost/lib` の全ファイルが字句・構文・名前解決・型検査を誤りなく通る | 同 |
-| 共通のテスト | `selfhost/tests/run/*.cirka` (+ `.stdout`・`.stdin`・`.exitcode`) | 部分集合のプログラム (止まるものは除く、§4.2)。期待する出力は 1 つで、両方の段がそれに一致する | Stage 0 (`cirka run --runtime=debug`) と Stage 1 (`cirkas run`) |
+| 共通のテスト | `selfhost/tests/run/*.cirka` (+ `.stdout`・`.stdin`・`.exitcode`・`.args`) | 部分集合のプログラム (止まるものは除く、§4.2)。期待する出力は 1 つで、どの段もそれに一致する | Stage 0 (`cirka run --runtime=debug`)、Stage 1 と Stage 2 (`cirkas run --runtime=debug`) |
+| Stage 1 と Stage 2 | `tests/selfhost.rs` の `stage1_runs_the_common_tests`・`stage1_compiles_the_selfhost` | Stage 1 で共通のテストを動かす。Stage 1 で `selfhost/` をビルドした Stage 2 で同じテストを動かし、Stage 1 と Stage 2 の `emit-ll` の出力がバイト単位で一致する (ADR-344) | Stage 0 でビルドしたセルフホスト (CI) |
+| ソースの入力のコマンド | `selfhost/tests/cases/src_*`・`mir_perceus` | 小さいプログラムの `run`・`build`、型の誤り・`main` のない入力・`--lib` のない `build`、ソースの `emit-mir --perceus` | 同 |
 | 判定役 | `selfhost/tests/run/` の各プログラム | `emit-mir` の MIR を `cirka-mir` で検査・実行し、ネイティブの出力と比べる (§5) | Stage 1 と `cirka-mir` |
 | Perceus と検証器 | `selfhost/tests/cases/perceus_*` (入力は `tests/inputs/perceus/`・`tests/inputs/mircheck/`) と `tests/selfhost.rs` | `emit-mir --mir --perceus` の出力、`run --mir --perceus` の実行 (リーク 0)、`MirCheck` の誤り。判定役は、`perceus_run_*` の入力ごとに (a) `cirka-mir` の Perceus とインタプリタが期待する出力を出し、(b) セルフホストの Perceus の出力が `cirka-mir` の検証器を通り同じ出力・リーク 0 で動くことを確かめる (ADR-340。セルフホストは BUG-0255 が直るまで `-O0` でビルド) | Stage 0 でビルドしたセルフホストと `cirka-mir` |
 
-- 共通のテストの Stage 0 の側は、`tests/` の Rust のテストに関数を足して走らせる (FEAT-0318)。Stage 1 の側は `selfhost/tests/cases/` の
-  ケース (`run --lib ${PROJECT}/lib --runtime-dir ${RUNTIME_DIR} --runtime=debug --clang ${CLANG} ${PROJECT}/tests/run/x.cirka`) にする。
+- 共通のテストの Stage 0 の側は、判定役のテスト `selfhost_mir_runs_the_common_tests_as_stage0` が走らせる。Stage 1 の側は
+  `stage1_runs_the_common_tests` で、プログラムごとに `cirkas run --lib selfhost/lib --runtime-dir DIR --runtime=debug --clang PATH --build-dir DIR x.cirka -- 引数`
+  を `CIRKA_LEAK_CHECK=1` で動かし、標準出力・終了コードを期待するファイルと比べ、リーク 0 を求める (標準入力は `.stdin`)。
+- `stage1_compiles_the_selfhost` は §10.2 の 1〜2 と 5〜7 を Rust のテストで行う: Stage 1 の `cirkas build --lib selfhost/lib selfhost -o stage2/cirkas`
+  (リリースのランタイム)、Stage 2 での共通のテスト、Stage 1 と Stage 2 の `emit-ll` の比較。各段の時間をテストの出力に書く。全体を 30 分で
+  打ち切る (CI のジョブの上限より十分短い)。遅いときは上限を上げずに、2 乗で遅い段を探す。
+- セルフホストは、BUG-0255 (Stage 0 の CPR の段が `-O2` のセルフホストで長くかかる) が入るまで `-O0` でビルドする。テストのバイナリごとに 1 回だけビルドし、
+  並行に走るテストで共有する。
 - すべての実行は `CIRKA_LEAK_CHECK=1` とデバッグのランタイムで、リーク 0 を求める。
 - 指示書の「共通テストスイート (`tests/cirkalang/run/` のセルフホスト対象サブセット)」は、そのテストがトレイト (`show`・`print`) を使うので、
   部分集合に書き直したものを `selfhost/tests/run/` に置く。

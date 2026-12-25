@@ -14,8 +14,8 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3A 
 ## 作業内容
 
 - [x] `codegen.cirka`: LLVM IR (`.ll`) の生成とリンクの呼び出し (`Codegen.cirka`・`Link.cirka`。MIR とその出力 `Mir.cirka`、テスト用の読み込み `MirRead.cirka` もこの単位で作った)
-- [x] `build` / `run` / `emit-ll` (`Build.cirka`。今は `--mir` の MIR の入力だけ。ソースの入力は FEAT-0316 の降ろす段の後)
-- [ ] Stage 1 (Stage 0 がビルドしたセルフホスト) で `selfhost/` をコンパイルする
+- [x] `build` / `run` / `emit-ll` (`Build.cirka`。ソースの入力と、テスト用の `--mir` の入力。ADR-343)
+- [x] Stage 1 (Stage 0 がビルドしたセルフホスト) で `selfhost/` をコンパイルする (テスト `stage1_compiles_the_selfhost`。CI で確かめる)
 
 ## 受け入れ条件
 
@@ -48,3 +48,18 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3A 
   (最小の `Int` を -1 で割ると最小の `Int`、余りは 0、Stage 0 と同じ。0 で割ると `divide by zero`・終了コード 1)、`codegen_oob`、
   `codegen_signal` (128 + 15)、`codegen_release`、`codegen_build`、`codegen_build_self`、`codegen_no_clang`、`codegen_noext`。
 - bless で確かめるもの: `codegen_emit_tail` の標準出力、`codegen_no_clang` の標準エラー。
+
+### 2026-12-25 2 番目の単位 (Phase 3A-2e、ソースからの道と Stage 1・Stage 2)
+
+- feat/p3a-lower (FEAT-0315 の 2 回目・FEAT-0316 の 1 番目の単位とその 2 回目) を 2 回マージした。`emit-mir` のソースの入力は `Main.cirka` から
+  `Build.cirka` に移し、`--perceus` をソースと `--mir` の両方に付けられるようにした。
+- `emit-ll`・`build`・`run` がソースを受け付ける (ADR-343): 名前解決・型検査・`requireMain`、`ToMir`・Perceus・`MirCheck`、LLVM IR・リンク。
+  「まだ作っていない段」の誤りとその場合 `usage_not_built` は消した。`ToMir.cirka`・`MatchTree.cirka` は変えていない。
+- 場合: `src_run`・`src_build` (小さいプログラム)、`src_build_type_error`・`src_build_no_main`・`src_build_no_lib`。`mir_perceus`
+  (ソースの `emit-mir --perceus`) は bless で期待する出力を作る。
+- `tests/selfhost.rs` (ADR-344): `stage1_runs_the_common_tests` (Stage 1 の `cirkas run`、デバッグのランタイム・リークの検査)、
+  `stage1_build_of_a_type_error_writes_nothing`、`stage1_compiles_the_selfhost` (Stage 2 のビルド、Stage 2 での共通のテスト、
+  Stage 1 と Stage 2 の `emit-ll` の一致、各段の時間)。セルフホストのビルドはテストのバイナリごとに 1 回 (並行のテストが同じ実行ファイルを上書きしていた)。
+- この単位でも、ビルドとテストは CI だけで行った。
+- CI で測った時間 (Stage 0 による Stage 1 のビルド、Stage 1 による Stage 2 のビルド、Stage 2 の共通のテスト、Stage 1・Stage 2 の `emit-ll`): まだない。CI の結果を受けて書く。
+- 残り: CI での確認と、自分自身のコンパイルで見つかる誤りの修正。受け入れ条件の確認。
