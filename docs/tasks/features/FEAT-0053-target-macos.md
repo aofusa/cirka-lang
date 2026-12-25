@@ -135,3 +135,25 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
   dev_null_is_refused_or_ready_at_once}`、`os::tests::{a_signal_sent_to_the_process_reaches_a_waiting_thread,
   a_signal_pending_at_the_start_is_read_once, a_closed_standard_stream_is_not_inherited, signals_waited_for_and_read_from_a_descriptor}`、
   `tls::tests::errno_reads_back_what_was_set`、実行テストの v002/std_stdin・v002/vec・v005/net_tcp・v007/net_recv_empty・v006/libm_link。
+
+### 第 4 段 (2026-12-25、P2C-2 の 2a-4 回目): 追いのレビューと Mac での 3 回目の実行の修正
+
+- libm_link (BUG-0182): 12 桁に丸めると glibc の `3.0000000000000004` と compiler-builtins の写しの `3` が同じに出て、BUG-0028 の
+  回帰を Linux でも見逃した。元の文と Linux の `.stdout` に戻し、CirkaLang の実行テストに OS ごとの期待の出力 `<名前>.<os>.stdout`
+  (`.exitcode`) を加えた (`Case::expect_file`、10-testing.md §1)。`libm_link.macos.stdout` は Apple の `3`。Mac の手順も同じ規則で読む。
+- シグナル (ADR-276、BUG-0181、レビューの小 1・2・4): kqueue を作ってから開始時の保留を見る。報告されたシグナルは動作を一度 `SIG_IGN`
+  にして戻して取る (待たない)。knote は消さない。既定で無視するシグナルは見ている間だけ何もしないハンドラを入れる。
+- errno (ADR-277、BUG-0170、小 3): Darwin の `ENOTSUP` (45) を Linux の 95 に、`EOPNOTSUPP` (102) を 1102 にした。
+- `/dev/null` (BUG-0180): 指示は「Linux の epoll は `/dev/null` を受け付ける」としていたが、Linux の epoll は `EPERM` で断る
+  (テストは前から Linux で `EPERM` を求めて通っている)。Linux に合わせるという決定に従い、kqueue の `EINVAL` を `EPERM` にした。
+  いつも準備済みの見張りにはしていない。
+- データグラム (BUG-0180): ランタイムに `MSG_TRUNC` などの大きさの調べはない。XNU のループバックで遅れて届くと見て、テストが `poll` で待つ。
+- extern_nullable (BUG-0182): `setvbuf` で全バッファにした。
+- 細かい指摘: 標準の流れを閉じるテストは子でだけ閉じる。fork のテストは眠りに頼らない。テストの guard は走っているコールバックを数え、
+  テストの後のコールバックの失敗を次のテストが黙って消さない。`poller.rs` の kqueue の種類の注。
+- Mac で見るテスト: `os::tests::{a_signal_sent_twice_is_read_once_and_again_after_the_read,
+  a_signal_pending_at_the_start_then_sent_is_read_twice, a_watched_signal_ignored_by_default_stays_pending,
+  a_signal_pending_at_the_start_is_read_once, a_signal_sent_to_the_process_reaches_a_waiting_thread,
+  a_closed_standard_stream_is_not_inherited, signals_waited_for_and_read_from_a_descriptor}`、
+  `evloop::tests::dev_null_is_refused_as_by_epoll`、`net::tests::datagrams_and_their_sender`、`sys::darwin_errno::tests`、
+  実行テストの v006/libm_link (`.macos.stdout`) と aCHC の h4/extern_nullable。

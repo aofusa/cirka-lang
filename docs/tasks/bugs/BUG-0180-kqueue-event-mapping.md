@@ -23,6 +23,10 @@ kqueue はどの記述子の終わりも `EV_EOF` で出し、写しが記述子
 - [x] 回帰テストを追加 (`poller::tests`、`evloop::tests` のパイプ・ソケット・通常のファイル・`/dev/null`)
 - [x] 修正: 登録のときに `fstat` で種類を調べて watch に持ち、それで写す。通常のファイルは `EPERM`。
 - [x] 起こしの `NOTE_TRIGGER` に受け箱の `data` を載せた (C)。閉じた標準の流れは子に渡さない (D)。
+- [x] round 2a-4 (Mac の 3 回目): kqueue は `/dev/null` を `EINVAL` で断った。Linux の epoll も `EPERM` で断るので (`poll` がない)、
+  文字装置の `EINVAL` を `EPERM` にし、ブロック装置も `EPERM` にした (テスト `dev_null_is_refused_as_by_epoll`。両方の OS で `EPERM`)。
+- [x] round 2a-4: `net::tests::datagrams_and_their_sender` は直前に送ったデータグラムを読めなかった。ランタイムは大きさを調べない
+  (`MSG_TRUNC` なし) ので、XNU のループバックが入力のスレッドへ渡すため `sendto` の後に届くことが原因と見た。テストは読む前に `poll` で待つ。
 
 ## メモ
 
