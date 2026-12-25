@@ -807,6 +807,110 @@ fn stage1_build_of_a_type_error_writes_nothing() {
     assert!(!exe.exists() && !ll.exists(), "cirkas build wrote output");
 }
 
-/// The bound of each stage's run of the common tests, well under the CI job's timeout. If it is reached,
+/// The bound of `stage1_compiles_the_selfhost` and of each stage's run of
+/// the common tests, well under the CI job's timeout. If it is reached,
 /// look for the slow (quadratic) step instead of raising it.
 const STAGE_LIMIT: Duration = Duration::from_secs(1800);
+
+/// `cirkas emit-ll` of the selfhost by `cirkas`, into `out`.
+fn emit_selfhost_ll(cirkas: &Path, out: &Path, limit: Duration) -> Result<Vec<u8>, String> {
+    let _ = std::fs::remove_file(out);
+    let mut cmd = Command::new(cirkas);
+    cmd.current_dir(repo_root())
+        .arg("emit-ll")
+        .arg("--lib")
+        .arg(repo_root().join("selfhost/lib"))
+        .arg("-o")
+        .arg(out)
+        .arg(repo_root().join("selfhost"));
+    let r = cirka_testkit::run_with_stdin_timeout(cmd, None, limit)
+        .map_err(|e| format!("cannot run {}: {e}", cirkas.display()))?;
+    if r.code != 0 {
+        return Err(format!(
+            "{} emit-ll of the selfhost exited with {}:\n{}{}",
+            cirkas.display(),
+            r.code,
+            r.stdout,
+            r.stderr
+        ));
+    }
+    std::fs::read(out).map_err(|e| format!("cannot read {}: {e}", out.display()))
+}
+
+/// The bootstrap (17-selfhost.md §10.2): Stage 1 builds the selfhost into
+/// Stage 2 with the release runtime; Stage 2 runs the common tests with the
+/// same results as Stage 1; and Stage 1 and Stage 2, the same source
+/// program, give byte-identical LLVM IR for the selfhost. The time of each
+/// step is printed.
+#[test]
+fn stage1_compiles_the_selfhost() {
+    cirka_testkit::init();
+    if !cfg!(target_os = "linux") {
+        eprintln!("skipped: the selfhost compiler is built and run on Linux only");
+        return;
+    }
+    let start = Instant::now();
+    let deadline = start + STAGE_LIMIT;
+    let mut times: Vec<String> = Vec::new();
+    let mut step = |what: &str, since: Instant| {
+        let line = format!("{what}: {:.1} s", since.elapsed().as_secs_f64());
+        eprintln!("[stage1_compiles_the_selfhost] {line}");
+        times.push(line);
+    };
+    let t = Instant::now();
+    let stage1 = build_selfhost();
+    step("Stage 0 builds Stage 1 (-O0, BUG-0255)", t);
+
+    let work = cirka_testkit::work_dir("selfhost", "stage2");
+    let stage2 = work.join("cirkas");
+    let _ = std::fs::remove_file(&stage2);
+    let mut cmd = Command::new(&stage1);
+    cmd.current_dir(repo_root())
+        .arg("build")
+        .arg("--lib")
+        .arg(repo_root().join("selfhost/lib"))
+        .arg("--runtime-dir")
+        .arg(runtime_dir())
+        .arg("--runtime=release")
+        .arg("--clang")
+        .arg(clang())
+        .arg("-o")
+        .arg(&stage2)
+        .arg(repo_root().join("selfhost"));
+    let t = Instant::now();
+    let r = cirka_testkit::run_with_stdin_timeout(cmd, None, remaining(deadline).unwrap())
+        .unwrap_or_else(|e| panic!("Stage 1 build of the selfhost: {e}"));
+    step("Stage 1 builds Stage 2", t);
+    assert!(
+        r.code == 0 && stage2.is_file(),
+        "Stage 1 build of the selfhost exited with {}:\n{}{}",
+        r.code,
+        r.stdout,
+        r.stderr
+    );
+
+    let t = Instant::now();
+    let failures = run_common_tests(&stage2, "stage2", deadline);
+    step("Stage 2 runs the common tests", t);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+
+    let t = Instant::now();
+    let limit = remaining(deadline).expect("no time left for emit-ll");
+    let ll1 = emit_selfhost_ll(&stage1, &work.join("stage1.ll"), limit).unwrap();
+    step("Stage 1 emit-ll of the selfhost", t);
+    let t = Instant::now();
+    let limit = remaining(deadline).expect("no time left for emit-ll");
+    let ll2 = emit_selfhost_ll(&stage2, &work.join("stage2.ll"), limit).unwrap();
+    step("Stage 2 emit-ll of the selfhost", t);
+    assert!(
+        ll1 == ll2,
+        "the LLVM IR of Stage 1 ({}) and Stage 2 ({}) differ",
+        work.join("stage1.ll").display(),
+        work.join("stage2.ll").display()
+    );
+    step("total", start);
+    eprintln!(
+        "[stage1_compiles_the_selfhost] times:\n  {}",
+        times.join("\n  ")
+    );
+}
