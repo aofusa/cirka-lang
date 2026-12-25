@@ -33,8 +33,18 @@
 //! that reach it. From "anything", the iteration then settles in about
 //! as many rounds as the longest path of tail calls, at most `n + 2` for
 //! `n` candidates (the height of a shape is no bound: a wide record has
-//! many fields). Both iterations are capped; the functions still changing
-//! at the cap get no worker.
+//! many fields).
+//!
+//! Both iterations are cheap by construction (BUG-0255: the selfhost has
+//! about 200 candidates). A round walks only the functions whose callees'
+//! shapes changed since their last walk (a function's shape depends only
+//! on its own returns and the shapes of the functions it calls in return
+//! position), so it computes the same shapes as a walk of all of them.
+//! Each iteration has a fixed cap of rounds ([`Limits`], independent of
+//! the number of functions): at most 24 walks of each function in all.
+//! The functions not settled at the cap get no worker, which is always
+//! sound; the functions returning their calls lose theirs in
+//! `keep_wanted`.
 //!
 //! A function whose every return builds a constructor of one *sum* type
 //! (FEAT-1008) returns the index of the constructor and the leaves of
@@ -97,17 +107,14 @@ pub struct Limits {
     pub cap: usize,
 }
 
-impl Limits {
-    /// The bounds for `n` candidates. A chain of `n` functions settles in
-    /// about `n` rounds of the first iteration. The monotone one settles
-    /// within `n + 2` rounds (the longest path of tail calls, see the
-    /// module documentation); `8n + 64` leaves a wide margin, and a round
-    /// costs one walk of the returns.
-    pub fn of(n: usize) -> Limits {
-        Limits {
-            free: 2 * n + 8,
-            cap: 8 * n + 64,
-        }
+impl Default for Limits {
+    /// Fixed caps, whatever the number of functions (BUG-0255). The first
+    /// iteration of the programs measured settles within a few rounds (a
+    /// function rises at most once per later function it waits for); the
+    /// monotone one within the longest path of tail calls plus two rounds.
+    /// Twelve rounds each bound the work to 24 walks of each function.
+    fn default() -> Limits {
+        Limits { free: 12, cap: 12 }
     }
 }
 
@@ -120,8 +127,10 @@ pub struct Rounds {
     pub monotone: usize,
     /// Whether the monotone iteration reached its cap.
     pub capped: bool,
-    /// The candidates still changing at the cap, given no worker.
+    /// The candidates not settled at the cap, given no worker.
     pub fell_back: usize,
+    /// The return positions walked, in both iterations.
+    pub walked: usize,
 }
 
 /// At most this many results.
@@ -710,6 +719,8 @@ struct Rets<'a> {
     res: &'a Type,
     cands: &'a HashMap<String, Cand>,
     shapes: &'a HashMap<String, Option<Shape>>,
+    /// The return positions walked (BUG-0255).
+    walked: std::cell::Cell<usize>,
 }
 
 impl Rets<'_> {
@@ -717,6 +728,7 @@ impl Rets<'_> {
     /// variables known to be evaluated (binders are unique: no scopes),
     /// as [`crate::ww::whnf_results`] finds them.
     fn returns(&self, e: &Expr, env: &mut Env, ev: &mut HashSet<u32>, acc: &mut Option<Shape>) {
+        self.walked.set(self.walked.get() + 1);
         let meet = |s: Shape, acc: &mut Option<Shape>| {
             *acc = Some(match acc.take() {
                 None => s,
@@ -921,10 +933,13 @@ fn return_calls(p: &Program, f: &str, cands: &HashMap<String, Cand>) -> Vec<Stri
 struct Run {
     shapes: HashMap<String, Option<Shape>>,
     rounds: usize,
-    /// Whether a round changed nothing.
+    /// Whether no function is left to walk again.
     settled: bool,
-    /// The candidates the last round changed (when not settled).
-    changing: Vec<String>,
+    /// The functions whose callees changed after their last walk (when
+    /// not settled): their shapes may not be final.
+    unsettled: Vec<String>,
+    /// The return positions walked.
+    walked: usize,
 }
 
 /// The shapes of the candidates, a greatest fixed point (see the module
@@ -933,25 +948,34 @@ struct Run {
 /// it may let a shape rise. The monotone step meets the new shape with the
 /// old one and leaves acceptability to the end, so every change lowers a
 /// shape.
+///
+/// A round goes through the functions in program order, as a walk of all
+/// of them would, but walks only the dirty ones: those not walked yet and
+/// the callers (in return position, `callers`) of a function that changed
+/// since their last walk. A clean function would get the shape it has.
 fn iterate(
     p: &Program,
     cands: &HashMap<String, Cand>,
     spec: &crate::ww::Spec<'_>,
     params: &HashMap<String, Vec<bool>>,
+    callers: &HashMap<String, Vec<String>>,
     monotone: bool,
     cap: usize,
 ) -> Run {
     let mut shapes: HashMap<String, Option<Shape>> =
         cands.keys().map(|k| (k.clone(), None)).collect();
+    let mut dirty: HashSet<String> = cands.keys().cloned().collect();
     let mut rounds = 0;
-    let mut changing: Vec<String> = Vec::new();
-    while rounds < cap {
+    let mut walked = 0;
+    while rounds < cap && !dirty.is_empty() {
         rounds += 1;
-        changing.clear();
         for b in &p.binds {
             let Some(c) = cands.get(&b.name) else {
                 continue;
             };
+            if !dirty.remove(&b.name) {
+                continue;
+            }
             let (_, xs, body) = split_fun(&b.expr);
             // The parameters that every call passes evaluated.
             let pv = params.get(&b.name).filter(|v| v.len() == xs.len());
@@ -969,8 +993,10 @@ fn iterate(
                 res: &c.res,
                 cands,
                 shapes: &shapes,
+                walked: std::cell::Cell::new(0),
             };
             walk.returns(body, &mut Env::new(), &mut ev, &mut acc);
+            walked += walk.walked.get();
             let old = &shapes[&b.name];
             let new = if monotone {
                 match (old, acc) {
@@ -995,23 +1021,19 @@ fn iterate(
             };
             if !same {
                 shapes.insert(b.name.clone(), new);
-                changing.push(b.name.clone());
+                if let Some(cs) = callers.get(&b.name) {
+                    dirty.extend(cs.iter().cloned());
+                }
             }
         }
-        if changing.is_empty() {
-            return Run {
-                shapes,
-                rounds,
-                settled: true,
-                changing,
-            };
-        }
     }
+    let settled = dirty.is_empty();
     Run {
         shapes,
         rounds,
-        settled: false,
-        changing,
+        settled,
+        unsettled: dirty.into_iter().collect(),
+        walked,
     }
 }
 
@@ -1022,16 +1044,11 @@ pub fn product_results(p: &mut Program, next: &mut u32) -> usize {
 
 /// [`product_results`], also reporting the rounds of the shape iteration.
 pub fn product_results_counted(p: &mut Program, next: &mut u32) -> (usize, Rounds) {
-    let (n, rounds) = product_results_limited(p, next, None);
-    debug_assert!(
-        !rounds.capped,
-        "BUG-0255: the CPR shape iteration reached its cap: {rounds:?}"
-    );
-    (n, rounds)
+    product_results_limited(p, next, None)
 }
 
 /// [`product_results`] with the bounds of the shape iteration (`None`:
-/// [`Limits::of`] the number of candidates), also reporting its rounds.
+/// the [`Limits::default`] caps), also reporting its rounds.
 pub fn product_results_limited(
     p: &mut Program,
     next: &mut u32,
@@ -1089,27 +1106,40 @@ pub fn product_results_limited(
         return (0, rounds);
     }
     // Greatest fixed point: start from "anything" (None) and weaken.
-    let lim = limits.unwrap_or_else(|| Limits::of(cands.len()));
+    let lim = limits.unwrap_or_default();
     let spec = crate::ww::Spec::new(p);
     let params = crate::ww::whnf_params(p);
-    let first = iterate(p, &cands, &spec, &params, false, lim.free);
+    // The shape of `f` depends on the shapes of the candidates it calls in
+    // return position: those calls make `f` their caller.
+    let mut callers: HashMap<String, Vec<String>> = HashMap::new();
+    for f in cands.keys() {
+        for g in return_calls(p, f, &cands) {
+            let cs = callers.entry(g).or_default();
+            if !cs.contains(f) {
+                cs.push(f.clone());
+            }
+        }
+    }
+    let first = iterate(p, &cands, &spec, &params, &callers, false, lim.free);
     rounds.free = first.rounds;
+    rounds.walked = first.walked;
     let run = if first.settled {
         first
     } else {
         // The first step is not monotone (BUG-0255): start again with the
         // monotone one.
-        let run = iterate(p, &cands, &spec, &params, true, lim.cap);
+        let run = iterate(p, &cands, &spec, &params, &callers, true, lim.cap);
         rounds.monotone = run.rounds;
+        rounds.walked += run.walked;
         run
     };
     let mut shapes = run.shapes;
     if !run.settled {
-        // The safe answer for the shapes still changing: no worker. The
-        // functions returning their calls lose theirs in `keep_wanted`.
+        // The safe answer for the shapes that may not be final: no worker.
+        // The functions returning their calls lose theirs in `keep_wanted`.
         rounds.capped = true;
-        rounds.fell_back = run.changing.len();
-        for f in run.changing {
+        rounds.fell_back = run.unsettled.len();
+        for f in run.unsettled {
             shapes.insert(f, None);
         }
     }

@@ -4097,12 +4097,8 @@ fn cpr_shape_cycle_settles_in_the_monotone_iteration() {
     // The first iteration does not settle (it never did: the pass did not
     // end); the monotone one does, at the greatest fixed point: all three
     // return `Nothing` or `Just` as the index and the `Int#`.
-    let lim = cpr::Limits::of(3);
-    assert_eq!(rounds.free, lim.free, "{rounds:?}");
-    assert!(
-        (1..=4).contains(&rounds.monotone) && !rounds.capped,
-        "{rounds:?}"
-    );
+    assert_eq!(rounds.free, cpr::Limits::default().free, "{rounds:?}");
+    assert!(rounds.monotone == 3 && !rounds.capped, "{rounds:?}");
     assert_eq!(rounds.fell_back, 0, "{rounds:?}");
     assert_eq!(n, 3, "{all}");
     assert!(lint::lint_program(&p).is_empty(), "{all}");
@@ -4116,8 +4112,9 @@ fn cpr_shape_cycle_settles_in_the_monotone_iteration() {
 
 #[test]
 fn cpr_shape_cap_gives_no_worker_to_the_changing_functions() {
-    // `k` (a pair from a loop) settles in the first round; `f` and `g`
-    // still change at the cap, and `h` returns a call of `f`.
+    // `k` (a pair from a loop) settles in the first round. At the cap,
+    // `g` has changed after the last walk of `f`, so the shape of `f` may
+    // not be final; `h` returns a call of `f` and `g` one of `h`.
     let k = "(def k (-> Int# (Pair Int Int))
        (lam ((m Int#))
          (case (prim ge m 5) (c4 Int#) (Pair Int Int)
@@ -4131,14 +4128,14 @@ fn cpr_shape_cap_gives_no_worker_to_the_changing_functions() {
     let (n, rounds) = cpr::product_results_limited(&mut p, &mut next, Some(lim));
     let all = print_program(&p);
     assert_eq!(
-        rounds,
-        cpr::Rounds {
-            free: 2,
-            monotone: 2,
-            capped: true,
-            fell_back: 2,
-        },
-        "{all}"
+        (
+            rounds.free,
+            rounds.monotone,
+            rounds.capped,
+            rounds.fell_back
+        ),
+        (2, 2, true, 1),
+        "{rounds:?}\n{all}"
     );
     assert_eq!(n, 1, "{all}");
     assert!(p.bind("k$c").is_some(), "{all}");
@@ -4173,13 +4170,11 @@ fn cpr_shape_may_rise_in_the_first_iteration() {
     let mut next = p.max_id() + 1;
     let (n, rounds) = cpr::product_results_limited(&mut p, &mut next, None);
     let all = print_program(&p);
+    // Two rounds: `f` is walked again only after `g` changed.
     assert_eq!(
-        rounds,
-        cpr::Rounds {
-            free: 3,
-            ..Default::default()
-        },
-        "{all}"
+        (rounds.free, rounds.monotone, rounds.capped, rounds.walked),
+        (2, 0, false, 12),
+        "{rounds:?}\n{all}"
     );
     assert_eq!(n, 2, "{all}");
     assert!(p.bind("f$c").is_some() && p.bind("g$c").is_some(), "{all}");
@@ -4255,4 +4250,46 @@ fn opt_cpr_shape_cycle_of_large_functions() {
     let r = st.cpr_rounds;
     assert!(r.free > 0 && r.monotone > 0 && !r.capped, "{st:?}\n{all}");
     assert_eq!(st.product_results, 3, "{st:?}\n{all}");
+}
+
+#[test]
+fn cpr_shape_iteration_is_bounded_on_a_large_program() {
+    // 66 copies of the cycle of `CPR_CYCLE` (198 candidates, about the
+    // selfhost's count). The rounds do not grow with the number of
+    // functions, and a round walks only the functions whose callees
+    // changed: at most 24 walks of each function's 3 return positions.
+    let mut src = format!("{PRELUDE}(data Maybe (a) (Nothing) (Just a))\n");
+    for c in 0..66 {
+        src.push_str(&format!(
+            "(def f{c} (-> Int# (Maybe Int))
+               (lam ((i Int#))
+                 (case (prim ge i 10) (c1 Int#) (Maybe Int)
+                   (0 (g{c} (prim add i 1)))
+                   (_ (con Nothing (Int))))))
+             (def g{c} (-> Int# (Maybe Int))
+               (lam ((j Int#))
+                 (case (prim ge j 20) (c2 Int#) (Maybe Int)
+                   (0 (h{c} (prim add j 1)))
+                   (_ (con Just (Int) (con I# () j))))))
+             (def h{c} (-> Int# (Maybe Int))
+               (lam ((n Int#))
+                 (case (prim ge n 30) (c3 Int#) (Maybe Int)
+                   (0 (f{c} (prim add n 1)))
+                   (_ (con Just (Int) (con I# () n))))))\n"
+        ));
+    }
+    src.push_str("(def main Int# 0)");
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty());
+    let mut next = p.max_id() + 1;
+    let (n, rounds) = cpr::product_results_counted(&mut p, &mut next);
+    let lim = cpr::Limits::default();
+    assert_eq!(rounds.free, lim.free, "{rounds:?}");
+    assert!(rounds.monotone == 3 && !rounds.capped, "{rounds:?}");
+    assert!(
+        rounds.walked > 0 && rounds.walked <= (lim.free + lim.cap) * 3 * 198,
+        "{rounds:?}"
+    );
+    assert_eq!(n, 198);
+    assert!(lint::lint_program(&p).is_empty());
 }
