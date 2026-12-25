@@ -256,6 +256,12 @@ $CIRKA_CLANG -O3 -mllvm -force-ordered-reductions --target=x86_64-pc-windows-msv
     `nest` のレジスタは X18 で、Apple のプラットフォームが予約している。
   - Windows での例外の捕捉 (アンワインドのモード: `catch`、または `--unwind`)。ランタイムは Itanium の ABI
     (`_Unwind_RaiseException`) で巻き戻し、SEH には対応していない。捕捉しない例外 (中断) はそのまま使える。
+  - C の `long` が 32 ビットのターゲット (表の `data_model` が `Llp64`。LLP64 の Windows) での C の `long` (BUG-0200)。C の `long`・
+    `unsigned long` は LP64 (Linux・macOS) で 64 ビット、LLP64 で 32 ビットだが、`CLong`・`CULong` は CirkaLang でも aCHC でも 64 ビットで
+    下ろす (`I64`・`U64`、`Storable` は 8 バイト)。aCHC の `CWchar` (符号付き 32 ビット) も Windows の `wchar_t` (符号なし 16 ビット) と
+    合わない。これらを型のどこか (引数・結果・ポインタの先・構造体と共用体の欄・関数ポインタの型) に使う宣言 (extern・コールバック・
+    書き出す関数・構造体・共用体) をフロントエンドが `Program::c_long_uses` (MIR の `Module::c_long_uses`。テキスト形式には含めない) に
+    記録し、宣言ごとに 1 つの診断で拒む (08-ffi.md §7.5)。LP64 のターゲットの IR は変わらない。32 ビットで下ろす対応は FEAT-1045。
 - リンク: 既定のターゲット以外のリンクは、ランタイムが移植されるまで、ターゲットを名指す誤りにする (`pipeline::check_linkable`)。
   Windows は `CIRKA_WINDOWS_SDK_DIR` があればリンクする (§4.2、ADR-283)。
   `--emit=llvm` は IR を書き、`--emit=obj` はそれを `clang --target=<triple> -c` でオブジェクトにする (ランタイムもリンクもなし。

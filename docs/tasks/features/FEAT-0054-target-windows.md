@@ -168,4 +168,4 @@ PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。ア
 
 ### 他のチケットからのメモ
 
-- 2026-12-25 (FEAT-0313 から): LLP64 の Windows では `long` が 4 バイトなので、`CLong`・`CULong` (今は 8 バイト) はコード生成の対応を変える必要がある。P2C-2 第 2b 回の担当 (`--emit-header` のヘッダは `sizeof(long) == 8` を確かめて止まる)。
+- 2026-12-25 (FEAT-0313 から): LLP64 の Windows では `long` が 4 バイトなので、`CLong`・`CULong` (今は 8 バイト) はコード生成の対応を変える必要がある。P2C-2 第 2b 回の担当 (`--emit-header` のヘッダは `sizeof(long) == 8` を確かめて止まる)。→ BUG-0200 (拒否)、FEAT-1045 (LLP64 の対応)

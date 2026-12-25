@@ -379,6 +379,34 @@ aCHC は `Foreign.C.Error.getErrno` がこれを呼ぶ。
   `Borrow r t` の関数は `IO` と同じラッパを作り、その型に cast する (どちらも `IO` の newtype)。aCHC の Core のデータ型は線形の印を持たない
   (線形性は aCHC の型検査器が見る) ので、`Ptr` と `OwnedPtr` の間の cast は Core Lint を通る。
 
+### 7.5 C の `long` と LLP64 の Windows (BUG-0200)
+
+C の `long`・`unsigned long` は LP64 (Linux・macOS) で 64 ビット、LLP64 (Windows) で 32 ビット。CirkaLang の `CLong`・`CULong`
+(`Foreign`) は `Int` を包み、C の型は `i64`・`u64` (`foreign_cty`)、`Storable` は 8 バイトで、LP64 の `long` にだけ合う。aCHC の
+`CLong`・`CULong` (`Int64`・`Word64` の newtype) も同じ。aCHC の `CWchar` (`Int32`) は、Windows の `wchar_t` (符号なし 16 ビット) に
+合わない。ターゲットに合わせて下ろす (FEAT-1045) までは、Windows ではこれらを使う宣言を拒む (ADR-244 の規則に足す)。
+
+- 記録: lowering の後の `i64` からは `long` と 64 ビットの整数を区別できないので、フロントエンドが記録する。C の型のどこか (引数・結果、
+  `Ptr`・`OwnedPtr`・`CArray` の中、構造体と共用体の欄 (たどれる先まで)、関数ポインタの型) にこれらの型を持つ宣言を、共通 Core の
+  `Program::c_long_uses` に入れる。1 つの記録 (`CLongUse`) は、診断の主語 (``extern `labs` ``・``export `e` ``・``C struct `R` ``・
+  ``foreign import `f` ``)、型の名前 (`CLong`・`CULong`・`CWchar`)、C の型 (`CModelInt`: `long` か `wchar_t`)。Core → MIR は MIR の
+  `Module::c_long_uses` に写す。テキスト形式には含めない (`libs`・`exports` と同じ)。C の型 (`CType`) は変えない。
+- CirkaLang (`cirkalang-lower` の `c_long.rs`): C の規約の extern (呼び出し・`"dynamic"`・`"wrapper"` のコールバック・`"&sym"`)、
+  書き出す関数、構造体と共用体を記録する。値 1 つを包む型はその値の型として見る。ランタイムの規約 (`extern "cirka"`) は、どの
+  ターゲットでも `Int` を `int64_t` で渡すので記録しない。プログラムが使わない extern ブロックの項目は lowering されないので記録しない。
+- aCHC (`achc-desugar` の `ffi.rs`): `foreign import` (静的・`&`・`dynamic`・`wrapper`) と、`.chs` の extern ブロックの関数
+  (主語は ``extern `f` ``) を記録する。利用者の newtype の中もたどる (`newtype Fd = Fd CLong`)。`foreign export` はまだない。
+- 拒否: `check_target` は、表の `data_model` が `Llp64` のターゲット (x86_64-pc-windows-msvc) で記録ごとに 1 つの診断を出す
+  (``target `x86_64-pc-windows-msvc`: extern `labs`: `CLong` (64 bits) for C `long` or `unsigned long` (32 bits on this target)
+  is not supported yet …``)。使わない aCHC の取り込みも、集成体の規則と同じく拒む。LP64 のターゲットでは何もせず、IR は変わらない。
+- core と std には `CLong`・`CULong` を使う C の宣言がない (`Std.Os` の `cResultLong` は C の宣言ではない) ので、ふつうのプログラムは
+  Windows でもビルドできる。Vulkan の束縛は `uint64_t` の typedef (`VkDeviceSize`・`VkDeviceAddress`) を `CULong` で書くので、Windows では
+  拒まれる (Windows の Vulkan はまだない)。
+- 見るのは宣言の型だけ。`Storable` の大きさ (`sizeOf (nullPtr : Ptr CLong)` は 8) だけを使うプログラムは拒まない。`castPtr` で
+  `Ptr CLong` にしたポインタで C の `long` を読むと 8 バイト読むが、宣言からは見えない (FEAT-1045 で直す)。
+- インタプリタの C の呼び出し (`cirka-mir` の `ffi.rs`、`dlsym`) は Unix だけなので、Windows の `--interp` は C を呼ばない。`--interp`
+  と VM は `check_target` を通らず、この規則は要らない。
+
 ## 8. CirkaLang の記法
 
 ```
@@ -500,7 +528,7 @@ export "C" = "demo_scale" fn scale(p : Ptr Point, k : Float) -> IO Unit { … }
   - ライブラリ (`staticlib`・`cdylib`、ライブラリの様式の `obj`) は x86_64-unknown-linux-gnu だけ (`check_emit`)。ほかのターゲットでは
     `--emit=obj` がプログラムの目的ファイルを作り、書き出しの入口もそこに入る。`--emit-header` はコンパイルが通った後にだけ書くので、
     拒まれた書き出しのヘッダは書かない。ヘッダの型の大きさは System V のもので、`static_assert` が違いを C のコンパイルで見つける
-    (LLP64 の Windows の `CLong` は FEAT-0054 の注記)。
+    (LLP64 の Windows では、`CLong`・`CULong` を使う書き出しをコンパイラが先に拒む。§7.5、BUG-0200)。
 - **関数ポインタと深さ** (E1277): 書き出しの型に現れる `FunPtr f` の `f` は C の関数型でなければならない。ポインタの先
   (`Ptr (FunPtr (String -> CInt))`) も同じで、`--emit-header` を付けないときも拒む (以前のヘッダはそこを `void *` と書いていた。
   書き出しは未リリースなので規則を変えた)。型の深さは 16 段まで (`EXPORT_TYPE_DEPTH`。関数ポインタ・構造体か共用体・ポインタ・配列・
