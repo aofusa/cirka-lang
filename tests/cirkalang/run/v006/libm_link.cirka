@@ -1,20 +1,16 @@
 -- Native programs call the math functions of the C library, as the
 -- interpreter does, and not the weak copies of Rust's compiler-builtins in
 -- the runtime archive (BUG-0028). glibc's `cbrt` is not correctly rounded
--- and gives 3.0000000000000004 for 27, where Apple's libm gives 3: the
--- results are printed to 12 decimals, which every C library agrees on
--- (BUG-0182), and the test compares native programs with the interpreter.
+-- and gives 3.0000000000000004 for 27, where the copy gives 3; the test
+-- compares native programs with the interpreter.
 extern "C" link "m" {
   fn cbrt(Float) -> Float;
   fn fma(Float, Float, Float) -> Float;
   fn floor(Float) -> Float;
 }
 
--- `x` rounded to 12 decimals.
-fn round12(x : Float) -> Float { floor (x * 1000000000000.0 + 0.5) / 1000000000000.0 }
-
 fn main() -> IO () do {
-  print (round12 (cbrt 27.0), round12 (cbrt 2.0));
+  print (cbrt 27.0);
   -- Rounded once: `0.1 * 10.0 - 1.0` is 0 with two roundings.
   print (fma 0.1 10.0 (negate 1.0), floor (negate 2.5))
 }

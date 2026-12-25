@@ -632,8 +632,8 @@ fn cirkalang_fmt_to_v2_conversions() {
         std::fs::write(&main, &out).unwrap();
         let file = format!("{stem}.cirka");
         let stdin = std::fs::read(c.sibling("stdin")).unwrap_or_default();
-        let want = std::fs::read_to_string(c.sibling("stdout")).unwrap_or_default();
-        let want_code: i32 = std::fs::read_to_string(c.sibling("exitcode"))
+        let want = std::fs::read_to_string(c.expect_file("stdout")).unwrap_or_default();
+        let want_code: i32 = std::fs::read_to_string(c.expect_file("exitcode"))
             .map(|s| s.trim().parse().unwrap())
             .unwrap_or(0);
         // With the libraries of the compiler, by the command.
@@ -1095,7 +1095,9 @@ fn cirkalang_failure_tests_are_read_in_their_syntax() {
 /// §3; `lib:<name>`: a C library, §4); the shaders `<name>.<shader>.comp`
 /// of a program are compiled for its C helper. The header `-- syntax:
 /// legacy|v2` chooses the syntax of a program (`--syntax=`, FEAT-0304),
-/// else it is read in the default syntax ([`compile_cirka_with`]).
+/// else it is read in the default syntax ([`compile_cirka_with`]). On
+/// macOS and Windows, `<name>.<os>.stdout` (and `.exitcode`) replaces
+/// `<name>.stdout` when it exists ([`cirka_testkit::Case::expect_file`]).
 #[test]
 fn cirkalang_run() {
     cirka_testkit::init();
@@ -1122,7 +1124,7 @@ fn cirkalang_run() {
             return Outcome::Fail(format!("test `{}` left in a normal build", b.name));
         }
         let stdin = std::fs::read(c.sibling("stdin")).unwrap_or_default();
-        let want_code: i32 = std::fs::read_to_string(c.sibling("exitcode"))
+        let want_code: i32 = std::fs::read_to_string(c.expect_file("exitcode"))
             .map(|s| s.trim().parse().unwrap())
             .unwrap_or(0);
         let interp_ok = c.header.get("skip-backend") != Some("interp");
@@ -1149,7 +1151,7 @@ fn cirkalang_run() {
                 };
             if !interp_ok {
                 let r = cirka_mir::interp::RunResult {
-                    stdout: std::fs::read_to_string(c.sibling("stdout")).unwrap_or_default(),
+                    stdout: std::fs::read_to_string(c.expect_file("stdout")).unwrap_or_default(),
                     stderr: String::new(),
                     exit_code: want_code,
                     stats: Default::default(),
@@ -1163,7 +1165,7 @@ fn cirkalang_run() {
                 Ok(r) => r,
                 Err(e) => return Outcome::Fail(format!("-O{level}: {e}")),
             };
-            if let Err(e) = check_expect(&c.sibling("stdout"), &r.stdout) {
+            if let Err(e) = check_expect(&c.expect_file("stdout"), &r.stdout) {
                 return Outcome::Fail(format!("-O{level}: {e}"));
             }
             if r.exit_code != want_code {
