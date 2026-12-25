@@ -569,7 +569,6 @@ set "R=%CARGO_HOME%\bin\rustup.exe"
 if exist "%R%" goto toolchain
 if not exist "_remote\tmp\" mkdir "_remote\tmp"
 echo toolchain: downloading rustup-init.exe into _remote\tmp, first time only
-del /f /q "%D%" "%D%.sha256" "%D%.hash" 2>nul
 curl.exe -q --proto =https --tlsv1.2 -fsSL -o "%D%" "%U%" || exit /b 1
 curl.exe -q --proto =https --tlsv1.2 -fsSL -o "%D%.sha256" "%U%.sha256" || exit /b 1
 certutil -hashfile "%D%" SHA256 >"%D%.hash" || goto badsum

@@ -801,7 +801,6 @@ const WIN_TOOLCHAIN_CMD: &str = concat!(
     "if exist \"%R%\" goto toolchain\r\n",
     "if not exist \"_remote\\tmp\\\" mkdir \"_remote\\tmp\"\r\n",
     "echo toolchain: downloading rustup-init.exe into _remote\\tmp, first time only\r\n",
-    "del /f /q \"%D%\" \"%D%.sha256\" \"%D%.hash\" 2>nul\r\n",
     "curl.exe -q --proto =https --tlsv1.2 -fsSL -o \"%D%\" \"%U%\" || exit /b 1\r\n",
     "curl.exe -q --proto =https --tlsv1.2 -fsSL -o \"%D%.sha256\" \"%U%.sha256\" || exit /b 1\r\n",
     "certutil -hashfile \"%D%\" SHA256 >\"%D%.hash\" || goto badsum\r\n",
