@@ -287,16 +287,16 @@ private fn removeLines(lin g : Gap, e : Ed, ls : Int, lend : Int, size : Int) ->
     }
   } else if (ls > 0) {
     match bytesOf g ls size {
-      (g2, bs) => match doDelete g2 e (ls - 1) (size - ls + 1) {
+      (g2, bs) => match doDeleteBack g2 e (ls - 1) (size - ls + 1) ls {
         (g3, e2) => match spanOf g3 (ls - 1) {
-          (g4, MkSpan ps _pe) => (g4, setCur (setReg e2 (MkReg True (append bs [10]))) ps);
+          (g4, MkSpan ps _pe) => (g4, setCur (setReg e2 (MkReg True (withNl bs))) ps);
         };
       };
     }
   } else {
     match bytesOf g 0 size {
       (g2, bs) => match doDelete g2 e 0 size {
-        (g3, e2) => (g3, setCur (setReg e2 (MkReg True (append bs [10]))) 0);
+        (g3, e2) => (g3, setCur (setReg e2 (MkReg True (withNl bs))) 0);
       };
     }
   }
@@ -308,7 +308,7 @@ private fn yankLines(lin g : Gap, e : Ed, n : Int) -> (Gap, Ed) {
     (g2, MkSpan ls le) => match textSize g2 {
       (g3, size) => match lastLineEnd g3 le n size {
         (g4, lend) => match bytesOf g4 ls (min size (lend + 1)) {
-          (g5, bs) => (g5, setReg e (MkReg True (if (lend < size) { bs } else { append bs [10] })));
+          (g5, bs) => (g5, setReg e (MkReg True (if (lend < size) { bs } else { withNl bs })));
         };
       };
     };
@@ -329,6 +329,10 @@ private fn putReg(lin g : Gap, e : Ed, n : Int) -> (Gap, Ed) {
     };
   }
 }
+
+-- The bytes followed by a line break (loops, not a recursion as deep as the
+-- lines are long).
+private fn withNl(bs : List Int) -> List Int { reverse (10 :: reverse bs) }
 
 -- How many copies of the register one `p` puts: the count, but not more than
 -- about a million bytes.

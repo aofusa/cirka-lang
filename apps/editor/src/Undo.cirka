@@ -15,11 +15,18 @@ fn doInsert(lin g : Gap, e : Ed, pos : Int, bs : List Int) -> (Gap, Ed) {
   (insertBytes g pos bs, setGroup (setDirty e True) (Ins pos bs :: eGroup e))
 }
 
--- Deletes `k` bytes at `pos` (fewer when the text ends first).
-fn doDelete(lin g : Gap, e : Ed, pos : Int, k : Int) -> (Gap, Ed) {
+-- Deletes `k` bytes at `pos` (fewer when the text ends first); undoing it puts
+-- the cursor at `pos`.
+fn doDelete(lin g : Gap, e : Ed, pos : Int, k : Int) -> (Gap, Ed) { doDeleteBack g e pos k pos }
+
+-- The same, with the cursor going to `back` when the delete is undone (the
+-- first restored line when what went was the line break before the last lines).
+fn doDeleteBack(lin g : Gap, e : Ed, pos : Int, k : Int, back : Int) -> (Gap, Ed) {
   match bytesOf g pos (pos + k) {
-    (g2, bs) =>
-      (deleteRange g2 pos (length bs), setGroup (setDirty e True) (Del pos bs :: eGroup e));
+    (g2, bs) => (
+      deleteRange g2 pos (length bs),
+      setGroup (setDirty e True) (Del pos bs back :: eGroup e)
+    );
   }
 }
 
@@ -49,18 +56,8 @@ private fn undoGroup(lin g : Gap, grp : List Edit, pos : Int) -> (Gap, Int) {
     Nil => (g, pos);
     ed :: rest => match ed {
       Ins p bs => undoGroup (deleteRange g p (length bs)) rest p;
-      Del p bs => undoGroup (insertBytes g p bs) rest (restoredAt p bs);
+      Del p bs back => undoGroup (insertBytes g p bs) rest back;
     };
-  }
-}
-
--- Where the cursor goes after bytes were put back at `p`: on the first of them,
--- but when they begin with the line break before deleted lines (the last lines
--- of the text), on the first restored line.
-private fn restoredAt(p : Int, bs : List Int) -> Int {
-  match bs {
-    10 :: _ :: _ => p + 1;
-    _ => p;
   }
 }
 
@@ -101,7 +98,7 @@ tests {
   }
 
   test "putting back the last lines puts the cursor on the first of them" {
-    match doDelete (fromString "a\nb\nc") (newEd "" "") 3 2 {
+    match doDeleteBack (fromString "a\nb\nc") (newEd "" "") 3 2 4 {
       (g, e) => match undoLast g (commit e) {
         (_g2, e2) => assertEqInt (eCur e2) 4;
       };

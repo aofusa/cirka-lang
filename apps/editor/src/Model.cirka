@@ -7,8 +7,9 @@ module Model;
 data Mode deriving (Eq) { Normal; Insert; CmdLine; SearchLine; }
 
 -- One change of the text, as it was made. Undoing `Ins p bs` deletes the
--- bytes again, and undoing `Del p bs` puts them back.
-data Edit { Ins Int (List Int); Del Int (List Int); }
+-- bytes again, and undoing `Del p bs c` puts them back and leaves the cursor
+-- at `c`.
+data Edit { Ins Int (List Int); Del Int (List Int) Int; }
 
 -- The register of `x`, `dd` and `yy`: whether it holds whole lines, and
 -- the bytes (the lines end with a line break).
