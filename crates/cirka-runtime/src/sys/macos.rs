@@ -725,20 +725,28 @@ fn pending_of(set: &sigset_t) -> Option<c_int> {
 /// Takes one signal of `set` with `sigwait`: the signal, or `-1` with
 /// `errno`. XNU's `sigwait` takes a signal of `set` pending on any thread
 /// of the process (`__sigwait` in bsd/kern/kern_sig.c scans `p_uthlist`),
-/// and waits only if none is.
+/// and waits only if none is. A handler that ran meanwhile (the no-op one
+/// of [`watch_ignored`] on a thread that does not block the signal, for
+/// one) ends the wait with EINTR, which Darwin's `sigwait` turns into 0
+/// with no signal: the wait is made again (round 2a-5).
 ///
 /// # Safety
 /// The signals of `set` blocked in the calling thread.
 pub unsafe fn sigwait_one(set: &sigset_t) -> c_int {
-    let mut sig: c_int = 0;
-    // SAFETY: valid pointers.
-    let r = unsafe { sigwait(set, &mut sig) };
-    if r != 0 {
-        // SAFETY: this thread's errno.
-        unsafe { *errno_location() = r };
-        return -1;
+    loop {
+        let mut sig: c_int = 0;
+        // SAFETY: valid pointers.
+        let r = unsafe { sigwait(set, &mut sig) };
+        if r == 4 || (r == 0 && sig == 0) {
+            continue; // EINTR
+        }
+        if r != 0 {
+            // SAFETY: this thread's errno.
+            unsafe { *errno_location() = r };
+            return -1;
+        }
+        return sig;
     }
-    sig
 }
 
 /// Darwin's signals whose default action is to ignore them (`sigprop` of
@@ -749,8 +757,8 @@ const DEFAULT_IGNORED: u32 = (1 << 15) | (1 << 19) | (1 << 22) | (1 << 27) | (1 
 /// `SA_RESTART` (`sys/signal.h`).
 const SA_RESTART: c_int = 0x0002;
 
-/// Serializes the runtime's changes of signal actions: [`take_reported`]
-/// and the watches of [`watch_ignored`].
+/// Serializes the runtime's changes of signal actions: [`take_reported`],
+/// the watches of [`watch_ignored`] and [`set_signal_action`].
 static ACTIONS: crate::sync::SpinLock = crate::sync::SpinLock::new();
 
 /// Per signal, the number of watches of a signal of [`DEFAULT_IGNORED`]
@@ -797,6 +805,43 @@ fn watch_ignored(set: &sigset_t) -> u32 {
         }
     }
     mask
+}
+
+/// `cirka_os_signal_action` on macOS: sets the action of `sig` to
+/// `handler` (`SIG_DFL` 0 or `SIG_IGN` 1) under the lock of the runtime's
+/// changes of actions ([`ACTIONS`]), so that a take ([`take_reported`])
+/// cannot put the old action back over the new one. `SIG_DFL` of a
+/// watched signal ignored by default installs [`keep_pending`] in its
+/// place, as the watch did ([`watch_ignored`]), and the last watch puts
+/// `SIG_DFL` back. 0, or `-1` with `errno`.
+///
+/// # Safety
+/// `handler` must be `SIG_DFL` or `SIG_IGN`.
+pub unsafe fn set_signal_action(sig: c_int, handler: usize) -> c_int {
+    use core::sync::atomic::Ordering::Relaxed;
+    let _g = ACTIONS.lock();
+    let bit = if (1..32).contains(&sig) {
+        1u32 << (sig - 1)
+    } else {
+        0
+    };
+    let keep =
+        handler == 0 && bit & DEFAULT_IGNORED != 0 && KEEP_COUNT[sig as usize].load(Relaxed) != 0;
+    let act = if keep {
+        sigaction_t::new(keep_pending as *const () as usize, SA_RESTART)
+    } else {
+        sigaction_t::new(handler, 0)
+    };
+    // SAFETY: guaranteed by the caller.
+    let r = unsafe { super::sigaction(sig, &act, core::ptr::null_mut()) };
+    if r == 0 && bit != 0 {
+        if keep {
+            KEEP_INSTALLED.fetch_or(bit, Relaxed);
+        } else {
+            KEEP_INSTALLED.fetch_and(!bit, Relaxed);
+        }
+    }
+    r
 }
 
 /// Ends the watches that [`watch_ignored`] returned `mask` for: the last

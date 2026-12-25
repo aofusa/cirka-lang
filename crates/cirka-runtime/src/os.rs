@@ -517,13 +517,17 @@ pub extern "C" fn cirka_os_signal_action(sig: i64, action: i64) -> i64 {
     if sig == i64::from(SIGSEGV) || sig == i64::from(SIGBUS) || !(0..=1).contains(&action) {
         return -i64::from(EINVAL);
     }
-    let act = sys::sigaction_t::new(action as usize, 0);
-    // SAFETY: a valid action (SIG_DFL or SIG_IGN).
-    if unsafe { sys::sigaction(sig as c_int, &act, core::ptr::null_mut()) } < 0 {
-        neg_errno()
-    } else {
-        0
-    }
+    // SAFETY: a valid action (SIG_DFL or SIG_IGN). macOS sets it under
+    // the lock of the signal descriptor's takes (ADR-276).
+    #[cfg(target_os = "macos")]
+    let r = unsafe { sys::set_signal_action(sig as c_int, action as usize) };
+    #[cfg(not(target_os = "macos"))]
+    let r = {
+        let act = sys::sigaction_t::new(action as usize, 0);
+        // SAFETY: a valid action (SIG_DFL or SIG_IGN).
+        unsafe { sys::sigaction(sig as c_int, &act, core::ptr::null_mut()) }
+    };
+    if r < 0 { neg_errno() } else { 0 }
 }
 
 /// Sends the signal `sig` to the calling thread: 0 or `-errno`.
@@ -1448,6 +1452,64 @@ mod tests {
                 cirka_drop(h);
             }
             assert_eq!(cirka_os_signal_mask(1, usr2), 0);
+        });
+    }
+
+    /// Waits for a signal go on while a handler runs on the waiting
+    /// thread: the timed one until its time passes, the other until the
+    /// signal comes. On macOS a watch of SIGWINCH installs a no-op handler
+    /// (ADR-276), which ends a wait with EINTR on a thread that does not
+    /// block SIGWINCH, and Darwin's `sigwait` turns EINTR into 0 with no
+    /// signal (finding 4 of round 2a-5). On Linux SIGWINCH is ignored.
+    #[test]
+    fn signal_waits_go_on_while_a_handler_runs() {
+        const WINCH: i64 = 28;
+        unsafe extern "C" {
+            fn pthread_self() -> usize;
+            fn pthread_kill(t: usize, sig: i32) -> i32;
+        }
+        let _g = crate::test_lock();
+        in_child("waits and a handler", || {
+            use std::time::{Duration, Instant};
+            let usr1 = 1i64 << (USR1 - 1);
+            let winch = 1i64 << (WINCH - 1);
+            assert_eq!(cirka_os_signal_mask(0, usr1), 0);
+            // Watches SIGWINCH (macOS installs the no-op handler).
+            let fd = cirka_os_signalfd(winch);
+            assert!(fd >= 0);
+            let h = crate::net::cirka_fd_handle(fd);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let waiter = std::thread::spawn(move || {
+                // SIGWINCH acts on this thread only.
+                assert_eq!(cirka_os_signal_mask(1, winch), 0);
+                // SAFETY: plain call.
+                let _ = tx.send(unsafe { pthread_self() });
+                let start = Instant::now();
+                let timed = cirka_os_signal_wait(usr1, 300);
+                let elapsed = start.elapsed();
+                (timed, elapsed, cirka_os_signal_wait(usr1, -1))
+            });
+            let t = rx.recv().expect("the waiter");
+            let start = Instant::now();
+            while !waiter.is_finished() {
+                // SAFETY: the thread is not joined yet.
+                unsafe {
+                    pthread_kill(t, WINCH as i32);
+                    if start.elapsed() > Duration::from_millis(1500) {
+                        pthread_kill(t, USR1 as i32);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let (timed, elapsed, untimed) = waiter.join().expect("the waiter");
+            assert_eq!(timed, -i64::from(EAGAIN), "the timed wait");
+            assert!(
+                elapsed >= Duration::from_millis(250),
+                "ended after {elapsed:?}"
+            );
+            assert_eq!(untimed, USR1, "the wait without a time limit");
+            // SAFETY: a live descriptor object, dropped here.
+            unsafe { cirka_drop(h) };
         });
     }
 
