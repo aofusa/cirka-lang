@@ -1,0 +1,1 @@
+error[M0100]: in function `main`, block `body`: `jump head` redefines `p` while it is still owned (it could never be dropped)

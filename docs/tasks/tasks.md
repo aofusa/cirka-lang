@@ -548,5 +548,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0252](bugs/BUG-0252-identical-stuck-matches-selected-first.md) | 同じ閉じた呼び出しで止まった同一の場合分けを比べるとき、構造の比較の前に両側を評価する | todo | minor | BUG-0250 |
 | [BUG-0253](bugs/BUG-0253-open-stuck-match-reaches-lowering.md) | 実行時の変数で止まった場合分けを型の引数に書くと、降ろす段が内部の誤り (case on a non-variable) で止まる | done | minor | BUG-0250 |
 | [BUG-0255](bugs/BUG-0255-cpr-fixpoint-never-ends.md) | セルフホストを -O2 でビルドすると、Core の最適化の「積の結果」(CPR) の段が終わらない | in-progress | major | FEAT-0314 |
+| [BUG-0271](bugs/BUG-0271-mir-verifier-jump-redefines-owned-params.md) | MIR 検証器は、`jump` がまだ所有しているブロックの引数を定義し直すのを見逃す | in-progress | minor | FEAT-0316 |
+| [BUG-0272](bugs/BUG-0272-mir-perceus-let-discard-leak.md) | `cirka-mir` の Perceus が `let _` の所有の結果を解放しない | in-progress | minor | FEAT-0316, BUG-0271 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
