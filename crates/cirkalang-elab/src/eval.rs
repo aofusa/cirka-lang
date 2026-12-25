@@ -1155,6 +1155,20 @@ impl<'a> Ev<'a> {
         self.quote_with(lvl, v, Unfold::Full)
     }
 
+    /// The data type `d` applied to `args`, compared after evaluation: its
+    /// arguments in normal form. The cycle checks of the types of exports
+    /// use it (E1277 in the elaborator, the C header's `spell`) to see the
+    /// same instantiated type again (`Node CInt` behind `Ptr (Node CInt)`).
+    /// The arguments are read back at the level [`DATA_KEY_LVL`], above any
+    /// context: distinct variables stay distinct.
+    pub fn data_key(&self, d: GName, args: &[(Val, Icit)]) -> DataKey {
+        let args = args
+            .iter()
+            .map(|(a, _)| self.normalize(DATA_KEY_LVL, a))
+            .collect();
+        (d, args)
+    }
+
     /// Reads back with the definitions unfolded that reduce to a value
     /// with a head (a constructor, a literal, a type or a function), and
     /// the others (stuck on a variable) kept folded: `plus (S k) m` becomes

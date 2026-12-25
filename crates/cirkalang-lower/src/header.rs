@@ -126,29 +126,6 @@ const RESERVED_NAMES: &[&str] = &[
     "xor_eq",
 ];
 
-/// The C spelling of a type of `Foreign` (by its name after `Foreign.`),
-/// of the size and signedness that lowering passes it with (`foreign_cty`).
-/// `CSSize` is `ptrdiff_t` (`ssize_t` is POSIX, not C), `CBool` is
-/// `uint8_t` (one byte, as C's `_Bool`, also in C++).
-fn foreign_c_name(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "CChar" => "char",
-        "CUChar" => "unsigned char",
-        "CShort" => "short",
-        "CUShort" => "unsigned short",
-        "CInt" => "int",
-        "CUInt" => "unsigned int",
-        "CLong" => "long",
-        "CULong" => "unsigned long",
-        "CSize" => "size_t",
-        "CSSize" => "ptrdiff_t",
-        "CFloat" => "float",
-        "CDouble" => "double",
-        "CBool" => "uint8_t",
-        _ => return None,
-    })
-}
-
 /// The declaration of `name` with the type `ty` (`int x`, `struct P *p`).
 fn declarator(ty: &str, name: &str) -> String {
     if ty.ends_with('*') {
@@ -325,6 +302,10 @@ struct Spelled {
     long: bool,
     /// Two different function pointer types of the same name (E1279).
     errs: Vec<Diagnostic>,
+    /// The steps on the way to the type being spelled, as in the check of
+    /// exports (E1277): a data type wrapping one value, instantiated
+    /// (`Some`), or a pointer (`None`).
+    path: Vec<Option<DataKey>>,
 }
 
 impl Spelled {
@@ -727,7 +708,14 @@ impl Lower<'_> {
     /// its fields on their own). The check accepts no type deeper than
     /// [`EXPORT_TYPE_DEPTH`], so this never gives up on an export's type,
     /// but on a type behind a pointer that holds itself, which `pointee`
-    /// spells `void`.
+    /// spells `void`. A C type of `Foreign` (`CInt`) is a leaf, as in the
+    /// check.
+    ///
+    /// A type that holds a pointer to itself (`data L { MkL (Ptr L); }`,
+    /// `data Node a { MkNode (Ptr (Node a)); }`) gives up at the first
+    /// repeat: the same data type with the same arguments again, after a
+    /// pointer (the cycle that the check skips). The pointer there is
+    /// `void *`, not a pointer to a pointer down to the depth limit.
     fn spell(&self, v: &Val, hint: &str, sp: &mut Spelled, depth: u32) -> Option<String> {
         if depth > EXPORT_TYPE_DEPTH {
             return None;
@@ -752,7 +740,9 @@ impl Lower<'_> {
                 }
                 match self.p.name(d).strip_prefix("Foreign.") {
                     Some("Ptr" | "OwnedPtr") if args.len() == 1 => {
+                        sp.path.push(None);
                         let inner = self.pointee(&args[0].0, hint, sp, depth + 1);
+                        sp.path.pop();
                         return Some(pointer(&inner));
                     }
                     Some("FunPtr") if args.len() == 1 => {
@@ -776,9 +766,22 @@ impl Lower<'_> {
                     }
                     None => {}
                 }
-                // A data type wrapping one C type is that type.
+                // A data type wrapping one C type is that type. Not at a
+                // repeat after a pointer: `pointee` writes `void` there.
                 let (_, field) = self.single_field(d, &args)?;
-                self.spell(&field, hint, sp, depth + 1)
+                let key = self.ev().data_key(d, &args);
+                let cycle = sp
+                    .path
+                    .iter()
+                    .position(|s| s.as_ref() == Some(&key))
+                    .is_some_and(|i| sp.path[i..].contains(&None));
+                if cycle {
+                    return None;
+                }
+                sp.path.push(Some(key));
+                let t = self.spell(&field, hint, sp, depth + 1);
+                sp.path.pop();
+                t
             }
             _ => None,
         }

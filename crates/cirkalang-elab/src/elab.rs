@@ -95,10 +95,10 @@ struct BadFunPtr {
 struct ExportWalk {
     /// The structs and unions already checked.
     records: Vec<GName>,
-    /// The steps on the way to the type being checked: a data type
-    /// without arguments that wraps one value (`Some`), or a pointer
-    /// (`None`).
-    stack: Vec<Option<GName>>,
+    /// The steps on the way to the type being checked: a data type that
+    /// wraps one value, instantiated and compared after evaluation
+    /// (`Some`), or a pointer (`None`).
+    stack: Vec<Option<DataKey>>,
 }
 
 /// The C type of a value (spec-v0.0.6.md §1.3).
@@ -6518,8 +6518,9 @@ impl<'r> Elab<'r> {
                         )
                         .with_note(
                             "each function pointer, struct or union, pointer, array and type \
-                             wrapping one value counts as one level, and the C header spells \
-                             the types of an export up to that depth",
+                             wrapping one value counts as one level (the C types of `Foreign`, \
+                             such as `CInt`, count none), and the C header spells the types \
+                             of an export up to that depth",
                         )
                         .with_help(
                             "make the type shallower, or pass the deep part behind an untyped \
@@ -6727,9 +6728,10 @@ impl<'r> Elab<'r> {
     /// The check fails closed: a type nested more than
     /// [`EXPORT_TYPE_DEPTH`] levels deep is also reported. Each function
     /// pointer, struct or union, pointer, array and wrapping type is one
-    /// level, as the C header counts them (`cirkalang-lower`'s `spell`,
-    /// which starts again at each struct). So the header can spell every
-    /// type this accepts.
+    /// level, and a C type of `Foreign` that [`foreign_c_name`] spells
+    /// (`CInt`) is a leaf that spends none, as the C header counts them
+    /// (`cirkalang-lower`'s `spell`, which starts again at each struct). So
+    /// the header can spell every type this accepts.
     fn export_bad_fun_ptr(
         &self,
         ty: &Val,
@@ -6786,24 +6788,35 @@ impl<'r> Elab<'r> {
             "Foreign.CArray" if args.len() == 2 => {
                 self.export_bad_fun_ptr(&args[1].0, lvl, walk, depth + 1)
             }
-            _ => {
-                let field = self.wrapped_field(d, &args)?;
-                if !args.is_empty() {
-                    return self.export_bad_fun_ptr(&field, lvl, walk, depth + 1);
+            name => {
+                // A C type of `Foreign` (`CInt`) is a leaf: the header
+                // spells it at once (`int`), so it spends no level.
+                if name
+                    .strip_prefix("Foreign.")
+                    .is_some_and(|n| foreign_c_name(n).is_some())
+                {
+                    return None;
                 }
+                let field = self.wrapped_field(d, &args)?;
                 // A type that holds a pointer to itself (`data L { MkL (Ptr
-                // L); }`) is checked where it was first met. Only through a
-                // pointer: the header spells a pointer to a type nested too
-                // deep as `void *`, but not a function pointer.
+                // L); }`, `data Node a { MkNode (Ptr (Node a)); }`) is
+                // checked where it was first met: the same data type with
+                // the same arguments, after evaluation, again. Only through
+                // a pointer: the header spells the pointer at the repeat as
+                // `void *`, but not a function pointer. Polymorphic
+                // recursion (`data T a { MkT (Ptr (T (List a))); }`) never
+                // meets the same instance again; it reaches
+                // `EXPORT_TYPE_DEPTH` and is E1277, failing closed.
+                let key = self.ev().data_key(d, &args);
                 let cycle = walk
                     .stack
                     .iter()
-                    .position(|s| *s == Some(d))
+                    .position(|s| s.as_ref() == Some(&key))
                     .is_some_and(|i| walk.stack[i..].contains(&None));
                 if cycle {
                     return None;
                 }
-                walk.stack.push(Some(d));
+                walk.stack.push(Some(key));
                 let bad = self.export_bad_fun_ptr(&field, lvl, walk, depth + 1);
                 walk.stack.pop();
                 bad

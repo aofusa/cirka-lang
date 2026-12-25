@@ -887,10 +887,50 @@ pub struct Program {
 
 /// How deep the type of a parameter or the result of an exported function
 /// may nest (E1277, `check_exports`): one level for each function pointer,
-/// struct or union, pointer, array and type wrapping one value. The C
-/// header (`cirkalang-lower`, `header.rs`) spells the types of exports with
-/// the same limit, so it can spell every type the check accepts.
+/// struct or union, pointer, array and type wrapping one value. A C type
+/// of `Foreign` that [`foreign_c_name`] spells (`CInt`) is a leaf and
+/// spends no level. The C header (`cirkalang-lower`, `header.rs`) spells
+/// the types of exports with the same limit, counted the same way, so it
+/// can spell every type the check accepts.
 pub const EXPORT_TYPE_DEPTH: u32 = 16;
+
+/// An instantiated data type, compared after evaluation (`Ev::data_key`):
+/// the data type and its arguments in normal form.
+pub type DataKey = (GName, Vec<Term>);
+
+/// The level at which `Ev::data_key` reads back the arguments: above the
+/// level of any context, so the variables of distinct levels stay
+/// distinct, and low enough that binders inside cannot overflow it.
+pub const DATA_KEY_LVL: u32 = 1 << 20;
+
+/// The C spelling of a type of `Foreign` (by its name after `Foreign.`),
+/// of the size and signedness that lowering passes it with
+/// (`cirkalang-lower`'s `foreign_cty`). `CSSize` is `ptrdiff_t` (`ssize_t`
+/// is POSIX, not C), `CBool` is `uint8_t` (one byte, as C's `_Bool`, also
+/// in C++).
+///
+/// The one table for both users: the C header writes these names
+/// (`header.rs`), and the depth check of the types of exports (E1277,
+/// [`EXPORT_TYPE_DEPTH`]) treats these types as leaves, spending no level
+/// on them, as the header spells them at once.
+pub fn foreign_c_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "CChar" => "char",
+        "CUChar" => "unsigned char",
+        "CShort" => "short",
+        "CUShort" => "unsigned short",
+        "CInt" => "int",
+        "CUInt" => "unsigned int",
+        "CLong" => "long",
+        "CULong" => "unsigned long",
+        "CSize" => "size_t",
+        "CSSize" => "ptrdiff_t",
+        "CFloat" => "float",
+        "CDouble" => "double",
+        "CBool" => "uint8_t",
+        _ => return None,
+    })
+}
 
 /// A function exported to C (spec-v0.1.1.md §1).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1779,4 +1819,19 @@ pub fn print_program(p: &Program) -> String {
         }
     }
     s
+}
+
+#[cfg(test)]
+mod c_name_tests {
+    use super::*;
+
+    /// The C types of `Foreign` that the header spells at once, and that
+    /// the depth check of exports treats as leaves.
+    #[test]
+    fn foreign_c_names() {
+        assert_eq!(foreign_c_name("CInt"), Some("int"));
+        assert_eq!(foreign_c_name("CBool"), Some("uint8_t"));
+        assert_eq!(foreign_c_name("Ptr"), None);
+        assert_eq!(foreign_c_name("FunPtr"), None);
+    }
 }
