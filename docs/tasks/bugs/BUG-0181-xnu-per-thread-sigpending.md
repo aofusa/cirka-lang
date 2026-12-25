@@ -25,6 +25,12 @@ XNU は保留のシグナルをスレッドごとに持ち、`sigpending` は呼
   送信の報告の読みが同じシグナルの開始時の報告を消す。既定で無視するシグナルは見ている間だけ何もしないハンドラを入れる
   (`sys::fd_closing` で記述子を閉じるときに戻す)。テスト: `os::tests::{a_signal_sent_twice_is_read_once_and_again_after_the_read,
   a_signal_pending_at_the_start_then_sent_is_read_twice, a_watched_signal_ignored_by_default_stays_pending}`。
+- [x] round 2a-5 (ADR-276、追いのレビュー): 既定で無視するシグナルと SIGCONT は `SIG_DFL` で取る (SIGCHLD の `SIG_IGN` は
+  `P_NOCLDWAIT` を立て、間に終わった子が刈り取られた)。開始時の報告の読みも取る。何もしないハンドラで EINTR になる `sigwait` は
+  やり直す。`cirka_os_signal_action` は取りと同じ錠で変える。SIGUSR2 のテストは fork した子で、無視せずブロックして保留のまま読む。
+  テスト: `os::tests::{children_watched_through_sigchld_are_all_waited_for,
+  a_signal_pending_at_the_start_and_sent_again_is_taken_by_the_first_read, a_read_takes_a_signal_pending_on_another_thread,
+  signal_waits_go_on_while_a_handler_runs}`。
 
 ## メモ
 

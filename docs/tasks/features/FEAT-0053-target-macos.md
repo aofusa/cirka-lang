@@ -157,3 +157,16 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
   a_closed_standard_stream_is_not_inherited, signals_waited_for_and_read_from_a_descriptor}`、
   `evloop::tests::dev_null_is_refused_as_by_epoll`、`net::tests::datagrams_and_their_sender`、`sys::darwin_errno::tests`、
   実行テストの v006/libm_link (`.macos.stdout`) と aCHC の h4/extern_nullable。
+
+### 第 5 段 (2026-12-25、P2C-2 の 2a-5 回目): 追いのレビューのシグナルの指摘
+
+- 大: 取りの一時の `SIG_IGN` で、XNU が SIGCHLD の子を刈り取った (`P_NOCLDWAIT`)。既定で無視するシグナルと SIGCONT は `SIG_DFL` で取る
+  (ADR-276)。SIGCHLD の旗は元のまま。もう `SIG_IGN` のものは触らない。
+- 小: 開始時の `EVFILT_USER` の報告の読みも取る。SIGUSR2 のテストは fork した子で、ブロックして保留のまま読む (前は無視していて、
+  取りが試されていなかった)。別のスレッドに保留のものを読みが取るテストを加えた。
+- 小: 何もしないハンドラで EINTR になる待ち。`sigwait_one` をやり直すようにした (Darwin の `sigwait` は EINTR をシグナルなしの 0 にする)。
+  ほかの待ちは前からやり直していた。`cirka_os_signal_action` は取りと同じ錠で変える。Linux の道は変えていない。
+- Mac で見るテスト: `os::tests::{children_watched_through_sigchld_are_all_waited_for,
+  a_signal_pending_at_the_start_and_sent_again_is_taken_by_the_first_read, a_read_takes_a_signal_pending_on_another_thread,
+  signal_waits_go_on_while_a_handler_runs, signals_waited_for_and_read_from_a_descriptor,
+  a_signal_sent_twice_is_read_once_and_again_after_the_read, a_signal_pending_at_the_start_then_sent_is_read_twice}`。
