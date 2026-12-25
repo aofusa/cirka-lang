@@ -441,9 +441,14 @@ fn file_list_filter() {
         "docs/artifacts/z",
         "sp ace",
         "t/target/keep",
+        "target",
+        "_build",
+        "_remote",
+        "docs/artifacts",
+        "targetx",
     ]);
     assert_eq!(code, Some(0));
-    assert_eq!(out, "a.rs\n.env.sample\nsp ace\nt/target/keep\n");
+    assert_eq!(out, "a.rs\n.env.sample\nsp ace\nt/target/keep\ntargetx\n");
     for bad in [".env", "x/.env", ".env.local"] {
         let (code, _, err) = filter(&["a.rs", bad]);
         assert_eq!(code, Some(1), "{bad}");
@@ -1602,6 +1607,14 @@ fn remove_path_guard() {
         "x/target/y",
         "_remotex/y",
         "docs/artifactsx",
+        // Another tracked path than docs/artifacts/ (which is never sent), so sync sent it.
+        "Docs/Artifacts/x",
+        // `&` and parentheses are plain characters in a FOR variable of cmd.exe.
+        "a&b",
+        "x (1)&y.txt",
+        "console.txt",
+        "com10",
+        "x~1/y",
     ] {
         for side in ["mac", "win"] {
             assert_eq!(
@@ -1634,6 +1647,12 @@ fn remove_path_guard() {
         "_build/y",
         "docs/artifacts/x",
         ".git/config",
+        ".GIT/x",
+        "CON",
+        "nul.txt",
+        "a/Com1.c/x",
+        "lpt9",
+        "x/aux.tar.gz",
     ] {
         for side in ["mac", "win"] {
             let (code, why) = guard("rr_remove_path_problem", &[side, p]);
@@ -1812,8 +1831,12 @@ fn sync_refuses_a_bad_old_list() {
         "a//b",
         "./a",
         "a\\..\\b",
+        ".GIT/x",
+        "Target/x",
+        "CON",
+        "nul.txt",
     ];
-    let win_only = ["a:b", "a*b", "x.", "\u{e9}.txt"];
+    let win_only = ["a:b", "a*b", "x.", "a!b", "a%b", "a^b"];
     for side in ["mac", "win"] {
         let bad: Vec<&str> = if side == "win" {
             both.iter().chain(win_only.iter()).copied().collect()
@@ -1835,6 +1858,37 @@ fn sync_refuses_a_bad_old_list() {
             assert_eq!(names(&sb.calls()), ["ssh"], "{side} {p:?}");
             assert_eq!(sb.tree(), before, "{side} {p:?}");
             assert_eq!(sb.leftovers(), 0, "{side} {p:?}");
+        }
+    }
+}
+
+#[test]
+fn sync_keeps_non_ascii_names_and_short_names() {
+    // rr_removals compares case only for ASCII, and `~1` can be a Windows 8.3 short name of a file
+    // that is sent now: such old paths are never removed, only reported.
+    let kept = ["\u{e9}t\u{e9}.txt", "PROGRA~1/x", "x~1/y"];
+    assert_eq!(guard("rr_kept_reason", &[kept[0]]).0, Some(0));
+    assert_eq!(guard("rr_kept_reason", &[kept[2]]).0, Some(0));
+    for p in ["a.txt", "a~b", "~x", "a\tb"] {
+        assert_eq!(guard("rr_kept_reason", &[p]).0, Some(1), "{p:?}");
+    }
+    for side in ["mac", "win"] {
+        let sb = Sandbox::new(&format!("sync_kept_{side}"));
+        let mut extra = vec!["old/gone.rs"];
+        extra.extend(kept);
+        old_list(&sb, &extra);
+        let out = sb.run(&[side, "sync"]);
+        assert!(ok(&out), "{side}: {}", text(&out.stderr));
+        let so = text(&out.stdout);
+        assert!(so.contains("sync: removing 1 file(s)"), "{side}: {so}");
+        assert_eq!(so.matches("sync: kept ").count(), 3, "{side}: {so}");
+        assert!(so.contains("by hand"), "{side}: {so}");
+        let calls = sb.calls();
+        if side == "mac" {
+            assert_eq!(mac_removal(&sb, &calls).0, ["old/gone.rs"]);
+        } else {
+            assert_eq!(member(&sb, "_remote/sync-remove.lst"), "old\\gone.rs\r\n");
+            assert_eq!(member(&sb, "_remote/sync-parents.lst"), "old\r\n");
         }
     }
 }
@@ -1875,16 +1929,17 @@ fn the_private_rustup_is_downloaded_and_checked() {
         "R=\"$CARGO_HOME/bin/rustup\"",
         "if [ ! -x \"$R\" ]; then",
         "U=\"https://static.rust-lang.org/rustup/dist/$T/rustup-init\"",
-        "curl -q --proto '=https' --tlsv1.2 -fsSL -o _remote/rustup-init \"$U\"",
-        "curl -q --proto '=https' --tlsv1.2 -fsSL -o _remote/rustup-init.sha256 \"$U.sha256\"",
-        "WANT=\"$(awk 'NR == 1 { print $1 }' _remote/rustup-init.sha256)\"",
-        "GOT=\"$(shasum -a 256 _remote/rustup-init | awk '{ print $1 }')\"",
+        "curl -q --proto '=https' --tlsv1.2 -fsSL -o _remote/tmp/rustup-init \"$U\"",
+        "curl -q --proto '=https' --tlsv1.2 -fsSL -o _remote/tmp/rustup-init.sha256 \"$U.sha256\"",
+        "WANT=\"$(awk 'NR == 1 { print $1 }' _remote/tmp/rustup-init.sha256)\"",
+        "GOT=\"$(shasum -a 256 _remote/tmp/rustup-init | awk '{ print $1 }')\"",
         "if [ -z \"$WANT\" ] || [ \"$WANT\" != \"$GOT\" ]; then",
-        "rm -f _remote/rustup-init _remote/rustup-init.sha256",
+        "rm -f _remote/tmp/rustup-init _remote/tmp/rustup-init.sha256",
         "exit 1",
         "mkdir -p \"$CARGO_HOME/bin\"",
-        "mv -f _remote/rustup-init \"$R\"",
+        "mv -f _remote/tmp/rustup-init \"$R\"",
         "\"$R\" set auto-self-update disable",
+        "\"$R\" set profile minimal",
         "\"$R\" toolchain install",
         "if [ ! -x \"$TB/cargo\" ]; then echo \"toolchain: the install did not produce the cargo of $CH-$T\" >&2; exit 1; fi",
         "'cargo' 'build' '--workspace'; } 2>&1 | tee \"$L\"",
@@ -1916,22 +1971,27 @@ fn the_private_rustup_is_downloaded_and_checked() {
     let order = [
         "set \"CH=%~1\"",
         "set \"U=https://static.rust-lang.org/rustup/dist/%T%/rustup-init.exe\"",
+        "set \"D=_remote\\tmp\\rustup-init.exe\"",
         "set \"R=%CARGO_HOME%\\bin\\rustup.exe\"",
         "if exist \"%R%\" goto toolchain",
-        "curl.exe -q --proto =https --tlsv1.2 -fsSL -o \"_remote\\rustup-init.exe\" \"%U%\" || exit /b 1",
-        "curl.exe -q --proto =https --tlsv1.2 -fsSL -o \"_remote\\rustup-init.exe.sha256\" \"%U%.sha256\" || exit /b 1",
-        "for /f \"usebackq tokens=1\" %%h in (\"_remote\\rustup-init.exe.sha256\") do if not defined WANT set \"WANT=%%h\"",
-        "for /f \"usebackq delims=\" %%h in (`powershell -NoProfile -Command \"(Get-FileHash -Algorithm SHA256 -LiteralPath '_remote\\rustup-init.exe').Hash\"`) do set \"GOT=%%h\"",
+        "if not exist \"_remote\\tmp\\\" mkdir \"_remote\\tmp\"",
+        "curl.exe -q --proto =https --tlsv1.2 -fsSL -o \"%D%\" \"%U%\" || exit /b 1",
+        "curl.exe -q --proto =https --tlsv1.2 -fsSL -o \"%D%.sha256\" \"%U%.sha256\" || exit /b 1",
+        "certutil -hashfile \"%D%\" SHA256 >\"%D%.hash\" || goto badsum",
+        "for /f \"usebackq tokens=1\" %%h in (\"%D%.sha256\") do if not defined WANT set \"WANT=%%h\"",
+        "for /f \"usebackq skip=1 delims=\" %%h in (\"%D%.hash\") do if not defined GOT set \"GOT=%%h\"",
         "if not defined WANT goto badsum",
         "if not defined GOT goto badsum",
+        "set \"GOT=%GOT: =%\"",
         "if /i not \"%WANT%\"==\"%GOT%\" goto badsum",
-        "move /y \"_remote\\rustup-init.exe\" \"%R%\" >nul || exit /b 1",
+        "move /y \"%D%\" \"%R%\" >nul || exit /b 1",
         ":toolchain",
         "\"%R%\" set auto-self-update disable || exit /b 1",
+        "\"%R%\" set profile minimal || exit /b 1",
         "\"%R%\" toolchain install || exit /b 1",
         "exit /b 0",
         ":badsum",
-        "del /f /q \"_remote\\rustup-init.exe\" \"_remote\\rustup-init.exe.sha256\"",
+        "del /f /q \"%D%\" \"%D%.sha256\" \"%D%.hash\" 2>nul",
         "exit /b 1",
     ];
     let pos: Vec<usize> = order.iter().map(|&w| at(w)).collect();
@@ -1940,9 +2000,59 @@ fn the_private_rustup_is_downloaded_and_checked() {
         !batch.contains("--no-modify-path") && !batch.contains("rustup-init.exe -y"),
         "{batch}"
     );
+    // No PowerShell, whose start writes caches under %LOCALAPPDATA%.
+    assert!(
+        !batch.to_ascii_lowercase().contains("powershell"),
+        "{batch}"
+    );
     // The same text comes from the function, so the line of build and run calls what sync wrote.
     let (_, from_fn) = guard("rr_win_toolchain_cmd", &[]);
     assert_eq!(batch.replace('\r', ""), from_fn);
+}
+
+/// What the Windows batch file does with certutil's output, step by step (no cmd.exe here):
+/// `for /f "skip=1 delims="` takes the second non-empty line (a CR before the LF is dropped), the
+/// first one that is set wins, `%GOT: =%` removes every space, and `if /i` compares without case.
+fn certutil_hash(output: &str) -> Option<String> {
+    let got = output
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .filter(|l| !l.is_empty())
+        .nth(1)?;
+    Some(got.replace(' ', ""))
+}
+
+#[test]
+fn the_certutil_hash_is_read_in_any_language_and_spacing() {
+    let want = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    // Windows 10 and later: the hash without spaces, in lower case.
+    let new = format!(
+        "SHA256 hash of _remote\\tmp\\rustup-init.exe:\r\n{want}\r\nCertUtil: -hashfile command completed successfully.\r\n"
+    );
+    // Older Windows, in another language: a space between the bytes, in upper case.
+    let spaced: Vec<String> = want
+        .as_bytes()
+        .chunks(2)
+        .map(|c| String::from_utf8(c.to_vec()).unwrap().to_ascii_uppercase())
+        .collect();
+    let old = format!(
+        "SHA256-Hash von Datei _remote\\tmp\\rustup-init.exe:\r\n{}\r\nCertUtil: -hashfile-Befehl wurde erfolgreich ausgef\u{fc}hrt.\r\n",
+        spaced.join(" ")
+    );
+    for out in [new, old] {
+        let got = certutil_hash(&out).unwrap();
+        assert!(got.eq_ignore_ascii_case(want), "{got}: {out}");
+    }
+    assert!(certutil_hash("only one line\r\n").is_none());
+    // The batch file does exactly these steps.
+    let (_, batch) = guard("rr_win_toolchain_cmd", &[]);
+    for want in [
+        "for /f \"usebackq skip=1 delims=\" %%h in (\"%D%.hash\") do if not defined GOT set \"GOT=%%h\"\n",
+        "set \"GOT=%GOT: =%\"\n",
+        "if /i not \"%WANT%\"==\"%GOT%\" goto badsum\n",
+    ] {
+        assert!(batch.contains(want), "{want}: {batch}");
+    }
 }
 
 #[test]
