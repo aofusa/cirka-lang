@@ -6751,15 +6751,13 @@ impl<'r> Elab<'r> {
         let Val::Data(d, args) = self.whnf(ty) else {
             return None;
         };
-        if let Some(r) = self.prog.c_records.get(&d) {
+        if self.prog.c_records.contains_key(&d) {
             if walk.records.contains(&d) {
                 return None;
             }
             walk.records.push(d);
-            let names = r.fields.clone();
-            let tys = self.c_record_fields(d);
-            for ((name, fspan), t) in names.into_iter().zip(&tys) {
-                if let Some(mut bad) = self.export_bad_fun_ptr(t, 0, walk, depth + 1) {
+            for (name, fspan, t) in self.c_record_named_fields(d) {
+                if let Some(mut bad) = self.export_bad_fun_ptr(&t, 0, walk, depth + 1) {
                     bad.fields.insert(0, (d, name, fspan));
                     return Some(bad);
                 }
@@ -7005,7 +7003,7 @@ impl<'r> Elab<'r> {
             .collect();
         recs.sort_by_key(|(g, _)| g.0);
         for (g, r) in &recs {
-            let tys = self.c_record_fields(*g);
+            let fields = self.c_record_named_fields(*g);
             let sname = self.prog.short_name(*g).to_string();
             let before = self.diags.borrow().len();
             if r.fields.is_empty() {
@@ -7017,7 +7015,7 @@ impl<'r> Elab<'r> {
                         )),
                 );
             }
-            for ((fname, fsp), t) in r.fields.iter().zip(&tys) {
+            for (fname, fsp, t) in &fields {
                 let what = if r.union { "member" } else { "field" };
                 match self.c_value(t, 0) {
                     None => self.report(
@@ -7074,24 +7072,31 @@ impl<'r> Elab<'r> {
     /// The types of the fields of a struct (the constructor's arguments) or
     /// the members of a union (from `U.m : Ptr U -> Ptr M`).
     pub(crate) fn c_record_fields(&self, g: GName) -> Vec<Val> {
+        self.c_record_named_fields(g)
+            .into_iter()
+            .map(|(_, _, t)| t)
+            .collect()
+    }
+
+    /// The fields of a struct or the members of a union with their names
+    /// and places ([`Self::c_record_fields`]). Each name travels with its
+    /// type, so a union member whose type cannot be read, and is left
+    /// out, does not shift the names of those after it.
+    pub(crate) fn c_record_named_fields(&self, g: GName) -> Vec<(String, Span, Val)> {
         let Some(r) = self.prog.c_records.get(&g) else {
             return Vec::new();
         };
         if r.union {
-            return r
-                .members
-                .iter()
-                .filter_map(|m| {
-                    let ty = self.global_type(*m)?;
-                    let Val::Pi(_, _, _, _, clo) = self.whnf(&ty) else {
-                        return None;
-                    };
-                    match self.whnf(&self.ev().inst(&clo, Val::var(0))) {
-                        Val::Data(_, args) => args.first().map(|a| a.0.clone()),
-                        _ => None,
-                    }
-                })
-                .collect();
+            return pair_named(&r.fields, &r.members, |m| {
+                let ty = self.global_type(*m)?;
+                let Val::Pi(_, _, _, _, clo) = self.whnf(&ty) else {
+                    return None;
+                };
+                match self.whnf(&self.ev().inst(&clo, Val::var(0))) {
+                    Val::Data(_, args) => args.first().map(|a| a.0.clone()),
+                    _ => None,
+                }
+            });
         }
         let Global::Data { cons, .. } = self.prog.get(g) else {
             return Vec::new();
@@ -7106,7 +7111,11 @@ impl<'r> Elab<'r> {
             v = self.ev().inst(&clo, Val::var(l));
             l += 1;
         }
-        out
+        r.fields
+            .iter()
+            .zip(out)
+            .map(|((n, sp), t)| (n.clone(), *sp, t))
+            .collect()
     }
 
     /// Whether record `r` contains record `target` by value.

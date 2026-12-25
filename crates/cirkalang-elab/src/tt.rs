@@ -903,6 +903,23 @@ pub type DataKey = (GName, Vec<Term>);
 /// distinct, and low enough that binders inside cannot overflow it.
 pub const DATA_KEY_LVL: u32 = 1 << 20;
 
+/// The fields of a struct or union, each name and place paired with its
+/// item, keeping those that `f` reads a value from. The name travels with
+/// its item through the filter, so a field left out (a union member whose
+/// type cannot be read) never shifts the names of those after it onto the
+/// wrong values (BUG-0194).
+pub fn pair_named<T, V>(
+    names: &[(String, Span)],
+    items: &[T],
+    f: impl Fn(&T) -> Option<V>,
+) -> Vec<(String, Span, V)> {
+    names
+        .iter()
+        .zip(items)
+        .filter_map(|((n, sp), it)| Some((n.clone(), *sp, f(it)?)))
+        .collect()
+}
+
 /// The C spelling of a type of `Foreign` (by its name after `Foreign.`),
 /// of the size and signedness that lowering passes it with
 /// (`cirkalang-lower`'s `foreign_cty`). `CSSize` is `ptrdiff_t` (`ssize_t`
@@ -1824,6 +1841,18 @@ pub fn print_program(p: &Program) -> String {
 #[cfg(test)]
 mod c_name_tests {
     use super::*;
+
+    /// A field left out before another keeps the names with their values.
+    #[test]
+    fn pair_named_keeps_names_with_their_items() {
+        let names: Vec<(String, Span)> = ["a", "b", "c"]
+            .iter()
+            .map(|n| (n.to_string(), Span::DUMMY))
+            .collect();
+        let got = pair_named(&names, &[1, -2, 3], |x| (*x > 0).then_some(*x * 10));
+        let got: Vec<(&str, i32)> = got.iter().map(|(n, _, v)| (n.as_str(), *v)).collect();
+        assert_eq!(got, [("a", 10), ("c", 30)]);
+    }
 
     /// The C types of `Foreign` that the header spells at once, and that
     /// the depth check of exports treats as leaves.

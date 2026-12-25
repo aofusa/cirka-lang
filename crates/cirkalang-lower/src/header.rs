@@ -14,8 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 /// The keywords of C11 and C++20, the lower-case macros of the headers the
-/// header includes, and the standard type names it relies on: not used as
-/// names in the header.
+/// header includes (`offsetof`, and C23's `unreachable` of `<stddef.h>`),
+/// and the standard type names it relies on (`nullptr_t` of C23 and C++):
+/// not used as names in the header.
 const RESERVED_NAMES: &[&str] = &[
     "alignas",
     "alignof",
@@ -78,6 +79,7 @@ const RESERVED_NAMES: &[&str] = &[
     "not",
     "not_eq",
     "nullptr",
+    "nullptr_t",
     "offsetof",
     "operator",
     "or",
@@ -115,6 +117,7 @@ const RESERVED_NAMES: &[&str] = &[
     "uint8_t",
     "uintptr_t",
     "union",
+    "unreachable",
     "unsigned",
     "using",
     "virtual",
@@ -567,11 +570,11 @@ impl Lower<'_> {
         let Some(r) = self.p.c_records.get(&g) else {
             return (Vec::new(), Vec::new());
         };
-        let tys = self.c_record_field_tys(g, r);
+        let fields = self.c_record_named_field_tys(g, r);
         let tag = self.p.short_name(g).to_string();
         let mut lines = Vec::new();
         let mut by_value = Vec::new();
-        for ((name, fsp), ty) in r.fields.iter().zip(&tys) {
+        for (name, fsp, ty) in &fields {
             sp.at = *fsp;
             // `CArray n a`: the dimensions after the name.
             let mut dims = String::new();
@@ -826,8 +829,19 @@ mod tests {
             assert!(usable_name(ok), "{ok}");
         }
         for bad in [
-            "_x", "class", "int", "x'", "", "2x", "offsetof", "size_t", "uint8_t", "requires",
+            "_x",
+            "class",
+            "int",
+            "x'",
+            "",
+            "2x",
+            "offsetof",
+            "size_t",
+            "uint8_t",
+            "requires",
             "co_await",
+            "unreachable",
+            "nullptr_t",
         ] {
             assert!(!usable_name(bad), "{bad}");
         }
