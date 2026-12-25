@@ -1870,8 +1870,6 @@ fn remove_path_guard() {
         "x/target/y",
         "_remotex/y",
         "docs/artifactsx",
-        // Another tracked path than docs/artifacts/ (which is never sent), so sync sent it.
-        "Docs/Artifacts/x",
         // `&` and parentheses are plain characters in a FOR variable of cmd.exe.
         "a&b",
         "x (1)&y.txt",
@@ -1909,6 +1907,9 @@ fn remove_path_guard() {
         "Target/x",
         "_build/y",
         "docs/artifacts/x",
+        // Compared without case, like the others: on the hosts this is the generated directory.
+        "Docs/Artifacts/x",
+        "DOCS/ARTIFACTS/y/z",
         ".git/config",
         ".GIT/x",
         "CON",
@@ -2078,8 +2079,29 @@ fn sync_removes_what_the_previous_sync_copied() {
     assert_eq!(sb.leftovers(), 0);
 }
 
+/// The paths that the last sync of `side` removes, and the list that it keeps.
+fn removed_and_listed(sb: &Sandbox, side: &str) -> (Vec<String>, BTreeSet<String>) {
+    if side == "mac" {
+        mac_removal(sb, &sb.calls())
+    } else {
+        let removed = member(sb, "_remote/sync-remove.lst")
+            .lines()
+            .map(|l| l.replace('\\', "/"))
+            .collect();
+        let listed = member(sb, "_remote/synced.new")
+            .lines()
+            .map(str::to_string)
+            .collect();
+        (removed, listed)
+    }
+}
+
 #[test]
-fn sync_refuses_a_bad_old_list() {
+fn sync_keeps_a_bad_old_path_and_goes_on() {
+    // An old path that cannot be removed (not valid, or a name that Windows or cmd.exe reads
+    // another way) is reported and kept in the new list; the files around it are still copied and
+    // the normal ones removed. It never stops the sync, which would copy nothing until someone
+    // edits the list on the host.
     let both = [
         "../outside",
         "a/../../b",
@@ -2090,6 +2112,7 @@ fn sync_refuses_a_bad_old_list() {
         "target/debug/x",
         "_build/y",
         "docs/artifacts/z",
+        "Docs/Artifacts/z",
         ".git/config",
         "a//b",
         "./a",
@@ -2098,6 +2121,7 @@ fn sync_refuses_a_bad_old_list() {
         "Target/x",
         "CON",
         "nul.txt",
+        "aux.rs",
     ];
     let win_only = ["a:b", "a*b", "x.", "a!b", "a%b", "a^b"];
     for side in ["mac", "win"] {
@@ -2109,19 +2133,69 @@ fn sync_refuses_a_bad_old_list() {
         for p in bad {
             let sb = Sandbox::new(&format!("sync_bad_{side}"));
             old_list(&sb, &["old/fine.rs", p]);
-            let before = sb.tree();
             let out = sb.run(&[side, "sync"]);
-            assert_eq!(out.status.code(), Some(1), "{side} {p:?}");
-            let err = text(&out.stderr);
+            assert!(ok(&out), "{side} {p:?}: {}", text(&out.stderr));
+            let so = text(&out.stdout);
             assert!(
-                err.contains("refusing to remove anything"),
-                "{side} {p:?}: {err}"
+                so.contains("sync: removing 1 file(s)"),
+                "{side} {p:?}: {so}"
             );
-            // Only the list was read: nothing is copied and nothing is removed.
-            assert_eq!(names(&sb.calls()), ["ssh"], "{side} {p:?}");
-            assert_eq!(sb.tree(), before, "{side} {p:?}");
+            assert_eq!(so.matches("sync: kept ").count(), 1, "{side} {p:?}: {so}");
+            assert!(so.contains("sync: done"), "{side} {p:?}: {so}");
+            let (removed, listed) = removed_and_listed(&sb, side);
+            // Only the normal file goes; the bad one stays in the list and is reported again.
+            assert_eq!(removed, ["old/fine.rs"], "{side} {p:?}");
+            let mut want = tracked();
+            want.insert(p.to_string());
+            assert_eq!(listed, want, "{side} {p:?}");
             assert_eq!(sb.leftovers(), 0, "{side} {p:?}");
         }
+    }
+}
+
+#[test]
+fn names_that_the_other_side_made_do_not_stop_the_sync() {
+    // `aux.rs` is a device name on Windows, and `!` and `%` are read by cmd.exe: names that macOS
+    // can have. Windows keeps all three; macOS removes the last two (`aux.rs` is a device name
+    // for both guards).
+    let extra = ["old/gone.rs", "aux.rs", "a!b", "p%q"];
+    for (side, removed, kept) in [
+        ("win", vec!["old/gone.rs"], 3),
+        ("mac", vec!["old/gone.rs", "a!b", "p%q"], 1),
+    ] {
+        let sb = Sandbox::new(&format!("sync_other_side_{side}"));
+        old_list(&sb, &extra);
+        let out = sb.run(&[side, "sync"]);
+        assert!(ok(&out), "{side}: {}", text(&out.stderr));
+        let so = text(&out.stdout);
+        assert_eq!(so.matches("sync: kept ").count(), kept, "{side}: {so}");
+        let (got, listed) = removed_and_listed(&sb, side);
+        assert_eq!(got, removed, "{side}");
+        let mut want = tracked();
+        want.extend(
+            ["aux.rs", "a!b", "p%q"]
+                .map(String::from)
+                .into_iter()
+                .filter(|p| !removed.contains(&p.as_str())),
+        );
+        assert_eq!(listed, want, "{side}");
+        // The list that was sent is the old list of the next sync: it reports the kept paths
+        // again and removes nothing.
+        let sb2 = Sandbox::new(&format!("sync_other_side_again_{side}"));
+        let lines: Vec<String> = listed.iter().cloned().collect();
+        fs::write(sb2.fake.join("synced.lst"), lines.join("\n") + "\n").unwrap();
+        let out = sb2.run(&[side, "sync"]);
+        assert!(ok(&out), "{side}: {}", text(&out.stderr));
+        let so = text(&out.stdout);
+        assert_eq!(
+            so.matches("sync: kept ").count(),
+            kept,
+            "{side} again: {so}"
+        );
+        assert!(
+            so.contains("sync: no file of the previous sync is to be removed"),
+            "{side}: {so}"
+        );
     }
 }
 
@@ -2146,11 +2220,13 @@ fn sync_keeps_non_ascii_names_and_short_names() {
         assert!(so.contains("sync: removing 1 file(s)"), "{side}: {so}");
         assert_eq!(so.matches("sync: kept ").count(), 3, "{side}: {so}");
         assert!(so.contains("by hand"), "{side}: {so}");
-        let calls = sb.calls();
-        if side == "mac" {
-            assert_eq!(mac_removal(&sb, &calls).0, ["old/gone.rs"]);
-        } else {
-            assert_eq!(member(&sb, "_remote/sync-remove.lst"), "old\\gone.rs\r\n");
+        let (removed, listed) = removed_and_listed(&sb, side);
+        assert_eq!(removed, ["old/gone.rs"], "{side}");
+        // They stay in the new list, so the next sync reports them again.
+        let mut want = tracked();
+        want.extend(kept.iter().map(|k| k.to_string()));
+        assert_eq!(listed, want, "{side}");
+        if side == "win" {
             assert_eq!(member(&sb, "_remote/sync-parents.lst"), "old\r\n");
         }
     }

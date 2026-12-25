@@ -231,16 +231,17 @@ rr_existing_only() {
 # Prints why a path of the previous sync's list (_remote/synced.lst, read from the host) cannot be
 # removed there, and returns 1; returns 0 when it can. $1 is the side (mac|win). A path is removed
 # only when it is relative, has no empty, `.` or `..` component, no backslash and no control
-# character, does not start with `-`, is not under _remote/, target/, _build/ or .git/ (compared
-# without case: the file systems of both hosts ignore it) or docs/artifacts/ (what the agents
-# write here; `Docs/Artifacts/x` is another tracked path, which sync sends, so it may go), and has
+# character, does not start with `-`, is not under _remote/, target/, _build/, .git/ or
+# docs/artifacts/ (compared without case: the file systems of both hosts ignore it, so a tracked
+# `Docs/Artifacts/x` is the same file as the generated `docs/artifacts/x`), and has
 # no Windows device name as a component (CON, PRN, AUX, NUL, COM1-9, LPT1-9, with or without an
 # extension, in any case: such a name means the device there). For Windows it also
 # has none of `: * ? " < > |` (not names there) and none of `! % ^` (cmd.exe could expand them:
 # `%` at parse time, `!` and `^` under delayed expansion, which the batch file turns off anyway),
 # only ASCII, and no component that ends in a dot or a space. `&` and the parentheses are allowed:
 # the batch file reads each path into a FOR variable, which cmd.exe expands after it has parsed
-# the line, so they are plain characters there.
+# the line, so they are plain characters there. A path that fails here is not removed: sync keeps
+# it, reports it and leaves it in the new list (rr_sync_read_old).
 rr_remove_path_problem() {
   local side="$1" p="$2" rest comp stem
   if [ -z "$p" ]; then echo "is empty"; return 1; fi
@@ -256,7 +257,7 @@ rr_remove_path_problem() {
       return 1
       ;;
   esac
-  case "$p/" in
+  case "${p,,}/" in
     docs/artifacts/*) echo "is under docs/artifacts/"; return 1 ;;
   esac
   if [ "$side" = win ]; then
@@ -398,7 +399,8 @@ rr_ssh_cmd() {
 rr_cleanup() {
   [ -n "$RR_TMP" ] || return 0
   rm -f -- "$RR_TMP/all.lst" "$RR_TMP/filt.lst" "$RR_TMP/files.lst" "$RR_TMP/$RR_TAR" \
-    "$RR_TMP/old.lst" "$RR_TMP/gone.lst" "$RR_TMP/remove.lst" "$RR_TMP/parents.lst"
+    "$RR_TMP/old.lst" "$RR_TMP/gone.lst" "$RR_TMP/remove.lst" "$RR_TMP/parents.lst" \
+    "$RR_TMP/kept.lst"
   rm -rf -- "$RR_TMP/stage" "$RR_TMP/sync"
   rmdir -- "$RR_TMP" 2>/dev/null || true
 }
@@ -609,13 +611,18 @@ EOS
 }
 
 # Reads the list of the previous sync from the host, checks the old paths that are not sent now,
-# and writes them to $RR_TMP/remove.lst; sets RR_OLD (present|none|unknown) and RR_NREMOVE. The
-# same remote command makes the work directory. A dry run reads nothing (RR_OLD=unknown).
+# and writes those that may go to $RR_TMP/remove.lst; sets RR_OLD (present|none|unknown) and
+# RR_NREMOVE. An old path that is not to be removed (a name that rr_kept_reason or
+# rr_remove_path_problem refuses) is reported and written to $RR_TMP/kept.lst, which rr_sync
+# appends to the new list, so it is reported again next time and the sync goes on (a name such as
+# `aux.rs` from the other side must not stop every later sync). The same remote command makes the
+# work directory. A dry run reads nothing (RR_OLD=unknown).
 rr_sync_read_old() {
   local out p prob w="${RR_REL//\//\\}"
   RR_NREMOVE=0
   : >"$RR_TMP/remove.lst"
   : >"$RR_TMP/parents.lst"
+  : >"$RR_TMP/kept.lst"
   if [ "$RR_SIDE" = mac ]; then
     local script
     script="$(
@@ -651,17 +658,14 @@ rr_sync_read_old() {
   rr_removals "$RR_TMP/files.lst" "$RR_TMP/old.lst" >"$RR_TMP/gone.lst"
   local why
   while IFS= read -r p; do
-    if why="$(rr_kept_reason "$p")"; then
-      echo "sync: kept $(printf '%q' "$p") on $RR_SIDE: it $why. Remove it in the work directory by hand if it is stale"
+    if why="$(rr_kept_reason "$p")" || ! why="$(rr_remove_path_problem "$RR_SIDE" "$p")"; then
+      echo "sync: kept $(printf '%q' "$p") on $RR_SIDE: it $why. It stays in $RR_LOG_DIR/synced.lst; remove it in the work directory by hand if it is stale"
+      printf '%s\n' "$p" >>"$RR_TMP/kept.lst"
       continue
     fi
     printf '%s\n' "$p" >>"$RR_TMP/remove.lst"
-  done <"$RR_TMP/gone.lst"
-  while IFS= read -r p; do
-    prob="$(rr_remove_path_problem "$RR_SIDE" "$p")" \
-      || rr_die "sync: refusing to remove anything: a path in $RR_LOG_DIR/synced.lst on $RR_SIDE $prob ($(printf '%q' "$p")); nothing was copied. Remove that file in the work directory to start over (the next sync then removes nothing)"
     RR_NREMOVE=$((RR_NREMOVE + 1))
-  done <"$RR_TMP/remove.lst"
+  done <"$RR_TMP/gone.lst"
   # The parent directories, which Windows checks for links before it removes anything. They are
   # parts of paths that passed, so this only guards against a mistake here.
   rr_ancestors "$RR_TMP/remove.lst" >"$RR_TMP/parents.lst"
@@ -704,18 +708,20 @@ EOS
 }
 
 # Copies the tracked files, then removes those of the previous sync that are not sent now (files
-# only, each path checked by rr_remove_path_problem; nothing is removed when one fails), and keeps
-# the list of the files sent as _remote/synced.lst for the next sync (BUG-0178).
+# only, each path checked by rr_remove_path_problem; one that fails is kept and reported, and the
+# others still go), and keeps the list of the files sent, and of the paths kept, as
+# _remote/synced.lst for the next sync (BUG-0178).
 rr_sync() {
   rr_make_list
   echo "sync: $RR_COUNT tracked files -> $RR_SIDE"
   local stage="$RR_TMP/sync"
-  if [ "$RR_DRY" != 1 ]; then
-    mkdir -p "$stage/$RR_LOG_DIR"
-    tr '\0' '\n' <"$RR_TMP/files.lst" >"$stage/$RR_LOG_DIR/synced.new"
-  fi
   rr_sync_read_old
   rr_sync_report_old
+  if [ "$RR_DRY" != 1 ]; then
+    # The new list: what is sent now, then the old paths that were kept (not removed).
+    mkdir -p "$stage/$RR_LOG_DIR"
+    { tr '\0' '\n' <"$RR_TMP/files.lst"; cat "$RR_TMP/kept.lst"; } >"$stage/$RR_LOG_DIR/synced.new"
+  fi
   if [ "$RR_SIDE" = mac ]; then
     if [ "$RR_DRY" = 1 ]; then
       rr_show rsync -a --files-from=- --from0 -e "$RR_RSH" ./ "$RR_HOST:$RR_REL/"
