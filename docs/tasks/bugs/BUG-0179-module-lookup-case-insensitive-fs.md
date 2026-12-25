@@ -56,7 +56,7 @@ Linux では、主ファイル自身を別名で読み込むプログラムで�
   - `achc-rename` と `cirkalang-resolve` の単体テスト: 主ファイルの隣の `prelude.hs` / `linalg.cirka` が `Prelude` / `Linalg` を隠さない、`data/list.hs` は `Data.List` ではない、完全一致する手元のモジュールはライブラリより先。改名器と解決器の診断。
   - tests/achc/fail/compile/SelfImport.hs、tests/achc/modules/wrong_module_name/、tests/cirkalang/fail/resolve-v2/SelfImport.cirka。
 - [x] 設計書: 02-language-extensions.md §1 (aCHC の探索)、cirkalang/spec-v0.1.0.md §1.1、15-gpu-and-remote.md §3.2 に「どのファイルシステムでも大文字と小文字まで完全に一致」を書いた。
-- [ ] 共通の補助 (`cirka_diagnostics::exact_case`) の ADR (番号は主セッションが決める)。
+- [x] 共通の補助 (`cirka_diagnostics::exact_case`) の ADR: ADR-271。
 - [ ] Mac で tests/achc/run/h2/ と tests/cirkalang/run/v006/linalg*.cirka を確かめる (主セッション)。
 
 ## メモ
