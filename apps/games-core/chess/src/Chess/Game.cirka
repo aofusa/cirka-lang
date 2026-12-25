@@ -6,7 +6,7 @@ import Chess.Board;
 import Chess.Rules;
 import Chess.Search;
 
--- The position and the positions before each of the player's moves (the
+-- The position and the positions before each of the player's moves and each `go` (the
 -- latest first). `undo` goes back to the latest of them.
 data Game { MkGame Position (List Position); }
 
@@ -66,7 +66,8 @@ fn engineTurn(g : Game, depth : Int) -> Answer {
   }
 }
 
--- Goes back to the position before the latest move of the player, or `Nothing`.
+-- Goes back to the position before the player's latest move (with the computer's answer) or the
+-- latest `go`, or `Nothing`.
 fn undo(g : Game) -> Maybe Game {
   match historyOf g {
     Nil => Nothing;
