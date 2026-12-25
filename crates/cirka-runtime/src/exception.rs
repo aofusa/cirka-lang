@@ -391,6 +391,7 @@ unsafe fn call_on_stack(f: Hook, arg: Obj, top: usize) -> i64 {
     // which `f` preserves (the C calling convention, as every register
     // the block does not declare clobbered), and is restored before the
     // block ends; the call is aligned as the convention wants (`top`).
+    #[cfg(target_arch = "x86_64")]
     unsafe {
         core::arch::asm!(
             "mov r12, rsp",
@@ -402,6 +403,23 @@ unsafe fn call_on_stack(f: Hook, arg: Obj, top: usize) -> i64 {
             in("rdi") arg,
             out("r12") _,
             lateout("rax") r,
+            clobber_abi("C"),
+        );
+    }
+    // AArch64 (ADR-261): the old stack pointer in x20, callee-saved (x19
+    // is LLVM's own); the argument and the result in x0.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!(
+            "mov x20, sp",
+            "mov sp, {top}",
+            "blr {f}",
+            "mov sp, x20",
+            top = in(reg) top,
+            f = in(reg) f,
+            in("x0") arg,
+            out("x20") _,
+            lateout("x0") r,
             clobber_abi("C"),
         );
     }
@@ -729,7 +747,8 @@ pub unsafe extern "C" fn cirka_personality(
     }
 }
 
-#[cfg(test)]
+// Linux only until the macOS port covers what they use (FEAT-0053).
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::start::cirka_force;

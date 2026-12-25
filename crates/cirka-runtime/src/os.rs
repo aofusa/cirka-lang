@@ -19,9 +19,7 @@ const ENOMEM: i32 = 12;
 const EINVAL: i32 = 22;
 const EPIPE: i32 = 32;
 const ERANGE: i32 = 34;
-const SIGBUS: c_int = 7;
-const SIGSEGV: c_int = 11;
-const SIGPIPE: c_int = 13;
+use crate::sys::{SIGBUS, SIGPIPE, SIGSEGV};
 
 fn errno() -> i32 {
     crate::tls::errno()
@@ -217,10 +215,10 @@ pub unsafe extern "C" fn cirka_os_spawn(argv: Obj, flags: i64) -> i64 {
         sys::posix_spawnattr_init(&mut attr);
         // The child starts with no signal blocked, whatever this thread
         // blocks to receive signals (`cirka_os_signalfd`).
-        let empty = sys::sigset_t { bits: [0; 16] };
+        let empty = sys::sigset_t::EMPTY;
         sys::posix_spawnattr_setsigmask(&mut attr, &empty);
-        let mut pipe = sys::sigset_t { bits: [0; 16] };
-        pipe.bits[0] = 1 << (SIGPIPE - 1);
+        let mut pipe = sys::sigset_t::EMPTY;
+        pipe.add(SIGPIPE);
         sys::posix_spawnattr_setsigdefault(&mut attr, &pipe);
         sys::posix_spawnattr_setflags(
             &mut attr,
@@ -234,7 +232,7 @@ pub unsafe extern "C" fn cirka_os_spawn(argv: Obj, flags: i64) -> i64 {
             match (flags >> (2 * i)) & 3 {
                 PIPE => {
                     let mut fds = [-1 as c_int; 2];
-                    if sys::pipe2(fds.as_mut_ptr(), sys::O_CLOEXEC) < 0 {
+                    if sys::pipe_cloexec(fds.as_mut_ptr()) < 0 {
                         failed = errno();
                         break;
                     }
@@ -267,7 +265,14 @@ pub unsafe extern "C" fn cirka_os_spawn(argv: Obj, flags: i64) -> i64 {
         }
         let mut pid: c_int = 0;
         if failed == 0 {
-            failed = sys::posix_spawnp(&mut pid, buf.0, &fa, &attr, ptrs, sys::environ);
+            failed = sys::linux_errno(sys::posix_spawnp(
+                &mut pid,
+                buf.0,
+                &fa,
+                &attr,
+                ptrs,
+                sys::environ_ptr(),
+            ));
         }
         sys::posix_spawn_file_actions_destroy(&mut fa);
         sys::posix_spawnattr_destroy(&mut attr);
@@ -363,9 +368,9 @@ pub unsafe extern "C" fn cirka_os_communicate(inp: i64, out: i64, err: i64, inpu
                 nonblocking(fd);
             }
         }
-        let mut pipe = sys::sigset_t { bits: [0; 16] };
-        pipe.bits[0] = 1 << (SIGPIPE - 1);
-        let mut old = sys::sigset_t { bits: [0; 16] };
+        let mut pipe = sys::sigset_t::EMPTY;
+        pipe.add(SIGPIPE);
+        let mut old = sys::sigset_t::EMPTY;
         sys::pthread_sigmask(sys::SIG_BLOCK, &pipe, &mut old);
         let mut sent = 0usize;
         if fds[0] >= 0 && data.is_empty() {
@@ -423,7 +428,7 @@ pub unsafe extern "C" fn cirka_os_communicate(inp: i64, out: i64, err: i64, inpu
             tv_sec: 0,
             tv_nsec: 0,
         };
-        if old.bits[0] & (1 << (SIGPIPE - 1)) == 0 {
+        if !old.contains(SIGPIPE) {
             let mut info: sys::siginfo_t = core::mem::zeroed();
             while sys::sigtimedwait(&pipe, &mut info, &zero) == SIGPIPE {}
         }
@@ -443,8 +448,9 @@ pub unsafe extern "C" fn cirka_os_communicate(inp: i64, out: i64, err: i64, inpu
 /// without `SIGSEGV` and `SIGBUS`, which the runtime uses to report stack
 /// overflows.
 fn sigset(mask: i64) -> sys::sigset_t {
-    let mut s = sys::sigset_t { bits: [0; 16] };
-    s.bits[0] = (mask as u64) & !(1 << (SIGSEGV - 1)) & !(1 << (SIGBUS - 1));
+    let mut s = sys::sigset_t::from_mask(mask as u64);
+    s.remove(SIGSEGV);
+    s.remove(SIGBUS);
     s
 }
 
@@ -453,12 +459,19 @@ fn sigset(mask: i64) -> sys::sigset_t {
 /// returns the previous mask: threads of the runtime started meanwhile
 /// begin with these signals blocked (05-runtime.md §11.3).
 pub(crate) fn block_async_signals() -> sys::sigset_t {
-    let faults = [4, 5, 7, 8, 11, 31];
-    let mut s = sys::sigset_t { bits: [!0; 16] };
+    let faults = [
+        sys::SIGILL,
+        sys::SIGTRAP,
+        SIGBUS,
+        sys::SIGFPE,
+        SIGSEGV,
+        sys::SIGSYS,
+    ];
+    let mut s = sys::sigset_t::FULL;
     for f in faults {
-        s.bits[0] &= !(1u64 << (f - 1));
+        s.remove(f);
     }
-    let mut old = sys::sigset_t { bits: [0; 16] };
+    let mut old = sys::sigset_t::EMPTY;
     // SAFETY: valid sets.
     unsafe { sys::pthread_sigmask(sys::SIG_BLOCK, &s, &mut old) };
     old
@@ -478,12 +491,7 @@ pub extern "C" fn cirka_os_signal_action(sig: i64, action: i64) -> i64 {
     if sig == i64::from(SIGSEGV) || sig == i64::from(SIGBUS) || !(0..=1).contains(&action) {
         return -i64::from(EINVAL);
     }
-    let act = sys::sigaction_t {
-        sa_sigaction: action as usize,
-        sa_mask: [0; 16],
-        sa_flags: 0,
-        sa_restorer: 0,
-    };
+    let act = sys::sigaction_t::new(action as usize, 0);
     // SAFETY: a valid action (SIG_DFL or SIG_IGN).
     if unsafe { sys::sigaction(sig as c_int, &act, core::ptr::null_mut()) } < 0 {
         neg_errno()
@@ -960,7 +968,8 @@ pub extern "C" fn cirka_os_hostname() -> Obj {
 /// that stopped reading (dropped by `cirka_os_communicate`).
 const _: i32 = EPIPE;
 
-#[cfg(test)]
+// Linux only until the macOS port covers what they use (FEAT-0053).
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::io::bytes_of;

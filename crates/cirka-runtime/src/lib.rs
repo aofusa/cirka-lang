@@ -115,7 +115,10 @@ pub fn io_token() -> object::Obj {
 /// # Safety
 /// `p` must point to `len` readable bytes.
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_bytes_from")]
+#[cfg_attr(
+    target_os = "linux",
+    unsafe(link_section = ".text.hot.cirka_bytes_from")
+)]
 pub unsafe extern "C" fn cirka_bytes_from(p: *const u8, len: usize) -> object::Obj {
     // SAFETY: guaranteed by the caller.
     unsafe { bytes_from(p, len) }

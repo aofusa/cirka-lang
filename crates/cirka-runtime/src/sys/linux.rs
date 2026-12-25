@@ -1,8 +1,9 @@
-//! Minimal libc bindings (the runtime depends only on libc).
+//! The platform layer on x86-64 Linux with glibc (05-runtime.md §14):
+//! glibc's constants and structure layouts, the functions only Linux has,
+//! the raw system calls of the I/O path, and the portable functions of
+//! `sys` (`mod.rs`) in their Linux form.
 
-#![allow(non_camel_case_types)]
-
-use core::ffi::{c_char, c_int, c_long, c_uint, c_void};
+use core::ffi::{c_char, c_int, c_uint, c_void};
 
 pub type size_t = usize;
 pub type ssize_t = isize;
@@ -173,85 +174,10 @@ pub struct siginfo_t {
 }
 
 unsafe extern "C" {
-    pub fn malloc(size: size_t) -> *mut c_void;
-    pub fn calloc(n: size_t, size: size_t) -> *mut c_void;
-    pub fn free(p: *mut c_void);
-    pub fn mmap(
-        addr: *mut c_void,
-        len: size_t,
-        prot: c_int,
-        flags: c_int,
-        fd: c_int,
-        off: c_long,
-    ) -> *mut c_void;
-    pub fn madvise(addr: *mut c_void, len: size_t, advice: c_int) -> c_int;
-    pub fn mprotect(addr: *mut c_void, len: size_t, prot: c_int) -> c_int;
-    pub fn open(path: *const c_char, flags: c_int, ...) -> c_int;
-    pub fn close(fd: c_int) -> c_int;
-    pub fn unlink(path: *const c_char) -> c_int;
     pub fn __errno_location() -> *mut c_int;
-    pub fn getenv(name: *const c_char) -> *const c_char;
-    pub fn isatty(fd: c_int) -> c_int;
-    pub fn clock_gettime(clock: c_int, ts: *mut timespec) -> c_int;
     pub fn getrandom(buf: *mut c_void, n: size_t, flags: c_uint) -> ssize_t;
-    pub fn _exit(code: c_int) -> !;
-    pub fn abort() -> !;
-    pub fn memset(p: *mut c_void, c: c_int, n: size_t) -> *mut c_void;
-    pub fn pthread_attr_init(a: *mut pthread_attr_t) -> c_int;
-    pub fn pthread_attr_setstacksize(a: *mut pthread_attr_t, size: size_t) -> c_int;
-    pub fn pthread_attr_setguardsize(a: *mut pthread_attr_t, size: size_t) -> c_int;
-    pub fn pthread_create(
-        t: *mut pthread_t,
-        a: *const pthread_attr_t,
-        f: extern "C" fn(*mut c_void) -> *mut c_void,
-        arg: *mut c_void,
-    ) -> c_int;
-    pub fn pthread_join(t: pthread_t, ret: *mut *mut c_void) -> c_int;
-    pub fn pthread_attr_setdetachstate(a: *mut pthread_attr_t, state: c_int) -> c_int;
-    pub fn pthread_attr_destroy(a: *mut pthread_attr_t) -> c_int;
-    pub fn pthread_mutex_init(m: *mut pthread_mutex_t, attr: *const c_void) -> c_int;
-    pub fn pthread_mutex_destroy(m: *mut pthread_mutex_t) -> c_int;
-    pub fn pthread_mutex_lock(m: *mut pthread_mutex_t) -> c_int;
-    pub fn pthread_mutex_unlock(m: *mut pthread_mutex_t) -> c_int;
-    pub fn pthread_mutex_trylock(m: *mut pthread_mutex_t) -> c_int;
-    pub fn pthread_cond_init(c: *mut pthread_cond_t, attr: *const c_void) -> c_int;
-    pub fn pthread_cond_destroy(c: *mut pthread_cond_t) -> c_int;
-    pub fn pthread_cond_wait(c: *mut pthread_cond_t, m: *mut pthread_mutex_t) -> c_int;
-    pub fn pthread_cond_broadcast(c: *mut pthread_cond_t) -> c_int;
-    pub fn sched_yield() -> c_int;
-    pub fn sysconf(name: c_int) -> c_long;
-    pub fn realloc(p: *mut c_void, size: size_t) -> *mut c_void;
-    pub fn sigaltstack(ss: *const stack_t, old: *mut stack_t) -> c_int;
-    pub fn sigaction(sig: c_int, act: *const sigaction_t, old: *mut sigaction_t) -> c_int;
-    pub fn pthread_cond_signal(c: *mut pthread_cond_t) -> c_int;
     pub fn epoll_create1(flags: c_int) -> c_int;
     pub fn eventfd(init: u32, flags: c_int) -> c_int;
-    pub fn socket(domain: c_int, ty: c_int, proto: c_int) -> c_int;
-    pub fn setsockopt(fd: c_int, level: c_int, name: c_int, val: *const c_void, len: u32) -> c_int;
-    pub fn getsockopt(
-        fd: c_int,
-        level: c_int,
-        name: c_int,
-        val: *mut c_void,
-        len: *mut u32,
-    ) -> c_int;
-    pub fn bind(fd: c_int, addr: *const sockaddr_storage, len: u32) -> c_int;
-    pub fn listen(fd: c_int, backlog: c_int) -> c_int;
-    pub fn connect(fd: c_int, addr: *const sockaddr_storage, len: u32) -> c_int;
-    pub fn getsockname(fd: c_int, addr: *mut sockaddr_storage, len: *mut u32) -> c_int;
-    pub fn shutdown(fd: c_int, how: c_int) -> c_int;
-    pub fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
-    pub fn getrlimit(res: c_int, rl: *mut rlimit) -> c_int;
-    pub fn setrlimit(res: c_int, rl: *const rlimit) -> c_int;
-    pub fn inet_pton(af: c_int, src: *const c_char, dst: *mut c_void) -> c_int;
-    pub fn inet_ntop(af: c_int, src: *const c_void, dst: *mut c_char, size: u32) -> *const c_char;
-    pub fn getaddrinfo(
-        node: *const c_char,
-        service: *const c_char,
-        hints: *const addrinfo,
-        res: *mut *mut addrinfo,
-    ) -> c_int;
-    pub fn freeaddrinfo(res: *mut addrinfo);
 }
 
 // ---- the I/O system calls of descriptors (FEAT-1007, 05-runtime.md §10.3) ----
@@ -577,89 +503,166 @@ const _: () = {
 unsafe extern "C" {
     pub static environ: *const *const c_char;
     pub fn pipe2(fds: *mut c_int, flags: c_int) -> c_int;
-    pub fn posix_spawnp(
-        pid: *mut c_int,
-        file: *const c_char,
-        actions: *const posix_spawn_file_actions_t,
-        attr: *const posix_spawnattr_t,
-        argv: *const *const c_char,
-        envp: *const *const c_char,
-    ) -> c_int;
-    pub fn posix_spawn_file_actions_init(a: *mut posix_spawn_file_actions_t) -> c_int;
-    pub fn posix_spawn_file_actions_destroy(a: *mut posix_spawn_file_actions_t) -> c_int;
-    pub fn posix_spawn_file_actions_adddup2(
-        a: *mut posix_spawn_file_actions_t,
-        fd: c_int,
-        newfd: c_int,
-    ) -> c_int;
-    pub fn posix_spawn_file_actions_addopen(
-        a: *mut posix_spawn_file_actions_t,
-        fd: c_int,
-        path: *const c_char,
-        flags: c_int,
-        mode: u32,
-    ) -> c_int;
-    pub fn posix_spawnattr_init(a: *mut posix_spawnattr_t) -> c_int;
-    pub fn posix_spawnattr_destroy(a: *mut posix_spawnattr_t) -> c_int;
-    pub fn posix_spawnattr_setflags(a: *mut posix_spawnattr_t, flags: i16) -> c_int;
-    pub fn posix_spawnattr_setsigmask(a: *mut posix_spawnattr_t, set: *const sigset_t) -> c_int;
-    pub fn posix_spawnattr_setsigdefault(a: *mut posix_spawnattr_t, set: *const sigset_t) -> c_int;
-    pub fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
-    pub fn kill(pid: c_int, sig: c_int) -> c_int;
-    pub fn raise(sig: c_int) -> c_int;
-    pub fn pthread_sigmask(how: c_int, set: *const sigset_t, old: *mut sigset_t) -> c_int;
     pub fn sigtimedwait(
         set: *const sigset_t,
         info: *mut siginfo_t,
         timeout: *const timespec,
     ) -> c_int;
     pub fn signalfd(fd: c_int, mask: *const sigset_t, flags: c_int) -> c_int;
-    pub fn munmap(addr: *mut c_void, len: size_t) -> c_int;
     pub fn fstat(fd: c_int, st: *mut stat_t) -> c_int;
     pub fn stat(path: *const c_char, st: *mut stat_t) -> c_int;
     pub fn lstat(path: *const c_char, st: *mut stat_t) -> c_int;
     pub fn opendir(path: *const c_char) -> *mut c_void;
     pub fn readdir(dir: *mut c_void) -> *mut dirent;
-    pub fn closedir(dir: *mut c_void) -> c_int;
-    pub fn mkdir(path: *const c_char, mode: u32) -> c_int;
-    pub fn rmdir(path: *const c_char) -> c_int;
-    pub fn rename(from: *const c_char, to: *const c_char) -> c_int;
-    pub fn getcwd(buf: *mut c_char, size: size_t) -> *mut c_char;
-    pub fn chdir(path: *const c_char) -> c_int;
-    pub fn gethostname(name: *mut c_char, len: size_t) -> c_int;
     pub fn poll(fds: *mut pollfd, n: u64, timeout: c_int) -> c_int;
 }
 
-/// Reads an environment variable as a byte slice (without the NUL).
-pub fn env(name: &core::ffi::CStr) -> Option<&'static [u8]> {
-    // SAFETY: getenv returns NULL or a NUL-terminated string that lives as
-    // long as the environment is not modified (the runtime never modifies it).
-    unsafe {
-        let p = getenv(name.as_ptr());
-        if p.is_null() {
-            return None;
-        }
-        Some(core::ffi::CStr::from_ptr(p).to_bytes())
+// ---- the portable surface of `sys` in its Linux form (mod.rs) ----
+
+pub const O_WRONLY: c_int = 1;
+pub const O_CREAT: c_int = 0o100;
+pub const O_TRUNC: c_int = 0o1000;
+pub const O_APPEND: c_int = 0o2000;
+pub const CLOCK_REALTIME: c_int = 0;
+pub const CLOCK_MONOTONIC: c_int = 1;
+pub const MSG_NOSIGNAL: c_int = 0x4000;
+pub const MSG_PEEK: c_int = 2;
+pub const MSG_DONTWAIT: c_int = 0x40;
+pub const SIGILL: c_int = 4;
+pub const SIGTRAP: c_int = 5;
+pub const SIGFPE: c_int = 8;
+pub const SIGPIPE: c_int = 13;
+pub const SIGSYS: c_int = 31;
+
+/// The type of `sa_family` in the socket addresses.
+pub type sa_family_t = u16;
+
+impl sigset_t {
+    /// No signal.
+    pub const EMPTY: sigset_t = sigset_t { bits: [0; 16] };
+    /// Every signal.
+    pub const FULL: sigset_t = sigset_t { bits: [!0; 16] };
+
+    /// The signals of `mask`: bit `s - 1` for the signal `s`, 1 to 64.
+    pub fn from_mask(mask: u64) -> sigset_t {
+        let mut s = sigset_t::EMPTY;
+        s.bits[0] = mask;
+        s
+    }
+
+    /// Adds the signal `sig` (1 to 64).
+    pub fn add(&mut self, sig: c_int) {
+        self.bits[0] |= 1 << (sig - 1);
+    }
+
+    /// Removes the signal `sig` (1 to 64).
+    pub fn remove(&mut self, sig: c_int) {
+        self.bits[0] &= !(1u64 << (sig - 1));
+    }
+
+    /// Whether the set holds the signal `sig` (1 to 64).
+    pub fn contains(&self, sig: c_int) -> bool {
+        self.bits[0] & (1 << (sig - 1)) != 0
     }
 }
 
-/// Parses sizes such as `512M`, `64k`, `1G` or plain bytes.
-pub fn parse_size(s: &[u8]) -> Option<usize> {
-    let (digits, mult) = match s.last()? {
-        b'k' | b'K' => (&s[..s.len() - 1], 1usize << 10),
-        b'm' | b'M' => (&s[..s.len() - 1], 1 << 20),
-        b'g' | b'G' => (&s[..s.len() - 1], 1 << 30),
-        _ => (s, 1),
-    };
-    if digits.is_empty() {
-        return None;
-    }
-    let mut n: usize = 0;
-    for &d in digits {
-        if !d.is_ascii_digit() {
-            return None;
+impl sigaction_t {
+    /// The action `handler` (an address, or `SIG_DFL` 0 / `SIG_IGN` 1)
+    /// with `flags` and an empty mask.
+    pub fn new(handler: usize, flags: c_int) -> sigaction_t {
+        sigaction_t {
+            sa_sigaction: handler,
+            sa_mask: [0; 16],
+            sa_flags: flags,
+            sa_restorer: 0,
         }
-        n = n.checked_mul(10)?.checked_add((d - b'0') as usize)?;
     }
-    n.checked_mul(mult)
+}
+
+/// The address of the calling thread's `errno`.
+#[inline(always)]
+pub fn errno_location() -> *mut c_int {
+    // SAFETY: always valid in a thread of the process.
+    unsafe { __errno_location() }
+}
+
+/// The error number `e` of the OS in the numbering the runtime and the
+/// programs use, Linux's (ADR-259): the same on Linux.
+#[inline(always)]
+pub const fn linux_errno(e: c_int) -> c_int {
+    e
+}
+
+/// The inverse of [`linux_errno`].
+#[inline(always)]
+pub const fn os_errno(e: c_int) -> c_int {
+    e
+}
+
+/// Fills `n` bytes at `buf` from the kernel's generator: the number of
+/// bytes written, or `-1` with `errno` (`getrandom`).
+///
+/// # Safety
+/// `buf` must be writable for `n` bytes.
+pub unsafe fn random_bytes(buf: *mut c_void, n: size_t) -> ssize_t {
+    // SAFETY: forwarded.
+    unsafe { getrandom(buf, n, 0) }
+}
+
+/// A pipe whose two ends are close-on-exec (`pipe2`): 0, or `-1` with
+/// `errno`.
+///
+/// # Safety
+/// `fds` must be writable for two descriptors.
+pub unsafe fn pipe_cloexec(fds: *mut c_int) -> c_int {
+    // SAFETY: forwarded.
+    unsafe { pipe2(fds, O_CLOEXEC) }
+}
+
+/// A non-blocking, close-on-exec socket: the descriptor, or `-1` with
+/// `errno`.
+///
+/// # Safety
+/// A plain system call.
+pub unsafe fn socket_nonblock(domain: c_int, ty: c_int, proto: c_int) -> c_int {
+    // SAFETY: forwarded.
+    unsafe { super::socket(domain, ty | SOCK_NONBLOCK | SOCK_CLOEXEC, proto) }
+}
+
+/// Accepts a connection as a non-blocking, close-on-exec socket, without
+/// its address: the descriptor, or `-1` with `errno`.
+///
+/// # Safety
+/// A plain system call.
+pub unsafe fn accept_nonblock(fd: c_int) -> c_int {
+    // SAFETY: forwarded; no address is returned.
+    unsafe {
+        accept4(
+            fd,
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            SOCK_NONBLOCK | SOCK_CLOEXEC,
+        )
+    }
+}
+
+/// Asks for transparent huge pages on a range (`madvise`).
+///
+/// # Safety
+/// The range must be mapped and owned by the caller.
+pub unsafe fn advise_hugepage(p: *mut c_void, len: size_t) {
+    // SAFETY: forwarded; the advice changes no contents.
+    unsafe { super::madvise(p, len, MADV_HUGEPAGE) };
+}
+
+/// The environment of the process (`environ`).
+pub fn environ_ptr() -> *const *const c_char {
+    // SAFETY: the C library's variable, read once.
+    unsafe { environ }
+}
+
+/// The size of a thread's stack as `pthread_attr_setstacksize` takes it:
+/// any size on glibc.
+pub const fn stack_size(size: usize) -> usize {
+    size
 }

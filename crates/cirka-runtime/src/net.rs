@@ -21,7 +21,7 @@ const EBADF: i32 = 9;
 const EAGAIN: i32 = 11;
 const EINVAL: i64 = 22;
 const EINPROGRESS: i32 = 115;
-const MSG_NOSIGNAL: c_int = 0x4000;
+use crate::sys::MSG_NOSIGNAL;
 
 /// The most bytes one `cirka_sock_recv` / `cirka_sock_recvfrom` reads
 /// (a datagram is at most 65507 bytes).
@@ -71,7 +71,7 @@ unsafe fn sockaddr(host: Obj, port: i64) -> Result<(sys::sockaddr_storage, u32),
         let mut sa: sys::sockaddr_storage = core::mem::zeroed();
         if io::bytes_of(host).is_empty() {
             let a = &mut sa as *mut _ as *mut sys::sockaddr_in;
-            (*a).sin_family = sys::AF_INET as u16;
+            (*a).sin_family = sys::AF_INET as sys::sa_family_t;
             (*a).sin_port = (port as u16).to_be();
             return Ok((sa, size_of::<sys::sockaddr_in>() as u32));
         }
@@ -80,7 +80,7 @@ unsafe fn sockaddr(host: Obj, port: i64) -> Result<(sys::sockaddr_storage, u32),
         };
         let a4 = &mut sa as *mut _ as *mut sys::sockaddr_in;
         if sys::inet_pton(sys::AF_INET, h, (*a4).sin_addr.as_mut_ptr() as *mut c_void) == 1 {
-            (*a4).sin_family = sys::AF_INET as u16;
+            (*a4).sin_family = sys::AF_INET as sys::sa_family_t;
             (*a4).sin_port = (port as u16).to_be();
             return Ok((sa, size_of::<sys::sockaddr_in>() as u32));
         }
@@ -91,7 +91,7 @@ unsafe fn sockaddr(host: Obj, port: i64) -> Result<(sys::sockaddr_storage, u32),
             (*a6).sin6_addr.as_mut_ptr() as *mut c_void,
         ) == 1
         {
-            (*a6).sin6_family = sys::AF_INET6 as u16;
+            (*a6).sin6_family = sys::AF_INET6 as sys::sa_family_t;
             (*a6).sin6_port = (port as u16).to_be();
             return Ok((sa, size_of::<sys::sockaddr_in6>() as u32));
         }
@@ -107,13 +107,7 @@ fn tcp_socket(sa: &sys::sockaddr_storage) -> Result<c_int, i64> {
 /// A new non-blocking, close-on-exec socket of the address's family.
 fn new_socket(sa: &sys::sockaddr_storage, ty: c_int) -> Result<c_int, i64> {
     // SAFETY: plain system call.
-    let fd = unsafe {
-        sys::socket(
-            c_int::from(sa.family),
-            ty | sys::SOCK_NONBLOCK | sys::SOCK_CLOEXEC,
-            0,
-        )
-    };
+    let fd = unsafe { sys::socket_nonblock(c_int::from(sa.family), ty, 0) };
     if fd < 0 { Err(neg_errno()) } else { Ok(fd) }
 }
 
@@ -173,14 +167,7 @@ pub unsafe extern "C" fn cirka_net_listen(host: Obj, port: i64, backlog: i64) ->
 pub extern "C" fn cirka_net_accept(fd: i64) -> i64 {
     loop {
         // SAFETY: plain system call; no address is returned.
-        let c = unsafe {
-            sys::accept4(
-                fd as c_int,
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-                sys::SOCK_NONBLOCK | sys::SOCK_CLOEXEC,
-            )
-        };
+        let c = unsafe { sys::accept_nonblock(fd as c_int) };
         if c >= 0 {
             return i64::from(c);
         }
@@ -239,7 +226,11 @@ pub extern "C" fn cirka_net_connect_result(fd: i64) -> i64 {
             &mut len,
         )
     };
-    if r < 0 { neg_errno() } else { -i64::from(err) }
+    if r < 0 {
+        neg_errno()
+    } else {
+        -i64::from(sys::linux_errno(err))
+    }
 }
 
 /// The local port of a socket, or `-errno`.
@@ -362,7 +353,7 @@ pub unsafe extern "C" fn cirka_fd_write_from(fd: i64, data: Obj, off: i64) -> i6
 /// # Safety
 /// `data` must be a live BYTES object (borrowed).
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_net_send")]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".text.hot.cirka_net_send"))]
 pub unsafe extern "C" fn cirka_net_send(fd: i64, data: Obj, off: i64) -> i64 {
     // SAFETY: `data` is live; the range is checked.
     unsafe {
@@ -688,7 +679,10 @@ unsafe fn read_failed(s: *mut Slot, r: isize) -> Option<Obj> {
 /// # Safety
 /// `h` must be a live descriptor object.
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_sock_recv")]
+#[cfg_attr(
+    target_os = "linux",
+    unsafe(link_section = ".text.hot.cirka_sock_recv")
+)]
 pub unsafe extern "C" fn cirka_sock_recv(h: Obj, max: i64) -> Obj {
     // SAFETY: guaranteed by the caller.
     let (fd, ident) = unsafe { handle_ident(h) };
@@ -705,7 +699,10 @@ pub unsafe extern "C" fn cirka_sock_recv(h: Obj, max: i64) -> Obj {
 /// `h` must be a live descriptor object, `data` a live BYTES object
 /// (both borrowed).
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_sock_send")]
+#[cfg_attr(
+    target_os = "linux",
+    unsafe(link_section = ".text.hot.cirka_sock_send")
+)]
 pub unsafe extern "C" fn cirka_sock_send(h: Obj, data: Obj, off: i64) -> i64 {
     // SAFETY: guaranteed by the caller.
     unsafe {
@@ -777,7 +774,10 @@ unsafe fn send_failed(fd: i64, ident: u32, data: Obj, off: i64, sent: bool) -> i
 /// # Safety
 /// `h` must be a live descriptor object.
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_sock_accept")]
+#[cfg_attr(
+    target_os = "linux",
+    unsafe(link_section = ".text.hot.cirka_sock_accept")
+)]
 pub unsafe extern "C" fn cirka_sock_accept(h: Obj) -> i64 {
     // SAFETY: guaranteed by the caller.
     let (fd, ident) = unsafe { handle_ident(h) };
@@ -932,7 +932,8 @@ pub extern "C" fn cirka_net_peer_port() -> i64 {
     }
 }
 
-#[cfg(test)]
+// Linux only until the macOS port covers what they use (FEAT-0053).
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::evloop::*;
@@ -1321,8 +1322,7 @@ mod tests {
     /// it, and only that empty result sets `errno`. The edge of the data
     /// wakes the next watch, whose receive gets it (FEAT-1016).
     extern "C" fn known_empty(t: Obj) -> Obj {
-        const MSG_PEEK: c_int = 2;
-        const MSG_DONTWAIT: c_int = 0x40;
+        use crate::sys::{MSG_DONTWAIT, MSG_PEEK};
         // SAFETY: the descriptor object outlives the loop; strings and
         // closures are released; a valid buffer for the peek.
         unsafe {

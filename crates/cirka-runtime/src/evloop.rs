@@ -270,8 +270,8 @@ pub(crate) fn now_ns() -> u64 {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    // SAFETY: valid out pointer; CLOCK_MONOTONIC = 1.
-    unsafe { sys::clock_gettime(1, &mut ts) };
+    // SAFETY: valid out pointer.
+    unsafe { sys::clock_gettime(sys::CLOCK_MONOTONIC, &mut ts) };
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
 
@@ -1224,7 +1224,7 @@ unsafe fn dispatch(l: *mut Loop, ev: sys::epoll_event) {
 /// # Safety
 /// `o` must be a live loop of this thread.
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_loop_run")]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".text.hot.cirka_loop_run"))]
 pub unsafe extern "C" fn cirka_loop_run(o: Obj) -> i64 {
     // SAFETY: the loop's own state, on its thread; the caller's reference
     // keeps the loop alive while callbacks run.
@@ -1413,7 +1413,10 @@ pub unsafe extern "C" fn cirka_async_run(cb: Obj) -> i64 {
 /// # Safety
 /// `h` must be a live descriptor object, `cb` a live IO action.
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_async_watch")]
+#[cfg_attr(
+    target_os = "linux",
+    unsafe(link_section = ".text.hot.cirka_async_watch")
+)]
 pub unsafe extern "C" fn cirka_async_watch(h: Obj, events: i64, ms: i64, cb: Obj) -> i64 {
     // SAFETY: the running loop's state, on its thread (`watch_fast` takes
     // no closed handle: its slot test fails for a negative `fd`).
@@ -1462,7 +1465,10 @@ unsafe fn async_watch_slow(
 /// hang-up (with the events watched for), 8 timeout, `-errno` when a
 /// watch could not be set up; 0 for a timer.
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_async_events")]
+#[cfg_attr(
+    target_os = "linux",
+    unsafe(link_section = ".text.hot.cirka_async_events")
+)]
 pub extern "C" fn cirka_async_events() -> i64 {
     // SAFETY: the running loop's state, on its thread.
     unsafe { (*current()).events }
@@ -1724,7 +1730,8 @@ pub(crate) fn stop_pool() {
     }
 }
 
-#[cfg(test)]
+// Linux only until the macOS port covers what they use (FEAT-0053).
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     //! Callbacks are test "closures" (see `thread::cirka_call_1`): they
     //! find their state in statics, under the test lock.

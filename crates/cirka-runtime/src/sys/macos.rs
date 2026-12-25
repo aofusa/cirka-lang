@@ -1,0 +1,720 @@
+//! The platform layer on macOS, x86-64 and arm64, with libSystem
+//! (05-runtime.md §14, ADR-258): its constants and structure layouts, the
+//! functions only it has, and the portable functions of `sys` (`mod.rs`)
+//! in their macOS form. Both architectures are LP64 and share every value
+//! below. The values come from the SDK's headers, named at each group
+//! (xnu `bsd/sys/*.h`, Libc and libpthread headers).
+//!
+//! What macOS does not have, and the runtime has not ported yet (the event
+//! loop's epoll and eventfd, signalfd: FEAT-0053), keeps its Linux name
+//! here so that the rest of the runtime compiles, and ends the program
+//! with "... is not supported on macOS yet" ([`super::unsupported`]).
+
+use core::ffi::{c_char, c_int, c_uint, c_void};
+
+pub type size_t = usize;
+pub type ssize_t = isize;
+/// `pthread_t` is a pointer (`struct _opaque_pthread_t *`): the runtime
+/// only stores and passes it.
+pub type pthread_t = u64;
+/// `sa_family_t` (`sys/_types/_sa_family_t.h`): one byte, after `sa_len`.
+pub type sa_family_t = u8;
+/// `mode_t` (`sys/_types/_mode_t.h`).
+pub type mode_t = u16;
+
+// ---- sys/mman.h ----
+pub const PROT_NONE: c_int = 0;
+pub const PROT_READ: c_int = 1;
+pub const PROT_WRITE: c_int = 2;
+pub const MAP_PRIVATE: c_int = 0x0002;
+pub const MAP_ANONYMOUS: c_int = 0x1000;
+/// Accepted and ignored by xnu: address space is never reserved.
+pub const MAP_NORESERVE: c_int = 0x0040;
+pub const MAP_FAILED: *mut c_void = !0usize as *mut c_void;
+
+// ---- sys/signal.h ----
+pub const SIGILL: c_int = 4;
+pub const SIGTRAP: c_int = 5;
+pub const SIGFPE: c_int = 8;
+pub const SIGBUS: c_int = 10;
+pub const SIGSEGV: c_int = 11;
+pub const SIGSYS: c_int = 12;
+pub const SIGPIPE: c_int = 13;
+pub const SA_ONSTACK: c_int = 0x0001;
+pub const SA_SIGINFO: c_int = 0x0040;
+pub const SS_DISABLE: c_int = 0x0004;
+pub const SIG_BLOCK: c_int = 1;
+pub const SIG_UNBLOCK: c_int = 2;
+pub const SIG_SETMASK: c_int = 3;
+
+// ---- pthread/pthread.h, unistd.h, time.h ----
+pub const PTHREAD_CREATE_DETACHED: c_int = 2;
+pub const SC_NPROCESSORS_ONLN: c_int = 58;
+pub const CLOCK_REALTIME: c_int = 0;
+pub const CLOCK_MONOTONIC: c_int = 6;
+
+/// `pthread_attr_t` (`sys/_pthread/_pthread_types.h`, LP64: 8 + 56 bytes).
+#[repr(C)]
+pub struct pthread_attr_t {
+    _sig: i64,
+    _opaque: [u8; 56],
+}
+
+/// `pthread_mutex_t` (LP64: 8 + 56 bytes). Not all zero when
+/// initialized: `PTHREAD_MUTEX_INITIALIZER` holds its signature.
+#[repr(C)]
+pub struct pthread_mutex_t {
+    _sig: i64,
+    _opaque: [u8; 56],
+}
+
+impl pthread_mutex_t {
+    /// `PTHREAD_MUTEX_INITIALIZER` (`_PTHREAD_MUTEX_SIG_init`).
+    pub const INIT: pthread_mutex_t = pthread_mutex_t {
+        _sig: 0x32AA_ABA7,
+        _opaque: [0; 56],
+    };
+}
+
+/// `pthread_cond_t` (LP64: 8 + 40 bytes).
+#[repr(C)]
+pub struct pthread_cond_t {
+    _sig: i64,
+    _opaque: [u8; 40],
+}
+
+impl pthread_cond_t {
+    /// `PTHREAD_COND_INITIALIZER` (`_PTHREAD_COND_SIG_init`).
+    pub const INIT: pthread_cond_t = pthread_cond_t {
+        _sig: 0x3CB0_B1BB,
+        _opaque: [0; 40],
+    };
+}
+
+/// `stack_t` (`sys/_types/_sigaltstack.h`): the size before the flags.
+#[repr(C)]
+pub struct stack_t {
+    pub ss_sp: *mut c_void,
+    pub ss_size: size_t,
+    pub ss_flags: c_int,
+}
+
+/// `sigset_t` (`sys/_types/_sigset_t.h`): 32 bits, signal `s` is bit
+/// `s - 1`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct sigset_t {
+    pub bits: u32,
+}
+
+/// `struct sigaction` of the C library (`sys/signal.h`): the handler, the
+/// mask, the flags (16 bytes; the kernel's `__sigaction` with its
+/// trampoline is libSystem's business).
+#[repr(C)]
+pub struct sigaction_t {
+    pub sa_sigaction: usize,
+    pub sa_mask: sigset_t,
+    pub sa_flags: c_int,
+}
+
+#[repr(C)]
+pub struct timespec {
+    pub tv_sec: i64,
+    pub tv_nsec: i64,
+}
+
+/// `siginfo_t` (`sys/signal.h`, 104 bytes): `si_addr` at offset 24.
+#[repr(C)]
+pub struct siginfo_t {
+    pub si_signo: c_int,
+    pub si_errno: c_int,
+    pub si_code: c_int,
+    pub si_pid: i32,
+    pub si_uid: u32,
+    pub si_status: c_int,
+    pub si_addr: *mut c_void,
+    _value: usize,
+    _band: i64,
+    _pad: [u64; 7],
+}
+
+// ---- sys/socket.h, netinet/in.h, netinet/tcp.h, sys/resource.h, fcntl.h ----
+pub const AF_INET: c_int = 2;
+pub const AF_INET6: c_int = 30;
+pub const SOCK_STREAM: c_int = 1;
+pub const SOCK_DGRAM: c_int = 2;
+pub const SOL_SOCKET: c_int = 0xffff;
+pub const SO_REUSEADDR: c_int = 0x0004;
+pub const SO_REUSEPORT: c_int = 0x0200;
+pub const SO_ERROR: c_int = 0x1007;
+/// No `SIGPIPE` on a write to a closed socket (in place of Linux's
+/// `MSG_NOSIGNAL`, set on every socket the runtime makes).
+pub const SO_NOSIGPIPE: c_int = 0x1022;
+/// No such flag: [`SO_NOSIGPIPE`] is set on the socket instead.
+pub const MSG_NOSIGNAL: c_int = 0;
+pub const MSG_PEEK: c_int = 0x2;
+pub const MSG_DONTWAIT: c_int = 0x80;
+pub const IPPROTO_TCP: c_int = 6;
+pub const TCP_NODELAY: c_int = 0x01;
+pub const F_GETFD: c_int = 1;
+pub const F_SETFD: c_int = 2;
+pub const F_GETFL: c_int = 3;
+pub const F_SETFL: c_int = 4;
+pub const FD_CLOEXEC: c_int = 1;
+pub const O_RDONLY: c_int = 0x0000;
+pub const O_WRONLY: c_int = 0x0001;
+pub const O_RDWR: c_int = 0x0002;
+pub const O_NONBLOCK: c_int = 0x0004;
+pub const O_APPEND: c_int = 0x0008;
+pub const O_CREAT: c_int = 0x0200;
+pub const O_TRUNC: c_int = 0x0400;
+pub const O_CLOEXEC: c_int = 0x0100_0000;
+pub const RLIMIT_NOFILE: c_int = 8;
+
+/// `struct sockaddr_storage` (128 bytes): the length byte, the family
+/// byte, then the rest.
+#[repr(C, align(8))]
+pub struct sockaddr_storage {
+    pub len: u8,
+    pub family: sa_family_t,
+    pub data: [u8; 126],
+}
+
+#[repr(C)]
+pub struct sockaddr_in {
+    pub sin_len: u8,
+    pub sin_family: sa_family_t,
+    /// Network byte order.
+    pub sin_port: u16,
+    pub sin_addr: [u8; 4],
+    pub sin_zero: [u8; 8],
+}
+
+#[repr(C)]
+pub struct sockaddr_in6 {
+    pub sin6_len: u8,
+    pub sin6_family: sa_family_t,
+    /// Network byte order.
+    pub sin6_port: u16,
+    pub sin6_flowinfo: u32,
+    pub sin6_addr: [u8; 16],
+    pub sin6_scope_id: u32,
+}
+
+#[repr(C)]
+pub struct rlimit {
+    pub rlim_cur: u64,
+    pub rlim_max: u64,
+}
+
+/// `struct addrinfo` (`netdb.h`): on BSD the canonical name comes before
+/// the address.
+#[repr(C)]
+pub struct addrinfo {
+    pub ai_flags: c_int,
+    pub ai_family: c_int,
+    pub ai_socktype: c_int,
+    pub ai_protocol: c_int,
+    pub ai_addrlen: u32,
+    pub ai_canonname: *mut c_char,
+    pub ai_addr: *mut sockaddr_storage,
+    pub ai_next: *mut addrinfo,
+}
+
+// ---- processes, signals, files (sys/wait.h, spawn.h, poll.h, sys/stat.h) ----
+pub const WNOHANG: c_int = 1;
+pub const POSIX_SPAWN_SETSIGDEF: i16 = 0x04;
+pub const POSIX_SPAWN_SETSIGMASK: i16 = 0x08;
+pub const POLLIN: i16 = 0x001;
+pub const POLLOUT: i16 = 0x004;
+pub const POLLERR: i16 = 0x008;
+pub const POLLHUP: i16 = 0x010;
+pub const S_IFMT: mode_t = 0o170000;
+pub const S_IFREG: mode_t = 0o100000;
+pub const S_IFDIR: mode_t = 0o040000;
+pub const S_IFLNK: mode_t = 0o120000;
+
+/// `posix_spawn_file_actions_t` is a pointer that `_init` allocates.
+#[repr(C)]
+pub struct posix_spawn_file_actions_t {
+    _p: *mut c_void,
+}
+
+/// `posix_spawnattr_t` is a pointer that `_init` allocates.
+#[repr(C)]
+pub struct posix_spawnattr_t {
+    _p: *mut c_void,
+}
+
+/// `struct stat` with 64-bit inodes (`sys/stat.h`,
+/// `__DARWIN_STRUCT_STAT64`, 144 bytes). The time fields keep the names
+/// of Linux's (`st_mtime`, `st_mtime_nsec`): a `timespec` is two words.
+#[repr(C)]
+pub struct stat_t {
+    pub st_dev: i32,
+    pub st_mode: mode_t,
+    pub st_nlink: u16,
+    pub st_ino: u64,
+    pub st_uid: u32,
+    pub st_gid: u32,
+    pub st_rdev: i32,
+    _pad0: i32,
+    pub st_atime: i64,
+    pub st_atime_nsec: i64,
+    pub st_mtime: i64,
+    pub st_mtime_nsec: i64,
+    pub st_ctime: i64,
+    pub st_ctime_nsec: i64,
+    pub st_birthtime: i64,
+    pub st_birthtime_nsec: i64,
+    pub st_size: i64,
+    pub st_blocks: i64,
+    pub st_blksize: i32,
+    pub st_flags: u32,
+    pub st_gen: u32,
+    _lspare: i32,
+    _qspare: [i64; 2],
+}
+
+/// `struct dirent` with 64-bit inodes (`sys/dirent.h`,
+/// `__DARWIN_STRUCT_DIRENTRY`: the name starts at byte 21).
+#[repr(C)]
+pub struct dirent {
+    pub d_ino: u64,
+    pub d_seekoff: u64,
+    pub d_reclen: u16,
+    pub d_namlen: u16,
+    pub d_type: u8,
+    pub d_name: [c_char; 1024],
+}
+
+#[repr(C)]
+pub struct pollfd {
+    pub fd: c_int,
+    pub events: i16,
+    pub revents: i16,
+}
+
+// The sizes and the offsets the C library depends on (BUG-0025).
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(size_of::<pthread_attr_t>() == 64);
+    assert!(size_of::<pthread_mutex_t>() == 64);
+    assert!(size_of::<pthread_cond_t>() == 48);
+    assert!(size_of::<stack_t>() == 24);
+    assert!(size_of::<sigaction_t>() == 16);
+    assert!(size_of::<sigset_t>() == 4);
+    assert!(size_of::<timespec>() == 16);
+    assert!(size_of::<siginfo_t>() == 104);
+    assert!(offset_of!(siginfo_t, si_addr) == 24);
+    assert!(size_of::<sockaddr_storage>() == 128);
+    assert!(size_of::<sockaddr_in>() == 16);
+    assert!(size_of::<sockaddr_in6>() == 28);
+    assert!(size_of::<rlimit>() == 16);
+    assert!(size_of::<addrinfo>() == 48);
+    assert!(offset_of!(addrinfo, ai_canonname) == 24);
+    assert!(offset_of!(addrinfo, ai_addr) == 32);
+    assert!(size_of::<posix_spawn_file_actions_t>() == 8);
+    assert!(size_of::<posix_spawnattr_t>() == 8);
+    assert!(size_of::<stat_t>() == 144);
+    assert!(offset_of!(stat_t, st_ino) == 8);
+    assert!(offset_of!(stat_t, st_mtime) == 48);
+    assert!(offset_of!(stat_t, st_size) == 96);
+    assert!(size_of::<dirent>() == 1048);
+    assert!(offset_of!(dirent, d_name) == 21);
+    assert!(size_of::<pollfd>() == 8);
+};
+
+unsafe extern "C" {
+    fn __error() -> *mut c_int;
+    fn getentropy(buf: *mut c_void, n: size_t) -> c_int;
+    fn _NSGetEnviron() -> *mut *const *const c_char;
+    fn pipe(fds: *mut c_int) -> c_int;
+    fn accept(fd: c_int, addr: *mut sockaddr_storage, len: *mut u32) -> c_int;
+    fn sigpending(set: *mut sigset_t) -> c_int;
+    fn sigwait(set: *const sigset_t, sig: *mut c_int) -> c_int;
+    pub fn read(fd: c_int, buf: *mut c_void, n: size_t) -> ssize_t;
+    pub fn write(fd: c_int, buf: *const c_void, n: size_t) -> ssize_t;
+    pub fn send(fd: c_int, buf: *const c_void, n: size_t, flags: c_int) -> ssize_t;
+    pub fn sendto(
+        fd: c_int,
+        buf: *const c_void,
+        n: size_t,
+        flags: c_int,
+        addr: *const sockaddr_storage,
+        len: u32,
+    ) -> ssize_t;
+    pub fn recvfrom(
+        fd: c_int,
+        buf: *mut c_void,
+        n: size_t,
+        flags: c_int,
+        addr: *mut sockaddr_storage,
+        len: *mut u32,
+    ) -> ssize_t;
+    pub fn poll(fds: *mut pollfd, n: c_uint, timeout: c_int) -> c_int;
+}
+
+// The functions of `struct stat` and `struct dirent`: on x86-64 the
+// 64-bit inode variants have their own symbols (`$INODE64`), on arm64
+// they are the only ones.
+#[cfg(target_arch = "x86_64")]
+unsafe extern "C" {
+    #[link_name = "fstat$INODE64"]
+    pub fn fstat(fd: c_int, st: *mut stat_t) -> c_int;
+    #[link_name = "stat$INODE64"]
+    pub fn stat(path: *const c_char, st: *mut stat_t) -> c_int;
+    #[link_name = "lstat$INODE64"]
+    pub fn lstat(path: *const c_char, st: *mut stat_t) -> c_int;
+    #[link_name = "opendir$INODE64"]
+    pub fn opendir(path: *const c_char) -> *mut c_void;
+    #[link_name = "readdir$INODE64"]
+    pub fn readdir(dir: *mut c_void) -> *mut dirent;
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+unsafe extern "C" {
+    pub fn fstat(fd: c_int, st: *mut stat_t) -> c_int;
+    pub fn stat(path: *const c_char, st: *mut stat_t) -> c_int;
+    pub fn lstat(path: *const c_char, st: *mut stat_t) -> c_int;
+    pub fn opendir(path: *const c_char) -> *mut c_void;
+    pub fn readdir(dir: *mut c_void) -> *mut dirent;
+}
+
+// ---- the portable surface of `sys` in its macOS form (mod.rs) ----
+
+impl sigset_t {
+    /// No signal.
+    pub const EMPTY: sigset_t = sigset_t { bits: 0 };
+    /// Every signal.
+    pub const FULL: sigset_t = sigset_t { bits: !0 };
+
+    /// The signals of `mask`: bit `s - 1` for the signal `s` (macOS has
+    /// signals 1 to 31; the higher bits are dropped).
+    pub fn from_mask(mask: u64) -> sigset_t {
+        sigset_t { bits: mask as u32 }
+    }
+
+    /// Adds the signal `sig` (1 to 31).
+    pub fn add(&mut self, sig: c_int) {
+        self.bits |= 1 << (sig - 1);
+    }
+
+    /// Removes the signal `sig` (1 to 31).
+    pub fn remove(&mut self, sig: c_int) {
+        self.bits &= !(1u32 << (sig - 1));
+    }
+
+    /// Whether the set holds the signal `sig` (1 to 31).
+    pub fn contains(&self, sig: c_int) -> bool {
+        self.bits & (1 << (sig - 1)) != 0
+    }
+}
+
+impl sigaction_t {
+    /// The action `handler` (an address, or `SIG_DFL` 0 / `SIG_IGN` 1)
+    /// with `flags` and an empty mask.
+    pub fn new(handler: usize, flags: c_int) -> sigaction_t {
+        sigaction_t {
+            sa_sigaction: handler,
+            sa_mask: sigset_t::EMPTY,
+            sa_flags: flags,
+        }
+    }
+}
+
+/// The address of the calling thread's `errno` (`__error`).
+#[inline(always)]
+pub fn errno_location() -> *mut c_int {
+    // SAFETY: always valid in a thread of the process.
+    unsafe { __error() }
+}
+
+/// Linux's error numbers of macOS's 36 to 106 (`sys/errno.h` of xnu and
+/// `asm-generic/errno*.h` of Linux); 0 where Linux has no such error.
+const MAC_TO_LINUX: [u8; 71] = [
+    115, 114, 88, 89, 90, 91, 92, 93, 94, 95, // 36 EINPROGRESS .. 45 ENOTSUP
+    96, 97, 98, 99, 100, 101, 102, 103, 104, 105, // 46 EPFNOSUPPORT .. 55 ENOBUFS
+    106, 107, 108, 109, 110, 111, 40, 36, 112, 113, // 56 EISCONN .. 65 EHOSTUNREACH
+    39, 0, 87, 122, 116, 66, 0, 0, 0, 0, // 66 ENOTEMPTY .. 75 EPROGMISMATCH
+    0, 37, 38, 0, 0, 0, 0, 0, 75, 0, // 76 EPROCUNAVAIL .. 85 EBADEXEC
+    0, 0, 0, 125, 43, 42, 84, 61, 74, 72, // 86 EBADARCH .. 95 EMULTIHOP
+    61, 67, 63, 60, 71, 62, 95, 0, 131, 130, // 96 ENODATA .. 105 EOWNERDEAD
+    0,   // 106 EQFULL
+];
+
+/// Where a macOS error number without a Linux one goes: above Linux's.
+const UNMAPPED: c_int = 1000;
+
+/// The error number `e` of macOS in the numbering the runtime and the
+/// programs use, Linux's (ADR-259): 1 to 34 are the same but 11, which
+/// swaps with 35 (`EDEADLK`, `EAGAIN`); 36 to 106 by the table; an error
+/// Linux does not have becomes `1000 + e`.
+#[inline]
+pub const fn linux_errno(e: c_int) -> c_int {
+    match e {
+        11 => 35,
+        35 => 11,
+        36..=106 => match MAC_TO_LINUX[(e - 36) as usize] {
+            0 => UNMAPPED + e,
+            l => l as c_int,
+        },
+        _ => e,
+    }
+}
+
+/// The inverse of [`linux_errno`]: a Linux error number as macOS's.
+pub const fn os_errno(e: c_int) -> c_int {
+    match e {
+        11 => 35,
+        35 => 11,
+        1..=34 => e,
+        _ if e > UNMAPPED => e - UNMAPPED,
+        _ => {
+            let mut i = 0;
+            while i < MAC_TO_LINUX.len() {
+                if MAC_TO_LINUX[i] as c_int == e {
+                    return 36 + i as c_int;
+                }
+                i += 1;
+            }
+            e
+        }
+    }
+}
+
+/// Fills `n` bytes at `buf` from the kernel's generator (`getentropy`,
+/// at most 256 bytes a call): `n`, or `-1` with `errno`.
+///
+/// # Safety
+/// `buf` must be writable for `n` bytes.
+pub unsafe fn random_bytes(buf: *mut c_void, n: size_t) -> ssize_t {
+    let mut done = 0;
+    while done < n {
+        let k = (n - done).min(256);
+        // SAFETY: inside the caller's buffer.
+        if unsafe { getentropy((buf as *mut u8).add(done) as *mut c_void, k) } != 0 {
+            return -1;
+        }
+        done += k;
+    }
+    n as ssize_t
+}
+
+/// Makes `fd` close-on-exec and, with `nonblock`, non-blocking: 0, or
+/// `-1` with `errno`.
+///
+/// # Safety
+/// A plain system call on the caller's descriptor.
+unsafe fn set_flags(fd: c_int, nonblock: bool) -> c_int {
+    // SAFETY: fcntl on the caller's descriptor.
+    unsafe {
+        if super::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 {
+            return -1;
+        }
+        if nonblock {
+            let fl = super::fcntl(fd, F_GETFL);
+            if fl < 0 || super::fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0 {
+                return -1;
+            }
+        }
+    }
+    0
+}
+
+/// A pipe whose two ends are close-on-exec (`pipe`, then `fcntl`: macOS
+/// has no `pipe2`). The runtime starts processes with `posix_spawn`, so
+/// no `fork` runs between the two calls in another thread of the runtime.
+///
+/// # Safety
+/// `fds` must be writable for two descriptors.
+pub unsafe fn pipe_cloexec(fds: *mut c_int) -> c_int {
+    // SAFETY: forwarded; the two new descriptors are ours.
+    unsafe {
+        if pipe(fds) < 0 {
+            return -1;
+        }
+        if set_flags(*fds, false) < 0 || set_flags(*fds.add(1), false) < 0 {
+            let e = *errno_location();
+            super::close(*fds);
+            super::close(*fds.add(1));
+            *errno_location() = e;
+            return -1;
+        }
+    }
+    0
+}
+
+/// Sets up a new socket as Linux's `SOCK_NONBLOCK | SOCK_CLOEXEC` and
+/// `MSG_NOSIGNAL` would: the descriptor, or `-1` with `errno` (and the
+/// descriptor closed).
+///
+/// # Safety
+/// `fd` must be a new socket of the caller's.
+unsafe fn setup_socket(fd: c_int) -> c_int {
+    if fd < 0 {
+        return fd;
+    }
+    let one: c_int = 1;
+    // SAFETY: calls on the caller's new socket.
+    unsafe {
+        if set_flags(fd, true) < 0
+            || super::setsockopt(
+                fd,
+                SOL_SOCKET,
+                SO_NOSIGPIPE,
+                &one as *const c_int as *const c_void,
+                4,
+            ) < 0
+        {
+            let e = *errno_location();
+            super::close(fd);
+            *errno_location() = e;
+            return -1;
+        }
+    }
+    fd
+}
+
+/// A non-blocking, close-on-exec socket without `SIGPIPE`: the
+/// descriptor, or `-1` with `errno`.
+///
+/// # Safety
+/// A plain system call.
+pub unsafe fn socket_nonblock(domain: c_int, ty: c_int, proto: c_int) -> c_int {
+    // SAFETY: forwarded.
+    unsafe { setup_socket(super::socket(domain, ty, proto)) }
+}
+
+/// Accepts a connection as a non-blocking, close-on-exec socket without
+/// `SIGPIPE`, without its address: the descriptor, or `-1` with `errno`.
+///
+/// # Safety
+/// A plain system call.
+pub unsafe fn accept_nonblock(fd: c_int) -> c_int {
+    // SAFETY: forwarded; no address is returned.
+    unsafe { setup_socket(accept(fd, core::ptr::null_mut(), core::ptr::null_mut())) }
+}
+
+/// Transparent huge pages: nothing to ask for on macOS.
+///
+/// # Safety
+/// None (the range is not touched).
+pub unsafe fn advise_hugepage(_p: *mut c_void, _len: size_t) {}
+
+/// The environment of the process (`_NSGetEnviron`).
+pub fn environ_ptr() -> *const *const c_char {
+    // SAFETY: libSystem's pointer to `environ`, always valid.
+    unsafe { *_NSGetEnviron() }
+}
+
+/// The size of a thread's stack as `pthread_attr_setstacksize` takes it:
+/// a multiple of the page size (16 KiB on arm64), else the call fails.
+pub const fn stack_size(size: usize) -> usize {
+    (size + 0x3fff) & !0x3fff
+}
+
+/// `sigtimedwait` for what the runtime asks of it, from `sigpending` and
+/// `sigwait` (macOS has no `sigtimedwait`): with a zero timeout, takes a
+/// pending signal of `set` or fails with `EAGAIN`; with none, waits. A
+/// wait with a time limit is not supported yet. `info` gets the number.
+///
+/// # Safety
+/// Valid pointers; the signals of `set` blocked in the calling thread.
+pub unsafe fn sigtimedwait(
+    set: *const sigset_t,
+    info: *mut siginfo_t,
+    timeout: *const timespec,
+) -> c_int {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        if !timeout.is_null() {
+            if (*timeout).tv_sec != 0 || (*timeout).tv_nsec != 0 {
+                super::unsupported("waiting for a signal with a time limit");
+            }
+            let mut pending = sigset_t::EMPTY;
+            if sigpending(&mut pending) < 0 {
+                return -1;
+            }
+            if pending.bits & (*set).bits == 0 {
+                *errno_location() = 35; // EAGAIN
+                return -1;
+            }
+        }
+        let mut sig: c_int = 0;
+        let r = sigwait(set, &mut sig);
+        if r != 0 {
+            *errno_location() = r;
+            return -1;
+        }
+        if !info.is_null() {
+            (*info).si_signo = sig;
+        }
+        sig
+    }
+}
+
+// ---- the Linux calls not ported yet (FEAT-0053): clear failures ----
+
+pub const EPOLL_CLOEXEC: c_int = 0;
+pub const EPOLL_CTL_ADD: c_int = 1;
+pub const EPOLL_CTL_DEL: c_int = 2;
+pub const EPOLL_CTL_MOD: c_int = 3;
+pub const EPOLLIN: u32 = 0x001;
+pub const EPOLLPRI: u32 = 0x002;
+pub const EPOLLOUT: u32 = 0x004;
+pub const EPOLLERR: u32 = 0x008;
+pub const EPOLLHUP: u32 = 0x010;
+pub const EPOLLRDHUP: u32 = 0x2000;
+pub const EPOLLONESHOT: u32 = 1 << 30;
+pub const EPOLLET: u32 = 1 << 31;
+pub const EFD_CLOEXEC: c_int = 0;
+pub const EFD_NONBLOCK: c_int = 0;
+pub const SFD_NONBLOCK: c_int = 0;
+pub const SFD_CLOEXEC: c_int = 0;
+
+/// Linux's `struct epoll_event`, for the event loop until its kqueue
+/// backend exists.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct epoll_event {
+    pub events: u32,
+    pub data: u64,
+}
+
+/// Linux's `struct signalfd_siginfo` (128 bytes).
+#[repr(C)]
+pub struct signalfd_siginfo {
+    pub ssi_signo: u32,
+    _rest: [u8; 124],
+}
+
+/// # Safety
+/// None: ends the program.
+pub unsafe fn epoll_create1(_flags: c_int) -> c_int {
+    super::unsupported("the event loop (epoll)")
+}
+
+/// # Safety
+/// None: ends the program.
+pub unsafe fn epoll_ctl(_epfd: c_int, _op: c_int, _fd: c_int, _ev: *mut epoll_event) -> c_int {
+    super::unsupported("the event loop (epoll)")
+}
+
+/// # Safety
+/// None: ends the program.
+pub unsafe fn epoll_wait(_epfd: c_int, _evs: *mut epoll_event, _max: c_int, _t: c_int) -> c_int {
+    super::unsupported("the event loop (epoll)")
+}
+
+/// # Safety
+/// None: ends the program.
+pub unsafe fn eventfd(_init: u32, _flags: c_int) -> c_int {
+    super::unsupported("the event loop's wake-up (eventfd)")
+}
+
+/// # Safety
+/// None: ends the program.
+pub unsafe fn signalfd(_fd: c_int, _mask: *const sigset_t, _flags: c_int) -> c_int {
+    super::unsupported("reading signals from a descriptor (signalfd)")
+}

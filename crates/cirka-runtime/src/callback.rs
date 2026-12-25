@@ -36,6 +36,7 @@ static TABLE: [Slot; SLOTS] = [const {
 /// The target of a slot taken but not yet filled.
 const TAKEN: *mut u8 = core::ptr::dangling_mut::<u8>();
 
+#[cfg(target_os = "linux")]
 core::arch::global_asm!(
     ".pushsection .text.cirka_callback_stubs,\"ax\",@progbits",
     ".p2align 4",
@@ -61,12 +62,47 @@ core::arch::global_asm!(
     table = sym TABLE,
 );
 
+// The same stubs on x86-64 macOS, with the Mach-O directives and the
+// leading underscore of its C symbols (ADR-261).
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+core::arch::global_asm!(
+    ".text",
+    ".p2align 4",
+    ".globl _cirka_callback_stubs",
+    ".private_extern _cirka_callback_stubs",
+    "_cirka_callback_stubs:",
+    ".rept {slots}",
+    "lea r10, [rip - 7]",
+    "jmp 2f",
+    ".p2align 4, 0xcc",
+    ".endr",
+    "2:",
+    "lea r11, [rip + _cirka_callback_stubs]",
+    "sub r10, r11",
+    "lea r11, [rip + {table}]",
+    "add r10, r11",
+    "mov r11, qword ptr [r10 + 8]",
+    "mov r10, qword ptr [r10]",
+    "jmp r11",
+    slots = const SLOTS,
+    table = sym TABLE,
+);
+
+#[cfg(target_arch = "x86_64")]
 unsafe extern "C" {
     static cirka_callback_stubs: [u8; 16 * SLOTS];
 }
 
+#[cfg(target_arch = "x86_64")]
 fn stubs() -> usize {
     core::ptr::addr_of!(cirka_callback_stubs) as usize
+}
+
+/// No stubs on AArch64: the compiler rejects C callbacks there (ADR-244),
+/// so nothing calls `cirka_callback_new`; a call ends the program clearly.
+#[cfg(not(target_arch = "x86_64"))]
+fn stubs() -> usize {
+    crate::sys::unsupported("a C callback on AArch64")
 }
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -118,7 +154,8 @@ pub extern "C" fn cirka_callback_free(f: i64) {
     unsafe { crate::object::cirka_drop(env) };
 }
 
-#[cfg(test)]
+// x86-64 only: the stubs and the trampoline of the tests are x86-64 code.
+#[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
     use super::*;
 

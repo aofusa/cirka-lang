@@ -242,8 +242,11 @@ fn header_declares_the_library_functions() {
             if l.trim() != "#[unsafe(no_mangle)]" {
                 continue;
             }
-            // Further attributes (e.g. `link_section`) may come first.
-            let sig = lines.find(|l| !l.trim().starts_with("#[")).unwrap();
+            // Further attributes (e.g. `link_section`, over several lines
+            // in a `cfg_attr`) may come first.
+            let sig = lines
+                .find(|l| !l.trim().starts_with("#[") && l.contains("fn "))
+                .unwrap();
             let name = sig.split("fn ").nth(1).unwrap().split('(').next().unwrap();
             assert!(
                 h.contains(&format!(" {name}(")) || h.contains(&format!("*{name}(")),
@@ -703,6 +706,7 @@ fn empty_strings_are_the_static_one() {
 /// count, or -1 with `errno` (EAGAIN on an empty non-blocking descriptor,
 /// EBADF on a closed one).
 #[test]
+#[cfg(target_os = "linux")]
 fn raw_io_calls_give_the_libc_results() {
     use crate::sys;
     use core::ffi::c_void;
@@ -715,7 +719,7 @@ fn raw_io_calls_give_the_libc_results() {
     }
     // SAFETY: descriptors made here; buffers of the lengths given.
     unsafe {
-        let errno = || *sys::__errno_location();
+        let errno = || *sys::errno_location();
         let mut buf = [0u8; 8];
         let b = buf.as_mut_ptr() as *mut c_void;
         let mut p = [0i32; 2];
@@ -780,6 +784,7 @@ fn raw_io_calls_give_the_libc_results() {
 /// checked, and lengths cover each path (1-3, 4-7, 8-16, 17-32, 33-64,
 /// longer).
 #[test]
+#[cfg(target_os = "linux")]
 fn copy_bytes_stays_inside_both_sides() {
     use crate::sys;
     use core::ffi::c_void;

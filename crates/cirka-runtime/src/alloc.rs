@@ -280,7 +280,7 @@ fn reserve(
 /// # Safety
 /// Returns uninitialized memory; aborts when out of memory.
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_alloc")]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".text.hot.cirka_alloc"))]
 pub unsafe extern "C" fn cirka_alloc(size: usize) -> *mut u8 {
     stat_alloc();
     // SAFETY: allocator internals.
@@ -425,7 +425,7 @@ pub(crate) fn advise_huge(p: *mut u8, size: usize) {
         // SAFETY: the range lies inside the `size` bytes at `p`, which the
         // caller owns; the advice changes no contents.
         unsafe {
-            sys::madvise(start as *mut c_void, len, sys::MADV_HUGEPAGE);
+            sys::advise_hugepage(start as *mut c_void, len);
         }
     }
 }

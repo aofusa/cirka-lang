@@ -11,12 +11,7 @@ use crate::object::Obj;
 use crate::sys;
 use core::ffi::{c_char, c_void};
 
-const O_RDONLY: i32 = 0;
-const O_WRONLY: i32 = 1;
-const O_CREAT: i32 = 0o100;
-const O_TRUNC: i32 = 0o1000;
-const O_APPEND: i32 = 0o2000;
-const O_CLOEXEC: i32 = 0o2000000;
+use crate::sys::{O_APPEND, O_CLOEXEC, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY};
 const EINTR: i32 = 4;
 
 fn errno() -> i32 {
@@ -47,7 +42,7 @@ unsafe fn c_string(s: Obj) -> *mut c_char {
 
 /// The last error of this thread (0 after a success).
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_errno")]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".text.hot.cirka_errno"))]
 pub extern "C" fn cirka_errno() -> i64 {
     i64::from(errno())
 }
@@ -454,7 +449,11 @@ pub extern "C" fn cirka_clock_ns(clock: i64) -> i64 {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    let id = if clock == 0 { 0 } else { 1 };
+    let id = if clock == 0 {
+        sys::CLOCK_REALTIME
+    } else {
+        sys::CLOCK_MONOTONIC
+    };
     // SAFETY: a valid timespec.
     unsafe { sys::clock_gettime(id, &mut ts) };
     ts.tv_sec * 1_000_000_000 + ts.tv_nsec
@@ -470,7 +469,7 @@ pub extern "C" fn cirka_random_u64() -> i64 {
     let mut got = 0;
     while got < buf.len() {
         // SAFETY: `buf[got..]` is writable for `buf.len() - got` bytes.
-        let n = unsafe { sys::getrandom(buf.as_mut_ptr().add(got).cast(), buf.len() - got, 0) };
+        let n = unsafe { sys::random_bytes(buf.as_mut_ptr().add(got).cast(), buf.len() - got) };
         if n < 0 {
             if errno() == EINTR {
                 continue;
