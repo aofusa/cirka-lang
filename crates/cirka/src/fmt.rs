@@ -674,6 +674,10 @@ impl Loader for Imports<'_> {
     fn not_found_hint(&self, path: &[String]) -> Option<String> {
         self.0.not_found_hint(path)
     }
+
+    fn key(&self, sm: &SourceMap, file: FileId) -> Option<PathBuf> {
+        self.0.key(sm, file)
+    }
 }
 
 /// Adds the `*.cirka` files under `dir` to `out`, without `_build`,

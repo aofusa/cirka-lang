@@ -261,3 +261,37 @@ fn module_files_match_in_exact_case() {
     }
 }
 
+#[test]
+fn a_file_of_another_module_is_not_loaded_again() {
+    // BUG-0179: the file found for `X` declares `Main` and imports `X`;
+    // the renamer used to load it again and again.
+    let x = "module Main where\nimport X\ng = 2\n";
+    let e = rn("import X\nf = 1\n", &[("X", x)]).unwrap_err();
+    assert!(
+        e.iter()
+            .any(|m| m.contains("file `X.hs` for module `X` declares module `Main`")),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn a_file_reached_again_is_an_import_cycle() {
+    // BUG-0179: `App.hs` is the main module (`module Main`) and imports
+    // `App`, its own file.
+    let dir = tree(&[("App.hs", "module Main where\nimport App\nf = 1\n")]);
+    let main = dir.join("App.hs");
+    let src = std::fs::read_to_string(&main).unwrap();
+    let mut sm = SourceMap::new();
+    let id = sm.add(main.display().to_string(), src.clone());
+    let mut l = FsLoader::new(vec![dir.clone()]);
+    let opts = Options {
+        implicit_prelude: false,
+    };
+    let e = rename_program(&mut sm, id, &src, false, &mut l, &opts).unwrap_err();
+    let want = format!(
+        "import cycle: file `{}` is reached again as module `App`",
+        main.display()
+    );
+    assert!(e.iter().any(|d| d.message == want), "{e:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

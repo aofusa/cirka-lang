@@ -48,6 +48,13 @@ pub trait Loader {
     fn not_found_hint(&self, _path: &[String]) -> Option<String> {
         None
     }
+
+    /// The identity of file `file` of `sm` (its canonical path), when it
+    /// has one: a file reached again under another module name is an
+    /// import cycle (BUG-0179).
+    fn key(&self, _sm: &SourceMap, _file: FileId) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// The syntax of the libraries in `lib/cirkalang` (FEAT-0304): the v2
@@ -96,6 +103,12 @@ pub fn module_file(path: &[String]) -> Vec<String> {
     rel
 }
 
+/// The canonical path of file `file` of `sm`, when it names one: the
+/// [`Loader::key`] of the loaders of the file system.
+pub fn file_key(sm: &SourceMap, file: FileId) -> Option<PathBuf> {
+    std::fs::canonicalize(&sm.get(file)?.name).ok()
+}
+
 impl<F: FileSystem> Loader for FsLoader<F> {
     fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<Source> {
         let rel = module_file(path);
@@ -113,6 +126,10 @@ impl<F: FileSystem> Loader for FsLoader<F> {
             }
         }
         None
+    }
+
+    fn key(&self, sm: &SourceMap, file: FileId) -> Option<PathBuf> {
+        file_key(sm, file)
     }
 }
 
@@ -183,6 +200,7 @@ pub fn resolve_program(
         order: Vec::new(),
         errs: Vec::new(),
         visiting: Vec::new(),
+        files: HashMap::new(),
         tests: opts.tests,
         test_decls: HashMap::new(),
         syntax: opts.syntax,
@@ -194,6 +212,9 @@ pub fn resolve_program(
         .as_ref()
         .map(|(p, _)| p.join("."))
         .unwrap_or_else(|| "Main".to_string());
+    if let Some(k) = loader.key(sm, root) {
+        st.files.insert(k, root_name.clone());
+    }
     let has_prelude = opts.prelude && root_name != "Prelude" && {
         let mut probe = SourceMap::new();
         loader.load(&mut probe, &["Prelude".to_string()]).is_some()
@@ -314,6 +335,9 @@ struct State {
     order: Vec<String>,
     errs: Vec<Diagnostic>,
     visiting: Vec<String>,
+    /// The loaded files by identity ([`Loader::key`]), with the module
+    /// each one is.
+    files: HashMap<PathBuf, String>,
     tests: TestMode,
     /// Per module: its tests and the names defined only for tests.
     test_decls: HashMap<String, cirkalang_syntax::testing::Expanded>,
@@ -456,6 +480,20 @@ impl State {
             }
             match loader.load(sm, &path) {
                 Some(src) => {
+                    if let Some(k) = loader.key(sm, src.file) {
+                        if let Some(prev) = self.files.get(&k) {
+                            let f = sm.get(src.file).map(|f| f.name.clone()).unwrap_or_default();
+                            self.errs.push(
+                                Diagnostic::error(format!(
+                                    "import cycle: module `{imp}` is the file `{f}` of module `{prev}`"
+                                ))
+                                .with_code("E1105")
+                                .with_label(*sp, "this import reaches that file again"),
+                            );
+                            continue;
+                        }
+                        self.files.insert(k, imp.clone());
+                    }
                     let (syntax, chooser) = src.syntax.unwrap_or((self.syntax, Chooser::Program));
                     let (sub, errs) =
                         cirkalang_syntax::parse_chosen(syntax, &chooser, src.file, &src.text);

@@ -22,7 +22,7 @@
 
 use crate::EDITION;
 use cirka_diagnostics::exact_case::ExactCase;
-use cirka_diagnostics::{Diagnostic, SourceMap};
+use cirka_diagnostics::{Diagnostic, FileId, SourceMap};
 use cirkalang_resolve::{Chooser, LIBRARY_SYNTAX, Loader, Source, Syntax, module_file};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -379,6 +379,10 @@ impl Loader for PackageLoader<'_> {
         self.libs
             .iter()
             .find_map(|r| Self::read(files, sm, r, path, LIBRARY_SYNTAX, Chooser::Compiler))
+    }
+
+    fn key(&self, sm: &SourceMap, file: FileId) -> Option<PathBuf> {
+        cirkalang_resolve::file_key(sm, file)
     }
 
     fn forbidden(&self, path: &[String], importer: &str) -> Option<String> {

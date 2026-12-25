@@ -31,6 +31,12 @@ pub trait Loader {
     /// Loads module `name` (e.g. `Data.List`), adding it to `sm`. Returns
     /// the file, its text and whether it is a `.chs` file.
     fn load(&mut self, sm: &mut SourceMap, name: &str) -> Option<(FileId, String, bool)>;
+
+    /// The identity of file `file` of `sm` (its canonical path), when it
+    /// has one: a file reached twice is an import cycle (BUG-0179).
+    fn key(&self, _sm: &SourceMap, _file: FileId) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Loads `A/B.hs` (or `A/B.chs`) from the first root that has it. The
@@ -78,6 +84,10 @@ impl<F: FileSystem> Loader for FsLoader<F> {
             }
         }
         None
+    }
+
+    fn key(&self, sm: &SourceMap, file: FileId) -> Option<PathBuf> {
+        std::fs::canonicalize(&sm.get(file)?.name).ok()
     }
 }
 
@@ -194,22 +204,65 @@ pub fn rename_program(
     let mut order_hint = Vec::new();
     let main_mod = parse_one(main, src, chs, opts, &mut errs);
     let main_name = main_mod.name.clone();
+    // The loaded files by identity, with the module each one is: a file
+    // reached again (under another name) is a cycle, and a file that
+    // declares another module is not loaded further (BUG-0179). Either
+    // would otherwise be loaded again and again.
+    let mut files: HashMap<PathBuf, String> = HashMap::new();
+    if let Some(k) = loader.key(sm, main) {
+        files.insert(k, main_name.clone());
+    }
+    let mut rejected: HashSet<String> = HashSet::new();
     let mut queue = vec![main_mod];
     while let Some(m) = queue.pop() {
         for imp in &m.ast.imports {
             let n = &imp.module.name;
-            if parsed.contains_key(n) || queue.iter().any(|q| &q.name == n) || n == &m.name {
+            if parsed.contains_key(n)
+                || rejected.contains(n)
+                || queue.iter().any(|q| &q.name == n)
+                || n == &m.name
+            {
                 continue;
             }
             match loader.load(sm, n) {
                 Some((id, text, chs)) => {
+                    let fname = sm.get(id).map(|f| f.name.clone()).unwrap_or_default();
+                    if let Some(k) = loader.key(sm, id) {
+                        if let Some(prev) = files.get(&k) {
+                            errs.push(
+                                err(
+                                    "E0201",
+                                    imp.module.span,
+                                    format!(
+                                        "import cycle: file `{fname}` is reached again as module `{n}`"
+                                    ),
+                                )
+                                .with_note(format!(
+                                    "the file is already loaded as module `{prev}`"
+                                )),
+                            );
+                            rejected.insert(n.clone());
+                            continue;
+                        }
+                        files.insert(k, n.clone());
+                    }
                     let pm = parse_one(id, &text, chs, opts, &mut errs);
                     if pm.name != *n {
-                        errs.push(err(
-                            "E0201",
-                            pm.ast.name.as_ref().map(|i| i.span).unwrap_or(pm.ast.span),
-                            format!("file for module `{n}` declares module `{}`", pm.name),
-                        ));
+                        errs.push(
+                            err(
+                                "E0201",
+                                pm.ast.name.as_ref().map(|i| i.span).unwrap_or(pm.ast.span),
+                                format!(
+                                    "file `{fname}` for module `{n}` declares module `{}`",
+                                    pm.name
+                                ),
+                            )
+                            .with_help(
+                                "a module's file has its name in exact case: `A.B` is `A/B.hs` under a search root",
+                            ),
+                        );
+                        rejected.insert(n.clone());
+                        continue;
                     }
                     queue.push(pm);
                 }

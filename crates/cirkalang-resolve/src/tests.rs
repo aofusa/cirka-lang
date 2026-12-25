@@ -1241,3 +1241,23 @@ fn module_files_match_in_exact_case() {
     }
 }
 
+#[test]
+fn a_file_reached_again_is_an_import_cycle() {
+    // BUG-0179: `App.cirka` is the main module and imports `App`, its own
+    // file: one cycle through the file, not `App -> App` on a second copy.
+    let dir = tree(&[("App.cirka", "import App\nf : Int\nf = 1\n")]);
+    let main = dir.join("App.cirka");
+    let mut sm = SourceMap::new();
+    let mut l = FsLoader::new(vec![dir.clone()], 1);
+    let errs = resolve_main(&mut sm, &main, &mut l, &legacy()).unwrap_err();
+    let found: Vec<_> = errs
+        .iter()
+        .map(|e| (e.code.as_deref(), e.message.clone()))
+        .collect();
+    let want = format!(
+        "import cycle: module `App` is the file `{}` of module `Main`",
+        main.display()
+    );
+    assert_eq!(found, [(Some("E1105"), want)], "{errs:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
