@@ -72,6 +72,16 @@
 #                            A slowdown is flagged in the report, never a
 #                            failure; a build error, a different output of
 #                            the two trees or a tool error fails the job
+#   ci-bootstrap-measure: 1  measure Stage 0 (`cirka`, release) against
+#                            Stage 1 (the selfhost `cirkas`) in the job
+#                            `bench`: bootstrap/measure.sh (FEAT-0318,
+#                            17-selfhost.md §10.3) times the selfhost's and
+#                            the common tests' compiles and a few programs'
+#                            runs, and uploads the artifact
+#                            bootstrap-measure. After bench-compare when
+#                            ci-bench is given too; alone, the job does only
+#                            this. The same rules as ci-bench otherwise (no
+#                            bless, not with ci-cross, the shards)
 #
 # Without control lines every test job runs, unfiltered, and the report job
 # checks that each test function of tests/ ran in exactly one shard.
@@ -134,6 +144,7 @@ jobs:
       early: ${{ steps.plan.outputs.early }}
       tests: ${{ steps.plan.outputs.tests }}
       bench: ${{ steps.plan.outputs.bench }}
+      bootstrap_measure: ${{ steps.plan.outputs.bootstrap_measure }}
       cross: ${{ steps.plan.outputs.cross }}
       cross_matrix: ${{ steps.plan.outputs.cross_matrix }}
       cross_parallel: ${{ steps.plan.outputs.cross_parallel }}
@@ -150,7 +161,7 @@ jobs:
   # needs the image. The bench job runs in it.
   image:
     needs: [plan]
-    if: needs.plan.outputs.tests == '1' || needs.plan.outputs.early == '1' || needs.plan.outputs.bench != ''
+    if: needs.plan.outputs.tests == '1' || needs.plan.outputs.early == '1' || needs.plan.outputs.bench != '' || needs.plan.outputs.bootstrap_measure == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -273,13 +284,17 @@ jobs:
   # cached. The base tree is a `git archive` of the fetched commit in
   # _build/bench-base, and each tree has its own target directory: sharing
   # one would silently reuse the other tree's build.
+  # With `ci-bootstrap-measure: 1` (FEAT-0318) the job also runs
+  # bootstrap/measure.sh, after the comparison (which it reuses: the release
+  # build of this tree), or alone without ci-bench; it adds about an hour.
   bench:
     needs: [plan, image, fmt]
     if: >-
-      ${{ !cancelled() && needs.plan.outputs.bench != '' && needs.image.result == 'success'
+      ${{ !cancelled() && (needs.plan.outputs.bench != '' || needs.plan.outputs.bootstrap_measure == '1')
+      && needs.image.result == 'success'
       && (needs.fmt.result == 'success' || needs.fmt.result == 'skipped') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 80
+    timeout-minutes: ${{ needs.plan.outputs.bootstrap_measure == '1' && 150 || 80 }}
     env:
       # Through the environment: the value is data, not script.
       BENCH_BASE: ${{ needs.plan.outputs.bench }}
@@ -309,15 +324,24 @@ jobs:
       # Exactly the base commit (a SHA reachable on GitHub), no history. The
       # script makes the tree from it with `git archive`.
       - name: Fetch the base commit
+        if: env.BENCH_BASE != ''
         run: |
           git fetch --no-tags --depth=1 origin "$BENCH_BASE"
           git cat-file -e "$BENCH_BASE^{commit}"
           git log -1 --format='base: %H %s' "$BENCH_BASE"
           git log -1 --format='head: %H %s' HEAD
       - name: Compare the speed
+        if: env.BENCH_BASE != ''
         run: |
           set -o pipefail
           scripts/ci-docker.sh run scripts/bench-compare.sh "$BENCH_BASE" 2>&1 | tee "$RUNNER_TEMP/ci-logs/bench-compare.log"
+      # Stage 0 against Stage 1 of the selfhost compiler (FEAT-0318). Also
+      # after a failed comparison: it measures something else.
+      - name: Measure the bootstrap
+        if: ${{ !cancelled() && needs.plan.outputs.bootstrap_measure == '1' }}
+        run: |
+          set -o pipefail
+          scripts/ci-docker.sh run bootstrap/measure.sh 2>&1 | tee "$RUNNER_TEMP/ci-logs/bootstrap-measure.log"
       # Also when the script failed: the table says which program did not
       # build or printed something else.
       - name: Summary
@@ -328,11 +352,25 @@ jobs:
           if [ -f docs/artifacts/bench-compare/report.md ]; then
             cat docs/artifacts/bench-compare/report.md >> "$GITHUB_STEP_SUMMARY"
           fi
+          if [ -f "$RUNNER_TEMP/ci-logs/bootstrap-measure.log" ]; then
+            mkdir -p docs/artifacts/bootstrap-measure
+            cp "$RUNNER_TEMP/ci-logs/bootstrap-measure.log" docs/artifacts/bootstrap-measure/
+          fi
+          if [ -f docs/artifacts/bootstrap-measure/report.md ]; then
+            cat docs/artifacts/bootstrap-measure/report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: bench-compare
           path: docs/artifacts/bench-compare
+          retention-days: 7
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: ${{ always() && needs.plan.outputs.bootstrap_measure == '1' }}
+        with:
+          name: bootstrap-measure
+          path: docs/artifacts/bootstrap-measure
           retention-days: 7
           if-no-files-found: warn
 
