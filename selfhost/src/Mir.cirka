@@ -129,7 +129,18 @@ fn tyName(t : Ty) -> String {
 
 -- A byte that can start a name: a letter or one of `_ $ % ' #`.
 fn isNameStart(b : Int) -> Bool {
-  (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 36 || b == 37 || b == 39 || b == 35
+  (b >= 65 && b <= 90)
+    || (b >= 97 && b <= 122)
+    || b
+    == 95
+    || b
+    == 36
+    || b
+    == 37
+    || b
+    == 39
+    || b
+    == 35
 }
 
 -- A byte that can continue a name: also a digit or `.`.
@@ -181,9 +192,11 @@ private fn quoteParts(s : String, n : Int, r : Int, k : Int, acc : List String) 
 -- an empty line before each function (as `cirka-mir`'s printer).
 fn printModule(m : Module) -> String {
   match m {
-    MkModule ts es fs => S.concat (
-      append (map printType ts) (append (map printExtern es) (functionParts (isEmpty ts && isEmpty es) fs))
-    );
+    MkModule ts es fs =>
+      S.concat
+        (append
+          (map printType ts)
+          (append (map printExtern es) (functionParts (isEmpty ts && isEmpty es) fs)));
   }
 }
 
@@ -208,7 +221,8 @@ private fn functionParts(first : Bool, fs : List Function) -> List String {
 -- `type T { C = 0 {}, D = 1 { a: ptr, b: i64 } }`.
 fn printType(t : TypeDef) -> String {
   match t {
-    MkTypeDef n cs => "type " ++ mirName n ++ " { " ++ S.intercalate ", " (map printCtor cs) ++ " }\n";
+    MkTypeDef n cs =>
+      "type " ++ mirName n ++ " { " ++ S.intercalate ", " (map printCtor cs) ++ " }\n";
   }
 }
 
@@ -234,7 +248,14 @@ private fn fieldText(f : Field) -> String {
 -- `extern fn f(ptr, i64) -> void`.
 fn printExtern(e : Extern) -> String {
   match e {
-    MkExtern n ps r => "extern fn " ++ mirName n ++ "(" ++ S.intercalate ", " (map tyName ps) ++ ") -> " ++ resultName r ++ "\n";
+    MkExtern n ps r =>
+      "extern fn "
+        ++ mirName n
+        ++ "("
+        ++ S.intercalate ", " (map tyName ps)
+        ++ ") -> "
+        ++ resultName r
+        ++ "\n";
   }
 }
 
@@ -247,10 +268,16 @@ private fn resultName(r : Maybe Ty) -> String {
 
 fn printFunction(f : Function) -> String {
   match f {
-    MkFunction n ps r bs => S.concat (
-      ("fn " ++ mirName n ++ "(" ++ S.intercalate ", " (map paramText ps) ++ ") -> " ++ tyName r ++ " {\n")
-        :: append (concatMap blockParts bs) ["}\n"]
-    );
+    MkFunction n ps r bs =>
+      S.concat
+        (("fn "
+          ++ mirName n
+          ++ "("
+          ++ S.intercalate ", " (map paramText ps)
+          ++ ") -> "
+          ++ tyName r
+          ++ " {\n")
+          :: append (concatMap blockParts bs) ["}\n"]);
   }
 }
 
@@ -270,8 +297,9 @@ private fn blockParamText(p : (String, Ty)) -> String {
 
 private fn blockParts(b : Block) -> List String {
   match b {
-    MkBlock l ps ins t => (mirName l ++ blockParams ps ++ ":\n")
-      :: append (map (\i => "  " ++ printInstr i ++ "\n") ins) ["  " ++ printTerm t ++ "\n"];
+    MkBlock l ps ins t =>
+      (mirName l ++ blockParams ps ++ ":\n")
+        :: append (map (\i => "  " ++ printInstr i ++ "\n") ins) ["  " ++ printTerm t ++ "\n"];
   }
 }
 
@@ -320,7 +348,8 @@ fn printTerm(t : Term) -> String {
     TRet o => "ret " ++ printOperand o;
     TJump l Nil => "jump " ++ mirName l;
     TJump l os => "jump " ++ mirName l ++ printArgs os;
-    TSwitch x arms => "switch " ++ mirName x ++ " { " ++ S.intercalate ", " (map armText arms) ++ " }";
+    TSwitch x arms =>
+      "switch " ++ mirName x ++ " { " ++ S.intercalate ", " (map armText arms) ++ " }";
     TTailCall f os => "tailcall " ++ mirName f ++ printArgs os;
     TPanic msg => "panic " ++ escapeStr msg;
   }
@@ -342,32 +371,38 @@ tests {
   }
 
   test "a small module prints as cirka-mir prints it" {
-    let m = MkModule
-      [MkTypeDef "Int" [MkCtor "I" 0 [MkField "v" TI64]], MkTypeDef "B" [MkCtor "F" 0 Nil, MkCtor "T" 1 Nil]]
-      [MkExtern "cirka_write_i64" [TI64] Nothing]
-      [
-        MkFunction
-          "main"
-          Nil
-          TI64
-          [
+    let m =
+      MkModule
+        [
+          MkTypeDef "Int" [MkCtor "I" 0 [MkField "v" TI64]],
+          MkTypeDef "B" [MkCtor "F" 0 Nil, MkCtor "T" 1 Nil]
+        ]
+        [MkExtern "cirka_write_i64" [TI64] Nothing]
+        [
+          MkFunction "main" Nil TI64 [
             MkBlock
               "entry"
               Nil
-              [ILet "x" (RAlloc "Int" "I" [OInt 5]), ILet "v" (RProj "x" "Int" "I" "v"), IDrop "x", ILet "_" (RExtern "cirka_write_i64" [OVar "v"])]
+              [
+                ILet "x" (RAlloc "Int" "I" [OInt 5]),
+                ILet "v" (RProj "x" "Int" "I" "v"),
+                IDrop "x",
+                ILet "_" (RExtern "cirka_write_i64" [OVar "v"])
+              ]
               (TSwitch "v" [ArmInt 5 "done", ArmDefault "done"]),
             MkBlock "done" Nil Nil (TRet (OInt 0))
           ]
+        ];
+    let expected =
+      S.concat [
+        "type Int { I = 0 { v: i64 } }\n",
+        "type B { F = 0 {}, T = 1 {} }\n",
+        "extern fn cirka_write_i64(i64) -> void\n",
+        "\nfn main() -> i64 {\nentry:\n",
+        "  let x = alloc Int.I(5)\n  let v = proj x Int.I.v\n  drop x\n",
+        "  let _ = extern cirka_write_i64(v)\n  switch v { 5 => done, default => done }\n",
+        "done:\n  ret 0\n}\n"
       ];
-    let expected = S.concat [
-      "type Int { I = 0 { v: i64 } }\n",
-      "type B { F = 0 {}, T = 1 {} }\n",
-      "extern fn cirka_write_i64(i64) -> void\n",
-      "\nfn main() -> i64 {\nentry:\n",
-      "  let x = alloc Int.I(5)\n  let v = proj x Int.I.v\n  drop x\n",
-      "  let _ = extern cirka_write_i64(v)\n  switch v { 5 => done, default => done }\n",
-      "done:\n  ret 0\n}\n"
-    ];
     assert (printModule m == expected) "module"
   }
 

@@ -166,6 +166,11 @@ fn codegen_cases_agree_with_the_rust_mir_tools() {
             Some(i) => (&args[..i], &args[i + 1..]),
             None => (&args[..], none),
         };
+        // Only the cases that run their program; a usage error such as a
+        // missing `--runtime-dir` stops before it.
+        if !options.contains(&"--runtime-dir") {
+            continue;
+        }
         let Some(input) = options.iter().find(|a| a.ends_with(".mir")) else {
             panic!("{}: no `.mir` input", case.display());
         };

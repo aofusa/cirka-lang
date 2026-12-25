@@ -42,7 +42,9 @@ private fn llParts(s : String, n : Int, r : Int, k : Int, acc : List String) -> 
 fn fnName(f : String) -> String { "@\"f." ++ llEsc f ++ "\"" }
 
 -- The entry of the closures over `f` with `n` captured values.
-private fn stubName(f : String, n : Int) -> String { "@\"k." ++ showInt n ++ "." ++ llEsc f ++ "\"" }
+private fn stubName(f : String, n : Int) -> String {
+  "@\"k." ++ showInt n ++ "." ++ llEsc f ++ "\""
+}
 
 private fn varName(x : String) -> String { "%\"v." ++ llEsc x ++ "\"" }
 
@@ -53,7 +55,9 @@ private fn slotName(x : String) -> String { "%\"a." ++ llEsc x ++ "\"" }
 private fn blockName(l : String) -> String { "\"b." ++ llEsc l ++ "\"" }
 
 -- The static object of a constructor without fields.
-private fn conName(ty : String, c : String) -> String { "@\"c." ++ llEsc ty ++ ":" ++ llEsc c ++ "\"" }
+private fn conName(ty : String, c : String) -> String {
+  "@\"c." ++ llEsc ty ++ ":" ++ llEsc c ++ "\""
+}
 
 private fn externName(f : String) -> String { "@\"" ++ llEsc f ++ "\"" }
 
@@ -167,7 +171,9 @@ private fn opText(cx : Cx, o : Operand) -> String {
 
 private fn typedOp(cx : Cx, o : Operand) -> String { llTy (opTy cx o) ++ " " ++ opText cx o }
 
-private fn argList(cx : Cx, os : List Operand) -> String { S.intercalate ", " (map (typedOp cx) os) }
+private fn argList(cx : Cx, os : List Operand) -> String {
+  S.intercalate ", " (map (typedOp cx) os)
+}
 
 -- ---- the lines of a function ----
 
@@ -209,7 +215,10 @@ private fn linesOf(g : G) -> String {
 private fn check(g : G, cond : String, msg : String, len : Int) -> G {
   let k = showInt (counter g);
   let g1 = ln (bump g) ("br i1 " ++ cond ++ ", label %L" ++ k ++ ".bad, label %L" ++ k ++ ".ok");
-  let g2 = ln (raw g1 ("L" ++ k ++ ".bad:")) ("call void @cirka_panic(ptr " ++ msg ++ ", i64 " ++ showInt len ++ ")");
+  let g2 =
+    ln
+      (raw g1 ("L" ++ k ++ ".bad:"))
+      ("call void @cirka_panic(ptr " ++ msg ++ ", i64 " ++ showInt len ++ ")");
   raw (ln g2 "unreachable") ("L" ++ k ++ ".ok:")
 }
 
@@ -274,9 +283,21 @@ private fn findSlot(fs : List Field, slots : List (Int, Ty), f : String) -> (Int
 
 private fn emitInstr(cx : Cx, g : G, i : Instr) -> G {
   match i {
-    ILet x rhs => if (x == "_") { emitRhs cx (bump g) "_" (nextTmp g) rhs } else { emitRhs cx g x (varName x) rhs };
-    IDup x => if (isPtr (varTy cx x)) { ln g ("call void @cirka_dup(ptr " ++ varName x ++ ")") } else { g };
-    IDrop x => if (isPtr (varTy cx x)) { ln g ("call void @cirka_drop(ptr " ++ varName x ++ ")") } else { g };
+    ILet x rhs => if (x == "_") {
+      emitRhs cx (bump g) "_" (nextTmp g) rhs
+    } else {
+      emitRhs cx g x (varName x) rhs
+    };
+    IDup x => if (isPtr (varTy cx x)) {
+      ln g ("call void @cirka_dup(ptr " ++ varName x ++ ")")
+    } else {
+      g
+    };
+    IDrop x => if (isPtr (varTy cx x)) {
+      ln g ("call void @cirka_drop(ptr " ++ varName x ++ ")")
+    } else {
+      g
+    };
   }
 }
 
@@ -287,7 +308,17 @@ private fn emitRhs(cx : Cx, g : G, x : String, d : String, rhs : Rhs) -> G {
     RPrim p os => emitPrim g d p (map (opText cx) os);
     RAlloc ty c os => emitAlloc cx g d ty c os;
     RProj y ty c f => emitProj cx g d (varName y) ty c f;
-    RCall f os => ln g (d ++ " = call tailcc " ++ llTy (sigResult (envOf cx) f) ++ " " ++ fnName f ++ "(" ++ argList cx os ++ ")");
+    RCall f os =>
+      ln
+        g
+        (d
+          ++ " = call tailcc "
+          ++ llTy (sigResult (envOf cx) f)
+          ++ " "
+          ++ fnName f
+          ++ "("
+          ++ argList cx os
+          ++ ")");
     RApply y os => emitApply cx g d (varName y) os;
     RMkClosure f os => emitClosure cx g d f os;
     RExtern f os => emitExtern cx g x d f os;
@@ -307,7 +338,13 @@ private fn emitAlloc(cx : Cx, g : G, d : String, ty : String, c : String, os : L
     Nothing => ln g (d ++ " = getelementptr i8, ptr null, i64 0");
     Just (MkCtor _ tag fs) => match os {
       Nil => ln g (d ++ " = getelementptr i8, ptr " ++ conName ty c ++ ", i64 0");
-      _ => storeFields cx (newObject g d (8 + 8 * length fs) (headerWord 1 tag (countPtrs fs) 0)) d (fieldSlots fs) os;
+      _ =>
+        storeFields
+          cx
+          (newObject g d (8 + 8 * length fs) (headerWord 1 tag (countPtrs fs) 0))
+          d
+          (fieldSlots fs)
+          os;
     };
   }
 }
@@ -328,7 +365,15 @@ private fn storeFields(cx : Cx, g : G, d : String, slots : List (Int, Ty), os : 
   }
 }
 
-private fn emitProj(cx : Cx, g : G, d : String, obj : String, ty : String, c : String, f : String) -> G {
+private fn emitProj(
+  cx : Cx,
+  g : G,
+  d : String,
+  obj : String,
+  ty : String,
+  c : String,
+  f : String
+) -> G {
   match lookupCtor (envTypes (envOf cx)) ty c {
     Nothing => g;
     Just (MkCtor _ _ fs) => match slotOfField fs f {
@@ -340,10 +385,27 @@ private fn emitProj(cx : Cx, g : G, d : String, obj : String, ty : String, c : S
 -- An unknown call: at most 4 arguments at a time.
 private fn emitApply(cx : Cx, g : G, d : String, clo : String, os : List Operand) -> G {
   if (length os <= 4) {
-    ln g (d ++ " = call tailcc ptr @cirka_apply_" ++ showInt (length os) ++ "(ptr " ++ clo ++ ", " ++ argList cx os ++ ")")
+    ln
+      g
+      (d
+        ++ " = call tailcc ptr @cirka_apply_"
+        ++ showInt (length os)
+        ++ "(ptr "
+        ++ clo
+        ++ ", "
+        ++ argList cx os
+        ++ ")")
   } else {
     let t = nextTmp g;
-    let g1 = ln (bump g) (t ++ " = call tailcc ptr @cirka_apply_4(ptr " ++ clo ++ ", " ++ argList cx (firstN 4 os) ++ ")");
+    let g1 =
+      ln
+        (bump g)
+        (t
+          ++ " = call tailcc ptr @cirka_apply_4(ptr "
+          ++ clo
+          ++ ", "
+          ++ argList cx (firstN 4 os)
+          ++ ")");
     emitApply cx g1 d t (afterN 4 os)
   }
 }
@@ -382,9 +444,12 @@ private fn emitExtern(cx : Cx, g : G, x : String, d : String, f : String, os : L
     Nothing => if (x == "_") {
       ln g ("call void " ++ externName f ++ "(" ++ argList cx os ++ ")")
     } else {
-      ln (ln g ("call void " ++ externName f ++ "(" ++ argList cx os ++ ")")) (d ++ " = add i64 0, 0")
+      ln
+        (ln g ("call void " ++ externName f ++ "(" ++ argList cx os ++ ")"))
+        (d ++ " = add i64 0, 0")
     };
-    Just t => ln g (d ++ " = call " ++ llTy t ++ " " ++ externName f ++ "(" ++ argList cx os ++ ")");
+    Just t =>
+      ln g (d ++ " = call " ++ llTy t ++ " " ++ externName f ++ "(" ++ argList cx os ++ ")");
   }
 }
 
@@ -448,9 +513,13 @@ private fn divide(g : G, d : String, p : String, a0 : String, a1 : String) -> G 
   let sf = nextTmp g2;
   let g3 = ln (bump g2) (sf ++ " = select i1 " ++ m1 ++ ", i64 1, i64 " ++ a1);
   let q = nextTmp g3;
-  let g4 = ln (bump g3) (q ++ " = " ++ (if (p == "div") { "sdiv" } else { "srem" }) ++ " i64 " ++ a0 ++ ", " ++ sf);
+  let g4 =
+    ln
+      (bump g3)
+      (q ++ " = " ++ (if (p == "div") { "sdiv" } else { "srem" }) ++ " i64 " ++ a0 ++ ", " ++ sf);
   let alt = nextTmp g4;
-  let g5 = ln (bump g4) (alt ++ " = " ++ (if (p == "div") { "sub i64 0, " ++ a0 } else { "add i64 0, 0" }));
+  let g5 =
+    ln (bump g4) (alt ++ " = " ++ if (p == "div") { "sub i64 0, " ++ a0 } else { "add i64 0, 0" });
   ln g5 (d ++ " = select i1 " ++ m1 ++ ", i64 " ++ alt ++ ", i64 " ++ q)
 }
 
@@ -500,7 +569,16 @@ private fn emitTerm(cx : Cx, g : G, t : Term) -> G {
     TJump l os => ln (storeArgs cx g (blockParamsOf cx l) os) ("br label %" ++ blockName l);
     TSwitch x arms => emitSwitch cx g x arms;
     TTailCall f os => tailCall cx g f os;
-    TPanic msg => ln (ln g ("call void @cirka_panic(ptr getelementptr inbounds (i8, ptr " ++ strGlobal (envOf cx) msg ++ ", i64 16), i64 " ++ showInt (strLength msg) ++ ")")) "unreachable";
+    TPanic msg =>
+      ln
+        (ln
+          g
+          ("call void @cirka_panic(ptr getelementptr inbounds (i8, ptr "
+            ++ strGlobal (envOf cx) msg
+            ++ ", i64 16), i64 "
+            ++ showInt (strLength msg)
+            ++ ")"))
+        "unreachable";
   }
 }
 
@@ -508,7 +586,12 @@ private fn storeArgs(cx : Cx, g : G, ps : List (String, Ty), os : List Operand) 
   match ps {
     Nil => g;
     (p, t) :: rest => match os {
-      o :: more => storeArgs cx (ln g ("store " ++ llTy t ++ " " ++ opText cx o ++ ", ptr " ++ slotName p ++ ", align 8")) rest more;
+      o :: more =>
+        storeArgs
+          cx
+          (ln g ("store " ++ llTy t ++ " " ++ opText cx o ++ ", ptr " ++ slotName p ++ ", align 8"))
+          rest
+          more;
       Nil => g;
     };
   }
@@ -517,7 +600,10 @@ private fn storeArgs(cx : Cx, g : G, ps : List (String, Ty), os : List Operand) 
 private fn tailCall(cx : Cx, g : G, f : String, os : List Operand) -> G {
   let r = nextTmp g;
   let rt = llTy (sigResult (envOf cx) f);
-  let g1 = ln (bump g) (r ++ " = musttail call tailcc " ++ rt ++ " " ++ fnName f ++ "(" ++ argList cx os ++ ")");
+  let g1 =
+    ln
+      (bump g)
+      (r ++ " = musttail call tailcc " ++ rt ++ " " ++ fnName f ++ "(" ++ argList cx os ++ ")");
   ln g1 ("ret " ++ rt ++ " " ++ r)
 }
 
@@ -525,7 +611,11 @@ private fn tailCall(cx : Cx, g : G, f : String, os : List Operand) -> G {
 -- the other values do not happen.
 private fn emitSwitch(cx : Cx, g : G, x : String, arms : List Arm) -> G {
   let v = nextTmp g;
-  let g1 = if (isPtr (varTy cx x)) { loadTag (bump g) v (varName x) } else { ln (bump g) (v ++ " = add i64 " ++ varName x ++ ", 0") };
+  let g1 = if (isPtr (varTy cx x)) {
+    loadTag (bump g) v (varName x)
+  } else {
+    ln (bump g) (v ++ " = add i64 " ++ varName x ++ ", 0")
+  };
   let cases = S.concat (map (caseText cx) arms);
   match defaultOf arms {
     Just l => ln g1 ("switch i64 " ++ v ++ ", label %" ++ blockName l ++ " [" ++ cases ++ " ]");
@@ -550,7 +640,8 @@ private fn loadTag(g : G, d : String, obj : String) -> G {
 
 private fn caseText(cx : Cx, a : Arm) -> String {
   match a {
-    ArmCtor ty c l => " i64 " ++ showInt (tagOf (envTypes (envOf cx)) ty c) ++ ", label %" ++ blockName l;
+    ArmCtor ty c l =>
+      " i64 " ++ showInt (tagOf (envTypes (envOf cx)) ty c) ++ ", label %" ++ blockName l;
     ArmInt k l => " i64 " ++ showInt k ++ ", label %" ++ blockName l;
     ArmDefault _ => "";
   }
@@ -615,9 +706,12 @@ private fn rhsTy(env : Env, m : Map Ty, rhs : Rhs) -> Ty {
 }
 
 private fn blockTable(bs : List Block) -> Map (List (String, Ty)) {
-  M.fromList (map (\b => match b {
-    MkBlock l ps _ _ => (l, ps);
-  }) bs)
+  M.fromList
+    (map
+      (\b => match b {
+        MkBlock l ps _ _ => (l, ps);
+      })
+      bs)
 }
 
 private fn functionText(env : Env, f : Function) -> String {
@@ -626,7 +720,13 @@ private fn functionText(env : Env, f : Function) -> String {
       let cx = MkCx env (varTypes env ps bs) (blockTable bs) r;
       let g = foldl (emitBlock cx) (MkG 0 Nil) bs;
       S.concat [
-        "define internal tailcc " ++ llTy r ++ " " ++ fnName n ++ "(" ++ S.intercalate ", " (map paramDecl ps) ++ ") {\nentry:\n",
+        "define internal tailcc "
+          ++ llTy r
+          ++ " "
+          ++ fnName n
+          ++ "("
+          ++ S.intercalate ", " (map paramDecl ps)
+          ++ ") {\nentry:\n",
         S.concat (map slotDecl (concatMap paramsOfBlock bs)),
         "  br label %" ++ blockName (firstLabel bs) ++ "\n",
         linesOf g,
@@ -681,9 +781,12 @@ private fn loadParam(g : G, p : (String, Ty)) -> G {
 -- The closures that the functions make: `n:f` for a closure over `f` with
 -- `n` captured values.
 private fn stubTable(fs : List Function) -> Map (String, Int) {
-  M.fromList (concatMap (\f => match f {
-    MkFunction _ _ _ bs => concatMap blockClosures bs;
-  }) fs)
+  M.fromList
+    (concatMap
+      (\f => match f {
+        MkFunction _ _ _ bs => concatMap blockClosures bs;
+      })
+      fs)
 }
 
 private fn blockClosures(b : Block) -> List (String, (String, Int)) {
@@ -708,11 +811,19 @@ private fn stubText(env : Env, entry : (String, (String, Int))) -> String {
       let caps = map (\i => "%c" ++ showInt i) (range 1 n);
       let xs = map (\i => "%a" ++ showInt i) (range 1 (sigArity env f - n));
       S.concat [
-        "define internal tailcc ptr " ++ stubName f n ++ "(" ++ ptrList ("%clo" :: xs) ++ ") {\nentry:\n",
+        "define internal tailcc ptr "
+          ++ stubName f n
+          ++ "("
+          ++ ptrList ("%clo" :: xs)
+          ++ ") {\nentry:\n",
         S.concat (map loadCapture (range 1 n)),
         S.concat (map (\c => "  call void @cirka_dup(ptr " ++ c ++ ")\n") caps),
         "  call void @cirka_drop(ptr %clo)\n",
-        "  %r = musttail call tailcc ptr " ++ fnName f ++ "(" ++ ptrList (append caps xs) ++ ")\n  ret ptr %r\n}\n\n"
+        "  %r = musttail call tailcc ptr "
+          ++ fnName f
+          ++ "("
+          ++ ptrList (append caps xs)
+          ++ ")\n  ret ptr %r\n}\n\n"
       ]
     };
   }
@@ -720,7 +831,15 @@ private fn stubText(env : Env, entry : (String, (String, Int))) -> String {
 
 private fn loadCapture(i : Int) -> String {
   let k = showInt i;
-  "  %cp" ++ k ++ " = getelementptr inbounds i8, ptr %clo, i64 " ++ showInt (8 + 8 * i) ++ "\n  %c" ++ k ++ " = load ptr, ptr %cp" ++ k ++ ", align 8\n"
+  "  %cp"
+    ++ k
+    ++ " = getelementptr inbounds i8, ptr %clo, i64 "
+    ++ showInt (8 + 8 * i)
+    ++ "\n  %c"
+    ++ k
+    ++ " = load ptr, ptr %cp"
+    ++ k
+    ++ ", align 8\n"
 }
 
 private fn ptrList(xs : List String) -> String { S.intercalate ", " (map (\x => "ptr " ++ x) xs) }
@@ -740,29 +859,45 @@ private fn applyHelper(n : Int) -> String {
     underPart n,
     papPart n,
     S.concat (map (poverPart n) (range 1 (n - 1))),
-    "sat:\n  switch i64 %m, label %bad [" ++ S.concat (map (caseTo "sat") (range 1 (8 - n))) ++ " ]\n",
+    "sat:\n  switch i64 %m, label %bad ["
+      ++ S.concat (map (caseTo "sat") (range 1 (8 - n)))
+      ++ " ]\n",
     S.concat (map (satCase n) (range 1 (8 - n))),
-    "grow:\n  switch i64 %m, label %bad [" ++ S.concat (map (caseTo "grow") (range 1 (7 - n))) ++ " ]\n",
+    "grow:\n  switch i64 %m, label %bad ["
+      ++ S.concat (map (caseTo "grow") (range 1 (7 - n)))
+      ++ " ]\n",
     S.concat (map (growCase n) (range 1 (7 - n))),
     "bad:\n  call void @cirka_panic(ptr @\"m.clo\", i64 11)\n  unreachable\n}\n\n"
   ]
 }
 
-private fn caseTo(prefix : String, k : Int) -> String { " i64 " ++ showInt k ++ ", label %" ++ prefix ++ showInt k }
+private fn caseTo(prefix : String, k : Int) -> String {
+  " i64 " ++ showInt k ++ ", label %" ++ prefix ++ showInt k
+}
 
 private fn applyName(n : Int) -> String { "@cirka_apply_" ++ showInt n }
 
 private fn applyHead(n : Int) -> String {
   S.concat [
-    "define internal tailcc ptr " ++ applyName n ++ "(" ++ ptrList ("%f" :: argRange 1 n) ++ ") {\nentry:\n",
+    "define internal tailcc ptr "
+      ++ applyName n
+      ++ "("
+      ++ ptrList ("%f" :: argRange 1 n)
+      ++ ") {\nentry:\n",
     "  %arr = alloca [8 x ptr], align 8\n",
     "  %kp = getelementptr inbounds i8, ptr %f, i64 7\n  %k = load i8, ptr %kp, align 1\n",
     "  switch i8 %k, label %bad [ i8 1, label %fun i8 2, label %pap ]\n",
     "fun:\n  %arp = getelementptr inbounds i8, ptr %f, i64 4\n  %ar16 = load i16, ptr %arp, align 4\n",
     "  %ar = zext i16 %ar16 to i64\n",
     "  %cp = getelementptr inbounds i8, ptr %f, i64 8\n  %code = load ptr, ptr %cp, align 8\n",
-    "  switch i64 %ar, label %under [ i64 " ++ showInt n ++ ", label %exact" ++ S.concat (map (caseTo "over") (range 1 (n - 1))) ++ " ]\n",
-    "exact:\n  %re = musttail call tailcc ptr %code(" ++ ptrList ("%f" :: argRange 1 n) ++ ")\n  ret ptr %re\n"
+    "  switch i64 %ar, label %under [ i64 "
+      ++ showInt n
+      ++ ", label %exact"
+      ++ S.concat (map (caseTo "over") (range 1 (n - 1)))
+      ++ " ]\n",
+    "exact:\n  %re = musttail call tailcc ptr %code("
+      ++ ptrList ("%f" :: argRange 1 n)
+      ++ ")\n  ret ptr %re\n"
   ]
 }
 
@@ -770,8 +905,20 @@ private fn applyHead(n : Int) -> String {
 private fn overPart(n : Int, k : Int) -> String {
   let s = showInt k;
   S.concat [
-    "over" ++ s ++ ":\n  %ro" ++ s ++ " = call tailcc ptr %code(" ++ ptrList ("%f" :: argRange 1 k) ++ ")\n",
-    "  %rr" ++ s ++ " = musttail call tailcc ptr " ++ applyName (n - k) ++ "(" ++ ptrList (("%ro" ++ s) :: argRange (k + 1) n) ++ ")\n",
+    "over"
+      ++ s
+      ++ ":\n  %ro"
+      ++ s
+      ++ " = call tailcc ptr %code("
+      ++ ptrList ("%f" :: argRange 1 k)
+      ++ ")\n",
+    "  %rr"
+      ++ s
+      ++ " = musttail call tailcc ptr "
+      ++ applyName (n - k)
+      ++ "("
+      ++ ptrList (("%ro" ++ s) :: argRange (k + 1) n)
+      ++ ")\n",
     "  ret ptr %rr" ++ s ++ "\n"
   ]
 }
@@ -788,7 +935,15 @@ private fn underPart(n : Int) -> String {
 -- Stores `%a{i}` into the element `base + i - 1` of `%arr`.
 private fn storeArg(prefix : String, base : Int, i : Int) -> String {
   let p = "%" ++ prefix ++ "p" ++ showInt i;
-  "  " ++ p ++ " = getelementptr inbounds ptr, ptr %arr, i64 " ++ showInt (base + i - 1) ++ "\n  store ptr %a" ++ showInt i ++ ", ptr " ++ p ++ ", align 8\n"
+  "  "
+    ++ p
+    ++ " = getelementptr inbounds ptr, ptr %arr, i64 "
+    ++ showInt (base + i - 1)
+    ++ "\n  store ptr %a"
+    ++ showInt i
+    ++ ", ptr "
+    ++ p
+    ++ ", align 8\n"
 }
 
 -- A PAP of `m` arguments of `g`, which needs `rem` more.
@@ -800,7 +955,11 @@ private fn papPart(n : Int) -> String {
     "  %garp = getelementptr inbounds i8, ptr %g, i64 4\n  %gar16 = load i16, ptr %garp, align 4\n",
     "  %gar = zext i16 %gar16 to i64\n  %rem = sub i64 %gar, %m\n",
     "  %more = icmp ugt i64 %rem, " ++ showInt n ++ "\n  br i1 %more, label %grow, label %fit\n",
-    "fit:\n  switch i64 %rem, label %bad [ i64 " ++ showInt n ++ ", label %sat" ++ S.concat (map (caseTo "pover") (range 1 (n - 1))) ++ " ]\n"
+    "fit:\n  switch i64 %rem, label %bad [ i64 "
+      ++ showInt n
+      ++ ", label %sat"
+      ++ S.concat (map (caseTo "pover") (range 1 (n - 1)))
+      ++ " ]\n"
   ]
 }
 
@@ -809,8 +968,22 @@ private fn papPart(n : Int) -> String {
 private fn poverPart(n : Int, k : Int) -> String {
   let s = showInt k;
   S.concat [
-    "pover" ++ s ++ ":\n  %pr" ++ s ++ " = call tailcc ptr " ++ applyName k ++ "(" ++ ptrList ("%f" :: argRange 1 k) ++ ")\n",
-    "  %prr" ++ s ++ " = musttail call tailcc ptr " ++ applyName (n - k) ++ "(" ++ ptrList (("%pr" ++ s) :: argRange (k + 1) n) ++ ")\n",
+    "pover"
+      ++ s
+      ++ ":\n  %pr"
+      ++ s
+      ++ " = call tailcc ptr "
+      ++ applyName k
+      ++ "("
+      ++ ptrList ("%f" :: argRange 1 k)
+      ++ ")\n",
+    "  %prr"
+      ++ s
+      ++ " = musttail call tailcc ptr "
+      ++ applyName (n - k)
+      ++ "("
+      ++ ptrList (("%pr" ++ s) :: argRange (k + 1) n)
+      ++ ")\n",
     "  ret ptr %prr" ++ s ++ "\n"
   ]
 }
@@ -823,7 +996,13 @@ private fn unpack(prefix : String, j : Int) -> String {
   S.concat [
     b ++ ":\n",
     S.concat (map (loadHeld prefix j) (range 1 j)),
-    "  %" ++ b ++ ".rc = load i32, ptr %f, align 8\n  %" ++ b ++ ".u = icmp eq i32 %" ++ b ++ ".rc, 1\n",
+    "  %"
+      ++ b
+      ++ ".rc = load i32, ptr %f, align 8\n  %"
+      ++ b
+      ++ ".u = icmp eq i32 %"
+      ++ b
+      ++ ".rc, 1\n",
     "  br i1 %" ++ b ++ ".u, label %" ++ b ++ ".uniq, label %" ++ b ++ ".shared\n",
     b ++ ".uniq:\n  call void @cirka_free_raw(ptr %f)\n  br label %" ++ b ++ ".go\n",
     b ++ ".shared:\n  call void @cirka_dup(ptr %g)\n",
@@ -839,7 +1018,15 @@ private fn heldNames(prefix : String, j : Int) -> List String {
 
 private fn loadHeld(prefix : String, j : Int, i : Int) -> String {
   let y = "%" ++ prefix ++ "y" ++ showInt j ++ "_" ++ showInt i;
-  "  " ++ y ++ "p = getelementptr inbounds i8, ptr %f, i64 " ++ showInt (8 + 8 * i) ++ "\n  " ++ y ++ " = load ptr, ptr " ++ y ++ "p, align 8\n"
+  "  "
+    ++ y
+    ++ "p = getelementptr inbounds i8, ptr %f, i64 "
+    ++ showInt (8 + 8 * i)
+    ++ "\n  "
+    ++ y
+    ++ " = load ptr, ptr "
+    ++ y
+    ++ "p, align 8\n"
 }
 
 -- A PAP of `j` arguments that needs exactly `n`: call the code of `g` with
@@ -848,8 +1035,20 @@ private fn satCase(n : Int, j : Int) -> String {
   let s = showInt j;
   S.concat [
     unpack "sat" j,
-    "  %gcp" ++ s ++ " = getelementptr inbounds i8, ptr %g, i64 8\n  %gc" ++ s ++ " = load ptr, ptr %gcp" ++ s ++ ", align 8\n",
-    "  %rs" ++ s ++ " = musttail call tailcc ptr %gc" ++ s ++ "(" ++ ptrList ("%g" :: append (heldNames "sat" j) (argRange 1 n)) ++ ")\n",
+    "  %gcp"
+      ++ s
+      ++ " = getelementptr inbounds i8, ptr %g, i64 8\n  %gc"
+      ++ s
+      ++ " = load ptr, ptr %gcp"
+      ++ s
+      ++ ", align 8\n",
+    "  %rs"
+      ++ s
+      ++ " = musttail call tailcc ptr %gc"
+      ++ s
+      ++ "("
+      ++ ptrList ("%g" :: append (heldNames "sat" j) (argRange 1 n))
+      ++ ")\n",
     "  ret ptr %rs" ++ s ++ "\n"
   ]
 }
@@ -862,13 +1061,29 @@ private fn growCase(n : Int, j : Int) -> String {
     unpack "grow" j,
     S.concat (map (storeHeld j) (range 1 j)),
     S.concat (map (storeArg ("grow" ++ s ++ "a") j) (range 1 n)),
-    "  %gn" ++ s ++ " = call ptr @cirka_mk_pap(ptr %g, i64 " ++ showInt (j + n) ++ ", ptr %arr)\n  ret ptr %gn" ++ s ++ "\n"
+    "  %gn"
+      ++ s
+      ++ " = call ptr @cirka_mk_pap(ptr %g, i64 "
+      ++ showInt (j + n)
+      ++ ", ptr %arr)\n  ret ptr %gn"
+      ++ s
+      ++ "\n"
   ]
 }
 
 private fn storeHeld(j : Int, i : Int) -> String {
   let p = "%grow" ++ showInt j ++ "h" ++ showInt i;
-  "  " ++ p ++ " = getelementptr inbounds ptr, ptr %arr, i64 " ++ showInt (i - 1) ++ "\n  store ptr %growy" ++ showInt j ++ "_" ++ showInt i ++ ", ptr " ++ p ++ ", align 8\n"
+  "  "
+    ++ p
+    ++ " = getelementptr inbounds ptr, ptr %arr, i64 "
+    ++ showInt (i - 1)
+    ++ "\n  store ptr %growy"
+    ++ showInt j
+    ++ "_"
+    ++ showInt i
+    ++ ", ptr "
+    ++ p
+    ++ ", align 8\n"
 }
 
 -- ---- the module ----
@@ -939,13 +1154,30 @@ private fn runtimeDecls() -> String {
 -- generated code declares itself.
 private fn isNotRuntime(e : Extern) -> Bool {
   match e {
-    MkExtern n _ _ => not (memberStr n ["cirka_alloc", "cirka_dup", "cirka_drop", "cirka_free_raw", "cirka_mk_pap", "cirka_bytes_new", "cirka_panic"]);
+    MkExtern n _ _ =>
+      not
+        (memberStr n [
+          "cirka_alloc",
+          "cirka_dup",
+          "cirka_drop",
+          "cirka_free_raw",
+          "cirka_mk_pap",
+          "cirka_bytes_new",
+          "cirka_panic"
+        ]);
   }
 }
 
 private fn externDecl(e : Extern) -> String {
   match e {
-    MkExtern n ps r => "declare " ++ fromMaybe "void" (mapMaybe llTy r) ++ " " ++ externName n ++ "(" ++ S.intercalate ", " (map llTy ps) ++ ")\n";
+    MkExtern n ps r =>
+      "declare "
+        ++ fromMaybe "void" (mapMaybe llTy r)
+        ++ " "
+        ++ externName n
+        ++ "("
+        ++ S.intercalate ", " (map llTy ps)
+        ++ ")\n";
   }
 }
 
@@ -965,14 +1197,17 @@ private fn staticCons(t : TypeDef) -> String {
 
 private fn staticCon(ty : String, c : Ctor) -> String {
   match c {
-    MkCtor n tag Nil => conName ty n ++ " = private constant i64 " ++ showInt (headerWord 0 tag 0 0) ++ ", align 8\n";
+    MkCtor n tag Nil =>
+      conName ty n ++ " = private constant i64 " ++ showInt (headerWord 0 tag 0 0) ++ ", align 8\n";
     _ => "";
   }
 }
 
 -- The strings of the functions, each a static BYTES object (RC 0),
 -- numbered in the order they first appear.
-private fn stringTable(fs : List Function) -> Map String { addStrings (concatMap functionStrings fs) 0 M.Leaf }
+private fn stringTable(fs : List Function) -> Map String {
+  addStrings (concatMap functionStrings fs) 0 M.Leaf
+}
 
 private fn addStrings(ss : List String, k : Int, acc : Map String) -> Map String {
   match ss {
@@ -1040,7 +1275,18 @@ private fn stringDef(e : (String, String)) -> String {
   match e {
     (s, name) => {
       let n = showInt (strLength s);
-      name ++ " = private constant { i64, i64, [" ++ n ++ " x i8] } { i64 " ++ showInt (headerWord 0 0 0 7) ++ ", i64 " ++ n ++ ", [" ++ n ++ " x i8] c\"" ++ llEsc s ++ "\" }, align 8\n"
+      name
+        ++ " = private constant { i64, i64, ["
+        ++ n
+        ++ " x i8] } { i64 "
+        ++ showInt (headerWord 0 0 0 7)
+        ++ ", i64 "
+        ++ n
+        ++ ", ["
+        ++ n
+        ++ " x i8] c\""
+        ++ llEsc s
+        ++ "\" }, align 8\n"
     };
   }
 }
@@ -1061,7 +1307,9 @@ private fn entryText() -> String {
   S.concat [
     "@cirka_caf_roots = global [0 x ptr] [], align 8\n",
     "@cirka_caf_count = global i64 0\n\n",
-    "define i64 @cirka_main() {\nentry:\n  %r = call tailcc i64 " ++ fnName "main" ++ "()\n  ret i64 %r\n}\n\n",
+    "define i64 @cirka_main() {\nentry:\n  %r = call tailcc i64 "
+      ++ fnName "main"
+      ++ "()\n  ret i64 %r\n}\n\n",
     "define ptr @cirka_call_1(ptr %f, ptr %a) {\nentry:\n  %r = call tailcc ptr @cirka_apply_1(ptr %f, ptr %a)\n  ret ptr %r\n}\n"
   ]
 }

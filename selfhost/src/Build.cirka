@@ -24,7 +24,12 @@ data Opts { MkOpts (List (String, String)) (List String) (List String); }
 
 -- Runs `cmd` (`emit-mir`, `emit-ll`, `build` or `run`) with the arguments
 -- `rest`; the result is the exit code.
-fn buildCommand(erased fs : Cap FileSystem, erased p : Cap Process, cmd : String, rest : List String) -> IO Int {
+fn buildCommand(
+  erased fs : Cap FileSystem,
+  erased p : Cap Process,
+  cmd : String,
+  rest : List String
+) -> IO Int {
   match parseOpts rest Nil Nil {
     Err msg => usage msg;
     Ok o => match optionProblem cmd o {
@@ -35,7 +40,10 @@ fn buildCommand(erased fs : Cap FileSystem, erased p : Cap Process, cmd : String
 }
 
 private fn sourceInput(cmd : String) -> IO Int do {
-  ePutStr ("cirkas: `" ++ cmd ++ "` of a source program needs the lowering to MIR, which is not implemented yet (give MIR with `--mir`)\n");
+  ePutStr
+    ("cirkas: `"
+      ++ cmd
+      ++ "` of a source program needs the lowering to MIR, which is not implemented yet (give MIR with `--mir`)\n");
   pure 2
 }
 
@@ -51,7 +59,11 @@ private fn failure(msg : String) -> IO Int do {
 
 -- ---- options ----
 
-private fn parseOpts(items : List String, opts : List (String, String), inputs : List String) -> Result String Opts {
+private fn parseOpts(
+  items : List String,
+  opts : List (String, String),
+  inputs : List String
+) -> Result String Opts {
   match items {
     Nil => Ok (MkOpts opts (reverse inputs) Nil);
     a :: rest => if (a == "--") {
@@ -73,7 +85,9 @@ private fn parseOpts(items : List String, opts : List (String, String), inputs :
   }
 }
 
-private fn isOptionText(a : String) -> Bool { if (strLength a == 0) { False } else { byteAt a 0 == 45 } }
+private fn isOptionText(a : String) -> Bool {
+  if (strLength a == 0) { False } else { byteAt a 0 == 45 }
+}
 
 private fn optValue(name : String, o : Opts) -> Maybe String {
   match o {
@@ -120,7 +134,12 @@ private fn progArgs(o : Opts) -> List String {
 
 -- ---- the steps ----
 
-private fn withInput(erased fs : Cap FileSystem, erased p : Cap Process, cmd : String, o : Opts) -> IO Int {
+private fn withInput(
+  erased fs : Cap FileSystem,
+  erased p : Cap Process,
+  cmd : String,
+  o : Opts
+) -> IO Int {
   match o {
     MkOpts _ inputs _ => match inputs {
       [path] => compileFile fs p cmd path o;
@@ -130,7 +149,13 @@ private fn withInput(erased fs : Cap FileSystem, erased p : Cap Process, cmd : S
   }
 }
 
-private fn compileFile(erased fs : Cap FileSystem, erased p : Cap Process, cmd : String, path : String, o : Opts) -> IO Int do {
+private fn compileFile(
+  erased fs : Cap FileSystem,
+  erased p : Cap Process,
+  cmd : String,
+  path : String,
+  o : Opts
+) -> IO Int do {
   r <- readFile fs path;
   match r {
     Err e => failure (path ++ ": error: cannot read the file: " ++ message e);
@@ -265,12 +290,34 @@ private fn llPath(o : Opts, out : String) -> String {
 }
 
 -- Writes the LLVM IR `ll` to `llFile` and links it into `out`.
-private fn buildTo(erased fs : Cap FileSystem, erased p : Cap Process, ll : String, llFile : String, out : String, o : Opts) -> IO Int do {
+private fn buildTo(
+  erased fs : Cap FileSystem,
+  erased p : Cap Process,
+  ll : String,
+  llFile : String,
+  out : String,
+  o : Opts
+) -> IO Int do {
   w <- writeOut fs llFile ll;
-  if (w /= 0) { pure w } else { linkTo p llFile (runtimeLib (fromMaybe "." (optValue "--runtime-dir" o)) (isDebug o)) out (clangOf o) }
+  if (w /= 0) {
+    pure w
+  } else {
+    linkTo
+      p
+      llFile
+      (runtimeLib (fromMaybe "." (optValue "--runtime-dir" o)) (isDebug o))
+      out
+      (clangOf o)
+  }
 }
 
-private fn linkTo(erased p : Cap Process, llFile : String, lib : String, out : String, clang : String) -> IO Int do {
+private fn linkTo(
+  erased p : Cap Process,
+  llFile : String,
+  lib : String,
+  out : String,
+  clang : String
+) -> IO Int do {
   e <- link p clang llFile lib out;
   match e {
     Nothing => pure 0;
@@ -280,7 +327,13 @@ private fn linkTo(erased p : Cap Process, llFile : String, lib : String, out : S
 
 -- `run`: the program `<build dir>/<name>` (with `<name>.ll`) built from
 -- `path`, then run with the arguments after `--`; the exit code is its.
-private fn runIt(erased fs : Cap FileSystem, erased p : Cap Process, ll : String, path : String, o : Opts) -> IO Int do {
+private fn runIt(
+  erased fs : Cap FileSystem,
+  erased p : Cap Process,
+  ll : String,
+  path : String,
+  o : Opts
+) -> IO Int do {
   let exe = fromMaybe "." (optValue "--build-dir" o) ++ "/" ++ stem path;
   c <- buildTo fs p ll (exe ++ ".ll") exe o;
   if (c /= 0) { pure c } else { runExe p exe (progArgs o) }
@@ -297,7 +350,9 @@ private fn runExe(erased p : Cap Process, exe : String, xs : List String) -> IO 
 -- ---- paths ----
 
 -- The last part of a path (after the last `/`).
-private fn baseName(path : String) -> String { substr path (lastByte path 47 (strLength path - 1) + 1) (strLength path) }
+private fn baseName(path : String) -> String {
+  substr path (lastByte path 47 (strLength path - 1) + 1) (strLength path)
+}
 
 -- The last part of a path without its extension (`dir/a.mir` is `a`).
 private fn stem(path : String) -> String {
