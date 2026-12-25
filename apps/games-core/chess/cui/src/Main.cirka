@@ -121,20 +121,22 @@ fn humanMove(s : Session, w : List Int) -> Reply {
 fn afterPlayer(s : Session, g : Game, said : String) -> Reply {
   match engineReply g (depthOf s) {
     NoReply => MkReply (MkSession g (depthOf s)) (said ++ report (positionOf g)) True;
-    Answered g2 am => MkReply
-      (MkSession g2 (depthOf s))
-      (said ++ "AI: " ++ moveString am ++ "\n" ++ report (positionOf g2))
-      True;
+    Answered g2 am =>
+      MkReply
+        (MkSession g2 (depthOf s))
+        (said ++ "AI: " ++ moveString am ++ "\n" ++ report (positionOf g2))
+        True;
   }
 }
 
 fn aiMove(s : Session) -> Reply {
   match engineTurn (gameOf s) (depthOf s) {
     NoReply => gameOver s;
-    Answered g2 am => MkReply
-      (MkSession g2 (depthOf s))
-      ("AI: " ++ moveString am ++ "\n" ++ report (positionOf g2))
-      True;
+    Answered g2 am =>
+      MkReply
+        (MkSession g2 (depthOf s))
+        ("AI: " ++ moveString am ++ "\n" ++ report (positionOf g2))
+        True;
   }
 }
 

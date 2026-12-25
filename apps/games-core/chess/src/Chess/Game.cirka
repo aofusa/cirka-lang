@@ -114,7 +114,7 @@ tests {
     }
   }
 
-  test "go remembers the game before the computer's move" do {
+  test "go remembers the game before the computer's move" {
     match engineTurn newGame 1 {
       NoReply => panic "the game goes on";
       Answered g2 _ => do {
@@ -127,7 +127,7 @@ tests {
     }
   }
 
-  test "nothing is played after the end of the game" do {
+  test "nothing is played after the end of the game" {
     match parseFen "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3" {
       Nothing => panic "the FEN does not parse";
       Just p => do {

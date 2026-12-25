@@ -77,5 +77,9 @@ fn takeCodes(n : Int, cs : List Int) -> List Int {
 
 -- The text of at most the first 40 codes of a word, with `...` when it is cut: for messages.
 fn shortWord(cs : List Int) -> String {
-  if (length (takeCodes 41 cs) > 40) { stringOfCodes (takeCodes 40 cs) ++ "..." } else { stringOfCodes cs }
+  if (length (takeCodes 41 cs) > 40) {
+    stringOfCodes (takeCodes 40 cs) ++ "..."
+  } else {
+    stringOfCodes cs
+  }
 }

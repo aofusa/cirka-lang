@@ -388,8 +388,10 @@ fn finishCounters(
 -- and the side that is not to move not in check.
 fn positionOk(pos : Position) -> Bool {
   let b = boardOf pos;
-  countPiece b 6 0 == 1
-    && countPiece b 12 0 == 1
+  countPiece b 6 0
+    == 1
+    && countPiece b 12 0
+    == 1
     && noEdgePawns b 0
     && epOk b (sideOf pos) (epOf pos)
     && not (kingInCheck b (1 - sideOf pos))
@@ -578,14 +580,20 @@ tests {
   }
 
   test "positions that cannot occur are refused" do {
-    assert (isNothing (parseFen "4k3/8/8/8/8/8/8/4R1K1 w - - 0 1")) "the side that moved left its king in check";
+    assert
+      (isNothing (parseFen "4k3/8/8/8/8/8/8/4R1K1 w - - 0 1"))
+      "the side that moved left its king in check";
     assert (isNothing (parseFen "4k3/8/8/8/8/8/8/4K1K1 w - - 0 1")) "two white kings";
     assert (isNothing (parseFen "4k3/8/8/8/8/8/8/8 w - - 0 1")) "no white king";
     assert (isNothing (parseFen "4k2k/8/8/8/8/8/8/4K3 w - - 0 1")) "two black kings";
     assert (isNothing (parseFen "P3k3/8/8/8/8/8/8/4K3 w - - 0 1")) "a pawn on rank 8";
     assert (isNothing (parseFen "4k3/8/8/8/8/8/8/p3K3 w - - 0 1")) "a pawn on rank 1";
-    assert (isNothing (parseFen "4k3/8/8/8/8/8/3PP3/4K3 w - e3 0 1")) "en passant for the wrong side";
-    assert (isNothing (parseFen "4k3/8/8/8/8/8/8/4K3 b - e3 0 1")) "en passant without a pawn on e4";
+    assert
+      (isNothing (parseFen "4k3/8/8/8/8/8/3PP3/4K3 w - e3 0 1"))
+      "en passant for the wrong side";
+    assert
+      (isNothing (parseFen "4k3/8/8/8/8/8/8/4K3 b - e3 0 1"))
+      "en passant without a pawn on e4";
     assert (isNothing (parseFen "4k3/8/8/8/8/8/8/4K3 w - e6 0 1")) "en passant without a pawn";
     assert (isNothing (parseFen "r3k2r/8/8/8/8/8/8/R3K2R w K- - 0 1")) "rights after the dash";
     assert (isNothing (parseFen "r3k2r/8/8/8/8/8/8/R3K2R w KK - 0 1")) "a right twice";

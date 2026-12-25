@@ -479,9 +479,7 @@ tests {
     assertEq
       (play "rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3" "e5d6")
       "rnbqkbnr/ppp1pppp/3P4/8/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 3";
-    assertEq
-      (play "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq d6 0 3" "e2e3")
-      "bad fen"
+    assertEq (play "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq d6 0 3" "e2e3") "bad fen"
   }
 
   test "taking en passant is refused when it exposes the king" do {

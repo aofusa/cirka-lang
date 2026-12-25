@@ -242,8 +242,7 @@ fn command(s : Session, w : List Int, args : List (List Int)) -> Reply {
     match parseCommand w args {
       Mv m => doMove s m;
       Usage u => MkReply s (u ++ "\n") True;
-      Unknown =>
-        MkReply s ("Unknown command: " ++ shortWord w ++ ". Type help.\n") True;
+      Unknown => MkReply s ("Unknown command: " ++ shortWord w ++ ". Type help.\n") True;
     }
   }
 }
