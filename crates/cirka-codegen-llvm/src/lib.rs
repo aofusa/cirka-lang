@@ -503,12 +503,17 @@ impl std::fmt::Display for Unsupported {
 /// target `t` yet (07-backend.md §6): none for x86_64-unknown-linux-gnu.
 /// - C structs and unions passed or returned by value, except on x86-64
 ///   System V: the FFI lowers them as System V classifies them, which
-///   Microsoft x64 and AAPCS64 do not.
+///   Microsoft x64 and AAPCS64 do not. The same for the C functions of
+///   exports (08-ffi.md §10.2), whose entries lower them alike.
 /// - C callbacks on AArch64: the runtime's callback stubs pass the
 ///   environment in R10 (x86-64), and the `nest` register of AArch64 is
-///   X18, which Apple's platform reserves.
+///   X18, which Apple's platform reserves. An export has no stub and no
+///   environment: it is not concerned.
 /// - Caught exceptions (the unwinding mode) on Windows: the runtime
 ///   unwinds with the Itanium ABI (`_Unwind_RaiseException`), not SEH.
+///   The entry of an export catches only in that mode, so an export
+///   whose handler may raise is covered by the same rule (outside it, a
+///   raise ends the process in `cirka_raise_abort`, as in a callback).
 pub fn check_target(m: &Module, opts: Options, t: &'static Target) -> Vec<Unsupported> {
     let mut out = Vec::new();
     let mut unsupported = |feature: String| {
@@ -534,6 +539,20 @@ pub fn check_target(m: &Module, opts: Options, t: &'static Target) -> Vec<Unsupp
             unsupported(format!(
                 "extern `{}`: a C callback (AArch64 callback stubs)",
                 e.name
+            ));
+        }
+    }
+    // The C function of an export lowers its signature as a callback's
+    // trampoline does (`ffi::trampoline`).
+    for x in &m.exports {
+        let sig = &x.c_sig;
+        let agg = sig.ret.is_agg() || sig.params.iter().any(|p| p.is_agg());
+        if agg && t.c_abi != target::CAbi::SysV64 {
+            unsupported(format!(
+                "export `{}`: a C struct or union passed or returned by value \
+                 (the {} C convention)",
+                x.symbol,
+                t.c_abi.name()
             ));
         }
     }

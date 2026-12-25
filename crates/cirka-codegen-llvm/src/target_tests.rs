@@ -542,3 +542,145 @@ entry:
         );
     }
 }
+
+/// A module whose handler `h` backs the exports that the tests add.
+const EXPORTS: &str = "cstruct big { i64, i64, i64 }
+
+fn h(x: i64) -> i64 {
+entry:
+  ret x
+}
+
+fn main() -> i64 {
+entry:
+  ret 0
+}
+";
+
+/// [`EXPORTS`] with the export `symbol` of the C signature `params` ->
+/// `ret`, run by `h`.
+fn export(m: &mut Module, symbol: &str, params: Vec<cirka_mir::CType>, ret: cirka_mir::CType) {
+    m.exports.push(cirka_mir::Export {
+        symbol: symbol.into(),
+        handler: "h".into(),
+        c_sig: cirka_mir::CSig {
+            params,
+            ret,
+            variadic: None,
+        },
+    });
+}
+
+/// The C function of an export follows the rules of an extern's call and
+/// a callback (08-ffi.md §10.2): a C struct passed or returned by value is
+/// rejected outside x86-64 System V, and caught exceptions on Windows.
+#[test]
+fn exports_with_aggregates_are_rejected_outside_system_v() {
+    use cirka_mir::{CTy, CType};
+    let big = || CType::Agg("big".into());
+    let mut m = module(EXPORTS);
+    export(&mut m, "take_big", vec![big()], CType::Scalar(CTy::I64));
+    export(&mut m, "give_big", vec![], big());
+    let found = |m: &Module, opts: Options, triple: &str| -> Vec<String> {
+        check_target(m, opts, target(triple))
+            .iter()
+            .map(|u| u.to_string())
+            .collect()
+    };
+    for triple in ["x86_64-unknown-linux-gnu", "x86_64-apple-darwin"] {
+        assert!(found(&m, Options::default(), triple).is_empty(), "{triple}");
+    }
+    let win = found(&m, Options::default(), "x86_64-pc-windows-msvc");
+    assert_eq!(win.len(), 2, "{win:?}");
+    assert!(
+        win[0].starts_with("target `x86_64-pc-windows-msvc`: export `take_big`: a C struct"),
+        "{win:?}"
+    );
+    assert!(win[0].contains("Microsoft x64"), "{win:?}");
+    assert!(win[0].contains("is not supported yet"), "{win:?}");
+    assert!(win[1].contains("export `give_big`"), "{win:?}");
+    let arm = found(&m, Options::default(), "aarch64-apple-darwin");
+    assert_eq!(arm.len(), 2, "{arm:?}");
+    assert!(
+        arm[0].starts_with("target `aarch64-apple-darwin`: export `take_big`: a C struct"),
+        "{arm:?}"
+    );
+    assert!(arm[0].contains("Apple AArch64"), "{arm:?}");
+    assert!(arm[1].contains("export `give_big`"), "{arm:?}");
+    for triple in ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"] {
+        assert_eq!(
+            emit_for(&m, Options::default(), target(triple))
+                .unwrap_err()
+                .len(),
+            2,
+            "{triple}"
+        );
+    }
+    // An export of scalars in the unwinding mode: Windows only rejects
+    // the catching of exceptions, which its entry would need.
+    let mut scalar = module(EXPORTS);
+    export(
+        &mut scalar,
+        "ex",
+        vec![CType::Scalar(CTy::I64)],
+        CType::Scalar(CTy::I64),
+    );
+    let unwind = Options {
+        unwind: true,
+        ..Options::default()
+    };
+    let unw = found(&scalar, unwind, "x86_64-pc-windows-msvc");
+    assert_eq!(unw.len(), 1, "{unw:?}");
+    assert!(unw[0].contains("catching exceptions"), "{unw:?}");
+    for t in TARGETS.iter().filter(|t| t.os != target::Os::Windows) {
+        assert!(found(&scalar, unwind, t.triple).is_empty(), "{}", t.triple);
+    }
+}
+
+/// An export of scalars compiles for every target, its C function
+/// following the target's C convention for small integers (no extension
+/// attribute on Microsoft x64).
+#[test]
+fn scalar_exports_compile_for_every_target() {
+    use cirka_mir::{CTy, CType};
+    let mut m = module(EXPORTS);
+    export(
+        &mut m,
+        "ex",
+        vec![CType::Scalar(CTy::I64)],
+        CType::Scalar(CTy::I64),
+    );
+    export(
+        &mut m,
+        "ex8",
+        vec![CType::Scalar(CTy::I8)],
+        CType::Scalar(CTy::I8),
+    );
+    for t in &TARGETS {
+        let ir =
+            emit_for(&m, Options::default(), t).unwrap_or_else(|e| panic!("{}: {e:?}", t.triple));
+        assert!(
+            ir.contains("define i64 @ex(i64 %c0) #0 {"),
+            "{}:\n{ir}",
+            t.triple
+        );
+        let narrow = if t.c_abi == target::CAbi::Win64 {
+            "define i8 @ex8(i8 %c0) #0 {"
+        } else {
+            "define signext i8 @ex8(i8 signext %c0) #0 {"
+        };
+        assert!(ir.contains(narrow), "{}:\n{ir}", t.triple);
+        assert!(
+            ir.contains("%prev = call ptr @cirka_export_enter(ptr @\"cirka.export.ex\")"),
+            "{}:\n{ir}",
+            t.triple
+        );
+        for d in EXPORT_DECLS {
+            assert!(ir.contains(&format!("declare {d}\n")), "{}: {d}", t.triple);
+        }
+    }
+    assert_eq!(
+        emit_for(&m, Options::default(), default_target()),
+        Ok(emit(&m, Options::default()))
+    );
+}

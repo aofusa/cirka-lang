@@ -83,3 +83,6 @@ Phase 2B の 2 番目の単位 (P2B-2) である。
     (8 段がヘッダに書ける) を足し、`fail/type/export_funptr` に結果・共用体の欄・配列の要素・入れ子の `FunPtr` を足した。ヘッダの単体テストに
     ガード (`lib.h`・`rt.h`)・名前の形・仮引数の名前を足した。`export_funptr.stderr` と `header_api.h` は CI の bless で作り直す。
 - 6 回目の独立レビュー (2026-12-25、5bfaba7f): 前回の指摘はすべて直り、新しい blocker・major はない。残りの minor 2 つと nit 3 つは BUG-0194 に起票した。
+- 2026-12-25 (統合ブランチとのマージ): macOS の第 2a 回 (ターゲットごとの C の規約) と合わせ、`ffi::trampoline` がターゲットと入口の両方を取る。
+  書き出しの入口もターゲットの規約で下ろし、`check_target` は x86-64 System V の外で構造体・共用体の値渡しの書き出しを拒む
+  (08-ffi.md §10.2。テストは `target_tests.rs` の `exports_with_aggregates_are_rejected_outside_system_v`・`scalar_exports_compile_for_every_target`)。
