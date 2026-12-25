@@ -1,0 +1,613 @@
+module Solitaire.Game;
+
+-- The rules of Klondike solitaire (FEAT-0324): the state of a game, the
+-- legal moves, undo and the test for a won game. No input or output here,
+-- so that a GUI can call the whole library.
+--
+-- The game is a stock (a pile of face-down cards, the next card first), a
+-- waste (the cards drawn from it, the top card first), four foundations
+-- (one per suit, built from the ace up) and seven tableau piles.
+-- Cards are the numbers of `Solitaire.Cards`.
+import Solitaire.Cards;
+
+-- A tableau pile: its face-down cards (the one to turn over next first)
+-- and its face-up cards (the top card first). The face-up cards form a run
+-- of descending ranks with alternating colours.
+data Pile { MkPile (List Int) (List Int); }
+
+-- The stock, the waste, the number of cards on each foundation (clubs,
+-- diamonds, hearts, spades), the seven piles and how many cards a draw
+-- turns over (1 or 3).
+data Game { MkGame (List Int) (List Int) (List Int) (List Pile) Int; }
+
+-- A move. The piles are numbered from 0, the suits as in `Solitaire.Cards`.
+data Move {
+  DrawStock;
+  WasteToFoundation;
+  WasteToTableau Int;
+  TableauToFoundation Int;
+  TableauToTableau Int Int Int;
+  FoundationToTableau Int Int;
+}
+
+-- A new game, or the reason a move is not allowed.
+data Outcome { Moved Game; Refused String; }
+
+-- A game with the games before each of its moves (the latest first).
+data Session { MkSession Game (List Game); }
+
+-- The session after a move, or the reason it is not allowed.
+data Step { Stepped Session; Blocked String; }
+
+fn stockOf(g : Game) -> List Int {
+  match g {
+    MkGame s _ _ _ _ => s;
+  }
+}
+
+fn wasteOf(g : Game) -> List Int {
+  match g {
+    MkGame _ w _ _ _ => w;
+  }
+}
+
+fn foundationsOf(g : Game) -> List Int {
+  match g {
+    MkGame _ _ f _ _ => f;
+  }
+}
+
+fn tableauOf(g : Game) -> List Pile {
+  match g {
+    MkGame _ _ _ t _ => t;
+  }
+}
+
+fn drawOf(g : Game) -> Int {
+  match g {
+    MkGame _ _ _ _ d => d;
+  }
+}
+
+fn downOf(p : Pile) -> List Int {
+  match p {
+    MkPile d _ => d;
+  }
+}
+
+fn upOf(p : Pile) -> List Int {
+  match p {
+    MkPile _ u => u;
+  }
+}
+
+fn emptyPile() -> Pile { MkPile Nil Nil }
+
+fn pileAt(ps : List Pile, i : Int) -> Pile {
+  match ps {
+    Nil => emptyPile;
+    p :: rest => if (i == 0) { p } else { pileAt rest (i - 1) };
+  }
+}
+
+fn setPile(ps : List Pile, i : Int, np : Pile) -> List Pile {
+  match ps {
+    Nil => Nil;
+    p :: rest => if (i == 0) { np :: rest } else { p :: setPile rest (i - 1) np };
+  }
+}
+
+-- ---- dealing ----
+
+-- A game dealt from a deck of 52 cards (`isDeck`), turning over `draw`
+-- cards (1 or 3) at a time. The deck is dealt from its first card: pile 0
+-- gets one card, pile 1 two and so on up to pile 6 with seven, the last
+-- card of each pile face up; the 24 cards left are the stock, the first of them on top.
+fn dealDeck(deck : List Int, draw : Int) -> Game {
+  match dealPiles deck 0 Nil {
+    (piles, rest) => MkGame rest Nil [0, 0, 0, 0] piles draw;
+  }
+}
+
+fn dealPiles(deck : List Int, i : Int, acc : List Pile) -> (List Pile, List Int) {
+  if (i >= 7) {
+    (reverse acc, deck)
+  } else {
+    dealPiles (dropN (i + 1) deck) (i + 1) (pileOfDealt (reverse (takeN (i + 1) deck)) :: acc)
+  }
+}
+
+-- The pile of the cards dealt to it, the last dealt first.
+fn pileOfDealt(latestFirst : List Int) -> Pile {
+  match latestFirst {
+    Nil => emptyPile;
+    c :: more => MkPile more (c :: Nil);
+  }
+}
+
+-- The game of a seed (the same seed always gives the same game).
+fn dealSeed(seed : Int, draw : Int) -> Game { dealDeck (deckForSeed seed) draw }
+
+-- ---- the rules ----
+
+-- Whether `card` can start a foundation or follow its suit's top card.
+fn fitsFoundation(fs : List Int, card : Int) -> Bool { nthOr fs (suitOf card) + 1 == rankOf card }
+
+-- Whether `card` can be put on a pile: a king on an empty pile, else a card
+-- one rank lower than the top card and of the other colour.
+fn fitsTableau(card : Int, p : Pile) -> Bool {
+  match p {
+    MkPile down up => match up {
+      Nil => match down {
+        Nil => rankOf card == 13;
+        _ => False;
+      };
+      top :: _ => isRed top /= isRed card && rankOf top == rankOf card + 1;
+    };
+  }
+}
+
+-- The pile with its next face-down card turned over when no card is face up.
+fn turnOver(p : Pile) -> Pile {
+  match p {
+    MkPile down up => match up {
+      Nil => match down {
+        Nil => p;
+        c :: more => MkPile more (c :: Nil);
+      };
+      _ => p;
+    };
+  }
+}
+
+fn pileExists(i : Int) -> Bool { i >= 0 && i < 7 }
+
+fn withStockWaste(g : Game, stock : List Int, waste : List Int) -> Game {
+  MkGame stock waste (foundationsOf g) (tableauOf g) (drawOf g)
+}
+
+fn withTableau(g : Game, ps : List Pile) -> Game {
+  MkGame (stockOf g) (wasteOf g) (foundationsOf g) ps (drawOf g)
+}
+
+fn noSuchPile() -> Outcome { Refused "There is no such pile." }
+
+-- The game after a move, or why the move is not allowed.
+fn applyMove(g : Game, m : Move) -> Outcome {
+  match m {
+    DrawStock => drawStock g;
+    WasteToFoundation => wasteToFoundation g;
+    WasteToTableau i => wasteToTableau g i;
+    TableauToFoundation i => tableauToFoundation g i;
+    TableauToTableau a b n => tableauToTableau g a b n;
+    FoundationToTableau s i => foundationToTableau g s i;
+  }
+}
+
+-- Turns over cards from the stock onto the waste; with an empty stock, turns the waste over to make a new stock.
+fn drawStock(g : Game) -> Outcome {
+  match stockOf g {
+    Nil => match wasteOf g {
+      Nil => Refused "There are no cards to draw.";
+      w => Moved (withStockWaste g (reverse w) Nil);
+    };
+    s => Moved
+      (withStockWaste
+        g
+        (dropN (drawOf g) s)
+        (append (reverse (takeN (drawOf g) s)) (wasteOf g)));
+  }
+}
+
+fn wasteToFoundation(g : Game) -> Outcome {
+  match wasteOf g {
+    Nil => Refused "The waste is empty.";
+    c :: rest => if (fitsFoundation (foundationsOf g) c) {
+      Moved (MkGame (stockOf g) rest (raised (foundationsOf g) (suitOf c)) (tableauOf g) (drawOf g))
+    } else {
+      Refused "That card does not fit on a foundation."
+    };
+  }
+}
+
+fn raised(fs : List Int, suit : Int) -> List Int { setNth fs suit (nthOr fs suit + 1) }
+
+fn wasteToTableau(g : Game, i : Int) -> Outcome {
+  if (pileExists i) {
+    match wasteOf g {
+      Nil => Refused "The waste is empty.";
+      c :: rest => {
+        let p = pileAt (tableauOf g) i;
+        if (fitsTableau c p) {
+          let np = MkPile (downOf p) (c :: upOf p);
+          Moved (MkGame (stockOf g) rest (foundationsOf g) (setPile (tableauOf g) i np) (drawOf g))
+        } else {
+          Refused "That card does not fit on that pile."
+        }
+      };
+    }
+  } else {
+    noSuchPile
+  }
+}
+
+fn tableauToFoundation(g : Game, i : Int) -> Outcome {
+  if (pileExists i) {
+    let p = pileAt (tableauOf g) i;
+    match upOf p {
+      Nil => Refused "That pile has no face-up card.";
+      c :: more => if (fitsFoundation (foundationsOf g) c) {
+        let np = turnOver (MkPile (downOf p) more);
+        Moved (MkGame (stockOf g) (wasteOf g) (raised (foundationsOf g) (suitOf c)) (setPile (tableauOf g) i np) (drawOf g))
+      } else {
+        Refused "That card does not fit on a foundation."
+      };
+    }
+  } else {
+    noSuchPile
+  }
+}
+
+-- Moves the top `n` face-up cards of pile `a` onto pile `b`.
+fn tableauToTableau(g : Game, a : Int, b : Int, n : Int) -> Outcome {
+  if (pileExists a && pileExists b) {
+    if (a == b) { Refused "That is the same pile." } else { moveRun g a b n }
+  } else {
+    noSuchPile
+  }
+}
+
+fn moveRun(g : Game, a : Int, b : Int, n : Int) -> Outcome {
+  let from = pileAt (tableauOf g) a;
+  let to = pileAt (tableauOf g) b;
+  if (n < 1 || n > length (upOf from)) {
+    Refused "That pile does not have that many face-up cards."
+  } else if (fitsTableau (nthOr (upOf from) (n - 1)) to) {
+    let ps = setPile (tableauOf g) a (turnOver (MkPile (downOf from) (dropN n (upOf from))));
+    let np = MkPile (downOf to) (append (takeN n (upOf from)) (upOf to));
+    Moved (withTableau g (setPile ps b np))
+  } else {
+    Refused "Those cards do not fit on that pile."
+  }
+}
+
+-- Takes the top card of a foundation back onto a pile.
+fn foundationToTableau(g : Game, suit : Int, i : Int) -> Outcome {
+  if (pileExists i && suit >= 0 && suit < 4) {
+    let h = nthOr (foundationsOf g) suit;
+    let p = pileAt (tableauOf g) i;
+    if (h < 1) {
+      Refused "That foundation is empty."
+    } else if (fitsTableau (mkCard suit h) p) {
+      let np = MkPile (downOf p) (mkCard suit h :: upOf p);
+      Moved
+        (MkGame
+          (stockOf g)
+          (wasteOf g)
+          (setNth (foundationsOf g) suit (h - 1))
+          (setPile (tableauOf g) i np)
+          (drawOf g))
+    } else {
+      Refused "That card does not fit on that pile."
+    }
+  } else {
+    noSuchPile
+  }
+}
+
+-- Whether every card is on a foundation.
+fn won(g : Game) -> Bool { sum (foundationsOf g) == 52 }
+
+-- ---- undo ----
+
+fn newSession(g : Game) -> Session { MkSession g Nil }
+
+fn currentOf(s : Session) -> Game {
+  match s {
+    MkSession g _ => g;
+  }
+}
+
+-- The number of moves that can be taken back.
+fn movesMade(s : Session) -> Int {
+  match s {
+    MkSession _ h => length h;
+  }
+}
+
+-- Plays a move: the new session (which remembers the game before), or the reason it is not allowed.
+fn play(s : Session, m : Move) -> Step {
+  match s {
+    MkSession g history => match applyMove g m {
+      Refused why => Blocked why;
+      Moved g2 => Stepped (MkSession g2 (g :: history));
+    };
+  }
+}
+
+-- Takes back the last move, or `Nothing` when there is none.
+fn undoMove(s : Session) -> Maybe Session {
+  match s {
+    MkSession _ history => match history {
+      Nil => Nothing;
+      prev :: older => Just (MkSession prev older);
+    };
+  }
+}
+
+-- ---- a summary of a game for comparing ----
+
+fn pileCards(p : Pile) -> List Int {
+  append (downOf p) (0 - 1 :: upOf p)
+}
+
+fn pilesCards(ps : List Pile) -> List Int {
+  match ps {
+    Nil => Nil;
+    p :: rest => append (pileCards p) (0 - 2 :: pilesCards rest);
+  }
+}
+
+-- All the cards of a game in one list, with negative numbers between its parts.
+fn fingerprint(g : Game) -> List Int {
+  append
+    (stockOf g)
+    (0 - 3 :: append (wasteOf g) (0 - 3 :: append (foundationsOf g) (0 - 3 :: pilesCards (tableauOf g))))
+}
+
+tests {
+  fn verdict(o : Outcome) -> String {
+    match o {
+      Moved _ => "ok";
+      Refused _ => "no";
+    }
+  }
+
+  fn reason(o : Outcome) -> String {
+    match o {
+      Moved _ => "moved";
+      Refused why => why;
+    }
+  }
+
+  fn gameOf(o : Outcome, fallback : Game) -> Game {
+    match o {
+      Moved g => g;
+      Refused _ => fallback;
+    }
+  }
+
+  fn piles2(a : Pile, b : Pile) -> List Pile {
+    [a, b, emptyPile, emptyPile, emptyPile, emptyPile, emptyPile]
+  }
+
+  fn flat(ps : List Pile) -> List Int {
+    match ps {
+      Nil => Nil;
+      p :: rest => append (downOf p) (append (upOf p) (flat rest));
+    }
+  }
+
+  fn tableauGame(ps : List Pile) -> Game { MkGame Nil Nil [0, 0, 0, 0] ps 1 }
+
+  fn wasteGame(waste : List Int, ps : List Pile) -> Game { MkGame Nil waste [0, 0, 0, 0] ps 1 }
+
+  fn upAt(g : Game, i : Int) -> List Int { upOf (pileAt (tableauOf g) i) }
+
+  fn downAt(g : Game, i : Int) -> List Int { downOf (pileAt (tableauOf g) i) }
+
+  fn drawTimes(g : Game, n : Int) -> Game {
+    if (n <= 0) { g } else { drawTimes (gameOf (applyMove g DrawStock) g) (n - 1) }
+  }
+
+  -- The deck that deals the cards 0 to 51 so that they can all be moved to the
+  -- foundations in order: pile i holds the cards from i * (i + 1) / 2 on, top first.
+  fn blockRev(start : Int, count : Int) -> List Int { reverse (takeN count (dropN start sortedDeck)) }
+
+  fn winDeck() -> List Int {
+    concat
+      [
+        blockRev 0 1,
+        blockRev 1 2,
+        blockRev 3 3,
+        blockRev 6 4,
+        blockRev 10 5,
+        blockRev 15 6,
+        blockRev 21 7,
+        dropN 28 sortedDeck
+      ]
+  }
+
+  fn copies(n : Int, m : Move) -> List Move { if (n <= 0) { Nil } else { m :: copies (n - 1) m } }
+
+  fn drawAndFile(n : Int) -> List Move {
+    if (n <= 0) { Nil } else { DrawStock :: WasteToFoundation :: drawAndFile (n - 1) }
+  }
+
+  fn winMoves() -> List Move {
+    concat
+      [
+        copies 1 (TableauToFoundation 0),
+        copies 2 (TableauToFoundation 1),
+        copies 3 (TableauToFoundation 2),
+        copies 4 (TableauToFoundation 3),
+        copies 5 (TableauToFoundation 4),
+        copies 6 (TableauToFoundation 5),
+        copies 7 (TableauToFoundation 6),
+        drawAndFile 24
+      ]
+  }
+
+  fn playAll(s : Session, ms : List Move) -> Maybe Session {
+    match ms {
+      Nil => Just s;
+      m :: rest => match play s m {
+        Blocked _ => Nothing;
+        Stepped s2 => playAll s2 rest;
+      };
+    }
+  }
+
+  fn undoAll(s : Session) -> Session {
+    match undoMove s {
+      Nothing => s;
+      Just earlier => undoAll earlier;
+    }
+  }
+
+  test "the deal puts one to seven cards on the piles and 24 in the stock" do {
+    let g = dealDeck sortedDeck 1;
+    assertEqInt (length (stockOf g)) 24;
+    assertEqInt (nthOr (stockOf g) 0) 28;
+    assert (sameInts (upAt g 0) [0]) "pile 0";
+    assert (sameInts (upAt g 1) [2]) "pile 1 face up";
+    assert (sameInts (downAt g 1) [1]) "pile 1 face down";
+    assertEqInt (length (downAt g 6)) 6;
+    assertEqInt (length (upAt g 6)) 1;
+    assertEqInt (nthOr (upAt g 6) 0) 27;
+    assertEqInt (length (wasteOf g)) 0;
+    assertEqInt (sum (foundationsOf g)) 0
+  }
+
+  test "a dealt game holds all 52 cards once" do {
+    let g = dealSeed 99 1;
+    let cards = append (stockOf g) (append (wasteOf g) (flat (tableauOf g)));
+    assert (isDeck cards) "a deck"
+  }
+
+  test "the same seed gives the same game" do {
+    assert (sameInts (fingerprint (dealSeed 5 1)) (fingerprint (dealSeed 5 1))) "same";
+    assert (not (sameInts (fingerprint (dealSeed 5 1)) (fingerprint (dealSeed 6 1)))) "other"
+  }
+
+  test "drawing turns over one card or three" do {
+    let one = gameOf (applyMove (dealDeck sortedDeck 1) DrawStock) (dealDeck sortedDeck 1);
+    assert (sameInts (wasteOf one) [28]) "one card";
+    assertEqInt (length (stockOf one)) 23;
+    let three = gameOf (applyMove (dealDeck sortedDeck 3) DrawStock) (dealDeck sortedDeck 3);
+    assert (sameInts (wasteOf three) [30, 29, 28]) "three cards";
+    assertEqInt (nthOr (stockOf three) 0) 31;
+    assertEqInt (length (stockOf three)) 21
+  }
+
+  test "an empty stock is made again from the waste in the same order" do {
+    let g = drawTimes (dealDeck sortedDeck 1) 24;
+    assertEqInt (length (stockOf g)) 0;
+    assertEqInt (nthOr (wasteOf g) 0) 51;
+    let again = gameOf (applyMove g DrawStock) g;
+    assertEqInt (length (wasteOf again)) 0;
+    assert (sameInts (stockOf again) (dropN 28 sortedDeck)) "same order"
+  }
+
+  test "the last cards of the stock are drawn when fewer than three are left" do {
+    let g = drawTimes (dealDeck sortedDeck 3) 8;
+    assertEqInt (length (stockOf g)) 0;
+    assertEqInt (length (wasteOf g)) 24;
+    assertEqInt (nthOr (wasteOf g) 0) 51
+  }
+
+  test "there is nothing to draw from an empty stock and waste" do {
+    assertEq (reason (applyMove (tableauGame (piles2 emptyPile emptyPile)) DrawStock)) "There are no cards to draw."
+  }
+
+  test "the waste goes to a foundation when it fits" do {
+    let g = wasteGame [0, 26] (piles2 emptyPile emptyPile);
+    let moved = gameOf (applyMove g WasteToFoundation) g;
+    assert (sameInts (foundationsOf moved) [1, 0, 0, 0] && sameInts (wasteOf moved) [26]) "moved";
+    assertEq (verdict (applyMove (wasteGame [26] (piles2 emptyPile emptyPile)) WasteToFoundation)) "ok";
+    assertEq (verdict (applyMove (wasteGame [1] (piles2 emptyPile emptyPile)) WasteToFoundation)) "no";
+    assertEq (verdict (applyMove (wasteGame Nil (piles2 emptyPile emptyPile)) WasteToFoundation)) "no"
+  }
+
+  test "the waste goes onto a pile in alternating colours, a king onto an empty pile" do {
+    let seven = MkPile Nil [45];
+    let g = wasteGame [30] (piles2 seven (MkPile Nil [19]));
+    let moved = gameOf (applyMove g (WasteToTableau 0)) g;
+    assert (sameInts (upAt moved 0) [30, 45]) "six of hearts on seven of spades";
+    assertEq (verdict (applyMove g (WasteToTableau 1))) "no";
+    assertEq (verdict (applyMove (wasteGame [38] (piles2 emptyPile seven)) (WasteToTableau 0))) "ok";
+    assertEq (verdict (applyMove (wasteGame [50] (piles2 emptyPile seven)) (WasteToTableau 0))) "no";
+    assertEq (verdict (applyMove g (WasteToTableau 7))) "no";
+    assertEq (verdict (applyMove g (WasteToTableau (0 - 1)))) "no";
+    assertEq (reason (applyMove g (WasteToTableau 7))) "There is no such pile."
+  }
+
+  test "a tableau card goes to a foundation and the next card is turned over" do {
+    let g = tableauGame (piles2 (MkPile [8] [0]) emptyPile);
+    let moved = gameOf (applyMove g (TableauToFoundation 0)) g;
+    assert (sameInts (foundationsOf moved) [1, 0, 0, 0]) "foundation";
+    assert (sameInts (upAt moved 0) [8]) "turned over";
+    assertEqInt (length (downAt moved 0)) 0;
+    assertEq (verdict (applyMove (tableauGame (piles2 (MkPile Nil [1]) emptyPile)) (TableauToFoundation 0))) "no";
+    assertEq (verdict (applyMove g (TableauToFoundation 1))) "no"
+  }
+
+  test "a run of cards moves to another pile" do {
+    let g = tableauGame (piles2 (MkPile [8] [30, 44]) (MkPile Nil [19]));
+    let moved = gameOf (applyMove g (TableauToTableau 0 1 2)) g;
+    assert (sameInts (upAt moved 1) [30, 44, 19]) "the run";
+    assert (sameInts (upAt moved 0) [8]) "turned over";
+    assertEq (verdict (applyMove g (TableauToTableau 0 1 1))) "no";
+    assertEq (verdict (applyMove g (TableauToTableau 0 1 3))) "no";
+    assertEq (verdict (applyMove g (TableauToTableau 0 1 0))) "no";
+    assertEq (verdict (applyMove g (TableauToTableau 0 0 1))) "no";
+    assertEq (verdict (applyMove g (TableauToTableau 0 9 1))) "no";
+    assertEq (reason (applyMove g (TableauToTableau 0 0 1))) "That is the same pile."
+  }
+
+  test "only a king moves to an empty pile" do {
+    let g = tableauGame (piles2 (MkPile Nil [38]) (MkPile Nil [50]));
+    assertEq (verdict (applyMove g (TableauToTableau 0 2 1))) "ok";
+    assertEq (verdict (applyMove g (TableauToTableau 1 2 1))) "no"
+  }
+
+  test "a foundation card goes back to a pile" do {
+    let g = MkGame Nil Nil [0, 0, 0, 1] (piles2 (MkPile Nil [14]) (MkPile Nil [2])) 1;
+    let moved = gameOf (applyMove g (FoundationToTableau 3 0)) g;
+    assert (sameInts (upAt moved 0) [39, 14]) "ace of spades on two of diamonds";
+    assert (sameInts (foundationsOf moved) [0, 0, 0, 0]) "foundation";
+    assertEq (verdict (applyMove g (FoundationToTableau 3 1))) "no";
+    assertEq (verdict (applyMove g (FoundationToTableau 0 0))) "no";
+    assertEq (verdict (applyMove g (FoundationToTableau 4 0))) "no"
+  }
+
+  test "a game is won when all four foundations are full" do {
+    assert (won (MkGame Nil Nil [13, 13, 13, 13] (piles2 emptyPile emptyPile) 1)) "full";
+    assert (not (won (MkGame Nil Nil [13, 13, 13, 12] (piles2 emptyPile emptyPile) 1))) "one card short"
+  }
+
+  test "the winning deck is a deck" do { assert (isDeck winDeck) "a deck" }
+
+  test "a whole game is won and every move can be taken back" do {
+    let start = newSession (dealDeck winDeck 1);
+    match playAll start winMoves {
+      Nothing => panic "a move was refused";
+      Just done => do {
+        assert (won (currentOf done)) "won";
+        assertEqInt (movesMade done) 76;
+        let back = undoAll done;
+        assertEqInt (movesMade back) 0;
+        assert (sameInts (fingerprint (currentOf back)) (fingerprint (currentOf start))) "back at the start"
+      };
+    }
+  }
+
+  test "a move that is not allowed leaves the session as it was" do {
+    let s = newSession (dealSeed 5 1);
+    match play s WasteToFoundation {
+      Stepped _ => panic "the waste is empty";
+      Blocked why => assertEq why "The waste is empty.";
+    };
+    match play s DrawStock {
+      Blocked _ => panic "the stock is not empty";
+      Stepped s1 => do {
+        assertEqInt (movesMade s1) 1;
+        match undoMove s1 {
+          Nothing => panic "one move to take back";
+          Just s0 => assert (sameInts (fingerprint (currentOf s0)) (fingerprint (currentOf s))) "undone";
+        }
+      };
+    };
+    assert (isNothing (undoMove s)) "nothing to undo"
+  }
+}
