@@ -1,0 +1,495 @@
+module Dungeon.Map;
+
+-- The map of one floor of the dungeon game (FEAT-0325): the tiles, the
+-- generator and the reading of a map from text. No input or output here.
+--
+-- A generated floor is 45 by 21 tiles: a grid of 3 by 3 cells of 15 by 7
+-- tiles, each with one room of a random size and place inside its cell.
+-- A random spanning tree of the cells decides which rooms are joined, and
+-- each join is an L-shaped corridor between the centres of two rooms, so
+-- every room can be reached. One room holds the start and another the
+-- way out: the stairs down, or on the last floor the Lantern Heart.
+--
+-- The tiles are a flat list, row by row. A tile is an `Int`: 0 rock,
+-- 1 room floor, 2 corridor, 3 stairs down, 4 the Lantern Heart.
+import Dungeon.Util;
+
+-- A room: its left column, top row, width and height.
+data Room { MkRoom Int Int Int Int; }
+
+-- A straight run of corridor from one tile to another (the same row or column).
+data Seg { MkSeg Int Int Int Int; }
+
+-- A floor: its width and height, the tiles, the rooms, the start (x, y),
+-- the way out (x, y) and the state of the generator after the map.
+data Floor { MkFloor Int Int (List Int) (List Room) Int Int Int Int Int; }
+
+fn widthOf(f : Floor) -> Int {
+  match f {
+    MkFloor w _ _ _ _ _ _ _ _ => w;
+  }
+}
+
+fn heightOf(f : Floor) -> Int {
+  match f {
+    MkFloor _ h _ _ _ _ _ _ _ => h;
+  }
+}
+
+fn tilesOf(f : Floor) -> List Int {
+  match f {
+    MkFloor _ _ t _ _ _ _ _ _ => t;
+  }
+}
+
+fn roomsOf(f : Floor) -> List Room {
+  match f {
+    MkFloor _ _ _ r _ _ _ _ _ => r;
+  }
+}
+
+fn startXOf(f : Floor) -> Int {
+  match f {
+    MkFloor _ _ _ _ x _ _ _ _ => x;
+  }
+}
+
+fn startYOf(f : Floor) -> Int {
+  match f {
+    MkFloor _ _ _ _ _ y _ _ _ => y;
+  }
+}
+
+fn exitXOf(f : Floor) -> Int {
+  match f {
+    MkFloor _ _ _ _ _ _ x _ _ => x;
+  }
+}
+
+fn exitYOf(f : Floor) -> Int {
+  match f {
+    MkFloor _ _ _ _ _ _ _ y _ => y;
+  }
+}
+
+-- The state of the generator after the map was made (the game fills the floor with it).
+fn spareOf(f : Floor) -> Int {
+  match f {
+    MkFloor _ _ _ _ _ _ _ _ s => s;
+  }
+}
+
+fn roomX(r : Room) -> Int {
+  match r {
+    MkRoom x _ _ _ => x;
+  }
+}
+
+fn roomY(r : Room) -> Int {
+  match r {
+    MkRoom _ y _ _ => y;
+  }
+}
+
+fn roomW(r : Room) -> Int {
+  match r {
+    MkRoom _ _ w _ => w;
+  }
+}
+
+fn roomH(r : Room) -> Int {
+  match r {
+    MkRoom _ _ _ h => h;
+  }
+}
+
+fn roomCx(r : Room) -> Int { roomX r + roomW r / 2 }
+
+fn roomCy(r : Room) -> Int { roomY r + roomH r / 2 }
+
+fn inRoom(r : Room, x : Int, y : Int) -> Bool {
+  x >= roomX r && x < roomX r + roomW r && y >= roomY r && y < roomY r + roomH r
+}
+
+-- The room that holds a tile, or -1.
+fn roomIndexAt(rooms : List Room, x : Int, y : Int, i : Int) -> Int {
+  match rooms {
+    Nil => -1;
+    r :: rest => if (inRoom r x y) { i } else { roomIndexAt rest x y (i + 1) };
+  }
+}
+
+fn nthRoom(rooms : List Room, i : Int) -> Room {
+  match rooms {
+    Nil => MkRoom 0 0 1 1;
+    r :: rest => if (i == 0) { r } else { nthRoom rest (i - 1) };
+  }
+}
+
+-- ---- reading tiles ----
+
+-- The tile at a place; places outside the map are rock.
+fn tileAt(f : Floor, x : Int, y : Int) -> Int {
+  if (x < 0 || y < 0 || x >= widthOf f || y >= heightOf f) {
+    0
+  } else {
+    at (tilesOf f) (y * widthOf f + x)
+  }
+}
+
+fn walkable(tile : Int) -> Bool { tile > 0 }
+
+-- ---- the generator ----
+
+fn mapWidth() -> Int { 45 }
+
+fn mapHeight() -> Int { 21 }
+
+-- The state of the generator for a floor: the same game seed and floor
+-- number always give the same state.
+fn floorSeed(seed : Int, n : Int) -> Int {
+  nextSeed (nextSeed (normSeed (seed * 31 + n * 7919 + 17)))
+}
+
+-- The rooms of the cells `i` to 8 (the cell `i` is column `i % 3` and row `i / 3`), in the order
+-- of the cells, and the state of the generator.
+fn genRooms(i : Int, s : Int, acc : List Room) -> (List Room, Int) {
+  if (i >= 9) {
+    (reverse acc, s)
+  } else {
+    match roll s 8 {
+      (wr, s1) => match roll s1 3 {
+        (hr, s2) => {
+          let w = wr + 4;
+          let h = hr + 3;
+          match roll s2 (14 - w) {
+            (ox, s3) => match roll s3 (6 - h) {
+              (oy, s4) => genRooms
+                (i + 1)
+                s4
+                (MkRoom (i % 3 * 15 + 1 + ox) (i / 3 * 7 + 1 + oy) w h :: acc);
+            };
+          }
+        };
+      };
+    }
+  }
+}
+
+-- The pairs of neighbouring cells, each as `a * 10 + b`.
+fn allEdges() -> List Int { edgesFrom 0 }
+
+fn edgesFrom(i : Int) -> List Int {
+  if (i >= 9) {
+    Nil
+  } else {
+    let right = if (i % 3 < 2) { [i * 10 + i + 1] } else { Nil };
+    let down = if (i / 3 < 2) { [i * 10 + i + 3] } else { Nil };
+    append right (append down (edgesFrom (i + 1)))
+  }
+}
+
+-- The edges that join a visited cell and a cell not yet visited.
+fn crossing(visited : List Int, edges : List Int) -> List Int {
+  match edges {
+    Nil => Nil;
+    e :: rest => {
+      let a = contains visited (e / 10);
+      let b = contains visited (e % 10);
+      if ((a && not b) || (b && not a)) { e :: crossing visited rest } else { crossing visited rest }
+    };
+  }
+}
+
+-- A random spanning tree of the cells (grown from the visited cells): its edges and the state.
+fn growTree(visited : List Int, s : Int, chosen : List Int) -> (List Int, Int) {
+  if (length visited >= 9) {
+    (chosen, s)
+  } else {
+    let cands = crossing visited allEdges;
+    match roll s (length cands) {
+      (k, s2) => {
+        let e = at cands k;
+        let fresh = if (contains visited (e / 10)) { e % 10 } else { e / 10 };
+        growTree (fresh :: visited) s2 (e :: chosen)
+      };
+    }
+  }
+}
+
+-- The corridor of an edge: along the row of the first room's centre, then along
+-- the column of the second room's centre.
+fn edgeSegs(rooms : List Room, e : Int) -> List Seg {
+  let ra = nthRoom rooms (e / 10);
+  let rb = nthRoom rooms (e % 10);
+  [MkSeg (roomCx ra) (roomCy ra) (roomCx rb) (roomCy ra), MkSeg (roomCx rb) (roomCy ra) (roomCx rb) (roomCy rb)]
+}
+
+fn allSegs(rooms : List Room, edges : List Int) -> List Seg {
+  match edges {
+    Nil => Nil;
+    e :: rest => append (edgeSegs rooms e) (allSegs rooms rest);
+  }
+}
+
+fn inSeg(sg : Seg, x : Int, y : Int) -> Bool {
+  match sg {
+    MkSeg x1 y1 x2 y2 => x >= min x1 x2 && x <= max x1 x2 && y >= min y1 y2 && y <= max y1 y2;
+  }
+}
+
+fn anyRoom(rooms : List Room, x : Int, y : Int) -> Bool {
+  match rooms {
+    Nil => False;
+    r :: rest => if (inRoom r x y) { True } else { anyRoom rest x y };
+  }
+}
+
+fn anySeg(segs : List Seg, x : Int, y : Int) -> Bool {
+  match segs {
+    Nil => False;
+    sg :: rest => if (inSeg sg x y) { True } else { anySeg rest x y };
+  }
+}
+
+fn tileFor(rooms : List Room, segs : List Seg, x : Int, y : Int) -> Int {
+  if (anyRoom rooms x y) { 1 } else if (anySeg segs x y) { 2 } else { 0 }
+}
+
+-- The tiles of the positions `0` to `i`, row by row.
+fn buildTiles(rooms : List Room, segs : List Seg, i : Int, acc : List Int) -> List Int {
+  if (i < 0) {
+    acc
+  } else {
+    buildTiles
+      rooms
+      segs
+      (i - 1)
+      (tileFor rooms segs (i % mapWidth) (i / mapWidth) :: acc)
+  }
+}
+
+-- The floor `n` of the game with a seed. The last floor has the Lantern Heart
+-- where the others have the stairs down.
+fn generateFloor(seed : Int, n : Int, last : Bool) -> Floor {
+  match genRooms 0 (floorSeed seed n) Nil {
+    (rooms, s1) => match growTree [0] s1 Nil {
+      (edges, s2) => match roll s2 9 {
+        (sr, s3) => match roll s3 8 {
+          (d, s4) => {
+            let er = (sr + 1 + d) % 9;
+            let a = nthRoom rooms sr;
+            let b = nthRoom rooms er;
+            let tiles = buildTiles rooms (allSegs rooms edges) (mapWidth * mapHeight - 1) Nil;
+            let way = if (last) { 4 } else { 3 };
+            MkFloor
+              mapWidth
+              mapHeight
+              (setAt tiles (roomCy b * mapWidth + roomCx b) way)
+              rooms
+              (roomCx a)
+              (roomCy a)
+              (roomCx b)
+              (roomCy b)
+              s4
+          };
+        };
+      };
+    };
+  }
+}
+
+-- ---- connectivity ----
+
+-- The positions next to a position (not across the edge of the map).
+fn neighbours(w : Int, i : Int) -> List Int {
+  let x = i % w;
+  let left = if (x > 0) { [i - 1] } else { Nil };
+  let right = if (x < w - 1) { [i + 1] } else { Nil };
+  append left (append right [i - w, i + w])
+}
+
+-- Marks (with 1) every walkable position that can be reached from the positions in `todo`.
+fn floodFill(w : Int, tiles : List Int, seen : List Int, todo : List Int) -> List Int {
+  match todo {
+    Nil => seen;
+    i :: rest => if (at seen i /= 0 || at tiles i <= 0) {
+      floodFill w tiles seen rest
+    } else {
+      floodFill w tiles (setAt seen i 1) (append (neighbours w i) rest)
+    };
+  }
+}
+
+fn countWalkable(tiles : List Int) -> Int {
+  match tiles {
+    Nil => 0;
+    t :: rest => if (t > 0) { 1 + countWalkable rest } else { countWalkable rest };
+  }
+}
+
+-- The number of walkable tiles that can be reached from the start.
+fn reachableCount(f : Floor) -> Int {
+  let seen = floodFill
+    (widthOf f)
+    (tilesOf f)
+    (fill (length (tilesOf f)) 0)
+    [startYOf f * widthOf f + startXOf f];
+  sum seen
+}
+
+-- Whether every walkable tile of the floor can be reached from the start.
+fn allConnected(f : Floor) -> Bool { reachableCount f == countWalkable (tilesOf f) }
+
+-- ---- maps from text ----
+
+-- The tile of a character of a map written as text: `#` rock, `.` floor, `:` corridor,
+-- `>` stairs down and `*` the Lantern Heart. The other characters (the player `@`, the
+-- monsters and the items) stand on floor.
+fn tileOfCode(c : Int) -> Int {
+  if (c == 35) {
+    0
+  } else if (c == 58) {
+    2
+  } else if (c == 62) {
+    3
+  } else if (c == 42) {
+    4
+  } else {
+    1
+  }
+}
+
+fn rowTiles(cs : List Int) -> List Int {
+  match cs {
+    Nil => Nil;
+    c :: rest => tileOfCode c :: rowTiles rest;
+  }
+}
+
+fn textTiles(rows : List String) -> List Int {
+  match rows {
+    Nil => Nil;
+    r :: rest => append (rowTiles (bytesOf r)) (textTiles rest);
+  }
+}
+
+-- The place of a character in the rows as `y * width + x`, or -1.
+fn findCode(rows : List String, w : Int, code : Int, y : Int) -> Int {
+  match rows {
+    Nil => -1;
+    r :: rest => {
+      let x = indexOfCode (bytesOf r) code 0;
+      if (x >= 0) { y * w + x } else { findCode rest w code (y + 1) }
+    };
+  }
+}
+
+fn indexOfCode(cs : List Int, code : Int, i : Int) -> Int {
+  match cs {
+    Nil => -1;
+    c :: rest => if (c == code) { i } else { indexOfCode rest code (i + 1) };
+  }
+}
+
+fn firstWidth(rows : List String) -> Int {
+  match rows {
+    Nil => 1;
+    r :: _ => max 1 (strLength r);
+  }
+}
+
+-- A floor read from rows of text (all of the same length): one room that covers the inside
+-- of the map. The start is the `@` (the top left inside tile when there is none), the way out
+-- the first `>` or `*` (the start when there is none).
+fn floorFromText(rows : List String) -> Floor {
+  let w = firstWidth rows;
+  let tiles = textTiles rows;
+  let at0 = findCode rows w 64 0;
+  let st = if (at0 >= 0) { at0 } else { w + 1 };
+  let ex0 = findCode rows w 62 0;
+  let ex1 = if (ex0 >= 0) { ex0 } else { findCode rows w 42 0 };
+  let ex = if (ex1 >= 0) { ex1 } else { st };
+  MkFloor
+    w
+    (length rows)
+    tiles
+    [MkRoom 1 1 (max 1 (w - 2)) (max 1 (length rows - 2))]
+    (st % w)
+    (st / w)
+    (ex % w)
+    (ex / w)
+    1
+}
+
+tests {
+  fn roomsOkay(f : Floor) -> Bool { length (roomsOf f) == 9 }
+
+  test "a floor has nine rooms inside the map" do {
+    let f = generateFloor 1 1 False;
+    assertEqInt (length (roomsOf f)) 9;
+    assertEqInt (length (tilesOf f)) (45 * 21);
+    assertEqInt (widthOf f) 45;
+    assertEqInt (heightOf f) 21
+  }
+
+  test "the same seed gives the same floors and other seeds other floors" do {
+    let a = generateFloor 7 3 False;
+    let b = generateFloor 7 3 False;
+    let c = generateFloor 8 3 False;
+    let d = generateFloor 7 4 False;
+    assertEqInt (sum (tilesOf a) * 1000 + startXOf a) (sum (tilesOf b) * 1000 + startXOf b);
+    assertEqInt (exitXOf a * 100 + exitYOf a) (exitXOf b * 100 + exitYOf b);
+    assertEqInt (spareOf a) (spareOf b);
+    assert (spareOf a /= spareOf c) "another seed";
+    assert (spareOf a /= spareOf d) "another floor"
+  }
+
+  test "the start and the way out are on floor tiles in different rooms" do {
+    let f = generateFloor 3 2 False;
+    assert (roomsOkay f) "nine rooms";
+    assert (walkable (tileAt f (startXOf f) (startYOf f))) "start";
+    assertEqInt (tileAt f (exitXOf f) (exitYOf f)) 3;
+    assert (roomIndexAt (roomsOf f) (startXOf f) (startYOf f) 0 /= roomIndexAt (roomsOf f) (exitXOf f) (exitYOf f) 0) "rooms"
+  }
+
+  test "the last floor has the heart" do {
+    let f = generateFloor 3 5 True;
+    assertEqInt (tileAt f (exitXOf f) (exitYOf f)) 4
+  }
+
+  test "every room is reachable on many floors" do {
+    assert (allConnected (generateFloor 1 1 False)) "seed 1 floor 1";
+    assert (allConnected (generateFloor 1 2 False)) "seed 1 floor 2";
+    assert (allConnected (generateFloor 2 1 False)) "seed 2 floor 1";
+    assert (allConnected (generateFloor 42 3 False)) "seed 42 floor 3";
+    assert (allConnected (generateFloor 12345 5 True)) "seed 12345 floor 5";
+    assert (allConnected (generateFloor 999 4 False)) "seed 999 floor 4";
+    assert (allConnected (generateFloor 0 1 False)) "seed 0 floor 1"
+  }
+
+  test "tiles outside the map are rock" do {
+    let f = generateFloor 1 1 False;
+    assertEqInt (tileAt f (0 - 1) 0) 0;
+    assertEqInt (tileAt f 0 (0 - 1)) 0;
+    assertEqInt (tileAt f 45 0) 0;
+    assertEqInt (tileAt f 0 21) 0
+  }
+
+  test "a map is read from text" do {
+    let f = floorFromText ["#####", "#@.>#", "#####"];
+    assertEqInt (widthOf f) 5;
+    assertEqInt (heightOf f) 3;
+    assertEqInt (startXOf f) 1;
+    assertEqInt (startYOf f) 1;
+    assertEqInt (exitXOf f) 3;
+    assertEqInt (tileAt f 3 1) 3;
+    assertEqInt (tileAt f 0 0) 0;
+    assertEqInt (tileAt f 2 1) 1;
+    assert (allConnected f) "connected"
+  }
+
+  test "a disconnected map is detected" do {
+    assert (not (allConnected (floorFromText ["#####", "#@#.#", "#####"]))) "two parts"
+  }
+}
