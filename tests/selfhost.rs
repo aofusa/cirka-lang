@@ -330,26 +330,42 @@ fn build_selfhost_once() -> Result<PathBuf, String> {
     let out = cirka_testkit::work_dir("selfhost", "build");
     let exe = out.join("cirkas");
     let _ = std::fs::remove_file(&exe);
+    let opt = stage1_opt()?;
     let mut cmd = Command::new(cirka);
-    // -O0 until BUG-0255 (Stage 0's CPR stage takes too long on the
-    // selfhost at -O2) is merged.
     cmd.current_dir(repo_root())
         .arg("build")
-        .arg("-O0")
+        .arg(&opt)
         .arg("--runtime=release")
         .arg(format!("--build-dir={}", out.join("obj").display()))
         .arg("-o")
         .arg(&exe)
         .arg(repo_root().join("selfhost"));
     let r = cirka_testkit::run_with_stdin_timeout(cmd, None, COMMAND_LIMIT)
-        .map_err(|e| format!("cirka build selfhost: {e}"))?;
+        .map_err(|e| format!("cirka build {opt} selfhost: {e}"))?;
     if r.code != 0 || !exe.is_file() {
         return Err(format!(
-            "cirka build selfhost exited with {}:\n{}{}",
+            "cirka build {opt} selfhost exited with {}:\n{}{}",
             r.code, r.stdout, r.stderr
         ));
     }
     Ok(exe)
+}
+
+/// Stage 0's optimization level for Stage 1 (ADR-349): `CIRKA_STAGE1_OPT`,
+/// one of -O0 to -O3, else -O2. -O0 is the way around a Stage 0 whose -O2
+/// is slow on the selfhost (BUG-0255); bootstrap/build.sh reads the same
+/// variable.
+fn stage1_opt() -> Result<String, String> {
+    match std::env::var("CIRKA_STAGE1_OPT") {
+        Ok(v) if !v.is_empty() => {
+            if matches!(v.as_str(), "-O0" | "-O1" | "-O2" | "-O3") {
+                Ok(v)
+            } else {
+                Err(format!("CIRKA_STAGE1_OPT={v}: one of -O0, -O1, -O2, -O3"))
+            }
+        }
+        _ => Ok("-O2".to_string()),
+    }
 }
 
 /// The oracle of the selfhost's Perceus (FEAT-0316, 17-selfhost.md §6):
@@ -828,116 +844,81 @@ fn stage1_build_of_a_type_error_writes_nothing() {
     assert!(!exe.exists() && !ll.exists(), "cirkas build wrote output");
 }
 
-/// The bound of `stage1_compiles_the_selfhost` and of each stage's run of
-/// the common tests, well under the CI job's timeout. If it is reached,
-/// look for the slow (quadratic) step instead of raising it.
+/// The bound of `bootstrap_reaches_a_fixed_point` and of each stage's run
+/// of the common tests, well under the CI job's timeout (the `apps` shard
+/// has 60 minutes). If it is reached, look for the slow (quadratic) step
+/// instead of raising it.
 const STAGE_LIMIT: Duration = Duration::from_secs(1800);
 
-/// `cirkas emit-ll` of the selfhost by `cirkas`, into `out`.
-fn emit_selfhost_ll(cirkas: &Path, out: &Path, limit: Duration) -> Result<Vec<u8>, String> {
-    let _ = std::fs::remove_file(out);
-    let mut cmd = Command::new(cirkas);
-    cmd.current_dir(repo_root())
-        .arg("emit-ll")
-        .arg("--lib")
-        .arg(repo_root().join("selfhost/lib"))
-        .arg("-o")
-        .arg(out)
-        .arg(repo_root().join("selfhost"));
-    let r = cirka_testkit::run_group_with_timeout(cmd, None, limit)
-        .map_err(|e| format!("cannot run {}: {e}", cirkas.display()))?;
-    if r.code != 0 {
-        return Err(format!(
-            "{} emit-ll of the selfhost exited with {}:\n{}{}",
-            cirkas.display(),
-            r.code,
-            r.stdout,
-            r.stderr
-        ));
-    }
-    std::fs::read(out).map_err(|e| format!("cannot read {}: {e}", out.display()))
-}
-
-/// The bootstrap (17-selfhost.md §10.2): Stage 1 builds the selfhost into
-/// Stage 2 with the release runtime; Stage 2 runs the common tests with the
-/// same results as Stage 1; and Stage 1 and Stage 2, the same source
-/// program, give byte-identical LLVM IR for the selfhost (Stage 1's from
-/// its `build`, Stage 2's from `emit-ll`). The time of each
+/// The bootstrap (17-selfhost.md §10.2, ADR-349): `bootstrap/build.sh`
+/// with this test binary's Stage 0 (`cirka`), its shared Stage 1, runtime
+/// and clang builds Stage 2 and Stage 3 and checks the fixed point: the IR
+/// of the selfhost written by Stage 1, Stage 2 and Stage 3 is the same, and
+/// the executables Stage 2 and Stage 3 are byte-identical. Then Stage 2
+/// runs the common tests with the same results as Stage 1. The time of each
 /// step is printed.
 #[test]
-fn stage1_compiles_the_selfhost() {
+fn bootstrap_reaches_a_fixed_point() {
     cirka_testkit::init();
     if !cfg!(target_os = "linux") {
         eprintln!("skipped: the selfhost compiler is built and run on Linux only");
         return;
     }
+    const TAG: &str = "[bootstrap_reaches_a_fixed_point]";
     let start = Instant::now();
     let deadline = start + STAGE_LIMIT;
-    let mut times: Vec<String> = Vec::new();
-    let mut step = |what: &str, since: Instant| {
-        let line = format!("{what}: {:.1} s", since.elapsed().as_secs_f64());
-        eprintln!("[stage1_compiles_the_selfhost] {line}");
-        times.push(line);
-    };
     let t = Instant::now();
     let stage1 = build_selfhost();
-    step("Stage 0 builds Stage 1 (-O0, BUG-0255)", t);
+    eprintln!(
+        "{TAG} Stage 0 builds Stage 1 ({}, shared with the other tests): {:.1} s",
+        stage1_opt().unwrap_or_else(|e| panic!("{e}")),
+        t.elapsed().as_secs_f64()
+    );
 
-    let work = cirka_testkit::work_dir("selfhost", "stage2");
-    let stage2 = work.join("cirkas");
-    let _ = std::fs::remove_file(&stage2);
-    let mut cmd = Command::new(&stage1);
+    let (_, cirka) = cirka_integration::cli_bins();
+    let out = cirka_testkit::work_dir("selfhost", "bootstrap");
+    let mut cmd = Command::new("bash");
     cmd.current_dir(repo_root())
-        .arg("build")
-        .arg("--lib")
-        .arg(repo_root().join("selfhost/lib"))
-        .arg("--runtime-dir")
-        .arg(runtime_dir())
-        .arg("--runtime=release")
-        .arg("--clang")
-        .arg(clang())
-        .arg("-o")
-        .arg(&stage2)
-        .arg(repo_root().join("selfhost"));
+        .arg(repo_root().join("bootstrap/build.sh"))
+        .env("CIRKA_ROOT", repo_root())
+        .env("CIRKA_STAGE0", cirka)
+        .env("CIRKA_BOOTSTRAP_STAGE1", &stage1)
+        .env("CIRKA_BOOTSTRAP_OUT", &out)
+        .env("CIRKA_RUNTIME_DIR", runtime_dir())
+        .env("CIRKA_CLANG", clang())
+        .env_remove("CIRKA_LEAK_CHECK");
+    let limit = deadline
+        .checked_duration_since(Instant::now())
+        .expect("the build of Stage 1 used up the time; none is left for the bootstrap");
     let t = Instant::now();
-    let limit = remaining(deadline)
-        .expect("the build of Stage 1 used up the time; none is left to build Stage 2");
     let r = cirka_testkit::run_group_with_timeout(cmd, None, limit)
-        .unwrap_or_else(|e| panic!("Stage 1 build of the selfhost: {e}"));
-    step("Stage 1 builds Stage 2", t);
-    assert!(
-        r.code == 0 && stage2.is_file(),
-        "Stage 1 build of the selfhost exited with {}:\n{}{}",
+        .unwrap_or_else(|e| panic!("bootstrap/build.sh: {e}"));
+    eprintln!(
+        "{TAG} bootstrap/build.sh: {:.1} s, exit code {}\n{}{}",
+        t.elapsed().as_secs_f64(),
         r.code,
         r.stdout,
         r.stderr
     );
-
-    let t = Instant::now();
-    let failures = run_common_tests(&stage2, "stage2", deadline);
-    step("Stage 2 runs the common tests", t);
-    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
-
-    // Stage 1's LLVM IR of the selfhost is the file that its `build` wrote
-    // beside Stage 2 (`OUT.ll`, the same text as its `emit-ll`), so Stage 1
-    // does not compile the selfhost a second time.
-    let ll1_path = work.join("cirkas.ll");
-    let ll1 = std::fs::read(&ll1_path)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", ll1_path.display()));
-    let t = Instant::now();
-    let limit = remaining(deadline).expect("no time left for Stage 2's emit-ll");
-    let ll2_path = work.join("stage2.ll");
-    let ll2 = emit_selfhost_ll(&stage2, &ll2_path, limit).unwrap_or_else(|e| panic!("{e}"));
-    step("Stage 2 emit-ll of the selfhost", t);
+    let summary = std::fs::read_to_string(out.join("summary.txt")).unwrap_or_default();
+    eprintln!("{TAG} summary.txt:\n{summary}");
+    assert_eq!(
+        r.code,
+        0,
+        "bootstrap/build.sh found no fixed point (1) or failed (2); see the output above and {}",
+        out.display()
+    );
     assert!(
-        ll1 == ll2,
-        "the LLVM IR of Stage 1 ({}) and Stage 2 ({}) differ",
-        ll1_path.display(),
-        ll2_path.display()
+        summary.contains("result: fixed point"),
+        "bootstrap/build.sh exited with 0 but its summary says otherwise:\n{summary}"
     );
-    step("total", start);
+
+    let t = Instant::now();
+    let failures = run_common_tests(&out.join("stage2/cirkas"), "stage2", deadline);
     eprintln!(
-        "[stage1_compiles_the_selfhost] times:\n  {}",
-        times.join("\n  ")
+        "{TAG} Stage 2 runs the common tests: {:.1} s",
+        t.elapsed().as_secs_f64()
     );
+    eprintln!("{TAG} total: {:.1} s", start.elapsed().as_secs_f64());
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
