@@ -133,19 +133,39 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module out.ll -lm <runtime
 ```
 # obj: モジュールだけ。利用者がランタイムのライブラリ用の様式とリンクする
 $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -c out.ll -o <stem>.o
-# staticlib: ランタイムのアーカイブの写しに、モジュールのオブジェクトを足す
-$CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -c out.ll -o <work>/lib<stem>.o
-cp <runtime-pic>/libcirka_rt.a lib<stem>.a
-$CIRKA_AR qs lib<stem>.a <work>/lib<stem>.o
+# staticlib: モジュールとランタイムを 1 つのオブジェクトにまとめ、C API と書き出した関数だけを大域にする (ADR-289)
+$CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -c out.ll -o <work>/lib<stem>.module.o
+$CIRKA_NM --defined-only --extern-only <runtime-pic>/libcirka_rt.a      # 弱い定義のうち C の数学関数の名前を拾う (floor・fma ...)
+$CIRKA_OBJCOPY --localize-symbols=<work>/lib<stem>.weak.txt <runtime-pic>/libcirka_rt.a <work>/lib<stem>.runtime-local.a
+$CIRKA_CLANG --target=$CIRKA_TARGET -Wno-override-module -nostdlib -r -Wl,--force-group-allocation \
+    -Wl,--undefined=cirka_rt_init -Wl,--undefined=cirka_rt_shutdown \
+    <work>/lib<stem>.module.o <work>/lib<stem>.runtime-local.a -o <work>/lib<stem>.combined.o
+$CIRKA_OBJCOPY --keep-global-symbols=<work>/lib<stem>.keep.txt --remove-section=.llvm_addrsig \
+    <work>/lib<stem>.combined.o <work>/lib<stem>.final/lib<stem>.o
+$CIRKA_AR qs lib<stem>.a <work>/lib<stem>.final/lib<stem>.o
 # cdylib: ランタイムの C API だけを動的な記号にする
 $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -shared out.ll -lm <runtime-pic>/libcirka_rt.a \
     -lm -lpthread -Wl,--gc-sections -Wl,--version-script=<work>/exports.map \
     -Wl,--undefined=cirka_rt_init -Wl,--undefined=cirka_rt_shutdown -Wl,-soname,lib<stem>.so -o lib<stem>.so
 ```
 
-- `staticlib` は `cc main.c -lm lib<stem>.a -lm -lpthread` でリンクできる。アーカイブの書き込みは `CIRKA_AR` (`llvm-ar`) で行う。
+- `staticlib` は `cc main.c -lm lib<stem>.a -lm -lpthread` でリンクできる。Rust のホストもリンクできる (`examples/ffi/rust_to_cirka`)。
   `obj` は `cc main.c -lm <stem>.o <runtime-pic>/libcirka_rt.a -lm -lpthread`。どちらも `-lm` を Cirka のオブジェクト・アーカイブの
   前にも置く (BUG-0154)。
+- `staticlib` のアーカイブは、オブジェクト 1 つ (メンバの名前は `lib<stem>.o`) だけを持つ。その大域の定義は `cirka_rt_init`・`cirka_rt_shutdown` と
+  書き出した関数だけ (ADR-289、BUG-0195)。ランタイムの記号 (`rust_begin_unwind`・`rust_eh_personality`・`_ZN...`、`cirka_alloc` など) は
+  局所になるので、Rust の std の記号と二重にならず、C のホストはランタイムの内部の関数を呼べない (C API と書き出した関数で足りる)。
+  - 道具は `CIRKA_AR`・`CIRKA_NM`・`CIRKA_OBJCOPY` (`llvm-ar`・`llvm-nm`・`llvm-objcopy`) と `CIRKA_CLANG`。`clang -r` が使うリンカは
+    clang の既定 (GNU ld か lld)。`-r`・`--undefined`・`--force-group-allocation` は両方が受ける (GNU ld 2.31 以降、lld 18 以降)。
+  - 未定義の参照 (libc・libm・pthread・`__dso_handle`・`__cxa_thread_atexit_impl`) は未定義のまま残り、ホストのリンクが解決する。
+    `.init_array`・TLS (local-dynamic)・`.eh_frame` は同じオブジェクトの中の参照なので、記号が局所になっても変わらない。
+  - セクショングループ (COMDAT) は `--force-group-allocation` で残さない。残すと、ホストのリンカが同じ署名のグループ
+    (Rust のホストの `DW.ref.rust_eh_personality`) と 1 つにまとめ、こちらの参照が捨てられたセクションを指す。
+  - 弱い大域の定義のうち C の数学関数の名前 (C11 §7.12 と、compiler-builtins が定義し glibc にもある C23 の関数。接尾辞なし・`f`・`l`・`f128`:
+    compiler-builtins の `floor`・`fma`・`fmodf` ...) は、`-r` の前にランタイムの写しで局所にする。モジュールとランタイムの呼び出しは
+    未定義のまま残り、ホストの `-lm` が解決する (BUG-0154)。libm が必ず定義する名前だけを局所にするので、ホストのリンクで未定義のまま
+    残ることはない。ほかの弱い名前は残す: `__udivti3` など (libgcc にないものがある) と、C ライブラリにない `f16` の関数。
+  - `.llvm_addrsig` は削る。`-r` のあとでは記号の番号が合わず、残るとホストの lld が、番地を取った関数を畳み込む。
 - `obj` と `staticlib` は、プログラムの C のライブラリ (`extern` の `link`・`achc.toml` の `[link]`) と、コマンド行の `-l`・`-L`・`-Wl,`
   をリンクしない (ホストのリンクで渡す)。`build` は、ホストのリンクに要る引数を注意 (`note: link the host with: ...`) として出す
   (`pipeline::host_link_note`)。`cdylib` はこれらをリンクする。
@@ -153,9 +173,10 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -shared out.l
   ほかの記号は局所的になるので、1 つのプロセスに 2 つの Cirka の共有ライブラリを読み込んでも衝突しない。
   `--undefined` は、モジュールが API を参照しなくてもアーカイブから取り出させ、`--gc-sections` から守る。
   第 2 ラウンドで書き出した関数 (export) も動的な記号に加える。
-- 1 つの実行ファイルにリンクできる Cirka の静的なライブラリ (`obj`・`staticlib`) は 1 つまで (ランタイムの記号が重なる)。
-- `obj` と `staticlib` では、モジュールとホストの数学関数の呼び出しが、ランタイムのアーカイブの compiler-builtins の弱い記号に
+- 1 つの実行ファイルにリンクできる Cirka の静的なライブラリ (`obj`・`staticlib`) は 1 つまで (`cirka_rt_init` などの C API が重なる)。
+- `obj` では、モジュールとホストの数学関数の呼び出しが、ランタイムのアーカイブの compiler-builtins の弱い記号に
   解決されうる (BUG-0028 と同じ問題。[BUG-0154](../tasks/bugs/BUG-0154-staticlib-math-from-compiler-builtins.md))。`-lm` を前に置けば避けられる。
+  `staticlib` はこれらの記号を持たない (ADR-289)。
 - 共有ライブラリの `dlclose` はまだ扱わない (止めたスレッドプールのスレッドが、最後の数命令を実行中かもしれない)。
 
 ### 4.2 Windows へのリンク (FEAT-0054、ADR-283)

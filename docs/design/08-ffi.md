@@ -484,11 +484,13 @@ cirka build --emit=cdylib -o libanswer.so answer.cirka
 cc -Icrates/cirka-runtime/include main.c -L. -lanswer -Wl,-rpath,. -lpthread
 ```
 
-- 静的なリンク (`obj`・`staticlib`) では `-lm` を Cirka のオブジェクト・アーカイブの前にも置く。後ろだけだと、数学関数が
-  ランタイムのアーカイブの compiler-builtins の弱い記号に解決されうる (BUG-0154)。
-- Rust のプログラムには、今は `cdylib` をリンクする。`obj`・`staticlib` の中のランタイムは `no_std` の Rust で、
-  `rust_begin_unwind` (panic の処理) と `rust_eh_personality` を定義するので、Rust の std の同じ記号とぶつかってリンクできない
-  (BUG-0195)。`cdylib` は動的な記号を C の API に限るので、ぶつからない。C のホストには関係しない。
+- 静的なリンクでは `-lm` を Cirka のオブジェクト・アーカイブの前にも置く。後ろだけだと、`obj` では数学関数が
+  ランタイムのアーカイブの compiler-builtins の弱い記号に解決されうる (BUG-0154。`staticlib` は弱い記号を局所にするので起きないが、`obj` と同じ行にしておく)。
+- Rust のプログラムも `staticlib` と `cdylib` のどちらもリンクできる (`examples/ffi/rust_to_cirka`)。`staticlib` のアーカイブは
+  ランタイムとモジュールを 1 つのオブジェクトにして、大域の定義を C の API と書き出した関数だけにする (ADR-289)。ランタイムの
+  `rust_begin_unwind` (panic の処理)・`rust_eh_personality` や compiler-builtins の数学関数は局所になるので、Rust の std の記号と二重にならない
+  (BUG-0195)。`-lm` と `-lpthread` は Rust のホストのリンクが渡す (`build.rs` に `cargo:rustc-link-lib=dylib=m` など)。
+  `obj` には使えない (ランタイムのアーカイブを利用者がリンクするので、その記号が std と重なる)。
 - `obj`・`staticlib` は、プログラムの C のライブラリ (`extern` の `link` など) とコマンド行の `-l`・`-L`・`-Wl,` をリンクしない。
   ホストのリンクで渡す。`build` が `note: link the host with: ...` で、要る引数を並べて出す。`cdylib` はこれらをリンクする。
 - 共有ライブラリの動的な記号は、ランタイムの API (と第 2 ラウンドで書き出す関数) だけ。
@@ -619,7 +621,7 @@ void pt_reset(struct Pt *p);
 |----------|------|
 | `c_to_cirka/` | `export "C" fn` のライブラリ (`Int`・`CInt`、`double` の配列、構造体のポインタと値渡し、コールバック (文脈ポインタ付きも)、C の文字列と呼び出し側のバッファ)。`--emit=staticlib --emit-header` と `--emit=cdylib` で作り、C のプログラムを両方にリンクする。panic する書き出しの `abort` も示す |
 | `cirka_to_c/` | CirkaLang から C のライブラリ (`geom.c`) を呼ぶ。構造体の値渡しと値の返し、文脈ポインタ付きのコールバック。宣言は `cirka bindgen geom.h` の出力 (`Geom.cirka`) で、テストが作り直して比べる |
-| `rust_to_cirka/` | 独立した Cargo プロジェクト (空の `[workspace]`、依存なし)。`build.rs` が共有ライブラリをリンクし (静的なアーカイブは BUG-0195)、ヘッダの `_Static_assert` の値を読んで、手で書いた `#[repr(C)]` の構造体の大きさ・整列・欄の位置をコンパイル時に確かめる |
+| `rust_to_cirka/` | 独立した Cargo プロジェクト (空の `[workspace]`、依存なし)。`build.rs` が静的なアーカイブと共有ライブラリのどちらもリンクし (環境変数 `CIRKA_FFI_LINK`。`build.sh` が両方を作る。ADR-289)、ヘッダの `_Static_assert` の値を読んで、手で書いた `#[repr(C)]` の構造体の大きさ・整列・欄の位置をコンパイル時に確かめる |
 | `python_to_cirka/` | `python3 -I demo.py` が `ctypes` で共有ライブラリを呼ぶ。`argtypes`・`restype`、ヘッダと比べる `ctypes.Structure`、`CFUNCTYPE` のコールバック、`bytes` の文字列 |
 
 - **所有権の規則**: CirkaLang が確保したメモリは C へ渡さない。文字列などの出力は、呼び出し側が渡すバッファ (と長さ) へ書く。

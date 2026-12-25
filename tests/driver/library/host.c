@@ -2,12 +2,14 @@
  * initializes and shuts the runtime down several times, from this thread
  * and from a second one, and prints "ok".
  *
- * Compiled with -DCIRKA_STATIC for a static link (`--emit=obj` with the
- * runtime's library flavour, `--emit=staticlib`), it also calls runtime
- * entries that read and write the calling thread's block between init and
- * shutdown (allocating and releasing objects, the thread's number), and
- * checks the address of the block (`cirka_tls_addr`, ADR-237) on both
- * threads. These symbols are not exported by a `cdylib`.
+ * Compiled with -DCIRKA_STATIC for the link of `--emit=obj` with the
+ * runtime's library flavour, it also calls runtime entries that read and
+ * write the calling thread's block between init and shutdown (allocating
+ * and releasing objects, the thread's number), and checks the address of
+ * the block (`cirka_tls_addr`, ADR-237) on both threads. A `cdylib` does not
+ * export these symbols, and a `staticlib` keeps them local (ADR-289): its
+ * host is built without -DCIRKA_STATIC, and the same runtime entries are
+ * checked through an export by `threads_host.c`.
  *
  * With the argument `leak` (static link only), it keeps one object, which
  * the debug runtime's leak report (CIRKA_LEAK_CHECK=1) must report.

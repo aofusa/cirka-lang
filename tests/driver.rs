@@ -904,6 +904,102 @@ fn defined_symbols(cfg: &cirka_driver::Config, path: &Path, dynamic: bool) -> Ve
         .collect()
 }
 
+/// The global symbols that an object or an archive defines, sorted
+/// (`$CIRKA_NM --defined-only --extern-only`).
+fn global_symbols(cfg: &cirka_driver::Config, path: &Path) -> Vec<String> {
+    nm_symbols(cfg, path, &["--defined-only", "--extern-only"], 3)
+}
+
+/// The global symbols that an object or an archive uses and does not define
+/// (`$CIRKA_NM --undefined-only --extern-only`), sorted.
+fn undefined_symbols(cfg: &cirka_driver::Config, path: &Path) -> Vec<String> {
+    nm_symbols(cfg, path, &["--undefined-only", "--extern-only"], 2)
+}
+
+/// The names in the lines of `$CIRKA_NM <flags> <path>` with `words` words
+/// (a line of a defined symbol has the value and the type before the name,
+/// one of an undefined symbol the type only), sorted and once each.
+fn nm_symbols(
+    cfg: &cirka_driver::Config,
+    path: &Path,
+    flags: &[&str],
+    words: usize,
+) -> Vec<String> {
+    let out = Command::new(&cfg.nm)
+        .args(flags)
+        .arg(path)
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run {}: {e}", cfg.nm));
+    assert!(
+        out.status.success(),
+        "{} {flags:?} {}: {}",
+        cfg.nm,
+        path.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut names: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            (w.len() == words).then(|| w[words - 1].to_string())
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The ELF members of the `ar` archive `path` (not its symbol table or its
+/// table of long names): their names, without the trailing `/` of the GNU
+/// format, and their bytes.
+fn archive_members(path: &Path) -> Vec<(String, Vec<u8>)> {
+    let bytes =
+        std::fs::read(path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    assert_eq!(
+        &bytes[..8],
+        b"!<arch>\n",
+        "{} is not an archive",
+        path.display()
+    );
+    let mut members = Vec::new();
+    let mut at = 8;
+    while at + 60 <= bytes.len() {
+        let header = &bytes[at..at + 60];
+        let name = String::from_utf8_lossy(&header[..16]).trim().to_string();
+        let size: usize = String::from_utf8_lossy(&header[48..58])
+            .trim()
+            .parse()
+            .unwrap_or_else(|e| panic!("{}: a bad member size: {e}", path.display()));
+        let body = &bytes[at + 60..at + 60 + size];
+        // `/` and `//` (the symbol table and the long names), and `/SYM64/`.
+        if body.starts_with(b"\x7fELF") {
+            members.push((name.trim_end_matches('/').to_string(), body.to_vec()));
+        }
+        at += 60 + size + size % 2;
+    }
+    members
+}
+
+/// The types of the section headers of an ELF64 little-endian object.
+fn elf_section_types(obj: &[u8]) -> Vec<u32> {
+    assert!(
+        obj.starts_with(b"\x7fELF") && obj[4] == 2 && obj[5] == 1,
+        "not an ELF64 little-endian object"
+    );
+    let u16_at = |o: usize| u16::from_le_bytes(obj[o..o + 2].try_into().unwrap()) as usize;
+    let u32_at = |o: usize| u32::from_le_bytes(obj[o..o + 4].try_into().unwrap());
+    let u64_at = |o: usize| u64::from_le_bytes(obj[o..o + 8].try_into().unwrap()) as usize;
+    let (shoff, entsize) = (u64_at(0x28), u16_at(0x3a));
+    // From 0xff00 sections on, `e_shnum` is 0 and the count is the
+    // `sh_size` of section 0 (ELF's extended numbering).
+    let num = match u16_at(0x3c) {
+        0 if shoff != 0 => u64_at(shoff + 0x20),
+        n => n,
+    };
+    assert!(num > 0, "the object has no section headers");
+    (0..num).map(|i| u32_at(shoff + i * entsize + 4)).collect()
+}
+
 /// Runs `cmd` (a compiler or a host program) and returns its output.
 fn run_cmd(mut cmd: Command, what: &str) -> cirka_testkit::RunOutput {
     cmd.env("CIRKA_LEAK_CHECK", "1");
@@ -961,22 +1057,28 @@ fn exports_are_called_from_a_c_host() {
         let mut dynamic = defined_symbols(&cfg, &shared, true);
         dynamic.retain(|s| !linker_defined.contains(&s.as_str()));
         dynamic.sort();
+        let api = [
+            "add",
+            "boom",
+            "cirka_rt_init",
+            "cirka_rt_shutdown",
+            "half",
+            "inner",
+            "on_thread",
+            "outer",
+            "sum_squares",
+            "tagged",
+            "twice",
+        ];
         assert_eq!(
-            dynamic,
-            [
-                "add",
-                "boom",
-                "cirka_rt_init",
-                "cirka_rt_shutdown",
-                "half",
-                "inner",
-                "on_thread",
-                "outer",
-                "sum_squares",
-                "tagged",
-                "twice"
-            ],
-            "{rt}"
+            dynamic, api,
+            "{rt}: the dynamic symbols of the shared object"
+        );
+        // The archive's globals are the same (ADR-289).
+        assert_eq!(
+            global_symbols(&cfg, &archive),
+            api,
+            "{rt}: the global symbols of the archive"
         );
         let link = |name: &str, inputs: &[String]| {
             let exe = work.join(name);
@@ -1570,17 +1672,20 @@ fn exports_on_a_c_thread_of_an_executable_abort() {
 /// Library outputs (FEAT-1040, ADR-236..238): `build --emit=obj`,
 /// `staticlib` and `cdylib` of a CirkaLang and an aCHC program, with the
 /// release and the debug runtime. The object has the module's hidden
-/// entries and no `main` or `cirka_main`; the archive also the runtime's C
-/// API; the shared object exports that API only. A C host
+/// entries and no `main` or `cirka_main`; the archive defines the runtime's
+/// C API as its only global symbols, and the shared object exports that API
+/// only. A C host
 /// (`tests/driver/library/host.c`) linked with each of them (the object
 /// with the library flavour of the runtime, the shared object through an
 /// rpath) initializes and shuts the runtime down several times, also from
-/// a second thread, with nothing on stderr. The static links also allocate
-/// and release objects and read the thread block (`cirka_tls_addr`) on
+/// a second thread, with nothing on stderr. The object's link also allocates
+/// and releases objects and reads the thread block (`cirka_tls_addr`) on
 /// both threads, `CIRKA_STATS=1` counts their allocations, and an object
-/// kept on purpose is reported by the debug runtime's leak check. (The
-/// shared object's thread block is reached only through exports, in round
-/// 2.)
+/// kept on purpose is reported by the debug runtime's leak check. The
+/// archive's global definitions are the C API only (ADR-289), so its host
+/// cannot call those runtime entries; exports reach them, in
+/// `library_host_threads_run_exports`. (The shared object's thread block is
+/// reached only through exports as well.)
 #[test]
 fn library_outputs_link_into_a_c_host() {
     cirka_testkit::init();
@@ -1637,27 +1742,22 @@ fn library_outputs_link_into_a_c_host() {
             for s in ["main", "cirka_main", "cirka_rt_init"] {
                 assert!(!syms.iter().any(|x| x == s), "{what}: {s} in {syms:?}");
             }
-            let syms = defined_symbols(&cfg, &archive, false);
-            for s in [
-                "cirka_rt_init",
-                "cirka_rt_shutdown",
-                "cirka_module_init",
-                "cirka_tls_block",
-                "cirka_alloc",
-            ] {
-                assert!(syms.iter().any(|x| x == s), "{what}: {s} in the archive");
-            }
-            for s in ["main", "cirka_main"] {
-                assert!(!syms.iter().any(|x| x == s), "{what}: {s} in the archive");
-            }
+            // The archive's only global definitions are the runtime's C API
+            // (this module has no exports): ADR-289.
+            assert_eq!(
+                global_symbols(&cfg, &archive),
+                ["cirka_rt_init", "cirka_rt_shutdown"],
+                "{what}: the globals of the archive"
+            );
             let mut dynamic = defined_symbols(&cfg, &shared, true);
             dynamic.retain(|s| !linker_defined.contains(&s.as_str()));
             dynamic.sort();
             assert_eq!(dynamic, ["cirka_rt_init", "cirka_rt_shutdown"], "{what}");
 
             // The C host, linked three ways; libm before the Cirka object
-            // or archive (BUG-0154). The static links also use the thread
-            // block from both threads (`-DCIRKA_STATIC`).
+            // or archive (BUG-0154). The object's link also uses the thread
+            // block from both threads (`-DCIRKA_STATIC`): the archive keeps
+            // the runtime's entries local.
             let pic_rt = cirka_driver::native::find_pic_runtime(&cfg, kind).unwrap();
             let link = |name: &str, static_link: bool, inputs: &[String]| {
                 let exe = work.join(name);
@@ -1676,7 +1776,11 @@ fn library_outputs_link_into_a_c_host() {
             let lm = || "-lm".to_string();
             let hosts = [
                 link("host-obj", true, &[lm(), s(&obj), s(&pic_rt)]),
-                link("host-staticlib", true, &[lm(), s(&archive)]),
+                // The archive's runtime entries are local (ADR-289): the
+                // host reaches the thread block and the allocator through
+                // exports only, which `library_host_threads_run_exports`
+                // does, so this link has no `-DCIRKA_STATIC`.
+                link("host-staticlib", false, &[lm(), s(&archive)]),
                 link(
                     "host-cdylib",
                     false,
@@ -1795,7 +1899,12 @@ fn library_host_threads_run_exports() {
         assert_eq!(
             dynamic,
             ["cirka_rt_init", "cirka_rt_shutdown", "work"],
-            "{rt}"
+            "{rt}: the dynamic symbols of the shared object"
+        );
+        assert_eq!(
+            global_symbols(&cfg, &archive),
+            ["cirka_rt_init", "cirka_rt_shutdown", "work"],
+            "{rt}: the global symbols of the archive"
         );
         let link = |name: &str, inputs: &[String]| {
             let exe = work.join(name);
@@ -1855,5 +1964,71 @@ fn library_host_threads_run_exports() {
                 out.stderr
             );
         }
+    }
+}
+
+/// The archive of `--emit=staticlib` (BUG-0195, BUG-0154, ADR-289): one ELF
+/// object, named after the archive, whose only global definitions are the
+/// runtime's C API and the exports; with the release and the debug runtime.
+/// `tests/driver/library/floor.cirka` calls `floor` of libm and exports
+/// `floor_of`.
+///
+/// - No symbol of the runtime's Rust code (`rust_begin_unwind`,
+///   `rust_eh_personality`, mangled names) or of compiler-builtins is
+///   global, so a Rust program that links the archive has no duplicate
+///   definition; `floor` is undefined, so the host's `-lm` resolves the
+///   call, not compiler-builtins' weak `floor`.
+/// - No section group (`SHT_GROUP`, COMDAT) remains, so the host's linker
+///   cannot merge one of ours with its own.
+/// - What the runtime takes from the host's C library and start files
+///   (`__cxa_thread_atexit_impl`, `__dso_handle`) stays undefined: the host
+///   provides it.
+#[test]
+fn staticlib_keeps_only_the_api_and_the_exports_global() {
+    cirka_testkit::init();
+    cirka_driver::native::ensure_pic_runtime_built().unwrap();
+    let cfg = cirka_driver::Config::from_env();
+    let (_, cirka) = cirka_integration::cli_bins();
+    let src = repo_root().join("tests/driver/library/floor.cirka");
+    for rt in ["release", "debug"] {
+        let work = cirka_testkit::work_dir("driver-staticlib-symbols", rt);
+        let archive = work.join("libfloor.a");
+        let mut cmd = Command::new(cirka);
+        cmd.current_dir(&work)
+            .arg("build")
+            .arg("--emit=staticlib")
+            .arg(format!("--runtime={rt}"))
+            .arg(format!("--build-dir={}", work.join("build").display()))
+            .arg("-o")
+            .arg(&archive)
+            .arg(&src);
+        run_cmd(cmd, &format!("{rt}: cirka build --emit=staticlib"));
+
+        let globals = global_symbols(&cfg, &archive);
+        assert_eq!(
+            globals,
+            ["cirka_rt_init", "cirka_rt_shutdown", "floor_of"],
+            "{rt}: the global definitions of the archive (a `floor` or `rust_*` here is \
+             the runtime's symbol leaking out)"
+        );
+        let undefined = undefined_symbols(&cfg, &archive);
+        for sym in ["floor", "__cxa_thread_atexit_impl", "__dso_handle"] {
+            assert!(
+                undefined.iter().any(|s| s == sym),
+                "{rt}: `{sym}` should be undefined in the archive (the host's link resolves \
+                 it); undefined: {undefined:?}"
+            );
+        }
+
+        let members = archive_members(&archive);
+        let names: Vec<&str> = members.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["libfloor.o"], "{rt}: the members of the archive");
+        let types = elf_section_types(&members[0].1);
+        // SHT_GROUP is 17.
+        assert!(
+            !types.contains(&17),
+            "{rt}: the archive's object still has a section group (SHT_GROUP); `--force-group-allocation` \
+             of the `-r` link did not take effect"
+        );
     }
 }
