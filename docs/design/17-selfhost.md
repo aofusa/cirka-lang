@@ -587,7 +587,7 @@ cirkas resolve  [--check] --lib DIR FILE|DIR...   (名前解決の結果の出�
   - 覆われない値は Stage 0 と同じ形で書く: 構築子とフィールドは括弧で囲み (`(Just _)`、`(:: _ (:: _ _))`)、組の成分は括弧なしで、
     組の中の演算子の構築子はフィールドの間に置く (`(Just _, _)`、`(_ :: _, _)`)。
 
-## 10. テストとブートストラップ (ADR-299)
+## 10. テストとブートストラップ (ADR-299・ADR-349〜352)
 
 ### 10.1 テスト
 
@@ -596,36 +596,67 @@ cirkas resolve  [--check] --lib DIR FILE|DIR...   (名前解決の結果の出�
 | 段ごとのテスト | `selfhost/tests/cases/` | トークン・AST・名前解決・型の出力と、各段の誤りの診断 (18-apps.md §1.2 の形式。引数で `${PROJECT}/tests/inputs/…` を渡す) | Stage 0 でビルドしたセルフホスト (CI) |
 | 単体テスト | `selfhost/src` の `tests { … }` と `test "…"` | `Map` (挿入・検索・順序・平衡)、演算子の結合 (`Resolve`) | `cirka test selfhost` |
 | 自分自身の読み込み | 同 | `selfhost/src` と `selfhost/lib` の全ファイルが字句・構文・名前解決・型検査を誤りなく通る | 同 |
-| 共通のテスト | `selfhost/tests/run/*.cirka` (+ `.stdout`・`.stdin`・`.exitcode`・`.args`) | 部分集合のプログラム (止まるものは除く、§4.2)。期待する出力は 1 つで、どの段もそれに一致する | Stage 0 (`cirka run --runtime=debug`)、Stage 1 と Stage 2 (`cirkas run --runtime=debug`) |
-| Stage 1 と Stage 2 | `tests/selfhost.rs` の `stage1_runs_the_common_tests`・`stage1_compiles_the_selfhost` | Stage 1 で共通のテストを動かす。Stage 1 で `selfhost/` をビルドした Stage 2 で同じテストを動かし、Stage 1 と Stage 2 の `emit-ll` の出力がバイト単位で一致する (ADR-344) | Stage 0 でビルドしたセルフホスト (CI) |
+| 共通のテスト | `selfhost/tests/run/*.cirka` (+ `.stdout`・`.stdin`・`.exitcode`・`.args`) | 部分集合のプログラム (止まるものは除く、§4.2)。期待する出力は 1 つで、どの段もそれに一致する。`bench_*` の 3 つは計測にも使う (§10.3) | Stage 0 (`cirka run --runtime=debug`)、Stage 1 と Stage 2 (`cirkas run --runtime=debug`) |
+| Stage 0 と Stage 1 | `tests/selfhost.rs` の `stage1_runs_the_common_tests` | Stage 1 で共通のテストを動かし、期待する出力に一致する。同じプログラムを Stage 0 でもネイティブにビルドして動かし (`cirka run`)、標準出力と終了コードが Stage 1 と一致する (ADR-352) | Stage 0 とセルフホスト (CI) |
+| ブートストラップ | `tests/selfhost.rs` の `bootstrap_reaches_a_fixed_point` | `bootstrap/build.sh` (§10.2) で Stage 2・Stage 3 を作り、固定点を確かめる。Stage 2 で共通のテストを動かす (ADR-350) | 同 |
 | ソースの入力のコマンド | `selfhost/tests/cases/src_*`・`mir_perceus` | 小さいプログラムの `run`・`build`、型の誤り・`main` のない入力・`--lib` のない `build`、ソースの `emit-mir --perceus` | 同 |
 | 判定役 | `selfhost/tests/run/` の各プログラム | `emit-mir` の MIR を `cirka-mir` で検査・実行し、ネイティブの出力と比べる (§5) | Stage 1 と `cirka-mir` |
-| Perceus と検証器 | `selfhost/tests/cases/perceus_*` (入力は `tests/inputs/perceus/`・`tests/inputs/mircheck/`) と `tests/selfhost.rs` | `emit-mir --mir --perceus` の出力、`run --mir --perceus` の実行 (リーク 0)、`MirCheck` の誤り。判定役は、`perceus_run_*` の入力ごとに (a) `cirka-mir` の Perceus とインタプリタが期待する出力を出し、(b) セルフホストの Perceus の出力が `cirka-mir` の検証器を通り同じ出力・リーク 0 で動くことを確かめる (ADR-340。セルフホストは BUG-0255 が直るまで `-O0` でビルド) | Stage 0 でビルドしたセルフホストと `cirka-mir` |
+| Perceus と検証器 | `selfhost/tests/cases/perceus_*` (入力は `tests/inputs/perceus/`・`tests/inputs/mircheck/`) と `tests/selfhost.rs` | `emit-mir --mir --perceus` の出力、`run --mir --perceus` の実行 (リーク 0)、`MirCheck` の誤り。判定役は、`perceus_run_*` の入力ごとに (a) `cirka-mir` の Perceus とインタプリタが期待する出力を出し、(b) セルフホストの Perceus の出力が `cirka-mir` の検証器を通り同じ出力・リーク 0 で動くことを確かめる (ADR-340。セルフホストは `CIRKA_STAGE1_OPT`、既定 `-O2` でビルド) | Stage 0 でビルドしたセルフホストと `cirka-mir` |
 
 - 共通のテストの Stage 0 の側は、判定役のテスト `selfhost_mir_runs_the_common_tests_as_stage0` が走らせる。Stage 1 の側は
   `stage1_runs_the_common_tests` で、プログラムごとに `cirkas run --lib selfhost/lib --runtime-dir DIR --runtime=debug --clang PATH --build-dir DIR x.cirka -- 引数`
   を `CIRKA_LEAK_CHECK=1` で動かし、標準出力・終了コードを期待するファイルと比べ、リーク 0 を求める (標準入力は `.stdin`)。
-- `stage1_compiles_the_selfhost` は §10.2 の 1〜2 と 5〜7 を Rust のテストで行う: Stage 1 の `cirkas build --lib selfhost/lib selfhost -o stage2/cirkas`
-  (リリースのランタイム)、Stage 2 での共通のテスト、Stage 1 と Stage 2 の `emit-ll` の比較。各段の時間をテストの出力に書く。全体を 30 分で
-  打ち切る (CI のジョブの上限より十分短い)。遅いときは上限を上げずに、2 乗で遅い段を探す。
-- セルフホストは、BUG-0255 (Stage 0 の CPR の段が `-O2` のセルフホストで長くかかる) が入るまで `-O0` でビルドする。テストのバイナリごとに 1 回だけビルドし、
-  並行に走るテストで共有する。
+- `stage1_runs_the_common_tests` は、プログラムごとに Stage 0 の `cirka run --runtime=debug --build-dir=DIR x.cirka -- 引数` も
+  `CIRKA_LEAK_CHECK=1` で動かし、リーク 0 と、標準出力・終了コードが Stage 1 と同じことを求める (ADR-352)。実行ファイルはテストごとの作業
+  ディレクトリに置く (`_build/<名前>` は並行に走る別のテストも書くため)。
+- `bootstrap_reaches_a_fixed_point` は、テストのバイナリの Stage 0・共有の Stage 1・ランタイム・clang を変数で渡して `bootstrap/build.sh` を動かし、
+  終了コード 0 と要約の `result: fixed point` を求める。その後、Stage 2 で共通のテストを動かす。各段の時間 (スクリプトの出力と要約) をテストの
+  出力に書く。全体を 30 分で打ち切る (`apps` のシャードの上限 60 分より十分短い)。遅いときは上限を上げずに、2 乗で遅い段を探す (ADR-350)。
+  FEAT-0317 の `stage1_compiles_the_selfhost` はこのテストに畳んだ (段を 2 回ビルドしないため)。
+- セルフホスト (Stage 1) は `CIRKA_STAGE1_OPT` (既定 `-O2`) でビルドする。BUG-0255 (Stage 0 の CPR の段が `-O2` のセルフホストで長くかかる) の
+  ような Stage 0 の問題を避けるときは `-O0` にする。テストのバイナリごとに 1 回だけビルドし、並行に走るテストで共有する。
 - すべての実行は `CIRKA_LEAK_CHECK=1` とデバッグのランタイムで、リーク 0 を求める。
 - 指示書の「共通テストスイート (`tests/cirkalang/run/` のセルフホスト対象サブセット)」は、そのテストがトレイト (`show`・`print`) を使うので、
   部分集合に書き直したものを `selfhost/tests/run/` に置く。
 
-### 10.2 `bootstrap/build.sh`
+### 10.2 `bootstrap/build.sh` (ADR-349)
 
 ```
-1. Stage 0: cirka build -O2 selfhost -o $OUT/stage1/cirkas
-2. Stage 1: stage1/cirkas emit-ll --lib selfhost/lib selfhost -o $OUT/stage1.ll; clang でリンクして stage2/cirkas
-3. Stage 2: 同じく stage2.ll と stage3/cirkas
-4. Stage 3: stage3/cirkas emit-ll … -o $OUT/stage3.ll
-5. cmp stage1.ll stage2.ll と cmp stage2.ll stage3.ll (固定点)
-6. 共通のテストを Stage 0 と Stage 1 で動かして比べる
-7. 計測: 各段の selfhost のコンパイル時間と、共通のテストの実行時間 (hyperfine)
+1. Stage 0: cirka build $CIRKA_STAGE1_OPT --runtime=release -o cirkas selfhost        (stage1/ で)
+2. Stage 1: stage1/cirkas build --lib selfhost/lib --runtime=release -o cirkas selfhost  (stage2/ で。stage2/cirkas.ll は Stage 1 の IR)
+3. Stage 2: 同じく stage3/ で stage3/cirkas と stage3/cirkas.ll (Stage 2 の IR)
+4. Stage 3: stage3/cirkas emit-ll --lib selfhost/lib -o ir/stage3.ll selfhost
+5. 固定点: cmp ir/stage2.ll ir/stage3.ll、cmp stage2/cirkas stage3/cirkas。あわせて cmp ir/stage1.ll ir/stage2.ll
 ```
 
-- Stage 1 と Stage 2 は同じソースのプログラムなので、正しければ同じ IR を出す。だから `stage1.ll` と `stage2.ll` の一致も確かめる
-  (Stage 0 がセルフホストを正しくコンパイルしたことの検査になる)。
-- 出力は `$OUT` (既定 `_build/bootstrap/`) にだけ書く。比べるのは IR のテキストで、実行ファイルのバイト列ではない (clang の出力の差を避ける)。
+- 入口は `bootstrap/build.sh` (引数なし。設定は環境変数)。Stage 0 は `CIRKA_STAGE0` (空なら `cargo build --release -p cirka` の
+  `target/release/cirka`)、ランタイムは `CIRKA_RUNTIME_DIR` (空なら `scripts/build-runtime.sh` のものを出力のディレクトリに集める)、
+  clang は `CIRKA_CLANG` (`cirkas` は PATH を探さないので、絶対パスにして渡す)。`CIRKA_BOOTSTRAP_STAGE1` があれば、手順 1 の代わりにその
+  実行ファイルを写す (テストの共有の Stage 1)。Stage 0 も同じランタイムでリンクする。変数は `.env.sample` に書く。
+- 各段は、自分のディレクトリで相対の `-o cirkas` でビルドする。入力 (`selfhost/`・`selfhost/lib`) は、どの段にも同じ絶対パスで渡す。clang は
+  IR のファイルの名前を実行ファイルの記号表に書くので、名前をそろえないと、同じ IR からでも実行ファイルが違う。
+- Stage 1 と Stage 2 は同じソースのプログラムなので、正しければ同じ IR を出す。だから `ir/stage1.ll` と `ir/stage2.ll` の一致も確かめる
+  (Stage 0 がセルフホストを正しくコンパイルしたことの検査になる)。Stage 2 と Stage 3 の IR が同じなら、同じ clang の出力である実行ファイルも同じになる。
+- 違うときは、最初に違う行 (IR) か最初に違うバイト (実行ファイル) を出して終了コード 1。使い方・道具・ビルドの誤りは終了コード 2 (失敗した段の
+  出力の最後の部分を出す)。
+- 各段の壁時計の時間を出力に書き、`summary.txt` (コミット・Stage 0・`CIRKA_STAGE1_OPT`・結果・段ごとの秒数) を書く。
+- 出力は `CIRKA_BOOTSTRAP_OUT` (既定 `_build/bootstrap/`) にだけ書き、始めに中の段のディレクトリを消す (古い段を新しい段と取り違えないため)。
+  例外は、Stage 0 とランタイムを与えないときの cargo のビルド (cargo の target ディレクトリ) である。
+- Docker のイメージ (CI のコンテナも同じ) で動く。Linux だけ。
+
+### 10.3 Stage 0 と Stage 1 の計測 (ADR-351)
+
+`bootstrap/measure.sh` が、リリースビルドの Stage 0 (`cirka`) と Stage 1 (`cirkas`) を比べる。CI では、ジョブ `bench` が先頭のコミットの
+制御行 `ci-bootstrap-measure: 1` のときに動かす (`ci-bench` があればその比較の後、なければこれだけ)。報告は成果物 `bootstrap-measure` と
+ジョブの要約に出る。
+
+1. Stage 0 は cargo のリリースビルド、ランタイムはリリース。`bootstrap/build.sh` を動かし、段ごとの時間 (1 回) と固定点を得る。
+2. セルフホストのコンパイル時間: Stage 0 (`cirka build $CIRKA_STAGE1_OPT`)、Stage 1・Stage 2 (`cirkas build`)。どれも実行ファイルまで
+   (`cirkas` は clang の `-O2` を含む)。hyperfine で `CIRKA_MEASURE_SELF_RUNS` 回 (既定 3)。
+3. 共通のテストのコンパイル時間: `selfhost/tests/run/*.cirka` のすべてを 1 つのコマンドでビルドする。Stage 0 は `-O2`。`CIRKA_MEASURE_RUNS` 回 (既定 5)。
+4. 生成したコードの実行時間: `bench_trees 18`・`bench_loop 1000000`・`bench_strings 100000` を各段でビルドし、1 回ずつ動かして出力が同じことを
+   確かめてから、hyperfine (準備 2 回・10 回以上) で 2 つを 1 度に測る。
+5. `report.md` に中央値と比 (Stage 1 / Stage 0) を書き、hyperfine の JSON を残す (`CIRKA_MEASURE_OUT`、既定 `docs/artifacts/bootstrap-measure`)。
+
+- 普段の CI のテストに入れないのは、リリースビルドと hyperfine の時間 (1 時間ほど) をどの実行にも足さないためである。`bench` のジョブは
+  イメージ・リリースビルド・hyperfine をすでに持つので、制御行 1 つで足せる。数値は FEAT-0318 のチケットに記録する。
