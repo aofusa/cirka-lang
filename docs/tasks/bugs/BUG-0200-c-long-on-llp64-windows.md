@@ -107,3 +107,6 @@ lowering の後の MIR では `CLong` は `I64` で、バックエンドは C �
   `declarations_that_use_c_long_are_recorded` は `cirka_long_test` を記録の側へ移した (9 件)。
   細 (直さない): 型の深さ 32 を超えた先と、評価の燃料が尽きた型は記録しない。深さの打ち切りを記録にすると、型引数のある再帰的な型
   (`data Node(a : Type) { MkNode (Ptr (Node a)); }`) を使う正しいプログラムまで Windows で断るため (08-ffi.md §7.5 に書いた)。
+- 2026-12-25 CI (681e32d2): 全体の実行 51769900370 (`ci-cross: windows-tests` 付き。ハーネス 2967/0/20、Windows のクロスビルドとテストの
+  実行ファイルも成功)。IR のゲート 51778183233: 基準 (phase2bc の基準 3) と同じ (795 行、`IRHASH-TOTAL 407 6 8637f1e6aed51e2f`)。
+  実行ファイルの LLVM IR は変わらない。feat/phase2bc に統合した (1b7b47ec)。
