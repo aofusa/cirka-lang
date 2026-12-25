@@ -537,5 +537,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0205](bugs/BUG-0205-ci-bench-ir-threads-noisy.md) | ci-bench の命令数が、スレッドを使うプログラムで実行ごとに揺れ、誤って「Ir slow」の印が付く | todo | minor | FEAT-1046, FEAT-0262 |
 | [BUG-0210](bugs/BUG-0210-export-cycle-key-normalizes-aliases.md) | 書き出しの型の循環の鍵が、別名で入れ子にした型を引数に持つ包む型で指数の大きさになる | todo | minor | BUG-0199, BUG-0194, FEAT-0313 |
 | [BUG-0211](bugs/BUG-0211-export-stacked-memo-whole-stack-key.md) | 書き出しの型の検査とヘッダの覚えた表が道全体を鍵にし、包む型が段ごとに違うと道の数だけたどる | todo | minor | BUG-0199, BUG-0210, FEAT-0313 |
+| [BUG-0221](bugs/BUG-0221-shell-refuses-inherited-descriptors.md) | シェルの `n>&m` は、受け継いだ記述子 3〜9 を拒む (sh は書く) | todo | minor | FEAT-0319 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
