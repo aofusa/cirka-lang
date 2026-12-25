@@ -51,8 +51,18 @@ private fn undoGroup(lin g : Gap, grp : List Edit, pos : Int) -> (Gap, Int) {
     Nil => (g, pos);
     ed :: rest => match ed {
       Ins p bs => undoGroup (deleteRange g p (length bs)) rest p;
-      Del p bs => undoGroup (insertBytes g p bs) rest p;
+      Del p bs => undoGroup (insertBytes g p bs) rest (restoredAt p bs);
     };
+  }
+}
+
+-- Where the cursor goes after bytes were put back at `p`: on the first of them,
+-- but when they begin with the line break before deleted lines (the last lines
+-- of the text), on the first restored line.
+private fn restoredAt(p : Int, bs : List Int) -> Int {
+  match bs {
+    10 :: _ :: _ => p + 1;
+    _ => p;
   }
 }
 
@@ -88,6 +98,14 @@ tests {
             (_g4, s) => assertEq s "a";
           };
         };
+      };
+    }
+  }
+
+  test "putting back the last lines puts the cursor on the first of them" {
+    match doDelete (fromString "a\nb\nc") (newEd "" "") 3 2 {
+      (g, e) => match undoLast g (commit e) {
+        (_g2, e2) => assertEqInt (eCur e2) 4;
       };
     }
   }
