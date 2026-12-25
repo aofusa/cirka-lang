@@ -97,15 +97,16 @@ aCHC / CirkaLang のランタイムは x86_64 Linux でしか動かないため�
   - 標準出力・算術・データ型・文字列だけを使うプログラム。ディレクトリ・子プロセス・C の関数の呼び出しは、下の表のとおり動かない。
 - ランタイムのステージは同じ Dockerfile の中にあり、`scripts/build-cross.sh <os> --runtime` (`BUILD_RUNTIME=1`) のときだけ動く。Windows では
   release と debug の `cirka_rt.lib` を `rt/x86_64-pc-windows-msvc/` と `rt/x86_64-pc-windows-msvc/debug/` に作る (`CIRKA_RUNTIME_DIR` の配置、ADR-283)。
+  macOS では aarch64-apple-darwin と x86_64-apple-darwin のそれぞれで release と debug の `libcirka_rt.a` を `rt/<triple>/` と `rt/<triple>/debug/` に作る (ADR-286)。
 
 #### 3.2.2 Docker ファイルと成果物
 
 | ファイル | 内容 |
 |----------|------|
 | `docker/Dockerfile.windows` | `messense/cargo-xwin` (ダイジェストで固定)。ステージは `tool-builder` → `cacher` → `builder` → `tests` → `artifact` (`FROM scratch`)。`cacher` は空のクレートを 1 度ビルドして、CRT と SDK を `/xwin-cache` に取得する (ソースを変えても取り直さない)。成果物は `cirka.exe`・`achc.exe` (`--runtime` で `rt/`、`--tests` で `tests-win/`、§3.2.4) |
-| `docker/Dockerfile.macos` | `messense/cargo-zigbuild` (ダイジェストで固定)。同じステージ。`cacher` は zig のキャッシュを温める。成果物は universal2 の `cirka`・`achc` |
+| `docker/Dockerfile.macos` | `messense/cargo-zigbuild` (ダイジェストで固定)。同じステージ。`cacher` は zig のキャッシュを温める。成果物は universal2 の `cirka`・`achc` (`--runtime` で `rt/<triple>/libcirka_rt.a` と `rt/<triple>/debug/libcirka_rt.a`、§3.2.5) |
 | `scripts/build-cross.sh <windows\|macos> [--out DIR] [--runtime] [--tests]` | `docker build --target artifact` の後、`docker create`・`docker cp`・`docker rm` で取り出す (`--output type=local` は snap 版 Docker で `lchownat` が失敗するため)。このスクリプトが付けたタグのイメージだけを消す (prune はしない)。既定の出力先は `docs/artifacts/cross/<os>/` (git 管理外) |
-| `scripts/check-cross-artifacts.py` | 成果物の検査 (標準ライブラリだけの Python)。PE は machine 0x8664・コンソール・`VCRUNTIME`・`MSVCP`・`api-ms-win-crt-*` の import がないこと。Mach-O は fat の x86_64 + arm64 (または 1 つの 64 ビットのスライス) の実行ファイルで、arm64 のスライスにコード署名 (`LC_CODE_SIGNATURE`) があること。`.lib` は x86-64 の COFF のオブジェクトだけを持つこと。`--tests` で `tests-win/` のマニフェストと各 `.exe` (デバッグの CRT の DLL も断る) |
+| `scripts/check-cross-artifacts.py` | 成果物の検査 (標準ライブラリだけの Python)。PE は machine 0x8664・コンソール・`VCRUNTIME`・`MSVCP`・`api-ms-win-crt-*` の import がないこと。Mach-O は fat の x86_64 + arm64 (または 1 つの 64 ビットのスライス) の実行ファイルで、arm64 のスライスにコード署名 (`LC_CODE_SIGNATURE`) があること。`.lib` は x86-64 の COFF のオブジェクトだけを持つこと。`libcirka_rt.a` (macOS) は triple の CPU の 64 ビットの Mach-O のオブジェクトだけを持ち、ELF・COFF がないこと (`--runtime` で 4 つのアーカイブを求める)。`--tests` で `tests-win/` のマニフェストと各 `.exe` (デバッグの CRT の DLL も断る) |
 
 - Rust のバージョンは `rust-toolchain.toml` の `channel` から読む (Dockerfile に書き写さない)。
 - ツールチェーンのクレートは標準ライブラリだけを使う (外部のクレートがない) ので、依存だけを先にビルドする `cacher` の本来の役割はない。このため `cacher` は、取得に時間のかかる CRT / SDK と zig のキャッシュを担う。
@@ -129,7 +130,7 @@ aCHC / CirkaLang のランタイムは x86_64 Linux でしか動かないため�
 | インタプリタのディレクトリ・作業ディレクトリ・ホスト名・子プロセス (`Std.Fs` の一部・`Std.Process`) | 動く | 動く (`EAGAIN`・ホスト名 (`gethostname`)・エラーの文 (`strerror_r`) は macOS の値。残りは BUG-0169) | 報告 (BUG-0165) |
 | 乱数・環境変数 | `/dev/urandom`・`environ` | 同じ | システムの乱数 (`BCryptGenRandom`)・UTF-8 に直した環境変数 |
 | `bindgen` (libclang の動的な読み込み) | 動く | `libclang.dylib` を探す | 報告 |
-| ネイティブの実行ファイル (`run`・`build`) | 動く | ランタイムの移植後 (FEAT-0053) | ランタイムの移植後 (FEAT-0054) |
+| ネイティブの実行ファイル (`run`・`build`) | 動く | 動く (Docker で作ったランタイムと Apple の clang、§3.2.5) | Linux の上でリンクして動く (§3.2.4) |
 
 **標準ライブラリの場所** (遠隔ホストで、リポジトリの checkout から動かすとき)
 
@@ -167,6 +168,65 @@ scripts/build-cross.sh windows --tests     # --runtime を含む。出力は doc
 - CI: 先頭コミットに `ci-cross: windows-tests` を書くと、クロスのジョブが `--tests` で作り、`check-cross-artifacts.py --tests` で検査して
   (各 `.exe` が x86-64 のコンソールの PE で、`VCRUNTIME140.dll`・`MSVCP140.dll`・デバッグの CRT を import しない)、成果物
   `cross-windows-tests` に置く ([10-testing.md](10-testing.md) §6.3)。CI は動かさない。
+
+#### 3.2.5 Mac のテスト (FEAT-0053、ADR-286)
+
+Mac には Apple の clang (Command Line Tools) がある。LLVM も Rust もないので、ツールチェーンは Docker でクロスビルドしたものを使い、
+プログラムのビルドとリンクは Mac の上で、利用者が行うのと同じ手順でする。Windows のようにリンクまで Docker で行う (§3.2.4) ことはしない:
+Apple の SDK は Docker に持ち込めない。
+
+```sh
+scripts/build-cross.sh macos --runtime     # 出力は docs/artifacts/cross/macos/ (cirka・achc・rt/)
+```
+
+- 成果物 `cross-macos` (`ci-cross: macos-runtime`、CI の run の成果物) の中身:
+  - `cirka`・`achc`: universal2 (x86_64 と arm64)。
+  - `rt/<triple>/libcirka_rt.a` と `rt/<triple>/debug/libcirka_rt.a`: `<triple>` は aarch64-apple-darwin と x86_64-apple-darwin。
+    `docker/Dockerfile.macos` の `BUILD_RUNTIME` のステージが、`scripts/build-runtime.sh --target` と同じフラグ (空) で、release と
+    `--features debug-rt` を別のターゲットのディレクトリに作る。`CIRKA_RUNTIME_DIR=rt/<triple>` のとき、ドライバは
+    `$CIRKA_RUNTIME_DIR/libcirka_rt.a` と `debug/libcirka_rt.a` を探す (`native.rs`)。
+  - CI の検査 (`check-cross-artifacts.py macos --runtime`): 各アーカイブのメンバーが triple の CPU の 64 ビットの Mach-O のオブジェクトで、
+    ELF・COFF がないこと。4 つがそろっていること。
+- 一覧 `tests/cirkalang/macos-smoke.txt`: run テストの 59 のプログラム。Windows の一覧 (30) を含み、Windows にないソケット (TCP・UDP、
+  `127.0.0.1` のポート 0)・イベントループ (kqueue)・セッションのチャネルと、配列・文字列・C の呼び出し (libc、システムの zlib) を足す。
+  外すもの (分類とプログラム名はファイルの先頭に書く): AArch64 で codegen が断るもの (C のコールバック、構造体の値渡し。実行する Mac が
+  arm64 のことがあるため)、`/tmp` や `/proc` に書くもの (プロセスとシグナルの `v005/os_tool` を含む。ホストの規則で作業ディレクトリの外に
+  書かない)、Z3 や OpenBLAS・Vulkan を要るもの、フロントエンドだけの試験。プロセスとシグナルは、ランタイムの単体テスト (`os::tests`・
+  `evloop::tests`) が Mac で動かす。
+- ランナー `scripts/mac-run-tests.sh WORK ARTIFACT LIST [FILTER]` (macOS の `/bin/sh` = bash 3.2 の POSIX モードで動く。連想配列・`mapfile`・
+  GNU の `date`・`stat`・`sed -i`・`timeout` を使わない。時間の上限は `perl` の監視で、時間を過ぎると SIGKILL):
+  - ターゲットは `uname -m` から (arm64 は aarch64-apple-darwin、x86_64 は x86_64-apple-darwin) 決め、表示する。
+  - 一覧の各プログラムを、release と debug (`--runtime=debug`) のランタイムで、`cirka build` する。`CIRKA_RUNTIME_DIR` はターゲットの `rt/<triple>`、
+    `CIRKA_CLANG` は `clang` (Apple の。先に環境に置けば別のものにできる)、`CIRKA_LIB_DIR` はチェックアウトの `lib/cirkalang`。
+    プログラムの `-- syntax:` は `--syntax=` で渡す。`-- requires:`・`-- runtime-env:` と C のヘルパーは、ランナーが扱えないので失敗にする。
+  - 作業ディレクトリ `<WORK>/runs/<name>` で、`<name>.stdin` を標準入力に (なければ空)、引数なしで、`CIRKA_LEAK_CHECK=1`・`CIRKA_STATS=1`、
+    `TMPDIR=<WORK>/tmp` で動かす (上限は 60 秒、ビルドは 600 秒)。run のハーネスと同じく、`<name>.macos.stdout` (なければ `<name>.stdout`、
+    それもなければ空) とバイトごとに比べ (`cmp`)、終了コード (`<name>.macos.exitcode`、なければ `.exitcode`、なければ 0) を比べる。
+    標準エラーに漏れの報告 (`objects leaked`・`cirka debug runtime`・`leak check skipped`) があれば失敗にする。
+  - ビルドが codegen の「`a limit of the code generator`」の診断 (`check_target`) で断られたものは **飛ばし** (理由を書く)。それ以外のビルドの失敗は
+    失敗にする。Apple の clang が IR を読めない (新しい LLVM の機能) ときも失敗で、飛ばさない。これは見つけたいことである。
+    ランタイムの `... is not supported on macOS yet` で終わったものも失敗にする。
+  - 結果: `<WORK>/results/<name>.build.out`・`.build.err`・`.stdout`・`.stderr`・`.exit` と `summary.tsv` (名前・終了コード・pass/fail/skip・理由)。
+    通ったプログラムの `bin/`・`build/`・`runs/` の中身は消す。最後に `mac-run-tests: N run: P passed, F failed, S skipped` を出し、失敗があれば終了コード 1、
+    使い方の誤り・道具がないときは 2。
+  - 一覧の項目に空白・引用符・`..` があれば、その項目を失敗にする (Windows のランナーの引数の規則と同じ)。作業ディレクトリは
+    `<チェックアウト>/_remote/` の下だけ。読み書きするのは作業ディレクトリ・成果物のディレクトリ (`cirka` の実行ビットだけ)・チェックアウトだけで、
+    何も入れず、ネットワークを使わない。プログラムは `127.0.0.1` だけに触れる。
+
+Mac の実行 (ホストで。パスは作業ディレクトリからの相対):
+
+```sh
+tar -cf docs/artifacts/cross/macos.tar -C docs/artifacts/cross macos       # または CI の cross-macos を docs/artifacts/cross/macos/ に展開して
+scripts/remote.sh mac sync                                                 # scripts/mac-run-tests.sh・tests/・lib/ を含む追跡されたファイル
+scripts/remote.sh mac put docs/artifacts/cross/macos.tar                   # _remote/in/ へ
+scripts/remote.sh mac run tar -xf _remote/in/macos.tar -C _remote/in       # _remote/in/macos/ (fetch は in/ を戻さない)
+scripts/remote.sh mac run sh scripts/mac-run-tests.sh _remote/mac-tests _remote/in/macos tests/cirkalang/macos-smoke.txt
+scripts/remote.sh mac fetch                                                # docs/artifacts/remote/mac/mac-tests/results/
+```
+
+- CI の成果物の zip は実行ビットを落とす。ランナーが `cirka` に `chmod u+x` をする (成果物のディレクトリの中だけ)。
+- ランナーは `cirka` を実行するので、macOS の Gatekeeper は `tar` や `rsync` で届いたファイルを止めない (検疫の属性が付かない)。arm64 のスライスは
+  リンカが ad hoc に署名している (`check-cross-artifacts.py` が確かめる)。
 
 ### 3.3 手順 (`scripts/remote.sh`、FEAT-0052)
 

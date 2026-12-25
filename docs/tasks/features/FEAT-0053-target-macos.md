@@ -200,3 +200,32 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
   状態をそれぞれの `waitpid` で見る。`keep_pending` の古い注釈 (「動かない」) を直した。
 - ランタイムの Linux の道は変えていない。変えた Linux のテスト: `children_watched_through_sigchld_are_all_waited_for` (書き直し)、
   `a_closed_standard_stream_is_not_inherited` と `in_child` を使うテスト (fork の仕方)、`a_signal_raised_after_the_start_is_read_on_linux` (新規)。
+
+### 第 7 段 (2026-12-25、P2C-2 の 2b 回目): Docker のランタイムと、Mac のテストの一覧とランナー (ADR-286)
+
+- 判断 (ADR-286): Mac は Docker でクロスビルドしたツールチェーン (universal2 の `cirka`・`achc` と、同じビルドのランタイムのアーカイブ) で、
+  Apple の clang を使って **Mac の上でネイティブにビルドして** 動かす。Mac で Rust はビルドしない。Apple の clang が読めない IR は、
+  失敗にして報告する (飛ばさない)。飛ばすのは codegen が AArch64 で断るもの (`check_target`) だけ。
+- Docker のランタイム: `docker/Dockerfile.macos` の `BUILD_RUNTIME` のステージを有効にした (`scripts/build-cross.sh macos --runtime`)。
+  aarch64-apple-darwin と x86_64-apple-darwin のそれぞれで release と debug (`--features debug-rt`) を、`scripts/build-runtime.sh --target` と同じフラグ
+  (空。`RUSTFLAGS=""`) で、別々のターゲットのディレクトリに作り、`rt/<triple>/libcirka_rt.a` と `rt/<triple>/debug/libcirka_rt.a` に置く
+  (ドライバが `$CIRKA_RUNTIME_DIR/libcirka_rt.a` と `debug/` を探す配置)。使われていなかった `RUNTIME_RUSTFLAGS` の引数はなくした。
+- 検査: `check-cross-artifacts.py` は macOS のアーカイブの各メンバーを読む (BSD の `ar` の `#1/N` の名前、シンボル表 `__.SYMDEF*` は飛ばす)。
+  64 ビットの Mach-O のオブジェクト (`MH_OBJECT`) で、CPU が triple のもの (arm64 0x0100000C、x86_64 0x01000007)、ELF・COFF・ビットコードがないこと。
+  `--runtime` は 2 つの triple の release と debug の 4 つを求める。`--self-test` にも足した。
+- CI: **制御行は `ci-cross: macos-runtime`** (`all` に入らない。`macos` と並べると `macos-runtime` の 1 つだけ。上限 120 分。`ci-cross: macos` は
+  ツールチェーンだけで、前と同じ)。行列に `runtime` の列を足し、ジョブが `--runtime` を build-cross.sh と検査に渡す。ジョブの数の規則は変えていない
+  (クロスのジョブは 1 つ。レーンあたり 3 まで)。成果物は `cross-macos` (`rt/` を含む)。`plan` の出力の変更に合わせ、`tests/cross_build.rs` を足した。
+- 一覧 `tests/cirkalang/macos-smoke.txt`: 59 のプログラム。Windows の 30 に、ソケット・イベントループ (`v005/async`・`async_task`・`http_echo`・`net_tcp`・
+  `net_udp`、`v007/net_recv_empty`)、セッション (`v007/session`・`session_fork`)、配列・文字列・C の呼び出し (libc の `v002/ffi_libc`、システムの zlib の
+  `v006/zlib`、`storable`・`uarray_ptr`・`io_after_case`) などを足した。プロセスとシグナルの run テストは `v005/os_tool` だけで、`/tmp` に書くので
+  入れていない (ランタイムの単体テストが Mac で動かす)。外した分類とプログラム名はファイルの先頭に書いた。期待する出力は、ハーネスと同じく
+  `<名前>.macos.stdout` を先に読む (`v006/libm_link` に既にある)。
+- ランナー `scripts/mac-run-tests.sh` (POSIX sh): 15-gpu-and-remote.md §3.2.5。各プログラムを release と debug でビルドして動かし、バイトごとに比べ、
+  デバッグのランタイムの漏れの報告を失敗にする。ビルドの失敗は失敗、`check_target` の診断だけ飛ばし。結果は `<WORK>/results/`。時間の上限は perl の監視
+  (SIGKILL)。`tests/cross_build.rs` が、Linux の `sh` で偽の `cirka`・`clang` を使って動かし、数え方・飛ばし・失敗・タイムアウト・ガードを確かめる。
+- 確かめていないこと (Mac の結果で見る): Docker での `cargo zigbuild` の staticlib のビルド (zig が C の部分を作るので、CI の `macos-runtime` で見る)、
+  Rust の staticlib のメンバーの名前の形 (`#1/N`) が検査の読みと合うこと、Apple の clang が生成する IR を全部読むこと、`-lz` のリンク (zlib)、
+  `v006/storable`・`v007/string_search_paths`・`v005/http_echo` の Mac での結果、`perl` の監視が Mac で働くこと。
+- Mac の実行の手順 (主セッションが行う): 15-gpu-and-remote.md §3.2.5 の最後の 5 行。「Docker でのランタイム (`libcirka_rt.a`) のビルド」の印は、
+  CI が `ci-cross: macos-runtime` で作った後に付ける。「遠隔でのテスト実行」と受け入れ条件は Mac の結果の後に付ける。

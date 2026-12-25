@@ -424,7 +424,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 Windows と macOS 向けのツールチェーン (`cirka`・`achc`) を Docker でクロスビルドし、成果物を検査する。**先頭コミットのメッセージに制御行があるときだけ動く。通常の実行にはこのジョブはなく、ジョブの数も変わらない。**
 
 ```
-ci-cross: windows,macos      # または windows / macos / all / windows-tests
+ci-cross: windows,macos      # または windows / macos / all / windows-tests / macos-runtime
 ci-shards: misc              # テストを減らして、全体を小さく保つ (任意)
 ```
 
@@ -434,7 +434,7 @@ ci-shards: misc              # テストを減らして、全体を小さく保�
   3. `python3 -I scripts/check-cross-artifacts.py <os> <ディレクトリ>` で成果物を検査する。
      - Windows: `cirka.exe`・`achc.exe` が PE で、machine が 0x8664、PE32+、コンソール (サブシステム 3)、import に `VCRUNTIME`・`MSVCP`・`api-ms-win-crt-*` がない (C ランタイムは静的)。
      - macOS: `cirka`・`achc` が Mach-O の実行ファイルで、fat (x86_64 と arm64 の 2 つのスライス)。arm64 のスライスには、コード署名 (`LC_CODE_SIGNATURE`) が要る (リンカが ad hoc に署名する。署名のない arm64 のコードは macOS が起動時に終わらせる)。x86_64 のスライスには要らない。ロードコマンドは、ヘッダのサイズと件数の範囲でだけ読む。
-     - `rt/<triple>/` があれば、ランタイムのアーカイブが空でないこと。`.lib` (Windows) は x86-64 の COFF のオブジェクトだけを持つこと。**ランタイムは `--runtime`・`--tests` のときだけビルドする** (`--runtime` を付けない)。ランタイムの移植 (P2C-2 の 2 回目、macOS と Windows) が入るまで待つ。
+     - `rt/<triple>/` があれば、ランタイムのアーカイブが空でないこと。`.lib` (Windows) は x86-64 の COFF のオブジェクトだけを持つこと。`libcirka_rt.a` (macOS) は triple の CPU (arm64 0x0100000C、x86_64 0x01000007) の 64 ビットの Mach-O のオブジェクト (BSD の `ar` の名前 `#1/N` を読む) だけを持ち、ELF・COFF のメンバーがないこと。**ランタイムは `--runtime`・`--tests` のときだけビルドする**。`--runtime` の検査 (macOS) は、2 つの triple の release と debug の 4 つがそろっていることも求める。
   4. 成果物 `cross-<os>` と、ログ `cross-logs-<os>` を 7 日間保存する。検査の結果は、検査が失敗したときも、ジョブの要約に書く。
 - `ci-cross: windows-tests` (`all` には入らない、ADR-284): Windows のビルドに `--tests` を付ける。ランタイム (release と debug) と、
   Windows のテストのバイナリ `tests-win/` (`tests/cirkalang/windows-smoke.txt` のプログラムと cirka-runtime の単体テスト。
@@ -442,9 +442,12 @@ ci-shards: misc              # テストを減らして、全体を小さく保�
   マニフェストと各 `.exe` (x86-64・コンソール・C ランタイムの DLL とデバッグの CRT を import しない) を検査し、成果物
   `cross-windows-tests` に保存する。上限は 120 分。CI はこれを動かさない (Windows のホストで `scripts/win-run-tests.ps1`、
   [15-gpu-and-remote.md](15-gpu-and-remote.md) §3.3)。`windows` と並べたときは、`windows-tests` の 1 つだけを作る。
+- `ci-cross: macos-runtime` (`all` には入らない、ADR-286): macOS のビルドに `--runtime` を付ける。aarch64-apple-darwin と x86_64-apple-darwin の
+  `rt/<triple>/libcirka_rt.a` と `rt/<triple>/debug/libcirka_rt.a` を作り、`check-cross-artifacts.py macos --runtime` が検査し、成果物 `cross-macos` に保存する。
+  上限は 120 分。CI はこれを動かさない (Mac で `scripts/mac-run-tests.sh`、[15-gpu-and-remote.md](15-gpu-and-remote.md) §3.2.5)。`macos` と並べたときは、`macos-runtime` の 1 つだけを作る。
 - **枠**: リポジトリ全体で同時に 6 ジョブまで、レーンのブランチは 3 つ (§6.1)。クロスのジョブは 1 度に 1 つだけ動き、`ci-cross` があるとき `plan` はテストの行列の並列を 1 つ減らす (`ci-parallel` を書けばその値のまま)。`ci-shards: none` は、テストと lint とイメージを省き、クロスのジョブだけを動かす (`ci-cross` が必須。`none` だけでは何も動かないので `plan` が失敗にする)。クロスのジョブはテストのイメージもキャッシュも使わない。
 - **ローカル**: `scripts/build-cross.sh <windows|macos>` を Docker のあるホストで動かし (開発コンテナの中ではない)、`scripts/check-cross-artifacts.py` で検査する。出力は `docs/artifacts/cross/<os>/` (git 管理外)。ビルドの後に消すのは、このスクリプトが付けたタグのイメージだけである。
-- **テスト**: `tests/cross_build.rs` (`misc`)。Dockerfile の構成と固定、スクリプトの動き (偽の `docker` で、呼び出しの並びと後始末を確かめる)、`plan` の出力 (`ci-cross` あり・なし・`ci-shards: none`)、検査スクリプト (テストの中で作った PE と Mach-O のファイル) を、Docker なしで確かめる。Docker のビルドそのものは、このジョブが確かめる。
+- **テスト**: `tests/cross_build.rs` (`misc`)。Dockerfile の構成と固定、スクリプトの動き (偽の `docker` で、呼び出しの並びと後始末を確かめる)、`plan` の出力 (`ci-cross` あり・なし・`ci-shards: none`)、検査スクリプト (テストの中で作った PE と Mach-O のファイル) を、Docker なしで確かめる。Mac の一覧 (`tests/cirkalang/macos-smoke.txt`) の中身と、ランナー `scripts/mac-run-tests.sh` (偽の `cirka`・`clang` で、ビルド・実行・比較・飛ばし・数え方・ディレクトリの外に書かないこと) も確かめる。Docker のビルドそのものは、このジョブが確かめる。
 - 実行ファイルを動かすスモークテスト (`cirka --version`・`check`・`run --interp`) は、遠隔ホスト (`scripts/remote.sh`、§7) で行う。CI・リリース条件には含めない。
 
 ## 7. 遠隔環境での GUI 検証 (任意)
