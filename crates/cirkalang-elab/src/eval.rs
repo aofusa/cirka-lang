@@ -109,6 +109,14 @@ enum Unfold {
     No,
     Full,
     Folded,
+    /// No unfolding, but a match that evaluation left stuck on a
+    /// definition or a primitive ([`Ev::case_in_eval`]) is selected
+    /// ([`Ev::select_stuck`]), and the read back is demanded: the
+    /// matches that the evaluation of a closure meets reduce. The
+    /// comparison of two matches stuck on one variable reads their
+    /// alternatives so ([`Ev::unify_spines`], BUG-0250): as they read
+    /// before the matches were left stuck.
+    Conv,
 }
 
 /// Default evaluation budget per definition (spec §4.1).
@@ -1188,8 +1196,17 @@ impl<'a> Ev<'a> {
         let b = &self.prog.builtins;
         let (sub, unit) = (b.subset_of?, b.unit?);
         // Asked of the erased implicit parameters of every function type
-        // compared: nothing is copied but the predicate found.
+        // compared: nothing is copied but the predicate found. A match that
+        // evaluation left stuck on a closed call is selected
+        // (`{0 r : if c then {u : () | p} else ()}`, BUG-0250): the type is
+        // a precondition as before the match was left stuck.
         let dom = self.force_ref(dom);
+        let stuck = matches!(dom.as_ref(), Val::Neutral(Head::Global(_), sp) if has_case(sp));
+        let dom = if stuck {
+            Cow::Owned(self.select_stuck(dom.into_owned()))
+        } else {
+            dom
+        };
         let Val::Neutral(Head::Global(g), spine) = dom.as_ref() else {
             return None;
         };
@@ -1261,14 +1278,52 @@ impl<'a> Ev<'a> {
     /// `S (plus k m)` and `plus m k` stays. Used to find subterms of goals
     /// (`rewrite`, `with`).
     pub fn normalize_folded(&self, lvl: u32, v: &Val) -> Term {
-        self.quote_with(lvl, v, Unfold::Folded)
+        self.demanded(|| self.quote_with(lvl, v, Unfold::Folded))
+    }
+
+    /// `f` run as a demanded reduction ([`Ev::case_in_eval`]): the matches
+    /// that evaluation meets reduce their scrutinees.
+    fn demanded<T>(&self, f: impl FnOnce() -> T) -> T {
+        self.demand.set(self.demand.get() + 1);
+        let r = f();
+        self.demand.set(self.demand.get() - 1);
+        r
+    }
+
+    /// A match that evaluation left stuck on a call of a definition or a
+    /// primitive ([`Ev::case_in_eval`]) selected: the call is reduced to
+    /// weak head normal form, and the eliminations from the first match on
+    /// are applied to it under demand. That is the value that evaluation
+    /// gave before matches were left stuck (BUG-0250): the scrutinee was
+    /// reduced, and the alternative was not reduced further. Any other
+    /// value is returned as it is.
+    fn select_stuck(&self, v: Val) -> Val {
+        match v {
+            Val::Neutral(Head::Global(g), mut sp) if has_case(&sp) => {
+                let n = sp
+                    .iter()
+                    .position(|e| matches!(e, Elim::Case(..)))
+                    .unwrap_or(sp.len());
+                let rest = sp.split_off(n);
+                self.demanded(|| {
+                    let s = self.whnf(Val::Neutral(Head::Global(g), sp));
+                    self.apply_elims(s, rest)
+                })
+            }
+            v => v,
+        }
     }
 
     /// Unfolds definitions one at a time, stopping before an unfolding that
     /// gets stuck on a `case` (so `rev (x :: xs)` becomes
     /// `append (rev xs) [x]`, not a stuck match on `xs`).
+    ///
+    /// A match that evaluation left stuck on a closed call is selected first
+    /// ([`Ev::select_stuck`], BUG-0250): the value is the one that the
+    /// evaluation gave before the match was left stuck, and the steps start
+    /// from it.
     fn whnf_folded(&self, v: Val) -> Val {
-        let mut v = self.force(v);
+        let mut v = self.select_stuck(self.force(v));
         loop {
             let Some(u) = self.unfold(&v) else {
                 return v;
@@ -1286,6 +1341,7 @@ impl<'a> Ev<'a> {
             Unfold::Full => self.whnf(v.clone()),
             Unfold::Folded => self.whnf_folded(v.clone()),
             Unfold::No => self.force(v.clone()),
+            Unfold::Conv => self.select_stuck(self.force(v.clone())),
         };
         match &v {
             Val::Neutral(h, sp) => {
@@ -1345,7 +1401,7 @@ impl<'a> Ev<'a> {
                 // would reduce to `()`, which unification does not take
                 // for it (a goal of `with` or `rewrite` keeps it, and a
                 // mismatch shows it unfolded).
-                let dom = if self.precondition(*m, *i, a).is_some() {
+                let dom = if unfold != Unfold::Conv && self.precondition(*m, *i, a).is_some() {
                     Unfold::No
                 } else {
                     unfold
@@ -1899,9 +1955,19 @@ impl<'a> Ev<'a> {
         for (x, y) in s1.iter().zip(s2) {
             match (x, y) {
                 (Elim::App(a, _), Elim::App(b, _)) => self.unify_part(lvl, a, b)?,
+                // The alternatives are read back as they read before
+                // matches were left stuck (BUG-0250): demanded, with the
+                // matches stuck on closed calls selected ([`Unfold::Conv`]).
+                // Read with no unfolding, `if b then (if primEqInt 1 1 then
+                // 5 else 6) else 0` kept its inner match and was not
+                // `if b then 5 else 0`.
                 (Elim::Case(e1, c1), Elim::Case(e2, c2)) => {
-                    let t1 = self.quote_case(lvl, Term::Error, e1, c1, Unfold::No);
-                    let t2 = self.quote_case(lvl, Term::Error, e2, c2, Unfold::No);
+                    let (t1, t2) = self.demanded(|| {
+                        (
+                            self.quote_case(lvl, Term::Error, e1, c1, Unfold::Conv),
+                            self.quote_case(lvl, Term::Error, e2, c2, Unfold::Conv),
+                        )
+                    });
                     if !case_eq(&t1, &t2) {
                         return Err(UnifyError::Mismatch);
                     }
@@ -1973,7 +2039,11 @@ impl<'a> Ev<'a> {
             return Err(UnifyError::Mismatch);
         }
         let dom = ren.len() as u32;
-        let body = self.rename(m, dom, lvl, &ren, rhs)?;
+        // Read back as before matches were left stuck (BUG-0250): demanded,
+        // with the matches stuck on closed calls selected. Kept, the
+        // alternatives not selected could mention variables outside the
+        // solution's scope, and the meta would not be solved.
+        let body = self.demanded(|| self.rename(m, dom, lvl, &ren, rhs))?;
         let mut t = body;
         for (k, i) in icits.iter().enumerate().rev() {
             t = Term::Lam(
@@ -2131,7 +2201,8 @@ impl<'a> Ev<'a> {
     }
 
     /// Renames `v` (at level `cod`) into the solution context of `dom`
-    /// variables, with occurs and scope checks.
+    /// variables, with occurs and scope checks. A match left stuck on a
+    /// closed call is selected first ([`Ev::select_stuck`], BUG-0250).
     fn rename(
         &self,
         m: MetaId,
@@ -2140,7 +2211,7 @@ impl<'a> Ev<'a> {
         ren: &HashMap<u32, u32>,
         v: &Val,
     ) -> Result<Term, UnifyError> {
-        let v = self.force(v.clone());
+        let v = self.select_stuck(self.force(v.clone()));
         let lift = |ren: &HashMap<u32, u32>| {
             let mut r = ren.clone();
             r.insert(cod, dom);
