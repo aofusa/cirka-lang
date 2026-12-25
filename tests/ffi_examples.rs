@@ -213,6 +213,28 @@ fn rust_to_cirka() -> CaseResult {
     Ok(None)
 }
 
+/// `examples/ffi/python_to_cirka`: `python3 -I demo.py` calls the shared
+/// object of `c_to_cirka` through `ctypes`, with a `ctypes.Structure` whose
+/// size and field offsets it checks against the generated header. The leak
+/// check is the Cirka runtime's: what Python allocates does not count.
+fn python_to_cirka() -> CaseResult {
+    if !tool_runs("python3") {
+        return Ok(Some("python3 is not installed".into()));
+    }
+    let out = work("python_to_cirka");
+    build_example("python_to_cirka", &out, &[])?;
+    let dir = example_dir("python_to_cirka");
+    let mut cmd = Command::new("python3");
+    cmd.arg("-I")
+        .arg(dir.join("demo.py"))
+        .current_dir(&out)
+        .env("CIRKA_DEMO_LIB", out.join("libdemo.so"))
+        .env("CIRKA_DEMO_HEADER", out.join("demo.h"));
+    let r = run_program(cmd, "python3 -I demo.py")?;
+    expect_clean(&r, "python3 -I demo.py", &dir.join("expected/main.stdout"))?;
+    Ok(None)
+}
+
 #[test]
 fn ffi_examples() {
     cirka_testkit::init();
@@ -240,6 +262,7 @@ fn ffi_examples() {
             "c_to_cirka_valgrind" => c_to_cirka_valgrind(),
             "cirka_to_c" => cirka_to_c(),
             "rust_to_cirka" => rust_to_cirka(),
+            "python_to_cirka" => python_to_cirka(),
             other => Err(format!("unknown case {other}")),
         };
         match r {
