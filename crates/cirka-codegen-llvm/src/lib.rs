@@ -524,11 +524,11 @@ pub fn emit_for(m: &Module, opts: Options, t: &'static Target) -> Result<String,
 /// layout, which clang checks against its own.
 fn target_lines(t: &Target) -> String {
     if t.is_default() {
-        format!("target triple = \"{}\"\n\n", t.triple)
+        format!("target triple = \"{}\"\n\n", t.llvm_triple)
     } else {
         format!(
             "target datalayout = \"{}\"\ntarget triple = \"{}\"\n\n",
-            t.data_layout, t.triple
+            t.data_layout, t.llvm_triple
         )
     }
 }

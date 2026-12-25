@@ -150,7 +150,7 @@ fn compile_object(
     let obj = work.join(t.obj_name(&stem));
     std::fs::write(&ll, ir).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
     let out = Command::new(&cfg.clang)
-        .arg(format!("--target={}", t.triple))
+        .arg(format!("--target={}", t.llvm_triple))
         .args(["-Wno-override-module", "-O1", "-c"])
         .arg(&ll)
         .arg("-o")
@@ -414,7 +414,7 @@ fn clis_build_llvm_ir_for_each_target() {
             let ir = std::fs::read_to_string(&ll).unwrap();
             let head = format!(
                 "target datalayout = \"{}\"\ntarget triple = \"{}\"\n",
-                t.data_layout, t.triple
+                t.data_layout, t.llvm_triple
             );
             assert!(ir.contains(&head), "{src} {}:\n{ir}", t.triple);
             compile_object(&cfg, t, &ir, &work, "").unwrap_or_else(|e| panic!("{src}: {e}"));

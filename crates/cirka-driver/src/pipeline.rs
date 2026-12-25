@@ -237,8 +237,8 @@ fn cross_object(
     std::fs::write(&ll, ir).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
     let out = std::process::Command::new(&cfg.clang)
         .args(crate::native::llvm_opt_args(opt_level))
-        .arg(format!("--target={}", target.triple))
-        .args(["-Wno-override-module", "-c"])
+        .args(crate::native::clang_target_args(&cfg.clang, target.triple))
+        .arg("-c")
         .arg(&ll)
         .arg("-o")
         .arg(obj)

@@ -66,8 +66,14 @@ impl CAbi {
 /// A target of the code generator.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Target {
-    /// The LLVM target triple (`target triple`, `clang --target=`).
+    /// The target's name (`--target`, `CIRKA_TARGET`), an LLVM triple.
     pub triple: &'static str,
+    /// The triple the module names (`target triple`) and clang is given
+    /// (`clang --target=`): [`Target::triple`], except on macOS, where it is
+    /// the one clang computes from it with the deployment target
+    /// ([`MACOS_MIN_VERSION`], ADR-274), so that clang does not override
+    /// the module's triple (`-Woverride-module`).
+    pub llvm_triple: &'static str,
     /// The LLVM data layout (`target datalayout`).
     pub data_layout: &'static str,
     pub format: ObjectFormat,
@@ -84,11 +90,18 @@ pub struct Target {
     pub dylib: (&'static str, &'static str),
 }
 
+/// The oldest macOS the generated programs run on (the deployment target,
+/// ADR-274): the first with arm64, and at least what Rust builds the
+/// runtime for on both architectures (11.0 and 10.12). The macOS triples'
+/// `llvm_triple` end with it.
+pub const MACOS_MIN_VERSION: &str = "11.0.0";
+
 /// Every supported target. The first is the default (`CIRKA_TARGET`
 /// unset, no `--target`).
 pub static TARGETS: [Target; 4] = [
     Target {
         triple: "x86_64-unknown-linux-gnu",
+        llvm_triple: "x86_64-unknown-linux-gnu",
         data_layout: "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
         format: ObjectFormat::Elf,
         os: Os::Linux,
@@ -101,6 +114,7 @@ pub static TARGETS: [Target; 4] = [
     },
     Target {
         triple: "x86_64-apple-darwin",
+        llvm_triple: "x86_64-apple-macosx11.0.0",
         data_layout: "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
         format: ObjectFormat::MachO,
         os: Os::MacOs,
@@ -113,6 +127,7 @@ pub static TARGETS: [Target; 4] = [
     },
     Target {
         triple: "aarch64-apple-darwin",
+        llvm_triple: "arm64-apple-macosx11.0.0",
         data_layout: "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32",
         format: ObjectFormat::MachO,
         os: Os::MacOs,
@@ -125,6 +140,7 @@ pub static TARGETS: [Target; 4] = [
     },
     Target {
         triple: "x86_64-pc-windows-msvc",
+        llvm_triple: "x86_64-pc-windows-msvc",
         data_layout: "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
         format: ObjectFormat::Coff,
         os: Os::Windows,
@@ -303,6 +319,19 @@ mod tests {
             };
             assert_eq!(t.c_abi, abi, "{}", t.triple);
             assert_eq!(t.to_string(), t.triple);
+            // The module's triple: the name, but on macOS the one clang
+            // computes (Darwin's arch name, the deployment target).
+            if t.os == Os::MacOs {
+                let arch = if t.arch == Arch::Aarch64 {
+                    "arm64"
+                } else {
+                    "x86_64"
+                };
+                let want = format!("{arch}-apple-macosx{MACOS_MIN_VERSION}");
+                assert_eq!(t.llvm_triple, want, "{}", t.triple);
+            } else {
+                assert_eq!(t.llvm_triple, t.triple);
+            }
         }
         let win = find("x86_64-pc-windows-msvc").unwrap();
         assert_eq!(win.exe_name("hello"), "hello.exe");
