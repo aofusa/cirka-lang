@@ -1049,8 +1049,8 @@ impl WidePath {
         // SAFETY: guaranteed by the caller.
         let s = unsafe { core::ffi::CStr::from_ptr(path) }.to_bytes();
         let cap = s.len() + extra + 1;
-        // SAFETY: a fresh buffer of `cap` units.
-        let p = unsafe { malloc(cap * 2) } as *mut u16;
+        // SAFETY: a fresh zeroed buffer of `cap` units.
+        let p = unsafe { calloc(cap, 2) } as *mut u16;
         if p.is_null() {
             set_errno(ENOMEM);
             return None;
@@ -1607,7 +1607,7 @@ fn build_env() -> *mut *const c_char {
             bytes += util::utf8_len_of_utf16(s) + 1;
         });
         let head = (count + 1) * core::mem::size_of::<*const c_char>();
-        let t = malloc(head + bytes) as *mut *const c_char;
+        let t = calloc(head + bytes, 1) as *mut *const c_char;
         if !t.is_null() {
             let text = core::slice::from_raw_parts_mut((t as *mut u8).add(head), bytes);
             let (mut i, mut at) = (0, 0);
@@ -1693,7 +1693,7 @@ fn args() -> (c_int, *const *const c_char) {
         let cmd = core::slice::from_raw_parts(cmd, len);
         // The arguments as UTF-16, each followed by a NUL.
         let wcap = 2 * len + 2;
-        let w = malloc(wcap * 2) as *mut u16;
+        let w = calloc(wcap, 2) as *mut u16;
         if w.is_null() {
             return (0, null());
         }
@@ -1714,7 +1714,7 @@ fn args() -> (c_int, *const *const c_char) {
         let units = &wide[..at];
         let bytes = util::utf8_len_of_utf16(units);
         let head = (argc + 1) * core::mem::size_of::<*const c_char>();
-        let v = malloc(head + bytes) as *mut *const c_char;
+        let v = calloc(head + bytes, 1) as *mut *const c_char;
         if v.is_null() {
             free(w as *mut c_void);
             return (0, null());
