@@ -55,6 +55,10 @@ LOOP(loop_cirka_add, ffi_add(acc, i))
 LOOP(loop_c_pair, c_pair_sum(&pair) + acc)
 LOOP(loop_cirka_pair, ffi_pair_sum(&pair) + acc)
 
+/* The sum of the results of all runs: 10 * (2 * S + 3 * N) with S = N * (N - 1) / 2
+ * (the two noop and the two add loops sum 0..N-1 each, the pair loops add 3 per
+ * call; 5 runs of each of the c and the cirka loop). tests/ffi_examples.rs
+ * checks it, which shows that N was used and that the two sides agree. */
 static int64_t sink = 0;
 
 /* The best of 5 runs of `loop` over n calls, in ns per call. */
@@ -62,7 +66,7 @@ static double best_ns_per_call(int64_t (*loop)(int64_t), int64_t n) {
     double best = 1e300;
     for (int rep = 0; rep < 5; rep++) {
         double t0 = now_ns();
-        sink ^= loop(n);
+        sink += loop(n);
         double per = (now_ns() - t0) / (double)n;
         if (per < best) {
             best = per;

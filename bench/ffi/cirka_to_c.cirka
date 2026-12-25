@@ -3,7 +3,8 @@
 -- runs of N calls, in ns per call. The first line is the same loop without
 -- a call (the baseline). Usage: cirka_to_c [N]. With CIRKA_STATS=1 the
 -- runtime prints its allocation counts at exit; tests/ffi_examples.rs runs
--- the program with N and 2N and requires the same counts.
+-- the program with N and 2N and requires the same counts and the checksum
+-- 5 * (3 * S + 3 * N) with S = N * (N - 1) / 2 (5 runs of the four loops).
 module Main;
 
 import Foreign;

@@ -287,16 +287,17 @@ fn python_to_cirka() -> CaseResult {
 /// The call-cost benchmark of `bench/ffi/` (FEAT-1041): the C driver (C
 /// calls CirkaLang exports) and the CirkaLang program (CirkaLang calls C
 /// through `extern`) run with `CIRKA_STATS=1` for N and for 2N calls per run.
-/// Their allocation counts must be equal: nothing is allocated per call. The
+/// Their checksums must be the values computed from N (so N is used), and
+/// their allocation counts must be equal: nothing is allocated per call. The
 /// times (ns per call) are for `bench/ffi/run.sh`; they are not checked.
 fn ffi_bench_allocations() -> CaseResult {
     let out = work("ffi_bench");
     build_in(&repo_root().join("bench/ffi"), "bench/ffi", &out, "release")?;
     for prog in ["driver", "cirka_to_c"] {
         let mut counts = Vec::new();
-        for n in ["1000", "2000"] {
+        for n in [1000i64, 2000] {
             let mut cmd = Command::new(out.join(prog));
-            cmd.arg(n)
+            cmd.arg(n.to_string())
                 .env("CIRKA_STATS", "1")
                 .env_remove("CIRKA_LEAK_CHECK");
             let r = run_with_stdin(cmd, None).map_err(|e| format!("cannot run {prog} {n}: {e}"))?;
@@ -304,6 +305,25 @@ fn ffi_bench_allocations() -> CaseResult {
                 return Err(format!(
                     "{prog} {n}: exit {}\n{}{}",
                     r.code, r.stdout, r.stderr
+                ));
+            }
+            // The checksum depends on N, so a program that ignored N (or
+            // read it as 0) would fail here, though its counts are equal.
+            let sum = n * (n - 1) / 2;
+            let want = if prog == "driver" {
+                10 * (2 * sum + 3 * n)
+            } else {
+                5 * (3 * sum + 3 * n)
+            };
+            let got = r
+                .stdout
+                .lines()
+                .find_map(|l| l.strip_prefix("checksum "))
+                .and_then(|v| v.trim().parse::<i64>().ok());
+            if got != Some(want) {
+                return Err(format!(
+                    "{prog} {n}: expected `checksum {want}`, got {got:?}:\n{}",
+                    r.stdout
                 ));
             }
             let allocs = cirka_integration::stat(&r.stderr, "allocs")
@@ -322,23 +342,23 @@ fn ffi_bench_allocations() -> CaseResult {
             ));
         }
     }
-    // The times of one larger run, for the memo of FEAT-1041. Not checked:
-    // the machines of CI differ, and bench/ffi/run.sh is the measurement.
+    // The times of one run with the default N, the one run.sh and the README
+    // show (it also shows that this N does not overflow the stack). For the
+    // memo of FEAT-1041; not checked: the machines of CI differ, and
+    // bench/ffi/run.sh is the measurement.
     for prog in ["driver", "cirka_to_c"] {
         let mut cmd = Command::new(out.join(prog));
-        cmd.arg("1000000")
-            .env_remove("CIRKA_LEAK_CHECK")
-            .env_remove("CIRKA_STATS");
+        cmd.env_remove("CIRKA_LEAK_CHECK").env_remove("CIRKA_STATS");
         let r = run_with_stdin(cmd, None).map_err(|e| format!("cannot run {prog}: {e}"))?;
-        if r.code != 0 {
+        if r.code != 0 || !r.stdout.contains("ns/call") {
             return Err(format!(
-                "{prog} 1000000: exit {}\n{}{}",
+                "{prog} (default N): exit {}\n{}{}",
                 r.code, r.stdout, r.stderr
             ));
         }
         // One write per line, as run_suite does (scripts/test-counts.py).
         for line in r.stdout.lines().filter(|l| l.contains("ns/call")) {
-            let line = format!("[ffi-examples] bench/ffi {prog} (N = 1000000): {line}\n");
+            let line = format!("[ffi-examples] bench/ffi {prog} (default N): {line}\n");
             eprint!("{line}");
         }
     }

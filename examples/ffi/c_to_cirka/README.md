@@ -32,4 +32,6 @@ CIRKA_LEAK_CHECK=1 /tmp/ffi/panic_main      # abort する
 4. `cc main.c -Lshared -ldemo -Wl,-rpath,shared -o main_shared`: 共有ライブラリへのリンク。
 5. panic の境界: `panic.cirka` を `--emit=staticlib` で作り、`panic_main.c` をリンクして `panic_main` を作る。
 
+テストは、リリース用のランタイム (`RUNTIME=release`) で作った `main_static` を、`CIRKA_ALLOC=system` で valgrind の下でも動かし、エラー 0 と同じ出力を確かめる (リリース用のランタイムは独自のアロケータを持ち、`CIRKA_ALLOC=system` でシステムのものに替わる。リーク検査はデバッグ用だけ)。
+
 リークの検査には、デバッグ用のランタイム (`--runtime=debug`、`build.sh` の既定) が要る。リリース用のランタイムは `RUNTIME=release` で選ぶ。

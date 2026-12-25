@@ -580,10 +580,11 @@ void pt_reset(struct Pt *p);
 
 - **所有権の規則**: CirkaLang が確保したメモリは C へ渡さない。文字列などの出力は、呼び出し側が渡すバッファ (と長さ) へ書く。
 - **テストの確かめること**: 終了コード 0、標準エラーが空 (リークはここに出る)、標準出力が `expected/main.stdout` と一致 (`CIRKA_BLESS=1` で書く)。
-  `c_to_cirka` の静的リンクは `CIRKA_ALLOC=system` + valgrind でもエラー 0。panic する書き出しは終了コード 134 (`abort`) と
+  `c_to_cirka` の静的リンクは、リリース用のランタイム (`RUNTIME=release`。独自のアロケータを持つ。デバッグ用は常に `malloc`) で作り、`CIRKA_ALLOC=system` + valgrind で動かしてエラー 0 を確かめる (リリース用のランタイムにリーク検査はないので、見るのは valgrind のエラーだけ)。このビルドは `/` から相対パスの `CIRKA`・`CIRKA_INCLUDE`・`OUT` で動かし、スクリプトが相対パスを絶対パスにすることも確かめる。panic する書き出しは終了コード 134 (`abort`) と
   `cirka: uncaught exception in exported function <sym>: …`。
 - **スキップ**: `python3`・`valgrind` が無いときだけ、そのケースをスキップし (`[ffi-examples] skipped …`、数えられる)、ほかの問題は失敗にする。
 - **呼び出しの費用** (`bench/ffi/`): C のドライバが C → CirkaLang の呼び出し (何もしない関数・`add`・構造体のポインタ) を、同じ形の C → C
   の呼び出し (`noinline`、`-O2`) と並べて計り、CirkaLang のプログラムが `extern` で CirkaLang → C の呼び出しを計る (どちらも 5 回のうち最速の
   1 呼び出しあたりのナノ秒)。`bench/ffi/run.sh` で動かす。CI では `CIRKA_STATS=1` で N 回と 2N 回の確保の回数を比べ、等しいこと
-  (呼び出しごとの確保がないこと) を確かめる。時間は検査せず、チケットに記録する。
+  (呼び出しごとの確保がないこと) と、`checksum` の行が N から計算した値であること (N が使われていること) を確かめる。
+  さらに、引数なし (既定の N = 10000000) で 1 回動かし、既定の N でスタックがあふれないことと、時間の行を記録する。時間は検査せず、チケットに記録する。
