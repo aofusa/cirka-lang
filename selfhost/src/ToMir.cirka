@@ -1103,7 +1103,7 @@ private fn asRes(r : (Operand, St)) -> (Res, St) {
 }
 
 -- `let _ = extern f(os)`, then `()`.
-private fn effect(f : String, os : List Operand, st : St) -> (Res, St) { asRes (unitValue (emit (ILet "_" (RExtern f os)) st)) }
+private fn sideEffect(f : String, os : List Operand, st : St) -> (Res, St) { asRes (unitValue (emit (ILet "_" (RExtern f os)) st)) }
 
 private fn prim1(p : String, a : Operand, st : St) -> (Res, St) {
   match p {
@@ -1133,9 +1133,9 @@ private fn prim1More(p : String, a : Operand, st : St) -> (Res, St) {
     "primCharToStr" => match unbox "Char" a st {
       (u, st1) => (RCallOf "cirka$char_to_bytes" [u], st1);
     };
-    "panic" => effect "cirka_panic_bytes" [a] st;
+    "panic" => sideEffect "cirka_panic_bytes" [a] st;
     "primPure" => (RVal a, st);
-    "putStr" => effect "cirka_write_bytes" [a] st;
+    "putStr" => sideEffect "cirka_write_bytes" [a] st;
     _ => prim1Int p a st;
   }
 }
@@ -1144,9 +1144,9 @@ private fn prim1More(p : String, a : Operand, st : St) -> (Res, St) {
 private fn prim1Int(p : String, a : Operand, st : St) -> (Res, St) {
   match unbox "Int" a st {
     (u, st1) => match p {
-      "printInt" => effect "cirka_write_char" [OInt 10] (emit (ILet "_" (RExtern "cirka_write_i64" [u])) st1);
+      "printInt" => sideEffect "cirka_write_char" [OInt 10] (emit (ILet "_" (RExtern "cirka_write_i64" [u])) st1);
       "getArg" => asRes (bindNew "s" (RExtern "cirka_arg" [u]) st1);
-      _ => effect "cirka_exit" [u] st1;
+      _ => sideEffect "cirka_exit" [u] st1;
     };
   }
 }
@@ -1255,7 +1255,7 @@ private fn externRes(
 private fn externInline(name : String, xs : List XTy, r : XTy, vs : List Operand, st : St) -> (Res, St) {
   match externArgs xs vs Nil st {
     (os, st1) => match r {
-      XUnit => effect name os st1;
+      XUnit => sideEffect name os st1;
       XPtr => asRes (bindNew "x" (RExtern name os) st1);
       _ => match bindNew "x" (RExtern name os) st1 {
         (x, st2) => asRes (box (boxName r) x st2);
