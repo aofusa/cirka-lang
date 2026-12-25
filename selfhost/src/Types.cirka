@@ -313,7 +313,7 @@ tests {
     assert (failsWith (unify twoMetas (TMeta 1) (TMeta 1)) == "ok") "itself"
   }
 
-  test "different constructors do not unify" {
+  test "different constructors do not unify" do {
     assert (failsWith (unify twoMetas tInt tString) == "mismatch") "Int and String";
     assert (failsWith (unify twoMetas (TVar "a") (TVar "b")) == "mismatch") "rigid"
   }
@@ -323,12 +323,12 @@ tests {
     assert (showType (zonk s (TCon "(,)" [TMeta 0, TMeta 1])) == "(Char, Bool)") "pair"
   }
 
-  test "metavariables are named in the order they appear" {
+  test "metavariables are named in the order they appear" do {
     assert (showType (TFun (TMeta 7) (TFun (TMeta 3) (TMeta 7))) == "?a -> ?b -> ?a") "names";
     assert (showTypes [TMeta 5, tList (TMeta 2), TMeta 5] == ["?a", "List ?b", "?a"]) "shared"
   }
 
-  test "arrows and arguments get parentheses where they need them" {
+  test "arrows and arguments get parentheses where they need them" do {
     assert (showType (TFun (TFun tInt tInt) (tList (tList tChar))) == "(Int -> Int) -> List (List Char)") "nested";
     assert (showType (tIO tUnit) == "IO ()") "unit";
     assert (showType (TCon "Data.String.Str" Nil) == "Str") "short name";

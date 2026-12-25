@@ -41,7 +41,9 @@ data ModTypes { MkModTypes String (List DefTypes); }
 -- of a comparison operator, by `Module:line:col` of the operator; the
 -- erased parameters of each function that has some, by qualified name;
 -- and the types of the program's functions.
-data Checked { MkChecked (List Resolved) (Map ConInfo) (Map String) (Map (List Bool)) (List ModTypes); }
+data Checked {
+  MkChecked (List Resolved) (Map ConInfo) (Map String) (Map (List Bool)) (List ModTypes);
+}
 
 -- The type of each use of a comparison operator at `loc` in `mname`.
 fn comparisonAt(c : Checked, mname : String, loc : Loc) -> Maybe String {
@@ -173,11 +175,12 @@ private fn quoted(s : String) -> String { "`" ++ s ++ "`" }
 -- in the order of their dependencies.
 fn checkProgram(rs : List Resolved) -> Result Problem Checked {
   let tb0 = declareTypes rs (MkTables Leaf Leaf Leaf);
-  andThen (declareValues rs tb0) (\tb =>
-    andThen2 (checkModules tb rs Leaf Nil) (\cmps, mods =>
-      Ok (MkChecked rs (consOf tb) cmps (erasedTable tb) mods)
-    )
-  )
+  andThen
+    (declareValues rs tb0)
+    (\tb =>
+      andThen2
+        (checkModules tb rs Leaf Nil)
+        (\cmps, mods => Ok (MkChecked rs (consOf tb) cmps (erasedTable tb) mods)))
 }
 
 private fn declsOf(m : Module) -> List Decl {
@@ -244,10 +247,22 @@ private fn kindArity(t : Expr) -> Maybe Int {
   }
 }
 
-private fn addCons(prefix : String, tkey : String, cons : List Con, tag : Int, tb : Tables) -> Tables {
+private fn addCons(
+  prefix : String,
+  tkey : String,
+  cons : List Con,
+  tag : Int,
+  tb : Tables
+) -> Tables {
   match cons {
     Nil => tb;
-    MkCon _ name fs :: rest => addCons prefix tkey rest (tag + 1) (addCon (prefix ++ name) (MkConInfo tkey tag (length fs)) tb);
+    MkCon _ name fs :: rest =>
+      addCons
+        prefix
+        tkey
+        rest
+        (tag + 1)
+        (addCon (prefix ++ name) (MkConInfo tkey tag (length fs)) tb);
   }
 }
 
@@ -256,9 +271,8 @@ private fn addCons(prefix : String, tkey : String, cons : List Con, tag : Int, t
 private fn declareValues(rs : List Resolved, tb : Tables) -> Result Problem Tables {
   match rs {
     Nil => Ok tb;
-    MkResolved name path _ m :: rest => andThen (located path (declareDecls name (declsOf m) tb)) (\tb1 =>
-      declareValues rest tb1
-    );
+    MkResolved name path _ m :: rest =>
+      andThen (located path (declareDecls name (declsOf m) tb)) (\tb1 => declareValues rest tb1);
   }
 }
 
@@ -271,9 +285,10 @@ private fn declareDecls(mname : String, ds : List Decl, tb : Tables) -> Result D
 
 private fn declareDecl(mname : String, d : Decl, tb : Tables) -> Result Diag Tables {
   match d {
-    DFn _ _ name tvs ps res _ => andThen (signature tb tvs ps res) (\t =>
-      Ok (addGlobal (mname ++ "." ++ name) (MkGlobal tvs t (map paramErased ps)) tb)
-    );
+    DFn _ _ name tvs ps res _ =>
+      andThen
+        (signature tb tvs ps res)
+        (\t => Ok (addGlobal (mname ++ "." ++ name) (MkGlobal tvs t (map paramErased ps)) tb));
     DData _ _ name vs cons => {
       let result = TCon (mname ++ "." ++ name) (map (\v => TVar v) vs);
       declareCons (mname ++ ".") result vs cons tb
@@ -291,8 +306,15 @@ private fn paramErased(p : Param) -> Bool {
 }
 
 -- The type of a function: its parameters' types, then its result's.
-private fn signature(tb : Tables, tvs : List String, ps : List Param, res : Expr) -> Result Diag Ty {
-  andThen (mapR (paramType tb tvs) ps) (\pts => andThen (toType tb tvs res) (\rt => Ok (funOf pts rt)))
+private fn signature(
+  tb : Tables,
+  tvs : List String,
+  ps : List Param,
+  res : Expr
+) -> Result Diag Ty {
+  andThen
+    (mapR (paramType tb tvs) ps)
+    (\pts => andThen (toType tb tvs res) (\rt => Ok (funOf pts rt)))
 }
 
 private fn paramType(tb : Tables, tvs : List String, p : Param) -> Result Diag Ty {
@@ -310,9 +332,16 @@ private fn declareCons(
 ) -> Result Diag Tables {
   match cons {
     Nil => Ok tb;
-    MkCon _ name fs :: rest => andThen (mapR (toType tb vs) fs) (\fts =>
-      declareCons prefix result vs rest (addGlobal (prefix ++ name) (MkGlobal vs (funOf fts result) Nil) tb)
-    );
+    MkCon _ name fs :: rest =>
+      andThen
+        (mapR (toType tb vs) fs)
+        (\fts =>
+          declareCons
+            prefix
+            result
+            vs
+            rest
+            (addGlobal (prefix ++ name) (MkGlobal vs (funOf fts result) Nil) tb));
   }
 }
 
@@ -320,7 +349,8 @@ private fn declarePrim(key : String, t : Expr, tb : Tables) -> Result Diag Table
   match kindArity t {
     Just _ => Ok tb;
     Nothing => match t {
-      EForall _ vs body => andThen (toType tb vs body) (\ty => Ok (addGlobal key (MkGlobal vs ty Nil) tb));
+      EForall _ vs body =>
+        andThen (toType tb vs body) (\ty => Ok (addGlobal key (MkGlobal vs ty Nil) tb));
       _ => andThen (toType tb Nil t) (\ty => Ok (addGlobal key (MkGlobal Nil ty Nil) tb));
     };
   }
@@ -329,11 +359,17 @@ private fn declarePrim(key : String, t : Expr, tb : Tables) -> Result Diag Table
 private fn declareExterns(prefix : String, fns : List ExternFn, tb : Tables) -> Result Diag Tables {
   match fns {
     Nil => Ok tb;
-    MkExternFn _ name ps r :: rest => andThen (mapR (toType tb Nil) ps) (\pts =>
-      andThen (toType tb Nil r) (\rt =>
-        declareExterns prefix rest (addGlobal (prefix ++ name) (MkGlobal Nil (funOf pts rt) Nil) tb)
-      )
-    );
+    MkExternFn _ name ps r :: rest =>
+      andThen
+        (mapR (toType tb Nil) ps)
+        (\pts =>
+          andThen
+            (toType tb Nil r)
+            (\rt =>
+              declareExterns
+                prefix
+                rest
+                (addGlobal (prefix ++ name) (MkGlobal Nil (funOf pts rt) Nil) tb)));
   }
 }
 
@@ -344,7 +380,8 @@ private fn toType(tb : Tables, vs : List String, e : Expr) -> Result Diag Ty {
   match e {
     EName loc q x => typeApp tb vs loc q x Nil;
     EApp f a => typeSpine tb vs f [a];
-    EArrow a b => andThen (toType tb vs a) (\ta => andThen (toType tb vs b) (\tr => Ok (TFun ta tr)));
+    EArrow a b =>
+      andThen (toType tb vs a) (\ta => andThen (toType tb vs b) (\tr => Ok (TFun ta tr)));
     ETuple loc xs => if (length xs > 3) {
       errAt loc "tuples of more than 3 elements are not supported by the selfhost compiler"
     } else {
@@ -382,7 +419,14 @@ private fn typeApp(
     match M.lookup (q ++ "." ++ x) (arities tb) {
       Nothing => errAt loc (quoted x ++ " is not a type");
       Just n => if (n /= length args) {
-        errAt loc ("the type " ++ quoted x ++ " takes " ++ showInt n ++ " arguments, but is given " ++ showInt (length args))
+        errAt
+          loc
+          ("the type "
+            ++ quoted x
+            ++ " takes "
+            ++ showInt n
+            ++ " arguments, but is given "
+            ++ showInt (length args))
       } else {
         andThen (mapR (toType tb vs) args) (\ts => Ok (TCon (q ++ "." ++ x) ts))
       };
@@ -417,7 +461,9 @@ private fn capType(tb : Tables, loc : Loc, args : List Expr) -> Result Diag Ty {
 }
 
 private fn capError(loc : Loc) -> Result Diag Ty {
-  errAt loc "`Cap` takes one capability (`FileSystem`, `Network`, `Clock`, `Random`, `Process` or `Environment`)"
+  errAt
+    loc
+    "`Cap` takes one capability (`FileSystem`, `Network`, `Clock`, `Random`, `Process` or `Environment`)"
 }
 
 -- ---- the state of a definition ----
@@ -464,14 +510,19 @@ private fn substOf(st : St) -> Subst {
 -- `env` with the local `x` (`_` binds nothing).
 private fn bindLocal(x : String, t : Ty, env : Env) -> Env {
   match env {
-    MkEnv tb tvs locals er => if (x == "_") { env } else { MkEnv tb tvs (M.insert x (MkLocal t False) locals) er };
+    MkEnv tb tvs locals er => if (x == "_") {
+      env
+    } else {
+      MkEnv tb tvs (M.insert x (MkLocal t False) locals) er
+    };
   }
 }
 
 -- `env` with the variables of a pattern.
 private fn withLocals(binds : Map Local, env : Env) -> Env {
   match env {
-    MkEnv tb tvs locals er => MkEnv tb tvs (M.fold (\k, v, acc => M.insert k v acc) locals binds) er;
+    MkEnv tb tvs locals er =>
+      MkEnv tb tvs (M.fold (\k, v, acc => M.insert k v acc) locals binds) er;
   }
 }
 
@@ -489,7 +540,8 @@ private fn startSt() -> St { MkSt emptySubst Leaf Nil Nil }
 private fn fresh(st : St, loc : Loc, what : String) -> (Ty, St) {
   match st {
     MkSt s origins cmps lets => match freshMeta s {
-      (t, s1) => (t, MkSt s1 (M.insert (showInt (metaCount s)) (MkOrigin loc what) origins) cmps lets);
+      (t, s1) =>
+        (t, MkSt s1 (M.insert (showInt (metaCount s)) (MkOrigin loc what) origins) cmps lets);
     };
   }
 }
@@ -512,7 +564,8 @@ private fn unifyAt(st : St, loc : Loc, msg : String, expected : Ty, actual : Ty)
     MkSt s origins cmps lets => match unify s expected actual {
       Ok s1 => Ok (MkSt s1 origins cmps lets);
       Err Mismatch => errAt loc (msg ++ "\n  note: " ++ expectedFound s expected actual);
-      Err (Infinite n t) => errAt loc ("cannot construct an infinite type\n  note: " ++ infinite s n t);
+      Err (Infinite n t) =>
+        errAt loc ("cannot construct an infinite type\n  note: " ++ infinite s n t);
     };
   }
 }
@@ -538,7 +591,8 @@ private fn splitFun(st : St, loc : Loc, t : Ty, msg : String) -> Result Diag Spl
     TFun a b => Ok (MkSplit a b st);
     TMeta _ => match fresh st loc "cannot decide the type of this argument" {
       (ta, st1) => match fresh st1 loc "cannot decide the type of this result" {
-        (tr, st2) => andThen (unifyAt st2 loc "type mismatch" t (TFun ta tr)) (\st3 => Ok (MkSplit ta tr st3));
+        (tr, st2) =>
+          andThen (unifyAt st2 loc "type mismatch" t (TFun ta tr)) (\st3 => Ok (MkSplit ta tr st3));
       };
     };
     u => errAt loc (msg ++ "\n  note: the type is " ++ quoted (showType (zonk (substOf st) u)));
@@ -565,9 +619,11 @@ private fn checkModules(
 ) -> Result Problem (Map String, List ModTypes) {
   match rs {
     Nil => Ok (cmps, reverse mods);
-    MkResolved name path isLib m :: rest => andThen2 (located path (checkDecls tb name (declsOf m) cmps Nil)) (\cmps1, defs =>
-      checkModules tb rest cmps1 (if (isLib) { mods } else { MkModTypes name defs :: mods })
-    );
+    MkResolved name path isLib m :: rest =>
+      andThen2
+        (located path (checkDecls tb name (declsOf m) cmps Nil))
+        (\cmps1, defs =>
+          checkModules tb rest cmps1 (if (isLib) { mods } else { MkModTypes name defs :: mods }));
   }
 }
 
@@ -580,9 +636,10 @@ private fn checkDecls(
 ) -> Result Diag (Map String, List DefTypes) {
   match ds {
     Nil => Ok (cmps, reverse defs);
-    DFn _ _ name tvs ps res body :: rest => andThen2 (checkFn tb mname (MkSig name tvs ps res) body cmps) (\cmps1, def =>
-      checkDecls tb mname rest cmps1 (def :: defs)
-    );
+    DFn _ _ name tvs ps res body :: rest =>
+      andThen2
+        (checkFn tb mname (MkSig name tvs ps res) body cmps)
+        (\cmps1, def => checkDecls tb mname rest cmps1 (def :: defs));
     _ :: rest => checkDecls tb mname rest cmps defs;
   }
 }
@@ -598,15 +655,19 @@ private fn checkFn(
   cmps : Map String
 ) -> Result Diag (Map String, DefTypes) {
   match sig {
-    MkSig name tvs ps res => andThen (paramLocals tb tvs ps Leaf) (\locals =>
-      andThen (signature tb tvs ps res) (\t =>
-        andThen (toType tb tvs res) (\rt =>
-          andThen (check (MkEnv tb tvs locals False) startSt body rt) (\st =>
-            finishFn mname (MkDefTypes name tvs t Nil) cmps st
-          )
-        )
-      )
-    );
+    MkSig name tvs ps res =>
+      andThen
+        (paramLocals tb tvs ps Leaf)
+        (\locals =>
+          andThen
+            (signature tb tvs ps res)
+            (\t =>
+              andThen
+                (toType tb tvs res)
+                (\rt =>
+                  andThen
+                    (check (MkEnv tb tvs locals False) startSt body rt)
+                    (\st => finishFn mname (MkDefTypes name tvs t Nil) cmps st))));
   }
 }
 
@@ -618,19 +679,34 @@ private fn paramLocals(
 ) -> Result Diag (Map Local) {
   match ps {
     Nil => Ok locals;
-    MkParam _ er x t :: rest => andThen (toType tb tvs t) (\ty =>
-      paramLocals tb tvs rest (if (x == "_") { locals } else { M.insert x (MkLocal ty er) locals })
-    );
+    MkParam _ er x t :: rest =>
+      andThen
+        (toType tb tvs t)
+        (\ty =>
+          paramLocals tb tvs rest (if (x == "_") {
+            locals
+          } else {
+            M.insert x (MkLocal ty er) locals
+          }));
   }
 }
 
 -- The end of a definition: the comparisons are decided, no metavariable
 -- is left unsolved, and the types of the `let`s are complete.
-private fn finishFn(mname : String, def : DefTypes, cmps : Map String, st : St) -> Result Diag (Map String, DefTypes) {
+private fn finishFn(
+  mname : String,
+  def : DefTypes,
+  cmps : Map String,
+  st : St
+) -> Result Diag (Map String, DefTypes) {
   match st {
-    MkSt s origins cs lets => andThen (decideCmps mname s (reverse cs) cmps) (\cmps1 =>
-      andThen (undecided s origins 0) (\_ => Ok (cmps1, withLets def (reverse (map (zonkLet s) lets))))
-    );
+    MkSt s origins cs lets =>
+      andThen
+        (decideCmps mname s (reverse cs) cmps)
+        (\cmps1 =>
+          andThen
+            (undecided s origins 0)
+            (\_ => Ok (cmps1, withLets def (reverse (map (zonkLet s) lets)))));
   }
 }
 
@@ -646,12 +722,22 @@ private fn zonkLet(s : Subst, l : (String, Ty)) -> (String, Ty) {
   }
 }
 
-private fn decideCmps(mname : String, s : Subst, cs : List Cmp, cmps : Map String) -> Result Diag (Map String) {
+private fn decideCmps(
+  mname : String,
+  s : Subst,
+  cs : List Cmp,
+  cmps : Map String
+) -> Result Diag (Map String) {
   match cs {
     Nil => Ok cmps;
     MkCmp loc t :: rest => match cmpInstance (zonk s t) {
       Just inst => decideCmps mname s rest (M.insert (cmpKey mname loc) inst cmps);
-      Nothing => errAt loc ("cannot compare values of type " ++ quoted (showType (zonk s t)) ++ "\n  note: the comparison operators work on `Int`, `Char` and `String`");
+      Nothing =>
+        errAt
+          loc
+          ("cannot compare values of type "
+            ++ quoted (showType (zonk s t))
+            ++ "\n  note: the comparison operators work on `Int`, `Char` and `String`");
     };
   }
 }
@@ -705,12 +791,15 @@ private fn check(env : Env, st : St, e : Expr, expected : Ty) -> Result Diag St 
 private fn checkMsg(env : Env, st : St, e : Expr, expected : Ty, msg : String) -> Result Diag St {
   match e {
     ELam loc bs body => checkLam env st loc bs body expected;
-    EIf _ c a b => andThen (checkMsg env st c tBool "the condition of `if` must be a `Bool`") (\st1 =>
-      andThen (check env st1 a expected) (\st2 => check env st2 b expected)
-    );
+    EIf _ c a b =>
+      andThen
+        (checkMsg env st c tBool "the condition of `if` must be a `Bool`")
+        (\st1 => andThen (check env st1 a expected) (\st2 => check env st2 b expected));
     EMatch _ x alts => andThen2 (infer env st x) (\tx, st1 => checkAlts env st1 alts tx expected);
-    EBlock _ lets body => andThen2 (checkLets env st lets) (\env1, st1 => check env1 st1 body expected);
-    EDo loc stmts => andThen2 (ioResult st loc expected) (\r, st1 => checkStmts env st1 loc stmts r);
+    EBlock _ lets body =>
+      andThen2 (checkLets env st lets) (\env1, st1 => check env1 st1 body expected);
+    EDo loc stmts =>
+      andThen2 (ioResult st loc expected) (\r, st1 => checkStmts env st1 loc stmts r);
     _ => andThen2 (infer env st e) (\t, st1 => unifyAt st1 (exprLoc e) msg expected t);
   }
 }
@@ -727,9 +816,10 @@ private fn infer(env : Env, st : St, e : Expr) -> Result Diag (Ty, St) {
     ELam _ bs body => inferLam env st bs body;
     ETuple loc xs => inferTuple env st loc xs;
     EList loc xs => inferList env st loc xs;
-    EAnn _ x t => andThen (toType (tablesOf env) (tvsOf env) t) (\ty =>
-      andThen (check env st x ty) (\st1 => Ok (ty, st1))
-    );
+    EAnn _ x t =>
+      andThen
+        (toType (tablesOf env) (tvsOf env) t)
+        (\ty => andThen (check env st x ty) (\st1 => Ok (ty, st1)));
     _ => inferOther env st e;
   }
 }
@@ -756,7 +846,14 @@ private fn unresolved[implicit a : Type](loc : Loc) -> Result Diag a {
 
 -- A name: a local, or a global whose type variables are instantiated with
 -- new metavariables. `nargs` is the number of arguments it is applied to.
-private fn inferHead(env : Env, st : St, loc : Loc, q : String, x : String, nargs : Int) -> Result Diag (Ty, St) {
+private fn inferHead(
+  env : Env,
+  st : St,
+  loc : Loc,
+  q : String,
+  x : String,
+  nargs : Int
+) -> Result Diag (Ty, St) {
   if (q == "") {
     inferLocal env st loc x
   } else {
@@ -767,7 +864,8 @@ private fn inferHead(env : Env, st : St, loc : Loc, q : String, x : String, narg
         errAt loc (quoted x ++ " must be applied to its erased arguments")
       } else {
         match instantiate st loc x vs t Leaf {
-          (ti, st1) => Ok (ti, if (q == "Prelude" && isCmp x) { noteCmp loc (argOf ti) st1 } else { st1 });
+          (ti, st1) =>
+            Ok (ti, if (q == "Prelude" && isCmp x) { noteCmp loc (argOf ti) st1 } else { st1 });
         }
       };
     }
@@ -775,7 +873,11 @@ private fn inferHead(env : Env, st : St, loc : Loc, q : String, x : String, narg
 }
 
 private fn notValue(tb : Tables, key : String, x : String) -> String {
-  if (M.member key (arities tb)) { quoted x ++ " is a type, not a value" } else { quoted x ++ " is not defined" }
+  if (M.member key (arities tb)) {
+    quoted x ++ " is a type, not a value"
+  } else {
+    quoted x ++ " is not defined"
+  }
 }
 
 private fn isCmp(x : String) -> Bool { memberStr x ["==", "/=", "<", "<=", ">", ">="] }
@@ -811,7 +913,10 @@ private fn instantiate(
 ) -> (Ty, St) {
   match vs {
     Nil => (substVars sub t, st);
-    v :: rest => match fresh st loc ("cannot decide the type " ++ quoted v ++ " of this use of " ++ quoted x) {
+    v :: rest => match fresh
+      st
+      loc
+      ("cannot decide the type " ++ quoted v ++ " of this use of " ++ quoted x) {
       (m, st1) => instantiate st1 loc x rest t (M.insert v m sub);
     };
   }
@@ -831,9 +936,10 @@ private fn substVars(sub : Map Ty, t : Ty) -> Ty {
 private fn inferApp(env : Env, st : St, f : Expr, args : List Expr) -> Result Diag (Ty, St) {
   match f {
     EApp g a => inferApp env st g (a :: args);
-    _ => andThen2 (inferFun env st f (length args)) (\tf, st1 =>
-      applyArgs env st1 (exprLoc f) (erasedFlags env f) tf args
-    );
+    _ =>
+      andThen2
+        (inferFun env st f (length args))
+        (\tf, st1 => applyArgs env st1 (exprLoc f) (erasedFlags env f) tf args);
   }
 }
 
@@ -870,11 +976,13 @@ private fn applyArgs(
 ) -> Result Diag (Ty, St) {
   match args {
     Nil => Ok (tf, st);
-    a :: rest => andSplit (splitFun st loc tf "this is applied to too many arguments") (\ta, tr, st1 =>
-      andThen (check (erasedIf (firstFlag flags) env) st1 a ta) (\st2 =>
-        applyArgs env st2 loc (dropFlag flags) tr rest
-      )
-    );
+    a :: rest =>
+      andSplit
+        (splitFun st loc tf "this is applied to too many arguments")
+        (\ta, tr, st1 =>
+          andThen
+            (check (erasedIf (firstFlag flags) env) st1 a ta)
+            (\st2 => applyArgs env st2 loc (dropFlag flags) tr rest));
   }
 }
 
@@ -900,7 +1008,12 @@ private fn inferTuple(env : Env, st : St, loc : Loc, xs : List Expr) -> Result D
   }
 }
 
-private fn inferAll(env : Env, st : St, xs : List Expr, acc : List Ty) -> Result Diag (List Ty, St) {
+private fn inferAll(
+  env : Env,
+  st : St,
+  xs : List Expr,
+  acc : List Ty
+) -> Result Diag (List Ty, St) {
   match xs {
     Nil => Ok (reverse acc, st);
     x :: rest => andThen2 (infer env st x) (\t, st1 => inferAll env st1 rest (t :: acc));
@@ -932,9 +1045,13 @@ private fn checkLam(
 ) -> Result Diag St {
   match bs {
     Nil => check env st body expected;
-    MkBinder bl x ann :: rest => andSplit (splitFun st loc expected "a lambda is not expected here") (\ta, tr, st1 =>
-      andThen (annotated env st1 bl ann ta) (\st2 => checkLam (bindLocal x ta env) st2 loc rest body tr)
-    );
+    MkBinder bl x ann :: rest =>
+      andSplit
+        (splitFun st loc expected "a lambda is not expected here")
+        (\ta, tr, st1 =>
+          andThen
+            (annotated env st1 bl ann ta)
+            (\st2 => checkLam (bindLocal x ta env) st2 loc rest body tr));
   }
 }
 
@@ -942,20 +1059,31 @@ private fn checkLam(
 private fn annotated(env : Env, st : St, loc : Loc, ann : Maybe Expr, t : Ty) -> Result Diag St {
   match ann {
     Nothing => Ok st;
-    Just a => andThen (toType (tablesOf env) (tvsOf env) a) (\ty => unifyAt st loc "type mismatch" ty t);
+    Just a =>
+      andThen (toType (tablesOf env) (tvsOf env) a) (\ty => unifyAt st loc "type mismatch" ty t);
   }
 }
 
 private fn inferLam(env : Env, st : St, bs : List Binder, body : Expr) -> Result Diag (Ty, St) {
   match bs {
     Nil => infer env st body;
-    MkBinder bl x ann :: rest => andThen2 (binderType env st bl x ann) (\ta, st1 =>
-      andThen2 (inferLam (bindLocal x ta env) st1 rest body) (\tr, st2 => Ok (TFun ta tr, st2))
-    );
+    MkBinder bl x ann :: rest =>
+      andThen2
+        (binderType env st bl x ann)
+        (\ta, st1 =>
+          andThen2
+            (inferLam (bindLocal x ta env) st1 rest body)
+            (\tr, st2 => Ok (TFun ta tr, st2)));
   }
 }
 
-private fn binderType(env : Env, st : St, loc : Loc, x : String, ann : Maybe Expr) -> Result Diag (Ty, St) {
+private fn binderType(
+  env : Env,
+  st : St,
+  loc : Loc,
+  x : String,
+  ann : Maybe Expr
+) -> Result Diag (Ty, St) {
   match ann {
     Nothing => Ok (fresh st loc ("cannot decide the type of " ++ quoted x));
     Just a => andThen (toType (tablesOf env) (tvsOf env) a) (\ty => Ok (ty, st));
@@ -973,16 +1101,18 @@ private fn checkLets(env : Env, st : St, lets : List LetBind) -> Result Diag (En
 
 private fn checkLet(env : Env, st : St, l : LetBind) -> Result Diag (Env, St) {
   match l {
-    MkLet _ x ann v => andThen2 (letValue env st ann v) (\t, st1 => Ok (bindLocal x t env, noteLet x t st1));
+    MkLet _ x ann v =>
+      andThen2 (letValue env st ann v) (\t, st1 => Ok (bindLocal x t env, noteLet x t st1));
   }
 }
 
 private fn letValue(env : Env, st : St, ann : Maybe Expr, v : Expr) -> Result Diag (Ty, St) {
   match ann {
     Nothing => infer env st v;
-    Just a => andThen (toType (tablesOf env) (tvsOf env) a) (\ty =>
-      andThen (check env st v ty) (\st1 => Ok (ty, st1))
-    );
+    Just a =>
+      andThen
+        (toType (tablesOf env) (tvsOf env) a)
+        (\ty => andThen (check env st v ty) (\st1 => Ok (ty, st1)));
   }
 }
 
@@ -1002,7 +1132,10 @@ private fn ioResult(st : St, loc : Loc, expected : Ty) -> Result Diag (Ty, St) {
 }
 
 private fn notIO[implicit a : Type](st : St, loc : Loc, expected : Ty) -> Result Diag a {
-  errAt loc ("a `do` block must have an `IO` type\n  note: expected " ++ quoted (showType (zonk (substOf st) expected)))
+  errAt
+    loc
+    ("a `do` block must have an `IO` type\n  note: expected "
+      ++ quoted (showType (zonk (substOf st) expected)))
 }
 
 private fn checkStmts(env : Env, st : St, loc : Loc, stmts : List Stmt, r : Ty) -> Result Diag St {
@@ -1041,18 +1174,34 @@ private fn checkStmt(env : Env, st : St, s : Stmt) -> Result Diag (Env, St) {
 
 -- ---- match and patterns ----
 
-private fn checkAlts(env : Env, st : St, alts : List Alt, tx : Ty, expected : Ty) -> Result Diag St {
+private fn checkAlts(
+  env : Env,
+  st : St,
+  alts : List Alt,
+  tx : Ty,
+  expected : Ty
+) -> Result Diag St {
   match alts {
     Nil => Ok st;
-    MkAlt p x :: rest => andThen2 (checkPat env st p tx Leaf) (\binds, st1 =>
-      andThen (check (withLocals binds env) st1 x expected) (\st2 => checkAlts env st2 rest tx expected)
-    );
+    MkAlt p x :: rest =>
+      andThen2
+        (checkPat env st p tx Leaf)
+        (\binds, st1 =>
+          andThen
+            (check (withLocals binds env) st1 x expected)
+            (\st2 => checkAlts env st2 rest tx expected));
   }
 }
 
 -- The pattern `p` against the type `ty` of the value: the variables it
 -- binds are added to `binds`.
-private fn checkPat(env : Env, st : St, p : Pat, ty : Ty, binds : Map Local) -> Result Diag (Map Local, St) {
+private fn checkPat(
+  env : Env,
+  st : St,
+  p : Pat,
+  ty : Ty,
+  binds : Map Local
+) -> Result Diag (Map Local, St) {
   match p {
     PVar loc x => if (M.member x binds) {
       errAt loc (quoted x ++ " is bound twice in this pattern")
@@ -1073,7 +1222,13 @@ private fn checkPat(env : Env, st : St, p : Pat, ty : Ty, binds : Map Local) -> 
 
 private fn patMismatch() -> String { "this pattern does not match the type of the value" }
 
-private fn litPat(st : St, loc : Loc, lit : Ty, ty : Ty, binds : Map Local) -> Result Diag (Map Local, St) {
+private fn litPat(
+  st : St,
+  loc : Loc,
+  lit : Ty,
+  ty : Ty,
+  binds : Map Local
+) -> Result Diag (Map Local, St) {
   andThen (unifyAt st loc patMismatch ty lit) (\st1 => Ok (binds, st1))
 }
 
@@ -1092,13 +1247,21 @@ private fn conPat(
     MkConUse loc q x => match M.lookup (q ++ "." ++ x) (consOf (tablesOf env)) {
       Nothing => errAt loc (quoted x ++ " is not a constructor");
       Just (MkConInfo _ _ arity) => if (arity /= length ps) {
-        errAt loc ("the constructor " ++ quoted x ++ " has " ++ fieldCount arity ++ ", but the pattern gives " ++ showInt (length ps))
+        errAt
+          loc
+          ("the constructor "
+            ++ quoted x
+            ++ " has "
+            ++ fieldCount arity
+            ++ ", but the pattern gives "
+            ++ showInt (length ps))
       } else {
-        andThen2 (inferHead env st loc q x 0) (\tc, st1 =>
-          andThen (unifyAt st1 loc patMismatch ty (resultAfter arity tc)) (\st2 =>
-            checkPats env st2 ps (fieldsOf arity tc) binds
-          )
-        )
+        andThen2
+          (inferHead env st loc q x 0)
+          (\tc, st1 =>
+            andThen
+              (unifyAt st1 loc patMismatch ty (resultAfter arity tc))
+              (\st2 => checkPats env st2 ps (fieldsOf arity tc) binds))
       };
     };
   }
@@ -1143,7 +1306,8 @@ private fn checkPats(
     Nil => Ok (binds, st);
     p :: rest => match tys {
       Nil => Ok (binds, st);
-      t :: more => andThen2 (checkPat env st p t binds) (\binds1, st1 => checkPats env st1 rest more binds1);
+      t :: more =>
+        andThen2 (checkPat env st p t binds) (\binds1, st1 => checkPats env st1 rest more binds1);
     };
   }
 }
@@ -1160,9 +1324,10 @@ private fn tuplePat(
     errAt loc "tuples of more than 3 elements are not supported by the selfhost compiler"
   } else {
     match freshN st loc (length ps) Nil {
-      (ts, st1) => andThen (unifyAt st1 loc patMismatch ty (TCon (tupleName (length ps)) ts)) (\st2 =>
-        checkPats env st2 ps ts binds
-      );
+      (ts, st1) =>
+        andThen
+          (unifyAt st1 loc patMismatch ty (TCon (tupleName (length ps)) ts))
+          (\st2 => checkPats env st2 ps ts binds);
     }
   }
 }
@@ -1186,9 +1351,10 @@ private fn listPat(
   binds : Map Local
 ) -> Result Diag (Map Local, St) {
   match fresh st loc "cannot decide the element type of this pattern" {
-    (elem, st1) => andThen (unifyAt st1 loc patMismatch ty (tList elem)) (\st2 =>
-      checkPats env st2 ps (map (\_ => elem) ps) binds
-    );
+    (elem, st1) =>
+      andThen
+        (unifyAt st1 loc patMismatch ty (tList elem))
+        (\st2 => checkPats env st2 ps (map (\_ => elem) ps) binds);
   }
 }
 

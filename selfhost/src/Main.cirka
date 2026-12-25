@@ -295,7 +295,11 @@ private fn programInput(erased fs : Cap FileSystem, job : ProgramJob, input : St
       match r {
         Err (MkProblem path errs) => reportAll path errs;
         Ok rs => match stage {
-          Resolving => if (flag) { pure 0 } else { printed (header several input ++ showProgram rs) };
+          Resolving => if (flag) {
+            pure 0
+          } else {
+            printed (header several input ++ showProgram rs)
+          };
           Checking => checked flag (header several input) rs;
         };
       }
