@@ -180,7 +180,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1038](features/FEAT-1038-vm-own-heap.md) | VM 専用のヒープと型のないレジスタで、参照インタプリタの 10 倍を目指す | todo | P2 | 1035 |
 | [FEAT-1039](features/FEAT-1039-vm-remaining-cases.md) | ビルドなしの実行で残る `tests/mir/` の 5 件 (スレッド・イベントループ・`Std.Net`・深い相互の末尾呼び出し) | todo | P2 | 1035, 0309 |
 | [FEAT-1040](features/FEAT-1040-library-outputs-and-pic-runtime.md) | ライブラリの出力 (`--emit=obj\|staticlib\|cdylib`)・PIC のランタイム・ランタイムの初期化と終了の C API | in-progress | P1 | 0047, 1026 |
-| [FEAT-1041](features/FEAT-1041-bidirectional-ffi-examples.md) | 双方向 FFI のサンプル (`examples/ffi/`) と自動テスト、C との呼び出しの費用の計測 | in-progress | P1 | 1040, 0313 |
+| [FEAT-1041](features/FEAT-1041-bidirectional-ffi-examples.md) | 双方向 FFI のサンプル (`examples/ffi/`) と自動テスト、C との呼び出しの費用の計測 | done | P1 | 1040, 0313 |
 | [FEAT-1042](features/FEAT-1042-llvm-ir-identity-gate.md) | LLVM IR の同一性のゲート (実行ファイルの IR のハッシュを出す `ir_hashes`) | in-progress | P1 | 1040 |
 
 
