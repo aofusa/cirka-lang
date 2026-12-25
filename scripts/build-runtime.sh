@@ -23,7 +23,9 @@
 # target, compile only (CI checks the macOS targets with it, ADR-262):
 #   target/rt-TRIPLE/TRIPLE/release/libcirka_rt.a
 #   target/rt-debug-TRIPLE/TRIPLE/release/libcirka_rt.a
-# It never touches the outputs above. Runs with bash 3.2 (macOS).
+# It adds the target with `rustup target add` first (rust-toolchain.toml
+# lists only the host's). It never touches the outputs above. Runs with
+# bash 3.2 (macOS).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 pie="-C relocation-model=pie"
@@ -35,6 +37,10 @@ if [ "$#" -gt 0 ]; then
         exit 2
     fi
     t=$2
+    # rust-toolchain.toml lists only the host target (ADR-262).
+    if command -v rustup >/dev/null 2>&1; then
+        rustup target add "$t" >/dev/null
+    fi
     RUSTFLAGS="$plain" cargo build -q -p cirka-runtime --release --target "$t" --target-dir "target/rt-$t"
     RUSTFLAGS="$plain" cargo build -q -p cirka-runtime --release --features debug-rt --target "$t" \
         --target-dir "target/rt-debug-$t"

@@ -1,11 +1,8 @@
 [toolchain]
 channel = "1.99.1"
 components = ["rustfmt", "clippy"]
-# The macOS targets compile the runtime in CI (ADR-262); Windows is for
-# FEAT-0054. Only x86_64-unknown-linux-gnu links in the container.
-targets = [
-    "x86_64-unknown-linux-gnu",
-    "x86_64-apple-darwin",
-    "aarch64-apple-darwin",
-    "x86_64-pc-windows-msvc",
-]
+# Only the host target: rustup installs every target listed here on each
+# cargo run in the tree. What compiles for another triple (the Docker image,
+# scripts/ci.sh runtime-targets, scripts/build-runtime.sh --target) runs
+# `rustup target add` itself (ADR-262).
+targets = ["x86_64-unknown-linux-gnu"]

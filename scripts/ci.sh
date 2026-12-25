@@ -97,6 +97,9 @@ st_runtime_targets() {
     for t in x86_64-apple-darwin aarch64-apple-darwin; do
         stage "runtime for $t (clippy, release, debug)"
         start=$SECONDS
+        # rust-toolchain.toml lists only the host target (ADR-262); the
+        # image has these already, so this only checks.
+        rustup target add "$t" >/dev/null
         cargo clippy -q -p cirka-runtime --target "$t" -- -D warnings
         scripts/build-runtime.sh --target "$t"
         echo "runtime for $t: $((SECONDS - start)) s"

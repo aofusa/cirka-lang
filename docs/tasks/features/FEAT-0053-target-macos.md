@@ -113,3 +113,9 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
 - 確かめきれていないこと (Mac の結果で見る): kqueue の記述子を別の kqueue の `EVFILT_READ` で待てること (シグナルの記述子)、
   `EV_ADD` が登録済みのフィルタの今の状態を報告すること (問い直し)、`EVFILT_WRITE` を持たない記述子の `EV_RECEIPT` の結果。
 - レビューの 5 (スレッドのブロックの整列): Mac の結果を待たずに直した (Linux 以外では `align_of::<Tls>()` を確かめる。どちらの結果でも成り立つ)。
+
+### 第 3 段 (2026-12-25、P2C-2 の 2a-3 回目): レビューと Mac での初の実行の修正
+
+- `rust-toolchain.toml` の `targets` はホストの x86_64-unknown-linux-gnu だけにした (ADR-262)。rustup は tree の中で cargo を
+  動かすたびに書かれたターゲットを入れるので、`cargo fmt` だけで 3 つの標準ライブラリ (約 410 MB) を落としていた。ほかのトリプル向けの
+  コンパイルは自分で `rustup target add` する: Docker の像、`scripts/ci.sh runtime-targets`、`scripts/build-runtime.sh --target`。
