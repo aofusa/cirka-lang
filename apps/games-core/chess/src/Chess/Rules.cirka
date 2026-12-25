@@ -235,14 +235,14 @@ fn castleWrites(side : Int, from : Int, to : Int, ws : List (Int, Int)) -> List 
   }
 }
 
--- The position after a move (a legal one: nothing is checked).
+-- The position after a move. The move must be legal (see `isLegal`): nothing is checked.
 fn makeMove(pos : Position, m : Int) -> Position {
   match pos {
-    MkPosition b side rights ep half full => applyMove b side rights ep half full m;
+    MkPosition b side rights ep half full => applyUnchecked b side rights ep half full m;
   }
 }
 
-fn applyMove(
+private fn applyUnchecked(
   b : UArray Int,
   side : Int,
   rights : Int,

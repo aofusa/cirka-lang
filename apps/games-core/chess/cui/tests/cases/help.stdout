@@ -16,7 +16,7 @@ Commands:
   fen          show the position as a FEN
   setup FEN    set up a position
   go           let the computer move now
-  undo         take back the last move
+  undo         take back your last move and the computer's answer
   depth N      set the search depth of the computer, 1 to 4
   perft N      count the positions N plies ahead, 0 to 4
   new          start a new game

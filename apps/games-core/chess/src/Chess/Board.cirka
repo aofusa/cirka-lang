@@ -11,7 +11,7 @@ module Chess.Board;
 -- of the new piece (2 to 5).
 import Data.Array.Unboxed as U;
 import Data.Array.Unboxed (UArray, (!));
-import Data.String as S;
+import Chess.Text;
 
 -- The board, the side to move (0 white, 1 black), the castling rights
 -- (bits 1 white king side, 2 white queen side, 4 black king side, 8 black
@@ -159,67 +159,6 @@ fn codeAt(cs : List Int, i : Int) -> Int {
   match cs {
     Nil => 0;
     c :: rest => if (i == 0) { c } else { codeAt rest (i - 1) };
-  }
-}
-
--- ---- text helpers ----
-
--- The bytes of a string.
-fn bytesOf(s : String) -> List Int { bytesFrom s (strLength s - 1) Nil }
-
-fn bytesFrom(s : String, i : Int, acc : List Int) -> List Int {
-  if (i < 0) { acc } else { bytesFrom s (i - 1) (primStrIndex s i :: acc) }
-}
-
--- The string of ASCII character codes.
-fn stringOfCodes(cs : List Int) -> String { S.fromChars (map chr cs) }
-
--- The words of a list of character codes (separated by blanks).
-fn splitFields(cs : List Int) -> List (List Int) { splitFrom cs Nil Nil }
-
-fn splitFrom(cs : List Int, cur : List Int, acc : List (List Int)) -> List (List Int) {
-  match cs {
-    Nil => reverse (pushField cur acc);
-    c :: rest => if (c == 32 || c == 9 || c == 13) {
-      splitFrom rest Nil (pushField cur acc)
-    } else {
-      splitFrom rest (c :: cur) acc
-    };
-  }
-}
-
-fn pushField(cur : List Int, acc : List (List Int)) -> List (List Int) {
-  match cur {
-    Nil => acc;
-    _ => reverse cur :: acc;
-  }
-}
-
-fn sameCodes(xs : List Int, ys : List Int) -> Bool {
-  match xs {
-    Nil => match ys {
-      Nil => True;
-      _ => False;
-    };
-    x :: xt => match ys {
-      Nil => False;
-      y :: yt => if (x == y) { sameCodes xt yt } else { False };
-    };
-  }
-}
-
--- The number written in decimal digits, or -1.
-fn parseNumber(cs : List Int) -> Int {
-  match cs {
-    Nil => -1;
-    _ => numberFrom cs 0;
-  }
-}
-
-fn numberFrom(cs : List Int, acc : Int) -> Int {
-  match cs {
-    Nil => acc;
-    c :: rest => if (c >= 48 && c <= 57) { numberFrom rest (acc * 10 + c - 48) } else { -1 };
   }
 }
 
