@@ -23,7 +23,7 @@ use super::windows_util::{self as util, Arg};
 use crate::Global;
 use core::ffi::{c_char, c_int, c_long, c_uint, c_void};
 use core::ptr::{null, null_mut};
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicIsize, AtomicPtr, AtomicU8, AtomicU64, Ordering};
 
 pub type size_t = usize;
 pub type ssize_t = isize;
@@ -96,6 +96,7 @@ pub const O_RDWR: c_int = 0x0002;
 pub const O_APPEND: c_int = 0x0008;
 pub const O_CREAT: c_int = 0x0100;
 pub const O_TRUNC: c_int = 0x0200;
+pub const O_EXCL: c_int = 0x0400;
 /// `_O_NOINHERIT`: a child process does not inherit the descriptor.
 pub const O_CLOEXEC: c_int = 0x0080;
 /// `_O_BINARY`: no translation of line ends.
@@ -108,8 +109,19 @@ pub const S_IFDIR: u16 = 0x4000;
 pub const S_IFREG: u16 = 0x8000;
 /// Linux's value: the UCRT never reports a symbolic link.
 pub const S_IFLNK: u16 = 0xA000;
-const S_IREAD: c_int = 0x0100;
-const S_IWRITE: c_int = 0x0080;
+const GENERIC_READ: u32 = 0x8000_0000;
+const GENERIC_WRITE: u32 = 0x4000_0000;
+const FILE_SHARE_READ: u32 = 0x1;
+const FILE_SHARE_WRITE: u32 = 0x2;
+const FILE_SHARE_DELETE: u32 = 0x4;
+const CREATE_NEW: u32 = 1;
+const CREATE_ALWAYS: u32 = 2;
+const OPEN_EXISTING: u32 = 3;
+const OPEN_ALWAYS: u32 = 4;
+const TRUNCATE_EXISTING: u32 = 5;
+const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
+const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const INVALID_FILE_ATTRIBUTES: u32 = 0xFFFF_FFFF;
@@ -402,7 +414,7 @@ unsafe extern "C" {
     pub fn memset(p: *mut c_void, c: c_int, n: size_t) -> *mut c_void;
     pub fn _exit(code: c_int) -> !;
     fn _errno() -> *mut c_int;
-    fn _wopen(path: *const u16, flags: c_int, ...) -> c_int;
+    fn _open_osfhandle(h: Handle, flags: c_int) -> c_int;
     fn _read(fd: c_int, buf: *mut c_void, n: c_uint) -> c_int;
     fn _write(fd: c_int, buf: *const c_void, n: c_uint) -> c_int;
     fn _close(fd: c_int) -> c_int;
@@ -493,6 +505,15 @@ unsafe extern "system" {
         reserved: *mut c_void,
     ) -> i32;
     fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    fn CreateFileW(
+        name: *const u16,
+        access: u32,
+        share: u32,
+        attrs: *mut c_void,
+        disposition: u32,
+        flags: u32,
+        template: Handle,
+    ) -> Handle;
     fn FindFirstFileW(path: *const u16, data: *mut FindData) -> Handle;
     fn FindNextFileW(h: Handle, data: *mut FindData) -> i32;
     fn FindClose(h: Handle) -> i32;
@@ -1242,20 +1263,72 @@ fn win32_status(ok: i32) -> c_int {
 
 // ---- files ----
 
-/// Opens `path` with the UCRT's `flags`, always binary and not inherited;
-/// `mode` gives only whether a new file is writable.
+/// What `CreateFileW` is asked for the UCRT's `flags`: the access, the
+/// disposition, and the flags and attributes (`mode` gives only whether a
+/// new file is writable).
+fn create_file_args(flags: c_int, mode: c_uint) -> (u32, u32, u32) {
+    let access = match flags & 3 {
+        O_WRONLY => GENERIC_WRITE,
+        O_RDWR => GENERIC_READ | GENERIC_WRITE,
+        _ => GENERIC_READ,
+    };
+    let (creat, excl, trunc) = (
+        flags & O_CREAT != 0,
+        flags & O_EXCL != 0,
+        flags & O_TRUNC != 0,
+    );
+    let disposition = match (creat, excl, trunc) {
+        (true, true, _) => CREATE_NEW,
+        (true, false, true) => CREATE_ALWAYS,
+        (true, false, false) => OPEN_ALWAYS,
+        (false, _, true) => TRUNCATE_EXISTING,
+        (false, _, false) => OPEN_EXISTING,
+    };
+    let attrs = if creat && mode & 0o200 == 0 {
+        FILE_ATTRIBUTE_READONLY
+    } else {
+        FILE_ATTRIBUTE_NORMAL
+    };
+    (access, disposition, attrs | FILE_FLAG_BACKUP_SEMANTICS)
+}
+
+/// Opens `path` with the UCRT's `flags` (`O_NONBLOCK` dropped): a UCRT
+/// descriptor, binary and not inherited, or `-1` with `errno`. The file
+/// is opened with `CreateFileW`, sharing reading, writing and deletion as
+/// Linux does (`unlink` and `rename` of an open or mapped file work; its
+/// name stays until the last handle is closed), then given a descriptor
+/// (`_open_osfhandle`). `O_APPEND` writes at the end; a directory opens
+/// too (`FILE_FLAG_BACKUP_SEMANTICS`).
 ///
 /// # Safety
 /// `path` must be a NUL-terminated string.
 pub unsafe fn open(path: *const c_char, flags: c_int, mode: c_uint) -> c_int {
-    let pmode = if mode & 0o200 != 0 {
-        S_IREAD | S_IWRITE
-    } else {
-        S_IREAD
-    };
-    let flags = (flags & !O_NONBLOCK) | O_BINARY | O_CLOEXEC;
-    // SAFETY: guaranteed by the caller; a NUL-terminated wide path.
-    unsafe { with_wide(path, |w| _wopen(w, flags, pmode)) }
+    let (access, disposition, attrs) = create_file_args(flags, mode);
+    // SAFETY: guaranteed by the caller; a NUL-terminated wide path; no
+    // security attributes, so the handle is not inherited; the handle is
+    // the descriptor's once `_open_osfhandle` succeeds, else closed here.
+    unsafe {
+        with_wide(path, |w| {
+            let h = CreateFileW(
+                w,
+                access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                null_mut(),
+                disposition,
+                attrs,
+                0,
+            );
+            if h == INVALID_HANDLE {
+                set_errno_win32();
+                return -1;
+            }
+            let fd = _open_osfhandle(h, (flags & O_APPEND) | O_BINARY | O_CLOEXEC);
+            if fd < 0 {
+                CloseHandle(h);
+            }
+            fd
+        })
+    }
 }
 
 /// # Safety
@@ -1304,10 +1377,32 @@ pub unsafe fn write(fd: c_int, buf: *const c_void, n: size_t) -> ssize_t {
     done as ssize_t
 }
 
-/// The console handle of `fd`, if it is a console (`GetConsoleMode`).
+/// Whether standard output and error are consoles, decided at their first
+/// use ([`console`]): 0 not yet, [`INVALID_HANDLE`] not a console, else
+/// the console's handle.
+static CONSOLE: [AtomicIsize; 2] = [const { AtomicIsize::new(0) }; 2];
+
+/// The console handle of `fd`, if it is a console. For standard output
+/// and error it is decided once, at the first use, and kept (no system
+/// call on each write): a program that moves descriptor 1 or 2 itself
+/// after that is not noticed.
 fn console(fd: c_int) -> Option<Handle> {
+    if fd == 1 || fd == 2 {
+        let slot = &CONSOLE[(fd - 1) as usize];
+        let mut h = slot.load(Ordering::Relaxed);
+        if h == 0 {
+            h = probe_console(fd).unwrap_or(INVALID_HANDLE);
+            slot.store(h, Ordering::Relaxed);
+        }
+        return (h != INVALID_HANDLE).then_some(h);
+    }
+    probe_console(fd)
+}
+
+/// The console handle of `fd`, if it is a console (`GetConsoleMode`).
+fn probe_console(fd: c_int) -> Option<Handle> {
     // SAFETY: plain calls; an invalid descriptor gives -1 (the invalid
-    // parameter handler of `startup` returns).
+    // parameter handler of `process_setup` returns).
     unsafe {
         let h = _get_osfhandle(fd);
         let mut mode = 0u32;
@@ -2446,6 +2541,73 @@ mod tests {
             assert_eq!(close(4000), -1);
             assert_eq!(linux_errno(*errno_location()), 9, "EBADF");
             assert_eq!(isatty(4000), 0);
+        }
+    }
+
+    #[test]
+    fn windows_open_flags_give_the_dispositions() {
+        setup();
+        let d = |f| create_file_args(f, 0o666).1;
+        assert_eq!(d(O_WRONLY | O_CREAT | O_EXCL), CREATE_NEW);
+        assert_eq!(d(O_WRONLY | O_CREAT | O_EXCL | O_TRUNC), CREATE_NEW);
+        assert_eq!(d(O_WRONLY | O_CREAT | O_TRUNC), CREATE_ALWAYS);
+        assert_eq!(d(O_RDWR | O_CREAT), OPEN_ALWAYS);
+        assert_eq!(d(O_WRONLY | O_TRUNC), TRUNCATE_EXISTING);
+        assert_eq!(d(O_RDONLY), OPEN_EXISTING);
+        assert_eq!(create_file_args(O_RDONLY, 0).0, GENERIC_READ);
+        assert_eq!(create_file_args(O_WRONLY, 0).0, GENERIC_WRITE);
+        assert_eq!(create_file_args(O_RDWR, 0).0, GENERIC_READ | GENERIC_WRITE);
+        let attrs = |f, m| create_file_args(f, m).2 & !FILE_FLAG_BACKUP_SEMANTICS;
+        assert_eq!(attrs(O_WRONLY | O_CREAT, 0o444), FILE_ATTRIBUTE_READONLY);
+        assert_eq!(attrs(O_WRONLY | O_CREAT, 0o644), FILE_ATTRIBUTE_NORMAL);
+        assert_eq!(attrs(O_RDONLY, 0), FILE_ATTRIBUTE_NORMAL);
+    }
+
+    /// Files are opened sharing deletion, as Linux allows: an open file and
+    /// a mapped one can be renamed and removed, and the descriptor and the
+    /// mapping keep working.
+    #[test]
+    fn windows_open_and_mapped_files_can_be_renamed_and_removed() {
+        setup();
+        let _g = crate::test_lock();
+        let (a, b) = (temp("share-a"), temp("share-b"));
+        let (m, n) = (temp("share-map"), temp("share-map2"));
+        // SAFETY: plain calls on the test's own files and mapping.
+        unsafe {
+            let fd = open(a.as_ptr(), O_RDWR | O_CREAT | O_TRUNC, 0o666);
+            assert!(fd >= 0);
+            assert_eq!(write(fd, b"data".as_ptr() as *const c_void, 4), 4);
+            assert_eq!(rename(a.as_ptr(), b.as_ptr()), 0, "rename of an open file");
+            assert_eq!(unlink(b.as_ptr()), 0, "unlink of an open file");
+            assert_eq!(write(fd, b"more".as_ptr() as *const c_void, 4), 4);
+            assert_eq!(close(fd), 0);
+
+            let page = [7u8; 4096];
+            let fd = open(m.as_ptr(), O_WRONLY | O_CREAT | O_TRUNC, 0o666);
+            assert_eq!(write(fd, page.as_ptr() as *const c_void, 4096), 4096);
+            assert_eq!(close(fd), 0);
+            let fd = open(m.as_ptr(), O_RDONLY, 0);
+            assert!(fd >= 0);
+            let p = mmap(null_mut(), 4096, PROT_READ, MAP_PRIVATE, fd, 0);
+            assert_ne!(p, MAP_FAILED);
+            assert_eq!(close(fd), 0);
+            assert_eq!(rename(m.as_ptr(), n.as_ptr()), 0, "rename of a mapped file");
+            assert_eq!(unlink(n.as_ptr()), 0, "unlink of a mapped file");
+            assert_eq!(*(p as *const u8).add(4095), 7);
+            assert_eq!(munmap(p, 4096), 0);
+        }
+    }
+
+    /// Whether standard output is a console is decided at the first
+    /// question and kept.
+    #[test]
+    fn windows_console_check_is_kept_for_standard_output() {
+        setup();
+        // SAFETY: plain calls.
+        unsafe {
+            let first = isatty(1);
+            assert_eq!(isatty(1), first);
+            assert_ne!(CONSOLE[0].load(Ordering::Relaxed), 0, "decided");
         }
     }
 

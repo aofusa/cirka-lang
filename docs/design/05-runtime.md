@@ -868,8 +868,13 @@ CRT のライブラリ・kernel32.lib・bcrypt.lib はドライバが渡す。
     切り離したスレッドのハンドルはすぐ閉じる。ガードの大きさは OS のもの。ロックは `SRWLOCK`、条件変数は `CONDITION_VARIABLE`
     (`SleepConditionVariableSRW`)。どちらも 0 で初期化され、破棄は何もしない。`sched_yield` は `SwitchToThread`、プロセッサの数は
     `GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)`。`setrlimit` は何もしない (`getrlimit` は UCRT の上限 8192)。
-  - ファイル: UCRT の記述子 (`_wopen`・`_read`・`_write`・`_close`・`_fstat64`・`_wstat64`・`_wunlink`・`_wmkdir`・`_wrmdir`・`_pipe`)。
-    いつも `_O_BINARY | _O_NOINHERIT` で開く。`O_*` と `S_IF*` は UCRT の値を持つので、呼び手は訳さない。`stat_t` は `struct _stat64`
+  - ファイル: UCRT の記述子 (`_read`・`_write`・`_close`・`_fstat64`・`_wstat64`・`_wunlink`・`_wmkdir`・`_wrmdir`・`_pipe`)。
+    `open` は `CreateFileW` で開いて `_open_osfhandle` で記述子にし、いつもバイナリで継承しない。共有は読み・書き・削除
+    (`FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`) なので、開いているファイルや `map_file` で写したファイルの
+    `unlink`・`rename` は Linux と同じく成功する。`O_CREAT|O_EXCL` は `CREATE_NEW`、`O_CREAT|O_TRUNC` は `CREATE_ALWAYS`、`O_CREAT` は
+    `OPEN_ALWAYS`、`O_TRUNC` は `TRUNCATE_EXISTING`、ほかは `OPEN_EXISTING`。`O_APPEND` は `_open_osfhandle` に渡し、ディレクトリも開ける
+    (`FILE_FLAG_BACKUP_SEMANTICS`)。エラーは Win32 の表で写す。限界: 消した開いているファイルの名前は、最後のハンドルが閉じるまで残る
+    (同じ名前で作り直せないことがある)。`O_*` と `S_IF*` は UCRT の値を持つので、呼び手は訳さない。`stat_t` は `struct _stat64`
     (56 バイト)。`lstat` は `stat` と同じ (UCRT はシンボリックリンクを見分けない)。`write` は 1 GiB ずつ書き、`read` は `i32::MAX` までで
     短く読む。`rename` は POSIX と同じく置き換える (`MoveFileExW(MOVEFILE_REPLACE_EXISTING)`)。`readdir` は `FindFirstFileW`・`FindNextFileW`
     で `.` と `..` も返し (Linux と同じ、`os.rs` が除く)、ファイルには `ENOTDIR`。`getcwd`・`chdir`・`gethostname` は
@@ -911,8 +916,10 @@ CRT のライブラリ・kernel32.lib・bcrypt.lib はドライバが渡す。
   - コンソール: 標準出力・標準エラーがコンソールのとき (`_get_osfhandle` の `GetConsoleMode` が成功する)、UTF-8 を UTF-16 にして
     `WriteConsoleW` で書く。不正な列は U+FFFD、書き込みの終わりで切れた列は次の書き込みに持ち越す (同時に別のスレッドが同じ
     コンソールに書いているときは、その書き込みは自分のバイトだけを訳す)。`isatty` はコンソールかどうか (UCRT の `_isatty` は
-    `NUL` も端末とする)。パイプとファイルは Linux と同じくバイト。限界: コンソールからの入力は `_read` のまま (コンソールの
-    入力のコードページのバイト)。
+    `NUL` も端末とする)。標準出力・標準エラーがコンソールかどうかは最初の使用で一度だけ決めて atomic に持つ (書くたびの
+    `_get_osfhandle`・`GetConsoleMode` をなくす)。プログラムがその後で自分で記述子 1・2 を差し替えても気づかない。パイプとファイルは Linux と同じくバイト。限界: コンソールからの入力は `_read` のまま (コンソールの
+    入力のコードページのバイト)。標準入力はバイナリのモードなので、コンソールの行は `\r\n` で終わる。どちらも FEAT-1043 で
+    `ReadConsoleW` にして直す。
   - 純粋な部分 (UTF-8/16 の変換、コマンドラインの分割、時計の算術、errno の表) は `sys/windows_util.rs`・`sys/windows_errno.rs` に置き、
     どの OS でもコンパイルして単体テストを Linux で回す (`darwin_errno.rs` と同じ)。
 - errno (ADR-279): UCRT の番号 (1〜42 と POSIX の補遺 100〜140) と Linux の番号のすべての値の置換 (`sys/windows_errno.rs`)。0〜34 は 26 を

@@ -20,8 +20,8 @@ FEAT-0054 の第 2 段の 1 で、ランタイムの Windows の OS 層 (メモ�
 - [ ] プロセス: パイプ付きの `CreateProcessW` (コマンドラインの組み立ては MSVC の規則の逆)、待ちと終了コード、`communicate`
 - [ ] シグナルの代わり: コンソールの制御イベント (`SetConsoleCtrlHandler` の Ctrl+C・Ctrl+Break) を signalfd の形で
 - [ ] `fcntl` (`O_NONBLOCK` など) の要るところ
-- [ ] コンソールの入力の UTF-16 化 (`ReadConsoleW`)
-- [ ] 遅延コミットの割り当て器の領域と例外のフックのスタック (今は 256 MiB を超える `MAP_NORESERVE` を断る)
+- [ ] コンソールの入力の UTF-16 化 (`ReadConsoleW`)。標準入力はバイナリのモードなので、今はコンソールの行が `\r\n` で終わる。
+  `ReadConsoleW` で読むときに `\n` にする (第 2 段の 1b のレビュー)
 
 ## 受け入れ条件
 
