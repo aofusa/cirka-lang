@@ -1,0 +1,1174 @@
+module Dungeon.Game;
+
+-- The state and the rules of the dungeon game (FEAT-0325): the hero, the
+-- monsters, the items, combat, hunger and the turn order. No input or
+-- output here, so that a GUI can call the whole library.
+--
+-- One action of the player is one turn. The turn order is: the action;
+-- then hunger; then each monster in the order of the list (a sleeping
+-- monster counts its sleep down, a monster next to the hero attacks, one
+-- within four tiles or in the hero's room walks toward the hero, the others
+-- wander); then healing; then the turn counter and the explored tiles. An
+-- action that cannot be done (a wall, an empty slot) takes no turn.
+import Dungeon.Map;
+import Dungeon.Util;
+
+-- A monster: its kind (0 to 4), place, hit points and the turns it still sleeps.
+data Monster { MkMonster Int Int Int Int Int; }
+
+-- An item lying on the floor: the item (0 to 7) and its place.
+data Pickup { MkPickup Int Int Int; }
+
+-- A place and the state of the generator after choosing it.
+data Spot { MkSpot Int Int Int; }
+
+-- The slots of the hero and the game (see `sX` and the following functions), the
+-- pack (the items carried, in the order picked up), the floor, the explored tiles
+-- (0 or 1 for each tile), the monsters, the items on the floor and the messages
+-- (the latest first).
+data Game {
+  MkGame (List Int) (List Int) Floor (List Int) (List Monster) (List Pickup) (List String);
+}
+
+-- What the player can do.
+data Action { Walk Int Int; Rest; Grab; Apply Int; Toss Int; Descend; }
+
+-- ---- the parts of a game ----
+
+fn slotsOf(g : Game) -> List Int {
+  match g {
+    MkGame s _ _ _ _ _ _ => s;
+  }
+}
+
+fn packOf(g : Game) -> List Int {
+  match g {
+    MkGame _ p _ _ _ _ _ => p;
+  }
+}
+
+fn floorOf(g : Game) -> Floor {
+  match g {
+    MkGame _ _ f _ _ _ _ => f;
+  }
+}
+
+fn exploredOf(g : Game) -> List Int {
+  match g {
+    MkGame _ _ _ e _ _ _ => e;
+  }
+}
+
+fn monstersOf(g : Game) -> List Monster {
+  match g {
+    MkGame _ _ _ _ m _ _ => m;
+  }
+}
+
+fn pickupsOf(g : Game) -> List Pickup {
+  match g {
+    MkGame _ _ _ _ _ p _ => p;
+  }
+}
+
+-- The messages, the latest first.
+fn logOf(g : Game) -> List String {
+  match g {
+    MkGame _ _ _ _ _ _ l => l;
+  }
+}
+
+fn withSlots(g : Game, v : List Int) -> Game {
+  MkGame v (packOf g) (floorOf g) (exploredOf g) (monstersOf g) (pickupsOf g) (logOf g)
+}
+
+fn withPack(g : Game, v : List Int) -> Game {
+  MkGame (slotsOf g) v (floorOf g) (exploredOf g) (monstersOf g) (pickupsOf g) (logOf g)
+}
+
+fn withExplored(g : Game, v : List Int) -> Game {
+  MkGame (slotsOf g) (packOf g) (floorOf g) v (monstersOf g) (pickupsOf g) (logOf g)
+}
+
+fn withMonsters(g : Game, v : List Monster) -> Game {
+  MkGame (slotsOf g) (packOf g) (floorOf g) (exploredOf g) v (pickupsOf g) (logOf g)
+}
+
+fn withPickups(g : Game, v : List Pickup) -> Game {
+  MkGame (slotsOf g) (packOf g) (floorOf g) (exploredOf g) (monstersOf g) v (logOf g)
+}
+
+fn withLog(g : Game, v : List String) -> Game {
+  MkGame (slotsOf g) (packOf g) (floorOf g) (exploredOf g) (monstersOf g) (pickupsOf g) v
+}
+
+fn mKind(m : Monster) -> Int {
+  match m {
+    MkMonster k _ _ _ _ => k;
+  }
+}
+
+fn mX(m : Monster) -> Int {
+  match m {
+    MkMonster _ x _ _ _ => x;
+  }
+}
+
+fn mY(m : Monster) -> Int {
+  match m {
+    MkMonster _ _ y _ _ => y;
+  }
+}
+
+fn mHp(m : Monster) -> Int {
+  match m {
+    MkMonster _ _ _ h _ => h;
+  }
+}
+
+fn mSleep(m : Monster) -> Int {
+  match m {
+    MkMonster _ _ _ _ z => z;
+  }
+}
+
+fn pickupItem(p : Pickup) -> Int {
+  match p {
+    MkPickup i _ _ => i;
+  }
+}
+
+fn pickupX(p : Pickup) -> Int {
+  match p {
+    MkPickup _ x _ => x;
+  }
+}
+
+fn pickupY(p : Pickup) -> Int {
+  match p {
+    MkPickup _ _ y => y;
+  }
+}
+
+fn nthMonster(ms : List Monster, i : Int) -> Monster {
+  match ms {
+    Nil => MkMonster 0 0 0 0 0;
+    m :: rest => if (i == 0) { m } else { nthMonster rest (i - 1) };
+  }
+}
+
+fn nthPickup(ps : List Pickup, i : Int) -> Pickup {
+  match ps {
+    Nil => MkPickup 0 0 0;
+    p :: rest => if (i == 0) { p } else { nthPickup rest (i - 1) };
+  }
+}
+
+-- The index of the monster at a place, or -1.
+fn monsterIndexAt(ms : List Monster, x : Int, y : Int) -> Int { monsterIndexFrom ms x y 0 }
+
+fn monsterIndexFrom(ms : List Monster, x : Int, y : Int, i : Int) -> Int {
+  match ms {
+    Nil => -1;
+    m :: rest => if (mX m == x && mY m == y) { i } else { monsterIndexFrom rest x y (i + 1) };
+  }
+}
+
+-- The index of the first item lying at a place, or -1.
+fn pickupIndexAt(ps : List Pickup, x : Int, y : Int) -> Int { pickupIndexFrom ps x y 0 }
+
+fn pickupIndexFrom(ps : List Pickup, x : Int, y : Int, i : Int) -> Int {
+  match ps {
+    Nil => -1;
+    p :: rest => if (pickupX p == x && pickupY p == y) { i } else { pickupIndexFrom rest x y (i + 1) };
+  }
+}
+
+fn setMonster(g : Game, i : Int, m : Monster) -> Game {
+  withMonsters g (setAt (monstersOf g) i m)
+}
+
+-- ---- the slots ----
+
+fn sX() -> Int { 0 }
+
+fn sY() -> Int { 1 }
+
+fn sHp() -> Int { 2 }
+
+fn sMaxHp() -> Int { 3 }
+
+fn sLevel() -> Int { 4 }
+
+fn sXp() -> Int { 5 }
+
+-- The satiety: 300 when fed, 0 when starving.
+fn sFood() -> Int { 6 }
+
+-- The item wielded or worn (-1 for none).
+fn sWeapon() -> Int { 7 }
+
+fn sArmour() -> Int { 8 }
+
+fn sKills() -> Int { 9 }
+
+-- The floor the hero is on (from 1).
+fn sFloor() -> Int { 10 }
+
+fn sTurn() -> Int { 11 }
+
+-- The state of the generator for combat and wandering.
+fn sRng() -> Int { 12 }
+
+-- 0 while the game is on, 1 when the hero is dead, 2 when the Lantern Heart is taken.
+fn sStatus() -> Int { 13 }
+
+-- What killed the hero: a kind of monster, -1 hunger, -2 nothing yet.
+fn sKiller() -> Int { 14 }
+
+fn sSeed() -> Int { 15 }
+
+-- The number of floors of the game.
+fn sFloors() -> Int { 16 }
+
+-- 1 when monsters are put on new floors.
+fn sMonstersOn() -> Int { 17 }
+
+fn getS(g : Game, k : Int) -> Int { at (slotsOf g) k }
+
+fn putS(g : Game, k : Int, v : Int) -> Game { withSlots g (setAt (slotsOf g) k v) }
+
+fn foodMax() -> Int { 300 }
+
+fn packLimit() -> Int { 8 }
+
+fn logLimit() -> Int { 12 }
+
+-- Adds a message to the log (the oldest are dropped).
+fn say(g : Game, text : String) -> Game { withLog g (takeN logLimit (text :: logOf g)) }
+
+fn clearLog(g : Game) -> Game { withLog g Nil }
+
+fn status(g : Game) -> Int { getS g sStatus }
+
+-- ---- monsters and items ----
+
+fn monsterName(k : Int) -> String {
+  if (k == 0) {
+    "moss slug"
+  } else if (k == 1) {
+    "ash rat"
+  } else if (k == 2) {
+    "dusk moth"
+  } else if (k == 3) {
+    "bone crab"
+  } else {
+    "lamp wraith"
+  }
+}
+
+-- The letters of the monsters on the map (as character codes): s r m c w.
+fn monsterGlyphs() -> List Int { [115, 114, 109, 99, 119] }
+
+fn monsterHp(k : Int) -> Int { at [6, 9, 12, 18, 24] k }
+
+fn monsterAtk(k : Int) -> Int { at [3, 4, 5, 6, 8] k }
+
+fn monsterDef(k : Int) -> Int { at [0, 0, 1, 3, 2] k }
+
+fn monsterXp(k : Int) -> Int { at [3, 5, 8, 12, 20] k }
+
+fn itemName(k : Int) -> String {
+  if (k == 0) {
+    "bread loaf"
+  } else if (k == 1) {
+    "mender's tonic"
+  } else if (k == 2) {
+    "chalk dagger"
+  } else if (k == 3) {
+    "bell hammer"
+  } else if (k == 4) {
+    "quilted coat"
+  } else if (k == 5) {
+    "tin plate"
+  } else if (k == 6) {
+    "surveyor's chart"
+  } else {
+    "hush bell"
+  }
+}
+
+-- The characters of the items on the map (as character codes): % ! / | [ ] ? ~.
+fn itemGlyphs() -> List Int { [37, 33, 47, 124, 91, 93, 63, 126] }
+
+fn isWeapon(k : Int) -> Bool { k == 2 || k == 3 }
+
+fn isArmour(k : Int) -> Bool { k == 4 || k == 5 }
+
+-- What a weapon adds to the attack and an armour to the defense.
+fn weaponBonus(k : Int) -> Int { if (k < 0) { 0 } else { at [0, 0, 2, 4, 0, 0, 0, 0] k } }
+
+fn armourBonus(k : Int) -> Int { if (k < 0) { 0 } else { at [0, 0, 0, 0, 1, 3, 0, 0] k } }
+
+-- ---- the hero ----
+
+fn heroAtk(g : Game) -> Int { 2 + getS g sLevel + weaponBonus (getS g sWeapon) }
+
+fn heroDef(g : Game) -> Int { getS g sLevel / 3 + armourBonus (getS g sArmour) }
+
+-- The damage of a hit: the attack less the defense and the spread of the roll, at least 1.
+fn damageOf(atk : Int, def : Int, spread : Int) -> Int { max 1 (atk - def + spread) }
+
+fn boolInt(b : Bool) -> Int { if (b) { 1 } else { 0 } }
+
+fn initialSlots(seed : Int, floors : Int, on : Bool, sx : Int, sy : Int) -> List Int {
+  [
+    sx,
+    sy,
+    20,
+    20,
+    1,
+    0,
+    foodMax,
+    0 - 1,
+    0 - 1,
+    0,
+    1,
+    0,
+    normSeed (seed * 17 + 5),
+    0,
+    0 - 2,
+    seed,
+    floors,
+    boolInt on
+  ]
+}
+
+-- ---- filling a floor ----
+
+fn randomSpot(r : Room, s : Int) -> Spot {
+  match roll s (roomW r) {
+    (dx, s1) => match roll s1 (roomH r) {
+      (dy, s2) => MkSpot (roomX r + dx) (roomY r + dy) s2;
+    };
+  }
+}
+
+fn addMonster(fl : Floor, kind : Int, x : Int, y : Int, acc : List Monster) -> List Monster {
+  if (tileAt fl x y == 1 && monsterIndexAt acc x y < 0) {
+    MkMonster kind x y (monsterHp kind) 0 :: acc
+  } else {
+    acc
+  }
+}
+
+-- `k` monsters in rooms other than the room of the start (a monster that would
+-- stand on the stairs or on another monster is left out), and the state.
+fn placeMonsters(
+  fl : Floor,
+  n : Int,
+  k : Int,
+  s : Int,
+  acc : List Monster
+) -> (List Monster, Int) {
+  if (k <= 0) {
+    (acc, s)
+  } else {
+    match roll s (min 5 (n + 1)) {
+      (kind, s1) => match roll s1 8 {
+        (d, s2) => {
+          let rooms = roomsOf fl;
+          let from = roomIndexAt rooms (startXOf fl) (startYOf fl) 0;
+          match randomSpot (nthRoom rooms ((from + 1 + d) % 9)) s2 {
+            MkSpot x y s3 => placeMonsters fl n (k - 1) s3 (addMonster fl kind x y acc);
+          }
+        };
+      };
+    }
+  }
+}
+
+-- The item for a roll from 0 to 99.
+fn itemForRoll(r : Int) -> Int {
+  if (r < 30) {
+    0
+  } else if (r < 55) {
+    1
+  } else if (r < 63) {
+    2
+  } else if (r < 68) {
+    3
+  } else if (r < 78) {
+    4
+  } else if (r < 84) {
+    5
+  } else if (r < 92) {
+    6
+  } else {
+    7
+  }
+}
+
+-- `k` items in random rooms, and the state.
+fn placeItems(fl : Floor, k : Int, s : Int, acc : List Pickup) -> (List Pickup, Int) {
+  if (k <= 0) {
+    (acc, s)
+  } else {
+    match roll s 100 {
+      (r, s1) => match roll s1 9 {
+        (ri, s2) => match randomSpot (nthRoom (roomsOf fl) ri) s2 {
+          MkSpot x y s3 => placeItems fl (k - 1) s3 (MkPickup (itemForRoll r) x y :: acc);
+        };
+      };
+    }
+  }
+}
+
+-- The monsters and items of floor `n`, from the state the map left.
+fn populate(fl : Floor, n : Int, on : Bool) -> (List Monster, List Pickup) {
+  let count = if (on) { 2 + n } else { 0 };
+  match placeMonsters fl n count (spareOf fl) Nil {
+    (ms, s1) => match placeItems fl 5 s1 Nil {
+      (ps, _) => (ms, ps);
+    };
+  }
+}
+
+-- ---- new games ----
+
+-- A new game: the hero on floor 1 with a bread loaf.
+fn newGame(seed : Int, floors : Int, on : Bool) -> Game {
+  let fl = generateFloor seed 1 (floors <= 1);
+  match populate fl 1 on {
+    (ms, ps) => explore
+      (MkGame
+        (initialSlots seed floors on (startXOf fl) (startYOf fl))
+        [0]
+        fl
+        (fill (length (tilesOf fl)) 0)
+        ms
+        ps
+        Nil);
+  }
+}
+
+fn rowMonsters(cs : List Int, x : Int, y : Int) -> List Monster {
+  match cs {
+    Nil => Nil;
+    c :: rest => {
+      let kind = indexOfCode monsterGlyphs c 0;
+      if (kind >= 0) {
+        MkMonster kind x y (monsterHp kind) 0 :: rowMonsters rest (x + 1) y
+      } else {
+        rowMonsters rest (x + 1) y
+      }
+    };
+  }
+}
+
+fn textMonsters(rows : List String, y : Int) -> List Monster {
+  match rows {
+    Nil => Nil;
+    r :: rest => append (rowMonsters (bytesOf r) 0 y) (textMonsters rest (y + 1));
+  }
+}
+
+fn rowPickups(cs : List Int, x : Int, y : Int) -> List Pickup {
+  match cs {
+    Nil => Nil;
+    c :: rest => {
+      let item = indexOfCode itemGlyphs c 0;
+      if (item >= 0) {
+        MkPickup item x y :: rowPickups rest (x + 1) y
+      } else {
+        rowPickups rest (x + 1) y
+      }
+    };
+  }
+}
+
+fn textPickups(rows : List String, y : Int) -> List Pickup {
+  match rows {
+    Nil => Nil;
+    r :: rest => append (rowPickups (bytesOf r) 0 y) (textPickups rest (y + 1));
+  }
+}
+
+-- A game on a map written as text (see `floorFromText`): `@` is the hero, the letters
+-- `s r m c w` are monsters and the characters `% ! / | [ ] ? ~` are items. The pack is empty.
+-- The floors after the first one are generated from the seed.
+fn gameFromText(rows : List String, seed : Int, floors : Int, on : Bool) -> Game {
+  let fl = floorFromText rows;
+  explore
+    (MkGame
+      (initialSlots seed floors on (startXOf fl) (startYOf fl))
+      Nil
+      fl
+      (fill (length (tilesOf fl)) 0)
+      (if (on) { textMonsters rows 0 } else { Nil })
+      (textPickups rows 0)
+      Nil)
+}
+
+-- ---- what the hero sees ----
+
+-- Whether a tile is in view: the tiles next to the hero, and all of the hero's room with
+-- its walls.
+fn visibleAt(g : Game, x : Int, y : Int) -> Bool {
+  let hx = getS g sX;
+  let hy = getS g sY;
+  if (abs (x - hx) <= 1 && abs (y - hy) <= 1) {
+    True
+  } else {
+    let rooms = roomsOf (floorOf g);
+    let ri = roomIndexAt rooms hx hy 0;
+    if (ri < 0) {
+      False
+    } else {
+      let r = nthRoom rooms ri;
+      x >= roomX r - 1 && x <= roomX r + roomW r && y >= roomY r - 1 && y <= roomY r + roomH r
+    }
+  }
+}
+
+fn markList(g : Game, w : Int, old : List Int, i : Int) -> List Int {
+  match old {
+    Nil => Nil;
+    o :: rest => (if (o == 1 || visibleAt g (i % w) (i / w)) { 1 } else { 0 }) :: markList g w rest (i + 1);
+  }
+}
+
+-- The game with the tiles in view marked as explored.
+fn explore(g : Game) -> Game {
+  withExplored g (markList g (widthOf (floorOf g)) (exploredOf g) 0)
+}
+
+-- ---- combat ----
+
+fn gainXp(g : Game, n : Int) -> Game { levelCheck (putS g sXp (getS g sXp + n)) }
+
+-- The experience needed for the next level is ten times the level.
+fn levelCheck(g : Game) -> Game {
+  let lv = getS g sLevel;
+  if (getS g sXp >= lv * 10) {
+    let a = putS g sXp (getS g sXp - lv * 10);
+    let b = putS a sLevel (lv + 1);
+    let c = putS b sMaxHp (getS b sMaxHp + 4);
+    let d = putS c sHp (min (getS c sMaxHp) (getS c sHp + 4));
+    levelCheck (say d ("You reach level " ++ showInt (lv + 1) ++ "."))
+  } else {
+    g
+  }
+}
+
+fn hitMonster(g : Game, i : Int, dmg : Int) -> Game {
+  let m = nthMonster (monstersOf g) i;
+  let name = monsterName (mKind m);
+  let left = mHp m - dmg;
+  if (left <= 0) {
+    let g1 = say g ("You hit the " ++ name ++ " for " ++ showInt dmg ++ ". It falls.");
+    let g2 = withMonsters g1 (removeAt (monstersOf g1) i);
+    gainXp (putS g2 sKills (getS g2 sKills + 1)) (monsterXp (mKind m))
+  } else {
+    let g1 = say g ("You hit the " ++ name ++ " for " ++ showInt dmg ++ ".");
+    setMonster g1 i (MkMonster (mKind m) (mX m) (mY m) left 0)
+  }
+}
+
+-- The hero strikes the monster `i`: a miss in 15 rolls of 100, else a hit.
+fn heroAttack(g : Game, i : Int) -> Game {
+  let name = monsterName (mKind (nthMonster (monstersOf g) i));
+  match roll (getS g sRng) 100 {
+    (hit, r1) => if (hit >= 85) {
+      say (putS g sRng r1) ("You miss the " ++ name ++ ".")
+    } else {
+      match roll r1 3 {
+        (sp, r2) => hitMonster
+          (putS g sRng r2)
+          i
+          (damageOf (heroAtk g) (monsterDef (mKind (nthMonster (monstersOf g) i))) (sp - 1));
+      }
+    };
+  }
+}
+
+fn die(g : Game, killer : Int) -> Game {
+  say (putS (putS (putS g sHp 0) sStatus 1) sKiller killer) "You die."
+}
+
+fn hurtHero(g : Game, dmg : Int, killer : Int, text : String) -> Game {
+  let hp = getS g sHp - dmg;
+  let g1 = say (putS g sHp hp) text;
+  if (hp <= 0) { die g1 killer } else { g1 }
+}
+
+-- The monster `i` attacks the hero: a miss in 30 rolls of 100, else a hit.
+fn monsterHits(g : Game, i : Int) -> Game {
+  let kind = mKind (nthMonster (monstersOf g) i);
+  let name = monsterName kind;
+  match roll (getS g sRng) 100 {
+    (hit, r1) => if (hit >= 70) {
+      say (putS g sRng r1) ("The " ++ name ++ " misses you.")
+    } else {
+      match roll r1 3 {
+        (sp, r2) => {
+          let dmg = damageOf (monsterAtk kind) (heroDef g) (sp - 1);
+          hurtHero (putS g sRng r2) dmg kind ("The " ++ name ++ " hits you for " ++ showInt dmg ++ ".")
+        };
+      }
+    };
+  }
+}
+
+-- ---- monsters ----
+
+fn encDir(dx : Int, dy : Int) -> Int { (dx + 1) * 3 + dy + 1 }
+
+fn dirX(e : Int) -> Int { e / 3 - 1 }
+
+fn dirY(e : Int) -> Int { e % 3 - 1 }
+
+-- Whether a monster can step to a place: a walkable tile with nobody on it.
+fn cellFree(g : Game, x : Int, y : Int) -> Bool {
+  walkable (tileAt (floorOf g) x y)
+    && monsterIndexAt (monstersOf g) x y < 0
+    && not (x == getS g sX && y == getS g sY)
+}
+
+-- Moves the monster `i` one step in the first of the directions that is free.
+fn tryDirs(g : Game, i : Int, ds : List Int) -> Game {
+  match ds {
+    Nil => g;
+    d :: rest => {
+      let m = nthMonster (monstersOf g) i;
+      let nx = mX m + dirX d;
+      let ny = mY m + dirY d;
+      if (d /= 4 && cellFree g nx ny) {
+        setMonster g i (MkMonster (mKind m) nx ny (mHp m) (mSleep m))
+      } else {
+        tryDirs g i rest
+      }
+    };
+  }
+}
+
+fn wander(g : Game, i : Int) -> Game {
+  match roll (getS g sRng) 3 {
+    (w, r1) => {
+      let g1 = putS g sRng r1;
+      if (w /= 0) {
+        g1
+      } else {
+        match roll r1 8 {
+          (k, r2) => tryDirs (putS g1 sRng r2) i [at [0, 1, 2, 3, 5, 6, 7, 8] k];
+        }
+      }
+    };
+  }
+}
+
+-- Whether a monster at `dist` from the hero comes for the hero.
+fn chases(g : Game, m : Monster, dist : Int) -> Bool {
+  if (dist <= 4) {
+    True
+  } else {
+    let rooms = roomsOf (floorOf g);
+    let hr = roomIndexAt rooms (getS g sX) (getS g sY) 0;
+    hr >= 0 && hr == roomIndexAt rooms (mX m) (mY m) 0
+  }
+}
+
+fn monsterAct(g : Game, i : Int) -> Game {
+  let m = nthMonster (monstersOf g) i;
+  if (mSleep m > 0) {
+    setMonster g i (MkMonster (mKind m) (mX m) (mY m) (mHp m) (mSleep m - 1))
+  } else {
+    let dx = getS g sX - mX m;
+    let dy = getS g sY - mY m;
+    let dist = max (abs dx) (abs dy);
+    if (dist <= 1) {
+      monsterHits g i
+    } else if (chases g m dist) {
+      tryDirs g i [encDir (sign dx) (sign dy), encDir (sign dx) 0, encDir 0 (sign dy)]
+    } else {
+      wander g i
+    }
+  }
+}
+
+fn actFrom(g : Game, i : Int) -> Game {
+  if (i >= length (monstersOf g) || getS g sStatus /= 0) {
+    g
+  } else {
+    actFrom (monsterAct g i) (i + 1)
+  }
+}
+
+fn monstersAct(g : Game) -> Game { actFrom g 0 }
+
+-- ---- hunger and the end of a turn ----
+
+fn tickHunger(g : Game) -> Game {
+  let f = getS g sFood;
+  if (f > 0) {
+    let g1 = putS g sFood (f - 1);
+    if (f == 101) {
+      say g1 "You are getting hungry."
+    } else if (f == 31) {
+      say g1 "You feel weak with hunger."
+    } else if (f == 1) {
+      say g1 "You are starving!"
+    } else {
+      g1
+    }
+  } else {
+    hurtHero g 1 (0 - 1) "Hunger gnaws at you."
+  }
+}
+
+-- One hit point every ten turns, unless the hero is starving.
+fn regen(g : Game) -> Game {
+  if (getS g sTurn % 10 == 0 && getS g sFood > 0 && getS g sHp < getS g sMaxHp) {
+    putS g sHp (getS g sHp + 1)
+  } else {
+    g
+  }
+}
+
+fn endTurn(g : Game) -> Game {
+  let g1 = tickHunger g;
+  let g2 = if (getS g1 sStatus == 0) { monstersAct g1 } else { g1 };
+  let g3 = putS g2 sTurn (getS g2 sTurn + 1);
+  explore (if (getS g3 sStatus == 0) { regen g3 } else { g3 })
+}
+
+-- ---- the actions ----
+
+-- Does one action of the player (nothing after the game is over).
+fn play(g : Game, a : Action) -> Game {
+  if (getS g sStatus /= 0) {
+    g
+  } else {
+    match a {
+      Walk dx dy => walk g dx dy;
+      Rest => endTurn g;
+      Grab => grab g;
+      Apply n => applyItem g n;
+      Toss n => toss g n;
+      Descend => descend g;
+    }
+  }
+}
+
+fn walk(g : Game, dx : Int, dy : Int) -> Game {
+  let nx = getS g sX + dx;
+  let ny = getS g sY + dy;
+  let mi = monsterIndexAt (monstersOf g) nx ny;
+  if (mi >= 0) {
+    endTurn (heroAttack g mi)
+  } else if (not (walkable (tileAt (floorOf g) nx ny))) {
+    say g "You bump into the rock."
+  } else {
+    stepOnto (putS (putS g sX nx) sY ny)
+  }
+}
+
+-- The hero has just stepped on a tile: the heart wins the game, anything else costs a turn.
+fn stepOnto(g : Game) -> Game {
+  let t = tileAt (floorOf g) (getS g sX) (getS g sY);
+  if (t == 4) {
+    explore (say (putS g sStatus 2) "You lift the Lantern Heart. Its light fills the vault.")
+  } else {
+    let pi = pickupIndexAt (pickupsOf g) (getS g sX) (getS g sY);
+    let g1 = if (pi >= 0) {
+      say g ("You see a " ++ itemName (pickupItem (nthPickup (pickupsOf g) pi)) ++ " here.")
+    } else {
+      g
+    };
+    endTurn (if (t == 3) { say g1 "Stairs lead down here." } else { g1 })
+  }
+}
+
+fn grab(g : Game) -> Game {
+  let pi = pickupIndexAt (pickupsOf g) (getS g sX) (getS g sY);
+  if (pi < 0) {
+    say g "There is nothing here to pick up."
+  } else if (length (packOf g) >= packLimit) {
+    say g "Your pack is full."
+  } else {
+    let item = pickupItem (nthPickup (pickupsOf g) pi);
+    let g1 = withPickups (withPack g (append (packOf g) [item])) (removeAt (pickupsOf g) pi);
+    endTurn (say g1 ("You pick up the " ++ itemName item ++ "."))
+  }
+}
+
+-- Uses the item in slot `n` of the pack (from 1).
+fn applyItem(g : Game, n : Int) -> Game {
+  let item = at (packOf g) (n - 1);
+  if (n < 1 || item < 0) {
+    say g ("You have no item " ++ showInt n ++ ".")
+  } else {
+    endTurn (useItem (withPack g (removeAt (packOf g) (n - 1))) item)
+  }
+}
+
+-- The effect of an item that has left the pack.
+fn useItem(g : Game, item : Int) -> Game {
+  if (item == 0) {
+    say (putS g sFood (min foodMax (getS g sFood + 150))) "You eat the bread loaf."
+  } else if (item == 1) {
+    say (putS g sHp (min (getS g sMaxHp) (getS g sHp + 12))) "You drink the tonic and feel better."
+  } else if (isWeapon item) {
+    equip g sWeapon item "wield"
+  } else if (isArmour item) {
+    equip g sArmour item "put on"
+  } else if (item == 6) {
+    say
+      (withExplored g (fill (length (tilesOf (floorOf g))) 1))
+      "The chart unrolls and shows the whole floor."
+  } else {
+    say (withMonsters g (sleepAll (monstersOf g))) "The hush bell rings; every monster on the floor falls asleep."
+  }
+}
+
+-- Equips an item; the one that was equipped goes back into the pack.
+fn equip(g : Game, slot : Int, item : Int, verb : String) -> Game {
+  let old = getS g slot;
+  let g1 = putS g slot item;
+  let g2 = if (old >= 0) { withPack g1 (append (packOf g1) [old]) } else { g1 };
+  say g2 ("You " ++ verb ++ " the " ++ itemName item ++ ".")
+}
+
+-- The monsters asleep for twelve turns.
+fn sleepAll(ms : List Monster) -> List Monster {
+  match ms {
+    Nil => Nil;
+    m :: rest => MkMonster (mKind m) (mX m) (mY m) (mHp m) 12 :: sleepAll rest;
+  }
+}
+
+-- Puts the item in slot `n` of the pack on the floor.
+fn toss(g : Game, n : Int) -> Game {
+  let item = at (packOf g) (n - 1);
+  if (n < 1 || item < 0) {
+    say g ("You have no item " ++ showInt n ++ ".")
+  } else {
+    let g1 = withPack g (removeAt (packOf g) (n - 1));
+    let g2 = withPickups g1 (MkPickup item (getS g1 sX) (getS g1 sY) :: pickupsOf g1);
+    endTurn (say g2 ("You drop the " ++ itemName item ++ "."))
+  }
+}
+
+fn descend(g : Game) -> Game {
+  if (tileAt (floorOf g) (getS g sX) (getS g sY) /= 3) {
+    say g "There are no stairs down here."
+  } else if (getS g sFloor >= getS g sFloors) {
+    say g "These stairs lead nowhere."
+  } else {
+    nextFloor g
+  }
+}
+
+-- Goes down to the next floor, generated from the seed of the game: the hero stands on its
+-- start, hunger counts one turn, the monsters do not move.
+fn nextFloor(g : Game) -> Game {
+  let n = getS g sFloor + 1;
+  let fl = generateFloor (getS g sSeed) n (n >= getS g sFloors);
+  match populate fl n (getS g sMonstersOn == 1) {
+    (ms, ps) => {
+      let g1 = putS (putS (putS g sFloor n) sX (startXOf fl)) sY (startYOf fl);
+      let g2 = MkGame (slotsOf g1) (packOf g1) fl (fill (length (tilesOf fl)) 0) ms ps (logOf g1);
+      let g3 = tickHunger (say g2 ("You descend to floor " ++ showInt n ++ "."));
+      explore (putS g3 sTurn (getS g3 sTurn + 1))
+    };
+  }
+}
+
+tests {
+  fn plainRoom() -> List String { ["#######", "#@....#", "#.....#", "#######"] }
+
+  fn rests(g : Game, n : Int) -> Game {
+    if (n <= 0) { g } else { rests (play g Rest) (n - 1) }
+  }
+
+  fn lastMessage(g : Game) -> String {
+    match logOf g {
+      Nil => "";
+      m :: _ => m;
+    }
+  }
+
+  -- The hero attacks to the right until nothing is left or `n` turns have passed.
+  fn fight(g : Game, n : Int) -> Game {
+    if (n <= 0 || length (monstersOf g) == 0) { g } else { fight (play g (Walk 1 0)) (n - 1) }
+  }
+
+  fn strong(g : Game) -> Game { putS (putS g sHp 200) sMaxHp 200 }
+
+  fn sumX(ms : List Monster) -> Int {
+    match ms {
+      Nil => 0;
+      m :: rest => mX m * 31 + mY m + sumX rest;
+    }
+  }
+
+  fn fingerprint(g : Game) -> Int {
+    getS g sRng * 7 + getS g sHp * 3 + sumX (monstersOf g) + getS g sX + getS g sY * 50
+  }
+
+  -- Whether each monster stands alone on a walkable tile.
+  fn monstersSound(g : Game, ms : List Monster, i : Int) -> Bool {
+    match ms {
+      Nil => True;
+      m :: rest => walkable (tileAt (floorOf g) (mX m) (mY m))
+        && monsterIndexAt (monstersOf g) (mX m) (mY m) == i
+        && monstersSound g rest (i + 1);
+    }
+  }
+
+  fn kindsBelow(ms : List Monster, limit : Int) -> Bool {
+    match ms {
+      Nil => True;
+      m :: rest => mKind m < limit && kindsBelow rest limit;
+    }
+  }
+
+  test "the hero walks in eight directions and bumps into rock" do {
+    let g0 = gameFromText plainRoom 1 2 False;
+    assertEqInt (getS g0 sX) 1;
+    assertEqInt (sum (exploredOf g0)) 28;
+    let g1 = play g0 (Walk 1 0);
+    assertEqInt (getS g1 sX) 2;
+    assertEqInt (getS g1 sTurn) 1;
+    let g2 = play g1 (Walk 1 1);
+    assertEqInt (getS g2 sX) 3;
+    assertEqInt (getS g2 sY) 2;
+    let g3 = play g2 (Walk 0 1);
+    assertEqInt (getS g3 sY) 2;
+    assertEqInt (getS g3 sTurn) 2;
+    assert (lastMessage g3 == "You bump into the rock.") "message"
+  }
+
+  test "waiting is a turn" do {
+    let g1 = play (gameFromText plainRoom 1 2 False) Rest;
+    assertEqInt (getS g1 sTurn) 1;
+    assertEqInt (getS g1 sFood) 299
+  }
+
+  test "combat arithmetic" do {
+    let g0 = gameFromText plainRoom 1 2 False;
+    assertEqInt (damageOf 5 2 1) 4;
+    assertEqInt (damageOf 1 5 0) 1;
+    assertEqInt (damageOf 3 0 (0 - 1)) 2;
+    assertEqInt (heroAtk g0) 3;
+    assertEqInt (heroDef g0) 0;
+    assertEqInt (heroAtk (putS g0 sWeapon 3)) 7;
+    assertEqInt (heroDef (putS g0 sArmour 5)) 3;
+    assertEqInt (heroDef (putS g0 sLevel 3)) 1;
+    assertEqInt (heroAtk (putS g0 sLevel 3)) 5
+  }
+
+  test "the hero kills a monster, gains experience and the monster is gone" do {
+    let g0 = strong (gameFromText ["#######", "#@s...#", "#.....#", "#######"] 5 2 True);
+    assertEqInt (length (monstersOf g0)) 1;
+    let g1 = fight g0 40;
+    assertEqInt (length (monstersOf g1)) 0;
+    assertEqInt (getS g1 sKills) 1;
+    assertEqInt (getS g1 sXp) 3;
+    assert (getS g1 sHp > 0) "alive"
+  }
+
+  test "experience raises the level" do {
+    let g0 = gameFromText plainRoom 1 2 False;
+    let g1 = gainXp g0 25;
+    assertEqInt (getS g1 sLevel) 2;
+    assertEqInt (getS g1 sXp) 15;
+    assertEqInt (getS g1 sMaxHp) 24;
+    assertEqInt (getS g1 sHp) 24;
+    let g2 = gainXp g0 100;
+    assertEqInt (getS g2 sLevel) 5;
+    assertEqInt (getS g2 sXp) 0;
+    assertEqInt (getS g2 sMaxHp) 36
+  }
+
+  test "a monster that is awake walks toward the hero and then attacks" do {
+    let g0 = gameFromText ["#########", "#@...s..#", "#########"] 3 2 True;
+    assertEqInt (length (monstersOf g0)) 1;
+    let g1 = rests g0 1;
+    assertEqInt (mX (nthMonster (monstersOf g1) 0)) 4;
+    let g3 = rests g0 3;
+    assertEqInt (mX (nthMonster (monstersOf g3) 0)) 2
+  }
+
+  test "a dangerous monster can kill the hero" do {
+    let g1 = rests (putS (gameFromText ["#####", "#@w.#", "#####"] 4 2 True) sHp 1) 40;
+    assertEqInt (status g1) 1;
+    assertEqInt (getS g1 sKiller) 4;
+    assertEqInt (getS g1 sHp) 0;
+    assert (lastMessage g1 == "You die.") "message"
+  }
+
+  test "hunger takes satiety and then hit points" do {
+    let g0 = gameFromText ["#####", "#@..#", "#####"] 1 2 False;
+    assert (lastMessage (rests g0 200) == "You are getting hungry.") "hungry";
+    assert (lastMessage (rests g0 270) == "You feel weak with hunger.") "weak";
+    let g300 = rests g0 300;
+    assertEqInt (getS g300 sFood) 0;
+    assertEqInt (getS g300 sHp) 20;
+    assert (lastMessage g300 == "You are starving!") "starving";
+    let g310 = rests g0 310;
+    assertEqInt (getS g310 sHp) 10;
+    assertEqInt (status g310) 0
+  }
+
+  test "the hero starves to death after 320 turns" do {
+    let g = rests (gameFromText ["#####", "#@..#", "#####"] 1 2 False) 400;
+    assertEqInt (status g) 1;
+    assertEqInt (getS g sTurn) 320;
+    assertEqInt (getS g sKiller) (0 - 1);
+    assertEqInt (getS g sHp) 0
+  }
+
+  test "wounds heal slowly while the hero is fed" do {
+    let g0 = putS (gameFromText plainRoom 1 2 False) sHp 10;
+    assertEqInt (getS (rests g0 9) sHp) 10;
+    assertEqInt (getS (rests g0 10) sHp) 11;
+    assertEqInt (getS (rests g0 25) sHp) 12
+  }
+
+  test "bread feeds and the tonic heals" do {
+    let g0 = withPack (putS (gameFromText plainRoom 1 2 False) sFood 100) [0];
+    let g1 = play g0 (Apply 1);
+    assertEqInt (getS g1 sFood) 249;
+    assertEqInt (length (packOf g1)) 0;
+    let g2 = play (withPack (putS g0 sFood 200) [0]) (Apply 1);
+    assertEqInt (getS g2 sFood) 299;
+    let g3 = play (withPack (putS g0 sHp 5) [1]) (Apply 1);
+    assertEqInt (getS g3 sHp) 17;
+    let g4 = play (withPack g0 [1]) (Apply 1);
+    assertEqInt (getS g4 sHp) 20
+  }
+
+  test "a missing item is not used and costs no turn" do {
+    let g1 = play (gameFromText plainRoom 1 2 False) (Apply 3);
+    assertEqInt (getS g1 sTurn) 0;
+    assert (lastMessage g1 == "You have no item 3.") "message";
+    let g2 = play (gameFromText plainRoom 1 2 False) (Toss 0);
+    assertEqInt (getS g2 sTurn) 0
+  }
+
+  test "weapons and armour change attack and defense, and swap with the old one" do {
+    let g0 = withPack (gameFromText plainRoom 1 2 False) [2, 3, 4];
+    let g1 = play g0 (Apply 1);
+    assertEqInt (heroAtk g1) 5;
+    assertEqInt (length (packOf g1)) 2;
+    let g2 = play g1 (Apply 1);
+    assertEqInt (heroAtk g2) 7;
+    assertEqInt (getS g2 sWeapon) 3;
+    assertEqInt (sum (packOf g2)) 6;
+    let g3 = play g2 (Apply 1);
+    assertEqInt (heroDef g3) 1;
+    assertEqInt (getS g3 sArmour) 4
+  }
+
+  test "the chart shows the whole floor" do {
+    let g0 = withPack (newGame 4 3 False) [6];
+    assert (sum (exploredOf g0) < 945) "not all seen at first";
+    let g1 = play g0 (Apply 1);
+    assertEqInt (sum (exploredOf g1)) 945;
+    assertEqInt (length (packOf g1)) 0
+  }
+
+  test "the hush bell puts every monster to sleep for a while" do {
+    let g0 = withPack (gameFromText ["###########", "#@......s.#", "###########"] 2 2 True) [7];
+    let g1 = play g0 (Apply 1);
+    assertEqInt (mSleep (nthMonster (monstersOf g1) 0)) 11;
+    assertEqInt (mX (nthMonster (monstersOf g1) 0)) 8;
+    let g2 = rests g1 11;
+    assertEqInt (mSleep (nthMonster (monstersOf g2) 0)) 0;
+    assertEqInt (mX (nthMonster (monstersOf g2) 0)) 8;
+    let g3 = rests g2 1;
+    assertEqInt (mX (nthMonster (monstersOf g3) 0)) 7
+  }
+
+  test "items are picked up, carried within a limit and dropped" do {
+    let g0 = gameFromText ["#######", "#@%...#", "#######"] 1 2 False;
+    assertEqInt (length (pickupsOf g0)) 1;
+    let g1 = play g0 (Walk 1 0);
+    assert (lastMessage g1 == "You see a bread loaf here.") "see";
+    let g2 = play g1 Grab;
+    assertEqInt (length (packOf g2)) 1;
+    assertEqInt (length (pickupsOf g2)) 0;
+    assert (lastMessage g2 == "You pick up the bread loaf.") "pick";
+    let g3 = play g2 (Toss 1);
+    assertEqInt (length (packOf g3)) 0;
+    assertEqInt (length (pickupsOf g3)) 1;
+    let g4 = play g3 Grab;
+    assertEqInt (length (packOf g4)) 1;
+    let g5 = play (withPack g1 [0, 0, 0, 0, 0, 0, 0, 0]) Grab;
+    assertEqInt (length (packOf g5)) 8;
+    assertEqInt (length (pickupsOf g5)) 1;
+    assert (lastMessage g5 == "Your pack is full.") "full";
+    let g6 = play g0 Grab;
+    assert (lastMessage g6 == "There is nothing here to pick up.") "nothing"
+  }
+
+  test "the stairs lead to a generated floor" do {
+    let g0 = gameFromText ["#####", "#@>.#", "#####"] 6 2 False;
+    let g1 = play g0 Descend;
+    assertEqInt (getS g1 sFloor) 1;
+    assert (lastMessage g1 == "There are no stairs down here.") "no stairs";
+    let g2 = play g1 (Walk 1 0);
+    assert (lastMessage g2 == "Stairs lead down here.") "stairs";
+    let g3 = play g2 Descend;
+    assertEqInt (getS g3 sFloor) 2;
+    assertEqInt (getS g3 sTurn) 2;
+    assert (allConnected (floorOf g3)) "connected";
+    assertEqInt (tileAt (floorOf g3) (exitXOf (floorOf g3)) (exitYOf (floorOf g3))) 4;
+    assertEqInt (getS g3 sX) (startXOf (floorOf g3));
+    let g4 = play g3 Descend;
+    assert (lastMessage g4 == "There are no stairs down here.") "second floor"
+  }
+
+  test "the stairs of the last floor lead nowhere" do {
+    let g1 = play (play (gameFromText ["#####", "#@>.#", "#####"] 6 1 False) (Walk 1 0)) Descend;
+    assertEqInt (getS g1 sFloor) 1;
+    assert (lastMessage g1 == "These stairs lead nowhere.") "message"
+  }
+
+  test "taking the Lantern Heart wins" do {
+    let g0 = gameFromText ["#####", "#@.*#", "#####"] 1 1 False;
+    let g2 = play (play g0 (Walk 1 0)) (Walk 1 0);
+    assertEqInt (status g2) 2;
+    let g3 = play g2 (Walk 1 0);
+    assertEqInt (getS g3 sTurn) (getS g2 sTurn);
+    assertEqInt (getS g3 sX) 3
+  }
+
+  test "a new game is filled with monsters and items from its seed" do {
+    let g = newGame 9 5 True;
+    let n = length (monstersOf g);
+    assert (n >= 1 && n <= 3) "monsters";
+    assertEqInt (length (pickupsOf g)) 5;
+    assert (kindsBelow (monstersOf g) 2) "kinds of the first floor";
+    assert (monstersSound g (monstersOf g) 0) "monsters stand on floor";
+    assertEqInt (monsterIndexAt (monstersOf g) (getS g sX) (getS g sY)) (0 - 1);
+    assertEqInt (getS g sFloor) 1;
+    assertEqInt (length (packOf g)) 1;
+    assertEqInt (length (monstersOf (newGame 9 5 False))) 0
+  }
+
+  test "the same seed and the same actions give the same game" do {
+    let a = rests (strong (newGame 77 5 True)) 80;
+    let b = rests (strong (newGame 77 5 True)) 80;
+    assertEqInt (fingerprint a) (fingerprint b);
+    assertEqInt (length (monstersOf a)) (length (monstersOf b));
+    assertEqInt (getS a sTurn) 80
+  }
+
+  test "wandering monsters stay on floor tiles and apart" do {
+    let g = rests (strong (newGame 5 3 True)) 60;
+    assert (monstersSound g (monstersOf g) 0) "sound";
+    assertEqInt (status g) 0
+  }
+}
