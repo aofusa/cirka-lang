@@ -1,6 +1,6 @@
 # BUG-0195: Cirka の静的なライブラリを Rust のプログラムにリンクすると、ランタイムの記号が std とぶつかる
 
-- 状態: in-progress
+- 状態: done
 - 重大度: minor
 - 発見箇所: FEAT-1041 の `examples/ffi/rust_to_cirka` (2026-12-25 の bless の実行 51728057442)
 - 関連: FEAT-1040, FEAT-1041, BUG-0154
@@ -70,3 +70,7 @@ C のホストと同じく、Rust のホストも静的なアーカイブをリ�
   ぶつからない)、ELF の拡張した節の数 (`e_shnum` が 0) を読む、`CIRKA_NM` と `kept_global_symbols` の説明。
   残す: `staticlib` のホストは `leak` の場合を動かさない (ランタイムの内部の記号が局所なので、わざと残す手段がない)。debug のランタイムの
   リークの報告そのものは `obj` の版が同じランタイムのコードで確かめ、`staticlib` の版はリーク 0 を確かめる。
+- 2026-12-25 CI (1ccf21a4): 実行 51779336472 (lint・unit・misc) 成功。`staticlib_keeps_only_the_api_and_the_exports_global` (両方の
+  ランタイム)・`library_host_threads_run_exports`・`native::tests::staticlib_is_one_object_with_the_api_global`・FFI の例 (6/0/0。
+  `rust_to_cirka` は共有オブジェクトで動かしたあと、それを消して静的なアーカイブで動かす)。FFI の呼び出しの費用は、同じ型のランナーでの
+  ほかの実行と同じ (C → Cirka は C → C の 4.6 倍、ポインタを渡す呼び出しで 6.4 倍)。feat/phase2bc に統合した (01605632)。

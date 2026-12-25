@@ -59,3 +59,4 @@ cc main.c libm_user.a -lm -lpthread -Wl,-Map,out.map
   取られない (アーカイブは数学関数を大域に持たない)。`tests/driver.rs` の `staticlib_keeps_only_the_api_and_the_exports_global` が、
   `floor` を呼ぶプログラムの `staticlib` で `floor` が未定義 (`U`) で、大域の `floor` の定義がないことを確かめる。
   `--emit=obj` は残る (利用者がランタイムのアーカイブをリンクするので、`-lm` を前に置く回避のまま)。状態は主セッションが決める。
+- 2026-12-25 状態は todo のまま: `staticlib` は BUG-0195 で直ったが、`--emit=obj` (利用者がランタイムのアーカイブをリンクする) が残る。
