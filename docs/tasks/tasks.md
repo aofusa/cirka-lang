@@ -182,6 +182,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1040](features/FEAT-1040-library-outputs-and-pic-runtime.md) | ライブラリの出力 (`--emit=obj\|staticlib\|cdylib`)・PIC のランタイム・ランタイムの初期化と終了の C API | in-progress | P1 | 0047, 1026 |
 | [FEAT-1041](features/FEAT-1041-bidirectional-ffi-examples.md) | 双方向 FFI のサンプル (`examples/ffi/`) と自動テスト、C との呼び出しの費用の計測 | todo | P1 | 1040, 0313 |
 | [FEAT-1042](features/FEAT-1042-llvm-ir-identity-gate.md) | LLVM IR の同一性のゲート (実行ファイルの IR のハッシュを出す `ir_hashes`) | in-progress | P1 | 1040 |
+| [FEAT-1043](features/FEAT-1043-windows-io-layer.md) | Windows の I/O 層 (ソケット・イベントループ・プロセス・シグナル) | todo | P2 | 0054 |
 
 
 ## aCHC
