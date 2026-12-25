@@ -222,8 +222,18 @@ fn check_cases_dir(project: &Project) -> Result<(), String> {
         };
         if !CASE_FILES.contains(&ext) {
             problems.push(format!("{file}: unknown extension `.{ext}`"));
-        } else if !names.iter().any(|n| n == base) {
+            continue;
+        }
+        if !names.iter().any(|n| n == base) {
             problems.push(format!("{file}: there is no {base}.args"));
+        }
+        // `.setup` and `.files` are directories, the others plain files.
+        let path = e.path();
+        let want_dir = matches!(ext, "setup" | "files");
+        if want_dir && !path.is_dir() {
+            problems.push(format!("{file}: must be a directory"));
+        } else if !want_dir && !path.is_file() {
+            problems.push(format!("{file}: must be a file"));
         }
     }
     problems.sort();
@@ -243,6 +253,8 @@ fn check_cases_dir(project: &Project) -> Result<(), String> {
 struct Options {
     timeout: u64,
     memcheck: bool,
+    /// `signal: ok`: the program may end by a signal (exit code 128 + N).
+    signal_ok: bool,
 }
 
 impl Default for Options {
@@ -250,12 +262,13 @@ impl Default for Options {
         Options {
             timeout: DEFAULT_TIMEOUT_SECS,
             memcheck: true,
+            signal_ok: false,
         }
     }
 }
 
-/// `key: value` lines: `timeout: <seconds>` and `memcheck: skip`. Blank
-/// lines and lines that start with `#` are ignored.
+/// `key: value` lines: `timeout: <seconds>`, `memcheck: skip` and
+/// `signal: ok`. Blank lines and lines that start with `#` are ignored.
 fn parse_opts(text: &str) -> Result<Options, String> {
     let mut o = Options::default();
     for line in text.lines() {
@@ -282,7 +295,18 @@ fn parse_opts(text: &str) -> Result<Options, String> {
                     return Err(format!("memcheck: `{v}` (only `skip` is known)"));
                 }
             }
-            other => return Err(format!("unknown option `{other}` (timeout, memcheck)")),
+            "signal" => {
+                if v == "ok" {
+                    o.signal_ok = true;
+                } else {
+                    return Err(format!("signal: `{v}` (only `ok` is known)"));
+                }
+            }
+            other => {
+                return Err(format!(
+                    "unknown option `{other}` (timeout, memcheck, signal)"
+                ));
+            }
         }
     }
     Ok(o)
@@ -316,13 +340,48 @@ fn parse_environ(text: &str) -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
-/// The absolute paths that the files of a case name by `${PROJECT}`,
-/// `${REPO}` and `${WORK}`.
+/// The paths and names that the files of a case write as `${PROJECT}`,
+/// `${REPO}`, `${WORK}`, `${RUNTIME_DIR}` and `${CLANG}`.
 #[derive(Clone, Debug)]
 struct Paths {
     project: String,
     repo: String,
     work: String,
+    /// The directory with `libcirka_rt.a` (release) and
+    /// `debug/libcirka_rt.a`, as `CIRKA_RUNTIME_DIR` names it.
+    runtime_dir: String,
+    /// The `clang` of the builds (`CIRKA_CLANG`, else `clang`).
+    clang: String,
+}
+
+/// The directory of the runtime libraries that programs link against, in
+/// the layout of `CIRKA_RUNTIME_DIR`: that variable's directory, else a
+/// directory of copies of the libraries that `cirka` finds by itself (the
+/// release one at the top, the debug one in `debug/`).
+fn runtime_dir() -> Result<PathBuf, String> {
+    static DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let cfg = cirka_driver::Config::from_env();
+        if let Some(d) = &cfg.runtime_dir {
+            return std::fs::canonicalize(d)
+                .map_err(|e| format!("cannot resolve CIRKA_RUNTIME_DIR {}: {e}", d.display()));
+        }
+        use cirka_driver::native::{RuntimeKind, find_runtime};
+        let release = find_runtime(&cfg, RuntimeKind::Release)?;
+        let debug = find_runtime(&cfg, RuntimeKind::Debug)?;
+        let dir = reset_dir(&work_dir("apps-runtime", "rt"))?;
+        std::fs::create_dir_all(dir.join("debug"))
+            .map_err(|e| format!("cannot create {}: {e}", dir.join("debug").display()))?;
+        for (from, to) in [
+            (release, dir.join("libcirka_rt.a")),
+            (debug, dir.join("debug/libcirka_rt.a")),
+        ] {
+            std::fs::copy(&from, &to)
+                .map_err(|e| format!("cannot copy {} to {}: {e}", from.display(), to.display()))?;
+        }
+        Ok(dir)
+    })
+    .clone()
 }
 
 impl Paths {
@@ -336,6 +395,8 @@ impl Paths {
             project: canon(&project.dir)?,
             repo: canon(&repo_root())?,
             work: canon(work)?,
+            runtime_dir: canon(&runtime_dir()?)?,
+            clang: cirka_driver::Config::from_env().clang,
         })
     }
 
@@ -344,25 +405,65 @@ impl Paths {
         s.replace("${PROJECT}", &self.project)
             .replace("${REPO}", &self.repo)
             .replace("${WORK}", &self.work)
+            .replace("${RUNTIME_DIR}", &self.runtime_dir)
+            .replace("${CLANG}", &self.clang)
     }
 
-    /// The paths of a run's output, as placeholders (the longest path
-    /// first, so that the work directory under the repository is `${WORK}`).
+    /// The paths of a run's output, as placeholders. Only a whole path
+    /// counts (see [`replace_path`]); the longest goes first, so that the
+    /// work directory under the repository is `${WORK}`. A `clang` that is
+    /// not a path (the name `clang`) is not put back: it would replace the
+    /// word wherever it is.
     fn collapse(&self, s: &str) -> String {
-        let mut pairs = [
+        let mut pairs = vec![
             (&self.work, "${WORK}"),
             (&self.project, "${PROJECT}"),
             (&self.repo, "${REPO}"),
+            (&self.runtime_dir, "${RUNTIME_DIR}"),
         ];
+        if self.clang.starts_with('/') {
+            pairs.push((&self.clang, "${CLANG}"));
+        }
         pairs.sort_by_key(|(p, _)| std::cmp::Reverse(p.len()));
         let mut out = s.to_string();
         for (path, placeholder) in pairs {
             if !path.is_empty() {
-                out = out.replace(path.as_str(), placeholder);
+                out = replace_path(&out, path, placeholder);
             }
         }
         out
     }
+}
+
+/// Whether `c` can be part of a file name.
+fn is_name_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '+' | '@')
+}
+
+/// `text` with each occurrence of the path `path` replaced by `with`, where
+/// the path is whole: not the end of a longer name before it (`/y/work`
+/// holds `/work`), and not the start of one after it (`/workspace` holds
+/// `/work`). A `.` ends a path unless a name character follows it.
+fn replace_path(text: &str, path: &str, with: &str) -> String {
+    let mut out = String::new();
+    let mut last = 0;
+    for (i, m) in text.match_indices(path) {
+        let end = i + m.len();
+        let before_ok = !text[..i].chars().next_back().is_some_and(is_name_char);
+        let mut after = text[end..].chars();
+        let after_ok = match after.next() {
+            None => true,
+            Some('.') => !after.next().is_some_and(is_name_char),
+            Some(c) => !is_name_char(c),
+        };
+        if before_ok && after_ok {
+            out.push_str(&text[last..i]);
+            out.push_str(with);
+            last = end;
+        }
+    }
+    out.push_str(&text[last..]);
+    out
 }
 
 /// What a case runs with.
@@ -525,10 +626,6 @@ fn prepare(cmd: &mut Command, spec: &CaseSpec, work: &Path) {
         .env("LANG", "C.UTF-8")
         .env("TERM", "dumb")
         .env("CIRKA_LEAK_CHECK", "1");
-    // valgrind of a private installation finds its files through this.
-    if let Some(lib) = std::env::var_os("VALGRIND_LIB") {
-        cmd.env("VALGRIND_LIB", lib);
-    }
     for (k, v) in &spec.environ {
         cmd.env(k, v);
     }
@@ -545,9 +642,44 @@ fn run_limited(cmd: Command, stdin: Option<&[u8]>, secs: u64) -> Result<RunOutpu
 }
 
 /// The leak report of the debug runtime on standard error: the line
-/// `cirka: N objects leaked`. Whatever `.stderr` says, it fails the case.
+/// `cirka: N objects leaked`, or `cirka: leak check skipped: N threads
+/// still running` (no check was made, so nothing is known). Whatever
+/// `.stderr` says, either fails the case.
 fn leak_report(stderr: &str) -> Option<&str> {
-    stderr.lines().find(|l| l.contains("objects leaked"))
+    stderr
+        .lines()
+        .find(|l| l.contains("objects leaked") || l.contains("leak check skipped"))
+}
+
+/// The errors that valgrind reported (`==PID== ...` lines of `-q` output),
+/// whatever the exit code is: a program that valgrind watched die of a
+/// signal (a bad access) exits by that signal, not with its error code.
+fn valgrind_report(r: &RunOutput) -> Option<String> {
+    let lines: Vec<&str> = r
+        .stderr
+        .lines()
+        .filter(|l| {
+            l.strip_prefix("==")
+                .and_then(|rest| rest.split_once("=="))
+                .is_some_and(|(pid, text)| {
+                    !pid.is_empty()
+                        && pid.chars().all(|c| c.is_ascii_digit())
+                        // A warning (an unknown system call, say) is no error.
+                        && !text.trim_start().starts_with("Warning:")
+                })
+        })
+        .collect();
+    if !lines.is_empty() {
+        return Some(lines.join("\n"));
+    }
+    valgrind_errors(r).map(str::to_string)
+}
+
+/// A program that ended by a signal (a crash: a stack overflow, a bad
+/// access) has an exit code of 128 + the signal. That is a failure, and
+/// never blessed, unless the case says `signal: ok`.
+fn signal_death(code: i32) -> bool {
+    code >= 128
 }
 
 /// Compares the bytes of an expected file; in bless mode writes them.
@@ -656,9 +788,16 @@ fn check_case(project: &Project, builds: &Builds, name: &str, bless: bool) -> Ca
     };
     if leak_report(&out.stderr).is_some() {
         return Err(fail(format!(
-            "the debug runtime reports a leak (never blessed; a program that ends with `exit` has no \
-             leak check):\n{}",
+            "the debug runtime reports a leak, or no leak check (never blessed; `exit` and panics \
+             check too: free everything before them):\n{}",
             out.stderr
+        )));
+    }
+    if signal_death(out.code) && !spec.options.signal_ok {
+        return Err(fail(format!(
+            "the program ended with {}: by a signal (a crash), which is never blessed (`signal: ok` \
+             in <case>.opts allows it):\n{}",
+            out.code, out.stderr
         )));
     }
     let file = |ext: &str| cases.join(format!("{name}.{ext}"));
@@ -712,9 +851,13 @@ fn check_case(project: &Project, builds: &Builds, name: &str, bless: bool) -> Ca
     let mut cmd = valgrind_command(&release);
     prepare(&mut cmd, &spec, &work);
     cmd.env("CIRKA_ALLOC", "system");
+    // valgrind of a private installation finds its files through this.
+    if let Some(lib) = std::env::var_os("VALGRIND_LIB") {
+        cmd.env("VALGRIND_LIB", lib);
+    }
     let secs = spec.options.timeout * MEMCHECK_FACTOR;
     let r = run_limited(cmd, spec.stdin.as_deref(), secs)?;
-    if let Some(report) = valgrind_errors(&r) {
+    if let Some(report) = valgrind_report(&r) {
         return Err(fail(format!(
             "valgrind (release runtime, CIRKA_ALLOC=system) reported errors:\n{report}"
         )));
@@ -836,30 +979,51 @@ fn check_build(project: &Project, builds: &Builds) -> Result<(), String> {
 // fmt, lint, test
 // ---------------------------------------------------------------------
 
-/// `cirka fmt --check` on `src/` (in bless mode `cirka fmt`, which
-/// writes the files). The files are found from `src/`, and each file reads
-/// its package (the nearest `cirka.toml`, its dependencies by path)
-/// itself, so a package with a path dependency needs nothing else.
+/// `cirka fmt --check` on `src/`, and on `lib/` when the project has one
+/// (the selfhost's own library, ADR-294: sources that only the selfhost
+/// reads, so that `cirka lint` does not check them; in bless mode `cirka
+/// fmt`, which writes the files). The files are found from the directory,
+/// and each file reads its package (the nearest `cirka.toml`, its
+/// dependencies by path) itself, so a package with a path dependency needs
+/// nothing else.
 fn check_fmt(project: &Project, bless: bool) -> Result<(), String> {
-    let (_, cirka) = cirka_integration::cli_bins();
     let src = project.src();
     if !src.is_dir() {
         return Err(format!("{} has no src/", project.label));
     }
+    let mut problems = Vec::new();
+    for dir in [src, project.dir.join("lib")] {
+        if dir.is_dir()
+            && let Err(e) = fmt_dir(project, &dir, bless)
+        {
+            problems.push(e);
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+/// `cirka fmt [--check]` on one directory of the project.
+fn fmt_dir(project: &Project, dir: &Path, bless: bool) -> Result<(), String> {
+    let (_, cirka) = cirka_integration::cli_bins();
     let mut cmd = Command::new(cirka);
     cmd.current_dir(repo_root()).arg("fmt");
     if !bless {
         cmd.arg("--check");
     }
-    cmd.arg(src.as_path());
+    cmd.arg(dir);
     let r = run_tool(cmd, "cirka fmt")?;
     if r.code == 0 {
         return Ok(());
     }
     let mut msg = format!(
-        "cirka fmt{} {} exited with {}:\n{}{}",
+        "cirka fmt{} {}/{} exited with {}:\n{}{}",
         if bless { "" } else { " --check" },
         project.label,
+        dir.file_name().unwrap_or_default().to_string_lossy(),
         r.code,
         r.stdout,
         r.stderr
@@ -1112,6 +1276,8 @@ fn apps_harness_units() {
         project: "/r/apps/x".into(),
         repo: "/r".into(),
         work: "/r/_build/w".into(),
+        runtime_dir: "/r/target/rt".into(),
+        clang: "/usr/bin/clang".into(),
     };
     assert_eq!(
         paths.expand("${WORK}/a:${PROJECT}/b:${REPO}/c"),
@@ -1121,6 +1287,30 @@ fn apps_harness_units() {
         paths.collapse("/r/_build/w/a /r/apps/x/b /r/c"),
         "${WORK}/a ${PROJECT}/b ${REPO}/c"
     );
+    assert_eq!(
+        paths.expand("${RUNTIME_DIR}/debug:${CLANG}"),
+        "/r/target/rt/debug:/usr/bin/clang"
+    );
+    assert_eq!(
+        paths.collapse("/r/target/rt/debug /usr/bin/clang -c"),
+        "${RUNTIME_DIR}/debug ${CLANG} -c"
+    );
+    // Only whole paths: not a longer name, not the end of one, and the
+    // end of a sentence is the end of a path.
+    assert_eq!(
+        paths.collapse("/rx /y/r /r. /r/a /r.txt (/r) a=/r,"),
+        "/rx /y/r ${REPO}. ${REPO}/a /r.txt (${REPO}) a=${REPO},"
+    );
+    assert_eq!(
+        paths.collapse("/r/_build/w2 /r/_build/w"),
+        "${REPO}/_build/w2 ${WORK}"
+    );
+    // A `clang` that is no path is not put back.
+    let bare = Paths {
+        clang: "clang".into(),
+        ..paths.clone()
+    };
+    assert_eq!(bare.collapse("clang /r"), "clang ${REPO}");
 
     assert_eq!(
         leak_report("hello\ncirka: 3 objects leaked\n"),
@@ -1131,6 +1321,35 @@ fn apps_harness_units() {
         None
     );
     assert_eq!(leak_report(""), None);
+    assert_eq!(
+        leak_report("cirka: leak check skipped: 2 threads still running\n"),
+        Some("cirka: leak check skipped: 2 threads still running")
+    );
+
+    let vg = |stderr: &str, code: i32| RunOutput {
+        stdout: String::new(),
+        stderr: stderr.to_string(),
+        code,
+    };
+    // An error counts whatever the exit code is (a signal death too).
+    let err = "==123== Invalid read of size 8\n==123==    at 0x1: f\n";
+    assert!(
+        valgrind_report(&vg(err, 139))
+            .unwrap()
+            .contains("Invalid read")
+    );
+    assert!(valgrind_report(&vg(err, 0)).is_some());
+    assert_eq!(
+        valgrind_report(&vg("==123== Warning: unknown call\n", 0)),
+        None
+    );
+    assert_eq!(valgrind_report(&vg("a == b\n", 0)), None);
+    assert_eq!(valgrind_report(&vg("", 0)), None);
+    assert_eq!(valgrind_report(&vg("x\n", 97)), None);
+    assert!(signal_death(139) && signal_death(128) && !signal_death(127) && !signal_death(0));
+    let o = parse_opts("signal: ok\n").unwrap();
+    assert!(o.signal_ok && o.memcheck);
+    assert!(parse_opts("signal: yes").is_err());
 
     let ok = "{\"type\":\"diagnostic\",\"message\":\"x\"}\n{\"type\":\"summary\",\"errors\":0,\"warnings\":12}\n";
     assert_eq!(lint_summary(ok), Some((0, 12)));
@@ -1204,6 +1423,16 @@ fn apps_harness_selftest() {
     cirka_driver::native::ensure_runtime_built().unwrap();
     let _ = cirka_integration::cli_bins();
     let mut problems: Vec<String> = Vec::new();
+
+    // A bless run formats the sources of the fixtures that are meant to be
+    // formatted (not `bad_format`); the checks below then read them.
+    if bless() {
+        for n in ["ok", "bad_lint", "bad_stdout", "leak"] {
+            if let Err(e) = check_fmt(&fixture(n), true) {
+                problems.push(format!("{n}: cannot format: {e}"));
+            }
+        }
+    }
 
     // ok: every check passes, every case passes.
     let ok = fixture("ok");
@@ -1325,8 +1554,13 @@ fn apps_harness_machinery() {
     if !on_linux("apps_harness_machinery") {
         return;
     }
+    cirka_driver::native::ensure_runtime_built().unwrap();
     let root = reset_dir(&work_dir("apps-selftest", "machinery")).unwrap();
     let dir = root.join("proj");
+    // An app has `src/Main.cirka` (only an app has cases); the scripts run
+    // in its place and nothing reads it.
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/Main.cirka"), "").unwrap();
     let write = |rel: &str, text: &str| {
         let p = dir.join("tests/cases").join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -1347,14 +1581,17 @@ fn apps_harness_machinery() {
         "cat\nprintf '%s\\n' \"$@\"\nprintf '%s\\n' \"$FOO\" >&2\ncat seed.txt\npwd > out.txt\n\
          printf '%s\\n' \"$HOME\" \"$TERM\" \"$LANG\" \"$CIRKA_LEAK_CHECK\" \"${USER:-unset}\"\nexit 3\n",
     );
-    write("echo.args", "one\n${WORK}/two\n");
+    write(
+        "echo.args",
+        "one\n${WORK}/two\n${RUNTIME_DIR}/libcirka_rt.a\n",
+    );
     write("echo.stdin", "in\n");
     write("echo.environ", "FOO=${PROJECT}/foo\n");
     write("echo.setup/seed.txt", "seed\n");
     write("echo.files/out.txt", "${WORK}\n");
     write("echo.exitcode", "3\n");
     write("echo.opts", "memcheck: skip\n");
-    let stdout = "in\none\n${WORK}/two\nseed\n${WORK}\ndumb\nC.UTF-8\n1\nunset\n";
+    let stdout = "in\none\n${WORK}/two\n${RUNTIME_DIR}/libcirka_rt.a\nseed\n${WORK}\ndumb\nC.UTF-8\n1\nunset\n";
     write("echo.stdout", stdout);
     write("echo.stderr", "${PROJECT}/foo\n");
     let builds = Builds::fixed(&project, &app);
@@ -1404,6 +1641,25 @@ fn apps_harness_machinery() {
     assert!(e.contains("lonely.stdout: there is no lonely.args"), "{e}");
     std::fs::remove_file(dir.join("tests/cases/lonely.stdout")).unwrap();
 
+    // Entries of the wrong kind: `.files` a file, `.stdout` a directory.
+    write("echo.files.tmp", "x\n");
+    std::fs::remove_dir_all(dir.join("tests/cases/echo.files")).unwrap();
+    std::fs::rename(
+        dir.join("tests/cases/echo.files.tmp"),
+        dir.join("tests/cases/echo.files"),
+    )
+    .unwrap();
+    let e = check_cases_dir(&project).unwrap_err();
+    assert!(e.contains("echo.files: must be a directory"), "{e}");
+    std::fs::remove_file(dir.join("tests/cases/echo.files")).unwrap();
+    std::fs::create_dir_all(dir.join("tests/cases/echo.files")).unwrap();
+    std::fs::remove_file(dir.join("tests/cases/echo.stdout")).unwrap();
+    std::fs::create_dir_all(dir.join("tests/cases/echo.stdout")).unwrap();
+    let e = check_cases_dir(&project).unwrap_err();
+    assert!(e.contains("echo.stdout: must be a file"), "{e}");
+    std::fs::remove_dir(dir.join("tests/cases/echo.stdout")).unwrap();
+    std::fs::remove_dir_all(dir.join("tests/cases/echo.files")).unwrap();
+
     // The leak rule, whatever `.stderr` says, in bless mode too.
     let leaky = script("leaky.sh", "echo ok\necho 'cirka: 3 objects leaked' >&2\n");
     write("leak.args", "");
@@ -1422,6 +1678,48 @@ fn apps_harness_machinery() {
         std::fs::read_to_string(dir.join("tests/cases/leak.stderr")).unwrap(),
         "cirka: 3 objects leaked\n",
         "a leak is not blessed"
+    );
+
+    // No leak check is no leak result: it fails like a leak.
+    let skipped = script(
+        "skipped.sh",
+        "echo ok\necho 'cirka: leak check skipped: 2 threads still running' >&2\n",
+    );
+    write("skip.args", "");
+    write("skip.opts", "memcheck: skip\n");
+    write("skip.stdout", "ok\n");
+    let builds = Builds::fixed(&project, &skipped);
+    for bless in [false, true] {
+        let v = verdict(&check_case(&project, &builds, "skip", bless));
+        assert!(v.contains("leak check skipped"), "{v}");
+    }
+    assert!(!dir.join("tests/cases/skip.stderr").exists());
+
+    // A crash (a signal: exit code 128 + N) fails, and is never blessed,
+    // unless the case says `signal: ok`.
+    let crash = script("crash.sh", "echo before\nkill -SEGV $$\n");
+    write("crash.args", "");
+    write("crash.opts", "memcheck: skip\n");
+    write("crash.stdout", "before\n");
+    let builds = Builds::fixed(&project, &crash);
+    for bless in [false, true] {
+        let v = verdict(&check_case(&project, &builds, "crash", bless));
+        assert!(v.contains("by a signal") && v.contains("139"), "{v}");
+    }
+    assert!(!dir.join("tests/cases/crash.exitcode").exists());
+    write("crash.opts", "memcheck: skip\nsignal: ok\n");
+    assert!(verdict(&check_case(&project, &builds, "crash", false)).contains("exit code 139"));
+    assert_eq!(
+        verdict(&check_case(&project, &builds, "crash", true)),
+        "pass"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("tests/cases/crash.exitcode")).unwrap(),
+        "139\n"
+    );
+    assert_eq!(
+        verdict(&check_case(&project, &builds, "crash", false)),
+        "pass"
     );
 
     // The timeout.
