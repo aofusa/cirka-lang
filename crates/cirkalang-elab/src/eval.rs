@@ -1236,6 +1236,23 @@ impl<'a> Ev<'a> {
         self.demanded(|| self.quote_with(lvl, v, Unfold::Conv))
     }
 
+    /// Reads back a value as it is: no unfolding, and a match left stuck on
+    /// a closed call ([`Ev::case_in_eval`]) kept, read back with nothing
+    /// demanded. It uses no fuel, so its result does not depend on the fuel
+    /// left, and it is never `Error` for running out of it (BUG-0250, round
+    /// 5). Keys of values use it (the checker's translation to SMT,
+    /// [`Ev::folded_key`]): read back by [`Ev::quote`], two different
+    /// values whose selection ran out of fuel would both be `Error`, and
+    /// share a key. Equal values may have different keys (a match stuck on
+    /// a closed call, and the alternative it selects): that only shares
+    /// less.
+    pub fn quote_structural(&self, lvl: u32, v: &Val) -> Term {
+        let demand = self.demand.replace(0);
+        let t = self.quote_with(lvl, v, Unfold::No);
+        self.demand.set(demand);
+        t
+    }
+
     /// Reads back with definitions unfolded (normal form).
     pub fn normalize(&self, lvl: u32, v: &Val) -> Term {
         self.quote_with(lvl, v, Unfold::Full)
@@ -1275,7 +1292,7 @@ impl<'a> Ev<'a> {
     /// for one. Two spellings of one type (an alias and its body) get
     /// different keys, which only shares less.
     pub fn folded_key(&self, v: &Val) -> String {
-        format!("{:?}", self.quote(DATA_KEY_LVL, v))
+        format!("{:?}", self.quote_structural(DATA_KEY_LVL, v))
     }
 
     /// Reads back with the definitions unfolded that reduce to a value
@@ -1412,9 +1429,13 @@ impl<'a> Ev<'a> {
                 // A precondition is read back as written: `subsetOf () p`
                 // would reduce to `()`, which unification does not take
                 // for it (a goal of `with` or `rewrite` keeps it, and a
-                // mismatch shows it unfolded).
-                let dom = if unfold != Unfold::Conv && self.precondition(*m, *i, a).is_some() {
-                    Unfold::No
+                // mismatch shows it unfolded). A match left stuck on a
+                // closed call in it is selected ([`Unfold::Conv`],
+                // BUG-0250), as everywhere a value is read back.
+                let dom = if matches!(unfold, Unfold::Full | Unfold::Folded)
+                    && self.precondition(*m, *i, a).is_some()
+                {
+                    Unfold::Conv
                 } else {
                     unfold
                 };

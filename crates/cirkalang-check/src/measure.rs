@@ -132,14 +132,26 @@ impl<'a> Tr<'a> {
         self.opaque_shown(v, s, None)
     }
 
-    /// An opaque value, shown in counterexamples as `shown` when given.
+    /// The key of the value `v` in the maps of the translation (opaque
+    /// values, calls, records, stand-ins): `v` read back as it is
+    /// ([`Ev::quote_structural`], which uses no fuel), without its marks.
+    /// `None` when the read back holds `Error` (BUG-0250, round 5): two
+    /// different values would share the key, and so one SMT term (`f a - f
+    /// b == 0` proved). Such a value is never shared.
+    fn key(&self, v: &Val) -> Option<String> {
+        let t = strip_refine(&self.ev.quote_structural(100_000, v), &self.prog.builtins);
+        (!term_any(&t, &mut |t| matches!(t, Term::Error))).then(|| format!("{t:?}"))
+    }
+
+    /// An opaque value, shown in counterexamples as `shown` when given. A
+    /// value without a key ([`Tr::key`]) is a new unknown each time: sound,
+    /// and it proves less.
     fn opaque_shown(&mut self, v: &Val, s: cirka_smt::Sort, shown: Option<&Val>) -> Expr {
-        let key = format!(
-            "{:?}{:?}",
-            s,
-            strip_refine(&self.ev.quote(100_000, v), &self.prog.builtins)
-        );
         let n = self.opaque.len();
+        let key = match self.key(v) {
+            Some(k) => format!("{s:?}{k}"),
+            None => format!("{INTERNAL}unshared{n}"),
+        };
         let name = self
             .opaque
             .entry(key)
@@ -181,18 +193,21 @@ impl<'a> Tr<'a> {
                     && sp.iter().all(|e| matches!(e, Elim::App(..)))
                     && matches!(self.prog.get(*g), Global::Def { body: Some(_), .. }) =>
             {
-                let k = format!(
-                    "{:?}{:?}",
-                    want,
-                    strip_refine(&self.ev.quote(100_000, &v), &self.prog.builtins)
-                );
-                match self.calls.get(&k) {
-                    Some(Some(e)) => return e.clone(),
-                    Some(None) => return self.opaque(&v, want),
-                    None => {}
+                // A call without a key is translated where it is, and not
+                // reused.
+                match self.key(&v) {
+                    Some(k) => {
+                        let k = format!("{want:?}{k}");
+                        match self.calls.get(&k) {
+                            Some(Some(e)) => return e.clone(),
+                            Some(None) => return self.opaque(&v, want),
+                            None => {}
+                        }
+                        self.calls.insert(k.clone(), None);
+                        Some(k)
+                    }
+                    None => None,
                 }
-                self.calls.insert(k.clone(), None);
-                Some(k)
             }
             _ => None,
         };
@@ -501,11 +516,10 @@ impl<'a> Tr<'a> {
         if d >= 16 {
             return;
         }
-        let key = format!(
-            "{:?}",
-            strip_refine(&self.ev.quote(100_000, scrut), &self.prog.builtins)
-        );
-        if !self.records.insert(key) {
+        // Without a key, the hypotheses are added again.
+        if let Some(key) = self.key(scrut)
+            && !self.records.insert(key)
+        {
             return;
         }
         let mut e = env.clone();
@@ -535,7 +549,7 @@ impl<'a> Tr<'a> {
         if matches!(h, Head::Var(_)) && sp.is_empty() {
             return None;
         }
-        let key = self.call_key(v);
+        let key = self.call_key(v)?;
         self.stand_in_keyed(v, key, depth)
     }
 
@@ -576,11 +590,9 @@ impl<'a> Tr<'a> {
 
     /// The key of the call `v` among the stand-ins: the call without its
     /// marks, so that the same call checked at different places is one.
-    fn call_key(&self, v: &Val) -> String {
-        format!(
-            "{:?}",
-            strip_refine(&self.ev.quote(100_000, v), &self.prog.builtins)
-        )
+    /// `None` without a key ([`Tr::key`]): the call has no stand-in.
+    fn call_key(&self, v: &Val) -> Option<String> {
+        self.key(v)
     }
 
     /// The calls of variables (functions given as arguments) in `v`, a
@@ -601,8 +613,9 @@ impl<'a> Tr<'a> {
             Val::Neutral(h, sp) if sp.iter().all(|e| matches!(e, Elim::App(..))) => {
                 let ty = match h {
                     Head::Var(l) => {
-                        if !sp.is_empty() {
-                            let key = self.call_key(&v);
+                        if !sp.is_empty()
+                            && let Some(key) = self.call_key(&v)
+                        {
                             self.run_time.insert(key.clone());
                             self.stand_in_keyed(&v, key, depth);
                         }
