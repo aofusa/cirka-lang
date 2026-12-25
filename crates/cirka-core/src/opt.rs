@@ -76,6 +76,8 @@ pub struct Stats {
     pub fun_args: usize,
     /// Functions split to return the fields of a constructed product.
     pub product_results: usize,
+    /// The rounds of its shape iteration (BUG-0255).
+    pub cpr_rounds: crate::cpr::Rounds,
     /// Products built by branches and taken apart right away that pass
     /// their fields to a join point (FEAT-1009).
     pub product_joins: usize,
@@ -233,7 +235,7 @@ pub fn optimize_reporting(
     laps.lap("worker/wrapper");
     // Functions returning a constructed product return its fields
     // (FEAT-0065); the inlined wrappers meet the cases at the call sites.
-    st.product_results = crate::cpr::product_results(p, &mut next);
+    (st.product_results, st.cpr_rounds) = crate::cpr::product_results_counted(p, &mut next);
     if st.product_results > 0 {
         lint_all(p, "cpr")?;
         simplify_rounds(p, &mut st, &mut next)?;

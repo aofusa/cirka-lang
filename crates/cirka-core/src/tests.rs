@@ -4185,3 +4185,74 @@ fn cpr_shape_may_rise_in_the_first_iteration() {
     assert!(p.bind("f$c").is_some() && p.bind("g$c").is_some(), "{all}");
     assert!(lint::lint_program(&p).is_empty(), "{all}");
 }
+
+#[test]
+fn opt_cpr_shape_cycle_of_large_functions() {
+    // The cycle of `CPR_CYCLE` through the whole optimizer: each function
+    // is larger than `INLINE_SIZE` and called from `main` too, so none is
+    // inlined and the cycle reaches the CPR stage in the order `f`, `g`,
+    // `h`, where the first iteration does not settle.
+    let src = format!(
+        "{PRELUDE}(data Maybe (a) (Nothing) (Just a))
+         (extern arg () Int#)
+         (def f (-> Int# (Maybe Int))
+           (lam ((i Int#))
+             (case (prim ge i 1000) (ci Int#) (Maybe Int)
+               (0 (case (prim rem i 8) (di Int#) (Maybe Int)
+              (0 (g (prim add (prim add i 1) (prim rem i 2))))
+              (1 (g (prim add (prim add i 2) (prim rem i 3))))
+              (2 (g (prim add (prim add i 3) (prim rem i 4))))
+              (3 (g (prim add (prim add i 4) (prim rem i 5))))
+              (4 (g (prim add (prim add i 5) (prim rem i 6))))
+              (5 (g (prim add (prim add i 6) (prim rem i 7))))
+              (6 (g (prim add (prim add i 7) (prim rem i 8))))
+              (_ (g (prim add (prim add i 8) (prim rem i 9))))))
+               (_ (con Nothing (Int))))))
+         (def g (-> Int# (Maybe Int))
+           (lam ((j Int#))
+             (case (prim ge j 2000) (cj Int#) (Maybe Int)
+               (0 (case (prim rem j 8) (dj Int#) (Maybe Int)
+              (0 (h (prim add (prim add j 1) (prim rem j 2))))
+              (1 (h (prim add (prim add j 2) (prim rem j 3))))
+              (2 (h (prim add (prim add j 3) (prim rem j 4))))
+              (3 (h (prim add (prim add j 4) (prim rem j 5))))
+              (4 (h (prim add (prim add j 5) (prim rem j 6))))
+              (5 (h (prim add (prim add j 6) (prim rem j 7))))
+              (6 (h (prim add (prim add j 7) (prim rem j 8))))
+              (_ (h (prim add (prim add j 8) (prim rem j 9))))))
+               (_ (con Just (Int) (con I# () (prim add j 1)))))))
+         (def h (-> Int# (Maybe Int))
+           (lam ((n Int#))
+             (case (prim ge n 3000) (cn Int#) (Maybe Int)
+               (0 (case (prim rem n 8) (dn Int#) (Maybe Int)
+              (0 (f (prim add (prim add n 1) (prim rem n 2))))
+              (1 (f (prim add (prim add n 2) (prim rem n 3))))
+              (2 (f (prim add (prim add n 3) (prim rem n 4))))
+              (3 (f (prim add (prim add n 4) (prim rem n 5))))
+              (4 (f (prim add (prim add n 5) (prim rem n 6))))
+              (5 (f (prim add (prim add n 6) (prim rem n 7))))
+              (6 (f (prim add (prim add n 7) (prim rem n 8))))
+              (_ (f (prim add (prim add n 8) (prim rem n 9))))))
+               (_ (con Just (Int) (con I# () (prim add n 2)))))))
+         (def main Int#
+           (case (f (extern arg)) (r1 (Maybe Int)) Int#
+             ((Nothing) (case (g (extern arg)) (r2 (Maybe Int)) Int#
+               ((Nothing) (case (h (extern arg)) (r3 (Maybe Int)) Int#
+                 ((Nothing) 0)
+                 ((Just z) 3)))
+               ((Just y) 2)))
+             ((Just x) 1)))"
+    );
+    let mut p = parse_program(FileId(0), &src).unwrap();
+    assert!(lint::lint_program(&p).is_empty(), "{}", print_program(&p));
+    for f in ["f", "g", "h"] {
+        let s = opt::size(&p.bind(f).unwrap().expr);
+        assert!(s > opt::INLINE_SIZE + 20, "{f}: {s}");
+    }
+    let st = opt::optimize_with_stats(&mut p).unwrap();
+    let all = print_program(&p);
+    assert!(lint::lint_program(&p).is_empty(), "{all}");
+    let r = st.cpr_rounds;
+    assert!(r.free > 0 && r.monotone > 0 && !r.capped, "{st:?}\n{all}");
+    assert_eq!(st.product_results, 3, "{st:?}\n{all}");
+}

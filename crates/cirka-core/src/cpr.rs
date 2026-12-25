@@ -27,9 +27,14 @@
 //! `h` build `Just`). When the first iteration has not settled after
 //! [`Limits::free`] rounds, a second one starts again from "anything"
 //! with a monotone step: each new shape is met with the old one, and
-//! shapes not worth a worker stay as they are until the end. Every change
-//! is then a step down in a lattice of finite height. Both are capped; the
-//! functions still changing at the cap get no worker.
+//! shapes not worth a worker stay as they are until the end. That step is
+//! monotone, and the meet makes the shapes a semilattice: a shape only
+//! goes down, and it is the meet of the returns along the tail calls
+//! that reach it. From "anything", the iteration then settles in about
+//! as many rounds as the longest path of tail calls, at most `n + 2` for
+//! `n` candidates (the height of a shape is no bound: a wide record has
+//! many fields). Both iterations are capped; the functions still changing
+//! at the cap get no worker.
 //!
 //! A function whose every return builds a constructor of one *sum* type
 //! (FEAT-1008) returns the index of the constructor and the leaves of
@@ -94,8 +99,10 @@ pub struct Limits {
 
 impl Limits {
     /// The bounds for `n` candidates. A chain of `n` functions settles in
-    /// about `n` rounds of the first iteration. In the monotone one every
-    /// round with a change lowers a shape, and the shapes are shallow.
+    /// about `n` rounds of the first iteration. The monotone one settles
+    /// within `n + 2` rounds (the longest path of tail calls, see the
+    /// module documentation); `8n + 64` leaves a wide margin, and a round
+    /// costs one walk of the returns.
     pub fn of(n: usize) -> Limits {
         Limits {
             free: 2 * n + 8,
@@ -116,6 +123,7 @@ pub struct Rounds {
     /// The candidates still changing at the cap, given no worker.
     pub fell_back: usize,
 }
+
 /// At most this many results.
 const MAX_LEAVES: usize = 8;
 
@@ -1009,12 +1017,17 @@ fn iterate(
 
 /// Splits the functions with constructed product results; returns how many.
 pub fn product_results(p: &mut Program, next: &mut u32) -> usize {
+    product_results_counted(p, next).0
+}
+
+/// [`product_results`], also reporting the rounds of the shape iteration.
+pub fn product_results_counted(p: &mut Program, next: &mut u32) -> (usize, Rounds) {
     let (n, rounds) = product_results_limited(p, next, None);
     debug_assert!(
         !rounds.capped,
         "BUG-0255: the CPR shape iteration reached its cap: {rounds:?}"
     );
-    n
+    (n, rounds)
 }
 
 /// [`product_results`] with the bounds of the shape iteration (`None`:
