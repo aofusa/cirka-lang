@@ -1,0 +1,1246 @@
+module Mahjong.Table;
+
+-- One hand (kyoku) of four-player mahjong (FEAT-0323): the table, the human
+-- player's moves and the computer players. No input or output here.
+--
+-- Seats are numbered 0 to 3 in the order of play; seat 0 is the human
+-- player ("You"), seats 1 to 3 are the computer players (P1, P2, P3). The
+-- dealer is a seat; the seat wind of a seat is E for the dealer, then S, W,
+-- N in the order of play. Every player starts with 25000 points.
+--
+-- The wall is a list of 136 tiles in draw order. The deal takes the first 52
+-- (the dealer's side first, four tiles at a time for three rounds, then one
+-- tile each); the next tile is the dealer's first draw; the last 14 tiles are
+-- the dead wall. Of the dead wall, tiles 0 to 3 are the replacement draws of
+-- kans, tiles 4 to 8 the dora indicators and tiles 9 to 13 the ura dora
+-- indicators.
+--
+-- `settle` plays the computer players until the human player has to act
+-- (`Acting 0`), has an offer to answer (`Offering`) or the hand is over
+-- (`Over`). The human player's moves are the functions `humanXxx`; each
+-- returns the new table or the reason the move is refused.
+import Mahjong.Hand;
+import Mahjong.Score;
+import Mahjong.Tiles;
+import Mahjong.Win;
+
+-- A player: the closed tiles (sorted, with the drawn tile), the called
+-- melds, the discards (the latest first), whether the player is in riichi,
+-- the points and the drawn tile (-1 when none, as after a call).
+data Player { MkPlayer (List Int) (List Meld) (List Int) Bool Int Int; }
+
+fn pHand(p : Player) -> List Int {
+  match p {
+    MkPlayer h _ _ _ _ _ => h;
+  }
+}
+
+fn pMelds(p : Player) -> List Meld {
+  match p {
+    MkPlayer _ m _ _ _ _ => m;
+  }
+}
+
+fn pDiscards(p : Player) -> List Int {
+  match p {
+    MkPlayer _ _ d _ _ _ => d;
+  }
+}
+
+fn pRiichi(p : Player) -> Bool {
+  match p {
+    MkPlayer _ _ _ r _ _ => r;
+  }
+}
+
+fn pPoints(p : Player) -> Int {
+  match p {
+    MkPlayer _ _ _ _ s _ => s;
+  }
+}
+
+fn pDrawn(p : Player) -> Int {
+  match p {
+    MkPlayer _ _ _ _ _ w => w;
+  }
+}
+
+fn setHand(p : Player, h : List Int) -> Player {
+  match p {
+    MkPlayer _ m d r s w => MkPlayer h m d r s w;
+  }
+}
+
+fn setMelds(p : Player, m : List Meld) -> Player {
+  match p {
+    MkPlayer h _ d r s w => MkPlayer h m d r s w;
+  }
+}
+
+fn setDiscards(p : Player, d : List Int) -> Player {
+  match p {
+    MkPlayer h m _ r s w => MkPlayer h m d r s w;
+  }
+}
+
+fn setRiichi(p : Player, r : Bool) -> Player {
+  match p {
+    MkPlayer h m d _ s w => MkPlayer h m d r s w;
+  }
+}
+
+fn setPoints(p : Player, s : Int) -> Player {
+  match p {
+    MkPlayer h m d r _ w => MkPlayer h m d r s w;
+  }
+}
+
+fn setDrawn(p : Player, w : Int) -> Player {
+  match p {
+    MkPlayer h m d r s _ => MkPlayer h m d r s w;
+  }
+}
+
+fn newPlayer(hand : List Int) -> Player { MkPlayer (sortInts hand) Nil Nil False 25000 (0 - 1) }
+
+fn emptyPlayer() -> Player { newPlayer Nil }
+
+-- Where the hand is: `Acting s` (seat `s` holds a tile to discard), `Offering d tile stage`
+-- (seat `d` discarded `tile`; the human player may answer: stage 0 a ron, stage 1 a call), or
+-- `Over kind winner loser` (kind 0 an exhaustive draw, 1 a tsumo, 2 a ron; -1 for none).
+data Phase { Acting Int; Offering Int Int Int; Over Int Int Int; }
+
+-- The table: the dealer, the round wind (a kind 27 to 30), the players, the
+-- live wall, the dead wall, the number of kans, the phase and the log (the
+-- latest line first).
+data Table { MkTable Int Int (List Player) (List Int) (List Int) Int Phase (List String); }
+
+fn tDealer(t : Table) -> Int {
+  match t {
+    MkTable dl _ _ _ _ _ _ _ => dl;
+  }
+}
+
+fn tRound(t : Table) -> Int {
+  match t {
+    MkTable _ rd _ _ _ _ _ _ => rd;
+  }
+}
+
+fn tPlayers(t : Table) -> List Player {
+  match t {
+    MkTable _ _ ps _ _ _ _ _ => ps;
+  }
+}
+
+fn tLive(t : Table) -> List Int {
+  match t {
+    MkTable _ _ _ lv _ _ _ _ => lv;
+  }
+}
+
+fn tDead(t : Table) -> List Int {
+  match t {
+    MkTable _ _ _ _ dd _ _ _ => dd;
+  }
+}
+
+fn tKans(t : Table) -> Int {
+  match t {
+    MkTable _ _ _ _ _ k _ _ => k;
+  }
+}
+
+fn tPhase(t : Table) -> Phase {
+  match t {
+    MkTable _ _ _ _ _ _ ph _ => ph;
+  }
+}
+
+fn tLog(t : Table) -> List String {
+  match t {
+    MkTable _ _ _ _ _ _ _ lg => lg;
+  }
+}
+
+fn setPlayers(t : Table, ps : List Player) -> Table {
+  match t {
+    MkTable dl rd _ lv dd k ph lg => MkTable dl rd ps lv dd k ph lg;
+  }
+}
+
+fn setLive(t : Table, lv : List Int) -> Table {
+  match t {
+    MkTable dl rd ps _ dd k ph lg => MkTable dl rd ps lv dd k ph lg;
+  }
+}
+
+fn setKans(t : Table, k : Int) -> Table {
+  match t {
+    MkTable dl rd ps lv dd _ ph lg => MkTable dl rd ps lv dd k ph lg;
+  }
+}
+
+fn setPhase(t : Table, ph : Phase) -> Table {
+  match t {
+    MkTable dl rd ps lv dd k _ lg => MkTable dl rd ps lv dd k ph lg;
+  }
+}
+
+fn setLog(t : Table, lg : List String) -> Table {
+  match t {
+    MkTable dl rd ps lv dd k ph _ => MkTable dl rd ps lv dd k ph lg;
+  }
+}
+
+-- ---- seats and players ----
+
+fn nthPlayer(ps : List Player, i : Int) -> Player {
+  match ps {
+    Nil => emptyPlayer;
+    p :: rest => if (i == 0) { p } else { nthPlayer rest (i - 1) };
+  }
+}
+
+fn replacePlayer(ps : List Player, i : Int, p : Player) -> List Player {
+  match ps {
+    Nil => Nil;
+    q :: rest => if (i == 0) { p :: rest } else { q :: replacePlayer rest (i - 1) p };
+  }
+}
+
+fn playerAt(t : Table, seat : Int) -> Player { nthPlayer (tPlayers t) seat }
+
+fn putPlayer(t : Table, seat : Int, p : Player) -> Table {
+  setPlayers t (replacePlayer (tPlayers t) seat p)
+}
+
+-- The seat wind of a seat: 27 (E) for the dealer, then 28, 29, 30.
+fn seatWind(t : Table, seat : Int) -> Int { 27 + (seat + 4 - tDealer t) % 4 }
+
+fn seatName(seat : Int) -> String { if (seat == 0) { "You" } else { "P" ++ showInt seat } }
+
+fn seatLabel(t : Table, seat : Int) -> String {
+  seatName seat ++ " (" ++ tileName (seatWind t seat) ++ ")"
+}
+
+fn isActing(t : Table, seat : Int) -> Bool {
+  match tPhase t {
+    Acting s => s == seat;
+    _ => False;
+  }
+}
+
+-- Whether the hand is over.
+fn isOver(t : Table) -> Bool {
+  match tPhase t {
+    Over _ _ _ => True;
+    _ => False;
+  }
+}
+
+fn isMenzenPlayer(p : Player) -> Bool { isMenzen (pMelds p) }
+
+-- The log (the oldest line first) and the table without it.
+fn logLines(t : Table) -> List String { reverse (tLog t) }
+
+fn clearLog(t : Table) -> Table { setLog t Nil }
+
+fn say(t : Table, msg : String) -> Table { setLog t (msg :: tLog t) }
+
+-- ---- the deal ----
+
+-- The 13 tiles of the `j`-th seat in the order of dealing (the dealer is 0).
+fn dealHand(wall : List Int, j : Int) -> List Int {
+  append
+    (concatMap (\r => takeN 4 (dropN (r * 16 + j * 4) wall)) (range 0 2))
+    (takeN 1 (dropN (48 + j) wall))
+}
+
+fn dealPlayers(wall : List Int, dealer : Int) -> List Player {
+  map (\s => newPlayer (dealHand wall ((s + 4 - dealer) % 4))) (range 0 3)
+}
+
+-- A new hand from a wall of 136 tiles (see `wallForSeed`); `dealer` is the
+-- dealer's seat (0 to 3) and `round` the round wind (0 east to 3 north).
+-- The computer players play until the human player has to act.
+fn newTable(wall : List Int, dealer : Int, round : Int) -> Table {
+  let rest = dropN 52 wall;
+  let liveCount = length rest - 14;
+  let t = MkTable
+    dealer
+    (27 + round)
+    (dealPlayers wall dealer)
+    (takeN liveCount rest)
+    (dropN liveCount rest)
+    0
+    (Acting dealer)
+    Nil;
+  settle (drawTile t dealer)
+}
+
+-- ---- the wall ----
+
+-- The dora indicators and the ura dora indicators that count now.
+fn doraIndicators(t : Table) -> List Int { takeN (tKans t + 1) (dropN 4 (tDead t)) }
+
+fn uraIndicators(t : Table) -> List Int { takeN (tKans t + 1) (dropN 9 (tDead t)) }
+
+fn drawTile(t : Table, seat : Int) -> Table {
+  match tLive t {
+    Nil => exhaustiveDraw t;
+    k :: rest => giveTile (setLive t rest) seat k;
+  }
+}
+
+-- The tile goes to the seat's hand as its drawn tile, and the seat is to act.
+fn giveTile(t : Table, seat : Int, k : Int) -> Table {
+  let p = playerAt t seat;
+  let drawn = setDrawn (setHand p (insertSorted k (pHand p))) k;
+  setPhase (putPlayer t seat drawn) (Acting seat)
+}
+
+-- A kan takes the next replacement tile of the dead wall, turns a new dora
+-- indicator, and the live wall loses its last tile to the dead wall.
+fn replacementDraw(t : Table, seat : Int) -> Table {
+  let k = nthOr (tDead t) (tKans t) 0;
+  let kept = setLive (setKans t (tKans t + 1)) (dropLast (tLive t));
+  let indicator = nthOr (tDead kept) (tKans kept + 4) 0;
+  say (giveTile kept seat k) ("A new dora indicator: " ++ tileName indicator ++ ".")
+}
+
+-- ---- winning ----
+
+fn playerTiles(p : Player) -> List Int { append (pHand p) (concatMap meldTiles (pMelds p)) }
+
+fn ctxFor(t : Table, seat : Int, tsumo : Bool, tiles : List Int) -> Ctx {
+  let p = playerAt t seat;
+  let indicators = if (pRiichi p) {
+    append (doraIndicators t) (uraIndicators t)
+  } else {
+    doraIndicators t
+  };
+  MkCtx (tRound t) (seatWind t seat) tsumo (pRiichi p) (countDora tiles indicators)
+}
+
+-- The score if `seat` wins with the tile `win` (the drawn tile for a tsumo,
+-- another player's discard for a ron).
+fn scoreFor(t : Table, seat : Int, win : Int, tsumo : Bool) -> Maybe Score {
+  let p = playerAt t seat;
+  let concealed = if (tsumo) { pHand p } else { insertSorted win (pHand p) };
+  let tiles = append concealed (concatMap meldTiles (pMelds p));
+  bestScore concealed (pMelds p) win (ctxFor t seat tsumo tiles)
+}
+
+fn canTsumo(t : Table, seat : Int) -> Bool {
+  let drawn = pDrawn (playerAt t seat);
+  if (drawn < 0) { False } else { isJust (scoreFor t seat drawn True) }
+}
+
+-- Whether a tile that completes the hand is among the player's own discards.
+fn isFuriten(t : Table, seat : Int) -> Bool {
+  let p = playerAt t seat;
+  let ws = waitsOf (pHand p) (length (pMelds p));
+  foldl (\hit, k => hit || countOf k (pDiscards p) > 0) False ws
+}
+
+-- Whether `seat` may win by ron on a discard: a yaku and no furiten.
+fn canRon(t : Table, seat : Int, tile : Int) -> Bool {
+  if (isJust (scoreFor t seat tile False)) { not (isFuriten t seat) } else { False }
+}
+
+fn riichiCount(t : Table) -> Int { length (filter pRiichi (tPlayers t)) }
+
+-- What `seat` pays for the win (0 for the winner and for a ron's bystanders).
+fn payFor(t : Table, winner : Int, loser : Int, basic : Int, seat : Int) -> Int {
+  if (seat == winner) {
+    0
+  } else if (loser >= 0) {
+    if (seat == loser) { ronPay basic (winner == tDealer t) } else { 0 }
+  } else {
+    tsumoPay basic (winner == tDealer t) (seat == tDealer t)
+  }
+}
+
+fn deltaFor(t : Table, winner : Int, loser : Int, basic : Int, bonus : Int, seat : Int) -> Int {
+  if (seat == winner) {
+    foldl (\n, o => n + payFor t winner loser basic o) bonus (range 0 3)
+  } else {
+    0 - payFor t winner loser basic seat
+  }
+}
+
+fn applyDeltas(ps : List Player, ds : List Int) -> List Player {
+  match ps {
+    Nil => Nil;
+    p :: prest => match ds {
+      Nil => ps;
+      d :: drest => setPoints p (pPoints p + d) :: applyDeltas prest drest;
+    };
+  }
+}
+
+fn signed(n : Int) -> String { if (n > 0) { "+" ++ showInt n } else { showInt n } }
+
+fn deltaFrom(ds : List Int, seat : Int) -> String {
+  match ds {
+    Nil => "";
+    d :: Nil => seatName seat ++ " " ++ signed d;
+    d :: rest => seatName seat ++ " " ++ signed d ++ ", " ++ deltaFrom rest (seat + 1);
+  }
+}
+
+fn scoreSummary(sc : Score) -> String {
+  let size = if (scoreYakuman sc > 0) {
+    showInt (scoreYakuman sc) ++ " yakuman"
+  } else {
+    showInt (scoreHan sc) ++ " han " ++ showInt (scoreFu sc) ++ " fu"
+  };
+  let limit = limitName sc;
+  if (strLength limit == 0) { size } else { size ++ " (" ++ limit ++ ")" }
+}
+
+fn indicatorsText(t : Table, seat : Int) -> String {
+  let dora = "Dora indicators: " ++ tilesText (doraIndicators t);
+  if (pRiichi (playerAt t seat)) { dora ++ "; ura: " ++ tilesText (uraIndicators t) } else { dora }
+}
+
+fn meldsText(ms : List Meld) -> String {
+  match ms {
+    Nil => "";
+    m :: Nil => meldText m;
+    m :: rest => meldText m ++ ", " ++ meldsText rest;
+  }
+}
+
+-- The winner's tiles: the closed tiles with a ron's tile, then the melds.
+fn winHandText(t : Table, winner : Int, loser : Int, tile : Int) -> String {
+  let p = playerAt t winner;
+  let closed = if (loser >= 0) { insertSorted tile (pHand p) } else { pHand p };
+  let melds = if (length (pMelds p) == 0) { "" } else { " + " ++ meldsText (pMelds p) };
+  tilesText closed ++ melds
+}
+
+fn winHeader(winner : Int, loser : Int, tile : Int) -> String {
+  if (loser >= 0) {
+    "Winner: " ++ seatName winner ++ " by ron on " ++ tileName tile ++ " from " ++ seatName loser
+  } else {
+    "Winner: " ++ seatName winner ++ " by tsumo on " ++ tileName tile
+  }
+}
+
+-- The hand ends with a win: the points move and the log tells how.
+fn settleWin(t : Table, winner : Int, loser : Int, tile : Int, sc : Score) -> Table {
+  let basic = scoreBasic sc;
+  let bonus = 1000 * riichiCount t;
+  let deltas = map (\s => deltaFor t winner loser basic bonus s) (range 0 3);
+  let kind = if (loser >= 0) { 2 } else { 1 };
+  let lines = winHeader winner loser tile
+    :: ("  Hand: " ++ winHandText t winner loser tile)
+    :: ("  " ++ indicatorsText t winner)
+    :: ("  Yaku: " ++ yakuListText (scoreYaku sc))
+    :: ("  " ++ scoreSummary sc)
+    :: ("  Points: " ++ deltaFrom deltas 0)
+    :: Nil;
+  let paid = setPlayers t (applyDeltas (tPlayers t) deltas);
+  setPhase (foldl say paid lines) (Over kind winner loser)
+}
+
+fn winByTsumo(t : Table, seat : Int) -> Table {
+  let tile = pDrawn (playerAt t seat);
+  match scoreFor t seat tile True {
+    Nothing => setPhase t (Over 0 (0 - 1) (0 - 1));
+    Just sc => settleWin t seat (0 - 1) tile sc;
+  }
+}
+
+fn winByRon(t : Table, seat : Int, discarder : Int, tile : Int) -> Table {
+  match scoreFor t seat tile False {
+    Nothing => setPhase t (Over 0 (0 - 1) (0 - 1));
+    Just sc => settleWin t seat discarder tile sc;
+  }
+}
+
+-- ---- the exhaustive draw ----
+
+fn isTenpai(t : Table, seat : Int) -> Bool {
+  let p = playerAt t seat;
+  hasWaits (pHand p) (length (pMelds p))
+}
+
+-- The players that are tenpai share 3000 points from the others.
+fn drawDelta(tenpai : Int, mine : Bool) -> Int {
+  if (tenpai == 0 || tenpai == 4) {
+    0
+  } else if (mine) {
+    3000 / tenpai
+  } else {
+    0 - 3000 / (4 - tenpai)
+  }
+}
+
+fn tenpaiNames(t : Table, seat : Int) -> List String {
+  if (seat > 3) {
+    Nil
+  } else if (isTenpai t seat) {
+    seatName seat :: tenpaiNames t (seat + 1)
+  } else {
+    tenpaiNames t (seat + 1)
+  }
+}
+
+fn joinWords(ws : List String) -> String {
+  match ws {
+    Nil => "";
+    w :: Nil => w;
+    w :: rest => w ++ ", " ++ joinWords rest;
+  }
+}
+
+fn tenpaiText(names : List String) -> String {
+  match names {
+    Nil => "nobody";
+    _ => joinWords names;
+  }
+}
+
+fn exhaustiveDraw(t : Table) -> Table {
+  let tenpai = length (tenpaiNames t 0);
+  let deltas = map (\s => drawDelta tenpai (isTenpai t s)) (range 0 3);
+  let who = tenpaiText (tenpaiNames t 0);
+  let lines = "Exhaustive draw. Tenpai: " ++ who ++ "." :: ("  Points: " ++ deltaFrom deltas 0) :: Nil;
+  let paid = setPlayers t (applyDeltas (tPlayers t) deltas);
+  setPhase (foldl say paid lines) (Over 0 (0 - 1) (0 - 1))
+}
+
+-- ---- after a discard ----
+
+fn riichiLine(seat : Int) -> String {
+  seatName seat ++ (if (seat == 0) { " declare riichi." } else { " declares riichi." })
+}
+
+fn discardLine(seat : Int, tile : Int) -> String {
+  seatName seat ++ (if (seat == 0) { " discard " } else { " discards " }) ++ tileName tile ++ "."
+}
+
+-- A seat discards: the tile leaves the hand (`riichi` declares riichi, 1000 points go to the table).
+fn discardTile(t : Table, seat : Int, tile : Int, riichi : Bool) -> Table {
+  let p = playerAt t seat;
+  let hand = removeOne tile (pHand p);
+  let kept = setDiscards (setDrawn (setHand p hand) (0 - 1)) (tile :: pDiscards p);
+  let paid = if (riichi) { setPoints (setRiichi kept True) (pPoints kept - 1000) } else { kept };
+  let said = if (riichi) {
+    riichiLine seat :: discardLine seat tile :: Nil
+  } else {
+    discardLine seat tile :: Nil
+  };
+  afterDiscard (foldl say (putPlayer t seat paid) said) seat tile
+}
+
+-- Rons first (from the player after the discarder on), then the calls, then the next draw.
+fn afterDiscard(t : Table, discarder : Int, tile : Int) -> Table { scanRon t discarder tile 1 }
+
+-- `k` is how many seats after the discarder (1 to 3). The first player that can ron wins (the
+-- head bump rule); the human player is asked first.
+fn scanRon(t : Table, discarder : Int, tile : Int, k : Int) -> Table {
+  if (k > 3) {
+    scanCalls t discarder tile
+  } else {
+    let seat = (discarder + k) % 4;
+    if (canRon t seat tile) {
+      if (seat == 0) {
+        setPhase t (Offering discarder tile 0)
+      } else {
+        winByRon t seat discarder tile
+      }
+    } else {
+      scanRon t discarder tile (k + 1)
+    }
+  }
+}
+
+-- The human player may call a discard of another player; the computer
+-- players never call.
+fn scanCalls(t : Table, discarder : Int, tile : Int) -> Table {
+  if (discarder /= 0 && hasCall t discarder tile) {
+    setPhase t (Offering discarder tile 1)
+  } else {
+    drawTile t ((discarder + 1) % 4)
+  }
+}
+
+fn hasCall(t : Table, discarder : Int, tile : Int) -> Bool {
+  ponOk t tile || kanOk t tile || length (chiStarts t discarder tile) > 0
+}
+
+-- ---- the computer players ----
+
+-- How much a tile is worth keeping: honours 0, terminals 1, twos and eights 2, the rest 3.
+fn keepValue(k : Int) -> Int {
+  if (isHonor k) {
+    0
+  } else if (isTerminal k) {
+    1
+  } else if (k % 9 == 1 || k % 9 == 7) {
+    2
+  } else {
+    3
+  }
+}
+
+-- A discard is better with a lower key: the shanten number it leaves, then the tile's worth, then
+-- its kind.
+fn discardKey(hand : List Int, melds : Int, k : Int) -> Int {
+  shantenOf (removeOne k hand) melds * 1000 + keepValue k * 100 + k
+}
+
+-- A candidate discard: its key and the tile.
+data Cand { MkCand Int Int; }
+
+fn candKey(c : Cand) -> Int {
+  match c {
+    MkCand key _ => key;
+  }
+}
+
+fn candTile(c : Cand) -> Int {
+  match c {
+    MkCand _ k => k;
+  }
+}
+
+fn betterCand(hand : List Int, melds : Int, c : Cand, k : Int) -> Cand {
+  let key = discardKey hand melds k;
+  if (key < candKey c) { MkCand key k } else { c }
+}
+
+fn dropSame(v : Int, xs : List Int) -> List Int {
+  match xs {
+    Nil => Nil;
+    y :: rest => if (y == v) { dropSame v rest } else { xs };
+  }
+}
+
+-- A sorted list without repeated elements.
+fn dedupe(xs : List Int) -> List Int {
+  match xs {
+    Nil => Nil;
+    x :: rest => x :: dedupe (dropSame x rest);
+  }
+}
+
+-- The tile a computer player discards: the one that leaves the lowest shanten number.
+fn bestDiscard(hand : List Int, melds : Int) -> Int {
+  let first = MkCand 1000000 (nthOr hand 0 0);
+  candTile (foldl (\c, k => betterCand hand melds c k) first (dedupe hand))
+}
+
+fn riichiAllowed(t : Table, p : Player, rest : List Int) -> Bool {
+  if (pRiichi p || not (isMenzenPlayer p) || pPoints p < 1000 || length (tLive t) < 4) {
+    False
+  } else {
+    hasWaits rest (length (pMelds p))
+  }
+}
+
+fn aiDiscard(t : Table, seat : Int) -> Table {
+  let p = playerAt t seat;
+  let tile = bestDiscard (pHand p) (length (pMelds p));
+  let riichi = riichiAllowed t p (removeOne tile (pHand p));
+  discardTile t seat tile riichi
+}
+
+-- A computer player's turn: win by tsumo, else (in riichi) discard the drawn tile, else discard.
+fn aiTurn(t : Table, seat : Int) -> Table {
+  let p = playerAt t seat;
+  if (canTsumo t seat) {
+    winByTsumo t seat
+  } else if (pRiichi p) {
+    discardTile t seat (pDrawn p) False
+  } else {
+    aiDiscard t seat
+  }
+}
+
+-- Plays the computer players until the human player has something to do.
+fn settle(t : Table) -> Table {
+  match tPhase t {
+    Acting s => if (s == 0) { t } else { settle (aiTurn t s) };
+    _ => t;
+  }
+}
+
+-- ---- the human player: calls ----
+
+fn handOf0(t : Table) -> List Int { pHand (playerAt t 0) }
+
+fn canCall(t : Table) -> Bool { not (pRiichi (playerAt t 0)) }
+
+fn ponOk(t : Table, tile : Int) -> Bool { canCall t && countOf tile (handOf0 t) >= 2 }
+
+fn kanLeft(t : Table) -> Bool { tKans t < 4 && length (tLive t) > 0 }
+
+fn kanOk(t : Table, tile : Int) -> Bool { canCall t && kanLeft t && countOf tile (handOf0 t) >= 3 }
+
+-- Whether the run that starts at `start` can be made with the discarded tile and two tiles of
+-- the hand (only from the player before you, seat 3).
+fn chiOk(t : Table, discarder : Int, tile : Int, start : Int) -> Bool {
+  if (discarder == 3 && canCall t && start >= 0 && start < 27 && start % 9 <= 6) {
+    tile >= start && tile <= start + 2 && holdsOthers (handOf0 t) tile start
+  } else {
+    False
+  }
+}
+
+fn holdsOthers(hand : List Int, tile : Int, start : Int) -> Bool {
+  foldl
+    (\ok, j => ok && (j == tile || countOf j hand > 0))
+    True
+    (start :: (start + 1) :: (start + 2) :: Nil)
+}
+
+-- The lowest tiles of the runs the human player can chi with the discard.
+fn chiStarts(t : Table, discarder : Int, tile : Int) -> List Int {
+  filter (\s => chiOk t discarder tile s) (range (tile - 2) tile)
+}
+
+fn removeTwo(tile : Int, hand : List Int) -> List Int { removeOne tile (removeOne tile hand) }
+
+-- The human player takes a meld and has to discard.
+fn takeMeld(t : Table, hand : List Int, meld : Meld, said : String) -> Table {
+  let p = playerAt t 0;
+  let melded = setDrawn (setMelds (setHand p hand) (append (pMelds p) (meld :: Nil))) (0 - 1);
+  setPhase (say (putPlayer t 0 melded) said) (Acting 0)
+}
+
+-- The hand without the two tiles of the run that are not the discarded tile.
+fn removeOthers(hand : List Int, tile : Int, start : Int) -> List Int {
+  foldl
+    (\h, j => if (j == tile) { h } else { removeOne j h })
+    hand
+    (start :: (start + 1) :: (start + 2) :: Nil)
+}
+
+fn takeChi(t : Table, discarder : Int, tile : Int, start : Int) -> Table {
+  let hand = removeOthers (handOf0 t) tile start;
+  let run = tilesText (meldTiles (MkMeld 0 start));
+  let said = "You chi " ++ run ++ " from " ++ seatName discarder ++ ".";
+  takeMeld t hand (MkMeld 0 start) said
+}
+
+fn offerError(t : Table) -> String {
+  match tPhase t {
+    Offering _ _ stage => if (stage == 0) {
+      "Answer the ron offer first: ron or pass."
+    } else {
+      "That call is not possible."
+    };
+    Over _ _ _ => "The hand is over.";
+    Acting _ => "There is no discard to call.";
+  }
+}
+
+fn humanPon(t : Table) -> Result String Table {
+  match tPhase t {
+    Offering d tile stage => if (stage == 1 && ponOk t tile) {
+      let said = "You pon " ++ tileName tile ++ " from " ++ seatName d ++ ".";
+      Ok (takeMeld t (removeTwo tile (handOf0 t)) (MkMeld 1 tile) said)
+    } else {
+      Err (offerError t)
+    };
+    _ => Err (offerError t);
+  }
+}
+
+-- Chi with the run that starts at `start` (the lowest tile).
+fn humanChi(t : Table, start : Int) -> Result String Table {
+  match tPhase t {
+    Offering d tile stage => if (stage == 1 && chiOk t d tile start) {
+      Ok (takeChi t d tile start)
+    } else {
+      Err "You cannot chi that way (only the discard of the player before you, with two tiles of your hand)."
+    };
+    _ => Err (offerError t);
+  }
+}
+
+-- Open kan on the discard.
+fn humanOpenKan(t : Table) -> Result String Table {
+  match tPhase t {
+    Offering d tile stage => if (stage == 1 && kanOk t tile) {
+      let said = "You kan " ++ tileName tile ++ " from " ++ seatName d ++ ".";
+      let hand = removeOne tile (removeTwo tile (handOf0 t));
+      Ok (replacementDraw (takeMeld t hand (MkMeld 2 tile) said) 0)
+    } else {
+      Err (offerError t)
+    };
+    _ => Err (offerError t);
+  }
+}
+
+fn humanRon(t : Table) -> Result String Table {
+  match tPhase t {
+    Offering d tile stage => if (stage == 0) {
+      Ok (winByRon t 0 d tile)
+    } else {
+      Err "You cannot ron that tile."
+    };
+    _ => Err "There is no discard to ron.";
+  }
+}
+
+-- Declines an offer: a ron (the rest of the table may still ron) or a call.
+fn humanPass(t : Table) -> Result String Table {
+  match tPhase t {
+    Offering d tile stage => if (stage == 0) {
+      Ok (settle (scanRon t d tile (5 - d)))
+    } else {
+      Ok (settle (drawTile t ((d + 1) % 4)))
+    };
+    _ => Err "There is nothing to pass.";
+  }
+}
+
+-- ---- the human player: the turn ----
+
+fn hasPon(p : Player, tile : Int) -> Bool {
+  foldl (\found, m => found || (meldKind m == 1 && meldTile m == tile)) False (pMelds p)
+}
+
+fn upgradeMeld(tile : Int, m : Meld) -> Meld {
+  if (meldKind m == 1 && meldTile m == tile) { MkMeld 4 tile } else { m }
+}
+
+-- The tiles the human player can kan on this turn: four in the hand, or the fourth of a pon.
+fn kanTiles(t : Table) -> List Int {
+  let p = playerAt t 0;
+  if (isActing t 0 && not (pRiichi p) && kanLeft t) {
+    filter (\k => countOf k (pHand p) == 4 || (hasPon p k && countOf k (pHand p) > 0)) (range 0 33)
+  } else {
+    Nil
+  }
+}
+
+-- Closed kan or added kan (`tile` is the kind) and the replacement draw.
+fn humanKan(t : Table, tile : Int) -> Result String Table {
+  let p = playerAt t 0;
+  let hand = pHand p;
+  if (not (isActing t 0)) {
+    Err "It is not your turn."
+  } else if (pRiichi p) {
+    Err "You cannot kan after riichi."
+  } else if (not (kanLeft t)) {
+    Err "No more kans are possible."
+  } else if (countOf tile hand == 4) {
+    let rest = removeTwo tile (removeTwo tile hand);
+    let melded = setMelds (setHand p rest) (append (pMelds p) (MkMeld 3 tile :: Nil));
+    let said = "You make a closed kan of " ++ tileName tile ++ ".";
+    Ok (replacementDraw (say (putPlayer t 0 melded) said) 0)
+  } else if (hasPon p tile && countOf tile hand > 0) {
+    let melds = map (\m => upgradeMeld tile m) (pMelds p);
+    let melded = setMelds (setHand p (removeOne tile hand)) melds;
+    let said = "You add " ++ tileName tile ++ " to your pon (kan).";
+    Ok (replacementDraw (say (putPlayer t 0 melded) said) 0)
+  } else {
+    Err "You cannot kan that tile."
+  }
+}
+
+fn humanTsumo(t : Table) -> Result String Table {
+  if (not (isActing t 0)) {
+    Err "It is not your turn."
+  } else if (canTsumo t 0) {
+    Ok (winByTsumo t 0)
+  } else {
+    Err "Your hand is not complete (or it has no yaku)."
+  }
+}
+
+fn riichiProblem(t : Table, p : Player, tile : Int) -> String {
+  if (pRiichi p) {
+    "You are already in riichi."
+  } else if (not (isMenzenPlayer p)) {
+    "Riichi needs a closed hand."
+  } else if (pPoints p < 1000) {
+    "You need 1000 points for riichi."
+  } else if (length (tLive t) < 4) {
+    "Fewer than four tiles are left in the wall."
+  } else if (hasWaits (removeOne tile (pHand p)) (length (pMelds p))) {
+    ""
+  } else {
+    "That discard does not leave a tenpai hand."
+  }
+}
+
+-- Discards `tile` (a kind); with `riichi` also declares riichi.
+fn humanDiscard(t : Table, tile : Int, riichi : Bool) -> Result String Table {
+  let p = playerAt t 0;
+  if (not (isActing t 0)) {
+    Err "It is not your turn to discard."
+  } else if (countOf tile (pHand p) == 0) {
+    Err "You do not hold that tile."
+  } else if (pRiichi p && tile /= pDrawn p) {
+    Err "After riichi you can only discard the tile you drew."
+  } else if (riichi) {
+    riichiThen t p tile
+  } else {
+    Ok (settle (discardTile t 0 tile False))
+  }
+}
+
+fn riichiThen(t : Table, p : Player, tile : Int) -> Result String Table {
+  let problem = riichiProblem t p tile;
+  if (strLength problem == 0) { Ok (settle (discardTile t 0 tile True)) } else { Err problem }
+}
+
+-- ---- text ----
+
+fn discardsText(p : Player) -> String { tilesText (reverse (pDiscards p)) }
+
+fn playerLine(t : Table, seat : Int) -> String {
+  let p = playerAt t seat;
+  let riichi = if (pRiichi p) { " riichi" } else { "" };
+  let melds = if (length (pMelds p) == 0) { "" } else { "  melds: " ++ meldsText (pMelds p) };
+  seatLabel t seat ++ " " ++ showInt (pPoints p) ++ riichi ++ melds ++ "\n    discards: " ++ discardsText p ++ "\n"
+}
+
+fn paddedTiles(ks : List Int) -> String {
+  match ks {
+    Nil => "";
+    k :: rest => pad3 (tileName k) ++ paddedTiles rest;
+  }
+}
+
+fn paddedNumbers(i : Int, n : Int) -> String {
+  if (i > n) { "" } else { pad3 (showInt i) ++ paddedNumbers (i + 1) n }
+}
+
+-- Your tiles with their positions, and the drawn tile.
+fn handText(t : Table) -> String {
+  let p = playerAt t 0;
+  let hand = pHand p;
+  let drawn = if (pDrawn p < 0) { "" } else { "Drawn: " ++ tileName (pDrawn p) ++ "\n" };
+  "Hand:" ++ paddedTiles hand ++ "\nPos: " ++ paddedNumbers 1 (length hand) ++ "\n" ++ drawn
+}
+
+-- The table as text: the round, the wall, the dora indicators, every player and your hand.
+fn renderTable(t : Table) -> String {
+  "Round " ++ tileName (tRound t) ++ ", dealer " ++ seatName (tDealer t) ++ ", wall " ++ showInt (length (tLive t))
+    ++ ", dora indicators: " ++ tilesText (doraIndicators t) ++ "\n"
+    ++ playerLine t 1
+    ++ playerLine t 2
+    ++ playerLine t 3
+    ++ playerLine t 0
+    ++ handText t
+}
+
+-- The points of the four seats.
+fn pointsText(t : Table) -> String {
+  let ps = tPlayers t;
+  "Points: You " ++ showInt (pPoints (nthPlayer ps 0)) ++ ", P1 " ++ showInt (pPoints (nthPlayer ps 1))
+    ++ ", P2 " ++ showInt (pPoints (nthPlayer ps 2)) ++ ", P3 " ++ showInt (pPoints (nthPlayer ps 3))
+}
+
+-- The tile of a position (1 to the number of tiles) in the human player's hand, or -1.
+fn tileAtPosition(t : Table, pos : Int) -> Int { nthOr (handOf0 t) (pos - 1) (0 - 1) }
+
+-- The total number of tiles in the table (for checks: 136).
+fn tileTotal(t : Table) -> Int {
+  let inPlayers = foldl (\n, p => n + length (playerTiles p) + length (pDiscards p)) 0 (tPlayers t);
+  inPlayers + length (tLive t) + length (tDead t)
+}
+
+tests {
+  fn xDead() -> List Int { tilesOf "1111z4444444444z" }
+
+  -- Three computer players that are far from tenpai.
+  fn xNoten() -> String { "1m4m7m1p4p7p1s4s7s123z5z" }
+
+  fn xPlayers(h0 : String) -> List Player {
+    newPlayer (tilesOf h0)
+      :: newPlayer (tilesOf xNoten)
+      :: newPlayer (tilesOf xNoten)
+      :: newPlayer (tilesOf xNoten)
+      :: Nil
+  }
+
+  -- A table in the east round, with the human hand `h0`.
+  fn xTable(h0 : String, live : String, dealer : Int, ph : Phase) -> Table {
+    MkTable dealer 27 (xPlayers h0) (tilesOf live) xDead 0 ph Nil
+  }
+
+  fn xDrawn(t : Table, k : Int) -> Table { putPlayer t 0 (setDrawn (playerAt t 0) k) }
+
+  fn xRiichi(t : Table) -> Table { putPlayer t 0 (setRiichi (playerAt t 0) True) }
+
+  fn xMelds(t : Table, ms : List Meld) -> Table { putPlayer t 0 (setMelds (playerAt t 0) ms) }
+
+  fn xFirstMeld(ms : List Meld) -> Meld {
+    match ms {
+      Nil => MkMeld 9 0;
+      m :: _ => m;
+    }
+  }
+
+  fn xKind(t : Table) -> Int {
+    match tPhase t {
+      Over k _ _ => k;
+      _ => 0 - 1;
+    }
+  }
+
+  fn xPoints(t : Table, seat : Int) -> Int { pPoints (playerAt t seat) }
+
+  fn xHand(t : Table) -> Int { length (pHand (playerAt t 0)) }
+
+  fn xIsAct0(t : Table) -> Bool { isActing t 0 }
+
+  -- The table after a move, or the table itself when the move is refused.
+  fn xOk(r : Result String Table, t : Table) -> Table {
+    match r {
+      Ok t2 => t2;
+      Err _ => t;
+    }
+  }
+
+  fn xRefused(r : Result String Table) -> Bool {
+    match r {
+      Ok _ => False;
+      Err _ => True;
+    }
+  }
+
+  -- The human player discards the drawn tile, rons, tsumos or passes, until the hand is over.
+  fn xPlay(t : Table, n : Int) -> Table {
+    if (n <= 0) {
+      t
+    } else {
+      match tPhase t {
+        Over _ _ _ => t;
+        Offering _ _ _ => xPlay (xOk (humanRon t) (xOk (humanPass t) t)) (n - 1);
+        Acting _ => xPlay (xHumanTurn t) (n - 1);
+      }
+    }
+  }
+
+  fn xHumanTurn(t : Table) -> Table {
+    let p = playerAt t 0;
+    if (canTsumo t 0) {
+      xOk (humanTsumo t) t
+    } else {
+      xOk (humanDiscard t (if (pDrawn p >= 0) { pDrawn p } else { nthOr (pHand p) 0 0 }) False) t
+    }
+  }
+
+  fn xTotal(t : Table) -> Int {
+    foldl (\n, p => n + pPoints p) 0 (tPlayers t)
+  }
+
+  fn xPlayFull(seed : Int, dealer : Int) -> Table {
+    xPlay (newTable (wallForSeed seed) dealer 0) 400
+  }
+
+  fn xPointsConserved(t : Table) -> Bool {
+    let lost = if (xKind t == 0) { 1000 * riichiCount t } else { 0 };
+    xTotal t + lost == 100000
+  }
+
+  test "the deal follows the wall" do {
+    let w = wallForSeed 5;
+    let t = newTable w 0 0;
+    assertEqInt (xHand t) 14;
+    assertEqInt (length (pHand (playerAt t 1))) 13;
+    assertEqInt (length (tLive t)) 69;
+    assertEqInt (length (tDead t)) 14;
+    assertEqInt (tileTotal t) 136;
+    assert (isActing t 0 || isOver t) "the dealer acts";
+    let mine = append (takeN 4 w) (append (takeN 4 (dropN 16 w)) (takeN 4 (dropN 32 w)));
+    let first = append mine (nthOr w 48 0 :: nthOr w 52 0 :: Nil);
+    assert (sameInts (pHand (playerAt t 0)) (sortInts first)) "the dealer's tiles";
+    assert (sameInts (tLive t) (takeN 69 (dropN 53 w))) "the live wall";
+    assert (sameInts (tDead t) (dropN 122 w)) "the dead wall";
+    let second = append (takeN 4 (dropN 4 w)) (append (takeN 4 (dropN 20 w)) (takeN 4 (dropN 36 w)));
+    let seat1 = sortInts (append second (nthOr w 49 0 :: Nil));
+    assert (sameInts (pHand (playerAt t 1)) seat1) "the next seat's tiles"
+  }
+
+  test "seat winds follow the dealer" do {
+    let t = xTable "" "" 2 (Acting 0);
+    assertEqInt (seatWind t 2) 27;
+    assertEqInt (seatWind t 3) 28;
+    assertEqInt (seatWind t 0) 29;
+    assertEqInt (seatWind t 1) 30
+  }
+
+  test "the same seed gives the same hand" do {
+    let a = newTable (wallForSeed 11) 1 0;
+    let b = newTable (wallForSeed 11) 1 0;
+    assertEq (renderTable a) (renderTable b);
+    assertEqInt (tileTotal a) 136;
+    assert (not (isOver a) || xKind a >= 0) "a state"
+  }
+
+  test "a human tsumo wins and the points move" do {
+    let t = xDrawn (xTable "123m456m789m23p55s1p" "" 0 (Acting 0)) 9;
+    assert (canTsumo t 0) "the hand wins";
+    let won = xOk (humanTsumo t) t;
+    assertEqInt (xKind won) 1;
+    assertEqInt (xPoints won 0) 27100;
+    assertEqInt (xPoints won 1) 24300;
+    assertEqInt (xPoints won 3) 24300
+  }
+
+  test "tsumo is refused when the hand is not complete" do {
+    let t = xDrawn (xTable "123m456m789m24p55s1p" "" 0 (Acting 0)) 9;
+    assert (xRefused (humanTsumo t)) "not complete";
+    let u = xTable "123m456m789m23p55s1p" "" 0 (Acting 1);
+    assert (xRefused (humanTsumo u)) "not your turn"
+  }
+
+  test "a human ron" do {
+    let t = xRiichi (xTable "123m456m789m12p55s" "" 1 (Offering 1 11 0));
+    assert (canRon t 0 11) "the hand can ron";
+    let won = xOk (humanRon t) t;
+    assertEqInt (xKind won) 2;
+    assertEqInt (xPoints won 0) 27300;
+    assertEqInt (xPoints won 1) 23700;
+    assert (xRefused (humanPon t)) "a pon during a ron offer"
+  }
+
+  test "furiten blocks a ron" do {
+    let t = xRiichi (xTable "123m456m789m12p55s" "" 1 (Acting 1));
+    assert (canRon t 0 11) "no furiten";
+    let f = putPlayer t 0 (setDiscards (playerAt t 0) (11 :: Nil));
+    assert (not (canRon f 0 11)) "furiten";
+    assert (isFuriten f 0) "it is furiten";
+    assert (not (isFuriten t 0)) "it is not furiten"
+  }
+
+  test "a ron needs a yaku" do {
+    let t = xTable "123m456m789m12p55s" "" 1 (Acting 1);
+    assert (not (canRon t 0 11)) "no riichi, no yaku"
+  }
+
+  test "passing a ron offer goes on with the game" do {
+    let t = xRiichi (xTable "123m456m789m12p55s" "9999999999s" 1 (Offering 1 11 0));
+    let passed = xOk (humanPass t) t;
+    assert (not (isOver passed)) "the hand goes on";
+    assert (length (tLive passed) < 10) "tiles were drawn";
+    assertEqInt (tileTotal passed - tileTotal t) 0
+  }
+
+  test "chi only from the player before you" do {
+    let t = xTable "4m6m123p456p789s11z" "9999s" 0 (Offering 3 4 1);
+    assert (sameInts (chiStarts t 3 4) (3 :: Nil)) "one run";
+    assert (xRefused (humanChi t 4)) "the wrong run";
+    let c = xOk (humanChi t 3) t;
+    assertEqInt (xHand c) 11;
+    assertEqInt (length (pMelds (playerAt c 0))) 1;
+    assert (xIsAct0 c) "you discard next";
+    let far = xTable "4m6m123p456p789s11z" "9999s" 0 (Offering 2 4 1);
+    assertEqInt (length (chiStarts far 2 4)) 0;
+    assert (xRefused (humanChi far 3)) "not from the player across"
+  }
+
+  test "pon and the offers you can pass" do {
+    let t = xTable "5p5p123m456m789m11z" "9999s" 0 (Offering 2 13 1);
+    assert (ponOk t 13) "two tiles";
+    let p = xOk (humanPon t) t;
+    assertEqInt (xHand p) 11;
+    assertEqInt (meldKind (xFirstMeld (pMelds (playerAt p 0)))) 1;
+    assert (xIsAct0 p) "you discard next";
+    let one = xTable "5p123m456m789m11z2z" "9999s" 0 (Offering 2 13 1);
+    assert (xRefused (humanPon one)) "one tile is no pon";
+    assert (xRefused (humanOpenKan one)) "no kan";
+    let q = xOk (humanPass t) t;
+    assert (not (isOver q)) "passing goes on"
+  }
+
+  test "open kan takes a replacement tile" do {
+    let t = xTable "5p5p5p123m456m789m1z" "9999s" 0 (Offering 2 13 1);
+    assert (kanOk t 13) "three tiles";
+    let k = xOk (humanOpenKan t) t;
+    assertEqInt (tKans k) 1;
+    assertEqInt (xHand k) 11;
+    assertEqInt (pDrawn (playerAt k 0)) 27;
+    assertEqInt (length (tLive k)) 3;
+    assertEqInt (meldKind (xFirstMeld (pMelds (playerAt k 0)))) 2;
+    assert (xIsAct0 k) "you discard next"
+  }
+
+  test "closed kan and added kan" do {
+    let t = xTable "5p5p5p5p123m456m789m1z" "9999s" 0 (Acting 0);
+    assert (sameInts (kanTiles t) (13 :: Nil)) "the four tiles";
+    let k = xOk (humanKan t 13) t;
+    assertEqInt (tKans k) 1;
+    assertEqInt (meldKind (xFirstMeld (pMelds (playerAt k 0)))) 3;
+    assertEqInt (xHand k) 11;
+    assert (xRefused (humanKan t 0)) "no such kan";
+    let u = xMelds (xTable "5p123m456m789m1z" "9999s" 0 (Acting 0)) (MkMeld 1 13 :: Nil);
+    assert (sameInts (kanTiles u) (13 :: Nil)) "the fourth tile of a pon";
+    let a = xOk (humanKan u 13) u;
+    assertEqInt (meldKind (xFirstMeld (pMelds (playerAt a 0)))) 4;
+    assertEqInt (tKans a) 1
+  }
+
+  test "a fifth kan is refused" do {
+    let t = xTable "5p5p5p5p123m456m789m1z" "9999s" 0 (Acting 0);
+    let full = setKans t 4;
+    assert (xRefused (humanKan full 13)) "four kans are the most";
+    assertEqInt (length (kanTiles full)) 0
+  }
+
+  test "riichi needs a closed tenpai hand" do {
+    let t = xTable "123m456m789m12p55s4z" "99999999s" 0 (Acting 0);
+    assert (xRefused (humanDiscard t 0 True)) "a discard that is not tenpai";
+    let r = xOk (humanDiscard t 30 True) t;
+    assert (pRiichi (playerAt r 0)) "in riichi";
+    assertEqInt (xPoints r 0) 24000;
+    let opened = xMelds (xTable "123m456m789m12p55s4z" "99999999s" 0 (Acting 0)) (MkMeld 1 13 :: Nil);
+    assert (xRefused (humanDiscard opened 30 True)) "an open hand";
+    let thin = xTable "123m456m789m12p55s4z" "999s" 0 (Acting 0);
+    assert (xRefused (humanDiscard thin 30 True)) "a short wall"
+  }
+
+  test "after riichi only the drawn tile is discarded" do {
+    let t = xDrawn (xRiichi (xTable "123m456m789m12p55s4z" "99999999s" 0 (Acting 0))) 30;
+    assert (xRefused (humanDiscard t 0 False)) "another tile";
+    assert (not (xRefused (humanDiscard t 30 False))) "the drawn tile";
+    assert (xRefused (humanKan t 0)) "no kan"
+  }
+
+  test "you cannot discard a tile you do not hold" do {
+    let t = xTable "123m456m789m12p55s4z" "99999999s" 0 (Acting 0);
+    assert (xRefused (humanDiscard t 33 False)) "no red dragon";
+    let u = xTable "123m456m789m12p55s4z" "99999999s" 0 (Acting 2);
+    assert (xRefused (humanDiscard u 30 False)) "not your turn"
+  }
+
+  test "an exhaustive draw pays the tenpai players" do {
+    let t = xTable "123m456m789m12p55s4z" "" 0 (Acting 0);
+    let d = xOk (humanDiscard t 30 False) t;
+    assertEqInt (xKind d) 0;
+    assertEqInt (xPoints d 0) 28000;
+    assertEqInt (xPoints d 1) 24000;
+    assertEqInt (xPoints d 3) 24000
+  }
+
+  test "a computer player discards to keep the lowest shanten number" do {
+    assertEqInt (bestDiscard (tilesOf "123m456m789m12p55s4z") 0) 30;
+    assertEqInt (bestDiscard (tilesOf "123m456m789m55s1z2z9p") 0) 27
+  }
+
+  test "whole hands: every tile is somewhere and the points add up" do {
+    let a = xPlayFull 1 0;
+    assert (isOver a) "seed 1 ends";
+    assertEqInt (tileTotal a) 136;
+    assert (xPointsConserved a) "seed 1 points";
+    let b = xPlayFull 2 1;
+    assert (isOver b) "seed 2 ends";
+    assertEqInt (tileTotal b) 136;
+    assert (xPointsConserved b) "seed 2 points";
+    let c = xPlayFull 3 3;
+    assert (isOver c) "seed 3 ends";
+    assert (xPointsConserved c) "seed 3 points"
+  }
+}

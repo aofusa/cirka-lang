@@ -1,0 +1,364 @@
+module Main;
+
+-- A text game of Japanese mahjong (FEAT-0323): one hand against three
+-- computer players. You are seat 0 ("You"); the others are P1, P2 and P3 in
+-- the order of play. The rules and the players are the `Mahjong` library;
+-- this file reads lines and prints text. `step` is pure: a line goes in, the
+-- new table and the text to print come out.
+--
+-- Options: `--seed N` (the wall; the same seed gives the same hand),
+-- `--dealer 0..3` (the dealer's seat) and `--wall TILES` (the first tiles of
+-- the wall in compact notation, the deal first; see `Mahjong.Table`).
+import Mahjong.Table;
+import Mahjong.Tiles;
+import Std.Env as Env;
+import Std.IO as IO;
+
+-- The seed, the first tiles of the wall and the dealer's seat.
+data Opts { MkOpts Int (List Int) Int; }
+
+fn seedOf(o : Opts) -> Int {
+  match o {
+    MkOpts s _ _ => s;
+  }
+}
+
+fn prefixOf(o : Opts) -> List Int {
+  match o {
+    MkOpts _ p _ => p;
+  }
+}
+
+fn dealerOf(o : Opts) -> Int {
+  match o {
+    MkOpts _ _ d => d;
+  }
+}
+
+-- What the command line asks for: to play, to see the usage, or a mistake.
+data Parsed { Play Opts; Usage; Bad String; }
+
+fn usageText() -> String {
+  "Usage: mahjong-cui [--seed N] [--dealer 0..3] [--wall TILES]\n"
+    ++ "  --seed N      the seed of the wall (default 1)\n"
+    ++ "  --dealer D    the dealer's seat: 0 is you, 1 to 3 are P1 to P3 (default 0)\n"
+    ++ "  --wall TILES  the first tiles of the wall, in compact notation such as 123m456p11z\n"
+}
+
+fn parseOpts(args : List String, o : Opts) -> Parsed {
+  match args {
+    Nil => Play o;
+    a :: rest => parseOpt a rest o;
+  }
+}
+
+fn parseOpt(a : String, rest : List String, o : Opts) -> Parsed {
+  if (strEq a "--help") {
+    Usage
+  } else if (strEq a "--seed") {
+    match rest {
+      Nil => Bad "--seed needs a number";
+      v :: more => seedThen (parseNumber (bytesOf v)) more o;
+    }
+  } else if (strEq a "--dealer") {
+    match rest {
+      Nil => Bad "--dealer needs a seat from 0 to 3";
+      v :: more => dealerThen (parseNumber (bytesOf v)) more o;
+    }
+  } else if (strEq a "--wall") {
+    match rest {
+      Nil => Bad "--wall needs tiles";
+      v :: more => wallThen (compactTiles v) more o;
+    }
+  } else {
+    Bad ("unknown option: " ++ a)
+  }
+}
+
+fn seedThen(n : Int, more : List String, o : Opts) -> Parsed {
+  if (n < 0) { Bad "--seed needs a number (0 or more)" } else { parseOpts more (MkOpts n (prefixOf o) (dealerOf o)) }
+}
+
+fn dealerThen(n : Int, more : List String, o : Opts) -> Parsed {
+  if (n < 0 || n > 3) { Bad "--dealer needs a seat from 0 to 3" } else { parseOpts more (MkOpts (seedOf o) (prefixOf o) n) }
+}
+
+fn wallThen(tiles : Maybe (List Int), more : List String, o : Opts) -> Parsed {
+  match tiles {
+    Nothing => Bad "--wall needs tiles in compact notation, such as 123m456p11z";
+    Just ks => parseOpts more (MkOpts (seedOf o) ks (dealerOf o));
+  }
+}
+
+-- ---- text ----
+
+fn helpText() -> String {
+  "Commands:\n"
+    ++ "  d X          discard the tile X: a name (1m..9m 1p..9p 1s..9s E S W N Wh Gr Rd) or its position\n"
+    ++ "  X            the same as d X\n"
+    ++ "  riichi X     declare riichi and discard X (closed hand, tenpai, 1000 points)\n"
+    ++ "  tsumo        win with the tile you drew\n"
+    ++ "  ron          win with another player's discard\n"
+    ++ "  pon          call the discarded tile for a triplet\n"
+    ++ "  chi [A]      call it for a run (only the discard of P3, the player before you);\n"
+    ++ "               A is the lowest tile of the run\n"
+    ++ "  kan [X]      call a kan on a discard; on your turn make a closed or added kan of X\n"
+    ++ "  pass         decline an offer\n"
+    ++ "  show         show the table\n"
+    ++ "  help         this text\n"
+    ++ "  quit         leave\n"
+}
+
+fn linesText(ls : List String) -> String {
+  match ls {
+    Nil => "";
+    l :: rest => l ++ "\n" ++ linesText rest;
+  }
+}
+
+fn startsText(starts : List Int) -> String {
+  match starts {
+    Nil => "";
+    s :: Nil => "chi " ++ tileName s;
+    s :: rest => "chi " ++ tileName s ++ ", " ++ startsText rest;
+  }
+}
+
+fn optionsText(parts : List String) -> String {
+  match parts {
+    Nil => "";
+    p :: Nil => p;
+    p :: rest => p ++ ", " ++ optionsText rest;
+  }
+}
+
+-- What you can do on your turn.
+fn turnText(t : Table) -> String {
+  let p = playerAt t 0;
+  let riichiTiles = filter (\k => strLength (riichiProblem t p k) == 0) (dedupe (pHand p));
+  let tsumo = if (canTsumo t 0) { "tsumo" :: Nil } else { Nil };
+  let riichi = if (length riichiTiles == 0) { Nil } else { ("riichi " ++ tilesText riichiTiles) :: Nil };
+  let kan = if (length (kanTiles t) == 0) { Nil } else { ("kan " ++ tilesText (kanTiles t)) :: Nil };
+  "Your turn. Options: d X" ++ extras (append tsumo (append riichi kan)) ++ "\n"
+}
+
+fn extras(parts : List String) -> String {
+  match parts {
+    Nil => "";
+    _ => ", " ++ optionsText parts;
+  }
+}
+
+fn offerText(t : Table, d : Int, tile : Int, stage : Int) -> String {
+  if (stage == 0) {
+    seatName d ++ " discarded " ++ tileName tile ++ ". You can win: ron, or pass.\n"
+  } else {
+    let pon = if (ponOk t tile) { "pon" :: Nil } else { Nil };
+    let chi = map (\s => "chi " ++ tileName s) (chiStarts t d tile);
+    let kan = if (kanOk t tile) { "kan" :: Nil } else { Nil };
+    seatName d ++ " discarded " ++ tileName tile ++ ". You can: " ++ optionsText (append pon (append chi (append kan ("pass" :: Nil)))) ++ ".\n"
+  }
+}
+
+-- The table and what is asked of you (or the result).
+fn statusText(t : Table) -> String {
+  match tPhase t {
+    Over _ _ _ => "The hand is over. " ++ pointsText t ++ "\n";
+    Offering d tile stage => renderTable t ++ offerText t d tile stage;
+    Acting _ => renderTable t ++ turnText t;
+  }
+}
+
+-- ---- one line of input ----
+
+-- The new table, the text to print and whether to go on reading.
+data Reply { MkReply Table String Bool; }
+
+-- What happened since the last output, then where things stand.
+fn afterMove(t : Table) -> Reply {
+  MkReply (clearLog t) (linesText (logLines t) ++ statusText t) (not (isOver t))
+}
+
+fn moved(t : Table, r : Result String Table) -> Reply {
+  match r {
+    Err msg => MkReply t (msg ++ "\n") True;
+    Ok t2 => afterMove t2;
+  }
+}
+
+fn isWord(w : List Int, text : String) -> Bool { sameInts w (bytesOf text) }
+
+-- The tile of a word: a position in your hand (a number) or a name; -1 if it is neither.
+fn tileOfWord(t : Table, w : List Int) -> Int {
+  let n = parseNumber w;
+  if (n >= 0) { tileAtPosition t n } else { parseTile w }
+}
+
+fn tileHelp() -> String { "Not a tile or a position. Tiles: 1m..9m 1p..9p 1s..9s E S W N Wh Gr Rd.\n" }
+
+fn discardWith(t : Table, k : Int, riichi : Bool) -> Reply {
+  if (k < 0) { MkReply t tileHelp True } else { moved t (humanDiscard t k riichi) }
+}
+
+fn discardCommand(t : Table, args : List (List Int), riichi : Bool) -> Reply {
+  match args {
+    a :: Nil => discardWith t (tileOfWord t a) riichi;
+    _ => MkReply t "Usage: d X (a tile such as 5m, or its position)\n" True;
+  }
+}
+
+fn chiCommand(t : Table, args : List (List Int)) -> Reply {
+  match tPhase t {
+    Offering d tile _ => chiFor t (chiStarts t d tile) args;
+    _ => MkReply t "There is no discard to chi.\n" True;
+  }
+}
+
+fn chiFor(t : Table, starts : List Int, args : List (List Int)) -> Reply {
+  match args {
+    a :: Nil => moved t (humanChi t (parseTile a));
+    Nil => chiAuto t starts;
+    _ => MkReply t "Usage: chi [A] (A is the lowest tile of the run)\n" True;
+  }
+}
+
+fn chiAuto(t : Table, starts : List Int) -> Reply {
+  match starts {
+    Nil => MkReply t "You cannot chi that tile.\n" True;
+    s :: Nil => moved t (humanChi t s);
+    _ => MkReply t ("Several runs are possible (" ++ startsText starts ++ "); say which.\n") True;
+  }
+}
+
+fn kanCommand(t : Table, args : List (List Int)) -> Reply {
+  match tPhase t {
+    Offering _ _ _ => moved t (humanOpenKan t);
+    _ => kanOnTurn t args;
+  }
+}
+
+fn kanOnTurn(t : Table, args : List (List Int)) -> Reply {
+  match args {
+    a :: Nil => moved t (humanKan t (tileOfWord t a));
+    Nil => kanAuto t (kanTiles t);
+    _ => MkReply t "Usage: kan [X]\n" True;
+  }
+}
+
+fn kanAuto(t : Table, tiles : List Int) -> Reply {
+  match tiles {
+    Nil => MkReply t "You cannot kan now.\n" True;
+    k :: Nil => moved t (humanKan t k);
+    _ => MkReply t ("Several kans are possible (" ++ tilesText tiles ++ "); say which.\n") True;
+  }
+}
+
+fn command(t : Table, w : List Int, args : List (List Int)) -> Reply {
+  if (isWord w "quit" || isWord w "exit" || isWord w "q") {
+    MkReply t "Bye.\n" False
+  } else if (isWord w "help" || isWord w "?") {
+    MkReply t helpText True
+  } else if (isWord w "show" || isWord w "hand" || isWord w "table") {
+    MkReply t (statusText t) True
+  } else if (isWord w "tsumo") {
+    moved t (humanTsumo t)
+  } else if (isWord w "ron") {
+    moved t (humanRon t)
+  } else if (isWord w "pass") {
+    moved t (humanPass t)
+  } else if (isWord w "pon") {
+    moved t (humanPon t)
+  } else if (isWord w "chi") {
+    chiCommand t args
+  } else if (isWord w "kan") {
+    kanCommand t args
+  } else if (isWord w "riichi" || isWord w "r") {
+    discardCommand t args True
+  } else if (isWord w "d" || isWord w "discard") {
+    discardCommand t args False
+  } else {
+    bareWord t w args
+  }
+}
+
+-- A single word that is not a command is a tile to discard.
+fn bareWord(t : Table, w : List Int, args : List (List Int)) -> Reply {
+  match args {
+    Nil => bareTile t w (tileOfWord t w);
+    _ => MkReply t ("Unknown command: " ++ stringOfCodes w ++ ". Type help.\n") True;
+  }
+}
+
+fn bareTile(t : Table, w : List Int, k : Int) -> Reply {
+  if (k < 0) {
+    MkReply t ("Unknown command: " ++ stringOfCodes w ++ ". Type help.\n") True
+  } else {
+    moved t (humanDiscard t k False)
+  }
+}
+
+-- One line of input.
+fn step(t : Table, line : String) -> Reply {
+  match splitFields (bytesOf line) {
+    Nil => MkReply t "" True;
+    w :: args => command t w args;
+  }
+}
+
+fn loop(t : Table) -> IO () do {
+  line <- IO.getLine;
+  match line {
+    Nothing => pure ();
+    Just s => match step t s {
+      MkReply t2 out more => do {
+        putStr out;
+        if (more) { loop t2 } else { pure () }
+      };
+    };
+  }
+}
+
+-- ---- the program ----
+
+fn banner(o : Opts) -> String {
+  "Mahjong: type help for the commands. Seed " ++ showInt (seedOf o) ++ ", dealer " ++ seatName (dealerOf o) ++ ".\n"
+}
+
+fn play(o : Opts) -> IO Int {
+  match wallWithPrefix (seedOf o) (prefixOf o) {
+    Nothing => do {
+      IO.ePutStrLn "mahjong: the --wall tiles are not possible (a tile is used more than four times)";
+      pure 2
+    };
+    Just wall => do {
+      let t = newTable wall (dealerOf o) 0;
+      putStr (banner o);
+      putStr (linesText (logLines t) ++ statusText t);
+      if (isOver t) { pure () } else { loop (clearLog t) };
+      pure 0
+    };
+  }
+}
+
+fn run(args : List String) -> IO Int {
+  match parseOpts args (MkOpts 1 Nil 0) {
+    Play o => play o;
+    Usage => do {
+      putStr usageText;
+      pure 0
+    };
+    Bad msg => do {
+      IO.ePutStrLn ("mahjong: " ++ msg);
+      IO.ePutStr usageText;
+      pure 2
+    };
+  }
+}
+
+-- The exit code is computed first and `exit` is the last thing `main` does, so that
+-- nothing is still alive when the runtime counts leaked objects.
+fn main() -> IO () do {
+  args <- Env.args;
+  code <- run args;
+  if (code == 0) { pure () } else { exit code }
+}
