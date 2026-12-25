@@ -1,0 +1,80 @@
+Mahjong: type help for the commands. Seed 5, dealer P2.
+P2 discards W.
+P3 discards Wh.
+Round E, dealer P2, wall 67, dora indicators: 1m
+P1 (N) 25000
+    discards:
+P2 (E) 25000
+    discards: W
+P3 (S) 25000
+    discards: Wh
+You (W) 25000
+    discards:
+Hand: 9m 8p 9p 2s 4s 7s 9s  E  E  S Gr Gr Rd Rd
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14
+Drawn: 7s
+Your turn. Options: d X
+Round E, dealer P2, wall 67, dora indicators: 1m
+P1 (N) 25000
+    discards:
+P2 (E) 25000
+    discards: W
+P3 (S) 25000
+    discards: Wh
+You (W) 25000
+    discards:
+Hand: 9m 8p 9p 2s 4s 7s 9s  E  E  S Gr Gr Rd Rd
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14
+Drawn: 7s
+Your turn. Options: d X
+You discard 9m.
+P1 discards 1m.
+P2 discards 1m.
+P3 discards N.
+Round E, dealer P2, wall 63, dora indicators: 1m
+P1 (N) 25000
+    discards: 1m
+P2 (E) 25000
+    discards: W 1m
+P3 (S) 25000
+    discards: Wh N
+You (W) 25000
+    discards: 9m
+Hand: 6p 8p 9p 2s 4s 7s 9s  E  E  S Gr Gr Rd Rd
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14
+Drawn: 6p
+Your turn. Options: d X
+You discard 6p.
+P1 discards 9m.
+P2 discards 1p.
+P3 discards N.
+Round E, dealer P2, wall 59, dora indicators: 1m
+P1 (N) 25000
+    discards: 1m 9m
+P2 (E) 25000
+    discards: W 1m 1p
+P3 (S) 25000
+    discards: Wh N N
+You (W) 25000
+    discards: 9m 6p
+Hand: 8p 9p 2s 4s 7s 9s  E  E  E  S Gr Gr Rd Rd
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13 14
+Drawn: E
+Your turn. Options: d X
+You discard 8p.
+P1 discards S.
+P2 discards W.
+P3 discards Gr.
+Round E, dealer P2, wall 56, dora indicators: 1m
+P1 (N) 25000
+    discards: 1m 9m S
+P2 (E) 25000
+    discards: W 1m 1p W
+P3 (S) 25000
+    discards: Wh N N Gr
+You (W) 25000
+    discards: 9m 6p 8p
+Hand: 9p 2s 4s 7s 9s  E  E  E  S Gr Gr Rd Rd
+Pos:   1  2  3  4  5  6  7  8  9 10 11 12 13
+P3 discarded Gr. You can: pon, pass.
+Bye.
