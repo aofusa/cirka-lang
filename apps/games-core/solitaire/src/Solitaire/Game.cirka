@@ -277,7 +277,9 @@ fn moveRun(g : Game, a : Int, b : Int, n : Int) -> Outcome {
 
 -- Takes the top card of a foundation back onto a pile.
 fn foundationToTableau(g : Game, suit : Int, i : Int) -> Outcome {
-  if (pileExists i && suit >= 0 && suit < 4) {
+  if (suit < 0 || suit > 3) {
+    Refused "There is no such foundation: the suits are C, D, H and S."
+  } else if (pileExists i) {
     let h = nthOr (foundationsOf g) suit;
     let p = pileAt (tableauOf g) i;
     if (h < 1) {

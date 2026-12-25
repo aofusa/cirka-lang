@@ -4,9 +4,9 @@ module Main;
 -- input, one per line. The rules are the `Solitaire` library; this file
 -- reads lines and prints text. `step` is pure: a line goes in, the new
 -- session and the text to print come out.
-import Data.String as S;
 import Solitaire.Cards;
 import Solitaire.Game;
+import Solitaire.Text;
 import Std.IO as IO;
 
 -- The session, the text to print and whether to go on reading.
@@ -184,7 +184,7 @@ fn undo(s : Session) -> Reply {
 fn newGame(s : Session, args : List (List Int)) -> Reply {
   match args {
     Nil => dealt (dealSeed defaultSeed (drawOf (currentOf s))) defaultSeed;
-    a :: Nil => seeded s (parseNumber a) 1;
+    a :: Nil => seeded s (parseNumber a) (drawOf (currentOf s));
     a :: b :: Nil => seeded s (parseNumber a) (parseNumber b);
     _ => MkReply s "Usage: new [SEED [1|3]]\n" True;
   }
@@ -243,7 +243,7 @@ fn command(s : Session, w : List Int, args : List (List Int)) -> Reply {
       Mv m => doMove s m;
       Usage u => MkReply s (u ++ "\n") True;
       Unknown =>
-        MkReply s ("Unknown command: " ++ S.fromChars (map chr w) ++ ". Type help.\n") True;
+        MkReply s ("Unknown command: " ++ shortWord w ++ ". Type help.\n") True;
     }
   }
 }

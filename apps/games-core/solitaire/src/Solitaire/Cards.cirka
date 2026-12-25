@@ -7,6 +7,8 @@ module Solitaire.Cards;
 -- the ranks 1 (ace) to 13 (king). A card is written with two characters,
 -- the rank (`A23456789TJQK`) and the suit (`CDHS`): `AC`, `TD`, `KS`.
 
+import Solitaire.Text;
+
 fn suitOf(c : Int) -> Int { c / 13 }
 
 fn rankOf(c : Int) -> Int { c % 13 + 1 }
@@ -154,70 +156,21 @@ fn shuffleList(pool : List Int, s : Int, acc : List Int) -> List Int {
   }
 }
 
--- ---- text ----
-
-fn bytesOf(s : String) -> List Int { bytesFrom s (strLength s - 1) Nil }
-
-fn bytesFrom(s : String, i : Int, acc : List Int) -> List Int {
-  if (i < 0) { acc } else { bytesFrom s (i - 1) (primStrIndex s i :: acc) }
-}
-
--- The words of a list of character codes (separated by blanks).
-fn splitFields(cs : List Int) -> List (List Int) { splitFrom cs Nil Nil }
-
-fn splitFrom(cs : List Int, cur : List Int, acc : List (List Int)) -> List (List Int) {
-  match cs {
-    Nil => reverse (pushField cur acc);
-    c :: rest => if (c == 32 || c == 9 || c == 13) {
-      splitFrom rest Nil (pushField cur acc)
-    } else {
-      splitFrom rest (c :: cur) acc
-    };
-  }
-}
-
-fn pushField(cur : List Int, acc : List (List Int)) -> List (List Int) {
-  match cur {
-    Nil => acc;
-    _ => reverse cur :: acc;
-  }
-}
-
--- The number written in decimal digits, or -1.
-fn parseNumber(cs : List Int) -> Int {
-  match cs {
-    Nil => -1;
-    _ => numberFrom cs 0;
-  }
-}
-
-fn numberFrom(cs : List Int, acc : Int) -> Int {
-  match cs {
-    Nil => acc;
-    c :: rest => if (c >= 48 && c <= 57) { numberFrom rest (acc * 10 + c - 48) } else { -1 };
-  }
-}
-
 -- The cards of a list of two-character words, or `Nothing` when a word is not a card.
-fn parseCards(words : List (List Int)) -> Maybe (List Int) {
+fn parseCards(words : List (List Int)) -> Maybe (List Int) { parseCardsFrom words Nil }
+
+fn parseCardsFrom(words : List (List Int), acc : List Int) -> Maybe (List Int) {
   match words {
-    Nil => Just Nil;
+    Nil => Just (reverse acc);
     w :: rest => match w {
-      r :: s :: Nil => cardThen (parseCard r s) rest;
+      r :: s :: Nil => cardThen (parseCard r s) rest acc;
       _ => Nothing;
     };
   }
 }
 
-fn cardThen(c : Int, rest : List (List Int)) -> Maybe (List Int) {
-  if (c < 0) {
-    Nothing
-  } else {
-    match parseCards rest {
-      Nothing => Nothing;
-      Just cs => Just (c :: cs);
-    }
-  }
+fn cardThen(c : Int, rest : List (List Int), acc : List Int) -> Maybe (List Int) {
+  if (c < 0) { Nothing } else { parseCardsFrom rest (c :: acc) }
 }
 
 -- A deck written as 52 card names, or `Nothing` when it is not one.

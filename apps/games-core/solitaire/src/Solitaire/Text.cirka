@@ -1,0 +1,68 @@
+module Solitaire.Text;
+
+-- Text helpers on lists of character codes, for the text game and the deck
+-- reader. A GUI does not need them.
+import Data.String as S;
+
+fn bytesOf(s : String) -> List Int { bytesFrom s (strLength s - 1) Nil }
+
+fn bytesFrom(s : String, i : Int, acc : List Int) -> List Int {
+  if (i < 0) { acc } else { bytesFrom s (i - 1) (primStrIndex s i :: acc) }
+}
+
+-- The words of a list of character codes (separated by blanks).
+fn splitFields(cs : List Int) -> List (List Int) { splitFrom cs Nil Nil }
+
+fn splitFrom(cs : List Int, cur : List Int, acc : List (List Int)) -> List (List Int) {
+  match cs {
+    Nil => reverse (pushField cur acc);
+    c :: rest => if (c == 32 || c == 9 || c == 13) {
+      splitFrom rest Nil (pushField cur acc)
+    } else {
+      splitFrom rest (c :: cur) acc
+    };
+  }
+}
+
+fn pushField(cur : List Int, acc : List (List Int)) -> List (List Int) {
+  match cur {
+    Nil => acc;
+    _ => reverse cur :: acc;
+  }
+}
+
+-- The number written in decimal digits, or -1.
+fn parseNumber(cs : List Int) -> Int {
+  match cs {
+    Nil => -1;
+    _ => numberFrom cs 0;
+  }
+}
+
+fn numberFrom(cs : List Int, acc : Int) -> Int {
+  match cs {
+    Nil => acc;
+    c :: rest => if (c >= 48 && c <= 57) { numberFrom rest (acc * 10 + c - 48) } else { -1 };
+  }
+}
+
+-- The first `n` codes of a list.
+fn takeCodes(n : Int, cs : List Int) -> List Int {
+  if (n <= 0) {
+    Nil
+  } else {
+    match cs {
+      Nil => Nil;
+      c :: rest => c :: takeCodes (n - 1) rest;
+    }
+  }
+}
+
+-- The text of at most the first 40 codes of a word, with `...` when it is cut: for messages.
+fn shortWord(cs : List Int) -> String {
+  if (length (takeCodes 41 cs) > 40) {
+    S.fromChars (map chr (takeCodes 40 cs)) ++ "..."
+  } else {
+    S.fromChars (map chr cs)
+  }
+}
