@@ -1,0 +1,6 @@
+error[E0201]: file `tests/achc/modules/wrong_module_name/Helper.hs` for module `Helper` declares module `Other`
+ --> tests/achc/modules/wrong_module_name/Helper.hs:2:8
+  |
+2 | module Other (helper) where
+  |        ^^^^^
+  = help: a module's file has its name in exact case: `A.B` is `A/B.hs` under a search root
