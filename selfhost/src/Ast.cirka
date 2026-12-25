@@ -36,6 +36,7 @@ data Expr {
   EMatch Loc Expr (List Alt);
   EBlock Loc (List LetBind) Expr;
   EDo Loc (List Stmt);
+  EForall Loc (List String) Expr;
 }
 
 -- A lambda's binder, with its type if it is annotated.
@@ -203,6 +204,7 @@ fn showExpr(e : Expr) -> String {
     EMatch _ x alts => list ("match" :: showExpr x :: map showAlt alts);
     EBlock _ ls x => list ("block" :: append (map showLet ls) [showExpr x]);
     EDo _ ss => list ("do" :: map showStmt ss);
+    EForall _ vs t => list ["forall", list vs, showExpr t];
   }
 }
 

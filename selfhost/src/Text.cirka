@@ -98,3 +98,60 @@ private fn escapeOf(b : Int) -> String {
 fn hex2(b : Int) -> String { hexDigit (b / 16) ++ hexDigit (b % 16) }
 
 private fn hexDigit(d : Int) -> String { substr "0123456789abcdef" d (d + 1) }
+
+-- The lines of `s` without their line breaks; empty lines are left out.
+fn nonEmptyLines(s : String) -> List String { linesFrom s (strLength s) 0 0 Nil }
+
+private fn linesFrom(s : String, n : Int, r : Int, k : Int, acc : List String) -> List String {
+  if (k >= n) {
+    reverse (lineEnd s r k acc)
+  } else if (byteAt s k == 10) {
+    linesFrom s n (k + 1) (k + 1) (lineEnd s r k acc)
+  } else {
+    linesFrom s n r (k + 1) acc
+  }
+}
+
+-- The line `[r, k)` put before `acc`, unless it is empty.
+private fn lineEnd(s : String, r : Int, k : Int, acc : List String) -> List String {
+  if (k > r) { substr s r k :: acc } else { acc }
+}
+
+-- `s` with each `.` replaced by `/` (a module name as a path).
+fn dotsToSlashes(s : String) -> String { joinRev (dotParts s (strLength s) 0 0 Nil) }
+
+-- The parts of `[r, n)` of `s` with `/` for each `.`, last first, after
+-- `acc`: `[r, k)` has no dot.
+private fn dotParts(s : String, n : Int, r : Int, k : Int, acc : List String) -> List String {
+  if (k >= n) {
+    substr s r k :: acc
+  } else if (byteAt s k == 46) {
+    dotParts s n (k + 1) (k + 1) ("/" :: substr s r k :: acc)
+  } else {
+    dotParts s n r (k + 1) acc
+  }
+}
+
+-- The directory part of a path: everything before the last `/`, or `.`.
+fn dirName(path : String) -> String {
+  let k = lastSlash path (strLength path - 1);
+  if (k < 0) { "." } else if (k == 0) { "/" } else { substr path 0 k }
+}
+
+-- The index of the last `/` at or before `k`, or -1.
+private fn lastSlash(path : String, k : Int) -> Int {
+  if (k < 0) {
+    k
+  } else if (byteAt path k == 47) {
+    k
+  } else {
+    lastSlash path (k - 1)
+  }
+}
+
+-- Whether `s` ends with `suffix`.
+fn endsWith(s : String, suffix : String) -> Bool {
+  let n = strLength s;
+  let m = strLength suffix;
+  if (m > n) { False } else { substr s (n - m) n == suffix }
+}

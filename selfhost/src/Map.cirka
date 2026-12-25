@@ -1,0 +1,256 @@
+-- A map from strings to values: a balanced binary tree (AVL) ordered by
+-- the bytes of the keys (17-selfhost.md §8.1). Every operation takes time
+-- logarithmic in the number of entries, and `toList` and `fold` go through
+-- the entries in the order of their keys, so a table never depends on the
+-- order in which it was built.
+module Map;
+
+-- `Node left key value right height`, or the empty tree.
+data Map(v) {
+  Leaf;
+  Node (Map v) String v (Map v) Int;
+}
+
+-- The number of levels of the tree.
+private fn height[implicit v : Type](m : Map v) -> Int {
+  match m {
+    Leaf => 0;
+    Node _ _ _ _ h => h;
+  }
+}
+
+private fn larger(a : Int, b : Int) -> Int { if (a > b) { a } else { b } }
+
+-- A node over two trees whose heights differ by at most 1.
+private fn node[implicit v : Type](l : Map v, k : String, x : v, r : Map v) -> Map v {
+  Node l k x r (1 + larger (height l) (height r))
+}
+
+-- A node over two trees whose heights differ by at most 2: the tree is
+-- turned once or twice when they differ by 2.
+private fn balance[implicit v : Type](l : Map v, k : String, x : v, r : Map v) -> Map v {
+  if (height l > height r + 1) {
+    leftHeavy l k x r
+  } else if (height r > height l + 1) {
+    rightHeavy l k x r
+  } else {
+    node l k x r
+  }
+}
+
+private fn leftHeavy[implicit v : Type](l : Map v, k : String, x : v, r : Map v) -> Map v {
+  match l {
+    Node ll lk lx lr _ => if (height ll >= height lr) {
+      node ll lk lx (node lr k x r)
+    } else {
+      turnLeftRight ll lk lx lr k x r
+    };
+    Leaf => node l k x r;
+  }
+}
+
+-- `l = Node ll lk lx lr`, with `lr` higher than `ll`: `lr` becomes the root.
+private fn turnLeftRight[implicit v : Type](
+  ll : Map v,
+  lk : String,
+  lx : v,
+  lr : Map v,
+  k : String,
+  x : v,
+  r : Map v
+) -> Map v {
+  match lr {
+    Node lrl lrk lrx lrr _ => node (node ll lk lx lrl) lrk lrx (node lrr k x r);
+    Leaf => node (node ll lk lx lr) k x r;
+  }
+}
+
+private fn rightHeavy[implicit v : Type](l : Map v, k : String, x : v, r : Map v) -> Map v {
+  match r {
+    Node rl rk rx rr _ => if (height rr >= height rl) {
+      node (node l k x rl) rk rx rr
+    } else {
+      turnRightLeft l k x rl rk rx rr
+    };
+    Leaf => node l k x r;
+  }
+}
+
+-- `r = Node rl rk rx rr`, with `rl` higher than `rr`: `rl` becomes the root.
+private fn turnRightLeft[implicit v : Type](
+  l : Map v,
+  k : String,
+  x : v,
+  rl : Map v,
+  rk : String,
+  rx : v,
+  rr : Map v
+) -> Map v {
+  match rl {
+    Node rll rlk rlx rlr _ => node (node l k x rll) rlk rlx (node rlr rk rx rr);
+    Leaf => node l k x (node rl rk rx rr);
+  }
+}
+
+-- `m` with `key` bound to `val` (the old value of `key` is replaced).
+fn insert[implicit v : Type](key : String, val : v, m : Map v) -> Map v {
+  match m {
+    Leaf => Node Leaf key val Leaf 1;
+    Node l k x r _ => if (key == k) {
+      node l key val r
+    } else if (key < k) {
+      balance (insert key val l) k x r
+    } else {
+      balance l k x (insert key val r)
+    };
+  }
+}
+
+-- The value of `key`, if it has one.
+fn lookup[implicit v : Type](key : String, m : Map v) -> Maybe v {
+  match m {
+    Leaf => Nothing;
+    Node l k x r _ => if (key == k) {
+      Just x
+    } else if (key < k) {
+      lookup key l
+    } else {
+      lookup key r
+    };
+  }
+}
+
+-- Whether `key` has a value.
+fn member[implicit v : Type](key : String, m : Map v) -> Bool { isJust (lookup key m) }
+
+-- The value of `key`, or `dflt`.
+fn findOr[implicit v : Type](dflt : v, key : String, m : Map v) -> v {
+  fromMaybe dflt (lookup key m)
+}
+
+-- `f key value acc` for each entry, the last key first (a right fold): so
+-- `fold (\k, x, acc => ...) Nil m` can build a list in the order of the keys.
+fn fold[implicit v : Type, implicit b : Type](f : String -> v -> b -> b, z : b, m : Map v) -> b {
+  match m {
+    Leaf => z;
+    Node l k x r _ => fold f (f k x (fold f z r)) l;
+  }
+}
+
+-- The entries in the order of their keys.
+fn toList[implicit v : Type](m : Map v) -> List (String, v) {
+  fold (\k, x, acc => (k, x) :: acc) Nil m
+}
+
+-- The keys in order.
+fn keys[implicit v : Type](m : Map v) -> List String { fold (\k, _, acc => k :: acc) Nil m }
+
+-- The number of entries.
+fn size[implicit v : Type](m : Map v) -> Int { fold (\_, _, n => n + 1) 0 m }
+
+-- The map of the entries; a key that comes twice has its last value.
+fn fromList[implicit v : Type](entries : List (String, v)) -> Map v {
+  foldl (\m, e => insertEntry e m) Leaf entries
+}
+
+private fn insertEntry[implicit v : Type](e : (String, v), m : Map v) -> Map v {
+  match e {
+    (k, x) => insert k x m;
+  }
+}
+
+tests {
+  -- The keys "k000", "k001", ... (in the order of their numbers).
+  fn keyOf(n : Int) -> String {
+    let s = showInt n;
+    if (strLength s == 1) {
+      "k00" ++ s
+    } else if (strLength s == 2) {
+      "k0" ++ s
+    } else {
+      "k" ++ s
+    }
+  }
+
+  fn near(a : Int, b : Int) -> Bool { a - b <= 1 && b - a <= 1 }
+
+  -- Whether the stored heights are right and the heights of the two sides
+  -- of every node differ by at most 1.
+  fn balanced[implicit v : Type](m : Map v) -> Bool {
+    match m {
+      Leaf => True;
+      Node l _ _ r h => balanced l && balanced r && near (height l) (height r) && h == 1 + larger (height l) (height r);
+    }
+  }
+
+  -- Whether the keys are in strictly increasing order.
+  fn sorted(ks : List String) -> Bool {
+    match ks {
+      a :: b :: rest => a < b && sorted (b :: rest);
+      _ => True;
+    }
+  }
+
+  -- The map with the numbers `ns`, each under its key, inserted in turn.
+  fn fromNumbers(ns : List Int) -> Map Int {
+    foldl (\m, n => insert (keyOf n) n m) Leaf ns
+  }
+
+  -- The numbers `lo` to `hi` from both ends towards the middle.
+  fn zigzag(lo : Int, hi : Int) -> List Int {
+    if (lo > hi) { Nil } else { lo :: hi :: zigzag (lo + 1) (hi - 1) }
+  }
+
+  test "an empty map has nothing" {
+    assert (size (Leaf : Map Int) == 0 && isNothing (lookup "a" (Leaf : Map Int))) "empty"
+  }
+
+  test "insert and lookup" do {
+    let m = insert "b" 2 (insert "a" 1 (insert "c" 3 Leaf));
+    assert (fromMaybe 0 (lookup "a" m) == 1) "a";
+    assert (fromMaybe 0 (lookup "b" m) == 2) "b";
+    assert (fromMaybe 0 (lookup "c" m) == 3) "c";
+    assert (isNothing (lookup "d" m)) "d";
+    assert (member "b" m && not (member "" m)) "member"
+  }
+
+  test "a new value replaces the old one" do {
+    let m = insert "a" 2 (insert "a" 1 Leaf);
+    assert (size m == 1 && fromMaybe 0 (lookup "a" m) == 2) "replace"
+  }
+
+  test "the entries come in the order of the keys" do {
+    let m = fromList [("pear", 1), ("apple", 2), ("fig", 3), ("banana", 4), ("", 5), ("Zed", 6)];
+    assert (keys m == ["", "Zed", "apple", "banana", "fig", "pear"]) "keys";
+    assert (map snd (toList m) == [5, 6, 2, 4, 3, 1]) "values"
+  }
+
+  test "the same entries in another order give the same list" do {
+    let a = fromList [("x", 1), ("y", 2), ("z", 3), ("w", 4)];
+    let b = fromList [("w", 4), ("z", 3), ("y", 2), ("x", 1)];
+    assert (keys a == keys b && map snd (toList a) == map snd (toList b)) "order"
+  }
+
+  test "a key is less than a longer key it starts" do {
+    let m = fromList [("ab", 1), ("a", 2), ("abc", 3)];
+    assert (keys m == ["a", "ab", "abc"]) "prefix"
+  }
+
+  test "ascending inserts stay balanced" do {
+    let m = fromNumbers (range 0 199);
+    assert (size m == 200 && balanced m && height m <= 10) "ascending";
+    assert (sorted (keys m)) "sorted"
+  }
+
+  test "descending inserts stay balanced" do {
+    let m = fromNumbers (reverse (range 0 199));
+    assert (size m == 200 && balanced m && height m <= 10) "descending";
+    assert (sorted (keys m)) "sorted"
+  }
+
+  test "inserts from both ends stay balanced" do {
+    let m = fromNumbers (zigzag 0 99);
+    assert (size m == 100 && balanced m && sorted (keys m)) "zigzag";
+    assert (fromMaybe (0 - 1) (lookup (keyOf 37) m) == 37) "found"
+  }
+}

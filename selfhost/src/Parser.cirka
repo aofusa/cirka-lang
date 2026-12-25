@@ -273,8 +273,53 @@ private fn decls(ts : List Token, acc : List Decl) -> Res (List Decl) {
     ROk (reverse acc) ts
   } else if (isSym ts ";") {
     decls (next ts) acc
+  } else if (isTestDecl ts) {
+    bind (skipTest ts) (\_, ts1 => decls ts1 acc)
   } else {
     bind (decl ts) (\d, ts1 => decls ts1 (d :: acc))
+  }
+}
+
+-- `test "name" ... { ... }` and `tests { ... }`: the tests of a source file
+-- that `cirka test` runs. The builds leave them out, so the parser does too:
+-- it reads over them without looking at what is inside.
+private fn isTestDecl(ts : List Token) -> Bool {
+  match tokOf ts {
+    TLower q w => q == "" && (w == "test" && isStrTok (next ts) || w == "tests" && isSym (next ts) "{");
+    _ => False;
+  }
+}
+
+private fn isStrTok(ts : List Token) -> Bool {
+  match tokOf ts {
+    TStr _ => True;
+    _ => False;
+  }
+}
+
+-- After `test` or `tests`: up to the `}` that closes the first `{`.
+private fn skipTest(ts : List Token) -> Res () { skipToBrace (next ts) }
+
+private fn skipToBrace(ts : List Token) -> Res () {
+  if (isSym ts "{") {
+    skipBraces (next ts) 1
+  } else if (isEnd ts) {
+    expected ts "`{`"
+  } else {
+    skipToBrace (next ts)
+  }
+}
+
+-- Inside braces `depth` deep.
+private fn skipBraces(ts : List Token, depth : Int) -> Res () {
+  if (isEnd ts) {
+    expected ts "`}`"
+  } else if (isSym ts "{") {
+    skipBraces (next ts) (depth + 1)
+  } else if (isSym ts "}") {
+    if (depth == 1) { ROk () (next ts) } else { skipBraces (next ts) (depth - 1) }
+  } else {
+    skipBraces (next ts) depth
   }
 }
 
@@ -545,7 +590,23 @@ private fn externResult(loc : Loc, x : String, ps : List Expr, ts : List Token) 
 
 -- `expr = lambda | arrow` (types are expressions).
 fn expr(ts : List Token) -> Res Expr {
-  if (isSym ts "\\") { lambda ts } else { bind (opExpr ts) arrowRest }
+  if (isSym ts "\\") {
+    lambda ts
+  } else if (isSym ts "[" && isKw (next ts) "implicit") {
+    forallType ts
+  } else {
+    bind (opExpr ts) arrowRest
+  }
+}
+
+-- `[implicit a : Type, ...] -> type`: the type variables of a `prim`
+-- declaration's type.
+private fn forallType(ts : List Token) -> Res Expr {
+  bind (commaList tbind "]" (next ts) Nil) (\vs, ts1 => forallArrow (locOf ts) vs ts1)
+}
+
+private fn forallArrow(loc : Loc, vs : List String, ts : List Token) -> Res Expr {
+  skipThen "->" ts (\ts1 => bind (expr ts1) (\t, ts2 => ROk (EForall loc vs t) ts2))
 }
 
 private fn arrowRest(e : Expr, ts : List Token) -> Res Expr {
