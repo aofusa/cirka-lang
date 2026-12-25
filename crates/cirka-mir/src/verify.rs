@@ -15,7 +15,8 @@
 //!   entry (BUG-0147): the entry state of a join is the intersection of
 //!   the defined sets of its incoming paths,
 //! - a `jump` does not redefine a block parameter that is still owned (a
-//!   loop that never consumes the old value; BUG-0271).
+//!   loop that never consumes the old value; BUG-0271),
+//! - `let _` does not discard an owned result (BUG-0272).
 //!
 //! Static objects ([`Function::static_vars`]: constructors without fields,
 //! string constants and block parameters that only receive them) are
@@ -827,6 +828,11 @@ impl<'a> FnVerifier<'a> {
                         "`{}` is bound to a call returning void",
                         self.name(*v)
                     )),
+                    // Nothing can drop an owned result that `let _`
+                    // discards (BUG-0272).
+                    (None, Some(Ty::Ptr)) if discards_owned(self.m, rhs) => self.error(
+                        "`let _` discards an owned result, which is never dropped (missing drop / leak)",
+                    ),
                     (None, _) => {}
                 }
                 if let Some(v) = var {
@@ -1246,6 +1252,24 @@ impl<'a> FnVerifier<'a> {
             }
             Terminator::Unreachable => vec![],
         }
+    }
+}
+
+/// Whether `rhs`, whose type is `ptr`, gives an owned reference: not a
+/// borrowed one (`proj`, `array_get`) nor a static object (a constructor
+/// without fields, a string constant, a `global`; [`Function::static_vars`]).
+fn discards_owned(m: &Module, rhs: &Rhs) -> bool {
+    match rhs {
+        Rhs::Proj { .. } | Rhs::Lit(_) | Rhs::Global(_) => false,
+        Rhs::Prim(p, _) => !p.result_borrowed(),
+        Rhs::Alloc { ctor, .. } => !m.fieldless(*ctor),
+        Rhs::Call { .. }
+        | Rhs::Apply { .. }
+        | Rhs::MkClosure { .. }
+        | Rhs::MkThunk { .. }
+        | Rhs::Force(_)
+        | Rhs::DropReuse(_)
+        | Rhs::Extern { .. } => true,
     }
 }
 
