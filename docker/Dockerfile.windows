@@ -17,8 +17,11 @@
 #                 change of the sources does not download them again
 #   builder       builds cirka.exe and achc.exe (and, when asked, the runtime:
 #                 BUILD_RUNTIME=1)
+#   tests         when asked (BUILD_TESTS=1), the Windows test binaries,
+#                 linked here with the Linux cirka, clang and lld-link
 #   artifact      FROM scratch: /cirka.exe /achc.exe
 #                 [/rt/<triple>/cirka_rt.lib /rt/<triple>/debug/cirka_rt.lib]
+#                 [/tests-win/]
 #
 # The workspace has no external crates (only std), so there are no
 # dependencies to build before the sources, which is what the cacher stage
@@ -115,10 +118,78 @@ RUN if [ "${BUILD_RUNTIME}" = 1 ]; then \
     fi
 
 # ==========================================
-# 4. The files
+# 4. The Windows test binaries (when asked)
+# ==========================================
+# With `--build-arg BUILD_TESTS=1` (scripts/build-cross.sh windows --tests,
+# which also builds the runtime) this stage links test programs for
+# Windows here, on Linux, and writes /out/tests-win
+# (scripts/build-win-tests.sh, ADR-284): the programs of
+# tests/cirkalang/windows-smoke.txt with the release and the debug runtime,
+# and the unit tests of cirka-runtime. scripts/win-run-tests.ps1 runs them
+# on the Windows host (15-gpu-and-remote.md §3.3). Without it the stage
+# does nothing.
+#
+# - clang and lld of LLVM_VERSION, the dev image's LLVM (the generated IR
+#   is that LLVM's; the base image's older clang may not read it).
+#   scripts/build-cross.sh reads it from `ARG LLVM_VERSION` of the
+#   Dockerfile of the dev image and passes it, so that one place defines
+#   it. From apt.llvm.org for the base image's release (the codename of
+#   /etc/os-release), its key in a keyring named by `signed-by`, as the dev
+#   image does.
+# - the Linux `cirka`, which links the programs for Windows with xwin's CRT
+#   and SDK (CIRKA_WINDOWS_SDK_DIR: the directory that holds
+#   crt/lib/x86_64/libcmt.lib under XWIN_CACHE_DIR; the log lists the
+#   directories, for a wrong path) and the runtime of the stage above
+#   (CIRKA_RUNTIME_DIR=/out/rt).
+FROM builder AS tests
+
+ARG BUILD_TESTS=0
+ARG LLVM_VERSION=
+
+RUN if [ "${BUILD_TESTS}" = 1 ]; then \
+        set -eux; \
+        test -n "${LLVM_VERSION}" \
+            || { echo "pass --build-arg LLVM_VERSION=<the dev image's LLVM> (scripts/build-cross.sh does)" >&2; exit 1; }; \
+        test -f /out/rt/x86_64-pc-windows-msvc/cirka_rt.lib \
+            || { echo "BUILD_TESTS=1 needs the runtime: BUILD_RUNTIME=1 (build-cross.sh --tests passes both)" >&2; exit 1; }; \
+        . /etc/os-release; \
+        codename="${VERSION_CODENAME:?no VERSION_CODENAME in /etc/os-release}"; \
+        echo "base image: ${PRETTY_NAME:-?} (${codename})"; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends ca-certificates curl; \
+        install -d -m 0755 /etc/apt/keyrings; \
+        curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/keyrings/apt.llvm.org.asc; \
+        echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/${codename}/ llvm-toolchain-${codename}-${LLVM_VERSION} main" \
+            > /etc/apt/sources.list.d/apt.llvm.org.list; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends "clang-${LLVM_VERSION}" "lld-${LLVM_VERSION}"; \
+        rm -rf /var/lib/apt/lists/*; \
+        llvm="/usr/lib/llvm-${LLVM_VERSION}/bin"; \
+        "$llvm/clang" --version; \
+        "$llvm/lld-link" --version; \
+        rustc --version; \
+        find "$XWIN_CACHE_DIR" -maxdepth 4 -type d; \
+        crt="$(find "$XWIN_CACHE_DIR" -path '*/crt/lib/x86_64/libcmt.lib' -print -quit)"; \
+        test -n "$crt" || { echo "no crt/lib/x86_64/libcmt.lib under $XWIN_CACHE_DIR" >&2; exit 1; }; \
+        sdk="$(dirname "$(dirname "$(dirname "$(dirname "$crt")")")")"; \
+        ls -d "$sdk/crt/lib/x86_64" "$sdk/sdk/lib/um/x86_64" "$sdk/sdk/lib/ucrt/x86_64"; \
+        ls "$sdk/sdk/lib/um/x86_64" | grep -i -E '^(kernel32|bcrypt)\.lib$'; \
+        ls "$sdk/crt/lib/x86_64" "$sdk/sdk/lib/ucrt/x86_64" | grep -i -E '^lib(cmt|vcruntime|ucrt)\.lib$'; \
+        cargo build --release --locked --target x86_64-unknown-linux-gnu -p cirka; \
+        PATH="$llvm:$PATH" \
+            CIRKA_CLANG="$llvm/clang" \
+            CIRKA_WINDOWS_SDK_DIR="$sdk" \
+            CIRKA_RUNTIME_DIR=/out/rt \
+            CIRKA_BIN=target/x86_64-unknown-linux-gnu/release/cirka \
+            bash scripts/build-win-tests.sh /out/tests-win; \
+        cat /out/tests-win/manifest.tsv; \
+    fi
+
+# ==========================================
+# 5. The files
 # ==========================================
 # `docker create` needs an ENTRYPOINT on a scratch image (the container is
 # never started).
 FROM scratch AS artifact
-COPY --from=builder /out/ /
+COPY --from=tests /out/ /
 ENTRYPOINT ["/cirka.exe"]

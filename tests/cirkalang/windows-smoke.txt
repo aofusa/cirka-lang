@@ -1,0 +1,76 @@
+# The first set of programs of tests/cirkalang/run that run on Windows
+# (FEAT-0054 round 2b-2a, 15-gpu-and-remote.md §3.3). The `tests` stage of
+# docker/Dockerfile.windows (scripts/build-cross.sh windows --tests) links
+# each one for x86_64-pc-windows-msvc with the release and the debug
+# runtime (scripts/build-win-tests.sh), and scripts/win-run-tests.ps1 runs
+# them on the Windows host. Expected output: `<name>.windows.stdout` (and
+# `.exitcode`) when it exists, else `<name>.stdout`, as the run harness
+# reads them. One path per line, under tests/cirkalang/run, without
+# `.cirka`.
+#
+# Left out (each category, with the programs of it):
+# - Sockets, the event loop, processes and signals: not ported (FEAT-1043):
+#   v005/async, async_task, http_echo, net_tcp, net_udp, os_tool;
+#   v007/net_recv_empty, session, session_fork, cap_thread.
+# - Paths under /tmp or /proc (and `processId` for a unique name): every
+#   program with files does this, so none writes files under the working
+#   directory yet: v002/std_fs, tool_wc; v003/borrow_file, do_patterns;
+#   v007/builder_resize, capabilities, effect_files.
+#   Random numbers are only in v007/capabilities and cap_thread (both
+#   above).
+# - Z3 (`-- requires:` of the verifier): v010/forward_contracts,
+#   trait_method_contracts(_v2), used_before_signature; and OpenBLAS,
+#   Vulkan and the other C libraries of `-- requires:`: v006/linalg,
+#   linalg_inplace, sized_arrays, string_views, vulkan_compute;
+#   v007/float_reduction_order, large_arrays.
+# - C helpers (`<name>.c`, compiled for Linux by the harness) and the
+#   callback limit: v006/extern_callbacks, extern_records, many_params.
+# - C declarations that assume Linux's C types or libraries: v002/ffi_libc
+#   (`labs` with a 64-bit `long`; Windows's is 32-bit), v006/zlib (libz).
+# - Deep recursion near the end of the stack: no run test does it (the
+#   runtime's unit test
+#   `windows_a_raise_near_the_end_of_the_stack_reports_through_the_hook`
+#   does, in the runtime's test binary). v001/recursion runs long tail
+#   recursion in constant stack.
+# The others are left for a later set: this one covers each part of the
+# Windows layer that the run tests reach.
+
+# Values, data types, output, exit codes and panics.
+v001/adt
+v001/drop
+v001/exit
+v001/fib
+v001/map
+v001/numbers
+v001/panic
+v001/recursion
+v001/unique
+v001/vect
+v002/array_bounds
+v002/raii_drop
+v002/trait_basic
+v002/uarray
+v003/lazy_stream
+v003/region_graph
+v007/effects
+v010/syntax_v2
+# Standard input (`<name>.stdin`).
+v001/io
+v002/std_stdin
+# Non-ASCII UTF-8 text on the console or in a pipe (and stdin).
+v001/strings
+v002/strings
+v007/string_bytes
+v010/show_linear
+# Arguments (none, as the run harness passes), the environment (`PATH`,
+# whose name Windows compares without case) and the clock.
+v002/std_env
+# Threads, `Mutex`, `Chan` and `MVar`.
+v005/mvar_chan
+v005/send
+v005/threads
+# The C library's math functions: the UCRT's, before the runtime's
+# compiler-builtins (ADR-283). If the UCRT rounds `cbrt` otherwise than
+# glibc, this needs a `libm_link.windows.stdout`.
+v006/libm_link
+v006/std_math

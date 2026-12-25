@@ -3,7 +3,7 @@
 # it out (FEAT-0053, FEAT-0054, ADR-252, docs/design/15-gpu-and-remote.md
 # §3.2). Run on the host (Docker is needed; not inside the dev container).
 #
-#   scripts/build-cross.sh <windows|macos> [--out DIR] [--runtime]
+#   scripts/build-cross.sh <windows|macos> [--out DIR] [--runtime] [--tests]
 #
 #   windows   docker/Dockerfile.windows (cargo-xwin):
 #             cirka.exe achc.exe
@@ -16,6 +16,12 @@
 #             (release and debug, the layout CIRKA_RUNTIME_DIR takes,
 #             07-backend.md §4.2); for macos rt/<triple>/libcirka_rt.a
 #             (FEAT-0053/0054)
+#   --tests   windows only, implies --runtime: also the Windows test binaries
+#             tests-win/ (bin/*.exe, expected/, stdin/, manifest.tsv), linked
+#             in Docker with the Linux cirka, clang and lld-link of the dev
+#             image's LLVM (ARG LLVM_VERSION of ./Dockerfile, passed as
+#             LLVM_VERSION; ADR-284). scripts/win-run-tests.ps1 runs them on
+#             the Windows host (15-gpu-and-remote.md §3.3)
 #
 # `docker build --target artifact`, then `docker create`, `docker cp` and
 # `docker rm`: `--output type=local` fails on snap Docker (`lchownat:
@@ -28,12 +34,13 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 usage() {
-    echo "usage: scripts/build-cross.sh <windows|macos> [--out DIR] [--runtime]" >&2
+    echo "usage: scripts/build-cross.sh <windows|macos> [--out DIR] [--runtime] [--tests]" >&2
 }
 
 os=""
 out=""
 runtime=0
+tests=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         windows | macos)
@@ -47,6 +54,10 @@ while [ "$#" -gt 0 ]; do
             ;;
         --out=*) out="${1#--out=}" ;;
         --runtime) runtime=1 ;;
+        --tests)
+            tests=1
+            runtime=1
+            ;;
         -h | --help)
             usage
             exit 0
@@ -60,6 +71,11 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 [ -n "$os" ] || { usage; exit 2; }
+if [ "$tests" = 1 ] && [ "$os" != windows ]; then
+    echo "build-cross: --tests is for windows only" >&2
+    usage
+    exit 2
+fi
 [ -n "$out" ] || out="$root/docs/artifacts/cross/$os"
 
 case "$os" in
@@ -71,6 +87,15 @@ esac
 # install it, pin it and check it (ARG RUST_CHANNEL).
 channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
 [ -n "$channel" ] || { echo "build-cross: no channel in rust-toolchain.toml" >&2; exit 1; }
+
+# The LLVM of the Windows test binaries is the dev image's: its version is
+# written once, as `ARG LLVM_VERSION=` of ./Dockerfile.
+extra=()
+if [ "$os" = windows ]; then
+    llvm="$(sed -n 's/^ARG LLVM_VERSION=\([0-9][0-9]*\)$/\1/p' Dockerfile)"
+    [ -n "$llvm" ] || { echo "build-cross: no ARG LLVM_VERSION in Dockerfile" >&2; exit 1; }
+    extra=(--build-arg "BUILD_TESTS=$tests" --build-arg "LLVM_VERSION=$llvm")
+fi
 
 export DOCKER_BUILDKIT=1
 tag="cirka-cross-$os:$$"
@@ -89,6 +114,7 @@ docker build \
     --target artifact \
     --build-arg "RUST_CHANNEL=$channel" \
     --build-arg "BUILD_RUNTIME=$runtime" \
+    ${extra[@]+"${extra[@]}"} \
     -t "$tag" \
     "$root"
 
@@ -104,12 +130,20 @@ if [ "$runtime" = 1 ]; then
 elif [ -e "$out/rt" ]; then
     echo "note: $out/rt is from an earlier run with --runtime and was left as it is" >&2
 fi
+if [ "$tests" = 1 ]; then
+    rm -rf "${out:?}/tests-win"
+elif [ -e "$out/tests-win" ]; then
+    echo "note: $out/tests-win is from an earlier run with --tests and was left as it is" >&2
+fi
 cid="$(docker create "$tag")"
 for f in "${files[@]}"; do
     docker cp "$cid:/$f" "$out/$f"
 done
 if [ "$runtime" = 1 ]; then
     docker cp "$cid:/rt" "$out/rt"
+fi
+if [ "$tests" = 1 ]; then
+    docker cp "$cid:/tests-win" "$out/tests-win"
 fi
 
 echo "==> $out"

@@ -423,7 +423,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 Windows と macOS 向けのツールチェーン (`cirka`・`achc`) を Docker でクロスビルドし、成果物を検査する。**先頭コミットのメッセージに制御行があるときだけ動く。通常の実行にはこのジョブはなく、ジョブの数も変わらない。**
 
 ```
-ci-cross: windows,macos      # または windows / macos / all
+ci-cross: windows,macos      # または windows / macos / all / windows-tests
 ci-shards: misc              # テストを減らして、全体を小さく保つ (任意)
 ```
 
@@ -433,8 +433,14 @@ ci-shards: misc              # テストを減らして、全体を小さく保�
   3. `python3 -I scripts/check-cross-artifacts.py <os> <ディレクトリ>` で成果物を検査する。
      - Windows: `cirka.exe`・`achc.exe` が PE で、machine が 0x8664、PE32+、コンソール (サブシステム 3)、import に `VCRUNTIME`・`MSVCP`・`api-ms-win-crt-*` がない (C ランタイムは静的)。
      - macOS: `cirka`・`achc` が Mach-O の実行ファイルで、fat (x86_64 と arm64 の 2 つのスライス)。arm64 のスライスには、コード署名 (`LC_CODE_SIGNATURE`) が要る (リンカが ad hoc に署名する。署名のない arm64 のコードは macOS が起動時に終わらせる)。x86_64 のスライスには要らない。ロードコマンドは、ヘッダのサイズと件数の範囲でだけ読む。
-     - `rt/<triple>/` があれば、ランタイムのアーカイブが空でないこと。**ランタイム (`cirka_rt.lib`・`libcirka_rt.a`) は、CI ではまだビルドも検査もしない** (`--runtime` を付けない)。ランタイムの移植 (P2C-2 の 2 回目、macOS と Windows) が入るまで待つ。
+     - `rt/<triple>/` があれば、ランタイムのアーカイブが空でないこと。`.lib` (Windows) は x86-64 の COFF のオブジェクトだけを持つこと。**ランタイムは `--runtime`・`--tests` のときだけビルドする** (`--runtime` を付けない)。ランタイムの移植 (P2C-2 の 2 回目、macOS と Windows) が入るまで待つ。
   4. 成果物 `cross-<os>` と、ログ `cross-logs-<os>` を 7 日間保存する。検査の結果は、検査が失敗したときも、ジョブの要約に書く。
+- `ci-cross: windows-tests` (`all` には入らない、ADR-284): Windows のビルドに `--tests` を付ける。ランタイム (release と debug) と、
+  Windows のテストのバイナリ `tests-win/` (`tests/cirkalang/windows-smoke.txt` のプログラムと cirka-runtime の単体テスト。
+  Docker の中で Linux の `cirka`・clang・lld-link でリンクする、07-backend.md §4.2) を作り、`check-cross-artifacts.py --tests` が
+  マニフェストと各 `.exe` (x86-64・コンソール・C ランタイムの DLL とデバッグの CRT を import しない) を検査し、成果物
+  `cross-windows-tests` に保存する。上限は 120 分。CI はこれを動かさない (Windows のホストで `scripts/win-run-tests.ps1`、
+  [15-gpu-and-remote.md](15-gpu-and-remote.md) §3.3)。`windows` と並べたときは、`windows-tests` の 1 つだけを作る。
 - **枠**: リポジトリ全体で同時に 6 ジョブまで、レーンのブランチは 3 つ (§6.1)。クロスのジョブは 1 度に 1 つだけ動き、`ci-cross` があるとき `plan` はテストの行列の並列を 1 つ減らす (`ci-parallel` を書けばその値のまま)。`ci-shards: none` は、テストと lint とイメージを省き、クロスのジョブだけを動かす (`ci-cross` が必須。`none` だけでは何も動かないので `plan` が失敗にする)。クロスのジョブはテストのイメージもキャッシュも使わない。
 - **ローカル**: `scripts/build-cross.sh <windows|macos>` を Docker のあるホストで動かし (開発コンテナの中ではない)、`scripts/check-cross-artifacts.py` で検査する。出力は `docs/artifacts/cross/<os>/` (git 管理外)。ビルドの後に消すのは、このスクリプトが付けたタグのイメージだけである。
 - **テスト**: `tests/cross_build.rs` (`misc`)。Dockerfile の構成と固定、スクリプトの動き (偽の `docker` で、呼び出しの並びと後始末を確かめる)、`plan` の出力 (`ci-cross` あり・なし・`ci-shards: none`)、検査スクリプト (テストの中で作った PE と Mach-O のファイル) を、Docker なしで確かめる。Docker のビルドそのものは、このジョブが確かめる。

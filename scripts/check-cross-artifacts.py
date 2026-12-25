@@ -3,7 +3,7 @@
 (FEAT-0053, FEAT-0054, docs/design/10-testing.md section 6.2). Standard
 library only; nothing is executed.
 
-    python3 -I scripts/check-cross-artifacts.py windows DIR
+    python3 -I scripts/check-cross-artifacts.py windows DIR [--tests]
     python3 -I scripts/check-cross-artifacts.py macos DIR [--arch universal2|x86_64|aarch64]
 
 windows: DIR/cirka.exe and DIR/achc.exe are PE files for x86-64 (machine
@@ -17,6 +17,12 @@ x86_64 and an arm64 slice (universal2, the default), or one 64-bit slice of
 the architecture given. Every arm64 slice must carry a code signature (an
 LC_CODE_SIGNATURE load command; the linker signs ad hoc): arm64 macOS kills
 unsigned code when it starts. The x86_64 slices need none.
+
+windows --tests: DIR/tests-win/ (build-cross.sh --tests, ADR-284) has a
+manifest.tsv whose lines name files that exist, and every .exe under
+DIR/tests-win/bin is checked as above: an x86-64 console PE that imports no
+C runtime DLL (VCRUNTIME140, MSVCP140, the debug CRTs `*d.dll`); KERNEL32,
+bcrypt and the other system DLLs are fine.
 
 Both: DIR/rt/<triple>/ (the runtime, built only with --runtime; Windows
 also has DIR/rt/<triple>/debug/) holds archives that are not empty
@@ -37,8 +43,11 @@ import sys
 # package installs them). api-ms-win-crt-* are the forwarders of the
 # universal C runtime: Windows 10 has them, but a statically linked
 # program does not import them, so one that does was linked dynamically.
+# The debug CRTs (`/MDd`: VCRUNTIME140D.dll, MSVCP140D.dll, ucrtbased.dll)
+# end in `d`.
 FORBIDDEN = re.compile(
-    r"^(vcruntime\d+(_\d+)?|msvcp\d+(_\w+)?|concrt\d+|vccorlib\d+|ucrtbased?|api-ms-win-crt-.*)\.dll$",
+    r"^(vcruntime\d+(_\d+)?d?|msvcp\d+(_\w+)?d?|msvcr\d+d?|msvcrtd|concrt\d+d?|vccorlib\d+d?"
+    r"|ucrtbased?|api-ms-win-crt-.*)\.dll$",
     re.I,
 )
 
@@ -323,12 +332,67 @@ def check_archives(root):
     return results
 
 
+MANIFEST_COLUMNS = 6
+
+
+def check_tests(root):
+    """DIR/tests-win of `build-cross.sh windows --tests`: (path, error or
+    None, note) for the manifest and each executable."""
+    results = []
+    tests = os.path.join(root, "tests-win")
+    manifest = os.path.join(tests, "manifest.tsv")
+    try:
+        text = read(manifest).decode("utf-8")
+    except (Bad, UnicodeDecodeError) as e:
+        return [(manifest, f"no manifest: {e}", None)]
+    entries = 0
+    problems = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        cols = line.split("\t")
+        if len(cols) != MANIFEST_COLUMNS:
+            problems.append(f"line {n}: {len(cols)} columns, expected {MANIFEST_COLUMNS}")
+            continue
+        name, exe, stdout, code, stdin, _args = cols
+        entries += 1
+        try:
+            int(code)
+        except ValueError:
+            problems.append(f"line {n} ({name}): exit code {code!r}")
+        for rel in (exe, stdout, stdin):
+            if rel != "-" and not os.path.isfile(os.path.join(tests, rel)):
+                problems.append(f"line {n} ({name}): {rel} is missing")
+    if not entries:
+        problems.append("no entries")
+    if problems:
+        results.append((manifest, "; ".join(problems), None))
+    else:
+        results.append((manifest, None, f"{entries} entries"))
+    bin_dir = os.path.join(tests, "bin")
+    exes = sorted(
+        n for n in (os.listdir(bin_dir) if os.path.isdir(bin_dir) else []) if n.lower().endswith(".exe")
+    )
+    if not exes:
+        results.append((bin_dir, "no .exe", None))
+    for name in exes:
+        path = os.path.join(bin_dir, name)
+        try:
+            results.append((path, None, check_pe(path)))
+        except Bad as e:
+            results.append((path, str(e), None))
+    return results
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("os", choices=["windows", "macos"])
     ap.add_argument("dir")
     ap.add_argument("--arch", choices=sorted(ARCH_CPUS), default="universal2")
+    ap.add_argument("--tests", action="store_true", help="also DIR/tests-win (windows)")
     args = ap.parse_args(argv)
+    if args.tests and args.os != "windows":
+        ap.error("--tests is for windows only")
     if args.os == "windows":
         files = [("cirka.exe", check_pe), ("achc.exe", check_pe)]
     else:
@@ -341,7 +405,8 @@ def main(argv):
         except Bad as e:
             failed += 1
             print(f"FAIL {path}: {e}")
-    for path, err, ok in check_archives(args.dir):
+    extra = check_tests(args.dir) if args.tests else []
+    for path, err, ok in check_archives(args.dir) + extra:
         if err:
             failed += 1
             print(f"FAIL {path}: {err}")
