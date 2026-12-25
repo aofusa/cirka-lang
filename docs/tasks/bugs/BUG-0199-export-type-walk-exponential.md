@@ -15,13 +15,14 @@ E1277 の検査 (`cirkalang-elab` の `export_bad_fun_ptr`) とヘッダの `spe
 ## 再現手順
 
 次の形の別名を 16 段重ね、`cirka build --emit=staticlib --emit-header api.h` に与える (k = 4 程度で十分に遅い)。
+v2 の定義の名前は小文字で始まり、引数のない型の定義は括弧なしで使う (`fn nz() -> Type { Int }` を `d : nz` と書くのと同じ)。
 
 ```
-fn F0() -> Type { CInt }
-fn F1() -> Type { FunPtr (F0 -> F0 -> F0 -> F0 -> CInt) }
-fn F2() -> Type { FunPtr (F1 -> F1 -> F1 -> F1 -> CInt) }
+fn f0() -> Type { CInt }
+fn f1() -> Type { FunPtr (f0 -> f0 -> f0 -> f0 -> CInt) }
+fn f2() -> Type { FunPtr (f1 -> f1 -> f1 -> f1 -> CInt) }
 ...
-export "C" fn f(cb : F16) -> CInt { MkCInt 0 }
+export "C" fn e(cb : f16) -> CInt { MkCInt 0 }
 ```
 
 ## 期待される動作
@@ -42,3 +43,6 @@ export "C" fn f(cb : F16) -> CInt { MkCInt 0 }
 - 方針の案: 異なる型 (`data_key` か評価したあとの項) ごと、深さごとに 1 回だけ確かめる。検査は (型, 深さ) の結果を覚え、
   ヘッダは関数ポインタの型を `typedef` の名前で覚えている (`Spelled::typedef_names`) ので、同じ型の綴りを使い回す。
   深さが浅い所で通った型は深い所では通らないことがあるので、覚える鍵に深さを含めるか、「その型が通る最も深い深さ」を覚える。
+- ヘッダの大きさも指数になる (BUG-0194 の 2 回目の追いのレビュー、2026-12-25): `typedef` の名前は型ではなく経路から作る
+  (`e_cb_arg0_arg1_…_fn`)。そのため、同じ型でも経路ごとに別の `typedef` を書く。`typedef_names` で綴りを使い回しても多項式にはならず、
+  名前の付け方 (型ごとに 1 つの名前) も変える必要がある。名前は書き出したヘッダの API なので、変えるなら 08-ffi.md の命名の規則と合わせて決める。
