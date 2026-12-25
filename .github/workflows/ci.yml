@@ -444,12 +444,15 @@ jobs:
             ls -l "$RUNNER_TEMP/cross/$TARGET_OS" 2>/dev/null || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      # Also when the check fails, so that the files it rejected can be inspected (a build
+      # that failed leaves none: only a warning then).
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: ${{ !cancelled() }}
         with:
           name: cross-${{ matrix.os }}
           path: ${{ runner.temp }}/cross/${{ matrix.os }}
           retention-days: 7
-          if-no-files-found: error
+          if-no-files-found: warn
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:

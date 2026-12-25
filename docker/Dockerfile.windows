@@ -51,8 +51,8 @@ RUN test -n "${RUST_CHANNEL}" \
     || { echo "pass --build-arg RUST_CHANNEL=<channel of rust-toolchain.toml> (scripts/build-cross.sh does)" >&2; exit 1; } \
     && rustup toolchain install "${RUST_CHANNEL}" --profile minimal --target x86_64-pc-windows-msvc
 ENV RUSTUP_TOOLCHAIN=${RUST_CHANNEL}
-RUN rustc --version | grep -q "^rustc ${RUST_CHANNEL} " \
-    || { echo "rustc is not ${RUST_CHANNEL}: $(rustc --version)" >&2; exit 1; }
+RUN case "$(rustc --version)" in "rustc ${RUST_CHANNEL} "*) ;; \
+        *) echo "rustc is not ${RUST_CHANNEL}: $(rustc --version)" >&2; exit 1 ;; esac
 
 # cargo-xwin adds this variable to its own flags (as in veil-proxy).
 # /ignore:4099: lld-link warns LNK4099 for every object of the CRT libraries

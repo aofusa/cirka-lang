@@ -17,6 +17,7 @@
 次は直していない。macOS で動かして確かめてもいない (CI は Linux で、遠隔の macOS では P2C-4 がスモークテストだけを動かす)。
 
 - 上の macOS の経路 (`EAGAIN` の値・`gethostname`・`strerror_r`・`kill` の守り) に、macOS で動くテストがない。
+- `crates/cirka-mir/src/run_tests.rs` の `the_host_name_is_the_kernels` は期待値を `/proc/sys/kernel/hostname` から読むので、Linux 以外では `ignore` にしてある。macOS では `gethostname` と比べる形に直す。
 - 標準ライブラリがエラー番号を数で比べる箇所 (`Std.Fs`・`Std.Os`・`Std.Process` の `cirka_errno` の使い方) は、Linux の番号を前提にしていないか調べていない。macOS では `ELOOP`・`ENOTEMPTY`・`ENAMETOOLONG` などの番号が Linux と違う。
 - ネイティブのランタイム (`crates/cirka-runtime`) の `errno_text.rs` と OS 層は Linux だけ (P2C-2 の 2 回目の範囲)。
 - Windows の `cirka_strerror` は、Win32 のエラー番号に Linux の表を当てる (BUG-0165 の範囲: OS 層ごと報告にしてある)。

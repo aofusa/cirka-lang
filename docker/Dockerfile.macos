@@ -51,8 +51,8 @@ RUN test -n "${RUST_CHANNEL}" \
     && rustup toolchain install "${RUST_CHANNEL}" --profile minimal \
         --target aarch64-apple-darwin --target x86_64-apple-darwin
 ENV RUSTUP_TOOLCHAIN=${RUST_CHANNEL}
-RUN rustc --version | grep -q "^rustc ${RUST_CHANNEL} " \
-    || { echo "rustc is not ${RUST_CHANNEL}: $(rustc --version)" >&2; exit 1; }
+RUN case "$(rustc --version)" in "rustc ${RUST_CHANNEL} "*) ;; \
+        *) echo "rustc is not ${RUST_CHANNEL}: $(rustc --version)" >&2; exit 1 ;; esac
 
 ENV ZIG_GLOBAL_CACHE_DIR=/zig-cache \
     CARGO_INCREMENTAL=0

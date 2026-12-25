@@ -99,6 +99,8 @@ for f in "${files[@]}"; do
 done
 if [ "$runtime" = 1 ]; then
     rm -rf "${out:?}/rt"
+elif [ -e "$out/rt" ]; then
+    echo "note: $out/rt is from an earlier run with --runtime and was left as it is" >&2
 fi
 cid="$(docker create "$tag")"
 for f in "${files[@]}"; do
