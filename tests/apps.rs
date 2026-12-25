@@ -738,11 +738,12 @@ fn run_process(mut cmd: Command, stdin: Option<&[u8]>, limit: Duration) -> std::
     // cannot block it.
     let mut out = child.stdout.take().unwrap();
     let mut err = child.stderr.take().unwrap();
-    // Each reader stops at `OUTPUT_CAP` and says so in `over`.
-    let over = std::sync::Arc::new(AtomicBool::new(false));
-    let (over_out, over_err) = (over.clone(), over.clone());
-    let read_out = std::thread::spawn(move || read_capped(&mut out, &over_out));
-    let read_err = std::thread::spawn(move || read_capped(&mut err, &over_err));
+    // Each reader stops at `OUTPUT_CAP` and says so in its flag.
+    let over_out = std::sync::Arc::new(AtomicBool::new(false));
+    let over_err = std::sync::Arc::new(AtomicBool::new(false));
+    let (flag_out, flag_err) = (over_out.clone(), over_err.clone());
+    let read_out = std::thread::spawn(move || read_capped(&mut out, &flag_out));
+    let read_err = std::thread::spawn(move || read_capped(&mut err, &flag_err));
     let deadline = std::time::Instant::now() + limit;
     let status = loop {
         match child.try_wait() {
@@ -754,10 +755,16 @@ fn run_process(mut cmd: Command, stdin: Option<&[u8]>, limit: Duration) -> std::
                 return Err(e);
             }
         }
-        if over.load(Ordering::SeqCst) {
+        if over_out.load(Ordering::SeqCst) || over_err.load(Ordering::SeqCst) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(output_overflow());
+            // The reader that passed the cap has stopped reading, so joining
+            // it cannot wait on a grandchild that still holds its pipe.
+            return Err(if over_out.load(Ordering::SeqCst) {
+                output_overflow("standard output", &read_out.join().unwrap_or_default())
+            } else {
+                output_overflow("standard error", &read_err.join().unwrap_or_default())
+            });
         }
         if std::time::Instant::now() >= deadline {
             let _ = child.kill();
@@ -773,8 +780,11 @@ fn run_process(mut cmd: Command, stdin: Option<&[u8]>, limit: Duration) -> std::
     let stderr = read_err.join().unwrap_or_default();
     // A process may also end by itself once a reader has stopped (a write
     // to the closed pipe): the output is cut all the same.
-    if over.load(Ordering::SeqCst) {
-        return Err(output_overflow());
+    if over_out.load(Ordering::SeqCst) {
+        return Err(output_overflow("standard output", &stdout));
+    }
+    if over_err.load(Ordering::SeqCst) {
+        return Err(output_overflow("standard error", &stderr));
     }
     Ok(Ended {
         out: RunOutput {
@@ -799,14 +809,27 @@ fn read_capped(pipe: &mut impl std::io::Read, over: &AtomicBool) -> Vec<u8> {
     v
 }
 
-/// The error of a process that wrote more than [`OUTPUT_CAP`].
-fn output_overflow() -> std::io::Error {
+/// The error of a process that wrote more than [`OUTPUT_CAP`] to the stream
+/// `name`. The first and last 2 KiB of what was read show what it repeated
+/// (the failure's message is kept in `_build/test-failures`).
+fn output_overflow(name: &str, bytes: &[u8]) -> std::io::Error {
+    const SHOWN: usize = 2048;
+    let shown = if bytes.len() <= 2 * SHOWN {
+        String::from_utf8_lossy(bytes).into_owned()
+    } else {
+        format!(
+            "{}\n[...]\n{}",
+            String::from_utf8_lossy(&bytes[..SHOWN]),
+            String::from_utf8_lossy(&bytes[bytes.len() - SHOWN..])
+        )
+    };
     std::io::Error::new(
         std::io::ErrorKind::OutOfMemory,
         format!(
-            "the program wrote more than {} MiB to standard output or standard error, so it was \
-             stopped (an endless loop?)",
-            OUTPUT_CAP >> 20
+            "the program wrote more than {} MiB to {name}, so it was stopped (an endless \
+             loop?); the first and last {} KiB of it:\n{shown}",
+            OUTPUT_CAP >> 20,
+            SHOWN >> 10
         ),
     )
 }
@@ -2086,7 +2109,11 @@ fn apps_harness_machinery() {
     let builds = Builds::fixed(&project, &spam);
     let start = std::time::Instant::now();
     let v = verdict(&check_case(&project, &builds, "spam", true));
-    assert!(v.contains("more than 16 MiB"), "{v}");
+    assert!(v.contains("more than 16 MiB to standard output"), "{v}");
+    assert!(
+        v.contains("y\ny\ny\n"),
+        "the head of the output is shown: {v}"
+    );
     assert!(
         start.elapsed() < Duration::from_secs(120),
         "the endless writer was stopped only after {:?}",

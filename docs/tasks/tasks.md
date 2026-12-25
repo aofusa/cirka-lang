@@ -540,5 +540,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0212](bugs/BUG-0212-fmt-flat-operator-breaks.md) | `cirka fmt` が、強さの違う演算子の並ぶ式を折り返すとき、すべての演算子の前で改行し、`a == b` を 2 行に割る | todo | minor | FEAT-0306, FEAT-0320 |
 | [BUG-0213](bugs/BUG-0213-musttail-wide-results.md) | 結果が多い関数の末尾呼び出しで、LLVM が `musttail` の末尾呼び出しを作れずに異常終了する | todo | major | FEAT-0065, FEAT-0319 |
 | [BUG-0214](bugs/BUG-0214-ci-runner-killed-by-runaway-app.md) | app のテストが暴走すると、CI のランナーがメモリを使い切って止まり、ログも残らない | in-progress | major | FEAT-0325 |
+| [BUG-0215](bugs/BUG-0215-harness-waits-on-grandchildren.md) | app のハーネスは、プログラムが終わったあとも、パイプを持つ孫のプロセスの終わりを待つ | todo | minor | FEAT-0326 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

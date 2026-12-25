@@ -54,11 +54,13 @@ case "${1:-}" in
         case "${CIRKA_DOCKER_MEMORY:-}" in
             "") ;;
             auto)
-                total_kib=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
-                cap_kib=$((total_kib - 2 * 1024 * 1024))
+                total_kib=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || true)
+                cap_kib=$((${total_kib:-0} - 2 * 1024 * 1024))
                 if [ "$cap_kib" -gt 0 ]; then
                     mem_args=(--memory "${cap_kib}k" --memory-swap "${cap_kib}k")
                     echo "ci-docker: the container's memory cap is $((cap_kib / 1024)) MiB" >&2
+                else
+                    echo "ci-docker: no memory cap (the machine's memory, ${total_kib:-unknown} KiB, is not above 2 GiB)" >&2
                 fi
                 ;;
             *)
