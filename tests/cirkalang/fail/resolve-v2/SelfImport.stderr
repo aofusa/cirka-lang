@@ -1,5 +1,6 @@
-error[E1105]: import cycle: module `SelfImport` is the file `tests/cirkalang/fail/resolve-v2/SelfImport.cirka` of module `Main`
+error[E1105]: import cycle: Main -> SelfImport
  --> tests/cirkalang/fail/resolve-v2/SelfImport.cirka:7:1
   |
 7 | import SelfImport;
-  | ^^^^^^^^^^^^^^^^^ this import reaches that file again
+  | ^^^^^^^^^^^^^^^^^ this import closes the cycle
+  = note: module `SelfImport` is the file `tests/cirkalang/fail/resolve-v2/SelfImport.cirka` of module `Main`, which is still being loaded

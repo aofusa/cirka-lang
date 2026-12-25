@@ -1,6 +1,6 @@
-error[E0201]: import cycle: file `tests/achc/fail/compile/SelfImport.hs` is reached again as module `SelfImport`
+error[E0201]: import cycle: Main -> SelfImport
  --> tests/achc/fail/compile/SelfImport.hs:6:8
   |
 6 | import SelfImport
   |        ^^^^^^^^^^
-  = note: the file is already loaded as module `Main`
+  = note: module `SelfImport` is the file `tests/achc/fail/compile/SelfImport.hs` of module `Main`, which is still being loaded
