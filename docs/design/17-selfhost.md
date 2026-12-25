@@ -113,7 +113,9 @@ apat        = LName | "_" | QUName | literal | "-" Int
   (E1102) にしうる (`cirkalang-resolve` の Prelude の扱い)。セルフホストは本物の Prelude の公開の名前の一覧
   (`selfhost/lib/Prelude.names`、1 行に 1 つ) を持ち、それと同じ名前のトップレベルの定義を誤りにする。Stage 0 より厳しいが安全である。
   一覧が `lib/cirkalang/core/Prelude.cirka` とずれたら落ちるテストを置く (名前解決と同じ単位、Rust のテストで `parse_v2` の結果と比べる)。
-- `if` の条件と `&&`・`||` は `Bool`。`&&`・`||` は Stage 0 と同じくふつうの関数で、両方の引数を評価する。
+- `if` の条件と `&&`・`||` は `Bool`。`&&`・`||` は Stage 0 と同じく、2 つの引数に適用したときは `if` として扱い
+  (`a && b` は `if (a) { b } else { False }`、`a || b` は `if (a) { True } else { b }`)、2 つ目の引数は値を決めるときだけ評価する。
+  関数の値として使うときは Prelude のふつうの関数である。
 - `do` は `IO` だけ。`pure`・`>>=`・`>>` も `IO` だけの関数である。
 - 型変数はすべて `[implicit a : Type]` で宣言する (v2 の規則のまま)。型の注釈の中の `_` は書けない。
 - `erased` の仮引数は型検査の後に消す。実行時の位置 (消去されない引数・構築子のフィールド・結果) には使えない。
@@ -362,7 +364,9 @@ CLANG -O2 --target=x86_64-unknown-linux-gnu -Wno-override-module OUT.ll \
   `()` を確保して呼び、`ret 0` する。`exit` は `cirka_exit` の呼び出しで、§4.2 のとおり最後に 1 回だけ使う。関数は `main` から届くもの
   だけを残す (`main` がないときは入口のモジュールの関数から)。
 - **比較**。比較の演算子の型は `comparisonAt` で引き、`Int`・`Char` は箱から出した `prim lt` など、`String` は `cirka$bytes_cmp` にする。
-  `if` の条件が比較なら、`Bool` を作らずにその `i64` で分ける。`&&` と `||` は Stage 0 と同じく両方の引数を評価する。
+  `if` の条件が比較なら、`Bool` を作らずにその `i64` で分ける。
+- **`&&`・`||`**。2 つの引数に適用したものは §1.3 のとおり `if` に書き換えてから降ろすので、2 つ目の引数の呼び出しは末尾の位置に残る
+  (`j == k || hasInt k rest` の `hasInt` は `tailcall`)。`if` の条件の中では `Bool` を作らずに分岐の鎖にする。
 
 Rust の `cirka-mir` (`check`・`interp`・`build --perceus`) は、このテキストをそのまま読める。テストではこれを **独立した判定役** に使う:
 

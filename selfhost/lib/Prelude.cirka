@@ -144,7 +144,9 @@ fn not(x0 : Bool) -> Bool {
   }
 }
 
--- `&&` and `||` are ordinary functions: both arguments are evaluated.
+-- `&&` and `||`: applied to two arguments, they evaluate the second only
+-- when it decides the value (the compiler lowers them as `if`, as Stage 0
+-- does); as values they are these functions.
 fn (&&)(x0 : Bool, b : Bool) -> Bool {
   match x0 {
     True => b;

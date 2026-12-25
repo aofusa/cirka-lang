@@ -507,17 +507,19 @@ private fn applyAll(f : Expr, args : List Expr) -> Expr { foldl (\acc, a => EApp
 private fn viewSpecial(md : Mode, e : Expr) -> Maybe Special {
   match spine e Nil {
     (h, args) => match h {
-      EName _ q x => if (q == "Prelude") { specialOf md x args } else { Nothing };
-      EOpName _ q x => if (q == "Prelude") { specialOf md x args } else { Nothing };
+      EName loc q x => if (q == "Prelude") { specialOf md loc x args } else { Nothing };
+      EOpName loc q x => if (q == "Prelude") { specialOf md loc x args } else { Nothing };
       _ => Nothing;
     };
   }
 }
 
-private fn specialOf(md : Mode, x : String, args : List Expr) -> Maybe Special {
+private fn specialOf(md : Mode, loc : Loc, x : String, args : List Expr) -> Maybe Special {
   match args {
     a :: b :: rest => if (x == "$") {
       Just (SpRewrite (applyAll (EApp a b) rest))
+    } else if (isShortCircuit x && isNil rest) {
+      Just (SpRewrite (shortCircuit loc x a b))
     } else {
       match md {
         MVal => Nothing;
@@ -525,6 +527,28 @@ private fn specialOf(md : Mode, x : String, args : List Expr) -> Maybe Special {
       }
     };
     _ => Nothing;
+  }
+}
+
+-- `&&` and `||` evaluate their second argument only when it decides the
+-- value, as in Stage 0: saturated, they are `if` (so that a call in the
+-- second argument stays in tail position).
+private fn isShortCircuit(x : String) -> Bool { x == "&&" || x == "||" }
+
+private fn isNil[implicit a : Type](xs : List a) -> Bool {
+  match xs {
+    Nil => True;
+    _ => False;
+  }
+}
+
+-- `a && b` is `if (a) { b } else { False }`, `a || b` is
+-- `if (a) { True } else { b }`.
+private fn shortCircuit(loc : Loc, x : String, a : Expr, b : Expr) -> Expr {
+  if (x == "&&") {
+    EIf loc a b (EName loc "Prelude" "False")
+  } else {
+    EIf loc a (EName loc "Prelude" "True") b
   }
 }
 
@@ -573,6 +597,32 @@ private fn ifTo(cx : Cx, md : Mode, c : Expr, a : Expr, b : Expr, d : Dest, st :
 -- Ends the block with a test of the condition `c`: a comparison is tested
 -- as a machine integer, another `Bool` by its constructor.
 private fn branch(cx : Cx, c : Expr, lt : String, le : String, st : St) -> St {
+  match shortView c {
+    Just (x, a, b) => match freshName "cond" st {
+      (lm, st1) => {
+        let st2 = if (x == "&&") { branch cx a lm le st1 } else { branch cx a lt lm st1 };
+        branch cx b lt le (open lm Nil st2)
+      };
+    };
+    Nothing => branchOn cx c lt le st;
+  }
+}
+
+-- `a && b` or `a || b`, saturated: the operator and the arguments.
+private fn shortView(c : Expr) -> Maybe (String, Expr, Expr) {
+  match spine c Nil {
+    (h, args) => match args {
+      [a, b] => match h {
+        EName _ q x => if (q == "Prelude" && isShortCircuit x) { Just (x, a, b) } else { Nothing };
+        EOpName _ q x => if (q == "Prelude" && isShortCircuit x) { Just (x, a, b) } else { Nothing };
+        _ => Nothing;
+      };
+      _ => Nothing;
+    };
+  }
+}
+
+private fn branchOn(cx : Cx, c : Expr, lt : String, le : String, st : St) -> St {
   match cmpView cx c {
     Just (ty, op, a, b) => match exprs cx [a, b] st {
       (vs, st1) => match compareAll ty op vs st1 {
