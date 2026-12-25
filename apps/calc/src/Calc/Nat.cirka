@@ -105,11 +105,11 @@ fn addCarry(a : List Int, b : List Int, carry : Int) -> List Int {
 -- `a - b` for `a >= b` (0 if it is not).
 fn natSub(a : List Int, b : List Int) -> List Int { natTrim (subBorrow a b 0) }
 
-fn subBorrow(a : List Int, b : List Int, borrow : Int) -> List Int {
+fn subBorrow(a : List Int, b : List Int, owed : Int) -> List Int {
   if (isNil a) {
     []
   } else {
-    let d = headOr a - headOr b - borrow;
+    let d = headOr a - headOr b - owed;
     if (d < 0) {
       (d + 1000000000) :: subBorrow (tailOr a) (tailOr b) 1
     } else {

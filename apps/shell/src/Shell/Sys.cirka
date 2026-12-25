@@ -13,6 +13,7 @@ import Foreign (
   CChar,
   CSize,
   MkCSize,
+  CSSize,
   MkCSSize,
   Ptr,
   withCString,
