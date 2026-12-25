@@ -1,7 +1,8 @@
 -- syntax: v2
 -- A chain of 18 structs held by value, the last with a function pointer
--- that C cannot spell (FEAT-0313, tests/driver.rs): deeper than the check
--- of exports looks (16 levels), so it fails closed with E1277 instead of
+-- that C cannot spell (FEAT-0313, tests/driver.rs): the check of exports
+-- judges each struct's fields from level 0, as the C header spells them
+-- (BUG-0194), so it reaches `S17.cb` and reports E1277 there instead of
 -- an internal error in the C header.
 module Main;
 

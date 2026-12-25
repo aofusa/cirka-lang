@@ -95,10 +95,10 @@ struct BadFunPtr {
 struct ExportWalk {
     /// The structs and unions already checked.
     records: Vec<GName>,
-    /// The steps on the way to the type being checked: a data type
-    /// without arguments that wraps one value (`Some`), or a pointer
-    /// (`None`).
-    stack: Vec<Option<GName>>,
+    /// The steps on the way to the type being checked: a data type that
+    /// wraps one value, instantiated and compared after evaluation
+    /// (`Some`), or a pointer (`None`).
+    stack: Vec<Option<DataKey>>,
 }
 
 /// The C type of a value (spec-v0.0.6.md §1.3).
@@ -6517,9 +6517,11 @@ impl<'r> Elab<'r> {
                             ),
                         )
                         .with_note(
-                            "each function pointer, struct or union, pointer, array and type \
-                             wrapping one value counts as one level, and the C header spells \
-                             the types of an export up to that depth",
+                            "each function pointer, pointer, array and type wrapping one value \
+                             counts as one level (the C types of `Foreign`, such as `CInt`, \
+                             count none, and the fields of a struct or union start again at \
+                             0), and the C header spells the types of an export up to that \
+                             depth",
                         )
                         .with_help(
                             "make the type shallower, or pass the deep part behind an untyped \
@@ -6726,10 +6728,12 @@ impl<'r> Elab<'r> {
     ///
     /// The check fails closed: a type nested more than
     /// [`EXPORT_TYPE_DEPTH`] levels deep is also reported. Each function
-    /// pointer, struct or union, pointer, array and wrapping type is one
-    /// level, as the C header counts them (`cirkalang-lower`'s `spell`,
-    /// which starts again at each struct). So the header can spell every
-    /// type this accepts.
+    /// pointer, pointer, array and wrapping type is one level, the fields
+    /// of a struct or union start again at level 0, and a C type of
+    /// `Foreign` that [`foreign_c_name`] spells (`CInt`) is a leaf that
+    /// spends none, as the C header counts them (`cirkalang-lower`'s
+    /// `spell`, which starts again at each struct). So the header can spell
+    /// every type this accepts.
     fn export_bad_fun_ptr(
         &self,
         ty: &Val,
@@ -6749,20 +6753,32 @@ impl<'r> Elab<'r> {
         let Val::Data(d, args) = self.whnf(ty) else {
             return None;
         };
-        if let Some(r) = self.prog.c_records.get(&d) {
+        if self.prog.c_records.contains_key(&d) {
             if walk.records.contains(&d) {
                 return None;
             }
+            // The fields are judged as the C header spells them: it writes
+            // each struct or union once, by itself, and spells every field
+            // from depth 0 with no outer cycle (`record_fields`). So the
+            // fields start again at depth 0, with none of the cycle frames
+            // from outside the record (a frame from outside could skip a
+            // cycle that the header spells again in full, deeper than this
+            // measured). Each record is checked once (`walk.records`): the
+            // header spells a record met again, also one that reaches
+            // itself (`struct Node { next : Ptr Node; }`), by its tag
+            // without going into it, so this ends.
             walk.records.push(d);
-            let names = r.fields.clone();
-            let tys = self.c_record_fields(d);
-            for ((name, fspan), t) in names.into_iter().zip(&tys) {
-                if let Some(mut bad) = self.export_bad_fun_ptr(t, 0, walk, depth + 1) {
+            let outer = std::mem::take(&mut walk.stack);
+            let mut found = None;
+            for (name, fspan, t) in self.c_record_named_fields(d) {
+                if let Some(mut bad) = self.export_bad_fun_ptr(&t, 0, walk, 0) {
                     bad.fields.insert(0, (d, name, fspan));
-                    return Some(bad);
+                    found = Some(bad);
+                    break;
                 }
             }
-            return None;
+            walk.stack = outer;
+            return found;
         }
         match self.prog.name(d) {
             "Foreign.FunPtr" if args.len() == 1 => {
@@ -6786,24 +6802,35 @@ impl<'r> Elab<'r> {
             "Foreign.CArray" if args.len() == 2 => {
                 self.export_bad_fun_ptr(&args[1].0, lvl, walk, depth + 1)
             }
-            _ => {
-                let field = self.wrapped_field(d, &args)?;
-                if !args.is_empty() {
-                    return self.export_bad_fun_ptr(&field, lvl, walk, depth + 1);
+            name => {
+                // A C type of `Foreign` (`CInt`) is a leaf: the header
+                // spells it at once (`int`), so it spends no level.
+                if name
+                    .strip_prefix("Foreign.")
+                    .is_some_and(|n| foreign_c_name(n).is_some())
+                {
+                    return None;
                 }
+                let field = self.wrapped_field(d, &args)?;
                 // A type that holds a pointer to itself (`data L { MkL (Ptr
-                // L); }`) is checked where it was first met. Only through a
-                // pointer: the header spells a pointer to a type nested too
-                // deep as `void *`, but not a function pointer.
+                // L); }`, `data Node a { MkNode (Ptr (Node a)); }`) is
+                // checked where it was first met: the same data type with
+                // the same arguments, after evaluation, again. Only through
+                // a pointer: the header spells the pointer at the repeat as
+                // `void *`, but not a function pointer. Polymorphic
+                // recursion (`data T a { MkT (Ptr (T (List a))); }`) never
+                // meets the same instance again; it reaches
+                // `EXPORT_TYPE_DEPTH` and is E1277, failing closed.
+                let key = self.ev().data_key(d, &args);
                 let cycle = walk
                     .stack
                     .iter()
-                    .position(|s| *s == Some(d))
+                    .position(|s| s.as_ref() == Some(&key))
                     .is_some_and(|i| walk.stack[i..].contains(&None));
                 if cycle {
                     return None;
                 }
-                walk.stack.push(Some(d));
+                walk.stack.push(Some(key));
                 let bad = self.export_bad_fun_ptr(&field, lvl, walk, depth + 1);
                 walk.stack.pop();
                 bad
@@ -6992,7 +7019,7 @@ impl<'r> Elab<'r> {
             .collect();
         recs.sort_by_key(|(g, _)| g.0);
         for (g, r) in &recs {
-            let tys = self.c_record_fields(*g);
+            let fields = self.c_record_named_fields(*g);
             let sname = self.prog.short_name(*g).to_string();
             let before = self.diags.borrow().len();
             if r.fields.is_empty() {
@@ -7004,7 +7031,7 @@ impl<'r> Elab<'r> {
                         )),
                 );
             }
-            for ((fname, fsp), t) in r.fields.iter().zip(&tys) {
+            for (fname, fsp, t) in &fields {
                 let what = if r.union { "member" } else { "field" };
                 match self.c_value(t, 0) {
                     None => self.report(
@@ -7061,24 +7088,31 @@ impl<'r> Elab<'r> {
     /// The types of the fields of a struct (the constructor's arguments) or
     /// the members of a union (from `U.m : Ptr U -> Ptr M`).
     pub(crate) fn c_record_fields(&self, g: GName) -> Vec<Val> {
+        self.c_record_named_fields(g)
+            .into_iter()
+            .map(|(_, _, t)| t)
+            .collect()
+    }
+
+    /// The fields of a struct or the members of a union with their names
+    /// and places ([`Self::c_record_fields`]). Each name travels with its
+    /// type, so a union member whose type cannot be read, and is left
+    /// out, does not shift the names of those after it.
+    pub(crate) fn c_record_named_fields(&self, g: GName) -> Vec<(String, Span, Val)> {
         let Some(r) = self.prog.c_records.get(&g) else {
             return Vec::new();
         };
         if r.union {
-            return r
-                .members
-                .iter()
-                .filter_map(|m| {
-                    let ty = self.global_type(*m)?;
-                    let Val::Pi(_, _, _, _, clo) = self.whnf(&ty) else {
-                        return None;
-                    };
-                    match self.whnf(&self.ev().inst(&clo, Val::var(0))) {
-                        Val::Data(_, args) => args.first().map(|a| a.0.clone()),
-                        _ => None,
-                    }
-                })
-                .collect();
+            return pair_named(&r.fields, &r.members, |m| {
+                let ty = self.global_type(*m)?;
+                let Val::Pi(_, _, _, _, clo) = self.whnf(&ty) else {
+                    return None;
+                };
+                match self.whnf(&self.ev().inst(&clo, Val::var(0))) {
+                    Val::Data(_, args) => args.first().map(|a| a.0.clone()),
+                    _ => None,
+                }
+            });
         }
         let Global::Data { cons, .. } = self.prog.get(g) else {
             return Vec::new();
@@ -7093,7 +7127,11 @@ impl<'r> Elab<'r> {
             v = self.ev().inst(&clo, Val::var(l));
             l += 1;
         }
-        out
+        r.fields
+            .iter()
+            .zip(out)
+            .map(|((n, sp), t)| (n.clone(), *sp, t))
+            .collect()
     }
 
     /// Whether record `r` contains record `target` by value.

@@ -217,21 +217,32 @@ impl Lower<'_> {
     /// The field types of a struct, or the member types of a union (from
     /// `U.m : Ptr U -> Ptr M`).
     pub(crate) fn c_record_field_tys(&self, g: GName, r: &CRecord) -> Vec<Val> {
+        self.c_record_named_field_tys(g, r)
+            .into_iter()
+            .map(|(_, _, t)| t)
+            .collect()
+    }
+
+    /// The fields of a struct or the members of a union with their names
+    /// and places ([`Self::c_record_field_tys`]). Each name travels with its
+    /// type (`pair_named`), so a union member whose type cannot be read,
+    /// and is left out, does not shift the names of those after it.
+    pub(crate) fn c_record_named_field_tys(
+        &self,
+        g: GName,
+        r: &CRecord,
+    ) -> Vec<(String, Span, Val)> {
         if r.union {
-            return r
-                .members
-                .iter()
-                .filter_map(|m| {
-                    let ty = self.ev().eval(&Vec::new(), self.p.type_of(*m)?);
-                    let Val::Pi(_, _, _, _, clo) = self.whnf(&ty) else {
-                        return None;
-                    };
-                    match self.whnf(&self.ev().inst(&clo, Val::var(0))) {
-                        Val::Data(_, args) => args.first().map(|a| a.0.clone()),
-                        _ => None,
-                    }
-                })
-                .collect();
+            return pair_named(&r.fields, &r.members, |m| {
+                let ty = self.ev().eval(&Vec::new(), self.p.type_of(*m)?);
+                let Val::Pi(_, _, _, _, clo) = self.whnf(&ty) else {
+                    return None;
+                };
+                match self.whnf(&self.ev().inst(&clo, Val::var(0))) {
+                    Val::Data(_, args) => args.first().map(|a| a.0.clone()),
+                    _ => None,
+                }
+            });
         }
         let Global::Data { cons, .. } = self.p.get(g) else {
             return Vec::new();
@@ -247,7 +258,11 @@ impl Lower<'_> {
             v = self.ev().inst(&clo, Val::var(l));
             l += 1;
         }
-        out
+        r.fields
+            .iter()
+            .zip(out)
+            .map(|((n, sp), t)| (n.clone(), *sp, t))
+            .collect()
     }
 
     /// The C aggregates of the program (its structs and unions); their

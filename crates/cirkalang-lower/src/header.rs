@@ -14,8 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 /// The keywords of C11 and C++20, the lower-case macros of the headers the
-/// header includes, and the standard type names it relies on: not used as
-/// names in the header.
+/// header includes (`offsetof`, and C23's `unreachable` of `<stddef.h>`),
+/// and the standard type names it relies on (`nullptr_t` of C23 and C++):
+/// not used as names in the header.
 const RESERVED_NAMES: &[&str] = &[
     "alignas",
     "alignof",
@@ -78,6 +79,7 @@ const RESERVED_NAMES: &[&str] = &[
     "not",
     "not_eq",
     "nullptr",
+    "nullptr_t",
     "offsetof",
     "operator",
     "or",
@@ -115,6 +117,7 @@ const RESERVED_NAMES: &[&str] = &[
     "uint8_t",
     "uintptr_t",
     "union",
+    "unreachable",
     "unsigned",
     "using",
     "virtual",
@@ -125,29 +128,6 @@ const RESERVED_NAMES: &[&str] = &[
     "xor",
     "xor_eq",
 ];
-
-/// The C spelling of a type of `Foreign` (by its name after `Foreign.`),
-/// of the size and signedness that lowering passes it with (`foreign_cty`).
-/// `CSSize` is `ptrdiff_t` (`ssize_t` is POSIX, not C), `CBool` is
-/// `uint8_t` (one byte, as C's `_Bool`, also in C++).
-fn foreign_c_name(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "CChar" => "char",
-        "CUChar" => "unsigned char",
-        "CShort" => "short",
-        "CUShort" => "unsigned short",
-        "CInt" => "int",
-        "CUInt" => "unsigned int",
-        "CLong" => "long",
-        "CULong" => "unsigned long",
-        "CSize" => "size_t",
-        "CSSize" => "ptrdiff_t",
-        "CFloat" => "float",
-        "CDouble" => "double",
-        "CBool" => "uint8_t",
-        _ => return None,
-    })
-}
 
 /// The declaration of `name` with the type `ty` (`int x`, `struct P *p`).
 fn declarator(ty: &str, name: &str) -> String {
@@ -325,6 +305,10 @@ struct Spelled {
     long: bool,
     /// Two different function pointer types of the same name (E1279).
     errs: Vec<Diagnostic>,
+    /// The steps on the way to the type being spelled, as in the check of
+    /// exports (E1277): a data type wrapping one value, instantiated
+    /// (`Some`), or a pointer (`None`).
+    path: Vec<Option<DataKey>>,
 }
 
 impl Spelled {
@@ -586,14 +570,17 @@ impl Lower<'_> {
         let Some(r) = self.p.c_records.get(&g) else {
             return (Vec::new(), Vec::new());
         };
-        let tys = self.c_record_field_tys(g, r);
+        let fields = self.c_record_named_field_tys(g, r);
         let tag = self.p.short_name(g).to_string();
         let mut lines = Vec::new();
         let mut by_value = Vec::new();
-        for ((name, fsp), ty) in r.fields.iter().zip(&tys) {
+        for (name, fsp, ty) in &fields {
             sp.at = *fsp;
-            // `CArray n a`: the dimensions after the name.
+            // `CArray n a`: the dimensions after the name. Each one spends
+            // a level, as in the check of exports (E1277, 08-ffi.md), so
+            // the element is spelled at the depth the check measured.
             let mut dims = String::new();
+            let mut levels = 0;
             let mut t = ty.clone();
             loop {
                 match self.whnf(&t) {
@@ -604,6 +591,7 @@ impl Lower<'_> {
                             }
                             _ => self.ice(format!("no length of the array field `{tag}.{name}`")),
                         }
+                        levels += 1;
                         t = args[1].0.clone();
                     }
                     Val::Data(d, _) if self.p.c_records.contains_key(&d) => {
@@ -618,7 +606,7 @@ impl Lower<'_> {
             // `None` is an internal error: `check_c_records` gives every
             // field a C type, and `check_exports` the function pointer types
             // among them, within the depth `spell` goes (E1272, E1277).
-            match self.spell(&t, &format!("{tag}_{name}"), sp, 0) {
+            match self.spell(&t, &format!("{tag}_{name}"), sp, levels) {
                 Some(s) => lines.push(format!("{}{dims}", declarator(&s, name))),
                 None => self.ice(format!("no C type for the field `{tag}.{name}`")),
             }
@@ -727,7 +715,14 @@ impl Lower<'_> {
     /// its fields on their own). The check accepts no type deeper than
     /// [`EXPORT_TYPE_DEPTH`], so this never gives up on an export's type,
     /// but on a type behind a pointer that holds itself, which `pointee`
-    /// spells `void`.
+    /// spells `void`. A C type of `Foreign` (`CInt`) is a leaf, as in the
+    /// check.
+    ///
+    /// A type that holds a pointer to itself (`data L { MkL (Ptr L); }`,
+    /// `data Node a { MkNode (Ptr (Node a)); }`) gives up at the first
+    /// repeat: the same data type with the same arguments again, after a
+    /// pointer (the cycle that the check skips). The pointer there is
+    /// `void *`, not a pointer to a pointer down to the depth limit.
     fn spell(&self, v: &Val, hint: &str, sp: &mut Spelled, depth: u32) -> Option<String> {
         if depth > EXPORT_TYPE_DEPTH {
             return None;
@@ -752,7 +747,9 @@ impl Lower<'_> {
                 }
                 match self.p.name(d).strip_prefix("Foreign.") {
                     Some("Ptr" | "OwnedPtr") if args.len() == 1 => {
+                        sp.path.push(None);
                         let inner = self.pointee(&args[0].0, hint, sp, depth + 1);
+                        sp.path.pop();
                         return Some(pointer(&inner));
                     }
                     Some("FunPtr") if args.len() == 1 => {
@@ -776,9 +773,22 @@ impl Lower<'_> {
                     }
                     None => {}
                 }
-                // A data type wrapping one C type is that type.
+                // A data type wrapping one C type is that type. Not at a
+                // repeat after a pointer: `pointee` writes `void` there.
                 let (_, field) = self.single_field(d, &args)?;
-                self.spell(&field, hint, sp, depth + 1)
+                let key = self.ev().data_key(d, &args);
+                let cycle = sp
+                    .path
+                    .iter()
+                    .position(|s| s.as_ref() == Some(&key))
+                    .is_some_and(|i| sp.path[i..].contains(&None));
+                if cycle {
+                    return None;
+                }
+                sp.path.push(Some(key));
+                let t = self.spell(&field, hint, sp, depth + 1);
+                sp.path.pop();
+                t
             }
             _ => None,
         }
@@ -823,8 +833,19 @@ mod tests {
             assert!(usable_name(ok), "{ok}");
         }
         for bad in [
-            "_x", "class", "int", "x'", "", "2x", "offsetof", "size_t", "uint8_t", "requires",
+            "_x",
+            "class",
+            "int",
+            "x'",
+            "",
+            "2x",
+            "offsetof",
+            "size_t",
+            "uint8_t",
+            "requires",
             "co_await",
+            "unreachable",
+            "nullptr_t",
         ] {
             assert!(!usable_name(bad), "{bad}");
         }

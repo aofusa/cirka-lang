@@ -1,6 +1,6 @@
 # BUG-0194: 書き出す関数の型の検査とヘッダの、細かい残り (深さの数え方・型引数のある自己参照・名前)
 
-- 状態: todo
+- 状態: done
 - 重大度: minor
 - 発見箇所: FEAT-0313 の 6 回目の独立レビュー (2026-12-25、5bfaba7f)
 - 関連: FEAT-0313
@@ -33,5 +33,27 @@
 
 ## 修正
 
-- [ ] 回帰テストを追加 (1・2 の入力が通ること、3 の綴り、5 の名前)
-- [ ] 修正
+- [x] 回帰テストを追加 (1・2 の入力が通ること、3 の綴り、5 の名前)
+  - `cirkalang-lower` の単体テスト: 16 段の `FunPtr` (葉は `CInt`) が通りヘッダが書け、17 段が E1277 (`export_depth_limit_counts_c_types_as_leaves`)。
+    `Node CInt` の自己参照が通り、仮引数・欄・関数の型の中で `void *` と綴る (`header_spells_self_pointing_wrappers`)。
+    引数が変わりつづける型は E1277 (`export_polymorphic_recursion_fails_closed`)。
+  - `cirkalang-elab` の `pair_named` の単体テスト (前の欄が落ちても名前がずれない)、`header.rs` の予約名のテストに 2 つの名前。
+- [x] 修正
+  1. `foreign_c_name` の表を `cirkalang-elab` の `tt.rs` に移し、E1277 の検査はその型を葉として段を数えない。ヘッダは同じ表を使う。
+  2. 循環は、ポインタを通って同じデータ型に同じ引数 (評価したあとの正規形、`Ev::data_key`) で戻ったときに飛ばす。
+  3. `spell` は同じ循環の最初の繰り返しで `None` を返し、`pointee` がそこを `void` にする (`void *`)。
+  4. 欄の名前と型を一緒に持ち運ぶ (`pair_named`・`c_record_named_fields`・`c_record_named_field_tys`)。
+  5. `RESERVED_NAMES` に `unreachable` と `nullptr_t` を足した。
+
+- [x] 6. (2 回目のレビュー、major) E1277 の検査は構造体・共用体の欄へ入るときに外の深さと循環の枠を持ち込んでいたので、
+  外の枠で飛ばした循環をヘッダが欄の中でもう一度深く綴り、「no C type for the field `R.f`」の内部エラーになった。
+  欄は、ヘッダと同じく深さ 0・空の枠で確かめ、各構造体・共用体は 1 回だけ確かめる (`walk.records`)。回帰テストは
+  `export_record_fields_start_again_at_level_zero`・`export_self_pointing_struct_is_accepted`・`export_deep_record_with_shallow_fields_is_accepted`。
+
+## メモ
+
+- 1 と 2 の規則を 08-ffi.md §10.2 と spec-v0.1.1.md §1 に書いた (ADR は変えない)。E1277 の深さの注に「`Foreign` の C の型は数えない」を足した。
+- 6 の後、`header_deep_chain.cirka` は 16 段の打ち切りではなく `S17.cb` の関数の型で E1277 になる (tests/driver.rs を直した)。検査と綴りの指数時間は BUG-0199 に分けた。
+- 6 の追いのレビュー (2026-12-25): 6 の修正は確かめられた (検査と綴りが同じ深さと循環で欄を数え、各構造体の判定は会った場所によらない)。
+  小 1: 配列の欄の次元を、検査 (と 08-ffi.md・spec-v0.1.1.md) は 1 段と数え、ヘッダの `record_fields` は数えていなかった (検査が 1 段厳しく、
+  安全側)。ヘッダも次元ごとに 1 段を使うようにして、検査・文書と同じ数え方にした (受け入れる型は変わらない)。小 2 と細は BUG-0199 に書いた。
