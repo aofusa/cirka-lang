@@ -250,13 +250,7 @@ fn sendOut(out : Out, res : List Res, outFd : Int, spill : Int) -> IO Bool {
   }
 }
 
-fn sendTo(
-  dests : (Int, Int),
-  outFd : Int,
-  spill : Int,
-  text : String,
-  err : String
-) -> IO Bool {
+fn sendTo(dests : (Int, Int), outFd : Int, spill : Int, text : String, err : String) -> IO Bool {
   match dests {
     (d1, d2) => do {
       r <- trySpill d1 outFd spill text;
