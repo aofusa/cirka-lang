@@ -16,6 +16,9 @@ pub struct Config {
     pub llc: String,
     /// `CIRKA_AR`: the archiver of `--emit=staticlib` (`llvm-ar`, ADR-236).
     pub ar: String,
+    /// `CIRKA_OBJCOPY`: `llvm-objcopy`, which makes the runtime's symbols
+    /// of a `--emit=staticlib` local (ADR-289).
+    pub objcopy: String,
     /// `CIRKA_NM`: LLVM `nm` (the symbols of libraries, in tests).
     pub nm: String,
     /// `CIRKA_TARGET`: target triple.
@@ -47,6 +50,7 @@ impl Default for Config {
             opt: "opt".into(),
             llc: "llc".into(),
             ar: "llvm-ar".into(),
+            objcopy: "llvm-objcopy".into(),
             nm: "llvm-nm".into(),
             // The machine's own target (ADR-262).
             target: cirka_codegen_llvm::target::host_target()
@@ -77,6 +81,7 @@ impl Config {
             opt: s("CIRKA_OPT", d.opt),
             llc: s("CIRKA_LLC", d.llc),
             ar: s("CIRKA_AR", d.ar),
+            objcopy: s("CIRKA_OBJCOPY", d.objcopy),
             nm: s("CIRKA_NM", d.nm),
             target: s("CIRKA_TARGET", d.target),
             runtime_dir: get("CIRKA_RUNTIME_DIR")
@@ -145,6 +150,10 @@ mod tests {
         assert_eq!(c.clang, "clang-23");
         assert_eq!(c.opt, "opt");
         assert_eq!((c.ar.as_str(), c.nm.as_str()), ("llvm-ar", "llvm-nm"));
+        assert_eq!(c.objcopy, "llvm-objcopy");
+        let c = Config::from_lookup(|k| (k == "CIRKA_OBJCOPY").then_some("llvm-objcopy-23".into()));
+        assert_eq!(c.objcopy, "llvm-objcopy-23");
+        let c = Config::from_lookup(|k| env.get(k).map(|v| v.to_string()));
         assert_eq!(c.z3, None);
         assert_eq!(c.verify_timeout_ms, 500);
         assert_eq!(c.verify_rlimit, 500_000);

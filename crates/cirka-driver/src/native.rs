@@ -776,15 +776,200 @@ fn run_tool(mut cmd: Command, tool: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Runs a tool and returns its standard output; reports its standard error
+/// when it fails.
+fn tool_stdout(mut cmd: Command, tool: &str) -> Result<String, String> {
+    let out = cmd
+        .output()
+        .map_err(|e| format!("cannot run {tool}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{tool} failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The names that stay global in a `staticlib` (ADR-289), one per line: the
+/// runtime's C API and the C symbols of the exported functions. It is the
+/// file of `llvm-objcopy --keep-global-symbols`, and the symbols of a
+/// `cdylib`'s version script ([`version_script`]).
+pub fn kept_global_symbols(exports: &[String]) -> String {
+    LIBRARY_API
+        .iter()
+        .copied()
+        .chain(exports.iter().map(String::as_str))
+        .map(|f| format!("{f}\n"))
+        .collect()
+}
+
+/// The weak global definitions of the runtime's archive that the C library
+/// must win (BUG-0154), from the output of `nm --defined-only
+/// --extern-only` on it: the names that do not start with `_` and that
+/// compiler-builtins defines as weak symbols (`floor`, `fma`, `fmod`,
+/// ...), sorted, once each. The names with a leading `_` are the
+/// compiler-builtins' own (`__udivti3`, ...), which libgcc may lack.
+pub fn weak_symbols_to_localize(nm_output: &str) -> Vec<String> {
+    let mut names: Vec<String> = nm_output
+        .lines()
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            // `<value> <type> <name>`; `W` and `V` are weak definitions.
+            (w.len() == 3 && matches!(w[1], "W" | "V") && !w[2].starts_with('_'))
+                .then(|| w[2].to_string())
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The arguments of `$CIRKA_OBJCOPY` that rewrite the archive `input` into
+/// `output` with the names in `list` local (`--localize-symbols`).
+fn localize_args(list: &Path, input: &Path, output: &Path) -> Vec<String> {
+    vec![
+        format!("--localize-symbols={}", list.display()),
+        input.display().to_string(),
+        output.display().to_string(),
+    ]
+}
+
+/// The arguments of `clang` that make one relocatable object of the
+/// module's object and the runtime's archive (`ld -r`, ADR-289):
+///
+/// - `-nostdlib`: neither start files nor libraries; the host's link
+///   brings libc, libm and pthread;
+/// - `--force-group-allocation`: no section groups (COMDAT) remain, so the
+///   host's linker cannot merge a group of ours with one of its own (the
+///   `DW.ref.rust_eh_personality` of a Rust host) and leave our references
+///   in a discarded section. GNU ld (2.31 and later) and lld take it;
+/// - `--undefined=<api>`: the C API is taken from the archive although the
+///   module does not call it. It comes before the inputs, where GNU ld
+///   needs it.
+///
+/// Only the archive members that the module and the API need are taken;
+/// references to the C library stay undefined.
+fn relocatable_link_args(cfg: &Config, module: &Path, runtime: &Path, out: &Path) -> Vec<String> {
+    let mut args = clang_target_args(&cfg.clang, &cfg.target);
+    args.extend(["-nostdlib", "-r", "-Wl,--force-group-allocation"].map(String::from));
+    args.extend(LIBRARY_API.iter().map(|f| format!("-Wl,--undefined={f}")));
+    args.push(module.display().to_string());
+    args.push(runtime.display().to_string());
+    args.push("-o".to_string());
+    args.push(out.display().to_string());
+    args
+}
+
+/// The arguments of `$CIRKA_OBJCOPY` that make every global definition of
+/// the object `input` local except the names in `keep`
+/// (`--keep-global-symbols`), into `output`. Undefined symbols stay global.
+/// The `.llvm_addrsig` section is removed: after `ld -r` its symbol indices
+/// are not the object's, and a stale one would let the host's linker fold
+/// functions whose address is taken.
+fn keep_global_args(keep: &Path, input: &Path, output: &Path) -> Vec<String> {
+    vec![
+        format!("--keep-global-symbols={}", keep.display()),
+        "--remove-section=.llvm_addrsig".to_string(),
+        input.display().to_string(),
+        output.display().to_string(),
+    ]
+}
+
+/// Makes the archive `out` of a `staticlib` (ADR-289): one object whose
+/// only global definitions are the C API and the exports. Every step names
+/// itself in its error.
+///
+/// 1. The weak definitions of the runtime's archive whose names the C
+///    library must win (`floor`, `fma`, ...: BUG-0154) become local in a
+///    copy of it, so that the module's and the runtime's calls stay
+///    undefined, and the host's `-lm` resolves them.
+/// 2. `clang -r` links the module's object and the copy into one object.
+/// 3. `llvm-objcopy --keep-global-symbols` makes everything else local: the
+///    runtime's `rust_begin_unwind` and `rust_eh_personality` no longer
+///    clash with the ones of a Rust host (BUG-0195).
+/// 4. The object, named `<stem>.o`, is the only member of a new archive.
+fn link_staticlib(
+    cfg: &Config,
+    module: &Path,
+    runtime: &Path,
+    work: &Path,
+    out: &Path,
+    stem: &str,
+    exports: &[String],
+) -> Result<(), String> {
+    fn step<T>(n: u8, what: &str, r: Result<T, String>) -> Result<T, String> {
+        r.map_err(|e| format!("staticlib, step {n} ({what}): {e}"))
+    }
+    let write = |p: &Path, text: &str| {
+        std::fs::write(p, text).map_err(|e| format!("cannot write {}: {e}", p.display()))
+    };
+    // 1. The C library's weak math functions, local in a copy.
+    let mut nm = Command::new(&cfg.nm);
+    nm.args(["--defined-only", "--extern-only"]).arg(runtime);
+    let listing = step(1, "listing the weak symbols", tool_stdout(nm, &cfg.nm))?;
+    let weak = weak_symbols_to_localize(&listing);
+    let runtime_copy = if weak.is_empty() {
+        runtime.to_path_buf()
+    } else {
+        let list = work.join("weak.txt");
+        step(
+            1,
+            "writing the list of weak symbols",
+            write(&list, &weak.join("\n")),
+        )?;
+        let copy = work.join("runtime-local.a");
+        let mut cmd = Command::new(&cfg.objcopy);
+        cmd.args(localize_args(&list, runtime, &copy));
+        step(
+            1,
+            "localizing the weak symbols",
+            run_tool(cmd, &cfg.objcopy),
+        )?;
+        copy
+    };
+    // 2. One relocatable object.
+    let combined = work.join(format!("{stem}.combined.o"));
+    let mut cmd = Command::new(&cfg.clang);
+    cmd.args(relocatable_link_args(cfg, module, &runtime_copy, &combined));
+    step(2, "clang -r", run_tool(cmd, &cfg.clang))?;
+    // 3. Only the C API and the exports stay global.
+    let keep = work.join("keep.txt");
+    step(
+        3,
+        "writing the kept symbols",
+        write(&keep, &kept_global_symbols(exports)),
+    )?;
+    let final_dir = work.join("final");
+    std::fs::create_dir_all(&final_dir)
+        .map_err(|e| format!("cannot create {}: {e}", final_dir.display()))?;
+    // The member's name: that of the archive.
+    let member = final_dir.join(format!("{stem}.o"));
+    let mut cmd = Command::new(&cfg.objcopy);
+    cmd.args(keep_global_args(&keep, &combined, &member));
+    step(
+        3,
+        "llvm-objcopy --keep-global-symbols",
+        run_tool(cmd, &cfg.objcopy),
+    )?;
+    // 4. A new archive with the one object.
+    let _ = std::fs::remove_file(out);
+    let mut cmd = Command::new(&cfg.ar);
+    cmd.arg("qs").arg(out).arg(&member);
+    step(4, "writing the archive", run_tool(cmd, &cfg.ar))
+}
+
 /// Compiles the LLVM IR text of a module made in library mode (ADR-236)
 /// into `out`:
 ///
 /// - `obj`: the module's object (`clang -c -fPIC`), which the user links
 ///   with the library flavour of the runtime (and, as for `staticlib`, the
 ///   program's C libraries: `pipeline::host_link_note`);
-/// - `staticlib`: one archive with the module's object and the runtime's
-///   (a copy of the runtime's archive, then `$CIRKA_AR qs`), so that
-///   `cc main.c lib<stem>.a -lm -lpthread` links;
+/// - `staticlib`: one archive with one object, made of the module and the
+///   runtime (`ld -r`), whose only global definitions are [`LIBRARY_API`]
+///   and the C symbols of the exported functions, `exports` (ADR-289), so
+///   that `cc main.c lib<stem>.a -lm -lpthread` links, and so does a Rust
+///   program (the runtime's own symbols are local: BUG-0195, BUG-0154);
 /// - `cdylib`: a shared object with the runtime, whose only dynamic
 ///   symbols are [`LIBRARY_API`] and the C symbols of the exported
 ///   functions, `exports` (a version script), named by its file name
@@ -814,19 +999,10 @@ pub fn link_library(
         Emit::Obj => compile(out),
         Emit::Staticlib => {
             let rt = find_pic_runtime(cfg, opts.runtime)?;
-            // The member's name: that of the archive, which no member of
-            // the runtime has.
             let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
-            let obj = work.join(format!("{stem}.o"));
-            compile(&obj)?;
-            // The copy takes the runtime's mode, which may be read-only: a
-            // previous output is removed, not overwritten.
-            let _ = std::fs::remove_file(out);
-            std::fs::copy(&rt, out)
-                .map_err(|e| format!("cannot copy {} to {}: {e}", rt.display(), out.display()))?;
-            let mut cmd = Command::new(&cfg.ar);
-            cmd.arg("qs").arg(out).arg(&obj);
-            run_tool(cmd, &cfg.ar)
+            let module = work.join(format!("{stem}.module.o"));
+            compile(&module)?;
+            link_staticlib(cfg, &module, &rt, work, out, stem, exports)
         }
         Emit::Cdylib => {
             let rt = find_pic_runtime(cfg, opts.runtime)?;
@@ -867,9 +1043,10 @@ mod tests {
     use super::{
         Emit, HOST_RUSTFLAGS, NativeOptions, PIC_RUSTFLAGS, PLAIN_RUSTFLAGS, RUNTIME_RUSTFLAGS,
         RuntimeKind, TSAN_RUSTFLAGS, apple_clang_args, clang_target_args, find_runtime,
-        is_apple_clang_version, is_windows, llvm_opt_args, llvm_opt_level, version_script,
-        windows_ffi_args, windows_lib_dirs, windows_link_args, windows_runtime_path,
-        workspace_root,
+        is_apple_clang_version, is_windows, keep_global_args, kept_global_symbols, llvm_opt_args,
+        llvm_opt_level, localize_args, relocatable_link_args, version_script,
+        weak_symbols_to_localize, windows_ffi_args, windows_lib_dirs, windows_link_args,
+        windows_runtime_path, workspace_root,
     };
     use std::path::{Path, PathBuf};
 
@@ -1134,6 +1311,79 @@ mod tests {
         assert_eq!(
             version_script(&["add".to_string(), "demo_scale".to_string()]),
             "{\n  global:\n    cirka_rt_init;\n    cirka_rt_shutdown;\n    add;\n    demo_scale;\n  local:\n    *;\n};\n"
+        );
+    }
+
+    /// A `staticlib` is one object made with `ld -r` and `llvm-objcopy`
+    /// (ADR-289): the arguments of the three tools, and what stays global.
+    #[test]
+    fn staticlib_is_one_object_with_the_api_global() {
+        let cfg = crate::Config {
+            clang: "clang".into(),
+            target: "x86_64-unknown-linux-gnu".into(),
+            ..crate::Config::default()
+        };
+        // The weak math functions are local in a copy of the archive; the
+        // `_` names (compiler-builtins' `__udivti3`, ...) stay.
+        let nm = "libcirka_rt.a:\nfloor.o:\n0000000000000000 W floor\n\
+                  0000000000000010 W fma\n0000000000000020 V cbrt\n\
+                  0000000000000030 W __udivti3\n0000000000000040 T cirka_rt_init\n\
+                  0000000000000050 W fma\n                 U sqrt\n\
+                  0000000000000060 w weakundef\n0000000000000070 D data\n";
+        assert_eq!(weak_symbols_to_localize(nm), ["cbrt", "floor", "fma"]);
+        assert_eq!(weak_symbols_to_localize("floor.o:\n"), Vec::<String>::new());
+        assert_eq!(
+            localize_args(
+                Path::new("w/weak.txt"),
+                Path::new("rt.a"),
+                Path::new("w/rt-local.a")
+            ),
+            ["--localize-symbols=w/weak.txt", "rt.a", "w/rt-local.a"]
+        );
+        // One relocatable link: no start files or libraries, no section
+        // groups, the API pulled from the archive (before the inputs).
+        assert_eq!(
+            relocatable_link_args(
+                &cfg,
+                Path::new("w/demo.module.o"),
+                Path::new("w/rt-local.a"),
+                Path::new("w/demo.combined.o")
+            ),
+            [
+                "--target=x86_64-unknown-linux-gnu",
+                "-Wno-override-module",
+                "-nostdlib",
+                "-r",
+                "-Wl,--force-group-allocation",
+                "-Wl,--undefined=cirka_rt_init",
+                "-Wl,--undefined=cirka_rt_shutdown",
+                "w/demo.module.o",
+                "w/rt-local.a",
+                "-o",
+                "w/demo.combined.o"
+            ]
+        );
+        // Everything but the API and the exports becomes local.
+        assert_eq!(
+            kept_global_symbols(&[]),
+            "cirka_rt_init\ncirka_rt_shutdown\n"
+        );
+        assert_eq!(
+            kept_global_symbols(&["add".to_string(), "demo_scale".to_string()]),
+            "cirka_rt_init\ncirka_rt_shutdown\nadd\ndemo_scale\n"
+        );
+        assert_eq!(
+            keep_global_args(
+                Path::new("w/keep.txt"),
+                Path::new("w/demo.combined.o"),
+                Path::new("w/final/demo.o")
+            ),
+            [
+                "--keep-global-symbols=w/keep.txt",
+                "--remove-section=.llvm_addrsig",
+                "w/demo.combined.o",
+                "w/final/demo.o"
+            ]
         );
     }
 
