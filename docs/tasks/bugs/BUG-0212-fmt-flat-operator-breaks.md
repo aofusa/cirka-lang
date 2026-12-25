@@ -1,6 +1,6 @@
 # BUG-0212: `cirka fmt` が、強さの違う演算子の並ぶ式を折り返すとき、すべての演算子の前で改行し、`a == b` を 2 行に割る
 
-- 状態: todo
+- 状態: in-progress
 - 重大度: minor
 - 発見箇所: FEAT-0320 の CI (run 51817442244) の `cirka fmt --check` の差分 (2026-12-25)
 - 関連: FEAT-0306, ADR-165, ADR-166, FEAT-0320

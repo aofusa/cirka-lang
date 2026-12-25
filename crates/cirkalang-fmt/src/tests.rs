@@ -2,6 +2,7 @@
 //! rules that keep the choices of the source.
 
 use super::*;
+use crate::print::fixity;
 
 fn fmt(src: &str) -> String {
     match format_v2(FileId(0), src) {
@@ -389,4 +390,84 @@ fn an_empty_module() {
 fn export_symbols_keep_their_escapes() {
     fixed("export \"C\" fn add(a : Int, b : Int) -> Int { a + b }\n");
     fixed("export \"C\" = \"a\\\"b\\\\c\" fn f(x : Int) -> Int { x }\n");
+}
+
+/// The fixity declarations (`infixl 6 +, -;`) of the text of a module, as
+/// `(operator, associativity, precedence)`.
+fn declared_fixities(src: &str) -> Vec<(String, fixity::Assoc, u8)> {
+    let mut out = Vec::new();
+    for line in src.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("infix") else {
+            continue;
+        };
+        let (assoc, rest) = if let Some(r) = rest.strip_prefix('l') {
+            (fixity::Assoc::Left, r)
+        } else if let Some(r) = rest.strip_prefix('r') {
+            (fixity::Assoc::Right, r)
+        } else {
+            (fixity::Assoc::None, rest)
+        };
+        let rest = rest.trim_end_matches(';').trim();
+        let (prec, names) = rest.split_once(' ').expect("a fixity declaration");
+        let prec: u8 = prec.parse().expect("a precedence");
+        for n in names.split(',') {
+            out.push((n.trim().to_string(), assoc, prec));
+        }
+    }
+    out
+}
+
+fn table(entries: &[fixity::Entry]) -> Vec<(String, fixity::Assoc, u8)> {
+    let mut v: Vec<_> = entries
+        .iter()
+        .map(|(n, a, p)| (n.to_string(), *a, *p))
+        .collect();
+    v.sort();
+    v
+}
+
+fn cirka_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for e in std::fs::read_dir(dir).expect("a library directory") {
+        let path = e.expect("a directory entry").path();
+        if path.is_dir() {
+            cirka_files(&path, out);
+        } else if path.extension().is_some_and(|x| x == "cirka") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn the_precedence_table_equals_the_libraries_declarations() {
+    let lib = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirkalang");
+    let prelude = std::fs::read_to_string(lib.join("core/Prelude.cirka")).expect("the Prelude");
+    let mut declared = declared_fixities(&prelude);
+    declared.sort();
+    assert!(
+        declared.len() > 20,
+        "the Prelude's declarations were not read"
+    );
+    assert_eq!(
+        declared,
+        table(fixity::PRELUDE),
+        "the table differs from the Prelude"
+    );
+    // The other library modules declare only what the table also holds.
+    let mut files = Vec::new();
+    cirka_files(&lib, &mut files);
+    let mut others = Vec::new();
+    for f in files.iter().filter(|f| !f.ends_with("core/Prelude.cirka")) {
+        others.extend(declared_fixities(
+            &std::fs::read_to_string(f).expect("a library file"),
+        ));
+    }
+    others.sort();
+    others.dedup();
+    assert!(!others.is_empty(), "no other declarations were read");
+    assert_eq!(
+        others,
+        table(fixity::LIBRARY),
+        "the table differs from the libraries"
+    );
 }
