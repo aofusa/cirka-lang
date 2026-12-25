@@ -18,8 +18,10 @@ the architecture given. Every arm64 slice must carry a code signature (an
 LC_CODE_SIGNATURE load command; the linker signs ad hoc): arm64 macOS kills
 unsigned code when it starts. The x86_64 slices need none.
 
-Both: DIR/rt/<triple>/ (the runtime, built only with --runtime) holds an
-archive that is not empty (`!<arch>`).
+Both: DIR/rt/<triple>/ (the runtime, built only with --runtime; Windows
+also has DIR/rt/<triple>/debug/) holds archives that are not empty
+(`!<arch>`). A `.lib` archive (Windows) must hold COFF objects for x86-64
+(machine 0x8664) and nothing for another machine.
 
 Exit status 0 when everything is as expected; else 1, with a line `FAIL`
 for each problem.
@@ -230,6 +232,73 @@ def check_macho(path, arch):
     return f"Mach-O {shape} executable: " + ", ".join(sorted(CPU_NAMES[c] for c in cpus)) + sig
 
 
+def archive_members(data):
+    """(name, payload) of each member of an `ar` archive (GNU, BSD-less
+    and COFF archives share the 60-byte member header)."""
+    members = []
+    pos = 8
+    while pos < len(data):
+        if pos + 60 > len(data):
+            raise Bad(f"truncated member header at {pos:#x}")
+        header = data[pos : pos + 60]
+        if header[58:60] != b"`\n":
+            raise Bad(f"bad member header at {pos:#x}")
+        name = header[:16].decode("ascii", "replace").rstrip()
+        try:
+            size = int(header[48:58].decode("ascii").strip())
+        except ValueError:
+            raise Bad(f"bad member size at {pos:#x}")
+        start = pos + 60
+        if size < 0 or start + size > len(data):
+            raise Bad(f"member {name!r} at {pos:#x} runs past the end")
+        members.append((name, data[start : start + size]))
+        pos = start + size + (size & 1)
+    return members
+
+
+def coff_machine(payload):
+    """The Machine of a COFF object: at 0, or at 6 for a bigobj object or a
+    short import object (they start with 0x0000 0xFFFF)."""
+    if payload[:4] == b"\0\0\xff\xff":
+        return u16(payload, 6)
+    return u16(payload, 0)
+
+
+def check_coff_archive(data):
+    """The object members of a COFF archive are all for x86-64; the
+    linker members (`/`, `//`, `/<ECSYMBOLS>/`) are skipped."""
+    machines = {}
+    for name, payload in archive_members(data):
+        if name in ("/", "//") or name.startswith("/<"):
+            continue
+        try:
+            machines[name] = coff_machine(payload)
+        except Bad:
+            raise Bad(f"member {name!r} is too short for a COFF header")
+    if not machines:
+        raise Bad("no object member")
+    wrong = {n: m for n, m in machines.items() if m != PE_MACHINE_X86_64}
+    if wrong:
+        name, machine = sorted(wrong.items())[0]
+        raise Bad(
+            f"{len(wrong)} members not for x86-64, e.g. {name!r} with machine "
+            f"{machine:#06x} (expected {PE_MACHINE_X86_64:#06x})"
+        )
+    return len(machines)
+
+
+def check_archive(path):
+    data = read(path)
+    if not data.startswith(b"!<arch>\n"):
+        raise Bad("not an archive (no `!<arch>` header)")
+    if len(data) < 100:
+        raise Bad("an empty archive")
+    if path.endswith(".lib"):
+        n = check_coff_archive(data)
+        return f"archive, {len(data)} bytes, {n} COFF members for x86-64"
+    return f"archive, {len(data)} bytes"
+
+
 def check_archives(root):
     """The runtime archives under root/rt (when there are any)."""
     results = []
@@ -243,17 +312,14 @@ def check_archives(root):
         if not os.path.isdir(d):
             results.append((d, "not a directory (expected rt/<triple>/)", None))
             continue
-        for name in sorted(os.listdir(d)):
-            path = os.path.join(d, name)
-            try:
-                data = read(path)
-                if not data.startswith(b"!<arch>\n"):
-                    raise Bad("not an archive (no `!<arch>` header)")
-                if len(data) < 100:
-                    raise Bad("an empty archive")
-                results.append((path, None, f"archive, {len(data)} bytes"))
-            except Bad as e:
-                results.append((path, str(e), None))
+        # The flavours: rt/<triple>/<lib> and rt/<triple>/<flavour>/<lib>.
+        for sub, _, names in sorted(os.walk(d)):
+            for name in sorted(names):
+                path = os.path.join(sub, name)
+                try:
+                    results.append((path, None, check_archive(path)))
+                except Bad as e:
+                    results.append((path, str(e), None))
     return results
 
 

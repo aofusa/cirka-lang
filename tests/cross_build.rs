@@ -94,7 +94,7 @@ fn dockerfiles_have_the_stages_and_pins() {
             text.contains("ENTRYPOINT"),
             "{file}: docker create needs one on scratch"
         );
-        // The runtime is built only when asked, and not yet (P2C-2 round 2).
+        // The runtime is built only when asked (`--runtime`).
         assert!(text.contains("ARG BUILD_RUNTIME=0"), "{file}");
         assert!(text.contains("-p cirka -p achc"), "{file}");
         assert!(text.contains("--locked"), "{file}");
@@ -762,19 +762,74 @@ fn the_checker_requires_a_code_signature_on_arm64_slices_only() {
     }
 }
 
+/// One member of an `ar` archive: the 60-byte header, the payload, and
+/// the padding to an even offset.
+fn ar_member(name: &str, payload: &[u8]) -> Vec<u8> {
+    let mut m = format!(
+        "{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+        0,
+        0,
+        0,
+        644,
+        payload.len()
+    )
+    .into_bytes();
+    m.extend_from_slice(payload);
+    if payload.len() % 2 == 1 {
+        m.push(b'\n');
+    }
+    m
+}
+
+/// A COFF archive as rustc writes a staticlib for Windows: the linker
+/// members `/` and `//`, then two objects (a short name and a long one)
+/// whose COFF headers name `machine`.
+fn coff_archive(machine: u16) -> Vec<u8> {
+    let mut coff = vec![0u8; 40];
+    coff[..2].copy_from_slice(&machine.to_le_bytes());
+    let mut lib = b"!<arch>\n".to_vec();
+    lib.extend(ar_member("/", &[0u8; 8]));
+    lib.extend(ar_member("//", b"cirka_rt-long-name.rcgu.o/\n"));
+    lib.extend(ar_member("a.o/", &coff));
+    lib.extend(ar_member("/0", &coff));
+    lib
+}
+
 #[test]
 fn the_checker_looks_at_the_runtime_archives_when_there_are_any() {
     let d = fresh("rt");
     let good = pe(0x8664, 3, &["KERNEL32.dll"]);
     write_all(&d, &[("cirka.exe", good.clone()), ("achc.exe", good)]);
     let rt = d.join("rt/x86_64-pc-windows-msvc");
-    std::fs::create_dir_all(&rt).unwrap();
-    let mut lib = b"!<arch>\n".to_vec();
-    lib.extend(std::iter::repeat_n(b' ', 200));
-    std::fs::write(rt.join("cirka_rt.lib"), &lib).unwrap();
+    std::fs::create_dir_all(rt.join("debug")).unwrap();
+    std::fs::write(rt.join("cirka_rt.lib"), coff_archive(0x8664)).unwrap();
+    std::fs::write(rt.join("debug/cirka_rt.lib"), coff_archive(0x8664)).unwrap();
     let (code, out) = check("windows", &d, &[]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("cirka_rt.lib"), "{out}");
+    assert!(out.contains("debug/cirka_rt.lib"), "{out}");
+    assert!(out.contains("2 COFF members for x86-64"), "{out}");
+    // An object for another machine, an archive with no object, an
+    // archive of `!<arch>` and padding only, and a cut member.
+    let mut cut = coff_archive(0x8664);
+    cut.truncate(cut.len() - 30);
+    let mut only_linker = b"!<arch>\n".to_vec();
+    only_linker.extend(ar_member("/", &[0u8; 100]));
+    let mut spaces = b"!<arch>\n".to_vec();
+    spaces.extend(std::iter::repeat_n(b' ', 200));
+    for (bad, why) in [
+        (coff_archive(0xAA64), "machine 0xaa64"),
+        (only_linker, "no object member"),
+        (spaces, "bad member header"),
+        (cut, "runs past the end"),
+    ] {
+        std::fs::write(rt.join("debug/cirka_rt.lib"), &bad).unwrap();
+        let (code, out) = check("windows", &d, &[]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(out.contains("FAIL") && out.contains(why), "{why}: {out}");
+        assert!(!out.contains("Traceback"), "{out}");
+    }
+    std::fs::remove_dir_all(rt.join("debug")).unwrap();
     std::fs::write(rt.join("cirka_rt.lib"), b"MZ").unwrap();
     let (code, out) = check("windows", &d, &[]);
     assert_eq!(code, 1, "{out}");

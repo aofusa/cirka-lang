@@ -15,8 +15,10 @@
 #                 and Windows SDK (about 1 GB) into /xwin-cache. The layer
 #                 depends on this file and the Rust channel only, so a
 #                 change of the sources does not download them again
-#   builder       builds cirka.exe and achc.exe (and, when asked, the runtime)
-#   artifact      FROM scratch: /cirka.exe /achc.exe [/rt/<triple>/cirka_rt.lib]
+#   builder       builds cirka.exe and achc.exe (and, when asked, the runtime:
+#                 BUILD_RUNTIME=1)
+#   artifact      FROM scratch: /cirka.exe /achc.exe
+#                 [/rt/<triple>/cirka_rt.lib /rt/<triple>/debug/cirka_rt.lib]
 #
 # The workspace has no external crates (only std), so there are no
 # dependencies to build before the sources, which is what the cacher stage
@@ -77,16 +79,18 @@ RUN cargo init --name stub --vcs none . \
 # ==========================================
 FROM tool-builder AS builder
 
-# The runtime library `cirka_rt.lib` (the staticlib of crates/cirka-runtime)
-# builds only after the runtime is ported to Windows (FEAT-0054, P2C-2 round
-# 2). Until then this stays 0: pass `--build-arg BUILD_RUNTIME=1`
-# (scripts/build-cross.sh windows --runtime) when the port is merged. The
-# flags of the runtime are the ones of scripts/build-runtime.sh for the
-# target; set RUNTIME_RUSTFLAGS to them (empty: the target's flags above).
-# RUSTFLAGS replaces the target's flags above (+crt-static, /ignore:4099):
-# harmless for a staticlib, which is not linked here.
+# The runtime library `cirka_rt.lib` (the staticlib of crates/cirka-runtime,
+# ported to Windows in FEAT-0054 round 2b-1), built when asked:
+# `--build-arg BUILD_RUNTIME=1` (scripts/build-cross.sh windows --runtime).
+# The release and the debug (`--features debug-rt`) flavours, as
+# scripts/build-runtime.sh --target builds them for another target: its
+# flags are `plain` (none of its own), so the target's flags above apply
+# (+crt-static: `cfg(target_feature = "crt-static")` as in the executables;
+# the no_std archive names no C runtime, ADR-283). Each flavour has its own
+# target directory, as in the script. The driver finds them at
+# $CIRKA_RUNTIME_DIR/x86_64-pc-windows-msvc/cirka_rt.lib and
+# .../debug/cirka_rt.lib (07-backend.md §4.2).
 ARG BUILD_RUNTIME=0
-ARG RUNTIME_RUSTFLAGS=""
 
 COPY --from=cacher /xwin-cache /xwin-cache
 COPY . /app
@@ -97,12 +101,17 @@ RUN cargo xwin build --release --locked --target x86_64-pc-windows-msvc -p cirka
     && mkdir -p /out \
     && cp target/x86_64-pc-windows-msvc/release/cirka.exe target/x86_64-pc-windows-msvc/release/achc.exe /out/
 
-# Disabled until the runtime builds for Windows (see the ARG above).
 RUN if [ "${BUILD_RUNTIME}" = 1 ]; then \
-        if [ -n "${RUNTIME_RUSTFLAGS}" ]; then export RUSTFLAGS="${RUNTIME_RUSTFLAGS}"; fi \
-        && cargo xwin build --release --locked --target x86_64-pc-windows-msvc -p cirka-runtime \
-        && mkdir -p /out/rt/x86_64-pc-windows-msvc \
-        && cp target/x86_64-pc-windows-msvc/release/cirka_rt.lib /out/rt/x86_64-pc-windows-msvc/; \
+        set -eux; \
+        t=x86_64-pc-windows-msvc; \
+        cargo xwin build --release --locked --target "$t" -p cirka-runtime \
+            --target-dir "target/rt-$t"; \
+        cargo xwin build --release --locked --target "$t" -p cirka-runtime --features debug-rt \
+            --target-dir "target/rt-debug-$t"; \
+        mkdir -p "/out/rt/$t/debug"; \
+        cp "target/rt-$t/$t/release/cirka_rt.lib" "/out/rt/$t/cirka_rt.lib"; \
+        cp "target/rt-debug-$t/$t/release/cirka_rt.lib" "/out/rt/$t/debug/cirka_rt.lib"; \
+        ls -l "/out/rt/$t" "/out/rt/$t/debug"; \
     fi
 
 # ==========================================

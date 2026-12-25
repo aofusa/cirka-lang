@@ -11,9 +11,11 @@
 #             cirka achc
 #   --out     where the files go (default docs/artifacts/cross/<os>/, not
 #             in git)
-#   --runtime also build the runtime library (rt/<triple>/cirka_rt.lib or
-#             libcirka_rt.a); the stage is disabled in the Dockerfiles until
-#             the runtime builds for the target (FEAT-0053/0054, P2C-2)
+#   --runtime also build the runtime library: for windows
+#             rt/x86_64-pc-windows-msvc/cirka_rt.lib and .../debug/cirka_rt.lib
+#             (release and debug, the layout CIRKA_RUNTIME_DIR takes,
+#             07-backend.md §4.2); for macos rt/<triple>/libcirka_rt.a
+#             (FEAT-0053/0054)
 #
 # `docker build --target artifact`, then `docker create`, `docker cp` and
 # `docker rm`: `--output type=local` fails on snap Docker (`lchownat:
