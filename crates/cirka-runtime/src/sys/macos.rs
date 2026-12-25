@@ -871,26 +871,55 @@ pub fn fd_closing(fd: c_int) {
     }
 }
 
+/// `SA_NOCLDSTOP` and `SA_NOCLDWAIT` (`sys/signal.h`): the flags of an
+/// action that XNU reads for `SIGCHLD` only.
+const SA_NOCLDSTOP: c_int = 0x0008;
+const SA_NOCLDWAIT: c_int = 0x0020;
+
+/// The signals that [`take_reported`] takes with `SIG_DFL` rather than
+/// `SIG_IGN`: those whose default action is to ignore them
+/// ([`DEFAULT_IGNORED`]), and SIGCONT. For them `SIG_DFL` discards the
+/// pending instances too (`sigprop` `SA_IGNORE`), and kills nothing.
+/// `SIG_IGN` on SIGCHLD would set `P_NOCLDWAIT` (`setsigvec`), and a child
+/// that ends meanwhile would be reaped by the system (`kern_exit.c`): its
+/// `waitpid` would fail with ECHILD (round 2a-5, ADR-276).
+const TAKE_WITH_DFL: u32 = DEFAULT_IGNORED | (1 << 18);
+
 /// Takes the pending instances of `sig`, which a kqueue reported as sent to
 /// the process (`EVFILT_SIGNAL`), so that they do not act once unblocked,
 /// as a read of Linux's signal descriptor takes its pending signal. XNU
 /// discards the pending instances of a signal, on every thread, when its
-/// action becomes `SIG_IGN` (`setsigvec` and `clear_procsiglist` in
-/// bsd/kern/kern_sig.c, as POSIX asks), so the action is set to `SIG_IGN`
-/// and put back at once. It never waits, and needs no `sigpending`, which
-/// shows only the calling thread's signals (BUG-0181, ADR-276). A signal
-/// sent in between is discarded and reported by the kqueue, as if it were
-/// sent before the take.
+/// action becomes one that ignores it (`setsigvec` and `clear_procsiglist`
+/// in bsd/kern/kern_sig.c, as POSIX asks), so the action is set to one and
+/// put back at once: `SIG_DFL` for the signals of [`TAKE_WITH_DFL`],
+/// `SIG_IGN` for the others, which `SIG_DFL` would let kill the process.
+/// The `SIGCHLD` flags stay as they were, so that `P_NOCLDWAIT` does not
+/// change. A signal whose action is already `SIG_IGN` has no pending
+/// instance, and is left alone. It never waits, and needs no `sigpending`,
+/// which shows only the calling thread's signals (BUG-0181, ADR-276). A
+/// signal sent in between is discarded and reported by the kqueue, as if
+/// it were sent before the take.
 ///
 /// # Safety
 /// `sig` blocked in the calling thread.
 unsafe fn take_reported(sig: c_int) {
+    if !(1..32).contains(&sig) {
+        return;
+    }
+    let handler = if TAKE_WITH_DFL & (1u32 << (sig - 1)) != 0 {
+        0
+    } else {
+        1
+    };
     let _g = ACTIONS.lock();
     // SAFETY: `old` is written by sigaction and put back as it was.
     unsafe {
-        let ign = sigaction_t::new(1, 0);
         let mut old: sigaction_t = core::mem::zeroed();
-        if super::sigaction(sig, &ign, &mut old) == 0 {
+        if super::sigaction(sig, core::ptr::null(), &mut old) != 0 || old.sa_sigaction == 1 {
+            return;
+        }
+        let tmp = sigaction_t::new(handler, old.sa_flags & (SA_NOCLDSTOP | SA_NOCLDWAIT));
+        if super::sigaction(sig, &tmp, core::ptr::null_mut()) == 0 {
             super::sigaction(sig, &old, core::ptr::null_mut());
         }
     }

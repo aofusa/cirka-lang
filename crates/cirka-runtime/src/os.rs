@@ -1142,6 +1142,81 @@ mod tests {
     /// `SIGUSR1` and `SIGUSR2` of the OS (BUG-0160).
     const USR1: i64 = sys::SIGUSR1 as i64;
     const USR2: i64 = sys::SIGUSR2 as i64;
+    /// `SIGCHLD` of the OS.
+    const CHLD: i64 = if cfg!(target_os = "macos") { 20 } else { 17 };
+
+    /// Runs `f` in a forked child, whose only thread is this one, so that
+    /// a signal sent to the process (`kill(getpid(), s)`) can stay blocked
+    /// and pending there: no thread of the test harness takes it. The child
+    /// ends with 0 when `f` returns and 1 when it panics; `alarm` ends a
+    /// child that hangs. Call it with the test lock held.
+    fn in_child(what: &str, f: impl FnOnce()) {
+        unsafe extern "C" {
+            fn fork() -> i32;
+            fn _exit(code: i32) -> !;
+            fn alarm(secs: u32) -> u32;
+            fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+        }
+        // SAFETY: the child runs only `f` and ends with _exit.
+        unsafe {
+            let pid = fork();
+            assert!(pid >= 0);
+            if pid == 0 {
+                alarm(20);
+                let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_ok();
+                _exit(if ok { 0 } else { 1 });
+            }
+            let mut status = 0;
+            assert_eq!(waitpid(pid, &mut status, 0), pid);
+            assert_eq!(status, 0, "{what}: child status {status:#x}");
+        }
+    }
+
+    /// Children watched through `SIGCHLD` on a signal descriptor, whose
+    /// reports are read while the children end: every `waitpid` gets its
+    /// child's status. On macOS the read takes the signal with `SIG_DFL`
+    /// for a moment: `SIG_IGN` on `SIGCHLD` makes XNU reap a child that
+    /// ends meanwhile, and its wait failed with ECHILD (round 2a-5 of
+    /// FEAT-0053, ADR-276).
+    #[test]
+    fn children_watched_through_sigchld_are_all_waited_for() {
+        let _g = crate::test_lock();
+        in_child("sigchld", || {
+            let chld = 1i64 << (CHLD - 1);
+            let fd = cirka_os_signalfd(chld);
+            assert!(fd >= 0);
+            let h = crate::net::cirka_fd_handle(fd);
+            for round in 0..20 {
+                let mut pids = [0i64; 8];
+                for p in &mut pids {
+                    // SAFETY: a string made here.
+                    *p = with_str(b"false", |a| unsafe { cirka_os_spawn(a, 0) });
+                    assert!(*p > 0, "spawn {}", *p);
+                }
+                let mut left = pids.len();
+                while left > 0 {
+                    // SAFETY: a live descriptor object.
+                    let got = unsafe { cirka_os_signalfd_read(h) };
+                    assert!(got == CHLD || got == -i64::from(EAGAIN), "read {got}");
+                    for p in &mut pids {
+                        if *p == 0 {
+                            continue;
+                        }
+                        let r = cirka_os_wait(*p, 1);
+                        if r == 1 {
+                            continue;
+                        }
+                        assert_eq!(r, 0, "round {round}: the wait of {} gave {r}", *p);
+                        assert_eq!(cirka_os_result(0), 1, "the status of `false`");
+                        *p = 0;
+                        left -= 1;
+                    }
+                }
+            }
+            // SAFETY: a live descriptor object, dropped here.
+            unsafe { cirka_drop(h) };
+        });
+    }
 
     /// Sends `SIGUSR2` so that the descriptor of `cirka_os_signalfd` sees
     /// it. Linux's reads the signals pending for the thread, so `raise`
