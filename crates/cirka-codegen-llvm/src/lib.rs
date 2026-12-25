@@ -12,9 +12,9 @@ pub mod target;
 #[cfg(test)]
 mod target_tests;
 
-use cirka_mir::ExternKind;
 use cirka_mir::ir::*;
 use cirka_mir::unwind::Held;
+use cirka_mir::{CModelInt, ExternKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 pub use target::Target;
@@ -514,6 +514,11 @@ impl std::fmt::Display for Unsupported {
 ///   The entry of an export catches only in that mode, so an export
 ///   whose handler may raise is covered by the same rule (outside it, a
 ///   raise ends the process in `cirka_raise_abort`, as in a callback).
+/// - C `long` where it is 32 bits (LLP64, Windows): the frontends lower
+///   `CLong` and `CULong` as 64-bit integers (and aCHC's `CWchar` as a
+///   signed 32-bit one, where Windows's `wchar_t` is 16 bits and
+///   unsigned), so every declaration that they record in
+///   `Module::c_long_uses` is refused there (BUG-0200).
 pub fn check_target(m: &Module, opts: Options, t: &'static Target) -> Vec<Unsupported> {
     let mut out = Vec::new();
     let mut unsupported = |feature: String| {
@@ -554,6 +559,15 @@ pub fn check_target(m: &Module, opts: Options, t: &'static Target) -> Vec<Unsupp
                 x.symbol,
                 t.c_abi.name()
             ));
+        }
+    }
+    if t.data_model == target::DataModel::Llp64 {
+        for u in &m.c_long_uses {
+            let (ours, c) = match u.c {
+                CModelInt::Long => (64, "C `long` or `unsigned long` (32 bits on this target)"),
+                CModelInt::WChar => (32, "C `wchar_t` (16 bits and unsigned on this target)"),
+            };
+            unsupported(format!("{}: `{}` ({ours} bits) for {c}", u.what, u.ty));
         }
     }
     if t.os != target::Os::Linux && opts.library {

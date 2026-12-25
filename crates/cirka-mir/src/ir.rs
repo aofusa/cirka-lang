@@ -557,6 +557,10 @@ pub struct Module {
     /// The functions exported to C (`Program::exports`, 08-ffi.md §10):
     /// the backend defines a C entry for each. Not part of the text form.
     pub exports: Vec<cirka_core::Export>,
+    /// The declarations whose C types use C `long` or `wchar_t`
+    /// (`Program::c_long_uses`, BUG-0200): the backend refuses them for a
+    /// target whose C `long` is 32 bits. Not part of the text form.
+    pub c_long_uses: Vec<cirka_core::CLongUse>,
 }
 
 impl Module {

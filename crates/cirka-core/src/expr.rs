@@ -695,6 +695,34 @@ pub struct Export {
     pub c_sig: CSig,
 }
 
+/// A C integer type whose size the data model of the target decides
+/// (BUG-0200). The frontends lower it with its size on LP64 (Linux,
+/// macOS).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CModelInt {
+    /// `long` and `unsigned long`: 64 bits on LP64, 32 bits on LLP64
+    /// (Windows).
+    Long,
+    /// `wchar_t`: a signed 32-bit integer on Linux and macOS, an unsigned
+    /// 16-bit one on Windows.
+    WChar,
+}
+
+/// A declaration of the program whose C types use a [`CModelInt`]: an
+/// extern, a callback, an export, or a C struct or union (BUG-0200,
+/// ADR-244). Its C types are those of LP64 (`CTy::I64` for `long`), so
+/// the backend refuses it for a target whose C `long` is 32 bits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CLongUse {
+    /// The declaration, as the subject of a message: "extern `labs`",
+    /// "export `e`", "C struct `R`".
+    pub what: String,
+    /// The frontend's type that stands for the C type (`CLong`, `CULong`,
+    /// `CWchar`).
+    pub ty: String,
+    pub c: CModelInt,
+}
+
 /// A top-level binding.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TopBind {
@@ -735,6 +763,11 @@ pub struct Program {
     /// live and keep their signatures, as those of callbacks. Set by the
     /// frontend; not part of the text form.
     pub exports: Vec<Export>,
+    /// The declarations whose C types use C `long` (or `wchar_t`), which
+    /// the frontend lowered with their LP64 sizes: the backend refuses
+    /// them for a target whose C `long` is 32 bits (08-ffi.md §7.5,
+    /// BUG-0200). Set by the frontend; not part of the text form.
+    pub c_long_uses: Vec<CLongUse>,
 }
 
 impl Program {

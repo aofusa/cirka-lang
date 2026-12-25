@@ -1,8 +1,8 @@
 //! The targets of the code generator (07-backend.md §6, ADR-242): the one
 //! table that knows a target's triple, LLVM data layout, object format,
-//! OS, architecture, C calling convention and file names. The driver
-//! (`--target`, `CIRKA_TARGET`), the code generator and the tests read it
-//! from here.
+//! OS, architecture, C calling convention, C data model and file names.
+//! The driver (`--target`, `CIRKA_TARGET`), the code generator and the
+//! tests read it from here.
 //!
 //! The data layouts are those of LLVM's
 //! `llvm/lib/TargetParser/TargetDataLayout.cpp` (`computeX86DataLayout`,
@@ -52,6 +52,20 @@ pub enum CAbi {
     DarwinAarch64,
 }
 
+/// The C data model of a target: the size of C `long` (and, with it, of
+/// `wchar_t`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataModel {
+    /// LP64 (Linux, macOS): `long` and pointers of 64 bits, `wchar_t` a
+    /// signed 32-bit integer. The frontends lower `CLong` and `CULong`
+    /// (and aCHC's `CWchar`) with these sizes.
+    Lp64,
+    /// LLP64 (Windows): `long` of 32 bits and pointers of 64, `wchar_t` an
+    /// unsigned 16-bit integer. The code generator refuses the uses of C
+    /// `long` and `wchar_t` there (`check_target`, BUG-0200).
+    Llp64,
+}
+
 impl CAbi {
     /// The name used in diagnostics.
     pub fn name(self) -> &'static str {
@@ -80,6 +94,8 @@ pub struct Target {
     pub os: Os,
     pub arch: Arch,
     pub c_abi: CAbi,
+    /// The C data model: whether C `long` is 32 bits (BUG-0200).
+    pub data_model: DataModel,
     /// The suffix of an executable (`.exe` on Windows).
     pub exe_suffix: &'static str,
     /// The suffix of an object file.
@@ -107,6 +123,7 @@ pub static TARGETS: [Target; 4] = [
         os: Os::Linux,
         arch: Arch::X86_64,
         c_abi: CAbi::SysV64,
+        data_model: DataModel::Lp64,
         exe_suffix: "",
         obj_suffix: ".o",
         staticlib: ("lib", ".a"),
@@ -120,6 +137,7 @@ pub static TARGETS: [Target; 4] = [
         os: Os::MacOs,
         arch: Arch::X86_64,
         c_abi: CAbi::SysV64,
+        data_model: DataModel::Lp64,
         exe_suffix: "",
         obj_suffix: ".o",
         staticlib: ("lib", ".a"),
@@ -133,6 +151,7 @@ pub static TARGETS: [Target; 4] = [
         os: Os::MacOs,
         arch: Arch::Aarch64,
         c_abi: CAbi::DarwinAarch64,
+        data_model: DataModel::Lp64,
         exe_suffix: "",
         obj_suffix: ".o",
         staticlib: ("lib", ".a"),
@@ -146,6 +165,7 @@ pub static TARGETS: [Target; 4] = [
         os: Os::Windows,
         arch: Arch::X86_64,
         c_abi: CAbi::Win64,
+        data_model: DataModel::Llp64,
         exe_suffix: ".exe",
         obj_suffix: ".obj",
         staticlib: ("", ".lib"),
@@ -318,6 +338,13 @@ mod tests {
                 _ => CAbi::SysV64,
             };
             assert_eq!(t.c_abi, abi, "{}", t.triple);
+            // C `long` is 32 bits on Windows only (LLP64).
+            let model = if t.os == Os::Windows {
+                DataModel::Llp64
+            } else {
+                DataModel::Lp64
+            };
+            assert_eq!(t.data_model, model, "{}", t.triple);
             assert_eq!(t.to_string(), t.triple);
             // The module's triple: the name, but on macOS the one clang
             // computes (Darwin's arch name, the deployment target).

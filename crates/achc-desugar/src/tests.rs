@@ -353,6 +353,60 @@ fn file_descriptor_primitives() {
     assert_eq!(out, "0\none\ntwo\n0\n-2\n21\n0\n-9\n");
 }
 
+/// The foreign imports whose types use `CLong`, `CULong` or `CWchar` are
+/// recorded for the backend, which refuses them where C `long` is 32 bits
+/// (BUG-0200): as a parameter, as a result, behind a `Ptr` and through a
+/// newtype of the program. `CInt` and `CLLong` are not.
+#[test]
+fn foreign_imports_that_use_c_long_are_recorded() {
+    const TYPES: &str = "module Cirka.Foreign.Types where\n\
+        newtype CInt = CInt Int\n\
+        newtype CLong = CLong Int\n\
+        newtype CULong = CULong Int\n\
+        newtype CLLong = CLLong Int\n\
+        newtype CWchar = CWchar Int\n";
+    const FOREIGN: &str = "module Cirka.Foreign where\nnewtype Ptr a = Ptr Int\n";
+    let src = "import Cirka.Foreign.Types\n\
+        import Cirka.Foreign\n\
+        newtype Fd = Fd CLong\n\
+        foreign import ccall \"labs\" c_labs :: CLong -> CLong\n\
+        foreign import ccall \"ul\" c_ul :: Int -> IO CULong\n\
+        foreign import ccall \"pl\" c_pl :: Ptr CLong -> IO ()\n\
+        foreign import ccall \"fd\" c_fd :: Fd -> IO ()\n\
+        foreign import ccall \"wc\" c_wc :: CWchar -> IO ()\n\
+        foreign import ccall \"ok\" c_ok :: CInt -> CLLong -> Ptr CInt -> IO CInt\n\
+        main = print 1\n";
+    let mods = [
+        ("Cirka.Prim", PRIM_SRC),
+        ("Prelude", PRELUDE),
+        ("Cirka.Foreign.Types", TYPES),
+        ("Cirka.Foreign", FOREIGN),
+    ];
+    let fmt =
+        |es: Vec<Diagnostic>| -> Vec<String> { es.iter().map(|d| d.message.clone()).collect() };
+    let mut sm = SourceMap::new();
+    let p = rename_source(&mut sm, src, &mods, &Options::default())
+        .unwrap_or_else(|e| panic!("{:?}", fmt(e)));
+    let t = achc_typeck::typecheck(&p).unwrap_or_else(|e| panic!("{:?}", fmt(e)));
+    let out = desugar(&t).unwrap_or_else(|e| panic!("{:?}", fmt(e)));
+    let uses: Vec<(&str, &str, c::CModelInt)> = out
+        .program
+        .c_long_uses
+        .iter()
+        .map(|u| (u.what.as_str(), u.ty.as_str(), u.c))
+        .collect();
+    for want in [
+        ("foreign import `c_labs`", "CLong", c::CModelInt::Long),
+        ("foreign import `c_ul`", "CULong", c::CModelInt::Long),
+        ("foreign import `c_pl`", "CLong", c::CModelInt::Long),
+        ("foreign import `c_fd`", "CLong", c::CModelInt::Long),
+        ("foreign import `c_wc`", "CWchar", c::CModelInt::WChar),
+    ] {
+        assert!(uses.contains(&want), "no {want:?} in {uses:?}");
+    }
+    assert_eq!(uses.len(), 5, "{uses:?}");
+}
+
 #[test]
 fn promoted_and_higher_kinded_arguments() {
     // FEAT-0142 (14-achc-advanced.md §2.8): a promoted constructor is `Any`
