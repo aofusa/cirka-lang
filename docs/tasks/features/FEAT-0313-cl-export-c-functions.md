@@ -82,3 +82,4 @@ Phase 2B の 2 番目の単位 (P2B-2) である。
   - テスト: `emit_header_names_and_clashes` に `header_symbols.cirka` (E1278)・`header_deep_chain.cirka` (E1277)・`header_deep.cirka`
     (8 段がヘッダに書ける) を足し、`fail/type/export_funptr` に結果・共用体の欄・配列の要素・入れ子の `FunPtr` を足した。ヘッダの単体テストに
     ガード (`lib.h`・`rt.h`)・名前の形・仮引数の名前を足した。`export_funptr.stderr` と `header_api.h` は CI の bless で作り直す。
+- 6 回目の独立レビュー (2026-12-25、5bfaba7f): 前回の指摘はすべて直り、新しい blocker・major はない。残りの minor 2 つと nit 3 つは BUG-0194 に起票した。
