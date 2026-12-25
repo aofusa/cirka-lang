@@ -122,7 +122,12 @@ fn liftFunction(name : String, ps : List (String, Ty), body : St -> St, st : St)
 
 -- The top-level function `name(ps) -> result` whose blocks `body` writes,
 -- followed by the functions lifted from it, or the first error.
-fn buildFunction(name : String, ps : List (String, Ty), result : Ty, body : St -> St) -> Result Diag (List Function) {
+fn buildFunction(
+  name : String,
+  ps : List (String, Ty),
+  result : Ty,
+  body : St -> St
+) -> Result Diag (List Function) {
   match body (MkSt 0 0 emptyFb Nil Nothing) {
     MkSt _ _ fb fs err => match err {
       Just d => Err d;
@@ -172,7 +177,9 @@ fn unbox(ty : String, o : Operand, st : St) -> (Operand, St) {
 }
 
 -- A new box of the type `ty` (`Int` or `Char`) for the machine integer `v`.
-fn box(ty : String, v : Operand, st : St) -> (Operand, St) { bindNew "n" (RAlloc ty (boxCtor ty) [v]) st }
+fn box(ty : String, v : Operand, st : St) -> (Operand, St) {
+  bindNew "n" (RAlloc ty (boxCtor ty) [v]) st
+}
 
 -- `()`, a static object.
 fn unitValue(st : St) -> (Operand, St) { bindNew "u" (RAlloc "Prelude.Unit" "MkUnit" Nil) st }
@@ -196,6 +203,8 @@ tests {
       Ok [f] => printFunction f;
       _ => "";
     };
-    assert (text == "fn f() -> ptr {\nentry:\n  let x%0 = lit 1\n  ret x%0\nb%1:\n  ret 0\n}\n") "blocks"
+    assert
+      (text == "fn f() -> ptr {\nentry:\n  let x%0 = lit 1\n  ret x%0\nb%1:\n  ret 0\n}\n")
+      "blocks"
   }
 }

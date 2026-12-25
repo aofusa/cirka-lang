@@ -20,7 +20,20 @@ module ToMir;
 
 import Ast;
 import Diag (Diag);
-import MatchTree (ArmBlock, CtorType, MkArmBlock, MkCtorType, NCon, NChar, NInt, NPat, NStr, NVar, NWild, compileMatch);
+import MatchTree (
+  ArmBlock,
+  CtorType,
+  MkArmBlock,
+  MkCtorType,
+  NCon,
+  NChar,
+  NInt,
+  NPat,
+  NStr,
+  NVar,
+  NWild,
+  compileMatch
+);
 import Map as M (Map, Leaf);
 import Mir;
 import MirBuild;
@@ -143,7 +156,8 @@ private fn addGlobals(gs : Map GInfo, r : Resolved) -> Map GInfo {
 
 private fn addDecl(mname : String, d : Decl, gs : Map GInfo) -> Map GInfo {
   match d {
-    DFn _ _ name _ ps res _ => M.insert (mname ++ "." ++ name) (GFn (keptCount ps) (isIOType res) (map paramErased ps)) gs;
+    DFn _ _ name _ ps res _ =>
+      M.insert (mname ++ "." ++ name) (GFn (keptCount ps) (isIOType res) (map paramErased ps)) gs;
     DData _ _ name _ cons => foldl (\acc, k => addCon mname (mname ++ "." ++ name) k acc) gs cons;
     DPrim _ _ name _ => match primInfo name {
       Just (n, io) => M.insert (mname ++ "." ++ name) (GPrim name n io) gs;
@@ -162,7 +176,8 @@ private fn addCon(mname : String, tname : String, k : Con, gs : Map GInfo) -> Ma
 
 private fn addExtern(mname : String, f : ExternFn, gs : Map GInfo) -> Map GInfo {
   match f {
-    MkExternFn _ name ps r => M.insert (mname ++ "." ++ name) (GExtern name (map xty ps) (xty (ioInner r)) (isIOType r)) gs;
+    MkExternFn _ name ps r =>
+      M.insert (mname ++ "." ++ name) (GExtern name (map xty ps) (xty (ioInner r)) (isIOType r)) gs;
   }
 }
 
@@ -238,9 +253,24 @@ private fn xty(t : Expr) -> XTy {
 -- The primitives that lowering knows (17-selfhost.md §2.1): the number of
 -- their arguments, and whether they are actions.
 private fn primInfo(p : String) -> Maybe (Int, Bool) {
-  if (memberStr p ["primNegInt", "primCharToInt", "primIntToChar", "primStrLength", "primIntToStr", "primCharToStr", "panic"]) {
+  if (memberStr p [
+    "primNegInt",
+    "primCharToInt",
+    "primIntToChar",
+    "primStrLength",
+    "primIntToStr",
+    "primCharToStr",
+    "panic"
+  ]) {
     Just (1, False)
-  } else if (memberStr p ["primAddInt", "primSubInt", "primMulInt", "primDivInt", "primModInt", "primStrConcat"]) {
+  } else if (memberStr p [
+    "primAddInt",
+    "primSubInt",
+    "primMulInt",
+    "primDivInt",
+    "primModInt",
+    "primStrConcat"
+  ]) {
     Just (2, False)
   } else if (memberStr p ["primStrEq", "primStrIndex", "==", "/=", "<", "<=", ">", ">="]) {
     Just (2, False)
@@ -294,7 +324,11 @@ private fn moreAliases(key : String) -> Maybe String {
 
 -- The functions of the modules; at the first module with errors, the first
 -- error of each of its top-level functions (17-selfhost.md §9).
-private fn lowerModules(g : Globals, rs : List Resolved, acc : List (List Function)) -> Result Problem (List Function) {
+private fn lowerModules(
+  g : Globals,
+  rs : List Resolved,
+  acc : List (List Function)
+) -> Result Problem (List Function) {
   match rs {
     Nil => Ok (flatten (reverse acc));
     MkResolved mname path _ m :: rest => match lowerDecls g mname (declsOf m) Nil Nil {
@@ -343,7 +377,8 @@ private fn lowerFn(
   let kept = keptParams ps 0;
   let locals = M.fromList (map (\p => (fst p, OVar (snd p))) (filter (\p => fst p /= "_") kept));
   let cx = MkCx g mname key locals;
-  let mirPs = append (map (\p => (snd p, TPtr)) kept) (if (io) { [(worldParam, TPtr)] } else { Nil });
+  let mirPs =
+    append (map (\p => (snd p, TPtr)) kept) (if (io) { [(worldParam, TPtr)] } else { Nil });
   let md = if (io) { MRun worldParam } else { MVal };
   buildFunction key mirPs TPtr (\st => exprTo cx md body DRet st)
 }
@@ -625,7 +660,11 @@ private fn shortView(c : Expr) -> Maybe (String, Expr, Expr) {
     (h, args) => match args {
       [a, b] => match h {
         EName _ q x => if (q == "Prelude" && isShortCircuit x) { Just (x, a, b) } else { Nothing };
-        EOpName _ q x => if (q == "Prelude" && isShortCircuit x) { Just (x, a, b) } else { Nothing };
+        EOpName _ q x => if (q == "Prelude" && isShortCircuit x) {
+          Just (x, a, b)
+        } else {
+          Nothing
+        };
         _ => Nothing;
       };
       _ => Nothing;
@@ -635,7 +674,7 @@ private fn shortView(c : Expr) -> Maybe (String, Expr, Expr) {
 
 private fn branchOn(cx : Cx, c : Expr, lt : String, le : String, st : St) -> St {
   match cmpView cx c {
-    Just (ty, op, a, b) => match exprs cx [a, b] st {
+    Just (ty, op, (a, b)) => match exprs cx [a, b] st {
       (vs, st1) => match compareAll ty op vs st1 {
         (v, st2) => match asVar v st2 {
           (x, st3) => close (TSwitch x [ArmInt 0 le, ArmDefault lt]) st3;
@@ -644,14 +683,17 @@ private fn branchOn(cx : Cx, c : Expr, lt : String, le : String, st : St) -> St 
     };
     Nothing => match expr cx MVal c st {
       (v, st1) => match asVar v st1 {
-        (x, st2) => close (TSwitch x [ArmCtor "Prelude.Bool" "False" le, ArmCtor "Prelude.Bool" "True" lt]) st2;
+        (x, st2) =>
+          close
+            (TSwitch x [ArmCtor "Prelude.Bool" "False" le, ArmCtor "Prelude.Bool" "True" lt])
+            st2;
       };
     };
   }
 }
 
 -- A comparison applied to two arguments: its type, operator and arguments.
-private fn cmpView(cx : Cx, c : Expr) -> Maybe (String, String, Expr, Expr) {
+private fn cmpView(cx : Cx, c : Expr) -> Maybe (String, String, (Expr, Expr)) {
   match spine c Nil {
     (h, args) => match args {
       [a, b] => match h {
@@ -664,14 +706,21 @@ private fn cmpView(cx : Cx, c : Expr) -> Maybe (String, String, Expr, Expr) {
   }
 }
 
-private fn cmpOf(cx : Cx, loc : Loc, q : String, x : String, a : Expr, b : Expr) -> Maybe (String, String, Expr, Expr) {
+private fn cmpOf(
+  cx : Cx,
+  loc : Loc,
+  q : String,
+  x : String,
+  a : Expr,
+  b : Expr
+) -> Maybe (String, String, (Expr, Expr)) {
   if (q /= "Prelude") {
     Nothing
   } else if (x == "strEq") {
     Just ("String", "==", a, b)
   } else if (isCmp x) {
     match cmpType cx loc {
-      Just ty => Just (ty, x, a, b);
+      Just ty => Just (ty, x, (a, b));
       Nothing => Nothing;
     }
   } else {
@@ -685,7 +734,15 @@ private fn cmpType(cx : Cx, loc : Loc) -> Maybe String {
   }
 }
 
-private fn matchTo(cx : Cx, md : Mode, loc : Loc, x : Expr, alts : List Alt, d : Dest, st : St) -> St {
+private fn matchTo(
+  cx : Cx,
+  md : Mode,
+  loc : Loc,
+  x : Expr,
+  alts : List Alt,
+  d : Dest,
+  st : St
+) -> St {
   match expr cx MVal x st {
     (v, st1) => match asVar v st1 {
       (s, st2) => match compileMatch loc s (map (\a => altPat (globalsOf cx) a) alts) st2 {
@@ -718,7 +775,11 @@ private fn armsTo(
     MkAlt _ body :: rest => match arms {
       Nil => st;
       MkArmBlock l xs ps :: more => {
-        let st1 = if (hasInt i reached) { armTo cx md l xs ps body d st } else { checkOnly (\s => armTo cx md l xs ps body d s) st };
+        let st1 = if (hasInt i reached) {
+          armTo cx md l xs ps body d st
+        } else {
+          checkOnly (\s => armTo cx md l xs ps body d s) st
+        };
         armsTo cx md rest more reached (i + 1) d st1
       };
     };
@@ -901,7 +962,15 @@ private fn headRes(cx : Cx, md : Mode, h : Expr, args : List Expr, st : St) -> (
   }
 }
 
-private fn nameRes(cx : Cx, md : Mode, loc : Loc, q : String, x : String, args : List Expr, st : St) -> (Res, St) {
+private fn nameRes(
+  cx : Cx,
+  md : Mode,
+  loc : Loc,
+  q : String,
+  x : String,
+  args : List Expr,
+  st : St
+) -> (Res, St) {
   if (q == "") {
     match cx {
       MkCx _ _ _ locals => match M.lookup x locals {
@@ -916,7 +985,14 @@ private fn nameRes(cx : Cx, md : Mode, loc : Loc, q : String, x : String, args :
   }
 }
 
-private fn globalRes(cx : Cx, md : Mode, loc : Loc, key : String, args : List Expr, st : St) -> (Res, St) {
+private fn globalRes(
+  cx : Cx,
+  md : Mode,
+  loc : Loc,
+  key : String,
+  args : List Expr,
+  st : St
+) -> (Res, St) {
   match lookupGlobal cx key {
     Nothing => (RVal (OInt 0), failAt loc ("internal error: `" ++ key ++ "` is not known") st);
     Just g => match g {
@@ -924,7 +1000,11 @@ private fn globalRes(cx : Cx, md : Mode, loc : Loc, key : String, args : List Ex
       GFn n io flags => {
         let kept = keptArgs flags args;
         match aliasOf key {
-          Just p => if (length kept == n) { globalRes cx md loc ("Prelude." ++ p) kept st } else { fnRes cx md key n io kept st };
+          Just p => if (length kept == n) {
+            globalRes cx md loc ("Prelude." ++ p) kept st
+          } else {
+            fnRes cx md key n io kept st
+          };
           Nothing => fnRes cx md key n io kept st;
         }
       };
@@ -969,7 +1049,15 @@ private fn afterN[implicit a : Type](n : Int, xs : List a) -> List a {
 
 -- A constructor: its object when it has all its fields, else a closure
 -- of its function (`M.C`).
-private fn conRes(cx : Cx, key : String, tname : String, name : String, n : Int, args : List Expr, st : St) -> (Res, St) {
+private fn conRes(
+  cx : Cx,
+  key : String,
+  tname : String,
+  name : String,
+  n : Int,
+  args : List Expr,
+  st : St
+) -> (Res, St) {
   match exprs cx args st {
     (vs, st1) => if (length vs >= n) {
       match bindNew "o" (RAlloc tname name vs) st1 {
@@ -982,7 +1070,15 @@ private fn conRes(cx : Cx, key : String, tname : String, name : String, n : Int,
 }
 
 -- A known function with `n` parameters (and the token when `io`).
-private fn fnRes(cx : Cx, md : Mode, key : String, n : Int, io : Bool, args : List Expr, st : St) -> (Res, St) {
+private fn fnRes(
+  cx : Cx,
+  md : Mode,
+  key : String,
+  n : Int,
+  io : Bool,
+  args : List Expr,
+  st : St
+) -> (Res, St) {
   match exprs cx args st {
     (vs, st1) => {
       let k = length vs;
@@ -1041,7 +1137,7 @@ private fn primRes(
           }
         }
       };
-    };
+    }
   }
 }
 
@@ -1072,7 +1168,14 @@ private fn runIfNot(io : Bool, md : Mode, r : (Res, St)) -> (Res, St) {
 
 -- A comparison (17-selfhost.md §1.4): the type checker decided the type
 -- of its arguments at this place.
-private fn cmpRes(cx : Cx, md : Mode, loc : Loc, op : String, args : List Expr, st : St) -> (Res, St) {
+private fn cmpRes(
+  cx : Cx,
+  md : Mode,
+  loc : Loc,
+  op : String,
+  args : List Expr,
+  st : St
+) -> (Res, St) {
   match cmpType cx loc {
     Nothing => (RVal (OInt 0), failAt loc "internal error: no type for this comparison" st);
     Just ty => match exprs cx args st {
@@ -1109,7 +1212,13 @@ private fn compareAll(ty : String, op : String, vs : List Operand, st : St) -> (
 }
 
 -- The comparison as a machine integer (1 or 0).
-private fn compareOps(ty : String, op : String, x : Operand, y : Operand, st : St) -> (Operand, St) {
+private fn compareOps(
+  ty : String,
+  op : String,
+  x : Operand,
+  y : Operand,
+  st : St
+) -> (Operand, St) {
   if (ty == "String") {
     strCompare op x y st
   } else {
@@ -1165,7 +1274,9 @@ private fn asRes(r : (Operand, St)) -> (Res, St) {
 }
 
 -- `let _ = extern f(os)`, then `()`.
-private fn sideEffect(f : String, os : List Operand, st : St) -> (Res, St) { asRes (unitValue (emit (ILet "_" (RExtern f os)) st)) }
+private fn sideEffect(f : String, os : List Operand, st : St) -> (Res, St) {
+  asRes (unitValue (emit (ILet "_" (RExtern f os)) st))
+}
 
 private fn prim1(p : String, a : Operand, st : St) -> (Res, St) {
   match p {
@@ -1206,7 +1317,11 @@ private fn prim1More(p : String, a : Operand, st : St) -> (Res, St) {
 private fn prim1Int(p : String, a : Operand, st : St) -> (Res, St) {
   match unbox "Int" a st {
     (u, st1) => match p {
-      "printInt" => sideEffect "cirka_write_char" [OInt 10] (emit (ILet "_" (RExtern "cirka_write_i64" [u])) st1);
+      "printInt" =>
+        sideEffect
+          "cirka_write_char"
+          [OInt 10]
+          (emit (ILet "_" (RExtern "cirka_write_i64" [u])) st1);
       "getArg" => asRes (bindNew "s" (RExtern "cirka_arg" [u]) st1);
       _ => sideEffect "cirka_exit" [u] st1;
     };
@@ -1262,7 +1377,7 @@ private fn unboxAll(vs : List Operand, acc : List Operand, st : St) -> (List Ope
   }
 }
 
-private fn primN(p : String, vs : List Operand, st : St) -> (Res, St) {
+private fn primN(_p : String, vs : List Operand, st : St) -> (Res, St) {
   match vs {
     [s, i, j] => match unboxAll [i, j] Nil st {
       (us, st1) => (RCallOf "cirka$bytes_slice" (s :: us), st1);
@@ -1314,7 +1429,13 @@ private fn externRes(
 
 -- The call of the runtime function `name`: `Int` and `Char` arguments
 -- are taken out of their boxes, an integer result is boxed.
-private fn externInline(name : String, xs : List XTy, r : XTy, vs : List Operand, st : St) -> (Res, St) {
+private fn externInline(
+  name : String,
+  xs : List XTy,
+  r : XTy,
+  vs : List Operand,
+  st : St
+) -> (Res, St) {
   match externArgs xs vs Nil st {
     (os, st1) => match r {
       XUnit => sideEffect name os st1;
@@ -1333,7 +1454,12 @@ private fn boxName(t : XTy) -> String {
   }
 }
 
-private fn externArgs(xs : List XTy, vs : List Operand, acc : List Operand, st : St) -> (List Operand, St) {
+private fn externArgs(
+  xs : List XTy,
+  vs : List Operand,
+  acc : List Operand,
+  st : St
+) -> (List Operand, St) {
   match xs {
     Nil => (reverse acc, st);
     t :: rest => match vs {
@@ -1355,7 +1481,13 @@ private fn externArgs(xs : List XTy, vs : List Operand, acc : List Operand, st :
 -- variables. A lambda whose body is an action takes the token too, so
 -- that its body runs directly. `\` with no binders and a `do` body is the
 -- value of a `do` block.
-private fn lambdaValue(cx : Cx, loc : Loc, bs : List Binder, body : Expr, st : St) -> (Operand, St) {
+private fn lambdaValue(
+  cx : Cx,
+  _loc : Loc,
+  bs : List Binder,
+  body : Expr,
+  st : St
+) -> (Operand, St) {
   match cx {
     MkCx g m top locals => {
       let names = map binderName bs;
@@ -1366,7 +1498,11 @@ private fn lambdaValue(cx : Cx, loc : Loc, bs : List Binder, body : Expr, st : S
           (ps, st2) => match freshName "world" st2 {
             (w, st3) => {
               let name = top ++ "$l" ++ showInt k;
-              let inner = foldl (\c, p => withLocal (fst p) (OVar (snd p)) c) (MkCx g m top Leaf) (zipStr (append fv names) ps);
+              let inner =
+                foldl
+                  (\c, p => withLocal (fst p) (OVar (snd p)) c)
+                  (MkCx g m top Leaf)
+                  (zipStr (append fv names) ps);
               let mirPs = map (\p => (p, TPtr)) (if (io) { append ps [w] } else { ps });
               let md = if (io) { MRun w } else { MVal };
               let st4 = liftFunction name mirPs (\s => exprTo inner md body DRet s) st3;
@@ -1433,8 +1569,16 @@ private fn ioGlobal(cx : Cx, key : String, args : List Expr) -> Bool {
 -- after `acc`.
 private fn freeIn(e : Expr, bound : List String, acc : List String) -> List String {
   match e {
-    EName _ q x => if (q == "" && not (memberStr x bound) && not (memberStr x acc)) { x :: acc } else { acc };
-    EOpName _ q x => if (q == "" && not (memberStr x bound) && not (memberStr x acc)) { x :: acc } else { acc };
+    EName _ q x => if (q == "" && not (memberStr x bound) && not (memberStr x acc)) {
+      x :: acc
+    } else {
+      acc
+    };
+    EOpName _ q x => if (q == "" && not (memberStr x bound) && not (memberStr x acc)) {
+      x :: acc
+    } else {
+      acc
+    };
     EApp f a => freeIn a bound (freeIn f bound acc);
     ELam _ bs body => freeIn body (append (map binderName bs) bound) acc;
     ETuple _ xs => freeAll xs bound acc;
@@ -1464,7 +1608,12 @@ private fn freeAlt(alt : Alt, bound : List String, acc : List String) -> List St
   }
 }
 
-private fn freeLets(lets : List LetBind, body : Expr, bound : List String, acc : List String) -> List String {
+private fn freeLets(
+  lets : List LetBind,
+  body : Expr,
+  bound : List String,
+  acc : List String
+) -> List String {
   match lets {
     Nil => freeIn body bound acc;
     MkLet _ x _ v :: rest => freeLets rest body (x :: bound) (freeIn v bound acc);
@@ -1540,7 +1689,8 @@ private fn wrapperOf(key : String, g : GInfo) -> List Function {
     } else {
       oneFunction key (wrapperParams n io) (\ps, st => primBody p n io ps st)
     };
-    GExtern name xs r io => oneFunction key (wrapperParams (length xs) io) (\ps, st => externBody name xs r ps st);
+    GExtern name xs r io =>
+      oneFunction key (wrapperParams (length xs) io) (\ps, st => externBody name xs r ps st);
     GFn _ _ _ => Nil;
   }
 }
@@ -1557,13 +1707,23 @@ private fn primBody(p : String, n : Int, io : Bool, ps : List (String, Ty), st :
   }
 }
 
-private fn externBody(name : String, xs : List XTy, r : XTy, ps : List (String, Ty), st : St) -> St {
+private fn externBody(
+  name : String,
+  xs : List XTy,
+  r : XTy,
+  ps : List (String, Ty),
+  st : St
+) -> St {
   match externInline name xs r (firstN (length xs) (paramOps ps)) st {
     (x, st1) => giveRes DRet x st1;
   }
 }
 
-private fn oneFunction(key : String, ps : List (String, Ty), body : List (String, Ty) -> St -> St) -> List Function {
+private fn oneFunction(
+  key : String,
+  ps : List (String, Ty),
+  body : List (String, Ty) -> St -> St
+) -> List Function {
   match buildFunction key ps TPtr (body ps) {
     Ok fs => fs;
     Err _ => Nil;
@@ -1572,7 +1732,11 @@ private fn oneFunction(key : String, ps : List (String, Ty), body : List (String
 
 -- The comparisons as functions of two values, for each operator and type.
 private fn cmpFunctions() -> List Function {
-  concatMap (\ty => concatMap (\op => cmpWrapper op ty) ["==", "/=", "<", "<=", ">", ">="]) ["Int", "Char", "String"]
+  concatMap (\ty => concatMap (\op => cmpWrapper op ty) ["==", "/=", "<", "<=", ">", ">="]) [
+    "Int",
+    "Char",
+    "String"
+  ]
 }
 
 private fn cmpWrapper(op : String, ty : String) -> List Function {
@@ -1665,7 +1829,9 @@ private fn typesOf(ts : Map CtorType, rs : List Resolved, fs : List Function) ->
   filter (\t => M.member (typeDefName t) used) (append builtin datas)
 }
 
-private fn boxType(name : String, ctor : String) -> TypeDef { MkTypeDef name [MkCtor ctor 0 [MkField "v" TI64]] }
+private fn boxType(name : String, ctor : String) -> TypeDef {
+  MkTypeDef name [MkCtor ctor 0 [MkField "v" TI64]]
+}
 
 private fn tupleDef(n : Int) -> TypeDef { typeDef (tupleType n) }
 
@@ -1678,7 +1844,9 @@ private fn typeDef(ct : CtorType) -> TypeDef {
 private fn ctorDefs(ctors : List (String, Int), tag : Int) -> List Ctor {
   match ctors {
     Nil => Nil;
-    (name, n) :: rest => MkCtor name tag (map (\k => MkField ("f" ++ showInt k) TPtr) (range 0 (n - 1))) :: ctorDefs rest (tag + 1);
+    (name, n) :: rest =>
+      MkCtor name tag (map (\k => MkField ("f" ++ showInt k) TPtr) (range 0 (n - 1)))
+        :: ctorDefs rest (tag + 1);
   }
 }
 

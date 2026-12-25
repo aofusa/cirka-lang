@@ -1,0 +1,57 @@
+type Int { I = 0 { v: i64 } }
+type Prelude.Unit { MkUnit = 0 {} }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn Main.add(x: ptr @owned, y: ptr @owned) -> ptr {
+entry:
+  let v%0 = proj x Int.I.v
+  let v%1 = proj y Int.I.v
+  let x%2 = prim add(v%0, v%1)
+  let n%3 = alloc Int.I(x%2)
+  ret n%3
+}
+
+fn Main.apply2(f: ptr @owned, x: ptr @owned) -> ptr {
+entry:
+  let a%0 = apply f(x)
+  let a%1 = apply f(a%0)
+  ret a%1
+}
+
+fn Main.main(world%: ptr @owned) -> ptr {
+entry:
+  let n%0 = alloc Int.I(10)
+  let n%1 = alloc Int.I(1)
+  let c%2 = mkclosure Main.add(n%1)
+  let n%3 = alloc Int.I(5)
+  let r%4 = call Main.apply2(c%2, n%3)
+  let v%5 = proj r%4 Int.I.v
+  let _ = extern cirka_write_i64(v%5)
+  let _ = extern cirka_write_char(10)
+  let u%6 = alloc Prelude.Unit.MkUnit()
+  let c%14 = mkclosure Main.main$l1(n%0)
+  let n%15 = alloc Int.I(2)
+  let r%16 = call Main.apply2(c%14, n%15)
+  let v%17 = proj r%16 Int.I.v
+  let _ = extern cirka_write_i64(v%17)
+  let _ = extern cirka_write_char(10)
+  let u%18 = alloc Prelude.Unit.MkUnit()
+  ret u%18
+}
+
+fn Main.main$l1(k%7: ptr @owned, x%8: ptr @owned) -> ptr {
+entry:
+  let v%10 = proj x%8 Int.I.v
+  let v%11 = proj k%7 Int.I.v
+  let x%12 = prim mul(v%10, v%11)
+  let n%13 = alloc Int.I(x%12)
+  ret n%13
+}
+
+fn main() -> i64 {
+entry:
+  let world% = alloc Prelude.Unit.MkUnit()
+  let r% = call Main.main(world%)
+  ret 0
+}

@@ -728,9 +728,7 @@ private fn ctorSplits(
 ) -> List (String, String) {
   if (k >= n) {
     reverse acc
-  } else if (byteAt path k
-    == 46
-    && isJust (ctorIn tys (substr path 0 k) (substr path (k + 1) n))) {
+  } else if (byteAt path k == 46 && isJust (ctorIn tys (substr path 0 k) (substr path (k + 1) n))) {
     ctorSplits tys path n (k + 1) ((substr path 0 k, substr path (k + 1) n) :: acc)
   } else {
     ctorSplits tys path n (k + 1) acc

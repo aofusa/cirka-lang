@@ -1,0 +1,37 @@
+type Int { I = 0 { v: i64 } }
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn first(a: ptr @owned, b: ptr @owned) -> ptr {
+entry:
+  drop b
+  ret a
+}
+
+fn show(x: ptr @owned) -> i64 {
+entry:
+  let v = proj x Int.I.v
+  drop x
+  let _ = extern cirka_write_i64(v)
+  let _ = extern cirka_write_char(10)
+  ret 0
+}
+
+fn keep(k: ptr @owned, a: ptr @owned, b: ptr @owned) -> i64 {
+entry:
+  let v = proj k Int.I.v
+  drop k
+  let _ = extern cirka_write_i64(v)
+  let _ = extern cirka_write_char(32)
+  let r = call first(a, b)
+  tailcall show(r)
+}
+
+fn main() -> i64 {
+entry:
+  let k = alloc Int.I(1)
+  let a = alloc Int.I(2)
+  let b = alloc Int.I(3)
+  let n = call keep(k, a, b)
+  ret n
+}

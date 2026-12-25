@@ -145,9 +145,15 @@ private fn compileRows(
 
 private fn notCovered(mx : Mx, missing : String, st : St) -> St {
   match mx {
-    MkMx loc _ => close (TPanic "non-exhaustive match") (
-      failAt loc ("this `match` does not cover every value\n  note: no pattern matches `" ++ missing ++ "`") st
-    );
+    MkMx loc _ =>
+      close
+        (TPanic "non-exhaustive match")
+        (failAt
+          loc
+          ("this `match` does not cover every value\n  note: no pattern matches `"
+            ++ missing
+            ++ "`")
+          st);
   }
 }
 
@@ -279,7 +285,11 @@ private fn pickAt[implicit a : Type](j : Int, xs : List a) -> List a { pickFrom 
 private fn pickFrom[implicit a : Type](j : Int, xs : List a, before : List a) -> List a {
   match xs {
     Nil => reverse before;
-    x :: rest => if (j == 0) { x :: append (reverse before) rest } else { pickFrom (j - 1) rest (x :: before) };
+    x :: rest => if (j == 0) {
+      x :: append (reverse before) rest
+    } else {
+      pickFrom (j - 1) rest (x :: before)
+    };
   }
 }
 
@@ -319,7 +329,11 @@ private fn armAt(arms : List ArmBlock, i : Int) -> Maybe ArmBlock {
 }
 
 -- The variables of `ps` bound to their columns, before `binds`.
-private fn bindCols(ps : List NPat, cols : List String, binds : List (String, String)) -> List (String, String) {
+private fn bindCols(
+  ps : List NPat,
+  cols : List String,
+  binds : List (String, String)
+) -> List (String, String) {
   match ps {
     Nil => binds;
     p :: rest => match cols {
@@ -439,13 +453,31 @@ private fn conSwitch(
   let explicit = if (all) { ctors } else { present };
   match labelsN (length explicit) Nil st {
     (ls, st1) => if (all) {
-      conArms mx tname c rest rows frames (zipLabels explicit ls) acc (close (TSwitch c (ctorArms tname explicit ls)) st1)
+      conArms
+        mx
+        tname
+        c
+        rest
+        rows
+        frames
+        (zipLabels explicit ls)
+        acc
+        (close (TSwitch c (ctorArms tname explicit ls)) st1)
     } else {
       match freshName "other" st1 {
         (ld, st2) => {
           let arms = append (ctorArms tname explicit ls) [ArmDefault ld];
           let other = FFixed (absentCtor tname ctors rows);
-          match conArms mx tname c rest rows frames (zipLabels explicit ls) acc (close (TSwitch c arms) st2) {
+          match conArms
+            mx
+            tname
+            c
+            rest
+            rows
+            frames
+            (zipLabels explicit ls)
+            acc
+            (close (TSwitch c arms) st2) {
             (acc1, st3) => compileRows mx rest defaults (other :: frames) acc1 (open ld Nil st3);
           }
         };
@@ -526,7 +558,14 @@ private fn conBranch(
 ) -> (List Int, St) {
   match k {
     (name, arity) => match projFields tname name c 0 arity Nil st {
-      (fs, st1) => compileRows mx (append fs rest) (specialize name arity c rows) (FCon tname name arity :: frames) acc st1;
+      (fs, st1) =>
+        compileRows
+          mx
+          (append fs rest)
+          (specialize name arity c rows)
+          (FCon tname name arity :: frames)
+          acc
+          st1;
     };
   }
 }
@@ -566,7 +605,8 @@ private fn specialize(name : String, arity : Int, c : String, rows : List Row) -
       } else {
         specialize name arity c more
       };
-      NVar x :: qs => MkRow (append (wilds arity) qs) ((x, c) :: binds) i :: specialize name arity c more;
+      NVar x :: qs =>
+        MkRow (append (wilds arity) qs) ((x, c) :: binds) i :: specialize name arity c more;
       NWild :: qs => MkRow (append (wilds arity) qs) binds i :: specialize name arity c more;
       _ => specialize name arity c more;
     };
@@ -597,7 +637,14 @@ private fn intColumn(
           (ld, st4) => {
             let st5 = close (TSwitch x (append (intArms lits ls) [ArmDefault ld])) st4;
             match litArms mx ty c rest rows frames lits ls acc st5 {
-              (acc1, st6) => compileRows mx rest (defaultRows c rows) (FFixed XWild :: frames) acc1 (open ld Nil st6);
+              (acc1, st6) =>
+                compileRows
+                  mx
+                  rest
+                  (defaultRows c rows)
+                  (FFixed XWild :: frames)
+                  acc1
+                  (open ld Nil st6);
             }
           };
         };
@@ -643,7 +690,13 @@ private fn litArms(
     Nil => (acc, st);
     k :: more => match ls {
       Nil => (acc, st);
-      l :: others => match compileRows mx rest (intRows k c rows) (FFixed (intLit ty k) :: frames) acc (open l Nil st) {
+      l :: others => match compileRows
+        mx
+        rest
+        (intRows k c rows)
+        (FFixed (intLit ty k) :: frames)
+        acc
+        (open l Nil st) {
         (acc1, st1) => litArms mx ty c rest rows frames more others acc1 st1;
       };
     };
@@ -651,15 +704,25 @@ private fn litArms(
 }
 
 -- The literal `k` of the type `ty` (`Int` or `Char`) as written.
-private fn intLit(ty : String, k : Int) -> Ex { if (ty == "Char") { XLit ("'" ++ showChar (chr k) ++ "'") } else { XLit (showInt k) } }
+private fn intLit(ty : String, k : Int) -> Ex {
+  if (ty == "Char") { XLit ("'" ++ showChar (chr k) ++ "'") } else { XLit (showInt k) }
+}
 
 -- The rows that can match the integer `k`, without the column.
 private fn intRows(k : Int, c : String, rows : List Row) -> List Row {
   match rows {
     Nil => Nil;
     MkRow ps binds i :: more => match ps {
-      NInt j :: qs => if (j == k) { MkRow qs binds i :: intRows k c more } else { intRows k c more };
-      NChar j :: qs => if (j == k) { MkRow qs binds i :: intRows k c more } else { intRows k c more };
+      NInt j :: qs => if (j == k) {
+        MkRow qs binds i :: intRows k c more
+      } else {
+        intRows k c more
+      };
+      NChar j :: qs => if (j == k) {
+        MkRow qs binds i :: intRows k c more
+      } else {
+        intRows k c more
+      };
       NVar x :: qs => MkRow qs ((x, c) :: binds) i :: intRows k c more;
       NWild :: qs => MkRow qs binds i :: intRows k c more;
       _ => intRows k c more;
@@ -687,8 +750,15 @@ private fn strColumn(
           (lm, st3) => match freshName "not" st3 {
             (ln, st4) => {
               let st5 = close (TSwitch x [ArmInt 0 ln, ArmDefault lm]) st4;
-              match compileRows mx rest (strRows s c rows) (FFixed (XLit (strLit s)) :: frames) acc (open lm Nil st5) {
-                (acc1, st6) => strColumn mx c rest (withoutStr s rows) more frames acc1 (open ln Nil st6);
+              match compileRows
+                mx
+                rest
+                (strRows s c rows)
+                (FFixed (XLit (strLit s)) :: frames)
+                acc
+                (open lm Nil st5) {
+                (acc1, st6) =>
+                  strColumn mx c rest (withoutStr s rows) more frames acc1 (open ln Nil st6);
               }
             };
           };
@@ -716,7 +786,11 @@ private fn strRows(s : String, c : String, rows : List Row) -> List Row {
   match rows {
     Nil => Nil;
     MkRow ps binds i :: more => match ps {
-      NStr t :: qs => if (t == s) { MkRow qs binds i :: strRows s c more } else { strRows s c more };
+      NStr t :: qs => if (t == s) {
+        MkRow qs binds i :: strRows s c more
+      } else {
+        strRows s c more
+      };
       NVar x :: qs => MkRow qs ((x, c) :: binds) i :: strRows s c more;
       NWild :: qs => MkRow qs binds i :: strRows s c more;
       _ => strRows s c more;

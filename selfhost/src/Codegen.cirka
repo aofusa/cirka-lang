@@ -1628,20 +1628,16 @@ tests {
 
   -- `main` making a closure over `f`.
   fn closureMain() -> Function {
-    MkFunction
-      "main"
-      Nil
-      TI64
-      [MkBlock "entry" Nil [ILet "c" (RMkClosure "f" Nil), IDrop "c"] (TRet (OInt 0))]
+    MkFunction "main" Nil TI64 [
+      MkBlock "entry" Nil [ILet "c" (RMkClosure "f" Nil), IDrop "c"] (TRet (OInt 0))
+    ]
   }
 
   -- `f` of `n` pointer parameters.
   fn ptrFn(n : Int) -> Function {
-    MkFunction
-      "f"
-      (map (\i => ("a" ++ showInt i, TPtr)) (range 1 n))
-      TPtr
-      [MkBlock "entry" Nil Nil (TRet (OVar "a1"))]
+    MkFunction "f" (map (\i => ("a" ++ showInt i, TPtr)) (range 1 n)) TPtr [
+      MkBlock "entry" Nil Nil (TRet (OVar "a1"))
+    ]
   }
 
   -- A type with a constructor of 256 pointer fields.

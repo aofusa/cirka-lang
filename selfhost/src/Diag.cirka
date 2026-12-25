@@ -46,6 +46,9 @@ fn insert(d : Diag, ds : List Diag) -> List Diag {
 
 tests {
   test "an internal error is told apart by its message" {
-    assert (isInternal (MkDiag 0 1 1 "internal error: x") && not (isInternal (MkDiag 0 1 1 "type mismatch"))) "internal"
+    assert
+      (isInternal (MkDiag 0 1 1 "internal error: x")
+        && not (isInternal (MkDiag 0 1 1 "type mismatch")))
+      "internal"
   }
 }

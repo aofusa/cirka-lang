@@ -323,7 +323,14 @@ private fn afterPerceus(
 }
 
 -- `emit-mir` prints the module; the others generate the LLVM IR.
-private fn lowered(erased fs : Cap FileSystem, erased p : Cap Process, cmd : String, path : String, m : Module, o : Opts) -> IO Int {
+private fn lowered(
+  erased fs : Cap FileSystem,
+  erased p : Cap Process,
+  cmd : String,
+  path : String,
+  m : Module,
+  o : Opts
+) -> IO Int {
   if (cmd == "emit-mir") {
     output fs (printModule m) o
   } else {
@@ -346,9 +353,18 @@ private fn output(erased fs : Cap FileSystem, text : String, o : Opts) -> IO Int
 -- A diagnostic at the function `f` of the MIR text: at its name on the
 -- line that starts with `fn f(` (as `MirRead` places the errors of a
 -- function), or at the start of the text.
-private fn functionDiag(src : String, f : String, msg : String) -> Diag { findHead src ("fn " ++ mirName f ++ "(") (strLength src) 0 1 msg }
+private fn functionDiag(src : String, f : String, msg : String) -> Diag {
+  findHead src ("fn " ++ mirName f ++ "(") (strLength src) 0 1 msg
+}
 
-private fn findHead(src : String, head : String, n : Int, k : Int, line : Int, msg : String) -> Diag {
+private fn findHead(
+  src : String,
+  head : String,
+  n : Int,
+  k : Int,
+  line : Int,
+  msg : String
+) -> Diag {
   if (k >= n) {
     MkDiag 0 1 1 msg
   } else if (startsAt src head n k) {
