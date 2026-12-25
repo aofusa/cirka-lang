@@ -11,7 +11,7 @@ Rust のコンパイラ `cirka` を **Stage 0** と呼ぶ。Stage 0 が `selfhos
 セルフホストは Stage 0 を置き換えない。v2 の部分集合だけを受け付け、検証 (依存型・洗練型・全域性) はしない。
 目的は、言語とライブラリと共通基盤 (ランタイム・MIR の形式) を、大きな実用のプログラムで試すことである。
 
-設計判断は [00-overview.md](00-overview.md) の ADR-293〜ADR-299、ADR-313・ADR-314 と ADR-323〜ADR-326。
+設計判断は [00-overview.md](00-overview.md) の ADR-293〜ADR-299、ADR-313・ADR-314、ADR-323〜ADR-326 と ADR-329〜ADR-332。
 
 ## 1. 受け付ける言語 (ADR-293)
 
@@ -245,8 +245,9 @@ edition = "0.1.0"
 | `resolve.cirka` | `Resolve.cirka` | モジュールの読み込み・名前解決・演算子の結合・Prelude の名前との重なりの検査 | 750 (作った: 約 1,280 (テスト約 70 を含む)) | 0314 |
 | `typecheck.cirka` | `Types.cirka`・`Typecheck.cirka` | 型の項と単一化・型検査 | 350 + 1000 (作った: 約 340 (テスト約 70 を含む) + 約 1,260) | 0315 |
 | `lower.cirka` | `ToMir.cirka` | 型付きの木から MIR へ (パターンの照合の翻訳と網羅の検査・クロージャ変換) | 900 | 0316 |
-| (同) | `Mir.cirka`・`Perceus.cirka`・`MirCheck.cirka` | MIR とその出力・dup/drop・検証器 | 300 + 450 + 250 | 0316 |
-| `codegen.cirka` | `Codegen.cirka`・`Link.cirka` | LLVM IR のテキスト・clang の呼び出し | 1100 + 100 | 0317 |
+| (同) | `Perceus.cirka`・`MirCheck.cirka` | dup/drop・検証器 | 450 + 250 | 0316 |
+| — | `Mir.cirka`・`MirRead.cirka` | MIR とその出力 (§5)・テストの入力のための MIR のテキストの読み込み (ADR-329) | 300 + 600 (作った: 約 380 + 約 990 (どちらもテストを含む)) | 0317 |
+| `codegen.cirka` | `Codegen.cirka`・`Link.cirka`・`Build.cirka` | LLVM IR のテキスト・clang の呼び出し・`emit-ll`/`build`/`run` | 1100 + 100 (作った: 約 1,100 + 約 70 + 約 250) | 0317 |
 | — | `selfhost/lib/**` | セルフホストのライブラリ (§2) と `Prelude.names` | 500 | 0314〜0317 |
 
 合計で約 8,500 行。各チケット (約 100 ターン) の分は、0314 が約 3,500 行 (2 単位に分ける: 設計と字句、構文と名前解決)、
@@ -302,14 +303,14 @@ Stage 0 と同じコマンドでリンクする (07-backend.md §4):
 
 ```sh
 CLANG -O2 --target=x86_64-unknown-linux-gnu -Wno-override-module OUT.ll \
-  RUNTIME_DIR/<debug|release>/libcirka_rt.a -lm -lpthread -Wl,--gc-sections -o OUT
+  RUNTIME_LIB -lm -lpthread -Wl,--gc-sections -o OUT
 ```
 
 - 道具の場所はコマンドラインで渡す。テストの仕組みは環境を空にし、CI の clang は `clang-23` なので、環境変数には頼らない。
   - `--clang PATH`: clang のコマンド (既定 `clang`)。
-  - `--runtime-dir DIR`: ランタイムを置いたディレクトリ。デバッグのランタイム (リークの検査) は `DIR/debug/libcirka_rt.a`、リリースのランタイムは
-    `DIR/release/libcirka_rt.a`。`--runtime=debug|release` (既定 `release`) で選ぶ。`build`・`run` には必須で、ないときは使い方の誤り。
-- テストの仕組みは、引数の中の `${CLANG}` と `${RUNTIME_DIR}` を、CI の clang と、`debug/`・`release/` を持つランタイムのディレクトリに置き換える。
+  - `--runtime-dir DIR`: ランタイムを置いたディレクトリ。テストの仕組みの `${RUNTIME_DIR}` (`CIRKA_RUNTIME_DIR`) と同じ形で、リリースのランタイムは
+    `DIR/libcirka_rt.a`、デバッグのランタイム (リークの検査) は `DIR/debug/libcirka_rt.a` (`RUNTIME_LIB`。ADR-332)。`--runtime=debug|release` (既定 `release`) で選ぶ。`build`・`run` には必須で、ないときは使い方の誤り。
+- テストの仕組みは、引数の中の `${CLANG}` と `${RUNTIME_DIR}` を、CI の clang と、上の形のランタイムのディレクトリに置き換える。
 - `build -o OUT` は `OUT.ll` を書いてから `OUT` にリンクする。`--build-dir DIR` (既にあるディレクトリ) を渡すと、中間の `.ll` をそこに置く。
   ディレクトリは作らないので、ライブラリにディレクトリを作る関数はいらない。
 
@@ -328,6 +329,22 @@ CLANG -O2 --target=x86_64-unknown-linux-gnu -Wno-override-module OUT.ll \
   - 比較の演算子を使う所ごとの型 (`Int`・`Char`・`String`)。キーは `モジュール:行:列` (演算子の名前の位置。`comparisonAt`)。
   - 構築子ごとのデータ型・タグ (宣言の順の番号、0 から)・フィールドの数。キーは修飾した名前 (`Prelude.Just`。`constructorOf`)。
   - `erased` の仮引数を持つ関数ごとの、仮引数が消えるかどうかの列 (`erasedParams`)。適用の頭がその関数なら、その位置の引数を捨てる。
+- **MIR の形** (`Mir.cirka`、ADR-330)。値の表現は `ptr` と `i64` の 2 つだけ。`i64` は箱の中身と、`prim` とランタイムの関数の引数・結果である。
+  - 箱の `Int`・`Char` は、`i64` のフィールド 1 つの構築子を持つ型として宣言する (`type Int { I = 0 { v: i64 } }`)。算術は
+    `proj` で中身を出し、`prim` で計算し、`alloc` で新しい箱に入れる。だから同じ MIR を `cirka-mir` がそのまま動かせる。
+  - `prim` は `add` `sub` `mul` `div` `rem` `neg` `and` `or` `xor` `shl` `shr` `eq` `ne` `lt` `le` `gt` `ge` (`i64`) と、文字列の
+    `bytes_new` `bytes_len` `bytes_get` `bytes_set` だけ。文字列の連結などは、Stage 0 の支援の関数と同じく MIR の関数で書く (`extern cirka_bytes_copy` など)。
+  - 仮引数の `ptr` はすべて所有 (`@owned`)。結果は 1 つ。入口は `fn main() -> i64` で、結果が終了コードになる (`cirka-mir interp` と同じ)。
+  - `mkclosure f(…)` の `f` は、仮引数と結果がすべて `ptr` で、捕捉の後に 1〜8 個の引数が残る関数。
+  - 外すもの: `global`・`mkthunk`・`force`・`drop_reuse`・`reuse`・`set`・`catch`・`raise`・`unreachable`・組の結果・`cold`・
+    `i32`/`i8`/`f64`・浮動小数のリテラル・`extern` の C の型の指定 (`as c(…)`)。
+- **MIR の読み込み** (`MirRead.cirka`、ADR-329)。テストの入力のためだけにあり、コンパイラ自身の道は使わない。`--mir FILE` で
+  `emit-ll`・`build`・`run` に手で書いた MIR を渡し、降ろす段 (FEAT-0316) の前に LLVM IR の生成を試せる。同じファイルを
+  `cirka-mir check`・`interp` に通して、MIR と期待する出力が正しいことを別に確かめる (`tests/selfhost.rs`)。
+  - 部分集合の外の形は「… is not supported by the selfhost compiler」の位置付きの誤りにし、最初の誤りで止まる。
+  - 構築子の名前 (`Type.Ctor`) は、その前に宣言した型から分け方を探す (型は関数より前に書く。出力の順と同じ)。
+  - 読んだ後に、関数ごとに変数・ブロック・関数・`extern` の定義と引数の数を確かめる (位置は関数の名前)。
+  - 文字列の `\xHH` は `\x7f` まで (セルフホストの文字列は任意のバイトを 1 つずつは作れない)。UTF-8 のバイトはそのまま書く。
 - `emit-mir` は MIR を **06-ir.md §2.1 のテキストの形式** で出す。Perceus の前 (`dup`/`drop` なし) と後 (`--perceus`) を選べる。
 
 Rust の `cirka-mir` (`check`・`interp`・`build --perceus`) は、このテキストをそのまま読める。テストではこれを **独立した判定役** に使う:
@@ -361,13 +378,31 @@ Rust の `cirka-mir` (`check`・`interp`・`build --perceus`) は、このテキ
 - プリミティブ (`prim` の宣言) と `extern "cirka"` の関数は、Stage 0 と同じ MIR の命令とランタイムの関数に降ろす。
 - clang は §4.3 のコマンドで呼ぶ (`Std.Process.run`)。
 
+`Codegen.cirka` で決めたこと (ADR-331):
+
+- **名前。** MIR の関数 `f` は `@"f.<f>"` (ランタイムの `main` や `cirka_*` と重ならない)、変数は `%"v.<x>"`、ブロックは `"b.<l>"`。
+  名前の `"`・`\`・32〜126 の外のバイトは LLVM の `\HH` にする。クロージャの入口は `@"k.<捕捉の数>.<f>"`、フィールドのない構築子の静的な
+  オブジェクトは `@"c.<型>:<構築子>"`、文字列は `@"s.<番号>"` (モジュールの中で現れた順)。
+- **ブロックの引数** は、関数の入口の `alloca` の場所に `jump` が書き、ブロックの頭で読む (`phi` を作らない)。clang の `-O2` がレジスタにする。
+  入口は生成する `entry` のブロックで、MIR の最初のブロックへ飛ぶ。
+- **オブジェクト。** 確保は `cirka_alloc` の後にヘッダを `i64` 1 つで書く。フィールドはポインタを先に並べる (05-runtime.md §1)。
+  フィールドのない構築子と文字列は RC 0 の静的な定数 (BYTES は長さ・バイト列)。`dup`/`drop` は `cirka_dup`・`cirka_drop` を呼ぶ。
+- **検査。** `div`・`rem` の 0 は `divide by zero`、`bytes_get`・`bytes_set` の範囲の外は `index out of bounds` で止まる (`cirka_panic`)。
+  最小の `Int` を -1 で割ると折り返す。`panic "msg"` は `cirka_panic` (終了コード 1、`<プログラム>: msg`)。
+- **クロージャ。** FUN はヘッダの `tag` に残りの引数の数、語 0 に入口、続けて捕捉した値。入口 `(closure, 引数…)` は捕捉した値を `dup` し、
+  クロージャを `drop` して `f` を `musttail` で呼ぶ。`apply` は 4 個ずつ `cirka_apply_1`〜`4` で行う。各 `cirka_apply_N` は、
+  FUN の引数の数が合えば入口を呼び、少なければ呼んだ結果に残りを適用し、多ければ `cirka_mk_pap` で PAP を作る。
+  PAP は、足りない数が `N` なら持つ引数を取り出して (一意ならメモリだけ解放、共有なら `dup` して `drop`) 関数の入口を直接呼び、
+  `N` より多ければ新しい PAP を作り、少なければ飽和させた結果に残りを適用する。だから `cirka_apply_5`〜`8` はいらない (引数は合わせて 8 個まで)。
+- **入口。** `i64 @cirka_main()` は `main` の結果を返す。`@cirka_caf_roots` (空)・`@cirka_caf_count` (0)・`@cirka_call_1` を定義する。
+
 ## 8. 決定性と診断 (ADR-299)
 
 ### 8.1 決定性
 
 出力 (トークン・AST・MIR・LLVM IR) は入力だけで決まる。
 
-- 名前は、モジュールの名前と元の名前から作る (`Lexer.lexFrom` → `@"Lexer.lexFrom"`)。局所の関数 (ラムダを持ち上げたもの) は、
+- 名前は、モジュールの名前と元の名前から作る (`Lexer.lexFrom` → `@"f.Lexer.lexFrom"`、§7)。局所の関数 (ラムダを持ち上げたもの) は、
   含む関数の名前と、その関数の中で現れた順の番号 (`Lexer.lexFrom$l3`)。文字列のリテラルは、モジュールの中で現れた順の番号。
 - モジュールは import を深さ優先でたどった順 (import の書かれた順) に、宣言は書かれた順に処理する。
 - 表は、キーの順に並ぶ平衡木 (`Map`) だけを使う。アドレス・時刻・乱数は出力に出さない。
@@ -386,10 +421,10 @@ Rust の `cirka-mir` (`check`・`interp`・`build --perceus`) は、このテキ
 
 ```
 cirkas check    [--types] --lib DIR FILE|DIR...    (型検査。--types は型の出力)
-cirkas build    [--lib DIR] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] -o OUT FILE|DIR
-cirkas run      [--lib DIR] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] FILE|DIR [-- ARGS…]
+cirkas build    [--lib DIR] [--mir] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] -o OUT FILE|DIR
+cirkas run      [--lib DIR] [--mir] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] FILE|DIR [-- ARGS…]
 cirkas emit-mir [--lib DIR] [--perceus] [-o OUT] FILE|DIR
-cirkas emit-ll  [--lib DIR] [-o OUT] FILE|DIR
+cirkas emit-ll  [--lib DIR] [--mir] [-o OUT] FILE|DIR
 cirkas lex      [--check] FILE…         (トークンの出力。--check は誤りだけ)
 cirkas parse    [--check] FILE…         (AST の出力)
 cirkas resolve  [--check] --lib DIR FILE|DIR...   (名前解決の結果の出力。--check は誤りだけ)
@@ -405,6 +440,9 @@ cirkas resolve  [--check] --lib DIR FILE|DIR...   (名前解決の結果の出�
   `module M` の行、関数ごとに `名前 : 型` の行 (多相なら `[a, b] 型`、演算子は `(+)`)、その下にその関数の局所の `let` ごとに
   `  let x : 型` の行 (現れた順) を出す (ADR-326)。`do` の `x <- e` とラムダの束縛子は出さない。
 - `run` は `--build-dir` (既定は今のディレクトリ) に実行ファイル `<名前>` と `<名前>.ll` を作って動かし、その終了コードで終わる。
+  `<名前>` は入力のファイルの名前から拡張子を除いたもの。シグナルで終われば 128 + シグナルの番号。
+- `--mir` を付けると、入力は 1 つの MIR のテキストのファイル (§5、ADR-329)。降ろす段 (FEAT-0316) ができるまでは `emit-ll`・`build`・`run` は
+  `--mir` だけを受け付け、ソースの入力は「まだ作っていない段」(終了コード 2) にする。`emit-ll` は `-o` がなければ標準出力に書く。
 
 ## 10. テストとブートストラップ (ADR-299)
 
