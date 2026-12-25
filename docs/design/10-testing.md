@@ -299,6 +299,7 @@ bench/binary-trees/
 - フロントエンドのプロファイル (FEAT-0309): `tests/bench.rs` の `frontend_profile` (`#[ignore]`) が、テストと同じプロファイルの `cirka run --interp` (`cirka-std`) と
   `achc run --interp` (`achc-small`) を callgrind にかけ (Z3 の子プロセスは追わない)、`callgrind_annotate` の自分のコストと呼び出し先を含むコストの上位 25 関数を出す。
   valgrind か `callgrind_annotate` がなければ、そう出して成功する。実行: `cargo test --release --test bench -- --ignored --nocapture frontend_profile`。
+- 基準のコミットとの速度の比較は GitHub の CI で行う (`ci-bench`、§6.4)。`bench/<name>/args.small` (callgrind 用の小さい引数)・`args.wall` (時間の測定用の中くらいの引数) は、そのためのファイルで、`bench/run.sh` は読まない。
 - v0.0.4 以降は、証明付きコードと証明なしコードの性能が同じであること (消去の確認) も計測する。
 
 ## 6. CI スクリプト (`scripts/ci.sh`)
@@ -361,6 +362,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
   - 1 つの実行で同時に動くジョブはレーンあたり 3 つまで (`clippy` と `build` で 2 つ、テストの表で 3 つ) なので、2 つのレーンで 6 つに収まる。
   - push の前に、ローカルで `cargo fmt --all` を実行し、その差分をコミットに含める (コンパイルは要らない。CI の書式の失敗を前もって防ぐ)。
   - 失敗することを確かめるための実行は、先頭コミットの件名に `expect red` と書き、失敗の集計から分ける。
+- **制御行の一覧**: `ci-mode`・`ci-shards`・`ci-filter`・`ci-parallel` (このあと)、`ci-cross` (§6.3)、`ci-bench` (§6.4)。
 - **モード**: push するブランチの先頭コミットのメッセージで選ぶ (空のコミットを積む)。`ci-mode: bless` は `CIRKA_BLESS=1`・`ACHC_BLESS=1` でテストを動かし、各ジョブの `git diff --binary` を成果物 `patch-<ジョブ>` に出す (期待出力はこのパッチを当てて更新する。`lint` は `cargo fmt --check` の代わりに `cargo fmt` で整形し、そのパッチが整形の差分になる。`runtime` は動かさない)。`ci-shards: a,b` は指定したジョブだけ、`ci-filter: <引数>` は統合テストのジョブの `cargo test` の引数 (ジョブ自身のテストの選択の代わり。1 つの失敗の再実行用) を指す。`ci-filter` に `--nocapture` は書かない (テストのジョブが自分で付け、libtest は 2 回目を拒む。計画が取り除いて記録する)。何も書かなければ全ジョブを動かす。詳細はワークフローの先頭に書く。
 - **件数と成果物**: `scripts/test-counts.py` がログからテストバイナリごとの passed / failed / ignored (分割したバイナリは足し合わせる) とハーネスの `skipped` の行の数を正規化して出す。CI は各ジョブの件数を `$GITHUB_STEP_SUMMARY` に書き、ログと件数を成果物として 7 日間残す。ローカルのログ (`CIRKA_TEST_NOCAPTURE=1 scripts/ci.sh`) に同じスクリプトを使い、CI の `report` ジョブの出力 (成果物 `totals`) と `diff` すれば、一致を確かめられる。
 - **レーン**: 並行する作業はそれぞれのブランチ `ci/lane-<名前>` (`ci/lane-s`・`ci/lane-d` など) に push する。`concurrency` は ref ごとなので、push が取り消すのは同じブランチの古い実行だけで、別のレーンの実行は取り消さない。このリポジトリの GitHub の枠は全体で同時に 6 ジョブなので、レーンのブランチのテストのジョブは同時に 3 つ (2 つのレーンが並んで動く)、ほかの `ci/**` ブランチ (`ci/run` など) は 6 つにする (`ci-parallel: <1-6>` で変えられる。3 つのレーンを並べるときは 2)。
@@ -446,6 +448,54 @@ ci-shards: misc              # テストを減らして、全体を小さく保�
 - **ローカル**: `scripts/build-cross.sh <windows|macos>` を Docker のあるホストで動かし (開発コンテナの中ではない)、`scripts/check-cross-artifacts.py` で検査する。出力は `docs/artifacts/cross/<os>/` (git 管理外)。ビルドの後に消すのは、このスクリプトが付けたタグのイメージだけである。
 - **テスト**: `tests/cross_build.rs` (`misc`)。Dockerfile の構成と固定、スクリプトの動き (偽の `docker` で、呼び出しの並びと後始末を確かめる)、`plan` の出力 (`ci-cross` あり・なし・`ci-shards: none`)、検査スクリプト (テストの中で作った PE と Mach-O のファイル) を、Docker なしで確かめる。Docker のビルドそのものは、このジョブが確かめる。
 - 実行ファイルを動かすスモークテスト (`cirka --version`・`check`・`run --interp`) は、遠隔ホスト (`scripts/remote.sh`、§7) で行う。CI・リリース条件には含めない。
+
+### 6.4 速度の比較のジョブ (`ci-bench`、FEAT-1046、ADR-287)
+
+ランタイムや生成コードを変える作業 (P2B/P2C のように、`evloop.rs`・`net.rs`・`poller.rs`・`sys/` を変える) は、**Linux のネイティブ `-O2` の性能が基準のコミットから落ちないこと** を受け入れ条件にする。
+§6.2 の IR のゲートは、実行ファイルの IR が同じことは示すが、ランタイムの速さは示さない。ローカルの Docker での計測は、許可があるときだけなので、GitHub の CI の中で動かす。ランナーは揺れるので、揺れに強い方法にする。
+
+```
+ci-bench: 7e5b8180... (40 桁の小文字の 16 進数。基準のコミットの完全な SHA)
+ci-shards: none              # 比較だけを動かす (任意)
+```
+
+- **制御行**: `ci-bench: <sha>` の値は 40 桁の `[0-9a-f]` だけで、`plan` が確かめる (ブランチ名・短い SHA・大文字は拒む。値は `git fetch` とスクリプトに渡るため、あとで別のコミットを指すものは使わない)。
+  `none` と空は要求なし。`ci-mode: bless` とは並べない。
+  - `ci-shards` がなければ、lint (`fmt`、次に `clippy`) と `bench` だけが動く。テストのジョブもビルドも動かない。
+  - `ci-shards: a,b` があれば、テストのジョブが `bench` と並ぶ。テストの並列は 1 つ減る (`ci-parallel` があればその値)。レーンの合計は 3 つに収まる。
+  - `ci-cross` とは並べない (`plan` が断る): `bench` は `fmt` のあと、クロスのジョブは `plan` のあとに始まり、どちらも `clippy`・ビルドと並ぶので、レーンの 3 つを超える。別の実行で求める。
+  - `ci-shards: none` は `ci-bench` だけを動かす (lint もテストも動かない)。
+  - 制御行がなければ、実行は変わらない。
+- **ジョブ `bench`** (`fmt` のあと、`clippy`・`build` と並ぶ): テストのイメージを読み込み、基準のコミットだけを `git fetch --no-tags --depth=1 origin <sha>` で取り (GitHub 上で到達できる SHA)、
+  `scripts/ci-docker.sh run scripts/bench-compare.sh <sha>` を動かす。キャッシュは cargo のレジストリだけ (テストのジョブの `target/` はデバッグビルドで、リリースのビルドは使えない)。
+  上限は 80 分、成果物 `bench-compare` (`report.md`・`report.json`・ログ) を 7 日間残し、`report.md` はジョブの要約にも書く。
+- **`scripts/bench-compare.sh <sha>`** (イメージの中。ローカルでもコンテナ内で動かせる):
+  1. 基準のコミットの木を `git archive` で `_build/bench-base` に取り出す。
+  2. 2 つの木をリリースでビルドする (`cirka`・`achc`、リリースのランタイム。フラグは各木の `scripts/build-runtime.sh` の `pie=` の行)。**木ごとに別の `target/` を使う。** 1 つの `CARGO_TARGET_DIR` を共有すると、片方のビルドを黙って使い回す。
+  3. `bench/` の CirkaLang (`main.cirka`・`direct.cirka`) と aCHC (`own.chs`・`plain.hs`。`-- achc: skip` は除く) を、各木のコンパイラとランタイムで `-O2` で作る。ソースは各木のもの、引数は **この木の** `bench/<name>/args` で両方に同じ。
+     作れない木があればその行は「build-failed」、基準の木にないプログラムは「no-base」。手書き MIR (`bench/*/mir*`) と `bench/ffi` (C のドライバが要る。`bench/ffi/run.sh` がある) は測らない。
+  4. 2 つの実行ファイルを 1 回ずつ動かし、終了コードと標準出力を比べる。違えば「mismatch」とし、時間は測らない。
+  5. **時間**: hyperfine を、2 つの実行ファイルを 1 つの呼び出しに入れて、`--warmup 2`・`--min-runs 10`・`--max-runs 20` で動かす。**順を逆にしてもう 1 回** (基準・この木、この木・基準)。
+     最初の実行が 2 秒を超えるプログラムは `args.wall` (なければ `args.small`) の引数で測る (binary-trees の深さ 21 は 19 秒かかる)。
+  6. **命令数**: `valgrind --tool=callgrind` を実行ファイルごとに 1 回。引数は `args.small` (あれば。ネイティブで 0.2 秒ほど、1〜3 億命令)。`CIRKA_ALLOC=system` で動かす
+     (既定のアロケータの 64 GiB の予約は valgrind の下で失敗する。§5)。2 つの実行ファイルは名前の長さが同じディレクトリ (`bin/base`・`bin/head`) に置き、パスや環境が数を動かさないようにする。
+     1 回が 240 秒を超えたら「timeout」とし、失敗にはしない。
+  7. **HTTP サーバ** (`bench/http-server`): 各木の `server.cirka` を 16 接続・10 万要求の同じ負荷 (`load.rs`) で 6 ラウンド、順を交互にして測る。奇数ラウンドが 1 つ目の、偶数ラウンドが 2 つ目の組。時間は 1 要求あたりの秒 (要求/s の逆数) で扱う。
+  8. `scripts/bench-compare-report.py` が `report.md`・`report.json` とプログラムごとの 1 行をログに出す。
+- **結果の読み方** (表の比は すべて この木 / 基準。1 より大きいと遅い):
+  - 「base」「head」は 2 回の組を合わせた中央値、「ratio」はその比、「spread」は 2 回の組それぞれの比の最小と最大。命令数は「Ir」の列。
+  - **`wall slow`**: 比が 1.05 を超え、**2 回の組の比も両方** 1.05 を超える。順を逆にしても同じ向きなので、ランナーの揺れではなく差がある。
+  - **`wall noisy`**: 合わせた比は 1.05 を超えるが、片方の組は超えない (組の間で食い違う)。差とは見なさない。表に出すだけで、要約の「flagged」には入れない。
+  - **`Ir slow`**: 命令数の比が 1.01 を超える。命令数は混んだランナーでも変わらないので、時間が揺れても決め手になる。
+  - 判定の順は、(1) `Ir` が同じ (比 1.000 前後) なら、時間の `slow` は配置の揺らぎ (§5、FEAT-0085) を先に疑い、IR のゲート (§6.2) の結果と並べる。(2) `Ir` が増えていれば、時間の差と関係なく実際の退行。(3) どちらも出なければ退行なし。
+  - 比が 1 付近のプログラムの多い表で、幾何平均 (要約の行) が 1.00 前後なら、全体の退行はない。
+  - 印の付いた行は **失敗にならない。** ジョブが落ちるのは、ビルドの失敗 (どちらかの木、どちらかのプログラム)・出力か終了コードの違い・ツールの異常 (hyperfine・callgrind の失敗) だけ。
+    時間と命令数の予算 (`CIRKA_BENCH_WALL_BUDGET` 1500 秒・`CIRKA_BENCH_CG_BUDGET` 900 秒) を使い切ったら、残りのプログラムは「skipped」と表に出す (ビルドは止めない)。
+- **時間の目安** (4 コアのランナー): 2 つのリリースビルドで 15〜25 分、プログラムのビルドで 3〜6 分、時間の測定で 8〜12 分、callgrind で 5〜8 分、HTTP サーバで 1 分。合わせて約 45 分と見積もった (上限は 80 分)。初回の実行 (51770233712) の `bench` のジョブは 10 分だった (FEAT-1046 のメモ)。
+- **限界**: GitHub のランナーは共有で、時間の比は数 % 揺れる (§5 の配置の揺らぎは ±8%)。この比較は「5% を超える退行を見つける」ためのもので、小さい差を示すものではない。命令数は、同じバイナリ構成の間でしか比べられない。
+  ネットワーク (HTTP サーバ) は、ループバックで 1 台のランナーの中で動く。`bench/ffi`・手書き MIR・`bench/*/check` の小さい引数は測らない。aCHC のビルドの `ACHC_COMMIT` (版の表示) は、基準の木が `git archive` の取り出しなので、現在の HEAD の名前になる (動作には関係しない)。
+- **ローカル**: `docker compose run --rm dev scripts/bench-compare.sh <sha>` (許可があるときだけ)。`CIRKA_BENCH_NAMES="n-body binary-trees"` で題材を絞り、`CIRKA_BENCH_REUSE=1` で前のビルドを使い回せる。
+- **テスト**: `tests/cross_build.rs` (`misc`): `plan` の出力 (制御行あり・なし・ほかの制御行との組み合わせ・SHA の検査)、ワークフローのゲート、スクリプトの拒否と木の分離、`args.small`・`args.wall` の大きさ、報告のスクリプトの判定 (固定の入力で `slow`・`noisy`・失敗)。ビルドと測定そのものは、このジョブが確かめる。
 
 ## 7. 遠隔環境での GUI 検証 (任意)
 
