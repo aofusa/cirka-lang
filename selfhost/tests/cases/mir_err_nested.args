@@ -1,0 +1,4 @@
+emit-mir
+--lib
+${PROJECT}/lib
+${PROJECT}/tests/inputs/mir/err_nested.cirka
