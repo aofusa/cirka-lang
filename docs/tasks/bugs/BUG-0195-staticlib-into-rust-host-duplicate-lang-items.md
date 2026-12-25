@@ -33,11 +33,33 @@ C のホストと同じく、Rust のホストも静的なアーカイブをリ�
 
 ## 修正
 
-- [ ] 回帰テストを追加 (`rust_to_cirka` を静的なアーカイブでもリンクする)
-- [ ] 修正
+- [x] 回帰テストを追加 (`rust_to_cirka` を静的なアーカイブでもリンクする)
+- [x] 修正
 
 ## メモ
 
 - 案: アーカイブを作るときに、Cirka のオブジェクトとランタイムを 1 つの再配置可能なオブジェクトにまとめ (`ld -r`)、
   C の API と書き出した関数のほかの大域の記号を局所にする (`llvm-objcopy --keep-global-symbols`)。ランタイムの Rust の記号と
   compiler-builtins の数学関数 (BUG-0154) も外から見えなくなる。リンクの道具 (lld・llvm-objcopy) が要るかを確かめること。
+
+- 2026-12-25 に修正した (ADR-289)。CI での確認は主セッションが行い、確認後に `done` にする。
+  - `--emit=staticlib` のアーカイブは、モジュールとランタイムを 1 つの再配置可能なオブジェクトにまとめ、大域の定義を
+    `cirka_rt_init`・`cirka_rt_shutdown` と書き出した関数だけにして、そのオブジェクト 1 つ (`lib<stem>.o`) を持つ。
+  - 道具は新しい設定 `CIRKA_OBJCOPY` (`llvm-objcopy`、`.env.sample`) と、既存の `CIRKA_CLANG`・`CIRKA_NM`・`CIRKA_AR`。
+  - 段 (`native::link_staticlib`): (1) ランタイムのアーカイブの写しで、弱い大域の定義のうち `_` で始まらないもの (`floor`・`fma` ...、BUG-0154) を
+    `llvm-objcopy --localize-symbols` で局所にする。(2) `clang -nostdlib -r -Wl,--force-group-allocation -Wl,--undefined=<C API>` で
+    モジュールの `.o` と写しを 1 つにする。(3) `llvm-objcopy --keep-global-symbols=<C API と書き出した関数> --remove-section=.llvm_addrsig` で、
+    ほかの大域の定義を局所にする。(4) `llvm-ar qs` で新しいアーカイブにする。各段の誤りは段の番号と名前を言う。
+  - `obj`・`cdylib`・実行ファイルは変えていない。
+  - テスト: `tests/driver.rs` の `staticlib_keeps_only_the_api_and_the_exports_global` (release・debug のランタイムで、大域の定義が C の API と書き出した関数だけ、
+    `floor` は未定義、`__dso_handle`・`__cxa_thread_atexit_impl` も未定義、メンバは 1 つの ELF、`SHT_GROUP` なし)、
+    `exports_are_called_from_a_c_host`・`library_host_threads_run_exports` の大域の記号の確認、C のホストのリンクと実行 (`library_outputs_link_into_a_c_host` の
+    staticlib は、ランタイムの内部の関数を直接呼ぶ確認を `obj` に限り、`library_host_threads_run_exports` が書き出した関数でスレッドのブロックと確保を確かめる)、
+    `tests/ffi_examples.rs` の `rust_to_cirka` (静的なアーカイブと共有ライブラリの 2 つのプログラムが同じ出力。共有ライブラリを消してから静的なプログラムを動かす)、
+    `native.rs` の `staticlib_is_one_object_with_the_api_global` (3 つの道具の引数)。
+  - CI で最初に確かめること: (a) clang の `-r` のリンカ (GNU ld か lld) が `--force-group-allocation` と `--undefined` を受けること、
+    (b) `llvm-objcopy` がアーカイブを書き換え、`--keep-global-symbols` が弱い定義も局所にすること、
+    (c) `.init_array`・TLS・`.eh_frame` の入った 1 つのオブジェクトを C と Rust のホストがリンクして動かせること、
+    (d) `rust_to_cirka` の `cargo build` (`-lm`・`-lpthread` の順序)。
+  - 残る限界: 弱い定義で `_` で始まらず libm・libc にもない名前 (compiler-builtins の f16・f128 の関数など) を、ランタイムの別のメンバが参照すると、
+    未定義のまま残ってホストのリンクが失敗する。出たら、局所にする名前を libm の名前に絞る。
