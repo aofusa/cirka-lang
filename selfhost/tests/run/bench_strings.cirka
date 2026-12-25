@@ -1,0 +1,27 @@
+-- A string-building benchmark in the subset: the numbers 1 to n with their
+-- squares, joined into one string, built again for each of 10 rounds.
+-- bootstrap/measure.sh times it with a larger n.
+import Data.String as S;
+import Std.Env (args);
+
+fn entry(i : Int) -> String { showInt i ++ ":" ++ showInt (i * i) }
+
+fn joined(n : Int) -> String { S.intercalate "," (map entry (range 1 n)) }
+
+fn lengths(r : Int, n : Int, acc : Int) -> Int {
+  if (r == 0) { acc } else { lengths (r - 1) n (acc + strLength (joined n)) }
+}
+
+fn firstArg(xs : List String, dflt : Int) -> Int {
+  match xs {
+    Nil => dflt;
+    x :: _ => parseInt x;
+  }
+}
+
+fn main() -> IO () do {
+  xs <- args;
+  let n = firstArg xs 20;
+  putStrLn (joined 5);
+  printInt (lengths 10 n 0)
+}
