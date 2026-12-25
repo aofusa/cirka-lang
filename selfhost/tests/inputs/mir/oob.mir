@@ -1,0 +1,15 @@
+// `bytes_get` out of bounds stops with "index out of bounds" and exit
+// code 1, as in Stage 0.
+extern fn cirka_write_i64(i64) -> void
+extern fn cirka_write_char(i64) -> void
+
+fn main() -> i64 {
+entry:
+  let s = lit "abc"
+  let b = prim bytes_get(s, 2)
+  let _ = extern cirka_write_i64(b)
+  let _ = extern cirka_write_char(10)
+  let c = prim bytes_get(s, 3)
+  let _ = extern cirka_write_i64(c)
+  ret 0
+}

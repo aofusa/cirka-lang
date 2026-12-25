@@ -125,21 +125,33 @@ private fn number(s : String, n : Int, i : Int) -> Result String (Tk, Int) {
   let neg = byteAt s i == 45;
   let first = if (neg) { i + 1 } else { i };
   match digits s n first 0 {
-    (v, j) => if (isFloatAt s n j) {
+    (v, j) => if (j < 0) {
+      Err "integer literal out of range"
+    } else if (isFloatAt s n j) {
       Err "floating-point numbers are not supported by the selfhost compiler"
     } else if (neg) {
-      Ok (KInt (0 - v), j)
-    } else {
       Ok (KInt v, j)
+    } else if (v < 0 - 9223372036854775807) {
+      Err "integer literal out of range"
+    } else {
+      Ok (KInt (0 - v), j)
     };
   }
 }
 
--- The value of the digits from `k` (`_` is skipped), and where they end.
+-- The negated value of the digits from `k` (`_` is skipped), and where
+-- they end; the end is -1 when the value is below the smallest `Int`.
+-- Negated, so that the smallest `Int` (`-9223372036854775808`) can be
+-- read, as `cirka-mir` reads it.
 private fn digits(s : String, n : Int, k : Int, acc : Int) -> (Int, Int) {
   let b = byteOr s n k;
   if (isDigit b) {
-    digits s n (k + 1) (acc * 10 + b - 48)
+    let lim = 0 - 922337203685477580;
+    if (acc < lim || (acc == lim && b - 48 > 8)) {
+      (0, 0 - 1)
+    } else {
+      digits s n (k + 1) (acc * 10 - (b - 48))
+    }
   } else if (b == 95) {
     digits s n (k + 1) acc
   } else {
@@ -385,21 +397,24 @@ private fn pArgs(ts : List MTok) -> P (List Operand) { commaList "(" ")" pOperan
 -- ---- declarations ----
 
 -- What has been read: the types, externs and functions (with the token of
--- each function's name), each last first.
-data RAcc { MkRAcc (List TypeDef) (List Extern) (List (Function, MTok)); }
+-- each function's name), each last first, and the constructors of the
+-- types by `ctorKey`.
+data RAcc { MkRAcc (List TypeDef) (List Extern) (List (Function, MTok)) (Map Ctor); }
 
 private fn pModule(ts : List MTok, acc : RAcc) -> P RAcc {
   match acc {
-    MkRAcc tys es fs => match ts {
+    MkRAcc tys es fs cm => match ts {
       MkMTok KEnd _ _ _ :: _ => POk acc ts;
       MkMTok (KName "type") _ _ _ :: rest =>
-        bindP (pTypeDef tys rest) (\t, ts1 => pModule ts1 (MkRAcc (t :: tys) es fs));
+        bindP
+          (pTypeDef tys rest)
+          (\t, ts1 => pModule ts1 (MkRAcc (t :: tys) es fs (addTypeDef cm t)));
       MkMTok (KName "extern") _ _ _ :: rest =>
-        bindP (pExtern rest) (\e, ts1 => pModule ts1 (MkRAcc tys (e :: es) fs));
+        bindP (pExtern rest) (\e, ts1 => pModule ts1 (MkRAcc tys (e :: es) fs cm));
       MkMTok (KName "fn") _ _ _ :: rest =>
         bindP
-          (pFunction tys rest)
-          (\f, ts1 => pModule ts1 (MkRAcc tys es ((f, firstTok rest) :: fs)));
+          (pFunction cm rest)
+          (\f, ts1 => pModule ts1 (MkRAcc tys es ((f, firstTok rest) :: fs) cm));
       MkMTok (KName w) _ _ _ :: _ => if (memberStr w ["global", "cstruct", "cunion", "cold"]) {
         unsupported ("`" ++ w ++ "`") ts
       } else {
@@ -488,7 +503,7 @@ private fn externEnd(e : Extern, ts : List MTok) -> P Extern {
 }
 
 -- `fn f(x: ptr @owned, n: i64) -> ptr { blocks }`, after `fn`.
-private fn pFunction(tys : List TypeDef, ts : List MTok) -> P Function {
+private fn pFunction(tys : Map Ctor, ts : List MTok) -> P Function {
   bindP
     (pName ts)
     (\f, ts1 =>
@@ -498,7 +513,7 @@ private fn pFunction(tys : List TypeDef, ts : List MTok) -> P Function {
 }
 
 private fn pFunctionRest(
-  tys : List TypeDef,
+  tys : Map Ctor,
   f : String,
   ps : List (String, Ty),
   ts : List MTok
@@ -532,7 +547,7 @@ private fn pOwn(x : String, t : Ty, ts : List MTok) -> P (String, Ty) {
 
 -- ---- blocks ----
 
-private fn pBlocks(tys : List TypeDef, ts : List MTok, acc : List Block) -> P (List Block) {
+private fn pBlocks(tys : Map Ctor, ts : List MTok, acc : List Block) -> P (List Block) {
   if (isSym "}" ts) {
     match acc {
       Nil => failAt ts "a function needs at least one block";
@@ -543,7 +558,7 @@ private fn pBlocks(tys : List TypeDef, ts : List MTok, acc : List Block) -> P (L
   }
 }
 
-private fn pBlock(tys : List TypeDef, ts : List MTok) -> P Block {
+private fn pBlock(tys : Map Ctor, ts : List MTok) -> P Block {
   bindP
     (pName ts)
     (\l, ts1 =>
@@ -563,7 +578,7 @@ private fn pBlockParam(ts : List MTok) -> P (String, Ty) {
 }
 
 private fn pInstrs(
-  tys : List TypeDef,
+  tys : Map Ctor,
   l : String,
   ps : List (String, Ty),
   ts : List MTok,
@@ -582,7 +597,7 @@ private fn pInstrs(
 }
 
 -- `let x = rhs`, after `let`.
-private fn pLet(tys : List TypeDef, ts : List MTok) -> P Instr {
+private fn pLet(tys : Map Ctor, ts : List MTok) -> P Instr {
   if (isSym "(" ts) {
     unsupported "a `let` of several results" ts
   } else {
@@ -594,14 +609,14 @@ private fn pLet(tys : List TypeDef, ts : List MTok) -> P Instr {
   }
 }
 
-private fn pRhs(tys : List TypeDef, ts : List MTok) -> P Rhs {
+private fn pRhs(tys : Map Ctor, ts : List MTok) -> P Rhs {
   match ts {
     MkMTok (KName k) _ _ _ :: rest => rhsOf tys k ts rest;
     _ => expected "an instruction" ts;
   }
 }
 
-private fn rhsOf(tys : List TypeDef, k : String, ts : List MTok, rest : List MTok) -> P Rhs {
+private fn rhsOf(tys : Map Ctor, k : String, ts : List MTok, rest : List MTok) -> P Rhs {
   match k {
     "lit" => bindP (pOperand rest) (\o, ts1 => POk (RLit o) ts1);
     "prim" => bindP (pName rest) (\p, ts1 => bindP (pArgs ts1) (\os, ts2 => primRhs p os rest ts2));
@@ -649,7 +664,7 @@ private fn primRhs(p : String, os : List Operand, at : List MTok, ts : List MTok
 }
 
 -- `alloc T.C(args)`, after `alloc`.
-private fn pAlloc(tys : List TypeDef, ts : List MTok) -> P Rhs {
+private fn pAlloc(tys : Map Ctor, ts : List MTok) -> P Rhs {
   bindP
     (pName ts)
     (\path, ts1 =>
@@ -661,7 +676,7 @@ private fn pAlloc(tys : List TypeDef, ts : List MTok) -> P Rhs {
 }
 
 private fn allocOf(
-  tys : List TypeDef,
+  tys : Map Ctor,
   path : String,
   os : List Operand,
   at : List MTok,
@@ -678,15 +693,15 @@ private fn allocOf(
   }
 }
 
-private fn fieldCount(tys : List TypeDef, ty : String, c : String) -> Int {
-  match lookupCtor tys ty c {
+private fn fieldCount(tys : Map Ctor, ty : String, c : String) -> Int {
+  match ctorIn tys ty c {
     Nothing => 0;
     Just (MkCtor _ _ fs) => length fs;
   }
 }
 
 -- `proj x T.C.f`, after `proj`.
-private fn pProj(tys : List TypeDef, ts : List MTok) -> P Rhs {
+private fn pProj(tys : Map Ctor, ts : List MTok) -> P Rhs {
   bindP
     (pName ts)
     (\x, ts1 =>
@@ -700,12 +715,12 @@ private fn pProj(tys : List TypeDef, ts : List MTok) -> P Rhs {
 -- The constructors that `path` (`Type.Ctor`) can name: the names of types
 -- and constructors may contain dots, so every split is tried (as
 -- `cirka-mir` does).
-private fn ctorsOf(tys : List TypeDef, path : String) -> List (String, String) {
+private fn ctorsOf(tys : Map Ctor, path : String) -> List (String, String) {
   ctorSplits tys path (strLength path) 0 Nil
 }
 
 private fn ctorSplits(
-  tys : List TypeDef,
+  tys : Map Ctor,
   path : String,
   n : Int,
   k : Int,
@@ -715,7 +730,7 @@ private fn ctorSplits(
     reverse acc
   } else if (byteAt path k
     == 46
-    && isJust (lookupCtor tys (substr path 0 k) (substr path (k + 1) n))) {
+    && isJust (ctorIn tys (substr path 0 k) (substr path (k + 1) n))) {
     ctorSplits tys path n (k + 1) ((substr path 0 k, substr path (k + 1) n) :: acc)
   } else {
     ctorSplits tys path n (k + 1) acc
@@ -723,12 +738,12 @@ private fn ctorSplits(
 }
 
 -- The fields that `path` (`Type.Ctor.field`) can name.
-private fn fieldsOf(tys : List TypeDef, path : String) -> List (String, String, String) {
+private fn fieldsOf(tys : Map Ctor, path : String) -> List (String, String, String) {
   fieldSplits tys path (strLength path) 0 Nil
 }
 
 private fn fieldSplits(
-  tys : List TypeDef,
+  tys : Map Ctor,
   path : String,
   n : Int,
   k : Int,
@@ -750,12 +765,12 @@ private fn fieldSplits(
 }
 
 private fn fieldIn(
-  tys : List TypeDef,
+  tys : Map Ctor,
   f : String,
   tc : (String, String)
 ) -> List (String, String, String) {
   match tc {
-    (ty, c) => match lookupCtor tys ty c {
+    (ty, c) => match ctorIn tys ty c {
       Just (MkCtor _ _ fs) => if (hasField f fs) { [(ty, c, f)] } else { Nil };
       Nothing => Nil;
     };
@@ -771,14 +786,14 @@ private fn hasField(f : String, fs : List Field) -> Bool {
 
 -- ---- terminators ----
 
-private fn pTerm(tys : List TypeDef, ts : List MTok) -> P Term {
+private fn pTerm(tys : Map Ctor, ts : List MTok) -> P Term {
   match ts {
     MkMTok (KName k) _ _ _ :: rest => termOf tys k ts rest;
     _ => expected "an instruction or a terminator" ts;
   }
 }
 
-private fn termOf(tys : List TypeDef, k : String, ts : List MTok, rest : List MTok) -> P Term {
+private fn termOf(tys : Map Ctor, k : String, ts : List MTok, rest : List MTok) -> P Term {
   match k {
     "ret" => if (isSym "(" rest) {
       unsupported "a tuple of results" rest
@@ -810,7 +825,7 @@ private fn termOf(tys : List TypeDef, k : String, ts : List MTok, rest : List MT
   }
 }
 
-private fn pArm(tys : List TypeDef, ts : List MTok) -> P Arm {
+private fn pArm(tys : Map Ctor, ts : List MTok) -> P Arm {
   match ts {
     MkMTok (KInt k) _ _ _ :: rest => bindP (armTarget rest) (\l, ts1 => POk (ArmInt k l) ts1);
     MkMTok (KName "default") _ _ _ :: rest =>
@@ -832,9 +847,9 @@ private fn armTarget(ts : List MTok) -> P String { bindP (pSym "=>" ts) (\_, ts1
 fn readMir(src : String) -> Result Diag Module {
   match lexMir src {
     Err d => Err d;
-    Ok ts => match pModule ts (MkRAcc Nil Nil Nil) {
+    Ok ts => match pModule ts (MkRAcc Nil Nil Nil M.Leaf) {
       PErr d => Err d;
-      POk (MkRAcc tys es fs) _ => validate (reverse tys) (reverse es) (reverse fs);
+      POk (MkRAcc tys es fs _) _ => validate (reverse tys) (reverse es) (reverse fs);
     };
   }
 }
@@ -1141,6 +1156,25 @@ tests {
       (readError "fn f() -> i64 {\nb:\n  ret 1.5\n}"
         == "3:7: floating-point numbers are not supported by the selfhost compiler")
       "float"
+  }
+
+  test "integer literals must fit in an Int" do {
+    let big = "fn f() -> i64 {\nentry:\n  ret 9223372036854775807\n}\n";
+    let small = "fn f() -> i64 {\nentry:\n  ret -9223372036854775808\n}\n";
+    assert (reprinted big == big) "largest";
+    assert (reprinted small == small) "smallest";
+    assert
+      (readError "fn f() -> i64 {\nb:\n  ret 9223372036854775808\n}"
+        == "3:7: integer literal out of range")
+      "one more";
+    assert
+      (readError "fn f() -> i64 {\nb:\n  ret 18446744073709551617\n}"
+        == "3:7: integer literal out of range")
+      "wraps";
+    assert
+      (readError "fn f() -> i64 {\nb:\n  ret -9223372036854775809\n}"
+        == "3:7: integer literal out of range")
+      "one less"
   }
 
   test "undefined names are errors" do {

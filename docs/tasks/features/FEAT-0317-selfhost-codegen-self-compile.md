@@ -34,6 +34,17 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3A 
 - テスト: 場合 `codegen_*` (箱の `Int` の算術・比較・構築子の `switch`・文字列・100 万回の末尾呼び出しのループ・相互の末尾呼び出し・
   クロージャの部分適用と過剰な適用・`panic` の終了コード・読み込みの誤り・使い方の誤り)。`tests/selfhost.rs` の
   `codegen_cases_agree_with_the_rust_mir_tools` が、場合の MIR を `cirka-mir` の検証器とインタプリタに通し、期待する出力と終了コードを確かめる。
-- 手で書けなかった期待する出力 (bless で確かめる): `codegen_emit_ll` の標準出力 (LLVM IR の全文)。
 - 残り: ソースの入力 (FEAT-0316 の `ToMir`・`Perceus`・`MirCheck` の後に `emit-ll`・`build`・`run` へつなぐ)、`emit-mir`、
   Stage 1 での `selfhost/` のコンパイルと Stage 2 の比較、共通のテストでの Stage 0 との比較。
+
+### 2026-12-25 レビューの指摘の修正 (同じ単位の 2 回目)
+
+- `let r = call/apply …; ret r` を `musttail` にした (ADR-347)。場合 `codegen_tailapply` (クロージャを通る 100 万回の末尾の `apply`) と、
+  その LLVM IR の `codegen_emit_tail`。
+- 変数の表現をブロックの順に依らずに決める。`switch` の同じ値の腕は最初を取る。制限を破る MIR は内部の誤り (終了コード 3、ADR-348)。
+- 読み込みは `Int` の範囲の外の整数を誤りにする。構築子は `Map` で引く (`Mir.ctorTable`)。
+- `run` が拡張子のない入力を上書きしない (`prog.out`)、`build -o` が入力に書かない (ADR-348)。
+- 足した場合: `codegen_closures2` (共有の PAP が育つ道、N が 3 と 4 の過剰な適用と PAP の過剰な適用)、`codegen_divzero`
+  (最小の `Int` を -1 で割ると最小の `Int`、余りは 0、Stage 0 と同じ。0 で割ると `divide by zero`・終了コード 1)、`codegen_oob`、
+  `codegen_signal` (128 + 15)、`codegen_release`、`codegen_build`、`codegen_build_self`、`codegen_no_clang`、`codegen_noext`。
+- bless で確かめるもの: `codegen_emit_tail` の標準出力、`codegen_no_clang` の標準エラー。

@@ -171,10 +171,18 @@ fn codegen_cases_agree_with_the_rust_mir_tools() {
         if !options.contains(&"--runtime-dir") {
             continue;
         }
-        let Some(input) = options.iter().find(|a| a.ends_with(".mir")) else {
-            panic!("{}: no `.mir` input", case.display());
+        // The input is the last option: a path under `${PROJECT}`, or a
+        // relative one into the case's `.setup` directory (the working
+        // directory of the run).
+        let Some(input) = options.last() else {
+            panic!("{}: no input", case.display());
         };
-        let path = PathBuf::from(input.replace("${PROJECT}", &project_text));
+        let input = input.replace("${PROJECT}", &project_text);
+        let path = if Path::new(&input).is_absolute() {
+            PathBuf::from(&input)
+        } else {
+            case.with_extension("setup").join(&input)
+        };
         let src =
             std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let m = cirka_mir::parse(FileId(0), &src)

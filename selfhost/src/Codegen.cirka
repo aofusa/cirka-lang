@@ -16,7 +16,8 @@ module Codegen;
 import Data.String as S;
 import Map as M (Map);
 import Mir;
-import Text (byteAt, hex2, joinRev, memberStr, substr);
+import MirRead (readMir);
+import Text (byteAt, hex2, joinRev, memberStr, nonEmptyLines, substr);
 
 -- ---- names ----
 
@@ -79,9 +80,9 @@ fn headerWord(rc : Int, tag : Int, nptr : Int, kind : Int) -> Int {
 -- The parameters and result of a function.
 data CSig { MkCSig (List Ty) Ty; }
 
--- `MkEnv types functions externs strings`: the module's tables; a string
--- maps to its static object.
-data Env { MkEnv (List TypeDef) (Map CSig) (Map Extern) (Map String); }
+-- `MkEnv ctors functions externs strings`: the module's tables; the
+-- constructors are by `ctorKey`, and a string maps to its static object.
+data Env { MkEnv (Map Ctor) (Map CSig) (Map Extern) (Map String); }
 
 -- `MkCx env vars blocks result`: one function's variables (their
 -- representations), the parameters of its blocks and its result.
@@ -93,9 +94,9 @@ private fn envOf(cx : Cx) -> Env {
   }
 }
 
-private fn envTypes(env : Env) -> List TypeDef {
+private fn envCtors(env : Env) -> Map Ctor {
   match env {
-    MkEnv tys _ _ _ => tys;
+    MkEnv cm _ _ _ => cm;
   }
 }
 
@@ -334,7 +335,7 @@ private fn copyOp(cx : Cx, g : G, d : String, o : Operand) -> G {
 }
 
 private fn emitAlloc(cx : Cx, g : G, d : String, ty : String, c : String, os : List Operand) -> G {
-  match lookupCtor (envTypes (envOf cx)) ty c {
+  match ctorIn (envCtors (envOf cx)) ty c {
     Nothing => ln g (d ++ " = getelementptr i8, ptr null, i64 0");
     Just (MkCtor _ tag fs) => match os {
       Nil => ln g (d ++ " = getelementptr i8, ptr " ++ conName ty c ++ ", i64 0");
@@ -374,7 +375,7 @@ private fn emitProj(
   c : String,
   f : String
 ) -> G {
-  match lookupCtor (envTypes (envOf cx)) ty c {
+  match ctorIn (envCtors (envOf cx)) ty c {
     Nothing => g;
     Just (MkCtor _ _ fs) => match slotOfField fs f {
       (s, t) => loadAt g d obj s t;
@@ -608,7 +609,8 @@ private fn tailCall(cx : Cx, g : G, f : String, os : List Operand) -> G {
 }
 
 -- A switch on the tag of an object or on an integer. Without a default,
--- the other values do not happen.
+-- the other values do not happen. Of two arms with one value (also two
+-- constructors with one tag) the first is taken, as in `cirka-mir`.
 private fn emitSwitch(cx : Cx, g : G, x : String, arms : List Arm) -> G {
   let v = nextTmp g;
   let g1 = if (isPtr (varTy cx x)) {
@@ -616,7 +618,7 @@ private fn emitSwitch(cx : Cx, g : G, x : String, arms : List Arm) -> G {
   } else {
     ln (bump g) (v ++ " = add i64 " ++ varName x ++ ", 0")
   };
-  let cases = S.concat (map (caseText cx) arms);
+  let cases = S.concat (map (caseText cx) (firstArms cx arms Nil));
   match defaultOf arms {
     Just l => ln g1 ("switch i64 " ++ v ++ ", label %" ++ blockName l ++ " [" ++ cases ++ " ]");
     Nothing => {
@@ -638,17 +640,44 @@ private fn loadTag(g : G, d : String, obj : String) -> G {
   }
 }
 
+-- The arms with a value that no arm before them has; the default goes.
+private fn firstArms(cx : Cx, arms : List Arm, seen : List Int) -> List Arm {
+  match arms {
+    Nil => Nil;
+    ArmDefault _ :: rest => firstArms cx rest seen;
+    a :: rest => {
+      let v = armValue cx a;
+      if (memberInt v seen) { firstArms cx rest seen } else { a :: firstArms cx rest (v :: seen) }
+    };
+  }
+}
+
+private fn armValue(cx : Cx, a : Arm) -> Int {
+  match a {
+    ArmCtor ty c _ => tagOf (envCtors (envOf cx)) ty c;
+    ArmInt k _ => k;
+    ArmDefault _ => 0;
+  }
+}
+
+private fn memberInt(v : Int, xs : List Int) -> Bool {
+  match xs {
+    Nil => False;
+    x :: rest => if (x == v) { True } else { memberInt v rest };
+  }
+}
+
 private fn caseText(cx : Cx, a : Arm) -> String {
   match a {
     ArmCtor ty c l =>
-      " i64 " ++ showInt (tagOf (envTypes (envOf cx)) ty c) ++ ", label %" ++ blockName l;
+      " i64 " ++ showInt (tagOf (envCtors (envOf cx)) ty c) ++ ", label %" ++ blockName l;
     ArmInt k l => " i64 " ++ showInt k ++ ", label %" ++ blockName l;
     ArmDefault _ => "";
   }
 }
 
-private fn tagOf(tys : List TypeDef, ty : String, c : String) -> Int {
-  match lookupCtor tys ty c {
+private fn tagOf(cm : Map Ctor, ty : String, c : String) -> Int {
+  match ctorIn cm ty c {
     Just (MkCtor _ tag _) => tag;
     Nothing => 0;
   }
@@ -664,14 +693,49 @@ private fn defaultOf(arms : List Arm) -> Maybe String {
 
 -- ---- functions ----
 
--- The representation of every variable of a function.
+-- The representation of every variable of a function, independent of the
+-- order of the blocks: the parameters (of the function and its blocks)
+-- first, then each `let` from its right-hand side, following `lit x` to
+-- the definition of `x` wherever it is.
 private fn varTypes(env : Env, ps : List (String, Ty), bs : List Block) -> Map Ty {
-  foldl (blockTypes env) (M.fromList ps) bs
+  let defs = foldl collectDefs M.Leaf bs;
+  let base = foldl insertVar (M.fromList ps) (concatMap paramsOfBlock bs);
+  foldl (typeDef env defs) base (M.toList defs)
 }
 
-private fn blockTypes(env : Env, m : Map Ty, b : Block) -> Map Ty {
+-- The right-hand side of every `let` of the blocks.
+private fn collectDefs(m : Map Rhs, b : Block) -> Map Rhs {
   match b {
-    MkBlock _ ps ins _ => foldl (instrType env) (foldl insertVar m ps) ins;
+    MkBlock _ _ ins _ => foldl addDef m ins;
+  }
+}
+
+private fn addDef(m : Map Rhs, i : Instr) -> Map Rhs {
+  match i {
+    ILet "_" _ => m;
+    ILet x rhs => M.insert x rhs m;
+    _ => m;
+  }
+}
+
+private fn typeDef(env : Env, defs : Map Rhs, m : Map Ty, d : (String, Rhs)) -> Map Ty {
+  match d {
+    (x, rhs) => M.insert x (defTy env defs m rhs 0) m;
+  }
+}
+
+-- The representation of `rhs`; `lit y` takes that of `y` (`depth` stops a
+-- cycle of `lit`s, which the verifier rejects).
+private fn defTy(env : Env, defs : Map Rhs, m : Map Ty, rhs : Rhs, depth : Int) -> Ty {
+  match rhs {
+    RLit (OVar y) => match M.lookup y m {
+      Just t => t;
+      Nothing => match M.lookup y defs {
+        Just r => if (depth > 1000) { TPtr } else { defTy env defs m r (depth + 1) };
+        Nothing => TPtr;
+      };
+    };
+    _ => rhsTy env rhs;
   }
 }
 
@@ -681,21 +745,14 @@ private fn insertVar(m : Map Ty, p : (String, Ty)) -> Map Ty {
   }
 }
 
-private fn instrType(env : Env, m : Map Ty, i : Instr) -> Map Ty {
-  match i {
-    ILet "_" _ => m;
-    ILet x rhs => M.insert x (rhsTy env m rhs) m;
-    _ => m;
-  }
-}
-
-private fn rhsTy(env : Env, m : Map Ty, rhs : Rhs) -> Ty {
+-- The representation of a right-hand side other than `lit x`.
+private fn rhsTy(env : Env, rhs : Rhs) -> Ty {
   match rhs {
-    RLit (OVar y) => M.findOr TPtr y m;
+    RLit (OVar _) => TPtr;
     RLit (OInt _) => TI64;
     RLit (OStr _) => TPtr;
     RPrim p _ => if (p == "bytes_new") { TPtr } else { TI64 };
-    RProj _ ty c f => match lookupCtor (envTypes env) ty c {
+    RProj _ ty c f => match ctorIn (envCtors env) ty c {
       Just (MkCtor _ _ fs) => snd (slotOfField fs f);
       Nothing => TPtr;
     };
@@ -765,8 +822,84 @@ private fn emitBlock(cx : Cx, g : G, b : Block) -> G {
   match b {
     MkBlock l ps ins t => {
       let g1 = foldl loadParam (raw g (blockName l ++ ":")) ps;
-      emitTerm cx (foldl (emitInstr cx) g1 ins) t
+      match tailForm cx ins t {
+        TailAt front rhs => emitTail cx (foldl (emitInstr cx) g1 front) rhs;
+        NoTail => emitTerm cx (foldl (emitInstr cx) g1 ins) t;
+      }
     };
+  }
+}
+
+-- A block that ends in `let r = call/apply ...; ret r`: the instructions
+-- before the call, and the call, which is then a `musttail` call (as in
+-- Stage 0), so that code in continuation-passing style does not grow the
+-- stack.
+data Tail {
+  NoTail;
+  TailAt (List Instr) Rhs;
+}
+
+private fn tailForm(cx : Cx, ins : List Instr, t : Term) -> Tail {
+  match t {
+    TRet (OVar r) => match reverse ins {
+      ILet x rhs :: rest => if (x == r && tailOk cx rhs) {
+        TailAt (reverse rest) rhs
+      } else {
+        NoTail
+      };
+      _ => NoTail;
+    };
+    _ => NoTail;
+  }
+}
+
+-- Whether the call can be a `musttail` call: its result has the
+-- representation of the function's result.
+private fn tailOk(cx : Cx, rhs : Rhs) -> Bool {
+  match rhs {
+    RCall f _ => llTy (sigResult (envOf cx) f) == llTy (resultOf cx);
+    RApply _ _ => isPtr (resultOf cx);
+    _ => False;
+  }
+}
+
+private fn emitTail(cx : Cx, g : G, rhs : Rhs) -> G {
+  match rhs {
+    RCall f os => tailCall cx g f os;
+    RApply y os => tailApply cx g (varName y) os;
+    _ => g;
+  }
+}
+
+-- An unknown call in tail position: the last `cirka_apply_N` is a
+-- `musttail` call.
+private fn tailApply(cx : Cx, g : G, clo : String, os : List Operand) -> G {
+  if (length os <= 4) {
+    let r = nextTmp g;
+    let g1 =
+      ln
+        (bump g)
+        (r
+          ++ " = musttail call tailcc ptr @cirka_apply_"
+          ++ showInt (length os)
+          ++ "(ptr "
+          ++ clo
+          ++ ", "
+          ++ argList cx os
+          ++ ")");
+    ln g1 ("ret ptr " ++ r)
+  } else {
+    let t = nextTmp g;
+    let g1 =
+      ln
+        (bump g)
+        (t
+          ++ " = call tailcc ptr @cirka_apply_4(ptr "
+          ++ clo
+          ++ ", "
+          ++ argList cx (firstN 4 os)
+          ++ ")");
+    tailApply cx g1 t (afterN 4 os)
   }
 }
 
@@ -1088,12 +1221,121 @@ private fn storeHeld(j : Int, i : Int) -> String {
 
 -- ---- the module ----
 
+-- Why a module cannot be compiled: an error in the program (`main` is
+-- missing), or a limit of the code generator that lowering must keep
+-- (an internal error of the compiler, 17-selfhost.md §7).
+data EmitError {
+  UserError String;
+  InternalError String;
+}
+
 -- The LLVM IR of the module, or why it cannot be compiled.
-fn emitModule(m : Module) -> Result String String {
+fn emitModule(m : Module) -> Result EmitError String {
   match m {
     MkModule tys es fs => match mainProblem fs {
-      Just msg => Err msg;
-      Nothing => Ok (moduleText tys es fs);
+      Just msg => Err (UserError msg);
+      Nothing => match limitProblem tys fs {
+        Just msg => Err (InternalError msg);
+        Nothing => Ok (moduleText tys es fs);
+      };
+    };
+  }
+}
+
+-- The limits of the object layout and of `cirka_apply_N` (17-selfhost.md
+-- §7): a constructor has at most 255 pointer fields and a tag in 0..65535;
+-- a closure captures at most 255 values, its function takes only `ptr`s,
+-- gives a `ptr` and has 1..8 parameters left; `apply` has an argument.
+private fn limitProblem(tys : List TypeDef, fs : List Function) -> Maybe String {
+  firstJust
+    (append
+      (concatMap typeProblems tys)
+      (concatMap (functionProblems (M.fromList (map sigEntry fs))) fs))
+}
+
+private fn firstJust(xs : List (Maybe String)) -> Maybe String {
+  match xs {
+    Nil => Nothing;
+    Just msg :: _ => Just msg;
+    Nothing :: rest => firstJust rest;
+  }
+}
+
+private fn typeProblems(t : TypeDef) -> List (Maybe String) {
+  match t {
+    MkTypeDef ty cs => map (ctorProblem ty) cs;
+  }
+}
+
+private fn ctorProblem(ty : String, c : Ctor) -> Maybe String {
+  match c {
+    MkCtor n tag fs => if (tag < 0 || tag > 65535) {
+      Just
+        ("the constructor `"
+          ++ ty
+          ++ "."
+          ++ n
+          ++ "` has the tag "
+          ++ showInt tag
+          ++ ", outside 0..65535")
+    } else if (countPtrs fs > 255) {
+      Just ("the constructor `" ++ ty ++ "." ++ n ++ "` has more than 255 pointer fields")
+    } else {
+      Nothing
+    };
+  }
+}
+
+private fn functionProblems(sigs : Map CSig, f : Function) -> List (Maybe String) {
+  match f {
+    MkFunction n _ _ bs => map (inFunction n) (concatMap (blockProblems sigs) bs);
+  }
+}
+
+private fn inFunction(n : String, p : Maybe String) -> Maybe String {
+  match p {
+    Nothing => Nothing;
+    Just msg => Just ("in `" ++ n ++ "`: " ++ msg);
+  }
+}
+
+private fn blockProblems(sigs : Map CSig, b : Block) -> List (Maybe String) {
+  match b {
+    MkBlock _ _ ins _ => map (instrProblem sigs) ins;
+  }
+}
+
+private fn instrProblem(sigs : Map CSig, i : Instr) -> Maybe String {
+  match i {
+    ILet _ (RMkClosure f os) => closureProblem sigs f (length os);
+    ILet _ (RApply _ Nil) => Just "`apply` without arguments";
+    _ => Nothing;
+  }
+}
+
+private fn allPtr(ts : List Ty) -> Bool {
+  match ts {
+    Nil => True;
+    t :: rest => isPtr t && allPtr rest;
+  }
+}
+
+private fn closureProblem(sigs : Map CSig, f : String, n : Int) -> Maybe String {
+  match M.lookup f sigs {
+    Nothing => Just ("a closure over the unknown function `" ++ f ++ "`");
+    Just (MkCSig ps r) => if (not (allPtr ps) || not (isPtr r)) {
+      Just ("a closure over `" ++ f ++ "`, which takes or gives an `i64`")
+    } else if (n > 255) {
+      Just ("a closure over `" ++ f ++ "` captures more than 255 values")
+    } else if (length ps - n < 1 || length ps - n > 8) {
+      Just
+        ("a closure over `"
+          ++ f
+          ++ "` with "
+          ++ showInt (length ps - n)
+          ++ " parameters left (it must be 1..8)")
+    } else {
+      Nothing
     };
   }
 }
@@ -1109,7 +1351,8 @@ private fn mainProblem(fs : List Function) -> Maybe String {
 
 private fn moduleText(tys : List TypeDef, es : List Extern, fs : List Function) -> String {
   let strs = stringTable fs;
-  let env = MkEnv tys (M.fromList (map sigEntry fs)) (M.fromList (map externEntry es)) strs;
+  let sigs = M.fromList (map sigEntry fs);
+  let env = MkEnv (ctorTable tys) sigs (M.fromList (map externEntry es)) strs;
   S.concat [
     "; generated by cirkas\ntarget triple = \"x86_64-unknown-linux-gnu\"\n\n",
     runtimeDecls,
@@ -1334,13 +1577,99 @@ tests {
   }
 
   test "a module without main is an error" {
-    assert (isErr (emitModule (MkModule Nil Nil Nil))) "no main"
+    assert (not (succeeded (emitModule (MkModule Nil Nil Nil)))) "no main"
   }
 
-  fn isErr(r : Result String String) -> Bool {
+  test "a call or apply whose result is returned is a musttail call" do {
+    let ls =
+      llLines
+        (S.concat [
+          "fn k(f: ptr @owned, x: ptr @owned) -> ptr {\nentry:\n  let r = apply f(x)\n  ret r\n}\n",
+          "fn h(x: i64) -> i64 {\nentry:\n  ret x\n}\n",
+          "fn g(x: i64) -> i64 {\nentry:\n  let r = call h(x)\n  ret r\n}\n",
+          "fn main() -> i64 {\nentry:\n  ret 0\n}\n"
+        ]);
+    assert
+      (memberStr "  %t0 = musttail call tailcc ptr @cirka_apply_1(ptr %\"v.f\", ptr %\"v.x\")" ls)
+      "apply";
+    assert (memberStr "  %t0 = musttail call tailcc i64 @\"f.h\"(i64 %\"v.x\")" ls) "call";
+    assert (memberStr "  ret i64 %t0" ls) "ret"
+  }
+
+  test "a variable has its type wherever its block is" {
+    let ls =
+      llLines
+        (S.concat [
+          "fn main() -> i64 {\nentry:\n  jump c\n",
+          "u:\n  let b = lit y\n  ret b\n",
+          "c:\n  let y = lit 5\n  jump u\n}\n"
+        ]);
+    assert (memberStr "  %\"v.b\" = add i64 %\"v.y\", 0" ls) "i64"
+  }
+
+  test "of two switch arms with one value the first is taken" {
+    let ls =
+      llLines
+        (S.concat [
+          "fn main() -> i64 {\nentry:\n  let x = lit 3\n",
+          "  switch x { 0 => a, 0 => b, default => d }\n",
+          "a:\n  ret 1\nb:\n  ret 2\nd:\n  ret 3\n}\n"
+        ]);
+    assert (memberStr "  switch i64 %t0, label %\"b.d\" [ i64 0, label %\"b.a\" ]" ls) "first"
+  }
+
+  test "the limits of closures and constructors are internal errors" do {
+    assert (succeeded (emitModule (MkModule Nil Nil [ptrFn 8, closureMain]))) "8 parameters";
+    assert (isInternal (emitModule (MkModule Nil Nil [ptrFn 9, closureMain]))) "9 parameters";
+    assert
+      (isInternal (emitModule (MkModule [wideType] Nil [ptrFn 1, closureMain])))
+      "256 pointer fields"
+  }
+
+  -- `main` making a closure over `f`.
+  fn closureMain() -> Function {
+    MkFunction
+      "main"
+      Nil
+      TI64
+      [MkBlock "entry" Nil [ILet "c" (RMkClosure "f" Nil), IDrop "c"] (TRet (OInt 0))]
+  }
+
+  -- `f` of `n` pointer parameters.
+  fn ptrFn(n : Int) -> Function {
+    MkFunction
+      "f"
+      (map (\i => ("a" ++ showInt i, TPtr)) (range 1 n))
+      TPtr
+      [MkBlock "entry" Nil Nil (TRet (OVar "a1"))]
+  }
+
+  -- A type with a constructor of 256 pointer fields.
+  fn wideType() -> TypeDef {
+    MkTypeDef "T" [MkCtor "C" 0 (map (\i => MkField ("f" ++ showInt i) TPtr) (range 1 256))]
+  }
+
+  fn llLines(src : String) -> List String {
+    match readMir src {
+      Ok m => match emitModule m {
+        Ok ll => nonEmptyLines ll;
+        Err _ => ["emit error"];
+      };
+      Err _ => ["read error"];
+    }
+  }
+
+  fn succeeded(r : Result EmitError String) -> Bool {
     match r {
-      Err _ => True;
-      Ok _ => False;
+      Err _ => False;
+      Ok _ => True;
+    }
+  }
+
+  fn isInternal(r : Result EmitError String) -> Bool {
+    match r {
+      Err (InternalError _) => True;
+      _ => False;
     }
   }
 }
