@@ -190,44 +190,65 @@ pub extern "C" fn cirka_write_i64(n: i64) {
     out(fmt_u64(n.unsigned_abs(), &mut buf));
 }
 
+/// Size of the buffer that holds `format!("{x}")` of any `f64` (BUG-0220).
+/// `{}` prints the shortest round-trip digits positionally, so the longest
+/// outputs are the extremes: `-1.7976931348623157e308` is 1 sign + 309
+/// digits = 310 bytes, and `-5e-324` is `-0.` + 323 zeros + `5` = 327
+/// bytes. 400 leaves a margin and is a round number.
+const F64_FMT_BYTES: usize = 400;
+
+/// A `core::fmt::Write` into a fixed buffer. A write that does not fit is
+/// an error (never a silent cut); `overflow` records it for the caller.
 struct Fmt<'a> {
-    buf: &'a mut [u8; 64],
+    buf: &'a mut [u8],
     len: usize,
+    overflow: bool,
+}
+
+impl<'a> Fmt<'a> {
+    fn new(buf: &'a mut [u8]) -> Self {
+        Fmt {
+            buf,
+            len: 0,
+            overflow: false,
+        }
+    }
 }
 
 impl core::fmt::Write for Fmt<'_> {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let n = s.len().min(self.buf.len() - self.len);
-        self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
-        self.len += n;
+        if s.len() > self.buf.len() - self.len {
+            self.overflow = true;
+            return Err(core::fmt::Error);
+        }
+        self.buf[self.len..self.len + s.len()].copy_from_slice(s.as_bytes());
+        self.len += s.len();
         Ok(())
     }
+}
+
+/// Formats `x` like `format!("{x}")` into `buf`; returns the length.
+fn format_f64_into(x: f64, buf: &mut [u8; F64_FMT_BYTES]) -> usize {
+    let mut f = Fmt::new(buf);
+    let _ = core::fmt::write(&mut f, format_args!("{x}"));
+    debug_assert!(!f.overflow, "f64 formatting overflowed its buffer");
+    f.len
 }
 
 /// Writes a double using the shortest representation that round-trips
 /// (identical to the MIR interpreter's formatting).
 #[unsafe(no_mangle)]
 pub extern "C" fn cirka_write_f64(x: f64) {
-    let mut buf = [0u8; 64];
-    let mut f = Fmt {
-        buf: &mut buf,
-        len: 0,
-    };
-    let _ = core::fmt::write(&mut f, format_args!("{x}"));
-    let n = f.len;
+    let mut buf = [0u8; F64_FMT_BYTES];
+    let n = format_f64_into(x, &mut buf);
     out(&buf[..n]);
 }
 
 /// Formats a double like `cirka_write_f64` into a new BYTES object.
 #[unsafe(no_mangle)]
 pub extern "C" fn cirka_f64_to_bytes(x: f64) -> Obj {
-    let mut buf = [0u8; 64];
-    let mut f = Fmt {
-        buf: &mut buf,
-        len: 0,
-    };
-    let _ = core::fmt::write(&mut f, format_args!("{x}"));
-    let n = f.len;
+    let mut buf = [0u8; F64_FMT_BYTES];
+    let n = format_f64_into(x, &mut buf);
     // SAFETY: `buf` holds `n` initialized bytes.
     unsafe { crate::cirka_bytes_from(buf.as_ptr(), n) }
 }
@@ -309,11 +330,9 @@ fn show_hs(x: f64, single: bool, out: &mut [u8; 64]) -> usize {
         return n;
     }
     // Shortest digits `d.ddd` and exponent from `{:e}`.
+    // `{:e}` is at most about 25 bytes.
     let mut buf = [0u8; 64];
-    let mut f = Fmt {
-        buf: &mut buf,
-        len: 0,
-    };
+    let mut f = Fmt::new(&mut buf);
     if single {
         let _ = core::fmt::write(&mut f, format_args!("{:e}", x.abs() as f32));
     } else {
@@ -371,13 +390,11 @@ fn show_hs(x: f64, single: bool, out: &mut [u8; 64]) -> usize {
         }
         push(out, b"e");
         let mut eb = [0u8; 12];
-        let mut f = Fmt {
-            buf: &mut [0u8; 64],
-            len: 0,
-        };
+        let mut tmp = [0u8; 12];
+        let mut f = Fmt::new(&mut tmp);
         let _ = core::fmt::write(&mut f, format_args!("{}", e - 1));
         let k = f.len;
-        eb[..k].copy_from_slice(&f.buf[..k]);
+        eb[..k].copy_from_slice(&tmp[..k]);
         push(out, &eb[..k]);
     }
     n
@@ -851,12 +868,37 @@ pub unsafe extern "C" fn cirka_utf8_decode(s: Obj, i: i64, n: i64) -> i64 {
 #[cfg(all(test, unix))]
 mod tests {
     use super::{
-        STD_MODE, STDIN, UNSET, bytes_of, cirka_bytes_of_word, cirka_peek_byte, cirka_put_char,
-        cirka_put_commit, cirka_put_word, cirka_read_char, cirka_read_text_line,
+        F64_FMT_BYTES, STD_MODE, STDIN, UNSET, bytes_of, cirka_bytes_of_word, cirka_peek_byte,
+        cirka_put_char, cirka_put_commit, cirka_put_word, cirka_read_char, cirka_read_text_line,
         cirka_set_std_mode, cirka_std_mode, cirka_std_put_char, cirka_std_put_message,
-        cirka_utf8_decode, stdin_read,
+        cirka_utf8_decode, format_f64_into, stdin_read,
     };
     use crate::object::cirka_drop;
+
+    /// BUG-0220: every `f64` fits the buffer and prints like `format!`.
+    #[test]
+    fn f64_format_matches_display_at_the_extremes() {
+        for x in [
+            f64::MAX,
+            -f64::MAX,
+            f64::MIN_POSITIVE,
+            5e-324,
+            -5e-324,
+            1.0e308,
+            -1.0e-300,
+            200f64.exp(),
+            (-200f64).exp(),
+            1.5,
+            0.0,
+        ] {
+            let mut buf = [0u8; F64_FMT_BYTES];
+            let n = format_f64_into(x, &mut buf);
+            assert_eq!(std::str::from_utf8(&buf[..n]).unwrap(), format!("{x}"));
+        }
+        let mut buf = [0u8; F64_FMT_BYTES];
+        assert_eq!(format_f64_into(-5e-324, &mut buf), 327);
+        assert_eq!(format_f64_into(-f64::MAX, &mut buf), 310);
+    }
 
     unsafe extern "C" {
         fn dup(fd: i32) -> i32;
