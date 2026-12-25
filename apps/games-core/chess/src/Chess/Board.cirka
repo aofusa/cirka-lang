@@ -248,6 +248,81 @@ fn findPiece(b : UArray Int, piece : Int, sq : Int) -> Int {
   }
 }
 
+-- ---- attacks ----
+
+fn knightSteps() -> List (Int, Int) {
+  [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)]
+}
+
+fn kingSteps() -> List (Int, Int) {
+  [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
+}
+
+fn diagDirs() -> List (Int, Int) { [(1, 1), (-1, 1), (-1, -1), (1, -1)] }
+
+fn orthoDirs() -> List (Int, Int) { [(1, 0), (0, 1), (-1, 0), (0, -1)] }
+
+fn onBoard(f : Int, r : Int) -> Bool { f >= 0 && f < 8 && r >= 0 && r < 8 }
+
+-- Whether the square `(f, r)` is on the board and holds `piece`.
+fn holds(b : UArray Int, f : Int, r : Int, piece : Int) -> Bool {
+  if (onBoard f r) { b ! (r * 8 + f) == piece } else { False }
+}
+
+fn stepHits(b : UArray Int, f : Int, r : Int, steps : List (Int, Int), piece : Int) -> Bool {
+  match steps {
+    Nil => False;
+    (df, dr) :: rest => if (holds b (f + df) (r + dr) piece) {
+      True
+    } else {
+      stepHits b f r rest piece
+    };
+  }
+}
+
+-- Whether walking from `(f, r)` in the direction `(df, dr)` meets `p1` or
+-- `p2` before any other piece.
+fn rayHit(b : UArray Int, f : Int, r : Int, df : Int, dr : Int, p1 : Int, p2 : Int) -> Bool {
+  if (onBoard f r) {
+    let p = b ! (r * 8 + f);
+    if (p == 0) { rayHit b (f + df) (r + dr) df dr p1 p2 } else { p == p1 || p == p2 }
+  } else {
+    False
+  }
+}
+
+fn rayHits(b : UArray Int, f : Int, r : Int, dirs : List (Int, Int), p1 : Int, p2 : Int) -> Bool {
+  match dirs {
+    Nil => False;
+    (df, dr) :: rest => if (rayHit b (f + df) (r + dr) df dr p1 p2) {
+      True
+    } else {
+      rayHits b f r rest p1 p2
+    };
+  }
+}
+
+-- Whether a piece of colour `c` attacks the square `sq`.
+fn attacked(b : UArray Int, sq : Int, c : Int) -> Bool {
+  let f = sq % 8;
+  let r = sq / 8;
+  let pr = if (c == 0) { r - 1 } else { r + 1 };
+  holds b (f - 1) pr (makePiece c 1)
+    || holds b (f + 1) pr (makePiece c 1)
+    || stepHits b f r knightSteps (makePiece c 2)
+    || stepHits b f r kingSteps (makePiece c 6)
+    || rayHits b f r diagDirs (makePiece c 3) (makePiece c 5)
+    || rayHits b f r orthoDirs (makePiece c 4) (makePiece c 5)
+}
+
+-- Whether the king of colour `c` is attacked (False when it is missing).
+fn kingInCheck(b : UArray Int, c : Int) -> Bool {
+  let k = findPiece b (makePiece c 6) 0;
+  if (k < 0) { False } else { attacked b k (1 - c) }
+}
+
+fn inCheck(pos : Position) -> Bool { kingInCheck (boardOf pos) (sideOf pos) }
+
 -- ---- FEN ----
 
 fn startFen() -> String { "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1" }
@@ -325,6 +400,19 @@ fn buildFrom(
   ep : List Int,
   counters : List (List Int)
 ) -> Maybe Position {
+  match buildCandidate b side castle ep counters {
+    Nothing => Nothing;
+    Just p => if (positionOk p) { Just p } else { Nothing };
+  }
+}
+
+fn buildCandidate(
+  b : UArray Int,
+  side : List Int,
+  castle : List Int,
+  ep : List Int,
+  counters : List (List Int)
+) -> Maybe Position {
   let color = parseSide side;
   let rights = parseRights castle 0;
   let epSq = parseEp ep;
@@ -355,6 +443,50 @@ fn finishCounters(
   if (half < 0 || full < 0) { Nothing } else { Just (MkPosition b color rights epSq half full) }
 }
 
+-- Whether a position can occur: one king of each colour, no pawn on the first or last
+-- rank, an en passant square that a pawn has just made (an empty square behind a
+-- pawn of the side that did not move, with the square it came from empty too),
+-- and the side that is not to move not in check.
+fn positionOk(pos : Position) -> Bool {
+  let b = boardOf pos;
+  countPiece b 6 0 == 1
+    && countPiece b 12 0 == 1
+    && noEdgePawns b 0
+    && epOk b (sideOf pos) (epOf pos)
+    && not (kingInCheck b (1 - sideOf pos))
+}
+
+fn countPiece(b : UArray Int, piece : Int, sq : Int) -> Int {
+  if (sq >= 64) {
+    0
+  } else if (b ! sq == piece) {
+    1 + countPiece b piece (sq + 1)
+  } else {
+    countPiece b piece (sq + 1)
+  }
+}
+
+fn noEdgePawns(b : UArray Int, sq : Int) -> Bool {
+  if (sq >= 64) {
+    True
+  } else {
+    let p = b ! sq;
+    if ((p == 1 || p == 7) && (sq < 8 || sq >= 56)) { False } else { noEdgePawns b (sq + 1) }
+  }
+}
+
+fn epOk(b : UArray Int, side : Int, ep : Int) -> Bool {
+  if (ep < 0) {
+    True
+  } else if (side == 0) {
+    if (ep / 8 == 5) { b ! ep == 0 && b ! (ep + 8) == 0 && b ! (ep - 8) == 7 } else { False }
+  } else if (ep / 8 == 2) {
+    b ! ep == 0 && b ! (ep - 8) == 0 && b ! (ep + 8) == 1
+  } else {
+    False
+  }
+}
+
 fn parseSide(cs : List Int) -> Int {
   match cs {
     c :: Nil => if (c == 119) { 0 } else if (c == 98) { 1 } else { -1 };
@@ -369,7 +501,7 @@ fn parseRights(cs : List Int, acc : Int) -> Int {
     Nil => acc;
     c :: rest => if (c == 45) {
       match rest {
-        Nil => acc;
+        Nil => if (acc == 0) { 0 } else { -1 };
         _ => -1;
       }
     } else {
@@ -504,6 +636,21 @@ tests {
     assert (isNothing (parseFen "rnbqkbnr/pppppppp/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")) "ranks";
     assert (isNothing (parseFen "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq e5 0 1")) "ep";
     assert (isNothing (parseFen "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0")) "count"
+  }
+
+  test "positions that cannot occur are refused" do {
+    assert (isNothing (parseFen "4k3/8/8/8/8/8/8/4R1K1 w - - 0 1")) "the side that moved left its king in check";
+    assert (isNothing (parseFen "4k3/8/8/8/8/8/8/4K1K1 w - - 0 1")) "two white kings";
+    assert (isNothing (parseFen "4k3/8/8/8/8/8/8/8 w - - 0 1")) "no white king";
+    assert (isNothing (parseFen "4k2k/8/8/8/8/8/8/4K3 w - - 0 1")) "two black kings";
+    assert (isNothing (parseFen "P3k3/8/8/8/8/8/8/4K3 w - - 0 1")) "a pawn on rank 8";
+    assert (isNothing (parseFen "4k3/8/8/8/8/8/8/p3K3 w - - 0 1")) "a pawn on rank 1";
+    assert (isNothing (parseFen "4k3/8/8/8/8/8/3PP3/4K3 w - e3 0 1")) "en passant for the wrong side";
+    assert (isNothing (parseFen "4k3/8/8/8/8/8/8/4K3 b - e3 0 1")) "en passant without a pawn on e4";
+    assert (isNothing (parseFen "4k3/8/8/8/8/8/8/4K3 w - e6 0 1")) "en passant without a pawn";
+    assert (isNothing (parseFen "r3k2r/8/8/8/8/8/8/R3K2R w K- - 0 1")) "rights after the dash";
+    assert (isNothing (parseFen "r3k2r/8/8/8/8/8/8/R3K2R w KK - 0 1")) "a right twice";
+    assert (isJust (parseFen "4k3/8/8/8/4P3/8/8/4K3 b - e3 0 1")) "a pawn on e4 can have just moved"
   }
 
   test "squares and moves are written in coordinate notation" do {

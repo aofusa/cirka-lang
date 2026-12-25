@@ -5,81 +5,6 @@ module Chess.Rules;
 import Chess.Board;
 import Data.Array.Unboxed (UArray, (!));
 
--- ---- attacks ----
-
-fn knightSteps() -> List (Int, Int) {
-  [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)]
-}
-
-fn kingSteps() -> List (Int, Int) {
-  [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
-}
-
-fn diagDirs() -> List (Int, Int) { [(1, 1), (-1, 1), (-1, -1), (1, -1)] }
-
-fn orthoDirs() -> List (Int, Int) { [(1, 0), (0, 1), (-1, 0), (0, -1)] }
-
-fn onBoard(f : Int, r : Int) -> Bool { f >= 0 && f < 8 && r >= 0 && r < 8 }
-
--- Whether the square `(f, r)` is on the board and holds `piece`.
-fn holds(b : UArray Int, f : Int, r : Int, piece : Int) -> Bool {
-  if (onBoard f r) { b ! (r * 8 + f) == piece } else { False }
-}
-
-fn stepHits(b : UArray Int, f : Int, r : Int, steps : List (Int, Int), piece : Int) -> Bool {
-  match steps {
-    Nil => False;
-    (df, dr) :: rest => if (holds b (f + df) (r + dr) piece) {
-      True
-    } else {
-      stepHits b f r rest piece
-    };
-  }
-}
-
--- Whether walking from `(f, r)` in the direction `(df, dr)` meets `p1` or
--- `p2` before any other piece.
-fn rayHit(b : UArray Int, f : Int, r : Int, df : Int, dr : Int, p1 : Int, p2 : Int) -> Bool {
-  if (onBoard f r) {
-    let p = b ! (r * 8 + f);
-    if (p == 0) { rayHit b (f + df) (r + dr) df dr p1 p2 } else { p == p1 || p == p2 }
-  } else {
-    False
-  }
-}
-
-fn rayHits(b : UArray Int, f : Int, r : Int, dirs : List (Int, Int), p1 : Int, p2 : Int) -> Bool {
-  match dirs {
-    Nil => False;
-    (df, dr) :: rest => if (rayHit b (f + df) (r + dr) df dr p1 p2) {
-      True
-    } else {
-      rayHits b f r rest p1 p2
-    };
-  }
-}
-
--- Whether a piece of colour `c` attacks the square `sq`.
-fn attacked(b : UArray Int, sq : Int, c : Int) -> Bool {
-  let f = sq % 8;
-  let r = sq / 8;
-  let pr = if (c == 0) { r - 1 } else { r + 1 };
-  holds b (f - 1) pr (makePiece c 1)
-    || holds b (f + 1) pr (makePiece c 1)
-    || stepHits b f r knightSteps (makePiece c 2)
-    || stepHits b f r kingSteps (makePiece c 6)
-    || rayHits b f r diagDirs (makePiece c 3) (makePiece c 5)
-    || rayHits b f r orthoDirs (makePiece c 4) (makePiece c 5)
-}
-
--- Whether the king of colour `c` is attacked (False when it is missing).
-fn kingInCheck(b : UArray Int, c : Int) -> Bool {
-  let k = findPiece b (makePiece c 6) 0;
-  if (k < 0) { False } else { attacked b k (1 - c) }
-}
-
-fn inCheck(pos : Position) -> Bool { kingInCheck (boardOf pos) (sideOf pos) }
-
 -- ---- pseudo-legal moves ----
 
 -- A pawn move to `to`: four moves when the pawn reaches the last rank.
@@ -555,7 +480,7 @@ tests {
       "rnbqkbnr/ppp1pppp/3P4/8/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 3";
     assertEq
       (play "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq d6 0 3" "e2e3")
-      "rnbqkbnr/pppppppp/8/8/8/4P3/PPPP1PPP/RNBQKBNR b KQkq - 0 3"
+      "bad fen"
   }
 
   test "taking en passant is refused when it exposes the king" do {
