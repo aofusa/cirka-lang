@@ -1,0 +1,9 @@
+[package]
+name = "rust_to_cirka"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Its own workspace: the example is built alone by build.sh and never joins
+# the workspace of the repository. No dependencies.
+[workspace]

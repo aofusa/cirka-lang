@@ -1,0 +1,8 @@
+-- The panic boundary (FEAT-0313, spec-v0.1.1.md §2): an export that panics
+-- does not unwind into C. It prints `cirka: uncaught exception in exported
+-- function demo_fail: <text>` and aborts the process.
+module Main;
+
+export "C" fn demo_fail(x : Int) -> Int { panic "demo failure" }
+
+fn main() -> IO () { pure () }

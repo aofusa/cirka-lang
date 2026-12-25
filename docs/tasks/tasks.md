@@ -180,7 +180,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1038](features/FEAT-1038-vm-own-heap.md) | VM 専用のヒープと型のないレジスタで、参照インタプリタの 10 倍を目指す | todo | P2 | 1035 |
 | [FEAT-1039](features/FEAT-1039-vm-remaining-cases.md) | ビルドなしの実行で残る `tests/mir/` の 5 件 (スレッド・イベントループ・`Std.Net`・深い相互の末尾呼び出し) | todo | P2 | 1035, 0309 |
 | [FEAT-1040](features/FEAT-1040-library-outputs-and-pic-runtime.md) | ライブラリの出力 (`--emit=obj\|staticlib\|cdylib`)・PIC のランタイム・ランタイムの初期化と終了の C API | in-progress | P1 | 0047, 1026 |
-| [FEAT-1041](features/FEAT-1041-bidirectional-ffi-examples.md) | 双方向 FFI のサンプル (`examples/ffi/`) と自動テスト、C との呼び出しの費用の計測 | todo | P1 | 1040, 0313 |
+| [FEAT-1041](features/FEAT-1041-bidirectional-ffi-examples.md) | 双方向 FFI のサンプル (`examples/ffi/`) と自動テスト、C との呼び出しの費用の計測 | done | P1 | 1040, 0313 |
 | [FEAT-1042](features/FEAT-1042-llvm-ir-identity-gate.md) | LLVM IR の同一性のゲート (実行ファイルの IR のハッシュを出す `ir_hashes`) | done | P1 | 1040 |
 
 
@@ -505,5 +505,6 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0192](bugs/BUG-0192-import-alias-equal-to-module-name.md) | `import A as A;` は通るが、修飾名 `A.x` を使った所で「import していない」(E1101) になる | done | minor | FEAT-0313 |
 | [BUG-0193](bugs/BUG-0193-core-to-mir-cost-on-deep-case-chains.md) | 深い `case` の鎖や、関数を要素に持つ長いリストで、Core から MIR への変換が 2 乗の仕事をする (枝ごとの環境の写し・`predecessors()`・`RetWalk`・`lifted_env`) | todo | minor | BUG-0069, BUG-0129 |
 | [BUG-0194](bugs/BUG-0194-export-type-checks-leftovers.md) | 書き出す関数の型の検査とヘッダの細かい残り (深さの数え方・型引数のある自己参照・名前) | todo | minor | FEAT-0313 |
+| [BUG-0195](bugs/BUG-0195-staticlib-into-rust-host-duplicate-lang-items.md) | Cirka の静的なライブラリを Rust のプログラムにリンクすると、ランタイムの `rust_begin_unwind`・`rust_eh_personality` が std とぶつかる | todo | minor | FEAT-1040, FEAT-1041, BUG-0154 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。
