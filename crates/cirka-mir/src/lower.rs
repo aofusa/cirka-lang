@@ -24,7 +24,7 @@ use crate::ir::{
 use cirka_core::{self as core, AltCon, Bind, Expr, Id, Lit, PrimOp, Program, Type};
 use cirka_diagnostics::Diagnostic;
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 /// Lowers a (linted) Core program to MIR without reference counting.
@@ -79,9 +79,12 @@ impl Bound {
 /// cost about `n²` (BUG-0193). Instead, [`Env::scope`] opens an undo log
 /// of every insert and rewrite, and [`Env::restore`] replays it backwards:
 /// each entry is restored once, by the innermost scope around it.
+/// `known` indexes the `Known` entries, which `lifted_env` copies.
 #[derive(Clone, Debug, Default)]
 struct Env {
     map: HashMap<u32, Bound>,
+    /// The keys whose entry is `Known`, kept by every change of `map`.
+    known: BTreeSet<u32>,
     /// Per insert or rewrite inside a scope: the key and its old value.
     log: Vec<(u32, Option<Bound>)>,
     /// Scopes open: outside every scope nothing is logged.
@@ -99,10 +102,26 @@ impl Env {
 
     /// Sets the entry of `k` (`None` removes it) and returns the old one.
     fn put(&mut self, k: u32, b: Option<Bound>) -> Option<Bound> {
-        match b {
+        let known = matches!(b, Some(Bound::Known { .. }));
+        let old = match b {
             Some(b) => self.map.insert(k, b),
             None => self.map.remove(&k),
+        };
+        self.set_known(k, known);
+        old
+    }
+
+    fn set_known(&mut self, k: u32, known: bool) {
+        if known {
+            self.known.insert(k);
+        } else {
+            self.known.remove(&k);
         }
+    }
+
+    /// The `Known` entries, without walking the others (BUG-0193).
+    fn known_entries(&self) -> impl Iterator<Item = (u32, &Bound)> {
+        self.known.iter().map(|k| (*k, &self.map[k]))
     }
 
     fn insert(&mut self, k: u32, b: Bound) {
@@ -121,6 +140,8 @@ impl Env {
             self.log.push((k, Some(b.clone())));
         }
         f(b);
+        let known = matches!(b, Bound::Known { .. });
+        self.set_known(k, known);
     }
 
     /// Opens a scope; [`Env::restore`] with the mark returned closes it.
@@ -633,7 +654,7 @@ impl<'p> Lowerer<'p> {
         }
         let mut ww_work = 0;
         let evaluated = core::ww::whnf_params_counted(p, &mut ww_work);
-        self.multi_whnf = core::ww::whnf_results_with(p, &evaluated);
+        self.multi_whnf = core::ww::whnf_results_counted(p, &evaluated, &mut ww_work);
         self.work.set(self.work.get() + ww_work);
         for b in &p.binds {
             let (params, body) = lam_chain(&b.expr);
@@ -943,12 +964,14 @@ impl<'p> Lowerer<'p> {
     #[allow(clippy::type_complexity)]
     fn lifted_env(&self, env: &Env, fvs: &[Id]) -> (Env, Vec<(Id, Type, bool)>, Vec<Operand>) {
         let mut new_env = Env::new();
-        self.count(env.map.len() + fvs.len());
-        // Known functions stay known (their own free variables are among `fvs`).
-        for (k, b) in &env.map {
-            if let Bound::Known { .. } = b {
-                new_env.insert(*k, b.clone());
-            }
+        self.count(env.known.len() + fvs.len());
+        // Known functions stay known (their own free variables are among
+        // `fvs`). Only the index of them is walked, not every variable in
+        // scope (BUG-0193): a strict `let!` chain that builds a closure at
+        // every level walked them all at every level. The order does not
+        // matter: they go into a map.
+        for (k, b) in env.known_entries() {
+            new_env.insert(k, b.clone());
         }
         let mut caps = Vec::new();
         let mut ops = Vec::new();

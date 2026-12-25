@@ -4379,3 +4379,108 @@ fn forced_variables_stay_in_their_alternative() {
     assert!(forced.iter().any(|l| l.starts_with("alt")), "{forced:?}");
     assert!(forced.iter().any(|l| l.starts_with("join")), "{forced:?}");
 }
+
+/// The Core of a list literal of `n` functions `\x -> x`, strict or lazy
+/// as [`list_literal`]: every element is a closure built where it is
+/// bound.
+fn fun_list_literal(n: usize, strict: bool) -> String {
+    let (open, close) = if strict {
+        (
+            "(let! (h (-> Int Int) (lam ((x Int)) x)) (let! (t (List (-> Int Int)) ",
+            ") (con Cons ((-> Int Int)) h t)))",
+        )
+    } else {
+        (
+            "(let ((h (-> Int Int) (lam ((x Int)) x))) (let ((t (List (-> Int Int)) ",
+            ")) (con Cons ((-> Int Int)) h t)))",
+        )
+    };
+    let mut body = open.repeat(n);
+    body.push_str("(con Nil ((-> Int Int)))");
+    body.push_str(&close.repeat(n));
+    format!(
+        "(data Int () (I# Int#))
+         (data List (a) (Nil) (Cons a (List a)))
+         (def xs (List (-> Int Int)) {body})
+         (def main Int# 0)"
+    )
+}
+
+/// Lowering a list literal of functions takes work in proportion to its
+/// length (BUG-0193). Every closure is lifted out with `lifted_env`, which
+/// walked every variable in scope to copy the known functions; in the
+/// strict literal the heads of every level around are in scope: twice
+/// the elements took about four times the work. (In the lazy literal
+/// every tail is a thunk with a small environment of its own: linear
+/// already, kept as a guard.)
+#[test]
+fn function_list_literals_lower_in_linear_work() {
+    const N: usize = 2000;
+    for strict in [true, false] {
+        let (m, small) = lower_deep(fun_list_literal(N, strict));
+        // A function per closure.
+        assert!(m.funcs.len() > N, "strict = {strict}: {}", m.funcs.len());
+        let (_, large) = lower_deep(fun_list_literal(2 * N, strict));
+        let what = if strict {
+            "a strict list literal of functions"
+        } else {
+            "a lazy list literal of functions"
+        };
+        assert_linear_work(what, N, small, large);
+    }
+}
+
+/// `pair n`, which returns an unboxed tuple from a chain of `depth`
+/// nested `case`s, every return a literal; `main` takes the call apart.
+fn tuple_return_chain(depth: usize) -> String {
+    let mut body = String::new();
+    for k in 1..=depth {
+        body.push_str(&format!(
+            "(case n (c Int#) (UTup2 Int# Bytes) ({k} (con UTup2 (Int# Bytes) {k} \"\")) (_ "
+        ));
+    }
+    body.push_str("(con UTup2 (Int# Bytes) 0 \"\")");
+    for _ in 0..depth {
+        body.push_str("))");
+    }
+    format!(
+        "(data UTup2 (t0 t1) (UTup2 t0 t1))
+         (def pair (-> Int# (UTup2 Int# Bytes)) (lam ((n Int#)) {body}))
+         (def main Int# (case (pair 0) (u (UTup2 Int# Bytes)) Int# ((UTup2 k s) k)))"
+    )
+}
+
+/// The evaluated results of a function returning an unboxed tuple
+/// (`ww::whnf_results`, FEAT-1012) take work in proportion to the depth
+/// of its `case`s (BUG-0193): `RetWalk` copied its set of evaluated
+/// variables, which holds the case binders of every level around, at
+/// every alternative (about four times the work for twice the depth; it
+/// was not counted then). Its work is now part of the lowering's, and
+/// lowering the chain was quadratic too (the copies of `Lowerer::case`).
+#[test]
+fn tuple_returning_case_chains_take_linear_work() {
+    const N: usize = 1000;
+    let (_, small) = lower_deep(tuple_return_chain(N));
+    let (_, large) = lower_deep(tuple_return_chain(2 * N));
+    assert_linear_work("a case chain returning an unboxed tuple", N, small, large);
+    let results = |depth: usize| {
+        let src = tuple_return_chain(depth);
+        std::thread::Builder::new()
+            .stack_size(1 << 30)
+            .spawn(move || {
+                let p = cirka_core::parse_program(FileId(0), &src).unwrap();
+                let params = cirka_core::ww::whnf_params(&p);
+                let mut work = 0;
+                let res = cirka_core::ww::whnf_results_counted(&p, &params, &mut work);
+                (res, work)
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    let (res, small) = results(N);
+    // Every return gives the string as a literal.
+    assert_eq!(res["pair"], vec![true, true]);
+    let (_, large) = results(2 * N);
+    assert_linear_work("`whnf_results` of the chain", N, small, large);
+}
