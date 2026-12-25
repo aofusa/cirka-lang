@@ -149,7 +149,13 @@ fn the_toolchain_is_pinned_and_asserted_from_the_toolchain_file() {
             text.contains("ENV RUSTUP_TOOLCHAIN=${RUST_CHANNEL}"),
             "{file}"
         );
-        assert!(text.contains("rustc --version | grep -q"), "{file}");
+        // The image fails to build unless rustc is the pinned channel (ec1a908:
+        // a `case` on the whole version line, not a `grep` of a substring).
+        assert!(
+            text.contains(r#"RUN case "$(rustc --version)" in "rustc ${RUST_CHANNEL} "*) ;;"#),
+            "{file}"
+        );
+        assert!(text.contains("exit 1 ;; esac"), "{file}");
         let code: String = text
             .lines()
             .filter(|l| !l.trim_start().starts_with('#'))
