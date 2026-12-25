@@ -84,7 +84,6 @@ pub const CLOCK_REALTIME: c_int = 0;
 pub const CLOCK_MONOTONIC: c_int = 1;
 const STACK_SIZE_PARAM_IS_A_RESERVATION: u32 = 0x0001_0000;
 const INFINITE: u32 = 0xFFFF_FFFF;
-const ALL_PROCESSOR_GROUPS: u16 = 0xFFFF;
 /// What every runtime thread keeps for the handler of a stack overflow
 /// (`SetThreadStackGuarantee`).
 const STACK_GUARANTEE: u32 = 64 << 10;
@@ -356,6 +355,22 @@ pub struct FindData {
     pub alternate: [u16; 14],
 }
 
+/// `SYSTEM_INFO` (x64, 48 bytes).
+#[repr(C)]
+pub struct SystemInfo {
+    pub architecture: u16,
+    pub reserved: u16,
+    pub page_size: u32,
+    pub min_address: *mut c_void,
+    pub max_address: *mut c_void,
+    pub active_mask: usize,
+    pub processors: u32,
+    pub processor_type: u32,
+    pub granularity: u32,
+    pub level: u16,
+    pub revision: u16,
+}
+
 /// `EXCEPTION_RECORD` (x64, 152 bytes).
 #[repr(C)]
 pub struct ExceptionRecord {
@@ -393,6 +408,8 @@ const _: () = {
     assert!(offset_of!(MemoryInfo, kind) == 40);
     assert!(size_of::<FindData>() == 592);
     assert!(offset_of!(FindData, name) == 44);
+    assert!(size_of::<SystemInfo>() == 48);
+    assert!(offset_of!(SystemInfo, processors) == 32);
     assert!(size_of::<ExceptionRecord>() == 152);
     assert!(offset_of!(ExceptionRecord, info) == 32);
     assert!(size_of::<sockaddr_storage>() == 128);
@@ -478,7 +495,9 @@ unsafe extern "system" {
     ) -> *mut c_void;
     fn SwitchToFiber(fiber: *mut c_void);
     fn DeleteFiber(fiber: *mut c_void);
-    fn GetActiveProcessorCount(group: u16) -> u32;
+    fn GetCurrentProcess() -> Handle;
+    fn GetProcessAffinityMask(process: Handle, mask: *mut usize, system: *mut usize) -> i32;
+    fn GetSystemInfo(info: *mut SystemInfo);
     fn AcquireSRWLockExclusive(l: *mut pthread_mutex_t);
     fn ReleaseSRWLockExclusive(l: *mut pthread_mutex_t);
     fn TryAcquireSRWLockExclusive(l: *mut pthread_mutex_t) -> u8;
@@ -991,14 +1010,29 @@ pub unsafe fn sched_yield() -> c_int {
     0
 }
 
-/// `sysconf(_SC_NPROCESSORS_ONLN)`: the processors of every group.
+/// `sysconf(_SC_NPROCESSORS_ONLN)`: the processors the process may run
+/// on, the bits of its affinity mask (`GetProcessAffinityMask`). Before
+/// Windows 11 a process runs in one processor group, so counting every
+/// group would let the pool oversubscribe it. When the masks cannot be
+/// read (zero for a process with threads in several groups), the
+/// processors of the current group (`GetSystemInfo`).
 ///
 /// # Safety
 /// None.
 pub unsafe fn sysconf(name: c_int) -> c_long {
     if name == SC_NPROCESSORS_ONLN {
-        // SAFETY: a plain call.
-        return unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) } as c_long;
+        let (mut mask, mut system) = (0usize, 0usize);
+        // SAFETY: plain calls with valid out pointers; `info` is written
+        // by GetSystemInfo.
+        unsafe {
+            if GetProcessAffinityMask(GetCurrentProcess(), &mut mask, &mut system) != 0 && mask != 0
+            {
+                return mask.count_ones() as c_long;
+            }
+            let mut info: SystemInfo = core::mem::zeroed();
+            GetSystemInfo(&mut info);
+            return info.processors.max(1) as c_long;
+        }
     }
     set_errno(EINVAL);
     -1
@@ -1618,7 +1652,9 @@ pub unsafe fn getcwd(buf: *mut c_char, size: size_t) -> *mut c_char {
                 set_errno(ERANGE);
                 null_mut()
             } else {
-                let dst = core::slice::from_raw_parts_mut(buf as *mut u8, size);
+                // Zeroed first: the caller's buffer may be uninitialized.
+                core::ptr::write_bytes(buf as *mut u8, 0, len + 1);
+                let dst = core::slice::from_raw_parts_mut(buf as *mut u8, len + 1);
                 let k = util::utf16_to_utf8(wide, dst);
                 dst[k] = 0;
                 buf
@@ -1650,12 +1686,17 @@ pub unsafe fn gethostname(name: *mut c_char, len: size_t) -> c_int {
         return -1;
     }
     let wide = &w[..(n as usize).min(w.len())];
-    if util::utf8_len_of_utf16(wide) + 1 > len {
+    let need = util::utf8_len_of_utf16(wide) + 1;
+    if need > len {
         set_errno(ENAMETOOLONG);
         return -1;
     }
-    // SAFETY: guaranteed by the caller.
-    let dst = unsafe { core::slice::from_raw_parts_mut(name as *mut u8, len) };
+    // SAFETY: guaranteed by the caller (`need <= len`); zeroed first, as
+    // the caller's buffer may be uninitialized.
+    let dst = unsafe {
+        core::ptr::write_bytes(name as *mut u8, 0, need);
+        core::slice::from_raw_parts_mut(name as *mut u8, need)
+    };
     let k = util::utf16_to_utf8(wide, dst);
     dst[k] = 0;
     0
@@ -1696,7 +1737,8 @@ pub unsafe fn opendir(path: *const c_char) -> *mut c_void {
             w.push(0x5C); // '\'
         }
         w.push(0x2A); // '*'
-        let d = malloc(core::mem::size_of::<Dir>()) as *mut Dir;
+        // Zeroed, so that `readdir` forms its slice over initialized bytes.
+        let d = calloc(1, core::mem::size_of::<Dir>()) as *mut Dir;
         if d.is_null() {
             set_errno(ENOMEM);
             return null_mut();

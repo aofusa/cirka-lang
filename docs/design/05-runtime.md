@@ -867,7 +867,9 @@ CRT のライブラリ・kernel32.lib・bcrypt.lib はドライバが渡す。
     `SetThreadStackGuarantee(64 KiB)` を呼んでから関数を呼び、結果を `pthread_join` (`WaitForSingleObject`・`CloseHandle`) まで持つ。
     切り離したスレッドのハンドルはすぐ閉じる。ガードの大きさは OS のもの。ロックは `SRWLOCK`、条件変数は `CONDITION_VARIABLE`
     (`SleepConditionVariableSRW`)。どちらも 0 で初期化され、破棄は何もしない。`sched_yield` は `SwitchToThread`、プロセッサの数は
-    `GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)`。`setrlimit` は何もしない (`getrlimit` は UCRT の上限 8192)。
+    プロセスのアフィニティのマスク (`GetProcessAffinityMask`) のビットの数で、読めなければ (スレッドが複数のプロセッサグループに
+    あるときは 0) `GetSystemInfo` の今のグループの数。Windows 11 より前のプロセスは 1 つのグループで走るので、すべてのグループを
+    数えるとプールが詰め込みすぎになる。シグナルのスタック (`install_alt_stack`) は Windows では取らない (スタックの保証が代わる)。`setrlimit` は何もしない (`getrlimit` は UCRT の上限 8192)。
   - ファイル: UCRT の記述子 (`_read`・`_write`・`_close`・`_fstat64`・`_wstat64`・`_wunlink`・`_wmkdir`・`_wrmdir`・`_pipe`)。
     `open` は `CreateFileW` で開いて `_open_osfhandle` で記述子にし、いつもバイナリで継承しない。共有は読み・書き・削除
     (`FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`) なので、開いているファイルや `map_file` で写したファイルの

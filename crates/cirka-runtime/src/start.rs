@@ -610,10 +610,15 @@ extern "C" fn on_segv(_sig: c_int, info: *mut sys::siginfo_t, _ctx: *mut c_void)
 }
 
 /// Gives the calling thread an alternate signal stack, on which the handler
-/// reports a stack overflow. Returns its memory (null if none), which
-/// [`remove_alt_stack`] releases.
+/// reports a stack overflow. Returns its memory (null if none, as always on
+/// Windows), which [`remove_alt_stack`] releases.
 pub(crate) fn install_alt_stack() -> *mut c_void {
     const ALT: usize = 64 << 10;
+    // Windows has no signal stack: the thread's stack guarantee stands in
+    // for it (`sys::sigaltstack` does nothing).
+    if cfg!(windows) {
+        return core::ptr::null_mut();
+    }
     // SAFETY: a fresh allocation registered as this thread's signal stack.
     unsafe {
         let mem = sys::malloc(ALT);
