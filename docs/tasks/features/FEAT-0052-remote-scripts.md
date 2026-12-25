@@ -29,7 +29,7 @@
 ## メモ
 
 - 実装: `scripts/remote.sh`。`source` すると関数だけを定義する (ガードを直接テストできる)。コマンドの形と規則は [15-gpu-and-remote.md](../../design/15-gpu-and-remote.md) §3.3、判断は ADR-240・241。
-- 同期は追加と上書きだけ (ADR-240)。git から消したファイルが遠隔に残って困るときは、遠隔の作業ディレクトリを手で消してから `sync` し直す。(ラウンド 6 で、前の同期のうち消えたファイルを消すように変えた。BUG-0178)
+- 同期は追加と上書きだけ (ADR-240)。git から消したファイルが遠隔に残って困るときは、遠隔の作業ディレクトリを手で消してから `sync` し直す。(ラウンド 6 で、前の同期のうち消えたファイルを消すように変えた。BUG-0178、ADR-272)
 - 遠隔のコマンドの形 (特に Windows の `cmd /c "..."` の引用と、`tar`・`scp` の相対パス) は、実際のホストでしか確かめられない。
   利用者の環境で `scripts/remote.sh <mac|win> check` → `sync` の順に実行し、その結果をここに記録する (状態は `done` にしない)。
 - 実機の結果 (2026-12-24、主セッション): `check` は両方で成功した。macOS は uname・cargo/rustc 1.99.1・Apple clang 17・git が出て、同期の前は "workdir: absent"。
@@ -70,5 +70,10 @@
 - ラウンド 6 (2026-12-25、BUG-0176・BUG-0177・BUG-0178): 実機で、利用者の rustup が初回のインストールを行い `~/.cargo/bin` の時刻を変えたこと、一時ファイルが作業ディレクトリの外に出ること、`sync` が古い `sys.rs` を残して macOS のビルドを壊したことが分かった。
   直したこと: 非公開の rustup (SHA-256 を照合した `rustup-init` を `_remote/cargo/bin/rustup` に置く。インストーラは実行しない)、`PATH` から `.cargo/bin` を除く、`check` はプロキシを実行しない、`TMPDIR`・`TEMP`・`TMP` を `_remote/tmp` に、`fetch` は `tmp/` を除く、
   `sync` は `_remote/synced.lst` で前の同期のうち消えたファイルを消す (検査つき)。Windows の引用符が要る手順は、`sync` が書く `_remote\cirka-sync.cmd`・`_remote\cirka-toolchain.cmd` に入れた。詳細は 15 §3.3 と各 BUG。
-  実機の確認 (主セッション) は未了: 強制した初回のインストールの前後での利用者の `~/.rustup`・`~/.cargo`・`~/.cargo/bin` の時刻、`TMPDIR` を設定したビルド、名前を変えたファイルを挟んだ 2 回の `sync`。
+  ラウンド 6 の 2 回目 (独立したレビューの指摘、ADR-272): macOS の `sync` がヒアドキュメント (bash 3.2 は `$TMPDIR` か `/tmp` に書く) で一覧を送っていたので、一覧は rsync で送り、作業ディレクトリに入る macOS のスクリプトはすべて `cd` の直後に `TMPDIR` を設定する。
+  Windows は 2 つのバッチファイルで遅延展開を無効にし、行は `cmd /d /v:off /c`、検査は `! % ^` を拒否する。Windows も親のディレクトリのリンク (ジャンクション) を調べ、消せなかったファイルがあれば古い一覧を残す。
+  SHA-256 は PowerShell ではなく certutil で求め、`rustup-init` は `_remote/tmp` に取り、`minimal` の profile で入れる。ASCII 以外や `~` と数字を含む古いパスは消さずに報告し、Windows のデバイス名の要素は拒否する。
+  この修正の前に同期したホストに残る古いファイルは、15 §3.3 の手順で手で消す。macOS の `crates/cirka-runtime/src/sys.rs` は主セッションが 2026-12-25 に手で消した。
+  `check` の Windows の空きは今も PowerShell で出す (起動が `%LOCALAPPDATA%` に書きうる。未解決)。
+  実機の確認 (主セッション) は未了: 強制した初回のインストールの前後での利用者の `~/.rustup`・`~/.cargo`・`~/.cargo/bin` の時刻、macOS の `$TMPDIR` の一覧、レジストリの遅延展開と AutoRun、`TMPDIR` を設定したビルド、名前を変えたファイルを挟んだ 2 回の `sync`。
 

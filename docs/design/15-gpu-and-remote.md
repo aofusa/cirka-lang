@@ -100,7 +100,8 @@ scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカル�
   英数字・`.`・`_`・`-`・`/` 以外の文字 (空白・改行・引用符・`$`・バッククォート・`;`・`&`・`|`・`*`・`\`・ドライブ文字の `:` など)。
 - 遠隔のパスは `WORKDIR` + 固定の相対名 (`_remote/`、`cirka-sync.tar`、`cirka-fetch.tar`) と、同期した追跡ファイルの相対パスだけで作る。macOS の遠隔のコマンドの引数は `'...'` で囲む。
   Windows の引数は、英数字と `. _ / : = , + @ \ -` だけを、引用符を付けずにそのまま渡し、空の引数と、それ以外の文字を含む引数 (空白・タブ・引用符・`$`・バッククォート・`% ! ^ & | < > ( ) ;`・非 ASCII など) は拒否する (終了コード 1、何も送らない)。
-  Windows の行は `cmd /c "<行>"` で、sshd の既定のシェルが **cmd.exe でも PowerShell でも同じ意味になる**ように作る (ADR-240)。PowerShell は外側の `"..."` の中で `$名前` と `$(...)` を展開し、
+  Windows の行は `cmd /d /v:off /c "<行>"` で、sshd の既定のシェルが **cmd.exe でも PowerShell でも同じ意味になる**ように作る (ADR-240)。
+  `/d` はレジストリの AutoRun のコマンドを実行させず、`/v:off` はレジストリが遅延展開を有効にしていても無効にする (ADR-272)。PowerShell は外側の `"..."` の中で `$名前` と `$(...)` を展開し、
   バッククォートをエスケープに使い、中の `"` で文字列を閉じ、Unicode の引用符 (U+2018〜U+201E) も引用符として扱う。外側の cmd.exe は `"` のたびに引用の状態が反転するので、引用した引数の中の `& | < > ( )` が外側で効く。
   だから行には外側の対のほかに `"` を置かず、`$`・バッククォート・非 ASCII を入れない。空白を含む引数が要るときは、コマンドを `.cmd` ファイルにしてリポジトリに置き、それを `run` する。
 - 削除は、作業ディレクトリの中の固定の名前 (Windows の `cirka-sync.tar`・`cirka-fetch.tar`、`_remote/` の中のこのスクリプトが書いたファイル) と、`sync` が前の同期の一覧から求めた古いファイル (下の「同期」。検査したパスの **ファイルだけ**) に限る。
@@ -113,24 +114,40 @@ scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカル�
   作業ツリーで消してあってまだコミットしていないファイルは送らない。内容は作業ツリーの現在のもの (未コミットの変更を含む)。
 - macOS: 先に ssh で作業ディレクトリを作り (`mkdir -p`)、`rsync -a --files-from=- --from0 ./ <host>:<WORKDIR>/` で送る。
 - Windows: 一覧から tar をこちらで作り (`tar --null --no-recursion -T - -cf`)、`scp` で作業ディレクトリへ送り、遠隔で `tar -xf` で展開して tar を `del` する。
-- **前の同期がコピーして今回は送らないファイルを消す** (ADR-240、BUG-0178)。`rsync --delete` は `--files-from` と組み合わせると余分なファイルを消さず、tar の展開も上書きだけなので、自分で一覧を持つ。
+- **前の同期がコピーして今回は送らないファイルを消す** (ADR-272、BUG-0178。ADR-240 の「追加と上書きだけ」を変えた)。`rsync --delete` は `--files-from` と組み合わせると余分なファイルを消さず、tar の展開も上書きだけなので、自分で一覧を持つ。
   以前は古いファイルを消さなかったので、`sys/mod.rs` に移る前の `crates/cirka-runtime/src/sys.rs` が macOS に残り、ランタイムのビルドが E0761 で失敗した (2026-12-25)。
   - 毎回の `sync` は、送ったパスの一覧 (1 行 1 パス) を遠隔の `_remote/synced.lst` に残す。改行を含むパスが追跡されていれば `sync` を拒否する。
   - 次の `sync` は、作業ディレクトリを作るのと同じ遠隔のコマンドで古い一覧を出力させ (`cirka-synced-list: present|none` の行の後ろ。前にシェルの起動ファイルの出力があってもよい。CR は捨てる)、
     こちらで「古い一覧にあって今回は送らないパス」を求める。送るパスと大文字小文字だけが違うパスは消さない (macOS と Windows のファイルシステムは既定で大文字小文字を区別しないので、消すと送ったばかりのファイルが消える)。
-  - 消すパスは、すべてこちらで検査する: 相対パス、空・`.`・`..` の要素がない、`-` で始まらない、バックスラッシュと制御文字がない、`_remote/`・`target/`・`_build/`・`docs/artifacts/`・`.git/` の下でない (大文字小文字を区別せずに比べる)。
-    Windows はさらに `: * ? " < > |` (`del` はワイルドカードとして読む) と非 ASCII がなく、要素が `.` か空白で終わらない。1 つでも外れたら、何もコピーせず何も消さずに終了コード 1 で止まる (パスを表示する)。遠隔の `_remote/synced.lst` を消せば、次の `sync` は初回になる。
+  - 次の古いパスは **消さずに残し**、`sync: kept ... Remove it in the work directory by hand if it is stale` と出す (ADR-272): ASCII 以外のバイトを含むもの (上の大文字小文字の比較は ASCII だけで、ホストは別の Unicode の正規形で持つことがあるので、送ったばかりのファイルの別名かもしれない) と、
+    `~` と数字を含むもの (Windows の 8.3 形式の短い名前 `PROGRA~1` などは、別のファイルの別名かもしれない)。
+  - 消すパスは、すべてこちらで検査する: 相対パス、空・`.`・`..` の要素がない、`-` で始まらない、バックスラッシュと制御文字がない、`_remote/`・`target/`・`_build/`・`.git/` の下でない (大文字小文字を区別せずに比べる)、
+    `docs/artifacts/` の下でない (こちらのエージェントの成果物で送らないもの。大文字小文字を区別する。`Docs/Artifacts/x` は別の追跡ファイルで、`sync` が送ったものなので消してよい)、
+    要素に Windows のデバイス名 (`CON`・`PRN`・`AUX`・`NUL`・`COM1`〜`COM9`・`LPT1`〜`LPT9`、大文字小文字を問わず、拡張子つきも) がない (両方の側)。
+    Windows はさらに `: * ? " < > |` (`del` はワイルドカードとして読む) と `! % ^` (cmd.exe が展開しうる) がなく、要素が `.` か空白で終わらない。`&` と括弧は許す (バッチファイルは FOR 変数で読み、FOR 変数は行の解析のあとで展開されるので、ただの文字になる)。
+    1 つでも外れたら、何もコピーせず何も消さずに終了コード 1 で止まる (パスを表示する)。遠隔の `_remote/synced.lst` を消せば、次の `sync` は初回になる。
   - 一覧がない (初回) ときは何も消さず、`sync: the first sync of this work directory ...: nothing is removed` と出す。
-  - 消すのはコピーのあと。ファイル (とシンボリックリンク自体) だけを消し、ディレクトリになったパスは残す。macOS は親がシンボリックリンクのパスも残す。消したあとに空になったディレクトリは残る。
-  - macOS は、消すパス (`'...'` で囲む) と新しい一覧 (ヒアドキュメント) を 1 つの `ssh <host> sh -s` のスクリプトで送り、最後に `_remote/synced.new` を `_remote/synced.lst` に移す。
-  - Windows は、消すパス (`_remote/sync-remove.lst`、`\` 区切り・CR LF)・新しい一覧 (`_remote/synced.new`)・2 つのバッチファイル (`_remote/cirka-sync.cmd`・`_remote/cirka-toolchain.cmd`、CR LF) を同期の tar に足し (`tar -rf`)、
+    だから、この修正の前に同期したホストには、それまでに残った古いファイルがそのまま残る。見つけるには、遠隔の作業ディレクトリの `find . -type f` (Windows は `dir /s /b /a-d`) から `_remote/`・`target/` などの生成物を除いたものと、こちらの `git ls-files` を比べ、
+    追跡されていないものを作業ディレクトリの中で手で消す (`scripts/remote.sh mac|win run ...` で、1 つずつ相対パスで)。macOS の `crates/cirka-runtime/src/sys.rs` は、主セッションが 2026-12-25 に手で消した。
+  - 消すのはコピーのあと。ファイル (とシンボリックリンク自体) だけを消し、ディレクトリになったパス (ディレクトリへのリンクやジャンクションを含む) は残す。消したあとに空になったディレクトリは残る。
+    親 (祖先) のディレクトリがリンクなら、作業ディレクトリの外を指しうるので消さない。macOS はそのパスだけを残す。Windows はそのとき何も消さない (下)。
+  - 消せなかったファイルがあれば、古い一覧を残し (次の `sync` がもう一度試す)、終了コード 1 で終わる。コピー (rsync・scp) が失敗したときも、消す段に進まず、古い一覧は残る。
+  - macOS は、新しい一覧を `rsync -t` で `_remote/synced.new` に送り (ヒアドキュメントにすると遠隔のシェルの一時ファイルになる)、消すパス (`'...'` で囲む) を 1 つの `ssh <host> sh -s` のスクリプトで送り、最後に `_remote/synced.new` を `_remote/synced.lst` に移す。
+    スクリプトは `set -e` で、`rm` が失敗すればそこで止まる。
+  - Windows は、消すパス (`_remote/sync-remove.lst`、`\` 区切り・CR LF)・その親のディレクトリ (`_remote/sync-parents.lst`。こちらで求めて検査し、重複を除いて短い順)・新しい一覧 (`_remote/synced.new`)・
+    2 つのバッチファイル (`_remote/cirka-sync.cmd`・`_remote/cirka-toolchain.cmd`、CR LF) を同期の tar に足し (`tar -rf`)、
     展開のコマンド (`cd /d <WORKDIR> && tar -xf cirka-sync.tar && del cirka-sync.tar && call _remote\cirka-sync.cmd`) の最後で消す。バッチファイルの中は cmd.exe だけが読むので引用符を使える
-    (`for /f "usebackq eol=| delims=" %%p in (...)`。FOR 変数は行の解析のあとで展開されるので、名前の `& ( ) %` は解釈されない)。
+    (`for /f "usebackq eol=| delims=" %%p in (...)`。FOR 変数は行の解析のあとで展開されるので、名前の `& ( )` は解釈されない)。
+    どちらのバッチファイルも `setlocal EnableExtensions DisableDelayedExpansion` で始める。レジストリが遅延展開を有効にしていると、一覧の `!USERPROFILE!\notes.txt` が作業ディレクトリの外のパスに展開されるから (ADR-272)。
+    `cirka-sync.cmd` は、まず親のディレクトリの属性 (`for %%A in ("%%d")` の `%%~aA`) に再解析ポイントの `l` があるかを `findstr` で調べ、1 つでもあれば (リンクかジャンクション) その名前を出し、何も消さず、古い一覧を残して終了コード 1。
+    `del` は失敗しても 0 で終わることが多いので、消したあとにファイルが残っていれば失敗とする。遅延展開なしではループの中の変数を後で読めないので、失敗は `_remote\tmp` の印のファイルに書く。
   - `--dry-run` は古い一覧を読まないので、消すファイルは分からないと出す。
 
 #### 実行・ビルド・回収
 
-- 遠隔のコマンドは、macOS では `ssh <host> sh -s` の標準入力へ送る短いスクリプトで、Windows では `ssh <host> cmd /c "..."` の 1 行で実行する。
+- 遠隔のコマンドは、macOS では `ssh <host> sh -s` の標準入力へ送る短いスクリプトで、Windows では `ssh <host> cmd /d /v:off /c "..."` の 1 行で実行する。
+  macOS の `/bin/sh` は bash 3.2 で、ヒアドキュメントを必ず `$TMPDIR` (無ければ `/tmp`) の一時ファイルに書く。そこで、作業ディレクトリに入るスクリプトはすべて、`cd` の直後に `_remote/tmp` を作って `TMPDIR` をそこに向け、それより前にヒアドキュメントを置かない。
+  `check` (ホームで動き、何も作らない) にはヒアドキュメントを置かない (BUG-0177、ADR-272。`tests/remote_script.rs` がすべての macOS のスクリプトを調べる)。
   Windows の OpenSSH の既定のシェルは cmd.exe のことも PowerShell のこともある (実機は PowerShell 7。2026-12-24 に確かめた)。`check` はレジストリの `DefaultShell` を表示する (空なら cmd.exe)。
   行はどちらのシェルでも同じ意味になるように作る (上の引数の規則。`tests/remote_script.rs` が、すべての Windows のコマンドの行に、外側以外の `"`・`$`・バッククォート・非 ASCII がないことを検査する)。
   cmd.exe 自身のメッセージは、ホストのコードページ (日本語の Windows では CP932) で返る。ssh 越しにはコンソールがなく `chcp` は効かないので、スクリプトと `fetch` はバイト列をそのまま通す。
@@ -145,7 +162,7 @@ scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカル�
   メンバーは `./<名前>` なので `--exclude=./in` は先頭から照合される (bsdtar は、パターンをメンバー名の先頭から、`/` の境まで照合する。`./in/...` は除かれ、`./input` や `./a/in` は残る)。
   こちらでは展開の前に `tar -tvf` で調べ、通常のファイルとディレクトリだけで、相対パスで `..` を含まないときに限り展開して `cp -R` する (それ以外は終了コード 1)。
   遠隔の書き込みは `<WORKDIR>` の直下の tar と `_remote` の中だけ、こちらの書き込みは `docs/artifacts/remote/<mac|win>/` の中だけ。失敗は終了コード 1 (`fetch` は ssh・scp の状態を通さない)。遠隔のホストは利用者自身のものだが、tar の中身は検査してから使う。
-- **ホストで起きることはすべて作業ディレクトリの中に収める。ツールチェーン・cargo のキャッシュ・一時ファイルも含む** (ADR-240)。
+- **ホストで起きることはすべて作業ディレクトリの中に収める。ツールチェーン・cargo のキャッシュ・一時ファイルも含む** (ADR-240、ADR-272)。
   `rust-toolchain.toml` が版を固定していると、rustup のプロキシ (`cargo` など) は、その版がなければ最初の使用で自動的にインストールする
   (ホストの既定が `stable` で同じ版でも、名前が違えば別に入れる)。環境変数なしだと、これが利用者の rustup のホームに入る。2026-12-24 の実機で `win run cargo --version` がこれを起こし、主セッションが消して確かめた (作業ディレクトリの外を変えてはならない規則への違反)。
   そこで `build` と `run` は、最初に `RUSTUP_HOME=<WORKDIR>/_remote/rustup` と `CARGO_HOME=<WORKDIR>/_remote/cargo` を設定する (macOS はスクリプトの中で `export`、Windows は `set NAME=値&&`。Windows の値はホーム (`%USERPROFILE%`) と検査済みの WORKDIR だけから作る)。
@@ -154,14 +171,16 @@ scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカル�
   `<channel>` はこちらの `rust-toolchain.toml` の `channel = "..."` から読み、`[0-9A-Za-z._-]+` (先頭は `-` と `.` 以外) だけを受け付ける (それ以外は終了コード 1、何も送らない)。
   triple は、macOS が遠隔の `uname -m` (`arm64` は aarch64-apple-darwin、`x86_64` は x86_64-apple-darwin)、Windows は x86_64-pc-windows-msvc 固定 (ARM64 の Windows は未対応)。
   `build` と、Rust のツール (`cargo`・`rustc`・`rustdoc`・`rustfmt`・`rustup`・`cargo-*`) を実行する `run` は、そのツールチェーンの `cargo` が無いときだけ、利用者のコマンドの前に **非公開の rustup** でインストールする (BUG-0176):
-  1. `<WORKDIR>/_remote/cargo/bin/rustup` (`rustup.exe`) が無ければ、ホストの triple の `rustup-init` (Windows は `rustup-init.exe`) を `https://static.rust-lang.org/rustup/dist/<triple>/` から `_remote/` に取り、公開された `<ファイル>.sha256` の先頭の語と比べる。
-     macOS は `curl -q --proto =https --tlsv1.2` と `shasum -a 256`、Windows は `curl.exe` (Windows 10 以降に同梱) と PowerShell の `Get-FileHash`。違えば実行せずに消して終了コード 1。
+  1. `<WORKDIR>/_remote/cargo/bin/rustup` (`rustup.exe`) が無ければ、ホストの triple の `rustup-init` (Windows は `rustup-init.exe`) を `https://static.rust-lang.org/rustup/dist/<triple>/` から `_remote/tmp/` に取り (`fetch` は `tmp/` を戻さないので、途中で失敗した取得が回収されない)、公開された `<ファイル>.sha256` の先頭の語と比べる。
+     macOS は `curl -q --proto =https --tlsv1.2` と `shasum -a 256`、Windows は `curl.exe` (Windows 10 以降に同梱) と `certutil -hashfile <ファイル> SHA256`。
+     PowerShell の `Get-FileHash` は使わない (PowerShell は起動のたびに `%LOCALAPPDATA%` にキャッシュを書く)。certutil の出力は 1 行目が言語に依存するので、ファイルに書いて 2 行目を取り、空白 (古い Windows はバイトの間に入れる) を除いて大文字小文字を区別せずに比べる
+     (`for /f` でコマンドを読むと、AutoRun を実行する cmd.exe が起動するので、ファイルを読む)。違えば実行せずに消して終了コード 1。
   2. 合えば、`rustup-init` を `_remote/cargo/bin/rustup` (`rustup.exe`) に移す。**インストーラは実行しない**。Windows の rustup-init のインストーラは、`--no-modify-path` でもレジストリ (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustup`) にアンインストールの項目を書き、利用者自身の rustup の項目を上書きするから (作業ディレクトリの外)。
      rustup は実行ファイルの名前で動作を決める (名前が `rustup` なら rustup の CLI) ので、移すだけで使える。macOS も同じ手順にする。
-  3. その rustup を絶対パスで、`rustup set auto-self-update disable` (検証した版を自己更新で置き換えない。設定は `_remote/rustup` の中) と、引数なしの `rustup toolchain install` (固定された版を入れる) を実行し、そのツールチェーンの `cargo` ができたかを確かめる (無ければ終了コード 1)。
+  3. その rustup を絶対パスで、`rustup set auto-self-update disable` (検証した版を自己更新で置き換えない。設定は `_remote/rustup` の中)・`rustup set profile minimal` (同じく `_remote/rustup` の設定。`rust-toolchain.toml` の `components` は加えて入る) と、引数なしの `rustup toolchain install` (固定された版を入れる) を実行し、そのツールチェーンの `cargo` ができたかを確かめる (無ければ終了コード 1)。
   すでに `_remote/rustup` にそのツールチェーンの `cargo` があれば、`_remote/cargo/bin/rustup` が無くても (以前に利用者の rustup で入れたもの) そのまま使い、何も取りに行かない。
   Windows の手順は引用符が要るので、`sync` が `_remote\cirka-toolchain.cmd` に書き、`build`・`run` の行はそれを `call` する (無ければ "run sync first" で終了コード 1)。
-  初回は `toolchain: downloading rustup-init into _remote (first time only)` などを出す (macOS ではログにも入る)。**初回のビルドは rustup-init と固定された版を `_remote/` にダウンロードする (数百 MB)**。2 回目からはネットワークに触れない。それ以外の `run` (`uname` や `ver` など) は何も入れない。
+  初回は `toolchain: downloading rustup-init into _remote/tmp (first time only)` などを出す (macOS ではログにも入る)。**初回のビルドは rustup-init と固定された版を `_remote/` にダウンロードする (数百 MB)**。2 回目からはネットワークに触れない。それ以外の `run` (`uname` や `ver` など) は何も入れない。
   `build` と `run` は `RUSTUP_AUTO_INSTALL=0` も設定し、迷い込んだプロキシが何かをインストールしないようにする。利用者の `~/.rustup` と `~/.cargo` には触らない。
   `build` と `run` は、一時ファイル (cargo・rustc・リンカ・clang・xcrun が書く) の場所も `<WORKDIR>/_remote/tmp` にする (macOS は `TMPDIR`、Windows は `TEMP` と `TMP`。無ければ作る。BUG-0177)。
   **ただし、`run` で起動したプログラム自身は、今もホストが許す場所ならどこにでも書ける** (`TMPDIR` を見ずに `/tmp` に書くものなど)。`/tmp` など作業ディレクトリの外に書く実行テストは、ホストで実行しない。
@@ -169,6 +188,7 @@ scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカル�
   clang と git は rustup のプロキシではないので、これまでどおり `PATH` から版を出す。
   実機で確かめるには、利用者の `~/.rustup`・`~/.cargo`・`~/.cargo/bin` とその中身の時刻 (作成・更新・変更) を、強制した初回のインストールの前後で比べる (Windows は `dir /a /t:w` と `/t:c`)。
 - `check` の Windows の空きは、`dir` の出力が言語に依存するので PowerShell の `(Get-Item .).PSDrive.Free` (バイト数) で出す。作業ディレクトリのあるドライブ (まだ無ければホームのドライブ)。
+  PowerShell は起動のときに `%LOCALAPPDATA%` にキャッシュを書きうるので、これは作業ディレクトリの外への書き込みとして残っている (未解決。実機で確かめる)。
   cmd.exe の `if ... else (...) & ...` は `else` の後ろがすべて else の枝に入るので、`if` 全体を `(...)` で囲み、後続の `echo` と PowerShell が必ず動くようにする。
 - `put <ファイル...>`: ローカルの通常のファイル (シンボリックリンクと `.env`・`.env.*` は不可) を、基本名だけで `_remote/in/` へ送る (無ければ作る)。
   基本名は英数字・`.`・`_`・`-` だけで、`-` で始まらず、`.` で終わらず、重複しない。Windows のデバイス名 (`CON`・`PRN`・`AUX`・`NUL`・`COM1`〜`COM9`・`LPT1`〜`LPT9`、大文字小文字を問わず、拡張子つきも) は、どちらの側にも送れるように拒否する。ほかの場所には書かない。追跡されないクロスビルドのバイナリ (`docs/artifacts/cross/<os>/`) を送るために使う。
@@ -179,7 +199,9 @@ scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカル�
 `tests/remote_script.rs` (`misc` の区画)。本物の `.env` は読まず、どこにも接続しない。一時的な git リポジトリ (追跡されるファイル・無視される `.env` と `target/`) に、
 偽の `ssh`・`rsync`・`scp` (引数と標準入力を記録する) を `PATH` の先頭に置き、偽の環境ファイル (`CIRKA_ENV_FILE`) で `remote.sh` を実行する (ADR-241)。
 ガードは `remote.sh` を `source` して関数を直接呼び、1 つずつ検査する。
-偽の `ssh` は、`sync` が古い一覧を読むコマンドに、偽の `synced.lst` を (前にシェルの起動ファイルの出力の行を置き、Windows では CR LF で) 返す。Windows の同期の tar に足したファイル (消すパス・新しい一覧・2 つのバッチファイル) は、tar から取り出して検査する。
+偽の `ssh` は、`sync` が古い一覧を読むコマンドに、偽の `synced.lst` を (前にシェルの起動ファイルの出力の行を置き、Windows では CR LF で) 返す。Windows の同期の tar に足したファイル (消すパス・親のディレクトリ・新しい一覧・2 つのバッチファイル) は、tar から取り出して検査する。
+2 つのバッチファイルは CR LF の文字列としてバイトごとに比べる。macOS の `rr_rm` は、ディレクトリ・ディレクトリへのリンク・親がリンクのパス・`a/-x` の一時的な木で、Linux の `sh` で実際に動かす。
+偽の `rsync` と `scp` は失敗させられ (`FAKE_RSYNC_FAIL`・`FAKE_SCP_FAIL`)、そのとき消す段に進まないことを検査する。cmd.exe はないので、certutil の出力の読み方は同じ手順を Rust で再現して、空白のある出力とない出力で検査する。
 
 ### 3.4 GUI の検証方法
 

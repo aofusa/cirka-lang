@@ -43,9 +43,17 @@ scripts/remote.sh mac run cargo --version
   - `check` はプロキシを実行しない。`_remote` のツールチェーンがあればその `cargo`・`rustc` の版を出し、なければ "no toolchain under _remote yet" と出す。
   - Windows のインストールは引用符が要るので、`sync` が `_remote\cirka-toolchain.cmd` に書き、`build`・`run` の行はそれを `call` する。
 
+- [x] 2 回目 (独立したレビューの指摘、ADR-272)
+  - Windows の SHA-256 は `certutil -hashfile <ファイル> SHA256` で求める。PowerShell は起動のたびに `%LOCALAPPDATA%` にキャッシュを書くので使わない。
+    出力はファイルに書いて 2 行目を取り (1 行目は言語に依存する)、空白 (古い Windows はバイトの間に入れる) を除いて、大文字小文字を区別せずに比べる。
+  - `rustup-init` は両方のホストで `_remote/tmp/` に取る (`fetch` は `tmp/` を戻さない)。
+  - 非公開の rustup で `rustup set profile minimal` を実行してから `rustup toolchain install` する (設定は `_remote/rustup` の中。`rust-toolchain.toml` の `components` は加えて入る)。
+  - テスト: `the_private_rustup_is_downloaded_and_checked` (新しい手順)・`the_certutil_hash_is_read_in_any_language_and_spacing`・`windows_batch_files_are_written_byte_for_byte`。
+
 ## メモ
 
 - 主セッションの設計 (§2) では `rustup-init -y --no-modify-path --default-toolchain none --profile minimal` を実行する案だった。実装では **インストーラを実行せず、検証した `rustup-init` を `rustup` の名前でコピーする** ことにした。
   Windows の rustup-init のインストーラは、`--no-modify-path` でもレジストリ (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustup`) にアンインストールの項目を書く。これは作業ディレクトリの外で、利用者自身の rustup の項目を上書きする。
   rustup は実行ファイルの名前で動作を決める (名前が `rustup` なら rustup の CLI) ので、コピーで足りる。macOS も同じ手順にそろえた。
+- `check` の Windows の空きは今も PowerShell で出すので、PowerShell の起動が `%LOCALAPPDATA%` に書きうる (未解決。実機で確かめる)。
 - 残り: CI と、実機での確認 (利用者の `~/.rustup`・`~/.cargo`・`~/.cargo/bin` の時刻を、強制した初回のインストールの前後で比べる。FEAT-0052 のラウンド 6)。

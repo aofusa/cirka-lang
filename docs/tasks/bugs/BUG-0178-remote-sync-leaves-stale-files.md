@@ -39,8 +39,22 @@ scripts/remote.sh mac sync    # 遠隔に a.rs が残る
   - macOS は、消すパスと新しい一覧を 1 つの `ssh <host> sh -s` のスクリプトで送る。Windows は、消すパス (`_remote/sync-remove.lst`、`\` 区切り・CR LF) と新しい一覧と 2 つのバッチファイルを同期の tar に入れ、展開のコマンドの最後で `_remote\cirka-sync.cmd` を `call` する。
   - 一覧は 1 行 1 パスなので、改行を含むパスが追跡されていれば `sync` を拒否する。
 
+- [x] 2 回目 (独立したレビューの指摘、ADR-272)
+  - 2 つのバッチファイルは `setlocal EnableExtensions DisableDelayedExpansion` で始める。Windows の行はすべて `cmd /d /v:off /c` (AutoRun なし、遅延展開なし)。
+    レジストリが遅延展開を有効にしていると、一覧の `!USERPROFILE!\notes.txt` が作業ディレクトリの外のパスに展開されうるため。Windows の検査は `! % ^` も拒否する (`&` と括弧は FOR 変数の中ではただの文字なので許す)。
+  - Windows も親のディレクトリのリンクを調べる。`sync` が消すパスのすべての親 (`_remote\sync-parents.lst`、検査済み・重複なし・短い順) を書き、バッチファイルは何かを消す前に、その属性に再解析ポイントの `l` があるかを調べる。
+    1 つでもあれば (リンクかジャンクション) その名前を出し、何も消さず、古い一覧を残して終了コード 1。
+  - Windows で消せなかったファイル (`del` のあとに残っているもの) があれば、`_remote\tmp` の印のファイルに書き、古い一覧を残してパスを出し、終了コード 1 (macOS と同じ)。
+  - 古いパスのうち、ASCII 以外のバイトを含むもの (大文字小文字の比較は ASCII だけ) と、`~` と数字を含むもの (8.3 形式の短い名前かもしれない) は消さず、`kept` と出して手で消すように促す。
+  - 検査: `_remote/`・`target/`・`_build/`・`.git/` は大文字小文字を区別せず、`docs/artifacts/` は区別して比べる (`Docs/Artifacts/x` は送った追跡ファイルなので消してよい)。両方の側で、要素に Windows のデバイス名があれば拒否する。
+    `rr_is_generated` は、`/` の付かない `_remote`・`target`・`_build`・`docs/artifacts` (その名前の追跡されたシンボリックリンク) にも当たる。
+  - テスト: `mac_rr_rm_removes_files_and_links_only` (Linux の `sh` で一時的な木に対して実際に動かす)・`windows_batch_files_are_written_byte_for_byte`・`ancestors_are_unique_and_shortest_first`・
+    `sync_keeps_non_ascii_names_and_short_names`・`a_failed_transfer_keeps_the_old_list` (偽の rsync・scp を失敗させる)・`remove_path_guard`・`sync_refuses_a_bad_old_list`・`file_list_filter` に追加。
+
 ## メモ
 
-- ADR-240 の「同期は追加と上書きだけ」を、この修正で変えた (00-overview.md の ADR-240 の行と 15 §3.3 を更新した)。
+- ADR-240 の「同期は追加と上書きだけ」を、この修正で変えた。決定は ADR-272 に記録した (1 回目に書き換えた ADR-240 の行は元に戻した)。
 - ファイルを消したあとに空になったディレクトリは残る。
+- この修正の前に同期したホストには、それまでの古いファイルが残る (最初の `sync` は一覧がないので何も消さない)。見つけるには、遠隔の作業ディレクトリの `find . -type f` (Windows は `dir /s /b /a-d`) から生成物 (`_remote/`・`target/` など) を除いたものと、こちらの `git ls-files` を比べ、
+  追跡されていないものを作業ディレクトリの中で手で消す (15 §3.3)。macOS の `crates/cirka-runtime/src/sys.rs` は、主セッションが 2026-12-25 に手で消した。
 - 残り: CI と、実機で名前を変えたファイルを挟んで 2 回 `sync` する確認 (FEAT-0052 のラウンド 6)。

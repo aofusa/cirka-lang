@@ -34,6 +34,12 @@ scripts/remote.sh --dry-run win build    # TEMP・TMP を設定していない
   - `PATH` の `.cargo/bin` は BUG-0176 で除いた。Homebrew の `bin` (`/opt/homebrew/bin`・`/usr/local/bin`) は、Homebrew にしかない道具 (macOS の移植の実行テストで使う LLVM の clang、Vulkan SDK の道具) のために残し、システムの項目の後ろに置いた。
   - `remote.sh` の使い方と 15 §3.3 に、`run` で起動したプログラムは今もどこにでも書けると書いた。`/tmp` などに書く実行テストはホストで実行しない。
 
+- [x] 2 回目 (独立したレビューの指摘、ADR-272)
+  - macOS の `/bin/sh` (bash 3.2) は、ヒアドキュメントを必ず `$TMPDIR` か `/tmp` の一時ファイルに書く。`sync` は約 165 KB の新しい一覧をヒアドキュメントで送っていたので、作業ディレクトリの外にファイルを作っていた。
+  - 作業ディレクトリに入る macOS のスクリプトは、すべて `cd` の直後に `_remote/tmp` を作り、`TMPDIR` をそこに向ける。それより前にヒアドキュメントを置かない。
+  - 新しい一覧は、ほかのファイルと同じ `rsync` で `_remote/synced.new` に送る。`check` にはヒアドキュメントを置かない (何も作らない)。
+  - テスト: `mac_scripts_write_no_temporary_file_outside_the_work_directory` (すべてのサブコマンドの macOS のスクリプトを調べ、`TMPDIR` の行より前の `<<` と、`check` の `<<` を失敗にする)。
+
 ## メモ
 
 - 利用者が `run` で起動するプログラム自身の書き込みは、この修正では防げない (`TMPDIR` を使わずに `/tmp` に直接書くものなど)。

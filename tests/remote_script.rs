@@ -748,6 +748,210 @@ fn member(sb: &Sandbox, name: &str) -> String {
     text(&out.stdout)
 }
 
+/// `_remote/cirka-sync.cmd`, byte for byte (CR LF), as every Windows sync writes it.
+const WIN_SYNC_CMD: &str = concat!(
+    "@echo off\r\n",
+    "rem Written by scripts/remote.sh (sync); run there after the files are unpacked. BUG-0178.\r\n",
+    "rem Removes the files of the previous sync that this one did not send, then keeps the new list.\r\n",
+    "setlocal EnableExtensions DisableDelayedExpansion\r\n",
+    "if not exist \"_remote\\tmp\\\" mkdir \"_remote\\tmp\"\r\n",
+    "del /f /q \"_remote\\tmp\\sync-links.lst\" \"_remote\\tmp\\sync-failed.lst\" 2>nul\r\n",
+    "for /f \"usebackq eol=| delims=\" %%d in (\"_remote\\sync-parents.lst\") do for %%A in (\"%%d\") do (\r\n",
+    "  if not \"%%~aA\"==\"\" (\r\n",
+    "    echo %%~aA| findstr /l \"l\" >nul\r\n",
+    "    if not errorlevel 1 (>>\"_remote\\tmp\\sync-links.lst\" echo %%d)\r\n",
+    "  )\r\n",
+    ")\r\n",
+    "if exist \"_remote\\tmp\\sync-links.lst\" (\r\n",
+    "  echo sync: refusing to remove anything, so the old list is kept: these parent directories are links or junctions: 1>&2\r\n",
+    "  type \"_remote\\tmp\\sync-links.lst\" 1>&2\r\n",
+    "  exit /b 1\r\n",
+    ")\r\n",
+    "for /f \"usebackq eol=| delims=\" %%p in (\"_remote\\sync-remove.lst\") do (\r\n",
+    "  if exist \"%%p\\\" (\r\n",
+    "    echo sync: kept %%p, it is a directory now\r\n",
+    "  ) else if exist \"%%p\" (\r\n",
+    "    del /f /q /a \"%%p\" 2>nul\r\n",
+    "    if exist \"%%p\" (>>\"_remote\\tmp\\sync-failed.lst\" echo %%p) else echo sync: removed %%p\r\n",
+    "  )\r\n",
+    ")\r\n",
+    "if exist \"_remote\\tmp\\sync-failed.lst\" (\r\n",
+    "  echo sync: these files could not be removed, so the old list is kept: 1>&2\r\n",
+    "  type \"_remote\\tmp\\sync-failed.lst\" 1>&2\r\n",
+    "  exit /b 1\r\n",
+    ")\r\n",
+    "del /f /q \"_remote\\sync-remove.lst\" \"_remote\\sync-parents.lst\"\r\n",
+    "move /y \"_remote\\synced.new\" \"_remote\\synced.lst\" >nul || exit /b 1\r\n",
+);
+
+/// `_remote/cirka-toolchain.cmd`, byte for byte (CR LF), as every Windows sync writes it.
+const WIN_TOOLCHAIN_CMD: &str = concat!(
+    "@echo off\r\n",
+    "rem Written by scripts/remote.sh (sync); called by build and run when the toolchain is missing.\r\n",
+    "rem Installs a private rustup and the pinned toolchain under _remote. BUG-0176.\r\n",
+    "setlocal EnableExtensions DisableDelayedExpansion\r\n",
+    "set \"CH=%~1\"\r\n",
+    "set \"T=x86_64-pc-windows-msvc\"\r\n",
+    "set \"U=https://static.rust-lang.org/rustup/dist/%T%/rustup-init.exe\"\r\n",
+    "set \"D=_remote\\tmp\\rustup-init.exe\"\r\n",
+    "if \"%CH%\"==\"\" (echo toolchain: no channel was given 1>&2 & exit /b 1)\r\n",
+    "if not defined RUSTUP_HOME (echo toolchain: RUSTUP_HOME is not set 1>&2 & exit /b 1)\r\n",
+    "if not defined CARGO_HOME (echo toolchain: CARGO_HOME is not set 1>&2 & exit /b 1)\r\n",
+    "set \"R=%CARGO_HOME%\\bin\\rustup.exe\"\r\n",
+    "if exist \"%R%\" goto toolchain\r\n",
+    "if not exist \"_remote\\tmp\\\" mkdir \"_remote\\tmp\"\r\n",
+    "echo toolchain: downloading rustup-init.exe into _remote\\tmp, first time only\r\n",
+    "del /f /q \"%D%\" \"%D%.sha256\" \"%D%.hash\" 2>nul\r\n",
+    "curl.exe -q --proto =https --tlsv1.2 -fsSL -o \"%D%\" \"%U%\" || exit /b 1\r\n",
+    "curl.exe -q --proto =https --tlsv1.2 -fsSL -o \"%D%.sha256\" \"%U%.sha256\" || exit /b 1\r\n",
+    "certutil -hashfile \"%D%\" SHA256 >\"%D%.hash\" || goto badsum\r\n",
+    "set \"WANT=\"\r\n",
+    "for /f \"usebackq tokens=1\" %%h in (\"%D%.sha256\") do if not defined WANT set \"WANT=%%h\"\r\n",
+    "set \"GOT=\"\r\n",
+    "for /f \"usebackq skip=1 delims=\" %%h in (\"%D%.hash\") do if not defined GOT set \"GOT=%%h\"\r\n",
+    "if not defined WANT goto badsum\r\n",
+    "if not defined GOT goto badsum\r\n",
+    "set \"GOT=%GOT: =%\"\r\n",
+    "if /i not \"%WANT%\"==\"%GOT%\" goto badsum\r\n",
+    "echo toolchain: rustup-init.exe matches its published SHA-256\r\n",
+    "if not exist \"%CARGO_HOME%\\bin\\\" mkdir \"%CARGO_HOME%\\bin\"\r\n",
+    "move /y \"%D%\" \"%R%\" >nul || exit /b 1\r\n",
+    "del /f /q \"%D%.sha256\" \"%D%.hash\"\r\n",
+    ":toolchain\r\n",
+    "\"%R%\" set auto-self-update disable || exit /b 1\r\n",
+    "\"%R%\" set profile minimal || exit /b 1\r\n",
+    "echo toolchain: installing the pinned toolchain under _remote/rustup, first time only\r\n",
+    "\"%R%\" toolchain install || exit /b 1\r\n",
+    "if not exist \"%RUSTUP_HOME%\\toolchains\\%CH%-%T%\\bin\\cargo.exe\" (echo toolchain: the install did not produce the cargo of %CH%-%T% 1>&2 & exit /b 1)\r\n",
+    "exit /b 0\r\n",
+    ":badsum\r\n",
+    "echo toolchain: the SHA-256 of rustup-init.exe does not match the published one, so it is not run 1>&2\r\n",
+    "del /f /q \"%D%\" \"%D%.sha256\" \"%D%.hash\" 2>nul\r\n",
+    "exit /b 1\r\n",
+);
+
+#[test]
+fn windows_batch_files_are_written_byte_for_byte() {
+    let sb = Sandbox::new("win_batch_bytes");
+    old_list(&sb, &["old/gone.rs", "a&b (1)/c.txt"]);
+    let out = sb.run(&["win", "sync"]);
+    assert!(ok(&out), "{}", text(&out.stderr));
+    assert_eq!(member(&sb, "_remote/cirka-sync.cmd"), WIN_SYNC_CMD);
+    assert_eq!(
+        member(&sb, "_remote/cirka-toolchain.cmd"),
+        WIN_TOOLCHAIN_CMD
+    );
+    assert_eq!(
+        member(&sb, "_remote/sync-remove.lst"),
+        "old\\gone.rs\r\na&b (1)\\c.txt\r\n"
+    );
+    assert_eq!(
+        member(&sb, "_remote/sync-parents.lst"),
+        "a&b (1)\r\nold\r\n"
+    );
+    // Delayed expansion is off before anything else, the parents are checked before anything is
+    // removed, and a failure leaves before the old list is replaced.
+    let at = |w: &str| {
+        WIN_SYNC_CMD
+            .find(w)
+            .unwrap_or_else(|| panic!("{w}: {WIN_SYNC_CMD}"))
+    };
+    let order = [
+        "setlocal EnableExtensions DisableDelayedExpansion",
+        "in (\"_remote\\sync-parents.lst\") do",
+        "if exist \"_remote\\tmp\\sync-links.lst\" (",
+        "in (\"_remote\\sync-remove.lst\") do",
+        "if exist \"_remote\\tmp\\sync-failed.lst\" (",
+        "move /y \"_remote\\synced.new\" \"_remote\\synced.lst\"",
+    ];
+    let pos: Vec<usize> = order.iter().map(|&w| at(w)).collect();
+    assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
+    for batch in [WIN_SYNC_CMD, WIN_TOOLCHAIN_CMD] {
+        assert!(batch.contains("\r\nsetlocal EnableExtensions DisableDelayedExpansion\r\n"));
+        assert!(!batch.contains('!'), "{batch}");
+        assert!(
+            !batch.to_ascii_lowercase().contains("enabledelayed"),
+            "{batch}"
+        );
+    }
+}
+
+#[test]
+fn mac_rr_rm_removes_files_and_links_only() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("remote_script_rr_rm");
+    if dir.exists() {
+        fs::remove_dir_all(&dir).unwrap();
+    }
+    let w = dir.join("w");
+    let outside = dir.join("outside");
+    for d in [w.join("d"), w.join("a"), outside.clone()] {
+        fs::create_dir_all(d).unwrap();
+    }
+    for f in [
+        outside.join("f"),
+        w.join("d/in"),
+        w.join("a/-x"),
+        w.join("plain.txt"),
+    ] {
+        fs::write(f, "x\n").unwrap();
+    }
+    // A link to a directory, and links as the parent of a path (at the top and deeper).
+    for link in ["ld", "l", "a/l2"] {
+        std::os::unix::fs::symlink(&outside, w.join(link)).unwrap();
+    }
+    let (code, func) = guard("rr_mac_rm_fn", &[]);
+    assert_eq!(code, Some(0));
+    let script = format!(
+        "set -e\n{func}rr_rm d\nrr_rm ld\nrr_rm l/f\nrr_rm a/l2/f\nrr_rm a/-x\nrr_rm plain.txt\nrr_rm missing\n"
+    );
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(&script)
+        .current_dir(&w)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(ok(&out), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "sync: kept d, it is a directory now\n\
+         sync: removed ld\n\
+         sync: kept l/f, a parent directory is a link\n\
+         sync: kept a/l2/f, a parent directory is a link\n\
+         sync: removed a/-x\n\
+         sync: removed plain.txt\n"
+    );
+    assert!(w.join("d/in").exists(), "a directory is kept");
+    assert!(fs::symlink_metadata(w.join("ld")).is_err(), "the link goes");
+    assert!(outside.join("f").exists(), "nothing behind a link goes");
+    assert!(fs::symlink_metadata(w.join("l")).is_ok());
+    assert!(fs::symlink_metadata(w.join("a/l2")).is_ok());
+    assert!(!w.join("a/-x").exists() && !w.join("plain.txt").exists());
+}
+
+#[test]
+fn a_failed_transfer_keeps_the_old_list() {
+    let cases: [(&str, &str, &str, &[&str]); 3] = [
+        ("mac", "FAKE_RSYNC_FAIL", "all", &["ssh", "rsync"]),
+        ("mac", "FAKE_RSYNC_FAIL", "list", &["ssh", "rsync", "rsync"]),
+        ("win", "FAKE_SCP_FAIL", "1", &["ssh", "scp"]),
+    ];
+    for (side, var, value, want) in cases {
+        let sb = Sandbox::new(&format!("sync_fail_{side}_{value}"));
+        old_list(&sb, &["old/gone.rs"]);
+        let out = sb
+            .command(&[side, "sync"])
+            .env(var, value)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{side} {var}={value}");
+        // The removal (and the replacement of the old list) never runs.
+        assert_eq!(names(&sb.calls()), want, "{side} {var}={value}");
+        assert!(!text(&out.stdout).contains("sync: done"), "{side}");
+        assert_eq!(sb.leftovers(), 0, "{side} {var}={value}");
+    }
+}
+
 #[test]
 fn bad_work_directories_invoke_nothing() {
     let sb = Sandbox::new("bad_workdir");
