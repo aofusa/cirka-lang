@@ -1,6 +1,6 @@
 # BUG-0179: 大文字と小文字を区別しないファイルシステムでモジュールのファイルを取り違える
 
-- 状態: in-progress
+- 状態: done
 - 重大度: major
 - 発見箇所: 利用者の Mac (arm64、APFS は大文字と小文字を区別しない) での tests/achc/run/h2/ と tests/cirkalang/run/v006/linalg*.cirka (2026-12-25)
 - 関連: FEAT-0052, FEAT-0053, FEAT-0054
@@ -57,7 +57,9 @@ Linux では、主ファイル自身を別名で読み込むプログラムで�
   - tests/achc/fail/compile/SelfImport.hs、tests/achc/modules/wrong_module_name/、tests/cirkalang/fail/resolve-v2/SelfImport.cirka。
 - [x] 設計書: 02-language-extensions.md §1 (aCHC の探索)、cirkalang/spec-v0.1.0.md §1.1、15-gpu-and-remote.md §3.2 に「どのファイルシステムでも大文字と小文字まで完全に一致」を書いた。
 - [x] 共通の補助 (`cirka_diagnostics::exact_case`) の ADR: ADR-271。
-- [ ] Mac で tests/achc/run/h2/ と tests/cirkalang/run/v006/linalg*.cirka を確かめる (主セッション)。
+- [x] Mac で tests/achc/run/h2/ と tests/cirkalang/run/v006/linalg*.cirka を確かめる (主セッション、2026-12-25):
+  45656060 を含む Mac (arm64、APFS) の確認で、tests/achc/run/h2/ は記述された理由で外した 2 つ (C のコールバック・`/tmp`) を除いてすべて通った。
+  `linalg.cirka`・`linalg_inplace.cirka` は OpenBLAS がないので実行できないが、`cirka check` はどちらも 0 で終わり、偽の循環は出なかった。
 
 ## メモ
 
