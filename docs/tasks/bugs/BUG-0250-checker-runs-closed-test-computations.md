@@ -106,3 +106,16 @@ cirka build apps/games-core/dungeon/cui # 通る
     `whnf_folded` の読み戻しは各節点で先に選ぶので、閉じた場合分けの選ばれない選択肢は評価しない。
   - テスト: `cirkalang-elab` の `unselected_alternatives_are_not_evaluated` (選ばれない選択肢が `sumN` を 2^32 に適用するもの、終わらないもの。
     どちらも E1220 にならない) と `meta_solutions_select_stuck_closed_matches` (束縛 `x` の外の暗黙の `n` が `MkPair 5 0` に解ける)。
+- 第 4 回 (CI run 51848822726 の失敗): ダンジョンの `cirka lint`・`cirka test` は終わるようになった。残った失敗の原因:
+  - `stuck_matches_compare_by_their_selected_alternatives` は、テストが誤っていた。`limit` の型の `if` の `else ()` は、場合分けの選択肢として
+    推論され、`()` は値 (`MkUnit`) になる (`False` の選択肢が先なので場合分けの型が `Unit` になり、E1200 二つと、`use` の E1210)。`else Unit` にした。
+    第 3 回の `select_closed` は関係しない。
+  - run/v006/impl_value_expr.cirka の ICE (低水準化の「変数でないものの場合分け」): インスタンスの変数 `many n : Int` の解 `2 + 5` は、`+` の
+    インスタンスがまだ分からない間はメタ変数の上で止まる (BUG-0026)。zonk がその解を読み戻すとき、`force` がメタ変数の解 (インスタンスの大域)
+    に場合分けを適用し、展開の外なので止まったまま、`case` が大域の上でプログラムに入った。修正: `Ev::quote` (zonk、推論の解、推敲器の読み戻し、
+    検査器の表示と鍵、TT Lint と低水準化の型) を、止まった場合分けを選ぶ要求のもとの読み戻し (`Unfold::Conv`) にした。値をプログラムの項に
+    読み戻す道はすべて `Ev::quote` か `rename` (第 2 回で選ぶようにした) を通る。
+  - 診断の文面: `Ev::quote` が選ぶので、検査器の `show` も以前と同じく閉じた条件を評価した形 (`False`、`65536 <= 65535`、`3 < 3`) を示す。
+    late_values・groups・index の期待出力は変えていない (第 3 回までの CI では、評価しない形が出ていた)。
+  - テスト: `closed_calls_are_not_run_by_the_checker` に `Ev::quote` の確認を足し、`programs_have_no_matches_on_closed_calls` (impl_value_expr の
+    プログラムの `Main` の定義に、変数でないものの場合分けがない) を加えた。
