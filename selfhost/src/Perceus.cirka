@@ -131,11 +131,17 @@ fn fieldless(env : PEnv, ty : String, c : String) -> Bool {
 
 -- ---- the representation of each variable ----
 
--- The representation of every variable of `f` (as the code generator
--- infers it).
+-- The representation of every variable of `f`, independent of the order
+-- of the blocks (as the code generator infers it): the parameters of the
+-- function and of its blocks first, then each `let` from its right-hand
+-- side, following `lit x` to the definition of `x` wherever it is.
 fn varTypes(env : PEnv, f : Function) -> Map Ty {
   match f {
-    MkFunction _ ps _ bs => foldl (blockTypes env) (foldl insertTy M.Leaf ps) bs;
+    MkFunction _ ps _ bs => {
+      let defs = foldl collectDefs M.Leaf bs;
+      let base = foldl insertTy (foldl insertTy M.Leaf ps) (concatMap blockParamList bs);
+      foldl (typeDef env defs) base (M.toList defs)
+    };
   }
 }
 
@@ -145,17 +151,45 @@ private fn insertTy(m : Map Ty, p : (String, Ty)) -> Map Ty {
   }
 }
 
-private fn blockTypes(env : PEnv, m : Map Ty, b : Block) -> Map Ty {
+private fn blockParamList(b : Block) -> List (String, Ty) {
   match b {
-    MkBlock _ ps ins _ => foldl (instrType env) (foldl insertTy m ps) ins;
+    MkBlock _ ps _ _ => ps;
   }
 }
 
-private fn instrType(env : PEnv, m : Map Ty, i : Instr) -> Map Ty {
+-- The right-hand side of every `let` of the blocks.
+private fn collectDefs(m : Map Rhs, b : Block) -> Map Rhs {
+  match b {
+    MkBlock _ _ ins _ => foldl addDef m ins;
+  }
+}
+
+private fn addDef(m : Map Rhs, i : Instr) -> Map Rhs {
   match i {
     ILet "_" _ => m;
-    ILet x rhs => M.insert x (rhsType env m rhs) m;
+    ILet x rhs => M.insert x rhs m;
     _ => m;
+  }
+}
+
+private fn typeDef(env : PEnv, defs : Map Rhs, m : Map Ty, d : (String, Rhs)) -> Map Ty {
+  match d {
+    (x, rhs) => M.insert x (defType env defs m rhs 0) m;
+  }
+}
+
+-- The representation of `rhs`; `lit y` takes that of `y` (`depth` stops a
+-- cycle of `lit`s in a malformed input).
+private fn defType(env : PEnv, defs : Map Rhs, m : Map Ty, rhs : Rhs, depth : Int) -> Ty {
+  match rhs {
+    RLit (OVar y) => match M.lookup y m {
+      Just t => t;
+      Nothing => match M.lookup y defs {
+        Just r => if (depth > 1000) { TPtr } else { defType env defs m r (depth + 1) };
+        Nothing => TPtr;
+      };
+    };
+    _ => rhsType env m rhs;
   }
 }
 
@@ -198,6 +232,67 @@ private fn externType(env : PEnv, g : String) -> Ty {
   match env {
     MkPEnv _ _ es => fromMaybe TI64 (M.findOr Nothing g es);
   }
+}
+
+-- Whether `rhs` gives an owned object (not an `i64`, a static object or a
+-- borrowed projection), with `tys` the representations of the variables.
+fn ownedResult(env : PEnv, tys : Map Ty, rhs : Rhs) -> Bool {
+  if (isPtr (rhsType env tys rhs)) {
+    match rhs {
+      RProj _ _ _ _ => False;
+      RLit (OStr _) => False;
+      RAlloc ty c _ => not (fieldless env ty c);
+      _ => True;
+    }
+  } else {
+    False
+  }
+}
+
+-- ---- results that `let _` throws away ----
+
+-- `f` with a new name for each `let _` whose result is an owned object, so
+-- that Perceus drops it right after (`_0`, `_1`, ...: the first numbers
+-- that no variable of `f` has).
+private fn nameDiscarded(env : PEnv, f : Function) -> Function {
+  let tys = varTypes env f;
+  match f {
+    MkFunction n ps r bs => match foldl (renameBlock env tys) (0, tys, Nil) bs {
+      (_, _, rbs) => MkFunction n ps r (reverse rbs);
+    };
+  }
+}
+
+private fn renameBlock(env : PEnv, tys : Map Ty, st : (Int, Map Ty, List Block), b : Block) -> (Int, Map Ty, List Block) {
+  match st {
+    (k, taken, acc) => match b {
+      MkBlock l ps ins t => match foldl (renameInstr env tys) (k, taken, Nil) ins {
+        (k2, taken2, rins) => (k2, taken2, MkBlock l ps (reverse rins) t :: acc);
+      };
+    };
+  }
+}
+
+private fn renameInstr(env : PEnv, tys : Map Ty, st : (Int, Map Ty, List Instr), i : Instr) -> (Int, Map Ty, List Instr) {
+  match st {
+    (k, taken, acc) => match i {
+      ILet "_" rhs => if (ownedResult env tys rhs) {
+        match freshName k taken {
+          (x, k2) => (k2, M.insert x TPtr taken, ILet x rhs :: acc);
+        }
+      } else {
+        (k, taken, i :: acc)
+      };
+      _ => (k, taken, i :: acc);
+    };
+  }
+}
+
+-- `_<k>` for the first `k` from `k` on that `taken` does not hold, and the
+-- next number.
+private fn freshName(k : Int, taken : Map Ty) -> (String, Int) {
+  let x = "_" ++ showInt k;
+  if (M.member x taken) { freshName (k + 1) taken } else { (x, k + 1) }
 }
 
 -- ---- static objects ----
@@ -627,20 +722,20 @@ private fn cxFirst(cx : PCx) -> String {
 data RW { MkRW (List Block) (Map (List String)) Int (List Block); }
 
 -- `f` with `dup` and `drop` inserted (17-selfhost.md §6).
-fn perceusFunction(env : PEnv, f : Function) -> Function {
-  if (hasRc f) {
-    f
-  } else {
-    match f {
-      MkFunction n ps r bs => {
-        let kinds = withEager (varKinds env f) bs;
-        let first = firstLabel bs;
-        let cx = MkPCx kinds (liveness (map (blockInfo kinds first ps) bs)) (predCounts bs) first ps;
-        match foldl (rewriteBlock cx) (MkRW Nil M.Leaf 0 Nil) bs {
-          MkRW done entry _ extra => MkFunction n ps r (append (map (withEntryDrops entry) (reverse done)) (reverse extra));
-        }
-      };
-    }
+fn perceusFunction(env : PEnv, f0 : Function) -> Function {
+  if (hasRc f0) { f0 } else { insertRc env (nameDiscarded env f0) }
+}
+
+private fn insertRc(env : PEnv, f : Function) -> Function {
+  match f {
+    MkFunction n ps r bs => {
+      let kinds = withEager (varKinds env f) bs;
+      let first = firstLabel bs;
+      let cx = MkPCx kinds (liveness (map (blockInfo kinds first ps) bs)) (predCounts bs) first ps;
+      match foldl (rewriteBlock cx) (MkRW Nil M.Leaf 0 Nil) bs {
+        MkRW done entry _ extra => MkFunction n ps r (append (map (withEntryDrops entry) (reverse done)) (reverse extra));
+      }
+    };
   }
 }
 
@@ -788,7 +883,7 @@ private fn rewriteTerm(
   before : Map Int
 ) -> (RW, List Instr, Term) {
   match t {
-    TSwitch x arms => match armsEdges cx l arms before arms rw Nil {
+    TSwitch x arms => match armsEdges cx l (armCounts arms) before arms rw Nil {
       (rw2, arms2) => (rw2, Nil, TSwitch x arms2);
     };
     TJump _ _ => termCode rw t tus lout;
@@ -805,7 +900,7 @@ private fn termCode(rw : RW, t : Term, tus : List (String, Mode), live : Map Int
 private fn armsEdges(
   cx : PCx,
   l : String,
-  all : List Arm,
+  targets : Map Int,
   held : Map Int,
   arms : List Arm,
   rw : RW,
@@ -814,7 +909,7 @@ private fn armsEdges(
   match arms {
     Nil => (rw, reverse acc);
     a :: rest => match armEdge cx l all held a rw {
-      (rw2, a2) => armsEdges cx l all held rest rw2 (a2 :: acc);
+      (rw2, a2) => armsEdges cx l targets held rest rw2 (a2 :: acc);
     };
   }
 }
@@ -823,18 +918,26 @@ private fn armsEdges(
 -- `switch`) that its block does not use are dropped at the head of that
 -- block when this edge is its only way in, else in a new block
 -- `<label>.e<k>` on the edge.
-private fn armEdge(cx : PCx, l : String, all : List Arm, held : Map Int, a : Arm, rw : RW) -> (RW, Arm) {
+private fn armEdge(cx : PCx, l : String, targets : Map Int, held : Map Int, a : Arm, rw : RW) -> (RW, Arm) {
   let t = armLabel a;
   let liveT = M.findOr M.Leaf t (cxLive cx);
   let ds = M.fold (\v, _, acc => if (M.member v liveT) { acc } else { v :: acc }) Nil held;
   match ds {
     Nil => (rw, a);
-    _ => if (singleEdge cx all t) { (addEntryDrops rw t ds, a) } else { splitEdge rw l t ds a };
+    _ => if (singleEdge cx targets t) { (addEntryDrops rw t ds, a) } else { splitEdge rw l t ds a };
   }
 }
 
-private fn singleEdge(cx : PCx, all : List Arm, t : String) -> Bool {
-  length (filter (\a => armLabel a == t) all) == 1 && M.findOr 0 t (cxPreds cx) == 1 && t /= cxFirst cx
+-- Whether the arm's edge is the only way into `t`: one arm of the
+-- `switch` goes there (`targets` counts the arms of each block), it has no
+-- other predecessor, and it is not the first block.
+private fn singleEdge(cx : PCx, targets : Map Int, t : String) -> Bool {
+  M.findOr 0 t targets == 1 && M.findOr 0 t (cxPreds cx) == 1 && t /= cxFirst cx
+}
+
+-- The number of arms that go to each block.
+private fn armCounts(arms : List Arm) -> Map Int {
+  foldl (\acc, a => M.insert (armLabel a) (M.findOr 0 (armLabel a) acc + 1) acc) M.Leaf arms
 }
 
 private fn addEntryDrops(rw : RW, t : String, ds : List String) -> RW {
@@ -919,5 +1022,48 @@ tests {
   test "a function that holds dup or drop is left as it is" {
     let f = MkFunction "k" [("a", TPtr)] TI64 [MkBlock "entry" Nil [IDrop "a"] (TRet (OInt 0))];
     assert (after f == printFunction f) "unchanged"
+  }
+
+  test "the owned result of let _ gets a new name and is dropped" {
+    let f = MkFunction "main" [("_0", TI64)] TI64 [MkBlock "entry" Nil [ILet "_" (RCall "u" Nil)] (TRet (OInt 0))];
+    assert (after f == "fn main(_0: i64) -> i64 {\nentry:\n  let _1 = call u()\n  drop _1\n  ret 0\n}\n") "named"
+  }
+
+  -- `lit y` in a block before the one that defines `y`.
+  fn laterDef() -> Function {
+    MkFunction
+      "main"
+      Nil
+      TI64
+      [
+        MkBlock "entry" Nil [ILet "n" (RLit (OInt 41))] (TJump "mid" Nil),
+        MkBlock "use" Nil [ILet "z" (RLit (OVar "y")), ILet "_" (RExtern "cirka_write_i64" [OVar "z"])] (TRet (OInt 0)),
+        MkBlock "mid" Nil [ILet "y" (RPrim "add" [OVar "n", OInt 1])] (TJump "use" Nil)
+      ]
+  }
+
+  test "the types of the variables do not depend on the order of the blocks" do {
+    let f = laterDef;
+    assert (not (isPtr (M.findOr TPtr "z" (varTypes (env1 [f]) f)))) "z is an i64";
+    assert (after f == printFunction f) "nothing to count"
+  }
+
+  test "arms that share a block drop on new blocks on their edges" {
+    let f = MkFunction
+      "choose"
+      [("c", TI64), ("a", TPtr), ("b", TPtr)]
+      TPtr
+      [
+        MkBlock "entry" Nil Nil (TSwitch "c" [ArmInt 0 "left", ArmInt 1 "left", ArmDefault "right"]),
+        MkBlock "left" Nil Nil (TRet (OVar "a")),
+        MkBlock "right" Nil Nil (TRet (OVar "b"))
+      ];
+    let expected = S.concat [
+      "fn choose(c: i64, a: ptr @owned, b: ptr @owned) -> ptr {\nentry:\n",
+      "  switch c { 0 => entry.e0, 1 => entry.e1, default => right }\n",
+      "left:\n  ret a\nright:\n  drop a\n  ret b\n",
+      "entry.e0:\n  drop b\n  jump left\nentry.e1:\n  drop b\n  jump left\n}\n"
+    ];
+    assert (after f == expected) "edges"
   }
 }

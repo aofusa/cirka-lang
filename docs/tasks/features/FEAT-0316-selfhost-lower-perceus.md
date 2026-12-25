@@ -52,3 +52,15 @@ MIR には検証器を用意し、各パスの後に走らせる (AGENTS.md §8)
 - 残り: ソースの入力 (`emit-mir` と `emit-ll`・`build`・`run` のソース) は `ToMir` (1 番目の単位) の後でつなぐ。
 - 確かでないこと: `rewriteBlock` などの CirkaLang のコードは、ここではコンパイルしていない (CI で確かめる)。書式は bless の差分で直す。
   手で書いた `perceus_run_panic.stderr` (`panic: stopped`) は、`codegen_stop` と同じ形と考えた。
+- レビューの 2 巡目で直したこと:
+  - `MirCheck` は、まだ所有のブロックの仮引数を `jump` が定義し直すことを誤りにする (`perceus_err_loop`)。Rust の検証器の同じ穴は BUG-0271。
+  - Perceus は、所有の結果を捨てる `let _` に新しい名前 `_<k>` を付けて直後に `drop` する (`perceus_{run,dump}_discard`)。
+    Rust の Perceus は同じ所で解放しない (BUG-0272)。判定役は、その入力の Rust の側だけリークを数えない。
+  - 変数の表現をブロックの順によらずに決める (コード生成と同じ。コード生成の関数は private なので、同じ作りを `Perceus` に書いた)。
+  - `--perceus` の入力を Perceus の前に調べ (`MirCheck.checkInput`)、その誤りを関数の位置の診断 (終了コード 1) にする
+    (`perceus_err_input_rc`・`perceus_err_input_undefined`)。`Build.cirka` は呼ぶ所だけを変えた (`MirCheck.perceusChecked`)。
+  - 費用: `MirCheck` は定義の有無を支配木で決め、ブロックを逆後順に 1 回だけ調べる (状態は 0 を除く)。深さ優先のたどりは末尾再帰。
+    `switch` の辺の分け方は、行き先ごとの腕の数を先に数える。
+  - テスト: `perceus_run_edges` (`<label>.e<k>` の辺のブロック、文字列だけを受けるブロックの仮引数、別のブロックで使う借用の `proj`)。
+    判定役は `panic` で終わる実行もリークを数える (Rust のインタプリタは `panic` の後も生きているオブジェクトを数える)。
+  - `perceus_dump_discard`・`perceus_dump_edges` の期待する出力は bless で作る。

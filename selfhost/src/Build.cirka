@@ -16,9 +16,8 @@ import Codegen (InternalError, UserError, emitModule);
 import Diag (Diag, MkDiag, isInternal, render);
 import Link (link, runProgram, runtimeLib);
 import Mir (Module, mirName, printModule);
-import MirCheck (checkModule);
+import MirCheck (InputError, PerceusError, checkModule, perceusChecked);
 import MirRead (readMir);
-import Perceus (perceus);
 import Resolve (MkProblem, Problem, Resolved, resolveProgram);
 import Text (byteAt, memberStr, substr);
 import ToMir (toMir);
@@ -193,7 +192,7 @@ private fn compileSource(
       Ok m => if (cmd == "emit-mir" && not (hasOpt "--perceus" o)) {
         lowered fs p cmd input m o
       } else {
-        afterPerceus fs p cmd input (perceus m) o
+        afterPerceus fs p cmd input m o
       };
     };
   }
@@ -241,9 +240,10 @@ private fn compileFile(
   }
 }
 
--- The module after Perceus (with `--perceus`) and the checker. A violation
--- after Perceus is an internal error (exit code 3); in an input that
--- already has `dup`/`drop` it is the input's error, at the function.
+-- The module after Perceus (with `--perceus`) and the checker. An error of
+-- the input is reported at the function (exit code 1); a violation after
+-- Perceus is an internal error (exit code 3). In an input that already has
+-- `dup`/`drop` a violation is the input's error, at the function.
 -- `emit-mir` without `--perceus` prints the input as it is.
 private fn checked(
   erased fs : Cap FileSystem,
@@ -255,7 +255,11 @@ private fn checked(
   o : Opts
 ) -> IO Int {
   if (hasOpt "--perceus" o) {
-    afterPerceus fs p cmd path (perceus m) o
+    match perceusChecked m {
+      Err (InputError f msg) => failure (render path (functionDiag src f msg));
+      Err (PerceusError _ msg) => internalError ("cirkas: internal error: " ++ msg);
+      Ok m2 => lowered fs p cmd path m2 o;
+    }
   } else if (cmd == "emit-mir") {
     lowered fs p cmd path m o
   } else {
@@ -266,8 +270,9 @@ private fn checked(
   }
 }
 
--- The module after Perceus, checked by `MirCheck`: a violation is an
--- internal error (exit code 3).
+-- The lowered module after Perceus, checked by `MirCheck` before and
+-- after: a violation is an internal error (exit code 3), since ToMir made
+-- the input.
 private fn afterPerceus(
   erased fs : Cap FileSystem,
   erased p : Cap Process,
@@ -276,9 +281,10 @@ private fn afterPerceus(
   m : Module,
   o : Opts
 ) -> IO Int {
-  match checkModule m {
-    Just (_, msg) => internalError ("cirkas: internal error: " ++ msg);
-    Nothing => lowered fs p cmd path m o;
+  match perceusChecked m {
+    Err (InputError _ msg) => internalError ("cirkas: internal error: " ++ msg);
+    Err (PerceusError _ msg) => internalError ("cirkas: internal error: " ++ msg);
+    Ok m2 => lowered fs p cmd path m2 o;
   }
 }
 
