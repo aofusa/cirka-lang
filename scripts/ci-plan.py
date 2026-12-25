@@ -88,6 +88,7 @@ SHARDS = {
             "test bench",
             "test bindgen",
             "test cross_build",
+            "test targets",
             "test remote_script",
             # An ignored test: it only runs with the control lines of
             # 10-testing.md §6.2 (FEAT-1042).

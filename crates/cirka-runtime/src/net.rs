@@ -21,7 +21,7 @@ const EBADF: i32 = 9;
 const EAGAIN: i32 = 11;
 const EINVAL: i64 = 22;
 const EINPROGRESS: i32 = 115;
-const MSG_NOSIGNAL: c_int = 0x4000;
+use crate::sys::MSG_NOSIGNAL;
 
 /// The most bytes one `cirka_sock_recv` / `cirka_sock_recvfrom` reads
 /// (a datagram is at most 65507 bytes).
@@ -71,7 +71,7 @@ unsafe fn sockaddr(host: Obj, port: i64) -> Result<(sys::sockaddr_storage, u32),
         let mut sa: sys::sockaddr_storage = core::mem::zeroed();
         if io::bytes_of(host).is_empty() {
             let a = &mut sa as *mut _ as *mut sys::sockaddr_in;
-            (*a).sin_family = sys::AF_INET as u16;
+            (*a).sin_family = sys::AF_INET as sys::sa_family_t;
             (*a).sin_port = (port as u16).to_be();
             return Ok((sa, size_of::<sys::sockaddr_in>() as u32));
         }
@@ -80,7 +80,7 @@ unsafe fn sockaddr(host: Obj, port: i64) -> Result<(sys::sockaddr_storage, u32),
         };
         let a4 = &mut sa as *mut _ as *mut sys::sockaddr_in;
         if sys::inet_pton(sys::AF_INET, h, (*a4).sin_addr.as_mut_ptr() as *mut c_void) == 1 {
-            (*a4).sin_family = sys::AF_INET as u16;
+            (*a4).sin_family = sys::AF_INET as sys::sa_family_t;
             (*a4).sin_port = (port as u16).to_be();
             return Ok((sa, size_of::<sys::sockaddr_in>() as u32));
         }
@@ -91,7 +91,7 @@ unsafe fn sockaddr(host: Obj, port: i64) -> Result<(sys::sockaddr_storage, u32),
             (*a6).sin6_addr.as_mut_ptr() as *mut c_void,
         ) == 1
         {
-            (*a6).sin6_family = sys::AF_INET6 as u16;
+            (*a6).sin6_family = sys::AF_INET6 as sys::sa_family_t;
             (*a6).sin6_port = (port as u16).to_be();
             return Ok((sa, size_of::<sys::sockaddr_in6>() as u32));
         }
@@ -107,13 +107,7 @@ fn tcp_socket(sa: &sys::sockaddr_storage) -> Result<c_int, i64> {
 /// A new non-blocking, close-on-exec socket of the address's family.
 fn new_socket(sa: &sys::sockaddr_storage, ty: c_int) -> Result<c_int, i64> {
     // SAFETY: plain system call.
-    let fd = unsafe {
-        sys::socket(
-            c_int::from(sa.family),
-            ty | sys::SOCK_NONBLOCK | sys::SOCK_CLOEXEC,
-            0,
-        )
-    };
+    let fd = unsafe { sys::socket_nonblock(c_int::from(sa.family), ty, 0) };
     if fd < 0 { Err(neg_errno()) } else { Ok(fd) }
 }
 
@@ -173,14 +167,7 @@ pub unsafe extern "C" fn cirka_net_listen(host: Obj, port: i64, backlog: i64) ->
 pub extern "C" fn cirka_net_accept(fd: i64) -> i64 {
     loop {
         // SAFETY: plain system call; no address is returned.
-        let c = unsafe {
-            sys::accept4(
-                fd as c_int,
-                core::ptr::null_mut(),
-                core::ptr::null_mut(),
-                sys::SOCK_NONBLOCK | sys::SOCK_CLOEXEC,
-            )
-        };
+        let c = unsafe { sys::accept_nonblock(fd as c_int) };
         if c >= 0 {
             return i64::from(c);
         }
@@ -239,7 +226,11 @@ pub extern "C" fn cirka_net_connect_result(fd: i64) -> i64 {
             &mut len,
         )
     };
-    if r < 0 { neg_errno() } else { -i64::from(err) }
+    if r < 0 {
+        neg_errno()
+    } else {
+        -i64::from(sys::linux_errno(err))
+    }
 }
 
 /// The local port of a socket, or `-errno`.
@@ -362,7 +353,7 @@ pub unsafe extern "C" fn cirka_fd_write_from(fd: i64, data: Obj, off: i64) -> i6
 /// # Safety
 /// `data` must be a live BYTES object (borrowed).
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_net_send")]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".text.hot.cirka_net_send"))]
 pub unsafe extern "C" fn cirka_net_send(fd: i64, data: Obj, off: i64) -> i64 {
     // SAFETY: `data` is live; the range is checked.
     unsafe {
@@ -422,8 +413,17 @@ pub extern "C" fn cirka_fd_set_nonblocking(fd: i64, on: i64) -> i64 {
     0
 }
 
+/// The soft limit of open descriptors that `cirka_fd_limit_raise` asks
+/// for: the hard limit `hard`, at most 2^20 and at most `cap`. macOS
+/// rejects a limit above `OPEN_MAX` with `EINVAL` even when the hard limit
+/// is `RLIM_INFINITY`, its usual value, so `cap` is `sys::FD_LIMIT_CAP`
+/// (ADR-268).
+pub(crate) fn fd_limit_target(hard: u64, cap: u64) -> u64 {
+    hard.min(1 << 20).min(cap)
+}
+
 /// Raises the soft limit of open descriptors to the hard limit (at most
-/// 2^20): the new limit, or `-errno`.
+/// 2^20, and at most `OPEN_MAX` on macOS): the new limit, or `-errno`.
 #[unsafe(no_mangle)]
 pub extern "C" fn cirka_fd_limit_raise() -> i64 {
     // SAFETY: valid in/out pointers.
@@ -435,7 +435,7 @@ pub extern "C" fn cirka_fd_limit_raise() -> i64 {
         if sys::getrlimit(sys::RLIMIT_NOFILE, &mut rl) < 0 {
             return neg_errno();
         }
-        let want = rl.rlim_max.min(1 << 20);
+        let want = fd_limit_target(rl.rlim_max, sys::FD_LIMIT_CAP);
         if rl.rlim_cur < want {
             rl.rlim_cur = want;
             if sys::setrlimit(sys::RLIMIT_NOFILE, &rl) < 0 {
@@ -459,6 +459,7 @@ const CLOSED: usize = usize::MAX;
 extern "C" fn handle_finalize(w: usize) {
     if w != CLOSED {
         forget((w & 0xffff_ffff) as i64, (w >> 32) as u32);
+        sys::fd_closing((w & 0xffff_ffff) as c_int);
         // SAFETY: the object owned the descriptor.
         unsafe { sys::close((w & 0xffff_ffff) as c_int) };
     }
@@ -470,6 +471,26 @@ extern "C" fn handle_finalize(w: usize) {
 pub extern "C" fn cirka_fd_handle(fd: i64) -> Obj {
     if !(0..=i64::from(i32::MAX)).contains(&fd) {
         io::fatal(b"cirka_fd_handle: not a descriptor", 2);
+    }
+    // macOS has no MSG_NOSIGNAL: a socket the runtime did not make (an
+    // inherited one, a `socketpair`, one from C) gets SO_NOSIGPIPE here, so
+    // that a send to a closed peer is EPIPE as on Linux. Not a socket:
+    // ENOTSOCK, ignored (`errno` is kept).
+    #[cfg(target_os = "macos")]
+    {
+        let one: c_int = 1;
+        let e = crate::tls::errno();
+        // SAFETY: a plain call on the caller's descriptor.
+        unsafe {
+            sys::setsockopt(
+                fd as c_int,
+                sys::SOL_SOCKET,
+                sys::SO_NOSIGPIPE,
+                &one as *const c_int as *const c_void,
+                4,
+            )
+        };
+        crate::tls::set_errno(e);
     }
     let w = fd as usize | (fresh_ident() as usize) << 32;
     foreign(w as *mut c_void, handle_finalize)
@@ -531,6 +552,7 @@ pub unsafe extern "C" fn cirka_handle_close(h: Obj) -> i64 {
         }
         *w = CLOSED;
         forget((fd & 0xffff_ffff) as i64, (fd >> 32) as u32);
+        sys::fd_closing((fd & 0xffff_ffff) as c_int);
         if sys::close((fd & 0xffff_ffff) as c_int) < 0 && errno() != EINTR {
             return neg_errno();
         }
@@ -688,7 +710,10 @@ unsafe fn read_failed(s: *mut Slot, r: isize) -> Option<Obj> {
 /// # Safety
 /// `h` must be a live descriptor object.
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_sock_recv")]
+#[cfg_attr(
+    target_os = "linux",
+    unsafe(link_section = ".text.hot.cirka_sock_recv")
+)]
 pub unsafe extern "C" fn cirka_sock_recv(h: Obj, max: i64) -> Obj {
     // SAFETY: guaranteed by the caller.
     let (fd, ident) = unsafe { handle_ident(h) };
@@ -705,7 +730,10 @@ pub unsafe extern "C" fn cirka_sock_recv(h: Obj, max: i64) -> Obj {
 /// `h` must be a live descriptor object, `data` a live BYTES object
 /// (both borrowed).
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_sock_send")]
+#[cfg_attr(
+    target_os = "linux",
+    unsafe(link_section = ".text.hot.cirka_sock_send")
+)]
 pub unsafe extern "C" fn cirka_sock_send(h: Obj, data: Obj, off: i64) -> i64 {
     // SAFETY: guaranteed by the caller.
     unsafe {
@@ -777,7 +805,10 @@ unsafe fn send_failed(fd: i64, ident: u32, data: Obj, off: i64, sent: bool) -> i
 /// # Safety
 /// `h` must be a live descriptor object.
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_sock_accept")]
+#[cfg_attr(
+    target_os = "linux",
+    unsafe(link_section = ".text.hot.cirka_sock_accept")
+)]
 pub unsafe extern "C" fn cirka_sock_accept(h: Obj) -> i64 {
     // SAFETY: guaranteed by the caller.
     let (fd, ident) = unsafe { handle_ident(h) };
@@ -933,6 +964,32 @@ pub extern "C" fn cirka_net_peer_port() -> i64 {
 }
 
 #[cfg(test)]
+mod limit_tests {
+    use super::fd_limit_target;
+
+    /// The soft limit asked for is the hard limit, at most 2^20 and at
+    /// most the OS's cap (macOS's `OPEN_MAX`, ADR-268).
+    #[test]
+    fn fd_limit_is_clamped() {
+        const OPEN_MAX: u64 = 10240;
+        let infinity = u64::MAX >> 1; // RLIM_INFINITY of macOS
+        assert_eq!(fd_limit_target(4096, u64::MAX), 4096);
+        assert_eq!(fd_limit_target(u64::MAX, u64::MAX), 1 << 20);
+        assert_eq!(fd_limit_target(infinity, OPEN_MAX), OPEN_MAX);
+        assert_eq!(fd_limit_target(u64::MAX, OPEN_MAX), OPEN_MAX);
+        assert_eq!(fd_limit_target(2048, OPEN_MAX), 2048);
+        assert_eq!(fd_limit_target(0, OPEN_MAX), 0);
+        let cap = crate::sys::FD_LIMIT_CAP;
+        if cfg!(target_os = "macos") {
+            assert_eq!(cap, OPEN_MAX);
+        } else {
+            assert_eq!(cap, u64::MAX);
+        }
+    }
+}
+
+// On Linux and macOS (the kqueue backend, ADR-270).
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::evloop::*;
@@ -984,62 +1041,70 @@ mod tests {
     }
 
     extern "C" fn on_accept(t: Obj) -> Obj {
-        let lfd = LISTENER.load(Ordering::Relaxed);
-        let c = cirka_net_accept(lfd);
-        assert!(c >= 0, "accept: {c}");
-        assert_eq!(cirka_net_accept(lfd), -11, "no other connection (EAGAIN)");
-        crate::stdio::cirka_fd_close(lfd);
-        SERVER.store(c, Ordering::Relaxed);
-        watch(c, EV_READ, on_server_read);
-        t
+        crate::guard(t, |t| {
+            let lfd = LISTENER.load(Ordering::Relaxed);
+            let c = cirka_net_accept(lfd);
+            assert!(c >= 0, "accept: {c}");
+            assert_eq!(cirka_net_accept(lfd), -11, "no other connection (EAGAIN)");
+            crate::stdio::cirka_fd_close(lfd);
+            SERVER.store(c, Ordering::Relaxed);
+            watch(c, EV_READ, on_server_read);
+            t
+        })
     }
 
     extern "C" fn on_server_read(t: Obj) -> Obj {
-        let c = SERVER.load(Ordering::Relaxed);
-        let d = read(c);
-        if d.is_empty() {
-            log(b"[eof]");
-            crate::stdio::cirka_fd_close(c);
-        } else {
-            // SAFETY: a fresh string, released after the send.
-            unsafe {
-                let o = crate::cirka_bytes_from(d.as_ptr(), d.len());
-                assert_eq!(cirka_net_send(c, o, 0), d.len() as i64);
-                cirka_drop(o);
+        crate::guard(t, |t| {
+            let c = SERVER.load(Ordering::Relaxed);
+            let d = read(c);
+            if d.is_empty() {
+                log(b"[eof]");
+                crate::stdio::cirka_fd_close(c);
+            } else {
+                // SAFETY: a fresh string, released after the send.
+                unsafe {
+                    let o = crate::cirka_bytes_from(d.as_ptr(), d.len());
+                    assert_eq!(cirka_net_send(c, o, 0), d.len() as i64);
+                    cirka_drop(o);
+                }
+                watch(c, EV_READ, on_server_read);
             }
-            watch(c, EV_READ, on_server_read);
-        }
-        t
+            t
+        })
     }
 
     extern "C" fn on_connected(t: Obj) -> Obj {
-        let fd = CLIENT.load(Ordering::Relaxed);
-        assert_eq!(cirka_net_connect_result(fd), 0);
-        assert_eq!(cirka_net_set_nodelay(fd, 1), 0);
-        let m = text("ping");
-        // SAFETY: a fresh string, released after the send.
-        unsafe {
-            // From an offset: "ing".
-            assert_eq!(cirka_net_send(fd, m, 1), 3);
-            assert_eq!(cirka_net_send(fd, m, 5), -EINVAL);
-            cirka_drop(m);
-        }
-        watch(fd, EV_READ, on_echo);
-        t
+        crate::guard(t, |t| {
+            let fd = CLIENT.load(Ordering::Relaxed);
+            assert_eq!(cirka_net_connect_result(fd), 0);
+            assert_eq!(cirka_net_set_nodelay(fd, 1), 0);
+            let m = text("ping");
+            // SAFETY: a fresh string, released after the send.
+            unsafe {
+                // From an offset: "ing".
+                assert_eq!(cirka_net_send(fd, m, 1), 3);
+                assert_eq!(cirka_net_send(fd, m, 5), -EINVAL);
+                cirka_drop(m);
+            }
+            watch(fd, EV_READ, on_echo);
+            t
+        })
     }
 
     extern "C" fn on_echo(t: Obj) -> Obj {
-        let fd = CLIENT.load(Ordering::Relaxed);
-        let d = read(fd);
-        log(&d);
-        if d.len() < 3 {
-            watch(fd, EV_READ, on_echo);
-        } else {
-            // The server sees the end of the input and closes too.
-            assert_eq!(cirka_net_shutdown(fd, 1), 0);
-            crate::stdio::cirka_fd_close(fd);
-        }
-        t
+        crate::guard(t, |t| {
+            let fd = CLIENT.load(Ordering::Relaxed);
+            let d = read(fd);
+            log(&d);
+            if d.len() < 3 {
+                watch(fd, EV_READ, on_echo);
+            } else {
+                // The server sees the end of the input and closes too.
+                assert_eq!(cirka_net_shutdown(fd, 1), 0);
+                crate::stdio::cirka_fd_close(fd);
+            }
+            t
+        })
     }
 
     #[test]
@@ -1193,65 +1258,71 @@ mod tests {
     /// Once it has read `abc`, the peer sends `de` and ends the stream (so
     /// that the two do not arrive together on a loaded machine).
     extern "C" fn recv_all(t: Obj) -> Obj {
-        // SAFETY: the descriptor object outlives the loop; strings and
-        // closures are released.
-        unsafe {
-            let h = STREAM.load(Ordering::Relaxed) as Obj;
-            loop {
-                // Bytes leave `errno` as it was (FEAT-1016): it is set to
-                // something no receive gives.
-                set_errno(9999);
-                let d = cirka_sock_recv(h, 100);
-                let e = errno();
-                let v = io::bytes_of(d).to_vec();
-                cirka_drop(d);
-                if !v.is_empty() {
-                    assert_eq!(e, 9999);
-                    log(&v);
-                    log(b"|");
-                    continue;
-                }
-                if e == EAGAIN {
-                    if *LOG.lock().unwrap() == b"abc|" {
-                        let de = closure(send_de_and_end);
-                        cirka_async_timer(5, de);
-                        cirka_drop(de);
+        crate::guard(t, |t| {
+            // SAFETY: the descriptor object outlives the loop; strings and
+            // closures are released.
+            unsafe {
+                let h = STREAM.load(Ordering::Relaxed) as Obj;
+                loop {
+                    // Bytes leave `errno` as it was (FEAT-1016): it is set to
+                    // something no receive gives.
+                    set_errno(9999);
+                    let d = cirka_sock_recv(h, 100);
+                    let e = errno();
+                    let v = io::bytes_of(d).to_vec();
+                    cirka_drop(d);
+                    if !v.is_empty() {
+                        assert_eq!(e, 9999);
+                        log(&v);
+                        log(b"|");
+                        continue;
                     }
-                    let cb = closure(recv_all);
-                    assert_eq!(cirka_async_watch(h, EV_READ, -1, cb), 0);
-                    cirka_drop(cb);
+                    if e == EAGAIN {
+                        if *LOG.lock().unwrap() == b"abc|" {
+                            let de = closure(send_de_and_end);
+                            cirka_async_timer(5, de);
+                            cirka_drop(de);
+                        }
+                        let cb = closure(recv_all);
+                        assert_eq!(cirka_async_watch(h, EV_READ, -1, cb), 0);
+                        cirka_drop(cb);
+                        break;
+                    }
+                    assert_eq!(e, 0);
+                    log(b"[eof]");
                     break;
                 }
-                assert_eq!(e, 0);
-                log(b"[eof]");
-                break;
             }
-        }
-        t
+            t
+        })
     }
 
     extern "C" fn send_abc(t: Obj) -> Obj {
-        let m = text("abc");
-        // SAFETY: a fresh string, released after the send.
-        unsafe {
-            assert_eq!(cirka_net_send(CLIENT.load(Ordering::Relaxed), m, 0), 3);
-            cirka_drop(m);
-        }
-        t
+        crate::guard(t, |t| {
+            let m = text("abc");
+            // SAFETY: a fresh string, released after the send.
+            unsafe {
+                assert_eq!(cirka_net_send(CLIENT.load(Ordering::Relaxed), m, 0), 3);
+                cirka_drop(m);
+            }
+            t
+        })
     }
 
     extern "C" fn send_de_and_end(t: Obj) -> Obj {
-        let fd = CLIENT.load(Ordering::Relaxed);
-        let m = text("de");
-        // SAFETY: a fresh string, released after the send.
-        unsafe {
-            assert_eq!(cirka_net_send(fd, m, 0), 2);
-            cirka_drop(m);
-        }
-        // The end of the stream comes with the data: one event reports
-        // both.
-        assert_eq!(cirka_net_shutdown(fd, 1), 0);
-        t
+        crate::guard(t, |t| {
+            let fd = CLIENT.load(Ordering::Relaxed);
+            let m = text("de");
+            // SAFETY: a fresh string, released after the send.
+            unsafe {
+                assert_eq!(cirka_net_send(fd, m, 0), 2);
+                cirka_drop(m);
+            }
+            // The end of the stream comes with the data: one event reports
+            // both.
+            assert_eq!(cirka_net_shutdown(fd, 1), 0);
+            t
+        })
     }
 
     /// A connected pair of TCP sockets on the loopback (client, server).
@@ -1292,14 +1363,16 @@ mod tests {
             let h = cirka_fd_handle(s);
             STREAM.store(h as i64, Ordering::Relaxed);
             extern "C" fn plan(t: Obj) -> Obj {
-                // SAFETY: a closure of the test, released after the timer
-                // took its reference.
-                unsafe {
-                    let abc = closure(send_abc);
-                    cirka_async_timer(5, abc);
-                    cirka_drop(abc);
-                }
-                recv_all(t)
+                crate::guard(t, |t| {
+                    // SAFETY: a closure of the test, released after the timer
+                    // took its reference.
+                    unsafe {
+                        let abc = closure(send_abc);
+                        cirka_async_timer(5, abc);
+                        cirka_drop(abc);
+                    }
+                    recv_all(t)
+                })
             }
             let p = closure(plan);
             let before = WATCH_CTLS.load(Ordering::Relaxed);
@@ -1321,55 +1394,58 @@ mod tests {
     /// it, and only that empty result sets `errno`. The edge of the data
     /// wakes the next watch, whose receive gets it (FEAT-1016).
     extern "C" fn known_empty(t: Obj) -> Obj {
-        const MSG_PEEK: c_int = 2;
-        const MSG_DONTWAIT: c_int = 0x40;
-        // SAFETY: the descriptor object outlives the loop; strings and
-        // closures are released; a valid buffer for the peek.
-        unsafe {
-            let h = STREAM.load(Ordering::Relaxed) as Obj;
-            let d = cirka_sock_recv(h, 100);
-            assert_eq!(io::bytes_of(d), b"abc");
-            cirka_drop(d);
-            let m = text("xy");
-            assert_eq!(cirka_net_send(CLIENT.load(Ordering::Relaxed), m, 0), 2);
-            cirka_drop(m);
-            let fd = cirka_handle_fd(h) as c_int;
-            let mut buf = [0u8; 8];
-            let peek = |buf: &mut [u8; 8]| {
-                sys::recvfrom(
-                    fd,
-                    buf.as_mut_ptr() as *mut c_void,
-                    8,
-                    MSG_PEEK | MSG_DONTWAIT,
-                    core::ptr::null_mut(),
-                    core::ptr::null_mut(),
-                )
-            };
-            while peek(&mut buf) < 2 {
-                std::thread::sleep(std::time::Duration::from_millis(1));
+        crate::guard(t, |t| {
+            use crate::sys::{MSG_DONTWAIT, MSG_PEEK};
+            // SAFETY: the descriptor object outlives the loop; strings and
+            // closures are released; a valid buffer for the peek.
+            unsafe {
+                let h = STREAM.load(Ordering::Relaxed) as Obj;
+                let d = cirka_sock_recv(h, 100);
+                assert_eq!(io::bytes_of(d), b"abc");
+                cirka_drop(d);
+                let m = text("xy");
+                assert_eq!(cirka_net_send(CLIENT.load(Ordering::Relaxed), m, 0), 2);
+                cirka_drop(m);
+                let fd = cirka_handle_fd(h) as c_int;
+                let mut buf = [0u8; 8];
+                let peek = |buf: &mut [u8; 8]| {
+                    sys::recvfrom(
+                        fd,
+                        buf.as_mut_ptr() as *mut c_void,
+                        8,
+                        MSG_PEEK | MSG_DONTWAIT,
+                        core::ptr::null_mut(),
+                        core::ptr::null_mut(),
+                    )
+                };
+                while peek(&mut buf) < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                set_errno(9999);
+                let e = cirka_sock_recv(h, 100);
+                assert!(io::bytes_of(e).is_empty(), "the data was not read");
+                assert_eq!(errno(), EAGAIN);
+                cirka_drop(e);
+                let cb = closure(log_recv);
+                assert_eq!(cirka_async_watch(h, EV_READ, -1, cb), 0);
+                cirka_drop(cb);
             }
-            set_errno(9999);
-            let e = cirka_sock_recv(h, 100);
-            assert!(io::bytes_of(e).is_empty(), "the data was not read");
-            assert_eq!(errno(), EAGAIN);
-            cirka_drop(e);
-            let cb = closure(log_recv);
-            assert_eq!(cirka_async_watch(h, EV_READ, -1, cb), 0);
-            cirka_drop(cb);
-        }
-        t
+            t
+        })
     }
 
     /// Receives on `STREAM` and logs the bytes.
     extern "C" fn log_recv(t: Obj) -> Obj {
-        // SAFETY: the descriptor object outlives the loop; the string is
-        // released.
-        unsafe {
-            let d = cirka_sock_recv(STREAM.load(Ordering::Relaxed) as Obj, 100);
-            log(io::bytes_of(d));
-            cirka_drop(d);
-        }
-        t
+        crate::guard(t, |t| {
+            // SAFETY: the descriptor object outlives the loop; the string is
+            // released.
+            unsafe {
+                let d = cirka_sock_recv(STREAM.load(Ordering::Relaxed) as Obj, 100);
+                log(io::bytes_of(d));
+                cirka_drop(d);
+            }
+            t
+        })
     }
 
     #[test]
@@ -1386,15 +1462,17 @@ mod tests {
             assert_eq!(cirka_net_send(c, m, 0), 3);
             cirka_drop(m);
             extern "C" fn start(t: Obj) -> Obj {
-                // SAFETY: the descriptor object outlives the loop; the
-                // closure is released.
-                unsafe {
-                    let h = STREAM.load(Ordering::Relaxed) as Obj;
-                    let cb = closure(known_empty);
-                    assert_eq!(cirka_async_watch(h, EV_READ, -1, cb), 0);
-                    cirka_drop(cb);
-                }
-                t
+                crate::guard(t, |t| {
+                    // SAFETY: the descriptor object outlives the loop; the
+                    // closure is released.
+                    unsafe {
+                        let h = STREAM.load(Ordering::Relaxed) as Obj;
+                        let cb = closure(known_empty);
+                        assert_eq!(cirka_async_watch(h, EV_READ, -1, cb), 0);
+                        cirka_drop(cb);
+                    }
+                    t
+                })
             }
             let p = closure(start);
             assert_eq!(cirka_async_run(p), 0);
@@ -1422,6 +1500,23 @@ mod tests {
         }
     }
 
+    /// Waits at most a second for a datagram on the socket of `h`: XNU's
+    /// loopback hands a datagram to its input thread, so it may arrive
+    /// after `sendto` returned (the third Mac run read nothing), where
+    /// Linux's has it at once.
+    fn wait_for_datagram(h: Obj) {
+        // SAFETY: a live descriptor object; one valid entry.
+        let r = unsafe {
+            let mut p = sys::pollfd {
+                fd: cirka_handle_fd(h) as c_int,
+                events: sys::POLLIN,
+                revents: 0,
+            };
+            sys::poll(&mut p, 1, 1000)
+        };
+        assert_eq!(r, 1, "no datagram");
+    }
+
     #[test]
     fn datagrams_and_their_sender() {
         let _g = crate::test_lock();
@@ -1444,8 +1539,9 @@ mod tests {
             assert_eq!(cirka_sock_sendto(a, empty, lo, pb), 0);
             let bad = text("nowhere");
             assert_eq!(cirka_sock_sendto(a, m, bad, pb), -EINVAL);
-            // Blocking reads would wait: the datagrams are there already
-            // on the loopback interface.
+            // The reads do not wait: each one follows a wait for its
+            // datagram (`wait_for_datagram`).
+            wait_for_datagram(b);
             set_errno(9999);
             let d = cirka_sock_recvfrom(b, 100);
             assert_eq!(io::bytes_of(d), b"datagram");
@@ -1457,11 +1553,13 @@ mod tests {
             let host = cirka_net_peer_host();
             assert_eq!(io::bytes_of(host), b"127.0.0.1");
             assert_eq!(cirka_net_peer_port(), pa);
+            wait_for_datagram(b);
             let e = cirka_sock_recvfrom(b, 100);
             assert!(io::bytes_of(e).is_empty());
             assert_eq!(crate::stdio::cirka_errno(), 0, "an empty datagram");
             // Kept to `max` bytes.
             assert_eq!(cirka_sock_sendto(a, m, lo, pb), 8);
+            wait_for_datagram(b);
             let short = cirka_sock_recvfrom(b, 4);
             assert_eq!(io::bytes_of(short), b"data");
             for o in [d, host, e, short, m, empty, bad, a, b, lo] {

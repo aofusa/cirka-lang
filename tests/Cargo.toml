@@ -80,6 +80,10 @@ name = "cross_build"
 path = "cross_build.rs"
 
 [[test]]
+name = "targets"
+path = "targets.rs"
+
+[[test]]
 name = "remote_script"
 path = "remote_script.rs"
 

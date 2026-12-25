@@ -172,6 +172,19 @@ pub fn tsan_usable(cfg: &Config) -> bool {
 /// whose own calls and statics need no GOT (FEAT-1026).
 const RUNTIME_RUSTFLAGS: &str = "-C relocation-model=pie";
 
+/// The `RUSTFLAGS` of the runtime off Linux (a native build on macOS): the
+/// target's default code model (ADR-262), as `plain` in the build script.
+const PLAIN_RUSTFLAGS: &str = "";
+
+/// The `RUSTFLAGS` of the release and debug flavours on this host, those
+/// of `scripts/build-runtime.sh` on the same OS: cargo rebuilds the
+/// runtime whenever the two alternate (ADR-268).
+const HOST_RUSTFLAGS: &str = if cfg!(target_os = "linux") {
+    RUNTIME_RUSTFLAGS
+} else {
+    PLAIN_RUSTFLAGS
+};
+
 /// The further `RUSTFLAGS` of the ThreadSanitizer flavour: stable Rust has
 /// no sanitizers (built with `RUSTC_BOOTSTRAP=1`), `core` (not
 /// instrumented) is accepted with `-Cunsafe-allow-abi-mismatch=sanitizer`
@@ -195,10 +208,10 @@ fn build_runtime(kind: RuntimeKind) -> Result<(), String> {
     ]);
     match kind {
         RuntimeKind::Release => {
-            cmd.env("RUSTFLAGS", RUNTIME_RUSTFLAGS);
+            cmd.env("RUSTFLAGS", HOST_RUSTFLAGS);
         }
         RuntimeKind::Debug => {
-            cmd.env("RUSTFLAGS", RUNTIME_RUSTFLAGS)
+            cmd.env("RUSTFLAGS", HOST_RUSTFLAGS)
                 .args(["--features", "debug-rt"]);
         }
         RuntimeKind::Tsan => {
@@ -243,6 +256,61 @@ pub fn llvm_opt_args(opt_level: u8) -> Vec<String> {
     args
 }
 
+/// Whether the output of `clang --version` names Apple's clang, which is
+/// not upstream's: it splits hot and cold code by default (BUG-0172).
+pub fn is_apple_clang_version(version: &str) -> bool {
+    version.trim_start().starts_with("Apple clang")
+}
+
+/// Whether the C compiler `clang` is Apple's: asked once per compiler
+/// and process (`clang --version`). A compiler that does not run is not.
+fn is_apple_clang(clang: &str) -> bool {
+    static SEEN: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&(_, apple)) = seen.iter().find(|(c, _)| c == clang) {
+        return apple;
+    }
+    let apple = Command::new(clang)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| is_apple_clang_version(&String::from_utf8_lossy(&o.stdout)));
+    seen.push((clang.to_string(), apple));
+    apple
+}
+
+/// What Apple's clang needs beyond upstream's options (BUG-0172): no
+/// hot/cold splitting. Apple's clang runs it by default from `-O1`; it
+/// moves blocks that end in a `musttail` call into `.cold.` functions of
+/// the C convention, where the call is no longer followed by `ret`, and
+/// the backend stops ("failed to perform tail call elimination"). The
+/// option is one of cc1, which upstream's clang rejects.
+pub fn apple_clang_args(apple: bool) -> Vec<String> {
+    if apple {
+        vec!["-Xclang".to_string(), "-fno-split-cold-code".to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The arguments of `clang` that name the target `target` (a triple of
+/// the table, or an alias) when it compiles a module: `--target=` and no
+/// warning about the module's triple. On macOS the triple is the module's
+/// (`Target::llvm_triple`, with the deployment target, ADR-274), and
+/// Apple's clang gets [`apple_clang_args`]. Other targets keep the name
+/// given, so that Linux's command line does not change.
+pub fn clang_target_args(clang: &str, target: &str) -> Vec<String> {
+    use cirka_codegen_llvm::target::{Os, lookup};
+    let mac = lookup(target).ok().filter(|t| t.os == Os::MacOs);
+    let mut args = vec![
+        format!("--target={}", mac.map_or(target, |t| t.llvm_triple)),
+        "-Wno-override-module".to_string(),
+    ];
+    if mac.is_some() {
+        args.extend(apple_clang_args(is_apple_clang(clang)));
+    }
+    args
+}
+
 /// Compiles LLVM IR text into an executable.
 pub fn link_ir(
     cfg: &Config,
@@ -257,8 +325,7 @@ pub fn link_ir(
     let rt = find_runtime(cfg, opts.runtime)?;
     let mut cmd = Command::new(&cfg.clang);
     cmd.args(llvm_opt_args(opts.opt_level))
-        .arg(format!("--target={}", cfg.target))
-        .arg("-Wno-override-module");
+        .args(clang_target_args(&cfg.clang, &cfg.target));
     if opts.runtime == RuntimeKind::Tsan {
         // Runs the instrumentation pass on the `sanitize_thread` functions
         // and links the ThreadSanitizer runtime.
@@ -268,12 +335,21 @@ pub fn link_ir(
     // functions of Rust's compiler-builtins (`cbrt`, `fma`, `floor`, ...),
     // which would otherwise be taken for the program's calls instead of the
     // C library's (BUG-0028).
+    // ld64 (macOS) has `-dead_strip` for GNU ld's `--gc-sections`, and
+    // takes `-lm` and `-lpthread` as libSystem (ADR-262).
+    let macos = cirka_codegen_llvm::target::lookup(&cfg.target)
+        .is_ok_and(|t| t.os == cirka_codegen_llvm::target::Os::MacOs);
+    let gc = if macos {
+        "-Wl,-dead_strip"
+    } else {
+        "-Wl,--gc-sections"
+    };
     let out = cmd
         .arg(&ll)
         .arg("-lm")
         .arg(&rt)
         .args(&opts.link_args)
-        .args(["-lm", "-lpthread", "-Wl,--gc-sections", "-o"])
+        .args(["-lm", "-lpthread", gc, "-o"])
         .arg(exe)
         .output()
         .map_err(|e| format!("cannot run {}: {e}", cfg.clang))?;
@@ -489,11 +565,8 @@ fn build_pic_runtime(kind: RuntimeKind) -> Result<(), String> {
 /// executable (`link_ir`), and position-independent code (`-fPIC`).
 fn library_clang_args(cfg: &Config, opts: &NativeOptions) -> Vec<String> {
     let mut args = llvm_opt_args(opts.opt_level);
-    args.extend([
-        format!("--target={}", cfg.target),
-        "-Wno-override-module".to_string(),
-        "-fPIC".to_string(),
-    ]);
+    args.extend(clang_target_args(&cfg.clang, &cfg.target));
+    args.push("-fPIC".to_string());
     args
 }
 
@@ -609,7 +682,8 @@ pub fn link_library(
 #[cfg(test)]
 mod tests {
     use super::{
-        Emit, PIC_RUSTFLAGS, RUNTIME_RUSTFLAGS, TSAN_RUSTFLAGS, llvm_opt_args, llvm_opt_level,
+        Emit, HOST_RUSTFLAGS, PIC_RUSTFLAGS, PLAIN_RUSTFLAGS, RUNTIME_RUSTFLAGS, TSAN_RUSTFLAGS,
+        apple_clang_args, clang_target_args, is_apple_clang_version, llvm_opt_args, llvm_opt_level,
         version_script, workspace_root,
     };
 
@@ -640,6 +714,22 @@ mod tests {
             script.contains("--features debug-rt --target-dir target/rt-pic-debug\n"),
             "{script}"
         );
+        // Off Linux, natively and with `--target` (ADR-262, ADR-268).
+        assert!(
+            script.contains(&format!("plain=\"{PLAIN_RUSTFLAGS}\"")),
+            "{script}"
+        );
+        assert_eq!(
+            script.matches("RUSTFLAGS=\"$plain\"").count(),
+            4,
+            "{script}"
+        );
+        let host = if cfg!(target_os = "linux") {
+            RUNTIME_RUSTFLAGS
+        } else {
+            PLAIN_RUSTFLAGS
+        };
+        assert_eq!(HOST_RUSTFLAGS, host);
     }
 
     /// The outputs of `--emit=` and their names without `-o` (ADR-236).
@@ -685,5 +775,93 @@ mod tests {
                 ["-O3", "-mllvm", "-force-ordered-reductions"]
             );
         }
+    }
+
+    /// Apple's clang is told apart from upstream's by its version line
+    /// (BUG-0172).
+    #[test]
+    fn apple_clang_is_known_by_its_version() {
+        assert!(is_apple_clang_version(
+            "Apple clang version 17.0.0 (clang-1700.0.13.3)\nTarget: arm64-apple-darwin24.6.0\n"
+        ));
+        for other in [
+            "clang version 23.0.0 (https://github.com/llvm/llvm-project)",
+            "Ubuntu clang version 18.1.3 (1ubuntu1)",
+            "Homebrew clang version 19.1.7",
+            "",
+        ] {
+            assert!(!is_apple_clang_version(other), "{other}");
+        }
+        assert_eq!(apple_clang_args(true), ["-Xclang", "-fno-split-cold-code"]);
+        assert!(apple_clang_args(false).is_empty());
+    }
+
+    /// The target arguments of clang: Linux's as before (the name given,
+    /// also an alias, and no question to clang); macOS's with the module's
+    /// triple and deployment target (ADR-274), and Apple's options only for
+    /// Apple's clang, asked once.
+    #[test]
+    fn clang_target_arguments() {
+        let none = "/nonexistent/cirka-test-clang";
+        for t in ["x86_64-unknown-linux-gnu", "x86_64-linux-gnu"] {
+            assert_eq!(
+                clang_target_args(none, t),
+                [format!("--target={t}"), "-Wno-override-module".to_string()]
+            );
+        }
+        assert_eq!(
+            clang_target_args(none, "aarch64-apple-darwin"),
+            ["--target=arm64-apple-macosx11.0.0", "-Wno-override-module"]
+        );
+        assert_eq!(
+            clang_target_args(none, "x86_64-apple-darwin"),
+            ["--target=x86_64-apple-macosx11.0.0", "-Wno-override-module"]
+        );
+        assert_eq!(
+            clang_target_args(none, "x86_64-pc-windows-msvc"),
+            ["--target=x86_64-pc-windows-msvc", "-Wno-override-module"]
+        );
+    }
+
+    /// A fake Apple clang (a script that prints Apple's version line and
+    /// counts its runs): macOS targets get `-fno-split-cold-code`, and the
+    /// compiler is asked once in the process; Linux's never asks it.
+    #[cfg(unix)]
+    #[test]
+    fn apple_clang_is_asked_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("cirka-apple-clang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let count = dir.join("count");
+        let _ = std::fs::remove_file(&count);
+        let clang = dir.join("clang");
+        std::fs::write(
+            &clang,
+            format!(
+                "#!/bin/sh\necho run >> '{}'\necho 'Apple clang version 17.0.0 (clang-1700.0.13.3)'\n",
+                count.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&clang, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let clang = clang.to_str().unwrap();
+        assert_eq!(
+            clang_target_args(clang, "x86_64-unknown-linux-gnu"),
+            ["--target=x86_64-unknown-linux-gnu", "-Wno-override-module"]
+        );
+        assert!(!count.exists(), "Linux does not ask the compiler");
+        for _ in 0..2 {
+            assert_eq!(
+                clang_target_args(clang, "aarch64-apple-darwin"),
+                [
+                    "--target=arm64-apple-macosx11.0.0",
+                    "-Wno-override-module",
+                    "-Xclang",
+                    "-fno-split-cold-code"
+                ]
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&count).unwrap(), "run\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -11,6 +11,9 @@
 #   scripts/ci.sh fmt-fix                 cargo fmt (the lint job of a bless
 #                                         run, whose patch carries it)
 #   scripts/ci.sh build-runtime           the five flavours of libcirka_rt.a
+#   scripts/ci.sh runtime-targets         the runtime for the macOS targets:
+#                                         clippy, release and debug builds
+#                                         (compile only, ADR-262)
 #   scripts/ci.sh env-checks              TSan, Vulkan, BLAS (never skipped)
 #   scripts/ci.sh tsan | vulkan-headers | vulkan-compute | blas
 #   scripts/ci.sh tests                   cargo test --workspace
@@ -83,6 +86,24 @@ st_clippy() {
 st_build_runtime() {
     stage "build runtime (release + debug + tsan + pic + pic-debug)"
     scripts/build-runtime.sh
+}
+
+# The runtime compiled for the macOS targets (FEAT-0053, ADR-262): clippy
+# with warnings as errors, then the release and debug flavours
+# (scripts/build-runtime.sh --target). Nothing links them here; the
+# remote host runs them (15-gpu-and-remote.md §3.2).
+st_runtime_targets() {
+    local t start
+    for t in x86_64-apple-darwin aarch64-apple-darwin; do
+        stage "runtime for $t (clippy, release, debug)"
+        start=$SECONDS
+        # rust-toolchain.toml lists only the host target (ADR-262); the
+        # image has these already, so this only checks.
+        rustup target add "$t" >/dev/null
+        cargo clippy -q -p cirka-runtime --target "$t" -- -D warnings
+        scripts/build-runtime.sh --target "$t"
+        echo "runtime for $t: $((SECONDS - start)) s"
+    done
 }
 
 st_tsan() {
@@ -264,6 +285,7 @@ run_stage() {
         clippy) st_clippy ;;
         lint) st_fmt; st_clippy ;;
         build-runtime) st_build_runtime ;;
+        runtime-targets) st_runtime_targets ;;
         tsan) st_tsan ;;
         vulkan-headers) st_vulkan_headers ;;
         vulkan-compute) st_vulkan_compute ;;
@@ -280,6 +302,7 @@ run_stage() {
             st_fmt
             st_clippy
             st_build_runtime
+            st_runtime_targets
             st_env_checks
             st_tests
             st_runtime_release

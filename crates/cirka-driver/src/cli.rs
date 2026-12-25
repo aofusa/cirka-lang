@@ -14,6 +14,7 @@
 //!        --emit=llvm|exe  -l<lib> / -L<dir> / -Wl,<args> (passed to the linker)
 //!        build --emit=obj|staticlib|cdylib  (a library: <stem>.o, lib<stem>.a,
 //!        lib<stem>.so; release or debug runtime, ADR-236)
+//!        --target=TRIPLE | --target TRIPLE (over CIRKA_TARGET; ADR-242)
 //!        --unwind (the unwinding mode's code without a `catch`: measurements)
 //!        --error-format=human|json (diagnostics as text or JSON lines)
 //!        --NAME=VALUE (other options, checked by the frontend)
@@ -134,6 +135,14 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             s if s.starts_with("--emit=") && Emit::from_name(&s["--emit=".len()..]).is_some() => {
                 opts.emit = Emit::from_name(&s["--emit=".len()..]).unwrap_or_default()
             }
+            "--target" => {
+                opts.target = Some(parse_target(
+                    it.next().ok_or("`--target` needs a target triple")?,
+                )?)
+            }
+            s if s.starts_with("--target=") => {
+                opts.target = Some(parse_target(&s["--target=".len()..])?)
+            }
             "-o" => output = Some(PathBuf::from(it.next().ok_or("`-o` needs a file name")?)),
             "--" => prog_args.extend(it.by_ref().cloned()),
             s if s.starts_with("--dump=") => {
@@ -186,6 +195,9 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                     .into(),
             );
         }
+        if opts.target.is_some() {
+            return Err(interp_target_error());
+        }
     }
     if watch && (interp.is_none() || !matches!(command, Command::Run | Command::Test)) {
         return Err("`--watch` is an option of `run --interp` and `test --interp`".into());
@@ -224,6 +236,18 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         interp,
         watch,
     })
+}
+
+/// The error of `--interp` with `--target`: the program runs on this
+/// machine, so another target would be ignored.
+fn interp_target_error() -> String {
+    "`--interp` runs the program on this machine: it cannot be used with `--target`".into()
+}
+
+/// The target of `--target=<triple>` (ADR-242): one of the table of
+/// `cirka_codegen_llvm::target`, else an error that lists them.
+fn parse_target(triple: &str) -> Result<&'static cirka_codegen_llvm::Target, String> {
+    cirka_codegen_llvm::target::lookup(triple).map_err(|e| format!("--target: {e}"))
 }
 
 /// The library outputs (`--emit=obj|staticlib|cdylib`, ADR-236) are made
@@ -388,7 +412,7 @@ pub(crate) fn compile_and_run(
     let cfg = Config::from_env();
     let exe = match (&args.output, args.command) {
         (Some(o), _) => o.clone(),
-        (None, Command::Build) => args.opts.emit.default_output(&stem),
+        (None, Command::Build) => pipeline::default_output(&args.opts, &stem),
         (None, _) => args.opts.build_dir.join(&stem),
     };
     if let Err(ds) = pipeline::link(&cfg, &out, &args.opts, &exe) {
@@ -577,6 +601,142 @@ mod tests {
 
     fn args(s: &str) -> Result<Args, String> {
         parse_args(&s.split_whitespace().map(String::from).collect::<Vec<_>>())
+    }
+
+    /// `--target <triple>` and `--target=<triple>` choose a target of the
+    /// table (ADR-242); without them `Options::target` is `None`
+    /// (`CIRKA_TARGET`). An unknown triple, or none, is an error that
+    /// lists the supported targets.
+    #[test]
+    fn target_option() {
+        let triple = |a: &Args| a.opts.target.map(|t| t.triple);
+        assert_eq!(triple(&args("build Main.cirka").unwrap()), None);
+        for t in &cirka_codegen_llvm::target::TARGETS {
+            let a = args(&format!(
+                "build --emit=llvm --target={} Main.cirka",
+                t.triple
+            ))
+            .unwrap();
+            assert_eq!(triple(&a), Some(t.triple));
+            assert_eq!(a.file, PathBuf::from("Main.cirka"));
+            let a = args(&format!("build --target {} Main.cirka", t.triple)).unwrap();
+            assert_eq!(triple(&a), Some(t.triple));
+            assert!(a.opts.frontend_flags.is_empty());
+        }
+        // The last one wins, as with the other options.
+        let a = args("build --target=x86_64-apple-darwin --target aarch64-apple-darwin M.cirka");
+        assert_eq!(triple(&a.unwrap()), Some("aarch64-apple-darwin"));
+        let e = args("build --target=riscv64gc-unknown-linux-gnu Main.cirka").unwrap_err();
+        assert!(
+            e.starts_with("--target: unknown target `riscv64gc-unknown-linux-gnu`"),
+            "{e}"
+        );
+        for t in &cirka_codegen_llvm::target::TARGETS {
+            assert!(e.contains(t.triple), "{e}");
+        }
+        assert!(
+            args("build --target=")
+                .unwrap_err()
+                .contains("unknown target ``")
+        );
+        assert_eq!(
+            args("build Main.cirka --target").unwrap_err(),
+            "`--target` needs a target triple"
+        );
+        // `--interp` runs on this machine.
+        for cmd in ["run", "test"] {
+            let e = args(&format!(
+                "{cmd} --interp --target=aarch64-apple-darwin M.cirka"
+            ));
+            assert_eq!(e.unwrap_err(), interp_target_error());
+        }
+    }
+
+    /// A build for a target other than x86_64-unknown-linux-gnu cannot
+    /// link yet (the runtime runs on Linux only): the error says so and
+    /// points to `--emit=llvm`.
+    #[test]
+    fn other_targets_do_not_link_yet() {
+        use cirka_codegen_llvm::target::{TARGETS, host_target};
+        // Only the machine's own target links (ADR-262).
+        let host = host_target().map(|h| h.triple);
+        for t in &TARGETS {
+            let r = pipeline::check_linkable(t);
+            if Some(t.triple) == host {
+                assert_eq!(r, Ok(()));
+                continue;
+            }
+            let e = r.unwrap_err();
+            assert!(e.contains(&format!("`{}`", t.triple)), "{e}");
+            assert!(e.contains("only for the target of this machine"), "{e}");
+            assert!(e.contains("`--emit=llvm` and `--emit=obj`"), "{e}");
+        }
+        let cfg = |t: &str| Config {
+            target: t.to_string(),
+            ..Config::default()
+        };
+        assert_eq!(
+            pipeline::configured_target(&cfg("x86_64-pc-windows-msvc")).map(|t| t.triple),
+            Ok("x86_64-pc-windows-msvc")
+        );
+        let e = pipeline::configured_target(&cfg("i686-pc-windows-msvc")).unwrap_err();
+        assert!(e.starts_with("CIRKA_TARGET: unknown target"), "{e}");
+    }
+
+    /// The emit kinds by target (ADR-236, ADR-242): the IR and an object
+    /// for every target; an executable where it links; the libraries for
+    /// the default target only, with their own message. Only the default
+    /// target's objects are compiled in library mode, and the object of
+    /// another target takes its suffix.
+    #[test]
+    fn emit_kinds_by_target() {
+        use cirka_codegen_llvm::target::{TARGETS, default_target};
+        for t in &TARGETS {
+            for e in Emit::ALL {
+                let r = pipeline::check_emit(t, e);
+                match e {
+                    Emit::Llvm | Emit::Obj => assert_eq!(r, Ok(()), "{t} {e:?}"),
+                    Emit::Exe => assert_eq!(r, pipeline::check_linkable(t), "{t} {e:?}"),
+                    Emit::Staticlib | Emit::Cdylib if t.is_default() => {
+                        assert_eq!(r, Ok(()), "{t} {e:?}")
+                    }
+                    Emit::Staticlib | Emit::Cdylib => {
+                        let m = r.unwrap_err();
+                        assert!(m.starts_with(&format!("`--emit={}`", e.name())), "{m}");
+                        assert!(
+                            m.contains("for x86_64-unknown-linux-gnu only, not for target"),
+                            "{m}"
+                        );
+                        assert!(m.contains(&format!("`{t}`")), "{m}");
+                        assert!(m.contains("`--emit=obj`"), "{m}");
+                    }
+                }
+                assert_eq!(
+                    pipeline::library_mode(e, t),
+                    e.is_library() && t.is_default(),
+                    "{t} {e:?}"
+                );
+            }
+        }
+        let a = args("build --emit=obj --target=x86_64-pc-windows-msvc Main.cirka").unwrap();
+        assert_eq!(
+            pipeline::default_output(&a.opts, "Main"),
+            PathBuf::from("Main.obj")
+        );
+        let a = args("build --emit=obj --target=aarch64-apple-darwin Main.cirka").unwrap();
+        assert_eq!(
+            pipeline::default_output(&a.opts, "Main"),
+            PathBuf::from("Main.o")
+        );
+        for e in Emit::ALL {
+            let mut o = Options::new("x");
+            o.emit = e;
+            o.target = Some(default_target());
+            assert_eq!(
+                pipeline::default_output(&o, "Main"),
+                e.default_output("Main")
+            );
+        }
     }
 
     #[test]

@@ -100,9 +100,30 @@ impl Case {
         self.path.with_extension(ext)
     }
 
+    /// Path of the expectation file `ext` on the host OS: `foo.<os>.<ext>`
+    /// when the host is macOS or Windows and that file exists, else
+    /// `foo.<ext>` (10-testing.md §1). Bless mode rewrites the file this
+    /// returns, so a per-OS file is only made by hand.
+    pub fn expect_file(&self, ext: &str) -> PathBuf {
+        os_expect_file(&self.path, std::env::consts::OS, ext)
+    }
+
     pub fn source(&self) -> String {
         std::fs::read_to_string(&self.path).unwrap_or_default()
     }
+}
+
+/// The expectation file `ext` of the test `path` for the OS `os` (the
+/// value of `std::env::consts::OS`): see [`Case::expect_file`]. Linux has
+/// no per-OS files.
+pub fn os_expect_file(path: &Path, os: &str, ext: &str) -> PathBuf {
+    if matches!(os, "macos" | "windows") {
+        let own = path.with_extension(format!("{os}.{ext}"));
+        if own.exists() {
+            return own;
+        }
+    }
+    path.with_extension(ext)
 }
 
 /// Recursively collects files under `dir` with one of `exts`, sorted by path.
@@ -926,6 +947,39 @@ mod tests {
         // bless with empty output removes the file
         assert!(check_expect_with(&p, "", true).is_ok());
         assert!(!p.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn per_os_expectation_files() {
+        let dir = std::env::temp_dir().join(format!("cirka-testkit-os-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("a.cirka");
+        std::fs::write(dir.join("a.stdout"), "linux\n").unwrap();
+        std::fs::write(dir.join("a.macos.stdout"), "macos\n").unwrap();
+        assert_eq!(
+            os_expect_file(&src, "linux", "stdout"),
+            dir.join("a.stdout")
+        );
+        assert_eq!(
+            os_expect_file(&src, "macos", "stdout"),
+            dir.join("a.macos.stdout")
+        );
+        // No Windows file: the common one.
+        assert_eq!(
+            os_expect_file(&src, "windows", "stdout"),
+            dir.join("a.stdout")
+        );
+        assert_eq!(
+            os_expect_file(&src, "macos", "exitcode"),
+            dir.join("a.exitcode")
+        );
+        // Linux never reads another OS's file, even one named after it.
+        std::fs::write(dir.join("a.linux.stdout"), "x\n").unwrap();
+        assert_eq!(
+            os_expect_file(&src, "linux", "stdout"),
+            dir.join("a.stdout")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

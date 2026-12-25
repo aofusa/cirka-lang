@@ -218,8 +218,10 @@ jobs:
             target-v1-${{ steps.ids.outputs.uid }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Dockerfile') }}-
       - name: Restore the file times
         run: python3 -I scripts/ci-mtime.py
+      # Then the runtime for the macOS targets, compile only (ADR-262): in
+      # this job, beside the build, so that it adds no job and no wait.
       - name: cargo clippy
-        run: set -o pipefail; scripts/ci-docker.sh run scripts/ci.sh clippy 2>&1 | tee "$RUNNER_TEMP/ci-logs/clippy.log"
+        run: set -o pipefail; scripts/ci-docker.sh run scripts/ci.sh clippy runtime-targets 2>&1 | tee "$RUNNER_TEMP/ci-logs/clippy.log"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
