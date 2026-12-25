@@ -74,6 +74,12 @@
   Windows は 2 つのバッチファイルで遅延展開を無効にし、行は `cmd /d /v:off /c`、検査は `! % ^` を拒否する。Windows も親のディレクトリのリンク (ジャンクション) を調べ、消せなかったファイルがあれば古い一覧を残す。
   SHA-256 は PowerShell ではなく certutil で求め、`rustup-init` は `_remote/tmp` に取り、`minimal` の profile で入れる。ASCII 以外や `~` と数字を含む古いパスは消さずに報告し、Windows のデバイス名の要素は拒否する。
   この修正の前に同期したホストに残る古いファイルは、15 §3.3 の手順で手で消す。macOS の `crates/cirka-runtime/src/sys.rs` は主セッションが 2026-12-25 に手で消した。
-  `check` の Windows の空きは今も PowerShell で出す (起動が `%LOCALAPPDATA%` に書きうる。未解決)。
+  (`check` の Windows の空きを PowerShell で出していた件は、ラウンド 7 で直した。)
   実機の確認 (主セッション) は未了: 強制した初回のインストールの前後での利用者の `~/.rustup`・`~/.cargo`・`~/.cargo/bin` の時刻、macOS の `$TMPDIR` の一覧、レジストリの遅延展開と AutoRun、`TMPDIR` を設定したビルド、名前を変えたファイルを挟んだ 2 回の `sync`。
-
+- ラウンド 7 (2026-12-25、後続のレビューの指摘、ADR-272、BUG-0176・BUG-0177・BUG-0178): ラウンド 6 の 2 回目の 8 項目は直っていた。残りを直した。
+  - Windows の `check` は PowerShell を起動しない。空きは cmd.exe の `dir /-c /a:d` の出力をそのまま出す (最後の行。言語に依存するので解析しない)。すべての Windows の行とバッチファイルに `powershell`・`pwsh` がないことをテストで調べる。
+  - macOS の `check` は `/usr/bin/clang`・`/usr/bin/git` (xcrun のシム) を呼ばず、`xcode-select -p` の開発者ディレクトリの実体をパスで呼ぶ。`build`・`run` のシムは変えない (実機の測定のあとで判断する)。
+  - 検査に外れた古いパス (`aux.rs`・`a!b`・`p%q` など) は `sync` を止めず、報告して新しい一覧に残す。`docs/artifacts/` は大文字小文字を区別せずに比べる。
+  - Windows の `curl.exe` は `--ssl-no-revoke`、`build`・`run` は `CARGO_HTTP_CHECK_REVOKE=false` (CryptnetUrlCache を避ける。完全性は SHA-256 と `Cargo.lock` が守る)。
+  - スクリプトでは防げない副作用 (ログインシェルの起動・trustd・ウイルス対策・xcrun のキャッシュ) を 15 §3.3 に書いた。確かめる前後のコマンドもそこにある。
+  - 実機の確認 (主セッション) は未了。

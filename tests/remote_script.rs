@@ -801,8 +801,8 @@ const WIN_TOOLCHAIN_CMD: &str = concat!(
     "if exist \"%R%\" goto toolchain\r\n",
     "if not exist \"_remote\\tmp\\\" mkdir \"_remote\\tmp\"\r\n",
     "echo toolchain: downloading rustup-init.exe into _remote\\tmp, first time only\r\n",
-    "curl.exe -q --proto =https --tlsv1.2 -fsSL -o \"%D%\" \"%U%\" || exit /b 1\r\n",
-    "curl.exe -q --proto =https --tlsv1.2 -fsSL -o \"%D%.sha256\" \"%U%.sha256\" || exit /b 1\r\n",
+    "curl.exe -q --ssl-no-revoke --proto =https --tlsv1.2 -fsSL -o \"%D%\" \"%U%\" || exit /b 1\r\n",
+    "curl.exe -q --ssl-no-revoke --proto =https --tlsv1.2 -fsSL -o \"%D%.sha256\" \"%U%.sha256\" || exit /b 1\r\n",
     "certutil -hashfile \"%D%\" SHA256 >\"%D%.hash\" || goto badsum\r\n",
     "set \"WANT=\"\r\n",
     "for /f \"usebackq tokens=1\" %%h in (\"%D%.sha256\") do if not defined WANT set \"WANT=%%h\"\r\n",
@@ -865,6 +865,14 @@ fn windows_batch_files_are_written_byte_for_byte() {
     ];
     let pos: Vec<usize> = order.iter().map(|&w| at(w)).collect();
     assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
+    // Every curl.exe call skips the revocation check (Schannel writes CryptnetUrlCache under the
+    // user's profile for it); the download is checked against its SHA-256 instead.
+    let curls: Vec<&str> = WIN_TOOLCHAIN_CMD
+        .lines()
+        .filter(|l| l.contains("curl.exe"))
+        .collect();
+    assert_eq!(curls.len(), 2);
+    assert!(curls.iter().all(|l| l.contains(" -q --ssl-no-revoke ")));
     for batch in [WIN_SYNC_CMD, WIN_TOOLCHAIN_CMD] {
         assert!(batch.contains("\r\nsetlocal EnableExtensions DisableDelayedExpansion\r\n"));
         assert!(!batch.contains('!'), "{batch}");
@@ -1329,6 +1337,11 @@ fn rust_state_stays_in_the_work_directory() {
         "{win_check}"
     );
     assert!(!win_check.contains("RUSTUP_HOME") && !win_check.contains("CARGO_HOME"));
+    // check downloads nothing, so it has no setting for the revocation check.
+    assert!(
+        !win_check.contains("CARGO_HTTP_CHECK_REVOKE"),
+        "{win_check}"
+    );
     assert!(!win_check.contains("toolchain install") && !win_check.contains("cirka-toolchain"));
     assert!(
         !win_check.contains("rustup ")
@@ -1391,11 +1404,17 @@ fn rust_state_stays_in_the_work_directory() {
     }
     let state = "%USERPROFILE%\\work\\proj\\_remote";
     let want_start = format!(
-        "cmd /d /v:off /c \"set RUSTUP_HOME={state}\\rustup&& set CARGO_HOME={state}\\cargo&& set TEMP={state}\\tmp&& set TMP={state}\\tmp&& set RUSTUP_AUTO_INSTALL=0&& set PATH={state}\\rustup\\toolchains\\1.99.1-x86_64-pc-windows-msvc\\bin;{state}\\cargo\\bin;{WIN_PATH_REST}&& cd /d work\\proj && (if not exist _remote\\tmp mkdir _remote\\tmp)"
+        "cmd /d /v:off /c \"set RUSTUP_HOME={state}\\rustup&& set CARGO_HOME={state}\\cargo&& set TEMP={state}\\tmp&& set TMP={state}\\tmp&& set RUSTUP_AUTO_INSTALL=0&& set CARGO_HTTP_CHECK_REVOKE=false&& set PATH={state}\\rustup\\toolchains\\1.99.1-x86_64-pc-windows-msvc\\bin;{state}\\cargo\\bin;{WIN_PATH_REST}&& cd /d work\\proj && (if not exist _remote\\tmp mkdir _remote\\tmp)"
     );
     for (i, installs) in [(5, true), (6, false), (7, true)] {
         let line = calls[i].args.last().unwrap();
         assert!(line.starts_with(&want_start), "{line}");
+        // Cargo's downloads do not check certificate revocation (Schannel would write a cache under
+        // the user's profile); the crate checksums of Cargo.lock protect them (ADR-272).
+        assert!(
+            line.contains("&& set CARGO_HTTP_CHECK_REVOKE=false&& "),
+            "{line}"
+        );
         assert_eq!(line.contains("cirka-toolchain.cmd"), installs, "{line}");
         if installs {
             assert!(
@@ -2314,8 +2333,8 @@ fn the_private_rustup_is_downloaded_and_checked() {
         "set \"R=%CARGO_HOME%\\bin\\rustup.exe\"",
         "if exist \"%R%\" goto toolchain",
         "if not exist \"_remote\\tmp\\\" mkdir \"_remote\\tmp\"",
-        "curl.exe -q --proto =https --tlsv1.2 -fsSL -o \"%D%\" \"%U%\" || exit /b 1",
-        "curl.exe -q --proto =https --tlsv1.2 -fsSL -o \"%D%.sha256\" \"%U%.sha256\" || exit /b 1",
+        "curl.exe -q --ssl-no-revoke --proto =https --tlsv1.2 -fsSL -o \"%D%\" \"%U%\" || exit /b 1",
+        "curl.exe -q --ssl-no-revoke --proto =https --tlsv1.2 -fsSL -o \"%D%.sha256\" \"%U%.sha256\" || exit /b 1",
         "certutil -hashfile \"%D%\" SHA256 >\"%D%.hash\" || goto badsum",
         "for /f \"usebackq tokens=1\" %%h in (\"%D%.sha256\") do if not defined WANT set \"WANT=%%h\"",
         "for /f \"usebackq skip=1 delims=\" %%h in (\"%D%.hash\") do if not defined GOT set \"GOT=%%h\"",

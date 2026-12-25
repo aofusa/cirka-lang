@@ -119,13 +119,15 @@ scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカル�
   - 毎回の `sync` は、送ったパスの一覧 (1 行 1 パス) を遠隔の `_remote/synced.lst` に残す。改行を含むパスが追跡されていれば `sync` を拒否する。
   - 次の `sync` は、作業ディレクトリを作るのと同じ遠隔のコマンドで古い一覧を出力させ (`cirka-synced-list: present|none` の行の後ろ。前にシェルの起動ファイルの出力があってもよい。CR は捨てる)、
     こちらで「古い一覧にあって今回は送らないパス」を求める。送るパスと大文字小文字だけが違うパスは消さない (macOS と Windows のファイルシステムは既定で大文字小文字を区別しないので、消すと送ったばかりのファイルが消える)。
-  - 次の古いパスは **消さずに残し**、`sync: kept ... Remove it in the work directory by hand if it is stale` と出す (ADR-272): ASCII 以外のバイトを含むもの (上の大文字小文字の比較は ASCII だけで、ホストは別の Unicode の正規形で持つことがあるので、送ったばかりのファイルの別名かもしれない) と、
+  - 次の古いパスは **消さずに残し**、`sync: kept ... Remove it in the work directory by hand if it is stale` と出す (ADR-272): 下の検査に外れるもの全部と、ASCII 以外のバイトを含むもの (上の大文字小文字の比較は ASCII だけで、ホストは別の Unicode の正規形で持つことがあるので、送ったばかりのファイルの別名かもしれない) と、
     `~` と数字を含むもの (Windows の 8.3 形式の短い名前 `PROGRA~1` などは、別のファイルの別名かもしれない)。
   - 消すパスは、すべてこちらで検査する: 相対パス、空・`.`・`..` の要素がない、`-` で始まらない、バックスラッシュと制御文字がない、`_remote/`・`target/`・`_build/`・`.git/` の下でない (大文字小文字を区別せずに比べる)、
-    `docs/artifacts/` の下でない (こちらのエージェントの成果物で送らないもの。大文字小文字を区別する。`Docs/Artifacts/x` は別の追跡ファイルで、`sync` が送ったものなので消してよい)、
+    `docs/artifacts/` の下でない (こちらのエージェントの成果物で送らないもの。これも大文字小文字を区別せずに比べる。大文字小文字を区別しないホストでは、追跡された `Docs/Artifacts/x` は生成された `docs/artifacts/x` と同じファイルだから)、
     要素に Windows のデバイス名 (`CON`・`PRN`・`AUX`・`NUL`・`COM1`〜`COM9`・`LPT1`〜`LPT9`、大文字小文字を問わず、拡張子つきも) がない (両方の側)。
     Windows はさらに `: * ? " < > |` (`del` はワイルドカードとして読む) と `! % ^` (cmd.exe が展開しうる) がなく、要素が `.` か空白で終わらない。`&` と括弧は許す (バッチファイルは FOR 変数で読み、FOR 変数は行の解析のあとで展開されるので、ただの文字になる)。
-    1 つでも外れたら、何もコピーせず何も消さずに終了コード 1 で止まる (パスを表示する)。遠隔の `_remote/synced.lst` を消せば、次の `sync` は初回になる。
+    検査に外れた古いパスは、`kept` と理由を出して消す一覧から外し、新しい一覧には残す (次の `sync` がもう一度報告する)。`sync` は止まらずに続ける。
+    前は 1 つでも外れると何もコピーせずに終了コード 1 で止まった。`aux.rs` (Windows のデバイス名)・`a!b`・`p%q` のように、Mac 側では普通の名前が、一覧を手で直すまで以後のすべての `sync` を止めるので変えた (ラウンド 3)。
+    新しく送るパス (コピーするもの) の検査は変わらない。
   - 一覧がない (初回) ときは何も消さず、`sync: the first sync of this work directory ...: nothing is removed` と出す。
     だから、この修正の前に同期したホストには、それまでに残った古いファイルがそのまま残る。見つけるには、遠隔の作業ディレクトリの `find . -type f` (Windows は `dir /s /b /a-d`) から `_remote/`・`target/` などの生成物を除いたものと、こちらの `git ls-files` を比べ、
     追跡されていないものを作業ディレクトリの中で手で消す (`scripts/remote.sh mac|win run ...` で、1 つずつ相対パスで)。macOS の `crates/cirka-runtime/src/sys.rs` は、主セッションが 2026-12-25 に手で消した。
@@ -172,7 +174,10 @@ scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカル�
   triple は、macOS が遠隔の `uname -m` (`arm64` は aarch64-apple-darwin、`x86_64` は x86_64-apple-darwin)、Windows は x86_64-pc-windows-msvc 固定 (ARM64 の Windows は未対応)。
   `build` と、Rust のツール (`cargo`・`rustc`・`rustdoc`・`rustfmt`・`rustup`・`cargo-*`) を実行する `run` は、そのツールチェーンの `cargo` が無いときだけ、利用者のコマンドの前に **非公開の rustup** でインストールする (BUG-0176):
   1. `<WORKDIR>/_remote/cargo/bin/rustup` (`rustup.exe`) が無ければ、ホストの triple の `rustup-init` (Windows は `rustup-init.exe`) を `https://static.rust-lang.org/rustup/dist/<triple>/` から `_remote/tmp/` に取り (`fetch` は `tmp/` を戻さないので、途中で失敗した取得が回収されない)、公開された `<ファイル>.sha256` の先頭の語と比べる。
-     macOS は `curl -q --proto =https --tlsv1.2` と `shasum -a 256`、Windows は `curl.exe` (Windows 10 以降に同梱) と `certutil -hashfile <ファイル> SHA256`。
+     macOS は `curl -q --proto =https --tlsv1.2` と `shasum -a 256`、Windows は `curl.exe -q --ssl-no-revoke` (Windows 10 以降に同梱) と `certutil -hashfile <ファイル> SHA256`。
+     `--ssl-no-revoke` は、`curl.exe` が使う Schannel が失効の確認のときにユーザーのプロファイル (`AppData\LocalLow\Microsoft\CryptnetUrlCache`) にキャッシュを書くのを避ける。
+     同じ理由で Windows の `build`・`run` は `CARGO_HTTP_CHECK_REVOKE=false` を設定する (cargo の crates.io からのダウンロード)。**得失**: 証明書の失効は確認しなくなるが、完全性は `rustup-init` の公開された SHA-256 の照合と、`Cargo.lock` の crate のチェックサムで守る (どちらも失効の確認に依らない)。
+     rustup 自身のダウンロード (`rustup toolchain install`) は、失効の確認を止める設定がなく、どこに書くかは実機で確かめる (未確認)。
      PowerShell の `Get-FileHash` は使わない (PowerShell は起動のたびに `%LOCALAPPDATA%` にキャッシュを書く)。certutil の出力は 1 行目が言語に依存するので、ファイルに書いて 2 行目を取り、空白 (古い Windows はバイトの間に入れる) を除いて大文字小文字を区別せずに比べる
      (`for /f` でコマンドを読むと、AutoRun を実行する cmd.exe が起動するので、ファイルを読む)。違えば実行せずに消して終了コード 1。
   2. 合えば、`rustup-init` を `_remote/cargo/bin/rustup` (`rustup.exe`) に移す。**インストーラは実行しない**。Windows の rustup-init のインストーラは、`--no-modify-path` でもレジストリ (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustup`) にアンインストールの項目を書き、利用者自身の rustup の項目を上書きするから (作業ディレクトリの外)。
@@ -185,11 +190,21 @@ scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカル�
   `build` と `run` は、一時ファイル (cargo・rustc・リンカ・clang・xcrun が書く) の場所も `<WORKDIR>/_remote/tmp` にする (macOS は `TMPDIR`、Windows は `TEMP` と `TMP`。無ければ作る。BUG-0177)。
   **ただし、`run` で起動したプログラム自身は、今もホストが許す場所ならどこにでも書ける** (`TMPDIR` を見ずに `/tmp` に書くものなど)。`/tmp` など作業ディレクトリの外に書く実行テストは、ホストで実行しない。
   `check` はホームで動き、ツールチェーンのファイルが効かないので、`RUSTUP_AUTO_INSTALL=0` を設定し、rustup もプロキシも実行しない。`cargo`・`rustc` の版は、`_remote` のツールチェーンがあればその `bin` から直接出し、なければ "no toolchain under _remote yet" と出す (`RUSTUP_HOME` は設定しない)。
-  clang と git は rustup のプロキシではないので、これまでどおり `PATH` から版を出す。
+  clang と git の版は、macOS では `xcode-select -p` (リンクを読むだけ) で開発者ディレクトリを求め、その `usr/bin/<道具>` (Command Line Tools) か `Toolchains/XcodeDefault.xctoolchain/usr/bin/clang` (Xcode) の実体を、パスで直接実行して出す。
+  `/usr/bin/clang`・`/usr/bin/git` は xcrun のシム (`xcrun_db` を `getconf DARWIN_USER_CACHE_DIR` などに書きうる。`$TMPDIR` ではない) なので、`check` では呼ばない。どちらも無ければそう出し、シムには落とさない (BUG-0177)。
+  Windows は `PATH` の `clang.exe` と `git.exe` をそのまま呼ぶ (実体で、シムではない)。
   実機で確かめるには、利用者の `~/.rustup`・`~/.cargo`・`~/.cargo/bin` とその中身の時刻 (作成・更新・変更) を、強制した初回のインストールの前後で比べる (Windows は `dir /a /t:w` と `/t:c`)。
-- `check` の Windows の空きは、`dir` の出力が言語に依存するので PowerShell の `(Get-Item .).PSDrive.Free` (バイト数) で出す。作業ディレクトリのあるドライブ (まだ無ければホームのドライブ)。
-  PowerShell は起動のときに `%LOCALAPPDATA%` にキャッシュを書きうるので、これは作業ディレクトリの外への書き込みとして残っている (未解決。実機で確かめる)。
-  cmd.exe の `if ... else (...) & ...` は `else` の後ろがすべて else の枝に入るので、`if` 全体を `(...)` で囲み、後続の `echo` と PowerShell が必ず動くようにする。
+- `check` の Windows の空きは、cmd.exe だけで `dir /-c /a:d` を実行し、出力をそのまま出す (空きのバイト数は最後の行。言語に依存する文なので解析しない)。作業ディレクトリのあるドライブ (まだ無ければホームのドライブ)。
+  PowerShell は起動のときに `%LOCALAPPDATA%` (`Microsoft\Windows\PowerShell\ModuleAnalysisCache` など) にキャッシュを書きうるので、Windows の行はどれも `powershell` と `pwsh` を起動しない (`tests/remote_script.rs` がすべての行とバッチファイルを調べる)。
+  `for /f ... in ('dir')` もコマンドを読むために `/d` なしの cmd.exe を起動するので使わない。
+  cmd.exe の `if ... else (...) & ...` は `else` の後ろがすべて else の枝に入るので、`if` 全体を `(...)` で囲み、後続の `echo` と `dir` が必ず動くようにする。
+- **スクリプトでは防げない副作用** (作業ディレクトリの外への書き込みで、`remote.sh` の行の外で起きるもの。実機の前後の一覧の比較で確かめる):
+  - ログインシェル自身の起動。Windows の既定のシェルが PowerShell 7 なら、sshd がそのシェルを起動するときにプロファイルとキャッシュが動く。既定のシェルが cmd.exe なら、`cmd /d` の前の外側の cmd.exe にレジストリの AutoRun が効く (`check` が表示する `DefaultShell` の値で分かる)。macOS の `sh -s` も、`ssh` が使うユーザーのログインシェルの起動ファイルの後に動く。
+  - Apple の trustd・OCSP のキャッシュ (macOS で `curl` や `rsync` の TLS の確認が書く。`/var/db/` や `~/Library/Caches/` の下で、作業ディレクトリの外)。
+  - ウイルス対策ソフトのスキャン (Windows Defender などがファイルを読み、履歴やキャッシュを書く)。
+  - xcrun のキャッシュ (macOS の `build`・`run` が `clang` などの `/usr/bin` のシムを呼ぶと `xcrun_db` が `getconf DARWIN_USER_CACHE_DIR`・`getconf DARWIN_USER_TEMP_DIR` に書きうる。`check` はシムを呼ばないが、`build` と `run` はまだ呼ぶ。実機の測定で書くと分かれば、次のラウンドで直す)。
+  スクリプトにはこれらを止められない。確かめるには、`build` の前後で次を取って比べる: macOS は `stat` の時刻 (`stat -f '%N %Sm %Sc' -t %FT%T <ディレクトリ>`) を `~/.cargo`・`~/.cargo/bin`・`~/.rustup`・`$TMPDIR` (`getconf DARWIN_USER_TEMP_DIR`)・`getconf DARWIN_USER_CACHE_DIR` について、
+  Windows は `dir /a /t:w` と `dir /a /t:c` を `%USERPROFILE%\.cargo`・`%USERPROFILE%\.cargo\bin`・`%USERPROFILE%\.rustup`・`%LOCALAPPDATA%\Microsoft\Windows\PowerShell`・`%USERPROFILE%\AppData\LocalLow\Microsoft\CryptnetUrlCache` について取る。
 - `put <ファイル...>`: ローカルの通常のファイル (シンボリックリンクと `.env`・`.env.*` は不可) を、基本名だけで `_remote/in/` へ送る (無ければ作る)。
   基本名は英数字・`.`・`_`・`-` だけで、`-` で始まらず、`.` で終わらず、重複しない。Windows のデバイス名 (`CON`・`PRN`・`AUX`・`NUL`・`COM1`〜`COM9`・`LPT1`〜`LPT9`、大文字小文字を問わず、拡張子つきも) は、どちらの側にも送れるように拒否する。ほかの場所には書かない。追跡されないクロスビルドのバイナリ (`docs/artifacts/cross/<os>/`) を送るために使う。
   macOS は `rsync -tp` (実行権限を保つ)、Windows は `scp`。相対パスは `./` を付けて渡す (`host:path` と読まれない)。
@@ -201,7 +216,8 @@ scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカル�
 ガードは `remote.sh` を `source` して関数を直接呼び、1 つずつ検査する。
 偽の `ssh` は、`sync` が古い一覧を読むコマンドに、偽の `synced.lst` を (前にシェルの起動ファイルの出力の行を置き、Windows では CR LF で) 返す。Windows の同期の tar に足したファイル (消すパス・親のディレクトリ・新しい一覧・2 つのバッチファイル) は、tar から取り出して検査する。
 2 つのバッチファイルは CR LF の文字列としてバイトごとに比べる。macOS の `rr_rm` は、ディレクトリ・ディレクトリへのリンク・親がリンクのパス・`a/-x` の一時的な木で、Linux の `sh` で実際に動かす。
-偽の `rsync` と `scp` は失敗させられ (`FAKE_RSYNC_FAIL`・`FAKE_SCP_FAIL`)、そのとき消す段に進まないことを検査する。cmd.exe はないので、certutil の出力の読み方は同じ手順を Rust で再現して、空白のある出力とない出力で検査する。
+偽の `rsync` と `scp` は失敗させられ (`FAKE_RSYNC_FAIL`・`FAKE_SCP_FAIL`)、そのとき消す段に進まないことを検査する。
+すべての Windows の行とバッチファイルが `powershell`・`pwsh` を含まず、`for /f` がコマンドを読まないこと、macOS の `check` が `/usr/bin` のシム (`clang`・`git`・`cc`・`xcrun` を名前で) を呼ばないことも検査する。cmd.exe はないので、certutil の出力の読み方は同じ手順を Rust で再現して、空白のある出力とない出力で検査する。
 
 ### 3.4 GUI の検証方法
 

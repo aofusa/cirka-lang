@@ -28,12 +28,12 @@ scripts/remote.sh mac sync    # 遠隔に a.rs が残る
 
 ## 修正
 
-- [x] 回帰テストを追加 (`tests/remote_script.rs`: `sync_removes_what_the_previous_sync_copied`・`sync_refuses_a_bad_old_list`・`remove_path_guard`・`a_tracked_path_with_a_line_break_stops_the_sync`・`mac_sync_sends_tracked_files_only`・`win_sync_builds_a_tar_of_the_tracked_files`)
+- [x] 回帰テストを追加 (`tests/remote_script.rs`: `sync_removes_what_the_previous_sync_copied`・`sync_keeps_a_bad_old_path_and_goes_on`・`remove_path_guard`・`a_tracked_path_with_a_line_break_stops_the_sync`・`mac_sync_sends_tracked_files_only`・`win_sync_builds_a_tar_of_the_tracked_files`)
 - [x] 修正 (`scripts/remote.sh`)
   - 毎回の `sync` は送ったパスの一覧を遠隔の `_remote/synced.lst` に残す。
   - 次の `sync` は、作業ディレクトリを作るのと同じ遠隔のコマンドで古い一覧を読み、こちらで「古い一覧にあって今回は送らないパス」を求める。送るパスと大文字小文字だけが違うパスは消さない (両方のホストのファイルシステムは既定で大文字小文字を区別しない)。
   - 消すパスはすべて検査する: 相対パス、空・`.`・`..` の要素がない、`-` で始まらない、バックスラッシュと制御文字がない、`_remote/`・`target/`・`_build/`・`docs/artifacts/`・`.git/` の下でない (大文字小文字を区別しない)。
-    Windows はさらに `: * ? " < > |` と非 ASCII がなく、要素が `.` か空白で終わらない。1 つでも外れたら、何もコピーせず何も消さずに終了コード 1 で止まる (遠隔の `_remote/synced.lst` を消せば、次は初回として扱う)。
+    Windows はさらに `: * ? " < > |` と非 ASCII がなく、要素が `.` か空白で終わらない。1 つでも外れたら、何もコピーせず何も消さずに終了コード 1 で止まる (3 回目で変えた。下)。
   - 初回 (一覧がない) は何も消さず、そう出力する。
   - 消すのはコピーのあと。ファイルだけを消し、ディレクトリになったパスと、親がシンボリックリンクのパス (macOS) は残す。
   - macOS は、消すパスと新しい一覧を 1 つの `ssh <host> sh -s` のスクリプトで送る。Windows は、消すパス (`_remote/sync-remove.lst`、`\` 区切り・CR LF) と新しい一覧と 2 つのバッチファイルを同期の tar に入れ、展開のコマンドの最後で `_remote\cirka-sync.cmd` を `call` する。
@@ -46,10 +46,16 @@ scripts/remote.sh mac sync    # 遠隔に a.rs が残る
     1 つでもあれば (リンクかジャンクション) その名前を出し、何も消さず、古い一覧を残して終了コード 1。
   - Windows で消せなかったファイル (`del` のあとに残っているもの) があれば、`_remote\tmp` の印のファイルに書き、古い一覧を残してパスを出し、終了コード 1 (macOS と同じ)。
   - 古いパスのうち、ASCII 以外のバイトを含むもの (大文字小文字の比較は ASCII だけ) と、`~` と数字を含むもの (8.3 形式の短い名前かもしれない) は消さず、`kept` と出して手で消すように促す。
-  - 検査: `_remote/`・`target/`・`_build/`・`.git/` は大文字小文字を区別せず、`docs/artifacts/` は区別して比べる (`Docs/Artifacts/x` は送った追跡ファイルなので消してよい)。両方の側で、要素に Windows のデバイス名があれば拒否する。
+  - 検査: `_remote/`・`target/`・`_build/`・`.git/`・`docs/artifacts/` はすべて大文字小文字を区別せずに比べる (3 回目で `docs/artifacts/` も区別しないようにした)。両方の側で、要素に Windows のデバイス名があれば拒否する。
     `rr_is_generated` は、`/` の付かない `_remote`・`target`・`_build`・`docs/artifacts` (その名前の追跡されたシンボリックリンク) にも当たる。
   - テスト: `mac_rr_rm_removes_files_and_links_only` (Linux の `sh` で一時的な木に対して実際に動かす)・`windows_batch_files_are_written_byte_for_byte`・`ancestors_are_unique_and_shortest_first`・
-    `sync_keeps_non_ascii_names_and_short_names`・`a_failed_transfer_keeps_the_old_list` (偽の rsync・scp を失敗させる)・`remove_path_guard`・`sync_refuses_a_bad_old_list`・`file_list_filter` に追加。
+    `sync_keeps_non_ascii_names_and_short_names`・`a_failed_transfer_keeps_the_old_list` (偽の rsync・scp を失敗させる)・`remove_path_guard`・`file_list_filter` に追加。
+
+- [x] 3 回目 (後続のレビューの指摘、ADR-272)
+  - 検査に外れた古いパスは、何もコピーせずに止まるのをやめた。`aux.rs`・`a!b`・`p%q` のように、Mac 側では普通の名前が Windows の検査に外れて、一覧を手で直すまで以後の `sync` を止めたため。
+    外れたパスは `kept` と理由を出し、消す一覧から外し、新しい一覧に残す (次の `sync` がもう一度報告する)。新しく送るパスの検査は変えない。親のディレクトリの検査は、検査に通ったパスの一部なので同じ (失敗すれば内部の誤りで、止まる)。
+  - `docs/artifacts/` を大文字小文字を区別せずに比べる (大文字小文字を区別しないホストでは、追跡された `Docs/Artifacts/x` は生成された `docs/artifacts/x` と同じファイル)。`remove_path_guard` で `Docs/Artifacts/x` は生成物の扱いになった。
+  - テスト: `sync_keeps_a_bad_old_path_and_goes_on` (`sync_refuses_a_bad_old_list` を置き換えた)・`names_that_the_other_side_made_do_not_stop_the_sync` (`aux.rs`・`a!b`・`p%q` と普通の消えたファイル。Windows は 3 つを報告し、新しい一覧にも残る)・`sync_keeps_non_ascii_names_and_short_names` (新しい一覧にも残る)。
 
 ## メモ
 

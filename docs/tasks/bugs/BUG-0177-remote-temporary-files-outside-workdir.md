@@ -40,6 +40,13 @@ scripts/remote.sh --dry-run win build    # TEMP・TMP を設定していない
   - 新しい一覧は、ほかのファイルと同じ `rsync` で `_remote/synced.new` に送る。`check` にはヒアドキュメントを置かない (何も作らない)。
   - テスト: `mac_scripts_write_no_temporary_file_outside_the_work_directory` (すべてのサブコマンドの macOS のスクリプトを調べ、`TMPDIR` の行より前の `<<` と、`check` の `<<` を失敗にする)。
 
+- [x] 3 回目 (後続のレビューの指摘、ADR-272)
+  - macOS の `check` は `/usr/bin/clang`・`/usr/bin/git` を呼ばない。これらは xcrun のシムで、`xcrun_db` を `getconf DARWIN_USER_CACHE_DIR` や `getconf DARWIN_USER_TEMP_DIR` (`$TMPDIR` ではない) に書きうる。
+    `xcode-select -p` (リンクを読むだけ) で開発者ディレクトリを求め、`<dir>/usr/bin/clang` か `<dir>/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang`、`<dir>/usr/bin/git` の実体を、パスで直接呼ぶ。どちらも無ければそう出し、シムには落とさない。
+  - Windows の `check` は PowerShell を起動しない (`dir /-c /a:d` をそのまま出す)。PowerShell の最初の起動は `%LOCALAPPDATA%` にキャッシュを書きうるため。
+  - `build`・`run` の macOS のシムは、今回は変えない。実機で `build` の前後に `getconf DARWIN_USER_CACHE_DIR` と `getconf DARWIN_USER_TEMP_DIR` の一覧を取り、書くと分かれば次のラウンドで直す。
+  - テスト: `check_changes_nothing` (macOS は `xcode-select -p` とパスの呼び出しだけで、`clang`・`git`・`cc`・`xcrun` を名前で呼ばない。Windows の行に `powershell`・`pwsh`・`for /f` がない)・`windows_lines_mean_the_same_under_cmd_and_powershell` (すべての Windows の行と 2 つのバッチファイルを走査)。
+
 ## メモ
 
 - 利用者が `run` で起動するプログラム自身の書き込みは、この修正では防げない (`TMPDIR` を使わずに `/tmp` に直接書くものなど)。

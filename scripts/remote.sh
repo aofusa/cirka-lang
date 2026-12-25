@@ -564,6 +564,10 @@ EOS
 # second line is taken, its spaces are removed, and it is compared without case. rustup.exe then
 # installs, with the minimal profile, the toolchain that rust-toolchain.toml pins (and the
 # components it lists) under %RUSTUP_HOME%. A rustup that is already there is used as it is.
+# curl.exe runs with --ssl-no-revoke: its Schannel would check the certificate's revocation and
+# write the CryptnetUrlCache under the user's profile. The download is trusted by the SHA-256
+# check above, not by revocation. (build and run set CARGO_HTTP_CHECK_REVOKE=false for cargo's own
+# downloads, which rest on the checksums of Cargo.lock.)
 rr_win_toolchain_cmd() {
   cat <<'EOS'
 @echo off
@@ -581,8 +585,8 @@ set "R=%CARGO_HOME%\bin\rustup.exe"
 if exist "%R%" goto toolchain
 if not exist "_remote\tmp\" mkdir "_remote\tmp"
 echo toolchain: downloading rustup-init.exe into _remote\tmp, first time only
-curl.exe -q --proto =https --tlsv1.2 -fsSL -o "%D%" "%U%" || exit /b 1
-curl.exe -q --proto =https --tlsv1.2 -fsSL -o "%D%.sha256" "%U%.sha256" || exit /b 1
+curl.exe -q --ssl-no-revoke --proto =https --tlsv1.2 -fsSL -o "%D%" "%U%" || exit /b 1
+curl.exe -q --ssl-no-revoke --proto =https --tlsv1.2 -fsSL -o "%D%.sha256" "%U%.sha256" || exit /b 1
 certutil -hashfile "%D%" SHA256 >"%D%.hash" || goto badsum
 set "WANT="
 for /f "usebackq tokens=1" %%h in ("%D%.sha256") do if not defined WANT set "WANT=%%h"
@@ -899,7 +903,7 @@ EOS
     if [ "$tc" = 1 ]; then
       install=" && (if not exist $rel_tb\\cargo.exe (if exist rust-toolchain.toml (if exist $tcmd (call $tcmd $ch) else (echo toolchain: $tcmd is missing. Run sync first. & exit /b 1))))"
     fi
-    rr_ssh_cmd "set RUSTUP_HOME=$state\\rustup&& set CARGO_HOME=$state\\cargo&& set TEMP=$state\\tmp&& set TMP=$state\\tmp&& set RUSTUP_AUTO_INSTALL=0&& set PATH=$path&& cd /d $w && (if not exist $RR_LOG_DIR\\tmp mkdir $RR_LOG_DIR\\tmp)$install && (($words) > $wlog 2>&1 && type $wlog || (type $wlog & exit /b 1))"
+    rr_ssh_cmd "set RUSTUP_HOME=$state\\rustup&& set CARGO_HOME=$state\\cargo&& set TEMP=$state\\tmp&& set TMP=$state\\tmp&& set RUSTUP_AUTO_INSTALL=0&& set CARGO_HTTP_CHECK_REVOKE=false&& set PATH=$path&& cd /d $w && (if not exist $RR_LOG_DIR\\tmp mkdir $RR_LOG_DIR\\tmp)$install && (($words) > $wlog 2>&1 && type $wlog || (type $wlog & exit /b 1))"
   fi
   echo "log: $log (in the work directory of $RR_SIDE; fetch copies it)"
 }

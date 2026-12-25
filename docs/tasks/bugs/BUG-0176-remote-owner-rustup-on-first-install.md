@@ -36,7 +36,7 @@ scripts/remote.sh mac run cargo --version
 - [x] 回帰テストを追加 (`tests/remote_script.rs`: `the_private_rustup_is_downloaded_and_checked`・`no_cargo_bin_of_the_owner_in_path`・`check_changes_nothing`・`rust_state_stays_in_the_work_directory`)
 - [x] 修正 (`scripts/remote.sh`)
   - インストールが要るときだけ、ホストの triple の `rustup-init` (Windows は `rustup-init.exe`) を `https://static.rust-lang.org/rustup/dist/<triple>/` から `_remote/` に取り、公開された `.sha256` と比べる (違えば実行せずに消して終了コード 1)。
-    macOS は `curl` と `shasum -a 256`、Windows は `curl.exe` と PowerShell の `Get-FileHash`。
+    macOS は `curl` と `shasum -a 256`、Windows は `curl.exe` と PowerShell の `Get-FileHash` (2 回目で certutil に変えた)。
   - 合えば `_remote/cargo/bin/rustup` (`rustup.exe`) に移し、`rustup set auto-self-update disable` と `rustup toolchain install` をその絶対パスで実行する。インストールのあとにそのツールチェーンの `cargo` があるかを確かめる。
   - `PATH` から `.cargo/bin` で終わる項目を除く (macOS はスクリプトで、Windows は `%PATH:\.cargo\bin=\.cargo\bin\cirka-remote-unused%` で存在しないディレクトリに向ける)。ツールチェーンの `bin` と `_remote/cargo/bin` を先頭に置く。
   - すでに `_remote/rustup` にツールチェーンがあれば、`_remote/cargo/bin/rustup` がなくてもそのまま使う (両方のホストの現状)。
@@ -50,10 +50,16 @@ scripts/remote.sh mac run cargo --version
   - 非公開の rustup で `rustup set profile minimal` を実行してから `rustup toolchain install` する (設定は `_remote/rustup` の中。`rust-toolchain.toml` の `components` は加えて入る)。
   - テスト: `the_private_rustup_is_downloaded_and_checked` (新しい手順)・`the_certutil_hash_is_read_in_any_language_and_spacing`・`windows_batch_files_are_written_byte_for_byte`。
 
+- [x] 3 回目 (後続のレビューの指摘、ADR-272)
+  - Windows の `curl.exe` は `--ssl-no-revoke` で動かす。Schannel が失効の確認でユーザーのプロファイルの `AppData\LocalLow\Microsoft\CryptnetUrlCache` に書くのを避けるため。
+    Windows の `build`・`run` は cargo の crates.io からのダウンロードのために `CARGO_HTTP_CHECK_REVOKE=false` を設定する。
+    得失: 失効は確認しなくなる。完全性は `rustup-init` の公開された SHA-256 の照合と、`Cargo.lock` の crate のチェックサムで守る。rustup 自身のダウンロードは止める設定がなく、実機で確かめる。
+  - テスト: `windows_batch_files_are_written_byte_for_byte` (`curl.exe` の 2 行に `--ssl-no-revoke`)・`rust_state_stays_in_the_work_directory` (`build`・`run` の行に `CARGO_HTTP_CHECK_REVOKE=false`、`check` にはない)。
+
 ## メモ
 
 - 主セッションの設計 (§2) では `rustup-init -y --no-modify-path --default-toolchain none --profile minimal` を実行する案だった。実装では **インストーラを実行せず、検証した `rustup-init` を `rustup` の名前でコピーする** ことにした。
   Windows の rustup-init のインストーラは、`--no-modify-path` でもレジストリ (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustup`) にアンインストールの項目を書く。これは作業ディレクトリの外で、利用者自身の rustup の項目を上書きする。
   rustup は実行ファイルの名前で動作を決める (名前が `rustup` なら rustup の CLI) ので、コピーで足りる。macOS も同じ手順にそろえた。
-- `check` の Windows の空きは今も PowerShell で出すので、PowerShell の起動が `%LOCALAPPDATA%` に書きうる (未解決。実機で確かめる)。
+- `check` の Windows の空きは PowerShell で出していたが、3 回目で cmd.exe の `dir /-c /a:d` の出力をそのまま出すことにした (PowerShell を起動しない)。
 - 残り: CI と、実機での確認 (利用者の `~/.rustup`・`~/.cargo`・`~/.cargo/bin` の時刻を、強制した初回のインストールの前後で比べる。FEAT-0052 のラウンド 6)。
