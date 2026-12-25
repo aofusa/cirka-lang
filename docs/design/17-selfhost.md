@@ -11,7 +11,7 @@ Rust のコンパイラ `cirka` を **Stage 0** と呼ぶ。Stage 0 が `selfhos
 セルフホストは Stage 0 を置き換えない。v2 の部分集合だけを受け付け、検証 (依存型・洗練型・全域性) はしない。
 目的は、言語とライブラリと共通基盤 (ランタイム・MIR の形式) を、大きな実用のプログラムで試すことである。
 
-設計判断は [00-overview.md](00-overview.md) の ADR-293〜ADR-299。
+設計判断は [00-overview.md](00-overview.md) の ADR-293〜ADR-299 と ADR-313・ADR-314。
 
 ## 1. 受け付ける言語 (ADR-293)
 
@@ -50,7 +50,8 @@ dataDecl    = "data" UName [ "(" [ LName { "," LName } ] ")" ] "{" { con } "}" ;
 con         = conName { atom } ";" ;
 conName     = UName | "(" ConOp ")" ;
 
-expr        = lambda | arrow ;                   (* 型も式の形で書く *)
+expr        = lambda | forall | arrow ;          (* 型も式の形で書く *)
+forall      = "[" tbind { "," tbind } "]" "->" expr ;   (* `prim` の型の頭だけ (§2) *)
 lambda      = "\" lamBinder { "," lamBinder } "=>" expr ;
 lamBinder   = binder | "(" binder ":" expr ")" ;
 arrow       = opExpr [ "->" expr ] ;
@@ -80,6 +81,8 @@ apat        = LName | "_" | QUName | literal | "-" Int
             | "[" [ pat { "," pat } ] "]" ;
 ```
 
+ソースの `test "名前" … { … }` と `tests { … }` は、中を見ずに読み飛ばす (ADR-313)。`cirka build` も構文解析の直後に捨てるので、セルフホストのソースに単体テストを置ける。
+
 字句 (spec §2) は全体を読む (浮動小数のリテラル・ホール・`===` もトークンにする)。部分集合の外の形は構文解析か名前解決で報告する。
 
 ### 1.3 型
@@ -96,7 +99,7 @@ apat        = LName | "_" | QUName | literal | "-" Int
 
 外すもの: トレイト・`impl`・`deriving`・効果・依存型 (型の中の値は `Cap` の構築子だけ)・`refined`・`===`・`requires`/`ensures`/`decreasing`/`invariant`・
 `total`/`partial`/`covering`/`trusted`・`lin`/`many`・`Unique`/`LType`/`IO1`・`borrow`・ホール・`rewrite`/`with`・`do` の `?` と `p <- e | q => h`・
-`test`/`tests`・`extern "C"`・`Float`/`UInt`・`struct`/`union`/`enum`・型の形の構築子 `C : A -> T`・`private` の構築子・高階の種 (`Type -> Type`)。
+`extern "C"`・`Float`/`UInt`・`struct`/`union`/`enum`・型の形の構築子 `C : A -> T`・`private` の構築子・高階の種 (`Type -> Type`)。
 
 規則:
 
@@ -160,18 +163,42 @@ Stage 0 は常に本物の `Prelude` を読み、本物のライブラリ (`lib/
 |------------|------|
 | `Prelude` (型と構築子) | `Int` `Char` `String` `IO` `Bool(False, True)` `Unit(MkUnit)`・`()` `List(Nil, ::)` `Maybe(Nothing, Just)` `Result(Err, Ok)` `Capability(FileSystem, Network, Clock, Random, Process, Environment)` `Cap` |
 | `Prelude` (演算子) | `+` `-` `*` `/` `%` `negate` (`Int`)、`==` `/=` `<` `<=` `>` `>=` (§1.4)、`&&` `\|\|` `not`、`++`、`.` `$` |
-| `Prelude` (関数) | `strLength` `strEq` `primStrIndex` `showInt` `showChar` `ord` `chr` `isDigit` `parseInt`、`putStr` `putStrLn` `printInt` `exit` `panic` `pure` `>>=` `>>`、`id` `const` `flip` `fst` `snd` `isJust` `isNothing` `fromMaybe`、`map` `filter` `foldl` `foldr` `length` `reverse` `append` `concatMap` `range` |
-| `Data.String` (`as S` で使う) | `Str` `toStr` `fromStr` `length` `slice` `isEmpty` `startsWith` `endsWith` `concat` `intercalate` `unlines` |
+| `Prelude` (関数) | `strLength` `strEq` `primStrIndex` `argCount` `getArg` `showInt` `showChar` `ord` `chr` `isDigit` `parseInt`、`putStr` `putStrLn` `printInt` `exit` `panic` `pure` `>>=` `>>`、`id` `const` `flip` `fst` `snd` `isJust` `isNothing` `fromMaybe`、`map` `filter` `foldl` `foldr` `length` `reverse` `append` `concatMap` `range` |
+| `Data.String` (`as S` で使う) | `Str` `toStr` `fromStr` `length` `slice` `isEmpty` `startsWith` `endsWith` `concat` `intercalate` `unlines` (`MkStr` の不変条件と洗練は書かない。`concat` は線形の `Unique` を使わず、隣どうしを組にして何回かに分けてつなぐので、バイト列は `log2 n` 回ほどコピーされる) |
 | `Std.IO` | `IOError` `message` `ePutStr` `ePutStrLn` `getContents` |
 | `Std.Fs` | `readFile` `writeFile` |
 | `Std.Env` | `args` |
-| `Std.Process` | `exitWith` `Command` `command` `run` `ExitStatus(Exited, Signaled)` |
+| `Std.Process` | `exitWith` `Command` `command` `run` `ExitStatus(Exited, Signaled)` (`run` は本物の `spawn` と `wait` を 1 つにしたもので、子のプロセスの値を持たない) |
 
 - `/` と `%` の 0 での除算は、Stage 0 と同じメッセージで止まる (終了コード 1)。最小の `Int` を -1 で割ると折り返す (Stage 0 と同じ)。
 - 文字列のプリミティブ (`primStrConcat` など) は、Stage 0 の降ろし方と同じく、ランタイムの支援の関数 (`cirka$bytes_concat` など、`support.core`) を呼ぶ。
 - `extern "cirka"` の関数は、ポインタの引数を借用する (呼び出しの後も呼び出し側が持ち、`drop` する)。結果は所有。
 - `primStrIndex s i` は Prelude の公開のプリミティブで、`i` のバイト (0〜255) を返す。範囲の外は Stage 0 と同じく止まる。
 - `Prelude.length` (リスト) と `S.length` (文字列の見え方) は修飾で区別する。
+- `argCount`・`getArg` は本物の Prelude の公開のプリミティブで、`Std.Env.args` の本体が使う (名前と型は同じ)。表に足した。
+- `selfhost/lib/` の各モジュールが公開する名前は、本物の対応するモジュールの公開の名前の部分集合である。`tests/selfhost.rs` が、各ファイルが本物の構文解析器で誤りなく読めることと合わせて確かめる。
+- `prim` の型の頭には `[implicit a : Type, …] ->` を書ける (ADR-314)。
+
+### 2.2 名前解決の規則 (Resolve)
+
+`cirkalang-resolve` に合わせた規則。診断の文だけが違う。
+
+- **モジュールの読み込み。** 入力のファイル (`.cirka`) と同じディレクトリ、次に `--lib DIR` で、`A.B` を `A/B.cirka` として探す。入力が `.cirka` で終わらなければ、パッケージのディレクトリで `src/Main.cirka` が入口。
+  入口のモジュール名は `module` 行の名前 (なければ `Main`)。どのモジュールも `Prelude` を暗黙に import する (`Prelude` 自身を除く)。
+  import は書かれた順に深さ優先で読み、完了した順 (import されるものが先) をモジュールの順にする。循環は誤り (`import cycle: A -> B -> A`)。
+  `--lib` のディレクトリのモジュールだけが `prim`・`extern "cirka"` を書け、`Prelude.names` との重なりの検査を受けない。
+- **名前の表。** 型・構築子・関数・`prim` は 1 つの名前空間で、同じモジュールで二度定義すると誤り。`private` の名前は他のモジュールから見えない。
+- **import の形。** `import M` は `M` の名前を修飾なしでも `M.x` でも使える。`import M as A` は `A.x` だけ。`import M (x, y)` は `x` と `y` だけを修飾なしで使え、`M.x` も使える (`as` と併用すると `A.x` も)。
+  一覧の名前は存在して公開でなければならない。別名が 2 つのモジュールの別名になる・モジュール自身や import したモジュールの名前になるのは誤り。
+- **探す順。** 局所の変数 → そのモジュールの名前 → 修飾なしで見える import 済みのモジュールの名前。最後で 2 つ以上のモジュールが定義していれば曖昧 (E1102 と同じ)。
+  修飾した名前は、修飾の部分が別名・import した経路・そのモジュール自身の名前・`Prelude` のどれかであること。`Type` は、定義がなければ組み込みの名前。
+- **局所の名前。** 関数の型変数 (`[implicit a : Type]`) と仮引数は、後ろの仮引数の型・結果の型・本体から見える。`data T(a)` の `a` は構築子のフィールドの型から見える。
+  `let` は後ろの `let` と本体から見え、自分自身の値からは見えない。ラムダの束縛は本体と後ろの束縛の型から見える。
+- **演算子。** 結合は Haskell 2010 §10.6 の方法 (Stage 0 と同じ)。優先順位と結合の宣言は、読み込んだすべてのモジュールの `infix` から名前ごとに集める (同じ名前で食い違えば誤り)。宣言のない演算子は `infixl 9`。
+  列の先頭の `-` は優先順位 6 の左結合の演算子として `negate` を適用する。`(op e)` は `\sec$行_列 => op sec$行_列 e` に、`(e op)` は `op e` にする。
+  同じ優先順位で結合が違う、または非結合の連なり (`a == b == c`) は誤りで、位置は 2 つ目の演算子。
+- **結果。** 構文木 (`Ast`) と同じ形で、大域の名前は定義したモジュールの名前を修飾に持ち (`Prelude.map`)、局所の名前は修飾が空。演算子の列は関数の適用の木になる。
+  `resolve` の出力は、`--lib` のモジュールを除くモジュールの結果を、依存の順に `Ast.showModule` で書いたもの。
 
 ## 3. モジュールとパッケージ (ADR-295)
 
@@ -188,13 +215,13 @@ edition = "0.1.0"
 
 | 指示書の名前 | モジュール (`selfhost/src/`) | 内容 | 予定の行数 | チケット |
 |--------------|------------------------------|------|-----------:|----------|
-| `main.cirka` | `Main.cirka` | 引数の解釈・サブコマンドの振り分け・ファイルの読み書き | 300 | 0314 |
+| `main.cirka` | `Main.cirka` | 引数の解釈・サブコマンドの振り分け・ファイルの読み書き | 300 (作った: 約 290) | 0314 |
 | — | `Diag.cirka` | 位置と診断の表示 | 40 | 0314 |
 | — | `Text.cirka` | 文字列の部品 (逆順の部品の連結・エスケープ・数の表示) | 100 | 0314 |
 | `lexer.cirka` | `Lexer.cirka` | 字句解析とトークンの出力 | 870 (作った) | 0314 |
 | `parser.cirka` | `Ast.cirka`・`Parser.cirka` | AST・構文解析 (最初の誤りで止まる)・AST の出力 | 150 + 1100 | 0314 |
-| — | `Map.cirka` | 文字列をキーにする平衡木 (AVL) | 150 | 0314 |
-| `resolve.cirka` | `Resolve.cirka` | モジュールの読み込み・名前解決・演算子の結合・Prelude の名前との重なりの検査 | 750 | 0314 |
+| — | `Map.cirka` | 文字列をキーにする平衡木 (AVL) と単体テスト | 150 (作った: 約 255) | 0314 |
+| `resolve.cirka` | `Resolve.cirka` | モジュールの読み込み・名前解決・演算子の結合・Prelude の名前との重なりの検査 | 750 (作った: 約 1,280 (テスト約 70 を含む)) | 0314 |
 | `typecheck.cirka` | `Types.cirka`・`Typecheck.cirka` | 型の項と単一化・型検査 | 350 + 1000 | 0315 |
 | `lower.cirka` | `ToMir.cirka` | 型付きの木から MIR へ (パターンの照合の翻訳と網羅の検査・クロージャ変換) | 900 | 0316 |
 | (同) | `Mir.cirka`・`Perceus.cirka`・`MirCheck.cirka` | MIR とその出力・dup/drop・検証器 | 300 + 450 + 250 | 0316 |
@@ -339,11 +366,12 @@ cirkas emit-mir [--lib DIR] [--perceus] [-o OUT] FILE|DIR
 cirkas emit-ll  [--lib DIR] [-o OUT] FILE|DIR
 cirkas lex      [--check] FILE…         (トークンの出力。--check は誤りだけ)
 cirkas parse    [--check] FILE…         (AST の出力)
-cirkas resolve  [--lib DIR] FILE|DIR    (名前解決の結果の出力)
+cirkas resolve  [--check] --lib DIR FILE|DIR...   (名前解決の結果の出力。--check は誤りだけ)
 ```
 
 - 実行ファイルの名前は `cirkas` (各段の `stageN/cirkas`)。引数のないとき・`--help` は使い方を出す。
 - `DIR` は `cirka.toml` のあるパッケージ (`src/Main.cirka` が入口)。`FILE` は単一のファイルで、同じディレクトリのモジュールを import できる。
+- `resolve` は入力ごとに独立に解決する (入力が複数のときは `-- path` の行を付ける)。`--lib` は必須で、ないときは使い方の誤り (終了コード 2)。入力は §2.2 の形。
 - トークンの出力は 1 行に 1 つ: `line:col 種類 値`。種類は `lower` `upper` `op` (修飾は `A.B.x` の形で値に含める)・`int` (10 進)・
   `float` (書かれた数字、`_` を除く)・`char` (符号点の 10 進)・`str` (`"` で囲み、`\"` `\\` `\n` `\t` `\r` と制御文字を `\xHH` に逃がす)・
   `hole`・`kw`・`sym`、最後に `eof`。
@@ -356,6 +384,7 @@ cirkas resolve  [--lib DIR] FILE|DIR    (名前解決の結果の出力)
 | 種類 | 場所 | 内容 | 動かす段 |
 |------|------|------|----------|
 | 段ごとのテスト | `selfhost/tests/cases/` | トークン・AST・名前解決・型の出力と、各段の誤りの診断 (18-apps.md §1.2 の形式。引数で `${PROJECT}/tests/inputs/…` を渡す) | Stage 0 でビルドしたセルフホスト (CI) |
+| 単体テスト | `selfhost/src` の `tests { … }` と `test "…"` | `Map` (挿入・検索・順序・平衡)、演算子の結合 (`Resolve`) | `cirka test selfhost` |
 | 自分自身の読み込み | 同 | `selfhost/src` と `selfhost/lib` の全ファイルが字句・構文・名前解決・型検査を誤りなく通る | 同 |
 | 共通のテスト | `selfhost/tests/run/*.cirka` (+ `.stdout`・`.stdin`・`.exitcode`) | 部分集合のプログラム (止まるものは除く、§4.2)。期待する出力は 1 つで、両方の段がそれに一致する | Stage 0 (`cirka run --runtime=debug`) と Stage 1 (`cirkas run`) |
 | 判定役 | `selfhost/tests/run/` の各プログラム | `emit-mir` の MIR を `cirka-mir` で検査・実行し、ネイティブの出力と比べる (§5) | Stage 1 と `cirka-mir` |

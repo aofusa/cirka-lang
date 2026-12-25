@@ -18,7 +18,7 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3A 
 - [x] `selfhost/` の骨格: `cirka.toml`・`src/main.cirka` (サブコマンド `check` / `build` / `run` / `emit-mir` / `emit-ll` の入口)・`README.md`
 - [x] `lexer.cirka`: v2 の字句 (位置付きのトークン・誤りの診断)
 - [x] `parser.cirka`: 部分集合の構文解析・AST・AST の出力
-- [ ] `resolve.cirka`: 名前解決 (モジュール・import・局所の束縛) と診断
+- [x] `resolve.cirka`: 名前解決 (モジュール・import・局所の束縛) と診断 (`Resolve.cirka`・`Map.cirka`・`selfhost/lib/`)
 
 ## 受け入れ条件
 
@@ -39,3 +39,10 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3A 
   - 構文解析 (`Ast`・`Parser`、`cirkas parse [--check]`) も作った。最初の誤りで止まる。演算子の列は書かれたまま残し、結合は名前解決で決める。
     テスト: 自分自身の全ファイルの構文解析・構文の誤り 5 つ。`parse_basic` (構文木の出力) は期待の出力を手で書いていないので、bless が要る。
   - 残り: 名前解決 (`Resolve`・`Map`、Prelude の名前の一覧 `selfhost/lib/Prelude.names` とその検査のテスト)・`selfhost/lib/` を次の単位で作る。
+- 2026-12-25 (P3A-1 の 2 単位目): 平衡木 `Map`・`selfhost/lib/` (`Prelude`・`Data.String`・`Std.IO`・`Std.Fs`・`Std.Env`・`Std.Process`)・`Prelude.names`・`Resolve` と `cirkas resolve` を作った。手元ではビルドしていない (CI で確かめる)。
+  - 行数: `Map` 約 255 (単体テスト約 100 を含む)・`Resolve` 約 1,280 (単体テスト約 70 を含む)・`Text` 157・`Main` 292・`Parser` 1,097・`Ast` 296・`selfhost/lib` 約 600。予定 (750) より `Resolve` が大きい (モジュールの読み込みと import の検査を含めたため)。
+  - 設計を 2 つ足した。ソースの `test`/`tests` を構文解析器が読み飛ばす (ADR-313)・`prim` の型の頭の `[implicit a : Type] ->` (ADR-314)。名前解決の規則は 17-selfhost.md §2.2。
+  - `Prelude.names` は、本物の Prelude の公開の名前 (関数・`prim`・型・構築子・トレイトとそのメソッド) の 236 個。`tests/selfhost.rs` が、`parse_v2` の結果とのずれと、`selfhost/lib` の各ファイルが本物の構文解析器で読めること・本物のモジュールにない名前を公開していないことを確かめる (`misc` の担当に入れた。FEAT-0326 の `apps` の担当が入ったら移す)。
+  - テスト: `selfhost/tests/cases/` に名前解決のケース 22 (出力 7・各誤り 11・使い方と読めないファイル 2・自分自身と `--lib` のモジュール 2・`lex`/`parse` の自分自身の対象を `Map`・`Resolve` に広げた)。期待の出力は手で書いた。
+    単体テストは `cirka test selfhost`: `Map` 9・演算子の結合 10。最適化ありのビルドが止まる間 (BUG-0255) は、ケースは CI で動かせない。
+  - 残り: 型検査 (FEAT-0315) 以降。Stage 0 の E1102 の扱いと同じ規則を実装したが、`resolve_self` が CI で通るかは未確認。
