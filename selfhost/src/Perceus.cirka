@@ -474,10 +474,10 @@ private fn addLetVar(m : Map Int, i : Instr) -> Map Int {
 -- it defines.
 private fn liveness(infos : List BInfo) -> Map (Map Int) { liveRounds (reverse infos) M.Leaf (0 - 1) }
 
-private fn liveRounds(rinfos : List BInfo, lv : Map (Map Int), total : Int) -> Map (Map Int) {
+private fn liveRounds(rinfos : List BInfo, lv : Map (Map Int), count : Int) -> Map (Map Int) {
   let lv2 = foldl liveStep lv rinfos;
   let total2 = M.fold (\_, s, n => n + M.size s) 0 lv2;
-  if (total2 == total) { lv2 } else { liveRounds rinfos lv2 total2 }
+  if (total2 == count) { lv2 } else { liveRounds rinfos lv2 total2 }
 }
 
 private fn liveStep(lv : Map (Map Int), bi : BInfo) -> Map (Map Int) {
