@@ -1,0 +1,16 @@
+-- Strings: length, slices, concatenation, conversions.
+import Data.String as S;
+
+fn main() -> IO () do {
+  let s = "hello, world";
+  printInt (strLength s);
+  putStrLn (S.fromStr (S.slice (S.toStr s) 0 5));
+  putStrLn (s ++ "!");
+  putStrLn (showInt (0 - 42) ++ " " ++ showChar 'x' ++ showChar 'é');
+  printInt (parseInt "-123" + 1);
+  putStrLn (S.concat ["a", "b", "c"]);
+  putStrLn (S.unlines ["x", "y"]);
+  printInt (primStrIndex s 1);
+  if (S.startsWith (S.toStr s) "hell") { putStrLn "yes" } else { putStrLn "no" };
+  if (S.endsWith (S.toStr s) "x") { putStrLn "yes" } else { putStrLn "no" }
+}

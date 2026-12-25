@@ -1,0 +1,18 @@
+-- Building strings: characters, digits, the limits of Int.
+import Data.String as S;
+
+fn digitsOf(n : Int) -> List Int { if (n < 10) { [n] } else { append (digitsOf (n / 10)) [n % 10] } }
+
+fn letters(i : Int, n : Int, acc : List String) -> List String {
+  if (i >= n) { reverse acc } else { letters (i + 1) n (showChar (chr (97 + i)) :: acc) }
+}
+
+fn main() -> IO () do {
+  putStrLn (S.concat (letters 0 26 Nil));
+  putStrLn (S.intercalate "-" (map showInt (digitsOf 90210)));
+  printInt (ord 'A' + ord '0');
+  putStrLn (showInt 9223372036854775807);
+  putStrLn (showInt (0 - 9223372036854775807 - 1));
+  putStrLn (showInt (9223372036854775807 + 1));
+  putStrLn (showChar (chr 955) ++ showChar (chr 8364) ++ showChar (chr 128512))
+}

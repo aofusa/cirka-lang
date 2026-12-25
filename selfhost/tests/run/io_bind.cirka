@@ -1,0 +1,33 @@
+-- Actions: `do`, `>>=`, `>>`, `pure`, and actions as values.
+fn greet(name : String) -> IO () { putStrLn ("hello, " ++ name) }
+
+fn countDown(n : Int) -> IO () {
+  if (n == 0) {
+    putStrLn "liftoff"
+  } else do {
+    printInt n;
+    countDown (n - 1)
+  }
+}
+
+fn getNumber() -> IO Int { pure 42 }
+
+fn each(xs : List String, f : String -> IO ()) -> IO () {
+  match xs {
+    Nil => pure ();
+    x :: rest => f x >> each rest f;
+  }
+}
+
+fn main() -> IO () do {
+  greet "world";
+  countDown 3;
+  n <- getNumber;
+  printInt n;
+  getNumber >>= \m => printInt (m + 1);
+  pure 7 >>= printInt;
+  each ["a", "b"] greet;
+  let act = putStrLn "deferred";
+  act;
+  act
+}

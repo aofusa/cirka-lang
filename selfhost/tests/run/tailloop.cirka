@@ -1,0 +1,10 @@
+-- Loops written as tail calls.
+fn sumTo(i : Int, n : Int, acc : Int) -> Int { if (i > n) { acc } else { sumTo (i + 1) n (acc + i) } }
+
+fn countDown(n : Int, steps : Int) -> Int { if (n == 0) { steps } else { countDown (n - 1) (steps + 1) } }
+
+fn main() -> IO () do {
+  printInt (sumTo 1 100000 0);
+  printInt (sumTo 1 10 0);
+  printInt (countDown 50000 0)
+}

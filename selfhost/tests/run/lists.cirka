@@ -1,0 +1,20 @@
+-- The list functions of the Prelude.
+import Data.String as S;
+
+fn square(x : Int) -> Int { x * x }
+
+fn isEven(x : Int) -> Bool { x % 2 == 0 }
+
+fn showList(xs : List Int) -> String { "[" ++ S.intercalate ", " (map showInt xs) ++ "]" }
+
+fn main() -> IO () do {
+  let xs = range 1 10;
+  putStrLn (showList xs);
+  putStrLn (showList (map square xs));
+  putStrLn (showList (filter isEven xs));
+  printInt (foldl (\a, b => a + b) 0 xs);
+  printInt (foldr (\a, b => a - b) 0 xs);
+  putStrLn (showList (reverse xs));
+  putStrLn (showList (append [1, 2] [3]));
+  printInt (length (concatMap (\x => [x, x]) xs))
+}

@@ -1,0 +1,9 @@
+-- The command line arguments.
+import Data.String as S;
+import Std.Env (args);
+
+fn main() -> IO () do {
+  xs <- args;
+  printInt (length xs);
+  putStrLn (S.intercalate "," xs)
+}
