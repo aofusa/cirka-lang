@@ -19,7 +19,8 @@ PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。ア
 - [x] COFF のオブジェクトのクロスコンパイルと CI でのヘッダの確認 (`tests/targets.rs`)
 - [x] Microsoft x64 の `tailcc` の引数のレジスタ (ADR-243)、C の小さな整数の扱い、生成できない機能の診断 (ADR-244)
 - [ ] リンク (P2C-3 の Docker のツールチェーン)
-- [ ] VirtualAlloc・スレッド・コンソール I/O・スタックサイズ (ランタイムの OS 層、第 2 段)
+- [x] VirtualAlloc・スレッド・コンソール I/O・スタックサイズ (ランタイムの OS 層、第 2 段の 1。動かしての確認は第 2 段の 2)
+- [ ] ソケット・イベントループ・プロセス・シグナル (FEAT-1043)
 - [ ] 遠隔でのテスト実行 (P2C-4)
 
 ## 受け入れ条件
@@ -65,3 +66,27 @@ PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。ア
   - `tests/core/run/c_ffi.core` は `labs` を `i64` で宣言しているが、Windows の `long` は 32 ビット。オブジェクトには影響しないが、
     リンクして動かすときは `i32` の宣言が要る (`cirka-bindgen` もホストの型の大きさで読む)。
 - `run --interp --target=…` は誤りにした (`--interp` はこの機械で実行するので、ターゲットは無視されていた)。
+
+### 第 2 段の 1: ランタイムの OS 層 (2026-12-25、P2C-2 の 2b-1 回目)
+
+- `cirka-runtime` が `x86_64-pc-windows-msvc` に release と debug-rt でコンパイルできるようにした (CI の `runtime-targets` に
+  clippy `-D warnings` とビルドを足した)。設計は 05-runtime.md §12.1、ADR-278〜280。
+- `sys/windows.rs`: UCRT と kernel32・bcrypt を手で宣言した POSIX の形の見かけ。メモリ (`VirtualAlloc`、コミットする)、スレッド
+  (`CreateThread`、スタックの保証 64 KiB)、`SRWLOCK`・`CONDITION_VARIABLE`、UCRT の記述子と UTF-16 のパス、コンソールへの
+  `WriteConsoleW`、UTF-8 の引数と環境、時計、`BCryptGenRandom`、中断の 134。移植していないもの (ソケット・イベントループ・プロセス・
+  シグナル・捕捉) は同じ名前の代わりの関数が `unsupported` で終える (FEAT-1043)。
+- `sys/windows_errno.rs` (UCRT の errno の置換、Win32 のエラーの表) と `sys/windows_util.rs` (UTF-8/16、コマンドラインの分割、
+  時計の算術) はどの OS でもコンパイルし、単体テストは Linux で回る。
+- `start.rs` (引数・エラーモード・ベクタ化例外ハンドラ・未処理の例外のフィルタ)、`exception.rs` (Microsoft x64 の `call_on_stack`、
+  Windows の `cirka_personality` は `unsupported`)、`callback.rs` (COFF のスタブ)、`poller.rs` (`poller/windows.rs`)、`os.rs`
+  (`signalfd_read` を代わりの関数から取り、`open` に 3 つ目の引数) を変えた。Linux と macOS の動作と IR は変えていない。
+- `mmap` の使い方と大きさ (Windows は過剰コミットしない): 割り当て器の領域 64 GiB〜1 GiB (`MAP_NORESERVE`)、例外のフックのスタック
+  (スレッドのスタック + 64 KiB、既定でメイン 512 MiB・`spawn` 64 MiB、`MAP_NORESERVE`)、ファイルの写像 (ファイルの大きさ、読むだけ)。
+  256 MiB を超える `MAP_NORESERVE` は断るので、割り当て器は `malloc` の様式になり、メインのスレッドの例外のフックはその場で走る。
+  一部だけを外す呼び出しはない。遅延コミットは設計していない。
+- 決めたこと: パニック (内部の誤り) は Linux と同じ 3 のまま (134 は `sys::abort` の経路)。スレッドのブロックはランタイムに定義せず
+  (ADR-260 のとおり生成コードが定義する)、TLS のディレクトリは MSVC の CRT が与える。`fcntl` は C の可変長引数の宣言にし、
+  記号を `global_asm!` の跳び先 (`unsupported`) に向けた (Rust は可変長引数の関数を定義できない)。
+- ランタイムにビルドスクリプトはなく、C を Windows 向けにコンパイルするものはない。
+- 残り (第 2 段の 2): ドライバのリンク (lld-link と P2C-3 の CRT・SDK、kernel32.lib・bcrypt.lib)、遠隔での実行、Unix の API を使う
+  ランタイムの単体テストを Windows 向けのビルドから外すこと、`sys/windows.rs` の `windows_*` のテストを遠隔で回すこと。
