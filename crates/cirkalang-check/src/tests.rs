@@ -1113,3 +1113,62 @@ fn values_with_errors_share_no_smt_term() {
     let d = tr.opaque(&call(Val::Lit(Lit::Int(1))), int);
     assert_eq!(c, d);
 }
+
+/// A field of a value of a one-constructor type that is not matched, as
+/// the translation reads it (a match with `Error` as its return type and
+/// field types, and `Main.MkWindow` alone), shares its SMT term
+/// (BUG-0250, round 6): through a call of a definition that unfolds to it
+/// (`width w`) and read directly (as in the invariant of the type), and in
+/// two occurrences of the call (`length v - 1 < length v`). Before, the
+/// `Error` of its annotations left it without a key, and each occurrence
+/// was a new unknown (record_views.cirka, string_views.cirka).
+#[test]
+fn fields_share_their_smt_terms() {
+    use cirkalang_elab::tt::{Alt, Case, Elim, GName, Head, Icit, Mult, Name, Val};
+    use std::rc::Rc;
+    let (prog, _) = checked_in(
+        "module Main\n\
+         data Window = MkWindow Int Int\n\
+         total\n\
+         same : Int -> Int\n\
+         same x = x\n",
+        Contracts::Verify,
+    );
+    let global = |name: &str| {
+        GName(
+            prog.names
+                .iter()
+                .position(|n| n == name)
+                .unwrap_or_else(|| panic!("{name}")) as u32,
+        )
+    };
+    let (con, same) = (global("Main.MkWindow"), global("Main.same"));
+    let metas = cirkalang_elab::eval::Metas::default();
+    let fuel = std::cell::Cell::new(cirkalang_elab::eval::FUEL);
+    let out_of_fuel = std::cell::Cell::new(false);
+    let ev = cirkalang_elab::eval::Ev::new(&prog, &metas, &fuel, &out_of_fuel);
+    let facts = crate::walk::Facts::default();
+    let names = HashMap::new();
+    let mut tr = crate::measure::Tr::new(&ev, &facts, &names);
+    let field = || {
+        let proj = Rc::new(Case {
+            scrut: Term::Var(0),
+            ret: Term::Error,
+            alts: vec![Alt::Con {
+                con,
+                fields: vec![(Name::from("_"), Mult::Many, Term::Error); 2],
+                refine: Vec::new(),
+                body: Term::Var(0),
+            }],
+            default: None,
+        });
+        Val::Neutral(Head::Var(0), vec![Elim::Case(Rc::new(Vec::new()), proj)])
+    };
+    let call = || Val::Neutral(Head::Global(same), vec![Elim::App(field(), Icit::Expl)]);
+    let a = tr.int(&call(), 0);
+    let b = tr.int(&field(), 0);
+    let c = tr.int(&call(), 0);
+    assert_eq!(a, b);
+    assert_eq!(a, c);
+    assert_eq!(tr.opaque(&field(), cirka_smt::Sort::Int), b);
+}
