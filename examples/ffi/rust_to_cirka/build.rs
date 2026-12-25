@@ -1,4 +1,5 @@
-//! Links the static CirkaLang library that build.sh made, and turns the
+//! Links the CirkaLang library that build.sh made (the static archive, or the
+//! shared object: `CIRKA_FFI_LINK`), and turns the
 //! layout of `struct Point` in its generated header into constants, which
 //! `src/main.rs` checks its `#[repr(C)]` struct against at compile time.
 
@@ -55,30 +56,62 @@ fn layout_of_point(header: &str) -> Layout {
     }
 }
 
+/// How the program links the library: the static archive or the shared
+/// object (`CIRKA_FFI_LINK`, which build.sh sets).
+enum Link {
+    Static,
+    Shared,
+}
+
+fn link_kind() -> Link {
+    match env::var("CIRKA_FFI_LINK").as_deref() {
+        Ok("static") => Link::Static,
+        Ok("shared") | Err(_) => Link::Shared,
+        Ok(other) => panic!("CIRKA_FFI_LINK is `{other}`; use `static` or `shared`"),
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-env-changed=CIRKA_FFI_LIB_DIR");
+    println!("cargo:rerun-if-env-changed=CIRKA_FFI_LINK");
     let dir = match env::var_os("CIRKA_FFI_LIB_DIR") {
         Some(d) if !d.is_empty() => PathBuf::from(d),
         _ => {
-            panic!("set CIRKA_FFI_LIB_DIR to the directory of libdemo.so and demo.h (build.sh does)")
+            panic!(
+                "set CIRKA_FFI_LIB_DIR to the directory of libdemo.a, libdemo.so and demo.h \
+                 (build.sh does)"
+            )
         }
     };
     let header_path = dir.join("demo.h");
-    let lib = dir.join("libdemo.so");
     println!("cargo:rerun-if-changed={}", header_path.display());
-    println!("cargo:rerun-if-changed={}", lib.display());
-    assert!(lib.is_file(), "{} does not exist", lib.display());
-
-    // The shared object, not the static archive (docs/design/08-ffi.md
-    // §10.1): the runtime inside a Cirka archive is `no_std` Rust that
-    // defines `rust_begin_unwind` and `rust_eh_personality`, and those clash
-    // with the ones of Rust's std when a Rust program links the archive
-    // (BUG-0195). The shared object exports only the runtime's C API and the
-    // exports, so its copies stay inside it; it brings libm and libpthread
-    // itself. The rpath lets the program find it where build.sh put it.
     println!("cargo:rustc-link-search=native={}", dir.display());
-    println!("cargo:rustc-link-lib=dylib=demo");
-    println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dir.display());
+    match link_kind() {
+        Link::Static => {
+            // The static archive (docs/design/08-ffi.md §10.1): one object
+            // whose only global definitions are the runtime's C API and the
+            // exports, so the runtime's `rust_begin_unwind` and
+            // `rust_eh_personality` stay out of the link (BUG-0195). It
+            // leaves libm, libpthread and libc to the program, which names
+            // them after the archive.
+            let lib = dir.join("libdemo.a");
+            println!("cargo:rerun-if-changed={}", lib.display());
+            assert!(lib.is_file(), "{} does not exist", lib.display());
+            println!("cargo:rustc-link-lib=static=demo");
+            println!("cargo:rustc-link-lib=dylib=m");
+            println!("cargo:rustc-link-lib=dylib=pthread");
+        }
+        Link::Shared => {
+            // The shared object exports the runtime's C API and the exports
+            // only; it brings libm and libpthread itself. The rpath lets
+            // the program find it where build.sh put it.
+            let lib = dir.join("libdemo.so");
+            println!("cargo:rerun-if-changed={}", lib.display());
+            assert!(lib.is_file(), "{} does not exist", lib.display());
+            println!("cargo:rustc-link-lib=dylib=demo");
+            println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dir.display());
+        }
+    }
 
     let header = fs::read_to_string(&header_path)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", header_path.display()));

@@ -249,16 +249,26 @@ fn cirka_to_c() -> CaseResult {
 }
 
 /// `examples/ffi/rust_to_cirka`: a Rust program (its own Cargo project,
-/// built offline into a temporary target directory) calls the library of
+/// built offline into temporary target directories) calls the library of
 /// `c_to_cirka` through hand-written `extern "C"` declarations, and checks
-/// its `#[repr(C)]` struct against the layout in the generated header.
+/// its `#[repr(C)]` struct against the layout in the generated header. It is
+/// linked twice, with the shared object and with the static archive
+/// (BUG-0195: the runtime's symbols in the archive are local, so they do not
+/// clash with those of Rust's std), and both print the same.
 fn rust_to_cirka() -> CaseResult {
     let out = work("rust_to_cirka");
     build_example("rust_to_cirka", &out)?;
-    let exe = out.join("target/release/rust_to_cirka");
-    let r = run_program(Command::new(&exe), "rust_to_cirka")?;
     let expected = example_dir("rust_to_cirka").join("expected/main.stdout");
-    expect_clean(&r, "rust_to_cirka", &expected)?;
+    let shared = out.join("target/release/rust_to_cirka");
+    let r = run_program(Command::new(&shared), "rust_to_cirka (shared object)")?;
+    expect_clean(&r, "rust_to_cirka (shared object)", &expected)?;
+    // The shared object is removed first: the program of the static link
+    // must not need it.
+    std::fs::remove_file(out.join("libdemo.so"))
+        .map_err(|e| format!("cannot remove libdemo.so of rust_to_cirka: {e}"))?;
+    let exe = out.join("target-static/release/rust_to_cirka");
+    let r = run_program(Command::new(&exe), "rust_to_cirka (static archive)")?;
+    expect_clean(&r, "rust_to_cirka (static archive)", &expected)?;
     Ok(None)
 }
 

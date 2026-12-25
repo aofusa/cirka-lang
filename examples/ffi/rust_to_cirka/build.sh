@@ -25,11 +25,18 @@ CIRKA=$(abs_cmd "$CIRKA")
 CARGO=$(abs_cmd "$CARGO")
 cd "$(dirname "$0")"
 
-# 1. The library of the c_to_cirka example, as a shared object, with the
-#    header whose layout of `struct Point` build.rs checks. A Rust program
-#    cannot link the static archive yet (BUG-0195).
-"$CIRKA" build --runtime="$RUNTIME" --build-dir="$OUT/build" \
-    --emit=cdylib --emit-header "$OUT/demo.h" -o "$OUT/libdemo.so" ../c_to_cirka/demo.cirka
+# 1. The library of the c_to_cirka example, as a static archive and as a
+#    shared object (both in $OUT), with the header whose layout of
+#    `struct Point` build.rs checks.
+"$CIRKA" build --runtime="$RUNTIME" --build-dir="$OUT/build-static" \
+    --emit=staticlib --emit-header "$OUT/demo.h" -o "$OUT/libdemo.a" ../c_to_cirka/demo.cirka
+"$CIRKA" build --runtime="$RUNTIME" --build-dir="$OUT/build-shared" \
+    --emit=cdylib -o "$OUT/libdemo.so" ../c_to_cirka/demo.cirka
 
-# 2. The Rust program. build.rs reads CIRKA_FFI_LIB_DIR and links libdemo.so.
-CIRKA_FFI_LIB_DIR="$OUT" "$CARGO" build --offline --locked --release --target-dir "$OUT/target"
+# 2. The Rust program, linked both ways. build.rs reads CIRKA_FFI_LIB_DIR and
+#    CIRKA_FFI_LINK. The programs are $OUT/target-static/release/rust_to_cirka
+#    (the archive) and $OUT/target/release/rust_to_cirka (the shared object).
+CIRKA_FFI_LIB_DIR="$OUT" CIRKA_FFI_LINK=static \
+    "$CARGO" build --offline --locked --release --target-dir "$OUT/target-static"
+CIRKA_FFI_LIB_DIR="$OUT" CIRKA_FFI_LINK=shared \
+    "$CARGO" build --offline --locked --release --target-dir "$OUT/target"

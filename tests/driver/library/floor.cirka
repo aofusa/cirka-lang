@@ -1,0 +1,12 @@
+-- syntax: v2
+-- The module of the staticlib's symbol test (BUG-0195, BUG-0154, ADR-289,
+-- tests/driver.rs): it calls `floor` of libm and exports `floor_of`. The
+-- archive must leave `floor` undefined, for the host's `-lm`, and define
+-- the runtime's C API and `floor_of` as its only global symbols.
+module Main;
+
+import Std.Math;
+
+export "C" = "floor_of" fn floorOf(x : Float) -> Float { floor x }
+
+fn main() -> IO () { printInt 0 }
