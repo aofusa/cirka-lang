@@ -62,8 +62,9 @@ pub struct Tls {
     /// first use (null until then): see [`errno_ptr`].
     pub errno_at: *mut core::ffi::c_int,
     /// The buffer `net.rs` reads into (null until the first read). A
-    /// thread the runtime started frees it when it exits; a foreign thread
-    /// keeps it, as it keeps its free lists (`alloc::thread_exit`).
+    /// thread the runtime started frees it when it exits, and a library's
+    /// host thread when it ends (`library::host_thread_end`), with its
+    /// free lists (`alloc::thread_exit`).
     /// Next to `cur_loop` and `errno_at`: a receive uses the three.
     pub recv_buf: *mut u8,
     /// `cirka_call_1` (generated code), asked on first use (None until
@@ -188,13 +189,22 @@ pub fn thread_id() -> u64 {
     if id != 0 { id } else { assign_id() }
 }
 
-/// Numbers a thread the runtime did not start, on its first use.
+/// Numbers a thread the runtime did not start, on its first use. In a
+/// library, that is a host thread: its end is registered here, so that
+/// it gives its free lists and statistics back when it ends
+/// (`library::watch_host_thread`, ADR-238). The runtime's own threads are
+/// numbered when they start and never get here.
 #[cold]
 #[inline(never)]
 fn assign_id() -> u64 {
     let id = new_id();
     // SAFETY: as for thread_id.
     unsafe { (*tls()).id = id };
+    // SAFETY: as for thread_id.
+    #[cfg(all(cirka_lib, target_os = "linux"))]
+    if unsafe { (*tls()).runtime_thread } == 0 {
+        crate::library::watch_host_thread();
+    }
     id
 }
 

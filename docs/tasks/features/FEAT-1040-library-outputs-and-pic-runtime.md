@@ -19,19 +19,19 @@ Phase 2B (双方向 FFI) の最初の単位 (P2B-1) である。
 - [x] `--emit=obj|staticlib|cdylib` (`cirka`・`achc`)。出力の名前と `-o`、`--interp` との組み合わせの拒否
 - [x] ライブラリの出力は PIC でコンパイルし、`cirka_main` を作らない。実行ファイルの経路の LLVM IR とリンクは変えない
 - [x] PIC のランタイム (release と debug)。`main` を持たず、終了の処理でプロセスを終えない
-- [ ] スレッドローカルの領域を local-exec 以外の方法で読み、共有ライブラリでも動くようにする (静的なリンクは第 1b ラウンドの
-  テストで確かめる。共有ライブラリの中のブロックは、書き出す関数で Cirka のコードを呼べる第 2 ラウンドで確かめる)
-- [ ] 参照カウント付きの `cirka_rt_init` / `cirka_rt_shutdown`。何度呼んでも安全で、リーク検査 (`CIRKA_LEAK_CHECK=1`) と合う
+- [x] スレッドローカルの領域を local-exec 以外の方法で読み、共有ライブラリでも動くようにする (静的なリンクは第 1b ラウンドの
+  テストで確かめる。共有ライブラリの中のブロックは第 2 ラウンドの `library_host_threads_run_exports` で確かめる)
+- [x] 参照カウント付きの `cirka_rt_init` / `cirka_rt_shutdown`。何度呼んでも安全で、リーク検査 (`CIRKA_LEAK_CHECK=1`) と合う
   (CI でリーク検査の陽性と陰性が通るまで)
-- [ ] 共有ライブラリが外に見せる記号を、ランタイムの API と書き出す関数だけにする (書き出す関数は第 2 ラウンド)
-- [ ] ホストのスレッドの終わりのフック: ライブラリでは、ほかのホストのスレッドの統計が `CIRKA_STATS` の合計に入らず、合計は
-  init と shutdown の周回をまたいで積もり、終わったホストのスレッドのフリーリストはプールに返らない (05-runtime.md §7.1。第 2 ラウンド)
-- [ ] MIR の書き出し (export): C の名前で呼べる関数と、その C の ABI の入口 (第 2 ラウンド)
+- [x] 共有ライブラリが外に見せる記号を、ランタイムの API と書き出す関数だけにする (書き出す関数は第 2 ラウンド)
+- [x] ホストのスレッドの終わりのフック: 終わったホストのスレッドのフリーリストをプールに、統計を合計に返す。`CIRKA_STATS` の報告は
+  周回ごとにする (05-runtime.md §7.1、ADR-285。第 2 ラウンド)
+- [x] MIR の書き出し (export): C の名前で呼べる関数と、その C の ABI の入口 (FEAT-0313 で実装)
 
 ## 受け入れ条件
 
-- [ ] Linux で `.so`・`.a`・`.o` を作れる。`nm -D` (`.so`) と `nm` (`.a`・`.o`) で期待する記号を確かめるテストが通る
-- [ ] C のプログラムから初期化と終了を繰り返し、別のスレッドからも呼ぶテストが通る。debug のランタイムのリーク検査で 0 件
+- [x] Linux で `.so`・`.a`・`.o` を作れる。`nm -D` (`.so`) と `nm` (`.a`・`.o`) で期待する記号を確かめるテストが通る
+- [x] C のプログラムから初期化と終了を繰り返し、別のスレッドからも呼ぶテストが通る。debug のランタイムのリーク検査で 0 件
 - [ ] 実行ファイル (`--emit=exe`) の LLVM IR が変わらず、実行の性能に退行がない (計測をこのチケットに記録する)
 - [ ] テストを追加し `scripts/ci.sh` が通る
 
@@ -60,3 +60,35 @@ Phase 2B (双方向 FFI) の最初の単位 (P2B-1) である。
   - ランタイムが起動したスレッドの見分けを、`stack_lo` ではなく TLS ブロックの `runtime_thread` (最後の欄) で行う。
   - `obj` の注意は `--runtime=debug` なら debug のランタイムを示す。C のホストは自分でも `floor` を呼ぶ (BUG-0154)。
     統計を求めない実行では `CIRKA_STATS` を環境から除く。
+- 2026-12-25 第 2 ラウンド: ホストのスレッドの終わり・周回ごとの統計・共有ライブラリの TLS と記号を確かめ、残りの項目の根拠をまとめた。
+  - ホストのスレッドの終わりのフック (ADR-285、05-runtime.md §7.1): ホストのスレッドは番号を付けるとき (init・shutdown・書き出した関数の
+    入口、`tls::assign_id`) に、glibc の `__cxa_thread_atexit_impl(dtor, NULL, &__dso_handle)` でデストラクタを 1 度だけ登録する。
+    デストラクタは `alloc::thread_exit` と `net::thread_exit` を呼ぶ。`pthread_key_create` ではなくこれにしたのは、登録が残っている間は
+    glibc が `.so` のアンマップを遅らせ、`dlclose` の後にデストラクタがアンマップされたコードを指すことがないため。`__dso_handle` は
+    どのリンクでも `crtbegin*.o` が hidden で定義するので、ふつうの extern で参照できる (CI でリンクを確かめる)。
+    `cfg(all(cirka_lib, target_os = "linux"))` だけで、実行ファイルのランタイムのコードは変えていない。
+    単体テスト `library::tests::a_host_threads_end_returns_its_lists_and_counts` (crates/cirka-runtime/src/library.rs:442)。
+  - 周回ごとの統計: shutdown の報告は `alloc::take_stats` (合計と呼んだスレッドの数を取り出して 0 に戻す) にした。単体テスト
+    `alloc::tests::take_stats_counts_since_the_last_take` (crates/cirka-runtime/src/alloc.rs:795)。
+  - 共有ライブラリの TLS: `library_host_threads_run_exports` (tests/driver.rs:1752、`tests/driver/library/threads.cirka`・`threads_host.c`)。
+    `cdylib` と `staticlib` を release と debug で作り、2 つのホストのスレッドが同時に書き出した関数を 1000 回ずつ呼ぶ (確保と解放、
+    戻り値はブロックの中のスレッドの番号)。番号はスレッドの中で同じで、スレッドの間で違う。リーク検査は 0 件。`CIRKA_STATS=1` では、
+    1 回目の報告が終わった 2 つのスレッドの確保を数え (2000 以上)、2 回目の周回 (主スレッドの 1 回の呼び出し) は自分の分だけを報告する
+    (1 回目より少ない)。
+  - 項目の根拠 (CI の番号は main session が記入する):
+    - `.so`・`.a`・`.o` と `nm`: `library_outputs_link_into_a_c_host` (tests/driver.rs:1581。`.o` と `.a` の `nm` は 1629・1636 行、`.so` の `nm -D` の完全な集合は 1649 行)。CI run (main session)。
+    - init と shutdown の繰り返しと 2 つのスレッド、リーク 0 (陰性) と、わざと残した 1 個の報告 (陽性、1727 行): 同じテスト。第 1b ラウンドの CI で成功。CI run (main session)。
+    - 共有ライブラリの記号: 書き出しのない `cdylib` は `library_outputs_link_into_a_c_host` (1649 行)、書き出しのある `cdylib` は
+      `exports_are_called_from_a_c_host` (tests/driver.rs:929、961 行) と `library_host_threads_run_exports` (1788 行) が、ランタイムの API と
+      書き出す関数のちょうどの集合を確かめる。CI run (main session)。
+    - MIR の書き出し: FEAT-0313 (`export "C" fn`・`--emit-header`・パニックの境界、abe88088 で統合)。
+    - 実行ファイルの IR: CI の IR の検査。Phase 2B/2C の実行ファイルの IR は Phase 2A (main) と同じ (意図した macOS の変更の
+      `tests/achc/run/h4/extern_nullable.chs` を除く)。計測は main session が記録する。
+    - 実行ファイルの性能: この単位は実行ファイルのランタイムを変えていない (フックは `cirka_lib` だけ)。計測は main session が記録して印を付ける。
+  - bless の要る期待出力はない。
+- 2026-12-25 第 2 ラウンドの独立レビュー: 阻むものと大きな指摘はなし (フックの登録は 1 スレッド 1 度、ブロックはデストラクタの時点で有効、
+  周回ごとの統計は引き算で負にならない、実行ファイルの様式は不変)。小と細を直した: デストラクタの最後に番号を 0 に戻し、後で走る
+  デストラクタからの Cirka の呼び出しが再び登録する (`pthread_key` のデストラクタからの最初の呼び出しは対象外と書いた)。
+  書き出した関数の入口は TLS ブロックを 1 度だけ引く (ライブラリでは `cirka_tls_addr` の呼び出しが 2 回だった)。
+  05-runtime.md §7.1 と ADR-285 に、glibc 2.18 以降と C コンパイラのドライバでのリンク (`__dso_handle`) の前提、`dlclose` の実際の動き
+  (登録の間はアンマップせず、後の `dlclose` か終了のときに外す)、動いているホストのスレッドの最大値の持ち越しを書いた。
