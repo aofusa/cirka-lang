@@ -22,14 +22,14 @@ PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。ア
 - [x] コンパイラ (`cirka`・`achc`) が Windows でビルドでき、`--version`・`check`・`run --interp` が動くように、Unix 専用のコードを整理する (ADR-253、P2C-3)
 - [x] `docker/Dockerfile.windows` (cargo-xwin、`+crt-static`)・`scripts/build-cross.sh`・`scripts/check-cross-artifacts.py` (P2C-3)
 - [x] CI のクロスビルドのジョブ (制御行 `ci-cross`、ADR-254、P2C-3)
-- [ ] リンク (P2C-3 の Docker のツールチェーン)
+- [x] リンク (P2C-3 の Docker のツールチェーン。CI run 51749104791: 60 のプログラムを静的な CRT でリンクし、どれも `KERNEL32.dll` だけを import する)
 - [x] VirtualAlloc・スレッド・コンソール I/O・スタックサイズ (ランタイムの OS 層、第 2 段の 1。動かしての確認は第 2 段の 2)
-- [ ] ソケット・イベントループ・プロセス・シグナル (FEAT-1043)
-- [ ] 遠隔でのテスト実行 (P2C-4)
+- [x] ソケット・イベントループ・プロセス・シグナルは FEAT-1043 に移した (このチケットの範囲外)
+- [x] 遠隔でのテスト実行 (P2C-4。2026-12-25 のホストの実行: 61 件中 59 件が通り、`v006/libm_link` の 2 件は `libm_link.windows.stdout` の追加後に通る)
 
 ## 受け入れ条件
 
-- [ ] 遠隔の Windows で run テストの主要部が通る
+- [x] 遠隔の Windows で run テストの主要部が通る (`windows-smoke.txt` の 30 のプログラム × release・debug の 2 つのランタイム = 60 件と、ランタイムの単体テスト。含めていない分類は `windows-smoke.txt` に入れていないもの (ソケット・イベントループ・プロセス・シグナルなど、FEAT-1043))
 - [ ] テストを追加し `scripts/ci.sh` が通る
 
 ## メモ
@@ -146,3 +146,19 @@ PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。ア
   (`crt/lib/x86_64` などの名前と大文字小文字)、ベースイメージでの apt.llvm.org (codename と LLVM 23 の版の有無)。
   作業内容の「リンク」は、CI がプログラムをリンクしてから印を付ける。
 - 残り: 遠隔での実行 (P2C-4)。`tests-win/` を Windows のホストで動かし、結果をこのメモに書く。
+
+### 第 2 段の 2b: 2a の CI とホストの結果、レビューの指摘 (2026-12-25、P2C-2 の 2b-2b 回目)
+
+- CI run 51749104791 (c884c27b): 緑 (cargo 1568/0/10、ハーネス 2905/0/20)。`cross (windows)` は 6 分 19 秒。60 のプログラムと `runtime-cirka_rt.exe` を作り、
+  manifest.tsv は 61 件。プログラムの import は `KERNEL32.dll` だけ。ホストの実行 (`remote.sh win`): 61 件中 59 件が通り、`v006/libm_link` の 2 件
+  (UCRT の `cbrt(27)` は `3`、glibc は `3.0000000000000004`) が違った。本体が `libm_link.windows.stdout` を足して 61 件が通る。ランタイムの単体テストは 62 件が通る。
+- `check-cross-artifacts.py`: 禁止リストを前置詞で拡げた (大文字小文字を区別しない)。`vcruntime`・`msvcp`・`msvcr`・`concrt`・`vccorlib`・`ucrtbase` で始まる名前
+  (デバッグ版と `_1`・`_threads`・`_atomic_wait` を含む)、すべての `api-ms-win-crt-*`、`msvcrt.dll`。`api-ms-win-core-*` は Windows 自身のものとして許す。
+  拒んだ DLL と実行ファイルの名前を出す。`KERNEL32.dll` の import も必須 (import が空の PE は失敗)。`--self-test` を足し、cross ジョブが検査の前に走らせる。
+- `docker/Dockerfile.windows`: SDK のライブラリ (kernel32・bcrypt と libcmt・libvcruntime・libucrt) を 1 つずつ確かめ、無ければ名前を出して失敗する。
+- CI の成果物: テストをビルドするとき、`cross-windows` から `tests-win/` を外した。`cross-windows-tests` がホストの実行の入力。`--tests` の検査はアップロード前のファイルに対して行う。
+- `win-run-tests.ps1`: `CIRKA_LEAK_CHECK`・`CIRKA_STATS` は CirkaLang のプログラムだけに渡し、`runtime-*` には渡さない。落ちた終了コード (負、または 255 超) は
+  10 進に加えて `0xC0000005` の形で理由の列に書く。引数は引用符なしで渡すので、マニフェストの引数に引用符やタブを含む行は失敗にする。
+- `build-cross.sh`: `CIRKA_LLVM_VERSION` があれば (空でなければ) その版を使い、無ければ Dockerfile の `ARG LLVM_VERSION`。使う版を表示する。
+- `tests/targets.rs` の `windows_executables_link_on_linux` は SDK を持つ開発者のためのテストとして残す。CI は同じ事実 (x86-64・PE32+・コンソール・C ランタイムの DLL なし) を
+  cross ジョブの 30 の実際の実行ファイルで `check-cross-artifacts.py --tests` により確かめる。このためにクロスの段へ cargo のビルドは足さない。

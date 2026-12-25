@@ -89,11 +89,20 @@ channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
 [ -n "$channel" ] || { echo "build-cross: no channel in rust-toolchain.toml" >&2; exit 1; }
 
 # The LLVM of the Windows test binaries is the dev image's: its version is
-# written once, as `ARG LLVM_VERSION=` of ./Dockerfile.
+# CIRKA_LLVM_VERSION when set, else `ARG LLVM_VERSION=` of ./Dockerfile.
 extra=()
 if [ "$os" = windows ]; then
-    llvm="$(sed -n 's/^ARG LLVM_VERSION=\([0-9][0-9]*\)$/\1/p' Dockerfile)"
-    [ -n "$llvm" ] || { echo "build-cross: no ARG LLVM_VERSION in Dockerfile" >&2; exit 1; }
+    # CIRKA_LLVM_VERSION (as compose.yaml and the CI scripts read it) when
+    # set and not empty; else the default of the Dockerfile.
+    llvm="${CIRKA_LLVM_VERSION:-}"
+    if [ -z "$llvm" ]; then
+        llvm="$(sed -n 's/^ARG LLVM_VERSION=\([0-9][0-9]*\)$/\1/p' Dockerfile)"
+        [ -n "$llvm" ] || { echo "build-cross: no ARG LLVM_VERSION in Dockerfile" >&2; exit 1; }
+    fi
+    case "$llvm" in
+        *[!0-9]*) echo "build-cross: CIRKA_LLVM_VERSION must be a number, got '$llvm'" >&2; exit 1 ;;
+    esac
+    echo "build-cross: LLVM $llvm for the Windows test binaries"
     extra=(--build-arg "BUILD_TESTS=$tests" --build-arg "LLVM_VERSION=$llvm")
 fi
 

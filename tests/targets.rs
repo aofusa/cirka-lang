@@ -571,6 +571,11 @@ fn pe_header(b: &[u8]) -> Result<(u16, u16, u16), String> {
 /// named `<stem>.exe` without `-o`, with the release and the debug
 /// runtimes. Without them the test is skipped (the CI image has neither;
 /// the cross job's image links the Windows test programs with both).
+///
+/// CI's test shards do not set `CIRKA_WINDOWS_SDK_DIR`, so this test is for a
+/// developer who has the SDK. CI checks the same facts (x86-64, PE32+,
+/// console, no C runtime DLL) on the 30 real executables of the cross job,
+/// through `scripts/check-cross-artifacts.py --tests`.
 #[test]
 fn windows_executables_link_on_linux() {
     use cirka_driver::native::{RuntimeKind, windows_runtime_path};
