@@ -378,6 +378,8 @@ Rust の `cirka-mir` (`check`・`interp`・`build --perceus`) は、このテキ
    FEAT-0316 の判定役 (`tests/selfhost.rs`) は同じことを `cirka-mir` のライブラリで行う: `selfhost/tests/run/` の各プログラムを
    Stage 0 (`cirka run --runtime=debug`、リークの検査) で動かし、`cirkas emit-mir` の MIR を読んで Rust の Perceus と所有権の検証器を通し、
    参照のインタプリタ (安全な実行、標準入力と引数を渡す) で動かす。両方の出力と終了コードが期待するものと一致し、リークがないこと。
+   リークは `exit` で終わる実行でも数える (`exit` は最後の動作で、そのとき生きている値は静的なものだけ、§4.2)。
+   また、セルフホスト自身の `emit-mir` の出力を同じ Perceus と検証器に通す。
 2. セルフホストの Perceus の後の MIR を `cirka-mir check` (所有権の検証器) に通す。
 
 セルフホストのビルドの道 (`build`) は、Rust の道具を使わず、自分の Perceus と自分の LLVM IR の生成を通る。
