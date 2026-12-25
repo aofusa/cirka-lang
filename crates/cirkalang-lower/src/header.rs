@@ -301,8 +301,8 @@ fn name_error(what: &str, name: &str, span: Span) -> Diagnostic {
     .with_code("E1278")
     .with_label(span, "")
     .with_note(
-        "the header writes the names of the structs, unions and fields that cross to C, \
-         and names its function pointer types after them",
+        "the header writes the symbols of the exports and the names of the structs, unions \
+         and fields that cross to C, and names its function pointer types after them",
     )
     .with_help("rename it, or leave out `--emit-header`")
 }
@@ -531,6 +531,16 @@ impl Lower<'_> {
                 if !usable_name(f) {
                     errs.push(name_error(&format!("a {member} of `{sname}`"), f, *fsp));
                 }
+            }
+        }
+        // The symbols of the exports: E1274 only checks them against C's
+        // rules, and the header also cannot carry a C++ keyword or a name
+        // of the headers it includes (`class`, `size_t`).
+        let mut exports: Vec<&ExportInfo> = self.p.exports.iter().collect();
+        exports.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+        for x in exports {
+            if !usable_name(&x.symbol) {
+                errs.push(name_error("an exported function", &x.symbol, x.span));
             }
         }
         if !errs.is_empty() {

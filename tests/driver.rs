@@ -1412,7 +1412,8 @@ fn emit_header_errors_are_diagnostics() {
 }
 
 /// The names of the C header (FEAT-0313, spec-v0.1.1.md §3): a name that C
-/// cannot read is E1278 (`header_names.cirka`), two different function
+/// cannot read is E1278 (`header_names.cirka`, and export symbols in
+/// `header_symbols.cirka`), two different function
 /// pointer types or two structs of the same C name are E1279
 /// (`header_typedef_clash.cirka`, `clash/`), and no header is written. The
 /// same function pointer type made twice is declared once, and `CLong`
@@ -1467,6 +1468,13 @@ fn emit_header_names_and_clashes() {
         "E1278",
         2,
         &["`class`", "`x'`"],
+    );
+    fails(
+        "symbols",
+        &dir.join("header_symbols.cirka"),
+        "E1278",
+        2,
+        &["`class`", "`size_t`"],
     );
     fails(
         "typedef-clash",
