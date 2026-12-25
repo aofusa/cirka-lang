@@ -576,8 +576,11 @@ impl Lower<'_> {
         let mut by_value = Vec::new();
         for (name, fsp, ty) in &fields {
             sp.at = *fsp;
-            // `CArray n a`: the dimensions after the name.
+            // `CArray n a`: the dimensions after the name. Each one spends
+            // a level, as in the check of exports (E1277, 08-ffi.md), so
+            // the element is spelled at the depth the check measured.
             let mut dims = String::new();
+            let mut levels = 0;
             let mut t = ty.clone();
             loop {
                 match self.whnf(&t) {
@@ -588,6 +591,7 @@ impl Lower<'_> {
                             }
                             _ => self.ice(format!("no length of the array field `{tag}.{name}`")),
                         }
+                        levels += 1;
                         t = args[1].0.clone();
                     }
                     Val::Data(d, _) if self.p.c_records.contains_key(&d) => {
@@ -602,7 +606,7 @@ impl Lower<'_> {
             // `None` is an internal error: `check_c_records` gives every
             // field a C type, and `check_exports` the function pointer types
             // among them, within the depth `spell` goes (E1272, E1277).
-            match self.spell(&t, &format!("{tag}_{name}"), sp, 0) {
+            match self.spell(&t, &format!("{tag}_{name}"), sp, levels) {
                 Some(s) => lines.push(format!("{}{dims}", declarator(&s, name))),
                 None => self.ice(format!("no C type for the field `{tag}.{name}`")),
             }
