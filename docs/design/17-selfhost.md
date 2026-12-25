@@ -11,7 +11,7 @@ Rust のコンパイラ `cirka` を **Stage 0** と呼ぶ。Stage 0 が `selfhos
 セルフホストは Stage 0 を置き換えない。v2 の部分集合だけを受け付け、検証 (依存型・洗練型・全域性) はしない。
 目的は、言語とライブラリと共通基盤 (ランタイム・MIR の形式) を、大きな実用のプログラムで試すことである。
 
-設計判断は [00-overview.md](00-overview.md) の ADR-293〜ADR-299、ADR-313・ADR-314、ADR-323〜ADR-326 と ADR-329〜ADR-332。
+設計判断は [00-overview.md](00-overview.md) の ADR-293〜ADR-299、ADR-313・ADR-314、ADR-323〜ADR-326、ADR-329〜ADR-332 と ADR-337〜ADR-340。
 
 ## 1. 受け付ける言語 (ADR-293)
 
@@ -355,17 +355,57 @@ Rust の `cirka-mir` (`check`・`interp`・`build --perceus`) は、このテキ
 
 セルフホストのビルドの道 (`build`) は、Rust の道具を使わず、自分の Perceus と自分の LLVM IR の生成を通る。
 
-## 6. Perceus と MIR の検証器 (ADR-298)
+## 6. Perceus と MIR の検証器 (ADR-298・ADR-337・ADR-338)
 
 - 仮引数はすべて所有 (owned) で渡す (最初の版。借用の推論は後の最適化)。`proj` の結果は借用で、使う前に `dup` する。
 - 変数を使うたびに、それが最後の使用でなければ `dup` を入れる。使わない変数と、ある枝で使わない変数は、その枝の頭で `drop` する。
   `switch` の後に照合した値を使わないなら、腕の頭でフィールドを `dup` してから値を `drop` する。
 - 再利用 (`drop_reuse`) は最初の版では入れない。
+
+`Perceus.cirka` で決めたこと (ADR-337)。`cirka-mir` の `insert_rc` から、借用の推論・再利用・融合と BUG-0036 の `free_sources` を除いた形である。
+
+- **変数の種類。** `i64` と静的なオブジェクトは数えない。静的なのは、文字列 (`lit "…"`)・フィールドのない構築子の `alloc`・
+  すべての `jump` からそれらだけを受け取るブロックの引数である (`cirka-mir` の `static_vars` と同じ。ループのため、引数は静的と仮定して
+  始め、ほかの値を受け取るものを外していく)。関数とブロックの `ptr` の仮引数と、`proj` 以外の `let` の結果は所有である。
+  `proj` の結果は借用で、その使用は元の変数の借用の使用と数える (元の変数は、射影を使い終わるまで生きる)。どこかで消費される
+  `proj` の結果は eager にする: `proj` の直後に `dup` し、その後は所有として扱う (Koka の順)。だから照合した値はフィールドを読んだ直後に死ねる。
+- **使い方。** `call`・`tailcall`・`apply` (関数と引数)・`mkclosure`・`alloc`・`jump`・`ret`・`lit x` は消費する。`extern` (ランタイムの関数。
+  `ptr` の仮引数は借用、06-ir.md §2.1)・`prim`・`proj`・`switch` は借用する。
+- **生存解析。** ブロックごとに後ろから、変わらなくなるまで繰り返す (表は `Map`)。変数は 1 回だけ定義され、定義の後で使われるので、
+  ブロックの頭で生きている所有の変数は「そのブロックが使う変数と、後で生きている変数から、そのブロックが定義する変数を除いたもの」である。
+  命令ごとの「後で生きているか」は、ブロックを後ろからたどりながら使う変数を足していく 1 つの集合で答える (命令ごとに集合を写さない)。
+  時間はおおよそ関数の大きさ × 繰り返しの回数 (ループの入れ子の深さ + 2) で、各段に `Map` の対数がかかる。
+- **置く場所。**
+  - 消費する使用は、その後も変数が生きているか、同じ命令が同じ変数を借用もするなら、消費の数だけ前に `dup` する。最後の使用なら 1 つ少ない。
+  - 借用だけの最後の使用 (または消費と借用を両方する最後の使用) の後に `drop` する。使われない `let` の結果は直後に `drop` する。
+  - 使われない仮引数 (関数のは最初のブロック、ブロックの引数はそのブロック) は頭で `drop` する。
+  - `switch` の前に生きている所有の変数のうち、腕の先のブロックの頭で生きていないものは、そのブロックの頭で `drop` する。そのブロックへの
+    道がその腕だけでなければ (同じ `switch` のほかの腕・ほかの先行ブロック・最初のブロック)、辺に新しいブロック `<ラベル>.e<k>` を作り、
+    `drop` してから飛ぶ (`k` は関数の中で作った順の番号)。
+  - `ret`・`tailcall`・`panic` の後には何も生きていないので、所有の変数はそれまでに最後の使用か頭の `drop` で消費されている。`panic` の
+    前もすべて解放する (ランタイムは `panic` のときに生きているオブジェクトをリークと数える、§4.2)。
+  - `dup` か `drop` を既に持つ関数は変えない (`cirka-mir` と同じ)。
+- **順** (§8.1)。ブロックの頭は、`switch` の辺からの `drop` (変数の名前のバイト順)、使わない仮引数の `drop` (仮引数の順)。
+  命令ごとに、`dup` (その命令で最初に使う順。同じ変数は続けて)、命令、eager の射影の `dup`、使わない結果の `drop`、最後の使用の `drop`
+  (最初に使う順)。終端の前は `dup`、`drop` の順。辺に作ったブロックは関数の終わりに、作った順に置く。
 - **リークのない理由**: 所有の変数は、どの経路でもちょうど 1 回だけ消費される (返す・所有の引数に渡す・フィールドに入れる・`drop`)。
-  一様な表現で循環はできない (データは変更されず、遅延もない) ので、参照数が 0 になれば必ず解放される。
-- **検証器** (`MirCheck`): 06-ir.md §2.3 の規則 (所有の変数の消費がすべての経路で 1 回、消費の後の使用がない、借用を消費しない、
-  定義されていない変数を使わない) を、Perceus の後の MIR に毎回かける (AGENTS.md §8。時間は MIR の大きさに比例する)。
-  違反は内部の誤り (`internal error: …`、終了コード 3) で、LLVM IR を出さない。
+  `dup` は、消費の後も使う回数だけ参照を増やす。借用の射影は元の変数が生きている間だけ使われ、eager の射影は自分の参照を持つ。
+  一様な表現で循環はできない (データは変更されず、遅延もない) ので、参照数が 0 になれば必ず解放される。`panic` の前にもすべてを解放する。
+  この性質は `MirCheck` が毎回確かめ、`cirka-mir` の検証器とインタプリタが判定役として別に確かめる (§10.1)。
+
+**検証器** (`MirCheck.cirka`、ADR-338): 06-ir.md §2.3 の規則 (所有の変数の消費がすべての経路で 1 回、消費の後の使用がない、借用を消費しない、
+定義されていない変数を使わない) を、Perceus の後の MIR に毎回かける (AGENTS.md §8)。
+
+- 状態は、そのブロックで定義されている変数ごとの所有の数 (所有は 1、借用・静的・`i64` は 0 で始まる。`dup` で 1 増え、消費で 1 減る)。
+  借用の変数は、数が 0 なら元の変数が生きている間だけ使える。0 の所有の変数の消費は「2 回目の消費」、0 の借用の変数の消費は「`dup` のない消費」である。
+- ブロックは逆後順に調べる。合流の状態は入ってくる状態の共通部分で、所有の数は一致しなければならない。後ろへの辺が状態を狭めたら、
+  全体をもう一度調べる。違反は最初の 1 つで止まる。
+- `ret`・`tailcall`・`panic` の後に所有の数が残れば誤り (`panic` の前も求めるのは、`cirka-mir` が巻き戻すモジュールでだけ求めるのより厳しい)。
+  `let _` で所有のオブジェクトを捨てること、`i64` の `dup`/`drop`、`switch` の先のブロックの引数、最初のブロックの引数も誤りにする。
+- Perceus の後の違反は内部の誤り (`cirkas: internal error: in `f`, block `b`: …`、終了コード 3) で、何も出さない。
+  `--perceus` のない `--mir` の入力 (既に `dup`/`drop` を持つ) の違反は入力の誤りで、関数の名前の位置の診断 (終了コード 1) にする。
+- **ライブラリの形** (ADR-339)。`Perceus.perceus : Module -> Module` と `MirCheck.checkModule : Module -> Maybe (String, String)`
+  (関数の名前と文)。降ろす段は `ToMir → Perceus → MirCheck → Codegen` をそのまま呼べる。
 
 ## 7. コード生成 (ADR-298)
 
@@ -421,10 +461,10 @@ Rust の `cirka-mir` (`check`・`interp`・`build --perceus`) は、このテキ
 
 ```
 cirkas check    [--types] --lib DIR FILE|DIR...    (型検査。--types は型の出力)
-cirkas build    [--lib DIR] [--mir] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] -o OUT FILE|DIR
-cirkas run      [--lib DIR] [--mir] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] FILE|DIR [-- ARGS…]
-cirkas emit-mir [--lib DIR] [--perceus] [-o OUT] FILE|DIR
-cirkas emit-ll  [--lib DIR] [--mir] [-o OUT] FILE|DIR
+cirkas build    [--lib DIR] [--mir] [--perceus] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] -o OUT FILE|DIR
+cirkas run      [--lib DIR] [--mir] [--perceus] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] FILE|DIR [-- ARGS…]
+cirkas emit-mir [--lib DIR] [--mir] [--perceus] [-o OUT] FILE|DIR
+cirkas emit-ll  [--lib DIR] [--mir] [--perceus] [-o OUT] FILE|DIR
 cirkas lex      [--check] FILE…         (トークンの出力。--check は誤りだけ)
 cirkas parse    [--check] FILE…         (AST の出力)
 cirkas resolve  [--check] --lib DIR FILE|DIR...   (名前解決の結果の出力。--check は誤りだけ)
@@ -443,6 +483,11 @@ cirkas resolve  [--check] --lib DIR FILE|DIR...   (名前解決の結果の出�
   `<名前>` は入力のファイルの名前から拡張子を除いたもの。シグナルで終われば 128 + シグナルの番号。
 - `--mir` を付けると、入力は 1 つの MIR のテキストのファイル (§5、ADR-329)。降ろす段 (FEAT-0316) ができるまでは `emit-ll`・`build`・`run` は
   `--mir` だけを受け付け、ソースの入力は「まだ作っていない段」(終了コード 2) にする。`emit-ll` は `-o` がなければ標準出力に書く。
+- `emit-mir --mir FILE` は読んだ MIR をそのまま出し、`emit-mir --mir --perceus FILE` は `dup`/`drop` のない MIR (`ToMir` の出力の形) に
+  Perceus をかけ、`MirCheck` を通した MIR を出す (`-o` がなければ標準出力。ADR-339)。ソースの入力は降ろす段 (`ToMir`) ができてからで、
+  それまでは「まだ作っていない段」(終了コード 2) である。
+- `emit-ll`・`build`・`run` の `--mir` に `--perceus` を付けると、LLVM IR の生成の前に入力に Perceus をかける。付けなければ入力は
+  `dup`/`drop` を持つ MIR で、`MirCheck` の違反は入力の誤りになる (§6)。
 
 ## 10. テストとブートストラップ (ADR-299)
 
@@ -455,6 +500,7 @@ cirkas resolve  [--check] --lib DIR FILE|DIR...   (名前解決の結果の出�
 | 自分自身の読み込み | 同 | `selfhost/src` と `selfhost/lib` の全ファイルが字句・構文・名前解決・型検査を誤りなく通る | 同 |
 | 共通のテスト | `selfhost/tests/run/*.cirka` (+ `.stdout`・`.stdin`・`.exitcode`) | 部分集合のプログラム (止まるものは除く、§4.2)。期待する出力は 1 つで、両方の段がそれに一致する | Stage 0 (`cirka run --runtime=debug`) と Stage 1 (`cirkas run`) |
 | 判定役 | `selfhost/tests/run/` の各プログラム | `emit-mir` の MIR を `cirka-mir` で検査・実行し、ネイティブの出力と比べる (§5) | Stage 1 と `cirka-mir` |
+| Perceus と検証器 | `selfhost/tests/cases/perceus_*` (入力は `tests/inputs/perceus/`・`tests/inputs/mircheck/`) と `tests/selfhost.rs` | `emit-mir --mir --perceus` の出力、`run --mir --perceus` の実行 (リーク 0)、`MirCheck` の誤り。判定役は、`perceus_run_*` の入力ごとに (a) `cirka-mir` の Perceus とインタプリタが期待する出力を出し、(b) セルフホストの Perceus の出力が `cirka-mir` の検証器を通り同じ出力・リーク 0 で動くことを確かめる (ADR-340。セルフホストは BUG-0255 が直るまで `-O0` でビルド) | Stage 0 でビルドしたセルフホストと `cirka-mir` |
 
 - 共通のテストの Stage 0 の側は、`tests/` の Rust のテストに関数を足して走らせる (FEAT-0318)。Stage 1 の側は `selfhost/tests/cases/` の
   ケース (`run --lib ${PROJECT}/lib --runtime-dir ${RUNTIME_DIR} --runtime=debug --clang ${CLANG} ${PROJECT}/tests/run/x.cirka`) にする。
