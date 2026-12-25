@@ -68,6 +68,9 @@ aCHC / CirkaLang は x86_64 Linux 向けのコードしか生成しないため�
 - **ビルドは遠隔ホスト上でネイティブに行う** (ソースを同期し、遠隔ホストの Rust と clang/LLVM でコンパイラとランタイムをビルドする)。
   macOS 向けの Docker からのクロスビルドは SDK とリンカの問題で現実的でないため。
 - 遠隔ホストに必要なもの: Rust、clang/LLVM、Vulkan SDK (macOS は MoltenVK を含む)、GLFW (ウィンドウ作成)。
+- macOS (APFS) と Windows (NTFS) のファイルシステムは、既定で大文字と小文字を区別しない。両フロントエンドはモジュールのファイルを
+  大文字と小文字まで完全に一致する名前でだけ探す (`read_dir` の一覧と比べる) ので、`prelude.hs` や `linalg.cirka` が隣にあっても
+  `Prelude`・`Linalg` を隠さない (BUG-0179)。Linux の CI では起きないので、`cirka_diagnostics::exact_case::FoldCaseFs` で模して試験する。
 
 ### 3.3 手順 (`scripts/remote.sh`、FEAT-0052)
 
