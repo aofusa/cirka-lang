@@ -755,3 +755,143 @@ fn scalar_exports_compile_for_every_target() {
         Ok(emit(&m, Options::default()))
     );
 }
+
+/// Two cycles of mutual tail calls with results that x86-64's return
+/// registers cannot hold (BUG-0213): four integers, and three
+/// floating-point values. A third cycle of nine integers is more than
+/// AArch64's hold too.
+const WIDE_CYCLES: &str = "fn ping4(n: i64, a: i64) -> (i64, i64, i64, i64) {
+entry:
+  switch n { 0 => done, default => more }
+done:
+  ret (a, a, a, a)
+more:
+  let m = prim sub(n, 1)
+  let b = prim add(a, 1)
+  tailcall pong4(m, b)
+}
+
+fn pong4(n: i64, a: i64) -> (i64, i64, i64, i64) {
+entry:
+  switch n { 0 => done, default => more }
+done:
+  ret (a, n, a, n)
+more:
+  let m = prim sub(n, 1)
+  let b = prim add(a, 2)
+  let (w, x, y, z) = call ping4(m, b)
+  ret (w, x, y, z)
+}
+
+fn pingf(n: i64, x: f64) -> (f64, f64, f64) {
+entry:
+  switch n { 0 => done, default => more }
+done:
+  ret (x, x, x)
+more:
+  let m = prim sub(n, 1)
+  tailcall pongf(m, x)
+}
+
+fn pongf(n: i64, x: f64) -> (f64, f64, f64) {
+entry:
+  switch n { 0 => done, default => more }
+done:
+  ret (x, x, x)
+more:
+  let m = prim sub(n, 1)
+  let (a, b, c) = call pingf(m, x)
+  ret (a, b, c)
+}
+
+fn ping9(n: i64, a: i64) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64) {
+entry:
+  switch n { 0 => done, default => more }
+done:
+  ret (a, a, a, a, a, a, a, a, a)
+more:
+  let m = prim sub(n, 1)
+  tailcall pong9(m, a)
+}
+
+fn pong9(n: i64, a: i64) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64) {
+entry:
+  switch n { 0 => done, default => more }
+done:
+  ret (n, a, n, a, n, a, n, a, n)
+more:
+  let m = prim sub(n, 1)
+  let (r1, r2, r3, r4, r5, r6, r7, r8, r9) = call ping9(m, a)
+  ret (r1, r2, r3, r4, r5, r6, r7, r8, r9)
+}
+
+fn main() -> i64 {
+entry:
+  let (a, b, c, d) = call ping4(10, 0)
+  let (x, y, z) = call pingf(3, 1.5)
+  let (q1, q2, q3, q4, q5, q6, q7, q8, q9) = call ping9(4, 2)
+  let s = prim add(a, d)
+  let t = prim add(s, q9)
+  ret t
+}
+";
+
+/// Whether `ir` has a `musttail` call of `callee` returning through
+/// `sret` that passes the caller's result pointer on and is followed by
+/// `ret void` (BUG-0213).
+fn forwards_sret(ir: &str, callee: &str, st: &str) -> bool {
+    let call = format!("musttail call tailcc void @\"_C5{callee}\"(ptr sret({st}) %sret, ");
+    let lines: Vec<&str> = ir.lines().collect();
+    lines
+        .windows(2)
+        .any(|w| w[0].trim_start().starts_with(&call) && w[1] == "  ret void")
+}
+
+/// The results past the return registers of each target go through an
+/// explicit `sret` pointer, and the tail calls of a cycle pass it on
+/// (BUG-0213): on x86-64 (Linux, macOS, Microsoft x64) four integers and
+/// three floating-point values do, on AArch64 only nine integers.
+#[test]
+fn wide_result_cycles_forward_sret_per_target() {
+    let m = module(WIDE_CYCLES);
+    assert!(cirka_mir::verify::verify_module(&m).is_empty());
+    let i4 = "{ i64, i64, i64, i64 }";
+    let f3 = "{ double, double, double }";
+    let i9 = "{ i64, i64, i64, i64, i64, i64, i64, i64, i64 }";
+    for t in &TARGETS {
+        let ir =
+            emit_for(&m, Options::default(), t).unwrap_or_else(|e| panic!("{}: {e:?}", t.triple));
+        let x86 = t.c_abi != target::CAbi::DarwinAarch64;
+        for (callee, st, sret) in [
+            ("ping4", i4, x86),
+            ("pong4", i4, x86),
+            ("pingf", f3, x86),
+            ("pongf", f3, x86),
+            ("ping9", i9, true),
+            ("pong9", i9, true),
+        ] {
+            let def = format!(
+                "define internal tailcc void @\"_C5{callee}\"(ptr noalias sret({st}) %sret, "
+            );
+            assert_eq!(ir.contains(&def), sret, "{}: {callee}\n{ir}", t.triple);
+            assert_eq!(
+                forwards_sret(&ir, callee, st),
+                sret,
+                "{}: {callee}\n{ir}",
+                t.triple
+            );
+            if !sret {
+                let tail = format!("= musttail call tailcc {st} @\"_C5{callee}\"(");
+                assert!(ir.contains(&tail), "{}: {callee}\n{ir}", t.triple);
+            }
+        }
+        let slot = format!("call tailcc void @\"_C5ping9\"(ptr sret({i9}) %sret.slot");
+        assert!(ir.contains(&slot), "{}\n{ir}", t.triple);
+        assert_eq!(
+            ir.contains(&format!("alloca {i4}")),
+            x86,
+            "{}\n{ir}",
+            t.triple
+        );
+    }
+}
