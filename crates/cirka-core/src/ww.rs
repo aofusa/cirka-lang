@@ -898,8 +898,8 @@ pub fn whnf_params(p: &Program) -> HashMap<String, Vec<bool>> {
 }
 
 /// [`whnf_params`], adding to `work` the nodes its walks visited and the
-/// sets of evaluated variables they built (BUG-0129: Core to MIR counts
-/// its work in tests).
+/// variables they added to their set of evaluated variables (BUG-0129:
+/// Core to MIR counts its work in tests).
 pub fn whnf_params_counted(p: &Program, work: &mut u64) -> HashMap<String, Vec<bool>> {
     params_at_calls(p, true, work)
 }
@@ -950,7 +950,7 @@ fn params_at_calls(p: &Program, values: bool, work: &mut u64) -> HashMap<String,
                 values,
                 work: 0,
             };
-            w.expr(if xs.is_empty() { &b.expr } else { body }, &env);
+            w.expr(if xs.is_empty() { &b.expr } else { body }, &mut env);
             changed |= w.changed;
             *work += w.work;
         }
@@ -1154,7 +1154,7 @@ struct CallWalk<'a> {
     changed: bool,
     /// Only values count (not speculatable expressions).
     values: bool,
-    /// Nodes visited and entries of `env` copied or added (BUG-0129).
+    /// Nodes visited and variables added to `env` (BUG-0129).
     work: u64,
 }
 
@@ -1174,7 +1174,24 @@ impl CallWalk<'_> {
         }
     }
 
-    fn expr(&mut self, e: &Expr, env: &HashSet<u32>) {
+    /// Walks `e` with `x` added to `env`, then takes `x` out again unless
+    /// it was there before. Binders are unique, so this is the same as
+    /// walking with a copy of `env` that has `x`, without copying the set at
+    /// every binding: the bindings of a list literal nest as deep as it is
+    /// long, and the copies took time and memory in the square of that
+    /// (BUG-0129).
+    fn expr_with(&mut self, e: &Expr, env: &mut HashSet<u32>, x: u32) {
+        self.work += 1;
+        let added = env.insert(x);
+        self.expr(e, env);
+        if added {
+            env.remove(&x);
+        }
+    }
+
+    /// Walks `e`; `env` (the evaluated variables in scope) is the same
+    /// afterwards.
+    fn expr(&mut self, e: &Expr, env: &mut HashSet<u32>) {
         self.work += 1;
         match e {
             Expr::Global(g) => self.clear(g, 0),
@@ -1212,12 +1229,7 @@ impl CallWalk<'_> {
             }
             Expr::TyApp(f, _) | Expr::Cast(f, _) | Expr::TyLam(_, _, f) => self.expr(f, env),
             // A value of an unboxed type cannot be a thunk.
-            Expr::Lam(x, b) if x.ty.is_unboxed() => {
-                self.work += env.len() as u64;
-                let mut env = env.clone();
-                env.insert(x.id.id);
-                self.expr(b, &env);
-            }
+            Expr::Lam(x, b) if x.ty.is_unboxed() => self.expr_with(b, env, x.id.id),
             Expr::Lam(_, b) => self.expr(b, env),
             Expr::Con(_, _, args) | Expr::Prim(_, _, args) | Expr::Extern(_, args) => {
                 for a in args {
@@ -1232,10 +1244,7 @@ impl CallWalk<'_> {
                     if (self.is_value(rhs, env) && !matches!(&**rhs, Expr::Lam(..)))
                         || b.ty.is_unboxed()
                     {
-                        self.work += env.len() as u64;
-                        let mut env = env.clone();
-                        env.insert(b.id.id);
-                        self.expr(body, &env);
+                        self.expr_with(body, env, b.id.id);
                     } else {
                         self.expr(body, env);
                     }
@@ -1249,27 +1258,31 @@ impl CallWalk<'_> {
             },
             Expr::LetStrict(b, rhs, body) => {
                 self.expr(rhs, env);
-                self.work += env.len() as u64;
-                let mut env = env.clone();
-                env.insert(b.id.id);
-                self.expr(body, &env);
+                self.expr_with(body, env, b.id.id);
             }
             Expr::Case(scrut, b, _, alts) => {
                 self.expr(scrut, env);
-                self.work += env.len() as u64;
-                let mut env = env.clone();
-                env.insert(b.id.id);
+                let scrut_added = env.insert(b.id.id);
                 for a in alts {
                     // The field of a newtype is the evaluated scrutinee, a
                     // strict field was evaluated before construction, and
                     // a value of an unboxed type cannot be a thunk.
-                    self.work += env.len() as u64;
-                    let mut env = env.clone();
+                    let mut added = Vec::new();
                     if let AltCon::Con(c, fs) = &a.con {
-                        let values = self.spec.evaluated_binders(c, fs);
-                        env.extend(values.into_iter().map(|f| f.id.id));
+                        for f in self.spec.evaluated_binders(c, fs) {
+                            if env.insert(f.id.id) {
+                                added.push(f.id.id);
+                            }
+                        }
                     }
-                    self.expr(&a.rhs, &env);
+                    self.work += added.len() as u64;
+                    self.expr(&a.rhs, env);
+                    for x in added {
+                        env.remove(&x);
+                    }
+                }
+                if scrut_added {
+                    env.remove(&b.id.id);
                 }
             }
             Expr::Var(_) | Expr::Lit(_) | Expr::Panic(..) => {}
