@@ -246,6 +246,10 @@ impl Lower<'_> {
         exports.sort_by(|a, b| a.symbol.cmp(&b.symbol));
         let mut protos = Vec::new();
         for x in exports {
+            // Unreachable for a program that elaborated: `check_exports`
+            // only keeps exports whose types C can spell, function pointer
+            // types and the fields of the structs they reach included
+            // (E1270, E1277).
             match self.prototype(x, &mut sp) {
                 Some(line) => protos.push(line),
                 None => self.ice(format!("no C prototype for the export `{}`", x.symbol)),
@@ -399,6 +403,9 @@ impl Lower<'_> {
                     _ => break,
                 }
             }
+            // `None` is an internal error: `check_c_records` gives every
+            // field a C type, and `check_exports` the function pointer types
+            // among them (E1272, E1277).
             match self.spell(&t, &format!("{tag}_{name}"), sp, 0) {
                 Some(s) => lines.push(format!("{}{dims}", declarator(&s, name))),
                 None => self.ice(format!("no C type for the field `{tag}.{name}`")),

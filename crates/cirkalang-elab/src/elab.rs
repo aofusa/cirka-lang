@@ -6471,6 +6471,42 @@ impl<'r> Elab<'r> {
                 valid = false;
             }
             if valid {
+                let tys = shape
+                    .params
+                    .iter()
+                    .map(|(a, l)| (a, *l))
+                    .chain(std::iter::once((&shape.result, shape.lvl)));
+                for (a, l) in tys {
+                    let Some((bad, bl)) = self.export_bad_fun_ptr(a, l, &mut Vec::new(), 0) else {
+                        continue;
+                    };
+                    let t = self.show_val(e.symbol_span, bl, &bad);
+                    self.report(
+                        self.error(
+                            "E1277",
+                            e.symbol_span,
+                            format!(
+                                "an exported function cannot pass `{t}`: its function type is \
+                                 not a C function type"
+                            ),
+                        )
+                        .with_secondary(self.rp.info(e.def).span, "the function")
+                        .with_note(
+                            "a function pointer that crosses to C, also in a field of a struct \
+                             or union or behind a pointer, has parameters and a result that C \
+                             can pass, as those of `\"dynamic\"` and `\"wrapper\"` functions",
+                        )
+                        .with_help(
+                            "give the function type parameters and a result that C can pass: \
+                             numbers, `Bool`, the C types of `Foreign`, pointers and structs \
+                             (`Ptr CChar` for a string)",
+                        ),
+                    );
+                    valid = false;
+                    break;
+                }
+            }
+            if valid {
                 self.prog.exports.push(ExportInfo {
                     def: e.def,
                     symbol: e.symbol.clone(),
@@ -6590,6 +6626,124 @@ impl<'r> Elab<'r> {
         }
     }
 
+    /// The first parameter or result of `shape` (with its level) that
+    /// cannot cross the boundary of the convention `abi`, as
+    /// [`Self::check_extern_call`] checks it, without reporting.
+    fn extern_call_bad(&self, abi: Abi, shape: &ExternShape) -> Option<(Val, u32)> {
+        let record = |v: &Val| {
+            abi == Abi::C
+                && matches!(self.whnf(v), Val::Data(d, _) if self.prog.c_records.contains_key(&d))
+        };
+        for (a, l) in &shape.params {
+            if !self.extern_scalar(a, abi, 0)
+                && !record(a)
+                && !(abi == Abi::Cirka && self.extern_callback(a))
+            {
+                return Some((a.clone(), *l));
+            }
+        }
+        let r = &shape.result;
+        let unit = matches!(self.whnf(r), Val::Data(d, _) if Some(d) == self.prog.builtins.unit);
+        if !unit && !self.extern_scalar(r, abi, 0) && !record(r) {
+            return Some((r.clone(), shape.lvl));
+        }
+        None
+    }
+
+    /// Whether `f` of `FunPtr f` is a C function type: one whose
+    /// parameters and result cross the boundary of the C convention, as
+    /// the `"dynamic"` and `"wrapper"` imports check it (`check_externs`).
+    fn c_fun_type(&self, f: &Val) -> bool {
+        self.extern_call_bad(Abi::C, &self.extern_shape(f))
+            .is_none()
+    }
+
+    /// The first `FunPtr f` (with its level) in the type `ty` of a
+    /// parameter or the result of an exported function whose `f` is not a
+    /// C function type ([`Self::c_fun_type`]): through pointers, arrays,
+    /// types wrapping one value, the fields of structs and unions, and the
+    /// parameters and results of function pointer types (E1277). C has no
+    /// spelling for it, so the C header could not declare the export.
+    fn export_bad_fun_ptr(
+        &self,
+        ty: &Val,
+        lvl: u32,
+        seen: &mut Vec<GName>,
+        depth: u32,
+    ) -> Option<(Val, u32)> {
+        if depth > 16 {
+            return None;
+        }
+        let Val::Data(d, args) = self.whnf(ty) else {
+            return None;
+        };
+        if self.prog.c_records.contains_key(&d) {
+            if seen.contains(&d) {
+                return None;
+            }
+            seen.push(d);
+            return self
+                .c_record_fields(d)
+                .iter()
+                .find_map(|t| self.export_bad_fun_ptr(t, 0, seen, depth + 1));
+        }
+        match self.prog.name(d) {
+            "Foreign.FunPtr" if args.len() == 1 => {
+                let f = &args[0].0;
+                if !self.c_fun_type(f) {
+                    return Some((ty.clone(), lvl));
+                }
+                let shape = self.extern_shape(f);
+                shape
+                    .params
+                    .iter()
+                    .find_map(|(a, l)| self.export_bad_fun_ptr(a, *l, seen, depth + 1))
+                    .or_else(|| self.export_bad_fun_ptr(&shape.result, shape.lvl, seen, depth + 1))
+            }
+            "Foreign.Ptr" | "Foreign.OwnedPtr" if args.len() == 1 => {
+                self.export_bad_fun_ptr(&args[0].0, lvl, seen, depth + 1)
+            }
+            "Foreign.CArray" if args.len() == 2 => {
+                self.export_bad_fun_ptr(&args[1].0, lvl, seen, depth + 1)
+            }
+            _ => {
+                let field = self.wrapped_field(d, &args)?;
+                self.export_bad_fun_ptr(&field, lvl, seen, depth + 1)
+            }
+        }
+    }
+
+    /// The one run-time field of the data type `d` applied to `args`, when
+    /// it has one constructor with one run-time field.
+    fn wrapped_field(&self, d: GName, args: &[(Val, Icit)]) -> Option<Val> {
+        let Global::Data { cons, nparams, .. } = self.prog.get(d).clone() else {
+            return None;
+        };
+        if cons.len() != 1 {
+            return None;
+        }
+        let mut v = self.ev().eval(&Vec::new(), self.prog.type_of(cons[0])?);
+        for (a, _) in args.iter().take(nparams) {
+            match self.whnf(&v) {
+                Val::Pi(_, _, _, _, clo) => v = self.ev().inst(&clo, a.clone()),
+                _ => return None,
+            }
+        }
+        let mut fields = Vec::new();
+        let mut l = 0;
+        while let Val::Pi(_, m, _, a, clo) = self.whnf(&v) {
+            if m != Mult::Zero {
+                fields.push((*a).clone());
+            }
+            v = self.ev().inst(&clo, Val::var(l));
+            l += 1;
+        }
+        match fields.len() {
+            1 => fields.pop(),
+            _ => None,
+        }
+    }
+
     /// The parameters and result of a function called through the
     /// boundary, and the variadic part.
     ///
@@ -6603,28 +6757,9 @@ impl<'r> Elab<'r> {
         variadic: Option<usize>,
         export: bool,
     ) -> bool {
-        let record = |v: &Val| {
-            abi == Abi::C
-                && matches!(self.whnf(v), Val::Data(d, _) if self.prog.c_records.contains_key(&d))
-        };
-        let mut bad: Option<String> = None;
-        for (a, l) in &shape.params {
-            if !self.extern_scalar(a, abi, 0)
-                && !record(a)
-                && !(abi == Abi::Cirka && self.extern_callback(a))
-            {
-                bad = Some(self.show_val(span, *l, a));
-                break;
-            }
-        }
-        if bad.is_none() {
-            let r = &shape.result;
-            let unit =
-                matches!(self.whnf(r), Val::Data(d, _) if Some(d) == self.prog.builtins.unit);
-            if !unit && !self.extern_scalar(r, abi, 0) && !record(r) {
-                bad = Some(self.show_val(span, shape.lvl, r));
-            }
-        }
+        let bad = self
+            .extern_call_bad(abi, shape)
+            .map(|(v, l)| self.show_val(span, l, &v));
         if let Some(t) = bad {
             let what = if abi == Abi::C { "C" } else { "the runtime" };
             self.report(
