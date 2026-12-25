@@ -7,10 +7,7 @@ use std::path::PathBuf;
 
 fn loader() -> FsLoader {
     let lib = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirkalang");
-    FsLoader {
-        roots: vec![lib.join("core"), lib.join("std")],
-        own_roots: 0,
-    }
+    FsLoader::new(vec![lib.join("core"), lib.join("std")], 0)
 }
 
 /// Converts the legacy module `src` (with the sorts of its type variables

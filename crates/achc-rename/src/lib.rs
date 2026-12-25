@@ -16,6 +16,7 @@ mod rename;
 mod scope;
 
 use achc_syntax::ast;
+use cirka_diagnostics::exact_case::{ExactCase, FileSystem, RealFs};
 use cirka_diagnostics::{Diagnostic, FileId, SourceMap, Span};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -32,18 +33,45 @@ pub trait Loader {
     fn load(&mut self, sm: &mut SourceMap, name: &str) -> Option<(FileId, String, bool)>;
 }
 
-/// Loads `A/B.hs` (or `A/B.chs`) from the first root that has it.
-pub struct FsLoader {
+/// Loads `A/B.hs` (or `A/B.chs`) from the first root that has it. The
+/// path matches the module name in exact case on every file system
+/// (BUG-0179): `prelude.hs` is not module `Prelude`.
+pub struct FsLoader<F = RealFs> {
     pub roots: Vec<PathBuf>,
+    files: ExactCase<F>,
 }
 
-impl Loader for FsLoader {
+impl FsLoader<RealFs> {
+    /// A loader of the real file system (one per compilation: it caches
+    /// the listings of the directories).
+    pub fn new(roots: Vec<PathBuf>) -> FsLoader<RealFs> {
+        FsLoader::with_fs(roots, RealFs)
+    }
+}
+
+impl<F: FileSystem> FsLoader<F> {
+    /// A loader whose lookups go through `fs` (the tests simulate a
+    /// case-insensitive file system).
+    pub fn with_fs(roots: Vec<PathBuf>, fs: F) -> FsLoader<F> {
+        FsLoader {
+            roots,
+            files: ExactCase::with_fs(fs),
+        }
+    }
+}
+
+impl<F: FileSystem> Loader for FsLoader<F> {
     fn load(&mut self, sm: &mut SourceMap, name: &str) -> Option<(FileId, String, bool)> {
-        let rel: PathBuf = name.split('.').collect();
+        let mut rel: Vec<String> = name.split('.').map(str::to_string).collect();
+        let last = rel.pop()?;
         for r in &self.roots {
             for (ext, chs) in [("hs", false), ("chs", true)] {
-                let p = r.join(&rel).with_extension(ext);
-                if let Ok(src) = std::fs::read_to_string(&p) {
+                rel.push(format!("{last}.{ext}"));
+                let found = self.files.find(r, &rel);
+                rel.pop();
+                if let Some(p) = found
+                    && let Ok(src) = std::fs::read_to_string(&p)
+                {
                     let id = sm.add(p.display().to_string(), src.clone());
                     return Some((id, src, chs));
                 }

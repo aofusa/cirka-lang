@@ -669,9 +669,7 @@ impl Language for Haskell {
             .unwrap_or_else(|| PathBuf::from("."));
         let mut loader = ReplLoader {
             base: req.base,
-            fs: achc_rename::FsLoader {
-                roots: vec![dir, crate::lib_dir()],
-            },
+            fs: achc_rename::FsLoader::new(vec![dir, crate::lib_dir()]),
         };
         let rn = achc_rename::rename_program(
             sm,

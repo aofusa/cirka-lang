@@ -110,7 +110,7 @@ impl Project for Setup {
             Some(w) => Box::new(w.loader(crate::lib_roots(), self.syntax)),
             None => {
                 let (roots, own_roots) = crate::fmt::module_roots(self.path.as_deref(), module);
-                Box::new(FsLoader { roots, own_roots })
+                Box::new(FsLoader::new(roots, own_roots))
             }
         }
     }

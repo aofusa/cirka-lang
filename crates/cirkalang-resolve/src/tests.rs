@@ -962,10 +962,7 @@ fn fs_loader_reads_libraries_in_their_syntax() {
     ] {
         std::fs::write(p, text).unwrap();
     }
-    let mut loader = FsLoader {
-        roots: vec![own.clone(), lib],
-        own_roots: 1,
-    };
+    let mut loader = FsLoader::new(vec![own.clone(), lib], 1);
     let mut sm = SourceMap::new();
     let mut load = |s: &str| -> Option<(String, Option<(Syntax, Chooser)>)> {
         let path: Vec<String> = s.split('.').map(String::from).collect();
@@ -1185,3 +1182,62 @@ fn local_function_pattern_arguments_are_worded_in_the_syntax_of_the_file() {
     .unwrap_err();
     assert!(e.contains("E1108"), "{e}");
 }
+
+/// A fresh directory with the files `files` (relative path, text).
+fn tree(files: &[(&str, &str)]) -> PathBuf {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "cirka-resolve-fs-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (f, text) in files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, text).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn module_files_match_in_exact_case() {
+    // BUG-0179: on a case-insensitive file system (simulated), the
+    // program's `linalg.cirka` would be found for the library's `Linalg`
+    // (and `data/list.cirka` for `Data.List`); they are not those modules.
+    use cirka_diagnostics::exact_case::{FileSystem, FoldCaseFs};
+    let own = tree(&[
+        ("linalg.cirka", "module Main;\n"),
+        ("data/list.cirka", "module Main;\n"),
+    ]);
+    let lib = tree(&[
+        ("Linalg.cirka", "module Linalg;\n"),
+        ("Data/List.cirka", "module Data.List;\n"),
+    ]);
+    assert!(FoldCaseFs.is_file(&own.join("Linalg.cirka")));
+    assert!(FoldCaseFs.is_file(&own.join("Data/List.cirka")));
+    fn found<F: FileSystem>(l: &mut FsLoader<F>, name: &str) -> Option<PathBuf> {
+        let mut sm = SourceMap::new();
+        let path: Vec<String> = name.split('.').map(String::from).collect();
+        let src = l.load(&mut sm, &path)?;
+        Some(PathBuf::from(&sm.file(src.file).name))
+    }
+    let mut l = FsLoader::with_fs(vec![own.clone(), lib.clone()], 1, FoldCaseFs);
+    assert_eq!(found(&mut l, "Linalg"), Some(lib.join("Linalg.cirka")));
+    assert_eq!(
+        found(&mut l, "Data.List"),
+        Some(lib.join("Data/List.cirka"))
+    );
+    assert_eq!(found(&mut l, "Missing"), None);
+    // A local module in exact case still comes before the library.
+    let local = tree(&[("Linalg.cirka", "module Linalg;\n")]);
+    let mut l = FsLoader::with_fs(vec![local.clone(), lib.clone()], 1, FoldCaseFs);
+    assert_eq!(found(&mut l, "Linalg"), Some(local.join("Linalg.cirka")));
+    let mut l = FsLoader::new(vec![own.clone(), lib.clone()], 1);
+    assert_eq!(found(&mut l, "Linalg"), Some(lib.join("Linalg.cirka")));
+    for d in [own, lib, local] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+

@@ -21,8 +21,9 @@
 //! `key = { path = "string" }`, comments).
 
 use crate::EDITION;
+use cirka_diagnostics::exact_case::ExactCase;
 use cirka_diagnostics::{Diagnostic, SourceMap};
-use cirkalang_resolve::{Chooser, LIBRARY_SYNTAX, Loader, Source, Syntax};
+use cirkalang_resolve::{Chooser, LIBRARY_SYNTAX, Loader, Source, Syntax, module_file};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -319,6 +320,7 @@ impl Workspace {
             w: self,
             libs,
             root_syntax,
+            files: ExactCase::new(),
         }
     }
 }
@@ -335,30 +337,21 @@ pub struct PackageLoader<'w> {
     libs: Vec<PathBuf>,
     /// The syntax of the root package's modules.
     root_syntax: Syntax,
+    /// The lookups of module files, in exact case (BUG-0179).
+    files: ExactCase,
 }
 
 impl PackageLoader<'_> {
-    fn file(root: &Path, path: &[String]) -> PathBuf {
-        let mut p = root.to_path_buf();
-        for (i, seg) in path.iter().enumerate() {
-            if i + 1 == path.len() {
-                p.push(format!("{seg}.cirka"));
-            } else {
-                p.push(seg);
-            }
-        }
-        p
-    }
-
     /// Module `path` under `root`, in `syntax`, which `chooser` chose.
     fn read(
+        files: &mut ExactCase,
         sm: &mut SourceMap,
         root: &Path,
         path: &[String],
         syntax: Syntax,
         chooser: Chooser,
     ) -> Option<Source> {
-        let p = Self::file(root, path);
+        let p = files.find(root, &module_file(path))?;
         let text = std::fs::read_to_string(&p).ok()?;
         let file = sm.add(p.display().to_string(), text.clone());
         Some(Source {
@@ -371,18 +364,21 @@ impl PackageLoader<'_> {
 
 impl Loader for PackageLoader<'_> {
     fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<Source> {
-        if let Some(m) = path.first().and_then(|f| self.w.members.get(f)) {
+        let w = self.w;
+        let files = &mut self.files;
+        if let Some(m) = path.first().and_then(|f| w.members.get(f)) {
             let syntax = m.package.syntax.unwrap_or_default();
             let chooser = Chooser::Package(m.package.name.clone());
-            return Self::read(sm, &m.package.src_dir(), path, syntax, chooser);
+            return Self::read(files, sm, &m.package.src_dir(), path, syntax, chooser);
         }
-        let root = self.w.root.src_dir();
-        if let Some(found) = Self::read(sm, &root, path, self.root_syntax, Chooser::Program) {
+        let root = w.root.src_dir();
+        let program = Chooser::Program;
+        if let Some(found) = Self::read(files, sm, &root, path, self.root_syntax, program) {
             return Some(found);
         }
         self.libs
             .iter()
-            .find_map(|r| Self::read(sm, r, path, LIBRARY_SYNTAX, Chooser::Compiler))
+            .find_map(|r| Self::read(files, sm, r, path, LIBRARY_SYNTAX, Chooser::Compiler))
     }
 
     fn forbidden(&self, path: &[String], importer: &str) -> Option<String> {
@@ -415,12 +411,8 @@ impl Loader for PackageLoader<'_> {
         let mut ms: Vec<(&String, &Member)> = self.w.members.iter().collect();
         ms.sort_by_key(|(ns, _)| *ns);
         for (ns, m) in ms {
-            let mut p = m.package.src_dir();
-            for seg in &path[..path.len().saturating_sub(1)] {
-                p.push(seg);
-            }
-            p.push(format!("{}.cirka", path.last()?));
-            if p.exists() {
+            let found = ExactCase::new().find(&m.package.src_dir(), &module_file(path));
+            if found.is_some() {
                 return Some(format!(
                     "package `{}` has this module outside its namespace: its modules must be named `{ns}` or `{ns}.…`",
                     m.package.name

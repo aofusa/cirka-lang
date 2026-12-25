@@ -101,7 +101,7 @@ fn achc_modules() {
         let src = std::fs::read_to_string(&main).unwrap();
         let mut sm = SourceMap::new();
         let id = sm.add(main.display().to_string(), src.clone());
-        let mut loader = achc_rename::FsLoader { roots: vec![mdir] };
+        let mut loader = achc_rename::FsLoader::new(vec![mdir]);
         let opts = achc_rename::Options::default();
         let r = achc_rename::rename_program(&mut sm, id, &src, false, &mut loader, &opts);
         let (path, text) = match r {
@@ -141,9 +141,10 @@ fn achc_typeck() {
             let src = c.source();
             let mut sm = SourceMap::new();
             let id = sm.add(c.path.display().to_string(), src.clone());
-            let mut loader = achc_rename::FsLoader {
-                roots: vec![dir.join("lib"), c.path.parent().unwrap().to_path_buf()],
-            };
+            let mut loader = achc_rename::FsLoader::new(vec![
+                dir.join("lib"),
+                c.path.parent().unwrap().to_path_buf(),
+            ]);
             let opts = achc_rename::Options::default();
             let chs = c.path.extension().is_some_and(|e| e == "chs");
             // `-- flags: --ownership=…` (default strict here).
@@ -202,9 +203,8 @@ fn achc_desugar() {
         let src = c.source();
         let mut sm = SourceMap::new();
         let id = sm.add(c.path.display().to_string(), src.clone());
-        let mut loader = achc_rename::FsLoader {
-            roots: vec![repo_root().join("tests/achc/typeck/lib")],
-        };
+        let mut loader =
+            achc_rename::FsLoader::new(vec![repo_root().join("tests/achc/typeck/lib")]);
         let opts = achc_rename::Options::default();
         let r = achc_rename::rename_program(&mut sm, id, &src, false, &mut loader, &opts)
             .and_then(|p| achc_typeck::typecheck(&p))

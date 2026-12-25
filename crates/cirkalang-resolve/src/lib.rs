@@ -11,6 +11,7 @@
 mod hints;
 pub mod rast;
 
+use cirka_diagnostics::exact_case::{ExactCase, FileSystem, RealFs};
 use cirka_diagnostics::{Diagnostic, FileId, Label, SourceMap, Span};
 use cirkalang_syntax::ast;
 use cirkalang_syntax::testing::CAPABILITIES;
@@ -56,31 +57,52 @@ pub const LIBRARY_SYNTAX: Syntax = Syntax::V2;
 
 /// Loads `A/B.cirka` from the first root that has it. The first
 /// `own_roots` roots hold the program's modules, in the syntax of the
-/// program; the others are libraries, in [`LIBRARY_SYNTAX`].
-pub struct FsLoader {
+/// program; the others are libraries, in [`LIBRARY_SYNTAX`]. The path
+/// matches the module name in exact case on every file system (BUG-0179):
+/// `linalg.cirka` is not module `Linalg`.
+pub struct FsLoader<F = RealFs> {
     pub roots: Vec<PathBuf>,
     pub own_roots: usize,
+    files: ExactCase<F>,
 }
 
-impl FsLoader {
-    /// The file of module `path` under `root`.
-    fn file(root: &Path, path: &[String]) -> PathBuf {
-        let mut p = root.to_path_buf();
-        for (i, seg) in path.iter().enumerate() {
-            if i + 1 == path.len() {
-                p.push(format!("{seg}.cirka"));
-            } else {
-                p.push(seg);
-            }
-        }
-        p
+impl FsLoader<RealFs> {
+    /// A loader of the real file system (one per compilation: it caches
+    /// the listings of the directories).
+    pub fn new(roots: Vec<PathBuf>, own_roots: usize) -> FsLoader<RealFs> {
+        FsLoader::with_fs(roots, own_roots, RealFs)
     }
 }
 
-impl Loader for FsLoader {
+impl<F: FileSystem> FsLoader<F> {
+    /// A loader whose lookups go through `fs` (the tests simulate a
+    /// case-insensitive file system).
+    pub fn with_fs(roots: Vec<PathBuf>, own_roots: usize, fs: F) -> FsLoader<F> {
+        FsLoader {
+            roots,
+            own_roots,
+            files: ExactCase::with_fs(fs),
+        }
+    }
+}
+
+/// The components of the file of module `path` below a root:
+/// `["A", "B"]` → `A/B.cirka`.
+pub fn module_file(path: &[String]) -> Vec<String> {
+    let mut rel = path.to_vec();
+    if let Some(last) = rel.last_mut() {
+        last.push_str(".cirka");
+    }
+    rel
+}
+
+impl<F: FileSystem> Loader for FsLoader<F> {
     fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<Source> {
+        let rel = module_file(path);
         for (i, r) in self.roots.iter().enumerate() {
-            let p = Self::file(r, path);
+            let Some(p) = self.files.find(r, &rel) else {
+                continue;
+            };
             if let Ok(text) = std::fs::read_to_string(&p) {
                 let file = sm.add(p.display().to_string(), text.clone());
                 return Some(Source {
@@ -244,10 +266,7 @@ pub fn resolve_file(
             .unwrap_or_default(),
     ];
     roots.extend(lib_roots.iter().cloned());
-    let mut loader = FsLoader {
-        roots,
-        own_roots: 1,
-    };
+    let mut loader = FsLoader::new(roots, 1);
     resolve_main(sm, main_file, &mut loader, opts)
 }
 

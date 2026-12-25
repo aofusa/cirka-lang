@@ -86,7 +86,10 @@ pub fn lib_dir() -> PathBuf {
         && let Some(bin) = exe.parent()
     {
         let cand = bin.join("../lib/cirka-base");
-        if cand.join("Prelude.hs").exists() {
+        if cirka_diagnostics::exact_case::ExactCase::new()
+            .find(&cand, &["Prelude.hs"])
+            .is_some()
+        {
             return cand;
         }
     }
@@ -119,9 +122,7 @@ pub fn compile(
     let fopts = frontend_options(opts).map_err(|d| vec![d])?;
     let chs = main_file.extension().is_some_and(|e| e == "chs");
     let id = sm.add(main_file.display().to_string(), src.clone());
-    let mut loader = achc_rename::FsLoader {
-        roots: roots.to_vec(),
-    };
+    let mut loader = achc_rename::FsLoader::new(roots.to_vec());
     let rn = timed(opts, "parse and rename", || {
         achc_rename::rename_program(
             sm,

@@ -201,3 +201,63 @@ f = (IntE 1, Neg 2, litVal (Lit 3), MkShowable Nothing)
     let e = rn("data T a where\n  C :: a -> Nope a\n", &[]).unwrap_err();
     assert!(e[0].starts_with("E0201"), "{e:?}");
 }
+
+/// A fresh directory with the files `files` (relative path, text).
+fn tree(files: &[(&str, &str)]) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "achc-rename-fs-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (f, text) in files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, text).unwrap();
+    }
+    dir
+}
+
+/// The file that `l` loads for module `name`.
+fn found<F: cirka_diagnostics::exact_case::FileSystem>(
+    l: &mut FsLoader<F>,
+    name: &str,
+) -> Option<std::path::PathBuf> {
+    let mut sm = SourceMap::new();
+    let (id, _, _) = l.load(&mut sm, name)?;
+    Some(std::path::PathBuf::from(&sm.file(id).name))
+}
+
+#[test]
+fn module_files_match_in_exact_case() {
+    // BUG-0179: on a case-insensitive file system (simulated), the
+    // program's `prelude.hs` and `data/list.hs` would be found for
+    // `Prelude` and `Data.List`; they are not those modules.
+    use cirka_diagnostics::exact_case::{FileSystem, FoldCaseFs};
+    let own = tree(&[
+        ("prelude.hs", "module Main where\nmain = main\n"),
+        ("data/list.hs", "module Main where\n"),
+    ]);
+    let lib = tree(&[
+        ("Prelude.hs", "module Prelude where\n"),
+        ("Data/List.hs", "module Data.List where\n"),
+    ]);
+    assert!(FoldCaseFs.is_file(&own.join("Prelude.hs")));
+    assert!(FoldCaseFs.is_file(&own.join("Data/List.hs")));
+    let mut l = FsLoader::with_fs(vec![own.clone(), lib.clone()], FoldCaseFs);
+    assert_eq!(found(&mut l, "Prelude"), Some(lib.join("Prelude.hs")));
+    assert_eq!(found(&mut l, "Data.List"), Some(lib.join("Data/List.hs")));
+    assert_eq!(found(&mut l, "Missing"), None);
+    // A local module in exact case still comes before the library.
+    let local = tree(&[("Prelude.hs", "module Prelude where\n")]);
+    let mut l = FsLoader::with_fs(vec![local.clone(), lib.clone()], FoldCaseFs);
+    assert_eq!(found(&mut l, "Prelude"), Some(local.join("Prelude.hs")));
+    let mut l = FsLoader::new(vec![own.clone(), lib.clone()]);
+    assert_eq!(found(&mut l, "Prelude"), Some(lib.join("Prelude.hs")));
+    for d in [own, lib, local] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+

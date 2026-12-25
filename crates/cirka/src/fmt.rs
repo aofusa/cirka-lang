@@ -632,10 +632,7 @@ pub(crate) fn module_roots(
 fn loader<'w>(w: Option<&'w Workspace>, roots: &[PathBuf], own: usize) -> Box<dyn Loader + 'w> {
     let inner: Box<dyn Loader + 'w> = match w {
         Some(w) => Box::new(w.loader(crate::lib_roots(), Syntax::Legacy)),
-        None => Box::new(FsLoader {
-            roots: roots.to_vec(),
-            own_roots: own,
-        }),
+        None => Box::new(FsLoader::new(roots.to_vec(), own)),
     };
     Box::new(Imports(inner))
 }

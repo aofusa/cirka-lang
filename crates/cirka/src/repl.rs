@@ -366,10 +366,7 @@ impl Language for Cirka {
         roots.extend(crate::lib_roots());
         let mut loader = ReplLoader {
             base,
-            fs: FsLoader {
-                roots,
-                own_roots: 1,
-            },
+            fs: FsLoader::new(roots, 1),
             own_syntax,
         };
         // The session's own module is in the v2 syntax.
