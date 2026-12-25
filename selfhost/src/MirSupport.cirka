@@ -233,7 +233,7 @@ private fn bytesSlice() -> Function {
 -- have the same bytes, 0 when they differ or a range is out of bounds.
 private fn bytesRangeEq() -> Function {
   MkFunction "cirka$bytes_range_eq" [("s", TPtr), ("i", TI64), ("t", TPtr), ("j", TI64), ("n", TI64)] TI64 [
-    blk "entry" (append (rangeTests) [lprim "bad" "or" [ov "o3", ov "c4"]]) (ifZero "bad" "ok" "no"),
+    blk "entry" (append rangeTests [lprim "bad" "or" [ov "o3", ov "c4"]]) (ifZero "bad" "ok" "no"),
     blk "no" Nil (TRet (OInt 0)),
     blk "ok" [lext "r" "cirka_bytes_eq" [ov "s", ov "i", ov "t", ov "j", ov "n"]] (retVar "r")
   ]
