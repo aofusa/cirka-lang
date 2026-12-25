@@ -3,37 +3,70 @@
 --
 -- - Every owned reference is consumed exactly once on every path (`ret`,
 --   an argument of a call, `apply`, `mkclosure` or `jump`, a field of
---   `alloc`, `drop`), also before `panic`.
+--   `alloc`, `drop`), also before `panic`; a `jump` does not give a block
+--   parameter a new value while the old one is still owned.
 -- - Nothing is used after it is consumed; a projection is usable while its
 --   source is alive.
 -- - A borrowed value (a `proj` result) is not consumed without a `dup`.
 -- - A variable is used only where it is defined on every path from the
---   entry.
+--   entry: in its own block after its definition, or in a block that its
+--   block dominates.
 --
--- The state of a block is the owned count of each variable defined there.
--- Blocks are checked in reverse post-order; the state at a join is the
--- intersection of the incoming ones (whose owned counts must agree), and
--- the blocks are checked again while a back edge narrows a state.
+-- Blocks are checked once, in reverse post-order. The state at the head of
+-- a block is the owned count of each variable that holds a reference
+-- there (counts of 0 are left out); every way into the block must bring
+-- the same state. Where a variable is defined comes from the dominator
+-- tree, so the states stay small and no block is checked twice.
 module MirCheck;
 
 import Map as M (Map);
 import Mir;
-import Perceus (KBorrowed, KOwned, KScalar, KStatic, Kind, MBorrow, MConsume, Mode, PEnv, armLabel, envOfModule, fieldless, instrUses, paramTable, rhsType, successors, termUses, varKinds, varTypes);
+import Perceus (KBorrowed, KOwned, KScalar, KStatic, Kind, MBorrow, MConsume, Mode, PEnv, envOfModule, instrUses, ownedResult, paramTable, perceus, successors, termUses, varKinds, varTypes);
 
 -- The first violation in `m`: the function and the message
 -- (``in `f`, block `b`: …``).
-fn checkModule(m : Module) -> Maybe (String, String) {
-  let env = envOfModule m;
-  match m {
-    MkModule _ _ fs => firstViolation env fs;
+fn checkModule(m : Module) -> Maybe (String, String) { checkAll True m }
+
+-- The first error in `m` as the input of Perceus (without `dup`/`drop`):
+-- the rules that do not count references (definitions on every path, the
+-- parameters of blocks), and no `dup` or `drop`.
+fn checkInput(m : Module) -> Maybe (String, String) { checkAll False m }
+
+-- Why Perceus with its checks fails: an error of the input, or a
+-- violation in Perceus's own output (an internal error); each with the
+-- function and the message.
+data CheckError {
+  InputError String String;
+  PerceusError String String;
+}
+
+-- `m` checked as the input of Perceus, then with `dup`/`drop` inserted and
+-- checked again.
+fn perceusChecked(m : Module) -> Result CheckError Module {
+  match checkInput m {
+    Just (f, msg) => Err (InputError f msg);
+    Nothing => {
+      let m2 = perceus m;
+      match checkModule m2 {
+        Just (f, msg) => Err (PerceusError f msg);
+        Nothing => Ok m2;
+      }
+    };
   }
 }
 
-private fn firstViolation(env : PEnv, fs : List Function) -> Maybe (String, String) {
+private fn checkAll(counting : Bool, m : Module) -> Maybe (String, String) {
+  let env = envOfModule m;
+  match m {
+    MkModule _ _ fs => firstViolation counting env fs;
+  }
+}
+
+private fn firstViolation(counting : Bool, env : PEnv, fs : List Function) -> Maybe (String, String) {
   match fs {
     Nil => Nothing;
-    f :: rest => match checkFunction env f {
-      Nothing => firstViolation env rest;
+    f :: rest => match checkFunction counting env f {
+      Nothing => firstViolation counting env rest;
       Just msg => Just (functionName f, msg);
     };
   }
@@ -45,25 +78,92 @@ private fn functionName(f : Function) -> String {
   }
 }
 
--- `MkCCx env kinds types blockParams`: what the checker knows of a function.
-data CCx { MkCCx PEnv (Map Kind) (Map Ty) (Map (List (String, Ty))); }
+-- `MkCCx counting env kinds types blockParams defBlocks intervals`: what
+-- the checker knows of a function: whether it counts references, the
+-- kinds and representations of the variables, the parameters of each
+-- block, the block that defines each variable, and the interval of each
+-- block in a walk of the dominator tree.
+data CCx { MkCCx Bool PEnv (Map Kind) (Map Ty) (Map (List (String, Ty))) (Map String) (Map (Int, Int)); }
 
+private fn counts(cx : CCx) -> Bool {
+  match cx {
+    MkCCx c _ _ _ _ _ _ => c;
+  }
+}
+
+-- The kind of `x`; without counting, nothing is counted.
 private fn kindOf(cx : CCx, x : String) -> Kind {
   match cx {
-    MkCCx _ ks _ _ => M.findOr KScalar x ks;
+    MkCCx c _ ks _ _ _ _ => if (c) { M.findOr KScalar x ks } else { KScalar };
+  }
+}
+
+private fn blockParams(cx : CCx, l : String) -> List (String, Ty) {
+  match cx {
+    MkCCx _ _ _ _ bps _ _ => M.findOr Nil l bps;
+  }
+}
+
+-- Whether the block `d` dominates the block `b`.
+private fn dominates(cx : CCx, d : String, b : String) -> Bool {
+  match cx {
+    MkCCx _ _ _ _ _ _ iv => match M.lookup d iv {
+      Nothing => False;
+      Just (p1, q1) => match M.lookup b iv {
+        Nothing => False;
+        Just (p2, q2) => p1 <= p2 && q2 <= q1;
+      };
+    };
+  }
+}
+
+-- `MkSt owned local label`: the owned counts, the variables defined so far
+-- in the block, and the block.
+data St { MkSt (Map Int) (Map Int) String; }
+
+private fn ownedOf(st : St) -> Map Int {
+  match st {
+    MkSt o _ _ => o;
+  }
+}
+
+private fn countOf(st : St, x : String) -> Int { M.findOr 0 x (ownedOf st) }
+
+private fn withCount(st : St, x : String, c : Int) -> St {
+  match st {
+    MkSt o loc l => MkSt (M.insert x c o) loc l;
+  }
+}
+
+-- Whether `x` is defined at this point: earlier in the block, or in a
+-- block that dominates it.
+private fn isDefined(cx : CCx, st : St, x : String) -> Bool {
+  match st {
+    MkSt _ loc l => if (M.member x loc) {
+      True
+    } else {
+      match cx {
+        MkCCx _ _ _ _ _ defs _ => match M.lookup x defs {
+          Nothing => False;
+          Just d => d /= l && dominates cx d l;
+        };
+      }
+    };
   }
 }
 
 -- The first violation in `f`, as ``in `f`, block `b`: …``.
-fn checkFunction(env : PEnv, f : Function) -> Maybe String {
+fn checkFunction(counting : Bool, env : PEnv, f : Function) -> Maybe String {
   match f {
     MkFunction n ps _ bs => match bs {
       Nil => Nothing;
       MkBlock l bps _ _ :: _ => match bps {
         Nil => {
-          let cx = MkCCx env (varKinds env f) (varTypes env f) (paramTable bs);
-          let order = reversePostOrder (M.fromList (map succEntry bs)) l;
-          match fixpoint cx (M.fromList (map blockEntry bs)) order (M.insert l (defineAll cx M.Leaf ps) M.Leaf) {
+          let succ = M.fromList (map succEntry bs);
+          let order = rpoWalk succ [Enter l] M.Leaf Nil;
+          let cx = MkCCx counting env (varKinds env f) (varTypes env f) (paramTable bs) (defBlocks l ps bs) (intervals l order succ);
+          let start = foldl (\acc, p => defineIn cx acc (fst p)) (MkSt M.Leaf M.Leaf l) ps;
+          match checkOrder cx (M.fromList (map blockEntry bs)) l ps order (M.insert l (ownedOf start) M.Leaf) {
             Nothing => Nothing;
             Just msg => Just ("in `" ++ n ++ "`, " ++ msg);
           }
@@ -86,56 +186,158 @@ private fn blockEntry(b : Block) -> (String, Block) {
   }
 }
 
--- ---- the order of the blocks ----
-
--- The blocks reachable from `entry`, in reverse post-order.
-private fn reversePostOrder(succ : Map (List String), entry : String) -> List String {
-  snd (visit succ entry (M.Leaf, Nil))
+-- The block that defines each variable (the first block for the
+-- function's parameters).
+private fn defBlocks(entry : String, ps : List (String, Ty), bs : List Block) -> Map String {
+  foldl blockDefs (foldl (\acc, p => M.insert (fst p) entry acc) M.Leaf ps) bs
 }
 
--- Visits `l` and what it reaches; a block is put first when all it
--- reaches is done.
-private fn visit(succ : Map (List String), l : String, acc : (Map Int, List String)) -> (Map Int, List String) {
-  match acc {
-    (seen, order) => if (M.member l seen || not (M.member l succ)) {
-      acc
+private fn blockDefs(m : Map String, b : Block) -> Map String {
+  match b {
+    MkBlock l ps ins _ => foldl (\acc, i => letDef l acc i) (foldl (\acc, p => M.insert (fst p) l acc) m ps) ins;
+  }
+}
+
+private fn letDef(l : String, m : Map String, i : Instr) -> Map String {
+  match i {
+    ILet "_" _ => m;
+    ILet x _ => M.insert x l m;
+    _ => m;
+  }
+}
+
+-- ---- the order of the blocks and the dominator tree ----
+
+-- A step of a walk of a tree or a graph: entering a block, or leaving it
+-- when all below it is done.
+data Visit {
+  Enter String;
+  Leave String;
+}
+
+-- The blocks reachable from the first, in reverse post-order of a
+-- depth-first walk (the successors in the order of the arms); a block is
+-- put first when it is left.
+private fn rpoWalk(succ : Map (List String), stack : List Visit, seen : Map Int, order : List String) -> List String {
+  match stack {
+    Nil => order;
+    Enter l :: rest => if (M.member l seen || not (M.member l succ)) {
+      rpoWalk succ rest seen order
     } else {
-      match foldl (\a, s => visit succ s a) (M.insert l 0 seen, order) (M.findOr Nil l succ) {
-        (seen2, order2) => (seen2, l :: order2);
+      rpoWalk succ (append (map (\s => Enter s) (M.findOr Nil l succ)) (Leave l :: rest)) (M.insert l 0 seen) order
+    };
+    Leave l :: rest => rpoWalk succ rest seen (l :: order);
+  }
+}
+
+-- The interval `(enter, leave)` of each reachable block in a walk of the
+-- dominator tree: `d` dominates `b` when the interval of `d` holds that
+-- of `b`. The immediate dominators come from the algorithm of Cooper,
+-- Harvey and Kennedy on the reverse post-order.
+private fn intervals(entry : String, order : List String, succ : Map (List String)) -> Map (Int, Int) {
+  let rank = numbered order 0 M.Leaf;
+  let preds = foldl (\acc, l => foldl (\m, s => M.insert s (l :: M.findOr Nil s m) m) acc (M.findOr Nil l succ)) M.Leaf order;
+  let idom = idomRounds rank preds (dropFirst order) (M.insert entry entry M.Leaf);
+  let children = foldl (\acc, b => if (b == entry) { acc } else { addChild (M.findOr entry b idom) b acc }) M.Leaf (reverse order);
+  walkTree children [Enter entry] 0 M.Leaf M.Leaf
+}
+
+private fn numbered(ls : List String, k : Int, m : Map Int) -> Map Int {
+  match ls {
+    Nil => m;
+    l :: rest => numbered rest (k + 1) (M.insert l k m);
+  }
+}
+
+private fn dropFirst(ls : List String) -> List String {
+  match ls {
+    Nil => Nil;
+    _ :: rest => rest;
+  }
+}
+
+private fn addChild(parent : String, b : String, m : Map (List String)) -> Map (List String) {
+  M.insert parent (b :: M.findOr Nil parent m) m
+}
+
+private fn idomRounds(rank : Map Int, preds : Map (List String), bs : List String, idom : Map String) -> Map String {
+  match idomPass rank preds bs idom False {
+    (idom2, changed) => if (changed) { idomRounds rank preds bs idom2 } else { idom2 };
+  }
+}
+
+private fn idomPass(rank : Map Int, preds : Map (List String), bs : List String, idom : Map String, changed : Bool) -> (Map String, Bool) {
+  match bs {
+    Nil => (idom, changed);
+    b :: rest => match newIdom rank idom (M.findOr Nil b preds) Nothing {
+      Nothing => idomPass rank preds rest idom changed;
+      Just d => if (M.member b idom && M.findOr "" b idom == d) {
+        idomPass rank preds rest idom changed
+      } else {
+        idomPass rank preds rest (M.insert b d idom) True
+      };
+    };
+  }
+}
+
+-- The meeting point of the predecessors that have a dominator so far.
+private fn newIdom(rank : Map Int, idom : Map String, ps : List String, cur : Maybe String) -> Maybe String {
+  match ps {
+    Nil => cur;
+    p :: rest => if (not (M.member p idom)) {
+      newIdom rank idom rest cur
+    } else {
+      match cur {
+        Nothing => newIdom rank idom rest (Just p);
+        Just c => newIdom rank idom rest (Just (meet rank idom p c 0));
       }
     };
   }
 }
 
--- ---- rounds ----
-
--- Checks the blocks of `order` with the states `states` (at the head of
--- each block reached so far), again while a state narrows.
-private fn fixpoint(cx : CCx, blocks : Map Block, order : List String, states : Map (Map Int)) -> Maybe String {
-  match checkRound cx blocks order states False {
-    Err msg => Just msg;
-    Ok (states2, narrowed) => if (narrowed) { fixpoint cx blocks order states2 } else { Nothing };
+-- The nearest common dominator of `a` and `b` (`steps` guards against a
+-- malformed tree).
+private fn meet(rank : Map Int, idom : Map String, a : String, b : String, steps : Int) -> String {
+  if (a == b || steps > 100000000) {
+    a
+  } else if (M.findOr 0 a rank > M.findOr 0 b rank) {
+    meet rank idom (M.findOr a a idom) b (steps + 1)
+  } else {
+    meet rank idom a (M.findOr b b idom) (steps + 1)
   }
 }
 
-private fn checkRound(
+private fn walkTree(children : Map (List String), stack : List Visit, n : Int, enter : Map Int, iv : Map (Int, Int)) -> Map (Int, Int) {
+  match stack {
+    Nil => iv;
+    Enter l :: rest => walkTree children (append (map (\c => Enter c) (M.findOr Nil l children)) (Leave l :: rest)) (n + 1) (M.insert l n enter) iv;
+    Leave l :: rest => walkTree children rest (n + 1) enter (M.insert l (M.findOr 0 l enter, n) iv);
+  }
+}
+
+-- ---- the blocks in order ----
+
+-- Checks the blocks of `order` (each reached first from a block before it),
+-- with the state at the head of each block reached so far.
+private fn checkOrder(
   cx : CCx,
   blocks : Map Block,
+  entry : String,
+  fps : List (String, Ty),
   order : List String,
-  states : Map (Map Int),
-  narrowed : Bool
-) -> Result String (Map (Map Int), Bool) {
+  states : Map (Map Int)
+) -> Maybe String {
   match order {
-    Nil => Ok (states, narrowed);
+    Nil => Nothing;
     l :: rest => match M.lookup l states {
-      Nothing => checkRound cx blocks rest states narrowed;
-      Just st => match M.lookup l blocks {
-        Nothing => checkRound cx blocks rest states narrowed;
-        Just b => match checkBlock cx b st {
-          Err msg => Err ("block `" ++ l ++ "`: " ++ msg);
-          Ok outs => match joinAll l outs states narrowed {
-            Err msg => Err ("block `" ++ l ++ "`: " ++ msg);
-            Ok (states2, narrowed2) => checkRound cx blocks rest states2 narrowed2;
+      Nothing => checkOrder cx blocks entry fps rest states;
+      Just owned => match M.lookup l blocks {
+        Nothing => checkOrder cx blocks entry fps rest states;
+        Just b => match checkBlock cx b (MkSt owned (headLocals cx entry fps l) l) {
+          Err msg => Just ("block `" ++ l ++ "`: " ++ msg);
+          Ok outs => match joinAll outs states {
+            Err msg => Just ("block `" ++ l ++ "`: " ++ msg);
+            Ok states2 => checkOrder cx blocks entry fps rest states2;
           };
         };
       };
@@ -143,37 +345,33 @@ private fn checkRound(
   }
 }
 
--- Puts each state that the block passes on into the state of its target.
-private fn joinAll(
-  from : String,
-  outs : List (String, Map Int),
-  states : Map (Map Int),
-  narrowed : Bool
-) -> Result String (Map (Map Int), Bool) {
+-- The variables defined at the head of the block `l`: its parameters, and
+-- the function's for the first block.
+private fn headLocals(cx : CCx, entry : String, fps : List (String, Ty), l : String) -> Map Int {
+  let ps = if (l == entry) { append fps (blockParams cx l) } else { blockParams cx l };
+  foldl (\acc, p => M.insert (fst p) 0 acc) M.Leaf ps
+}
+
+-- Puts each state that the block passes on into the state of its target:
+-- every way into a block brings the same owned counts.
+private fn joinAll(outs : List (String, Map Int), states : Map (Map Int)) -> Result String (Map (Map Int)) {
   match outs {
-    Nil => Ok (states, narrowed);
+    Nil => Ok states;
     (t, out) :: rest => match M.lookup t states {
-      Nothing => joinAll from rest (M.insert t out states) narrowed;
-      Just prev => match joinState t prev out {
-        Err msg => Err msg;
-        Ok (st, n) => joinAll from rest (M.insert t st states) (narrowed || n);
+      Nothing => joinAll rest (M.insert t out states);
+      Just prev => match differing prev out {
+        Nil => joinAll rest states;
+        diffs => Err ("ownership of " ++ nameList diffs ++ " differs between predecessors of block `" ++ t ++ "`");
       };
     };
   }
 }
 
--- The state at the head of `t` from the state it had and a new incoming
--- one: the owned counts must agree; a variable that the new one does not
--- define is no longer defined. The flag says whether the state narrowed.
-private fn joinState(t : String, prev : Map Int, out : Map Int) -> Result String (Map Int, Bool) {
-  let diffs = append (M.fold (\x, c, acc => if (c == M.findOr 0 x out) { acc } else { x :: acc }) Nil prev) (M.fold (\x, c, acc => if (c > 0 && not (M.member x prev)) { x :: acc } else { acc }) Nil out);
-  match diffs {
-    Nil => {
-      let kept = M.fold (\x, c, acc => if (M.member x out) { M.insert x c acc } else { acc }) M.Leaf prev;
-      Ok (kept, M.size kept /= M.size prev)
-    };
-    _ => Err ("ownership of " ++ nameList diffs ++ " differs between predecessors of block `" ++ t ++ "`");
-  }
+-- The variables whose counts differ between two states (without zeros).
+private fn differing(a : Map Int, b : Map Int) -> List String {
+  append
+    (M.fold (\x, c, acc => if (c == M.findOr 0 x b) { acc } else { x :: acc }) Nil a)
+    (M.fold (\x, _, acc => if (M.member x a) { acc } else { x :: acc }) Nil b)
 }
 
 private fn nameList(xs : List String) -> String {
@@ -184,10 +382,13 @@ private fn nameList(xs : List String) -> String {
   }
 }
 
+-- The counts above 0.
+private fn compact(owned : Map Int) -> Map Int { M.fold (\x, c, acc => if (c > 0) { M.insert x c acc } else { acc }) M.Leaf owned }
+
 -- ---- one block ----
 
 -- The states that the block passes to its targets.
-private fn checkBlock(cx : CCx, b : Block, st : Map Int) -> Result String (List (String, Map Int)) {
+private fn checkBlock(cx : CCx, b : Block, st : St) -> Result String (List (String, Map Int)) {
   match b {
     MkBlock _ _ ins t => match checkInstrs cx st ins {
       Err msg => Err msg;
@@ -196,7 +397,7 @@ private fn checkBlock(cx : CCx, b : Block, st : Map Int) -> Result String (List 
   }
 }
 
-private fn checkInstrs(cx : CCx, st : Map Int, ins : List Instr) -> Result String (Map Int) {
+private fn checkInstrs(cx : CCx, st : St, ins : List Instr) -> Result String St {
   match ins {
     Nil => Ok st;
     i :: rest => match checkInstr cx st i {
@@ -206,46 +407,38 @@ private fn checkInstrs(cx : CCx, st : Map Int, ins : List Instr) -> Result Strin
   }
 }
 
-private fn checkInstr(cx : CCx, st : Map Int, i : Instr) -> Result String (Map Int) {
+private fn checkInstr(cx : CCx, st : St, i : Instr) -> Result String St {
   match i {
     IDup x => dupVar cx st x;
     IDrop x => dropVar cx st x;
     ILet x rhs => match applyUses cx st (instrUses i) {
       Err msg => Err msg;
-      Ok st2 => if (x == "_") { discarded cx st2 rhs } else { Ok (defineVar cx st2 x) };
+      Ok st2 => if (x == "_") { discarded cx st2 rhs } else { Ok (defineIn cx st2 x) };
     };
   }
 }
 
--- `let _ = …` must not throw away an owned object.
-private fn discarded(cx : CCx, st : Map Int, rhs : Rhs) -> Result String (Map Int) {
-  if (ownedResult cx rhs) { Err "`let _` throws away an owned object (a leak)" } else { Ok st }
-}
-
-private fn ownedResult(cx : CCx, rhs : Rhs) -> Bool {
+-- `let _ = …` must not throw away an owned object (Perceus names such a
+-- result and drops it, so this is checked only where references count).
+private fn discarded(cx : CCx, st : St, rhs : Rhs) -> Result String St {
   match cx {
-    MkCCx env _ tys _ => if (isPtr (rhsType env tys rhs)) {
-      match rhs {
-        RProj _ _ _ _ => False;
-        RLit (OStr _) => False;
-        RAlloc ty c _ => not (fieldless env ty c);
-        _ => True;
-      }
+    MkCCx c env _ tys _ _ _ => if (c && ownedResult env tys rhs) {
+      Err "`let _` throws away an owned object (a leak)"
     } else {
-      False
+      Ok st
     };
   }
 }
 
-private fn checkTerm(cx : CCx, st : Map Int, t : Term) -> Result String (List (String, Map Int)) {
+private fn checkTerm(cx : CCx, st : St, t : Term) -> Result String (List (String, Map Int)) {
   match t {
     TJump l _ => match applyUses cx st (termUses t) {
       Err msg => Err msg;
-      Ok st2 => Ok [(l, defineAll cx st2 (blockParams cx l))];
+      Ok st2 => jumpOut cx st2 l;
     };
     TSwitch x arms => match borrowVar cx st x {
       Just msg => Err msg;
-      Nothing => switchOuts cx st arms;
+      Nothing => switchOuts cx (compact (ownedOf st)) arms;
     };
     TRet _ => ending cx st t "`ret`";
     TTailCall _ _ => ending cx st t "`tailcall`";
@@ -253,16 +446,34 @@ private fn checkTerm(cx : CCx, st : Map Int, t : Term) -> Result String (List (S
   }
 }
 
-private fn blockParams(cx : CCx, l : String) -> List (String, Ty) {
-  match cx {
-    MkCCx _ _ _ bps => M.findOr Nil l bps;
+-- A `jump` to `l` defines its parameters anew: none may still be owned.
+private fn jumpOut(cx : CCx, st : St, l : String) -> Result String (List (String, Map Int)) {
+  let ps = blockParams cx l;
+  match filter (\p => countOf st (fst p) > 0) ps {
+    Nil => Ok [(l, foldl (\acc, p => paramIn cx acc (fst p)) (compact (ownedOf st)) ps)];
+    p :: _ => Err ("the parameter `" ++ fst p ++ "` of block `" ++ l ++ "` is still owned when the `jump` gives it a new value (a leak)");
   }
 }
 
-private fn switchOuts(cx : CCx, st : Map Int, arms : List Arm) -> Result String (List (String, Map Int)) {
-  match filter (\a => not (isNil (blockParams cx (armLabel a)))) arms {
-    Nil => Ok (map (\a => (armLabel a, st)) arms);
-    a :: _ => Err ("the target `" ++ armLabel a ++ "` of a `switch` must not have parameters");
+private fn paramIn(cx : CCx, owned : Map Int, x : String) -> Map Int {
+  match kindOf cx x {
+    KOwned => M.insert x 1 owned;
+    _ => owned;
+  }
+}
+
+private fn switchOuts(cx : CCx, owned : Map Int, arms : List Arm) -> Result String (List (String, Map Int)) {
+  match filter (\a => not (isNil (blockParams cx (armTarget a)))) arms {
+    Nil => Ok (map (\a => (armTarget a, owned)) arms);
+    a :: _ => Err ("the target `" ++ armTarget a ++ "` of a `switch` must not have parameters");
+  }
+}
+
+private fn armTarget(a : Arm) -> String {
+  match a {
+    ArmCtor _ _ l => l;
+    ArmInt _ l => l;
+    ArmDefault l => l;
   }
 }
 
@@ -274,10 +485,10 @@ private fn isNil(ps : List (String, Ty)) -> Bool {
 }
 
 -- After `ret`, `tailcall` and `panic` nothing is owned any more.
-private fn ending(cx : CCx, st : Map Int, t : Term, what : String) -> Result String (List (String, Map Int)) {
+private fn ending(cx : CCx, st : St, t : Term, what : String) -> Result String (List (String, Map Int)) {
   match applyUses cx st (termUses t) {
     Err msg => Err msg;
-    Ok st2 => match M.fold (\x, c, acc => if (c > 0) { x :: acc } else { acc }) Nil st2 {
+    Ok st2 => match M.fold (\x, c, acc => if (c > 0) { x :: acc } else { acc }) Nil (ownedOf st2) {
       Nil => Ok Nil;
       xs => Err ("owned " ++ nameList xs ++ " not consumed before " ++ what ++ " (a missing `drop`, a leak)");
     };
@@ -288,7 +499,7 @@ private fn ending(cx : CCx, st : Map Int, t : Term, what : String) -> Result Str
 
 -- The uses of one instruction: the borrowing ones first, so that a value
 -- is alive where it is also passed on.
-private fn applyUses(cx : CCx, st : Map Int, us : List (String, Mode)) -> Result String (Map Int) {
+private fn applyUses(cx : CCx, st : St, us : List (String, Mode)) -> Result String St {
   useEach cx st (append (filter isBorrow us) (filter (\u => not (isBorrow u)) us))
 }
 
@@ -299,7 +510,7 @@ private fn isBorrow(u : (String, Mode)) -> Bool {
   }
 }
 
-private fn useEach(cx : CCx, st : Map Int, us : List (String, Mode)) -> Result String (Map Int) {
+private fn useEach(cx : CCx, st : St, us : List (String, Mode)) -> Result String St {
   match us {
     Nil => Ok st;
     (x, MBorrow) :: rest => match borrowVar cx st x {
@@ -316,8 +527,8 @@ private fn useEach(cx : CCx, st : Map Int, us : List (String, Mode)) -> Result S
 private fn undefinedVar(x : String) -> String { "use of undefined variable `" ++ x ++ "` (not defined on every path)" }
 
 -- A use that does not consume: the value must be alive.
-private fn borrowVar(cx : CCx, st : Map Int, x : String) -> Maybe String {
-  if (not (M.member x st)) {
+private fn borrowVar(cx : CCx, st : St, x : String) -> Maybe String {
+  if (not (isDefined cx st x)) {
     Just (undefinedVar x)
   } else if (alive cx st x 0) {
     Nothing
@@ -329,61 +540,72 @@ private fn borrowVar(cx : CCx, st : Map Int, x : String) -> Maybe String {
   }
 }
 
-private fn alive(cx : CCx, st : Map Int, x : String, depth : Int) -> Bool {
-  match M.lookup x st {
-    Nothing => False;
-    Just c => if (c > 0) {
-      True
-    } else {
-      match kindOf cx x {
-        KOwned => False;
-        KBorrowed p => if (depth < 1000) { alive cx st p (depth + 1) } else { False };
-        _ => True;
-      }
-    };
+private fn alive(cx : CCx, st : St, x : String, depth : Int) -> Bool {
+  if (countOf st x > 0) {
+    True
+  } else {
+    match kindOf cx x {
+      KOwned => False;
+      KBorrowed p => if (depth < 1000) { alive cx st p (depth + 1) } else { False };
+      _ => True;
+    }
   }
 }
 
-private fn consumeVar(cx : CCx, st : Map Int, x : String) -> Result String (Map Int) {
-  match M.lookup x st {
-    Nothing => Err (undefinedVar x);
-    Just c => match kindOf cx x {
+private fn consumeVar(cx : CCx, st : St, x : String) -> Result String St {
+  if (not (isDefined cx st x)) {
+    Err (undefinedVar x)
+  } else {
+    let c = countOf st x;
+    match kindOf cx x {
       KScalar => Ok st;
       KStatic => Ok st;
-      KBorrowed _ => if (c > 0) { Ok (M.insert x (c - 1) st) } else { Err ("borrowed variable `" ++ x ++ "` is consumed without `dup`") };
-      _ => if (c > 0) { Ok (M.insert x (c - 1) st) } else { Err ("variable `" ++ x ++ "` is consumed more than once") };
-    };
+      KBorrowed _ => if (c > 0) { Ok (withCount st x (c - 1)) } else { Err ("borrowed variable `" ++ x ++ "` is consumed without `dup`") };
+      _ => if (c > 0) { Ok (withCount st x (c - 1)) } else { Err ("variable `" ++ x ++ "` is consumed more than once") };
+    }
   }
 }
 
-private fn dupVar(cx : CCx, st : Map Int, x : String) -> Result String (Map Int) {
-  match borrowVar cx st x {
-    Just msg => Err msg;
-    Nothing => match kindOf cx x {
-      KScalar => Err ("`dup` of `" ++ x ++ "`, which is not an object");
-      KStatic => Ok st;
-      _ => Ok (M.insert x (M.findOr 0 x st + 1) st);
-    };
+-- Perceus inserts `dup` and `drop` itself, so its input has none.
+private fn notInInput(what : String) -> String { "`" ++ what ++ "` in the input of Perceus, which inserts `dup` and `drop` itself" }
+
+private fn dupVar(cx : CCx, st : St, x : String) -> Result String St {
+  if (not (counts cx)) {
+    Err (notInInput "dup")
+  } else {
+    match borrowVar cx st x {
+      Just msg => Err msg;
+      Nothing => match kindOf cx x {
+        KScalar => Err ("`dup` of `" ++ x ++ "`, which is not an object");
+        KStatic => Ok st;
+        _ => Ok (withCount st x (countOf st x + 1));
+      };
+    }
   }
 }
 
-private fn dropVar(cx : CCx, st : Map Int, x : String) -> Result String (Map Int) {
-  match kindOf cx x {
-    KScalar => if (M.member x st) { Err ("`drop` of `" ++ x ++ "`, which is not an object") } else { Err (undefinedVar x) };
-    _ => consumeVar cx st x;
+private fn dropVar(cx : CCx, st : St, x : String) -> Result String St {
+  if (not (counts cx)) {
+    Err (notInInput "drop")
+  } else {
+    match kindOf cx x {
+      KScalar => if (isDefined cx st x) { Err ("`drop` of `" ++ x ++ "`, which is not an object") } else { Err (undefinedVar x) };
+      _ => consumeVar cx st x;
+    }
   }
 }
 
 -- ---- definitions ----
 
-private fn defineVar(cx : CCx, st : Map Int, x : String) -> Map Int {
-  match kindOf cx x {
-    KOwned => M.insert x 1 st;
-    _ => M.insert x 0 st;
+-- `x` defined in the block; an owned one holds one reference.
+private fn defineIn(cx : CCx, st : St, x : String) -> St {
+  match st {
+    MkSt o loc l => match kindOf cx x {
+      KOwned => MkSt (M.insert x 1 o) (M.insert x 0 loc) l;
+      _ => MkSt o (M.insert x 0 loc) l;
+    };
   }
 }
-
-private fn defineAll(cx : CCx, st : Map Int, ps : List (String, Ty)) -> Map Int { foldl (\acc, p => defineVar cx acc (fst p)) st ps }
 
 tests {
   fn intType() -> TypeDef { MkTypeDef "Int" [MkCtor "I" 0 [MkField "v" TI64]] }
@@ -436,5 +658,61 @@ tests {
         MkBlock "out" Nil Nil (TRet (OVar "a"))
       ];
     assert (verdict f == "in `f`, block `zero`: ownership of `p` differs between predecessors of block `out`") "path"
+  }
+
+  test "a loop parameter that is still owned when the jump gives it a new value" {
+    let f = MkFunction
+      "main"
+      Nil
+      TI64
+      [
+        MkBlock "entry" Nil [ILet "a" (RAlloc "Int" "I" [OInt 3])] (TJump "head" [OVar "a"]),
+        MkBlock "head" [("p", TPtr)] [ILet "x" (RProj "p" "Int" "I" "v")] (TSwitch "x" [ArmInt 0 "out", ArmDefault "body"]),
+        MkBlock "body" Nil [ILet "q" (RAlloc "Int" "I" [OInt 0])] (TJump "head" [OVar "q"]),
+        MkBlock "out" Nil [IDrop "p"] (TRet (OInt 0))
+      ];
+    assert (verdict f == "in `main`, block `body`: the parameter `p` of block `head` is still owned when the `jump` gives it a new value (a leak)") "loop"
+  }
+
+  -- The message of the first error of `f` as the input of Perceus, or "ok".
+  fn inputVerdict(f : Function) -> String {
+    match checkInput (MkModule [intType, listType] Nil [f]) {
+      Nothing => "ok";
+      Just (_, msg) => msg;
+    }
+  }
+
+  test "the input of Perceus has no dup" {
+    assert (inputVerdict (one [IDup "a"] (TRet (OVar "a"))) == "in `f`, block `entry`: `dup` in the input of Perceus, which inserts `dup` and `drop` itself") "dup"
+  }
+
+  test "the input of Perceus is not checked for references" {
+    assert (inputVerdict (one [ILet "p" (RAlloc "List" "Cons" [OVar "a", OVar "a"])] (TRet (OVar "p"))) == "ok") "uncounted"
+  }
+
+  test "a use in a block that the definition does not dominate" {
+    let f = MkFunction
+      "f"
+      [("c", TI64)]
+      TI64
+      [
+        MkBlock "entry" Nil Nil (TSwitch "c" [ArmInt 0 "zero", ArmDefault "out"]),
+        MkBlock "zero" Nil [ILet "q" (RLit (OStr "q"))] (TJump "out" Nil),
+        MkBlock "out" Nil [ILet "_" (RPrim "bytes_len" [OVar "q"])] (TRet (OInt 0))
+      ];
+    assert (verdict f == "in `f`, block `out`: use of undefined variable `q` (not defined on every path)") "dominance"
+  }
+
+  test "a variable defined in a later block of the list" {
+    let f = MkFunction
+      "f"
+      Nil
+      TI64
+      [
+        MkBlock "entry" Nil [ILet "n" (RLit (OInt 41))] (TJump "mid" Nil),
+        MkBlock "use" Nil [ILet "z" (RLit (OVar "y")), ILet "_" (RExtern "cirka_write_i64" [OVar "z"])] (TRet (OInt 0)),
+        MkBlock "mid" Nil [ILet "y" (RPrim "add" [OVar "n", OInt 1])] (TJump "use" Nil)
+      ];
+    assert (verdict f == "ok") "order"
   }
 }
