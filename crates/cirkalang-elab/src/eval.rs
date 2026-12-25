@@ -1169,6 +1169,29 @@ impl<'a> Ev<'a> {
         (d, args)
     }
 
+    /// A key of the type `v` as it is written, its definitions not
+    /// unfolded: `v` read back at [`DATA_KEY_LVL`] (as [`Ev::data_key`]
+    /// reads), printed. The walks of the types of exports (E1277 in the
+    /// elaborator, the C header's `spell`) remember what they found for a
+    /// function pointer type by it (BUG-0199). Unlike a normal form, it
+    /// does not grow when aliases nest: with `f16` an alias of
+    /// `FunPtr (f15 -> f15 -> f15 -> f15 -> CInt)`, and so on down to `f0`,
+    /// the normal form of `f16` has about 4^16 nodes (what
+    /// [`Ev::data_key`] would build for `FunPtr f16`), while this key of
+    /// the argument of its `FunPtr` is the few nodes of
+    /// `f15 -> f15 -> f15 -> f15 -> CInt`.
+    ///
+    /// Equal keys mean equal types: the values read back to the same term,
+    /// the variables of distinct levels stay distinct, and the printing of
+    /// a term (its derived `Debug`) is one to one, but for the literals
+    /// that the evaluator does not tell apart (every `NaN` prints alike).
+    /// `Term`'s `==` would not do: it takes the literals `0.0` and `-0.0`
+    /// for one. Two spellings of one type (an alias and its body) get
+    /// different keys, which only shares less.
+    pub fn folded_key(&self, v: &Val) -> String {
+        format!("{:?}", self.quote(DATA_KEY_LVL, v))
+    }
+
     /// Reads back with the definitions unfolded that reduce to a value
     /// with a head (a constructor, a literal, a type or a function), and
     /// the others (stuck on a variable) kept folded: `plus (S k) m` becomes

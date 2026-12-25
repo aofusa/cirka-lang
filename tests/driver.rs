@@ -1523,6 +1523,9 @@ fn emit_header_errors_are_diagnostics() {
 /// (`header_typedef_clash.cirka`, `clash/`), and no header is written. The
 /// same function pointer type made twice is declared once, and `CLong`
 /// makes the header check the size of `long` (`header_typedefs.cirka`).
+/// Function pointer types nested 16 levels deep through aliases, with 4
+/// parameters each, build at once with one `typedef` per level
+/// (`header_alias_tower.cirka`, BUG-0199, ADR-290).
 #[test]
 fn emit_header_names_and_clashes() {
     cirka_testkit::init();
@@ -1630,6 +1633,18 @@ fn emit_header_names_and_clashes() {
     );
     assert!(header.contains("sizeof(long) == 8"), "{header}");
     assert!(header.contains("#ifndef CIRKA_EXPORT_API_H"), "{header}");
+    let (r, header) = build("alias-tower", &dir.join("header_alias_tower.cirka"));
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let header = header.expect("the header of header_alias_tower.cirka");
+    assert_eq!(header.matches("typedef ").count(), 16, "{header}");
+    assert!(
+        header.contains(
+            "typedef int (*e_arg0_fn)(e_arg0_arg0_fn, e_arg0_arg0_fn, e_arg0_arg0_fn, \
+             e_arg0_arg0_fn);"
+        ),
+        "{header}"
+    );
+    assert!(header.contains("int e(e_arg0_fn cb);"), "{header}");
 }
 
 /// An executable runs exported functions on its own threads only (FEAT-0313,

@@ -90,6 +90,19 @@ struct BadFunPtr {
     fields: Vec<(GName, String, Span)>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The calls of [`Elab::export_bad_fun_ptr`] on this thread: the tests
+    /// of its memo bound how many types it visits (BUG-0199).
+    static EXPORT_WALK_VISITS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The calls of [`Elab::export_bad_fun_ptr`] on this thread so far.
+#[cfg(test)]
+pub(crate) fn export_walk_visits() -> u64 {
+    EXPORT_WALK_VISITS.with(Cell::get)
+}
+
 /// The state of [`Elab::export_bad_fun_ptr`].
 #[derive(Default)]
 struct ExportWalk {
@@ -99,6 +112,24 @@ struct ExportWalk {
     /// wraps one value, instantiated and compared after evaluation
     /// (`Some`), or a pointer (`None`).
     stack: Vec<Option<DataKey>>,
+    /// The lowest index of `stack` that a skipped cycle went back to,
+    /// since the walk of the innermost function pointer type being checked
+    /// began (`None`: no skip). Its walk depends on the frames from outside
+    /// it when this is below the length of `stack` at its start.
+    anchor: Option<usize>,
+    /// The function pointer types that passed (BUG-0199): `f` of
+    /// `FunPtr f` by [`Ev::folded_key`], and the deepest depth at which it
+    /// passed with no help from the frames outside its walk (see
+    /// [`Elab::export_bad_fun_ptr`] for why a type met again at that depth
+    /// or a shallower one passes again).
+    passed: HashMap<String, u32>,
+    /// The function pointer types that passed with help from frames
+    /// outside their walk (a skipped cycle went back to one): by
+    /// [`Ev::folded_key`] and `stack` (printed) as it was at the start of
+    /// the walk, the deepest depth at which it passed there and the lowest
+    /// index of `stack` that its skips went back to. Reused only at exactly
+    /// that stack.
+    passed_at: HashMap<(String, String), (u32, usize)>,
 }
 
 /// The C type of a value (spec-v0.0.6.md §1.3).
@@ -6734,6 +6765,66 @@ impl<'r> Elab<'r> {
     /// spends none, as the C header counts them (`cirkalang-lower`'s
     /// `spell`, which starts again at each struct). So the header can spell
     /// every type this accepts.
+    ///
+    /// A function pointer type that passed is remembered (BUG-0199), by
+    /// the key of its function type as written ([`Ev::folded_key`], so
+    /// nested aliases do not make the key grow), with the deepest depth at
+    /// which it passed. Met again at that depth or a shallower one, it
+    /// passes at once; deeper, it is walked again. A pass whose skipped
+    /// cycles all went back to frames that its own walk pushed is
+    /// remembered for any place (`walk.passed`). One that a skip back to a
+    /// frame from outside helped (`walk.anchor` below the length of
+    /// `walk.stack` at its start) is remembered with that whole stack, and
+    /// reused only at exactly the same stack (`walk.passed_at`); the
+    /// lowest frame it went back to is passed on to the walks around it,
+    /// as the walk it stands for would have. The plain entry is looked up
+    /// first.
+    ///
+    /// So each function pointer type is walked once per depth and per
+    /// stack of frames at which a skip back outside helped it. With the
+    /// type aliases of an extern block (`type F1 = FunPtr (F0 -> F0 -> F0
+    /// -> F0 -> CInt);`, and so on up to `F16`), the walk visited about
+    /// 4^16 types and now visits about 16 * 5: each level once, its 3
+    /// parameters after the first remembered. Also when every innermost
+    /// type skips back to one wrapping type outside (`data W { MkW (Ptr
+    /// F12); }` with `type F0 = FunPtr (W -> CInt);`): there the stack is
+    /// the same at every place, and each type is walked once (about 4^12
+    /// visits before, about 12 * 5 now). What stays:
+    /// - The walks multiply with the number of distinct stacks at which a
+    ///   type that skips back outside is met, as the whole stack is the key
+    ///   (BUG-0211: distinct wrapping types on each level make every stack
+    ///   distinct). Each frame spends one of the [`EXPORT_TYPE_DEPTH`]
+    ///   levels, which bounds the stacks, but not small.
+    /// - The keys of the frames normalize the arguments of wrapping types
+    ///   (`Ev::data_key`), whose size grows exponentially with the nesting
+    ///   of aliases in them (BUG-0210).
+    ///
+    /// A remembered pass is what this walk would answer there, for the walk
+    /// only ever turns into a pass where it went through the type before:
+    /// - Equal keys are equal types (see [`Ev::folded_key`]); equal printed
+    ///   stacks are equal frames, in the same order, so every skip compares
+    ///   the same frames.
+    /// - Shallower, every level of the walk is shallower, and the depth
+    ///   limit is the only thing the depth decides.
+    /// - The structs and unions already checked (`walk.records`) only grow
+    ///   in one walk, and a record in it is a pass. With more of them, the
+    ///   walk goes through less of the type, and what it does go through
+    ///   passed before.
+    /// - A plain entry: every skip of its walk went back to frames that it
+    ///   pushed itself, which it pushes again in the same order at any
+    ///   place, and the frames outside can only add skips (more passes),
+    ///   never take one away. Its walk did not pass on a frame from outside
+    ///   (the anchor stayed at or above its start), so the walks around it
+    ///   lose nothing when it passes at once.
+    /// - An entry with a stack: the same type at the same stack replays the
+    ///   same walk, with the same frames outside it, the same skips, more
+    ///   records and as much depth left or more. The anchor it passes on is
+    ///   the one its walk reported (an index of this same stack), so a walk
+    ///   around it that depends on a frame outside itself through it is not
+    ///   remembered as a plain entry either.
+    /// - A failure ends the whole walk, so it is never met again.
+    /// - Nothing is remembered once the evaluation ran out of fuel (its
+    ///   values are no longer the types).
     fn export_bad_fun_ptr(
         &self,
         ty: &Val,
@@ -6741,6 +6832,8 @@ impl<'r> Elab<'r> {
         walk: &mut ExportWalk,
         depth: u32,
     ) -> Option<BadFunPtr> {
+        #[cfg(test)]
+        EXPORT_WALK_VISITS.with(|c| c.set(c.get() + 1));
         let found = |too_deep: bool| BadFunPtr {
             ty: ty.clone(),
             lvl,
@@ -6768,7 +6861,12 @@ impl<'r> Elab<'r> {
             // itself (`struct Node { next : Ptr Node; }`), by its tag
             // without going into it, so this ends.
             walk.records.push(d);
+            // The indices of the record's own stack are not those of the
+            // stack outside, and its skips go back to frames inside the
+            // record, so inside any walk around it: they are not reported
+            // out (`walk.anchor`).
             let outer = std::mem::take(&mut walk.stack);
+            let outer_anchor = walk.anchor.take();
             let mut found = None;
             for (name, fspan, t) in self.c_record_named_fields(d) {
                 if let Some(mut bad) = self.export_bad_fun_ptr(&t, 0, walk, 0) {
@@ -6778,20 +6876,52 @@ impl<'r> Elab<'r> {
                 }
             }
             walk.stack = outer;
+            walk.anchor = outer_anchor;
             return found;
         }
         match self.prog.name(d) {
             "Foreign.FunPtr" if args.len() == 1 => {
                 let f = &args[0].0;
+                let key = self.ev().folded_key(f);
+                if walk.passed.get(&key).is_some_and(|&d| d >= depth) {
+                    return None;
+                }
+                let at = (key, format!("{:?}", walk.stack));
+                if let Some(&(deepest, a)) = walk.passed_at.get(&at)
+                    && deepest >= depth
+                {
+                    walk.anchor = Some(walk.anchor.map_or(a, |b| b.min(a)));
+                    return None;
+                }
                 if !self.c_fun_type(f) {
                     return Some(found(false));
                 }
                 let shape = self.extern_shape(f);
-                shape
+                let start = walk.stack.len();
+                let outer_anchor = walk.anchor.take();
+                let bad = shape
                     .params
                     .iter()
                     .find_map(|(a, l)| self.export_bad_fun_ptr(a, *l, walk, depth + 1))
-                    .or_else(|| self.export_bad_fun_ptr(&shape.result, shape.lvl, walk, depth + 1))
+                    .or_else(|| self.export_bad_fun_ptr(&shape.result, shape.lvl, walk, depth + 1));
+                let anchor = walk.anchor;
+                walk.anchor = match (outer_anchor, anchor) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                if bad.is_none() && !self.out_of_fuel.get() {
+                    match anchor {
+                        Some(a) if a < start => {
+                            let e = walk.passed_at.entry(at).or_insert((depth, a));
+                            *e = (e.0.max(depth), e.1.min(a));
+                        }
+                        _ => {
+                            let deepest = walk.passed.entry(at.0).or_insert(depth);
+                            *deepest = (*deepest).max(depth);
+                        }
+                    }
+                }
+                bad
             }
             "Foreign.Ptr" | "Foreign.OwnedPtr" if args.len() == 1 => {
                 walk.stack.push(None);
@@ -6821,13 +6951,27 @@ impl<'r> Elab<'r> {
                 // recursion (`data T a { MkT (Ptr (T (List a))); }`) never
                 // meets the same instance again; it reaches
                 // `EXPORT_TYPE_DEPTH` and is E1277, failing closed.
+                //
+                // The skip goes back to the deepest frame of the same key
+                // with a pointer after it (`anchor`): there is one exactly
+                // when the first frame of the key has a pointer after it.
+                // The deepest one tells the memo of function pointer types
+                // the least of the stack this skip depends on.
                 let key = self.ev().data_key(d, &args);
-                let cycle = walk
-                    .stack
-                    .iter()
-                    .position(|s| s.as_ref() == Some(&key))
-                    .is_some_and(|i| walk.stack[i..].contains(&None));
-                if cycle {
+                let mut pointer = false;
+                let mut anchor = None;
+                for (i, s) in walk.stack.iter().enumerate().rev() {
+                    match s {
+                        None => pointer = true,
+                        Some(k) if pointer && *k == key => {
+                            anchor = Some(i);
+                            break;
+                        }
+                        Some(_) => {}
+                    }
+                }
+                if let Some(i) = anchor {
+                    walk.anchor = Some(walk.anchor.map_or(i, |a| a.min(i)));
                     return None;
                 }
                 walk.stack.push(Some(key));
