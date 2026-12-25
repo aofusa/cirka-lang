@@ -886,7 +886,7 @@ impl SpecWalk<'_, '_> {
 /// saturated calls. A function used other than by a saturated call (passed
 /// as a value, partially applied) gets none.
 pub(crate) fn evaluated_params(p: &Program) -> HashMap<String, Vec<bool>> {
-    params_at_calls(p, false)
+    params_at_calls(p, false, &mut 0)
 }
 
 /// For every top-level function, the parameters that every call passes
@@ -894,10 +894,17 @@ pub(crate) fn evaluated_params(p: &Program) -> HashMap<String, Vec<bool>> {
 /// lambda or a constructor (not of a newtype), never an expression to
 /// evaluate first. Code generation then skips forcing them.
 pub fn whnf_params(p: &Program) -> HashMap<String, Vec<bool>> {
-    params_at_calls(p, true)
+    whnf_params_counted(p, &mut 0)
 }
 
-fn params_at_calls(p: &Program, values: bool) -> HashMap<String, Vec<bool>> {
+/// [`whnf_params`], adding to `work` the nodes its walks visited and the
+/// sets of evaluated variables they built (BUG-0129: Core to MIR counts
+/// its work in tests).
+pub fn whnf_params_counted(p: &Program, work: &mut u64) -> HashMap<String, Vec<bool>> {
+    params_at_calls(p, true, work)
+}
+
+fn params_at_calls(p: &Program, values: bool, work: &mut u64) -> HashMap<String, Vec<bool>> {
     let spec = Spec::new(p);
     let none = HashSet::new();
     let mut arity: HashMap<&str, usize> = HashMap::new();
@@ -941,9 +948,11 @@ fn params_at_calls(p: &Program, values: bool) -> HashMap<String, Vec<bool>> {
                 ev: &mut ev,
                 changed: false,
                 values,
+                work: 0,
             };
             w.expr(if xs.is_empty() { &b.expr } else { body }, &env);
             changed |= w.changed;
+            *work += w.work;
         }
         if !changed {
             return ev;
@@ -1145,6 +1154,8 @@ struct CallWalk<'a> {
     changed: bool,
     /// Only values count (not speculatable expressions).
     values: bool,
+    /// Nodes visited and entries of `env` copied or added (BUG-0129).
+    work: u64,
 }
 
 impl CallWalk<'_> {
@@ -1164,6 +1175,7 @@ impl CallWalk<'_> {
     }
 
     fn expr(&mut self, e: &Expr, env: &HashSet<u32>) {
+        self.work += 1;
         match e {
             Expr::Global(g) => self.clear(g, 0),
             Expr::App(..) => {
@@ -1201,6 +1213,7 @@ impl CallWalk<'_> {
             Expr::TyApp(f, _) | Expr::Cast(f, _) | Expr::TyLam(_, _, f) => self.expr(f, env),
             // A value of an unboxed type cannot be a thunk.
             Expr::Lam(x, b) if x.ty.is_unboxed() => {
+                self.work += env.len() as u64;
                 let mut env = env.clone();
                 env.insert(x.id.id);
                 self.expr(b, &env);
@@ -1219,6 +1232,7 @@ impl CallWalk<'_> {
                     if (self.is_value(rhs, env) && !matches!(&**rhs, Expr::Lam(..)))
                         || b.ty.is_unboxed()
                     {
+                        self.work += env.len() as u64;
                         let mut env = env.clone();
                         env.insert(b.id.id);
                         self.expr(body, &env);
@@ -1235,18 +1249,21 @@ impl CallWalk<'_> {
             },
             Expr::LetStrict(b, rhs, body) => {
                 self.expr(rhs, env);
+                self.work += env.len() as u64;
                 let mut env = env.clone();
                 env.insert(b.id.id);
                 self.expr(body, &env);
             }
             Expr::Case(scrut, b, _, alts) => {
                 self.expr(scrut, env);
+                self.work += env.len() as u64;
                 let mut env = env.clone();
                 env.insert(b.id.id);
                 for a in alts {
                     // The field of a newtype is the evaluated scrutinee, a
                     // strict field was evaluated before construction, and
                     // a value of an unboxed type cannot be a thunk.
+                    self.work += env.len() as u64;
                     let mut env = env.clone();
                     if let AltCon::Con(c, fs) = &a.con {
                         let values = self.spec.evaluated_binders(c, fs);
