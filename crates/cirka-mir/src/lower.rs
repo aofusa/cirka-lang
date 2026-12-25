@@ -71,7 +71,76 @@ impl Bound {
     }
 }
 
-type Env = HashMap<u32, Bound>;
+/// The variables in scope. An alternative of a `case` (also the handler
+/// of a `catch` and the branches of a `join_case`) sees what was bound
+/// before it, but its own bindings, and the variables it forces (`whnf`),
+/// must reach neither the next alternative nor the code after the join.
+/// A copy of the map per alternative made a chain of `n` nested `case`s
+/// cost about `n²` (BUG-0193). Instead, [`Env::scope`] opens an undo log
+/// of every insert and rewrite, and [`Env::restore`] replays it backwards:
+/// each entry is restored once, by the innermost scope around it.
+#[derive(Clone, Debug, Default)]
+struct Env {
+    map: HashMap<u32, Bound>,
+    /// Per insert or rewrite inside a scope: the key and its old value.
+    log: Vec<(u32, Option<Bound>)>,
+    /// Scopes open: outside every scope nothing is logged.
+    depth: usize,
+}
+
+impl Env {
+    fn new() -> Env {
+        Env::default()
+    }
+
+    fn get(&self, k: &u32) -> Option<&Bound> {
+        self.map.get(k)
+    }
+
+    /// Sets the entry of `k` (`None` removes it) and returns the old one.
+    fn put(&mut self, k: u32, b: Option<Bound>) -> Option<Bound> {
+        match b {
+            Some(b) => self.map.insert(k, b),
+            None => self.map.remove(&k),
+        }
+    }
+
+    fn insert(&mut self, k: u32, b: Bound) {
+        let old = self.put(k, Some(b));
+        if self.depth > 0 {
+            self.log.push((k, old));
+        }
+    }
+
+    /// Rewrites the entry of `k` in place, if there is one.
+    fn update(&mut self, k: u32, f: impl FnOnce(&mut Bound)) {
+        let Some(b) = self.map.get_mut(&k) else {
+            return;
+        };
+        if self.depth > 0 {
+            self.log.push((k, Some(b.clone())));
+        }
+        f(b);
+    }
+
+    /// Opens a scope; [`Env::restore`] with the mark returned closes it.
+    fn scope(&mut self) -> usize {
+        self.depth += 1;
+        self.log.len()
+    }
+
+    /// Closes the scope opened at `mark`: undoes, last first, every
+    /// insert and rewrite made since. Returns the number of entries undone.
+    fn restore(&mut self, mark: usize) -> usize {
+        let undo = self.log.split_off(mark);
+        let n = undo.len();
+        for (k, old) in undo.into_iter().rev() {
+            self.put(k, old);
+        }
+        self.depth -= 1;
+        n
+    }
+}
 
 #[derive(Clone, Debug)]
 enum Top {
@@ -149,6 +218,10 @@ struct Fb {
     f: Function,
     cur: usize,
     nlabels: u32,
+    /// Per block, the edges into it from the terminators set so far
+    /// (`term`): whether a join block is reached, without walking every
+    /// block of the function as `Function::predecessors` does (BUG-0193).
+    preds: Vec<u32>,
 }
 
 impl Fb {
@@ -164,6 +237,7 @@ impl Fb {
             f,
             cur: 0,
             nlabels: 0,
+            preds: vec![0],
         }
     }
 
@@ -175,7 +249,13 @@ impl Fb {
             instrs: vec![],
             term: Terminator::Unreachable,
         });
+        self.preds.push(0);
         BlockId(self.f.blocks.len() as u32 - 1)
+    }
+
+    /// Whether a terminator set so far jumps or switches to `b`.
+    fn reached(&self, b: BlockId) -> bool {
+        self.preds.get(b.0 as usize).is_some_and(|&n| n > 0)
     }
 
     fn switch_to(&mut self, b: BlockId) {
@@ -193,6 +273,17 @@ impl Fb {
     }
 
     fn term(&mut self, t: Terminator) {
+        // A terminator replaced takes its edges with it.
+        for s in self.f.blocks[self.cur].term.successors() {
+            if let Some(n) = self.preds.get_mut(s.0 as usize) {
+                *n -= 1;
+            }
+        }
+        for s in t.successors() {
+            if let Some(n) = self.preds.get_mut(s.0 as usize) {
+                *n += 1;
+            }
+        }
         self.f.blocks[self.cur].term = t;
     }
 }
@@ -852,9 +943,9 @@ impl<'p> Lowerer<'p> {
     #[allow(clippy::type_complexity)]
     fn lifted_env(&self, env: &Env, fvs: &[Id]) -> (Env, Vec<(Id, Type, bool)>, Vec<Operand>) {
         let mut new_env = Env::new();
-        self.count(env.len() + fvs.len());
+        self.count(env.map.len() + fvs.len());
         // Known functions stay known (their own free variables are among `fvs`).
-        for (k, b) in env {
+        for (k, b) in &env.map {
             if let Bound::Known { .. } = b {
                 new_env.insert(*k, b.clone());
             }
@@ -1154,10 +1245,12 @@ impl<'p> Lowerer<'p> {
                     } else {
                         let v = self.force(fb, op);
                         // Later uses see the evaluated value.
-                        if let Some(Bound::Val { op, whnf, .. }) = env.get_mut(&i.id) {
-                            *op = v.clone();
-                            *whnf = true;
-                        }
+                        env.update(i.id, |b| {
+                            if let Bound::Val { op, whnf, .. } = b {
+                                *op = v.clone();
+                                *whnf = true;
+                            }
+                        });
                         Some(v)
                     }
                 }
@@ -1349,10 +1442,13 @@ impl<'p> Lowerer<'p> {
         let x = unboxed(self, fb, v);
         fb.term(Terminator::Jump(join, vec![x]));
         fb.switch_to(raised);
-        self.count(env.len());
-        let mut env2 = env.clone();
+        // The handler's bindings stay in it (BUG-0193: undone, not copied).
+        let mark = env.scope();
+        let hv = self.lazy(fb, env, h);
+        let undone = env.restore(mark);
+        self.count(undone);
         // (A handler that diverges while being built has ended its block.)
-        if let Some(hv) = self.lazy(fb, &mut env2, h) {
+        if let Some(hv) = hv {
             let hv = self.as_var(fb, hv);
             let tok1 = self.box_val(fb, w0, wr);
             let y = fb.let_(
@@ -1566,13 +1662,17 @@ impl<'p> Lowerer<'p> {
         // Known entries must only capture what is passed.
         let cap_ids: Vec<Id> = caps.iter().map(|(i, _, _)| i.clone()).collect();
         for (b, _) in bs {
-            if let Some(Bound::Known { fvs, .. }) = env.get_mut(&b.id.id) {
-                *fvs = cap_ids.clone();
-            }
+            env.update(b.id.id, |bd| {
+                if let Bound::Known { fvs, .. } = bd {
+                    *fvs = cap_ids.clone();
+                }
+            });
         }
         let mut new_env = new_env;
         for (b, _) in bs {
-            new_env.insert(b.id.id, env[&b.id.id].clone());
+            if let Some(bd) = env.get(&b.id.id) {
+                new_env.insert(b.id.id, bd.clone());
+            }
         }
         for ((b, rhs), name) in bs.iter().zip(names) {
             let (params, body) = lam_chain(rhs);
@@ -2087,11 +2187,13 @@ impl<'p> Lowerer<'p> {
             .params
             .extend(params.iter().copied());
         self.joins.insert(j.0, vec![true; bs.len()]);
-        self.count(env.len());
-        let mut inner = env.clone();
-        self.join_into(fb, &mut inner, scrut, j);
+        // The branches' bindings stay in them (BUG-0193: undone, not copied).
+        let mark = env.scope();
+        self.join_into(fb, env, scrut, j);
+        let undone = env.restore(mark);
+        self.count(undone);
         let evaluated = self.joins.remove(&j.0).unwrap_or_default();
-        if fb.f.predecessors()[j.0 as usize].is_empty() {
+        if !fb.reached(j) {
             return false;
         }
         fb.switch_to(j);
@@ -2358,18 +2460,22 @@ impl<'p> Lowerer<'p> {
             });
             for (blk, a, fields, case) in blocks {
                 fb.switch_to(blk);
-                self.count(env.len());
-                let mut env2 = env.clone();
                 let cr = match case {
                     Some(ir::Case::Ctor(cr)) => Some(cr),
                     _ => None,
                 };
-                emit_alt(self, fb, &mut env2, a, &fields, cr);
+                // What the alternative binds or forces stays in it
+                // (BUG-0193: undone, not copied). `emit_alt` has no
+                // early exit: the scope always closes here.
+                let mark = env.scope();
+                emit_alt(self, fb, env, a, &fields, cr);
+                let undone = env.restore(mark);
+                self.count(undone);
             }
         }
         match join {
             Some((j, p)) => {
-                if fb.f.predecessors()[j.0 as usize].is_empty() {
+                if !fb.reached(j) {
                     // Every alternative diverges.
                     return None;
                 }
