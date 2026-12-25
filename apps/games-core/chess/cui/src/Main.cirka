@@ -1,0 +1,249 @@
+module Main;
+
+-- A text game of chess (FEAT-0322): the player types moves in coordinate
+-- notation (`e2e4`, `e7e8q`) on standard input and the computer answers.
+-- The rules and the search are the `Chess` library; this file only reads
+-- lines and prints text. `step` is pure: a line goes in, the new game and
+-- the text to print come out.
+import Chess.Board;
+import Chess.Rules;
+import Chess.Search;
+import Std.IO as IO;
+
+-- The position, the positions before the player's moves (the latest
+-- first, for `undo`) and the search depth of the computer.
+data Game { MkGame Position (List Position) Int; }
+
+-- The new game, the text to print and whether to go on reading.
+data Reply { MkReply Game String Bool; }
+
+fn posOf(g : Game) -> Position {
+  match g {
+    MkGame p _ _ => p;
+  }
+}
+
+fn historyOf(g : Game) -> List Position {
+  match g {
+    MkGame _ h _ => h;
+  }
+}
+
+fn depthOf(g : Game) -> Int {
+  match g {
+    MkGame _ _ d => d;
+  }
+}
+
+fn defaultDepth() -> Int { 2 }
+
+fn newGame(depth : Int) -> Game { MkGame startPosition Nil depth }
+
+fn sideName(side : Int) -> String { if (side == 0) { "White" } else { "Black" } }
+
+fn statusText(pos : Position) -> String {
+  match gameStatus pos {
+    0 => (if (inCheck pos) { "Check. " } else { "" }) ++ sideName (sideOf pos) ++ " to move.\n";
+    1 => "Checkmate. " ++ sideName (1 - sideOf pos) ++ " wins.\n";
+    2 => "Stalemate. The game is drawn.\n";
+    _ => "Draw by the fifty-move rule.\n";
+  }
+}
+
+-- The board and who is to move (or how the game ended).
+fn report(pos : Position) -> String { renderBoard (boardOf pos) ++ statusText pos }
+
+fn helpText() -> String {
+  "Commands:\n"
+    ++ "  e2e4, e7e8q  play a move (coordinate notation); the computer answers\n"
+    ++ "  moves        list the legal moves\n"
+    ++ "  board        show the board\n"
+    ++ "  fen          show the position as a FEN\n"
+    ++ "  setup FEN    set up a position\n"
+    ++ "  go           let the computer move now\n"
+    ++ "  undo         take back the last move\n"
+    ++ "  depth N      set the search depth of the computer, 1 to 4\n"
+    ++ "  perft N      count the positions N plies ahead, 0 to 4\n"
+    ++ "  new          start a new game\n"
+    ++ "  quit         leave\n"
+}
+
+fn namesOf(ms : List Int) -> String {
+  match ms {
+    Nil => "";
+    m :: Nil => moveString m;
+    m :: rest => moveString m ++ " " ++ namesOf rest;
+  }
+}
+
+fn movesText(pos : Position) -> String {
+  let ms = legalMoves pos;
+  match ms {
+    Nil => "No legal moves.\n";
+    _ => "Legal moves (" ++ showInt (length ms) ++ "): " ++ namesOf ms ++ "\n";
+  }
+}
+
+fn isWord(w : List Int, text : String) -> Bool { sameCodes w (bytesOf text) }
+
+fn isBlank(c : Int) -> Bool { c == 32 || c == 9 || c == 13 }
+
+fn dropBlanks(cs : List Int) -> List Int {
+  match cs {
+    Nil => Nil;
+    c :: rest => if (isBlank c) { dropBlanks rest } else { cs };
+  }
+}
+
+fn dropWord(cs : List Int) -> List Int {
+  match cs {
+    Nil => Nil;
+    c :: rest => if (isBlank c) { cs } else { dropWord rest };
+  }
+}
+
+fn gameOver(g : Game) -> Reply {
+  MkReply g "The game is over. Use undo, new or setup.\n" True
+}
+
+-- The player's move; if the game goes on, the computer answers.
+fn humanMove(g : Game, w : List Int) -> Reply {
+  let pos = posOf g;
+  let m = parseMove w;
+  if (m < 0) {
+    MkReply g ("Not a move: " ++ stringOfCodes w ++ ". Moves look like e2e4 or e7e8q; type help.\n") True
+  } else if (gameStatus pos /= 0) {
+    gameOver g
+  } else if (isLegal pos m) {
+    let after = makeMove pos m;
+    let said = "You: " ++ moveString m ++ "\n";
+    let hist = pos :: historyOf g;
+    if (gameStatus after /= 0) {
+      MkReply (MkGame after hist (depthOf g)) (said ++ report after) True
+    } else {
+      answer (MkGame after hist (depthOf g)) said
+    }
+  } else {
+    MkReply g ("Illegal move: " ++ moveString m ++ "\n") True
+  }
+}
+
+-- The computer plays for the side to move; `said` is printed first.
+fn answer(g : Game, said : String) -> Reply {
+  let pos = posOf g;
+  let am = bestMove pos (depthOf g);
+  let after = makeMove pos am;
+  MkReply
+    (MkGame after (historyOf g) (depthOf g))
+    (said ++ "AI: " ++ moveString am ++ "\n" ++ report after)
+    True
+}
+
+fn aiMove(g : Game) -> Reply {
+  let pos = posOf g;
+  if (gameStatus pos /= 0) {
+    gameOver g
+  } else {
+    answer (MkGame pos (pos :: historyOf g) (depthOf g)) ""
+  }
+}
+
+fn undo(g : Game) -> Reply {
+  match historyOf g {
+    Nil => MkReply g "Nothing to undo.\n" True;
+    p :: rest => MkReply (MkGame p rest (depthOf g)) ("Undone.\n" ++ report p) True;
+  }
+}
+
+fn setDepth(g : Game, args : List (List Int)) -> Reply {
+  match args {
+    a :: Nil => depthFrom g (parseNumber a);
+    _ => MkReply g "Usage: depth N (1 to 4)\n" True;
+  }
+}
+
+fn depthFrom(g : Game, n : Int) -> Reply {
+  if (n >= 1 && n <= 4) {
+    MkReply (MkGame (posOf g) (historyOf g) n) ("Search depth is " ++ showInt n ++ ".\n") True
+  } else {
+    MkReply g "Usage: depth N (1 to 4)\n" True
+  }
+}
+
+fn perftCommand(g : Game, args : List (List Int)) -> Reply {
+  match args {
+    a :: Nil => perftFrom g (parseNumber a);
+    _ => MkReply g "Usage: perft N (0 to 4)\n" True;
+  }
+}
+
+fn perftFrom(g : Game, n : Int) -> Reply {
+  if (n >= 0 && n <= 4) {
+    MkReply g ("perft " ++ showInt n ++ ": " ++ showInt (perft (posOf g) n) ++ "\n") True
+  } else {
+    MkReply g "Usage: perft N (0 to 4)\n" True
+  }
+}
+
+-- `setup` and the FEN after it.
+fn setup(g : Game, cs : List Int) -> Reply {
+  match parseFenCodes (dropWord (dropBlanks cs)) {
+    Nothing => MkReply g "Not a FEN. Usage: setup FEN\n" True;
+    Just p => MkReply (MkGame p Nil (depthOf g)) ("Position set.\n" ++ report p) True;
+  }
+}
+
+fn command(g : Game, w : List Int, args : List (List Int), cs : List Int) -> Reply {
+  if (isWord w "quit" || isWord w "exit") {
+    MkReply g "Bye.\n" False
+  } else if (isWord w "help") {
+    MkReply g helpText True
+  } else if (isWord w "board") {
+    MkReply g (report (posOf g)) True
+  } else if (isWord w "fen") {
+    MkReply g (toFen (posOf g) ++ "\n") True
+  } else if (isWord w "moves") {
+    MkReply g (movesText (posOf g)) True
+  } else if (isWord w "new") {
+    MkReply (newGame (depthOf g)) (report startPosition) True
+  } else if (isWord w "undo") {
+    undo g
+  } else if (isWord w "go") {
+    aiMove g
+  } else if (isWord w "depth") {
+    setDepth g args
+  } else if (isWord w "perft") {
+    perftCommand g args
+  } else if (isWord w "setup") {
+    setup g cs
+  } else {
+    humanMove g w
+  }
+}
+
+-- One line of input.
+fn step(g : Game, line : String) -> Reply {
+  let cs = bytesOf line;
+  match splitFields cs {
+    Nil => MkReply g "" True;
+    w :: args => command g w args cs;
+  }
+}
+
+fn loop(g : Game) -> IO () do {
+  line <- IO.getLine;
+  match line {
+    Nothing => pure ();
+    Just s => match step g s {
+      MkReply g2 out more => do {
+        putStr out;
+        if (more) { loop g2 } else { pure () }
+      };
+    };
+  }
+}
+
+fn main() -> IO () do {
+  putStr ("Chess: type help for the commands.\n" ++ report startPosition);
+  loop (newGame defaultDepth)
+}
