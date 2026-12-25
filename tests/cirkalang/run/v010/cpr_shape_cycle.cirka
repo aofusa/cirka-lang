@@ -1,0 +1,65 @@
+-- syntax: v2
+-- Three functions returning `Maybe Int` call each other in a cycle of tail
+-- calls (BUG-0255). `seekA` builds only `Nothing`, `seekB` and `seekC`
+-- build `Just`. The first iteration of the analysis of constructed results
+-- (FEAT-1008) judges `seekA` before `seekB` is known: one `Nothing` is not
+-- worth a worker, so `seekA` is a leaf, and that leaf circled the cycle
+-- forever (the build at `-O2` did not end). The monotone iteration that
+-- follows settles. The functions are larger than the inlining limit and
+-- called from `main`, so the cycle stays one of three functions.
+module Main;
+
+fn seekA(n : Int, acc : Int) -> Maybe Int {
+  if (n <= 0) {
+    Nothing
+  } else {
+    match n % 4 {
+      0 => seekB (n - 1) (acc + 1);
+      1 => seekB (n - 1) (acc + 2);
+      2 => seekB (n - 1) (acc + 5);
+      _ => seekB (n - 1) (acc + 3);
+    }
+  }
+}
+
+fn seekB(n : Int, acc : Int) -> Maybe Int {
+  if (n <= 1) {
+    Just (acc + 10)
+  } else {
+    match n % 4 {
+      0 => seekC (n - 1) (acc + 1);
+      1 => seekC (n - 1) (acc + 4);
+      2 => seekC (n - 1) (acc + 6);
+      _ => seekC (n - 1) (acc + 5);
+    }
+  }
+}
+
+fn seekC(n : Int, acc : Int) -> Maybe Int {
+  if (n <= 2) {
+    Just (acc + 20)
+  } else {
+    match n % 4 {
+      0 => seekA (n - 1) (acc + 2);
+      1 => seekA (n - 1) (acc + 3);
+      2 => seekA (n - 1) (acc + 8);
+      _ => seekA (n - 1) (acc + 7);
+    }
+  }
+}
+
+fn describe(m : Maybe Int) -> String {
+  match m {
+    Nothing => "Nothing";
+    Just x => "Just " ++ showInt x;
+  }
+}
+
+fn main() -> IO () do {
+  putStrLn (describe (seekA 0 1));
+  putStrLn (describe (seekA 9 1));
+  putStrLn (describe (seekB 6 2));
+  putStrLn (describe (seekC 7 3));
+  putStrLn (describe (seekA 40 0));
+  putStrLn (describe (seekA 1 5))
+}
