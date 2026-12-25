@@ -176,7 +176,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1034](features/FEAT-1034-reuse-through-joins.md) | 再利用のトークンを `switch` の選択肢の合流ブロックへ渡す | done | P1 | 0022, 0079 |
 | [FEAT-1035](features/FEAT-1035-mir-bytecode-vm.md) | 共通 MIR の高速なバイトコード VM とストリーミング I/O | done | P1 | 0307 |
 | [FEAT-1036](features/FEAT-1036-github-ci.md) | GitHub Actions の CI (`ci/**` ブランチ、Docker、ビルド 1 回・テスト分割) | done | P0 | 0004 |
-| [FEAT-1037](features/FEAT-1037-ci-lint-first.md) | CI の書式と clippy を先に検査し、失敗を早く止める | in-progress | P1 | 1036 |
+| [FEAT-1037](features/FEAT-1037-ci-lint-first.md) | CI の書式と clippy を先に検査し、失敗を早く止める | done | P1 | 1036 |
 | [FEAT-1038](features/FEAT-1038-vm-own-heap.md) | VM 専用のヒープと型のないレジスタで、参照インタプリタの 10 倍を目指す | todo | P2 | 1035 |
 | [FEAT-1039](features/FEAT-1039-vm-remaining-cases.md) | ビルドなしの実行で残る `tests/mir/` の 5 件 (スレッド・イベントループ・`Std.Net`・深い相互の末尾呼び出し) | todo | P2 | 1035, 0309 |
 | [FEAT-1040](features/FEAT-1040-library-outputs-and-pic-runtime.md) | ライブラリの出力 (`--emit=obj\|staticlib\|cdylib`)・PIC のランタイム・ランタイムの初期化と終了の C API | in-progress | P1 | 0047, 1026 |
