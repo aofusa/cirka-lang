@@ -45,6 +45,12 @@
   4. 欄の名前と型を一緒に持ち運ぶ (`pair_named`・`c_record_named_fields`・`c_record_named_field_tys`)。
   5. `RESERVED_NAMES` に `unreachable` と `nullptr_t` を足した。
 
+- [x] 6. (2 回目のレビュー、major) E1277 の検査は構造体・共用体の欄へ入るときに外の深さと循環の枠を持ち込んでいたので、
+  外の枠で飛ばした循環をヘッダが欄の中でもう一度深く綴り、「no C type for the field `R.f`」の内部エラーになった。
+  欄は、ヘッダと同じく深さ 0・空の枠で確かめ、各構造体・共用体は 1 回だけ確かめる (`walk.records`)。回帰テストは
+  `export_record_fields_start_again_at_level_zero`・`export_self_pointing_struct_is_accepted`・`export_deep_record_with_shallow_fields_is_accepted`。
+
 ## メモ
 
 - 1 と 2 の規則を 08-ffi.md §10.2 と spec-v0.1.1.md §1 に書いた (ADR は変えない)。E1277 の深さの注に「`Foreign` の C の型は数えない」を足した。
+- 6 の後、`header_deep_chain.cirka` は 16 段の打ち切りではなく `S17.cb` の関数の型で E1277 になる (tests/driver.rs を直した)。検査と綴りの指数時間は BUG-0199 に分けた。

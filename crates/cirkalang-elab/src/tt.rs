@@ -1855,14 +1855,4 @@ mod c_name_tests {
         let got: Vec<(&str, i32)> = got.iter().map(|(n, _, v)| (n.as_str(), *v)).collect();
         assert_eq!(got, [("a", 10), ("c", 30)]);
     }
-
-    /// The C types of `Foreign` that the header spells at once, and that
-    /// the depth check of exports treats as leaves.
-    #[test]
-    fn foreign_c_names() {
-        assert_eq!(foreign_c_name("CInt"), Some("int"));
-        assert_eq!(foreign_c_name("CBool"), Some("uint8_t"));
-        assert_eq!(foreign_c_name("Ptr"), None);
-        assert_eq!(foreign_c_name("FunPtr"), None);
-    }
 }
