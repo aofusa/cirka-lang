@@ -55,7 +55,7 @@ fn helpText() -> String {
     ++ "  fen          show the position as a FEN\n"
     ++ "  setup FEN    set up a position\n"
     ++ "  go           let the computer move now\n"
-    ++ "  undo         take back your last move and the computer's answer\n"
+    ++ "  undo         take back your move and the answer, or the last go\n"
     ++ "  depth N      set the search depth of the computer, 1 to 4\n"
     ++ "  perft N      count the positions N plies ahead, 0 to 4\n"
     ++ "  new          start a new game\n"

@@ -6,14 +6,14 @@ import Data.String as S;
 
 fn bytesOf(s : String) -> List Int { bytesFrom s (strLength s - 1) Nil }
 
-fn bytesFrom(s : String, i : Int, acc : List Int) -> List Int {
+private fn bytesFrom(s : String, i : Int, acc : List Int) -> List Int {
   if (i < 0) { acc } else { bytesFrom s (i - 1) (primStrIndex s i :: acc) }
 }
 
 -- The words of a list of character codes (separated by blanks).
 fn splitFields(cs : List Int) -> List (List Int) { splitFrom cs Nil Nil }
 
-fn splitFrom(cs : List Int, cur : List Int, acc : List (List Int)) -> List (List Int) {
+private fn splitFrom(cs : List Int, cur : List Int, acc : List (List Int)) -> List (List Int) {
   match cs {
     Nil => reverse (pushField cur acc);
     c :: rest => if (c == 32 || c == 9 || c == 13) {
@@ -24,7 +24,7 @@ fn splitFrom(cs : List Int, cur : List Int, acc : List (List Int)) -> List (List
   }
 }
 
-fn pushField(cur : List Int, acc : List (List Int)) -> List (List Int) {
+private fn pushField(cur : List Int, acc : List (List Int)) -> List (List Int) {
   match cur {
     Nil => acc;
     _ => reverse cur :: acc;
@@ -39,7 +39,7 @@ fn parseNumber(cs : List Int) -> Int {
   }
 }
 
-fn numberFrom(cs : List Int, acc : Int) -> Int {
+private fn numberFrom(cs : List Int, acc : Int) -> Int {
   match cs {
     Nil => acc;
     c :: rest => if (c >= 48 && c <= 57) { numberFrom rest (acc * 10 + c - 48) } else { -1 };
@@ -47,7 +47,7 @@ fn numberFrom(cs : List Int, acc : Int) -> Int {
 }
 
 -- The first `n` codes of a list.
-fn takeCodes(n : Int, cs : List Int) -> List Int {
+private fn takeCodes(n : Int, cs : List Int) -> List Int {
   if (n <= 0) {
     Nil
   } else {

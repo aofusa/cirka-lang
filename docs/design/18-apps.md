@@ -160,7 +160,7 @@ Phase 5A の GUI 版は `Chess.Board`・`Chess.Rules`・`Chess.Search`・`Chess.
 | `board`・`fen` | 盤と手番の表示・FEN の表示 |
 | `setup FEN` | 局面を置く (履歴は消える)。不正なら `Not a FEN.` |
 | `go` | 手番の側を AI に指させる |
-| `undo` | プレイヤーの直前の手と AI の答えを取り消す。なければ `Nothing to undo.` |
+| `undo` | 直前の 1 回分を取り消す: プレイヤーの手と AI の答え、または `go` による AI の手 (履歴は「プレイヤーが指す前、または `go` の前」の局面)。なければ `Nothing to undo.` |
 | `depth N`・`perft N` | AI の深さ (1〜4)・perft (0〜4) |
 | `new`・`help`・`quit` | 初めから・案内・終わり |
 
@@ -174,7 +174,7 @@ Phase 5A の GUI 版は `Chess.Board`・`Chess.Rules`・`Chess.Search`・`Chess.
 - `Chess.Rules`: perft の公開の値 (開始局面 20・400・8902・197281、Kiwipete 48・2039・97862、位置 3 の 14・191・2812・43238、位置 4 の 6・264・9467 (色を替えたものも)、位置 5 の 44・1486・62379、位置 6 の 46・2079・89890)、キャスリング (4 通りと、チェック中・通るマスの利き・間の駒・権利なしの拒否)、アンパッサン (取る・ピンで拒否)、昇格 (4 種と、取りながらの昇格)、チェックメイト・ステイルメイト・50 手ルール、カウンタ。
 - `Chess.Game`: プレイヤーの手が履歴に残りアンドゥで戻る・合法でない手の拒否・AI の答えが履歴を増やさない・`go` が履歴に残る・終局後は手も答えもない。
 - `Chess.Search`: 初めの評価が 0・駒の差・1 手詰めを見つける・守られていない駒を取る・同じ局面で同じ手・詰みとステイルメイトで手がない・50 手ルール。
-- `cui/tests/cases/`: `illegal` (不正な入力)・`badfen` (拒否される `setup` と長い語)・`perft`・`mate` (詰ませて終局)・`game` (AI と数手)・`moves`・`undo`・`go`・`help`・`stalemate`・`castling`・`eof` (入力の終わりで終わる)。AI の手が出力に入るケースの期待は bless で作る。
+- `cui/tests/cases/`: `illegal` (不正な入力)・`badfen` (拒否される `setup` と長い語)・`perft`・`mate` (詰ませて終局)・`game` (AI と数手)・`moves`・`undo`・`go`・`goundo` (`go` の取り消し)・`help`・`stalemate`・`castling`・`eof` (入力の終わりで終わる)。AI の手が出力に入るケースの期待は bless で作る。
 
 ### 5.7 限界
 
