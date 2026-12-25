@@ -1,0 +1,2 @@
+error[M0100]: in function `f`, block `s`: switch targets must not have block parameters
+error[M0100]: in function `f`, block `j`: use of `x`, which is not defined on every path into block `j` (not on the path from block `s`)
