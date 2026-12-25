@@ -1,0 +1,8 @@
+module Main;
+
+fn f(m : Maybe Int) -> Int {
+  match m {
+    Just => 0;
+    Nothing => 1;
+  }
+}

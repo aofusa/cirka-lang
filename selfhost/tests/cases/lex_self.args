@@ -8,3 +8,5 @@ ${PROJECT}/src/Map.cirka
 ${PROJECT}/src/Parser.cirka
 ${PROJECT}/src/Resolve.cirka
 ${PROJECT}/src/Text.cirka
+${PROJECT}/src/Typecheck.cirka
+${PROJECT}/src/Types.cirka

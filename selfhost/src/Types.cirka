@@ -14,47 +14,47 @@ import Text (substr);
 -- A type: a constructor applied to its arguments (by its qualified name,
 -- `Prelude.List`; the tuples are `(,)` and `(,,)`), a function, a type
 -- variable of a signature (rigid), or a metavariable.
-data Type {
-  TCon String (List Type);
-  TFun Type Type;
+data Ty {
+  TCon String (List Ty);
+  TFun Ty Ty;
   TVar String;
   TMeta Int;
 }
 
 -- The number of the next metavariable and the solutions so far.
-data Subst { MkSubst Int (Map Type); }
+data Subst { MkSubst Int (Map Ty); }
 
 -- Why two types do not unify: they differ, or a metavariable would have to
 -- contain itself.
 data UnifyError {
   Mismatch;
-  Infinite Int Type;
+  Infinite Int Ty;
 }
 
 -- The type constructors that the checker knows by name.
-fn tInt() -> Type { TCon "Prelude.Int" Nil }
+fn tInt() -> Ty { TCon "Prelude.Int" Nil }
 
-fn tChar() -> Type { TCon "Prelude.Char" Nil }
+fn tChar() -> Ty { TCon "Prelude.Char" Nil }
 
-fn tString() -> Type { TCon "Prelude.String" Nil }
+fn tString() -> Ty { TCon "Prelude.String" Nil }
 
-fn tBool() -> Type { TCon "Prelude.Bool" Nil }
+fn tBool() -> Ty { TCon "Prelude.Bool" Nil }
 
-fn tUnit() -> Type { TCon "Prelude.Unit" Nil }
+fn tUnit() -> Ty { TCon "Prelude.Unit" Nil }
 
-fn tList(t : Type) -> Type { TCon "Prelude.List" [t] }
+fn tList(t : Ty) -> Ty { TCon "Prelude.List" [t] }
 
-fn tIO(t : Type) -> Type { TCon "Prelude.IO" [t] }
+fn tIO(t : Ty) -> Ty { TCon "Prelude.IO" [t] }
 
 -- The type of a function of the arguments `args` and the result `res`.
-fn funOf(args : List Type, res : Type) -> Type { foldr (\a, r => TFun a r) res args }
+fn funOf(args : List Ty, res : Ty) -> Ty { foldr (\a, r => TFun a r) res args }
 
 -- ---- substitutions ----
 
 fn emptySubst() -> Subst { MkSubst 0 Leaf }
 
 -- A new metavariable.
-fn freshMeta(s : Subst) -> (Type, Subst) {
+fn freshMeta(s : Subst) -> (Ty, Subst) {
   match s {
     MkSubst n sol => (TMeta n, MkSubst (n + 1) sol);
   }
@@ -67,13 +67,13 @@ fn metaCount(s : Subst) -> Int {
   }
 }
 
-private fn solutionOf(s : Subst, n : Int) -> Maybe Type {
+private fn solutionOf(s : Subst, n : Int) -> Maybe Ty {
   match s {
     MkSubst _ sol => M.lookup (showInt n) sol;
   }
 }
 
-private fn solve(s : Subst, n : Int, t : Type) -> Subst {
+private fn solve(s : Subst, n : Int, t : Ty) -> Subst {
   match s {
     MkSubst k sol => MkSubst k (M.insert (showInt n) t sol);
   }
@@ -81,7 +81,7 @@ private fn solve(s : Subst, n : Int, t : Type) -> Subst {
 
 -- `t` with its head solved: a solved metavariable is replaced by its
 -- solution, until the head is not one.
-fn walk(s : Subst, t : Type) -> Type {
+fn walk(s : Subst, t : Ty) -> Ty {
   match t {
     TMeta n => match solutionOf s n {
       Just u => walk s u;
@@ -92,7 +92,7 @@ fn walk(s : Subst, t : Type) -> Type {
 }
 
 -- `t` with every solved metavariable replaced.
-fn zonk(s : Subst, t : Type) -> Type {
+fn zonk(s : Subst, t : Ty) -> Ty {
   match walk s t {
     TCon c args => TCon c (map (zonk s) args);
     TFun a b => TFun (zonk s a) (zonk s b);
@@ -101,7 +101,7 @@ fn zonk(s : Subst, t : Type) -> Type {
 }
 
 -- Whether the metavariable `n` occurs in `t`.
-fn occurs(s : Subst, n : Int, t : Type) -> Bool {
+fn occurs(s : Subst, n : Int, t : Ty) -> Bool {
   match walk s t {
     TMeta m => m == n;
     TCon _ args => occursIn s n args;
@@ -110,7 +110,7 @@ fn occurs(s : Subst, n : Int, t : Type) -> Bool {
   }
 }
 
-private fn occursIn(s : Subst, n : Int, ts : List Type) -> Bool {
+private fn occursIn(s : Subst, n : Int, ts : List Ty) -> Bool {
   match ts {
     Nil => False;
     t :: rest => if (occurs s n t) { True } else { occursIn s n rest };
@@ -120,11 +120,11 @@ private fn occursIn(s : Subst, n : Int, ts : List Type) -> Bool {
 -- ---- unification ----
 
 -- The substitution that makes `a` and `b` equal, extending `s`.
-fn unify(s : Subst, a : Type, b : Type) -> Result UnifyError Subst {
+fn unify(s : Subst, a : Ty, b : Ty) -> Result UnifyError Subst {
   unifyWalked s (walk s a) (walk s b)
 }
 
-private fn unifyWalked(s : Subst, a : Type, b : Type) -> Result UnifyError Subst {
+private fn unifyWalked(s : Subst, a : Ty, b : Ty) -> Result UnifyError Subst {
   match a {
     TMeta n => bindMeta s n b;
     _ => match b {
@@ -135,7 +135,7 @@ private fn unifyWalked(s : Subst, a : Type, b : Type) -> Result UnifyError Subst
 }
 
 -- `?n := t`, unless `t` contains `?n`.
-private fn bindMeta(s : Subst, n : Int, t : Type) -> Result UnifyError Subst {
+private fn bindMeta(s : Subst, n : Int, t : Ty) -> Result UnifyError Subst {
   match t {
     TMeta m => if (m == n) { Ok s } else { Ok (solve s n t) };
     _ => if (occurs s n t) { Err (Infinite n t) } else { Ok (solve s n t) };
@@ -143,7 +143,7 @@ private fn bindMeta(s : Subst, n : Int, t : Type) -> Result UnifyError Subst {
 }
 
 -- Two types whose heads are not metavariables.
-private fn unifyRigid(s : Subst, a : Type, b : Type) -> Result UnifyError Subst {
+private fn unifyRigid(s : Subst, a : Ty, b : Ty) -> Result UnifyError Subst {
   match a {
     TCon c xs => match b {
       TCon d ys => if (c == d) { unifyAll s xs ys } else { Err Mismatch };
@@ -164,7 +164,7 @@ private fn unifyRigid(s : Subst, a : Type, b : Type) -> Result UnifyError Subst 
   }
 }
 
-private fn unifyAll(s : Subst, xs : List Type, ys : List Type) -> Result UnifyError Subst {
+private fn unifyAll(s : Subst, xs : List Ty, ys : List Ty) -> Result UnifyError Subst {
   match xs {
     Nil => match ys {
       Nil => Ok s;
@@ -184,14 +184,14 @@ private fn unifyAll(s : Subst, xs : List Type, ys : List Type) -> Result UnifyEr
 
 -- The type as it is written, with the metavariables named in the order in
 -- which they appear.
-fn showType(t : Type) -> String { showWith (namesOf [t]) 0 t }
+fn showType(t : Ty) -> String { showWith (namesOf [t]) 0 t }
 
 -- The types printed together: a metavariable has the same name in all of
 -- them (for `expected` and `found` in a diagnostic).
-fn showTypes(ts : List Type) -> List String { map (showWith (namesOf ts) 0) ts }
+fn showTypes(ts : List Ty) -> List String { map (showWith (namesOf ts) 0) ts }
 
 -- A type with the variables `vs` of its signature: `[a, b] a -> b`.
-fn showScheme(vs : List String, t : Type) -> String {
+fn showScheme(vs : List String, t : Ty) -> String {
   match vs {
     Nil => showType t;
     _ => "[" ++ S.intercalate ", " vs ++ "] " ++ showType t;
@@ -199,13 +199,13 @@ fn showScheme(vs : List String, t : Type) -> String {
 }
 
 -- The names of the metavariables of `ts`, by their numbers.
-private fn namesOf(ts : List Type) -> Map String {
+private fn namesOf(ts : List Ty) -> Map String {
   nameMetas (reverse (foldl (\acc, t => metasOf t acc) Nil ts)) 0 Leaf
 }
 
 -- The metavariables of `t` that are not in `acc`, put before it in the
 -- order in which they appear (so `acc` is last first).
-private fn metasOf(t : Type, acc : List Int) -> List Int {
+private fn metasOf(t : Ty, acc : List Int) -> List Int {
   match t {
     TMeta n => if (hasInt n acc) { acc } else { n :: acc };
     TCon _ args => foldl (\a, u => metasOf u a) acc args;
@@ -235,7 +235,7 @@ fn metaName(k : Int) -> String {
 
 -- `prec` is 0 at the top, 1 on the left of an arrow, 2 for an argument of
 -- a constructor.
-private fn showWith(names : Map String, prec : Int, t : Type) -> String {
+private fn showWith(names : Map String, prec : Int, t : Ty) -> String {
   match t {
     TVar x => x;
     TMeta n => M.findOr "?" (showInt n) names;
@@ -244,7 +244,7 @@ private fn showWith(names : Map String, prec : Int, t : Type) -> String {
   }
 }
 
-private fn showCon(names : Map String, prec : Int, c : String, args : List Type) -> String {
+private fn showCon(names : Map String, prec : Int, c : String, args : List Ty) -> String {
   if (c == "(,)" || c == "(,,)") {
     "(" ++ S.intercalate ", " (map (showWith names 0) args) ++ ")"
   } else if (c == "Prelude.Unit") {

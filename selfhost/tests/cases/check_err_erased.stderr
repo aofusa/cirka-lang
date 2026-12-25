@@ -1,0 +1,1 @@
+${PROJECT}/tests/inputs/check/err_erased.cirka:3:31: error: the erased parameter `n` is used at run time

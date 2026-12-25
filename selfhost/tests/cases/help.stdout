@@ -1,7 +1,7 @@
 usage: cirkas <command> [options] <input>
 
 commands:
-  check    [--lib DIR] FILE|DIR      check a program
+  check    [--types] --lib DIR FILE|DIR...  check the types (--types prints them)
   build    [--lib DIR] [-o OUT] FILE|DIR
   run      [--lib DIR] FILE|DIR [-- ARGS...]
   emit-mir [--lib DIR] [--perceus] [-o OUT] FILE|DIR

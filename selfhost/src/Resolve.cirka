@@ -35,8 +35,9 @@ import Text (dirName, dotsToSlashes, endsWith, memberStr, nonEmptyLines);
 -- with lexical errors, otherwise one).
 data Problem { MkProblem String (List Diag); }
 
--- A module: its name, whether it comes from the library, and its tree.
-data Resolved { MkResolved String Bool Module; }
+-- A module: its name, its path, whether it comes from the library, and
+-- its tree.
+data Resolved { MkResolved String String Bool Module; }
 
 private fn andThen[implicit e : Type, implicit a : Type, implicit b : Type](
   r : Result e a,
@@ -556,7 +557,7 @@ private fn resolveSource(world : World, s : Source) -> Result Problem Resolved {
   match s {
     MkSource name path isLib m => located path (
       andThen (scopeOf world name (importsOf m)) (\scope =>
-        andThen (rmodule (MkEnv scope world) m) (\m2 => Ok (MkResolved name isLib m2))
+        andThen (rmodule (MkEnv scope world) m) (\m2 => Ok (MkResolved name path isLib m2))
       )
     );
   }
@@ -1210,7 +1211,7 @@ fn showProgram(rs : List Resolved) -> String { S.concat (map showResolved rs) }
 
 private fn showResolved(r : Resolved) -> String {
   match r {
-    MkResolved _ isLib m => if (isLib) { "" } else { showModule m };
+    MkResolved _ _ isLib m => if (isLib) { "" } else { showModule m };
   }
 }
 

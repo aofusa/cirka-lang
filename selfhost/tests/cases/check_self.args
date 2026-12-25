@@ -1,0 +1,4 @@
+check
+--lib
+${PROJECT}/lib
+${PROJECT}/src/Main.cirka

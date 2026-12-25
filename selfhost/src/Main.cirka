@@ -13,8 +13,9 @@ import Diag (Diag, render);
 import Ast (showModule);
 import Lexer (Token, lex, showTokens);
 import Parser (parseModule, parseResult);
-import Resolve (MkProblem, resolveProgram, showProgram);
+import Resolve (MkProblem, Resolved, resolveProgram, showProgram);
 import Text (memberStr);
+import Typecheck (checkProgram, showChecked);
 
 fn main(fs : Cap FileSystem) -> IO () do {
   argv <- args;
@@ -34,7 +35,8 @@ private fn dispatch(erased fs : Cap FileSystem, cmd : String, rest : List String
   match cmd {
     "lex" => fileCommand fs Tokens rest;
     "parse" => fileCommand fs Tree rest;
-    "resolve" => resolveCommand fs rest;
+    "resolve" => programCommand fs Resolving rest;
+    "check" => programCommand fs Checking rest;
     "help" => help;
     "--help" => help;
     _ => other cmd;
@@ -43,7 +45,7 @@ private fn dispatch(erased fs : Cap FileSystem, cmd : String, rest : List String
 
 -- A command of the plan that is not built yet, or an unknown one.
 private fn other(cmd : String) -> IO Int {
-  if (memberStr cmd ["check", "build", "run", "emit-mir", "emit-ll"]) {
+  if (memberStr cmd ["build", "run", "emit-mir", "emit-ll"]) {
     notBuilt cmd
   } else {
     usageError ("unknown command `" ++ cmd ++ "`")
@@ -64,7 +66,7 @@ private fn help() -> IO Int do {
   putStrLn "usage: cirkas <command> [options] <input>";
   putStrLn "";
   putStrLn "commands:";
-  putStrLn "  check    [--lib DIR] FILE|DIR      check a program";
+  putStrLn "  check    [--types] --lib DIR FILE|DIR...  check the types (--types prints them)";
   putStrLn "  build    [--lib DIR] [-o OUT] FILE|DIR";
   putStrLn "  run      [--lib DIR] FILE|DIR [-- ARGS...]";
   putStrLn "  emit-mir [--lib DIR] [--perceus] [-o OUT] FILE|DIR";
@@ -193,83 +195,122 @@ private fn header(several : Bool, path : String) -> String {
   if (several) { "-- " ++ path ++ "\n" } else { "" }
 }
 
--- ---- resolve ----
+-- ---- resolve and check ----
 
--- The options of `resolve`: whether to print only the errors, the
+-- What a command on programs does: resolve the names, or check the types.
+data Stage {
+  Resolving;
+  Checking;
+}
+
+private fn stageName(stage : Stage) -> String {
+  match stage {
+    Resolving => "resolve";
+    Checking => "check";
+  }
+}
+
+-- The option of a command on programs: `--check` (print nothing) for
+-- `resolve`, `--types` (print the types) for `check`.
+private fn stageFlag(stage : Stage) -> String {
+  match stage {
+    Resolving => "--check";
+    Checking => "--types";
+  }
+}
+
+-- The options of a command on programs: whether its flag is given, the
 -- library's directory, and the inputs (last first while they are read).
-data ResolveArgs { MkResolveArgs Bool (Maybe String) (List String); }
+data ProgramArgs { MkProgramArgs Bool (Maybe String) (List String); }
+
+-- What to do with each program: the stage, the library's directory,
+-- whether the flag is given, and whether there are several inputs.
+data ProgramJob { MkProgramJob Stage String Bool Bool; }
 
 -- `resolve [--check] --lib DIR FILE|DIR...`: the names of each program
--- resolved, or its first error.
-private fn resolveCommand(erased fs : Cap FileSystem, rest : List String) -> IO Int {
-  match resolveArgs rest False Nothing Nil {
+-- resolved; `check [--types] --lib DIR FILE|DIR...`: its types checked.
+-- Each stops at the first error of a program.
+private fn programCommand(erased fs : Cap FileSystem, stage : Stage, rest : List String) -> IO Int {
+  match programArgs (stageFlag stage) rest False Nothing Nil {
     Err msg => usageError msg;
-    Ok (MkResolveArgs check lib inputs) => match lib {
-      Nothing => usageError "`resolve` needs `--lib DIR`";
+    Ok (MkProgramArgs flag lib inputs) => match lib {
+      Nothing => usageError ("`" ++ stageName stage ++ "` needs `--lib DIR`");
       Just dir => match inputs {
-        Nil => usageError "`resolve` needs a file";
-        _ => resolveEach fs dir check (length inputs > 1) inputs 0;
+        Nil => usageError ("`" ++ stageName stage ++ "` needs a file");
+        _ => programEach fs (MkProgramJob stage dir flag (length inputs > 1)) inputs 0;
       };
     };
   }
 }
 
-private fn resolveArgs(
+private fn programArgs(
+  flagName : String,
   items : List String,
-  check : Bool,
+  flag : Bool,
   lib : Maybe String,
   inputs : List String
-) -> Result String ResolveArgs {
+) -> Result String ProgramArgs {
   match items {
-    Nil => Ok (MkResolveArgs check lib (reverse inputs));
-    a :: rest => if (a == "--check") {
-      resolveArgs rest True lib inputs
+    Nil => Ok (MkProgramArgs flag lib (reverse inputs));
+    a :: rest => if (a == flagName) {
+      programArgs flagName rest True lib inputs
     } else if (a == "--lib") {
       match rest {
         Nil => Err "`--lib` needs a directory";
-        dir :: more => resolveArgs more check (Just dir) inputs;
+        dir :: more => programArgs flagName more flag (Just dir) inputs;
       }
     } else if (isOption a) {
       Err ("unknown option `" ++ a ++ "`")
     } else {
-      resolveArgs rest check lib (a :: inputs)
+      programArgs flagName rest flag lib (a :: inputs)
     };
   }
 }
 
--- Resolves each input in turn; `code` is the largest exit code so far.
-private fn resolveEach(
+-- Does the job on each input in turn; `code` is the largest exit code so
+-- far.
+private fn programEach(
   erased fs : Cap FileSystem,
-  lib : String,
-  check : Bool,
-  several : Bool,
+  job : ProgramJob,
   inputs : List String,
   code : Int
 ) -> IO Int {
   match inputs {
     Nil => pure code;
     f :: more => do {
-      c <- resolveInput fs lib check several f;
-      resolveEach fs lib check several more (if (c > code) { c } else { code })
+      c <- programInput fs job f;
+      programEach fs job more (if (c > code) { c } else { code })
     };
   }
 }
 
-private fn resolveInput(
-  erased fs : Cap FileSystem,
-  lib : String,
-  check : Bool,
-  several : Bool,
-  input : String
-) -> IO Int do {
-  r <- resolveProgram fs lib input;
-  match r {
-    Err (MkProblem path errs) => reportAll path errs;
-    Ok rs => do {
-      if (check) { pure () } else { putStr (header several input ++ showProgram rs) };
-      pure 0
+private fn programInput(erased fs : Cap FileSystem, job : ProgramJob, input : String) -> IO Int {
+  match job {
+    MkProgramJob stage lib flag several => do {
+      r <- resolveProgram fs lib input;
+      match r {
+        Err (MkProblem path errs) => reportAll path errs;
+        Ok rs => match stage {
+          Resolving => if (flag) { pure 0 } else { printed (header several input ++ showProgram rs) };
+          Checking => checked flag (header several input) rs;
+        };
+      }
     };
   }
+}
+
+-- The types of the resolved program checked; with `--types` they are
+-- printed after `prefix`.
+private fn checked(types : Bool, prefix : String, rs : List Resolved) -> IO Int {
+  match checkProgram rs {
+    Err (MkProblem path errs) => reportAll path errs;
+    Ok c => if (types) { printed (prefix ++ showChecked c) } else { pure 0 };
+  }
+}
+
+private fn printed(text : String) -> IO Int do {
+  putStr text;
+  pure 0
 }
 
 -- ---- reports ----

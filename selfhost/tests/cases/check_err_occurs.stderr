@@ -1,0 +1,2 @@
+${PROJECT}/tests/inputs/check/err_occurs.cirka:4:19: error: cannot construct an infinite type
+  note: `?a` would have to be `?a -> ?b`

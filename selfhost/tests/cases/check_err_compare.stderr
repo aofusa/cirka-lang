@@ -1,0 +1,2 @@
+${PROJECT}/tests/inputs/check/err_compare.cirka:3:34: error: cannot compare values of type `List Int`
+  note: the comparison operators work on `Int`, `Char` and `String`

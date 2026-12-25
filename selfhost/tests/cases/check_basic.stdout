@@ -1,0 +1,12 @@
+module Main
+twice : [a] (a -> a) -> a -> a
+addAll : List Int -> Int
+incAll : List Int -> List Int
+  let inc : Int -> Int
+swap : [a, b] (a, b) -> (b, a)
+first : [a, b] Two a b -> a
+triple : Int -> (Int, Char, String)
+same : Int -> Char -> String -> Bool
+main : Cap FileSystem -> IO ()
+  let n : Int
+  let pairs : List (Two Int String)
