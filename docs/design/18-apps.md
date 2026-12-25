@@ -116,12 +116,14 @@ FEAT-0322。ADR-307 (パッケージの分け方)・ADR-308 (表現・合法手�
 | パス | 内容 |
 |---|---|
 | `apps/games-core/chess/` | ライブラリ `chess` (名前空間 `Chess`)。規則と状態だけで、入出力はない。`test` ブロックのテストを持つ |
-| `apps/games-core/chess/src/Chess/Board.cirka` | 局面の型、駒・マス・手の表現、FEN の読み書き、盤の文字列、文字列のコードの補助 |
+| `apps/games-core/chess/src/Chess/Board.cirka` | 局面の型、駒・マス・手の表現、利きの判定、FEN の読み書きと検査、盤の文字列 |
+| `apps/games-core/chess/src/Chess/Text.cirka` | 文字コードのリストの補助 (`bytesOf`・`splitFields`・`parseNumber` など)。CUI と FEN の読み込み用で、GUI は使わない |
 | `apps/games-core/chess/src/Chess/Rules.cirka` | 利き、手の生成、指す、合法手、勝敗の判定、perft |
 | `apps/games-core/chess/src/Chess/Search.cirka` | 評価とネガマックス (アルファ・ベータ) |
+| `apps/games-core/chess/src/Chess/Game.cirka` | 局面と履歴 (`Game`)、プレイヤーの手 (`playerMove`)・AI の答え (`engineReply`・`engineTurn`)・アンドゥ (`undo`) |
 | `apps/games-core/chess/cui/` | app `chess-cui` (`chess = { path = ".." }` に依存)。`src/Main.cirka` とケース `tests/cases/` |
 
-Phase 5A の GUI 版は `Chess.Board`・`Chess.Rules`・`Chess.Search` をそのまま呼ぶ。CUI の `step` (§5.5) は GUI には要らない。
+Phase 5A の GUI 版は `Chess.Board`・`Chess.Rules`・`Chess.Search`・`Chess.Game` をそのまま呼ぶ。CUI の `step` (§5.5) と `Chess.Text` は GUI には要らない。
 
 ### 5.2 表現
 
@@ -130,13 +132,14 @@ Phase 5A の GUI 版は `Chess.Board`・`Chess.Rules`・`Chess.Search` をその
 - 駒は `Int`。0 が空、1〜6 が白のポーン・ナイト・ビショップ・ルーク・クイーン・キング、7〜12 が黒 (白の番号に 6 を足す)。
 - 手は `Int` で `from + 64 * to + 4096 * 昇格の駒の種類` (昇格がなければ 0、ナイト 2・ビショップ 3・ルーク 4・クイーン 5)。キャスリング (キングが 2 マス動く)・アンパッサン (ポーンが空の `ep` へ斜めに動く)・2 マス進みは、手を指すときに盤から判定する。
 - 手の文字列は座標の書き方 (`e2e4`、`e7e8q`)。`parseMove` は形だけを見て、合法かどうかは `isLegal` が見る。
-- FEN は 6 つの欄 (手数の 2 つは省けて、0 と 1 になる)。白と黒のキングが 1 つずつないもの、段やファイルの数が合わないもの、不正な欄は `Nothing`。アンパッサンの欄は、ポーンが 2 マス進むたびに置く (FEN の標準。取れるポーンがなくても)。
+- FEN は 6 つの欄 (手数の 2 つは省けて、0 と 1 になる)。次のものは `Nothing` にする (読み込みで拒否し、起こりえない局面は作らない): 段やファイルの数が合わないもの・不正な欄・権利の欄の `-` の後の文字 (`K-`) や同じ文字の繰り返し・白と黒のキングがちょうど 1 つずつでないもの・1 段目と 8 段目のポーン・手番でない側のキングがチェックされているもの・起こりえないアンパッサンの欄 (白番なら 6 段目、黒番なら 3 段目の空のマスで、その後ろに相手のポーンがあり、ポーンの出発のマスが空であること)。アンパッサンの欄は、ポーンが 2 マス進むたびに置く (FEN の標準。取れるポーンがなくても)。
+- 利きの判定 (`attacked`・`kingInCheck`) は FEN の検査が使うので `Chess.Board` にある。
 
 ### 5.3 規則
 
 - **手の生成**: 64 マスを大きい方から見て、手番の駒ごとに駒の動きだけの手 (擬似合法手) を作る。結果は出発のマスの小さい順。キャスリングは、権利があり、ルークが元のマスにいて、間が空いていて、キング・通るマス・行き先が相手の利きにないときだけ作る。ポーンの最後の段への手は昇格 4 手。
 - **合法手**: 擬似合法手を指して、自分のキングが相手の利きにある手を除く (`keepLegal`)。アンパッサンでキングの横の列があくピンも、この判定で除かれる。
-- **指す**: `makeMove` は盤を `thaw` で写して、書く順のリスト `(マス, 駒)` を書き、`freeze` する (キャスリングはルークの 2 書き込み、アンパッサンは取るポーンの 1 書き込みを足す)。権利は、キング・ルークの出発のマスと、ルークの行き先 (取られたとき) で落とす。`half` は、ポーンの手か取る手で 0 に戻す。
+- **指す**: `makeMove` (合法手であることは確かめない。確かめるのは `isLegal`・`playerMove`) は盤を `thaw` で写して、書く順のリスト `(マス, 駒)` を書き、`freeze` する (キャスリングはルークの 2 書き込み、アンパッサンは取るポーンの 1 書き込みを足す)。権利は、キング・ルークの出発のマスと、ルークの行き先 (取られたとき) で落とす。`half` は、ポーンの手か取る手で 0 に戻す。
 - **勝敗**: `gameStatus` は 0 (続く)・1 (チェックメイト。手番の側が負け)・2 (ステイルメイト)・3 (50 手ルールの引き分け。`half` が 100 以上で合法手がある) を返す。駒不足 (キング対キングなど) と同一局面の 3 回の繰り返しは見ない。
 - **perft**: `perft pos n` は深さ `n` の葉の数。深さ 1 は合法手の数を数える (指さない)。
 
@@ -157,19 +160,21 @@ Phase 5A の GUI 版は `Chess.Board`・`Chess.Rules`・`Chess.Search` をその
 | `board`・`fen` | 盤と手番の表示・FEN の表示 |
 | `setup FEN` | 局面を置く (履歴は消える)。不正なら `Not a FEN.` |
 | `go` | 手番の側を AI に指させる |
-| `undo` | 直前のプレイヤーの手 (と AI の答え) の前に戻る。なければ `Nothing to undo.` |
+| `undo` | プレイヤーの直前の手と AI の答えを取り消す。なければ `Nothing to undo.` |
 | `depth N`・`perft N` | AI の深さ (1〜4)・perft (0〜4) |
 | `new`・`help`・`quit` | 初めから・案内・終わり |
 
 - 手の形でない入力は `Not a move: ..`、合法でない手は `Illegal move: ..`。終局後の手は `The game is over.`。
-- `step : Game -> String -> Reply` は純粋で、新しい `Game` (局面・履歴・深さ)・出力の文字列・続けるかどうかを返す。`loop` が 1 行を読んで `step` を呼び、`putStr` する。
+- `step : Session -> String -> Reply` は純粋で、新しい `Session` (ライブラリの `Game` と AI の深さ)・出力の文字列・続けるかどうかを返す。`loop` が 1 行を読んで `step` を呼び、`putStr` する。履歴とアンドゥは `Chess.Game` が持つ (GUI も同じものを使う)。
+- 手の形でない語は、先頭の 40 バイトまでを `...` を付けて表示する (長い入力でも出力と再帰が長くならない)。
 
 ### 5.6 テスト
 
-- `Chess.Board`: FEN の往復 (開始局面・アンパッサンの欄・キャスリングの権利・カウンタ)・不正な FEN・座標の手の読み書き・盤の文字列・語の分割。
+- `Chess.Board`: FEN の往復 (開始局面・アンパッサンの欄・キャスリングの権利・カウンタ)・不正な FEN (起こりえない局面を含む)・座標の手の読み書き・盤の文字列・語の分割。
 - `Chess.Rules`: perft の公開の値 (開始局面 20・400・8902・197281、Kiwipete 48・2039・97862、位置 3 の 14・191・2812・43238、位置 4 の 6・264・9467 (色を替えたものも)、位置 5 の 44・1486・62379、位置 6 の 46・2079・89890)、キャスリング (4 通りと、チェック中・通るマスの利き・間の駒・権利なしの拒否)、アンパッサン (取る・ピンで拒否)、昇格 (4 種と、取りながらの昇格)、チェックメイト・ステイルメイト・50 手ルール、カウンタ。
+- `Chess.Game`: プレイヤーの手が履歴に残りアンドゥで戻る・合法でない手の拒否・AI の答えが履歴を増やさない・`go` が履歴に残る・終局後は手も答えもない。
 - `Chess.Search`: 初めの評価が 0・駒の差・1 手詰めを見つける・守られていない駒を取る・同じ局面で同じ手・詰みとステイルメイトで手がない・50 手ルール。
-- `cui/tests/cases/`: `illegal` (不正な入力)・`perft`・`mate` (詰ませて終局)・`game` (AI と数手)・`moves`・`undo`・`go`・`help`・`stalemate`・`castling`・`eof` (入力の終わりで終わる)。AI の手が出力に入るケースの期待は bless で作る。
+- `cui/tests/cases/`: `illegal` (不正な入力)・`badfen` (拒否される `setup` と長い語)・`perft`・`mate` (詰ませて終局)・`game` (AI と数手)・`moves`・`undo`・`go`・`help`・`stalemate`・`castling`・`eof` (入力の終わりで終わる)。AI の手が出力に入るケースの期待は bless で作る。
 
 ### 5.7 限界
 
@@ -191,7 +196,8 @@ FEAT-0324。ADR-307 (パッケージの分け方)・ADR-309 (表現・配り・�
 | パス | 内容 |
 |---|---|
 | `apps/games-core/solitaire/` | ライブラリ `solitaire` (名前空間 `Solitaire`)。規則と状態だけで、入出力はない |
-| `apps/games-core/solitaire/src/Solitaire/Cards.cirka` | 札・山・シードの生成器と並べ替え・札の文字列と山の読み込み・リストと文字列の補助 |
+| `apps/games-core/solitaire/src/Solitaire/Cards.cirka` | 札・山・シードの生成器と並べ替え・札の文字列と山の読み込み・リストの補助 |
+| `apps/games-core/solitaire/src/Solitaire/Text.cirka` | 文字コードのリストの補助 (`bytesOf`・`splitFields`・`parseNumber`・`shortWord`)。CUI と山の読み込み用で、GUI は使わない |
 | `apps/games-core/solitaire/src/Solitaire/Game.cirka` | 状態・配り・各手の規則・アンドゥ (`Session`)・勝ちの判定 |
 | `apps/games-core/solitaire/cui/` | app `solitaire-cui` (`solitaire = { path = ".." }` に依存)。`src/Main.cirka` とケース |
 
@@ -216,7 +222,7 @@ FEAT-0324。ADR-307 (パッケージの分け方)・ADR-309 (表現・配り・�
 
 ### 7.4 配りのシード
 
-- `deckForSeed seed`: 状態 `s` から `nextSeed s = (s * 1103515245 + 12345) % 2147483648` で次の状態を出し、その上位ビット (`/ 65536`) を残りの数で割った余りの位置にある札を残りの山から取り出す、を 52 回くり返す。負のシードは非負にそろえる。同じシードは常に同じ山 (そして同じ配り) になる。
+- `deckForSeed seed`: 状態 `s` から `nextSeed s = (s * 1103515245 + 12345) % 2147483648` で次の状態を出し、その上位ビット (`/ 65536`) を残りの数で割った余りの位置にある札を残りの山から取り出す、を 52 回くり返す。負のシードは非負にそろえる。上位ビットは 15 ビット (0〜32767) なので、残りの数 n (最大 52) で割った余りには偏りがある (確率の差は最大でも約 0.16%)。ゲームの用途には十分と見て、棄却サンプリングはしない。同じシードは常に同じ山 (そして同じ配り) になる。
 - `dealSeed seed draw = dealDeck (deckForSeed seed) draw`。
 - 決めた山は `deck` コマンド (CUI) か `dealDeck` で読み込める。`isDeck` は 52 枚が 1 回ずつあることを調べる。
 
@@ -232,23 +238,24 @@ FEAT-0324。ADR-307 (パッケージの分け方)・ADR-309 (表現・配り・�
 | `tt A B [K]` | 山 A の上から K 枚 (既定 1) を山 B へ |
 | `ft S N` | スート S (`C D H S`) の財団の一番上を山 N へ |
 | `undo` | 直前の手を取り消す |
-| `new [SEED [1\|3]]` | 配り直す (既定は種 1、1 枚引き) |
+| `new [SEED [1\|3]]` | 配り直す (種の既定は 1。引く枚数は指定がなければ今のまま) |
 | `deck 札 52 枚` | 決めた順の山を配る (引く枚数は今のまま) |
 | `show`・`help`・`quit` | 表示・案内・終わり |
 
 - 表示は `Stock: n  Waste: 札 (枚数)`、`Foundations: C=.. D=..` (一番上の札)、山ごとの行 `N: ## ## 9D 8S` (`##` は裏向き、表向きは下から上)。空は `..`。勝つと `You won in N moves!`。
-- 知らない入力は `Unknown command: ..`、書き方の誤りは `Usage: ..`。どれも終了コードは 0。
+- 知らない入力は `Unknown command: ..` (語は先頭の 40 バイトまで)、書き方の誤りは `Usage: ..`。どれも終了コードは 0。
 - `step : Session -> String -> Reply` は純粋 (§5.5 と同じ形)。
 
 ### 7.6 テスト
 
 - `Solitaire.Cards`: 札の名前の往復・色とランク・山の検査・同じシードで同じ山・山の文字列の読み込みと拒否。
 - `Solitaire.Game`: 配りの形・シードで同じ配り・引く (1 枚と 3 枚、端数、裏返し)・各手の許可と拒否 (財団・山・キング・連なりの移動・裏向きの札を表にする・財団から山へ)・勝ちの判定・勝てる山 (`winDeck`: 札を財団へ順に出せる並び) の全 76 手と、76 回のアンドゥで元に戻ること・拒否された手が履歴に入らないこと。
-- `cui/tests/cases/`: `refusals` (拒否の文言)・`seed`・`draw`・`undo`・`badinput`・`won` (決めた山で勝つ)・`eof`。期待の出力は bless で作る。
+- `cui/tests/cases/`: `longinput` (3000 枚の `deck` と長い語)・`refusals` (拒否の文言)・`seed`・`draw`・`undo`・`badinput`・`won` (決めた山で勝つ)・`eof`。期待の出力は bless で作る。
 
 ### 7.7 限界
 
 - 引く枚数は配るときに決める (ゲーム中の切り替えはない)。
+- 存在しないスートは `There is no such foundation: ..`、存在しない山は `There is no such pile.` と区別して言う。
 - 自動で札を財団へ送る機能と、ヒントはない。
 - 「勝てる配り」の判定 (ソルバー) はない。
 - 札・リストの補助 (`bytesOf`・`splitFields` など) は、チェスのライブラリと別のパッケージなので、それぞれが持つ (共通のパッケージは作っていない)。

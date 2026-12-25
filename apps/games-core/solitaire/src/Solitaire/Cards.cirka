@@ -245,6 +245,12 @@ tests {
     }
   }
 
+  fn repeatText(n : Int, t : String) -> String { if (n <= 0) { "" } else { t ++ repeatText (n - 1) t } }
+
+  test "a very long list of cards is read without trouble and refused" {
+    assert (isNothing (parseDeck (bytesOf (repeatText 5000 "AC ")))) "5000 cards"
+  }
+
   test "text that is not a deck is refused" do {
     assert (isNothing (parseDeck (bytesOf "AC 2C"))) "short";
     assert (isNothing (parseDeck (bytesOf (deckText sortedDeck ++ " AC")))) "long";

@@ -591,7 +591,10 @@ tests {
     assert (sameInts (foundationsOf moved) [0, 0, 0, 0]) "foundation";
     assertEq (verdict (applyMove g (FoundationToTableau 3 1))) "no";
     assertEq (verdict (applyMove g (FoundationToTableau 0 0))) "no";
-    assertEq (verdict (applyMove g (FoundationToTableau 4 0))) "no"
+    assertEq (verdict (applyMove g (FoundationToTableau 4 0))) "no";
+    assertEq
+      (reason (applyMove g (FoundationToTableau 4 0)))
+      "There is no such foundation: the suits are C, D, H and S."
   }
 
   test "a game is won when all four foundations are full" do {
