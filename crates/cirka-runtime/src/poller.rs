@@ -148,6 +148,12 @@ pub(crate) fn kevent_bits(filter: i16, flags: u16, fflags: u32, kind: &mut Kind)
 pub(crate) use linux::*;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::*;
+#[cfg(target_os = "windows")]
+pub(crate) use windows::*;
+
+// Windows: not ported yet; every call ends the program (FEAT-1043).
+#[cfg(target_os = "windows")]
+mod windows;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -604,7 +610,9 @@ mod macos {
     }
 }
 
-#[cfg(test)]
+// Unix only (epoll and kqueue over pipes): the Windows test build leaves
+// them out (FEAT-0054, FEAT-1043).
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

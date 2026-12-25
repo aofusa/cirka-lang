@@ -313,10 +313,22 @@ pub unsafe extern "C" fn cirka_mk_pap(fun: Obj, n: usize, args: *const Obj) -> O
     }
 }
 
+/// The program name of `argv[0]`: its last component. On Windows a
+/// backslash also separates components, and a trailing `.exe` is left out,
+/// so that messages read as on Linux (`prog: ...`).
 fn basename(s: &'static [u8]) -> &'static [u8] {
-    match s.iter().rposition(|&c| c == b'/') {
+    let b = match s
+        .iter()
+        .rposition(|&c| c == b'/' || (cfg!(windows) && c == b'\\'))
+    {
         Some(i) => &s[i + 1..],
         None => s,
+    };
+    let n = b.len();
+    if cfg!(windows) && n > 4 && b[n - 4..].eq_ignore_ascii_case(b".exe") {
+        &b[..n - 4]
+    } else {
+        b
     }
 }
 
@@ -557,7 +569,20 @@ fn finish(end: Ending, leak_check: bool) -> ! {
 /// # Safety
 /// The end of the exit sequence: nothing runs afterwards.
 unsafe fn exit_by_signal(sig: i64) -> ! {
+    // Windows has no signals (FEAT-1043): the status a shell reports for a
+    // death by `sig`.
+    #[cfg(windows)]
+    {
+        let code = if ends_process(sig) {
+            128 + sig as i32
+        } else {
+            255
+        };
+        // SAFETY: the end of the exit sequence.
+        unsafe { sys::_exit(code) }
+    }
     // SAFETY: plain system calls on a signal number in range.
+    #[cfg(not(windows))]
     unsafe {
         if ends_process(sig) {
             let s = sig as c_int;
@@ -587,10 +612,15 @@ extern "C" fn on_segv(_sig: c_int, info: *mut sys::siginfo_t, _ctx: *mut c_void)
 }
 
 /// Gives the calling thread an alternate signal stack, on which the handler
-/// reports a stack overflow. Returns its memory (null if none), which
-/// [`remove_alt_stack`] releases.
+/// reports a stack overflow. Returns its memory (null if none, as always on
+/// Windows), which [`remove_alt_stack`] releases.
 pub(crate) fn install_alt_stack() -> *mut c_void {
     const ALT: usize = 64 << 10;
+    // Windows has no signal stack: the thread's stack guarantee stands in
+    // for it (`sys::sigaltstack` does nothing).
+    if cfg!(windows) {
+        return core::ptr::null_mut();
+    }
     // SAFETY: a fresh allocation registered as this thread's signal stack.
     unsafe {
         let mem = sys::malloc(ALT);
@@ -621,6 +651,57 @@ pub(crate) fn remove_alt_stack(mem: *mut c_void) {
         };
         sys::sigaltstack(&ss, core::ptr::null_mut());
         sys::free(mem);
+    }
+}
+
+/// The report of a stack overflow on Windows, as `on_segv`'s on Linux (a
+/// vectored exception handler, first in the chain): `EXCEPTION_STACK_OVERFLOW`
+/// (the thread's or fiber's stack guarantee leaves room for the report;
+/// the uncaught-exception hook runs on a fiber, ADR-282), or an access
+/// violation just below the stack bounds of the thread. Anything else
+/// goes on to the next handler.
+#[cfg(all(windows, not(any(test, cirka_lib))))]
+unsafe extern "system" fn on_exception(info: *mut sys::ExceptionPointers) -> c_int {
+    // SAFETY: the record the OS passes; the faulting thread's block.
+    unsafe {
+        let rec = &*(*info).record;
+        if rec.code == sys::EXCEPTION_STACK_OVERFLOW {
+            io::fatal(b"stack overflow", 2);
+        }
+        if rec.code == sys::EXCEPTION_ACCESS_VIOLATION && rec.nparams >= 2 {
+            let addr = rec.info[1];
+            let lo = (*tls::tls()).stack_lo;
+            if lo > 0 && addr < lo + (1 << 16) && addr + (16 << 20) > lo {
+                io::fatal(b"stack overflow", 2);
+            }
+        }
+    }
+    sys::EXCEPTION_CONTINUE_SEARCH
+}
+
+/// An access violation nothing handled ends the program as Linux's
+/// `SIGSEGV` handler does (exit code 139); other exceptions go on to the
+/// OS (no dialog: `sys::startup`'s error mode).
+#[cfg(all(windows, not(any(test, cirka_lib))))]
+unsafe extern "system" fn on_unhandled(info: *mut sys::ExceptionPointers) -> c_int {
+    // SAFETY: the record the OS passes.
+    if unsafe { (*(*info).record).code } == sys::EXCEPTION_ACCESS_VIOLATION {
+        io::fatal(b"segmentation fault", 139);
+    }
+    sys::EXCEPTION_CONTINUE_SEARCH
+}
+
+/// The start-up of the process on Windows: the arguments from the UTF-16
+/// command line (in place of the CRT's), the error mode and the handlers
+/// of stack overflows and crashes (05-runtime.md §12).
+#[cfg(all(windows, not(any(test, cirka_lib))))]
+fn startup_windows() -> (c_int, *const *const c_char) {
+    // SAFETY: once, at start-up, before any other thread.
+    unsafe {
+        let args = sys::startup();
+        sys::AddVectoredExceptionHandler(1, on_exception);
+        sys::SetUnhandledExceptionFilter(Some(on_unhandled as sys::ExceptionHandler));
+        args
     }
 }
 
@@ -670,6 +751,13 @@ extern "C" fn main_thread(_arg: *mut c_void) -> *mut c_void {
 #[cfg(not(any(test, cirka_lib)))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
+    // Windows: the CRT's `argv` is in the ANSI code page; the arguments
+    // come from the UTF-16 command line instead (ADR-280).
+    #[cfg(windows)]
+    let (argc, argv) = {
+        let _ = (argc, argv);
+        startup_windows()
+    };
     // SAFETY: argv comes from the C runtime.
     unsafe {
         let st = STARTUP.get();

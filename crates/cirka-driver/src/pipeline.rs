@@ -161,24 +161,47 @@ fn unsupported(us: Vec<cirka_codegen_llvm::Unsupported>) -> Vec<Diagnostic> {
 }
 
 /// Whether a program can be linked for `target`: the target of this
-/// machine (`host_target`, ADR-262), whose runtime and C library are here.
-/// Cross-linking needs a runtime and an SDK of the target: not yet.
-fn linkable(target: &cirka_codegen_llvm::Target) -> bool {
+/// machine (`host_target`, ADR-262), whose runtime and C library are here,
+/// or x86_64-pc-windows-msvc when `CIRKA_WINDOWS_SDK_DIR` names the MSVC
+/// CRT and the Windows SDK (clang and lld-link, ADR-283). Other
+/// cross-linking needs a runtime and an SDK of the target: not yet.
+pub fn linkable(cfg: &Config, target: &cirka_codegen_llvm::Target) -> bool {
     cirka_codegen_llvm::target::host_target().is_some_and(|h| h.triple == target.triple)
+        || (target.triple == crate::native::WINDOWS_TRIPLE && cfg.windows_sdk_dir.is_some())
 }
 
 /// The error of a build that would link for a target without a runtime
 /// ([`linkable`]): an executable (`--emit=exe`, `run`, `test`).
 /// `--emit=llvm` and `--emit=obj` make the code of every target.
-pub fn check_linkable(target: &cirka_codegen_llvm::Target) -> Result<(), String> {
-    if linkable(target) {
+pub fn check_linkable(cfg: &Config, target: &cirka_codegen_llvm::Target) -> Result<(), String> {
+    if linkable(cfg, target) {
+        return Ok(());
+    }
+    let windows = if target.triple == crate::native::WINDOWS_TRIPLE {
+        " or, for this target, with CIRKA_WINDOWS_SDK_DIR set to the MSVC CRT and \
+         Windows SDK libraries (xwin's layout) and CIRKA_RUNTIME_DIR to the runtime of \
+         `scripts/build-cross.sh windows --runtime` (ADR-283)"
+    } else {
+        ""
+    };
+    Err(format!(
+        "cannot link for target `{target}` yet: programs link only for the target \
+         of this machine ({host}; FEAT-0053, FEAT-0054){windows}; `--emit=llvm` and \
+         `--emit=obj` make its code without linking",
+        host = cirka_codegen_llvm::target::host_target().map_or("none", |h| h.triple)
+    ))
+}
+
+/// The error of `run` and `test` for a target whose programs do not run on
+/// this machine (a Windows executable linked on Linux, ADR-283): they are
+/// built with `build` and run where they belong.
+pub fn check_runnable(target: &cirka_codegen_llvm::Target) -> Result<(), String> {
+    if cirka_codegen_llvm::target::host_target().is_some_and(|h| h.triple == target.triple) {
         return Ok(());
     }
     Err(format!(
-        "cannot link for target `{target}` yet: programs link only for the target \
-         of this machine ({host}; FEAT-0053, FEAT-0054); `--emit=llvm` and \
-         `--emit=obj` make its code without linking",
-        host = cirka_codegen_llvm::target::host_target().map_or("none", |h| h.triple)
+        "the programs of target `{target}` do not run on this machine: `build` makes \
+         the executable, which runs on its own system"
     ))
 }
 
@@ -188,13 +211,14 @@ pub fn check_linkable(target: &cirka_codegen_llvm::Target) -> Result<(), String>
 /// `cdylib`) for x86_64-unknown-linux-gnu only, also once other targets
 /// link (libraries for them are outside Phase 2C).
 pub fn check_emit(
+    cfg: &Config,
     target: &cirka_codegen_llvm::Target,
     emit: crate::native::Emit,
 ) -> Result<(), String> {
     use crate::native::Emit;
     match emit {
         Emit::Llvm | Emit::Obj => Ok(()),
-        Emit::Exe => check_linkable(target),
+        Emit::Exe => check_linkable(cfg, target),
         Emit::Staticlib | Emit::Cdylib if target.is_default() => Ok(()),
         Emit::Staticlib | Emit::Cdylib => Err(format!(
             "`--emit={}` makes a library for x86_64-unknown-linux-gnu only, not for \
@@ -217,12 +241,15 @@ pub fn library_mode(emit: crate::native::Emit, target: &cirka_codegen_llvm::Targ
 
 /// The output of `build` without `-o`: [`crate::native::Emit::default_output`],
 /// with the object suffix of the target (`.obj` on Windows) for
-/// `--emit=obj` on another target.
+/// `--emit=obj` on another target, and the executable's suffix of the
+/// target (`<stem>.exe` on Windows, ADR-283). A name given with `-o` is
+/// used as it is, also on Windows.
 pub fn default_output(opts: &Options, stem: &str) -> PathBuf {
     match opts.target() {
         Ok(t) if opts.emit == crate::native::Emit::Obj && !t.is_default() => {
             PathBuf::from(t.obj_name(stem))
         }
+        Ok(t) if opts.emit == crate::native::Emit::Exe => PathBuf::from(t.exe_name(stem)),
         _ => opts.emit.default_output(stem),
     }
 }
@@ -471,7 +498,8 @@ pub fn compile_core(
         String::new()
     } else {
         let target = opts.target().map_err(|e| vec![Diagnostic::error(e)])?;
-        check_emit(target, opts.emit).map_err(|e| vec![Diagnostic::error(e)])?;
+        check_emit(&Config::from_env(), target, opts.emit)
+            .map_err(|e| vec![Diagnostic::error(e)])?;
         timed(opts, "LLVM IR", || {
             cirka_codegen_llvm::emit_for(
                 &m,
@@ -490,11 +518,11 @@ pub fn compile_core(
 }
 
 /// Links the LLVM IR of `out` into `exe`, or into the library of
-/// `opts.emit` (ADR-236), for the target of `opts` (which must be
-/// x86_64-unknown-linux-gnu for now: [`check_linkable`]).
+/// `opts.emit` (ADR-236), for the target of `opts` (which must link here:
+/// [`check_linkable`]).
 pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<(), Vec<Diagnostic>> {
     let target = opts.target().map_err(|e| vec![Diagnostic::error(e)])?;
-    check_emit(target, opts.emit).map_err(|e| vec![Diagnostic::error(e)])?;
+    check_emit(cfg, target, opts.emit).map_err(|e| vec![Diagnostic::error(e)])?;
     // `--emit=obj` for another target: round 1's path (the program's IR
     // compiled by clang for the target) wins over the library pipeline,
     // which is the default target's ([`library_mode`]).

@@ -20,9 +20,12 @@
 # are built, with the target's default code model: ThreadSanitizer and the
 # library flavours are Linux's (ADR-262).
 # `--target TRIPLE` compiles the release and debug flavours for another
-# target, compile only (CI checks the macOS targets with it, ADR-262):
+# target, compile only (CI checks the macOS and Windows targets with it,
+# ADR-262):
 #   target/rt-TRIPLE/TRIPLE/release/libcirka_rt.a
 #   target/rt-debug-TRIPLE/TRIPLE/release/libcirka_rt.a
+# (`cirka_rt.lib` for an MSVC target: cargo names the library by the
+# target's convention; nothing here depends on the name).
 # It adds the target with `rustup target add` first (rust-toolchain.toml
 # lists only the host's). It never touches the outputs above. Runs with
 # bash 3.2 (macOS).

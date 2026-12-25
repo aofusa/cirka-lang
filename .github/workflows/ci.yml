@@ -41,7 +41,13 @@
 #                            cross job. One cross build runs at a time, and
 #                            the test matrix gets one job less (unless
 #                            ci-parallel is given). To keep the total small:
-#                            `ci-shards: misc` or `ci-shards: none` beside it
+#                            `ci-shards: misc` or `ci-shards: none` beside it.
+#                            `windows-tests` (not in `all`) is `windows` with
+#                            the runtime and the Windows test binaries
+#                            (build-cross.sh --tests, ADR-284): checked with
+#                            check-cross-artifacts.py --tests and uploaded as
+#                            cross-windows-tests, for scripts/win-run-tests.ps1
+#                            on the Windows host (CI does not run them)
 #
 # Without control lines every test job runs, unfiltered, and the report job
 # checks that each test function of tests/ ran in exactly one shard.
@@ -419,6 +425,8 @@ jobs:
     env:
       # Through the environment: the values are data, not script.
       TARGET_OS: ${{ matrix.os }}
+      # "1": also the runtime and the Windows test binaries (windows-tests).
+      CROSS_TESTS: ${{ matrix.tests }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Free disk space
@@ -428,13 +436,18 @@ jobs:
       - name: Build in Docker
         run: |
           set -o pipefail
-          scripts/build-cross.sh "$TARGET_OS" --out "$RUNNER_TEMP/cross/$TARGET_OS" 2>&1 \
+          flags=()
+          if [ "$CROSS_TESTS" = 1 ]; then flags+=(--tests); fi
+          scripts/build-cross.sh "$TARGET_OS" ${flags[@]+"${flags[@]}"} --out "$RUNNER_TEMP/cross/$TARGET_OS" 2>&1 \
             | tee "$RUNNER_TEMP/cross-logs/build-$TARGET_OS.log"
       - name: Check the files
         run: |
           set -o pipefail
+          python3 -I scripts/check-cross-artifacts.py --self-test
+          flags=()
+          if [ "$CROSS_TESTS" = 1 ]; then flags+=(--tests); fi
           python3 -I scripts/check-cross-artifacts.py "$TARGET_OS" "$RUNNER_TEMP/cross/$TARGET_OS" \
-            2>&1 | tee "$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log"
+            ${flags[@]+"${flags[@]}"} 2>&1 | tee "$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log"
       # Also when the check fails: its FAIL lines are what the summary is for.
       - name: Summary
         if: always()
@@ -452,7 +465,19 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: cross-${{ matrix.os }}
-          path: ${{ runner.temp }}/cross/${{ matrix.os }}
+          # Not tests-win/ when the tests are built: cross-windows-tests holds them.
+          path: |
+            ${{ runner.temp }}/cross/${{ matrix.os }}
+            ${{ matrix.tests == '1' && format('!{0}/cross/{1}/tests-win', runner.temp, matrix.os) || '' }}
+          retention-days: 7
+          if-no-files-found: warn
+      # The Windows test binaries alone, the directory the main session
+      # copies to the Windows host (15-gpu-and-remote.md §3.3).
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: ${{ !cancelled() && matrix.tests == '1' }}
+        with:
+          name: cross-${{ matrix.os }}-tests
+          path: ${{ runner.temp }}/cross/${{ matrix.os }}/tests-win
           retention-days: 7
           if-no-files-found: warn
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

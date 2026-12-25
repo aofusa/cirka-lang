@@ -982,14 +982,17 @@ mod limit_tests {
         let cap = crate::sys::FD_LIMIT_CAP;
         if cfg!(target_os = "macos") {
             assert_eq!(cap, OPEN_MAX);
+        } else if cfg!(windows) {
+            assert_eq!(cap, 8192, "the UCRT's most descriptors");
         } else {
             assert_eq!(cap, u64::MAX);
         }
     }
 }
 
-// On Linux and macOS (the kqueue backend, ADR-270).
-#[cfg(test)]
+// On Linux and macOS (the kqueue backend, ADR-270); the Windows test
+// build leaves them out (FEAT-0054, FEAT-1043).
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::evloop::*;

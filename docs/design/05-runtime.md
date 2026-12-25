@@ -775,7 +775,7 @@ libc の関数を包み、ライブラリが `Result` にしやすい形で返�
 - CirkaLang の実行テスト `tests/cirkalang/run/v005/os_tool.cirka` (spec-v0.0.5.md §3.6) は、プロセスへ送ったシグナルをループで受ける前に
   スレッドプールを起動しておく。最初のスレッドかプールのスレッドがシグナルをブロックしていなければ、`SIGUSR2` でプロセスが終わる。
 
-## 12. プラットフォーム層 (FEAT-0053、ADR-258〜262・ADR-268〜270・ADR-273〜277)
+## 12. プラットフォーム層 (FEAT-0053・FEAT-0054、ADR-258〜262・ADR-268〜270・ADR-273〜280・ADR-282)
 
 ランタイムのうち OS を知るのは `src/sys/` だけにする (ADR-258)。ランタイムは C ライブラリにだけ依存する。
 
@@ -797,7 +797,7 @@ libc の関数を包み、ライブラリが `Result` にしやすい形で返�
   集合のシグナルを `EVFILT_SIGNAL` で見る kqueue を作り、呼んだスレッドに保留のもの (`raise`・`pthread_kill`) があれば `sigwait` で取り、
   なければ残りの時間だけ kqueue で待って、報告されたシグナルを下の「シグナル」の規則で取る (ADR-269・ADR-273。時間 0 も同じ)。`communicate` は入力のパイプに
   `F_SETNOSIGPIPE` を付ける。子プロセスは `POSIX_SPAWN_CLOEXEC_DEFAULT` で起こし、渡す記述子だけを名指す (`pipe` などの後の `fcntl` までに
-  別のスレッドが起こした子へ記述子が漏れないように。ADR-268)。`cirka_fd_limit_raise` は `OPEN_MAX` (10240) まで。Windows (FEAT-0054) は `sys/windows.rs` を足す。
+  別のスレッドが起こした子へ記述子が漏れないように。ADR-268)。`cirka_fd_limit_raise` は `OPEN_MAX` (10240) まで。
 - errno の番号 (ADR-259): ランタイムとプログラムが見る errno は、どの OS でも Linux の番号にする。`tls::errno()`・`set_errno` と、
   errno を値で返す呼び出し (`SO_ERROR`、`posix_spawnp`) で `linux_errno`/`os_errno` を通す。macOS の 1〜34 は 11 (EDEADLK) を除いて同じで、
   11 と 35 (EAGAIN) を入れ替え、36〜106 は表で写す。Linux にない errno は `1000 + n`。写しはすべての値の置換 (`sys/darwin_errno.rs`、ADR-273) で、
@@ -875,6 +875,100 @@ libc の関数を包み、ライブラリが `Result` にしやすい形で返�
   (受け継いだもの・`socketpair`・C から来たもの)。`accept` したソケットは BSD では `O_NONBLOCK` を受け継ぐが `FD_CLOEXEC` は受け継がない
   ので、`accept_nonblock` が両方を付ける。`connect` の EINPROGRESS (36) は errno の表で Linux の 115 になる。
 - ビルド (ADR-262): `scripts/build-runtime.sh` は Linux 以外では release と debug の 2 つの様式だけを作り (tsan とライブラリの様式は Linux だけ)、
-  `--target <triple>` で別のターゲット向けにコンパイルだけする (`target/rt-<triple>/`・`target/rt-debug-<triple>/`)。CI は clippy の
-  ジョブで 2 つの macOS のターゲットに clippy と両方の様式のビルドをかける (`scripts/ci.sh runtime-targets`)。
+  `--target <triple>` で別のターゲット向けにコンパイルだけする (`target/rt-<triple>/`・`target/rt-debug-<triple>/`。MSVC では
+  `cirka_rt.lib`)。CI は clippy のジョブで 2 つの macOS のターゲットと `x86_64-pc-windows-msvc` に clippy と両方の様式のビルドをかける
+  (`scripts/ci.sh runtime-targets`)。ランタイムにビルドスクリプトはなく、C やアセンブリを別にコンパイルしない (`global_asm!` だけ)。
+
+### 12.1 Windows (FEAT-0054 第 2 段の 1、ADR-278〜280・ADR-282)
+
+x86-64 の Windows (`x86_64-pc-windows-msvc`) では、`sys/windows.rs` が Universal CRT (UCRT) と文書化された Win32 の関数 (kernel32・bcrypt)
+を手で宣言し、ランタイムの使う `sys::` の名前と型を POSIX の形で出す (ADR-278)。クレートは足さない。移植したものはプログラムに見える
+動作を Linux に合わせる: errno は Linux の番号、出力のバイト、終了コード。リンク (lld-link と MSVC の CRT・SDK) は第 2 段の 2 で、
+CRT のライブラリ・kernel32.lib・bcrypt.lib はドライバが渡す (静的な CRT だけ、07-backend.md §4.2、ADR-283)。
+
+- 移植したもの:
+  - メモリ: 匿名の `mmap` は `VirtualAlloc(MEM_RESERVE|MEM_COMMIT)` (保護は `PROT_*` から。`PROT_NONE` は `PAGE_NOACCESS`)、`mprotect` は
+    `VirtualProtect`、`munmap` は `VirtualFree(MEM_RELEASE)` (ファイルのビューは `UnmapViewOfFile`)。割り当ての粒度は 64 KiB。Windows は
+    過剰コミットしないので、`MAP_NORESERVE` で 256 MiB (`NORESERVE_LIMIT`) を超えるものは `ENOMEM` で断る。使っているところ:
+    割り当て器の領域 (`alloc.rs`、64 GiB から半分ずつ 1 GiB まで: すべて断られ、`malloc` の様式 2 になる。性能の限界:
+    大きさのクラスと 1 回の比較の領域の判定が使えない。予約して伸びるにつれてコミットする形は FEAT-1044)、ファイルの写像 (`os.rs`、ファイルの大きさ、読むだけ: `CreateFileMappingW`・`MapViewOfFile`)。一部だけを外す呼び出しはない。
+    遅延コミットは設計していない (FEAT-1043 の先の課題)。`advise_hugepage` は何もしない。
+  - スレッド: `CreateThread` (スタックの大きさは `STACK_SIZE_PARAM_IS_A_RESERVATION`、64 KiB に切り上げ)。小さな箱の入口が
+    `SetThreadStackGuarantee(64 KiB)` を呼んでから関数を呼び、結果を `pthread_join` (`WaitForSingleObject`・`CloseHandle`) まで持つ。
+    切り離したスレッドのハンドルはすぐ閉じる。ガードの大きさは OS のもの。ロックは `SRWLOCK`、条件変数は `CONDITION_VARIABLE`
+    (`SleepConditionVariableSRW`)。どちらも 0 で初期化され、破棄は何もしない。`sched_yield` は `SwitchToThread`、プロセッサの数は
+    プロセスのアフィニティのマスク (`GetProcessAffinityMask`) のビットの数で、読めなければ (スレッドが複数のプロセッサグループに
+    あるときは 0) `GetSystemInfo` の今のグループの数。Windows 11 より前のプロセスは 1 つのグループで走るので、すべてのグループを
+    数えるとプールが詰め込みすぎになる。シグナルのスタック (`install_alt_stack`) は Windows では取らない (スタックの保証が代わる)。`setrlimit` は何もしない (`getrlimit` は UCRT の上限 8192)。
+  - ファイル: UCRT の記述子 (`_read`・`_write`・`_close`・`_fstat64`・`_wstat64`・`_wunlink`・`_wmkdir`・`_wrmdir`・`_pipe`)。
+    `open` は `CreateFileW` で開いて `_open_osfhandle` で記述子にし、いつもバイナリで継承しない。共有は読み・書き・削除
+    (`FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`) なので、開いているファイルや `map_file` で写したファイルの
+    `unlink`・`rename` は Linux と同じく成功する。`O_CREAT|O_EXCL` は `CREATE_NEW`、`O_CREAT|O_TRUNC` は `CREATE_ALWAYS`、`O_CREAT` は
+    `OPEN_ALWAYS`、`O_TRUNC` は `TRUNCATE_EXISTING`、ほかは `OPEN_EXISTING`。`O_APPEND` は `_open_osfhandle` に渡し、ディレクトリも開ける
+    (`FILE_FLAG_BACKUP_SEMANTICS`)。エラーは Win32 の表で写す。限界: 消した開いているファイルの名前は、最後のハンドルが閉じるまで残る
+    (同じ名前で作り直せないことがある)。`O_*` と `S_IF*` は UCRT の値を持つので、呼び手は訳さない。`stat_t` は `struct _stat64`
+    (56 バイト)。`lstat` は `stat` と同じ (UCRT はシンボリックリンクを見分けない)。`write` は 1 GiB ずつ書き、`read` は `i32::MAX` までで
+    短く読む。`rename` は POSIX と同じく置き換える (`MoveFileExW(MOVEFILE_REPLACE_EXISTING)`)。`readdir` は `FindFirstFileW`・`FindNextFileW`
+    で `.` と `..` も返し (Linux と同じ、`os.rs` が除く)、ファイルには `ENOTDIR`。`getcwd`・`chdir`・`gethostname` は
+    `GetCurrentDirectoryW`・`SetCurrentDirectoryW`・`GetComputerNameExW(ComputerNameDnsHostname)`。起動で 0・1・2 を `_setmode(_O_BINARY)` にし、
+    UCRT の不正な引数のハンドラを何もしないものにする (閉じた記述子への `_close` などは、プロセスを終えずに `EBADF` を返す)。
+  - 時計: `CLOCK_MONOTONIC` は `QueryPerformanceCounter`/`QueryPerformanceFrequency` (秒と余りに分けて桁あふれしない)、`CLOCK_REALTIME` は
+    `GetSystemTimePreciseAsFileTime` (1601 年から 1970 年へ)。乱数は `BCryptGenRandom(NULL, …, BCRYPT_USE_SYSTEM_PREFERRED_RNG)` を 1 GiB ずつ。
+  - 終了: `_exit` は UCRT の `_exit`。CRT の `abort` は呼ばない (3 で終わり、Windows Error Reporting を起こしうる)。ランタイムの中断
+    (`sys::abort`: 領域・循環の回収の記憶不足) は文を書いた後 Linux の SIGABRT と同じ 134 で終える。内部の誤り (パニック) は Linux と
+    同じ 3。シグナルによる終了 (`cirka_exit_signal`) は、シェルが示す `128 + sig` で終える。起動で
+    `SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX)` を呼び、落ちたときにダイアログで遠隔のテストを止めない。
+  - スタックあふれ: 起動で `AddVectoredExceptionHandler(1, …)` を置き、`EXCEPTION_STACK_OVERFLOW` と、ランタイムのスタックのガード
+    (`stack_lo` の下の 64 KiB) の中のアクセス違反を、Linux の SIGSEGV のハンドラと同じ「stack overflow」と終了コード 2 で報告する
+    (巻き戻さない)。それ以外のアクセス違反は、ほかに誰も扱わなければ未処理の例外のフィルタが「segmentation fault」と 139 で終える。
+    メインを含むすべてのランタイムのスレッドが `SetThreadStackGuarantee` を持つので、ハンドラは溢れたスタックの上で走れる。
+  - 例外のフックの新しいスタック (ADR-282): スタックの半分より深いところで捕まらなかった例外のフック (`call_hook`、§6.5) は、
+    Linux と macOS の写像と `call_on_stack` の代わりに、ファイバーで走る (`sys::run_on_fiber`)。スレッドを
+    `ConvertThreadToFiberEx(FIBER_FLAG_FLOAT_SWITCH)` でファイバーにし (`IsThreadAFiber` がすでにそうだと言えば `GetCurrentFiber`)、
+    `CreateFiberEx` (コミット 64 KiB、予約はスレッドのスタックの大きさ + 64 KiB。メインは 512 MiB + 64 KiB) で作ったファイバーに
+    `SwitchToFiber` で移る。ファイバーは `SetThreadStackGuarantee` を呼んでからフックを呼び、戻ったら元のファイバーに移る。元の側が
+    `DeleteFiber` し、自分でファイバーにしたときだけ `ConvertFiberToThread` で戻す。Win64 の予約はアドレス空間だけで、OS がファイバー
+    自身のガードページで少しずつコミットし、TEB のスタックの欄とスタックの保証をファイバーと一緒に切り替えるので、ファイバーの上の
+    あふれは普通の `EXCEPTION_STACK_OVERFLOW` (「stack overflow」、2) になる。ファイバーの境界を越えて巻き戻すものはない。ファイバーを
+    作れなければフックはその場で走る。
+  - コールバックのスタブ: 同じ命令を COFF の指示で置く (`.section .text$cirka_callback_stubs,"xr"`、最後に `.text` へ戻る。`.hidden` なし)。
+    `r10` は Microsoft x64 でも `nest` (ADR-261)。
+  - スレッドのブロック (ADR-260): Linux 以外と同じく生成コードのモジュールがブロック (`@cirka_tls_block`) と `cirka_tls_addr` を定義し、
+    LLVM が COFF の TLS (`.tls$` の節と `_tls_index`) で出す。ランタイムはブロックを定義しない。TLS のディレクトリ (`_tls_used`) は
+    MSVC の CRT (`tlssup`) が与えるので、リンクに CRT が要る。
+- UTF-8 と UTF-16 (ADR-280): 境界は UTF-8、その下は UTF-16。
+  - 引数: CRT の `main(argc, argv)` は入口のままで、`argv` は使わず `GetCommandLineW` を Microsoft の C ランタイムの規則で分ける
+    (shell32 なし、Rust の標準ライブラリと同じ: プログラム名は引用符で始まれば次の引用符まで、`2n` 個の `\` の後の `"` は `n` 個と引用の
+    切り替え、`2n + 1` 個は `n` 個と文字の `"`、引用の中の `""` は 1 つの `"`)。プログラム名は `\` でも区切り、末尾の `.exe` を落とす
+    (メッセージが Linux と同じ `prog: …` になる)。
+  - 環境: `GetEnvironmentStringsW` を最初の使用 (起動) で一度だけ UTF-8 の `environ` の形の表にする (`environ_ptr`・`getenv`)。
+    `=` で始まるもの (ドライブの作業ディレクトリ) は除く。`getenv` は Windows と同じく名前の ASCII の大文字小文字を区別しない。
+  - パス: UTF-8 を UTF-16 にして `_w*`・`*W` の関数に渡す。不正な UTF-8 のパスは `EILSEQ`。
+  - OS からの不正な UTF-16 (対のないサロゲート) は U+FFFD にする。
+  - コンソール: 標準出力・標準エラーがコンソールのとき (`_get_osfhandle` の `GetConsoleMode` が成功する)、UTF-8 を UTF-16 にして
+    `WriteConsoleW` で書く。不正な列は U+FFFD、書き込みの終わりで切れた列は次の書き込みに持ち越す (同時に別のスレッドが同じ
+    コンソールに書いているときは、その書き込みは自分のバイトだけを訳す)。`isatty` はコンソールかどうか (UCRT の `_isatty` は
+    `NUL` も端末とする)。標準出力・標準エラーがコンソールかどうかは最初の使用で一度だけ決めて atomic に持つ (書くたびの
+    `_get_osfhandle`・`GetConsoleMode` をなくす)。プログラムがその後で自分で記述子 1・2 を差し替えても気づかない。パイプとファイルは Linux と同じくバイト。限界: コンソールからの入力は `_read` のまま (コンソールの
+    入力のコードページのバイト)。標準入力はバイナリのモードなので、コンソールの行は `\r\n` で終わる。どちらも FEAT-1043 で
+    `ReadConsoleW` にして直す。
+  - 純粋な部分 (UTF-8/16 の変換、コマンドラインの分割、時計の算術、errno の表) は `sys/windows_util.rs`・`sys/windows_errno.rs` に置き、
+    どの OS でもコンパイルして単体テストを Linux で回す (`darwin_errno.rs` と同じ)。
+- errno (ADR-279): UCRT の番号 (1〜42 と POSIX の補遺 100〜140) と Linux の番号のすべての値の置換 (`sys/windows_errno.rs`)。0〜34 は 26 を
+  除いて同じ (UCRT の `ETXTBSY` は 139)、36〜42 と 100〜140 は表で写す。Linux の 95 は `EOPNOTSUPP` (130)、11 は `EAGAIN` (11) に当て、
+  `ENOTSUP` (129)・`EWOULDBLOCK` (140)・`STRUNCATE` (80) は `1000 + n`。Win32 の関数で作った代わりの関数は `GetLastError` を表で Linux の
+  errno に写し (知らないものは `EIO`)、UCRT の番号で持つ (macOS が Darwin の番号で持つのと同じ)。`BCryptGenRandom` の NTSTATUS も同じ。
+  strerror の文は glibc のまま (`errno_text.rs`)。
+- まだ移植していないもの (FEAT-1043): ソケット (`net.rs`)、イベントループ (`poller.rs` の Windows の裏方、`evloop.rs`)、プロセスの起動と
+  待ち (`os.rs`)、シグナルの待ちと signalfd、`fcntl`、アンワインドのモードの捕捉 (`cirka_personality`。コード生成が Windows での捕捉を
+  拒む、ADR-244)。`sys/windows.rs` が POSIX の名前と型の代わりの関数を持ち、呼ばれると「… is not supported on Windows yet」と
+  終了コード 2 で終える。シグナルの動作 (`sigaction`)・マスク (`pthread_sigmask`)・`sigaltstack` は受け付けて何もしない (起動とスレッドが
+  どのプログラムでも呼ぶ)。`raise`・`kill` は終える。
+- 単体テスト: Unix の API (パイプ・ソケット・epoll と kqueue・プロセス・シグナル・`dup2`) を使うモジュールのテスト (`tests.rs` と
+  `guard`、`io`・`os`・`poller`・`net`・`evloop`) は `cfg(all(test, unix))` で Windows 向けのテストのビルドから外す (Linux と macOS の
+  テストは減らない)。CI は Windows のターゲットに `--tests` を付けた clippy も回す。テストのハーネスの下では `start::main` が走らない
+  ので、`windows_*` のテストは最初にプロセスの設定 (`sys::process_setup`、一度だけ: 不正な引数のハンドラ・バイナリのモード・
+  エラーモード) を呼び、記述子を開け閉めするものは `test_lock` を取る。`sys/windows.rs` と `exception.rs` の `windows_*` のテスト
+  (スレッドと結果、ロックと条件変数、ファイル、共有して消せる開いたファイルと写したファイル、置き換える `rename`、`readdir`、時計、
+  乱数、メモリ、環境と errno、スタックの終わり近くの例外のフック) は Windows の遠隔ホストで初めて走る。
 

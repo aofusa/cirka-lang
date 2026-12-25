@@ -14,12 +14,17 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              `--exact`), or `<cargo args> -- <libtest args>`
     ci-cross: a,b | all      also cross-build the toolchain in Docker for
                              `windows` and/or `macos` (FEAT-0053/0054,
-                             10-testing.md §6.3); never without this line
+                             10-testing.md §6.3); never without this line.
+                             `windows-tests` is `windows` with the runtime
+                             and the Windows test binaries
+                             (build-cross.sh --tests, ADR-284), uploaded
+                             as `cross-windows-tests`; `all` does not
+                             include it
 
 and writes `mode`, `bless`, `full`, `filter`, `early`, `tests`, `parallel`,
 `matrix` (the JSON of `strategy.matrix`), `cross` (the requested systems,
-comma separated, or empty), `cross_matrix` and `cross_parallel` to
-$GITHUB_OUTPUT. Standard library only.
+comma separated, or empty), `cross_matrix` (entries `os`, `timeout` and
+`tests`, "1" for windows-tests) and `cross_parallel` to $GITHUB_OUTPUT. Standard library only.
 
 The cross job counts toward the 6 jobs at a time of the repository: it runs
 one build at a time, and while it runs the test matrix gets one job less
@@ -115,6 +120,9 @@ JOBS_PER_LANE = 3
 # The systems of the cross job (docker/Dockerfile.<name>) and its timeout in
 # minutes (the download of the SDK and the build take about 30).
 CROSS = {"windows": 90, "macos": 90}
+# Values of `ci-cross` that build more than the toolchain: name -> (system,
+# timeout). The runtime and the test binaries add about half an hour.
+CROSS_TESTS = {"windows-tests": ("windows", 120)}
 
 
 def control(message, key):
@@ -130,11 +138,24 @@ def cross_list(value):
         return list(CROSS)
     names = []
     for n in (t.strip().lower() for t in value.split(",")):
-        if n not in CROSS:
-            fail(f"unknown ci-cross: {n} (one of {', '.join(CROSS)}, all, none)")
+        if n not in CROSS and n not in CROSS_TESTS:
+            known = ", ".join(list(CROSS) + list(CROSS_TESTS))
+            fail(f"unknown ci-cross: {n} ({known}, all, none)")
         if n not in names:
             names.append(n)
+    # One build per system: `windows-tests` also builds what `windows` does.
+    for n, (system, _) in CROSS_TESTS.items():
+        if n in names and system in names:
+            names.remove(system)
     return names
+
+
+def cross_entry(name):
+    """The cross job's matrix entry of a `ci-cross` value."""
+    if name in CROSS_TESTS:
+        system, timeout = CROSS_TESTS[name]
+        return {"os": system, "timeout": timeout, "tests": "1"}
+    return {"os": name, "timeout": CROSS[name], "tests": "0"}
 
 
 def fail(msg):
@@ -225,8 +246,8 @@ def main():
     # unless the commit says how many test jobs to run.
     if cross and tests and not par:
         parallel = max(1, parallel - 1)
-    cross_include = [{"os": n, "timeout": CROSS[n]} for n in cross] or [
-        {"os": "none", "timeout": 5}
+    cross_include = [cross_entry(n) for n in cross] or [
+        {"os": "none", "timeout": 5, "tests": "0"}
     ]
     cross_parallel = 1 if tests else min(len(cross_include), parallel)
     # Totals can be checked against the list of all tests only when every

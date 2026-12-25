@@ -328,8 +328,9 @@ const HOOK_GUARD: usize = 1 << 16;
 /// new stack of the thread's size (reserved, not committed), with a guard
 /// below it, so that it has at least what it would have on a thread of
 /// its own, and a raise near the end of the stack still reports its
-/// exception instead of a stack overflow (risk R3 of FEAT-0145). If the
-/// memory cannot be mapped, it runs where it is.
+/// exception instead of a stack overflow (risk R3 of FEAT-0145). The new
+/// stack is a mapping on Linux and macOS, and a fiber's on Windows
+/// (ADR-282). If it cannot be made, the hook runs where it is.
 ///
 /// # Safety
 /// `h` must be a [`Hook`] of the program; `v` as for [`report`].
@@ -347,10 +348,24 @@ unsafe fn call_hook(h: Hook, v: Obj) -> i64 {
         // SAFETY: guaranteed by the caller.
         return unsafe { h(v) };
     }
-    // SAFETY: a new private mapping, owned here until it is unmapped; the
-    // thread's stack bounds name it while the hook runs on it (for the
-    // report of a stack overflow, `start::on_segv`).
+    // SAFETY: guaranteed by the caller.
+    unsafe { hook_on_new_stack(h, v, size) }
+}
+
+/// Calls the hook `h` with `v` on a new stack of `size` bytes (a private
+/// mapping with a guard below it), or where it is when the mapping cannot
+/// be made; the thread's stack bounds name the new stack while the hook
+/// runs on it (for the report of a stack overflow, `start::on_segv`).
+///
+/// # Safety
+/// As for [`call_hook`].
+#[cfg(not(windows))]
+unsafe fn hook_on_new_stack(h: Hook, v: Obj, size: usize) -> i64 {
+    let t = tls::tls();
+    // SAFETY: a new private mapping, owned here until it is unmapped; this
+    // thread's block.
     unsafe {
+        let (lo, hi) = ((*t).stack_lo, (*t).stack_hi);
         let len = HOOK_GUARD + size;
         let mem = sys::mmap(
             core::ptr::null_mut(),
@@ -378,6 +393,67 @@ unsafe fn call_hook(h: Hook, v: Obj) -> i64 {
     }
 }
 
+/// What the fiber of [`hook_on_new_stack`] runs on Windows: the hook, its
+/// value, the size of the stack it is given, and its result.
+#[cfg(windows)]
+struct FiberHook {
+    h: Hook,
+    v: Obj,
+    size: usize,
+    r: i64,
+}
+
+/// The body of the hook's fiber: the thread's stack bounds name the
+/// fiber's stack (its top, and `size` below it), then the hook runs.
+///
+/// # Safety
+/// `p` must be the [`FiberHook`] of [`hook_on_new_stack`].
+#[cfg(windows)]
+unsafe extern "C" fn hook_on_fiber(p: *mut c_void) {
+    let c = p as *mut FiberHook;
+    let top = 0u8;
+    // SAFETY: guaranteed by the caller; the FiberHook lives in the frame of
+    // `hook_on_new_stack`, which waits for this fiber; this thread's block
+    // (a fiber shares its thread's TLS).
+    unsafe {
+        let t = tls::tls();
+        (*t).stack_hi = core::ptr::addr_of!(top) as usize;
+        (*t).stack_lo = (*t).stack_hi.saturating_sub((*c).size);
+        (*c).r = ((*c).h)((*c).v);
+    }
+}
+
+/// Windows (ADR-282): calls the hook `h` with `v` on a fiber whose stack
+/// reserves `size` bytes and a guard, or where it is when the fiber cannot
+/// be made (`sys::run_on_fiber`). The OS switches the TEB's stack fields
+/// and the stack guarantee with the fiber, so a stack overflow on it is an
+/// ordinary `EXCEPTION_STACK_OVERFLOW` (`start::on_exception`). Nothing
+/// unwinds across the fiber's boundary: the generated code does not catch
+/// on Windows (ADR-244), the runtime aborts on a panic, a hook ends the
+/// program or returns, and the runtime's exception handlers end the
+/// process or pass the exception on, never unwinding.
+///
+/// # Safety
+/// As for [`call_hook`].
+#[cfg(windows)]
+unsafe fn hook_on_new_stack(h: Hook, v: Obj, size: usize) -> i64 {
+    let t = tls::tls();
+    let mut c = FiberHook { h, v, size, r: 0 };
+    // SAFETY: guaranteed by the caller; `c` outlives the fiber, which has
+    // ended when `run_on_fiber` returns true, and was never started when
+    // it returns false (`v` is still the caller's); this thread's block.
+    unsafe {
+        let (lo, hi) = ((*t).stack_lo, (*t).stack_hi);
+        if sys::run_on_fiber(hook_on_fiber, &raw mut c as *mut c_void, HOOK_GUARD + size) {
+            (*t).stack_lo = lo;
+            (*t).stack_hi = hi;
+            c.r
+        } else {
+            h(v)
+        }
+    }
+}
+
 /// Calls `f(arg)` with the stack pointer at `top`, and returns its
 /// result.
 ///
@@ -385,6 +461,7 @@ unsafe fn call_hook(h: Hook, v: Obj) -> i64 {
 /// `top` must be 16-byte aligned, the end of writable memory with room for
 /// what `f` uses; `f` must return normally (it does not unwind: the frames
 /// of the new stack end with it).
+#[cfg(not(windows))]
 unsafe fn call_on_stack(f: Hook, arg: Obj, top: usize) -> i64 {
     let r: i64;
     // SAFETY (x86-64): guaranteed by the caller. The old stack pointer
@@ -557,8 +634,10 @@ pub unsafe extern "C" fn cirka_thunk_reraise(t: Obj) -> Obj {
 
 // ---- the personality routine ----------------------------------------------
 
+#[cfg(not(windows))]
 type Context = c_void;
 
+#[cfg(not(windows))]
 unsafe extern "C" {
     fn _Unwind_GetLanguageSpecificData(ctx: *mut Context) -> *const u8;
     fn _Unwind_GetIPInfo(ctx: *mut Context, before: *mut i32) -> usize;
@@ -568,17 +647,26 @@ unsafe extern "C" {
 }
 
 /// Actions (`_UA_*`) and results (`_URC_*`) of a personality routine.
+#[cfg(not(windows))]
 const UA_SEARCH_PHASE: i32 = 1;
+#[cfg(not(windows))]
 const UA_FORCE_UNWIND: i32 = 8;
+#[cfg(not(windows))]
 const URC_FATAL_PHASE2_ERROR: i32 = 2;
+#[cfg(not(windows))]
 const URC_FATAL_PHASE1_ERROR: i32 = 3;
+#[cfg(not(windows))]
 const URC_HANDLER_FOUND: i32 = 6;
+#[cfg(not(windows))]
 const URC_INSTALL_CONTEXT: i32 = 7;
+#[cfg(not(windows))]
 const URC_CONTINUE_UNWIND: i32 = 8;
 
 /// A reader of the language-specific data area (`.gcc_except_table`).
+#[cfg(not(windows))]
 struct Reader(*const u8);
 
+#[cfg(not(windows))]
 impl Reader {
     unsafe fn u8(&mut self) -> u8 {
         // SAFETY: guaranteed by the caller (inside the LSDA).
@@ -669,6 +757,7 @@ impl Reader {
 }
 
 /// What a frame does with an exception at its call site.
+#[cfg(not(windows))]
 enum Action {
     /// Nothing: no landing pad for the call.
     None,
@@ -687,6 +776,7 @@ enum Action {
 ///
 /// # Safety
 /// `ctx` must be an unwinder context.
+#[cfg(not(windows))]
 unsafe fn find_action(ctx: *mut Context) -> Action {
     // SAFETY: the unwinder's context and the LSDA it points to.
     unsafe {
@@ -753,6 +843,7 @@ unsafe fn find_action(ctx: *mut Context) -> Action {
 ///
 /// # Safety
 /// Called by the unwinder only.
+#[cfg(not(windows))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cirka_personality(
     version: i32,
@@ -789,6 +880,23 @@ pub unsafe extern "C" fn cirka_personality(
         _Unwind_SetIP(ctx, lpad);
         URC_INSTALL_CONTEXT
     }
+}
+
+/// Windows: the generated code does not catch exceptions there yet
+/// (ADR-244), so nothing names this routine; a call ends the program.
+///
+/// # Safety
+/// None: ends the program.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cirka_personality(
+    _version: i32,
+    _actions: i32,
+    _class: u64,
+    _ue: *mut UnwindException,
+    _ctx: *mut c_void,
+) -> i32 {
+    sys::unsupported("catching an exception")
 }
 
 // Linux only until the macOS port covers what they use (FEAT-0053).
@@ -1202,5 +1310,104 @@ mod tests {
         assert_eq!(core::mem::size_of::<UnwindException>(), 32);
         assert_eq!(offset_of!(ExcState, value), 32);
         assert_eq!(offset_of!(ExcState, pending), 40);
+    }
+}
+
+// The hook's fiber on Windows itself (ADR-282): it first runs on the
+// remote Windows host (round 2b-2, FEAT-0054).
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use core::sync::atomic::AtomicUsize;
+
+    /// What [`deep_hook`] saw: its own address and the thread's bounds.
+    static SEEN_SP: AtomicUsize = AtomicUsize::new(0);
+    static SEEN_LO: AtomicUsize = AtomicUsize::new(0);
+    static SEEN_HI: AtomicUsize = AtomicUsize::new(0);
+
+    /// Calls `f` once the stack reaches down to `target`.
+    #[inline(never)]
+    fn below(target: usize, f: &mut dyn FnMut()) -> u8 {
+        let buf = core::hint::black_box([0u8; 1000]);
+        if (core::ptr::addr_of!(buf) as usize) <= target {
+            f();
+            buf[1]
+        } else {
+            below(target, f).wrapping_add(buf[2])
+        }
+    }
+
+    /// A hook that records where it runs and uses 1 MiB of its stack when
+    /// the bounds leave room: more than the thread has left where the
+    /// exception is raised.
+    unsafe extern "C" fn deep_hook(_v: Obj) -> i64 {
+        let here = 0u8;
+        let sp = core::ptr::addr_of!(here) as usize;
+        // SAFETY: this thread's block.
+        let (lo, hi) = unsafe { ((*tls::tls()).stack_lo, (*tls::tls()).stack_hi) };
+        SEEN_SP.store(sp, Ordering::Relaxed);
+        SEEN_LO.store(lo, Ordering::Relaxed);
+        SEEN_HI.store(hi, Ordering::Relaxed);
+        if lo + (5 << 18) < sp && sp <= hi {
+            below(sp - (1 << 20), &mut || {});
+        }
+        6
+    }
+
+    /// A raise near the end of a thread's stack reports its exception
+    /// through the hook, which runs on a fiber with a stack of the
+    /// thread's size, instead of ending in a stack overflow (risk R3 of
+    /// FEAT-0145). The thread's bounds are set by hand (a thread of the
+    /// tests is not one of the runtime's) to all of its 4 MiB stack but
+    /// 512 KiB; the raise is 64 KiB above their low end, about 576 KiB
+    /// above the real end of the stack, less than the hook uses.
+    #[test]
+    fn windows_a_raise_near_the_end_of_the_stack_reports_through_the_hook() {
+        const STACK: usize = 4 << 20;
+        const BOUNDS: usize = STACK - (512 << 10);
+        crate::sys::process_setup();
+        let _g = crate::test_lock();
+        let t = std::thread::Builder::new()
+            .stack_size(STACK)
+            .spawn(|| {
+                let top = 0u8;
+                let hi = core::ptr::addr_of!(top) as usize;
+                let lo = hi - BOUNDS;
+                let t = tls::tls();
+                let mut seen = (0, 0, 0, 0, (0, 0));
+                // SAFETY: this thread's block; the hook is removed before
+                // the thread ends; the exception is null (no object).
+                unsafe {
+                    (*t).stack_hi = hi;
+                    (*t).stack_lo = lo;
+                    cirka_exception_hook(deep_hook);
+                    below(lo + (64 << 10), &mut || {
+                        let here = 0u8;
+                        let sp = core::ptr::addr_of!(here) as usize;
+                        let code = report(core::ptr::null_mut());
+                        seen = (
+                            sp,
+                            code,
+                            SEEN_SP.load(Ordering::Relaxed),
+                            SEEN_HI.load(Ordering::Relaxed) - SEEN_LO.load(Ordering::Relaxed),
+                            ((*t).stack_lo, (*t).stack_hi),
+                        );
+                    });
+                    HOOK.store(core::ptr::null_mut(), Ordering::Release);
+                    (*t).stack_hi = 0;
+                    (*t).stack_lo = 0;
+                }
+                (hi, lo, seen)
+            })
+            .unwrap();
+        let (hi, lo, (sp, code, hook_sp, hook_size, bounds)) = t.join().unwrap();
+        assert!(sp > lo && sp - lo < BOUNDS / 2, "{sp:x} {lo:x}");
+        assert_eq!(code, 6, "the hook's result, not a stack overflow");
+        assert_eq!(hook_size, BOUNDS, "a stack of the thread's size");
+        assert!(
+            !(hi - STACK..=hi).contains(&hook_sp),
+            "not on the thread's stack: {hook_sp:x}"
+        );
+        assert_eq!(bounds, (lo, hi), "restored");
     }
 }

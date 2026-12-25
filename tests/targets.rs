@@ -419,7 +419,8 @@ fn clis_build_llvm_ir_for_each_target() {
             assert!(ir.contains(&head), "{src} {}:\n{ir}", t.triple);
             compile_object(&cfg, t, &ir, &work, "").unwrap_or_else(|e| panic!("{src}: {e}"));
         }
-        // No link for the other targets yet.
+        // No link for the other targets yet, nor for Windows without its
+        // SDK (`windows_executables_link_on_linux` links with it, ADR-283).
         let work = cli_work(&format!("{}-link", t.triple));
         let src = root.join("tests/cirkalang/run/v001/fib.cirka");
         let bd = format!("--build-dir={}", work.display());
@@ -428,15 +429,17 @@ fn clis_build_llvm_ir_for_each_target() {
         let syntax = cirka_integration::syntax_flag(&src);
         args.extend(syntax.as_deref());
         args.push(src.to_str().unwrap());
-        let out = run_cli(cirka, &args, &work);
-        assert_eq!(out.code, 1, "{}", out.stderr);
-        assert!(
-            out.stderr
-                .contains(&format!("cannot link for target `{}` yet", t.triple)),
-            "{}",
-            out.stderr
-        );
-        assert!(!out.stderr.contains("panicked"), "{}", out.stderr);
+        if !cirka_driver::pipeline::linkable(&cfg, t) {
+            let out = run_cli(cirka, &args, &work);
+            assert_eq!(out.code, 1, "{}", out.stderr);
+            assert!(
+                out.stderr
+                    .contains(&format!("cannot link for target `{}` yet", t.triple)),
+                "{}",
+                out.stderr
+            );
+            assert!(!out.stderr.contains("panicked"), "{}", out.stderr);
+        }
         // `--emit=obj` makes the object of the target without a runtime
         // or a link (ADR-242), named with its suffix without `-o`.
         let mut args = vec!["build", "--emit=obj", &flag, &bd];
@@ -535,4 +538,111 @@ fn clis_build_llvm_ir_for_each_target() {
     }
     // The default target links as before, with `--target` too.
     assert!(find("x86_64-unknown-linux-gnu").unwrap().is_default());
+}
+
+/// The PE identity of a Windows executable: `MZ`, the `PE\0\0`
+/// signature at `e_lfanew`, then (machine, optional header magic,
+/// subsystem).
+fn pe_header(b: &[u8]) -> Result<(u16, u16, u16), String> {
+    let u16_at = |off: usize| -> Result<u16, String> {
+        b.get(off..off + 2)
+            .map(|s| u16::from_le_bytes([s[0], s[1]]))
+            .ok_or_else(|| format!("truncated at {off:#x}"))
+    };
+    if b.get(..2) != Some(&b"MZ"[..]) {
+        return Err("no MZ".into());
+    }
+    let pe = b
+        .get(0x3C..0x40)
+        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize)
+        .ok_or("truncated DOS header")?;
+    if b.get(pe..pe + 4) != Some(&b"PE\0\0"[..]) {
+        return Err(format!("no PE signature at {pe:#x}"));
+    }
+    let opt = pe + 24;
+    Ok((u16_at(pe + 4)?, u16_at(opt)?, u16_at(opt + 68)?))
+}
+
+/// With `CIRKA_WINDOWS_SDK_DIR` (the MSVC CRT and the Windows SDK in
+/// xwin's layout) and the Windows runtime in `CIRKA_RUNTIME_DIR` (the
+/// `rt/` of `scripts/build-cross.sh windows --runtime`), `cirka build
+/// --target=x86_64-pc-windows-msvc` links an executable here with clang
+/// and lld-link (ADR-283): a PE32+ file for x86-64, a console program,
+/// named `<stem>.exe` without `-o`, with the release and the debug
+/// runtimes. Without them the test is skipped (the CI image has neither;
+/// the cross job's image links the Windows test programs with both).
+///
+/// CI's test shards do not set `CIRKA_WINDOWS_SDK_DIR`, so this test is for a
+/// developer who has the SDK. CI checks the same facts (x86-64, PE32+,
+/// console, no C runtime DLL) on the 30 real executables of the cross job,
+/// through `scripts/check-cross-artifacts.py --tests`.
+#[test]
+fn windows_executables_link_on_linux() {
+    use cirka_driver::native::{RuntimeKind, windows_runtime_path};
+    let cfg = config();
+    let Some(sdk) = cfg.windows_sdk_dir.clone() else {
+        eprintln!("skipped: CIRKA_WINDOWS_SDK_DIR is not set");
+        return;
+    };
+    for kind in [RuntimeKind::Release, RuntimeKind::Debug] {
+        match windows_runtime_path(cfg.runtime_dir.as_deref(), kind) {
+            Ok(p) if p.exists() => {}
+            Ok(p) => {
+                eprintln!("skipped: no Windows runtime at {}", p.display());
+                return;
+            }
+            Err(e) => {
+                eprintln!("skipped: {e}");
+                return;
+            }
+        }
+    }
+    assert!(sdk.is_dir(), "CIRKA_WINDOWS_SDK_DIR={}", sdk.display());
+    let (_, cirka) = cirka_integration::cli_bins();
+    let src = repo_root().join("tests/cirkalang/run/v001/fib.cirka");
+    let syntax = cirka_integration::syntax_flag(&src);
+    for (runtime, name) in [("release", "fib"), ("debug", "fib-debug")] {
+        let work = cli_work(&format!("windows-link-{runtime}"));
+        let bd = format!("--build-dir={}", work.display());
+        let rt = format!("--runtime={runtime}");
+        let exe = work.join(format!("{name}.exe"));
+        let mut args = vec![
+            "build",
+            "--target=x86_64-pc-windows-msvc",
+            &rt,
+            &bd,
+            "-o",
+            exe.to_str().unwrap(),
+        ];
+        args.extend(syntax.as_deref());
+        args.push(src.to_str().unwrap());
+        let out = run_cli(cirka, &args, &work);
+        assert_eq!(out.code, 0, "{runtime}: {}", out.stderr);
+        let bytes = std::fs::read(&exe).unwrap_or_else(|e| panic!("{}: {e}", exe.display()));
+        assert_eq!(
+            pe_header(&bytes),
+            Ok((0x8664, 0x20B, 3)),
+            "{runtime}: machine x86-64, PE32+, console"
+        );
+    }
+    // Without `-o`, `<stem>.exe` in the working directory.
+    let work = cli_work("windows-link-default-name");
+    let bd = format!("--build-dir={}", work.display());
+    let mut args = vec!["build", "--target=x86_64-pc-windows-msvc", &bd];
+    args.extend(syntax.as_deref());
+    args.push(src.to_str().unwrap());
+    let out = run_cli(cirka, &args, &work);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(work.join("fib.exe").is_file(), "{}", out.stderr);
+    // `run` does not run a Windows program here.
+    let mut args = vec!["run", "--target=x86_64-pc-windows-msvc", &bd];
+    args.extend(syntax.as_deref());
+    args.push(src.to_str().unwrap());
+    let out = run_cli(cirka, &args, &work);
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("do not run on this machine"),
+        "{}",
+        out.stderr
+    );
 }

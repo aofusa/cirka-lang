@@ -846,7 +846,9 @@ pub unsafe extern "C" fn cirka_utf8_decode(s: Obj, i: i64, n: i64) -> i64 {
     }
 }
 
-#[cfg(test)]
+// Unix only (pipes and `dup2` of the C library): the Windows test build
+// leaves them out (FEAT-0054).
+#[cfg(all(test, unix))]
 mod tests {
     use super::{
         STD_MODE, STDIN, UNSET, bytes_of, cirka_bytes_of_word, cirka_peek_byte, cirka_put_char,

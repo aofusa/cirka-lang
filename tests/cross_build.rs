@@ -66,18 +66,22 @@ fn stages(dockerfile: &str) -> Vec<(String, String)> {
 
 #[test]
 fn dockerfiles_have_the_stages_and_pins() {
-    for (file, base) in [
-        ("docker/Dockerfile.windows", "messense/cargo-xwin"),
-        ("docker/Dockerfile.macos", "messense/cargo-zigbuild"),
+    for (file, base, want) in [
+        (
+            "docker/Dockerfile.windows",
+            "messense/cargo-xwin",
+            &["tool-builder", "cacher", "builder", "tests", "artifact"][..],
+        ),
+        (
+            "docker/Dockerfile.macos",
+            "messense/cargo-zigbuild",
+            &["tool-builder", "cacher", "builder", "artifact"][..],
+        ),
     ] {
         let text = read(file);
         let st = stages(&text);
         let names: Vec<&str> = st.iter().map(|(_, n)| n.as_str()).collect();
-        assert_eq!(
-            names,
-            ["tool-builder", "cacher", "builder", "artifact"],
-            "{file}"
-        );
+        assert_eq!(names, want, "{file}");
         // The base image is pinned by digest (the same as veil-proxy's).
         let (image, _) = &st[0];
         let (name, digest) = image
@@ -89,12 +93,12 @@ fn dockerfiles_have_the_stages_and_pins() {
             "{file}: {digest}"
         );
         // The artifact stage holds only the files.
-        assert_eq!(st[3].0, "scratch", "{file}");
+        assert_eq!(st[st.len() - 1].0, "scratch", "{file}");
         assert!(
             text.contains("ENTRYPOINT"),
             "{file}: docker create needs one on scratch"
         );
-        // The runtime is built only when asked, and not yet (P2C-2 round 2).
+        // The runtime is built only when asked (`--runtime`).
         assert!(text.contains("ARG BUILD_RUNTIME=0"), "{file}");
         assert!(text.contains("-p cirka -p achc"), "{file}");
         assert!(text.contains("--locked"), "{file}");
@@ -111,6 +115,95 @@ fn the_windows_build_links_the_c_runtime_statically() {
     assert!(text.contains("x86_64-pc-windows-msvc"));
     assert!(text.contains("cargo xwin build"));
     assert!(text.contains("COPY --from=cacher /xwin-cache /xwin-cache"));
+}
+
+/// The runtime stage builds both flavours into the layout the driver takes
+/// (ADR-283), and the test stage (ADR-284) runs only when asked, with the
+/// dev image's LLVM passed in (not written here), xwin's directories in
+/// the log, and scripts/build-win-tests.sh.
+#[test]
+fn the_windows_image_builds_the_runtime_and_the_test_binaries_when_asked() {
+    let text = read("docker/Dockerfile.windows");
+    for want in [
+        "--features debug-rt",
+        "/out/rt/$t/cirka_rt.lib",
+        "/out/rt/$t/debug/cirka_rt.lib",
+        "ARG BUILD_TESTS=0",
+        "ARG LLVM_VERSION=\n",
+        "if [ \"${BUILD_TESTS}\" = 1 ]; then",
+        "find \"$XWIN_CACHE_DIR\" -maxdepth 4 -type d",
+        "/etc/os-release",
+        "signed-by=/etc/apt/keyrings/apt.llvm.org.asc",
+        "\"$llvm/clang\" --version",
+        "\"$llvm/lld-link\" --version",
+        "rustc --version",
+        "scripts/build-win-tests.sh /out/tests-win",
+        "CIRKA_WINDOWS_SDK_DIR=",
+        "CIRKA_RUNTIME_DIR=/out/rt",
+        "COPY --from=tests /out/ /",
+    ] {
+        assert!(text.contains(want), "Dockerfile.windows lacks {want:?}");
+    }
+    // The LLVM version is the dev image's, written once.
+    let dev = read("Dockerfile");
+    let llvm = dev
+        .lines()
+        .find_map(|l| l.strip_prefix("ARG LLVM_VERSION="))
+        .expect("ARG LLVM_VERSION in Dockerfile");
+    assert!(!text.contains(&format!("clang-{llvm}")), "{llvm}");
+    assert!(!text.contains(&format!("llvm-{llvm}")), "{llvm}");
+    let script = read("scripts/build-win-tests.sh");
+    for want in [
+        "tests/cirkalang/windows-smoke.txt",
+        "--runtime=$runtime",
+        "cargo xwin test --no-run --release --locked -p cirka-runtime",
+        "--message-format=json",
+        "--test-threads=1",
+        "manifest.tsv",
+    ] {
+        assert!(script.contains(want), "build-win-tests.sh lacks {want:?}");
+    }
+}
+
+/// The program list of the Windows test binaries: 15 to 30 programs of
+/// tests/cirkalang/run that exist, have an expected output, and use
+/// nothing that is not ported or cannot run there (FEAT-1043: sockets,
+/// processes; `/tmp`; `-- requires:`; C helpers).
+#[test]
+fn the_windows_program_list_names_portable_run_tests() {
+    let list = read("tests/cirkalang/windows-smoke.txt");
+    let entries: Vec<&str> = list
+        .lines()
+        .map(|l| l.split('#').next().unwrap().trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert!(
+        (15..=30).contains(&entries.len()),
+        "{} programs",
+        entries.len()
+    );
+    let run = root().join("tests/cirkalang/run");
+    for e in &entries {
+        let src = std::fs::read_to_string(run.join(format!("{e}.cirka")))
+            .unwrap_or_else(|err| panic!("{e}: {err}"));
+        assert!(run.join(format!("{e}.stdout")).is_file(), "{e}: no .stdout");
+        assert!(!run.join(format!("{e}.c")).exists(), "{e}: a C helper");
+        for bad in [
+            "/tmp",
+            "/proc",
+            "Std.Net",
+            "Std.Process",
+            "Std.Async",
+            "-- requires:",
+            "-- sockets:",
+        ] {
+            assert!(!src.contains(bad), "{e} uses {bad}");
+        }
+    }
+    let mut sorted = entries.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), entries.len(), "an entry is listed twice");
 }
 
 #[test]
@@ -202,7 +295,7 @@ echo "$*" >> "$FAKE_DOCKER_LOG"
 case "$1" in
     build) if [ -n "$FAKE_DOCKER_FAIL" ]; then echo "build failed" >&2; exit 1; fi ;;
     create) echo fakecid ;;
-    cp) case "$2" in *:/rt) mkdir -p "$3" ;; *) printf x > "$3" ;; esac ;;
+    cp) case "$2" in *:/rt | *:/tests-win) mkdir -p "$3" ;; *) printf x > "$3" ;; esac ;;
     rm | rmi) ;;
     *) echo "unexpected: docker $*" >&2; exit 9 ;;
 esac
@@ -325,6 +418,69 @@ fn build_cross_runtime_passes_the_argument_and_copies_the_archives() {
         run.calls
     );
     assert!(out.join("rt").is_dir());
+}
+
+/// `--tests` (windows only) builds the runtime and the test binaries:
+/// `BUILD_TESTS=1`, `BUILD_RUNTIME=1`, the LLVM version of the dev image,
+/// and `tests-win/` copied out.
+#[test]
+fn build_cross_tests_builds_the_windows_test_binaries() {
+    let tmp = fresh("tests-out");
+    let out = tmp.join("out");
+    let run = build_cross(
+        "script-tests",
+        &["windows", "--tests", "--out", out.to_str().unwrap()],
+        false,
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let build = &run.calls[0];
+    let dev = read("Dockerfile");
+    let llvm = dev
+        .lines()
+        .find_map(|l| l.strip_prefix("ARG LLVM_VERSION="))
+        .unwrap();
+    for want in [
+        "--build-arg BUILD_RUNTIME=1".to_string(),
+        "--build-arg BUILD_TESTS=1".to_string(),
+        format!("--build-arg LLVM_VERSION={llvm}"),
+    ] {
+        assert!(build.contains(&want), "{want}: {build}");
+    }
+    for copied in ["cp fakecid:/rt ", "cp fakecid:/tests-win "] {
+        assert!(
+            run.calls.iter().any(|c| c.starts_with(copied)),
+            "{copied}: {:?}",
+            run.calls
+        );
+    }
+    assert!(out.join("tests-win").is_dir());
+    // Without it, no tests (and the arguments are still passed).
+    let run = build_cross(
+        "script-no-tests",
+        &["windows", "--out", out.to_str().unwrap()],
+        false,
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.calls[0].contains("--build-arg BUILD_TESTS=0"),
+        "{:?}",
+        run.calls
+    );
+    assert!(
+        !run.calls.iter().any(|c| c.contains(":/tests-win")),
+        "{:?}",
+        run.calls
+    );
+    assert!(out.join("tests-win").is_dir(), "an older tests-win stays");
+    // macOS has no test binaries.
+    let run = build_cross("script-tests-mac", &["macos", "--tests"], false);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("--tests is for windows only"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.calls.is_empty(), "{:?}", run.calls);
 }
 
 /// Only what the script writes is replaced: an `rt/` of the user's in DIR
@@ -495,6 +651,35 @@ fn ci_cross_with_a_shard_keeps_the_total_small() {
     assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["windows", "macos"]);
     let p = plan("ci-cross: macos\nci-shards: none", "ci/run").unwrap();
     assert_eq!(p["cross_parallel"], "1");
+}
+
+/// `ci-cross: windows-tests` asks for the Windows build with the test
+/// binaries (ADR-284): one entry for Windows, with `tests` and a longer
+/// timeout; `all` does not include it.
+#[test]
+fn ci_cross_windows_tests_asks_for_the_test_binaries() {
+    let p = plan("ci-cross: windows-tests\nci-shards: none", "ci/run").unwrap();
+    assert_eq!(p["cross"], "windows-tests");
+    assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["windows"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "tests"), ["1"]);
+    assert!(
+        p["cross_matrix"].contains("\"timeout\":120"),
+        "{}",
+        p["cross_matrix"]
+    );
+    // With `windows` too, one build: the one with the tests.
+    let p = plan("ci-cross: windows, windows-tests, macos", "ci/run").unwrap();
+    assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["windows", "macos"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "tests"), ["1", "0"]);
+    let p = plan("ci-cross: all", "ci/run").unwrap();
+    assert_eq!(matrix_names(&p["cross_matrix"], "tests"), ["0", "0"]);
+    // The workflow passes it to the build and the check, and uploads the
+    // directory on its own.
+    let ci = read(".github/workflows/ci.yml");
+    assert!(ci.contains("CROSS_TESTS: ${{ matrix.tests }}"));
+    assert!(ci.contains("flags+=(--tests)"));
+    assert!(ci.contains("name: cross-${{ matrix.os }}-tests"));
+    assert!(ci.contains("windows-tests"));
 }
 
 #[test]
@@ -762,19 +947,74 @@ fn the_checker_requires_a_code_signature_on_arm64_slices_only() {
     }
 }
 
+/// One member of an `ar` archive: the 60-byte header, the payload, and
+/// the padding to an even offset.
+fn ar_member(name: &str, payload: &[u8]) -> Vec<u8> {
+    let mut m = format!(
+        "{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+        0,
+        0,
+        0,
+        644,
+        payload.len()
+    )
+    .into_bytes();
+    m.extend_from_slice(payload);
+    if payload.len() % 2 == 1 {
+        m.push(b'\n');
+    }
+    m
+}
+
+/// A COFF archive as rustc writes a staticlib for Windows: the linker
+/// members `/` and `//`, then two objects (a short name and a long one)
+/// whose COFF headers name `machine`.
+fn coff_archive(machine: u16) -> Vec<u8> {
+    let mut coff = vec![0u8; 40];
+    coff[..2].copy_from_slice(&machine.to_le_bytes());
+    let mut lib = b"!<arch>\n".to_vec();
+    lib.extend(ar_member("/", &[0u8; 8]));
+    lib.extend(ar_member("//", b"cirka_rt-long-name.rcgu.o/\n"));
+    lib.extend(ar_member("a.o/", &coff));
+    lib.extend(ar_member("/0", &coff));
+    lib
+}
+
 #[test]
 fn the_checker_looks_at_the_runtime_archives_when_there_are_any() {
     let d = fresh("rt");
     let good = pe(0x8664, 3, &["KERNEL32.dll"]);
     write_all(&d, &[("cirka.exe", good.clone()), ("achc.exe", good)]);
     let rt = d.join("rt/x86_64-pc-windows-msvc");
-    std::fs::create_dir_all(&rt).unwrap();
-    let mut lib = b"!<arch>\n".to_vec();
-    lib.extend(std::iter::repeat_n(b' ', 200));
-    std::fs::write(rt.join("cirka_rt.lib"), &lib).unwrap();
+    std::fs::create_dir_all(rt.join("debug")).unwrap();
+    std::fs::write(rt.join("cirka_rt.lib"), coff_archive(0x8664)).unwrap();
+    std::fs::write(rt.join("debug/cirka_rt.lib"), coff_archive(0x8664)).unwrap();
     let (code, out) = check("windows", &d, &[]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("cirka_rt.lib"), "{out}");
+    assert!(out.contains("debug/cirka_rt.lib"), "{out}");
+    assert!(out.contains("2 COFF members for x86-64"), "{out}");
+    // An object for another machine, an archive with no object, an
+    // archive of `!<arch>` and padding only, and a cut member.
+    let mut cut = coff_archive(0x8664);
+    cut.truncate(cut.len() - 30);
+    let mut only_linker = b"!<arch>\n".to_vec();
+    only_linker.extend(ar_member("/", &[0u8; 100]));
+    let mut spaces = b"!<arch>\n".to_vec();
+    spaces.extend(std::iter::repeat_n(b' ', 200));
+    for (bad, why) in [
+        (coff_archive(0xAA64), "machine 0xaa64"),
+        (only_linker, "no object member"),
+        (spaces, "bad member header"),
+        (cut, "runs past the end"),
+    ] {
+        std::fs::write(rt.join("debug/cirka_rt.lib"), &bad).unwrap();
+        let (code, out) = check("windows", &d, &[]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(out.contains("FAIL") && out.contains(why), "{why}: {out}");
+        assert!(!out.contains("Traceback"), "{out}");
+    }
+    std::fs::remove_dir_all(rt.join("debug")).unwrap();
     std::fs::write(rt.join("cirka_rt.lib"), b"MZ").unwrap();
     let (code, out) = check("windows", &d, &[]);
     assert_eq!(code, 1, "{out}");
@@ -794,4 +1034,129 @@ fn the_checker_looks_at_the_runtime_archives_when_there_are_any() {
         out.contains("not a directory") && !out.contains("Traceback"),
         "{out}"
     );
+}
+
+/// `--tests`: the manifest of tests-win names files that exist, and each
+/// .exe under tests-win/bin is an x86-64 console PE without the C runtime
+/// DLLs, the debug CRTs among them (ADR-284).
+#[test]
+fn the_checker_checks_the_windows_test_binaries() {
+    let d = fresh("tests-win");
+    let good = pe(0x8664, 3, &["KERNEL32.dll", "bcrypt.dll"]);
+    write_all(
+        &d,
+        &[("cirka.exe", good.clone()), ("achc.exe", good.clone())],
+    );
+    let t = d.join("tests-win");
+    for sub in ["bin", "expected", "stdin"] {
+        std::fs::create_dir_all(t.join(sub)).unwrap();
+    }
+    std::fs::write(t.join("bin/v001_fib.exe"), &good).unwrap();
+    std::fs::write(t.join("bin/runtime-cirka_rt.exe"), &good).unwrap();
+    std::fs::write(t.join("expected/v001_fib.stdout"), "55\n").unwrap();
+    let manifest = "# name\texecutable\tstdout\texitcode\tstdin\targs\n\
+                    v001_fib\tbin/v001_fib.exe\texpected/v001_fib.stdout\t0\t-\t-\n\
+                    runtime-cirka_rt\tbin/runtime-cirka_rt.exe\t-\t0\t-\t--test-threads=1\n";
+    std::fs::write(t.join("manifest.tsv"), manifest).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("2 entries"), "{out}");
+    assert!(
+        out.contains("v001_fib.exe") && out.contains("runtime-cirka_rt.exe"),
+        "{out}"
+    );
+    // Without `--tests` the directory is not looked at.
+    std::fs::write(t.join("bin/bad.exe"), b"MZ").unwrap();
+    let (code, out) = check("windows", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    for (dll, why) in [
+        ("VCRUNTIME140.dll", "VCRUNTIME140.dll"),
+        ("MSVCP140.dll", "MSVCP140.dll"),
+        ("VCRUNTIME140D.dll", "VCRUNTIME140D.dll"),
+        ("ucrtbased.dll", "ucrtbased.dll"),
+    ] {
+        std::fs::write(t.join("bin/bad.exe"), pe(0x8664, 3, &["KERNEL32.dll", dll])).unwrap();
+        let (code, out) = check("windows", &d, &["--tests"]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(out.contains("FAIL") && out.contains(why), "{why}: {out}");
+    }
+    std::fs::write(t.join("bin/bad.exe"), pe(0x8664, 2, &["KERNEL32.dll"])).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("subsystem 2"), "{out}");
+    std::fs::remove_file(t.join("bin/bad.exe")).unwrap();
+    // A manifest line that names a missing file, or has the wrong shape.
+    std::fs::write(
+        t.join("manifest.tsv"),
+        format!("{manifest}v001_io\tbin/v001_io.exe\texpected/v001_io.stdout\t0\tstdin/v001_io.stdin\t-\nshort\tline\n"),
+    )
+    .unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("bin/v001_io.exe is missing"), "{out}");
+    assert!(out.contains("stdin/v001_io.stdin is missing"), "{out}");
+    assert!(out.contains("2 columns, expected 6"), "{out}");
+    // No tests-win at all, and `--tests` for macOS.
+    std::fs::remove_dir_all(&t).unwrap();
+    let (code, out) = check("windows", &d, &["--tests"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("no manifest"), "{out}");
+    let (code, _) = check("macos", &d, &["--tests"]);
+    assert_eq!(code, 2);
+}
+
+// ---- scripts/win-run-tests.ps1 ----
+
+/// The runner of the Windows test binaries (ADR-284) cannot run here (no
+/// PowerShell on the CI image): its text is checked. It reads the six
+/// columns of build-win-tests.sh's manifest, redirects the process's
+/// standard streams to files (raw bytes, not PowerShell's pipeline, which
+/// decodes with the console's code page), keeps TEMP inside the
+/// directory, skips the runtime's "not supported" exit (whose words come
+/// from `sys::unsupported`), and writes nothing outside the directory.
+#[test]
+fn the_windows_runner_redirects_to_files_and_stays_in_its_directory() {
+    let ps = read("scripts/win-run-tests.ps1");
+    for want in [
+        "#Requires -Version 7",
+        "RedirectStandardInput",
+        "RedirectStandardOutput",
+        "RedirectStandardError",
+        "$env:TEMP = $temp",
+        "$env:TMP = $temp",
+        "$env:TMPDIR = $temp",
+        "$env:CIRKA_LEAK_CHECK = '1'",
+        "[int]$TimeoutSec = 60",
+        "$cols.Count -ne 6",
+        "summary.tsv",
+        "SequenceEqual",
+        "is not supported on Windows yet",
+        "test result: ",
+        "StartsWith($root + $sep",
+    ] {
+        assert!(ps.contains(want), "win-run-tests.ps1 lacks {want:?}");
+    }
+    for refused in [
+        "Out-File",
+        "Set-Content",
+        "Add-Content",
+        "Install-",
+        "Invoke-WebRequest",
+        "Invoke-Expression",
+        "$env:USERPROFILE",
+        "C:\\",
+    ] {
+        assert!(!ps.contains(refused), "win-run-tests.ps1 uses {refused:?}");
+    }
+    // The skip matches the runtime's message on Windows.
+    let sys = read("crates/cirka-runtime/src/sys/mod.rs");
+    assert!(
+        sys.contains("b\" is not supported on \""),
+        "sys::unsupported changed"
+    );
+    assert!(sys.contains("pub const OS_NAME: &str = \"Windows\";"));
+    assert!(sys.contains("b\" yet\""));
+    // The manifest's columns are the ones build-win-tests.sh writes.
+    let build = read("scripts/build-win-tests.sh");
+    assert!(build.contains(r"printf '# name\texecutable\tstdout\texitcode\tstdin\targs\n'"));
 }

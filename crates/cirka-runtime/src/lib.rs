@@ -219,7 +219,9 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     io::fatal(b"cirka runtime: internal error", 3)
 }
 
-#[cfg(test)]
+// The runtime's own tests use the C library's Unix calls (pipes, sockets,
+// epoll, `dup2`): the Windows test build leaves them out (FEAT-0054).
+#[cfg(all(test, unix))]
 mod tests;
 
 /// The runtime state is single-threaded; every unit test touching it, or
@@ -282,8 +284,9 @@ static LIVE_CALLBACKS: core::sync::atomic::AtomicUsize = core::sync::atomic::Ato
 /// loop (if any) is asked to stop, and the callback returns `t`; the test
 /// fails when its [`TestGuard`] is dropped. A body that consumes `t`
 /// (`work` and `done` of the loop's tests) does so after its last
-/// assertion, so that `t` is still alive when it is returned.
-#[cfg(test)]
+/// assertion, so that `t` is still alive when it is returned. Used by
+/// Unix-only tests.
+#[cfg(all(test, unix))]
 pub(crate) fn guard(t: object::Obj, body: impl FnOnce(object::Obj) -> object::Obj) -> object::Obj {
     use core::sync::atomic::Ordering;
     LIVE_CALLBACKS.fetch_add(1, Ordering::AcqRel);
