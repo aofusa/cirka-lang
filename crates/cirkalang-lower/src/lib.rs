@@ -1019,9 +1019,11 @@ impl<'a> Lower<'a> {
     /// expression: an argument of an instance computed from a run-time
     /// value, `Tagged (if (k < 5) { 1 } else { 2 }) Bool` (BUG-0253).
     /// Evaluation is strict, so computing the scrutinee first keeps the
-    /// meaning. A scrutinee that needs an erased variable is bound with
-    /// multiplicity 0: the match is then on an erased value, as for an
-    /// erased variable ([`Lower::erased_case`]), and nothing is computed.
+    /// meaning. The binder is always run-time data (multiplicity many): an
+    /// erased variable used in the scrutinee is still an internal error when
+    /// the scrutinee is lowered, never a match that silently takes its first
+    /// alternative ([`Lower::erased_case`]). The checks before lowering
+    /// (E0304, TT Lint) reject such uses already.
     fn case_on_expr(&self, cx: &mut Cx, k: &Case, want: Option<&c::Type>) -> (c::Expr, c::Type) {
         let sty = self.infer_ty(cx, &k.scrut);
         let shifted = match (&sty, shift(&Term::Case(Rc::new(k.clone())), 0, 1)) {
@@ -1037,25 +1039,10 @@ impl<'a> Lower<'a> {
         // The match under the new binder, on it.
         let mut sk = (*sk).clone();
         sk.scrut = Term::Var(0);
-        // Lower the scrutinee once on a copy of the context to learn
-        // whether it uses an erased variable at run time; its other errors
-        // are reported again when it is lowered for real.
-        let mark = self.errs.borrow().len();
-        let erased = {
-            let mut scx = cx.clone();
-            let _ = self.expr(&mut scx, &k.scrut, None);
-            let errs = self.errs.borrow();
-            errs.len() > mark
-                && errs[mark..]
-                    .iter()
-                    .all(|e| e.starts_with("erased variable"))
-        };
-        self.errs.borrow_mut().truncate(mark);
-        let m = if erased { Mult::Zero } else { Mult::Many };
         let a = self.ev().quote(cx.lvl(), &sty);
         let t = Term::Let(
             Rc::from("s"),
-            m,
+            Mult::Many,
             Rc::new(a),
             Rc::new(k.scrut.clone()),
             Rc::new(Term::Case(Rc::new(sk))),
