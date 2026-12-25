@@ -436,11 +436,19 @@ pub(crate) fn compile_and_run(
 /// ended it (`cirka_exit_signal`, aCHC's `exitWith (ExitFailure (-n))`;
 /// the MIR interpreter's code, 05-runtime.md §7, BUG-0050).
 pub fn program_status(st: std::process::ExitStatus) -> u8 {
-    use std::os::unix::process::ExitStatusExt;
-    match (st.code(), st.signal()) {
-        (Some(c), _) => c as u8,
-        (None, Some(s)) => (128 + s) as u8,
-        (None, None) => 1,
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        match (st.code(), st.signal()) {
+            (Some(c), _) => c as u8,
+            (None, Some(s)) => (128 + s) as u8,
+            (None, None) => 1,
+        }
+    }
+    // Windows has no signals: a process always ends with a code.
+    #[cfg(not(unix))]
+    {
+        st.code().map_or(1, |c| c as u8)
     }
 }
 
@@ -617,6 +625,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn run_passes_signals_on_as_a_shell_shows_them() {
         // Raw wait statuses: an exit code in bits 8..16, a signal in the low

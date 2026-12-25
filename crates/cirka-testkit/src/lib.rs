@@ -693,10 +693,14 @@ pub fn run_with_stdin_timeout(
 /// shows it: 128 + the signal (the MIR interpreter's code for
 /// `cirka_exit_signal`, 05-runtime.md §7).
 pub fn exit_code(status: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
     use std::os::unix::process::ExitStatusExt;
-    status
-        .code()
-        .unwrap_or_else(|| 128 + status.signal().unwrap_or(9))
+    #[cfg(unix)]
+    let signal = status.signal().unwrap_or(9);
+    // Windows has no signals: an exit code is always there.
+    #[cfg(not(unix))]
+    let signal = 9;
+    status.code().unwrap_or_else(|| 128 + signal)
 }
 
 /// Runs a Haskell program with GHC (`CIRKA_GHC`) and caches the result under

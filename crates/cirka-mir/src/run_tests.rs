@@ -831,6 +831,10 @@ fn c_after_chdir_needs_a_native_build() {
 
 /// The host name is the kernel's.
 #[test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "reads /proc/sys/kernel/hostname (BUG-0169)"
+)]
 fn the_host_name_is_the_kernels() {
     let want = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
     let m = module(

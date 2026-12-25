@@ -56,7 +56,7 @@ API と規則の詳細は [spec-v0.0.6.md](cirkalang/spec-v0.0.6.md) §3。
 
 値が空なら、その遠隔検証は行わない (スキップ)。実際の値は利用者の `.env` にのみ書く。
 
-### 3.2 前提: ターゲットの移植
+### 3.2 前提: ターゲットの移植とクロスビルド
 
 aCHC / CirkaLang は x86_64 Linux 向けのコードしか生成しないため、GUI を遠隔で検証するには対象 OS への移植が必要になる。
 
@@ -65,9 +65,58 @@ aCHC / CirkaLang は x86_64 Linux 向けのコードしか生成しないため�
 | macOS | Mach-O 出力・ターゲットトリプル (ホストの CPU に合わせる)、ランタイムの POSIX 移植 (`mmap`・pthread はそのまま、epoll の代わりに kqueue)、Vulkan は MoltenVK (Vulkan SDK) | FEAT-0053 |
 | Windows | PE/COFF 出力 (x86_64-pc-windows-msvc を第一候補)、ランタイムの Win32 移植 (`VirtualAlloc`・スレッド・コンソール I/O・スタックサイズ)、アンワインドは SEH (当面 abort) | FEAT-0054 |
 
-- **ビルドは遠隔ホスト上でネイティブに行う** (ソースを同期し、遠隔ホストの Rust と clang/LLVM でコンパイラとランタイムをビルドする)。
-  macOS 向けの Docker からのクロスビルドは SDK とリンカの問題で現実的でないため。
-- 遠隔ホストに必要なもの: Rust、clang/LLVM、Vulkan SDK (macOS は MoltenVK を含む)、GLFW (ウィンドウ作成)。
+#### 3.2.1 ビルドの方法 (ADR-252)
+
+**ツールチェーン (`cirka`・`achc`) は、遠隔ホストではなく Docker (Linux) でクロスビルドする。** 遠隔ホストには、できあがった実行ファイルと、`scripts/remote.sh` が同期したリポジトリのファイル (標準ライブラリ `lib/`・テスト) だけを置く。遠隔ホストに Rust は要らない。
+
+- 以前の判断は「macOS 向けの Docker からのクロスビルドは SDK とリンカの問題で現実的でない」だった。これを次の 2 つの理由で改める。
+  - macOS: cargo-zigbuild は zig をリンカに使い、イメージに macOS の SDK が同梱されている。x86_64 と arm64 を 1 回で作り、universal2 (fat バイナリ) にまとめられる。
+  - Windows: cargo-xwin が Microsoft の CRT と Windows SDK を取得し (xwin)、MSVC ABI の PE を `lld-link` でリンクする。C ランタイムは静的にリンクする (`-C target-feature=+crt-static`) ので、`VCRUNTIME140.dll` に依存しない。
+  - どちらも利用者の veil-proxy で使っている (同じイメージ、同じダイジェストの固定)。
+- 遠隔ホストでのネイティブビルドをやめる実際の理由は、Windows ホストに clang がないこと、macOS ホストの空きディスクが少ないこと、ビルドの再現性 (Docker のイメージは固定できる) である。ネイティブビルドは、`scripts/remote.sh <mac|win> build` で今も使える代わりの手段として残す。
+- ネイティブコードを作る (`cirka run` / `build` の既定の経路) には、遠隔ホストに clang とランタイムが要る。ランタイム (`libcirka_rt.a`・`cirka_rt.lib`) の移植 (FEAT-0053 / 0054、P2C-2 の 2 回目) が終わるまでは、遠隔ホストで動かせるのは、clang もランタイムも使わない次のものだけである。
+  - `cirka --version`、`cirka check <ファイル>`、`cirka run --interp <ファイル>` (バイトコード VM)。`achc` も同じ。
+  - 標準出力・算術・データ型・文字列だけを使うプログラム。ディレクトリ・子プロセス・C の関数の呼び出しは、下の表のとおり動かない。
+- ランタイムのステージは同じ Dockerfile の中にあるが、`BUILD_RUNTIME` が既定で 0 のため無効である。ランタイムが各ターゲットでビルドできるようになったら `scripts/build-cross.sh <os> --runtime` で有効にする。
+
+#### 3.2.2 Docker ファイルと成果物
+
+| ファイル | 内容 |
+|----------|------|
+| `docker/Dockerfile.windows` | `messense/cargo-xwin` (ダイジェストで固定)。ステージは `tool-builder` → `cacher` → `builder` → `artifact` (`FROM scratch`)。`cacher` は空のクレートを 1 度ビルドして、CRT と SDK を `/xwin-cache` に取得する (ソースを変えても取り直さない)。成果物は `cirka.exe`・`achc.exe` |
+| `docker/Dockerfile.macos` | `messense/cargo-zigbuild` (ダイジェストで固定)。同じステージ。`cacher` は zig のキャッシュを温める。成果物は universal2 の `cirka`・`achc` |
+| `scripts/build-cross.sh <windows\|macos> [--out DIR] [--runtime]` | `docker build --target artifact` の後、`docker create`・`docker cp`・`docker rm` で取り出す (`--output type=local` は snap 版 Docker で `lchownat` が失敗するため)。このスクリプトが付けたタグのイメージだけを消す (prune はしない)。既定の出力先は `docs/artifacts/cross/<os>/` (git 管理外) |
+| `scripts/check-cross-artifacts.py` | 成果物の検査 (標準ライブラリだけの Python)。PE は machine 0x8664・コンソール・`VCRUNTIME`・`MSVCP`・`api-ms-win-crt-*` の import がないこと。Mach-O は fat の x86_64 + arm64 (または 1 つの 64 ビットのスライス) の実行ファイルで、arm64 のスライスにコード署名 (`LC_CODE_SIGNATURE`) があること |
+
+- Rust のバージョンは `rust-toolchain.toml` の `channel` から読む (Dockerfile に書き写さない)。
+- ツールチェーンのクレートは標準ライブラリだけを使う (外部のクレートがない) ので、依存だけを先にビルドする `cacher` の本来の役割はない。このため `cacher` は、取得に時間のかかる CRT / SDK と zig のキャッシュを担う。
+- CI では、先頭コミットのメッセージに `ci-cross: windows,macos` を書いたときだけ動く ([10-testing.md](10-testing.md) §6.3、ADR-254)。
+
+**ライセンス**
+
+- xwin は Microsoft の Visual C++ CRT と Windows SDK を Microsoft のサーバーから取得し、Microsoft の条件の下で使う。cargo-xwin がライセンスへの同意を代行する (veil-proxy のイメージと同じ)。取得したファイルはビルドのキャッシュにあり、成果物 (`cirka.exe`) には含まれない。ただし `+crt-static` により、CRT のコードの一部が実行ファイルに静的に入る。再配布の条件は Microsoft の再頒布可能コードの規定に従う。
+- cargo-zigbuild のイメージは macOS の SDK (MacOSX11.3.sdk) を同梱する。Apple の条件の下にあり、リンカがシステムライブラリのスタブを読むために使う。成果物には含まれない。
+- CirkaLang はいずれも配布しない (Docker のイメージをレジストリに載せない。CI の成果物は `cirka`・`achc` の実行ファイルだけ)。
+
+#### 3.2.3 コンパイラの移植 (ADR-253)
+
+`cirka`・`achc` と使うクレートは `x86_64-pc-windows-msvc`・`x86_64-apple-darwin`・`aarch64-apple-darwin` でもビルドできる。Unix だけの部分は `cfg(unix)` / `cfg(windows)` で分け、Windows に `std` の代わりがあれば使い、なければ「このプラットフォームではまだ対応していない」と実行時に報告する (パニックしない)。Linux の動作は変えない。
+
+| 機能 | Linux | macOS | Windows |
+|------|-------|-------|---------|
+| `check`・`fmt`・`lint`・`lsp`・REPL | 動く | 動く | 動く (LSP のクラッシュの印は `%LOCALAPPDATA%` の下、ファイルの権限ビットは使わない) |
+| `run --interp` の出力・算術・データ型・文字列・ファイル (記述子) | 動く | 動く | 動く |
+| インタプリタの C 関数呼び出し (`extern`) | x86-64 System V | x86-64 は動く。arm64 は報告 (BUG-0166) | 報告 |
+| インタプリタのディレクトリ・作業ディレクトリ・ホスト名・子プロセス (`Std.Fs` の一部・`Std.Process`) | 動く | 動く (`EAGAIN`・ホスト名 (`gethostname`)・エラーの文 (`strerror_r`) は macOS の値。残りは BUG-0169) | 報告 (BUG-0165) |
+| 乱数・環境変数 | `/dev/urandom`・`environ` | 同じ | システムの乱数 (`BCryptGenRandom`)・UTF-8 に直した環境変数 |
+| `bindgen` (libclang の動的な読み込み) | 動く | `libclang.dylib` を探す | 報告 |
+| ネイティブの実行ファイル (`run`・`build`) | 動く | ランタイムの移植後 (FEAT-0053) | ランタイムの移植後 (FEAT-0054) |
+
+**標準ライブラリの場所** (遠隔ホストで、リポジトリの checkout から動かすとき)
+
+- `cirka` は `CIRKA_LIB_DIR`、`achc` は `ACHC_LIB_DIR` で場所を指定できる。
+- 指定がなければ、実行ファイルの隣の `../lib/cirkalang` (`../lib/cirka-base`)、ビルドしたときのソースの場所 (Docker でビルドした実行ファイルでは存在しない)、の順に探し、最後に、実行ファイルのディレクトリと現在のディレクトリのそれぞれの祖先を順にたどって `lib/cirkalang` (`lib/cirka-base`) を探す。
+- `scripts/remote.sh` で同期した作業ディレクトリは checkout なので、その中 (例: `docs/artifacts/cross/windows/cirka.exe` に置いた実行ファイル、または作業ディレクトリでの起動) なら、環境変数なしで標準ライブラリが見つかる。
 
 ### 3.3 手順 (`scripts/remote.sh`、FEAT-0052)
 
