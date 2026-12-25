@@ -19,12 +19,16 @@ Reads the message of the head commit of the pushed ref from $HEAD_MESSAGE
                              and the Windows test binaries
                              (build-cross.sh --tests, ADR-284), uploaded
                              as `cross-windows-tests`; `all` does not
-                             include it
+                             include it. `macos-runtime` is `macos` with
+                             the runtime (build-cross.sh macos --runtime,
+                             ADR-286): rt/<triple>/libcirka_rt.a, release
+                             and debug, in the artifact `cross-macos`, for
+                             scripts/mac-run-tests.sh; not in `all` either
 
 and writes `mode`, `bless`, `full`, `filter`, `early`, `tests`, `parallel`,
 `matrix` (the JSON of `strategy.matrix`), `cross` (the requested systems,
 comma separated, or empty), `cross_matrix` (entries `os`, `timeout` and
-`tests`, "1" for windows-tests) and `cross_parallel` to $GITHUB_OUTPUT. Standard library only.
+`tests`, "1" for windows-tests, and `runtime`, "1" for macos-runtime) and `cross_parallel` to $GITHUB_OUTPUT. Standard library only.
 
 The cross job counts toward the 6 jobs at a time of the repository: it runs
 one build at a time, and while it runs the test matrix gets one job less
@@ -121,8 +125,14 @@ JOBS_PER_LANE = 3
 # minutes (the download of the SDK and the build take about 30).
 CROSS = {"windows": 90, "macos": 90}
 # Values of `ci-cross` that build more than the toolchain: name -> (system,
-# timeout). The runtime and the test binaries add about half an hour.
-CROSS_TESTS = {"windows-tests": ("windows", 120)}
+# timeout, tests, runtime). The runtime and the test binaries add about half
+# an hour. `tests` ("1") is build-cross.sh --tests (windows; it builds the
+# runtime too); `runtime` ("1") is build-cross.sh --runtime alone (macos:
+# the runtime is the whole of what the Mac needs besides the compilers).
+CROSS_MORE = {
+    "windows-tests": ("windows", 120, "1", "0"),
+    "macos-runtime": ("macos", 120, "0", "1"),
+}
 
 
 def control(message, key):
@@ -138,13 +148,13 @@ def cross_list(value):
         return list(CROSS)
     names = []
     for n in (t.strip().lower() for t in value.split(",")):
-        if n not in CROSS and n not in CROSS_TESTS:
-            known = ", ".join(list(CROSS) + list(CROSS_TESTS))
+        if n not in CROSS and n not in CROSS_MORE:
+            known = ", ".join(list(CROSS) + list(CROSS_MORE))
             fail(f"unknown ci-cross: {n} ({known}, all, none)")
         if n not in names:
             names.append(n)
     # One build per system: `windows-tests` also builds what `windows` does.
-    for n, (system, _) in CROSS_TESTS.items():
+    for n, (system, *_) in CROSS_MORE.items():
         if n in names and system in names:
             names.remove(system)
     return names
@@ -152,10 +162,10 @@ def cross_list(value):
 
 def cross_entry(name):
     """The cross job's matrix entry of a `ci-cross` value."""
-    if name in CROSS_TESTS:
-        system, timeout = CROSS_TESTS[name]
-        return {"os": system, "timeout": timeout, "tests": "1"}
-    return {"os": name, "timeout": CROSS[name], "tests": "0"}
+    if name in CROSS_MORE:
+        system, timeout, tests, runtime = CROSS_MORE[name]
+        return {"os": system, "timeout": timeout, "tests": tests, "runtime": runtime}
+    return {"os": name, "timeout": CROSS[name], "tests": "0", "runtime": "0"}
 
 
 def fail(msg):
@@ -247,7 +257,7 @@ def main():
     if cross and tests and not par:
         parallel = max(1, parallel - 1)
     cross_include = [cross_entry(n) for n in cross] or [
-        {"os": "none", "timeout": 5, "tests": "0"}
+        {"os": "none", "timeout": 5, "tests": "0", "runtime": "0"}
     ]
     cross_parallel = 1 if tests else min(len(cross_include), parallel)
     # Totals can be checked against the list of all tests only when every

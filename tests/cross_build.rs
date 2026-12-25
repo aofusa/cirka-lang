@@ -215,6 +215,36 @@ fn the_macos_build_is_universal2() {
     assert!(text.contains("cargo zigbuild"));
 }
 
+/// The macOS runtime stage builds the four archives (two architectures,
+/// release and debug) with the flags of `build-runtime.sh --target` and
+/// lays them out as the driver looks for them (ADR-286).
+#[test]
+fn the_macos_image_builds_the_runtime_for_both_architectures_and_flavours() {
+    let text = read("docker/Dockerfile.macos");
+    for want in [
+        "ARG BUILD_RUNTIME=0",
+        "if [ \"${BUILD_RUNTIME}\" = 1 ]; then",
+        "for t in aarch64-apple-darwin x86_64-apple-darwin; do",
+        "--features debug-rt",
+        "export RUSTFLAGS=\"\"",
+        "--target-dir \"target/rt-$t\"",
+        "--target-dir \"target/rt-debug-$t\"",
+        "/out/rt/$t/libcirka_rt.a",
+        "/out/rt/$t/debug/libcirka_rt.a",
+    ] {
+        assert!(text.contains(want), "Dockerfile.macos lacks {want:?}");
+    }
+    // The flags are those of the script for another target: none.
+    let script = read("scripts/build-runtime.sh");
+    assert!(
+        script.contains("plain=\"\""),
+        "build-runtime.sh changed its flags"
+    );
+    assert!(script.contains(
+        "RUSTFLAGS=\"$plain\" cargo build -q -p cirka-runtime --release --target \"$t\""
+    ));
+}
+
 /// The Rust version is not written twice: `build-cross.sh` reads the
 /// channel of rust-toolchain.toml and passes it, the Dockerfiles install it,
 /// pin it with `RUSTUP_TOOLCHAIN` (a variable of the base image would
@@ -682,6 +712,41 @@ fn ci_cross_windows_tests_asks_for_the_test_binaries() {
     assert!(ci.contains("windows-tests"));
 }
 
+/// `ci-cross: macos-runtime` asks for the macOS build with the runtime
+/// (ADR-286): one entry for macOS with `runtime`, not `tests`; `all` does
+/// not include it, and it replaces `macos` when both are named.
+#[test]
+fn ci_cross_macos_runtime_asks_for_the_runtime_archives() {
+    let p = plan("ci-cross: macos-runtime\nci-shards: none", "ci/run").unwrap();
+    assert_eq!(p["cross"], "macos-runtime");
+    assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["macos"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "runtime"), ["1"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "tests"), ["0"]);
+    assert!(
+        p["cross_matrix"].contains("\"timeout\":120"),
+        "{}",
+        p["cross_matrix"]
+    );
+    let p = plan("ci-cross: macos, macos-runtime, windows-tests", "ci/run").unwrap();
+    assert_eq!(matrix_names(&p["cross_matrix"], "os"), ["macos", "windows"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "runtime"), ["1", "0"]);
+    assert_eq!(matrix_names(&p["cross_matrix"], "tests"), ["0", "1"]);
+    let p = plan("ci-cross: all", "ci/run").unwrap();
+    assert_eq!(matrix_names(&p["cross_matrix"], "runtime"), ["0", "0"]);
+    // Two cross builds (macos-runtime and windows-tests) with `none`
+    // run side by side up to the lane's limit; with the tests, one.
+    let p = plan(
+        "ci-cross: macos-runtime,windows-tests\nci-shards: none",
+        "ci/lane-x",
+    )
+    .unwrap();
+    assert_eq!(p["cross_parallel"], "2");
+    let ci = read(".github/workflows/ci.yml");
+    assert!(ci.contains("CROSS_RUNTIME: ${{ matrix.runtime }}"));
+    assert!(ci.contains("flags+=(--runtime)"));
+    assert!(ci.contains("macos-runtime"));
+}
+
 #[test]
 fn ci_plan_refuses_a_run_with_nothing_to_do_and_unknown_systems() {
     let e = plan("ci-shards: none", "ci/run").unwrap_err();
@@ -1034,6 +1099,130 @@ fn the_checker_looks_at_the_runtime_archives_when_there_are_any() {
         out.contains("not a directory") && !out.contains("Traceback"),
         "{out}"
     );
+}
+
+/// A Darwin archive as rustc writes a staticlib for macOS: BSD long names
+/// `#1/N` (the name, padded with NULs, comes first in the payload), the
+/// symbol table `__.SYMDEF SORTED`, then Mach-O objects of `cpu`.
+fn darwin_archive(cpu: u32, member: &[u8]) -> Vec<u8> {
+    let bsd = |name: &str, payload: &[u8]| {
+        let mut raw = name.as_bytes().to_vec();
+        raw.push(0);
+        while raw.len() % 8 != 0 {
+            raw.push(0);
+        }
+        let header = format!("#1/{}", raw.len());
+        raw.extend_from_slice(payload);
+        ar_member(&header, &raw)
+    };
+    let mut object = vec![0u8; 64];
+    put32(&mut object, 0, 0xFEED_FACF);
+    put32(&mut object, 4, cpu);
+    put32(&mut object, 12, 1);
+    let mut lib = b"!<arch>\n".to_vec();
+    lib.extend(bsd("__.SYMDEF SORTED", &[0u8; 16]));
+    lib.extend(bsd("cirka_rt-0123456789abcdef.rcgu.o", &object));
+    lib.extend(bsd("second.o", member));
+    lib
+}
+
+/// The macOS runtime archives (ADR-286): Mach-O objects of the triple's
+/// CPU, no ELF or COFF member; `--runtime` requires both triples with
+/// both flavours.
+#[test]
+fn the_checker_reads_the_macos_runtime_archives() {
+    let d = fresh("rt-mac");
+    let cli = macho(&[CPU_X86_64, CPU_ARM64], true, 2, true);
+    write_all(&d, &[("cirka", cli.clone()), ("achc", cli)]);
+    let mut object = vec![0u8; 64];
+    put32(&mut object, 0, 0xFEED_FACF);
+    put32(&mut object, 12, 1);
+    let arm = {
+        let mut o = object.clone();
+        put32(&mut o, 4, CPU_ARM64);
+        o
+    };
+    let intel = {
+        let mut o = object.clone();
+        put32(&mut o, 4, CPU_X86_64);
+        o
+    };
+    for (triple, cpu, member) in [
+        ("aarch64-apple-darwin", CPU_ARM64, &arm),
+        ("x86_64-apple-darwin", CPU_X86_64, &intel),
+    ] {
+        std::fs::create_dir_all(d.join(format!("rt/{triple}/debug"))).unwrap();
+        for sub in ["", "debug/"] {
+            std::fs::write(
+                d.join(format!("rt/{triple}/{sub}libcirka_rt.a")),
+                darwin_archive(cpu, member),
+            )
+            .unwrap();
+        }
+    }
+    let (code, out) = check("macos", &d, &["--runtime"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("2 Mach-O objects for arm64"), "{out}");
+    assert!(out.contains("2 Mach-O objects for x86_64"), "{out}");
+    assert!(out.contains("debug/libcirka_rt.a"), "{out}");
+    // Without --runtime, the same files are checked and pass.
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 0, "{out}");
+    // An x86-64 object in the arm64 archive, an ELF member and a COFF
+    // member (from a wrong build), an executable, a cut name, a file that
+    // is not the runtime.
+    let arm_lib = d.join("rt/aarch64-apple-darwin/debug/libcirka_rt.a");
+    let mut elf = vec![0u8; 64];
+    elf[..4].copy_from_slice(b"\x7fELF");
+    let mut coff = vec![0u8; 64];
+    coff[..2].copy_from_slice(&0x8664u16.to_le_bytes());
+    let mut exec = arm.clone();
+    put32(&mut exec, 12, 2);
+    for (member, why) in [
+        (&intel, "expected arm64"),
+        (&elf, "an ELF object"),
+        (&coff, "a COFF object"),
+        (&exec, "expected 1 (object)"),
+    ] {
+        std::fs::write(&arm_lib, darwin_archive(CPU_ARM64, member)).unwrap();
+        let (code, out) = check("macos", &d, &["--runtime"]);
+        assert_eq!(code, 1, "{why}: {out}");
+        assert!(out.contains("FAIL") && out.contains(why), "{why}: {out}");
+        assert!(!out.contains("Traceback"), "{out}");
+    }
+    let mut cut = darwin_archive(CPU_ARM64, &arm);
+    cut.truncate(cut.len() - 30);
+    std::fs::write(&arm_lib, cut).unwrap();
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("runs past the end"), "{out}");
+    std::fs::write(&arm_lib, darwin_archive(CPU_ARM64, &arm)).unwrap();
+    // --runtime asks for all four archives.
+    std::fs::remove_file(d.join("rt/x86_64-apple-darwin/debug/libcirka_rt.a")).unwrap();
+    let (code, out) = check("macos", &d, &["--runtime"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("x86_64-apple-darwin/debug/libcirka_rt.a: missing"),
+        "{out}"
+    );
+    let (code, _) = check("macos", &d, &[]);
+    assert_eq!(
+        code, 0,
+        "without --runtime a missing flavour is not asked for"
+    );
+    // A file in rt/<triple>/ that is not the runtime is refused.
+    std::fs::write(d.join("rt/aarch64-apple-darwin/stray.a"), b"!<arch>\n").unwrap();
+    let (code, out) = check("macos", &d, &[]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("unexpected file"), "{out}");
+    // `--runtime` with no rt/ at all.
+    std::fs::remove_dir_all(d.join("rt")).unwrap();
+    let (code, out) = check("macos", &d, &["--runtime"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("the runtime was asked for"), "{out}");
+    // And it is for macos only.
+    let (code, _) = check("windows", &d, &["--runtime"]);
+    assert_eq!(code, 2);
 }
 
 /// `--tests`: the manifest of tests-win names files that exist, and each

@@ -20,7 +20,8 @@
 #   builder       builds cirka and achc as universal2 (cargo-zigbuild builds
 #                 both architectures and joins them with lipo) and, when
 #                 asked, the runtime for each architecture
-#   artifact      FROM scratch: /cirka /achc [/rt/<triple>/libcirka_rt.a]
+#   artifact      FROM scratch: /cirka /achc
+#                 [/rt/<triple>/libcirka_rt.a /rt/<triple>/debug/libcirka_rt.a]
 #
 # The workspace has no external crates (only std), so there are no
 # dependencies to build before the sources.
@@ -72,15 +73,17 @@ RUN cargo init --name stub --vcs none . \
 # ==========================================
 FROM tool-builder AS builder
 
-# The runtime library `libcirka_rt.a` (the staticlib of crates/cirka-runtime)
-# builds only after the runtime is ported to macOS (FEAT-0053, P2C-2 round
-# 2). Until then this stays 0: pass `--build-arg BUILD_RUNTIME=1`
-# (scripts/build-cross.sh macos --runtime) when the port is merged. The
-# flags of the runtime are the ones of scripts/build-runtime.sh for the
-# target; set RUNTIME_RUSTFLAGS to them (empty: none). RUSTFLAGS replaces
-# any target flags; harmless for a staticlib, which is not linked here.
+# The runtime library `libcirka_rt.a` (the staticlib of crates/cirka-runtime,
+# ported to macOS in FEAT-0053 round 2), built when asked:
+# `--build-arg BUILD_RUNTIME=1` (scripts/build-cross.sh macos --runtime).
+# One archive per architecture and flavour, release and debug
+# (`--features debug-rt`), with the flags of scripts/build-runtime.sh
+# --target for another target: `plain`, none of its own (the same as the
+# driver's PLAIN_RUSTFLAGS off Linux). Each flavour has its own target
+# directory, as in the script. The driver of a Mac finds them at
+# $CIRKA_RUNTIME_DIR/libcirka_rt.a and .../debug/libcirka_rt.a, with
+# CIRKA_RUNTIME_DIR=rt/<triple> (07-backend.md §4.2, ADR-286).
 ARG BUILD_RUNTIME=0
-ARG RUNTIME_RUSTFLAGS=""
 
 COPY --from=cacher /zig-cache /zig-cache
 COPY . /app
@@ -91,15 +94,21 @@ RUN cargo zigbuild --release --locked --target universal2-apple-darwin -p cirka 
     && mkdir -p /out \
     && cp target/universal2-apple-darwin/release/cirka target/universal2-apple-darwin/release/achc /out/
 
-# Disabled until the runtime builds for macOS (see the ARG above). One
-# archive per architecture (a native program links the one of its target).
+# `cargo zigbuild` for a staticlib only compiles: zig is the C compiler and
+# nothing is linked. RUSTFLAGS is set to the empty string on purpose, as
+# build-runtime.sh does, so that no flag of the base image applies.
 RUN if [ "${BUILD_RUNTIME}" = 1 ]; then \
-        if [ -n "${RUNTIME_RUSTFLAGS}" ]; then export RUSTFLAGS="${RUNTIME_RUSTFLAGS}"; fi \
-        && for t in aarch64-apple-darwin x86_64-apple-darwin; do \
+        set -eux; \
+        export RUSTFLAGS=""; \
+        for t in aarch64-apple-darwin x86_64-apple-darwin; do \
             cargo zigbuild --release --locked --target "$t" -p cirka-runtime \
-            && mkdir -p "/out/rt/$t" \
-            && cp "target/$t/release/libcirka_rt.a" "/out/rt/$t/" \
-            || exit 1; \
+                --target-dir "target/rt-$t"; \
+            cargo zigbuild --release --locked --target "$t" -p cirka-runtime --features debug-rt \
+                --target-dir "target/rt-debug-$t"; \
+            mkdir -p "/out/rt/$t/debug"; \
+            cp "target/rt-$t/$t/release/libcirka_rt.a" "/out/rt/$t/libcirka_rt.a"; \
+            cp "target/rt-debug-$t/$t/release/libcirka_rt.a" "/out/rt/$t/debug/libcirka_rt.a"; \
+            ls -l "/out/rt/$t" "/out/rt/$t/debug"; \
         done; \
     fi
 

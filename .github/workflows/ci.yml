@@ -48,6 +48,13 @@
 #                            check-cross-artifacts.py --tests and uploaded as
 #                            cross-windows-tests, for scripts/win-run-tests.ps1
 #                            on the Windows host (CI does not run them)
+#                            `macos-runtime` (not in `all`) is `macos` with
+#                            the runtime (build-cross.sh macos --runtime,
+#                            ADR-286): rt/<triple>/libcirka_rt.a and
+#                            debug/libcirka_rt.a for both Apple triples,
+#                            checked with check-cross-artifacts.py
+#                            --runtime and uploaded in cross-macos, for
+#                            scripts/mac-run-tests.sh on the Mac
 #
 # Without control lines every test job runs, unfiltered, and the report job
 # checks that each test function of tests/ ran in exactly one shard.
@@ -427,6 +434,8 @@ jobs:
       TARGET_OS: ${{ matrix.os }}
       # "1": also the runtime and the Windows test binaries (windows-tests).
       CROSS_TESTS: ${{ matrix.tests }}
+      # "1": the runtime alone (macos-runtime).
+      CROSS_RUNTIME: ${{ matrix.runtime }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Free disk space
@@ -438,6 +447,7 @@ jobs:
           set -o pipefail
           flags=()
           if [ "$CROSS_TESTS" = 1 ]; then flags+=(--tests); fi
+          if [ "$CROSS_RUNTIME" = 1 ]; then flags+=(--runtime); fi
           scripts/build-cross.sh "$TARGET_OS" ${flags[@]+"${flags[@]}"} --out "$RUNNER_TEMP/cross/$TARGET_OS" 2>&1 \
             | tee "$RUNNER_TEMP/cross-logs/build-$TARGET_OS.log"
       - name: Check the files
@@ -446,6 +456,7 @@ jobs:
           python3 -I scripts/check-cross-artifacts.py --self-test
           flags=()
           if [ "$CROSS_TESTS" = 1 ]; then flags+=(--tests); fi
+          if [ "$CROSS_RUNTIME" = 1 ]; then flags+=(--runtime); fi
           python3 -I scripts/check-cross-artifacts.py "$TARGET_OS" "$RUNNER_TEMP/cross/$TARGET_OS" \
             ${flags[@]+"${flags[@]}"} 2>&1 | tee "$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log"
       # Also when the check fails: its FAIL lines are what the summary is for.
