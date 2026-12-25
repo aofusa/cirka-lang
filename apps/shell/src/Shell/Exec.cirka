@@ -204,8 +204,8 @@ fn dispatchCommand(
     [] => pure (keep persist sh (assignAll sh assigns False), Finished 0);
     name :: args => if (isBuiltin name args) do {
       (sh2, out) <- builtinResult fs sh (assignAll sh assigns True) name args persist;
-      sendOut out res outFd spill;
-      pure (keep persist sh sh2, Finished (statusOfOut out))
+      sent <- sendOut out res outFd spill;
+      pure (keep persist sh sh2, Finished (if (sent) { statusOfOut out } else { 1 }))
     } else {
       runExternal fs sh assigns name args res inFd outFd
     };
@@ -238,32 +238,51 @@ fn builtinResult(
   }
 }
 
--- Writes what a builtin gave where its output and error go. Output for the
--- pipe to the next stage that is too big for the pipe (it would block, as no
--- reader runs yet) goes through a temporary file that takes the place of the
--- pipe's read end `spill`.
-fn sendOut(out : Out, res : List Res, outFd : Int, spill : Int) -> IO () {
+-- Writes what a builtin gave where its output and error go; False if the
+-- output could not be written. Output for the pipe to the next stage that
+-- is too big for the pipe (it would block, as no reader runs yet) goes
+-- through a temporary file that takes the place of the pipe's read end
+-- `spill`.
+fn sendOut(out : Out, res : List Res, outFd : Int, spill : Int) -> IO Bool {
   match out {
     MkOut _ text err =>
       sendTo (destinations res (if (outFd >= 0) { outFd } else { 1 }) 2 []) outFd spill text err;
   }
 }
 
-fn sendTo(dests : (Int, Int), outFd : Int, spill : Int, text : String, err : String) -> IO () {
+fn sendTo(
+  dests : (Int, Int),
+  outFd : Int,
+  spill : Int,
+  text : String,
+  err : String
+) -> IO Bool {
   match dests {
     (d1, d2) => do {
-      spilled <- trySpill d1 outFd spill text;
-      if (spilled) { pure () } else { emit d1 text };
-      emit d2 err
+      r <- trySpill d1 outFd spill text;
+      if (r == 0) do {
+        emit d2 err;
+        pure True
+      } else if (r == 2) do {
+        ePutStr "cirka-sh: cannot write the output to a temporary file\n";
+        emit d2 err;
+        pure False
+      } else do {
+        emit d1 text;
+        emit d2 err;
+        pure True
+      }
     };
   }
 }
 
-fn trySpill(d1 : Int, outFd : Int, spill : Int, text : String) -> IO Bool {
+-- 0 if the output went through a temporary file, 2 if that failed, 1 if it
+-- is not to be (the output is small, or goes elsewhere).
+fn trySpill(d1 : Int, outFd : Int, spill : Int, text : String) -> IO Int {
   if (d1 == outFd && outFd >= 0 && spill >= 0 && strLength text > 32768) {
     spillInto spill text
   } else {
-    pure False
+    pure 1
   }
 }
 
@@ -303,8 +322,9 @@ fn emit(d : Int, text : String) -> IO () {
     putStr text
   } else if (d == 2) {
     ePutStr text
-  } else {
-    writeFd d text
+  } else do {
+    _ok <- writeFd d text;
+    pure ()
   }
 }
 
@@ -324,7 +344,7 @@ fn openFlags(kind : RedirKind) -> Int {
 -- redirections to do and the descriptors to close afterwards, or the
 -- message of the first redirection that cannot be done (the files opened
 -- are closed). `known` are the descriptors the earlier redirections define:
--- `n>&m` needs `m` to be one of them, a standard descriptor or open.
+-- `n>&m` needs `m` to be one of them or a standard descriptor.
 fn openRedirs(
   sh : Sh,
   redirs : List Redir,
@@ -335,14 +355,11 @@ fn openRedirs(
   match redirs {
     [] => pure (Ok (reverse acc, opened));
     rd :: rest => match rd {
-      Dup a b => do {
-        ok <- isDefined b known;
-        if (ok) {
-          openRedirs sh rest (MkRes a b :: acc) opened (a :: known)
-        } else do {
-          closeAll opened;
-          pure (Err (showInt b ++ ": Bad file descriptor"))
-        }
+      Dup a b => if (isDefined b known) {
+        openRedirs sh rest (MkRes a b :: acc) opened (a :: known)
+      } else do {
+        closeAll opened;
+        pure (Err (showInt b ++ ": Bad file descriptor"))
       };
       ToFile fd kind parts => do {
         let path = expandOne sh parts;
@@ -358,9 +375,9 @@ fn openRedirs(
   }
 }
 
-fn isDefined(fd : Int, known : List Int) -> IO Bool {
-  if (fd <= 2 || memberInt fd known) { pure True } else { isFdOpen fd }
-}
+-- Whether the descriptor is one a command has: a standard one, or made by an
+-- earlier redirection (the shell's own descriptors are not).
+fn isDefined(fd : Int, known : List Int) -> Bool { fd <= 2 || memberInt fd known }
 
 -- ---- programs ----
 

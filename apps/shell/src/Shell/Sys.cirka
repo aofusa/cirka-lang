@@ -42,7 +42,6 @@ private extern "C" {
   fn write(CInt, Ptr CChar, CSize) -> IO CSSize;
   fn access(Ptr CChar, CInt) -> IO CInt;
   fn waitpid(CInt, Ptr CInt, CInt) -> IO CInt;
-  fn fcntl(CInt, CInt, ..., CInt) -> IO CInt;
   fn lseek(CInt, CLong, CInt) -> IO CLong;
   fn dup3(CInt, CInt, CInt) -> IO CInt;
   fn posix_spawn(
@@ -105,43 +104,44 @@ fn makePipe() -> IO (Maybe (Int, Int)) do {
   }
 }
 
--- Writes all of `text` to the descriptor (stops at the first failure).
-fn writeFd(fd : Int, text : String) -> IO () do {
+-- Writes all of `text` to the descriptor; False if a write failed.
+fn writeFd(fd : Int, text : String) -> IO Bool do {
   let len = strLength text;
   withCString text (\(p : Ptr CChar) => writeFrom fd p 0 len)
 }
 
-fn writeFrom(fd : Int, p : Ptr CChar, off : Int, len : Int) -> IO () {
+fn writeFrom(fd : Int, p : Ptr CChar, off : Int, len : Int) -> IO Bool {
   if (off >= len) {
-    pure ()
+    pure True
   } else do {
     r <- write (MkCInt fd) (plusPtr p off) (MkCSize (len - off));
     match r {
-      MkCSSize n => if (n > 0) { writeFrom fd p (off + n) len } else { pure () };
+      MkCSSize n => if (n > 0) { writeFrom fd p (off + n) len } else { pure False };
     }
   }
 }
 
--- Whether the descriptor is open (`fcntl` with `F_GETFD`).
-fn isFdOpen(fd : Int) -> IO Bool do {
-  r <- fcntl (MkCInt fd) (MkCInt 1) (MkCInt 0);
-  pure (fromCInt r >= 0)
-}
-
 -- Puts `text` in an unnamed temporary file of `/tmp` (`O_TMPFILE`) and makes
--- the close-on-exec descriptor `dst` a copy of it, at the start of the file.
--- True if it worked; then what `dst` was (a pipe's read end) is closed.
-fn spillInto(dst : Int, text : String) -> IO Bool do {
+-- the close-on-exec descriptor `dst` a copy of it, at the start of the file;
+-- what `dst` was (a pipe's read end) is closed. The result is 0 if it worked,
+-- 1 if there is no such file (nothing changed), 2 if writing the file failed
+-- (nothing changed).
+fn spillInto(dst : Int, text : String) -> IO Int do {
   fd <- openFile "/tmp" 4784130 384;
   if (fd < 0) {
-    pure False
+    pure 1
   } else do {
-    writeFd fd text;
-    _p <- lseek (MkCInt fd) (MkCLong 0) (MkCInt 0);
-    r <- dup3 (MkCInt fd) (MkCInt dst) (MkCInt 524288);
+    ok <- writeFd fd text;
+    result <- if (ok) { replaceFd fd dst } else { pure 2 };
     closeFd fd;
-    pure (fromCInt r >= 0)
+    pure result
   }
+}
+
+fn replaceFd(fd : Int, dst : Int) -> IO Int do {
+  _p <- lseek (MkCInt fd) (MkCLong 0) (MkCInt 0);
+  r <- dup3 (MkCInt fd) (MkCInt dst) (MkCInt 524288);
+  pure (if (fromCInt r >= 0) { 0 } else { 1 })
 }
 
 -- Whether the file can be executed by this process.
