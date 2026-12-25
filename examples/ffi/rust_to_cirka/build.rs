@@ -69,14 +69,18 @@ fn main() {
     println!("cargo:rerun-if-changed={}", archive.display());
     assert!(archive.is_file(), "{} does not exist", archive.display());
 
-    // The link order matters (docs/design/08-ffi.md §10.1): libm before the
-    // Cirka archive, so that the math functions of the Cirka code are
-    // libm's and not the weak copies in the runtime's archive (BUG-0154).
-    // `-as-needed` keeps libm in the link although nothing refers to it yet.
+    // The link order (docs/design/08-ffi.md §10.1): the Cirka archive, then
+    // libm and libpthread. A C host also puts `-lm` before the archive, so
+    // that the math functions of the Cirka code are libm's and not the weak
+    // copies in the runtime's archive (BUG-0154). Stable Rust cannot keep a
+    // library that nothing refers to yet (rustc links with `--as-needed`, and
+    // the `-as-needed` modifier is nightly-only), so here they may be the
+    // weak copies: the same functions to within an ulp, and the example
+    // prints three decimals.
     println!("cargo:rustc-link-search=native={}", dir.display());
-    println!("cargo:rustc-link-lib=dylib:-as-needed=m");
     println!("cargo:rustc-link-lib=static=demo");
-    println!("cargo:rustc-link-lib=pthread");
+    println!("cargo:rustc-link-lib=dylib=m");
+    println!("cargo:rustc-link-lib=dylib=pthread");
 
     let header = fs::read_to_string(&header_path)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", header_path.display()));

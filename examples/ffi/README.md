@@ -33,5 +33,5 @@ cargo test -p cirka-integration --test ffi_examples        # 出力の照合を�
 
 - CirkaLang が確保したメモリは C へ渡さない。出力は呼び出し側のバッファへ書く。
 - 使う前に `cirka_rt_init`、使い終わったら `cirka_rt_shutdown` を呼ぶ (結果 0 を確かめる)。
-- 静的なリンクは `-lm` を CirkaLang のアーカイブの前にも置く (BUG-0154)。
+- 静的なリンクは `-lm` を CirkaLang のアーカイブの前にも置く (BUG-0154)。Rust の例 (`rust_to_cirka`) は、安定版の rustc がその順を作れないので後ろだけに置く。
 - `rust_to_cirka` はこのリポジトリのワークスペースに入らない (自分の `[workspace]` を持つ)。

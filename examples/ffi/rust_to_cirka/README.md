@@ -5,7 +5,7 @@ Rust のプログラムが、`c_to_cirka` のライブラリ (`demo.cirka`) を 
 | ファイル | 内容 |
 |----------|------|
 | `Cargo.toml` | 空の `[workspace]` を持つ独立した Cargo プロジェクト (リポジトリのワークスペースには入らない)。依存はない |
-| `build.rs` | `CIRKA_FFI_LIB_DIR` の `libdemo.a` をリンクする (`libm` を先に、`pthread`)。生成したヘッダ `demo.h` の `struct Point` の大きさ・整列・欄の位置を読み、定数にする |
+| `build.rs` | `CIRKA_FFI_LIB_DIR` の `libdemo.a` をリンクする (アーカイブ、`libm`、`pthread` の順。安定版の Rust はまだ参照のないライブラリをリンクに残せないので、C の例のようにアーカイブの前に `-lm` を置けない。数学関数はランタイムのアーカイブの弱い記号になりうる (BUG-0154。結果の差は 1 ulp 以内で、例は小数 3 桁で表示する))。生成したヘッダ `demo.h` の `struct Point` の大きさ・整列・欄の位置を読み、定数にする |
 | `src/main.rs` | 手で書いた `extern "C"` の宣言と `#[repr(C)] struct Point`。大きさ・整列・位置が `demo.h` と同じことをコンパイル時に確かめる。`cirka_rt_init` → 呼び出し → `cirka_rt_shutdown` |
 | `build.sh` | ビルドのコマンド (下記) |
 | `expected/main.stdout` | 実行の標準出力 |

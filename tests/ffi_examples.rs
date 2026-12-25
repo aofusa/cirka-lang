@@ -290,11 +290,16 @@ fn ffi_examples() {
         "c_to_cirka_valgrind",
         "cirka_to_c",
         "rust_to_cirka",
+        "python_to_cirka",
+        "ffi_bench_allocations",
     ];
     let cases: Vec<Case> = names
         .iter()
         .map(|n| Case {
-            path: example_dir(n.trim_end_matches("_valgrind")),
+            path: match *n {
+                "ffi_bench_allocations" => repo_root().join("bench/ffi"),
+                n => example_dir(n.trim_end_matches("_valgrind")),
+            },
             name: n.to_string(),
             header: Header::default(),
         })

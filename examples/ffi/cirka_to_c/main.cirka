@@ -15,8 +15,8 @@ fn showVec(v : Vec2) -> String {
 -- The callback: adds the x of each point to the double that `ctx` points to.
 fn accumulate(ctx : Ptr (), p : Vec2) -> IO () do {
   let acc = (castPtr ctx : Ptr CDouble);
-  total <- peek acc;
-  poke acc (MkCDouble (fromCDouble total + fromCDouble (Vec2.x p)))
+  tot <- peek acc;
+  poke acc (MkCDouble (fromCDouble tot + fromCDouble (Vec2.x p)))
 }
 
 fn main() -> IO () do {
@@ -27,10 +27,10 @@ fn main() -> IO () do {
   putStrLn ("vec2_dot = " ++ show (fromCDouble (vec2_dot a b)));
   putStrLn ("vec2_scale = " ++ showVec (vec2_scale a 3.0));
   cb <- wrap_Visitor accumulate;
-  total <- withArray [a, b, c] (\pts => withValue (MkCDouble 0.0) (\acc => do {
+  tot <- withArray [a, b, c] (\pts => withValue (MkCDouble 0.0) (\acc => do {
     geom_each pts 3 cb (castPtr acc);
     peek acc
   }));
   freeFunPtr cb;
-  putStrLn ("geom_each: the x of the points add up to " ++ show (fromCDouble total))
+  putStrLn ("geom_each: the x of the points add up to " ++ show (fromCDouble tot))
 }

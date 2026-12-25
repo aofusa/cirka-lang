@@ -1,0 +1,12 @@
+demo_add(40, 2) = 42
+demo_mul(6, -7) = -42
+demo_sum = 11.000
+scaled = 3.000 5.000 6.000 8.000
+demo_point_norm = 5.000
+point = (6.000, 8.000)
+demo_point_add = (6.500, 7.000)
+demo_apply_twice(triple, 5) = 45
+demo_each total = 22.000
+demo_greet = 13 "Hello, Cirka!"
+demo_greet (cap 8) = 7 "Hello, "
+cirka_rt_shutdown = 0
