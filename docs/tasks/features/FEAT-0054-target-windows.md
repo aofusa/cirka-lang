@@ -5,17 +5,26 @@
 - マイルストーン: SX 共通基盤の拡張 (各トラックの必要に応じて)
 - 優先度: P2
 - 依存: FEAT-0052, FEAT-0045
-- 設計: [15-gpu-and-remote.md](../../design/15-gpu-and-remote.md)
+- 設計: [15-gpu-and-remote.md](../../design/15-gpu-and-remote.md) §3.2, [07-backend.md](../../design/07-backend.md) §6
 
 ## 概要
 
-PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。アンワインドは当面 abort。
+PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。アンワインドは当面 abort。Phase 2C でクロスコンパイルに切り替えた
+(ADR-245): (1) Linux 上でのオブジェクトのクロスコンパイルと CI での確認 (第 1 段、本チケット)、(2) ランタイムの OS 層 (第 2 段、
+本チケット)、(3) Docker でのツールチェーンのクロスビルド (P2C-3)、(4) 遠隔ホストでの実行の確認 (P2C-4)。
+ツールチェーンは Docker でクロスビルドし (cargo-xwin、`+crt-static`)、遠隔ホストには実行ファイルを置く (ADR-252)。
 
 ## 作業内容
 
-- [ ] ターゲットの切り替えとリンク
-- [ ] VirtualAlloc・スレッド・コンソール I/O・スタックサイズ
-- [ ] 遠隔でのテスト実行
+- [x] ターゲットの切り替え (`--target=x86_64-pc-windows-msvc`、ターゲットの表、ADR-242)
+- [x] COFF のオブジェクトのクロスコンパイルと CI でのヘッダの確認 (`tests/targets.rs`)
+- [x] Microsoft x64 の `tailcc` の引数のレジスタ (ADR-243)、C の小さな整数の扱い、生成できない機能の診断 (ADR-244)
+- [x] コンパイラ (`cirka`・`achc`) が Windows でビルドでき、`--version`・`check`・`run --interp` が動くように、Unix 専用のコードを整理する (ADR-253、P2C-3)
+- [x] `docker/Dockerfile.windows` (cargo-xwin、`+crt-static`)・`scripts/build-cross.sh`・`scripts/check-cross-artifacts.py` (P2C-3)
+- [x] CI のクロスビルドのジョブ (制御行 `ci-cross`、ADR-254、P2C-3)
+- [ ] リンク (P2C-3 の Docker のツールチェーン)
+- [ ] VirtualAlloc・スレッド・コンソール I/O・スタックサイズ (ランタイムの OS 層、第 2 段)
+- [ ] 遠隔でのテスト実行 (P2C-4)
 
 ## 受け入れ条件
 
@@ -23,5 +32,53 @@ PE/COFF 出力 (x86_64-pc-windows-msvc) とランタイムの Win32 移植。ア
 - [ ] テストを追加し `scripts/ci.sh` が通る
 
 ## メモ
+
+### 第 1 段: オブジェクトのクロスコンパイル (2026-12-24、P2C-2 の 1 回目)
+
+- ターゲットの表、`--target`、IR の先頭の行、CI のテストは FEAT-0053 のメモと共通。
+- x86_64-pc-windows-msvc の制限 (診断で止める):
+  - C の構造体・共用体の値渡しと値返し (Microsoft x64 は 1・2・4・8 バイトのものを整数のレジスタで、それ以外を参照で渡し、
+    System V の分類と違う)。
+  - 例外の捕捉 (アンワインドのモード: `catch`、または `--unwind`)。ランタイムは Itanium の ABI (`_Unwind_RaiseException`) で巻き戻す。
+    捕捉しない例外 (中断) は使える。
+- C の小さな整数 (`i8`・`i16`) には `signext`/`zeroext` を付けない (clang も付けない。呼ばれた側の結果の上位ビットは不定で、
+  生成コードが自分で拡張する)。コールバックの引数も同じ。
+- スカラーだけのコールバックは生成する (`nest` のレジスタは Microsoft x64 でも R10)。ランタイムのスタブの移植は第 2 段。
+- `hidden` (`@cirka_tls_block`) は COFF では LLVM が無視する。TLS の宣言 (`localexec`) は変えず、オブジェクトにはなる。
+- C の `long` は Windows では 32 ビット。`cirka-bindgen` はホスト (Linux) の型の大きさで読むので、Windows 向けのヘッダの取り込みは
+  第 2 段以降の課題 (今は宣言を手で書く)。
+- キャッシュのキー: これまでターゲットはキー (`cache.rs::key_text`) になかった。IR はコード生成の固定のトリプルで、`CIRKA_TARGET` は
+  キャッシュの後 (リンク) でしか読まれなかったので、潜在的な不具合ではなかった。この作業で IR がターゲットを名指すようになったため、
+  `Options::target` と `CIRKA_TARGET` の値をキーに入れた。
+
+### 第 1 段の修正 (2026-12-24、P2C-2 の 1b 回目)
+
+- CI (run 51677996279) で、Windows のオブジェクトが run テストの 258 件で clang-23 の `fatal error: error in backend: Can't handle
+  guaranteed tail call under win64 yet` で落ちた。Microsoft x64 の `tailcc` はレジスタが 4 つしかなく、5 つ以上の引数を取る関数は
+  スタック引数を取る。それより少ない引数の関数からの `musttail` は戻りアドレスを動かす必要があり、LLVM の X86 はそれを
+  Win64 で生成できない。Microsoft x64 では、4 つを超える引数をいつもスレッドの領域 (`@cirka.xargs`) で渡すようにした (ADR-243)。
+  どの `tailcc` 関数もスタック引数を取らない (シャドウ領域だけ)。直接・間接・クロージャの呼び出し、`cirka_apply_N`、
+  コールバックのトランポリンはすべて同じ経路 (`pass_args`・`take_params`・`split_args`) を通る。macOS の 2 つのターゲットでは
+  落ちたものはなかった。
+- すべての関数に `uwtable` を付けた (葉でない関数には .pdata・.xdata が要る。clang と同じ)。
+  → CI (run 51690872572) で aCHC の 15 のプログラムのサンクの入口が clang-23 で `Missing .seh_endepilogue` と止まったので、当面外した
+  (BUG-0159、07-backend.md §6)。
+- リンクの段 (P2C-3) に残す制限:
+  - C のデータの `extern` (`@sym = external global`) に `dllimport` を付けていない。MSVC の link.exe は DLL のデータを自動では
+    取り込めない。DLL のデータを使うには `dllimport` (`__imp_` 経由) が要る。
+  - `tests/core/run/c_ffi.core` は `labs` を `i64` で宣言しているが、Windows の `long` は 32 ビット。オブジェクトには影響しないが、
+    リンクして動かすときは `i32` の宣言が要る (`cirka-bindgen` もホストの型の大きさで読む)。
+- `run --interp --target=…` は誤りにした (`--interp` はこの機械で実行するので、ターゲットは無視されていた)。
+
+### P2C-3: クロスビルド (ADR-252〜254)
+
+- ビルドの方法を改めた。Windows ホストにはクロスビルドした `cirka.exe`・`achc.exe` を置く (ホストに clang も Rust も要らない)。理由は [15-gpu-and-remote.md](../../design/15-gpu-and-remote.md) §3.2。
+- `+crt-static` で C ランタイムを静的にリンクし、`VCRUNTIME140.dll` に依存しない。`scripts/check-cross-artifacts.py` が import の表を見て確かめる。
+- `docker/Dockerfile.windows` のランタイムのステージ (`cirka_rt.lib`) は `BUILD_RUNTIME=0` で無効にしてある。P2C-2 の 2 回目の後、`scripts/build-cross.sh windows --runtime` で有効にし、フラグ (`RUNTIME_RUSTFLAGS`) を合わせる。
+- Windows で動かないもの (実行時に「対応していない」と報告する): インタプリタの C 関数の呼び出しと OS 層 (ディレクトリ・作業ディレクトリ・ホスト名・子プロセス、BUG-0165)、`bindgen` の libclang。ネイティブの実行ファイルは、ランタイムの移植と、clang のあるホストでのリンクが要る (ホストに clang がない)。
+- CI の結果 (実行 51682607236): クロスビルドは通り、`cirka.exe`・`achc.exe` は x86-64 のコンソールの PE で、C ランタイムの DLL を import しない。リンクの LNK4099 の警告は `/ignore:4099` で消す。
+- **ランタイムのライブラリは、CI でまだビルドも検査もしない** (`--runtime` を付けない)。P2C-2 の 2 回目 (macOS は 2a、Windows は 2b) でランタイムの移植が入ってから有効にする。
+
+### 他のチケットからのメモ
 
 - 2026-12-25 (FEAT-0313 から): LLP64 の Windows では `long` が 4 バイトなので、`CLong`・`CULong` (今は 8 バイト) はコード生成の対応を変える必要がある。P2C-2 第 2b 回の担当 (`--emit-header` のヘッダは `sizeof(long) == 8` を確かめて止まる)。

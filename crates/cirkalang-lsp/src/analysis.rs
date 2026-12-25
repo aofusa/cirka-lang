@@ -294,10 +294,7 @@ pub(crate) mod tests {
         }
 
         fn loader(&self, _module: &ast::Module) -> Box<dyn Loader + '_> {
-            Box::new(FsLoader {
-                roots: self.roots.clone(),
-                own_roots: 1,
-            })
+            Box::new(FsLoader::new(self.roots.clone(), 1))
         }
     }
 

@@ -101,6 +101,9 @@ pub struct Options {
     /// ([`Output::llvm`] is empty) unless `--dump=llvm` asks for it
     /// (FEAT-0309).
     pub skip_llvm: bool,
+    /// `--target=<triple>`: the target of the code (ADR-242). `None`:
+    /// `CIRKA_TARGET`, else x86_64-unknown-linux-gnu ([`Options::target`]).
+    pub target: Option<&'static cirka_codegen_llvm::Target>,
     /// `--emit=`: what `build` makes. A library (`obj`, `staticlib`,
     /// `cdylib`) is compiled in library mode (ADR-236).
     pub emit: crate::native::Emit,
@@ -127,10 +130,134 @@ impl Options {
             unwind: false,
             error_format: ErrorFormat::Human,
             skip_llvm: false,
+            target: None,
             emit: crate::native::Emit::Exe,
             emit_header: None,
         }
     }
+
+    /// The target of the code: `--target`, else `CIRKA_TARGET`, else
+    /// x86_64-unknown-linux-gnu (ADR-242). An unknown `CIRKA_TARGET` is an
+    /// error that lists the supported targets.
+    pub fn target(&self) -> Result<&'static cirka_codegen_llvm::Target, String> {
+        match self.target {
+            Some(t) => Ok(t),
+            None => configured_target(&Config::from_env()),
+        }
+    }
+}
+
+/// The target `CIRKA_TARGET` names (`Config::target`).
+pub fn configured_target(cfg: &Config) -> Result<&'static cirka_codegen_llvm::Target, String> {
+    cirka_codegen_llvm::target::lookup(&cfg.target).map_err(|e| format!("CIRKA_TARGET: {e}"))
+}
+
+/// The diagnostics of the features of a program that the code generator
+/// does not support for its target yet (FEAT-0053, FEAT-0054).
+fn unsupported(us: Vec<cirka_codegen_llvm::Unsupported>) -> Vec<Diagnostic> {
+    us.iter()
+        .map(|u| Diagnostic::error(u.to_string()))
+        .collect()
+}
+
+/// Whether a program can be linked for `target`: the target of this
+/// machine (`host_target`, ADR-262), whose runtime and C library are here.
+/// Cross-linking needs a runtime and an SDK of the target: not yet.
+fn linkable(target: &cirka_codegen_llvm::Target) -> bool {
+    cirka_codegen_llvm::target::host_target().is_some_and(|h| h.triple == target.triple)
+}
+
+/// The error of a build that would link for a target without a runtime
+/// ([`linkable`]): an executable (`--emit=exe`, `run`, `test`).
+/// `--emit=llvm` and `--emit=obj` make the code of every target.
+pub fn check_linkable(target: &cirka_codegen_llvm::Target) -> Result<(), String> {
+    if linkable(target) {
+        return Ok(());
+    }
+    Err(format!(
+        "cannot link for target `{target}` yet: programs link only for the target \
+         of this machine ({host}; FEAT-0053, FEAT-0054); `--emit=llvm` and \
+         `--emit=obj` make its code without linking",
+        host = cirka_codegen_llvm::target::host_target().map_or("none", |h| h.triple)
+    ))
+}
+
+/// Whether the outputs of `emit` can be made for `target` (ADR-242,
+/// ADR-236): the LLVM IR and an object for every target, an executable
+/// where it links ([`check_linkable`]), and the libraries (`staticlib`,
+/// `cdylib`) for x86_64-unknown-linux-gnu only, also once other targets
+/// link (libraries for them are outside Phase 2C).
+pub fn check_emit(
+    target: &cirka_codegen_llvm::Target,
+    emit: crate::native::Emit,
+) -> Result<(), String> {
+    use crate::native::Emit;
+    match emit {
+        Emit::Llvm | Emit::Obj => Ok(()),
+        Emit::Exe => check_linkable(target),
+        Emit::Staticlib | Emit::Cdylib if target.is_default() => Ok(()),
+        Emit::Staticlib | Emit::Cdylib => Err(format!(
+            "`--emit={}` makes a library for x86_64-unknown-linux-gnu only, not for \
+             target `{target}`: libraries for other targets are not supported \
+             (`--emit=obj` makes an object of the program for it)",
+            emit.name()
+        )),
+    }
+}
+
+/// Whether `emit` compiles the program in library mode for `target`
+/// (ADR-236): a library on x86_64-unknown-linux-gnu only. On another
+/// target `--emit=obj` is the object of the program's IR as for an
+/// executable, which clang compiles for the target (ADR-242); the library
+/// pipeline (the PIC runtime, `cirka_module_init`, `cirka_tls_addr`) is
+/// the default target's.
+pub fn library_mode(emit: crate::native::Emit, target: &cirka_codegen_llvm::Target) -> bool {
+    emit.is_library() && target.is_default()
+}
+
+/// The output of `build` without `-o`: [`crate::native::Emit::default_output`],
+/// with the object suffix of the target (`.obj` on Windows) for
+/// `--emit=obj` on another target.
+pub fn default_output(opts: &Options, stem: &str) -> PathBuf {
+    match opts.target() {
+        Ok(t) if opts.emit == crate::native::Emit::Obj && !t.is_default() => {
+            PathBuf::from(t.obj_name(stem))
+        }
+        _ => opts.emit.default_output(stem),
+    }
+}
+
+/// The object of the IR `ir` for the target `target` (`--emit=obj` on a
+/// target other than the default): `clang --target=<triple> -c`, with no
+/// runtime and no link.
+fn cross_object(
+    cfg: &Config,
+    ir: &str,
+    work: &Path,
+    obj: &Path,
+    opt_level: u8,
+    target: &cirka_codegen_llvm::Target,
+) -> Result<(), String> {
+    std::fs::create_dir_all(work).map_err(|e| format!("cannot create {}: {e}", work.display()))?;
+    let ll = work.join("out.ll");
+    std::fs::write(&ll, ir).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
+    let out = std::process::Command::new(&cfg.clang)
+        .args(crate::native::llvm_opt_args(opt_level))
+        .args(crate::native::clang_target_args(&cfg.clang, target.triple))
+        .arg("-c")
+        .arg(&ll)
+        .arg("-o")
+        .arg(obj)
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", cfg.clang))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{} failed:\n{}",
+            cfg.clang,
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(())
 }
 
 /// Stage times kept in the process ([`Options::timings`]), in the order
@@ -343,24 +470,52 @@ pub fn compile_core(
     let llvm = if opts.skip_llvm && !opts.dumps.contains(&Stage::Llvm) {
         String::new()
     } else {
+        let target = opts.target().map_err(|e| vec![Diagnostic::error(e)])?;
+        check_emit(target, opts.emit).map_err(|e| vec![Diagnostic::error(e)])?;
         timed(opts, "LLVM IR", || {
-            cirka_codegen_llvm::emit(
+            cirka_codegen_llvm::emit_for(
                 &m,
                 cirka_codegen_llvm::Options {
                     unwind: opts.unwind,
-                    library: opts.emit.is_library(),
+                    library: library_mode(opts.emit, target),
                     ..opts.runtime.codegen_options()
                 },
+                target,
             )
         })
+        .map_err(unsupported)?
     };
     dump(opts, Stage::Llvm, name, || llvm.clone())?;
     Ok(Output { mir: m, llvm })
 }
 
 /// Links the LLVM IR of `out` into `exe`, or into the library of
-/// `opts.emit` (ADR-236).
+/// `opts.emit` (ADR-236), for the target of `opts` (which must be
+/// x86_64-unknown-linux-gnu for now: [`check_linkable`]).
 pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<(), Vec<Diagnostic>> {
+    let target = opts.target().map_err(|e| vec![Diagnostic::error(e)])?;
+    check_emit(target, opts.emit).map_err(|e| vec![Diagnostic::error(e)])?;
+    // `--emit=obj` for another target: round 1's path (the program's IR
+    // compiled by clang for the target) wins over the library pipeline,
+    // which is the default target's ([`library_mode`]).
+    if opts.emit == crate::native::Emit::Obj && !library_mode(opts.emit, target) {
+        return timed(opts, "LLVM", || {
+            cross_object(
+                cfg,
+                &out.llvm,
+                &opts.build_dir,
+                exe,
+                opts.opt_level.min(3),
+                target,
+            )
+        })
+        .map_err(|e| vec![Diagnostic::error(e)]);
+    }
+    // clang gets the triple of the IR (`--target` over `CIRKA_TARGET`).
+    let cfg = &Config {
+        target: target.triple.to_string(),
+        ..cfg.clone()
+    };
     let nopts = NativeOptions {
         opt_level: opts.opt_level.min(3),
         runtime: opts.runtime,
@@ -397,6 +552,10 @@ pub fn link(cfg: &Config, out: &Output, opts: &Options, exe: &Path) -> Result<()
 /// before the Cirka object or archive too (BUG-0154). `None` for the other
 /// outputs.
 pub fn host_link_note(cfg: &Config, out: &Output, opts: &Options, lib: &Path) -> Option<String> {
+    // The object of another target has no runtime to name (`library_mode`).
+    if !opts.target().is_ok_and(|t| library_mode(opts.emit, t)) {
+        return None;
+    }
     let mut flags = vec!["-lm".to_string(), lib.display().to_string()];
     match opts.emit {
         crate::native::Emit::Obj => flags.push(
@@ -496,6 +655,10 @@ mod tests {
             assert_eq!(note.contains("pic-debug"), debug, "{note}");
             assert!(note.ends_with(" -L/opt/z -lz -lm -lpthread"), "{note}");
         }
+        // The object of another target is not a library: no runtime to
+        // name (`library_mode`).
+        opts.target = cirka_codegen_llvm::target::find("x86_64-apple-darwin");
+        assert_eq!(host_link_note(&cfg, &out, &opts, lib), None);
     }
 
     /// ADR-214: a debug build lints the front end's whole Core and what

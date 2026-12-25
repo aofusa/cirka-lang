@@ -74,7 +74,18 @@ static POOL: Global<[*mut u8; CLASSES]> = Global::new([core::ptr::null_mut(); CL
 /// `POOL` and `TOTALS`.
 static HEAP_LOCK: SpinLock = SpinLock::new();
 
+/// Holds [`HEAP_LOCK`] for a test that forks while other threads run, so
+/// that the child does not find it held by a thread it lacks (FEAT-0053).
+#[cfg(test)]
+pub(crate) fn lock_heap_for_fork() -> crate::sync::SpinGuard<'static> {
+    HEAP_LOCK.lock()
+}
+
 /// Allocation statistics (printed with `CIRKA_STATS=1`), counted per thread.
+/// `repr(C)`: it is a field of the thread's block (`tls::Heap`), whose
+/// address the generated module returns through an `extern "C"`
+/// function off Linux and in library mode (`improper_ctypes`).
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Stats {
     pub allocs: u64,
@@ -280,7 +291,7 @@ fn reserve(
 /// # Safety
 /// Returns uninitialized memory; aborts when out of memory.
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_alloc")]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".text.hot.cirka_alloc"))]
 pub unsafe extern "C" fn cirka_alloc(size: usize) -> *mut u8 {
     stat_alloc();
     // SAFETY: allocator internals.
@@ -425,7 +436,7 @@ pub(crate) fn advise_huge(p: *mut u8, size: usize) {
         // SAFETY: the range lies inside the `size` bytes at `p`, which the
         // caller owns; the advice changes no contents.
         unsafe {
-            sys::madvise(start as *mut c_void, len, sys::MADV_HUGEPAGE);
+            sys::advise_hugepage(start as *mut c_void, len);
         }
     }
 }

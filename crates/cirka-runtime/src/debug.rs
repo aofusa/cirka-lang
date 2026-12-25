@@ -66,6 +66,14 @@ mod imp {
     /// Guards `STATE` in a multithreaded process.
     static LOCK: crate::sync::SpinLock = crate::sync::SpinLock::new();
 
+    /// Holds [`LOCK`] for a test that forks while other threads run, so
+    /// that the child does not find it held by a thread it lacks
+    /// (FEAT-0053).
+    #[cfg(test)]
+    pub fn lock_for_fork() -> crate::sync::SpinGuard<'static> {
+        LOCK.lock()
+    }
+
     fn prefix(o: Obj) -> *mut Prefix {
         (o as usize - PREFIX) as *mut Prefix
     }

@@ -1,0 +1,26 @@
+extern fn cirka_write_i64(i64) -> void
+fn f(n: i64, acc: i64) -> i64 {
+entry:
+  let c = prim eq(n, 0)
+  switch c { 1 => skip, default => def }
+def:
+  let x = prim mul(n, 10)
+  jump j
+skip:
+  jump j
+j:
+  let r = prim add(acc, x)
+  let z = prim eq(n, 0)
+  switch z { 1 => out, default => again }
+out:
+  ret r
+again:
+  let n1 = prim sub(n, 1)
+  tailcall f(n1, r)
+}
+fn main() -> i64 {
+entry:
+  let a = call f(1, 0)
+  let _ = extern cirka_write_i64(a)
+  ret 0
+}

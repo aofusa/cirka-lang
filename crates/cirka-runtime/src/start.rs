@@ -27,7 +27,7 @@ static STARTUP: Global<Startup> = Global::new(Startup {
     argc: 0,
     argv: core::ptr::null(),
     stack_size: 0,
-    sigmask: sys::sigset_t { bits: [0; 16] },
+    sigmask: sys::sigset_t::EMPTY,
 });
 
 /// Word 0 of a thunk being evaluated (`BLACKHOLE`) once the evaluating
@@ -63,7 +63,7 @@ fn contended(rc: i32) -> bool {
 /// # Safety
 /// `o` must be a live object owned by the caller.
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_force")]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".text.hot.cirka_force"))]
 pub unsafe extern "C" fn cirka_force(o: Obj) -> Obj {
     // SAFETY: o is live. The value word of an indirection is written
     // before its kind (Release) and read after it (Acquire).
@@ -296,7 +296,7 @@ unsafe fn finish_shared(o: Obj, r: Obj, rc: i32) -> Obj {
 /// # Safety
 /// `fun` must be a live FUN object; `args` must point to `n` owned objects.
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_mk_pap")]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".text.hot.cirka_mk_pap"))]
 pub unsafe extern "C" fn cirka_mk_pap(fun: Obj, n: usize, args: *const Obj) -> Obj {
     // SAFETY: fresh allocation of 8 + 8*(1+n) bytes.
     unsafe {
@@ -411,7 +411,13 @@ pub fn exit_status(code: i64) -> i32 {
 /// process (18..=22), glibc's own (32, 33), nor numbers that are no
 /// signals.
 pub fn ends_process(sig: i64) -> bool {
-    matches!(sig, 1..=16 | 24..=27 | 29..=31 | 34..=64)
+    if cfg!(target_os = "macos") {
+        // `sys/signal.h`: SIGURG 16, SIGSTOP .. SIGIO 17 to 23, SIGWINCH 28
+        // and SIGINFO 29 are ignored or stop; no real-time signals.
+        matches!(sig, 1..=15 | 24..=27 | 30..=31)
+    } else {
+        matches!(sig, 1..=16 | 24..=27 | 29..=31 | 34..=64)
+    }
 }
 
 /// The program name (basename of `argv[0]`) as a fresh BYTES object.
@@ -555,15 +561,10 @@ unsafe fn exit_by_signal(sig: i64) -> ! {
     unsafe {
         if ends_process(sig) {
             let s = sig as c_int;
-            let dfl = sys::sigaction_t {
-                sa_sigaction: 0,
-                sa_mask: [0; 16],
-                sa_flags: 0,
-                sa_restorer: 0,
-            };
+            let dfl = sys::sigaction_t::new(0, 0);
             sys::sigaction(s, &dfl, core::ptr::null_mut());
-            let mut set = sys::sigset_t { bits: [0; 16] };
-            set.bits[0] = 1 << (s - 1);
+            let mut set = sys::sigset_t::EMPTY;
+            set.add(s);
             sys::pthread_sigmask(sys::SIG_UNBLOCK, &set, core::ptr::null_mut());
             sys::raise(s);
         }
@@ -627,12 +628,10 @@ fn install_segv_handler() {
     install_alt_stack();
     // SAFETY: installing a process-wide handler.
     unsafe {
-        let act = sys::sigaction_t {
-            sa_sigaction: on_segv as *const () as usize,
-            sa_mask: [0; 16],
-            sa_flags: sys::SA_SIGINFO | sys::SA_ONSTACK,
-            sa_restorer: 0,
-        };
+        let act = sys::sigaction_t::new(
+            on_segv as *const () as usize,
+            sys::SA_SIGINFO | sys::SA_ONSTACK,
+        );
         sys::sigaction(sys::SIGSEGV, &act, core::ptr::null_mut());
         sys::sigaction(sys::SIGBUS, &act, core::ptr::null_mut());
     }
@@ -684,11 +683,11 @@ pub unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int 
             .unwrap_or(512 << 20)
             .max(1 << 20);
         st.stack_size = size;
-        let all = sys::sigset_t { bits: [!0; 16] };
+        let all = sys::sigset_t::FULL;
         sys::pthread_sigmask(sys::SIG_BLOCK, &all, &mut st.sigmask);
         let mut attr = core::mem::zeroed::<sys::pthread_attr_t>();
         sys::pthread_attr_init(&mut attr);
-        sys::pthread_attr_setstacksize(&mut attr, size);
+        sys::pthread_attr_setstacksize(&mut attr, sys::stack_size(size));
         sys::pthread_attr_setguardsize(&mut attr, 1 << 16);
         let mut t: sys::pthread_t = 0;
         if sys::pthread_create(&mut t, &attr, main_thread, core::ptr::null_mut()) != 0 {

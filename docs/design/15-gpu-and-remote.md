@@ -56,27 +56,98 @@ API と規則の詳細は [spec-v0.0.6.md](cirkalang/spec-v0.0.6.md) §3。
 
 値が空なら、その遠隔検証は行わない (スキップ)。実際の値は利用者の `.env` にのみ書く。
 
-### 3.2 前提: ターゲットの移植
+### 3.2 前提: ターゲットの移植とクロスビルド
 
-aCHC / CirkaLang は x86_64 Linux 向けのコードしか生成しないため、GUI を遠隔で検証するには対象 OS への移植が必要になる。
+aCHC / CirkaLang のランタイムは x86_64 Linux でしか動かないため、GUI を遠隔で検証するには対象 OS への移植が必要になる。
+コード生成は `--target` で macOS と Windows のオブジェクトを出せる ([07-backend.md](07-backend.md) §6、ADR-242)。
 
 | 対象 | 必要な作業 | チケット |
 |------|------------|----------|
 | macOS | Mach-O 出力・ターゲットトリプル (ホストの CPU に合わせる)、ランタイムの POSIX 移植 (`mmap`・pthread はそのまま、epoll の代わりに kqueue)、Vulkan は MoltenVK (Vulkan SDK) | FEAT-0053 |
 | Windows | PE/COFF 出力 (x86_64-pc-windows-msvc を第一候補)、ランタイムの Win32 移植 (`VirtualAlloc`・スレッド・コンソール I/O・スタックサイズ)、アンワインドは SEH (当面 abort) | FEAT-0054 |
 
-- **ビルドは遠隔ホスト上でネイティブに行う** (ソースを同期し、遠隔ホストの Rust と clang/LLVM でコンパイラとランタイムをビルドする)。
-  macOS 向けの Docker からのクロスビルドは SDK とリンカの問題で現実的でないため。
-- 遠隔ホストに必要なもの: Rust、clang/LLVM、Vulkan SDK (macOS は MoltenVK を含む)、GLFW (ウィンドウ作成)。
+- **移植はクロスコンパイルで進める** (Phase 2C、ADR-245)。遠隔ホストでのネイティブのビルドはやめ、遠隔ホストは実行の確認だけに使う。
+  1. **Linux 上でのオブジェクトのクロスコンパイル** (FEAT-0053・FEAT-0054 の第 1 段): `cirka build --emit=llvm --target=<triple>` (`achc` も同じ) で
+     対象の LLVM IR を書き、`clang --target=<triple> -c` でオブジェクトにする。CI (`tests/targets.rs`) が run テストのプログラムで
+     Mach-O (x86-64・AArch64) と COFF (x86-64) のオブジェクトを作り、ヘッダを確かめる。まだ生成できない機能 (System V 以外での
+     C の構造体の値渡し、AArch64 でのコールバック、Windows での例外の捕捉) は診断で止める。既定以外のターゲットのリンクは、
+     ランタイムの移植まで誤りにする。
+  2. **ランタイムの OS 層** (同じチケットの第 2 段): `sys/{linux,macos,posix}` に分け (05-runtime.md §12、ADR-258)、TLS・コールバックのスタブ・
+     スタックの切り替え・イベントループ (kqueue、IOCP または `WSAPoll`) を移植する。macOS の核 (メモリ・スレッド・TLS・I/O・時計・乱数・
+     環境・シグナルとスタック・errno・例外) と kqueue は済んだ (FEAT-0053)。CI は macOS の 2 つのターゲット向けにランタイムをコンパイルする (ADR-262)。
+     Mac ではネイティブにビルドしてリンクできる (ホストのターゲットだけがリンクする)。
+  3. **Docker でのツールチェーンのクロスビルド** (P2C-3): §3.2.1・§3.2.2。Windows のプログラムのリンクも Docker で行う (FEAT-0054)。
+  4. **遠隔ホストでの実行の確認** (P2C-4、`scripts/remote.sh`): クロスビルドした実行ファイルを送って動かす。
+- 遠隔ホストに必要なもの: Vulkan SDK (macOS は MoltenVK を含む)、GLFW (ウィンドウ作成)。Rust と clang/LLVM は、クロスビルドが揃うまでの
+  確認に使う場合だけ要る。
+
+#### 3.2.1 ビルドの方法 (ADR-252)
+
+**ツールチェーン (`cirka`・`achc`) は、遠隔ホストではなく Docker (Linux) でクロスビルドする。** 遠隔ホストには、できあがった実行ファイルと、`scripts/remote.sh` が同期したリポジトリのファイル (標準ライブラリ `lib/`・テスト) だけを置く。遠隔ホストに Rust は要らない。
+
+- 以前の判断は「macOS 向けの Docker からのクロスビルドは SDK とリンカの問題で現実的でない」だった。これを次の 2 つの理由で改める。
+  - macOS: cargo-zigbuild は zig をリンカに使い、イメージに macOS の SDK が同梱されている。x86_64 と arm64 を 1 回で作り、universal2 (fat バイナリ) にまとめられる。
+  - Windows: cargo-xwin が Microsoft の CRT と Windows SDK を取得し (xwin)、MSVC ABI の PE を `lld-link` でリンクする。C ランタイムは静的にリンクする (`-C target-feature=+crt-static`) ので、`VCRUNTIME140.dll` に依存しない。
+  - どちらも利用者の veil-proxy で使っている (同じイメージ、同じダイジェストの固定)。
+- 遠隔ホストでのネイティブビルドをやめる実際の理由は、Windows ホストに clang がないこと、macOS ホストの空きディスクが少ないこと、ビルドの再現性 (Docker のイメージは固定できる) である。ネイティブビルドは、`scripts/remote.sh <mac|win> build` で今も使える代わりの手段として残す。
+- ネイティブコードを作る (`cirka run` / `build` の既定の経路) には、遠隔ホストに clang とランタイムが要る。ランタイム (`libcirka_rt.a`・`cirka_rt.lib`) の移植 (FEAT-0053 / 0054、P2C-2 の 2 回目) が終わるまでは、遠隔ホストで動かせるのは、clang もランタイムも使わない次のものだけである。
+  - `cirka --version`、`cirka check <ファイル>`、`cirka run --interp <ファイル>` (バイトコード VM)。`achc` も同じ。
+  - 標準出力・算術・データ型・文字列だけを使うプログラム。ディレクトリ・子プロセス・C の関数の呼び出しは、下の表のとおり動かない。
+- ランタイムのステージは同じ Dockerfile の中にあるが、`BUILD_RUNTIME` が既定で 0 のため無効である。ランタイムが各ターゲットでビルドできるようになったら `scripts/build-cross.sh <os> --runtime` で有効にする。
+
+#### 3.2.2 Docker ファイルと成果物
+
+| ファイル | 内容 |
+|----------|------|
+| `docker/Dockerfile.windows` | `messense/cargo-xwin` (ダイジェストで固定)。ステージは `tool-builder` → `cacher` → `builder` → `artifact` (`FROM scratch`)。`cacher` は空のクレートを 1 度ビルドして、CRT と SDK を `/xwin-cache` に取得する (ソースを変えても取り直さない)。成果物は `cirka.exe`・`achc.exe` |
+| `docker/Dockerfile.macos` | `messense/cargo-zigbuild` (ダイジェストで固定)。同じステージ。`cacher` は zig のキャッシュを温める。成果物は universal2 の `cirka`・`achc` |
+| `scripts/build-cross.sh <windows\|macos> [--out DIR] [--runtime]` | `docker build --target artifact` の後、`docker create`・`docker cp`・`docker rm` で取り出す (`--output type=local` は snap 版 Docker で `lchownat` が失敗するため)。このスクリプトが付けたタグのイメージだけを消す (prune はしない)。既定の出力先は `docs/artifacts/cross/<os>/` (git 管理外) |
+| `scripts/check-cross-artifacts.py` | 成果物の検査 (標準ライブラリだけの Python)。PE は machine 0x8664・コンソール・`VCRUNTIME`・`MSVCP`・`api-ms-win-crt-*` の import がないこと。Mach-O は fat の x86_64 + arm64 (または 1 つの 64 ビットのスライス) の実行ファイルで、arm64 のスライスにコード署名 (`LC_CODE_SIGNATURE`) があること |
+
+- Rust のバージョンは `rust-toolchain.toml` の `channel` から読む (Dockerfile に書き写さない)。
+- ツールチェーンのクレートは標準ライブラリだけを使う (外部のクレートがない) ので、依存だけを先にビルドする `cacher` の本来の役割はない。このため `cacher` は、取得に時間のかかる CRT / SDK と zig のキャッシュを担う。
+- CI では、先頭コミットのメッセージに `ci-cross: windows,macos` を書いたときだけ動く ([10-testing.md](10-testing.md) §6.3、ADR-254)。
+
+**ライセンス**
+
+- xwin は Microsoft の Visual C++ CRT と Windows SDK を Microsoft のサーバーから取得し、Microsoft の条件の下で使う。cargo-xwin がライセンスへの同意を代行する (veil-proxy のイメージと同じ)。取得したファイルはビルドのキャッシュにあり、成果物 (`cirka.exe`) には含まれない。ただし `+crt-static` により、CRT のコードの一部が実行ファイルに静的に入る。再配布の条件は Microsoft の再頒布可能コードの規定に従う。
+- cargo-zigbuild のイメージは macOS の SDK (MacOSX11.3.sdk) を同梱する。Apple の条件の下にあり、リンカがシステムライブラリのスタブを読むために使う。成果物には含まれない。
+- CirkaLang はいずれも配布しない (Docker のイメージをレジストリに載せない。CI の成果物は `cirka`・`achc` の実行ファイルだけ)。
+
+#### 3.2.3 コンパイラの移植 (ADR-253)
+
+`cirka`・`achc` と使うクレートは `x86_64-pc-windows-msvc`・`x86_64-apple-darwin`・`aarch64-apple-darwin` でもビルドできる。Unix だけの部分は `cfg(unix)` / `cfg(windows)` で分け、Windows に `std` の代わりがあれば使い、なければ「このプラットフォームではまだ対応していない」と実行時に報告する (パニックしない)。Linux の動作は変えない。
+
+| 機能 | Linux | macOS | Windows |
+|------|-------|-------|---------|
+| `check`・`fmt`・`lint`・`lsp`・REPL | 動く | 動く | 動く (LSP のクラッシュの印は `%LOCALAPPDATA%` の下、ファイルの権限ビットは使わない) |
+| `run --interp` の出力・算術・データ型・文字列・ファイル (記述子) | 動く | 動く | 動く |
+| インタプリタの C 関数呼び出し (`extern`) | x86-64 System V | x86-64 は動く。arm64 は報告 (BUG-0166) | 報告 |
+| インタプリタのディレクトリ・作業ディレクトリ・ホスト名・子プロセス (`Std.Fs` の一部・`Std.Process`) | 動く | 動く (`EAGAIN`・ホスト名 (`gethostname`)・エラーの文 (`strerror_r`) は macOS の値。残りは BUG-0169) | 報告 (BUG-0165) |
+| 乱数・環境変数 | `/dev/urandom`・`environ` | 同じ | システムの乱数 (`BCryptGenRandom`)・UTF-8 に直した環境変数 |
+| `bindgen` (libclang の動的な読み込み) | 動く | `libclang.dylib` を探す | 報告 |
+| ネイティブの実行ファイル (`run`・`build`) | 動く | ランタイムの移植後 (FEAT-0053) | ランタイムの移植後 (FEAT-0054) |
+
+**標準ライブラリの場所** (遠隔ホストで、リポジトリの checkout から動かすとき)
+
+- `cirka` は `CIRKA_LIB_DIR`、`achc` は `ACHC_LIB_DIR` で場所を指定できる。
+- 指定がなければ、実行ファイルの隣の `../lib/cirkalang` (`../lib/cirka-base`)、ビルドしたときのソースの場所 (Docker でビルドした実行ファイルでは存在しない)、の順に探し、最後に、実行ファイルのディレクトリと現在のディレクトリのそれぞれの祖先を順にたどって `lib/cirkalang` (`lib/cirka-base`) を探す。
+- `scripts/remote.sh` で同期した作業ディレクトリは checkout なので、その中 (例: `docs/artifacts/cross/windows/cirka.exe` に置いた実行ファイル、または作業ディレクトリでの起動) なら、環境変数なしで標準ライブラリが見つかる。
+
+**モジュールのファイル名の大文字と小文字** (BUG-0179)
+
+- macOS (APFS) と Windows (NTFS) のファイルシステムは、既定で大文字と小文字を区別しない。両フロントエンドはモジュールのファイルを
+  大文字と小文字まで完全に一致する名前でだけ探す (`read_dir` の一覧と比べる) ので、`prelude.hs` や `linalg.cirka` が隣にあっても
+  `Prelude`・`Linalg` を隠さない。Linux の CI では起きないので、`cirka_diagnostics::exact_case::FoldCaseFs` で模して試験する。
 
 ### 3.3 手順 (`scripts/remote.sh`、FEAT-0052)
 
 ```
 scripts/remote.sh [--dry-run] <mac|win> check              # 接続・ツールの版・作業ディレクトリの空き (何も変えない)
-scripts/remote.sh [--dry-run] <mac|win> sync               # git 管理下のファイルだけを作業ディレクトリへ同期
+scripts/remote.sh [--dry-run] <mac|win> sync               # git 管理下のファイルだけを作業ディレクトリへ同期し、前の同期のうち消えたファイルを消す
 scripts/remote.sh [--dry-run] <mac|win> build [cargo の引数]  # 遠隔で cargo build (既定は --workspace)
 scripts/remote.sh [--dry-run] <mac|win> run <コマンド...>    # 作業ディレクトリの中でコマンドを実行
-scripts/remote.sh [--dry-run] <mac|win> fetch              # ログ・画像を docs/artifacts/remote/<mac|win>/ に回収 (_remote/in/ は除く)
+scripts/remote.sh [--dry-run] <mac|win> fetch              # ログ・画像を docs/artifacts/remote/<mac|win>/ に回収 (_remote/ の in/・rustup/・cargo/・tmp/ は除く)
 scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカルのファイルを作業ディレクトリの _remote/in/ へ送る
 ```
 
@@ -98,55 +169,120 @@ scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカル�
 - 次は拒否する (終了コード 1、何も呼ばない): 空 (これはスキップ)・`/`・`~`・`~/`、絶対パス (ホームの外)、`~user/`、
   `.` と `..` の要素、空の要素 (`//`)、`-` で始まる要素、ホーム直下の隠しディレクトリ (`~/.ssh` など)、
   英数字・`.`・`_`・`-`・`/` 以外の文字 (空白・改行・引用符・`$`・バッククォート・`;`・`&`・`|`・`*`・`\`・ドライブ文字の `:` など)。
-- 遠隔のパスは `WORKDIR` + 固定の相対名 (`_remote/`、`cirka-sync.tar`、`cirka-fetch.tar`) だけで作る。macOS の遠隔のコマンドの引数は `'...'` で囲む。
+- 遠隔のパスは `WORKDIR` + 固定の相対名 (`_remote/`、`cirka-sync.tar`、`cirka-fetch.tar`) と、同期した追跡ファイルの相対パスだけで作る。macOS の遠隔のコマンドの引数は `'...'` で囲む。
   Windows の引数は、英数字と `. _ / : = , + @ \ -` だけを、引用符を付けずにそのまま渡し、空の引数と、それ以外の文字を含む引数 (空白・タブ・引用符・`$`・バッククォート・`% ! ^ & | < > ( ) ;`・非 ASCII など) は拒否する (終了コード 1、何も送らない)。
-  Windows の行は `cmd /c "<行>"` で、sshd の既定のシェルが **cmd.exe でも PowerShell でも同じ意味になる**ように作る (ADR-240)。PowerShell は外側の `"..."` の中で `$名前` と `$(...)` を展開し、
+  Windows の行は `cmd /d /v:off /c "<行>"` で、sshd の既定のシェルが **cmd.exe でも PowerShell でも同じ意味になる**ように作る (ADR-240)。
+  `/d` はレジストリの AutoRun のコマンドを実行させず、`/v:off` はレジストリが遅延展開を有効にしていても無効にする (ADR-272)。PowerShell は外側の `"..."` の中で `$名前` と `$(...)` を展開し、
   バッククォートをエスケープに使い、中の `"` で文字列を閉じ、Unicode の引用符 (U+2018〜U+201E) も引用符として扱う。外側の cmd.exe は `"` のたびに引用の状態が反転するので、引用した引数の中の `& | < > ( )` が外側で効く。
   だから行には外側の対のほかに `"` を置かず、`$`・バッククォート・非 ASCII を入れない。空白を含む引数が要るときは、コマンドを `.cmd` ファイルにしてリポジトリに置き、それを `run` する。
-- 削除は、作業ディレクトリの中の固定の名前 (Windows の同期の `cirka-sync.tar`) だけ。計算したパスに `rm -rf` しない。
+- 削除は、作業ディレクトリの中の固定の名前 (Windows の `cirka-sync.tar`・`cirka-fetch.tar`、`_remote/` の中のこのスクリプトが書いたファイル) と、`sync` が前の同期の一覧から求めた古いファイル (下の「同期」。検査したパスの **ファイルだけ**) に限る。
+  ディレクトリは消さず、`rm -rf` も `rmdir` もしない。
   ホスト名 (`HOST`) も、`-` で始まるものや英数字・`.`・`_`・`@`・`-` 以外を含むものは拒否する。
 
 #### 同期 (`sync`)
 
-- 送るのは `git ls-files -z` の一覧だけ。`.env`・`target/`・`_build/`・`docs/artifacts/` は送らない。一覧に `.env` (`.env.*` のうち `.env.sample` 以外) があれば、拒否して何も呼ばない。
+- 送るのは `git ls-files -z` の一覧だけ。`.env`・`target/`・`_build/`・`docs/artifacts/`・`_remote/` は送らない (この 4 つは大文字小文字を区別せずに比べる。大文字小文字を区別しないホストでは `Target/x` も `target/x` で、`_REMOTE/synced.lst` は同期の状態だから)。一覧に `.env` (`.env.*` のうち `.env.sample` 以外) があれば、拒否して何も呼ばない。
   作業ツリーで消してあってまだコミットしていないファイルは送らない。内容は作業ツリーの現在のもの (未コミットの変更を含む)。
 - macOS: 先に ssh で作業ディレクトリを作り (`mkdir -p`)、`rsync -a --files-from=- --from0 ./ <host>:<WORKDIR>/` で送る。
 - Windows: 一覧から tar をこちらで作り (`tar --null --no-recursion -T - -cf`)、`scp` で作業ディレクトリへ送り、遠隔で `tar -xf` で展開して tar を `del` する。
-- **古いファイルは消さない** (ADR-240)。`rsync --delete` は `--files-from` と組み合わせると余分なファイルを消さず、tar の展開も上書きだけなので、
-  git から消えたファイルは遠隔に残る。消えたファイルが問題になるとき (テストの探索で拾われるなど) は、利用者が遠隔の作業ディレクトリを手で消してから `sync` し直す。
+- **前の同期がコピーして今回は送らないファイルを消す** (ADR-272、BUG-0178。ADR-240 の「追加と上書きだけ」を変えた)。`rsync --delete` は `--files-from` と組み合わせると余分なファイルを消さず、tar の展開も上書きだけなので、自分で一覧を持つ。
+  以前は古いファイルを消さなかったので、`sys/mod.rs` に移る前の `crates/cirka-runtime/src/sys.rs` が macOS に残り、ランタイムのビルドが E0761 で失敗した (2026-12-25)。
+  - 毎回の `sync` は、送ったパスの一覧 (1 行 1 パス) を遠隔の `_remote/synced.lst` に残す。改行を含むパスが追跡されていれば `sync` を拒否する。
+  - 次の `sync` は、作業ディレクトリを作るのと同じ遠隔のコマンドで古い一覧を出力させ (`cirka-synced-list: present|none` の行の後ろ。前にシェルの起動ファイルの出力があってもよい。CR は捨てる)、
+    こちらで「古い一覧にあって今回は送らないパス」を求める。送るパスと大文字小文字だけが違うパスは消さない (macOS と Windows のファイルシステムは既定で大文字小文字を区別しないので、消すと送ったばかりのファイルが消える)。
+  - 次の古いパスは **消さずに残し**、`sync: kept ... Remove it in the work directory by hand if it is stale` と出す (ADR-272): 下の検査に外れるもの全部と、ASCII 以外のバイトを含むもの (上の大文字小文字の比較は ASCII だけで、ホストは別の Unicode の正規形で持つことがあるので、送ったばかりのファイルの別名かもしれない) と、
+    `~` と数字を含むもの (Windows の 8.3 形式の短い名前 `PROGRA~1` などは、別のファイルの別名かもしれない)。
+    残したパスは `_remote/synced.lst` に残り、毎回の `sync` が報告する。手で消した後は、その行も `_remote/synced.lst` から消す (スクリプトは遠隔のファイルがまだあるかを確かめない)。
+  - 消すパスは、すべてこちらで検査する: 相対パス、空・`.`・`..` の要素がない、`-` で始まらない、バックスラッシュと制御文字がない、`_remote/`・`target/`・`_build/`・`.git/` の下でない (大文字小文字を区別せずに比べる)、
+    `docs/artifacts/` の下でない (こちらのエージェントの成果物で送らないもの。これも大文字小文字を区別せずに比べる。大文字小文字を区別しないホストでは、追跡された `Docs/Artifacts/x` は生成された `docs/artifacts/x` と同じファイルだから)、
+    要素に Windows のデバイス名 (`CON`・`PRN`・`AUX`・`NUL`・`COM1`〜`COM9`・`LPT1`〜`LPT9`、大文字小文字を問わず、拡張子つきも) がない (両方の側)。
+    Windows はさらに `: * ? " < > |` (`del` はワイルドカードとして読む) と `! % ^` (cmd.exe が展開しうる) がなく、要素が `.` か空白で終わらない。`&` と括弧は許す (バッチファイルは FOR 変数で読み、FOR 変数は行の解析のあとで展開されるので、ただの文字になる)。
+    検査に外れた古いパスは、`kept` と理由を出して消す一覧から外し、新しい一覧には残す (次の `sync` がもう一度報告する)。`sync` は止まらずに続ける。
+    前は 1 つでも外れると何もコピーせずに終了コード 1 で止まった。`aux.rs` (Windows のデバイス名)・`a!b`・`p%q` のように、Mac 側では普通の名前が、一覧を手で直すまで以後のすべての `sync` を止めるので変えた (ラウンド 3)。
+    新しく送るパス (コピーするもの) の検査は変わらない。
+  - 一覧がない (初回) ときは何も消さず、`sync: the first sync of this work directory ...: nothing is removed` と出す。
+    だから、この修正の前に同期したホストには、それまでに残った古いファイルがそのまま残る。見つけるには、遠隔の作業ディレクトリの `find . -type f` (Windows は `dir /s /b /a-d`) から `_remote/`・`target/` などの生成物を除いたものと、こちらの `git ls-files` を比べ、
+    追跡されていないものを作業ディレクトリの中で手で消す (`scripts/remote.sh mac|win run ...` で、1 つずつ相対パスで)。macOS の `crates/cirka-runtime/src/sys.rs` は、主セッションが 2026-12-25 に手で消した。
+  - 消すのはコピーのあと。ファイル (とシンボリックリンク自体) だけを消し、ディレクトリになったパス (ディレクトリへのリンクやジャンクションを含む) は残す。消したあとに空になったディレクトリは残る。
+    親 (祖先) のディレクトリがリンクなら、作業ディレクトリの外を指しうるので消さない。macOS はそのパスだけを残す。Windows はそのとき何も消さない (下)。
+  - 消せなかったファイルがあれば、古い一覧を残し (次の `sync` がもう一度試す)、終了コード 1 で終わる。コピー (rsync・scp) が失敗したときも、消す段に進まず、古い一覧は残る。
+  - macOS は、新しい一覧を `rsync -t` で `_remote/synced.new` に送り (ヒアドキュメントにすると遠隔のシェルの一時ファイルになる)、消すパス (`'...'` で囲む) を 1 つの `ssh <host> sh -s` のスクリプトで送り、最後に `_remote/synced.new` を `_remote/synced.lst` に移す。
+    スクリプトは `set -e` で、`rm` が失敗すればそこで止まる。
+  - Windows は、消すパス (`_remote/sync-remove.lst`、`\` 区切り・CR LF)・その親のディレクトリ (`_remote/sync-parents.lst`。こちらで求めて検査し、重複を除いて短い順)・新しい一覧 (`_remote/synced.new`)・
+    2 つのバッチファイル (`_remote/cirka-sync.cmd`・`_remote/cirka-toolchain.cmd`、CR LF) を同期の tar に足し (`tar -rf`)、
+    展開のコマンド (`cd /d <WORKDIR> && tar -xf cirka-sync.tar && del cirka-sync.tar && call _remote\cirka-sync.cmd`) の最後で消す。バッチファイルの中は cmd.exe だけが読むので引用符を使える
+    (`for /f "usebackq eol=| delims=" %%p in (...)`。FOR 変数は行の解析のあとで展開されるので、名前の `& ( )` は解釈されない)。
+    どちらのバッチファイルも `setlocal EnableExtensions DisableDelayedExpansion` で始める。レジストリが遅延展開を有効にしていると、一覧の `!USERPROFILE!\notes.txt` が作業ディレクトリの外のパスに展開されるから (ADR-272)。
+    `cirka-sync.cmd` は、まず親のディレクトリの属性 (`for %%A in ("%%d")` の `%%~aA`) に再解析ポイントの `l` があるかを `findstr` で調べ、1 つでもあれば (リンクかジャンクション) その名前を出し、何も消さず、古い一覧を残して終了コード 1。
+    `del` は失敗しても 0 で終わることが多いので、消したあとにファイルが残っていれば失敗とする。遅延展開なしではループの中の変数を後で読めないので、失敗は `_remote\tmp` の印のファイルに書く。
+  - `--dry-run` は古い一覧を読まないので、消すファイルは分からないと出す。
 
 #### 実行・ビルド・回収
 
-- 遠隔のコマンドは、macOS では `ssh <host> sh -s` の標準入力へ送る短いスクリプトで、Windows では `ssh <host> cmd /c "..."` の 1 行で実行する。
+- 遠隔のコマンドは、macOS では `ssh <host> sh -s` の標準入力へ送る短いスクリプトで、Windows では `ssh <host> cmd /d /v:off /c "..."` の 1 行で実行する。
+  macOS の `/bin/sh` は bash 3.2 で、ヒアドキュメントを必ず `$TMPDIR` (無ければ `/tmp`) の一時ファイルに書く。そこで、作業ディレクトリに入るスクリプトはすべて、`cd` の直後に `_remote/tmp` を作って `TMPDIR` をそこに向け、それより前にヒアドキュメントを置かない。
+  `check` (ホームで動き、何も作らない) にはヒアドキュメントを置かない (BUG-0177、ADR-272。`tests/remote_script.rs` がすべての macOS のスクリプトを調べる)。
   Windows の OpenSSH の既定のシェルは cmd.exe のことも PowerShell のこともある (実機は PowerShell 7。2026-12-24 に確かめた)。`check` はレジストリの `DefaultShell` を表示する (空なら cmd.exe)。
   行はどちらのシェルでも同じ意味になるように作る (上の引数の規則。`tests/remote_script.rs` が、すべての Windows のコマンドの行に、外側以外の `"`・`$`・バッククォート・非 ASCII がないことを検査する)。
   cmd.exe 自身のメッセージは、ホストのコードページ (日本語の Windows では CP932) で返る。ssh 越しにはコンソールがなく `chcp` は効かないので、スクリプトと `fetch` はバイト列をそのまま通す。
-  実行の前に `~/.cargo/bin` (Windows は `%USERPROFILE%\.cargo\bin`) と、macOS では Homebrew の `bin` を `PATH` に足す。
+  `build`・`run`・`check` は、`PATH` から `.cargo/bin` で終わる項目 (利用者の rustup とプロキシ。利用者のシェルの起動ファイルや Windows の利用者の `PATH` が入れる) を除く (BUG-0176)。
+  macOS はスクリプトで除き、Homebrew の `bin` (`/opt/homebrew/bin`・`/usr/local/bin`) をシステムの項目の後ろに足す。Homebrew にしかない道具 (macOS の移植の実行テストで使う LLVM の clang、Vulkan SDK の道具) のためで、Rust の道具は下の非公開の場所が先に来る。
+  Windows は引用符も `!` も使えないので、cmd.exe の 1 回の展開 `%PATH:\.cargo\bin=\.cargo\bin\cirka-remote-unused%` で、`\.cargo\bin` を含む項目を存在しないディレクトリに向ける (大文字小文字を区別しない)。
 - `build` と `run` は、出力を作業ディレクトリの `_remote/<build|run>-<時刻>.log` に残しながら端末にも出す。終了コードは実行したコマンドのものになる
   (Windows では成功か失敗かだけ)。Windows の `build`・`run` は、コマンドが終わってからログを端末に出す (途中は何も出ない)。`run` は引数をそのまま単語として渡す (シェルの構文は使えない。必要なら `sh -c '...'` を引数にする)。
 - `fetch` は `_remote/` の中身を `docs/artifacts/remote/<mac|win>/` にコピーする。`_remote/` の直下の `in/` (`put` の入力)・`rustup/`・`cargo/` (下の Rust の状態。数百 MB) は戻さない。
-  macOS は `rsync -rt --exclude=/in/ --exclude=/rustup/ --exclude=/cargo/` で、遠隔のシンボリックリンクは持ち込まない。
-  Windows は作業ディレクトリの直下 (`_remote/` の中ではない。中に作ると tar が自分自身を含む) に `cirka-fetch.tar` を `tar -cf cirka-fetch.tar -C _remote --exclude=./in --exclude=./rustup --exclude=./cargo .` で作り、`scp` で受け、遠隔の tar を消す (消せなければ標準エラーに警告)。
+  `tmp/` (下の一時ファイル) も戻さない。macOS は `rsync -rt --exclude=/in/ --exclude=/rustup/ --exclude=/cargo/ --exclude=/tmp/` で、遠隔のシンボリックリンクは持ち込まない。
+  Windows は作業ディレクトリの直下 (`_remote/` の中ではない。中に作ると tar が自分自身を含む) に `cirka-fetch.tar` を `tar -cf cirka-fetch.tar -C _remote --exclude=./in --exclude=./rustup --exclude=./cargo --exclude=./tmp .` で作り、`scp` で受け、遠隔の tar を消す (消せなければ標準エラーに警告)。
   メンバーは `./<名前>` なので `--exclude=./in` は先頭から照合される (bsdtar は、パターンをメンバー名の先頭から、`/` の境まで照合する。`./in/...` は除かれ、`./input` や `./a/in` は残る)。
   こちらでは展開の前に `tar -tvf` で調べ、通常のファイルとディレクトリだけで、相対パスで `..` を含まないときに限り展開して `cp -R` する (それ以外は終了コード 1)。
   遠隔の書き込みは `<WORKDIR>` の直下の tar と `_remote` の中だけ、こちらの書き込みは `docs/artifacts/remote/<mac|win>/` の中だけ。失敗は終了コード 1 (`fetch` は ssh・scp の状態を通さない)。遠隔のホストは利用者自身のものだが、tar の中身は検査してから使う。
-- **ホストで起きることはすべて作業ディレクトリの中に収める。ツールチェーンと cargo のキャッシュも含む** (ADR-240)。
+- **ホストで起きることはすべて作業ディレクトリの中に収める。ツールチェーン・cargo のキャッシュ・一時ファイルも含む** (ADR-240、ADR-272)。
   `rust-toolchain.toml` が版を固定していると、rustup のプロキシ (`cargo` など) は、その版がなければ最初の使用で自動的にインストールする
   (ホストの既定が `stable` で同じ版でも、名前が違えば別に入れる)。環境変数なしだと、これが利用者の rustup のホームに入る。2026-12-24 の実機で `win run cargo --version` がこれを起こし、主セッションが消して確かめた (作業ディレクトリの外を変えてはならない規則への違反)。
   そこで `build` と `run` は、最初に `RUSTUP_HOME=<WORKDIR>/_remote/rustup` と `CARGO_HOME=<WORKDIR>/_remote/cargo` を設定する (macOS はスクリプトの中で `export`、Windows は `set NAME=値&&`。Windows の値はホーム (`%USERPROFILE%`) と検査済みの WORKDIR だけから作る)。
-  ただし、環境変数を変えると rustup のプロキシ (`~/.cargo/bin` の `cargo.exe` など) は `error: rustup is not installed at '<WORKDIR>\_remote\cargo'` で動かなくなる (2026-12-24 の実機。プロキシは `CARGO_HOME` が自分のインストール先と違うと拒否する)。
-  そこで **プロキシを使わず、ツールチェーン自身の `bin` を `PATH` の先頭に置く**: `<WORKDIR>/_remote/rustup/toolchains/<channel>-<ホストの triple>/bin` (続けて `~/.cargo/bin` (`rustup` 自身のため) と元の `PATH`)。
+  環境変数を変えると、利用者の rustup とプロキシは `error: rustup is not installed at '<WORKDIR>\_remote\cargo'` で動かなくなる (2026-12-24 の実機)。2026-12-25 の実機では、利用者の rustup がそう言って止まる前に、利用者の `~/.cargo/bin` のディレクトリの時刻を変えた (BUG-0176)。
+  そこで **利用者の rustup とプロキシは、どのコマンドの行でも名前を出さず、`PATH` からも解決されないようにする** (上の `.cargo/bin` の除去)。`PATH` の先頭は、ツールチェーン自身の `bin` (`<WORKDIR>/_remote/rustup/toolchains/<channel>-<ホストの triple>/bin`) と、非公開の rustup の `<WORKDIR>/_remote/cargo/bin`。
   `<channel>` はこちらの `rust-toolchain.toml` の `channel = "..."` から読み、`[0-9A-Za-z._-]+` (先頭は `-` と `.` 以外) だけを受け付ける (それ以外は終了コード 1、何も送らない)。
   triple は、macOS が遠隔の `uname -m` (`arm64` は aarch64-apple-darwin、`x86_64` は x86_64-apple-darwin)、Windows は x86_64-pc-windows-msvc 固定 (ARM64 の Windows は未対応)。
-  `build` と、Rust のツール (`cargo`・`rustc`・`rustdoc`・`rustfmt`・`rustup`・`cargo-*`) を実行する `run` は、そのツールチェーンの `cargo` が無いときだけ、引数なしの `rustup toolchain install` (rustup 1.28 以降が必要。固定された版を入れる) を利用者のコマンドの前に実行する。
-  2 回目からはネットワークに触れない。初回は `toolchain: installing the pinned toolchain under _remote/rustup (first time only)` を出す (macOS ではログにも入る)。
-  **初回のビルドは固定された版を `_remote/rustup` にダウンロードする (数百 MB)**。それ以外の `run` (`uname` や `ver` など) は何も入れない。
-  `build` と `run` は `RUSTUP_AUTO_INSTALL=0` も設定し、迷い込んだプロキシが何かをインストールしないようにする。
-  `rustup self ...` と `rustup default ...` は実行せず、利用者の `~/.rustup` と `~/.cargo` は (`rustup` を呼ぶほかは) 触らない。
-  `check` はホームで動き、ツールチェーンのファイルが効かないので、`RUSTUP_AUTO_INSTALL=0` を設定して、何もインストールできないようにする (`RUSTUP_HOME` は設定しない)。
-  実機で確かめるには、ホスト自身の rustup のホームの `toolchains` ディレクトリの一覧を、実行の前後に読むだけ (`dir` や `ls`) で比べる。
-- `check` の Windows の空きは、`dir` の出力が言語に依存するので PowerShell の `(Get-Item .).PSDrive.Free` (バイト数) で出す。作業ディレクトリのあるドライブ (まだ無ければホームのドライブ)。
-  cmd.exe の `if ... else (...) & ...` は `else` の後ろがすべて else の枝に入るので、`if` 全体を `(...)` で囲み、後続の `echo` と PowerShell が必ず動くようにする。
+  `build` と、Rust のツール (`cargo`・`rustc`・`rustdoc`・`rustfmt`・`rustup`・`cargo-*`) を実行する `run` は、そのツールチェーンの `cargo` が無いときだけ、利用者のコマンドの前に **非公開の rustup** でインストールする (BUG-0176):
+  1. `<WORKDIR>/_remote/cargo/bin/rustup` (`rustup.exe`) が無ければ、ホストの triple の `rustup-init` (Windows は `rustup-init.exe`) を `https://static.rust-lang.org/rustup/dist/<triple>/` から `_remote/tmp/` に取り (`fetch` は `tmp/` を戻さないので、途中で失敗した取得が回収されない)、公開された `<ファイル>.sha256` の先頭の語と比べる。
+     macOS は `curl -q --proto =https --tlsv1.2` と `shasum -a 256`、Windows は `curl.exe -q --ssl-no-revoke` (Windows 10 以降に同梱) と `certutil -hashfile <ファイル> SHA256`。
+     `--ssl-no-revoke` は、`curl.exe` が使う Schannel が失効の確認のときにユーザーのプロファイル (`AppData\LocalLow\Microsoft\CryptnetUrlCache`) にキャッシュを書くのを避ける。
+     同じ理由で Windows の `build`・`run` は `CARGO_HTTP_CHECK_REVOKE=false` を設定する (cargo の crates.io からのダウンロード)。**得失**: 証明書の失効は確認しなくなるが、完全性は `rustup-init` の公開された SHA-256 の照合と、`Cargo.lock` の crate のチェックサムで守る (どちらも失効の確認に依らない)。
+     rustup 自身のダウンロード (`rustup toolchain install`) は、失効の確認を止める設定がなく、どこに書くかは実機で確かめる (未確認)。
+     PowerShell の `Get-FileHash` は使わない (PowerShell は起動のたびに `%LOCALAPPDATA%` にキャッシュを書く)。certutil の出力は 1 行目が言語に依存するので、ファイルに書いて 2 行目を取り、空白 (古い Windows はバイトの間に入れる) を除いて大文字小文字を区別せずに比べる
+     (`for /f` でコマンドを読むと、AutoRun を実行する cmd.exe が起動するので、ファイルを読む)。違えば実行せずに消して終了コード 1。
+  2. 合えば、`rustup-init` を `_remote/cargo/bin/rustup` (`rustup.exe`) に移す。**インストーラは実行しない**。Windows の rustup-init のインストーラは、`--no-modify-path` でもレジストリ (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustup`) にアンインストールの項目を書き、利用者自身の rustup の項目を上書きするから (作業ディレクトリの外)。
+     rustup は実行ファイルの名前で動作を決める (名前が `rustup` なら rustup の CLI) ので、移すだけで使える。macOS も同じ手順にする。
+  3. その rustup を絶対パスで、`rustup set auto-self-update disable` (検証した版を自己更新で置き換えない。設定は `_remote/rustup` の中)・`rustup set profile minimal` (同じく `_remote/rustup` の設定。`rust-toolchain.toml` の `components` は加えて入る) と、引数なしの `rustup toolchain install` (固定された版を入れる) を実行し、そのツールチェーンの `cargo` ができたかを確かめる (無ければ終了コード 1)。
+  すでに `_remote/rustup` にそのツールチェーンの `cargo` があれば、`_remote/cargo/bin/rustup` が無くても (以前に利用者の rustup で入れたもの) そのまま使い、何も取りに行かない。
+  Windows の手順は引用符が要るので、`sync` が `_remote\cirka-toolchain.cmd` に書き、`build`・`run` の行はそれを `call` する (無ければ "run sync first" で終了コード 1)。
+  初回は `toolchain: downloading rustup-init into _remote/tmp (first time only)` などを出す (macOS ではログにも入る)。**初回のビルドは rustup-init と固定された版を `_remote/` にダウンロードする (数百 MB)**。2 回目からはネットワークに触れない。それ以外の `run` (`uname` や `ver` など) は何も入れない。
+  `build` と `run` は `RUSTUP_AUTO_INSTALL=0` も設定し、迷い込んだプロキシが何かをインストールしないようにする。利用者の `~/.rustup` と `~/.cargo` には触らない。
+  `build` と `run` は、一時ファイル (cargo・rustc・リンカ・clang・xcrun が書く) の場所も `<WORKDIR>/_remote/tmp` にする (macOS は `TMPDIR`、Windows は `TEMP` と `TMP`。無ければ作る。BUG-0177)。
+  **ただし、`run` で起動したプログラム自身は、今もホストが許す場所ならどこにでも書ける** (`TMPDIR` を見ずに `/tmp` に書くものなど)。`/tmp` など作業ディレクトリの外に書く実行テストは、ホストで実行しない。
+  `check` はホームで動き、ツールチェーンのファイルが効かないので、`RUSTUP_AUTO_INSTALL=0` を設定し、rustup もプロキシも実行しない。`cargo`・`rustc` の版は、`_remote` のツールチェーンがあればその `bin` から直接出し、なければ "no toolchain under _remote yet" と出す (`RUSTUP_HOME` は設定しない)。
+  clang と git の版は、macOS では `xcode-select -p` (リンクを読むだけ) で開発者ディレクトリを求め、その `usr/bin/<道具>` (Command Line Tools) か `Toolchains/XcodeDefault.xctoolchain/usr/bin/clang` (Xcode) の実体を、パスで直接実行して出す。
+  `/usr/bin/clang`・`/usr/bin/git` は xcrun のシム (`xcrun_db` を `getconf DARWIN_USER_CACHE_DIR` などに書きうる。`$TMPDIR` ではない) なので、`check` では呼ばない。どちらも無ければそう出し、シムには落とさない (BUG-0177)。
+  Windows は `PATH` の `clang.exe` と `git.exe` をそのまま呼ぶ (実体で、シムではない)。
+  実機で確かめるには、利用者の `~/.rustup`・`~/.cargo`・`~/.cargo/bin` とその中身の時刻 (作成・更新・変更) を、強制した初回のインストールの前後で比べる (Windows は `dir /a /t:w` と `/t:c`)。
+- `check` の Windows の空きは、cmd.exe だけで `dir /-c /a:d` を実行し、出力をそのまま出す (空きのバイト数は最後の行。言語に依存する文なので解析しない)。作業ディレクトリのあるドライブ (まだ無ければホームのドライブ)。
+  PowerShell は起動のときに `%LOCALAPPDATA%` (`Microsoft\Windows\PowerShell\ModuleAnalysisCache` など) にキャッシュを書きうるので、Windows の行はどれも `powershell` と `pwsh` を起動しない (`tests/remote_script.rs` がすべての行とバッチファイルを調べる)。
+  `for /f ... in ('dir')` もコマンドを読むために `/d` なしの cmd.exe を起動するので使わない。
+  cmd.exe の `if ... else (...) & ...` は `else` の後ろがすべて else の枝に入るので、`if` 全体を `(...)` で囲み、後続の `echo` と `dir` が必ず動くようにする。
+- **スクリプトでは防げない副作用** (作業ディレクトリの外への書き込みで、`remote.sh` の行の外で起きるもの。実機の前後の一覧の比較で確かめる):
+  - ログインシェル自身の起動。Windows の既定のシェルが PowerShell 7 なら、sshd がそのシェルを起動するときにプロファイルとキャッシュが動く。既定のシェルが cmd.exe なら、`cmd /d` の前の外側の cmd.exe にレジストリの AutoRun が効く (`check` が表示する `DefaultShell` の値で分かる)。実機の PowerShell 7 は、接続のたびに `%LOCALAPPDATA%\Microsoft\PowerShell\StartupProfileData-NonInteractive` を更新する。macOS の `sh -s` も、`ssh` が使うユーザーのログインシェルの起動ファイルの後に動く。
+  - Apple の trustd・OCSP のキャッシュ (macOS で `curl` や `rsync` の TLS の確認が書く。`/var/db/` や `~/Library/Caches/` の下で、作業ディレクトリの外)。
+  - ウイルス対策ソフトのスキャン (Windows Defender などがファイルを読み、履歴やキャッシュを書く)。
+  - xcrun のキャッシュ (macOS の `build`・`run` が `clang` などの `/usr/bin` のシムを呼ぶと `xcrun_db` が `getconf DARWIN_USER_CACHE_DIR`・`getconf DARWIN_USER_TEMP_DIR` に書きうる。`check` はシムを呼ばない。2026-12-25 の実機 (arm64) では、`build` のリンク (`cc` のシム) の後も、この 2 つに `xcrun_db` は書かれなかった)。
+  - Windows の初回のツールチェーンの導入。rustup の取得の TLS と、新しい実行ファイルの署名の確認で、OS が証明書の失効の情報を `%USERPROFILE%\AppData\LocalLow\Microsoft\CryptnetUrlCache` に書く。`curl.exe` は `--ssl-no-revoke`、`cargo` は `CARGO_HTTP_CHECK_REVOKE=false` で避けるが、rustup の失効の確認は止められない。導入は作業ディレクトリごとに 1 回だけで、実機でも初回の導入のときだけ `MetaData` が更新され、後の `check`・`run` では変わらなかった。
+  スクリプトにはこれらを止められない。確かめるには、`build` の前後で次を取って比べる: macOS は `stat` の時刻 (`stat -f '%N %Sm %Sc' -t %FT%T <ディレクトリ>`) を `~/.cargo`・`~/.cargo/bin`・`~/.rustup`・`$TMPDIR` (`getconf DARWIN_USER_TEMP_DIR`)・`getconf DARWIN_USER_CACHE_DIR` について、
+  Windows は `dir /a /t:w` と `dir /a /t:c` を `%USERPROFILE%\.cargo`・`%USERPROFILE%\.cargo\bin`・`%USERPROFILE%\.rustup`・`%LOCALAPPDATA%\Microsoft\Windows\PowerShell`・`%LOCALAPPDATA%\Microsoft\PowerShell` (PowerShell 7)・`%USERPROFILE%\AppData\LocalLow\Microsoft\CryptnetUrlCache` について取る。
+  `dir` の時刻は分までなので、秒まで要るときは `forfiles /P <ディレクトリ> /M <名前> /C "cmd /d /c echo @fdate @ftime"` を使う。
+- **実機での確認** (2026-12-25、BUG-0176〜0178): macOS (arm64、Darwin 24.5) と Windows (10.0.26300、既定のシェルは PowerShell 7) で、`check`・名前を変えたファイルを挟んだ 3 回の `sync`・強制した初回のツールチェーンの導入・macOS の `build` (リンクを含む)・Windows の `cargo --version` の前後を、上の方法で比べた。
+  - 利用者の `~/.cargo`・`~/.cargo/bin`・`~/.rustup` (Windows は `%USERPROFILE%` の下) の中身は、両方で変わらなかった。名前を変えた 2 つのファイルは、それぞれ次の `sync` で消えた。
+  - macOS の利用者の一時・キャッシュのディレクトリの変化は OS の常駐プロセスのもの (何も動かしていない間にも変わる) で、`remote.sh` の段ごとに取り直した測定では一度も起きなかった。
+  - Windows で変わったのは、上の PowerShell 7 の起動データと、初回の導入のときの `CryptnetUrlCache` だけだった。利用者の `%USERPROFILE%\.cargo\.global-cache` の更新も見えたが、`remote.sh` が何も動かしていない時刻にも起き、その後の 20 分の `check`・`run cargo --version`・`put`・`sync` と秒まで取った確認では一度も変わらなかったので、ホストのほかのプロセスのものと判断した。
 - `put <ファイル...>`: ローカルの通常のファイル (シンボリックリンクと `.env`・`.env.*` は不可) を、基本名だけで `_remote/in/` へ送る (無ければ作る)。
   基本名は英数字・`.`・`_`・`-` だけで、`-` で始まらず、`.` で終わらず、重複しない。Windows のデバイス名 (`CON`・`PRN`・`AUX`・`NUL`・`COM1`〜`COM9`・`LPT1`〜`LPT9`、大文字小文字を問わず、拡張子つきも) は、どちらの側にも送れるように拒否する。ほかの場所には書かない。追跡されないクロスビルドのバイナリ (`docs/artifacts/cross/<os>/`) を送るために使う。
   macOS は `rsync -tp` (実行権限を保つ)、Windows は `scp`。相対パスは `./` を付けて渡す (`host:path` と読まれない)。
@@ -156,6 +292,10 @@ scripts/remote.sh [--dry-run] <mac|win> put <ファイル...>   # ローカル�
 `tests/remote_script.rs` (`misc` の区画)。本物の `.env` は読まず、どこにも接続しない。一時的な git リポジトリ (追跡されるファイル・無視される `.env` と `target/`) に、
 偽の `ssh`・`rsync`・`scp` (引数と標準入力を記録する) を `PATH` の先頭に置き、偽の環境ファイル (`CIRKA_ENV_FILE`) で `remote.sh` を実行する (ADR-241)。
 ガードは `remote.sh` を `source` して関数を直接呼び、1 つずつ検査する。
+偽の `ssh` は、`sync` が古い一覧を読むコマンドに、偽の `synced.lst` を (前にシェルの起動ファイルの出力の行を置き、Windows では CR LF で) 返す。Windows の同期の tar に足したファイル (消すパス・親のディレクトリ・新しい一覧・2 つのバッチファイル) は、tar から取り出して検査する。
+2 つのバッチファイルは CR LF の文字列としてバイトごとに比べる。macOS の `rr_rm` は、ディレクトリ・ディレクトリへのリンク・親がリンクのパス・`a/-x` の一時的な木で、Linux の `sh` で実際に動かす。
+偽の `rsync` と `scp` は失敗させられ (`FAKE_RSYNC_FAIL`・`FAKE_SCP_FAIL`)、そのとき消す段に進まないことを検査する。
+すべての Windows の行とバッチファイルが `powershell`・`pwsh` を含まず、`for /f` がコマンドを読まないこと、macOS の `check` が `/usr/bin` のシム (`clang`・`git`・`cc`・`xcrun` を名前で) を呼ばないことも検査する。cmd.exe はないので、certutil の出力の読み方は同じ手順を Rust で再現して、空白のある出力とない出力で検査する。
 
 ### 3.4 GUI の検証方法
 

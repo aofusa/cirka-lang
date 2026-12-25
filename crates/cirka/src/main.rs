@@ -6,6 +6,9 @@ const USAGE: &str =
     "usage: cirka <build|run|check|test> [options] FILE.cirka | DIR (with cirka.toml) | FILE.core
   --dump=rn,tt also writes the resolved program and the elaborated TT
   --time-passes prints how long each stage takes
+  --target=TRIPLE generates code for x86_64-unknown-linux-gnu (the default, or CIRKA_TARGET),
+       x86_64-apple-darwin, aarch64-apple-darwin or x86_64-pc-windows-msvc; for now only the
+       default links, and the other targets need --emit=llvm or --emit=obj
   --error-format=human|json writes the diagnostics as text (default) or as JSON lines on stderr
   --extern-items=all also checks the items of extern blocks that the program does not use
   --syntax=legacy|v2 chooses the syntax of the program's own modules, over `syntax` in its
@@ -23,13 +26,14 @@ const USAGE: &str =
        and commands such as :type, :load and :quit on stdin, in the v2 syntax; :help lists
        the commands)
   build --emit=obj|staticlib|cdylib makes a library for C (FILE.o, libFILE.a, libFILE.so) with the
-       runtime's cirka_rt_init / cirka_rt_shutdown (cirka_lib.h); release or debug runtime
+       runtime's cirka_rt_init / cirka_rt_shutdown (cirka_lib.h); release or debug runtime;
+       x86_64 Linux only, except obj (with --target, the program's object for that target)
   build --emit-header FILE.h also writes the C header of the functions the program exports
        (`export \"C\" fn`: their structs, unions and prototypes), with any --emit
   run|test --interp[=fast|safe] runs the program or the tests without a build, on the bytecode VM
        (fast, default) or the reference interpreter (safe: every memory check, reports leaks);
-       not with build, check, -o, --emit=llvm|obj|staticlib|cdylib, -l, -L, -Wl, --runtime= or
-       --unwind
+       not with build, check, -o, --emit=llvm|obj|staticlib|cdylib, --target, -l, -L, -Wl,
+       --runtime= or --unwind
   run|test --interp --watch checks and runs again each time a source file changes";
 
 fn main() -> ExitCode {

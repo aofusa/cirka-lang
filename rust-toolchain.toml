@@ -1,4 +1,8 @@
 [toolchain]
 channel = "1.99.1"
 components = ["rustfmt", "clippy"]
+# Only the host target: rustup installs every target listed here on each
+# cargo run in the tree. What compiles for another triple (the Docker image,
+# scripts/ci.sh runtime-targets, scripts/build-runtime.sh --target) runs
+# `rustup target add` itself (ADR-262).
 targets = ["x86_64-unknown-linux-gnu"]

@@ -23,22 +23,31 @@ use crate::ir::{
 };
 use cirka_core::{self as core, AltCon, Bind, Expr, Id, Lit, PrimOp, Program, Type};
 use cirka_diagnostics::Diagnostic;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// Lowers a (linted) Core program to MIR without reference counting.
 pub fn lower_program(p: &Program) -> Result<Module, Vec<Diagnostic>> {
+    lower_program_counted(p).0
+}
+
+/// [`lower_program`] and the work it did (`Lowerer::work`), which the
+/// tests compare between programs of different sizes (BUG-0129).
+pub(crate) fn lower_program_counted(p: &Program) -> (Result<Module, Vec<Diagnostic>>, u64) {
     let mut l = Lowerer::new(p);
     l.run();
     l.m.collect_cycles = p.collect_cycles;
     l.m.libs = p.libs.clone();
     l.m.uncaught_hook = p.uncaught_hook.clone();
     l.m.exports = p.exports.clone();
-    if l.errors.is_empty() {
+    let work = l.work.get();
+    let r = if l.errors.is_empty() {
         Ok(l.m)
     } else {
         Err(l.errors)
-    }
+    };
+    (r, work)
 }
 
 #[derive(Clone, Debug)]
@@ -112,6 +121,11 @@ struct Lowerer<'p> {
     /// Lifted functions: the function they are lifted out of at the top
     /// and their depth of nesting in its name (`fresh_name`).
     lifted: HashMap<String, (Rc<str>, u32)>,
+    /// Work of the walks whose cost could grow with the depth of the
+    /// program, not with its size (BUG-0129): nodes visited by the
+    /// predicates and the free-variable walk, environment entries copied,
+    /// and the work of the analyses of `ww` run first. Read by the tests.
+    work: Cell<u64>,
 }
 
 struct Pending<'p> {
@@ -295,6 +309,7 @@ impl<'p> Lowerer<'p> {
             pending: Vec::new(),
             fv_memo: HashMap::new(),
             lifted: HashMap::new(),
+            work: Cell::new(0),
         };
         for d in &p.datas {
             datas.insert(d.name.clone(), DataInfo { newtype: d.newtype });
@@ -454,6 +469,11 @@ impl<'p> Lowerer<'p> {
         name
     }
 
+    /// Adds `n` to the work counter (BUG-0129).
+    fn count(&self, n: usize) {
+        self.work.set(self.work.get() + n as u64);
+    }
+
     fn error(&mut self, msg: impl Into<String>) {
         self.errors
             .push(Diagnostic::error(msg.into()).with_code("C0200"));
@@ -520,8 +540,10 @@ impl<'p> Lowerer<'p> {
             };
             self.tops.insert(b.name.clone(), top);
         }
-        let evaluated = core::ww::whnf_params(p);
-        self.multi_whnf = core::ww::whnf_results(p);
+        let mut ww_work = 0;
+        let evaluated = core::ww::whnf_params_counted(p, &mut ww_work);
+        self.multi_whnf = core::ww::whnf_results_with(p, &evaluated);
+        self.work.set(self.work.get() + ww_work);
         for b in &p.binds {
             let (params, body) = lam_chain(&b.expr);
             let name = match &self.tops[&b.name] {
@@ -687,6 +709,7 @@ impl<'p> Lowerer<'p> {
     // ---- types of expressions ----
 
     fn type_of(&self, env: &Env, extra: &mut HashMap<u32, Type>, e: &Expr) -> Type {
+        self.count(1);
         match e {
             Expr::Var(i) => extra
                 .get(&i.id)
@@ -742,6 +765,7 @@ impl<'p> Lowerer<'p> {
     /// free variables), in first-occurrence order.
     fn free_vars(&mut self, env: &Env, e: &'p Expr) -> Vec<Id> {
         let raw = self.raw_fv(e).0;
+        self.count(raw.len());
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         for i in raw.iter() {
@@ -774,6 +798,7 @@ impl<'p> Lowerer<'p> {
         if let Some(r) = self.fv_memo.get(&(e as *const Expr)) {
             return (r.clone(), 1);
         }
+        self.count(1);
         let mut acc = FvAcc::default();
         match e {
             Expr::Var(i) => acc.out.push(i),
@@ -827,6 +852,7 @@ impl<'p> Lowerer<'p> {
     #[allow(clippy::type_complexity)]
     fn lifted_env(&self, env: &Env, fvs: &[Id]) -> (Env, Vec<(Id, Type, bool)>, Vec<Operand>) {
         let mut new_env = Env::new();
+        self.count(env.len() + fvs.len());
         // Known functions stay known (their own free variables are among `fvs`).
         for (k, b) in env {
             if let Bound::Known { .. } = b {
@@ -1027,6 +1053,7 @@ impl<'p> Lowerer<'p> {
 
     /// Whether `lazy` lowers `e` to an evaluated value (not a thunk / CAF).
     fn builds_value(&self, fb: &Fb, env: &Env, e: &Expr) -> bool {
+        self.count(1);
         match e {
             Expr::Lit(_) | Expr::Lam(..) => true,
             Expr::Con(c, _, args) if self.is_newtype_ctor(c) => {
@@ -1057,6 +1084,7 @@ impl<'p> Lowerer<'p> {
     /// counts when it is known to be evaluated (BUG-0020): a parameter or a
     /// captured variable may be a thunk that nothing has demanded yet.
     fn safe_now(&self, fb: &Fb, env: &Env, e: &Expr) -> bool {
+        self.count(1);
         match e {
             Expr::Lit(_) | Expr::Lam(..) => true,
             Expr::Var(i) => match env.get(&i.id) {
@@ -1321,6 +1349,7 @@ impl<'p> Lowerer<'p> {
         let x = unboxed(self, fb, v);
         fb.term(Terminator::Jump(join, vec![x]));
         fb.switch_to(raised);
+        self.count(env.len());
         let mut env2 = env.clone();
         // (A handler that diverges while being built has ended its block.)
         if let Some(hv) = self.lazy(fb, &mut env2, h) {
@@ -2058,6 +2087,7 @@ impl<'p> Lowerer<'p> {
             .params
             .extend(params.iter().copied());
         self.joins.insert(j.0, vec![true; bs.len()]);
+        self.count(env.len());
         let mut inner = env.clone();
         self.join_into(fb, &mut inner, scrut, j);
         let evaluated = self.joins.remove(&j.0).unwrap_or_default();
@@ -2328,6 +2358,7 @@ impl<'p> Lowerer<'p> {
             });
             for (blk, a, fields, case) in blocks {
                 fb.switch_to(blk);
+                self.count(env.len());
                 let mut env2 = env.clone();
                 let cr = match case {
                     Some(ir::Case::Ctor(cr)) => Some(cr),

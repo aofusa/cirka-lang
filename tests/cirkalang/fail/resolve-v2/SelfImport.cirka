@@ -1,0 +1,9 @@
+-- syntax: v2
+-- BUG-0179: the file of the main module, reached again through an import
+-- (`import SelfImport` in `SelfImport.cirka`), is one import cycle keyed by
+-- the file, not a second copy of the program that imports itself.
+module Main;
+
+import SelfImport;
+
+fn main() -> IO () { printInt 1 }

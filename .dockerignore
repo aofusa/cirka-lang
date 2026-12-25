@@ -3,3 +3,4 @@ _build/
 docs/artifacts/
 .env
 .git/
+.claude/

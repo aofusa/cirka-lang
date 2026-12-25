@@ -3930,3 +3930,269 @@ fn nested_thunks_get_bounded_names() {
     assert_eq!(r.exit_code, N + 1);
     assert_eq!(r.leaked, 0);
 }
+
+/// A variable that one path into a join does not define is not defined
+/// after the join, whatever its count (BUG-0147). The diagnostic names the
+/// variable, the join and a predecessor on whose path it is missing.
+#[test]
+fn partly_defined_variables_at_joins() {
+    let main0 = "fn main() -> i64 { entry: ret 0 }";
+    // A diamond where only one arm defines an integer.
+    let e = verify_errors(&format!(
+        "fn f(n: i64) -> i64 {{
+entry:
+  switch n {{ 0 => skip, default => def }}
+def:
+  let x = prim mul(n, 10)
+  jump j
+skip:
+  jump j
+j:
+  let r = prim add(n, x)
+  ret r
+}}
+{main0}"
+    ));
+    assert!(
+        e.contains(
+            "block `j`: use of `x`, which is not defined on every path into block `j` (not on the path from block `skip`)"
+        ),
+        "{e}"
+    );
+    // A `proj`-borrowed value defined on one path only.
+    let e = verify_errors(&format!(
+        "type Box {{ Box = 0 {{ v: ptr }} }}
+fn f(p: ptr @borrowed, n: i64) -> i64 {{
+entry:
+  switch n {{ 0 => skip, default => def }}
+def:
+  let a = proj p Box.Box.v
+  jump j
+skip:
+  jump j
+j:
+  let w = proj a Box.Box.v
+  let k = proj w Box.Box.v
+  ret n
+}}
+{main0}"
+    ));
+    assert!(
+        e.contains("use of `a`, which is not defined on every path into block `j`"),
+        "{e}"
+    );
+    // The use comes after a later block, not in the join itself.
+    let e = verify_errors(&format!(
+        "fn f(n: i64) -> i64 {{
+entry:
+  switch n {{ 0 => skip, default => def }}
+def:
+  let x = prim mul(n, 10)
+  jump j
+skip:
+  jump j
+j:
+  jump k
+k:
+  ret x
+}}
+{main0}"
+    ));
+    assert!(
+        e.contains("block `k`: use of `x`, which is not defined on every path into block `j` (not on the path from block `skip`)"),
+        "{e}"
+    );
+    // A back edge narrows the state of a block processed before it: the
+    // block is processed again.
+    let e = verify_errors(&format!(
+        "fn f(n: i64) -> i64 {{
+entry:
+  switch n {{ 0 => a, default => b }}
+a:
+  let x = prim mul(n, 10)
+  jump h
+b:
+  jump l
+h:
+  let y = prim add(x, 1)
+  jump l
+l:
+  let c = prim lt(n, 5)
+  switch c {{ 1 => h, default => out }}
+out:
+  ret n
+}}
+{main0}"
+    ));
+    assert!(
+        e.contains(
+            "block `h`: use of `x`, which is not defined on every path into block `h` (not on the path from block `l`)"
+        ),
+        "{e}"
+    );
+}
+
+/// Variables defined on every path into a join, and loops that carry
+/// values in block parameters, still verify (BUG-0147).
+#[test]
+fn fully_defined_variables_at_joins() {
+    let ok = verify_errors(
+        "fn f(n: i64) -> i64 {
+entry:
+  let x = prim mul(n, 10)
+  switch n { 0 => a, default => b }
+a:
+  let y = prim add(x, 1)
+  jump j(y)
+b:
+  let z = prim add(x, 2)
+  jump j(z)
+j(r: i64):
+  let s = prim add(r, x)
+  ret s
+}
+fn g(n: i64) -> i64 {
+entry:
+  let one = prim add(0, 1)
+  jump h(n, 0)
+h(i: i64, acc: i64):
+  let c = prim lt(i, 1)
+  switch c { 1 => out, default => body }
+body:
+  let t = prim mul(i, 2)
+  let acc1 = prim add(acc, t)
+  let i1 = prim sub(i, one)
+  jump h(i1, acc1)
+out:
+  ret acc
+}
+fn main() -> i64 {
+entry:
+  let a = call f(1)
+  let b = call g(3)
+  let r = prim add(a, b)
+  ret r
+}
+",
+    );
+    assert!(ok.is_empty(), "{ok}");
+}
+
+/// A `switch`'s default target must not have block parameters either:
+/// only `jump` passes block arguments (BUG-0147).
+#[test]
+fn switch_default_targets_have_no_parameters() {
+    let e = verify_errors(
+        "fn f(n: i64) -> i64 {
+entry:
+  switch n { 0 => a, default => j }
+a:
+  jump j(n)
+j(x: i64):
+  ret x
+}
+fn main() -> i64 { entry: ret 0 }
+",
+    );
+    assert!(
+        e.contains("block `entry`: switch targets must not have block parameters"),
+        "{e}"
+    );
+    assert!(
+        e.contains("use of `x`, which is not defined on every path into block `j`"),
+        "{e}"
+    );
+}
+
+// ---- BUG-0129: Core to MIR on long list literals ----
+
+/// The Core of a list literal of `n` boxed integers. `strict` gives it as
+/// the CirkaLang lowering does: every field of a cell is bound by a `let!`,
+/// so the tail is a `let!` nested in the right-hand side of the cell before
+/// it, `n` levels deep. Otherwise the bindings are lazy `let`s, and every
+/// tail becomes a thunk.
+fn list_literal(n: usize, strict: bool) -> cirka_core::Program {
+    use cirka_core::{Bind, Binder, Expr, Id, Mult, Type};
+    let src = "(data Int () (I# Int#))
+         (data List (a) (Nil) (Cons a (List a)))
+         (def xs (List Int) (con Nil (Int)))
+         (def main Int# 0)";
+    let mut p = cirka_core::parse_program(FileId(0), src).unwrap();
+    let int = Type::con("Int");
+    let list = Type::Con("List".into(), vec![int.clone()]);
+    let bind = |x: Id, ty: &Type, rhs: Expr, body: Expr| {
+        let b = Binder::new(x, Mult::Many, ty.clone());
+        if strict {
+            Expr::LetStrict(b, Box::new(rhs), Box::new(body))
+        } else {
+            Expr::Let(Bind::NonRec(b, Box::new(rhs)), Box::new(body))
+        }
+    };
+    let mut e = Expr::Con("Nil".into(), vec![int.clone()], vec![]);
+    for i in 0..n as u32 {
+        let h = Id::new("h", 1_000_000 + 2 * i);
+        let t = Id::new("t", 1_000_001 + 2 * i);
+        let cell = Expr::Con(
+            "Cons".into(),
+            vec![int.clone()],
+            vec![Expr::var(&h), Expr::var(&t)],
+        );
+        let head = Expr::Con("I#".into(), vec![], vec![Expr::int(1)]);
+        e = bind(h, &int, head, bind(t, &list, e, cell));
+    }
+    p.binds.iter_mut().find(|b| b.name == "xs").unwrap().expr = e;
+    p
+}
+
+/// Lowers the list literal of `n` elements on a large stack (the walks
+/// recurse with the depth, and so does dropping the Core): the number of
+/// MIR functions, the work counted and the time taken.
+fn lower_list_literal(n: usize, strict: bool) -> (usize, u64, std::time::Duration) {
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || {
+            let p = list_literal(n, strict);
+            let start = std::time::Instant::now();
+            let (m, work) = lower::lower_program_counted(&p);
+            let took = start.elapsed();
+            let m = m.unwrap_or_else(|e| panic!("{}", e[0].message));
+            (m.funcs.len(), work, took)
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// Lowering a list literal takes work in proportion to its length
+/// (BUG-0129). The analyses run first (`ww::whnf_params`) copied the set
+/// of evaluated variables at every binding, and the bindings of a list
+/// literal nest as deep as it is long: twice the elements took four times
+/// the work, and memory with it.
+#[test]
+fn list_literals_lower_in_linear_work() {
+    const N: usize = 2000;
+    for strict in [true, false] {
+        let (_, small, _) = lower_list_literal(N, strict);
+        let (_, large, _) = lower_list_literal(2 * N, strict);
+        assert!(
+            large * 10 <= small * 22,
+            "strict = {strict}: work {small} for {N} elements, {large} for {}",
+            2 * N
+        );
+    }
+}
+
+/// A list literal of 20,000 elements lowers (BUG-0129: 25 s and growing
+/// faster than the length before). The time goes to the log only.
+#[test]
+fn long_list_literal_lowers() {
+    const N: usize = 20_000;
+    let (funcs, work, took) = lower_list_literal(N, true);
+    eprintln!("Core to MIR of a list literal of {N} elements: {took:?}, work {work}");
+    // `xs$init` and `main`: the cells are built in place.
+    assert_eq!(funcs, 2);
+    let (funcs, work, took) = lower_list_literal(N, false);
+    eprintln!("Core to MIR of a lazy list literal of {N} elements: {took:?}, work {work}");
+    // A thunk for every tail but the last (`Nil` is a value).
+    assert_eq!(funcs, N + 1);
+}

@@ -394,6 +394,7 @@ fn fmt_to_v2_is_two_phase() {
     assert_eq!(read(&lib), LIB_V2);
 }
 
+#[cfg(unix)]
 #[test]
 fn fmt_to_v2_writes_all_or_none_when_a_file_is_read_only() {
     use std::os::unix::fs::PermissionsExt;

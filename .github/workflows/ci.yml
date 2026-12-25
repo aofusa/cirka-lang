@@ -16,9 +16,12 @@
 #                            expected outputs. lint runs `cargo fmt` instead
 #                            of the check, so patch-lint is the formatting;
 #                            runtime is not run.
-#   ci-shards: a,b | all     run only these test jobs: lint, unit, runtime,
+#   ci-shards: a,b | all | none
+#                            run only these test jobs: lint, unit, runtime,
 #                            achc-run, achc-diff, achc-rest, cirkalang-run,
-#                            cirkalang-rest, misc (scripts/ci-plan.py --list)
+#                            cirkalang-rest, misc (scripts/ci-plan.py --list);
+#                            none runs no test job, no image, no lint (only
+#                            with ci-cross)
 #   ci-parallel: <1-6>       test jobs at once (default: 3 on a lane branch,
 #                            6 on any other; see Lanes)
 #   ci-filter: <arguments>   the arguments of `cargo test` of the integration
@@ -29,6 +32,16 @@
 #                            `ci-filter: achc_run --exact`. Do not write
 #                            --nocapture: the test jobs pass it themselves
 #                            (the plan drops a filter's own)
+#   ci-cross: windows,macos | all
+#                            also cross-build the toolchain (cirka, achc) in
+#                            Docker for Windows (cargo-xwin) and/or macOS
+#                            (cargo-zigbuild), check the files and upload
+#                            them (FEAT-0053/0054, 10-testing.md §6.3). Only
+#                            when asked: a run without this line has no
+#                            cross job. One cross build runs at a time, and
+#                            the test matrix gets one job less (unless
+#                            ci-parallel is given). To keep the total small:
+#                            `ci-shards: misc` or `ci-shards: none` beside it
 #
 # Without control lines every test job runs, unfiltered, and the report job
 # checks that each test function of tests/ ran in exactly one shard.
@@ -86,6 +99,9 @@ jobs:
       parallel: ${{ steps.plan.outputs.parallel }}
       early: ${{ steps.plan.outputs.early }}
       tests: ${{ steps.plan.outputs.tests }}
+      cross: ${{ steps.plan.outputs.cross }}
+      cross_matrix: ${{ steps.plan.outputs.cross_matrix }}
+      cross_parallel: ${{ steps.plan.outputs.cross_parallel }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - id: plan
@@ -95,7 +111,11 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: python3 -I scripts/ci-plan.py
 
+  # Not for a run that only cross-builds (`ci-shards: none`): no job of it
+  # needs the image.
   image:
+    needs: [plan]
+    if: needs.plan.outputs.tests == '1' || needs.plan.outputs.early == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -198,8 +218,10 @@ jobs:
             target-v1-${{ steps.ids.outputs.uid }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Dockerfile') }}-
       - name: Restore the file times
         run: python3 -I scripts/ci-mtime.py
+      # Then the runtime for the macOS targets, compile only (ADR-262): in
+      # this job, beside the build, so that it adds no job and no wait.
       - name: cargo clippy
-        run: set -o pipefail; scripts/ci-docker.sh run scripts/ci.sh clippy 2>&1 | tee "$RUNNER_TEMP/ci-logs/clippy.log"
+        run: set -o pipefail; scripts/ci-docker.sh run scripts/ci.sh clippy runtime-targets 2>&1 | tee "$RUNNER_TEMP/ci-logs/clippy.log"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
@@ -377,6 +399,67 @@ jobs:
         with:
           name: patch-${{ matrix.name }}
           path: ${{ runner.temp }}/ci-patches
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # The toolchain for Windows and macOS (docker/Dockerfile.windows and
+  # docker/Dockerfile.macos), only when the head commit asks (ci-cross). It
+  # does not use the Docker image of the tests or the caches: the base
+  # images and the SDKs are fetched by `docker build`.
+  cross:
+    name: cross (${{ matrix.os }})
+    needs: [plan]
+    if: needs.plan.outputs.cross != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.cross_parallel) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.cross_matrix) }}
+    env:
+      # Through the environment: the values are data, not script.
+      TARGET_OS: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Free disk space
+        run: |
+          scripts/ci-host.sh free-disk
+          mkdir -p "$RUNNER_TEMP/cross-logs"
+      - name: Build in Docker
+        run: |
+          set -o pipefail
+          scripts/build-cross.sh "$TARGET_OS" --out "$RUNNER_TEMP/cross/$TARGET_OS" 2>&1 \
+            | tee "$RUNNER_TEMP/cross-logs/build-$TARGET_OS.log"
+      - name: Check the files
+        run: |
+          set -o pipefail
+          python3 -I scripts/check-cross-artifacts.py "$TARGET_OS" "$RUNNER_TEMP/cross/$TARGET_OS" \
+            2>&1 | tee "$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log"
+      # Also when the check fails: its FAIL lines are what the summary is for.
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### cross ($TARGET_OS)"
+            echo '```'
+            cat "$RUNNER_TEMP/cross-logs/check-$TARGET_OS.log" 2>/dev/null || true
+            ls -l "$RUNNER_TEMP/cross/$TARGET_OS" 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # Also when the check fails, so that the files it rejected can be inspected (a build
+      # that failed leaves none: only a warning then).
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: ${{ !cancelled() }}
+        with:
+          name: cross-${{ matrix.os }}
+          path: ${{ runner.temp }}/cross/${{ matrix.os }}
+          retention-days: 7
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: cross-logs-${{ matrix.os }}
+          path: ${{ runner.temp }}/cross-logs
           retention-days: 7
           if-no-files-found: ignore
 

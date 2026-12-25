@@ -387,10 +387,12 @@ unsafe fn call_hook(h: Hook, v: Obj) -> i64 {
 /// of the new stack end with it).
 unsafe fn call_on_stack(f: Hook, arg: Obj, top: usize) -> i64 {
     let r: i64;
-    // SAFETY: guaranteed by the caller. The old stack pointer stays in r12,
-    // which `f` preserves (the C calling convention, as every register
-    // the block does not declare clobbered), and is restored before the
-    // block ends; the call is aligned as the convention wants (`top`).
+    // SAFETY (x86-64): guaranteed by the caller. The old stack pointer
+    // stays in r12, which `f` preserves (the C calling convention, as every
+    // register the block does not declare clobbered), and is restored
+    // before the block ends; the call is aligned as the convention wants
+    // (`top`).
+    #[cfg(target_arch = "x86_64")]
     unsafe {
         core::arch::asm!(
             "mov r12, rsp",
@@ -402,6 +404,29 @@ unsafe fn call_on_stack(f: Hook, arg: Obj, top: usize) -> i64 {
             in("rdi") arg,
             out("r12") _,
             lateout("rax") r,
+            clobber_abi("C"),
+        );
+    }
+    // SAFETY (AArch64, ADR-261): guaranteed by the caller. The old stack
+    // pointer stays in x20, which `f` preserves (callee-saved in AAPCS64;
+    // x19 is LLVM's own), and is restored before the block ends; `top` is
+    // 16-byte aligned as AAPCS64 wants of `sp`; the argument and the result
+    // are in x0, and `blr` overwrites x30, which `clobber_abi("C")`
+    // declares. The block writes no frame record and no CFI: an unwinder
+    // cannot walk from the new stack back to the old one, so `f` must not
+    // unwind (the caller's contract).
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!(
+            "mov x20, sp",
+            "mov sp, {top}",
+            "blr {f}",
+            "mov sp, x20",
+            top = in(reg) top,
+            f = in(reg) f,
+            in("x0") arg,
+            out("x20") _,
+            lateout("x0") r,
             clobber_abi("C"),
         );
     }
@@ -766,7 +791,8 @@ pub unsafe extern "C" fn cirka_personality(
     }
 }
 
-#[cfg(test)]
+// Linux only until the macOS port covers what they use (FEAT-0053).
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::start::cirka_force;

@@ -75,7 +75,8 @@ pub fn ownership_level(opts: &Options) -> Result<achc_typeck::Ownership, Diagnos
 
 /// Directory of the base library: `ACHC_LIB_DIR`, else
 /// `../lib/cirka-base` next to the executable's directory (installed
-/// layout), else the repository's `lib/cirka-base`.
+/// layout), else the repository's `lib/cirka-base` (the source tree the
+/// compiler was built from, else the checkout it runs in or from).
 pub fn lib_dir() -> PathBuf {
     if let Ok(d) = std::env::var("ACHC_LIB_DIR")
         && !d.is_empty()
@@ -86,11 +87,20 @@ pub fn lib_dir() -> PathBuf {
         && let Some(bin) = exe.parent()
     {
         let cand = bin.join("../lib/cirka-base");
-        if cand.join("Prelude.hs").exists() {
+        if cirka_diagnostics::exact_case::ExactCase::new()
+            .find(&cand, &["Prelude.hs"])
+            .is_some()
+        {
             return cand;
         }
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirka-base")
+    let built = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirka-base");
+    if built.join("Prelude.hs").exists() {
+        return built;
+    }
+    // Not built here (a cross build): the libraries of the checkout the
+    // compiler runs in or from.
+    cirka_driver::config::dir_in_checkout("lib/cirka-base", "Prelude.hs").unwrap_or(built)
 }
 
 /// The result of compiling a Haskell program.
@@ -119,9 +129,7 @@ pub fn compile(
     let fopts = frontend_options(opts).map_err(|d| vec![d])?;
     let chs = main_file.extension().is_some_and(|e| e == "chs");
     let id = sm.add(main_file.display().to_string(), src.clone());
-    let mut loader = achc_rename::FsLoader {
-        roots: roots.to_vec(),
-    };
+    let mut loader = achc_rename::FsLoader::new(roots.to_vec());
     let rn = timed(opts, "parse and rename", || {
         achc_rename::rename_program(
             sm,
