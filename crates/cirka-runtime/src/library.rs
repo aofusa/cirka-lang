@@ -171,9 +171,11 @@ unsafe extern "C" {
     /// 2.18; Rust's std and C++'s `thread_local` use it): `dtor(arg)` runs
     /// when the thread ends, or calls `exit`, before glibc frees the
     /// thread's TLS (static and dynamic) and before the `pthread_key`
-    /// destructors. While one is pending, the object that `dso_symbol`
-    /// names stays loaded: a `dlclose` of the library defers its unmapping
-    /// until the destructor ran. Returns 0, or -1 when out of memory.
+    /// destructors. Each registration holds a reference to the object that
+    /// `dso_symbol` names, so a `dlclose` of the library does not unmap it
+    /// while one is pending (glibc then unmaps it at a later `dlclose` or
+    /// at exit, not when the destructor has run). Returns 0, or -1 when
+    /// out of memory.
     fn __cxa_thread_atexit_impl(
         dtor: unsafe extern "C" fn(*mut c_void),
         arg: *mut c_void,
@@ -213,6 +215,15 @@ pub(crate) fn watch_host_thread() {
 /// from one cycle to the next, and on the host's main thread inside
 /// `exit`.
 ///
+/// It also clears the thread's number. A destructor that glibc runs after
+/// this one (registered before the thread's first Cirka call: glibc runs
+/// them in the reverse order) may call Cirka code again; that call then
+/// numbers the thread again and registers its end once more, and glibc
+/// runs a destructor registered while it runs them, so those free lists
+/// and counts are given back too. A first call from a `pthread_key`
+/// destructor, which glibc runs after these, is not covered: its free
+/// lists stay with the thread (05-runtime.md §7.1).
+///
 /// # Safety
 /// Called by glibc on the ending thread, after the thread ran its last
 /// Cirka code.
@@ -220,6 +231,9 @@ pub(crate) fn watch_host_thread() {
 unsafe extern "C" fn host_thread_end(_: *mut c_void) {
     crate::net::thread_exit();
     crate::alloc::thread_exit();
+    // SAFETY: the ending thread's own block, which glibc frees only after
+    // these destructors; both calls above left it empty.
+    unsafe { (*crate::tls::tls()).id = 0 };
 }
 
 /// The set-up of the first init: multithreaded from the start (a host
