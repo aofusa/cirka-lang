@@ -828,6 +828,270 @@ fn the_workflow_gates_the_bench_job_on_the_plan() {
     assert!(!ci.contains("run: scripts/bench-compare.sh ${{"));
 }
 
+// ---- scripts/bench-compare.sh and its report (FEAT-1046) ----
+
+/// Runs `scripts/bench-compare.sh` with `args`; the environment variable
+/// CIRKA_ROOT keeps it from reading the .env file.
+fn bench_compare(args: &[&str]) -> std::process::Output {
+    Command::new("bash")
+        .arg(root().join("scripts/bench-compare.sh"))
+        .args(args)
+        .env("CIRKA_ROOT", root())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn bench_compare_refuses_a_missing_or_unknown_base_before_doing_anything() {
+    let sh = root().join("scripts/bench-compare.sh");
+    let ok = Command::new("bash").arg("-n").arg(&sh).status().unwrap();
+    assert!(ok.success(), "bash -n scripts/bench-compare.sh");
+    let r = bench_compare(&[]);
+    assert_eq!(r.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&r.stderr).contains("usage"));
+    let bad = [
+        "main".to_string(),
+        "7e5b8180".into(),
+        "A".repeat(40),
+        format!("{BENCH_SHA}0"),
+    ];
+    for bad in &bad {
+        let r = bench_compare(&[bad.as_str()]);
+        assert_eq!(r.status.code(), Some(2), "{bad}");
+        let e = String::from_utf8_lossy(&r.stderr);
+        assert!(e.contains("not a full 40-hex commit SHA"), "{bad}: {e}");
+    }
+    // A well-formed SHA that no object has: the script says how to fetch it.
+    let r = bench_compare(&["0000000000000000000000000000000000000000"]);
+    assert_eq!(r.status.code(), Some(2));
+    let e = String::from_utf8_lossy(&r.stderr);
+    assert!(e.contains("is not in this repository"), "{e}");
+    assert!(e.contains("git fetch --depth=1 origin"), "{e}");
+}
+
+/// The two trees never share a target directory, the runtime is built with
+/// the flags of the tree's own scripts/build-runtime.sh, and the programs are
+/// built with `-O2` by the tree's own compiler.
+#[test]
+fn bench_compare_keeps_the_two_trees_apart() {
+    let sh = read("scripts/bench-compare.sh");
+    // No shared target directory: the variable is only ever unset.
+    assert!(sh.contains("unset CIRKA_RUNTIME_DIR CARGO_TARGET_DIR"));
+    assert!(!sh.contains("export CARGO_TARGET_DIR"));
+    assert!(!sh.contains("CARGO_TARGET_DIR="));
+    assert!(sh.contains("--target-dir target/rt"));
+    assert!(sh.contains("cargo build -q --release -p achc -p cirka"));
+    assert!(sh.contains("git archive --format=tar \"$base\""));
+    // The flags come from the tree's script, which has the `pie=` line.
+    assert!(sh.contains("\"$d/scripts/build-runtime.sh\""));
+    let rt = read("scripts/build-runtime.sh");
+    assert!(
+        rt.lines()
+            .any(|l| l.starts_with("pie=\"") && l.ends_with('"')),
+        "scripts/build-runtime.sh has no pie=\"...\" line"
+    );
+    // The programs: each tree's own compiler and runtime, at -O2.
+    assert!(sh.contains("\"$d/target/release/$compiler\" build -O2 -o \"$exe\" \"$src\""));
+    assert!(sh.contains("CIRKA_RUNTIME_DIR=\"$d/target/rt/release\""));
+    // The measurements.
+    assert!(sh.contains("--warmup 2"));
+    assert!(sh.contains("hf \"$res/pass1.json\" base head"));
+    assert!(sh.contains("hf \"$res/pass2.json\" head base"));
+    assert!(sh.contains("valgrind --tool=callgrind"));
+    // Trees named alike in length: the paths are in the instruction counts.
+    assert!(sh.contains("declare -A tree_dir=([base]=\"$base_dir\" [head]=\"$root\")"));
+}
+
+/// The sizes of the smaller runs: numbers, shrinking from `args`.
+#[test]
+fn bench_args_small_and_wall_are_smaller_runs_of_args() {
+    let num = |p: &Path| -> Option<u64> {
+        let t = std::fs::read_to_string(p).ok()?;
+        assert_eq!(t.lines().count(), 1, "{}", p.display());
+        Some(
+            t.trim()
+                .parse()
+                .unwrap_or_else(|_| panic!("{}", p.display())),
+        )
+    };
+    let mut seen = 0;
+    for d in std::fs::read_dir(root().join("bench")).unwrap() {
+        let d = d.unwrap().path();
+        let (small, wall) = (num(&d.join("args.small")), num(&d.join("args.wall")));
+        if small.is_none() && wall.is_none() {
+            continue;
+        }
+        seen += 1;
+        let full = num(&d.join("args")).unwrap_or_else(|| panic!("{} has no args", d.display()));
+        // args.wall asks for a short run for the wall-clock only where the
+        // callgrind run is shorter still.
+        let small =
+            small.unwrap_or_else(|| panic!("{}: args.wall without args.small", d.display()));
+        assert!(
+            small > 0 && small < full,
+            "{}: {small} < {full}",
+            d.display()
+        );
+        if let Some(w) = wall {
+            assert!(
+                small < w && w < full,
+                "{}: {small} < {w} < {full}",
+                d.display()
+            );
+        }
+    }
+    assert!(seen >= 10, "{seen} programs have args.small");
+}
+
+fn write_all(dir: &Path, files: &[(&str, String)]) {
+    std::fs::create_dir_all(dir).unwrap();
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+}
+
+/// A hyperfine export of two commands with these times (seconds).
+fn hyperfine_json(first: (&str, f64), second: (&str, f64)) -> String {
+    let one =
+        |(n, t): (&str, f64)| format!("{{\"command\":\"{n}\",\"times\":[{t},{t},{t},{t},{t}]}}");
+    format!("{{\"results\":[{},{}]}}", one(first), one(second))
+}
+
+/// A directory of results of the script's layout, for the report.
+fn bench_results(res: &Path) {
+    let timed =
+        |name: &str, impl_: &str, base: f64, head1: f64, head2: f64, ir: Option<(u64, u64)>| {
+            let mut files = vec![
+                ("state", "ok".to_string()),
+                ("name", name.to_string()),
+                ("impl", impl_.to_string()),
+                ("args_wall", "100".to_string()),
+                ("args_cg", "10".to_string()),
+                ("wall", "ok".to_string()),
+                (
+                    "pass1.json",
+                    hyperfine_json(("base", base), ("head", head1)),
+                ),
+                (
+                    "pass2.json",
+                    hyperfine_json(("head", head2), ("base", base)),
+                ),
+            ];
+            if let Some((b, h)) = ir {
+                files.push(("cg", "ok".to_string()));
+                files.push(("ir_base", b.to_string()));
+                files.push(("ir_head", h.to_string()));
+            } else {
+                files.push(("cg", "timeout".to_string()));
+            }
+            write_all(&res.join(format!("{name}.{impl_}")), &files);
+        };
+    // Slower in both passes, and more instructions.
+    timed(
+        "slow",
+        "cirka",
+        0.100,
+        0.110,
+        0.112,
+        Some((1_000_000, 1_020_000)),
+    );
+    // Slower in one pass only: noisy, not slow. Same instructions.
+    timed(
+        "noisy",
+        "cirka",
+        0.100,
+        0.130,
+        0.104,
+        Some((1_000_000, 1_000_000)),
+    );
+    // Faster; the callgrind run timed out.
+    timed("fast", "achc-own", 0.100, 0.090, 0.091, None);
+    write_all(
+        &res.join("no-base.cirka"),
+        &[
+            ("state", "no-base".into()),
+            (
+                "detail",
+                "the base commit has no bench/no-base/main.cirka".into(),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn the_bench_report_flags_slowdowns_and_never_fails_on_them() {
+    let dir = fresh("bench-report");
+    let (res, out) = (dir.join("res"), dir.join("out"));
+    bench_results(&res);
+    let run = || {
+        Command::new("python3")
+            .arg("-I")
+            .arg(root().join("scripts/bench-compare-report.py"))
+            .arg(&res)
+            .arg(&out)
+            .args(["--base", BENCH_SHA, "--head", "1234"])
+            .output()
+            .unwrap()
+    };
+    let r = run();
+    let log = String::from_utf8_lossy(&r.stdout).into_owned();
+    assert_eq!(
+        r.status.code(),
+        Some(0),
+        "{log}{}",
+        String::from_utf8_lossy(&r.stderr)
+    );
+    let line = |label: &str| {
+        log.lines()
+            .find(|l| l.contains(label))
+            .unwrap_or_else(|| panic!("{label}: {log}"))
+            .to_string()
+    };
+    let (slow, noisy, fast) = (
+        line("slow.cirka"),
+        line("noisy.cirka"),
+        line("fast.achc-own"),
+    );
+    assert!(slow.contains("wall 1.110 [1.100-1.120] SLOW"), "{slow}");
+    assert!(slow.contains("Ir 1.020 SLOW"), "{slow}");
+    assert!(noisy.contains("NOISY"), "{noisy}");
+    assert!(!noisy.contains("SLOW"), "{noisy}");
+    assert!(!fast.contains("SLOW") && !fast.contains("NOISY"), "{fast}");
+    assert!(fast.contains("Ir timeout"), "{fast}");
+    assert!(line("no-base.cirka").contains("NO-BASE"), "{log}");
+    assert!(log.contains("4 programs, 1 flagged, 0 failed"), "{log}");
+    let md = std::fs::read_to_string(out.join("report.md")).unwrap();
+    assert!(
+        md.contains(BENCH_SHA) && md.contains("- flagged: `slow.cirka`"),
+        "{md}"
+    );
+    let json = std::fs::read_to_string(out.join("report.json")).unwrap();
+    assert!(
+        json.contains("\"ratio\": 1.1") && json.contains("\"programs\""),
+        "{json}"
+    );
+
+    // A program whose output differs, or that did not build, fails the run;
+    // so does a callgrind error.
+    for (state, files) in [
+        ("mismatch", vec![("state", "mismatch".to_string())]),
+        ("build-failed", vec![("state", "build-failed".to_string())]),
+        (
+            "callgrind",
+            vec![
+                ("state", "ok".to_string()),
+                ("cg", "error".to_string()),
+                ("wall", "skipped: budget".to_string()),
+            ],
+        ),
+    ] {
+        write_all(&res.join("bad.cirka"), &files);
+        let r = run();
+        assert_eq!(r.status.code(), Some(1), "{state}");
+        std::fs::remove_dir_all(res.join("bad.cirka")).unwrap();
+    }
+}
+
 // ---- scripts/check-cross-artifacts.py ----
 
 fn put16(v: &mut [u8], off: usize, x: u16) {

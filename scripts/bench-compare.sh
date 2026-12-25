@@ -1,0 +1,436 @@
+#!/usr/bin/env bash
+# Compares the native speed of this tree with a base commit (FEAT-1046,
+# 10-testing.md §6.4, ADR-287). Run in the Docker image (cargo, clang,
+# hyperfine, valgrind), from CI by the job `bench` (`ci-bench: <sha>`):
+#
+#   scripts/bench-compare.sh <base-sha>      (a full 40-hex commit SHA)
+#
+# What it does:
+#   1. Takes the base commit's tree with `git archive` into
+#      $CIRKA_BENCH_BASE_DIR (default _build/bench-base; the commit must be
+#      in the repository: `git fetch --depth=1 origin <sha>`).
+#   2. Builds both trees in release mode, each in its OWN target directory
+#      (<tree>/target): the compilers `cirka` and `achc`, and the release
+#      runtime with the flags of the tree's own scripts/build-runtime.sh
+#      (the `pie` line). One target directory shared by two trees would
+#      silently reuse the other tree's build.
+#   3. Builds every program of bench/ with each tree's own compiler and
+#      runtime at -O2, the way bench/run.sh does: main.cirka and direct.cirka
+#      (cirka), own.chs and plain.hs (achc; not a plain.hs that says
+#      `-- achc: skip`). The two trees run with the same arguments: the
+#      arguments of THIS tree (bench/<name>/args, or args.wall (else
+#      args.small) when the full run is slower than CIRKA_BENCH_WALL_MAX
+#      seconds: binary-trees at depth 21 takes 19 s).
+#      Not measured: bench/ffi (it needs a C driver; scripts of its own) and
+#      bench/mir*, the hand-written MIR, which the compilers do not build.
+#      bench/http-server is measured here: a loopback load of 16
+#      connections, requests/s in 6 rounds that alternate the order.
+#   4. Runs both executables once and compares exit code and stdout: a
+#      different one is reported, and the program is not timed.
+#   5. Wall-clock: hyperfine with both executables in one invocation
+#      (--warmup 2, at least 10 runs), twice with the order reversed.
+#   6. Instructions: valgrind --tool=callgrind on each executable once, with
+#      args.small when the program has it (about 0.2 s natively, 100 to 300
+#      million instructions), under
+#      CIRKA_ALLOC=system (the default allocator's 64 GiB reservation fails
+#      under valgrind; 10-testing.md §5). Both executables sit in
+#      directories whose names have the same length, so that the environment
+#      and the path do not move the count.
+#   7. scripts/bench-compare-report.py writes report.md and report.json in
+#      $CIRKA_BENCH_OUT (default docs/artifacts/bench-compare, git-ignored)
+#      and one line per program in the log. A slowdown above 5 % in the
+#      wall-clock (in both passes) or above 1 % in the instruction count is
+#      flagged, not a failure. The script fails on a build failure, a
+#      different output or exit code, or a tool error.
+#
+# Environment (all optional):
+#   CIRKA_BENCH_NAMES      programs to measure, space separated (default all)
+#   CIRKA_BENCH_MIN_RUNS   hyperfine --min-runs (default 10)
+#   CIRKA_BENCH_MAX_RUNS   hyperfine --max-runs (default 20)
+#   CIRKA_BENCH_WALL_MAX   whole seconds; a program whose first run takes
+#                          longer uses args.wall, else args.small, for the
+#                          wall-clock too (default 2)
+#   CIRKA_BENCH_WALL_BUDGET  seconds for the wall-clock phase (default 1500)
+#   CIRKA_BENCH_CG_BUDGET    seconds for the callgrind phase (default 900)
+#   CIRKA_BENCH_CG_TIMEOUT   seconds for one callgrind run (default 240)
+#   CIRKA_BENCH_HTTP       0 leaves out bench/http-server (default 1)
+#   CIRKA_BENCH_BASE_DIR   the base tree (default _build/bench-base)
+#   CIRKA_BENCH_WORK       executables, logs and raw results (default
+#                          _build/bench-compare)
+#   CIRKA_BENCH_OUT        the report (default docs/artifacts/bench-compare)
+#   CIRKA_BENCH_REUSE=1    keep the builds of a former run (local use)
+#
+# Estimate of the time on a 4-core runner: the two release builds 15 to 25
+# minutes, the programs' builds 3 to 6, the wall-clock phase 8 to 12, the
+# callgrind phase 5 to 8, the HTTP server 1: about 45 minutes in all. The
+# two budgets stop the measuring (never the builds) when it runs long: the
+# programs left are reported as skipped.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+[ -n "${CIRKA_ROOT:-}" ] || source scripts/env.sh
+# The compilers look for the runtime next to the executable (the tree's
+# target/rt); an inherited value would point both trees at one runtime.
+unset CIRKA_RUNTIME_DIR CARGO_TARGET_DIR CIRKA_LIB_DIR ACHC_LIB_DIR CIRKA_ALLOC CIRKA_LEAK_CHECK CIRKA_STATS
+export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+
+say() { echo "bench-compare: $*"; }
+die() { echo "bench-compare: error: $*" >&2; exit 2; }
+
+[ "$#" -eq 1 ] || die "usage: scripts/bench-compare.sh <base-sha> (a full 40-hex commit SHA)"
+base=$1
+[[ $base =~ ^[0-9a-f]{40}$ ]] || die "'$base' is not a full 40-hex commit SHA (lower case)"
+[ "$(uname -s)" = Linux ] || die "Linux only (the runtime flags and callgrind)"
+git cat-file -e "$base^{commit}" 2>/dev/null \
+    || die "the commit $base is not in this repository: git fetch --depth=1 origin $base"
+head_sha=$(git rev-parse HEAD)
+for tool in hyperfine valgrind python3 cmp timeout; do
+    command -v "$tool" >/dev/null || die "$tool is not installed (the Docker image has it)"
+done
+
+min_runs=${CIRKA_BENCH_MIN_RUNS:-10}
+max_runs=${CIRKA_BENCH_MAX_RUNS:-20}
+wall_max=${CIRKA_BENCH_WALL_MAX:-2}
+wall_budget=${CIRKA_BENCH_WALL_BUDGET:-1500}
+cg_budget=${CIRKA_BENCH_CG_BUDGET:-900}
+cg_timeout=${CIRKA_BENCH_CG_TIMEOUT:-240}
+with_http=${CIRKA_BENCH_HTTP:-1}
+base_dir=${CIRKA_BENCH_BASE_DIR:-_build/bench-base}
+work=${CIRKA_BENCH_WORK:-_build/bench-compare}
+out=${CIRKA_BENCH_OUT:-docs/artifacts/bench-compare}
+mkdir -p "$(dirname "$base_dir")" "$work" "$out"
+base_dir=$(cd "$(dirname "$base_dir")" && pwd)/$(basename "$base_dir")
+work=$(cd "$work" && pwd)
+out=$(cd "$out" && pwd)
+
+# ---- 1. the base tree ------------------------------------------------------
+
+if [ "$(cat "$base_dir/.bench-base-sha" 2>/dev/null || true)" != "$base" ]; then
+    say "extracting $base into $base_dir"
+    rm -rf "$base_dir"
+    mkdir -p "$base_dir"
+    git archive --format=tar "$base" | tar -x -C "$base_dir"
+    echo "$base" > "$base_dir/.bench-base-sha"
+fi
+[ -f "$base_dir/Cargo.toml" ] || die "no Cargo.toml in $base_dir"
+
+# The two trees by name. The names have the same length: they are in the
+# paths of the executables, which callgrind's count can see.
+declare -A tree_dir=([base]="$base_dir" [head]="$root")
+trees=(base head)
+
+# ---- 2. the compilers and the runtimes -------------------------------------
+
+build_tree() { # TREE
+    local t=$1 d=${tree_dir[$1]} start=$SECONDS pie
+    # The flags of the tree's own script (the `pie` line), which is what
+    # makes the release runtime the one every executable links.
+    pie=$(sed -n 's/^pie="\(.*\)"$/\1/p' "$d/scripts/build-runtime.sh")
+    [ -n "$pie" ] || die "no pie= line in $d/scripts/build-runtime.sh"
+    say "building the $t tree in $d (RUSTFLAGS for the runtime: $pie)"
+    (
+        cd "$d"
+        cargo build -q --release -p achc -p cirka
+        RUSTFLAGS="$pie" cargo build -q -p cirka-runtime --release --target-dir target/rt
+    ) || die "the $t tree does not build"
+    for f in target/release/cirka target/release/achc target/rt/release/libcirka_rt.a; do
+        [ -f "$d/$f" ] || die "the $t tree has no $f after the build"
+    done
+    say "the $t tree built in $((SECONDS - start)) s"
+}
+
+if [ "${CIRKA_BENCH_REUSE:-0}" != 1 ] || [ ! -f "$base_dir/target/release/cirka" ] \
+    || [ ! -f "$root/target/release/cirka" ]; then
+    for t in "${trees[@]}"; do build_tree "$t"; done
+fi
+
+# ---- 3. the programs -------------------------------------------------------
+
+rm -rf "$work/bin" "$work/res" "$work/log"
+mkdir -p "$work/bin/base" "$work/bin/head" "$work/res" "$work/log"
+
+# `<tree> <compiler> <source> <output>`: builds one program with the tree's
+# own compiler and runtime, in the tree's directory. 0 when it built.
+compile() {
+    local t=$1 compiler=$2 src=$3 exe=$4 d=${tree_dir[$1]}
+    [ -f "$d/$src" ] || return 3
+    (
+        cd "$d"
+        CIRKA_RUNTIME_DIR="$d/target/rt/release" "$d/target/release/$compiler" build -O2 -o "$exe" "$src"
+    ) > "$exe.log" 2>&1
+}
+
+selected() { # NAME
+    [ -z "${CIRKA_BENCH_NAMES:-}" ] && return 0
+    case " $CIRKA_BENCH_NAMES " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
+labels=()
+add_label() { # NAME IMPL COMPILER SOURCE (relative to the tree)
+    local name=$1 impl=$2 compiler=$3 src=$4 label res rb rh
+    label="$name.$impl"
+    [ -f "$root/$src" ] || return 0
+    if [ "$impl" = achc-plain ] && head -n 5 "$root/$src" | grep -q '^-- achc: skip'; then
+        return 0
+    fi
+    res="$work/res/$label"
+    mkdir -p "$res"
+    labels+=("$label")
+    echo "$name" > "$res/name"
+    echo "$impl" > "$res/impl"
+    say "building $label"
+    # Both trees at once: each in its own directory, so the intermediate
+    # files of the two compilers do not meet.
+    compile base "$compiler" "$src" "$work/bin/base/$label" & rb=$!
+    compile head "$compiler" "$src" "$work/bin/head/$label" & rh=$!
+    local sb=0 sh=0
+    wait "$rb" || sb=$?
+    wait "$rh" || sh=$?
+    if [ "$sh" -ne 0 ]; then
+        echo build-failed > "$res/state"
+        echo "the head tree does not build $src" > "$res/detail"
+        cat "$work/bin/head/$label.log" >&2 || true
+    elif [ "$sb" -eq 3 ]; then
+        echo no-base > "$res/state"
+        echo "the base commit has no $src" > "$res/detail"
+    elif [ "$sb" -ne 0 ]; then
+        echo build-failed > "$res/state"
+        echo "the base tree does not build $src" > "$res/detail"
+        cat "$work/bin/base/$label.log" >&2 || true
+    else
+        echo built > "$res/state"
+    fi
+}
+
+for dir in bench/*/; do
+    name=$(basename "$dir")
+    selected "$name" || continue
+    add_label "$name" cirka cirka "bench/$name/main.cirka"
+    add_label "$name" cirka-direct cirka "bench/$name/direct.cirka"
+    add_label "$name" achc-own achc "bench/$name/own.chs"
+    add_label "$name" achc-plain achc "bench/$name/plain.hs"
+done
+[ ${#labels[@]} -gt 0 ] || [ "$with_http" = 1 ] || die "no program selected"
+
+# ---- 4. the same output ----------------------------------------------------
+
+# One run of EXE with ARGS, its stdout in OUT: the milliseconds in $run_ms
+# and the exit code in $run_rc (124: it took longer than 60 s). Not called
+# in a command substitution, which would lose the variables.
+run_once() { # EXE ARGS OUT
+    local s e
+    s=$(date +%s%N)
+    run_rc=0
+    # shellcheck disable=SC2086
+    timeout 60 "$1" $2 < /dev/null > "$3" 2> "$3.err" || run_rc=$?
+    e=$(date +%s%N)
+    run_ms=$(((e - s) / 1000000))
+}
+
+for label in "${labels[@]}"; do
+    res="$work/res/$label"
+    [ "$(cat "$res/state")" = built ] || continue
+    name=$(cat "$res/name")
+    args=$(cat "bench/$name/args" 2> /dev/null || true)
+    small=
+    [ -f "bench/$name/args.small" ] && small=$(cat "bench/$name/args.small")
+    # What the wall-clock uses when the full run is too long: args.wall (a
+    # run of about a second), else args.small.
+    alt=$small
+    [ -f "bench/$name/args.wall" ] && alt=$(cat "bench/$name/args.wall")
+    hb="$work/bin/base/$label"
+    hh="$work/bin/head/$label"
+    run_once "$hb" "$args" "$res/out.base"
+    # A run of more than CIRKA_BENCH_WALL_MAX seconds makes 20 or more runs
+    # of two executables too long: the shorter arguments do for it.
+    if [ "$run_rc" -eq 124 ] || { [ "$run_ms" -gt $((wall_max * 1000)) ] && [ -n "$alt" ]; }; then
+        if [ -z "$alt" ]; then
+            echo too-slow > "$res/state"
+            echo "a run takes more than 60 s and there is no args.wall or args.small" > "$res/detail"
+            continue
+        fi
+        args=$alt
+        run_once "$hb" "$args" "$res/out.base"
+    fi
+    if [ "$run_rc" -ne 0 ]; then
+        echo run-failed > "$res/state"
+        echo "the base executable exits with $run_rc (arguments: $args)" > "$res/detail"
+        tail -n 5 "$res/out.base.err" >&2 || true
+        continue
+    fi
+    base_ms=$run_ms
+    run_once "$hh" "$args" "$res/out.head"
+    if [ "$run_rc" -ne 0 ]; then
+        echo run-failed > "$res/state"
+        echo "the head executable exits with $run_rc (arguments: $args)" > "$res/detail"
+        tail -n 5 "$res/out.head.err" >&2 || true
+        continue
+    fi
+    if ! cmp -s "$res/out.base" "$res/out.head"; then
+        echo mismatch > "$res/state"
+        echo "the two trees print different output (arguments: $args)" > "$res/detail"
+        continue
+    fi
+    echo ok > "$res/state"
+    echo "$args" > "$res/args_wall"
+    echo "${small:-$args}" > "$res/args_cg"
+    say "$label: same output, base run $base_ms ms, head run $run_ms ms (arguments: ${args:-none})"
+done
+
+# ---- 5. wall-clock ---------------------------------------------------------
+
+# One hyperfine invocation with both executables, FIRST then SECOND.
+hf() { # JSON FIRST SECOND ARGS
+    local json=$1 a=$2 b=$3 args=$4
+    # shellcheck disable=SC2086
+    hyperfine -N --warmup 2 --min-runs "$min_runs" --max-runs "$max_runs" --export-json "$json" \
+        -n "$a" "$work/bin/$a/$label $args" -n "$b" "$work/bin/$b/$label $args" > "$json.log" 2>&1
+}
+
+wall_deadline=$((SECONDS + wall_budget))
+for label in "${labels[@]}"; do
+    res="$work/res/$label"
+    [ "$(cat "$res/state")" = ok ] || continue
+    if [ "$SECONDS" -gt "$wall_deadline" ]; then
+        echo "skipped: the wall-clock budget of $wall_budget s is used" > "$res/wall"
+        say "$label: wall-clock skipped (budget)"
+        continue
+    fi
+    args=$(cat "$res/args_wall")
+    start=$SECONDS
+    # Twice, the order reversed: a drift of the runner falls on both.
+    if hf "$res/pass1.json" base head "$args" && hf "$res/pass2.json" head base "$args"; then
+        echo ok > "$res/wall"
+        say "$label: wall-clock measured in $((SECONDS - start)) s"
+    else
+        tail -n 5 "$res/pass1.json.log" "$res/pass2.json.log" 2> /dev/null >&2 || true
+        die "hyperfine failed on $label"
+    fi
+done
+
+# ---- 6. instructions -------------------------------------------------------
+
+# The instruction count of EXE with ARGS under callgrind, in $ir: a number,
+# `timeout`, or `error`.
+callgrind_ir() { # EXE ARGS TAG
+    local cgout="$work/res/cg.$3.out" cglog="$work/res/cg.$3.log" rc=0
+    rm -f "$cgout" "$cglog"
+    # shellcheck disable=SC2086
+    CIRKA_ALLOC=system timeout "$cg_timeout" valgrind --tool=callgrind \
+        --callgrind-out-file="$cgout" --dump-line=no --dump-instr=no \
+        "$1" $2 < /dev/null > /dev/null 2> "$cglog" || rc=$?
+    if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+        ir=timeout
+        return
+    fi
+    ir=$(awk '/^totals:/ { print $2; exit }' "$cgout" 2> /dev/null || true)
+    if [ "$rc" -ne 0 ] || ! [[ ${ir:-} =~ ^[0-9]+$ ]]; then
+        tail -n 8 "$cglog" >&2 || true
+        ir=error
+    fi
+}
+
+cg_deadline=$((SECONDS + cg_budget))
+for label in "${labels[@]}"; do
+    res="$work/res/$label"
+    [ "$(cat "$res/state")" = ok ] || continue
+    if [ "$SECONDS" -gt "$cg_deadline" ]; then
+        echo "skipped" > "$res/cg"
+        say "$label: callgrind skipped (budget)"
+        continue
+    fi
+    args=$(cat "$res/args_cg")
+    start=$SECONDS
+    ir=
+    callgrind_ir "$work/bin/base/$label" "$args" base
+    ir_base=$ir
+    callgrind_ir "$work/bin/head/$label" "$args" head
+    ir_head=$ir
+    echo "$ir_base" > "$res/ir_base"
+    echo "$ir_head" > "$res/ir_head"
+    if [ "$ir_base" = error ] || [ "$ir_head" = error ]; then
+        echo error > "$res/cg"
+    elif [ "$ir_base" = timeout ] || [ "$ir_head" = timeout ]; then
+        echo timeout > "$res/cg"
+    else
+        echo ok > "$res/cg"
+    fi
+    say "$label: Ir base $ir_base head $ir_head, $((SECONDS - start)) s (arguments: ${args:-none})"
+done
+
+# ---- 7. the HTTP server ----------------------------------------------------
+
+# bench/http-server/server.cirka of each tree against the same load
+# (bench/http-server/load.rs of this tree): 16 connections, 6 rounds, the
+# order alternating, so that the odd rounds are one pass and the even rounds
+# the other. The speed is requests/s; the report turns it into the time of a
+# request.
+http_label=http-server.cirka
+if [ "$with_http" = 1 ] && [ -f bench/http-server/server.cirka ] && selected http-server; then
+    res="$work/res/$http_label"
+    mkdir -p "$res"
+    echo http-server > "$res/name"
+    echo cirka > "$res/impl"
+    echo http > "$res/kind"
+    say "building $http_label"
+    sb=0
+    sh=0
+    compile base cirka bench/http-server/server.cirka "$work/bin/base/$http_label" || sb=$?
+    compile head cirka bench/http-server/server.cirka "$work/bin/head/$http_label" || sh=$?
+    if [ "$sh" -ne 0 ]; then
+        echo build-failed > "$res/state"
+        echo "the head tree does not build bench/http-server/server.cirka" > "$res/detail"
+        cat "$work/bin/head/$http_label.log" >&2 || true
+    elif [ "$sb" -eq 3 ]; then
+        echo no-base > "$res/state"
+        echo "the base commit has no bench/http-server/server.cirka" > "$res/detail"
+    elif [ "$sb" -ne 0 ]; then
+        echo build-failed > "$res/state"
+        echo "the base tree does not build bench/http-server/server.cirka" > "$res/detail"
+        cat "$work/bin/base/$http_label.log" >&2 || true
+    elif ! rustc -C opt-level=3 -o "$work/bin/http-load" bench/http-server/load.rs 2> "$work/log/http-load.log"; then
+        cat "$work/log/http-load.log" >&2
+        die "bench/http-server/load.rs does not build"
+    else
+        conns=16
+        total=100000
+        : > "$res/rounds.tsv"
+        echo ok > "$res/state"
+        echo "$conns connections, $total requests" > "$res/args_wall"
+        for r in 1 2 3 4 5 6; do
+            if ((r % 2)); then order="base head"; else order="head base"; fi
+            for t in $order; do
+                portf="$work/res/http.port.$t.$r"
+                "$work/bin/$t/$http_label" 0 > "$portf" 2> "$portf.err" &
+                pid=$!
+                for _ in $(seq 200); do [ -s "$portf" ] && break; sleep 0.05; done
+                port=$(head -1 "$portf" || true)
+                line=
+                if [[ $port =~ ^[0-9]+$ ]]; then
+                    line=$(timeout 120 "$work/bin/http-load" "$port" "$conns" $((total / conns)) 2> "$portf.load.err" || true)
+                fi
+                kill "$pid" 2> /dev/null || true
+                wait "$pid" 2> /dev/null || true
+                rps=$(sed -n 's/.* rps=\([0-9]*\).*/\1/p' <<< "$line")
+                p99=$(sed -n 's/.* p99_us=\([0-9.]*\).*/\1/p' <<< "$line")
+                if [ -z "$rps" ]; then
+                    echo run-failed > "$res/state"
+                    echo "the $t server gave no answer to the load in round $r" > "$res/detail"
+                    tail -n 5 "$portf.err" "$portf.load.err" >&2 || true
+                    break 2
+                fi
+                printf '%s\t%s\t%s\t%s\n' "$t" "$r" "$rps" "${p99:-0}" >> "$res/rounds.tsv"
+            done
+        done
+        [ "$(cat "$res/state")" != ok ] || say "$http_label: 6 rounds measured"
+    fi
+    labels+=("$http_label")
+fi
+
+# ---- 8. the report ---------------------------------------------------------
+
+rc=0
+python3 -I scripts/bench-compare-report.py "$work/res" "$out" --base "$base" --head "$head_sha" || rc=$?
+say "the report is in $out (report.md, report.json)"
+exit "$rc"
