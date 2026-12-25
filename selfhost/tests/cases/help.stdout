@@ -2,10 +2,10 @@ usage: cirkas <command> [options] <input>
 
 commands:
   check    [--types] --lib DIR FILE|DIR...  check the types (--types prints them)
-  build    --mir [--perceus] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] -o OUT FILE
-  run      --mir [--perceus] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] FILE [-- ARGS...]
-  emit-mir [--mir] [--perceus] [--lib DIR] [-o OUT] FILE|DIR
-  emit-ll  --mir [--perceus] [-o OUT] FILE
+  build    --lib DIR|--mir [--perceus] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] -o OUT FILE|DIR
+  run      --lib DIR|--mir [--perceus] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] FILE|DIR [-- ARGS...]
+  emit-mir --lib DIR|--mir [--perceus] [-o OUT] FILE|DIR
+  emit-ll  --lib DIR|--mir [--perceus] [-o OUT] FILE|DIR
   lex      [--check] FILE...         print the tokens
   parse    [--check] FILE...         print the syntax tree
   resolve  [--check] --lib DIR FILE|DIR...  print the resolved names

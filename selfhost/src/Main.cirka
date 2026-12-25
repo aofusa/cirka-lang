@@ -2,7 +2,7 @@
 -- command line.
 --
 -- Exit codes (17-selfhost.md §8.2): 0 success, 1 errors in the input, 2 a
--- wrong command line or a stage that is not built yet, 3 an internal error.
+-- wrong command line, 3 an internal error.
 module Main;
 
 import Data.String as S;
@@ -66,11 +66,11 @@ private fn help() -> IO Int do {
   putStrLn "commands:";
   putStrLn "  check    [--types] --lib DIR FILE|DIR...  check the types (--types prints them)";
   putStrLn
-    "  build    --mir [--perceus] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] -o OUT FILE";
+    "  build    --lib DIR|--mir [--perceus] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] -o OUT FILE|DIR";
   putStrLn
-    "  run      --mir [--perceus] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] FILE [-- ARGS...]";
-  putStrLn "  emit-mir [--mir] [--perceus] [--lib DIR] [-o OUT] FILE|DIR";
-  putStrLn "  emit-ll  --mir [--perceus] [-o OUT] FILE";
+    "  run      --lib DIR|--mir [--perceus] --runtime-dir DIR [--runtime=debug|release] [--clang PATH] [--build-dir DIR] FILE|DIR [-- ARGS...]";
+  putStrLn "  emit-mir --lib DIR|--mir [--perceus] [-o OUT] FILE|DIR";
+  putStrLn "  emit-ll  --lib DIR|--mir [--perceus] [-o OUT] FILE|DIR";
   putStrLn "  lex      [--check] FILE...         print the tokens";
   putStrLn "  parse    [--check] FILE...         print the syntax tree";
   putStrLn "  resolve  [--check] --lib DIR FILE|DIR...  print the resolved names";
