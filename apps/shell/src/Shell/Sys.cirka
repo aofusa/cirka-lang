@@ -86,7 +86,7 @@ fn closeAll(fds : List Int) -> IO () {
 
 -- A pipe (close-on-exec): its read end and its write end.
 fn makePipe() -> IO (Maybe (Int, Int)) do {
-  buf <- mallocBytes 8;
+  buf <- (mallocBytes 8 : IO (Ptr CInt));
   r <- pipe2 buf (MkCInt 524288);
   if (fromCInt r < 0) do {
     freeBytes buf;
@@ -134,7 +134,7 @@ fn spawnProcess(
   envv : List String,
   acts : List (Int, Int)
 ) -> IO Int do {
-  fa <- mallocBytes 256;
+  fa <- (mallocBytes 256 : IO (Ptr CChar));
   _i <- posix_spawn_file_actions_init fa;
   addActions fa acts;
   pid <- withCString
@@ -174,9 +174,9 @@ fn launch(
 ) -> IO Int do {
   av <- pointerTable ab argv;
   ev <- pointerTable eb envv;
-  pidBuf <- mallocBytes 8;
+  pidBuf <- (mallocBytes 8 : IO (Ptr CInt));
   pokeInt32 pidBuf 0 0;
-  rc <- posix_spawn pidBuf pp fa nullPtr av ev;
+  rc <- posix_spawn pidBuf pp fa (nullPtr : Ptr CChar) av ev;
   pid <- peekInt32 pidBuf 0;
   freeBytes pidBuf;
   freeBytes av;
@@ -186,7 +186,7 @@ fn launch(
 
 -- A NULL-ended table of the addresses of the strings of a block.
 fn pointerTable(base : Ptr CChar, xs : List String) -> IO (Ptr (Ptr CChar)) do {
-  tbl <- mallocBytes ((length xs + 1) * 8);
+  tbl <- (mallocBytes ((length xs + 1) * 8) : IO (Ptr (Ptr CChar)));
   fillTable tbl (ptrAddress base) 0 0 xs;
   pure tbl
 }
@@ -204,7 +204,7 @@ fn fillTable(tbl : Ptr (Ptr CChar), base : Int, i : Int, off : Int, xs : List St
 -- Waits for the child; its exit code, or 128 plus the signal that ended it
 -- (0 - 1 if the wait failed).
 fn waitFor(pid : Int) -> IO Int do {
-  st <- mallocBytes 8;
+  st <- (mallocBytes 8 : IO (Ptr CInt));
   pokeInt32 st 0 0;
   r <- waitLoop pid st;
   v <- peekInt32 st 0;
