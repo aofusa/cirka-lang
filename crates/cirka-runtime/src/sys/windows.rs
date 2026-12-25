@@ -2161,6 +2161,12 @@ pub unsafe fn signalfd_read(_fd: c_int) -> c_int {
     super::unsupported("a signal descriptor")
 }
 
+/// Called before the runtime closes the descriptor `fd` (`net.rs`,
+/// `stdio.rs`): nothing on Windows, where no descriptor watches signals
+/// (`signalfd` is not supported; macOS ends such watches here).
+#[inline(always)]
+pub fn fd_closing(_fd: c_int) {}
+
 // ---- processes and polling: not ported (FEAT-1043) ----
 
 const SPAWN: &str = "starting a process";
