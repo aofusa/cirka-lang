@@ -52,6 +52,7 @@ fn build_example(name: &str, out: &Path, extra: &[(&str, &str)]) -> Result<(), S
     for (k, v) in extra {
         cmd.env(k, v);
     }
+    clean_cargo_env(&mut cmd);
     let r = run_with_stdin(cmd, None).map_err(|e| format!("cannot run {name}/build.sh: {e}"))?;
     if r.code != 0 {
         return Err(format!(
@@ -60,6 +61,34 @@ fn build_example(name: &str, out: &Path, extra: &[(&str, &str)]) -> Result<(), S
         ));
     }
     Ok(())
+}
+
+/// Removes what the `cargo test` that runs this test sets for itself, so
+/// that a `cargo build` of an example (rust_to_cirka) is its own build: the
+/// target directory of the outer build and the variables about its package
+/// would else leak into it. `CARGO` (the path of cargo), `CARGO_HOME` and
+/// the toolchain stay, so that the repository's rust-toolchain.toml still
+/// decides which one builds.
+fn clean_cargo_env(cmd: &mut Command) {
+    const PREFIXES: [&str; 5] = [
+        "CARGO_PKG_",
+        "CARGO_MANIFEST_",
+        "CARGO_CRATE_",
+        "CARGO_BIN_",
+        "CARGO_PRIMARY_",
+    ];
+    const NAMES: [&str; 5] = [
+        "CARGO_TARGET_DIR",
+        "CARGO_BUILD_TARGET_DIR",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "CARGO_MAKEFLAGS",
+        "CARGO_BUILD_BUILD_DIR",
+    ];
+    for (k, _) in std::env::vars() {
+        if NAMES.contains(&k.as_str()) || PREFIXES.iter().any(|p| k.starts_with(p)) {
+            cmd.env_remove(k);
+        }
+    }
 }
 
 /// Runs a program of an example with the leak check on (and no statistics).
@@ -170,6 +199,20 @@ fn cirka_to_c() -> CaseResult {
     Ok(None)
 }
 
+/// `examples/ffi/rust_to_cirka`: a Rust program (its own Cargo project,
+/// built offline into a temporary target directory) calls the library of
+/// `c_to_cirka` through hand-written `extern "C"` declarations, and checks
+/// its `#[repr(C)]` struct against the layout in the generated header.
+fn rust_to_cirka() -> CaseResult {
+    let out = work("rust_to_cirka");
+    build_example("rust_to_cirka", &out, &[])?;
+    let exe = out.join("target/release/rust_to_cirka");
+    let r = run_program(Command::new(&exe), "rust_to_cirka")?;
+    let expected = example_dir("rust_to_cirka").join("expected/main.stdout");
+    expect_clean(&r, "rust_to_cirka", &expected)?;
+    Ok(None)
+}
+
 #[test]
 fn ffi_examples() {
     cirka_testkit::init();
@@ -177,7 +220,12 @@ fn ffi_examples() {
     cirka_driver::native::ensure_pic_runtime_built().unwrap();
     // Built once here, not by the first case that needs it.
     let _ = cirka_integration::cli_bins();
-    let names = ["c_to_cirka", "c_to_cirka_valgrind", "cirka_to_c"];
+    let names = [
+        "c_to_cirka",
+        "c_to_cirka_valgrind",
+        "cirka_to_c",
+        "rust_to_cirka",
+    ];
     let cases: Vec<Case> = names
         .iter()
         .map(|n| Case {
@@ -191,6 +239,7 @@ fn ffi_examples() {
             "c_to_cirka" => c_to_cirka(),
             "c_to_cirka_valgrind" => c_to_cirka_valgrind(),
             "cirka_to_c" => cirka_to_c(),
+            "rust_to_cirka" => rust_to_cirka(),
             other => Err(format!("unknown case {other}")),
         };
         match r {
