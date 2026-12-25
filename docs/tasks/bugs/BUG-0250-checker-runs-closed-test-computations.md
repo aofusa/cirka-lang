@@ -85,3 +85,17 @@ cirka build apps/games-core/dungeon/cui # 通る
   - `tests/cirkalang/test/v2/closed_calls.cirka` (`cirka test`、v2 だけ): 10^7 回の繰り返しと 10^6 要素のリストを、テストと `main` の `let`・`match`・
     `if`・`&&` に閉じた引数で書く。期待出力は手で書いた。`cirka fmt` の書式は手で合わせたので、違えば書式の bless が要る。
 
+- 診断の実行 diag-4 (修正の前、デバッグビルドの `cirka`): ダンジョンの `cirka lint`・`cirka test` は 1,231 項目すべての推敲を 0.2〜0.9 秒で終え、
+  どの項目も燃料を使わず、RSS は最大 26 MB だった。`run()` の最後の段階の印の後でメモリの上限で止められた。膨張は推敲の後 (TT Lint か検査器の
+  歩き) で、上の推定と合う。
+- 第 2 回 (独立したレビューの指摘): 第 1 回の修正は完全性を落としていた。一つの変数の上で止まった二つの場合分けを `unify_spines` は選択肢を
+  展開せずに読み戻して構造で比べるので、選択肢の中の閉じた `if` が止まったまま残り、`if b then (if primEqInt 1 1 then 5 else 6) else 0` と
+  `if b then 5 else 0` が等しくなくなった (E1200)。同じ形が、メタ変数の解の読み戻し (`rename`)、`whnf_folded` (`rewrite`・`with`)、
+  `Ev::precondition` (閉じた `if` が選ぶ前提条件がメタになり E1210) にもあった。
+  - 修正: `Ev::select_stuck` (閉じた呼び出しの上で止まった場合分けを、呼び出しを `whnf` して要求のもとで選ぶ。以前の評価が作った値と同じ)。
+    `unify_spines` は選択肢を要求のもとで `Unfold::Conv` (止まった場合分けを選ぶ読み戻し) で読み戻す。`solve` の `rename` は要求のもとで、
+    止まった場合分けを選んでから読み戻す。`whnf_folded` は最初に選ぶ (`normalize_folded` は要求のもとで読み戻す)。`precondition` は定義域を選ぶ。
+  - 比べない読み戻し (`quote` による表示・`refinement_difference` などの診断の形・`folded_key`) は止まった形を見せうる。等価性には効かない。
+  - テスト: `cirkalang-elab` の `stuck_matches_compare_by_their_selected_alternatives` (`prf`・型に直接書いた場合・閉じた `&&`・落とされる
+    選択肢に変数がある場合・閉じた `if` が選ぶ前提条件) と `folded_normal_forms_select_stuck_closed_matches`、
+    `tests/cirkalang/run/v010/closed_match_conversion.cirka` (v2。期待出力は手で書いた)。
