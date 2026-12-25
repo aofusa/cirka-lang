@@ -5364,3 +5364,98 @@ fn closed_computations_in_types_are_computed() {
     assert!(failed, "{cs:?}");
     assert!(cs.iter().any(|c| c.starts_with("E1220")), "{cs:?}");
 }
+
+/// [`PRELUDE`] with `&&` (which the elaborator makes an `if`) and
+/// propositional equality, for the comparisons of matches (BUG-0250).
+fn conversion_prelude() -> String {
+    format!(
+        "{}\n\
+         (&&) : Bool -> Bool -> Bool\n\
+         True && b = b\n\
+         False && _ = False\n\
+         data Equal : {{a : Type}} -> (0 x : a) -> (0 y : a) -> Type where\n  \
+         Refl : {{0 x : a}} -> Equal x x\n",
+        PRELUDE.replacen("infix 4 ==\n", "infix 4 ==\ninfixr 3 &&\n", 1)
+    )
+}
+
+/// Two matches stuck on one variable are compared by their alternatives,
+/// read back as they read before matches on closed calls were left stuck
+/// (BUG-0250, round 2): the closed `if` and the closed `&&` inside an
+/// alternative are selected. Read with no unfolding, they stayed, and
+/// `prf` was E1200. Also through a type written in place, and with a
+/// variable in the alternative that the closed `if` drops (`pick`). A
+/// precondition chosen by a closed `if` is still a precondition, proved
+/// where the function is used (it had become a meta: E1210).
+#[test]
+fn stuck_matches_compare_by_their_selected_alternatives() {
+    let (e, _) = elab_with(
+        &format!(
+            "{}{}",
+            conversion_prelude(),
+            "prim primLeInt : Int -> Int -> Bool\n\
+            prim subsetOf : (a : Type) -> (a -> Bool) -> Type\n\
+            prim primRefine : {a : Type} -> (0 p : a -> Bool) -> (0 site : Int) -> a -> a\n"
+        ),
+        "module Main\n\
+         f : Bool -> Int\n\
+         f b = if b then (if primEqInt 1 1 then 5 else 6) else 0\n\
+         g : Bool -> Int\n\
+         g b = if b then 5 else 0\n\
+         prf : (b : Bool) -> Equal (f b) (g b)\n\
+         prf = \\b => Refl\n\
+         inPlace : (b : Bool) -> Equal (if b then (if primEqInt 1 1 then 5 else 6) else 0) (g b)\n\
+         inPlace = \\b => Refl\n\
+         h : Bool -> Bool\n\
+         h b = if b then (primEqInt 1 1 && primEqInt 2 2) else False\n\
+         k : Bool -> Bool\n\
+         k b = if b then primEqInt 2 2 else False\n\
+         prfAnd : (b : Bool) -> Equal (h b) (k b)\n\
+         prfAnd = \\b => Refl\n\
+         pick : Int -> Bool -> Int\n\
+         pick y b = if b then (if primEqInt 1 1 then 5 else y) else 0\n\
+         solved : (y : Int) -> (b : Bool) -> Equal (pick y b) (g b)\n\
+         solved = \\y => \\b => Refl\n\
+         limit : {0 r : (if primEqInt 1 1 then {u : () | primLeInt 1 2} else ())} -> Int\n\
+         limit = 3\n\
+         use : Int\n\
+         use = limit\n",
+    );
+    assert!(e.diags.is_empty(), "{:?}", codes(&e));
+    let p = e.program.expect("elaborated");
+    assert!(
+        p.refine_sites
+            .iter()
+            .any(|s| s.def == "Main.use" && s.precondition),
+        "the precondition of `limit` was not proved in `use`"
+    );
+}
+
+/// The steps of `rewrite` and `with` ([`eval::Ev::normalize_folded`])
+/// start from the alternative that a match left stuck on a closed call
+/// selects (BUG-0250, round 2): here the match on `primEqInt n 0`, not the
+/// closed match on `primEqInt 1 1` around it.
+#[test]
+fn folded_normal_forms_select_stuck_closed_matches() {
+    let p = ok("module Main\n\
+                wrap : Int -> Int\n\
+                wrap n = if primEqInt 1 1 then (if primEqInt n 0 then 1 else 2) else 3\n");
+    let g = global(&p, "Main.wrap");
+    let mut body: &tt::Term = match p.get(g) {
+        tt::Global::Def { body: Some(b), .. } => b,
+        _ => panic!("wrap is not a definition"),
+    };
+    while let tt::Term::Lam(_, _, _, _, b) = body {
+        body = &**b;
+    }
+    let metas = eval::Metas::default();
+    let fuel = std::cell::Cell::new(eval::FUEL);
+    let out_of_fuel = std::cell::Cell::new(false);
+    let ev = eval::Ev::new(&p, &metas, &fuel, &out_of_fuel);
+    let v = ev.eval(&[tt::Val::var(0)], body);
+    let t = ev.normalize_folded(1, &v);
+    match &t {
+        tt::Term::Case(c) => assert!(format!("{:?}", c.scrut).contains("Var(0)"), "{t:?}"),
+        _ => panic!("{t:?}"),
+    }
+}
