@@ -99,3 +99,10 @@ cirka build apps/games-core/dungeon/cui # 通る
   - テスト: `cirkalang-elab` の `stuck_matches_compare_by_their_selected_alternatives` (`prf`・型に直接書いた場合・閉じた `&&`・落とされる
     選択肢に変数がある場合・閉じた `if` が選ぶ前提条件) と `folded_normal_forms_select_stuck_closed_matches`、
     `tests/cirkalang/run/v010/closed_match_conversion.cirka` (v2。期待出力は手で書いた)。
+- 第 3 回 (続くレビューの指摘): 第 2 回の `Unfold::Conv` は、同じ閉じた呼び出しの上で止まった二つの場合分け (`unify_shallow` の頭が同じ枝から
+  `unify_spines` に来る) の選択肢を両方とも要求のもとで評価し、選ばれない選択肢まで評価した (以前は評価しなかった。E1220 かメモリの増加)。
+  - 修正: `Ev::unify` は、同じ大域を頭に持ち背骨に場合分けがある二つの値を、先に `Ev::select_closed` (呼び出しが簡約できるときだけ選ぶ) で選んで
+    比べる。選択肢を比べるのは、変数の上で止まった場合分け (プリミティブが変数の上で止まったものを含む) だけになった。`rename`・`Unfold::Conv`・
+    `whnf_folded` の読み戻しは各節点で先に選ぶので、閉じた場合分けの選ばれない選択肢は評価しない。
+  - テスト: `cirkalang-elab` の `unselected_alternatives_are_not_evaluated` (選ばれない選択肢が `sumN` を 2^32 に適用するもの、終わらないもの。
+    どちらも E1220 にならない) と `meta_solutions_select_stuck_closed_matches` (束縛 `x` の外の暗黙の `n` が `MkPair 5 0` に解ける)。
