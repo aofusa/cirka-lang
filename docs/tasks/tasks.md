@@ -516,9 +516,11 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0193](bugs/BUG-0193-core-to-mir-cost-on-deep-case-chains.md) | 深い `case` の鎖や、関数を要素に持つ長いリストで、Core から MIR への変換が 2 乗の仕事をする (枝ごとの環境の写し・`predecessors()`・`RetWalk`・`lifted_env`) | todo | minor | BUG-0069, BUG-0129 |
 | [BUG-0194](bugs/BUG-0194-export-type-checks-leftovers.md) | 書き出す関数の型の検査とヘッダの細かい残り (深さの数え方・型引数のある自己参照・名前) | done | minor | FEAT-0313 |
 | [BUG-0195](bugs/BUG-0195-staticlib-into-rust-host-duplicate-lang-items.md) | Cirka の静的なライブラリを Rust のプログラムにリンクすると、ランタイムの `rust_begin_unwind`・`rust_eh_personality` が std とぶつかる | done | minor | FEAT-1040, FEAT-1041, BUG-0154 |
-| [BUG-0199](bugs/BUG-0199-export-type-walk-exponential.md) | 書き出す関数の型の検査とヘッダの綴りが、入れ子の関数ポインタの幅に対して指数時間になる | todo | minor | FEAT-0313, BUG-0194 |
+| [BUG-0199](bugs/BUG-0199-export-type-walk-exponential.md) | 書き出す関数の型の検査とヘッダの綴りが、入れ子の関数ポインタの幅に対して指数時間になる | done | minor | FEAT-0313, BUG-0194 |
 | [BUG-0200](bugs/BUG-0200-c-long-on-llp64-windows.md) | Windows (LLP64) で C の `long` を 64 ビットで渡す (対応するまで拒む) | done | major | FEAT-0054, FEAT-0313 |
 | [BUG-0203](bugs/BUG-0203-macos-universal2-slices-swapped.md) | macOS の universal2 の `cirka` と `achc` で、arm64 のスライスが入れ替わっている | done | major | FEAT-0053 |
 | [BUG-0204](bugs/BUG-0204-cross-check-own-usage-mark.md) | クロスビルドの検査が、スライスが自分のプログラムであることまでは確かめない | todo | minor | FEAT-0053, BUG-0203 |
+| [BUG-0210](bugs/BUG-0210-export-cycle-key-normalizes-aliases.md) | 書き出しの型の循環の鍵が、別名で入れ子にした型を引数に持つ包む型で指数の大きさになる | todo | minor | BUG-0199, BUG-0194, FEAT-0313 |
+| [BUG-0211](bugs/BUG-0211-export-stacked-memo-whole-stack-key.md) | 書き出しの型の検査とヘッダの覚えた表が道全体を鍵にし、包む型が段ごとに違うと道の数だけたどる | todo | minor | BUG-0199, BUG-0210, FEAT-0313 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

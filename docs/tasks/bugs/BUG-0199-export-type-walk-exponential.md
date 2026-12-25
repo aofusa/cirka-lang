@@ -1,6 +1,6 @@
 # BUG-0199: 書き出す関数の型の検査とヘッダの綴りが、入れ子の関数ポインタの幅に対して指数時間になる
 
-- 状態: in-progress
+- 状態: done
 - 重大度: minor
 - 発見箇所: BUG-0194 の 2 回目の独立レビュー (2026-12-25)
 - 関連: FEAT-0313, BUG-0194, ADR-290, BUG-0210, BUG-0211
@@ -123,3 +123,10 @@ export "C" fn e(cb : F16) -> CInt { MkCInt 0 }
       どの積み方も違い、16 段の中で約 N^6 回たどる。ヘッダの鍵 (`Spelled::fn_key`) も道を全部持つので同じ。BUG-0211 に分けた
       (頼った枠だけを鍵にする案)。
     - 型の計算 (`case` や再帰で型を作る関数) は、別名の展開と違って何でも作れるので、ここでの多項式の主張の外にある。
+- 2026-12-25 CI (2957f0fe): 実行 51783453738 (lint・unit・misc) 成功。cirkalang-elab の `export_check_walks_nested_aliases_once`
+  (16 段の塔)・`export_check_remembers_passes_at_their_stack` (外側の `W` を回る 12 段の塔。`passed_at` がなければ上限 1000 回に
+  収まらない)・`export_check_reuses_a_stacked_pass_only_at_its_stack`・`export_check_memo_fails_closed_one_level_deeper`・
+  `export_check_memo_ignores_passes_from_outer_cycles`、cirkalang-lower の `header_reuses_*`、`tests/driver.rs` の
+  `emit_header_names_and_clashes` (`header_alias_tower.cirka` のヘッダ) が通る。レビュー: 1 回目の大 (外側へ戻る通過を覚えない) は
+  積み方を鍵にした表で、2 回目の阻むもの (検査が断るプログラムの試験) は extern の型の別名で直した。健全性の反例はどちらも見つからない。
+  残りは BUG-0210・BUG-0211。feat/phase2bc に統合した (26fafffa)。
