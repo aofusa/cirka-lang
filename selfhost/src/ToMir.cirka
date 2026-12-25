@@ -701,7 +701,8 @@ private fn altPat(g : Globals, a : Alt) -> NPat {
   }
 }
 
--- The bodies of the alternatives that the tree reaches, each in its block.
+-- The bodies of the alternatives that the tree reaches, each in its block;
+-- the others are lowered only for their errors.
 private fn armsTo(
   cx : Cx,
   md : Mode,
@@ -717,7 +718,7 @@ private fn armsTo(
     MkAlt _ body :: rest => match arms {
       Nil => st;
       MkArmBlock l xs ps :: more => {
-        let st1 = if (hasInt i reached) { armTo cx md l xs ps body d st } else { st };
+        let st1 = if (hasInt i reached) { armTo cx md l xs ps body d st } else { checkOnly (\s => armTo cx md l xs ps body d s) st };
         armsTo cx md rest more reached (i + 1) d st1
       };
     };

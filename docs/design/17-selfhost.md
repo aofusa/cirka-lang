@@ -355,6 +355,7 @@ CLANG -O2 --target=x86_64-unknown-linux-gnu -Wno-override-module OUT.ll \
   ``this `match` does not cover every value`` の誤りにする。`note` には覆われない値を Stage 0 (E1230) と同じ形で書く
   (フィールドのある構築子は括弧に入れ、入れ子も書く。``no pattern matches `(:: _ (:: _ _))` ``)。誤りのない
   プログラムでは、その葉は `panic "non-exhaustive match"` になる (到達しない)。
+  どの経路も届かない腕の本体も、Stage 0 と同じく検査する (誤りを見るためだけに降ろし、書いたブロックは捨てる)。
 - **関数と呼び出し** (ADR-335)。トップレベルの関数 `M.f` は、`erased` の仮引数を除いた仮引数を取る。結果が `IO` の関数は最後に世界の
   トークン `world%` を取る。飽和した既知の呼び出しは `call` (末尾の位置なら `tailcall`)、足りない既知の呼び出しと構築子・プリミティブ・
   `extern` の値は、それを包む関数 (`M.C`・`Prelude.==$Int` など) の `mkclosure`、未知の関数は `apply`。ラムダは自由変数を前に置いた
