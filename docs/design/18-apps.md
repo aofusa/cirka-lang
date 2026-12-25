@@ -152,7 +152,7 @@ POSIX `sh` の部分集合で、次を扱う。
 
 ### 2.5 テスト
 
-`apps/shell/tests/cases/` に、各構文と各誤りのケースがある (`-c`・スクリプトの `.setup/`・標準入力・`.environ`・リダイレクト先の `.files/`)。外部のコマンドは CI のイメージの `cat` `tr` `sort` `wc` `head` `printf` `printenv` だけを使う。ソースの `test` に、字句解析・構文解析・展開・環境の読み込み・終了状態の復号がある。環境の全体を出すケース (`env_builtin`・`env_prefix_builtin`) は、valgrind の実行で環境が変わりうるので `memcheck: skip` にしてある。
+`apps/shell/tests/cases/` に、各構文と各誤りのケースがある (`-c`・スクリプトの `.setup/`・標準入力・`.environ`・リダイレクト先の `.files/`)。外部のコマンドは CI のイメージの `cat` `tr` `sort` `wc` `head` `printf` `printenv` だけを使う。ソースの `test` に、字句解析・構文解析・展開・環境の読み込み・終了状態の復号がある。環境の全体を出すケース (`env_builtin`・`env_prefix_builtin`) は、valgrind の実行で環境が変わりうるので `memcheck: skip` にしてある。 shebang のないスクリプトを `/bin/sh` で動かすケース (`exec_without_shebang`) も valgrind では動かさない: glibc の `posix_spawn` は子を `CLONE_VM | CLONE_VFORK` で作り、`execve` の誤りを共有のメモリで親に返すが、valgrind はこの clone を fork として動かすので、`ENOEXEC` が親に届かず (`posix_spawn` は成功を返し、子が 127 で終わる)、`/bin/sh` への切り替えが起きない。ネイティブの実行がこの道を検査する。
 
 ### 2.6 限界
 
