@@ -9,6 +9,7 @@
 module Mir;
 
 import Data.String as S;
+import Map as M (Map);
 import Text (byteAt, escapeStr, joinRev, substr);
 
 -- ---- the MIR ----
@@ -109,6 +110,33 @@ fn lookupCtor(tys : List TypeDef, ty : String, c : String) -> Maybe Ctor {
     Just cs => findCtor cs c;
   }
 }
+
+-- The key of the constructor `c` of the type `ty` in a table of
+-- constructors. Names may contain any byte, so the length comes first.
+fn ctorKey(ty : String, c : String) -> String { showInt (strLength ty) ++ ":" ++ ty ++ c }
+
+-- The constructors of the types, by `ctorKey`, built once per module.
+fn ctorTable(tys : List TypeDef) -> Map Ctor { foldl addTypeDef M.Leaf tys }
+
+-- `m` with the constructors of `t`; the first of a name stays (as
+-- `lookupCtor`).
+fn addTypeDef(m : Map Ctor, t : TypeDef) -> Map Ctor {
+  match t {
+    MkTypeDef ty cs => foldl (addCtor ty) m cs;
+  }
+}
+
+private fn addCtor(ty : String, m : Map Ctor, c : Ctor) -> Map Ctor {
+  match c {
+    MkCtor n _ _ => {
+      let k = ctorKey ty n;
+      if (M.member k m) { m } else { M.insert k c m }
+    };
+  }
+}
+
+-- The constructor `c` of the type `ty` in a table of `ctorTable`.
+fn ctorIn(m : Map Ctor, ty : String, c : String) -> Maybe Ctor { M.lookup (ctorKey ty c) m }
 
 -- Whether the type is `ptr`.
 fn isPtr(t : Ty) -> Bool {
