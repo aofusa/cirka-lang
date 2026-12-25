@@ -1,0 +1,19 @@
+fn f(n: i64) -> i64 {
+entry:
+  let c = prim eq(n, 0)
+  switch c { 1 => s, default => a }
+a:
+  let x0 = prim mul(n, 10)
+  jump j(x0)
+s:
+  switch n { 0 => k, default => j }
+k:
+  ret n
+j(x: i64):
+  let r = prim add(n, x)
+  ret r
+}
+fn main() -> i64 {
+entry:
+  ret 0
+}

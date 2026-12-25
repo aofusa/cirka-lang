@@ -3930,3 +3930,150 @@ fn nested_thunks_get_bounded_names() {
     assert_eq!(r.exit_code, N + 1);
     assert_eq!(r.leaked, 0);
 }
+
+/// A variable that one path into a join does not define is not defined
+/// after the join, whatever its count (BUG-0147). The diagnostic names the
+/// variable, the join and a predecessor on whose path it is missing.
+#[test]
+fn partly_defined_variables_at_joins() {
+    let main0 = "fn main() -> i64 { entry: ret 0 }";
+    // A diamond where only one arm defines an integer.
+    let e = verify_errors(&format!(
+        "fn f(n: i64) -> i64 {{
+entry:
+  switch n {{ 0 => skip, default => def }}
+def:
+  let x = prim mul(n, 10)
+  jump j
+skip:
+  jump j
+j:
+  let r = prim add(n, x)
+  ret r
+}}
+{main0}"
+    ));
+    assert!(
+        e.contains(
+            "block `j`: use of `x`, which is not defined on every path into block `j` (not on the path from block `skip`)"
+        ),
+        "{e}"
+    );
+    // A `proj`-borrowed value defined on one path only.
+    let e = verify_errors(&format!(
+        "type Box {{ Box = 0 {{ v: ptr }} }}
+fn f(p: ptr @borrowed, n: i64) -> i64 {{
+entry:
+  switch n {{ 0 => skip, default => def }}
+def:
+  let a = proj p Box.Box.v
+  jump j
+skip:
+  jump j
+j:
+  let w = proj a Box.Box.v
+  let k = proj w Box.Box.v
+  ret n
+}}
+{main0}"
+    ));
+    assert!(
+        e.contains("use of `a`, which is not defined on every path into block `j`"),
+        "{e}"
+    );
+    // The use comes after a later block, not in the join itself.
+    let e = verify_errors(&format!(
+        "fn f(n: i64) -> i64 {{
+entry:
+  switch n {{ 0 => skip, default => def }}
+def:
+  let x = prim mul(n, 10)
+  jump j
+skip:
+  jump j
+j:
+  jump k
+k:
+  ret x
+}}
+{main0}"
+    ));
+    assert!(
+        e.contains("block `k`: use of `x`, which is not defined on every path into block `j` (not on the path from block `skip`)"),
+        "{e}"
+    );
+    // A back edge narrows the state of a block processed before it: the
+    // block is processed again.
+    let e = verify_errors(&format!(
+        "fn f(n: i64) -> i64 {{
+entry:
+  switch n {{ 0 => a, default => b }}
+a:
+  let x = prim mul(n, 10)
+  jump h
+b:
+  jump l
+h:
+  let y = prim add(x, 1)
+  jump l
+l:
+  let c = prim lt(n, 5)
+  switch c {{ 1 => h, default => out }}
+out:
+  ret n
+}}
+{main0}"
+    ));
+    assert!(
+        e.contains(
+            "block `h`: use of `x`, which is not defined on every path into block `h` (not on the path from block `l`)"
+        ),
+        "{e}"
+    );
+}
+
+/// Variables defined on every path into a join, and loops that carry
+/// values in block parameters, still verify (BUG-0147).
+#[test]
+fn fully_defined_variables_at_joins() {
+    let ok = verify_errors(
+        "fn f(n: i64) -> i64 {
+entry:
+  let x = prim mul(n, 10)
+  switch n { 0 => a, default => b }
+a:
+  let y = prim add(x, 1)
+  jump j(y)
+b:
+  let z = prim add(x, 2)
+  jump j(z)
+j(r: i64):
+  let s = prim add(r, x)
+  ret s
+}
+fn g(n: i64) -> i64 {
+entry:
+  let one = prim add(0, 1)
+  jump h(n, 0)
+h(i: i64, acc: i64):
+  let c = prim lt(i, 1)
+  switch c { 1 => out, default => body }
+body:
+  let t = prim mul(i, 2)
+  let acc1 = prim add(acc, t)
+  let i1 = prim sub(i, one)
+  jump h(i1, acc1)
+out:
+  ret acc
+}
+fn main() -> i64 {
+entry:
+  let a = call f(1)
+  let b = call g(3)
+  let r = prim add(a, b)
+  ret r
+}
+",
+    );
+    assert!(ok.is_empty(), "{ok}");
+}

@@ -1115,8 +1115,24 @@ entry:
         // Both modes agree only on verified MIR (`execute`).
         let errs = crate::verify::verify_module(&m);
         assert!(errs.is_empty(), "{}", crate::verify::render_errors(&errs));
-        let a = super::super::run(&m, b"", u64::MAX);
-        let b = run(&m, b"", u64::MAX);
+        same_run_module(&m)
+    }
+
+    /// Like [`same_run`], for MIR that the verifier rejects with an error
+    /// containing `why`: a variable that one path into a join does not
+    /// define (BUG-0147). The VM's reset of such variables
+    /// (`bytecode::maybe_undefined`) stays as defence in depth, so it still
+    /// matches the interpreter.
+    fn same_run_rejected(src: &str, why: &str) -> Result<RunResult, String> {
+        let m = module(src);
+        let errs = crate::verify::render_errors(&crate::verify::verify_module(&m));
+        assert!(errs.contains(why), "{errs}");
+        same_run_module(&m)
+    }
+
+    fn same_run_module(m: &Module) -> Result<RunResult, String> {
+        let a = super::super::run(m, b"", u64::MAX);
+        let b = run(m, b"", u64::MAX);
         match (&a, &b) {
             (Ok(a), Ok(b)) => {
                 assert_eq!(a.stdout, b.stdout);
@@ -1347,12 +1363,12 @@ entry:
     }
 
     /// A variable that one path into a join defines and another does not
-    /// (the verifier lets it through when its count is 0, BUG-0147) reads
+    /// (the verifier now rejects it, BUG-0147; the VM still resets it) reads
     /// 0 after a tail call, as in the interpreter's new frame, not what
     /// the previous call left in the reused frame.
     #[test]
     fn tail_call_resets_maybe_undefined_variables() {
-        let r = same_run(
+        let r = same_run_rejected(
             r#"
 extern fn cirka_write_i64(i64) -> void
 
@@ -1383,12 +1399,13 @@ entry:
   ret 0
 }
 "#,
+            "`x`, which is not defined on every path into block `j`",
         )
         .unwrap();
         assert_eq!(r.stdout, "10");
         // The pointer variant: the stale handle would lead into a freed
         // slot that a new object took; both modes fault at the `proj`.
-        let r = same_run(
+        let r = same_run_rejected(
             r#"
 type Int { I = 0 { v: i64 } }
 type Box { B = 0 { v: ptr } }
@@ -1426,6 +1443,7 @@ entry:
   ret 0
 }
 "#,
+            "`y`, which is not defined on every path into block `j`",
         );
         assert!(!matches!(&r, Ok(r) if r.exit_code == 0), "{r:?}");
     }
@@ -1473,12 +1491,12 @@ entry:
     }
 
     /// A block parameter that only a `jump` writes is not defined on the
-    /// edge from a `switch`'s default (the verifier lets that target have
-    /// parameters, BUG-0147): after a tail call it reads 0 as in the
-    /// interpreter.
+    /// edge from a `switch`'s default (the verifier now rejects it,
+    /// BUG-0147; the VM still resets it): after a tail call it reads 0 as
+    /// in the interpreter.
     #[test]
     fn switch_default_into_a_block_with_parameters() {
-        let r = same_run(
+        let r = same_run_rejected(
             r#"
 extern fn cirka_write_i64(i64) -> void
 
@@ -1512,6 +1530,7 @@ entry:
   ret 0
 }
 "#,
+            "`x`, which is not defined on every path into block `j`",
         )
         .unwrap();
         assert_eq!(r.stdout, "10");
@@ -1524,7 +1543,7 @@ entry:
     /// may read before defining them still read 0.
     #[test]
     fn frames_over_old_registers() {
-        let r = same_run(
+        let r = same_run_rejected(
             r#"
 extern fn cirka_write_i64(i64) -> void
 extern fn cirka_write_char(i64) -> void
@@ -1583,6 +1602,7 @@ entry:
   ret 0
 }
 "#,
+            "`x`, which is not defined on every path into block `j`",
         )
         .unwrap();
         assert_eq!(r.stdout.lines().nth(1), Some("2"));
