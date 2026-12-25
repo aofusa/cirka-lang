@@ -343,11 +343,11 @@ fn pushField(cur : List Int, acc : List (List Int)) -> List (List Int) {
   }
 }
 
--- The number written in decimal digits, or -1.
+-- The number written in decimal digits, or -1 (also for more than 18 digits, which could overflow).
 fn parseNumber(cs : List Int) -> Int {
   match cs {
     Nil => -1;
-    _ => numberFrom cs 0;
+    _ => if (length cs > 18) { -1 } else { numberFrom cs 0 };
   }
 }
 
@@ -358,11 +358,19 @@ fn numberFrom(cs : List Int, acc : Int) -> Int {
   }
 }
 
-fn stringOfCodes(cs : List Int) -> String {
+-- The string of a list of character codes (a loop; use it on short lists, see `echoWord`).
+fn stringOfCodes(cs : List Int) -> String { codesFrom cs "" }
+
+fn codesFrom(cs : List Int, acc : String) -> String {
   match cs {
-    Nil => "";
-    c :: rest => showChar (chr c) ++ stringOfCodes rest;
+    Nil => acc;
+    c :: rest => codesFrom rest (acc ++ showChar (chr c));
   }
+}
+
+-- A word for a message: its first 40 bytes, and `...` if it is longer.
+fn echoWord(cs : List Int) -> String {
+  if (length cs > 40) { stringOfCodes (takeN 40 cs) ++ "..." } else { stringOfCodes cs }
 }
 
 tests {
@@ -465,5 +473,15 @@ tests {
     assertEqInt (nthOr (countsOf (tilesOf "11m2p")) 0 0) 2;
     assertEqInt (parseNumber (bytesOf "123")) 123;
     assertEqInt (parseNumber (bytesOf "12x")) (0 - 1)
+  }
+
+  test "long numbers and long words" do {
+    assertEqInt (parseNumber (bytesOf "123456789012345678")) 123456789012345678;
+    assertEqInt (parseNumber (bytesOf "1234567890123456789")) (0 - 1);
+    assertEqInt (parseNumber (bytesOf "99999999999999999999")) (0 - 1);
+    assertEq (echoWord (bytesOf "abc")) "abc";
+    assertEq (stringOfCodes (bytesOf "hello")) "hello";
+    assertEqInt (strLength (echoWord (bytesOf "0123456789012345678901234567890123456789"))) 40;
+    assertEqInt (strLength (echoWord (bytesOf "0123456789012345678901234567890123456789x"))) 43
   }
 }

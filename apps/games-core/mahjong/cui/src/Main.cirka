@@ -308,13 +308,13 @@ fn command(t : Table, w : List Int, args : List (List Int)) -> Reply {
 fn bareWord(t : Table, w : List Int, args : List (List Int)) -> Reply {
   match args {
     Nil => bareTile t w (tileOfWord t w);
-    _ => MkReply t ("Unknown command: " ++ stringOfCodes w ++ ". Type help.\n") True;
+    _ => MkReply t ("Unknown command: " ++ echoWord w ++ ". Type help.\n") True;
   }
 }
 
 fn bareTile(t : Table, w : List Int, k : Int) -> Reply {
   if (k < 0) {
-    MkReply t ("Unknown command: " ++ stringOfCodes w ++ ". Type help.\n") True
+    MkReply t ("Unknown command: " ++ echoWord w ++ ". Type help.\n") True
   } else {
     moved t (humanDiscard t k False)
   }

@@ -1,0 +1,5 @@
+mahjong: --seed needs a number (0 or more)
+Usage: mahjong-cui [--seed N] [--dealer 0..3] [--wall TILES]
+  --seed N      the seed of the wall (default 1)
+  --dealer D    the dealer's seat: 0 is you, 1 to 3 are P1 to P3 (default 0)
+  --wall TILES  the first tiles of the wall, in compact notation such as 123m456p11z
