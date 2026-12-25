@@ -211,9 +211,9 @@ private fn insertAt(j : Int, x : Ex, ys : List Ex) -> List Ex {
 private fn showEx(e : Ex) -> String { showShape False False e }
 
 -- A constructor with fields is in parentheses unless `bare`. The
--- components of a tuple are bare, and inside a tuple (`infix`) an operator
+-- components of a tuple are bare, and inside a tuple (`inTuple`) an operator
 -- constructor goes between its two fields: `(Just _, _)`, `(_ :: _, Nil)`.
-private fn showShape(bare : Bool, infix : Bool, e : Ex) -> String {
+private fn showShape(bare : Bool, inTuple : Bool, e : Ex) -> String {
   match e {
     XWild => "_";
     XLit s => s;
@@ -222,23 +222,23 @@ private fn showShape(bare : Bool, infix : Bool, e : Ex) -> String {
       f :: more => if (tname == "Tuple2" || tname == "Tuple3") {
         "(" ++ showShape True True f ++ commaEx more ++ ")"
       } else if (bare) {
-        conText infix name fs
+        conText inTuple name fs
       } else {
-        "(" ++ conText infix name fs ++ ")"
+        "(" ++ conText inTuple name fs ++ ")"
       };
     };
   }
 }
 
 -- A constructor applied to its fields (not empty), without parentheses.
-private fn conText(infix : Bool, name : String, fs : List Ex) -> String {
+private fn conText(inTuple : Bool, name : String, fs : List Ex) -> String {
   match fs {
-    [a, b] => if (infix && isOperator name) {
-      showShape False infix a ++ " " ++ name ++ " " ++ showShape False infix b
+    [a, b] => if (inTuple && isOperator name) {
+      showShape False inTuple a ++ " " ++ name ++ " " ++ showShape False inTuple b
     } else {
-      name ++ spacedEx infix fs
+      name ++ spacedEx inTuple fs
     };
-    _ => name ++ spacedEx infix fs;
+    _ => name ++ spacedEx inTuple fs;
   }
 }
 
@@ -255,8 +255,8 @@ private fn isOperator(name : String) -> Bool {
 
 private fn commaEx(fs : List Ex) -> String { foldl (\acc, f => acc ++ ", " ++ showShape True True f) "" fs }
 
-private fn spacedEx(infix : Bool, fs : List Ex) -> String {
-  foldl (\acc, f => acc ++ " " ++ showShape False infix f) "" fs
+private fn spacedEx(inTuple : Bool, fs : List Ex) -> String {
+  foldl (\acc, f => acc ++ " " ++ showShape False inTuple f) "" fs
 }
 
 private fn wildEx(n : Int) -> List Ex { if (n <= 0) { Nil } else { XWild :: wildEx (n - 1) } }
