@@ -5315,6 +5315,10 @@ fn closed_calls_are_not_run_by_the_checker() {
     assert!(matches!(v, tt::Val::Lit(tt::Lit::Int(1))), "{v:?}");
     assert!(fuel.get() < eval::FUEL);
     assert!(!out_of_fuel.get());
+    // Read back, it is selected too (round 4): the terms read back go into
+    // the program, where lowering takes matches only on variables.
+    let t = ev.quote(0, &ev.eval(&[], &body("Main.small")));
+    assert!(matches!(t, tt::Term::Lit(tt::Lit::Int(1))), "{t:?}");
 }
 
 /// A type that depends on a closed computation is still computed where
@@ -5386,7 +5390,9 @@ fn conversion_prelude() -> String {
 /// `prf` was E1200. Also through a type written in place, and with a
 /// variable in the alternative that the closed `if` drops (`pick`). A
 /// precondition chosen by a closed `if` is still a precondition, proved
-/// where the function is used (it had become a meta: E1210).
+/// where the function is used (it had become a meta: E1210). Its other
+/// branch is `Unit`: an alternative of a match is inferred, where `()` is
+/// the value (`False` comes first, and the match had type `Unit`).
 #[test]
 fn stuck_matches_compare_by_their_selected_alternatives() {
     let (e, _) = elab_with(
@@ -5416,7 +5422,7 @@ fn stuck_matches_compare_by_their_selected_alternatives() {
          pick y b = if b then (if primEqInt 1 1 then 5 else y) else 0\n\
          solved : (y : Int) -> (b : Bool) -> Equal (pick y b) (g b)\n\
          solved = \\y => \\b => Refl\n\
-         limit : {0 r : (if primEqInt 1 1 then {u : () | primLeInt 1 2} else ())} -> Int\n\
+         limit : {0 r : (if primEqInt 1 1 then {u : () | primLeInt 1 2} else Unit)} -> Int\n\
          limit = 3\n\
          use : Int\n\
          use = limit\n",
@@ -5522,4 +5528,43 @@ fn meta_solutions_select_stuck_closed_matches() {
          useFixed = fixed (\\x => Refl)\n",
     );
     assert!(e.diags.is_empty(), "{:?}", codes(&e));
+}
+
+/// The program read back from values has no match on a closed call
+/// (BUG-0250, round 4): an instance's variable `many n : Int` takes
+/// `2 + 5`, stuck while the instance of `+` is not known (BUG-0026), and
+/// read back after it is known, its match on that instance (a closed call)
+/// left stuck by evaluation is selected. Kept, lowering stopped with an
+/// internal error (a match on a non-variable). The program of
+/// run/v006/impl_value_expr.cirka.
+#[test]
+fn programs_have_no_matches_on_closed_calls() {
+    let e = elab_core_v2(
+        "data Tagged(n : Int, a : Type) { MkTagged a; }\n\
+         trait Width(a) { fn width(a) -> Int; }\n\
+         impl[many n : Int, erased a : _] Width (Tagged n a) { fn width(_) { n } }\n\
+         fn main() -> IO () do {\n\
+         \x20 print (width (MkTagged True : Tagged (2 + 5) Bool));\n\
+         \x20 print (width (MkTagged 'c' : Tagged (3 * 4 - 2) Char))\n\
+         }\n",
+    );
+    let p = e
+        .program
+        .as_ref()
+        .unwrap_or_else(|| panic!("{:?}", codes(&e)));
+    let mut checked = 0;
+    for g in (0..p.names.len() as u32).map(tt::GName) {
+        if !p.name(g).starts_with("Main.") {
+            continue;
+        }
+        if let tt::Global::Def { body: Some(b), .. } = p.get(g) {
+            checked += 1;
+            let closed = tt::term_any(
+                b,
+                &mut |t| matches!(t, tt::Term::Case(c) if !matches!(c.scrut, tt::Term::Var(_))),
+            );
+            assert!(!closed, "a match on a non-variable in `{}`", p.name(g));
+        }
+    }
+    assert!(checked >= 2, "{checked} definitions of `Main`");
 }
