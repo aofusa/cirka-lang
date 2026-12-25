@@ -4293,3 +4293,49 @@ fn cpr_shape_iteration_is_bounded_on_a_large_program() {
     assert_eq!(n, 198);
     assert!(lint::lint_program(&p).is_empty());
 }
+
+#[test]
+fn cpr_linear_search_is_polynomial() {
+    // `T` has 16 fields of type `T`: a search along every path of 8 fields
+    // took about 17^8 steps (BUG-0255). Each type is now searched at most
+    // once per depth.
+    let ts = "T ".repeat(8);
+    let src = format!(
+        "{PRELUDE}(data Lin () :linear (MkLin Int#))
+         (data T () (A {ts}) (B {ts}) (L Int))
+         (data U () (C T T U) (D U U Lin))
+         (data List (a) (Nil) (Cons a (List a)))
+         (def main Int# 0)"
+    );
+    let p = parse_program(FileId(0), &src).unwrap();
+    let mut steps = 0;
+    assert!(!cpr::linear_counted(
+        &p,
+        &Type::con("T"),
+        &[],
+        0,
+        &mut steps
+    ));
+    assert!(steps <= 400, "{steps}");
+    let mut steps = 0;
+    assert!(cpr::linear_counted(&p, &Type::con("U"), &[], 0, &mut steps));
+    assert!(steps <= 400, "{steps}");
+    // Through a type argument, and not deeper than 8 fields.
+    let list = |t: Type| Type::Con("List".into(), vec![t]);
+    assert!(cpr::linear_counted(
+        &p,
+        &list(Type::con("Lin")),
+        &[],
+        0,
+        &mut 0
+    ));
+    assert!(!cpr::linear_counted(
+        &p,
+        &list(Type::con("T")),
+        &[],
+        0,
+        &mut 0
+    ));
+    assert!(!cpr::linear_counted(&p, &Type::con("U"), &[], 8, &mut 0));
+    assert!(cpr::linear_counted(&p, &Type::con("U"), &[], 7, &mut 0));
+}

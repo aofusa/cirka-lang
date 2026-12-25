@@ -1265,8 +1265,44 @@ pub fn product_results_limited(
     (n, rounds)
 }
 
-/// Whether values of type `t` are linear (kind `LType`).
+/// Whether values of type `t` are linear (kind `LType`): a type variable of
+/// kind `LType`, or a data type that is linear or has a field of a linear
+/// type, at most 8 fields deep.
 fn linear(p: &Program, t: &Type, tvs: &[(TyVar, Kind)], depth: usize) -> bool {
+    linear_counted(p, t, tvs, depth, &mut 0)
+}
+
+/// [`linear`], adding to `steps` the types it looks at (BUG-0255).
+///
+/// The search remembers the types it found not linear and how deep: a
+/// type met again as deep or deeper has no more fields left to look at,
+/// so it is not searched again. Without that, a recursive type with many
+/// fields (the selfhost's `Expr`, about 50 fields over its constructors)
+/// was searched along every path of 8 fields, about 50^8 steps, and the
+/// CPR stage never ended. With it, each type is searched at most once per
+/// depth, and the answer is the same.
+pub(crate) fn linear_counted(
+    p: &Program,
+    t: &Type,
+    tvs: &[(TyVar, Kind)],
+    depth: usize,
+    steps: &mut usize,
+) -> bool {
+    // The types found not linear, by their full form (`Debug` keeps the
+    // identities of type variables), at the least depth searched.
+    let mut not: HashMap<String, usize> = HashMap::new();
+    linear_at(p, t, tvs, depth, &mut not, steps)
+}
+
+fn linear_at(
+    p: &Program,
+    t: &Type,
+    tvs: &[(TyVar, Kind)],
+    depth: usize,
+    not: &mut HashMap<String, usize>,
+    steps: &mut usize,
+) -> bool {
+    *steps += 1;
     if depth > 8 {
         return false;
     }
@@ -1277,16 +1313,25 @@ fn linear(p: &Program, t: &Type, tvs: &[(TyVar, Kind)], depth: usize) -> bool {
             if d.linear {
                 return true;
             }
+            let key = format!("{t:?}");
+            if not.get(&key).is_some_and(|&at| at <= depth) {
+                return false;
+            }
             let s: Vec<(TyVar, Type)> = d
                 .params
                 .iter()
                 .map(|x| x.0.clone())
                 .zip(args.iter().cloned())
                 .collect();
-            d.ctors
+            let found = d
+                .ctors
                 .iter()
                 .flat_map(|k| &k.fields)
-                .any(|f| linear(p, &f.subst_all(&s), tvs, depth + 1))
+                .any(|f| linear_at(p, &f.subst_all(&s), tvs, depth + 1, not, steps));
+            if !found {
+                not.insert(key, depth);
+            }
+            found
         }
         _ => false,
     }
