@@ -1623,14 +1623,14 @@ impl<'s> Resolver<'s> {
                 format!("the symbol `{sym}` is reserved by C"),
                 "C reserves the identifiers starting with `_` at file scope (C11 §7.1.3)",
             ))
-        } else if let Some(what) = c_names::reserved(sym) {
-            Some((
-                format!("the symbol `{sym}` is {what}"),
-                "an exported function would replace it for the whole program, also for the C \
-                 library and the runtime",
-            ))
         } else {
-            None
+            c_names::reserved(sym).map(|what| {
+                (
+                    format!("the symbol `{sym}` is {what}"),
+                    "an exported function would replace it for the whole program, also for the C \
+                     library and the runtime",
+                )
+            })
         };
         if let Some((msg, note)) = why {
             self.errs.push(
