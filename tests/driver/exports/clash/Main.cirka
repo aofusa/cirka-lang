@@ -5,8 +5,9 @@
 module Main;
 
 import Foreign;
-import A as A;
-import B as B;
+-- Plain imports: `import A as A;` is refused at the use (BUG-0192).
+import A;
+import B;
 
 export "C" fn both(p : Ptr A.Pt, q : Ptr B.Pt) -> IO () { pure () }
 
