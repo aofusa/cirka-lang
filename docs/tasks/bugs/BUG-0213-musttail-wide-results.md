@@ -1,6 +1,6 @@
 # BUG-0213: 結果が多い (箱なしの組の欄が多い) 関数の末尾呼び出しで、LLVM が `musttail` の末尾呼び出しを作れずに異常終了する
 
-- 状態: in-progress
+- 状態: done
 - 重大度: major
 - 発見箇所: FEAT-0319 (シェル `apps/shell`) の CI (run 51822695737、`apps/shell#build`) (2026-12-25)
 - 関連: FEAT-0065, ADR-049, FEAT-0319
@@ -82,3 +82,4 @@ clang-23: error: clang frontend command failed with exit code 70
   インタプリタ・VM・ネイティブ (デバッグとリリース) が手計算の出力を出す。
 - `tests/targets.rs`: `wide_result_tail_calls_lower_on_every_target` (上の MIR を対象ごとに生成し、`llc` (`CIRKA_LLC`) で IR の最適化を通さずに目的ファイルにする。
   `musttail` と渡した `sret` を各対象の LLVM のバックエンドが受け付けることを確かめる。`llc` を実行できなければ失敗にし、飛ばさない)。
+- 2026-12-25: 全体の実行 bugs-1 (5feca0a9) で全ジョブが通り、追補 (b61bc494〜139b28c5) を含めた Phase 3 の候補の全体の実行でも確かめた。独立のレビュー 3 回の指摘はすべて直した。

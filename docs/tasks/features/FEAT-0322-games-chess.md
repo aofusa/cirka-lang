@@ -1,6 +1,6 @@
 # FEAT-0322: チェスのコア (`apps/games-core/chess/`) (Phase 3B-3)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
@@ -20,9 +20,9 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3B 
 
 ## 受け入れ条件
 
-- [ ] 合法手の数 (perft の既知の値) と FEN の例のテストが CI で通り、リーク 0
-- [ ] `cirka fmt --check` と `cirka lint` が通る
-- [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
+- [x] 合法手の数 (perft の既知の値) と FEN の例のテストが CI で通り、リーク 0
+- [x] `cirka fmt --check` と `cirka lint` が通る
+- [x] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
 
@@ -32,3 +32,4 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3B 
 - ケースのうち、手で期待を書いたのは `illegal`・`perft`・`mate`。`game`・`moves`・`undo`・`go`・`help`・`stalemate`・`castling`・`eof` の `.stdout` は、bless で作る (AI の手や手の並びが入る)。bless のあとに差分を読むこと。
 - 限界: 駒不足と繰り返しの引き分けは見ない。AI は深さ 2 が既定 (§5.7)。
 - 2026-12-25 修正 1 回目: lint (単一式の `test` の `do`) を直し、FEN の検査を厳しくした (キングの数・端のポーン・チェック・アンパッサン・`K-`。ケース `badfen`)。履歴とアンドゥを `Chess.Game` に移し、`step` の長い語の表示を縮めた。`help` の期待は手で更新した。
+- 2026-12-25: Phase 3 の統合の候補 (BUG-0213・0214・0220 の修正と、エディタ・チェスとソリティア・シェルと電卓) の GitHub CI の全体の実行で CI の項目を確かめ、feat/phase3 に統合した。

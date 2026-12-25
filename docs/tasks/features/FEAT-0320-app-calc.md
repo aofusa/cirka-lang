@@ -1,6 +1,6 @@
 # FEAT-0320: 電卓 `cirka-calc` (`apps/calc/`) (Phase 3B-1)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
@@ -21,9 +21,9 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3B 
 
 ## 受け入れ条件
 
-- [ ] CLI と REPL のテストが CI で通り、リーク 0
-- [ ] `cirka fmt --check` と `cirka lint` が通る
-- [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
+- [x] CLI と REPL のテストが CI で通り、リーク 0
+- [x] `cirka fmt --check` と `cirka lint` が通る
+- [x] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
 
@@ -34,3 +34,4 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3B 
 
 - 修正の 1 回目 (レビューと CI): `Float` の出力は、`showFloat` が 64 バイトで切れる (BUG-0220) ので、範囲の外では自前の指数の形にした。巨大な有理数の `Float` への変換と `log`、べき乗の大きさの見積もり、式の長さの上限を直した。
 - 修正の 2 回目: `natToInt` が Prelude と衝突していたので `limbsToInt` にした。べき乗の上限は分子と分母がそれぞれ 600 肢。`-0` は `0` と書く。
+- 2026-12-25: Phase 3 の統合の候補 (BUG-0213・0214・0220 の修正と、エディタ・チェスとソリティア・シェルと電卓) の GitHub CI の全体の実行で CI の項目を確かめ、feat/phase3 に統合した。

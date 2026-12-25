@@ -1,6 +1,6 @@
 # FEAT-0321: Vim 風のテキストエディタ `cirka-vim` (`apps/editor/`) (Phase 3B-2)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
@@ -20,9 +20,9 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3B 
 
 ## 受け入れ条件
 
-- [ ] ヘッドレスの統合テストが CI で通り、リーク 0
-- [ ] `cirka fmt --check` と `cirka lint` が通る
-- [ ] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
+- [x] ヘッドレスの統合テストが CI で通り、リーク 0
+- [x] `cirka fmt --check` と `cirka lint` が通る
+- [x] テストを追加し `scripts/ci.sh` が通る (GitHub CI)
 
 ## メモ
 
@@ -34,3 +34,4 @@ Phase 3 (Antigravity の指示書 `phase3-instructions.md`、2026-12-25) の 3B 
 - 限界は 18-apps.md §4.7 (バイト単位・矢印キーなし・やり直しなし・Linux の端末だけ ほか)。
 - 修正の 1 回目 (独立したレビュー): 矢印・Delete・PgUp を読み飛ばす、行を先に消す、数と `p` の上限とループ化、`Gddu` のカーソル、`2d3d`・`:x`・`w!`・標準出力が端末でないとき・長いキー列のケース。
 - 修正の 2 回目: キーワード `total` を名前に使っていた (Motion.gotoLine) のを直した。取り消しの位置は削除の記録に持つ。レジスタの末尾の改行は `reverse` による。
+- 2026-12-25: Phase 3 の統合の候補 (BUG-0213・0214・0220 の修正と、エディタ・チェスとソリティア・シェルと電卓) の GitHub CI の全体の実行で CI の項目を確かめ、feat/phase3 に統合した。
