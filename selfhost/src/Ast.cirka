@@ -7,7 +7,7 @@
 module Ast;
 
 import Data.String as S;
-import Text (escapeStr, joinRev);
+import Text (escapeStr);
 
 -- A position: line and column (1-based, the column in characters).
 data Loc { MkLoc Int Int; }
@@ -225,7 +225,7 @@ private fn showOp(o : OpRef) -> String {
 
 -- `(ops x1 o1 x2 ...)`, `(ops - x1 ...)` with a leading minus.
 private fn showOpSeq(neg : Bool, xs : List String, ops : List OpRef) -> String {
-  list ("ops" :: joinRev (interleave xs ops (if (neg) { ["-"] } else { [] })))
+  list ("ops" :: reverse (interleave xs ops (if (neg) { ["-"] } else { [] })))
 }
 
 -- The operands and operators in turn, last first, after `acc`.
@@ -282,7 +282,7 @@ fn showPat(p : Pat) -> String {
     PUnit _ => "()";
     PTuple _ ps => list ("tuple" :: map showPat ps);
     PList _ ps => list ("list" :: map showPat ps);
-    POpSeq _ ps ops => list ("ops" :: joinRev (interleave (map showPat ps) ops []));
+    POpSeq _ ps ops => list ("ops" :: reverse (interleave (map showPat ps) ops []));
   }
 }
 
