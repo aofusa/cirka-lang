@@ -1372,7 +1372,12 @@ fn emit_header_errors_are_diagnostics() {
     let missing = missing.display().to_string();
     let out = run(
         cirka,
-        &["build", "--emit=staticlib", "--emit-header", &missing],
+        &[
+            "build",
+            "--emit=staticlib",
+            "--emit-header",
+            missing.as_str(),
+        ],
         &src,
     );
     assert_eq!(out.code, 1, "{}", out.stderr);
