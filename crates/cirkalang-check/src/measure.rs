@@ -477,7 +477,8 @@ impl<'a> Tr<'a> {
             {
                 return Some(self.opaque(&projs[n - 1 - *k as usize], want));
             }
-            let mut e = env.clone();
+            // The environment of a stuck match is shared (ADR-322): extend a copy.
+            let mut e: Env = env.to_vec();
             e.extend(projs);
             let bv = self.ev.eval(&e, body);
             return Some(self.tr(&bv, want, d + 1));
