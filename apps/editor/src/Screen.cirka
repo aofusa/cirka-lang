@@ -1,0 +1,189 @@
+-- The screen of the editor (FEAT-0321): the rows of text that show the buffer,
+-- the status line and the message line, and where the cursor is.
+--
+-- `frame` makes the same rows in the headless mode and on a terminal. The
+-- headless mode prints them as plain text (`plainText`); a terminal gets them
+-- with the escape sequences that draw them (`termText`).
+module Screen;
+
+import Data.String as S;
+import Gap;
+import Model;
+import Motion;
+
+-- The rows (the text rows, the status row, the message row), and the row and
+-- column of the cursor on the screen (counted from 0).
+data Screen { MkScreen (List String) Int Int; }
+
+-- Draws a screen of `rows` x `cols` (at least 3 x 10). The text rows start at
+-- the top line of the editor and are cut at the left column and at the width;
+-- the rows after the end of the text are `~`.
+fn frame(lin g : Gap, e : Ed, rows : Int, cols : Int) -> (Gap, Screen) {
+  match lineStartOf g (eTop e) {
+    (g1, p0) => match textSize g1 {
+      (g2, size) => match bodyRows g2 (max 0 p0) size (rows - 2) (eLeft e) cols {
+        (g3, body) => match lineNo g3 (eCur e) {
+          (g4, ln) => match spanOf g4 (eCur e) {
+            (g5, MkSpan ls _le) =>
+              (
+                g5,
+                MkScreen
+                  (append body (statusText e ln (eCur e - ls) cols :: bottomText e cols :: Nil))
+                  (cursorRow e rows ln)
+                  (cursorCol e cols (eCur e - ls))
+              );
+          };
+        };
+      };
+    };
+  }
+}
+
+private fn bodyRows(
+  lin g : Gap,
+  pos : Int,
+  size : Int,
+  k : Int,
+  left : Int,
+  cols : Int
+) -> (Gap, List String) {
+  if (k <= 0) {
+    (g, Nil)
+  } else if (pos > size) {
+    match bodyRows g pos size (k - 1) left cols {
+      (g2, rest) => (g2, "~" :: rest);
+    }
+  } else {
+    match nextNl g pos {
+      (g2, le) => match sliceText g2 (pos + left) (min le (pos + left + cols)) True {
+        (g3, row) => match bodyRows g3 (le + 1) size (k - 1) left cols {
+          (g4, rest) => (g4, row :: rest);
+        };
+      };
+    }
+  }
+}
+
+-- The status line: the file, whether it is changed, the mode, the line and the
+-- column (from 1).
+private fn statusText(e : Ed, ln : Int, col : Int, cols : Int) -> String {
+  clip
+    cols
+    (fileName e
+      ++ changed e
+      ++ " | "
+      ++ modeName (eMode e)
+      ++ " | "
+      ++ showInt (ln + 1)
+      ++ ":"
+      ++ showInt (col + 1))
+}
+
+private fn fileName(e : Ed) -> String {
+  if (strLength (eName e) == 0) { "[No Name]" } else { eName e }
+}
+
+private fn changed(e : Ed) -> String { if (eDirty e) { " [+]" } else { "" } }
+
+private fn modeName(m : Mode) -> String {
+  match m {
+    Normal => "NORMAL";
+    Insert => "INSERT";
+    CmdLine => "COMMAND";
+    SearchLine => "SEARCH";
+  }
+}
+
+-- The last row: the command or search line being typed, or the message.
+private fn bottomText(e : Ed, cols : Int) -> String {
+  match eMode e {
+    CmdLine => clip cols (":" ++ eLine e);
+    SearchLine => clip cols ("/" ++ eLine e);
+    _ => clip cols (eMsg e);
+  }
+}
+
+private fn clip(cols : Int, s : String) -> String {
+  if (strLength s > cols) { S.fromStr (S.take cols (S.toStr s)) } else { s }
+}
+
+private fn cursorRow(e : Ed, rows : Int, ln : Int) -> Int {
+  if (typingLine e) { rows - 1 } else { ln - eTop e }
+}
+
+private fn cursorCol(e : Ed, cols : Int, col : Int) -> Int {
+  if (typingLine e) { min (cols - 1) (1 + strLength (eLine e)) } else { col - eLeft e }
+}
+
+private fn typingLine(e : Ed) -> Bool { eMode e == CmdLine || eMode e == SearchLine }
+
+-- The rows as the plain text of the headless mode: one row per line.
+fn plainText(s : Screen) -> String {
+  match s {
+    MkScreen rows _r _c => S.unlines rows;
+  }
+}
+
+-- The rows with the escape sequences that draw them on a terminal of `rows` x
+-- `cols`: the cursor hidden and moved home, each row cleared before its text is written (so a row as wide as the
+-- screen is not cleared after its last byte), the
+-- status row in reverse video, then the cursor placed and shown.
+fn termText(s : Screen, rows : Int, cols : Int) -> String {
+  match s {
+    MkScreen lines r c =>
+      "\x1b[?25l\x1b[H"
+        ++ emitRows lines 0 (rows - 2) cols
+        ++ "\x1b["
+        ++ showInt (r + 1)
+        ++ ";"
+        ++ showInt (c + 1)
+        ++ "H\x1b[?25h";
+  }
+}
+
+private fn emitRows(xs : List String, i : Int, statusRow : Int, cols : Int) -> String {
+  match xs {
+    Nil => "";
+    x :: rest =>
+      drawRow x (i == statusRow) cols ++ sepAfter rest ++ emitRows rest (i + 1) statusRow cols;
+  }
+}
+
+private fn drawRow(x : String, status : Bool, cols : Int) -> String {
+  if (status) {
+    "\x1b[7m" ++ x ++ S.replicate (max 0 (cols - strLength x)) " " ++ "\x1b[0m"
+  } else {
+    "\x1b[K" ++ x
+  }
+}
+
+private fn sepAfter(xs : List String) -> String {
+  match xs {
+    Nil => "";
+    _ => "\r\n";
+  }
+}
+
+tests {
+  test "the screen shows the text, the tildes, the status and the message" {
+    match frame (fromString "ab\ncd") (newEd "f.txt" "hello") 6 20 {
+      (_g, MkScreen rows r c) => do {
+        assertEq (S.unlines rows) "ab\ncd\n~\n~\nf.txt | NORMAL | 1:1\nhello\n";
+        assertEqInt r 0;
+        assertEqInt c 0
+      };
+    }
+  }
+
+  test "a row is cleared before it is written, the status row is reversed" {
+    assertEq
+      (termText (MkScreen ("ab" :: "st" :: "msg" :: Nil) 0 0) 3 4)
+      "\x1b[?25l\x1b[H\x1b[Kab\r\n\x1b[7mst  \x1b[0m\r\n\x1b[Kmsg\x1b[1;1H\x1b[?25h"
+  }
+
+  test "a long line is cut at the left column and the width" {
+    match frame (fromString "0123456789abcdef") (setLeft (newEd "" "") 4) 4 10 {
+      (_g, MkScreen rows _r _c) => assertEq (S.unlines rows) "456789abcd\n~\n[No Name] \n\n";
+    }
+  }
+}

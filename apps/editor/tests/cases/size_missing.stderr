@@ -1,0 +1,2 @@
+cirka-vim: --size needs COLSxROWS
+usage: cirka-vim [--headless] [--dump-screen] [--size=COLSxROWS] [FILE]

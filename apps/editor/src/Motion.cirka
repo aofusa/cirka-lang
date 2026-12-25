@@ -1,0 +1,194 @@
+-- Lines and cursor motions (FEAT-0321).
+--
+-- A line is found from a position by looking for the line breaks around it
+-- (`spanOf`), so a motion costs the length of the lines it touches, not the
+-- size of the text. Only the scroll fix (`scrollFix`) counts the lines before
+-- the cursor.
+module Motion;
+
+import Gap;
+import Model;
+
+-- A line of the text: where it starts, and where it ends (the position of its
+-- line break, or the size of the text for the last line).
+data Span { MkSpan Int Int; }
+
+-- The line that holds the position `pos`.
+fn spanOf(lin g : Gap, pos : Int) -> (Gap, Span) {
+  match prevNl g pos {
+    (g2, p) => match nextNl g2 pos {
+      (g3, q) => (g3, MkSpan (p + 1) q);
+    };
+  }
+}
+
+-- The number of the line (from 0) that holds the position `pos`.
+fn lineNo(lin g : Gap, pos : Int) -> (Gap, Int) { countNl g 0 pos }
+
+-- The last position of a line where the cursor of the normal mode can be.
+fn lastCol(ls : Int, le : Int) -> Int { if (le > ls) { le - 1 } else { ls } }
+
+-- Keeps the cursor inside the text and, outside the insert mode, on a byte
+-- of its line (not on the line break).
+fn clampCursor(lin g : Gap, e : Ed) -> (Gap, Ed) {
+  match textSize g {
+    (g2, n) => match spanOf g2 (max 0 (min (eCur e) n)) {
+      (g3, MkSpan ls le) =>
+        (g3, setCur e (clampTo (eMode e == Insert) ls le (max 0 (min (eCur e) n))));
+    };
+  }
+}
+
+private fn clampTo(inserting : Bool, ls : Int, le : Int, c : Int) -> Int {
+  if (inserting) { c } else if (c >= le) { lastCol ls le } else { c }
+}
+
+-- Scrolls so that the cursor is on the screen: `rows` is the height of the
+-- screen (two lines are for the status and the message) and `cols` its width.
+fn scrollFix(lin g : Gap, e : Ed, rows : Int, cols : Int) -> (Gap, Ed) {
+  match lineNo g (eCur e) {
+    (g2, ln) => match spanOf g2 (eCur e) {
+      (g3, MkSpan ls _le) =>
+        (
+          g3,
+          setLeft
+            (setTop e (scrollTop ln (eTop e) (rows - 2)))
+            (scrollLeft (eCur e - ls) (eLeft e) cols)
+        );
+    };
+  }
+}
+
+private fn scrollTop(ln : Int, top : Int, th : Int) -> Int {
+  if (ln < top) { ln } else if (ln >= top + th) { ln - th + 1 } else { top }
+}
+
+private fn scrollLeft(col : Int, left : Int, cols : Int) -> Int {
+  if (col < left) { col } else if (col >= left + cols) { col - cols + 1 } else { left }
+}
+
+-- ---- motions ----
+
+-- `h`: `n` bytes to the left, not past the start of the line.
+fn moveLeft(lin g : Gap, e : Ed, n : Int) -> (Gap, Ed) {
+  match spanOf g (eCur e) {
+    (g2, MkSpan ls _le) => (g2, setCur e (max ls (eCur e - n)));
+  }
+}
+
+-- `l`: `n` bytes to the right, not past the last byte of the line.
+fn moveRight(lin g : Gap, e : Ed, n : Int) -> (Gap, Ed) {
+  match spanOf g (eCur e) {
+    (g2, MkSpan ls le) => (g2, setCur e (min (lastCol ls le) (eCur e + n)));
+  }
+}
+
+-- `0`: the start of the line.
+fn toLineStart(lin g : Gap, e : Ed) -> (Gap, Ed) {
+  match spanOf g (eCur e) {
+    (g2, MkSpan ls _le) => (g2, setCur e ls);
+  }
+}
+
+-- `$`: the last byte of the line.
+fn toLineEnd(lin g : Gap, e : Ed) -> (Gap, Ed) {
+  match spanOf g (eCur e) {
+    (g2, MkSpan ls le) => (g2, setCur e (lastCol ls le));
+  }
+}
+
+-- The position in the line `ns .. ne` at column `col`, or at its last byte.
+private fn colIn(ns : Int, ne : Int, col : Int) -> Int { ns + min col (lastCol ns ne - ns) }
+
+-- `j`: `n` lines down, in the same column (or the end of a shorter line).
+fn moveDown(lin g : Gap, e : Ed, n : Int) -> (Gap, Ed) {
+  match spanOf g (eCur e) {
+    (g2, MkSpan ls _le) => match downBy g2 (eCur e) (eCur e - ls) n {
+      (g3, c) => (g3, setCur e c);
+    };
+  }
+}
+
+private fn downBy(lin g : Gap, cur : Int, col : Int, n : Int) -> (Gap, Int) {
+  if (n <= 0) {
+    (g, cur)
+  } else {
+    match spanOf g cur {
+      (g2, MkSpan _ls le) => match textSize g2 {
+        (g3, size) => if (le >= size) {
+          (g3, cur)
+        } else {
+          match spanOf g3 (le + 1) {
+            (g4, MkSpan ns ne) => downBy g4 (colIn ns ne col) col (n - 1);
+          }
+        };
+      };
+    }
+  }
+}
+
+-- `k`: `n` lines up, in the same column (or the end of a shorter line).
+fn moveUp(lin g : Gap, e : Ed, n : Int) -> (Gap, Ed) {
+  match spanOf g (eCur e) {
+    (g2, MkSpan ls _le) => match upBy g2 (eCur e) (eCur e - ls) n {
+      (g3, c) => (g3, setCur e c);
+    };
+  }
+}
+
+private fn upBy(lin g : Gap, cur : Int, col : Int, n : Int) -> (Gap, Int) {
+  if (n <= 0) {
+    (g, cur)
+  } else {
+    match spanOf g cur {
+      (g2, MkSpan ls _le) => if (ls <= 0) {
+        (g2, cur)
+      } else {
+        match spanOf g2 (ls - 1) {
+          (g3, MkSpan ps pe) => upBy g3 (colIn ps pe col) col (n - 1);
+        }
+      };
+    }
+  }
+}
+
+-- `G`, `gg`: the start of line number `line` (counted from 1); the last line
+-- when the text has fewer.
+fn gotoLine(lin g : Gap, e : Ed, line : Int) -> (Gap, Ed) {
+  match lineTotal g {
+    (g2, count) => match lineStartOf g2 (min count (max 1 line) - 1) {
+      (g3, p) => (g3, setCur e (max 0 p));
+    };
+  }
+}
+
+tests {
+  test "a line is found from a position inside it" {
+    match spanOf (fromString "ab\ncde\nf") 4 {
+      (_g, MkSpan ls le) => do {
+        assertEqInt ls 3;
+        assertEqInt le 6
+      };
+    }
+  }
+
+  test "down keeps the column and stops at the last line" {
+    match moveDown (fromString "abcd\nx\nabcd") (setCur (newEd "" "") 3) 1 {
+      (g, e) => match moveDown g e 1 {
+        (g2, e2) => match moveDown g2 e2 5 {
+          (_g3, e3) => do {
+            assertEqInt (eCur e) 5;
+            assertEqInt (eCur e2) 7;
+            assertEqInt (eCur e3) 7
+          };
+        };
+      };
+    }
+  }
+
+  test "up goes back to the shorter line" {
+    match moveUp (fromString "ab\ncdef") (setCur (newEd "" "") 6) 1 {
+      (_g, e) => assertEqInt (eCur e) 1;
+    }
+  }
+}
