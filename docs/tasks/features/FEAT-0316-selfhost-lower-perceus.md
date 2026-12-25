@@ -1,6 +1,6 @@
 # FEAT-0316: セルフホストコンパイラの Core・MIR への降下と Perceus (Phase 3A-2b)
 
-- 状態: todo
+- 状態: in-progress
 - トラック: 第二段階
 - マイルストーン: P2
 - 優先度: P1
