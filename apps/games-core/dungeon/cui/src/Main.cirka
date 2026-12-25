@@ -1,0 +1,264 @@
+module Main;
+
+-- A text game, Candlecrypt: the Lantern Heart (FEAT-0325). Each line of standard input
+-- holds keys (one byte each, many to a line) or a word (`help`, `quit`). The rules are
+-- the `Dungeon` library; this file reads lines and prints text. `step` is pure: a line
+-- goes in, the new game and the text to print come out.
+--
+-- Options: `--seed N`, `--floors N`, `--no-monsters`, `--scenario NAME` and
+-- `--dump-screen` (print only the final screen).
+import Data.String as S;
+import Dungeon.Game;
+import Dungeon.Keys;
+import Dungeon.Scenario;
+import Dungeon.Util;
+import Dungeon.View;
+import Std.Env as Env;
+import Std.IO as IO;
+import Std.Process (exitWith);
+
+-- The game, the text to print and whether to go on reading.
+data Reply { MkReply Game String Bool; }
+
+-- The seed, the number of floors, whether there are monsters, whether to print only the
+-- final screen and the name of a scenario ("" for none); or what is wrong; or a request for help.
+data Parsed { Run Int Int Bool Bool String; Fail String; ShowHelp; }
+
+fn usageText() -> String {
+  "Usage: dungeon-cui [OPTIONS]\n"
+    ++ "  --seed N          the seed of the game (0 to 999999999, default 1)\n"
+    ++ "  --floors N        the number of floors (1 to 9, default 5)\n"
+    ++ "  --no-monsters     leave the monsters out\n"
+    ++ "  --scenario NAME   play a small fixed map: "
+    ++ scenarioNames
+    ++ "\n"
+    ++ "  --dump-screen     print only the final screen, not one after each line\n"
+    ++ "  --help            this text\n"
+    ++ "Standard input: one line of keys or words at a time (type help in the game).\n"
+}
+
+-- ---- the command line ----
+
+fn parseArgs(
+  xs : List String,
+  seed : Int,
+  floors : Int,
+  armed : Bool,
+  dump : Bool,
+  scen : String
+) -> Parsed {
+  match xs {
+    Nil => Run seed floors armed dump scen;
+    x :: rest => if (x == "--seed") {
+      match rest {
+        Nil => Fail "--seed needs a number from 0 to 999999999";
+        v :: more => {
+          let n = parseNumber (bytesOf v);
+          if (n < 0) {
+            Fail ("--seed needs a number from 0 to 999999999, not " ++ v)
+          } else {
+            parseArgs more n floors armed dump scen
+          }
+        };
+      }
+    } else if (x == "--floors") {
+      match rest {
+        Nil => Fail "--floors needs a number from 1 to 9";
+        v :: more => {
+          let n = parseNumber (bytesOf v);
+          if (n < 1 || n > 9) {
+            Fail ("--floors needs a number from 1 to 9, not " ++ v)
+          } else {
+            parseArgs more seed n armed dump scen
+          }
+        };
+      }
+    } else if (x == "--scenario") {
+      match rest {
+        Nil => Fail ("--scenario needs a name: " ++ scenarioNames);
+        v :: more => if (isScenario v) {
+          parseArgs more seed floors armed dump v
+        } else {
+          Fail ("unknown scenario " ++ v ++ " (known: " ++ scenarioNames ++ ")")
+        };
+      }
+    } else if (x == "--no-monsters") {
+      parseArgs rest seed floors False dump scen
+    } else if (x == "--dump-screen") {
+      parseArgs rest seed floors armed True scen
+    } else if (x == "--help" || x == "-h") {
+      ShowHelp
+    } else {
+      Fail ("unknown option " ++ x)
+    };
+  }
+}
+
+fn startGame(seed : Int, floors : Int, armed : Bool, scen : String) -> Game {
+  match scenarioGame scen seed floors armed {
+    Just g => g;
+    Nothing => newGame seed floors armed;
+  }
+}
+
+-- ---- one line ----
+
+-- A line holds at most this many keys; the rest of a longer line is dropped.
+fn maxKeys() -> Int { 2000 }
+
+fn tooLong() -> String { "The line is too long: only its first 2000 keys are used." }
+
+fn isWord(cs : List Int, text : String) -> Bool { sameBytes cs (bytesOf text) }
+
+-- One line of input. With `dump` the messages pile up (the last twelve are kept)
+-- and nothing is printed until the end.
+fn step(g : Game, line : String, dump : Bool) -> Reply {
+  let cs = trimBytes (bytesOf line);
+  if (isWord cs "quit" || isWord cs "q") {
+    MkReply g (if (dump) { "" } else { "Bye.\n" }) False
+  } else if (isWord cs "help" || isWord cs "?") {
+    MkReply g helpText True
+  } else {
+    match cs {
+      Nil => MkReply g "" True;
+      _ => {
+        let base = if (dump) { g } else { clearLog g };
+        let g2 = runKeys base (takeN maxKeys cs);
+        let g1 = if (length cs > maxKeys) { say g2 tooLong } else { g2 };
+        MkReply g1 (if (dump) { "" } else { screenText g1 }) (status g1 == 0)
+      };
+    }
+  }
+}
+
+fn loop(g : Game, dump : Bool) -> IO Game do {
+  line <- IO.getLine;
+  match line {
+    Nothing => pure g;
+    Just text => match step g text dump {
+      MkReply g2 out more => do {
+        putStr out;
+        if (more) { loop g2 dump } else { pure g2 }
+      };
+    };
+  }
+}
+
+fn playGame(seed : Int, floors : Int, armed : Bool, dump : Bool, scen : String) -> IO Int do {
+  let g0 = startGame seed floors armed scen;
+  if (dump) {
+    pure ()
+  } else {
+    putStr (titleText ++ ". Type help for the keys.\n" ++ screenText g0)
+  };
+  g <- loop g0 dump;
+  if (dump) { putStr (screenText g) } else { pure () };
+  pure 0
+}
+
+-- Runs the game and gives the exit status: 0, or 2 for a bad option.
+fn run(xs : List String) -> IO Int {
+  match parseArgs xs 1 5 True False "" {
+    Run seed floors armed dump scen => playGame seed floors armed dump scen;
+    Fail msg => do {
+      IO.ePutStrLn msg;
+      IO.ePutStr usageText;
+      pure 2
+    };
+    ShowHelp => do {
+      putStr usageText;
+      pure 0
+    };
+  }
+}
+
+fn main() -> IO () do {
+  xs <- Env.args;
+  code <- run xs;
+  if (code == 0) { pure () } else { exitWith code }
+}
+
+tests {
+  test "options are read" {
+    match parseArgs
+      ["--seed", "42", "--floors", "3", "--no-monsters", "--dump-screen"]
+      1
+      5
+      True
+      False
+      "" {
+      Run seed floors armed dump scen => do {
+        assertEqInt seed 42;
+        assertEqInt floors 3;
+        assert (not armed) "no monsters";
+        assert dump "dump";
+        assert (scen == "") "no scenario"
+      };
+      _ => panic "options";
+    }
+  }
+
+  test "bad options are told" do {
+    assert (isFail (parseArgs ["--seed"] 1 5 True False "")) "no seed";
+    assert (isFail (parseArgs ["--seed", "x"] 1 5 True False "")) "bad seed";
+    assert (isFail (parseArgs ["--seed", "-3"] 1 5 True False "")) "negative seed";
+    assert (isFail (parseArgs ["--floors", "0"] 1 5 True False "")) "no floors";
+    assert (isFail (parseArgs ["--floors", "10"] 1 5 True False "")) "many floors";
+    assert (isFail (parseArgs ["--scenario", "moon"] 1 5 True False "")) "scenario";
+    assert (isFail (parseArgs ["--scenario"] 1 5 True False "")) "no scenario name";
+    assert (isFail (parseArgs ["--wat"] 1 5 True False "")) "option"
+  }
+
+  fn isFail(p : Parsed) -> Bool {
+    match p {
+      Fail _ => True;
+      _ => False;
+    }
+  }
+
+  test "a line of keys is played and printed" {
+    match step (startGame 1 5 False "heart") "ll" False {
+      MkReply g out more => do {
+        assert more "goes on";
+        assertEqInt (getS g sX) 3;
+        assert (out == screenText g) "screen"
+      };
+    }
+  }
+
+  test "a long line is cut" {
+    match step (startGame 1 5 False "cell") (S.fromChars (map chr (fill 2500 120))) False {
+      MkReply g out more => do {
+        assert more "goes on";
+        assertEqInt (length (logOf g)) 12;
+        assert (out == screenText g) "screen";
+        assert (head1 (logOf g) == tooLong) "last message"
+      };
+    }
+  }
+
+  fn head1(ms : List String) -> String {
+    match ms {
+      Nil => "";
+      m :: _ => m;
+    }
+  }
+
+  test "quit is a word" {
+    match step (startGame 1 5 False "cell") "quit" False {
+      MkReply _ out more => do {
+        assert (not more) "stops";
+        assert (out == "Bye.\n") "bye"
+      };
+    }
+  }
+
+  test "help is a word" {
+    match step (startGame 1 5 False "cell") " help " False {
+      MkReply _ out more => do {
+        assert more "goes on";
+        assert (out == helpText) "help"
+      };
+    }
+  }
+}

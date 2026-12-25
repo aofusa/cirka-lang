@@ -1,0 +1,68 @@
+module Dungeon.Scenario;
+
+-- Small fixed maps for tests and for trying the game (FEAT-0325). Each is
+-- a map in the text form of `gameFromText`.
+import Dungeon.Game;
+
+-- The names of the scenarios.
+fn scenarioNames() -> String { "cell, heart, arena, ambush" }
+
+-- A closed cell with nothing in it: the hero can only wait (and starve).
+fn cellRows() -> List String { ["#####", "#@..#", "#####"] }
+
+-- Four steps to the Lantern Heart.
+fn heartRows() -> List String { ["#######", "#@...*#", "#######"] }
+
+-- A room with a moss slug next to the hero, a bread loaf, a chalk dagger and stairs down.
+fn arenaRows() -> List String {
+  ["###########", "#.........#", "#.@s..%/..#", "#.........#", "#.......>.#", "###########"]
+}
+
+-- A lamp wraith next to the hero, with nothing to help.
+fn ambushRows() -> List String { ["#######", "#@w...#", "#######"] }
+
+fn scenarioRows(name : String) -> Maybe (List String) {
+  if (name == "cell") {
+    Just cellRows
+  } else if (name == "heart") {
+    Just heartRows
+  } else if (name == "arena") {
+    Just arenaRows
+  } else if (name == "ambush") {
+    Just ambushRows
+  } else {
+    Nothing
+  }
+}
+
+fn isScenario(name : String) -> Bool { isJust (scenarioRows name) }
+
+-- The game of a scenario, or `Nothing` for a name that is not one.
+fn scenarioGame(name : String, seed : Int, floors : Int, armed : Bool) -> Maybe Game {
+  match scenarioRows name {
+    Nothing => Nothing;
+    Just rows => Just (gameFromText rows seed floors armed);
+  }
+}
+
+tests {
+  test "every scenario is a game and other names are not" do {
+    assert (isScenario "cell") "cell";
+    assert (isScenario "heart") "heart";
+    assert (isScenario "arena") "arena";
+    assert (isScenario "ambush") "ambush";
+    assert (not (isScenario "nothing")) "unknown"
+  }
+
+  test "the arena has a slug beside the hero" {
+    match scenarioGame "arena" 1 2 True {
+      Nothing => panic "no arena";
+      Just g => do {
+        assertEqInt (length (monstersOf g)) 1;
+        assertEqInt (length (pickupsOf g)) 2;
+        assertEqInt (getS g sX) 2;
+        assertEqInt (getS g sY) 2
+      };
+    }
+  }
+}
