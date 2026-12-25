@@ -1,6 +1,6 @@
 # FEAT-0052: 遠隔検証スクリプト (scripts/remote.sh)
 
-- 状態: in-progress
+- 状態: done
 - トラック: 共通基盤
 - マイルストーン: SX 共通基盤の拡張 (各トラックの必要に応じて)
 - 優先度: P2
@@ -24,7 +24,7 @@
 
 - [x] 両ホストで check と sync が動く (利用者の環境で確認。2026-12-24)
 - [x] リポジトリ内に実際のホスト名・パスが含まれないことを確認 (`repository_files_name_no_host_or_path` は変数名以外の形を検査する。本物の値との照合は、コミット前の走査で行った)
-- [ ] テストを追加し `scripts/ci.sh` が通る (テストは追加した。CI の結果待ち)
+- [x] テストを追加し `scripts/ci.sh` が通る (CI 51688146816、999c4ac: cargo 1373 成功・0 失敗・9 無視、ハーネス 2615・0・20)
 
 ## メモ
 
@@ -62,5 +62,9 @@
 - ラウンド 5 で直した: `build`・`run` はプロキシを使わず、ツールチェーン自身の `bin` (`_remote/rustup/toolchains/<channel>-<triple>/bin`) を `PATH` の先頭に置く。チャンネルは `rust-toolchain.toml` から読んで `[0-9A-Za-z._-]+` に限る。
   インストールはそのツールチェーンの cargo が無いときだけ。`build`・`run` は `RUSTUP_AUTO_INSTALL=0` も設定する。macOS のインストールの出力もログに入る。
   `fetch` は、tar の作成か転送が失敗したときも、作業ディレクトリの部分的な `cirka-fetch.tar` を消す。
-- 状態は、主セッションが CI のあと `win check` などを再実行して閉じるまで `in-progress` のまま。残りの受け入れ条件はまだ付けない。
+- ラウンド 5 の実機の結果 (2026-12-24、主セッション): `win run cargo --version` と `win run rustc --version` は、ツールチェーン自身の `bin` から 1.99.1 を出し、終了コード 0 だった (ダウンロードなし、各 7〜8 秒)。
+  ホスト自身の `.rustup`・`.rustup\toolchains`・`.rustup\update-hashes`・`.cargo` の一覧と `settings.toml` の時刻は、実行の前後とラウンド 4 の前とで同じだった。
+  `win put` のあとの `win fetch` は `in/`・`rustup/`・`cargo/`・`cirka-fetch.tar` を持ち帰らず、ホストにも tar は残らなかった。`win check` (空き約 192 GB) と `mac run uname -srm` (Darwin 24.5.0 arm64) も動いた。
+- 残した指摘 (ラウンド 5 の後続レビューの minor): 単一引用符の `channel = '...'` は読めない (チャンネルの行がないという診断になる)。tar を作る前に失敗すると `del` が余計な警告を出す。インストールのあとに、そのツールチェーンの cargo があるかを確かめない (ARM64 の Windows などで名前が合わないと、毎回インストールしてプロキシに落ちる)。
+- 2026-12-25: CI と実機の再確認のあとに閉じた。
 
