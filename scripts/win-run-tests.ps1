@@ -14,8 +14,9 @@ stdout file, expected exit code, stdin file, arguments; `-` for none) it
 runs the executable:
 
 - in a fresh working directory <tests-win>/runs/<name>, with TEMP, TMP and
-  TMPDIR set to a fresh <tests-win>/tmp/<name>, and CIRKA_LEAK_CHECK=1 and
-  CIRKA_STATS=1 as the run harness sets them;
+  TMPDIR set to a fresh <tests-win>/tmp/<name>; the CirkaLang programs also
+  get CIRKA_LEAK_CHECK=1 and CIRKA_STATS=1 as the run harness sets them, but
+  the `runtime-*` executables do not (a plain `cargo test` does not set them);
 - with stdin from the stdin file (else an empty file), and stdout and
   stderr redirected by the process to files, so they are raw bytes
   (PowerShell's pipeline would decode them with the console's code page,
@@ -31,6 +32,14 @@ its exit code is the expected one. A program that ends with the runtime's
 A runtime test executable passes with exit code 0; its `test result:`
 line is the reason. The totals are printed last; the exit code is 1 when
 something failed, else 0.
+
+The arguments column is split at spaces and passed to Start-Process
+-ArgumentList without quoting, so the manifest must not hold an argument
+with a space or a quote; a line with a quote or other whitespace in its
+arguments is a failure, with the reason. No program has arguments today.
+
+A crash's exit code is written in decimal; when it is negative or above 255
+it is also written as 8 hex digits (0xC0000005) in the summary's reason.
 
 It reads and writes only inside <tests-win>, and installs nothing.
 #>
@@ -88,8 +97,6 @@ $saved = @{}
 foreach ($k in 'TEMP', 'TMP', 'TMPDIR', 'CIRKA_LEAK_CHECK', 'CIRKA_STATS') {
     $saved[$k] = [System.Environment]::GetEnvironmentVariable($k)
 }
-$env:CIRKA_LEAK_CHECK = '1'
-$env:CIRKA_STATS = '1'
 
 $summary = [System.Collections.Generic.List[string]]::new()
 $summary.Add("name`texit`tresult`treason")
@@ -116,6 +123,14 @@ try {
         $env:TEMP = $temp
         $env:TMP = $temp
         $env:TMPDIR = $temp
+        # Only the CirkaLang programs get the harness's variables.
+        if ($unit) {
+            Remove-Item Env:CIRKA_LEAK_CHECK -ErrorAction SilentlyContinue
+            Remove-Item Env:CIRKA_STATS -ErrorAction SilentlyContinue
+        } else {
+            $env:CIRKA_LEAK_CHECK = '1'
+            $env:CIRKA_STATS = '1'
+        }
         $start = @{
             FilePath               = $exe
             WorkingDirectory       = $work
@@ -125,14 +140,23 @@ try {
             NoNewWindow            = $true
             PassThru               = $true
         }
+        $badArgs = $false
         if ($argText -ne '-' -and $argText.Trim() -ne '') {
-            $start.ArgumentList = $argText.Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries)
+            if ($argText -match "[`"'`t]") {
+                $badArgs = $true
+            } else {
+                $start.ArgumentList = $argText.Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries)
+            }
         }
         $limit = if ($unit) { $UnitTimeoutSec } else { $TimeoutSec }
         $code = ''
+        $crashHex = ''
         $result = 'fail'
         $reason = ''
         try {
+            if ($badArgs) {
+                throw 'the arguments hold a quote or a tab (they are passed without quoting)'
+            }
             $p = Start-Process @start
             # The handle is kept, so that ExitCode is there after the wait.
             $null = $p.Handle
@@ -144,6 +168,9 @@ try {
             } else {
                 $p.WaitForExit()
                 $code = [string]$p.ExitCode
+                if ($p.ExitCode -lt 0 -or $p.ExitCode -gt 255) {
+                    $crashHex = '0x{0:X8}' -f [System.BitConverter]::ToUInt32([System.BitConverter]::GetBytes([int]$p.ExitCode), 0)
+                }
             }
         } catch {
             $reason = "cannot run: $($_.Exception.Message)"
@@ -182,6 +209,9 @@ try {
                 }
                 if ($reason -eq '') { $result = 'pass' }
             }
+        }
+        if ($crashHex -ne '') {
+            $reason = if ($reason -eq '') { "exit code $crashHex" } else { "$reason; exit code $crashHex" }
         }
         $counts[$result]++
         $reason = $reason -replace "[`t`r`n]", ' '
