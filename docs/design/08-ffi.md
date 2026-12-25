@@ -545,3 +545,27 @@ void pt_reset(struct Pt *p);
 - **作る所**: 推敲済みの型からフロントエンドが作り (`cirkalang_lower::c_header`。Core の C シグネチャには `CInt` と `Int32` の区別も
   `Ptr` の指す先もない)、`FrontendOutput::header` で受け取ったドライバが、コンパイルが通った後に書く。書けないときは診断
   (`cannot write the C header …`、終了コード 1)。`build` 以外のコマンド、aCHC と Core のファイルでは拒む (終了コード 2)。
+
+### 10.4 サンプルと自動テスト (`examples/ffi/`、FEAT-1041)
+
+双方向の呼び出しを、動くサンプルとして `examples/ffi/` に置く。各サンプルの `build.sh` は利用者が打つコマンドそのもので、
+変数 `CIRKA`・`CC`・`CIRKA_INCLUDE`・`OUT` (と `AR`・`CARGO`・`RUNTIME`) から場所を読む。`tests/ffi_examples.rs` がこのスクリプトを動かし、
+できたプログラムを `CIRKA_LEAK_CHECK=1` で動かすので、文書のコマンドがテストされたコマンドになる (`build.sh` の既定はデバッグ用のランタイム。
+リリース用は `RUNTIME=release`)。
+
+| サンプル | 内容 |
+|----------|------|
+| `c_to_cirka/` | `export "C" fn` のライブラリ (`Int`・`CInt`、`double` の配列、構造体のポインタと値渡し、コールバック (文脈ポインタ付きも)、C の文字列と呼び出し側のバッファ)。`--emit=staticlib --emit-header` と `--emit=cdylib` で作り、C のプログラムを両方にリンクする。panic する書き出しの `abort` も示す |
+| `cirka_to_c/` | CirkaLang から C のライブラリ (`geom.c`) を呼ぶ。構造体の値渡しと値の返し、文脈ポインタ付きのコールバック。宣言は `cirka bindgen geom.h` の出力 (`Geom.cirka`) で、テストが作り直して比べる |
+| `rust_to_cirka/` | 独立した Cargo プロジェクト (空の `[workspace]`、依存なし)。`build.rs` がライブラリをリンクし、ヘッダの `_Static_assert` の値を読んで、手で書いた `#[repr(C)]` の構造体の大きさ・整列・欄の位置をコンパイル時に確かめる |
+| `python_to_cirka/` | `python3 -I demo.py` が `ctypes` で共有ライブラリを呼ぶ。`argtypes`・`restype`、ヘッダと比べる `ctypes.Structure`、`CFUNCTYPE` のコールバック、`bytes` の文字列 |
+
+- **所有権の規則**: CirkaLang が確保したメモリは C へ渡さない。文字列などの出力は、呼び出し側が渡すバッファ (と長さ) へ書く。
+- **テストの確かめること**: 終了コード 0、標準エラーが空 (リークはここに出る)、標準出力が `expected/main.stdout` と一致 (`CIRKA_BLESS=1` で書く)。
+  `c_to_cirka` の静的リンクは `CIRKA_ALLOC=system` + valgrind でもエラー 0。panic する書き出しは終了コード 134 (`abort`) と
+  `cirka: uncaught exception in exported function <sym>: …`。
+- **スキップ**: `python3`・`valgrind` が無いときだけ、そのケースをスキップし (`[ffi-examples] skipped …`、数えられる)、ほかの問題は失敗にする。
+- **呼び出しの費用** (`bench/ffi/`): C のドライバが C → CirkaLang の呼び出し (何もしない関数・`add`・構造体のポインタ) を、同じ形の C → C
+  の呼び出し (`noinline`、`-O2`) と並べて計り、CirkaLang のプログラムが `extern` で CirkaLang → C の呼び出しを計る (どちらも 5 回のうち最速の
+  1 呼び出しあたりのナノ秒)。`bench/ffi/run.sh` で動かす。CI では `CIRKA_STATS=1` で N 回と 2N 回の確保の回数を比べ、等しいこと
+  (呼び出しごとの確保がないこと) を確かめる。時間は検査せず、チケットに記録する。

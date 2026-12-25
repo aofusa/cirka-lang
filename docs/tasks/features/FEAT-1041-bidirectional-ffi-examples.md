@@ -14,11 +14,11 @@ C と Cirka の間の呼び出しの費用を計測し、不要なヒープの�
 
 ## 作業内容
 
-- [ ] `examples/ffi/cirka_to_c/`: Cirka から C を呼ぶ (構造体の値渡し・コールバック・`cirka bindgen`)
-- [ ] `examples/ffi/c_to_cirka/`: C から Cirka を呼ぶ (`.so`・`.a` と生成したヘッダをリンクして実行)
-- [ ] `examples/ffi/rust_to_cirka/`: Rust から `extern "C"` で Cirka のライブラリを呼ぶ
-- [ ] `examples/ffi/python_to_cirka/`: Python (`ctypes`) から `.so` を呼ぶ (文字列・構造体・コールバック)
-- [ ] C と Cirka の間の呼び出しのマイクロベンチ
+- [x] `examples/ffi/cirka_to_c/`: Cirka から C を呼ぶ (構造体の値渡し・コールバック・`cirka bindgen`)
+- [x] `examples/ffi/c_to_cirka/`: C から Cirka を呼ぶ (`.so`・`.a` と生成したヘッダをリンクして実行)
+- [x] `examples/ffi/rust_to_cirka/`: Rust から `extern "C"` で Cirka のライブラリを呼ぶ
+- [x] `examples/ffi/python_to_cirka/`: Python (`ctypes`) から `.so` を呼ぶ (文字列・構造体・コールバック)
+- [x] C と Cirka の間の呼び出しのマイクロベンチ
 
 ## 受け入れ条件
 
@@ -27,5 +27,11 @@ C と Cirka の間の呼び出しの費用を計測し、不要なヒープの�
 - [ ] テストを追加し `scripts/ci.sh` が通る
 
 ## メモ
+
+- 実装 (2026-12-25): サンプルは `examples/ffi/`、テストは `tests/ffi_examples.rs` (`misc` のシャードの `test ffi_examples`。ジョブは増やさない)、計測は `bench/ffi/`。
+  設計は `08-ffi.md` §10.4、テストは `10-testing.md` §1 の表。
+- 受け入れ条件は CI の結果を見て確かめる。`expected/main.stdout` (4 つのサンプル) と `cirka_to_c/Geom.cirka` (`cirka bindgen` の出力) は bless の実行で作る。
+- 計測の数値 (1 呼び出しあたりのナノ秒と確保の回数) は、CI で `bench/ffi/run.sh` 相当を動かした結果をここに記録する (未記録)。
+  確保の検査は、N = 1000 と N = 2000 の確保の回数が等しいことを `ffi_examples` が確かめ、回数を `[ffi-examples] bench/ffi …` に出す。
 
 - 2026-12-24 に Phase 2B の指示 (P2B-3) で起票した。

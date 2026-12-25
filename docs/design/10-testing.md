@@ -34,6 +34,7 @@
 | 非同期 I/O | `tests/mir/run/evloop.mir` (`tsan: 1`)・`tests/mir/run/echo_10k.mir`、ランタイムの単体テスト、`tests/cirkalang/run/v005/` の `async`・`async_task`・`net_tcp`・`net_udp`・`http_echo`、`tests/cirkalang/fail/net/` | 共通基盤 (FEAT-0046)、CirkaLang (v0.0.5〜、FEAT-0241) | 1 つのループで 1 万の接続を同時に開いてエコーし、リーク 0。ループバックだけを使い、外の名前解決はしない (05-runtime.md §10.4)。ソケットの誤用 (2 度使う、何度も実行される関数に捕捉させる) と `extern "C"` への `Handle` の診断が一致 |
 | OS 層 | ランタイムの単体テスト (`os.rs`、ヘッダの宣言)、`tests/cirkalang/run/v005/os_tool.cirka` | CirkaLang (v0.0.5〜、FEAT-0242) | 子プロセス (パイプ・終了コード・シグナルでの終了・ないプログラム)、シグナル (ブロックと待ち、プロセスへ送ったシグナルをループで受け取る)、メモリマップ、ディレクトリの操作が期待どおりで、リーク 0。作業は `/tmp` の新しいディレクトリで行い後片付けする (05-runtime.md §11.6) |
 | Vulkan compute | `tests/cirkalang/run/v0.0.6/vulkan/` | CirkaLang (v0.0.6〜) | lavapipe 上で CPU 計算と一致、検証レイヤーのエラー・警告 0 (Vulkan がなければスキップ) |
+| 双方向 FFI のサンプル | `examples/ffi/*/build.sh` と `tests/ffi_examples.rs`、`bench/ffi/` | 共通基盤 (FEAT-1041) | 各サンプルの `build.sh` を動かし、できたプログラムを `CIRKA_LEAK_CHECK=1` で動かす (終了コード 0・標準エラーが空・標準出力が `expected/main.stdout` と一致)。C のサンプルは `CIRKA_ALLOC=system` + valgrind でも動かし、panic する書き出しは `abort` (終了コード 134) とメッセージを確かめる。`bench/ffi` は N 回と 2N 回の確保の回数が等しい (呼び出しごとの確保がない)。`python3`・`valgrind` がなければそのケースだけスキップし、数える (08-ffi.md §10.4) |
 | 遠隔 GUI (任意) | `scripts/remote.sh` で手動実行 | macOS / Windows | CI には含めない。結果は `docs/artifacts/remote/` に置き、結論をチケットに記録 (§7)。スクリプト自体は `tests/remote_script.rs` が検査する (下の行) |
 | 遠隔スクリプト | `tests/remote_script.rs` (偽の `ssh`・`rsync`・`scp`・環境ファイルと一時的な git リポジトリ) | 共通基盤 (FEAT-0052、ADR-241) | 変数が空ならスキップ・`--dry-run` は何も呼ばない・同期は追跡されるファイルだけ (`.env`・`target/` は送らない。macOS は rsync の一覧、Windows は tar の中身)・作業ディレクトリの規則 (絶対パス・`..`・空白・引用符・`$`・`;` などは拒否して何も呼ばない)・`fetch` は `docs/artifacts/remote/<側>/` にだけ書く (リンク・`..`・絶対パスを含む tar は拒否。`in/`・`rustup/`・`cargo/` は戻さない)・`build`/`run` は `RUSTUP_HOME`・`CARGO_HOME` を作業ディレクトリの中に設定し、ツールチェーンの `bin` を `PATH` の先頭に置き (チャンネルは `[0-9A-Za-z._-]` だけ)、cargo が無いときだけインストールする。`check` は `RUSTUP_AUTO_INSTALL=0` だけを設定する・`put` は普通のファイルだけを `_remote/in/` へ送る (`.env`・シンボリックリンク・空白や `;` を含む名前は拒否)・Windows の行は cmd.exe でも PowerShell でも同じ意味になる (引数は英数字と `. _ / : = , + @ \ -` だけ。外側以外の `"`・`$`・バッククォート・非 ASCII を行に置かない。dry-run でも検査)・Windows のデバイス名のファイルは `put` で拒否する・`check` は何も変えない・リポジトリのファイルにホスト名・IP・ホームのパスがない。本物のホストへの接続は含まない |
 | 性能 | `bench/` | 全部 | hyperfine で比較し記録 |
@@ -347,7 +348,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 | `runtime` | `env-checks`、`cirka-runtime` の単体テスト (debug・最適化) | 数分 |
 | `achc-run` / `achc-diff` / `achc-rest` | `tests/achc.rs` を関数名で分割 (`achc_run`、`achc_diff`、残り) | ローカルで 39 分かかる 1 つを 3 つに |
 | `cirkalang-run` / `cirkalang-rest` | `tests/cirkalang.rs` を分割 (`cirkalang_run` と `cirkalang_type_errors`、残り)。`cirkalang-rest` は `tests/guide.rs` (ガイドの doctest、§1.1) も動かす | ローカルで 19 分以上 |
-| `misc` | `core`・`mir`・`driver`・`harness_selftest`・`workspace`・`achc_compat`・`bench`・`bindgen` | 15〜20 分 |
+| `misc` | `core`・`mir`・`driver`・`harness_selftest`・`workspace`・`achc_compat`・`bench`・`bindgen`・`ffi_examples` | 15〜20 分 |
 
   分割した最後のジョブは `--skip` で「そのほか全部」を動かすので、テスト関数は必ずどれか 1 つに入る。さらに `report` ジョブが `scripts/ci.sh list` (`--list`) の件数と各ジョブの合計を照合し、どのジョブにも入らない (または 2 つに入る) テストがあれば失敗にする。
 - **lint を先に (FEAT-1037)**: test モードで `lint` を選んだ実行 (何も書かない実行を含む) では、lint はテストの表から外れ、次の順に動く。
