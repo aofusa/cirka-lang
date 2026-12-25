@@ -71,8 +71,14 @@ clang-23: error: clang frontend command failed with exit code 70
   x86-64 (Linux・macOS・Microsoft x64) では 3 つとも、AArch64 では整数 9 個だけが `sret` で、`musttail call tailcc void` が呼び出し元の `%sret` を渡して `ret void` が続く)。
 - `tests/cirkalang/run/v010/wide_results_tail.cirka`: 欄 3・4・5・7・8 の記録 (Int・String・List・Float の混在) を返す関数の非末尾の呼び出し、再帰しない関数からの末尾呼び出し、
   1 つの関数の中の呼び出しと末尾呼び出し、2 つの関数の間の相互の末尾呼び出し。期待出力は手計算 (確かめに模擬の計算もした)。ネイティブはデバッグとリリースの両方のランタイムで走る。
-  - 最適化は相互再帰の小さい方を大きい方へインライン化してループにする (`opt::loop_breakers`) ので、欄 3・4・5・8 の組は 1 つの関数の自己ループになりうる。
-    欄 7 の `tick7` と `tock7` はインライン化の上限 (`INLINE_SIZE`) より大きく、`main` からも呼ぶので、どちらもインライン化されず、2 つの関数の間の末尾呼び出しが残る。
-  - スタックの証明: プログラムは既定で 512 MiB のスタックで走るので、`-- runtime-env: CIRKA_STACK_SIZE=1M` で 1 MiB にし、`tick7` と `tock7` の 20 万回の末尾呼び出しを回す (呼び出しごとにフレームが残れば溢れる)。
-    他の組は 1000 回と 7 回にした (インタプリタと VM の 4 通りの実行が重くならないように)。
+  - 欄 3・4・5・8 の組は 1 つの関数の自己ループになりうる。箱なしの組を返す worker は確かにインライン化しない (`opt.rs` の `returns_utup` の判定) が、
+    それは組の CPR (`cpr::product_results`) の後の話で、その前の簡約の回 (`optimize` の最初の `simplify_rounds`) では ping と pong は普通の関数なので、
+    相互再帰の大きい方だけをループの切れ目に残し、小さい方はそこへインライン化する (`opt::loop_breakers`。tests/achc/run/h2/mutual_recursion.hs と同じ)。
+    欄 7 の `tick7` と `tock7` はインライン化の上限 (`INLINE_SIZE`) より大きく、`main` からも呼ぶ (呼び出し元が 2 つ) ので、どちらもインライン化されず、2 つの関数の間の末尾呼び出しが残る。
+  - スタックの証明: プログラムは既定で 512 MiB のスタックで走るので、`-- runtime-env: CIRKA_STACK_SIZE=1M` で 1 MiB にし、どの組も 20 万回の末尾呼び出しを回す
+    (呼び出しごとにフレームが残れば溢れる)。他に 7 回 (もう一方の関数で終わる) も回す。インタプリタと VM の 4 通りの実行は、それぞれ約 100 万回の呼び出し。
 - `tests/cirkalang.rs`: `cirkalang_wide_result_cycles_forward_sret` (上のプログラムを -O2 で生成した LLVM IR に、`tick7` から `tock7` へ、`tock7` から `tick7` へ、`%sret` を渡す `musttail` がある)。
+- `tests/mir/run/wide_result_cycles.mir`: 整数 4 個・浮動小数点 3 個・整数 9 個の結果の 2 つの関数の相互の末尾呼び出し (手書きの MIR なので最適化で混ざらない) を、1 MiB のスタックで 20 万回と 7 回。
+  インタプリタ・VM・ネイティブ (デバッグとリリース) が手計算の出力を出す。
+- `tests/targets.rs`: `wide_result_tail_calls_lower_on_every_target` (上の MIR を対象ごとに生成し、`llc` (`CIRKA_LLC`) で IR の最適化を通さずに目的ファイルにする。
+  `musttail` と渡した `sret` を各対象の LLVM のバックエンドが受け付けることを確かめる。`llc` を実行できなければ飛ばす)。
