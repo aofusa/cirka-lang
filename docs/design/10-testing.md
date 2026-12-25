@@ -18,7 +18,7 @@
 | aCHC 差分 | `tests/achc/diff/**/*.hs` + `.stdout` (`.exitcode`) | aCHC | 期待値は GHC 9.4 (`-O0`) の出力。実行テストと同じ検査 (リーク 0・ネイティブとの一致) を -O2 だけで行い、`CIRKA_GHC` があれば GHC とも比べる (FEAT-0117) |
 | aCHC 互換計測 | `tests/achc/compat/` (GHC testsuite / nofib の一部) | aCHC | 合格率は目標にせず、失敗理由の分類を記録 (ADR-025) |
 | aCHC 検証 (後期) | `tests/achc/verify/{pass,fail}/**/*.{hs,chs}` | aCHC (H6〜) | 洗練型・契約・全域性が通る / 反例付きで失敗する (`CIRKA_Z3` 未設定ならスキップ) |
-| CirkaLang 実行 | `tests/cirkalang/run/v0.0.N/**/*.cirka` + `.stdout` | CirkaLang | 出力一致、リーク 0。版ごとにディレクトリを分ける (v0.1.0 で加えたものは `run/v010/`。ソースの構文は下のヘッダ `-- syntax:` で決まる。legacy のものは `-- syntax: legacy` を書く) |
+| CirkaLang 実行 | `tests/cirkalang/run/v0.0.N/**/*.cirka` + `.stdout` | CirkaLang | 出力一致、リーク 0。版ごとにディレクトリを分ける (v0.1.0 で加えたものは `run/v010/`。ソースの構文は下のヘッダ `-- syntax:` で決まる。legacy のものは `-- syntax: legacy` を書く)。C ライブラリの結果が OS で違うときは、OS ごとの期待の出力 `<名前>.<os>.stdout` (と `.exitcode`) を置く。`<os>` は `macos` か `windows` で、その OS で走るときに `<名前>.stdout` の代わりに使う (`Case::expect_file`)。Linux では使わない。bless はそのとき使ったファイルを書き換えるので、OS ごとのファイルは手で作る (例: `v006/libm_link.macos.stdout`。Apple の libm の `cbrt 27.0` は 3。BUG-0182) |
 | CirkaLang 構文 | `tests/cirkalang/parse/*.cirka` + `.ast`、`tests/cirkalang/fail/syntax/*.cirka` + `.stderr` (legacy)、`tests/cirkalang/parse-v2/` と `tests/cirkalang/fail/syntax-v2/` (v2、FEAT-0304) | CirkaLang | AST のダンプと構文エラーが一致。`-- same-ast-as:` を持つ v2 のものは legacy の AST とも一致する (下記) |
 | CirkaLang 整形・移行 | `tests/cirkalang/fmt/*.cirka` + `.fmt` (v2 の整形)、`tests/cirkalang/fmt-to-v2/*.cirka` + `.v2` と `fmt-to-v2/fail/*.cirka` + `.stderr` (`--to-v2`)、`crates/cirka/tests/fmt_cli.rs` (FEAT-0306) | CirkaLang | 整形の結果が一致し、もう一度整形しても変わらない。tests/ の v2 のソースはすべて整形でき (`cirkalang_fmt_v2_sources`)、`test/v2/` は整形済み。そのすべての行の末にコメントを加えても、コメントを失わず (1 行に 1 つ) に整形できる (`cirkalang_fmt_keeps_a_comment_at_the_end_of_every_line`)。`--to-v2` の結果は v2 で名前解決でき、整形済みで、2 度目の変換も同じ。`same-ast-as` の組の legacy 側は v2 側の AST になる。凍結した legacy のライブラリ (`tests/cirkalang/fmt-to-v2/lib/`。v2 に移す前の 27 モジュールの写しで、`Data/{Nat,Fin,Vect,Borrow}` と `Foreign` の 5 つは変換した `.v2` の写しも持ち、ライブラリのモジュールと同じ) を変換した結果と 14 の実行テストは、コマンドで検査・実行し (`--syntax=v2`)、変換したモジュールを読むプロセス内のビルド (`cirka::compile_with_library_dirs`) でテストを検査して MIR インタプリタで実行する (`cirkalang_fmt_to_v2_conversions`)。`cirkalang_library_is_formatted` は、ライブラリ (v2 の 28 ファイル) が `cirka fmt --check --syntax=v2` を通ることを確かめる。凍結した legacy のライブラリと tests/ の legacy のソース (失敗の試験 `fail/`・`parse/` を含む) はすべて変換でき、結果は整形済み (例外は試験の表 `TO_V2_CORPUS_UNCONVERTED` に書く。失敗の試験のソースで変換できないものはそれぞれのエラーで、E1012 でも内部エラーでもない)。`Vulkan/Sys.cirka` は変換の対象にしない (bindgen の出力で、v2 は `cirka bindgen --syntax=v2` で作り直す。その出力は bindgen の試験が検査する) |
 | CirkaLang エラー | `tests/cirkalang/fail/**/*.cirka` + `.stderr` | CirkaLang | 型・所有権・全域性・証明の診断が一致 (ソースの構文は下のヘッダ `-- syntax:` で決まる。自分の構文で読まれていることも確かめる: 下の「読み違いの検査」。`fail/resolve-v2/` は v2 の名前解決の診断: 宣言していない型変数の E1101、FEAT-0305。`fail/syntax-mode/` は構文のモードの違うファイルの E1011。よくある書き誤りの案内 (FEAT-0306、ADR-162) は段ごとに `fail/syntax-v2/` (パーサ)・`fail/resolve-v2/` (名前解決)・`fail/type/` (推敲。`call_tuple*`・`match_partial_v2`) などに置き、書き誤りの形と試験の対応は FEAT-0306 のメモにある) |
@@ -34,7 +34,9 @@
 | 非同期 I/O | `tests/mir/run/evloop.mir` (`tsan: 1`)・`tests/mir/run/echo_10k.mir`、ランタイムの単体テスト、`tests/cirkalang/run/v005/` の `async`・`async_task`・`net_tcp`・`net_udp`・`http_echo`、`tests/cirkalang/fail/net/` | 共通基盤 (FEAT-0046)、CirkaLang (v0.0.5〜、FEAT-0241) | 1 つのループで 1 万の接続を同時に開いてエコーし、リーク 0。ループバックだけを使い、外の名前解決はしない (05-runtime.md §10.4)。ソケットの誤用 (2 度使う、何度も実行される関数に捕捉させる) と `extern "C"` への `Handle` の診断が一致 |
 | OS 層 | ランタイムの単体テスト (`os.rs`、ヘッダの宣言)、`tests/cirkalang/run/v005/os_tool.cirka` | CirkaLang (v0.0.5〜、FEAT-0242) | 子プロセス (パイプ・終了コード・シグナルでの終了・ないプログラム)、シグナル (ブロックと待ち、プロセスへ送ったシグナルをループで受け取る)、メモリマップ、ディレクトリの操作が期待どおりで、リーク 0。作業は `/tmp` の新しいディレクトリで行い後片付けする (05-runtime.md §11.6) |
 | Vulkan compute | `tests/cirkalang/run/v0.0.6/vulkan/` | CirkaLang (v0.0.6〜) | lavapipe 上で CPU 計算と一致、検証レイヤーのエラー・警告 0 (Vulkan がなければスキップ) |
-| 遠隔 GUI (任意) | `scripts/remote.sh` で手動実行 | macOS / Windows | CI には含めない。結果は `docs/artifacts/remote/` に置き、結論をチケットに記録 (§7) |
+| 双方向 FFI のサンプル | `examples/ffi/*/build.sh` と `tests/ffi_examples.rs`、`bench/ffi/` | 共通基盤 (FEAT-1041) | 各サンプルの `build.sh` を動かし、できたプログラムを `CIRKA_LEAK_CHECK=1` で動かす (終了コード 0・標準エラーが空・標準出力が `expected/main.stdout` と一致)。`c_to_cirka` は、リリース用のランタイムで作って `CIRKA_ALLOC=system` + valgrind でも動かし (ビルドは相対パスの変数で。エラー 0)、panic する書き出しは `abort` (終了コード 134) とメッセージを確かめる。`bench/ffi` は N 回と 2N 回の確保の回数が等しい (呼び出しごとの確保がない) ことと、`checksum` が N から計算した値であることを確かめ、既定の N でも 1 回動かす。`python3`・`valgrind` がなければそのケースだけスキップし、数える (08-ffi.md §10.4) |
+| 遠隔 GUI (任意) | `scripts/remote.sh` で手動実行 | macOS / Windows | CI には含めない。結果は `docs/artifacts/remote/` に置き、結論をチケットに記録 (§7)。スクリプト自体は `tests/remote_script.rs` が検査する (下の行) |
+| 遠隔スクリプト | `tests/remote_script.rs` (偽の `ssh`・`rsync`・`scp`・環境ファイルと一時的な git リポジトリ) | 共通基盤 (FEAT-0052、ADR-241) | 変数が空ならスキップ・`--dry-run` は何も呼ばない・同期は追跡されるファイルだけ (`.env`・`target/` は送らない。macOS は rsync の一覧、Windows は tar の中身)・作業ディレクトリの規則 (絶対パス・`..`・空白・引用符・`$`・`;` などは拒否して何も呼ばない)・`fetch` は `docs/artifacts/remote/<側>/` にだけ書く (リンク・`..`・絶対パスを含む tar は拒否。`in/`・`rustup/`・`cargo/` は戻さない)・`build`/`run` は `RUSTUP_HOME`・`CARGO_HOME` を作業ディレクトリの中に設定し、ツールチェーンの `bin` を `PATH` の先頭に置き (チャンネルは `[0-9A-Za-z._-]` だけ)、cargo が無いときだけインストールする。`check` は `RUSTUP_AUTO_INSTALL=0` だけを設定する・`put` は普通のファイルだけを `_remote/in/` へ送る (`.env`・シンボリックリンク・空白や `;` を含む名前は拒否)・Windows の行は cmd.exe でも PowerShell でも同じ意味になる (引数は英数字と `. _ / : = , + @ \ -` だけ。外側以外の `"`・`$`・バッククォート・非 ASCII を行に置かない。dry-run でも検査)・Windows のデバイス名のファイルは `put` で拒否する・`check` は何も変えない・リポジトリのファイルにホスト名・IP・ホームのパスがない。本物のホストへの接続は含まない |
 | 性能 | `bench/` | 全部 | hyperfine で比較し記録 |
 | ファズ | `fuzz/` (cargo-fuzz、後半) | 両パーサ・型検査 | パニックしない |
 
@@ -297,6 +299,7 @@ bench/binary-trees/
 - フロントエンドのプロファイル (FEAT-0309): `tests/bench.rs` の `frontend_profile` (`#[ignore]`) が、テストと同じプロファイルの `cirka run --interp` (`cirka-std`) と
   `achc run --interp` (`achc-small`) を callgrind にかけ (Z3 の子プロセスは追わない)、`callgrind_annotate` の自分のコストと呼び出し先を含むコストの上位 25 関数を出す。
   valgrind か `callgrind_annotate` がなければ、そう出して成功する。実行: `cargo test --release --test bench -- --ignored --nocapture frontend_profile`。
+- 基準のコミットとの速度の比較は GitHub の CI で行う (`ci-bench`、§6.4)。`bench/<name>/args.small` (callgrind 用の小さい引数)・`args.wall` (時間の測定用の中くらいの引数) は、そのためのファイルで、`bench/run.sh` は読まない。
 - v0.0.4 以降は、証明付きコードと証明なしコードの性能が同じであること (消去の確認) も計測する。
 
 ## 6. CI スクリプト (`scripts/ci.sh`)
@@ -346,7 +349,7 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
 | `runtime` | `env-checks`、`cirka-runtime` の単体テスト (debug・最適化) | 数分 |
 | `achc-run` / `achc-diff` / `achc-rest` | `tests/achc.rs` を関数名で分割 (`achc_run`、`achc_diff`、残り) | ローカルで 39 分かかる 1 つを 3 つに |
 | `cirkalang-run` / `cirkalang-rest` | `tests/cirkalang.rs` を分割 (`cirkalang_run` と `cirkalang_type_errors`、残り)。`cirkalang-rest` は `tests/guide.rs` (ガイドの doctest、§1.1) も動かす | ローカルで 19 分以上 |
-| `misc` | `core`・`mir`・`driver`・`harness_selftest`・`workspace`・`achc_compat`・`bench`・`bindgen` | 15〜20 分 |
+| `misc` | `core`・`mir`・`driver`・`harness_selftest`・`workspace`・`achc_compat`・`bench`・`bindgen`・`cross_build`・`ffi_examples` | 15〜20 分 |
 
   分割した最後のジョブは `--skip` で「そのほか全部」を動かすので、テスト関数は必ずどれか 1 つに入る。さらに `report` ジョブが `scripts/ci.sh list` (`--list`) の件数と各ジョブの合計を照合し、どのジョブにも入らない (または 2 つに入る) テストがあれば失敗にする。
 - **lint を先に (FEAT-1037)**: test モードで `lint` を選んだ実行 (何も書かない実行を含む) では、lint はテストの表から外れ、次の順に動く。
@@ -359,14 +362,149 @@ cargo test --test achc_verify                    (後期 H6〜、CIRKA_Z3 があ
   - 1 つの実行で同時に動くジョブはレーンあたり 3 つまで (`clippy` と `build` で 2 つ、テストの表で 3 つ) なので、2 つのレーンで 6 つに収まる。
   - push の前に、ローカルで `cargo fmt --all` を実行し、その差分をコミットに含める (コンパイルは要らない。CI の書式の失敗を前もって防ぐ)。
   - 失敗することを確かめるための実行は、先頭コミットの件名に `expect red` と書き、失敗の集計から分ける。
+- **制御行の一覧**: `ci-mode`・`ci-shards`・`ci-filter`・`ci-parallel` (このあと)、`ci-cross` (§6.3)、`ci-bench` (§6.4)。
 - **モード**: push するブランチの先頭コミットのメッセージで選ぶ (空のコミットを積む)。`ci-mode: bless` は `CIRKA_BLESS=1`・`ACHC_BLESS=1` でテストを動かし、各ジョブの `git diff --binary` を成果物 `patch-<ジョブ>` に出す (期待出力はこのパッチを当てて更新する。`lint` は `cargo fmt --check` の代わりに `cargo fmt` で整形し、そのパッチが整形の差分になる。`runtime` は動かさない)。`ci-shards: a,b` は指定したジョブだけ、`ci-filter: <引数>` は統合テストのジョブの `cargo test` の引数 (ジョブ自身のテストの選択の代わり。1 つの失敗の再実行用) を指す。`ci-filter` に `--nocapture` は書かない (テストのジョブが自分で付け、libtest は 2 回目を拒む。計画が取り除いて記録する)。何も書かなければ全ジョブを動かす。詳細はワークフローの先頭に書く。
 - **件数と成果物**: `scripts/test-counts.py` がログからテストバイナリごとの passed / failed / ignored (分割したバイナリは足し合わせる) とハーネスの `skipped` の行の数を正規化して出す。CI は各ジョブの件数を `$GITHUB_STEP_SUMMARY` に書き、ログと件数を成果物として 7 日間残す。ローカルのログ (`CIRKA_TEST_NOCAPTURE=1 scripts/ci.sh`) に同じスクリプトを使い、CI の `report` ジョブの出力 (成果物 `totals`) と `diff` すれば、一致を確かめられる。
 - **レーン**: 並行する作業はそれぞれのブランチ `ci/lane-<名前>` (`ci/lane-s`・`ci/lane-d` など) に push する。`concurrency` は ref ごとなので、push が取り消すのは同じブランチの古い実行だけで、別のレーンの実行は取り消さない。このリポジトリの GitHub の枠は全体で同時に 6 ジョブなので、レーンのブランチのテストのジョブは同時に 3 つ (2 つのレーンが並んで動く)、ほかの `ci/**` ブランチ (`ci/run` など) は 6 つにする (`ci-parallel: <1-6>` で変えられる。3 つのレーンを並べるときは 2)。
 - **キャッシュの制約**: キャッシュはブランチごとに分かれ (別の `ci/**` ブランチのキャッシュは読めない)、リポジトリ全体で 10 GB までで古いものから消える。イメージの tarball と `target/` が主な使用量である。
 
+### 6.2 LLVM IR の同一性のゲート (`ir_hashes`, FEAT-1042, ADR-257)
+
+コード生成器やドライバを変える作業 (ライブラリの出力、ターゲットの三つ組など) は、「実行ファイルのビルドの LLVM IR はバイト単位で変わらない」ことを受け入れ条件にする。
+レビューとテストだけでは全プログラムについて確かめられないので、実行ファイルになるプログラムの IR のハッシュを、統合の前のブランチと統合の結果で取って比べる。
+
+- **何をするか**: `tests/ir_hashes.rs` の `ir_hashes` (`#[ignore]`。通常の実行では動かない) が、次の群の全プログラムを、その群のテストやスクリプトと同じ構文・フラグ・最適化レベルで Core までコンパイルし、
+  `compile_core` が作る LLVM IR (`clang` に渡すテキスト) を FNV-1a 64 でハッシュして 1 行ずつ出す。
+
+  | 群 | 場所 | コンパイルの仕方 |
+  |----|------|------------------|
+  | CirkaLang の実行テスト | `tests/cirkalang/run/**` (全版) | `cirkalang_run`: 構文のヘッダ、-O2 |
+  | aCHC の実行テスト | `tests/achc/run/**` | `achc_run`: `-- flags:`・`-- opt-levels:`、既定は -O0 と -O2、`-- skip-backend: interp` は全レベル |
+  | aCHC の差分テスト | `tests/achc/diff/**` | `achc_diff`: 同じ、既定は -O2 だけ (GHC は要らない) |
+  | CirkaLang のパッケージ | `tests/cirkalang/packages/<ケース>` | `cirkalang_packages`: `<ケース>/app` を `compile_package`、-O2。拒否されるケースは `IRHASH-SKIP` |
+  | ベンチマーク | `bench/*/{main,direct,server}.cirka`・`bench/*/{own.chs,plain.hs}` | `bench/run.sh` の `cirka build -O2`・`achc build -O2` (CLI の既定、ファイル名の語幹を名前にする、リリースのランタイム)。`bench/http-server/server.cirka` は `bench/run.sh` が作らず `tests/bench.rs` がデバッグのランタイムで作るが、ゲートは他と同じくリリース・-O2 で出す |
+
+  実行テストのプログラムは、最後のレベルのリリース用ランタイムの IR (ラベルは相対パスのまま)、デバッグ用ランタイム (`#debug`)、`-- tsan: 1` なら ThreadSanitizer (`#tsan`) を出す。
+  インタプリタで動かせないプログラムは、スイートがネイティブで全レベルを作るので、前のレベルは `#O<n>` が付く。ベンチマークはリリースのランタイムだけ。
+- **出力** (標準出力、ラベルの順。最初に改行を出すので、`--nocapture` で libtest の `test ir_hashes ... ` に続いても、1 行目は行頭から始まる):
+
+  ```text
+  IRHASH <相対パス>[#variant] <バイト数> <16 桁の 16 進数>
+  IRHASH-SKIP <ラベル> <理由>           (IR にできないプログラム。黙って落とさない)
+  IRHASH-TOTAL <プログラム数> <スキップ数> <上の全行のハッシュ>
+  ```
+
+- **正規化**: リポジトリの絶対パス (`<root>/`) だけを除く。ほかは何も変えない (バイト列のまま)。除いたあとの IR にリポジトリの絶対パスか一時ディレクトリが残っていれば (プログラム自身のソースに書いてあるものを除く) 失敗にする。
+- **決定性の確認**: 全バリアントを 2 回コンパイルする。2 回目は、プログラムもバリアントも逆の順で、スレッドの割り当ても変わる (順序・スレッドの動き・プロセスの大域のカウンター `NEXT_TYVAR` への依存があれば見える)。
+  違う IR があれば失敗にし、違うラベルをすべて、最初に違う行と一緒に (1 ラベル数行で) 挙げる。
+- **CI での動かし方**: 先頭コミットのメッセージに次の 2 行を書く (`ci-filter` に `--nocapture` は書かない。ジョブが付ける)。
+
+  ```text
+  ci-shards: misc
+  ci-filter: --release -- --ignored --test-threads=1 ir_hashes
+  ```
+
+  `ir_hashes` は `misc` ジョブの `test ir_hashes` で動く (ほかのバイナリは、フィルターに合うテストがないので何も動かさない)。
+  `CIRKA_TEST_FILTER=<パスの一部>` は環境変数なので CI のフィルターでは渡せないが、手元・コンテナでは使える。
+- **2 つの実行の比べ方**: 基準 (統合の前) と候補 (統合の結果) のログから `IRHASH` の行だけを取って比べる。`grep -a -o` は、行の途中から始まる行も拾う。差が出た行が、IR が変わったプログラム。
+
+  ```sh
+  grep -a -o 'IRHASH.*' base.log > base.txt
+  grep -a -o 'IRHASH.*' candidate.log > candidate.txt
+  diff base.txt candidate.txt
+  ```
+
+  `IRHASH-TOTAL` の最後のハッシュが同じなら、全行が同じ。**ゲートのコード (`tests/ir_hashes.rs` とそれが使う `tests/lib.rs`) を変えたときは、基準を同じ SHA でもう一度取り直す** (行の集合やラベルが変わるため)。
+- **見えないもの (範囲外)**:
+  - `clang` のコマンドライン (`--target`・`-O` の旗・`-fsanitize`・`-Wno-override-module`)、リンクの順序、ランタイムのライブラリ (PIC の版を含む)。IR が同じでも、これらが変われば実行ファイルは変わる。Linux の -O2 の性能の退行が、IR の同一のまま起きるなら、原因はここにある。
+  - 手書きの MIR (`tests/mir/`・`bench/*/mir*`)、手書きの Core、診断のテスト、`cirkalang_packages_in_two_syntaxes`、`-O1`、`--unwind`・`--emit=lib` などの実行テストにないオプション。
+  - コンパイルできないプログラム (`IRHASH-SKIP` の行。基準と候補で同じ理由が並べば、同じと見なす)。
+  - 実行時の挙動。IR が同じなら、同じ入力の挙動が同じとは限らない (ランタイムが違えば)。実行テストが別に見る。
+
+### 6.3 クロスビルドのジョブ (`ci-cross`、FEAT-0053・FEAT-0054、ADR-252〜254)
+
+Windows と macOS 向けのツールチェーン (`cirka`・`achc`) を Docker でクロスビルドし、成果物を検査する。**先頭コミットのメッセージに制御行があるときだけ動く。通常の実行にはこのジョブはなく、ジョブの数も変わらない。**
+
+```
+ci-cross: windows,macos      # または windows / macos / all / windows-tests / macos-runtime
+ci-shards: misc              # テストを減らして、全体を小さく保つ (任意)
+```
+
+- ジョブ `cross` (1 システムに 1 つ。行列は `plan` の出力 `cross_matrix`):
+  1. `scripts/ci-host.sh free-disk` でディスクを空ける。
+  2. `scripts/build-cross.sh <os> --out $RUNNER_TEMP/cross/<os>` (Docker のビルド。SDK の取得とビルドで 30 分ほど、上限は 90 分)。
+  3. `python3 -I scripts/check-cross-artifacts.py <os> <ディレクトリ>` で成果物を検査する。
+     - Windows: `cirka.exe`・`achc.exe` が PE で、machine が 0x8664、PE32+、コンソール (サブシステム 3)、import に `VCRUNTIME`・`MSVCP`・`api-ms-win-crt-*` がない (C ランタイムは静的)。
+     - macOS: `cirka`・`achc` が Mach-O の実行ファイルで、fat (x86_64 と arm64 の 2 つのスライス)。arm64 のスライスには、コード署名 (`LC_CODE_SIGNATURE`) が要る (リンカが ad hoc に署名する。署名のない arm64 のコードは macOS が起動時に終わらせる)。x86_64 のスライスには要らない。ロードコマンドは、ヘッダのサイズと件数の範囲でだけ読む。
+     - `rt/<triple>/` があれば、ランタイムのアーカイブが空でないこと。`.lib` (Windows) は x86-64 の COFF のオブジェクトだけを持つこと。`libcirka_rt.a` (macOS) は triple の CPU (arm64 0x0100000C、x86_64 0x01000007) の 64 ビットの Mach-O のオブジェクト (BSD の `ar` の名前 `#1/N` を読む) だけを持ち、ELF・COFF のメンバーがないこと。**ランタイムは `--runtime`・`--tests` のときだけビルドする**。`--runtime` の検査 (macOS) は、2 つの triple の release と debug の 4 つがそろっていることも求める。
+  4. 成果物 `cross-<os>` と、ログ `cross-logs-<os>` を 7 日間保存する。検査の結果は、検査が失敗したときも、ジョブの要約に書く。
+- `ci-cross: windows-tests` (`all` には入らない、ADR-284): Windows のビルドに `--tests` を付ける。ランタイム (release と debug) と、
+  Windows のテストのバイナリ `tests-win/` (`tests/cirkalang/windows-smoke.txt` のプログラムと cirka-runtime の単体テスト。
+  Docker の中で Linux の `cirka`・clang・lld-link でリンクする、07-backend.md §4.2) を作り、`check-cross-artifacts.py --tests` が
+  マニフェストと各 `.exe` (x86-64・コンソール・C ランタイムの DLL とデバッグの CRT を import しない) を検査し、成果物
+  `cross-windows-tests` に保存する。上限は 120 分。CI はこれを動かさない (Windows のホストで `scripts/win-run-tests.ps1`、
+  [15-gpu-and-remote.md](15-gpu-and-remote.md) §3.3)。`windows` と並べたときは、`windows-tests` の 1 つだけを作る。
+- `ci-cross: macos-runtime` (`all` には入らない、ADR-286): macOS のビルドに `--runtime` を付ける。aarch64-apple-darwin と x86_64-apple-darwin の
+  `rt/<triple>/libcirka_rt.a` と `rt/<triple>/debug/libcirka_rt.a` を作り、`check-cross-artifacts.py macos --runtime` が検査し、成果物 `cross-macos` に保存する。
+  上限は 120 分。CI はこれを動かさない (Mac で `scripts/mac-run-tests.sh`、[15-gpu-and-remote.md](15-gpu-and-remote.md) §3.2.5)。`macos` と並べたときは、`macos-runtime` の 1 つだけを作る。
+- **枠**: リポジトリ全体で同時に 6 ジョブまで、レーンのブランチは 3 つ (§6.1)。クロスのジョブは 1 度に 1 つだけ動き、`ci-cross` があるとき `plan` はテストの行列の並列を 1 つ減らす (`ci-parallel` を書けばその値のまま)。`ci-shards: none` は、テストと lint とイメージを省き、クロスのジョブだけを動かす (`ci-cross` が必須。`none` だけでは何も動かないので `plan` が失敗にする)。クロスのジョブはテストのイメージもキャッシュも使わない。
+- **ローカル**: `scripts/build-cross.sh <windows|macos>` を Docker のあるホストで動かし (開発コンテナの中ではない)、`scripts/check-cross-artifacts.py` で検査する。出力は `docs/artifacts/cross/<os>/` (git 管理外)。ビルドの後に消すのは、このスクリプトが付けたタグのイメージだけである。
+- **テスト**: `tests/cross_build.rs` (`misc`)。Dockerfile の構成と固定、スクリプトの動き (偽の `docker` で、呼び出しの並びと後始末を確かめる)、`plan` の出力 (`ci-cross` あり・なし・`ci-shards: none`)、検査スクリプト (テストの中で作った PE と Mach-O のファイル) を、Docker なしで確かめる。Mac の一覧 (`tests/cirkalang/macos-smoke.txt`) の中身と、ランナー `scripts/mac-run-tests.sh` (偽の `cirka`・`clang` で、ビルド・実行・比較・飛ばし・数え方・ディレクトリの外に書かないこと) も確かめる。Docker のビルドそのものは、このジョブが確かめる。
+- 実行ファイルを動かすスモークテスト (`cirka --version`・`check`・`run --interp`) は、遠隔ホスト (`scripts/remote.sh`、§7) で行う。CI・リリース条件には含めない。
+
+### 6.4 速度の比較のジョブ (`ci-bench`、FEAT-1046、ADR-287)
+
+ランタイムや生成コードを変える作業 (P2B/P2C のように、`evloop.rs`・`net.rs`・`poller.rs`・`sys/` を変える) は、**Linux のネイティブ `-O2` の性能が基準のコミットから落ちないこと** を受け入れ条件にする。
+§6.2 の IR のゲートは、実行ファイルの IR が同じことは示すが、ランタイムの速さは示さない。ローカルの Docker での計測は、許可があるときだけなので、GitHub の CI の中で動かす。ランナーは揺れるので、揺れに強い方法にする。
+
+```
+ci-bench: 7e5b8180... (40 桁の小文字の 16 進数。基準のコミットの完全な SHA)
+ci-shards: none              # 比較だけを動かす (任意)
+```
+
+- **制御行**: `ci-bench: <sha>` の値は 40 桁の `[0-9a-f]` だけで、`plan` が確かめる (ブランチ名・短い SHA・大文字は拒む。値は `git fetch` とスクリプトに渡るため、あとで別のコミットを指すものは使わない)。
+  `none` と空は要求なし。`ci-mode: bless` とは並べない。
+  - `ci-shards` がなければ、lint (`fmt`、次に `clippy`) と `bench` だけが動く。テストのジョブもビルドも動かない。
+  - `ci-shards: a,b` があれば、テストのジョブが `bench` と並ぶ。テストの並列は 1 つ減る (`ci-parallel` があればその値)。レーンの合計は 3 つに収まる。
+  - `ci-cross` とは並べない (`plan` が断る): `bench` は `fmt` のあと、クロスのジョブは `plan` のあとに始まり、どちらも `clippy`・ビルドと並ぶので、レーンの 3 つを超える。別の実行で求める。
+  - `ci-shards: none` は `ci-bench` だけを動かす (lint もテストも動かない)。
+  - 制御行がなければ、実行は変わらない。
+- **ジョブ `bench`** (`fmt` のあと、`clippy`・`build` と並ぶ): テストのイメージを読み込み、基準のコミットだけを `git fetch --no-tags --depth=1 origin <sha>` で取り (GitHub 上で到達できる SHA)、
+  `scripts/ci-docker.sh run scripts/bench-compare.sh <sha>` を動かす。キャッシュは cargo のレジストリだけ (テストのジョブの `target/` はデバッグビルドで、リリースのビルドは使えない)。
+  上限は 80 分、成果物 `bench-compare` (`report.md`・`report.json`・ログ) を 7 日間残し、`report.md` はジョブの要約にも書く。
+- **`scripts/bench-compare.sh <sha>`** (イメージの中。ローカルでもコンテナ内で動かせる):
+  1. 基準のコミットの木を `git archive` で `_build/bench-base` に取り出す。
+  2. 2 つの木をリリースでビルドする (`cirka`・`achc`、リリースのランタイム。フラグは各木の `scripts/build-runtime.sh` の `pie=` の行)。**木ごとに別の `target/` を使う。** 1 つの `CARGO_TARGET_DIR` を共有すると、片方のビルドを黙って使い回す。
+  3. `bench/` の CirkaLang (`main.cirka`・`direct.cirka`) と aCHC (`own.chs`・`plain.hs`。`-- achc: skip` は除く) を、各木のコンパイラとランタイムで `-O2` で作る。ソースは各木のもの、引数は **この木の** `bench/<name>/args` で両方に同じ。
+     作れない木があればその行は「build-failed」、基準の木にないプログラムは「no-base」。手書き MIR (`bench/*/mir*`) と `bench/ffi` (C のドライバが要る。`bench/ffi/run.sh` がある) は測らない。
+  4. 2 つの実行ファイルを 1 回ずつ動かし、終了コードと標準出力を比べる。違えば「mismatch」とし、時間は測らない。
+  5. **時間**: hyperfine を、2 つの実行ファイルを 1 つの呼び出しに入れて、`--warmup 2`・`--min-runs 10`・`--max-runs 20` で動かす。**順を逆にしてもう 1 回** (基準・この木、この木・基準)。
+     最初の実行が 2 秒を超えるプログラムは `args.wall` (なければ `args.small`) の引数で測る (binary-trees の深さ 21 は 19 秒かかる)。
+  6. **命令数**: `valgrind --tool=callgrind` を実行ファイルごとに 1 回。引数は `args.small` (あれば。ネイティブで 0.2 秒ほど、1〜3 億命令)。`CIRKA_ALLOC=system` で動かす
+     (既定のアロケータの 64 GiB の予約は valgrind の下で失敗する。§5)。2 つの実行ファイルは名前の長さが同じディレクトリ (`bin/base`・`bin/head`) に置き、パスや環境が数を動かさないようにする。
+     1 回が 240 秒を超えたら「timeout」とし、失敗にはしない。
+  7. **HTTP サーバ** (`bench/http-server`): 各木の `server.cirka` を 16 接続・10 万要求の同じ負荷 (`load.rs`) で 6 ラウンド、順を交互にして測る。奇数ラウンドが 1 つ目の、偶数ラウンドが 2 つ目の組。時間は 1 要求あたりの秒 (要求/s の逆数) で扱う。
+  8. `scripts/bench-compare-report.py` が `report.md`・`report.json` とプログラムごとの 1 行をログに出す。
+- **結果の読み方** (表の比は すべて この木 / 基準。1 より大きいと遅い):
+  - 「base」「head」は 2 回の組を合わせた中央値、「ratio」はその比、「spread」は 2 回の組それぞれの比の最小と最大。命令数は「Ir」の列。
+  - **`wall slow`**: 比が 1.05 を超え、**2 回の組の比も両方** 1.05 を超える。順を逆にしても同じ向きなので、ランナーの揺れではなく差がある。
+  - **`wall noisy`**: 合わせた比は 1.05 を超えるが、片方の組は超えない (組の間で食い違う)。差とは見なさない。表に出すだけで、要約の「flagged」には入れない。
+  - **`Ir slow`**: 命令数の比が 1.01 を超える。命令数は混んだランナーでも変わらないので、時間が揺れても決め手になる。
+  - 判定の順は、(1) `Ir` が同じ (比 1.000 前後) なら、時間の `slow` は配置の揺らぎ (§5、FEAT-0085) を先に疑い、IR のゲート (§6.2) の結果と並べる。(2) `Ir` が増えていれば、時間の差と関係なく実際の退行。(3) どちらも出なければ退行なし。
+  - 比が 1 付近のプログラムの多い表で、幾何平均 (要約の行) が 1.00 前後なら、全体の退行はない。
+  - 印の付いた行は **失敗にならない。** ジョブが落ちるのは、ビルドの失敗 (どちらかの木、どちらかのプログラム)・出力か終了コードの違い・ツールの異常 (hyperfine・callgrind の失敗) だけ。
+    時間と命令数の予算 (`CIRKA_BENCH_WALL_BUDGET` 1500 秒・`CIRKA_BENCH_CG_BUDGET` 900 秒) を使い切ったら、残りのプログラムは「skipped」と表に出す (ビルドは止めない)。
+- **時間の目安** (4 コアのランナー): 2 つのリリースビルドで 15〜25 分、プログラムのビルドで 3〜6 分、時間の測定で 8〜12 分、callgrind で 5〜8 分、HTTP サーバで 1 分。合わせて約 45 分と見積もった (上限は 80 分)。初回の実行 (51770233712) の `bench` のジョブは 10 分だった (FEAT-1046 のメモ)。
+- **限界**: GitHub のランナーは共有で、時間の比は数 % 揺れる (§5 の配置の揺らぎは ±8%)。この比較は「5% を超える退行を見つける」ためのもので、小さい差を示すものではない。命令数は、同じバイナリ構成の間でしか比べられない。
+  ネットワーク (HTTP サーバ) は、ループバックで 1 台のランナーの中で動く。`bench/ffi`・手書き MIR・`bench/*/check` の小さい引数は測らない。aCHC のビルドの `ACHC_COMMIT` (版の表示) は、基準の木が `git archive` の取り出しなので、現在の HEAD の名前になる (動作には関係しない)。
+- **ローカル**: `docker compose run --rm dev scripts/bench-compare.sh <sha>` (許可があるときだけ)。`CIRKA_BENCH_NAMES="n-body binary-trees"` で題材を絞り、`CIRKA_BENCH_REUSE=1` で前のビルドを使い回せる。
+- **テスト**: `tests/cross_build.rs` (`misc`): `plan` の出力 (制御行あり・なし・ほかの制御行との組み合わせ・SHA の検査)、ワークフローのゲート、スクリプトの拒否と木の分離、`args.small`・`args.wall` の大きさ、報告のスクリプトの判定 (固定の入力で `slow`・`noisy`・失敗)。ビルドと測定そのものは、このジョブが確かめる。
+
 ## 7. 遠隔環境での GUI 検証 (任意)
 
 - Docker 内では GUI を扱わない (ADR-028)。ウィンドウを使う検証は、利用者が `.env` に設定した macOS / Windows のホストで `scripts/remote.sh` を使って手動で行う ([15-gpu-and-remote.md](15-gpu-and-remote.md), FEAT-0052, 0290)。
 - 接続先・作業ディレクトリは `.env` の `CIRKA_REMOTE_*` からのみ読む (ADR-029)。値が空なら何もしない。
+- 遠隔ホストで動かす `cirka`・`achc` は、Docker でクロスビルドしたもの (§6.3、ADR-252、[15-gpu-and-remote.md](15-gpu-and-remote.md) §3.2)。遠隔ホストでビルドしない。
 - 判定はオフスクリーン描画の画像比較と検証レイヤーのログ。ログ・画像は `docs/artifacts/remote/<mac|win>/` に回収し、結論だけをチケットに記録する。
+- `scripts/remote.sh` の実装 (ガード・同期する一覧・コマンドの引用) は、偽のコマンドで `tests/remote_script.rs` が検査する (ADR-241)。本物のホストでの `check` と `sync` は利用者の環境で行う。
 - CI・リリース条件には含めない。

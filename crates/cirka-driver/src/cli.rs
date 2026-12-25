@@ -12,13 +12,17 @@
 //! flags: -O0|-O1|-O2  --release (= -O2)  --runtime=release|debug|tsan
 //!        --dump=core,core-opt,mir,mir-opt,llvm (+ frontend stages)  --build-dir=DIR
 //!        --emit=llvm|exe  -l<lib> / -L<dir> / -Wl,<args> (passed to the linker)
+//!        build --emit=obj|staticlib|cdylib  (a library: <stem>.o, lib<stem>.a,
+//!        lib<stem>.so; release or debug runtime, ADR-236)
+//!        --target=TRIPLE | --target TRIPLE (over CIRKA_TARGET; ADR-242)
+//!        build --emit-header <path.h>  (also the C header of the exports)
 //!        --unwind (the unwinding mode's code without a `catch`: measurements)
 //!        --error-format=human|json (diagnostics as text or JSON lines)
 //!        --NAME=VALUE (other options, checked by the frontend)
 //! ```
 
 use crate::Config;
-use crate::native::RuntimeKind;
+use crate::native::{Emit, RuntimeKind};
 use crate::pipeline::{self, Options, SourceTests, Stage};
 use cirka_core::Program;
 use cirka_diagnostics::json::{Emitter, ErrorFormat};
@@ -33,6 +37,10 @@ use std::process::ExitCode;
 pub struct FrontendOutput {
     pub program: Program,
     pub warnings: Vec<Diagnostic>,
+    /// The C header of the program's exports, made when
+    /// [`Options::emit_header`] asks for it (`None`: the frontend makes
+    /// none, and `--emit-header` is refused).
+    pub header: Option<String>,
 }
 
 /// A frontend turns a source file into Core. It returns `None` when it does
@@ -57,7 +65,6 @@ pub struct Args {
     pub file: PathBuf,
     pub output: Option<PathBuf>,
     pub prog_args: Vec<String>,
-    pub emit_llvm: bool,
     pub opts: Options,
     /// `test --filter=S`: run only the tests whose name contains `S`.
     pub filter: Option<String>,
@@ -82,7 +89,6 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut file = None;
     let mut output = None;
     let mut prog_args = Vec::new();
-    let mut emit_llvm = false;
     let mut opts = Options::new("out");
     let mut build_dir = None;
     let mut filter = None;
@@ -131,9 +137,25 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                     .ok_or_else(|| cirka_diagnostics::json::unknown_format(v))?;
             }
             "--unwind" => opts.unwind = true,
-            "--emit=llvm" => emit_llvm = true,
-            "--emit=exe" => emit_llvm = false,
+            s if s.starts_with("--emit=") && Emit::from_name(&s["--emit=".len()..]).is_some() => {
+                opts.emit = Emit::from_name(&s["--emit=".len()..]).unwrap_or_default()
+            }
+            "--target" => {
+                opts.target = Some(parse_target(
+                    it.next().ok_or("`--target` needs a target triple")?,
+                )?)
+            }
+            s if s.starts_with("--target=") => {
+                opts.target = Some(parse_target(&s["--target=".len()..])?)
+            }
             "-o" => output = Some(PathBuf::from(it.next().ok_or("`-o` needs a file name")?)),
+            "--emit-header" => {
+                let p = it.next().ok_or("`--emit-header` needs a file name")?;
+                opts.emit_header = Some(PathBuf::from(p));
+            }
+            s if s.starts_with("--emit-header=") => {
+                opts.emit_header = Some(PathBuf::from(&s["--emit-header=".len()..]))
+            }
             "--" => prog_args.extend(it.by_ref().cloned()),
             s if s.starts_with("--dump=") => {
                 for st in s["--dump=".len()..].split(',') {
@@ -172,10 +194,10 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                 "`--interp` is an option of `run` and `test`, not of `{cmd}`"
             ));
         }
-        if output.is_some() || emit_llvm {
-            return Err(
-                "`--interp` builds nothing: it cannot be used with `-o` or `--emit=llvm`".into(),
-            );
+        if output.is_some() || opts.emit != Emit::Exe {
+            return Err("`--interp` builds nothing: it cannot be used with `-o` or \
+                `--emit=llvm|obj|staticlib|cdylib`"
+                .into());
         }
         // These choose how native code is linked or made; nothing is.
         if !opts.link_args.is_empty() || runtime_set || opts.unwind {
@@ -185,9 +207,26 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
                     .into(),
             );
         }
+        if opts.target.is_some() {
+            return Err(interp_target_error());
+        }
     }
     if watch && (interp.is_none() || !matches!(command, Command::Run | Command::Test)) {
         return Err("`--watch` is an option of `run --interp` and `test --interp`".into());
+    }
+    check_library_emit(cmd, command, &opts)?;
+    if opts.emit_header.is_some() && command != Command::Build {
+        return Err(format!(
+            "`--emit-header` writes a C header alongside a build: it is an option of `build`, \
+            not of `{cmd}`"
+        ));
+    }
+    if opts
+        .emit_header
+        .as_ref()
+        .is_some_and(|p| p.as_os_str().is_empty())
+    {
+        return Err("`--emit-header` needs a file name".into());
     }
     let file = file.ok_or("no input file")?;
     let stem = file
@@ -217,12 +256,45 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         file,
         output,
         prog_args,
-        emit_llvm,
         opts,
         filter,
         interp,
         watch,
     })
+}
+
+/// The error of `--interp` with `--target`: the program runs on this
+/// machine, so another target would be ignored.
+fn interp_target_error() -> String {
+    "`--interp` runs the program on this machine: it cannot be used with `--target`".into()
+}
+
+/// The target of `--target=<triple>` (ADR-242): one of the table of
+/// `cirka_codegen_llvm::target`, else an error that lists them.
+fn parse_target(triple: &str) -> Result<&'static cirka_codegen_llvm::Target, String> {
+    cirka_codegen_llvm::target::lookup(triple).map_err(|e| format!("--target: {e}"))
+}
+
+/// The library outputs (`--emit=obj|staticlib|cdylib`, ADR-236) are made
+/// by `build` only, with the release or the debug runtime: they have no
+/// ThreadSanitizer flavour.
+fn check_library_emit(cmd: &str, command: Command, opts: &Options) -> Result<(), String> {
+    if !opts.emit.is_library() {
+        return Ok(());
+    }
+    let emit = opts.emit.name();
+    if command != Command::Build {
+        return Err(format!(
+            "`--emit={emit}` makes a library: it is an option of `build`, not of `{cmd}`"
+        ));
+    }
+    if opts.runtime == RuntimeKind::Tsan {
+        return Err(format!(
+            "`--emit={emit}` cannot be used with `--runtime=tsan`: libraries have \
+            the release and the debug runtime"
+        ));
+    }
+    Ok(())
 }
 
 /// Stack of the compiling thread: the compilers recurse over deeply nested
@@ -297,6 +369,7 @@ pub(crate) fn compile_and_run(
         em.tool_error(tool, &format!("unknown option `{f}`"), &[], &[usage]);
         return ExitCode::from(2);
     }
+    let mut header = None;
     let program = if is_core {
         load_core(&mut sm, &args.file)
     } else {
@@ -307,6 +380,7 @@ pub(crate) fn compile_and_run(
             // before the driver reported them.
             Some(r) => r.map(|out| {
                 em.emit_all(&out.warnings, &sm);
+                header = out.header;
                 out.program
             }),
             None => {
@@ -328,6 +402,19 @@ pub(crate) fn compile_and_run(
             return ExitCode::from(1);
         }
     };
+    if args.opts.emit_header.is_some() && header.is_none() {
+        em.tool_error(
+            tool,
+            &format!(
+                "`--emit-header`: {tool} writes no C header for `{}` (only CirkaLang \
+                programs export functions to C)",
+                args.file.display()
+            ),
+            &[],
+            &[usage],
+        );
+        return ExitCode::from(2);
+    }
     let out = match pipeline::compile_core(program, &stem, &args.opts, is_core) {
         Ok(o) => o,
         Err(ds) => {
@@ -335,6 +422,19 @@ pub(crate) fn compile_and_run(
             return ExitCode::from(1);
         }
     };
+    // The header, once the program compiled (a user error, such as a
+    // directory that does not exist, is reported, never a panic).
+    if let (Some(path), Some(text)) = (&args.opts.emit_header, &header)
+        && let Err(e) = std::fs::write(path, text)
+    {
+        em.tool_error(
+            tool,
+            &format!("cannot write the C header {}: {e}", path.display()),
+            &[],
+            &[],
+        );
+        return ExitCode::from(1);
+    }
     if args.command == Command::Check {
         return ExitCode::SUCCESS;
     }
@@ -346,7 +446,7 @@ pub(crate) fn compile_and_run(
             crate::interp::run_program(tool, &out.mir, mode, &args.prog_args, &stem, em)
         };
     }
-    if args.emit_llvm {
+    if args.opts.emit == Emit::Llvm {
         let p = args
             .output
             .clone()
@@ -362,15 +462,28 @@ pub(crate) fn compile_and_run(
         }
         return ExitCode::SUCCESS;
     }
+    // A Windows executable linked here does not run here (ADR-283).
+    if matches!(args.command, Command::Run | Command::Test)
+        && let Err(e) = args.opts.target().and_then(pipeline::check_runnable)
+    {
+        em.emit(&Diagnostic::error(e), &sm);
+        return ExitCode::from(1);
+    }
     let cfg = Config::from_env();
     let exe = match (&args.output, args.command) {
         (Some(o), _) => o.clone(),
-        (None, Command::Build) => PathBuf::from(&stem),
+        (None, Command::Build) => pipeline::default_output(&args.opts, &stem),
         (None, _) => args.opts.build_dir.join(&stem),
     };
     if let Err(ds) = pipeline::link(&cfg, &out, &args.opts, &exe) {
         em.emit_all(&ds, &sm);
         return ExitCode::from(1);
+    }
+    if let Some(note) = pipeline::host_link_note(&cfg, &out, &args.opts, &exe) {
+        em.emit(
+            &Diagnostic::new(cirka_diagnostics::Severity::Note, note),
+            &sm,
+        );
     }
     if args.command == Command::Build {
         return ExitCode::SUCCESS;
@@ -407,11 +520,19 @@ pub(crate) fn compile_and_run(
 /// ended it (`cirka_exit_signal`, aCHC's `exitWith (ExitFailure (-n))`;
 /// the MIR interpreter's code, 05-runtime.md §7, BUG-0050).
 pub fn program_status(st: std::process::ExitStatus) -> u8 {
-    use std::os::unix::process::ExitStatusExt;
-    match (st.code(), st.signal()) {
-        (Some(c), _) => c as u8,
-        (None, Some(s)) => (128 + s) as u8,
-        (None, None) => 1,
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        match (st.code(), st.signal()) {
+            (Some(c), _) => c as u8,
+            (None, Some(s)) => (128 + s) as u8,
+            (None, None) => 1,
+        }
+    }
+    // Windows has no signals: a process always ends with a code.
+    #[cfg(not(unix))]
+    {
+        st.code().map_or(1, |c| c as u8)
     }
 }
 
@@ -542,6 +663,182 @@ mod tests {
         parse_args(&s.split_whitespace().map(String::from).collect::<Vec<_>>())
     }
 
+    /// `--target <triple>` and `--target=<triple>` choose a target of the
+    /// table (ADR-242); without them `Options::target` is `None`
+    /// (`CIRKA_TARGET`). An unknown triple, or none, is an error that
+    /// lists the supported targets.
+    #[test]
+    fn target_option() {
+        let triple = |a: &Args| a.opts.target.map(|t| t.triple);
+        assert_eq!(triple(&args("build Main.cirka").unwrap()), None);
+        for t in &cirka_codegen_llvm::target::TARGETS {
+            let a = args(&format!(
+                "build --emit=llvm --target={} Main.cirka",
+                t.triple
+            ))
+            .unwrap();
+            assert_eq!(triple(&a), Some(t.triple));
+            assert_eq!(a.file, PathBuf::from("Main.cirka"));
+            let a = args(&format!("build --target {} Main.cirka", t.triple)).unwrap();
+            assert_eq!(triple(&a), Some(t.triple));
+            assert!(a.opts.frontend_flags.is_empty());
+        }
+        // The last one wins, as with the other options.
+        let a = args("build --target=x86_64-apple-darwin --target aarch64-apple-darwin M.cirka");
+        assert_eq!(triple(&a.unwrap()), Some("aarch64-apple-darwin"));
+        let e = args("build --target=riscv64gc-unknown-linux-gnu Main.cirka").unwrap_err();
+        assert!(
+            e.starts_with("--target: unknown target `riscv64gc-unknown-linux-gnu`"),
+            "{e}"
+        );
+        for t in &cirka_codegen_llvm::target::TARGETS {
+            assert!(e.contains(t.triple), "{e}");
+        }
+        assert!(
+            args("build --target=")
+                .unwrap_err()
+                .contains("unknown target ``")
+        );
+        assert_eq!(
+            args("build Main.cirka --target").unwrap_err(),
+            "`--target` needs a target triple"
+        );
+        // `--interp` runs on this machine.
+        for cmd in ["run", "test"] {
+            let e = args(&format!(
+                "{cmd} --interp --target=aarch64-apple-darwin M.cirka"
+            ));
+            assert_eq!(e.unwrap_err(), interp_target_error());
+        }
+    }
+
+    /// A build for a target other than x86_64-unknown-linux-gnu cannot
+    /// link yet (the runtime runs on Linux only): the error says so and
+    /// points to `--emit=llvm`.
+    #[test]
+    fn other_targets_do_not_link_yet() {
+        use cirka_codegen_llvm::target::{TARGETS, host_target};
+        // Only the machine's own target links (ADR-262).
+        let host = host_target().map(|h| h.triple);
+        let none = Config::default();
+        let sdk = Config {
+            windows_sdk_dir: Some(PathBuf::from("/xwin")),
+            ..Config::default()
+        };
+        for t in &TARGETS {
+            let r = pipeline::check_linkable(&none, t);
+            assert_eq!(pipeline::linkable(&none, t), r.is_ok(), "{t}");
+            // Windows links from any machine with the SDK (ADR-283); the
+            // variable changes nothing for the other targets.
+            let windows = t.triple == "x86_64-pc-windows-msvc";
+            assert_eq!(
+                pipeline::linkable(&sdk, t),
+                windows || Some(t.triple) == host,
+                "{t}"
+            );
+            assert_eq!(
+                pipeline::check_runnable(t).is_ok(),
+                Some(t.triple) == host,
+                "{t}"
+            );
+            if Some(t.triple) == host {
+                assert_eq!(r, Ok(()));
+                continue;
+            }
+            let e = r.clone().unwrap_err();
+            assert!(e.contains(&format!("`{}`", t.triple)), "{e}");
+            assert!(e.contains("only for the target of this machine"), "{e}");
+            assert!(e.contains("`--emit=llvm` and `--emit=obj`"), "{e}");
+            assert_eq!(e.contains("CIRKA_WINDOWS_SDK_DIR"), windows, "{e}");
+            if !windows {
+                assert_eq!(pipeline::check_linkable(&sdk, t), r);
+            }
+            let e = pipeline::check_runnable(t).unwrap_err();
+            assert!(
+                e.contains(&format!("`{}` do not run on this machine", t.triple)),
+                "{e}"
+            );
+        }
+        let cfg = |t: &str| Config {
+            target: t.to_string(),
+            ..Config::default()
+        };
+        assert_eq!(
+            pipeline::configured_target(&cfg("x86_64-pc-windows-msvc")).map(|t| t.triple),
+            Ok("x86_64-pc-windows-msvc")
+        );
+        let e = pipeline::configured_target(&cfg("i686-pc-windows-msvc")).unwrap_err();
+        assert!(e.starts_with("CIRKA_TARGET: unknown target"), "{e}");
+    }
+
+    /// The emit kinds by target (ADR-236, ADR-242): the IR and an object
+    /// for every target; an executable where it links; the libraries for
+    /// the default target only, with their own message. Only the default
+    /// target's objects are compiled in library mode, and the object of
+    /// another target takes its suffix.
+    #[test]
+    fn emit_kinds_by_target() {
+        use cirka_codegen_llvm::target::{TARGETS, default_target};
+        for t in &TARGETS {
+            for e in Emit::ALL {
+                let cfg = Config::default();
+                let r = pipeline::check_emit(&cfg, t, e);
+                match e {
+                    Emit::Llvm | Emit::Obj => assert_eq!(r, Ok(()), "{t} {e:?}"),
+                    Emit::Exe => assert_eq!(r, pipeline::check_linkable(&cfg, t), "{t} {e:?}"),
+                    Emit::Staticlib | Emit::Cdylib if t.is_default() => {
+                        assert_eq!(r, Ok(()), "{t} {e:?}")
+                    }
+                    Emit::Staticlib | Emit::Cdylib => {
+                        let m = r.unwrap_err();
+                        assert!(m.starts_with(&format!("`--emit={}`", e.name())), "{m}");
+                        assert!(
+                            m.contains("for x86_64-unknown-linux-gnu only, not for target"),
+                            "{m}"
+                        );
+                        assert!(m.contains(&format!("`{t}`")), "{m}");
+                        assert!(m.contains("`--emit=obj`"), "{m}");
+                    }
+                }
+                assert_eq!(
+                    pipeline::library_mode(e, t),
+                    e.is_library() && t.is_default(),
+                    "{t} {e:?}"
+                );
+            }
+        }
+        let a = args("build --emit=obj --target=x86_64-pc-windows-msvc Main.cirka").unwrap();
+        assert_eq!(
+            pipeline::default_output(&a.opts, "Main"),
+            PathBuf::from("Main.obj")
+        );
+        let a = args("build --emit=obj --target=aarch64-apple-darwin Main.cirka").unwrap();
+        assert_eq!(
+            pipeline::default_output(&a.opts, "Main"),
+            PathBuf::from("Main.o")
+        );
+        // A Windows executable is `<stem>.exe` without `-o` (ADR-283).
+        let a = args("build --target=x86_64-pc-windows-msvc Main.cirka").unwrap();
+        assert_eq!(
+            pipeline::default_output(&a.opts, "Main"),
+            PathBuf::from("Main.exe")
+        );
+        let a = args("build --target=aarch64-apple-darwin Main.cirka").unwrap();
+        assert_eq!(
+            pipeline::default_output(&a.opts, "Main"),
+            PathBuf::from("Main")
+        );
+        for e in Emit::ALL {
+            let mut o = Options::new("x");
+            o.emit = e;
+            o.target = Some(default_target());
+            assert_eq!(
+                pipeline::default_output(&o, "Main"),
+                e.default_output("Main")
+            );
+        }
+    }
+
     #[test]
     fn test_command_defaults_to_the_debug_runtime() {
         let a = args("test --filter=abc Main.cirka").unwrap();
@@ -588,6 +885,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn run_passes_signals_on_as_a_shell_shows_them() {
         // Raw wait statuses: an exit code in bits 8..16, a signal in the low
@@ -600,6 +898,34 @@ mod tests {
         assert_eq!(program_status(ExitStatus::from_raw(1)), 129);
         assert_eq!(program_status(ExitStatus::from_raw(15)), 143);
         assert_eq!(program_status(ExitStatus::from_raw(6 | 0x80)), 134);
+    }
+
+    /// `--emit-header <path.h>` (or `=path.h`) is an option of `build`,
+    /// with every `--emit` (FEAT-0313).
+    #[test]
+    fn emit_header_is_an_option_of_build() {
+        let a = args("build --emit-header out/api.h --emit=staticlib Main.cirka").unwrap();
+        assert_eq!(a.opts.emit_header, Some(PathBuf::from("out/api.h")));
+        assert_eq!(a.file, PathBuf::from("Main.cirka"));
+        assert!(a.opts.frontend_flags.is_empty());
+        let a = args("build --emit-header=api.h Main.cirka").unwrap();
+        assert_eq!(a.opts.emit_header, Some(PathBuf::from("api.h")));
+        for emit in ["exe", "llvm", "obj", "cdylib"] {
+            let a = args(&format!(
+                "build --emit={emit} --emit-header api.h Main.cirka"
+            ))
+            .unwrap();
+            assert!(a.opts.emit_header.is_some(), "{emit}");
+        }
+        assert_eq!(args("build Main.cirka").unwrap().opts.emit_header, None);
+        for cmd in ["run", "check", "test"] {
+            let e = args(&format!("{cmd} --emit-header api.h Main.cirka")).unwrap_err();
+            assert!(e.contains("option of `build`"), "{cmd}: {e}");
+        }
+        let e = args("build Main.cirka --emit-header").unwrap_err();
+        assert!(e.contains("needs a file name"), "{e}");
+        let e = args("build --emit-header= Main.cirka").unwrap_err();
+        assert!(e.contains("needs a file name"), "{e}");
     }
 
     #[test]
@@ -695,12 +1021,22 @@ mod tests {
             let e = args(&format!("{cmd} --interp Main.cirka")).unwrap_err();
             assert!(e.contains("option of `run` and `test`"), "{cmd}: {e}");
         }
-        for flags in ["-o out", "--emit=llvm"] {
+        for flags in [
+            "-o out",
+            "--emit=llvm",
+            "--emit=obj",
+            "--emit=staticlib",
+            "--emit=cdylib",
+        ] {
             for cmd in ["run", "test"] {
                 let e = args(&format!("{cmd} --interp {flags} Main.cirka")).unwrap_err();
-                assert!(e.contains("`-o` or `--emit=llvm`"), "{cmd} {flags}: {e}");
+                assert!(
+                    e.contains("`-o` or `--emit=llvm|obj|staticlib|cdylib`"),
+                    "{cmd} {flags}: {e}"
+                );
             }
         }
+        assert!(args("run --interp --emit=exe Main.cirka").is_ok());
         // Linking and the runtime are for native code.
         for flags in [
             "-lz",
@@ -742,6 +1078,57 @@ mod tests {
         let a = args("run --interp Main.cirka -- --watch").unwrap();
         assert!(!a.watch);
         assert_eq!(a.prog_args, ["--watch"]);
+    }
+
+    /// `--emit=`: the executable by default, the LLVM IR, and the library
+    /// outputs of `build` (ADR-236), which `run`, `test` and `check` reject,
+    /// as `--runtime=tsan` with them.
+    #[test]
+    fn emit_kinds_and_where_they_are_accepted() {
+        assert_eq!(args("build Main.cirka").unwrap().opts.emit, Emit::Exe);
+        for (flag, emit) in [
+            ("exe", Emit::Exe),
+            ("llvm", Emit::Llvm),
+            ("obj", Emit::Obj),
+            ("staticlib", Emit::Staticlib),
+            ("cdylib", Emit::Cdylib),
+        ] {
+            let a = args(&format!("build --emit={flag} Main.cirka")).unwrap();
+            assert_eq!(a.opts.emit, emit, "{flag}");
+            assert!(a.opts.frontend_flags.is_empty(), "{flag}");
+        }
+        // The last one counts.
+        let a = args("build --emit=cdylib --emit=exe Main.cirka").unwrap();
+        assert_eq!(a.opts.emit, Emit::Exe);
+        // Others are the frontend's (it rejects them).
+        let a = args("build --emit=dylib Main.cirka").unwrap();
+        assert_eq!(a.opts.frontend_flags, ["--emit=dylib"]);
+        for lib in ["obj", "staticlib", "cdylib"] {
+            for cmd in ["run", "test", "check"] {
+                let e = args(&format!("{cmd} --emit={lib} Main.cirka")).unwrap_err();
+                assert_eq!(
+                    e,
+                    format!(
+                        "`--emit={lib}` makes a library: it is an option of `build`, not of `{cmd}`"
+                    )
+                );
+            }
+            let e = args(&format!("build --emit={lib} --runtime=tsan Main.cirka")).unwrap_err();
+            assert!(
+                e.contains("cannot be used with `--runtime=tsan`"),
+                "{lib}: {e}"
+            );
+            for rt in ["release", "debug"] {
+                let a = args(&format!(
+                    "build --emit={lib} --runtime={rt} -o x Main.cirka"
+                ));
+                assert!(a.is_ok(), "{lib} {rt}");
+            }
+        }
+        // `--emit=llvm` and `exe` keep their commands.
+        assert!(args("run --emit=llvm Main.cirka").is_ok());
+        assert!(args("test --emit=exe Main.cirka").is_ok());
+        assert!(args("build --emit=llvm --runtime=tsan Main.cirka").is_ok());
     }
 
     #[test]

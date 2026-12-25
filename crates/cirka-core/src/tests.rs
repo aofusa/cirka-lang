@@ -110,6 +110,8 @@ fn dsl_builds_linted_programs() {
         strict_arrays: false,
         libs: vec![],
         uncaught_hook: None,
+        exports: Vec::new(),
+        c_long_uses: Vec::new(),
         binds: vec![
             TopBind {
                 name: "close".into(),

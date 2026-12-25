@@ -1,0 +1,129 @@
+# syntax=docker/dockerfile:1
+# The toolchain for macOS (aarch64-apple-darwin and x86_64-apple-darwin, as
+# one universal2 binary), cross-built on Linux with cargo-zigbuild
+# (FEAT-0053, ADR-252, docs/design/15-gpu-and-remote.md §3.2).
+#
+# Built by scripts/build-cross.sh macos, never run: a macOS binary does not
+# run in a Linux container. The last stage `artifact` holds only the files,
+# which the script copies out with `docker create` and `docker cp`
+# (`--output type=local` fails on snap Docker with `lchownat: operation not
+# permitted`).
+#
+# Stages, as in the Dockerfiles of veil-proxy:
+#   tool-builder  cargo-zigbuild (zig as the linker, with the macOS SDK the
+#                 image ships), the Rust toolchain of rust-toolchain.toml
+#                 with both Apple targets
+#   cacher        builds a stub crate once, which fills zig's cache with the
+#                 C runtime pieces zig builds per target (compiler-rt, libc
+#                 stubs). The layer depends on this file and
+#                 the Rust channel only
+#   builder       builds cirka and achc as universal2 (cargo-zigbuild builds
+#                 both architectures and joins them with lipo) and, when
+#                 asked, the runtime for each architecture
+#   artifact      FROM scratch: /cirka /achc
+#                 [/rt/<triple>/libcirka_rt.a /rt/<triple>/debug/libcirka_rt.a]
+#
+# The workspace has no external crates (only std), so there are no
+# dependencies to build before the sources.
+#
+# Licenses: the base image ships a macOS SDK (MacOSX11.3.sdk, under Apple's
+# terms) which the linker reads for the system libraries' stubs. The SDK
+# stays in the build cache; it is not in the artifact. The owner's
+# veil-proxy uses the same image.
+
+# ==========================================
+# 1. Tool stage
+# ==========================================
+# The same pin as veil-proxy's docker/Dockerfile.macos.
+FROM messense/cargo-zigbuild:latest@sha256:eb5578cfc06e070a09deb7b5852474bd128a4e561f9f123261b5ed2405e478b1 AS tool-builder
+
+WORKDIR /app
+
+# The toolchain of the repository. The channel is the one of
+# rust-toolchain.toml, which scripts/build-cross.sh reads and passes, so that
+# there is one place to change it. rustup does not install a pinned toolchain
+# by itself (rustup 1.28 and later). RUSTUP_TOOLCHAIN is set to it: an
+# environment variable of the base image would otherwise override the file
+# and build with another compiler. The build fails unless `rustc` is the
+# pinned version.
+ARG RUST_CHANNEL=
+RUN test -n "${RUST_CHANNEL}" \
+    || { echo "pass --build-arg RUST_CHANNEL=<channel of rust-toolchain.toml> (scripts/build-cross.sh does)" >&2; exit 1; } \
+    && rustup toolchain install "${RUST_CHANNEL}" --profile minimal \
+        --target aarch64-apple-darwin --target x86_64-apple-darwin
+ENV RUSTUP_TOOLCHAIN=${RUST_CHANNEL}
+RUN case "$(rustc --version)" in "rustc ${RUST_CHANNEL} "*) ;; \
+        *) echo "rustc is not ${RUST_CHANNEL}: $(rustc --version)" >&2; exit 1 ;; esac
+
+ENV ZIG_GLOBAL_CACHE_DIR=/zig-cache \
+    CARGO_INCREMENTAL=0
+
+# ==========================================
+# 2. Zig's cache
+# ==========================================
+FROM tool-builder AS cacher
+
+WORKDIR /stub
+RUN cargo init --name stub --vcs none . \
+    && cargo zigbuild --release --target universal2-apple-darwin \
+    && mkdir -p /zig-cache
+
+# ==========================================
+# 3. The toolchain
+# ==========================================
+FROM tool-builder AS builder
+
+# The runtime library `libcirka_rt.a` (the staticlib of crates/cirka-runtime,
+# ported to macOS in FEAT-0053 round 2), built when asked:
+# `--build-arg BUILD_RUNTIME=1` (scripts/build-cross.sh macos --runtime).
+# One archive per architecture and flavour, release and debug
+# (`--features debug-rt`), with the flags of scripts/build-runtime.sh
+# --target for another target: `plain`, none of its own (the same as the
+# driver's PLAIN_RUSTFLAGS off Linux). Each flavour has its own target
+# directory, as in the script. The driver of a Mac finds them at
+# $CIRKA_RUNTIME_DIR/libcirka_rt.a and .../debug/libcirka_rt.a, with
+# CIRKA_RUNTIME_DIR=rt/<triple> (07-backend.md §4.2, ADR-286).
+ARG BUILD_RUNTIME=0
+
+COPY --from=cacher /zig-cache /zig-cache
+COPY . /app
+
+# Only the compilers, one package per run: the workspace also holds the
+# runtime (a staticlib) and the test crate, which this stage does not need.
+# One universal2 run of both packages paired the slices of the two
+# binaries by the order they were built, and the arm64 slices of cirka and
+# achc came out swapped (BUG-0203). A run with one binary has nothing to
+# pair wrongly; check-cross-artifacts.py checks the program of each slice.
+RUN mkdir -p /out \
+    && for p in cirka achc; do \
+         cargo zigbuild --release --locked --target universal2-apple-darwin -p "$p" \
+         && cp "target/universal2-apple-darwin/release/$p" /out/ \
+         || exit 1; \
+       done
+
+# `cargo zigbuild` for a staticlib only compiles: zig is the C compiler and
+# nothing is linked. RUSTFLAGS is set to the empty string on purpose, as
+# build-runtime.sh does, so that no flag of the base image applies.
+RUN if [ "${BUILD_RUNTIME}" = 1 ]; then \
+        set -eux; \
+        export RUSTFLAGS=""; \
+        for t in aarch64-apple-darwin x86_64-apple-darwin; do \
+            cargo zigbuild --release --locked --target "$t" -p cirka-runtime \
+                --target-dir "target/rt-$t"; \
+            cargo zigbuild --release --locked --target "$t" -p cirka-runtime --features debug-rt \
+                --target-dir "target/rt-debug-$t"; \
+            mkdir -p "/out/rt/$t/debug"; \
+            cp "target/rt-$t/$t/release/libcirka_rt.a" "/out/rt/$t/libcirka_rt.a"; \
+            cp "target/rt-debug-$t/$t/release/libcirka_rt.a" "/out/rt/$t/debug/libcirka_rt.a"; \
+            ls -l "/out/rt/$t" "/out/rt/$t/debug"; \
+        done; \
+    fi
+
+# ==========================================
+# 4. The files
+# ==========================================
+# `docker create` needs an ENTRYPOINT on a scratch image (the container is
+# never started).
+FROM scratch AS artifact
+COPY --from=builder /out/ /
+ENTRYPOINT ["/cirka"]

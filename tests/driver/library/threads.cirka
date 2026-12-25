@@ -1,0 +1,18 @@
+-- syntax: v2
+-- The export that the host threads of a library call (FEAT-1040,
+-- tests/driver.rs, `library_host_threads_run_exports`): built as a
+-- `cdylib` and a `staticlib`, `work n` allocates and frees a list of `n`
+-- elements on the caller's thread and returns the thread's number, which
+-- lives in the thread's block of the runtime.
+module Main;
+
+import Std.Thread;
+
+export "C" fn work(n : Int) -> IO Int {
+  do {
+    id <- threadId;
+    if (sum (range 1 n) * 2 == n * (n + 1)) { pure id } else { pure 0 };
+  }
+}
+
+fn main() -> IO () { printInt 0 }

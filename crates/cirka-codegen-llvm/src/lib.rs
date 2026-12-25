@@ -8,12 +8,16 @@
 //!   eval/apply helpers `cirka_apply_1..8` are emitted into every module.
 
 mod ffi;
+pub mod target;
+#[cfg(test)]
+mod target_tests;
 
-use cirka_mir::ExternKind;
 use cirka_mir::ir::*;
 use cirka_mir::unwind::Held;
+use cirka_mir::{CModelInt, ExternKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
+pub use target::Target;
 
 /// Code generation options.
 #[derive(Clone, Copy, Debug, Default)]
@@ -26,6 +30,13 @@ pub struct Options {
     /// Generate the unwinding mode's code also without a `catch apply`
     /// (`--unwind`: measuring its cost and testing it, 07-backend.md §2).
     pub unwind: bool,
+    /// Library mode (`--emit=obj|staticlib|cdylib`, ADR-236, ADR-237): no
+    /// `cirka_main` (a `main` function is an ordinary internal function),
+    /// the module's set-up in `cirka_module_init`, the entries the runtime
+    /// calls hidden, and the thread-local data read with a model that a
+    /// shared object allows, the runtime's block also through
+    /// `cirka_tls_addr`.
+    pub library: bool,
 }
 
 /// Mangles a MIR function name into an LLVM global name.
@@ -71,6 +82,51 @@ fn ret_llty(f: &Function) -> String {
 const ARG_GPRS: usize = 6;
 const ARG_XMMS: usize = 8;
 
+/// The argument registers of the `tailcc` convention of a target, as the
+/// overflow area counts them (BUG-0065, ADR-243): in the unwinding mode,
+/// and on Microsoft x64 always ([`Gen::overflow`]). LLVM's `tailcc` takes
+/// the registers of the target's C convention.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ArgRegs {
+    /// Integer (and pointer) registers.
+    gprs: usize,
+    /// Floating-point registers (unused when `shared`).
+    fprs: usize,
+    /// Whether integers and floats share the argument slots, by position
+    /// (Microsoft x64: RCX, RDX, R8, R9 or XMM0–3).
+    shared: bool,
+}
+
+impl ArgRegs {
+    /// x86-64 System V: RDI, RSI, RDX, RCX, R8, R9 and XMM0–7.
+    const SYSV: ArgRegs = ArgRegs {
+        gprs: ARG_GPRS,
+        fprs: ARG_XMMS,
+        shared: false,
+    };
+
+    /// The registers of the target `t`. AAPCS64 has X0–7 and V0–7 (the
+    /// address of a result in memory goes in X8, so counting it as an
+    /// argument, as [`arg_places_in`] does, is only conservative);
+    /// Microsoft x64 has four slots, the first taken by the address of a
+    /// result in memory.
+    fn of(t: &Target) -> ArgRegs {
+        match t.c_abi {
+            target::CAbi::SysV64 => ArgRegs::SYSV,
+            target::CAbi::DarwinAarch64 => ArgRegs {
+                gprs: 8,
+                fprs: 8,
+                shared: false,
+            },
+            target::CAbi::Win64 => ArgRegs {
+                gprs: 4,
+                fprs: 0,
+                shared: true,
+            },
+        }
+    }
+}
+
 /// Whether LLVM returns a value of the LLVM type `ret` in memory, at an
 /// address it passes as a hidden first argument (in RDI): a struct of more
 /// results than its return registers hold. Counted conservatively (two
@@ -92,13 +148,17 @@ fn returns_in_memory(ret: &str) -> bool {
 /// tail call to a function with more or fewer of them moves the return
 /// address (`tailcc` callees pop their arguments), and the unwinder,
 /// which finds the caller's frame from it, reads a wrong one.
-fn arg_places(tys: &[&str], ret: &str) -> Vec<Option<usize>> {
-    let mut gprs = ARG_GPRS - returns_in_memory(ret) as usize;
-    let mut xmms = ARG_XMMS;
+fn arg_places_in(regs: ArgRegs, tys: &[&str], ret: &str) -> Vec<Option<usize>> {
+    let mut gprs = regs.gprs - returns_in_memory(ret) as usize;
+    let mut fprs = regs.fprs;
     let mut next = 0;
     tys.iter()
         .map(|t| {
-            let free = if *t == "double" { &mut xmms } else { &mut gprs };
+            let free = if *t == "double" && !regs.shared {
+                &mut fprs
+            } else {
+                &mut gprs
+            };
             if *free > 0 {
                 *free -= 1;
                 None
@@ -115,11 +175,17 @@ fn ty_of(a: &str) -> &str {
     a.split_once(' ').map_or(a, |(t, _)| t)
 }
 
+/// [`arg_places_in`] for x86-64 System V (the tests).
+#[cfg(test)]
+fn arg_places(tys: &[&str], ret: &str) -> Vec<Option<usize>> {
+    arg_places_in(ArgRegs::SYSV, tys, ret)
+}
+
 /// Whether a `tailcc` function returning `ret` takes some of the arguments
 /// `args` (`"ty x"`) in the overflow area.
-fn overflows(args: &[String], ret: &str) -> bool {
+fn overflows(regs: ArgRegs, args: &[String], ret: &str) -> bool {
     let tys: Vec<&str> = args.iter().map(|a| ty_of(a)).collect();
-    arg_places(&tys, ret).iter().any(Option::is_some)
+    arg_places_in(regs, &tys, ret).iter().any(Option::is_some)
 }
 
 /// The arguments (`"ty value"`) of a `tailcc` call of a function returning
@@ -127,12 +193,17 @@ fn overflows(args: &[String], ret: &str) -> bool {
 /// the overflow area, with temporaries named after `tmp` (lines, without
 /// the indentation), the list of those passed in registers, and the number
 /// of words of the area used. The stores immediately precede the call.
-pub(crate) fn split_args(args: &[String], ret: &str, tmp: &str) -> (Vec<String>, String, usize) {
+pub(crate) fn split_args(
+    arg_regs: ArgRegs,
+    args: &[String],
+    ret: &str,
+    tmp: &str,
+) -> (Vec<String>, String, usize) {
     let tys: Vec<&str> = args.iter().map(|a| ty_of(a)).collect();
     let mut stores = Vec::new();
     let mut regs = Vec::new();
     let mut words = 0;
-    for (a, place) in args.iter().zip(arg_places(&tys, ret)) {
+    for (a, place) in args.iter().zip(arg_places_in(arg_regs, &tys, ret)) {
         let Some(k) = place else {
             regs.push(a.as_str());
             continue;
@@ -158,12 +229,12 @@ pub(crate) fn split_args(args: &[String], ret: &str, tmp: &str) -> (Vec<String>,
 /// the loads of the others from the overflow area (lines, without the
 /// indentation: the first instructions of the function, before a call can
 /// reuse the area), and the number of words of the area used.
-fn split_params(params: &[String], ret: &str) -> (String, Vec<String>, usize) {
+fn split_params(arg_regs: ArgRegs, params: &[String], ret: &str) -> (String, Vec<String>, usize) {
     let tys: Vec<&str> = params.iter().map(|p| ty_of(p)).collect();
     let mut loads = Vec::new();
     let mut regs = Vec::new();
     let mut words = 0;
-    for (p, place) in params.iter().zip(arg_places(&tys, ret)) {
+    for (p, place) in params.iter().zip(arg_places_in(arg_regs, &tys, ret)) {
         let Some(k) = place else {
             regs.push(p.as_str());
             continue;
@@ -304,9 +375,68 @@ const UNWIND_DECLS: &[&str] = &[
 /// §6.1).
 const ABORT_DECLS: &[&str] = &["void @cirka_raise_abort(ptr) cold noreturn nounwind"];
 
+/// The runtime's entries that the C entries of exports call (ADR-248).
+const EXPORT_DECLS: &[&str] = &[
+    "ptr @cirka_export_enter(ptr) nounwind",
+    "void @cirka_export_leave(ptr) nounwind",
+    "void @cirka_export_uncaught(ptr, ptr) cold noreturn nounwind",
+];
+
+/// The symbols that a generated module defines itself, besides the C
+/// entries of its exports and its internal ones (`cirka_main`, the
+/// library's set-up, the thread block, the uncaught-exception hook's).
+const MODULE_DEFS: &[&str] = &[
+    "cirka_main",
+    "cirka_call_1",
+    "cirka_module_init",
+    "cirka_tls_addr",
+    "cirka_tls_block",
+    "cirka_exception_hook",
+    "cirka_uncaught_nested",
+];
+
+/// The C symbols that a generated module declares or defines: the
+/// runtime's functions it calls, those of the C library it calls inline
+/// (`memcmp`, `memchr`), the unwinder's and its own (LLVM's intrinsics
+/// are not C symbols). The front ends refuse to export a function by one
+/// of them (spec-v0.1.1.md §1.1, E1274): the module would define it twice.
+/// The resolver keeps a copy (`cirkalang_resolve::GENERATED_SYMBOLS`), so
+/// that the front end does not depend on this crate; a test in
+/// tests/workspace.rs keeps the two in step.
+pub fn module_symbols() -> Vec<&'static str> {
+    fn named(decl: &'static str) -> Option<&'static str> {
+        let rest = &decl[decl.find('@')? + 1..];
+        Some(&rest[..rest.find('(')?])
+    }
+    RUNTIME_DECLS
+        .iter()
+        .map(|(n, _)| *n)
+        .chain(
+            UNWIND_DECLS
+                .iter()
+                .chain(ABORT_DECLS)
+                .chain(EXPORT_DECLS)
+                .filter_map(|d| named(d)),
+        )
+        .chain(MODULE_DEFS.iter().copied())
+        .filter(|n| !n.starts_with("llvm."))
+        .collect()
+}
+
 struct Gen<'m> {
     m: &'m Module,
     opts: Options,
+    /// The target (`--target`, ADR-242).
+    target: &'static Target,
+    /// The argument registers of its `tailcc` convention.
+    regs: ArgRegs,
+    /// Whether the arguments of `tailcc` calls past the registers go to
+    /// the thread's overflow area (`@cirka.xargs`) instead of the stack:
+    /// in the unwinding mode (BUG-0065), and always on Microsoft x64,
+    /// where LLVM cannot make a guaranteed tail call that moves the
+    /// return address (a callee with more stack arguments than its
+    /// caller; ADR-243). No `tailcc` function then takes stack arguments.
+    overflow: bool,
     out: String,
     globals: String,
     strings: HashMap<Vec<u8>, String>,
@@ -341,11 +471,190 @@ const TBAA_FIELD: &str = ", !tbaa !6";
 /// Elements of arrays and byte arrays (after the length word).
 const TBAA_ELEM: &str = ", !tbaa !8";
 
-/// Generates the LLVM IR text of a whole program.
+/// Generates the LLVM IR text of a whole program for the default target
+/// (x86_64-unknown-linux-gnu).
 pub fn emit(m: &Module, opts: Options) -> String {
+    generate(m, opts, target::default_target())
+}
+
+/// A feature of a program that the code generator cannot generate for a
+/// target yet (FEAT-0053, FEAT-0054): the program is rejected rather than
+/// compiled to wrong code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unsupported {
+    /// The triple of the target.
+    pub target: &'static str,
+    /// What is not supported, and where.
+    pub feature: String,
+}
+
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "target `{}`: {} is not supported yet (a limit of the code generator \
+             for this target, not an error in the program)",
+            self.target, self.feature
+        )
+    }
+}
+
+/// The features of `m` that the code generator cannot generate for the
+/// target `t` yet (07-backend.md §6): none for x86_64-unknown-linux-gnu.
+/// - C structs and unions passed or returned by value, except on x86-64
+///   System V: the FFI lowers them as System V classifies them, which
+///   Microsoft x64 and AAPCS64 do not. The same for the C functions of
+///   exports (08-ffi.md §10.2), whose entries lower them alike.
+/// - C callbacks on AArch64: the runtime's callback stubs pass the
+///   environment in R10 (x86-64), and the `nest` register of AArch64 is
+///   X18, which Apple's platform reserves. An export has no stub and no
+///   environment: it is not concerned.
+/// - Caught exceptions (the unwinding mode) on Windows: the runtime
+///   unwinds with the Itanium ABI (`_Unwind_RaiseException`), not SEH.
+///   The entry of an export catches only in that mode, so an export
+///   whose handler may raise is covered by the same rule (outside it, a
+///   raise ends the process in `cirka_raise_abort`, as in a callback).
+/// - C `long` where it is 32 bits (LLP64, Windows): the frontends lower
+///   `CLong` and `CULong` as 64-bit integers (and aCHC's `CWchar` as a
+///   signed 32-bit one, where Windows's `wchar_t` is 16 bits and
+///   unsigned), so every declaration that they record in
+///   `Module::c_long_uses` is refused there (BUG-0200).
+pub fn check_target(m: &Module, opts: Options, t: &'static Target) -> Vec<Unsupported> {
+    let mut out = Vec::new();
+    let mut unsupported = |feature: String| {
+        out.push(Unsupported {
+            target: t.triple,
+            feature,
+        })
+    };
+    for e in &m.externs {
+        let Some(sig) = &e.c_sig else { continue };
+        // An address (`addr`) makes no call: its signature is not lowered
+        // into a call or a definition.
+        let agg = sig.ret.is_agg() || sig.params.iter().any(|p| p.is_agg());
+        if agg && t.c_abi != target::CAbi::SysV64 && e.kind != ExternKind::Addr {
+            unsupported(format!(
+                "extern `{}`: a C struct or union passed or returned by value \
+                 (the {} C convention)",
+                e.name,
+                t.c_abi.name()
+            ));
+        }
+        if matches!(e.kind, ExternKind::Callback(_)) && t.arch == target::Arch::Aarch64 {
+            unsupported(format!(
+                "extern `{}`: a C callback (AArch64 callback stubs)",
+                e.name
+            ));
+        }
+    }
+    // The C function of an export lowers its signature as a callback's
+    // trampoline does (`ffi::trampoline`).
+    for x in &m.exports {
+        let sig = &x.c_sig;
+        let agg = sig.ret.is_agg() || sig.params.iter().any(|p| p.is_agg());
+        if agg && t.c_abi != target::CAbi::SysV64 {
+            unsupported(format!(
+                "export `{}`: a C struct or union passed or returned by value \
+                 (the {} C convention)",
+                x.symbol,
+                t.c_abi.name()
+            ));
+        }
+    }
+    if t.data_model == target::DataModel::Llp64 {
+        for u in &m.c_long_uses {
+            let (ours, c) = match u.c {
+                CModelInt::Long => (64, "C `long` or `unsigned long` (32 bits on this target)"),
+                CModelInt::WChar => (32, "C `wchar_t` (16 bits and unsigned on this target)"),
+            };
+            unsupported(format!("{}: `{}` ({ours} bits) for {c}", u.what, u.ty));
+        }
+    }
+    if t.os != target::Os::Linux && opts.library {
+        unsupported(
+            "a library (`--emit=obj|staticlib|cdylib` in library mode; \
+             libraries are made for x86_64-unknown-linux-gnu only)"
+                .to_string(),
+        );
+    }
+    if t.os == target::Os::Windows && (m.catches() || opts.unwind) {
+        unsupported(
+            "catching exceptions (the unwinding mode of `catch` or `--unwind`, \
+             which needs Windows unwinding)"
+                .to_string(),
+        );
+    }
+    out
+}
+
+/// Generates the LLVM IR text of a whole program for the target `t`, or
+/// the features of the program it does not support yet
+/// ([`check_target`]). For x86_64-unknown-linux-gnu the text is that of
+/// [`emit`].
+pub fn emit_for(m: &Module, opts: Options, t: &'static Target) -> Result<String, Vec<Unsupported>> {
+    let errs = check_target(m, opts, t);
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+    Ok(generate(m, opts, t))
+}
+
+/// The lines that name the target at the top of the module. Those of
+/// x86_64-unknown-linux-gnu are the triple alone, as before targets
+/// (clang supplies the data layout); the others also give the data
+/// layout, which clang checks against its own.
+fn target_lines(t: &Target) -> String {
+    if t.is_default() {
+        format!("target triple = \"{}\"\n\n", t.llvm_triple)
+    } else {
+        format!(
+            "target datalayout = \"{}\"\ntarget triple = \"{}\"\n\n",
+            t.data_layout, t.llvm_triple
+        )
+    }
+}
+
+/// The attributes a target needs on every function, each with a leading
+/// space: unwind tables (`uwtable`), and a frame record in X29
+/// (`"frame-pointer"="non-leaf"`) on Apple's AArch64, whose ABI requires
+/// it. Empty on the other targets, whose text is unchanged.
+///
+/// No `uwtable` on Microsoft x64 for now (BUG-0159, ADR-243): with it,
+/// clang-23 fails on some thunk stubs (`f$thk`, a C call of a `tailcc`
+/// function that it turns into a tail jump) with "Missing
+/// .seh_endepilogue". Without it, the `nounwind` functions get no SEH
+/// unwind data: a debugger or a crash dump cannot walk through their
+/// frames, and an SEH exception (an access violation, the stack's guard
+/// page) cannot be dispatched through them to a handler, so the process
+/// ends without one. The Windows runtime (FEAT-0054) restores it.
+fn target_fn_attrs(t: &Target) -> (&'static str, &'static str) {
+    let uw = "";
+    let fp = if t.c_abi == target::CAbi::DarwinAarch64 {
+        " \"frame-pointer\"=\"non-leaf\""
+    } else {
+        ""
+    };
+    (uw, fp)
+}
+
+/// The reference to the attribute group `#8` of [`target_fn_attrs`], for
+/// the functions without another group, with a leading space; empty when
+/// the target needs none.
+fn target_group(t: &Target) -> &'static str {
+    match target_fn_attrs(t) {
+        ("", "") => "",
+        _ => " #8",
+    }
+}
+
+/// [`emit`] for the target `target`, whose features the caller checked.
+fn generate(m: &Module, opts: Options, target: &'static Target) -> String {
     let mut g = Gen {
         m,
         opts,
+        target,
+        regs: ArgRegs::of(target),
+        overflow: m.catches() || opts.unwind || target.c_abi == target::CAbi::Win64,
         out: String::new(),
         globals: String::new(),
         strings: HashMap::new(),
@@ -381,7 +690,9 @@ pub fn emit(m: &Module, opts: Options) -> String {
                 continue;
             }
             let decl = match (&e.kind, &e.c_sig) {
-                (ExternKind::Call, Some(c)) if !addr => ffi::declaration(m.ctypes(), sym, c),
+                (ExternKind::Call, Some(c)) if !addr => {
+                    ffi::declaration(m.ctypes(), target.c_abi, sym, c)
+                }
                 (ExternKind::Call, None) if !addr => {
                     let params: Vec<&str> = e.params.iter().map(|p| llty(p.0)).collect();
                     format!(
@@ -390,7 +701,9 @@ pub fn emit(m: &Module, opts: Options) -> String {
                         params.join(", ")
                     )
                 }
-                (ExternKind::Addr, Some(c)) if addr => ffi::declaration(m.ctypes(), sym, c),
+                (ExternKind::Addr, Some(c)) if addr => {
+                    ffi::declaration(m.ctypes(), target.c_abi, sym, c)
+                }
                 (ExternKind::Addr, None) if addr => format!("@{sym} = external global i8"),
                 _ => continue,
             };
@@ -405,17 +718,37 @@ pub fn emit(m: &Module, opts: Options) -> String {
             let hf = g.funcs[h.as_str()];
             let (t, words) = ffi::trampoline(
                 m.ctypes(),
-                &e.name,
+                target,
+                ffi::Entry::Callback {
+                    name: &e.name,
+                    dup_env: hf.params[0].own == Own::Owned,
+                },
                 sig,
                 &mangle(h),
                 llty(hf.ret),
-                hf.params[0].own == Own::Owned,
                 g.raising.contains(h.as_str()),
-                g.unwinding,
+                g.overflow,
             );
             g.xargs = g.xargs.max(words);
             g.out.push_str(&t);
         }
+    }
+    // The C entries of the exports (08-ffi.md §10, ADR-248).
+    for x in &m.exports {
+        let hf = g.funcs[x.handler.as_str()];
+        let (t, words) = ffi::trampoline(
+            m.ctypes(),
+            target,
+            ffi::Entry::Export { symbol: &x.symbol },
+            &x.c_sig,
+            &mangle(&x.handler),
+            llty(hf.ret),
+            g.raising.contains(x.handler.as_str()),
+            g.overflow,
+        );
+        g.xargs = g.xargs.max(words);
+        g.out.push_str(&t);
+        g.globals.push_str(&ffi::export_name(&x.symbol));
     }
     for gl in &m.globals {
         if !g.static_globals.contains_key(&gl.name) {
@@ -434,10 +767,18 @@ pub fn emit(m: &Module, opts: Options) -> String {
         g.apply_helper(n);
     }
     g.entry_and_cafs();
+    // Outside Linux the module defines the runtime's thread block and
+    // gives the runtime its address (ADR-260): Mach-O and COFF have no
+    // local-exec model for the runtime's own definition.
+    let own_block = module_defines_tls_block(target, opts);
+    if own_block {
+        g.uses_tls = true;
+        g.out.push_str(TLS_ADDR_FN);
+    }
 
     let mut s = String::new();
     s.push_str("; generated by cirka-codegen-llvm\n");
-    s.push_str("target triple = \"x86_64-unknown-linux-gnu\"\n\n");
+    s.push_str(&target_lines(target));
     for (_, d) in RUNTIME_DECLS {
         let _ = writeln!(s, "declare {d}");
     }
@@ -449,6 +790,12 @@ pub fn emit(m: &Module, opts: Options) -> String {
     for d in exc {
         let _ = writeln!(s, "declare {d}");
     }
+    // Only with exports: a program without them keeps its IR (ADR-248).
+    if !m.exports.is_empty() {
+        for d in EXPORT_DECLS {
+            let _ = writeln!(s, "declare {d}");
+        }
+    }
     for d in g.externs.values() {
         let _ = writeln!(s, "{d}");
     }
@@ -456,16 +803,24 @@ pub fn emit(m: &Module, opts: Options) -> String {
     // Declared only when used: an unused hidden declaration becomes an
     // undefined symbol without the TLS type, which GNU ld rejects against
     // the runtime's definition (BUG-0044).
-    if g.uses_tls {
-        s.push_str(
-            "@cirka_tls_block = external hidden thread_local(localexec) global [0 x i8], align 64\n",
+    if own_block {
+        let _ = writeln!(
+            s,
+            "@cirka_tls_block = hidden thread_local global [{TLS_BLOCK_SIZE} x i8] zeroinitializer, align 64"
         );
+    } else if g.uses_tls {
+        s.push_str(if opts.library {
+            LIBRARY_TLS_BLOCK
+        } else {
+            "@cirka_tls_block = external hidden thread_local(localexec) global [0 x i8], align 64\n"
+        });
     }
     // The arguments of `tailcc` calls past the registers (BUG-0065).
     if g.xargs > 0 {
         let _ = writeln!(
             s,
-            "@cirka.xargs = internal thread_local(localexec) global [{} x i64] zeroinitializer, align 8",
+            "@cirka.xargs = internal {} global [{} x i64] zeroinitializer, align 8",
+            tls_attr(opts, target),
             g.xargs
         );
     }
@@ -475,6 +830,49 @@ pub fn emit(m: &Module, opts: Options) -> String {
     s.push_str(&g.out);
     s
 }
+
+/// The runtime's thread block in library mode (ADR-237): local-dynamic,
+/// which a shared object allows (local-exec does not); the runtime's own
+/// definition stays in its `.tbss`.
+const LIBRARY_TLS_BLOCK: &str =
+    "@cirka_tls_block = external hidden thread_local(localdynamic) global [0 x i8], align 64\n";
+
+/// The TLS model of the module's own thread-local data: on Linux
+/// local-exec in an executable, local-dynamic in a library (ADR-237);
+/// elsewhere the target's default (Mach-O thread-local variables, COFF
+/// TLS; ADR-260).
+fn tls_attr(opts: Options, target: &Target) -> &'static str {
+    if target.os != target::Os::Linux {
+        "thread_local"
+    } else if opts.library {
+        "thread_local(localdynamic)"
+    } else {
+        "thread_local(localexec)"
+    }
+}
+
+/// The size of the runtime's thread block (`size_of::<cirka_rt::tls::Tls>()`,
+/// the same on every 64-bit target): the module defines the block outside
+/// Linux (ADR-260). The runtime's unit test `tls::tests::block_size`
+/// checks the same number.
+pub const TLS_BLOCK_SIZE: usize = 624;
+
+/// Whether the module defines the runtime's thread block and
+/// `cirka_tls_addr` (ADR-260): an executable outside Linux. On Linux the
+/// runtime defines it in its `.tbss`, and a library declares it (ADR-237);
+/// libraries outside Linux are refused ([`check_target`]).
+fn module_defines_tls_block(target: &Target, opts: Options) -> bool {
+    target.os != target::Os::Linux && !opts.library
+}
+
+/// The address of the calling thread's block for the runtime, which reads
+/// the block only through it in a library (ADR-237) and outside Linux
+/// (ADR-260).
+const TLS_ADDR_FN: &str = concat!(
+    "define hidden ptr @cirka_tls_addr() nounwind {\nentry:\n",
+    "  %p = call ptr @llvm.threadlocal.address.p0(ptr @cirka_tls_block)\n",
+    "  ret ptr %p\n}\n",
+);
 
 /// Emission state of one function body.
 struct FnCtx<'a> {
@@ -657,15 +1055,15 @@ impl<'m> Gen<'m> {
     }
 
     /// The arguments (`"ty value"`) of a `tailcc` call of a function
-    /// returning `ret`, emitted next: in the unwinding mode, the stores of
-    /// those past the registers into the overflow area (`split_args`,
+    /// returning `ret`, emitted next: with the overflow area
+    /// ([`Gen::overflow`]), the stores of those past the registers into it (`split_args`,
     /// BUG-0065). Returns the arguments of the call.
     fn pass_args(&mut self, c: &mut FnCtx<'_>, args: &[String], ret: &str) -> String {
-        if !self.unwinding || !overflows(args, ret) {
+        if !self.overflow || !overflows(self.regs, args, ret) {
             return args.join(", ");
         }
         let tmp = c.t();
-        let (stores, regs, words) = split_args(args, ret, &tmp);
+        let (stores, regs, words) = split_args(self.regs, args, ret, &tmp);
         for l in &stores {
             c.line(l);
         }
@@ -674,14 +1072,14 @@ impl<'m> Gen<'m> {
     }
 
     /// The parameters (`"ty name"`) of a `tailcc` function returning `ret`:
-    /// the list of the definition's, and in the unwinding mode the loads of
-    /// those past the registers from the overflow area, which begin the
+    /// the list of the definition's, and with the overflow area
+    /// ([`Gen::overflow`]) the loads of those past the registers from it, which begin the
     /// function (`split_params`, BUG-0065).
     fn take_params(&mut self, params: &[String], ret: &str) -> (String, String) {
-        if !self.unwinding {
+        if !self.overflow {
             return (params.join(", "), String::new());
         }
-        let (regs, loads, words) = split_params(params, ret);
+        let (regs, loads, words) = split_params(self.regs, params, ret);
         self.xargs = self.xargs.max(words);
         (regs, indented(&loads))
     }
@@ -689,10 +1087,10 @@ impl<'m> Gen<'m> {
     /// [`Self::pass_args`] for the stubs and helpers written as text: the
     /// stores as indented lines, and the arguments of the call.
     fn pass_args_text(&mut self, args: &[String], ret: &str, tmp: &str) -> (String, String) {
-        if !self.unwinding || !overflows(args, ret) {
+        if !self.overflow || !overflows(self.regs, args, ret) {
             return (String::new(), args.join(", "));
         }
-        let (stores, regs, words) = split_args(args, ret, tmp);
+        let (stores, regs, words) = split_args(self.regs, args, ret, tmp);
         self.xargs = self.xargs.max(words);
         (indented(&stores), regs)
     }
@@ -966,8 +1364,13 @@ impl<'m> Gen<'m> {
     /// thread through its address, which the runtime keeps in its thread
     /// block from the first system call that set it (FEAT-1021); the call
     /// when the address is not known yet. `false` for any other extern.
+    ///
+    /// Only on Linux: elsewhere the C library's numbers differ from
+    /// Linux's, which `cirka_errno` returns on every OS (ADR-259), so the
+    /// call is kept (ADR-268).
     fn errno_op(&mut self, c: &mut FnCtx<'_>, dst: &str, d: &cirka_mir::ExternDecl) -> bool {
         if d.symbol() != "cirka_errno"
+            || self.target.os != target::Os::Linux
             || self.opts.debug_rt
             || d.kind != ExternKind::Call
             || d.c_sig.is_some()
@@ -2278,13 +2681,23 @@ impl<'m> Gen<'m> {
             format!("@{}", d.symbol())
         };
         let mut lines = Vec::new();
+        let abi = self.target.c_abi;
         let defined = {
             let mut fresh = || c.t();
             let mut e = ffi::Emit {
                 lines: &mut lines,
                 fresh: &mut fresh,
             };
-            ffi::call(self.m.ctypes(), &mut e, dst, &callee, sig, dynamic, &ops)
+            ffi::call(
+                self.m.ctypes(),
+                abi,
+                &mut e,
+                dst,
+                &callee,
+                sig,
+                dynamic,
+                &ops,
+            )
         };
         for l in &lines {
             c.line(l);
@@ -3079,14 +3492,19 @@ impl<'m> Gen<'m> {
             .filter(|g| !self.static_globals.contains_key(&g.name))
             .map(|g| format!("ptr @\"g.{}\"", g.name))
             .collect();
+        // Hidden in a library: the runtime linked with it reaches them,
+        // and nothing outside does (ADR-236).
+        let vis = if self.opts.library { "hidden " } else { "" };
         let _ = writeln!(
             self.globals,
-            "@cirka_caf_roots = global [{} x ptr] [{}], align 8\n@cirka_caf_count = global i64 {}",
+            "@cirka_caf_roots = {vis}global [{} x ptr] [{}], align 8\n@cirka_caf_count = {vis}global i64 {}",
             roots.len(),
             roots.join(", "),
             roots.len()
         );
-        if let Some(main) = self.funcs.get("main") {
+        if self.opts.library {
+            self.library_entry();
+        } else if let Some(main) = self.funcs.get("main") {
             let ret = main.ret;
             // An exception nothing caught stops at `cirka_main`, after every
             // frame cleaned up: it is reported and the exit code is 1
@@ -3094,7 +3512,8 @@ impl<'m> Gen<'m> {
             let catches = self.raising.contains("main");
             let _ = writeln!(
                 self.out,
-                "define i64 @cirka_main(){} {{\nentry:",
+                "define i64 @cirka_main(){}{} {{\nentry:",
+                target_group(self.target),
                 personality(catches)
             );
             // The uncaught-exception hook, first (05-runtime.md §6.5): only
@@ -3168,24 +3587,31 @@ impl<'m> Gen<'m> {
             // An exception nothing caught in a thread, a callback of the
             // event loop or a job of the pool ends the process (05-runtime.md
             // §6.3): the runtime's frames are not unwound.
-            self.out.push_str(
-                "define ptr @cirka_call_1(ptr %f, ptr %a) hot #0 personality ptr @cirka_personality {\nentry:\n  %r = invoke tailcc ptr @cirka_apply_1(ptr %f, ptr %a) to label %ok unwind label %uncaught\nok:\n  ret ptr %r\nuncaught:\n  %lp = landingpad { ptr, i32 } catch ptr null\n  %ue = extractvalue { ptr, i32 } %lp, 0\n  call void @cirka_uncaught_exit(ptr %ue)\n  unreachable\n}\n",
+            let _ = writeln!(
+                self.out,
+                "define {vis}ptr @cirka_call_1(ptr %f, ptr %a) hot #0 personality ptr @cirka_personality {{\nentry:\n  %r = invoke tailcc ptr @cirka_apply_1(ptr %f, ptr %a) to label %ok unwind label %uncaught\nok:\n  ret ptr %r\nuncaught:\n  %lp = landingpad {{ ptr, i32 }} catch ptr null\n  %ue = extractvalue {{ ptr, i32 }} %lp, 0\n  call void @cirka_uncaught_exit(ptr %ue)\n  unreachable\n}}",
             );
             // Raising (07-backend.md §2): the runtime puts the value in the
             // thread's exception state, and the unwinder runs the landing
             // pads up to the `catch` (it returns only if none catches).
-            self.out.push_str(concat!(
-                "define internal void @cirka.raise(ptr %v) cold noinline noreturn {\n",
-                "entry:\n  %ue = call ptr @cirka_exception_begin(ptr %v)\n",
-                "  %r = call i32 @_Unwind_RaiseException(ptr %ue)\n",
-                "  call void @cirka_exception_fatal(i32 %r)\n  unreachable\n}\n",
-                "define internal void @cirka.raise_pending() cold noinline noreturn {\n",
-                "entry:\n  %v = call ptr @cirka_exception_take_pending()\n",
-                "  call void @cirka.raise(ptr %v)\n  unreachable\n}\n",
-            ));
+            let g = target_group(self.target);
+            let _ = write!(
+                self.out,
+                concat!(
+                    "define internal void @cirka.raise(ptr %v) cold noinline noreturn{g} {{\n",
+                    "entry:\n  %ue = call ptr @cirka_exception_begin(ptr %v)\n",
+                    "  %r = call i32 @_Unwind_RaiseException(ptr %ue)\n",
+                    "  call void @cirka_exception_fatal(i32 %r)\n  unreachable\n}}\n",
+                    "define internal void @cirka.raise_pending() cold noinline noreturn{g} {{\n",
+                    "entry:\n  %v = call ptr @cirka_exception_take_pending()\n",
+                    "  call void @cirka.raise(ptr %v)\n  unreachable\n}}\n",
+                ),
+                g = g
+            );
         } else {
-            self.out.push_str(
-                "define ptr @cirka_call_1(ptr %f, ptr %a) hot #0 {\nentry:\n  %r = call tailcc ptr @cirka_apply_1(ptr %f, ptr %a)\n  ret ptr %r\n}\n",
+            let _ = writeln!(
+                self.out,
+                "define {vis}ptr @cirka_call_1(ptr %f, ptr %a) hot #0 {{\nentry:\n  %r = call tailcc ptr @cirka_apply_1(ptr %f, ptr %a)\n  ret ptr %r\n}}",
             );
         }
         let ts = if self.opts.tsan {
@@ -3193,15 +3619,22 @@ impl<'m> Gen<'m> {
         } else {
             ""
         };
-        let _ = writeln!(self.out, "attributes #0 = {{ nounwind{ts} }}");
+        // The attributes a target needs on every function (empty on
+        // x86_64-unknown-linux-gnu): `ts` is extended with them.
+        let (uw, fp) = target_fn_attrs(self.target);
+        let ts = format!("{ts}{fp}");
+        let _ = writeln!(self.out, "attributes #0 = {{ nounwind{uw}{ts} }}");
         let _ = writeln!(
             self.out,
-            "attributes #1 = {{ nounwind \"disable-tail-calls\"=\"true\"{ts} }}"
+            "attributes #1 = {{ nounwind{uw} \"disable-tail-calls\"=\"true\"{ts} }}"
         );
-        let _ = writeln!(self.out, "attributes #2 = {{ cold noinline nounwind{ts} }}");
         let _ = writeln!(
             self.out,
-            "attributes #3 = {{ cold noinline nounwind \"disable-tail-calls\"=\"true\"{ts} }}"
+            "attributes #2 = {{ cold noinline nounwind{uw}{ts} }}"
+        );
+        let _ = writeln!(
+            self.out,
+            "attributes #3 = {{ cold noinline nounwind{uw} \"disable-tail-calls\"=\"true\"{ts} }}"
         );
         if self.unwinding {
             // #0..#3 for the functions that may raise (`unwind::may_raise`):
@@ -3216,6 +3649,43 @@ impl<'m> Gen<'m> {
                 self.out,
                 "attributes #7 = {{ cold noinline uwtable \"disable-tail-calls\"=\"true\"{ts} }}"
             );
+        }
+        // The functions without another group (`cirka_main`, raising).
+        if !uw.is_empty() || !fp.is_empty() {
+            let _ = writeln!(self.out, "attributes #8 = {{{uw}{fp} }}");
+        }
+    }
+
+    /// The entries of a library (ADR-236..238) in place of `cirka_main`:
+    /// `cirka_module_init`, which the runtime's first `cirka_rt_init` calls,
+    /// does what `cirka_main` does before `main` (the uncaught-exception
+    /// hook, the unwinding mode, the cycle collector); `cirka_tls_addr` gives
+    /// the runtime the calling thread's block, which a library's runtime
+    /// does not address itself (ADR-237). Both are hidden: only the runtime
+    /// linked into the same object calls them.
+    fn library_entry(&mut self) {
+        let m = self.m;
+        let hook = m
+            .uncaught_hook
+            .as_deref()
+            .and_then(|h| self.funcs.get(h).copied());
+        self.out
+            .push_str("define hidden void @cirka_module_init() nounwind {\nentry:\n");
+        if hook.is_some() {
+            self.out
+                .push_str("  call void @cirka_exception_hook(ptr @cirka.uncaught_hook)\n");
+        }
+        if self.unwinding {
+            self.out.push_str("  call void @cirka_exception_enable()\n");
+        }
+        if m.collect_cycles {
+            self.out.push_str("  call void @cirka_cycles_enable()\n");
+        }
+        self.out.push_str("  ret void\n}\n");
+        self.uses_tls = true;
+        self.out.push_str(TLS_ADDR_FN);
+        if let Some(h) = hook {
+            self.uncaught_hook_entry(h);
         }
     }
 
@@ -4914,5 +5384,302 @@ entry:
         let ir = emit(&m, Options::default());
         assert_eq!(params(def(&ir, "eight").lines().next().unwrap()), 8, "{ir}");
         assert!(!ir.contains("@cirka.xargs"), "{ir}");
+    }
+
+    /// Library mode (ADR-236, ADR-237): no `cirka_main` (`main` is an
+    /// ordinary internal function); the module's set-up, the address of
+    /// the thread block, `cirka_call_1` and the CAF table are hidden; the
+    /// thread-local data is local-dynamic, never local-exec.
+    #[test]
+    fn library_mode_has_hidden_entries_and_no_cirka_main() {
+        let src = r"
+fn f(x: i64) -> i64 {
+entry:
+  ret x
+}
+
+fn main() -> i64 {
+entry:
+  let r = call f(3)
+  ret r
+}
+";
+        let m = cirka_mir::parse::parse(cirka_diagnostics::FileId(0), src).unwrap();
+        let lib = Options {
+            library: true,
+            ..Options::default()
+        };
+        let ir = emit(&m, lib);
+        let external: Vec<&str> = ir
+            .lines()
+            .filter(|l| l.starts_with("define ") && !l.starts_with("define internal "))
+            .collect();
+        assert_eq!(
+            external,
+            vec![
+                "define hidden void @cirka_module_init() nounwind {",
+                "define hidden ptr @cirka_tls_addr() nounwind {",
+                "define hidden ptr @cirka_call_1(ptr %f, ptr %a) hot #0 {"
+            ],
+            "{ir}"
+        );
+        assert!(!ir.contains("@cirka_main"), "{ir}");
+        assert!(
+            ir.contains("define internal tailcc i64 @\"_C4main\"("),
+            "{ir}"
+        );
+        assert!(
+            ir.contains(
+                "@cirka_tls_block = external hidden thread_local(localdynamic) global [0 x i8], align 64\n"
+            ),
+            "{ir}"
+        );
+        assert!(!ir.contains("localexec"), "{ir}");
+        assert!(
+            ir.contains(concat!(
+                "define hidden ptr @cirka_tls_addr() nounwind {\nentry:\n",
+                "  %p = call ptr @llvm.threadlocal.address.p0(ptr @cirka_tls_block)\n",
+                "  ret ptr %p\n}\n"
+            )),
+            "{ir}"
+        );
+        assert!(
+            ir.contains(
+                "@cirka_caf_roots = hidden global [0 x ptr] [], align 8\n@cirka_caf_count = hidden global i64 0\n"
+            ),
+            "{ir}"
+        );
+        // Nothing to set up in this module.
+        assert!(
+            ir.contains(
+                "define hidden void @cirka_module_init() nounwind {\nentry:\n  ret void\n}\n"
+            ),
+            "{ir}"
+        );
+        // The debug runtime's code reads no block itself, but the runtime
+        // does, through `cirka_tls_addr`: the block is declared.
+        let debug = emit(
+            &m,
+            Options {
+                debug_rt: true,
+                ..lib
+            },
+        );
+        assert!(
+            debug.contains("define hidden ptr @cirka_tls_addr()"),
+            "{debug}"
+        );
+        assert!(
+            debug.contains("@cirka_tls_block = external hidden thread_local(localdynamic)"),
+            "{debug}"
+        );
+    }
+
+    /// A library's `cirka_module_init` does what `cirka_main` does before
+    /// `main` (ADR-238): the hook first, then the unwinding mode; the
+    /// module's own thread-local area is local-dynamic too.
+    #[test]
+    fn library_module_init_sets_up_what_cirka_main_does() {
+        let catch_main = "  let u = alloc Int.I(0)\n  let f = mkclosure quot(5)\n  let (st, v) = catch apply f(u)\n  drop v\n  ret st";
+        let m = hook_module(catch_main, "owned", false);
+        let lib = Options {
+            library: true,
+            ..Options::default()
+        };
+        let ir = emit(&m, lib);
+        assert!(
+            ir.contains(concat!(
+                "define hidden void @cirka_module_init() nounwind {\nentry:\n",
+                "  call void @cirka_exception_hook(ptr @cirka.uncaught_hook)\n",
+                "  call void @cirka_exception_enable()\n",
+                "  ret void\n}\n"
+            )),
+            "{ir}"
+        );
+        assert!(
+            ir.contains("define internal i64 @cirka.uncaught_hook(ptr %v)"),
+            "{ir}"
+        );
+        assert!(
+            ir.contains("define hidden ptr @cirka_call_1(ptr %f, ptr %a) hot #0 personality ptr @cirka_personality {"),
+            "{ir}"
+        );
+        assert!(!ir.contains("@cirka_main"), "{ir}");
+        assert!(!ir.contains("localexec"), "{ir}");
+    }
+
+    /// The lines that library mode changes (ADR-236) keep their text in an
+    /// executable's IR, which has no hidden symbol and none of the
+    /// library's entries. (The golden IR files of the executable path,
+    /// unit P2C-2, pin the rest.)
+    #[test]
+    fn executable_ir_keeps_the_lines_library_mode_changes() {
+        let src = "fn main() -> i64 {
+entry:
+  ret 7
+}
+";
+        let m = cirka_mir::parse::parse(cirka_diagnostics::FileId(0), src).unwrap();
+        let ir = emit(&m, Options::default());
+        assert!(
+            ir.contains(
+                "@cirka_caf_roots = global [0 x ptr] [], align 8\n@cirka_caf_count = global i64 0\n"
+            ),
+            "{ir}"
+        );
+        assert!(
+            ir.contains("define ptr @cirka_call_1(ptr %f, ptr %a) hot #0 {\nentry:\n  %r = call tailcc ptr @cirka_apply_1(ptr %f, ptr %a)\n  ret ptr %r\n}\nattributes #0 = { nounwind }\n"),
+            "{ir}"
+        );
+        assert!(!ir.contains("hidden"), "{ir}");
+        assert!(!ir.contains("cirka_module_init"), "{ir}");
+        assert!(!ir.contains("cirka_tls_addr"), "{ir}");
+        let catch_main = "  let u = alloc Int.I(0)\n  let f = mkclosure quot(5)\n  let (st, v) = catch apply f(u)\n  drop v\n  ret st";
+        let ir = emit(&hook_module(catch_main, "owned", false), Options::default());
+        assert!(
+            ir.contains("define ptr @cirka_call_1(ptr %f, ptr %a) hot #0 personality ptr @cirka_personality {\nentry:\n  %r = invoke tailcc ptr @cirka_apply_1(ptr %f, ptr %a) to label %ok unwind label %uncaught\nok:\n  ret ptr %r\nuncaught:\n  %lp = landingpad { ptr, i32 } catch ptr null\n  %ue = extractvalue { ptr, i32 } %lp, 0\n  call void @cirka_uncaught_exit(ptr %ue)\n  unreachable\n}\ndefine internal void @cirka.raise(ptr %v)"),
+            "{ir}"
+        );
+        assert!(ir.contains("define i64 @cirka_main()"), "{ir}");
+    }
+
+    /// The C entry of an export (08-ffi.md §10, ADR-248), pinned in both
+    /// modes: without unwinding, a plain call between
+    /// `cirka_export_enter` and `cirka_export_leave` (the fatal paths see
+    /// the thread's export); in the unwinding mode with a handler that may
+    /// raise, an `invoke` whose catch-all pad ends the process through
+    /// `cirka_export_uncaught` with the symbol.
+    #[test]
+    fn export_entries_never_let_an_exception_reach_c() {
+        let src = "type Int { I = 0 { v: i64 } }
+
+fn h(x: i64) -> i64 {
+entry:
+  let neg = prim lt(x, 0)
+  switch neg { 1 => bad, default => good }
+good:
+  ret x
+bad:
+  let e = alloc Int.I(x)
+  raise e
+}
+
+fn main() -> i64 {
+entry:
+  ret 0
+}
+";
+        let mut m = cirka_mir::parse::parse(cirka_diagnostics::FileId(0), src).unwrap();
+        m.exports.push(cirka_mir::Export {
+            symbol: "ex".into(),
+            handler: "h".into(),
+            c_sig: cirka_mir::CSig::scalars(&[cirka_mir::CTy::I64], cirka_mir::CTy::I64),
+        });
+        let entry = |ir: &str| {
+            let at = ir
+                .find("define i64 @ex(")
+                .unwrap_or_else(|| panic!("no entry: {ir}"));
+            let rest = &ir[at..];
+            rest[..rest.find("\n}\n").unwrap() + 3].to_string()
+        };
+        let plain = emit(&m, Options::default());
+        assert_eq!(
+            entry(&plain),
+            "define i64 @ex(i64 %c0) #0 {\nentry:\n  \
+             %prev = call ptr @cirka_export_enter(ptr @\"cirka.export.ex\")\n  \
+             %t1 = call tailcc i64 @\"_C1h\"(i64 %c0)\n  \
+             call void @cirka_export_leave(ptr %prev)\n  \
+             ret i64 %t1\n}\n"
+        );
+        assert!(
+            plain.contains("call void @cirka_raise_abort(ptr %v"),
+            "{plain}"
+        );
+        let unwinding = emit(
+            &m,
+            Options {
+                unwind: true,
+                ..Options::default()
+            },
+        );
+        assert_eq!(
+            entry(&unwinding),
+            "define i64 @ex(i64 %c0) #0 personality ptr @cirka_personality {\nentry:\n  \
+             %prev = call ptr @cirka_export_enter(ptr @\"cirka.export.ex\")\n  \
+             %t1 = invoke tailcc i64 @\"_C1h\"(i64 %c0) to label %ok unwind label %uncaught\n  \
+             ok:\n  \
+             call void @cirka_export_leave(ptr %prev)\n  \
+             ret i64 %t1\n\
+             uncaught:\n  \
+             %lp = landingpad { ptr, i32 } catch ptr null\n  \
+             %ue = extractvalue { ptr, i32 } %lp, 0\n  \
+             call void @cirka_export_uncaught(ptr @\"cirka.export.ex\", ptr %ue)\n  \
+             unreachable\n}\n"
+        );
+        for ir in [&plain, &unwinding] {
+            for d in EXPORT_DECLS {
+                assert!(ir.contains(&format!("declare {d}\n")), "{d}: {ir}");
+            }
+            assert!(
+                ir.contains(
+                    "@\"cirka.export.ex\" = private unnamed_addr constant [3 x i8] c\"ex\\00\"\n"
+                ),
+                "{ir}"
+            );
+        }
+        // Without exports, none of it.
+        m.exports.clear();
+        let none = emit(&m, Options::default());
+        assert!(!none.contains("cirka_export"), "{none}");
+    }
+
+    /// `module_symbols` names every C symbol that a generated module
+    /// declares or defines with external linkage, in every mode: the front
+    /// ends refuse exports by them (E1274).
+    #[test]
+    fn module_symbols_cover_the_generated_declarations() {
+        let known = module_symbols();
+        assert!(known.contains(&"memcmp") && known.contains(&"cirka_alloc"));
+        assert!(!known.iter().any(|n| n.starts_with("llvm.")));
+        let src = format!("{EXC_SRC}\nfn main() -> i64 {{\nentry:\n  ret 0\n}}\n");
+        let mut m = cirka_mir::parse::parse(cirka_diagnostics::FileId(0), &src).unwrap();
+        m.exports.push(cirka_mir::Export {
+            symbol: "ex".into(),
+            handler: "say".into(),
+            c_sig: cirka_mir::CSig::scalars(&[cirka_mir::CTy::I64], cirka_mir::CTy::I64),
+        });
+        for (unwind, library) in [(false, false), (true, false), (false, true), (true, true)] {
+            let ir = emit(
+                &m,
+                Options {
+                    unwind,
+                    library,
+                    debug_rt: library,
+                    ..Options::default()
+                },
+            );
+            for line in ir.lines() {
+                let global = (line.starts_with("declare ") || line.starts_with("define "))
+                    && !line.contains(" internal ")
+                    && !line.contains(" private ");
+                let external = line.starts_with('@') && line.contains(" = external ");
+                if !global && !external {
+                    continue;
+                }
+                let Some(at) = line.find('@') else { continue };
+                let rest = &line[at + 1..];
+                if rest.starts_with('"') || rest.starts_with("llvm.") {
+                    continue;
+                }
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                assert!(
+                    name == "ex" || known.contains(&name.as_str()),
+                    "{name} ({unwind}, {library}): {line}"
+                );
+            }
+        }
     }
 }

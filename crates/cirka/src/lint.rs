@@ -185,10 +185,7 @@ impl Setup {
     fn loader(&self) -> Box<dyn Loader + '_> {
         match &self.workspace {
             Some(w) => Box::new(w.loader(crate::lib_roots(), self.syntax)),
-            None => Box::new(FsLoader {
-                roots: self.roots.clone(),
-                own_roots: self.own_roots,
-            }),
+            None => Box::new(FsLoader::new(self.roots.clone(), self.own_roots)),
         }
     }
 }
@@ -370,6 +367,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_same_file_under_other_names_is_one_input() {
         let dir = std::env::temp_dir().join(format!("cirka-lint-same-{}", std::process::id()));

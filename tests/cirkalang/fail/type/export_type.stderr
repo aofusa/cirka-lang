@@ -1,0 +1,12 @@
+error[E1270]: `List Int` cannot be passed to or from C
+ --> tests/cirkalang/fail/type/export_type.cirka:6:15
+  |
+6 | export "C" fn bad1(xs : List Int) -> CInt { MkCInt 0 }
+  |               ^^^^
+  = note: exported functions take and return `Int`, `UInt`, `Float`, `Char`, `Bool`, the C types of `Foreign`, types wrapping one of them, and the structs, unions and enums of extern blocks (and `()` as a result)
+error[E1270]: `String` cannot be passed to or from C
+ --> tests/cirkalang/fail/type/export_type.cirka:8:14
+  |
+8 | export "C" = "bad_two" fn bad2(x : CInt) -> String { "no" }
+  |              ^^^^^^^^^
+  = note: exported functions take and return `Int`, `UInt`, `Float`, `Char`, `Bool`, the C types of `Foreign`, types wrapping one of them, and the structs, unions and enums of extern blocks (and `()` as a result)

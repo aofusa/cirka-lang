@@ -1,0 +1,8 @@
+error[E1275]: an exported function cannot take `Tagged` from C
+  --> tests/cirkalang/fail/type/export_wrapper.cirka:12:15
+   |
+12 | export "C" fn untag(x : Tagged) -> Int { match x { MkTagged _ n => n; } }
+   |               ^^^^^
+   |               ----- the function
+   = note: its constructor also holds erased proofs or a refined field, and C could pass a value that breaks them
+   = help: take the wrapped value and build the type inside the function, where its invariant is checked (a result of this type is allowed)

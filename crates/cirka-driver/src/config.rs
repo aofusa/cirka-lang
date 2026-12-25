@@ -14,11 +14,24 @@ pub struct Config {
     pub opt: String,
     /// `CIRKA_LLC`: LLVM `llc`.
     pub llc: String,
+    /// `CIRKA_AR`: the archiver of `--emit=staticlib` (`llvm-ar`, ADR-236).
+    pub ar: String,
+    /// `CIRKA_OBJCOPY`: `llvm-objcopy`, which makes the runtime's symbols
+    /// of a `--emit=staticlib` local (ADR-289).
+    pub objcopy: String,
+    /// `CIRKA_NM`: LLVM `nm`: lists the runtime's weak C math functions for
+    /// `--emit=staticlib` (ADR-289), and the symbols of libraries in tests.
+    pub nm: String,
     /// `CIRKA_TARGET`: target triple.
     pub target: String,
     /// `CIRKA_RUNTIME_DIR`: directory containing `libcirka_rt.a`
     /// (release) and `debug/libcirka_rt.a`; empty = auto-detect.
     pub runtime_dir: Option<PathBuf>,
+    /// `CIRKA_WINDOWS_SDK_DIR`: the MSVC CRT and Windows SDK libraries in
+    /// the layout of xwin (`crt/lib/x86_64`, `sdk/lib/{um,ucrt}/x86_64`),
+    /// with which programs link for x86_64-pc-windows-msvc from another
+    /// machine (ADR-283); empty = no cross-linking for Windows.
+    pub windows_sdk_dir: Option<PathBuf>,
     /// `CIRKA_Z3`: SMT solver; `None` disables verification.
     pub z3: Option<String>,
     /// `CIRKA_VERIFY_TIMEOUT`: per-query wall-clock limit in milliseconds
@@ -37,8 +50,15 @@ impl Default for Config {
             clang: "clang".into(),
             opt: "opt".into(),
             llc: "llc".into(),
-            target: "x86_64-unknown-linux-gnu".into(),
+            ar: "llvm-ar".into(),
+            objcopy: "llvm-objcopy".into(),
+            nm: "llvm-nm".into(),
+            // The machine's own target (ADR-262).
+            target: cirka_codegen_llvm::target::host_target()
+                .map_or("x86_64-unknown-linux-gnu", |t| t.triple)
+                .into(),
             runtime_dir: None,
+            windows_sdk_dir: None,
             z3: None,
             verify_timeout_ms: 60_000,
             verify_rlimit: 500_000,
@@ -61,8 +81,14 @@ impl Config {
             clang: s("CIRKA_CLANG", d.clang),
             opt: s("CIRKA_OPT", d.opt),
             llc: s("CIRKA_LLC", d.llc),
+            ar: s("CIRKA_AR", d.ar),
+            objcopy: s("CIRKA_OBJCOPY", d.objcopy),
+            nm: s("CIRKA_NM", d.nm),
             target: s("CIRKA_TARGET", d.target),
             runtime_dir: get("CIRKA_RUNTIME_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            windows_sdk_dir: get("CIRKA_WINDOWS_SDK_DIR")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
             z3: get("CIRKA_Z3").filter(|v| !v.is_empty()),
@@ -77,6 +103,34 @@ impl Config {
     }
 }
 
+/// The directory `rel` (for example `lib/cirkalang`) of a checkout of the
+/// repository, found from the executable's directory or the current
+/// directory and their ancestors: the first one that holds the file
+/// `probe`. A compiler built elsewhere (a cross build in Docker) has the
+/// path of its source tree compiled in, which does not exist where it
+/// runs; run from a checkout (for example one that `scripts/remote.sh`
+/// synced), it finds the libraries here instead.
+pub fn dir_in_checkout(rel: &str, probe: &str) -> Option<PathBuf> {
+    let mut starts: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        starts.push(exe);
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        starts.push(cwd);
+    }
+    find_upwards(&starts, rel, probe)
+}
+
+/// The first `<ancestor>/<rel>` (of each start and its ancestors, in
+/// order) that holds `probe`.
+fn find_upwards(starts: &[PathBuf], rel: &str, probe: &str) -> Option<PathBuf> {
+    starts
+        .iter()
+        .flat_map(|s| s.ancestors())
+        .map(|a| a.join(rel))
+        .find(|c| c.join(probe).exists())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,17 +143,53 @@ mod tests {
             ("CIRKA_Z3", ""),
             ("CIRKA_VERIFY_TIMEOUT", "500"),
             ("CIRKA_RUNTIME_DIR", "/rt"),
+            ("CIRKA_WINDOWS_SDK_DIR", ""),
         ]
         .into_iter()
         .collect();
         let c = Config::from_lookup(|k| env.get(k).map(|v| v.to_string()));
         assert_eq!(c.clang, "clang-23");
         assert_eq!(c.opt, "opt");
+        assert_eq!((c.ar.as_str(), c.nm.as_str()), ("llvm-ar", "llvm-nm"));
+        assert_eq!(c.objcopy, "llvm-objcopy");
+        let c = Config::from_lookup(|k| (k == "CIRKA_OBJCOPY").then_some("llvm-objcopy-23".into()));
+        assert_eq!(c.objcopy, "llvm-objcopy-23");
+        let c = Config::from_lookup(|k| env.get(k).map(|v| v.to_string()));
         assert_eq!(c.z3, None);
         assert_eq!(c.verify_timeout_ms, 500);
         assert_eq!(c.verify_rlimit, 500_000);
         assert_eq!(c.runtime_dir, Some(PathBuf::from("/rt")));
         assert_eq!(c.target, "x86_64-unknown-linux-gnu");
+        // Empty: no cross-linking for Windows (ADR-283).
+        assert_eq!(c.windows_sdk_dir, None);
+        let c =
+            Config::from_lookup(|k| (k == "CIRKA_WINDOWS_SDK_DIR").then_some("/xwin".to_string()));
+        assert_eq!(c.windows_sdk_dir, Some(PathBuf::from("/xwin")));
+    }
+
+    /// A checkout is found from a file or directory inside it, the
+    /// nearest first; a start outside any checkout finds nothing.
+    #[test]
+    fn finds_the_libraries_of_a_checkout_upwards() {
+        let root = std::env::temp_dir().join(format!("cirka-checkout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let lib = root.join("lib/cirkalang");
+        std::fs::create_dir_all(lib.join("core")).unwrap();
+        std::fs::write(lib.join("core/Prelude.cirka"), "").unwrap();
+        let deep = root.join("docs/artifacts/cross/windows/cirka.exe");
+        // A relative start: its ancestors are itself and the empty path, so
+        // the walk never leaves the test's directory (`TMPDIR` may lie in a
+        // checkout, where the real `lib/cirkalang` would be found).
+        let other = PathBuf::from(format!("cirka-no-checkout-{}", std::process::id()));
+        let found = find_upwards(
+            &[other.clone(), deep],
+            "lib/cirkalang",
+            "core/Prelude.cirka",
+        );
+        assert_eq!(found, Some(lib));
+        let none = find_upwards(&[other], "lib/cirkalang", "core/Prelude.cirka");
+        assert_eq!(none, None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Every CIRKA_* variable read by the driver is documented in .env.sample.

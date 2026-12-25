@@ -19,7 +19,13 @@ pub mod vm;
 /// The operating system layer of the standard library (directories,
 /// metadata, the working directory, child processes; FEAT-1035), a child
 /// of this module as `vm` is.
+#[cfg(unix)]
 #[path = "os.rs"]
+mod os;
+
+/// Where there is no `os.rs` (Windows): the same names, unsupported.
+#[cfg(not(unix))]
+#[path = "os_stub.rs"]
 mod os;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3077,8 +3083,16 @@ impl Interp<'_> {
                 Ok(if name == "cirka_env_has" {
                     Val::I(i64::from(v.is_some()))
                 } else {
-                    use std::os::unix::ffi::OsStrExt;
-                    let b = v.map(|v| v.as_bytes().to_vec()).unwrap_or_default();
+                    #[cfg(unix)]
+                    let b = {
+                        use std::os::unix::ffi::OsStrExt;
+                        v.map(|v| v.as_bytes().to_vec()).unwrap_or_default()
+                    };
+                    // Windows' environment is UTF-16: the bytes of its UTF-8.
+                    #[cfg(not(unix))]
+                    let b = v
+                        .map(|v| v.to_string_lossy().into_owned().into_bytes())
+                        .unwrap_or_default();
                     self.bytes_from(b)
                 })
             })(),
@@ -3098,11 +3112,21 @@ impl Interp<'_> {
                 Ok(Val::I(ns))
             }
             "cirka_random_u64" => (|| {
-                use std::io::Read;
-                let mut b = [0u8; 8];
-                std::fs::File::open("/dev/urandom")
-                    .and_then(|mut f| f.read_exact(&mut b))
-                    .map_err(|e| Exit::Panic(format!("getrandom failed: {e}")))?;
+                #[cfg(unix)]
+                let b = {
+                    use std::io::Read;
+                    let mut b = [0u8; 8];
+                    std::fs::File::open("/dev/urandom")
+                        .and_then(|mut f| f.read_exact(&mut b))
+                        .map_err(|e| Exit::Panic(format!("getrandom failed: {e}")))?;
+                    b
+                };
+                // No `/dev/urandom`: the system's generator
+                // (`BCryptGenRandom`).
+                #[cfg(not(unix))]
+                let b = crate::ffi::random_u64()
+                    .map_err(|e| Exit::Panic(format!("getrandom failed: {e}")))?
+                    .to_ne_bytes();
                 Ok(Val::I(i64::from_ne_bytes(b)))
             })(),
             "cirka_cstring_new" => (|| {
@@ -3183,6 +3207,12 @@ fn read_text(f: &mut std::fs::File, max: usize, buf: &mut Vec<u8>) -> std::io::R
 
 /// The runtime's text for an error number (`cirka_strerror`).
 fn strerror(e: i64) -> String {
+    // The table is glibc's; macOS numbers differ above 34, so its own
+    // text is used (a number it rejects falls back to the table).
+    #[cfg(target_os = "macos")]
+    if let Some(t) = crate::ffi::strerror(e) {
+        return t;
+    }
     match usize::try_from(e)
         .ok()
         .and_then(|i| errno_text::ERRNO_TEXT.get(i))
@@ -3281,7 +3311,12 @@ fn token_vars(f: &Function) -> Vec<bool> {
 fn load_libs(m: &Module) -> Result<(), String> {
     for l in &m.libs {
         if !matches!(l.as_str(), "c" | "m" | "pthread" | "dl" | "rt") {
-            crate::ffi::load_library(std::path::Path::new(&format!("lib{l}.so")))?;
+            let ext = if cfg!(target_os = "macos") {
+                "dylib"
+            } else {
+                "so"
+            };
+            crate::ffi::load_library(std::path::Path::new(&format!("lib{l}.{ext}")))?;
         }
     }
     Ok(())

@@ -1,0 +1,15 @@
+-- syntax: v2
+-- Names that the C header cannot write (FEAT-0313, E1278, tests/driver.rs):
+-- a field named after a C++ keyword, and one with a `'`. `--emit-header`
+-- reports both and writes no header.
+module Main;
+
+import Foreign;
+
+extern "C" {
+  struct Odd { class : CInt; x' : CInt }
+}
+
+export "C" fn odd_get(p : Ptr Odd) -> IO CInt { pure (MkCInt 0) }
+
+fn main() -> IO () { pure () }

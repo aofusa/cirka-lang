@@ -880,6 +880,87 @@ pub struct Program {
     /// The file of the root module (the last module, which imports the
     /// others): the program is in its syntax ([`Program::notation`]).
     pub root_file: Option<cirka_diagnostics::FileId>,
+    /// The functions exported to C that passed their checks
+    /// (`export "C" fn`, spec-v0.1.1.md §1), in the order of the modules.
+    pub exports: Vec<ExportInfo>,
+}
+
+/// How deep the type of a parameter or the result of an exported function
+/// may nest (E1277, `check_exports`): one level for each function pointer,
+/// pointer, array and type wrapping one value; the fields of a struct or
+/// union start again at level 0, as the header spells each record once,
+/// by itself. A C type
+/// of `Foreign` that [`foreign_c_name`] spells (`CInt`) is a leaf and
+/// spends no level. The C header (`cirkalang-lower`, `header.rs`) spells
+/// the types of exports with the same limit, counted the same way, so it
+/// can spell every type the check accepts.
+pub const EXPORT_TYPE_DEPTH: u32 = 16;
+
+/// An instantiated data type, compared after evaluation (`Ev::data_key`):
+/// the data type and its arguments in normal form.
+pub type DataKey = (GName, Vec<Term>);
+
+/// The level at which `Ev::data_key` reads back the arguments: above the
+/// level of any context, so the variables of distinct levels stay
+/// distinct, and low enough that binders inside cannot overflow it.
+pub const DATA_KEY_LVL: u32 = 1 << 20;
+
+/// The fields of a struct or union, each name and place paired with its
+/// item, keeping those that `f` reads a value from. The name travels with
+/// its item through the filter, so a field left out (a union member whose
+/// type cannot be read) never shifts the names of those after it onto the
+/// wrong values (BUG-0194).
+pub fn pair_named<T, V>(
+    names: &[(String, Span)],
+    items: &[T],
+    f: impl Fn(&T) -> Option<V>,
+) -> Vec<(String, Span, V)> {
+    names
+        .iter()
+        .zip(items)
+        .filter_map(|((n, sp), it)| Some((n.clone(), *sp, f(it)?)))
+        .collect()
+}
+
+/// The C spelling of a type of `Foreign` (by its name after `Foreign.`),
+/// of the size and signedness that lowering passes it with
+/// (`cirkalang-lower`'s `foreign_cty`). `CSSize` is `ptrdiff_t` (`ssize_t`
+/// is POSIX, not C), `CBool` is `uint8_t` (one byte, as C's `_Bool`, also
+/// in C++).
+///
+/// The one table for both users: the C header writes these names
+/// (`header.rs`), and the depth check of the types of exports (E1277,
+/// [`EXPORT_TYPE_DEPTH`]) treats these types as leaves, spending no level
+/// on them, as the header spells them at once.
+pub fn foreign_c_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "CChar" => "char",
+        "CUChar" => "unsigned char",
+        "CShort" => "short",
+        "CUShort" => "unsigned short",
+        "CInt" => "int",
+        "CUInt" => "unsigned int",
+        "CLong" => "long",
+        "CULong" => "unsigned long",
+        "CSize" => "size_t",
+        "CSSize" => "ptrdiff_t",
+        "CFloat" => "float",
+        "CDouble" => "double",
+        "CBool" => "uint8_t",
+        _ => return None,
+    })
+}
+
+/// A function exported to C (spec-v0.1.1.md §1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportInfo {
+    /// The definition, whose type is checked: no implicit, erased or linear
+    /// parameters, and parameters and result that cross the boundary.
+    pub def: GName,
+    /// The C symbol.
+    pub symbol: String,
+    /// Where the symbol is written (`export "C" fn f`, `= "sym"`).
+    pub span: Span,
 }
 
 /// A place where a value must satisfy a refinement.
@@ -1757,4 +1838,21 @@ pub fn print_program(p: &Program) -> String {
         }
     }
     s
+}
+
+#[cfg(test)]
+mod c_name_tests {
+    use super::*;
+
+    /// A field left out before another keeps the names with their values.
+    #[test]
+    fn pair_named_keeps_names_with_their_items() {
+        let names: Vec<(String, Span)> = ["a", "b", "c"]
+            .iter()
+            .map(|n| (n.to_string(), Span::DUMMY))
+            .collect();
+        let got = pair_named(&names, &[1, -2, 3], |x| (*x > 0).then_some(*x * 10));
+        let got: Vec<(&str, i32)> = got.iter().map(|(n, _, v)| (n.as_str(), *v)).collect();
+        assert_eq!(got, [("a", 10), ("c", 30)]);
+    }
 }

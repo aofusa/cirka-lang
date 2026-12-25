@@ -32,6 +32,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
         | sh -s -- -y --no-modify-path --profile minimal \
             --default-toolchain ${RUST_TOOLCHAIN} -c rustfmt -c clippy \
+    && rustup target add --toolchain ${RUST_TOOLCHAIN} \
+        x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-msvc \
     && chmod -R a+rwX ${RUSTUP_HOME} ${CARGO_HOME}
 
 # Non-root user whose uid/gid match the host user (Ubuntu 24.04 ships a

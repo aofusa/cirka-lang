@@ -36,6 +36,7 @@ static TABLE: [Slot; SLOTS] = [const {
 /// The target of a slot taken but not yet filled.
 const TAKEN: *mut u8 = core::ptr::dangling_mut::<u8>();
 
+#[cfg(target_os = "linux")]
 core::arch::global_asm!(
     ".pushsection .text.cirka_callback_stubs,\"ax\",@progbits",
     ".p2align 4",
@@ -61,12 +62,75 @@ core::arch::global_asm!(
     table = sym TABLE,
 );
 
+// The same stubs on x86-64 macOS, with the Mach-O directives and the
+// leading underscore of its C symbols (ADR-261).
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+core::arch::global_asm!(
+    ".text",
+    ".p2align 4",
+    ".globl _cirka_callback_stubs",
+    ".private_extern _cirka_callback_stubs",
+    "_cirka_callback_stubs:",
+    ".rept {slots}",
+    "lea r10, [rip - 7]",
+    "jmp 2f",
+    ".p2align 4, 0xcc",
+    ".endr",
+    "2:",
+    "lea r11, [rip + _cirka_callback_stubs]",
+    "sub r10, r11",
+    "lea r11, [rip + {table}]",
+    "add r10, r11",
+    "mov r11, qword ptr [r10 + 8]",
+    "mov r10, qword ptr [r10]",
+    "jmp r11",
+    slots = const SLOTS,
+    table = sym TABLE,
+);
+
+// The same stubs on x86-64 Windows, with the COFF directives: a section
+// of their own, executable and read-only; no visibility (COFF has no
+// `.hidden`). `r10` is LLVM's `nest` in the Microsoft x64 convention too
+// (ADR-261).
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+core::arch::global_asm!(
+    ".section .text$cirka_callback_stubs,\"xr\"",
+    ".p2align 4",
+    ".globl cirka_callback_stubs",
+    "cirka_callback_stubs:",
+    ".rept {slots}",
+    "lea r10, [rip - 7]",
+    "jmp 2f",
+    ".p2align 4, 0xcc",
+    ".endr",
+    "2:",
+    "lea r11, [rip + cirka_callback_stubs]",
+    "sub r10, r11",
+    "lea r11, [rip + {table}]",
+    "add r10, r11",
+    "mov r11, qword ptr [r10 + 8]",
+    "mov r10, qword ptr [r10]",
+    "jmp r11",
+    ".text",
+    slots = const SLOTS,
+    table = sym TABLE,
+);
+
+#[cfg(target_arch = "x86_64")]
 unsafe extern "C" {
     static cirka_callback_stubs: [u8; 16 * SLOTS];
 }
 
+#[cfg(target_arch = "x86_64")]
 fn stubs() -> usize {
     core::ptr::addr_of!(cirka_callback_stubs) as usize
+}
+
+/// No stubs on AArch64: the compiler rejects C callbacks there (ADR-244),
+/// so nothing calls `cirka_callback_new`; a call ends the program clearly.
+#[cfg(not(target_arch = "x86_64"))]
+fn stubs() -> usize {
+    crate::sys::unsupported("a C callback on AArch64")
 }
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -118,15 +182,24 @@ pub extern "C" fn cirka_callback_free(f: i64) {
     unsafe { crate::object::cirka_drop(env) };
 }
 
-#[cfg(test)]
+// x86-64 only: the stubs and the trampoline of the tests are x86-64 code.
+#[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
     use super::*;
 
     /// The trampoline of the test: returns its environment (from `r10`)
     /// plus its argument, as LLVM's `nest` would receive it.
+    #[cfg(not(windows))]
     #[unsafe(naked)]
     extern "C" fn add_env(_x: i64) -> i64 {
         core::arch::naked_asm!("lea rax, [rdi + r10]", "ret")
+    }
+
+    /// The same in the Microsoft x64 convention (the argument in `rcx`).
+    #[cfg(windows)]
+    #[unsafe(naked)]
+    extern "C" fn add_env(_x: i64) -> i64 {
+        core::arch::naked_asm!("lea rax, [rcx + r10]", "ret")
     }
 
     /// `cirka_callback_new` without marking the fake environment.

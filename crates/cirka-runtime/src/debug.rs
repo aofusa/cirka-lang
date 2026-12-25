@@ -66,6 +66,14 @@ mod imp {
     /// Guards `STATE` in a multithreaded process.
     static LOCK: crate::sync::SpinLock = crate::sync::SpinLock::new();
 
+    /// Holds [`LOCK`] for a test that forks while other threads run, so
+    /// that the child does not find it held by a thread it lacks
+    /// (FEAT-0053).
+    #[cfg(test)]
+    pub fn lock_for_fork() -> crate::sync::SpinGuard<'static> {
+        LOCK.lock()
+    }
+
     fn prefix(o: Obj) -> *mut Prefix {
         (o as usize - PREFIX) as *mut Prefix
     }
@@ -222,4 +230,26 @@ mod imp {
             n
         }
     }
+
+    /// Clears the marks of the last leak report: a library's runtime
+    /// reports at each last `cirka_rt_shutdown`, and an object marked then
+    /// may be unreachable at the next one (ADR-238).
+    ///
+    /// # Safety
+    /// No other thread runs Cirka code (as for `leak_report`).
+    #[cfg(cirka_lib)]
+    pub unsafe fn clear_marks() {
+        // SAFETY: single-threaded at shutdown; the live list's prefixes.
+        unsafe {
+            let mut p = STATE.get().live;
+            while !p.is_null() {
+                (*p).mark = 0;
+                p = (*p).next;
+            }
+        }
+    }
 }
+
+/// Clears the marks of the last leak report (release runtime: none).
+#[cfg(all(cirka_lib, not(feature = "debug-rt")))]
+pub unsafe fn clear_marks() {}

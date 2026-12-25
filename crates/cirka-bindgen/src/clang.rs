@@ -49,13 +49,46 @@ struct CXUnsavedFile {
 
 type Visitor = extern "C" fn(RawCursor, RawCursor, *mut c_void) -> c_int;
 
+#[cfg(unix)]
 unsafe extern "C" {
     fn dlopen(path: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn dlerror() -> *const c_char;
 }
 
+#[cfg(unix)]
 const RTLD_NOW: c_int = 2;
+
+/// Windows: libclang is not loaded yet (`LoadLibrary` is not used), so
+/// `bindgen` reports that it cannot load it, and the rest of the compiler
+/// is not affected. The same names as the C functions, so that the code
+/// below is the same.
+#[cfg(not(unix))]
+mod no_dl {
+    use std::ffi::{c_char, c_int, c_void};
+
+    pub const RTLD_NOW: c_int = 2;
+
+    /// # Safety
+    /// Always safe: nothing is read.
+    pub unsafe fn dlopen(_path: *const c_char, _flags: c_int) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+
+    /// # Safety
+    /// Always safe: nothing is read.
+    pub unsafe fn dlsym(_handle: *mut c_void, _symbol: *const c_char) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+
+    /// # Safety
+    /// Always safe: nothing is read.
+    pub unsafe fn dlerror() -> *const c_char {
+        c"libclang cannot be loaded on Windows yet".as_ptr()
+    }
+}
+#[cfg(not(unix))]
+use no_dl::{RTLD_NOW, dlerror, dlopen, dlsym};
 
 /// Declares the libclang functions used here, with their C signatures
 /// from clang-c/Index.h, and looks them up in the loaded library.
@@ -263,6 +296,25 @@ fn candidates(path: Option<&str>, version: &str, resource_dir: Option<&str>) -> 
     c
 }
 
+/// The libclangs of the platform after the usual names: macOS has
+/// `libclang.dylib` (the command line tools, Xcode, Homebrew's `llvm`);
+/// Linux has none more (empty).
+fn platform_candidates() -> Vec<String> {
+    if cfg!(target_os = "macos") {
+        [
+            "libclang.dylib",
+            "/Library/Developer/CommandLineTools/usr/lib/libclang.dylib",
+            "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/libclang.dylib",
+            "/opt/homebrew/opt/llvm/lib/libclang.dylib",
+            "/usr/local/opt/llvm/lib/libclang.dylib",
+        ]
+        .map(String::from)
+        .to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
 /// The process's libclang, loaded on first use from the first of the
 /// [`candidates`] that loads.
 pub fn load(
@@ -273,7 +325,12 @@ pub fn load(
     static CLANG: OnceLock<Result<Clang, String>> = OnceLock::new();
     CLANG
         .get_or_init(|| {
-            let candidates = candidates(path, version, resource_dir);
+            let mut candidates = candidates(path, version, resource_dir);
+            // Not when `path` is given: that one alone (as `candidates`
+            // says).
+            if path.is_none_or(str::is_empty) {
+                candidates.extend(platform_candidates());
+            }
             let mut last = String::new();
             for c in &candidates {
                 let Ok(name) = CString::new(c.as_str()) else {

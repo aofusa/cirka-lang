@@ -12,8 +12,8 @@
 //! its size, modification time, mode and inode (a file the loader could
 //! not read may become readable), the options that change the result,
 //! the working directory, the environment variables of the verifier and
-//! the solver it would run (its path, size, modification time). A change
-//! in any of them is a miss. Packages (a directory or a manifest), dumps,
+//! of the target (`CIRKA_TARGET`) and the solver it would run (its path,
+//! size, modification time). A change in any of them is a miss. Packages (a directory or a manifest), dumps,
 //! failed compiles, main files or roots whose paths are not UTF-8 and
 //! roots with more than 20,000 directory entries are never cached. At
 //! most 8 results are kept.
@@ -102,6 +102,7 @@ struct Stamp {
     ino: u64,
 }
 
+#[cfg(unix)]
 fn stamp(m: &std::fs::Metadata) -> Stamp {
     use std::os::unix::fs::MetadataExt;
     Stamp {
@@ -109,6 +110,25 @@ fn stamp(m: &std::fs::Metadata) -> Stamp {
         mtime: (m.mtime(), m.mtime_nsec()),
         mode: m.mode(),
         ino: m.ino(),
+    }
+}
+
+/// Without mode bits and inodes: the read-only attribute stands for the
+/// mode, and the inode is 0.
+#[cfg(not(unix))]
+fn stamp(m: &std::fs::Metadata) -> Stamp {
+    let mtime = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or((0, 0), |d| {
+            (d.as_secs() as i64, i64::from(d.subsec_nanos()))
+        });
+    Stamp {
+        len: m.len(),
+        mtime,
+        mode: u32::from(m.permissions().readonly()),
+        ino: 0,
     }
 }
 
@@ -254,7 +274,10 @@ impl FrontendCache {
             return None;
         }
         let cwd = std::env::current_dir().ok()?;
-        let env: Vec<Option<String>> = VERIFIER_ENV.iter().map(|k| std::env::var(k).ok()).collect();
+        let mut env: Vec<Option<String>> =
+            VERIFIER_ENV.iter().map(|k| std::env::var(k).ok()).collect();
+        // The target of the LLVM IR when `--target` is not given.
+        env.push(std::env::var(TARGET_ENV).ok());
         Some(key_text(&cwd, file, opts, &env, &solver_identity()))
     }
 }
@@ -262,8 +285,13 @@ impl FrontendCache {
 /// The environment variables the verifier reads.
 const VERIFIER_ENV: [&str; 3] = ["CIRKA_Z3", "CIRKA_VERIFY_TIMEOUT", "CIRKA_VERIFY_RLIMIT"];
 
+/// The environment variable of the target without `--target`
+/// (`Options::target`, ADR-242).
+const TARGET_ENV: &str = "CIRKA_TARGET";
+
 /// The text of a key: the working directory, the main file, the options
-/// that change the result, the values of [`VERIFIER_ENV`] and the solver.
+/// that change the result, the values of [`VERIFIER_ENV`] and
+/// [`TARGET_ENV`], and the solver.
 fn key_text(
     cwd: &Path,
     file: &Path,
@@ -281,6 +309,11 @@ fn key_text(
         build_dir,
         unwind,
         skip_llvm,
+        target,
+        emit,
+        // The front end makes the C header only when it is asked for, and
+        // its include guard comes from the file's name (FEAT-0313).
+        emit_header,
         // A compile with dumps is not cached (`FrontendCache::key`).
         dumps: _,
         frontend_dumps: _,
@@ -291,9 +324,14 @@ fn key_text(
         timings: _,
         error_format: _,
     } = opts;
+    // The LLVM IR names its target (ADR-242), and only a library's code
+    // differs among the emit kinds (ADR-236): `exe` and `llvm` share it.
+    let target = target.map(|t| t.triple);
+    let library = emit.is_library();
     format!(
         "{cwd:?}\0{file:?}\0{tests:?}\0{opt_level}\0{frontend_flags:?}\0{runtime:?}\0\
-         {unwind}\0{skip_llvm}\0{build_dir:?}\0{env:?}\0{solver:?}"
+         {unwind}\0{skip_llvm}\0{library}\0{build_dir:?}\0{emit_header:?}\0{env:?}\0{solver:?}\0\
+         {target:?}"
     )
 }
 
@@ -311,6 +349,7 @@ fn utf8_paths(file: &Path, roots: &[PathBuf]) -> bool {
 /// modification time, mode and inode: installing, replacing or removing
 /// it is a miss. `None`: none is found (or `CIRKA_Z3` is empty).
 fn solver_identity() -> Option<(PathBuf, Stamp)> {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     // Read as `Solver::from_env` reads it: a value that is not UTF-8
     // counts as unset.
@@ -325,12 +364,21 @@ fn solver_identity() -> Option<(PathBuf, Stamp)> {
         program
     } else {
         let dirs = std::env::var_os("PATH")?;
+        #[cfg(unix)]
+        let runnable = |m: &std::fs::Metadata| m.permissions().mode() & 0o111 != 0;
+        // No mode bits: a file named `z3.exe` is the solver.
+        #[cfg(not(unix))]
+        let runnable = |_: &std::fs::Metadata| true;
         std::env::split_paths(&dirs)
             .map(|d| d.join(&program))
-            .find(|p| {
-                std::fs::metadata(p)
-                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            })?
+            .map(|p| {
+                if cfg!(windows) && p.extension().is_none() {
+                    p.with_extension("exe")
+                } else {
+                    p
+                }
+            })
+            .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && runnable(&m)))?
     };
     let m = std::fs::metadata(&path).ok()?;
     Some((path, stamp(&m)))
@@ -459,7 +507,7 @@ fn listing(spec: &FrontendSpec, file: &Path, limit: usize) -> Option<Listing> {
     Some(out)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::ffi::OsStrExt;
@@ -486,6 +534,7 @@ mod tests {
                 .map(|program| FrontendOutput {
                     program,
                     warnings: Vec::new(),
+                    header: None,
                 })
                 .map_err(|d| vec![d]),
         )
@@ -577,6 +626,18 @@ mod tests {
             with(&|o| o.build_dir = PathBuf::from("/elsewhere")),
             with(&|o| o.unwind = true),
             with(&|o| o.skip_llvm = true),
+            with(&|o| o.target = cirka_codegen_llvm::target::find("x86_64-apple-darwin")),
+            with(&|o| o.target = cirka_codegen_llvm::target::find("x86_64-unknown-linux-gnu")),
+            key_text(
+                cwd,
+                file,
+                &opts,
+                &[None, None, None, Some("x86_64-pc-windows-msvc".to_string())],
+                &None,
+            ),
+            with(&|o| o.emit = crate::native::Emit::Cdylib),
+            with(&|o| o.emit_header = Some(PathBuf::from("api.h"))),
+            with(&|o| o.emit_header = Some(PathBuf::from("other.h"))),
             with(&|o| {
                 o.opt_level = 0;
                 o.unwind = true;
@@ -584,13 +645,33 @@ mod tests {
         ];
         let distinct: std::collections::HashSet<&String> = keys.iter().collect();
         assert_eq!(distinct.len(), keys.len());
+        // The default target and another one, each in executable and in
+        // library mode, never share an entry (ADR-236, ADR-242).
+        let darwin = cirka_codegen_llvm::target::find("x86_64-apple-darwin");
+        let four = [
+            with(&|_| {}),
+            with(&|o| o.emit = crate::native::Emit::Staticlib),
+            with(&|o| o.target = darwin),
+            with(&|o| {
+                o.target = darwin;
+                o.emit = crate::native::Emit::Obj;
+            }),
+        ];
+        let distinct: std::collections::HashSet<&String> = four.iter().collect();
+        assert_eq!(distinct.len(), four.len());
         let same = with(&|o| {
             o.link_args.push("-lm".into());
             o.time_passes = true;
             o.timings = Some(Timings::new());
             o.error_format = cirka_diagnostics::json::ErrorFormat::Json;
+            o.emit = crate::native::Emit::Llvm;
         });
         assert_eq!(same, base);
+        // The libraries share their code.
+        assert_eq!(
+            with(&|o| o.emit = crate::native::Emit::Obj),
+            with(&|o| o.emit = crate::native::Emit::Staticlib)
+        );
     }
 
     #[test]

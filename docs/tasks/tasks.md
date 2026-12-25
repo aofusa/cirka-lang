@@ -16,7 +16,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | 共通基盤 | M1 バックエンド基盤 | 7 / 7 |
 | 共通基盤 | M2 Perceus | 3 / 3 |
 | 共通基盤 | M3 共通 Core と Core→MIR | 4 / 4 |
-| 共通基盤 | SX 共通基盤の拡張 (各トラックの必要に応じて) | 82 / 100 |
+| 共通基盤 | SX 共通基盤の拡張 (各トラックの必要に応じて) | 82 / 102 |
 | aCHC | H1 Haskell 最小フロントエンド | 6 / 6 |
 | aCHC | H2 Haskell 実用化 (スコープ縮小版) | 10 / 10 |
 | aCHC | H3 所有権拡張 (.chs) | 10 / 10 |
@@ -32,7 +32,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | CirkaLang | CirkaLang v0.0.6 Vulkan compute・数値計算 | 8 / 8 |
 | CirkaLang | CirkaLang v0.0.7 効果・能力・セッション型 | 4 / 4 |
 | CirkaLang | CX 遠隔環境での GUI 検証 (任意) | 0 / 1 |
-| 第二段階 | P2 第二段階 (CirkaLang v0.1.0 以降) | 8 / 12 |
+| 第二段階 | P2 第二段階 (CirkaLang v0.1.0 以降) | 8 / 13 |
 
 ## 共通基盤
 
@@ -91,9 +91,9 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0049](features/FEAT-0049-region-arena.md) | リージョン用アリーナのランタイム | done | P2 | 0031 |
 | [FEAT-0050](features/FEAT-0050-smt-infra.md) | SMT 連携基盤 (cirka-smt) | done | P1 | 0005 |
 | [FEAT-0051](features/FEAT-0051-allocator-tuning.md) | アロケータの改善 | todo | P2 | 0043 |
-| [FEAT-0052](features/FEAT-0052-remote-scripts.md) | 遠隔検証スクリプト (scripts/remote.sh) | todo | P2 | 0002 |
-| [FEAT-0053](features/FEAT-0053-target-macos.md) | macOS ターゲットへの移植 | todo | P2 | 0052, 0045 |
-| [FEAT-0054](features/FEAT-0054-target-windows.md) | Windows ターゲットへの移植 | todo | P2 | 0052, 0045 |
+| [FEAT-0052](features/FEAT-0052-remote-scripts.md) | 遠隔検証スクリプト (scripts/remote.sh) | done | P2 | 0002 |
+| [FEAT-0053](features/FEAT-0053-target-macos.md) | macOS ターゲットへの移植 | done | P2 | 0052, 0045 |
+| [FEAT-0054](features/FEAT-0054-target-windows.md) | Windows ターゲットへの移植 | done | P2 | 0052, 0045 |
 | [FEAT-0055](features/FEAT-0055-list-fusion.md) | リスト融合 (foldr/build) | todo | P2 | 0112 |
 | [FEAT-0056](features/FEAT-0056-ww-call-by-value-local.md) | worker/wrapper の拡張 (値渡しの引数・局所関数) | done | P1 | 0041 |
 | [FEAT-0057](features/FEAT-0057-io-result-unboxing.md) | IO の結果の unboxing (bind を通る値の箱を消す) | done | P2 | BUG-0011 |
@@ -176,9 +176,16 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-1034](features/FEAT-1034-reuse-through-joins.md) | 再利用のトークンを `switch` の選択肢の合流ブロックへ渡す | done | P1 | 0022, 0079 |
 | [FEAT-1035](features/FEAT-1035-mir-bytecode-vm.md) | 共通 MIR の高速なバイトコード VM とストリーミング I/O | done | P1 | 0307 |
 | [FEAT-1036](features/FEAT-1036-github-ci.md) | GitHub Actions の CI (`ci/**` ブランチ、Docker、ビルド 1 回・テスト分割) | done | P0 | 0004 |
-| [FEAT-1037](features/FEAT-1037-ci-lint-first.md) | CI の書式と clippy を先に検査し、失敗を早く止める | in-progress | P1 | 1036 |
+| [FEAT-1037](features/FEAT-1037-ci-lint-first.md) | CI の書式と clippy を先に検査し、失敗を早く止める | done | P1 | 1036 |
 | [FEAT-1038](features/FEAT-1038-vm-own-heap.md) | VM 専用のヒープと型のないレジスタで、参照インタプリタの 10 倍を目指す | todo | P2 | 1035 |
 | [FEAT-1039](features/FEAT-1039-vm-remaining-cases.md) | ビルドなしの実行で残る `tests/mir/` の 5 件 (スレッド・イベントループ・`Std.Net`・深い相互の末尾呼び出し) | todo | P2 | 1035, 0309 |
+| [FEAT-1040](features/FEAT-1040-library-outputs-and-pic-runtime.md) | ライブラリの出力 (`--emit=obj\|staticlib\|cdylib`)・PIC のランタイム・ランタイムの初期化と終了の C API | done | P1 | 0047, 1026 |
+| [FEAT-1041](features/FEAT-1041-bidirectional-ffi-examples.md) | 双方向 FFI のサンプル (`examples/ffi/`) と自動テスト、C との呼び出しの費用の計測 | done | P1 | 1040, 0313 |
+| [FEAT-1042](features/FEAT-1042-llvm-ir-identity-gate.md) | LLVM IR の同一性のゲート (実行ファイルの IR のハッシュを出す `ir_hashes`) | done | P1 | 1040 |
+| [FEAT-1043](features/FEAT-1043-windows-io-layer.md) | Windows の I/O 層 (ソケット・イベントループ・プロセス・シグナル) | todo | P2 | 0054 |
+| [FEAT-1044](features/FEAT-1044-windows-allocator-region.md) | Windows での割り当て器の領域 (予約して、伸びるにつれてコミットする) | todo | P2 | 0054 |
+| [FEAT-1045](features/FEAT-1045-c-long-on-llp64.md) | LLP64 (Windows) の C の `long` を 32 ビットで扱う | todo | P2 | BUG-0200, 0054 |
+| [FEAT-1046](features/FEAT-1046-ci-bench-compare.md) | CI で、コミットのネイティブ速度を基準のコミットと比べる (`ci-bench`) | done | P1 | 1036, 1042 |
 
 
 ## aCHC
@@ -377,6 +384,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0310](features/FEAT-0310-cirkalang-lint.md) | CirkaLang の Linter (`cirkalang-lint` と `cirka lint`) | done | P1 | 0307 |
 | [FEAT-0311](features/FEAT-0311-cirkalang-lsp.md) | CirkaLang の Language Server (`cirkalang-lsp` と `cirka lsp`) | done | P1 | 0307, 0310 |
 | [FEAT-0312](features/FEAT-0312-per-module-checking-cache.md) | モジュールごとの検査とモジュールごとのコンパイルのキャッシュ | todo | P2 | 0309 |
+| [FEAT-0313](features/FEAT-0313-cl-export-c-functions.md) | CirkaLang の `export "C" fn` (C から呼べる関数)・C の ABI の検査・C ヘッダの生成 | done | P1 | 1040, 0307 |
 
 ## バグチケット
 
@@ -484,7 +492,36 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0126](bugs/BUG-0126-base-only-marking-cost.md) | 基の型だけを取るメタ変数の印付けが値を何度も複写し、Vulkan のゲートで推敲が 1.6 倍遅い | done | major | BUG-0081, FEAT-0307, FEAT-0306, FEAT-0255 |
 | [BUG-0127](bugs/BUG-0127-probe-out-of-fuel-silences-errors.md) | 組の型かどうかを調べる試しの推論が燃料を使い切ると、その定義の残りの誤りが報告されない | done | major | BUG-0069, BUG-0070, BUG-0081 |
 | [BUG-0128](bugs/BUG-0128-core-opt-slow-on-deep-expressions.md) | -O2 の Core の最適化が、深い式で長くかかる (`+` の 20,000 項で 323 s) | todo | minor | BUG-0069, BUG-0129 |
-| [BUG-0129](bugs/BUG-0129-core-to-mir-cost-on-long-lists.md) | 長いリストのリテラルで、Core から MIR への変換の時間とメモリが大きい (40,000 要素で 7.1 GB) | todo | major | BUG-0069, BUG-0128 |
+| [BUG-0129](bugs/BUG-0129-core-to-mir-cost-on-long-lists.md) | 長いリストのリテラルで、Core から MIR への変換の時間とメモリが大きい (40,000 要素で 7.1 GB) | done | major | BUG-0069, BUG-0128 |
+| [BUG-0147](bugs/BUG-0147-verifier-accepts-partly-defined-variables-at-joins.md) | MIR の検証器が、合流で一部の経路だけが定義する数 0 の変数を通す | done | major | FEAT-1035 |
 | [BUG-0151](bugs/BUG-0151-test-counts-glued-summary.md) | `scripts/test-counts.py` が libtest の結果の語に続いたハーネスの要約を数え落とす | done | minor | FEAT-1036, FEAT-1037 |
+| [BUG-0154](bugs/BUG-0154-staticlib-math-from-compiler-builtins.md) | `--emit=obj\|staticlib` の静的なリンクで、数学関数が compiler-builtins の弱い記号に解決されうる | todo | minor | FEAT-1040, BUG-0028 |
+| [BUG-0159](bugs/BUG-0159-win64-seh-epilogue-thunk-stubs.md) | Microsoft x64 で uwtable を付けるとサンクの入口が clang-23 で止まる | todo | minor | FEAT-0054, ADR-243 |
+| [BUG-0160](bugs/BUG-0160-macos-signal-numbers.md) | macOS ではプログラムが見るシグナルの番号が Linux と違う | todo | minor | FEAT-0053, ADR-259 |
+| [BUG-0165](bugs/BUG-0165-interp-os-layer-unsupported-on-windows.md) | Windows のインタプリタは OS 層 (ディレクトリ・子プロセス) を使えない | todo | minor | FEAT-0054, FEAT-1035 |
+| [BUG-0166](bugs/BUG-0166-interp-foreign-calls-need-x86-64-unix.md) | arm64 と Windows のインタプリタは C の関数を呼べない | todo | minor | FEAT-0053, FEAT-0054, FEAT-1035 |
+| [BUG-0169](bugs/BUG-0169-interp-os-layer-macos-unverified.md) | インタプリタの OS 層は macOS 向けに整えたが、動かして確かめていない部分が残る | todo | minor | FEAT-0053, FEAT-1035 |
+| [BUG-0170](bugs/BUG-0170-macos-errno-round-trip.md) | macOS で set_errno した値が errno で戻らない | done | major | FEAT-0053 |
+| [BUG-0171](bugs/BUG-0171-macos-errno-zero.md) | macOS で成功の後の errno が 1067 になる (getContents) | done | major | FEAT-0053, BUG-0170 |
+| [BUG-0172](bugs/BUG-0172-apple-clang-musttail.md) | Apple の clang で musttail の末尾呼び出しが失敗する | done | major | FEAT-0053 |
+| [BUG-0176](bugs/BUG-0176-remote-owner-rustup-on-first-install.md) | remote.sh の初回のインストールで利用者自身の rustup が動く | done | major | FEAT-0052, BUG-0177, BUG-0178 |
+| [BUG-0177](bugs/BUG-0177-remote-temporary-files-outside-workdir.md) | remote.sh の build・run が作業ディレクトリの外に一時ファイルを作る | done | major | FEAT-0052, BUG-0176, BUG-0178 |
+| [BUG-0178](bugs/BUG-0178-remote-sync-leaves-stale-files.md) | remote.sh の sync が git から消えたファイルを遠隔に残す | done | major | FEAT-0052, BUG-0176, BUG-0177 |
+| [BUG-0179](bugs/BUG-0179-module-lookup-case-insensitive-fs.md) | 大文字と小文字を区別しないファイルシステム (macOS, Windows) でモジュールのファイルを取り違え、aCHC が止まらず CirkaLang が偽の循環を報告する | done | major | FEAT-0052, FEAT-0053, FEAT-0054 |
+| [BUG-0180](bugs/BUG-0180-kqueue-event-mapping.md) | kqueue のイベントの写しが epoll と違う | done | major | FEAT-0053 |
+| [BUG-0181](bugs/BUG-0181-xnu-per-thread-sigpending.md) | XNU の sigpending はスレッドごとで、別のスレッドの待ちがシグナルを取れない | done | major | FEAT-0053 |
+| [BUG-0182](bugs/BUG-0182-libm-cbrt-differs.md) | libm_link が glibc の cbrt の丸めに頼っている | done | minor | FEAT-0053, BUG-0028 |
+| [BUG-0189](bugs/BUG-0189-module-lookup-unicode-normalization.md) | モジュール名のファイル探索が、Unicode の正規化 (NFC と NFD) の違うファイル名を区別する (macOS の HFS+・APFS) | todo | minor | BUG-0179 |
+| [BUG-0192](bugs/BUG-0192-import-alias-equal-to-module-name.md) | `import A as A;` は通るが、修飾名 `A.x` を使った所で「import していない」(E1101) になる | done | minor | FEAT-0313 |
+| [BUG-0193](bugs/BUG-0193-core-to-mir-cost-on-deep-case-chains.md) | 深い `case` の鎖や、関数を要素に持つ長いリストで、Core から MIR への変換が 2 乗の仕事をする (枝ごとの環境の写し・`predecessors()`・`RetWalk`・`lifted_env`) | done | minor | BUG-0069, BUG-0129 |
+| [BUG-0194](bugs/BUG-0194-export-type-checks-leftovers.md) | 書き出す関数の型の検査とヘッダの細かい残り (深さの数え方・型引数のある自己参照・名前) | done | minor | FEAT-0313 |
+| [BUG-0195](bugs/BUG-0195-staticlib-into-rust-host-duplicate-lang-items.md) | Cirka の静的なライブラリを Rust のプログラムにリンクすると、ランタイムの `rust_begin_unwind`・`rust_eh_personality` が std とぶつかる | done | minor | FEAT-1040, FEAT-1041, BUG-0154 |
+| [BUG-0199](bugs/BUG-0199-export-type-walk-exponential.md) | 書き出す関数の型の検査とヘッダの綴りが、入れ子の関数ポインタの幅に対して指数時間になる | done | minor | FEAT-0313, BUG-0194 |
+| [BUG-0200](bugs/BUG-0200-c-long-on-llp64-windows.md) | Windows (LLP64) で C の `long` を 64 ビットで渡す (対応するまで拒む) | done | major | FEAT-0054, FEAT-0313 |
+| [BUG-0203](bugs/BUG-0203-macos-universal2-slices-swapped.md) | macOS の universal2 の `cirka` と `achc` で、arm64 のスライスが入れ替わっている | done | major | FEAT-0053 |
+| [BUG-0204](bugs/BUG-0204-cross-check-own-usage-mark.md) | クロスビルドの検査が、スライスが自分のプログラムであることまでは確かめない | todo | minor | FEAT-0053, BUG-0203 |
+| [BUG-0205](bugs/BUG-0205-ci-bench-ir-threads-noisy.md) | ci-bench の命令数が、スレッドを使うプログラムで実行ごとに揺れ、誤って「Ir slow」の印が付く | todo | minor | FEAT-1046, FEAT-0262 |
+| [BUG-0210](bugs/BUG-0210-export-cycle-key-normalizes-aliases.md) | 書き出しの型の循環の鍵が、別名で入れ子にした型を引数に持つ包む型で指数の大きさになる | todo | minor | BUG-0199, BUG-0194, FEAT-0313 |
+| [BUG-0211](bugs/BUG-0211-export-stacked-memo-whole-stack-key.md) | 書き出しの型の検査とヘッダの覚えた表が道全体を鍵にし、包む型が段ごとに違うと道の数だけたどる | todo | minor | BUG-0199, BUG-0210, FEAT-0313 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

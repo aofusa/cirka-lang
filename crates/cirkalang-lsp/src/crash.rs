@@ -15,6 +15,7 @@
 //! one, so that a symbolic link planted there is never followed.
 
 use std::io::Write as _;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -34,7 +35,8 @@ pub fn hash(text: &str) -> u64 {
 
 /// The directory of the markers of the workspace `root`:
 /// `$XDG_RUNTIME_DIR/cirka-lsp/<hash of root>`, else
-/// `$XDG_CACHE_HOME/cirka-lsp/<hash>`, else `$HOME/.cache/cirka-lsp/<hash>`.
+/// `$XDG_CACHE_HOME/cirka-lsp/<hash>`, else `$HOME/.cache/cirka-lsp/<hash>`
+/// (on Windows also `%LOCALAPPDATA%\cirka-lsp\<hash>`, last).
 /// `var` reads an environment variable; a variable that is empty or not
 /// an absolute path counts as unset (the XDG rule). `None` when none is
 /// set: the server then runs without a marker.
@@ -42,7 +44,14 @@ pub fn state_dir(var: &dyn Fn(&str) -> Option<String>, root: &Path) -> Option<Pa
     let abs = |k: &str| var(k).map(PathBuf::from).filter(|p| p.is_absolute());
     let base = abs("XDG_RUNTIME_DIR")
         .or_else(|| abs("XDG_CACHE_HOME"))
-        .or_else(|| abs("HOME").map(|h| h.join(".cache")))?;
+        .or_else(|| abs("HOME").map(|h| h.join(".cache")))
+        .or_else(|| {
+            if cfg!(windows) {
+                abs("LOCALAPPDATA")
+            } else {
+                None
+            }
+        })?;
     let key = hash(&root.display().to_string());
     Some(base.join("cirka-lsp").join(format!("{key:016x}")))
 }
@@ -51,19 +60,50 @@ pub fn state_dir(var: &dyn Fn(&str) -> Option<String>, root: &Path) -> Option<Pa
 /// and checks that it is a directory, not a symbolic link, that no other
 /// user may write or read. False when it cannot be used: no marker then.
 pub fn prepare(dir: &Path) -> bool {
-    let _ = std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir);
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    b.mode(0o700);
+    let _ = b.create(dir);
     match std::fs::symlink_metadata(dir) {
+        // Windows has no mode bits: the directory is under the user's
+        // profile (`%LOCALAPPDATA%`), which other users cannot read.
+        #[cfg(unix)]
         Ok(m) => m.file_type().is_dir() && m.permissions().mode() & 0o077 == 0,
+        #[cfg(not(unix))]
+        Ok(m) => m.file_type().is_dir(),
         Err(_) => false,
     }
 }
 
 /// Whether the process `pid` is running.
+#[cfg(target_os = "linux")]
 pub fn alive(pid: u32) -> bool {
     Path::new("/proc").join(pid.to_string()).exists()
+}
+
+/// Whether the process `pid` is running: `kill -0` (no `/proc` here).
+#[cfg(all(unix, not(target_os = "linux")))]
+pub fn alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Whether the process `pid` is running: `tasklist` lists it (its CSV
+/// output quotes the pid; with no such process it prints an `INFO:` line).
+#[cfg(windows)]
+pub fn alive(pid: u32) -> bool {
+    std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\"")))
 }
 
 /// A document and its text, by hash.
@@ -93,10 +133,11 @@ impl Marker {
     pub fn write(&self, dir: &Path, pid: u32) {
         let tmp = dir.join(format!(".{PREFIX}{pid}.new"));
         let _ = std::fs::remove_file(&tmp);
-        let written = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let written = options
             .open(&tmp)
             .and_then(|mut f| write!(f, "{:016x}\n{}", self.hash, self.uri));
         if written.is_err() || std::fs::rename(&tmp, Self::path(dir, pid)).is_err() {
@@ -155,7 +196,7 @@ impl Marker {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::collections::HashMap;

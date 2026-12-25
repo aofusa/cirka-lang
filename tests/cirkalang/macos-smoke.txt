@@ -1,0 +1,125 @@
+# The programs of tests/cirkalang/run that run on a Mac with the toolchain
+# cross-built in Docker (FEAT-0053 round 2b, ADR-286,
+# 15-gpu-and-remote.md §3.2.5). scripts/mac-run-tests.sh builds each one on
+# the Mac with the universal2 `cirka` of `scripts/build-cross.sh macos
+# --runtime` (CIRKA_RUNTIME_DIR=rt/<triple>, Apple's clang as CIRKA_CLANG),
+# once with the release and once with the debug runtime (leak check on),
+# and runs it. Expected output: `<name>.macos.stdout` (and `.exitcode`)
+# when it exists, else `<name>.stdout`, as the run harness reads them. One
+# path per line, under tests/cirkalang/run, without `.cirka`. It is
+# the Windows list (windows-smoke.txt) with the categories that macOS has
+# ported and Windows has not (sockets, the event loop, session channels)
+# and more programs of arrays, strings and C calls.
+#
+# Left out (each category, with the programs of it):
+# - What codegen refuses for AArch64 (`check_target`: C callbacks, and C
+#   structs by value on any target but x86-64 System V), since the runner
+#   may run on an arm64 Mac: v006/extern_callbacks, v006/extern_records,
+#   v006/many_params. They also have C helpers (`<name>.c`, compiled for
+#   Linux by the harness).
+# - Paths under /tmp or /proc (a program with files writes outside the
+#   work directory, which the hosts' rule forbids): v002/std_fs, tool_wc;
+#   v003/borrow_file, do_patterns; v007/builder_resize, capabilities,
+#   effect_files, cap_thread. v005/os_tool is the program of processes
+#   (`spawn`, `wait`, `kill`) and signals (`SIGINT`, `SIGTERM` on the event
+#   loop), and it makes its test directory under /tmp, so it is left out
+#   too: the runtime's unit tests (os::tests, evloop::tests) cover those
+#   on the Mac (FEAT-0053).
+# - Z3 (`-- requires: z3` of the verifier) and what may need it without the
+#   header: v010/forward_contracts, trait_method_contracts(_v2),
+#   used_before_signature, and every other program of v010 but the two
+#   below (refinements, contracts, `requires`); v004/* (proofs,
+#   refinements, totality); v006/sized_arrays, string_views;
+#   v007/float_reduction_order, large_arrays.
+# - C libraries that a Mac does not have and the tools of C libraries:
+#   OpenBLAS and LAPACKE (v006/linalg, linalg_inplace), Vulkan and glslc
+#   (v006/vulkan_compute).
+# - Programs that test the front end, not the runtime (their result is the
+#   same on every target): the type-level and trait programs of v002
+#   (derive, result_try, tests_stripped, trait_context, trait_generic_loop,
+#   trait_hkt, trait_num, trait_recursive_use, trait_super, linear_params,
+#   case_unknown_type, do_last_poly_io), v006/impl_value, impl_value_expr,
+#   v007/cap_erased, cap_none, effect_direct, effect_loop, fixed_loops_hand,
+#   product_join, sum_boxed_results, sum_results, v005/array_sizes,
+#   v001/if_comparisons, v003/borrow_unit_loop, short_circuit. The Windows
+#   list keeps two programs of v010 as the syntax smoke test.
+# - ThreadSanitizer (`-- tsan: 1`) and valgrind (`-- memcheck:`): Linux
+#   tools. The programs with those headers (v005/async, threads;
+#   v007/session, session_fork) are in the list and run as plain programs
+#   with the release and the debug runtime.
+# Not run for each program, as the harness does: the interpreter (the
+# expected output is the file's), `-O0` and `-O2` (the build's default),
+# the allocation limits of the headers (`max-allocs` and the like).
+
+# Values, data types, output, exit codes and panics.
+v001/adt
+v001/drop
+v001/exit
+v001/fib
+v001/map
+v001/numbers
+v001/panic
+v001/recursion
+v001/unique
+v001/vect
+v002/array_bounds
+v002/raii_drop
+v002/raii_io_value
+v002/raii_release
+v002/trait_basic
+v003/lazy_stream
+v003/region_graph
+v007/effects
+v010/syntax_v2
+# Arrays, unboxed arrays, borrows, vectors and hugepage-advised memory.
+v002/array_basic
+v002/array_unique
+v002/uarray
+v002/uarray_noalloc
+v002/vec
+v003/borrow_array
+v003/borrow_loop
+v003/owned_loop
+v006/uarray_quicksort
+v007/array_reads
+v007/fixed_loops
+# Standard input (`<name>.stdin`).
+v001/io
+v002/std_stdin
+# Non-ASCII UTF-8 text on the console or in a pipe (and stdin), strings
+# and the byte search of the strings (vector steps).
+v001/strings
+v002/strings
+v007/concat_empty
+v007/fold_accumulator
+v007/string_bytes
+v007/string_search_paths
+v007/string_write_clamp
+v010/show_linear
+# Arguments (none, as the run harness passes), the environment and the clock.
+v002/std_env
+# C calls: libc (`long` is 64-bit on macOS), the system zlib (`-lz`),
+# `Storable`, pointers and the C types' sizes.
+v002/ffi_libc
+v006/storable
+v006/uarray_ptr
+v006/zlib
+v007/io_after_case
+# Threads, `Mutex`, `Chan` and `MVar`, and session channels over them.
+v005/mvar_chan
+v005/send
+v005/threads
+v007/session
+v007/session_fork
+# The C library's math functions: Apple's libm, before the runtime's
+# compiler-builtins. `libm_link.macos.stdout` is Apple's `3` for cbrt(27).
+v006/libm_link
+v006/std_math
+# Sockets (TCP and UDP on 127.0.0.1, port 0) and the event loop (kqueue):
+# timers, `after`, tasks, many clients on one loop, timeouts.
+v005/async
+v005/async_task
+v005/http_echo
+v005/net_tcp
+v005/net_udp
+v007/net_recv_empty

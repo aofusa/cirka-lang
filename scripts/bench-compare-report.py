@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""The report of scripts/bench-compare.sh (FEAT-1046, 10-testing.md §6.4).
+
+    python3 -I scripts/bench-compare-report.py RES_DIR OUT_DIR \\
+        --base SHA --head SHA [--wall-flag 1.05] [--ir-flag 1.01]
+
+RES_DIR holds one directory per measured program, `<name>.<impl>`, with
+the files the script writes:
+
+    state       built | ok | no-base | build-failed | mismatch | run-failed
+                | too-slow
+    detail      what went wrong, one line
+    name impl   the program and its implementation (cirka, cirka-direct,
+                achc-own, achc-plain)
+    args_wall   the arguments of the wall-clock runs
+    args_cg     the arguments of the callgrind runs
+    pass1.json  hyperfine, `base` then `head`; pass2.json: `head` then `base`
+    wall        ok | skipped: <why>
+    ir_base ir_head   the callgrind instruction counts, or timeout | error
+    cg          ok | timeout | skipped | error
+    kind        `http`: the program is the HTTP server, with `rounds.tsv`
+                (tree, round, requests/s, p99 in microseconds); the odd
+                rounds are the pass in which the base ran first
+
+and writes report.md and report.json to OUT_DIR, one summary line per
+program to standard output, and exits 1 when a program did not build, printed
+something else, failed to run, or a tool failed; 0 otherwise. A slowdown is
+only flagged:
+
+  wall-clock   `slow`   the ratio head / base of the pooled medians is above
+                        the flag (default 1.05) and so is the ratio of each
+                        of the two passes: the slowdown is outside the
+                        spread between the passes
+               `noisy`  the ratio is above the flag but a pass is not
+  instructions `slow`   the ratio is above the flag (default 1.01)
+
+Standard library only.
+"""
+
+import argparse
+import json
+import os
+import statistics
+import sys
+
+FAILED_STATES = ("build-failed", "mismatch", "run-failed")
+
+
+def read(path, default=""):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def hyperfine_times(path):
+    """{'base': [seconds], 'head': [seconds]} of one hyperfine export."""
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    return {r["command"]: [float(t) for t in r["times"]] for r in data["results"]}
+
+
+def wall_from_hyperfine(res):
+    passes = []
+    for name in ("pass1.json", "pass2.json"):
+        p = os.path.join(res, name)
+        if not os.path.exists(p):
+            return None
+        passes.append(hyperfine_times(p))
+    return passes
+
+
+def wall_from_http(res):
+    """The time of a request (microseconds) in each round; the odd rounds
+    are one pass, the even rounds the other."""
+    passes = [{"base": [], "head": []}, {"base": [], "head": []}]
+    for line in read(os.path.join(res, "rounds.tsv")).splitlines():
+        tree, rnd, rps, _p99 = line.split("\t")
+        if float(rps) <= 0:
+            continue
+        # Seconds per request, so that every program has a time.
+        passes[0 if int(rnd) % 2 else 1][tree].append(1.0 / float(rps))
+    if not all(passes[0].values()) or not all(passes[1].values()):
+        return None
+    return passes
+
+
+def wall_entry(passes, flag, unit_scale):
+    base = [t for p in passes for t in p["base"]]
+    head = [t for p in passes for t in p["head"]]
+    ratio = statistics.median(head) / statistics.median(base)
+    per_pass = [
+        statistics.median(p["head"]) / statistics.median(p["base"]) for p in passes
+    ]
+    if ratio > flag and min(per_pass) > flag:
+        verdict = "slow"
+    elif ratio > flag:
+        verdict = "noisy"
+    else:
+        verdict = None
+    return {
+        "base": statistics.median(base) * unit_scale,
+        "head": statistics.median(head) * unit_scale,
+        "ratio": ratio,
+        "pass_ratios": per_pass,
+        "spread": [min(per_pass), max(per_pass)],
+        "runs": [len(base), len(head)],
+        "flag": verdict,
+    }
+
+
+def program(res, label, wall_flag, ir_flag):
+    entry = {
+        "label": label,
+        "name": read(os.path.join(res, "name"), label.split(".")[0]),
+        "impl": read(os.path.join(res, "impl"), label.split(".")[-1]),
+        "state": read(os.path.join(res, "state"), "unknown"),
+        "detail": read(os.path.join(res, "detail")),
+        "args": read(os.path.join(res, "args_wall")),
+        "args_ir": read(os.path.join(res, "args_cg")),
+        "wall": None,
+        "ir": None,
+        "failed": False,
+    }
+    if entry["state"] in FAILED_STATES or entry["state"] in ("built", "unknown"):
+        # `built` means the script stopped before comparing the output.
+        entry["failed"] = True
+        return entry
+    if entry["state"] != "ok":
+        return entry
+    http = read(os.path.join(res, "kind")) == "http"
+    if http:
+        passes = wall_from_http(res)
+        unit = ("us/request", 1e6)
+    else:
+        passes = wall_from_hyperfine(res)
+        unit = ("ms", 1e3)
+    if passes is not None:
+        entry["wall"] = wall_entry(passes, wall_flag, unit[1])
+        entry["wall"]["unit"] = unit[0]
+    else:
+        entry["wall_note"] = read(os.path.join(res, "wall"), "not measured")
+    cg = read(os.path.join(res, "cg"))
+    if cg == "ok":
+        b, h = int(read(os.path.join(res, "ir_base"))), int(read(os.path.join(res, "ir_head")))
+        ratio = h / b if b else float("inf")
+        entry["ir"] = {
+            "base": b,
+            "head": h,
+            "ratio": ratio,
+            "flag": "slow" if ratio > ir_flag else None,
+        }
+    elif cg:
+        entry["ir_note"] = cg
+        if cg == "error":
+            entry["failed"] = True
+            entry["detail"] = entry["detail"] or "callgrind failed"
+    return entry
+
+
+def fmt_ratio(x):
+    return f"{x:.3f}"
+
+
+def fmt_num(x):
+    return f"{x:,.0f}" if x >= 100 else f"{x:,.2f}"
+
+
+def summary_line(e):
+    head = f"bench-compare: {e['label']:<28}"
+    if e["failed"] or e["state"] != "ok":
+        return f"{head} {e['state'].upper()}: {e['detail']}"
+    w, i = e["wall"], e["ir"]
+    parts = []
+    if w:
+        parts.append(
+            f"wall {fmt_ratio(w['ratio'])} [{fmt_ratio(w['spread'][0])}-{fmt_ratio(w['spread'][1])}]"
+            + (f" {w['flag'].upper()}" if w["flag"] else "")
+        )
+    else:
+        parts.append(f"wall {e.get('wall_note', '-')}")
+    if i:
+        parts.append(f"Ir {fmt_ratio(i['ratio'])}" + (" SLOW" if i["flag"] else ""))
+    else:
+        parts.append(f"Ir {e.get('ir_note', '-')}")
+    return f"{head} {'  '.join(parts)}"
+
+
+def markdown(entries, base, head, wall_flag, ir_flag):
+    out = [
+        "## bench-compare",
+        "",
+        f"- base: `{base}`",
+        f"- head: `{head}`",
+        f"- flags: wall-clock ratio above {wall_flag:.2f} in both passes (`slow`), "
+        f"above it in the pooled median only (`noisy`); instructions ratio above {ir_flag:.2f}",
+        "- ratio = head / base; above 1 is slower. For `http-server` the time is "
+        "microseconds per request (1 / requests per second).",
+        "- instructions (Ir): callgrind on `args.small` with the system allocator "
+        "(`CIRKA_ALLOC=system`); the head is the commit CI ran (on a lane branch, a "
+        "commit with the same tree as the branch's head).",
+        "",
+        "| program | arguments | base | head | ratio | spread | base Ir | head Ir | Ir ratio | flag |",
+        "|---|---|---:|---:|---:|---|---:|---:|---:|---|",
+    ]
+    for e in entries:
+        label = f"`{e['label']}`"
+        if e["state"] != "ok" or e["failed"]:
+            out.append(
+                f"| {label} | | | | | | | | | **{e['state']}**: {e['detail']} |"
+            )
+            continue
+        w, i = e["wall"], e["ir"]
+        flags = []
+        if w and w["flag"]:
+            flags.append(f"wall {w['flag']}")
+        if i and i["flag"]:
+            flags.append("Ir slow")
+        if w:
+            wall_cells = (
+                f"{fmt_num(w['base'])} {w['unit']} | {fmt_num(w['head'])} {w['unit']} | "
+                f"{fmt_ratio(w['ratio'])} | "
+                f"{fmt_ratio(w['spread'][0])} to {fmt_ratio(w['spread'][1])}"
+            )
+        else:
+            wall_cells = f"- | - | - | {e.get('wall_note', '-')}"
+        if i:
+            ir_cells = f"{i['base']:,} | {i['head']:,} | {fmt_ratio(i['ratio'])}"
+        else:
+            ir_cells = f"- | - | {e.get('ir_note', '-')}"
+        args = e["args"] or "none"
+        if e["args_ir"] and e["args_ir"] != e["args"]:
+            args += f" (Ir: {e['args_ir']})"
+        out.append(
+            f"| {label} | {args} | {wall_cells} | {ir_cells} | {', '.join(flags) or '-'} |"
+        )
+    flagged = [
+        e for e in entries
+        if (e["wall"] and e["wall"]["flag"] == "slow") or (e["ir"] and e["ir"]["flag"])
+    ]
+    failed = [e for e in entries if e["failed"] or e["state"] in FAILED_STATES]
+    others = [e for e in entries if e["state"] not in ("ok",) + FAILED_STATES]
+    ratios = [e["wall"]["ratio"] for e in entries if e["wall"]]
+    irs = [e["ir"]["ratio"] for e in entries if e["ir"]]
+    out += ["", "### Summary", ""]
+    out.append(f"- programs: {len(entries)}, compared: {sum(1 for e in entries if e['wall'] or e['ir'])}")
+    if ratios:
+        gm = statistics.geometric_mean(ratios)
+        out.append(f"- wall-clock: geometric mean of the ratios {gm:.3f}, worst {max(ratios):.3f}")
+    if irs:
+        gm = statistics.geometric_mean(irs)
+        out.append(f"- instructions: geometric mean of the ratios {gm:.4f}, worst {max(irs):.4f}")
+    if flagged:
+        out.append("- flagged: " + ", ".join(f"`{e['label']}`" for e in flagged))
+    else:
+        out.append("- flagged: none")
+    if failed:
+        out.append("- **failed**: " + "; ".join(f"`{e['label']}` ({e['state']}: {e['detail']})" for e in failed))
+    if others:
+        out.append("- not compared: " + "; ".join(f"`{e['label']}` ({e['state']}: {e['detail']})" for e in others))
+    out.append("")
+    return "\n".join(out)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("res")
+    ap.add_argument("out")
+    ap.add_argument("--base", default="")
+    ap.add_argument("--head", default="")
+    ap.add_argument("--wall-flag", type=float, default=1.05)
+    ap.add_argument("--ir-flag", type=float, default=1.01)
+    a = ap.parse_args()
+    labels = sorted(
+        d for d in os.listdir(a.res) if os.path.isdir(os.path.join(a.res, d))
+    )
+    entries = [program(os.path.join(a.res, d), d, a.wall_flag, a.ir_flag) for d in labels]
+    os.makedirs(a.out, exist_ok=True)
+    md = markdown(entries, a.base, a.head, a.wall_flag, a.ir_flag)
+    with open(os.path.join(a.out, "report.md"), "w", encoding="utf-8") as f:
+        f.write(md)
+    doc = {
+        "base": a.base,
+        "head": a.head,
+        "wall_flag": a.wall_flag,
+        "ir_flag": a.ir_flag,
+        "programs": entries,
+    }
+    with open(os.path.join(a.out, "report.json"), "w", encoding="utf-8") as f:
+        json.dump(doc, f, indent=2, sort_keys=True)
+        f.write("\n")
+    for e in entries:
+        print(summary_line(e))
+    failed = [e for e in entries if e["failed"] or e["state"] in FAILED_STATES]
+    flagged = [
+        e for e in entries
+        if (e["wall"] and e["wall"]["flag"] == "slow") or (e["ir"] and e["ir"]["flag"])
+    ]
+    print(
+        f"bench-compare: {len(entries)} programs, {len(flagged)} flagged, "
+        f"{len(failed)} failed"
+    )
+    if not entries:
+        print("bench-compare: no program was measured", file=sys.stderr)
+        return 1
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

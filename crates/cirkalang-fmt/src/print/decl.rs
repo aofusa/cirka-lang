@@ -11,7 +11,8 @@ use cirkalang_syntax::lexer::{Kw, Tok};
 /// A declaration as it is printed: a function is its signature and its
 /// clause.
 enum Item<'d> {
-    Fn(&'d Decl, Option<&'d Decl>),
+    /// The signature, the clause, and the `export "C"` before it.
+    Fn(&'d Decl, Option<&'d Decl>, Option<&'d Decl>),
     Method(&'d Decl),
     Other(&'d Decl),
 }
@@ -19,7 +20,8 @@ enum Item<'d> {
 impl<'d> Item<'d> {
     fn span(&self) -> Span {
         match self {
-            Item::Fn(d, _) | Item::Method(d) | Item::Other(d) => d.span,
+            Item::Fn(_, _, Some(x)) => x.span,
+            Item::Fn(d, _, None) | Item::Method(d) | Item::Other(d) => d.span,
         }
     }
 }
@@ -35,8 +37,23 @@ fn items(decls: &[Decl]) -> Vec<Item<'_>> {
                     matches!(&c.kind, DeclKind::Clause { name, .. }
                         if names.len() == 1 && *name == names[0].0)
                 });
-                out.push(Item::Fn(d, clause));
+                out.push(Item::Fn(d, clause, None));
                 i += if clause.is_some() { 2 } else { 1 };
+            }
+            // `export "C"` and the function after it (spec-v0.1.1.md §1).
+            DeclKind::Export(_)
+                if matches!(
+                    decls.get(i + 1).map(|s| &s.kind),
+                    Some(DeclKind::Sig { .. })
+                ) =>
+            {
+                let sig = &decls[i + 1];
+                let clause = decls.get(i + 2).filter(|c| {
+                    matches!((&sig.kind, &c.kind), (DeclKind::Sig { names, .. }, DeclKind::Clause { name, .. })
+                        if names.len() == 1 && *name == names[0].0)
+                });
+                out.push(Item::Fn(sig, clause, Some(d)));
+                i += if clause.is_some() { 3 } else { 2 };
             }
             DeclKind::Clause { .. } => {
                 out.push(Item::Method(d));
@@ -213,7 +230,19 @@ impl Printer<'_> {
 
     fn decl_item(&mut self, it: &Item, effect: bool) -> Doc {
         match it {
-            Item::Fn(sig, clause) => self.fn_decl(sig, *clause, effect),
+            Item::Fn(sig, clause, None) => self.fn_decl(sig, *clause, effect),
+            Item::Fn(sig, clause, Some(x)) => {
+                let head = match &x.kind {
+                    // The symbol as written, with its escapes.
+                    DeclKind::Export(e) => match &e.symbol {
+                        Some((_, sp)) => format!("export \"C\" = {} ", self.literal(*sp, false)),
+                        None => "export \"C\" ".to_string(),
+                    },
+                    _ => String::new(),
+                };
+                let f = self.fn_decl(sig, *clause, effect);
+                concat(vec![text(head), f])
+            }
             Item::Method(d) => self.method(d),
             Item::Other(d) => self.decl(d),
         }
@@ -337,6 +366,11 @@ impl Printer<'_> {
                 s.doc()
             }
             DeclKind::Extern(x) => self.extern_block(d, &mods, x),
+            // Printed with its function (`items`).
+            DeclKind::Export(_) => {
+                self.fail(d.span, "an export without its function");
+                nil()
+            }
             DeclKind::Tests(ds) => {
                 let b = self.decl_block(d.span, ds, false);
                 concat(vec![text(format!("{mods}tests ")), b])

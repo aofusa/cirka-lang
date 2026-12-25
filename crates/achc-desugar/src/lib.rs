@@ -693,6 +693,8 @@ impl Ds {
             strict_arrays: false,
             libs: prims.libs.clone(),
             uncaught_hook: None,
+            exports: Vec::new(),
+            c_long_uses: Vec::new(),
         };
         let builtin = |n: &str| {
             matches!(

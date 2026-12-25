@@ -356,6 +356,79 @@ dup するのと、例外を捕まえたスレッドがその参照を drop す�
 そう表す (`cirka_testkit::run_with_stdin`)。CLI の `run` (`achc`・`cirka`・`cirka-mir`) も、シグナルで終わったプログラムの終了コードを
 128 + シグナル番号にする (01-architecture.md §5)。
 
+### 7.1 ライブラリの起動と終了 (FEAT-1040、ADR-238)
+
+ライブラリ (`--emit=obj|staticlib|cdylib`、07-backend.md §4.1) には C の `main` がなく、ホストのプログラムが起動と終了を決める。
+ライブラリ用のランタイム (`--cfg cirka_lib`、ADR-236) は、`main` の代わりに C の API を持つ
+(`crates/cirka-runtime/include/cirka_lib.h`、`src/library.rs`)。
+
+```c
+int cirka_rt_init(void);      /* CIRKA_RT_OK (0)・CIRKA_RT_ON_RUNTIME_THREAD (-2) */
+int cirka_rt_shutdown(void);  /* CIRKA_RT_OK (0)・CIRKA_RT_THREADS_RUNNING (1)・
+                                 CIRKA_RT_NOT_INITIALIZED (-1)・CIRKA_RT_ON_RUNTIME_THREAD (-2) */
+```
+
+- **参照カウント**: 2 つとも、ロックの中の数で数える。スレッド安全で、何度呼んでもよい。最初の init が準備をし、
+  最後の shutdown (数が 0 に戻る) が後始末をする。初期化されていないときの shutdown は何もせずに -1 を返す。
+  ランタイムが起動したスレッド (`spawn` のスレッド・スレッドプール。C のコールバックの中など) からの init と shutdown は、どちらも
+  何もせず (数も変えず) に -2 を返す。そのスレッドは `thread::running` に数えられ、ランタイムの状態を使っているので、後始末はできない。
+  初期化済みのランタイムの中で動いているので、init も要らない。init だけが成功すると、C の関数の中の init と shutdown の組が
+  呼ぶたびに数を 1 つ残し、ホストの最後の shutdown が後始末をしなくなる。shutdown が 1 を返した後 (数は 0、Cirka のスレッドが動いている)
+  にそのスレッドが init すると、初期化をやり直してしまう。見分けは TLS ブロックの `runtime_thread` で行う (ランタイムが起動したスレッド
+  (`main` のスレッド・`thread::enter_thread`) だけが 1 にし、ホストのスレッドでは 0 のまま。生成コードが読まない最後の欄)。
+  後始末の後の init はもう一度準備をする (何度でも繰り返せる)。
+- **準備**: プロセスを MT にし (`become_mt`、§9)、生成コードの `cirka_module_init` を呼ぶ。`cirka_module_init` は `cirka_main` が
+  `main` の前にすること (捕まらなかった例外のフックの登録・アンワインドの様式・循環回収) をする。MT にするのは、ホストが自分の
+  スレッドから Cirka のコードを呼べるようにするため (ランタイムはホストのスレッドの作成を見られない)。そのため循環回収は働かない (§9.2)。
+- **ホストのスレッド**: スレッドは、その前に終わった init の後でだけ Cirka のコードを呼べる。そのスレッドで `cirka_rt_init` を
+  呼べば足りる (数のロックで準備の後に順序付けられる)。ホストのスレッドの TLS ブロックは最初の使用で 0 から使い始める (§9.2)。
+  スレッドの番号はそのときに付け (init・shutdown・書き出した関数の入口)、スタックの範囲は不明 (0) とする。
+- **後始末**: Cirka のコードが起動したスレッドとスレッドプールの仕事 (`thread::running`) は待たない (終わらないスレッドもある。
+  `start::finish` と同じ)。標準出力をフラッシュし、その周回の統計 (`CIRKA_STATS=1`、下の「周回ごとの統計」) を報告する。それらのスレッドがもう動いていなければ、
+  スレッドプールを止めてそのスレッドの終了を待ち (次の仕事がプールを起動し直す)、debug ランタイムで `CIRKA_LEAK_CHECK=1` なら
+  リーク (CAF から到達できるものを除く。前の報告の印は消してから数える) を報告して 0 を返す。動いていれば、プールとリークの報告には
+  触れずに 1 (`CIRKA_RT_THREADS_RUNNING`) を返す (それらのスレッドはどのオブジェクトも使いうる)。どちらでも数は 0 になり、
+  プロセスを終えずに戻る。ヒープ・評価済みの CAF・TLS ブロックは次の init のために残す。
+- **ホストのスレッドの終わり** (ADR-285、Linux): ホストのスレッドは、番号を付けるとき (`tls::assign_id`) に 1 度だけ、glibc の
+  `__cxa_thread_atexit_impl(dtor, NULL, &__dso_handle)` でスレッドの終わりのデストラクタを登録する (`library::watch_host_thread`)。
+  ランタイムが起動したスレッド (`runtime_thread` = 1) は始まるときに番号が付くので登録しない。スレッドが終わると (ホストの主スレッドでは
+  `exit` の中で)、デストラクタ (`library::host_thread_end`) がランタイムのスレッドの終わりと同じく `alloc::thread_exit` (フリーリストを
+  プールへ、統計を合計 `TOTALS` へ) と `net::thread_exit` (受信のバッファの解放) を呼ぶ。Cirka のコードは動かさず、確保もしない。
+  glibc はこのデストラクタを、スレッドの静的・動的な TLS と `pthread_key` の値を解放する前に呼ぶので、TLS ブロックはまだ使える。
+  ヒープとプールは周回をまたいで残るので、最後の shutdown の後や次の init の前に走ってもよい (`HEAP_LOCK` を取るだけ)。
+  デストラクタは最後にスレッドの番号を 0 に戻す。glibc はデストラクタを登録の逆の順に呼ぶので、Cirka の最初の呼び出しより前に登録された
+  デストラクタ (C++ の `thread_local` など) がこの後で Cirka のコードを呼ぶことがある。その呼び出しは番号を付け直して終わりを再び登録し、
+  glibc は呼び出しの途中で登録されたデストラクタも呼ぶので、その分のフリーリストと統計も戻る。`pthread_key` のデストラクタ (glibc はこれらの
+  後に呼ぶ) からの最初の呼び出しは対象外で、その分はスレッドに残る (リークで、メモリ安全の違反ではない)。
+  登録ごとに glibc は `__dso_handle` の示す共有オブジェクトの参照を持つので、登録が残っている間は `dlclose` してもアンマップしない
+  (デストラクタが走った時点でアンマップするのではなく、後の `dlclose` か終了のときに外す)。init と shutdown と `dlclose` を同じスレッドで
+  呼ぶホストでは、そのスレッドが登録するので、ライブラリは終了まで外れない (安全側)。glibc がメモリ不足で登録できなければ、そのスレッドは
+  フリーリストと統計を残したまま終わる (フックがなかったときと同じ)。`cfg(all(cirka_lib, target_os = "linux"))` だけにあり、
+  実行ファイルのランタイムは変えない。
+- **ライブラリのリンクの前提** (ADR-285): glibc 2.18 以降 (`__cxa_thread_atexit_impl`)。`__dso_handle` はどのリンクでも C コンパイラの
+  `crtbegin*.o` が定義する (共有ライブラリでは `.so` のもの、静的なリンクでは実行ファイルのもの) ので、ホストは C コンパイラの
+  ドライバ (`cc`・`clang`) でリンクする。`-nostartfiles` や `ld` の直接の呼び出しで `staticlib`・`obj` をリンクすると、`__dso_handle` が
+  未定義でリンクに失敗する。
+- **周回ごとの統計** (ADR-285): 最後の shutdown の報告 (`CIRKA_STATS=1`) は、前の報告からの周回の分を出す (`alloc::take_stats`)。
+  合計と shutdown を呼んだスレッドの数を取り出して 0 に戻すので、数は前の報告の合計を引いたものになり、最大値 (`max_live`) は合計と
+  shutdown を呼んだスレッドの分を報告で数え直す (動いているホストのスレッドは、自分の最大値と数を報告の前から持ち越す)。前の周回で
+  確保したオブジェクトをこの周回で解放できるので、ある周回の解放の数が確保の数を超えることがある (報告は数をそのまま出し、生きている
+  オブジェクトの数は引き算の折り返しで数える)。報告に入るのは、その間に終わったスレッド (ホストのスレッドはフックで、ランタイムのスレッドは `thread_exit` で)・
+  スレッドプールの仕事・shutdown を呼んだスレッドの分。shutdown のときにまだ動いているホストのスレッドの分はその報告に入らず、
+  そのスレッドが終わった後の報告に入る。実行ファイルは 1 度だけ報告するので変わらない (`total_stats`)。
+- **シグナルとスタック**: シグナルハンドラ (スタックあふれの報告) を入れず、大きなスタックのスレッドも作らない。Cirka のコードは
+  呼び出し側のスレッドのスタックで動く。スタックの大きさはホストが決める。
+- **致命的な経路**: `io::fatal`・ランタイムのパニック・捕まらなかった Cirka の例外は、実行ファイルと同じくプロセスを終える。
+  書き出した関数 (`export "C" fn`、08-ffi.md §10.2、ADR-248) の中では、TLS ブロックの `export` (実行中の書き出し関数の記号。入れ子は
+  入口が前の値に戻す) を見て、`cirka: uncaught exception in exported function <sym>: <text>` を出して `abort` する。C へは戻らない。
+- **書き出した関数とスレッド** (ADR-249): ライブラリでは、最初の init の準備の終わりに準備の旗を立て、最後の shutdown の後始末の
+  始めに下ろす。入口 (`cirka_export_enter`) は、ランタイムが起動したスレッドか旗が立っているときだけ Cirka のコードを動かし、
+  そうでなければ `cirka: <sym> was called before cirka_rt_init` で中止する。ホストのスレッドに特別な準備はしない (TLS ブロックは
+  最初の使用で 0 から)。ただしスタックの境界も代替シグナルスタックもないので、そこでのスタックあふれはランタイムの報告ではなく
+  ホストのクラッシュになる。実行ファイルでは旗を立てない。C が起動したスレッドからの呼び出しは
+  `cirka: <sym> was called on a thread that the Cirka runtime did not start (…)` で中止する (そのスレッドではランタイムが MT でなく、
+  途中から MT にするのは主スレッドの原子的でない操作と競合するので健全でない)。
+
 ## 8. debug ランタイムの検査
 
 - 各オブジェクトに確保番号とマジック値を付ける(ヘッダの前に 16 バイトの追加領域)。
@@ -395,6 +468,24 @@ OS のスレッド (pthread) を 1 対 1 で使う。グリーンスレッドは
 - ランタイムのスレッドごとの状態 (アロケータのフリーリスト・統計・スレッド番号・スタックの範囲) は 1 つの TLS ブロックに置く。
   安定版の Rust の `no_std` には `#[thread_local]` がないので、`global_asm!` で `.tbss` にブロックを定義し、`asm!` で
   `fs:0` + `@tpoff` (local-exec) の番地を得る。ランタイムは実行ファイルに静的にリンクされるので local-exec でよい。
+- ライブラリ (ADR-237): local-exec は共有ライブラリにリンクできない。ライブラリ様式の生成コードは、ブロックを local-dynamic で
+  宣言し、その番地を返す `define hidden ptr @cirka_tls_addr()` を定義する。ライブラリ用のランタイム (`--cfg cirka_lib`) は
+  `tls::tls()` を `cirka_tls_addr()` の呼び出しにし、`%fs` 相対の命令列を使わない。ブロックの定義と大きさ・各フィールドの
+  オフセット (`tls::tests::generated_code_offsets`) は同じで、ELF の `.tbss` に残る。生成コードのインラインの確保も同じブロックを
+  local-dynamic で読む。契約は「モジュールが `cirka_tls_addr` を定義し、ランタイムはそれでブロックを読む」だけで、P2C-2 は Mach-O・COFF で
+  同じ契約を使う (そこではブロックをモジュールが定義する)。
+- ライブラリの費用: ライブラリ用のランタイムの `tls()` は、毎回の関数の呼び出し (`cirka_tls_addr`) になる。`.so` では
+  さらに `__tls_get_addr` を通る (local-dynamic)。`heap()`・`thread_id()`・`errno_ptr()`・`call_1()`・評価中のサンクの持ち主の印が
+  これを使う。第 2 ラウンドで Cirka のコードを呼べるようになったら測る。`cdylib` のモジュールを `-mtls-dialect=gnu2` (TLSDESC) で
+  コンパイルするのが、測る候補 (今は足さない)。
+- Linux 以外 (macOS、のちに Windows。ADR-260): 生成コードのモジュールがブロックを定義する
+  (`@cirka_tls_block = hidden thread_local global [624 x i8] zeroinitializer, align 64`、ターゲットの既定の TLS のモデル:
+  Mach-O の TLV、COFF の TLS) と `cirka_tls_addr` も定義し、ランタイムはブロックをそれだけで読む
+  (`cfg(any(cirka_lib, not(target_os = "linux")))`)。大きさ 624 はコード生成の `TLS_BLOCK_SIZE` とランタイムの単体テスト
+  `tls::tests::block_size` が同じ数を持つ (64 ビットのどのターゲットでも同じ)。費用: Darwin の TLV の参照は毎回の関数の呼び出し
+  (TLV の記述子の関数) になり、その上に `cirka_tls_addr` の呼び出しが載る。macOS の単体テストでは、標準ライブラリの
+  `thread_local!` が代わりを務める。`align 64` は Linux 以外では願いにすぎない: dyld は TLV の領域を `malloc` の 16 バイトの整列で
+  取りうる。ランタイムが要るのは `align_of::<Tls>()` (16) だけなので、単体テストも Linux 以外ではそれを確かめる。
 - フリーリストはスレッドごと。別のスレッドが解放したオブジェクトは解放したスレッドのフリーリストに入る。スレッドの終了時に
   フリーリストを大域のプールへ返し、ページを切り出す前にプールから取る。ページの切り出しは大域のスピンロックの中で行う。
   確保の高速経路 (フリーリストから 1 つ取る) はレジスタを退避しない葉の関数で、初期化・補充・大きなオブジェクトは別の関数に置く
@@ -705,3 +796,201 @@ libc の関数を包み、ライブラリが `Result` にしやすい形で返�
   ホスト名。ヘッダ `cirka_rt.h` がライブラリ用のモジュールの公開する関数をすべて宣言していることも調べる。
 - CirkaLang の実行テスト `tests/cirkalang/run/v005/os_tool.cirka` (spec-v0.0.5.md §3.6) は、プロセスへ送ったシグナルをループで受ける前に
   スレッドプールを起動しておく。最初のスレッドかプールのスレッドがシグナルをブロックしていなければ、`SIGUSR2` でプロセスが終わる。
+
+## 12. プラットフォーム層 (FEAT-0053・FEAT-0054、ADR-258〜262・ADR-268〜270・ADR-273〜280・ADR-282)
+
+ランタイムのうち OS を知るのは `src/sys/` だけにする (ADR-258)。ランタイムは C ライブラリにだけ依存する。
+
+- `sys/mod.rs`: 移植できる面。ほかのモジュールは、意味がどの OS でも同じ `sys::` の名前を使う。Linux にしかない呼び出しの代わりに、
+  ランタイムが要るものを名指す関数を置き、OS ごとのモジュールが実装する: `errno_location` (`__errno_location`・`__error`)、
+  `linux_errno`/`os_errno` (下記)、`random_bytes` (`getrandom`・256 バイトずつの `getentropy`)、`pipe_cloexec` (`pipe2`・`pipe` と `fcntl`)、
+  `socket_nonblock`・`accept_nonblock` (`SOCK_NONBLOCK|SOCK_CLOEXEC`・`fcntl` と `SO_NOSIGPIPE`)、`advise_hugepage`
+  (`madvise(MADV_HUGEPAGE)`・何もしない)、`environ_ptr` (`environ`・`_NSGetEnviron()`)、`stack_size` (glibc はそのまま、macOS は 16 KiB の倍数)、
+  シグナルの集合 (`sigset_t::{EMPTY, FULL, from_mask, add, remove, contains}`) と動作 (`sigaction_t::new`)、時計・`open`・`MSG_*` の定数。
+  まだ移植していないものは `sys::unsupported` で「… is not supported on macOS yet」と終える (未定義の動作にしない)。
+- `sys/posix.rs`: Linux と macOS が同じ ABI で持つ関数の宣言。型と定数は OS ごとのモジュールのもの。
+- `sys/linux.rs`: glibc の x86-64 の定数と構造体、Linux だけの関数、I/O の生のシステムコール (`raw`)。前と同じ。
+- `sys/macos.rs`: x86-64 と arm64 の macOS (どちらも LP64 で値は同じ)。値は SDK のヘッダ (xnu の `bsd/sys/*.h`、Libc、libpthread) から取り、
+  構造体の大きさとオフセットを `const` の検査で固定する。違いの主なもの: `O_*`・`MAP_ANON` (0x1000)・`SA_*`・シグナルの番号、32 ビットの
+  `sigset_t` と 16 バイトの `sigaction`、`si_addr` が 24 バイト目の `siginfo_t`、`SOL_SOCKET` (0xffff) と `SO_*`、`AF_INET6` (30)、
+  ソケットのアドレスの `sa_len`、`addrinfo` の `ai_canonname` が `ai_addr` の前、`pthread_mutex_t` (64)・`pthread_cond_t` (48、
+  初期値に署名がある)・`pthread_attr_t` (64)、ポインタの `posix_spawn*_t`、64 ビットの inode の `stat`・`dirent`
+  (x86-64 では `stat$INODE64` などの記号)、`MSG_NOSIGNAL` の代わりにソケットの `SO_NOSIGPIPE`。`sigtimedwait` はないので、
+  集合のシグナルを `EVFILT_SIGNAL` で見る kqueue を作り、呼んだスレッドに保留のもの (`raise`・`pthread_kill`) があれば `sigwait` で取り、
+  なければ残りの時間だけ kqueue で待って、報告されたシグナルを下の「シグナル」の規則で取る (ADR-269・ADR-273。時間 0 も同じ)。`communicate` は入力のパイプに
+  `F_SETNOSIGPIPE` を付ける。子プロセスは `POSIX_SPAWN_CLOEXEC_DEFAULT` で起こし、渡す記述子だけを名指す (`pipe` などの後の `fcntl` までに
+  別のスレッドが起こした子へ記述子が漏れないように。ADR-268)。`cirka_fd_limit_raise` は `OPEN_MAX` (10240) まで。
+- errno の番号 (ADR-259): ランタイムとプログラムが見る errno は、どの OS でも Linux の番号にする。`tls::errno()`・`set_errno` と、
+  errno を値で返す呼び出し (`SO_ERROR`、`posix_spawnp`) で `linux_errno`/`os_errno` を通す。macOS の 1〜34 は 11 (EDEADLK) を除いて同じで、
+  11 と 35 (EAGAIN) を入れ替え、36〜106 は表で写す。Linux にない errno は `1000 + n`。写しはすべての値の置換 (`sys/darwin_errno.rs`、ADR-273) で、
+  `set_errno(v)` の後の `errno()` はどの値でも `v` になる (OS にない値や 9999 のような番兵も)。一対一にするため、Linux の 95 は macOS の
+  `ENOTSUP` (45。ファイルの API が返すもの。ADR-277)、61 は `ENODATA` (96) に当て、`EOPNOTSUPP` (102)・`ENOATTR` (93) は `1102`・`1093` になる。`errno_text.rs` (Linux の文) とライブラリの
+  errno の定数はそのまま使える。生成コードが `cirka_errno` を `TLS_ERRNO_AT` から直接読むのは Linux だけで、ほかの OS では呼ぶ (ADR-268)。
+  だからプログラムが `cirka_errno` で見る errno は、C の関数 (FFI) を呼んだ後でもどの OS でも Linux の番号になる。OS の番号のままなのは、
+  C のコードが自分で読む `errno` だけ。
+- シグナルの番号は OS のもの (macOS の SIGUSR1 は 30、SIGCHLD は 20)。プログラムが Linux の番号を書いていると macOS では別のシグナルになる
+  (BUG-0160)。`ends_process` は OS ごとの既定の動作の表を持つ。
+- スレッドのブロック: §9.2 (ADR-260)。コールバックのスタブ (ADR-261): x86-64 の macOS は同じスタブを Mach-O の指示で置く (C の記号の先頭の `_`)。
+  AArch64 ではコンパイラがコールバックを拒む (ADR-244) ので、スタブの表を置かず、`cirka_callback_new` は誤りで終える。
+  `call_on_stack` は AArch64 の形を持つ (古いスタックポインタを callee-saved の x20 に。x19 は LLVM のもの)。
+- 例外: macOS の libSystem は Itanium の `_Unwind_*` を持つので、アンワインドの様式はそのまま使える。例外のレジスタ 0・1 は
+  x86-64 の rax・rdx、arm64 の x0・x1 で、DWARF の番号は同じ。
+- `.text.hot.*` の `link_section` は ELF の名前なので Linux だけに付ける (Mach-O の節は `segment,section`)。
+- イベントループのバックエンド (ADR-270): `poller.rs` が OS を知る唯一の部分で、記述子の登録・状態の問い直し・待ち・ほかのスレッドからの
+  起こしを持つ。`evloop` は論理を持ち、イベントをどの OS でも epoll のビット (`poller::IN`・`OUT`・`PRI`・`ERR`・`HUP`・`RDHUP`) で読む。
+  Linux は epoll・eventfd・生のシステムコールのまま (同じ呼び出しを同じ順に、インラインで)。macOS はループごとに kqueue を 1 つ持ち、
+  記述子ごとに `EVFILT_READ` と `EVFILT_WRITE` を `EV_ADD | EV_CLEAR` で登録する (エッジトリガで、`EV_ADD` は登録済みのものを
+  問い直して今の状態を報告する: `EPOLL_CTL_MOD` と同じ)。登録は `EV_RECEIPT` で 1 つずつ結果を受け取り、待っているイベントを取らない。
+  記述子にないフィルタ (kqueue の `EVFILT_WRITE`、パイプの逆の端) はそれだけ失敗する: 待つ向きなら待ちを errno で失敗させ、
+  そうでなければその向きを準備済みとして扱う (後でその向きを待つと問い直して失敗する)。起こしは同じ kqueue の `EVFILT_USER`
+  (`EV_CLEAR`、`NOTE_TRIGGER` で起こす) で、kqueue は受け箱が持ち、最後の参照で閉じる (リモートが残っていても起こせる)。
+  イベントの写し (`poller::kevent_bits`、ADR-275): macOS は同じ場面で Linux の epoll が出すものを出す。kqueue は終わりをどの記述子でも
+  `EV_EOF` で出すので、登録のときに `fstat` で記述子の種類 (`poller::Kind`) を調べて `Slot::kind` に持ち、それで写す。
+  `EVFILT_READ` は `IN`、`EVFILT_WRITE` は `OUT`、読みの `EV_OOBAND` は `PRI`、`EV_ERROR` (`data` が errno) は `ERR`。
+  パイプ・FIFO・端末 (`S_IFIFO`・`S_IFCHR`、`pipe_poll`): 書き手がいなくなった読む端は `HUP` (読める)、読み手がいなくなった書く端は `ERR`。
+  ソケット (`S_IFSOCK`、`tcp_poll`): 相手の FIN は `RDHUP` (読める)、自分の `shutdown(SHUT_WR)` は何も変えない (epoll は `OUT` を出し続ける)、
+  両方の向きが終わったら `HUP` (フィルタは自分の向きしか出さないので、見た終わりを `kind` に覚える。書きのフィルタを先に登録するのは、
+  登録の時点で両方が終わっていれば書きの終わりが先に報告されるようにするため)、`EV_EOF` の `fflags` (`so_error`: リセット・接続の拒否) は `ERR`。
+  通常のファイル・ディレクトリ・ブロック装置は epoll と同じく `EPERM` で断る (`poll` がない)。XNU の kqueue は自分のフィルタのない文字装置
+  (`/dev/null`・`/dev/zero`) を `EINVAL` で断るので、それも epoll と同じ `EPERM` にする (Linux の epoll も `/dev/null` を `EPERM` で断る。
+  テスト `dev_null_is_refused_as_by_epoll`)。XNU の `fstat` は kqueue を `S_IFIFO` と報告するので、kqueue はパイプとして読む (読めるになるだけなので害はない)。`dispatch` の不変条件 (`ERR`・`HUP` は両方の向きを準備済みにして `EV_ERROR` を報告、
+  `RDHUP`・`PRI` は `sticky` だけ) はそのまま。起こしの `NOTE_TRIGGER` は受け箱の `data` を載せる (`EV_ADD` なしの変更も `udata` を書くため)。kqueue は記述子を閉じるとそのフィルタを消す (epoll と同じ)。番号の再利用は
+  登録の番号 (`Slot::ident`) が見分ける (前のまま)。
+- シグナル (ADR-269): `cirka_os_signalfd` は集合のシグナルを `EVFILT_SIGNAL` で報告する kqueue を返す (`sys::signalfd`)。シグナルは
+  Linux と同じくブロックしたままで、動作 (disposition) は変えない。だから子は既定のマスクと動作で始まる (`POSIX_SPAWN_SETSIGMASK`)。
+  `EVFILT_SIGNAL` はブロックされたシグナルの送信も記録する。読み (`sys::signalfd_read`) は報告を 1 つ待たずに取り (なければ EAGAIN)、
+  その保留を取る (Linux の読みが保留を取るのと同じ。外さないとブロックを外したときに動く)。XNU は保留のシグナルをスレッドごとに持ち、
+  `sigpending` は呼んだスレッドのものしか見せない (BUG-0181) ので、`sigpending` では決めない。報告されたシグナル `s` は、動作を一度
+  無視するものにしてすぐ戻して取る (ADR-276): XNU は動作が無視するものになったシグナルの保留をすべてのスレッドから消す (bsd/kern/kern_sig.c の
+  `setsigvec` と `clear_procsiglist`。POSIX の求めるとおり)。既定で無視するシグナル (SIGURG・SIGCHLD・SIGIO・SIGWINCH・SIGINFO) と
+  SIGCONT は `SIG_DFL` にし、ほかは `SIG_IGN` にする (`SIG_DFL` では既定で終わるシグナルがプロセスを終わらせる)。SIGCHLD を `SIG_IGN` に
+  すると XNU は `P_NOCLDWAIT` を立て、その間に終わった子をシステムが刈り取り (`kern_exit.c`)、`waitpid` が ECHILD になって終わりの状態が
+  失われるため (2a-5)。SIGCHLD の旗 (`SA_NOCLDSTOP`・`SA_NOCLDWAIT`) は元の動作のままにし、もう `SIG_IGN` のものは取るものがないので触らない。取るのは待たないので、保留がなくても (別の待ちが取った、送ったときに無視していた)
+  止まらない。間に送られたものは捨てられて kqueue が報告するので、取る前に送られたのと同じになる。動作の変更はランタイムの中で 1 つの錠で順に行う
+  (`cirka_os_signal_action` も。取りの戻しが新しい動作の上に古いものを戻さない)。
+  作る前から呼んだスレッドに保留のシグナルは、kqueue を作った後に `sigpending` で見つけ、その場で取って、一度だけの `EVFILT_USER` の事象で
+  報告させる (送り直すと別のスレッドに 2 つ目が保留になりうる。kqueue が先なので、間に送られたものも失わない)。この報告の読みも
+  シグナルを取る (開始の後の送信が 2 つ目を保留にしているかもしれない。取りは待たない。2a-5)。シグナルの `EVFILT_SIGNAL` の
+  knote は消さない (消すと、その間の送信の報告が失われる)。送信の報告を読んだときは、同じシグナルのまだ読んでいない開始時の報告を消す
+  (Linux では開始時の保留と読みまでの送信は 1 つ)。読みまでの何回かの送信は 1 つの報告になる (`EV_CLEAR`。Linux と同じ)。
+  既定で無視する SIGURG・SIGCHLD・SIGIO・SIGWINCH・SIGINFO を `SIG_DFL` のまま送ると、XNU はブロックしていても捨てる (`p_sigignore`)。
+  Linux はブロックしたものを保留に残すので、ランタイムが見ている間 (待ちの間と、記述子を閉じるまで) は何もしないハンドラ (`SA_RESTART`) を
+  `SIG_DFL` の代わりに入れ、最後の見張りが終わったら、まだそのハンドラなら `SIG_DFL` に戻す (記述子を閉じるところで `sys::fd_closing` を呼ぶ。
+  Linux では何もしない)。だから `SIG_DFL` のシグナルの素の `sigwait` も止まらない。見ている間にプログラムが `SIG_DFL` にしても、このハンドラを
+  入れる。見張りの前からあるスレッドはそのシグナルをブロックしていないことがあり、そこでハンドラが動くと、`SA_RESTART` でも kevent・poll・
+  nanosleep は EINTR で戻る。ランタイムの待ちはどれもやり直す: ループの kevent はその回をやり直して時間を計り直し、時間付きのシグナルの待ちは
+  残りを計り直す。`sigwait` は Darwin の libc が EINTR をシグナルなしの 0 にするので、それもやり直す。`communicate` の poll・`waitpid`・
+  読み書きもやり直す (読み書きは `SA_RESTART` で再開される)。
+  限界 (Linux と違うところ): (1) 待ちや記述子を始める前にプロセスへ送られ、別のスレッドに保留のシグナルは見えない (呼んだスレッドのものだけを見る)。
+  XNU の `sigpending` が呼んだスレッドのものしか見せないため。(2) 開始時の報告を読んだ後に届いた、それより前の送信の報告は、もう一度の読みに
+  なる (Linux では 2 つが 1 つにまとまる。2 つ目の読みは、1 つ目が取った後なので取るものがない。報告は減らないし、止まらない)。(3) 見張りが始まる前に送られた、既定で無視するシグナルは XNU が捨てている。
+  (4) 読みの取りは、別のスレッドへ `raise`・`pthread_kill` で送られて保留のもの (kqueue は報告しない) も消す。たとえばスレッド B が SIGUSR2 を
+  ブロックして `pthread_kill(B, SIGUSR2)` を受けた後に読みが取ると、B の後の `sigwait` はそれを見ない。Linux の読みは呼んだスレッドと
+  プロセスの保留だけを取り、B のものは残る。開始時の報告の読みも送信の報告の読みも同じ (2a-6)。(5) もう `SIG_IGN` でブロックされた
+  SIGCONT は、XNU では保留に残ることがある (取りは `SIG_IGN` のものに触らない)。Linux の読みはそれを取る。ブロックを外すと捨てられるので
+  害はない (2a-6)。
+  前の版の限界 (別のスレッドの `sigwait` が間に取ると読みが止まる、送ったときだけ無視していたものの読みが止まる) は、待たずに取るのでなくなった。
+  専用のシグナルのスレッドで (1) は消せるが、プロセスへのシグナルは XNU がブロックしていない最初のスレッドへ配るので、すべてのスレッドが同じマスクを持つことが要る。ループはこの kqueue の記述子をほかの記述子と同じく読みで待つ。
+  違い: kqueue はプロセスへ送られたシグナルだけを報告する (スレッドへの `raise`・`pthread_kill` は報告しない)。子の待ちは `waitpid` のまま
+  (`cirka_os_wait`。kqueue は要らない)。
+- macOS のソケット: `MSG_NOSIGNAL` がないので、ランタイムが作るソケットに `SO_NOSIGPIPE` を付け、`cirka_fd_handle` もソケットに付ける
+  (受け継いだもの・`socketpair`・C から来たもの)。`accept` したソケットは BSD では `O_NONBLOCK` を受け継ぐが `FD_CLOEXEC` は受け継がない
+  ので、`accept_nonblock` が両方を付ける。`connect` の EINPROGRESS (36) は errno の表で Linux の 115 になる。
+- ビルド (ADR-262): `scripts/build-runtime.sh` は Linux 以外では release と debug の 2 つの様式だけを作り (tsan とライブラリの様式は Linux だけ)、
+  `--target <triple>` で別のターゲット向けにコンパイルだけする (`target/rt-<triple>/`・`target/rt-debug-<triple>/`。MSVC では
+  `cirka_rt.lib`)。CI は clippy のジョブで 2 つの macOS のターゲットと `x86_64-pc-windows-msvc` に clippy と両方の様式のビルドをかける
+  (`scripts/ci.sh runtime-targets`)。ランタイムにビルドスクリプトはなく、C やアセンブリを別にコンパイルしない (`global_asm!` だけ)。
+
+### 12.1 Windows (FEAT-0054 第 2 段の 1、ADR-278〜280・ADR-282)
+
+x86-64 の Windows (`x86_64-pc-windows-msvc`) では、`sys/windows.rs` が Universal CRT (UCRT) と文書化された Win32 の関数 (kernel32・bcrypt)
+を手で宣言し、ランタイムの使う `sys::` の名前と型を POSIX の形で出す (ADR-278)。クレートは足さない。移植したものはプログラムに見える
+動作を Linux に合わせる: errno は Linux の番号、出力のバイト、終了コード。リンク (lld-link と MSVC の CRT・SDK) は第 2 段の 2 で、
+CRT のライブラリ・kernel32.lib・bcrypt.lib はドライバが渡す (静的な CRT だけ、07-backend.md §4.2、ADR-283)。
+
+- 移植したもの:
+  - メモリ: 匿名の `mmap` は `VirtualAlloc(MEM_RESERVE|MEM_COMMIT)` (保護は `PROT_*` から。`PROT_NONE` は `PAGE_NOACCESS`)、`mprotect` は
+    `VirtualProtect`、`munmap` は `VirtualFree(MEM_RELEASE)` (ファイルのビューは `UnmapViewOfFile`)。割り当ての粒度は 64 KiB。Windows は
+    過剰コミットしないので、`MAP_NORESERVE` で 256 MiB (`NORESERVE_LIMIT`) を超えるものは `ENOMEM` で断る。使っているところ:
+    割り当て器の領域 (`alloc.rs`、64 GiB から半分ずつ 1 GiB まで: すべて断られ、`malloc` の様式 2 になる。性能の限界:
+    大きさのクラスと 1 回の比較の領域の判定が使えない。予約して伸びるにつれてコミットする形は FEAT-1044)、ファイルの写像 (`os.rs`、ファイルの大きさ、読むだけ: `CreateFileMappingW`・`MapViewOfFile`)。一部だけを外す呼び出しはない。
+    遅延コミットは設計していない (FEAT-1043 の先の課題)。`advise_hugepage` は何もしない。
+  - スレッド: `CreateThread` (スタックの大きさは `STACK_SIZE_PARAM_IS_A_RESERVATION`、64 KiB に切り上げ)。小さな箱の入口が
+    `SetThreadStackGuarantee(64 KiB)` を呼んでから関数を呼び、結果を `pthread_join` (`WaitForSingleObject`・`CloseHandle`) まで持つ。
+    切り離したスレッドのハンドルはすぐ閉じる。ガードの大きさは OS のもの。ロックは `SRWLOCK`、条件変数は `CONDITION_VARIABLE`
+    (`SleepConditionVariableSRW`)。どちらも 0 で初期化され、破棄は何もしない。`sched_yield` は `SwitchToThread`、プロセッサの数は
+    プロセスのアフィニティのマスク (`GetProcessAffinityMask`) のビットの数で、読めなければ (スレッドが複数のプロセッサグループに
+    あるときは 0) `GetSystemInfo` の今のグループの数。Windows 11 より前のプロセスは 1 つのグループで走るので、すべてのグループを
+    数えるとプールが詰め込みすぎになる。シグナルのスタック (`install_alt_stack`) は Windows では取らない (スタックの保証が代わる)。`setrlimit` は何もしない (`getrlimit` は UCRT の上限 8192)。
+  - ファイル: UCRT の記述子 (`_read`・`_write`・`_close`・`_fstat64`・`_wstat64`・`_wunlink`・`_wmkdir`・`_wrmdir`・`_pipe`)。
+    `open` は `CreateFileW` で開いて `_open_osfhandle` で記述子にし、いつもバイナリで継承しない。共有は読み・書き・削除
+    (`FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`) なので、開いているファイルや `map_file` で写したファイルの
+    `unlink`・`rename` は Linux と同じく成功する。`O_CREAT|O_EXCL` は `CREATE_NEW`、`O_CREAT|O_TRUNC` は `CREATE_ALWAYS`、`O_CREAT` は
+    `OPEN_ALWAYS`、`O_TRUNC` は `TRUNCATE_EXISTING`、ほかは `OPEN_EXISTING`。`O_APPEND` は `_open_osfhandle` に渡し、ディレクトリも開ける
+    (`FILE_FLAG_BACKUP_SEMANTICS`)。エラーは Win32 の表で写す。限界: 消した開いているファイルの名前は、最後のハンドルが閉じるまで残る
+    (同じ名前で作り直せないことがある)。`O_*` と `S_IF*` は UCRT の値を持つので、呼び手は訳さない。`stat_t` は `struct _stat64`
+    (56 バイト)。`lstat` は `stat` と同じ (UCRT はシンボリックリンクを見分けない)。`write` は 1 GiB ずつ書き、`read` は `i32::MAX` までで
+    短く読む。`rename` は POSIX と同じく置き換える (`MoveFileExW(MOVEFILE_REPLACE_EXISTING)`)。`readdir` は `FindFirstFileW`・`FindNextFileW`
+    で `.` と `..` も返し (Linux と同じ、`os.rs` が除く)、ファイルには `ENOTDIR`。`getcwd`・`chdir`・`gethostname` は
+    `GetCurrentDirectoryW`・`SetCurrentDirectoryW`・`GetComputerNameExW(ComputerNameDnsHostname)`。起動で 0・1・2 を `_setmode(_O_BINARY)` にし、
+    UCRT の不正な引数のハンドラを何もしないものにする (閉じた記述子への `_close` などは、プロセスを終えずに `EBADF` を返す)。
+  - 時計: `CLOCK_MONOTONIC` は `QueryPerformanceCounter`/`QueryPerformanceFrequency` (秒と余りに分けて桁あふれしない)、`CLOCK_REALTIME` は
+    `GetSystemTimePreciseAsFileTime` (1601 年から 1970 年へ)。乱数は `BCryptGenRandom(NULL, …, BCRYPT_USE_SYSTEM_PREFERRED_RNG)` を 1 GiB ずつ。
+  - 終了: `_exit` は UCRT の `_exit`。CRT の `abort` は呼ばない (3 で終わり、Windows Error Reporting を起こしうる)。ランタイムの中断
+    (`sys::abort`: 領域・循環の回収の記憶不足) は文を書いた後 Linux の SIGABRT と同じ 134 で終える。内部の誤り (パニック) は Linux と
+    同じ 3。シグナルによる終了 (`cirka_exit_signal`) は、シェルが示す `128 + sig` で終える。起動で
+    `SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX)` を呼び、落ちたときにダイアログで遠隔のテストを止めない。
+  - スタックあふれ: 起動で `AddVectoredExceptionHandler(1, …)` を置き、`EXCEPTION_STACK_OVERFLOW` と、ランタイムのスタックのガード
+    (`stack_lo` の下の 64 KiB) の中のアクセス違反を、Linux の SIGSEGV のハンドラと同じ「stack overflow」と終了コード 2 で報告する
+    (巻き戻さない)。それ以外のアクセス違反は、ほかに誰も扱わなければ未処理の例外のフィルタが「segmentation fault」と 139 で終える。
+    メインを含むすべてのランタイムのスレッドが `SetThreadStackGuarantee` を持つので、ハンドラは溢れたスタックの上で走れる。
+  - 例外のフックの新しいスタック (ADR-282): スタックの半分より深いところで捕まらなかった例外のフック (`call_hook`、§6.5) は、
+    Linux と macOS の写像と `call_on_stack` の代わりに、ファイバーで走る (`sys::run_on_fiber`)。スレッドを
+    `ConvertThreadToFiberEx(FIBER_FLAG_FLOAT_SWITCH)` でファイバーにし (`IsThreadAFiber` がすでにそうだと言えば `GetCurrentFiber`)、
+    `CreateFiberEx` (コミット 64 KiB、予約はスレッドのスタックの大きさ + 64 KiB。メインは 512 MiB + 64 KiB) で作ったファイバーに
+    `SwitchToFiber` で移る。ファイバーは `SetThreadStackGuarantee` を呼んでからフックを呼び、戻ったら元のファイバーに移る。元の側が
+    `DeleteFiber` し、自分でファイバーにしたときだけ `ConvertFiberToThread` で戻す。Win64 の予約はアドレス空間だけで、OS がファイバー
+    自身のガードページで少しずつコミットし、TEB のスタックの欄とスタックの保証をファイバーと一緒に切り替えるので、ファイバーの上の
+    あふれは普通の `EXCEPTION_STACK_OVERFLOW` (「stack overflow」、2) になる。ファイバーの境界を越えて巻き戻すものはない。ファイバーを
+    作れなければフックはその場で走る。
+  - コールバックのスタブ: 同じ命令を COFF の指示で置く (`.section .text$cirka_callback_stubs,"xr"`、最後に `.text` へ戻る。`.hidden` なし)。
+    `r10` は Microsoft x64 でも `nest` (ADR-261)。
+  - スレッドのブロック (ADR-260): Linux 以外と同じく生成コードのモジュールがブロック (`@cirka_tls_block`) と `cirka_tls_addr` を定義し、
+    LLVM が COFF の TLS (`.tls$` の節と `_tls_index`) で出す。ランタイムはブロックを定義しない。TLS のディレクトリ (`_tls_used`) は
+    MSVC の CRT (`tlssup`) が与えるので、リンクに CRT が要る。
+- UTF-8 と UTF-16 (ADR-280): 境界は UTF-8、その下は UTF-16。
+  - 引数: CRT の `main(argc, argv)` は入口のままで、`argv` は使わず `GetCommandLineW` を Microsoft の C ランタイムの規則で分ける
+    (shell32 なし、Rust の標準ライブラリと同じ: プログラム名は引用符で始まれば次の引用符まで、`2n` 個の `\` の後の `"` は `n` 個と引用の
+    切り替え、`2n + 1` 個は `n` 個と文字の `"`、引用の中の `""` は 1 つの `"`)。プログラム名は `\` でも区切り、末尾の `.exe` を落とす
+    (メッセージが Linux と同じ `prog: …` になる)。
+  - 環境: `GetEnvironmentStringsW` を最初の使用 (起動) で一度だけ UTF-8 の `environ` の形の表にする (`environ_ptr`・`getenv`)。
+    `=` で始まるもの (ドライブの作業ディレクトリ) は除く。`getenv` は Windows と同じく名前の ASCII の大文字小文字を区別しない。
+  - パス: UTF-8 を UTF-16 にして `_w*`・`*W` の関数に渡す。不正な UTF-8 のパスは `EILSEQ`。
+  - OS からの不正な UTF-16 (対のないサロゲート) は U+FFFD にする。
+  - コンソール: 標準出力・標準エラーがコンソールのとき (`_get_osfhandle` の `GetConsoleMode` が成功する)、UTF-8 を UTF-16 にして
+    `WriteConsoleW` で書く。不正な列は U+FFFD、書き込みの終わりで切れた列は次の書き込みに持ち越す (同時に別のスレッドが同じ
+    コンソールに書いているときは、その書き込みは自分のバイトだけを訳す)。`isatty` はコンソールかどうか (UCRT の `_isatty` は
+    `NUL` も端末とする)。標準出力・標準エラーがコンソールかどうかは最初の使用で一度だけ決めて atomic に持つ (書くたびの
+    `_get_osfhandle`・`GetConsoleMode` をなくす)。プログラムがその後で自分で記述子 1・2 を差し替えても気づかない。パイプとファイルは Linux と同じくバイト。限界: コンソールからの入力は `_read` のまま (コンソールの
+    入力のコードページのバイト)。標準入力はバイナリのモードなので、コンソールの行は `\r\n` で終わる。どちらも FEAT-1043 で
+    `ReadConsoleW` にして直す。
+  - 純粋な部分 (UTF-8/16 の変換、コマンドラインの分割、時計の算術、errno の表) は `sys/windows_util.rs`・`sys/windows_errno.rs` に置き、
+    どの OS でもコンパイルして単体テストを Linux で回す (`darwin_errno.rs` と同じ)。
+- errno (ADR-279): UCRT の番号 (1〜42 と POSIX の補遺 100〜140) と Linux の番号のすべての値の置換 (`sys/windows_errno.rs`)。0〜34 は 26 を
+  除いて同じ (UCRT の `ETXTBSY` は 139)、36〜42 と 100〜140 は表で写す。Linux の 95 は `EOPNOTSUPP` (130)、11 は `EAGAIN` (11) に当て、
+  `ENOTSUP` (129)・`EWOULDBLOCK` (140)・`STRUNCATE` (80) は `1000 + n`。Win32 の関数で作った代わりの関数は `GetLastError` を表で Linux の
+  errno に写し (知らないものは `EIO`)、UCRT の番号で持つ (macOS が Darwin の番号で持つのと同じ)。`BCryptGenRandom` の NTSTATUS も同じ。
+  strerror の文は glibc のまま (`errno_text.rs`)。
+- まだ移植していないもの (FEAT-1043): ソケット (`net.rs`)、イベントループ (`poller.rs` の Windows の裏方、`evloop.rs`)、プロセスの起動と
+  待ち (`os.rs`)、シグナルの待ちと signalfd、`fcntl`、アンワインドのモードの捕捉 (`cirka_personality`。コード生成が Windows での捕捉を
+  拒む、ADR-244)。`sys/windows.rs` が POSIX の名前と型の代わりの関数を持ち、呼ばれると「… is not supported on Windows yet」と
+  終了コード 2 で終える。シグナルの動作 (`sigaction`)・マスク (`pthread_sigmask`)・`sigaltstack` は受け付けて何もしない (起動とスレッドが
+  どのプログラムでも呼ぶ)。`raise`・`kill` は終える。
+- 単体テスト: Unix の API (パイプ・ソケット・epoll と kqueue・プロセス・シグナル・`dup2`) を使うモジュールのテスト (`tests.rs` と
+  `guard`、`io`・`os`・`poller`・`net`・`evloop`) は `cfg(all(test, unix))` で Windows 向けのテストのビルドから外す (Linux と macOS の
+  テストは減らない)。CI は Windows のターゲットに `--tests` を付けた clippy も回す。テストのハーネスの下では `start::main` が走らない
+  ので、`windows_*` のテストは最初にプロセスの設定 (`sys::process_setup`、一度だけ: 不正な引数のハンドラ・バイナリのモード・
+  エラーモード) を呼び、記述子を開け閉めするものは `test_lock` を取る。`sys/windows.rs` と `exception.rs` の `windows_*` のテスト
+  (スレッドと結果、ロックと条件変数、ファイル、共有して消せる開いたファイルと写したファイル、置き換える `rename`、`readdir`、時計、
+  乱数、メモリ、環境と errno、スタックの終わり近くの例外のフック) は Windows の遠隔ホストで初めて走る。
+

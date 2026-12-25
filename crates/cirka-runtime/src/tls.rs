@@ -5,7 +5,13 @@
 //! link-time offset). Stable Rust without `std` has no `#[thread_local]`,
 //! so the block is defined with `global_asm!` and addressed with `asm!`.
 //! The runtime is linked statically into the executable, which local-exec
-//! requires.
+//! requires. The library flavours (`--cfg cirka_lib`, ADR-237) keep the
+//! definition but ask the generated module for the address instead
+//! (`cirka_tls_addr`), as local-exec does not link into a shared object.
+//! Outside Linux (Mach-O, COFF) the generated module defines the block
+//! itself, with the target's default TLS model, and the runtime reads it
+//! only through `cirka_tls_addr` (ADR-260); in the unit tests there, a
+//! `thread_local!` of the standard library stands in for it.
 //!
 //! The block holds the thread's allocator state (free lists, statistics):
 //! an allocation finds it with one load of the thread pointer, and needs
@@ -56,8 +62,9 @@ pub struct Tls {
     /// first use (null until then): see [`errno_ptr`].
     pub errno_at: *mut core::ffi::c_int,
     /// The buffer `net.rs` reads into (null until the first read). A
-    /// thread the runtime started frees it when it exits; a foreign thread
-    /// keeps it, as it keeps its free lists (`alloc::thread_exit`).
+    /// thread the runtime started frees it when it exits, and a library's
+    /// host thread when it ends (`library::host_thread_end`), with its
+    /// free lists (`alloc::thread_exit`).
     /// Next to `cur_loop` and `errno_at`: a receive uses the three.
     pub recv_buf: *mut u8,
     /// `cirka_call_1` (generated code), asked on first use (None until
@@ -75,10 +82,22 @@ pub struct Tls {
     pub os: [i64; 6],
     /// The exception being raised and the pending one (FEAT-0040).
     pub exc: crate::exception::ExcState,
+    /// 1 on a thread the runtime started (the thread running `main`, a
+    /// `spawn` thread, a pool worker), 0 on a host's thread (a library's
+    /// `cirka_rt_init` and `cirka_rt_shutdown` refuse such threads,
+    /// ADR-238). The generated code does not read it.
+    pub runtime_thread: u64,
+    /// The symbol (a C string) of the innermost exported function this
+    /// thread runs, null when none (`export.rs`, ADR-248): the fatal paths
+    /// end the process without returning into C. Last: the generated code
+    /// does not read it.
+    pub export: *const u8,
 }
 
+#[cfg(any(target_os = "linux", test))]
 const TLS_SIZE: usize = core::mem::size_of::<Tls>();
 
+#[cfg(target_os = "linux")]
 core::arch::global_asm!(
     ".pushsection .tbss,\"awT\",@nobits",
     ".p2align 6",
@@ -94,6 +113,7 @@ core::arch::global_asm!(
 
 /// This thread's block. The address is constant for the lifetime of the
 /// thread; the block is zero when the thread starts.
+#[cfg(all(target_os = "linux", not(cirka_lib)))]
 #[inline(always)]
 pub fn tls() -> *mut Tls {
     let p: *mut Tls;
@@ -114,6 +134,46 @@ pub fn tls() -> *mut Tls {
     p
 }
 
+#[cfg(all(
+    any(cirka_lib, not(target_os = "linux")),
+    not(all(test, not(target_os = "linux")))
+))]
+unsafe extern "C" {
+    /// Generated in library mode (`cirka-codegen-llvm`), and in every
+    /// module outside Linux: the address of the calling thread's block,
+    /// which the module reads with a TLS model that a shared object allows
+    /// (ADR-237) or that the target has (ADR-260, 05-runtime.md §9.2).
+    fn cirka_tls_addr() -> *mut Tls;
+}
+
+/// This thread's block in a library's runtime (`--cfg cirka_lib`): the
+/// local-exec sequence above does not link into a shared object, so the
+/// generated module computes the address (ADR-237). The block is still
+/// defined here, in `.tbss`.
+#[cfg(all(
+    any(cirka_lib, not(target_os = "linux")),
+    not(all(test, not(target_os = "linux")))
+))]
+#[inline(always)]
+pub fn tls() -> *mut Tls {
+    // SAFETY: the generated function only computes the address of the
+    // calling thread's block (`llvm.threadlocal.address`).
+    unsafe { cirka_tls_addr() }
+}
+
+/// The block in the unit tests outside Linux, where no generated module
+/// defines it: a zeroed, 64-byte aligned `thread_local!` of the standard
+/// library (the tests run with `std`).
+#[cfg(all(test, not(target_os = "linux")))]
+pub fn tls() -> *mut Tls {
+    #[repr(C, align(64))]
+    struct Block(core::cell::UnsafeCell<[u8; TLS_SIZE]>);
+    std::thread_local! {
+        static BLOCK: Block = const { Block(core::cell::UnsafeCell::new([0; TLS_SIZE])) };
+    }
+    BLOCK.with(|b| b.0.get() as *mut Tls)
+}
+
 /// The allocator state of the calling thread.
 #[inline(always)]
 pub fn heap() -> *mut Heap {
@@ -129,13 +189,22 @@ pub fn thread_id() -> u64 {
     if id != 0 { id } else { assign_id() }
 }
 
-/// Numbers a thread the runtime did not start, on its first use.
+/// Numbers a thread the runtime did not start, on its first use. In a
+/// library, that is a host thread: its end is registered here, so that
+/// it gives its free lists and statistics back when it ends
+/// (`library::watch_host_thread`, ADR-238). The runtime's own threads are
+/// numbered when they start and never get here.
 #[cold]
 #[inline(never)]
 fn assign_id() -> u64 {
     let id = new_id();
     // SAFETY: as for thread_id.
     unsafe { (*tls()).id = id };
+    // SAFETY: as for thread_id.
+    #[cfg(all(cirka_lib, target_os = "linux"))]
+    if unsafe { (*tls()).runtime_thread } == 0 {
+        crate::library::watch_host_thread();
+    }
     id
 }
 
@@ -184,24 +253,24 @@ fn errno_init(t: *mut Tls) -> *mut core::ffi::c_int {
     // SAFETY: the C library's errno of this thread; the block of the
     // current thread.
     unsafe {
-        let p = crate::sys::__errno_location();
+        let p = crate::sys::errno_location();
         (*t).errno_at = p;
         p
     }
 }
 
-/// This thread's `errno`.
+/// This thread's `errno`, in Linux's numbering on every OS (ADR-259).
 #[inline(always)]
 pub fn errno() -> i32 {
     // SAFETY: the address of this thread's errno.
-    unsafe { *errno_ptr() }
+    crate::sys::linux_errno(unsafe { *errno_ptr() })
 }
 
-/// Sets this thread's `errno`.
+/// Sets this thread's `errno` to `e`, in Linux's numbering (ADR-259).
 #[inline(always)]
 pub fn set_errno(e: i32) {
     // SAFETY: the address of this thread's errno.
-    unsafe { *errno_ptr() = e }
+    unsafe { *errno_ptr() = crate::sys::os_errno(e) }
 }
 
 #[cfg(test)]
@@ -223,7 +292,15 @@ mod tests {
         assert_eq!(lo, 0, "a new thread starts with a zeroed block");
         // SAFETY: the current thread's block.
         assert_eq!(unsafe { (*tls()).stack_lo }, 7);
-        assert_eq!(a % 64, 0, "the block is aligned");
+        // Linux's `.tbss` honours the 64 of the block; dyld may give a
+        // thread-local variable only malloc's 16 (05-runtime.md §9.2), which
+        // is what the runtime needs (`align_of::<Tls>()`).
+        let align = if cfg!(target_os = "linux") {
+            64
+        } else {
+            core::mem::align_of::<Tls>()
+        };
+        assert_eq!(a % align, 0, "the block is aligned");
     }
 
     /// `errno` through the address kept in the block is the C library's
@@ -231,24 +308,47 @@ mod tests {
     #[test]
     fn errno_is_the_c_librarys_of_each_thread() {
         // SAFETY: this thread's errno location.
-        let c = || unsafe { *crate::sys::__errno_location() };
+        let c = || unsafe { *crate::sys::errno_location() };
         set_errno(17);
         assert_eq!(c(), 17);
         // SAFETY: as above.
-        unsafe { *crate::sys::__errno_location() = 23 };
+        unsafe { *crate::sys::errno_location() = 23 };
         assert_eq!(errno(), 23);
         let (other, mine) = std::thread::spawn(move || {
             // SAFETY: the new thread's block, still zero.
             assert!(unsafe { (*tls()).errno_at }.is_null());
             set_errno(5);
             // SAFETY: the new thread's errno location.
-            (errno(), unsafe { *crate::sys::__errno_location() })
+            (errno(), unsafe { *crate::sys::errno_location() })
         })
         .join()
         .unwrap();
         assert_eq!((other, mine), (5, 5));
         assert_eq!(errno(), 23, "the other thread's errno is its own");
-        assert_eq!(errno_ptr(), unsafe { crate::sys::__errno_location() });
+        assert_eq!(errno_ptr(), crate::sys::errno_location());
+    }
+
+    /// Setting `errno` and reading it back gives the value set, for every
+    /// value: errors the OS has, errors it does not have (`1000 + e` on
+    /// macOS) and sentinels no call gives (BUG-0170, ADR-273).
+    #[test]
+    fn errno_reads_back_what_was_set() {
+        let saved = errno();
+        let special = [9999, 8999, 65535, -1, i32::MAX, i32::MIN];
+        for v in (-3..1300).chain(special) {
+            set_errno(v);
+            assert_eq!(errno(), v, "{v}");
+        }
+        // And the OS's own numbers come back unchanged through both maps.
+        for e in 0..1300 {
+            // SAFETY: this thread's errno location.
+            unsafe { *crate::sys::errno_location() = e };
+            let v = errno();
+            set_errno(v);
+            // SAFETY: as above.
+            assert_eq!(unsafe { *crate::sys::errno_location() }, e, "{e}");
+        }
+        set_errno(saved);
     }
 
     /// The generated code reads the block at fixed offsets (FEAT-1027,
@@ -268,5 +368,14 @@ mod tests {
         assert_eq!(stats + offset_of!(Stats, max_live), 272);
         assert_eq!(offset_of!(Tls, heap) + offset_of!(Heap, free_fast), 296);
         assert_eq!(offset_of!(Tls, errno_at), 336);
+    }
+
+    /// Outside Linux the generated module defines the block with the
+    /// size the code generator knows (`TLS_BLOCK_SIZE`, ADR-260): the same
+    /// on every 64-bit target.
+    #[test]
+    fn block_size() {
+        assert_eq!(core::mem::size_of::<Tls>(), 624);
+        assert_eq!(core::mem::align_of::<Tls>(), 16);
     }
 }

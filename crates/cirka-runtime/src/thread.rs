@@ -176,7 +176,7 @@ pub(crate) unsafe fn start_detached(
     unsafe {
         let mut attr = core::mem::zeroed::<sys::pthread_attr_t>();
         sys::pthread_attr_init(&mut attr);
-        sys::pthread_attr_setstacksize(&mut attr, stack);
+        sys::pthread_attr_setstacksize(&mut attr, sys::stack_size(stack));
         sys::pthread_attr_setguardsize(&mut attr, 1 << 16);
         sys::pthread_attr_setdetachstate(&mut attr, sys::PTHREAD_CREATE_DETACHED);
         let mut t: sys::pthread_t = 0;
@@ -199,6 +199,7 @@ pub(crate) unsafe fn enter_thread(id: u64, stack: usize, local: *const u8) -> *m
     unsafe {
         let t = &mut *tls::tls();
         t.id = id;
+        t.runtime_thread = 1;
         t.stack_hi = local as usize;
         t.stack_lo = t.stack_hi.saturating_sub(stack);
         crate::start::install_alt_stack()

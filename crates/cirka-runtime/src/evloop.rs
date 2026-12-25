@@ -5,7 +5,8 @@
 //! when other threads post to its inbox. Callbacks stored in a loop are
 //! not marked shared: the loop object must stay on its thread. Other
 //! threads reach the loop through a remote (its inbox: a mutex-protected
-//! queue and an eventfd), which is reference counted on its own. Blocking
+//! queue and a wake-up: an eventfd on Linux, the loop's kqueue on macOS;
+//! `poller.rs`), which is reference counted on its own. Blocking
 //! work runs on the runtime's thread pool and its result comes back
 //! through the inbox.
 //!
@@ -16,6 +17,7 @@
 //! continuation always runs exactly once.
 
 use crate::object::{FOREIGN, Obj, cirka_drop, cirka_dup, cirka_mark_shared, word};
+use crate::poller::{self, BATCH};
 use crate::sync::Mutex;
 use crate::thread::{cirka_call_1, io_token};
 use crate::{Global, alloc, io, sys, tls};
@@ -36,16 +38,11 @@ pub const BUDGET: u32 = 64;
 
 const EINTR: i32 = 4;
 const EBADF: i64 = 9;
-const ENOENT: i32 = 2;
-const EEXIST: i32 = 17;
 const EINVAL: i64 = 22;
 const EPIPE: i64 = 32;
 
-/// The epoll data of the inbox's eventfd (watches use fd | ident << 32).
+/// The data of the inbox's wake-up (watches use fd | ident << 32).
 const INBOX_DATA: u64 = u64::MAX;
-
-/// Events fetched by one `epoll_wait`.
-const BATCH: usize = 256;
 
 fn errno() -> i32 {
     crate::tls::errno()
@@ -155,13 +152,10 @@ pub(crate) struct Slot {
     sticky: bool,
     /// The timer of the watch's timeout (`NO_TIMER` if it has none).
     timer: u32,
+    /// What the descriptor is, for the backend's events (`poller::Kind`:
+    /// macOS only), found when it is registered.
+    kind: poller::Kind,
 }
-
-/// The events of the epoll registration of a watched descriptor: both
-/// directions, edge-triggered, with the end of the peer's stream and urgent
-/// data (`Slot::sticky`).
-const WATCH_MASK: u32 =
-    sys::EPOLLIN | sys::EPOLLOUT | sys::EPOLLRDHUP | sys::EPOLLPRI | sys::EPOLLET;
 
 /// Numbers of registrations, shared by the serials of descriptor objects
 /// (`net.rs`) and the watches by descriptor number; never 0.
@@ -270,8 +264,8 @@ pub(crate) fn now_ns() -> u64 {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    // SAFETY: valid out pointer; CLOCK_MONOTONIC = 1.
-    unsafe { sys::clock_gettime(1, &mut ts) };
+    // SAFETY: valid out pointer.
+    unsafe { sys::clock_gettime(sys::CLOCK_MONOTONIC, &mut ts) };
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
 
@@ -352,14 +346,12 @@ pub(crate) fn foreign(p: *mut c_void, fin: extern "C" fn(usize)) -> Obj {
     }
 }
 
-fn new_inbox() -> *mut Inbox {
+/// A new inbox whose wake-up belongs to the set `epfd` (`poller`).
+fn new_inbox(epfd: i32) -> *mut Inbox {
     // SAFETY: a fresh allocation, initialized before use; an all-zero
     // pthread mutex is unlocked.
     unsafe {
-        let efd = sys::eventfd(0, sys::EFD_NONBLOCK | sys::EFD_CLOEXEC);
-        if efd < 0 {
-            io::fatal(b"cannot create an eventfd", 2);
-        }
+        let efd = poller::waker_new(epfd);
         let b = sys::malloc(size_of::<Inbox>()) as *mut Inbox;
         if b.is_null() {
             oom();
@@ -387,7 +379,7 @@ unsafe fn inbox_release(b: *mut Inbox) {
     // one, and the inbox was closed and emptied by its loop.
     unsafe {
         if (*b).refs.fetch_sub(1, Ordering::AcqRel) == 1 {
-            sys::close((*b).efd);
+            poller::waker_close((*b).efd);
             (*b).items.free();
             sys::free(b as *mut c_void);
         }
@@ -399,9 +391,8 @@ unsafe fn inbox_release(b: *mut Inbox) {
 /// # Safety
 /// `b` must be a live inbox the caller holds a reference to.
 unsafe fn wake(b: *mut Inbox) {
-    let one: u64 = 1;
-    // SAFETY: the eventfd stays open while the caller's reference lives.
-    unsafe { sys::write((*b).efd, &one as *const u64 as *const c_void, 8) };
+    // SAFETY: the wake-up stays open while the caller's reference lives.
+    unsafe { poller::wake((*b).efd) };
 }
 
 /// Queues `cb` (with `arg`, or null) on the inbox and wakes the loop. With
@@ -435,20 +426,11 @@ unsafe fn inbox_push(b: *mut Inbox, cb: Obj, arg: Obj, job: bool) -> bool {
 /// A new event loop owned by the calling thread.
 #[unsafe(no_mangle)]
 pub extern "C" fn cirka_loop_new() -> Obj {
-    // SAFETY: fresh allocations; the eventfd joins the epoll set.
+    // SAFETY: fresh allocations; the inbox's wake-up joins the set.
     unsafe {
-        let epfd = sys::epoll_create1(sys::EPOLL_CLOEXEC);
-        if epfd < 0 {
-            io::fatal(b"cannot create an epoll instance", 2);
-        }
-        let inbox = new_inbox();
-        let mut ev = sys::epoll_event {
-            events: sys::EPOLLIN,
-            data: INBOX_DATA,
-        };
-        if sys::epoll_ctl(epfd, sys::EPOLL_CTL_ADD, (*inbox).efd, &mut ev) < 0 {
-            io::fatal(b"cannot watch the eventfd", 2);
-        }
+        let epfd = poller::poller_new();
+        let inbox = new_inbox(epfd);
+        poller::poller_add_waker(epfd, (*inbox).efd, INBOX_DATA);
         let l = sys::malloc(size_of::<Loop>()) as *mut Loop;
         if l.is_null() {
             oom();
@@ -495,7 +477,7 @@ extern "C" fn loop_finalize(p: usize) {
         (*l).slots.free();
         (*l).timers.free();
         (*l).heap.free();
-        sys::close((*l).epfd);
+        poller::poller_close((*l).epfd);
         let b = (*l).inbox;
         let mut items = {
             let _g = (*b).lock.lock();
@@ -615,6 +597,7 @@ unsafe fn watch_slow(l: &mut Loop, fd: i64, ident: u32, events: i64, ms: i64, cb
                 ready: 0,
                 sticky: false,
                 timer: NO_TIMER,
+                kind: poller::KIND_OTHER,
             });
         }
         let epfd = l.epfd;
@@ -628,39 +611,28 @@ unsafe fn watch_slow(l: &mut Loop, fd: i64, ident: u32, events: i64, ms: i64, cb
             } else {
                 slot.ident
             };
-            let mut ev = sys::epoll_event {
-                events: WATCH_MASK,
-                data: (u64::from(id) << 32) | fd as u64,
-            };
-            let op = if slot.registered {
-                sys::EPOLL_CTL_MOD
-            } else {
-                sys::EPOLL_CTL_ADD
-            };
+            let data = (u64::from(id) << 32) | fd as u64;
             #[cfg(test)]
             WATCH_CTLS.fetch_add(1, Ordering::Relaxed);
-            let mut r = sys::epoll_ctl(epfd, op, fd as i32, &mut ev);
-            if r < 0 {
-                // The descriptor was closed and its number reused, or was
-                // added by an earlier watch that failed half-way.
-                let e = errno();
-                if op == sys::EPOLL_CTL_MOD && e == ENOENT {
-                    r = sys::epoll_ctl(epfd, sys::EPOLL_CTL_ADD, fd as i32, &mut ev);
-                } else if op == sys::EPOLL_CTL_ADD && e == EEXIST {
-                    r = sys::epoll_ctl(epfd, sys::EPOLL_CTL_MOD, fd as i32, &mut ev);
-                }
+            if fresh {
+                slot.kind = poller::fd_kind(fd as i32);
             }
+            let r = poller::watch(epfd, fd as i32, data, slot.registered, want, slot.kind);
             if r < 0 {
                 slot.registered = false;
                 return -i64::from(errno());
             }
+            // The directions the backend could not register (macOS only,
+            // never one of `want`) count as ready: a later watch for one
+            // asks again and fails (ADR-270).
+            let missing = r as u8;
             if fresh {
                 slot.registered = true;
                 slot.ident = id;
-                slot.ready = 0;
+                slot.ready = missing;
                 slot.sticky = false;
             } else {
-                slot.ready &= !want;
+                slot.ready = (slot.ready & !want) | missing;
             }
         }
         slot.want = want;
@@ -797,7 +769,7 @@ pub unsafe extern "C" fn cirka_loop_unwatch(o: Obj, fd: i64) -> i64 {
         let epfd = l.epfd;
         let slot = l.slots.at(fd as usize);
         if slot.registered {
-            sys::epoll_ctl(epfd, sys::EPOLL_CTL_DEL, fd as i32, core::ptr::null_mut());
+            poller::unwatch(epfd, fd as i32);
             slot.registered = false;
         }
         let cb = slot.cb;
@@ -1134,10 +1106,7 @@ unsafe fn inbox_state_locked(b: *mut Inbox) -> (bool, bool) {
 #[inline(never)]
 unsafe fn inbox_woken(l: *mut Loop) {
     // SAFETY: the loop's own inbox.
-    unsafe {
-        let mut n: u64 = 0;
-        sys::read((*(*l).inbox).efd, &mut n as *mut u64 as *mut c_void, 8);
-    }
+    unsafe { poller::waker_drain((*(*l).inbox).efd) }
 }
 
 /// Frees the timeout `timer` of the watch of `slot`, which is ready
@@ -1157,7 +1126,7 @@ unsafe fn drop_timer(l: *mut Loop, slot: &mut Slot, timer: u32) {
 ///
 /// # Safety
 /// On the loop's thread.
-unsafe fn dispatch(l: *mut Loop, ev: sys::epoll_event) {
+unsafe fn dispatch(l: *mut Loop, ev: poller::Event) {
     // SAFETY: the loop's own state.
     unsafe {
         let data = ev.data;
@@ -1176,21 +1145,21 @@ unsafe fn dispatch(l: *mut Loop, ev: sys::epoll_event) {
             // closed or watched again by number since it was fetched).
             return;
         }
-        let e = ev.events;
+        let e = poller::event_bits(&ev, &mut slot.kind);
         let mut got = 0u8;
-        if e & (sys::EPOLLIN | sys::EPOLLPRI) != 0 {
+        if e & (poller::IN | poller::PRI) != 0 {
             got |= EV_READ as u8;
         }
-        if e & sys::EPOLLOUT != 0 {
+        if e & poller::OUT != 0 {
             got |= EV_WRITE as u8;
         }
-        let failed = e & (sys::EPOLLERR | sys::EPOLLHUP) != 0;
+        let failed = e & (poller::ERR | poller::HUP) != 0;
         if failed {
             // The read or write the callback waits for now fails or sees
             // the end: report it as ready too.
             got |= (EV_READ | EV_WRITE) as u8;
         }
-        if failed || e & (sys::EPOLLRDHUP | sys::EPOLLPRI) != 0 {
+        if failed || e & (poller::RDHUP | poller::PRI) != 0 {
             slot.sticky = true;
         }
         slot.ready |= got;
@@ -1224,7 +1193,7 @@ unsafe fn dispatch(l: *mut Loop, ev: sys::epoll_event) {
 /// # Safety
 /// `o` must be a live loop of this thread.
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_loop_run")]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".text.hot.cirka_loop_run"))]
 pub unsafe extern "C" fn cirka_loop_run(o: Obj) -> i64 {
     // SAFETY: the loop's own state, on its thread; the caller's reference
     // keeps the loop alive while callbacks run.
@@ -1238,7 +1207,7 @@ pub unsafe extern "C" fn cirka_loop_run(o: Obj) -> i64 {
         let t = tls::tls();
         let outer = (*t).cur_loop;
         (*t).cur_loop = o;
-        let mut evs = [sys::epoll_event { events: 0, data: 0 }; BATCH];
+        let mut evs = [poller::NO_EVENT; BATCH];
         let result = loop {
             run_inbox(l);
             // The clock is read only when there are timers (FEAT-1024).
@@ -1256,7 +1225,7 @@ pub unsafe extern "C" fn cirka_loop_run(o: Obj) -> i64 {
                 break 0;
             }
             let timeout = if queued { 0 } else { timeout_ms(&mut *l) };
-            let n = sys::epoll_wait((*l).epfd, evs.as_mut_ptr(), BATCH as i32, timeout);
+            let n = poller::wait((*l).epfd, &mut evs, timeout);
             if n < 0 {
                 wait_failed();
                 continue;
@@ -1280,7 +1249,7 @@ pub unsafe extern "C" fn cirka_loop_run(o: Obj) -> i64 {
 #[inline(never)]
 fn wait_failed() {
     if errno() != EINTR {
-        io::fatal(b"epoll_wait failed", 2);
+        io::fatal(poller::WAIT_FAILED, 2);
     }
 }
 
@@ -1413,7 +1382,10 @@ pub unsafe extern "C" fn cirka_async_run(cb: Obj) -> i64 {
 /// # Safety
 /// `h` must be a live descriptor object, `cb` a live IO action.
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_async_watch")]
+#[cfg_attr(
+    target_os = "linux",
+    unsafe(link_section = ".text.hot.cirka_async_watch")
+)]
 pub unsafe extern "C" fn cirka_async_watch(h: Obj, events: i64, ms: i64, cb: Obj) -> i64 {
     // SAFETY: the running loop's state, on its thread (`watch_fast` takes
     // no closed handle: its slot test fails for a negative `fd`).
@@ -1462,7 +1434,10 @@ unsafe fn async_watch_slow(
 /// hang-up (with the events watched for), 8 timeout, `-errno` when a
 /// watch could not be set up; 0 for a timer.
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_async_events")]
+#[cfg_attr(
+    target_os = "linux",
+    unsafe(link_section = ".text.hot.cirka_async_events")
+)]
 pub extern "C" fn cirka_async_events() -> i64 {
     // SAFETY: the running loop's state, on its thread.
     unsafe { (*current()).events }
@@ -1622,6 +1597,8 @@ fn start_pool() {
     // of the program, even one that blocked it to receive it
     // (05-runtime.md §11.3).
     let old = crate::os::block_async_signals();
+    #[cfg(cirka_lib)]
+    POOL_WORKERS.fetch_add(n, Ordering::AcqRel);
     for _ in 0..n {
         let id = tls::new_id();
         // SAFETY: the worker only reads its number from the argument.
@@ -1635,13 +1612,20 @@ extern "C" fn worker_main(arg: *mut c_void) -> *mut c_void {
     // SAFETY: a new runtime thread; jobs are taken under POOL_LOCK and
     // their values are shared.
     unsafe {
-        crate::thread::enter_thread(arg as u64, crate::thread::thread_stack_size(), &local);
+        let _alt =
+            crate::thread::enter_thread(arg as u64, crate::thread::thread_stack_size(), &local);
         loop {
             let j = {
                 let _g = POOL_LOCK.lock();
                 loop {
                     if let Some(j) = POOL_JOBS.get().pop() {
                         break j;
+                    }
+                    #[cfg(cirka_lib)]
+                    if *POOL_STOP.get() {
+                        drop(_g);
+                        worker_exit(_alt);
+                        return core::ptr::null_mut();
                     }
                     sys::pthread_cond_wait(POOL_COND.ptr(), POOL_LOCK.raw());
                 }
@@ -1664,7 +1648,60 @@ extern "C" fn worker_main(arg: *mut c_void) -> *mut c_void {
     }
 }
 
-#[cfg(test)]
+/// Under POOL_LOCK: the pool's threads are to exit once the queue is
+/// empty (a library's last `cirka_rt_shutdown`, ADR-238).
+#[cfg(cirka_lib)]
+static POOL_STOP: Global<bool> = Global::new(false);
+
+/// The pool's threads that have not exited (library flavours).
+#[cfg(cirka_lib)]
+static POOL_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+/// The exit of a pool thread in a library's runtime: what a thread of
+/// `spawn` does when it ends (`thread::thread_main`).
+///
+/// # Safety
+/// Called once, last, on a pool thread; `alt` is its signal stack.
+#[cfg(cirka_lib)]
+unsafe fn worker_exit(alt: *mut c_void) {
+    crate::start::remove_alt_stack(alt);
+    crate::net::thread_exit();
+    alloc::thread_exit();
+    POOL_WORKERS.fetch_sub(1, Ordering::AcqRel);
+}
+
+/// Stops the thread pool (a library's last `cirka_rt_shutdown`, ADR-238):
+/// its threads finish the queued jobs, exit, and are waited for; a later
+/// job starts the pool again. The caller has waited for the jobs
+/// (`thread::running` is 0).
+#[cfg(cirka_lib)]
+pub(crate) fn stop_pool() {
+    {
+        let _g = POOL_LOCK.lock();
+        // SAFETY: the pool's state under POOL_LOCK.
+        unsafe {
+            if !*POOL_STARTED.get() {
+                return;
+            }
+            *POOL_STOP.get() = true;
+            sys::pthread_cond_broadcast(POOL_COND.ptr());
+        }
+    }
+    let mut spins = 0;
+    while POOL_WORKERS.load(Ordering::Acquire) > 0 {
+        crate::sync::backoff(&mut spins);
+    }
+    let _g = POOL_LOCK.lock();
+    // SAFETY: as above.
+    unsafe {
+        *POOL_STOP.get() = false;
+        *POOL_STARTED.get() = false;
+    }
+}
+
+// On Linux and macOS (the kqueue backend, ADR-270); the Windows test
+// build leaves them out (FEAT-0054, FEAT-1043).
+#[cfg(all(test, unix))]
 mod tests {
     //! Callbacks are test "closures" (see `thread::cirka_call_1`): they
     //! find their state in statics, under the test lock.
@@ -1747,47 +1784,59 @@ mod tests {
     }
 
     extern "C" fn tick_a(t: Obj) -> Obj {
-        log(b'a');
-        t
+        crate::guard(t, |t| {
+            log(b'a');
+            t
+        })
     }
 
     extern "C" fn tick_b(t: Obj) -> Obj {
-        log(b'b');
-        t
+        crate::guard(t, |t| {
+            log(b'b');
+            t
+        })
     }
 
     extern "C" fn tick_c(t: Obj) -> Obj {
-        log(b'c');
-        // A timer added by a callback runs in a later turn.
-        with_loop(|l| {
-            let d = closure(tick_d);
-            // SAFETY: the running loop; `d` is borrowed by the call.
-            unsafe {
-                cirka_loop_timer(l, 0, d);
-                cirka_drop(d);
-            }
-        });
-        t
+        crate::guard(t, |t| {
+            log(b'c');
+            // A timer added by a callback runs in a later turn.
+            with_loop(|l| {
+                let d = closure(tick_d);
+                // SAFETY: the running loop; `d` is borrowed by the call.
+                unsafe {
+                    cirka_loop_timer(l, 0, d);
+                    cirka_drop(d);
+                }
+            });
+            t
+        })
     }
 
     extern "C" fn tick_d(t: Obj) -> Obj {
-        log(b'd');
-        t
+        crate::guard(t, |t| {
+            log(b'd');
+            t
+        })
     }
 
     extern "C" fn tick_x(t: Obj) -> Obj {
-        log(b'x');
-        t
+        crate::guard(t, |t| {
+            log(b'x');
+            t
+        })
     }
 
     static TOKEN_RC: AtomicI64 = AtomicI64::new(-1);
 
     extern "C" fn tick_token(t: Obj) -> Obj {
-        // SAFETY: the token is a live object.
-        TOKEN_RC.store(i64::from(unsafe { (*t).rc }), Ordering::Relaxed);
-        let ok = t == crate::thread::io_token();
-        log(if ok { b't' } else { b'?' });
-        t
+        crate::guard(t, |t| {
+            // SAFETY: the token is a live object.
+            TOKEN_RC.store(i64::from(unsafe { (*t).rc }), Ordering::Relaxed);
+            let ok = t == crate::thread::io_token();
+            log(if ok { b't' } else { b'?' });
+            t
+        })
     }
 
     #[test]
@@ -1859,10 +1908,12 @@ mod tests {
     }
 
     extern "C" fn stop_it(t: Obj) -> Obj {
-        // SAFETY: the running loop.
-        with_loop(|l| unsafe { cirka_loop_stop(l) });
-        log(b's');
-        t
+        crate::guard(t, |t| {
+            // SAFETY: the running loop.
+            with_loop(|l| unsafe { cirka_loop_stop(l) });
+            log(b's');
+            t
+        })
     }
 
     #[test]
@@ -1894,48 +1945,52 @@ mod tests {
     }
 
     extern "C" fn on_readable(t: Obj) -> Obj {
-        with_loop(|l| {
-            // SAFETY: the running loop; the read result is dropped.
-            unsafe {
-                let ev = cirka_loop_events(l);
-                if ev & EV_READ == 0 {
-                    log(b'?');
+        crate::guard(t, |t| {
+            with_loop(|l| {
+                // SAFETY: the running loop; the read result is dropped.
+                unsafe {
+                    let ev = cirka_loop_events(l);
+                    if ev & EV_READ == 0 {
+                        log(b'?');
+                    }
+                    if ev & EV_ERROR != 0 {
+                        // The writer closed the pipe.
+                        log(b'h');
+                    }
+                    let fd = FD.load(Ordering::Relaxed);
+                    let d = crate::stdio::cirka_fd_read(fd, 3);
+                    let bytes = io::bytes_of(d).to_vec();
+                    cirka_drop(d);
+                    if bytes.is_empty() {
+                        log(b'.');
+                    } else {
+                        LOG.lock().unwrap().extend_from_slice(&bytes);
+                        let cb = closure(on_readable);
+                        assert_eq!(cirka_loop_watch(l, fd, EV_READ, cb), 0);
+                        cirka_drop(cb);
+                    }
                 }
-                if ev & EV_ERROR != 0 {
-                    // The writer closed the pipe.
-                    log(b'h');
-                }
-                let fd = FD.load(Ordering::Relaxed);
-                let d = crate::stdio::cirka_fd_read(fd, 3);
-                let bytes = io::bytes_of(d).to_vec();
-                cirka_drop(d);
-                if bytes.is_empty() {
-                    log(b'.');
-                } else {
-                    LOG.lock().unwrap().extend_from_slice(&bytes);
-                    let cb = closure(on_readable);
-                    assert_eq!(cirka_loop_watch(l, fd, EV_READ, cb), 0);
-                    cirka_drop(cb);
-                }
-            }
-        });
-        t
+            });
+            t
+        })
     }
 
     extern "C" fn write_and_close(t: Obj) -> Obj {
-        let w = WFD.load(Ordering::Relaxed);
-        // SAFETY: a fresh string, released after the write.
-        unsafe {
-            let d = crate::cirka_bytes_from(b"hello".as_ptr(), 5);
-            if crate::net::cirka_fd_write_from(w, d, 0) != 5
-                || crate::net::cirka_fd_write_from(w, d, 5) != 0
-            {
-                log(b'!');
+        crate::guard(t, |t| {
+            let w = WFD.load(Ordering::Relaxed);
+            // SAFETY: a fresh string, released after the write.
+            unsafe {
+                let d = crate::cirka_bytes_from(b"hello".as_ptr(), 5);
+                if crate::net::cirka_fd_write_from(w, d, 0) != 5
+                    || crate::net::cirka_fd_write_from(w, d, 5) != 0
+                {
+                    log(b'!');
+                }
+                cirka_drop(d);
             }
-            cirka_drop(d);
-        }
-        crate::stdio::cirka_fd_close(w);
-        t
+            crate::stdio::cirka_fd_close(w);
+            t
+        })
     }
 
     #[test]
@@ -2006,9 +2061,11 @@ mod tests {
     }
 
     extern "C" fn posted(t: Obj) -> Obj {
-        let mine = crate::tls::thread_id() == OWNER.load(Ordering::Relaxed);
-        log(if mine { b'p' } else { b'P' });
-        t
+        crate::guard(t, |t| {
+            let mine = crate::tls::thread_id() == OWNER.load(Ordering::Relaxed);
+            log(if mine { b'p' } else { b'P' });
+            t
+        })
     }
 
     #[test]
@@ -2053,24 +2110,30 @@ mod tests {
     }
 
     extern "C" fn work(t: Obj) -> Obj {
-        // SAFETY: the token is owned.
-        unsafe { cirka_drop(t) };
-        int(crate::tls::thread_id() as usize)
+        crate::guard(t, |t| {
+            // SAFETY: the token is owned.
+            unsafe { cirka_drop(t) };
+            int(crate::tls::thread_id() as usize)
+        })
     }
 
     extern "C" fn done(r: Obj) -> Obj {
-        // SAFETY: the result is owned.
-        unsafe {
-            WORKER.store(*word(r, 0) as u64, Ordering::Relaxed);
-            cirka_drop(r);
-        }
-        closure(after_done)
+        crate::guard(r, |r| {
+            // SAFETY: the result is owned.
+            unsafe {
+                WORKER.store(*word(r, 0) as u64, Ordering::Relaxed);
+                cirka_drop(r);
+            }
+            closure(after_done)
+        })
     }
 
     extern "C" fn after_done(t: Obj) -> Obj {
-        let mine = crate::tls::thread_id() == OWNER.load(Ordering::Relaxed);
-        log(if mine { b'd' } else { b'D' });
-        t
+        crate::guard(t, |t| {
+            let mine = crate::tls::thread_id() == OWNER.load(Ordering::Relaxed);
+            log(if mine { b'd' } else { b'D' });
+            t
+        })
     }
 
     #[test]
@@ -2142,13 +2205,15 @@ mod tests {
     #[test]
     fn the_current_loop_is_the_innermost_running_one() {
         extern "C" fn check(t: Obj) -> Obj {
-            let me = OWNER.load(Ordering::Relaxed) as usize;
-            log(if with_loop(|l| l as usize) == me {
-                b'1'
-            } else {
-                b'0'
-            });
-            t
+            crate::guard(t, |t| {
+                let me = OWNER.load(Ordering::Relaxed) as usize;
+                log(if with_loop(|l| l as usize) == me {
+                    b'1'
+                } else {
+                    b'0'
+                });
+                t
+            })
         }
         let _g = crate::test_lock();
         // SAFETY: a loop of this thread and a live closure.
@@ -2170,8 +2235,10 @@ mod tests {
 
     /// Records the events of the running callback.
     extern "C" fn record(t: Obj) -> Obj {
-        EVENTS.lock().unwrap().push(cirka_async_events());
-        t
+        crate::guard(t, |t| {
+            EVENTS.lock().unwrap().push(cirka_async_events());
+            t
+        })
     }
 
     fn take_events() -> Vec<i64> {
@@ -2181,23 +2248,25 @@ mod tests {
     /// Watches the pipe in `FD` (as a descriptor object) for reading with
     /// a timeout of 20 ms, and the write end in `WFD` with none.
     extern "C" fn watch_with_timeouts(t: Obj) -> Obj {
-        // SAFETY: descriptor objects and closures, released after the
-        // watches took their references.
-        unsafe {
-            let r = crate::net::cirka_fd_handle(FD.load(Ordering::Relaxed));
-            let w = crate::net::cirka_fd_handle(WFD.load(Ordering::Relaxed));
-            let cb = closure(record);
-            assert_eq!(cirka_async_watch(r, EV_READ, 20, cb), 0);
-            // Writable at once: the timeout of a minute must not keep the
-            // loop running.
-            assert_eq!(cirka_async_watch(w, EV_WRITE, 60_000, cb), 0);
-            cirka_drop(cb);
-            // The loop is done with the descriptors before they are
-            // closed by the test.
-            HANDLE.store(r as u64, Ordering::Relaxed);
-            WORKER.store(w as u64, Ordering::Relaxed);
-        }
-        t
+        crate::guard(t, |t| {
+            // SAFETY: descriptor objects and closures, released after the
+            // watches took their references.
+            unsafe {
+                let r = crate::net::cirka_fd_handle(FD.load(Ordering::Relaxed));
+                let w = crate::net::cirka_fd_handle(WFD.load(Ordering::Relaxed));
+                let cb = closure(record);
+                assert_eq!(cirka_async_watch(r, EV_READ, 20, cb), 0);
+                // Writable at once: the timeout of a minute must not keep the
+                // loop running.
+                assert_eq!(cirka_async_watch(w, EV_WRITE, 60_000, cb), 0);
+                cirka_drop(cb);
+                // The loop is done with the descriptors before they are
+                // closed by the test.
+                HANDLE.store(r as u64, Ordering::Relaxed);
+                WORKER.store(w as u64, Ordering::Relaxed);
+            }
+            t
+        })
     }
 
     #[test]
@@ -2228,26 +2297,28 @@ mod tests {
     /// Watches a closed descriptor object, then runs a timer: the watch
     /// fails, and its callback still runs, in the next turn.
     extern "C" fn watch_closed(t: Obj) -> Obj {
-        // SAFETY: a descriptor object and closures, released at the end.
-        unsafe {
-            let (r, w) = pipe_fds();
-            crate::stdio::cirka_fd_close(w);
-            let h = crate::net::cirka_fd_handle(r);
-            assert_eq!(crate::net::cirka_handle_close(h), 0);
-            assert_eq!(crate::net::cirka_handle_close(h), -EBADF, "closed once");
-            assert_eq!(crate::net::cirka_handle_fd(h), -1);
-            let cb = closure(record);
-            assert_eq!(cirka_async_watch(h, EV_READ, -1, cb), -EBADF);
-            assert!(take_events().is_empty(), "not called at once");
-            let a = closure(tick_a);
-            let id = cirka_async_timer(0, a);
-            assert_eq!(cirka_async_cancel(id), 1);
-            assert_eq!(cirka_async_cancel(id), 0);
-            cirka_drop(a);
-            cirka_drop(cb);
-            cirka_drop(h);
-        }
-        t
+        crate::guard(t, |t| {
+            // SAFETY: a descriptor object and closures, released at the end.
+            unsafe {
+                let (r, w) = pipe_fds();
+                crate::stdio::cirka_fd_close(w);
+                let h = crate::net::cirka_fd_handle(r);
+                assert_eq!(crate::net::cirka_handle_close(h), 0);
+                assert_eq!(crate::net::cirka_handle_close(h), -EBADF, "closed once");
+                assert_eq!(crate::net::cirka_handle_fd(h), -1);
+                let cb = closure(record);
+                assert_eq!(cirka_async_watch(h, EV_READ, -1, cb), -EBADF);
+                assert!(take_events().is_empty(), "not called at once");
+                let a = closure(tick_a);
+                let id = cirka_async_timer(0, a);
+                assert_eq!(cirka_async_cancel(id), 1);
+                assert_eq!(cirka_async_cancel(id), 0);
+                cirka_drop(a);
+                cirka_drop(cb);
+                cirka_drop(h);
+            }
+            t
+        })
     }
 
     #[test]
@@ -2268,30 +2339,32 @@ mod tests {
     /// Reads the stream socket in `HANDLE` one byte at a time as long as
     /// reads complete at once, logging the bytes, then waits for it.
     extern "C" fn drain_pipe(t: Obj) -> Obj {
-        // SAFETY: the descriptor object in `HANDLE`, strings released.
-        unsafe {
-            let h = HANDLE.load(Ordering::Relaxed) as Obj;
-            let mut n = 0;
-            loop {
-                let d = crate::net::cirka_sock_recv(h, 1);
-                let e = crate::stdio::cirka_errno();
-                let empty = io::bytes_of(d).is_empty();
-                cirka_drop(d);
-                if empty {
-                    if e == 11 {
-                        // EAGAIN: the budget is spent (or the socket empty).
-                        log(b'|');
-                        let cb = closure(drain_pipe);
-                        assert_eq!(cirka_async_watch(h, EV_READ, -1, cb), 0);
-                        cirka_drop(cb);
+        crate::guard(t, |t| {
+            // SAFETY: the descriptor object in `HANDLE`, strings released.
+            unsafe {
+                let h = HANDLE.load(Ordering::Relaxed) as Obj;
+                let mut n = 0;
+                loop {
+                    let d = crate::net::cirka_sock_recv(h, 1);
+                    let e = crate::stdio::cirka_errno();
+                    let empty = io::bytes_of(d).is_empty();
+                    cirka_drop(d);
+                    if empty {
+                        if e == 11 {
+                            // EAGAIN: the budget is spent (or the socket empty).
+                            log(b'|');
+                            let cb = closure(drain_pipe);
+                            assert_eq!(cirka_async_watch(h, EV_READ, -1, cb), 0);
+                            cirka_drop(cb);
+                        }
+                        break;
                     }
-                    break;
+                    n += 1;
                 }
-                n += 1;
+                EVENTS.lock().unwrap().push(n);
             }
-            EVENTS.lock().unwrap().push(n);
-        }
-        t
+            t
+        })
     }
 
     #[test]
@@ -2318,5 +2391,111 @@ mod tests {
             cirka_drop(h);
         }
         assert_eq!(balance(), b0);
+    }
+
+    /// Records the events of the running callback of `cirka_loop_run`.
+    extern "C" fn record_loop(t: Obj) -> Obj {
+        crate::guard(t, |t| {
+            // SAFETY: the running loop.
+            let e = with_loop(|l| unsafe { cirka_loop_events(l) });
+            EVENTS.lock().unwrap().push(e);
+            t
+        })
+    }
+
+    /// Watches `fd` for `events` on a new loop and runs it: the events the
+    /// callback saw.
+    fn watch_once(fd: i64, events: i64) -> Vec<i64> {
+        take_events();
+        // SAFETY: a loop of this thread and a live closure, released.
+        unsafe {
+            let l = cirka_loop_new();
+            let cb = closure(record_loop);
+            assert_eq!(cirka_loop_watch(l, fd, events, cb), 0);
+            assert_eq!(cirka_loop_run(l), 0);
+            cirka_drop(cb);
+            cirka_drop(l);
+        }
+        take_events()
+    }
+
+    /// The write end of a pipe whose reader is gone fails, as Linux's
+    /// `pipe_poll` reports it (EPOLLERR); on macOS too (ADR-275).
+    #[test]
+    fn a_pipe_without_readers_fails_its_writer() {
+        let _g = crate::test_lock();
+        let (r, w) = pipe_fds();
+        crate::stdio::cirka_fd_close(r);
+        assert_eq!(watch_once(w, EV_WRITE), [EV_WRITE | EV_ERROR]);
+        crate::stdio::cirka_fd_close(w);
+    }
+
+    /// A socket's own `shutdown(SHUT_WR)` leaves it writable and is no
+    /// failure (`tcp_poll`/`unix_poll` keep EPOLLOUT; review item F);
+    /// when the peer ends its stream as well, both directions have ended:
+    /// a hang-up (EPOLLHUP), reported as a failure (ADR-275).
+    #[test]
+    fn a_socket_shut_down_for_writing_stays_writable() {
+        let _g = crate::test_lock();
+        let (a, b) = stream_pair();
+        assert_eq!(crate::net::cirka_net_shutdown(a, 1), 0);
+        assert_eq!(watch_once(a, EV_WRITE), [EV_WRITE]);
+        assert_eq!(crate::net::cirka_net_shutdown(b, 1), 0);
+        assert_eq!(watch_once(a, EV_READ), [EV_READ | EV_ERROR]);
+        crate::stdio::cirka_fd_close(a);
+        crate::stdio::cirka_fd_close(b);
+    }
+
+    /// The peer's end of stream alone is readable and no failure (EPOLLIN
+    /// with EPOLLRDHUP).
+    #[test]
+    fn a_socket_whose_peer_ended_is_readable() {
+        let _g = crate::test_lock();
+        let (a, b) = stream_pair();
+        assert_eq!(crate::net::cirka_net_shutdown(b, 1), 0);
+        assert_eq!(watch_once(a, EV_READ), [EV_READ]);
+        crate::stdio::cirka_fd_close(a);
+        crate::stdio::cirka_fd_close(b);
+    }
+
+    /// A regular file cannot be watched: epoll refuses it with EPERM, and
+    /// macOS does the same instead of watching it with kqueue (ADR-275).
+    #[test]
+    fn a_regular_file_cannot_be_watched() {
+        let _g = crate::test_lock();
+        let exe = std::env::current_exe().unwrap();
+        let file = std::fs::File::open(exe).unwrap();
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
+        // SAFETY: a loop of this thread and a live closure, released.
+        unsafe {
+            let l = cirka_loop_new();
+            let cb = closure(record_loop);
+            assert_eq!(cirka_loop_watch(l, i64::from(fd), EV_READ, cb), -1, "EPERM");
+            assert_eq!(cirka_loop_run(l), 0, "nothing is watched");
+            cirka_drop(cb);
+            cirka_drop(l);
+        }
+    }
+
+    /// `/dev/null`: epoll refuses it (EPERM: it has no `poll`), and so does
+    /// macOS: XNU's kqueue refuses it with EINVAL (the third Mac run),
+    /// which the poller reads as epoll's EPERM. A block device is refused
+    /// the same way (`mode_kind`).
+    #[test]
+    fn dev_null_is_refused_as_by_epoll() {
+        let _g = crate::test_lock();
+        let file = std::fs::File::open("/dev/null").unwrap();
+        let fd = i64::from(std::os::fd::AsRawFd::as_raw_fd(&file));
+        take_events();
+        // SAFETY: a loop of this thread and a live closure, released.
+        unsafe {
+            let l = cirka_loop_new();
+            let cb = closure(record_loop);
+            assert_eq!(cirka_loop_watch(l, fd, EV_READ, cb), -1, "EPERM");
+            assert_eq!(cirka_loop_run(l), 0, "nothing is watched");
+            cirka_drop(cb);
+            cirka_drop(l);
+            assert_eq!(take_events(), Vec::<i64>::new());
+        }
     }
 }

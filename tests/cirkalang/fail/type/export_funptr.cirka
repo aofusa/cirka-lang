@@ -1,0 +1,31 @@
+-- syntax: v2
+-- A function pointer that an exported function passes has a C function
+-- type (spec-v0.1.1.md §1.2): its parameters and result cross to C as those
+-- of a `"dynamic"` or `"wrapper"` function. Also in the result, in a field
+-- of a struct or a member of a union reached through a pointer, in an
+-- array element, and as a parameter of another function pointer. E1277
+-- otherwise, with the field that holds it; the C header could not declare
+-- the export.
+import Foreign;
+
+extern "C" {
+  struct Reg { cb : FunPtr (CInt -> String); n : CInt }
+  union Slot { cb : FunPtr (String -> CInt); n : CInt }
+  struct Tab { cbs : CArray 2 (FunPtr (CInt -> String)) }
+}
+
+export "C" fn reg(cb : FunPtr (String -> IO ())) -> IO () { pure () }
+
+export "C" fn reg_all(r : Ptr Reg) -> IO CInt { pure (MkCInt 0) }
+
+export "C" fn reg_ret(x : CInt) -> FunPtr (String -> CInt) { MkFunPtr 0 }
+
+export "C" fn reg_slot(s : Ptr Slot) -> CInt { MkCInt 0 }
+
+export "C" fn reg_tab(t : Ptr Tab) -> CInt { MkCInt 0 }
+
+export "C" fn reg_nested(cb : FunPtr (FunPtr (String -> CInt) -> CInt)) -> CInt { MkCInt 0 }
+
+export "C" fn reg_ok(cb : FunPtr (CInt -> IO CInt), x : CInt) -> CInt { x }
+
+fn main() -> IO () { pure () }

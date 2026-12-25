@@ -1,0 +1,201 @@
+# syntax=docker/dockerfile:1
+# The toolchain for Windows (x86_64-pc-windows-msvc), cross-built on Linux
+# with cargo-xwin (FEAT-0054, ADR-252, docs/design/15-gpu-and-remote.md §3.2).
+#
+# Built by scripts/build-cross.sh windows, never run: a Windows binary does
+# not run in a Linux container. The last stage `artifact` holds only the
+# files, which the script copies out with `docker create` and `docker cp`
+# (`--output type=local` fails on snap Docker with `lchownat: operation not
+# permitted`).
+#
+# Stages, as in the Dockerfiles of veil-proxy:
+#   tool-builder  cargo-xwin, the Rust toolchain of rust-toolchain.toml with
+#                 the Windows target (pinned and asserted, see below)
+#   cacher        builds a stub crate once, which downloads Microsoft's CRT
+#                 and Windows SDK (about 1 GB) into /xwin-cache. The layer
+#                 depends on this file and the Rust channel only, so a
+#                 change of the sources does not download them again
+#   builder       builds cirka.exe and achc.exe (and, when asked, the runtime:
+#                 BUILD_RUNTIME=1)
+#   tests         when asked (BUILD_TESTS=1), the Windows test binaries,
+#                 linked here with the Linux cirka, clang and lld-link
+#   artifact      FROM scratch: /cirka.exe /achc.exe
+#                 [/rt/<triple>/cirka_rt.lib /rt/<triple>/debug/cirka_rt.lib]
+#                 [/tests-win/]
+#
+# The workspace has no external crates (only std), so there are no
+# dependencies to build before the sources, which is what the cacher stage
+# does in veil-proxy. The CRT and SDK download is its job here.
+#
+# +crt-static: the C runtime is linked in, so the .exe imports no
+# VCRUNTIME140.dll (not on a bare Windows). scripts/check-cross-artifacts.py
+# checks the import table.
+#
+# Licenses: xwin downloads the Microsoft Visual C++ CRT and the Windows SDK
+# from Microsoft's servers and uses them under Microsoft's terms (cargo-xwin
+# accepts the license on the user's behalf, the same as veil-proxy's image).
+# The files stay in the build cache; they are not in the artifact.
+
+# ==========================================
+# 1. Tool stage
+# ==========================================
+# The same pin as veil-proxy's docker/Dockerfile.windows.
+FROM messense/cargo-xwin:latest@sha256:9856b895265d4966f212228ba64802cf89337e2a2a537aa2533c1b8784cbc81b AS tool-builder
+
+WORKDIR /app
+
+# The toolchain of the repository. The channel is the one of
+# rust-toolchain.toml, which scripts/build-cross.sh reads and passes, so that
+# there is one place to change it. rustup does not install a pinned toolchain
+# by itself (rustup 1.28 and later). RUSTUP_TOOLCHAIN is set to it: an
+# environment variable of the base image would otherwise override the file
+# and build with another compiler. The build fails unless `rustc` is the
+# pinned version.
+ARG RUST_CHANNEL=
+RUN test -n "${RUST_CHANNEL}" \
+    || { echo "pass --build-arg RUST_CHANNEL=<channel of rust-toolchain.toml> (scripts/build-cross.sh does)" >&2; exit 1; } \
+    && rustup toolchain install "${RUST_CHANNEL}" --profile minimal --target x86_64-pc-windows-msvc
+ENV RUSTUP_TOOLCHAIN=${RUST_CHANNEL}
+RUN case "$(rustc --version)" in "rustc ${RUST_CHANNEL} "*) ;; \
+        *) echo "rustc is not ${RUST_CHANNEL}: $(rustc --version)" >&2; exit 1 ;; esac
+
+# cargo-xwin adds this variable to its own flags (as in veil-proxy).
+# /ignore:4099: lld-link warns LNK4099 for every object of the CRT libraries
+# ("Cannot use debug info for libcmt.lib(...)"), because they ship without
+# their PDB files; the block of warnings buries real ones.
+ENV XWIN_CACHE_DIR=/xwin-cache \
+    CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static -C link-arg=/ignore:4099" \
+    CARGO_INCREMENTAL=0
+
+# ==========================================
+# 2. The CRT and the Windows SDK
+# ==========================================
+FROM tool-builder AS cacher
+
+WORKDIR /stub
+RUN cargo init --name stub --vcs none . \
+    && cargo xwin build --release --target x86_64-pc-windows-msvc \
+    && mkdir -p /xwin-cache
+
+# ==========================================
+# 3. The toolchain
+# ==========================================
+FROM tool-builder AS builder
+
+# The runtime library `cirka_rt.lib` (the staticlib of crates/cirka-runtime,
+# ported to Windows in FEAT-0054 round 2b-1), built when asked:
+# `--build-arg BUILD_RUNTIME=1` (scripts/build-cross.sh windows --runtime).
+# The release and the debug (`--features debug-rt`) flavours, as
+# scripts/build-runtime.sh --target builds them for another target: its
+# flags are `plain` (none of its own), so the target's flags above apply
+# (+crt-static: `cfg(target_feature = "crt-static")` as in the executables;
+# the no_std archive names no C runtime, ADR-283). Each flavour has its own
+# target directory, as in the script. The driver finds them at
+# $CIRKA_RUNTIME_DIR/x86_64-pc-windows-msvc/cirka_rt.lib and
+# .../debug/cirka_rt.lib (07-backend.md §4.2).
+ARG BUILD_RUNTIME=0
+
+COPY --from=cacher /xwin-cache /xwin-cache
+COPY . /app
+
+# `-p cirka -p achc`: only the compilers. The workspace also holds the
+# runtime (a staticlib) and the test crate, which this stage does not need.
+RUN cargo xwin build --release --locked --target x86_64-pc-windows-msvc -p cirka -p achc \
+    && mkdir -p /out \
+    && cp target/x86_64-pc-windows-msvc/release/cirka.exe target/x86_64-pc-windows-msvc/release/achc.exe /out/
+
+RUN if [ "${BUILD_RUNTIME}" = 1 ]; then \
+        set -eux; \
+        t=x86_64-pc-windows-msvc; \
+        cargo xwin build --release --locked --target "$t" -p cirka-runtime \
+            --target-dir "target/rt-$t"; \
+        cargo xwin build --release --locked --target "$t" -p cirka-runtime --features debug-rt \
+            --target-dir "target/rt-debug-$t"; \
+        mkdir -p "/out/rt/$t/debug"; \
+        cp "target/rt-$t/$t/release/cirka_rt.lib" "/out/rt/$t/cirka_rt.lib"; \
+        cp "target/rt-debug-$t/$t/release/cirka_rt.lib" "/out/rt/$t/debug/cirka_rt.lib"; \
+        ls -l "/out/rt/$t" "/out/rt/$t/debug"; \
+    fi
+
+# ==========================================
+# 4. The Windows test binaries (when asked)
+# ==========================================
+# With `--build-arg BUILD_TESTS=1` (scripts/build-cross.sh windows --tests,
+# which also builds the runtime) this stage links test programs for
+# Windows here, on Linux, and writes /out/tests-win
+# (scripts/build-win-tests.sh, ADR-284): the programs of
+# tests/cirkalang/windows-smoke.txt with the release and the debug runtime,
+# and the unit tests of cirka-runtime. scripts/win-run-tests.ps1 runs them
+# on the Windows host (15-gpu-and-remote.md §3.3). Without it the stage
+# does nothing.
+#
+# - clang and lld of LLVM_VERSION, the dev image's LLVM (the generated IR
+#   is that LLVM's; the base image's older clang may not read it).
+#   scripts/build-cross.sh reads it from `ARG LLVM_VERSION` of the
+#   Dockerfile of the dev image and passes it, so that one place defines
+#   it. From apt.llvm.org for the base image's release (the codename of
+#   /etc/os-release), its key in a keyring named by `signed-by`, as the dev
+#   image does.
+# - the Linux `cirka`, which links the programs for Windows with xwin's CRT
+#   and SDK (CIRKA_WINDOWS_SDK_DIR: the directory that holds
+#   crt/lib/x86_64/libcmt.lib under XWIN_CACHE_DIR; the log lists the
+#   directories, for a wrong path) and the runtime of the stage above
+#   (CIRKA_RUNTIME_DIR=/out/rt).
+FROM builder AS tests
+
+ARG BUILD_TESTS=0
+ARG LLVM_VERSION=
+
+RUN if [ "${BUILD_TESTS}" = 1 ]; then \
+        set -eux; \
+        test -n "${LLVM_VERSION}" \
+            || { echo "pass --build-arg LLVM_VERSION=<the dev image's LLVM> (scripts/build-cross.sh does)" >&2; exit 1; }; \
+        test -f /out/rt/x86_64-pc-windows-msvc/cirka_rt.lib \
+            || { echo "BUILD_TESTS=1 needs the runtime: BUILD_RUNTIME=1 (build-cross.sh --tests passes both)" >&2; exit 1; }; \
+        . /etc/os-release; \
+        codename="${VERSION_CODENAME:?no VERSION_CODENAME in /etc/os-release}"; \
+        echo "base image: ${PRETTY_NAME:-?} (${codename})"; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends ca-certificates curl; \
+        install -d -m 0755 /etc/apt/keyrings; \
+        curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/keyrings/apt.llvm.org.asc; \
+        echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/${codename}/ llvm-toolchain-${codename}-${LLVM_VERSION} main" \
+            > /etc/apt/sources.list.d/apt.llvm.org.list; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends "clang-${LLVM_VERSION}" "lld-${LLVM_VERSION}"; \
+        rm -rf /var/lib/apt/lists/*; \
+        llvm="/usr/lib/llvm-${LLVM_VERSION}/bin"; \
+        "$llvm/clang" --version; \
+        "$llvm/lld-link" --version; \
+        rustc --version; \
+        find "$XWIN_CACHE_DIR" -maxdepth 4 -type d; \
+        crt="$(find "$XWIN_CACHE_DIR" -path '*/crt/lib/x86_64/libcmt.lib' -print -quit)"; \
+        test -n "$crt" || { echo "no crt/lib/x86_64/libcmt.lib under $XWIN_CACHE_DIR" >&2; exit 1; }; \
+        sdk="$(dirname "$(dirname "$(dirname "$(dirname "$crt")")")")"; \
+        ls -d "$sdk/crt/lib/x86_64" "$sdk/sdk/lib/um/x86_64" "$sdk/sdk/lib/ucrt/x86_64"; \
+        for lib in kernel32 bcrypt; do \
+            ls "$sdk/sdk/lib/um/x86_64" | grep -i -E "^${lib}\.lib$" \
+                || { echo "no ${lib}.lib under $sdk/sdk/lib/um/x86_64" >&2; exit 1; }; \
+        done; \
+        for lib in libcmt libvcruntime libucrt; do \
+            ls "$sdk/crt/lib/x86_64" "$sdk/sdk/lib/ucrt/x86_64" | grep -i -E "^${lib}\.lib$" \
+                || { echo "no ${lib}.lib under the CRT and UCRT directories of $sdk" >&2; exit 1; }; \
+        done; \
+        cargo build --release --locked --target x86_64-unknown-linux-gnu -p cirka; \
+        PATH="$llvm:$PATH" \
+            CIRKA_CLANG="$llvm/clang" \
+            CIRKA_WINDOWS_SDK_DIR="$sdk" \
+            CIRKA_RUNTIME_DIR=/out/rt \
+            CIRKA_BIN=target/x86_64-unknown-linux-gnu/release/cirka \
+            bash scripts/build-win-tests.sh /out/tests-win; \
+        cat /out/tests-win/manifest.tsv; \
+    fi
+
+# ==========================================
+# 5. The files
+# ==========================================
+# `docker create` needs an ENTRYPOINT on a scratch image (the container is
+# never started).
+FROM scratch AS artifact
+COPY --from=tests /out/ /
+ENTRYPOINT ["/cirka.exe"]

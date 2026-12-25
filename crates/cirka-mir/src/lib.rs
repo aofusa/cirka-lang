@@ -19,7 +19,9 @@ pub mod uniq;
 pub mod unwind;
 pub mod verify;
 
-pub use cirka_core::{CAgg, CSig, CTy, CType, CTypes, ExternKind, Pass, Piece};
+pub use cirka_core::{
+    CAgg, CLongUse, CModelInt, CSig, CTy, CType, CTypes, Export, ExternKind, Pass, Piece,
+};
 pub use interp::{Io, RunError, RunMode, Streams, execute, execute_with, execute_with_stack, vm};
 pub use ir::*;
 pub use parse::parse;

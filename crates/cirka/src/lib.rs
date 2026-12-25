@@ -29,7 +29,9 @@ pub const DUMPS: &[&str] = &["rn", "tt"];
 
 /// Directory of the CirkaLang libraries: `CIRKA_LIB_DIR`, else
 /// `../lib/cirkalang` next to the executable's directory (installed
-/// layout), else the repository's `lib/cirkalang`.
+/// layout), else the repository's `lib/cirkalang` (the source tree the
+/// compiler was built from, else the checkout it runs in or from: the
+/// executable's or the current directory's ancestors).
 pub fn lib_dir() -> PathBuf {
     if let Ok(d) = std::env::var("CIRKA_LIB_DIR")
         && !d.is_empty()
@@ -40,11 +42,20 @@ pub fn lib_dir() -> PathBuf {
         && let Some(bin) = exe.parent()
     {
         let cand = bin.join("../lib/cirkalang");
-        if cand.join("core/Prelude.cirka").exists() {
+        if cirka_diagnostics::exact_case::ExactCase::new()
+            .find(&cand, &["core", "Prelude.cirka"])
+            .is_some()
+        {
             return cand;
         }
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirkalang")
+    let built = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lib/cirkalang");
+    if built.join("core/Prelude.cirka").exists() {
+        return built;
+    }
+    // Not built here (a cross build): the libraries of the checkout the
+    // compiler runs in or from.
+    cirka_driver::config::dir_in_checkout("lib/cirkalang", "core/Prelude.cirka").unwrap_or(built)
 }
 
 /// Source roots of the libraries.
@@ -117,6 +128,9 @@ pub struct Compiled {
     pub core: Program,
     /// Warnings (the program has no errors).
     pub warnings: Vec<Diagnostic>,
+    /// With `--emit-header`: the C header of the program's exports
+    /// (`cirkalang_lower::c_header`, FEAT-0313).
+    pub header: Option<String>,
 }
 
 fn resolve_options(opts: &Options, syntax: Syntax) -> cirkalang_resolve::Options {
@@ -200,7 +214,7 @@ pub fn compile_with_library_dirs(
         roots.extend(libs.iter().cloned());
         let own_roots = roots.len();
         roots.extend(lib_roots());
-        let mut loader = cirkalang_resolve::FsLoader { roots, own_roots };
+        let mut loader = cirkalang_resolve::FsLoader::new(roots, own_roots);
         let rp = timed(opts, "parse and resolve", || {
             cirkalang_resolve::resolve_main(sm, main_file, &mut loader, &ropts)
         })?;
@@ -502,6 +516,17 @@ fn compile_resolved(
     let core = timed(opts, "lower to Core", || {
         cirkalang_lower::lower_unlinted(&tt)
     })?;
+    // The C header of the exports (`--emit-header`), named by its file.
+    let header = match &opts.emit_header {
+        Some(path) => {
+            let file = path
+                .file_name()
+                .and_then(|f| f.to_str())
+                .unwrap_or("exports.h");
+            Some(cirkalang_lower::c_header(&tt, file)?)
+        }
+        None => None,
+    };
     // The whole program, libraries included, is linted in debug builds;
     // every build lints what runs, after `Core cleanups` (ADR-214).
     if cirka_driver::pipeline::build_frontend_lints().whole_program {
@@ -509,7 +534,11 @@ fn compile_resolved(
             cirkalang_lower::lint(&core)
         })?;
     }
-    Ok(Compiled { core, warnings })
+    Ok(Compiled {
+        core,
+        warnings,
+        header,
+    })
 }
 
 /// What the driver's in-process cache of compiles needs of this front end
@@ -563,6 +592,7 @@ pub fn frontend(
     Some(compiled.map(|c| FrontendOutput {
         program: c.core,
         warnings: c.warnings,
+        header: c.header,
     }))
 }
 

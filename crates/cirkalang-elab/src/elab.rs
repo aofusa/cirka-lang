@@ -76,6 +76,62 @@ struct ExternShape {
     lvl: u32,
 }
 
+/// What [`Elab::export_bad_fun_ptr`] found in the type of an exported
+/// function (E1277).
+struct BadFunPtr {
+    /// The `FunPtr f` whose `f` is not a C function type, or the type that
+    /// is nested too deep, and its level.
+    ty: Val,
+    lvl: u32,
+    /// Whether `ty` is nested more than [`EXPORT_TYPE_DEPTH`] levels deep.
+    too_deep: bool,
+    /// The fields of structs and unions that lead to it, outermost first:
+    /// the record, the field's name and its place.
+    fields: Vec<(GName, String, Span)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The calls of [`Elab::export_bad_fun_ptr`] on this thread: the tests
+    /// of its memo bound how many types it visits (BUG-0199).
+    static EXPORT_WALK_VISITS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The calls of [`Elab::export_bad_fun_ptr`] on this thread so far.
+#[cfg(test)]
+pub(crate) fn export_walk_visits() -> u64 {
+    EXPORT_WALK_VISITS.with(Cell::get)
+}
+
+/// The state of [`Elab::export_bad_fun_ptr`].
+#[derive(Default)]
+struct ExportWalk {
+    /// The structs and unions already checked.
+    records: Vec<GName>,
+    /// The steps on the way to the type being checked: a data type that
+    /// wraps one value, instantiated and compared after evaluation
+    /// (`Some`), or a pointer (`None`).
+    stack: Vec<Option<DataKey>>,
+    /// The lowest index of `stack` that a skipped cycle went back to,
+    /// since the walk of the innermost function pointer type being checked
+    /// began (`None`: no skip). Its walk depends on the frames from outside
+    /// it when this is below the length of `stack` at its start.
+    anchor: Option<usize>,
+    /// The function pointer types that passed (BUG-0199): `f` of
+    /// `FunPtr f` by [`Ev::folded_key`], and the deepest depth at which it
+    /// passed with no help from the frames outside its walk (see
+    /// [`Elab::export_bad_fun_ptr`] for why a type met again at that depth
+    /// or a shallower one passes again).
+    passed: HashMap<String, u32>,
+    /// The function pointer types that passed with help from frames
+    /// outside their walk (a skipped cycle went back to one): by
+    /// [`Ev::folded_key`] and `stack` (printed) as it was at the start of
+    /// the walk, the deepest depth at which it passed there and the lowest
+    /// index of `stack` that its skips went back to. Reused only at exactly
+    /// that stack.
+    passed_at: HashMap<(String, String), (u32, usize)>,
+}
+
 /// The C type of a value (spec-v0.0.6.md §1.3).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CVal {
@@ -532,6 +588,7 @@ impl<'r> Elab<'r> {
             variances: HashMap::new(),
             // The modules come after those they import: the root is last.
             root_file: rp.modules.last().map(|m| m.file),
+            exports: Vec::new(),
         };
         let f = |n: &str| rp.find("Prelude", n);
         prog.builtins = Builtins {
@@ -5486,6 +5543,8 @@ impl<'r> Elab<'r> {
             }
         }
         order::in_item_order(&mut self.diags.borrow_mut(), mark, &added);
+        // The functions exported to C, now that their types are known.
+        self.check_exports();
         // Constructors with invariants (refined fields, spec-v0.0.4.md §4):
         // their predicates use functions and traits, known only now.
         for it in &items {
@@ -6292,7 +6351,9 @@ impl<'r> Elab<'r> {
             let v = self.ev().eval(&Vec::new(), &ty);
             let shape = self.extern_shape(&v);
             match info.call {
-                ExternCall::Call => self.check_extern_call(span, abi, &shape, info.variadic),
+                ExternCall::Call => {
+                    self.check_extern_call(span, abi, &shape, info.variadic, false);
+                }
                 ExternCall::Dynamic => {
                     // `FunPtr F -> F`.
                     let f = shape
@@ -6308,7 +6369,7 @@ impl<'r> Elab<'r> {
                         Some(_) => {
                             let rest = self.extern_rest(&v, 1).unwrap().0;
                             let inner = self.extern_shape(&rest);
-                            self.check_extern_call(span, abi, &inner, info.variadic);
+                            self.check_extern_call(span, abi, &inner, info.variadic, false);
                         }
                         None => self.report(
                             self.error(
@@ -6344,7 +6405,7 @@ impl<'r> Elab<'r> {
                         self.report(self.error("E1273", span, "a callback cannot be variadic"));
                     } else {
                         let inner = self.extern_shape(&shape.params[0].0);
-                        self.check_extern_call(span, abi, &inner, None);
+                        self.check_extern_call(span, abi, &inner, None, false);
                     }
                 }
                 ExternCall::Addr => {
@@ -6364,6 +6425,224 @@ impl<'r> Elab<'r> {
                     }
                 }
             }
+        }
+    }
+
+    /// The functions exported to C (`export "C" fn`, spec-v0.1.1.md §1):
+    /// their C symbols are unique in the program and are not the symbols
+    /// of its extern functions (E1276); their types have no implicit,
+    /// erased or linear parameters (E1275), and their parameters and
+    /// result cross the boundary as those of an extern function (E1270).
+    /// Those that pass go to `Program::exports`.
+    fn check_exports(&mut self) {
+        let rp = self.rp;
+        if rp.modules.iter().all(|m| m.exports.is_empty()) {
+            return;
+        }
+        // The symbols that the extern functions of the program call or
+        // refer to.
+        let mut imported: HashMap<String, GName> = HashMap::new();
+        for i in 0..self.prog.globals.len() as u32 {
+            let g = GName(i);
+            if let Global::Extern {
+                abi: Abi::C, info, ..
+            } = self.prog.get(g)
+                && matches!(info.call, ExternCall::Call | ExternCall::Addr)
+            {
+                let sym = info
+                    .symbol
+                    .clone()
+                    .unwrap_or_else(|| self.prog.short_name(g).to_string());
+                imported.entry(sym).or_insert(g);
+            }
+        }
+        let mut seen: HashMap<String, Span> = HashMap::new();
+        for e in rp.modules.iter().flat_map(|m| m.exports.iter()) {
+            if let Some(first) = seen.get(&e.symbol) {
+                self.report(
+                    self.error(
+                        "E1276",
+                        e.symbol_span,
+                        format!("the symbol `{}` is exported twice", e.symbol),
+                    )
+                    .with_secondary(*first, "first exported here")
+                    .with_help("give one of them another symbol with `export \"C\" = \"symbol\"`"),
+                );
+                continue;
+            }
+            seen.insert(e.symbol.clone(), e.symbol_span);
+            if let Some(&x) = imported.get(&e.symbol) {
+                self.report(
+                    self.error(
+                        "E1276",
+                        e.symbol_span,
+                        format!(
+                            "the exported symbol `{}` is also the symbol of an extern function",
+                            e.symbol
+                        ),
+                    )
+                    .with_secondary(self.rp.info(x).span, "declared here")
+                    .with_note("one C symbol names one function of the program"),
+                );
+                continue;
+            }
+            let Some(ty) = self.prog.type_of(e.def).cloned() else {
+                continue;
+            };
+            if !matches!(self.prog.get(e.def), Global::Def { .. }) {
+                continue;
+            }
+            let v = self.ev().eval(&Vec::new(), &ty);
+            if !self.export_params_ok(e, &v) {
+                continue;
+            }
+            let shape = self.extern_shape(&v);
+            // An explicit flag, not the count of diagnostics: a muted one
+            // must not leave an invalid export for the lowering.
+            let mut valid = true;
+            for (a, l) in &shape.params {
+                if self.forgeable_wrapper(a, 0) {
+                    let t = self.show_val(e.symbol_span, *l, a);
+                    self.report(
+                        self.error(
+                            "E1275",
+                            e.symbol_span,
+                            format!("an exported function cannot take `{t}` from C"),
+                        )
+                        .with_secondary(self.rp.info(e.def).span, "the function")
+                        .with_note(
+                            "its constructor also holds erased proofs or a refined field, \
+                             and C could pass a value that breaks them",
+                        )
+                        .with_help(
+                            "take the wrapped value and build the type inside the function, \
+                             where its invariant is checked (a result of this type is allowed)",
+                        ),
+                    );
+                    valid = false;
+                    break;
+                }
+            }
+            if valid && !self.check_extern_call(e.symbol_span, Abi::C, &shape, None, true) {
+                valid = false;
+            }
+            if valid {
+                let tys = shape
+                    .params
+                    .iter()
+                    .map(|(a, l)| (a, *l))
+                    .chain(std::iter::once((&shape.result, shape.lvl)));
+                for (a, l) in tys {
+                    let Some(bad) = self.export_bad_fun_ptr(a, l, &mut ExportWalk::default(), 0)
+                    else {
+                        continue;
+                    };
+                    let t = self.show_val(e.symbol_span, bad.lvl, &bad.ty);
+                    let mut d = if bad.too_deep {
+                        self.error(
+                            "E1277",
+                            e.symbol_span,
+                            format!(
+                                "an exported function cannot pass a type nested more than \
+                                 {EXPORT_TYPE_DEPTH} levels deep (here `{t}`)"
+                            ),
+                        )
+                        .with_note(
+                            "each function pointer, pointer, array and type wrapping one value \
+                             counts as one level (the C types of `Foreign`, such as `CInt`, \
+                             count none, and the fields of a struct or union start again at \
+                             0), and the C header spells the types of an export up to that \
+                             depth",
+                        )
+                        .with_help(
+                            "make the type shallower, or pass the deep part behind an untyped \
+                             pointer (`Ptr ()`)",
+                        )
+                    } else {
+                        self.error(
+                            "E1277",
+                            e.symbol_span,
+                            format!(
+                                "an exported function cannot pass `{t}`: its function type is \
+                                 not a C function type"
+                            ),
+                        )
+                        .with_note(
+                            "a function pointer that crosses to C, also in a field of a struct \
+                             or union or behind a pointer, has parameters and a result that C \
+                             can pass, as those of `\"dynamic\"` and `\"wrapper\"` functions",
+                        )
+                        .with_help(
+                            "give the function type parameters and a result that C can pass: \
+                             numbers, `Bool`, the C types of `Foreign`, pointers and structs \
+                             (`Ptr CChar` for a string)",
+                        )
+                    };
+                    if let Some((_, _, fspan)) = bad.fields.last() {
+                        let label = if bad.too_deep {
+                            "this field's type is too deep"
+                        } else {
+                            "this field's function pointer"
+                        };
+                        d = d.with_secondary(*fspan, label);
+                        let path: Vec<String> = bad
+                            .fields
+                            .iter()
+                            .map(|(g, f, _)| format!("`{}.{f}`", self.prog.short_name(*g)))
+                            .collect();
+                        d = d.with_note(format!("reached through {}", path.join(", then ")));
+                    }
+                    self.report(d);
+                    valid = false;
+                    break;
+                }
+            }
+            if valid {
+                self.prog.exports.push(ExportInfo {
+                    def: e.def,
+                    symbol: e.symbol.clone(),
+                    span: e.symbol_span,
+                });
+            }
+        }
+    }
+
+    /// The parameters of an exported function: only explicit ones of
+    /// multiplicity ω (E1275). C passes no types, and cannot keep the
+    /// promises of erased and linear parameters.
+    fn export_params_ok(&self, e: &rast::Export, v: &Val) -> bool {
+        let mut v = v.clone();
+        let mut l = 0;
+        loop {
+            let (why, help) = match self.whnf(&v) {
+                Val::Pi(_, _, Icit::Impl, _, _) => (
+                    "an exported function cannot have type parameters or implicit parameters \
+                     (nor `requires`)",
+                    "C passes values only: export a function of concrete types, which may call \
+                     a generic one",
+                ),
+                Val::Pi(_, Mult::Zero, Icit::Expl, _, _) => (
+                    "an exported function cannot have erased parameters",
+                    "C cannot pass a value that does not exist at run time: remove `erased`",
+                ),
+                Val::Pi(_, Mult::One, Icit::Expl, _, _) => (
+                    "an exported function cannot have linear parameters",
+                    "C cannot keep the promise of a linear parameter: take the value as `many` \
+                     and make it linear inside",
+                ),
+                Val::Pi(_, _, Icit::Expl, _, clo) => {
+                    v = self.ev().inst(&clo, Val::var(l));
+                    l += 1;
+                    continue;
+                }
+                _ => return true,
+            };
+            self.report(
+                self.error("E1275", e.symbol_span, why)
+                    .with_secondary(self.rp.info(e.def).span, "the function")
+                    .with_help(help),
+            );
+            return false;
         }
     }
 
@@ -6439,37 +6718,317 @@ impl<'r> Elab<'r> {
         }
     }
 
+    /// The first parameter or result of `shape` (with its level) that
+    /// cannot cross the boundary of the convention `abi`, as
+    /// [`Self::check_extern_call`] checks it, without reporting.
+    fn extern_call_bad(&self, abi: Abi, shape: &ExternShape) -> Option<(Val, u32)> {
+        let record = |v: &Val| {
+            abi == Abi::C
+                && matches!(self.whnf(v), Val::Data(d, _) if self.prog.c_records.contains_key(&d))
+        };
+        for (a, l) in &shape.params {
+            if !self.extern_scalar(a, abi, 0)
+                && !record(a)
+                && !(abi == Abi::Cirka && self.extern_callback(a))
+            {
+                return Some((a.clone(), *l));
+            }
+        }
+        let r = &shape.result;
+        let unit = matches!(self.whnf(r), Val::Data(d, _) if Some(d) == self.prog.builtins.unit);
+        if !unit && !self.extern_scalar(r, abi, 0) && !record(r) {
+            return Some((r.clone(), shape.lvl));
+        }
+        None
+    }
+
+    /// Whether `f` of `FunPtr f` is a C function type: one whose
+    /// parameters and result cross the boundary of the C convention, as
+    /// the `"dynamic"` and `"wrapper"` imports check it (`check_externs`).
+    fn c_fun_type(&self, f: &Val) -> bool {
+        self.extern_call_bad(Abi::C, &self.extern_shape(f))
+            .is_none()
+    }
+
+    /// The first `FunPtr f` (with its level) in the type `ty` of a
+    /// parameter or the result of an exported function whose `f` is not a
+    /// C function type ([`Self::c_fun_type`]): through pointers, arrays,
+    /// types wrapping one value, the fields of structs and unions, and the
+    /// parameters and results of function pointer types (E1277). C has no
+    /// spelling for it, so the C header could not declare the export.
+    ///
+    /// The check fails closed: a type nested more than
+    /// [`EXPORT_TYPE_DEPTH`] levels deep is also reported. Each function
+    /// pointer, pointer, array and wrapping type is one level, the fields
+    /// of a struct or union start again at level 0, and a C type of
+    /// `Foreign` that [`foreign_c_name`] spells (`CInt`) is a leaf that
+    /// spends none, as the C header counts them (`cirkalang-lower`'s
+    /// `spell`, which starts again at each struct). So the header can spell
+    /// every type this accepts.
+    ///
+    /// A function pointer type that passed is remembered (BUG-0199), by
+    /// the key of its function type as written ([`Ev::folded_key`], so
+    /// nested aliases do not make the key grow), with the deepest depth at
+    /// which it passed. Met again at that depth or a shallower one, it
+    /// passes at once; deeper, it is walked again. A pass whose skipped
+    /// cycles all went back to frames that its own walk pushed is
+    /// remembered for any place (`walk.passed`). One that a skip back to a
+    /// frame from outside helped (`walk.anchor` below the length of
+    /// `walk.stack` at its start) is remembered with that whole stack, and
+    /// reused only at exactly the same stack (`walk.passed_at`); the
+    /// lowest frame it went back to is passed on to the walks around it,
+    /// as the walk it stands for would have. The plain entry is looked up
+    /// first.
+    ///
+    /// So each function pointer type is walked once per depth and per
+    /// stack of frames at which a skip back outside helped it. With the
+    /// type aliases of an extern block (`type F1 = FunPtr (F0 -> F0 -> F0
+    /// -> F0 -> CInt);`, and so on up to `F16`), the walk visited about
+    /// 4^16 types and now visits about 16 * 5: each level once, its 3
+    /// parameters after the first remembered. Also when every innermost
+    /// type skips back to one wrapping type outside (`data W { MkW (Ptr
+    /// F12); }` with `type F0 = FunPtr (W -> CInt);`): there the stack is
+    /// the same at every place, and each type is walked once (about 4^12
+    /// visits before, about 12 * 5 now). What stays:
+    /// - The walks multiply with the number of distinct stacks at which a
+    ///   type that skips back outside is met, as the whole stack is the key
+    ///   (BUG-0211: distinct wrapping types on each level make every stack
+    ///   distinct). Each frame spends one of the [`EXPORT_TYPE_DEPTH`]
+    ///   levels, which bounds the stacks, but not small.
+    /// - The keys of the frames normalize the arguments of wrapping types
+    ///   (`Ev::data_key`), whose size grows exponentially with the nesting
+    ///   of aliases in them (BUG-0210).
+    ///
+    /// A remembered pass is what this walk would answer there, for the walk
+    /// only ever turns into a pass where it went through the type before:
+    /// - Equal keys are equal types (see [`Ev::folded_key`]); equal printed
+    ///   stacks are equal frames, in the same order, so every skip compares
+    ///   the same frames.
+    /// - Shallower, every level of the walk is shallower, and the depth
+    ///   limit is the only thing the depth decides.
+    /// - The structs and unions already checked (`walk.records`) only grow
+    ///   in one walk, and a record in it is a pass. With more of them, the
+    ///   walk goes through less of the type, and what it does go through
+    ///   passed before.
+    /// - A plain entry: every skip of its walk went back to frames that it
+    ///   pushed itself, which it pushes again in the same order at any
+    ///   place, and the frames outside can only add skips (more passes),
+    ///   never take one away. Its walk did not pass on a frame from outside
+    ///   (the anchor stayed at or above its start), so the walks around it
+    ///   lose nothing when it passes at once.
+    /// - An entry with a stack: the same type at the same stack replays the
+    ///   same walk, with the same frames outside it, the same skips, more
+    ///   records and as much depth left or more. The anchor it passes on is
+    ///   the one its walk reported (an index of this same stack), so a walk
+    ///   around it that depends on a frame outside itself through it is not
+    ///   remembered as a plain entry either.
+    /// - A failure ends the whole walk, so it is never met again.
+    /// - Nothing is remembered once the evaluation ran out of fuel (its
+    ///   values are no longer the types).
+    fn export_bad_fun_ptr(
+        &self,
+        ty: &Val,
+        lvl: u32,
+        walk: &mut ExportWalk,
+        depth: u32,
+    ) -> Option<BadFunPtr> {
+        #[cfg(test)]
+        EXPORT_WALK_VISITS.with(|c| c.set(c.get() + 1));
+        let found = |too_deep: bool| BadFunPtr {
+            ty: ty.clone(),
+            lvl,
+            too_deep,
+            fields: Vec::new(),
+        };
+        if depth > EXPORT_TYPE_DEPTH {
+            return Some(found(true));
+        }
+        let Val::Data(d, args) = self.whnf(ty) else {
+            return None;
+        };
+        if self.prog.c_records.contains_key(&d) {
+            if walk.records.contains(&d) {
+                return None;
+            }
+            // The fields are judged as the C header spells them: it writes
+            // each struct or union once, by itself, and spells every field
+            // from depth 0 with no outer cycle (`record_fields`). So the
+            // fields start again at depth 0, with none of the cycle frames
+            // from outside the record (a frame from outside could skip a
+            // cycle that the header spells again in full, deeper than this
+            // measured). Each record is checked once (`walk.records`): the
+            // header spells a record met again, also one that reaches
+            // itself (`struct Node { next : Ptr Node; }`), by its tag
+            // without going into it, so this ends.
+            walk.records.push(d);
+            // The indices of the record's own stack are not those of the
+            // stack outside, and its skips go back to frames inside the
+            // record, so inside any walk around it: they are not reported
+            // out (`walk.anchor`).
+            let outer = std::mem::take(&mut walk.stack);
+            let outer_anchor = walk.anchor.take();
+            let mut found = None;
+            for (name, fspan, t) in self.c_record_named_fields(d) {
+                if let Some(mut bad) = self.export_bad_fun_ptr(&t, 0, walk, 0) {
+                    bad.fields.insert(0, (d, name, fspan));
+                    found = Some(bad);
+                    break;
+                }
+            }
+            walk.stack = outer;
+            walk.anchor = outer_anchor;
+            return found;
+        }
+        match self.prog.name(d) {
+            "Foreign.FunPtr" if args.len() == 1 => {
+                let f = &args[0].0;
+                let key = self.ev().folded_key(f);
+                if walk.passed.get(&key).is_some_and(|&d| d >= depth) {
+                    return None;
+                }
+                let at = (key, format!("{:?}", walk.stack));
+                if let Some(&(deepest, a)) = walk.passed_at.get(&at)
+                    && deepest >= depth
+                {
+                    walk.anchor = Some(walk.anchor.map_or(a, |b| b.min(a)));
+                    return None;
+                }
+                if !self.c_fun_type(f) {
+                    return Some(found(false));
+                }
+                let shape = self.extern_shape(f);
+                let start = walk.stack.len();
+                let outer_anchor = walk.anchor.take();
+                let bad = shape
+                    .params
+                    .iter()
+                    .find_map(|(a, l)| self.export_bad_fun_ptr(a, *l, walk, depth + 1))
+                    .or_else(|| self.export_bad_fun_ptr(&shape.result, shape.lvl, walk, depth + 1));
+                let anchor = walk.anchor;
+                walk.anchor = match (outer_anchor, anchor) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                if bad.is_none() && !self.out_of_fuel.get() {
+                    match anchor {
+                        Some(a) if a < start => {
+                            let e = walk.passed_at.entry(at).or_insert((depth, a));
+                            *e = (e.0.max(depth), e.1.min(a));
+                        }
+                        _ => {
+                            let deepest = walk.passed.entry(at.0).or_insert(depth);
+                            *deepest = (*deepest).max(depth);
+                        }
+                    }
+                }
+                bad
+            }
+            "Foreign.Ptr" | "Foreign.OwnedPtr" if args.len() == 1 => {
+                walk.stack.push(None);
+                let bad = self.export_bad_fun_ptr(&args[0].0, lvl, walk, depth + 1);
+                walk.stack.pop();
+                bad
+            }
+            "Foreign.CArray" if args.len() == 2 => {
+                self.export_bad_fun_ptr(&args[1].0, lvl, walk, depth + 1)
+            }
+            name => {
+                // A C type of `Foreign` (`CInt`) is a leaf: the header
+                // spells it at once (`int`), so it spends no level.
+                if name
+                    .strip_prefix("Foreign.")
+                    .is_some_and(|n| foreign_c_name(n).is_some())
+                {
+                    return None;
+                }
+                let field = self.wrapped_field(d, &args)?;
+                // A type that holds a pointer to itself (`data L { MkL (Ptr
+                // L); }`, `data Node a { MkNode (Ptr (Node a)); }`) is
+                // checked where it was first met: the same data type with
+                // the same arguments, after evaluation, again. Only through
+                // a pointer: the header spells the pointer at the repeat as
+                // `void *`, but not a function pointer. Polymorphic
+                // recursion (`data T a { MkT (Ptr (T (List a))); }`) never
+                // meets the same instance again; it reaches
+                // `EXPORT_TYPE_DEPTH` and is E1277, failing closed.
+                //
+                // The skip goes back to the deepest frame of the same key
+                // with a pointer after it (`anchor`): there is one exactly
+                // when the first frame of the key has a pointer after it.
+                // The deepest one tells the memo of function pointer types
+                // the least of the stack this skip depends on.
+                let key = self.ev().data_key(d, &args);
+                let mut pointer = false;
+                let mut anchor = None;
+                for (i, s) in walk.stack.iter().enumerate().rev() {
+                    match s {
+                        None => pointer = true,
+                        Some(k) if pointer && *k == key => {
+                            anchor = Some(i);
+                            break;
+                        }
+                        Some(_) => {}
+                    }
+                }
+                if let Some(i) = anchor {
+                    walk.anchor = Some(walk.anchor.map_or(i, |a| a.min(i)));
+                    return None;
+                }
+                walk.stack.push(Some(key));
+                let bad = self.export_bad_fun_ptr(&field, lvl, walk, depth + 1);
+                walk.stack.pop();
+                bad
+            }
+        }
+    }
+
+    /// The one run-time field of the data type `d` applied to `args`, when
+    /// it has one constructor with one run-time field.
+    fn wrapped_field(&self, d: GName, args: &[(Val, Icit)]) -> Option<Val> {
+        let Global::Data { cons, nparams, .. } = self.prog.get(d).clone() else {
+            return None;
+        };
+        if cons.len() != 1 {
+            return None;
+        }
+        let mut v = self.ev().eval(&Vec::new(), self.prog.type_of(cons[0])?);
+        for (a, _) in args.iter().take(nparams) {
+            match self.whnf(&v) {
+                Val::Pi(_, _, _, _, clo) => v = self.ev().inst(&clo, a.clone()),
+                _ => return None,
+            }
+        }
+        let mut fields = Vec::new();
+        let mut l = 0;
+        while let Val::Pi(_, m, _, a, clo) = self.whnf(&v) {
+            if m != Mult::Zero {
+                fields.push((*a).clone());
+            }
+            v = self.ev().inst(&clo, Val::var(l));
+            l += 1;
+        }
+        match fields.len() {
+            1 => fields.pop(),
+            _ => None,
+        }
+    }
+
     /// The parameters and result of a function called through the
     /// boundary, and the variadic part.
+    ///
+    /// `export`: the function is exported to C (`check_exports`), for the
+    /// wording. Returns whether no error was reported.
     fn check_extern_call(
         &self,
         span: Span,
         abi: Abi,
         shape: &ExternShape,
         variadic: Option<usize>,
-    ) {
-        let record = |v: &Val| {
-            abi == Abi::C
-                && matches!(self.whnf(v), Val::Data(d, _) if self.prog.c_records.contains_key(&d))
-        };
-        let mut bad: Option<String> = None;
-        for (a, l) in &shape.params {
-            if !self.extern_scalar(a, abi, 0)
-                && !record(a)
-                && !(abi == Abi::Cirka && self.extern_callback(a))
-            {
-                bad = Some(self.show_val(span, *l, a));
-                break;
-            }
-        }
-        if bad.is_none() {
-            let r = &shape.result;
-            let unit =
-                matches!(self.whnf(r), Val::Data(d, _) if Some(d) == self.prog.builtins.unit);
-            if !unit && !self.extern_scalar(r, abi, 0) && !record(r) {
-                bad = Some(self.show_val(span, shape.lvl, r));
-            }
-        }
+        export: bool,
+    ) -> bool {
+        let bad = self
+            .extern_call_bad(abi, shape)
+            .map(|(v, l)| self.show_val(span, l, &v));
         if let Some(t) = bad {
             let what = if abi == Abi::C { "C" } else { "the runtime" };
             self.report(
@@ -6478,7 +7037,11 @@ impl<'r> Elab<'r> {
                     span,
                     format!("`{t}` cannot be passed to or from {what}"),
                 )
-                .with_note(if abi == Abi::C {
+                .with_note(if export {
+                    "exported functions take and return `Int`, `UInt`, `Float`, `Char`, `Bool`, \
+                     the C types of `Foreign`, types wrapping one of them, and the structs, \
+                     unions and enums of extern blocks (and `()` as a result)"
+                } else if abi == Abi::C {
                     "extern functions take and return `Int`, `UInt`, `Float`, `Char`, `Bool`, \
                      the C types of `Foreign`, types wrapping one of them, and the structs, \
                      unions and enums of extern blocks (and `()` as a result)"
@@ -6488,12 +7051,12 @@ impl<'r> Elab<'r> {
                      (and `()` as a result), and take functions and actions"
                 }),
             );
-            return;
+            return false;
         }
         // The variadic part: the types after the default argument
         // promotions (spec-v0.0.6.md §1.4).
         let Some(fixed) = variadic else {
-            return;
+            return true;
         };
         for (a, l) in shape.params.iter().skip(fixed) {
             let msg = match self.c_value(a, 0) {
@@ -6519,9 +7082,10 @@ impl<'r> Elab<'r> {
                          (C promotes them), and a pointer for a struct",
                     ),
                 );
-                return;
+                return false;
             }
         }
+        true
     }
 
     /// The C type of a value of type `ty`, for the fields of structs and
@@ -6599,7 +7163,7 @@ impl<'r> Elab<'r> {
             .collect();
         recs.sort_by_key(|(g, _)| g.0);
         for (g, r) in &recs {
-            let tys = self.c_record_fields(*g);
+            let fields = self.c_record_named_fields(*g);
             let sname = self.prog.short_name(*g).to_string();
             let before = self.diags.borrow().len();
             if r.fields.is_empty() {
@@ -6611,7 +7175,7 @@ impl<'r> Elab<'r> {
                         )),
                 );
             }
-            for ((fname, fsp), t) in r.fields.iter().zip(&tys) {
+            for (fname, fsp, t) in &fields {
                 let what = if r.union { "member" } else { "field" };
                 match self.c_value(t, 0) {
                     None => self.report(
@@ -6668,24 +7232,31 @@ impl<'r> Elab<'r> {
     /// The types of the fields of a struct (the constructor's arguments) or
     /// the members of a union (from `U.m : Ptr U -> Ptr M`).
     pub(crate) fn c_record_fields(&self, g: GName) -> Vec<Val> {
+        self.c_record_named_fields(g)
+            .into_iter()
+            .map(|(_, _, t)| t)
+            .collect()
+    }
+
+    /// The fields of a struct or the members of a union with their names
+    /// and places ([`Self::c_record_fields`]). Each name travels with its
+    /// type, so a union member whose type cannot be read, and is left
+    /// out, does not shift the names of those after it.
+    pub(crate) fn c_record_named_fields(&self, g: GName) -> Vec<(String, Span, Val)> {
         let Some(r) = self.prog.c_records.get(&g) else {
             return Vec::new();
         };
         if r.union {
-            return r
-                .members
-                .iter()
-                .filter_map(|m| {
-                    let ty = self.global_type(*m)?;
-                    let Val::Pi(_, _, _, _, clo) = self.whnf(&ty) else {
-                        return None;
-                    };
-                    match self.whnf(&self.ev().inst(&clo, Val::var(0))) {
-                        Val::Data(_, args) => args.first().map(|a| a.0.clone()),
-                        _ => None,
-                    }
-                })
-                .collect();
+            return pair_named(&r.fields, &r.members, |m| {
+                let ty = self.global_type(*m)?;
+                let Val::Pi(_, _, _, _, clo) = self.whnf(&ty) else {
+                    return None;
+                };
+                match self.whnf(&self.ev().inst(&clo, Val::var(0))) {
+                    Val::Data(_, args) => args.first().map(|a| a.0.clone()),
+                    _ => None,
+                }
+            });
         }
         let Global::Data { cons, .. } = self.prog.get(g) else {
             return Vec::new();
@@ -6700,7 +7271,11 @@ impl<'r> Elab<'r> {
             v = self.ev().inst(&clo, Val::var(l));
             l += 1;
         }
-        out
+        r.fields
+            .iter()
+            .zip(out)
+            .map(|((n, sp), t)| (n.clone(), *sp, t))
+            .collect()
     }
 
     /// Whether record `r` contains record `target` by value.
@@ -6775,6 +7350,58 @@ impl<'r> Elab<'r> {
                 fields.len() == 1 && self.extern_scalar(&fields[0], abi, depth + 1)
             }
             _ => false,
+        }
+    }
+
+    /// Whether a value of type `ty` received from C could break an
+    /// invariant (spec-v0.1.1.md §1.2, E1275): a data type wrapping one
+    /// value whose constructor also has erased fields (proofs about it) or
+    /// refines its field, at any depth of wrapping.
+    fn forgeable_wrapper(&self, ty: &Val, depth: u32) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        let Val::Data(d, args) = self.whnf(ty) else {
+            return false;
+        };
+        if Some(d) == self.prog.builtins.bool_ || self.prog.c_records.contains_key(&d) {
+            return false;
+        }
+        let Global::Data { cons, nparams, .. } = self.prog.get(d).clone() else {
+            return false;
+        };
+        if cons.len() != 1 {
+            return false;
+        }
+        let Some(cty) = self.prog.type_of(cons[0]) else {
+            return false;
+        };
+        let mut v = self.ev().eval(&Vec::new(), cty);
+        for (a, _) in args.iter().take(nparams) {
+            match self.whnf(&v) {
+                Val::Pi(_, _, _, _, clo) => v = self.ev().inst(&clo, a.clone()),
+                _ => return false,
+            }
+        }
+        let mut erased = false;
+        let mut field = None;
+        let mut l = 0;
+        while let Val::Pi(_, m, _, a, clo) = self.whnf(&v) {
+            if m == Mult::Zero {
+                erased = true;
+            } else {
+                field = Some(a);
+            }
+            v = self.ev().inst(&clo, Val::var(l));
+            l += 1;
+        }
+        match field {
+            Some(f) => {
+                erased
+                    || !self.ev().refinements(&f).0.is_empty()
+                    || self.forgeable_wrapper(&f, depth + 1)
+            }
+            None => erased,
         }
     }
 

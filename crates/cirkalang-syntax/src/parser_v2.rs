@@ -1749,6 +1749,9 @@ impl<'s> Parser<'s> {
 
     fn decl_inner(&mut self, ctx: Ctx) -> R<Vec<Decl>> {
         let start = self.span();
+        if self.at_word("export") && matches!(self.peek_at(1), Tok::Str(_)) {
+            return self.export_decl(ctx, start);
+        }
         let mods = self.modifiers();
         if let (Some((m, sp)), Tok::Kw(k @ (Kw::Import | Kw::Module))) = (mods.first, self.peek()) {
             let help = if *k == Kw::Import {
@@ -2688,6 +2691,84 @@ impl<'s> Parser<'s> {
             }
             k += 1;
         }
+    }
+
+    /// `export "C" [= "sym"] [modifiers] fn …` (spec-v0.1.1.md §1): the
+    /// declaration of the export, then those of the function.
+    fn export_decl(&mut self, ctx: Ctx, start: Span) -> R<Vec<Decl>> {
+        self.bump(); // export
+        let abi_span = self.span();
+        let Tok::Str(abi) = self.peek().clone() else {
+            self.error_here("a calling convention such as \"C\"");
+            return Err(());
+        };
+        self.bump();
+        if abi != "C" {
+            self.errs.push(
+                Diagnostic::error(format!("unknown calling convention `{abi}`"))
+                    .with_code("E1007")
+                    .with_label(abi_span, "a function is exported with \"C\""),
+            );
+        }
+        let symbol = if self.eat(&Tok::Equals) {
+            match self.peek().clone() {
+                Tok::Str(s) => Some((s, self.bump().span)),
+                _ => {
+                    self.error_here("the name of a symbol (a string)");
+                    return Err(());
+                }
+            }
+        } else {
+            None
+        };
+        let head = self.from(start);
+        let mods = self.modifiers();
+        if !self.at_kw(Kw::Fn) {
+            let d = self.expected("`fn`").with_code("E1274").with_help(
+                "`export \"C\"` exports a function: `export \"C\" fn f(x : CInt) -> CInt { … }`",
+            );
+            self.errs.push(d);
+            return Err(());
+        }
+        let decls = self.fn_decl(ctx, start, mods)?;
+        if ctx != Ctx::Top {
+            self.errs.push(
+                Diagnostic::error("only a top-level function can be exported")
+                    .with_code("E1274")
+                    .with_label(head, "not at the top level of the module"),
+            );
+            return Ok(decls);
+        }
+        let names: Vec<(String, Span)> = decls
+            .iter()
+            .flat_map(|d| match &d.kind {
+                DeclKind::Sig { names, .. } => names.clone(),
+                _ => Vec::new(),
+            })
+            .collect();
+        let name = match names.as_slice() {
+            [n] => n.clone(),
+            _ => {
+                self.errs.push(
+                    Diagnostic::error("`export` exports one function")
+                        .with_code("E1274")
+                        .with_label(head, "before several functions"),
+                );
+                return Ok(decls);
+            }
+        };
+        let mut out = vec![Decl {
+            private: false,
+            origin: Origin::Source,
+            kind: DeclKind::Export(ExportDecl {
+                name: name.0,
+                name_span: name.1,
+                symbol,
+            }),
+            span: head,
+        }];
+        out.extend(decls);
+        Ok(out)
     }
 
     /// A function: its signature and, with a body, its clause.

@@ -8,9 +8,12 @@
 //! syntax, a lower-case name that a type uses without declaring it is an
 //! error ([`Syntax::binds_free_names`], FEAT-0305).
 
+mod c_names;
 mod hints;
 pub mod rast;
 
+pub use c_names::GENERATED_SYMBOLS;
+use cirka_diagnostics::exact_case::{ExactCase, FileSystem, RealFs};
 use cirka_diagnostics::{Diagnostic, FileId, Label, SourceMap, Span};
 use cirkalang_syntax::ast;
 use cirkalang_syntax::testing::CAPABILITIES;
@@ -47,6 +50,13 @@ pub trait Loader {
     fn not_found_hint(&self, _path: &[String]) -> Option<String> {
         None
     }
+
+    /// The identity of file `file` of `sm` (its canonical path), when it
+    /// has one: a file is one module, so a file reached again under
+    /// another module name is rejected (BUG-0179).
+    fn key(&self, _sm: &SourceMap, _file: FileId) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// The syntax of the libraries in `lib/cirkalang` (FEAT-0304): the v2
@@ -56,31 +66,58 @@ pub const LIBRARY_SYNTAX: Syntax = Syntax::V2;
 
 /// Loads `A/B.cirka` from the first root that has it. The first
 /// `own_roots` roots hold the program's modules, in the syntax of the
-/// program; the others are libraries, in [`LIBRARY_SYNTAX`].
-pub struct FsLoader {
+/// program; the others are libraries, in [`LIBRARY_SYNTAX`]. The path
+/// matches the module name in exact case on every file system (BUG-0179):
+/// `linalg.cirka` is not module `Linalg`.
+pub struct FsLoader<F = RealFs> {
     pub roots: Vec<PathBuf>,
     pub own_roots: usize,
+    files: ExactCase<F>,
 }
 
-impl FsLoader {
-    /// The file of module `path` under `root`.
-    fn file(root: &Path, path: &[String]) -> PathBuf {
-        let mut p = root.to_path_buf();
-        for (i, seg) in path.iter().enumerate() {
-            if i + 1 == path.len() {
-                p.push(format!("{seg}.cirka"));
-            } else {
-                p.push(seg);
-            }
-        }
-        p
+impl FsLoader<RealFs> {
+    /// A loader of the real file system (one per compilation: it caches
+    /// the listings of the directories).
+    pub fn new(roots: Vec<PathBuf>, own_roots: usize) -> FsLoader<RealFs> {
+        FsLoader::with_fs(roots, own_roots, RealFs)
     }
 }
 
-impl Loader for FsLoader {
+impl<F: FileSystem> FsLoader<F> {
+    /// A loader whose lookups go through `fs` (the tests simulate a
+    /// case-insensitive file system).
+    pub fn with_fs(roots: Vec<PathBuf>, own_roots: usize, fs: F) -> FsLoader<F> {
+        FsLoader {
+            roots,
+            own_roots,
+            files: ExactCase::with_fs(fs),
+        }
+    }
+}
+
+/// The components of the file of module `path` below a root:
+/// `["A", "B"]` → `A/B.cirka`.
+pub fn module_file(path: &[String]) -> Vec<String> {
+    let mut rel = path.to_vec();
+    if let Some(last) = rel.last_mut() {
+        last.push_str(".cirka");
+    }
+    rel
+}
+
+/// The canonical path of file `file` of `sm`, when it names one: the
+/// [`Loader::key`] of the loaders of the file system.
+pub fn file_key(sm: &SourceMap, file: FileId) -> Option<PathBuf> {
+    std::fs::canonicalize(&sm.get(file)?.name).ok()
+}
+
+impl<F: FileSystem> Loader for FsLoader<F> {
     fn load(&mut self, sm: &mut SourceMap, path: &[String]) -> Option<Source> {
+        let rel = module_file(path);
         for (i, r) in self.roots.iter().enumerate() {
-            let p = Self::file(r, path);
+            let Some(p) = self.files.find(r, &rel) else {
+                continue;
+            };
             if let Ok(text) = std::fs::read_to_string(&p) {
                 let file = sm.add(p.display().to_string(), text.clone());
                 return Some(Source {
@@ -91,6 +128,10 @@ impl Loader for FsLoader {
             }
         }
         None
+    }
+
+    fn key(&self, sm: &SourceMap, file: FileId) -> Option<PathBuf> {
+        file_key(sm, file)
     }
 }
 
@@ -161,6 +202,7 @@ pub fn resolve_program(
         order: Vec::new(),
         errs: Vec::new(),
         visiting: Vec::new(),
+        files: HashMap::new(),
         tests: opts.tests,
         test_decls: HashMap::new(),
         syntax: opts.syntax,
@@ -172,6 +214,9 @@ pub fn resolve_program(
         .as_ref()
         .map(|(p, _)| p.join("."))
         .unwrap_or_else(|| "Main".to_string());
+    if let Some(k) = loader.key(sm, root) {
+        st.files.insert(k, (root_name.clone(), None));
+    }
     let has_prelude = opts.prelude && root_name != "Prelude" && {
         let mut probe = SourceMap::new();
         loader.load(&mut probe, &["Prelude".to_string()]).is_some()
@@ -244,10 +289,7 @@ pub fn resolve_file(
             .unwrap_or_default(),
     ];
     roots.extend(lib_roots.iter().cloned());
-    let mut loader = FsLoader {
-        roots,
-        own_roots: 1,
-    };
+    let mut loader = FsLoader::new(roots, 1);
     resolve_main(sm, main_file, &mut loader, opts)
 }
 
@@ -295,6 +337,10 @@ struct State {
     order: Vec<String>,
     errs: Vec<Diagnostic>,
     visiting: Vec<String>,
+    /// The loaded files by identity ([`Loader::key`]), with the module
+    /// each one is and the module that first imported it (none for the
+    /// root).
+    files: HashMap<PathBuf, (String, Option<String>)>,
     tests: TestMode,
     /// Per module: its tests and the names defined only for tests.
     test_decls: HashMap<String, cirkalang_syntax::testing::Expanded>,
@@ -437,6 +483,46 @@ impl State {
             }
             match loader.load(sm, &path) {
                 Some(src) => {
+                    if let Some(k) = loader.key(sm, src.file) {
+                        if let Some((prev, by)) = self.files.get(&k) {
+                            let f = sm.get(src.file).map(|f| f.name.clone()).unwrap_or_default();
+                            let d = match self.visiting.iter().position(|v| v == prev) {
+                                // The chain of imports returns to a module
+                                // that is still being loaded.
+                                Some(i) => Diagnostic::error(format!(
+                                    "import cycle: {} -> {imp}",
+                                    self.visiting[i..].join(" -> ")
+                                ))
+                                .with_code("E1105")
+                                .with_label(*sp, "this import closes the cycle")
+                                .with_note(format!(
+                                    "module `{imp}` is the file `{f}` of module `{prev}`, \
+                                     which is still being loaded"
+                                )),
+                                // The file is loaded, and under another name.
+                                None => Diagnostic::error(format!(
+                                    "file `{f}` is already loaded as module `{prev}` and \
+                                     cannot also be module `{imp}`"
+                                ))
+                                .with_code("E1105")
+                                .with_label(*sp, "this import reaches that file again")
+                                .with_note(match by {
+                                    Some(by) => format!(
+                                        "the file was first loaded as module `{prev}`, \
+                                         imported by `{by}`"
+                                    ),
+                                    None => format!("the file was first loaded as module `{prev}`"),
+                                })
+                                .with_help(
+                                    "one file is one module: reach it under one name, with \
+                                     one source root that contains it",
+                                ),
+                            };
+                            self.errs.push(d);
+                            continue;
+                        }
+                        self.files.insert(k, (imp.clone(), Some(name.clone())));
+                    }
                     let (syntax, chooser) = src.syntax.unwrap_or((self.syntax, Chooser::Program));
                     let (sub, errs) =
                         cirkalang_syntax::parse_chosen(syntax, &chooser, src.file, &src.text);
@@ -920,7 +1006,8 @@ impl<'s> Resolver<'s> {
                     | ast::DeclKind::Test { .. }
                     | ast::DeclKind::Tests(_)
                     | ast::DeclKind::Effect(_)
-                    | ast::DeclKind::Impl(_) => {}
+                    | ast::DeclKind::Impl(_)
+                    | ast::DeclKind::Export(_) => {}
                 }
             }
         }
@@ -1017,10 +1104,15 @@ impl<'s> Resolver<'s> {
             if let Some(t) = self.st.loaded[&self.cur].aliases.get(&m) {
                 m = t.clone();
             }
+            // Imported when the qualifier is an alias (`import A.B as C;`
+            // then `C.x`, also when the alias is the module's own name,
+            // BUG-0192) or the path of a module imported without one;
+            // `A.B.y` stays hidden behind the alias.
             let imported = m == self.cur
                 || self.st.loaded[&self.cur].qualified.contains(&m)
-                || self.st.loaded[&self.cur].aliases.values().any(|t| *t == m)
-                    && q.module.join(".") != m;
+                || self.st.loaded[&self.cur]
+                    .aliases
+                    .contains_key(&q.module.join("."));
             if !imported && let Some(g) = self.member_of_type(q) {
                 return Some(g);
             }
@@ -1448,6 +1540,7 @@ impl<'s> Resolver<'s> {
         let mut defs: Vec<Def> = Vec::new();
         let mut def_index: HashMap<String, usize> = HashMap::new();
         let mut impls = 0;
+        let mut exports = Vec::new();
         let decls = loaded.ast.decls.clone();
         for d in &decls {
             self.origin = d.origin;
@@ -1552,6 +1645,11 @@ impl<'s> Resolver<'s> {
                         items.push(Item::Impl(it));
                     }
                 }
+                ast::DeclKind::Export(e) => {
+                    if let Some(x) = self.export(name, e, d.span) {
+                        exports.push(x);
+                    }
+                }
                 // Tests and effects are expanded when the module is loaded.
                 ast::DeclKind::Fixity { .. }
                 | ast::DeclKind::Test { .. }
@@ -1574,8 +1672,71 @@ impl<'s> Resolver<'s> {
             name: name.to_string(),
             file: loaded.file,
             items,
+            exports,
             syntax: loaded.syntax,
         }
+    }
+
+    /// The export `e` of module `name` (spec-v0.1.1.md §1): its symbol is a
+    /// C identifier that neither the runtime nor C reserves, and not a name
+    /// of the C library or of the generated code (`c_names`, E1274). The
+    /// types are checked by the elaborator, the symbols of the whole
+    /// program by the elaborator (`check_exports`).
+    fn export(&mut self, name: &str, e: &ast::ExportDecl, span: Span) -> Option<Export> {
+        // The parser puts the export before its function.
+        let def = *self.tables[name].own.get(&e.name)?;
+        let sym = e.symbol();
+        let sp = e.symbol_span();
+        let c_ident = sym
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && sym.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let why = if !c_ident {
+            Some((
+                format!("`{sym}` is not the name of a C symbol"),
+                "a C identifier: letters, digits and `_`, not starting with a digit",
+            ))
+        } else if sym.starts_with("cirka_") {
+            Some((
+                format!("the symbol `{sym}` is reserved for the runtime"),
+                "symbols starting with `cirka_` belong to the Cirka runtime",
+            ))
+        } else if sym == "main" {
+            Some((
+                "the symbol `main` cannot be exported".to_string(),
+                "it is the entry of a C program (and of a Cirka executable)",
+            ))
+        } else if sym.starts_with('_') {
+            Some((
+                format!("the symbol `{sym}` is reserved by C"),
+                "C reserves the identifiers starting with `_` at file scope (C11 §7.1.3)",
+            ))
+        } else {
+            c_names::reserved(sym).map(|what| {
+                (
+                    format!("the symbol `{sym}` is {what}"),
+                    "an exported function would replace it for the whole program, also for the C \
+                     library and the runtime",
+                )
+            })
+        };
+        if let Some((msg, note)) = why {
+            self.errs.push(
+                Diagnostic::error(msg)
+                    .with_code("E1274")
+                    .with_label(sp, "the C symbol of this export")
+                    .with_note(note)
+                    .with_help("give another symbol with `export \"C\" = \"symbol\" fn …`"),
+            );
+            return None;
+        }
+        Some(Export {
+            def,
+            symbol: sym.to_string(),
+            symbol_span: sp,
+            span,
+        })
     }
 
     /// A type signature, at `site`, of the global `of`. In a legacy

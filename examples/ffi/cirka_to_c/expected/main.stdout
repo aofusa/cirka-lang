@@ -1,0 +1,4 @@
+vec2_add = 4 1.5
+vec2_dot = 2
+vec2_scale = 3 6
+geom_each: the x of the points add up to 8

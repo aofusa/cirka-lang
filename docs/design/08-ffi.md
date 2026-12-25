@@ -379,6 +379,37 @@ aCHC は `Foreign.C.Error.getErrno` がこれを呼ぶ。
   `Borrow r t` の関数は `IO` と同じラッパを作り、その型に cast する (どちらも `IO` の newtype)。aCHC の Core のデータ型は線形の印を持たない
   (線形性は aCHC の型検査器が見る) ので、`Ptr` と `OwnedPtr` の間の cast は Core Lint を通る。
 
+### 7.5 C の `long` と LLP64 の Windows (BUG-0200)
+
+C の `long`・`unsigned long` は LP64 (Linux・macOS) で 64 ビット、LLP64 (Windows) で 32 ビット。CirkaLang の `CLong`・`CULong`
+(`Foreign`) は `Int` を包み、C の型は `i64`・`u64` (`foreign_cty`)、`Storable` は 8 バイトで、LP64 の `long` にだけ合う。aCHC の
+`CLong`・`CULong` (`Int64`・`Word64` の newtype) も同じ。aCHC の `CWchar` (`Int32`) は、Windows の `wchar_t` (符号なし 16 ビット) に
+合わない。ターゲットに合わせて下ろす (FEAT-1045) までは、Windows ではこれらを使う宣言を拒む (ADR-244 の規則に足す)。
+
+- 記録: lowering の後の `i64` からは `long` と 64 ビットの整数を区別できないので、フロントエンドが記録する。C の型のどこか (引数・結果、
+  `Ptr`・`OwnedPtr`・`CArray` の中、構造体と共用体の欄 (たどれる先まで)、関数ポインタの型) にこれらの型を持つ宣言を、共通 Core の
+  `Program::c_long_uses` に入れる。1 つの記録 (`CLongUse`) は、診断の主語 (``extern `labs` ``・``export `e` ``・``C struct `R` ``・
+  ``foreign import `f` ``)、型の名前 (`CLong`・`CULong`・`CWchar`)、C の型 (`CModelInt`: `long` か `wchar_t`)。Core → MIR は MIR の
+  `Module::c_long_uses` に写す。テキスト形式には含めない (`libs`・`exports` と同じ)。C の型 (`CType`) は変えない。
+- CirkaLang (`cirkalang-lower` の `c_long.rs`): C の規約の extern (呼び出し・`"dynamic"`・`"wrapper"` のコールバック・`"&sym"`)、
+  書き出す関数、構造体と共用体を記録する。値 1 つを包む型はその値の型として見る。ランタイムの規約 (`extern "cirka"`) の extern も
+  記録する。ランタイムの関数は `Int` を取り `CLong` を取らないので、`CLong` を使うランタイムの規約の宣言は別のもの (C の関数など。
+  32 ビットのところへ 64 ビットを渡す) を名指している (ライブラリにはなく、断るものは増えない)。プログラムが使わない extern ブロックの
+  項目は lowering されないので記録しない。型の深さが 32 (ポインタ・関数の型・配列・型引数のある包み) を超えた先と、評価の燃料が尽きた
+  型は記録しない (型引数のある再帰的な型の歩みはこの深さで終わる。構造体と共用体は別の周回が見る)。
+- aCHC (`achc-desugar` の `ffi.rs`): `foreign import` (静的・`&`・`dynamic`・`wrapper`) と、`.chs` の extern ブロックの関数
+  (主語は ``extern `f` ``) を記録する。利用者の newtype の中もたどる (`newtype Fd = Fd CLong`)。`foreign export` はまだない。
+- 拒否: `check_target` は、表の `data_model` が `Llp64` のターゲット (x86_64-pc-windows-msvc) で記録ごとに 1 つの診断を出す
+  (``target `x86_64-pc-windows-msvc`: extern `labs`: `CLong` (64 bits) for C `long` or `unsigned long` (32 bits on this target)
+  is not supported yet …``)。使わない aCHC の取り込みも、集成体の規則と同じく拒む。LP64 のターゲットでは何もせず、IR は変わらない。
+- core と std には `CLong`・`CULong` を使う C の宣言がない (`Std.Os` の `cResultLong` は C の宣言ではない) ので、ふつうのプログラムは
+  Windows でもビルドできる。Vulkan の束縛は `uint64_t` の typedef (`VkDeviceSize`・`VkDeviceAddress`) を `CULong` で書くので、Windows では
+  拒まれる (Windows の Vulkan はまだない)。
+- 見るのは宣言の型だけ。`Storable` の大きさ (`sizeOf (nullPtr : Ptr CLong)` は 8) だけを使うプログラムは拒まない。`castPtr` で
+  `Ptr CLong` にしたポインタで C の `long` を読むと 8 バイト読むが、宣言からは見えない (FEAT-1045 で直す)。
+- インタプリタの C の呼び出し (`cirka-mir` の `ffi.rs`、`dlsym`) は Unix だけなので、Windows の `--interp` は C を呼ばない。`--interp`
+  と VM は `check_target` を通らず、この規則は要らない。
+
 ## 8. CirkaLang の記法
 
 ```
@@ -423,3 +454,197 @@ impl Release File where
 | syscall | libc の syscall ラッパ、シグナルハンドラ (コールバック)、`mmap` | FEAT-0242 |
 | Vulkan (Docker 内は compute のみ。GUI は遠隔環境で任意、[15-gpu-and-remote.md](15-gpu-and-remote.md)) | 構造体・共用体の値渡しとアラインメント、ポインタの配列、ハンドル型 (64bit 不透明値) を `LType` として RAII 管理、関数ポインタの取得 (`vkGetInstanceProcAddr`)、コールバック (デバッグメッセンジャ)、大きなヘッダの bindgen | FEAT-0047, 0048, 0250, 0251, 0290 |
 | 数値計算 | BLAS/LAPACK への配列の受け渡し (借用ポインタ、行優先/列優先) | FEAT-0252 |
+
+## 10. C から Cirka を呼ぶ (Phase 2B)
+
+Phase 2B では、Cirka のコードを C (と C の ABI で呼べる Rust・Python など) から呼べるようにする。
+
+### 10.1 ライブラリの出力とランタイムの API (FEAT-1040 第 1 ラウンド)
+
+- `build --emit=obj|staticlib|cdylib` で、オブジェクト・静的ライブラリ・共有ライブラリを作る (07-backend.md §4.1、ADR-236)。
+  静的ライブラリと共有ライブラリはランタイムを含む。オブジェクトは、ランタイムのライブラリ用の様式と一緒にリンクする。
+- ホストは Cirka のコードを使う前に `cirka_rt_init`、使い終わったら `cirka_rt_shutdown` を呼ぶ (`cirka_lib.h`、05-runtime.md §7.1、ADR-238)。
+  2 つは参照カウント付きで、どのスレッドから何度呼んでもよい。
+
+```c
+#include "cirka_lib.h"   /* crates/cirka-runtime/include */
+
+int main(void) {
+    cirka_rt_init();
+    /* ... Cirka の関数を呼ぶ (第 2 ラウンド) ... */
+    cirka_rt_shutdown();
+    return 0;
+}
+```
+
+```sh
+cirka build --emit=staticlib -o libanswer.a answer.cirka
+cc -Icrates/cirka-runtime/include main.c -lm libanswer.a -lm -lpthread
+cirka build --emit=cdylib -o libanswer.so answer.cirka
+cc -Icrates/cirka-runtime/include main.c -L. -lanswer -Wl,-rpath,. -lpthread
+```
+
+- 静的なリンクでは `-lm` を Cirka のオブジェクト・アーカイブの前にも置く。後ろだけだと、`obj` では数学関数が
+  ランタイムのアーカイブの compiler-builtins の弱い記号に解決されうる (BUG-0154。`staticlib` は弱い記号を局所にするので起きないが、`obj` と同じ行にしておく)。
+- Rust のプログラムも `staticlib` と `cdylib` のどちらもリンクできる (`examples/ffi/rust_to_cirka`)。`staticlib` のアーカイブは
+  ランタイムとモジュールを 1 つのオブジェクトにして、大域の定義を C の API と書き出した関数だけにする (ADR-289)。ランタイムの
+  `rust_begin_unwind` (panic の処理)・`rust_eh_personality` や compiler-builtins の数学関数は局所になるので、Rust の std の記号と二重にならない
+  (BUG-0195)。`-lm` と `-lpthread` は Rust のホストのリンクが渡す (`build.rs` に `cargo:rustc-link-lib=dylib=m` など)。
+  `obj` には使えない (ランタイムのアーカイブを利用者がリンクするので、その記号が std と重なる)。
+- `obj`・`staticlib` は、プログラムの C のライブラリ (`extern` の `link` など) とコマンド行の `-l`・`-L`・`-Wl,` をリンクしない。
+  ホストのリンクで渡す。`build` が `note: link the host with: ...` で、要る引数を並べて出す。`cdylib` はこれらをリンクする。
+- 共有ライブラリの動的な記号は、ランタイムの API (と第 2 ラウンドで書き出す関数) だけ。
+- `cirka_rt_shutdown` の結果: 0 (成功)、1 (Cirka のコードが起動したスレッドがまだ動いている。待たずに戻り、リークは報告しない)、
+  -1 (初期化されていない)、-2 (ランタイムが起動したスレッドから呼んだ)。`cirka_rt_init` も、ランタイムが起動したスレッドでは何もせずに
+  -2 を返す (そのスレッドは初期化済みのランタイムの中で動いている)。どれも `cirka_lib.h` の `CIRKA_RT_*`。
+- Cirka のコードは呼び出し側のスタックで動き、ランタイムはシグナルハンドラを入れない。
+- この段階では、致命的な誤り (ランタイムの内部の誤り・捕まらなかった Cirka の例外) はプロセスを終える。
+
+### 10.2 関数の書き出し (`export "C" fn`、FEAT-0313、ADR-247〜ADR-251)
+
+```
+export "C" fn add(a : CInt, b : CInt) -> CInt { a + b }
+export "C" = "demo_scale" fn scale(p : Ptr Point, k : Float) -> IO Unit { … }
+```
+
+- 構文・型・診断 (E1274〜E1277) は spec-v0.1.1.md §1。仮引数と結果は extern の関数と同じ境界の型。
+- **記号**: C の識別子で、`cirka_` で始まるもの・`main`・`_` で始まるもの (C11 §7.1.3)・C のキーワード・C の標準ライブラリの名前
+  (C11 附属書 B)・ランタイムが呼ぶ POSIX の関数・生成コードが宣言か定義する記号は使えない (E1274)。ライブラリが `write`・`abort`・
+  `malloc` などを定義すると、プロセス全体で C ライブラリの関数を置き換え、ランタイム自身の呼び出しも変わるからである。ほかにホストが
+  定義する名前との衝突は、C と同じく利用者の責任とする。
+- **入口**: 書き出しごとに、生成コードがその記号の C の関数を作る (ADR-248)。`cirka_export_enter(sym)` が最初に動き、C の引数を
+  Core の表現にしてハンドラ `{f}$export` を呼び、`cirka_export_leave(prev)` の後に結果を返す。
+  - アンワインドしない様式では、例外・panic・実行時の誤りの致命的な経路 (`cirka_raise_abort`・`panic_msg`) が TLS の `export` を見る。
+  - アンワインドの様式でハンドラが例外を出しうれば、`invoke` と全部を捕まえる landing pad で `cirka_export_uncaught(sym, ue)` を呼ぶ。
+  - どちらも `cirka: uncaught exception in exported function <sym>: <text>` を出して `abort` する。入口は `nounwind`。
+  - 入れ子 (書き出し A → C → 書き出し B) では、B の入口が A の記号を `%prev` に取り、戻るときに戻す。B の中の誤りは B を、
+    戻った後の A の中の誤りは A を名指しする。
+- **スレッド** (ADR-249): ライブラリでは `cirka_rt_init` の後のどのホストのスレッドからも、ランタイムが起動したスレッド
+  (C のコールバックの中など。そこでは `cirka_rt_init` は -2 を返す) からも呼べる。ホストのスレッドにはスタックの境界も代替シグナル
+  スタックもなく、そこでのスタックあふれはホストのクラッシュになる。実行ファイルでは、ランタイムが起動したスレッドからだけ呼べる
+  (C が起動したスレッドからの呼び出しは中止する)。
+- **共有ライブラリ**: 動的な記号は、ランタイムの API と書き出した関数の記号だけ (版のスクリプト)。
+- **ほかのターゲット** (07-backend.md §6、ADR-243・ADR-244): 入口はターゲットの C の規約 (`target.c_abi`) で仮引数と結果を下ろす。
+  小さな整数の拡張の属性は extern の呼び出しやコールバックと同じ (Microsoft x64 では付けない)。`check_target` の規則も同じに従う。
+  - 構造体と共用体の値渡し・値返しは、x86-64 System V の外 (Microsoft x64・Apple AArch64) で拒む (``export `sym`: a C struct or union …``)。
+  - AArch64 のコールバックの制限 (スタブが環境を R10 で渡す) は、スタブも環境もない書き出しには当たらない。
+  - Windows で例外を捕まえる様式 (アンワインド) は、プログラム全体の規則で拒む。入口が例外を捕まえるのはその様式だけなので、例外を
+    出しうるハンドラの書き出しもこれで止まる。アンワインドしない様式では、コールバックと同じく `cirka_raise_abort` で中止する。
+  - ライブラリ (`staticlib`・`cdylib`、ライブラリの様式の `obj`) は x86_64-unknown-linux-gnu だけ (`check_emit`)。ほかのターゲットでは
+    `--emit=obj` がプログラムの目的ファイルを作り、書き出しの入口もそこに入る。`--emit-header` はコンパイルが通った後にだけ書くので、
+    拒まれた書き出しのヘッダは書かない。ヘッダの型の大きさは System V のもので、`static_assert` が違いを C のコンパイルで見つける
+    (LLP64 の Windows では、`CLong`・`CULong` を使う書き出しをコンパイラが先に拒む。§7.5、BUG-0200)。
+- **関数ポインタと深さ** (E1277): 書き出しの型に現れる `FunPtr f` の `f` は C の関数型でなければならない。ポインタの先
+  (`Ptr (FunPtr (String -> CInt))`) も同じで、`--emit-header` を付けないときも拒む (以前のヘッダはそこを `void *` と書いていた。
+  書き出しは未リリースなので規則を変えた)。型の深さは 16 段まで (`EXPORT_TYPE_DEPTH`。関数ポインタ・ポインタ・配列・
+  値 1 つを包む型を 1 段と数える。構造体か共用体の欄は、ヘッダと同じく 0 段から数え直し、外の循環も持ち込まない。各構造体・共用体は 1 回だけ
+  確かめるので、自分へのポインタを持つ構造体 (`struct Node { next : Ptr Node; }`) でも終わる。ヘッダがその場で綴る `Foreign` の C の型 (`CInt` など) は葉で、段を使わない)。より深い型は、確かめきれないので
+  拒む (安全側に倒す)。自分へのポインタを持つ型 (`data L { MkL (Ptr L); }`、`data Node a { MkNode (Ptr (Node a)); }`) は、最初に会った所で
+  確かめる。同じデータ型に同じ引数 (評価したあとで比べる) でポインタを通って戻れば循環とみなし、ヘッダはそこを `void *` と書く。
+  引数が変わりつづける型 (`data T a { MkT (Ptr (T (List a))); }`) は同じ型に戻らないので、16 段を超えて E1277 になる (BUG-0194)。
+  検査は、通った関数ポインタの型を、書いたままの型 (別名を展開しない) と通った最も深い深さで覚え、同じ型にその深さか浅い所で会えば
+  たどり直さない (BUG-0194 の後も、別名で入れ子にした型では同じ型を場所ごとにたどり、指数の時間がかかっていた。BUG-0199)。深い所では
+  たどり直す。外の枠への循環で通ったもの (その型の外で会った包む型にポインタを通って戻ったもの) は、場所によって答えが変わるので、
+  そこまでの道の枠 (包む型とポインタ) をすべて鍵に足して覚え、まったく同じ道でだけ使い回す。
+
+### 10.3 C ヘッダ (`--emit-header`、FEAT-0313、ADR-250)
+
+`cirka build --emit-header <path.h>` (どの `--emit` とも組み合わせられる) は、書き出した関数の C ヘッダも書く。
+
+```c
+struct Pt;
+typedef int (*apply_twice_arg0_fn)(int);
+
+struct Pt {
+    int x;
+    int y;
+};
+
+/* The sizes and layouts that the Cirka code uses. */
+#ifdef __cplusplus
+static_assert(sizeof(struct Pt) == 8 && alignof(struct Pt) == 4 && offsetof(struct Pt, x) == 0 && offsetof(struct Pt, y) == 4, "the layout of struct Pt");
+#else
+_Static_assert(sizeof(struct Pt) == 8 && _Alignof(struct Pt) == 4 && offsetof(struct Pt, x) == 0 && offsetof(struct Pt, y) == 4, "the layout of struct Pt");
+#endif
+
+int apply_twice(apply_twice_arg0_fn f, int x);
+void pt_reset(struct Pt *p);
+```
+
+- **枠**: 生成したことの注記、ファイル名から作るインクルードガード (`api.h` は `CIRKA_EXPORT_API_H`。
+  接頭辞 `CIRKA_EXPORT_` はランタイムのヘッダのガード (`cirka_lib.h` の `CIRKA_LIB_H`、`cirka_rt.h` の `CIRKA_RT_H`) と重ならない。
+  `lib.h` が `CIRKA_LIB_H` を定義すると、続けて読む `cirka_lib.h` の中身が飛ばされるからである)、`<stddef.h>`・`<stdint.h>`・`"cirka_lib.h"`、
+  `__cplusplus` での `extern "C"`。C11 と C++17 で `-Wall -Wextra -Werror -pedantic` のまま読める。
+- **型**: 書き出しの境界の型 (lowering の `extern_pass` と同じ規則) を C の名前で書く。
+
+  | CirkaLang | C |
+  |-----------|---|
+  | `Int`・`UInt`・`Float`・`Char`・`Bool` | `int64_t`・`uint64_t`・`double`・`uint32_t`・`int32_t` |
+  | `CChar`・`CUChar`・`CShort`・`CUShort`・`CInt`・`CUInt`・`CLong`・`CULong` | `char`・`unsigned char`・`short`・`unsigned short`・`int`・`unsigned int`・`long`・`unsigned long` |
+  | `CSize`・`CSSize`・`CFloat`・`CDouble`・`CBool` | `size_t`・`ptrdiff_t` (`ssize_t` は POSIX)・`float`・`double`・`uint8_t` |
+  | `Ptr a`・`OwnedPtr a` | `a` の C の型へのポインタ。`Ptr ()` と、C から見えない型 (不透明な `type T;`) は `void *` |
+  | `FunPtr f` | `f` の C の関数型へのポインタの typedef `{記号}_arg{i}_fn` (結果は `{記号}_ret_fn`、構造体の欄は `{型}_{欄}_fn`、入れ子はその後に `_arg{i}`・`_ret` を足す)。同じ型が 2 度目に現れたら最初の名前を使う (「名前」) |
+  | extern の構造体・共用体 | `struct T`・`union T` (定義も出す) |
+  | C の型 1 つを包むデータ型 | 包む型の C の名前 |
+  | 結果の `()`・`IO R` | `void`・`R` |
+
+- **構造体と共用体**: 書き出しの型が値かポインタで使うものと、その欄からたどれるもの。全部を前方宣言し、typedef の後に、名前の順で
+  (値で持つ構造体を先に) 定義する。配列の欄は `char tag[4]`、`packed` は `__attribute__((packed))`。続けて、コード生成と同じレイアウトの
+  計算 (`c_aggs`) の大きさ・整列・欄の位置を `static_assert` (C は `_Static_assert`) で確かめる。違うコンパイラや設定で食い違えば、
+  ヘッダのコンパイルが止まる。`CLong`・`CULong` を使うヘッダは、`long`・`unsigned long` が 8 バイト (コード生成の対応、LP64) で
+  あることも確かめる。
+- **名前**: ヘッダに書く名前 (書き出しの記号・構造体・共用体・欄・typedef) は、同じ規則で確かめる。C の識別子でないもの (`x'`)、
+  `_` で始まるもの、C か C++20 のキーワード (`class`・`new`・`requires` など)、ヘッダが使う標準の型の名前 (`size_t`・`intN_t`・`bool`
+  など)、ヘッダが読み込むヘッダの名前は E1278。後者は名前の形で決める: `NULL`、`INT`・`UINT` で始まり `_MIN`・`_MAX`・`_C` で終わる
+  もの (`INT64_MAX`・`UINT8_C`、C11 §7.31.10)、`PTRDIFF_`・`SIZE_`・`SIG_ATOMIC_`・`WCHAR_`・`WINT_` に `MIN`・`MAX` が続くもの、
+  `int`・`uint` で始まり `_t` で終わるもの、`CIRKA_` で始まるもの (`cirka_lib.h` のマクロと生成したヘッダのガード)、`cirka_rt_` で
+  始まるもの (`cirka_lib.h` の関数)。記号は E1274 では C の規則だけで確かめるので、`export "C" = "class"` はリンクできるが、
+  ヘッダは書けない (E1278、記号の位置)。
+  別のモジュールの同じ名前の構造体・共用体が 2 つ現れること (ヘッダが両方を宣言できない)、違う関数型に同じ typedef の名前が付くこと
+  (書き出し `f` の入れ子の `FunPtr` と書き出し `f_arg0` の `FunPtr` はどちらも `f_arg0_arg0_fn`)、typedef の名前が書き出しの記号か
+  構造体の名前と同じことは E1279。同じ名前で同じ型の typedef は 1 度だけ書く。ヘッダは誤りがあれば書かない。
+  関数ポインタの型は、1 つの書き出しのシグネチャの中と、1 つの構造体・共用体の欄の中で、異なる型ごとに typedef を 1 つだけ持つ
+  (ADR-290、BUG-0199)。名前はその型が最初に現れた場所から作る。歩く順は、仮引数を左から、次に結果、それぞれ深さ優先。
+  同じ型が再び現れたらその名前を使い、綴り直さない。たとえば `e(a : FunPtr (CInt -> CInt), b : FunPtr (CInt -> CInt), c : FunPtr (FunPtr (CInt -> CInt) -> CInt))`
+  は `typedef int (*e_arg0_fn)(int);` と `typedef int (*e_arg2_fn)(e_arg0_fn);` を書き、`b` も `e_arg0_fn` になる。
+  書き出しどうし、構造体どうしは別々に名付けるので、ある書き出しの名前はほかの書き出しによらない (上の `f` と `f_arg0` は別々に名付け、
+  同じ名前で同じ型になれば 1 度だけ書く)。「同じ型」は、書いたままの型 (別名を展開しない) と、そこまでの道にある値 1 つを包む型ごとに
+  その後にポインタがあるか、の組で比べる。後者は、中で同じ型に戻ったときに循環として `void *` と書くかを決めるので、綴りが同じになる所でだけ
+  名前を使い回す。同じ型でも別名と展開した形のように書き方が違えば別の typedef になることがある (名前は違うが、綴りは同じ)。
+  以前は名前を場所から作り、同じ型でも場所ごとに typedef を書いていた (別名で 16 段入れ子にした 4 引数の関数ポインタの型で約 4^16 個)。
+  最初の場所の名前は変わらず、2 度目以降だけが変わる。書き出しは未リリースなので規則を変えた。
+- **関数ポインタ**: 書き出しの型に現れる `FunPtr f` (仮引数・結果、値かポインタでたどれる構造体・共用体の欄、配列の要素、関数型の中) の
+  `f` は、`"dynamic"`・`"wrapper"` の取り込みと同じ C の関数型でなければならない (推敲で E1277)。欄の中なら、その欄を副ラベルで指し、
+  たどった道を注記に書く (``reached through `Reg.cb` ``)。推敲とヘッダは型の深さを同じ数え方 (§10.2) と同じ上限で数えるので、C で書けない型も
+  ヘッダが書ききれない深さの型もヘッダに届かない。
+- **プロトタイプ**: 書き出しごとに 1 つ、記号の順。仮引数の名前は CirkaLang の名前 (C か C++ の予約語、`_` で始まるもの、重なるものは `p{i}`。
+  `p{i}` がほかの名前と重なれば `_` を足す: `(p1, class)` は `(p1, p1_)`)。
+- **決定性**: 中身は宣言の順によらず、パスも時刻も版も含まないので、同じプログラムからは同じバイト列になる。
+- **作る所**: 推敲済みの型からフロントエンドが作り (`cirkalang_lower::c_header`。Core の C シグネチャには `CInt` と `Int32` の区別も
+  `Ptr` の指す先もない)、`FrontendOutput::header` で受け取ったドライバが、コンパイルが通った後に書く。書けないときは診断
+  (`cannot write the C header …`、終了コード 1)。`build` 以外のコマンド、aCHC と Core のファイルでは拒む (終了コード 2)。
+
+### 10.4 サンプルと自動テスト (`examples/ffi/`、FEAT-1041)
+
+双方向の呼び出しを、動くサンプルとして `examples/ffi/` に置く。各サンプルの `build.sh` は利用者が打つコマンドそのもので、
+変数 `CIRKA`・`CC`・`CIRKA_INCLUDE`・`OUT` (と `AR`・`CARGO`・`RUNTIME`) から場所を読む。`tests/ffi_examples.rs` がこのスクリプトを動かし、
+できたプログラムを `CIRKA_LEAK_CHECK=1` で動かすので、文書のコマンドがテストされたコマンドになる (`build.sh` の既定はデバッグ用のランタイム。
+リリース用は `RUNTIME=release`)。
+
+| サンプル | 内容 |
+|----------|------|
+| `c_to_cirka/` | `export "C" fn` のライブラリ (`Int`・`CInt`、`double` の配列、構造体のポインタと値渡し、コールバック (文脈ポインタ付きも)、C の文字列と呼び出し側のバッファ)。`--emit=staticlib --emit-header` と `--emit=cdylib` で作り、C のプログラムを両方にリンクする。panic する書き出しの `abort` も示す |
+| `cirka_to_c/` | CirkaLang から C のライブラリ (`geom.c`) を呼ぶ。構造体の値渡しと値の返し、文脈ポインタ付きのコールバック。宣言は `cirka bindgen geom.h` の出力 (`Geom.cirka`) で、テストが作り直して比べる |
+| `rust_to_cirka/` | 独立した Cargo プロジェクト (空の `[workspace]`、依存なし)。`build.rs` が静的なアーカイブと共有ライブラリのどちらもリンクし (環境変数 `CIRKA_FFI_LINK`。`build.sh` が両方を作る。ADR-289)、ヘッダの `_Static_assert` の値を読んで、手で書いた `#[repr(C)]` の構造体の大きさ・整列・欄の位置をコンパイル時に確かめる |
+| `python_to_cirka/` | `python3 -I demo.py` が `ctypes` で共有ライブラリを呼ぶ。`argtypes`・`restype`、ヘッダと比べる `ctypes.Structure`、`CFUNCTYPE` のコールバック、`bytes` の文字列 |
+
+- **所有権の規則**: CirkaLang が確保したメモリは C へ渡さない。文字列などの出力は、呼び出し側が渡すバッファ (と長さ) へ書く。
+- **テストの確かめること**: 終了コード 0、標準エラーが空 (リークはここに出る)、標準出力が `expected/main.stdout` と一致 (`CIRKA_BLESS=1` で書く)。
+  `c_to_cirka` の静的リンクは、リリース用のランタイム (`RUNTIME=release`。独自のアロケータを持つ。デバッグ用は常に `malloc`) で作り、`CIRKA_ALLOC=system` + valgrind で動かしてエラー 0 を確かめる (リリース用のランタイムにリーク検査はないので、見るのは valgrind のエラーだけ)。このビルドは `/` から相対パスの `CIRKA`・`CIRKA_INCLUDE`・`OUT` で動かし、スクリプトが相対パスを絶対パスにすることも確かめる。panic する書き出しは終了コード 134 (`abort`) と
+  `cirka: uncaught exception in exported function <sym>: …`。
+- **スキップ**: `python3`・`valgrind` が無いときだけ、そのケースをスキップし (`[ffi-examples] skipped …`、数えられる)、ほかの問題は失敗にする。
+- **呼び出しの費用** (`bench/ffi/`): C のドライバが C → CirkaLang の呼び出し (何もしない関数・`add`・構造体のポインタ) を、同じ形の C → C
+  の呼び出し (`noinline`、`-O2`) と並べて計り、CirkaLang のプログラムが `extern` で CirkaLang → C の呼び出しを計る (どちらも 5 回のうち最速の
+  1 呼び出しあたりのナノ秒)。`bench/ffi/run.sh` で動かす。CI では `CIRKA_STATS=1` で N 回と 2N 回の確保の回数を比べ、等しいこと
+  (呼び出しごとの確保がないこと) と、`checksum` の行が N から計算した値であること (N が使われていること) を確かめる。
+  さらに、引数なし (既定の N = 10000000) で 1 回動かし、既定の N でスタックがあふれないことと、時間の行を記録する。時間は検査せず、チケットに記録する。

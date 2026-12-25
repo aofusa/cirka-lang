@@ -1,0 +1,16 @@
+-- syntax: v2
+-- The function pointer types of the C header (FEAT-0313, tests/driver.rs):
+-- `f` and `f_arg0` both make `f_arg0_arg0_fn`, of the same type, which the
+-- header declares once. `CLong` makes the header check that `long` has 64
+-- bits.
+module Main;
+
+import Foreign;
+
+export "C" fn f(cb : FunPtr (FunPtr (CInt -> CInt) -> CInt)) -> CInt { MkCInt 0 }
+
+export "C" fn f_arg0(cb : FunPtr (CInt -> CInt)) -> CInt { MkCInt 1 }
+
+export "C" fn wide(n : CLong) -> CLong { n }
+
+fn main() -> IO () { pure () }

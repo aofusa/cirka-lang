@@ -108,6 +108,196 @@ $CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module out.ll -lm <runtime
   効果が小さく混在し (n-body -3 %、array-sort +2 %、HTTP サーバは変わらない)、`-O2` のリンクが数倍かかるので既定にしない。
   確保・大きさのわかる解放・`errno` の熱い経路は生成コードで行う (FEAT-1027)。
 
+### 4.1 ライブラリの出力 (FEAT-1040、ADR-236・ADR-237)
+
+`build --emit=obj|staticlib|cdylib` は C などから呼ぶライブラリを作る (`cirka`・`achc`)。`run`・`test`・`check` はこれらを拒否する。
+`-o` がなければ、名前は `<stem>.o`・`lib<stem>.a`・`lib<stem>.so`。ランタイムは release か debug で、`--runtime=tsan` は拒否する。
+ライブラリは既定のターゲット (x86_64-unknown-linux-gnu) だけで作る。`--target` でほかのターゲットを選んだ `--emit=obj` は
+ライブラリ様式にせず、プログラムの IR をそのターゲット向けにコンパイルしたオブジェクトになる (§6、`pipeline::library_mode`)。
+
+コード生成はライブラリ様式 (`cirka_codegen_llvm::Options::library`) で行う。
+
+- `cirka_main` を作らない。プログラムに `main` があっても、ほかと同じ内部の関数になる。
+- `cirka_main` が `main` の前にすること (捕まらなかった例外のフックの登録・アンワインドの様式・循環回収) は
+  `define hidden void @cirka_module_init()` に置き、ランタイムの最初の `cirka_rt_init` が呼ぶ (05-runtime.md §7.1)。
+- ランタイムが参照する `cirka_call_1`・`cirka_caf_roots`・`cirka_caf_count` は hidden にする。
+- スレッドローカルな領域は local-exec にしない。ランタイムのブロックは local-dynamic で宣言し、その番地を返す
+  `define hidden ptr @cirka_tls_addr()` を定義する。ランタイムはこの関数でブロックを読む (ADR-237、05-runtime.md §9.2)。
+  `@cirka.xargs` も local-dynamic にする。
+- 実行ファイル (`--emit=exe`) の IR は変えない。単体テスト (`executable_ir_keeps_the_lines_library_mode_changes`) が、
+  ライブラリ様式で変わる行の実行ファイルでの文字列を固定する (残りは P2C-2 の実行ファイルの IR の基準のファイルが固定する)。
+
+ライブラリはランタイムのライブラリ用の様式 (`target/rt-pic`・`target/rt-pic-debug`。`CIRKA_RUNTIME_DIR` なら `pic/`・`pic-debug/`) と組み合わせる。
+この様式は `-C relocation-model=pic --cfg cirka_lib` で作り、C の `main` を持たない (`scripts/build-runtime.sh`)。
+
+```
+# obj: モジュールだけ。利用者がランタイムのライブラリ用の様式とリンクする
+$CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -c out.ll -o <stem>.o
+# staticlib: モジュールとランタイムを 1 つのオブジェクトにまとめ、C API と書き出した関数だけを大域にする (ADR-289)
+$CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -c out.ll -o <work>/lib<stem>.module.o
+$CIRKA_NM --defined-only --extern-only <runtime-pic>/libcirka_rt.a      # 弱い定義のうち C の数学関数の名前を拾う (floor・fma ...)
+$CIRKA_OBJCOPY --localize-symbols=<work>/lib<stem>.weak.txt <runtime-pic>/libcirka_rt.a <work>/lib<stem>.runtime-local.a
+$CIRKA_CLANG --target=$CIRKA_TARGET -Wno-override-module -nostdlib -r -Wl,--force-group-allocation \
+    -Wl,--undefined=cirka_rt_init -Wl,--undefined=cirka_rt_shutdown \
+    <work>/lib<stem>.module.o <work>/lib<stem>.runtime-local.a -o <work>/lib<stem>.combined.o
+$CIRKA_OBJCOPY --keep-global-symbols=<work>/lib<stem>.keep.txt --remove-section=.llvm_addrsig \
+    <work>/lib<stem>.combined.o <work>/lib<stem>.final/lib<stem>.o
+$CIRKA_AR qs lib<stem>.a <work>/lib<stem>.final/lib<stem>.o
+# cdylib: ランタイムの C API だけを動的な記号にする
+$CIRKA_CLANG -O3 --target=$CIRKA_TARGET -Wno-override-module -fPIC -shared out.ll -lm <runtime-pic>/libcirka_rt.a \
+    -lm -lpthread -Wl,--gc-sections -Wl,--version-script=<work>/exports.map \
+    -Wl,--undefined=cirka_rt_init -Wl,--undefined=cirka_rt_shutdown -Wl,-soname,lib<stem>.so -o lib<stem>.so
+```
+
+- `staticlib` は `cc main.c -lm lib<stem>.a -lm -lpthread` でリンクできる。Rust のホストもリンクできる (`examples/ffi/rust_to_cirka`)。
+  `obj` は `cc main.c -lm <stem>.o <runtime-pic>/libcirka_rt.a -lm -lpthread`。どちらも `-lm` を Cirka のオブジェクト・アーカイブの
+  前にも置く (BUG-0154)。
+- `staticlib` のアーカイブは、オブジェクト 1 つ (メンバの名前は `lib<stem>.o`) だけを持つ。その大域の定義は `cirka_rt_init`・`cirka_rt_shutdown` と
+  書き出した関数だけ (ADR-289、BUG-0195)。ランタイムの記号 (`rust_begin_unwind`・`rust_eh_personality`・`_ZN...`、`cirka_alloc` など) は
+  局所になるので、Rust の std の記号と二重にならず、C のホストはランタイムの内部の関数を呼べない (C API と書き出した関数で足りる)。
+  - 道具は `CIRKA_AR`・`CIRKA_NM`・`CIRKA_OBJCOPY` (`llvm-ar`・`llvm-nm`・`llvm-objcopy`) と `CIRKA_CLANG`。`clang -r` が使うリンカは
+    clang の既定 (GNU ld か lld)。`-r`・`--undefined`・`--force-group-allocation` は両方が受ける (GNU ld 2.31 以降、lld 18 以降)。
+  - 未定義の参照 (libc・libm・pthread・`__dso_handle`・`__cxa_thread_atexit_impl`) は未定義のまま残り、ホストのリンクが解決する。
+    `.init_array`・TLS (local-dynamic)・`.eh_frame` は同じオブジェクトの中の参照なので、記号が局所になっても変わらない。
+  - セクショングループ (COMDAT) は `--force-group-allocation` で残さない。残すと、ホストのリンカが同じ署名のグループ
+    (Rust のホストの `DW.ref.rust_eh_personality`) と 1 つにまとめ、こちらの参照が捨てられたセクションを指す。
+  - 弱い大域の定義のうち C の数学関数の名前 (C11 §7.12 と、compiler-builtins が定義し glibc にもある C23 の関数。接尾辞なし・`f`・`l`・`f128`:
+    compiler-builtins の `floor`・`fma`・`fmodf` ...) は、`-r` の前にランタイムの写しで局所にする。モジュールとランタイムの呼び出しは
+    未定義のまま残り、ホストの `-lm` が解決する (BUG-0154)。libm が必ず定義する名前だけを局所にするので、ホストのリンクで未定義のまま
+    残ることはない。ほかの弱い名前は残す: `__udivti3` など (libgcc にないものがある) と、C ライブラリにない `f16` の関数。
+  - `.llvm_addrsig` は削る。`-r` のあとでは記号の番号が合わず、残るとホストの lld が、番地を取った関数を畳み込む。
+- `obj` と `staticlib` は、プログラムの C のライブラリ (`extern` の `link`・`achc.toml` の `[link]`) と、コマンド行の `-l`・`-L`・`-Wl,`
+  をリンクしない (ホストのリンクで渡す)。`build` は、ホストのリンクに要る引数を注意 (`note: link the host with: ...`) として出す
+  (`pipeline::host_link_note`)。`cdylib` はこれらをリンクする。
+- `cdylib` のバージョンスクリプトは `{ global: cirka_rt_init; cirka_rt_shutdown; local: *; };`。ランタイムとモジュールの
+  ほかの記号は局所的になるので、1 つのプロセスに 2 つの Cirka の共有ライブラリを読み込んでも衝突しない。
+  `--undefined` は、モジュールが API を参照しなくてもアーカイブから取り出させ、`--gc-sections` から守る。
+  第 2 ラウンドで書き出した関数 (export) も動的な記号に加える。
+- 1 つの実行ファイルにリンクできる Cirka の静的なライブラリ (`obj`・`staticlib`) は 1 つまで (`cirka_rt_init` などの C API が重なる)。
+- `obj` では、モジュールとホストの数学関数の呼び出しが、ランタイムのアーカイブの compiler-builtins の弱い記号に
+  解決されうる (BUG-0028 と同じ問題。[BUG-0154](../tasks/bugs/BUG-0154-staticlib-math-from-compiler-builtins.md))。`-lm` を前に置けば避けられる。
+  `staticlib` はこれらの記号を持たない (ADR-289)。
+- 共有ライブラリの `dlclose` はまだ扱わない (止めたスレッドプールのスレッドが、最後の数命令を実行中かもしれない)。
+
+### 4.2 Windows へのリンク (FEAT-0054、ADR-283)
+
+`x86_64-pc-windows-msvc` の実行ファイルは、Linux の上で clang と lld-link でリンクする (Windows のホストには MSVC も LLVM もない)。
+`CIRKA_WINDOWS_SDK_DIR` が MSVC の CRT と Windows SDK のライブラリ (xwin の配置: `crt/lib/x86_64`・`sdk/lib/um/x86_64`・`sdk/lib/ucrt/x86_64`。
+`x86_64` がなく `x64` だけあればそれ) を指すときだけ、このターゲットはリンクできる (`pipeline::linkable`)。空なら、これまでどおり
+ターゲットを名指す誤りで、誤りは変数の名前を言う。ライブラリ (`staticlib`・`cdylib`) は Linux だけのまま (`check_emit`)。
+
+```
+$CIRKA_CLANG -O3 -mllvm -force-ordered-reductions --target=x86_64-pc-windows-msvc -Wno-override-module -fuse-ld=lld out.ll \
+    -llibucrt -llibvcruntime -llibcmt <rt>/x86_64-pc-windows-msvc/cirka_rt.lib -lkernel32 -lbcrypt <FFI の引数> \
+    -Xlinker /libpath:<sdk>/crt/lib/x86_64 -Xlinker /libpath:<sdk>/sdk/lib/um/x86_64 -Xlinker /libpath:<sdk>/sdk/lib/ucrt/x86_64 \
+    -Xlinker /subsystem:console -Xlinker /opt:ref -Xlinker /nodefaultlib:msvcrt.lib … -o <exe>
+```
+
+- clang は `-fuse-ld=lld` で lld-link を動かす。`-l<名前>` は lld-link の `<名前>.lib` に、`-L<dir>` は `-libpath:<dir>` になる。
+  clang は自分で `-defaultlib:libcmt`・`-defaultlib:oldnames` も足す。
+- ランタイム: `$CIRKA_RUNTIME_DIR/x86_64-pc-windows-msvc/cirka_rt.lib` (release) と `…/debug/cirka_rt.lib` (debug)。
+  `scripts/build-cross.sh windows --runtime` の `rt/` の配置。ホストのランタイムの探し方は変えない。`--runtime=tsan` は診断にする。
+  既定の場所はない (`CIRKA_RUNTIME_DIR` が要る)。
+- CRT (ADR-283): 静的な CRT (`/MT`: libcmt・libvcruntime・libucrt) だけを使う。プログラムは Visual C++ の再頒布パッケージのない
+  素の Windows 10・11 で動く (cirka.exe の `+crt-static` と同じ)。ランタイムのアーカイブは no_std なので、rustc は
+  `+crt-static` のあるなしにかかわらず CRT の `/DEFAULTLIB` を書かない (CRT を選ぶのは std の `libc` クレートで、core と
+  compiler-builtins は名指さない)。リンクの行が CRT を名指し、ほかの CRT (DLL 版の msvcrt・vcruntime・ucrt と、デバッグ版の
+  `*d.lib`) は `/nodefaultlib:` で断るので、LNK4098 (defaultlib の衝突) も 2 つ目の CRT も起きない。ランタイムは Docker の
+  イメージの `+crt-static` で作り、`cfg(target_feature = "crt-static")` も実行ファイルと合わせる。
+- ライブラリの順序: lld-link は、未定義の記号を、コマンド行で先にあるライブラリのうちそれを定義するものから取る (GNU ld のように
+  後ろ向きの参照を断らないが、順序は効く)。`cirka_rt.lib` には Rust の compiler-builtins が入っているので、CRT (UCRT) を
+  ランタイムより前に置き、プログラムの数学関数を UCRT のものにする (Linux で `-lm` を前に置くのと同じ、BUG-0028)。
+- システムのライブラリ: `sys/windows.rs` の `#[link]` の kernel32・bcrypt。UCRT の関数はリンクの行の CRT が与える。
+  `-lm`・`-lpthread` は渡さない (UCRT が数学関数を持つ)。
+- `/subsystem:console` (入口は CRT の `mainCRTStartup`、ランタイムの C の `main` を呼ぶ)、`/opt:ref` (`--gc-sections` の代わり)。
+- スタック: PE のスタックの予約 (`/stack:`) は既定 (1 MiB) のまま。プログラムはランタイムが `CreateThread` で作る自分のスレッド
+  (`CIRKA_STACK_SIZE`、既定 512 MiB の予約) で走り、最初のスレッドは起動して待つだけ (05-runtime.md §12.1)。例外のフックの
+  ファイバー (ADR-282) もスレッドのスタックの大きさから予約する。
+- 出力の名前: `-o` がなければ `<stem>.exe` (表の `exe_suffix`)。`-o` の名前はそのまま使う (`.exe` を足さない)。
+- `run`・`test` は、この機械で動かないターゲット (Linux の上の Windows) では誤りにする (`pipeline::check_runnable`)。`build` で作り、
+  Windows のホストで動かす ([15-gpu-and-remote.md](15-gpu-and-remote.md) §3.3)。
+- FFI の引数: `-l`・`-L`・`-Wl,` とプログラムの C のライブラリはそのまま clang に渡す (clang が lld-link の形にする。`-Wl,` には
+  lld-link のオプションを書く)。Linux の C ライブラリの `-lm`・`-lpthread`・`-ldl`・`-lc` は Windows にはないので落とす。
+  Linux の行は変えない。
+- 確かめ方: `tests/targets.rs` の `windows_executables_link_on_linux` が、変数とランタイムがあるとき `fib` を release と debug で
+  リンクし、PE のヘッダ (`MZ`・`PE\0\0`・機械 0x8664・PE32+・コンソール) を見る。なければ飛ばす (CI のテストのイメージには
+  どちらもない)。CI のクロスビルドのジョブ (`docker/Dockerfile.windows` の `tests` のステージ) が、xwin の CRT と SDK で
+  テストのプログラムをリンクする。
+
 ## 5. デバッグ情報
 
 第一段階後半で DWARF の行情報を出力する (`-g`)。MIR の各命令は Core/ソースの `Span` を保持しているため、それを `!dbg` に変換する。
+
+## 6. ターゲット (FEAT-0053、FEAT-0054、ADR-242〜244)
+
+コード生成が知るターゲットは、`cirka-codegen-llvm` の `target.rs` の表 1 か所にまとめる。ドライバ (`--target`・`CIRKA_TARGET`)、
+コード生成、テストはこの表を読む。
+
+| トリプル | オブジェクト | OS / CPU | C の呼び出し規約 | 実行ファイル / 静的 / 動的ライブラリの名前 |
+|----------|--------------|----------|------------------|--------------------------------------------|
+| `x86_64-unknown-linux-gnu` (既定) | ELF | Linux / x86-64 | x86-64 System V | `a` / `liba.a` / `liba.so` |
+| `x86_64-apple-darwin` | Mach-O | macOS / x86-64 | x86-64 System V | `a` / `liba.a` / `liba.dylib` |
+| `aarch64-apple-darwin` | Mach-O | macOS / AArch64 | Apple の AArch64 (AAPCS64 の変形) | `a` / `liba.a` / `liba.dylib` |
+| `x86_64-pc-windows-msvc` | COFF | Windows / x86-64 | Microsoft x64 | `a.exe` / `a.lib` / `a.dll` |
+
+- 選び方: `--target=<triple>` (または `--target <triple>`) が `CIRKA_TARGET` より優先し、どちらもなければ既定のトリプル。表にない
+  トリプルは、使えるトリプルを並べた誤りにする (`CIRKA_TARGET` の誤りも同じ)。既定のトリプルの別の綴り (`x86_64-pc-linux-gnu`・
+  `x86_64-linux-gnu`・`x86_64-unknown-linux`) は既定のトリプルとして受け付ける。`--interp` (この機械で実行する) とは併用できない。ターゲットは `pipeline::Options::target` に持ち、
+  コンパイルのキャッシュのキー (`cache.rs::key_text`) にも入れる (IR がターゲットを名指すため)。
+- IR の先頭: 既定のターゲットは、これまでどおり `target triple` の 1 行だけを出す (データレイアウトは clang が与える)。生成する
+  テキストはターゲットの導入の前とバイト単位で同じで、単体テストと見本のモジュールの IR のファイル
+  (`crates/cirka-codegen-llvm/tests/golden/*.ll`、`CIRKA_BLESS=1` で書く) が確かめる。ほかのターゲットは `target datalayout` と
+  `target triple` を出す (IR だけを渡されても対象が分かる)。clang は IR の入力ではモジュールのデータレイアウトを対象のもので
+  上書きするので、表の誤りはコンパイルでは分からない。`tests/targets.rs` の比較 (次項) だけが見つける。
+- データレイアウトは LLVM の `llvm/lib/TargetParser/TargetDataLayout.cpp` (`computeX86DataLayout`・`computeAArch64DataLayout`)
+  のもの。`tests/targets.rs` が `clang --target=<triple> -S -emit-llvm -x c /dev/null -o -` の出力と比べる。
+- 確かめた点:
+  - 節の名前: 生成コードは節を名指さない。`hot` 属性の置き場所 (ELF の `.text.hot.`) は LLVM がオブジェクトの形式ごとに決める。
+  - `hidden`: 宣言は `@cirka_tls_block` だけ。COFF には可視性がなく、LLVM は無視する。TLS の宣言 (`localexec`) は変えない。
+    Mach-O と COFF でもオブジェクトにはなる (Mach-O は TLV、COFF は `_tls_index` の方式に LLVM が下ろす) が、リンクには移植した
+    ランタイムが要る。
+  - `tailcc` の引数のレジスタ (レジスタに乗らない引数をスレッドの領域 `@cirka.xargs` に置く、BUG-0065): ターゲットごとに数える
+    (ADR-243)。System V は整数 6・浮動小数点 8、AArch64 は 8・8、Microsoft x64 は型によらず位置で 4 つ。メモリに返す結果の
+    アドレスは 1 つ数える (AArch64 では X8 に渡るので、数え過ぎで安全側)。領域を使うのはアンワインドのモードと、Microsoft x64 では
+    いつも。Microsoft x64 の LLVM は、戻りアドレスを動かす保証付きの末尾呼び出し (呼び出し元より多くのスタック引数を取る関数への
+    `musttail`) を生成できない (`Can't handle guaranteed tail call under win64 yet`)。領域を使えば、どの `tailcc` 関数もスタック引数を
+    取らない (32 バイトのシャドウ領域だけ)。
+  - 関数の属性: Apple の AArch64 では、ABI が X29 のフレームレコードを求めるので `"frame-pointer"="non-leaf"` を付ける (clang と同じ)。
+    Microsoft x64 では葉でない関数にアンワインドの表 (.pdata・.xdata) が要るが、当面 `uwtable` を付けない (BUG-0159): 付けると clang-23 が
+    一部のサンクの入口 (`f$thk`) で `Missing .seh_endepilogue` と止まる。付けないと `nounwind` の関数には SEH のアンワインドの情報がなく、
+    デバッガとクラッシュダンプはそのフレームをたどれず、SEH の例外 (アクセス違反・スタックのガードページ) はそこを越えてハンドラに届かない
+    (プロセスはハンドラなしで終わる)。Windows のランタイム (FEAT-0054 の第 2 段) で戻す。ほかのターゲットには付けない。
+  - C の小さな整数 (`i8`・`i16`): System V と Apple の AArch64 は `signext`/`zeroext` を付ける。Microsoft x64 では付けない
+    (呼ばれた側の結果の上位ビットは不定。結果は生成コードが自分で拡張する)。
+- まだ正しく生成できない機能は、誤ったコードにせずに、ターゲットと機能を名指す診断で止める (`check_target`、ADR-244):
+  - System V 以外 (Microsoft x64・Apple の AArch64) での、C の構造体・共用体の値渡しと値返し。FFI は System V の分類
+    (レジスタに分ける・`byval`・`sret`) で下ろしており、Microsoft x64 (8 バイトを超えるものは参照渡し) と AAPCS64 (HFA・16 バイトを
+    超えるものは参照渡し・`sret` は X8) では違う。
+  - AArch64 での C のコールバック。ランタイムのコールバックのスタブは環境を R10 (x86-64 の `nest` のレジスタ) で渡す。AArch64 の
+    `nest` のレジスタは X18 で、Apple のプラットフォームが予約している。
+  - Windows での例外の捕捉 (アンワインドのモード: `catch`、または `--unwind`)。ランタイムは Itanium の ABI
+    (`_Unwind_RaiseException`) で巻き戻し、SEH には対応していない。捕捉しない例外 (中断) はそのまま使える。
+  - C の `long` が 32 ビットのターゲット (表の `data_model` が `Llp64`。LLP64 の Windows) での C の `long` (BUG-0200)。C の `long`・
+    `unsigned long` は LP64 (Linux・macOS) で 64 ビット、LLP64 で 32 ビットだが、`CLong`・`CULong` は CirkaLang でも aCHC でも 64 ビットで
+    下ろす (`I64`・`U64`、`Storable` は 8 バイト)。aCHC の `CWchar` (符号付き 32 ビット) も Windows の `wchar_t` (符号なし 16 ビット) と
+    合わない。これらを型のどこか (引数・結果・ポインタの先・構造体と共用体の欄・関数ポインタの型) に使う宣言 (extern・コールバック・
+    書き出す関数・構造体・共用体) をフロントエンドが `Program::c_long_uses` (MIR の `Module::c_long_uses`。テキスト形式には含めない) に
+    記録し、宣言ごとに 1 つの診断で拒む (08-ffi.md §7.5)。LP64 のターゲットの IR は変わらない。32 ビットで下ろす対応は FEAT-1045。
+- リンク: 既定のターゲット以外のリンクは、ランタイムが移植されるまで、ターゲットを名指す誤りにする (`pipeline::check_linkable`)。
+  Windows は `CIRKA_WINDOWS_SDK_DIR` があればリンクする (§4.2、ADR-283)。
+  `--emit=llvm` は IR を書き、`--emit=obj` はそれを `clang --target=<triple> -c` でオブジェクトにする (ランタイムもリンクもなし。
+  ライブラリ様式にはせず、既定の名前は表の接尾辞、Windows では `.obj`)。ライブラリ (`staticlib`・`cdylib`、ADR-236) は Phase 2C では
+  既定のターゲットだけで、ほかのターゲットでは専用の誤りにする (`pipeline::check_emit`)。CI (`tests/targets.rs`) は、`tests/cirkalang/run`・
+  `tests/achc/run`・`tests/core/run` のプログラムを各ターゲットの IR にし、オブジェクトにして、ヘッダの形式と CPU を確かめる。
+- 既定のターゲットとリンク (ADR-262): `--target` も `CIRKA_TARGET` もなければ、コンパイラの動くマシンのターゲット
+  (`target::host_target`、表の OS と CPU が `cfg!` と合うもの) を使う。リンクできるのはそのターゲットだけで、ほかへのリンク (クロスリンク) は
+  誤りのまま。macOS のリンク行は `clang -O<n> --target=<t> -Wno-override-module out.ll -lm <libcirka_rt.a> <リンクの引数> -lm -lpthread
+  -Wl,-dead_strip -o <exe>` (ld64 の `-dead_strip` が GNU ld の `--gc-sections` にあたる。`-lm`・`-lpthread` は libSystem)。Linux の行は変えない。
+  macOS の `<t>` とモジュールの `target triple` は `Target::llvm_triple` (`arm64-apple-macosx11.0.0`・`x86_64-apple-macosx11.0.0`: 展開先 macOS 11.0
+  を含む clang の計算するトリプル) で、clang がモジュールのトリプルを上書きしない。C コンパイラが Apple の clang なら
+  `-Xclang -fno-split-cold-code` を足す (Apple の clang だけが既定で行う hot/cold の分割が `musttail` を壊すため。ADR-274、BUG-0172)。
+  `default_target` (x86_64-unknown-linux-gnu) は IR の基準の文 (データレイアウトの行を出さない) とライブラリの対象のままで、ホストによらない。
+- Linux 以外では、モジュールがランタイムのスレッドのブロックと `cirka_tls_addr` を定義する (ADR-260、05-runtime.md §9.2)。
+  モジュール自身の `@cirka.xargs` もターゲットの既定の TLS のモデルにする。
+- 移植は 3 段階で進める ([15-gpu-and-remote.md](15-gpu-and-remote.md) §3.2): (1) Linux 上でのオブジェクトのクロスコンパイル (本節)、
+  (2) ランタイムの OS 層 (`sys/{linux,macos,windows}`) と Docker でのツールチェーンのクロスビルド、(3) 遠隔ホストでの実行の確認。

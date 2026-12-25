@@ -14,7 +14,7 @@
 #![cfg_attr(not(test), no_std)]
 #![allow(unsafe_code)]
 #![allow(clippy::missing_safety_doc)]
-#![cfg_attr(test, allow(dead_code))]
+#![cfg_attr(any(test, cirka_lib), allow(dead_code))]
 
 pub mod alloc;
 pub mod bigint;
@@ -31,6 +31,7 @@ pub mod mutvar;
 pub mod net;
 pub mod object;
 pub mod os;
+mod poller;
 pub mod region;
 pub mod start;
 pub mod stdio;
@@ -115,7 +116,10 @@ pub fn io_token() -> object::Obj {
 /// # Safety
 /// `p` must point to `len` readable bytes.
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot.cirka_bytes_from")]
+#[cfg_attr(
+    target_os = "linux",
+    unsafe(link_section = ".text.hot.cirka_bytes_from")
+)]
 pub unsafe extern "C" fn cirka_bytes_from(p: *const u8, len: usize) -> object::Obj {
     // SAFETY: guaranteed by the caller.
     unsafe { bytes_from(p, len) }
@@ -215,7 +219,9 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     io::fatal(b"cirka runtime: internal error", 3)
 }
 
-#[cfg(test)]
+// The runtime's own tests use the C library's Unix calls (pipes, sockets,
+// epoll, `dup2`): the Windows test build leaves them out (FEAT-0054).
+#[cfg(all(test, unix))]
 mod tests;
 
 /// The runtime state is single-threaded; every unit test touching it, or
@@ -227,8 +233,87 @@ pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Takes [`TEST_LOCK`]. A test that fails while holding it does not make
 /// the others fail too: the lock is taken even when poisoned.
 #[cfg(test)]
-pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
-    TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+pub(crate) fn test_lock() -> TestGuard {
+    let g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let late = core::mem::take(&mut *CALLBACK_FAILURES.lock().unwrap_or_else(|e| e.into_inner()));
+    // A callback of an earlier test that failed after its test ended
+    // (its guard saw it running and failed that test too).
+    assert!(
+        late.is_empty(),
+        "a callback of an earlier test failed after that test ended: {late:?}"
+    );
+    TestGuard(g)
+}
+
+/// The guard of [`TEST_LOCK`]. When it is dropped at the end of a test
+/// that did not fail otherwise, it fails the test if a callback did
+/// ([`guard`]), or if a callback is still running: its failure would come
+/// after the test, and the next test would report it.
+#[cfg(test)]
+pub(crate) struct TestGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+#[cfg(test)]
+impl Drop for TestGuard {
+    fn drop(&mut self) {
+        let failed =
+            core::mem::take(&mut *CALLBACK_FAILURES.lock().unwrap_or_else(|e| e.into_inner()));
+        if std::thread::panicking() {
+            return;
+        }
+        if !failed.is_empty() {
+            panic!("a callback failed: {failed:?}");
+        }
+        let live = LIVE_CALLBACKS.load(core::sync::atomic::Ordering::Acquire);
+        if live != 0 {
+            panic!("{live} callback(s) still running at the end of the test");
+        }
+    }
+}
+
+/// The failures of assertions in the tests' callbacks.
+#[cfg(test)]
+static CALLBACK_FAILURES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The number of callbacks running in [`guard`].
+#[cfg(test)]
+static LIVE_CALLBACKS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Runs the body of a test's callback, which the runtime calls as an
+/// `extern "C"` function: a panic there cannot unwind and would abort the
+/// whole test binary. A failed assertion is recorded instead, the running
+/// loop (if any) is asked to stop, and the callback returns `t`; the test
+/// fails when its [`TestGuard`] is dropped. A body that consumes `t`
+/// (`work` and `done` of the loop's tests) does so after its last
+/// assertion, so that `t` is still alive when it is returned. Used by
+/// Unix-only tests.
+#[cfg(all(test, unix))]
+pub(crate) fn guard(t: object::Obj, body: impl FnOnce(object::Obj) -> object::Obj) -> object::Obj {
+    use core::sync::atomic::Ordering;
+    LIVE_CALLBACKS.fetch_add(1, Ordering::AcqRel);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(t)));
+    LIVE_CALLBACKS.fetch_sub(1, Ordering::AcqRel);
+    match r {
+        Ok(r) => r,
+        Err(e) => {
+            let msg = e
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "a panic".to_string());
+            CALLBACK_FAILURES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(msg);
+            // SAFETY: this thread's block; a running loop of this thread.
+            unsafe {
+                let l = (*tls::tls()).cur_loop;
+                if !l.is_null() {
+                    evloop::cirka_loop_stop(l);
+                }
+            }
+            t
+        }
+    }
 }
 
 /// The precompiled `core` references the Rust personality routine from its
@@ -346,3 +431,12 @@ pub unsafe extern "C" fn cirka_array_unique(a: object::Obj) -> object::Obj {
         o
     }
 }
+
+/// The C entries of exported functions (ADR-248): in every flavour.
+pub mod export;
+/// The C API of a library's runtime (ADR-238): `cirka_rt_init` and
+/// `cirka_rt_shutdown`, in the library flavours only (`--cfg cirka_lib`;
+/// the reference counting is unit-tested). Declared last, so that the
+/// executable's flavours keep their code as it was.
+#[cfg(any(cirka_lib, test))]
+pub mod library;

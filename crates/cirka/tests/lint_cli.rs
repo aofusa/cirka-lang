@@ -178,6 +178,7 @@ fn fix_leaves_a_file_with_errors_alone() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn fix_keeps_the_permissions() {
     use std::os::unix::fs::PermissionsExt;

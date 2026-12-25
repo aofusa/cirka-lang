@@ -162,6 +162,10 @@ pub enum DeclKind {
     /// `extern "C" [link "lib"] where { name : type; .. }` (spec-v0.0.2.md
     /// §8): functions of another language, called by their names.
     Extern(ExternBlock),
+    /// `export "C" [= "sym"]` before a top-level `fn` (spec-v0.1.1.md §1):
+    /// the function that follows (its `Sig` and `Clause`) is also called
+    /// from C by the symbol. Only the v2 syntax has it.
+    Export(ExportDecl),
     /// `trait [ctx =>] Name params where { sigs; default clauses }`.
     Trait(TraitDecl),
     /// `effect Name params where { op : type; .. }` (spec-v0.0.7.md
@@ -203,6 +207,30 @@ pub struct ExternBlock {
     /// The other declarations (spec-v0.0.6.md §1.1), expanded by
     /// [`crate::cextern`].
     pub items: Vec<ExternItem>,
+}
+
+/// `export "C" [= "sym"] fn name(…) -> R { … }`: the function `name`
+/// exported to C (spec-v0.1.1.md §1). The calling convention is always
+/// `"C"` (the parser reports others).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportDecl {
+    /// The name of the function that follows.
+    pub name: String,
+    pub name_span: Span,
+    /// `= "sym"`: the C symbol when it is not the name.
+    pub symbol: Option<(String, Span)>,
+}
+
+impl ExportDecl {
+    /// The C symbol of the export.
+    pub fn symbol(&self) -> &str {
+        self.symbol.as_ref().map_or(&self.name, |s| &s.0)
+    }
+
+    /// Where the symbol is written: the `= "sym"`, else the name.
+    pub fn symbol_span(&self) -> Span {
+        self.symbol.as_ref().map_or(self.name_span, |s| s.1)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

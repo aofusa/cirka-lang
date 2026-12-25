@@ -3,7 +3,12 @@
 //! one LLVM value per eightbyte (`i64`, `i24`, `double`, `<2 x float>`),
 //! aggregates in memory as `byval` arguments and `sret` results. The Core
 //! value of an aggregate is the address of its bytes.
+//!
+//! Other targets (07-backend.md §6): scalars are lowered for each C
+//! convention ([`CAbi`]); a signature with an aggregate is rejected before
+//! code generation (`check_target`) where the convention is not System V.
 
+use crate::target::CAbi;
 use cirka_mir::{CSig, CTy, CType, CTypes, Pass};
 use std::fmt::Write;
 
@@ -43,9 +48,15 @@ pub(crate) fn c_ll(t: CTy) -> &'static str {
 }
 
 /// The extension attribute System V (as clang and gcc implement it)
-/// expects for a small integer, with a trailing space.
-fn ext(t: CTy) -> &'static str {
+/// expects for a small integer, with a trailing space. Apple's AArch64
+/// convention extends them too (the caller, to 32 bits); Microsoft x64
+/// does not (clang marks none there, and a callee's result has undefined
+/// upper bits: the code extends it itself).
+fn ext(t: CTy, abi: CAbi) -> &'static str {
     use CTy::*;
+    if abi == CAbi::Win64 {
+        return "";
+    }
     match t {
         I8 | I16 => "signext ",
         U8 | U16 => "zeroext ",
@@ -54,17 +65,17 @@ fn ext(t: CTy) -> &'static str {
 }
 
 /// A C parameter type with its extension attribute.
-pub(crate) fn c_param(t: CTy) -> String {
-    match ext(t) {
+pub(crate) fn c_param(t: CTy, abi: CAbi) -> String {
+    match ext(t, abi) {
         "" => c_ll(t).to_string(),
         a => format!("{} {}", c_ll(t), a.trim_end()),
     }
 }
 
 /// The LLVM result type, and its attributes (with a trailing space).
-pub(crate) fn ret_ty(low: &Lowered) -> (String, &'static str) {
+pub(crate) fn ret_ty(low: &Lowered, abi: CAbi) -> (String, &'static str) {
     match &low.ret {
-        Pass::Scalar(t) => (c_ll(*t).to_string(), ext(*t)),
+        Pass::Scalar(t) => (c_ll(*t).to_string(), ext(*t, abi)),
         Pass::Memory => ("void".into(), ""),
         Pass::Regs(ps) => match ps.as_slice() {
             [p] => (p.llvm(), ""),
@@ -77,9 +88,9 @@ pub(crate) fn ret_ty(low: &Lowered) -> (String, &'static str) {
 }
 
 /// The declaration `declare ... @sym(...)` of a C function.
-pub(crate) fn declaration(ct: CTypes<'_>, sym: &str, sig: &CSig) -> String {
+pub(crate) fn declaration(ct: CTypes<'_>, abi: CAbi, sym: &str, sig: &CSig) -> String {
     let low = lower(ct, sig);
-    let (rt, rattr) = ret_ty(&low);
+    let (rt, rattr) = ret_ty(&low, abi);
     let mut ps = Vec::new();
     if low.ret == Pass::Memory {
         let (n, a) = size_align(ct, &sig.ret);
@@ -88,7 +99,7 @@ pub(crate) fn declaration(ct: CTypes<'_>, sym: &str, sig: &CSig) -> String {
     let fixed = sig.variadic.unwrap_or(sig.params.len());
     for (t, pass) in sig.params.iter().zip(&low.params).take(fixed) {
         match pass {
-            Pass::Scalar(s) => ps.push(c_param(*s)),
+            Pass::Scalar(s) => ps.push(c_param(*s, abi)),
             Pass::Regs(pieces) => ps.extend(pieces.iter().map(|p| p.llvm())),
             Pass::Memory => {
                 let (n, a) = size_align(ct, t);
@@ -140,8 +151,10 @@ impl Emit<'_> {
 /// are the Core operands (`i64` / `double` text): the result's address
 /// first for an aggregate result, then one per C parameter. A scalar
 /// result is defined as `dst` (`i64` / `double`); returns whether it was.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn call(
     ct: CTypes<'_>,
+    abi: CAbi,
     e: &mut Emit<'_>,
     dst: &str,
     callee: &str,
@@ -187,7 +200,7 @@ pub(crate) fn call(
                         x
                     }
                 };
-                parts.push(format!("{} {v}", c_param(*s)));
+                parts.push(format!("{} {v}", c_param(*s, abi)));
                 if is_fixed {
                     tys.push(c_ll(*s).into());
                 }
@@ -216,7 +229,7 @@ pub(crate) fn call(
             }
         }
     }
-    let (rt, rattr) = ret_ty(&low);
+    let (rt, rattr) = ret_ty(&low, abi);
     let fnty = if sig.variadic.is_some() {
         if tys.is_empty() {
             format!("{rt} (...)")
@@ -270,41 +283,80 @@ pub(crate) fn call(
     }
 }
 
-/// The trampoline `@"cb.<name>"` of a callback: a C function receiving
-/// the environment in `r10` (`nest`) from the runtime's stub, calling the
-/// handler `handler` (a `tailcc` MIR function taking the environment,
-/// the result's address for an aggregate result, and the Core values of
-/// the C arguments). `dup_env`: the handler owns its environment, and the
-/// stub keeps its own reference. `catches`: the handler may raise, and an
-/// exception it raises cannot unwind into C: the trampoline catches it and
-/// ends the process (`cirka_uncaught_exit`, 05-runtime.md §6.3).
-/// `overflow`: the program unwinds exceptions, and the handler takes its
-/// arguments past the registers in the overflow area (`split_args`,
-/// BUG-0065). Returns the definition and the words of the area it uses.
+/// What a C entry of the generated code is (08-ffi.md §7.2, §10).
+pub(crate) enum Entry<'a> {
+    /// The trampoline of a callback (`:callback h` of the extern `name`):
+    /// it takes the environment in `r10` (`nest`) and passes it first,
+    /// duplicated when the handler owns it.
+    Callback { name: &'a str, dup_env: bool },
+    /// The C function `symbol` of an export (ADR-248): it checks that
+    /// the runtime can run Cirka code (`cirka_export_enter`), marks the
+    /// thread as running the export until it returns
+    /// (`cirka_export_leave`), and ends the process for an exception that
+    /// would reach C (`cirka_export_uncaught`). Its name, a C string, is
+    /// `@"cirka.export.<symbol>"` (`export_name`).
+    Export { symbol: &'a str },
+}
+
+/// The definition of the C string holding the symbol of an export.
+pub(crate) fn export_name(symbol: &str) -> String {
+    format!(
+        "@\"cirka.export.{symbol}\" = private unnamed_addr constant [{} x i8] c\"{symbol}\\00\"\n",
+        symbol.len() + 1
+    )
+}
+
+/// A C entry of the generated code (`entry`): the trampoline
+/// `@"cb.<name>"` of a callback, a C function receiving the environment in
+/// `r10` (`nest`) from the runtime's stub, or the C function of an export
+/// (without the environment). It calls the handler `handler` (a `tailcc`
+/// MIR function taking the environment of a callback, the result's address
+/// for an aggregate result, and the Core values of the C arguments).
+/// `catches`: the handler may raise, and an exception it raises cannot
+/// unwind into C: the entry catches it and ends the process
+/// (`cirka_uncaught_exit`, 05-runtime.md §6.3; `cirka_export_uncaught` for
+/// an export). The C parameters and result follow the target's C
+/// convention (`target.c_abi`, ADR-243). `overflow`: the handler takes its
+/// arguments past the registers in the overflow area (`split_args`; in the
+/// unwinding mode, BUG-0065, and on Microsoft x64, ADR-243). Returns the
+/// definition and the words of the area it uses.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn trampoline(
     ct: CTypes<'_>,
-    name: &str,
+    target: &crate::Target,
+    entry: Entry<'_>,
     sig: &CSig,
     handler: &str,
     handler_ret: &str,
-    dup_env: bool,
     catches: bool,
     overflow: bool,
 ) -> (String, usize) {
     let low = lower(ct, sig);
-    let (rt, rattr) = ret_ty(&low);
-    let mut params = vec!["ptr nest %env".to_string()];
+    let abi = target.c_abi;
+    let (rt, rattr) = ret_ty(&low, abi);
+    let mut params = Vec::new();
     let mut body = Vec::new();
     let mut n = 0usize;
     let mut fresh = || {
         n += 1;
         format!("%t{n}")
     };
-    let mut args = vec!["ptr %env".to_string()];
+    let mut args = Vec::new();
     let mut e = Emit {
         lines: &mut body,
         fresh: &mut fresh,
+    };
+    let (export, dup_env) = match &entry {
+        Entry::Callback { dup_env, .. } => {
+            params.push("ptr nest %env".to_string());
+            args.push("ptr %env".to_string());
+            (None, *dup_env)
+        }
+        Entry::Export { symbol } => {
+            let s = format!("@\"cirka.export.{symbol}\"");
+            e.line(format!("%prev = call ptr @cirka_export_enter(ptr {s})"));
+            (Some(s), false)
+        }
     };
     let out = match &low.ret {
         Pass::Memory => {
@@ -328,7 +380,7 @@ pub(crate) fn trampoline(
         match pass {
             Pass::Scalar(s) => {
                 let c = format!("%c{i}");
-                params.push(format!("{} {c}", c_param(*s)));
+                params.push(format!("{} {c}", c_param(*s, abi)));
                 let v = match s {
                     CTy::I64 | CTy::U64 => format!("i64 {c}"),
                     CTy::F64 => format!("double {c}"),
@@ -380,7 +432,12 @@ pub(crate) fn trampoline(
     }
     let r = e.t();
     let (stores, args, words) = if overflow {
-        crate::split_args(&args, handler_ret, &format!("{r}.a"))
+        crate::split_args(
+            crate::ArgRegs::of(target),
+            &args,
+            handler_ret,
+            &format!("{r}.a"),
+        )
     } else {
         (Vec::new(), args.join(", "), 0)
     };
@@ -394,6 +451,9 @@ pub(crate) fn trampoline(
         e.line("ok:".into());
     } else {
         e.line(format!("{r} = call tailcc {handler_ret} {handler}({args})"));
+    }
+    if export.is_some() {
+        e.line("call void @cirka_export_leave(ptr %prev)".into());
     }
     match &low.ret {
         Pass::Scalar(CTy::Void) | Pass::Memory => e.line("ret void".into()),
@@ -441,9 +501,13 @@ pub(crate) fn trampoline(
         }
     }
     let mut s = String::new();
+    let head = match &entry {
+        Entry::Callback { name, .. } => format!("define internal {rattr}{rt} @\"cb.{name}\""),
+        Entry::Export { symbol } => format!("define {rattr}{rt} @{symbol}"),
+    };
     let _ = writeln!(
         s,
-        "define internal {rattr}{rt} @\"cb.{name}\"({}) #0{} {{\nentry:",
+        "{head}({}) #0{} {{\nentry:",
         params.join(", "),
         if catches {
             " personality ptr @cirka_personality"
@@ -455,7 +519,14 @@ pub(crate) fn trampoline(
         let _ = writeln!(s, "  {l}");
     }
     if catches {
-        s.push_str("uncaught:\n  %lp = landingpad { ptr, i32 } catch ptr null\n  %ue = extractvalue { ptr, i32 } %lp, 0\n  call void @cirka_uncaught_exit(ptr %ue)\n  unreachable\n");
+        s.push_str("uncaught:\n  %lp = landingpad { ptr, i32 } catch ptr null\n  %ue = extractvalue { ptr, i32 } %lp, 0\n");
+        match &export {
+            Some(name) => {
+                let _ = writeln!(s, "  call void @cirka_export_uncaught(ptr {name}, ptr %ue)");
+            }
+            None => s.push_str("  call void @cirka_uncaught_exit(ptr %ue)\n"),
+        }
+        s.push_str("  unreachable\n");
     }
     s.push_str("}\n");
     (s, words)

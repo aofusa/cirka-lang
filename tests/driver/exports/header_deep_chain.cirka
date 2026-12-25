@@ -1,0 +1,34 @@
+-- syntax: v2
+-- A chain of 18 structs held by value, the last with a function pointer
+-- that C cannot spell (FEAT-0313, tests/driver.rs): the check of exports
+-- judges each struct's fields from level 0, as the C header spells them
+-- (BUG-0194), so it reaches `S17.cb` and reports E1277 there instead of
+-- an internal error in the C header.
+module Main;
+
+import Foreign;
+
+extern "C" {
+  struct S0 { s : S1; n : CInt }
+  struct S1 { s : S2; n : CInt }
+  struct S2 { s : S3; n : CInt }
+  struct S3 { s : S4; n : CInt }
+  struct S4 { s : S5; n : CInt }
+  struct S5 { s : S6; n : CInt }
+  struct S6 { s : S7; n : CInt }
+  struct S7 { s : S8; n : CInt }
+  struct S8 { s : S9; n : CInt }
+  struct S9 { s : S10; n : CInt }
+  struct S10 { s : S11; n : CInt }
+  struct S11 { s : S12; n : CInt }
+  struct S12 { s : S13; n : CInt }
+  struct S13 { s : S14; n : CInt }
+  struct S14 { s : S15; n : CInt }
+  struct S15 { s : S16; n : CInt }
+  struct S16 { s : S17; n : CInt }
+  struct S17 { cb : FunPtr (CInt -> String); n : CInt }
+}
+
+export "C" fn chain(p : Ptr S0) -> CInt { MkCInt 0 }
+
+fn main() -> IO () { pure () }

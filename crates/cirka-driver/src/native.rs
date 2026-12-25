@@ -25,6 +25,7 @@ impl RuntimeKind {
             debug_rt: self == RuntimeKind::Debug,
             tsan: self == RuntimeKind::Tsan,
             unwind: false,
+            library: false,
         }
     }
 
@@ -77,7 +78,17 @@ impl NativeOptions {
 /// then the workspace build directories produced by
 /// `scripts/build-runtime.sh` (`target/rt/release`, `target/rt-debug/release`)
 /// found from the executable's location or the source tree.
+/// For x86_64-pc-windows-msvc (the target of `cfg`), the runtime of
+/// [`windows_runtime_path`] instead.
 pub fn find_runtime(cfg: &Config, kind: RuntimeKind) -> Result<PathBuf, String> {
+    if is_windows(&cfg.target) {
+        let p = windows_runtime_path(cfg.runtime_dir.as_deref(), kind)?;
+        return if p.exists() {
+            Ok(p)
+        } else {
+            Err(format!("runtime library not found: {}", p.display()))
+        };
+    }
     let (target, sub) = kind.dirs();
     if let Some(dir) = &cfg.runtime_dir {
         let p = dir.join(sub).join("libcirka_rt.a");
@@ -171,6 +182,19 @@ pub fn tsan_usable(cfg: &Config) -> bool {
 /// whose own calls and statics need no GOT (FEAT-1026).
 const RUNTIME_RUSTFLAGS: &str = "-C relocation-model=pie";
 
+/// The `RUSTFLAGS` of the runtime off Linux (a native build on macOS): the
+/// target's default code model (ADR-262), as `plain` in the build script.
+const PLAIN_RUSTFLAGS: &str = "";
+
+/// The `RUSTFLAGS` of the release and debug flavours on this host, those
+/// of `scripts/build-runtime.sh` on the same OS: cargo rebuilds the
+/// runtime whenever the two alternate (ADR-268).
+const HOST_RUSTFLAGS: &str = if cfg!(target_os = "linux") {
+    RUNTIME_RUSTFLAGS
+} else {
+    PLAIN_RUSTFLAGS
+};
+
 /// The further `RUSTFLAGS` of the ThreadSanitizer flavour: stable Rust has
 /// no sanitizers (built with `RUSTC_BOOTSTRAP=1`), `core` (not
 /// instrumented) is accepted with `-Cunsafe-allow-abi-mismatch=sanitizer`
@@ -194,10 +218,10 @@ fn build_runtime(kind: RuntimeKind) -> Result<(), String> {
     ]);
     match kind {
         RuntimeKind::Release => {
-            cmd.env("RUSTFLAGS", RUNTIME_RUSTFLAGS);
+            cmd.env("RUSTFLAGS", HOST_RUSTFLAGS);
         }
         RuntimeKind::Debug => {
-            cmd.env("RUSTFLAGS", RUNTIME_RUSTFLAGS)
+            cmd.env("RUSTFLAGS", HOST_RUSTFLAGS)
                 .args(["--features", "debug-rt"]);
         }
         RuntimeKind::Tsan => {
@@ -242,6 +266,214 @@ pub fn llvm_opt_args(opt_level: u8) -> Vec<String> {
     args
 }
 
+/// Whether the output of `clang --version` names Apple's clang, which is
+/// not upstream's: it splits hot and cold code by default (BUG-0172).
+pub fn is_apple_clang_version(version: &str) -> bool {
+    version.trim_start().starts_with("Apple clang")
+}
+
+/// Whether the C compiler `clang` is Apple's: asked once per compiler
+/// and process (`clang --version`). A compiler that does not run is not.
+fn is_apple_clang(clang: &str) -> bool {
+    static SEEN: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&(_, apple)) = seen.iter().find(|(c, _)| c == clang) {
+        return apple;
+    }
+    let apple = Command::new(clang)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| is_apple_clang_version(&String::from_utf8_lossy(&o.stdout)));
+    seen.push((clang.to_string(), apple));
+    apple
+}
+
+/// What Apple's clang needs beyond upstream's options (BUG-0172): no
+/// hot/cold splitting. Apple's clang runs it by default from `-O1`; it
+/// moves blocks that end in a `musttail` call into `.cold.` functions of
+/// the C convention, where the call is no longer followed by `ret`, and
+/// the backend stops ("failed to perform tail call elimination"). The
+/// option is one of cc1, which upstream's clang rejects.
+pub fn apple_clang_args(apple: bool) -> Vec<String> {
+    if apple {
+        vec!["-Xclang".to_string(), "-fno-split-cold-code".to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The arguments of `clang` that name the target `target` (a triple of
+/// the table, or an alias) when it compiles a module: `--target=` and no
+/// warning about the module's triple. On macOS the triple is the module's
+/// (`Target::llvm_triple`, with the deployment target, ADR-274), and
+/// Apple's clang gets [`apple_clang_args`]. Other targets keep the name
+/// given, so that Linux's command line does not change.
+pub fn clang_target_args(clang: &str, target: &str) -> Vec<String> {
+    use cirka_codegen_llvm::target::{Os, lookup};
+    let mac = lookup(target).ok().filter(|t| t.os == Os::MacOs);
+    let mut args = vec![
+        format!("--target={}", mac.map_or(target, |t| t.llvm_triple)),
+        "-Wno-override-module".to_string(),
+    ];
+    if mac.is_some() {
+        args.extend(apple_clang_args(is_apple_clang(clang)));
+    }
+    args
+}
+
+/// The triple of Windows, the one target that links from another machine
+/// (with `CIRKA_WINDOWS_SDK_DIR`, ADR-283).
+pub const WINDOWS_TRIPLE: &str = "x86_64-pc-windows-msvc";
+
+/// Whether `target` (a triple of the table, or an alias) is Windows.
+pub fn is_windows(target: &str) -> bool {
+    cirka_codegen_llvm::target::lookup(target)
+        .is_ok_and(|t| t.os == cirka_codegen_llvm::target::Os::Windows)
+}
+
+/// The runtime of Windows in the directory `dir` (`CIRKA_RUNTIME_DIR`,
+/// ADR-283): `<dir>/x86_64-pc-windows-msvc/cirka_rt.lib` and
+/// `<dir>/x86_64-pc-windows-msvc/debug/cirka_rt.lib`, the layout that
+/// `scripts/build-cross.sh windows --runtime` writes (its `rt/`). There is
+/// no ThreadSanitizer runtime for Windows, and no default directory.
+pub fn windows_runtime_path(dir: Option<&Path>, kind: RuntimeKind) -> Result<PathBuf, String> {
+    let sub = match kind {
+        RuntimeKind::Release => None,
+        RuntimeKind::Debug => Some("debug"),
+        RuntimeKind::Tsan => {
+            return Err(format!(
+                "`--runtime=tsan` is not available for target `{WINDOWS_TRIPLE}`: \
+                 ThreadSanitizer runs on Linux only (05-runtime.md §9.7)"
+            ));
+        }
+    };
+    let dir = dir.ok_or_else(|| {
+        format!(
+            "the runtime for target `{WINDOWS_TRIPLE}` is not found: set CIRKA_RUNTIME_DIR \
+             to the directory `rt` of `scripts/build-cross.sh windows --runtime` (it holds \
+             `{WINDOWS_TRIPLE}/cirka_rt.lib`)"
+        )
+    })?;
+    let mut p = dir.join(WINDOWS_TRIPLE);
+    if let Some(sub) = sub {
+        p.push(sub);
+    }
+    p.push("cirka_rt.lib");
+    Ok(p)
+}
+
+/// The library directories of the MSVC CRT and the Windows SDK in xwin's
+/// layout under `sdk` (`CIRKA_WINDOWS_SDK_DIR`, ADR-283): `crt/lib/<arch>`,
+/// `sdk/lib/um/<arch>` and `sdk/lib/ucrt/<arch>`, where `<arch>` is xwin's
+/// `x86_64`, or Microsoft's `x64` (xwin's `--preserve-ms-arch-notation`)
+/// when only that exists.
+pub fn windows_lib_dirs(sdk: &Path) -> Vec<PathBuf> {
+    let arch = if !sdk.join("crt/lib/x86_64").exists() && sdk.join("crt/lib/x64").exists() {
+        "x64"
+    } else {
+        "x86_64"
+    };
+    ["crt/lib", "sdk/lib/um", "sdk/lib/ucrt"]
+        .iter()
+        .map(|d| sdk.join(d).join(arch))
+        .collect()
+}
+
+/// The C runtime of a Windows executable (ADR-283): the static CRT
+/// (`/MT`: libcmt, libvcruntime, libucrt), so that the program runs on a
+/// Windows without the Visual C++ redistributable, as cirka.exe does with
+/// `+crt-static`. clang's `-l<name>` is lld-link's `<name>.lib`.
+const WINDOWS_CRT: [&str; 3] = ["-llibucrt", "-llibvcruntime", "-llibcmt"];
+
+/// The system libraries of the runtime on Windows: those of the `#[link]`
+/// blocks of `cirka-runtime/src/sys/windows.rs` (ADR-278).
+const WINDOWS_SYSTEM_LIBS: [&str; 2] = ["-lkernel32", "-lbcrypt"];
+
+/// The C runtimes a Windows executable never takes besides the static one
+/// (ADR-283): the DLL CRT (`/MD`) and the debug CRTs. A library that asks
+/// for one (`/DEFAULTLIB`) does not bring a second CRT into the program.
+const WINDOWS_OTHER_CRTS: [&str; 9] = [
+    "msvcrt.lib",
+    "msvcrtd.lib",
+    "vcruntime.lib",
+    "vcruntimed.lib",
+    "ucrt.lib",
+    "ucrtd.lib",
+    "libcmtd.lib",
+    "libvcruntimed.lib",
+    "libucrtd.lib",
+];
+
+/// The libraries of Linux's C library that are the UCRT's and kernel32's
+/// on Windows: an FFI `-lm` (`extern "C" link "m"`), `-lpthread`, `-ldl`
+/// or `-lc` is dropped for Windows, where no such library exists.
+const POSIX_LIBS: [&str; 4] = ["-lm", "-lpthread", "-ldl", "-lc"];
+
+/// The FFI link arguments (`-l`, `-L`, `-Wl,` and the program's C
+/// libraries) for Windows: as given, which clang passes to lld-link in its
+/// form (`-l<lib>` is `<lib>.lib`, `-L<dir>` is `-libpath:<dir>`, `-Wl,`
+/// must hold lld-link's options), less the C library's [`POSIX_LIBS`].
+pub fn windows_ffi_args(args: &[String]) -> Vec<String> {
+    args.iter()
+        .filter(|a| !POSIX_LIBS.contains(&a.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// The arguments of `clang` that link the IR file `ll` with the runtime
+/// `rt` into the Windows executable `exe` (ADR-283, 07-backend.md §4.2):
+///
+/// - clang runs lld-link (`-fuse-ld=lld`) for `--target=x86_64-pc-windows-msvc`;
+/// - the static CRT comes before the runtime: `cirka_rt.lib` holds Rust's
+///   compiler-builtins, and lld-link takes a symbol from the first library
+///   on the command line that defines it, so the program's math functions
+///   are the UCRT's (as `-lm` before the runtime on Linux, BUG-0028);
+/// - the SDK's library directories (`/libpath:`) when `sdk` is given (else
+///   clang's own search, as on a Windows machine with Visual Studio);
+/// - `/subsystem:console`, `/opt:ref` (GNU ld's `--gc-sections`), and no
+///   other CRT ([`WINDOWS_OTHER_CRTS`]);
+/// - the PE stack reserve stays the default (1 MiB): the program runs on a
+///   thread of its own with `CIRKA_STACK_SIZE` (05-runtime.md §12.1), and
+///   the first thread only starts it.
+pub fn windows_link_args(
+    clang: &str,
+    ll: &Path,
+    rt: &Path,
+    sdk: Option<&Path>,
+    opts: &NativeOptions,
+    exe: &Path,
+) -> Vec<String> {
+    let mut args = llvm_opt_args(opts.opt_level);
+    args.extend(clang_target_args(clang, WINDOWS_TRIPLE));
+    args.push("-fuse-ld=lld".to_string());
+    args.push(ll.display().to_string());
+    args.extend(WINDOWS_CRT.iter().map(|s| s.to_string()));
+    args.push(rt.display().to_string());
+    args.extend(WINDOWS_SYSTEM_LIBS.iter().map(|s| s.to_string()));
+    args.extend(windows_ffi_args(&opts.link_args));
+    let mut linker: Vec<String> = Vec::new();
+    if let Some(sdk) = sdk {
+        linker.extend(
+            windows_lib_dirs(sdk)
+                .iter()
+                .map(|d| format!("/libpath:{}", d.display())),
+        );
+    }
+    linker.extend(["/subsystem:console".to_string(), "/opt:ref".to_string()]);
+    linker.extend(
+        WINDOWS_OTHER_CRTS
+            .iter()
+            .map(|l| format!("/nodefaultlib:{l}")),
+    );
+    for a in linker {
+        args.push("-Xlinker".to_string());
+        args.push(a);
+    }
+    args.push("-o".to_string());
+    args.push(exe.display().to_string());
+    args
+}
+
 /// Compiles LLVM IR text into an executable.
 pub fn link_ir(
     cfg: &Config,
@@ -254,10 +486,21 @@ pub fn link_ir(
     let ll = work.join("out.ll");
     std::fs::write(&ll, ir).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
     let rt = find_runtime(cfg, opts.runtime)?;
+    if is_windows(&cfg.target) {
+        let mut cmd = Command::new(&cfg.clang);
+        cmd.args(windows_link_args(
+            &cfg.clang,
+            &ll,
+            &rt,
+            cfg.windows_sdk_dir.as_deref(),
+            opts,
+            exe,
+        ));
+        return run_tool(cmd, &cfg.clang);
+    }
     let mut cmd = Command::new(&cfg.clang);
     cmd.args(llvm_opt_args(opts.opt_level))
-        .arg(format!("--target={}", cfg.target))
-        .arg("-Wno-override-module");
+        .args(clang_target_args(&cfg.clang, &cfg.target));
     if opts.runtime == RuntimeKind::Tsan {
         // Runs the instrumentation pass on the `sanitize_thread` functions
         // and links the ThreadSanitizer runtime.
@@ -267,12 +510,21 @@ pub fn link_ir(
     // functions of Rust's compiler-builtins (`cbrt`, `fma`, `floor`, ...),
     // which would otherwise be taken for the program's calls instead of the
     // C library's (BUG-0028).
+    // ld64 (macOS) has `-dead_strip` for GNU ld's `--gc-sections`, and
+    // takes `-lm` and `-lpthread` as libSystem (ADR-262).
+    let macos = cirka_codegen_llvm::target::lookup(&cfg.target)
+        .is_ok_and(|t| t.os == cirka_codegen_llvm::target::Os::MacOs);
+    let gc = if macos {
+        "-Wl,-dead_strip"
+    } else {
+        "-Wl,--gc-sections"
+    };
     let out = cmd
         .arg(&ll)
         .arg("-lm")
         .arg(&rt)
         .args(&opts.link_args)
-        .args(["-lm", "-lpthread", "-Wl,--gc-sections", "-o"])
+        .args(["-lm", "-lpthread", gc, "-o"])
         .arg(exe)
         .output()
         .map_err(|e| format!("cannot run {}: {e}", cfg.clang))?;
@@ -327,9 +579,752 @@ pub fn verify_ir(cfg: &Config, ir_path: &Path) -> Result<(), String> {
     }
 }
 
+/// What `build` makes (`--emit=`, ADR-236): an executable, the LLVM IR,
+/// or a library: an object (`obj`), an archive with the runtime
+/// (`staticlib`) or a shared object (`cdylib`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Emit {
+    #[default]
+    Exe,
+    Llvm,
+    Obj,
+    Staticlib,
+    Cdylib,
+}
+
+impl Emit {
+    pub const ALL: [Emit; 5] = [
+        Emit::Exe,
+        Emit::Llvm,
+        Emit::Obj,
+        Emit::Staticlib,
+        Emit::Cdylib,
+    ];
+
+    /// The value of `--emit=`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Emit::Exe => "exe",
+            Emit::Llvm => "llvm",
+            Emit::Obj => "obj",
+            Emit::Staticlib => "staticlib",
+            Emit::Cdylib => "cdylib",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Emit> {
+        Emit::ALL.into_iter().find(|e| e.name() == s)
+    }
+
+    /// A library: compiled in library mode, with the library flavour of
+    /// the runtime (ADR-236).
+    pub fn is_library(self) -> bool {
+        matches!(self, Emit::Obj | Emit::Staticlib | Emit::Cdylib)
+    }
+
+    /// The output of `build` without `-o`, in the working directory:
+    /// `<stem>`, `<stem>.ll`, `<stem>.o`, `lib<stem>.a`, `lib<stem>.so`.
+    pub fn default_output(self, stem: &str) -> PathBuf {
+        PathBuf::from(match self {
+            Emit::Exe => stem.to_string(),
+            Emit::Llvm => format!("{stem}.ll"),
+            Emit::Obj => format!("{stem}.o"),
+            Emit::Staticlib => format!("lib{stem}.a"),
+            Emit::Cdylib => format!("lib{stem}.so"),
+        })
+    }
+}
+
+/// The C API of a library's runtime (`include/cirka_lib.h`, ADR-238): the
+/// only dynamic symbols of a `cdylib` (ADR-236).
+pub const LIBRARY_API: [&str; 2] = ["cirka_rt_init", "cirka_rt_shutdown"];
+
+/// The `RUSTFLAGS` of the library flavours of the runtime (ADR-236):
+/// position-independent code for shared objects, without `main`, with the
+/// C API of init and shutdown and the thread block read through the
+/// generated module (`--cfg cirka_lib`, ADR-237).
+const PIC_RUSTFLAGS: &str = "-C relocation-model=pic --cfg cirka_lib";
+
+impl RuntimeKind {
+    /// Where `scripts/build-runtime.sh` puts the library flavour of this
+    /// runtime, and its subdirectory of `CIRKA_RUNTIME_DIR` (ADR-236). The
+    /// ThreadSanitizer runtime has none.
+    pub(crate) fn pic_dirs(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            RuntimeKind::Release => Some(("target/rt-pic", "pic")),
+            RuntimeKind::Debug => Some(("target/rt-pic-debug", "pic-debug")),
+            RuntimeKind::Tsan => None,
+        }
+    }
+}
+
+/// Locates the library flavour of the runtime `kind` (ADR-236), as
+/// [`find_runtime`] does the executable's: `$CIRKA_RUNTIME_DIR/pic` and
+/// `pic-debug`, else `target/rt-pic/release` and
+/// `target/rt-pic-debug/release` from the executable or the source tree.
+pub fn find_pic_runtime(cfg: &Config, kind: RuntimeKind) -> Result<PathBuf, String> {
+    let (target, sub) = kind
+        .pic_dirs()
+        .ok_or("libraries have no ThreadSanitizer runtime (`--runtime=tsan`)")?;
+    if let Some(dir) = &cfg.runtime_dir {
+        let p = dir.join(sub).join("libcirka_rt.a");
+        return if p.exists() {
+            Ok(p)
+        } else {
+            Err(format!("runtime library not found: {}", p.display()))
+        };
+    }
+    let rel = format!("{target}/release/libcirka_rt.a");
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        roots.extend(exe.ancestors().map(Path::to_path_buf));
+    }
+    roots.push(workspace_root());
+    roots
+        .into_iter()
+        .map(|r| r.join(&rel))
+        .find(|p| p.exists())
+        .ok_or_else(|| {
+            format!(
+                "runtime library `{rel}` not found; run scripts/build-runtime.sh or set CIRKA_RUNTIME_DIR"
+            )
+        })
+}
+
+/// Builds the release and debug library flavours of the runtime if they
+/// are missing (tests; the CI script builds them up front).
+pub fn ensure_pic_runtime_built() -> Result<(), String> {
+    static ONCE: std::sync::Mutex<Option<Result<(), String>>> = std::sync::Mutex::new(None);
+    let mut g = ONCE.lock().unwrap();
+    if let Some(r) = &*g {
+        return r.clone();
+    }
+    let r = build_pic_runtime(RuntimeKind::Release)
+        .and_then(|()| build_pic_runtime(RuntimeKind::Debug));
+    *g = Some(r.clone());
+    r
+}
+
+/// Builds one library flavour of the runtime as `scripts/build-runtime.sh`
+/// does (the same flags).
+fn build_pic_runtime(kind: RuntimeKind) -> Result<(), String> {
+    let (target, _) = kind
+        .pic_dirs()
+        .ok_or("libraries have no ThreadSanitizer runtime")?;
+    let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    cmd.current_dir(workspace_root())
+        .args([
+            "build",
+            "-q",
+            "-p",
+            "cirka-runtime",
+            "--release",
+            "--target-dir",
+            target,
+        ])
+        .env("RUSTFLAGS", PIC_RUSTFLAGS);
+    if kind == RuntimeKind::Debug {
+        cmd.args(["--features", "debug-rt"]);
+    }
+    match cmd.output() {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) => Err(format!(
+            "building the runtime failed:\n{}",
+            String::from_utf8_lossy(&o.stderr)
+        )),
+        Err(e) => Err(format!("cannot run cargo: {e}")),
+    }
+}
+
+/// The arguments of `clang` that compile a library's module: those of an
+/// executable (`link_ir`), and position-independent code (`-fPIC`).
+fn library_clang_args(cfg: &Config, opts: &NativeOptions) -> Vec<String> {
+    let mut args = llvm_opt_args(opts.opt_level);
+    args.extend(clang_target_args(&cfg.clang, &cfg.target));
+    args.push("-fPIC".to_string());
+    args
+}
+
+/// The version script of a `cdylib` (ADR-236): only the runtime's C API and
+/// the exported functions (`exports`, their C symbols, ADR-249) are
+/// dynamic. The runtime's other symbols and the module's are local, so
+/// two Cirka libraries in one process do not clash.
+pub fn version_script(exports: &[String]) -> String {
+    let mut s = String::from("{\n  global:\n");
+    for f in LIBRARY_API
+        .iter()
+        .copied()
+        .chain(exports.iter().map(String::as_str))
+    {
+        s.push_str(&format!("    {f};\n"));
+    }
+    s.push_str("  local:\n    *;\n};\n");
+    s
+}
+
+/// Runs a tool and reports its standard error when it fails.
+fn run_tool(mut cmd: Command, tool: &str) -> Result<(), String> {
+    let out = cmd
+        .output()
+        .map_err(|e| format!("cannot run {tool}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{tool} failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(())
+}
+
+/// Runs a tool and returns its standard output; reports its standard error
+/// when it fails.
+fn tool_stdout(mut cmd: Command, tool: &str) -> Result<String, String> {
+    let out = cmd
+        .output()
+        .map_err(|e| format!("cannot run {tool}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{tool} failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The names that stay global in a `staticlib` (ADR-289), one per line: the
+/// runtime's C API and the C symbols of the exported functions. It is the
+/// file of `llvm-objcopy --keep-global-symbols`: the same names as the
+/// global symbols of a `cdylib`'s version script ([`version_script`]).
+pub fn kept_global_symbols(exports: &[String]) -> String {
+    LIBRARY_API
+        .iter()
+        .copied()
+        .chain(exports.iter().map(String::as_str))
+        .map(|f| format!("{f}\n"))
+        .collect()
+}
+
+/// The C library's math functions (C11 §7.12, and the C23 functions that
+/// compiler-builtins defines and glibc has), without the `f`, `l` and
+/// `f128` suffixes: the names whose weak compiler-builtins definitions the
+/// C library must win (BUG-0154).
+const C_MATH_FUNCTIONS: &[&str] = &[
+    "acos",
+    "acosh",
+    "asin",
+    "asinh",
+    "atan",
+    "atan2",
+    "atanh",
+    "cbrt",
+    "ceil",
+    "copysign",
+    "cos",
+    "cosh",
+    "erf",
+    "erfc",
+    "exp",
+    "exp10",
+    "exp2",
+    "expm1",
+    "fabs",
+    "fdim",
+    "floor",
+    "fma",
+    "fmax",
+    "fmaximum",
+    "fmaximum_num",
+    "fmin",
+    "fminimum",
+    "fminimum_num",
+    "fmod",
+    "frexp",
+    "hypot",
+    "ilogb",
+    "ldexp",
+    "lgamma",
+    "llrint",
+    "llround",
+    "log",
+    "log10",
+    "log1p",
+    "log2",
+    "logb",
+    "lrint",
+    "lround",
+    "modf",
+    "nan",
+    "nearbyint",
+    "nextafter",
+    "nexttoward",
+    "pow",
+    "remainder",
+    "remquo",
+    "rint",
+    "round",
+    "roundeven",
+    "scalbln",
+    "scalbn",
+    "sin",
+    "sinh",
+    "sqrt",
+    "tan",
+    "tanh",
+    "tgamma",
+    "trunc",
+];
+
+/// Whether `name` is one of [`C_MATH_FUNCTIONS`], also with the `f`, `l` or
+/// `f128` suffix (`floorf`, `ceill`, `fmaf128`). Not with `f16`: glibc has
+/// no `_Float16` functions, so a reference to one must stay inside the
+/// archive.
+fn is_c_math_function(name: &str) -> bool {
+    C_MATH_FUNCTIONS.contains(&name)
+        || ["f128", "f", "l"].iter().any(|s| {
+            name.strip_suffix(s)
+                .is_some_and(|base| C_MATH_FUNCTIONS.contains(&base))
+        })
+}
+
+/// The weak global definitions of the runtime's archive that the C library
+/// must win (BUG-0154), from the output of `nm --defined-only
+/// --extern-only` on it: those of the C math functions
+/// ([`is_c_math_function`]: `floor`, `fma`, `fmodf` ...) that
+/// compiler-builtins defines as weak symbols, sorted, once each. libm
+/// defines every one of them, so a call that stays undefined in the
+/// object is always resolved by the host's `-lm`. Other weak names stay:
+/// compiler-builtins' `__udivti3` (libgcc may lack some), and its `f16`
+/// functions, which no C library has.
+pub fn weak_symbols_to_localize(nm_output: &str) -> Vec<String> {
+    let mut names: Vec<String> = nm_output
+        .lines()
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            // `<value> <type> <name>`; `W` and `V` are weak definitions.
+            (w.len() == 3 && matches!(w[1], "W" | "V") && is_c_math_function(w[2]))
+                .then(|| w[2].to_string())
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The arguments of `$CIRKA_OBJCOPY` that rewrite the archive `input` into
+/// `output` with the names in `list` local (`--localize-symbols`).
+fn localize_args(list: &Path, input: &Path, output: &Path) -> Vec<String> {
+    vec![
+        format!("--localize-symbols={}", list.display()),
+        input.display().to_string(),
+        output.display().to_string(),
+    ]
+}
+
+/// The arguments of `clang` that make one relocatable object of the
+/// module's object and the runtime's archive (`ld -r`, ADR-289):
+///
+/// - `-nostdlib`: neither start files nor libraries; the host's link
+///   brings libc, libm and pthread;
+/// - `--force-group-allocation`: no section groups (COMDAT) remain, so the
+///   host's linker cannot merge a group of ours with one of its own (the
+///   `DW.ref.rust_eh_personality` of a Rust host) and leave our references
+///   in a discarded section. GNU ld (2.31 and later) and lld take it;
+/// - `--undefined=<api>`: the C API is taken from the archive although the
+///   module does not call it. It comes before the inputs, where GNU ld
+///   needs it.
+///
+/// Only the archive members that the module and the API need are taken;
+/// references to the C library stay undefined.
+fn relocatable_link_args(cfg: &Config, module: &Path, runtime: &Path, out: &Path) -> Vec<String> {
+    let mut args = clang_target_args(&cfg.clang, &cfg.target);
+    args.extend(["-nostdlib", "-r", "-Wl,--force-group-allocation"].map(String::from));
+    args.extend(LIBRARY_API.iter().map(|f| format!("-Wl,--undefined={f}")));
+    args.push(module.display().to_string());
+    args.push(runtime.display().to_string());
+    args.push("-o".to_string());
+    args.push(out.display().to_string());
+    args
+}
+
+/// The arguments of `$CIRKA_OBJCOPY` that make every global definition of
+/// the object `input` local except the names in `keep`
+/// (`--keep-global-symbols`), into `output`. Undefined symbols stay global.
+/// The `.llvm_addrsig` section is removed: after `ld -r` its symbol indices
+/// are not the object's, and a stale one would let the host's linker fold
+/// functions whose address is taken.
+fn keep_global_args(keep: &Path, input: &Path, output: &Path) -> Vec<String> {
+    vec![
+        format!("--keep-global-symbols={}", keep.display()),
+        "--remove-section=.llvm_addrsig".to_string(),
+        input.display().to_string(),
+        output.display().to_string(),
+    ]
+}
+
+/// Makes the archive `out` of a `staticlib` (ADR-289): one object whose
+/// only global definitions are the C API and the exports. Every step names
+/// itself in its error.
+///
+/// 1. The weak definitions of the runtime's archive whose names the C
+///    library must win (`floor`, `fma`, ...: BUG-0154) become local in a
+///    copy of it, so that the module's and the runtime's calls stay
+///    undefined, and the host's `-lm` resolves them.
+/// 2. `clang -r` links the module's object and the copy into one object.
+/// 3. `llvm-objcopy --keep-global-symbols` makes everything else local: the
+///    runtime's `rust_begin_unwind` and `rust_eh_personality` no longer
+///    clash with the ones of a Rust host (BUG-0195).
+/// 4. The object, named `<stem>.o`, is the only member of a new archive.
+fn link_staticlib(
+    cfg: &Config,
+    module: &Path,
+    runtime: &Path,
+    work: &Path,
+    out: &Path,
+    stem: &str,
+    exports: &[String],
+) -> Result<(), String> {
+    fn step<T>(n: u8, what: &str, r: Result<T, String>) -> Result<T, String> {
+        r.map_err(|e| format!("staticlib, step {n} ({what}): {e}"))
+    }
+    let write = |p: &Path, text: &str| {
+        std::fs::write(p, text).map_err(|e| format!("cannot write {}: {e}", p.display()))
+    };
+    // 1. The C library's weak math functions, local in a copy.
+    let mut nm = Command::new(&cfg.nm);
+    nm.args(["--defined-only", "--extern-only"]).arg(runtime);
+    let listing = step(1, "listing the weak symbols", tool_stdout(nm, &cfg.nm))?;
+    let weak = weak_symbols_to_localize(&listing);
+    let runtime_copy = if weak.is_empty() {
+        runtime.to_path_buf()
+    } else {
+        let list = work.join(format!("{stem}.weak.txt"));
+        step(
+            1,
+            "writing the list of weak symbols",
+            write(&list, &weak.join("\n")),
+        )?;
+        let copy = work.join(format!("{stem}.runtime-local.a"));
+        let mut cmd = Command::new(&cfg.objcopy);
+        cmd.args(localize_args(&list, runtime, &copy));
+        step(
+            1,
+            "localizing the weak symbols",
+            run_tool(cmd, &cfg.objcopy),
+        )?;
+        copy
+    };
+    // 2. One relocatable object.
+    let combined = work.join(format!("{stem}.combined.o"));
+    let mut cmd = Command::new(&cfg.clang);
+    cmd.args(relocatable_link_args(cfg, module, &runtime_copy, &combined));
+    step(2, "clang -r", run_tool(cmd, &cfg.clang))?;
+    // 3. Only the C API and the exports stay global.
+    let keep = work.join(format!("{stem}.keep.txt"));
+    step(
+        3,
+        "writing the kept symbols",
+        write(&keep, &kept_global_symbols(exports)),
+    )?;
+    // Its own directory: the member is named `<stem>.o`, and the files
+    // of two outputs in one build directory do not meet.
+    let final_dir = work.join(format!("{stem}.final"));
+    std::fs::create_dir_all(&final_dir)
+        .map_err(|e| format!("cannot create {}: {e}", final_dir.display()))?;
+    // The member's name: that of the archive.
+    let member = final_dir.join(format!("{stem}.o"));
+    let mut cmd = Command::new(&cfg.objcopy);
+    cmd.args(keep_global_args(&keep, &combined, &member));
+    step(
+        3,
+        "llvm-objcopy --keep-global-symbols",
+        run_tool(cmd, &cfg.objcopy),
+    )?;
+    // 4. A new archive with the one object.
+    let _ = std::fs::remove_file(out);
+    let mut cmd = Command::new(&cfg.ar);
+    cmd.arg("qs").arg(out).arg(&member);
+    step(4, "writing the archive", run_tool(cmd, &cfg.ar))
+}
+
+/// Compiles the LLVM IR text of a module made in library mode (ADR-236)
+/// into `out`:
+///
+/// - `obj`: the module's object (`clang -c -fPIC`), which the user links
+///   with the library flavour of the runtime (and, as for `staticlib`, the
+///   program's C libraries: `pipeline::host_link_note`);
+/// - `staticlib`: one archive with one object, made of the module and the
+///   runtime (`ld -r`), whose only global definitions are [`LIBRARY_API`]
+///   and the C symbols of the exported functions, `exports` (ADR-289), so
+///   that `cc main.c lib<stem>.a -lm -lpthread` links, and so does a Rust
+///   program (the runtime's own symbols are local: BUG-0195, BUG-0154);
+/// - `cdylib`: a shared object with the runtime, whose only dynamic
+///   symbols are [`LIBRARY_API`] and the C symbols of the exported
+///   functions, `exports` (a version script), named by its file name
+///   (`-soname`).
+pub fn link_library(
+    cfg: &Config,
+    ir: &str,
+    work: &Path,
+    out: &Path,
+    emit: Emit,
+    opts: &NativeOptions,
+    exports: &[String],
+) -> Result<(), String> {
+    std::fs::create_dir_all(work).map_err(|e| format!("cannot create {}: {e}", work.display()))?;
+    let ll = work.join("out.ll");
+    std::fs::write(&ll, ir).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
+    let compile = |obj: &Path| {
+        let mut cmd = Command::new(&cfg.clang);
+        cmd.args(library_clang_args(cfg, opts))
+            .arg("-c")
+            .arg(&ll)
+            .arg("-o")
+            .arg(obj);
+        run_tool(cmd, &cfg.clang)
+    };
+    match emit {
+        Emit::Obj => compile(out),
+        Emit::Staticlib => {
+            let rt = find_pic_runtime(cfg, opts.runtime)?;
+            let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("out");
+            let module = work.join(format!("{stem}.module.o"));
+            compile(&module)?;
+            link_staticlib(cfg, &module, &rt, work, out, stem, exports)
+        }
+        Emit::Cdylib => {
+            let rt = find_pic_runtime(cfg, opts.runtime)?;
+            let map = work.join("exports.map");
+            std::fs::write(&map, version_script(exports))
+                .map_err(|e| format!("cannot write {}: {e}", map.display()))?;
+            let soname = out
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let mut cmd = Command::new(&cfg.clang);
+            // libm before the runtime, as for an executable (BUG-0028). The
+            // API is kept although the module does not call it.
+            cmd.args(library_clang_args(cfg, opts))
+                .arg("-shared")
+                .arg(&ll)
+                .arg("-lm")
+                .arg(&rt)
+                .args(&opts.link_args)
+                .args(["-lm", "-lpthread", "-Wl,--gc-sections"])
+                .arg(format!("-Wl,--version-script={}", map.display()))
+                .args(LIBRARY_API.iter().map(|f| format!("-Wl,--undefined={f}")))
+                .args(exports.iter().map(|f| format!("-Wl,--undefined={f}")))
+                .arg(format!("-Wl,-soname,{soname}"))
+                .arg("-o")
+                .arg(out);
+            run_tool(cmd, &cfg.clang)
+        }
+        Emit::Exe | Emit::Llvm => Err(format!(
+            "internal compiler error: `--emit={}` is not a library",
+            emit.name()
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{RUNTIME_RUSTFLAGS, TSAN_RUSTFLAGS, llvm_opt_args, llvm_opt_level, workspace_root};
+    use super::{
+        Emit, HOST_RUSTFLAGS, NativeOptions, PIC_RUSTFLAGS, PLAIN_RUSTFLAGS, RUNTIME_RUSTFLAGS,
+        RuntimeKind, TSAN_RUSTFLAGS, apple_clang_args, clang_target_args, find_runtime,
+        is_apple_clang_version, is_c_math_function, is_windows, keep_global_args,
+        kept_global_symbols, llvm_opt_args, llvm_opt_level, localize_args, relocatable_link_args,
+        version_script, weak_symbols_to_localize, windows_ffi_args, windows_lib_dirs,
+        windows_link_args, windows_runtime_path, workspace_root,
+    };
+    use std::path::{Path, PathBuf};
+
+    /// The Windows link (ADR-283): clang with lld-link, the static CRT
+    /// before the runtime, the system libraries of sys/windows.rs, the
+    /// SDK's directories, a console program, `/opt:ref`, no other CRT.
+    /// The paths are Unix paths: the link is made on Linux.
+    #[cfg(unix)]
+    #[test]
+    fn windows_link_command_line() {
+        let opts = NativeOptions {
+            link_args: vec![
+                "-lm".to_string(),
+                "-lz".to_string(),
+                "-L/opt/z/lib".to_string(),
+                "-lpthread".to_string(),
+            ],
+            ..NativeOptions::default()
+        };
+        let none = "/nonexistent/cirka-test-clang";
+        let args = windows_link_args(
+            none,
+            Path::new("/b/out.ll"),
+            Path::new("/rt/x86_64-pc-windows-msvc/cirka_rt.lib"),
+            Some(Path::new("/xwin")),
+            &opts,
+            Path::new("/o/fib.exe"),
+        );
+        let want: Vec<String> = [
+            "-O3",
+            "-mllvm",
+            "-force-ordered-reductions",
+            "--target=x86_64-pc-windows-msvc",
+            "-Wno-override-module",
+            "-fuse-ld=lld",
+            "/b/out.ll",
+            "-llibucrt",
+            "-llibvcruntime",
+            "-llibcmt",
+            "/rt/x86_64-pc-windows-msvc/cirka_rt.lib",
+            "-lkernel32",
+            "-lbcrypt",
+            "-lz",
+            "-L/opt/z/lib",
+            "-Xlinker",
+            "/libpath:/xwin/crt/lib/x86_64",
+            "-Xlinker",
+            "/libpath:/xwin/sdk/lib/um/x86_64",
+            "-Xlinker",
+            "/libpath:/xwin/sdk/lib/ucrt/x86_64",
+            "-Xlinker",
+            "/subsystem:console",
+            "-Xlinker",
+            "/opt:ref",
+            "-Xlinker",
+            "/nodefaultlib:msvcrt.lib",
+            "-Xlinker",
+            "/nodefaultlib:msvcrtd.lib",
+            "-Xlinker",
+            "/nodefaultlib:vcruntime.lib",
+            "-Xlinker",
+            "/nodefaultlib:vcruntimed.lib",
+            "-Xlinker",
+            "/nodefaultlib:ucrt.lib",
+            "-Xlinker",
+            "/nodefaultlib:ucrtd.lib",
+            "-Xlinker",
+            "/nodefaultlib:libcmtd.lib",
+            "-Xlinker",
+            "/nodefaultlib:libvcruntimed.lib",
+            "-Xlinker",
+            "/nodefaultlib:libucrtd.lib",
+            "-o",
+            "/o/fib.exe",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(args, want);
+        // No Linux flag reaches lld-link.
+        for linux in ["-lm", "-lpthread", "-Wl,--gc-sections", "-Wl,-dead_strip"] {
+            assert!(!args.iter().any(|a| a == linux), "{linux}");
+        }
+        // Without the SDK, clang's own search (a Windows machine with
+        // Visual Studio): no `/libpath:`.
+        let opts = NativeOptions {
+            opt_level: 0,
+            ..NativeOptions::default()
+        };
+        let args = windows_link_args(
+            none,
+            Path::new("out.ll"),
+            Path::new("cirka_rt.lib"),
+            None,
+            &opts,
+            Path::new("a.exe"),
+        );
+        assert_eq!(args[0], "-O0");
+        assert!(!args.iter().any(|a| a.starts_with("/libpath:")), "{args:?}");
+        assert_eq!(args[args.len() - 2..], ["-o", "a.exe"]);
+    }
+
+    /// The FFI arguments for Windows: as given, less Linux's C library.
+    #[test]
+    fn windows_ffi_arguments() {
+        let given: Vec<String> = [
+            "-lm",
+            "-lc",
+            "-ldl",
+            "-lpthread",
+            "-lfoo",
+            "-L/x",
+            "-Wl,/stack:4194304",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            windows_ffi_args(&given),
+            ["-lfoo", "-L/x", "-Wl,/stack:4194304"]
+        );
+    }
+
+    /// xwin's directories: `x86_64`, or `x64` when only that exists.
+    #[test]
+    fn windows_sdk_directories() {
+        let dirs = windows_lib_dirs(Path::new("/nonexistent/xwin"));
+        assert_eq!(
+            dirs,
+            [
+                PathBuf::from("/nonexistent/xwin/crt/lib/x86_64"),
+                PathBuf::from("/nonexistent/xwin/sdk/lib/um/x86_64"),
+                PathBuf::from("/nonexistent/xwin/sdk/lib/ucrt/x86_64"),
+            ]
+        );
+        let root = std::env::temp_dir().join(format!("cirka-xwin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("crt/lib/x64")).unwrap();
+        let dirs = windows_lib_dirs(&root);
+        assert_eq!(dirs[0], root.join("crt/lib/x64"));
+        assert_eq!(dirs[2], root.join("sdk/lib/ucrt/x64"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The runtime of Windows is in `CIRKA_RUNTIME_DIR/<triple>/` (the
+    /// layout of `build-cross.sh --runtime`); TSan is a diagnostic, and
+    /// without the directory the error says what to set. The host's
+    /// lookup does not change.
+    #[test]
+    fn windows_runtime_paths() {
+        let dir = Path::new("/rt");
+        assert_eq!(
+            windows_runtime_path(Some(dir), RuntimeKind::Release),
+            Ok(PathBuf::from("/rt/x86_64-pc-windows-msvc/cirka_rt.lib"))
+        );
+        assert_eq!(
+            windows_runtime_path(Some(dir), RuntimeKind::Debug),
+            Ok(PathBuf::from(
+                "/rt/x86_64-pc-windows-msvc/debug/cirka_rt.lib"
+            ))
+        );
+        let e = windows_runtime_path(Some(dir), RuntimeKind::Tsan).unwrap_err();
+        assert!(e.contains("`--runtime=tsan` is not available"), "{e}");
+        let e = windows_runtime_path(None, RuntimeKind::Release).unwrap_err();
+        assert!(e.contains("CIRKA_RUNTIME_DIR"), "{e}");
+        assert!(e.contains("build-cross.sh windows --runtime"), "{e}");
+        assert!(is_windows("x86_64-pc-windows-msvc"));
+        for t in [
+            "x86_64-unknown-linux-gnu",
+            "x86_64-linux-gnu",
+            "aarch64-apple-darwin",
+            "bogus",
+        ] {
+            assert!(!is_windows(t), "{t}");
+        }
+        let cfg = |target: &str| crate::Config {
+            target: target.to_string(),
+            runtime_dir: Some(PathBuf::from("/nonexistent/cirka-rt")),
+            ..crate::Config::default()
+        };
+        let rt = PathBuf::from("/nonexistent/cirka-rt");
+        let e = find_runtime(&cfg("x86_64-pc-windows-msvc"), RuntimeKind::Debug).unwrap_err();
+        let want = rt
+            .join("x86_64-pc-windows-msvc")
+            .join("debug")
+            .join("cirka_rt.lib");
+        assert_eq!(e, format!("runtime library not found: {}", want.display()));
+        let e = find_runtime(&cfg("x86_64-unknown-linux-gnu"), RuntimeKind::Debug).unwrap_err();
+        let want = rt.join("debug").join("libcirka_rt.a");
+        assert_eq!(e, format!("runtime library not found: {}", want.display()));
+    }
 
     /// The driver builds the runtime with the flags of
     /// scripts/build-runtime.sh: otherwise each would rebuild the runtime
@@ -347,6 +1342,166 @@ mod tests {
             "{script}"
         );
         assert_eq!(script.matches("RUSTFLAGS=\"$pie").count(), 3, "{script}");
+        // The library flavours, release and debug (ADR-236).
+        assert!(
+            script.contains(&format!("pic=\"{PIC_RUSTFLAGS}\"")),
+            "{script}"
+        );
+        assert_eq!(script.matches("RUSTFLAGS=\"$pic\"").count(), 2, "{script}");
+        assert!(script.contains("--target-dir target/rt-pic\n"), "{script}");
+        assert!(
+            script.contains("--features debug-rt --target-dir target/rt-pic-debug\n"),
+            "{script}"
+        );
+        // Off Linux, natively and with `--target` (ADR-262, ADR-268).
+        assert!(
+            script.contains(&format!("plain=\"{PLAIN_RUSTFLAGS}\"")),
+            "{script}"
+        );
+        assert_eq!(
+            script.matches("RUSTFLAGS=\"$plain\"").count(),
+            4,
+            "{script}"
+        );
+        let host = if cfg!(target_os = "linux") {
+            RUNTIME_RUSTFLAGS
+        } else {
+            PLAIN_RUSTFLAGS
+        };
+        assert_eq!(HOST_RUSTFLAGS, host);
+    }
+
+    /// The outputs of `--emit=` and their names without `-o` (ADR-236).
+    #[test]
+    fn emit_kinds_and_default_outputs() {
+        for e in Emit::ALL {
+            assert_eq!(Emit::from_name(e.name()), Some(e));
+        }
+        assert_eq!(Emit::from_name("dylib"), None);
+        let names: Vec<String> = Emit::ALL
+            .iter()
+            .map(|e| e.default_output("foo").display().to_string())
+            .collect();
+        assert_eq!(names, ["foo", "foo.ll", "foo.o", "libfoo.a", "libfoo.so"]);
+        let libs: Vec<bool> = Emit::ALL.iter().map(|e| e.is_library()).collect();
+        assert_eq!(libs, [false, false, true, true, true]);
+    }
+
+    /// A `cdylib` exports the runtime's C API only (ADR-236), and the
+    /// exported functions (ADR-249).
+    #[test]
+    fn cdylib_exports_only_the_runtime_api() {
+        assert_eq!(
+            version_script(&[]),
+            "{\n  global:\n    cirka_rt_init;\n    cirka_rt_shutdown;\n  local:\n    *;\n};\n"
+        );
+        assert_eq!(
+            version_script(&["add".to_string(), "demo_scale".to_string()]),
+            "{\n  global:\n    cirka_rt_init;\n    cirka_rt_shutdown;\n    add;\n    demo_scale;\n  local:\n    *;\n};\n"
+        );
+    }
+
+    /// A `staticlib` is one object made with `ld -r` and `llvm-objcopy`
+    /// (ADR-289): the arguments of the three tools, and what stays global.
+    #[test]
+    fn staticlib_is_one_object_with_the_api_global() {
+        let cfg = crate::Config {
+            clang: "clang".into(),
+            target: "x86_64-unknown-linux-gnu".into(),
+            ..crate::Config::default()
+        };
+        // The weak C math functions are local in a copy of the archive;
+        // other weak names (compiler-builtins' `__udivti3`, its `f16`
+        // functions, which no C library has, a weak name of the runtime)
+        // stay, and so do strong definitions.
+        let nm = "libcirka_rt.a:\nfloor.o:\n0000000000000000 W floor\n\
+                  0000000000000010 W fma\n0000000000000020 V cbrt\n\
+                  0000000000000030 W __udivti3\n0000000000000040 T cirka_rt_init\n\
+                  0000000000000050 W fma\n                 U sqrt\n\
+                  0000000000000060 w weakundef\n0000000000000070 D data\n\
+                  0000000000000080 W floorf\n0000000000000090 W fmaf128\n\
+                  00000000000000a0 W fmaf16\n00000000000000b0 W cirka_hook\n\
+                  00000000000000c0 T ceil\n";
+        assert_eq!(
+            weak_symbols_to_localize(nm),
+            ["cbrt", "floor", "floorf", "fma", "fmaf128"]
+        );
+        for name in [
+            "ceil",
+            "ceill",
+            "modf",
+            "modff",
+            "erfl",
+            "logl",
+            "roundevenf128",
+        ] {
+            assert!(is_c_math_function(name), "{name}");
+        }
+        for name in [
+            "fmaf16",
+            "cirka_hook",
+            "__udivti3",
+            "f",
+            "l",
+            "flo",
+            "floorx",
+        ] {
+            assert!(!is_c_math_function(name), "{name}");
+        }
+        assert_eq!(weak_symbols_to_localize("floor.o:\n"), Vec::<String>::new());
+        assert_eq!(
+            localize_args(
+                Path::new("w/weak.txt"),
+                Path::new("rt.a"),
+                Path::new("w/rt-local.a")
+            ),
+            ["--localize-symbols=w/weak.txt", "rt.a", "w/rt-local.a"]
+        );
+        // One relocatable link: no start files or libraries, no section
+        // groups, the API pulled from the archive (before the inputs).
+        assert_eq!(
+            relocatable_link_args(
+                &cfg,
+                Path::new("w/demo.module.o"),
+                Path::new("w/rt-local.a"),
+                Path::new("w/demo.combined.o")
+            ),
+            [
+                "--target=x86_64-unknown-linux-gnu",
+                "-Wno-override-module",
+                "-nostdlib",
+                "-r",
+                "-Wl,--force-group-allocation",
+                "-Wl,--undefined=cirka_rt_init",
+                "-Wl,--undefined=cirka_rt_shutdown",
+                "w/demo.module.o",
+                "w/rt-local.a",
+                "-o",
+                "w/demo.combined.o"
+            ]
+        );
+        // Everything but the API and the exports becomes local.
+        assert_eq!(
+            kept_global_symbols(&[]),
+            "cirka_rt_init\ncirka_rt_shutdown\n"
+        );
+        assert_eq!(
+            kept_global_symbols(&["add".to_string(), "demo_scale".to_string()]),
+            "cirka_rt_init\ncirka_rt_shutdown\nadd\ndemo_scale\n"
+        );
+        assert_eq!(
+            keep_global_args(
+                Path::new("w/keep.txt"),
+                Path::new("w/demo.combined.o"),
+                Path::new("w/final/demo.o")
+            ),
+            [
+                "--keep-global-symbols=w/keep.txt",
+                "--remove-section=.llvm_addrsig",
+                "w/demo.combined.o",
+                "w/final/demo.o"
+            ]
+        );
     }
 
     #[test]
@@ -367,5 +1522,93 @@ mod tests {
                 ["-O3", "-mllvm", "-force-ordered-reductions"]
             );
         }
+    }
+
+    /// Apple's clang is told apart from upstream's by its version line
+    /// (BUG-0172).
+    #[test]
+    fn apple_clang_is_known_by_its_version() {
+        assert!(is_apple_clang_version(
+            "Apple clang version 17.0.0 (clang-1700.0.13.3)\nTarget: arm64-apple-darwin24.6.0\n"
+        ));
+        for other in [
+            "clang version 23.0.0 (https://github.com/llvm/llvm-project)",
+            "Ubuntu clang version 18.1.3 (1ubuntu1)",
+            "Homebrew clang version 19.1.7",
+            "",
+        ] {
+            assert!(!is_apple_clang_version(other), "{other}");
+        }
+        assert_eq!(apple_clang_args(true), ["-Xclang", "-fno-split-cold-code"]);
+        assert!(apple_clang_args(false).is_empty());
+    }
+
+    /// The target arguments of clang: Linux's as before (the name given,
+    /// also an alias, and no question to clang); macOS's with the module's
+    /// triple and deployment target (ADR-274), and Apple's options only for
+    /// Apple's clang, asked once.
+    #[test]
+    fn clang_target_arguments() {
+        let none = "/nonexistent/cirka-test-clang";
+        for t in ["x86_64-unknown-linux-gnu", "x86_64-linux-gnu"] {
+            assert_eq!(
+                clang_target_args(none, t),
+                [format!("--target={t}"), "-Wno-override-module".to_string()]
+            );
+        }
+        assert_eq!(
+            clang_target_args(none, "aarch64-apple-darwin"),
+            ["--target=arm64-apple-macosx11.0.0", "-Wno-override-module"]
+        );
+        assert_eq!(
+            clang_target_args(none, "x86_64-apple-darwin"),
+            ["--target=x86_64-apple-macosx11.0.0", "-Wno-override-module"]
+        );
+        assert_eq!(
+            clang_target_args(none, "x86_64-pc-windows-msvc"),
+            ["--target=x86_64-pc-windows-msvc", "-Wno-override-module"]
+        );
+    }
+
+    /// A fake Apple clang (a script that prints Apple's version line and
+    /// counts its runs): macOS targets get `-fno-split-cold-code`, and the
+    /// compiler is asked once in the process; Linux's never asks it.
+    #[cfg(unix)]
+    #[test]
+    fn apple_clang_is_asked_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("cirka-apple-clang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let count = dir.join("count");
+        let _ = std::fs::remove_file(&count);
+        let clang = dir.join("clang");
+        std::fs::write(
+            &clang,
+            format!(
+                "#!/bin/sh\necho run >> '{}'\necho 'Apple clang version 17.0.0 (clang-1700.0.13.3)'\n",
+                count.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&clang, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let clang = clang.to_str().unwrap();
+        assert_eq!(
+            clang_target_args(clang, "x86_64-unknown-linux-gnu"),
+            ["--target=x86_64-unknown-linux-gnu", "-Wno-override-module"]
+        );
+        assert!(!count.exists(), "Linux does not ask the compiler");
+        for _ in 0..2 {
+            assert_eq!(
+                clang_target_args(clang, "aarch64-apple-darwin"),
+                [
+                    "--target=arm64-apple-macosx11.0.0",
+                    "-Wno-override-module",
+                    "-Xclang",
+                    "-fno-split-cold-code"
+                ]
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&count).unwrap(), "run\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

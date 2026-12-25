@@ -201,3 +201,164 @@ f = (IntE 1, Neg 2, litVal (Lit 3), MkShowable Nothing)
     let e = rn("data T a where\n  C :: a -> Nope a\n", &[]).unwrap_err();
     assert!(e[0].starts_with("E0201"), "{e:?}");
 }
+
+/// A fresh directory with the files `files` (relative path, text).
+fn tree(files: &[(&str, &str)]) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "achc-rename-fs-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (f, text) in files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, text).unwrap();
+    }
+    dir
+}
+
+/// The file that `l` loads for module `name`.
+fn found<F: cirka_diagnostics::exact_case::FileSystem>(
+    l: &mut FsLoader<F>,
+    name: &str,
+) -> Option<std::path::PathBuf> {
+    let mut sm = SourceMap::new();
+    let (id, _, _) = l.load(&mut sm, name)?;
+    Some(std::path::PathBuf::from(&sm.file(id).name))
+}
+
+#[test]
+fn module_files_match_in_exact_case() {
+    // BUG-0179: on a case-insensitive file system (simulated), the
+    // program's `prelude.hs` and `data/list.hs` would be found for
+    // `Prelude` and `Data.List`; they are not those modules.
+    use cirka_diagnostics::exact_case::{FileSystem, FoldCaseFs};
+    let own = tree(&[
+        ("prelude.hs", "module Main where\nmain = main\n"),
+        ("data/list.hs", "module Main where\n"),
+    ]);
+    let lib = tree(&[
+        ("Prelude.hs", "module Prelude where\n"),
+        ("Data/List.hs", "module Data.List where\n"),
+    ]);
+    assert!(FoldCaseFs.is_file(&own.join("Prelude.hs")));
+    assert!(FoldCaseFs.is_file(&own.join("Data/List.hs")));
+    let mut l = FsLoader::with_fs(vec![own.clone(), lib.clone()], FoldCaseFs);
+    assert_eq!(found(&mut l, "Prelude"), Some(lib.join("Prelude.hs")));
+    assert_eq!(found(&mut l, "Data.List"), Some(lib.join("Data/List.hs")));
+    assert_eq!(found(&mut l, "Missing"), None);
+    // A local module in exact case still comes before the library.
+    let local = tree(&[("Prelude.hs", "module Prelude where\n")]);
+    let mut l = FsLoader::with_fs(vec![local.clone(), lib.clone()], FoldCaseFs);
+    assert_eq!(found(&mut l, "Prelude"), Some(local.join("Prelude.hs")));
+    let mut l = FsLoader::new(vec![own.clone(), lib.clone()]);
+    assert_eq!(found(&mut l, "Prelude"), Some(lib.join("Prelude.hs")));
+    for d in [own, lib, local] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+#[test]
+fn a_file_of_another_module_is_not_loaded_again() {
+    // BUG-0179: the file found for `X` declares `Main` and imports `X`;
+    // the renamer used to load it again and again.
+    let x = "module Main where\nimport X\ng = 2\n";
+    let e = rn("import X\nf = 1\n", &[("X", x)]).unwrap_err();
+    assert!(
+        e.iter()
+            .any(|m| m.contains("file `X.hs` for module `X` declares module `Main`")),
+        "{e:?}"
+    );
+}
+
+/// The diagnostics (code and message) of the program whose main file is
+/// `main`, with the search roots `roots`.
+fn rename_files(
+    main: &std::path::Path,
+    roots: Vec<std::path::PathBuf>,
+) -> Vec<(String, String, Option<String>)> {
+    let src = std::fs::read_to_string(main).unwrap();
+    let mut sm = SourceMap::new();
+    let id = sm.add(main.display().to_string(), src.clone());
+    let mut l = FsLoader::new(roots);
+    let opts = Options {
+        implicit_prelude: false,
+    };
+    let e = rename_program(&mut sm, id, &src, false, &mut l, &opts).unwrap_err();
+    e.iter()
+        .map(|d| {
+            (
+                d.code.clone().unwrap_or_default(),
+                d.message.clone(),
+                d.notes.first().cloned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_file_that_imports_itself_is_an_import_cycle() {
+    // BUG-0179: `App.hs` is the main module (`module Main`) and imports
+    // `App`, its own file: the chain returns to a module still loading.
+    let dir = tree(&[("App.hs", "module Main where\nimport App\nf = 1\n")]);
+    let main = dir.join("App.hs");
+    let found = rename_files(&main, vec![dir.clone()]);
+    let note = format!(
+        "module `App` is the file `{}` of module `Main`, which is still being loaded",
+        main.display()
+    );
+    assert_eq!(
+        found,
+        [(
+            "E0201".to_string(),
+            "import cycle: Main -> App".to_string(),
+            Some(note)
+        )]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_reached_again_through_another_file_is_an_import_cycle() {
+    // BUG-0179: `Start.hs` (`module Main`) imports `Helper`, which imports
+    // `Start`: the file of the main module under another name.
+    let dir = tree(&[
+        ("Start.hs", "module Main where\nimport Helper\nf = 1\n"),
+        ("Helper.hs", "module Helper where\nimport Start\ng = 2\n"),
+    ]);
+    let found = rename_files(&dir.join("Start.hs"), vec![dir.clone()]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "E0201");
+    assert_eq!(found[0].1, "import cycle: Main -> Helper -> Start");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_file_reached_under_two_names_is_not_a_cycle() {
+    // BUG-0179: with the search roots `Sub` and its parent, `Util.hs` is
+    // both module `Util` and module `Sub.Util`: one file is one module,
+    // and nothing imports itself.
+    let dir = tree(&[
+        (
+            "Sub/Main.hs",
+            "module Main where\nimport Util\nimport Sub.Util\nf = 1\n",
+        ),
+        ("Sub/Util.hs", "module Util where\nu = 1\n"),
+    ]);
+    let found = rename_files(&dir.join("Sub/Main.hs"), vec![dir.join("Sub"), dir.clone()]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "E0201");
+    let want = format!(
+        "file `{}` is already loaded as module `Util` and cannot also be module `Sub.Util`",
+        dir.join("Sub/Util.hs").display()
+    );
+    assert_eq!(found[0].1, want);
+    assert_eq!(
+        found[0].2.as_deref(),
+        Some("the file was first loaded as module `Util`, imported by `Main`")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
