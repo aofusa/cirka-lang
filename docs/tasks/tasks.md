@@ -92,7 +92,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [FEAT-0050](features/FEAT-0050-smt-infra.md) | SMT 連携基盤 (cirka-smt) | done | P1 | 0005 |
 | [FEAT-0051](features/FEAT-0051-allocator-tuning.md) | アロケータの改善 | todo | P2 | 0043 |
 | [FEAT-0052](features/FEAT-0052-remote-scripts.md) | 遠隔検証スクリプト (scripts/remote.sh) | done | P2 | 0002 |
-| [FEAT-0053](features/FEAT-0053-target-macos.md) | macOS ターゲットへの移植 | in-progress | P2 | 0052, 0045 |
+| [FEAT-0053](features/FEAT-0053-target-macos.md) | macOS ターゲットへの移植 | done | P2 | 0052, 0045 |
 | [FEAT-0054](features/FEAT-0054-target-windows.md) | Windows ターゲットへの移植 | done | P2 | 0052, 0045 |
 | [FEAT-0055](features/FEAT-0055-list-fusion.md) | リスト融合 (foldr/build) | todo | P2 | 0112 |
 | [FEAT-0056](features/FEAT-0056-ww-call-by-value-local.md) | worker/wrapper の拡張 (値渡しの引数・局所関数) | done | P1 | 0041 |
@@ -518,6 +518,7 @@ aCHC / CirkaLang のチケット一覧。運用ルールは [AGENTS.md](../../AG
 | [BUG-0195](bugs/BUG-0195-staticlib-into-rust-host-duplicate-lang-items.md) | Cirka の静的なライブラリを Rust のプログラムにリンクすると、ランタイムの `rust_begin_unwind`・`rust_eh_personality` が std とぶつかる | done | minor | FEAT-1040, FEAT-1041, BUG-0154 |
 | [BUG-0199](bugs/BUG-0199-export-type-walk-exponential.md) | 書き出す関数の型の検査とヘッダの綴りが、入れ子の関数ポインタの幅に対して指数時間になる | todo | minor | FEAT-0313, BUG-0194 |
 | [BUG-0200](bugs/BUG-0200-c-long-on-llp64-windows.md) | Windows (LLP64) で C の `long` を 64 ビットで渡す (対応するまで拒む) | done | major | FEAT-0054, FEAT-0313 |
-| [BUG-0203](bugs/BUG-0203-macos-universal2-slices-swapped.md) | macOS の universal2 の `cirka` と `achc` で、arm64 のスライスが入れ替わっている | in-progress | major | FEAT-0053 |
+| [BUG-0203](bugs/BUG-0203-macos-universal2-slices-swapped.md) | macOS の universal2 の `cirka` と `achc` で、arm64 のスライスが入れ替わっている | done | major | FEAT-0053 |
+| [BUG-0204](bugs/BUG-0204-cross-check-own-usage-mark.md) | クロスビルドの検査が、スライスが自分のプログラムであることまでは確かめない | todo | minor | FEAT-0053, BUG-0203 |
 
 新しいチケットは `features/_TEMPLATE.md` / `bugs/_TEMPLATE.md` をコピーして作成する。

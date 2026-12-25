@@ -1,6 +1,6 @@
 # FEAT-0053: macOS ターゲットへの移植
 
-- 状態: in-progress
+- 状態: done
 - トラック: 共通基盤
 - マイルストーン: SX 共通基盤の拡張 (各トラックの必要に応じて)
 - 優先度: P2
@@ -31,13 +31,13 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
 - [x] コンパイラ (`cirka`・`achc`) が macOS (x86_64・arm64) でビルドでき、`--version`・`check`・`run --interp` が動くように、Unix 専用のコードを整理する (ADR-253、P2C-3)
 - [x] `docker/Dockerfile.macos` (cargo-zigbuild、universal2)・`scripts/build-cross.sh`・`scripts/check-cross-artifacts.py` (P2C-3)
 - [x] CI のクロスビルドのジョブ (制御行 `ci-cross`、ADR-254、P2C-3)
-- [ ] Docker でのランタイム (`libcirka_rt.a`) のビルド (`docker/Dockerfile.macos` の `BUILD_RUNTIME`、`scripts/build-cross.sh macos --runtime`)
-- [ ] 遠隔でのテスト実行 (P2C-4)
+- [x] Docker でのランタイム (`libcirka_rt.a`) のビルド (`docker/Dockerfile.macos` の `BUILD_RUNTIME`、`scripts/build-cross.sh macos --runtime`)
+- [x] 遠隔でのテスト実行 (P2C-4)
 
 ## 受け入れ条件
 
-- [ ] 遠隔の macOS で run テストの主要部が通る
-- [ ] テストを追加し `scripts/ci.sh` が通る
+- [x] 遠隔の macOS で run テストの主要部が通る
+- [x] テストを追加し `scripts/ci.sh` が通る
 
 ## メモ
 
@@ -245,3 +245,9 @@ Mach-O 出力 (x86_64-apple-darwin・aarch64-apple-darwin) とランタイムの
   すべて `achc: unsupported input file` で失敗した (0 通過)。universal2 の `cirka` と `achc` の arm64 のスライスが入れ替わっていた (BUG-0203)。
   `Dockerfile.macos` を 1 回 1 パッケージにし、検査にスライスのプログラムの確認を足した。CI で作り直した成果物で Mac の実行をやり直す。
   - 同じ成果物で、新しい目次の検査は 4 つのアーカイブを通した (rustc は `__.SYMDEF` を書き、1388 の名前に `_main`・`_cirka_panic` がある)。
+- 2026-12-25 Mac での 2 回目の実行 (第 2b ラウンド、BUG-0203 の修正後): CI の実行 51776554897 (a9051907、`ci-cross: macos-runtime`) の
+  成果物 (universal2 の `cirka`・`achc`、両ターゲットの release・debug のランタイム。`check-cross-artifacts.py` を通る) と、ランナー・一覧
+  (8d9a8366) で、arm64 の Mac で `tests/cirkalang/macos-smoke.txt` の 59 のプログラムを release と debug (リークの検査あり) のランタイムで
+  ビルドして動かし、118 実行・118 通過・0 失敗・0 飛ばし (79 秒)。x86_64 のスライスは検査 (CPU・ファイルの種類・使い方の文) だけで、
+  Mac では動かしていない。CI: 実行 51782370151 (8d9a8366、lint・misc) 成功。ランナーの直し (フィルタを先に)・一覧の先頭の書き方・
+  15-gpu-and-remote.md のループバックの書き方は 8d9a8366。feat/phase2bc に統合した (fe2475f5)。完了とする。
